@@ -159,6 +159,7 @@ are the rows of `EESettingRows` (`src/Empire Earth/Empire Earth/EEPreferences.cp
 | `network` | `host_game_name`, `adapter`, `pt_rate: {min, max, tuning_threshold}`, `ct_send_interval: {max, step_down, step_up}` |
 | `screenshots` | `jpg`, `end_game` |
 | `debug` | `game_log` (`Logs/game-*.log`), `oos_handling` |
+| `ai` | `scenario_engine`: the AI id (`Data/ai/ais.json`, e.g. `ageofai`) a scenario's or the scenario editor's computer player plays when the scenario names none; empty: Classic |
 | `recent` | `game_file`, `scenario_file`, `quick_save`, `auto_save`, `post_game_stats_page` |
 | `game_options` | the last random map's options: `map: {size, type}`, `starting_resources`, `epochs: {start, end}`, `unit_limit`, `wonders_for_victory`, `variant`, `difficulty`, `speed`, `record_game`, `reveal_map`, `allow_custom_civs`, `lock_teams`, `lock_speed`, `cheat_codes`, `victory_allowed` |
 

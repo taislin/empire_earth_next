@@ -65,6 +65,7 @@
 #include "ee/EETeam.h"
 #include "ee/EEGameState.h"
 #include "ee/EEGameOptions.h"
+#include "ee/EEGamePreferences.h"
 #include "ee/EECPEngine.h"
 #include "ee/EEStatisticsRecord.h"
 #include "ee/EEDatabase.h"
@@ -328,8 +329,20 @@ bool EEGameState::Create(EEGameOptions& inOptions, UWideString& outErrorMessage)
                 theSlot.mColor = theColor++;
                 gResource->GetString(IDS_COMPUTER, theComputerName);
                 EEComputerPlayer* theComputer = new EEComputerPlayer(theComputerName, thePlayerID);
-                // port: the slot's engine, random drawn here (the seed is every peer's; ee/EECPEngine.h)
-                unsigned long theChoice = EECPEngineResolve(theSlot.mEngine, gUserInterface->mRandomSeed, i,
+                // port: the slot's engine, random drawn here (the seed is every peer's; ee/EECPEngine.h). A
+                // scenario's or the scenario editor's computer player that names no engine of its own plays the AI
+                // config.yaml names (ai.scenario_engine; empty: the classic)
+                unsigned long theSlotEngine = theSlot.mEngine;
+                if ((inOptions.mLoadType == 1 || inOptions.mLoadType == 3)
+                    && theSlotEngine == (unsigned long)kEECPChoiceClassic) {
+                    const UString& theScenarioAI = gGamePreferences.GetSettings().mScenarioAI;
+                    if (theScenarioAI.GetLength() > 0) {
+                        long thePick = EECPChoiceByName((const char*)theScenarioAI);
+                        if (thePick >= 0)
+                            theSlotEngine = (unsigned long)thePick;
+                    }
+                }
+                unsigned long theChoice = EECPEngineResolve(theSlotEngine, gUserInterface->mRandomSeed, i,
                                                             thePlayerID);
                 EECPEngineSet(theComputer, theChoice);
                 theEngines[i] = (long)theChoice;

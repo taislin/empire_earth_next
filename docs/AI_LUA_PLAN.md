@@ -802,7 +802,8 @@ Each stage ends on a gate. Each one is useful on its own, and the work can stop 
 - **Save games:** version 0.251 (`kSaveGameMinorVersion`; the original wrote 0.250). It adds a `u32` engine after
   each game options slot and a `u8` engine after each computer player in the players chunk (`EEPPlayerHelper`), so a
   loaded game keeps its engines. 0.250 saves and scenarios load as classic. The scenario editor's computer players
-  are classic.
+  are classic, unless `config.yaml`'s `ai.scenario_engine` names an AI (e.g. `ageofai`): a scenario's and the
+  editor's computer players take it when they name no engine of their own (the scenario and editor load types).
 - **The branch point:** `EEComputerPlayer::Update`. The start-up block runs for both engines. Then a next player
   calls `EECPNextUpdate` (`EECPEngine.cpp`) instead of the original's block (regroup, enable timers, population,
   expansion, the civilization, diplomacy, combat and exploration managers, the standing army). The unit kill list

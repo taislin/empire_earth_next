@@ -136,6 +136,8 @@ public:
     bool mMuteInBackground;                 // "Mute in Background"
     long mMaximumZoomOut;                   // "Maximum Zoom Out" percent of the original's farthest (100..300)
     long mGameLog;                          // "Game Log": 1 writes Logs/game-*.log for every game (ee/EEGameLog.h)
+    UString mScenarioAI;                    // "Scenario AI": the AI id (Data/ai/ais.json) a scenario's or the scenario
+                                            // editor's computer player plays when the scenario names none; empty Classic
     char mAudioDevice[128];                 // "Audio Device" (empty: the system's default)
 };
 

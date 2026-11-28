@@ -166,6 +166,7 @@ EEGameSettings::EEGameSettings()
     this->mMuteInBackground = true;
     this->mMaximumZoomOut = 200;
     this->mGameLog = 1;
+    this->mScenarioAI = "";
     this->mAudioDevice[0] = 0;
 }
 
@@ -324,6 +325,7 @@ void EESettingRows(EEGameSettings& s, bool inGameOptions, std::vector<EESetting>
 
     EE_ROW("debug", "game_log", kSettingLongFlag, mGameLog, 0, 0, false);   // Logs/game-*.log (ee/EEGameLog.h)
     EE_BOOL("debug", "oos_handling", mDebugOOSHandling);
+    EE_ROW("ai", "scenario_engine", kSettingNarrow, mScenarioAI, 0, 0, false);   // a scenario's AI id (ee/EECPEngine.h)
 
     EE_ROW("recent", "game_file", kSettingNarrow, mLastGameFile, 0, 0, false);
     EE_ROW("recent", "scenario_file", kSettingNarrow, mLastScenarioFile, 0, 0, false);
