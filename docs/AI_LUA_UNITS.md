@@ -194,7 +194,7 @@ Names are proposals. Every call takes integers, strings and tables of them.
 |---|---|---|
 | `ai.me()` | the player id | |
 | `ai.time()` | game ms | as `view.time` |
-| `ai.players()` | an array: `id`, `team`, `ally`, `enemy`, `alive`, `civ`, `epoch` (only where the game's UI shows it to a human), `human` | |
+| `ai.players()` | an array: `id`, `team`, `ally`, `enemy`, `alive`, `civ`, `epoch` (only where the game's UI shows it to a human), `human`, `color_r`, `color_g`, `color_b` (the colour the UI draws, 0..255) | |
 | `ai.map()` | `width`, `height`, `water` (bool), the start tile, `epoch_max` | |
 | `ai.units{...}` | ids, own only | filter keys: `type` (a class id or a list), `category` (`citizen`, `soldier`, `ship`, `boat`, `building`, `transport`, `siege`, `air`, `hero`, `priest`), `near = {x, y, r}` (tiles; sorted by distance, then id), `idle = true` (no goal, or an idle action), `action` (`gather`, `build`, `move`, `attack`, `garrisoned`, `carried`, `produce`...), `held` (`lua` / `engine`), `built` (buildings: finished or not), `inside = id`, `limit = n` |
 | `ai.unit(id)` | a record, or nil (dead, gone, or not seen) | own and allied units: every field; others: the fields of §2.3 that are marked seen |

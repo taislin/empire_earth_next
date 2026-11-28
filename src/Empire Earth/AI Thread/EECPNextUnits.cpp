@@ -829,6 +829,10 @@ static int LuaPlayers(lua_State* L)
         lua_setfield(L, -2, "allies");
         EECPUnitsSetBool(L, "alive", theOther->mFirstUnit != NULL);
         EECPUnitsSetBool(L, "human", theOther->IsHuman());
+        // the player's colour as the UI draws it (0..255; personas.lua keeps them distinct)
+        EECPUnitsSetInt(L, "color_r", (long)(theOther->mColor.mRed * 255.0f + 0.5f));
+        EECPUnitsSetInt(L, "color_g", (long)(theOther->mColor.mGreen * 255.0f + 0.5f));
+        EECPUnitsSetInt(L, "color_b", (long)(theOther->mColor.mBlue * 255.0f + 0.5f));
         lua_rawseti(L, -2, (lua_Integer)++n);
     }
     return 1;

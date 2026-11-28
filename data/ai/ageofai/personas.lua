@@ -212,6 +212,29 @@ function M.lines(id, situation)
 end
 
 
+-- the persona a player id plays: a fixed settings.persona, or the map's deal
+local function deal_id(me)
+    -- per AI and per map: the player ids take the pool in turn (a repeat only once the pool is spent, as upstream's
+    -- persona_random takes the least used), the map's size shifts the deal so a new map deals anew
+    local pool = #M.MOD > 0 and M.MOD or M.ORDER
+    local off = 0
+    if ai ~= nil and ai.map ~= nil then
+        local m = ai.map()
+        if m ~= nil then
+            off = ((m.width or 0) * 7 + (m.height or 0) * 3) % #pool
+        end
+    end
+    return pool[((me + off) % #pool) + 1]
+end
+
+local function persona_for(id)
+    local name = S.persona or "balanced"
+    if name ~= "random" then
+        return M.PERSONAS[name] ~= nil and name or "balanced"
+    end
+    return deal_id(id)
+end
+
 -- the persona picked for this AI (stored in memory.persona); "random" deals the mod's personalities (M.MOD) when
 -- the generated file is there, else the port's built-in playstyles
 function M.pick(memory, view)
@@ -220,25 +243,11 @@ function M.pick(memory, view)
     if p.id ~= nil then
         return p.id
     end
-    local id = S.persona or "balanced"
-    if id == "random" then
-        -- per AI and per map: the player ids take the pool in turn (a repeat only once the pool is spent, as
-        -- upstream's persona_random takes the least used), the map's size shifts the deal so a new map deals anew
-        local pool = #M.MOD > 0 and M.MOD or M.ORDER
-        local me = 0
-        if ai ~= nil and ai.me ~= nil then
-            me = ai.me() or 0
-        end
-        local off = 0
-        if ai ~= nil and ai.map ~= nil then
-            local m = ai.map()
-            if m ~= nil then
-                off = ((m.width or 0) * 7 + (m.height or 0) * 3) % #pool
-            end
-        end
-        local r = (me + off) % #pool
-        id = pool[r + 1]
+    local me = 0
+    if ai ~= nil and ai.me ~= nil then
+        me = ai.me() or 0
     end
+    local id = persona_for(me)
     if M.PERSONAS[id] == nil then
         id = "balanced"
     end
@@ -248,6 +257,59 @@ end
 
 function M.get(id)
     return M.PERSONAS[id] or M.PERSONAS.balanced
+end
+
+-- the colours a repeated persona colour falls back to (all distinct): a used colour is always skipped, so the players
+-- take the assignment in id order and no two share a colour
+M.PALETTE = {
+    {230, 120, 40}, {160, 40, 40}, {200, 80, 160}, {200, 200, 60}, {60, 180, 60}, {130, 130, 130},
+    {60, 100, 200}, {140, 60, 180}, {60, 180, 180}, {200, 170, 60}, {140, 90, 50}, {180, 180, 190},
+    {120, 220, 60}, {120, 160, 220}, {200, 100, 150}, {220, 220, 120},
+}
+
+local function colour_key(c)
+    return (c[1] or 0) * 65536 + (c[2] or 0) * 256 + (c[3] or 0)
+end
+
+-- the colour this AI plays with: its persona's own, or the first palette colour that no other player has. Human
+-- players' colours are taken first (ai.players): every AI computes the same assignment, so the colours of a game
+-- never repeat. nil: no player list (the caller keeps the persona's colour)
+function M.colour(memory, view)
+    if ai == nil or ai.players == nil then
+        return nil
+    end
+    local me = (ai.me ~= nil) and (ai.me() or 0) or 0
+    local ids = {}
+    local used = {}
+    for _, p in ipairs(ai.players()) do
+        if p.human then
+            used[colour_key({p.color_r or 0, p.color_g or 0, p.color_b or 0})] = true
+        else
+            ids[#ids + 1] = p.id
+        end
+    end
+    table.sort(ids)
+    local mine = nil
+    for i = 1, #ids do
+        local id = ids[i]
+        local e = M.get(persona_for(id))
+        local c = e.color and {e.color[1], e.color[2], e.color[3]} or nil
+        if c == nil or used[colour_key(c)] then
+            c = nil
+            for k = 1, #M.PALETTE do
+                if not used[colour_key(M.PALETTE[k])] then
+                    c = M.PALETTE[k]
+                    break
+                end
+            end
+            c = c or M.PALETTE[1]
+        end
+        used[colour_key(c)] = true
+        if id == me then
+            mine = c
+        end
+    end
+    return mine
 end
 
 function M.traits(memory, view)
@@ -285,8 +347,12 @@ function M.step(memory, view)
         if ai ~= nil and ai.name ~= nil and e.name ~= nil then
             ai.name(e.name)
         end
-        if ai ~= nil and ai.color ~= nil and e.color ~= nil then
-            ai.color(e.color[1] / 255.0, e.color[2] / 255.0, e.color[3] / 255.0)
+        if ai ~= nil and ai.color ~= nil then
+            local c = M.colour(memory, view) or e.color
+            if c ~= nil then
+                ai.color(c[1] / 255.0, c[2] / 255.0, c[3] / 255.0)
+                print(string.format("persona p%d colour %d,%d,%d", (ai.me ~= nil and ai.me() or 0), c[1], c[2], c[3]))
+            end
         end
         -- the civilization name the game shows (upstream persona.c writes the player's civ name): the upgrades stay
         -- the game's random premade pick. persona_civ = false keeps the game's own name (e.g. a scenario's custom civ)
