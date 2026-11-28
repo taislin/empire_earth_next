@@ -1309,11 +1309,8 @@ long LobbyApplySavedGameOptions(EEPSaveGameHeader& inHeader)
 // port: an engine choice's text (ee/EECPEngine.h): the strings Classic and Random, an AI's manifest name
 static void LobbyEngineText(unsigned long inChoice, UWideString& outText)
 {
-    const EECPAIEntry* theAI = inChoice == kEECPChoiceClassic ? NULL : EECPAIByChoice(inChoice);
-    if (theAI != NULL)
-        outText = UWideString(theAI->mName.c_str());
-    else
-        gResource->GetString(kLobbyEngineClassicString + (inChoice == kEECPChoiceRandom ? 1 : 0), outText);
+    if (!EECPEngineChoiceText(inChoice, outText))
+        gResource->GetString(kLobbyEngineClassicString, outText);
 }
 
 // port: an engine box gets the AI manifest's names after its Classic and Random lines (the string table's), once

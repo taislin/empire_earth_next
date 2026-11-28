@@ -42,6 +42,8 @@ public:
     UICheckBox* mGatherCheckBox;           //50
     UISlider* mSlider;                     //54
     UITextLabel* mSliderLabel;             //58
+    UIComboBox* mEngine;                   //port: the computer player's AI (ee/EECPEngine.h; the lobby's choices) -
+                                           // shown with the civilization, name and CPU-only
 };
 
 class EESEGamePage {

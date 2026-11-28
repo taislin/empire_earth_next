@@ -12,6 +12,8 @@
 #include <utility>
 
 #include "lle/LowLevelEngine.h"
+#include "lle/UWideString.h"
+#include "lle/UResourceFile.h"
 #include "lle/GE2DPoint.h"
 #include "lle/GE3DPoint.h"
 #include "lle/GEVector.h"
@@ -615,6 +617,23 @@ std::string EECPChoiceName(unsigned long inChoice)
         return "classic";
     const EECPAIEntry* theAI = EECPAIByChoice(inChoice);
     return theAI != NULL ? theAI->mID : "classic";
+}
+
+// the text of a choice in a box of them: Classic, Random, or the AI's manifest name (the lobby's engine column and
+// the scenario editor's AI box)
+bool EECPEngineChoiceText(unsigned long inChoice, UWideString& outText)
+{
+    const EECPAIEntry* theAI = inChoice == kEECPChoiceClassic ? NULL : EECPAIByChoice(inChoice);
+    if (theAI != NULL) {
+        outText = UWideString(theAI->mName.c_str());
+        return true;
+    }
+    if (inChoice == kEECPChoiceClassic || inChoice == kEECPChoiceRandom) {
+        // 33170 "Classic", 33171 "Random" (Language.rc; EEUIManager.h kLobbyEngineClassicString)
+        gResource->GetString(33170 + (inChoice == kEECPChoiceRandom ? 1 : 0), outText);
+        return true;
+    }
+    return false;
 }
 
 // ---------------------------------------------------------------------------------------------------------------

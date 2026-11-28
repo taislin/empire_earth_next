@@ -24,6 +24,7 @@
 #include <vector>
 
 class EEComputerPlayer;
+class UWideString;
 
 // EEComputerPlayer::mEngine: the engine a computer player plays with
 enum EECPEngineKind {
@@ -61,6 +62,9 @@ const EECPAIEntry* EECPClassicAI();                 // the manifest's "classic" 
 const EECPAIEntry* EECPAIByID(const std::string& inID);      // NULL: not in the manifest
 long EECPChoiceByName(const std::string& inName);    // classic, random, next (the first AI) or an id -> -1
 std::string EECPChoiceName(unsigned long inChoice);  // "classic", "random", the AI's id ("classic" out of range)
+// the text of a choice in a box of them, as the lobby and the scenario editor show it: Classic, Random, or the AI's
+// manifest name; false for a choice past the manifest
+bool EECPEngineChoiceText(unsigned long inChoice, UWideString& outText);
 // a hash of the AI folder's content (ais.json and every .lua by relative path; FNV-1a 32): part of the checksum a
 // joiner must match (EEInitializeNetwork), and logged at the start
 uint32_t EECPAIFolderHash();

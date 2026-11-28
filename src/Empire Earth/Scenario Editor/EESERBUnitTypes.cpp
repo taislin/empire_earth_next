@@ -139,6 +139,8 @@ GEBitmap* EESEUIBDiplomacy::sPressedBitmaps[2];
 
 #include "ee/EECivilizationManager.h"
 #include "ee/EEComputerPlayer.h"
+#include "ee/EECPEngine.h"
+#include "ee/EECPNext.h"
 #include "ee/EEAResetAllPlayerInfo.h"
 #include "ee/EEGlobalConstants.h"
 #include "ee/EEStringIDs.h"
@@ -1609,8 +1611,8 @@ long EESEEChangeStartEpoch::ProcessEvent(UIForm* inForm, UIEntity* inEntity)
 }
 
 // FUNCTION: EXE 0x578a29
-// Creates a player row: title, five resource caps, epoch and civilization combos, name, color, CPU-only and shared
-// LOS (not on the all-players row), the AI check boxes and the citizen percentage slider
+// Creates a player row: title, five resource caps, epoch and civilization combos, name, color, CPU-only, shared
+// LOS and the AI box (not on the all-players row), the AI check boxes and the citizen percentage slider
 EESEPlayerRow::EESEPlayerRow(unsigned long& ioID, float inY, GEFont* inFont,
                                unsigned long& ioIndex, unsigned long inPlayer, UIForm* inForm, bool inGlobal)
 {
@@ -1725,11 +1727,26 @@ EESEPlayerRow::EESEPlayerRow(unsigned long& ioID, float inY, GEFont* inFont,
     inForm->AddControl(this->mSharedLOSCheckBox, 4);
     ++ioIndex;
     ++ioID;
+    // port: the computer player's AI (the lobby's choices: Classic, Random, the manifest's AIs), on the page with the
+    // civilization, the name and the CPU-only box
+    theLocation.SetXY(605.0f, inY);
+    this->mEngine = new UIComboBox(ioID, 1, std::vector<UWideString>(), inFont,
+        GERectangle(theLocation, 175.0f, 20.0f), 400, inForm, ioIndex, 0, 2);
+    this->mEngine->SetBgOpacity(0.4f);
+    this->mEngine->SetTextBoxBgOpacity(0.4f);
+    theGEText = this->mEngine->GetGEText();
+    theGEText->SetFgColor(GEColor(0.99607843f, 0.96862745f, 0.1254902f));
+    theGEText->SetIsTransparent(true);
+    this->mEngine->SetListBoxSelectedBgColor(GEColor(0.0f, 0.0f, 1.0f));
+    inForm->AddControl(this->mEngine, 4);
+    ++ioIndex;
+    ++ioID;
     } else {
         this->mName = NULL;
         this->mColor = NULL;
         this->mCPUOnlyCheckBox = NULL;
         this->mSharedLOSCheckBox = NULL;
+        this->mEngine = NULL;
     }
     theLocation.SetXY(182.0f, inY);
     this->mActiveCheckBox = new UICheckBox(ioID, UWideString(""), inFont,
@@ -1828,10 +1845,11 @@ EESEPlayerRow::~EESEPlayerRow()
     delete this->mGatherCheckBox;
     delete this->mSlider;
     delete this->mSliderLabel;
+    delete this->mEngine;
 }
 
 // FUNCTION: EXE 0x579b27
-// Copies another row's settings into this row's shown controls (color, epochs, civilization, name, CPU-only,
+// Copies another row's settings into this row's shown controls (color, epochs, civilization, AI, name, CPU-only,
 // shared LOS, resource caps, AI flags, citizen percentage)
 void EESEPlayerRow::CopyFrom(EESEPlayerRow* inSource)
 {
@@ -1851,6 +1869,12 @@ void EESEPlayerRow::CopyFrom(EESEPlayerRow* inSource)
     inSource->mControl->GetCurrentSelection(theSourceControl);
     if (!UIsNone32(theSourceControl) && this->mControl->GetDisplayMode() == kDisplayModeShown)
         this->mControl->SetCurrentSelection(theSourceControl);
+    if (inSource->mEngine && this->mEngine && this->mEngine->GetDisplayMode() == kDisplayModeShown) {
+        unsigned long theSourceEngine;
+        inSource->mEngine->GetCurrentSelection(theSourceEngine);
+        if (!UIsNone32(theSourceEngine))
+            this->mEngine->SetCurrentSelection(theSourceEngine);
+    }
     if (inSource->mName && this->mName) this->mName->SetText(inSource->mName->GetText(0));
     if (inSource->mCPUOnlyCheckBox && this->mCPUOnlyCheckBox && this->mCPUOnlyCheckBox->GetDisplayMode() == kDisplayModeShown)
         this->mCPUOnlyCheckBox->SetChecked(inSource->mCPUOnlyCheckBox->GetIsChecked());
@@ -1905,6 +1929,7 @@ void EESEPlayerRow::Show(unsigned long inPage, unsigned long inPlayer)
     this->mSharedLOSCheckBox->SetDisplayMode(kDisplayModeShown);
     if (!thePlayer->mComputerPlayer) return;
     this->mCPUOnlyCheckBox->SetDisplayMode(kDisplayModeShown);
+    if (this->mEngine) this->mEngine->SetDisplayMode(kDisplayModeShown);
         break;
     }
     case kPlayerScreenAISettings: {
@@ -1938,6 +1963,7 @@ void EESEPlayerRow::Hide()
     if (this->mName) this->mName->SetDisplayMode(kDisplayModeHidden);
     if (this->mCPUOnlyCheckBox) this->mCPUOnlyCheckBox->SetDisplayMode(kDisplayModeHidden);
     if (this->mSharedLOSCheckBox) this->mSharedLOSCheckBox->SetDisplayMode(kDisplayModeHidden);
+    if (this->mEngine) this->mEngine->SetDisplayMode(kDisplayModeHidden);
     for (unsigned long i = 0; i < 5; ++i) this->mValues[i]->SetDisplayMode(kDisplayModeHidden);
     this->mActiveCheckBox->SetDisplayMode(kDisplayModeHidden);
     this->mCheatCheckBox->SetDisplayMode(kDisplayModeHidden);
@@ -1992,12 +2018,24 @@ void EESEPlayerRow::Load(unsigned long inPlayer)
         this->mControl->AppendLine(theName);
     }
     this->mControl->SetCurrentSelection(0);
+    if (this->mEngine != NULL) {
+        UWideString theEngineText;
+        this->mEngine->DeleteAllEntries();
+        for (unsigned long theChoice = 0; theChoice < EECPEngineChoiceCount(); theChoice++) {
+            if (EECPEngineChoiceText(theChoice, theEngineText))
+                this->mEngine->AppendLine(theEngineText);
+        }
+        this->mEngine->SetCurrentSelection((unsigned long)kEECPChoiceClassic);
+    }
     if (inPlayer > 0) {
         for (i = 0; i < 5; i++) {
             sprintf(theNumber, "%lu", thePlayer->mResourceCaps[i + 2]);
             this->mValues[i]->SetText(theNumber);
         }
         theOptions = gWorld.mGameOptions.mPlayers[inPlayer - 1];
+        if (this->mEngine != NULL)
+            this->mEngine->SetCurrentSelection(theOptions.mEngine < EECPEngineChoiceCount() ? theOptions.mEngine
+                                                                                           : (unsigned long)kEECPChoiceClassic);
         this->mColor->SetColor(theOptions.mColor);
         this->mCPUOnlyCheckBox->SetChecked(theOptions.mB36);
         this->mSharedLOSCheckBox->SetChecked(thePlayer->mSharedLOS);
@@ -2077,6 +2115,12 @@ void EESEPlayerRow::ApplySettings(unsigned long inPlayer)
         theOptions = gWorld.mGameOptions.mPlayers[inPlayer - 1];
     theOptions.mColor = this->mColor->GetColor();
     theOptions.mB36 = this->mCPUOnlyCheckBox->GetIsChecked();
+    if (this->mEngine != NULL) {
+        unsigned long theEngine = (unsigned long)kEECPChoiceClassic;
+        if (this->mEngine->GetCurrentSelection(theEngine) != kErrorOK || theEngine >= EECPEngineChoiceCount())
+            theEngine = (unsigned long)kEECPChoiceClassic;
+        theOptions.mEngine = theEngine;
+    }
     if (inPlayer > 0)
         gWorld.mGameOptions.mPlayers[inPlayer - 1] = theOptions;
     thePlayer->mName = UWideString(this->mName->GetText(0));
@@ -2111,6 +2155,19 @@ void EESEPlayerRow::ApplySettings(unsigned long inPlayer)
         thePlayer->mComputerPlayer->mIgnoreOthers = this->mIgnoreCheckBox->GetIsChecked();
         thePlayer->mComputerPlayer->mCanGather = this->mGatherCheckBox->GetIsChecked();
         thePlayer->mComputerPlayer->SetCitizenPercentage((float)this->mSlider->GetCurrentRangeValue() * kHeightEpsilon);
+        // port: the AI the box chose, for the game the editor's Play starts (it keeps these players); a Random choice
+        // resolves from the seed and the slot exactly as at the game's start (ee/EECPEngine.h)
+        if (this->mEngine != NULL) {
+            unsigned long theResolved = EECPEngineResolve(theOptions.mEngine, gUserInterface->mRandomSeed,
+                                                          inPlayer - 1, inPlayer);
+            const EECPAIEntry* theAI = EECPAIByChoice(theResolved);
+            std::string theID = theAI != NULL ? theAI->mID : std::string("none");
+            if (EECPEngineAI(thePlayer->mComputerPlayer) != theID) {
+                // a new AI: drop the old one's state, so the next step loads the chosen script's
+                EECPNextDeleteState(thePlayer->mComputerPlayer);
+                EECPEngineSet(thePlayer->mComputerPlayer, theResolved);
+            }
+        }
     }
     if (theChanged == true)
         static_cast<EEUIFScenarioEditor*>(this->mGatherCheckBox->GetForm())->GetPlayerScreen()->MarkPlayerChanged(thePlayer->mPlayerID, false);
