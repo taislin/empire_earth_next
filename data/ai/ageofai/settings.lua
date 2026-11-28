@@ -334,7 +334,8 @@ return {
     persona = "random",             -- an id from personas.lua ("balanced", "aggressive", "defensive", "tall",
                                     -- "wide", "naval") or from the mod's own personalities ("baumeister",
                                     -- "eroberer", "fuchs", "haendler", "hitzkopf", "ritter"), or "random" (the default:
-                                    -- each AI a different one, dealt from its player id and the map)
+                                    -- the mod's personalities dealt by player id and map; the built-in ids only
+                                    -- while personas_data.lua is missing)
     persona_style = false,          -- upstream [ai_base] ai_style (default off): personalities only talk/negotiate;
                                     -- here, off keeps the leanings neutral (50) and the plan's play as before
     persona_civ = true,             -- the persona's civilization name is shown for the AI (upstream persona.c

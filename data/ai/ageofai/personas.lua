@@ -12,8 +12,9 @@
 -- The mod's own personalities (config/personalities/*.eeai, vendored unchanged in personalities/, turned into
 -- ageofai.personas_data by tools/personas.py) are the persona source when that generated file is there: their
 -- traits, leanings, character and lines. The table below is then the fallback - for an id the file does not have,
--- and for every field or situation it leaves out. settings.persona names an id here or there; "random" picks among
--- all of them (the built-in ids first, then the mod's, in the generated file's order).
+-- and for every field or situation it leaves out. settings.persona names an id here or there; "random" deals the
+-- mod's personalities only (the six the retail mod ships), not the port's built-in playstyle ids, which stay for an
+-- explicit settings.persona.
 local S = require("ageofai.settings")
 local M = {}
 
@@ -48,6 +49,11 @@ M.PERSONAS = {
 }
 
 M.ORDER = {"balanced", "aggressive", "defensive", "tall", "wide", "naval"}
+
+-- the mod's personalities in the generated table's order, when ageofai.personas_data is there: "random" deals these
+-- only, the mod's own six, as upstream does; the port's built-in six above are named playstyles for an explicit
+-- settings.persona, not characters, and are dealt only while the generated file is missing
+M.MOD = {}
 
 -- THE LINES (upstream voice/persona.c persona_say: the texts a personality says on a situation). The port says
 -- them through ai.say (the game's chat) or the AI trace when the game has no chat. ASCII only.
@@ -120,7 +126,7 @@ local function persona_add(id, p)
     if e == nil then
         e = {}
         M.PERSONAS[id] = e
-        M.ORDER[#M.ORDER + 1] = id      -- "random" picks among the mod's personalities too
+        M.ORDER[#M.ORDER + 1] = id      -- an explicit settings.persona may name it (the random pool is M.MOD)
     end
     e.traits = e.traits or {}
     e.leanings = e.leanings or {}
@@ -194,6 +200,7 @@ local function personas_load()
     for i = 1, #ids do
         persona_add(ids[i], data.personas[ids[i]])
     end
+    M.MOD = ids     -- "random" deals these (the mod's own personalities), not the port's built-in playstyles
 end
 
 personas_load()
@@ -204,7 +211,8 @@ function M.lines(id, situation)
 end
 
 
--- the persona picked for this AI (stored in memory.persona); "random" picks by the view's/ai's rng
+-- the persona picked for this AI (stored in memory.persona); "random" deals the mod's personalities (M.MOD) when
+-- the generated file is there, else the port's built-in playstyles
 function M.pick(memory, view)
     memory.persona = memory.persona or {}
     local p = memory.persona
@@ -213,8 +221,9 @@ function M.pick(memory, view)
     end
     local id = S.persona or "balanced"
     if id == "random" then
-        -- per AI and per map, without repeats: the player id deals the order (5 is coprime with the list's length),
-        -- the map's size shifts the deal so a new map deals anew
+        -- per AI and per map: the player ids take the pool in turn (a repeat only once the pool is spent, as
+        -- upstream's persona_random takes the least used), the map's size shifts the deal so a new map deals anew
+        local pool = #M.MOD > 0 and M.MOD or M.ORDER
         local me = 0
         if ai ~= nil and ai.me ~= nil then
             me = ai.me() or 0
@@ -223,11 +232,11 @@ function M.pick(memory, view)
         if ai ~= nil and ai.map ~= nil then
             local m = ai.map()
             if m ~= nil then
-                off = ((m.width or 0) * 7 + (m.height or 0) * 3) % #M.ORDER
+                off = ((m.width or 0) * 7 + (m.height or 0) * 3) % #pool
             end
         end
-        local r = (me * 5 + off) % #M.ORDER
-        id = M.ORDER[r + 1]
+        local r = (me + off) % #pool
+        id = pool[r + 1]
     end
     if M.PERSONAS[id] == nil then
         id = "balanced"
