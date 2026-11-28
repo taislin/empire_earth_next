@@ -277,8 +277,14 @@ EEGameOptions& EEGameOptions::operator=(const EEGameOptions& inOther)
     if (inOther.mLoadType == 0) {
         if (EERMFindGenerator(inOther.mMapType, theIndex) == 0)
             this->mMapType = inOther.mMapType;
-        else
-            this->mMapType = EERMGetNumberOfGenerators() >= 1 ? EERMGetGeneratorName(0) : UWideString(gEmptyString);
+        else {
+            unsigned long theDefault = 0;
+            unsigned long theContinental = 0;
+            if (EERMFindGenerator(UWideString("Continental"), theContinental) == 0)
+                theDefault = theContinental;
+            this->mMapType = EERMGetNumberOfGenerators() > theDefault ? EERMGetGeneratorName(theDefault)
+                                                                  : (EERMGetNumberOfGenerators() >= 1 ? EERMGetGeneratorName(0) : UWideString(gEmptyString));
+        }
     } else {
         this->mMapType = inOther.mMapType;
     }
@@ -370,7 +376,12 @@ void EEGameOptions::SetDefaults()
     this->mVariant = 0;
     this->mEpochStart = EEEpochCount();
     this->mEpochEnd = EEEpochCount() - 1;
-    this->mMapType = EERMGetNumberOfGenerators() > 0 ? EERMGetGeneratorName(0) : UWideString(gEmptyString);
+    unsigned long theDefault = 0;
+    unsigned long theContinental = 0;
+    if (EERMFindGenerator(UWideString("Continental"), theContinental) == 0)
+        theDefault = theContinental;
+    this->mMapType = EERMGetNumberOfGenerators() > theDefault ? EERMGetGeneratorName(theDefault)
+                                                          : (EERMGetNumberOfGenerators() >= 1 ? EERMGetGeneratorName(0) : UWideString(gEmptyString));
     this->mCampaignName = gEmptyString;
     this->mScenarioName = gEmptyString;
     this->mMapName = gEmptyString;

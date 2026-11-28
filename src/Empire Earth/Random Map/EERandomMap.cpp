@@ -750,6 +750,12 @@ long EERandomMap::CreateRandomMap(EEGameOptions* inOptions, std::vector<EEPlayer
                                   const UWideString& inGenerator, unsigned long inSeed, EEMap* inMap,
                                   GE3DPoint& outLocation)
 {
+    // port: the mod's own map type, "Age of AI" (mapgen.c): hook_random_map_create takes over for it. In this port
+    // the type runs the Default generator (Continental's parameters) for now (stage 1 of the port); the real
+    // generator replaces this branch.
+    UWideString theGeneratorName = inGenerator;
+    if (theGeneratorName == UWideString("Age of AI"))
+        theGeneratorName = UWideString("Continental");
     PIMModule* theModule;
     unsigned long theAttempts = 0;
     long theWidth;
@@ -758,7 +764,7 @@ long EERandomMap::CreateRandomMap(EEGameOptions* inOptions, std::vector<EEPlayer
     unsigned long theGeneratorIndex = 0;
     while (theGeneratorIndex < EERandomMap::sRandomMapGenerators.size()) {
         if (PlatMbsICmp(reinterpret_cast<const unsigned char*>((const char*)EERandomMap::sRandomMapGenerators[theGeneratorIndex].mName),
-                     reinterpret_cast<const unsigned char*>((const char*)inGenerator)) == 0)
+                     reinterpret_cast<const unsigned char*>((const char*)theGeneratorName)) == 0)
             break;
         theGeneratorIndex++;
     }
@@ -900,6 +906,16 @@ long EERandomMap::Initialize(const FSFileSpec& inDirectory)
         } while (theDirectory.GetNextFile(theFile) == 0);
     }
     ESVERIFY_AT(EERandomMap::sRandomMapGenerators.size() > 0, 1652);
+    // port: the mod's own map type, "Age of AI" (mapgen.c), made by our own generator rather than a .rmv script.
+    // Stage 1: it runs the Default generator (Continental's parameters) so the type is selectable and a game
+    // loads; later stages replace the generation with our own continents/biomes/starts.
+    {
+        EERMGenerator theAoi;
+        theAoi.mName = "Age of AI";
+        theAoi.mModuleName = "Default";
+        theAoi.mDisplayName = "Age of AI";
+        EERandomMap::sRandomMapGenerators.push_back(theAoi);
+    }
     // a predicate: the sort COMDATs pass a 4-byte P (0x68b733 _Unguarded_insert, _Adjust_heap); provisional name
     std::sort(EERandomMap::sRandomMapGenerators.begin(), EERandomMap::sRandomMapGenerators.end(), std::less<EERMGenerator>());
     return 0;
