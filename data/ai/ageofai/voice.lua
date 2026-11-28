@@ -38,15 +38,20 @@ local function system_prompt(memory)
         t.loyalty or 50, t.pride or 50, t.greed or 50, t.forgiveness or 50, t.caution or 50)
 end
 
+-- the transport is one per process in the engine and is not part of an AI's saved memory: it is configured when this
+-- Lua state loads. The flag is the module's (a new state per AI per game), not memory's: a loaded game restores the
+-- old memory, which used to carry "started" and skipped the configuration, leaving the model off after a load.
+local configured = false
+
 function M.step(view, memory)
     if not S.llm_enabled or not available() then
         return
     end
-    memory.voice = memory.voice or {t = 0, req = 0, started = false}
+    memory.voice = memory.voice or {t = 0, req = 0}
     local v = memory.voice
-    if not v.started then
-        v.started = configure()
-        if not v.started then
+    if not configured then
+        configured = configure()
+        if not configured then
             return
         end
     end
