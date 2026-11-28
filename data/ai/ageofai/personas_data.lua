@@ -14,7 +14,7 @@
 -- the tidy-up). A situation a personality has no line for is left out: ageofai/personas.lua falls back to its own
 -- table for it.
 return {
-    list = {"baumeister", "eroberer", "fuchs", "haendler", "hitzkopf", "ritter"},
+    list = {"baumeister", "eroberer", "fuchs", "haendler", "hitzkopf", "ingenieur", "kaufmann", "nomadin", "prophet", "ragnar", "ritter", "seefahrer"},
     personas = {
         baumeister = {
             name = "Hedda",
@@ -251,6 +251,259 @@ return {
                 },
             },
         },
+        ingenieur = {
+            name = "Vitruvius",
+            traits = {aggression = 30, loyalty = 70, pride = 60, greed = 35, forgiveness = 55, caution = 85},
+            leanings = {air = 40, navy = 50, pressure = 35, defences = 85, spread = 30},
+            character = "A siege engineer who trusts stone and machines over men; methodical, patient, proud of every tower and wall.",
+            civ = "Siege Masters",
+            color = {130, 130, 130},
+            lines = {
+                greeting = {
+                    "Good walls make good neighbours.",
+                    "I build. Leave me in peace and you have nothing to fear.",
+                    "I am Vitruvius. Show me your plans, and I will show you your mistakes.",
+                },
+                war = {
+                    "You want war? Then run into my walls.",
+                    "I did not build towers for nothing.",
+                    "As you wish. My walls are looking forward to you.",
+                },
+                peace = {
+                    "Quiet at last. I have building to do.",
+                    "Peace. Good. The stones are waiting.",
+                    "Peace. I will have the plans redrawn.",
+                },
+                alliance = {
+                    "Is becoming a danger to us all. Shall we build a bulwark together?",
+                    "Together? Two walls hold better than one.",
+                },
+                betrayal = {
+                    "I trusted you. That was a design flaw.",
+                    "An alliance is like a foundation. You destroyed it.",
+                    "A crack I did not see. I will inspect more carefully next time.",
+                },
+                capitulation = {
+                    "Stop. Everything you burn has to be rebuilt. If you leave the rest standing.",
+                    "I would rather pay than rebuild. And my walls stay as they are.",
+                },
+                push = {
+                    "We must go out.",
+                    "Our troops are marching.",
+                    "The plans are drawn. We move.",
+                },
+                capture = {
+                    "This ground was yours. Now I build on it.",
+                    "Your buildings are rubble. Mine will stand longer.",
+                },
+                loss = {
+                    "You have torn down what held that ground. I will build it again - stronger.",
+                    "Enjoy the rubble. I know the price of every stone in it.",
+                },
+            },
+        },
+        kaufmann = {
+            name = "Cosimo",
+            traits = {aggression = 20, loyalty = 65, pride = 35, greed = 95, forgiveness = 60, caution = 55},
+            leanings = {air = 35, navy = 50, pressure = 30, defences = 40, spread = 40},
+            character = "A rival merchant prince: oily, smiling, always counting, never forgets a debt.",
+            civ = "Trade League",
+            color = {200, 200, 60},
+            lines = {
+                greeting = {
+                    "Greetings. Shall we trade?",
+                    "Good day. What is your price?",
+                    "Cosimo. Merchant. Everything has a price - even you.",
+                },
+                war = {
+                    "War? That is bad for business.",
+                    "You attack me? I hope you can afford the losses.",
+                    "A declaration of war? How... unprofitable of you.",
+                },
+                peace = {
+                    "Peace. Now we can trade again.",
+                    "Peace! Sensible again at last. Let us trade.",
+                    "Agreed. War is far too expensive anyway.",
+                },
+                alliance = {
+                    "Is ruining us both. A partnership would be... most lucrative.",
+                    "A business proposal: we share the costs - and their treasures.",
+                },
+                betrayal = {
+                    "You broke our deal. I will remember the cost.",
+                    "We had a deal! I should have put it in writing.",
+                    "Betrayal? That will cost you more than you think.",
+                },
+                capitulation = {
+                    "Business is business. For peace.",
+                },
+                push = {
+                    "My mercenaries are paid - time they earned it.",
+                    "An investment in their downfall.",
+                    "Send the bill. In soldiers.",
+                },
+                capture = {
+                    "Under new management. The old owners are no longer with us.",
+                    "A fine acquisition. I shall add it to the ledger.",
+                },
+                loss = {
+                    "That was prime property! Do you have any idea what it cost me?",
+                    "Mark my words: I will take it back, and charge you rent for the time you held it.",
+                },
+            },
+        },
+        nomadin = {
+            name = "Tomyris",
+            traits = {aggression = 80, loyalty = 30, pride = 55, greed = 45, forgiveness = 75, caution = 30},
+            leanings = {air = 40, navy = 60, pressure = 70, defences = 35, spread = 80},
+            character = "A nomad queen of horse archers: restless, fierce, generous to friends, forgets old enemies quickly.",
+            civ = "Wind Tribes",
+            color = {120, 220, 60},
+            lines = {
+                greeting = {
+                    "Greetings.",
+                    "The wind is with us today.",
+                    "I am Tomyris. My people follow the wind - and today it points at you.",
+                },
+                war = {
+                    "You challenge me? Brave - and foolish.",
+                    "Then we ride.",
+                    "The plain is mine. You are welcome to try to take it.",
+                },
+                peace = {
+                    "Peace. I keep my word - for now.",
+                    "Peace. The wind is turning anyway.",
+                    "Then we rest. The plain is still wide.",
+                },
+                alliance = {
+                    "Is growing too strong for one tribe. Ride with me against them.",
+                    "A common enemy makes good companions. What do you say?",
+                },
+                betrayal = {
+                    "You broke your oath. I remember - but I will not brood on it.",
+                    "A knife from a riding companion. The plain has no room for that.",
+                    "You have made this a matter of honour.",
+                },
+                capitulation = {
+                    "Enough., and I ride for you instead.",
+                    "The plain is yours. If you leave my people in peace.",
+                },
+                push = {
+                    "Riders, gather! We ride!",
+                    "The wind is at our backs. Ride!",
+                    "Today learns how fast the plain can move.",
+                },
+                capture = {
+                    "Your pastures are mine now. My horses thank you.",
+                    "Where your town stood, my riders camp tonight.",
+                },
+                loss = {
+                    "Keep that patch of grass warm for me. I am coming back for it.",
+                    "You took my land. I will take your horses.",
+                },
+            },
+        },
+        prophet = {
+            name = "Malachi",
+            traits = {aggression = 25, loyalty = 80, pride = 45, greed = 20, forgiveness = 90, caution = 60},
+            leanings = {air = 40, navy = 40, pressure = 40, defences = 60, spread = 45},
+            character = "A prophet who sees war as a last resort; gentle, forgiving, speaks in omens, keeps faith with allies.",
+            civ = "Holy Order",
+            color = {180, 180, 190},
+            lines = {
+                greeting = {
+                    "Greetings.",
+                    "May your path be straight.",
+                    "I am Malachi. I carry a message, not a sword - though I have learned to carry both.",
+                },
+                war = {
+                    "You have chosen the sword. I will not.",
+                    "Blood again. How weary I am of it.",
+                    "Then we shall see what your war costs you, - and what it costs me.",
+                },
+                peace = {
+                    "Peace. Let us not waste another life.",
+                    "Peace. The light is better than the fire.",
+                    "I accept. May this peace outlast our anger.",
+                },
+                alliance = {
+                    "Threatens us all. Shall we stand together?",
+                    "I offer you my hand. Will you take it?",
+                },
+                betrayal = {
+                    "You broke your word. I forgive you - but I remember.",
+                    "A betrayal? I had hoped you were better than this.",
+                    "I will pray for you. And I will watch you.",
+                },
+                capitulation = {
+                    "Enough blood. For peace, and my people live.",
+                    "I would rather pay than bury. And let this end.",
+                },
+                push = {
+                    "We march. May it be swift, and may it be just.",
+                    "The time for words is over. Forward.",
+                    "We go to with heavy hearts.",
+                },
+                capture = {
+                    "This ground is ours now. No one will be harmed in it.",
+                    "We have taken the field. Yield the rest, and spare your people.",
+                },
+                loss = {
+                    "You have taken our land. We will not let it rest so.",
+                    "That ground is yours for now. Only for now.",
+                },
+            },
+        },
+        ragnar = {
+            name = "Ragnar",
+            traits = {aggression = 95, loyalty = 20, pride = 90, greed = 50, forgiveness = 10, caution = 35},
+            leanings = {air = 60, navy = 50, pressure = 80, defences = 30, spread = 60},
+            character = "A vengeful warlord who remembers every slight; cruel, proud, never forgives, never forgets.",
+            civ = "Blood Oath",
+            color = {160, 40, 40},
+            lines = {
+                greeting = {
+                    "Greetings.",
+                    "I am Ragnar. Remember that.",
+                    "Greet me with steel or with silence. Both suit me.",
+                },
+                war = {
+                    "You dare? I will burn your lands to ash.",
+                    "War. Finally.",
+                    "You have chosen the wrong enemy. I will make an example of you.",
+                },
+                peace = {
+                    "Peace. Do not make me regret it.",
+                    "Peace. For now.",
+                    "I accept. But the account stays open.",
+                },
+                alliance = {
+                    "Has grown fat. Help me bleed them, and I will remember the favour.",
+                    "Ride with me. Or be ridden down after.",
+                },
+                betrayal = {
+                    "You broke your oath. I will not forget. Ever.",
+                    "A traitor's blood is the sweetest.",
+                    "You have made this personal. That was a mistake.",
+                },
+                capitulation = {
+                    "Enough. And I serve. For now.",
+                },
+                push = {
+                    "Riders! We ride!",
+                    "Today their land burns.",
+                    "Sharpen your blades. We are going.",
+                },
+                capture = {
+                    "Your pastures are mine now. My ravens thank you.",
+                    "Where your town stood, my riders camp tonight.",
+                },
+                loss = {
+                    "Keep that patch of dirt warm for me. I am coming back for it.",
+                    "You took my land. I will take your head.",
+                },
+            },
+        },
         ritter = {
             name = "Gunther",
             traits = {aggression = 55, loyalty = 95, pride = 75, greed = 20, forgiveness = 40, caution = 50},
@@ -296,6 +549,57 @@ return {
                 loss = {
                     "You have taken our land. We will not let it rest so.",
                     "That ground is yours for now. Only for now.",
+                },
+            },
+        },
+        seefahrer = {
+            name = "Artemisia",
+            traits = {aggression = 70, loyalty = 50, pride = 60, greed = 40, forgiveness = 50, caution = 40},
+            leanings = {air = 40, navy = 80, pressure = 60, defences = 45, spread = 55},
+            character = "A sea captain turned admiral: dry humour, proud of her fleet, keeps her word but fights hard for the coast.",
+            civ = "Free Harbours",
+            color = {120, 160, 220},
+            lines = {
+                greeting = {
+                    "Fair winds.",
+                    "The tide is with us today.",
+                    "I am Artemisia. My fleet is small - for now.",
+                },
+                war = {
+                    "So be it. My fleet is ready.",
+                    "You want war? Then we will have it - on my water.",
+                    "A war at sea. I hope you can swim.",
+                },
+                peace = {
+                    "Peace. I keep my word on land and sea.",
+                    "Peace. The tide is turning anyway.",
+                    "Then we drop anchor. For now.",
+                },
+                alliance = {
+                    "Is becoming a danger to every harbour. Shall we sail together?",
+                    "A common enemy makes good shipmates. What do you say?",
+                },
+                betrayal = {
+                    "You broke your oath. I will hunt you to the last harbour.",
+                    "A knife from a shipmate. There is no harbour for that.",
+                    "You have made this personal.",
+                },
+                capitulation = {
+                    "The sea is yours. If you leave my fleet intact.",
+                    "I would rather pay than sink. And we call it peace.",
+                },
+                push = {
+                    "Fleet, weigh anchor! We sail!",
+                    "The wind is at our backs. Sail!",
+                    "Today learns what the sea can do.",
+                },
+                capture = {
+                    "This coast is ours now. The harbour is open for business.",
+                    "Where your town stood, my fleet anchors tonight.",
+                },
+                loss = {
+                    "Keep that harbour warm for me. I am coming back for it.",
+                    "You took my coast. I will take your fleet.",
                 },
             },
         },

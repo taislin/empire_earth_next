@@ -13,7 +13,7 @@
 -- ageofai.personas_data by tools/personas.py) are the persona source when that generated file is there: their
 -- traits, leanings, character and lines. The table below is then the fallback - for an id the file does not have,
 -- and for every field or situation it leaves out. settings.persona names an id here or there; "random" deals the
--- mod's personalities only (the six the retail mod ships), not the port's built-in playstyle ids, which stay for an
+-- mod's personalities only (the twelve in personalities/), not the port's built-in playstyle ids, which stay for an
 -- explicit settings.persona.
 local S = require("ageofai.settings")
 local M = {}
@@ -116,11 +116,12 @@ M.LINES = {
     },
 }
 
--- THE MOD'S PERSONALITIES (upstream config/personalities, vendored in personalities/): the six the retail mod
--- ships - Hedda the builder, Temur the conqueror, Livia the schemer, Benedict the merchant, Brann the brawler,
--- Gunther the knight. tools/personas.py turns their .eeai files into ageofai.personas_data (the numbers, the
--- character text and the lines of each situation; the .eeai conditions are not evaluated there). Loaded once, if
--- the generated file is there; an id, a field or a situation it leaves out falls back to the table above.
+-- THE MOD'S PERSONALITIES (upstream config/personalities, vendored in personalities/): twelve - Hedda the builder,
+-- Temur the conqueror, Livia the schemer, Benedict the merchant, Brann the brawler, Gunther the knight, and
+-- Vitruvius, Cosimo, Tomyris, Malachi, Ragnar and Artemisia. tools/personas.py turns their .eeai files into
+-- ageofai.personas_data (the numbers, the character text and the lines of each situation; the .eeai conditions are
+-- not evaluated there). Loaded once, if the generated file is there; an id, a field or a situation it leaves out
+-- falls back to the table above.
 local function persona_add(id, p)
     local e = M.PERSONAS[id]
     if e == nil then

@@ -635,8 +635,9 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 view.time instead of rnd_game32. Missing/ENGINE: persist.c saved-game plan/returns blocks, the
                 [autotest] variant switches, the # plan: logs, game_seed draw. The consumers still use 1.0.
   personas.lua  the persona table (base/persona.c's traits, plans.c's leanings; port forward 7a17182): the port's
-                built-in six, and the retail mod's own six personalities (config/personalities/*.eeai at 7a17182,
-                vendored in personalities/ with their README and a NOTICE) as the source when tools/personas.py has
+                built-in six, and the retail mod's own twelve personalities (config/personalities/*.eeai: six at
+                7a17182, six more from the owner's install; vendored in personalities/ with their README and a
+                NOTICE) as the source when tools/personas.py has
                 generated personas_data.lua: name, traits, leanings, character and the lines of the nine situations
                 voice.lua says. Ported: the traits/leanings/character and each situation's unconditional fallback
                 line, and the civilization name (`civilization =>`, shown through the engine's ai.civ: the
@@ -646,7 +647,7 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 can read bare), the talk trait and the other situations, title/colour (engine-side),
                 style and priorities (the experimental ai_style has no port), the mod/computer.eeai layer, and
                 upstream's colour-matched assignment (M.pick deals the mod's personalities by player id and map
-                size, a repeat only once the six are spent, as persona_random's least used; the port's built-in
+                size, a repeat only once the twelve are spent, as persona_random's least used; the port's built-in
                 ids are for an explicit settings.persona only, not the deal).
   returns.c     PORTED -> returns.lua (port forward 7a17182; strategy_plans, off until the consumers are wired).
                 Ported: 8 kinds, rt_kind classification, died-event tracking (killer/dead/value), per-kind ring

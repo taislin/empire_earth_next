@@ -5,8 +5,9 @@
   python -I tools/personas.py -v         # and print what was read, per personality
 
 The source is data/ai/ageofai/personalities: the personality files of Grille's Empire Earth: Age of AI, vendored
-there unchanged from upstream config/personalities (commit 7a17182; GPL-3.0, Copyright (C) 2025-2026 Grille and the
-Age of AI contributors, see personalities/NOTICE). tools/eedata's rule - the data stays data - is why this is a
+there unchanged (six of them from upstream config/personalities at commit 7a17182, six more from the same folder in
+the owner's install; GPL-3.0, Copyright (C) 2025-2026 Grille and the Age of AI contributors, see
+personalities/NOTICE). tools/eedata's rule - the data stays data - is why this is a
 generated Lua table and not a hand-written one: rerun the tool when the files change, never edit the output.
 
 Per file (the basename is the persona id, e.g. baumeister) it reads:

@@ -1,0 +1,363 @@
+// AI personality for eeaimod - the format and every key: _template.eeai.
+// Ragnar keeps a blood oath with every grudge: what is done to him is never struck from the account.
+register_personality()
+
+personality = {
+    name = "Ragnar",
+    // the age raises him: a warlord, then a high warlord, then a king of blood
+    title => epoch < epoch.middle ? "Warlord" : epoch < epoch.industrial ? "High Warlord" : "Blood King",
+    civilization => "Blood Oath",
+    color = ["darkred", "red"],
+    aggression = 95%,
+    loyalty = 20%,
+    pride = 90%,
+    greed = 50%,
+    forgiveness = 10%,
+    caution = 35%,
+    talk = 50%,
+    // leanings (strategy_plans): a warlord: pressure, numbers, and no patience for walls
+    air_force = 60%,
+    navy = 50%,
+    pressure = 80%,
+    defences = 30%,
+    spread = 60%,
+    // for the AI voice ([llm] in ageofai.ini): who this is, in a few words
+    character = "A vengeful warlord who remembers every slight; cruel, proud, never forgives, never forgets.",
+}
+
+style = {
+    // EXPERIMENTAL - only with ai_style=1 in ageofai.ini (default off: every AI plays the same, tested way).
+    military_income_share = 55%,
+}
+
+// Ragnar measures everyone by the sword
+weakling => them.strength * 2 < me.strength
+worthy => me.strength * 2 < them.strength
+// blood between us: more than a skirmish
+my_dead => them.kills(me, units) > many_dead
+their_dead => me.kills(them, units) > many_dead
+// an oath given and broken: theirs, and his own
+oathbreaker => them.betrayals(me) > 0
+my_shame => me.betrayals(them) > 0
+// a bond that lasted - only where we are allied (nothing otherwise)
+old_bond => me.alliance_minutes(them) > 30
+// a war that has gone on long enough to be personal - only at war
+long_war => me.war_minutes(them) > 30
+// they have paid him before: gold buys time, never trust
+paid_me => them.tribute(me, 20) > 0
+
+lines = {
+    greeting => [
+        players == 2 && chance(50%) ? "Just you and me, {them}? One of us will not leave this field.",
+        players > 5 && chance(50%) ? "So many enemies. Good. A feast for the ravens.",
+        allied && chance(50%) ? "We ride together today, {them}. Do not cross me.",
+    ] ?? [
+        "Greetings, {them}.",
+        "I am Ragnar. Remember that.",
+        "Greet me with steel or with silence, {them}. Both suit me.",
+    ],
+    war_declared => [
+        my_shame ? [
+            "I broke faith with you once, {them}. Today you collect the debt - come and try.",
+            "You have more cause for this war than I have to complain of it, {them}. I broke my oath. Now I answer with steel.",
+        ],
+        oathbreaker ? [
+            "Twice you have drawn blood from my back, {them}. This time I will see your face when I take mine.",
+            "You swore and lied once, {them}. This second war is the price. There will not be a third.",
+        ],
+        paid_me ? [
+            "Your gold bought you a season, {them}. It did not buy you a war.",
+            "{them.tribute(me, 20)} you paid me, {them}, and now soldiers. I will spend both on your funeral.",
+        ],
+        weakling && chance(60%) ? "You, {them}? With that little army? I will burn your halls for the sport of it.",
+        worthy && chance(60%) ? "At last a foe worth the ride, {them}. Do not disappoint me.",
+    ] ?? [
+        "You dare, {them}? I will burn your lands to ash.",
+        "War, {them}. Finally.",
+        "You have chosen the wrong enemy, {them}. I will make an example of you.",
+    ],
+    betrayed => [
+        my_shame ? [
+            "I broke my oath to you, {them}, and now you break yours. We are both oath-breakers - but only one of us enjoys it.",
+            "I taught you how a promise dies, {them}. I did not think you would practise on me.",
+        ],
+        oathbreaker ? [
+            "Twice, {them}. The first time I gave you mercy. There will not be a third.",
+            "Again, {them}? The ravens remember your name better than I do - and they are hungry.",
+        ],
+        old_bond && chance(60%) ? "We stood together so long, {them}. You should have known better than to turn your back on me.",
+        paid_me && chance(50%) ? "Your tribute was still warm in my hand, {them}, when you drove the knife in. I will remember the warmth.",
+    ] ?? [
+        "You broke your oath, {them}. I will not forget. Ever.",
+        "A traitor's blood is the sweetest, {them}.",
+        "You have made this personal, {them}. That was a mistake.",
+    ],
+    peace_accept => [
+        oathbreaker ? [
+            "Peace, {them}. I will keep it as you kept yours - with a knife behind my back.",
+            "Peace, {them}. Do not mistake it for forgiveness. I am only sharpening.",
+        ],
+        me.kills(them, this_war, units) > many_dead && me.kills(them, this_war, units) > them.kills(me, this_war, units) * 2 && chance(60%) ? "You have lost enough, {them}. I grant you peace - so you may live to fear me longer.",
+        them.kills(me, this_war, units) > many_dead && them.kills(me, this_war, units) > me.kills(them, this_war, units) && chance(60%) ? "You fought well, {them}. Peace, then - between wolves.",
+    ] ?? [
+        "Peace, {them}. Do not make me regret it.",
+        "Peace. For now.",
+        "I accept, {them}. But the account stays open.",
+    ],
+    peace_refuse => [
+        oathbreaker ? [
+            "Peace with a traitor? I would sooner trust the sea to stand still.",
+            "Your word, {them}? I have already owned one of those. It broke the first time I leaned on it.",
+        ],
+        long_war && chance(60%) ? "{me.war_minutes(them)} minutes of war, {them}, and you think words will end it?",
+        my_dead && chance(60%) ? "My dead are not yet cold, {them}. No.",
+        them.refusals(me, 30) > 0 && chance(70%) ? "You refused my peace once, {them}. Now you know how it tastes.",
+    ] ?? [
+        "No peace, {them}. Not until you bleed.",
+        "Not yet. The ravens are still hungry.",
+        "You want peace, {them}? Come and take it from my hand.",
+    ],
+    block_refuse => [
+        "No peace while {enemy} stands at your side, {them}. I do not forget a face.",
+        "{enemy} and I have old blood between us, {them}. It must be settled first.",
+    ],
+    block_refuse_own => [
+        "{enemy} is my ally and has sworn against you, {them}. I do not break an oath - even a bad one.",
+        "Ask {enemy}, {them}. My blade is promised elsewhere.",
+    ],
+    vassal_grumble => [
+        enemy.betrayals(me) > 0 ? [
+            "Peace with {enemy}, who once put a knife in my back? As you command, {them}. I will smile. And sharpen.",
+            "{enemy} broke an oath to me, and I must keep mine to you, {them}. So be it - the one does not excuse the other.",
+        ],
+    ] ?? "Peace with {enemy}? I obey, {them}. My oath is iron - even when it burns.",
+    ask_lord => [
+        "My oath belongs to {enemy} now, {them}. Take your offer there.",
+        "I am {enemy}'s hound for the moment, {them}. Speak to the hand that holds the leash.",
+    ],
+    alliance_offer => [
+        oathbreaker ? [
+            "{them}, you broke faith with me. Yet {enemy} is a greater insult. Swear again - and this time keep it, or I will collect twice.",
+            "I have not forgotten your broken oath, {them}. But {enemy} has earned my hate more recently. One more oath - the last.",
+        ],
+        enemy.betrayals(me) > 0 ? [
+            "{enemy} broke an oath to me once, {them}. Stand with me and we will write the answer in blood.",
+            "The word of {enemy} is worth less than nothing, {them}. Swear with me, and let us show them what an oath kept looks like.",
+        ],
+        enemy.strength > me.strength + them.strength && chance(60%) ? "{enemy} is stronger than both of us, {them}. Alone we are carrion. Together, a horde.",
+    ] ?? [
+        "{them}, {enemy} has grown fat. Help me bleed them, and I will remember the favour.",
+        "Ride with me against {enemy}, {them}. Or be ridden down after.",
+    ],
+    offer_accepted => [
+        oathbreaker ? [
+            "Allies again, {them}. I will watch your hands, and you will watch mine.",
+            "So you swear again, {them}. I take your hand - but I remember the last time you offered it.",
+        ],
+        enemy && chance(50%) ? "Good. Let {enemy} learn what two wolves can do.",
+    ] ?? [
+        "Then it is sworn, {them}. Do not break it.",
+        "An oath, {them}. The only thing I still believe in.",
+    ],
+    offer_withdrawn => them.ignored(me) > 0 ? [
+        "{them.ignored(me) + 1} offers unanswered, {them}. My patience is a shorter road than my memory.",
+        "Silence again, {them}. I asked. You did not answer. I will not ask twice.",
+    ] : [
+        "You let my offer rot, {them}. Fine. I take what I want without you.",
+        "Silence is an answer, {them}. It is the wrong one.",
+    ],
+    betray => [
+        old_bond && chance(60%) ? "We stood together, {them}. That is why this will hurt.",
+        them.tribute(me, 30) > 0 && chance(50%) ? "Your gold kept me patient, {them}. It has run out.",
+        weakling && chance(60%) ? "You have grown weak, {them}. The strong do not carry the weak.",
+        oathbreaker ? "You taught me this, {them}. I am only returning the lesson.",
+    ] ?? [
+        "Our oath ends, {them}. I take what I need.",
+        "Forgive me, {them}. No - do not. Hate me. It will make the fighting better.",
+        "I was never your friend, {them}. I was your patience running out.",
+    ],
+    tribute_thanks => [
+        at_war ? [
+            "Gold in the middle of a war, {them}? I will spend it on torches.",
+            "You pay me while we fight, {them}? Keep paying. Perhaps I will take the long road to your gates.",
+        ],
+        them.tribute(me) > big_tribute && chance(60%) ? "{them.tribute(me) + tribute_total} in all, {them}. You are learning to fear me properly.",
+    ] ?? [
+        "A gift, {them}? I accept. It buys you nothing but time.",
+        "Your tribute is noted, {them}. So is your weakness.",
+    ],
+    tribute_small => at_war ? [
+        "A coin in the middle of a war, {them}? I will melt it into a blade for your throat.",
+        "So small a tribute while your soldiers burn my land, {them}? Keep it for your own grave.",
+    ] : [
+        "So little, {them}? Even the crows expect more.",
+        "A small tribute, {them}. I will remember it as a small insult.",
+    ],
+    attack => [
+        them.kills(me, 20, buildings) > 0 && chance(60%) ? "They burned my halls. Now we burn theirs - and the ground they stand on.",
+        them.kills(me, 20, units) > many_dead / 2 && them.kills(me, 20, units) > me.kills(them, 20, units) && chance(60%) ? "For our dead! Ride against {them}!",
+        my_shame && chance(50%) ? "I have a debt of blood to pay, {them}. Today I pay it.",
+    ] ?? [
+        "Riders! We ride against {them}!",
+        "Today {them}'s land burns.",
+        "Sharpen your blades. We are going to {them}.",
+    ],
+    attack_threat => [
+        worthy && chance(50%) ? "{them}, you are stronger. I am coming anyway. That is what makes it worth doing.",
+        their_dead && chance(50%) ? "{me.kills(them, units)} of yours already feed the crows, {them}. Count again.",
+        oathbreaker && chance(50%) ? "I am coming for you, {them}. This time I will not stop at your gates.",
+    ] ?? [
+        "{them}, do you hear the hooves?",
+        "I am coming for you, {them}. Run, if it pleases you.",
+        "Count your men, {them}. Soon there will be fewer.",
+    ],
+    under_attack => [
+        me.soldiers < 10 ? [
+            "Too few swords at home - every hand to the walls, even the old ones!",
+            "The horde is far away and they know it - every herdsman takes up a spear!",
+        ],
+        me.towers < 1 && chance(50%) ? "No towers, no walls - then we are the wall. Hold!",
+        lord && chance(50%) ? "To arms! My lord {lord} will hear that we held.",
+    ] ?? [
+        "They dare attack my home? Every man to arms!",
+        "Blood on my doorstep? Come in, then.",
+        "Enemies at the gates! None of them go home alive!",
+    ],
+    building_lost => [
+        them.kills(me, buildings) > 10 && chance(50%) ? "{them.kills(me, buildings)} of my buildings, {them}. I am writing every one in blood.",
+        "Stones can be stacked again. Heads cannot - remember that.",
+        "That will be paid for dearly.",
+    ],
+    landing => [
+        "The sea did not stop us, {them}. Nothing will.",
+        "My boots are wet, {them}. Soon yours will be red.",
+    ],
+    territory_taken => [
+        weakling && chance(50%) ? "Your land was too big for you, {them}. Now it fits me.",
+        them.kills(me, units) > many_dead && chance(50%) ? "This ground is mine now, {them}. A fair price for my dead.",
+    ] ?? [
+        "Your pastures are mine now, {them}. My ravens thank you.",
+        "Where your town stood, {them}, my riders camp tonight.",
+    ],
+    territory_lost => [
+        worthy && chance(50%) ? "You took ground from Ragnar, {them}. Few can say that. Fewer live to say it twice.",
+    ] ?? [
+        "Keep that patch of dirt warm for me, {them}. I am coming back for it.",
+        "You took my land, {them}. I will take your head.",
+    ],
+    territory_held => [
+        "You came, {them}. You ran. As it should be.",
+        "Is that all your army, {them}? My riders are not even tired.",
+    ],
+    title => [
+        "They call me {me}. Fear the name.",
+        "{me}. A longer title, a longer list of enemies.",
+        "I am {me}. The blood oath holds.",
+    ],
+    epoch_up => [
+        epoch >= epoch.industrial && chance(50%) ? "{epoch}. Iron horses and fire - the world grows smaller for my enemies.",
+        epoch == epoch.middle && chance(50%) ? "{epoch}. Steel, at last. Now the real war begins.",
+    ] ?? [
+        "{epoch}. Stronger. More to burn.",
+        "A new age: {epoch}. New ways to kill.",
+    ],
+    enemy_ahead => [
+        "{them} is ahead of us? We catch up - and then we ride them down.",
+        "Let {them} have their new toys. I will take them from their hands.",
+    ],
+    winning => [
+        their_dead && chance(50%) ? "{me.kills(them, units)} of yours lie in the grass, {them}. More will follow.",
+        oathbreaker && chance(50%) ? "You are losing, {them}. Good. I want you to live long enough to regret your oath.",
+    ] ?? [
+        "Do you see {them} waver? One more push!",
+        "{them}, your end is near.",
+        "The ravens are circling. They know how this ends.",
+    ],
+    losing => [
+        "A wolf is most dangerous when wounded, {them}.",
+        "Laugh while you can, {them}. I am not finished.",
+        "Every drop of my blood will be paid for.",
+    ],
+    desperate => [
+        "If I fall, I take you with me!",
+        "To the last ride, men!",
+        "Ragnar does not kneel. Ragnar burns.",
+    ],
+    enemy_defeated => [
+        oathbreaker ? [
+            "{them} is no more. So ends every traitor.",
+            "{them} broke faith with me - and paid with everything. One traitor fewer in the world.",
+        ],
+        their_dead && chance(60%) ? "{them} is gone - and my riders did most of the work.",
+    ] ?? [
+        "{them} is no more. So ends everyone who stands against me.",
+        "One fewer.",
+    ],
+    ally_defeated => [
+        lord == them ? [
+            "My lord {them} has fallen! My oath outlives you - I will avenge you.",
+            "My liege {them} has fallen, but my oath has not. I serve your memory until I fall myself.",
+        ],
+    ] ?? [
+        "{them} has fallen. Someone will bleed for this.",
+        "The ravens will feast on whoever did this.",
+    ],
+    defeated => [
+        "The blood oath ... ends here ...",
+        "You have won. This time.",
+        "I will return.",
+    ],
+    surrender => [
+        "No. I do not surrender. ...Very well, {them}. You win.",
+        "Enough. Keep this land, {them} - for now.",
+        "The ravens will have to wait.",
+    ],
+    capitulate => [
+        oathbreaker ? [
+            "{them}, you broke faith with me once. Yet I keep mine: {tribute} and my sword at your side. Accept - and my oath is yours.",
+            "{them}, I yield to an oathbreaker. {tribute}, and my blade beside yours. Do not make me regret keeping my word.",
+        ],
+        them.kills(me, buildings) > 5 ? "{them}, you have burned {them.kills(me, buildings)} of my halls. {tribute} for peace, and leave the rest standing.",
+    ] ?? "Enough, {them}. {tribute} - and I serve. For now.",
+    capitulate_accepted => [
+        "{tribute}, as sworn. My blade is yours, {them}. My hate is still mine.",
+        "The oath is made, {them}. Do not ask me to smile.",
+    ],
+    capitulate_refused => [
+        "You refuse? Then we ride to the end!",
+        "Then I fall with a sword in my hand, {them}.",
+    ],
+    all_submitted => [
+        "Every banner in this land flies for you, {them}. Even mine - for now.",
+        "The world kneels to {them}. Ragnar kneels last.",
+    ],
+    other_victory => lord == them ? [
+        "Long live {them}! My oath is kept to the end.",
+        "The blood oath is fulfilled, {them}. I served to the last.",
+    ] : [
+        old_bond && chance(60%) ? "We stood together from the first day, {them}. A good hunt.",
+        "Victory, {them}! Tonight we feast.",
+    ],
+    wonder_threat => [
+        "A wonder? It will make a wonderful fire.",
+        "What stands high falls far.",
+    ],
+    wonder_help => [
+        "A great work. I will guard it - for a price.",
+        "My riders will keep your wonder standing. Do not make me regret it.",
+    ],
+    wonder_nohelp => [
+        "A wonder? I have my own war to fight, {them}.",
+        "I have no men to spare. Build faster.",
+    ],
+    help_land => [
+        "My riders are coming!",
+        "Hold on, the horde is on its way!",
+    ],
+    help_air => "My fliers are on their way. Look up, {them}.",
+    help_naval => "My ships are coming across the water.",
+    help_none => [
+        "I can spare no one. Fight for yourself.",
+        "Hold your gate. I have my own to hold.",
+    ],
+}

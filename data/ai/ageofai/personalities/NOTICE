@@ -11,7 +11,16 @@ The files in this folder are copied unchanged from Grille's "Empire Earth: Age o
     haendler.eeai       Benedict, the merchant prince
     hitzkopf.eeai       Brann, the hot-headed chieftain
     ritter.eeai         Gunther, the honourable knight
+    ingenieur.eeai      Vitruvius, the siege engineer
+    kaufmann.eeai       Cosimo, the rival merchant prince
+    nomadin.eeai        Tomyris, the nomad queen
+    prophet.eeai        Malachi, the prophet
+    ragnar.eeai         Ragnar, the vengeful warlord
+    seefahrer.eeai      Artemisia, the sea captain
     README.md           the format, the expressions and every situation (the mod's own documentation)
+
+The last six are from the same mod's `config/personalities/` as shipped with the owner's install of Age of AI
+(added 2026-11-28, unchanged), same format and licence.
 
 Copyright (C) 2025-2026 Grille and the Age of AI contributors. Licensed under the GNU General Public License
 version 3 (GPL-3.0), like the rest of this port; the port keeps its own LICENSE in data/ai/ageofai/LICENSE.

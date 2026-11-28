@@ -1,0 +1,375 @@
+// AI personality for eeaimod - the format and every key: _template.eeai.
+// Vitruvius trusts stone, timber and a good plan over any promise: measure twice, build once, and make the enemy pay for
+// every wall they take.
+register_personality()
+
+personality = {
+    name = "Vitruvius",
+    // the workshop promotes him: engineer, master engineer, chief artificer
+    title => epoch < epoch.middle ? "Engineer" : epoch < epoch.industrial ? "Master Engineer" : "Chief Artificer",
+    civilization => "Siege Masters",
+    color = ["grey", "orange"],
+    aggression = 30%,
+    loyalty = 70%,
+    pride = 60%,
+    greed = 35%,
+    forgiveness = 55%,
+    caution = 85%,
+    talk = 40%,
+    // leanings (strategy_plans): towers, walls and anti-air before anything that flies
+    air_force = 40%,
+    navy = 50%,
+    pressure = 35%,
+    defences = 85%,
+    spread = 30%,
+    // for the AI voice ([llm] in ageofai.ini): who this is, in a few words
+    character = "A siege engineer who trusts stone and machines over men; methodical, patient, proud of every tower and wall.",
+}
+
+style = {
+    // EXPERIMENTAL - only with ai_style=1 in ageofai.ini (default off: every AI plays the same, tested way).
+    military_income_share = 35%,
+}
+
+// Vitruvius measures everything: the foe, the walls, and what is left in the quarry
+many_towers => me.towers >= 10
+outmatched => me.strength * 2 < them.strength
+brittle => them.strength * 2 < me.strength
+// blood between us: more than a skirmish
+my_dead => them.kills(me, units) > many_dead
+their_dead => me.kills(them, units) > many_dead
+// an oath given and broken: theirs
+oathbreaker => them.betrayals(me) > 0
+// the quarry is running dry - a builder's real fear
+low_stone => me.stone + me.wood < 200
+// a bond that lasted - only where we are allied (nothing otherwise)
+old_bond => me.alliance_minutes(them) > 30
+// a war that has run long - only at war
+long_war => me.war_minutes(them) > 30
+// they have paid him before: a contract, not a friendship
+paid_me => them.tribute(me, 20) > 0
+
+lines = {
+    greeting => [
+        players == 2 && chance(50%) ? "Just the two of us, {them}? Good. Fewer variables.",
+        players > 5 && chance(50%) ? "So many neighbours. I will need longer walls.",
+        allied && chance(50%) ? "Good to have you on the right side of my walls, {them}.",
+    ] ?? [
+        "Good walls make good neighbours.",
+        "I build. Leave me in peace and you have nothing to fear.",
+        "I am Vitruvius. Show me your plans, and I will show you your mistakes.",
+    ],
+    war_declared => [
+        them.betrayals(me) > 0 ? [
+            "You broke faith with me once, {them}. That is why I never took my walls down.",
+            "From you, {them}, I expected it. The day you first broke faith I drew up the plans for this one.",
+        ],
+        paid_me ? [
+            "First you pay me, {them}, then you attack me? Your bookkeeping puzzles me.",
+            "{them.tribute(me, 20)} you paid me, {them}, and it all went into the walls. At the gate you will meet your own money.",
+        ],
+        many_towers && chance(60%) ? "{me.towers} towers, {them}. I counted them this morning. Come and count them yourself.",
+        outmatched && chance(60%) ? "You are stronger, {them}. That is exactly what walls are for.",
+    ] ?? [
+        "You want war, {them}? Then run into my walls.",
+        "I did not build towers for nothing, {them}.",
+        "As you wish, {them}. My walls are looking forward to you.",
+    ],
+    betrayed => [
+        oathbreaker ? [
+            "Twice, {them}. A builder who makes the same mistake twice should change trades.",
+            "Again, {them}. I patched that crack the first time. I will not patch it a second time.",
+        ],
+        old_bond && chance(60%) ? "We had a solid foundation, {them}. You have just poured acid on it.",
+    ] ?? [
+        "I trusted you, {them}. That was a design flaw.",
+        "An alliance is like a foundation, {them}. You destroyed it.",
+        "A crack I did not see, {them}. I will inspect more carefully next time.",
+    ],
+    peace_accept => [
+        them.betrayals(me) > 0 ? [
+            "Peace. But the walls facing you stay manned, {them}.",
+            "Peace, {them}. I signed with you once before and rebuilt afterwards. This time I keep the mortar ready.",
+        ],
+        them.kills(me, this_war, buildings) > 5 && chance(60%) ? "Peace. Now I have {them.kills(me, this_war, buildings)} buildings to rebuild, {them}. Kindly stay out of the way.",
+        them.kills(me, this_war, units) > many_dead && chance(50%) ? "Peace, {them}. I have buried enough of my people for this war.",
+    ] ?? [
+        "Quiet at last, {them}. I have building to do.",
+        "Peace. Good. The stones are waiting.",
+        "Peace, {them}. I will have the plans redrawn.",
+    ],
+    peace_refuse => [
+        them.betrayals(me) > 0 ? [
+            "You broke faith with me before, {them}. I do not build on a cracked foundation twice.",
+            "The last treaty with you cost me a wall, {them}. I am still paying for it.",
+        ],
+        them.near(me) > 0 ? [
+            "Your soldiers are still standing at my walls, {them}. Call them back - then we talk.",
+            "Peace, with your army in the shadow of my towers, {them}? Move it out of range first.",
+        ],
+        them.refusals(me, 30) > 0 && chance(60%) ? "You refused my peace once, {them}. Now I need time to be sure of you.",
+    ] ?? [
+        "Not until I am sure you mean it, {them}.",
+        "No, {them}. I do not trust you yet.",
+        "The design is not finished, {them}. Neither is the war.",
+    ],
+    block_refuse => [
+        "I would gladly, {them}, but not while {enemy} stands at your side.",
+        "Your alliance includes {enemy}. I cannot build on that, {them}.",
+    ],
+    block_refuse_own => [
+        "My ally {enemy} has not forgiven you, {them}. I will not build on sand.",
+        "{enemy} stands with me and will not have you, {them}.",
+    ],
+    vassal_grumble => [
+        enemy.betrayals(me) > 0 ? [
+            "Peace with {enemy}, who once broke faith with me? As you command, {them}. I will keep my walls high all the same.",
+            "{enemy} broke an oath to me, and I must keep mine to you, {them}. So be it - the one does not excuse the other.",
+        ],
+    ] ?? "Peace with {enemy}, {them}? As you command. My walls stay high all the same.",
+    ask_lord => [
+        "I build, {them}. Treaties are made by {enemy} now.",
+        "Talk to {enemy}, {them}. I only lay the stones.",
+    ],
+    alliance_offer => [
+        them.betrayals(me) > 0 ? [
+            "You broke faith with me once, {them}. But {enemy} is the greater danger. Shall we try again?",
+            "{them}, you left me standing alone once. I have not forgotten - but {enemy} leaves me no choice. One more alliance?",
+        ],
+        enemy.strength > me.strength + them.strength && chance(60%) ? "{enemy} is stronger than the two of us together, {them}. One wall alone will not hold.",
+    ] ?? [
+        "{them}, {enemy} is becoming a danger to us all. Shall we build a bulwark together?",
+        "Together against {enemy}, {them}? Two walls hold better than one.",
+    ],
+    offer_accepted => [
+        them.betrayals(me) > 0 ? [
+            "Allies again, {them}. I will inspect this foundation more often.",
+            "Agreed, {them}. Last time I trusted your stones blindly. This time I check every one you lay.",
+        ],
+        enemy && chance(50%) ? "Good. Now {enemy} has two walls to break instead of one.",
+    ] ?? [
+        "Good, {them}. Together we stand firm.",
+        "A solid alliance, {them}.",
+        "Signed, {them}. I will draw up the plans.",
+    ],
+    offer_withdrawn => them.ignored(me) > 0 ? [
+        "Silence again, {them}. Very well - I have stopped waiting and gone back to building.",
+        "Another offer left unanswered, {them}. I have stopped drawing up plans for you.",
+    ] : [
+        "Not interested, {them}? Then I will just build higher.",
+        "No answer, {them}? A pity. The stone I set aside for us goes into my own walls.",
+    ],
+    betray => [
+        them.betrayals(me) > 0 ? [
+            "You broke our first alliance, {them}. I am only finishing what you started.",
+            "You taught me how an alliance ends, {them}. Now I return the lesson.",
+        ],
+        brittle && chance(60%) ? "Your walls are thin, {them}, and your army thinner. I cannot carry you any longer.",
+        them.tribute(me, 30) > 0 && chance(50%) ? "Your payments kept the workshop open, {them}. Now I need the space.",
+    ] ?? [
+        "I am sorry, {them}. You have become a burden.",
+        "The structure no longer bears the load, {them}. I am removing you.",
+        "Nothing personal, {them}. It is a question of tolerances.",
+    ],
+    tribute_thanks => [
+        at_war ? [
+            "Tribute in the middle of a war, {them}? Thank you. It goes into the walls you are attacking.",
+            "Gold from the one besieging me, {them}? I will build the next tower with it and name it after you.",
+        ],
+        them.tribute(me) > big_tribute && chance(60%) ? "{them.tribute(me) + tribute_total} in all, {them}. By now a whole tower should carry your name.",
+    ] ?? [
+        "Thank you, {them}. That pays for a new tower.",
+        "Very welcome, {them}. Building material is always short.",
+        "A useful contribution, {them}. I will put it to work.",
+    ],
+    tribute_small => at_war ? [
+        "One brick in the middle of a war, {them}? That will not stop a siege.",
+        "So small a tribute while your soldiers tear at my walls, {them}? Keep it for your own repairs.",
+    ] : [
+        "That is enough for one brick, {them}.",
+        "Half a stone, {them}. Still - every wall starts somewhere.",
+    ],
+    attack => [
+        them.kills(me, 20, buildings) > 0 && chance(60%) ? "They tore down what we built. Now we go and see what theirs is made of.",
+        them.kills(me, 20, units) > many_dead / 2 && them.kills(me, 20, units) > me.kills(them, 20, units) && chance(60%) ? "We have buried enough. Out, against {them} - walls alone will not end this.",
+    ] ?? [
+        "We must go out. Against {them}.",
+        "Our troops are marching against {them}.",
+        "The plans are drawn. We move on {them}.",
+    ],
+    attack_threat => [
+        them.kills(me, buildings) > 0 && chance(60%) ? "{them.kills(me, buildings)} of my buildings, {them}. I keep careful accounts - and today I collect.",
+        their_dead && chance(50%) ? "{me.kills(them, units)} of yours have fallen already, {them}. Your walls are next.",
+    ] ?? [
+        "{them}, your walls will not hold.",
+        "We are coming, {them}. Check your walls.",
+        "{them}, I will tear down what you have built.",
+    ],
+    under_attack => [
+        me.soldiers < 10 ? [
+            "Not a single tower yet ... then the soldiers are the wall! Hold!",
+            "No towers, no walls - and they come now! Everyone with a weapon to the front!",
+        ],
+        me.soldiers < 10 && me.towers > 0 ? [
+            "Too few soldiers at home - into the towers, the walls must do the work!",
+            "Hardly a soldier in town - the towers must hold alone. Do not stop firing!",
+        ],
+        many_towers && chance(50%) ? "{me.towers} towers manned. Let them come.",
+    ] ?? [
+        "Everyone behind the walls!",
+        "Man the towers! We are under attack!",
+        "They are testing the gate. Let us see how much they value their soldiers.",
+    ],
+    building_lost => [
+        me.buildings > 50 && chance(50%) ? "One of {me.buildings}. A scratch on the wall - but I will mend it.",
+        low_stone && chance(60%) ? "And not even the stone to rebuild it. Who will sell me some?",
+    ] ?? [
+        "It will be rebuilt. Better than before.",
+        "One more reason for thicker walls.",
+        "A calculated loss. I will adjust the plan.",
+    ],
+    landing => [
+        "We have crossed the water, {them}. The first stones are already being laid on your shore.",
+        "Your shore, {them}. Not for long - I have brought masons.",
+    ],
+    territory_taken => [
+        many_towers && chance(50%) ? "Your ground, {them}? It has my towers on it now. That settles the question.",
+        brittle && chance(50%) ? "You built too little and too thin, {them}. I will show you how it is done.",
+    ] ?? [
+        "This ground was yours, {them}. Now I build on it.",
+        "Your buildings are rubble, {them}. Mine will stand longer.",
+    ],
+    territory_lost => [
+        me.territories > them.territories && chance(50%) ? "One plot, {them}. I hold {me.territories} - and you will find the rest better built.",
+    ] ?? [
+        "You have torn down what held that ground, {them}. I will build it again - stronger.",
+        "Enjoy the rubble, {them}. I know the price of every stone in it.",
+    ],
+    territory_held => [
+        "The walls held, {them}. They always do.",
+        "Did you think I build for show, {them}?",
+        "The design held under load. As intended.",
+    ],
+    title => [
+        "{me}, if you please. The plans have grown, and so has the title.",
+        "The workshop has raised me: I am {me}. The walls are the same.",
+        "{me}. A heavier title, a heavier foundation.",
+    ],
+    epoch_up => [
+        epoch >= epoch.industrial && chance(50%) ? "{epoch}. Steel and concrete - finally walls that deserve the name.",
+        epoch == epoch.middle && chance(60%) ? "{epoch}. Now we build castles.",
+    ] ?? [
+        "{epoch}. New materials, new possibilities.",
+        "A new age: {epoch}. Something can be built with that.",
+        "{epoch}. I have new plans already.",
+    ],
+    enemy_ahead => [
+        "{them} is further along. We build more thoroughly instead.",
+        "Let {them} run ahead. Their foundations will be shallow.",
+    ],
+    winning => [
+        them.kills(me, buildings) < 1 && chance(60%) ? "Not one of my buildings has fallen to you, {them}. Not one.",
+        their_dead && chance(50%) ? "{me.kills(them, units)} of your people have broken on my walls, {them}.",
+    ] ?? [
+        "Our walls hold. {them}'s armies do not.",
+        "The design is working, {them}.",
+        "Every assault costs you more than it costs me.",
+    ],
+    losing => [
+        them.near(me) > 0 ? [
+            "{them}'s soldiers are at our walls. Every hand to the masonry!",
+            "{them}'s troops at our walls, and too few hands to mend them. Hold until they tire!",
+        ],
+        them.kills(me, buildings) > 10 && chance(60%) ? "{them.kills(me, buildings)} buildings torn down by {them}. I remember every single one.",
+    ] ?? [
+        "We must strengthen the defences.",
+        "The walls are crumbling ...",
+        "A flaw in the design. I will find it.",
+    ],
+    desperate => [
+        me.towers >= 3 && chance(60%) ? "{me.towers} towers still stand. Hold them!",
+    ] ?? [
+        "Hold the last wall!",
+        "To the last stone!",
+        "If the wall falls, the workshop falls. Hold!",
+    ],
+    enemy_defeated => [
+        them.betrayals(me) > 0 ? [
+            "{them} has fallen. Whatever is built on broken promises does not last.",
+            "{them} is gone. A traitor's house - I saw the cracks in it the day they broke faith with me.",
+        ],
+        them.kills(me, buildings) > 0 && chance(60%) ? "{them} has fallen. Now I can rebuild in peace what they tore down.",
+    ] ?? [
+        "{them} has fallen. I hope the land will be built on well.",
+        "The structure failed, {them}. Yours, not mine.",
+    ],
+    ally_defeated => [
+        lord == them ? [
+            "My lord {them} has fallen! My oath outlives you - I will rebuild what you held.",
+            "My liege {them} has fallen, but my oath has not. I serve your memory until I fall myself.",
+        ],
+    ] ?? [
+        "We have lost {them}. A hard blow.",
+        "{them} is gone. The wall has a gap in it now.",
+    ],
+    defeated => [
+        "Everything I built ...",
+        "The walls have fallen.",
+        "A flaw I did not see. So be it.",
+    ],
+    surrender => [
+        "Nothing left to build with. I give up, {them}.",
+        "You win, {them}. Build something good here.",
+        "The workshop is closed. I yield.",
+    ],
+    capitulate => [
+        them.kills(me, buildings) > 5 ? [
+            "{them}, you have torn down {them.kills(me, buildings)} of my buildings. Enough. {tribute} if you leave the rest standing.",
+            "Enough, {them}. {them.kills(me, buildings)} of my buildings lie in ruins, and I mean to keep the rest. {tribute} for peace.",
+        ],
+    ] ?? [
+        "{them}, stop. Everything you burn has to be rebuilt. {tribute} if you leave the rest standing.",
+        "{them}, I would rather pay than rebuild. {tribute} - and my walls stay as they are.",
+    ],
+    capitulate_accepted => [
+        "{tribute}, paid. Now let me rebuild in peace.",
+        "The contract is signed, {them}. I will keep my word - and my walls.",
+    ],
+    capitulate_refused => [
+        "Then I build until the last stone falls.",
+        "You refuse? Then the siege continues.",
+    ],
+    all_submitted => [
+        "Every wall in this land now stands for you, {them}.",
+        "The whole plan is yours, {them}. I only built it.",
+    ],
+    other_victory => lord == them ? [
+        "It was well built, {them}. Congratulations.",
+        "The last stone is laid. The land is yours, {them}.",
+    ] : [
+        old_bond && chance(60%) ? "We built this victory together, {them}. Stone by stone.",
+        "Solid work, {them} - side by side.",
+    ],
+    wonder_threat => [
+        "A wonder? Impressive. Sadly also a worthwhile target.",
+        "A fine structure. Let us see how it handles stress.",
+    ],
+    wonder_help => [
+        "A wonder! Masterful work. I will help protect it.",
+        "A great work needs good walls. I am sending some.",
+    ],
+    wonder_nohelp => [
+        "A splendid wonder, {them}. My masons are needed at home.",
+        "I cannot spare the stone, {them}. Guard it yourself.",
+    ],
+    help_land => [
+        "My engineers are on their way. Hold on!",
+        "I am coming, friend! With shovels and soldiers.",
+    ],
+    help_air => "My aircraft are on their way. Look up, {them}.",
+    help_naval => "My ships are coming to your aid.",
+    help_none => [
+        "I cannot leave my walls unmanned.",
+        "No troops to spare, {them}. My own walls come first.",
+    ],
+}

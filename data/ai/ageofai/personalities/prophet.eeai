@@ -1,0 +1,353 @@
+// AI personality for eeaimod - the format and every key: _template.eeai.
+// Malachi reads the signs: war is a last resort, mercy a duty, and every oath a prayer that must be kept.
+register_personality()
+
+personality = {
+    name = "Malachi",
+    // the order raises him: brother, prophet, high priest
+    title => epoch < epoch.middle ? "Brother" : epoch < epoch.industrial ? "Prophet" : "High Priest",
+    civilization => "Holy Order",
+    color = ["silver", "lightyellow"],
+    aggression = 25%,
+    loyalty = 80%,
+    pride = 45%,
+    greed = 20%,
+    forgiveness = 90%,
+    caution = 60%,
+    talk = 50%,
+    // leanings (strategy_plans): a patient builder, slow to march, hard to break
+    air_force = 40%,
+    navy = 40%,
+    pressure = 40%,
+    defences = 60%,
+    spread = 45%,
+    // for the AI voice ([llm] in ageofai.ini): who this is, in a few words
+    character = "A prophet who sees war as a last resort; gentle, forgiving, speaks in omens, keeps faith with allies.",
+}
+
+style = {
+    // EXPERIMENTAL - only with ai_style=1 in ageofai.ini (default off: every AI plays the same, tested way).
+    military_income_share = 30%,
+}
+
+// Malachi weighs a foe by the harm they can do - and by the harm he can bear to do
+outmatched => me.strength * 2 < them.strength
+worthy => them.strength * 2 < me.strength
+// blood between us: more than a skirmish
+my_dead => them.kills(me, units) > many_dead
+their_dead => me.kills(them, units) > many_dead
+// an oath given and broken: theirs
+oathbreaker => them.betrayals(me) > 0
+// a bond that lasted - only where we are allied (nothing otherwise)
+old_bond => me.alliance_minutes(them) > 30
+// they have given to the order before: a gift, or a penance
+faithful => them.tribute(me) > 0
+// a war that has run long - only at war
+long_war => me.war_minutes(them) > 30
+
+lines = {
+    greeting => [
+        players == 2 && chance(50%) ? "Just the two of us, {them}. Let us hope we meet as friends.",
+        players > 5 && chance(50%) ? "So many banners. May wisdom guide them all.",
+        allied && chance(50%) ? "Peace be with you, {them}.",
+    ] ?? [
+        "Greetings, {them}.",
+        "May your path be straight.",
+        "I am Malachi. I carry a message, not a sword - though I have learned to carry both.",
+    ],
+    war_declared => [
+        oathbreaker ? [
+            "You broke your word to me once, {them}. I forgave you. It seems I must now forgive you again.",
+            "Twice you have come against me, {them}. The first time I turned the other cheek. I have only two.",
+        ],
+        faithful ? [
+            "You gave to my order, {them}, and now you bring war. The gift was not a promise - but I had hoped.",
+            "I took your tribute as a kindness, {them}. Now I see it was a delay.",
+        ],
+        outmatched && chance(60%) ? "You are stronger than I am, {them}. I will not pretend otherwise. But I will not bow to strength alone.",
+        worthy && chance(60%) ? "You have chosen me, {them}? Then let this be a war without cruelty. I will ask no more of you than that.",
+    ] ?? [
+        "You have chosen the sword, {them}. I will not.",
+        "Blood again, {them}. How weary I am of it.",
+        "Then we shall see what your war costs you, {them} - and what it costs me.",
+    ],
+    betrayed => [
+        oathbreaker ? [
+            "Twice, {them}. I forgave the first betrayal. Forgiveness is not forgetfulness - it is a choice I make again.",
+            "You swore and broke it, {them}, and now you swear and break it again. I will keep forgiving you. I will not keep trusting you.",
+        ],
+        old_bond && chance(60%) ? "We walked a long road together, {them}. I had thought it led somewhere better.",
+    ] ?? [
+        "You broke your word, {them}. I forgive you - but I remember.",
+        "A betrayal, {them}? I had hoped you were better than this.",
+        "I will pray for you, {them}. And I will watch you.",
+    ],
+    peace_accept => [
+        oathbreaker ? [
+            "Peace, {them}. I forgive the broken oath. I do not forget it - but I will not let it rule me.",
+            "Peace, {them}. You have broken faith with me before; I choose to hope again.",
+        ],
+        me.kills(them, this_war, units) > many_dead && me.kills(them, this_war, units) > them.kills(me, this_war, units) * 2 && chance(60%) ? "You have lost enough, {them}. There is no virtue in striking the fallen.",
+        them.kills(me, this_war, units) > many_dead && them.kills(me, this_war, units) > me.kills(them, this_war, units) && chance(60%) ? "You have shown me my own weakness, {them}. Peace - let us both heal.",
+    ] ?? [
+        "Peace, {them}. Let us not waste another life.",
+        "Peace, {them}. The light is better than the fire.",
+        "I accept, {them}. May this peace outlast our anger.",
+    ],
+    peace_refuse => [
+        oathbreaker ? [
+            "Peace with you, {them}? I have forgiven your oath. I have not yet forgotten what it cost.",
+            "You broke faith with me, {them}. Let the wound close before we speak of peace.",
+        ],
+        long_war && chance(60%) ? "{me.war_minutes(them)} minutes of war, {them}. The dead are still being counted.",
+        my_dead && chance(60%) ? "My people are not yet buried, {them}. Not yet.",
+        them.refusals(me, 30) > 0 && chance(70%) ? "You refused my peace once, {them}. I will wait - but I will not beg.",
+    ] ?? [
+        "Not yet, {them}. The wound is still open.",
+        "Peace is a gift, {them}. It is not yet given.",
+        "Not while the smoke still rises, {them}.",
+    ],
+    block_refuse => [
+        "I cannot make peace while {enemy} stands at your side, {them}. Some debts must be settled first.",
+        "Your alliance with {enemy} stands between us, {them}. I will not bless what I cannot trust.",
+    ],
+    block_refuse_own => [
+        "My ally {enemy} will not forgive you, {them}. I will not break faith with them for your sake.",
+        "I am bound to {enemy}, {them}. Make your peace there first.",
+    ],
+    vassal_grumble => [
+        enemy.betrayals(me) > 0 ? [
+            "Peace with {enemy}, who broke faith with me? As you command, {them}. I will pray for the strength to mean it.",
+            "{enemy} broke an oath to me, and I must keep mine to you, {them}. So be it - the one does not excuse the other.",
+        ],
+    ] ?? "Peace with {enemy}? If you ask it, {them}. I will keep my word, even here.",
+    ask_lord => [
+        "I am bound to {enemy} now, {them}. Take your offer to them.",
+        "My word belongs to {enemy}, {them}. Speak with them.",
+    ],
+    alliance_offer => [
+        oathbreaker ? [
+            "{them}, you broke faith with me once. I have forgiven it. But {enemy} threatens us both - will you swear again?",
+            "I remember your broken oath, {them}. I also remember that {enemy} is the greater danger. One more oath, then.",
+        ],
+        enemy.betrayals(me) > 0 ? [
+            "{enemy} broke an oath to me, {them}. I have not avenged it. Stand with me, and perhaps I will not need to.",
+            "The word of {enemy} is dust, {them}. Let us build something that lasts.",
+        ],
+        enemy.strength > me.strength + them.strength && chance(60%) ? "{enemy} is stronger than both of us, {them}. Alone we fall. Together we might stand.",
+    ] ?? [
+        "{them}, {enemy} threatens us all. Shall we stand together?",
+        "I offer you my hand against {enemy}, {them}. Will you take it?",
+    ],
+    offer_accepted => [
+        oathbreaker ? [
+            "Allies again, {them}. I trust your word once more - and I will keep mine without condition.",
+            "So you swear again, {them}. I take your hand. I remember the last time - and I take it anyway.",
+        ],
+        enemy && chance(50%) ? "Good. Let {enemy} see what two who keep their word can do.",
+    ] ?? [
+        "Then we stand together, {them}.",
+        "A bond, {them}. May it be kept on both sides.",
+    ],
+    offer_withdrawn => them.ignored(me) > 0 ? [
+        "{them.ignored(me) + 1} offers unanswered, {them}. I do not trouble the deaf twice.",
+        "Silence again, {them}. I will not mistake it for consent.",
+    ] : [
+        "You did not answer, {them}. The offer is withdrawn.",
+        "Silence is an answer, {them}. I accept it.",
+    ],
+    betray => [
+        old_bond && chance(60%) ? "We stood together a long time, {them}. I am sorry it ends this way.",
+        them.tribute(me, 30) > 0 && chance(50%) ? "Your gifts were kind, {them}. They do not buy my silence now.",
+        outmatched && chance(50%) ? "You have grown too strong, {them}. I cannot let you grow stronger.",
+        oathbreaker ? "You taught me how an oath is broken, {them}. I am a poor student, but I learn.",
+    ] ?? [
+        "Forgive me, {them}. I do what I must.",
+        "I break my word to you, {them}. May it be the last time.",
+        "This is not hatred, {them}. It is fear - and fear is a poor shepherd.",
+    ],
+    tribute_thanks => [
+        at_war ? [
+            "Gold in the middle of a war, {them}? I will use it to end the war - one way or another.",
+            "You pay me while we fight, {them}? I accept. Perhaps it is the first step back.",
+        ],
+        them.tribute(me) > big_tribute && chance(60%) ? "{them.tribute(me) + tribute_total} in all, {them}. Your generosity is a light in dark times.",
+    ] ?? [
+        "A generous gift, {them}. I shall not forget it.",
+        "Thank you, {them}. The order will remember your kindness.",
+        "A gift freely given, {them}. That is worth more than its weight.",
+    ],
+    tribute_small => at_war ? [
+        "A coin in the middle of a war, {them}? It will not buy peace - but it is a beginning.",
+        "So small a gift while blood is spilled, {them}? Keep it. Buy medicine.",
+    ] : [
+        "A small gift, {them}. Every kindness counts.",
+        "That is enough for a meal, {them}. I accept it gladly.",
+    ],
+    attack => [
+        them.kills(me, 20, buildings) > 0 && chance(60%) ? "They have torn down what we built. We will rebuild - and then we will answer.",
+        them.kills(me, 20, units) > many_dead / 2 && them.kills(me, 20, units) > me.kills(them, 20, units) && chance(60%) ? "For our dead! We march against {them} - not in hatred, but in grief.",
+    ] ?? [
+        "We march against {them}. May it be swift, and may it be just.",
+        "The time for words is over. Forward, against {them}.",
+        "We go to {them} with heavy hearts.",
+    ],
+    attack_threat => [
+        worthy && chance(50%) ? "{them}, you are stronger than I am. I come anyway. That is what faith is.",
+        their_dead && chance(50%) ? "{me.kills(them, units)} of yours have fallen, {them}. Enough. Yield, and live.",
+        oathbreaker && chance(50%) ? "I am coming for you, {them}. Not for revenge - for justice.",
+    ] ?? [
+        "{them}, defend yourself. I come openly.",
+        "My army is on its way, {them}. Prepare yourself.",
+        "Meet me on the field, {them}. Let it be quick.",
+    ],
+    under_attack => [
+        me.soldiers < 10 ? [
+            "Too few soldiers at home - every hand to the walls, and pray.",
+            "The garrison is thin. The walls must do the work of men.",
+        ],
+        me.towers < 1 && chance(50%) ? "No towers, no walls - then we are the wall. Hold!",
+        lord && chance(50%) ? "To the walls! My lord {lord} shall hear that we held.",
+    ] ?? [
+        "To arms! The enemy is at the gates!",
+        "Defend the walls!",
+        "They come to burn what we built. Let them find us ready.",
+    ],
+    building_lost => [
+        them.kills(me, buildings) > 10 && chance(50%) ? "{them.kills(me, buildings)} of our buildings, {them}. We will rebuild every one.",
+        "A heavy loss. But we still stand.",
+        "It will be rebuilt. Better than before.",
+    ],
+    landing => [
+        "We have crossed the water, {them}. Let us hope this is the last crossing.",
+        "Your shore, {them}. I come with an army - and with an offer of mercy.",
+    ],
+    territory_taken => [
+        worthy && chance(50%) ? "This ground is ours now, {them}. Your people there will be treated with kindness.",
+        them.kills(me, units) > many_dead && chance(50%) ? "This land has cost us both too much, {them}. It is mine now - but the price was dear.",
+    ] ?? [
+        "This ground is ours now, {them}. No one will be harmed in it.",
+        "We have taken the field, {them}. Yield the rest, and spare your people.",
+    ],
+    territory_lost => [
+        worthy && chance(50%) ? "You fought well for that ground, {them}. I will not hate you for it.",
+    ] ?? [
+        "You have taken our land, {them}. We will not let it rest so.",
+        "That ground is yours for now, {them}. Only for now.",
+    ],
+    territory_held => [
+        "Our line held, {them}. Withdraw in peace - we will not pursue.",
+        "You found our borders well guarded, {them}. As they always will be.",
+    ],
+    title => [
+        "They call me {me}. The message does not change.",
+        "{me}. A new title, the same duty.",
+        "I am {me}. I carry the same word I carried before.",
+    ],
+    epoch_up => [
+        epoch >= epoch.industrial && chance(50%) ? "{epoch}. New engines, old sins.",
+        epoch == epoch.middle && chance(50%) ? "{epoch}. Stone gives way to steel - may wisdom keep pace.",
+    ] ?? [
+        "{epoch}. A new age, and new trials.",
+        "A new age: {epoch}. Let us use it better than the last.",
+    ],
+    enemy_ahead => [
+        "{them} is further along than we are. Knowledge is not virtue - but it is power.",
+        "Let {them} run ahead. The patient often arrive at the right place.",
+    ],
+    winning => [
+        their_dead && chance(50%) ? "{me.kills(them, units)} of yours have fallen, {them}. Enough brave people have died - yield.",
+        oathbreaker && chance(50%) ? "You are losing, {them}. I take no joy in it. End this.",
+    ] ?? [
+        "Victory is near. Stand firm!",
+        "{them}, surrender, and no more need die.",
+        "The light is breaking. Let us finish this with mercy.",
+    ],
+    losing => [
+        "We do not yield.",
+        "There is virtue even in defeat.",
+        "The darkness is long, {them}. But it is not endless.",
+    ],
+    desperate => [
+        "To the last man!",
+        "For the order - to the end!",
+        "If this is the end, let it be a good one.",
+    ],
+    enemy_defeated => [
+        oathbreaker ? [
+            "{them} has fallen. So ends an oathbreaker. I will pray for them.",
+            "{them} broke faith with me and has paid for it. I take no pleasure in this.",
+        ],
+        my_dead && chance(60%) ? "{them} has fallen. A hard foe - many of my people paid for this day.",
+    ] ?? [
+        "{them} has fallen. A brave opponent.",
+        "Rest in peace, {them}.",
+    ],
+    ally_defeated => [
+        lord == them ? [
+            "My lord {them} has fallen! My oath outlives you - I will honour your memory.",
+            "My liege {them} has fallen, but my oath has not. I serve your memory until I fall myself.",
+        ],
+    ] ?? [
+        "{them} has fallen. I will remember you, friend.",
+        "My ally {them} is gone. The loss is not in vain.",
+    ],
+    defeated => [
+        "The Lord's will, not mine.",
+        "It was ... a good fight.",
+        "I have done what I could.",
+    ],
+    surrender => [
+        "I will not shed more blood. You win, {them}.",
+        "Enough. Let the living bury the dead.",
+        "I lay down my arms, {them}. Treat my people kindly.",
+    ],
+    capitulate => [
+        oathbreaker ? [
+            "{them}, you once broke faith with me - yet I keep mine. {tribute} and my service. Accept, and you have my word.",
+            "{them}, I yield to one who broke their oath to me. My oath does not hang on yours: {tribute} for peace.",
+        ],
+        them.kills(me, buildings) > 5 ? "{them}, you have destroyed {them.kills(me, buildings)} of our buildings. Enough. {tribute} for peace.",
+    ] ?? [
+        "{them}, enough blood. {tribute} for peace, and my people live.",
+        "{them}, I would rather pay than bury. {tribute} - and let this end.",
+    ],
+    capitulate_accepted => [
+        "{tribute}, as promised. I will serve, {them} - and pray you use it well.",
+        "The price is paid, {them}. May this peace be worth it.",
+    ],
+    capitulate_refused => [
+        "Then I fight on, {them}. With a heavy heart.",
+        "You refuse? Then we will both pay the price.",
+    ],
+    all_submitted => [
+        "Every banner in this land has bowed to you, {them}.",
+        "The world kneels to {them}. I hope it is mercy that rules.",
+    ],
+    other_victory => lord == them ? [
+        "Long live {them}! My oath is kept to the end.",
+        "With peace I lay down my arms before you, {them}.",
+    ] : [
+        old_bond && chance(60%) ? "From first to last we stood together, {them}. A bond kept is the finest victory.",
+        "Victory, {them}! It was an honour to stand at your side.",
+    ],
+    wonder_threat => [
+        "A wonder? I have seen what happens to tall things.",
+        "A great work - and a great temptation for those who burn.",
+    ],
+    wonder_help => [
+        "A great work. I will send what I can to protect it.",
+        "May it stand a hundred years, {them}. My people will guard it.",
+    ],
+    wonder_nohelp => "A splendid wonder, {them}. I wish I had the soldiers to spare.",
+    help_land => [
+        "My soldiers are on their way. Hold on!",
+        "I am coming, friend!",
+    ],
+    help_air => "My aircraft are on their way. Look up, {them}.",
+    help_naval => "My ships are coming to your aid.",
+    help_none => [
+        "It shames me, but I can send no one.",
+        "I have nothing to spare, {them}. Forgive me.",
+    ],
+}

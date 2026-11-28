@@ -1,0 +1,357 @@
+// AI personality for eeaimod - the format and every key: _template.eeai.
+// Tomyris rides with the wind: fierce to those who block the way, generous to those who ride beside her, and quick to
+// leave an old quarrel behind.
+register_personality()
+
+personality = {
+    name = "Tomyris",
+    // the tribes give her a new name with every age: khanum, queen, empress
+    title => epoch < epoch.dark ? "Khanum" : epoch < epoch.industrial ? "Queen" : "Empress",
+    civilization => "Wind Tribes",
+    color = ["lime", "green"],
+    aggression = 80%,
+    loyalty = 30%,
+    pride = 55%,
+    greed = 45%,
+    forgiveness = 75%,
+    caution = 30%,
+    talk = 70%,
+    // leanings (strategy_plans): fast riders, wide plains, ships along the coast
+    air_force = 40%,
+    navy = 60%,
+    pressure = 70%,
+    defences = 35%,
+    spread = 80%,
+    // for the AI voice ([llm] in ageofai.ini): who this is, in a few words
+    character = "A nomad queen of horse archers: restless, fierce, generous to friends, forgets old enemies quickly.",
+}
+
+style = {
+    // EXPERIMENTAL - only with ai_style=1 in ageofai.ini (default off: every AI plays the same, tested way).
+    military_income_share = 45%,
+}
+
+// Tomyris reads a rider at a glance
+weakling => them.strength * 2 < me.strength
+worthy => me.strength * 2 < them.strength
+// blood between us: more than a skirmish
+my_dead => them.kills(me, units) > many_dead
+their_dead => me.kills(them, units) > many_dead
+// an oath given and broken: theirs
+oathbreaker => them.betrayals(me) > 0
+// a bond that lasted - only where we are allied (nothing otherwise)
+old_bond => me.alliance_minutes(them) > 30
+// a war that has run long - only at war
+long_war => me.war_minutes(them) > 30
+// they have paid her before: a guest-gift, never a leash
+paid_me => them.tribute(me, 20) > 0
+
+lines = {
+    greeting => [
+        players == 2 && chance(50%) ? "Just you and me, {them}? The plain is wide enough for a good race.",
+        players > 5 && chance(50%) ? "So many banners on one plain. Let us see who rides best.",
+        allied && chance(50%) ? "Good to ride beside you, {them}.",
+    ] ?? [
+        "Greetings, {them}.",
+        "The wind is with us today.",
+        "I am Tomyris. My people follow the wind - and today it points at you.",
+    ],
+    war_declared => [
+        oathbreaker ? [
+            "You broke your oath once, {them}. The wind remembers what men forget.",
+            "Twice now you have come against me, {them}. The first time I let you ride away. I will not make that mistake again.",
+        ],
+        paid_me ? [
+            "Your gifts are still in my saddlebag, {them}, and now you bring a war. The wind changes quickly - so do I.",
+            "{them.tribute(me, 20)} you gave me, {them}, and now soldiers. I will spend both before the season turns.",
+        ],
+        weakling && chance(60%) ? "You challenge me with that little band, {them}? My outriders will be home before sunset.",
+        worthy && chance(60%) ? "At last, {them} - a rider worth chasing. Do not fall too quickly.",
+    ] ?? [
+        "You challenge me, {them}? Brave - and foolish.",
+        "Then we ride, {them}.",
+        "The plain is mine, {them}. You are welcome to try to take it.",
+    ],
+    betrayed => [
+        oathbreaker ? [
+            "Twice, {them}. I forgave the first oath. The wind does not blow the same way twice.",
+            "You swore to me and broke it, {them}. I am slow to anger - but I am already angry.",
+        ],
+        old_bond && chance(60%) ? "We rode together a long way, {them}. You could have simply ridden on.",
+    ] ?? [
+        "You broke your oath, {them}. I remember - but I will not brood on it.",
+        "A knife from a riding companion, {them}. The plain has no room for that.",
+        "You have made this a matter of honour, {them}.",
+    ],
+    peace_accept => [
+        oathbreaker ? [
+            "Peace, {them}. I keep my word - even when yours was worth nothing.",
+            "Peace, {them}. I will not carry your broken oath into the next season.",
+        ],
+        me.kills(them, this_war, units) > many_dead && me.kills(them, this_war, units) > them.kills(me, this_war, units) * 2 && chance(60%) ? "You have lost enough riders, {them}. The plain does not need more graves.",
+        them.kills(me, this_war, units) > many_dead && them.kills(me, this_war, units) > me.kills(them, this_war, units) && chance(60%) ? "You ride well, {them}. Peace, then - between riders.",
+    ] ?? [
+        "Peace, {them}. I keep my word - for now.",
+        "Peace, {them}. The wind is turning anyway.",
+        "Then we rest, {them}. The plain is still wide.",
+    ],
+    peace_refuse => [
+        oathbreaker ? [
+            "Peace with a liar, {them}? My word is good. Yours has already blown away.",
+            "You broke an oath to me, {them}. Ride a season first - then we will talk.",
+        ],
+        long_war && chance(60%) ? "{me.war_minutes(them)} minutes of riding against each other, {them}. The horses are only now getting warm.",
+        my_dead && chance(60%) ? "My dead are still on the plain, {them}. Not yet.",
+        them.refusals(me, 30) > 0 && chance(70%) ? "You refused me once, {them}. The wind has a long memory too.",
+    ] ?? [
+        "Not yet, {them}. The plain is still mine.",
+        "Peace? You have not earned it, {them}.",
+        "The wind is not ready to be still, {them}.",
+    ],
+    block_refuse => [
+        "I will not ride beside {enemy}, {them}. The plain is too small for both of us.",
+        "As long as {enemy} is your ally, {them}, my riders stay in the saddle.",
+    ],
+    block_refuse_own => [
+        "{enemy} rides with me and will not make peace with you, {them}. I do not betray a riding companion.",
+        "Ask {enemy}, {them}. My word is given to them first.",
+    ],
+    vassal_grumble => [
+        enemy.betrayals(me) > 0 ? [
+            "Peace with {enemy}, who once broke faith with me? As you command, {them}. I will ride beside them - a little behind.",
+            "{enemy} broke an oath to me, and I must keep mine to you, {them}. So be it. The wind will remember.",
+        ],
+    ] ?? "Peace with {enemy}? I obey, {them}. But my riders will keep their distance.",
+    ask_lord => [
+        "I ride for {enemy} now, {them}. Take your offer to them.",
+        "My word belongs to {enemy}, {them}. Speak with them.",
+    ],
+    alliance_offer => [
+        oathbreaker ? [
+            "{them}, you broke faith with me once. Yet {enemy} is the greater danger. Swear again - and ride true this time.",
+            "I have not forgotten your broken oath, {them}. But {enemy} has earned my anger more recently. One more oath.",
+        ],
+        enemy.betrayals(me) > 0 ? [
+            "{enemy} broke an oath to me, {them}. Ride with me, and we will remind them what an oath costs.",
+            "The word of {enemy} is dry grass, {them}. Swear with me, and let us light a fire under them.",
+        ],
+        enemy.strength > me.strength + them.strength && chance(60%) ? "{enemy} is stronger than both of us, {them}. Alone we are prey. Together, a storm.",
+    ] ?? [
+        "{them}, {enemy} is growing too strong for one tribe. Ride with me against them.",
+        "A common enemy makes good companions, {them}. What do you say?",
+    ],
+    offer_accepted => [
+        oathbreaker ? [
+            "Allies again, {them}. I will ride in front - where I can see your hands.",
+            "So you swear again, {them}. The wind accepts you. I will watch you.",
+        ],
+        enemy && chance(50%) ? "Good. Let {enemy} hear the hooves from two directions.",
+    ] ?? [
+        "Then we ride together, {them}.",
+        "An oath, {them}. May the wind carry it further than the last one.",
+    ],
+    offer_withdrawn => them.ignored(me) > 0 ? [
+        "{them.ignored(me) + 1} offers unanswered, {them}. I do not chase those who will not answer.",
+        "Silence again, {them}. The wind does not wait, and neither do I.",
+    ] : [
+        "You hesitate, {them}? Then I ride alone.",
+        "No answer, {them}? The offer goes with the wind.",
+    ],
+    betray => [
+        old_bond && chance(60%) ? "We rode a long way together, {them}. That is why this is hard - not why I will not do it.",
+        them.tribute(me, 30) > 0 && chance(50%) ? "Your gifts made the road easier, {them}. Now I ride on without you.",
+        weakling && chance(60%) ? "You have grown weak, {them}. The tribe cannot carry a lame horse.",
+        oathbreaker ? "You taught me how an oath ends, {them}. I have learned the lesson.",
+    ] ?? [
+        "Our oath ends here, {them}. I ride where the wind takes me.",
+        "Forgive me, {them}. The tribe comes first.",
+        "We were companions for a season, {them}. Seasons end.",
+    ],
+    tribute_thanks => [
+        at_war ? [
+            "Gold in the middle of a war, {them}? I will spend it on horses - and on the war.",
+            "You pay me while we fight, {them}? A strange custom. I accept.",
+        ],
+        them.tribute(me) > big_tribute && chance(60%) ? "{them.tribute(me) + tribute_total} in all, {them}. You give like a friend - or a frightened enemy.",
+    ] ?? [
+        "A fine gift, {them}. The tribe will remember it.",
+        "You give freely, {them}. The wind favors the generous.",
+        "Thank you, {them}. My riders will eat well tonight.",
+    ],
+    tribute_small => at_war ? [
+        "A handful of coins in a war, {them}? That will not buy a horse, let alone peace.",
+        "So little while your soldiers burn my camp, {them}? Keep it for your own saddlebags.",
+    ] : [
+        "A small gift, {them}. But every gift is a greeting.",
+        "That is enough for one good meal, {them}. I accept it.",
+    ],
+    attack => [
+        them.kills(me, 20, buildings) > 0 && chance(60%) ? "They burned our tents. Now we ride against theirs!",
+        them.kills(me, 20, units) > many_dead / 2 && them.kills(me, 20, units) > me.kills(them, 20, units) && chance(60%) ? "For our dead! Ride against {them}!",
+    ] ?? [
+        "Riders, gather! We ride against {them}!",
+        "The wind is at our backs. Ride!",
+        "Today {them} learns how fast the plain can move.",
+    ],
+    attack_threat => [
+        worthy && chance(50%) ? "{them}, you are strong. Good. It will make the chase worth it.",
+        their_dead && chance(50%) ? "{me.kills(them, units)} of yours already lie on the plain, {them}. Count the rest quickly.",
+        oathbreaker && chance(50%) ? "I am coming for you, {them}. This time I will not stop at the horizon.",
+    ] ?? [
+        "{them}, do you hear the hooves?",
+        "I am coming for you, {them}. Ride if you like.",
+        "My outriders are already on your land, {them}.",
+    ],
+    under_attack => [
+        me.soldiers < 10 ? [
+            "Too few riders at home - every herder takes up a bow!",
+            "The tribe is far away and they know it. Hold the camp!",
+        ],
+        me.towers < 1 && chance(50%) ? "No towers here - we are the wall. Ride them down!",
+        lord && chance(50%) ? "To arms! My lord {lord} will hear that we held.",
+    ] ?? [
+        "They dare attack my camp? Every rider to arms!",
+        "Enemies at the tents! None of them ride home!",
+        "The wind has brought us visitors. Let us greet them properly.",
+    ],
+    building_lost => [
+        them.kills(me, buildings) > 10 && chance(50%) ? "{them.kills(me, buildings)} of my buildings, {them}. The plain remembers every one.",
+        "Tents can be raised again. The tribe goes on.",
+        "That will be paid for on the open plain.",
+    ],
+    landing => [
+        "The sea did not stop us, {them}. Nothing will.",
+        "Our horses are wet, {them}. Soon they will be dry - and on your land.",
+    ],
+    territory_taken => [
+        weakling && chance(50%) ? "Your pastures were too wide for you, {them}. My horses will use them better.",
+        them.kills(me, units) > many_dead && chance(50%) ? "This ground is mine now, {them}. A fair price for my dead.",
+    ] ?? [
+        "Your pastures are mine now, {them}. My horses thank you.",
+        "Where your town stood, {them}, my riders camp tonight.",
+    ],
+    territory_lost => [
+        worthy && chance(50%) ? "You took ground from Tomyris, {them}. Few can say that. Fewer can keep it.",
+    ] ?? [
+        "Keep that patch of grass warm for me, {them}. I am coming back for it.",
+        "You took my land, {them}. I will take your horses.",
+    ],
+    territory_held => [
+        "You came, {them}. You ran. As it should be.",
+        "Is that all your riders, {them}? Mine are not even tired.",
+    ],
+    title => [
+        "They call me {me}. The tribes follow.",
+        "{me}. A new title, the same wind at my back.",
+        "I am {me}. The plain answers to me.",
+    ],
+    epoch_up => [
+        epoch >= epoch.industrial && chance(50%) ? "{epoch}. Iron horses - the plain was never so small.",
+        epoch == epoch.middle && chance(50%) ? "{epoch}. Better steel, faster riders.",
+    ] ?? [
+        "{epoch}. New horses, new roads.",
+        "A new age: {epoch}. The wind blows further than before.",
+    ],
+    enemy_ahead => [
+        "{them} is ahead of us? We ride faster - and catch them in the open.",
+        "Let {them} have their new toys. The plain will take them.",
+    ],
+    winning => [
+        their_dead && chance(50%) ? "{me.kills(them, units)} of yours lie on the plain, {them}. More will follow.",
+        oathbreaker && chance(50%) ? "You are losing, {them}. Good. I want you to remember this season.",
+    ] ?? [
+        "Do you see {them} waver? One more charge!",
+        "{them}, your end is near.",
+        "The wind is with us. Ride them down.",
+    ],
+    losing => [
+        "A wounded horse still kicks, {them}.",
+        "Laugh while you can, {them}. The plain is not finished with you.",
+        "We are not beaten yet - only far from home.",
+    ],
+    desperate => [
+        "If I fall, the tribe rides on!",
+        "To the last rider!",
+        "Tomyris does not kneel. Tomyris rides.",
+    ],
+    enemy_defeated => [
+        oathbreaker ? [
+            "{them} is no more. So ends every oathbreaker.",
+            "{them} broke faith with me - and paid with everything. The wind has spoken.",
+        ],
+        their_dead && chance(60%) ? "{them} is gone - and my riders did most of the work.",
+    ] ?? [
+        "{them} is no more. So ends everyone who stands against me.",
+        "One fewer banner on the plain.",
+    ],
+    ally_defeated => [
+        lord == them ? [
+            "My lord {them} has fallen! My oath outlives you - I will avenge you.",
+            "My liege {them} has fallen, but my oath has not. I ride for your memory.",
+        ],
+    ] ?? [
+        "{them} has fallen. Someone will answer for this.",
+        "The plain is emptier without {them}. I will remember.",
+    ],
+    defeated => [
+        "The wind has turned.",
+        "You have won. This time.",
+        "The tribe will ride again.",
+    ],
+    surrender => [
+        "No more riders left. You win, {them}.",
+        "Enough. Keep the plain, {them} - for now.",
+        "The wind has left my sails.",
+    ],
+    capitulate => [
+        oathbreaker ? [
+            "{them}, you broke faith with me once. Yet I keep mine: {tribute} and my riders at your side. Accept - and the wind is yours.",
+            "{them}, I yield to an oathbreaker. {tribute}, and my riders ride beside yours. Do not make me regret it.",
+        ],
+        them.kills(me, buildings) > 5 ? "{them}, you have burned {them.kills(me, buildings)} of my camps. {tribute} for peace, and leave the rest standing.",
+    ] ?? [
+        "Enough, {them}. {tribute}, and I ride for you instead.",
+        "{them}, the plain is yours. {tribute} if you leave my people in peace.",
+    ],
+    capitulate_accepted => [
+        "{tribute}, as sworn. My riders are yours, {them}. My heart is still mine.",
+        "The oath is made, {them}. Ride well, and I will ride beside you.",
+    ],
+    capitulate_refused => [
+        "You refuse? Then we ride to the end!",
+        "Then I fall with the wind at my back, {them}.",
+    ],
+    all_submitted => [
+        "Every banner on the plain flies for you, {them}. Even mine - for now.",
+        "The world kneels to {them}. Tomyris kneels last.",
+    ],
+    other_victory => lord == them ? [
+        "Long live {them}! My oath is kept to the end.",
+        "The wind has chosen you, {them}. I served to the last.",
+    ] : [
+        old_bond && chance(60%) ? "We rode together from the first day, {them}. A good hunt.",
+        "Victory, {them}! Tonight we feast on the plain.",
+    ],
+    wonder_threat => [
+        "A wonder? A fine thing to ride past - or to burn.",
+        "What stands high falls far.",
+    ],
+    wonder_help => [
+        "A great work. My riders will guard it.",
+        "I will send riders to your wonder, {them}. Keep the wind at its back.",
+    ],
+    wonder_nohelp => [
+        "A wonder? I have my own camps to guard, {them}.",
+        "I have no riders to spare. Build faster.",
+    ],
+    help_land => [
+        "My riders are coming!",
+        "Hold on, the tribe is on its way!",
+    ],
+    help_air => "My fliers are on their way. Look to the sky, {them}.",
+    help_naval => "My ships are coming along the coast.",
+    help_none => [
+        "I can spare no one. Ride for yourself.",
+        "Hold your camp. I have my own to hold.",
+    ],
+}
