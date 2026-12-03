@@ -24,6 +24,10 @@ use crate::gx::surface::SurfaceId;
 /// has finished it, and nothing else bounds them: on WARP the CPU outran the GPU until DX12's shader-visible sampler
 /// heap (2048 descriptors, one per live bind group) was full.
 const MAX_SUBMISSIONS_IN_FLIGHT: usize = 8;
+/// Texture bytes written (`write_texture`) since the last submission past which they are submitted and waited for: each
+/// write keeps a staging copy until a submission has finished, and a loading screen (an epoch's textures, 4K BC7 with
+/// material maps) writes for seconds with no frame submitted (private bytes up to 13 GB before this).
+const STAGED_FLUSH_BYTES: u64 = 256 << 20;
 /// Presented frames the GPU may be behind by before a present waits for the oldest one's work (DXGI's frame latency).
 const MAX_FRAMES_IN_FLIGHT: usize = 2;
 /// How long a wait for the GPU polls before it gives up (and says so).
@@ -164,6 +168,8 @@ pub struct WgpuBackend {
     wait_timed_out: bool,
     /// `get_current_texture` errors logged (the first 8)
     acquire_errors_logged: u32,
+    /// texture bytes written since the last submission ([`STAGED_FLUSH_BYTES`])
+    staged_bytes: u64,
 }
 
 impl WgpuBackend {
@@ -427,6 +433,7 @@ impl WgpuBackend {
             view_formats: &[],
         });
         let block = image.block_bytes();
+        let mut written = 0u64;
         for (i, level) in image.levels.iter().enumerate() {
             let (w, h) = ((width >> i).max(1), (height >> i).max(1));
             let (bw, bh) = (w.div_ceil(4), h.div_ceil(4));
@@ -459,8 +466,27 @@ impl WgpuBackend {
                 TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bw * block), rows_per_image: Some(bh) },
                 Extent3d { width: bw * 4, height: bh * 4, depth_or_array_layers: 1 },
             );
+            written += data.len() as u64;
         }
+        self.staged(written);
         texture
+    }
+
+    /// `bytes` more written to textures: past [`STAGED_FLUSH_BYTES`] the writes are submitted and waited for, which
+    /// frees their staging copies.
+    fn staged(&mut self, bytes: u64) {
+        self.staged_bytes += bytes;
+        if self.staged_bytes < STAGED_FLUSH_BYTES {
+            return;
+        }
+        self.staged_bytes = 0;
+        let queue = &self.core().queue;
+        queue.submit(std::iter::empty());
+        let done = Arc::new(AtomicBool::new(false));
+        let signal = done.clone();
+        queue.on_submitted_work_done(move || signal.store(true, Ordering::SeqCst));
+        self.in_flight.push_back(done.clone());
+        self.wait_for(&done);
     }
 }
 
@@ -729,6 +755,7 @@ impl crate::gx::gx::Backend for WgpuBackend {
             TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) },
             Extent3d { width, height, depth_or_array_layers: 1 },
         );
+        self.staged(bgra.len() as u64);
     }
 
     fn read_texture(&mut self, id: SurfaceId, width: u32, height: u32) -> ReadBack {
@@ -819,6 +846,7 @@ impl crate::gx::gx::Backend for WgpuBackend {
         self.pass = None;
         self.pass_pipeline = None;
         if let Some(encoder) = self.encoder.take() {
+            self.staged_bytes = 0;
             let queue = &self.core().queue;
             queue.submit(Some(encoder.finish()));
             let done = Arc::new(AtomicBool::new(false));
