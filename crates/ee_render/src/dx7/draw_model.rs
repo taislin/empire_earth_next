@@ -7,6 +7,7 @@
 #![allow(clippy::unnecessary_cast)]
 
 use core::ffi::c_void;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::dx7::draw::*;
 use crate::dx7::vertex::{float_to_long, Dx7StdColorVertex, Dx7Vertex};
@@ -92,6 +93,36 @@ pub trait ModelHost: DrawHost {
     /// `GetVertexArray(frame)`'s vertex memory (standard or coloured by the model's vertex type).
     fn frame_vertices(&mut self, model: Handle, frame: u32) -> *const c_void;
     fn sub_model(&mut self, model: Handle, index: u32) -> Handle;
+}
+
+/// The unit being drawn: its wheels' turn as a fraction of a whole one (`f32` bits; 0 when none), for its moving tracks.
+static TRACK_TURN: AtomicU32 = AtomicU32::new(0);
+
+/// A MOVING TRACK (the rebuilt models' tracks, pilot unit_kit.py): a vertex whose texture coordinate u is 100 + N + u
+/// lies on a track's strip of links, N links to one turn of the vehicle's wheels, a link 1/256 of the picture along u.
+/// The strip runs on with the wheels (`turn`, the first wheel's turn as a fraction of a whole one): u becomes its
+/// fraction plus `frac(turn x N) / 256`. Diverges from the original (which had no such models); the Age-of-AI DLL of the
+/// same models did it in its vertex shader.
+pub fn set_track_turn(turn: f32) {
+    TRACK_TURN.store(turn.to_bits(), Ordering::Relaxed);
+}
+
+fn track_u(u: f32, turn: f32) -> f32 {
+    let strip = u.floor();
+    let links = strip - 100.0;
+    let run = turn * links;
+    u - strip + (run - run.floor()) / 256.0
+}
+
+/// The moving tracks among `count` vertices made for the draw ([`set_track_turn`]).
+unsafe fn run_tracks(out: *mut Dx7StdColorVertex, count: u32) {
+    let turn = f32::from_bits(TRACK_TURN.load(Ordering::Relaxed));
+    for i in 0..count as usize {
+        let v = unsafe { &mut *out.add(i) };
+        if v.tu >= 100.0 {
+            v.tu = track_u(v.tu, turn);
+        }
+    }
 }
 
 unsafe fn white_copy(source: *const Dx7Vertex, count: u32, out: *mut Dx7StdColorVertex) {
@@ -291,6 +322,7 @@ pub fn draw_model_hierarchy(
             let locked = h.lock_vb(material.vertex_length);
             let buffer = unsafe { locked.add(h.vb_position() as usize) };
             copy_material_vertices(h, model, &info, material.vertex_start, material.vertex_length, buffer);
+            unsafe { run_tracks(buffer, material.vertex_length) };
             result = h.unlock_vb();
             let start = h.vb_position();
             let first_index = unsafe { indices.add(material.polygon_start as usize * 3) };
@@ -715,6 +747,25 @@ mod tests {
         let r = draw_3d_line(&mut h, &pts, T1M as Handle, 0.0, false, &vp());
         finish(&mut h, r);
         check(h, "line3d_short");
+    }
+
+    #[test]
+    fn tracks_run_with_the_wheels() {
+        // 12 links a turn: a quarter turn runs 3 links, whole links wrap to none
+        assert!((track_u(112.25, 0.0) - 0.25).abs() < 1e-6);
+        assert!((track_u(112.25, 1.0 / 24.0) - (0.25 + 0.5 / 256.0)).abs() < 1e-5);
+        assert!((track_u(112.25, 0.25) - 0.25).abs() < 1e-5);
+        assert!((track_u(112.25, 0.3) - (0.25 + 0.6 / 256.0)).abs() < 1e-4);
+        // an ordinary coordinate is left alone
+        let mut v = [cv(1.0)];
+        v[0].tu = 3.5;
+        set_track_turn(0.4);
+        unsafe { run_tracks(v.as_mut_ptr(), 1) };
+        assert_eq!(v[0].tu, 3.5);
+        v[0].tu = 108.5;
+        unsafe { run_tracks(v.as_mut_ptr(), 1) };
+        set_track_turn(0.0);
+        assert!((v[0].tu - (0.5 + 0.2 / 256.0)).abs() < 1e-4);
     }
 
     #[test]
