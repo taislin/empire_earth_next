@@ -11,6 +11,7 @@ use std::sync::Arc;
 use wgpu::*;
 
 use crate::gx::abi::*;
+use crate::gx::compressed::CompressedImage;
 use crate::gx::gx::{self, BlitDraw, BlitTarget, DrawCall, ReadBack, RingKind, StartConfig, StartError, SwapCaps};
 use crate::gx::gx::{INDEX_RING_SIZE, UNIFORM_BINDING, UNIFORM_RING_SIZE, VERTEX_RING_SIZE};
 use crate::gx::keys::{self, BlitMode, SamplerDesc};
@@ -120,6 +121,8 @@ struct GpuSurface {
     texture: Option<Texture>,
     view: Option<TextureView>,
     target_view: Option<TextureView>,
+    /// the material map (binding 3), when the texture has one
+    material: Option<(Texture, TextureView)>,
     groups: HashMap<u32, BindGroup>,
     swap: Option<wgpu::Surface<'static>>,
     frame: Option<SurfaceTexture>,
@@ -142,6 +145,8 @@ struct Core {
     samplers: HashMap<u32, Sampler>,
     white_view: TextureView,
     white_groups: HashMap<u32, BindGroup>,
+    /// no material map: alpha 0, the shader's "none"
+    no_material_view: TextureView,
 }
 
 #[derive(Default)]
@@ -183,17 +188,20 @@ impl WgpuBackend {
 
     fn group(&mut self, texture: Option<SurfaceId>, sampler_key: u32) -> BindGroup {
         let mut view = None;
+        let mut material = None;
         if let Some(id) = texture {
             if let Some(found) = self.slot(id).groups.get(&sampler_key) {
                 return found.clone();
             }
             view = self.slot(id).view.clone();
+            material = self.slot(id).material.as_ref().map(|(_, v)| v.clone());
         } else if let Some(found) = self.core().white_groups.get(&sampler_key) {
             return found.clone();
         }
         let sampler = self.sampler(sampler_key);
         let core = self.core();
         let view = view.unwrap_or_else(|| core.white_view.clone());
+        let material = material.unwrap_or_else(|| core.no_material_view.clone());
         let group = core.device.create_bind_group(&BindGroupDescriptor {
             label: None,
             layout: &core.layout,
@@ -208,6 +216,7 @@ impl WgpuBackend {
                 },
                 BindGroupEntry { binding: 1, resource: BindingResource::TextureView(&view) },
                 BindGroupEntry { binding: 2, resource: BindingResource::Sampler(&sampler) },
+                BindGroupEntry { binding: 3, resource: BindingResource::TextureView(&material) },
             ],
         });
         match texture {
@@ -400,6 +409,61 @@ fn create_ring(device: &Device, size: u64, usage: BufferUsages) -> Buffer {
     })
 }
 
+impl WgpuBackend {
+    /// A texture of `image`'s format and levels, every level written (the blocks of the physical, 4-aligned size).
+    fn upload_compressed(&mut self, image: &CompressedImage) -> Texture {
+        let core = self.core();
+        // the GPU wants the largest level a multiple of the block: a file's odd size keeps its levels to that
+        let (width, height) = (image.width & !3, image.height & !3);
+        let (width, height) = (width.max(4), height.max(4));
+        let texture = core.device.create_texture(&TextureDescriptor {
+            label: None,
+            size: Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: image.levels.len() as u32,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: image.format,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let block = image.block_bytes();
+        for (i, level) in image.levels.iter().enumerate() {
+            let (w, h) = ((width >> i).max(1), (height >> i).max(1));
+            let (bw, bh) = (w.div_ceil(4), h.div_ceil(4));
+            let needed = (bw * bh * block) as usize;
+            let file_bw = (image.width >> i).max(1).div_ceil(4);
+            if level.len() < needed || file_bw < bw {
+                break;
+            }
+            // the file's rows may be wider than the GPU's (an odd size cut down): copy row by row of blocks
+            let rows: Vec<u8>;
+            let data = if file_bw == bw {
+                &level[..needed]
+            } else {
+                rows = (0..bh as usize)
+                    .flat_map(|r| {
+                        let start = r * (file_bw * block) as usize;
+                        level[start..start + (bw * block) as usize].iter().copied()
+                    })
+                    .collect();
+                &rows[..]
+            };
+            core.queue.write_texture(
+                TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: i as u32,
+                    origin: Origin3d::ZERO,
+                    aspect: TextureAspect::All,
+                },
+                data,
+                TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bw * block), rows_per_image: Some(bh) },
+                Extent3d { width: bw * 4, height: bh * 4, depth_or_array_layers: 1 },
+            );
+        }
+        texture
+    }
+}
+
 impl crate::gx::gx::Backend for WgpuBackend {
     fn start(&mut self, config: &StartConfig) -> Result<gx::AdapterInfo, StartError> {
         let instance = Instance::new(&InstanceDescriptor {
@@ -426,10 +490,13 @@ impl crate::gx::gx::Backend for WgpuBackend {
         }
         let adapter = adapter.ok_or(StartError::NoAdapter)?;
         let limits = base_limits(&adapter.limits());
+        // block-compressed textures (.dds, crate::gx::compressed) where the GPU samples them
+        let bc = adapter.features().contains(Features::TEXTURE_COMPRESSION_BC);
+        crate::gx::compressed::set_bc_supported(bc);
         let (device, queue) = block_on(adapter.request_device(
             &DeviceDescriptor {
                 label: None,
-                required_features: Features::empty(),
+                required_features: if bc { Features::TEXTURE_COMPRESSION_BC } else { Features::empty() },
                 required_limits: limits,
                 memory_hints: MemoryHints::default(),
             },
@@ -479,6 +546,16 @@ impl crate::gx::gx::Backend for WgpuBackend {
                     ty: BindingType::Sampler(SamplerBindingType::Filtering),
                     count: None,
                 },
+                BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
@@ -502,6 +579,28 @@ impl crate::gx::gx::Backend for WgpuBackend {
             view_formats: &[],
         });
         let white_view = white.create_view(&TextureViewDescriptor::default());
+        let no_material = device.create_texture(&TextureDescriptor {
+            label: None,
+            size: Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let no_material_view = no_material.create_view(&TextureViewDescriptor::default());
+        queue.write_texture(
+            TexelCopyTextureInfo {
+                texture: &no_material,
+                mip_level: 0,
+                origin: Origin3d::ZERO,
+                aspect: TextureAspect::All,
+            },
+            &[128, 128, 0, 0],
+            TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4), rows_per_image: Some(1) },
+            Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        );
         queue.write_texture(
             TexelCopyTextureInfo { texture: &white, mip_level: 0, origin: Origin3d::ZERO, aspect: TextureAspect::All },
             &WHITE,
@@ -524,6 +623,7 @@ impl crate::gx::gx::Backend for WgpuBackend {
             samplers: HashMap::new(),
             white_view,
             white_groups: HashMap::new(),
+            no_material_view,
         });
         Ok(gx::AdapterInfo {
             name: info.name.clone(),
@@ -573,6 +673,31 @@ impl crate::gx::gx::Backend for WgpuBackend {
         slot.view = Some(view);
         slot.target_view = Some(target_view);
         true
+    }
+
+    fn create_compressed(&mut self, id: SurfaceId, image: &CompressedImage) -> bool {
+        if !crate::gx::compressed::bc_supported() || image.levels.is_empty() {
+            return false;
+        }
+        let texture = self.upload_compressed(image);
+        let view = texture.create_view(&TextureViewDescriptor::default());
+        let slot = self.slot(id);
+        slot.texture = Some(texture);
+        slot.view = Some(view);
+        slot.target_view = None;
+        slot.groups.clear();
+        true
+    }
+
+    fn set_material(&mut self, id: SurfaceId, image: &CompressedImage) {
+        if !crate::gx::compressed::bc_supported() || image.levels.is_empty() {
+            return;
+        }
+        let texture = self.upload_compressed(image);
+        let view = texture.create_view(&TextureViewDescriptor::default());
+        let slot = self.slot(id);
+        slot.material = Some((texture, view));
+        slot.groups.clear();
     }
 
     fn release_surface(&mut self, id: SurfaceId) {

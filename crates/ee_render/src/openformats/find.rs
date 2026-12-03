@@ -14,7 +14,9 @@ use crate::ge::model_store::{CemModel, SharedFrames};
 
 use crate::openformats::gltf_to_model;
 use ee_base::png::png_to_texture;
-use ee_base::png::PngTexture;
+use ee_base::png::{PngFrame, PngTexture};
+
+use crate::gx::compressed::{self, CompressedImage, GpuPayload};
 
 /// The calls the lookups make on the path and its files. `obj` the path or a file (`FSFileSpec*`).
 #[repr(u32)]
@@ -206,8 +208,40 @@ pub unsafe fn ee_of_find_texture(
     let name = unsafe { CStr::from_ptr(name) }.to_bytes();
     // SAFETY: the caller's contract
     unsafe { *out = std::ptr::null_mut() };
-    let mut first = name.to_vec();
-    first.extend_from_slice(b".png");
+    let with = |suffix: &[u8]| -> Vec<u8> { [name, suffix].concat() };
+    let dds = |file: &[u8]| -> Option<CompressedImage> {
+        if !compressed::bc_supported() {
+            return None;
+        }
+        let bytes = p.read(file)?;
+        match compressed::parse_dds(&bytes) {
+            Ok(image) => Some(image),
+            Err(problem) => {
+                crate::gx::plat::gx_log(&format!("GX: {} not used: {problem}", String::from_utf8_lossy(file)));
+                None
+            }
+        }
+    };
+    let payload = GpuPayload { color: dds(&with(b".dds")), material: dds(&with(b"_m.dds")) };
+    let first = with(b".png");
+    if payload.color.is_some() {
+        // the colour goes to the GPU compressed: the CPU sees a small grey placeholder
+        let texture = PngTexture {
+            width: PLACEHOLDER,
+            height: PLACEHOLDER,
+            frames: vec![PngFrame {
+                width: PLACEHOLDER,
+                height: PLACEHOLDER,
+                channels: 4,
+                pixels: [128u8, 128, 128, 255].repeat((PLACEHOLDER * PLACEHOLDER) as usize),
+            }],
+        };
+        let raw = Box::into_raw(Box::new(texture));
+        compressed::register(raw as usize, payload);
+        // SAFETY: the caller's contract
+        unsafe { *out = raw };
+        return K_ERROR_OK;
+    }
     let Some(frame) = p.read(&first) else { return K_ERROR_NOT_FOUND };
     let mut frames = vec![frame];
     for i in 1u32.. {
@@ -219,13 +253,20 @@ pub unsafe fn ee_of_find_texture(
     let slices: Vec<&[u8]> = frames.iter().map(|f| f.as_slice()).collect();
     match png_to_texture(&slices) {
         Ok(texture) => {
+            let raw = Box::into_raw(Box::new(texture));
+            if frames.len() == 1 {
+                compressed::register(raw as usize, payload);
+            }
             // SAFETY: the caller's contract
-            unsafe { *out = Box::into_raw(Box::new(texture)) };
+            unsafe { *out = raw };
             K_ERROR_OK
         }
         Err(f) => p.failed(&first, &f.0),
     }
 }
+
+/// The CPU's picture of a texture whose colour is a `.dds` (GX uploads the file's own blocks and levels).
+const PLACEHOLDER: u32 = 8;
 
 #[cfg(test)]
 #[path = "find_tests.rs"]

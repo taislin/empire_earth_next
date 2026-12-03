@@ -27,6 +27,7 @@ pub struct EeOfTextureFrame {
 pub unsafe fn ee_of_texture_info(texture: *const PngTexture, out: *mut EeOfTextureInfo) {
     // SAFETY: the function's contract
     let t = unsafe { &*texture };
+    crate::gx::compressed::set_pending(texture as usize);
     let info = EeOfTextureInfo { width: t.width, height: t.height, frame_count: t.frames.len() as u32 };
     // SAFETY: the function's contract
     unsafe { *out = info };
@@ -50,6 +51,7 @@ pub unsafe fn ee_of_texture_frame(texture: *const PngTexture, index: u32, out: *
 /// `texture` came from `ee_of_find_texture` (or is null) and is freed once.
 pub unsafe fn ee_of_texture_free(texture: *mut PngTexture) {
     if !texture.is_null() {
+        crate::gx::compressed::forget(texture as usize);
         // SAFETY: the function's contract
         drop(unsafe { Box::from_raw(texture) });
     }

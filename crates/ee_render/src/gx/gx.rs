@@ -119,6 +119,13 @@ pub trait Backend {
     fn start(&mut self, config: &StartConfig) -> Result<AdapterInfo, StartError>;
     fn create_texture(&mut self, id: SurfaceId, width: u32, height: u32, mip_levels: u32, is_z: bool) -> bool;
     fn release_surface(&mut self, id: SurfaceId);
+    /// A texture of block-compressed levels (`compressed::CompressedImage`), uploaded whole; false when the GPU cannot
+    /// sample it (GX then uploads the CPU's pixels).
+    fn create_compressed(&mut self, _id: SurfaceId, _image: &crate::gx::compressed::CompressedImage) -> bool {
+        false
+    }
+    /// The texture's material map (binding 3 of the fixed-function shader).
+    fn set_material(&mut self, _id: SurfaceId, _image: &crate::gx::compressed::CompressedImage) {}
     fn write_ring(&mut self, ring: RingKind, offset: u64, data: &[u8]);
     fn upload_level(&mut self, top: SurfaceId, mip: u32, width: u32, height: u32, bgra: &[u8]);
     fn read_texture(&mut self, id: SurfaceId, width: u32, height: u32) -> ReadBack;
@@ -634,6 +641,34 @@ impl<B: Backend, P: Platform> Gx<B, P> {
 
     fn upload(&mut self, id: SurfaceId) {
         let top = self.top(id);
+        if let Some(payload) = self.m(top).gpu_payload.take() {
+            if !self.s(top).has_texture && !self.s(top).is_primary {
+                if let Some(color) = &payload.color {
+                    if self.backend.create_compressed(top, color) {
+                        self.m(top).has_texture = true;
+                        let mut level = Some(top);
+                        while let Some(current) = level {
+                            self.m(current).gpu_valid = true;
+                            let attached = self.s(current).attached.clone();
+                            level = attached.into_iter().rfind(|&a| self.s(a).mip_top == Some(top));
+                        }
+                        self.m(top).levels_dirty = false;
+                        self.m(top).compressed = true;
+                    }
+                }
+            }
+            if let Some(material) = &payload.material {
+                if self.create_texture(top) {
+                    self.backend.set_material(top, material);
+                }
+            }
+        }
+        if self.s(top).compressed {
+            // the GPU has the file's own levels; the CPU's placeholder never goes up
+            self.m(top).gpu_valid = true;
+            self.m(top).levels_dirty = false;
+            return;
+        }
         if !self.create_texture(top) {
             return;
         }

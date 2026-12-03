@@ -111,6 +111,9 @@ pub fn create_surface<B: Backend, P: Platform>(
         s.cpu_valid = false;
         s.gpu_valid = true;
     }
+    if s.is_texture && !s.is_primary {
+        s.gpu_payload = crate::gx::compressed::pending();
+    }
     if flags & GXSD_CKSRCBLT != 0 {
         s.has_key = true;
         s.key = desc.ddckCKSrcBlt.dwColorSpaceLowValue as u32;

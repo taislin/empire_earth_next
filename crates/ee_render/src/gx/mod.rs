@@ -14,6 +14,8 @@ pub mod abi;
 /// cbindgen:ignore
 pub mod cformat;
 /// cbindgen:ignore
+pub mod compressed;
+/// cbindgen:ignore
 pub mod consts;
 /// cbindgen:ignore
 pub mod device;
