@@ -29,7 +29,9 @@ pub(crate) const TSS_TEXCOORDINDEX: u32 = 11;
 pub(crate) const GXFOG_LINEAR: u32 = 3;
 pub(crate) const GXMCS_MATERIAL: u32 = 0;
 pub(crate) const GXSCAPS_VIDEOMEMORY: u32 = 0x0000_4000;
-pub(crate) const VERTEX_BUFFER_VERTICES: u32 = 0x960;
+/// The draw vertex buffer's size in vertices. The original's 2,400 (0x960) held its small models' materials; a rebuilt
+/// model's material may have tens of thousands, so the buffer holds what 16-bit indices can reach.
+pub(crate) const VERTEX_BUFFER_VERTICES: u32 = 0x1_0000;
 pub(crate) const GXDEVCAPS_HWTRANSFORMANDLIGHT: u32 = 0x0001_0000;
 pub(crate) const GXDEVCAPS_HWRASTERIZATION: u32 = 0x0008_0000;
 
@@ -837,7 +839,7 @@ mod tests {
              device_set_render_state 9 140 3\n\
              device_set_render_state 9 146 0\n\
              device_set_render_state 9 148 0\n\
-             dd_create_vertex_buffer 100 10000 152 2400\n\
+             dd_create_vertex_buffer 100 10000 152 65536\n\
              device_set_stage_state 9 0 11 0"
         );
         assert_eq!(state.mDevice as usize, 9);
@@ -889,7 +891,7 @@ mod tests {
             let r = activate_the_screen(&mut gx, &mut host, &mut state, DD, TARGET, 640, 480, Flavor::Hal);
             assert_eq!(r, K_OK);
             let trace = gx.log.borrow().join("\n");
-            assert!(trace.contains("dd_create_vertex_buffer 100 10800 152 2400"));
+            assert!(trace.contains("dd_create_vertex_buffer 100 10800 152 65536"));
             assert!(trace.contains("dd_get_device_identifier 100"));
             assert!(trace.contains("dd_get_available_vid_mem 100 4000"));
             // the total here (0x1000000) exceeds the 8 MB limit, so modulation is always possible with this recorder
@@ -1114,7 +1116,7 @@ mod tests {
                 0
             }
             "lock_vb_discard" => {
-                st.mVertexBufferPosition = 0x960 - 5;
+                st.mVertexBufferPosition = (VERTEX_BUFFER_VERTICES - 5) as _;
                 lock_vb(gx, h, st, 10);
                 0
             }
