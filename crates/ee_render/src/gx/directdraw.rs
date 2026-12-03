@@ -143,6 +143,9 @@ pub fn create_surface<B: Backend, P: Platform>(
             parent = level;
         }
     }
+    if gx.s(id).gpu_payload.is_some() {
+        gx.upload_payload(id);
+    }
     if is_primary && caps & GXSCAPS_FLIP != 0 {
         let scale = gx.render_scale(height);
         let back = gx.add_surface(Surface {

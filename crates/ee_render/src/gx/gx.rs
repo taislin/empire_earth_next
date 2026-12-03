@@ -639,7 +639,9 @@ impl<B: Backend, P: Platform> Gx<B, P> {
         self.m(level).gpu_valid = true;
     }
 
-    fn upload(&mut self, id: SurfaceId) {
+    /// A texture's compressed colour or material map (crate::gx::compressed) to the GPU now, its bytes dropped: when
+    /// the surface is made, so that an epoch's textures loaded but never drawn do not keep their files in memory.
+    pub fn upload_payload(&mut self, id: SurfaceId) {
         let top = self.top(id);
         if let Some(payload) = self.m(top).gpu_payload.take() {
             if !self.s(top).has_texture && !self.s(top).is_primary {
@@ -663,6 +665,11 @@ impl<B: Backend, P: Platform> Gx<B, P> {
                 }
             }
         }
+    }
+
+    fn upload(&mut self, id: SurfaceId) {
+        let top = self.top(id);
+        self.upload_payload(top);
         if self.s(top).compressed {
             // the GPU has the file's own levels; the CPU's placeholder never goes up
             self.m(top).gpu_valid = true;
