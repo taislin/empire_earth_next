@@ -30,12 +30,27 @@ impl CompressedImage {
     }
 }
 
+/// One uncompressed picture, RGBA8: a material map from `<name>_m.png`.
+#[derive(Debug, PartialEq)]
+pub struct RawImage {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+/// A material map on the GPU: a BC file (`<name>_m.dds`) or a decoded PNG (`<name>_m.png`).
+#[derive(Debug, PartialEq)]
+pub enum MaterialImage {
+    Compressed(CompressedImage),
+    Rgba(RawImage),
+}
+
 /// What GX puts on the GPU for one texture besides (or instead of) the CPU's pixels.
 #[derive(Debug, Default)]
 pub struct GpuPayload {
     /// the colour, compressed: the CPU's pixels are a placeholder
     pub color: Option<CompressedImage>,
-    pub material: Option<CompressedImage>,
+    pub material: Option<MaterialImage>,
 }
 
 /// The GPU samples BC textures (set when the device starts).
@@ -222,7 +237,8 @@ mod tests {
                 b.extend(vec![0u8; 16]);
                 b
             })
-            .ok(),
+            .ok()
+            .map(MaterialImage::Compressed),
         };
         register(0x1234, payload);
         set_pending(0x1234);

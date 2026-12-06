@@ -11,7 +11,7 @@ use std::sync::Arc;
 use wgpu::*;
 
 use crate::gx::abi::*;
-use crate::gx::compressed::CompressedImage;
+use crate::gx::compressed::{CompressedImage, MaterialImage, RawImage};
 use crate::gx::gx::{self, BlitDraw, BlitTarget, DrawCall, ReadBack, RingKind, StartConfig, StartError, SwapCaps};
 use crate::gx::gx::{INDEX_RING_SIZE, UNIFORM_BINDING, UNIFORM_RING_SIZE, VERTEX_RING_SIZE};
 use crate::gx::keys::{self, BlitMode, SamplerDesc};
@@ -472,6 +472,38 @@ impl WgpuBackend {
         texture
     }
 
+    /// A texture of an uncompressed RGBA8 material map (`<name>_m.png`), one level.
+    fn upload_rgba(&mut self, image: &RawImage) -> Texture {
+        let core = self.core();
+        let texture = core.device.create_texture(&TextureDescriptor {
+            label: None,
+            size: Extent3d { width: image.width, height: image.height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        core.queue.write_texture(
+            TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: Origin3d::ZERO,
+                aspect: TextureAspect::All,
+            },
+            &image.pixels,
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(image.width * 4),
+                rows_per_image: Some(image.height),
+            },
+            Extent3d { width: image.width, height: image.height, depth_or_array_layers: 1 },
+        );
+        self.staged(image.pixels.len() as u64);
+        texture
+    }
+
     /// `bytes` more written to textures: past [`STAGED_FLUSH_BYTES`] the writes are submitted and waited for, which
     /// frees their staging copies.
     fn staged(&mut self, bytes: u64) {
@@ -715,11 +747,16 @@ impl crate::gx::gx::Backend for WgpuBackend {
         true
     }
 
-    fn set_material(&mut self, id: SurfaceId, image: &CompressedImage) {
-        if !crate::gx::compressed::bc_supported() || image.levels.is_empty() {
-            return;
-        }
-        let texture = self.upload_compressed(image);
+    fn set_material(&mut self, id: SurfaceId, image: &MaterialImage) {
+        let texture = match image {
+            MaterialImage::Compressed(image) => {
+                if !crate::gx::compressed::bc_supported() || image.levels.is_empty() {
+                    return;
+                }
+                self.upload_compressed(image)
+            }
+            MaterialImage::Rgba(image) => self.upload_rgba(image),
+        };
         let view = texture.create_view(&TextureViewDescriptor::default());
         let slot = self.slot(id);
         slot.material = Some((texture, view));

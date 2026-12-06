@@ -158,6 +158,7 @@ fn a_texture_is_its_png_and_the_further_frames_up_to_the_first_missing_one() {
     assert_eq!(
         take_log(),
         [
+            "find t\\x_m.png false",
             "find t\\x.png true",
             "open t\\x.png",
             "close t\\x.png",

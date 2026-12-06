@@ -16,7 +16,7 @@ use crate::openformats::gltf_to_model;
 use ee_base::png::png_to_texture;
 use ee_base::png::{PngFrame, PngTexture};
 
-use crate::gx::compressed::{self, CompressedImage, GpuPayload};
+use crate::gx::compressed::{self, CompressedImage, GpuPayload, MaterialImage, RawImage};
 
 /// The calls the lookups make on the path and its files. `obj` the path or a file (`FSFileSpec*`).
 #[repr(u32)]
@@ -146,6 +146,35 @@ fn directory_of(name: &[u8]) -> &[u8] {
     }
 }
 
+/// A decoded PNG material map as RGBA8 (the shader reads R slope, G slope, B roughness, A shine).
+fn raw_image(frame: PngFrame) -> RawImage {
+    let pixels = match frame.channels {
+        4 => frame.pixels,
+        3 => frame.pixels.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        2 => frame.pixels.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        1 => frame.pixels.iter().flat_map(|&p| [p, p, p, 255]).collect(),
+        _ => frame.pixels,
+    };
+    RawImage { width: frame.width, height: frame.height, pixels }
+}
+
+/// A texture's `<name>_m.png` material map, when it has one; a bad one is logged and ignored (the game does not stop
+/// for an optional map).
+fn png_material(path: &Path, file: &[u8]) -> Option<RawImage> {
+    let bytes = path.read(file)?;
+    match png_to_texture(&[bytes.as_slice()]) {
+        Ok(texture) => texture.frames.into_iter().next().map(raw_image),
+        Err(problem) => {
+            crate::gx::plat::gx_log(&format!(
+                "GX: {} not used: {}",
+                String::from_utf8_lossy(file),
+                String::from_utf8_lossy(&problem.0)
+            ));
+            None
+        }
+    }
+}
+
 /// A model on the path: `<name>.glb`, else `<name>.gltf` (its external buffers relative to it), decoded with the
 /// frames the model shares; `*out` the model (freed with `ee_ge_cem_free`) -> kErrorOK, kErrorNotFound when neither
 /// file is there, kErrorFailed (after `ESVerify`) when the file does not convert.
@@ -222,7 +251,10 @@ pub unsafe fn ee_of_find_texture(
             }
         }
     };
-    let payload = GpuPayload { color: dds(&with(b".dds")), material: dds(&with(b"_m.dds")) };
+    let material = dds(&with(b"_m.dds"))
+        .map(MaterialImage::Compressed)
+        .or_else(|| png_material(&p, &with(b"_m.png")).map(MaterialImage::Rgba));
+    let payload = GpuPayload { color: dds(&with(b".dds")), material };
     let first = with(b".png");
     if payload.color.is_some() {
         // the colour goes to the GPU compressed: the CPU sees a small grey placeholder

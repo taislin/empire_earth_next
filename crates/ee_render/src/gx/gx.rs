@@ -125,7 +125,7 @@ pub trait Backend {
         false
     }
     /// The texture's material map (binding 3 of the fixed-function shader).
-    fn set_material(&mut self, _id: SurfaceId, _image: &crate::gx::compressed::CompressedImage) {}
+    fn set_material(&mut self, _id: SurfaceId, _image: &crate::gx::compressed::MaterialImage) {}
     fn write_ring(&mut self, ring: RingKind, offset: u64, data: &[u8]);
     fn upload_level(&mut self, top: SurfaceId, mip: u32, width: u32, height: u32, bgra: &[u8]);
     fn read_texture(&mut self, id: SurfaceId, width: u32, height: u32) -> ReadBack;
