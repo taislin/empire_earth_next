@@ -1275,6 +1275,9 @@ impl EeGeModel {
         unsafe {
             let subs = md(p).sub_count;
             let m = md(p);
+            // a rebuilt model may have fewer frames than the game asks for (a construction frame on a one-frame
+            // model): use its last frame instead of indexing past its arrays
+            let frame = frame.min(m.frame_count.saturating_sub(1));
             m.current_frame = frame;
             m.tags = at(&m.frame_tags, frame);
             m.graphics_box = base(&mut m.boxes).wrapping_add(frame as usize);
@@ -1663,9 +1666,14 @@ pub unsafe fn ee_ge_pm_visible(p: *const c_void, viewport: *const GeViewport, or
     unsafe {
         let p = &*(p as *const PlacedModel);
         let m = &*cppobj::counted::<EeGeModel>(p.model as usize);
-        let f = p.frame as usize;
         let (internal, boxes, radii) = (m.internal.as_ref(), m.boxes.as_ref(), m.radii.as_ref());
         let (internal, boxes, radii) = (internal.expect("frames"), boxes.expect("frames"), radii.expect("frames"));
+        if internal.is_empty() || boxes.is_empty() || radii.is_empty() {
+            return false;
+        }
+        // a rebuilt model may have fewer frames than the game asks for (a construction frame on a one-frame
+        // model): use its last frame instead of indexing past the arrays
+        let f = (p.frame as usize).min(internal.len() - 1).min(boxes.len() - 1).min(radii.len() - 1);
         crate::ge::physical::model_visible(
             &p.location,
             p.scale,
