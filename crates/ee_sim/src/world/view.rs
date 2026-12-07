@@ -79,7 +79,7 @@ impl WorldRead {
     /// inside a call from C++ (which holds the world), or holds the world's lock. A call back into C++ while views
     /// live is allowed (views hold no references), but a view must not be used to read an object such a call
     /// freed.
-    pub unsafe fn begin() -> WorldRead {
+    pub fn begin() -> WorldRead {
         count_read(1);
         WorldRead { _thread: PhantomData }
     }
@@ -212,10 +212,7 @@ impl<'t> UnitView<'t> {
     }
 
     /// The view of the unit `handle` (None for 0).
-    ///
-    /// # Safety
-    /// `handle` is 0 or a live unit object while `token` lives.
-    pub unsafe fn of(token: &'t WorldRead, handle: u64) -> Option<UnitView<'t>> {
+    pub fn of(token: &'t WorldRead, handle: u64) -> Option<UnitView<'t>> {
         let _ = token;
         Self::from_live_handle(handle as usize)
     }
@@ -859,10 +856,7 @@ impl<'t> ClassView<'t> {
         crate::world::unit_class::class_handle_at(index).and_then(|h| Self::at(h as usize))
     }
     /// The view of the class `handle` (an `EEUnitClass*`; None for 0).
-    ///
-    /// # Safety
-    /// `handle` is 0 or a live unit class while `token` lives.
-    pub unsafe fn of(token: &'t WorldRead, handle: u64) -> Option<Self> {
+    pub fn of(token: &'t WorldRead, handle: u64) -> Option<Self> {
         let _ = token;
         Self::at(handle as usize)
     }
@@ -953,10 +947,7 @@ impl<'t> StatsView<'t> {
         (object != 0).then_some(StatsView { object, _t: PhantomData })
     }
     /// The view of the stats `handle` (an `EEUnitClassUpgrade*`; None for 0).
-    ///
-    /// # Safety
-    /// `handle` is 0 or a live stats object while `token` lives.
-    pub unsafe fn of(token: &'t WorldRead, handle: u64) -> Option<Self> {
+    pub fn of(token: &'t WorldRead, handle: u64) -> Option<Self> {
         let _ = token;
         Self::at(handle as usize)
     }
@@ -1066,10 +1057,7 @@ impl<'t> PlayerView<'t> {
         (object != 0).then_some(PlayerView { object, _t: PhantomData })
     }
     /// The view of the player `handle` (None for 0).
-    ///
-    /// # Safety
-    /// `handle` is 0 or a live `Player` while `token` lives.
-    pub unsafe fn of(token: &'t WorldRead, handle: u64) -> Option<Self> {
+    pub fn of(token: &'t WorldRead, handle: u64) -> Option<Self> {
         let _ = token;
         Self::at(handle as usize)
     }
@@ -1233,10 +1221,7 @@ pub struct WorldView<'t> {
 
 impl<'t> WorldView<'t> {
     /// The view of the world `handle` (`&gWorld`; None for 0).
-    ///
-    /// # Safety
-    /// `handle` is 0 or the live world while `token` lives.
-    pub unsafe fn of(token: &'t WorldRead, handle: u64) -> Option<Self> {
+    pub fn of(token: &'t WorldRead, handle: u64) -> Option<Self> {
         let _ = token;
         (handle != 0).then_some(WorldView { object: handle as usize, _t: PhantomData })
     }
@@ -1465,10 +1450,7 @@ impl<'t> MapView<'t> {
         MapView { map }
     }
     /// The view of the map `handle` (None for 0).
-    ///
-    /// # Safety
-    /// `handle` is 0 or a live `Map` while `token` lives.
-    pub unsafe fn of(token: &'t WorldRead, handle: u64) -> Option<Self> {
+    pub fn of(token: &'t WorldRead, handle: u64) -> Option<Self> {
         let _ = token;
         Self::at(handle as usize)
     }
@@ -1524,10 +1506,7 @@ impl<'t> TileView<'t> {
         TileView { tile }
     }
     /// The view of the tile `handle` (None for 0).
-    ///
-    /// # Safety
-    /// `handle` is 0 or a live tile while `token` lives.
-    pub unsafe fn of(token: &'t WorldRead, handle: u64) -> Option<Self> {
+    pub fn of(token: &'t WorldRead, handle: u64) -> Option<Self> {
         let _ = token;
         Self::at(handle as usize)
     }

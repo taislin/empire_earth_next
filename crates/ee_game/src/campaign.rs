@@ -152,15 +152,9 @@ fn h_impl(op: O, p: P, a: &[i64; 4]) -> i64 {
 
 type P = usize;
 
-/// `PlatMbsICmp` of two C strings (their addresses).
-fn mbs_icmp(a: i64, b: i64) -> i32 {
-    // SAFETY: two live NUL-terminated strings
-    unsafe {
-        ee_base::plat_core::string::PlatMbsICmp(
-            core::ptr::with_exposed_provenance::<u8>(a as usize),
-            core::ptr::with_exposed_provenance::<u8>(b as usize),
-        )
-    }
+/// Case-insensitive UTF-8 comparison (`PlatMbsICmp`).
+fn mbs_icmp(a: &[u8], b: &[u8]) -> i32 {
+    ee_base::plat_core::utf8::compare_folded(a, b)
 }
 
 fn h(op: O, p: P, a: &[i64]) -> i64 {
@@ -169,17 +163,14 @@ fn h(op: O, p: P, a: &[i64]) -> i64 {
     h_impl(op, p, &ai)
 }
 
-/// The text sink the C++ fills (`ee_campaign_text_push`).
+/// The text sink filled by `campaign_host`.
 pub struct EeCampaignText(Vec<u8>);
 
-/// Appends `length` bytes to a sink.
-///
-/// # Safety
-/// `sink` is a sink the caller handed out; `bytes` holds `length` bytes.
-pub unsafe fn ee_campaign_text_push(sink: *mut EeCampaignText, bytes: *const u8, length: usize) {
-    if length != 0 {
-        // SAFETY: the caller's guarantee
-        unsafe { (*sink).0.extend_from_slice(std::slice::from_raw_parts(bytes, length)) };
+impl EeCampaignText {
+    /// Appends `bytes` to this sink.
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) fn push(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
     }
 }
 
@@ -407,14 +398,12 @@ impl EeCampaignProgress {
                     if !completed.iter().any(|c| c.as_slice() == scenario) {
                         completed.push(scenario.to_vec());
                     }
-                    let scenario_c = C::new(scenario);
                     for i in 0..completed.len() {
                         if i > 0 {
                             previous = completed[i - 1].clone();
                             available = self.points[i - 1] as u32;
                         }
-                        let name = C::new(&completed[i]);
-                        if mbs_icmp(name.a(), scenario_c.a()) == 0 {
+                        if mbs_icmp(&completed[i], scenario) == 0 {
                             break;
                         }
                     }
@@ -491,14 +480,15 @@ impl EeCampaignProgress {
             let names = h(O::NamesNew, 0, &[]) as P;
             let mut temporary: Vec<Vec<u8>> = Vec::new();
             let mut complete = true;
-            let scenario_c = C::new(scenario);
             let mut i: u32 = 0;
             while i < self.count as u32 {
                 let index = i as usize;
                 set(&indexed(SCENARIO_NAME_KEY, i), &self.completed[index]);
-                let name = C::new(&self.completed[index]);
-                let points =
-                    if already && mbs_icmp(name.a(), scenario_c.a()) == 0 { available } else { self.points[index] };
+                let points = if already && mbs_icmp(&self.completed[index], scenario) == 0 {
+                    available
+                } else {
+                    self.points[index]
+                };
                 set(&indexed(NUM_CIV_POINTS_AVAILABLE_KEY, i), format!("{}", points).as_bytes());
                 let file_name = cat(&[CIVILIZATIONS, b"\\", &self.keys[index], CIV_EXTENSION]);
                 let file_c = C::new(&file_name);
@@ -630,8 +620,8 @@ pub fn campaign_load(campaign: P, file: &[u8], error: P, check: bool) -> bool {
 /// # Safety
 /// `file` is a C string; the objects are live.
 pub unsafe fn ee_campaign_load(campaign: *mut c_void, file: *const c_char, error: *mut c_void, check: bool) -> bool {
-    // SAFETY: the caller's guarantee
-    campaign_load(campaign as P, unsafe { bytes(file) }, error as P, check)
+    let file_bytes = if file.is_null() { &[][..] } else { CStr::from_ptr(file).to_bytes() };
+    campaign_load(campaign as P, file_bytes, error as P, check)
 }
 
 // ---- EECampaign's editor side (the campaign editor's Save and file list)
@@ -1077,9 +1067,10 @@ pub fn campaign_save(campaign: P, error: P) -> bool {
 #[cfg(not(test))]
 pub fn update_checksum(manager: P) {
     let m = manager as *mut crate::screens::form_managers::EeScreensCampaignForm;
-    // SAFETY: the live manager (the callers' Get())
     let name = cat(&[
-        &wide_text(unsafe { core::ptr::addr_of!((*m).mCampaignName) } as P),
+        &wide_text(
+            manager + core::mem::offset_of!(crate::screens::form_managers::EeScreensCampaignForm, mCampaignName),
+        ),
         &text(O::CampaignExtension, 0, &[]),
     ]);
     let checksum = match find_data(&cat(&[b"Campaigns\\", &name])) {
@@ -1102,11 +1093,10 @@ const BUILT_IN_CAMPAIGNS: i64 = 5;
 /// `EECampaignFormManager::GetBuiltInCampaign`: the expected checksum of a built-in campaign (the last that matches,
 /// ignoring case), else 0.
 pub fn built_in_campaign(name: &[u8]) -> u32 {
-    let name = C::new(name);
     let mut result: u32 = 0;
     for index in 0..BUILT_IN_CAMPAIGNS {
-        let built_in = C::new(&text(O::BuiltInName, 0, &[index]));
-        if mbs_icmp(name.a(), built_in.a()) == 0 {
+        let built_in = text(O::BuiltInName, 0, &[index]);
+        if mbs_icmp(name, &built_in) == 0 {
             result = h(O::BuiltInChecksum, 0, &[index]) as u32;
         }
     }
@@ -1158,17 +1148,6 @@ pub unsafe fn ee_campaign_list_scenario_files(
 
 // ---- the C++ class's forwards (EECampaignProgress.cpp)
 
-/// # Safety
-/// A C string or null.
-unsafe fn bytes<'a>(text: *const c_char) -> &'a [u8] {
-    if text.is_null() {
-        &[]
-    } else {
-        // SAFETY: the caller's guarantee
-        unsafe { CStr::from_ptr(text) }.to_bytes()
-    }
-}
-
 pub fn ee_campaign_progress_new() -> *mut EeCampaignProgress {
     Box::into_raw(Box::default())
 }
@@ -1177,8 +1156,7 @@ pub fn ee_campaign_progress_new() -> *mut EeCampaignProgress {
 /// `p` came from `ee_campaign_progress_new` and is freed once.
 pub unsafe fn ee_campaign_progress_free(p: *mut EeCampaignProgress) {
     if !p.is_null() {
-        // SAFETY: the caller's guarantee
-        drop(unsafe { Box::from_raw(p) });
+        drop(Box::from_raw(p));
     }
 }
 
@@ -1187,8 +1165,7 @@ pub unsafe fn ee_campaign_progress_free(p: *mut EeCampaignProgress) {
 /// # Safety
 /// `p` is a live progress; `out` a live vector.
 pub unsafe fn ee_campaign_progress_completed(p: *const EeCampaignProgress, out: *mut c_void) {
-    // SAFETY: the caller's guarantee
-    let completed = unsafe { (*p).completed.clone() };
+    let completed = (*p).completed.clone();
     h(O::WideClear, out as P, &[]);
     for scenario in &completed {
         let c = C::new(scenario);
@@ -1207,8 +1184,9 @@ pub unsafe fn ee_campaign_progress_load(
     checksum: u32,
     extract: bool,
 ) -> i32 {
-    // SAFETY: the caller's guarantee
-    unsafe { (*p).load(bytes(user), bytes(campaign), checksum, extract) }
+    let u = if user.is_null() { &[][..] } else { CStr::from_ptr(user).to_bytes() };
+    let c = if campaign.is_null() { &[][..] } else { CStr::from_ptr(campaign).to_bytes() };
+    (*p).load(u, c, checksum, extract)
 }
 
 /// `RestoreCivilization` (C strings).
@@ -1222,8 +1200,10 @@ pub unsafe fn ee_campaign_progress_restore(
     scenario: *const c_char,
     checksum: u32,
 ) -> i32 {
-    // SAFETY: the caller's guarantee
-    unsafe { (*p).restore_civilization(bytes(user), bytes(campaign), bytes(scenario), checksum) }
+    let u = if user.is_null() { &[][..] } else { CStr::from_ptr(user).to_bytes() };
+    let c = if campaign.is_null() { &[][..] } else { CStr::from_ptr(campaign).to_bytes() };
+    let s = if scenario.is_null() { &[][..] } else { CStr::from_ptr(scenario).to_bytes() };
+    (*p).restore_civilization(u, c, s, checksum)
 }
 
 #[cfg(test)]

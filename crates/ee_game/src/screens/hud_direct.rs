@@ -769,7 +769,7 @@ pub(crate) unsafe fn cursor(
             if owner.as_ref().map_or(0, |p| p.handle()) == player as u64 {
                 0
             } else {
-                let me = unsafe { PlayerView::of(&t, player as u64) };
+                let me = { PlayerView::of(&t, player as u64) };
                 let id = owner.map_or(0, |p| p.id()) as usize;
                 if me.is_some_and(|p| p.enemy(id) != 0) {
                     1

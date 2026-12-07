@@ -155,6 +155,16 @@ pub trait Backend {
     fn swap_present(&mut self, primary: SurfaceId);
     /// Hands surface `target`'s texture to `draw` (the UI overlay, [`Gx::draw_overlay`]); a fake has none.
     fn overlay(&mut self, _target: SurfaceId, _logical: (u32, u32), _draw: &mut dyn FnMut(&OverlayTarget<'_>)) {}
+    /// Hands the scene's colour target and its depth buffer to `draw` (the new renderer's passes,
+    /// [`Gx::draw_into_frame`]); a fake has none.
+    fn frame_targets(
+        &mut self,
+        _target: SurfaceId,
+        _depth: Option<SurfaceId>,
+        _logical: (u32, u32),
+        _draw: &mut dyn FnMut(&crate::renderer::FrameTargets<'_>),
+    ) {
+    }
     /// The live GPU objects (`EE_GX_STATS`'s "GX live" line); a fake has none.
     fn live(&self) -> LiveCounts {
         LiveCounts::default()
@@ -328,6 +338,8 @@ pub struct Gx<B: Backend, P: Platform> {
     last_present_size: (u32, u32),
     /// the surface the last present showed: the back buffer the overlay draws into
     last_present_source: Option<SurfaceId>,
+    /// the target of the last 3D draw: the scene the new renderer's passes draw into
+    pub scene_target: Option<SurfaceId>,
     next_frame_us: u64,
     pub hook: Option<PresentHook>,
     /// frames presented, and presents dropped because no swap chain image was acquired (`EE_GX_STATS`'s "GX live")
@@ -374,6 +386,7 @@ impl<B: Backend, P: Platform> Gx<B, P> {
             check_frame: 0,
             last_present_size: (0, 0),
             last_present_source: None,
+            scene_target: None,
             next_frame_us: 0,
             hook: None,
             presents: 0,
@@ -994,6 +1007,27 @@ impl<B: Backend, P: Platform> Gx<B, P> {
         self.submit();
         let logical = (self.s(source).width, self.s(source).height);
         self.backend.overlay(source, logical, draw);
+        true
+    }
+
+    /// The new renderer's passes (docs/progress/renderer-simplification-plan.md R2): `draw` gets the scene's colour
+    /// target and its depth buffer (the target of the frame's 3D draws) after GX's own work is submitted, so that
+    /// GX's later draws load what the pass drew. False when no scene was drawn yet.
+    pub fn draw_into_frame(&mut self, draw: &mut dyn FnMut(&crate::renderer::FrameTargets<'_>)) -> bool {
+        let Some(target) = self.scene_target else { return false };
+        if self.surfaces.get(target).is_none_or(Option::is_none) {
+            self.scene_target = None;
+            return false;
+        }
+        self.for_gpu_write(target);
+        if !self.create_texture(target) {
+            return false;
+        }
+        let depth = self.s(target).depth;
+        let depth = depth.filter(|&d| self.create_texture(d));
+        self.submit();
+        let logical = (self.s(target).width, self.s(target).height);
+        self.backend.frame_targets(target, depth, logical, draw);
         true
     }
 

@@ -103,37 +103,32 @@ pub fn pump() -> bool {
 /// The WON lobby's messages: 0x433 posts 0x434 back to the window and runs the lobby's FnCFFDD(0); 0x434 runs its
 /// FnCFFF2; nonzero drops the message.
 #[cfg(all(windows, not(test)))]
-unsafe extern "C" fn native_hook(window: *mut c_void, message: u32, _: u64, _: i64) -> c_int {
+unsafe fn native_hook(window: *mut c_void, message: u32, _: u64, _: i64) -> c_int {
     // the WON front end's pointer (gamecpp globals.rs)
     let won = super::globals::get!(gWonNet) as P;
     match message {
         0x433 => {
-            // SAFETY: the game window's handle
-            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageA(window, 0x434, 0, 0) };
+            windows_sys::Win32::UI::WindowsAndMessaging::PostMessageA(window, 0x434, 0, 0);
             if won != 0 {
-                unsafe {
-                    ee_won_lobby::wonnet::ee_won_wonnet_call(
-                        won as *const _,
-                        ee_won_lobby::wonnet::EeWonNetCall::FnCFFDD,
-                        0,
-                        0,
-                        0,
-                    )
-                };
+                ee_won_lobby::wonnet::ee_won_wonnet_call(
+                    won as *const _,
+                    ee_won_lobby::wonnet::EeWonNetCall::FnCFFDD,
+                    0,
+                    0,
+                    0,
+                );
             }
             1
         }
         0x434 => {
             if won != 0 {
-                unsafe {
-                    ee_won_lobby::wonnet::ee_won_wonnet_call(
-                        won as *const _,
-                        ee_won_lobby::wonnet::EeWonNetCall::FnCFFF2,
-                        0,
-                        0,
-                        0,
-                    )
-                };
+                ee_won_lobby::wonnet::ee_won_wonnet_call(
+                    won as *const _,
+                    ee_won_lobby::wonnet::EeWonNetCall::FnCFFF2,
+                    0,
+                    0,
+                    0,
+                );
             }
             1
         }

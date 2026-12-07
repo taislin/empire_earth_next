@@ -436,7 +436,7 @@ pub(crate) fn aec_player(index: u64) -> usize {
 pub(crate) fn aec_first_unit(player: usize) -> usize {
     let t = token();
     // SAFETY: a live player
-    unsafe { PlayerView::of(&t, player as u64) }.and_then(|p| p.first_unit()).map_or(0, |u| u.handle() as usize)
+    { PlayerView::of(&t, player as u64) }.and_then(|p| p.first_unit()).map_or(0, |u| u.handle() as usize)
 }
 
 /// `unit->mNext`.
@@ -508,7 +508,7 @@ pub(crate) fn aeh_in_cinematic() -> bool {
 pub(crate) fn aeh_enemy(player: usize, other: usize) -> bool {
     let t = token();
     // SAFETY: live players
-    let (p, o) = unsafe { (PlayerView::of(&t, player as u64), PlayerView::of(&t, other as u64)) };
+    let (p, o) = { (PlayerView::of(&t, player as u64), PlayerView::of(&t, other as u64)) };
     match (p, o) {
         (Some(p), Some(o)) => p.enemy(o.id() as usize) != 0,
         _ => false,
@@ -813,7 +813,7 @@ pub(crate) fn civh_class_listed(kind: i64) -> bool {
 pub(crate) fn civh_upgrade_class(up: usize) -> usize {
     let t = token();
     // SAFETY: a live class upgrade
-    unsafe { StatsView::of(&t, up as u64) }.map_or(0, |s| s.class_handle() as usize)
+    { StatsView::of(&t, up as u64) }.map_or(0, |s| s.class_handle() as usize)
 }
 
 /// `static_cast<EeUnitsUnitClassUpgradeFields*>(upgrade)`.
@@ -968,9 +968,8 @@ pub(crate) fn civc_type_at(index: usize) -> i64 {
 /// `node->mData->mKind`.
 pub(crate) fn aeh_node_kind(node: usize) -> i64 {
     let t = token();
-    // SAFETY: a live tech node
     // SAFETY: live tech node data under WorldRead
-    unsafe { NodeView::of(&t, node as u64) }.and_then(|n| n.data()).map_or(0, |d| unsafe { (*d.ptr()).mKind } as i64)
+    NodeView::of(&t, node as u64).and_then(|n| n.data()).map_or(0, |d| unsafe { (*d.ptr()).mKind } as i64)
 }
 
 // ---- the builder list box's own members (civ_list_state.rs)
@@ -1158,8 +1157,7 @@ pub(crate) fn civh_research(player: i32, kind: i64) {
 
 /// `tree->Get(id)`.
 fn tree_get(tree: usize, id: i64) -> usize {
-    // SAFETY: a live tree
-    unsafe { ee_sim::tech::tree_objects::tree_get(tree as *mut _, id as i32) as usize }
+    ee_sim::tech::tree_objects::tree_get(tree, id as i32) as usize
 }
 
 /// `gWorld.mPlayers[player]->GetTechTree()->Get(kind)`.
@@ -1170,15 +1168,13 @@ pub(crate) fn civh_node(player: i32, kind: i64) -> usize {
 /// `node->ResearchNode(NULL)`.
 pub(crate) fn civh_node_research(node: usize) {
     use ee_sim::tech::nodes::EeTechNodeOp;
-    // SAFETY: a live node of a live tree
-    unsafe { ee_sim::tech::tree_objects::walk_node(node, EeTechNodeOp::Research, 0, false, 0) };
+    ee_sim::tech::tree_objects::walk_node(node, EeTechNodeOp::Research, 0, false, 0);
 }
 
 /// `node->SetObsolete(true, false)`.
 pub(crate) fn civh_node_set_obsolete(node: usize) {
     use ee_sim::tech::nodes::EeTechNodeOp;
-    // SAFETY: as above
-    unsafe { ee_sim::tech::tree_objects::walk_node(node, EeTechNodeOp::SetObsolete, 1, false, 0) };
+    ee_sim::tech::tree_objects::walk_node(node, EeTechNodeOp::SetObsolete, 1, false, 0);
 }
 
 /// `gWorld.mPlayers[player]->GetTechTree()->Get(t->GetUnitClass()->mTechnology)`.

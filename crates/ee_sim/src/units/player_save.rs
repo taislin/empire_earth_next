@@ -37,8 +37,23 @@ pub struct EeUnitsPlayerSaveIo {
     pub b: u8,
 }
 
+/// Opaque context handle passed to [`EeUnitsPlayerSaveFn`] (a save context or open `FSFile` address).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SaveCtx(pub usize);
+
+impl SaveCtx {
+    #[inline]
+    pub fn from_ptr<T>(p: *mut T) -> Self {
+        Self(p as usize)
+    }
+    #[inline]
+    pub fn as_ptr<T>(self) -> *mut T {
+        core::ptr::with_exposed_provenance_mut(self.0)
+    }
+}
+
 /// The host: `(ctx, op, index, io) -> the operation's result` (kErrorOK 0; a query's answer for the queries).
-pub type EeUnitsPlayerSaveFn = unsafe fn(*mut c_void, i32, u32, *mut EeUnitsPlayerSaveIo) -> i32;
+pub type EeUnitsPlayerSaveFn = fn(SaveCtx, i32, u32, &mut EeUnitsPlayerSaveIo) -> i32;
 
 // ---- the operations (the callback's `op`)
 // the file's primitives: io holds the old value in, the read value out
@@ -979,8 +994,7 @@ fn lists_answer(
             return Some(unsafe { (*lists).off_map_file(what, file.0, file.1, &mut *io) });
         }
         // the member objects' loads and saves (player_save_members.rs)
-        // SAFETY: the live player's load or save (its file)
-        _ => return unsafe { crate::units::player_save_members::answer(op, p, index, io, file.0, tree_file) },
+        _ => return crate::units::player_save_members::answer(op, p, index, io, SaveCtx::from_ptr(file.0), tree_file),
     }
     Some(OK)
 }
@@ -1003,8 +1017,7 @@ impl PlayerSaveHost for FfiHost<'_> {
         // the compound operations as the C++'s one-statement ones (player_save_split.rs), the containers' from the
         // player's lists
         let (ctx, f, player, file) = (self.ctx, self.f, self.player, self.file);
-        // SAFETY: the C++ callback with its own context; io lives for each call
-        let mut cpp = |op: i32, index: u32, io: &mut EeUnitsPlayerSaveIo| unsafe { f(ctx, op, index, io) };
+        let mut cpp = |op: i32, index: u32, io: &mut EeUnitsPlayerSaveIo| f(SaveCtx::from_ptr(ctx), op, index, io);
         let mut call = |op: i32, index: u32, io: &mut EeUnitsPlayerSaveIo| {
             lists_answer(player, op, index, io, (ctx, f), file, &mut cpp).unwrap_or_else(|| cpp(op, index, io))
         };

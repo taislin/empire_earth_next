@@ -14,12 +14,12 @@
 
 use std::collections::BTreeMap;
 
-use crate::ge::terrain::{floor, GeTerrainView};
-use crate::ge::terrain_mesh::GeTmTile;
 use crate::ge::terrain_volume::tile_rows_in_volume_rows;
 use crate::ge::texture::texture_set_slot;
 use crate::ge::viewport::GeViewport;
 use ee_base::math::types::{Ge3DLine, Ge3DPlane, Ge3DPoint, GeVector};
+use ee_sim::terrain::view::{floor, GeTerrainView};
+use ee_sim::terrain::GeTmTile;
 
 /// A registered texture set as the plan reads it: its textures as handles (`GETexture*` values, 0 for none) in
 /// column-major order (`mTextures[x][y]` at `x * height + y`), its grid and its tile coverage.

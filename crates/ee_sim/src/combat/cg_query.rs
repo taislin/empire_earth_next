@@ -471,12 +471,8 @@ mod facing {
             .expect("a live unit")
         }
         fn model_parts(&mut self, unit: u64) -> i32 {
-            // SAFETY: the caller's live unit
-            unsafe {
-                let model = crate::units::host_fwd::unit_model(unit);
-                (crate::host::game().ee_units_gobj_vec_len)(core::ptr::with_exposed_provenance(model as usize), 0)
-                    as i32
-            }
+            let model = crate::units::host_fwd::unit_model(unit);
+            (crate::host::game().ee_units_gobj_vec_len)(model, 0) as i32
         }
         fn stats_scale(&mut self, unit: u64) -> f32 {
             let mut f = [0.0; 4];
@@ -486,15 +482,16 @@ mod facing {
         fn turret(&mut self, unit: u64, index: i32) -> crate::combat::reads::EeCombatTurret {
             let mut out = crate::combat::reads::EeCombatTurret::default();
             let mut f = [0.0; 4];
-            // SAFETY: an index below the model's part count; a local record's arrays
-            unsafe {
-                let model = crate::units::host_fwd::unit_model(unit);
-                (crate::host::game().ee_units_gobj_turret_part)(
-                    core::ptr::with_exposed_provenance(model as usize),
-                    index as usize,
-                    &mut out.position,
-                    out.transformation.as_mut_ptr().cast(),
-                );
+            let model = crate::units::host_fwd::unit_model(unit);
+            let mut xform = [[0.0f32; 4]; 4];
+            (crate::host::game().ee_units_gobj_turret_part)(
+                model,
+                index as usize,
+                Some(&mut out.position),
+                Some(&mut xform),
+            );
+            for (r, row) in xform.iter().enumerate() {
+                out.transformation[r * 4..r * 4 + 4].copy_from_slice(row);
             }
             crate::combat::cg_view::cg_plain(EE_UNITS_CG_TURRET_ANGLE, unit, 0, 0, i64::from(index), &mut f);
             out.angle = f[0];

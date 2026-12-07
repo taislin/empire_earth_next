@@ -58,16 +58,19 @@ pub(crate) fn append(s: P, text: &[u8]) {
     obj_mut(s).append_bytes(text)
 }
 
-unsafe extern "C" fn assign_resource(target: *mut c_void, text: *const c_char) {
-    // SAFETY: `target` a live UWideString (resource's contract), `text` a C string
-    let bytes = if text.is_null() { &[][..] } else { unsafe { std::ffi::CStr::from_ptr(text).to_bytes() } };
-    obj_mut(target as P).assign_bytes(bytes);
-}
-
 /// `gResource->GetString(id, s)` (lle/UResourceFile.h): the string, or `s` left as it was and a native error.
 pub(crate) fn resource(s: P, id: i64) -> i64 {
-    // SAFETY: a live string; the assign callback writes it
-    unsafe { ee_base::util::strings::ee_util_resource_string_get(id as u16, assign_resource, s as *mut c_void) as i64 }
+    match ee_base::util::strings::resource_string_for_get(id as u16) {
+        Some(text) => {
+            let bytes = text.strip_suffix(b"\0").unwrap_or(&text);
+            obj_mut(s).assign_bytes(bytes);
+            ee_base::lle_enums::ESError::kErrorOK as i64
+        }
+        None => {
+            ee_base::error::ee_error_record_native(1814);
+            ee_base::lle_enums::ESError::kErrorNativeError as i64
+        }
+    }
 }
 
 /// A `UWideString` Rust made (`new UWideString` / `UWideString(characters)`), deleted when it goes; `.0` is the C++

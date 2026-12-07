@@ -92,16 +92,14 @@ use crate::scenario::world_views::with_read;
 /// The answer to world operation `op` (arguments `a`, context `ctx`), or None for the C++ host's. `unit` is
 /// `gWorld.GetUnit(id)`'s handle; `manager` is `gWorld.mScenarioManager`.
 ///
-/// # Safety
-/// As world_views.rs `answer`: inside a call from C++ on the simulation thread, `ctx` the live context the operation
-/// names (an `EESMEffectRun*` for the effect run's), the handles in `a` live objects of the operation's kinds.
-pub unsafe fn world(
-    ctx: *mut c_void,
+pub fn world(
+    ctx_h: crate::scenario::host::ScenarioHostCtx,
     op: u32,
     a: &[i64],
     unit: &dyn Fn(i64) -> u64,
     manager: &dyn Fn() -> *mut c_void,
 ) -> Option<i64> {
+    let ctx: *mut c_void = ctx_h.as_ptr();
     use crate::units::cls_dispatch::EE_UNITS_BODY_FLIES_OVER;
     use crate::units::cu_body::{EE_UNITS_CU_DO_SET_BUILT, EE_UNITS_CU_DO_START_ACTION};
     use crate::units::cu_cargo::{EE_UNITS_CU_DO_ADD_GARRISON, EE_UNITS_CU_DO_ORDER_REPAIR};
@@ -691,9 +689,13 @@ pub unsafe fn world(
                 }
                 EE_SCENARIO_WC_FIND_PLACEMENT => {
                     let s = run_state();
-                    let (x, y) =
-                        (core::ptr::from_mut(&mut s.mCreateLocation.x), core::ptr::from_mut(&mut s.mCreateLocation.y));
-                    ee_scenario_en_find_placement(context().object, a[0] as u32, x, y, true) as i64
+                    ee_scenario_en_find_placement(
+                        context().object,
+                        a[0] as u32,
+                        &mut s.mCreateLocation.x,
+                        &mut s.mCreateLocation.y,
+                        true,
+                    ) as i64
                 }
                 // `class->CreateUnit(NULL, (long)x, (long)y, player, false)` at the run's location
                 EE_SCENARIO_WC_CREATE => {
@@ -1070,8 +1072,13 @@ pub unsafe fn world(
                 EE_SCENARIO_WX_TASK_FIND_PLACEMENT => {
                     let kind = (*crate::units::rec::class(unit(a[0]))).mUnitType;
                     let s = run_state();
-                    let (x, y) = (core::ptr::from_mut(&mut s.mPlace.x), core::ptr::from_mut(&mut s.mPlace.y));
-                    ee_scenario_en_find_placement(p(object_at(effect().mObject as i64)), kind, x, y, true) as i64
+                    ee_scenario_en_find_placement(
+                        p(object_at(effect().mObject as i64)),
+                        kind,
+                        &mut s.mPlace.x,
+                        &mut s.mPlace.y,
+                        true,
+                    ) as i64
                 }
                 // `SetIsDeletable` / `SetIsCommandable` (each writes only a changed value: the same)
                 EE_SCENARIO_WORLD_SET_DELETABLE => {
@@ -1207,11 +1214,9 @@ pub unsafe fn world(
 
 /// `ee_units_player_groups_push(player->mGroupLists, EE_UNITS_PLAYER_GROUPS_PENDING, group)`.
 ///
-/// # Safety
-/// `player` a live player, `group` a live group.
-unsafe fn pend(player: u64, group: *mut crate::units::group_obj::EeUnitsGroup) {
+fn pend(player: u64, group: *mut crate::units::group_obj::EeUnitsGroup) {
     with_read(|t| {
-        // SAFETY: the caller's contract (the player's objects record, at its head offset)
+        // SAFETY: the player's live group lists
         unsafe {
             let lists = crate::world::view::PlayerView::of(t, player)
                 .map_or(std::ptr::null_mut(), |p| p.player().objects.mGroupLists.as_ptr());
@@ -1307,9 +1312,8 @@ pub fn write(ctx: &EeScenarioHostContext, op: u32, player: i32, b: i64, c: i64, 
 
 /// The round operation `op` (`EE_SCENARIO_ROUND_*` on the manager `m`) made in Rust, or None for the C++ host's.
 ///
-/// # Safety
-/// `m` the live manager; the players named live.
-pub unsafe fn round(m: *mut c_void, op: u32, a: i64, b: i64) -> Option<i64> {
+pub fn round(m_h: crate::scenario::host::ScenarioHostCtx, op: u32, a: i64, b: i64) -> Option<i64> {
+    let m: *mut c_void = m_h.as_ptr();
     use crate::scenario::cinematic::*;
     use crate::scenario::entry::{ee_scenario_en_cap_update, EE_SCENARIO_MN_MOVE_CAMERA};
     use crate::scenario::manager_compose::{

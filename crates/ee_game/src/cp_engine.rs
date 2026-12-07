@@ -67,90 +67,58 @@ struct Ais {
     c: Vec<EeCpAiEntry>,
 }
 
-// ---- the platform: the game's file paths (PlatFOpen), the folder walk (PlatFind*), the C library's environment
-
-/// cbindgen:ignore
-mod sys {
-    use std::ffi::{c_char, c_void};
-
-    pub(super) use ee_base::plat_sys::constants::{PlatFileResult, PlatFindData};
-
-    pub(super) const PLAT_ATTR_DIRECTORY: u32 = 0x10;
-
-    pub(crate) use ee_base::plat_sys::file::imp::PlatFOpen;
-    pub(crate) use ee_base::plat_sys::file::imp::PlatFindClose;
-    pub(crate) use ee_base::plat_sys::file::imp::PlatFindFirst;
-    pub(crate) use ee_base::plat_sys::file::imp::PlatFindNext;
-    extern "C" {
-        pub(super) fn fread(buffer: *mut c_void, size: usize, count: usize, stream: *mut c_void) -> usize;
-        pub(super) fn ferror(stream: *mut c_void) -> i32;
-        pub(super) fn fclose(stream: *mut c_void) -> i32;
-        pub(super) fn getenv(name: *const c_char) -> *const c_char;
-    }
-}
-use sys::PLAT_ATTR_DIRECTORY;
-use sys::{fclose, ferror, fread, getenv, PlatFOpen, PlatFindClose, PlatFindData, PlatFindFirst, PlatFindNext};
+// ---- the platform: the game's file paths, folder walk, environment
 
 /// The game's path form in the system's (`EECPAINative`: `\` as `/` off Windows), NUL ended.
+#[cfg(test)]
 fn native(path: &[u8]) -> Vec<u8> {
     let mut p: Vec<u8> = path.iter().map(|&c| if cfg!(windows) || c != b'\\' { c } else { b'/' }).collect();
     p.push(0);
     p
 }
 
+/// Resolve a game path to a native `PathBuf` (case-insensitive via `resolve_path` on Unix).
+fn resolve_native(path: &[u8]) -> Option<std::path::PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let bytes = ee_base::plat_core::path::resolve_path(path)?;
+        Some(std::path::PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+    }
+    #[cfg(windows)]
+    {
+        Some(std::path::PathBuf::from(String::from_utf8_lossy(path).into_owned()))
+    }
+}
+
 /// `EECPAIReadFile`: the whole file in binary mode (None: it does not open or a read fails).
 fn read_file(path: &[u8]) -> Option<Vec<u8>> {
-    let p = native(path);
-    // SAFETY: NUL-ended path and mode
-    let f = unsafe { PlatFOpen(p.as_ptr().cast(), c"rb".as_ptr()) };
-    if f.is_null() {
-        return None;
-    }
-    let mut out = Vec::new();
-    let mut buffer = [0u8; 4096];
-    loop {
-        // SAFETY: the open stream, the buffer's room
-        let n = unsafe { fread(buffer.as_mut_ptr().cast(), 1, buffer.len(), f) };
-        if n == 0 {
-            break;
-        }
-        out.extend_from_slice(&buffer[..n]);
-    }
-    // SAFETY: the open stream, closed once
-    let ok = unsafe { ferror(f) } == 0;
-    // SAFETY: as above
-    unsafe { fclose(f) };
-    ok.then_some(out)
+    std::fs::read(resolve_native(path)?).ok()
 }
 
 /// `EECPAIFileExists`
 fn file_exists(path: &[u8]) -> bool {
-    let p = native(path);
-    // SAFETY: NUL-ended path and mode
-    let f = unsafe { PlatFOpen(p.as_ptr().cast(), c"rb".as_ptr()) };
-    if f.is_null() {
-        return false;
-    }
-    // SAFETY: the open stream
-    unsafe { fclose(f) };
-    true
+    resolve_native(path).is_some_and(|p| std::fs::File::open(p).is_ok())
 }
 
-/// The C library's value of an environment variable (as the C++'s `getenv`: EE-SIM sets some with `_putenv_s`).
-fn env(name: &CStr) -> Option<Vec<u8>> {
-    // SAFETY: a NUL-ended name; the value is copied at once
-    let v = unsafe { getenv(name.as_ptr()) };
-    if v.is_null() {
-        return None;
+/// The process environment variable's value.
+fn env(name: &str) -> Option<Vec<u8>> {
+    let value = std::env::var_os(name)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Some(value.into_vec())
     }
-    // SAFETY: the C library's NUL-ended value
-    Some(unsafe { CStr::from_ptr(v) }.to_bytes().to_vec())
+    #[cfg(windows)]
+    {
+        Some(value.to_string_lossy().into_owned().into_bytes())
+    }
 }
 
 /// EE_AI_SCRIPTS's folder with a trailing separator (empty: unset).
 fn override_folder() -> &'static [u8] {
     static DIR: OnceLock<Vec<u8>> = OnceLock::new();
-    DIR.get_or_init(|| match env(c"EE_AI_SCRIPTS") {
+    DIR.get_or_init(|| match env("EE_AI_SCRIPTS") {
         Some(mut d) if !d.is_empty() => {
             if !matches!(d.last(), Some(b'\\' | b'/')) {
                 d.push(b'\\');
@@ -178,8 +146,7 @@ pub fn log(text: &[u8]) {
     #[cfg(not(test))]
     crate::gamecpp::h(crate::gamecpp::O::DuDebugOut, 0, &[line.as_ptr() as usize as i64]);
     if crate::game_log::ee_game_log_on() {
-        // SAFETY: a NUL-ended line
-        unsafe { crate::game_log::ee_game_log_line(line.as_ptr().cast()) };
+        crate::game_log::log_line_bytes(&line[..line.len() - 1]);
     }
     line.pop();
     if ee_base::plat_core::sim::gPlatSimMode.get() != 0 {
@@ -188,17 +155,6 @@ pub fn log(text: &[u8]) {
         let _ = e.write_all(b"SIM ");
         let _ = e.write_all(&line);
         let _ = e.flush();
-    }
-}
-
-/// `EECPEngineLog` of a NUL-ended text (C++ formats it first).
-///
-/// # Safety
-/// `text` is NUL ended.
-pub unsafe fn ee_cp_engine_log(text: *const c_char) {
-    if !text.is_null() {
-        // SAFETY: the caller's contract
-        log(unsafe { CStr::from_ptr(text) }.to_bytes());
     }
 }
 
@@ -317,6 +273,26 @@ pub fn by_id(id: &[u8]) -> Option<usize> {
     ais().entries.iter().position(|a| a.id == id)
 }
 
+/// Safe manifest entry lookup by index.
+pub fn entry_at(k: usize) -> Option<&'static Entry> {
+    ais().entries.get(k)
+}
+
+/// Safe manifest entry lookup by id.
+pub fn entry_by_id(id: &[u8]) -> Option<&'static Entry> {
+    by_id(id).and_then(entry_at)
+}
+
+/// Safe manifest entry lookup by lobby choice.
+pub fn entry_by_choice(choice: u64) -> Option<&'static Entry> {
+    by_choice(choice).and_then(entry_at)
+}
+
+/// Safe manifest entry for the "classic" AI.
+pub fn classic_entry() -> Option<&'static Entry> {
+    classic().and_then(entry_at)
+}
+
 /// `EECPEngineChoiceText`'s AI branch: the manifest entry a choice names, its lobby text (the id when it has none).
 pub fn choice_name(choice: u64) -> Option<Vec<u8>> {
     by_choice(choice).and_then(|k| ais().entries.get(k)).map(|e| e.name.clone())
@@ -371,12 +347,7 @@ pub fn ee_cp_engine_classic() -> *const EeCpAiEntry {
 /// # Safety
 /// `id` points to `len` bytes.
 pub unsafe fn ee_cp_engine_by_id(id: *const u8, len: usize) -> *const EeCpAiEntry {
-    let id = if id.is_null() || len == 0 {
-        &[][..]
-    } else {
-        // SAFETY: the caller's contract
-        unsafe { std::slice::from_raw_parts(id, len) }
-    };
+    let id = if id.is_null() || len == 0 { &[][..] } else { std::slice::from_raw_parts(id, len) };
     entry_ptr(by_id(id))
 }
 
@@ -385,8 +356,7 @@ pub unsafe fn ee_cp_engine_by_id(id: *const u8, len: usize) -> *const EeCpAiEntr
 /// # Safety
 /// `name` is NUL ended.
 pub unsafe fn ee_cp_engine_choice_by_name(name: *const c_char) -> i64 {
-    // SAFETY: the caller's contract
-    choice_by_name(unsafe { CStr::from_ptr(name) }.to_bytes())
+    choice_by_name(CStr::from_ptr(name).to_bytes())
 }
 
 // ---- the folder's hash
@@ -409,34 +379,31 @@ fn list_files(folder: &[u8], relative: &[u8], depth: u32, out: &mut Vec<Vec<u8>>
     if depth > 8 {
         return;
     }
-    let pattern = native(&cat(&[folder, relative, b"*"]));
-    let mut data = PlatFindData { mName: [0; 260], mAttributes: 0 };
-    // SAFETY: a NUL-ended pattern, a writable entry
-    let find = unsafe { PlatFindFirst(pattern.as_ptr().cast(), &mut data) };
-    if find.is_null() {
-        return;
-    }
-    loop {
-        // SAFETY: the platform's NUL-ended name
-        let name = unsafe { CStr::from_ptr(data.mName.as_ptr().cast()) }.to_bytes().to_vec();
-        if name != b"." && name != b".." {
-            if data.mAttributes & PLAT_ATTR_DIRECTORY != 0 {
-                list_files(folder, &cat(&[relative, &name, b"\\"]), depth + 1, out);
-            } else {
-                let lower = name.to_ascii_lowercase();
-                let lua = lower.len() > 4 && lower.ends_with(b".lua");
-                if lua || (relative.is_empty() && lower == b"ais.json") {
-                    out.push(cat(&[relative, &name]));
-                }
+    let Some(dir_path) = resolve_native(&cat(&[folder, relative])) else { return };
+    let Ok(entries) = std::fs::read_dir(dir_path) else { return };
+    for entry in entries.flatten() {
+        let os_name = entry.file_name();
+        #[cfg(unix)]
+        let name: Vec<u8> = {
+            use std::os::unix::ffi::OsStrExt;
+            os_name.as_bytes().to_vec()
+        };
+        #[cfg(windows)]
+        let name: Vec<u8> = os_name.to_string_lossy().into_owned().into_bytes();
+        if name == b"." || name == b".." {
+            continue;
+        }
+        let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+        if is_dir {
+            list_files(folder, &cat(&[relative, &name, b"\\"]), depth + 1, out);
+        } else {
+            let lower = name.to_ascii_lowercase();
+            let lua = lower.len() > 4 && lower.ends_with(b".lua");
+            if lua || (relative.is_empty() && lower == b"ais.json") {
+                out.push(cat(&[relative, &name]));
             }
         }
-        // SAFETY: the open search
-        if unsafe { PlatFindNext(find, &mut data) } != sys::PlatFileResult::Ok {
-            break;
-        }
     }
-    // SAFETY: the open search, closed once
-    unsafe { PlatFindClose(find) };
 }
 
 /// The files' hash order: (the relative path with `/` and in lower case, the path), sorted.
@@ -490,7 +457,7 @@ fn overrides() -> &'static [i64] {
     static CHOICES: OnceLock<Vec<i64>> = OnceLock::new();
     CHOICES.get_or_init(|| {
         let mut out = Vec::new();
-        let Some(value) = env(c"EE_AI_ENGINE").filter(|v| !v.is_empty()) else { return out };
+        let Some(value) = env("EE_AI_ENGINE").filter(|v| !v.is_empty()) else { return out };
         for name in value.split(|&c| c == b',') {
             let choice = choice_by_name(name);
             if choice >= 0 {

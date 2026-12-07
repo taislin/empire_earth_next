@@ -440,6 +440,15 @@ fn execute(dir: &str, form: u64, form_id: u64, count: u64, last: &mut u64) {
     } else if op == "order" && on_form {
         hold_release();
         result = super::orders::start(seq, b);
+    } else if op == "halt" && five && on_form {
+        super::scene::halt(c);
+        result = "halted";
+    } else if op == "freeze" && five && on_form && c <= u64::from(u32::MAX) {
+        super::scene::freeze((b != 0).then_some(c as u32));
+        result = "frozen";
+    } else if op == "camera" && five && on_form && b <= 10_000_000 && c <= 10_000_000 {
+        super::scene::camera(b as f32 / 100.0, c as f32 / 100.0);
+        result = "camera-moved";
     } else if op == "editorstep" && on_form {
         result = editor_step(seq, line);
     } else if has_control && op == "lselect" && five && control_op(Op::ListSelect, c) {

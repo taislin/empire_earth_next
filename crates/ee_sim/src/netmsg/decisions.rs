@@ -211,10 +211,7 @@ pub fn ee_netmsg_capture_decision(kind: u32, values: &[i64]) {
 
 /// The decisions' sweep (EE-SIM's capture, under the world): the tables once a process, then every player's.
 /// `rates` holds the world table's trade rates by resource (7 of them; `EEGetTradePrice`'s, 1 for gold).
-///
-/// # Safety
-/// The caller holds the world.
-pub unsafe fn ee_netmsg_capture_decision_sweep(rates: &[f32; 7]) {
+pub fn ee_netmsg_capture_decision_sweep(rates: &[f32; 7]) {
     static TABLES_DONE: AtomicBool = AtomicBool::new(false);
     if !capture::ee_app_capture_active() {
         return;

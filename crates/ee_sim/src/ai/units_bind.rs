@@ -163,17 +163,20 @@ fn host_out_abc(op: i32, player: CpHandle, args: [i64; 3], out: *mut c_void) -> 
                 let Some(r) = cm else { return 0 };
                 i64::from(r.area_at(crate::astar::cm_queries::CmArea::Forest, a as i32, b as i32) != 0)
             }
-            _ => (crate::host::game().ee_ai_units_host_cpp)(op, player_ptr, a, b, c, out),
+            _ => (crate::host::game().ee_ai_units_host_cpp)(
+                op,
+                player_ptr as usize as u64,
+                [a, b, c],
+                out as usize as u64,
+            ),
         }
     }
 }
 
 pub(super) fn cpp_call(op: i32, me: *mut c_void, a: i64, b: i64, c: i64, out: *mut c_void) -> i64 {
-    // SAFETY: the C++ switch over the live game, on the simulation thread
-    unsafe {
-        tech_ops::op(op, CpHandle::from_ptr(me), a, b)
-            .unwrap_or_else(|| (crate::host::game().ee_ai_units_host_cpp)(op, me, a, b, c, out))
-    }
+    tech_ops::op(op, CpHandle::from_ptr(me), a, b).unwrap_or_else(|| {
+        (crate::host::game().ee_ai_units_host_cpp)(op, me as usize as u64, [a, b, c], out as usize as u64)
+    })
 }
 
 fn host(op: i32, me: CpHandle, a: i64, b: i64, c: i64) -> i64 {

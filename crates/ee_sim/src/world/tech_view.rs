@@ -12,7 +12,6 @@
 #![allow(clippy::unnecessary_cast)]
 
 use std::marker::PhantomData;
-use std::os::raw::c_void;
 
 use crate::cp::fields::EeCpFields;
 use crate::tech::nodes::{
@@ -51,10 +50,7 @@ impl<'t> PlayerView<'t> {
 
 impl<'t> TechTreeView<'t> {
     /// The view of the tree `handle` (None for 0).
-    ///
-    /// # Safety
-    /// `handle` is 0 or a live `EETechTree` while `token` lives.
-    pub unsafe fn of(token: &'t WorldRead, handle: u64) -> Option<Self> {
+    pub fn of(token: &'t WorldRead, handle: u64) -> Option<Self> {
         let _ = token;
         (handle != 0).then_some(TechTreeView { object: handle as usize, _t: PhantomData })
     }
@@ -75,20 +71,17 @@ impl<'t> TechTreeView<'t> {
         let test_host = TEST_TECH_HOST.with(|c| c.get());
         #[cfg(not(test))]
         let test_host: Option<Option<EeTechHostFn>> = None;
-        // SAFETY: either a test host fn or the registered `EETechHost` fn over the live tree
-        unsafe {
-            let f: EeTechHostFn = match test_host {
-                Some(Some(f)) => f,
-                Some(None) => return 0,
-                None => {
-                    let Some(f) = crate::world::game_hooks::tech_host() else {
-                        return 0;
-                    };
-                    f
-                }
-            };
-            f(std::ptr::with_exposed_provenance_mut::<c_void>(self.object), op, io)
-        }
+        let f: EeTechHostFn = match test_host {
+            Some(Some(f)) => f,
+            Some(None) => return 0,
+            None => {
+                let Some(f) = crate::world::game_hooks::tech_host() else {
+                    return 0;
+                };
+                f
+            }
+        };
+        f(crate::tech::nodes::TechCtx(self.object), op, io)
     }
 
     fn node_of(r: EeTechNodeRef) -> Option<NodeView<'t>> {
@@ -137,10 +130,7 @@ impl<'t> TechTreeView<'t> {
 
 impl<'t> NodeView<'t> {
     /// The view of the node `handle` (an `EETechTreeNode*`, None for 0).
-    ///
-    /// # Safety
-    /// `handle` is 0 or a live node while `token` lives.
-    pub unsafe fn of(token: &'t WorldRead, handle: u64) -> Option<Self> {
+    pub fn of(token: &'t WorldRead, handle: u64) -> Option<Self> {
         let _ = token;
         (handle != 0).then_some(NodeView { object: handle as usize, _t: PhantomData })
     }

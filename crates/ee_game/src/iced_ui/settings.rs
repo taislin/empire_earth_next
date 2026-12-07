@@ -850,18 +850,18 @@ impl SettingsScreen {
         // Scaled skins
         let mut tab_skin = self.assets.controls.radio.clone();
         tab_skin.text_size = 18.0 * sy;
-        tab_skin.icon_size = 20.0 * sy;
-        tab_skin.gap = 6.0 * sx;
+        tab_skin.icon_size = 25.0 * sy;
+        tab_skin.gap = 2.0 * sx;
 
         let mut radio_skin = self.assets.controls.radio.clone();
         radio_skin.text_size = 14.0 * sy;
-        radio_skin.icon_size = 17.0 * sy;
-        radio_skin.gap = 4.0 * sx;
+        radio_skin.icon_size = 19.0 * sy;
+        radio_skin.gap = 2.0 * sx;
 
         let mut check_skin = self.assets.controls.checkbox.clone();
         check_skin.text_size = 14.0 * sy;
-        check_skin.icon_size = 17.0 * sy;
-        check_skin.gap = 4.0 * sx;
+        check_skin.icon_size = 19.0 * sy;
+        check_skin.gap = 2.0 * sx;
 
         let mut combo_skin = self.assets.controls.combo.clone();
         combo_skin.text_size = 13.0 * sy;
@@ -920,16 +920,9 @@ impl SettingsScreen {
             RECT_RESTORE,
         ));
 
-        // Hover tooltip banner
-        if let Some(help) = &self.help {
-            layers.push(theme::place(
-                theme::help_banner(help, sx, sy),
-                0.0,
-                750.0 * sy,
-                Length::Shrink,
-                Length::Shrink,
-            ));
-        }
+        // Form 5 (`game_settings_screen`) has no bottom tooltip strip (`mUseToolTips=1`, 1000ms delay);
+        // keep `self.help` tracked for hover state without overlapping the bottom action buttons.
+        let _ = &self.help;
 
         Stack::with_children(layers).width(Length::Fill).height(Length::Fill).into()
     }

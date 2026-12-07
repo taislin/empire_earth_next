@@ -63,12 +63,16 @@ const KINDS: usize = EeRefKind::GeSurfaceRust as usize + 1;
 
 /// The kinds' deletions (`delete static_cast<T*>(object)`), registered by their constructors.
 static DELETES: [AtomicPtr<c_void>; KINDS] = [const { AtomicPtr::new(core::ptr::null_mut()) }; KINDS];
+/// Rust-ABI deletions for Rust-owned refcounted kinds.
+static RUST_DELETES: [AtomicPtr<c_void>; KINDS] = [const { AtomicPtr::new(core::ptr::null_mut()) }; KINDS];
 
 /// `UReferenceCounter::mReferenceCount`'s offset, after the kind word.
 const COUNT_AT: usize = core::mem::size_of::<usize>();
 
-/// Deletion callback registered by each refcounted kind.
+/// Deletion callback registered by each refcounted kind (C ABI for legacy callers).
 pub type DeleteFn = unsafe extern "C" fn(object: *mut c_void);
+/// Rust-ABI deletion callback registered by Rust-owned refcounted kinds.
+pub type RustDeleteFn = unsafe fn(object: *mut c_void);
 
 /// Registers `delete_fn` as the deletion of `kind`'s objects and answers the kind word (`URefKind<T>`, every
 /// constructor of a counted class).
@@ -77,6 +81,15 @@ pub type DeleteFn = unsafe extern "C" fn(object: *mut c_void);
 /// `delete_fn` deletes an object of `kind`'s class.
 pub unsafe fn ee_ref_kind(kind: EeRefKind, delete_fn: DeleteFn) -> usize {
     DELETES[kind as usize].store(delete_fn as *mut c_void, Ordering::Release);
+    kind as usize
+}
+
+/// Registers a Rust-ABI `delete_fn` as the deletion of `kind`'s objects and answers the kind word.
+///
+/// # Safety
+/// `delete_fn` deletes an object of `kind`'s class.
+pub unsafe fn ee_ref_kind_rust(kind: EeRefKind, delete_fn: RustDeleteFn) -> usize {
+    RUST_DELETES[kind as usize].store(delete_fn as *mut c_void, Ordering::Release);
     kind as usize
 }
 
@@ -100,9 +113,14 @@ pub unsafe fn release(object: *mut c_void) {
         *count -= 1;
         if *count == 0 {
             let kind = *object.cast::<usize>();
-            let delete_fn = DELETES.get(kind).map_or(core::ptr::null_mut(), |d| d.load(Ordering::Acquire));
-            assert!(!delete_fn.is_null(), "UReferenceCounter: no deletion for kind {kind}");
-            core::mem::transmute::<*mut c_void, DeleteFn>(delete_fn)(object);
+            let rust_del = RUST_DELETES.get(kind).map_or(core::ptr::null_mut(), |d| d.load(Ordering::Acquire));
+            if !rust_del.is_null() {
+                core::mem::transmute::<*mut c_void, RustDeleteFn>(rust_del)(object);
+            } else {
+                let delete_fn = DELETES.get(kind).map_or(core::ptr::null_mut(), |d| d.load(Ordering::Acquire));
+                assert!(!delete_fn.is_null(), "UReferenceCounter: no deletion for kind {kind}");
+                core::mem::transmute::<*mut c_void, DeleteFn>(delete_fn)(object);
+            }
         }
     }
 }

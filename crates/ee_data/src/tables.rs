@@ -3052,7 +3052,7 @@ pub fn ee_data_songs_add(epoch: usize, song: *mut c_void) {
 /// `GetRandom`: the epoch's next song (see [`pick_song`]); NULL for an epoch out of range or without songs.
 pub fn ee_data_songs_random(
     epoch: i32,
-    draw: extern "C" fn(context: *mut c_void, minimum: i32, maximum: i32) -> i32,
+    draw: fn(context: *mut c_void, minimum: i32, maximum: i32) -> i32,
     context: *mut c_void,
 ) -> *mut c_void {
     let mut s = songs();
@@ -3065,7 +3065,7 @@ pub fn ee_data_songs_random(
 }
 
 /// `ClearAll`: `release` for each song of each epoch (in order), then every list empty (the epochs stay).
-pub fn ee_data_songs_clear(release: extern "C" fn(song: *mut c_void)) {
+pub fn ee_data_songs_clear(release: fn(song: *mut c_void)) {
     let lists: Vec<Vec<usize>> = {
         let mut s = songs();
         let lists = s.0.iter_mut().map(std::mem::take).collect();

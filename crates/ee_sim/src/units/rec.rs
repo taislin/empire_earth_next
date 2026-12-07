@@ -251,7 +251,9 @@ pub fn stats(u: u64) -> *mut EeUnitsUnitClassUpgradeFields {
 
 pub(crate) fn read_token() -> WorldRead {
     // SAFETY: the hosts' callers run on the thread that holds the world
-    unsafe { WorldRead::begin() }
+    {
+        WorldRead::begin()
+    }
 }
 
 /// Runs `f` with a [`WorldRead`] token on the simulation thread.
@@ -264,19 +266,25 @@ pub(crate) fn with_read<R>(f: impl FnOnce(&WorldRead) -> R) -> R {
 /// Safe view of a live tile handle (returns `None` when `tile == 0`).
 pub(crate) fn tile_view<'t>(t: &'t WorldRead, tile: u64) -> Option<crate::world::TileView<'t>> {
     // SAFETY: simulation thread holds the world; handle is 0 or a live tile
-    unsafe { crate::world::TileView::of(t, tile) }
+    {
+        crate::world::TileView::of(t, tile)
+    }
 }
 
 /// Safe view of a live player handle (returns `None` when `player == 0`).
 pub(crate) fn player_view<'t>(t: &'t WorldRead, player: u64) -> Option<crate::world::PlayerView<'t>> {
     // SAFETY: simulation thread holds the world; handle is 0 or a live player
-    unsafe { crate::world::PlayerView::of(t, player) }
+    {
+        crate::world::PlayerView::of(t, player)
+    }
 }
 
 /// Safe view of a live class handle (returns `None` when `class_obj == 0`).
 pub(crate) fn class_view<'t>(t: &'t WorldRead, class_obj: u64) -> Option<crate::world::view::ClassView<'t>> {
     // SAFETY: simulation thread holds the world; handle is 0 or a live class
-    unsafe { crate::world::view::ClassView::of(t, class_obj) }
+    {
+        crate::world::view::ClassView::of(t, class_obj)
+    }
 }
 
 /// Safe view of a live group handle (returns `None` when `group == 0`).
@@ -287,13 +295,14 @@ pub(crate) fn group_view<'t>(t: &'t WorldRead, group: u64) -> Option<crate::worl
 /// Safe view of a live stats handle (returns `None` when `stats == 0`).
 pub(crate) fn stats_view<'t>(t: &'t WorldRead, stats: u64) -> Option<crate::world::view::StatsView<'t>> {
     // SAFETY: simulation thread holds the world; handle is 0 or a live stats object
-    unsafe { crate::world::view::StatsView::of(t, stats) }
+    {
+        crate::world::view::StatsView::of(t, stats)
+    }
 }
 
 /// Safe view of a live tech node handle (returns `None` when `node == 0`).
 pub(crate) fn node_view<'t>(t: &'t WorldRead, node: u64) -> Option<crate::world::tech_view::NodeView<'t>> {
-    // SAFETY: simulation thread holds the world; handle is 0 or a live tech node
-    unsafe { crate::world::tech_view::NodeView::of(t, node) }
+    crate::world::tech_view::NodeView::of(t, node)
 }
 
 /// Runs `f` on a live `TileView` (returns `None` when `tile == 0`).

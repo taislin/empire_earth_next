@@ -76,11 +76,8 @@ impl Default for EeCombatGoalIo {
 
 /// ee_units' `EeUnitsGoalHost`: the C++ host of every Rust goal (EEUGRust.cpp's `GoalOp`; the combat goals'
 /// operations are its default case, EEUGRust.cpp's `GoalOp`).
-#[repr(C)]
-pub struct EeCombatGoalTable {
-    pub context: *mut c_void,
-    pub op: unsafe extern "C" fn(*mut c_void, i32, u64, u64, *mut EeCombatGoalIo) -> i64,
-}
+/// The common goal host (`EeUnitsGoalHost`: same type, no mirror mismatch).
+pub type EeCombatGoalTable = crate::units::rust_goal::EeUnitsGoalHost;
 
 /// The goals' host over the C++ table: `args` are the block's ints, `unit` its first handle.
 pub struct TableHost<'a>(pub &'a EeCombatGoalTable);
@@ -88,17 +85,13 @@ pub struct TableHost<'a>(pub &'a EeCombatGoalTable);
 impl TableHost<'_> {
     /// An operation of ee_units' common host with its whole block (`a`, `b` the handles).
     pub fn call(&mut self, code: i32, a: u64, b: u64, io: &mut EeCombatGoalIo) -> i64 {
-        // SAFETY: `io` has the same C layout as `EeUnitsGoalIo`, and the C++ host context is live for this call
-        unsafe {
-            #[cfg(not(test))]
-            {
-                let block = &mut *core::ptr::from_mut(io).cast::<crate::units::rust_goal::EeUnitsGoalIo>();
-                if let Some(v) = crate::units::goal_view::goal_view(code, a, b, block) {
-                    return v;
-                }
-            }
-            (self.0.op)(self.0.context, code, a, b, io)
+        // SAFETY: `io` has the same C layout as `EeUnitsGoalIo`.
+        let block = unsafe { &mut *core::ptr::from_mut(io).cast::<crate::units::rust_goal::EeUnitsGoalIo>() };
+        #[cfg(not(test))]
+        if let Some(v) = crate::units::goal_view::goal_view(code, a, b, block) {
+            return v;
         }
+        (self.0.op)(crate::units::rust_goal::GoalHostCtx::from_ptr(self.0.context), code, [a, b], block)
     }
 }
 

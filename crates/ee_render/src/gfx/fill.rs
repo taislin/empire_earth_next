@@ -348,8 +348,8 @@ pub fn fill_object_fields<H: FillHost>(
 ) -> bool {
     let mut selected = false;
     // SAFETY: the C++ passes the live current player and map
-    let player = unsafe { PlayerView::of(t, frame.player) }.expect("a current player");
-    let map = unsafe { MapView::of(t, frame.map) }.expect("a map");
+    let player = { PlayerView::of(t, frame.player) }.expect("a current player");
+    let map = { MapView::of(t, frame.map) }.expect("a map");
     let id = unit.id();
     let class = unit.class().expect("a unit's class");
     let size = tile_size(class);
@@ -435,7 +435,7 @@ pub unsafe fn fill_unit_fields<H: FillHost>(
     let mut result = EeGfxFillUnitResult::default();
     // SAFETY: the C++ passes the render unit, the live current player
     let head = unsafe { &mut *out };
-    let current = unsafe { PlayerView::of(t, frame.player) }.expect("a current player");
+    let current = { PlayerView::of(t, frame.player) }.expect("a current player");
     let tile = unit.tile();
     let complex = unit.complex_unit();
     let class = unit.class().expect("a unit's class");
@@ -595,7 +595,7 @@ pub unsafe fn fill_unit_fields<H: FillHost>(
         let carrier_id = unit.hit_points() as i32;
         if path_marker && host.unit(carrier_id) != 0 {
             // SAFETY: the C++'s live unit
-            let carrier = unsafe { UnitView::of(t, host.unit(carrier_id)) }.and_then(|u| u.complex_unit());
+            let carrier = { UnitView::of(t, host.unit(carrier_id)) }.and_then(|u| u.complex_unit());
             if let Some(carrier) = carrier {
                 let waypoint = host.waypoint(carrier.handle(), tile_x as i32, tile_y as i32);
                 if waypoint.found {

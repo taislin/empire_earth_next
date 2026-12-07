@@ -4,7 +4,7 @@
 //! the world views (ee_sim::world).
 
 use std::ffi::{c_char, CString};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The operations (`EeFixtureCall::op`). The arguments and answers of each are documented on it: `h`/`h2` handles,
 /// `i` and `f` numbers in and out, `s` a text in, `ids`/`n` ids in, `sink` texts and ids out.
@@ -292,14 +292,11 @@ pub struct EeFixtureSink {
     pub ids: Vec<i64>,
 }
 
-/// The host: one call -> its result.
-pub type EeFixtureHostFn = unsafe extern "C" fn(*mut EeFixtureCall) -> i64;
+static CONFIGURED: AtomicBool = AtomicBool::new(false);
 
-static HOST: OnceLock<EeFixtureHostFn> = OnceLock::new();
-
-/// The host (EETestFixtureConfigure registers it, first).
-pub fn set_host(host: EeFixtureHostFn) {
-    let _ = HOST.set(host);
+/// Marks the fixture host configured (EETestFixtureConfigure calls this, first).
+pub fn mark_configured() {
+    CONFIGURED.store(true, Ordering::Release);
 }
 
 /// A call's answer: its result, the call (its `i`, `f` and `h2` out) and the sink.
@@ -374,15 +371,12 @@ impl Call {
         self.call.ids = self.ids.as_ptr();
         self.call.n = self.ids.len();
         self.call.sink = &mut sink;
-        let result = match HOST.get() {
-            Some(host) => match super::compound::run(&mut self.call, &mut sink)
+        let result = if CONFIGURED.load(Ordering::Acquire) {
+            super::compound::run(&mut self.call, &mut sink)
                 .or_else(|| crate::test_fixture::fixture_direct(&mut self.call))
-            {
-                Some(result) => result,
-                // SAFETY: the host's contract: the call's pointers live through the call (the text, the ids, the sink)
-                None => unsafe { host(&mut self.call) },
-            },
-            None => 0,
+                .unwrap_or(0)
+        } else {
+            0
         };
         self.call.s = std::ptr::null();
         self.call.ids = std::ptr::null();
@@ -403,23 +397,9 @@ pub fn stderr(text: &str) {
     eprint!("{text}");
 }
 
-/// The C library's `exit(code)` (its handlers and the streams' flush run, as the C++ fixture's call).
+/// The process's `exit(code)` (its handlers and the streams' flush run, as the C++ fixture's call).
 pub fn exit(code: i32) -> ! {
-    #[cfg(not(test))]
-    // SAFETY: the C library's exit
-    unsafe {
-        crt::exit(code)
-    }
-    #[cfg(test)]
     std::process::exit(code)
-}
-
-/// cbindgen:ignore
-#[cfg(not(test))]
-mod crt {
-    extern "C" {
-        pub fn exit(code: std::ffi::c_int) -> !;
-    }
 }
 
 /// The world's read lock taken for the closure's time (none when the world has no lock: the closure is not run).

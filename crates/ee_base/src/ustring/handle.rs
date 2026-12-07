@@ -166,6 +166,40 @@ impl Default for EeUStringObj {
     }
 }
 
+/// RAII owner of an [`EeUStringObj`]: frees the record on drop.
+#[repr(transparent)]
+#[derive(Debug)]
+pub struct OwnedUString(pub EeUStringObj);
+
+impl OwnedUString {
+    pub fn from_bytes(source: &[u8]) -> Self {
+        Self(EeUStringObj::from_bytes(source))
+    }
+    pub fn with_capacity(capacity: u32) -> Self {
+        Self(EeUStringObj::with_capacity(capacity))
+    }
+}
+
+impl std::ops::Deref for OwnedUString {
+    type Target = EeUStringObj;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for OwnedUString {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Drop for OwnedUString {
+    fn drop(&mut self) {
+        // SAFETY: `OwnedUString` owns its live `EeUStringObj` handle exclusively.
+        unsafe { self.0.free() };
+    }
+}
+
 /// `gStartupVolume` (`directory` false) and `gStartupDirectory` (true): Rust-owned since LLE/UI round 7 (they were
 /// File System.cpp's `UString(256)` globals; lle/LowLevelEngineCore.h binds the C++ names to these), each made on
 /// its first ask and kept for the process.
@@ -173,6 +207,12 @@ pub fn ee_ustring_startup_path(directory: bool) -> *mut EeUStringObj {
     static PATHS: [std::sync::OnceLock<usize>; 2] = [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
     *PATHS[usize::from(directory)].get_or_init(|| Box::into_raw(Box::new(EeUStringObj::with_capacity(256))) as usize)
         as *mut EeUStringObj
+}
+
+/// Shared reference to the process-lifetime startup volume (`false`) or directory (`true`) string.
+pub fn startup_path(directory: bool) -> &'static EeUStringObj {
+    // SAFETY: `ee_ustring_startup_path` returns a process-lifetime `EeUStringObj` pointer.
+    unsafe { &*ee_ustring_startup_path(directory) }
 }
 
 /// `UString()`.

@@ -64,8 +64,7 @@ mod rust {
     }
     /// `UpdatePlayerPopulationLimit` (EEWorld inherited RTSWorld's)
     pub fn update_population_limit(world: usize, recount: bool) {
-        // SAFETY: the live world
-        unsafe { super::ffi::ee_rts_world_update_population_limit(world as *mut c_void, recount) }
+        super::update_population_limit(&mut ee_base::shim::ShimFfi, world, recount)
     }
     /// `EEWorld::PlaceQueuedUnits`
     pub fn place_queued_units(world: usize) {
@@ -73,17 +72,14 @@ mod rust {
     }
     /// `EEPlayer::IsActive`: not an observer, or the game over for it
     pub fn player_is_active(player: usize) -> bool {
-        use ee_sim::world::player_fields::{rts_of, saved_of};
-        // SAFETY: the world's live player
-        unsafe { !(*rts_of(player as u64)).mObserverMode || (*saved_of(player as u64)).mGameResult != 0 }
+        let t = crate::gamecpp::records::world_read();
+        ee_sim::world::PlayerView::of(&t, player as u64)
+            .is_some_and(|p| !p.player().rts.mObserverMode || p.player().saved.mGameResult != 0)
     }
     /// `EEPlayer::RecountPopulation` (`EEPlayerUnits(player, 4)`)
     pub fn player_recount(player: usize) {
         if let Some(refs) = ee_sim::units::player::refs_of(player as u64) {
-            // SAFETY: the live player's refs
-            unsafe {
-                ee_sim::units::player_units::ee_units_player_units(&refs, 4, core::ptr::null_mut(), false, false)
-            };
+            ee_sim::units::player_units::ee_units_player_units(&refs, 4, core::ptr::null_mut(), false, false);
         }
     }
     /// `EEPlayer::GetChecksum` (player_rest.rs)
@@ -132,11 +128,17 @@ fn count<C: WorldCpp>(c: &mut C, world: usize) -> u32 {
 pub fn construct<C: WorldCpp>(
     c: &mut C,
     world: usize,
-    new_lock: &mut dyn FnMut(*mut *mut c_void) -> i32,
+    new_lock: &mut dyn FnMut() -> Result<*mut c_void, i32>,
     verify: &mut dyn FnMut(bool),
 ) {
     let r = f(c, world);
-    verify(new_lock(&mut r.mLock as *mut _ as *mut *mut c_void) == 0);
+    match new_lock() {
+        Ok(lock) => {
+            r.mLock = lock.cast();
+            verify(true);
+        }
+        Err(_) => verify(false),
+    }
     r.mPlayers = [core::ptr::null_mut(); PLAYERS];
     r.mGameSpeed = 1.0;
     r.mCameraYaw = 0.0;
@@ -319,7 +321,7 @@ pub(crate) mod ffi {
     /// # Safety
     /// `world` is the C++ object under construction.
     pub unsafe fn ee_rts_world_construct(world: *mut c_void) {
-        let mut lock = |slot: *mut *mut c_void| unsafe { ee_base::ts::ee_ts_lock_new(slot.cast()) };
+        let mut lock = || ee_base::ts::EeTsLock::create(&ee_base::ts::PlatHost).map(|l| Box::into_raw(l).cast());
         let mut verify = |ok: bool| {
             if !ok {
                 ee_base::error::verify(
@@ -330,16 +332,6 @@ pub(crate) mod ffi {
             }
         };
         construct(&mut Ffi, world as usize, &mut lock, &mut verify)
-    }
-
-    /// `RTSWorld::~RTSWorld`.
-    ///
-    /// `RTSWorld::UpdatePlayerPopulationLimit`.
-    ///
-    /// # Safety
-    /// `world` is the live object.
-    pub unsafe fn ee_rts_world_update_population_limit(world: *mut c_void, recount: bool) {
-        update_population_limit(&mut Ffi, world as usize, recount)
     }
 
     /// `RTSWorld::Clear`.

@@ -72,10 +72,7 @@ pub fn list(k: i64) -> u32 {
 }
 
 fn with_fields<R>(x: &mut TrX, t: i64, f: impl FnOnce(&mut EeScenarioTriggerFields) -> R) -> R {
-    let ptr =
-        core::ptr::with_exposed_provenance_mut::<EeScenarioTriggerFields>(x(EE_SCENARIO_TR_FIELDS, t, 0, 0) as usize);
-    // SAFETY: the trigger's live record, borrowed only for `f` (no host calls inside `f`)
-    f(unsafe { &mut *ptr })
+    f(crate::scenario::elements::of_handle(x(EE_SCENARIO_TR_FIELDS, t, 0, 0) as usize))
 }
 
 /// `EESMTrigger::EESMTrigger`: empty texts, on, no condition duration, one entry of each kind (all 0), id 0.
@@ -254,46 +251,43 @@ fn entry_field(op: u32, v: i64, at: &mut dyn FnMut(u32) -> i64) -> Option<i64> {
         return None;
     }
     let w = at(base + EE_SCENARIO_TR_AT) as usize;
-    // SAFETY: the trigger's live entry `i` (the list's record)
-    Some(unsafe {
-        if base == EE_SCENARIO_TR_CONDITIONS {
-            let c = &mut *core::ptr::with_exposed_provenance_mut::<C>(w);
-            match member {
-                EE_SCENARIO_TR_SET_FIRST => {
-                    c.mIsNot = v != 0;
-                    c.mIsNot as i64
-                }
-                EE_SCENARIO_TR_SET_SECOND => {
-                    c.mValue = v as u32;
-                    c.mValue as i64
-                }
-                EE_SCENARIO_TR_SET_OPERATOR => {
-                    c.mOperator = v as i32;
-                    c.mOperator as i64
-                }
-                EE_SCENARIO_TR_FIRST => c.mIsNot as i64,
-                EE_SCENARIO_TR_SECOND => c.mValue as i64,
-                _ => c.mOperator as i64,
+    Some(if base == EE_SCENARIO_TR_CONDITIONS {
+        let c = crate::scenario::elements::of_handle::<C>(w);
+        match member {
+            EE_SCENARIO_TR_SET_FIRST => {
+                c.mIsNot = v != 0;
+                c.mIsNot as i64
             }
-        } else {
-            let e = &mut *core::ptr::with_exposed_provenance_mut::<E>(w);
-            match member {
-                EE_SCENARIO_TR_SET_FIRST => {
-                    e.mDelay = v as u32;
-                    e.mDelay as i64
-                }
-                EE_SCENARIO_TR_SET_SECOND => {
-                    e.mEffectIndex = v as u32;
-                    e.mEffectIndex as i64
-                }
-                EE_SCENARIO_TR_SET_OPERATOR => {
-                    e.mOperator = v as i32;
-                    e.mOperator as i64
-                }
-                EE_SCENARIO_TR_FIRST => e.mDelay as i64,
-                EE_SCENARIO_TR_SECOND => e.mEffectIndex as i64,
-                _ => e.mOperator as i64,
+            EE_SCENARIO_TR_SET_SECOND => {
+                c.mValue = v as u32;
+                c.mValue as i64
             }
+            EE_SCENARIO_TR_SET_OPERATOR => {
+                c.mOperator = v as i32;
+                c.mOperator as i64
+            }
+            EE_SCENARIO_TR_FIRST => c.mIsNot as i64,
+            EE_SCENARIO_TR_SECOND => c.mValue as i64,
+            _ => c.mOperator as i64,
+        }
+    } else {
+        let e = crate::scenario::elements::of_handle::<E>(w);
+        match member {
+            EE_SCENARIO_TR_SET_FIRST => {
+                e.mDelay = v as u32;
+                e.mDelay as i64
+            }
+            EE_SCENARIO_TR_SET_SECOND => {
+                e.mEffectIndex = v as u32;
+                e.mEffectIndex as i64
+            }
+            EE_SCENARIO_TR_SET_OPERATOR => {
+                e.mOperator = v as i32;
+                e.mOperator as i64
+            }
+            EE_SCENARIO_TR_FIRST => e.mDelay as i64,
+            EE_SCENARIO_TR_SECOND => e.mEffectIndex as i64,
+            _ => e.mOperator as i64,
         }
     })
 }
@@ -304,8 +298,7 @@ fn record(op: u32, t: i64, i: i64, v: i64) -> Option<i64> {
     use crate::scenario::elements::EESMTrigger;
     use crate::scenario::fields::{EeScenarioTConditionWrapper, EeScenarioTEffectWrapper};
     use crate::world::unit_arrays::RawArray;
-    // SAFETY: the statements' contract: `t` a live trigger record (and `i` another for the copies)
-    let tr = unsafe { &mut *core::ptr::with_exposed_provenance_mut::<EESMTrigger>(t as usize) };
+    let tr = crate::scenario::elements::of_handle::<EESMTrigger>(t as usize);
     if let Some(r) = entry_field(op, v, &mut |at| {
         if at == EE_SCENARIO_TR_CONDITIONS + EE_SCENARIO_TR_AT {
             tr.mConditions.as_slice()[i as usize] as usize as i64
@@ -332,33 +325,30 @@ fn record(op: u32, t: i64, i: i64, v: i64) -> Option<i64> {
         }
         0
     }
-    let other = || core::ptr::with_exposed_provenance::<EESMTrigger>(i as usize);
-    // SAFETY: as above; the strings are live
-    Some(unsafe {
-        match op {
-            EE_SCENARIO_TR_FIELDS => core::ptr::from_mut(&mut tr.mFields) as usize as i64,
-            EE_SCENARIO_TR_NAME_EMPTY => {
-                tr.mName.assign_str("");
-                0
-            }
-            EE_SCENARIO_TR_TEXT_EMPTY => {
-                tr.mText.assign_str("");
-                0
-            }
-            EE_SCENARIO_TR_COPY_NAME => {
-                tr.mName.assign(&(*other()).mName);
-                0
-            }
-            EE_SCENARIO_TR_COPY_TEXT => {
-                tr.mText.assign(&(*other()).mText);
-                0
-            }
-            EE_SCENARIO_TR_ADD_TIMED | EE_SCENARIO_TR_WORLD_CINEMATIC => return None,
-            _ if op < EE_SCENARIO_TR_EFFECTS => {
-                on::<_, EeScenarioTConditionWrapper>(&mut tr.mConditions, op - EE_SCENARIO_TR_CONDITIONS, i as usize)
-            }
-            _ => on::<_, EeScenarioTEffectWrapper>(&mut tr.mEffects, op - EE_SCENARIO_TR_EFFECTS, i as usize),
+    let other = || crate::scenario::elements::of_handle::<EESMTrigger>(i as usize);
+    Some(match op {
+        EE_SCENARIO_TR_FIELDS => core::ptr::from_mut(&mut tr.mFields) as usize as i64,
+        EE_SCENARIO_TR_NAME_EMPTY => {
+            tr.mName.assign_str("");
+            0
         }
+        EE_SCENARIO_TR_TEXT_EMPTY => {
+            tr.mText.assign_str("");
+            0
+        }
+        EE_SCENARIO_TR_COPY_NAME => {
+            tr.mName.assign(&other().mName);
+            0
+        }
+        EE_SCENARIO_TR_COPY_TEXT => {
+            tr.mText.assign(&other().mText);
+            0
+        }
+        EE_SCENARIO_TR_ADD_TIMED | EE_SCENARIO_TR_WORLD_CINEMATIC => return None,
+        _ if op < EE_SCENARIO_TR_EFFECTS => {
+            on::<_, EeScenarioTConditionWrapper>(&mut tr.mConditions, op - EE_SCENARIO_TR_CONDITIONS, i as usize)
+        }
+        _ => on::<_, EeScenarioTEffectWrapper>(&mut tr.mEffects, op - EE_SCENARIO_TR_EFFECTS, i as usize),
     })
 }
 
@@ -375,15 +365,11 @@ pub fn game(op: u32, t: i64, i: i64, v: i64) -> i64 {
             // `gWorld.mScenarioManager->AddTimedEffect(i, v, mIsInCinematic)`
             EE_SCENARIO_TR_ADD_TIMED => {
                 let m = element_record(EE_SCENARIO_EN_MANAGER, 0);
-                let queue = core::ptr::with_exposed_provenance_mut::<crate::scenario::manager::EeScenarioTimedQueue>(
+                let queue = crate::scenario::elements::of_handle::<crate::scenario::manager::EeScenarioTimedQueue>(
                     element_record(EE_SCENARIO_EN_MANAGER_TIMED, m) as usize,
                 );
-                // SAFETY: the live trigger record and the manager's queue
-                unsafe {
-                    let cinematic =
-                        (*core::ptr::with_exposed_provenance::<EESMTrigger>(t as usize)).mFields.mIsInCinematic;
-                    (*queue).add(i as i32, v as u32, cinematic);
-                }
+                let cinematic = crate::scenario::elements::of_handle::<EESMTrigger>(t as usize).mFields.mIsInCinematic;
+                queue.add(i as i32, v as u32, cinematic);
                 0
             }
             // the world's flag (world_views.rs)

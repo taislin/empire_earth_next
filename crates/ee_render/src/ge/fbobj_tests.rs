@@ -168,7 +168,7 @@ fn dereference(h: usize) {
     });
     if !bitmap.is_null() {
         // SAFETY: the object is live until here
-        unsafe { EeGeFontBitmap::destroy(bitmap) };
+        unsafe { ee_ge_fb_destroy(bitmap) };
     }
     if font_bitmap != 0 {
         dereference(font_bitmap);
@@ -543,7 +543,13 @@ unsafe fn run(l: &str, rest: &[&str]) {
                 with(|x| x.blend[s] = [w[4].parse().unwrap(), w[5].parse().unwrap()]);
                 emit(l.to_string());
                 let owner = new_object(Kind::FontBitmap(std::ptr::null_mut()));
-                let p = EeGeFontBitmap::create(host, owner, RASTER, handle(w[2]), s as u32);
+                let p = ee_ge_fb_new(
+                    host,
+                    owner as *mut c_void,
+                    RASTER as *mut c_void,
+                    handle(w[2]) as *mut c_void,
+                    s as u32,
+                );
                 with(|x| x.objects.get_mut(&owner).unwrap().kind = Kind::FontBitmap(p));
                 emit(format!("made {}", name(owner)));
             }
@@ -569,9 +575,9 @@ unsafe fn run(l: &str, rest: &[&str]) {
                     emit(c.to_string());
                     let v: Vec<f32> = c.split(' ').skip(1).map(hexf).collect();
                     let clip = GeRectangle { bottom: v[3], left: v[0], right: v[2], top: v[1] };
-                    EeGeFontBitmap::draw(p, text, Some(&clip), RASTER, screen)
+                    ee_ge_fb_draw(p, text as *mut c_void, &clip, RASTER as *mut c_void, screen)
                 } else {
-                    EeGeFontBitmap::draw(p, text, None, RASTER, screen)
+                    ee_ge_fb_draw(p, text as *mut c_void, std::ptr::null(), RASTER as *mut c_void, screen)
                 };
                 emit(format!("drew {res}"));
                 delete_text(text);
@@ -630,7 +636,7 @@ fn made(first: u32, last: u32, range: u64, height: u64) -> (usize, *mut EeGeFont
     let font = new_object(Kind::Font(Font { first, last, height, width_range: range, salt: 0, bitmap: 0 }));
     let owner = new_object(Kind::FontBitmap(std::ptr::null_mut()));
     // SAFETY: the mock host
-    let p = unsafe { EeGeFontBitmap::create(host, owner, RASTER, font, 1) };
+    let p = unsafe { ee_ge_fb_new(host, owner as *mut c_void, RASTER as *mut c_void, font as *mut c_void, 1) };
     with(|w| w.objects.get_mut(&owner).unwrap().kind = Kind::FontBitmap(p));
     assert!(with(|w| w.panic.is_none()));
     (font, p)
@@ -651,9 +657,9 @@ fn the_constructor_lays_out_every_character_and_restores_the_blending() {
     assert_eq!(out.last().unwrap(), &format!("deref {} 1", name(font)));
     // SAFETY: the object is live
     unsafe {
-        assert_eq!(fb(p).characters.len(), 95);
-        assert_eq!(fb(p).first_character, 0x20);
-        assert!(fb(p).characters.iter().all(|c| !c.texture.is_null()));
+        assert_eq!((*p).characters.len(), 95);
+        assert_eq!((*p).first_character, 0x20);
+        assert!((*p).characters.iter().all(|c| !c.texture.is_null()));
     }
     // the glyphs' textures: each finished one is unlocked as text, locked, made alpha and unlocked
     let n = out.iter().position(|l| l.starts_with("textunlock")).unwrap();
@@ -673,7 +679,7 @@ fn tall_glyphs_start_new_textures() {
     assert!(out[first..second].iter().any(|l| l.starts_with("unlock")));
     // SAFETY: the object is live
     let textures: std::collections::BTreeSet<usize> =
-        unsafe { fb(p).characters.iter().map(|c| c.texture as usize).collect() };
+        unsafe { (*p).characters.iter().map(|c| c.texture as usize).collect() };
     assert_eq!(textures.len(), surfaces);
 }
 
@@ -689,7 +695,7 @@ fn the_draws_set_each_glyph_and_return_the_last_result() {
     });
     with(|w| w.out.clear());
     // SAFETY: the mock host
-    let r = unsafe { EeGeFontBitmap::draw(p, text, None, RASTER, 0) };
+    let r = unsafe { ee_ge_fb_draw(p, text as *mut c_void, std::ptr::null(), RASTER as *mut c_void, 0) };
     let out = with(|w| std::mem::take(&mut w.out));
     assert!(out[0].starts_with("bmpcolor"));
     assert_eq!(out.iter().filter(|l| l.starts_with("drawbmp")).count(), 3);
@@ -697,10 +703,10 @@ fn the_draws_set_each_glyph_and_return_the_last_result() {
     assert_eq!(r, 3 * 7 % 5 - 2);
     let clip = GeRectangle { bottom: 100.0, left: 0.0, right: 4.5, top: 0.0 };
     // SAFETY: the mock host
-    unsafe { EeGeFontBitmap::draw(p, text, Some(&clip), RASTER, 0) };
+    unsafe { ee_ge_fb_draw(p, text as *mut c_void, &clip, RASTER as *mut c_void, 0) };
     let out = with(|w| std::mem::take(&mut w.out));
     // SAFETY: the object is live
-    let rects: Vec<GeRectangle> = unsafe { fb(p).characters.iter().map(|c| c.rect).collect() };
+    let rects: Vec<GeRectangle> = unsafe { (*p).characters.iter().map(|c| c.rect).collect() };
     let mut plan = Vec::new();
     font::draw_plan(b"abcz\0", 0x61, &rects, Ge2DPoint { x: 4.0, y: 5.0 }, Some(&clip), &OPS, &mut plan);
     let kinds = |k: u32| plan.iter().filter(|g| g.kind == k).count();
@@ -737,10 +743,10 @@ fn the_cells_keep_the_stretched_scales() {
     let owner = new_object(Kind::FontBitmap(std::ptr::null_mut()));
     with(|w| w.skew = true);
     // SAFETY: the mock host
-    let p = unsafe { EeGeFontBitmap::create(host, owner, RASTER, font, 0) };
+    let p = unsafe { ee_ge_fb_new(host, owner as *mut c_void, RASTER as *mut c_void, font as *mut c_void, 0) };
     // SAFETY: the object is live
     unsafe {
-        assert!(fb(p).characters.iter().all(|c| c.x_scale == 2.0 && c.y_scale == 3.0));
-        EeGeFontBitmap::destroy(p);
+        assert!((*p).characters.iter().all(|c| c.x_scale == 2.0 && c.y_scale == 3.0));
+        ee_ge_fb_destroy(p);
     }
 }

@@ -25,7 +25,6 @@
 //! time `unsigned long` (`u32`). No random draw, no float but the host's.
 
 use std::collections::VecDeque;
-use std::ffi::c_void;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
 use ee_base::fs::{CppFile, FsFile, FsWrite};
@@ -1846,11 +1845,10 @@ fn new_request(host: &mut dyn PathHost, r: &RequestRecord) -> u64 {
 
 // ---- the game's manager
 
-/// The C++ host: `(context, op, io) -> the answer`.
-pub type EePathHostFn = unsafe extern "C" fn(*mut c_void, i32, *mut EePathIo) -> i64;
+/// The host callback: `(op, io) -> the answer`.
+pub type EePathHostFn = fn(i32, &mut EePathIo) -> i64;
 
 struct FnHost {
-    ctx: *mut c_void,
     f: EePathHostFn,
     /// the manager's bounded machine handle (`EePathManager::bounded`), shared across nested host calls
     bounded: &'static std::sync::atomic::AtomicU64,
@@ -1858,14 +1856,13 @@ struct FnHost {
 
 impl PathHost for FnHost {
     fn call(&mut self, op: i32, io: &mut EePathIo) -> i64 {
-        let (ctx, f) = (self.ctx, self.f);
-        // SAFETY: the C++ callback's contract
-        // the world's reads are Rust's (pm_host.rs), the rest the C++ host's
+        let f = self.f;
+        // the world's reads are Rust's (pm_host.rs), the rest the host's
         let mut raw = |op: i32, io: &mut EePathIo| {
-            let mut cpp = |op: i32, io: &mut EePathIo| unsafe { f(ctx, op, io) };
+            let mut cpp = |op: i32, io: &mut EePathIo| f(op, io);
             crate::astar::pm_host::answer(op, io, &mut cpp).unwrap_or_else(|| cpp(op, io))
         };
-        // the searches' operations are the Rust searches'; the rest is the C++ host's
+        // the searches' operations are the Rust searches'; the rest is the host's
         if let Some(r) = crate::astar::path_search::intercept(self.bounded, op, io, &mut raw) {
             return r;
         }
@@ -1879,7 +1876,6 @@ impl PathHost for FnHost {
 /// The game's manager (`gPathManager.mRust`): the manager and its host.
 pub struct EePathManager {
     m: PathManager,
-    ctx: *mut c_void,
     f: EePathHostFn,
     /// the bounded machine handle (`mBoundedMachine`; 0 for none): a Rust search (path_search.rs)
     bounded: std::sync::atomic::AtomicU64,
@@ -1888,12 +1884,11 @@ pub struct EePathManager {
 /// The game's manager (null before `gPathManager` is constructed); made once, never freed.
 static GLOBAL: AtomicPtr<EePathManager> = AtomicPtr::new(std::ptr::null_mut());
 
-/// Makes the game's manager over the host (`f` called with `ctx`): the first one made is the one every call
+/// Makes the game's manager over the host `f`: the first one made is the one every call
 /// reaches. Returns it for `gPathManager.mRust`.
-pub fn install(f: EePathHostFn, ctx: *mut c_void) -> *mut EePathManager {
+pub fn install(f: EePathHostFn) -> *mut EePathManager {
     let p = Box::into_raw(Box::new(EePathManager {
         m: PathManager::default(),
-        ctx,
         f,
         bounded: std::sync::atomic::AtomicU64::new(0),
     }));
@@ -1912,8 +1907,8 @@ pub(crate) fn with_manager<R>(body: impl FnOnce(&mut PathManager, &mut dyn PathH
         return None;
     }
     // SAFETY: the leaked box `install` made, never freed; the calls nest on the simulation thread
-    let (m, ctx, f, bounded) = unsafe { (&mut (*p).m, (*p).ctx, (*p).f, &(*p).bounded) };
-    let mut host = FnHost { ctx, f, bounded };
+    let (m, f, bounded) = unsafe { (&mut (*p).m, (*p).f, &(*p).bounded) };
+    let mut host = FnHost { f, bounded };
     Some(body(m, &mut host))
 }
 
@@ -2115,11 +2110,11 @@ pub fn load_part(part: SavedPart, file: CppFile) -> Result<(), i32> {
     Ok(())
 }
 
-extern "C" fn after_load_running() {
+fn after_load_running() {
     call(PathCall::ApplyRunning);
 }
 
-extern "C" fn after_load_searches() {
+fn after_load_searches() {
     call(PathCall::RestoreSearches);
 }
 
@@ -2137,7 +2132,7 @@ pub enum PathDump {
 /// # Safety
 /// `file` an open `FILE*`.
 #[cfg(not(test))]
-pub unsafe fn dump_file(dump: PathDump, file: *mut c_void) {
+pub unsafe fn dump_file(dump: PathDump, file: *mut std::ffi::c_void) {
     let s = dump_text(dump);
     if !s.is_empty() {
         // SAFETY: the caller's open stream

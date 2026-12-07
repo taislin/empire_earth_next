@@ -160,12 +160,12 @@ pub mod game {
     }
 
     /// `EESavePrimitive(*file, op, io)` (ee/EEPlayer.h): -1 for another operation.
-    ///
-    /// # Safety
-    /// `file` a live `FSFile`; `io` a live record; for the levels' operations `io.i` the address of 0x40 bytes.
-    pub unsafe fn ee_units_save_primitive(file: *mut c_void, op: i32, io: *mut EeUnitsPlayerSaveIo) -> i32 {
-        // SAFETY: the caller's contract
-        primitive(&mut GameFile(file), op, unsafe { &mut *io })
+    pub fn ee_units_save_primitive(
+        file: crate::units::player_save::SaveCtx,
+        op: i32,
+        io: &mut EeUnitsPlayerSaveIo,
+    ) -> i32 {
+        primitive(&mut GameFile(file.as_ptr()), op, io)
     }
 }
 

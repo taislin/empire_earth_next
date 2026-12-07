@@ -9,7 +9,7 @@ use crate::gamecpp as gc;
 use ee_sim::units::patrol_group as pg;
 use ee_sim::units::player_lists::{player_list, EE_UNITS_LISTS_PATROLS, EE_UNITS_LISTS_TOWNS};
 use ee_sim::world::player_fields::EeUnitsPlayerSaved;
-use ee_sim::world::unit_fields::{EeUnitsComplexUnitFields, EeUnitsUnitFields};
+use ee_sim::world::unit_fields::EeUnitsComplexUnitFields;
 
 /// A patrol group's id (`EEPPatrolGroup`: ee_sim units patrol_group.rs).
 fn pg_id(group: usize) -> i64 {
@@ -206,12 +206,11 @@ fn dump_players(o: &mut Out) {
         if p == 0 {
             continue;
         }
+        let saved = gc::records::saved(p as usize);
         let mut s = format!(
             "P {i} pop={} eog={} epoch={} res=",
-            // SAFETY: the world's live player `i`
-            ld(unsafe { (*ee_sim::world::player_fields::saved_of(p as u64)).mPopulationCount } as i64),
-            // SAFETY: as above
-            ld(unsafe { (*ee_sim::world::player_fields::saved_of(p as u64)).mEndOfGameCount } as i64),
+            ld(saved.mPopulationCount as i64),
+            ld(saved.mEndOfGameCount as i64),
             ld({
                 let t = crate::tech_tree::objects::player_tree(p as usize);
                 if t != 0 {
@@ -293,11 +292,6 @@ fn dump_players(o: &mut Out) {
     }
 }
 
-/// The unit's Rust record (`static_cast<EeUnitsUnitFields*>`).
-pub(super) fn unit_fields(u: usize) -> *const EeUnitsUnitFields {
-    gc::records::un_fields(u)
-}
-
 /// The complex unit's Rust record (`static_cast<EeUnitsComplexUnitFields*>`).
 pub(super) fn cx_fields(c: usize) -> *const EeUnitsComplexUnitFields {
     gc::records::cx_fields(c)
@@ -305,8 +299,7 @@ pub(super) fn cx_fields(c: usize) -> *const EeUnitsComplexUnitFields {
 
 /// A player's saved numbers (`static_cast<EeUnitsPlayerSaved*>`).
 fn pl_saved<'a>(p: usize) -> &'a EeUnitsPlayerSaved {
-    // SAFETY: a live player of the world
-    unsafe { &*gc::records::pl_saved(p) }
+    gc::records::saved(p)
 }
 
 /// `kResourceFood` (ee/EEResourceType.h): the first of the five resources in `mResourceCaps`.
@@ -314,8 +307,7 @@ const RESOURCE_FOOD: usize = 2;
 
 /// `(long)unit->mUnitClass->mUnitType`
 pub(super) fn unit_type_raw(u: usize) -> i64 {
-    // SAFETY: a live unit of the world and its class
-    unsafe { (*gc::records::uc_fields(gc::records::unit_class(u))).mUnitType as i64 }
+    gc::records::uc(gc::records::unit_class(u)).mUnitType as i64
 }
 
 /// `(unsigned)goal->mKind`
@@ -339,7 +331,7 @@ fn dump_unit(o: &mut Out, u: usize) {
         lu(gc::h(gc::O::RoUnitId, u, &[])),
         ld(unit_type_raw(u)),
         ld(player),
-        hexf(unsafe { (*unit_fields(u)).mHitPoints } as f64),
+        hexf(gc::records::with_unit(u, |un| un.unit.mHitPoints) as f64),
         ld(crate::gamecpp::records::rts(u).mTileX as i64),
         ld(crate::gamecpp::records::rts(u).mTileY as i64)
     );
@@ -353,32 +345,32 @@ fn dump_unit(o: &mut Out, u: usize) {
         o.push(&s);
         return;
     }
-    let r = cx_fields(x);
+    let r = crate::gamecpp::records::cx(x);
     let waypoints = h(O::DmCxWpCount, x, &[]);
     s.push_str(&format!(
         " upd={} cmd={} grp={} loc={},{},{} h={} c1={} c2={} wp={} pathdone={} arrived={} vel={} blocked={}",
-        lu(unsafe { (*r).mTimesUpdated } as i64),
+        lu(r.mTimesUpdated as i64),
         ld(h(O::DmCxCommand, x, &[])),
-        i64::from(unsafe { (*r).mActiveGroup }.is_some()),
+        i64::from(r.mActiveGroup.is_some()),
         f(O::DmCxLocX, x, &[]),
         f(O::DmCxLocY, x, &[]),
         f(O::DmCxLocZ, x, &[]),
-        hexf(f64::from(unsafe { (*r).mHeight })),
+        hexf(f64::from(r.mHeight)),
         x8(h(O::DmComplexChecksum, c, &[1])),
         x8(h(O::DmComplexChecksum, c, &[2])),
         waypoints as u64,
-        i64::from(unsafe { (*r).mIsPathDone }),
-        i64::from(unsafe { (*r).mHasArrived }),
-        hexf(f64::from(crate::gamecpp::records::cx(x).mVelocity)),
-        unit_id(crate::gamecpp::records::unit_handle_opt(unsafe { (*r).mBlockingUnit }))
+        i64::from(r.mIsPathDone),
+        i64::from(r.mHasArrived),
+        hexf(f64::from(r.mVelocity)),
+        unit_id(crate::gamecpp::records::unit_handle_opt(r.mBlockingUnit))
     ));
     s.push_str(&format!(
         " anim={}/{}/{}/{} reload={}",
-        lu(unsafe { (*r).mAnimation } as i64),
+        lu(r.mAnimation as i64),
         lu(h(O::DmCxFrame, x, &[])),
-        lu(unsafe { (*r).mAnimationTime } as i64),
-        i64::from(unsafe { (*r).mIsAnimationPaused }),
-        ld(i64::from(unsafe { (*r).mReloadTimer }))
+        lu(r.mAnimationTime as i64),
+        i64::from(r.mIsAnimationPaused),
+        ld(i64::from(r.mReloadTimer))
     ));
     s.push_str(" wps="); // the path's points (location, distance, start distance)
     for w in 0..waypoints {
@@ -458,8 +450,7 @@ fn dump_calamities(o: &mut Out) {
             continue;
         }
         let b = |op| h(op, k, &[]);
-        // SAFETY: the manager's live calamity (its record's address: EECalamity derives from it)
-        let c = unsafe { *crate::gamecpp::records::cal_fields(k) };
+        let c = *crate::gamecpp::records::cal_mut(k);
         let target = crate::gamecpp::records::cal_links(k as crate::gamecpp::P).mTargetLocation;
         let line = format!(
             "CAL {i} class={} sum={} target={},{},{} tile={},{} int={},{} ids={},{} units={},{} player={} \

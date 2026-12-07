@@ -457,7 +457,7 @@ fn the_share_bonus_entry_changes_every_present_player() {
     a.saved.mEnemies[2] = 0;
     b.saved.mEnemies[1] = 0;
     a.fields.mShareBonus = 1;
-    extern "C" fn none(_: *mut c_void, _: i32, _: *mut EeUnitsPlayerIo) -> i64 {
+    fn none(_: crate::units::player::PlayerHostCtx, _: i32, _: &mut EeUnitsPlayerIo) -> i64 {
         0
     }
     let refs = |r: &mut Records| EeUnitsPlayerRefs {
@@ -470,11 +470,9 @@ fn the_share_bonus_entry_changes_every_present_player() {
     let mut gaia = refs(&mut Records::new());
     gaia.fields = std::ptr::null_mut();
     let players = [gaia, refs(&mut a), refs(&mut b)];
-    // SAFETY: the records live for the calls
-    unsafe { ee_units_player_share_bonus(players.as_ptr(), 3, false, 0.25, 0.5, 100) };
+    ee_units_player_share_bonus(&players, false, 0.25, 0.5, 100);
     assert_eq!((a.fields.mShareBonus, b.fields.mShareBonus), (26, 25));
-    // SAFETY: as above
-    unsafe { ee_units_player_share_bonus(players.as_ptr(), 3, true, 0.25, 0.5, 100) };
+    ee_units_player_share_bonus(&players, true, 0.25, 0.5, 100);
     assert_eq!((a.fields.mShareBonus, b.fields.mShareBonus), (1, 0));
     assert_eq!(ee_units_wonders_count(&a.fields.mWonderState, 4), 1);
 }

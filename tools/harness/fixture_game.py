@@ -154,7 +154,7 @@ class Game(fixture_driver.Game):
 
     def __init__(self, a, out, label=None):
         env = harness_slot.game_env(os.environ, getattr(a, 'slot', None), label)
-        for name in ('EE_TEST_TIME_FACTOR', 'EE_TEST_SEED', 'EE_TEST_NO_HUMAN_DEFEAT', 'EE_GX_NULL3D', 'EE_CONFIG',
+        for name in ('EE_TEST_TIME_FACTOR', 'EE_TEST_SEED', 'EE_TEST_NO_HUMAN_DEFEAT', 'EE_GX_NULL3D', 'EE_SIM_CAPTURE', 'EE_CONFIG',
                      'EE_DATA_ROOT'):
             env.pop(name, None)   # only this run's switches
         if a.time_factor:
@@ -163,6 +163,10 @@ class Game(fixture_driver.Game):
             env['EE_TEST_SEED'] = str(a.seed)
         if a.no_render:
             env['EE_GX_NULL3D'] = str(a.render_key_ms)
+        if getattr(a, 'exercise', None) == 'scenes':
+            # the reference scenes: the terrain's colour fractal seeded with 1, not the clock (ge/tmobj.rs: set but
+            # empty, EE_SIM_CAPTURE opens no capture file)
+            env['EE_SIM_CAPTURE'] = ''
         if not WINDOWS:
             env['EE_DATA_ROOT'] = str(STAGE)
         super().__init__(out, [str(STAGE / EXE)], env, cwd=str(STAGE), deadline=time.monotonic() + a.timeout)
@@ -859,6 +863,103 @@ def ai_game(g, a, summary):
     summary['result'] = 'PASS'
 
 
+def scenes(g, a, summary):
+    """--exercise scenes: one session of a reference set (render_scenes.py): its random map started (or, for an
+    editor session, the scenario editor opened), then its steps; every shot taken with the simulation halted, the
+    graphics thread's clock frozen and the pointer held."""
+    import render_scenes as rs
+    session = a.session
+    shots, results = [], summary['milestones']
+
+    def command(text, verdicts):
+        return fixture_driver._command(g, text, verdicts, text)
+
+    if session.get('editor'):
+        screen_click(g, MAIN, EDITORS_OPEN, (EDITORS,), 'the editors menu')
+        st = screen_click(g, EDITORS, EDITORS_SCENARIO_EDITOR, EDITOR_FORMS, 'the scenario editor', 300)
+        form = st['form']
+        time.sleep(5)   # the editor's own posted work (its tabs' loads)
+        home = dict(tx=0.0, ty=0.0)
+    else:
+        form = GAME
+        a.ai_players = session.get('ai_players', 1)
+        a.lobby = [f'{k}={v}' for k, v in session.get('lobby', {}).items()]
+        a.lobby_check = [f'{k}={v}' for k, v in session.get('lobby_check', {}).items()]
+        g.click(MAIN, 0, SINGLE, 'single player')
+        g.click(SINGLE, 1, LOBBY, 'random map setup')
+        summary['lobby'] = fixture_driver.setup_lobby(g, a)
+        # the first halt before the start: the game never runs past it, however long the start takes
+        first = next(s['halt'] for s in session['steps'] if 'halt' in s)
+        command(f'halt {LOBBY} 0 {first}', ('halted',))
+        seq = g.command(f'click {LOBBY} 10')
+        g.wait(lambda s: s['command'] >= seq and s['form'] == GAME, 'the game form', 600)
+        g.wait(lambda s: s['telemetry'].get('map') and s['telemetry'].get('ticks', 0) >= first, f'PT {first}', 600)
+        summary['civ_preempt'] = fixture_driver.civ_preempt(g)
+        home = fixture_driver.camera(g)
+    summary['home'] = home
+    command(f'freeze {form} 1 {rs.FROZEN_MS}', ('frozen',))
+
+    def halt_at(pt):
+        command(f'halt {form} 0 {pt}', ('halted',))
+        st = g.wait(lambda s: s['telemetry'].get('ticks', 0) >= pt, f'PT {pt}', 600)
+        time.sleep(1.0)
+        ticks = g.state()['telemetry'].get('ticks')
+        if ticks != pt:
+            raise RuntimeError(f'halt at PT {pt}: the simulation is at PT {ticks}')
+        g.note(f'SCENE halted at PT {pt} (game ms {st["telemetry"].get("game_ms")})')
+
+    for step in session['steps']:
+        fixture_driver.dismiss(g, g.state())
+        if 'halt' in step:
+            command(f'freeze {form} 0 0', ('frozen',))
+            halt_at(step['halt'])
+            command(f'freeze {form} 1 {rs.FROZEN_MS}', ('frozen',))
+        elif 'edit' in step:
+            # edits with the simulation running (a unit placed while it is halted is drawn before its model is set:
+            # the renderer faulted in drawn_complex), then held a few ticks on
+            command(f'freeze {form} 0 0', ('frozen',))
+            command(f'halt {form} 0 0', ('halted',))
+            for words in step['edit']:
+                editor_step(g, form, words)
+            time.sleep(3.0)
+            pt = g.state()['telemetry'].get('ticks', 0) + 20
+            command(f'halt {form} 0 {pt}', ('halted',))
+            try:
+                g.wait(lambda s: s['telemetry'].get('ticks', 0) >= pt, f'PT {pt}', 20)
+            except RuntimeError:
+                g.note(f'SCENE the editor runs no ticks (PT {g.state()["telemetry"].get("ticks")}): held as it is')
+            time.sleep(1.0)
+            command(f'freeze {form} 1 {rs.FROZEN_MS}', ('frozen',))
+        elif 'cast' in step:
+            enum = fixture_driver.CALAMITIES[step['cast']]
+            command(f'cast {form} {enum} {step.get("offset", 4)}', ('cast-started',))
+            time.sleep(1.0)
+        elif 'shot' in step:
+            if 'abs' in step:
+                x, y = step['abs']
+            else:
+                x, y = home['tx'] + step['at'][0], home['ty'] + step['at'][1]
+            command(f'zoom {form} 0 {step["zoom"]}', ('zoomed',))
+            command(f'camera {form} {round(x * 100)} {round(y * 100)}', ('camera-moved',))
+            window = fixture_driver.window_state(g)['window'] or (1024, 768)
+            park = (int(rs.PARK[0] * window[0]), int(rs.PARK[1] * window[1]))
+            command(f'pointer {form} {park[0]} {park[1]} 60000', ('pointer-moved',))
+            time.sleep(2.0)
+            first = fixture_driver.frame(g, step['shot'])
+            again = fixture_driver.frame(g, step['shot'] + '.again')
+            (g.out / (step['shot'] + '.again.bmp')).unlink()
+            cam = fixture_driver.camera(g)
+            row = dict(milestone=step['shot'], pt=g.state()['telemetry'].get('ticks'), camera=cam,
+                       steady=first == again)
+            shots.append(row)
+            results.append(row)
+            g.note(f'SCENE {step["shot"]}: {fixture_driver._fmt(cam)} steady {first == again}')
+    summary['shots'] = shots
+    command(f'freeze {form} 0 0', ('frozen',))
+    command(f'halt {form} 0 0', ('halted',))
+    summary['result'] = 'PASS'
+
+
 def run(a):
     out = pathlib.Path(a.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -881,6 +982,8 @@ def run(a):
             tour(g, a, summary)
         elif a.exercise == 'editor':
             editor(g, a, summary)
+        elif a.exercise == 'scenes':
+            scenes(g, a, summary)
         else:
             ai_game(g, a, summary)
     except Exception as e:
@@ -931,8 +1034,10 @@ def main():
     ap.add_argument('--tree', choices=['open'], help='(kept for old command lines: open is the only tree)')
     ap.add_argument('--out', help='the evidence directory (default build/fixture_game/<time>[-s<K>])')
     ap.add_argument('--slot', type=int, help='the harness slot (default EE_HARNESS_SLOT; tools/harness/slot.py)')
-    ap.add_argument('--exercise', choices=['menu', 'sp-shells', 'tour', 'random-game', 'editor', 'ai-game'],
+    ap.add_argument('--exercise', choices=['menu', 'sp-shells', 'tour', 'random-game', 'editor', 'ai-game', 'scenes'],
                     default='tour')
+    ap.add_argument('--scenes', metavar='SET:SESSION',
+                    help='scenes: the reference session to play (render_scenes.py SETS; tools/render_compare.py)')
     ap.add_argument('--timeout', type=float, default=1800, help='wall seconds the whole run may take')
     ap.add_argument('--config', action='append', default=[], help='block.key=VALUE in the fresh config.yaml')
     ap.add_argument('--play-seconds', type=float, default=None, help='wall seconds of play after the start')
@@ -992,6 +1097,13 @@ def main():
         ap.error('--input-check needs --play-seconds')
     if a.exercise in ('tour', 'random-game') and a.play_seconds is None:
         a.play_seconds = 0
+    if a.exercise == 'scenes':
+        import render_scenes
+        name, _, session = (a.scenes or '').partition(':')
+        found = [s for s in render_scenes.SETS.get(name, []) if s['name'] == session]
+        if not found:
+            ap.error(f'--scenes {a.scenes!r}: no such set:session in render_scenes.py')
+        a.session = found[0]
     a.exe = a.exe.resolve()
     if not a.exe.exists():
         ap.error(f'{a.exe} does not exist: python -I tools/build_game.py --test-profile')

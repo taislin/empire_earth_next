@@ -3,19 +3,18 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use std::ffi::{c_char, CString};
 use std::panic::{self, Location};
 
-/// Receives one NUL-terminated line, valid during the call. May be called from any thread.
-pub type LogFn = unsafe extern "C" fn(line: *const c_char);
+/// Receives one log line. May be called from any thread.
+pub type LogFn = fn(line: &str);
 
-/// The log line for a panic. Interior NULs are dropped, because the line crosses a C string boundary.
-pub fn format_panic(message: &str, location: Option<&Location<'_>>) -> CString {
+/// The log line for a panic. Interior NULs are dropped.
+pub fn format_panic(message: &str, location: Option<&Location<'_>>) -> String {
     let line = match location {
         Some(at) => format!("EE-RUST panic at {}:{}: {}", at.file(), at.line(), message),
         None => format!("EE-RUST panic: {message}"),
     };
-    CString::new(line.replace('\0', "")).expect("NULs were removed")
+    line.replace('\0', "")
 }
 
 /// The text of a panic payload: `panic!` gives a `&str` or a `String`.
@@ -34,8 +33,7 @@ pub fn install(log: LogFn) {
     let previous = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
         let line = format_panic(payload_text(info.payload()), info.location());
-        // SAFETY: `log` is the caller's contract (LogFn) and `line` outlives the call.
-        unsafe { log(line.as_ptr()) };
+        log(&line);
         previous(info);
     }));
 }
@@ -44,13 +42,12 @@ pub fn install(log: LogFn) {
 mod tests {
     use super::*;
     use std::any::Any;
-    use std::ffi::CStr;
     use std::sync::Mutex;
 
     #[test]
     fn line_names_the_location_when_there_is_one() {
         let at = Location::caller();
-        let text = format_panic("boom", Some(at)).into_string().unwrap();
+        let text = format_panic("boom", Some(at));
         assert!(text.starts_with("EE-RUST panic at "), "{text}");
         assert!(text.contains(at.file()), "{text}");
         assert!(text.ends_with(": boom"), "{text}");
@@ -58,12 +55,12 @@ mod tests {
 
     #[test]
     fn line_without_a_location() {
-        assert_eq!(format_panic("boom", None).to_bytes(), b"EE-RUST panic: boom");
+        assert_eq!(format_panic("boom", None), "EE-RUST panic: boom");
     }
 
     #[test]
     fn interior_nuls_do_not_lose_the_line() {
-        assert_eq!(format_panic("a\0b", None).to_bytes(), b"EE-RUST panic: ab");
+        assert_eq!(format_panic("a\0b", None), "EE-RUST panic: ab");
     }
 
     #[test]
@@ -78,10 +75,8 @@ mod tests {
 
     static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-    unsafe extern "C" fn record(line: *const c_char) {
-        // SAFETY: LogFn's contract.
-        let text = unsafe { CStr::from_ptr(line) }.to_string_lossy().into_owned();
-        LINES.lock().unwrap().push(text);
+    fn record(line: &str) {
+        LINES.lock().unwrap().push(line.to_string());
     }
 
     #[test]

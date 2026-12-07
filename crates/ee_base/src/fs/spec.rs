@@ -50,10 +50,10 @@ const PLAT_SEEK_END: c_int = 2;
 
 use crate::plat_sys::constants::{PlatFileResult, PlatFindData};
 use crate::plat_sys::file::imp::{
-    PlatCopyFile, PlatCreateDirectory, PlatDeleteFile, PlatFOpen, PlatFileClose, PlatFileCreateNew, PlatFileGetSize,
-    PlatFileOpen, PlatFileRead, PlatFileSeek, PlatFileTruncate, PlatFileWrite, PlatFindClose, PlatFindFirst,
-    PlatFindNext, PlatGetCurrentDirectory, PlatPathGetAttributes, PlatPathSetAttributes, PlatRemoveDirectory,
+    PlatFileClose, PlatFileGetSize, PlatFileRead, PlatFileSeek, PlatFileTruncate, PlatFileWrite, PlatFindClose,
+    PlatFindNext,
 };
+use crate::plat_sys::file::safe as plat_file;
 
 fn zeroed_find_data() -> PlatFindData {
     PlatFindData { mName: [0; 260], mAttributes: 0 }
@@ -77,14 +77,12 @@ pub(crate) fn record_native() {
 
 /// Process-lifetime startup volume string (`gStartupVolume`).
 pub(crate) fn startup_volume() -> &'static EeFsString {
-    // SAFETY: `ee_ustring_startup_path(false)` returns a pointer to a process-lifetime static `EeUStringObj`.
-    unsafe { &*crate::ustring::ee_ustring_startup_path(false) }
+    crate::ustring::startup_path(false)
 }
 
 /// Process-lifetime startup directory string (`gStartupDirectory`).
 pub(crate) fn startup_directory() -> &'static EeFsString {
-    // SAFETY: `ee_ustring_startup_path(true)` returns a pointer to a process-lifetime static `EeUStringObj`.
-    unsafe { &*crate::ustring::ee_ustring_startup_path(true) }
+    crate::ustring::startup_path(true)
 }
 
 // ------------------------------------------------------------------------------------------- the records
@@ -253,8 +251,7 @@ impl EeFsSpec {
             return code::BAD_PATH;
         }
         let p = path(&[&self.volume, &self.directory, &self.file]);
-        // SAFETY: `p` is NUL-terminated.
-        if unsafe { PlatDeleteFile(cp(&p)) } == 0 {
+        if !plat_file::delete_file(cstr(&p)) {
             record_native();
             return code::NATIVE_ERROR;
         }
@@ -344,8 +341,7 @@ impl EeFsSpec {
         }
         let p = path(&[&self.volume, &self.directory, &self.file]);
         self.handle = ptr::null_mut();
-        // SAFETY: `p` is NUL-terminated.
-        match unsafe { PlatFileCreateNew(cp(&p)) } {
+        match plat_file::file_create_new(cstr(&p)) {
             PLAT_FILE_OK => status::OK,
             PLAT_FILE_BAD_PATH => status::FAILED,
             PLAT_FILE_EXISTS => code::ALREADY_EXISTS,
@@ -362,8 +358,7 @@ impl EeFsSpec {
             return code::BAD_PATH;
         }
         let p = path(&[&self.volume, &self.directory]);
-        // SAFETY: `p` is NUL-terminated.
-        match unsafe { PlatCreateDirectory(cp(&p)) } {
+        match plat_file::create_directory(cstr(&p)) {
             PLAT_FILE_OK => status::OK,
             PLAT_FILE_EXISTS => code::ALREADY_EXISTS,
             _ => {
@@ -401,17 +396,14 @@ impl EeFsSpec {
     /// read-only.
     pub fn copy_to(&self, destination: &CStr, fail_if_exists: bool, keep_attributes: bool) -> i32 {
         let p = path(&[&self.volume, &self.directory, &self.file]);
-        // SAFETY: `p` and `destination` are NUL-terminated.
-        unsafe {
-            if PlatCopyFile(cp(&p), destination.as_ptr(), fail_if_exists as c_int) != 0 {
-                if !keep_attributes {
-                    let attributes = PlatPathGetAttributes(cp(&p));
-                    if attributes != PLAT_ATTR_INVALID {
-                        PlatPathSetAttributes(destination.as_ptr(), attributes & !PLAT_ATTR_READONLY);
-                    }
+        if plat_file::copy_file(cstr(&p), destination, fail_if_exists) {
+            if !keep_attributes {
+                let attributes = plat_file::path_get_attributes(cstr(&p));
+                if attributes != PLAT_ATTR_INVALID {
+                    plat_file::path_set_attributes(destination, attributes & !PLAT_ATTR_READONLY);
                 }
-                return status::OK;
             }
+            return status::OK;
         }
         record_native();
         code::NATIVE_ERROR
@@ -426,8 +418,7 @@ impl EeFsSpec {
             return status::FAILED;
         }
         let p = path(&[&self.volume, &self.directory]);
-        // SAFETY: `p` is NUL-terminated.
-        if unsafe { PlatRemoveDirectory(cp(&p)) } == 0 {
+        if !plat_file::remove_directory(cstr(&p)) {
             record_native();
             return code::NATIVE_ERROR;
         }
@@ -442,8 +433,7 @@ impl EeFsSpec {
             return code::BAD_PATH;
         }
         let p = path(&[&self.volume, &self.directory, &self.file]);
-        // SAFETY: `p` and `mode` are NUL-terminated.
-        self.stream = unsafe { PlatFOpen(cp(&p), mode.as_ptr()) };
+        self.stream = plat_file::fopen(cstr(&p), mode);
         if self.stream.is_null() {
             self.is_open = false;
             record_native();
@@ -484,14 +474,12 @@ impl EeFsSpec {
         p.extend_from_slice(pattern.to_bytes());
         p.push(0);
         // FSFileSpec theSpec(thePath): only its volume and directory are read
-        let mut whole = EeFsString::from_bytes(&p[..p.len() - 1]);
+        let whole = crate::ustring::OwnedUString::from_bytes(&p[..p.len() - 1]);
         let mut spec = TempSpec::new();
         spec.0.init_path(&whole, startup_volume, startup_directory);
-        // SAFETY: `whole` is freshly created above and not used again.
-        unsafe { whole.free() };
+        drop(whole);
         let mut data = zeroed_find_data();
-        // SAFETY: `p` is NUL-terminated and `data` is writable.
-        self.handle = unsafe { PlatFindFirst(cp(&p), &mut data) }.cast();
+        self.handle = plat_file::find_first(cstr(&p), &mut data).cast();
         if self.handle.is_null() {
             return status::NOT_FOUND;
         }
@@ -589,8 +577,7 @@ impl EeFsSpec {
             return false;
         }
         let p = path(&[&self.volume, &self.directory]);
-        // SAFETY: `p` is NUL-terminated.
-        let attributes = unsafe { PlatPathGetAttributes(cp(&p)) };
+        let attributes = plat_file::path_get_attributes(cstr(&p));
         attributes != PLAT_ATTR_INVALID && attributes & PLAT_ATTR_DIRECTORY != 0
     }
 
@@ -620,22 +607,21 @@ impl EeFsSpec {
             PLAT_FILE_READ | PLAT_FILE_WRITE
         };
         let p = path(&[&self.volume, &self.directory, &self.file]);
-        // SAFETY: `p` is NUL-terminated; any returned handle is live.
-        unsafe {
-            let file = PlatFileOpen(cp(&p), platform);
-            self.handle = file.cast();
-            if file.is_null() {
-                self.is_open = false;
-                record_native();
-                return code::NATIVE_ERROR;
-            }
-            if access & FS_ACCESS_APPEND != 0 && PlatFileSeek(file, 0, PLAT_SEEK_END) == 0xFFFF_FFFF {
-                PlatFileClose(file);
-                self.handle = ptr::null_mut();
-                self.is_open = false;
-                record_native();
-                return code::NATIVE_ERROR;
-            }
+        let file = plat_file::file_open(cstr(&p), platform);
+        self.handle = file.cast();
+        if file.is_null() {
+            self.is_open = false;
+            record_native();
+            return code::NATIVE_ERROR;
+        }
+        // SAFETY: `file` is a live `PlatFile*` opened above.
+        if access & FS_ACCESS_APPEND != 0 && unsafe { PlatFileSeek(file, 0, PLAT_SEEK_END) } == 0xFFFF_FFFF {
+            // SAFETY: `file` is a live `PlatFile*` opened above.
+            unsafe { PlatFileClose(file) };
+            self.handle = ptr::null_mut();
+            self.is_open = false;
+            record_native();
+            return code::NATIVE_ERROR;
         }
         status::OK
     }
@@ -822,12 +808,12 @@ pub fn read_plat_file(path: &[u8]) -> Option<Vec<u8>> {
     if z.last() != Some(&0) {
         z.push(0);
     }
-    // SAFETY: `z` is NUL-terminated.
+    let stream = plat_file::fopen(cstr(&z), c"rb");
+    if stream.is_null() {
+        return None;
+    }
+    // SAFETY: `stream` is a live `FILE*` opened above.
     unsafe {
-        let stream = PlatFOpen(z.as_ptr().cast(), c"rb".as_ptr());
-        if stream.is_null() {
-            return None;
-        }
         libc::fseek(stream.cast(), 0, libc::SEEK_END);
         let length = libc::ftell(stream.cast());
         libc::fseek(stream.cast(), 0, libc::SEEK_SET);
@@ -889,14 +875,6 @@ impl TempSpec {
         t
     }
 
-    /// `FSFileSpec(const FSFileSpec&)`: `UString()` members (the default capacity) assigned from `from`'s, closed.
-    ///
-    /// # Safety
-    /// `from` is a live record.
-    pub unsafe fn copy_of(from: *const EeFsSpec) -> Self {
-        Self::clone_from(&*from)
-    }
-
     /// The record, its strings no longer freed here (it becomes part of another record).
     pub fn into_inner(self) -> EeFsSpec {
         let s = std::mem::ManuallyDrop::new(self);
@@ -934,8 +912,8 @@ fn path(parts: &[&EeFsString]) -> Vec<u8> {
     p
 }
 
-fn cp(p: &[u8]) -> *const c_char {
-    p.as_ptr().cast()
+fn cstr(p: &[u8]) -> &CStr {
+    CStr::from_bytes_until_nul(p).unwrap_or(c"")
 }
 
 /// `a.GetLength() + b.GetLength() (+ c.GetLength()) <= PLAT_MAX_PATH`, in `unsigned long`.
@@ -997,8 +975,7 @@ fn lock_file(s: &EeFsSpec, on: bool) -> i32 {
         return code::BAD_PATH;
     }
     let p = path(&[&s.volume, &s.directory, &s.file]);
-    // SAFETY: `p` is NUL-terminated.
-    let attributes = unsafe { PlatPathGetAttributes(cp(&p)) };
+    let attributes = plat_file::path_get_attributes(cstr(&p));
     if attributes == PLAT_ATTR_INVALID {
         record_native();
         return code::NATIVE_ERROR;
@@ -1006,8 +983,7 @@ fn lock_file(s: &EeFsSpec, on: bool) -> i32 {
     if (attributes & PLAT_ATTR_READONLY != 0) == on {
         return code::ALREADY_EXISTS;
     }
-    // SAFETY: `p` is NUL-terminated.
-    if unsafe { PlatPathSetAttributes(cp(&p), if on { PLAT_ATTR_READONLY } else { PLAT_ATTR_NORMAL }) } == 0 {
+    if !plat_file::path_set_attributes(cstr(&p), if on { PLAT_ATTR_READONLY } else { PLAT_ATTR_NORMAL }) {
         record_native();
         return code::NATIVE_ERROR;
     }
@@ -1042,14 +1018,6 @@ pub unsafe fn ee_fs_spec_init(
     startup_directory: *const EeFsString,
 ) {
     (*s).init(&*startup_volume, &*startup_directory);
-}
-
-/// `FSFileSpec(const FSFileSpec&)`: the base's copy, then no handle or stream.
-///
-/// # Safety
-/// Both are live records.
-pub unsafe fn ee_fs_spec_init_copy(s: *mut EeFsSpec, from: *const EeFsSpec) {
-    (*s).init_copy(&*from);
 }
 
 /// `~FSFileSpec()`'s body: an open file closed, else a search handle closed.
@@ -1097,30 +1065,30 @@ pub unsafe fn ee_fs_spec_close(s: *mut EeFsSpec) -> i32 {
 
 /// A file of a directory read whole as `FOpen("r")` and `fread` read it (text mode: CR LF comes back as LF), or
 /// `None` when it does not open (the Error System's `Filter.txt`; its native error is not recorded, as before).
-///
-/// # Safety
-/// `volume` and `directory` are live strings.
-pub(crate) unsafe fn read_text_file(volume: &EeFsString, directory: &EeFsString, file: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn read_text_file(volume: &EeFsString, directory: &EeFsString, file: &[u8]) -> Option<Vec<u8>> {
     let mut name = EeFsString::with_capacity(0);
     name.assign_bytes(file);
     let opened = fits(&[volume, directory, &name]);
     let p = path(&[volume, directory, &name]);
-    name.free();
-    let stream = if opened { PlatFOpen(cp(&p), c"r".as_ptr()) } else { ptr::null_mut() };
-    if stream.is_null() {
-        return None;
-    }
-    let mut out = Vec::new();
-    let mut buffer = [0u8; 4096];
-    loop {
-        let n = libc::fread(buffer.as_mut_ptr().cast(), 1, buffer.len(), stream.cast());
-        if n == 0 {
-            break;
+    // SAFETY: `name` is local; `p` is NUL-terminated; `stream` is opened and closed locally.
+    unsafe {
+        name.free();
+        let stream = if opened { plat_file::fopen(cstr(&p), c"r") } else { ptr::null_mut() };
+        if stream.is_null() {
+            return None;
         }
-        out.extend_from_slice(&buffer[..n]);
+        let mut out = Vec::new();
+        let mut buffer = [0u8; 4096];
+        loop {
+            let n = libc::fread(buffer.as_mut_ptr().cast(), 1, buffer.len(), stream.cast());
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buffer[..n]);
+        }
+        libc::fclose(stream.cast());
+        Some(out)
     }
-    libc::fclose(stream.cast());
-    Some(out)
 }
 
 /// `FOpen`: the file as a stdio stream (`PlatFOpen` with `mode`); open meanwhile, closed again on failure.
@@ -1129,14 +1097,6 @@ pub(crate) unsafe fn read_text_file(volume: &EeFsString, directory: &EeFsString,
 /// `s` is a live record, `mode` a C string.
 pub unsafe fn ee_fs_spec_fopen(s: *mut EeFsSpec, mode: *const c_char) -> i32 {
     (*s).fopen(CStr::from_ptr(mode))
-}
-
-/// The rest of an `FOpen`ed file's stream, as `fread` reads it (text mode: CR LF comes back as LF).
-///
-/// # Safety
-/// `s` is a live record whose stream is open.
-pub unsafe fn ee_fs_spec_read_stream(s: *mut EeFsSpec) -> Vec<u8> {
-    (*s).read_stream()
 }
 
 /// `GetFirstFile(pattern, outFile)`.
@@ -1197,8 +1157,8 @@ pub unsafe fn ee_fs_spec_write(s: *const EeFsSpec, data: *const u8, length: u32,
 /// `FSGetVolumeAndDirectory`: the path's volume (its first two bytes, or a UNC `\\server` up to the next
 /// backslash) and directory (the rest, with a backslash added) into `out`'s volume and directory.
 pub fn volume_and_directory(in_path: &EeFsString, out: &mut EeFsSpec) {
-    let mut volume = EeFsString::with_capacity(256);
-    let mut directory = EeFsString::with_capacity(256);
+    let mut volume = crate::ustring::OwnedUString::with_capacity(256);
+    let mut directory = crate::ustring::OwnedUString::with_capacity(256);
     assign_substring(&mut volume, in_path, 0, 2);
     if !equals(&volume, b"\\\\") {
         assign_substring(&mut directory, in_path, 2, in_path.length().wrapping_sub(2));
@@ -1212,46 +1172,32 @@ pub fn volume_and_directory(in_path: &EeFsString, out: &mut EeFsSpec) {
     }
     out.volume.assign_bytes(volume.bytes());
     out.directory.assign_bytes(directory.bytes());
-    // SAFETY: `volume` and `directory` are local handles owned by this function.
-    unsafe {
-        volume.free();
-        directory.free();
-    }
 }
 
 /// `FSInitialize`: the startup volume and directory (upper case) from the path, or from the current directory when
 /// the path is empty or not a directory.
-///
-/// # Safety
-/// `in_path` is a live `UString` record; `startup_volume`/`startup_directory` the live `gStartupVolume` and
-/// `gStartupDirectory`.
-pub unsafe fn ee_fs_initialize(
-    in_path: *const EeFsString,
-    startup_volume: *mut EeFsString,
-    startup_directory: *mut EeFsString,
-) {
+pub fn ee_fs_initialize(in_path: &EeFsString, startup_volume: &mut EeFsString, startup_directory: &mut EeFsString) {
     let mut current = [0u8; MAX_PATH as usize];
     let mut spec = TempSpec::new();
-    spec.0.init(&*startup_volume, &*startup_directory);
+    spec.0.init(startup_volume, startup_directory);
     let mut found = false;
-    if (*in_path).length() > 0 {
-        volume_and_directory(&*in_path, &mut spec.0);
+    if in_path.length() > 0 {
+        volume_and_directory(in_path, &mut spec.0);
         found = spec.0.is_directory();
     }
     if !found {
-        PlatGetCurrentDirectory(current.as_mut_ptr().cast(), MAX_PATH);
+        plat_file::get_current_directory(&mut current);
         let end = current.iter().position(|&b| b == 0).unwrap_or(current.len());
-        let mut p = EeFsString::with_capacity(MAX_PATH);
+        let mut p = crate::ustring::OwnedUString::with_capacity(MAX_PATH);
         p.assign_bytes(&current[..end]);
         volume_and_directory(&p, &mut spec.0);
-        p.free();
     }
-    (*startup_volume).assign_bytes(spec.0.volume.bytes());
-    (*startup_directory).assign_bytes(spec.0.directory.bytes());
-    if let Some(r) = (*startup_volume).as_record_mut() {
+    startup_volume.assign_bytes(spec.0.volume.bytes());
+    startup_directory.assign_bytes(spec.0.directory.bytes());
+    if let Some(r) = startup_volume.as_record_mut() {
         r.change_case(true);
     }
-    if let Some(r) = (*startup_directory).as_record_mut() {
+    if let Some(r) = startup_directory.as_record_mut() {
         r.change_case(true);
     }
 }

@@ -38,8 +38,7 @@ pub unsafe fn ee_app_capture_slope(kind: u32, location: *const GeTransformation,
     }
     let mut r = Payload::default();
     r.u32(kind);
-    // SAFETY: the caller's live transformation, read as its bytes
-    let bytes = unsafe { std::slice::from_raw_parts(location.cast::<u8>(), std::mem::size_of::<GeTransformation>()) };
+    let bytes = std::slice::from_raw_parts(location.cast::<u8>(), std::mem::size_of::<GeTransformation>());
     r.0.extend_from_slice(bytes);
     r.f32(result);
     capture::commit(tag(b"MAPP"), &r.0);
@@ -66,8 +65,7 @@ pub unsafe fn ee_app_capture_minimap_pixels(
     while y < top {
         if right > left {
             let start = pitch as usize * y as usize + left as usize;
-            // SAFETY: the caller's rows
-            let row = unsafe { std::slice::from_raw_parts(bits.add(start).cast::<u8>(), (right - left) as usize * 2) };
+            let row = std::slice::from_raw_parts(bits.add(start).cast::<u8>(), (right - left) as usize * 2);
             r.0.extend_from_slice(row);
         }
         y += 1;
@@ -107,17 +105,12 @@ pub unsafe fn ee_app_capture_minimap_snapshot(map: *const EeAppMiniMap, pixels: 
     if !capture::ee_app_capture_active() || map.is_null() {
         return;
     }
-    // SAFETY: live mini map for the duration of the snapshot
-    let m = unsafe { &*map };
+    let m = &*map;
     let mut r = Payload::default();
     for i in 0..0x1000u32 {
         let idx = i as usize;
-        let pixel = if pixels.is_null() {
-            0
-        } else {
-            // SAFETY: the caller's surface
-            unsafe { *pixels.add(pitch as usize * (i & 0x3f) as usize + (i >> 6) as usize) }
-        };
+        let pixel =
+            if pixels.is_null() { 0 } else { *pixels.add(pitch as usize * (i & 0x3f) as usize + (i >> 6) as usize) };
         snapshot_cell(&mut r, i, m.counts[idx], pixel, &m.dots[idx], &m.units[idx]);
     }
     capture::commit(tag(b"MMSN"), &r.0);
@@ -131,8 +124,7 @@ pub unsafe fn ee_app_capture_cheat_list(line: *const c_char) {
     if !capture::ee_app_capture_active() {
         return;
     }
-    // SAFETY: the caller's C string
-    let bytes = unsafe { std::ffi::CStr::from_ptr(line) }.to_bytes();
+    let bytes = std::ffi::CStr::from_ptr(line).to_bytes();
     capture::commit(tag(b"CHLS"), bytes);
 }
 

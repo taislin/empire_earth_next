@@ -6,7 +6,7 @@
 //! never touching the world directly. Layout coordinates follow `dbuicontrols.csv` and `ui_manager.rs`'s
 //! `LOBBY_PLAYER_SHRINK` / engine column, designed at 1024 x 768 and scaled to the viewport.
 
-use ee_iced::{Element, ProbeWrap, UiRenderer};
+use ee_iced::{Element, FlatButton, PanelSkin, ProbeWrap, SkinnedPanel, UiRenderer};
 use iced_core::{alignment, Border, Color, ContentFit, Length, Rectangle, Size};
 use iced_widget::{button, column, container, image, row, scrollable, text, Space, Stack};
 
@@ -72,14 +72,10 @@ const STR_CLOSED: u32 = 30242;
 const STR_OFF: u32 = 30280;
 
 const TITLE_COLOR: Color = Color::from_rgb8(130, 20, 0);
-const PANEL_BG: Color = Color::from_rgba8(0, 0, 0, 0.5);
-const PANEL_BORDER: Color = Color::from_rgb8(170, 185, 195);
 const BOX_BG: Color = Color::BLACK;
 const BOX_READONLY_BG: Color = Color::from_rgba8(0, 0, 0, 0.5);
-const BOX_BORDER: Color = Color::from_rgb8(130, 130, 130);
+const BOX_BORDER: Color = ee_iced::controls::DARK_BEVEL;
 const BOX_HOVER_BORDER: Color = Color::from_rgb8(236, 201, 8);
-const BUTTON_BG: Color = Color::from_rgba8(0, 0, 0, 0.61);
-const BUTTON_HOVER_BG: Color = Color::from_rgba8(30, 30, 30, 0.76);
 const POPUP_BG: Color = Color::from_rgb8(18, 18, 18);
 const POPUP_ITEM_HOVER: Color = Color::from_rgb8(50, 75, 120);
 
@@ -590,10 +586,11 @@ impl Snapshot {
     }
 }
 
-/// Pictures for the Random Map Setup screen (`bkg_caesar_battle` 4x3 + `uicontrols` sprites).
+/// Pictures for the Random Map Setup screen (`bkg_caesar_battle` 4x3 + `EEGenericBack` + `uicontrols` sprites).
 #[derive(Clone)]
 pub struct Assets {
     background: iced_core::image::Handle,
+    panel: Box<PanelSkin>,
     check_on: iced_core::image::Handle,
     check_off: iced_core::image::Handle,
     combo_arrow: iced_core::image::Handle,
@@ -606,6 +603,7 @@ impl Assets {
             |r: u8, g: u8, b: u8| ee_iced::Rgba { width: 20, height: 20, pixels: [r, g, b, 255].repeat(400) }.handle();
         Assets {
             background: theme::synthetic_background(60),
+            panel: Box::new(theme::synthetic_panel_skin()),
             check_on: solid(40, 200, 40),
             check_off: solid(30, 30, 30),
             combo_arrow: solid(160, 160, 170),
@@ -614,11 +612,12 @@ impl Assets {
 
     pub fn load() -> Result<Assets, String> {
         let background = theme::tiled_background("bkg_caesar_battle", 4, 3)?;
+        let panel = Box::new(theme::load_panel_skin()?);
         let controls = theme::texture("uicontrols")?;
         let check_on = controls.cut(0..20, 0..20).handle();
         let check_off = controls.cut(40..60, 0..20).handle();
         let combo_arrow = controls.cut(80..100, 20..40).handle();
-        Ok(Assets { background, check_on, check_off, combo_arrow })
+        Ok(Assets { background, panel, check_on, check_off, combo_arrow })
     }
 }
 
@@ -747,7 +746,7 @@ impl RandomMap {
     ) -> Element<'a, Message, R> {
         let is_open = self.open_combo == Some(id);
         let arrow = image(self.assets.combo_arrow.clone())
-            .width(Length::Fixed(18.0 * sx))
+            .width(Length::Fixed(20.0 * sy))
             .height(Length::Fill)
             .content_fit(ContentFit::Fill);
         let label = text(value.clone())
@@ -774,40 +773,11 @@ impl RandomMap {
                 button::Style {
                     background: Some(BOX_BG.into()),
                     text_color: Color::WHITE,
-                    border: Border { color: border_color, width: 1.0, radius: 0.0.into() },
+                    border: Border { color: border_color, width: 2.0, radius: 0.0.into() },
                     ..Default::default()
                 }
             });
         ProbeWrap::new(key, value, btn).into()
-    }
-
-    fn dark_button<'a, R: UiRenderer + 'static>(
-        &self,
-        key: &'static str,
-        label: String,
-        msg: Message,
-        sy: f32,
-    ) -> Element<'a, Message, R> {
-        let txt =
-            text(label.clone()).size(16.0 * sy).font(theme::sans(iced_core::font::Weight::Bold)).color(Color::WHITE);
-        let btn = button(container(txt).center_x(Length::Fill).center_y(Length::Fill))
-            .on_press(msg)
-            .padding(0)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(|_theme, status| {
-                let (bg, border_color) = match status {
-                    button::Status::Hovered | button::Status::Pressed => (BUTTON_HOVER_BG, BOX_HOVER_BORDER),
-                    _ => (BUTTON_BG, BOX_BORDER),
-                };
-                button::Style {
-                    background: Some(bg.into()),
-                    text_color: Color::WHITE,
-                    border: Border { color: border_color, width: 1.0, radius: 0.0.into() },
-                    ..Default::default()
-                }
-            });
-        ProbeWrap::new(key, label, btn).into()
     }
 
     fn open_combo_popup<'a, R: UiRenderer + 'static>(
@@ -901,27 +871,22 @@ impl RandomMap {
             .content_fit(ContentFit::Fill)
             .into()];
 
-        // Game Options panel background (`m_ss_options_background`)
+        // Game Options panel background (`m_ss_options_background`, `EEGenericBack`, opacity 0.5, ornate corners)
         let panel_rect = theme::scale_rect([520.5, 46.1, 1016.0, 699.9], size);
-        let panel = container(Space::new()).width(Length::Fill).height(Length::Fill).style(|_| container::Style {
-            background: Some(PANEL_BG.into()),
-            border: Border { color: PANEL_BORDER, width: 2.0, radius: 0.0.into() },
-            ..Default::default()
-        });
         layers.push(theme::place(
-            panel,
+            SkinnedPanel::new((*self.assets.panel).clone(), 0.5, true, sx, sy),
             panel_rect.x,
             panel_rect.y,
             Length::Fixed(panel_rect.width),
             Length::Fixed(panel_rect.height),
         ));
 
-        // Title (`m_ss_screen_title_label`)
+        // Title (`m_ss_screen_title_label`, `times_new_roman36_bold`)
         let title_rect = theme::scale_rect([310.3, 1.0, 709.7, 44.1], size);
         let title = container(
             text(self.snapshot.title.clone())
-                .size(34.0 * sy)
-                .font(theme::sans(iced_core::font::Weight::Bold))
+                .size(36.0 * sy)
+                .font(theme::serif(iced_core::font::Weight::Bold))
                 .color(TITLE_COLOR),
         )
         .center_x(Length::Fill)
@@ -954,10 +919,12 @@ impl RandomMap {
 
         // ---- Probed controls in toolkit control order ----
 
-        // Controls 10 & 11: Start Game, Cancel
+        // Controls 10 & 11: Start Game, Cancel (framed bevel buttons, opacity 0.5 matching legacy)
+        let btn_skin = theme::flat_button_skin(0.50, 16.0 * sy);
         let start_r = theme::scale_rect(START_GAME_RECT, size);
         layers.push(theme::place(
-            self.dark_button("start_game", self.snapshot.start_game_label.clone(), Message::StartGame, sy),
+            FlatButton::new(btn_skin.clone(), "start_game", self.snapshot.start_game_label.clone())
+                .on_press(Message::StartGame),
             start_r.x,
             start_r.y,
             Length::Fixed(start_r.width),
@@ -965,7 +932,7 @@ impl RandomMap {
         ));
         let cancel_r = theme::scale_rect(CANCEL_RECT, size);
         layers.push(theme::place(
-            self.dark_button("cancel", self.snapshot.cancel_label.clone(), Message::Cancel, sy),
+            FlatButton::new(btn_skin, "cancel", self.snapshot.cancel_label.clone()).on_press(Message::Cancel),
             cancel_r.x,
             cancel_r.y,
             Length::Fixed(cancel_r.width),

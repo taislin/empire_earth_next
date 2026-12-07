@@ -116,24 +116,16 @@ pub fn ee_error_filters_loaded() -> bool {
 /// first message that has a startup path, and sends the message to the debugger if the filters let it through
 /// (a leading `'!'` always passes and is not shown).
 pub fn debug_out(text: &[u8]) {
-    // SAFETY: startup path globals live for the process and share `EeFsString`'s layout.
-    let (volume, directory) = unsafe {
-        (
-            &*crate::ustring::ee_ustring_startup_path(false).cast::<crate::fs::spec::EeFsString>(),
-            &*crate::ustring::ee_ustring_startup_path(true).cast::<crate::fs::spec::EeFsString>(),
-        )
-    };
+    let (volume, directory) = (crate::ustring::startup_path(false), crate::ustring::startup_path(true));
     if !ee_error_filters_loaded() && volume.length() != 0 && directory.length() != 0 {
-        // SAFETY: `volume` and `directory` are live startup path strings.
-        let found = unsafe { crate::fs::spec::read_text_file(volume, directory, b"Filter.txt") };
+        let found = crate::fs::spec::read_text_file(volume, directory, b"Filter.txt");
         filters().load(found.as_deref());
     }
     let cut = cut_debug_text(text);
     let message = &cut[..cut.len() - 1];
     if filters().passes(message) {
         let out = if message.first() == Some(&b'!') { &cut[1..] } else { &cut[..] };
-        // SAFETY: `out` is NUL-terminated.
-        unsafe { crate::plat_core::message::PlatDebugOutput(out.as_ptr().cast()) };
+        crate::plat_core::message::PlatDebugOutput(std::ffi::CStr::from_bytes_until_nul(out).unwrap_or(c""));
     }
 }
 
@@ -152,11 +144,11 @@ fn cut_debug_text(buffer: &[u8]) -> Vec<u8> {
 
 /// `ESInitialize`: [`ee_error_shutdown_hook`] registered with the engine's shutdown list (ee_util).
 pub fn ee_error_initialize() {
-    crate::util::ee_util_register_shutdown(ee_error_shutdown_hook);
+    crate::util::system::register_shutdown_fn(ee_error_shutdown_hook);
 }
 
 /// `ESShutdown` (a shutdown-list function): [`ee_error_shutdown`].
-pub extern "C" fn ee_error_shutdown_hook(_forced: bool) {
+pub fn ee_error_shutdown_hook(_forced: bool) {
     ee_error_shutdown();
 }
 

@@ -27,10 +27,7 @@ pub fn event(op: u32, a: &[i64; 4]) -> Option<i64> {
         let node = |n: usize| &mut *to::node(n);
         let data_of = |n: usize| *node(n).mData;
         Some(match op {
-            EE_SCENARIO_EV_TREE_NODE => {
-                let t = to::player_tree(p);
-                to::tree_get(core::ptr::with_exposed_provenance_mut(t), a[1] as i32) as usize as i64
-            }
+            EE_SCENARIO_EV_TREE_NODE => to::tree_get(to::player_tree(p), a[1] as i32) as usize as i64,
             EE_SCENARIO_EV_UPGRADE => crate::units::player_upgrades::at(p as u64, a[1] as usize) as i64,
             crate::scenario::event::EE_SCENARIO_EV_GET_UPGRADE => {
                 crate::units::player_upgrades::at(p as u64, a[1] as i32 as usize) as i64
@@ -71,9 +68,11 @@ pub fn read(op: u32, a: i32) -> Option<i64> {
     match op {
         EE_SCENARIO_READ_EPOCH => {
             let p = if (0..17).contains(&a) { to::world_player(a as i64) } else { 0 };
-            // SAFETY: live player's tech tree on the simulation thread
-            Some(unsafe { (*core::ptr::with_exposed_provenance::<EeTechTreeFields>(to::player_tree(p))).mCurrentEpoch }
-                as i64)
+            let t = crate::world::view::WorldRead::begin();
+            Some(
+                crate::world::tech_view::TechTreeView::of(&t, to::player_tree(p) as u64)
+                    .map_or(0, |tt| tt.current_epoch()),
+            )
         }
         _ => None,
     }
@@ -88,7 +87,7 @@ pub fn world(op: u32, args: &[i64], effect_tech: &mut dyn FnMut() -> i64) -> Opt
         let tree = |t: usize| &mut *core::ptr::with_exposed_provenance_mut::<EeTechTreeFields>(t);
         let node = |n: usize| &mut *to::node(n);
         let data_of = |n: usize| *node(n).mData;
-        let get = |t: usize, id: i64| to::tree_get(core::ptr::with_exposed_provenance_mut(t), id as i32) as usize;
+        let get = |t: usize, id: i64| to::tree_get(t, id as i32) as usize;
         match op {
             EE_SCENARIO_RX_TECH_NODE => {
                 let p = if (0..17).contains(&(a0 as i32)) { to::world_player(a0 as i32 as i64) } else { 0 };

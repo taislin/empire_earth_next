@@ -732,12 +732,10 @@ impl UuWorld for Game {
 
 /// Allocates a temporary C++ tile vector, passes its address to `f`, reads the tiles out, and deletes it.
 fn with_tile_vec(f: impl FnOnce(u64)) -> Vec<Tile> {
-    let list = (crate::host::game().ee_units_uu_host_tiles_new)();
-    let h = list as usize as u64;
+    let h = (crate::host::game().ee_units_uu_host_tiles_new)();
     f(h);
     let tiles = tiles_of_handle(h);
-    // SAFETY: `list` was allocated by `ee_units_uu_host_tiles_new` above
-    unsafe { (crate::host::game().ee_units_uu_host_tiles_delete)(list) };
+    (crate::host::game().ee_units_uu_host_tiles_delete)(h);
     tiles
 }
 
@@ -777,28 +775,22 @@ pub(crate) fn tiles_of_handle(h: u64) -> Vec<Tile> {
 /// Replaces a `std::vector<U2DPoint<long> >`'s tiles.
 pub(crate) fn set_tiles_handle(h: u64, tiles: &[Tile]) {
     let tiles = long_pairs(tiles);
-    // SAFETY: live tile vector handle
-    unsafe { (crate::host::game().ee_units_uu_host_tiles_set)(ptr_mut(h), &tiles) }
+    (crate::host::game().ee_units_uu_host_tiles_set)(h, &tiles)
 }
 
 /// Reads a `std::vector<EEUnit*>`'s handles by vector handle.
 pub(crate) fn units_of_handle(h: u64) -> Vec<u64> {
-    let v = ptr_mut::<c_void>(h);
-    // SAFETY: live unit vector handle; the buffer holds the vector's length
-    unsafe {
-        let n = (crate::host::game().ee_units_uu_host_units_len)(v) as usize;
-        let mut out = vec![0; n];
-        if n > 0 {
-            (crate::host::game().ee_units_uu_host_units_get)(v, &mut out);
-        }
-        out
+    let n = (crate::host::game().ee_units_uu_host_units_len)(h) as usize;
+    let mut out = vec![0; n];
+    if n > 0 {
+        (crate::host::game().ee_units_uu_host_units_get)(h, &mut out);
     }
+    out
 }
 
 /// Replaces a `std::vector<EEUnit*>`'s handles by vector handle.
 pub(crate) fn set_units_handle(h: u64, units: &[u64]) {
-    // SAFETY: live unit vector handle
-    unsafe { (crate::host::game().ee_units_uu_host_units_set)(ptr_mut(h), units) }
+    (crate::host::game().ee_units_uu_host_units_set)(h, units)
 }
 
 /// Reads a `std::vector<EEUnit*>` by handle, runs `f`, and writes the updated handles back.
@@ -811,13 +803,12 @@ pub(crate) fn with_cpp_units<R>(h: u64, f: impl FnOnce(&mut Vec<u64>) -> R) -> R
 
 /// A fresh, empty `std::vector<EEUnit*>` (its owner deletes it: [`units_vector_delete`]).
 pub fn units_vector_new() -> u64 {
-    (crate::host::game().ee_units_uu_host_units_new)() as usize as u64
+    (crate::host::game().ee_units_uu_host_units_new)()
 }
 
 /// Deletes a vector of [`units_vector_new`].
 pub fn units_vector_delete(v: u64) {
-    // SAFETY: `v` was allocated by `units_vector_new`
-    unsafe { (crate::host::game().ee_units_uu_host_units_delete)(ptr_mut(v)) }
+    (crate::host::game().ee_units_uu_host_units_delete)(v)
 }
 
 /// `f` on a fresh `std::vector<EEUnit*>` holding `units` (a body's local list; deleted after).

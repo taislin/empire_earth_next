@@ -16,15 +16,16 @@
 
 use crate::ge::bitmap::{bitmap_corners, rhombus_corners, stretched_coords};
 use crate::ge::physical::model_visible;
-use crate::ge::terrain::{edge_planes, GeTerrainView, GeTmPoint, GeTmRow};
-use crate::ge::terrain_mesh::{flat_mesh, water_texture_indices, GeTmTile};
 use crate::ge::terrain_visible::{
     update_visible_terrain, GeTextureSetView, GeVisibleInput, VisiblePlan, TERRAIN_POLYGON_CAPACITY,
     WATER_POLYGON_CAPACITY,
 };
+use crate::ge::terrain_water::water_texture_indices;
 use crate::ge::viewport::GeViewport;
 use ee_base::math::transform::RotationOrder;
 use ee_base::math::types::{Ge2DPoint, Ge3DPlane, Ge3DPoint, GeBoundingBox, GeRectangle, GeTransformation, GeVector};
+use ee_sim::terrain::mesh::{flat_mesh, GeTmTile};
+use ee_sim::terrain::view::{edge_planes, GeTerrainView, GeTmPoint, GeTmRow};
 
 const GOLDEN: &str = include_str!("golden_visible.txt");
 const POOL: u32 = 48;
@@ -213,10 +214,7 @@ impl Mesh {
             .point_rows
             .iter()
             .map(|&(s, e)| {
-                GeTmRow::new(
-                    s,
-                    vec![GeTmPoint { z: 0.0, normal: std::ptr::null(), color_table_index: 0 }; (e - s + 1) as usize],
-                )
+                GeTmRow::new(s, vec![GeTmPoint { z: 0.0, normal: None, color_table_index: 0 }; (e - s + 1) as usize])
             })
             .collect();
         let planes = edge_planes(&tile_rows);

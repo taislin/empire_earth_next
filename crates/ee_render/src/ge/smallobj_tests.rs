@@ -198,8 +198,8 @@ fn material_textures_name_fields_and_destruction() {
         assert_eq!(ee_ge_mat_get(m, EeGeMatField::VertexLength, 0), 7);
         let n = string(b"stone");
         ee_ge_mat_set_name(m, n as *const c_void);
-        assert_eq!(text_of(ee_ge_mat_name(m) as usize), "stone");
-        let name_size = cppobj::str_size_of(ee_ge_mat_name(m) as usize);
+        assert_eq!(text_of(ee_ge_mat_name(&*m) as usize), "stone");
+        let name_size = cppobj::str_size_of(ee_ge_mat_name(&*m) as usize);
         let size = ee_ge_mat_size_of(m, 0x48, 0x10, 4, 4);
         assert_eq!(size, crate::ge::texture::material_size_of(0x48, 0x10, name_size, 2, 4, 3, 4));
         ee_ge_mat_destroy(m);

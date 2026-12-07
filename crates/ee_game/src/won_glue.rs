@@ -133,7 +133,7 @@ fn set(op: Op, a: isize, out: Out) -> Option<isize> {
         }
         Op::StartPlayerType => return Some(START_TYPE.load(Ordering::Relaxed) as isize),
         // SAFETY: gGamePreferences' settings, alive for the process
-        Op::FullScreen => return Some(unsafe { (*crate::gamecpp::global_objects::settings()).mFullScreen } as isize),
+        Op::FullScreen => return Some(crate::gamecpp::records::settings().mFullScreen as isize),
         Op::MouseSetPointer => mouse_set_pointer(a),
         _ => return None,
     }
@@ -199,9 +199,8 @@ struct RustSimpleAction {
     payload: usize,
 }
 
-unsafe extern "C" fn free_rust_simple_action(p: *mut c_void) {
-    // SAFETY: allocated by `new_rust_simple_action` with `Box::into_raw`
-    drop(unsafe { Box::from_raw(p.cast::<RustSimpleAction>()) });
+unsafe fn free_rust_simple_action(p: *mut c_void) {
+    drop(Box::from_raw(p.cast::<RustSimpleAction>()));
 }
 
 /// Allocates a counted `EEAction` (`EeRefKind::Action`) with `class` (`kEEActionLobbyCall` = 1 or `kEEActionSimStep` = 2)
@@ -209,7 +208,7 @@ unsafe extern "C" fn free_rust_simple_action(p: *mut c_void) {
 pub(crate) fn new_rust_simple_action(class: u8, payload: usize) -> usize {
     // SAFETY: registers our Box destructor for `EeRefKind::Action`
     let kind = unsafe {
-        ee_base::util::refcount::ee_ref_kind(ee_base::util::refcount::EeRefKind::Action, free_rust_simple_action)
+        ee_base::util::refcount::ee_ref_kind_rust(ee_base::util::refcount::EeRefKind::Action, free_rust_simple_action)
     };
     Box::into_raw(Box::new(RustSimpleAction {
         head: ActionHeadLayout { counter: RefCounterLayout { kind, ref_count: 1 }, is_undoable: false, class },
@@ -231,8 +230,7 @@ extern "C" fn pack_shift_host(op: ee_won_gui::imgobj::EeWonImageHost, _: isize, 
 /// `WonGuiRef`: `AddRef`/`Release` on a `RefCount*`.
 #[cfg(not(test))]
 unsafe extern "C" fn won_gui_ref(p: *mut c_void, hold: i32) {
-    // SAFETY: live RefCount
-    unsafe { ee_won_net::rc::hold(p, hold != 0) };
+    ee_won_net::rc::hold(p, hold != 0);
 }
 
 /// `ImgTextBrowse`: opens a URL from a `GUIStringData*`.
@@ -241,15 +239,13 @@ unsafe extern "C" fn img_text_browse(in_text: *mut c_void) -> isize {
     use ee_base::plat_sdl::exports::PlatOpenURL;
     let mut url = ee_won_lobby::gluesplit::game::utf8_of(in_text as isize);
     url.push(0);
-    // SAFETY: NUL-terminated UTF-8 URL
-    (unsafe { PlatOpenURL(url.as_ptr().cast()) } != 0) as isize
+    (PlatOpenURL(url.as_ptr().cast()) != 0) as isize
 }
 
 /// `RefCountFree`: frees a Rust-made `RefCount` whose last reference went (was `ee/EEWonNet.h`).
 #[cfg(not(test))]
 unsafe extern "C" fn won_rc_free(object: *mut c_void) {
-    // SAFETY: live Rust-made RefCount (rckind.rs)
-    unsafe { ee_won_gui::guistrobj::ee_won_gstr_free(object.cast()) };
+    ee_won_gui::guistrobj::ee_won_gstr_free(object.cast());
 }
 
 /// `WonHooks::Core()`: the game's WON network core table (was `ee/wonapi/WONRouting.h`).
@@ -455,20 +451,15 @@ static ROOT: AtomicUsize = AtomicUsize::new(0);
 /// window's own; WONLobbyPrv.cpp's until R6 WON round 54).
 #[cfg(not(test))]
 unsafe extern "C" fn forward_event(event: *const c_void) {
-    // SAFETY: the loop's live PlatInputEvent
-    let e = unsafe { &*(event as *const ee_base::plat_ui::event::PlatInputEvent) };
-    // SAFETY: the union's key and text parts, read whatever the event (as the C++ read them)
-    let (key, text) = unsafe { (e.data.key.virtual_key, &e.data.text) };
-    // SAFETY: the text's bytes, cursor and length
-    unsafe {
-        crate::screens::ui_thread_ffi::ee_screens_ui_event(
-            e.event_type,
-            key,
-            text.text.as_ptr().cast::<std::ffi::c_char>(),
-            text.cursor,
-            text.length,
-        )
-    };
+    let e = &*(event as *const ee_base::plat_ui::event::PlatInputEvent);
+    let (key, text) = (e.data.key.virtual_key, &e.data.text);
+    crate::screens::ui_thread_ffi::ee_screens_ui_event(
+        e.event_type,
+        key,
+        text.text.as_ptr().cast::<std::ffi::c_char>(),
+        text.cursor,
+        text.length,
+    );
 }
 
 /// `gEELobbyWindowManager`: the lobby's WONAPI core (`WONAPICoreEx`'s Rust object; no C++ object since R6 WON
@@ -1274,6 +1265,9 @@ fn host(op: Op, a: isize, b: isize, c: isize) -> Option<isize> {
             }
             // the lobby's WONAPI core (apicore.rs; the C++ hands its table)
             Op::CoreNew => {
+                if let Some(h) = ee_net::net::tokio_host::runtime_handle() {
+                    ee_won_net::runtime::set_runtime(h.inner().clone());
+                }
                 let table = ee_won_net::cppcore::core()
                     .map_or(std::ptr::null(), |c| c as *const ee_won_net::cppcore::EeWonCoreHooks);
                 // SAFETY: the library's static table and the socket thread's
@@ -1528,7 +1522,7 @@ unsafe extern "C" fn sound_host(_: *mut c_void, op: ee_won_lobby::eesound::EeWon
             0
         }
         S::Load => {
-            let name = unsafe { std::ffi::CStr::from_ptr(a as *const std::ffi::c_char) }.to_bytes();
+            let name = std::ffi::CStr::from_ptr(a as *const std::ffi::c_char).to_bytes();
             sm::ee_sound_manager_load(m(), name, 0, 1) as isize
         }
     }

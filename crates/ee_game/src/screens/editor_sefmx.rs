@@ -1019,7 +1019,7 @@ fn record(op: u32, p: [usize; 3], i: &[i32; 4]) -> Option<i32> {
 /// records; None for the C++'s.
 #[cfg(not(test))]
 fn scenario(op: u32, i: &mut [i32; 4]) -> Option<i32> {
-    use ee_sim::scenario::elements::{of, EESMArea, EESMCondition, EESMEffect, EESMObject, EESMTrigger};
+    use ee_sim::scenario::elements::{of_handle as of, EESMArea, EESMCondition, EESMEffect, EESMObject, EESMTrigger};
     use ee_sim::scenario::entry::{element_record, manager_lists, EE_SCENARIO_EN_MANAGER};
     const COUNT_END: u32 = EE_SCREENS_SEFMX_SM_COUNT + EE_SCREENS_SEFM_LIST_AREAS as u32;
     const RECORD_END: u32 = EE_SCREENS_SEFMX_SM_RECORD + EE_SCREENS_SEFM_LIST_OBJECTS as u32;
@@ -1028,7 +1028,7 @@ fn scenario(op: u32, i: &mut [i32; 4]) -> Option<i32> {
     const NAME_END: u32 = EE_SCREENS_SEFMX_SM_NAME + EE_SCREENS_SEFM_LIST_AREAS as u32;
     let lists = || manager_lists(element_record(EE_SCENARIO_EN_MANAGER, 0) as usize as *mut c_void);
     // `GetEntry(list, (unsigned long)i[1])` (0 past the end) and the C++'s `(unsigned long)i[2]` index
-    let at = |l: u32| lists().list(l).get(i[1] as u32 as usize).copied().unwrap_or(0) as *mut c_void;
+    let at = |l: u32| lists().list(l).get(i[1] as u32 as usize).copied().unwrap_or(0);
     let k = i[2] as u32 as usize;
     // `EESEOut(i, v)`: the handle into i0 (low) and i1 (high)
     let handle = |i: &mut [i32; 4], v: usize| {
@@ -1046,7 +1046,7 @@ fn scenario(op: u32, i: &mut [i32; 4]) -> Option<i32> {
                 let l = op - EE_SCREENS_SEFMX_SM_RECORD;
                 handle(i, at(l) as usize)
             }
-            EXISTS_FIRST..=EXISTS_END => !at(op - EE_SCREENS_SEFMX_SM_EXISTS).is_null() as i32,
+            EXISTS_FIRST..=EXISTS_END => (at(op - EE_SCREENS_SEFMX_SM_EXISTS) != 0) as i32,
             EE_SCREENS_SEFMX_SM_NAME..=NAME_END => {
                 let e = at(op - EE_SCREENS_SEFMX_SM_NAME);
                 let name = match (op - EE_SCREENS_SEFMX_SM_NAME) as i32 {

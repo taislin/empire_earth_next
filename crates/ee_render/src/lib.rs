@@ -22,3 +22,5 @@ pub mod gx;
 pub mod openformats;
 /// The records C++ classes derive from or embed (include/rust/render/records.h, declaring no function).
 pub mod records;
+/// The new renderer (docs/progress/renderer-simplification-plan.md R2): the frame description, the passes on wgpu.
+pub mod renderer;

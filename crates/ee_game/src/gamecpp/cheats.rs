@@ -16,7 +16,7 @@ use ee_sim::world::stats_fields::EeUnitsUnitClassUpgradeFields;
 use ee_sim::world::unit_class_fields::EeUnitsUnitClassFields;
 use ee_sim::world::unit_fields::{EeUnitsComplexUnitFields, EeUnitsUnitFields};
 
-use crate::app::cheat_capture::{ee_app_capture_cheat_sweep, EeAppCheatSweepHost};
+use crate::app::cheat_capture::{capture_cheat_sweep, CheatCall, CheatSweepHost};
 use crate::app::world_capture::ee_app_capture_cheat_list;
 
 use super::{h, Owned, O, P};
@@ -28,12 +28,12 @@ const EPOCH_PREHISTORIC: i32 = 0;
 
 fn uf<'a>(u: P) -> &'a mut EeUnitsUnitFields {
     // SAFETY: a live unit's record, used before the next C++ call
-    unsafe { &mut *crate::gamecpp::records::un_fields(u) }
+    crate::gamecpp::records::un(u)
 }
 
 fn cf<'a>(cx: P) -> &'a mut EeUnitsComplexUnitFields {
     // SAFETY: as uf
-    unsafe { &mut *crate::gamecpp::records::cx_fields(cx) }
+    crate::gamecpp::records::cx(cx)
 }
 
 fn stats<'a>(u: P) -> &'a EeUnitsUnitClassUpgradeFields {
@@ -42,7 +42,7 @@ fn stats<'a>(u: P) -> &'a EeUnitsUnitClassUpgradeFields {
 
 fn class_of<'a>(u: P) -> &'a EeUnitsUnitClassFields {
     // SAFETY: the unit's class record, as uf
-    unsafe { &*crate::gamecpp::records::uc_fields(crate::gamecpp::records::unit_class(u)) }
+    crate::gamecpp::records::uc(crate::gamecpp::records::unit_class(u))
 }
 
 /// The units of a player's list, each one's next read after the body ran.
@@ -148,7 +148,7 @@ fn research_all(pl: P) {
             }
         }
         // SAFETY: the player's live queued improvements
-        let queued = unsafe { &mut (*super::records::pl_fields(pl)).mQueued };
+        let queued = &mut super::records::pl_fields_mut(pl).mQueued;
         ee_sim::units::player::ee_units_queued_op(queued, 0, i as u32, 0);
     }
 }
@@ -165,7 +165,7 @@ fn action(action: CheatAction, player: u32) {
                 let message =
                     super::mrecord::new_record(ee_sim::message_ids::EEMessageID::kMessageMakeWorldVisible as u8, &[]);
                 // SAFETY: the player's record
-                crate::lle::nemsg::set_originating_slot(message, unsafe { (*super::records::pl_rts(pl)).mSlot });
+                crate::lle::nemsg::set_originating_slot(message, super::records::pl_rts_mut(pl).mSlot);
                 super::net::global().local_input(message as *mut c_void, 0xff);
             }
         }
@@ -222,7 +222,7 @@ fn action(action: CheatAction, player: u32) {
         }),
         CheatAction::ToggleInstantBuild => {
             // SAFETY: the player's record
-            let f = unsafe { &mut *crate::gamecpp::records::pl_fields(pl) };
+            let f = crate::gamecpp::records::pl_fields_mut(pl);
             f.mInstantBuild = !f.mInstantBuild;
         }
         CheatAction::EndGame { win } => {
@@ -239,7 +239,7 @@ fn action(action: CheatAction, player: u32) {
         }
         CheatAction::ClearResource(resource) => {
             // SAFETY: the player's record
-            let f = unsafe { &mut *crate::gamecpp::records::pl_saved(pl) };
+            let f = crate::gamecpp::records::saved(pl);
             f.mResourceCaps[resource as usize] = 0;
         }
     }
@@ -280,15 +280,9 @@ impl CheatHost for Host {
     fn goto(&mut self, x: f32, y: f32) {
         // the camera to the map's closest tile of the point
         let point = Ge3DPoint::new(x, y, 0.0);
-        let (mut tx, mut ty): (i32, i32) = (0, 0);
         let map = super::map::world_map();
-        if map != 0 && {
-            // SAFETY: the live map's mesh; our outputs
-            unsafe {
-                ee_render::ge::tmobj::ee_ge_tm_closest_tile_point(super::rast::mesh_of(map), &point, &mut tx, &mut ty)
-            };
-            super::map::map_tile(map, tx as i64, ty as i64) != 0
-        } {
+        let (tx, ty) = if map != 0 { super::rast::terrain_of(map).closest_tile_to_point(point) } else { (0, 0) };
+        if map != 0 && { super::map::map_tile(map, tx as i64, ty as i64) != 0 } {
             camera_to(tx as f32, ty as f32);
         }
     }
@@ -297,7 +291,7 @@ impl CheatHost for Host {
         let u = crate::rts::world::g_world_unit(id);
         if u != 0 {
             // SAFETY: the live unit's RTS record (at its head's offset)
-            let r = unsafe { &*super::records::un_rts(u) };
+            let r = &*super::records::un_rts_mut(u);
             camera_to(r.mTileX as f32, r.mTileY as f32);
         }
     }
@@ -345,40 +339,46 @@ pub(crate) fn game_cheats() -> *const EeAppCheats {
     unsafe { *(super::globals::get!(gCheatCodes) as *const *const EeAppCheats) }
 }
 
-unsafe extern "C" fn sweep_parse(_: *mut c_void, line: *const c_char, code: *mut i32, parameter: *mut i32) {
-    // SAFETY: the sweep's text and outputs
-    unsafe { ee_gamecpp_cheats_parse(game_cheats(), line, code, parameter) };
-}
+struct SweepHost;
 
-unsafe extern "C" fn sweep_apply(_: *mut c_void, code: i32, player: i32, parameter: i32) {
-    // SAFETY: the game's cheats
-    unsafe { ee_gamecpp_cheats_apply(game_cheats(), code, player, parameter) };
-}
-
-unsafe extern "C" fn sweep_set_enabled(_: *mut c_void, on: bool) -> bool {
-    std::mem::replace(&mut super::records::g_fields().mCheatsEnabled, on)
-}
-
-unsafe extern "C" fn sweep_levels(_: *mut c_void, player: u64, index: u32, out: *mut i32) -> i32 {
-    let pl = player as P;
-    if index as i64 >= ee_sim::units::player_upgrades::slots(pl as u64) as i64 {
-        return -1;
+impl CheatSweepHost for SweepHost {
+    fn parse(&mut self, line: &str) -> (i32, i32) {
+        let text = CString::new(line).unwrap_or_default();
+        let (mut code, mut parameter) = (0i32, 0i32);
+        // SAFETY: live game cheats and local outputs
+        unsafe { ee_gamecpp_cheats_parse(game_cheats(), text.as_ptr(), &mut code, &mut parameter) };
+        (code, parameter)
     }
-    let upgrade = ee_sim::units::player_upgrades::at(pl as u64, index as usize) as P;
-    if upgrade == 0 {
-        return 0;
-    }
-    for j in 0..0x10 {
-        // SAFETY: the sweep's 16 levels
-        unsafe { *out.add(j) = upgrade_level(upgrade, j) };
-    }
-    1
-}
 
-unsafe extern "C" fn sweep_camera(_: *mut c_void, out: *mut f32) {
-    let location = super::camera_io::location();
-    // SAFETY: the sweep's three floats
-    unsafe { std::ptr::copy_nonoverlapping([location.x, location.y, location.z].as_ptr(), out, 3) };
+    fn apply(&mut self, cheat: CheatCall) {
+        // SAFETY: live game cheats
+        unsafe { ee_gamecpp_cheats_apply(game_cheats(), cheat.code, cheat.player, cheat.parameter) };
+    }
+
+    fn set_enabled(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut super::records::g_fields().mCheatsEnabled, on)
+    }
+
+    fn levels(&mut self, player: u64, index: u32) -> Option<Option<[i32; 16]>> {
+        let pl = player as P;
+        if index as i64 >= ee_sim::units::player_upgrades::slots(pl as u64) as i64 {
+            return None;
+        }
+        let upgrade = ee_sim::units::player_upgrades::at(pl as u64, index as usize) as P;
+        if upgrade == 0 {
+            return Some(None);
+        }
+        let mut out = [0i32; 16];
+        for (j, slot) in out.iter_mut().enumerate() {
+            *slot = upgrade_level(upgrade, j);
+        }
+        Some(Some(out))
+    }
+
+    fn camera(&mut self) -> [f32; 3] {
+        let location = super::camera_io::location();
+        [location.x, location.y, location.z]
+    }
 }
 
 /// EE-SIM --app-sweep's cheats (TEST ONLY: CHET, CHEF), when there are cheat codes.
@@ -386,16 +386,7 @@ pub fn ee_gamecpp_capture_cheat_sweep() {
     if !ee_sim::app::capture::ee_app_capture_active() || !crate::gamecpp::globals::have!(gCheatCodes) {
         return;
     }
-    let host = EeAppCheatSweepHost {
-        ctx: std::ptr::null_mut(),
-        parse: sweep_parse,
-        apply: sweep_apply,
-        set_enabled: sweep_set_enabled,
-        levels: sweep_levels,
-        camera: sweep_camera,
-    };
-    // SAFETY: our host, live for the call
-    unsafe { ee_app_capture_cheat_sweep(&host) };
+    capture_cheat_sweep(&mut SweepHost);
 }
 
 #[cfg(test)]

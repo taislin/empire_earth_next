@@ -222,11 +222,11 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
         usize::try_from(resource).ok().and_then(|r| self.saved_ref(|s| s.mResourceCaps.get(r).copied())).unwrap_or(0)
     }
     pub(crate) fn fields_ref<R>(&self, f: impl FnOnce(&EeUnitsPlayerFields) -> R) -> R {
-        // SAFETY: as cap (borrows end before any host call)
+        // SAFETY: the player's fields record, live while the player is; borrows end before any host call
         f(unsafe { &*self.fields })
     }
     fn queued(&mut self) -> &mut EeUnitsQueued {
-        // SAFETY: the record's queue, live while the player is; the callers take it again after each host call
+        // SAFETY: as `fields_ref`
         unsafe { &mut (*self.fields).mQueued }
     }
 
@@ -801,8 +801,12 @@ pub fn save_list<F: FnMut(i32, &mut EeUnitsPlayerSaveIo) -> i32>(list: &[u32], m
 }
 
 // ---- the C ABI
-/// The C++ host: `(player, op, io) -> the answer`.
-pub type EeUnitsPlayerFn = unsafe extern "C" fn(*mut c_void, i32, *mut EeUnitsPlayerIo) -> i64;
+/// Opaque player handle passed to [`EeUnitsPlayerFn`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlayerHostCtx(pub usize);
+
+/// The host: `(player, op, io) -> the answer`.
+pub type EeUnitsPlayerFn = fn(PlayerHostCtx, i32, &mut EeUnitsPlayerIo) -> i64;
 
 /// The C++ player host (`EEPlayerHost`, EEPlayer.cpp), registered by the players' constructors: [`refs_of`]'s.
 static PLAYER_HOST: std::sync::Mutex<Option<EeUnitsPlayerFn>> = std::sync::Mutex::new(None);
@@ -814,11 +818,7 @@ pub fn ee_units_player_set_host(host: EeUnitsPlayerFn) {
 
 /// Runs `f` on a live `Player` handle (registered in `World` or under construction/destruction).
 pub(crate) fn with_player<R>(player: u64, f: impl FnOnce(&crate::world::player::Player) -> R) -> Option<R> {
-    if player == 0 {
-        return None;
-    }
-    // SAFETY: live `Player` allocation on the simulation thread
-    Some(f(unsafe { &*(player as usize as *const crate::world::player::Player) }))
+    with_player_mut(player, |p| f(p))
 }
 
 /// Runs `f` mutably on a live `Player` handle (registered in `World` or under construction/destruction).
@@ -877,7 +877,7 @@ impl PlayerHost for FnHost {
                 return Some(v);
             }
             #[cfg(not(test))]
-            if let Some(v) = unsafe { crate::units::player_native::player(op, player as u64, io, (f, stats)) } {
+            if let Some(v) = crate::units::player_native::player(op, player as u64, io, (f, stats as usize)) {
                 return Some(v);
             }
             None
@@ -888,8 +888,7 @@ impl PlayerHost for FnHost {
         let mut call = |op: i32, io: &mut EeUnitsPlayerIo| {
             direct(op, io)
                 .or_else(|| crate::units::player_lists::answer_player(player as u64, op, &io.i))
-                // SAFETY: the C++ callback's contract
-                .unwrap_or_else(|| unsafe { f(player, op, io) })
+                .unwrap_or_else(|| f(PlayerHostCtx(player as usize), op, io))
         };
         // the compound operations as the C++'s one-statement ones (player_split.rs, player_split_more.rs)
         if let Some(v) = crate::units::player_split::split(op, io, &mut call) {

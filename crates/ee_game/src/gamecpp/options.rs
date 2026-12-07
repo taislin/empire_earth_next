@@ -63,10 +63,6 @@ fn fields<'a>(o: P) -> &'a mut EeAppOptionsFields {
     unsafe { &mut *(o as *mut EeAppOptionsFields) }
 }
 
-fn slot(o: P, i: u32) -> *mut EeAppOptionsPlayerFields {
-    gobj::opt_slot(o, i) as *mut EeAppOptionsPlayerFields
-}
-
 pub(crate) struct OptionRulesGuard(std::sync::RwLockReadGuard<'static, ee_data::rules::Rules>);
 
 impl std::ops::Deref for OptionRulesGuard {
@@ -139,15 +135,13 @@ fn limits(load: bool) -> EeAppOptionsLimits {
 
 /// `o->mPlayers[i] = EEGameOptionsPlayer()`: an empty, closed slot with no name.
 fn slot_empty(o: P, i: u32) {
-    // SAFETY: the slot's plain members
-    unsafe { *slot(o, i) = crate::app::game_options::player_default() };
+    *super::records::opt_player_mut(gobj::opt_slot(o, i)) = crate::app::game_options::player_default();
     wstr::assign(gobj::opt_slot_name(o, i), b"");
 }
 
 /// `o->mPlayers[i] = src->mPlayers[i]` (every member).
 fn slot_copy(o: P, src: P, i: u32) {
-    // SAFETY: two live slots' plain members
-    unsafe { *slot(o, i) = *slot(src, i) };
+    *super::records::opt_player_mut(gobj::opt_slot(o, i)) = *super::records::opt_player_mut(gobj::opt_slot(src, i));
     wstr::assign_from(gobj::opt_slot_name(o, i), gobj::opt_slot_name(src, i));
 }
 
@@ -206,7 +200,10 @@ pub(crate) fn construct_in_place(o: P) {
 pub(crate) fn destruct_in_place(o: P) {
     // SAFETY: the live options' lock and strings, not used after
     unsafe {
-        ee_base::ts::ee_ts_lock_free(*((o + gobj::OPT_LOCK) as *mut *mut ee_base::ts::EeTsLock));
+        let lock = *((o + gobj::OPT_LOCK) as *mut *mut ee_base::ts::EeTsLock);
+        if !lock.is_null() {
+            Box::from_raw(lock).destroy(&ee_base::ts::PlatHost);
+        }
         for s in strings_of(o).rev() {
             (*s).free();
         }
@@ -322,38 +319,44 @@ impl SaveHost for OptionsFile {
     fn call(&mut self, op: i32, index: u32, io: &mut EeAppSaveIo) -> i32 {
         let file = self.file as *mut c_void;
         // SAFETY (the loads and saves): a live string of the options and the save's live file
-        (match op {
-            EE_APP_OPTIONS_NAME_LOAD => unsafe {
-                ee_uwstring_load_file(wstr::state(gobj::opt_slot_name(self.o, index)), file) as i64
-            },
-            EE_APP_OPTIONS_NAME_SAVE => unsafe {
-                ee_uwstring_save_file(wstr::state(gobj::opt_slot_name(self.o, index)), file) as i64
-            },
-            EE_APP_OPTIONS_STRING_LOAD => unsafe {
-                ee_uwstring_load_file(wstr::state(self.o + STRINGS[index as usize]), file) as i64
-            },
-            EE_APP_OPTIONS_STRING_SAVE => unsafe {
-                ee_uwstring_save_file(wstr::state(self.o + STRINGS[index as usize]), file) as i64
-            },
-            // gGameVariants[index] != NULL
-            EE_APP_OPTIONS_VARIANT_KNOWN => i64::from(
-                !ee_data::tables::ee_data_list_get(ee_data::tables::EeDataList::GameVariants, index as usize).is_null(),
-            ),
-            // SAFETY: the save's live file and record
-            _ => i64::from(unsafe {
-                ee_sim::units::save_prim::game::ee_units_save_primitive(
-                    self.file as *mut c_void,
-                    op,
-                    std::ptr::from_mut(io).cast(),
-                )
-            }),
+        (unsafe {
+            match op {
+                EE_APP_OPTIONS_NAME_LOAD => {
+                    ee_uwstring_load_file(wstr::state(gobj::opt_slot_name(self.o, index)), file) as i64
+                }
+                EE_APP_OPTIONS_NAME_SAVE => {
+                    ee_uwstring_save_file(wstr::state(gobj::opt_slot_name(self.o, index)), file) as i64
+                }
+                EE_APP_OPTIONS_STRING_LOAD => {
+                    ee_uwstring_load_file(wstr::state(self.o + STRINGS[index as usize]), file) as i64
+                }
+                EE_APP_OPTIONS_STRING_SAVE => {
+                    ee_uwstring_save_file(wstr::state(self.o + STRINGS[index as usize]), file) as i64
+                }
+                // gGameVariants[index] != NULL
+                EE_APP_OPTIONS_VARIANT_KNOWN => i64::from(
+                    !ee_data::tables::ee_data_list_get(ee_data::tables::EeDataList::GameVariants, index as usize)
+                        .is_null(),
+                ),
+                _ => {
+                    let mut sio = ee_sim::units::player_save::EeUnitsPlayerSaveIo { i: io.i, f: io.f, b: io.b };
+                    let r = ee_sim::units::save_prim::game::ee_units_save_primitive(
+                        ee_sim::units::player_save::SaveCtx(self.file),
+                        op,
+                        &mut sio,
+                    );
+                    io.i = sio.i;
+                    io.f = sio.f;
+                    io.b = sio.b;
+                    i64::from(r)
+                }
+            }
         }) as i32
     }
 }
 
 fn slots_in(o: P) -> Vec<EeAppOptionsPlayerFields> {
-    // SAFETY: the slots' plain members, copied in (the host calls touch only the C++ members)
-    (0..EE_APP_OPTIONS_SLOTS).map(|i| unsafe { *slot(o, i) }).collect()
+    (0..EE_APP_OPTIONS_SLOTS).map(|i| *super::records::opt_player_mut(gobj::opt_slot(o, i))).collect()
 }
 
 /// `Load`: the options and the sixteen slots from a saved game (game_options.rs load) -> the first read error.
@@ -365,8 +368,7 @@ pub fn ee_gamecpp_options_load(options: *mut c_void, major: u32, minor: u32, fil
     let r = game_options::load(&mut OptionsFile { o, file: file as P }, &mut f, &mut p, major as u32, minor as u32, &l);
     *fields(o) = f;
     for (i, v) in p.iter().enumerate() {
-        // SAFETY: the slot's plain members
-        unsafe { *slot(o, i as u32) = *v };
+        *super::records::opt_player_mut(gobj::opt_slot(o, i as u32)) = *v;
     }
     r as i32
 }

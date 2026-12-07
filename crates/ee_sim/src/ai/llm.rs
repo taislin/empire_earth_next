@@ -1,21 +1,57 @@
-//! The AI's language model transport (`EECPNextLLM.cpp` before the port; Age of AI's `voice/llm.c`): the optional
-//! model on the LAN speaks for the AI. This is the transport only: the Lua side builds the prompts and reads the
-//! answers. One request at a time in the process, on a worker thread, so a slow or missing server never stalls the
-//! lockstep step.
+//! The AI's language model prompt/request/response queue (`EECPNextLLM.cpp` before the port; Age of AI's `voice/llm.c`;
+//! `docs/progress/c2-tokio-plan.md` C2.6): the optional model on the LAN speaks for the AI.
 //!
-//! HTTP and HTTPS (`http(s)://host[:port]/path`, the default `http://localhost:1234/v1/chat/completions`); HTTPS uses
-//! the platform's TLS (native-tls: SChannel, Security.framework, OpenSSL). The answer extraction is the old client's:
-//! the first choice's message content, or the server's error text; other fields are ignored.
+//! This module is pure simulation state: it formats OpenAI-compatible JSON request bodies, tracks per-player answer
+//! slots and sequence numbers, and queues completed answers to be drained cleanly at deterministic sim tick boundaries.
+//! All network I/O (HTTP/HTTPS via `reqwest` + `rustls`/`ring` on the `ee_net` Tokio runtime) lives in `ee_net::llm`
+//! and is plugged in from `ee_game` via [`register_transport`]. `ee_sim` never performs socket I/O or spawns threads.
 //!
 //! A request answers its own player's slot, so AIs never read each other's lines. The sequence a request returns is
 //! the one before it was taken (it starts at 1), so `poll(before)` reads that request's answer or a later one and
 //! nothing older; the answer's own sequence is greater, so the next poll skips it.
 
-use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// A serialized LLM request handed off from `ee_sim` to the registered network transport.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LlmRequest {
+    pub player: i32,
+    pub seq: u64,
+    pub url: String,
+    pub api_key: String,
+    pub body: Vec<u8>,
+    pub timeout_s: u64,
+}
+
+/// A completed LLM response delivered back from the network transport into `ee_sim`'s pending queue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LlmResponse {
+    pub player: i32,
+    pub seq: u64,
+    pub answer: Vec<u8>,
+}
+
+/// Completion callback invoked by an [`LlmTransport`] once a dispatched request finishes.
+pub type CompleteFn = Box<dyn FnOnce(LlmResponse) + Send + 'static>;
+
+/// Pluggable asynchronous transport hook registered by `ee_game` / `ee_net`.
+///
+/// Implementations must not block the simulation thread. Returning `true` commits the transport to
+/// eventually invoking `on_complete` (on success, HTTP error, timeout, or transport failure). Returning
+/// `false` indicates immediate rejection before dispatch (without calling `on_complete`).
+pub trait LlmTransport: Send + Sync + 'static {
+    fn dispatch(&self, req: LlmRequest, on_complete: CompleteFn) -> bool;
+}
+
+impl<F> LlmTransport for F
+where
+    F: Fn(LlmRequest, CompleteFn) -> bool + Send + Sync + 'static,
+{
+    fn dispatch(&self, req: LlmRequest, on_complete: CompleteFn) -> bool {
+        (self)(req, on_complete)
+    }
+}
 
 /// One answer slot a player (the player id's low four bits, as the old client's).
 fn slot(player: i32) -> usize {
@@ -28,7 +64,7 @@ struct State {
     model: String,
     enabled: bool,
     timeout_s: i32,
-    /// configured by the Lua side; the old client kept it and did not put it in the request
+    /// configured by the Lua side; controls whether `"reasoning_effort":"none"` is omitted
     think: bool,
     /// maximum tokens in the answer (settings.llm_max_tokens)
     max_tokens: i32,
@@ -36,6 +72,8 @@ struct State {
     temperature: i32,
     /// extra JSON fields appended to the request (settings.llm_extra)
     extra: String,
+    /// completed answers delivered by the transport, waiting to be drained at a sim tick boundary
+    pending: Vec<LlmResponse>,
     /// the last finished answer of each player
     answers: [Vec<u8>; 16],
     /// the request it answers
@@ -56,10 +94,29 @@ impl State {
             max_tokens: 300,
             temperature: 80,
             extra: String::new(),
+            pending: Vec::new(),
             answers: std::array::from_fn(|_| Vec::new()),
             answer_seq: [0; 16],
             request_seq: 1,
         }
+    }
+
+    /// Drains all pending responses in deterministic `(seq, player)` order into per-player slots.
+    fn drain_pending(&mut self) -> usize {
+        if self.pending.is_empty() {
+            return 0;
+        }
+        let mut drained = std::mem::take(&mut self.pending);
+        drained.sort_by_key(|r| (r.seq, r.player));
+        let count = drained.len();
+        for resp in drained {
+            let p = slot(resp.player);
+            if resp.seq >= self.answer_seq[p] {
+                self.answers[p] = resp.answer;
+                self.answer_seq[p] = resp.seq;
+            }
+        }
+        count
     }
 }
 
@@ -68,8 +125,44 @@ fn state() -> &'static Mutex<State> {
     STATE.get_or_init(|| Mutex::new(State::new()))
 }
 
-/// One request at a time in the process (the worker's flag; the state's lock is never held over the socket).
+fn transport_slot() -> &'static Mutex<Option<Arc<dyn LlmTransport>>> {
+    static TRANSPORT: OnceLock<Mutex<Option<Arc<dyn LlmTransport>>>> = OnceLock::new();
+    TRANSPORT.get_or_init(|| Mutex::new(None))
+}
+
+/// One request at a time in the process (the transport's flag; the state's lock is never held across dispatch).
 static BUSY: AtomicBool = AtomicBool::new(false);
+
+/// Registers the network transport hook that executes LLM HTTP requests off the simulation thread.
+pub fn register_transport(transport: Arc<dyn LlmTransport>) {
+    if let Ok(mut slot) = transport_slot().lock() {
+        *slot = Some(transport);
+    }
+}
+
+/// Unregisters the current network transport hook (used in tests or shutdown).
+pub fn clear_transport() {
+    if let Ok(mut slot) = transport_slot().lock() {
+        *slot = None;
+    }
+}
+
+/// Enqueues a completed response from the transport into the pending queue and releases the busy flag.
+///
+/// The response becomes visible to Lua once [`drain_responses`] runs (at the sim tick boundary or on [`poll`]/[`seq`]).
+pub fn deliver_response(resp: LlmResponse) {
+    if let Ok(mut s) = state().lock() {
+        s.pending.push(resp);
+    }
+    BUSY.store(false, Ordering::SeqCst);
+}
+
+/// Drains all completed transport responses in deterministic `(seq, player)` order into the per-player answer slots.
+///
+/// Returns the number of responses applied.
+pub fn drain_responses() -> usize {
+    state().lock().map_or(0, |mut s| s.drain_pending())
+}
 
 /// `EECPNextLLMConfigure`: the transport's settings (the Lua side calls it from its settings).
 // (the C++ call's argument list, one setting per argument)
@@ -101,9 +194,13 @@ pub fn configure(
     s.extra.push_str(extra);
 }
 
-/// `EECPNextLLMRequest`: start one request for `player` (0: disabled, no URL, no prompt, or busy). The result is the
-/// sequence to poll with; the answer's own sequence is greater.
+/// `EECPNextLLMRequest`: start one request for `player` (0: disabled, no URL, no registered transport, or busy).
+/// The result is the sequence to poll with; the answer's own sequence is greater.
 pub fn request(player: i32, system: Option<&[u8]>, prompt: &[u8]) -> u64 {
+    let transport = match transport_slot().lock().ok().and_then(|t| t.clone()) {
+        Some(t) => t,
+        None => return 0,
+    };
     let (url, key, model, enabled, timeout_s, max_tokens, temperature, extra, think) = {
         let Ok(s) = state().lock() else { return 0 };
         (
@@ -132,16 +229,8 @@ pub fn request(player: i32, system: Option<&[u8]>, prompt: &[u8]) -> u64 {
         before
     };
     let seq = before.wrapping_add(1);
-    let worker = std::thread::Builder::new().name("ee-ai-llm".to_string()).spawn(move || {
-        let answer = post(&url, &key, &body, timeout_s);
-        if let Ok(mut s) = state().lock() {
-            s.answers[slot(player)].clear();
-            s.answers[slot(player)].extend_from_slice(answer.as_bytes());
-            s.answer_seq[slot(player)] = seq;
-        }
-        BUSY.store(false, Ordering::SeqCst);
-    });
-    if worker.is_err() {
+    let req = LlmRequest { player, seq, url, api_key: key, body, timeout_s: timeout_s.clamp(1, 300) as u64 };
+    if !transport.dispatch(req, Box::new(deliver_response)) {
         BUSY.store(false, Ordering::SeqCst);
         return 0;
     }
@@ -149,9 +238,10 @@ pub fn request(player: i32, system: Option<&[u8]>, prompt: &[u8]) -> u64 {
 }
 
 /// `EECPNextLLMPoll`: the player's answer to a request after `since` (0: the latest): the answer and its sequence, or
-/// `None`.
+/// `None`. Drains any pending transport responses before reading.
 pub fn poll(player: i32, since: u64) -> Option<(Vec<u8>, u64)> {
-    let s = state().lock().ok()?;
+    let mut s = state().lock().ok()?;
+    s.drain_pending();
     let p = slot(player);
     let seq = s.answer_seq[p];
     if s.answers[p].is_empty() || seq <= since {
@@ -160,9 +250,12 @@ pub fn poll(player: i32, since: u64) -> Option<(Vec<u8>, u64)> {
     Some((s.answers[p].clone(), seq))
 }
 
-/// `EECPNextLLMSeq`: the player's last answered request (0: none yet).
+/// `EECPNextLLMSeq`: the player's last answered request (0: none yet). Drains any pending transport responses first.
 pub fn seq(player: i32) -> u64 {
-    state().lock().map_or(0, |s| s.answer_seq[slot(player)])
+    state().lock().map_or(0, |mut s| {
+        s.drain_pending();
+        s.answer_seq[slot(player)]
+    })
 }
 
 /// The OpenAI chat request's body, as the old client built it.
@@ -222,232 +315,22 @@ fn json_escape(out: &mut Vec<u8>, text: &[u8]) {
     }
 }
 
-/// `http(s)://host[:port][/path]` -> (host, port, path, secure).
-fn parse_url(url: &str) -> Option<(String, u16, String, bool)> {
-    let (rest, secure) = url
-        .strip_prefix("https://")
-        .map(|rest| (rest, true))
-        .or_else(|| url.strip_prefix("http://").map(|rest| (rest, false)))?;
-    let (authority, path) = match rest.find('/') {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, "/"),
-    };
-    let default_port = if secure { 443 } else { 80 };
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) if !h.is_empty() && !h.contains(']') && p.parse::<u16>().is_ok() => (h, p.parse().ok()?),
-        _ => (authority, default_port),
-    };
-    if host.is_empty() {
-        return None;
-    }
-    Some((host.to_string(), port, path.to_string(), secure))
-}
-
-/// The byte stream of a plain or TLS request.
-trait ReadWrite: Read + Write {}
-impl<T: Read + Write> ReadWrite for T {}
-
-/// One `POST`, its answer's text (an error line when it could not run).
-fn post(url: &str, key: &str, body: &[u8], timeout_s: i32) -> String {
-    let mut body = body.to_vec();
-    loop {
-        let (status, response) = match post_once(url, key, &body, timeout_s) {
-            Ok(r) => r,
-            Err(e) => return e,
-        };
-        // a server that does not know reasoning_effort: retry once without it
-        if (status == 400 || status == 422) && find(&response, b"reasoning").is_some() {
-            let needle = b",\"reasoning_effort\":\"none\"";
-            if let Some(at) = find(&body, needle) {
-                body.drain(at..at + needle.len());
-                continue;
-            }
-        }
-        let answer = extract_answer(&response);
-        return if (200..300).contains(&status) { answer } else { format!("llm error: {answer} (http {status})") };
-    }
-}
-
-/// One request: its status and response body, or an error line.
-fn post_once(url: &str, key: &str, body: &[u8], timeout_s: i32) -> Result<(u16, Vec<u8>), String> {
-    let Some((host, port, path, secure)) = parse_url(url) else {
-        return Err("llm error: unsupported url (http or https only)".to_string());
-    };
-    let timeout = Duration::from_secs(timeout_s.clamp(1, 300) as u64);
-    let Ok(tcp) = TcpStream::connect((host.as_str(), port)) else {
-        return Err("llm error: connect failed".to_string());
-    };
-    let _ = tcp.set_read_timeout(Some(timeout));
-    let _ = tcp.set_write_timeout(Some(timeout));
-    let mut stream: Box<dyn ReadWrite> = if secure {
-        let connector = match native_tls::TlsConnector::new() {
-            Ok(c) => c,
-            Err(_) => return Err("llm error: tls init failed".to_string()),
-        };
-        match connector.connect(&host, tcp) {
-            Ok(s) => Box::new(s),
-            Err(_) => return Err("llm error: tls connect failed".to_string()),
-        }
-    } else {
-        Box::new(tcp)
-    };
-    let mut head = format!("POST {path} HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Type: application/json\r\n");
-    if !key.is_empty() {
-        head.push_str(&format!("Authorization: Bearer {key}\r\n"));
-    }
-    head.push_str(&format!("Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()));
-    let mut request = head.into_bytes();
-    request.extend_from_slice(body);
-    if stream.write_all(&request).is_err() {
-        return Err("llm error: write failed".to_string());
-    }
-    let mut raw = Vec::new();
-    let mut buf = [0u8; 8192];
-    loop {
-        match stream.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                raw.extend_from_slice(&buf[..n]);
-                if raw.len() > 262_144 {
-                    break;
-                }
-            }
-        }
-    }
-    Ok(split_response(&raw))
-}
-
-/// The response's status and body (chunked decoded).
-fn split_response(raw: &[u8]) -> (u16, Vec<u8>) {
-    let Some(end) = find(raw, b"\r\n\r\n") else { return (0, raw.to_vec()) };
-    let head = &raw[..end];
-    let status = head
-        .split(|&c| c == b' ')
-        .nth(1)
-        .and_then(|s| std::str::from_utf8(s).ok())
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
-    let body = &raw[end + 4..];
-    if header_has(head, b"transfer-encoding", b"chunked") {
-        (status, decode_chunked(body))
-    } else {
-        (status, body.to_vec())
-    }
-}
-
-fn decode_chunked(mut data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    while let Some(line_end) = find(data, b"\r\n") {
-        let size_text = data[..line_end].split(|&c| c == b';').next().unwrap_or(&[]);
-        let Ok(size_text) = std::str::from_utf8(size_text) else { break };
-        let Ok(size) = usize::from_str_radix(size_text.trim(), 16) else { break };
-        data = &data[line_end + 2..];
-        if size == 0 || data.len() < size {
-            out.extend_from_slice(data);
-            break;
-        }
-        out.extend_from_slice(&data[..size]);
-        let rest = &data[size..];
-        data = rest.strip_prefix(b"\r\n").unwrap_or(rest);
-    }
-    out
-}
-
-/// A header line's name and value (case-insensitive).
-fn header_has(head: &[u8], name: &[u8], value: &[u8]) -> bool {
-    for line in head.split(|&c| c == b'\n') {
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
-        let Some(colon) = line.iter().position(|&c| c == b':') else { continue };
-        if line[..colon].trim_ascii().eq_ignore_ascii_case(name)
-            && line[colon + 1..].trim_ascii().eq_ignore_ascii_case(value)
-        {
-            return true;
-        }
-    }
-    false
-}
-
-fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() {
-        return Some(0);
-    }
-    hay.windows(needle.len()).position(|w| w == needle)
-}
-
-fn find_from(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    if from > hay.len() {
-        return None;
-    }
-    find(&hay[from..], needle).map(|i| i + from)
-}
-
-/// The first `"content"` string under `"choices"` (the chat API), else the server's `"error"`/`"message"` text, else
-/// the body's first 400 bytes.
-fn extract_answer(body: &[u8]) -> String {
-    let content = find(body, b"\"choices\"")
-        .and_then(|choices| {
-            let message = find_from(body, b"\"message\"", choices).unwrap_or(choices);
-            find_from(body, b"\"content\"", message)
-        })
-        .and_then(|content| find_from(body, b":", content))
-        .and_then(|colon| find_from(body, b"\"", colon + 1));
-    if let Some(q) = content {
-        return string_at(body, q + 1);
-    }
-    let error = find(body, b"\"error\"").or_else(|| find(body, b"\"message\"")).and_then(|error| {
-        let colon = find_from(body, b":", error)?;
-        let q = find_from(body, b"\"", colon + 1)?;
-        let z = find_from(body, b"\"", q + 1)?;
-        Some((q, z))
-    });
-    if let Some((q, z)) = error {
-        return String::from_utf8_lossy(&body[q + 1..z]).into_owned();
-    }
-    String::from_utf8_lossy(&body[..body.len().min(400)]).into_owned()
-}
-
-/// A JSON string's bytes from `at` (just past the opening quote) up to the closing quote, its escapes decoded as the
-/// old client's (a `\u` above 0x7f became `?`).
-fn string_at(body: &[u8], mut at: usize) -> String {
-    let mut out = Vec::new();
-    while at < body.len() {
-        let c = body[at];
-        if c == b'"' {
-            break;
-        }
-        if c == b'\\' && at + 1 < body.len() {
-            at += 1;
-            match body[at] {
-                b'n' => out.push(b'\n'),
-                b't' => out.push(b'\t'),
-                b'r' => out.push(b'\r'),
-                b'u' if at + 4 < body.len() => {
-                    let mut v = 0u32;
-                    for _ in 0..4 {
-                        at += 1;
-                        v <<= 4;
-                        v |= match body[at] {
-                            c @ b'0'..=b'9' => u32::from(c - b'0'),
-                            c @ b'a'..=b'f' => u32::from(c - b'a' + 10),
-                            c @ b'A'..=b'F' => u32::from(c - b'A' + 10),
-                            _ => 0,
-                        };
-                    }
-                    out.push(if v < 0x80 { v as u8 } else { b'?' });
-                }
-                c => out.push(c),
-            }
-        } else {
-            out.push(c);
-        }
-        at += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+        static TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        TEST_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn reset_state() {
+        clear_transport();
+        BUSY.store(false, Ordering::SeqCst);
+        if let Ok(mut s) = state().lock() {
+            *s = State::new();
+        }
+    }
 
     #[test]
     fn build_body_uses_settings() {
@@ -474,15 +357,60 @@ mod tests {
     }
 
     #[test]
-    fn parse_url_schemes() {
-        assert_eq!(
-            parse_url("http://localhost:1234/v1/chat/completions"),
-            Some(("localhost".to_string(), 1234, "/v1/chat/completions".to_string(), false))
-        );
-        assert_eq!(parse_url("http://example.com"), Some(("example.com".to_string(), 80, "/".to_string(), false)));
-        assert_eq!(
-            parse_url("https://example.com/v1"),
-            Some(("example.com".to_string(), 443, "/v1".to_string(), true))
-        );
+    fn request_without_registered_transport_returns_zero() {
+        let _guard = test_lock();
+        reset_state();
+        configure("http://localhost:1234/v1/chat/completions", "", "m", true, 10, false, 100, 80, "");
+        assert_eq!(request(1, None, b"hello"), 0);
+        assert!(!BUSY.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn pluggable_transport_dispatches_and_drains_deterministically() {
+        let _guard = test_lock();
+        reset_state();
+        configure("http://localhost:1234/v1/chat/completions", "k", "m", true, 15, false, 100, 80, "");
+
+        let captured: Arc<Mutex<Option<(LlmRequest, CompleteFn)>>> = Arc::new(Mutex::new(None));
+        let cap_clone = Arc::clone(&captured);
+        register_transport(Arc::new(move |req: LlmRequest, done: CompleteFn| {
+            *cap_clone.lock().unwrap() = Some((req, done));
+            true
+        }));
+
+        let before = request(2, Some(b"sys"), b"prompt");
+        assert_eq!(before, 1);
+        // Second request while busy must be rejected.
+        assert_eq!(request(2, None, b"prompt2"), 0);
+        assert_eq!(poll(2, before), None);
+
+        let (req, done) = captured.lock().unwrap().take().expect("request dispatched");
+        assert_eq!(req.player, 2);
+        assert_eq!(req.seq, 2);
+        assert_eq!(req.url, "http://localhost:1234/v1/chat/completions");
+        assert_eq!(req.api_key, "k");
+        assert_eq!(req.timeout_s, 15);
+
+        done(LlmResponse { player: req.player, seq: req.seq, answer: b"March east!".to_vec() });
+        assert!(!BUSY.load(Ordering::SeqCst));
+        assert_eq!(drain_responses(), 1);
+        assert_eq!(poll(2, before), Some((b"March east!".to_vec(), 2)));
+        assert_eq!(poll(2, 2), None);
+        assert_eq!(seq(2), 2);
+        // Different player's slot is unaffected.
+        assert_eq!(poll(3, 0), None);
+
+        reset_state();
+    }
+
+    #[test]
+    fn drain_responses_applies_highest_seq_deterministically() {
+        let _guard = test_lock();
+        reset_state();
+        deliver_response(LlmResponse { player: 1, seq: 5, answer: b"newer".to_vec() });
+        deliver_response(LlmResponse { player: 1, seq: 3, answer: b"older".to_vec() });
+        assert_eq!(drain_responses(), 2);
+        assert_eq!(poll(1, 0), Some((b"newer".to_vec(), 5)));
+        reset_state();
     }
 }

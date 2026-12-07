@@ -3,12 +3,12 @@
 //! from an LCG seeded 7 (the same `Section` format and digest as `golden.rs`). This test builds the same meshes from
 //! the same stream and calls the C ABI.
 
-// `c_ulong` is `u32` here but `u64` on LP64: the casts are needed there
+// the C++'s `unsigned long` and `long` arithmetic, kept as written (its casts included)
 #![allow(clippy::unnecessary_cast)]
 
-use crate::ge::golden::{Section, SENTINEL};
-use crate::ge::terrain::{edge_planes, GeTerrainView, GeTmPoint, GeTmRow};
-use crate::ge::terrain_mesh::GeTmTile;
+use super::golden::{Section, SENTINEL};
+use super::mesh::GeTmTile;
+use super::view::{edge_planes, GeTerrainView, GeTmPoint, GeTmRow};
 use ee_base::math::types::*;
 
 const GOLDEN: &str = include_str!("golden_terrain.txt");
@@ -85,7 +85,7 @@ impl Edges {
 
 /// `CreateFlatMesh`'s rows (the tile rows turn at once, the point rows after two rows at the edge), as the driver
 /// builds them, with the heights and normals drawn.
-fn build(r: &mut Rng, width: u32, height: u32, normals: &[GeVector]) -> Mesh {
+fn build(r: &mut Rng, width: u32, height: u32, normals: &'static [GeVector]) -> Mesh {
     let tile_row_count = width + height;
     let mut e = Edges { start: height - 1, end: height, falling: true, rising: true, bottom: 0, top: 0 };
     let mut tile_rows = Vec::new();
@@ -102,7 +102,7 @@ fn build(r: &mut Rng, width: u32, height: u32, normals: &[GeVector]) -> Mesh {
         for _ in 0..count {
             let k = r.next();
             let z = if k & 3 == 0 { 0.0 } else { r.r(-5.0, 30.0) };
-            let normal = &normals[(r.next() as usize) % normals.len()] as *const GeVector;
+            let normal = Some(&normals[(r.next() as usize) % normals.len()]);
             row.push(GeTmPoint { z, normal, color_table_index: 0 });
         }
         point_rows.push(GeTmRow::new(e.start, row));
@@ -122,13 +122,14 @@ fn terrain_queries_match_the_cpp() {
         let z = r.r(0.0, 1.0);
         normals.push(GeVector::new(x, y, z));
     }
+    let normals: &'static [GeVector] = Box::leak(normals.into_boxed_slice());
     let mut planes = Section::new("tm_planes").showing(4);
     let mut z = Section::new("tm_z").showing(4);
     let mut closest = Section::new("tm_closest").showing(4);
     let mut lines = Section::new("tm_line").showing(4);
     let mut hits = 0;
     for (width, height) in [(3, 2), (8, 5), (20, 20), (41, 13)] {
-        let m = build(&mut r, width, height, &normals);
+        let m = build(&mut r, width, height, normals);
         let v = m.view();
         planes.iu(width as u32);
         planes.iu(height as u32);
@@ -157,8 +158,7 @@ fn terrain_queries_match_the_cpp() {
             z.i(px);
             z.i(py);
             z.o(v.mesh_z(px, py));
-            // SAFETY: `normals` is live
-            let n = unsafe { v.mesh_normal(px, py) };
+            let n = v.mesh_normal(px, py);
             z.ov(n);
             z.end();
         }

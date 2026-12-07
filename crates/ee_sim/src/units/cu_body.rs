@@ -1062,58 +1062,53 @@ pub mod game {
             if let Some(v) = crate::units::tech_cases::cu(op, unit, a, b) {
                 return v;
             }
-            // SAFETY: the body runs inside the C++ member that handed over its live unit (the plain record reads
-            // and stores first: cu_view.rs)
-            unsafe {
-                let host = |op: i32, b: i64| {
-                    (crate::host::game().ee_units_cu_host)(op, unit as usize as *mut c_void, 0, b, 0, &mut [0.0; 4])
-                };
-                match op {
-                    // units round 14: std::find over mCitizenBuildQueue (was EECuFind; units round 18: the record's
-                    // Rust-owned array)
-                    EE_UNITS_CU_BUILD_QUEUE_FIND => {
-                        return crate::units::rec::with_units(|units| {
-                            let target = units.id_of_handle(a);
-                            units
-                                .get_by_handle(unit)
-                                .and_then(|u| u.complex.mCitizenBuildQueue.iter().position(|&t| t == target))
-                                .map_or(-1, |i| i as i64)
-                        });
-                    }
-                    // the fanaticism effect's period and colour parameters 1..6 (was EECuFanaticismParam)
-                    EE_UNITS_CU_FANATICISM_PERIOD | EE_UNITS_CU_FANATICISM_PARAM => {
-                        let fields = host(EE_UNITS_CU_FANATICISM_FIELDS, 0) as usize;
-                        let e = &*(fields as *const ee_data::tables::EeDataGraphicEffectFields);
-                        if op == EE_UNITS_CU_FANATICISM_PERIOD {
-                            return e.mIntParam1 as i64;
-                        }
-                        let p = match b {
-                            1 => e.mParam1,
-                            2 => e.mParam2,
-                            3 => e.mParam3,
-                            4 => e.mParam4,
-                            5 => e.mParam5,
-                            _ => e.mParam6,
-                        };
-                        return i64::from(p.to_bits());
-                    }
-                    // HasSwimAnimation(), IsSwimming() (pm_host.rs; were EEPhysics.cpp's members)
-                    crate::units::cu_world::EE_UNITS_CU_HAS_SWIM_ANIMATION => {
-                        return i64::from(crate::units::pm_host::has_swim_animation(unit))
-                    }
-                    crate::units::cu_world::EE_UNITS_CU_IS_SWIMMING => {
-                        return i64::from(crate::units::pm_host::is_swimming(unit))
-                    }
-                    _ => {}
+            let host = |op: i32, b: i64| (crate::host::game().ee_units_cu_host)(op, unit, 0, b, 0, None);
+            match op {
+                // units round 14: std::find over mCitizenBuildQueue (was EECuFind; units round 18: the record's
+                // Rust-owned array)
+                EE_UNITS_CU_BUILD_QUEUE_FIND => {
+                    return crate::units::rec::with_units(|units| {
+                        let target = units.id_of_handle(a);
+                        units
+                            .get_by_handle(unit)
+                            .and_then(|u| u.complex.mCitizenBuildQueue.iter().position(|&t| t == target))
+                            .map_or(-1, |i| i as i64)
+                    });
                 }
-                if let Some(v) = crate::units::cu_fwd_view::cu_fwd(op, unit, a, b, c, f) {
-                    return v;
+                // the fanaticism effect's period and colour parameters 1..6 (was EECuFanaticismParam)
+                EE_UNITS_CU_FANATICISM_PERIOD | EE_UNITS_CU_FANATICISM_PARAM => {
+                    let fields = host(EE_UNITS_CU_FANATICISM_FIELDS, 0) as usize;
+                    // SAFETY: the host returns a live `EeDataGraphicEffectFields` record
+                    let e = unsafe { &*(fields as *const ee_data::tables::EeDataGraphicEffectFields) };
+                    if op == EE_UNITS_CU_FANATICISM_PERIOD {
+                        return e.mIntParam1 as i64;
+                    }
+                    let p = match b {
+                        1 => e.mParam1,
+                        2 => e.mParam2,
+                        3 => e.mParam3,
+                        4 => e.mParam4,
+                        5 => e.mParam5,
+                        _ => e.mParam6,
+                    };
+                    return i64::from(p.to_bits());
                 }
-                if let Some(v) = crate::units::cu_view::cu_view(op, unit, a, b, c, f) {
-                    return v;
+                // HasSwimAnimation(), IsSwimming() (pm_host.rs; were EEPhysics.cpp's members)
+                crate::units::cu_world::EE_UNITS_CU_HAS_SWIM_ANIMATION => {
+                    return i64::from(crate::units::pm_host::has_swim_animation(unit))
                 }
-                (crate::host::game().ee_units_cu_host)(op, unit as usize as *mut c_void, a, b, c, f)
+                crate::units::cu_world::EE_UNITS_CU_IS_SWIMMING => {
+                    return i64::from(crate::units::pm_host::is_swimming(unit))
+                }
+                _ => {}
             }
+            if let Some(v) = crate::units::cu_fwd_view::cu_fwd(op, unit, a, b, c, f) {
+                return v;
+            }
+            if let Some(v) = crate::units::cu_view::cu_view(op, unit, a, b, c, f) {
+                return v;
+            }
+            (crate::host::game().ee_units_cu_host)(op, unit, a, b, c, Some(f))
         }
     }
 

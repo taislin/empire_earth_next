@@ -13,9 +13,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::ge::terrain::GeTmRow;
 use ee_base::math::hull;
 use ee_base::math::types::{Ge3DLine, Ge3DPoint, GeVector};
+use ee_sim::terrain::GeTmRow;
 
 /// `U2DPoint<float>`.
 pub type Point2 = (f32, f32);

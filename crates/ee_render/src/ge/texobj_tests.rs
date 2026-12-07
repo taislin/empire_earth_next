@@ -403,11 +403,12 @@ impl Replay {
         let ret: Vec<u8> = unsafe {
             match t[1] {
                 b"new" => {
-                    self.mgr = EeGeTextureManager::create(host, me, id(t[2]));
+                    self.mgr = ee_ge_texman_new(host, me, id(t[2]) as *mut c_void);
+                    (*self.mgr).direct = false;
                     Vec::new()
                 }
                 b"free" => {
-                    EeGeTextureManager::destroy(p);
+                    ee_ge_texman_free(p);
                     Vec::new()
                 }
                 b"load" | b"reload" => {
@@ -415,34 +416,34 @@ impl Replay {
                     let d = Self::description(&after);
                     let cname = crate::ge::manobj::c_string(&name);
                     if t[1] == b"load" {
-                        tok((*p).load(cname.as_ptr().cast(), &d))
+                        tok(ee_ge_texman_load(p, cname.as_ptr().cast(), &d) as usize)
                     } else {
-                        (*p).reload(cname.as_ptr().cast(), &d).to_string().into_bytes()
+                        ee_ge_texman_reload(p, cname.as_ptr().cast(), &d).to_string().into_bytes()
                     }
                 }
-                b"make" => tok((*p).make(id(t[2]))),
-                b"promote" => (*p).promote(id(t[2])).to_string().into_bytes(),
-                b"refresh_all" => (*p).refresh_all().to_string().into_bytes(),
-                b"remove" => (*p).remove(id(t[2])).to_string().into_bytes(),
-                b"remove_all" => (*p).remove_all().to_string().into_bytes(),
+                b"make" => tok(ee_ge_texman_make(p, id(t[2]) as *mut c_void) as usize),
+                b"promote" => ee_ge_texman_promote(p, id(t[2]) as *mut c_void).to_string().into_bytes(),
+                b"refresh_all" => ee_ge_texman_refresh_all(p).to_string().into_bytes(),
+                b"remove" => ee_ge_texman_remove(p, id(t[2]) as *mut c_void).to_string().into_bytes(),
+                b"remove_all" => ee_ge_texman_remove_all(p).to_string().into_bytes(),
                 b"set_path" => {
-                    (*p).set_path(id(t[2]));
+                    ee_ge_texman_set_path(p, id(t[2]) as *mut c_void);
                     Vec::new()
                 }
                 b"update_mip" => {
-                    (*p).update_mip_filter(unum(t[2]) as u32);
+                    ee_ge_texman_update_mip_filter(p, unum(t[2]) as u32);
                     Vec::new()
                 }
                 b"dump" => {
                     self.last_dump = id(t[2]);
-                    (*p).dump(id(t[2]));
+                    ee_ge_texman_dump(p, id(t[2]) as *mut c_void);
                     Vec::new()
                 }
-                b"footprint" => ee_ge_texman_footprint(p).to_string().into_bytes(),
-                b"count" => ee_ge_texman_count(p).to_string().into_bytes(),
-                b"screen" => tok(ee_ge_texman_screen(p) as usize),
+                b"footprint" => ee_ge_texman_footprint(&*p).to_string().into_bytes(),
+                b"count" => ee_ge_texman_count(&*p).to_string().into_bytes(),
+                b"screen" => tok(ee_ge_texman_screen(&*p) as usize),
                 b"path" => tok(ee_ge_texman_path(p) as usize),
-                b"at" => tok(ee_ge_texman_at(p, unum(t[2]) as u32) as usize),
+                b"at" => tok(ee_ge_texman_at(&*p, unum(t[2]) as u32) as usize),
                 b"set_screen" => {
                     ee_ge_texman_set_screen(p, id(t[2]) as *mut c_void);
                     Vec::new()
@@ -649,7 +650,11 @@ fn a_cpp_managers_texture_operations_are_the_forwarders_calls() {
         d(EeGeManOp::TexSetStage, EeGeTexStage::MipMapBias as isize, 1.5f32.to_bits() as isize);
         assert_eq!((*tex::ee_ge_tex_stage(t)).mip_map_bias, 1.5);
         assert_eq!(d(EeGeManOp::TexStage, EeGeTexStage::MipMapBias as isize, 0), Some(1.5f32.to_bits() as isize));
-        assert_eq!(d(EeGeManOp::TexFrame, 0, 0), Some(tex::ee_ge_tex_frame_texture(t, 0) as isize), "GetFrameTexture");
+        assert_eq!(
+            d(EeGeManOp::TexFrame, 0, 0),
+            Some(tex::ee_ge_tex_frame_texture(&*t, 0) as isize),
+            "GetFrameTexture"
+        );
         // the surface description from the texture's surface, through the texture's own host (here 0s)
         let mut desc = EeGeSurfaceDescription { pixel_format: 7, kind: 5, ..Default::default() };
         assert_eq!(d(EeGeManOp::TexSurfaceDescription, &mut desc as *mut EeGeSurfaceDescription as isize, 0), Some(0));

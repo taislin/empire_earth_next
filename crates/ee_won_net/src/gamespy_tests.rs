@@ -112,56 +112,34 @@ fn start(texts: [Vec<u8>; 4], base: i32) -> (i32, Option<QrHandle>) {
     let cb: QueryCallback = Arc::new(move |k| texts[k].clone());
     qr_init(true, Some(b"127.0.0.1"), base, b"tg", b"key", cb)
 }
-fn udp(port: u16) -> PlatSocket {
-    socket_startup();
-    // SAFETY: plain platform calls on a new socket
-    unsafe {
-        let s = plat::PlatSocketOpen(PLAT_SOCKET_DGRAM);
-        let a = PlatSockAddrIn {
-            mFamily: PLAT_AF_INET,
-            mPort: port.to_be(),
-            mAddress: 0x7f00_0001u32.to_be(),
-            mZero: [0; 8],
-        };
-        assert_ne!(plat::PlatSocketBind(s, &a), 0);
-        s
-    }
+fn udp(port: u16) -> UdpSocket {
+    runtime::block_on(UdpSocket::bind(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))))
+        .expect("bind test UdpSocket")
 }
-fn port_of(s: PlatSocket) -> u16 {
-    let mut a = PlatSockAddrIn::default();
-    // SAFETY: a bound socket and a writable address
-    unsafe { plat::PlatSocketGetName(s, &mut a) };
-    u16::from_be(a.mPort)
+fn port_of(s: &UdpSocket) -> u16 {
+    s.local_addr().expect("local_addr").port()
 }
-fn send(s: PlatSocket, port: i32, data: &[u8]) {
-    let a = PlatSockAddrIn {
-        mFamily: PLAT_AF_INET,
-        mPort: (port as u16).to_be(),
-        mAddress: 0x7f00_0001u32.to_be(),
-        mZero: [0; 8],
-    };
-    // SAFETY: the socket, the bytes and an address
-    unsafe { plat::PlatSocketSendTo(s, data.as_ptr().cast(), data.len() as u32, &a) };
-    std::thread::sleep(std::time::Duration::from_millis(20));
+fn send(s: &UdpSocket, port: i32, data: &[u8]) {
+    let target = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port as u16));
+    runtime::block_on(s.send_to(data, target)).expect("send_to");
+    std::thread::sleep(Duration::from_millis(20));
 }
-fn drain(s: PlatSocket) -> Vec<String> {
+fn drain(s: &UdpSocket) -> Vec<String> {
     let mut got = Vec::new();
-    let mut wait = 300;
-    // SAFETY: the socket and a buffer of its length
-    while unsafe { plat::PlatSocketWait(s, PLAT_SOCKET_WAIT_READ, wait) } > 0 {
+    let mut wait = 300u64;
+    loop {
         let mut b = [0u8; 2048];
-        let n = unsafe { plat::PlatSocketRecvFrom(s, b.as_mut_ptr().cast(), 2048, std::ptr::null_mut()) };
-        if n < 0 {
-            break;
+        let res =
+            runtime::block_on(async { tokio::time::timeout(Duration::from_millis(wait), s.recv_from(&mut b)).await });
+        match res {
+            Ok(Ok((n, _))) => {
+                got.push(String::from_utf8_lossy(&b[..n]).into_owned());
+                wait = 50;
+            }
+            _ => break,
         }
-        got.push(String::from_utf8_lossy(&b[..n as usize]).into_owned());
-        wait = 50;
     }
     got
-}
-fn close(s: PlatSocket) {
-    // SAFETY: the test's socket
-    unsafe { plat::PlatSocketClose(s) };
 }
 
 #[test]
@@ -174,13 +152,13 @@ fn replies_are_cut_into_packets() {
     let qr = qr.unwrap();
     let port = qr.rec().qport;
     let client = udp(0);
-    send(client, port, b"\\basic\\\\rules\\");
+    send(&client, port, b"\\basic\\\\rules\\");
     qr_process_queries_no_heartbeat(Some(&qr));
-    assert_eq!(drain(client), ["\\gamename\\tg\\r\\1\\final\\\\queryid\\2.1"]);
+    assert_eq!(drain(&client), ["\\gamename\\tg\\r\\1\\final\\\\queryid\\2.1"]);
     // the info text (1,363 bytes, under the callback buffer) cut before the last key starting within 1,350 bytes
-    send(client, port, b"\\info\\");
+    send(&client, port, b"\\info\\");
     qr_process_queries_no_heartbeat(Some(&qr));
-    let got = drain(client);
+    let got = drain(&client);
     assert_eq!(got.len(), 2);
     // (each pair 47 bytes: key 28 starts at 1,316, its value's backslash at 1,322 is not a key's)
     let cut = 28 * 47;
@@ -188,20 +166,19 @@ fn replies_are_cut_into_packets() {
     assert_eq!(got[0], format!("{}\\queryid\\3.1", text(&big[..cut])));
     assert_eq!(got[1], format!("{}\\final\\\\queryid\\3.2", text(&big[cut..])));
     // a challenge over 128 bytes: nothing at all
-    send(client, port, format!("\\basic\\\\secure\\{}\\", "w".repeat(129)).as_bytes());
+    send(&client, port, format!("\\basic\\\\secure\\{}\\", "w".repeat(129)).as_bytes());
     qr_process_queries_no_heartbeat(Some(&qr));
-    assert!(drain(client).is_empty());
+    assert!(drain(&client).is_empty());
     // the echo, an unknown query
-    send(client, port, b"\\echo\\hi\\");
-    send(client, port, b"\\what\\");
+    send(&client, port, b"\\echo\\hi\\");
+    send(&client, port, b"\\what\\");
     qr_process_queries_no_heartbeat(Some(&qr));
-    assert_eq!(drain(client), ["\\echo\\hi\\final\\\\queryid\\5.1", "\\final\\\\queryid\\6.1"]);
+    assert_eq!(drain(&client), ["\\echo\\hi\\final\\\\queryid\\5.1", "\\final\\\\queryid\\6.1"]);
     // shut down: nothing answered
     qr_shutdown(Some(&qr));
-    send(client, port, b"\\basic\\");
+    send(&client, port, b"\\basic\\");
     qr_process_queries_no_heartbeat(Some(&qr));
-    assert!(drain(client).is_empty());
-    close(client);
+    assert!(drain(&client).is_empty());
 }
 
 #[test]
@@ -209,54 +186,52 @@ fn heartbeats_follow_the_schedule() {
     let _serial = lock(&SERIAL);
     let master = udp(0);
     set_master_host(b"127.0.0.1");
-    set_master_port(port_of(master));
+    set_master_port(port_of(&master));
     let (code, qr) = start([Vec::new(), Vec::new(), Vec::new(), Vec::new()], 0);
     assert_eq!(code, 0);
     let qr = qr.unwrap();
     let hb = format!("\\heartbeat\\{}\\gamename\\tg", qr.rec().qport);
     set_clock(1000);
     qr_process_queries(Some(&qr)); // the first
-    assert_eq!(drain(master), std::slice::from_ref(&hb));
+    assert_eq!(drain(&master), std::slice::from_ref(&hb));
     set_clock(1000 + 30000);
     qr_process_queries(Some(&qr)); // not yet 30 s
-    assert!(drain(master).is_empty());
+    assert!(drain(&master).is_empty());
     set_clock(1000 + 30001);
     qr_process_queries(Some(&qr)); // no query yet: every 30 s
-    assert_eq!(drain(master), std::slice::from_ref(&hb));
+    assert_eq!(drain(&master), std::slice::from_ref(&hb));
     assert_eq!(qr.rec().no_query, 2);
     for i in 2..=10u32 {
         set_clock(1000 + 30001 * i);
         qr_process_queries(Some(&qr));
-        assert_eq!(drain(master).len(), 1);
+        assert_eq!(drain(&master).len(), 1);
     }
     assert_eq!(qr.rec().no_query, 0); // ten tries: now only every 5 minutes
     let last = qr.rec().lastheartbeat;
     set_clock(last + 300_000);
     qr_process_queries(Some(&qr));
-    assert!(drain(master).is_empty());
+    assert!(drain(&master).is_empty());
     set_clock(last + 300_001);
     qr_process_queries(Some(&qr));
-    assert_eq!(drain(master), std::slice::from_ref(&hb));
+    assert_eq!(drain(&master), std::slice::from_ref(&hb));
     // the clock went back: at once
     set_clock(5);
     qr_process_queries(Some(&qr));
-    assert_eq!(drain(master), std::slice::from_ref(&hb));
+    assert_eq!(drain(&master), std::slice::from_ref(&hb));
     qr_send_statechanged(Some(&qr));
-    assert_eq!(drain(master), [format!("{hb}\\statechanged\\")]);
+    assert_eq!(drain(&master), [format!("{hb}\\statechanged\\")]);
     // a query stops the 30-second heartbeats
     let fresh = start([Vec::new(), Vec::new(), Vec::new(), Vec::new()], 0).1.unwrap();
     set_clock(7);
     qr_process_queries(Some(&fresh));
-    drain(master);
+    drain(&master);
     let client = udp(0);
-    send(client, fresh.rec().qport, b"\\basic\\");
+    send(&client, fresh.rec().qport, b"\\basic\\");
     qr_process_queries(Some(&fresh));
     assert_eq!(fresh.rec().no_query, 0);
     set_clock(7 + 30001);
     qr_process_queries(Some(&fresh));
-    assert!(drain(master).is_empty());
-    close(client);
-    close(master);
+    assert!(drain(&master).is_empty());
     set_master_port(MASTER_PORT);
     CLOCK.with(|c| c.set(None));
 }
@@ -271,12 +246,11 @@ fn a_failed_start_leaves_the_current_record() {
     let (code, b) = qr_init(true, Some(b"192.0.2.1"), 0, b"x", b"k", Arc::new(|_| b"\\who\\b".to_vec()));
     assert_eq!((code, b.is_none()), (E_GOA_BINDERROR, true));
     let client = udp(0);
-    send(client, a.rec().qport, b"\\basic\\");
+    send(&client, a.rec().qport, b"\\basic\\");
     qr_process_queries_no_heartbeat(None); // the current record: a's
-    assert_eq!(drain(client), ["\\who\\a\\final\\\\queryid\\2.1"]);
+    assert_eq!(drain(&client), ["\\who\\a\\final\\\\queryid\\2.1"]);
     // the base port taken: the next one
     let (code, c) = start([Vec::new(), Vec::new(), Vec::new(), Vec::new()], a.rec().qport);
     assert_eq!(code, 0);
     assert_eq!(c.unwrap().rec().qport, a.rec().qport + 1);
-    close(client);
 }

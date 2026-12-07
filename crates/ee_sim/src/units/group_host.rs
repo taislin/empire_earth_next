@@ -649,8 +649,7 @@ struct SaveFile {
 
 impl PlayerSaveHost for SaveFile {
     fn call(&mut self, op: i32, index: u32, io: &mut EeUnitsPlayerSaveIo) -> i32 {
-        // SAFETY: the C++ primitive over its file
-        unsafe { (self.f)(self.file, op, index, io) }
+        (self.f)(crate::units::player_save::SaveCtx::from_ptr(self.file), op, index, io)
     }
 }
 
@@ -922,12 +921,7 @@ pub(crate) fn path_area_id_at(x: i32, y: i32) -> u16 {
     if area == 0 {
         return 0;
     }
-    // SAFETY: a live path area object
-    unsafe {
-        (*((area as usize + crate::astar::objects::LAYOUT.path_area)
-            as *const crate::astar::area_kinds::EeAStarPathAreaRecord))
-            .id
-    }
+    crate::astar::objects::with_path_area(area, |pa| pa.id).unwrap_or(0)
 }
 
 /// `gMapWidth`, `gMapHeight` (the continent manager's record's: ee_game global_objects.rs)

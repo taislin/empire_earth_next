@@ -51,7 +51,7 @@ pub use view::{
 pub fn ee_world_read_begin() {
     std::mem::forget(
         // SAFETY: the C++ caller holds the world until its `ee_world_read_end` (the contract of the pair)
-        unsafe { WorldRead::begin() },
+        WorldRead::begin(),
     );
 }
 

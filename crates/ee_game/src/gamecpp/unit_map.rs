@@ -5,16 +5,15 @@
 
 use std::ffi::c_void;
 
-use ee_base::math::types::Ge3DPoint;
-use ee_render::ge::tmobj::{
-    ee_ge_tm_closest_tile_point, ee_ge_tm_get, ee_ge_tm_is_space_tile, ee_ge_tm_is_valid, ee_ge_tm_mesh_z,
-    ee_ge_tm_point, ee_ge_tm_point_edit, ee_ge_tm_tile_edit, EeGeTerrainMesh, EeGeTmVal,
-};
+use super::P;
 
-/// The map's mesh (`mTerrainMesh`'s Rust object); the world's map for 0.
-fn mesh(map: u64) -> *mut EeGeTerrainMesh {
+use ee_base::math::types::Ge3DPoint;
+use ee_sim::terrain::TerrainField;
+
+/// The map's terrain (`mTerrainMesh`'s height field); the world's map for 0.
+fn terrain<'a>(map: u64) -> &'a mut TerrainField {
     let m = if map == 0 { super::map::world_map() } else { map as usize };
-    super::rast::mesh_of(m) as *mut EeGeTerrainMesh
+    super::rast::terrain_of_mut(m)
 }
 
 /// `GetIsSpaceMap()`.
@@ -32,69 +31,60 @@ pub const EE_UNITS_MAP_Q_Z_BITS: u32 = 5;
 
 /// One of the mesh's inline members (`EE_UNITS_MAP_Q_*`), as GETerrainMesh.h forwards it.
 pub fn ee_units_map_mesh_q(map: u64, what: u32, x: u32, y: u32) -> i64 {
-    let m = mesh(map);
-    // SAFETY: a live map's mesh, the coordinates as the C++ statement passed them
-    unsafe {
-        match what {
-            EE_UNITS_MAP_Q_SPACE_MAP => i64::from(ee_ge_tm_get(m, EeGeTmVal::SpaceTileCount) > 0),
-            EE_UNITS_MAP_Q_VALID_TILE => i64::from(ee_ge_tm_is_valid(m, x, y, true)),
-            EE_UNITS_MAP_Q_SPACE_TILE => i64::from(ee_ge_tm_is_space_tile(m, x, y)),
-            EE_UNITS_MAP_Q_REFERENCE_TILE => {
-                ee_ge_tm_tile_edit(m, x, y, 0, 0);
-                0
-            }
-            EE_UNITS_MAP_Q_DEREFERENCE_TILE => {
-                ee_ge_tm_tile_edit(m, x, y, 1, 0);
-                0
-            }
-            _ => i64::from((*ee_ge_tm_point(m, x, y)).z.to_bits()),
+    let t = terrain(map);
+    match what {
+        EE_UNITS_MAP_Q_SPACE_MAP => i64::from(t.is_space_map()),
+        EE_UNITS_MAP_Q_VALID_TILE => i64::from(t.is_valid_tile(x, y)),
+        EE_UNITS_MAP_Q_SPACE_TILE => i64::from(t.is_space_tile(x, y)),
+        EE_UNITS_MAP_Q_REFERENCE_TILE => {
+            t.reference_tile(x, y);
+            0
         }
+        EE_UNITS_MAP_Q_DEREFERENCE_TILE => {
+            t.dereference_tile(x, y);
+            0
+        }
+        _ => i64::from(t.z(x, y).to_bits()),
     }
 }
 
 /// `mTerrainMesh->GetMeshZ(x, y)` (`EEMap::GetHeight` of the point).
 pub fn ee_units_map_mesh_z(map: u64, x: f32, y: f32) -> f32 {
-    // SAFETY: a live map's mesh
-    unsafe { ee_ge_tm_mesh_z(mesh(map), x, y) }
+    terrain(map).mesh_z(x, y)
 }
 
 /// `EEMap::GetGroundPoint(point, out)`.
 pub fn ee_units_map_ground_point(map: u64, point: [f32; 3]) -> [f32; 3] {
-    let p = super::map::mesh_ground_point(mesh(map), &Ge3DPoint::new(point[0], point[1], point[2]));
+    let p = super::map::terrain_ground_point(terrain(map), &Ge3DPoint::new(point[0], point[1], point[2]));
     [p.x, p.y, p.z]
 }
 
-/// `EEMap::GetClosestTile(point, x, y)`: the mesh's closest tile into the coordinates, and the map's tile there (0:
-/// none).
+/// `EEMap::GetClosestTile(point, x, y)`: the terrain's closest tile into the coordinates, and the map's tile there
+/// (0: none).
 pub fn ee_units_map_closest_tile(map: u64, point: [f32; 3]) -> (u64, i32, i32) {
     let m = if map == 0 { super::map::world_map() } else { map as usize };
-    let (mut x, mut y) = (0i32, 0i32);
-    // SAFETY: the caller's point and coordinates
-    let tile = unsafe {
-        ee_ge_tm_closest_tile_point(mesh(map), point.as_ptr().cast::<Ge3DPoint>(), &mut x, &mut y);
-        super::map::map_tile(m, i64::from(x), i64::from(y)) as u64
-    };
-    (tile, x, y)
+    let (x, y) = terrain(map).closest_tile_to_point(Ge3DPoint::new(point[0], point[1], point[2]));
+    (super::map::map_tile(m, i64::from(x), i64::from(y)) as u64, x, y)
 }
 
-/// The map's `mTerrainMesh` (its `GETerrainMesh*`: the levelling's mesh handle).
+/// The levelling's terrain handle (the C++'s `GETerrainMesh*`): the map's own handle, whose terrain the levelling
+/// edits.
 pub fn ee_units_map_mesh_handle(map: u64) -> u64 {
-    let m = if map == 0 { super::map::world_map() } else { map as usize };
-    // SAFETY: a live map's record
-    unsafe { crate::rts::map::map_ref(m).terrain_mesh_handle() as u64 }
+    if map == 0 {
+        super::map::world_map() as u64
+    } else {
+        map
+    }
 }
 
-/// `GETerrainMesh::GetZ(x, y)` of the mesh handle, or `SetZ(x, y, z)` (`set`; the answer is then `z`).
-pub fn ee_units_mesh_handle_z(mesh: u64, x: u32, y: u32, set: bool, z: f32) -> f32 {
-    // SAFETY: a live GETerrainMesh (no vtable: its one member is the pointer to its Rust object); the point exists
-    unsafe {
-        let m = *(mesh as usize as *const *mut EeGeTerrainMesh);
-        if set {
-            ee_ge_tm_point_edit(m, x, y, 0, 0, z);
-            z
-        } else {
-            (*ee_ge_tm_point(m, x, y)).z
-        }
+/// `GETerrainMesh::GetZ(x, y)` of the levelling's handle, or `SetZ(x, y, z)` (`set`; the answer is then `z`).
+pub fn ee_units_mesh_handle_z(map: u64, x: u32, y: u32, set: bool, z: f32) -> f32 {
+    let t = super::rast::terrain_of_mut(map as usize);
+    if set {
+        t.set_z(x, y, z);
+        z
+    } else {
+        t.z(x, y)
     }
 }
 
@@ -104,7 +94,7 @@ pub fn ee_units_mesh_handle_z(mesh: u64, x: u32, y: u32, set: bool, z: f32) -> f
 /// a new manager has no calamity).
 pub fn ee_units_g_calamity_active(class_enum: i32) -> bool {
     let m = super::calamity_objects::calamity_manager();
-    m != 0 && super::calamity_objects::ee_gamecpp_calamity_is_active(m as *mut c_void, class_enum)
+    m != 0 && super::calamity_objects::calamity_is_active(m, class_enum)
 }
 
 /// The manager's class of the enum (`ee_gamecpp_calamity_class_of`; NULL before the manager exists: a new manager has
@@ -121,7 +111,7 @@ pub fn ee_units_g_calamity_class(class_enum: u32) -> *mut c_void {
 pub fn ee_units_g_calamity_media(player: *mut c_void, class_enum: u32, load: bool) {
     let m = super::calamity_objects::calamity_manager();
     if m != 0 {
-        super::calamity_objects::ee_gamecpp_calamity_class_media(m as *mut c_void, player, class_enum, load);
+        super::calamity_objects::calamity_class_media(m, player as P, class_enum, load);
     }
 }
 

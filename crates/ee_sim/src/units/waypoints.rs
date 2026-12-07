@@ -227,15 +227,16 @@ mod game {
     /// the path bodies' C++ calls (`EE_UNITS_WP_*`: statements of the unit host, EEComplexUnit.cpp)
     fn ee_units_wp_host(op: i32, unit: u64, arg: u64, point: *mut f32) -> i64 {
         let mut f = [0.0f32; 4];
-        let f = if point.is_null() { std::ptr::from_mut(&mut f) } else { point.cast::<[f32; 4]>() };
-        // SAFETY: a live unit; `point` null or the statement's buffer (units round 21: the
-        // statements whose callee is Rust first, host_fwd.rs)
-        unsafe {
-            if let Some(v) = crate::units::host_fwd::cu(op, unit, arg, 0, 0, &mut *f) {
-                return v;
-            }
-            (crate::host::game().ee_units_cu_host)(op, ptr_mut(unit), arg, 0, 0, f)
+        let f = if point.is_null() {
+            &mut f
+        } else {
+            // SAFETY: caller passes null or a live 4-float buffer
+            unsafe { &mut *point.cast::<[f32; 4]>() }
+        };
+        if let Some(v) = crate::units::host_fwd::cu(op, unit, arg, 0, 0, f) {
+            return v;
         }
+        (crate::host::game().ee_units_cu_host)(op, unit, arg, 0, 0, Some(f))
     }
 
     fn read<R>(f: impl FnOnce(&WorldRead) -> R) -> R {

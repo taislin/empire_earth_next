@@ -46,8 +46,7 @@ pub fn make_fixed(message_type: u8, values: *const u32, count: usize) -> usize {
     } else {
         unsafe { core::slice::from_raw_parts(values, count) }.iter().map(|&x| i64::from(x)).collect()
     };
-    // SAFETY: no strings
-    unsafe { super::netrecord::new_filled(message_type, &v, &[]) }
+    super::netrecord::alloc_and_fill(message_type, &v)
 }
 
 /// `new unsigned char[size]`.
@@ -64,34 +63,44 @@ pub fn bytes_delete(bytes: *mut u8) {
     }
 }
 
-fn byte(m: usize, at: usize) -> u8 {
-    // SAFETY: a live message (the callers' contract): its header bytes
-    unsafe { *((m + at) as *const u8) }
+/// Common header of `NEMessage` (shared prefix of `EeNeRecordObj` and `EEMRecord`).
+#[repr(C)]
+struct MessageHeader {
+    reference_count: u32,
+    message_type: u8,
+    for_specific_slot: u8,
+    originating_slot: u8,
+    reserved: u8,
 }
 
-fn set_byte(m: usize, at: usize, v: u8) {
-    // SAFETY: as `byte`
-    unsafe { *((m + at) as *mut u8) = v }
+fn header_mut<'a>(m: usize) -> &'a mut MessageHeader {
+    // SAFETY: a live message (the callers' contract): its refcount and 4-byte header
+    unsafe { &mut *(m as *mut MessageHeader) }
+}
+
+fn byte(m: usize, at: usize) -> u8 {
+    // SAFETY: a live message (the callers' contract): a byte within the object
+    unsafe { *((m + at) as *const u8) }
 }
 
 /// `GetType()`.
 pub fn message_type(m: usize) -> u8 {
-    byte(m, TYPE_AT)
+    header_mut(m).message_type
 }
 
 /// `SetType(type)`.
 pub fn set_message_type(m: usize, t: u8) {
-    set_byte(m, TYPE_AT, t)
+    header_mut(m).message_type = t;
 }
 
 /// `GetForSpecificSlot()`.
 pub fn for_specific_slot(m: usize) -> u8 {
-    byte(m, TYPE_AT + 1)
+    header_mut(m).for_specific_slot
 }
 
 /// `GetOriginatingSlot()`.
 pub fn originating_slot(m: usize) -> u8 {
-    byte(m, TYPE_AT + 2)
+    header_mut(m).originating_slot
 }
 
 fn kind(m: usize) -> u8 {
@@ -100,7 +109,7 @@ fn kind(m: usize) -> u8 {
 
 /// `SetOriginatingSlot(slot)`.
 pub fn set_originating_slot(m: usize, slot: u8) {
-    set_byte(m, TYPE_AT + 2, slot)
+    header_mut(m).originating_slot = slot;
 }
 
 /// `EEGameMessageCast(m) != NULL`: a game type's message (an `EEMRecord`).
@@ -110,17 +119,15 @@ pub fn is_game(m: usize) -> bool {
 
 /// `Reference()`.
 pub fn reference(m: usize) {
-    // SAFETY: a live message's count
-    unsafe { *((m + COUNT_AT) as *mut u32) += 1 }
+    header_mut(m).reference_count += 1;
 }
 
 /// `Dereference()`: the last reference deletes it, by its kind (the engine record and the game record are Rust's,
 /// a driver's stand-in game message its registered deletion).
 pub fn release(m: usize) {
-    // SAFETY: a live message's count
-    let count = unsafe { &mut *((m + COUNT_AT) as *mut u32) };
-    *count -= 1;
-    if *count != 0 {
+    let h = header_mut(m);
+    h.reference_count -= 1;
+    if h.reference_count != 0 {
         return;
     }
     // SAFETY: the registered deletions, on the message whose last reference this was
@@ -273,11 +280,11 @@ pub unsafe fn ee_lle_ne_client_host(
             O::MsgCanSendWhilePaused => can_send_while_paused(a) as isize,
             O::MsgIsAvailableToSend => is_available_to_send(a) as isize,
             O::MsgSetOriginatingSlot => {
-                set_byte(a, TYPE_AT + 2, b as u8);
+                header_mut(a).originating_slot = b as u8;
                 0
             }
             O::MsgSetForSpecificSlot => {
-                set_byte(a, TYPE_AT + 1, b as u8);
+                header_mut(a).for_specific_slot = b as u8;
                 0
             }
             O::MsgS2awId => s2aw_id(a, &mut *(b as *mut u32)) as isize,
@@ -329,11 +336,11 @@ pub unsafe fn ee_lle_ne_server_host(
             O::SimMode => ee_base::plat_core::sim::gPlatSimMode.get() as isize,
             O::MsgType => message_type(a) as isize,
             O::MsgSetOriginatingSlot => {
-                set_byte(a, TYPE_AT + 2, b as u8);
+                header_mut(a).originating_slot = b as u8;
                 0
             }
             O::MsgSetForSpecificSlot => {
-                set_byte(a, TYPE_AT + 1, b as u8);
+                header_mut(a).for_specific_slot = b as u8;
                 0
             }
             O::MsgCanSendWhilePaused => can_send_while_paused(a) as isize,
@@ -411,7 +418,7 @@ pub unsafe fn ee_lle_ne_mm_host(server: *mut c_void, op: EeNetMmOp, a: usize, b:
                     };
                     make_fixed(t as u8, &sent, 1)
                 };
-                set_byte(response, TYPE_AT + 2, NESlot::kSlotServer as u8);
+                header_mut(response).originating_slot = NESlot::kSlotServer as u8;
                 response as isize
             }
             O::FileIsOpen => f::file_is_open(a as *mut c_void) as isize,
@@ -490,29 +497,13 @@ pub fn read_xfer_head(msg: usize) -> (u32, u32) {
     }
 }
 
-/// Safe adapter for `ee_lle_ne_queue_host` matching `ee_net::net::ffi::EeNetQHostFn`.
-pub fn queue_host_safe(ctx: usize, op: EeNetQOp, a: usize, b: usize, c: usize, d: usize) -> isize {
-    // SAFETY: `ctx` is a live `EEServer`/`EEClient` pointer.
-    unsafe { ee_lle_ne_queue_host(ctx as *mut c_void, op, a, b, c, d) }
-}
-
 /// The lag simulator's and the recorder's calls out that reach the engine (`QueueHost`, the server's and the
 /// client's): the messages and the recording's file (the clock, the events, the threads, Verify, FpuStart and
-/// FpuCheck are ee_net native.rs'; Deliver the owner's).
-///
-/// # Safety
-/// The arguments as each op of `EeNetQOp` says.
-pub unsafe fn ee_lle_ne_queue_host(
-    _owner: *mut c_void,
-    op: EeNetQOp,
-    a: usize,
-    b: usize,
-    c: usize,
-    _d: usize,
-) -> isize {
+/// FpuCheck are ee_net native.rs'; Deliver the owner's). Matches `ee_net::net::ffi::EeNetQHostFn`.
+pub fn queue_host_safe(_ctx: usize, op: EeNetQOp, a: usize, b: usize, c: usize, _d: usize) -> isize {
     use EeNetQOp as O;
     let file = a as *mut c_void;
-    // SAFETY: the function's contract (each op's pointers)
+    // SAFETY: the host's contract (each op's pointers)
     unsafe {
         match op {
             O::MsgReference => {

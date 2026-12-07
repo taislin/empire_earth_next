@@ -6,6 +6,8 @@
 
 use core::ffi::c_void;
 
+use super::P;
+
 use ee_sim::scenario::effect::{
     EE_SCENARIO_WORLD_CAL_CAN_CAST, EE_SCENARIO_WORLD_CAL_GLOBAL, EE_SCENARIO_WORLD_CAL_LOCATION,
     EE_SCENARIO_WORLD_CAL_UNIT, EE_SCENARIO_WORLD_CAMERA_MOVE, EE_SCENARIO_WORLD_CAMERA_START,
@@ -66,15 +68,13 @@ pub(crate) fn answer(ctx: *mut c_void, op: u32, a: &[i64]) -> Option<i64> {
             EE_SCENARIO_WX_REMOVE_PLAYER => super::world::ee_gamecpp_world_remove_player(world, a[0] != 0, a[1] as u32),
             // the run's calamity class (units by id)
             EE_SCENARIO_WX_CAL_IS_VALID_TARGET => {
-                let class = run().mCalamity as *mut c_void;
-                return Some(
-                    cal::ee_gamecpp_calamity_class_valid_target(class, complex(a[0]), unit(a[1]) as *mut c_void) as i64,
-                );
+                let class = run().mCalamity as P;
+                return Some(cal::calamity_class_valid_target(class, complex(a[0]) as P, unit(a[1]) as P) as i64);
             }
             EE_SCENARIO_WX_CAL_IS_VALID_LOCATION => {
-                let class = run().mCalamity as *mut c_void;
+                let class = run().mCalamity as P;
                 let (x, y) = (a[1] as i32 as u32, a[2] as i32 as u32);
-                return Some(cal::ee_gamecpp_calamity_class_valid_location(class, complex(a[0]), x, y) as i64);
+                return Some(cal::calamity_class_valid_location(class, complex(a[0]) as P, x, y) as i64);
             }
             EE_SCENARIO_WX_NODE_REFUSED | EE_SCENARIO_WX_NODE_CREATE => {
                 let s = run();
@@ -84,15 +84,11 @@ pub(crate) fn answer(ctx: *mut c_void, op: u32, a: &[i64]) -> Option<i64> {
                     cal::ee_gamecpp_calamity_create(manager, 2, a[0] as u32, -1i32 as u32, (*r).mUnitID, 0, 0, 0);
                 } else {
                     let (x, y) = ((*r).mTileX as u32, (*r).mTileY as u32);
-                    let class = s.mCalamity as *mut c_void;
                     let refused = cal::ee_gamecpp_calamity_class_can_cast(
-                        class,
-                        core::ptr::null_mut(),
-                        point(s),
-                        x,
-                        y,
+                        [s.mCalamity as u64, 0, u as u64],
+                        &*point(s),
+                        [x, y],
                         true,
-                        u as *mut c_void,
                     );
                     return Some((refused != 0) as i64);
                 }
@@ -101,13 +97,10 @@ pub(crate) fn answer(ctx: *mut c_void, op: u32, a: &[i64]) -> Option<i64> {
                 let s = run();
                 let (x, y) = (a[0] as i32 as u32, a[1] as i32 as u32);
                 let refused = cal::ee_gamecpp_calamity_class_can_cast(
-                    s.mCalamity as *mut c_void,
-                    core::ptr::null_mut(),
-                    point(s),
-                    x,
-                    y,
+                    [s.mCalamity as u64, 0, unit_or_null(a[2]) as usize as u64],
+                    &*point(s),
+                    [x, y],
                     true,
-                    unit_or_null(a[2]),
                 );
                 return Some((refused == 0) as i64);
             }
@@ -126,11 +119,11 @@ pub(crate) fn answer(ctx: *mut c_void, op: u32, a: &[i64]) -> Option<i64> {
                 return Some(!class.is_null() as i64);
             }
             EE_SCENARIO_WY_CAL_TYPE => {
-                return Some(cal::ee_gamecpp_calamity_type(
-                    manager,
-                    a[0] as i32 as u32,
-                    core::ptr::with_exposed_provenance_mut::<i32>(a[1] as usize),
-                ) as i64);
+                let Some(kind) = cal::calamity_type(manager as P, a[0] as i32 as u32) else {
+                    return Some(0);
+                };
+                *core::ptr::with_exposed_provenance_mut::<i32>(a[1] as usize) = kind;
+                return Some(1);
             }
             EE_SCENARIO_WORLD_CAMERA_START => super::camera_io::start_path(),
             // the cinematic's camera key (a0 the key, a Rust allocation: `new EECameraKey` .. `delete`)
@@ -239,7 +232,7 @@ pub(crate) fn answer(ctx: *mut c_void, op: u32, a: &[i64]) -> Option<i64> {
             }
             EE_SCENARIO_WX_TRUMPETS_PLAY => {
                 let s = crate::preload_media::sound_get(ee_sim::game_ids::EESoundID::kSoundTrumpets as u32);
-                crate::preload_media::ee_preload_play_sound(s as *mut c_void, 1.0, 0.0, 1.0);
+                crate::preload_media::play_sound(s, 1.0, 0.0, 1.0);
             }
             EE_SCENARIO_WX_FADE_IN => super::scenario_host::graphics_post(0x506, 3000),
             EE_SCENARIO_WX_FADE_OUT => super::scenario_host::graphics_post(0x507, 3000),
@@ -268,12 +261,7 @@ pub(crate) fn answer(ctx: *mut c_void, op: u32, a: &[i64]) -> Option<i64> {
                 return Some(crate::preload_media::sound_get(a[0] as u32) as usize as i64);
             }
             EE_SCENARIO_WY_SOUND_PLAY => {
-                crate::preload_media::ee_preload_play_sound(
-                    core::ptr::with_exposed_provenance_mut::<c_void>(a[0] as usize),
-                    1.0,
-                    0.0,
-                    1.0,
-                );
+                crate::preload_media::play_sound(a[0] as usize, 1.0, 0.0, 1.0);
             }
             EE_SCENARIO_WY_FORM_BLINK => {
                 #[cfg(not(test))]

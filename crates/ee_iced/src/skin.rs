@@ -9,7 +9,8 @@ use iced_core::layout::{self, Layout};
 use iced_core::widget::tree::{self, Tree};
 use iced_core::widget::{Operation, Widget};
 use iced_core::{
-    alignment, image, mouse, renderer, text, Color, Element, Event, Length, Pixels, Point, Rectangle, Shell, Size,
+    alignment, image, keyboard, mouse, renderer, text, Background, Border, Color, Element, Event, Length, Pixels,
+    Point, Rectangle, Shell, Size,
 };
 
 use std::ops::Range;
@@ -111,6 +112,34 @@ impl Rgba {
         Rgba { width: self.height, height: self.width, pixels }
     }
 
+    /// Halves both dimensions with a 2x2 box filter (used when `texture_resolution == 2` drops one MIP level
+    /// from a `Data/Textures-4x` texture). Pictures smaller than 2x2 are returned unchanged.
+    pub fn downsample_2x(&self) -> Rgba {
+        if self.width < 2 || self.height < 2 {
+            return self.clone();
+        }
+        let nw = self.width / 2;
+        let nh = self.height / 2;
+        let stride = self.width as usize;
+        let mut pixels = Vec::with_capacity((nw * nh * 4) as usize);
+        for y in 0..nh as usize {
+            for x in 0..nw as usize {
+                let i00 = ((y * 2) * stride + x * 2) * 4;
+                let i10 = ((y * 2) * stride + x * 2 + 1) * 4;
+                let i01 = ((y * 2 + 1) * stride + x * 2) * 4;
+                let i11 = ((y * 2 + 1) * stride + x * 2 + 1) * 4;
+                for c in 0..4 {
+                    let sum = u32::from(self.pixels[i00 + c])
+                        + u32::from(self.pixels[i10 + c])
+                        + u32::from(self.pixels[i01 + c])
+                        + u32::from(self.pixels[i11 + c]);
+                    pixels.push(((sum + 2) / 4) as u8);
+                }
+            }
+        }
+        Rgba { width: nw, height: nh, pixels }
+    }
+
     /// The picture as an iced image.
     pub fn handle(&self) -> image::Handle {
         image::Handle::from_rgba(self.width, self.height, self.pixels.clone())
@@ -190,6 +219,7 @@ pub struct SkinnedButton<'a, M> {
     label: String,
     width: Length,
     height: Length,
+    focused: bool,
     on_press: Option<M>,
     on_hover: Option<Box<dyn Fn(bool) -> M + 'a>>,
 }
@@ -203,6 +233,7 @@ impl<'a, M: Clone> SkinnedButton<'a, M> {
             label: label.into(),
             width: Length::Fill,
             height: Length::Fill,
+            focused: false,
             on_press: None,
             on_hover: None,
         }
@@ -215,6 +246,12 @@ impl<'a, M: Clone> SkinnedButton<'a, M> {
 
     pub fn height(mut self, height: impl Into<Length>) -> Self {
         self.height = height.into();
+        self
+    }
+
+    /// Highlights the button with a keyboard focus ring (`mFocusedLine*`) and enables Enter/Space activation.
+    pub fn focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
         self
     }
 
@@ -287,6 +324,15 @@ impl<M: Clone, R: crate::UiRenderer> Widget<M, iced_core::Theme, R> for SkinnedB
                 }
                 shell.capture_event();
             }
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(keyboard::key::Named::Enter | keyboard::key::Named::Space),
+                ..
+            }) if self.focused => {
+                if let Some(message) = &self.on_press {
+                    shell.publish(message.clone());
+                    shell.capture_event();
+                }
+            }
             _ => {}
         }
     }
@@ -321,7 +367,21 @@ impl<M: Clone, R: crate::UiRenderer> Widget<M, iced_core::Theme, R> for SkinnedB
         let pressed = state.pressed && state.hovered;
         let slices = if pressed { &self.skin.pressed } else { &self.skin.normal };
         slices.draw(renderer, bounds, *viewport);
-        let color = if state.hovered && self.on_press.is_some() { self.skin.focus_color } else { self.skin.text_color };
+        if self.focused {
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds,
+                    border: Border { color: self.skin.focus_color, width: 2.0, radius: 0.0.into() },
+                    ..renderer::Quad::default()
+                },
+                Background::Color(Color::TRANSPARENT),
+            );
+        }
+        let color = if (state.hovered || self.focused) && self.on_press.is_some() {
+            self.skin.focus_color
+        } else {
+            self.skin.text_color
+        };
         // the pressed frame's label sits a pixel lower, as the original's
         let nudge = if pressed { 1.0 } else { 0.0 };
         text::Renderer::fill_text(
@@ -404,5 +464,26 @@ mod tests {
         assert_eq!(&r.pixels[0..4], &p.pixels[16..20]);
         // 4 rotations return to original
         assert_eq!(r.rotate_cw().rotate_cw().rotate_cw(), p);
+    }
+
+    #[test]
+    fn downsample_2x_averages_2x2_blocks() {
+        let p = Rgba {
+            width: 4,
+            height: 2,
+            pixels: vec![
+                // row 0: (0,0)=[0,0,0,255], (1,0)=[40,80,120,255], (2,0)=[200,100,50,255], (3,0)=[200,100,50,255]
+                0, 0, 0, 255, 40, 80, 120, 255, 200, 100, 50, 255, 200, 100, 50, 255,
+                // row 1: (0,1)=[40,0,0,255], (1,1)=[80,80,120,255], (2,1)=[200,100,50,255], (3,1)=[200,100,50,255]
+                40, 0, 0, 255, 80, 80, 120, 255, 200, 100, 50, 255, 200, 100, 50, 255,
+            ],
+        };
+        let d = p.downsample_2x();
+        assert_eq!((d.width, d.height), (2, 1));
+        assert_eq!(&d.pixels[0..4], &[40, 40, 60, 255]);
+        assert_eq!(&d.pixels[4..8], &[200, 100, 50, 255]);
+        // 1x1 is unchanged
+        let tiny = Rgba { width: 1, height: 1, pixels: vec![9, 8, 7, 255] };
+        assert_eq!(tiny.downsample_2x(), tiny);
     }
 }

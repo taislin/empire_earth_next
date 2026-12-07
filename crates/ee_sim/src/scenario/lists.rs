@@ -9,7 +9,6 @@
 //! is an opaque pointer, its numbers a record borrowed for one statement).
 
 use std::ffi::{c_void, CStr};
-use std::os::raw::c_char;
 
 use crate::scenario::condition::choose_player_recorded;
 use crate::scenario::fields::{
@@ -731,16 +730,16 @@ pub fn names<L: Lists + ?Sized>(l: &mut L, which: u32) {
 /// The C++ host of the lists (`EESMListOp` in EEScenarioManager.cpp): the manager's numbers and timed effects, and
 /// one operation callback (`EE_SCENARIO_LIST_OP_*`; `text` a NUL-terminated name for `SET_NAME` and `OUT_NAME`).
 pub struct EeScenarioListHost {
-    pub ctx: *mut c_void,
+    pub ctx: crate::scenario::host::ScenarioHostCtx,
     pub manager: *mut EeScenarioManagerFields,
     pub timed: *mut EeScenarioTimedQueue,
-    pub op: unsafe fn(
-        ctx: *mut c_void,
+    pub op: fn(
+        ctx: crate::scenario::host::ScenarioHostCtx,
         op: u32,
         list: u32,
         index: usize,
-        element: *mut c_void,
-        text: *const c_char,
+        element: usize,
+        text: Option<&CStr>,
     ) -> *mut c_void,
 }
 
@@ -749,14 +748,13 @@ pub(crate) struct HostLists<'a>(pub(crate) &'a EeScenarioListHost);
 
 impl HostLists<'_> {
     fn call(&mut self, op: u32, list: u32, index: usize, element: Element) -> *mut c_void {
-        // SAFETY: the host's contract (an operation on the C++ lists)
-        unsafe { (self.0.op)(self.0.ctx, op, list, index, element, std::ptr::null()) }
+        (self.0.op)(self.0.ctx, op, list, index, element as usize, None)
     }
     fn call_text(&mut self, op: u32, list: u32, element: Element, text: &[u8]) {
         let mut z = text.to_vec();
         z.push(0);
-        // SAFETY: the host's contract; `z` is NUL-terminated and outlives the call
-        unsafe { (self.0.op)(self.0.ctx, op, list, 0, element, z.as_ptr().cast()) };
+        let cstr = CStr::from_bytes_until_nul(&z).ok();
+        (self.0.op)(self.0.ctx, op, list, 0, element as usize, cstr);
     }
     fn c_text(p: *mut c_void) -> Vec<u8> {
         if p.is_null() {
@@ -766,8 +764,7 @@ impl HostLists<'_> {
         unsafe { CStr::from_ptr(p.cast()) }.to_bytes().to_vec()
     }
     fn elem<T>(&mut self, p: Element) -> &mut T {
-        // SAFETY: live record of type `T`, borrowed until the next operation (`&mut self`)
-        unsafe { &mut *p.cast::<T>() }
+        crate::scenario::elements::of_handle(p as usize)
     }
 }
 
@@ -840,13 +837,16 @@ impl Lists for HostLists<'_> {
     fn entry(&mut self, trigger: Element, effects: bool, index: usize) -> &mut u32 {
         use crate::world::unit_arrays::RawArray;
         let t = self.elem::<crate::scenario::elements::EESMTrigger>(trigger);
-        // SAFETY: live boxed entry of the trigger, borrowed until the next operation
-        unsafe {
-            if effects {
-                &mut (*t.mEffects.as_slice()[index]).mEffectIndex
-            } else {
-                &mut (*t.mConditions.as_slice()[index]).mValue
-            }
+        if effects {
+            &mut crate::scenario::elements::of_handle::<crate::scenario::fields::EeScenarioTEffectWrapper>(
+                t.mEffects.as_slice()[index] as usize,
+            )
+            .mEffectIndex
+        } else {
+            &mut crate::scenario::elements::of_handle::<crate::scenario::fields::EeScenarioTConditionWrapper>(
+                t.mConditions.as_slice()[index] as usize,
+            )
+            .mValue
         }
     }
     fn resource(&mut self, which: usize) -> Vec<u8> {
@@ -865,12 +865,10 @@ impl Lists for HostLists<'_> {
         self.call_text(EE_SCENARIO_LIST_OP_OUT_NAME, 0, std::ptr::null_mut(), name);
     }
     fn manager(&mut self) -> &mut EeScenarioManagerFields {
-        // SAFETY: the manager's own record, borrowed until the next operation
-        unsafe { &mut *self.0.manager }
+        crate::scenario::elements::of_handle(self.0.manager as usize)
     }
     fn timed(&mut self) -> &mut EeScenarioTimedQueue {
-        // SAFETY: the manager's live queue, borrowed until the next operation
-        unsafe { &mut *self.0.timed }
+        crate::scenario::elements::of_handle(self.0.timed as usize)
     }
 }
 

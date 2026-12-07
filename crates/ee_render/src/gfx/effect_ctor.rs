@@ -88,7 +88,7 @@ fn read(unit: u64) -> Reads {
         (id, cx_phys)
     });
     // SAFETY: an entry's unit is live; the world is held by the effects' callers
-    unsafe {
+    {
         let t = WorldRead::begin();
         let u = match unit_id {
             Some(id) => UnitView::of_id(&t, id),
@@ -204,15 +204,8 @@ fn on_unit(e: EffectPtr, unit: u64, g: u64, kind: i32, keeps: bool, tag: i32, go
             None => {
                 let half = u.tile_size as f32 * 0.5;
                 let (x, y) = (half + u.tile.0 as i32 as f32, half + u.tile.1 as i32 as f32);
-                let mesh = (world().mesh)();
-                // SAFETY: the map's live terrain mesh
-                let z = unsafe {
-                    if crate::ge::tmobj::ee_ge_tm_is_valid(mesh, u.tile.0 as _, u.tile.1 as _, true) {
-                        crate::ge::tmobj::ee_ge_tm_mesh_z(mesh, x, y)
-                    } else {
-                        0.0
-                    }
-                };
+                let terrain = (world().terrain)();
+                let z = if terrain.is_valid_tile(u.tile.0 as _, u.tile.1 as _) { terrain.mesh_z(x, y) } else { 0.0 };
                 Ge3DPoint { x, y, z }
             }
         };

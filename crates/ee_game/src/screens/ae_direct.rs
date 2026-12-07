@@ -376,7 +376,7 @@ pub(crate) fn aem_for_each(pass: u32, arg: usize, player: u64, elapsed: f32, x: 
             let mut unit = {
                 let t = token();
                 // SAFETY: a live player
-                unsafe { ee_sim::world::PlayerView::of(&t, p as u64) }
+                { ee_sim::world::PlayerView::of(&t, p as u64) }
                     .and_then(|p| p.first_unit())
                     .map_or(0, |u| u.handle() as usize)
             };

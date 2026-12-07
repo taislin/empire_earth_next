@@ -250,7 +250,10 @@ pub struct Map {
     unit_regions: usize,
     /// Effect spatial regions handle (`*mut c_void` stored as `usize`; 0 = null).
     effect_regions: usize,
-    /// Terrain mesh handle (`*mut EeCxxTerrainMesh` stored as `usize`; 0 = null).
+    /// The map's terrain (`mTerrainMesh`'s height field, tiles and colours; its drawing half is the renderer's mesh,
+    /// `terrain_mesh`).
+    pub terrain: crate::terrain::TerrainField,
+    /// The renderer's terrain mesh handle (`*mut EeCxxTerrainMesh` stored as `usize`; 0 = null).
     terrain_mesh: usize,
     /// Coloured tile rectangles (`mColoredRectangles`).
     pub colored_rectangles: Vec<EeMapColoredRectangle>,
@@ -280,6 +283,7 @@ impl Map {
             words_per_tile: 0,
             unit_regions: 0,
             effect_regions: 0,
+            terrain: crate::terrain::TerrainField::default(),
             terrain_mesh: 0,
             colored_rectangles: Vec::new(),
             colored_rectangles_lock: 0,

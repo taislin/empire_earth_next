@@ -228,28 +228,29 @@ impl FilePicker {
     /// The screen laid out at `size` (`R`: the game's renderer, or a test's).
     pub fn view<R: UiRenderer + 'static>(&self, size: Size) -> Element<'_, Message, R> {
         let (sx, sy) = (size.width / DESIGN.width, size.height / DESIGN.height);
+        let sy800 = size.height / 600.0;
         let mut layers: Vec<Element<'_, Message, R>> = vec![iced_widget::image(self.assets.background.clone())
             .width(Length::Fill)
             .height(Length::Fill)
             .content_fit(iced_core::ContentFit::Fill)
             .into()];
 
-        // Ornate silver-framed panel (`EEGenericBack`, opacity 0.7)
+        // Ornate silver-framed panel (`EEGenericBack`, opacity 0.7; forms 13 & 20 are designed at 800 x 600)
         let panel_rect = theme::scale_frac_rect(RECT_PANEL, size);
         layers.push(theme::place(
-            SkinnedPanel::new(self.assets.panel.clone(), 0.7, true, sx, sy),
+            SkinnedPanel::new(self.assets.panel.clone(), 0.7, true, size.width / 800.0, size.height / 600.0),
             panel_rect.x,
             panel_rect.y,
             Length::Fixed(panel_rect.width),
             Length::Fixed(panel_rect.height),
         ));
 
-        // Title (`sp_load_screen_title` / `sl_load_screen_title`)
+        // Title (`sp_load_screen_title` / `sl_load_screen_title`, `times_new_roman36_bold`)
         let title_rect = theme::scale_frac_rect(RECT_TITLE, size);
         let title = container(
             text(self.snapshot.title.clone())
-                .size(34.0 * sy)
-                .font(theme::sans(iced_core::font::Weight::Bold))
+                .size(36.0 * sy800)
+                .font(theme::serif(iced_core::font::Weight::Bold))
                 .color(TITLE_COLOR),
         )
         .center_x(Length::Fill)
@@ -265,7 +266,7 @@ impl FilePicker {
         // List label (`sp_load_file_list_label` / `sl_load_file_label`)
         let label_rect = theme::scale_frac_rect(RECT_LIST_LABEL, size);
         let list_label = text(self.snapshot.list_label.clone())
-            .size(16.0 * sy)
+            .size(16.0 * sy800)
             .font(theme::sans(iced_core::font::Weight::Bold))
             .color(Color::BLACK);
         layers.push(theme::place(
@@ -277,7 +278,7 @@ impl FilePicker {
         ));
 
         // Three bottom FlatButtons in exact toolkit control order: Load, Cancel, Delete
-        let mut btn_skin = theme::flat_button_skin(0.75, 14.0 * sy);
+        let mut btn_skin = theme::flat_button_skin(0.75, 14.0 * sy800);
         btn_skin.focus_color = BUTTON_FOCUS_YELLOW;
 
         let buttons: [(&'static str, &str, Message, [f32; 4]); 3] = [

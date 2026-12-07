@@ -138,18 +138,19 @@ pub fn ee_gamecpp_civ_load(civilization: *mut c_void, major: u32, minor: u32, fi
     }
     r = f.read_bool(unchanged(cv));
     if r == OK {
-        if major == 0 && minor < 0xd8 {
-            let old = Owned::new(O::UStrNew, O::UStrFree);
-            // SAFETY: a live string and the load's live file
-            r = unsafe {
-                ee_base::ustring::ee_ustring_load_file(crate::gamecpp::wstr::narrow::state(old.0), f.0 as *mut c_void)
-            } as _;
-            // SAFETY: the narrow string's text (`mName = (const char*)old`)
-            let old_bytes = unsafe { (*(old.0 as *const ee_base::ustring::EeUStringObj)).bytes() };
-            fields(cv).mName.assign_bytes(old_bytes);
-        } else {
-            // SAFETY: the live civilization's name, the caller's open file
-            r = unsafe { ee_base::ustring::ee_uwstring_load_file(name(cv), f.0 as *mut c_void) } as i64;
+        // SAFETY: the live string/name and the load's live file
+        unsafe {
+            if major == 0 && minor < 0xd8 {
+                let old = Owned::new(O::UStrNew, O::UStrFree);
+                r = ee_base::ustring::ee_ustring_load_file(
+                    crate::gamecpp::wstr::narrow::state(old.0),
+                    f.0 as *mut c_void,
+                ) as _;
+                let old_bytes = crate::gamecpp::wstr::narrow::obj(old.0).bytes();
+                fields(cv).mName.assign_bytes(old_bytes);
+            } else {
+                r = ee_base::ustring::ee_uwstring_load_file(name(cv), f.0 as *mut c_void) as i64;
+            }
         }
     }
     r as i32

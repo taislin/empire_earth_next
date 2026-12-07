@@ -71,8 +71,7 @@ fn unit_classes(node: P) -> Vec<u32> {
 /// The record and the unit classes of a node or an epoch, after `mData` is made: the record read, the unit class
 /// count (its status the result) and each class read, the record's fields filled in.
 fn read_record(node: P, file: P, epoch: bool) -> (EeTechTreeRecord, i64) {
-    // SAFETY: a plain record of integers, floats and bytes, all zero before the read
-    let mut record: EeTechTreeRecord = unsafe { std::mem::zeroed() };
+    let mut record = EeTechTreeRecord::default();
     let f = Pf(file);
     f.read_chars(&mut record as *mut EeTechTreeRecord as *mut u8, std::mem::size_of::<EeTechTreeRecord>() as u32);
     let mut count: u32 = 0;
@@ -347,15 +346,12 @@ struct TbSave {
 
 /// The saved game's walks' host: the file's long and bool (as EESavePrimitive reads and writes them), the rest the
 /// tech host's.
-unsafe extern "C" fn tb_save_host(context: *mut c_void, op: i32, io: *mut EeTechHostIo) -> i32 {
+fn tb_save_host(context: ee_sim::tech::nodes::TechCtx, op: i32, io: &mut EeTechHostIo) -> i32 {
     // SAFETY: the context ee_gamecpp_tech_tree_save passed, alive for the walk
-    let c = unsafe { &*(context as *const TbSave) };
+    let c = unsafe { &*(context.as_ptr::<TbSave>()) };
     if !(EE_TECH_HOST_READ_LONG..=EE_TECH_HOST_WRITE_BOOL).contains(&op) {
-        // SAFETY: the walk's io
-        return unsafe { ee_gamecpp_tech_host(c.tree as *mut c_void, op, io as *mut _) };
+        return ee_gamecpp_tech_host(ee_sim::tech::nodes::TechCtx(c.tree), op, io);
     }
-    // SAFETY: the walk's io
-    let io = unsafe { &mut *io };
     let f = Pf(c.file);
     let result = match op {
         EE_TECH_HOST_READ_LONG => {

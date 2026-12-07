@@ -1,11 +1,11 @@
 //! The fixture's C ABI (TEST ONLY): EETestFixture.cpp's calls in.
 
-use super::host::{self, EeFixtureHostFn};
+use super::host;
 
-/// The test switches (EETestFixtureConfigure, first in EERun): registers the host, then reads EE_TEST_UI and the
+/// The test switches (EETestFixtureConfigure, first in EERun): marks the host configured, then reads EE_TEST_UI and the
 /// switches.
-pub fn ee_fixture_configure(host_fn: EeFixtureHostFn) {
-    host::set_host(host_fn);
+pub fn ee_fixture_configure() {
+    host::mark_configured();
     super::poll::configure();
 }
 

@@ -1,0 +1,164 @@
+//! Unit tests (Levels 1–3) for the iced Predefined Civilization Choice screen (form 35, `predefined_civ_form`).
+
+use super::*;
+use iced_core::{Settings, Theme};
+use iced_test::simulator::Simulator;
+
+type Cpu = iced_tiny_skia::Renderer;
+
+const SIZE: Size = Size::new(1024.0, 768.0);
+
+struct FakeCivChoiceHost {
+    show_cancel: bool,
+    loading: Option<String>,
+    civs: Vec<String>,
+    selected: Option<usize>,
+    stats: Vec<String>,
+}
+
+impl CivChoiceUiHost for FakeCivChoiceHost {
+    fn string(&mut self, id: u32) -> String {
+        format!("S{id}")
+    }
+
+    fn civ_list(&mut self) -> (Vec<String>, Option<usize>) {
+        (self.civs.clone(), self.selected)
+    }
+
+    fn stats_list(&mut self) -> Vec<String> {
+        self.stats.clone()
+    }
+
+    fn is_visible(&mut self, control: u32) -> bool {
+        match control {
+            CTL_CANCEL => self.show_cancel,
+            CTL_LOADING_LABEL => self.loading.is_some(),
+            _ => true,
+        }
+    }
+
+    fn label_text(&mut self, control: u32) -> String {
+        match control {
+            CTL_LOADING_LABEL => self.loading.clone().unwrap_or_default(),
+            _ => String::new(),
+        }
+    }
+}
+
+fn sample_snapshot(selected: Option<usize>, show_cancel: bool) -> Snapshot {
+    Snapshot {
+        title: "Choose Your Civilization".into(),
+        ok_label: "OK".into(),
+        cancel_label: "Cancel".into(),
+        show_cancel,
+        loading_text: None,
+        civs: vec!["Greece".into(), "Rome".into(), "England".into(), "Germany".into()],
+        selected,
+        stats: vec![
+            "Infantry: +15% Hit Points".into(),
+            "Economy: +10% Gold Gathering".into(),
+            "Ships: +20% Speed".into(),
+        ],
+    }
+}
+
+fn simulator(s: &CivChoiceScreen) -> Simulator<'_, Message, Theme, Cpu> {
+    Simulator::with_size(Settings::default(), SIZE, s.view::<Cpu>(SIZE))
+}
+
+// ---- Level 1: Logic
+
+#[test]
+fn update_dispatches_select_ok_and_cancel() {
+    theme::load_test_fonts();
+    let mut s = CivChoiceScreen::new(Assets::synthetic(), sample_snapshot(Some(0), true));
+    assert_eq!(s.update(Message::SelectCiv(2)), Some(Action::SelectCiv(2)));
+    assert_eq!(s.selected(), Some(2));
+    assert_eq!(s.update(Message::SelectCiv(99)), None);
+    assert_eq!(s.update(Message::Ok), Some(Action::Event(EE_SCREENS_PDCS_OK)));
+    assert_eq!(s.update(Message::Cancel), Some(Action::Event(EE_SCREENS_PDCS_CANCEL)));
+}
+
+#[test]
+fn snapshot_read_reads_civs_stats_and_optional_loading() {
+    let mut host = FakeCivChoiceHost {
+        show_cancel: true,
+        loading: Some("Please wait...".into()),
+        civs: vec!["Greece".into(), "Rome".into()],
+        selected: Some(1),
+        stats: vec!["+10% Attack".into()],
+    };
+    let snap = Snapshot::read(&mut host);
+    assert_eq!(snap.title, "S31841");
+    assert_eq!(snap.ok_label, "S7021");
+    assert_eq!(snap.cancel_label, "S6023");
+    assert!(snap.show_cancel);
+    assert_eq!(snap.loading_text.as_deref(), Some("Please wait..."));
+    assert_eq!(snap.civs, vec!["Greece", "Rome"]);
+    assert_eq!(snap.selected, Some(1));
+    assert_eq!(snap.stats, vec!["+10% Attack"]);
+}
+
+// ---- Level 2: Interaction
+
+#[test]
+fn civ_selection_buttons_and_probe_order_match_toolkit() {
+    theme::load_test_fonts();
+    let s = CivChoiceScreen::new(Assets::synthetic(), sample_snapshot(Some(0), true));
+    let mut ui = simulator(&s);
+    ui.find("Choose Your Civilization").expect("title");
+    ui.find("Infantry: +15% Hit Points").expect("stats line");
+    ui.click("Rome").expect("civ row");
+    ui.click("OK").expect("OK button");
+    ui.click("Cancel").expect("Cancel button");
+    let msgs: Vec<Message> = ui.into_messages().collect();
+    assert_eq!(msgs, vec![Message::SelectCiv(1), Message::Ok, Message::Cancel]);
+
+    let mut renderer = Cpu::new(iced_core::Font::DEFAULT, iced_core::Pixels(16.0));
+    let found = ee_iced::probe::probe(s.view::<Cpu>(SIZE), SIZE, &mut renderer);
+    let keys: Vec<&str> = found.iter().map(|p| p.key).collect();
+    assert_eq!(keys, vec!["cancel", "ok", "civ_list", "stats_list"]);
+    assert_eq!(found[0].bounds, cancel_button_rect(SIZE));
+    assert_eq!(found[1].bounds, ok_button_rect(SIZE));
+    assert_eq!(found[2].bounds, civ_list_rect(SIZE));
+}
+
+#[test]
+fn hidden_cancel_omits_cancel_from_probe() {
+    theme::load_test_fonts();
+    let s = CivChoiceScreen::new(Assets::synthetic(), sample_snapshot(Some(0), false));
+    let mut renderer = Cpu::new(iced_core::Font::DEFAULT, iced_core::Pixels(16.0));
+    let found = ee_iced::probe::probe(s.view::<Cpu>(SIZE), SIZE, &mut renderer);
+    let keys: Vec<&str> = found.iter().map(|p| p.key).collect();
+    assert_eq!(keys, vec!["ok", "civ_list", "stats_list"]);
+}
+
+// ---- Level 3: Pixels
+
+fn check(ui: &mut Simulator<'_, Message, Theme, Cpu>, name: &str) -> String {
+    let path = format!("{}/snapshots/{name}", env!("CARGO_MANIFEST_DIR"));
+    let snapshot = ui.snapshot(&Theme::Dark).expect("a snapshot");
+    assert!(
+        snapshot.matches_hash(&path).expect("the golden"),
+        "{name}: the pixels changed (snapshots/{name}-tiny-skia.sha256)"
+    );
+    std::fs::read_to_string(format!("{path}-tiny-skia.sha256")).expect("the golden")
+}
+
+#[test]
+fn pixels_default_and_with_cancel_loading() {
+    theme::load_test_fonts();
+    let default = {
+        let s = CivChoiceScreen::new(Assets::synthetic(), sample_snapshot(Some(0), false));
+        let mut ui = simulator(&s);
+        check(&mut ui, "civ_choice_default")
+    };
+    let with_cancel = {
+        let mut snap = sample_snapshot(Some(2), true);
+        snap.loading_text = Some("Please wait...".into());
+        let s = CivChoiceScreen::new(Assets::synthetic(), snap);
+        let mut ui = simulator(&s);
+        check(&mut ui, "civ_choice_cancel_loading")
+    };
+    assert_ne!(default, with_cancel, "different selection, cancel button and loading text should change pixels");
+}

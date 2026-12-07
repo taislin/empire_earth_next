@@ -13,7 +13,6 @@ use crate::screens::editor_place as pl;
 use crate::screens::editor_seax::*;
 use crate::screens::editor_whole as w;
 use ee_base::math::types::GeTransformation;
-use ee_render::ge::tmobj::{self as tm, EeGeTerrainMesh};
 use ee_sim::units::cls_dispatch::{
     EE_UNITS_BODY_CREATE_UNIT, EE_UNITS_BODY_CREATE_UNIT_AT, EE_UNITS_BODY_FLIES_OVER, EE_UNITS_BODY_IS_LAND_BUILDING,
 };
@@ -115,7 +114,7 @@ pub(crate) unsafe fn native(op: u32, p: usize, q: usize, t: *mut f32, i: *mut i3
         sys::ee_units_uck_dispatch(EE_UNITS_BODY_IS_LAND_BUILDING, class as *mut c_void, n, 0, 0, 0, n.cast()) != 0
     };
     // `gWorld.mMap->mTerrainMesh`'s Rust object, `gWorld.mMap->GetTile(x, y)` (0 off the map)
-    let mesh = || crate::gamecpp::rast::world_mesh() as *mut EeGeTerrainMesh;
+    let terrain = || crate::gamecpp::rast::terrain_of_mut(crate::gamecpp::map::world_map());
     let tile = |x: i32, y: i32| crate::gamecpp::map::map_tile(map() as usize, x as i64, y as i64);
     // a tile's or a tile unit node's member at the world layout's offset
     let _member = |object: usize, offset: u64| (object + offset as usize) as *mut usize;
@@ -324,7 +323,8 @@ pub(crate) unsafe fn native(op: u32, p: usize, q: usize, t: *mut f32, i: *mut i3
                 crate::gamecpp::records::unit_class(p) as isize
             }
             EE_SCREENS_SEAX_LEVEL_GROUND => {
-                let mesh = crate::rts::map::map_ref(map() as usize).terrain_mesh_handle() as u64;
+                // the levelling's terrain handle: the map's
+                let mesh = map() as u64;
                 let (x, y) = (rts(p).mTileX as i64 as u64, rts(p).mTileY as i64 as u64);
                 sys::ee_units_lv_level_ground(crate::gamecpp::records::unit_class(p) as u64, mesh, x, y, &mut *f);
                 0
@@ -337,30 +337,30 @@ pub(crate) unsafe fn native(op: u32, p: usize, q: usize, t: *mut f32, i: *mut i3
                 0
             }
             // the terrain mesh's statements (GETerrainMesh's inline members over its Rust object)
-            POINT | EE_SCREENS_SEAX_MESH_VALID_POINT => tm::ee_ge_tm_is_valid(mesh(), u(0), u(1), false) as isize,
-            TILE => tm::ee_ge_tm_is_valid(mesh(), u(0), u(1), true) as isize,
+            POINT | EE_SCREENS_SEAX_MESH_VALID_POINT => terrain().is_valid_point(u(0), u(1)) as isize,
+            TILE => terrain().is_valid_tile(u(0), u(1)) as isize,
             GET_Z | EE_SCREENS_SEAX_MESH_Z => {
-                *f = (*tm::ee_ge_tm_point(mesh(), u(0), u(1))).z;
+                *f = terrain().z(u(0), u(1));
                 0
             }
             SET_Z => {
-                tm::ee_ge_tm_point_edit(mesh(), u(0), u(1), 0, 0, *f);
+                terrain().set_z(u(0), u(1), *f);
                 0
             }
             NORMAL => {
-                tm::ee_ge_tm_point_edit(mesh(), u(0), u(1), 4, 0, 0.0);
+                terrain().compute_vertex_normal(u(0), u(1));
                 0
             }
             SHORELINES => {
-                tm::ee_ge_tm_tile_edit(mesh(), u(0), u(1), 7, 0);
+                terrain().compute_shorelines(u(0), u(1));
                 0
             }
             WATER_COLOR => {
-                tm::ee_ge_tm_point_edit(mesh(), u(0), u(1), 3, 0, 0.0);
+                terrain().set_water_color_set(u(0), u(1));
                 0
             }
             EE_SCREENS_SEAX_MESH_SET_WATER => {
-                tm::ee_ge_tm_tile_edit(mesh(), u(0), u(1), 5, (i(2) != 0) as u32);
+                terrain().set_is_water(u(0), u(1), i(2) != 0);
                 0
             }
             // the map's tiles and their unit lists
@@ -489,7 +489,8 @@ pub(crate) unsafe fn native(op: u32, p: usize, q: usize, t: *mut f32, i: *mut i3
             SEP_LEVEL => {
                 let u = crate::rts::units::ee_rts_unit_resolve(i(0) as u32) as usize;
                 let cls = crate::gamecpp::records::unit_class(crate::gamecpp::records::complex_of(u)) as u64;
-                let m = crate::rts::map::map_ref(map() as usize).terrain_mesh_handle() as u64;
+                // the levelling's terrain handle: the map's
+                let m = map() as u64;
                 sys::ee_units_lv_level_ground(cls, m, i(1) as u64, i(2) as u64, &mut *f);
                 0
             }

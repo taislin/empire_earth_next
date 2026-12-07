@@ -249,7 +249,7 @@ impl Game for CppGame {
     fn tick_hook(&self) {
         // --dump-tick: the physics' after-tick hook (gPhysicsAfterTickHook, gamecpp globals.rs) to the driver's
         #[cfg(not(test))]
-        let hook: extern "C" fn() = super::ffi::ee_sim_driver_tick_dump;
+        let hook: fn() = super::ffi::ee_sim_driver_tick_dump;
         #[cfg(not(test))]
         crate::gamecpp::globals::set!(gPhysicsAfterTickHook, hook as *mut c_void);
     }

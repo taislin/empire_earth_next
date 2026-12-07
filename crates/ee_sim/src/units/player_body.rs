@@ -1101,22 +1101,9 @@ pub fn run<H: PlayerBodyHost>(h: &mut H, player: u64, what: u32, a: u64, b: i64,
 /// town_split.rs): one statement of the player's C++ on player `player`.
 #[cfg(not(test))]
 pub(crate) fn body_host(op: i32, player: u64, a: u64, b: i64, c: i64) -> i64 {
-    // SAFETY: the player's own operations (player_native.rs), else the C++ switch over a live player and the objects
-    // the bodies hand it
-    unsafe {
-        crate::units::player_native::body(op, player, a, b, c)
-            .or_else(|| crate::units::player_upgrades::body(op, player, b))
-            .unwrap_or_else(|| {
-                (crate::host::game().ee_units_player_body_host)(
-                    op,
-                    player as *mut std::ffi::c_void,
-                    a,
-                    b,
-                    c,
-                    std::ptr::null_mut(),
-                )
-            })
-    }
+    crate::units::player_native::body(op, player, a, b, c)
+        .or_else(|| crate::units::player_upgrades::body(op, player, b))
+        .unwrap_or_else(|| (crate::host::game().ee_units_player_body_host)(op, player, a, b, c, 0))
 }
 
 #[cfg(not(test))]
@@ -1137,17 +1124,7 @@ pub mod game {
                 crate::units::cu_body::game::run_body(EE_UNITS_CU_DO_REPLACE_UNITS, a, (swaps as i64, 0, 0));
                 return;
             }
-            // SAFETY: as above; `swaps` the caller's vector
-            unsafe {
-                (crate::host::game().ee_units_player_body_host)(
-                    op,
-                    player as *mut c_void,
-                    a,
-                    b,
-                    0,
-                    swaps as *mut c_void,
-                )
-            };
+            (crate::host::game().ee_units_player_body_host)(op, player, a, b, 0, swaps);
         }
         fn reset_record(&mut self, player: u64, part: u32) {
             let id = self.player_id(player) as u32;

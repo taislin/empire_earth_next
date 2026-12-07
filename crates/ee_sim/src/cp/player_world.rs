@@ -62,10 +62,7 @@ fn refs(player: u64) -> crate::units::player::EeUnitsPlayerRefs {
 }
 
 /// The player's `GetPopulation`-style total (`ee_units_player_econ(TOTAL_POPULATION, a, b)`).
-///
-/// # Safety
-/// `player` a live player.
-pub(crate) unsafe fn total_population(player: u64, a: bool, b: bool) -> i64 {
+pub(crate) fn total_population(player: u64, a: bool, b: bool) -> i64 {
     let r = refs(player);
     let n = crate::units::player_econ::game::ee_units_player_econ(
         &r,
@@ -127,7 +124,7 @@ pub(crate) fn cpp_op(ctx: &EeCpPlaceCtx, op: i32, a: u64, b_: u64, io: &mut EeCp
             )),
             EE_CP_PLAYER_RESET_SOL => {
                 let t = tree().cast::<crate::tech::nodes::EeTechTreeFields>();
-                (*crate::tech::tree_objects::tree_get(t, (*t).mCurrentEpoch)).mCurrentSOL = 0;
+                (*crate::tech::tree_objects::tree_get(t as usize, (*t).mCurrentEpoch)).mCurrentSOL = 0;
                 0
             }
             super::place_world::EE_CP_CENTER_EFFECT_RADIUS => {
@@ -565,7 +562,7 @@ pub(crate) fn cpp_op(ctx: &EeCpPlaceCtx, op: i32, a: u64, b_: u64, io: &mut EeCp
                 use crate::tech::nodes::EeTechEpochOp;
                 use crate::tech::tree_objects as to;
                 let tree = (*crate::units::player_objects::objects_of(me)).mTechnologies;
-                let node = to::tree_get(tree.cast(), v0) as usize;
+                let node = to::tree_get(tree.raw(), v0) as usize;
                 if op == EE_CP_PLAYER_EPOCH_MEDIA {
                     let player = (crate::host::game().ee_gamecpp_tech_tree_player)(tree.cast()) as usize;
                     to::walk_epoch(node, EeTechEpochOp::MediaOfKind, 7, v1 != 0, player);

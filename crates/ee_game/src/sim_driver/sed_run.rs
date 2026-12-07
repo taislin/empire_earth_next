@@ -81,12 +81,10 @@ fn pin(_: i64) {}
 /// `action` is the C++ action, `state` its act from [`post`].
 pub unsafe fn ee_sim_driver_sed_action(action: *mut c_void, state: *mut c_void) {
     let act = state as *mut Act;
-    // SAFETY: the act this module posted; the UI thread runs one action at a time
-    match unsafe { &mut *act } {
+    match &mut *act {
         Act::Step { code, ctx, rounds } => {
             let (code, ctx, rounds) = (*code, *ctx, *rounds);
-            // SAFETY: the act's last run
-            drop(unsafe { Box::from_raw(act) });
+            drop(Box::from_raw(act));
             pin(CLOCK.load(Ordering::SeqCst));
             code(ctx);
             post(Act::Marker { left: 3, rounds });
@@ -97,14 +95,12 @@ pub unsafe fn ee_sim_driver_sed_action(action: *mut c_void, state: *mut c_void) 
                 return;
             }
             let rounds = *rounds;
-            // SAFETY: the act's last run
-            drop(unsafe { Box::from_raw(act) });
+            drop(Box::from_raw(act));
             post(Act::Done { rounds });
         }
         Act::Call { code, arg } => {
             let (code, arg) = (*code, *arg);
-            // SAFETY: the act's only run
-            drop(unsafe { Box::from_raw(act) });
+            drop(Box::from_raw(act));
             code(arg);
         }
         Act::Done { .. } => {}
@@ -122,8 +118,7 @@ pub fn post_call(code: fn(usize), arg: usize) {
 /// # Safety
 /// `state` is the event's act from [`post`].
 pub unsafe fn ee_sim_driver_sed_done(state: *mut c_void) -> i64 {
-    // SAFETY: the act this module posted, run once
-    let act = unsafe { Box::from_raw(state as *mut Act) };
+    let act = Box::from_raw(state as *mut Act);
     let Act::Done { rounds } = *act else { return 0 };
     match done_step(rounds) {
         Some(next) => post(Act::Marker { left: 3, rounds: next }),

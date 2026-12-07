@@ -659,7 +659,6 @@ pub fn preview_gate<H: GhostHost + ?Sized>(h: &mut H, location: u64, direction: 
 #[cfg(not(test))]
 pub mod game {
     use super::*;
-    use std::os::raw::c_void;
 
     /// the game's host (ghost_make.rs's extern functions use it too)
     pub(crate) struct Game;
@@ -690,8 +689,7 @@ pub mod game {
             if let Some(v) = crate::units::host_fwd::ghost(op, ghost, a, b, c) {
                 return v;
             }
-            // SAFETY: the ghosts are the world's, under its ghost lock or the caller's own
-            unsafe { (crate::host::game().ee_units_ghost_host)(op, ghost as usize as *mut c_void, a, b, c) }
+            (crate::host::game().ee_units_ghost_host)(op, ghost, a, b, c)
         }
     }
 

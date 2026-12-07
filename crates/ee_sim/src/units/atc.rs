@@ -73,8 +73,8 @@ pub struct EeUnitsAtcIo {
     pub p: [f32; 3],
 }
 
-/// The host: `(ctx, op, unit, other, io) -> the answer`.
-pub type EeUnitsAtcFn = unsafe fn(*mut c_void, i32, *mut c_void, *mut c_void, *mut EeUnitsAtcIo) -> i64;
+/// The host: `(ctx, op, [unit, other], io) -> the answer`.
+pub type EeUnitsAtcFn = fn(usize, i32, [u64; 2], &mut EeUnitsAtcIo) -> i64;
 
 // ---- the host operations (the callback's `op`)
 /// the unit's class's `mWeight`
@@ -841,8 +841,7 @@ impl AtcHost for FfiHost {
 
 impl FfiHost {
     fn ffi(&mut self, op: i32, unit: Unit, other: Unit, io: &mut EeUnitsAtcIo) -> i64 {
-        // SAFETY: the C++ callback with its own context; io lives for the call
-        unsafe { (self.f)(self.ctx, op, unit, other, io) }
+        (self.f)(self.ctx as usize, op, [unit as usize as u64, other as usize as u64], io)
     }
 }
 
@@ -889,69 +888,62 @@ mod game {
         std::ptr::with_exposed_provenance_mut(crate::units::rec::unit_class_handle(unit as u64) as usize)
     }
 
-    /// # Safety
-    /// The control's contract: live units (`unit` the dump's text for `EE_UNITS_ATC_DUMP_LINE`, `ctx` its
-    /// `FILE*`); `io` valid.
-    pub(super) unsafe fn host(
-        ctx: *mut c_void,
-        op: i32,
-        unit: *mut c_void,
-        other: *mut c_void,
-        io: *mut EeUnitsAtcIo,
-    ) -> i64 {
-        // SAFETY: the function's contract
-        unsafe {
-            let io = &mut *io;
-            match op {
-                EE_UNITS_ATC_REFERENCE => crate::units::cu_fwd_view::add_unit_ref(unit as u64),
-                EE_UNITS_ATC_DEREFERENCE => crate::units::cu_fwd_view::release_unit_ref(unit as u64),
-                EE_UNITS_ATC_SET_CLEARANCE => {
-                    crate::units::rec::with_unit_mut(unit as u64, |u| u.complex.mIsClearanceGranted = io.a != 0);
-                }
-                EE_UNITS_ATC_FIND_PASSENGER => {
-                    return cu_body(EE_UNITS_CU_DO_FIND_PASSENGER, unit, io.a as u32 as i64, 0, 0);
-                }
-                // `SetExitingUnitID(-1)`: written when it differs
-                EE_UNITS_ATC_CLEAR_EXITING => {
-                    crate::units::rec::with_unit_mut(unit as u64, |u| {
-                        if u.complex.mExitingUnitID != -1 {
-                            u.complex.mExitingUnitID = -1;
-                        }
-                    });
-                }
-                EE_UNITS_ATC_KILL => {
-                    crate::units::unit_calls::game::ee_units_unit_call(
-                        crate::units::unit_calls::EE_UNITS_VC_KILL,
-                        unit,
-                        1,
-                        0,
-                        0,
-                        0,
-                    );
-                }
-                EE_UNITS_ATC_SET_HOME_BASE => {
-                    cu_body(EE_UNITS_CU_DO_SET_HOME_BASE, unit, other as usize as i64, 0, 0);
-                }
-                EE_UNITS_ATC_REQUEST_LANDING => {
-                    cu_body(crate::units::cu_body::EE_UNITS_CU_DO_START_ACTION, unit, ACTION_REQUEST_LANDING, 0, 0);
-                }
-                EE_UNITS_ATC_ACTION_CHANGED => {
-                    crate::units::uck_kinds::game::ee_units_uck_call(
-                        crate::units::uck_kinds::EE_UNITS_UCK_DO_ACTION_CHANGED,
-                        class_of(unit),
-                        unit,
-                        0,
-                        0,
-                        0,
-                        0.0,
-                    );
-                }
-                EE_UNITS_ATC_RESOLVE => return crate::world::game_hooks::world_complex(io.a as u32) as i64,
-                EE_UNITS_ATC_DUMP_LINE => {
-                    libc::fputs(unit as *const std::ffi::c_char, ctx.cast());
-                }
-                _ => {}
+    pub(super) fn host(ctx: usize, op: i32, units: [u64; 2], io: &mut EeUnitsAtcIo) -> i64 {
+        let [unit_h, other_h] = units;
+        let unit = core::ptr::with_exposed_provenance_mut::<c_void>(unit_h as usize);
+        let other = core::ptr::with_exposed_provenance_mut::<c_void>(other_h as usize);
+        match op {
+            EE_UNITS_ATC_REFERENCE => crate::units::cu_fwd_view::add_unit_ref(unit_h),
+            EE_UNITS_ATC_DEREFERENCE => crate::units::cu_fwd_view::release_unit_ref(unit_h),
+            EE_UNITS_ATC_SET_CLEARANCE => {
+                crate::units::rec::with_unit_mut(unit_h, |u| u.complex.mIsClearanceGranted = io.a != 0);
             }
+            EE_UNITS_ATC_FIND_PASSENGER => {
+                return cu_body(EE_UNITS_CU_DO_FIND_PASSENGER, unit, io.a as u32 as i64, 0, 0);
+            }
+            // `SetExitingUnitID(-1)`: written when it differs
+            EE_UNITS_ATC_CLEAR_EXITING => {
+                crate::units::rec::with_unit_mut(unit_h, |u| {
+                    if u.complex.mExitingUnitID != -1 {
+                        u.complex.mExitingUnitID = -1;
+                    }
+                });
+            }
+            EE_UNITS_ATC_KILL => {
+                crate::units::unit_calls::game::ee_units_unit_call(
+                    crate::units::unit_calls::EE_UNITS_VC_KILL,
+                    unit,
+                    1,
+                    0,
+                    0,
+                    0,
+                );
+            }
+            EE_UNITS_ATC_SET_HOME_BASE => {
+                cu_body(EE_UNITS_CU_DO_SET_HOME_BASE, unit, other as usize as i64, 0, 0);
+            }
+            EE_UNITS_ATC_REQUEST_LANDING => {
+                cu_body(crate::units::cu_body::EE_UNITS_CU_DO_START_ACTION, unit, ACTION_REQUEST_LANDING, 0, 0);
+            }
+            EE_UNITS_ATC_ACTION_CHANGED => {
+                crate::units::uck_kinds::game::ee_units_uck_call(
+                    crate::units::uck_kinds::EE_UNITS_UCK_DO_ACTION_CHANGED,
+                    class_of(unit),
+                    unit,
+                    0,
+                    0,
+                    0,
+                    0.0,
+                );
+            }
+            EE_UNITS_ATC_RESOLVE => return crate::world::game_hooks::world_complex(io.a as u32) as i64,
+            EE_UNITS_ATC_DUMP_LINE => {
+                // SAFETY: `unit_h` is a NUL-terminated C string and `ctx` is a live `FILE*`
+                unsafe {
+                    libc::fputs(unit as *const std::ffi::c_char, core::ptr::with_exposed_provenance_mut(ctx));
+                }
+            }
+            _ => {}
         }
         0
     }

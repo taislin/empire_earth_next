@@ -158,7 +158,9 @@ fn set_note(note: &str) {
 fn unit_by_id(t: &WorldRead, id: i64) -> Option<UnitView<'_>> {
     let h = (crate::gamecpp::map::world_unit(id) as i64) as u64;
     // SAFETY: the world's lookup names a live unit (the caller holds the world's lock)
-    unsafe { UnitView::of(t, h) }
+    {
+        UnitView::of(t, h)
+    }
 }
 
 /// `gWorld.GetUnit(id)` when it is its own complex unit.
@@ -208,9 +210,8 @@ fn in_some_slot(u: &UnitView) -> bool {
     })
 }
 
-fn id_of(t: &WorldRead, handle: u64) -> i64 {
-    // SAFETY: a handle the game answered with (a goal's target, a queue's unit)
-    unsafe { UnitView::of(t, handle) }.map_or(-1, |u| i64::from(u.id()))
+fn id_of(_t: &WorldRead, handle: u64) -> i64 {
+    ee_sim::units::unit_geom::with_unit(handle, |u| i64::from(u.id())).unwrap_or(-1)
 }
 
 fn point(x: f32, y: f32) -> String {
@@ -470,17 +471,11 @@ pub fn message(msg: u64, kind_type: u64, local: bool, phase: i32) {
         }
         let group = boxsel::active_group();
         for &h in group.iter().flatten() {
-            // SAFETY: the group's units are live (the write lock)
-            let Some(u) = (unsafe { UnitView::of(&t, h) }) else { continue };
-            let g = u.goal_handle();
-            let gathering = target.is_some_and(|tu| goal(g).is_some_and(|g| g.class == 0 && g.target == tu.handle()));
-            let row = OrderUnit {
-                id: i64::from(u.id()),
-                goal: g,
-                had_goal: g != 0,
-                gathering_target: gathering,
-                ..Default::default()
+            let Some((id, g)) = ee_sim::units::unit_geom::with_unit(h, |u| (i64::from(u.id()), u.goal_handle())) else {
+                continue;
             };
+            let gathering = target.is_some_and(|tu| goal(g).is_some_and(|g| g.class == 0 && g.target == tu.handle()));
+            let row = OrderUnit { id, goal: g, had_goal: g != 0, gathering_target: gathering, ..Default::default() };
             if !s.units.iter().any(|r| r.id == row.id) {
                 s.units.push(row);
             }

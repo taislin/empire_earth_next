@@ -720,14 +720,13 @@ pub fn ee_units_events_next(events: &mut EeUnitsPlayerEvents) -> Option<(i32, i3
 ///
 /// # Safety
 /// `f` handles the primitives with `ctx`.
-pub unsafe fn ee_units_events_file(
+pub fn ee_units_events_file(
     list: &EeUnitsPlayerEventList,
     ctx: *mut c_void,
     f: EeUnitsPlayerSaveFn,
     save_it: bool,
 ) -> i32 {
-    // SAFETY: the callback's contract
-    let prim = move |op, io: &mut EeUnitsPlayerSaveIo| unsafe { f(ctx, op, 0, io) };
+    let prim = move |op, io: &mut EeUnitsPlayerSaveIo| f(crate::units::player_save::SaveCtx::from_ptr(ctx), op, 0, io);
     // SAFETY: `mList` is a live heap allocation owned by `list`.
     unsafe {
         let events = list.mList.as_ptr();

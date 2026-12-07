@@ -47,20 +47,30 @@ pub fn node(n: usize) -> *mut EeTechNodeFields {
     core::ptr::with_exposed_provenance_mut(n)
 }
 
+/// Reads fields of a live node handle.
+pub fn with_node<R>(n: usize, f: impl FnOnce(&EeTechNodeFields) -> R) -> R {
+    // SAFETY: `n` is a live node handle on the simulation thread
+    f(unsafe { &*node(n) })
+}
+
+/// Reads fields of a live node's data record, if non-null.
+pub fn with_node_data<R>(n: usize, f: impl FnOnce(&EeTechNodeDataFields) -> R) -> Option<R> {
+    let d = with_node(n, |nf| nf.mData);
+    if d.is_null() {
+        return None;
+    }
+    // SAFETY: `d` is the node's live `EeTechNodeDataFields`
+    Some(f(unsafe { &*d }))
+}
+
 /// Whether the object is an epoch (`EETechTreeEpoch`).
-///
-/// # Safety
-/// `n` is a live node.
-pub unsafe fn is_epoch(n: usize) -> bool {
-    (*node(n)).mLists != 0
+pub fn is_epoch(n: usize) -> bool {
+    with_node(n, |nf| nf.mLists != 0)
 }
 
 /// The node as the walks take it.
-///
-/// # Safety
-/// `n` is a live node.
-pub unsafe fn node_ref(n: usize) -> EeTechNodeRef {
-    EeTechNodeRef { obj: core::ptr::with_exposed_provenance_mut(n), node: node(n), data: (*node(n)).mData }
+pub fn node_ref(n: usize) -> EeTechNodeRef {
+    EeTechNodeRef { obj: core::ptr::with_exposed_provenance_mut(n), node: node(n), data: with_node(n, |nf| nf.mData) }
 }
 
 /// An epoch's lists (no other borrow of them lives while this one is used).
@@ -120,12 +130,13 @@ impl EeTechTreeFields {
     }
 }
 
-/// [`EeTechTreeFields::get`] of a tree by its address (an `EETechTree*`).
-///
-/// # Safety
-/// `t` is a live tree record.
-pub unsafe fn tree_get(t: *mut EeTechTreeFields, id: i32) -> *mut EeTechNodeFields {
-    (*t).get(id)
+/// [`EeTechTreeFields::get`] of a tree by its handle (an `EETechTree*`; returns null for 0).
+pub fn tree_get(t: usize, id: i32) -> *mut EeTechNodeFields {
+    if t == 0 {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: `t` is a live `EeTechTreeFields` handle on the simulation thread.
+    unsafe { (*core::ptr::with_exposed_provenance::<EeTechTreeFields>(t)).get(id) }
 }
 
 /// The player's tree (`mTechnologies`; 0 for no player or no tree).
@@ -149,12 +160,9 @@ fn host() -> Option<crate::tech::nodes::EeTechHostFn> {
 }
 
 /// `node->Walk(op, a, b, unit)` over its tree (0 without the layout).
-///
-/// # Safety
-/// `n` is a live node of a live tree.
-pub unsafe fn walk_node(n: usize, op: crate::tech::nodes::EeTechNodeOp, a: i32, b: bool, unit: usize) -> i32 {
+pub fn walk_node(n: usize, op: crate::tech::nodes::EeTechNodeOp, a: i32, b: bool, unit: usize) -> i32 {
     let Some(f) = host() else { return 0 };
-    let t = (*node(n)).mTree.cast::<EeTechTreeFields>();
+    let t = with_node(n, |nf| nf.mTree.cast::<EeTechTreeFields>());
     crate::tech::nodes::ee_tech_walk_node(
         t.cast(),
         f,
@@ -168,12 +176,9 @@ pub unsafe fn walk_node(n: usize, op: crate::tech::nodes::EeTechNodeOp, a: i32, 
 }
 
 /// `epoch->EpochWalk(op, a, b, unit)` over its tree (0 without the layout).
-///
-/// # Safety
-/// `e` is a live epoch of a live tree.
-pub unsafe fn walk_epoch(e: usize, op: crate::tech::nodes::EeTechEpochOp, a: i32, b: bool, unit: usize) -> i32 {
+pub fn walk_epoch(e: usize, op: crate::tech::nodes::EeTechEpochOp, a: i32, b: bool, unit: usize) -> i32 {
     let Some(f) = host() else { return 0 };
-    let t = (*node(e)).mTree.cast::<EeTechTreeFields>();
+    let t = with_node(e, |nf| nf.mTree.cast::<EeTechTreeFields>());
     crate::tech::nodes::ee_tech_walk_epoch(
         t.cast(),
         f,
@@ -187,9 +192,6 @@ pub unsafe fn walk_epoch(e: usize, op: crate::tech::nodes::EeTechEpochOp, a: i32
 }
 
 /// `tree->Walk(op, a, b, unit)`.
-///
-/// # Safety
-/// `t` is a live tree.
 pub fn walk_tree(t: usize, op: crate::tech::nodes::EeTechTreeOp, a: i32, b: i32, unit: usize) -> i32 {
     let Some(f) = host() else { return 0 };
     crate::tech::nodes::ee_tech_walk_tree(
@@ -204,27 +206,16 @@ pub fn walk_tree(t: usize, op: crate::tech::nodes::EeTechTreeOp, a: i32, b: i32,
 }
 
 /// The virtual `GetIsObsolete`: an epoch's flag, a node's walk.
-///
-/// # Safety
-/// As [`walk_node`].
-pub unsafe fn is_obsolete(n: usize) -> bool {
+pub fn is_obsolete(n: usize) -> bool {
     if is_epoch(n) {
-        return (*node(n)).mIsObsolete;
+        return with_node(n, |nf| nf.mIsObsolete);
     }
     walk_node(n, crate::tech::nodes::EeTechNodeOp::IsObsolete, 0, false, 0) != 0
 }
 
 /// `GetUnitClass(i)`: the data's unit class `i`, its default class past the end (0 without data).
-///
-/// # Safety
-/// `n` is a live node.
-pub unsafe fn unit_class(n: usize, i: usize) -> i32 {
-    let d = (*node(n)).mData;
-    if d.is_null() {
-        return 0;
-    }
-    let d = &*d;
-    d.unit_classes().get(i).map_or(d.mDefaultUnitClass, |&c| c as i32)
+pub fn unit_class(n: usize, i: usize) -> i32 {
+    with_node_data(n, |d| d.unit_classes().get(i).map_or(d.mDefaultUnitClass, |&c| c as i32)).unwrap_or(0)
 }
 
 /// A player's tree's bodies, ee_game's (tech_tree load.rs, objects.rs: ee_sim cannot call ee_game); ee_game registers
@@ -234,11 +225,11 @@ pub struct TreeBodies {
     /// `new EETechTree`: a tree record allocated and constructed (every epoch, the prehistoric one current)
     pub new: fn() -> usize,
     /// `delete tree` (0: nothing): the destructor, then the record freed
-    pub delete: unsafe fn(usize),
+    pub delete: fn(usize),
     /// `*tree = gTechTree`
-    pub copy_global: unsafe fn(usize),
+    pub copy_global: fn(usize),
     /// `tree->Load(major, minor, file)` (`load`) or `tree->Save(major, minor, file)` of a saved game's `FSFile`
-    pub file: unsafe fn(usize, usize, bool, u32, u32) -> i32,
+    pub file: fn(usize, usize, bool, u32, u32) -> i32,
     /// the saved game's version (`kSaveGameMajorVersion`, `kSaveGameMinorVersion`)
     pub save_version: fn() -> (u32, u32),
 }

@@ -13,6 +13,7 @@
 //! Screens (their state, view and messages) live in `ee_game`; this crate knows nothing of the game.
 
 pub mod controls;
+pub mod editor;
 pub mod events;
 pub mod overlay;
 pub mod probe;
@@ -21,6 +22,10 @@ pub mod skin;
 pub use controls::{
     ComboSkin, FlatButton, FlatButtonSkin, PanelSkin, SkinnedCombo, SkinnedPanel, SkinnedSlider, SkinnedToggle,
     SliderSkin, ToggleSkin,
+};
+pub use editor::{
+    filter_palette_items, flatten_visible_nodes, palette_categories, toggle_tree_node, EditorWidgetSkin, FlatTreeNode,
+    PaletteItem, PaletteList, PropertyChange, PropertyGrid, PropertyRow, PropertyValue, TreeNode, TreeView,
 };
 pub use overlay::{Overlay, Target};
 pub use probe::{ProbeWrap, Probed};
@@ -54,4 +59,15 @@ pub fn load_font(bytes: &'static [u8]) {
     }
     let mut fonts = iced_graphics::text::font_system().write().unwrap_or_else(|e| e.into_inner());
     fonts.load_font(std::borrow::Cow::Borrowed(bytes));
+}
+
+/// Loads owned font face bytes (e.g. a CJK fallback font read from disk) into iced's text system.
+/// Returns `true` when non-empty bytes were registered.
+pub fn load_font_owned(bytes: Vec<u8>) -> bool {
+    if bytes.is_empty() {
+        return false;
+    }
+    let mut fonts = iced_graphics::text::font_system().write().unwrap_or_else(|e| e.into_inner());
+    fonts.load_font(std::borrow::Cow::Owned(bytes));
+    true
 }

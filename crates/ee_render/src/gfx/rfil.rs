@@ -350,7 +350,7 @@ fn model_name(model: usize) -> u32 {
 
 fn class_name(t: &WorldRead, class: usize) -> u32 {
     // SAFETY: a live class (the fill's)
-    unsafe { ClassView::of(t, class as u64) }.map_or(0, |c| c.unit_type() as u32)
+    { ClassView::of(t, class as u64) }.map_or(0, |c| c.unit_type() as u32)
 }
 
 fn floats_bytes(v: &[f32]) -> Vec<u8> {
@@ -496,7 +496,7 @@ fn shadow_digest(w: &mut Writer, s: &EeGfxFillObject) -> u64 {
 /// The frame's pointers are live (the fill's lists, under the world's read lock).
 pub unsafe fn record(f: &EeGfxRfilFrame) -> Vec<u8> {
     // SAFETY: inside the fill's call (the world's read lock held)
-    let t = unsafe { WorldRead::begin() };
+    let t = { WorldRead::begin() };
     let c = Ctx { t: &t };
     let unit_stride = std::mem::size_of::<EeGfxListUnit>();
     // SAFETY: the caller's contract (the pools and lists live for the call)

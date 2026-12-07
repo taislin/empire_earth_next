@@ -192,12 +192,12 @@ impl SinglePlayer {
             .content_fit(iced_core::ContentFit::Fill)
             .into()];
 
-        // Title (`single_player_menu_title`)
-        let title_rect = theme::scale_rect([312.0, 20.0, 712.0, 63.0], size);
+        // Title (`single_player_menu_title`, `times_new_roman36_bold`)
+        let title_rect = theme::scale_rect([312.3, 20.0, 711.7, 63.1], size);
         let title = container(
             text(self.texts.title.clone())
-                .size(34.0 * sy)
-                .font(theme::sans(iced_core::font::Weight::Bold))
+                .size(36.0 * sy)
+                .font(theme::serif(iced_core::font::Weight::Bold))
                 .color(TITLE_COLOR),
         )
         .center_x(Length::Fill)

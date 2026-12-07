@@ -600,7 +600,6 @@ mod imp {
 
     use crate::gamecpp::unit_class_host::uc_host as ee_units_uc_host;
     use ee_base::fs::{CppFile, FsFile};
-    use ee_render::ge::tmobj::ee_ge_tm_is_valid;
     use ee_render::gfx::geffect_table::ee_gfx_geffect_get;
     use ee_sim::app::unit_sets::ee_unit_sets_contains;
     use ee_sim::combat::cg_query::ee_units_cgq_find_drop_location;
@@ -754,7 +753,7 @@ mod imp {
 
     fn sound<'a>(s: P) -> &'a ee_data::tables::EeDataSoundFields {
         // SAFETY: a live sound object's record
-        unsafe { &*crate::preload_media::sound_fields(s) }
+        &crate::preload_media::sound_obj(s).fields
     }
 
     /// `EeSoundWide`: a none (-1) or paused (-2) id keeps all bits set on LP64.
@@ -979,18 +978,15 @@ mod imp {
     /// `EEUnit::Create(class, x, y, player)`: a new simple unit (`new EEUnit`, then its Init; the class host's case).
     pub(crate) fn pw_unit_create(class: P, x: i64, y: i64, player: P) -> P {
         let mut f = [0.0f32; 4];
-        // SAFETY: a live class and player; the host's float slot
-        unsafe {
-            ee_units_uc_host(
-                ee_sim::units::uc_create::EE_UNITS_UC_SIMPLE_CREATE,
-                v(class),
-                std::ptr::null_mut(),
-                player as u64,
-                x,
-                y,
-                &mut f,
-            ) as P
-        }
+        ee_units_uc_host(
+            ee_sim::units::uc_create::EE_UNITS_UC_SIMPLE_CREATE,
+            class as u64,
+            0,
+            player as u64,
+            x,
+            y,
+            Some(&mut f),
+        ) as P
     }
 
     /// `EEGatherGoalCast(goal)`: the goal when it is a gather goal (`kGoalGather`), else 0.
@@ -1056,7 +1052,7 @@ mod imp {
     pub(crate) fn cx_num_goal_queues(p: P, a: &[i64], f: &[f32]) -> i64 {
         let (a, f) = pad(a, f);
         // SAFETY: the C++ case's call, over the live objects the caller passed
-        unsafe {
+        {
             {
                 let t = WorldRead::begin();
                 UnitView::of(&t, p as u64).map_or(0, |u| u.goal_queues().len()) as u32 as i64
@@ -1815,21 +1811,10 @@ mod imp {
     /// `PlAddWonder`.
     #[allow(unused_variables)]
     pub(crate) fn pl_add_wonder(p: P, a: &[i64], f: &[f32]) -> i64 {
-        let (a, f) = pad(a, f);
-        // SAFETY: the C++ case's call, over the live objects the caller passed
-        unsafe {
-            {
-                let r = refs(p);
-                ee_units_player_units(
-                    std::ptr::from_ref(&r).cast(),
-                    7,
-                    core::ptr::with_exposed_provenance_mut::<c_void>(a[0] as usize),
-                    b(a[1]),
-                    false,
-                );
-                0
-            }
-        }
+        let (a, _f) = pad(a, f);
+        let r = refs(p);
+        ee_units_player_units(&r, 7, core::ptr::with_exposed_provenance_mut::<c_void>(a[0] as usize), b(a[1]), false);
+        0
     }
 
     /// `PlDeselect`.
@@ -1931,27 +1916,14 @@ mod imp {
     #[allow(unused_variables)]
     pub(crate) fn mesh_valid_tile(p: P, a: &[i64], f: &[f32]) -> i64 {
         let (a, f) = pad(a, f);
-        // SAFETY: the C++ case's call, over the live objects the caller passed
-        unsafe {
-            {
-                ee_ge_tm_is_valid(rast::world_mesh().cast(), l(a[0]) as u32, l(a[1]) as u32, true) as i64
-            }
-        }
+        rast::world_terrain().is_valid_tile(l(a[0]) as u32, l(a[1]) as u32) as i64
     }
 
     /// `MeshIsSpaceMap`.
     #[allow(unused_variables)]
     pub(crate) fn mesh_is_space_map(p: P, a: &[i64], f: &[f32]) -> i64 {
         let (a, f) = pad(a, f);
-        // SAFETY: the C++ case's call, over the live objects the caller passed
-        unsafe {
-            {
-                (ee_render::ge::tmobj::ee_ge_tm_get(
-                    rast::world_mesh(),
-                    ee_render::ge::tmobj::EeGeTmVal::SpaceTileCount,
-                ) > 0) as i64
-            }
-        }
+        rast::world_terrain().is_space_map() as i64
     }
 
     /// `MapAreaOnMap`.
@@ -2448,17 +2420,14 @@ mod imp {
     #[allow(unused_variables)]
     pub(crate) fn mesh_z_f(p: P, a: &[i64], f: &[f32]) -> f64 {
         let (a, f) = pad(a, f);
-        f64::from(rast::mesh_z(rast::world_mesh(), f[0], f[1]))
+        f64::from(rast::world_terrain().mesh_z(f[0], f[1]))
     }
 
     /// `MeshGetZ`.
     #[allow(unused_variables)]
     pub(crate) fn mesh_get_z_f(p: P, a: &[i64], f: &[f32]) -> f64 {
         let (a, f) = pad(a, f);
-        // SAFETY: the C++ case's call, over the live objects the caller passed
-        unsafe {
-            f64::from((*ee_render::ge::tmobj::ee_ge_tm_point(rast::world_mesh(), l(a[0]) as u32, l(a[1]) as u32)).z)
-        }
+        f64::from(rast::world_terrain().z(l(a[0]) as u32, l(a[1]) as u32))
     }
 
     /// `PhysGetRandom`.

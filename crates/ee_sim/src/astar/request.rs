@@ -193,7 +193,7 @@ pub fn await_op(io: &EePathIo) -> i64 {
 }
 
 /// The resolve at the loaded game's first tick (`EEAfterLoadLast`'s fix-up): the game's manager's call 19.
-pub extern "C" fn ee_path_resolve_graph_searches() {
+pub fn ee_path_resolve_graph_searches() {
     waits(|w| w.queued = false);
     crate::astar::pm::call(crate::astar::pm::PathCall::ResolveGraphs);
 }

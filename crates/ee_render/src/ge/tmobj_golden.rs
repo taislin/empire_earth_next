@@ -13,9 +13,10 @@ use std::ffi::c_void;
 use std::fmt::Write as _;
 
 use super::*;
+use ee_base::fs::field_io::FieldIo;
 use ee_base::math::transform::RotationOrder;
-use ee_base::math::types::{GeRectangle, GeTransformation};
-use ee_base::math::vector::{build_quantized_table, quantized_index, QUANT_COUNT};
+use ee_base::math::types::{Ge3DLine, GeRectangle, GeTransformation, GeVector};
+use ee_sim::terrain::{ColourFractal, GeTmPoint, GeTmTile, MapEdge, TerrainField};
 
 const GOLDEN: &str = include_str!("golden_gtm.txt");
 /// The sequences replayed (the driver's first ones, in order: they share the clock, the counters and the textures'
@@ -54,12 +55,6 @@ thread_local! {
         fractal_seeds: Vec::new(),
         rng: 0,
     }) };
-    static TABLE: &'static [GeVector] = {
-        let mut t = vec![GeVector::default(); QUANT_COUNT];
-        build_quantized_table(&mut t);
-        Box::leak(t.into_boxed_slice())
-    };
-    static ZERO: &'static GeVector = Box::leak(Box::new(GeVector::default()));
 }
 
 fn fnv(h: &mut u64, bytes: &[u8]) {
@@ -103,46 +98,6 @@ unsafe fn host(_owner: *mut c_void, op: EeGeTmOp, obj: *mut c_void, a: isize, b:
             trace(format!("time {t}"));
             t as isize
         }
-        EeGeTmOp::FractalNew => {
-            let id = W.with(|w| {
-                let mut w = w.borrow_mut();
-                w.fractals += 1;
-                w.fractal_seeds.push(a as u32);
-                w.fractals
-            });
-            trace(format!("fractal new {id} seed {}", a as u32));
-            id as isize
-        }
-        EeGeTmOp::FractalDelete => {
-            trace(format!("fractal delete {o}"));
-            0
-        }
-        EeGeTmOp::FractalCompute => {
-            W.with(|w| w.borrow_mut().fractal_seeds[o - 1] = a as u32);
-            trace(format!("fractal compute {o} seed {}", a as u32));
-            0
-        }
-        EeGeTmOp::FractalValue => {
-            let seed = W.with(|w| w.borrow().fractal_seeds[o - 1]) as u32;
-            let (x, y) = ((b >> 16) as u32, (b & 0xffff) as u32);
-            let mut h = seed.wrapping_mul(2654435761) ^ x.wrapping_mul(40503).wrapping_add(y.wrapping_mul(9973));
-            h ^= h >> 13;
-            h = h.wrapping_mul(0x5bd1e995);
-            h ^= h >> 15;
-            // SAFETY: the operation's contract
-            unsafe { *(a as *mut f32) = (h >> 8) as f32 * (1.0 / 16777216.0) };
-            0
-        }
-        EeGeTmOp::Quantize => {
-            // SAFETY: the operation's contract
-            let v = unsafe { *(a as *const GeVector) };
-            let i = quantized_index(v);
-            if i >= 0 {
-                TABLE.with(|t| &t[i as usize] as *const GeVector as isize)
-            } else {
-                ZERO.with(|z| *z as *const GeVector as isize)
-            }
-        }
         EeGeTmOp::SetDelete => {
             if o != 0 {
                 let id = W.with(|w| w.borrow().sets[set_index(o)].id);
@@ -171,6 +126,44 @@ unsafe fn host(_owner: *mut c_void, op: EeGeTmOp, obj: *mut c_void, a: isize, b:
             trace(format!("tex {} {what} {n}", i + 1));
             0
         }
+    }
+}
+
+/// The driver's fractal: a hash of its seed (the driver replaced `U2DFractal` alike), its calls traced.
+struct Fractal(usize);
+
+impl Fractal {
+    /// `new U2DFractal(64, 0.0f, 10.5f, seed)`.
+    fn new(seed: u32) -> Self {
+        let id = W.with(|w| {
+            let mut w = w.borrow_mut();
+            w.fractals += 1;
+            w.fractal_seeds.push(seed);
+            w.fractals
+        });
+        trace(format!("fractal new {id} seed {seed}"));
+        Fractal(id as usize)
+    }
+}
+
+impl ColourFractal for Fractal {
+    fn value(&self, x: u32, y: u32) -> f32 {
+        let seed = W.with(|w| w.borrow().fractal_seeds[self.0 - 1]);
+        let mut h = seed.wrapping_mul(2654435761) ^ x.wrapping_mul(40503).wrapping_add(y.wrapping_mul(9973));
+        h ^= h >> 13;
+        h = h.wrapping_mul(0x5bd1e995);
+        h ^= h >> 15;
+        (h >> 8) as f32 * (1.0 / 16777216.0)
+    }
+    fn compute(&mut self, seed: u32) {
+        W.with(|w| w.borrow_mut().fractal_seeds[self.0 - 1] = seed);
+        trace(format!("fractal compute {} seed {seed}", self.0));
+    }
+}
+
+impl Drop for Fractal {
+    fn drop(&mut self) {
+        trace(format!("fractal delete {}", self.0));
     }
 }
 
@@ -288,6 +281,7 @@ impl FieldIo for MemFile {
 
 struct Seq {
     m: *mut EeGeTerrainMesh,
+    t: TerrainField,
     w: i32,
     h: i32,
     sets: Vec<u32>,
@@ -295,11 +289,7 @@ struct Seq {
     frames: u32,
 }
 
-// the forwarders, as the C++ class calls them
-fn valid(m: *mut EeGeTerrainMesh, x: u32, y: u32, tile: bool) -> bool {
-    // SAFETY: the mesh is live
-    unsafe { ee_ge_tm_is_valid(m, x, y, tile) }
-}
+// the mesh's values, as the C++ class read them
 fn get(m: *mut EeGeTerrainMesh, v: EeGeTmVal) -> u32 {
     // SAFETY: the mesh is live
     unsafe { ee_ge_tm_get(m, v) }
@@ -307,26 +297,6 @@ fn get(m: *mut EeGeTerrainMesh, v: EeGeTmVal) -> u32 {
 fn get_f(m: *mut EeGeTerrainMesh, v: EeGeTmVal) -> f32 {
     // SAFETY: the mesh is live
     unsafe { ee_ge_tm_get_f(m, v) }
-}
-fn point(m: *mut EeGeTerrainMesh, x: u32, y: u32) -> GeTmPoint {
-    // SAFETY: the point is valid
-    unsafe { *ee_ge_tm_point(m, x, y) }
-}
-fn tile(m: *mut EeGeTerrainMesh, x: u32, y: u32) -> GeTmTile {
-    // SAFETY: the tile is valid
-    unsafe { *ee_ge_tm_tile(m, x, y) }
-}
-fn tile_edit(m: *mut EeGeTerrainMesh, x: u32, y: u32, what: u32, value: u32) {
-    // SAFETY: the tile is valid
-    unsafe { ee_ge_tm_tile_edit(m, x, y, what, value) }
-}
-fn point_edit(m: *mut EeGeTerrainMesh, x: u32, y: u32, what: u32, value: u32, z: f32) {
-    // SAFETY: the point is valid
-    unsafe { ee_ge_tm_point_edit(m, x, y, what, value, z) }
-}
-fn edge(m: *mut EeGeTerrainMesh, x: i32, y: i32, which: u32) -> u32 {
-    // SAFETY: the mesh is live
-    u32::from(unsafe { ee_ge_tm_is_edge_tile(m, x, y, which) })
 }
 fn material(m: *mut EeGeTerrainMesh, water: bool, k: u32) -> EeGeTmMaterialView {
     let mut v = EeGeTmMaterialView {
@@ -347,7 +317,7 @@ fn random_tile(s: &Seq) -> (u32, u32) {
     loop {
         let x = r((s.w + s.h + 1) as u32) as u32;
         let y = r((s.w + s.h + 1) as u32) as u32;
-        if valid(s.m, x, y, true) {
+        if s.t.is_valid_tile(x, y) {
             return (x, y);
         }
     }
@@ -356,7 +326,7 @@ fn random_point(s: &Seq) -> (u32, u32) {
     loop {
         let x = r((s.w + s.h + 2) as u32) as u32;
         let y = r((s.w + s.h + 2) as u32) as u32;
-        if valid(s.m, x, y, false) {
+        if s.t.is_valid_point(x, y) {
             return (x, y);
         }
     }
@@ -437,9 +407,8 @@ fn dump_frame(s: &Seq) {
         n_water
     ));
     for i in 0..get(m, EeGeTmVal::VisibleTileRows) {
-        let mut row = [0 as i32; 3];
         // SAFETY: the row exists
-        unsafe { ee_ge_tm_visible_row(m, i, row.as_mut_ptr()) };
+        let row = unsafe { ee_ge_tm_visible_row(&*m, i) };
         trace(format!("row {} {} {}", row[0], row[1], row[2]));
     }
     for water in 0..2 {
@@ -529,62 +498,62 @@ fn dump_arrays(s: &Seq) {
 }
 
 fn dump_state(s: &Seq) {
-    let m = s.m;
+    let (m, t) = (s.m, &s.t);
     let mut h = FNV;
     let n = (s.w + s.h + 3) as u32;
-    let (table, zero) = (TABLE.with(|t| t.as_ptr()), ZERO.with(|z| *z as *const GeVector));
+    let edge = |x: i32, y: i32, e: MapEdge| u32::from(t.is_edge_tile(x, y, e));
     for y in 0..n {
         for x in 0..n {
             let mut w = [0u32; 8];
-            w[0] = u32::from(valid(m, x, y, false));
+            w[0] = u32::from(t.is_valid_point(x, y));
             if w[0] != 0 {
-                let pt = point(m, x, y);
+                let pt: GeTmPoint = *t.point(x, y);
                 w[1] = bits(pt.z);
                 w[2] = pt.color_table_index as u32;
-                w[3] = if pt.normal == zero {
-                    0xffff_ffff
-                } else if pt.normal.is_null() {
-                    0xffff_fffe
-                } else {
-                    ((pt.normal as usize - table as usize) / std::mem::size_of::<GeVector>()) as u32
+                w[3] = match pt.normal {
+                    None => 0xffff_fffe,
+                    Some(n) => match ee_base::math::ffi::quantized_table_index(n) {
+                        Some(i) => i as u32,
+                        None => 0xffff_ffff,
+                    },
                 };
-                // SAFETY: the point is valid
-                let c = unsafe { std::slice::from_raw_parts(ee_ge_tm_vertex_color(m, x, y), 3) };
+                // SAFETY: the mesh is live
+                let c = unsafe { (*m).vertex_color(t, x, y) };
                 w[4] = bits(c[0]) ^ bits(c[1]).wrapping_mul(3) ^ bits(c[2]).wrapping_mul(7);
             }
-            w[5] = u32::from(valid(m, x, y, true));
+            w[5] = u32::from(t.is_valid_tile(x, y));
             if w[5] != 0 {
-                let t = tile(m, x, y);
-                w[6] = t.texture_set_id as u32 | (t.water_info as u32) << 8 | u32::from(t.water_info & 0x7f != 0) << 16;
+                let tile: GeTmTile = *t.tile(x, y);
+                w[6] = tile.texture_set_id as u32
+                    | (tile.water_info as u32) << 8
+                    | u32::from(tile.water_info & 0x7f != 0) << 16;
             }
-            // SAFETY: the mesh is live
-            let space = u32::from(unsafe { ee_ge_tm_is_space_tile(m, x, y) });
+            let space = u32::from(t.is_space_tile(x, y));
             let (lx, ly) = (x as i32, y as i32);
             w[7] = space
-                | edge(m, lx, ly, 0) << 1
-                | edge(m, lx, ly, 1) << 2
-                | edge(m, lx, ly, 2) << 3
-                | edge(m, lx, ly, 3) << 4
-                | edge(m, lx, ly, 4) << 5;
+                | edge(lx, ly, MapEdge::Any) << 1
+                | edge(lx, ly, MapEdge::Left) << 2
+                | edge(lx, ly, MapEdge::Top) << 3
+                | edge(lx, ly, MapEdge::Right) << 4
+                | edge(lx, ly, MapEdge::Bottom) << 5;
             for v in w {
                 fnv(&mut h, &v.to_le_bytes());
             }
         }
     }
     for i in 0..4 {
-        // SAFETY: the plane is the mesh's
-        let p = unsafe { *ee_ge_tm_plane(m, i) };
+        let p = t.planes()[i];
         for v in [p.point.x, p.point.y, p.point.z, p.normal.x, p.normal.y, p.normal.z] {
             fnv(&mut h, &v.to_le_bytes());
         }
     }
     // SAFETY: the mesh is live
-    let wc = unsafe { std::slice::from_raw_parts(ee_ge_tm_water_color(m), 3) };
+    let wc = unsafe { (*m).water_color() };
     trace(format!(
         "state {h:016x} z {:08x} {:08x} space {} gw {} cliffs {} water {:08x} {:08x} {:08x}",
-        bits(get_f(m, EeGeTmVal::MinimumZ)),
-        bits(get_f(m, EeGeTmVal::MaximumZ)),
-        u32::from(get(m, EeGeTmVal::SpaceTileCount) > 0),
+        bits(t.minimum_z()),
+        bits(t.maximum_z()),
+        u32::from(t.is_space_map()),
         get(m, EeGeTmVal::GlobalWaterSetId),
         get(m, EeGeTmVal::SpaceCliffTextureCount),
         bits(wc[0]),
@@ -637,7 +606,11 @@ fn run_sequence(seq: i32) {
     W.with(|w| w.borrow_mut().time += dt);
     // SAFETY: the mock serves every operation
     let m = unsafe { ee_ge_tm_new(host, std::ptr::null_mut()) };
-    let mut s = Seq { m, w: 0, h: 0, sets: Vec::new(), color_sets: 0, frames: 0 };
+    // the terrain's fractal, seeded from the clock (`TMGetTime()`, traced as the driver's)
+    let seed = W.with(|w| w.borrow().time);
+    trace(format!("time {seed}"));
+    let t = TerrainField::with_fractal(seed, Box::new(Fractal::new(seed)));
+    let mut s = Seq { m, t, w: 0, h: 0, sets: Vec::new(), color_sets: 0, frames: 0 };
     trace(format!("seq {seq}"));
     let nsets = 1 + r(4) as i32;
     for i in 0..nsets {
@@ -657,7 +630,7 @@ fn run_sequence(seq: i32) {
             });
         }
         // SAFETY: the mesh is live
-        let id = unsafe { ee_ge_tm_register_texture_set(m, handle as *mut c_void) };
+        let id = unsafe { ee_ge_tm_register_texture_set(&mut *m, handle as *mut c_void) };
         trace(format!("regset {sid} -> {id} 0"));
         if handle != 0 {
             s.sets.push(id);
@@ -667,21 +640,19 @@ fn run_sequence(seq: i32) {
     for _ in 0..s.color_sets {
         let n = 1 + r(6);
         let c: Vec<u32> = (0..n).map(|_| r(256) as u32).collect();
-        // SAFETY: the mesh is live
-        let id = unsafe { ee_ge_tm_register_color_set(m, c.as_ptr(), c.len()) };
+        let id = s.t.register_color_set(&c);
         trace(format!("regcolors {id} 0"));
     }
     let n = r(300);
     let table: Vec<[f32; 3]> = (0..n).map(|_| [f(0.0, 1.0), f(0.0, 1.0), f(0.0, 1.0)]).collect();
     // SAFETY: the mesh is live
-    unsafe { ee_ge_tm_set_color_table(m, table.as_ptr(), table.len()) };
+    unsafe { (*m).set_color_table(&table) };
     let cliffs: Vec<*mut c_void> = (0..13).map(|_| tex_handle(r(48) as usize) as *mut c_void).collect();
     // SAFETY: the mesh is live
     unsafe { ee_ge_tm_set_space_cliff_textures(m, cliffs.as_ptr(), cliffs.len()) };
     s.w = 1 + r(20) as i32;
     s.h = 1 + r(20) as i32;
-    // SAFETY: the mesh is live
-    unsafe { crate::ge::tmobj::EeGeTerrainMesh::create_flat_mesh(m, s.w, s.h) };
+    s.t.create_flat_mesh(s.w, s.h);
     trace(format!("flat {} {}", s.w, s.h));
     dump_state(&s);
     let space_map = r(4) == 0;
@@ -692,19 +663,19 @@ fn run_sequence(seq: i32) {
             0 | 1 => {
                 let (x, y) = random_point(&s);
                 let z = f(-3.0, 8.0);
-                point_edit(m, x, y, 0, 0, z);
+                s.t.set_z(x, y, z);
                 trace(format!("setz {x} {y} {:08x}", bits(z)));
             }
             2 => {
                 let (x, y) = random_tile(&s);
                 let id = s.sets[r(s.sets.len() as u32) as usize];
-                tile_edit(m, x, y, 3, id);
+                s.t.set_texture_set(x, y, id as u8);
                 trace(format!("settex {x} {y} {id}"));
             }
             3 => {
                 let (x, y) = random_tile(&s);
                 let w = r(2) != 0;
-                tile_edit(m, x, y, 5, w as u32);
+                s.t.set_is_water(x, y, w);
                 trace(format!("setwater {x} {y} {}", w as i32));
             }
             4 => {
@@ -712,60 +683,60 @@ fn run_sequence(seq: i32) {
                 } else {
                     let (x, y) = random_tile(&s);
                     let sp = r(3) != 0;
-                    tile_edit(m, x, y, 6, sp as u32);
+                    s.t.set_is_space(x, y, sp);
                     trace(format!("setspace {x} {y} {}", sp as i32));
                 }
             }
             5 => {
                 let (x, y) = random_tile(&s);
                 let v = r(0x80) as u8;
-                tile_edit(m, x, y, 4, v as u32);
+                s.t.set_water_info(x, y, v);
                 trace(format!("setinfo {x} {y} {v}"));
             }
             6 => {
                 let (x, y) = random_tile(&s);
                 match r(3) {
                     0 => {
-                        tile_edit(m, x, y, 0, 0);
+                        s.t.reference_tile(x, y);
                         trace(format!("reftile {x} {y}"));
                     }
                     1 => {
-                        tile_edit(m, x, y, 1, 0);
+                        s.t.dereference_tile(x, y);
                         trace(format!("dereftile {x} {y}"));
                     }
                     _ => {
                         let c = r(4) as u32;
-                        tile_edit(m, x, y, 2, c);
+                        s.t.set_tile_reference_count(x, y, c as u16);
                         trace(format!("refcount {x} {y} {c}"));
                     }
                 }
             }
             7 => {
                 let (x, y) = random_tile(&s);
-                tile_edit(m, x, y, 7, 0);
-                trace(format!("shore {x} {y} info {}", tile(m, x, y).water_info));
+                s.t.compute_shorelines(x, y);
+                trace(format!("shore {x} {y} info {}", s.t.tile(x, y).water_info));
             }
             8 => {
                 let (x, y) = random_point(&s);
-                point_edit(m, x, y, 4, 0, 0.0);
+                s.t.compute_vertex_normal(x, y);
                 trace(format!("normal {x} {y}"));
             }
             9 => {
                 let (x, y) = random_point(&s);
                 let c = r(256) as u8;
-                point_edit(m, x, y, 1, c as u32, 0.0);
+                s.t.set_color_index(x, y, c);
                 trace(format!("colidx {x} {y} {c}"));
             }
             10 => {
                 let (x, y) = random_point(&s);
                 let c = r(s.color_sets as u32) as u32;
-                point_edit(m, x, y, 2, c, 0.0);
-                trace(format!("colset {x} {y} {c} -> {}", point(m, x, y).color_table_index));
+                s.t.set_color_set(x, y, c);
+                trace(format!("colset {x} {y} {c} -> {}", s.t.point(x, y).color_table_index));
             }
             11 => {
                 let (x, y) = random_point(&s);
-                point_edit(m, x, y, 3, 0, 0.0);
-                trace(format!("watercol {x} {y} -> {}", point(m, x, y).color_table_index));
+                s.t.set_water_color_set(x, y);
+                trace(format!("watercol {x} {y} -> {}", s.t.point(x, y).color_table_index));
             }
             12 => {
                 let set = s.sets[r(s.sets.len() as u32) as usize];
@@ -773,7 +744,9 @@ fn run_sequence(seq: i32) {
                 let period = 1 + r(100) as u32;
                 let scale = f(0.5, 4.0);
                 // SAFETY: the set and the colours exist
-                unsafe { crate::ge::tmobj::EeGeTerrainMesh::set_global_water_state(m, set, col, period, scale) };
+                unsafe {
+                    crate::ge::tmobj::EeGeTerrainMesh::set_global_water_state(m, &mut s.t, set, col, period, scale)
+                };
                 // SAFETY: the mesh is live
                 let handle = unsafe { ee_ge_tm_texture_set(m, set) } as usize;
                 s.frames = W.with(|w| {
@@ -787,19 +760,14 @@ fn run_sequence(seq: i32) {
                 let px = f(0.0, (s.w + s.h) as f32);
                 let py = f(0.0, (s.w + s.h) as f32);
                 let pz = f(-2.0, 5.0);
-                let (mut tx, mut ty) = (0 as i32, 0 as i32);
-                // SAFETY: the mesh is live
-                unsafe { ee_ge_tm_closest_tile_point(m, &Ge3DPoint { x: px, y: py, z: pz }, &mut tx, &mut ty) };
+                let (mut tx, mut ty) = s.t.closest_tile_to_point(Ge3DPoint { x: px, y: py, z: pz });
                 trace(format!("closest point {tx} {ty}"));
-                let ok = |x: i32, y: i32| valid(m, x as u32, y as u32, true);
+                let ok = |x: i32, y: i32| s.t.is_valid_tile(x as u32, y as u32);
                 if ok(tx, ty) && ok(tx + 1, ty) && ok(tx, ty + 1) {
                     let fx = tx as f32 + f(0.0, 0.99);
                     let fy = ty as f32 + f(0.0, 0.99);
-                    let mut n = GeVector::default();
-                    // SAFETY: the tile is valid
-                    let z = unsafe { ee_ge_tm_mesh_z(m, fx, fy) };
-                    // SAFETY: as above
-                    unsafe { ee_ge_tm_mesh_normal(m, fx, fy, &mut n) };
+                    let z = s.t.mesh_z(fx, fy);
+                    let n = s.t.mesh_normal(fx, fy);
                     trace(format!("meshz {:08x} n {:08x} {:08x} {:08x}", bits(z), bits(n.x), bits(n.y), bits(n.z)));
                 }
                 let l0 = px + f(-5.0, 5.0);
@@ -810,11 +778,9 @@ fn run_sequence(seq: i32) {
                 let d2 = -f(5.0, 40.0);
                 let line =
                     Ge3DLine { start: Ge3DPoint { x: l0, y: l1, z: l2 }, direction: GeVector { x: d0, y: d1, z: d2 } };
-                // SAFETY: the mesh is live
-                unsafe { ee_ge_tm_closest_tile_line(m, &line, &mut tx, &mut ty) };
-                let mut d = -7.0f32;
-                // SAFETY: as above
-                let hit = unsafe { ee_ge_tm_intersects(m, &line, &mut d) };
+                (tx, ty) = s.t.closest_tile_to_line(&line);
+                let (hit, d) = s.t.intersects(&line);
+                let d = d.unwrap_or(-7.0f32);
                 trace(format!("line {tx} {ty} hit {} {:08x}", hit as i32, bits(d)));
                 let nv = 3 + r(6);
                 let mut vol = Vec::new();
@@ -823,11 +789,9 @@ fn run_sequence(seq: i32) {
                     let v1 = f(-3.0, (s.w + s.h + 3) as f32);
                     vol.push(Ge3DPoint { x: v0, y: v1, z: 0.0 });
                 }
-                let mut rows = vec![0 as i32; 3 * get(m, EeGeTmVal::TileRowCount) as usize];
+                let mut rows = vec![0 as i32; 3 * s.t.tile_row_count()];
                 let mut b = [0 as i32; 4];
-                // SAFETY: the buffers hold the sizes
-                let n =
-                    unsafe { ee_ge_tm_rows_in_volume(m, vol.as_ptr(), vol.len(), rows.as_mut_ptr(), b.as_mut_ptr()) };
+                let n = ee_ge_tm_rows_in_volume(&s.t, &vol, &mut rows, &mut b);
                 trace(format!("volume {n} bounds {} {} {} {}", b[0], b[1], b[2], b[3]));
                 for k in 0..n {
                     trace(format!("vrow {} {} {}", rows[3 * k], rows[3 * k + 1], rows[3 * k + 2]));
@@ -836,15 +800,15 @@ fn run_sequence(seq: i32) {
             15 | 16 => {
                 let (v, ortho) = make_viewport(&s);
                 // SAFETY: the mesh has rows
-                unsafe { crate::ge::tmobj::EeGeTerrainMesh::update_visible_terrain(m, &v, ortho) };
+                unsafe { crate::ge::tmobj::EeGeTerrainMesh::update_visible_terrain(m, &s.t, &v, ortho) };
                 trace(format!("visible {}", ortho as i32));
                 dump_frame(&s);
                 dump_arrays(&s);
             }
             17 => {
                 let all = r(3) == 0;
-                // SAFETY: as above
-                unsafe { ee_ge_tm_update_fog_of_war(m, all) };
+                // SAFETY: the mesh is live
+                unsafe { (*m).update_fog_of_war(&s.t, all) };
                 trace("fog".to_string());
                 dump_arrays(&s);
             }
@@ -857,8 +821,7 @@ fn run_sequence(seq: i32) {
                 if r(4) == 0 {
                     file.limit = r(200) as usize;
                 }
-                // SAFETY: the file is live
-                let result = unsafe { (*m).save(&mut file) };
+                let result = s.t.save(&mut file);
                 trace(format!("save {result} size {}", file.data.len()));
                 let mut h = FNV;
                 fnv(&mut h, &file.data);
@@ -869,8 +832,9 @@ fn run_sequence(seq: i32) {
                         file.data.truncate(keep);
                     }
                     file.pos = 0;
-                    // SAFETY: as above
-                    let lr = unsafe { EeGeTerrainMesh::load(m, &mut file) };
+                    // SAFETY: the mesh is live
+                    let valid = unsafe { (*m).valid_texture_sets() };
+                    let lr = s.t.load(&mut file, &valid);
                     trace(format!("load {lr} at {}", file.pos));
                     dump_state(&s);
                 }
@@ -878,7 +842,7 @@ fn run_sequence(seq: i32) {
             20 => {
                 let p = f(0.0, 1.0);
                 // SAFETY: the mesh is live
-                unsafe { ee_ge_tm_set_water_percentage(m, p) };
+                unsafe { ee_ge_tm_set_water_percentage(&mut *m, p) };
                 trace(format!("waterpct {:08x}", bits(p)));
             }
             21 => {
@@ -908,7 +872,11 @@ fn run_sequence(seq: i32) {
         }
     }
     dump_state(&s);
-    // SAFETY: the mesh is freed once
+    // the original's destructor: the texture sets deleted, the fractal freed, the textures released
+    // SAFETY: the mesh is live, then freed once
+    unsafe { crate::ge::tmobj::EeGeTerrainMesh::delete_texture_sets(m) };
+    drop(s.t);
+    // SAFETY: as above
     unsafe { crate::ge::tmobj::EeGeTerrainMesh::destroy(m) };
     trace("end".to_string());
 }

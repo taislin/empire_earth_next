@@ -98,10 +98,22 @@ const TICK_PACKET: u32 = 0x240;
 pub trait ServerHost: QHost {
     /// `TSEvent::WaitAny`: the index of the set event (the lowest), WAIT_ANY_TIMEOUT or WAIT_ANY_FAILED
     fn wait_any(&self, events: &[Ev], timeout: u32) -> i32;
+    /// Real-time (unscaled) millisecond clock for transport timeouts, pings, and RTT measurement.
+    fn real_time(&self) -> u32 {
+        self.time()
+    }
+    /// Real-time (unscaled) `TSEvent::WaitAny` for transport timeouts.
+    fn wait_any_real(&self, events: &[Ev], timeout: u32) -> i32 {
+        self.wait_any(events, timeout)
+    }
     /// `SetPriority(PLAT_PRIORITY_TIME_CRITICAL)`
     fn thread_priority(&self, t: Thr);
     /// `PlatSleep(ms)`
     fn sleep(&self, ms: u32);
+    /// Real-time (unscaled) sleep for transport transfer pacing.
+    fn sleep_real(&self, ms: u32) {
+        self.sleep(ms);
+    }
     /// `gPlatSimMode` (TEST ONLY: the headless simulation's physics thread sends the ticks)
     fn sim_mode(&self) -> bool;
     /// the message manager's calls out that reach the C++ (the messages, the protocol server, the base class, the
@@ -208,7 +220,7 @@ impl<H: ServerHost> MmCall for Back<H> {
                 s.host.event_set(s.ev(EV_WAIT_FOR_RESPONSE));
                 0
             }
-            EeNetMmOp::Time => s.host.time() as isize,
+            EeNetMmOp::Time => s.host.real_time() as isize,
             // the base class's fields
             EeNetMmOp::LastTick => s.comms.last_tick_received() as isize,
             EeNetMmOp::SetLastTick => {
@@ -651,7 +663,7 @@ impl<H: ServerHost> Server<H> {
         let mm = MsgMgr::new(MmVia(Back { srv: me.clone() }));
         let _ = s.mm.set(mm);
         s.mm().register_slot(SLOT_SERVER);
-        s.application_start_time.store(s.host.time(), SeqCst);
+        s.application_start_time.store(s.host.real_time(), SeqCst);
         let tune = Tune::new(Back { srv: me.clone() }, a.send_interval_decrement);
         let _ = s.tune.set(tune);
         for (e, line) in EVENTS_BEFORE_PUBLISH {
@@ -1186,8 +1198,8 @@ impl<H: ServerHost> Server<H> {
             } else {
                 0xff
             };
-            if self.ping.load(SeqCst) && self.host.time().wrapping_sub(self.last_ping_time.load(SeqCst)) > 3000 {
-                let now = self.host.time();
+            if self.ping.load(SeqCst) && self.host.real_time().wrapping_sub(self.last_ping_time.load(SeqCst)) > 3000 {
+                let now = self.host.real_time();
                 self.last_ping_time.store(now, SeqCst);
                 let m = self.host.msg_new(MSG_PLAYER_CONNECTION_CHECK, &[now]);
                 self.process_local_user_input(m, SLOT_NONE);
@@ -1373,7 +1385,7 @@ impl<H: ServerHost> Server<H> {
         let mut timeout = WAIT_INFINITE;
         loop {
             self.host.fpu_check();
-            match self.host.wait_any(&events, timeout) {
+            match self.host.wait_any_real(&events, timeout) {
                 0 => {
                     self.host.event_clear(events[0]);
                     self.game_state.store(STATE_RUNNING, SeqCst);
@@ -1419,7 +1431,7 @@ impl<H: ServerHost> Server<H> {
                     if wait_state == 1 {
                         timed_out = true;
                     }
-                    if wait_state == 2 && self.host.time() > deadline {
+                    if wait_state == 2 && self.host.real_time() > deadline {
                         self.host.handle_reconnect_wait_timed_out();
                     }
                 }
@@ -1431,14 +1443,14 @@ impl<H: ServerHost> Server<H> {
                         self.host.event_set(self.ev(EV_CHANGE_SEND_INTERVAL));
                     }
                     timeout = saved_send_interval;
-                    deadline = self.host.time().wrapping_add(self.s2aw_timeout.load(SeqCst));
+                    deadline = self.host.real_time().wrapping_add(self.s2aw_timeout.load(SeqCst));
                     retries = 0;
                     wait_state = 1;
                 }
                 6 => {
                     self.host.event_clear(events[6]);
                     timeout = 1000;
-                    deadline = self.host.time().wrapping_add(20000);
+                    deadline = self.host.real_time().wrapping_add(20000);
                     wait_state = 2;
                 }
                 7 => self.host.event_clear(events[7]),
@@ -1449,7 +1461,7 @@ impl<H: ServerHost> Server<H> {
                 9 => {
                     self.host.event_clear(events[9]);
                     self.wait_for_reconnects_time.store(0, SeqCst);
-                    let now = self.host.time();
+                    let now = self.host.real_time();
                     if now < deadline && deadline.wrapping_sub(now) > 3500 {
                         deadline = now.wrapping_add(3000);
                     }
@@ -1483,7 +1495,7 @@ impl<H: ServerHost> Server<H> {
                             self.host.event_set(self.ev(EV_CHANGE_SEND_INTERVAL));
                             timeout = WAIT_INFINITE;
                             wait_state = 0;
-                        } else if self.host.time() > deadline {
+                        } else if self.host.real_time() > deadline {
                             retries = retries.wrapping_add(1);
                             if retries >= self.s2aw_retries.load(SeqCst) {
                                 self.boot_all_laggers(self.s2aw_number.load(SeqCst));
@@ -1492,11 +1504,11 @@ impl<H: ServerHost> Server<H> {
                                 timeout = WAIT_INFINITE;
                             } else {
                                 self.mm().resend(self.s2aw_number.load(SeqCst));
-                                deadline = self.host.time().wrapping_add(self.s2aw_timeout.load(SeqCst));
+                                deadline = self.host.real_time().wrapping_add(self.s2aw_timeout.load(SeqCst));
                             }
                         }
                     }
-                    2 if self.host.time() > deadline => self.host.handle_reconnect_wait_timed_out(),
+                    2 if self.host.real_time() > deadline => self.host.handle_reconnect_wait_timed_out(),
                     _ => {}
                 }
                 timed_out = false;
@@ -1593,7 +1605,7 @@ impl<H: ServerHost> Server<H> {
         let events = [self.ev(EV_XFER_EXIT), self.ev(EV_XFER_STUFF_WAITING)];
         while !exit {
             self.host.fpu_check();
-            match self.host.wait_any(&events, timeout) {
+            match self.host.wait_any_real(&events, timeout) {
                 0 => {
                     self.host.event_clear(events[0]);
                     exit = true;
@@ -1610,7 +1622,7 @@ impl<H: ServerHost> Server<H> {
                             timeout = WAIT_INFINITE;
                         }
                     }
-                    self.host.sleep(1);
+                    self.host.sleep_real(1);
                 }
                 _ => {}
             }

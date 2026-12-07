@@ -290,8 +290,8 @@ impl OpFile {
 /// The answer to a call that needs no C++ object, or None for the C++ side's calls.
 pub(crate) fn answer(file: &OpFile, code: i32, n: [i64; 2], data: &[u8]) -> Option<Reply> {
     match code {
-        // `(DWORD)WONTickCount()`
-        EE_WON_HOST_TICK => num(i64::from(ee_base::plat_core::time::PlatTimeMilliseconds64() as u32)),
+        // `(DWORD)WONTickCount()` (real time, never scaled by the harness time factor)
+        EE_WON_HOST_TICK => num(i64::from(crate::ops::tick())),
         EE_WON_HOST_RAND => num(i64::from(lcg_rand())),
         EE_WON_HOST_SRAND => {
             lcg_srand(now() as u32);

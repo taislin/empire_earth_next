@@ -13,7 +13,7 @@ use ee_base::fs::{status, CppFile};
 use ee_base::ustring::{ee_ustring_startup_path, EeUStringObj, EeUWideStringObj};
 use ee_sim::scenario::elements::EESMMediaStrings;
 
-use crate::campaign::{ee_campaign_text_push, EeCampaignCpp as O, EeCampaignText};
+use crate::campaign::{EeCampaignCpp as O, EeCampaignText};
 use crate::gamecpp::global_objects as gobj;
 use crate::gamecpp::globals as g;
 use crate::gamecpp::wstr;
@@ -58,58 +58,6 @@ const _: () = {
     assert!(core::mem::offset_of!(EeCampaignObj, required_civ) == 80);
 };
 
-unsafe fn wide_vec_clear(v: *mut WideVec) {
-    let v = &mut *v;
-    if !v.first.is_null() && v.last > v.first {
-        let len = v.last.offset_from(v.first) as usize;
-        for i in 0..len {
-            (*v.first.add(i)).free();
-        }
-        v.last = v.first;
-    }
-}
-
-unsafe fn wide_vec_free(v: *mut WideVec) {
-    wide_vec_clear(v);
-    let v = &mut *v;
-    if !v.first.is_null() {
-        let cap = v.end.offset_from(v.first) as usize;
-        if cap > 0 {
-            let layout = std::alloc::Layout::array::<EeUWideStringObj>(cap).unwrap();
-            std::alloc::dealloc(v.first.cast(), layout);
-        }
-        v.first = core::ptr::null_mut();
-        v.last = core::ptr::null_mut();
-        v.end = core::ptr::null_mut();
-    }
-}
-
-unsafe fn wide_vec_push(v: *mut WideVec, text: *const c_char) {
-    let v = &mut *v;
-    let len = if v.first.is_null() { 0 } else { v.last.offset_from(v.first) as usize };
-    let cap = if v.first.is_null() { 0 } else { v.end.offset_from(v.first) as usize };
-    if len == cap {
-        let new_cap = if cap == 0 { 4 } else { cap * 2 };
-        let new_layout = std::alloc::Layout::array::<EeUWideStringObj>(new_cap).unwrap();
-        let new_ptr = if cap == 0 {
-            std::alloc::alloc(new_layout) as *mut EeUWideStringObj
-        } else {
-            let old_layout = std::alloc::Layout::array::<EeUWideStringObj>(cap).unwrap();
-            std::alloc::realloc(v.first.cast(), old_layout, new_layout.size()) as *mut EeUWideStringObj
-        };
-        assert!(!new_ptr.is_null(), "wide_vec_push allocation failed");
-        v.first = new_ptr;
-        v.last = new_ptr.add(len);
-        v.end = new_ptr.add(new_cap);
-    }
-    let mut obj = EeUWideStringObj::new();
-    if !text.is_null() {
-        obj.assign_bytes(CStr::from_ptr(text).to_bytes());
-    }
-    v.last.write(obj);
-    v.last = v.last.add(1);
-}
-
 /// `std::vector<UWideString>` ops (pure Rust; was `Empire Earth.cpp`):
 /// 0 = new, 1 = delete, 2 = clear, 3 = push_back(UWideString(text)).
 ///
@@ -124,17 +72,61 @@ pub unsafe fn ee_campaign_vec_op(op: u32, p: usize, text: *const c_char) -> i64 
         })) as usize as i64,
         1 => {
             if p != 0 {
-                wide_vec_free(p as *mut WideVec);
-                drop(Box::from_raw(p as *mut WideVec));
+                let mut boxed = Box::from_raw(p as *mut WideVec);
+                if !boxed.first.is_null() {
+                    if boxed.last > boxed.first {
+                        let len = boxed.last.offset_from(boxed.first) as usize;
+                        for i in 0..len {
+                            (*boxed.first.add(i)).free();
+                        }
+                    }
+                    let cap = boxed.end.offset_from(boxed.first) as usize;
+                    if cap > 0 {
+                        let layout = std::alloc::Layout::array::<EeUWideStringObj>(cap).unwrap();
+                        std::alloc::dealloc(boxed.first.cast(), layout);
+                    }
+                    boxed.first = core::ptr::null_mut();
+                    boxed.last = core::ptr::null_mut();
+                    boxed.end = core::ptr::null_mut();
+                }
             }
             0
         }
         2 => {
-            wide_vec_clear(p as *mut WideVec);
+            let v = &mut *(p as *mut WideVec);
+            if !v.first.is_null() && v.last > v.first {
+                let len = v.last.offset_from(v.first) as usize;
+                for i in 0..len {
+                    (*v.first.add(i)).free();
+                }
+                v.last = v.first;
+            }
             0
         }
         _ => {
-            wide_vec_push(p as *mut WideVec, text);
+            let v = &mut *(p as *mut WideVec);
+            let len = if v.first.is_null() { 0 } else { v.last.offset_from(v.first) as usize };
+            let cap = if v.first.is_null() { 0 } else { v.end.offset_from(v.first) as usize };
+            if len == cap {
+                let new_cap = if cap == 0 { 4 } else { cap * 2 };
+                let new_layout = std::alloc::Layout::array::<EeUWideStringObj>(new_cap).unwrap();
+                let new_ptr = if cap == 0 {
+                    std::alloc::alloc(new_layout) as *mut EeUWideStringObj
+                } else {
+                    let old_layout = std::alloc::Layout::array::<EeUWideStringObj>(cap).unwrap();
+                    std::alloc::realloc(v.first.cast(), old_layout, new_layout.size()) as *mut EeUWideStringObj
+                };
+                assert!(!new_ptr.is_null(), "wide_vec_push allocation failed");
+                v.first = new_ptr;
+                v.last = new_ptr.add(len);
+                v.end = new_ptr.add(new_cap);
+            }
+            let mut obj = EeUWideStringObj::new();
+            if !text.is_null() {
+                obj.assign_bytes(CStr::from_ptr(text).to_bytes());
+            }
+            v.last.write(obj);
+            v.last = v.last.add(1);
             0
         }
     }
@@ -170,8 +162,20 @@ pub(crate) unsafe fn campaign_delete(p: usize) {
     if p == 0 {
         return;
     }
-    let mut obj = Box::from_raw(p as *mut EeCampaignObj);
-    wide_vec_free(&mut obj.scenarios);
+    let obj = Box::from_raw(p as *mut EeCampaignObj);
+    if !obj.scenarios.first.is_null() {
+        if obj.scenarios.last > obj.scenarios.first {
+            let len = obj.scenarios.last.offset_from(obj.scenarios.first) as usize;
+            for i in 0..len {
+                (*obj.scenarios.first.add(i)).free();
+            }
+        }
+        let cap = obj.scenarios.end.offset_from(obj.scenarios.first) as usize;
+        if cap > 0 {
+            let layout = std::alloc::Layout::array::<EeUWideStringObj>(cap).unwrap();
+            std::alloc::dealloc(obj.scenarios.first.cast(), layout);
+        }
+    }
     for mut s in [
         obj.author_email,
         obj.author_name,
@@ -201,68 +205,14 @@ fn startup(directory: bool) -> *const EeFsString {
     ee_ustring_startup_path(directory) as *const EeFsString
 }
 
-fn push_bytes(sink: i64, bytes: &[u8]) {
-    // SAFETY: `sink` is a live `EeCampaignText` from `campaign.rs::text`
-    unsafe { ee_campaign_text_push(sink as *mut EeCampaignText, bytes.as_ptr(), bytes.len()) };
-}
-
-fn push_cstr(sink: i64, text: *const c_char) {
-    if !text.is_null() {
-        // SAFETY: a live NUL-terminated C string
-        push_bytes(sink, unsafe { CStr::from_ptr(text) }.to_bytes());
-    }
-}
-
-fn cbytes(addr: i64) -> &'static [u8] {
-    let p = core::ptr::with_exposed_provenance::<c_char>(addr as usize);
-    if p.is_null() {
-        return b"";
-    }
-    // SAFETY: a live NUL-terminated C string from `campaign.rs`
-    unsafe { CStr::from_ptr(p) }.to_bytes()
-}
-
-fn ustring_global_cstr(g: *const c_void) -> *const c_char {
-    wstr::narrow::obj(g as usize).string()
-}
-
-fn wide_global_cstr(g: *const c_void) -> *const c_char {
-    wstr::obj(g as usize).string()
-}
-
-fn path_of(path: usize) -> *mut EeFsPath {
-    // SAFETY: a live `FSPath*` (reference count head followed by `EeFsPath`)
-    unsafe { ee_render::ge::cppobj::counted::<EeFsPath>(path) }
-}
-
 /// Temporary `EeFsString` (`UString`) freed on drop.
 struct TempUStr(EeFsString);
-
-impl TempUStr {
-    fn from_cstr(c: *const c_char) -> Self {
-        // SAFETY: live C string (or null)
-        let bytes = if c.is_null() { &[][..] } else { unsafe { CStr::from_ptr(c).to_bytes() } };
-        Self(EeFsString::from_bytes(bytes))
-    }
-}
 
 impl Drop for TempUStr {
     fn drop(&mut self) {
         // SAFETY: this temporary's own record
         unsafe { self.0.free() };
     }
-}
-
-/// `std::vector<UWideString>` slice (MSVC x64 layout: `{ begin, end, cap }`).
-unsafe fn wide_vec_slice<'a>(vec: usize) -> &'a [EeUWideStringObj] {
-    let ptrs = vec as *const *const EeUWideStringObj;
-    // SAFETY: a live `std::vector<UWideString>`
-    let (begin, end) = unsafe { (*ptrs, *ptrs.add(1)) };
-    if begin.is_null() || end <= begin {
-        return &[];
-    }
-    let len = unsafe { end.offset_from(begin) } as usize;
-    unsafe { core::slice::from_raw_parts(begin, len) }
 }
 
 /// `sprintf(out, format, first, second)` where `format` has at most two `%s` specifiers.
@@ -301,6 +251,28 @@ fn format_two_s(format: &[u8], first: &[u8], second: &[u8]) -> Vec<u8> {
 pub(crate) fn answer(op: O, p: usize, a: &[i64; 4]) -> i64 {
     // SAFETY: each arm mirrors the original C++ statement on live objects owned by `campaign.rs`
     unsafe {
+        let push_bytes = |sink: i64, bytes: &[u8]| {
+            (*(sink as *mut EeCampaignText)).push(bytes);
+        };
+        let cbytes = |addr: i64| -> &'static [u8] {
+            let ptr = core::ptr::with_exposed_provenance::<c_char>(addr as usize);
+            if ptr.is_null() {
+                b""
+            } else {
+                CStr::from_ptr(ptr).to_bytes()
+            }
+        };
+        let temp_ustr = |addr: i64| -> TempUStr { TempUStr(EeFsString::from_bytes(cbytes(addr))) };
+        let path_of = |path: usize| -> *mut EeFsPath { ee_render::ge::cppobj::counted::<EeFsPath>(path) };
+        let wide_vec_slice = |vec: usize| -> &'static [EeUWideStringObj] {
+            let ptrs = vec as *const *const EeUWideStringObj;
+            let (begin, end) = (*ptrs, *ptrs.add(1));
+            if begin.is_null() || end <= begin {
+                &[]
+            } else {
+                core::slice::from_raw_parts(begin, end.offset_from(begin) as usize)
+            }
+        };
         match op {
             O::StartupVolume => {
                 push_bytes(a[0], (*startup(false)).bytes());
@@ -311,7 +283,7 @@ pub(crate) fn answer(op: O, p: usize, a: &[i64; 4]) -> i64 {
                 0
             }
             O::ArchiveExtension => {
-                push_cstr(a[0], ustring_global_cstr(addr_of!(gobj::gU530B88).cast()));
+                push_bytes(a[0], wstr::narrow::obj(addr_of!(gobj::gU530B88) as usize).bytes());
                 0
             }
             O::PathNew => fs_direct::path_new() as i64,
@@ -328,7 +300,7 @@ pub(crate) fn answer(op: O, p: usize, a: &[i64; 4]) -> i64 {
                 0
             }
             O::PathFindFile => {
-                let name = TempUStr::from_cstr(core::ptr::with_exposed_provenance::<c_char>(a[0] as usize));
+                let name = temp_ustr(a[0]);
                 let mut dir = TempSpec::startup();
                 (*path_of(p)).find_file(&name.0, &mut *(a[1] as usize as *mut *mut EeFsSpec), &mut dir.0) as i64
             }
@@ -362,7 +334,7 @@ pub(crate) fn answer(op: O, p: usize, a: &[i64; 4]) -> i64 {
                 status::OK as i64
             }
             O::ArchiveFindFile => {
-                let name = TempUStr::from_cstr(core::ptr::with_exposed_provenance::<c_char>(a[0] as usize));
+                let name = temp_ustr(a[0]);
                 ee_fs_arch_find_file(p as *mut EeFsArchiveObj, &name.0, a[1] as usize as *mut *mut c_void) as i64
             }
             O::ArchiveCreate => {
@@ -381,8 +353,7 @@ pub(crate) fn answer(op: O, p: usize, a: &[i64; 4]) -> i64 {
             ) as i64,
             O::NamesNew => Box::into_raw(Box::new(Vec::<TempUStr>::new())) as usize as i64,
             O::NamesPush => {
-                (*(p as *mut Vec<TempUStr>))
-                    .push(TempUStr::from_cstr(core::ptr::with_exposed_provenance::<c_char>(a[0] as usize)));
+                (*(p as *mut Vec<TempUStr>)).push(temp_ustr(a[0]));
                 0
             }
             O::NamesDelete => {
@@ -432,7 +403,7 @@ pub(crate) fn answer(op: O, p: usize, a: &[i64; 4]) -> i64 {
                 0
             }
             O::DataPathFindFile => {
-                let name = TempUStr::from_cstr(core::ptr::with_exposed_provenance::<c_char>(a[0] as usize));
+                let name = temp_ustr(a[0]);
                 let path = &*path_of(g::get!(gDataPath) as usize);
                 let mut dir = TempSpec::startup();
                 path.find_file(&name.0, &mut *(a[1] as usize as *mut *mut EeFsSpec), &mut dir.0) as i64
@@ -515,15 +486,15 @@ pub(crate) fn answer(op: O, p: usize, a: &[i64; 4]) -> i64 {
                 found as i64
             }
             O::ScenarioExtension => {
-                push_cstr(a[0], ustring_global_cstr(addr_of!(gobj::gScenarioExtension).cast()));
+                push_bytes(a[0], wstr::narrow::obj(addr_of!(gobj::gScenarioExtension) as usize).bytes());
                 0
             }
             O::CampaignExtension => {
-                push_cstr(a[0], ustring_global_cstr(addr_of!(gobj::gCampaignExtension).cast()));
+                push_bytes(a[0], wstr::narrow::obj(addr_of!(gobj::gCampaignExtension) as usize).bytes());
                 0
             }
             O::ScenarioPrefix => {
-                push_cstr(a[0], wide_global_cstr(addr_of!(gobj::gU52A280).cast()));
+                push_bytes(a[0], wstr::obj(addr_of!(gobj::gU52A280) as usize).bytes());
                 0
             }
             O::ResourceString => {
@@ -569,12 +540,12 @@ pub(crate) fn answer(op: O, p: usize, a: &[i64; 4]) -> i64 {
                 0
             }
             O::LineSave => {
-                let line = TempUStr::from_cstr(core::ptr::with_exposed_provenance::<c_char>(a[0] as usize));
+                let line = temp_ustr(a[0]);
                 sys::ee_ustring_save_file(line.0.usc().cast(), p as *mut c_void) as i64
             }
             O::ArchiveStatus => {
                 let path = &*path_of(g::get!(gDataPath) as usize);
-                let name = TempUStr::from_cstr(core::ptr::with_exposed_provenance::<c_char>(a[0] as usize));
+                let name = temp_ustr(a[0]);
                 path.archive_status(&name.0, &mut *core::ptr::with_exposed_provenance_mut::<bool>(a[1] as usize));
                 0
             }
@@ -601,7 +572,7 @@ pub(crate) fn answer(op: O, p: usize, a: &[i64; 4]) -> i64 {
                 ok as i64
             }
             O::PersistentLoad => {
-                let file = TempUStr::from_cstr(core::ptr::with_exposed_provenance::<c_char>(a[0] as usize));
+                let file = temp_ustr(a[0]);
                 crate::gamecpp::persist_save::ee_gamecpp_ps_load_persistent(
                     core::ptr::from_ref(&file.0).cast(),
                     6,
@@ -609,7 +580,7 @@ pub(crate) fn answer(op: O, p: usize, a: &[i64; 4]) -> i64 {
                 ) as i64
             }
             O::FileChecksum => {
-                let pattern = TempUStr::from_cstr(core::ptr::with_exposed_provenance::<c_char>(a[0] as usize));
+                let pattern = temp_ustr(a[0]);
                 crate::gamecpp::entry::ee_gamecpp_entry_file_checksum(
                     p as *mut c_void,
                     core::ptr::from_ref(&pattern.0).cast(),
@@ -617,14 +588,14 @@ pub(crate) fn answer(op: O, p: usize, a: &[i64; 4]) -> i64 {
                 ) as i64
             }
             O::BuiltInName => {
-                let ptrs: [*const c_void; 5] = [
-                    addr_of!(gobj::gCampaignAOCRoman).cast(),
-                    addr_of!(gobj::gCampaignAOCPacific).cast(),
-                    addr_of!(gobj::gCampaignAOCAsian).cast(),
-                    addr_of!(gobj::gCampaignEEDemo).cast(),
-                    addr_of!(gobj::gCampaignEELearning).cast(),
+                let ptrs: [usize; 5] = [
+                    addr_of!(gobj::gCampaignAOCRoman) as usize,
+                    addr_of!(gobj::gCampaignAOCPacific) as usize,
+                    addr_of!(gobj::gCampaignAOCAsian) as usize,
+                    addr_of!(gobj::gCampaignEEDemo) as usize,
+                    addr_of!(gobj::gCampaignEELearning) as usize,
                 ];
-                push_cstr(a[0], wide_global_cstr(ptrs[a[1] as usize]));
+                push_bytes(a[0], wstr::obj(ptrs[a[1] as usize]).bytes());
                 0
             }
             O::BuiltInChecksum => {

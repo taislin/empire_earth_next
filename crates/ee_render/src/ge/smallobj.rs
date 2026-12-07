@@ -242,11 +242,8 @@ pub unsafe fn ee_ge_mat_texture(p: *const EeGeMat, screen: u32) -> *mut c_void {
 }
 
 /// `GetName()`: the C++ `UString`.
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_mat_name(p: *const EeGeMat) -> *mut c_void {
-    (*p).name as *mut c_void
+pub fn ee_ge_mat_name(m: &EeGeMat) -> *mut c_void {
+    m.name as *mut c_void
 }
 
 /// `SetName(name)`.
@@ -274,11 +271,8 @@ pub unsafe fn ee_ge_mat_opacity(p: *const EeGeMat) -> f32 {
 }
 
 /// `SetOpacity(opacity)`.
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_mat_set_opacity(p: *mut EeGeMat, opacity: f32) {
-    (*p).opacity = opacity
+pub fn ee_ge_mat_set_opacity(m: &mut EeGeMat, opacity: f32) {
+    m.opacity = opacity
 }
 
 /// One unsigned field (`lod` for the polygon ranges; 0 past the levels: the original read past its arrays).
@@ -707,10 +701,7 @@ pub struct EeGeWin {
 }
 
 /// `GEWindow(window, width, height, depth, full screen)`.
-///
-/// # Safety
-/// `host` serves `owner` until `ee_ge_win_destroy`.
-pub unsafe fn ee_ge_win_new(
+pub fn ee_ge_win_new(
     host: EeGeObjHostFn,
     owner: *mut c_void,
     window: *mut c_void,

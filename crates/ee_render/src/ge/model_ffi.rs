@@ -29,12 +29,9 @@ impl EeGeSharedFrames {
     /// # Safety
     /// `shared` is NULL or valid, its frames NULL or holding its count of entries.
     pub unsafe fn entries<'a>(shared: *const EeGeSharedFrames) -> &'a [EeGeSharedFrame] {
-        // SAFETY: the caller's contract
-        unsafe {
-            match shared.as_ref() {
-                Some(s) if !s.frames.is_null() && s.count != 0 => std::slice::from_raw_parts(s.frames, s.count),
-                _ => &[],
-            }
+        match shared.as_ref() {
+            Some(s) if !s.frames.is_null() && s.count != 0 => std::slice::from_raw_parts(s.frames, s.count),
+            _ => &[],
         }
     }
 
@@ -53,7 +50,6 @@ impl EeGeSharedFrames {
 /// `model` came from `ee_of_find_model` and is freed once.
 pub unsafe fn ee_ge_cem_free(model: *mut CemModel) {
     if !model.is_null() {
-        // SAFETY: the caller's contract
-        drop(unsafe { Box::from_raw(model) });
+        drop(Box::from_raw(model));
     }
 }

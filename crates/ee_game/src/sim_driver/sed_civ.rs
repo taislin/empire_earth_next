@@ -444,14 +444,14 @@ pub fn step(w: &[String], out: &mut Vec<String>) -> bool {
         }
         "rm" => {
             let spec = user_spec(arg(2));
-            gc::h(gc::O::UsgDelete, spec, &[]);
+            gc::spec_delete(spec);
             gc::h(gc::O::FxFileSpecDelete, spec, &[]);
         }
         "put" => {
             let spec = user_spec(arg(2));
             let bytes = unhex(arg(3));
-            gc::h(gc::O::UsgDelete, spec, &[]);
-            gc::h(gc::O::UsgCreate, spec, &[]);
+            gc::spec_delete(spec);
+            gc::spec_create(spec);
             let mut written: u32 = 0;
             if h(O::SpecOpenWrite, spec, &[]) == 0 {
                 h(O::SpecWrite, spec, &[bytes.as_ptr() as i64, bytes.len() as i64, &mut written as *mut u32 as i64]);

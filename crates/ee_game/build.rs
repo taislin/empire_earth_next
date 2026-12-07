@@ -48,18 +48,20 @@ fn windows_link_setup() {
     ] {
         println!("cargo:rustc-link-lib={lib}");
     }
-    for sym in [
-        "EETestUILock",
-        "EETestUIFormCount",
-        "EETestUIForm",
-        "EETestUIFormID",
-        "EETestUIFormControlCount",
-        "EETestUIFormControl",
-        "EETestUIControlIs",
-        "EETestCommsRefresh",
-        "gEETestComms",
-    ] {
-        println!("cargo:rustc-link-arg-bin=ee-aoc=/INCLUDE:{sym}");
+    if std::env::var_os("CARGO_FEATURE_TEST_PROFILE").is_some() {
+        for sym in [
+            "EETestUILock",
+            "EETestUIFormCount",
+            "EETestUIForm",
+            "EETestUIFormID",
+            "EETestUIFormControlCount",
+            "EETestUIFormControl",
+            "EETestUIControlIs",
+            "EETestCommsRefresh",
+            "gEETestComms",
+        ] {
+            println!("cargo:rustc-link-arg-bin=ee-aoc=/INCLUDE:{sym}");
+        }
     }
     println!("cargo:rustc-link-arg-bin=ee-sim=/SUBSYSTEM:CONSOLE");
     compile_ee_aoc_rc();

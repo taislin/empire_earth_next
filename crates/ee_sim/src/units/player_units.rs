@@ -972,38 +972,16 @@ pub(crate) fn run_units(r: &EeUnitsPlayerRefs, action: u32, unit: u64, flags: (b
 /// `UnitTaken(unit, a swapped)`, 3 `UnitCompleted`, 4 `RecountPopulation`, 5 `RecountHeroesAndTeleporters`, 6
 /// `GetTotalPopulation(a, b)`, 7 `AddWonder(unit, a loading)`, 8 `RemoveWonder`, 9 `AddWonderPower`, 10
 /// `RemoveWonderPower`, 11 `GetNumHeroes(a, b)`, 12 `UpdateFreeUnitPower` (the result: the count asked, else 0).
-///
-/// # Safety
-/// As player.rs's `with`; the record's wonder state is live.
-pub unsafe fn ee_units_player_units(
-    refs: *const EeUnitsPlayerRefs,
-    what: u32,
-    unit: *mut c_void,
-    a: bool,
-    b: bool,
-) -> i32 {
-    // SAFETY: the caller's contract
-    let r = unsafe { *refs };
-    run_units(&r, what, unit as u64, (a, b))
+pub fn ee_units_player_units(refs: &EeUnitsPlayerRefs, what: u32, unit: *mut c_void, a: bool, b: bool) -> i32 {
+    run_units(refs, what, unit as u64, (a, b))
 }
 
-/// `EEWorld::ApplyShareBonus` (`remove` false) and `RemoveShareBonus`: each player from 1 of the `count` in
-/// `players` (by id; a null `fields` for no player) has its `mShareBonus` changed by its balance
+/// `EEWorld::ApplyShareBonus` (`remove` false) and `RemoveShareBonus`: each player from 1 of `refs`
+/// (by id; a null `fields` for no player) has its `mShareBonus` changed by its balance
 /// ([`share_balance`], [`share_change`]).
-///
-/// # Safety
-/// `players` holds `count` entries whose records (and the wonder states of the present ones) are live.
-pub unsafe fn ee_units_player_share_bonus(
-    players: *const EeUnitsPlayerRefs,
-    count: u32,
-    remove: bool,
-    bonus: f32,
-    bonus2: f32,
-    limit: i32,
-) {
-    // SAFETY: the caller's contract
+pub fn ee_units_player_share_bonus(refs: &[EeUnitsPlayerRefs], remove: bool, bonus: f32, bonus2: f32, limit: i32) {
+    // SAFETY: the caller's live player records
     unsafe {
-        let refs = std::slice::from_raw_parts(players, count as usize);
         let views: Vec<Option<ShareView>> = refs
             .iter()
             .map(|r| {

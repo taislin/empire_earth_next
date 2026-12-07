@@ -465,7 +465,7 @@ unsafe fn direct_op(owner: usize, op: EeGeRastOp, obj: usize, a: isize, b: isize
             0
         }
         EeGeRastOp::ModelSetClip => {
-            ee_ge_mod_set_clip(model(), a as u32, b != 0);
+            ee_ge_mod_set_clip(&mut *model(), a as u32, b != 0);
             0
         }
         EeGeRastOp::ModelInternalTransform => {

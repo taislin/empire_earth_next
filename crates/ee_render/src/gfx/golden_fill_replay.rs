@@ -524,9 +524,8 @@ fn build(g: &Golden, f: &KFrame) -> World {
     let current = w.sim_world.player_mut(ee_sim::ids::PlayerId::new(f.current as u8).unwrap()).unwrap();
     let viewed = if f.viewed >= 0 { handles[w.by_id[&(f.viewed as u32)]] } else { 0 };
     let selected_viewed = if f.selected_viewed >= 0 { handles[w.by_id[&(f.selected_viewed as u32)]] } else { 0 };
-    current.objects.mViewedUnit = ee_sim::units::player_objects::RtsUnitHandle::from_raw(viewed as usize);
-    current.objects.mSelectedViewedUnit =
-        ee_sim::units::player_objects::RtsUnitHandle::from_raw(selected_viewed as usize);
+    current.objects.mViewedUnit = ee_sim::units::player_objects::RtsUnitHandle::from_raw(viewed);
+    current.objects.mSelectedViewedUnit = ee_sim::units::player_objects::RtsUnitHandle::from_raw(selected_viewed);
     w
 }
 
@@ -831,7 +830,7 @@ fn the_unit_and_object_fields_replay_the_cpp_bit_for_bit() {
         let frame = frame_of(f, &w);
         ee_sim::world::game_hooks::with_world_mut(|sw| std::mem::swap(sw, &mut w.sim_world));
         // SAFETY: the fake world lives through the frame
-        let t = unsafe { WorldRead::begin() };
+        let t = { WorldRead::begin() };
         for (i, line) in f.entries.iter().enumerate() {
             let want = parse_entry(line, &classes);
             let filled = !f.skip && want.source_unit >= 0 && want.head.unit_id as i64 == want.source_unit;
@@ -955,7 +954,7 @@ fn the_effect_readers_and_the_drawn_facts_read_the_golden_world() {
             let class = &g.classes[k.class];
             let stats = &g.stats[k.stats];
             // SAFETY: the fake world lives through the test
-            unsafe {
+            {
                 let t = WorldRead::begin();
                 let u = UnitView::of_id(&t, w.unit_ids[i]);
                 let p = PlayerView::of(&t, current);

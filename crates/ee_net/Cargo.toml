@@ -11,3 +11,5 @@ crate-type = ["rlib"]
 [dependencies]
 ee_base = { path = "../ee_base" }
 ee_net_tcp = { path = "../ee_net_tcp" }
+reqwest = { workspace = true }
+tokio = { workspace = true }

@@ -37,8 +37,10 @@ const PRIORITY_ERROR: i32 = 0x7FFF_FFFF;
 
 /// A window-event pump (`TSThread::SetEventPump`): true when it dispatched an event.
 pub type EeTsPump = Option<fn() -> bool>;
-/// A thread's function (`TSScheduler::CreateThread`): its result is the thread's exit code.
+/// A thread's function (`TSScheduler::CreateThread`): its result is the thread's exit code (C ABI for legacy callers).
 pub type EeTsThreadFunction = Option<unsafe extern "C" fn(*mut c_void) -> u32>;
+/// Rust-ABI thread procedure for Rust-owned threads.
+pub type EeTsRustThreadFn = unsafe fn(*mut c_void) -> u32;
 
 /// What the Thread System calls: the platform layer (`platform/PlatThread.h`, `PlatSleep`), the Error System's
 /// `ESRecordNativeError` and `ESVerify`, and a window-event pump. Handles are opaque pointers.
@@ -82,7 +84,7 @@ pub struct PlatHost;
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 impl Host for PlatHost {
     fn current_thread_id(&self) -> u32 {
-        unsafe { sys::PlatCurrentThreadId() }
+        sys::current_thread_id()
     }
     fn last_error(&self) -> u32 {
         crate::plat_sys::thread::last_error()
@@ -109,7 +111,7 @@ impl Host for PlatHost {
         unsafe { sys::PlatMutexTryLock(mutex.cast()) != 0 }
     }
     fn event_create(&self, manual: bool, set: bool) -> *mut c_void {
-        unsafe { sys::PlatEventCreate(i32::from(manual), i32::from(set)).cast() }
+        sys::event_create(manual, set).cast()
     }
     fn event_destroy(&self, event: *mut c_void) {
         unsafe { sys::PlatEventDestroy(event.cast()) }
@@ -130,7 +132,7 @@ impl Host for PlatHost {
         unsafe { sys::PlatThreadCreate(ee_ts_thread_main, thread, stack, i32::from(suspended), id).cast() }
     }
     fn thread_open_current(&self) -> *mut c_void {
-        unsafe { sys::PlatThreadOpenCurrent().cast() }
+        sys::thread_open_current().cast()
     }
     fn thread_close(&self, thread: *mut c_void) {
         unsafe { sys::PlatThreadClose(thread.cast()) }
@@ -362,6 +364,7 @@ pub struct EeTsPosted {
 
 enum ThreadBody {
     Raw { function: EeTsThreadFunction, parameter: AtomicPtr<c_void> },
+    Rust { function: EeTsRustThreadFn, parameter: AtomicPtr<c_void> },
     Closure(Mutex<Option<Box<dyn FnOnce() + Send + 'static>>>),
 }
 
@@ -411,6 +414,28 @@ impl EeTsThread {
             messages: Mutex::default(),
             name: Mutex::default(),
             body: ThreadBody::Raw { function, parameter: AtomicPtr::new(parameter) },
+            handle: AtomicPtr::new(handle),
+            thread_id: AtomicU32::new(thread_id),
+            suspended: AtomicBool::new(suspended),
+            post_lock: AtomicPtr::new(post_lock),
+            posted: Mutex::default(),
+        }
+    }
+
+    fn new_rust(
+        host: &impl Host,
+        function: EeTsRustThreadFn,
+        parameter: *mut c_void,
+        handle: *mut c_void,
+        thread_id: u32,
+        suspended: bool,
+    ) -> Self {
+        let post_lock = host.mutex_create();
+        EeTsThread {
+            message_lock: EeTsSection::new(host),
+            messages: Mutex::default(),
+            name: Mutex::default(),
+            body: ThreadBody::Rust { function, parameter: AtomicPtr::new(parameter) },
             handle: AtomicPtr::new(handle),
             thread_id: AtomicU32::new(thread_id),
             suspended: AtomicBool::new(suspended),
@@ -591,6 +616,7 @@ impl EeTsThread {
             // SAFETY: the function and parameter the creator gave
             ThreadBody::Raw { function: Some(f), parameter } => unsafe { f(parameter.load(Relaxed)) },
             ThreadBody::Raw { function: None, .. } => 0,
+            ThreadBody::Rust { function, parameter } => unsafe { function(parameter.load(Relaxed)) },
             ThreadBody::Closure(slot) => {
                 if let Some(f) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
                     f();
@@ -677,6 +703,23 @@ impl Scheduler {
         suspended: bool,
     ) -> i32 {
         let thread = Arc::new(EeTsThread::new(host, function, parameter, std::ptr::null_mut(), 0, suspended));
+        let raw = Arc::as_ptr(&thread) as *mut EeTsThread;
+        self.threads().push(Arc::clone(&thread));
+        *out = raw;
+        thread.start(host, stack)
+    }
+
+    /// Like [`Self::create_thread_into`], but taking a Rust-ABI thread function.
+    pub fn create_rust_thread_into(
+        &self,
+        host: &impl Host,
+        out: &mut *mut EeTsThread,
+        function: EeTsRustThreadFn,
+        parameter: *mut c_void,
+        stack: u32,
+        suspended: bool,
+    ) -> i32 {
+        let thread = Arc::new(EeTsThread::new_rust(host, function, parameter, std::ptr::null_mut(), 0, suspended));
         let raw = Arc::as_ptr(&thread) as *mut EeTsThread;
         self.threads().push(Arc::clone(&thread));
         *out = raw;
@@ -790,7 +833,7 @@ pub static SCHEDULER: Scheduler = Scheduler::new();
 ///
 /// # Safety
 /// `thread` is a live thread object.
-pub unsafe extern "C" fn ee_ts_thread_main(thread: *mut c_void) -> u32 {
+pub unsafe fn ee_ts_thread_main(thread: *mut c_void) -> u32 {
     (*(thread as *const EeTsThread)).run()
 }
 
@@ -814,11 +857,6 @@ pub unsafe fn ee_ts_section_enter(section: *const EeTsSection) {
 /// `section` is live.
 pub unsafe fn ee_ts_section_leave(section: *const EeTsSection) {
     (*section).leave(&PlatHost)
-}
-/// # Safety
-/// `section` is live.
-pub unsafe fn ee_ts_section_try_enter(section: *const EeTsSection) -> bool {
-    (*section).try_enter(&PlatHost)
 }
 
 /// `TSScheduler::CreateEvent` -> the result; `*out` is set only on success.
@@ -863,21 +901,6 @@ pub unsafe fn ee_ts_event_wait(event: *const EeTsEvent, timeout: u32) -> i32 {
 pub unsafe fn ee_ts_event_handle(event: *const EeTsEvent) -> *mut c_void {
     (*event).handle()
 }
-/// `TSEvent::WaitAny`.
-///
-/// # Safety
-/// `events` holds `count` live events.
-pub unsafe fn ee_ts_event_wait_any(events: *const *const EeTsEvent, count: u32, timeout: u32) -> i32 {
-    if count as usize > WAIT_MAX {
-        return EE_TS_WAIT_FAILED;
-    }
-    let list: Vec<&EeTsEvent> = if count == 0 {
-        Vec::new()
-    } else {
-        std::slice::from_raw_parts(events, count as usize).iter().map(|&e| &*e).collect()
-    };
-    EeTsEvent::wait_any(&PlatHost, &list, timeout)
-}
 
 /// `TSScheduler::CreateReadWriteLock` -> the result; `*out` is set only on success.
 ///
@@ -890,13 +913,6 @@ pub unsafe fn ee_ts_lock_new(out: *mut *mut EeTsLock) -> i32 {
             EE_TS_OK
         }
         Err(r) => r,
-    }
-}
-/// # Safety
-/// `lock` is NULL or from [`ee_ts_lock_new`], not used again.
-pub unsafe fn ee_ts_lock_free(lock: *mut EeTsLock) {
-    if !lock.is_null() {
-        Box::from_raw(lock).destroy(&PlatHost);
     }
 }
 /// # Safety
@@ -947,11 +963,6 @@ pub unsafe fn ee_ts_thread_free(thread: *mut EeTsThread) -> i32 {
 /// `TSScheduler::GetCurrentThread`.
 pub fn ee_ts_thread_current() -> *mut EeTsThread {
     SCHEDULER.current(&PlatHost)
-}
-/// # Safety
-/// `thread` is live.
-pub unsafe fn ee_ts_thread_priority(thread: *const EeTsThread) -> i32 {
-    (*thread).priority(&PlatHost)
 }
 /// # Safety
 /// `thread` is live.

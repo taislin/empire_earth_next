@@ -373,7 +373,7 @@ impl TagModels for CppModels {
                 // SAFETY: the model's live materials and their names
                 unsafe {
                     let m = cppobj::counted::<EeGeMat>(*materials.add(i));
-                    c_bytes(cppobj::str_text(ee_ge_mat_name(m) as usize))
+                    c_bytes(cppobj::str_text(ee_ge_mat_name(&*m) as usize))
                 }
             })
             .collect()

@@ -53,22 +53,20 @@ impl EeDataMediaUse {
 }
 
 /// The unit's lock and the platform's sleep.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeDataMediaLock {
     pub lock: *mut c_void,
-    pub enter: extern "C" fn(lock: *mut c_void),
-    pub leave: extern "C" fn(lock: *mut c_void),
+    pub enter: fn(lock: *mut c_void),
+    pub leave: fn(lock: *mut c_void),
     /// `PlatSleep(1)`.
-    pub sleep: extern "C" fn(),
+    pub sleep: fn(),
 }
 
 /// A callback step: `call(context)` (a load's status; an unload's "released", nonzero).
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeDataMediaStep {
     pub context: *mut c_void,
-    pub call: Option<extern "C" fn(context: *mut c_void) -> i32>,
+    pub call: Option<fn(context: *mut c_void) -> i32>,
 }
 
 impl EeDataMediaStep {
@@ -143,32 +141,32 @@ mod tests {
     static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
     static GUARD: Mutex<()> = Mutex::new(());
 
-    extern "C" fn enter(_: *mut c_void) {
+    fn enter(_: *mut c_void) {
         LOG.lock().unwrap().push("enter".into());
     }
-    extern "C" fn leave(_: *mut c_void) {
+    fn leave(_: *mut c_void) {
         LOG.lock().unwrap().push("leave".into());
     }
-    extern "C" fn sleep() {
+    fn sleep() {
         LOG.lock().unwrap().push("sleep".into());
     }
-    extern "C" fn ok(_: *mut c_void) -> i32 {
+    fn ok(_: *mut c_void) -> i32 {
         LOG.lock().unwrap().push("load".into());
         0
     }
-    extern "C" fn fail(_: *mut c_void) -> i32 {
+    fn fail(_: *mut c_void) -> i32 {
         LOG.lock().unwrap().push("load".into());
         9
     }
-    extern "C" fn after(_: *mut c_void) -> i32 {
+    fn after(_: *mut c_void) -> i32 {
         LOG.lock().unwrap().push("after".into());
         0
     }
-    extern "C" fn unload(_: *mut c_void) -> i32 {
+    fn unload(_: *mut c_void) -> i32 {
         LOG.lock().unwrap().push("unload".into());
         1
     }
-    extern "C" fn keep(_: *mut c_void) -> i32 {
+    fn keep(_: *mut c_void) -> i32 {
         LOG.lock().unwrap().push("keep".into());
         0
     }
@@ -176,7 +174,7 @@ mod tests {
     fn lock() -> EeDataMediaLock {
         EeDataMediaLock { lock: std::ptr::null_mut(), enter, leave, sleep }
     }
-    fn step(f: extern "C" fn(*mut c_void) -> i32) -> EeDataMediaStep {
+    fn step(f: fn(*mut c_void) -> i32) -> EeDataMediaStep {
         EeDataMediaStep { context: std::ptr::null_mut(), call: Some(f) }
     }
     const NONE: EeDataMediaStep = EeDataMediaStep { context: std::ptr::null_mut(), call: None };

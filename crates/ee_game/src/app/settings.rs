@@ -149,6 +149,37 @@ pub struct EeAppSettingsFields {
     pub mIcedScenarioIntro: bool,
     /// port: the in-game diplomacy & tribute dialog drawn by iced (config.yaml `ui_iced: diplomacy`)
     pub mIcedDiplomacy: bool,
+    /// port: the scenario editor main shell drawn by iced (config.yaml `ui_iced: scenario_editor`)
+    pub mIcedScenarioEditor: bool,
+    /// port: the custom campaign picker dialog drawn by iced (config.yaml `ui_iced: custom_campaign`)
+    pub mIcedCustomCampaign: bool,
+    /// port: the campaign scenario select screen drawn by iced (config.yaml `ui_iced: campaign_scenario`)
+    pub mIcedCampaignScenario: bool,
+    /// port: the predefined civilization choice screen drawn by iced (config.yaml `ui_iced: civ_choice`)
+    pub mIcedCivChoice: bool,
+    /// port: the in-game chat input popup dialog drawn by iced (config.yaml `ui_iced: chat_input`)
+    pub mIcedChatInput: bool,
+    /// port: the splash / loading screen drawn by iced (config.yaml `ui_iced: splash`)
+    pub mIcedSplash: bool,
+    /// port: the renderer, `ee_render::renderer::Engine`'s index (config.yaml `render.engine: classic | wgpu`;
+    /// docs/progress/renderer-simplification-plan.md)
+    pub mRenderEngine: i32,
+    /// port: the scenario editor sub-dialogs (Map/Players/Areas/Instructions/Groups/Tech) drawn by iced
+    /// (config.yaml `ui_iced: editor_subscreens`)
+    pub mIcedEditorSubscreens: bool,
+    /// port: the campaign editor screen (form 24) drawn by iced (config.yaml `ui_iced: campaign_editor`)
+    pub mIcedCampaignEditor: bool,
+    /// port: the scenario editor triggers/conditions/effects/actions sub-dialogs drawn by iced (config.yaml
+    /// `ui_iced: editor_triggers`)
+    pub mIcedEditorTriggers: bool,
+    /// port: the LAN lobby screen drawn by iced (config.yaml `ui_iced: lan_lobby`)
+    pub mIcedLanLobby: bool,
+    /// port: the WON Internet lobby & account screens drawn by iced (config.yaml `ui_iced: won_internet`)
+    pub mIcedWonInternet: bool,
+    /// port: the WON multiplayer dialogs drawn by iced (config.yaml `ui_iced: won_dialogs`)
+    pub mIcedWonDialogs: bool,
+    /// port: the multiplayer game staging room drawn by iced (config.yaml `ui_iced: won_staging`)
+    pub mIcedWonStaging: bool,
 }
 
 impl Default for EeAppSettingsFields {
@@ -258,6 +289,20 @@ impl Default for EeAppSettingsFields {
             mIcedGameTools: false,
             mIcedScenarioIntro: false,
             mIcedDiplomacy: false,
+            mIcedScenarioEditor: false,
+            mIcedCustomCampaign: false,
+            mIcedCampaignScenario: false,
+            mIcedCivChoice: false,
+            mIcedChatInput: false,
+            mIcedSplash: false,
+            mRenderEngine: 0,
+            mIcedEditorSubscreens: false,
+            mIcedCampaignEditor: false,
+            mIcedEditorTriggers: false,
+            mIcedLanLobby: false,
+            mIcedWonInternet: false,
+            mIcedWonDialogs: false,
+            mIcedWonStaging: false,
         }
     }
 }
@@ -308,7 +353,12 @@ enum Kind {
     Str(u32),
     /// `mAudioDevice`
     Chars,
+    /// a `long` index into the words, stored as the word (an unknown word reads as the default)
+    Choice(&'static [&'static str]),
 }
+
+/// `render.engine`'s words, in `ee_render::renderer::Engine::ALL`'s order.
+pub(crate) const RENDER_ENGINES: [&str; 2] = ["classic", "wgpu"];
 
 /// Where a row's member lives: the settings' record, the options' record (by byte offset) or C++ (a string).
 #[derive(Clone, Copy, Debug)]
@@ -417,6 +467,7 @@ fn setting_rows() -> Vec<Row> {
         flag("graphics", "clouds", s!(mDisplayClouds)),
         flag("graphics", "battlefield_ambients", s!(mDisplayBattlefieldAmbients)),
         flag("graphics", "show_blood", s!(mShowBlood)),
+        row("render", "engine", Choice(&RENDER_ENGINES), s!(mRenderEngine), 0, 1, false),
         row("audio", "device", Chars, Field::None, 0, 0, false), // empty: the system's default
         row("audio", "master_volume", Long, s!(mMasterVolume), 0, 100, false),
         row("audio", "sound_volume", Percent, s!(mSoundVolume), 0, 100, true),
@@ -442,6 +493,19 @@ fn setting_rows() -> Vec<Row> {
         flag("ui_iced", "game_tools", s!(mIcedGameTools)),
         flag("ui_iced", "scenario_intro", s!(mIcedScenarioIntro)),
         flag("ui_iced", "diplomacy", s!(mIcedDiplomacy)),
+        flag("ui_iced", "scenario_editor", s!(mIcedScenarioEditor)),
+        flag("ui_iced", "custom_campaign", s!(mIcedCustomCampaign)),
+        flag("ui_iced", "campaign_scenario", s!(mIcedCampaignScenario)),
+        flag("ui_iced", "civ_choice", s!(mIcedCivChoice)),
+        flag("ui_iced", "chat_input", s!(mIcedChatInput)),
+        flag("ui_iced", "splash", s!(mIcedSplash)),
+        flag("ui_iced", "editor_subscreens", s!(mIcedEditorSubscreens)),
+        flag("ui_iced", "campaign_editor", s!(mIcedCampaignEditor)),
+        flag("ui_iced", "editor_triggers", s!(mIcedEditorTriggers)),
+        flag("ui_iced", "lan_lobby", s!(mIcedLanLobby)),
+        flag("ui_iced", "won_internet", s!(mIcedWonInternet)),
+        flag("ui_iced", "won_dialogs", s!(mIcedWonDialogs)),
+        flag("ui_iced", "won_staging", s!(mIcedWonStaging)),
         row("input", "mouse_sensitivity", Percent, s!(mMouseSensitivity), 1, ANY_MAXIMUM, true),
         flag("input", "right_hand_mouse", s!(mRightHandMouseOrientation)),
         row("input.scroll", "side_speed", Percent, s!(mSideScrollSpeed), 1, ANY_MAXIMUM, true),
@@ -573,6 +637,10 @@ fn write_row(cfg: &mut dyn Config, strings: &mut dyn Strings, rec: Records, r: &
             let v = rec.with_chars(|c| chars_text(c));
             cfg.set_string(r.block, r.key, &v)
         }
+        Kind::Choice(words) => {
+            let word = usize::try_from(rec.long(r.field)).ok().and_then(|i| words.get(i)).unwrap_or(&words[0]);
+            cfg.set_string(r.block, r.key, word.as_bytes())
+        }
     }
 }
 
@@ -638,6 +706,12 @@ fn read_row(cfg: &mut dyn Config, strings: &mut dyn Strings, rec: Records, defau
             };
             rec.with_chars(|c| set_chars(c, &text));
             v.is_some()
+        }
+        Kind::Choice(words) => {
+            let text = cfg.get_string(r.block, r.key).map(|v| String::from_utf8_lossy(&v).trim().to_owned());
+            let index = text.and_then(|t| words.iter().position(|w| w.eq_ignore_ascii_case(&t)));
+            rec.set_long(r.field, index.map_or_else(|| defaults.long(r.field), |i| i as i32));
+            index.is_some()
         }
     };
     if !read {

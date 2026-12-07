@@ -6,6 +6,7 @@
 // them; the platform objects' trait implementations hand raw pointers to the C ABI
 #![allow(clippy::unnecessary_cast, clippy::not_unsafe_ptr_arg_deref)]
 
+pub mod frame;
 #[cfg(not(test))]
 pub(crate) mod ge_direct;
 pub mod graphics;

@@ -317,24 +317,6 @@ pub unsafe fn ee_fs_file_close(s: *mut EeFsSpec) -> i32 {
     unsafe { FsFileMut::from_raw(s).close() }
 }
 
-/// `FSFile::Copy(destination, overwrite, keepTimes)` by kind.
-///
-/// # Safety
-/// `s` is a live `FSFile`, `destination` a C string.
-pub unsafe fn ee_fs_file_copy(s: *mut EeFsSpec, destination: *const c_char, overwrite: bool, keep_times: bool) -> i32 {
-    // SAFETY: the function's contract
-    unsafe { FsFileMut::from_raw(s).copy(CStr::from_ptr(destination), overwrite, keep_times) }
-}
-
-/// `FSFile::Create()` by kind.
-///
-/// # Safety
-/// `s` is a live `FSFile`.
-pub unsafe fn ee_fs_file_create(s: *mut EeFsSpec) -> i32 {
-    // SAFETY: the function's contract
-    unsafe { FsFileMut::from_raw(s).create() }
-}
-
 /// `FSFile::FOpen(mode)` by kind.
 ///
 /// # Safety
@@ -359,24 +341,6 @@ pub unsafe fn ee_fs_file_first_file(
     unsafe {
         FsFileMut::from_raw(s).first_file(CStr::from_ptr(pattern), &mut *out, &*startup_volume, &*startup_directory)
     }
-}
-
-/// `FSFile::GetIsOpen()` by kind.
-///
-/// # Safety
-/// `s` is a live `FSFile`.
-pub unsafe fn ee_fs_file_is_open(s: *const EeFsSpec) -> bool {
-    // SAFETY: the function's contract
-    unsafe { FsFileRef::from_raw(s).is_open() }
-}
-
-/// `FSFile::GetLength(out)` by kind.
-///
-/// # Safety
-/// `s` is a live `FSFile`, `out` writable.
-pub unsafe fn ee_fs_file_get_length(s: *const EeFsSpec, out: *mut u32) -> i32 {
-    // SAFETY: the function's contract
-    unsafe { FsFileRef::from_raw(s).length(&mut *out) }
 }
 
 /// `FSFile::GetNextFile(out)` by kind.
@@ -413,15 +377,6 @@ pub unsafe fn ee_fs_file_open(s: *mut EeFsSpec, access: u32) -> i32 {
 pub unsafe fn ee_fs_file_read(s: *mut EeFsSpec, out: *mut u8, length: u32, read: *mut u32) -> i32 {
     // SAFETY: the function's contract
     unsafe { file_read(s.cast(), out, length, read) }
-}
-
-/// `FSFile::SetPosition(offset, origin, extend)` by kind.
-///
-/// # Safety
-/// `s` is a live `FSFile`.
-pub unsafe fn ee_fs_file_set_position(s: *mut EeFsSpec, offset: i32, origin: u32, extend: bool) -> i32 {
-    // SAFETY: the function's contract
-    unsafe { FsFileMut::from_raw(s).set_position(offset, origin, extend) }
 }
 
 /// `FSFile::Write(const unsigned char*, length, written)` by kind.
@@ -629,25 +584,11 @@ impl CppFile {
     }
 }
 
-/// `FSFile::Read(long&)`: through a 32-bit copy that starts as the old value and is stored back even when the read
-/// fails (`Read(int32_t&)`; 4 bytes on every data model).
+/// `FSFile::Read(unsigned long&)`: through a 32-bit copy that starts as the old value and is stored back even when the
+/// read fails (`Read(uint32_t&)`; 4 bytes on every data model).
 ///
 /// # Safety
 /// `file` is a live `FSFile*`; `value` is valid.
-pub unsafe fn ee_fs_read_long(file: *mut c_void, value: *mut i32) -> i32 {
-    // SAFETY: the function's contract
-    unsafe {
-        let mut v = *value;
-        let status = CppFile(file).read_i32(&mut v);
-        *value = v;
-        status
-    }
-}
-
-/// `FSFile::Read(unsigned long&)`: as [`ee_fs_read_long`] through `Read(uint32_t&)`.
-///
-/// # Safety
-/// As [`ee_fs_read_long`].
 pub unsafe fn ee_fs_read_ulong(file: *mut c_void, value: *mut u32) -> i32 {
     // SAFETY: the function's contract
     unsafe {
@@ -843,13 +784,12 @@ pub(crate) mod tests {
 
     #[test]
     fn a_long_is_read_through_a_32_bit_copy_kept_on_a_short_read() {
-        let ((), m) = with_file(&[0xfe, 0xff, 0xff, 0xff, 1, 2], |f| {
+        let ((), m) = with_file(&[0xfe, 0xff, 0xff, 0xff, 1, 2], |mut f| {
             let mut v: i32 = 5;
-            // SAFETY: a registered file and a valid value
-            assert_eq!(unsafe { ee_fs_read_long(f.0, &mut v) }, 0);
+            assert_eq!(f.read_i32(&mut v), 0);
             assert_eq!(v, -2);
             let mut u: u32 = 9;
-            // SAFETY: as above
+            // SAFETY: a registered file and a valid value
             assert_eq!(unsafe { ee_fs_read_ulong(f.0, &mut u) }, 0x12);
             assert_eq!(u, 9);
         });

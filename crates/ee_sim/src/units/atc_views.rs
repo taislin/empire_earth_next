@@ -79,7 +79,7 @@ mod tests {
     use std::sync::atomic::{AtomicI64, Ordering};
     static REFS: AtomicI64 = AtomicI64::new(0);
 
-    fn host(_: *mut std::ffi::c_void, op: i32, _: Unit, _: Unit, _: *mut EeUnitsAtcIo) -> i64 {
+    fn host(_: usize, op: i32, _: [u64; 2], _: &mut EeUnitsAtcIo) -> i64 {
         match op {
             EE_UNITS_ATC_REFERENCE => REFS.fetch_add(1, Ordering::SeqCst),
             EE_UNITS_ATC_DEREFERENCE => REFS.fetch_sub(1, Ordering::SeqCst),

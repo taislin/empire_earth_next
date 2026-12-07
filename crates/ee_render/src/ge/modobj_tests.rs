@@ -452,7 +452,7 @@ unsafe fn digest(h: usize) -> u64 {
         f.f(ee_ge_mod_getf(p, EeGeModFloat::Opacity));
         f.f(ee_ge_mod_getf(p, EeGeModFloat::FractionalFramePosition));
         for i in 0..6 {
-            f.u(ee_ge_mod_clip(p, i) as u64);
+            f.u(ee_ge_mod_clip(&*p, i) as u64);
         }
         for x in [EeGeModPtr::PreTransform, EeGeModPtr::PostTransform, EeGeModPtr::GraphicsTransform] {
             f.t(&*(ptr(x) as *const GeTransformation));
@@ -461,8 +461,7 @@ unsafe fn digest(h: usize) -> u64 {
         let shared = get(EeGeModVal::SharedFrameCount);
         f.u(shared as u64);
         for i in 0..shared {
-            let (mut fr, mut off): (u32, i32) = (0, 0);
-            ee_ge_mod_shared_frame(p, i as u32, &mut fr, &mut off);
+            let (fr, off) = ee_ge_mod_shared_frame(&*p, i as u32);
             f.u(fr as u64);
             f.u(off as i64 as u64);
         }
@@ -518,7 +517,7 @@ unsafe fn digest(h: usize) -> u64 {
             let m = *ms.add(i);
             f.u(serial_of(m) as u64);
             let r: *mut EeGeMat = cppobj::counted(m);
-            f.s(&string(ee_ge_mat_name(r) as usize));
+            f.s(&string(ee_ge_mat_name(&*r) as usize));
             let screens = ee_ge_mat_get(r, EeGeMatField::ScreenCount, 0);
             f.u(screens as u64);
             for k in 0..screens {
@@ -648,7 +647,7 @@ unsafe fn run(line: &str) {
                 emit(format!("= {r}"));
             }
             "SetOpacity" => (*model(2)).set_opacity(hex_float(w[3])),
-            "SetClip" => ee_ge_mod_set_clip(model(2), num(3), w[4] == "1"),
+            "SetClip" => ee_ge_mod_set_clip(&mut *model(2), num(3), w[4] == "1"),
             "SetScale" => ee_ge_mod_set_graphics_scale(model(2), hex_float(w[3])),
             "SetTransform" => {
                 let mut t = GeTransformation::default();

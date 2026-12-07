@@ -49,8 +49,7 @@ impl<'a> SaveFile<'a> {
     /// The host's operation `op` with an index (the caller's parts beyond the primitives).
     pub fn call_at(&mut self, op: i32, index: u32, io: &mut EeUnitsPlayerSaveIo) -> i32 {
         match &mut self.host {
-            // SAFETY: the contract of `new`
-            Host::Raw(ctx, host) => unsafe { host(*ctx, op, index, io) },
+            Host::Raw(ctx, host) => host(crate::units::player_save::SaveCtx::from_ptr(*ctx), op, index, io),
             Host::Fn(f) => f(op, index, io),
         }
     }

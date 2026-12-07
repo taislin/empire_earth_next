@@ -130,41 +130,41 @@ fn list_clear<C: PlayerRecords>(c: &mut C, player: usize, list: u32) {
 }
 
 #[cfg(not(test))]
+fn rts_fields_mut<'a>(player: usize) -> &'a mut EeUnitsRtsPlayerFields {
+    // SAFETY: the live player's record
+    unsafe { &mut *ee_sim::world::player_fields::rts_of(player as u64) }
+}
+
+#[cfg(not(test))]
+fn player_objects_mut<'a>(player: usize) -> &'a mut ee_sim::units::player_objects::EeUnitsPlayerObjects {
+    // SAFETY: the live player's objects record
+    unsafe { &mut *ee_sim::world::player_fields::objects_of(player as u64) }
+}
+
+#[cfg(not(test))]
 impl PlayerRecords for ee_base::shim::ShimFfi {
     fn with_player_fields<R>(&mut self, player: usize, f: impl FnOnce(&EeUnitsRtsPlayerFields) -> R) -> R {
-        // SAFETY: the live player's record, not held across a call
-        f(unsafe { &*ee_sim::world::player_fields::rts_of(player as u64) })
+        f(rts_fields_mut(player))
     }
     fn with_player_fields_mut<R>(&mut self, player: usize, f: impl FnOnce(&mut EeUnitsRtsPlayerFields) -> R) -> R {
-        // SAFETY: the live player's record, not held across a call
-        f(unsafe { &mut *ee_sim::world::player_fields::rts_of(player as u64) })
+        f(rts_fields_mut(player))
     }
     fn first_unit(&mut self, player: usize) -> usize {
-        // SAFETY: the live player's record
-        unsafe { (*ee_sim::world::player_fields::objects_of(player as u64)).mFirstUnit.raw() }
+        player_objects_mut(player).mFirstUnit.raw()
     }
     fn set_first_unit(&mut self, player: usize, unit: usize) {
-        // SAFETY: the live player's record
-        unsafe {
-            (*ee_sim::world::player_fields::objects_of(player as u64)).mFirstUnit =
-                ee_sim::units::player_objects::UnitPtrHandle::from_raw(unit);
-        }
+        player_objects_mut(player).mFirstUnit = ee_sim::units::player_objects::UnitPtrHandle::from_raw(unit);
     }
     fn last_unit(&mut self, player: usize) -> usize {
-        // SAFETY: the live player's record
-        unsafe { (*ee_sim::world::player_fields::objects_of(player as u64)).mLastUnit.raw() }
+        player_objects_mut(player).mLastUnit.raw()
     }
     fn set_last_unit(&mut self, player: usize, unit: usize) {
-        // SAFETY: the live player's record
-        unsafe {
-            (*ee_sim::world::player_fields::objects_of(player as u64)).mLastUnit =
-                ee_sim::units::player_objects::UnitPtrHandle::from_raw(unit);
-        }
+        player_objects_mut(player).mLastUnit = ee_sim::units::player_objects::UnitPtrHandle::from_raw(unit);
     }
     fn with_unit_list<R>(&mut self, player: usize, list: u32, f: impl FnOnce(&mut Vec<u64>) -> R) -> R {
-        let o = ee_sim::world::player_fields::objects_of(player as u64);
+        let lists = player_objects_mut(player).mLists.as_ptr();
         // SAFETY: the live player's lists (made by its constructors)
-        f(unsafe { &mut (*(*o).mLists.as_ptr()).lists[list as usize] })
+        f(unsafe { &mut (*lists).lists[list as usize] })
     }
 }
 
@@ -197,27 +197,28 @@ enum LinkSlot {
     Next = 0,
     Prev = 1,
 }
-fn link_pair<C: UnitsCpp + PlayerRecords>(c: &mut C, unit: usize) -> Option<(usize, usize)> {
+fn link_mut<'a, C: UnitsCpp + PlayerRecords>(c: &mut C, unit: usize) -> Option<&'a mut [usize; 2]> {
     let l = core::ptr::with_exposed_provenance_mut::<[usize; 2]>(tile_node(c, unit));
-    if l.is_null() {
-        None
-    } else {
-        // SAFETY: a live link
-        Some(unsafe { ((*l)[LinkSlot::Next as usize], (*l)[LinkSlot::Prev as usize]) })
-    }
+    // SAFETY: a live link (or null)
+    unsafe { l.as_mut() }
+}
+fn link_pair<C: UnitsCpp + PlayerRecords>(c: &mut C, unit: usize) -> Option<(usize, usize)> {
+    link_mut(c, unit).map(|l| (l[LinkSlot::Next as usize], l[LinkSlot::Prev as usize]))
 }
 fn set_link<C: UnitsCpp + PlayerRecords>(c: &mut C, unit: usize, which: LinkSlot, value: usize) {
-    let l = core::ptr::with_exposed_provenance_mut::<[usize; 2]>(tile_node(c, unit));
-    // SAFETY: a live link
-    unsafe { (*l)[which as usize] = value };
+    if let Some(l) = link_mut(c, unit) {
+        l[which as usize] = value;
+    }
+}
+fn head_first_slot_mut<'a, C: UnitsCpp>(c: &mut C, head: usize) -> &'a mut usize {
+    // SAFETY: the head's member
+    unsafe { &mut *c.head_first_slot(head) }
 }
 fn head_first<C: UnitsCpp>(c: &mut C, head: usize) -> usize {
-    // SAFETY: the head's member
-    unsafe { *c.head_first_slot(head) }
+    *head_first_slot_mut(c, head)
 }
 fn set_head_first<C: UnitsCpp>(c: &mut C, head: usize, unit: usize) {
-    // SAFETY: the head's member
-    unsafe { *c.head_first_slot(head) = unit };
+    *head_first_slot_mut(c, head) = unit;
 }
 /// No tile (`-10000`).
 const OFF_MAP: i32 = -10000;
@@ -756,39 +757,33 @@ pub(crate) mod ffi {
         }
 
         /// `ESChecksum`'s record (lle/LowLevelEngine.h: one pointer to it).
-        fn checksum_record(checksum: usize) -> *mut ee_base::error::checksum::EeErrorChecksum {
+        fn checksum_mut<'a>(checksum: usize) -> &'a mut ee_base::error::checksum::EeErrorChecksum {
             // SAFETY: a live ESChecksum's one member
-            unsafe { *(checksum as *const *mut ee_base::error::checksum::EeErrorChecksum) }
+            unsafe { &mut **(checksum as *const *mut ee_base::error::checksum::EeErrorChecksum) }
         }
 
         /// `player->mName.GetChecksum(*checksum)` (player/tech round 12: was EEPlayer.cpp's ee_rtspcpp_name_checksum).
         pub fn name_checksum(player: usize, checksum: usize) {
-            let names = ee_sim::units::player_objects::names_of(player as u64);
-            // SAFETY: the live player's name record and the live checksum's
-            unsafe {
-                let w = (*names).mName.as_obj();
+            let t = crate::gamecpp::records::world_read();
+            if let Some(p) = ee_sim::world::PlayerView::of(&t, player as u64) {
+                let w = p.player().names.mName.as_obj();
                 let text = (!w.string().is_null()).then(|| w.bytes());
                 let sum = w.checksum();
-                (*checksum_record(checksum)).add_wide(text, sum);
+                checksum_mut(checksum).add_wide(text, sum);
             }
         }
 
         /// `checksum->AddChecksum(name, value)` (player/tech round 12: was EEPlayer.cpp's ee_rtspcpp_checksum_add).
         pub fn checksum_add(checksum: usize, name: *const core::ffi::c_char, value: u32) {
-            // SAFETY: the live checksum's record, a C string
-            unsafe {
-                let desc = core::ffi::CStr::from_ptr(name).to_bytes();
-                (*checksum_record(checksum)).add(desc, value);
-            }
+            // SAFETY: a C string
+            let desc = unsafe { core::ffi::CStr::from_ptr(name) }.to_bytes();
+            checksum_mut(checksum).add(desc, value);
         }
 
         /// `EEPlayerUnits(player, 0, unit, keep_id)`.
         pub fn add_unit(player: usize, unit: usize, keep_id: bool) {
             if let Some(refs) = ee_sim::units::player::refs_of(player as u64) {
-                // SAFETY: the live player's refs and its unit
-                unsafe {
-                    ee_sim::units::player_units::ee_units_player_units(&refs, 0, unit as *mut c_void, keep_id, false)
-                };
+                ee_sim::units::player_units::ee_units_player_units(&refs, 0, unit as *mut c_void, keep_id, false);
             }
         }
 

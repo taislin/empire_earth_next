@@ -36,7 +36,7 @@ pub fn path_find(
             return status::OK;
         }
     }
-    let mut lowered = EeFsString::from_bytes(name.bytes());
+    let mut lowered = crate::ustring::OwnedUString::from_bytes(name.bytes());
     if let Some(r) = lowered.as_record_mut() {
         r.change_case(false);
     }
@@ -46,13 +46,9 @@ pub fn path_find(
             out_directory.assign(&archive.archive_file);
             *out_member = member;
             *out_archive = i;
-            // SAFETY: `lowered` is a local handle owned by this function.
-            unsafe { lowered.free() };
             return status::OK;
         }
     }
-    // SAFETY: `lowered` is a local handle owned by this function.
-    unsafe { lowered.free() };
     status::NOT_FOUND
 }
 

@@ -24,6 +24,8 @@ struct Shared {
     dds: RefCell<Vec<Option<DirectDraw>>>,
     devices: RefCell<Vec<Option<Device>>>,
     vbs: RefCell<Vec<Option<VertexBuffer>>>,
+    /// the new renderer, beside GX's device until it takes the device over (R4)
+    renderer: RefCell<crate::renderer::Renderer>,
 }
 // SAFETY: every access holds GX's lock (below); the wgpu objects themselves are Send, and the opaque handles inside
 // are only accessed under the lock.
@@ -43,6 +45,7 @@ fn lock() -> ReentrantMutexGuard<'static, Shared> {
             dds: RefCell::new(Vec::new()),
             devices: RefCell::new(Vec::new()),
             vbs: RefCell::new(Vec::new()),
+            renderer: RefCell::new(crate::renderer::Renderer::default()),
         })
     })
     .lock()
@@ -58,6 +61,30 @@ fn with<R>(f: impl FnOnce(&mut GxCore) -> R) -> R {
 /// ([`Gx::draw_overlay`](crate::gx::gx::Gx::draw_overlay)); false when there is none yet. `draw` must not call GX.
 pub fn draw_overlay(draw: &mut dyn FnMut(&crate::gx::gx::OverlayTarget<'_>)) -> bool {
     with(|gx| gx.draw_overlay(draw))
+}
+
+/// The new renderer (docs/progress/renderer-simplification-plan.md R2), on the graphics thread. `f` must not call
+/// GX's other entry points except through [`draw_into_frame`].
+pub fn with_renderer<R>(f: impl FnOnce(&mut crate::renderer::Renderer) -> R) -> R {
+    let guard = lock();
+    let mut renderer = guard.renderer.borrow_mut();
+    f(&mut renderer)
+}
+
+/// One of the new renderer's passes at its place in the frame: GX's work so far submitted, then `draw` gets the
+/// renderer and the scene's targets (GX's back buffer and z buffer). False when there is no scene yet.
+pub fn draw_into_frame(
+    draw: &mut dyn FnMut(&mut crate::renderer::Renderer, &crate::renderer::FrameTargets<'_>),
+) -> bool {
+    let guard = lock();
+    let mut renderer = guard.renderer.borrow_mut();
+    let mut gx = guard.gx.borrow_mut();
+    gx.draw_into_frame(&mut |targets| draw(&mut renderer, targets))
+}
+
+/// A line in GX's log (the debugger's output): the renderer's stats.
+pub fn log_line(line: &str) {
+    with(|gx| gx.log(line));
 }
 
 fn alloc_slot<T>(slots: &mut Vec<Option<T>>, value: T) -> *mut c_void {

@@ -1046,7 +1046,7 @@ pub(crate) fn chat_entry_text_from_dialog(entry: usize, dialog: usize) {
 /// `ee_scenario_message_free(dialog)` (the message the UI thread was posted).
 pub(crate) fn uim_delete_dialog(dialog: usize) {
     // SAFETY: the posted message, not used again
-    unsafe { ee_sim::scenario::elements::ee_scenario_message_free(dialog as *mut Message) };
+    ee_sim::scenario::elements::ee_scenario_message_free(dialog);
 }
 /// `delete control` (the message box's control no form holds).
 pub(crate) fn dlg_delete(control: usize) {

@@ -370,8 +370,7 @@ pub struct EeGePhysicalModels {
 /// # Safety
 /// `model` is a live `GEModel`.
 unsafe fn model_obj(model: *const c_void) -> *mut EeGeModel {
-    // SAFETY: the caller's contract
-    unsafe { cppobj::counted(model as usize) }
+    cppobj::counted(model as usize)
 }
 
 /// Element `i` of one of the model's arrays (the header's inline indexing).
@@ -379,8 +378,7 @@ unsafe fn model_obj(model: *const c_void) -> *mut EeGeModel {
 /// # Safety
 /// `model` is live and its array holds an `i`.
 unsafe fn element<T: Copy>(model: *const c_void, which: EeGeModPtr, i: u32) -> T {
-    // SAFETY: the caller's contract
-    unsafe { *(ee_ge_mod_ptr(model_obj(model), which) as *const T).add(i as usize) }
+    *(ee_ge_mod_ptr(model_obj(model), which) as *const T).add(i as usize)
 }
 
 /// Direct [`Models`] implementation over live `GEModel*` handles in Rust.
@@ -474,15 +472,12 @@ pub unsafe fn ee_ge_physical_line_walk(
     distance: *mut f32,
     exact: bool,
 ) -> bool {
-    // SAFETY: the function's contract
-    unsafe {
-        let location = *location;
-        let line = *line;
-        let mut d = *distance;
-        let hit = line_walk(&GameModels, scale, &location, model, frame, &line, lod, &mut d, exact);
-        *distance = d;
-        hit
-    }
+    let location = *location;
+    let line = *line;
+    let mut d = *distance;
+    let hit = line_walk(&GameModels, scale, &location, model, frame, &line, lod, &mut d, exact);
+    *distance = d;
+    hit
 }
 
 /// `GEPhysicalModel::Intersects(location, model, frame, line, exact, lod, x, y, z)` on the placed model
@@ -507,12 +502,9 @@ pub unsafe fn ee_ge_physical_scaled_walk(
     y: f32,
     z: f32,
 ) -> bool {
-    // SAFETY: the function's contract
-    unsafe {
-        let this = Placed { location: *this_location, model: this_model, scale: this_scale, frame: this_frame };
-        let (location, line) = (*location, *line);
-        scaled_walk(&GameModels, &this, &location, model, frame, &line, exact, lod, x, y, z)
-    }
+    let this = Placed { location: *this_location, model: this_model, scale: this_scale, frame: this_frame };
+    let (location, line) = (*location, *line);
+    scaled_walk(&GameModels, &this, &location, model, frame, &line, exact, lod, x, y, z)
 }
 
 static GAME_TABLE: EeGePhysicalModels = EeGePhysicalModels { _private: 0 };

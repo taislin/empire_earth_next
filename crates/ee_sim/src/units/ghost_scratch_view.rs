@@ -56,8 +56,7 @@ fn transform(ghost: u64) -> *mut GeTransformation {
 }
 
 fn host(op: i32, ghost: u64, a: u64, b: i64, c: i64) -> i64 {
-    // SAFETY: the C++ host's statement on the live ghost, with the cells' addresses
-    unsafe { (crate::host::game().ee_units_ghost_host)(op, ghost as usize as *mut c_void, a, b, c) }
+    (crate::host::game().ee_units_ghost_host)(op, ghost, a, b, c)
 }
 
 /// ghost_more.rs's body `what` on the ghost (`b` its value)

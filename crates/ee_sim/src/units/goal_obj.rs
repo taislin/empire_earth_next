@@ -315,7 +315,7 @@ pub fn goal_new(kind: u8, arg: bool) -> u64 {
 }
 
 /// The world host the context-free calls use (EEUGRust.cpp's operation callback, registered at start-up).
-type EeUnitsGoalHostOp = unsafe extern "C" fn(*mut c_void, i32, u64, u64, *mut EeUnitsGoalIo) -> i64;
+type EeUnitsGoalHostOp = fn(crate::units::rust_goal::GoalHostCtx, i32, [u64; 2], &mut EeUnitsGoalIo) -> i64;
 static REGISTERED: Mutex<Option<EeUnitsGoalHostOp>> = Mutex::new(None);
 
 fn registered() -> Option<EeUnitsGoalHostOp> {
@@ -323,12 +323,15 @@ fn registered() -> Option<EeUnitsGoalHostOp> {
 }
 
 /// The base fields' host operations, then `inner`'s (`context` is the wrapped table).
-///
-/// # Safety
-/// `context` points to a valid table for the call, `io` to a valid block; a goal handle names a live goal.
-pub unsafe extern "C" fn base_host_op(context: *mut c_void, op: i32, a: u64, b: u64, io: *mut EeUnitsGoalIo) -> i64 {
-    // SAFETY: the caller's contract
-    let (inner, io) = unsafe { (&*(context as *const EeUnitsGoalHost), &mut *io) };
+pub fn base_host_op(
+    context: crate::units::rust_goal::GoalHostCtx,
+    op: i32,
+    targets: [u64; 2],
+    io: &mut EeUnitsGoalIo,
+) -> i64 {
+    let [a, b] = targets;
+    // SAFETY: `context` points to a valid `EeUnitsGoalHost` for the call
+    let inner = unsafe { &*(context.as_ptr::<EeUnitsGoalHost>()) };
     match op {
         EE_UNITS_GOAL_HOST_NEW_GOAL => goal_new(a as u8, b != 0) as i64,
         EE_UNITS_GOAL_HOST_GOAL_ARG => i64::from(goal_b1c(a)),
@@ -673,9 +676,15 @@ mod tests {
         the_base_operations_are_answered_and_the_rest_forwarded();
     }
 
-    unsafe extern "C" fn inner_op(context: *mut c_void, op: i32, a: u64, _b: u64, _io: *mut EeUnitsGoalIo) -> i64 {
+    fn inner_op(
+        context: crate::units::rust_goal::GoalHostCtx,
+        op: i32,
+        targets: [u64; 2],
+        _io: &mut EeUnitsGoalIo,
+    ) -> i64 {
+        let [a, _b] = targets;
         // SAFETY: the test's counter
-        unsafe { *(context as *mut i64) += 1 };
+        unsafe { *(context.as_ptr::<i64>()) += 1 };
         i64::from(op) * 1000 + a as i64
     }
 
@@ -683,23 +692,20 @@ mod tests {
         let goal = goal_new(1, true);
         let mut calls = 0i64;
         let inner = EeUnitsGoalHost { context: &mut calls as *mut i64 as *mut c_void, op: inner_op };
-        let ctx = &inner as *const EeUnitsGoalHost as *mut c_void;
+        let ctx = crate::units::rust_goal::GoalHostCtx(&inner as *const EeUnitsGoalHost as usize);
         let mut io = EeUnitsGoalIo::default();
-        // SAFETY: the goal and table just made
-        unsafe {
-            assert_eq!(base_host_op(ctx, EE_UNITS_GOAL_HOST_GOAL_ARG, goal, 0, &mut io), 1);
-            io.i[0] = 0;
-            base_host_op(ctx, EE_UNITS_GOAL_HOST_SET_ACTIVE, goal, 0, &mut io);
-            assert!(!goal_base(goal).unwrap().is_active);
-            io.i[..6].copy_from_slice(&[7, 0, 99, 1, 5, 6]);
-            base_host_op(ctx, EE_UNITS_GOAL_HOST_BASE_FIELDS, goal, 1, &mut io);
-            let g = goal_base(goal).unwrap();
-            assert_eq!((g.action, g.b1c, g.id, g.b1d, g.start_time, g.creation_time), (7, false, 99, true, 5, 6));
-            io = EeUnitsGoalIo::default();
-            base_host_op(ctx, EE_UNITS_GOAL_HOST_BASE_FIELDS, goal, 0, &mut io);
-            assert_eq!(&io.i[..6], &[7, 0, 99, 1, 5, 6]);
-            assert_eq!(base_host_op(ctx, 3, 42, 0, &mut io), 3042);
-        }
+        assert_eq!(base_host_op(ctx, EE_UNITS_GOAL_HOST_GOAL_ARG, [goal, 0], &mut io), 1);
+        io.i[0] = 0;
+        base_host_op(ctx, EE_UNITS_GOAL_HOST_SET_ACTIVE, [goal, 0], &mut io);
+        assert!(!goal_base(goal).unwrap().is_active);
+        io.i[..6].copy_from_slice(&[7, 0, 99, 1, 5, 6]);
+        base_host_op(ctx, EE_UNITS_GOAL_HOST_BASE_FIELDS, [goal, 1], &mut io);
+        let g = goal_base(goal).unwrap();
+        assert_eq!((g.action, g.b1c, g.id, g.b1d, g.start_time, g.creation_time), (7, false, 99, true, 5, 6));
+        io = EeUnitsGoalIo::default();
+        base_host_op(ctx, EE_UNITS_GOAL_HOST_BASE_FIELDS, [goal, 0], &mut io);
+        assert_eq!(&io.i[..6], &[7, 0, 99, 1, 5, 6]);
+        assert_eq!(base_host_op(ctx, 3, [42, 0], &mut io), 3042);
         dealloc(goal);
         assert_eq!(calls, 1);
     }

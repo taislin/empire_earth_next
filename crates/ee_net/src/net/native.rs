@@ -1,6 +1,14 @@
 //! The engine's clock, events and threads, called directly by the game's server and client.
 
 use crate::net::qhost::{Ev, Thr};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+/// Monotonic real-time epoch for unscaled transport timeouts and RTT measurement.
+static REAL_EPOCH: OnceLock<Instant> = OnceLock::new();
+
+/// `PLAT_WAIT_TIMEOUT` (`TSEvent::WaitAny` timeout return value).
+const WAIT_ANY_TIMEOUT: i32 = -1;
 
 /// The engine's safe APIs, imported.
 #[cfg(not(test))]
@@ -40,6 +48,9 @@ mod sys {
     }
     pub fn sleep_ms(milliseconds: u32) {
         ee_base::plat_core::time::PlatSleep(milliseconds)
+    }
+    pub fn sim_clock_scale() -> Option<(u32, u32)> {
+        ee_base::plat_core::sim_clock::scale().map(|s| (s.num, s.den))
     }
     pub fn error_verify(file: &str, line: u32, expression: &str) {
         ee_base::error::verify(file, line, expression)
@@ -91,6 +102,9 @@ mod sys {
     pub fn sleep_ms(_: u32) {
         unreachable!()
     }
+    pub fn sim_clock_scale() -> Option<(u32, u32)> {
+        unreachable!()
+    }
     pub fn error_verify(_: &str, _: u32, _: &str) {
         unreachable!()
     }
@@ -105,9 +119,15 @@ mod sys {
 /// `PLAT_PRIORITY_TIME_CRITICAL` (platform/PlatThread.h)
 const PRIORITY_TIME_CRITICAL: i32 = 15;
 
-/// `TMGetTime()`
+/// `TMGetTime()` (scaled sim clock — game pacing only).
 pub fn time() -> u32 {
     sys::ee_time_get()
+}
+
+/// Real-time monotonic milliseconds (wrapping at 32 bits), never scaled by the harness time factor.
+pub fn real_time() -> u32 {
+    let epoch = *REAL_EPOCH.get_or_init(Instant::now);
+    epoch.elapsed().as_millis() as u32
 }
 
 /// `TSScheduler::CreateEvent(out)` (manually reset): 0 when it failed
@@ -135,9 +155,38 @@ pub fn event_wait(e: Ev, timeout: u32) -> i32 {
     sys::event_wait(e, timeout)
 }
 
-/// `TSEvent::WaitAny(events, count, timeout)`
+/// `TSEvent::WaitAny(events, count, timeout)` (scaled sim clock — game pacing only).
 pub fn wait_any(events: &[Ev], timeout: u32) -> i32 {
     sys::event_wait_any(events, timeout)
+}
+
+/// Unscaled `TSEvent::WaitAny`: waits up to `timeout` real milliseconds, ignoring the harness time factor.
+pub fn wait_any_real(events: &[Ev], timeout: u32) -> i32 {
+    if timeout == 0 || timeout == u32::MAX {
+        return sys::event_wait_any(events, timeout);
+    }
+    let deadline = Instant::now() + Duration::from_millis(u64::from(timeout));
+    loop {
+        let now = Instant::now();
+        let Some(rem) = deadline.checked_duration_since(now) else {
+            return WAIT_ANY_TIMEOUT;
+        };
+        if rem.is_zero() {
+            return WAIT_ANY_TIMEOUT;
+        }
+        let rem_ms = rem.as_nanos().div_ceil(1_000_000).max(1);
+        let virtual_ms = match sys::sim_clock_scale() {
+            Some((num, den)) => {
+                let scaled = (rem_ms * u128::from(num)).div_ceil(u128::from(den));
+                scaled.clamp(1, u128::from(u32::MAX - 1)) as u32
+            }
+            None => rem_ms.min(u128::from(u32::MAX - 1)) as u32,
+        };
+        let r = sys::event_wait_any(events, virtual_ms);
+        if r != WAIT_ANY_TIMEOUT {
+            return r;
+        }
+    }
 }
 
 /// `SetPriority(PLAT_PRIORITY_TIME_CRITICAL)`
@@ -145,9 +194,14 @@ pub fn thread_priority(t: Thr) {
     sys::thread_set_priority(t, PRIORITY_TIME_CRITICAL);
 }
 
-/// `PlatSleep(ms)`
+/// `PlatSleep(ms)` (scaled sim clock).
 pub fn sleep(ms: u32) {
     sys::sleep_ms(ms)
+}
+
+/// Real-time sleep (`std::thread::sleep`), never scaled by the harness time factor.
+pub fn sleep_real(ms: u32) {
+    std::thread::sleep(Duration::from_millis(u64::from(ms)));
 }
 
 /// `SetName(name)`

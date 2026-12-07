@@ -58,8 +58,7 @@ use crt::{fread, fseek, ftell, fwrite};
 /// `stream` is an open C stream.
 unsafe fn get_word(stream: *mut c_void) -> c_int {
     let mut word = [0u8; 4];
-    // SAFETY: the caller's contract
-    if unsafe { fread(word.as_mut_ptr().cast(), 4, 1, stream) } == 1 {
+    if fread(word.as_mut_ptr().cast(), 4, 1, stream) == 1 {
         i32::from_le_bytes(word)
     } else {
         EOF
@@ -72,8 +71,7 @@ unsafe fn get_word(stream: *mut c_void) -> c_int {
 /// `stream` is an open C stream.
 unsafe fn put_word(word: c_int, stream: *mut c_void) {
     let bytes = word.to_le_bytes();
-    // SAFETY: the caller's contract
-    unsafe { fwrite(bytes.as_ptr().cast(), 4, 1, stream) };
+    fwrite(bytes.as_ptr().cast(), 4, 1, stream);
 }
 
 /// Surface queries and locking needed by image file load/save.
@@ -867,11 +865,9 @@ pub unsafe fn surf_save(surface: *mut c_void, file: *mut c_void, kind: u8) -> i3
 /// `file` is a live `FSFileSpec`; the outputs are writable.
 #[cfg(not(test))]
 pub unsafe fn surf_attributes(file: *mut c_void, kind: u8, width: *mut u32, height: *mut u32, depth: *mut u32) -> i32 {
-    // SAFETY: the caller's contract (the outputs start as the caller's values, as the C++'s array did)
-    let mut values = unsafe { [*width, *height, *depth] };
+    let mut values = [*width, *height, *depth];
     let result = image_file_attributes(&mut ee_base::fs::CppFile(file), kind, &mut values);
-    // SAFETY: as above
-    unsafe { (*width, *height, *depth) = (values[0], values[1], values[2]) };
+    (*width, *height, *depth) = (values[0], values[1], values[2]);
     result
 }
 

@@ -395,18 +395,7 @@ pub(crate) mod game {
         let [b, c] = args;
         match crate::units::uc_host_fwd::uc(stmt, class, unit, a, b, c, f) {
             Some(v) => v,
-            // SAFETY: live class and unit handles on the simulation thread; `f` is a valid 4-float buffer
-            None => unsafe {
-                (crate::host::game().ee_units_uc_host)(
-                    stmt,
-                    std::ptr::with_exposed_provenance_mut(class as usize),
-                    std::ptr::with_exposed_provenance_mut(unit as usize),
-                    a,
-                    b,
-                    c,
-                    f,
-                )
-            },
+            None => (crate::host::game().ee_units_uc_host)(stmt, class, unit, a, b, c, Some(f)),
         }
     }
 

@@ -656,7 +656,7 @@ fn with_complex<R>(unit: usize, default: R, f: impl FnOnce(&UnitView<'_>) -> R) 
 fn with_stats<R>(up: usize, default: R, f: impl FnOnce(&StatsView<'_>) -> R) -> R {
     let t = token();
     // SAFETY: a live class upgrade or NULL
-    match unsafe { StatsView::of(&t, up as u64) } {
+    match StatsView::of(&t, up as u64) {
         Some(s) => f(&s),
         None => default,
     }
@@ -665,8 +665,7 @@ fn with_stats<R>(up: usize, default: R, f: impl FnOnce(&StatsView<'_>) -> R) -> 
 /// The tech node `node`'s view handed to `f`.
 fn with_node<R>(node: usize, default: R, f: impl FnOnce(&NodeView<'_>) -> R) -> R {
     let t = token();
-    // SAFETY: a live tech node or NULL
-    match unsafe { NodeView::of(&t, node as u64) } {
+    match NodeView::of(&t, node as u64) {
         Some(n) => f(&n),
         None => default,
     }
@@ -799,12 +798,12 @@ pub(crate) fn mg_node_allowed(node: usize) -> bool {
 pub(crate) fn mg_player_observer(player: usize) -> bool {
     let t = token();
     // SAFETY: a live player or NULL
-    unsafe { PlayerView::of(&t, player as u64) }.is_some_and(|p| p.observer())
+    { PlayerView::of(&t, player as u64) }.is_some_and(|p| p.observer())
 }
 pub(crate) fn mg_player_jit_on(player: usize) -> bool {
     let t = token();
     // SAFETY: as above
-    unsafe { PlayerView::of(&t, player as u64) }.is_some_and(|p| p.player().fields.mJITManufacturing)
+    { PlayerView::of(&t, player as u64) }.is_some_and(|p| p.player().fields.mJITManufacturing)
 }
 
 /// `gWorld.mPlayers[gWorld.mCurrentPlayer]`'s saved numbers (NULL for none).
@@ -919,7 +918,7 @@ pub(crate) fn ghost_type(ghost: u32) -> u32 {
     let class = with_ghost(ghost, 0, |g| g.mUnitClass as usize);
     let t = token();
     // SAFETY: the ghost's class, a live unit class or NULL
-    unsafe { ClassView::of(&t, class as u64) }.map_or(0, |c| c.unit_type() as u32)
+    { ClassView::of(&t, class as u64) }.map_or(0, |c| c.unit_type() as u32)
 }
 
 /// `reinterpret_cast<const UIDbDataForms*>(data)->mFormID` (`uint32_t` of the `int32_t`).
@@ -1166,7 +1165,7 @@ pub(crate) fn sb_is_gate_fill(call: usize) -> bool {
 pub(crate) fn sbt_class_naval_building(class: usize) -> bool {
     let t = token();
     // SAFETY: the shim's contract: a live unit class or NULL
-    unsafe { ClassView::of(&t, class as u64) }
+    { ClassView::of(&t, class as u64) }
         .is_some_and(|c| c.category() == EEUnitCategory::kUnitCategoryNavalBuilding as u64)
 }
 /// The unit's class's improvement factor of the call's button's attribute (None past the factors or without one).

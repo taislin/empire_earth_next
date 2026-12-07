@@ -170,6 +170,30 @@ fn flat_button_clicks_hovers_and_probes() {
     ui.simulate([moved(mid), press()]);
     let pressed = check(&mut ui, "flat_button_pressed");
     assert_ne!(plain, pressed);
+
+    // Keyboard focus ring and Enter/Space activation
+    let key_press = |named: keyboard::key::Named| {
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(named),
+            modified_key: keyboard::Key::Named(named),
+            physical_key: keyboard::key::Physical::Unidentified(keyboard::key::NativeCode::Unidentified),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::empty(),
+            text: None,
+            repeat: false,
+        })
+    };
+    let mut unfocused: Simulator<'_, Msg, Theme, Cpu> = Simulator::with_size(Settings::default(), size, make());
+    unfocused.simulate([key_press(keyboard::key::Named::Enter)]);
+    assert_eq!(unfocused.into_messages().collect::<Vec<_>>(), vec![]);
+
+    let mut focused: Simulator<'_, Msg, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), size, make().focused(true));
+    let focused_hash = check(&mut focused, "flat_button_focused");
+    assert_ne!(plain, focused_hash);
+    assert_ne!(pressed, focused_hash);
+    focused.simulate([key_press(keyboard::key::Named::Enter), key_press(keyboard::key::Named::Space)]);
+    assert_eq!(focused.into_messages().collect::<Vec<_>>(), vec![Msg::Press, Msg::Press]);
 }
 
 #[test]

@@ -48,17 +48,19 @@ pub(crate) fn addr<T>(v: &T) -> usize {
 
 fn read_token() -> WorldRead {
     // SAFETY: tests construct live owned fixtures on the current thread
-    unsafe { WorldRead::begin() }
+    {
+        WorldRead::begin()
+    }
 }
 
 fn world_view<'t>(t: &'t WorldRead, w: &FakeWorld) -> WorldView<'t> {
     // SAFETY: `w` is a live boxed fake world
-    unsafe { WorldView::of(t, addr(w) as u64) }.unwrap()
+    { WorldView::of(t, addr(w) as u64) }.unwrap()
 }
 
 fn player_view<'t>(t: &'t WorldRead, p: &FakePlayer) -> PlayerView<'t> {
     // SAFETY: `p` is a live boxed fake player
-    unsafe { PlayerView::of(t, addr(p) as u64) }.unwrap()
+    { PlayerView::of(t, addr(p) as u64) }.unwrap()
 }
 
 /// A small world: player 1 with an EEUnit (a tree) and a complex unit carrying cargo, a 2 x 2 map with one tile
@@ -313,10 +315,10 @@ fn a_unit_view_reads_its_records_and_pointer_members() {
     assert_eq!((tree.resource_amount(), tree.resource_type(), tree.hidden_flags()), (300, 2, 0x10));
     assert!(tree.class().is_none() && tree.stats().is_none() && tree.complex_unit().is_none());
     // SAFETY: none
-    assert!(unsafe { UnitView::of(&t, 0) }.is_none());
+    assert!({ UnitView::of(&t, 0) }.is_none());
     // the class and stats views of their own handles
     // SAFETY: the fixture's
-    assert_eq!(unsafe { ClassView::of(&t, addr(&*f.class) as u64) }.map(|c| c.family()), Some(9));
+    assert_eq!({ ClassView::of(&t, addr(&*f.class) as u64) }.map(|c| c.family()), Some(9));
 }
 
 #[test]
@@ -385,9 +387,9 @@ fn players_world_map_and_tiles() {
     assert_eq!(on_tile, [Some(0x0100_0001), None]);
     assert_eq!(m.tile(1, 1).unwrap().units().count(), 0);
     // SAFETY: the fixture's
-    assert_eq!(unsafe { TileView::of(&t, f.tile_array[3] as u64) }.map(|t| t.terrain_type()), Some(3));
+    assert_eq!({ TileView::of(&t, f.tile_array[3] as u64) }.map(|t| t.terrain_type()), Some(3));
     // SAFETY: as above
-    assert_eq!(unsafe { MapView::of(&t, f.map_addr as u64) }.map(|m| m.size()), Some(2));
+    assert_eq!({ MapView::of(&t, f.map_addr as u64) }.map(|m| m.size()), Some(2));
 }
 
 /// FNV-1a 64 of the words, little-endian.
@@ -562,7 +564,7 @@ fn group_and_stats_links() {
     let group = GroupView::of(&t, empty as u64).unwrap();
     assert!(group.is_empty());
     assert_eq!(group.first_unit_handle(), 0);
-    let stats = unsafe { super::view::StatsView::of(&t, addr(&*s) as u64) }.unwrap();
+    let stats = { super::view::StatsView::of(&t, addr(&*s) as u64) }.unwrap();
     assert_eq!(stats.class_handle(), addr(&*class) as u64);
     assert_eq!(stats.class().unwrap().handle(), addr(&*class) as u64);
     assert_eq!(stats.button_handle(), 0x7700);

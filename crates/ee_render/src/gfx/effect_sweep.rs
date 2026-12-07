@@ -139,7 +139,7 @@ pub unsafe fn ee_gfx_effects_sweep(m: *mut EeGfxEffectManager) {
     (w.capture)(EeGfxCaptureOp::Exclusive, 1, std::ptr::null(), 0);
     let graphic = obj::world().unit_graphic;
     // SAFETY: the game's world, held by the caller
-    let (units, armed) = unsafe {
+    let (units, armed) = {
         let t = WorldRead::begin();
         let world = WorldView::global(&t).expect("the world");
         let mut units = [0u64; 2];
@@ -211,7 +211,7 @@ pub unsafe fn ee_gfx_effects_sweep(m: *mut EeGfxEffectManager) {
 unsafe fn sweep_case(m: *mut EeGfxEffectManager, kind: i32, entry: Entry, g: u64, row: u32, a: u64, b: u64) {
     let w = mgr::mworld();
     // SAFETY: the game's world; the units are placed
-    let (at, to, location) = unsafe {
+    let (at, to, location) = {
         let t = WorldRead::begin();
         let ua = UnitView::of(&t, a).expect("unit A");
         let ub = UnitView::of(&t, b).expect("unit B");

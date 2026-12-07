@@ -861,6 +861,28 @@ impl crate::gx::gx::Backend for WgpuBackend {
         });
     }
 
+    fn frame_targets(
+        &mut self,
+        target: SurfaceId,
+        depth: Option<SurfaceId>,
+        logical: (u32, u32),
+        draw: &mut dyn FnMut(&crate::renderer::FrameTargets<'_>),
+    ) {
+        let Some(core) = self.core.as_ref() else { return };
+        let Some(slot) = self.surfaces.get(target) else { return };
+        let (Some(texture), Some(view)) = (slot.texture.as_ref(), slot.target_view.as_ref()) else { return };
+        let depth = depth.and_then(|d| self.surfaces.get(d)).and_then(|s| s.target_view.as_ref());
+        draw(&crate::renderer::FrameTargets {
+            device: &core.device,
+            queue: &core.queue,
+            color: view,
+            color_format: texture.format(),
+            depth,
+            physical: (texture.width(), texture.height()),
+            logical,
+        });
+    }
+
     fn live(&self) -> gx::LiveCounts {
         let Some(core) = self.core.as_ref() else { return gx::LiveCounts::default() };
         let hal = core.device.get_internal_counters().hal;

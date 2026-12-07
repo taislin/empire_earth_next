@@ -204,12 +204,12 @@ impl CampaignPicker {
             Length::Fixed(panel_rect.height),
         ));
 
-        // Title (`pc_play_campaign_label`)
+        // Title (`pc_play_campaign_label`, `times_new_roman36_bold`)
         let title_rect = theme::scale_frac_rect(RECT_TITLE, size);
         let title = container(
             text(self.texts.title.clone())
-                .size(34.0 * sy)
-                .font(theme::sans(iced_core::font::Weight::Bold))
+                .size(36.0 * sy)
+                .font(theme::serif(iced_core::font::Weight::Bold))
                 .color(TITLE_COLOR),
         )
         .center_x(Length::Fill)

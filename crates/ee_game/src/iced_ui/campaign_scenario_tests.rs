@@ -1,0 +1,180 @@
+//! Unit tests (Levels 1–3) for the iced Campaign Scenario Select screen (form 33, `campaign_scenario_select_form`).
+
+use super::*;
+use iced_core::{Settings, Theme};
+use iced_test::simulator::Simulator;
+
+type Cpu = iced_tiny_skia::Renderer;
+
+const SIZE: Size = Size::new(1024.0, 768.0);
+
+struct FakeScenarioHost {
+    campaign_name: String,
+    scenarios: Vec<String>,
+    selected: u32,
+    description: String,
+    difficulty: u32,
+}
+
+impl ScenarioHost for FakeScenarioHost {
+    fn call(&mut self, _form: u32, op: u32, _a: u32, _b: u32, _c: u32, _d: u32) -> u32 {
+        match op {
+            EE_SCREENS_OP_FORM_LIST_COUNT => self.scenarios.len() as u32,
+            EE_SCREENS_OP_FORM_LIST_SELECTION => self.selected,
+            EE_SCREENS_GAME_DIFFICULTY => self.difficulty,
+            _ => 0,
+        }
+    }
+
+    fn text(&mut self, _form: u32, which: u32, arg: u32) -> Vec<u8> {
+        match which {
+            EE_SCREENS_TEXT_CS_CAMPAIGN_NAME => self.campaign_name.as_bytes().to_vec(),
+            EE_SCREENS_TEXT_CS_DESCRIPTION => self.description.as_bytes().to_vec(),
+            EE_SCREENS_TEXT_FORM_LIST_DATA => {
+                let line = (arg & 0xffff) as usize;
+                self.scenarios.get(line).map_or(Vec::new(), |s| s.as_bytes().to_vec())
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn put_text(&mut self, _form: u32, _which: u32, _arg: u32, _text: &[u8]) -> u32 {
+        0
+    }
+
+    fn string(&mut self, id: u32) -> Vec<u8> {
+        format!("S{id}").into_bytes()
+    }
+
+    fn combo_selection(&mut self, _form: u32, _control: u32) -> u32 {
+        self.difficulty
+    }
+}
+
+fn sample_snapshot(selected: Option<usize>, difficulty: usize) -> Snapshot {
+    Snapshot {
+        title: "Greek Campaign".into(),
+        select_label: "Select Scenario".into(),
+        intro_label: "Scenario Intro".into(),
+        difficulty_label: "Difficulty".into(),
+        start_label: "Start Game".into(),
+        back_label: "Back".into(),
+        no_description: "No description available.".into(),
+        scenarios: vec!["1. Early Hellas (Completed)".into(), "2. The Trojan War".into(), "3. Rise of Athens".into()],
+        selected_scenario: selected,
+        description: "Sail across the Aegean and besiege Troy.".into(),
+        difficulties: vec!["Easy".into(), "Medium".into(), "Hard".into()],
+        difficulty,
+    }
+}
+
+fn simulator(s: &CampaignScenarioScreen) -> Simulator<'_, Message, Theme, Cpu> {
+    Simulator::with_size(Settings::default(), SIZE, s.view::<Cpu>(SIZE))
+}
+
+// ---- Level 1: Logic
+
+#[test]
+fn update_handles_scenario_difficulty_start_and_back() {
+    theme::load_test_fonts();
+    let mut s = CampaignScenarioScreen::new(Assets::synthetic(), sample_snapshot(Some(0), 1));
+    assert_eq!(s.update(Message::SelectScenario(2)), Some(Action::SelectScenario(2)));
+    assert_eq!(s.selected_scenario(), Some(2));
+    assert_eq!(s.update(Message::SelectScenario(10)), None);
+
+    assert_eq!(s.update(Message::SelectDifficulty(2)), Some(Action::SelectDifficulty(2)));
+    assert_eq!(s.difficulty(), 2);
+
+    assert_eq!(s.update(Message::Start), Some(Action::Event(EE_SCREENS_CS_START)));
+    assert_eq!(s.update(Message::Back), Some(Action::Event(EE_SCREENS_CS_BACK)));
+}
+
+#[test]
+fn snapshot_read_populates_scenarios_and_difficulty() {
+    let mut host = FakeScenarioHost {
+        campaign_name: "English Campaign".into(),
+        scenarios: vec!["Mission 1".into(), "Mission 2".into()],
+        selected: 1,
+        description: "Hold the channel.".into(),
+        difficulty: 2,
+    };
+    let snap = Snapshot::read(&mut host);
+    assert_eq!(snap.title, "English Campaign");
+    assert_eq!(snap.select_label, "S7090");
+    assert_eq!(snap.intro_label, "S7098");
+    assert_eq!(snap.difficulty_label, "S30279");
+    assert_eq!(snap.start_label, "S7079");
+    assert_eq!(snap.back_label, "S7063");
+    assert_eq!(snap.scenarios, vec!["Mission 1", "Mission 2"]);
+    assert_eq!(snap.selected_scenario, Some(1));
+    assert_eq!(snap.description, "Hold the channel.");
+    assert_eq!(snap.difficulties, vec!["S30269", "S30248", "S30270"]);
+    assert_eq!(snap.difficulty, 2);
+}
+
+#[test]
+fn snapshot_read_uses_title_fallback_when_campaign_name_empty() {
+    let mut host = FakeScenarioHost {
+        campaign_name: String::new(),
+        scenarios: Vec::new(),
+        selected: 0,
+        description: String::new(),
+        difficulty: 0,
+    };
+    let snap = Snapshot::read(&mut host);
+    assert_eq!(snap.title, "S7056");
+    assert_eq!(snap.selected_scenario, None);
+}
+
+// ---- Level 2: Interaction
+
+#[test]
+fn scenario_click_buttons_and_probe_order_match_toolkit() {
+    theme::load_test_fonts();
+    let s = CampaignScenarioScreen::new(Assets::synthetic(), sample_snapshot(Some(1), 1));
+    let mut ui = simulator(&s);
+    ui.find("Greek Campaign").expect("title");
+    ui.find("Sail across the Aegean and besiege Troy.").expect("description");
+    ui.click("3. Rise of Athens").expect("scenario row");
+    ui.click("Start Game").expect("Start button");
+    ui.click("Back").expect("Back button");
+    let msgs: Vec<Message> = ui.into_messages().collect();
+    assert_eq!(msgs, vec![Message::SelectScenario(2), Message::Start, Message::Back]);
+
+    let mut renderer = Cpu::new(iced_core::Font::DEFAULT, iced_core::Pixels(16.0));
+    let found = ee_iced::probe::probe(s.view::<Cpu>(SIZE), SIZE, &mut renderer);
+    let keys: Vec<&str> = found.iter().map(|p| p.key).collect();
+    assert_eq!(keys, vec!["scenario_list", "difficulty", "start", "back"]);
+    assert_eq!(found[0].bounds, scenario_list_rect(SIZE));
+    assert_eq!(found[1].bounds, difficulty_combo_rect(SIZE));
+    assert_eq!(found[2].bounds, start_button_rect(SIZE));
+    assert_eq!(found[3].bounds, back_button_rect(SIZE));
+}
+
+// ---- Level 3: Pixels
+
+fn check(ui: &mut Simulator<'_, Message, Theme, Cpu>, name: &str) -> String {
+    let path = format!("{}/snapshots/{name}", env!("CARGO_MANIFEST_DIR"));
+    let snapshot = ui.snapshot(&Theme::Dark).expect("a snapshot");
+    assert!(
+        snapshot.matches_hash(&path).expect("the golden"),
+        "{name}: the pixels changed (snapshots/{name}-tiny-skia.sha256)"
+    );
+    std::fs::read_to_string(format!("{path}-tiny-skia.sha256")).expect("the golden")
+}
+
+#[test]
+fn pixels_default_and_hard_difficulty() {
+    theme::load_test_fonts();
+    let default = {
+        let s = CampaignScenarioScreen::new(Assets::synthetic(), sample_snapshot(Some(1), 1));
+        let mut ui = simulator(&s);
+        check(&mut ui, "campaign_scenario_default")
+    };
+    let hard = {
+        let s = CampaignScenarioScreen::new(Assets::synthetic(), sample_snapshot(Some(2), 2));
+        let mut ui = simulator(&s);
+        check(&mut ui, "campaign_scenario_hard")
+    };
+    assert_ne!(default, hard, "changing selection and difficulty should change pixels");
+}

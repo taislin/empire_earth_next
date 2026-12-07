@@ -546,7 +546,7 @@ pub(crate) fn world_plain(code: i32, object: u64, other: u64, args: &EeCombatWor
     let bits = |v: f32| u64::from(v.to_bits());
     let long = |v: i32| v as i64 as u64;
     // SAFETY: simulation-thread reads/calls on live unit/class/stats handles
-    unsafe {
+    {
         let k = || ClassView::of(&t, args[0] as u64);
         Some(match code {
             // units round 18: the ignored targets are a Rust-owned array of the unit's record (was a deque)

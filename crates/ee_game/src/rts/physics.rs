@@ -88,7 +88,7 @@ ee_base::cpp_shims! {
     fn ticks_to_process(ee_physics: usize) -> u32 = rust::ticks_to_process;
     fn sim_server() -> usize = rust::sim_server;
     fn sim_communications_tick(server: usize) = rust::sim_communications_tick;
-    fn after_tick_hook() -> Option<unsafe extern "C" fn()> = rust::after_tick_hook;
+    fn after_tick_hook() -> Option<fn()> = rust::after_tick_hook;
     fn cts_processed() -> u32 = rust::cts_processed;
     fn current_ct() -> u32 = rust::current_ct;
     fn debug_out(text: *const c_char) = rust::debug_out;
@@ -114,8 +114,7 @@ pub(crate) mod rust {
         core::ptr::with_exposed_provenance_mut(physics)
     }
     fn p<'a>(physics: usize) -> &'a mut EeRtsPhysicsFields {
-        // SAFETY: the live physics object's record.
-        unsafe { &mut *f(physics) }
+        pf(&mut ee_base::shim::ShimFfi, physics)
     }
     /// `gPhysicsThreadName` ("Physics")
     pub fn thread_name() -> *const c_char {
@@ -123,13 +122,11 @@ pub(crate) mod rust {
     }
     /// `mRandom.GetSeed()`
     pub fn random_seed(physics: usize) -> u32 {
-        // SAFETY: the live physics' generator
-        unsafe { (*random_of(physics)).seed }
+        random_ref(physics).seed
     }
     /// `mRandom.SetSeed(seed)`
     pub fn set_random_seed(physics: usize, seed: u32) {
-        // SAFETY: as random_seed
-        unsafe { (*random_of(physics)).seed = seed };
+        random_ref(physics).seed = seed;
     }
     /// `EEPhysics::Tick()`
     pub fn tick(physics: usize) {
@@ -224,13 +221,13 @@ pub(crate) mod rust {
     pub fn sim_communications_tick(server: usize) {
         ee_net::net::ffi_server::ee_net_sv_sim_communications_tick(server)
     }
-    pub fn after_tick_hook() -> Option<unsafe extern "C" fn()> {
+    pub fn after_tick_hook() -> Option<fn()> {
         let hook = crate::gamecpp::globals::get!(gPhysicsAfterTickHook);
         if hook.is_null() {
             None
         } else {
-            // SAFETY: the TEST ONLY hook EE-SIM set, a `void (*)(void)`
-            Some(unsafe { core::mem::transmute::<*mut c_void, unsafe extern "C" fn()>(hook) })
+            // SAFETY: the TEST ONLY hook EE-SIM set, a `fn()`
+            Some(unsafe { core::mem::transmute::<*mut c_void, fn()>(hook) })
         }
     }
     pub fn cts_processed() -> u32 {
@@ -328,10 +325,14 @@ pub fn random_of(physics: usize) -> *mut ee_base::random::EeURandom {
     (physics + core::mem::offset_of!(crate::physics::EePhysicsObject, random)) as *mut ee_base::random::EeURandom
 }
 
+fn random_ref<'a>(physics: usize) -> &'a mut ee_base::random::EeURandom {
+    // SAFETY: the live physics' generator
+    unsafe { &mut *random_of(physics) }
+}
+
 /// `mRandom.Generate()` (was EEPhysics.cpp's `ee_rtsphyscpp_random`).
 pub fn random(physics: usize) -> f32 {
-    // SAFETY: the live physics' generator
-    unsafe { ee_base::random::ee_urandom_generate(random_of(physics)) }
+    random_ref(physics).generate()
 }
 
 pub fn server_queue_push(physics: usize, message: usize) {
@@ -641,8 +642,7 @@ pub fn main_loop<C: PhysicsCpp, P: PhysicsPlat>(c: &mut C, p: &mut P, physics: u
                 c.lock(physics);
                 tick_once(c, physics);
                 if let Some(hook) = c.after_tick_hook() {
-                    // SAFETY: the TEST ONLY hook EE-SIM set
-                    unsafe { hook() };
+                    hook();
                 }
                 let more = c.ticks_to_process(ee) > 0 && running(c) && !stop(c);
                 if !more {
@@ -696,11 +696,11 @@ pub fn main_loop<C: PhysicsCpp, P: PhysicsPlat>(c: &mut C, p: &mut P, physics: u
                     set_owed(c, 1);
                 }
             }
-            if owed(c) > 0 && running(c) {
+            if owed(c) > 0 && running(c) && !test_halted() {
                 tick_once(c, physics);
                 let next = owed(c).wrapping_sub(1);
                 set_owed(c, next);
-                if owed(c) > 0 && running(c) {
+                if owed(c) > 0 && running(c) && !test_halted() {
                     tick_once(c, physics);
                     let next = owed(c).wrapping_sub(1);
                     set_owed(c, next);
@@ -718,77 +718,101 @@ pub fn main_loop<C: PhysicsCpp, P: PhysicsPlat>(c: &mut C, p: &mut P, physics: u
     0
 }
 
+/// TEST ONLY: the reference scenes' halt (fixture `halt`, [`crate::fixture::scene`]): no tick while it holds.
+#[cfg(not(test))]
+fn test_halted() -> bool {
+    crate::fixture::scene::physics_held()
+}
+#[cfg(test)]
+fn test_halted() -> bool {
+    false
+}
+
 /// The platform calls on the Rust objects themselves.
 #[cfg(not(test))]
 pub struct Plat;
 
 #[cfg(not(test))]
+impl Plat {
+    fn event(event: *mut c_void) -> &'static ee_base::ts::EeTsEvent {
+        // SAFETY: live event created by `event_new`
+        unsafe { &*(event as *const ee_base::ts::EeTsEvent) }
+    }
+    fn section(section: *mut c_void) -> &'static ee_base::ts::EeTsSection {
+        // SAFETY: live section created by `section_new`
+        unsafe { &*(section as *const ee_base::ts::EeTsSection) }
+    }
+    fn thread(thread: *mut c_void) -> &'static ee_base::ts::EeTsThread {
+        // SAFETY: live thread created by `thread_new`
+        unsafe { &*(thread as *const ee_base::ts::EeTsThread) }
+    }
+}
+
+#[cfg(not(test))]
 impl PhysicsPlat for Plat {
     fn event_new(&mut self, slot: &mut *mut c_void, manual: bool) -> i32 {
-        // SAFETY: the C++ object's event slot
-        unsafe { ee_base::ts::ee_ts_event_new(core::ptr::from_mut(slot).cast(), manual) }
+        match ee_base::ts::EeTsEvent::create(&ee_base::ts::PlatHost, manual) {
+            Ok(ev) => {
+                *slot = Box::into_raw(ev).cast();
+                OK
+            }
+            Err(code) => code,
+        }
     }
     fn event_free(&mut self, event: *mut c_void) {
         // SAFETY: an event the constructor made
         unsafe { ee_base::ts::ee_ts_event_free(event.cast()) }
     }
     fn event_set(&mut self, event: *mut c_void) {
-        // SAFETY: a live event
-        unsafe { ee_base::ts::ee_ts_event_set(event.cast()) };
+        Self::event(event).set(&ee_base::ts::PlatHost);
     }
     fn event_clear(&mut self, event: *mut c_void) {
-        // SAFETY: a live event
-        unsafe { ee_base::ts::ee_ts_event_clear(event.cast()) };
+        Self::event(event).clear(&ee_base::ts::PlatHost);
     }
     fn event_wait(&mut self, event: *mut c_void, timeout: u32) -> i32 {
-        // SAFETY: a live event
-        unsafe { ee_base::ts::ee_ts_event_wait(event.cast(), timeout) }
+        Self::event(event).wait(&ee_base::ts::PlatHost, timeout)
     }
     fn section_new(&mut self, slot: &mut *mut c_void) {
         *slot = ee_base::ts::ee_ts_section_new().cast();
     }
     fn section_enter(&mut self, section: *mut c_void) {
-        // SAFETY: a live section
-        unsafe { ee_base::ts::ee_ts_section_enter(section.cast()) }
+        Self::section(section).enter(&ee_base::ts::PlatHost);
     }
     fn section_leave(&mut self, section: *mut c_void) {
-        // SAFETY: a live section
-        unsafe { ee_base::ts::ee_ts_section_leave(section.cast()) }
+        Self::section(section).leave(&ee_base::ts::PlatHost);
     }
     fn section_free(&mut self, section: *mut c_void) {
         // SAFETY: the constructor's section
         unsafe { ee_base::ts::ee_ts_section_free(section.cast()) }
     }
     fn thread_new(&mut self, slot: &mut *mut c_void, parameter: usize) -> i32 {
-        // SAFETY: the C++ object's thread slot; the thread's parameter is the object
-        unsafe {
-            ee_base::ts::ee_ts_thread_new(
-                core::ptr::from_mut(slot).cast(),
-                Some(ee_rts_physics_main),
-                parameter as *mut c_void,
-                0,
-                false,
-            )
-        }
+        // SAFETY: `slot` is the physics object's `mThread`, written before the OS thread starts
+        let out = unsafe { &mut *(core::ptr::from_mut(slot) as *mut *mut ee_base::ts::EeTsThread) };
+        ee_base::ts::SCHEDULER.create_rust_thread_into(
+            &ee_base::ts::PlatHost,
+            out,
+            ee_rts_physics_main,
+            parameter as *mut c_void,
+            0,
+            false,
+        )
     }
     fn thread_free(&mut self, thread: *mut c_void) {
-        // SAFETY: the constructor's thread
-        unsafe { ee_base::ts::ee_ts_thread_free(thread.cast()) };
+        ee_base::ts::SCHEDULER.destroy_thread(&ee_base::ts::PlatHost, thread.cast());
     }
     fn thread_set_priority(&mut self, thread: *mut c_void, priority: i32) -> i32 {
-        // SAFETY: a live thread
-        unsafe { ee_base::ts::ee_ts_thread_set_priority(thread.cast(), priority) }
+        Self::thread(thread).set_priority(&ee_base::ts::PlatHost, priority)
     }
-    fn thread_set_name(&mut self, thread: *mut c_void, name: *const c_char) {
-        // SAFETY: a live thread, a C string
-        unsafe { ee_base::ts::ee_ts_thread_set_name(thread.cast(), name) }
+    fn thread_set_name(&mut self, thread: *mut c_void, _name: *const c_char) {
+        Self::thread(thread).set_name(b"Physics");
     }
     fn thread_receive(&mut self, thread: *mut c_void, message: &mut u32, first: &mut usize, second: &mut usize) -> i32 {
-        let (mut a, mut b) = (core::ptr::null_mut::<c_void>(), core::ptr::null_mut::<c_void>());
-        // SAFETY: a live thread
-        let r = unsafe { ee_base::ts::ee_ts_thread_receive(thread.cast(), message, &mut a, &mut b) };
-        *first = a as usize;
-        *second = b as usize;
+        let (r, taken) = Self::thread(thread).receive(&ee_base::ts::PlatHost, &ee_base::ts::SCHEDULER);
+        if let Some(m) = taken {
+            *message = m.message;
+            *first = m.parameter1 as usize;
+            *second = m.parameter2 as usize;
+        }
         r
     }
     fn timer_stop(&mut self, timer: *mut c_void) {
@@ -804,12 +828,7 @@ impl PhysicsPlat for Plat {
         ee_base::time::timer_set_type(ee_base::time::TimerId(timer as usize), kind);
     }
     fn timer_set_event(&mut self, timer: *mut c_void, event: *mut c_void) {
-        // SAFETY: TMTimer::SetEvent hands the event's platform handle
-        let handle = if event.is_null() {
-            core::ptr::null_mut()
-        } else {
-            unsafe { ee_base::ts::ee_ts_event_handle(event.cast()) }
-        };
+        let handle = if event.is_null() { core::ptr::null_mut() } else { Self::event(event).handle() };
         ee_base::time::timer_set_event(ee_base::time::TimerId(timer as usize), handle.cast());
     }
     fn fp_precision53(&mut self) {
@@ -837,8 +856,7 @@ impl PhysicsPlat for Plat {
     }
     fn sim_after_tick(&mut self) {
         if let Some(f) = ee_base::plat_core::sim::gPlatSimAfterTick.get() {
-            // SAFETY: the simulation driver's hook
-            unsafe { f() };
+            f();
         }
     }
     fn verify(&mut self, ok: bool, line: u32, expression: &'static [u8]) {
@@ -877,7 +895,7 @@ pub fn physics_destruct(physics: usize) {
 /// # Safety
 /// `physics` is the live `RTSPhysics*`.
 #[cfg(not(test))]
-pub unsafe extern "C" fn ee_rts_physics_main(physics: *mut c_void) -> u32 {
+pub unsafe fn ee_rts_physics_main(physics: *mut c_void) -> u32 {
     main_loop(&mut Ffi, &mut Plat, physics as usize)
 }
 
@@ -1222,7 +1240,7 @@ mod tests {
             ticks_to_process(ee_physics: usize) -> u32;
             sim_server() -> usize;
             sim_communications_tick(server: usize);
-            after_tick_hook() -> Option<unsafe extern "C" fn()>;
+            after_tick_hook() -> Option<fn()>;
             cts_processed() -> u32;
             current_ct() -> u32;
             debug_out(text: *const c_char);

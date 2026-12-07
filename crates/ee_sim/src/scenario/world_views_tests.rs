@@ -52,8 +52,12 @@ fn ask(f: &Fixture, unit: usize, op: u32, a: [i64; 6]) -> Option<i64> {
     let look =
         Look { f, effect: EeScenarioEffectFields { mTechnology: -3, mTaskArea: 0xffff_fff0, ..Default::default() } };
     let mut ctx = EeScenarioHostContext { unit: unit as *mut c_void, ..Default::default() };
-    // SAFETY: the fixture's objects live through the call
-    unsafe { answer(&mut ctx as *mut EeScenarioHostContext as *mut c_void, op, &a, &look) }
+    answer(
+        crate::scenario::host::ScenarioHostCtx::from_ptr((&mut ctx as *mut EeScenarioHostContext).cast::<c_void>()),
+        op,
+        &a,
+        &look,
+    )
 }
 
 const SOLDIER: i64 = 0x0100_0002;
@@ -180,9 +184,9 @@ fn a_player_s_index_is_the_last_slot_holding_it() {
     f.world.rts.mPlayers[0] = p as *mut _;
     let _guard = with_test_world_offsets(fake_world_offsets(0));
     // SAFETY: the fixture lives
-    let t = unsafe { WorldRead::begin() };
+    let t = { WorldRead::begin() };
     // SAFETY: as above
-    let w = unsafe { WorldView::of(&t, addr(&*f.world) as u64) }.unwrap();
+    let w = { WorldView::of(&t, addr(&*f.world) as u64) }.unwrap();
     assert_eq!(player_index(&w, p), 1);
     assert_eq!(player_index(&w, 0x10), -1);
 }

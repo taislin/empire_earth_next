@@ -209,7 +209,7 @@ pub(crate) fn color(m: EeGfxModel, c: EeGfxColor) {
 /// `GetMaterial(0)->SetOpacity(opacity)`.
 pub(crate) fn material_opacity(m: EeGfxModel, opacity: f32) {
     // SAFETY: a live material
-    unsafe { ee_ge_mat_set_opacity(material(m, 0), opacity) }
+    unsafe { ee_ge_mat_set_opacity(&mut *material(m, 0), opacity) }
 }
 
 /// Material 0's ranges: polygons from 0 (LOD 0), vertices from 0.
@@ -373,7 +373,7 @@ fn frame_count(t: EeGfxModel) -> u32 {
 
 fn frame_texture(t: EeGfxModel, frame: u32) -> EeGfxModel {
     // SAFETY: a live texture
-    unsafe { ee_ge_tex_frame_texture(texture(t), frame) }
+    unsafe { ee_ge_tex_frame_texture(&*texture(t), frame) }
 }
 
 fn texture_index(mat: *mut EeGeMat) -> u32 {

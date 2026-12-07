@@ -6,17 +6,19 @@ use crate::app::capture;
 use crate::combat::geometry::EeCombatWeaponIn;
 use crate::combat::*;
 
-/// The bytes of a plain record.
-///
-/// # Safety
-/// `value` points to `size` readable bytes (or `size` is 0).
-unsafe fn bytes<'a>(value: *const u8, size: usize) -> &'a [u8] {
-    if size == 0 || value.is_null() {
+/// The raw bytes of a plain-data slice (all 4-byte fields, no padding).
+fn slice_bytes<T>(values: &[T]) -> &[u8] {
+    let len = std::mem::size_of_val(values);
+    if len == 0 {
         &[]
     } else {
-        // SAFETY: the caller's contract
-        std::slice::from_raw_parts(value, size)
+        // SAFETY: `values` is a valid slice of plain 4-byte-field records
+        unsafe { std::slice::from_raw_parts(values.as_ptr().cast(), len) }
     }
+}
+
+fn bytes_of<T>(value: &T) -> &[u8] {
+    slice_bytes(std::slice::from_ref(value))
 }
 
 /// A record's payload: the input's bytes, the chain's (may be empty), the output's.
@@ -32,13 +34,7 @@ fn record<I, O>(name: &[u8; 4], input: &I, output: &O) {
     if !capture::ee_app_capture_active() {
         return;
     }
-    // SAFETY: plain records of 4-byte fields
-    let (i, o) = unsafe {
-        (
-            bytes(core::ptr::from_ref(input).cast(), std::mem::size_of::<I>()),
-            bytes(core::ptr::from_ref(output).cast(), std::mem::size_of::<O>()),
-        )
-    };
+    let (i, o) = (bytes_of(input), bytes_of(output));
     capture::commit(u32::from_le_bytes(*name), &payload(i, &[], o));
 }
 
@@ -71,14 +67,7 @@ pub fn effect_weapon_point(site: i32, input: &EeCombatWeaponIn, chain: &[[f32; 1
     if !capture::ee_app_capture_active() {
         return;
     }
-    // SAFETY: plain records of 4-byte fields
-    let (i, c, o) = unsafe {
-        (
-            bytes(core::ptr::from_ref(input).cast(), std::mem::size_of::<EeCombatWeaponIn>()),
-            bytes(chain_slice.as_ptr().cast(), chain_slice.len() * 64),
-            bytes(out.as_ptr().cast(), 12),
-        )
-    };
+    let (i, c, o) = (bytes_of(input), slice_bytes(chain_slice), slice_bytes(out));
     capture::commit(u32::from_le_bytes(*b"CBEW"), &payload(&site.to_le_bytes(), &payload(i, c, &[]), o));
 }
 
@@ -198,11 +187,9 @@ mod tests {
 
     #[test]
     fn bytes_of_nothing_are_empty() {
-        // SAFETY: no byte is read
-        assert!(unsafe { bytes(std::ptr::null(), 4) }.is_empty());
+        assert!(slice_bytes::<u32>(&[]).is_empty());
         let v = 0x0403_0201u32;
-        // SAFETY: four bytes of v
-        assert_eq!(unsafe { bytes(core::ptr::from_ref(&v).cast(), 4) }, &[1, 2, 3, 4]);
+        assert_eq!(bytes_of(&v), &[1, 2, 3, 4]);
     }
 
     #[test]

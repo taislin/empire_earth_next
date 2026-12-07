@@ -49,6 +49,14 @@ pub fn quantized_vector(v: GeVector) -> Option<&'static GeVector> {
     }
 }
 
+/// The table index of a vector `quantized_vector` returned (`None` for the shared zero vector or any other vector).
+pub fn quantized_table_index(q: &GeVector) -> Option<usize> {
+    let table = QUANT_TABLE.get()?;
+    let offset = std::ptr::from_ref(q).addr().wrapping_sub(table.as_ptr().addr());
+    let index = offset / std::mem::size_of::<GeVector>();
+    (index < table.len() && offset % std::mem::size_of::<GeVector>() == 0).then_some(index)
+}
+
 // ---- GETransformation ----
 
 /// `GETransformation::SetOrientation{PRY,PYR,RPY,RYP,YPR,YRP}` (`order` 0..5 in that order).

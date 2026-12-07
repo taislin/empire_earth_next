@@ -82,7 +82,7 @@ pub fn ee_ge_draw2d_init(exec: EeGeDraw2DExecFn, vertex_host: EeGeDraw2DVertexHo
 
 /// `rasterizer` (a `GERasterizer*`) draws through `dx7` (its `EeDx7Rasterizer*`); null `dx7` forgets it (the
 /// rasterizer's destructor).
-pub unsafe fn ee_ge_draw2d_direct(rasterizer: *mut c_void, dx7: *mut c_void) {
+pub fn ee_ge_draw2d_direct(rasterizer: *mut c_void, dx7: *mut c_void) {
     let mut d = DIRECT.lock().unwrap_or_else(|e| e.into_inner());
     if dx7.is_null() {
         d.remove(&(rasterizer as usize));
@@ -466,9 +466,9 @@ mod tests {
 
     #[test]
     fn direct_registry_adds_and_forgets() {
-        unsafe { ee_ge_draw2d_direct(0x5000 as *mut c_void, 0x6000 as *mut c_void) };
+        ee_ge_draw2d_direct(0x5000 as *mut c_void, 0x6000 as *mut c_void);
         assert_eq!(direct_of(0x5000), 0x6000);
-        unsafe { ee_ge_draw2d_direct(0x5000 as *mut c_void, core::ptr::null_mut()) };
+        ee_ge_draw2d_direct(0x5000 as *mut c_void, core::ptr::null_mut());
         assert_eq!(direct_of(0x5000), 0);
     }
 }

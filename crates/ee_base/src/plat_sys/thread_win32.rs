@@ -36,7 +36,7 @@ pub struct PlatThread {
     _opaque: u8,
 }
 
-pub type PlatThreadMain = unsafe extern "C" fn(parameter: *mut c_void) -> u32;
+pub type PlatThreadMain = unsafe fn(parameter: *mut c_void) -> u32;
 
 fn event_handle(event: *mut PlatEvent) -> HANDLE {
     event.cast()
@@ -46,12 +46,18 @@ fn thread_handle(thread: *mut PlatThread) -> HANDLE {
     thread.cast()
 }
 
-pub unsafe fn PlatGetLastError() -> u32 {
-    GetLastError()
+pub fn PlatGetLastError() -> u32 {
+    // SAFETY: reads thread-local Win32 error state.
+    unsafe { GetLastError() }
+}
+
+pub fn current_thread_id() -> u32 {
+    // SAFETY: reads calling thread id.
+    unsafe { GetCurrentThreadId() }
 }
 
 pub unsafe fn PlatCurrentThreadId() -> u32 {
-    GetCurrentThreadId()
+    current_thread_id()
 }
 
 pub unsafe fn PlatMutexCreate() -> *mut PlatMutex {
@@ -82,8 +88,13 @@ pub unsafe fn PlatMutexTryLock(mutex: *mut PlatMutex) -> i32 {
     (TryEnterCriticalSection(&raw mut (*mutex).section) != 0) as i32
 }
 
+pub fn event_create(manual_reset: bool, initially_set: bool) -> *mut PlatEvent {
+    // SAFETY: null security attributes and unnamed event.
+    unsafe { CreateEventA(null(), i32::from(manual_reset), i32::from(initially_set), null()).cast() }
+}
+
 pub unsafe fn PlatEventCreate(manual_reset: i32, initially_set: i32) -> *mut PlatEvent {
-    CreateEventA(null(), (manual_reset != 0) as i32, (initially_set != 0) as i32, null()).cast()
+    event_create(manual_reset != 0, initially_set != 0)
 }
 
 pub unsafe fn PlatEventDestroy(event: *mut PlatEvent) {
@@ -181,19 +192,22 @@ pub unsafe fn PlatThreadCreate(
     handle.cast()
 }
 
-pub unsafe fn PlatThreadOpenCurrent() -> *mut PlatThread {
+pub fn thread_open_current() -> *mut PlatThread {
     let mut thread: HANDLE = null_mut();
-    if DuplicateHandle(
-        GetCurrentProcess(),
-        GetCurrentThread(),
-        GetCurrentProcess(),
-        &mut thread,
-        THREAD_ALL_ACCESS,
-        0,
-        DUPLICATE_SAME_ACCESS,
-    ) == 0
-    {
-        return null_mut();
+    // SAFETY: duplicates the current thread pseudo-handle into `thread`.
+    unsafe {
+        if DuplicateHandle(
+            GetCurrentProcess(),
+            GetCurrentThread(),
+            GetCurrentProcess(),
+            &mut thread,
+            THREAD_ALL_ACCESS,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        ) == 0
+        {
+            return null_mut();
+        }
     }
     thread.cast()
 }

@@ -27,27 +27,34 @@ pub struct PlatMutex {
     mutex: libc::pthread_mutex_t,
 }
 
-pub type PlatThreadMain = unsafe extern "C" fn(parameter: *mut c_void) -> u32;
+pub type PlatThreadMain = unsafe fn(parameter: *mut c_void) -> u32;
 
-pub unsafe fn PlatGetLastError() -> u32 {
+pub fn PlatGetLastError() -> u32 {
     last_error::get()
 }
 
-pub unsafe fn PlatCurrentThreadId() -> u32 {
+pub fn current_thread_id() -> u32 {
     #[cfg(target_os = "linux")]
     {
-        libc::syscall(libc::SYS_gettid) as u32
+        // SAFETY: `SYS_gettid` takes no pointers.
+        unsafe { libc::syscall(libc::SYS_gettid) as u32 }
     }
     #[cfg(target_vendor = "apple")]
     {
         let mut id = 0u64;
-        libc::pthread_threadid_np(libc::pthread_self(), &mut id);
+        // SAFETY: `id` is a valid local `u64`.
+        unsafe { libc::pthread_threadid_np(libc::pthread_self(), &mut id) };
         id as u32
     }
     #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
     {
-        libc::pthread_self() as usize as u32
+        // SAFETY: `pthread_self` takes no pointers.
+        unsafe { libc::pthread_self() as usize as u32 }
     }
+}
+
+pub unsafe fn PlatCurrentThreadId() -> u32 {
+    current_thread_id()
 }
 
 pub unsafe fn PlatMutexCreate() -> *mut PlatMutex {
@@ -98,8 +105,12 @@ pub struct PlatEvent {
 
 static EVENTS: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
 
+pub fn event_create(manual_reset: bool, initially_set: bool) -> *mut PlatEvent {
+    try_box(PlatEvent { manual_reset, set: initially_set })
+}
+
 pub unsafe fn PlatEventCreate(manual_reset: i32, initially_set: i32) -> *mut PlatEvent {
-    try_box(PlatEvent { manual_reset: manual_reset != 0, set: initially_set != 0 })
+    event_create(manual_reset != 0, initially_set != 0)
 }
 
 pub unsafe fn PlatEventDestroy(event: *mut PlatEvent) {
@@ -317,18 +328,18 @@ pub unsafe fn PlatThreadCreate(
     Arc::into_raw(thread).cast_mut()
 }
 
-pub unsafe fn PlatThreadOpenCurrent() -> *mut PlatThread {
+pub fn thread_open_current() -> *mut PlatThread {
     let mut current = CURRENT_THREAD.with(Cell::get);
     if current.is_null() {
         // a thread not started here (the main thread): a record that lives as long as the thread
-        let done = PlatEventCreate(1, 0);
+        let done = event_create(true, false);
         let thread = Arc::new(PlatThread {
             state: Mutex::new(ThreadState {
                 start_gate: 0,
                 running: true,
                 exit_code: PLAT_THREAD_STILL_ACTIVE,
                 priority: PLAT_PRIORITY_NORMAL,
-                thread_id: PlatCurrentThreadId(),
+                thread_id: current_thread_id(),
             }),
             start_cond: Condvar::new(),
             done: done as usize,
@@ -337,7 +348,8 @@ pub unsafe fn PlatThreadOpenCurrent() -> *mut PlatThread {
         CURRENT_THREAD.with(|c| c.set(raw)); // the thread's own reference (never released: such threads do not end here)
         current = raw;
     }
-    Arc::increment_strong_count(current);
+    // SAFETY: `current` is a live `Arc<PlatThread>` pointer owned by `CURRENT_THREAD`.
+    unsafe { Arc::increment_strong_count(current) };
     current
 }
 

@@ -10,8 +10,8 @@ use iced_core::overlay;
 use iced_core::widget::tree::{self, Tree};
 use iced_core::widget::{Operation, Widget};
 use iced_core::{
-    alignment, image, mouse, renderer, text, Background, Border, Color, Element, Event, Font, Length, Pixels, Point,
-    Rectangle, Shell, Size, Vector,
+    alignment, image, keyboard, mouse, renderer, text, Background, Border, Color, Element, Event, Font, Length, Pixels,
+    Point, Rectangle, Shell, Size, Vector,
 };
 
 use crate::probe::ProbeTag;
@@ -35,19 +35,20 @@ pub struct PanelSkin {
 }
 
 impl PanelSkin {
-    /// Cuts `EEGenericBack.png` (64 x 64) into edges and corners matching `screens::frame`.
+    /// Cuts `EEGenericBack.png` (64 x 64, or 2x/4x upscaled multiples) into edges and corners matching `screens::frame`.
     pub fn cut(texture: &Rgba) -> PanelSkin {
-        let edge_l = texture.cut(57..64, 0..64);
+        let s = if texture.width >= 64 && texture.width.is_multiple_of(64) { texture.width / 64 } else { 1 };
+        let edge_l = texture.cut(57 * s..64 * s, 0..64 * s);
         let edge_r = edge_l.flip_h();
-        let edge_t = edge_l.rotate_cw();
-        let edge_b = edge_t.flip_v();
+        let edge_b = edge_l.rotate_cw();
+        let edge_t = edge_b.flip_v();
 
-        let sc_tl = texture.cut(49..56, 0..7);
+        let sc_tl = texture.cut(49 * s..56 * s, 0..7 * s);
         let sc_bl = sc_tl.flip_v();
         let sc_br = sc_bl.flip_h();
         let sc_tr = sc_tl.flip_h();
 
-        let lc_tl = texture.cut(0..28, 0..38);
+        let lc_tl = texture.cut(0..28 * s, 0..38 * s);
         let lc_bl = lc_tl.flip_v();
         let lc_br = lc_bl.flip_h();
         let lc_tr = lc_tl.flip_h();
@@ -107,21 +108,20 @@ impl<M, R: crate::UiRenderer> Widget<M, iced_core::Theme, R> for SkinnedPanel {
         _cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        let b = layout.bounds();
+        let raw = layout.bounds();
+        let x0 = raw.x.round();
+        let y0 = raw.y.round();
+        let x1 = (raw.x + raw.width).round();
+        let y1 = (raw.y + raw.height).round();
+        let b = Rectangle { x: x0, y: y0, width: (x1 - x0).max(0.0), height: (y1 - y0).max(0.0) };
         let (sx, sy) = (self.scale_x, self.scale_y);
         let ew = (7.0 * sx).round().max(1.0);
         let eh = (7.0 * sy).round().max(1.0);
 
-        // Translucent dark interior inside the border
-        let inner = Rectangle {
-            x: b.x + ew * 0.5,
-            y: b.y + eh * 0.5,
-            width: (b.width - ew).max(0.0),
-            height: (b.height - eh).max(0.0),
-        };
+        // Translucent dark interior matching `EEUIBGenericBackground::DrawBackground` (`frame.rs`)
         if self.fill.a > 0.0 {
             renderer.fill_quad(
-                renderer::Quad { bounds: inner, border: Border::default(), ..renderer::Quad::default() },
+                renderer::Quad { bounds: b, border: Border::default(), ..renderer::Quad::default() },
                 Background::Color(self.fill),
             );
         }
@@ -371,6 +371,49 @@ impl<'a, M: Clone + 'a, R: crate::UiRenderer + 'a> From<SkinnedToggle<'a, M>> fo
 // FlatButton (Framed dark translucent button: OK, Reset Defaults, Cancel, Test Sound Volume)
 // =====================================================================================================================
 
+/// Standard Empire Earth 3D bevel border colours (`UIControl::SetBorderColors` in `startup.rs`).
+pub const DARK_BEVEL: Color = Color::from_rgb(0.34765625, 0.39453125, 0.390625);
+pub const LIGHT_BEVEL: Color = Color::from_rgb(0.69140625, 0.76171875, 0.7578125);
+
+/// Snaps a rectangle's four edges to whole pixels to prevent subpixel border bleed.
+fn snap_rect(r: Rectangle) -> Rectangle {
+    let x0 = r.x.round();
+    let y0 = r.y.round();
+    let x1 = (r.x + r.width).round();
+    let y1 = (r.y + r.height).round();
+    Rectangle { x: x0, y: y0, width: (x1 - x0).max(0.0), height: (y1 - y0).max(0.0) }
+}
+
+/// Draws a toolkit-style 3D bevelled border (`UIControl::DrawBorder`, `ee_ui/src/draw.rs`).
+/// `raised`: top/left light and bottom/right dark; `!raised` (sunken): top/left dark and bottom/right light.
+pub fn draw_bevel_border<R: crate::UiRenderer>(renderer: &mut R, bounds: Rectangle, thickness: f32, raised: bool) {
+    let bounds = snap_rect(bounds);
+    let t = thickness.round().max(1.0);
+    let (tl, br) = if raised { (LIGHT_BEVEL, DARK_BEVEL) } else { (DARK_BEVEL, LIGHT_BEVEL) };
+    let mut quad = |r: Rectangle, color: Color| {
+        renderer.fill_quad(
+            renderer::Quad { bounds: r, border: Border::default(), ..renderer::Quad::default() },
+            Background::Color(color),
+        );
+    };
+    // Top
+    quad(Rectangle { x: bounds.x, y: bounds.y, width: bounds.width, height: t }, tl);
+    // Left
+    quad(Rectangle { x: bounds.x, y: bounds.y + t, width: t, height: (bounds.height - t).max(0.0) }, tl);
+    // Bottom
+    quad(Rectangle { x: bounds.x, y: bounds.y + bounds.height - t, width: bounds.width, height: t }, br);
+    // Right
+    quad(
+        Rectangle {
+            x: bounds.x + bounds.width - t,
+            y: bounds.y + t,
+            width: t,
+            height: (bounds.height - 2.0 * t).max(0.0),
+        },
+        br,
+    );
+}
+
 /// Look of a framed dark translucent button (`UIButton` without texture).
 #[derive(Clone, Debug)]
 pub struct FlatButtonSkin {
@@ -394,13 +437,20 @@ pub struct FlatButton<'a, M> {
     skin: FlatButtonSkin,
     key: &'static str,
     label: String,
+    focused: bool,
     on_press: Option<M>,
     on_hover: Option<Box<dyn Fn(bool) -> M + 'a>>,
 }
 
 impl<'a, M: Clone> FlatButton<'a, M> {
     pub fn new(skin: FlatButtonSkin, key: &'static str, label: impl Into<String>) -> Self {
-        FlatButton { skin, key, label: label.into(), on_press: None, on_hover: None }
+        FlatButton { skin, key, label: label.into(), focused: false, on_press: None, on_hover: None }
+    }
+
+    /// Highlights the button with a keyboard focus ring (`mFocusedLine*`) and enables Enter/Space activation.
+    pub fn focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
+        self
     }
 
     pub fn on_press(mut self, message: M) -> Self {
@@ -470,6 +520,15 @@ impl<M: Clone, R: crate::UiRenderer> Widget<M, iced_core::Theme, R> for FlatButt
                 }
                 shell.capture_event();
             }
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(keyboard::key::Named::Enter | keyboard::key::Named::Space),
+                ..
+            }) if self.focused => {
+                if let Some(msg) = &self.on_press {
+                    shell.publish(msg.clone());
+                    shell.capture_event();
+                }
+            }
             _ => {}
         }
     }
@@ -500,18 +559,30 @@ impl<M: Clone, R: crate::UiRenderer> Widget<M, iced_core::Theme, R> for FlatButt
         viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_ref::<FlatButtonState>();
-        let b = layout.bounds();
+        let b = snap_rect(layout.bounds());
         let pressed = state.pressed && state.hovered;
         let bg = if pressed { self.skin.pressed_background } else { self.skin.background };
         renderer.fill_quad(
-            renderer::Quad {
-                bounds: b,
-                border: Border { color: self.skin.border_color, width: 1.0, radius: 0.0.into() },
-                ..renderer::Quad::default()
-            },
+            renderer::Quad { bounds: b, border: Border::default(), ..renderer::Quad::default() },
             Background::Color(bg),
         );
-        let color = if state.hovered && self.on_press.is_some() { self.skin.focus_color } else { self.skin.text_color };
+        if self.focused {
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds: b,
+                    border: Border { color: self.skin.focus_color, width: 2.0, radius: 0.0.into() },
+                    ..renderer::Quad::default()
+                },
+                Background::Color(Color::TRANSPARENT),
+            );
+        } else {
+            draw_bevel_border(renderer, b, 2.0, !pressed);
+        }
+        let color = if (state.hovered || self.focused) && self.on_press.is_some() {
+            self.skin.focus_color
+        } else {
+            self.skin.text_color
+        };
         let nudge = if pressed { 1.0 } else { 0.0 };
         text::Renderer::fill_text(
             renderer,
@@ -696,15 +767,12 @@ impl<M, R: crate::UiRenderer> Widget<M, iced_core::Theme, R> for SkinnedSlider<'
         _cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        let b = layout.bounds();
+        let b = snap_rect(layout.bounds());
         renderer.fill_quad(
-            renderer::Quad {
-                bounds: b,
-                border: Border { color: self.skin.border_color, width: 1.0, radius: 0.0.into() },
-                ..renderer::Quad::default()
-            },
+            renderer::Quad { bounds: b, border: Border::default(), ..renderer::Quad::default() },
             Background::Color(self.skin.track_background),
         );
+        draw_bevel_border(renderer, b, 2.0, false);
         let span = (self.max - self.min).max(1) as f32;
         let t = ((self.value - self.min) as f32 / span).clamp(0.0, 1.0);
         let thumb_dim = (b.height - 2.0).max(4.0).min(b.width).round();
@@ -861,19 +929,17 @@ impl<M, R: crate::UiRenderer> Widget<M, iced_core::Theme, R> for SkinnedCombo<'_
         viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_ref::<ComboState>();
-        let b = layout.bounds();
+        let b = snap_rect(layout.bounds());
         let arrow_dim = b.height.round().max(1.0);
         let box_w = (b.width - arrow_dim).max(0.0);
 
-        // Text bar
+        // Text bar with sunken 2px bevel border (`UIControl::DrawBorder`)
+        let bar = snap_rect(Rectangle { x: b.x, y: b.y, width: box_w, height: b.height });
         renderer.fill_quad(
-            renderer::Quad {
-                bounds: Rectangle { x: b.x, y: b.y, width: box_w, height: b.height },
-                border: Border { color: self.skin.border_color, width: 1.0, radius: 0.0.into() },
-                ..renderer::Quad::default()
-            },
+            renderer::Quad { bounds: bar, border: Border::default(), ..renderer::Quad::default() },
             Background::Color(self.skin.background),
         );
+        draw_bevel_border(renderer, bar, 2.0, false);
 
         let text_color = if state.hovered { self.skin.focus_color } else { self.skin.text_color };
         let pad_x = 4.0;

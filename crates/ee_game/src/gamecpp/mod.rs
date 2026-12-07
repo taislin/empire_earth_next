@@ -239,15 +239,12 @@ pub enum EeGameCpp {
     GraphicsReleaseScene,
     HumanGetName,
     HumanSetName,
-    LobbyCampaignNameLength,
-    LogAfterGone,
     LogSkipRemoved,
     MemFileDelete,
     MemFileNew,
     MemFileRewind,
     MiniMapDelete,
     MusicSetIntensity,
-    MusicStart,
     OptionsPlayerDelete,
     OptionsPlayerNew,
     PickerLock,
@@ -269,12 +266,10 @@ pub enum EeGameCpp {
     PlHerdsPush,
     PlClassName,
     PlDumpCount,
-    ReportGameLoaded,
     SightRevealScopeNew,
     SightScopeDelete,
     SoundObjectLoad,
     SoundObjectUnload,
-    SoundSetMuted,
     StPlayerIsLocalName,
     StrComputerName,
     StrFree,
@@ -285,8 +280,6 @@ pub enum EeGameCpp {
     UiPostPauseInformation,
     UiPostUpdateBackground,
     UnIsFoundation,
-    WCampaignNameLength,
-    WCopyGameOptions,
     WCreateInfluenceTable,
     WCreateMiniMap,
     WDeleteEnvironment,
@@ -302,47 +295,27 @@ pub enum EeGameCpp {
     // ---- the calamity capture's (calamity_capture.rs, TEST ONLY)
     // ---- the game state's bodies (state.rs; EEGameState.cpp's EEGameStateOp): St the state, Opt an
     // EEGameOptions*, OptPlayer an EEGameOptionsPlayer*
-    StChecksumReset,
     StDeleteMap,
     StDeleteScenario,
     StDeleteEffects,
     StDeleteEnvironment,
-    StNewMap,
     StNewEmptyMap,
     StNewScenarioManager,
     StNewEffectManager,
     StNewEnvironmentManager,
     OptPlayer,
     OptPlayerAssign,
-    OptMapType,
-    OptCampaignNameLength,
-    OptCopyCampaignName,
-    OptCopyScenarioName,
-    OptSetMapName,
-    OptAssign,
     ResString,
-    ResStringVerify,
-    StrFormatFileError,
-    StrAssignEmpty,
     ArchiveNew,
     ArchiveDelete,
     ArchiveSet,
-    DataPathAddArchive,
     DataPathFindFile,
-    UiSetLoadingText,
     FileSpecNew,
     FileSpecSetVolumeStartup,
     FileSpecSetStartupData,
-    FileSpecSetFileW,
     CampaignNew,
     CampaignDelete,
-    CampaignFileName,
-    CampaignLoad,
-    ValidateSaveGameFile,
-    PlSetNameFromSlot,
-    PlSetCivilizationPoints,
     RulesSpeedFactor,
-    LobbyMapTypeScenDefault,
     // ---- the message bodies (message.rs; Empire Earth.cpp EEGameStateOp: were EEMessage.cpp EEMessageOp)
     NewChatAction,
 
@@ -358,7 +331,6 @@ pub enum EeGameCpp {
     RastActivateScreen,
     UStrFromW,
     FontCreate,
-    PersistRegister,
     RegisterShutdownPersistents,
     NewFsPath,
     FileSpecSetArchiveName,
@@ -448,7 +420,6 @@ pub enum EeGameCpp {
     SoundPoolDump,
     DbLoadStartingResources,
     DbLoadUnitBehavior,
-    DbLoadGfxEffects,
     DbLoadWorld,
     DbLoadFamily,
     DbLoadTechTree,
@@ -467,8 +438,6 @@ pub enum EeGameCpp {
     FileSpecCreateDirectory,
     FileSpecSetUserCivilizationsDir,
     GfxEffectsSortMedia,
-    TileSetUnitListPool,
-    SoundsPoolInit,
     DoppelgangerSetPool,
     DoppelgangerSetComplexPool,
     NewMouse,
@@ -484,10 +453,7 @@ pub enum EeGameCpp {
     DeleteUIManager,
     DeleteMouse,
     TileReleaseUnitListPool,
-    MusicObjectsClear,
     TerrainTypesUnload,
-    WorldTableClear,
-    CalamityManagerDestroy,
     DeleteResource,
     NodePoolDumpStats,
     UStrHasSoundExtension,
@@ -684,61 +650,12 @@ pub enum EeGameCpp {
     FxMemoryLength,
     FxMemoryData,
     FxPolygonSetIndices,
-    MpDeleteTiles,
-    MpNewTiles,
-    MpTileVecNew,
-    MpTileVecDelete,
-    MpFileReadUlong,
-    MpDumpTitle,
-    MpDumpTileTitle,
-    MpDumpNewLine,
-    MpTerrainTextureSet,
-    MpTerrainTextureSetOf,
-    MpTerrainAttach,
-    MpTerrainSetTextureSet,
-    MpNewTextureSet,
-    MpTypeCount,
-    MpTypeGet,
-    MpTypeColorSet,
-    /// `*(GEColor*)a1 = EETerrainColorTable::Get(a0)->mColor`
-    MpColorAt,
-
-    MpTileVecClear,
-    MpTileVecData,
-    MpTileVecSize,
     MpOrthographic,
-    MpDenormalizePerspective,
-    MpDenormalizeOrthographic,
-    MpLineDefine,
-    MpLineSolveForZ,
     MpViewHalfWidth,
     MpViewXCenter,
     MpViewYCenter,
     MpViewFrontClip,
     MpViewRearClip,
-    MmUnitLock,
-    MmUnitUnlock,
-    MmUnitMemory,
-    MmUnitBytesPerRow,
-    MmUnitCopyToWorld,
-    MmUnitClear,
-    MmTerrainLock,
-    MmTerrainUnlock,
-    MmTerrainMemory,
-    MmTerrainBytesPerRow,
-    MmUiUpdate,
-    MmPackDark,
-    MmPackColor2,
-    MmPackShade,
-    MmPackPlayerColor,
-    MmTileDoppCount,
-    MmTileDopp,
-    MmTerrainColor,
-    TlLoadImage,
-    TlImageSetTile,
-    TlEraseImage,
-    TlDumpImage,
-    TlWriteUlong,
     FxGeffParam2,
     //
     //
@@ -760,45 +677,15 @@ pub enum EeGameCpp {
     RunFsInitialize,
     RunNewResource,
     RunUserInterface,
-    EntrySpecFirstFile,
-    EntrySpecNextFile,
-    EntrySpecFileIsNot,
-    EntrySpecVecNew,
-    EntrySpecVecDelete,
-    EntrySpecVecPush,
-    EntrySpecVecSort,
-    EntrySpecVecSize,
-    EntrySpecVecGet,
-    EntrySpecFullPath,
-    EntryUStrData,
-    EntryUStrSet,
-    EntryNeInitialize,
-    EntryRegisterNeMessages,
-    EntryRegisterEeMessages,
-    EntryArchiveCount,
-    EntryArchiveTimestamp,
-    EntryStrData,
-    EntryVersionTrim,
-    EntryVersionAppend,
     EntryNewClient,
-    EntryClientSetTries,
     EntryClientStartThreads,
     EntryDeleteCommunicationsKeep,
-    EntrySetPlayerName,
-    EntrySetHostGameName,
-    EntryPushMainMenu,
-    EntryProcessOnMainMenu,
     EntryDereferenceEvent,
-    EntryNewJoinOrHost,
     EntryPostAction,
     EntryDereferenceAction,
-    EntryOpenSavedGame,
     EntryOptionsWriteLock,
     EntryOptionsWriteUnlock,
-    EntryOptionsMapTypeOf,
     EntryNewServer,
-    EntryServerStartThreads,
-    EntryServerStopPing,
     //
     // ---- round 10, lane A (EECore10OpA's cases)
     // EEGraphics.cpp (render_to.rs), EEROUnits.cpp (ro_units.rs), EERenderSnapshot.cpp and EEMouse.cpp (ro_views.rs)
@@ -851,53 +738,8 @@ pub enum EeGameCpp {
     //
     // ---- round 10, lane D (EECore10OpD's cases)
     // EEGameUtilities.cpp (utilities.rs)
-    DuPlaySound,
-    DuNewChecksum,
-    DuWorldChecksum,
-    DuChecksumTotal,
-    DuErrorsNew,
-    DuErrorsDelete,
-    DuChecksumCompare,
-    DuChecksumVerbose,
-    DuErrorCount,
-    DuErrorAt,
-    DuChecksumDelete,
-    DuSetErrorString,
     DuDebugOut,
-    DuSound1Frame,
-    DuSound1,
-    DuSound2Frame,
-    DuSound2,
-    DuNodeSample,
-    DuNodeLooping,
-    DuNodeSetParameters,
-    DuNodeStop,
-    DuCameraInverseApply,
-    DuCameraNormalize,
-    DuIsClient,
-    DuClientConnected,
-    DuNotifyDisconnect,
-    DuServerState,
     // EEEMStorm.cpp (weather.rs)
-    DsLargestLand,
-    DsLargestAny,
-    DsLargestWater,
-    DsRandomCliff,
-    DsRandomHill,
-    DsPointsNew,
-    DsPointsDelete,
-    DsFindPath,
-    DsCreateWeather,
-    DsEffectReference,
-    DsCancelRequest,
-    DsRequestPath,
-    DsEffectRelease,
-    DsRectLoad,
-    DsPointLoad,
-    DsRectSave,
-    DsPointSave,
-    DsEffectHandle,
-    DsTileCount,
     // EEEnvironmentManager.cpp (weather.rs)
     // EECheatCodes.cpp (cheats.rs)
     // EECivilization.cpp (civilization.rs)
@@ -909,14 +751,6 @@ pub enum EeGameCpp {
     // ---- round 10, lane E (were EECore10OpE's and EECore10OpE2's)
     // the start screen (start_screen.rs; PrefFullScreen)
     // update_saved_games (saved_games.rs; EECommandLine.cpp's EECommandLineOp)
-    UsgSetDirectory,
-    UsgDelete,
-    UsgCreate,
-    UsgFOpenWrite,
-    UsgPuts,
-    UsgFlush,
-    UsgFirstFile,
-    UsgFileName,
     // EEWorld::RecordStatistics (world_stats.rs; EEWorld.cpp's EECore10OpE3)
     WsPlayer,
     WsStatsSet,
@@ -1066,6 +900,88 @@ pub(crate) fn unit_dereference(u: P) {
     ee_sim::units::cu_fwd_view::unit_dereference(u as u64)
 }
 
+/// Writes `bytes` to a C `FILE*` stream (`fwrite`).
+pub(crate) fn fwrite_bytes(file: P, bytes: &[u8]) {
+    if file != 0 && !bytes.is_empty() {
+        // SAFETY: live `FILE*`
+        unsafe { libc::fwrite(bytes.as_ptr().cast(), 1, bytes.len(), file as *mut libc::FILE) };
+    }
+}
+
+/// C++ `std::vector<T>`-compatible three-pointer buffer shared with `ee_sim` tile/unit helpers.
+#[repr(C)]
+pub(crate) struct PtrVec<T> {
+    begin: *mut T,
+    end: *mut T,
+    cap_end: *mut T,
+}
+
+impl<T: Copy> PtrVec<T> {
+    pub(crate) fn new() -> Self {
+        Self { begin: core::ptr::null_mut(), end: core::ptr::null_mut(), cap_end: core::ptr::null_mut() }
+    }
+
+    pub(crate) unsafe fn with_vec<R>(&mut self, f: impl FnOnce(&mut Vec<T>) -> R) -> R {
+        let mut v = if self.begin.is_null() {
+            Vec::new()
+        } else {
+            let len = self.end.offset_from(self.begin) as usize;
+            let cap = self.cap_end.offset_from(self.begin) as usize;
+            Vec::from_raw_parts(self.begin, len, cap)
+        };
+        let r = f(&mut v);
+        let mut v = core::mem::ManuallyDrop::new(v);
+        if v.capacity() == 0 {
+            self.begin = core::ptr::null_mut();
+            self.end = core::ptr::null_mut();
+            self.cap_end = core::ptr::null_mut();
+        } else {
+            self.begin = v.as_mut_ptr();
+            self.end = self.begin.add(v.len());
+            self.cap_end = self.begin.add(v.capacity());
+        }
+        r
+    }
+
+    pub(crate) fn clear(&mut self) {
+        // SAFETY: `self` owns its backing buffer
+        unsafe { self.with_vec(|v| v.clear()) };
+    }
+
+    #[cfg(not(test))]
+    pub(crate) fn assign(&mut self, src: &[T]) {
+        // SAFETY: `self` owns its backing buffer
+        unsafe {
+            self.with_vec(|v| {
+                v.clear();
+                v.extend_from_slice(src);
+            });
+        }
+    }
+
+    pub(crate) fn as_slice(&self) -> &[T] {
+        if self.begin.is_null() || self.end <= self.begin {
+            &[]
+        } else {
+            // SAFETY: `begin..end` is initialized and owned by `self`
+            unsafe { core::slice::from_raw_parts(self.begin, self.end.offset_from(self.begin) as usize) }
+        }
+    }
+}
+
+impl<T> Drop for PtrVec<T> {
+    fn drop(&mut self) {
+        if !self.begin.is_null() {
+            // SAFETY: owned by `with_vec`
+            unsafe {
+                let len = self.end.offset_from(self.begin) as usize;
+                let cap = self.cap_end.offset_from(self.begin) as usize;
+                drop(Vec::from_raw_parts(self.begin, len, cap));
+            }
+        }
+    }
+}
+
 /// `fputs(text, file)` on a C stream of the dumps (were `C11CgText`).
 pub(crate) fn crt_fputs(file: P, text: *const std::ffi::c_char) {
     extern "C" {
@@ -1172,6 +1088,27 @@ pub(crate) fn spec_set_file(spec: P, name: *const std::ffi::c_char) {
         let bytes = if name.is_null() { &[][..] } else { std::ffi::CStr::from_ptr(name).to_bytes() };
         (*(spec as *mut ee_base::fs::spec::EeFsSpec)).file.assign_bytes(bytes);
     }
+}
+
+/// `spec->SetDirectory(gStartupDirectory + subdir)`.
+pub(crate) fn spec_set_startup_dir(spec: P, subdir: &[u8]) {
+    // SAFETY: live `FSFileSpec*` and startup path global
+    unsafe {
+        let startup_dir = ee_base::ustring::ee_ustring_startup_path(true) as *const ee_base::fs::spec::EeFsString;
+        let mut dir = (*startup_dir).bytes().to_vec();
+        dir.extend_from_slice(subdir);
+        (*(spec as *mut ee_base::fs::spec::EeFsSpec)).directory.assign_bytes(&dir);
+    }
+}
+
+/// `((FSFileSpec*)spec)->Delete()`.
+pub(crate) fn spec_delete(spec: P) {
+    ee_base::fs::CppFile(spec as *mut std::ffi::c_void).delete();
+}
+
+/// `((FSFileSpec*)spec)->Create()`.
+pub(crate) fn spec_create(spec: P) {
+    ee_base::fs::CppFile(spec as *mut std::ffi::c_void).create();
 }
 
 /// A transformation's position.

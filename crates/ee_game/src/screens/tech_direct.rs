@@ -49,7 +49,7 @@ pub(crate) fn sh_tech_class_name_id(technology: i64) -> i64 {
     let class = class_at(data(global_tree(), technology).mUnitClass as i64);
     // SAFETY: the interface's thread holds the world (as above); a live class (the C++ statement dereferenced it)
     let t = crate::gamecpp::records::world_read();
-    unsafe { ee_sim::world::ClassView::of(&t, class as u64) }.map_or(0, |c| c.unit_class().fields.mNameStringID as i64)
+    { ee_sim::world::ClassView::of(&t, class as u64) }.map_or(0, |c| c.unit_class().fields.mNameStringID as i64)
 }
 
 /// `gWorld.mPlayers[selection + 1]->GetTechTree()`.
@@ -102,5 +102,5 @@ pub(crate) fn player_class_has_button(kind: u32) -> bool {
     let upgrade = ee_sim::units::player_upgrades::at(current_player() as u64, kind as usize);
     // SAFETY: as above; the player's live upgrade (the C++ statement dereferenced it)
     let t = crate::gamecpp::records::world_read();
-    unsafe { ee_sim::world::StatsView::of(&t, upgrade) }.is_some_and(|s| s.button_handle() != 0)
+    { ee_sim::world::StatsView::of(&t, upgrade) }.is_some_and(|s| s.button_handle() != 0)
 }

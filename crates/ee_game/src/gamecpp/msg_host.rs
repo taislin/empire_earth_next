@@ -125,7 +125,7 @@ fn unit_record_fact(which: i64, u: P) -> Option<i64> {
             // SAFETY: the host's call holds the world; `u` a live unit
             let token = crate::gamecpp::records::world_read();
             // SAFETY: as above
-            let v = unsafe { UnitView::of(&token, u as u64) }?;
+            let v = { UnitView::of(&token, u as u64) }?;
             match which {
                 EE_NETMSG_UNIT_TILE_NODE => v.has_tile_node() as i64,
                 EE_NETMSG_UNIT_OWNER => v.player().map_or(0, |pl| pl.handle() as i64),
@@ -201,10 +201,9 @@ fn option(o: &mut EeAppOptionsFields, which: i64, v: i64) -> bool {
 /// The host ee_sim's bodies call (`EeNetMsgHostFn`).
 ///
 /// # Safety
-/// `c` is the body's live call; its objects are the world's.
-pub unsafe extern "C" fn ee_gamecpp_netmsg_host(op: u32, c: *mut c_void) -> i64 {
-    let call = c as P;
-    let c = &*(c as *const EeNetMsgCall);
+/// `c`'s object pointers are the world's live objects.
+pub unsafe fn netmsg_host(op: u32, c: &mut EeNetMsgCall) -> i64 {
+    let call = core::ptr::from_mut(c) as P;
     let (m, a, b) = (c.message as *mut c_void, c.a as *mut c_void, c.b as *mut c_void);
     let i = c.i;
     match op {
@@ -254,47 +253,48 @@ pub unsafe extern "C" fn ee_gamecpp_netmsg_host(op: u32, c: *mut c_void) -> i64 
             0
         }
         EE_NETMSG_OP_CHAT_TEXT => {
-            ee_gamecpp_msg_chat_text(i[0], i[1], i[2]);
+            msg_chat_text(i[0], i[1], i[2]);
             0
         }
         EE_NETMSG_OP_SOUND => {
-            ee_gamecpp_msg_sound(i[0]);
+            msg_sound(i[0]);
             0
         }
         EE_NETMSG_OP_BODY => {
-            ee_gamecpp_msg_body(i[0], m);
+            msg_body(i[0], m as P);
             0
         }
         EE_NETMSG_OP_SELECT_LIST => {
-            ee_gamecpp_msg_select_list(a, i[0], b as *const i32, i[1]);
+            let ids = if i[1] <= 0 { &[] } else { core::slice::from_raw_parts(b as *const i32, i[1] as usize) };
+            msg_select_list(a as P, i[0], ids);
             0
         }
         EE_NETMSG_OP_SELECT => {
-            ee_gamecpp_msg_select(a, i[0], i[1]);
+            msg_select(a as P, i[0], i[1]);
             0
         }
         EE_NETMSG_OP_RESOURCE => {
-            ee_gamecpp_msg_resource(a, i[0], i[1], i[2], i[3]);
+            msg_resource(a as P, i[0], i[1], i[2], i[3]);
             0
         }
         EE_NETMSG_OP_DISBAND => {
-            ee_gamecpp_msg_disband(a, b, c.f[0]);
+            msg_disband(a as P, b as P, c.f[0]);
             0
         }
         EE_NETMSG_OP_DELETE_REFUND => {
-            ee_gamecpp_msg_delete_refund(b);
+            msg_delete_refund(b as P);
             0
         }
         EE_NETMSG_OP_UNIT_ACT => {
-            ee_gamecpp_msg_unit_act(c.i.as_ptr(), a, b);
+            msg_unit_act(&c.i, a as P, b as P);
             0
         }
         EE_NETMSG_OP_PLAYER_ACT => {
-            ee_gamecpp_msg_player_act(c.i.as_ptr(), a);
+            msg_player_act(&c.i, a as P);
             0
         }
         EE_NETMSG_OP_WORLD_ACT => {
-            ee_gamecpp_msg_world_act(m, c.i.as_ptr(), c.f.as_ptr(), a, b);
+            msg_world_act(m as P, &c.i, &c.f, a as P, b as P);
             0
         }
         EE_NETMSG_OP_OPTION => {
@@ -307,8 +307,8 @@ pub unsafe extern "C" fn ee_gamecpp_netmsg_host(op: u32, c: *mut c_void) -> i64 
             }
             0
         }
-        EE_NETMSG_OP_SELECTION => ee_gamecpp_msg_selection(c.i.as_ptr(), a),
-        EE_NETMSG_OP_CAN_PLACE => ee_gamecpp_msg_can_place(a, i[0], i[1], i[2], i[3], i[4]) as i64,
+        EE_NETMSG_OP_SELECTION => msg_selection(&c.i, a as P),
+        EE_NETMSG_OP_CAN_PLACE => msg_can_place(a as P, i[0], i[1], i[2], i[3], i[4]) as i64,
         _ => 0,
     }
 }

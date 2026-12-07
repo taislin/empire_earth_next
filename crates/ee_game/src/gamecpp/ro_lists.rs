@@ -150,7 +150,8 @@ pub fn set_object_count(n: u32) {
     with_pools(|p| p.object_count = n);
 }
 
-/// The render unit `i` of the pool (its address, the fill's `out`).
+/// The render unit `i` of the pool (its address, the fill's `out`). Its fields are in Rust's order, so the head
+/// need not be first: callers take `&raw mut (*out).head`, and `render_object::list_unit` goes back from a head.
 pub fn unit_at(i: usize) -> *mut EeGfxListUnit {
     with_pools(|p| &raw mut p.units[i])
 }

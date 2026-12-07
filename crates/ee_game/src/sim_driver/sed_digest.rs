@@ -171,7 +171,7 @@ pub fn file_digest(name: &str, out: &mut Vec<String>) {
 /// area, the save's body. Under the world's write lock (a step).
 pub fn digest(label: &str, out: &mut Vec<String>) {
     out.push(format!("digest {label}"));
-    if !super::digest::world_digest(h(O::MapMesh, 0, &[]) as usize, out) {
+    if !super::digest::world_digest(h(O::WorldMap, 0, &[]) as usize, out) {
         return;
     }
     let e = x::editor();

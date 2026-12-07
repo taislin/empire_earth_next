@@ -22,51 +22,43 @@ use super::{h, hd, hf, hp, pa, ptr, Owned, O, P};
 /// keeps the C++ `return`'s conversion. A handle is a live `EEUnit*` (with a class; with stats for the scale).
 mod rec {
     use super::P;
-    use ee_sim::units::rec::{class, stats, unit};
+    use crate::gamecpp::records;
 
-    // (every read below: the walks' units are live, with their class; with stats for a unit drawn without a complex
-    // unit)
     pub(super) fn unit_type(u: P) -> u32 {
-        // SAFETY: a live unit with a class
-        unsafe { (*class(u as u64)).mUnitType as u32 }
+        records::uc(records::unit_class(u)).mUnitType as u32
     }
     pub(super) fn category(u: P) -> u32 {
-        // SAFETY: as above
-        unsafe { (*class(u as u64)).mCategory as u32 }
+        records::uc(records::unit_class(u)).mCategory as u32
     }
     pub(super) fn family(u: P) -> u32 {
-        // SAFETY: as above
-        unsafe { (*class(u as u64)).mFamily as u32 }
+        records::uc(records::unit_class(u)).mFamily as u32
     }
     pub(super) fn wall(u: P) -> bool {
-        // SAFETY: as above
-        unsafe { (*class(u as u64)).mIsWall }
+        records::uc(records::unit_class(u)).mIsWall
     }
     pub(super) fn projectile(u: P) -> bool {
-        // SAFETY: as above
-        unsafe { (*class(u as u64)).mIsProjectile }
+        records::uc(records::unit_class(u)).mIsProjectile
     }
     pub(super) fn resource_type(u: P) -> u32 {
-        // SAFETY: as above
-        unsafe { (*unit(u as u64)).mResourceType as u32 }
+        records::with_unit(u, |unit| unit.unit.mResourceType as u32)
     }
     pub(super) fn scale(u: P) -> f32 {
-        // SAFETY: as above
-        unsafe { (*stats(u as u64)).mScale }
+        // SAFETY: live unit with stats
+        unsafe { (*ee_sim::units::rec::stats(u as u64)).mScale }
     }
 }
 
 /// The picker's entry count (`mCount`).
-fn count(picker: P) -> *mut u32 {
-    hp(O::PkCount, picker, &[]) as *mut u32
+fn count<'a>(picker: P) -> &'a mut u32 {
+    // SAFETY: live picker's `mCount`
+    unsafe { &mut *(hp(O::PkCount, picker, &[]) as *mut u32) }
 }
 
 /// EEUnitPicker::Contains: whether the picker holds a unit (by id, from the last entry).
 pub fn ee_gamecpp_picker_contains(picker: *mut c_void, unit: *mut c_void) -> bool {
     let (picker, unit) = (picker as P, unit as P);
     let mut found = false;
-    // SAFETY: the picker's count
-    let n = unsafe { *count(picker) } as i32;
+    let n = *count(picker) as i32;
     if n > 0 {
         let mut i = n - 1;
         while i >= 0 && !found {
@@ -101,13 +93,11 @@ pub unsafe fn ee_gamecpp_picker_pick(
 /// EEUnitPicker::Clear: the entries' models released, the picker emptied.
 pub fn ee_gamecpp_picker_clear(picker: *mut c_void) {
     let picker = picker as P;
-    let n = count(picker);
-    // SAFETY: the picker's count
-    for i in 0..unsafe { *n } {
+    let n = *count(picker);
+    for i in 0..n {
         h(O::PkEntryReleaseModel, picker, &[i as i64]);
     }
-    // SAFETY: as above
-    unsafe { *n = 0 };
+    *count(picker) = 0;
 }
 
 /// EEUnitPicker::Reset: emptied, then the frame's viewport, projection and see-through mode taken.
@@ -130,9 +120,7 @@ pub unsafe fn ee_gamecpp_picker_add_unit(
 ) {
     let (picker, unit) = (picker as P, unit as P);
     let complex = crate::gamecpp::gameops_direct::un_get_complex(unit, &[], &[]) as usize;
-    let n = count(picker);
-    // SAFETY: the picker's count
-    let index = unsafe { *n };
+    let index = *count(picker);
     let add = EeGfxPickAdd {
         count: index as u32,
         capacity: h(O::PkCapacity, picker, &[]) as u32,
@@ -162,8 +150,7 @@ pub unsafe fn ee_gamecpp_picker_add_unit(
         h(O::PkEntrySetLocation, entry, &[t]);
         hf(O::PkEntrySetScale, entry, &[], &[scale]);
     }
-    // SAFETY: as above
-    unsafe { *n += 1 };
+    *count(picker) += 1;
 }
 
 /// GetFogFactor: a point's fog visibility (linear fog only, which it also turns off; else 1).
@@ -236,7 +223,7 @@ fn pick_ask(_: *mut c_void, unit: *mut c_void, question: u32) -> bool {
 fn pick_group_nonempty(_: *mut c_void) -> bool {
     let player = crate::gamecpp::records::world_current_player(crate::gamecpp::records::g_world());
     // SAFETY: the current player's objects
-    let group = unsafe { (*ee_sim::units::player_objects::objects_of(player as u64)).mSelectedGroup };
+    let group = super::pobj(player).mSelectedGroup;
     crate::gamecpp::sim_calls::group_len(group.raw()) != 0
 }
 
@@ -301,7 +288,7 @@ fn host(picker: P) -> EeGfxPickHost {
 /// The picker's entries in place (as ee_gfx's records) and their count.
 fn entries(picker: P) -> (*mut EeGfxPickEntry, u32) {
     // SAFETY: the picker's count
-    (hp(O::PzEntries, picker, &[]) as *mut EeGfxPickEntry, unsafe { *count(picker) } as u32)
+    (hp(O::PzEntries, picker, &[]) as *mut EeGfxPickEntry, *count(picker))
 }
 
 /// EEUnitPicker::FindUnit: PickUnit's search (the picker's lock held), over the frame's view (ee_gfx pick_walk.rs).
@@ -368,7 +355,7 @@ fn pz_construct(picker: *mut c_void, capacity: u32) {
     h(O::PzSetCapacity, picker, &[capacity as i64]);
     h(O::PzNewEntries, picker, &[capacity as i64]);
     // SAFETY: the picker's count
-    unsafe { *count(picker) = 0 };
+    *count(picker) = 0;
     h(O::PzSetOrthographic, picker, &[0]);
     h(O::PzSetShowHidden, picker, &[0]);
 }

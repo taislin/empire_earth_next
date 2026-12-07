@@ -46,8 +46,23 @@ impl Default for EeUnitsWorldIo {
     }
 }
 
+/// Opaque context handle passed to [`EeUnitsWorldFn`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WorldSaveCtx(pub usize);
+
+impl WorldSaveCtx {
+    #[inline]
+    pub fn from_ptr<T>(p: *mut T) -> Self {
+        Self(p as usize)
+    }
+    #[inline]
+    pub fn as_ptr<T>(self) -> *mut T {
+        core::ptr::with_exposed_provenance_mut(self.0)
+    }
+}
+
 /// The host: `(ctx, op, io) -> the answer`.
-pub type EeUnitsWorldFn = unsafe extern "C" fn(*mut c_void, i32, *mut EeUnitsWorldIo) -> i64;
+pub type EeUnitsWorldFn = fn(WorldSaveCtx, i32, &mut EeUnitsWorldIo) -> i64;
 
 // ---- the host operations. 1-8: the file's primitives (player_save.rs's numbers; `a` the number, `f` the float,
 // `b` the bool)
@@ -994,8 +1009,7 @@ struct FfiHost {
 
 impl WorldHost for FfiHost {
     fn call(&mut self, op: i32, io: &mut EeUnitsWorldIo) -> i64 {
-        // SAFETY: the C++ callback with its own context; io lives for the call
-        unsafe { (self.f)(self.ctx, op, io) }
+        (self.f)(WorldSaveCtx::from_ptr(self.ctx), op, io)
     }
 }
 

@@ -11,8 +11,8 @@ use std::sync::Mutex;
 
 use ee_base::ts::{
     ee_ts_event_clear, ee_ts_event_free, ee_ts_event_new, ee_ts_event_set, ee_ts_event_wait, ee_ts_thread_free,
-    ee_ts_thread_new, ee_ts_thread_post, ee_ts_thread_priority, ee_ts_thread_receive, ee_ts_thread_set_name,
-    ee_ts_thread_set_priority, EeTsThread,
+    ee_ts_thread_post, ee_ts_thread_receive, ee_ts_thread_set_name, ee_ts_thread_set_priority, EeTsThread, PlatHost,
+    SCHEDULER,
 };
 use ee_base::util::fp;
 
@@ -54,18 +54,6 @@ fn event<'a>(p: P, which: i64) -> &'a mut *mut EeCxxTsEvent {
 fn event_set(p: P, which: i64) {
     // SAFETY: the pre-loader's live event (made by its constructor)
     unsafe { ee_ts_event_set((*event(p, which)).cast()) };
-}
-
-/// `TSEvent::Clear` of the event `which`.
-fn event_clear(p: P, which: i64) {
-    // SAFETY: as above
-    unsafe { ee_ts_event_clear((*event(p, which)).cast()) };
-}
-
-/// `TSEvent::Wait(kTSWaitInfinite)` of the event `which`.
-fn event_wait(p: P, which: i64) {
-    // SAFETY: as above
-    unsafe { ee_ts_event_wait((*event(p, which)).cast(), WAIT_INFINITE) };
 }
 
 /// `kTSWaitInfinite` (`PLAT_WAIT_INFINITE`)
@@ -200,7 +188,7 @@ fn load_game(p: P, skip_game_media: bool, clear_world: bool) {
     let (options, priority) = unsafe {
         let options =
             crate::gamecpp::global_objects::new_game_options_copy(crate::gamecpp::records::lobby_options_ptr());
-        let priority = ee_ts_thread_priority(thread(p));
+        let priority = (*thread(p)).priority(&ee_base::ts::PlatHost);
         ee_ts_thread_set_priority(thread(p), PRIORITY_ABOVE_NORMAL);
         (options, priority)
     };
@@ -327,7 +315,7 @@ fn receive(p: P) -> (i64, u32, usize, usize) {
 }
 
 /// `Main`: the thread drains its messages (queueing or handling each, 1 ms apart) until told to quit.
-pub extern "C" fn ee_preload_main(p: *mut c_void) -> u32 {
+pub fn ee_preload_main(p: *mut c_void) -> u32 {
     let p = p as P;
     receive(p);
     event_set(p, 0);
@@ -368,31 +356,29 @@ pub fn ee_preload_start_queueing() {
 pub fn ee_preload_construct(p: *mut c_void, priority: i32) {
     let p = p as P;
     let verify = |ok: bool, line: i64| crate::gamecpp::gameops_direct::verify(0, &[i64::from(ok), line], &[]);
-    for (which, line) in [(0, 55), (1, 56), (2, 57)] {
-        // `TSScheduler::CreateEvent(event) == keseOK`
-        // SAFETY: the event's slot in the live pre-loader
-        let made = unsafe { ee_ts_event_new(core::ptr::from_mut(event(p, which)).cast(), true) };
-        verify(made == 0, line);
-    }
-    ee_preload_reset();
-    // `TSScheduler::CreateThread(mThread, EEDataPreLoading::Main, this) == keseOK`
-    // SAFETY: the thread's slot in the live pre-loader; the thread runs `ee_preload_main` over it
-    let (made, prio_ok) = unsafe {
-        let made = ee_ts_thread_new(
-            core::ptr::from_mut(&mut fields(p).mThread).cast(),
-            Some(ee_preload_main),
+    // SAFETY: the event and thread slots in the live pre-loader; the thread runs `ee_preload_main` over it,
+    // and `gDataPreLoadingThreadName` holds the constructed UString's handle
+    unsafe {
+        for (which, line) in [(0, 55), (1, 56), (2, 57)] {
+            // `TSScheduler::CreateEvent(event) == keseOK`
+            let made = ee_ts_event_new(core::ptr::from_mut(event(p, which)).cast(), true);
+            verify(made == 0, line);
+        }
+        ee_preload_reset();
+        // `TSScheduler::CreateThread(mThread, EEDataPreLoading::Main, this) == keseOK`
+        let made = SCHEDULER.create_rust_thread_into(
+            &PlatHost,
+            &mut *core::ptr::from_mut(&mut fields(p).mThread).cast(),
+            ee_preload_main,
             p as *mut c_void,
             0,
             false,
         );
-        (made, ee_ts_thread_set_priority(thread(p), priority) == 0)
-    };
-    verify(made == 0, 65);
-    verify(prio_ok, 66);
-    event_wait(p, 0);
-    // `mThread->SetName(gDataPreLoadingThreadName)` (a UString global: its handle)
-    // SAFETY: the global's storage holds the constructed UString's handle; the thread is live
-    unsafe {
+        let prio_ok = ee_ts_thread_set_priority(thread(p), priority) == 0;
+        verify(made == 0, 65);
+        verify(prio_ok, 66);
+        ee_ts_event_wait((*event(p, 0)).cast(), WAIT_INFINITE);
+        // `mThread->SetName(gDataPreLoadingThreadName)` (a UString global: its handle)
         let name = &*(core::ptr::addr_of!(crate::gamecpp::global_objects::gDataPreLoadingThreadName)
             as *const ee_base::ustring::EeUStringObj);
         ee_ts_thread_set_name(thread(p), name.string());
@@ -422,13 +408,15 @@ pub fn ee_preload_reset() {
 /// `WaitForMessageQueue`: waits until the thread has handled every message posted so far -> the post's result.
 pub fn ee_preload_wait_for_queue(p: *mut c_void) -> i64 {
     let p = p as P;
-    // SAFETY: the pre-loader's live thread
-    let result = unsafe { ee_ts_thread_post(thread(p), MESSAGE_QUEUE_DONE, null_mut(), null_mut(), true) } as i64;
-    if result == 0 {
-        event_wait(p, 2);
-        event_clear(p, 2);
+    // SAFETY: the pre-loader's live thread and event
+    unsafe {
+        let result = ee_ts_thread_post(thread(p), MESSAGE_QUEUE_DONE, null_mut(), null_mut(), true) as i64;
+        if result == 0 {
+            ee_ts_event_wait((*event(p, 2)).cast(), WAIT_INFINITE);
+            ee_ts_event_clear((*event(p, 2)).cast());
+        }
+        result
     }
-    result
 }
 
 #[cfg(test)]

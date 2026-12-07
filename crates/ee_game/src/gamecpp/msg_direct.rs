@@ -299,7 +299,7 @@ pub(crate) fn statistics_record(pl: P, op: u32, series: i32, value: i32) {
 /// `pl->AddTribute(direction, resource, amount)`: the tribute statistics (direction 0 paid, 1 received).
 pub(crate) fn add_tribute(pl: P, direction: i32, resource: i32, amount: i32) {
     // SAFETY: the live player's saved record
-    let saved = unsafe { &mut *records::pl_saved(pl) };
+    let saved = records::saved(pl);
     let at = (direction * 5 + resource - 2) as usize;
     saved.mTributes[at] = saved.mTributes[at].wrapping_add(amount as u32);
     statistics_record(pl, 1, (direction != 0) as i32 + 0x11, amount);
@@ -382,7 +382,7 @@ pub(crate) fn trade_price(pl: P, resource: i32, buy: u8) -> i64 {
     use ee_data::world_constants::EEWorldConstant::{kWorldTradeRateFoodWood, kWorldTradeRateStoneIron};
     let entry = |c: ee_data::world_constants::EEWorldConstant| ee_data::tables::ee_data_world_entry(c as u32);
     // SAFETY: the live player's saved record
-    let trade = unsafe { (*records::pl_saved(pl)).mResourceTrade[(resource - 2) as usize] };
+    let trade = records::saved(pl).mResourceTrade[(resource - 2) as usize];
     let rate = match resource {
         2 => entry(kWorldTradeRateFoodWood).mFloatValue,
         3 => entry(kWorldTradeRateFoodWood).mFloatValue2,
@@ -396,7 +396,7 @@ pub(crate) fn trade_price(pl: P, resource: i32, buy: u8) -> i64 {
 /// `sound->Play()` (volume 1, pan 0, pitch 1: preload_media.rs).
 pub(crate) fn sound_play(sound: P) {
     // SAFETY: a live sound object
-    unsafe { crate::preload_media::ee_preload_play_sound(sound as *mut c_void, 1.0, 0.0, 1.0) };
+    crate::preload_media::play_sound(sound, 1.0, 0.0, 1.0);
 }
 
 /// `unit->mGoalQueues[queue].mGoals.back()` (the graphics host's queue reads: its size, then its last goal).

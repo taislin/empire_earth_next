@@ -22,7 +22,7 @@ fn present(player: u32) -> bool {
 
 fn observer(player: u32) -> bool {
     // SAFETY: live player pointer from g_player
-    unsafe { (*super::records::pl_rts(super::records::g_player(player as usize))).mObserverMode }
+    super::records::pl_rts_mut(super::records::g_player(player as usize)).mObserverMode
 }
 
 fn enemy(player: u32, other: u32) -> bool {

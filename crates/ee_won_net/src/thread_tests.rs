@@ -1,6 +1,8 @@
 //! `thread`'s unit tests: the container over fake ops, the timer thread, a thread's start and stop.
 
 use super::*;
+use std::ptr::null_mut;
+use std::sync::atomic::AtomicU32;
 use std::sync::Mutex;
 
 /// A fake op: a reference count, a pending flag, a completion flag.
@@ -193,9 +195,8 @@ fn the_timer_thread_times_out_replaces_removes_and_purges() {
     t.purge();
     assert_eq!(timer_log(), [(b'd', 1), (b'p', 3)]);
     assert!(t.is_empty());
-    // on its own thread
-    // SAFETY: `t` is boxed and outlives the thread (stopped below)
-    unsafe { t.thread().start() };
+    // on its Tokio timer task
+    t.start();
     t.add(4, 1);
     let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while timer_log().len() < 3 && std::time::Instant::now() < end {
@@ -203,7 +204,7 @@ fn the_timer_thread_times_out_replaces_removes_and_purges() {
     }
     assert_eq!(timer_log()[2], (b'd', 4));
     t.stop(true);
-    assert!(!t.thread().is_running());
+    assert!(!t.is_running());
     t.add(5, 3_600_000);
     drop(t);
     assert_eq!(timer_log()[3], (b'p', 5), "the destructor purges");

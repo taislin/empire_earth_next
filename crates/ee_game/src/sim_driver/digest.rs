@@ -4,7 +4,7 @@
 //! Microsoft library prints it (13 hex digits, a zero as `0x0.0000000000000p+0`), the FNV-1a hashes of the C++.
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong are 32 bits on Windows, 64 on LP64
 
-use ee_render::ge::tmobj::{ee_ge_tm_is_valid, ee_ge_tm_point, ee_ge_tm_tile, EeGeTerrainMesh};
+use ee_sim::terrain::TerrainField;
 use ee_sim::world::WorldView;
 
 /// The digests' 64-bit FNV-1a hash and a count.
@@ -61,7 +61,7 @@ pub fn msvc_a(value: f64) -> String {
 
 /// The map's lines (`map size=.. tiles=..`, `mesh points=..`) and the units' (`unit ..` per unit, `units N hash`);
 /// false (with `map none`) without a map.
-fn world_lines(world: &WorldView, mesh: *const EeGeTerrainMesh, out: &mut Vec<String>) -> bool {
+fn world_lines(world: &WorldView, terrain: Option<&TerrainField>, out: &mut Vec<String>) -> bool {
     let Some(map) = world.map() else {
         out.push("  map none".into());
         return false;
@@ -79,19 +79,16 @@ fn world_lines(world: &WorldView, mesh: *const EeGeTerrainMesh, out: &mut Vec<St
                 tiles.float(t.height());
                 tiles.long(t.ai_value() as i64);
             }
-            if mesh.is_null() {
-                continue;
-            }
+            let Some(terrain) = terrain else { continue };
             let (ux, uy) = (x as u32, y as u32);
-            // SAFETY (each): the map's live mesh and a cell of it
-            if unsafe { ee_ge_tm_is_valid(mesh, ux, uy, true) } {
-                let tile = unsafe { &*ee_ge_tm_tile(mesh, ux, uy) };
+            if terrain.is_valid_tile(ux, uy) {
+                let tile = terrain.tile(ux, uy);
                 points.long(at);
                 points.long(tile.texture_set_id as i64);
                 points.long(tile.water_info as i64);
             }
-            if unsafe { ee_ge_tm_is_valid(mesh, ux, uy, false) } {
-                let point = unsafe { &*ee_ge_tm_point(mesh, ux, uy) };
+            if terrain.is_valid_point(ux, uy) {
+                let point = terrain.point(ux, uy);
                 points.count += 1;
                 points.long(at);
                 points.float(point.z);
@@ -145,12 +142,12 @@ fn world_lines(world: &WorldView, mesh: *const EeGeTerrainMesh, out: &mut Vec<St
 }
 
 /// The world's digest lines (the editor's `Digest`, under the world's write lock: a step); false without a map.
-/// `mesh` is the map's terrain mesh (`GETerrainMesh::GetRust`, 0 without a map).
-pub fn world_digest(mesh: usize, out: &mut Vec<String>) -> bool {
+/// `map` is the world's map (its terrain; 0 without a map).
+pub fn world_digest(map: usize, out: &mut Vec<String>) -> bool {
     // SAFETY: the caller (a step) holds the world
     let token = crate::gamecpp::records::world_read();
     match WorldView::global(&token) {
-        Some(world) => world_lines(&world, mesh as *const EeGeTerrainMesh, out),
+        Some(world) => world_lines(&world, (map != 0).then(|| crate::gamecpp::rast::terrain_of(map)), out),
         None => {
             out.push("  map none".into());
             false

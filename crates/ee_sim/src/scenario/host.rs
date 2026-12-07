@@ -3,8 +3,6 @@
 //! `Scenario Manager/EEScenarioHost.cpp`). A read may run game code (an object's or a condition's `Evaluate`, a random
 //! draw), so the logic makes each read exactly where and as often as the original did.
 
-use std::ffi::c_void;
-
 /// `gWorld.mNumPlayers`.
 pub const EE_SCENARIO_READ_NUM_PLAYERS: u32 = 0;
 /// `gWorld.mPlayers[a] != NULL` (1/0).
@@ -150,31 +148,44 @@ pub trait Host {
 /// A tile list handed over by the host ([`Host::tiles`]).
 pub struct EeScenarioTiles(pub Vec<(i32, i32)>);
 
+/// Opaque handle to a scenario host context (`EeScenarioHostContext` or manager pointer).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScenarioHostCtx(pub usize);
+
+impl ScenarioHostCtx {
+    #[inline]
+    pub fn from_ptr<T>(p: *mut T) -> Self {
+        Self(p as usize)
+    }
+    #[inline]
+    pub fn as_ptr<T>(self) -> *mut T {
+        core::ptr::with_exposed_provenance_mut(self.0)
+    }
+}
+
 /// The internal host table: a context and the operation callbacks.
 pub struct EeScenarioHost {
-    pub ctx: *mut c_void,
-    pub read: unsafe fn(ctx: *mut c_void, op: u32, a: i32, b: i32, c: i32, d: i32) -> i64,
+    pub ctx: ScenarioHostCtx,
+    pub read: fn(ctx: ScenarioHostCtx, op: u32, args: [i32; 4]) -> i64,
     /// TEST ONLY: [`Host::players`].
     pub players: fn(kind: i32, single: bool, result: i32, players: Option<&[i32]>, seed: u32),
     /// [`Host::write`].
-    pub write: unsafe fn(ctx: *mut c_void, op: u32, player: i32, b: i64, c: i64, d: i64),
+    pub write: fn(ctx: ScenarioHostCtx, op: u32, player: i32, args: [i64; 3]),
     /// [`Host::tiles`]: the host fills `list`.
     pub tiles: fn(op: u32, a: i32, b: i32, c: i32, list: &mut EeScenarioTiles),
     /// [`Host::world`] (`args` six values).
-    pub world: unsafe fn(ctx: *mut c_void, op: u32, args: &[i64; 6]) -> i64,
+    pub world: fn(ctx: ScenarioHostCtx, op: u32, args: &[i64; 6]) -> i64,
     /// [`Host::object`]: the object's numbers, `None` for none.
     pub object: fn(index: i32) -> Option<crate::scenario::fields::EeScenarioObjectFields>,
 }
 
 impl EeScenarioHost {
     fn call_read(&self, op: u32, a: i32, b: i32, c: i32, d: i32) -> i64 {
-        // SAFETY: the table's contract: `ctx` is live for the call that handed the table over
-        unsafe { (self.read)(self.ctx, op, a, b, c, d) }
+        (self.read)(self.ctx, op, [a, b, c, d])
     }
 
     fn call_world(&self, op: u32, args: [i64; 6]) -> i64 {
-        // SAFETY: as `call_read`
-        unsafe { (self.world)(self.ctx, op, &args) }
+        (self.world)(self.ctx, op, &args)
     }
 }
 
@@ -225,8 +236,7 @@ impl Host for EeScenarioHost {
         if crate::scenario::world_views::write(op, player as i64, b, c) {
             return;
         }
-        // SAFETY: as `call_read`
-        unsafe { (self.write)(self.ctx, op, player, b, c, d) }
+        (self.write)(self.ctx, op, player, [b, c, d])
     }
     fn tiles(&mut self, op: u32, a: i32, b: i32, c: i32) -> Vec<(i32, i32)> {
         // the lists composed in Rust (object_reads.rs): the side and corner lists ee_sim units', the others the

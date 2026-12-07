@@ -12,9 +12,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use ee_base::math::types::{GeRectangle, GeTransformation};
 use ee_base::math::um::floor;
-use ee_render::ge::tmobj::{
-    ee_ge_tm_get, ee_ge_tm_is_valid, ee_ge_tm_tile, ee_ge_tm_update_fog_of_war, EeGeTerrainMesh, EeGeTmVal,
-};
+use ee_render::ge::tmobj::EeGeTerrainMesh;
 use ee_render::geval::viewport::GeViewport;
 use ee_render::gfx::effect_obj::{ee_gfx_effect_queues_draw, ee_gfx_effect_storm_move, EeGfxEffectHead};
 use ee_render::gfx::effect_state::EeGfxEffectRecord;
@@ -28,11 +26,12 @@ use ee_render::gfx::ro_terrain::{
     EeGfxTerrainFrame, EeGfxTerrainMedia, EeGfxTerrainScene,
 };
 use ee_render::gfx::shadows::{ee_gfx_ground_shadows_render, EeGfxShadow, EeGfxShadowScene, EeGfxUnitShadow};
+use ee_sim::terrain::TerrainField;
 use ee_sim::world::map_fields::EeMapColoredRectangle;
 
 use super::globals;
 use super::rast::{
-    frame_viewport, mesh_of, rast, view_rectangle, world_mesh, BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA,
+    frame_viewport, mesh_of, rast, view_rectangle, world_mesh, world_terrain, BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA,
     COMPARE_LESS_EQUAL, CULL_NONE, Z_BUFFER_DISABLED, Z_BUFFER_TEST_ONLY,
 };
 use super::render_object::ee_gamecpp_ro_lighting;
@@ -158,8 +157,11 @@ pub fn ee_gamecpp_wa_render_scene() {
     r.set_culling(CULL_NONE);
     ee_gamecpp_ro_lighting(EeGfxLighting::Off as u32);
     ee_gamecpp_ro_lighting(EeGfxLighting::SceneFog as u32);
-    let mesh = snapshot().mesh();
-    r.draw_water(mesh, orthographic());
+    let (mesh, terrain) = {
+        let s = snapshot();
+        (s.mesh(), s.terrain())
+    };
+    r.draw_water(mesh, terrain, orthographic());
     // SAFETY: the graphics thread's frame
     unsafe { ee_gfx_effect_queues_draw(6) };
     r.set_alpha_ref(alpha_ref);
@@ -169,14 +171,11 @@ pub fn ee_gamecpp_wa_render_scene() {
 
 /// The snapshot mesh's water information at a tile (-1 off the map).
 fn gs_tile_water(_: *mut c_void, x: u32, y: u32) -> i32 {
-    let mesh = snapshot().mesh();
-    // SAFETY: the frame's mesh
-    unsafe {
-        if !ee_ge_tm_is_valid(mesh, x as u32, y as u32, true) {
-            return -1;
-        }
-        (*ee_ge_tm_tile(mesh, x as u32, y as u32)).water_info as i32
+    let terrain = snapshot().terrain();
+    if !terrain.is_valid_tile(x, y) {
+        return -1;
     }
+    terrain.tile(x, y).water_info as i32
 }
 
 fn gs_effects(_: *mut c_void) {
@@ -256,7 +255,7 @@ pub fn ee_gamecpp_te_frame_starting(ro: *mut c_void) {
         time_of_day,
         size: (crate::gamecpp::records::world_map_rts().mSize as i64) as i32,
         width: (crate::gamecpp::records::world_map_rts().mL195614 as i64) as i32,
-        space_map: mesh_is_space(world_mesh()),
+        space_map: world_terrain().is_space_map(),
         cloud_offset,
         media: te_media(),
     };
@@ -271,8 +270,8 @@ pub fn ee_gamecpp_te_frame_starting(ro: *mut c_void) {
     // SAFETY: the current player's record
     let sees_all = unsafe { (*crate::gamecpp::records::pl_rts(current)).mSeesAll };
     let all_seen = sees_all || globals::get!(gFreeCamera);
-    // SAFETY: the world's map's mesh
-    unsafe { ee_ge_tm_update_fog_of_war(world_mesh().cast_mut(), all_seen) };
+    // SAFETY: the world's map's mesh (the graphics thread's frame)
+    unsafe { (*world_mesh().cast_mut()).update_fog_of_war(world_terrain(), all_seen) };
     // the map's tile runs as of this frame, drawn as grid lines (gGridRuns 0x5290a0)
     // SAFETY: the world's map's runs, copied under the world's lock
     let runs = unsafe { crate::rts::map::map_ref(super::map::world_map()).tile_runs.as_slice() }
@@ -315,40 +314,46 @@ pub(crate) fn area_effect_texture() -> usize {
 const TE_BRUSH_COLOR: [f32; 3] = [1.0, 1.0, 1.0];
 
 fn te_draw(_: *mut c_void) {
-    let mesh = snapshot().mesh();
-    rast().draw_terrain(mesh, orthographic());
+    let (mesh, terrain) = {
+        let s = snapshot();
+        (s.mesh(), s.terrain())
+    };
+    rast().draw_terrain(mesh, terrain, orthographic());
 }
 
 /// The editor's brush highlight and the map's coloured rectangles (the snapshot's).
 fn te_highlights(_: *mut c_void, opacity: f32) {
     let (r, ortho) = (rast(), orthographic());
     // (copied out: the draws run without the snapshot's lock)
-    let (mesh, brush, colored) = {
+    let (mesh, terrain, brush, colored) = {
         let s = snapshot();
-        (s.mesh(), s.brush_shown.then_some(s.brush_tiles), s.colored.clone())
+        (s.mesh(), s.terrain(), s.brush_shown.then_some(s.brush_tiles), s.colored.clone())
     };
     if let Some(tiles) = brush {
-        r.draw_terrain_highlight(mesh, &tiles, &TE_BRUSH_COLOR, opacity, ortho);
+        r.draw_terrain_highlight(mesh, terrain, &tiles, &TE_BRUSH_COLOR, opacity, ortho);
     }
     for c in &colored {
-        r.draw_terrain_highlight(mesh, &c.mRect, &c.mColor, c.mOpacity, ortho);
+        r.draw_terrain_highlight(mesh, terrain, &c.mRect, &c.mColor, c.mOpacity, ortho);
     }
 }
 
 fn te_grid(_: *mut c_void) {
-    let mesh = snapshot().mesh();
-    rast().draw_terrain_grid(mesh, orthographic());
+    let (mesh, terrain) = {
+        let s = snapshot();
+        (s.mesh(), s.terrain())
+    };
+    rast().draw_terrain_grid(mesh, terrain, orthographic());
 }
 
 fn te_grid_lines(_: *mut c_void) {
     // gU4E9330: the grid's phase, the lines' width
     let width = globals::get!(gU4E9330);
     let (r, ortho) = (rast(), orthographic());
-    let (mesh, runs) = {
+    let (mesh, terrain, runs) = {
         let s = snapshot();
-        (s.mesh(), s.grid_runs.clone())
+        (s.mesh(), s.terrain(), s.grid_runs.clone())
     };
-    r.draw_grid_lines(mesh, &runs, area_effect_texture(), width, ortho);
+    r.draw_grid_lines(mesh, terrain, &runs, area_effect_texture(), width, ortho);
 }
 
 /// The frame's textured 3D lines (`gU529050`).
@@ -405,6 +410,9 @@ pub(crate) struct Snapshot {
     /// the terrain mesh's Rust object (`gWorld.mMap`'s; 0 outside a game): drawn, not copied (its render buffers are
     /// the graphics thread's own)
     mesh: usize,
+    /// the map (`gWorld.mMap`; 0 outside a game) whose terrain the frame draws: read in place, not copied (the
+    /// heights and the tiles' viewer counts as the physics tick leaves them; r5a3's open item)
+    map: usize,
     pub(crate) space_map: bool,
     /// the map's coloured rectangles with an opacity, back to front
     colored: Vec<EeMapColoredRectangle>,
@@ -418,6 +426,11 @@ pub(crate) struct Snapshot {
 impl Snapshot {
     fn mesh(&self) -> *const EeGeTerrainMesh {
         self.mesh as *const EeGeTerrainMesh
+    }
+
+    /// The frame's map's terrain.
+    fn terrain(&self) -> &'static TerrainField {
+        super::rast::terrain_of(self.map)
     }
 }
 
@@ -433,12 +446,6 @@ pub(crate) fn snapshot() -> MutexGuard<'static, Snapshot> {
 /// `gOrthographicView`.
 fn orthographic() -> bool {
     h(O::RoOrthographic, 0, &[]) != 0
-}
-
-/// `GetIsSpaceMap()`: a mesh with space tiles.
-fn mesh_is_space(mesh: *const EeGeTerrainMesh) -> bool {
-    // SAFETY: a live map's mesh
-    unsafe { ee_ge_tm_get(mesh, EeGeTmVal::SpaceTileCount) > 0 }
 }
 
 /// EETakeRenderSnapshot: the camera, its yaw and pitch, the cinematic, the terrain mesh and the space map, as the
@@ -457,7 +464,8 @@ pub fn ee_gamecpp_sn_take() {
     s.camera_pitch = pitch;
     s.in_cinematic = cinematic;
     s.mesh = mesh as usize;
-    s.space_map = map != 0 && mesh_is_space(mesh);
+    s.map = map;
+    s.space_map = map != 0 && super::rast::terrain_of(map).is_space_map();
 }
 
 /// EETakeTerrainSnapshot (EEROTerrain's frame): the map's coloured rectangles back to front under their lock (a zero
@@ -604,11 +612,9 @@ fn fx_put_bounds(out: &mut EeGameCppTileBounds, b: &[i32; 4]) {
 /// # Safety
 /// `effect` is a live effect, `bounds` its caller's rectangle.
 pub unsafe fn ee_gamecpp_fx_storm_move(effect: *mut c_void, x: i32, y: i32, bounds: *mut EeGameCppTileBounds) {
-    // SAFETY: the function's contract
-    let out = unsafe { &mut *bounds };
+    let out = &mut *bounds;
     let mut b = [out.left as i32, out.top as i32, out.right as i32, out.bottom as i32];
-    // SAFETY: the effect's head
-    if unsafe { ee_gfx_effect_storm_move(effect as *mut EeGfxEffectHead, x as i32, y as i32, b.as_mut_ptr()) } {
+    if ee_gfx_effect_storm_move(effect as *mut EeGfxEffectHead, x as i32, y as i32, b.as_mut_ptr()) {
         fx_put_bounds(out, &b);
     }
 }
@@ -619,10 +625,8 @@ pub unsafe fn ee_gamecpp_fx_storm_move(effect: *mut c_void, x: i32, y: i32, boun
 /// `record` is the effect's record, `bounds` its caller's rectangle.
 pub unsafe fn ee_gamecpp_fx_storm_bounds(record: *const c_void, bounds: *mut EeGameCppTileBounds) {
     let mut b = [0i32; 4];
-    // SAFETY: the function's contract
-    if ee_gfx_storm_bounds(unsafe { &*record.cast::<EeGfxEffectRecord>() }, &mut b) {
-        // SAFETY: as above
-        fx_put_bounds(unsafe { &mut *bounds }, &b);
+    if ee_gfx_storm_bounds(&*record.cast::<EeGfxEffectRecord>(), &mut b) {
+        fx_put_bounds(&mut *bounds, &b);
     }
 }
 

@@ -34,7 +34,7 @@ pub fn ee_gamecpp_contagion_mark(unit: u64, calamity: u64, set: u64) -> i64 {
     let cx = crate::gamecpp::records::complex_of(unit as P);
     let class = crate::gamecpp::records::cal_links(calamity as P).mClass as P;
     // SAFETY: the calamity's live class's record (`mClass->mClassFlags`)
-    let flags = unsafe { (*crate::gamecpp::records::kl_fields(class)).mClassFlags };
+    let flags = crate::gamecpp::records::kl_mut(class).mClassFlags;
     if cx != 0 {
         // SAFETY: the complex unit's record
         let f = unsafe { &mut (*crate::gamecpp::records::cx_fields(cx)).mCalamityFlags };
@@ -77,7 +77,7 @@ pub fn ee_gamecpp_contagion_immune(unit: u64) -> i64 {
         return 0;
     }
     // SAFETY: the unit's record
-    let id = unsafe { (*crate::gamecpp::records::un_rts(unit as P)).mUnitID };
+    let id = crate::gamecpp::records::un_rts_mut(unit as P).mUnitID;
     crate::gamecpp::calamity_capture::ee_gamecpp_capture_contagion_event(
         CG_CONTAGION_NEW as i32,
         id as i32,
@@ -93,16 +93,8 @@ pub fn ee_gamecpp_contagion_immune(unit: u64) -> i64 {
 
 /// EE_CONTAGION_WORLD_CALAMITY_INDEX: the calamity's index in the manager (-1: none).
 pub fn ee_gamecpp_contagion_calamity_index(calamity: u64) -> i64 {
-    let mut index: i32 = 0;
-    let manager = super::calamity_objects::calamity_manager() as *mut c_void;
-    // SAFETY: the live manager and calamity; `index` writable
-    if unsafe {
-        super::calamity_objects::ee_gamecpp_calamity_index(manager, calamity as P as *mut c_void, false, &mut index)
-    } {
-        index as i64
-    } else {
-        -1
-    }
+    let manager = super::calamity_objects::calamity_manager();
+    super::calamity_objects::calamity_index(manager, calamity as P, false).map_or(-1, i64::from)
 }
 
 /// EE_CALAMITY_IO_CLASS: the class saved by id, or read by id and looked up.
@@ -111,7 +103,7 @@ pub fn ee_gamecpp_calamity_io_class(calamity: *mut c_void, file: *mut c_void, lo
     let links = crate::gamecpp::records::cal_links(c);
     if !loading {
         // SAFETY: the calamity's live class record
-        let id = unsafe { (*crate::gamecpp::records::kl_fields(links.mClass as P)).mID };
+        let id = crate::gamecpp::records::kl_mut(links.mClass as P).mID;
         return Pf(f).write_ulong(id as u32) as i32;
     }
     let mut id: i32 = 0;

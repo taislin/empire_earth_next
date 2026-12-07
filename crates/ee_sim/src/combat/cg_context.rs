@@ -62,43 +62,38 @@ pub(crate) fn moves_freely(object: u64) -> Option<bool> {
 /// `EEQueryRead`'s reads left after the views' (reads.rs asks those first).
 fn read(ctx: Option<&RefCell<QueryContext>>, code: i32, object: u64, _arg: i32) -> u32 {
     let me = ctx.map_or(0, |c| c.borrow().unit);
-    // SAFETY: `object` and `me` are live unit handles from the active combat query
-    let answer = unsafe {
-        match code {
-            EE_COMBAT_Q_DISTANCE_SQUARED => {
-                let (a, b) = (unit(me, |u| Some(u.transform())), unit(object, |u| Some(u.transform())));
-                a.zip(b).map(|(a, b)| crate::units::u12a_small::game::cu_distance_squared(&a, &b).to_bits())
-            }
-            // the gate class's IsSidePart(object's complex unit): the last part with one before it, or the one before
-            EE_COMBAT_Q_SIDE_PART => side_part(object).map(u32::from),
-            EE_COMBAT_Q_GOAL_B1C => {
-                unit(object, |u| Some(u32::from(crate::units::goal_obj::goal_b1c(u.goal_handle()))))
-            }
-            EE_COMBAT_Q_MOVES_FREELY => moves_freely(object).map(u32::from),
-            // units round 22 (were the C++ host's): the unit's top speed (its pace in a group)
-            crate::combat::leaves::EE_COMBAT_Q_MAX_VELOCITY => {
-                use crate::units::pm_flight::{unit_rate, EE_UNITS_PM_RATE_MAX_VELOCITY};
-                Some(unit_rate(object, EE_UNITS_PM_RATE_MAX_VELOCITY).to_bits())
-            }
-            EE_COMBAT_Q_MODEL => Some(u32::from(!crate::units::host_fwd::unit_pm_model(object).is_null())),
-            EE_COMBAT_Q_DUMMY_HEAD => Some(u32::from(object == 0 || crate::units::host_fwd::is_dummy_head(object))),
-            EE_COMBAT_Q_HIGH_TECH_TOOLS => {
-                let player = crate::units::rec::unit_player_handle(object);
-                let epoch = crate::units::host_fwd::player_epoch(player);
-                Some(crate::units::host_fwd::epoch_high_tech_tools(epoch) as u32)
-            }
-            EE_COMBAT_Q_TAG_COUNT => {
-                let anim = read_unit(object, |u| u.complex.mAnimation as usize).unwrap_or(0);
-                let model = crate::units::host_fwd::unit_model(object);
-                let tags = (crate::host::game().ee_units_gobj_tag_points)(ptr_of(model), anim);
-                Some((crate::host::game().ee_units_tag_op)(0, tags, 0).1 as u32)
-            }
-            EE_COMBAT_Q_TURRET_PARTS => {
-                let model = crate::units::host_fwd::unit_model(object);
-                Some((crate::host::game().ee_units_gobj_vec_len)(ptr_of(model), 0) as u32)
-            }
-            _ => None,
+    let answer = match code {
+        EE_COMBAT_Q_DISTANCE_SQUARED => {
+            let (a, b) = (unit(me, |u| Some(u.transform())), unit(object, |u| Some(u.transform())));
+            a.zip(b).map(|(a, b)| crate::units::u12a_small::game::cu_distance_squared(&a, &b).to_bits())
         }
+        // the gate class's IsSidePart(object's complex unit): the last part with one before it, or the one before
+        EE_COMBAT_Q_SIDE_PART => side_part(object).map(u32::from),
+        EE_COMBAT_Q_GOAL_B1C => unit(object, |u| Some(u32::from(crate::units::goal_obj::goal_b1c(u.goal_handle())))),
+        EE_COMBAT_Q_MOVES_FREELY => moves_freely(object).map(u32::from),
+        // units round 22 (were the C++ host's): the unit's top speed (its pace in a group)
+        crate::combat::leaves::EE_COMBAT_Q_MAX_VELOCITY => {
+            use crate::units::pm_flight::{unit_rate, EE_UNITS_PM_RATE_MAX_VELOCITY};
+            Some(unit_rate(object, EE_UNITS_PM_RATE_MAX_VELOCITY).to_bits())
+        }
+        EE_COMBAT_Q_MODEL => Some(u32::from(!crate::units::host_fwd::unit_pm_model(object).is_null())),
+        EE_COMBAT_Q_DUMMY_HEAD => Some(u32::from(object == 0 || crate::units::host_fwd::is_dummy_head(object))),
+        EE_COMBAT_Q_HIGH_TECH_TOOLS => {
+            let player = crate::units::rec::unit_player_handle(object);
+            let epoch = crate::units::host_fwd::player_epoch(player);
+            Some(crate::units::host_fwd::epoch_high_tech_tools(epoch) as u32)
+        }
+        EE_COMBAT_Q_TAG_COUNT => {
+            let anim = read_unit(object, |u| u.complex.mAnimation as usize).unwrap_or(0);
+            let model = crate::units::host_fwd::unit_model(object);
+            let tags = (crate::host::game().ee_units_gobj_tag_points)(model, anim);
+            Some((crate::host::game().ee_units_tag_op)(0, tags, 0).1 as u32)
+        }
+        EE_COMBAT_Q_TURRET_PARTS => {
+            let model = crate::units::host_fwd::unit_model(object);
+            Some((crate::host::game().ee_units_gobj_vec_len)(model, 0) as u32)
+        }
+        _ => None,
     };
     answer.unwrap_or(0)
 }
@@ -291,11 +286,11 @@ fn op(ctx: Option<&RefCell<QueryContext>>, code: i32, object: u64, other: u64, a
             }
             EE_COMBAT_W_DM_HAS_MODEL => {
                 let model = crate::units::host_fwd::unit_model(object);
-                u64::from(!(crate::host::game().ee_units_gobj_main_model)(ptr_of(model)).is_null())
+                u64::from((crate::host::game().ee_units_gobj_main_model)(model) != 0)
             }
             EE_COMBAT_W_DM_DEFAULT_POINT => {
                 let model = crate::units::host_fwd::unit_model(object);
-                (crate::host::game().ee_units_gobj_point)(ptr_of(model), false, ptr_mut(a[0] as u64));
+                *ptr_mut::<[f32; 3]>(a[0] as u64) = (crate::host::game().ee_units_gobj_point)(model, false);
                 0
             }
             _ => 0,
@@ -321,7 +316,7 @@ fn weapon_of(k: &ClassView<'_>) -> i32 {
 /// upgrade `stats`'s `GetAttack()`
 fn upgrade_attack(stats: u64) -> f32 {
     // SAFETY: the live upgrade (the world held)
-    unsafe {
+    {
         let t = WorldRead::begin();
         StatsView::of(&t, stats).map_or(0.0, |s| s.upgrade().fields.mAttack)
     }

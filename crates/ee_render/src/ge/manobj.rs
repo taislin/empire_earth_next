@@ -300,133 +300,6 @@ impl EeGeModelManager {
         (self.host)(self.owner, op, obj as *mut c_void, a, b, c)
     }
 
-    /// # Safety
-    /// The manager's lock is live.
-    unsafe fn enter(&self) {
-        self.op(EeGeManOp::LockEnter, self.lock, 0, 0, 0);
-    }
-
-    /// # Safety
-    /// The manager's lock is live.
-    unsafe fn leave(&self) {
-        self.op(EeGeManOp::LockLeave, self.lock, 0, 0, 0);
-    }
-
-    /// The constructor: no models, the path referenced, then the lock.
-    ///
-    /// # Safety
-    /// `host` is valid for `owner` from now until `destroy`.
-    pub unsafe fn create(host: EeGeManHostFn, owner: *mut c_void, path: usize) -> *mut Self {
-        let mut mgr = Box::new(Self { host, owner, models: BTreeMap::new(), path, lock: 0, footprint: 0 });
-        if path != 0 {
-            mgr.op(EeGeManOp::PathReference, path, 0, 0, 0);
-        }
-        let mut lock: usize = 0;
-        let created = mgr.op(EeGeManOp::LockCreate, 0, std::ptr::from_mut(&mut lock) as isize, 0, 0);
-        mgr.op(EeGeManOp::LockVerify, 0, created, 0, 0);
-        mgr.lock = lock;
-        Box::into_raw(mgr)
-    }
-
-    /// The destructor: every unreferenced model removed, the path released, the lock destroyed, the object freed.
-    ///
-    /// # Safety
-    /// `p` is live; it is freed.
-    pub unsafe fn destroy(p: *mut Self) {
-        let mut mgr = Box::from_raw(p);
-        mgr.remove_all();
-        if mgr.path != 0 {
-            mgr.op(EeGeManOp::PathDereference, mgr.path, 0, 0, 0);
-        }
-        mgr.op(EeGeManOp::LockDestroy, mgr.lock, 0, 0, 0);
-    }
-
-    /// `CreateModel`: a new model registered under the next created name ("GEModelManager::CreateModel(name_N)").
-    ///
-    /// # Safety
-    /// `name` is NUL-terminated; `args` is the host's.
-    pub unsafe fn create_model(&mut self, args: &EeGeModelCreate, name: *const c_char) -> usize {
-        self.enter();
-        let mut created = managers::next_created_model_name(c_bytes(name));
-        created.truncate(CREATED_NAME_CAPACITY - 1);
-        let key = c_string(&created);
-        let model =
-            self.op(EeGeManOp::ModelNew, 0, std::ptr::from_ref(args) as isize, key.as_ptr() as isize, 0) as usize;
-        self.models.insert(key[..key.len() - 1].to_vec(), model);
-        self.leave();
-        model
-    }
-
-    /// `CreateSubModel`: a model attached to `parent` at `index` (the parent holds it; not cached).
-    ///
-    /// # Safety
-    /// `args` is the host's; `parent` a model.
-    pub unsafe fn create_sub_model(&self, args: &EeGeModelCreate, index: u32, parent: usize) -> usize {
-        self.enter();
-        let name = self.op(EeGeManOp::ModelName, parent, 0, 0, 0);
-        let model = self.op(EeGeManOp::ModelNewSub, 0, std::ptr::from_ref(args) as isize, name, 0) as usize;
-        self.op(EeGeManOp::ModelSetSub, parent, model as isize, index as isize, 0);
-        self.op(EeGeManOp::BaseDereference, model, 0, 0, 0);
-        self.leave();
-        model
-    }
-
-    /// `DumpAllLoadedMedia`: the heading and each cached model's line, in name order.
-    ///
-    /// # Safety
-    /// `file` is the host's.
-    pub unsafe fn dump(&self, file: usize) {
-        self.enter();
-        self.op(EeGeManOp::DumpText, file, MODEL_DUMP_HEADER.as_ptr() as isize, 0, 0);
-        let mut at: Option<Vec<u8>> = None;
-        while let Some((key, model)) = next_after(&self.models, at.as_deref()) {
-            let count = self.op(EeGeManOp::RefCount, model, 0, 0, 0) as i32;
-            let line = dump_line("model", &key, count);
-            self.op(EeGeManOp::DumpText, file, line.as_ptr() as isize, 0, 0);
-            at = Some(key);
-        }
-        self.leave();
-    }
-
-    /// `LoadModel`: the cached model of that name, else its file found, stored and cached; 0 when there is none or it
-    /// does not store.
-    ///
-    /// # Safety
-    /// `name` is NUL-terminated; `textures` is a live `EeGeSharedFrames` (the host reads it).
-    pub unsafe fn load(&mut self, name: *const c_char, textures: *mut c_void) -> usize {
-        self.enter();
-        let key = c_bytes(name).to_vec();
-        let mut model = 0;
-        if let Some(&cached) = self.models.get(&key) {
-            model = cached;
-        } else {
-            let mut file: usize = 0;
-            let path = self.path;
-            let found = self.op(
-                EeGeManOp::ModelFindFile,
-                path,
-                name as isize,
-                textures as isize,
-                std::ptr::from_mut(&mut file) as isize,
-            ) as i32;
-            if found == OK {
-                model = self.op(EeGeManOp::ModelNewEmpty, 0, 0, 0, 0) as usize;
-                let stored = self.op(EeGeManOp::ModelStoreLoaded, model, file as isize, textures as isize, 0);
-                if stored as i32 == OK {
-                    self.models.insert(key, model);
-                    let size = self.op(EeGeManOp::ModelSizeOf, model, 0, 0, 0) as u32;
-                    self.footprint = self.footprint.wrapping_add(size);
-                } else {
-                    self.op(EeGeManOp::BaseDereference, model, 0, 0, 0);
-                    model = 0;
-                }
-                self.op(EeGeManOp::ModelFreeFile, file, 0, 0, 0);
-            }
-        }
-        self.leave();
-        model
-    }
-
     /// The cache's removal of `model` (named `key`) at its reference count: released and uncached when the cache's
     /// reference is the last; the decision's result.
     ///
@@ -444,71 +317,18 @@ impl EeGeModelManager {
         result
     }
 
-    /// `RemoveAllModels`: every model nobody else references released; 5 when some are still in use.
-    ///
-    /// # Safety
-    /// The manager's host and cached models are live.
-    pub unsafe fn remove_all(&mut self) -> i32 {
-        let mut result = OK;
-        self.enter();
-        let mut at: Option<Vec<u8>> = None;
-        while let Some((key, model)) = next_after(&self.models, at.as_deref()) {
-            let decision = self.remove_entry(&key, model);
-            if decision != OK {
-                result = decision;
-            }
-            at = Some(key);
-        }
-        self.leave();
-        result
-    }
-
-    /// `RemoveModel`: `model` released if nobody else references it; 3 when it is not cached, 5 when in use.
-    ///
-    /// # Safety
-    /// The manager's host and cached models are live.
-    pub unsafe fn remove(&mut self, model: usize) -> i32 {
-        let mut result = NOT_FOUND;
-        self.enter();
-        let mut at: Option<Vec<u8>> = None;
-        while let Some((key, cached)) = next_after(&self.models, at.as_deref()) {
-            if cached == model {
-                result = self.remove_entry(&key, model);
-                break;
-            }
-            at = Some(key);
-        }
-        self.leave();
-        result
-    }
-
-    /// `SetModelPath`: the old path released, the new one held.
-    ///
-    /// # Safety
-    /// `path` is a live path or 0.
-    pub unsafe fn set_path(&mut self, path: usize) {
-        let old = self.path;
-        if old != 0 {
-            self.op(EeGeManOp::PathDereference, old, 0, 0, 0);
-        }
-        self.path = path;
-        if path != 0 {
-            self.op(EeGeManOp::PathReference, path, 0, 0, 0);
-        }
-    }
-
     /// `VerifyModels`: every cached model's self check (results ignored).
     ///
     /// # Safety
     /// The manager's host and cached models are live.
     pub unsafe fn verify(&self) {
-        self.enter();
+        self.op(EeGeManOp::LockEnter, self.lock, 0, 0, 0);
         let mut at: Option<Vec<u8>> = None;
         while let Some((key, model)) = next_after(&self.models, at.as_deref()) {
             self.op(EeGeManOp::ModelVerify, model, 0, 0, 0);
             at = Some(key);
         }
-        self.leave();
+        self.op(EeGeManOp::LockLeave, self.lock, 0, 0, 0);
     }
 }
 
@@ -517,7 +337,16 @@ impl EeGeModelManager {
 /// # Safety
 /// `host` serves `owner` until `ee_ge_modman_free`.
 pub unsafe fn ee_ge_modman_new(host: EeGeManHostFn, owner: *mut c_void, path: *mut c_void) -> *mut EeGeModelManager {
-    EeGeModelManager::create(host, owner, path as usize)
+    let path = path as usize;
+    let mut mgr = Box::new(EeGeModelManager { host, owner, models: BTreeMap::new(), path, lock: 0, footprint: 0 });
+    if path != 0 {
+        mgr.op(EeGeManOp::PathReference, path, 0, 0, 0);
+    }
+    let mut lock: usize = 0;
+    let created = mgr.op(EeGeManOp::LockCreate, 0, std::ptr::from_mut(&mut lock) as isize, 0, 0);
+    mgr.op(EeGeManOp::LockVerify, 0, created, 0, 0);
+    mgr.lock = lock;
+    Box::into_raw(mgr)
 }
 
 /// `~GEModelManager`.
@@ -525,7 +354,12 @@ pub unsafe fn ee_ge_modman_new(host: EeGeManHostFn, owner: *mut c_void, path: *m
 /// # Safety
 /// `p` is from `ee_ge_modman_new` (freed).
 pub unsafe fn ee_ge_modman_free(p: *mut EeGeModelManager) {
-    EeGeModelManager::destroy(p)
+    let mut mgr = Box::from_raw(p);
+    ee_ge_modman_remove_all(&mut *mgr);
+    if mgr.path != 0 {
+        mgr.op(EeGeManOp::PathDereference, mgr.path, 0, 0, 0);
+    }
+    mgr.op(EeGeManOp::LockDestroy, mgr.lock, 0, 0, 0);
 }
 
 /// `CreateModel(polygons, vertices, materials, tag points, frames, sub-models, name, flags)`.
@@ -545,7 +379,15 @@ pub unsafe fn ee_ge_modman_create(
     flags: u32,
 ) -> *mut c_void {
     let args = EeGeModelCreate { counts: [polygons, vertices, materials, tag_points, frames, sub_models], flags };
-    (*p).create_model(&args, name) as *mut c_void
+    let mgr = &mut *p;
+    mgr.op(EeGeManOp::LockEnter, mgr.lock, 0, 0, 0);
+    let mut created = managers::next_created_model_name(c_bytes(name));
+    created.truncate(CREATED_NAME_CAPACITY - 1);
+    let key = c_string(&created);
+    let model = mgr.op(EeGeManOp::ModelNew, 0, std::ptr::from_ref(&args) as isize, key.as_ptr() as isize, 0) as usize;
+    mgr.models.insert(key[..key.len() - 1].to_vec(), model);
+    mgr.op(EeGeManOp::LockLeave, mgr.lock, 0, 0, 0);
+    model as *mut c_void
 }
 
 /// `CreateSubModel(polygons, vertices, materials, tag points, frames, sub-models, flags, index, parent)`.
@@ -566,7 +408,15 @@ pub unsafe fn ee_ge_modman_create_sub(
     parent: *mut c_void,
 ) -> *mut c_void {
     let args = EeGeModelCreate { counts: [polygons, vertices, materials, tag_points, frames, sub_models], flags };
-    (*p).create_sub_model(&args, index, parent as usize) as *mut c_void
+    let mgr = &*p;
+    let parent = parent as usize;
+    mgr.op(EeGeManOp::LockEnter, mgr.lock, 0, 0, 0);
+    let name = mgr.op(EeGeManOp::ModelName, parent, 0, 0, 0);
+    let model = mgr.op(EeGeManOp::ModelNewSub, 0, std::ptr::from_ref(&args) as isize, name, 0) as usize;
+    mgr.op(EeGeManOp::ModelSetSub, parent, model as isize, index as isize, 0);
+    mgr.op(EeGeManOp::BaseDereference, model, 0, 0, 0);
+    mgr.op(EeGeManOp::LockLeave, mgr.lock, 0, 0, 0);
+    model as *mut c_void
 }
 
 /// `DumpAllLoadedMedia(file)`.
@@ -574,7 +424,18 @@ pub unsafe fn ee_ge_modman_create_sub(
 /// # Safety
 /// `p` is live.
 pub unsafe fn ee_ge_modman_dump(p: *mut EeGeModelManager, file: *mut c_void) {
-    (*p).dump(file as usize)
+    let mgr = &*p;
+    let file = file as usize;
+    mgr.op(EeGeManOp::LockEnter, mgr.lock, 0, 0, 0);
+    mgr.op(EeGeManOp::DumpText, file, MODEL_DUMP_HEADER.as_ptr() as isize, 0, 0);
+    let mut at: Option<Vec<u8>> = None;
+    while let Some((key, model)) = next_after(&mgr.models, at.as_deref()) {
+        let count = mgr.op(EeGeManOp::RefCount, model, 0, 0, 0) as i32;
+        let line = dump_line("model", &key, count);
+        mgr.op(EeGeManOp::DumpText, file, line.as_ptr() as isize, 0, 0);
+        at = Some(key);
+    }
+    mgr.op(EeGeManOp::LockLeave, mgr.lock, 0, 0, 0);
 }
 
 /// `LoadModel(name, shared)`: `shared` the frames the model shares (the original's `std::map<unsigned long, long>`).
@@ -586,7 +447,39 @@ pub unsafe fn ee_ge_modman_load(
     name: *const c_char,
     shared: *const crate::ge::model_ffi::EeGeSharedFrames,
 ) -> *mut c_void {
-    (*p).load(name, shared.cast_mut().cast()) as *mut c_void
+    let mgr = &mut *p;
+    let textures = shared.cast_mut().cast::<c_void>();
+    mgr.op(EeGeManOp::LockEnter, mgr.lock, 0, 0, 0);
+    let key = c_bytes(name).to_vec();
+    let mut model = 0;
+    if let Some(&cached) = mgr.models.get(&key) {
+        model = cached;
+    } else {
+        let mut file: usize = 0;
+        let path = mgr.path;
+        let found = mgr.op(
+            EeGeManOp::ModelFindFile,
+            path,
+            name as isize,
+            textures as isize,
+            std::ptr::from_mut(&mut file) as isize,
+        ) as i32;
+        if found == OK {
+            model = mgr.op(EeGeManOp::ModelNewEmpty, 0, 0, 0, 0) as usize;
+            let stored = mgr.op(EeGeManOp::ModelStoreLoaded, model, file as isize, textures as isize, 0);
+            if stored as i32 == OK {
+                mgr.models.insert(key, model);
+                let size = mgr.op(EeGeManOp::ModelSizeOf, model, 0, 0, 0) as u32;
+                mgr.footprint = mgr.footprint.wrapping_add(size);
+            } else {
+                mgr.op(EeGeManOp::BaseDereference, model, 0, 0, 0);
+                model = 0;
+            }
+            mgr.op(EeGeManOp::ModelFreeFile, file, 0, 0, 0);
+        }
+    }
+    mgr.op(EeGeManOp::LockLeave, mgr.lock, 0, 0, 0);
+    model as *mut c_void
 }
 
 /// `RemoveAllModels`.
@@ -594,7 +487,19 @@ pub unsafe fn ee_ge_modman_load(
 /// # Safety
 /// `p` is live.
 pub unsafe fn ee_ge_modman_remove_all(p: *mut EeGeModelManager) -> i32 {
-    (*p).remove_all()
+    let mgr = &mut *p;
+    let mut result = OK;
+    mgr.op(EeGeManOp::LockEnter, mgr.lock, 0, 0, 0);
+    let mut at: Option<Vec<u8>> = None;
+    while let Some((key, model)) = next_after(&mgr.models, at.as_deref()) {
+        let decision = mgr.remove_entry(&key, model);
+        if decision != OK {
+            result = decision;
+        }
+        at = Some(key);
+    }
+    mgr.op(EeGeManOp::LockLeave, mgr.lock, 0, 0, 0);
+    result
 }
 
 /// `RemoveModel(model)`.
@@ -602,7 +507,20 @@ pub unsafe fn ee_ge_modman_remove_all(p: *mut EeGeModelManager) -> i32 {
 /// # Safety
 /// `p` is live.
 pub unsafe fn ee_ge_modman_remove(p: *mut EeGeModelManager, model: *mut c_void) -> i32 {
-    (*p).remove(model as usize)
+    let mgr = &mut *p;
+    let model = model as usize;
+    let mut result = NOT_FOUND;
+    mgr.op(EeGeManOp::LockEnter, mgr.lock, 0, 0, 0);
+    let mut at: Option<Vec<u8>> = None;
+    while let Some((key, cached)) = next_after(&mgr.models, at.as_deref()) {
+        if cached == model {
+            result = mgr.remove_entry(&key, model);
+            break;
+        }
+        at = Some(key);
+    }
+    mgr.op(EeGeManOp::LockLeave, mgr.lock, 0, 0, 0);
+    result
 }
 
 /// `SetModelPath(path)`.
@@ -610,7 +528,16 @@ pub unsafe fn ee_ge_modman_remove(p: *mut EeGeModelManager, model: *mut c_void) 
 /// # Safety
 /// `p` is live.
 pub unsafe fn ee_ge_modman_set_path(p: *mut EeGeModelManager, path: *mut c_void) {
-    (*p).set_path(path as usize)
+    let mgr = &mut *p;
+    let path = path as usize;
+    let old = mgr.path;
+    if old != 0 {
+        mgr.op(EeGeManOp::PathDereference, old, 0, 0, 0);
+    }
+    mgr.path = path;
+    if path != 0 {
+        mgr.op(EeGeManOp::PathReference, path, 0, 0, 0);
+    }
 }
 
 #[cfg(test)]

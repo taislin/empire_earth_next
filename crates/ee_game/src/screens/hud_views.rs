@@ -71,7 +71,9 @@ impl<'t> HudWorld<'t> {
     fn player(&self, index: usize) -> Option<PlayerView<'t>> {
         let p = *self.rts.mPlayers.get(index)?;
         // SAFETY: `mPlayers` entries are null or live `EEPlayer` objects while the read token lives.
-        unsafe { PlayerView::of(self.token, p as u64) }
+        {
+            PlayerView::of(self.token, p as u64)
+        }
     }
     fn current_player(&self) -> Option<PlayerView<'t>> {
         usize::try_from(self.current_player_index()).ok().and_then(|i| self.player(i))
@@ -149,7 +151,9 @@ fn unit(t: &WorldRead, handle: i64) -> Option<UnitView<'_>> {
         return Some(u);
     }
     // SAFETY: synthetic non-arena unit handles in tests
-    unsafe { UnitView::of(t, handle as u64) }
+    {
+        UnitView::of(t, handle as u64)
+    }
 }
 
 /// The unit's `mPlayer == gWorld.GetCurrentPlayer()`.

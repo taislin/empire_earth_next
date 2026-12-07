@@ -280,8 +280,23 @@ impl Default for EeTechHostIo {
     }
 }
 
+/// Opaque context handle passed to [`EeTechHostFn`] (an `EETechTree*` or save context address).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TechCtx(pub usize);
+
+impl TechCtx {
+    #[inline]
+    pub fn from_ptr<T>(p: *mut T) -> Self {
+        Self(p as usize)
+    }
+    #[inline]
+    pub fn as_ptr<T>(self) -> *mut T {
+        core::ptr::with_exposed_provenance_mut(self.0)
+    }
+}
+
 /// The host: `(ctx, op, io) -> the operation's result`; `ctx` is the tree (`EETechTree*`).
-pub type EeTechHostFn = unsafe extern "C" fn(*mut c_void, i32, *mut EeTechHostIo) -> i32;
+pub type EeTechHostFn = fn(TechCtx, i32, &mut EeTechHostIo) -> i32;
 
 // ---- the host's operations
 /// `mEpochs.size()` -> `v[0]`
@@ -455,11 +470,10 @@ pub trait TechHost {
 // ---- the records through their raw pointers
 
 pub(crate) fn rd(n: EeTechNodeRef) -> EeTechNodeFields {
-    // SAFETY: the host hands live records; copied out, no reference kept
-    unsafe { *n.node }
+    wr(n, |r| *r)
 }
 
-fn wr(n: EeTechNodeRef, f: impl FnOnce(&mut EeTechNodeFields)) {
+fn wr<R>(n: EeTechNodeRef, f: impl FnOnce(&mut EeTechNodeFields) -> R) -> R {
     // SAFETY: as rd; the reference ends with the closure, before any host call
     unsafe { f(&mut *n.node) }
 }
@@ -479,8 +493,9 @@ pub struct Tree(pub *mut EeTechTreeFields);
 
 impl Tree {
     pub(crate) fn with_ref<R>(self, f: impl FnOnce(&EeTechTreeFields) -> R) -> R {
-        // SAFETY: the caller's contract (a live record); the reference ends with the closure
-        f(unsafe { &*self.0 })
+        let mut out = None;
+        self.set(|t| out = Some(f(t)));
+        out.unwrap()
     }
     fn get(self) -> TreeView {
         self.with_ref(|t| TreeView {
@@ -1618,8 +1633,7 @@ impl TechHost for FfiHost {
             EE_TECH_HOST_CAPTURE_EPOCHS => cap::epochs_record(self, t, v[0], v[1], v[2]),
             EE_TECH_HOST_CAPTURE_EPOCH_STEP => ee_tech_capture_epoch_step(v[0] as i32, v[1] as i32),
             EE_TECH_HOST_CAPTURE_RESEARCH_TO_EPOCH => cap::research_to_epoch_record(self, t, v[0], v[1] != 0),
-            // SAFETY: the C++ callback with its own context; io lives for the call
-            _ => return unsafe { (self.f)(self.ctx, op, io) },
+            _ => return (self.f)(TechCtx::from_ptr(self.ctx), op, io),
         }
         0
     }

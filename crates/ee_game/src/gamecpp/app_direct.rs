@@ -111,16 +111,12 @@ pub(crate) fn continents_clear(map: P) {
 
 /// `gWorld.mMap->mTerrainMesh->ReferenceTile(x, y)` (`dereference`: `DereferenceTile`).
 pub(crate) fn mesh_reference_tile(x: i32, y: i32, dereference: bool) {
-    // SAFETY: the world's live terrain mesh
-    unsafe {
-        ee_render::ge::tmobj::ee_ge_tm_tile_edit(
-            super::rast::world_mesh().cast_mut(),
-            x as u32,
-            y as u32,
-            u32::from(dereference),
-            0,
-        )
-    };
+    let terrain = super::rast::terrain_of_mut(super::map::world_map());
+    if dereference {
+        terrain.dereference_tile(x as u32, y as u32);
+    } else {
+        terrain.reference_tile(x as u32, y as u32);
+    }
 }
 
 /// `ee_ge_texman_dump(gTextureManager->mRust, file)` and `ee_ge_modman_dump(gModelManager->mRust, file)` (each

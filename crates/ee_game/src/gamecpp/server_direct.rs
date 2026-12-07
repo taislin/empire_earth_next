@@ -14,7 +14,6 @@ use ee_base::ustring::{ee_ustring_startup_path, EeUStringObj, EeUWideStringObj};
 use super::globals::get;
 use super::wstr;
 use super::{records, P};
-use crate::app::game_options::EeAppOptionsPlayerFields;
 use crate::screens::editor_selt::{c_format, EeScreensSeltArg as Arg};
 
 /// `gGameVersion`'s text.
@@ -54,7 +53,7 @@ pub(crate) fn player_name_of(player: P) -> P {
 /// `to = from` (EEGameOptionsPlayer's operator=: every member, the name too).
 pub(crate) fn player_copy(to: P, from: P) {
     // SAFETY: two live players' plain members
-    unsafe { *records::opt_player_fields(to) = *records::opt_player_fields(from) };
+    *records::opt_player_mut(to) = *records::opt_player_mut(from);
     player_name_copy(to, from);
 }
 
@@ -66,11 +65,6 @@ pub(crate) fn player_name_copy(to: P, from: P) {
 /// `&gWorld.mLobbyOptions.mPlayers[i]` (GetLobbyOptions() is the same object).
 pub(crate) fn lobby_player(i: i64) -> P {
     super::msg_direct::lobby_slot(i)
-}
-
-/// A lobby slot player's plain members.
-pub(crate) fn lobby_player_fields(i: i64) -> *mut EeAppOptionsPlayerFields {
-    records::opt_player_fields(lobby_player(i))
 }
 
 /// `PlatMbsICmp(a.mName, b.mName) == 0`.

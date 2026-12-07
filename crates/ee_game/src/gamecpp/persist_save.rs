@@ -62,7 +62,7 @@ static MUSIC_VOLUME: AtomicU32 = AtomicU32::new(0);
 
 fn tail<'a>(st: P) -> &'a mut EeGameStateTail {
     // SAFETY: the state's members from mMap on, used before the next C++ call that changes them
-    unsafe { &mut *crate::gamecpp::records::state_fields(st) }
+    crate::gamecpp::records::state_mut(st)
 }
 
 fn major() -> i64 {
@@ -87,7 +87,7 @@ fn owned(make: O, delete: O) -> Owned {
 pub fn build_chunks() -> Vec<P> {
     let mut list = Vec::new();
     let checksum = super::persistent::new_checksum(false);
-    h(O::DuWorldChecksum, super::persistent::checksum_object(checksum), &[]);
+    super::utilities::world_checksum(super::persistent::checksum_object(checksum));
     list.push(checksum);
     list.push(super::persistent::new_seed(super::records::user_interface().mRandomSeed as u32));
     let map = super::persistent::new_object_chunk(PS_TAG_MAP, super::map::world_map());
@@ -166,7 +166,8 @@ fn fill_header(name: P, header: P, list: &[P]) {
         super::records::world_options_ptr(super::records::g_world()) as *const c_void,
     );
     // SAFETY: as above
-    unsafe { (*f).mNumPlayers = super::records::g_fields().mMaxPlayers as u32 };
+    super::records::at_head_mut::<crate::gamecpp::persist_parts::EeGameSaveHeaderFields>(f as P, 0).mNumPlayers =
+        super::records::g_fields().mMaxPlayers as u32;
 }
 
 /// `&gGameState`.
@@ -187,12 +188,12 @@ pub fn trim_auto_saves_now() {
     let extension = {
         let g = std::ptr::addr_of!(super::global_objects::gSavedGameExtension).cast::<EeUStringObj>();
         // SAFETY: the constructed UString global
-        unsafe { (*g).bytes().to_vec() }
+        super::records::at_head_mut::<ee_base::ustring::EeUStringObj>(g as P, 0).bytes().to_vec()
     };
     let mut pattern = b"AutoSave*".to_vec();
     pattern.extend_from_slice(&extension);
     // SAFETY: the preferences' settings record
-    let max = unsafe { (*super::global_objects::settings()).mNumberOfAutoSaves } as u32;
+    let max = super::records::settings().mNumberOfAutoSaves as u32;
     let (mut p, mut d) = (EeUStringObj::from_bytes(&pattern), EeUStringObj::from_str_bytes("data\\Saved Games\\"));
     ee_gamecpp_ps_trim_auto_saves(core::ptr::from_ref(&p).cast(), core::ptr::from_ref(&d).cast(), max);
     // SAFETY: two live UStrings made above, freed after the call
@@ -401,7 +402,7 @@ fn open_save_file(file: P, loading: bool, name: P, directory: P) -> i64 {
     }
     let access = if loading { PS_READ } else { PS_WRITE };
     if access == PS_WRITE {
-        h(O::UsgDelete, file, &[]);
+        super::spec_delete(file);
         r = h(O::FileSpecCreate, file, &[]);
         if r != PF_OK {
             if r == PF_FAILED {
@@ -619,7 +620,7 @@ pub(crate) fn lobby_missing_add(index: u32) {
     line.push(b'\n');
     let target = crate::screens::str_direct::scratch(crate::screens::scratch::EeScreensScratch::kScratchLobbyMissing);
     // SAFETY: the slot's live record
-    unsafe { (*target).append_bytes(&line) };
+    super::records::at_head_mut::<ee_base::ustring::EeUWideStringObj>(target as P, 0).append_bytes(&line);
 }
 
 /// A slot's `mName` (`EEGameOptionsPlayer : EeAppOptionsPlayerFields { UWideString mName; }`: the member after the
@@ -666,7 +667,7 @@ pub fn ee_gamecpp_ps_check_saved_options(
     let n_computers = computers.len() as u32;
     let n_lobby = lobby.len() as u32;
     // SAFETY: the current options' plain members
-    let load_type = unsafe { (*crate::gamecpp::records::opt_fields(current)).mLoadType };
+    let load_type = crate::gamecpp::records::opt_mut(current).mLoadType;
     if load_type == 1 {
         if n_humans != 1 || open != 15 {
             out.push(string(PS_IDS_NOT_VALID_MULTIPLAYER_SCENARIO));
@@ -698,7 +699,7 @@ pub fn ee_gamecpp_ps_check_saved_options(
 
 fn slot<'a>(options: P, i: i64) -> &'a EeAppOptionsPlayerFields {
     // SAFETY: an options' player slot's plain members
-    unsafe { &*crate::gamecpp::records::opt_player_fields(hp(O::OptPlayer, options, &[i])) }
+    &*crate::gamecpp::records::opt_player_mut(hp(O::OptPlayer, options, &[i]))
 }
 
 /// `EEValidateSaveGameFile`: whether a file holds a save this build can load; on failure the error message set (the
@@ -957,7 +958,7 @@ pub fn ee_gamecpp_st_default_map_center(state: *mut c_void) {
     }
     let mut center = {
         // SAFETY: the live map's record
-        let r = unsafe { &*super::map::map_rts(map) };
+        let r = super::map::rts(map);
         r.mL195610 + r.mL195614
     } as f32
         * 0.5;
@@ -1023,7 +1024,7 @@ fn restore_players(st: P, helper: P) -> i64 {
 
 fn prts<'a>(pl: P) -> &'a mut EeUnitsRtsPlayerFields {
     // SAFETY: a live player's record
-    unsafe { &mut *crate::gamecpp::records::pl_rts(pl) }
+    crate::gamecpp::records::pl_rts_mut(pl)
 }
 
 /// `EELoadPersistent`: one chunk (by tag) read out of a saved game file without loading the rest; the read error.
@@ -1032,7 +1033,7 @@ pub fn ee_gamecpp_ps_load_persistent(name: *const c_void, tag: i32, out: *mut *m
     let memory = super::persistent::MemFile::new(1000, 1);
     // `gDataPath->FindFile(*name, found)` (`name` a UString)
     // SAFETY: the caller's live UString
-    let text = unsafe { (*(name as *const ee_base::ustring::EeUStringObj)).string() };
+    let text = super::records::at_head_mut::<ee_base::ustring::EeUStringObj>(name as P, 0).string();
     // (not the gamecpp op O::DataPathFindFile: its name is a UWideString, and this one is a C string)
     let path = crate::gamecpp::globals::get!(gDataPath) as *mut c_void;
     let mut spec: *mut c_void = std::ptr::null_mut();

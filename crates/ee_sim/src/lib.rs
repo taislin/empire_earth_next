@@ -51,6 +51,8 @@ pub mod tech;
 pub mod tech_consts;
 /// The tech tree's named ids (epochs, techs, prerequisite bits) for the C++ headers.
 pub mod tech_tree_ids;
+/// The map's terrain: the height field, its queries, edits and codec (moved out of ee_render, R0).
+pub mod terrain;
 /// The units' named constants (unit types, categories, families, class flags, action and trigger ids) for the C++ headers.
 pub mod unit_ids;
 // G14: as scenario's

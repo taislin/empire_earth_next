@@ -48,6 +48,27 @@ pub struct EeRtsMouseFields {
     pub mInputLock: *mut EeCxxTsSection,
 }
 
+impl Default for EeRtsMouseFields {
+    fn default() -> Self {
+        Self {
+            mSensitivity: 0.0,
+            mDesktopHeight: 0,
+            mDesktopWidth: 0,
+            mWheel: 0,
+            mPointer: 0,
+            mOverlay: 0,
+            mShiftMode: false,
+            mBA2: false,
+            mIsFrozen: false,
+            mPosition: Ge2DPoint::default(),
+            mBounds: GeRectangle::default(),
+            mFrame: core::ptr::null_mut(),
+            mRenderLock: core::ptr::null_mut(),
+            mInputLock: core::ptr::null_mut(),
+        }
+    }
+}
+
 /// `GEVideoMode`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -62,8 +83,6 @@ pub struct EeRtsVideoMode {
 ee_base::cpp_shims! {
     trait MouseCpp;
     fn fields(mouse: usize) -> *mut EeRtsMouseFields = crate::rts::ge_direct::mouse_fields;
-    fn render_lock_slot(mouse: usize) -> *mut *mut c_void = rust::render_lock_slot;
-    fn input_lock_slot(mouse: usize) -> *mut *mut c_void = rust::input_lock_slot;
     fn position(mouse: usize) -> *mut Ge2DPoint = rust::position;
     fn bounds(mouse: usize) -> *mut GeRectangle = rust::bounds;
     fn frame_call(mouse: usize, op: u32, surface: usize, origin: *const Ge2DPoint, flag: bool) -> i32 = crate::rts::ge_direct::frame_call;
@@ -102,30 +121,17 @@ ee_base::cpp_shims! {
 #[cfg(not(test))]
 mod rust {
     use super::*;
-    use core::ptr::addr_of_mut;
 
-    fn f(mouse: usize) -> *mut EeRtsMouseFields {
-        MouseCpp::fields(&mut ee_base::shim::ShimFfi, mouse)
-    }
-    pub fn render_lock_slot(mouse: usize) -> *mut *mut c_void {
-        // SAFETY: the live object's record
-        unsafe { addr_of_mut!((*f(mouse)).mRenderLock).cast() }
-    }
-    pub fn input_lock_slot(mouse: usize) -> *mut *mut c_void {
-        // SAFETY: as `render_lock_slot`
-        unsafe { addr_of_mut!((*f(mouse)).mInputLock).cast() }
-    }
     pub fn position(mouse: usize) -> *mut Ge2DPoint {
-        // SAFETY: as `render_lock_slot`
-        unsafe { addr_of_mut!((*f(mouse)).mPosition) }
+        core::ptr::from_mut(&mut mf(&mut ee_base::shim::ShimFfi, mouse).mPosition)
     }
     pub fn bounds(mouse: usize) -> *mut GeRectangle {
-        // SAFETY: as `render_lock_slot`
-        unsafe { addr_of_mut!((*f(mouse)).mBounds) }
+        core::ptr::from_mut(&mut mf(&mut ee_base::shim::ShimFfi, mouse).mBounds)
     }
     pub fn slot(mouse: usize, index: u32) -> *mut *mut c_void {
+        let frame = mf(&mut ee_base::shim::ShimFfi, mouse).mFrame;
         // SAFETY: the live object's frame
-        unsafe { ee_render::gfx::mouse_frame::ee_gfx_mouse_frame_slot((*f(mouse)).mFrame.cast(), index as u32) }
+        unsafe { ee_render::gfx::mouse_frame::ee_gfx_mouse_frame_slot(frame.cast(), index) }
     }
 }
 
@@ -194,9 +200,9 @@ fn slot_mut<'a>(slot: *mut *mut c_void) -> &'a mut *mut c_void {
 /// `RTSMouse::RTSMouse` (after its frame): the locks, the desktop's size, the defaults.
 pub fn construct<C: MouseCpp>(c: &mut C, mouse: usize, verify: &mut dyn FnMut(bool, u32, &'static [u8])) {
     let f = mf(c, mouse);
-    *slot_mut(c.render_lock_slot(mouse)) = new_section();
+    f.mRenderLock = new_section().cast();
     verify(true, 68, b"TSScheduler::CreateCriticalSection(this->mRenderLock) == keseOK");
-    *slot_mut(c.input_lock_slot(mouse)) = new_section();
+    f.mInputLock = new_section().cast();
     verify(true, 69, b"TSScheduler::CreateCriticalSection(this->mInputLock) == keseOK");
     let (mut width, mut height) = (0i32, 0i32);
     c.display_size(ShimOut::of(&mut width), ShimOut::of(&mut height));
@@ -415,13 +421,9 @@ pub fn update<C: MouseCpp, I: MouseInput>(c: &mut C, i: &mut I, mouse: usize) {
     let y = i.entity(AXIS_Y);
     let wheel = i.entity(AXIS_Z);
     if !f.mIsFrozen {
-        let position = c.position(mouse);
-        let bounds = c.bounds(mouse);
         let input = ee_render::gfx::mouse::EeGfxMouseInput {
-            // SAFETY: live mouse position & bounds
-            position: unsafe { *position },
-            // SAFETY: live mouse position & bounds
-            bounds: unsafe { *bounds },
+            position: f.mPosition,
+            bounds: f.mBounds,
             desktop_width: f.mDesktopWidth,
             desktop_height: f.mDesktopHeight,
             sensitivity: f.mSensitivity,
@@ -439,8 +441,7 @@ pub fn update<C: MouseCpp, I: MouseInput>(c: &mut C, i: &mut I, mouse: usize) {
             c.debug_out_long(c"!MinYValue now %ld\n".as_ptr(), min_y);
         }
         if m.moved {
-            // SAFETY: live mouse position
-            unsafe { *position = m.position };
+            f.mPosition = m.position;
         }
     }
     f.mWheel = if wheel != 0 { i.value(wheel) } else { 0 };
@@ -449,17 +450,55 @@ pub fn update<C: MouseCpp, I: MouseInput>(c: &mut C, i: &mut I, mouse: usize) {
 /// `RTSMouse::BeginFrame`: the render lock entered (EndFrame leaves it), then the frame started at the position
 /// (in shift mode the pointer with the overlay over it).
 pub fn begin_frame<C: MouseCpp>(c: &mut C, mouse: usize, enter: &mut dyn FnMut(*mut c_void)) {
-    let f = c.fields(mouse);
-    enter(*slot_mut(c.render_lock_slot(mouse)));
-    // SAFETY: live mouse position and volatile shift mode
-    let (position, shift) = unsafe { (*c.position(mouse), read_volatile(addr_of!((*f).mShiftMode))) };
+    let f = mf(c, mouse);
+    enter(f.mRenderLock.cast());
+    // SAFETY: volatile shift mode
+    let (position, shift) = (f.mPosition, unsafe { read_volatile(addr_of!(f.mShiftMode)) });
     c.frame_call(mouse, 0, 0, &position, shift);
 }
 
 /// `RTSMouse::EndFrame`: the frame's pointer released, the render lock left.
 pub fn end_frame<C: MouseCpp>(c: &mut C, mouse: usize, leave: &mut dyn FnMut(*mut c_void)) {
     c.frame_call(mouse, 4, 0, core::ptr::null(), false);
-    leave(*slot_mut(c.render_lock_slot(mouse)));
+    leave(mf(c, mouse).mRenderLock.cast());
+}
+
+#[cfg(not(test))]
+pub(crate) fn construct_direct(mouse: usize) {
+    construct(&mut ee_base::shim::ShimFfi, mouse, &mut ffi::verify)
+}
+
+#[cfg(not(test))]
+pub(crate) fn destruct_direct(mouse: usize) {
+    let f = mf(&mut ee_base::shim::ShimFfi, mouse);
+    // SAFETY: locks created in `construct`
+    unsafe {
+        ee_base::ts::ee_ts_section_free(f.mInputLock.cast());
+        ee_base::ts::ee_ts_section_free(f.mRenderLock.cast());
+    }
+}
+
+#[cfg(not(test))]
+pub(crate) fn update_direct(mouse: usize) {
+    update(&mut ee_base::shim::ShimFfi, &mut ffi::Input, mouse)
+}
+
+#[cfg(not(test))]
+fn section_ref(s: *mut c_void) -> &'static ee_base::ts::EeTsSection {
+    // SAFETY: live mouse render lock
+    unsafe { &*(s as *const ee_base::ts::EeTsSection) }
+}
+
+#[cfg(not(test))]
+pub(crate) fn begin_frame_direct(mouse: usize) {
+    let mut enter = |s: *mut c_void| section_ref(s).enter(&ee_base::ts::PlatHost);
+    begin_frame(&mut ee_base::shim::ShimFfi, mouse, &mut enter)
+}
+
+#[cfg(not(test))]
+pub(crate) fn end_frame_direct(mouse: usize) {
+    let mut leave = |s: *mut c_void| section_ref(s).leave(&ee_base::ts::PlatHost);
+    end_frame(&mut ee_base::shim::ShimFfi, mouse, &mut leave)
 }
 
 #[cfg(not(test))]
@@ -467,28 +506,9 @@ pub(crate) mod ffi {
     use super::*;
     use ee_base::shim::ShimFfi as Ffi;
 
-    fn verify(ok: bool, line: u32, expression: &'static [u8]) {
+    pub(super) fn verify(ok: bool, line: u32, expression: &'static [u8]) {
         if !ok {
             ee_base::error::verify_bytes(b"C:\\EEX\\RTS Engine\\Graphics\\RTSMouse.cpp", line, expression);
-        }
-    }
-
-    /// `RTSMouse::RTSMouse` (after `mFrame`).
-    ///
-    /// # Safety
-    /// `mouse` is the C++ object under construction.
-    pub unsafe fn ee_rts_mouse_construct(mouse: *mut c_void) {
-        construct(&mut Ffi, mouse as usize, &mut verify)
-    }
-
-    /// `RTSMouse::~RTSMouse`: the locks.
-    ///
-    /// # Safety
-    /// `mouse` is the C++ object being destroyed.
-    pub unsafe fn ee_rts_mouse_destruct(mouse: *mut c_void) {
-        unsafe {
-            ee_base::ts::ee_ts_section_free((*Ffi.input_lock_slot(mouse as usize)).cast());
-            ee_base::ts::ee_ts_section_free((*Ffi.render_lock_slot(mouse as usize)).cast());
         }
     }
 
@@ -504,7 +524,7 @@ pub(crate) mod ffi {
     }
 
     /// The Rust mouse device.
-    struct Input;
+    pub(super) struct Input;
     impl MouseInput for Input {
         fn entity(&mut self, index: u32) -> usize {
             let mut e: *const ee_base::input::ffi::EeInputEntity = core::ptr::null();
@@ -527,7 +547,7 @@ pub(crate) mod ffi {
     /// # Safety
     /// `mouse` is the live object.
     pub unsafe fn ee_rts_mouse_update(mouse: *mut c_void) {
-        update(&mut Ffi, &mut Input, mouse as usize)
+        update_direct(mouse as usize)
     }
 
     /// `RTSMouse::BeginFrame`.
@@ -535,8 +555,7 @@ pub(crate) mod ffi {
     /// # Safety
     /// `mouse` is the live object.
     pub unsafe fn ee_rts_mouse_begin_frame(mouse: *mut c_void) {
-        let mut enter = |s: *mut c_void| unsafe { ee_base::ts::ee_ts_section_enter(s.cast()) };
-        begin_frame(&mut Ffi, mouse as usize, &mut enter)
+        begin_frame_direct(mouse as usize)
     }
 
     /// `RTSMouse::EndFrame`.
@@ -544,8 +563,7 @@ pub(crate) mod ffi {
     /// # Safety
     /// `mouse` is the live object.
     pub unsafe fn ee_rts_mouse_end_frame(mouse: *mut c_void) {
-        let mut leave = |s: *mut c_void| unsafe { ee_base::ts::ee_ts_section_leave(s.cast()) };
-        end_frame(&mut Ffi, mouse as usize, &mut leave)
+        end_frame_direct(mouse as usize)
     }
 }
 
@@ -576,11 +594,8 @@ mod tests {
     #[test]
     fn construction_sets_the_defaults_and_the_desktop() {
         let mut f = record();
-        let mut slots = [core::ptr::null_mut::<c_void>(); 2];
         let mut c = ShimFake::default();
         c.answer("fields", &[&mut *f as *mut _ as i64]);
-        c.answer("render_lock_slot", &[&mut slots[0] as *mut _ as i64]);
-        c.answer("input_lock_slot", &[&mut slots[1] as *mut _ as i64]);
         c.out("display_size", 1920).out("display_size", 1080);
         let mut lines = Vec::new();
         construct(&mut c, 1, &mut |_, l, _| lines.push(l));
@@ -630,17 +645,15 @@ mod tests {
         f.mDesktopWidth = 100;
         f.mDesktopHeight = 100;
         f.mSensitivity = 1.0;
-        let mut position = Ge2DPoint { x: 10.0, y: 10.0 };
-        let mut bounds = GeRectangle { bottom: 100.0, left: 0.0, right: 100.0, top: 0.0 };
+        f.mPosition = Ge2DPoint { x: 10.0, y: 10.0 };
+        f.mBounds = GeRectangle { bottom: 100.0, left: 0.0, right: 100.0, top: 0.0 };
         let mut c = ShimFake::default();
         c.answer("fields", &[&mut *f as *mut _ as i64]);
-        c.answer("position", &[&mut position as *mut _ as i64]);
-        c.answer("bounds", &[&mut bounds as *mut _ as i64]);
         let mut i = FakeInput(vec![1, 2, 0], vec![]);
         update(&mut c, &mut i, 9);
         assert_eq!(i.1, ["entity(0)", "entity(1)", "entity(2)", "normalized(1)", "normalized(2)"]);
         assert_eq!(f.mWheel, 0);
-        assert_eq!((position.x, position.y), (10.0, 10.0), "no motion, no move");
+        assert_eq!((f.mPosition.x, f.mPosition.y), (10.0, 10.0), "no motion, no move");
     }
 
     #[test]

@@ -21,7 +21,6 @@ mod sys {
     pub(crate) use crate::gamecpp::utilities::ee_gamecpp_order_at_cursor;
     pub(crate) use crate::gamecpp::world::ee_gamecpp_world_screen_to_world;
     pub(crate) use crate::screens::ui_objects_ffi::ee_screens_ui_post;
-    pub(crate) use ee_render::ge::tmobj::ee_ge_tm_is_valid;
     pub(crate) use ee_sim::cp::herd_world::game::ee_cp_is_animal_on_map;
     pub(crate) use ee_sim::units::player_kind::ee_units_player_can_produce;
     pub(crate) use ee_sim::units::uu_ffi::ee_units_uu_footprint_visible;
@@ -174,7 +173,7 @@ fn record_case(key: u32, p: usize, i: &[i64; 8], f: &mut [f32; 8]) -> Option<i64
         (EE_SCREENS_GA_OP_CLASS, EE_SCREENS_GA_C_AIR_BASE) => uc_is(class()?.handle(), EE_UNITS_UC_IS_AIR_BASE),
         _ if key == EE_SCREENS_GAH_K_CLASS_TILE_SIZE => {
             // SAFETY: the case's object is a live class
-            unsafe { ClassView::of(&token, p as u64) }?.tile_size()
+            { ClassView::of(&token, p as u64) }?.tile_size()
         }
         // the current player's selected group (the group's Rust calls, as EEGroup's inline members make them)
         (EE_SCREENS_GA_OP_GROUP, EE_SCREENS_GA_G_COUNT) => group_len(selection()) as i64,
@@ -222,13 +221,12 @@ fn record_case(key: u32, p: usize, i: &[i64; 8], f: &mut [f32; 8]) -> Option<i64
         (EE_SCREENS_GA_OP_TILE, EE_SCREENS_GA_T_VISIBLE) => {
             let pl = current()?;
             // SAFETY: the case's object is a live tile
-            let tile = unsafe { TileView::of(&token, p as u64) }?;
+            let tile = { TileView::of(&token, p as u64) }?;
             (tile.visibility(pl.id() as usize) > 0 || pl.sees_all()) as i64
         }
         _ if key == EE_SCREENS_GAH_T_FIRST => {
             // SAFETY: live `Tile`
-            unsafe { TileView::of(&token, p as u64) }
-                .map_or(0, |t| ee_sim::world::map::tile_cursor::first(t.as_tile()) as i64)
+            { TileView::of(&token, p as u64) }.map_or(0, |t| ee_sim::world::map::tile_cursor::first(t.as_tile()) as i64)
         }
         _ if key == EE_SCREENS_GAH_T_NEXT => ee_sim::world::map::tile_cursor::next(p as u64) as i64,
         _ if key == EE_SCREENS_GAH_T_NODE_UNIT => ee_sim::world::map::tile_cursor::unit(p as u64) as i64,
@@ -239,7 +237,7 @@ fn record_case(key: u32, p: usize, i: &[i64; 8], f: &mut [f32; 8]) -> Option<i64
         }
         _ if key == EE_SCREENS_GAH_M_TILE_HEIGHT => {
             // SAFETY: the case's object is a live tile
-            f[0] = unsafe { TileView::of(&token, p as u64) }?.height();
+            f[0] = { TileView::of(&token, p as u64) }?.height();
             0
         }
         // the world's and its players' members (only a LAN game reaches most)
@@ -679,7 +677,7 @@ fn direct_case(key: u32, r: *mut EeScreensGaFields, p: usize, i: &mut [i64; 8], 
     use crate::screens::game_actions_host::*;
 
     let (op, field) = (key >> 8, (key & 0xff) as i64);
-    let mesh = || crate::gamecpp::rast::world_mesh() as *const ee_render::ge::tmobj::EeGeTerrainMesh;
+    let terrain = crate::gamecpp::rast::world_terrain;
     let cur_pl = || world_current_player(g_world());
     // SAFETY: live game objects and host pointers on the UI/action thread
     unsafe {
@@ -697,7 +695,7 @@ fn direct_case(key: u32, r: *mut EeScreensGaFields, p: usize, i: &mut [i64; 8], 
                 res
             }
             EE_SCREENS_GAH_M_PLANE => {
-                let plane = *ee_render::ge::tmobj::ee_ge_tm_plane(mesh(), i[1] as u32);
+                let plane = terrain().planes()[i[1] as usize];
                 *(f.as_mut_ptr() as *mut ee_base::math::types::Ge3DPlane) = plane;
                 0
             }
@@ -803,10 +801,10 @@ fn direct_case(key: u32, r: *mut EeScreensGaFields, p: usize, i: &mut [i64; 8], 
                     sys::ee_units_uu_targetable(0, cls, 0) as i64
                 }
                 (EE_SCREENS_GA_OP_MAP, EE_SCREENS_GA_M_VALID_TILE) => {
-                    sys::ee_ge_tm_is_valid(mesh().cast(), i[1] as i32 as u32, i[2] as i32 as u32, true) as i64
+                    terrain().is_valid_tile(i[1] as i32 as u32, i[2] as i32 as u32) as i64
                 }
                 (EE_SCREENS_GA_OP_MAP, EE_SCREENS_GA_M_MESH_Z) => {
-                    f[0] = ee_render::ge::tmobj::ee_ge_tm_mesh_z(mesh(), f[0], f[1]);
+                    f[0] = terrain().mesh_z(f[0], f[1]);
                     0
                 }
                 (EE_SCREENS_GA_OP_TECH, EE_SCREENS_GA_K_CAN_PRODUCE) => {
@@ -827,13 +825,10 @@ fn direct_case(key: u32, r: *mut EeScreensGaFields, p: usize, i: &mut [i64; 8], 
                 (EE_SCREENS_GA_OP_CALAMITY, EE_SCREENS_GA_A_CAN_CAST) => {
                     let pt = [f[0], f[1], f[2]];
                     cal::ee_gamecpp_calamity_class_can_cast(
-                        p as *mut c_void,
-                        core::ptr::with_exposed_provenance_mut::<c_void>(i[1] as usize),
+                        [p as u64, i[1] as u64, i[5] as u64],
                         &pt,
-                        i[2] as u32,
-                        i[3] as u32,
+                        [i[2] as u32, i[3] as u32],
                         i[4] != 0,
-                        core::ptr::with_exposed_provenance_mut::<c_void>(i[5] as usize),
                     ) as i64
                 }
                 (EE_SCREENS_GA_OP_NET, EE_SCREENS_GA_N_LOBBY_CURRENT) => {

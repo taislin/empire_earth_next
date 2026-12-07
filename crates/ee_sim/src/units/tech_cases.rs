@@ -74,8 +74,7 @@ fn tree(player: usize) -> usize {
 
 /// `tree->Get(id)`.
 fn get(t: usize, id: i64) -> usize {
-    // SAFETY: a live tree
-    unsafe { to::tree_get(std::ptr::with_exposed_provenance_mut(t), id as i32) as usize }
+    to::tree_get(t, id as i32) as usize
 }
 
 /// `player->mTechnologies->Get(id)`.
@@ -96,7 +95,9 @@ pub(crate) fn node_prerequisite1(n: usize) -> i32 {
 /// `node->GetIsAvailable()`.
 fn available(n: usize) -> bool {
     // SAFETY: a live node of a live tree
-    unsafe { to::walk_node(n, EeTechNodeOp::IsAvailable, 0, false, 0) != 0 }
+    {
+        to::walk_node(n, EeTechNodeOp::IsAvailable, 0, false, 0) != 0
+    }
 }
 
 /// `node->mData->mUnitClass`.

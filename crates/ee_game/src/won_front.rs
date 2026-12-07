@@ -252,9 +252,9 @@ mod imp {
             return Vec::new();
         }
         unsafe extern "C" fn collect(ctx: *mut c_void, units: *const u16, count: usize) {
-            let out = unsafe { &mut *(ctx as *mut Vec<u16>) };
+            let out = &mut *(ctx as *mut Vec<u16>);
             if !units.is_null() && count > 0 {
-                out.extend_from_slice(unsafe { core::slice::from_raw_parts(units, count) });
+                out.extend_from_slice(core::slice::from_raw_parts(units, count));
             }
         }
         let mut out = Vec::new();
@@ -280,9 +280,9 @@ mod imp {
             core: *const EeWonAuthCtx,
         }
         unsafe extern "C" fn collect(ctx: *mut c_void, bytes: *const u8, len: usize) {
-            let out = unsafe { &mut *(ctx as *mut Vec<u8>) };
+            let out = &mut *(ctx as *mut Vec<u8>);
             if !bytes.is_null() && len > 0 {
-                out.extend_from_slice(unsafe { core::slice::from_raw_parts(bytes, len) });
+                out.extend_from_slice(core::slice::from_raw_parts(bytes, len));
             }
         }
         let mut out = Vec::new();
@@ -358,13 +358,13 @@ mod imp {
             Op::PollNew => {
                 let poll = Box::into_raw(Box::new(EeTimePoll::default()));
                 // SAFETY: freshly allocated poll
-                unsafe { ee_time_poll_init(poll, 3000, 0, false) };
+                ee_time_poll_init(poll, 3000, 0, false);
                 poll as isize
             }
             Op::PollDelete => {
                 if a != 0 {
                     // SAFETY: allocated by `Op::PollNew`
-                    drop(unsafe { Box::from_raw(a as *mut EeTimePoll) });
+                    drop(Box::from_raw(a as *mut EeTimePoll));
                 }
                 0
             }
@@ -392,7 +392,7 @@ mod imp {
             Op::DisplayMessage => {
                 let mut w = EeUWideStringObj::from_bytes(&c_bytes(a));
                 // SAFETY: live manager and temporary string
-                unsafe {
+                {
                     ee_screens_dialog_show(
                         manager(),
                         EE_SCREENS_DIALOG_MESSAGE,
@@ -411,7 +411,7 @@ mod imp {
             Op::DisplayPasswordPrompt => {
                 let mut w = EeUWideStringObj::from_bytes(&c_bytes(a));
                 // SAFETY: live manager and temporary string
-                unsafe {
+                {
                     ee_screens_dialog_show(
                         manager(),
                         EE_SCREENS_DIALOG_PASSWORD,
@@ -438,7 +438,7 @@ mod imp {
             Op::IsValidName => {
                 let mut w = EeUWideString::from_bytes(&c_bytes(a));
                 // SAFETY: temporary string
-                let ok = unsafe { ee_screens_valid_name(w.as_cstr().as_ptr(), w.length) };
+                let ok = { ee_screens_valid_name(w.as_cstr().as_ptr(), w.length) };
                 w.free_buffer();
                 ok as isize
             }
@@ -493,14 +493,14 @@ mod imp {
                 let text_cpp = direct::button_call(a as Cpp, B::Text, 0, 0).unwrap_or(0) as usize;
                 let font = if text_cpp != 0 {
                     // SAFETY: live button's GEText
-                    unsafe { ee_ge_text_font(ge_text(text_cpp as isize)) }
+                    ee_ge_text_font(ge_text(text_cpp as isize))
                 } else {
                     null_mut()
                 };
                 let mut w = EeUWideStringObj::from_bytes(&c_bytes(b));
                 direct::button_call(a as Cpp, B::SetText, &w as *const _ as isize, font as isize);
                 // SAFETY: temporary string
-                unsafe { w.free() };
+                w.free();
                 0
             }
             Op::LabelSetText => {
@@ -510,7 +510,7 @@ mod imp {
             Op::ListSelection | Op::GamesSelection | Op::RoomsSelection => {
                 if let Some(l) = list_of(a) {
                     // SAFETY: live list and caller's out pointer
-                    unsafe { ee_ui_list_current_selection(&l, b as *mut u32) as isize }
+                    ee_ui_list_current_selection(&l, b as *mut u32) as isize
                 } else {
                     0
                 }
@@ -522,7 +522,7 @@ mod imp {
                     null()
                 };
                 // SAFETY: live UWideString or NULL
-                sink_bytes(unsafe { &hud_direct::wide_bytes(line) }, c)
+                sink_bytes(&hud_direct::wide_bytes(line), c)
             }
             Op::ListHasSelection => direct::list_call(a as Cpp, Ls::HasSelection, 0, 0).unwrap_or(0),
             Op::ListClear | Op::StatClear => {
@@ -535,7 +535,7 @@ mod imp {
                 if let Some(l) = list_of(a) {
                     let mut w = EeUWideStringObj::from_bytes(&c_bytes(b));
                     // SAFETY: live list and temporary string
-                    unsafe {
+                    {
                         ee_ui_list_append(&l, core::ptr::from_ref(&w).cast::<c_void>());
                         w.free();
                     }
@@ -545,7 +545,7 @@ mod imp {
             Op::ListSelectIndex => {
                 if let Some(l) = list_of(a) {
                     // SAFETY: live list; flags = 1 (force = true, silent = false)
-                    unsafe {
+                    {
                         ee_ui_list_virtual(&l, EeUiListSlot::ChangeSelectionIndex, b as u32 as isize, 1, 0, null_mut());
                     }
                 }
@@ -554,7 +554,7 @@ mod imp {
             Op::GamesInProgress => {
                 let idx = b as u32 as usize;
                 // SAFETY: live list
-                unsafe {
+                {
                     if let Some(l) = list_of(a) {
                         if idx < ee_ui_list_lines(&l, 0) {
                             (*(ee_ui_list_line(&l, 0, idx) as *const GamesLine)).fields.mIsInProgress as isize
@@ -569,7 +569,7 @@ mod imp {
             Op::GamesHasPassword => {
                 let idx = b as u32 as usize;
                 // SAFETY: live list
-                unsafe {
+                {
                     if let Some(l) = list_of(a) {
                         if idx < ee_ui_list_lines(&l, 0) {
                             (*(ee_ui_list_line(&l, 0, idx) as *const GamesLine)).fields.mHasPassword as isize
@@ -584,7 +584,7 @@ mod imp {
             Op::GamesName => {
                 let idx = b as u32 as usize;
                 // SAFETY: live list
-                let bytes = unsafe {
+                let bytes = {
                     if let Some(l) = list_of(a) {
                         if idx < ee_ui_list_lines(&l, 0) {
                             hud_direct::wide_bytes(&(*(ee_ui_list_line(&l, 0, idx) as *const GamesLine)).name)
@@ -600,7 +600,7 @@ mod imp {
             Op::RoomsName => {
                 let idx = b as u32 as usize;
                 // SAFETY: live list
-                let bytes = unsafe {
+                let bytes = {
                     if let Some(l) = list_of(a) {
                         if idx < ee_ui_list_lines(&l, 0) {
                             hud_direct::wide_bytes(&(*(ee_ui_list_line(&l, 0, idx) as *const RoomsLine)).name)
@@ -620,56 +620,56 @@ mod imp {
             // the poll
             Op::PollPoll => {
                 // SAFETY: live poll
-                unsafe { ee_time_poll_poll(a as *mut EeTimePoll) as isize }
+                ee_time_poll_poll(a as *mut EeTimePoll) as isize
             }
             Op::PollIsRunning => {
                 // SAFETY: live poll
-                unsafe { ee_time_poll_is_running(a as *const EeTimePoll) as isize }
+                ee_time_poll_is_running(a as *const EeTimePoll) as isize
             }
             Op::PollStart => {
                 // SAFETY: live poll
-                unsafe { ee_time_poll_start(a as *mut EeTimePoll) };
+                ee_time_poll_start(a as *mut EeTimePoll);
                 0
             }
             Op::PollStop => {
                 // SAFETY: live poll
-                unsafe { ee_time_poll_stop(a as *mut EeTimePoll) };
+                ee_time_poll_stop(a as *mut EeTimePoll);
                 0
             }
             // gWonNet
             Op::WonNetExists => (!won_net().is_null()) as isize,
             Op::GameListPort => {
                 // SAFETY: live `gWonNet`
-                unsafe { ee_won_wonnet_call(won_net(), Wc::GameListPort, 0, 0, 0) as u16 as isize }
+                ee_won_wonnet_call(won_net(), Wc::GameListPort, 0, 0, 0) as u16 as isize
             }
             Op::RefreshGameList => {
                 // SAFETY: live `gWonNet`
-                unsafe { ee_won_wonnet_call(won_net(), Wc::RefreshGameList, a, 0, 0) };
+                ee_won_wonnet_call(won_net(), Wc::RefreshGameList, a, 0, 0);
                 0
             }
             Op::UpdateGameList => {
                 // SAFETY: live `gWonNet`
-                unsafe { ee_won_wonnet_call(won_net(), Wc::UpdateGameList, 0, 0, 0) };
+                ee_won_wonnet_call(won_net(), Wc::UpdateGameList, 0, 0, 0);
                 0
             }
             Op::LeaveRoom => {
                 // SAFETY: live `gWonNet`
-                unsafe { ee_won_wonnet_call(won_net(), Wc::LeaveRoom, 0, 0, 0) };
+                ee_won_wonnet_call(won_net(), Wc::LeaveRoom, 0, 0, 0);
                 0
             }
             Op::HostGame => {
                 // SAFETY: live `gWonNet`
-                unsafe { ee_won_wonnet_call(won_net(), Wc::HostGame, a, b, 0) };
+                ee_won_wonnet_call(won_net(), Wc::HostGame, a, b, 0);
                 0
             }
             Op::JoinGame => {
                 // SAFETY: live `gWonNet`
-                unsafe { ee_won_wonnet_call(won_net(), Wc::JoinGame, a, b, 0) };
+                ee_won_wonnet_call(won_net(), Wc::JoinGame, a, b, 0);
                 0
             }
             Op::SendChat => {
                 // SAFETY: live `gWonNet`
-                unsafe { ee_won_wonnet_call(won_net(), Wc::SendChat, a, 0, 0) };
+                ee_won_wonnet_call(won_net(), Wc::SendChat, a, 0, 0);
                 0
             }
             Op::UserName => sink_bytes(&user_name_utf8(), c),
@@ -679,37 +679,37 @@ mod imp {
                     Vec::new()
                 } else {
                     // SAFETY: live `gWonNet`
-                    unsafe { (*w).room_name_utf8() }
+                    (*w).room_name_utf8()
                 };
                 sink_bytes(&bytes, c)
             }
             Op::RoomListChanged => {
                 // SAFETY: live `gWonNet`
-                (unsafe { ee_won_wonnet_call(won_net(), Wc::RoomListChanged, 0, 0, 0) } != 0) as isize
+                ({ ee_won_wonnet_call(won_net(), Wc::RoomListChanged, 0, 0, 0) } != 0) as isize
             }
             Op::UpdateRoomList => {
                 // SAFETY: live `gWonNet`
-                unsafe { ee_won_wonnet_call(won_net(), Wc::UpdateRoomList, a, b, c) };
+                ee_won_wonnet_call(won_net(), Wc::UpdateRoomList, a, b, c);
                 0
             }
             Op::JoinRoom => {
                 // SAFETY: live `gWonNet`
-                unsafe { ee_won_wonnet_call(won_net(), Wc::JoinRoom, a, 0, 0) };
+                ee_won_wonnet_call(won_net(), Wc::JoinRoom, a, 0, 0);
                 0
             }
             Op::OpenUpdateAccount => {
                 // SAFETY: live `gWonNet`
-                unsafe { ee_won_wonnet_call(won_net(), Wc::OpenUpdateAccount, 0, 0, 0) };
+                ee_won_wonnet_call(won_net(), Wc::OpenUpdateAccount, 0, 0, 0);
                 0
             }
             Op::ConnectToLobby => {
                 // SAFETY: live `gWonNet`
-                unsafe { ee_won_wonnet_call(won_net(), Wc::ConnectToLobby, 0, 0, 0) };
+                ee_won_wonnet_call(won_net(), Wc::ConnectToLobby, 0, 0, 0);
                 0
             }
             Op::UpdateAccount => {
                 // SAFETY: live `gWonNet`
-                unsafe { ee_won_wonnet_call(won_net(), Wc::UpdateAccount, a, b, (c != 0) as isize) };
+                ee_won_wonnet_call(won_net(), Wc::UpdateAccount, a, b, (c != 0) as isize);
                 0
             }
             Op::ServerCount => {
@@ -718,7 +718,7 @@ mod imp {
                     0
                 } else {
                     // SAFETY: live dirlist
-                    unsafe { ee_won_dirlist_len(list) as isize }
+                    ee_won_dirlist_len(list) as isize
                 }
             }
             Op::ServerDisplayNameSize => {
@@ -743,7 +743,7 @@ mod imp {
                     #[cfg(not(windows))]
                     let wide: &[u32] = &wide_buf;
                     // SAFETY: live dirlist and `gWonNet`
-                    unsafe {
+                    {
                         let addr = ee_won_dirlist_addr(list, a as usize);
                         ee_won_wonnet_call(
                             won_net(),
@@ -762,7 +762,7 @@ mod imp {
                 let t = ge_text(a);
                 if !t.is_null() {
                     // SAFETY: live GEText and C string
-                    unsafe { text_set_c_string(t, b as *const c_char) };
+                    text_set_c_string(t, b as *const c_char);
                 }
                 0
             }
@@ -770,7 +770,7 @@ mod imp {
                 let t = ge_text(a);
                 if !t.is_null() {
                     // SAFETY: live GEText (`GEColor()` is white `[1.0, 1.0, 1.0]`)
-                    unsafe { *(ee_ge_text_color(t, true) as *mut [f32; 3]) = [1.0, 1.0, 1.0] };
+                    *(ee_ge_text_color(t, true) as *mut [f32; 3]) = [1.0, 1.0, 1.0];
                 }
                 0
             }
@@ -778,7 +778,7 @@ mod imp {
                 let t = ge_text(a);
                 if !t.is_null() && b != 0 {
                     // SAFETY: live GEText and 3 floats
-                    unsafe { *(ee_ge_text_color(t, true) as *mut [f32; 3]) = *(b as *const [f32; 3]) };
+                    *(ee_ge_text_color(t, true) as *mut [f32; 3]) = *(b as *const [f32; 3]);
                 }
                 0
             }
@@ -786,7 +786,7 @@ mod imp {
                 let t = ge_text(a);
                 if !t.is_null() && b != 0 {
                     // SAFETY: live GEText and 3 floats
-                    unsafe { *(ee_ge_text_color(t, false) as *mut [f32; 3]) = *(b as *const [f32; 3]) };
+                    *(ee_ge_text_color(t, false) as *mut [f32; 3]) = *(b as *const [f32; 3]);
                 }
                 0
             }
@@ -794,7 +794,7 @@ mod imp {
                 let t = ge_text(a);
                 if !t.is_null() && b != 0 {
                     // SAFETY: live GEText and 2 floats
-                    unsafe {
+                    {
                         let xy = *(b as *const [f32; 2]);
                         *ee_ge_text_location(t) = Ge2DPoint { x: xy[0], y: xy[1] };
                     }
@@ -805,7 +805,7 @@ mod imp {
                 let t = ge_text(a);
                 if !t.is_null() {
                     // SAFETY: live GEText
-                    unsafe { ee_ge_text_set_transparent(t, b != 0) };
+                    ee_ge_text_set_transparent(t, b != 0);
                 }
                 0
             }
@@ -813,7 +813,7 @@ mod imp {
                 let t = ge_text(a);
                 if !t.is_null() {
                     // SAFETY: live GEText (`kTextAlignLeft == 0`)
-                    unsafe { ee_ge_text_set_alignment(t, 0) };
+                    ee_ge_text_set_alignment(t, 0);
                 }
                 0
             }
@@ -829,7 +829,7 @@ mod imp {
                 let t = ge_text(a);
                 if !t.is_null() && b != 0 {
                     // SAFETY: live GEText and caller's float
-                    unsafe {
+                    {
                         let e = *ee_ge_text_extent_of(t);
                         *(b as *mut f32) = e.right - e.left;
                     }
@@ -839,7 +839,7 @@ mod imp {
             Op::TextDelete => {
                 if a != 0 {
                     // SAFETY: live GEText made by `ee_ge_text_make`
-                    unsafe { cppobj::made::ee_ge_text_free(a as *mut c_void) };
+                    cppobj::made::ee_ge_text_free(a as *mut c_void);
                 }
                 0
             }
@@ -848,13 +848,13 @@ mod imp {
             Op::GamesTextOf | Op::RoomsTextOf | Op::StatTextOf => with_box(a, |s| s.text as isize),
             Op::GamesSetCopied | Op::RoomsSetCopied => {
                 // SAFETY: live font
-                let t = unsafe { cppobj::made::ee_ge_text_make(b as *mut c_void) } as usize;
+                let t = { cppobj::made::ee_ge_text_make(b as *mut c_void) } as usize;
                 with_box(a, |s| s.copied_text = t);
                 0
             }
             Op::GamesSetText | Op::RoomsSetText | Op::StatSetText => {
                 // SAFETY: live font
-                let t = unsafe { cppobj::made::ee_ge_text_make(b as *mut c_void) } as usize;
+                let t = { cppobj::made::ee_ge_text_make(b as *mut c_void) } as usize;
                 with_box(a, |s| s.text = t);
                 0
             }
@@ -883,7 +883,7 @@ mod imp {
                 if !t.is_null() {
                     let cs = direct::c_text(&bytes);
                     // SAFETY: live GEText and NUL-terminated string
-                    unsafe { text_set_c_string(t, cs.as_ptr().cast::<c_char>()) };
+                    text_set_c_string(t, cs.as_ptr().cast::<c_char>());
                 }
                 0
             }
@@ -892,7 +892,7 @@ mod imp {
                 let w = with_box(a, |s| s.widths[idx]);
                 if c != 0 {
                     // SAFETY: caller's float
-                    unsafe { *(c as *mut f32) = w };
+                    *(c as *mut f32) = w;
                 }
                 0
             }
@@ -900,7 +900,7 @@ mod imp {
                 let idx = (b as usize).min(2);
                 if c != 0 {
                     // SAFETY: caller's float
-                    let w = unsafe { *(c as *const f32) };
+                    let w = { *(c as *const f32) };
                     with_box(a, |s| s.widths[idx] = w);
                 }
                 0
@@ -913,7 +913,7 @@ mod imp {
                 let (d, s) = (ge_text(dst as isize), ge_text(src as isize));
                 if !d.is_null() && !s.is_null() {
                     // SAFETY: two live GETexts
-                    unsafe { ee_ge_text_assign(d, s) };
+                    ee_ge_text_assign(d, s);
                 }
                 0
             }
@@ -922,7 +922,7 @@ mod imp {
             }
             Op::GamesBaseDrawText | Op::RoomsBaseDrawText | Op::StatBaseDrawText => {
                 // SAFETY: live control
-                unsafe {
+                {
                     ee_ui_control_base_slot(
                         a as *mut EeUiControlFields,
                         EeUiControlKind::Plain,
@@ -955,7 +955,7 @@ mod imp {
                 if !t.is_null() {
                     if let Some(l) = list_of(a) {
                         // SAFETY: live list and GEText
-                        unsafe {
+                        {
                             let line = ee_ui_list_line(&l, 1, b as u32 as usize) as *const GamesLine;
                             if !line.is_null() {
                                 ee_ge_text_set_text(t, &(*line).name as *const _ as *const c_void);
@@ -975,7 +975,7 @@ mod imp {
                 if !t.is_null() {
                     if let Some(l) = list_of(a) {
                         // SAFETY: live list and GEText
-                        unsafe {
+                        {
                             let line = ee_ui_list_line(&l, 1, b as u32 as usize) as *const RoomsLine;
                             if !line.is_null() {
                                 let s = if c == 0 { &(*line).name } else { &(*line).description };
@@ -990,7 +990,7 @@ mod imp {
             Op::StatSetRowHeight => {
                 let h = if b != 0 {
                     // SAFETY: live GEFont
-                    unsafe { ee_ge_font_value(cppobj::counted::<EeGeFont>(b as usize), EeGeFontValue::Height) as u32 }
+                    ee_ge_font_value(cppobj::counted::<EeGeFont>(b as usize), EeGeFontValue::Height) as u32
                 } else {
                     0
                 };
@@ -1018,7 +1018,7 @@ mod imp {
                 if !t.is_null() {
                     if let Some(l) = list_of(a) {
                         // SAFETY: live list and GEText
-                        unsafe {
+                        {
                             let line = ee_ui_list_line(&l, 1, b as u32 as usize) as *const StatLine;
                             if !line.is_null() {
                                 ee_ge_text_set_text(t, &(*line).text as *const _ as *const c_void);
@@ -1036,13 +1036,13 @@ mod imp {
             Op::StatLineSetText => {
                 let bytes = c_bytes(a);
                 // SAFETY: static `StatLine`
-                unsafe { (*front_stat()).text.assign_bytes(&bytes) };
+                (*front_stat()).text.assign_bytes(&bytes);
                 0
             }
             Op::StatAppendLine => {
                 if let Some(l) = list_of(a) {
                     // SAFETY: live list and static `StatLine`
-                    unsafe { ee_ui_list_append(&l, front_stat().cast()) };
+                    ee_ui_list_append(&l, front_stat().cast());
                 }
                 0
             }

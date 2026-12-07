@@ -214,7 +214,7 @@ fn base_dereference(t: usize) {
 
 fn get(t: usize, f: EeGeTexVal) -> isize {
     // SAFETY: a live texture of the world
-    unsafe { EeGeTexture::get(tex(t), f) }
+    unsafe { ee_ge_tex_get(tex(t), f) }
 }
 
 fn remove_texture(manager: usize, t: usize) -> isize {
@@ -337,7 +337,7 @@ unsafe fn host(owner: *mut c_void, op: EeGeTexOp, obj: *mut c_void, a: isize, b:
         EeGeTexOp::TexObj => tex(o) as isize,
         EeGeTexOp::TexDereference => {
             // SAFETY: a live texture
-            unsafe { EeGeTexture::dereference(tex(o)) };
+            unsafe { ee_ge_tex_dereference(tex(o)) };
             0
         }
         EeGeTexOp::TexBaseDereference => {
@@ -371,8 +371,8 @@ fn state_line(t: usize) -> String {
     let (stage, corner, uv, frames) = unsafe {
         let s = *ee_ge_tex_stage(p);
         let c = *ee_ge_tex_corner(p);
-        let f = tx(p).frames.clone();
-        (s, c, tx(p).frame_uv_size, f)
+        let f = (*p).frames.clone();
+        (s, c, (*p).frame_uv_size, f)
     };
     let refs = with(|w| w.objects[&t].refs);
     let surface = get(t, EeGeTexVal::Surface) as usize;
@@ -439,7 +439,7 @@ fn state_line(t: usize) -> String {
     }
     if frames.is_some() {
         // SAFETY: a live texture
-        let first = unsafe { ee_ge_tex_frame_texture(p, 0) } as usize;
+        let first = unsafe { ee_ge_tex_frame_texture(&*p, 0) } as usize;
         l += &format!(" gft{} st{}", name(first), name(stage.texture as usize));
     }
     l
@@ -483,13 +483,15 @@ fn act(line: &str) {
             let drop: i32 = f[15].parse().unwrap();
             let format: u32 = f[17].parse().unwrap();
             // SAFETY: a live texture
-            let r = unsafe { EeGeTexture::load(tex(t), FILE, &mut d, screen, mips, drop, format) };
+            let r = unsafe {
+                ee_ge_tex_load(tex(t), FILE as *const c_void, &mut d, screen as *mut c_void, mips, drop, format)
+            };
             emit(format!("= {r} {}", desc_text(&d)));
         }
         "Dereference" => {
             emit(line.to_string());
             // SAFETY: a live texture
-            unsafe { EeGeTexture::dereference(tex(t)) };
+            unsafe { ee_ge_tex_dereference(tex(t)) };
         }
         "Reference" => {
             emit(line.to_string());
@@ -527,7 +529,7 @@ fn act(line: &str) {
                 _ => EeGeTexStageField::TextureAddressingMode,
             };
             // SAFETY: a live texture
-            unsafe { EeGeTexture::set_stage(p, field, mode) };
+            unsafe { ee_ge_tex_set_stage(p, field, mode) };
         }
         "SetStageTexture" => {
             emit(line.to_string());
@@ -538,7 +540,7 @@ fn act(line: &str) {
         "SetFrame" => {
             emit(line.to_string());
             // SAFETY: a live texture
-            unsafe { EeGeTexture::set_frame(tex(t), f[3].parse().unwrap()) };
+            unsafe { ee_ge_tex_set_frame(tex(t), f[3].parse().unwrap()) };
         }
         "SetSurface" => {
             if f[3] == "same" {
@@ -576,7 +578,7 @@ fn act(line: &str) {
         "Recreate" => {
             emit(line.to_string());
             // SAFETY: a live texture
-            let r = unsafe { EeGeTexture::recreate(tex(t), f[3][1..].parse().unwrap()) };
+            let r = unsafe { ee_ge_tex_recreate(tex(t), f[3][1..].parse::<usize>().unwrap() as *mut c_void) };
             emit(format!("= {r}"));
         }
         "SetLogicalShift" => {
@@ -712,8 +714,8 @@ fn a_new_texture_is_one_frame_with_point_filtering_and_clamped_addressing() {
     assert_eq!(get(t, EeGeTexVal::Manager) as usize, MANAGER_BASE + 1);
     // SAFETY: a live texture
     unsafe {
-        assert!(ee_ge_tex_frames(p).is_null());
-        assert!(ee_ge_tex_frame_texture(p, 3).is_null());
+        assert!(ee_ge_tex_frames(&*p).is_null());
+        assert!(ee_ge_tex_frame_texture(&*p, 3).is_null());
         assert_eq!(ee_ge_tex_frame_uv_size(p), 1.0);
     }
 }
@@ -725,13 +727,13 @@ fn a_grid_frame_moves_the_corner_and_a_stage_setter_marks_only_a_change() {
     let p = tex(t);
     // SAFETY: a live texture
     unsafe {
-        tx(p).frames_per_row = 2;
-        EeGeTexture::set_frame(p, 3);
+        (*p).frames_per_row = 2;
+        ee_ge_tex_set_frame(p, 3);
         assert_eq!(*ee_ge_tex_corner(p), EeGeTexCoord { u: 0.5, v: 0.5 });
         EeGeTexture::set(p, EeGeTexVal::HasChanged, 0);
-        EeGeTexture::set_stage(p, EeGeTexStageField::AlphaMode, STAGE_OP_TEXTURE);
+        ee_ge_tex_set_stage(p, EeGeTexStageField::AlphaMode, STAGE_OP_TEXTURE);
         assert_eq!(get(t, EeGeTexVal::HasChanged), 0);
-        EeGeTexture::set_stage(p, EeGeTexStageField::AlphaMode, 4);
+        ee_ge_tex_set_stage(p, EeGeTexStageField::AlphaMode, 4);
         assert_eq!(get(t, EeGeTexVal::HasChanged), 1);
         assert_eq!((*ee_ge_tex_stage(p)).alpha_mode, 4);
     }
@@ -748,9 +750,9 @@ fn two_frames() -> (usize, usize) {
     let f = new_texture(MANAGER_BASE + 1);
     // SAFETY: live textures
     unsafe {
-        tx(tex(t)).frame_format = 0;
-        tx(tex(t)).frame_count = 2;
-        tx(tex(t)).frames = Some(vec![t, f]);
+        (*tex(t)).frame_format = 0;
+        (*tex(t)).frame_count = 2;
+        (*tex(t)).frames = Some(vec![t, f]);
     }
     (t, f)
 }
@@ -770,10 +772,10 @@ fn a_stage_setter_marks_only_the_frames_it_changes() {
     let (t, f) = two_frames();
     // SAFETY: live textures
     unsafe {
-        tx(tex(f)).stage.alpha_mode = 4;
-        tx(tex(t)).has_changed = false;
-        tx(tex(f)).has_changed = false;
-        EeGeTexture::set_stage(tex(t), EeGeTexStageField::AlphaMode, 4);
+        (*tex(f)).stage.alpha_mode = 4;
+        (*tex(t)).has_changed = false;
+        (*tex(f)).has_changed = false;
+        ee_ge_tex_set_stage(tex(t), EeGeTexStageField::AlphaMode, 4);
     }
     assert_eq!((get(t, EeGeTexVal::HasChanged), get(f, EeGeTexVal::HasChanged)), (1, 0));
 }
@@ -788,10 +790,10 @@ fn a_texture_pack_texture_keeps_mip_filtering_only_with_mip_levels() {
     // SAFETY: a live texture
     unsafe {
         EeGeTexture::construct_on_surface(tex(t), s);
-        EeGeTexture::set_stage(tex(t), EeGeTexStageField::MipFilterMode, texture::MIP_FILTER_NONE);
+        ee_ge_tex_set_stage(tex(t), EeGeTexStageField::MipFilterMode, texture::MIP_FILTER_NONE);
         assert_eq!((*ee_ge_tex_stage(tex(t))).mip_filter_mode, texture::MIP_FILTER_NONE);
-        tx(tex(t)).create_mipmaps = true;
-        EeGeTexture::set_stage(tex(t), EeGeTexStageField::MipFilterMode, texture::MIP_FILTER_NONE);
+        (*tex(t)).create_mipmaps = true;
+        ee_ge_tex_set_stage(tex(t), EeGeTexStageField::MipFilterMode, texture::MIP_FILTER_NONE);
         assert_eq!((*ee_ge_tex_stage(tex(t))).mip_filter_mode, texture::MIP_FILTER_POINT);
     }
 }

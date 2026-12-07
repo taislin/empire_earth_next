@@ -88,12 +88,6 @@ pub trait MiniMapGe {
     fn section_free(&mut self, section: *mut c_void);
 }
 
-// `inSurface->Dereference()` (EEGraphics.cpp)
-ee_base::cpp_shims! {
-    trait MiniMapCpp;
-    fn surf_dereference(surface: usize) = crate::screens::obj_direct::ref_release;
-}
-
 const OK: i32 = 0;
 /// `kSurfaceTexture`, `kSurfaceSystemMemory`.
 const SURFACE_TEXTURE: u32 = 5;
@@ -236,15 +230,7 @@ pub(crate) mod ffi {
             description: &mut ee_render::ge::texobj::EeGeSurfaceDescription,
             slot: &mut *mut c_void,
         ) -> i32 {
-            // SAFETY: a live C++ GEScreen (cppobj.rs CppScreen) and a surface description
-            unsafe {
-                let dx7 = (*(screen as *const CppScreen)).dx7;
-                ee_render::dx7::scrobj::ee_dx7sc_create_surface(
-                    dx7.cast(),
-                    core::ptr::from_mut(description).cast(),
-                    slot,
-                ) as i32
-            }
+            crate::rts::ge_direct::screen_create_surface(screen, core::ptr::from_mut(description).cast(), slot)
         }
         fn make_texture(&mut self, screen: usize, surface: usize) -> usize {
             use ee_render::ge::texobj::{ee_ge_texman_make, EeGeTextureManager};
@@ -284,7 +270,7 @@ pub(crate) mod ffi {
             }
         }
         fn surf_dereference(&mut self, surface: usize) {
-            ee_base::shim::ShimFfi.surf_dereference(surface)
+            crate::screens::obj_direct::ref_release(surface)
         }
         fn verify(&mut self, ok: bool, line: u32, expression: &'static [u8]) {
             if !ok {
@@ -305,7 +291,7 @@ pub(crate) mod ffi {
     /// # Safety
     /// `map` is the C++ object's record under construction, `screen` a live screen.
     pub unsafe fn ee_rts_minimap_construct(map: *mut EeRtsMiniMapFields, player: *mut c_void, screen: *mut c_void) {
-        construct(&mut Ge, unsafe { &mut *map }, player as usize, screen as usize)
+        construct(&mut Ge, &mut *map, player as usize, screen as usize)
     }
 
     /// `RTSMiniMap::~RTSMiniMap`.
@@ -313,7 +299,7 @@ pub(crate) mod ffi {
     /// # Safety
     /// `map` is the C++ object's record being destroyed.
     pub unsafe fn ee_rts_minimap_destruct(map: *mut EeRtsMiniMapFields) {
-        destruct(&mut Ge, unsafe { &mut *map })
+        destruct(&mut Ge, &mut *map)
     }
 
     /// `RTSMiniMap::Ping`.
@@ -321,7 +307,7 @@ pub(crate) mod ffi {
     /// # Safety
     /// `map` is the live object's record.
     pub unsafe fn ee_rts_minimap_ping(map: *mut EeRtsMiniMapFields, point: *const Ge2DPoint) {
-        let (m, pt) = unsafe { (&mut *map, *point) };
+        let (m, pt) = (&mut *map, *point);
         ping(m, pt)
     }
 }

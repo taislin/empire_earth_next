@@ -214,25 +214,6 @@ mod runtime {
             "EE-WORLD-LAYOUT: a record base is not where its Rust head puts it"
         );
     }
-
-    /// Kept out of line for `tools/harness/human/human.py` (`EEPointUnitOrTile`).
-    ///
-    /// # Safety
-    /// Pointers must refer to valid `GE2DPoint`, `EETile*`, and `GE3DPoint` storage.
-    #[cfg_attr(
-        all(windows, target_arch = "x86_64"),
-        export_name = "?EEPointUnitOrTile@@YA_NAEBVGE2DPoint@@AEAPEAVEETile@@AEAVGE3DPoint@@_N@Z"
-    )]
-    #[allow(dead_code)]
-    #[inline(never)]
-    pub unsafe extern "C" fn ee_point_unit_or_tile_hook(
-        in_point: *const c_void,
-        out_tile: *mut *mut c_void,
-        out_point: *mut c_void,
-        in_flag: bool,
-    ) -> bool {
-        super::super::utilities::ee_gamecpp_point_unit_or_tile(in_point, out_tile, out_point, in_flag)
-    }
 }
 
 #[cfg(not(test))]

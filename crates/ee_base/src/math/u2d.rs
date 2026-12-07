@@ -8,7 +8,7 @@
 
 use std::ffi::c_void;
 
-use crate::fs::cppfile::{ee_fs_read_long, CppFile};
+use crate::fs::cppfile::CppFile;
 
 use crate::math::types::{Ge3DLine, Ge3DPoint, GeVector};
 
@@ -154,8 +154,7 @@ fn rect_io(file: &mut CppFile, open: bool, mut fields: RectFields<'_>, write: bo
     }
     for i in [1, 3, 2, 0] {
         let status = match (&mut fields, write) {
-            // SAFETY: `file.0` is a live C++ `FSFile*` and `&mut r[i]` is a valid local reference.
-            (RectFields::Long(r), false) => unsafe { ee_fs_read_long(file.0, &mut r[i]) },
+            (RectFields::Long(r), false) => file.read_i32(&mut r[i]),
             (RectFields::Long(r), true) => file.write_i32(r[i]),
             (RectFields::Float(r), false) => file.read_f32(&mut r[i]),
             (RectFields::Float(r), true) => file.write_f32(r[i]),
@@ -195,8 +194,7 @@ fn point_io(file: &mut CppFile, mut fields: PointFields<'_>, write: bool) -> i32
     }
     for i in 0..2 {
         let status = match (&mut fields, write) {
-            // SAFETY: `file.0` is a live C++ `FSFile*` and `&mut p[i]` is a valid local reference.
-            (PointFields::Long(p), false) => unsafe { ee_fs_read_long(file.0, &mut p[i]) },
+            (PointFields::Long(p), false) => file.read_i32(&mut p[i]),
             (PointFields::Long(p), true) => file.write_i32(p[i]),
             (PointFields::Float(p), false) => file.read_f32(&mut p[i]),
             (PointFields::Float(p), true) => file.write_f32(p[i]),

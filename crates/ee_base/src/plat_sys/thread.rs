@@ -18,8 +18,7 @@ pub mod imp;
 
 /// Safe wrapper for `PlatGetLastError`.
 pub fn last_error() -> u32 {
-    // SAFETY: `PlatGetLastError` reads thread-local OS error state.
-    unsafe { imp::PlatGetLastError() }
+    imp::PlatGetLastError()
 }
 
 #[cfg(test)]
@@ -34,13 +33,11 @@ mod tests {
 
     #[test]
     fn current_thread_id_is_nonzero_and_differs_per_thread() {
-        unsafe {
-            let mine = PlatCurrentThreadId();
-            assert_ne!(mine, 0);
-            let other = std::thread::spawn(|| PlatCurrentThreadId()).join().unwrap();
-            assert_ne!(other, 0);
-            assert_ne!(mine, other);
-        }
+        let mine = current_thread_id();
+        assert_ne!(mine, 0);
+        let other = std::thread::spawn(current_thread_id).join().unwrap();
+        assert_ne!(other, 0);
+        assert_ne!(mine, other);
     }
 
     #[test]
@@ -186,7 +183,7 @@ mod tests {
 
     static STARTED: AtomicU32 = AtomicU32::new(0);
 
-    unsafe extern "C" fn mark_started(_: *mut c_void) -> u32 {
+    unsafe fn mark_started(_: *mut c_void) -> u32 {
         STARTED.store(1, Ordering::SeqCst);
         42
     }
@@ -222,7 +219,7 @@ mod tests {
         }
     }
 
-    unsafe extern "C" fn return_argument(p: *mut c_void) -> u32 {
+    unsafe fn return_argument(p: *mut c_void) -> u32 {
         p as usize as u32
     }
 
@@ -246,7 +243,7 @@ mod tests {
     #[test]
     fn open_current_is_a_live_handle() {
         unsafe {
-            let t = PlatThreadOpenCurrent();
+            let t = thread_open_current();
             assert!(!t.is_null());
             assert_ne!(PlatThreadGetPriority(t), PLAT_PRIORITY_ERROR);
             let mut code = 0u32;
@@ -283,7 +280,7 @@ mod tests {
     #[test]
     fn set_priority_rejects_out_of_range_values() {
         unsafe {
-            let t = PlatThreadOpenCurrent();
+            let t = thread_open_current();
             assert_eq!(PlatThreadSetPriority(t, 16), 0);
             assert_eq!(PlatGetLastError(), 87);
             assert_eq!(PlatThreadSetPriority(t, -16), 0);
@@ -295,7 +292,7 @@ mod tests {
     #[test]
     fn suspending_a_running_thread_fails_and_terminate_is_unsupported() {
         unsafe {
-            let t = PlatThreadOpenCurrent();
+            let t = thread_open_current();
             assert_eq!(PlatThreadSuspend(t), 0xFFFF_FFFF);
             assert_eq!(PlatGetLastError(), 50); // ERROR_NOT_SUPPORTED
             assert_eq!(PlatThreadTerminate(t), 0);
@@ -328,7 +325,7 @@ mod tests {
         let _guard = crate::plat_core::test_globals();
         // PlatThreadCreate promises COM around inMain; a second CoInitialize on the thread then says S_FALSE (1)
         use windows_sys::Win32::System::Com::{CoInitialize, CoUninitialize};
-        unsafe extern "C" fn second_init(_: *mut c_void) -> u32 {
+        unsafe fn second_init(_: *mut c_void) -> u32 {
             let r = CoInitialize(null());
             if r >= 0 {
                 CoUninitialize();
@@ -363,7 +360,7 @@ mod tests {
     #[test]
     fn thread_operations_on_windows_keep_win32_semantics() {
         unsafe {
-            let t = PlatThreadOpenCurrent();
+            let t = thread_open_current();
             // a resume of a thread that is not suspended returns the previous count 0
             assert_eq!(PlatThreadResume(t), 0);
             PlatThreadClose(t);

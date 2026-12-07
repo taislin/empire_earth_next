@@ -12,8 +12,6 @@ use std::fmt::Write as _;
 use std::ptr;
 use std::sync::Mutex;
 
-use crate::ustring::{ee_ustring_assign, ee_ustring_init_text};
-
 use crate::fs::archive_obj::*;
 use crate::fs::spec::*;
 
@@ -45,21 +43,10 @@ fn digest(data: &[u8]) -> u32 {
 }
 
 #[repr(transparent)]
-struct Str(EeFsString);
+struct Str(crate::ustring::OwnedUString);
 impl Str {
     fn new(text: &[u8]) -> Str {
-        let mut t = text.to_vec();
-        t.push(0);
-        let mut s = EeFsString::blank();
-        // SAFETY: a record to initialise, a C string
-        unsafe { ee_ustring_init_text(s.us(), t.as_ptr().cast()) };
-        Str(s)
-    }
-}
-impl Drop for Str {
-    fn drop(&mut self) {
-        // SAFETY: a live record
-        unsafe { self.0.free() };
+        Str(crate::ustring::OwnedUString::from_bytes(text))
     }
 }
 
@@ -93,21 +80,18 @@ impl Replay {
     }
 
     /// The driver's `Dir(relative)`: `FSFileSpec()` with the volume and the root's directory set.
-    unsafe fn dir(&self, relative: &str) -> TempSpec {
+    fn dir(&self, relative: &str) -> TempSpec {
         let mut s = TempSpec::new();
-        ee_fs_basic_init(&mut s.0);
-        ee_fs_spec_init(&mut s.0, &self.volume.0, &self.directory.0);
-        let v = Str::new(&self.root.as_bytes()[..2]);
-        ee_ustring_assign(s.0.volume.us(), v.0.usc());
-        let d = Str::new(format!("{}{relative}", self.root_dir).as_bytes());
-        ee_ustring_assign(s.0.directory.us(), d.0.usc());
+        s.0.basic_init();
+        s.0.init(&self.volume.0, &self.directory.0);
+        s.0.volume.assign_bytes(&self.root.as_bytes()[..2]);
+        s.0.directory.assign_bytes(format!("{}{relative}", self.root_dir).as_bytes());
         s
     }
 
-    unsafe fn archive_named(&self, file: &str) -> Box<EeFsArchiveObj> {
+    fn archive_named(&self, file: &str) -> Box<EeFsArchiveObj> {
         let mut spec = self.dir("");
-        let f = Str::new(file.as_bytes());
-        ee_ustring_assign(spec.0.file.us(), f.0.usc());
+        spec.0.file.assign_bytes(file.as_bytes());
         let mut a = Box::new(EeFsArchiveObj {
             archive_file: TempSpec::new().into_inner(),
             table: ptr::null_mut(),
@@ -115,17 +99,16 @@ impl Replay {
             view: ptr::null(),
             view_length: 0,
         });
-        ee_fs_basic_init(&mut a.archive_file);
-        ee_fs_spec_init(&mut a.archive_file, &self.volume.0, &self.directory.0);
-        ee_fs_arch_init_file(&mut *a, &spec.0);
+        a.archive_file.basic_init();
+        a.archive_file.init(&self.volume.0, &self.directory.0);
+        a.init_file(&spec.0);
         a
     }
 
-    unsafe fn drop_archives(&mut self) {
+    fn drop_archives(&mut self) {
         for mut a in self.archives.drain(..) {
-            ee_fs_arch_finish(&mut *a);
-            // the member FSFileSpec's destructor
-            drop(TempSpecOwner(ptr::read(&a.archive_file)));
+            a.finish();
+            drop(TempSpec(a.archive_file));
         }
     }
 
@@ -154,20 +137,6 @@ impl Replay {
     }
 }
 
-/// Frees a spec record that lived inside an archive record.
-struct TempSpecOwner(EeFsSpec);
-impl Drop for TempSpecOwner {
-    fn drop(&mut self) {
-        // SAFETY: a live record, dead afterwards
-        unsafe {
-            ee_fs_spec_finish(&mut self.0);
-            self.0.volume.free();
-            self.0.directory.free();
-            self.0.file.free();
-        }
-    }
-}
-
 fn replay(golden: &str, tag: &str) -> Result<usize, String> {
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let lines: Vec<&str> = golden.lines().collect();
@@ -193,8 +162,7 @@ fn replay(golden: &str, tag: &str) -> Result<usize, String> {
             let line = lines[i];
             i += 1;
             if let Some(rest) = line.strip_prefix("seq ") {
-                // SAFETY: the archives are live records
-                unsafe { r.drop_archives() };
+                r.drop_archives();
                 skipping = rest.ends_with(" p");
                 if skipping {
                     continue;
@@ -203,8 +171,7 @@ fn replay(golden: &str, tag: &str) -> Result<usize, String> {
                 for d in DIRS {
                     let _ = std::fs::create_dir(format!("{}{d}", r.root));
                 }
-                // SAFETY: fresh records
-                r.archives = (0..3).map(|k| unsafe { r.archive_named(&format!("arc{k}.ssa")) }).collect();
+                r.archives = (0..3).map(|k| r.archive_named(&format!("arc{k}.ssa"))).collect();
                 sequences += 1;
                 continue;
             }
@@ -235,7 +202,7 @@ fn replay(golden: &str, tag: &str) -> Result<usize, String> {
                     let _ = std::fs::create_dir(format!("{}{d}", r.root));
                 }
                 let mut out = Vec::new();
-                let destination = unsafe { r.dir("out\\") };
+                let destination = r.dir("out\\");
                 let result = r.archives[k].extract_all_to(&destination.0, &r.volume.0, &r.directory.0, &mut out);
                 let text = String::from_utf8_lossy(&out).into_owned();
                 for mine in text.lines() {
@@ -251,8 +218,7 @@ fn replay(golden: &str, tag: &str) -> Result<usize, String> {
                 let ne = LAST_NATIVE.with(|l| l.get());
                 format!("extracted {k} = {result} ne {ne}")
             } else {
-                // SAFETY: live records
-                let mine = unsafe { line_of(&mut r, &w) };
+                let mine = line_of(&mut r, &w);
                 format!("{mine} ne {}", LAST_NATIVE.with(|l| l.get()))
             };
             let golden = if w[0] == "extract" {
@@ -272,54 +238,55 @@ fn replay(golden: &str, tag: &str) -> Result<usize, String> {
         Ok(())
     })();
     // SAFETY: live records
-    unsafe { r.drop_archives() };
+    r.drop_archives();
     r.wipe();
     let _ = std::fs::remove_dir(&r.root);
     result.map(|_| sequences)
 }
 
-unsafe fn line_of(r: &mut Replay, w: &[&str]) -> String {
+fn line_of(r: &mut Replay, w: &[&str]) -> String {
     let k: usize = w[1].parse().unwrap();
     let n = |i: usize| -> i64 { w[i].parse().unwrap() };
-    let a: *mut EeFsArchiveObj = &mut *r.archives[k];
     match w[0] {
         "create" => {
             let root = r.dir(DIRS[n(2) as usize]);
             let pattern = std::ffi::CString::new(PATTERNS[n(3) as usize]).unwrap();
-            let result = (*a).create_walk(&root.0, &pattern, n(4) as u32, n(5) != 0, &r.volume.0, &r.directory.0);
+            let result =
+                r.archives[k].create_walk(&root.0, &pattern, n(4) as u32, n(5) != 0, &r.volume.0, &r.directory.0);
             format!("create {k} {} {} {} {} = {result}", w[2], w[3], w[4], w[5])
         }
         "createl" => {
             let root = r.dir(DIRS[n(2) as usize]);
             let count = n(3) as usize;
             let names: Vec<Str> = (0..count).map(|j| Str::new(&unhex(w[4 + j]))).collect();
-            let result = ee_fs_arch_create_list(a, &root.0, names.as_ptr().cast(), count, 0x1000);
+            let raw: Vec<EeFsString> = names.iter().map(|s| EeFsString { rec: s.0.rec }).collect();
+            let result = r.archives[k].create_list(&root.0, &raw, 0x1000);
             format!("{} = {result}", w[..4 + count].join(" "))
         }
-        "open" => format!("open {k} = {}", ee_fs_arch_open(a)),
-        "close" => format!("close {k} = {}", ee_fs_arch_close(a)),
+        "open" => format!("open {k} = {}", r.archives[k].open()),
+        "close" => format!("close {k} = {}", r.archives[k].close()),
         "find" => {
             let lowered = unhex(w[2]).to_ascii_lowercase();
             let lowered_text = Str::new(&lowered);
-            let (result, member) = (*a).find_member(&lowered);
+            let (result, member) = r.archives[k].find_member(&lowered);
             let mut out = format!("find {k} {} = {result}", w[2]);
             if let Some(file) = member {
                 let mut spec = TempSpec::new();
                 spec.0.basic_init();
                 spec.0.init(&r.volume.0, &r.directory.0);
-                (*a).name_member(&mut spec.0, &lowered_text.0);
+                r.archives[k].name_member(&mut spec.0, &lowered_text.0);
                 let _ = write!(out, " {} {} {}", file.length(), digest(file.contents()) as i32, r.spec_text(&spec.0));
             }
             out
         }
         "settag" => {
             let (t, v) = (n(2) as usize, n(3) as usize);
-            (*(*a).table).set_tag(TAGS[t].as_bytes(), VALUES[v].as_bytes());
+            r.archives[k].set_tag(TAGS[t].as_bytes(), VALUES[v].as_bytes());
             format!("settag {k} {t} {v} = 0")
         }
         "gettag" => {
             let t = n(2) as usize;
-            let value = (*(*a).table).get_tag(TAGS[t].as_bytes()).map(|v| v.to_vec());
+            let value = r.archives[k].get_tag(TAGS[t].as_bytes()).map(|v| v.to_vec());
             let (result, shown) = match value {
                 Some(v) => (0, r.hex(&v)),
                 None => (3, r.hex(b"unset")),
@@ -332,7 +299,7 @@ unsafe fn line_of(r: &mut Replay, w: &[&str]) -> String {
             if !clear {
                 set.insert(b"stale".to_vec());
             }
-            for name in (*(*a).table).list_matching(LIST_PATTERNS[pi].as_bytes()) {
+            for name in r.archives[k].list_matching(LIST_PATTERNS[pi].as_bytes()) {
                 set.insert(name);
             }
             let mut out = format!("list {k} {pi} {} = 0", w[3]);
@@ -344,17 +311,22 @@ unsafe fn line_of(r: &mut Replay, w: &[&str]) -> String {
         "asg" => {
             let j: usize = w[2].parse().unwrap();
             if j != k {
-                let from: *const EeFsArchiveObj = &*r.archives[j];
-                (*a).assign(&*from);
+                let (dst, src) = if k < j {
+                    let (lo, hi) = r.archives.split_at_mut(j);
+                    (&mut lo[k], &*hi[0])
+                } else {
+                    let (lo, hi) = r.archives.split_at_mut(k);
+                    (&mut hi[0], &*lo[j])
+                };
+                dst.assign(src);
             }
             format!("asg {k} {j}")
         }
         "setarc" => {
             let parts: Vec<&str> = w[2].split('|').collect();
             let mut spec = r.dir("");
-            let f = Str::new(&unhex(parts[2]));
-            ee_ustring_assign(spec.0.file.us(), f.0.usc());
-            let result = ee_fs_arch_set_archive(a, &spec.0);
+            spec.0.file.assign_bytes(&unhex(parts[2]));
+            let result = r.archives[k].set_archive(&spec.0);
             format!("setarc {k} {} = {result}", w[2])
         }
         other => panic!("unknown line {other}"),

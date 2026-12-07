@@ -224,7 +224,7 @@ pub fn ee_world_view_check(world: u64, ticks: u32) {
         return;
     }
     // SAFETY: called on the simulation thread with live world handle
-    let d = unsafe {
+    let d = {
         let token = WorldRead::begin();
         WorldView::of(&token, world).map_or_else(EeWorldViewDigest::default, |w| digest(&w))
     };

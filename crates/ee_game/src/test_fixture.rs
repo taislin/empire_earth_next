@@ -71,14 +71,6 @@ fn cptr<T>(h: usize) -> *const T {
     core::ptr::with_exposed_provenance(h)
 }
 
-/// Reads a `WONAPI::Component`'s `EeWonCompMembers` block in place.
-///
-/// # Safety
-/// `h` must be a live `WONAPI::Component*`.
-unsafe fn comp_members(h: u64) -> &'static EeWonCompMembers {
-    unsafe { &*cptr::<EeWonCompMembers>(h as usize + EE_WON_COMP_MEMBERS_AT) }
-}
-
 /// Calls `shell_get` on a `LobbyModelObject*`.
 fn model_get(h: u64, field: EeWonModelField) -> isize {
     shell_get(h as isize, field)
@@ -103,6 +95,8 @@ pub fn fixture_direct(c: &mut EeFixtureCall) -> Option<i64> {
 
     let i = c.i;
     let r = unsafe {
+        let comp_members =
+            |h: u64| -> &'static EeWonCompMembers { &*cptr::<EeWonCompMembers>(h as usize + EE_WON_COMP_MEMBERS_AT) };
         match c.op {
             Op::CanGetTo => {
                 if c.h == 0 {
@@ -1482,19 +1476,19 @@ pub fn sim_direct_text(op: EeSimDriverSim, p: usize) -> Option<String> {
             if p == 0 {
                 return Some(String::new());
             }
-            // SAFETY: p is a live EEUIShell* (first field mState)
-            let state = unsafe { *(p as *const *const c_void) };
-            if state.is_null() {
-                return Some(String::new());
+            // SAFETY: p is a live EEUIShell* (first field mState), and ee_screens_shell_name returns a static C string
+            unsafe {
+                let state = *(p as *const *const c_void);
+                if state.is_null() {
+                    return Some(String::new());
+                }
+                let s = crate::screens::shells_ffi::ee_screens_shell_name(state.cast());
+                Some(if s.is_null() {
+                    String::new()
+                } else {
+                    std::ffi::CStr::from_ptr(s).to_string_lossy().into_owned()
+                })
             }
-            // SAFETY: state is the shell's Rust state
-            let s = unsafe { crate::screens::shells_ffi::ee_screens_shell_name(state.cast()) };
-            Some(if s.is_null() {
-                String::new()
-            } else {
-                // SAFETY: static C string returned by ee_screens_shell_name
-                unsafe { std::ffi::CStr::from_ptr(s) }.to_string_lossy().into_owned()
-            })
         }
         _ => {
             let _ = p;
@@ -1674,17 +1668,11 @@ pub fn sed_direct(op: EeSimDriverSed, p: usize, a: &[i64; 6], f: &[f32; 4], s: O
                 if p == 0 {
                     return Some(0);
                 }
-                extern "C" {
-                    fn fputs(s: *const std::ffi::c_char, stream: *mut c_void) -> core::ffi::c_int;
-                }
                 let mut buf = s.unwrap_or(&[]).to_vec();
                 buf.push(0);
-                // SAFETY: p is a live open FSFileSpec*, buf is NUL-terminated
-                {
-                    let fp = (*(cptr::<ee_base::fs::spec::EeFsSpec>(p))).stream;
-                    if !fp.is_null() {
-                        fputs(buf.as_ptr().cast(), fp);
-                    }
+                let fp = (*(cptr::<ee_base::fs::spec::EeFsSpec>(p))).stream;
+                if !fp.is_null() {
+                    gc::crt_fputs(fp as usize, buf.as_ptr().cast());
                 }
                 0
             }

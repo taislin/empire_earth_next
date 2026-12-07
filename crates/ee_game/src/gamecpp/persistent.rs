@@ -245,7 +245,8 @@ pub fn register_prototype(tag: i64) {
         PS_TAG_MAP | PS_TAG_SCENARIO | PS_TAG_EFFECTS | PS_TAG_ENVIRONMENT => new_object_chunk(tag, 0),
         _ => new_multiplayer(),
     };
-    h(O::PersistRegister, p, &[]);
+    // SAFETY: newly allocated persistent prototype
+    unsafe { register_persistent(p as *mut c_void) };
 }
 
 const _: () = assert!(
@@ -262,8 +263,7 @@ const _: () = assert!(
 /// # Safety
 /// `p` is a live `EEPTPRestorable<T>`.
 unsafe fn object(p: *mut c_void) -> *mut c_void {
-    // SAFETY: the function's contract
-    unsafe { (*(p as *const ObjectChunk)).object }
+    (*(p as *const ObjectChunk)).object
 }
 
 /// `EEEffectManager::mRust` (its one member, at offset 0: no vtable; EESaveLoad.cpp's static_assert).
@@ -271,20 +271,18 @@ unsafe fn object(p: *mut c_void) -> *mut c_void {
 /// # Safety
 /// `m` is a live `EEEffectManager`.
 unsafe fn effects_rust(m: *mut c_void) -> *mut EeGfxEffectManager {
-    // SAFETY: the function's contract
-    unsafe { *(m as *const *mut EeGfxEffectManager) }
+    *(m as *const *mut EeGfxEffectManager)
 }
 
 /// A saved-game persistent's tag (`EEPersistent::mTagID`, its kind); 0 for none.
 ///
 /// # Safety
 /// `p` is NULL or a live `EEPersistent`.
-pub unsafe extern "C" fn ee_gamecpp_persistent_tag(p: *mut c_void) -> i32 {
+pub unsafe fn ee_gamecpp_persistent_tag(p: *mut c_void) -> i32 {
     if p.is_null() {
         return 0;
     }
-    // SAFETY: the function's contract
-    unsafe { *(p as *const i32) }
+    *(p as *const i32)
 }
 
 /// A live (or NULL) saved-game persistent's tag.
@@ -303,26 +301,22 @@ pub fn scenario_object(p: P) -> P {
 
 /// A seed chunk's value (`EEPTGeneric<unsigned long>::mValue`).
 pub fn seed_value(p: P) -> u32 {
-    // SAFETY: a live seed chunk (the caller matched its tag)
-    unsafe { (*(p as *const SeedChunk)).value }
+    super::records::at_head_mut::<SeedChunk>(p, 0).value
 }
 
 /// A camera chunk's point (`EEPTRestorable<GE3DPoint>::mValue`).
 pub fn camera_value(p: P) -> Ge3DPoint {
-    // SAFETY: a live camera chunk (the caller matched its tag)
-    unsafe { (*(p as *const CameraChunk)).value }
+    super::records::at_head_mut::<CameraChunk>(p, 0).value
 }
 
 /// A template chunk's object (`EEPTPRestorable<T>::mObject`).
 pub fn chunk_object(p: P) -> P {
-    // SAFETY: a live object chunk (the caller matched its tag)
-    unsafe { object(p as *mut c_void) as P }
+    super::records::at_head_mut::<ObjectChunk>(p, 0).object as P
 }
 
 /// A template chunk lets its object go (`mOwned = false`: its delete keeps the object).
 pub fn chunk_unown(p: P) {
-    // SAFETY: a live object chunk (the caller matched its tag)
-    unsafe { (*(p as *mut ObjectChunk)).owned = false }
+    super::records::at_head_mut::<ObjectChunk>(p, 0).owned = false;
 }
 
 /// `CreateDefault` by kind (FSPersistentList's prototypes; kFSCppCalls, lle/FSMemoryFile.h): a new default object
@@ -330,9 +324,8 @@ pub fn chunk_unown(p: P) {
 ///
 /// # Safety
 /// `p` is NULL or a live `EEPersistent`.
-pub unsafe extern "C" fn ee_gamecpp_persistent_create_default(p: *mut c_void) -> *mut c_void {
-    // SAFETY: the function's contract
-    let tag = unsafe { ee_gamecpp_persistent_tag(p) } as i64;
+pub unsafe fn ee_gamecpp_persistent_create_default(p: *mut c_void) -> *mut c_void {
+    let tag = ee_gamecpp_persistent_tag(p) as i64;
     (match tag {
         _ if p.is_null() => 0,
         PS_TAG_CHECKSUM => new_checksum(true),
@@ -355,8 +348,7 @@ pub unsafe extern "C" fn ee_gamecpp_persistent_create_default(p: *mut c_void) ->
 /// # Safety
 /// `p` is a live seed chunk; `file` a live C++ `FSFile*`.
 unsafe fn seed_io(p: *mut c_void, file: *mut c_void, save: bool) -> i32 {
-    // SAFETY: the function's contract
-    let chunk = unsafe { &mut *(p as *mut SeedChunk) };
+    let chunk = &mut *(p as *mut SeedChunk);
     let mut bytes = (chunk.value as u32).to_le_bytes();
     let f = Pf(file as P);
     let (r, n) = if save {
@@ -387,32 +379,29 @@ unsafe fn persistent_io(p: *mut c_void, major: u32, minor: u32, file: *mut c_voi
     if p.is_null() {
         return 0;
     }
-    // SAFETY: the function's contract; each kind's own record and body
-    unsafe {
-        match ee_gamecpp_persistent_tag(p) as i64 {
-            PS_TAG_CHECKSUM if save => ee_gamecpp_pc_save(p, file),
-            PS_TAG_CHECKSUM => ee_gamecpp_pc_load(p, file),
-            PS_TAG_SEED => seed_io(p, file, save),
-            PS_TAG_CAMERA if save => ee_ge_3d_point_save(&(*(p as *const CameraChunk)).value, file),
-            PS_TAG_CAMERA => ee_ge_3d_point_load(&mut (*(p as *mut CameraChunk)).value, file),
-            PS_TAG_MAP if save => ee_gamecpp_mx_save(object(p), file, major, minor),
-            PS_TAG_MAP => ee_gamecpp_mx_load(object(p), file, major, minor),
-            PS_TAG_SCENARIO if save => ee_scenario_en_manager_save(object(p), file, major, minor),
-            PS_TAG_SCENARIO => ee_scenario_en_manager_load(object(p), file, major, minor),
-            PS_TAG_EFFECTS if save => ee_gamecpp_fw_save(effects_rust(object(p)), file, major, minor),
-            PS_TAG_EFFECTS => ee_gamecpp_fw_load(effects_rust(object(p)), file, major, minor),
-            PS_TAG_ENVIRONMENT if save => ee_gamecpp_env_save(object(p), file),
-            PS_TAG_ENVIRONMENT => ee_gamecpp_env_load(object(p), file),
-            PS_TAG_PLAYERS if save => ee_gamecpp_pph_save(p, major, minor, file),
-            PS_TAG_PLAYERS => ee_gamecpp_pph_load(p, major, minor, file),
-            PS_TAG_WORLD if save => ee_gamecpp_pwh_save(p, major, minor, file),
-            PS_TAG_WORLD => ee_gamecpp_pwh_load(p, major, minor, file),
-            PS_TAG_MULTIPLAYER if save => ee_gamecpp_pmh_save(major, minor, file),
-            PS_TAG_MULTIPLAYER => ee_gamecpp_pmh_load(major, minor, file),
-            PS_TAG_CALAMITIES if save => ee_gamecpp_pch_save(major, minor, file),
-            PS_TAG_CALAMITIES => ee_gamecpp_pch_load(p, major, minor, file),
-            _ => 0,
-        }
+    match ee_gamecpp_persistent_tag(p) as i64 {
+        PS_TAG_CHECKSUM if save => pc_save(p as P, Pf(file as P)),
+        PS_TAG_CHECKSUM => pc_load(p as P, Pf(file as P)),
+        PS_TAG_SEED => seed_io(p, file, save),
+        PS_TAG_CAMERA if save => ee_ge_3d_point_save(&(*(p as *const CameraChunk)).value, file),
+        PS_TAG_CAMERA => ee_ge_3d_point_load(&mut (*(p as *mut CameraChunk)).value, file),
+        PS_TAG_MAP if save => ee_gamecpp_mx_save(object(p), file, major, minor),
+        PS_TAG_MAP => ee_gamecpp_mx_load(object(p), file, major, minor),
+        PS_TAG_SCENARIO if save => ee_scenario_en_manager_save(object(p), file, major, minor),
+        PS_TAG_SCENARIO => ee_scenario_en_manager_load(object(p), file, major, minor),
+        PS_TAG_EFFECTS if save => ee_gamecpp_fw_save(effects_rust(object(p)), file, major, minor),
+        PS_TAG_EFFECTS => ee_gamecpp_fw_load(effects_rust(object(p)), file, major, minor),
+        PS_TAG_ENVIRONMENT if save => ee_gamecpp_env_save(object(p), file),
+        PS_TAG_ENVIRONMENT => ee_gamecpp_env_load(object(p), file),
+        PS_TAG_PLAYERS if save => ee_gamecpp_pph_save(p, major, minor, file),
+        PS_TAG_PLAYERS => ee_gamecpp_pph_load(p, major, minor, file),
+        PS_TAG_WORLD if save => ee_gamecpp_pwh_save(p, major, minor, file),
+        PS_TAG_WORLD => ee_gamecpp_pwh_load(p, major, minor, file),
+        PS_TAG_MULTIPLAYER if save => pmh_save(major, minor, Pf(file as P)),
+        PS_TAG_MULTIPLAYER => pmh_load(major, minor, Pf(file as P)),
+        PS_TAG_CALAMITIES if save => pch_save(major, minor, Pf(file as P)),
+        PS_TAG_CALAMITIES => pch_load(p as P, major, minor, Pf(file as P)),
+        _ => 0,
     }
 }
 
@@ -421,34 +410,30 @@ unsafe fn persistent_io(p: *mut c_void, major: u32, minor: u32, file: *mut c_voi
 /// # Safety
 /// `p` is NULL or a live `EEPersistent` made by this module's `new_*` (or persist_parts.rs'); it is gone after the
 /// call.
-pub unsafe extern "C" fn ee_gamecpp_persistent_delete(p: *mut c_void) {
-    // SAFETY: the function's contract
-    let tag = unsafe { ee_gamecpp_persistent_tag(p) } as i64;
-    // SAFETY (each kind): made by its `new_*`, as the tag says
-    unsafe {
-        match tag {
-            _ if p.is_null() => {}
-            PS_TAG_CHECKSUM => {
-                let chunk = Box::from_raw(p as *mut ChecksumChunk);
-                if !chunk.rust.is_null() {
-                    drop(Box::from_raw(chunk.rust));
-                }
+pub unsafe fn ee_gamecpp_persistent_delete(p: *mut c_void) {
+    let tag = ee_gamecpp_persistent_tag(p) as i64;
+    match tag {
+        _ if p.is_null() => {}
+        PS_TAG_CHECKSUM => {
+            let chunk = Box::from_raw(p as *mut ChecksumChunk);
+            if !chunk.rust.is_null() {
+                drop(Box::from_raw(chunk.rust));
             }
-            PS_TAG_SEED => drop(Box::from_raw(p as *mut SeedChunk)),
-            PS_TAG_CAMERA => drop(Box::from_raw(p as *mut CameraChunk)),
-            PS_TAG_MAP | PS_TAG_SCENARIO | PS_TAG_EFFECTS | PS_TAG_ENVIRONMENT => {
-                // `~EEPTPRestorable`: the object deleted when the chunk owns it
-                let chunk = Box::from_raw(p as *mut ObjectChunk);
-                if let (true, Some((_, delete))) = (chunk.owned && !chunk.object.is_null(), object_ops(tag)) {
-                    h(delete, chunk.object as P, &[]);
-                }
-            }
-            PS_TAG_PLAYERS => super::persist_parts::delete_players(p as P),
-            PS_TAG_WORLD => drop(Box::from_raw(p as *mut WorldChunk)),
-            PS_TAG_MULTIPLAYER => drop(Box::from_raw(p as *mut i32)),
-            PS_TAG_CALAMITIES => super::persist_parts::delete_calamities(p as P),
-            _ => {}
         }
+        PS_TAG_SEED => drop(Box::from_raw(p as *mut SeedChunk)),
+        PS_TAG_CAMERA => drop(Box::from_raw(p as *mut CameraChunk)),
+        PS_TAG_MAP | PS_TAG_SCENARIO | PS_TAG_EFFECTS | PS_TAG_ENVIRONMENT => {
+            // `~EEPTPRestorable`: the object deleted when the chunk owns it
+            let chunk = Box::from_raw(p as *mut ObjectChunk);
+            if let (true, Some((_, delete))) = (chunk.owned && !chunk.object.is_null(), object_ops(tag)) {
+                h(delete, chunk.object as P, &[]);
+            }
+        }
+        PS_TAG_PLAYERS => super::persist_parts::delete_players(p as P),
+        PS_TAG_WORLD => drop(Box::from_raw(p as *mut WorldChunk)),
+        PS_TAG_MULTIPLAYER => drop(Box::from_raw(p as *mut i32)),
+        PS_TAG_CALAMITIES => super::persist_parts::delete_calamities(p as P),
+        _ => {}
     }
 }
 
@@ -515,14 +500,10 @@ impl MemFile {
         if p == 0 {
             return;
         }
-        // SAFETY: the function's contract
         let EeFsMemFileObj { mut spec, mut temporary_file_name, state, owns_state } =
-            *unsafe { Box::from_raw(p as *mut EeFsMemFileObj) };
-        // SAFETY: the file's live parts (~FSMemoryFile, then ~UString, then ~FSFileSpec with ~FSFile's strings)
-        unsafe {
-            ee_base::fs::ffi::ee_fs_mem_finish(state, owns_state, &mut spec.stream, &temporary_file_name);
-            temporary_file_name.free();
-        }
+            *Box::from_raw(p as *mut EeFsMemFileObj);
+        ee_base::fs::ffi::ee_fs_mem_finish(state, owns_state, &mut spec.stream, &temporary_file_name);
+        temporary_file_name.free();
         drop(ee_base::fs::spec::TempSpec(spec));
     }
 }
@@ -542,14 +523,14 @@ pub unsafe fn register_persistent(p: *mut c_void) -> i32 {
     use ee_base::fs::cppobj::{ee_fs_cpp_register, ee_fs_persistent_register_object, EeFsCppCalls};
     use ee_base::fs::EeFsMemFile;
 
-    unsafe extern "C" fn new_mem_file(state: *mut EeFsMemFile) -> *mut c_void {
+    fn new_mem_file(state: *mut EeFsMemFile) -> *mut c_void {
         MemFile::from_state(state.cast(), true).into_raw() as *mut c_void
     }
-    unsafe extern "C" fn load(p: *mut c_void, ma: u32, mi: u32, d: *mut EeFsMemFile) -> i32 {
+    unsafe fn load(p: *mut c_void, ma: u32, mi: u32, d: *mut EeFsMemFile) -> i32 {
         let mf = MemFile::from_state(d.cast(), false);
         persistent_io(p, ma, mi, mf.0 as *mut c_void, false)
     }
-    unsafe extern "C" fn save(p: *mut c_void, ma: u32, mi: u32, d: *mut EeFsMemFile) -> i32 {
+    unsafe fn save(p: *mut c_void, ma: u32, mi: u32, d: *mut EeFsMemFile) -> i32 {
         let mf = MemFile::from_state(d.cast(), false);
         persistent_io(p, ma, mi, mf.0 as *mut c_void, true)
     }
@@ -562,11 +543,8 @@ pub unsafe fn register_persistent(p: *mut c_void) -> i32 {
         tag: ee_gamecpp_persistent_tag,
         delete: ee_gamecpp_persistent_delete,
     };
-    // SAFETY: `CALLS` is `'static` and `p` is a live persistent object
-    unsafe {
-        ee_fs_cpp_register(&CALLS);
-        ee_fs_persistent_register_object(p)
-    }
+    ee_fs_cpp_register(&CALLS);
+    ee_fs_persistent_register_object(p)
 }
 
 #[cfg(test)]

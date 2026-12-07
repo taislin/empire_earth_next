@@ -7,14 +7,12 @@
 //! (more than 24 outputs print as their count). This test draws the same stream and calls the same Rust the
 //! forwarders call; the driver relinked over the forwarders printed the same file.
 
-// `c_ulong` is `u32` here but `u64` on LP64: the casts are needed there
+// the C++'s `unsigned long` and `long` arithmetic, kept as written (its casts included)
 #![allow(clippy::unnecessary_cast)]
 
-use crate::ge::io::{BufferIo, FieldIo};
-use crate::ge::terrain::{edge_planes, GeTerrainView, GeTmPoint, GeTmRow};
-use crate::ge::terrain_mesh::{
-    fog_of_war, load_body, load_size, save, vertex_normal, GeTerrainFog, GeTerrainLoad, GeTmTile,
-};
+use super::mesh::{fog_of_war, load_body, load_size, save, vertex_normal, GeTerrainFog, GeTerrainLoad, GeTmTile};
+use super::view::{edge_planes, GeTerrainView, GeTmPoint, GeTmRow};
+use ee_base::fs::field_io::{BufferIo, FieldIo};
 use ee_base::math::types::{Ge3DPlane, GeVector};
 
 const GOLDEN: &str = include_str!("golden_terrain_mesh.txt");
@@ -149,10 +147,7 @@ impl Mesh {
         let point_rows: Vec<GeTmRow<GeTmPoint>> = point_spans
             .iter()
             .map(|&(start, n)| {
-                GeTmRow::new(
-                    start,
-                    vec![GeTmPoint { z: 0.0, normal: std::ptr::null(), color_table_index: 0 }; n as usize],
-                )
+                GeTmRow::new(start, vec![GeTmPoint { z: 0.0, normal: None, color_table_index: 0 }; n as usize])
             })
             .collect();
         let planes = edge_planes(&tile_rows);

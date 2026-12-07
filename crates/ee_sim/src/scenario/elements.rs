@@ -366,16 +366,13 @@ pub fn ee_scenario_message_clone(m: &EESMDialogMessage) -> *mut EESMDialogMessag
     Box::into_raw(Box::new(m.clone_of()))
 }
 
-/// `delete m` of a message [`ee_scenario_message_clone`] made (NULL: nothing).
-///
-/// # Safety
-/// `m` is NULL or such a message, not used again.
-pub unsafe fn ee_scenario_message_free(m: *mut EESMDialogMessage) {
-    if m.is_null() {
+/// `delete m` of a message [`ee_scenario_message_clone`] made (0: nothing).
+pub fn ee_scenario_message_free(m: usize) {
+    if m == 0 {
         return;
     }
-    // SAFETY: the caller's contract
-    let mut b = unsafe { Box::from_raw(m) };
+    // SAFETY: `m` was boxed by `ee_scenario_message_clone`, not used again
+    let mut b = unsafe { Box::from_raw(core::ptr::with_exposed_provenance_mut::<EESMDialogMessage>(m)) };
     b.destroy();
 }
 
@@ -574,13 +571,10 @@ impl EESMMediaStrings {
     }
 }
 
-/// The element at `p` as its record (`T` the list's), borrowed until the next call that may free it.
-///
-/// # Safety
-/// `p` is a live element of the record `T`.
-pub unsafe fn of<'a, T>(p: *mut c_void) -> &'a mut T {
-    // SAFETY: the caller's contract
-    unsafe { &mut *p.cast::<T>() }
+/// The element at handle `h` as its record (`T`), borrowed until the next call that may free it.
+pub fn of_handle<'a, T>(h: usize) -> &'a mut T {
+    // SAFETY: `h` is a live element handle of type `T` on the simulation thread
+    unsafe { &mut *core::ptr::with_exposed_provenance_mut::<T>(h) }
 }
 
 /// Whether `kind` names a list of elements (`EE_SCENARIO_LIST_*`: every element is a Rust record).
@@ -608,19 +602,17 @@ pub fn new(kind: u32) -> *mut c_void {
     }
 }
 
-/// Frees the element `p` of list `kind` (NULL: nothing).
-///
-/// # Safety
-/// `p` is NULL or an element [`new`] made for `kind`, not used again.
-pub unsafe fn free(kind: u32, p: *mut c_void) {
-    if p.is_null() {
+/// Frees the element handle `h` of list `kind` (0: nothing).
+pub fn free(kind: u32, h: usize) {
+    if h == 0 {
         return;
     }
+    let p = core::ptr::with_exposed_provenance_mut::<c_void>(h);
     if kind == EE_SCENARIO_LIST_TRIGGERS {
         // every entry freed, the last first (the destructor's)
-        crate::scenario::trigger_members::destroy(&mut crate::scenario::trigger_members::game, p as usize as i64);
+        crate::scenario::trigger_members::destroy(&mut crate::scenario::trigger_members::game, h as i64);
     }
-    // SAFETY: the caller's contract; each record's own strings and arrays are freed once
+    // SAFETY: `h` was made by `new` for `kind`; each record's own strings and arrays are freed once
     unsafe {
         match kind {
             EE_SCENARIO_LIST_CONDITIONS => {
@@ -660,37 +652,25 @@ pub unsafe fn free(kind: u32, p: *mut c_void) {
     }
 }
 
-/// The element `p`'s name (`mName`).
-///
-/// # Safety
-/// `p` is a live element of list `kind` (a record kind).
-pub unsafe fn name<'a>(kind: u32, p: *mut c_void) -> &'a mut EeUWideStringObj {
-    // SAFETY: the caller's contract
-    unsafe {
-        match kind {
-            EE_SCENARIO_LIST_AREAS => &mut of::<EESMArea>(p).mName,
-            EE_SCENARIO_LIST_OBJECTS => &mut of::<EESMObject>(p).mName,
-            EE_SCENARIO_LIST_EFFECTS | EE_SCENARIO_LIST_PENDING => &mut of::<EESMEffect>(p).mName,
-            EE_SCENARIO_LIST_TRIGGERS => &mut of::<EESMTrigger>(p).mName,
-            _ => &mut of::<EESMCondition>(p).mName,
-        }
+/// The element handle `h`'s name (`mName`).
+pub fn name<'a>(kind: u32, h: usize) -> &'a mut EeUWideStringObj {
+    match kind {
+        EE_SCENARIO_LIST_AREAS => &mut of_handle::<EESMArea>(h).mName,
+        EE_SCENARIO_LIST_OBJECTS => &mut of_handle::<EESMObject>(h).mName,
+        EE_SCENARIO_LIST_EFFECTS | EE_SCENARIO_LIST_PENDING => &mut of_handle::<EESMEffect>(h).mName,
+        EE_SCENARIO_LIST_TRIGGERS => &mut of_handle::<EESMTrigger>(h).mName,
+        _ => &mut of_handle::<EESMCondition>(h).mName,
     }
 }
 
-/// The element `p`'s id (`mID`).
-///
-/// # Safety
-/// As [`name`].
-pub unsafe fn id<'a>(kind: u32, p: *mut c_void) -> &'a mut u32 {
-    // SAFETY: the caller's contract
-    unsafe {
-        match kind {
-            EE_SCENARIO_LIST_AREAS => &mut of::<EESMArea>(p).mFields.mID,
-            EE_SCENARIO_LIST_OBJECTS => &mut of::<EESMObject>(p).mFields.mL64,
-            EE_SCENARIO_LIST_EFFECTS | EE_SCENARIO_LIST_PENDING => &mut of::<EESMEffect>(p).mFields.mID,
-            EE_SCENARIO_LIST_TRIGGERS => &mut of::<EESMTrigger>(p).mFields.mID,
-            _ => &mut of::<EESMCondition>(p).mFields.mID,
-        }
+/// The element handle `h`'s id (`mID`).
+pub fn id<'a>(kind: u32, h: usize) -> &'a mut u32 {
+    match kind {
+        EE_SCENARIO_LIST_AREAS => &mut of_handle::<EESMArea>(h).mFields.mID,
+        EE_SCENARIO_LIST_OBJECTS => &mut of_handle::<EESMObject>(h).mFields.mL64,
+        EE_SCENARIO_LIST_EFFECTS | EE_SCENARIO_LIST_PENDING => &mut of_handle::<EESMEffect>(h).mFields.mID,
+        EE_SCENARIO_LIST_TRIGGERS => &mut of_handle::<EESMTrigger>(h).mFields.mID,
+        _ => &mut of_handle::<EESMCondition>(h).mFields.mID,
     }
 }
 
@@ -699,15 +679,12 @@ mod tests {
     use super::*;
 
     fn with_new<T>(list: u32, set_id: Option<u32>, f: impl FnOnce(&mut T)) {
-        let p = new(list);
-        // SAFETY: the element just made for `list`; borrows of `id` and `of` never overlap
-        unsafe {
-            if let Some(v) = set_id {
-                *id(list, p) = v;
-            }
-            f(of::<T>(p));
-            free(list, p);
+        let p = new(list) as usize;
+        if let Some(v) = set_id {
+            *id(list, p) = v;
         }
+        f(of_handle::<T>(p));
+        free(list, p);
     }
 
     #[test]
@@ -764,29 +741,29 @@ mod tests {
     #[test]
     fn a_trigger_starts_with_one_entry_of_each_and_copies() {
         use crate::scenario::trigger_members::{member, EE_SCENARIO_TRM_COPY, EE_SCENARIO_TRM_SET_OPERATOR};
-        let p = new(EE_SCENARIO_LIST_TRIGGERS);
-        let q = new(EE_SCENARIO_LIST_TRIGGERS);
-        // SAFETY: the triggers just made
+        let p = new(EE_SCENARIO_LIST_TRIGGERS) as usize;
+        let q = new(EE_SCENARIO_LIST_TRIGGERS) as usize;
+        let t = of_handle::<EESMTrigger>(p);
+        assert!(t.mFields.mIsOn && !t.mFields.mIsLooping && t.mFields.mID == 0);
+        assert_eq!((t.mConditions.len(), t.mEffects.len()), (1, 1));
+        // an operator on the last effect entry appends one
+        let g = &mut crate::scenario::trigger_members::game;
+        member(g, p as i64, EE_SCENARIO_TRM_SET_OPERATOR, 1, 0, 1, 0);
+        assert_eq!(t.mEffects.len(), 2);
+        let mut start = EeUWideStringObj::from_bytes(b"Start");
+        assign_wide(&mut t.mName, &start);
+        free_wide(&mut start);
+        *id(EE_SCENARIO_LIST_TRIGGERS, p) = 5;
+        member(g, q as i64, EE_SCENARIO_TRM_COPY, 0, p as i64, 0, 0);
+        let c = of_handle::<EESMTrigger>(q);
+        assert_eq!((c.mName.bytes(), c.mFields.mID, c.mEffects.len()), (&b"Start"[..], 5, 2));
+        // SAFETY: trigger condition and effect wrapper pointers are owned by `t` and `c`
         unsafe {
-            let t = of::<EESMTrigger>(p);
-            assert!(t.mFields.mIsOn && !t.mFields.mIsLooping && t.mFields.mID == 0);
-            assert_eq!((t.mConditions.len(), t.mEffects.len()), (1, 1));
             assert_eq!(*t.mConditions.as_slice()[0], EeScenarioTConditionWrapper::default());
-            // an operator on the last effect entry appends one
-            let g = &mut crate::scenario::trigger_members::game;
-            member(g, p as usize as i64, EE_SCENARIO_TRM_SET_OPERATOR, 1, 0, 1, 0);
-            assert_eq!(t.mEffects.len(), 2);
-            let mut start = EeUWideStringObj::from_bytes(b"Start");
-            assign_wide(&mut t.mName, &start);
-            free_wide(&mut start);
-            *id(EE_SCENARIO_LIST_TRIGGERS, p) = 5;
-            member(g, q as usize as i64, EE_SCENARIO_TRM_COPY, 0, p as usize as i64, 0, 0);
-            let c = of::<EESMTrigger>(q);
-            assert_eq!((c.mName.bytes(), c.mFields.mID, c.mEffects.len()), (&b"Start"[..], 5, 2));
             assert_eq!((*c.mEffects.as_slice()[0]).mOperator, 1);
-            free(EE_SCENARIO_LIST_TRIGGERS, p);
-            free(EE_SCENARIO_LIST_TRIGGERS, q);
         }
+        free(EE_SCENARIO_LIST_TRIGGERS, p);
+        free(EE_SCENARIO_LIST_TRIGGERS, q);
     }
 
     #[test]

@@ -388,7 +388,7 @@ pub mod game {
                     );
                 }
                 EE_CP_HERD_MEDIA_LOAD | EE_CP_HERD_MEDIA_UNLOAD => {
-                    (crate::host::game().ee_media_load)(p(a), op == EE_CP_HERD_MEDIA_LOAD);
+                    (crate::host::game().ee_units_media_load)(a, op == EE_CP_HERD_MEDIA_LOAD);
                 }
                 EE_CP_HERD_ANIMAL => {
                     return (crate::host::game().ee_cp_animal_host)(EE_CP_ANIMAL_GET, v[0] as i32 as i64 as u64) as i64

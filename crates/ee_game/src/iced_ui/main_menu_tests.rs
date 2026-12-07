@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::screens::menus::event_for_control;
-use iced_core::{Point, Rectangle, Settings, Theme};
+use iced_core::{Point, Settings, Theme};
 use iced_test::simulator::Simulator;
 
 type Cpu = iced_tiny_skia::Renderer;
@@ -95,13 +95,15 @@ fn texts_come_from_the_host_in_the_games_language() {
 
 #[test]
 fn the_buttons_scale_with_the_menu() {
-    assert_eq!(button_rect(&BUTTONS[0], SIZE), Rectangle { x: 312.0, y: 225.0, width: 400.0, height: 83.0 });
+    let first = button_rect(&BUTTONS[0], SIZE);
+    assert!((first.x - 312.3).abs() < 1e-3 && (first.y - 225.3).abs() < 1e-3);
+    assert!((first.width - 399.4).abs() < 1e-3 && (first.height - 83.1).abs() < 1e-3);
     // a wide menu: the toolkit's fraction offsets stretch the buttons with the width
     let wide = button_rect(&BUTTONS[4], Size::new(1366.0, 768.0));
-    assert!((wide.x - 312.0 * 1366.0 / 1024.0).abs() < 1e-3 && (wide.width - 400.0 * 1366.0 / 1024.0).abs() < 1e-3);
-    assert_eq!((wide.y, wide.height), (638.0, 83.0));
+    assert!((wide.x - 312.3 * 1366.0 / 1024.0).abs() < 1e-3 && (wide.width - 399.4 * 1366.0 / 1024.0).abs() < 1e-3);
+    assert!((wide.y - 637.8).abs() < 1e-3 && (wide.height - 83.1).abs() < 1e-3);
     let small = button_rect(&BUTTONS[2], Size::new(800.0, 600.0));
-    assert!((small.y - 432.0 * 600.0 / 768.0).abs() < 1e-3);
+    assert!((small.y - 431.6 * 600.0 / 768.0).abs() < 1e-3);
 }
 
 // ---- interaction

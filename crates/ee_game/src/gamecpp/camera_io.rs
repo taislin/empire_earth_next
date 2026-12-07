@@ -54,66 +54,56 @@ pub(crate) fn with_camera<R>(body: impl FnOnce(&mut EeAppCameraFields, &mut Came
 /// The scenario's camera statements (ee_sim scenario world_views.rs `EE_SCENARIO_CAMERA_*`), on the world's camera.
 fn scenario_camera(op: u32, a: i64) -> i64 {
     use ee_sim::scenario::world_views::*;
-    match op {
-        EE_SCENARIO_CAMERA_RESET_PATH => reset_path(),
-        EE_SCENARIO_CAMERA_CLEAR_A => clear_unit_a(),
-        EE_SCENARIO_CAMERA_CLEAR_B => clear_unit_b(),
-        EE_SCENARIO_CAMERA_TURN_RESET => fields_mut().mTurnYaw = 0.0,
-        EE_SCENARIO_CAMERA_SET_MODE => set_mode(a as i32),
-        EE_SCENARIO_CAMERA_SET_CHANGED => set_changed(),
-        // SAFETY (the eight): `a` the caller's live point or transformation; the world's camera's record
-        EE_SCENARIO_CAMERA_SET_OFFSET => {
-            let pt = unsafe { *(core::ptr::with_exposed_provenance::<Ge3DPoint>(a as usize)) };
-            with_camera(|c, h| camera::set_offset(c, h, pt, true));
-        }
-        EE_SCENARIO_CAMERA_SET_LOCATION => {
-            set_location(core::ptr::with_exposed_provenance::<Ge3DPoint>(a as usize), true, false)
-        }
-        EE_SCENARIO_CAMERA_SET_VIEW_TURN => {
-            let t = unsafe { *(core::ptr::with_exposed_provenance::<GeTransformation>(a as usize)) };
-            set_view_turn(&t, true);
-        }
-        EE_SCENARIO_CAMERA_SET_OFFSET_TURN => {
-            let t = unsafe { *(core::ptr::with_exposed_provenance::<GeTransformation>(a as usize)) };
-            set_offset_turn(&t, true);
-        }
-        EE_SCENARIO_CAMERA_GET_OFFSET => {
-            let f = fields_mut();
-            // SAFETY: caller's output point
-            unsafe {
+    // SAFETY (the point/transformation arms): `a` is the caller's live point or transformation
+    unsafe {
+        match op {
+            EE_SCENARIO_CAMERA_RESET_PATH => reset_path(),
+            EE_SCENARIO_CAMERA_CLEAR_A => clear_unit_a(),
+            EE_SCENARIO_CAMERA_CLEAR_B => clear_unit_b(),
+            EE_SCENARIO_CAMERA_TURN_RESET => fields_mut().mTurnYaw = 0.0,
+            EE_SCENARIO_CAMERA_SET_MODE => set_mode(a as i32),
+            EE_SCENARIO_CAMERA_SET_CHANGED => set_changed(),
+            EE_SCENARIO_CAMERA_SET_OFFSET => {
+                let pt = *(core::ptr::with_exposed_provenance::<Ge3DPoint>(a as usize));
+                with_camera(|c, h| camera::set_offset(c, h, pt, true));
+            }
+            EE_SCENARIO_CAMERA_SET_LOCATION => {
+                set_location(core::ptr::with_exposed_provenance::<Ge3DPoint>(a as usize), true, false)
+            }
+            EE_SCENARIO_CAMERA_SET_VIEW_TURN => {
+                let t = *(core::ptr::with_exposed_provenance::<GeTransformation>(a as usize));
+                set_view_turn(&t, true);
+            }
+            EE_SCENARIO_CAMERA_SET_OFFSET_TURN => {
+                let t = *(core::ptr::with_exposed_provenance::<GeTransformation>(a as usize));
+                set_offset_turn(&t, true);
+            }
+            EE_SCENARIO_CAMERA_GET_OFFSET => {
+                let f = fields_mut();
                 *(core::ptr::with_exposed_provenance_mut::<Ge3DPoint>(a as usize)) = camera::offset(f, f.mFraction);
             }
-        }
-        EE_SCENARIO_CAMERA_GET_LOCATION => {
-            let f = fields_mut();
-            // SAFETY: caller's output point
-            unsafe {
+            EE_SCENARIO_CAMERA_GET_LOCATION => {
+                let f = fields_mut();
                 *(core::ptr::with_exposed_provenance_mut::<Ge3DPoint>(a as usize)) = camera::location(f, f.mFraction);
             }
-        }
-        EE_SCENARIO_CAMERA_GET_VIEW_TURN => {
-            let f = fields_mut();
-            // SAFETY: caller's output transformation
-            unsafe {
+            EE_SCENARIO_CAMERA_GET_VIEW_TURN => {
+                let f = fields_mut();
                 *(core::ptr::with_exposed_provenance_mut::<GeTransformation>(a as usize)) =
                     camera::view_turn(f, f.mFraction);
             }
-        }
-        EE_SCENARIO_CAMERA_GET_OFFSET_TURN => {
-            let f = fields_mut();
-            // SAFETY: caller's output transformation
-            unsafe {
+            EE_SCENARIO_CAMERA_GET_OFFSET_TURN => {
+                let f = fields_mut();
                 *(core::ptr::with_exposed_provenance_mut::<GeTransformation>(a as usize)) =
                     camera::offset_turn(f, f.mFraction);
             }
+            EE_SCENARIO_CAMERA_UPDATE => update(0.0),
+            EE_SCENARIO_CAMERA_MODE => return fields_mut().mMode as i64,
+            EE_SCENARIO_CAMERA_ZOOM => return zoom().to_bits() as i64,
+            EE_SCENARIO_CAMERA_SET_ZOOM => set_zoom(f32::from_bits(a as u32)),
+            EE_SCENARIO_CAMERA_KEYS => return keys().len() as i64,
+            EE_SCENARIO_CAMERA_PATH_INDEX => return fields_mut().mPathIndex as i64,
+            _ => {}
         }
-        EE_SCENARIO_CAMERA_UPDATE => update(0.0),
-        EE_SCENARIO_CAMERA_MODE => return fields_mut().mMode as i64,
-        EE_SCENARIO_CAMERA_ZOOM => return zoom().to_bits() as i64,
-        EE_SCENARIO_CAMERA_SET_ZOOM => set_zoom(f32::from_bits(a as u32)),
-        EE_SCENARIO_CAMERA_KEYS => return keys().len() as i64,
-        EE_SCENARIO_CAMERA_PATH_INDEX => return fields_mut().mPathIndex as i64,
-        _ => {}
     }
     0
 }
@@ -451,16 +441,10 @@ impl CameraHost for CameraIoHost {
         crate::gamecpp::gameops_direct::mesh_z_f(0, &[], &[x, y]) as f32
     }
     fn edge_planes(&mut self) -> EeGfxEdgePlanes {
-        let mesh = super::rast::world_mesh();
-        // SAFETY: the world's live terrain mesh; its four edge planes (GetFrontPlane .. GetRightPlane)
-        unsafe {
-            EeGfxEdgePlanes {
-                front: *ee_render::ge::tmobj::ee_ge_tm_plane(mesh, 0),
-                back: *ee_render::ge::tmobj::ee_ge_tm_plane(mesh, 1),
-                left: *ee_render::ge::tmobj::ee_ge_tm_plane(mesh, 2),
-                right: *ee_render::ge::tmobj::ee_ge_tm_plane(mesh, 3),
-            }
-        }
+        // the world's terrain's four edge planes (GetFrontPlane .. GetRightPlane)
+        let t = super::rast::world_terrain();
+        let [front, back, left, right] = *t.planes();
+        EeGfxEdgePlanes { front, back, left, right }
     }
     fn screen_line(&mut self, x: f32, y: f32) -> Ge3DLine {
         let mut line = Ge3DLine::default();
@@ -507,7 +491,7 @@ impl CameraHost for CameraIoHost {
 pub fn ee_gamecpp_camera_add_key(camera: *mut c_void, key: *const c_void) -> i32 {
     let _ = camera;
     // SAFETY: the camera's record
-    let locked = unsafe { (*fields()).mLocked };
+    let locked = fields_mut().mLocked;
     if locked {
         return 5;
     }
@@ -526,14 +510,12 @@ pub(crate) fn keys() -> std::sync::MutexGuard<'static, Vec<crate::app::camera::E
 
 /// `gWorld.GetMap()->mTerrainMesh->GetIsValidTile` (`tile`) or `GetIsValidPoint` at the floored coordinates.
 pub(crate) fn mesh_valid(x: f32, y: f32, tile: bool) -> bool {
-    // SAFETY: the world's live terrain mesh
-    unsafe {
-        ee_render::ge::tmobj::ee_ge_tm_is_valid(
-            super::rast::world_mesh(),
-            ee_base::math::um::floor_unsigned(x) as u32,
-            ee_base::math::um::floor_unsigned(y) as u32,
-            tile,
-        )
+    let (tx, ty) = (ee_base::math::um::floor_unsigned(x) as u32, ee_base::math::um::floor_unsigned(y) as u32);
+    let terrain = super::rast::world_terrain();
+    if tile {
+        terrain.is_valid_tile(tx, ty)
+    } else {
+        terrain.is_valid_point(tx, ty)
     }
 }
 

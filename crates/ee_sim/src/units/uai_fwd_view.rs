@@ -325,10 +325,9 @@ pub(crate) fn cond_fwd(op: i32, a: u64, b: u64, c: i64, d: i64, mut io: Option<&
                 0
             }
             crate::units::cls_condition::EE_UNITS_COND_SUNK_LOCATE => {
-                let gm = crate::units::host_fwd::unit_pm_model(a);
+                let gm = crate::units::host_fwd::unit_pm_model(a) as usize as u64;
                 let frame = crate::units::host_fwd::unit_frame(a);
-                let mut internal = [[0.0f32; 4]; 4];
-                (crate::host::game().ee_units_gemod_internal_transform)(gm, frame, &mut internal);
+                let internal = (crate::host::game().ee_units_gemod_internal_transform)(gm, frame);
                 let loc = ee_base::math::types::GeTransformation { m: crate::units::host_fwd::unit_transform(a) };
                 let applied = loc.compose(&ee_base::math::types::GeTransformation { m: internal });
                 COND_SUNK_XFORM.with(|cell| cell.set(applied));
@@ -371,7 +370,7 @@ pub(crate) fn cond_fwd(op: i32, a: u64, b: u64, c: i64, d: i64, mut io: Option<&
                 0
             }
             crate::units::cls_condition::EE_UNITS_COND_SUNK_BOX => {
-                let gm = crate::units::host_fwd::unit_pm_model(a);
+                let gm = crate::units::host_fwd::unit_pm_model(a) as usize as u64;
                 let frame = crate::units::host_fwd::unit_frame(a);
                 let t = COND_SUNK_XFORM.with(|cell| cell.get());
                 let z = (crate::host::game().ee_units_gemod_box_transform_top_z)(gm, frame, &t.m);
@@ -443,7 +442,7 @@ pub(crate) fn upd_act_fwd(ctx: &mut EeUnitsUpdateContext, code: i32, a: i64, b: 
             }
             EE_UNITS_UPD_X_PLAY_SAMPLE => {
                 let fp = ptr_const::<f32>(b as u64);
-                (crate::host::game().ee_units_snd_play_sample)(p(a as u64), *fp, *fp.add(1), *fp.add(2), false, true);
+                (crate::host::game().ee_units_snd_play_sample)(a as u64, *fp, *fp.add(1), *fp.add(2), false, true);
                 0
             }
             EE_UNITS_UPD_X_GATE_SOUND => {
@@ -451,7 +450,7 @@ pub(crate) fn upd_act_fwd(ctx: &mut EeUnitsUpdateContext, code: i32, a: i64, b: 
             }
             EE_UNITS_UPD_X_PLAY_SOUND => {
                 let fp = ptr_const::<f32>(b as u64);
-                (crate::host::game().ee_units_snd_play)(p(a as u64), *fp, *fp.add(1), *fp.add(2));
+                (crate::host::game().ee_units_snd_play)(a as u64, *fp, *fp.add(1), *fp.add(2));
                 0
             }
             crate::units::actions::EE_UNITS_ACT_RANDOM_ANIMATION_TIME => {

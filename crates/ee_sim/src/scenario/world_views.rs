@@ -298,11 +298,8 @@ fn change_unit_value(u: Option<UnitView>, field: i64) -> i64 {
 
 /// The answer to world operation `op` with the arguments `a` on the context `ctx` (an `EESMHostContext*`, an
 /// `EESMEffectRun*` for the effect run's), or None for the C++ host's.
-///
-/// # Safety
-/// Inside a call from C++ on the simulation thread: `ctx` the live context the operation names, the handles in `a`
-/// live objects of the operation's kinds, `look` the running game's.
-pub unsafe fn answer(ctx: *mut c_void, op: u32, a: &[i64; 6], look: &dyn Lookups) -> Option<i64> {
+pub fn answer(ctx_h: crate::scenario::host::ScenarioHostCtx, op: u32, a: &[i64; 6], look: &dyn Lookups) -> Option<i64> {
+    let ctx: *mut c_void = ctx_h.as_ptr();
     with_read(|t| {
         // SAFETY: the handles are the operation's live objects and a unit by id is the world's (the caller's contract)
         unsafe {
@@ -830,7 +827,7 @@ pub fn read(
             | EE_SCENARIO_READ_UNIT_RANGE
             | EE_SCENARIO_READ_UNIT_TILE_SIZE => {
                 // SAFETY: `unit(id)` returns a live unit handle or 0 on the simulation thread
-                Some(unsafe { UnitView::of(t, unit(id)) }.and_then(of_unit).unwrap_or(0))
+                Some({ UnitView::of(t, unit(id)) }.and_then(of_unit).unwrap_or(0))
             }
             _ => None,
         }
@@ -880,76 +877,65 @@ pub fn write(op: u32, player: i64, b: i64, c: i64) -> bool {
 pub fn event(op: u32, a: &[i64; 4]) -> Option<i64> {
     with_read(|t| {
         let w = WorldView::global(t)?;
-        // SAFETY: the caller's contract; the handles in `a` are the operation's live objects
-        unsafe {
-            let by = |handle: i64| UnitView::of(t, handle as u64);
-            let player_of = |handle: i64| PlayerView::of(t, handle as u64);
-            let stats_of = |handle: i64| StatsView::of(t, handle as u64);
-            let class_of = |handle: i64| ClassView::of(t, handle as u64);
-            let node_of = |handle: i64| NodeView::of(t, handle as u64);
-            let h = |v: Option<u64>| v.unwrap_or(0) as i64;
-            let complex = |handle: i64| by(handle).filter(|u| u.is_complex());
-            Some(match op {
-                EE_SCENARIO_EV_LOADING => w.loading_saved_game() as i64,
-                EE_SCENARIO_EV_PLAYER => h(if a[0] < 0 { None } else { w.player(a[0] as usize) }.map(|p| p.handle())),
-                EE_SCENARIO_EV_CURRENT_PLAYER => h(w.current_player().map(|p| p.handle())),
-                EE_SCENARIO_EV_PLAYER_ID => player_of(a[0]).map_or(0, |p| p.id() as i64),
-                EE_SCENARIO_EV_PLAYER_FIELDS => h(player_of(a[0]).map(|p| p.fields().ptr() as u64)),
-                EE_SCENARIO_EV_CLASS => {
-                    h(if a[0] < 0 { None } else { ClassView::by_index(t, a[0] as usize) }.map(|k| k.handle()))
-                }
-                EE_SCENARIO_EV_CLASS_FIELDS => h(class_of(a[0]).map(|k| k.fields().ptr() as u64)),
-                EE_SCENARIO_EV_CLASS_COUNT => ClassView::count(t) as i64,
-                EE_SCENARIO_EV_UPGRADE_FIELDS => h(stats_of(a[0]).map(|s| s.fields().ptr() as u64)),
-                EE_SCENARIO_EV_UPGRADE_CLASS => h(stats_of(a[0]).map(|s| s.class_handle())),
-                EE_SCENARIO_EV_FIRST_UNIT => h(player_of(a[0]).and_then(|p| p.first_unit()).map(|u| u.handle())),
-                EE_SCENARIO_EV_NEXT_UNIT => h(by(a[0]).and_then(|u| u.next()).map(|u| u.handle())),
-                EE_SCENARIO_EV_PENDING_COUNT => player_of(a[0]).map_or(0, |p| p.pending_units_len() as i64),
-                EE_SCENARIO_EV_PENDING_UNIT => h(player_of(a[0]).map(|p| p.pending_unit_handle(a[1] as u32 as usize))),
-                EE_SCENARIO_EV_UNIT_TYPE => by(a[0]).and_then(|u| u.class()).map_or(0, |k| k.unit_type() as i64),
-                EE_SCENARIO_EV_UNIT_HIT_POINTS => by(a[0]).map_or(0, |u| u.hit_points()),
-                EE_SCENARIO_EV_UNIT_COMPLEX | EE_SCENARIO_EV_GET_COMPLEX => {
-                    h(by(a[0]).map(|u| u.complex_unit_handle()))
-                }
-                EE_SCENARIO_EV_COMPLEX_FLIGHT => complex(a[0]).map_or(0, |c| c.complex_fields().mFlightTime as i64),
-                EE_SCENARIO_EV_COMPLEX_BUILT => complex(a[0]).is_some_and(|c| c.is_built()) as i64,
-                EE_SCENARIO_EV_UNIT_ON_TILE => by(a[0]).is_some_and(|u| u.has_tile_node()) as i64,
-                EE_SCENARIO_EV_COMPLEX_CARRIED => complex(a[0]).is_some_and(|c| c.previous_part_handle() != 0) as i64,
-                EE_SCENARIO_EV_UNIT_ID => by(a[0]).map_or(0, |u| u.id() as i64),
-                EE_SCENARIO_EV_COMPLEX_CLASS | EE_SCENARIO_EV_UNIT_CLASS => {
-                    h(by(a[0]).and_then(|u| u.class()).map(|k| k.handle()))
-                }
-                EE_SCENARIO_EV_COMPLEX_CLASS_TYPE => {
-                    by(a[0]).and_then(|u| u.class()).map_or(0, |k| k.unit_type() as i64)
-                }
-                EE_SCENARIO_EV_COMPLEX_AS_UNIT => a[0],
-                EE_SCENARIO_EV_TREE_NODE => {
-                    h(player_of(a[0]).and_then(|p| p.tech_tree()?.node(a[1])).map(|n| n.handle()))
-                }
-                EE_SCENARIO_EV_NODE_UNIT_CLASS => {
-                    node_of(a[0]).and_then(|n| n.data()).map_or(0, |d| rec(d, |r| r.mUnitClass) as i64)
-                }
-                EE_SCENARIO_EV_NODE_KIND => {
-                    node_of(a[0]).and_then(|n| n.data()).map_or(0, |d| rec(d, |r| r.mKind) as i64)
-                }
-                EE_SCENARIO_EV_NODE_DELAY => {
-                    let n = node_of(a[0])?.fields();
-                    put_rec(n, |f| {
-                        let delay = f.mResearchDelay;
-                        f.mResearchDelay = delay.wrapping_add(1);
-                        delay
-                    }) as i64
-                }
-                EE_SCENARIO_EV_TREE_SET_MEDIA => {
-                    let v = a[1] as i32;
-                    put_rec(player_of(a[0])?.tech_tree()?.fields(), |f| {
-                        f.mMediaID = v;
-                        v
-                    }) as i64
-                }
-                _ => return None,
-            })
-        }
+        let by = |handle: i64| UnitView::of(t, handle as u64);
+        let player_of = |handle: i64| PlayerView::of(t, handle as u64);
+        let stats_of = |handle: i64| StatsView::of(t, handle as u64);
+        let class_of = |handle: i64| ClassView::of(t, handle as u64);
+        let node_of = |handle: i64| NodeView::of(t, handle as u64);
+        let h = |v: Option<u64>| v.unwrap_or(0) as i64;
+        let complex = |handle: i64| by(handle).filter(|u| u.is_complex());
+        Some(match op {
+            EE_SCENARIO_EV_LOADING => w.loading_saved_game() as i64,
+            EE_SCENARIO_EV_PLAYER => h(if a[0] < 0 { None } else { w.player(a[0] as usize) }.map(|p| p.handle())),
+            EE_SCENARIO_EV_CURRENT_PLAYER => h(w.current_player().map(|p| p.handle())),
+            EE_SCENARIO_EV_PLAYER_ID => player_of(a[0]).map_or(0, |p| p.id() as i64),
+            EE_SCENARIO_EV_PLAYER_FIELDS => h(player_of(a[0]).map(|p| p.fields().ptr() as u64)),
+            EE_SCENARIO_EV_CLASS => {
+                h(if a[0] < 0 { None } else { ClassView::by_index(t, a[0] as usize) }.map(|k| k.handle()))
+            }
+            EE_SCENARIO_EV_CLASS_FIELDS => h(class_of(a[0]).map(|k| k.fields().ptr() as u64)),
+            EE_SCENARIO_EV_CLASS_COUNT => ClassView::count(t) as i64,
+            EE_SCENARIO_EV_UPGRADE_FIELDS => h(stats_of(a[0]).map(|s| s.fields().ptr() as u64)),
+            EE_SCENARIO_EV_UPGRADE_CLASS => h(stats_of(a[0]).map(|s| s.class_handle())),
+            EE_SCENARIO_EV_FIRST_UNIT => h(player_of(a[0]).and_then(|p| p.first_unit()).map(|u| u.handle())),
+            EE_SCENARIO_EV_NEXT_UNIT => h(by(a[0]).and_then(|u| u.next()).map(|u| u.handle())),
+            EE_SCENARIO_EV_PENDING_COUNT => player_of(a[0]).map_or(0, |p| p.pending_units_len() as i64),
+            EE_SCENARIO_EV_PENDING_UNIT => h(player_of(a[0]).map(|p| p.pending_unit_handle(a[1] as u32 as usize))),
+            EE_SCENARIO_EV_UNIT_TYPE => by(a[0]).and_then(|u| u.class()).map_or(0, |k| k.unit_type() as i64),
+            EE_SCENARIO_EV_UNIT_HIT_POINTS => by(a[0]).map_or(0, |u| u.hit_points()),
+            EE_SCENARIO_EV_UNIT_COMPLEX | EE_SCENARIO_EV_GET_COMPLEX => h(by(a[0]).map(|u| u.complex_unit_handle())),
+            EE_SCENARIO_EV_COMPLEX_FLIGHT => complex(a[0]).map_or(0, |c| c.complex_fields().mFlightTime as i64),
+            EE_SCENARIO_EV_COMPLEX_BUILT => complex(a[0]).is_some_and(|c| c.is_built()) as i64,
+            EE_SCENARIO_EV_UNIT_ON_TILE => by(a[0]).is_some_and(|u| u.has_tile_node()) as i64,
+            EE_SCENARIO_EV_COMPLEX_CARRIED => complex(a[0]).is_some_and(|c| c.previous_part_handle() != 0) as i64,
+            EE_SCENARIO_EV_UNIT_ID => by(a[0]).map_or(0, |u| u.id() as i64),
+            EE_SCENARIO_EV_COMPLEX_CLASS | EE_SCENARIO_EV_UNIT_CLASS => {
+                h(by(a[0]).and_then(|u| u.class()).map(|k| k.handle()))
+            }
+            EE_SCENARIO_EV_COMPLEX_CLASS_TYPE => by(a[0]).and_then(|u| u.class()).map_or(0, |k| k.unit_type() as i64),
+            EE_SCENARIO_EV_COMPLEX_AS_UNIT => a[0],
+            EE_SCENARIO_EV_TREE_NODE => h(player_of(a[0]).and_then(|p| p.tech_tree()?.node(a[1])).map(|n| n.handle())),
+            EE_SCENARIO_EV_NODE_UNIT_CLASS => {
+                node_of(a[0]).and_then(|n| n.data()).map_or(0, |d| rec(d, |r| r.mUnitClass) as i64)
+            }
+            EE_SCENARIO_EV_NODE_KIND => node_of(a[0]).and_then(|n| n.data()).map_or(0, |d| rec(d, |r| r.mKind) as i64),
+            EE_SCENARIO_EV_NODE_DELAY => {
+                let n = node_of(a[0])?.fields();
+                put_rec(n, |f| {
+                    let delay = f.mResearchDelay;
+                    f.mResearchDelay = delay.wrapping_add(1);
+                    delay
+                }) as i64
+            }
+            EE_SCENARIO_EV_TREE_SET_MEDIA => {
+                let v = a[1] as i32;
+                put_rec(player_of(a[0])?.tech_tree()?.fields(), |f| {
+                    f.mMediaID = v;
+                    v
+                }) as i64
+            }
+            _ => return None,
+        })
     })
 }
 

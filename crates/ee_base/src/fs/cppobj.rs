@@ -16,27 +16,24 @@ use crate::fs::status;
 /// The persistent object callback table. `p` is an `FSPersistent*`.
 pub struct EeFsCppCalls {
     /// `new FSMemoryFile(state, true)` (the memory file owns the state).
-    pub new_mem_file: unsafe extern "C" fn(state: *mut EeFsMemFile) -> *mut c_void,
+    pub new_mem_file: fn(state: *mut EeFsMemFile) -> *mut c_void,
     /// `p->CreateDefault()`.
-    pub create_default: unsafe extern "C" fn(p: *mut c_void) -> *mut c_void,
+    pub create_default: unsafe fn(p: *mut c_void) -> *mut c_void,
     /// `p->Load(major, minor, file)` on an `FSMemoryFile` over `data` (not owned).
-    pub load: unsafe extern "C" fn(p: *mut c_void, major: u32, minor: u32, data: *mut EeFsMemFile) -> i32,
+    pub load: unsafe fn(p: *mut c_void, major: u32, minor: u32, data: *mut EeFsMemFile) -> i32,
     /// `p->Save(major, minor, file)` on an `FSMemoryFile` over `data` (not owned).
-    pub save: unsafe extern "C" fn(p: *mut c_void, major: u32, minor: u32, data: *mut EeFsMemFile) -> i32,
+    pub save: unsafe fn(p: *mut c_void, major: u32, minor: u32, data: *mut EeFsMemFile) -> i32,
     /// `p->GetTagID()`.
-    pub tag: unsafe extern "C" fn(p: *mut c_void) -> i32,
+    pub tag: unsafe fn(p: *mut c_void) -> i32,
     /// `delete p`.
-    pub delete: unsafe extern "C" fn(p: *mut c_void),
+    pub delete: unsafe fn(p: *mut c_void),
 }
 
 static CALLS: AtomicPtr<EeFsCppCalls> = AtomicPtr::new(ptr::null_mut());
 
 /// Registers the object callbacks; returns true.
-///
-/// # Safety
-/// `calls` lives for the rest of the process.
-pub unsafe fn ee_fs_cpp_register(calls: *const EeFsCppCalls) -> bool {
-    CALLS.store(calls as *mut EeFsCppCalls, Ordering::Release);
+pub fn ee_fs_cpp_register(calls: &'static EeFsCppCalls) -> bool {
+    CALLS.store(calls as *const EeFsCppCalls as *mut EeFsCppCalls, Ordering::Release);
     true
 }
 
@@ -150,19 +147,19 @@ mod tests {
     fn log(s: String) {
         LOG.lock().unwrap().push(s);
     }
-    unsafe extern "C" fn new_mem_file(state: *mut EeFsMemFile) -> *mut c_void {
+    fn new_mem_file(state: *mut EeFsMemFile) -> *mut c_void {
         log(format!("new_mem_file {}", !state.is_null()));
         ptr::null_mut()
     }
-    unsafe extern "C" fn create_default(p: *mut c_void) -> *mut c_void {
+    unsafe fn create_default(p: *mut c_void) -> *mut c_void {
         log(format!("create_default {}", p as usize));
         (p as usize + 1) as *mut c_void
     }
-    unsafe extern "C" fn load(p: *mut c_void, major: u32, minor: u32, data: *mut EeFsMemFile) -> i32 {
+    unsafe fn load(p: *mut c_void, major: u32, minor: u32, data: *mut EeFsMemFile) -> i32 {
         log(format!("load {} {major} {minor} {}", p as usize, !data.is_null()));
         7
     }
-    unsafe extern "C" fn save(p: *mut c_void, major: u32, minor: u32, data: *mut EeFsMemFile) -> i32 {
+    unsafe fn save(p: *mut c_void, major: u32, minor: u32, data: *mut EeFsMemFile) -> i32 {
         log(format!("save {} {major} {minor} {}", p as usize, !data.is_null()));
         if p as usize == 99 {
             5
@@ -170,19 +167,18 @@ mod tests {
             0
         }
     }
-    unsafe extern "C" fn tag(p: *mut c_void) -> i32 {
+    unsafe fn tag(p: *mut c_void) -> i32 {
         log(format!("tag {}", p as usize));
         (p as usize / 100) as i32
     }
-    unsafe extern "C" fn delete(p: *mut c_void) {
+    unsafe fn delete(p: *mut c_void) {
         log(format!("delete {}", p as usize));
     }
     static TABLE: EeFsCppCalls = EeFsCppCalls { new_mem_file, create_default, load, save, tag, delete };
 
     fn run(f: impl FnOnce()) -> Vec<String> {
         let _guard = crate::fs::persistent_list::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // SAFETY: a static table
-        unsafe { ee_fs_cpp_register(&TABLE) };
+        ee_fs_cpp_register(&TABLE);
         LOG.lock().unwrap().clear();
         f();
         std::mem::take(&mut *LOG.lock().unwrap())

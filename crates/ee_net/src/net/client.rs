@@ -88,6 +88,14 @@ pub use crate::net::ffi_comms::EeNetCommsField as BaseField;
 pub trait ClientHost: QHost {
     /// `TSEvent::WaitAny`: the index of the set event (the lowest), WAIT_ANY_TIMEOUT or WAIT_ANY_FAILED
     fn wait_any(&self, events: &[Ev], timeout: u32) -> i32;
+    /// Real-time (unscaled) millisecond clock for transport timeouts.
+    fn real_time(&self) -> u32 {
+        self.time()
+    }
+    /// Real-time (unscaled) `TSEvent::WaitAny` for transport timeouts.
+    fn wait_any_real(&self, events: &[Ev], timeout: u32) -> i32 {
+        self.wait_any(events, timeout)
+    }
     /// `SetPriority(PLAT_PRIORITY_TIME_CRITICAL)`
     fn thread_priority(&self, t: Thr);
 
@@ -625,7 +633,7 @@ impl<H: ClientHost> Client<H> {
         ];
         loop {
             self.host.fpu_check();
-            match self.host.wait_any(&events, timeout) {
+            match self.host.wait_any_real(&events, timeout) {
                 0 => {
                     self.host.event_clear(events[0]);
                     {
@@ -703,8 +711,8 @@ impl<H: ClientHost> Client<H> {
             [self.ev(EV_INCOMING_PACKET_AVAILABLE), self.ev(EV_RECEIVE_EXIT), self.ev(EV_XFER_INCOMING_AVAILABLE)];
         loop {
             self.host.fpu_check();
-            self.host.time();
-            match self.host.wait_any(&events, timeout) {
+            self.host.real_time();
+            match self.host.wait_any_real(&events, timeout) {
                 0 => 'packets: {
                     self.host.event_clear(events[0]);
                     self.host.event_wait(self.ev(EV_RECEIVE_CAN_GO), WAIT_INFINITE);
@@ -729,13 +737,13 @@ impl<H: ClientHost> Client<H> {
                         if count > 0 {
                             self.host.event_set(self.ev(EV_INCOMING_MESSAGE_AVAILABLE));
                             timeout = SILENCE_STEP;
-                            last_time = self.host.time();
+                            last_time = self.host.real_time();
                             elapsed = 0;
                             break 'packets;
                         }
                     }
-                    if self.host.time().wrapping_sub(last_time) < SILENCE_STEP {
-                        timeout = SILENCE_STEP.wrapping_sub(self.host.time().wrapping_sub(last_time));
+                    if self.host.real_time().wrapping_sub(last_time) < SILENCE_STEP {
+                        timeout = SILENCE_STEP.wrapping_sub(self.host.real_time().wrapping_sub(last_time));
                     } else {
                         timed_out = true;
                     }
@@ -823,7 +831,7 @@ impl<H: ClientHost> Client<H> {
                         && self.current_communications_tick.load(SeqCst) != 0
                         && !self.host.ignore_connection_timeout()
                     {
-                        self.host.time();
+                        self.host.real_time();
                         self.clear_incoming_messages();
                         self.host.handle_connection_lost();
                     }
@@ -833,7 +841,7 @@ impl<H: ClientHost> Client<H> {
                 }
                 timed_out = false;
                 timeout = SILENCE_STEP;
-                last_time = self.host.time();
+                last_time = self.host.real_time();
             }
             if exit {
                 break;

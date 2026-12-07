@@ -626,7 +626,7 @@ fn timers() {
         run_async(&f, u32::MAX);
         c.pump(0);
         // SAFETY: `t.0` is boxed and stays at its address while it runs
-        unsafe { t.0.thread().start() };
+        t.0.start();
         t.add(&f, 1);
         let end = Instant::now() + PATIENCE;
         while status(f.0) == WS_PENDING as i32 && Instant::now() < end {

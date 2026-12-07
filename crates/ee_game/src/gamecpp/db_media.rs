@@ -217,17 +217,17 @@ pub(super) fn read_records(
     result
 }
 
-extern "C" fn lock_enter(lock: *mut c_void) {
+fn lock_enter(lock: *mut c_void) {
     // SAFETY: the tables' live lock (the Rust section)
     unsafe { ee_base::ts::ee_ts_section_enter(lock as *const ee_base::ts::EeTsSection) }
 }
 
-extern "C" fn lock_leave(lock: *mut c_void) {
+fn lock_leave(lock: *mut c_void) {
     // SAFETY: as lock_enter
     unsafe { ee_base::ts::ee_ts_section_leave(lock as *const ee_base::ts::EeTsSection) }
 }
 
-extern "C" fn lock_sleep() {
+fn lock_sleep() {
     ee_base::plat_core::time::PlatSleep(1);
 }
 
@@ -242,7 +242,7 @@ fn media_lock() -> EeDataMediaLock {
     EeDataMediaLock { lock: tables_lock(), enter: lock_enter, leave: lock_leave, sleep: lock_sleep }
 }
 
-extern "C" fn run_step<F: FnMut() -> i32>(context: *mut c_void) -> i32 {
+fn run_step<F: FnMut() -> i32>(context: *mut c_void) -> i32 {
     // SAFETY: the context is the closure `step` was given, alive for the pattern's call
     unsafe { (*(context as *mut F))() }
 }
@@ -302,9 +302,7 @@ fn tex_size(texture: P, height: bool) -> u32 {
 
 /// `gTextureManager`'s Rust object.
 fn texture_manager() -> *mut EeGeTextureManager {
-    let manager = super::globals::get!(gTextureManager) as *const *mut EeGeTextureManager;
-    // SAFETY: the live manager (made at start-up); its first member is its Rust object
-    unsafe { *manager }
+    *super::records::at_head_mut::<*mut EeGeTextureManager>(super::globals::get!(gTextureManager) as P, 0)
 }
 
 /// `gTextureManager->LoadTexture(name, description)`.
@@ -327,8 +325,7 @@ fn screen_width() -> u32 {
 // ---- the terrains
 
 fn terrain_obj<'a>(t: P) -> &'a mut EeGameTerrain {
-    // SAFETY: a live terrain (one of this module's allocations)
-    unsafe { &mut *(t as *mut EeGameTerrain) }
+    super::records::at_head_mut(t, 0)
 }
 
 /// `EETerrainTable::Get`: the loaded terrain at an index (`(unsigned long)` of it), 0 past the table or for a negative
@@ -340,6 +337,21 @@ pub(super) fn terrain_get(i: i32) -> P {
     } else {
         0
     }
+}
+
+pub(super) fn terrain_texture_set_id(t: P) -> i32 {
+    terrain_obj(t).members.mTextureSetID
+}
+
+pub(super) fn terrain_set_texture_set_id(t: P, id: i32) {
+    terrain_obj(t).members.mTextureSetID = id;
+}
+
+pub(super) fn terrain_color_at(i: u32) -> [f32; 3] {
+    let entry = terrain_colors().at(i as usize) as *const EeGameTerrainColor;
+    // SAFETY: live terrain color entry in the table
+    let c = super::records::at_head_mut::<EeGameTerrainColor>(entry as P, 0).mColor;
+    [c.red, c.green, c.blue]
 }
 
 /// `EETerrainTable::Get(i)->mColor`.
@@ -392,7 +404,7 @@ pub(super) fn cliff_get(i: u32) -> P {
 pub(super) fn cliff_fields(i: u32) -> Option<EeDataCliffTerrainFields> {
     let c = cliff_terrains().at(i as usize);
     // SAFETY: a listed cliff terrain (its record first)
-    (!c.is_null()).then(|| unsafe { (*(c as *const EeGameCliff)).fields })
+    (!c.is_null()).then(|| super::records::at_head_mut::<EeGameCliff>(c as P, 0).fields)
 }
 
 /// `new EETerrainTable`: the record's defaults, no textures, no classes.
@@ -777,8 +789,7 @@ pub fn ee_gamecpp_db_cliff_unload() -> i32 {
 // ---- the button images
 
 fn button_obj<'a>(b: P) -> &'a mut EeGameButton {
-    // SAFETY: a live button (one of this module's allocations)
-    unsafe { &mut *(b as *mut EeGameButton) }
+    super::records::at_head_mut(b, 0)
 }
 
 fn button_use<'a>(b: P) -> &'a EeDataMediaUse {
@@ -1025,13 +1036,11 @@ pub fn ee_gamecpp_db_hot_key(index: i32) -> *mut c_void {
 // ---- the animal types
 
 fn animal_obj<'a>(a: P) -> &'a mut EeGameAnimal {
-    // SAFETY: a live animal type (one of this module's allocations)
-    unsafe { &mut *(a as *mut EeGameAnimal) }
+    super::records::at_head_mut(a, 0)
 }
 
 fn animal_lists<'a>(a: P) -> &'a mut AnimalLists {
-    // SAFETY: the animal's own lists
-    unsafe { &mut *(animal_obj(a).members.mLists as *mut AnimalLists) }
+    super::records::at_head_mut(animal_obj(a).members.mLists as P, 0)
 }
 
 /// The animal type's destructor (`with_media`: its sounds and then its media released) and ClearSounds (its sounds

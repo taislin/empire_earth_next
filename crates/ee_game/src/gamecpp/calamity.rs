@@ -115,42 +115,42 @@ mod cap {
 
 fn rts<'a>(u: P) -> &'a mut EeUnitsRtsUnitFields {
     // SAFETY: a live unit's record, used before the next C++ call
-    unsafe { &mut *crate::gamecpp::records::un_rts(u) }
+    crate::gamecpp::records::un_rts_mut(u)
 }
 
 fn uf<'a>(u: P) -> &'a mut EeUnitsUnitFields {
     // SAFETY: as rts
-    unsafe { &mut *crate::gamecpp::records::un_fields(u) }
+    crate::gamecpp::records::un(u)
 }
 
 fn cf<'a>(cx: P) -> &'a mut EeUnitsComplexUnitFields {
     // SAFETY: a live complex unit's record, as rts
-    unsafe { &mut *crate::gamecpp::records::cx_fields(cx) }
+    crate::gamecpp::records::cx(cx)
 }
 
 fn ucf<'a>(uc: P) -> &'a EeUnitsUnitClassFields {
     // SAFETY: a live unit class's record, as rts
-    unsafe { &*crate::gamecpp::records::uc_fields(uc) }
+    crate::gamecpp::records::uc(uc)
 }
 
 fn player_id(pl: P) -> u32 {
     // SAFETY: a live player's record, as rts
-    unsafe { (*crate::gamecpp::records::pl_rts(pl)).mPlayerID }
+    crate::gamecpp::records::pl_rts_mut(pl).mPlayerID
 }
 
 fn enemy(pl: P, other: u32) -> u32 {
     // SAFETY: as player_id
-    unsafe { (*crate::gamecpp::records::pl_saved(pl)).mEnemies[other as usize] }
+    crate::gamecpp::records::saved(pl).mEnemies[other as usize]
 }
 
 fn cal<'a>(c: P) -> &'a mut EeCalamityFields {
     // SAFETY: the run's live calamity, as rts
-    unsafe { &mut *crate::gamecpp::records::cal_fields(c) }
+    crate::gamecpp::records::cal_mut(c)
 }
 
 fn klass<'a>(kl: P) -> &'a EeCalamityClassFields {
     // SAFETY: the run's live class, as rts
-    unsafe { &*super::records::kl_fields(kl) }
+    &*super::records::kl_mut(kl)
 }
 
 fn effect_handle<'a>(c: P) -> &'a mut u32 {
@@ -264,21 +264,13 @@ fn volume(sound: P) -> f32 {
 /// `SetSound(node)` and the node's own reference dropped (the calamity keeps one).
 fn keep_sound(c: P, node: P, secondary: bool) {
     if secondary {
-        super::calamity_objects::ee_gamecpp_calamity_set_sound(
-            c as *mut std::ffi::c_void,
-            node as *mut std::ffi::c_void,
-            true,
-        );
+        super::calamity_objects::calamity_set_sound(c, node, true);
         let n = super::records::cal_links(c).mSecondarySound as P;
         if n != 0 {
             crate::gamecpp::gameops_direct::node_dereference(n, &[], &[]);
         }
     } else {
-        super::calamity_objects::ee_gamecpp_calamity_set_sound(
-            c as *mut std::ffi::c_void,
-            node as *mut std::ffi::c_void,
-            false,
-        );
+        super::calamity_objects::calamity_set_sound(c, node, false);
         let n = super::records::cal_links(c).mSound as P;
         if n != 0 {
             crate::gamecpp::gameops_direct::node_dereference(n, &[], &[]);
@@ -296,7 +288,7 @@ fn set_disabled(cx: P, disabled: bool, reason: i64) {
 }
 
 fn set_target(c: P, u: P) {
-    super::calamity_objects::ee_gamecpp_calamity_set_unit(c as *mut std::ffi::c_void, u as *mut std::ffi::c_void, true);
+    super::calamity_objects::calamity_set_unit(c, u, true);
 }
 
 fn off_map(cx: P, reason: i64) {
@@ -863,10 +855,7 @@ fn bomb_disable(kl: P, c: P) {
     let node = crate::gamecpp::gameops_direct::un_tech_node(cx, &[], &[]) as usize;
     if node != 0 && crate::tech_tree::objects::data_kind(node) == 4 {
         if let Some(refs) = ee_sim::units::player::refs_of(unit_player(cx) as u64) {
-            // SAFETY: the unit's live owner (EEPlayer::RemoveWonder)
-            unsafe {
-                ee_sim::units::player_units::ee_units_player_units(&refs, 8, cx as *mut core::ffi::c_void, false, false)
-            };
+            ee_sim::units::player_units::ee_units_player_units(&refs, 8, cx as *mut core::ffi::c_void, false, false);
         }
     }
     if ucf(unit_class(target_unit)).mCategory as u64 != k::CAL_C_UNIT_CATEGORY_GATE {
@@ -1199,13 +1188,7 @@ fn answer(r: &Run, call: &EeCalamityCall, out: &mut EeCalamityReply) -> bool {
         }
         C::Sound => {
             let sound = ch(host).sounds[(call.index != 0) as usize];
-            super::calamity_objects::ee_gamecpp_calamity_class_update_sound(
-                c as *mut c_void,
-                sound as *mut c_void,
-                call.x,
-                call.y,
-                call.value != 0,
-            );
+            super::calamity_objects::calamity_class_update_sound(c, sound, call.x, call.y, call.value != 0);
         }
         C::UnitsNear => {
             let at = [call.x, call.y, call.z];
@@ -1310,7 +1293,7 @@ fn answer(r: &Run, call: &EeCalamityCall, out: &mut EeCalamityReply) -> bool {
             out.x = x;
         }
         C::PlayClassSound => {
-            super::calamity_objects::ee_gamecpp_calamity_class_play_sound(kl as *mut c_void, c as *mut c_void);
+            super::calamity_objects::calamity_class_play_sound(kl, c);
         }
         C::DestroyEffect => {
             let handle = call.value as u32;
@@ -1320,7 +1303,7 @@ fn answer(r: &Run, call: &EeCalamityCall, out: &mut EeCalamityReply) -> bool {
         C::MeshZ => out.x = mesh_z(call.x, call.y),
         // the starts' and stops' (calamity_start.rs)
         C::StopSound => {
-            super::calamity_objects::ee_gamecpp_calamity_stop_sound(c as *mut std::ffi::c_void, call.index != 0);
+            super::calamity_objects::calamity_stop_sound(c, call.index != 0);
         }
         C::DestroyHelper => {
             let done = super::calamity_objects::contagion_rust()
@@ -1393,7 +1376,7 @@ fn answer(r: &Run, call: &EeCalamityCall, out: &mut EeCalamityReply) -> bool {
             // the earthquake's ShakeCamera: the local player's camera (once per player and manager update)
             let player = crate::gamecpp::gameops_direct::world_current_player(0, &[], &[]) as usize;
             // SAFETY: the live player's record
-            let shaken = unsafe { &mut (*crate::gamecpp::records::pl_fields(player)).mEarthquakeShaken };
+            let shaken = &mut crate::gamecpp::records::pl_fields_mut(player).mEarthquakeShaken;
             if !*shaken {
                 *shaken = true;
                 let (angle, amplitude) = (call.x, call.y);
@@ -1561,29 +1544,19 @@ fn answer(r: &Run, call: &EeCalamityCall, out: &mut EeCalamityReply) -> bool {
 
 /// The host of the classes' Rust runs (`EeCalamityHostFfi::call`, set by EECalamityUpdate.cpp's runs): the calamity
 /// as the Rust update has it for the world step, and back after it.
-///
-/// # Safety
-/// `ctx` is the run's host (calamity_io.rs `CalHost`), the pointers valid for the call.
-pub unsafe extern "C" fn ee_gamecpp_calamity_call(
-    ctx: *mut c_void,
-    state: *mut EeCalamityState,
-    call: *const EeCalamityCall,
-    reply: *mut EeCalamityReply,
-) {
-    let host = ctx as P;
-    let r = Run { host, kl: ch(host).class, c: ch(host).calamity };
-    // SAFETY: the caller's contract; the state and call are copied, the reply written once
-    unsafe {
-        let mut s = *state;
-        let call = *call;
-        state_to(&s, r.c);
-        let mut out = EeCalamityReply::default();
-        let answered = answer(&r, &call, &mut out);
-        crate::gamecpp::gameops_direct::verify(0, &[answered as i64, 1], &[]);
-        state_from(r.c, &mut s);
-        *state = s;
-        *reply = out;
-    }
+pub fn calamity_call(
+    host: &mut super::calamity_io::CalHost,
+    state: &mut EeCalamityState,
+    call: &EeCalamityCall,
+) -> EeCalamityReply {
+    let host_p = core::ptr::from_mut(host) as P;
+    let r = Run { host: host_p, kl: host.class, c: host.calamity };
+    state_to(state, r.c);
+    let mut out = EeCalamityReply::default();
+    let answered = answer(&r, call, &mut out);
+    crate::gamecpp::gameops_direct::verify(0, &[answered as i64, 1], &[]);
+    state_from(r.c, state);
+    out
 }
 
 /// The calamity's numeric members as a run's state (the run's start).

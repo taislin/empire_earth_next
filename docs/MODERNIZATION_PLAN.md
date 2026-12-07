@@ -161,7 +161,8 @@ Architecture, as the owner decided:
 
 Do **not** add `mio` or another interim readiness layer.
 
-**C2. With tokio:**
+**C2. With tokio:** (the step-by-step plan, with current line counts and the clock split:
+`docs/progress/c2-tokio-plan.md`)
 - `tokio::net` replaces the sockets and the readiness model: `ee_base/src/plat_sys/socket_win32.rs` (307 lines)
   and `socket_posix.rs` (728 lines, the `WSAEventSelect` emulation and its poll thread). **`PlatSocket*` is
   removed.**
@@ -430,7 +431,8 @@ text stack (E3) handles complex scripts, so CJK and right-to-left languages beco
 `tools/open_data.py` / `tools/upscale` instead of decoding PNG at load. Faster loading and much less VRAM,
 especially for the 1.3 GB 4x texture pack. PNG stays the source form in the converter.
 
-**H12. Rendering upgrades.** Move wgpu up from the pinned `v24.0.3` (E3 needs this for iced anyway). Then:
+**H12. Rendering upgrades.** wgpu is at 27.0.1 (moved for iced). Do these on the new renderer of
+`docs/progress/renderer-simplification-plan.md` (GE → DX7 → GX replaced by one wgpu renderer), not on GX. Then:
 - MSAA or FXAA;
 - proper HiDPI and ultrawide support;
 - UI scaling (iced has it);

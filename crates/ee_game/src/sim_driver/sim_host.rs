@@ -474,12 +474,8 @@ pub fn world_lock(op: i32) {
 /// --dump-load: the state dump of `path` at the loaded game's first tick, after the load's own fix-ups (was
 /// EESim.cpp's HostDumpAfterLoad: `EEAfterLoad`).
 pub fn dump_after_load(path: &str) {
-    extern "C" fn run(data: usize) {
-        // SAFETY: the box made below, handed over once
-        let path = unsafe { Box::from_raw(data as *mut String) };
-        super::dump::dump_state(&path);
-    }
-    gc::persistent::after_load(run, Box::into_raw(Box::new(path.to_string())) as usize);
+    let path = path.to_string();
+    crate::physics::after_load_rust(Box::new(move || super::dump::dump_state(&path)));
 }
 
 /// The saved game's (0) or the scenario's (1) file extension (`gSavedGameExtension`, `gScenarioExtension`: constants
@@ -841,12 +837,9 @@ pub fn sweep(kind: i32, arg: i32) {
                 1.0,
                 world(WORLD_TRADE_RATE_STONE_IRON).mFloatValue2,
             ];
-            // SAFETY: the seven rates; the sweeps over the world views
-            unsafe {
-                sys::ee_netmsg_capture_decision_sweep(&rates);
-                sys::ee_units_select_pick_sweep(); // the box selection's pick over every player's units
-                sys::ee_units_fill_sweep(); // the active groups' Fill test over every player's units
-            }
+            sys::ee_netmsg_capture_decision_sweep(&rates);
+            sys::ee_units_select_pick_sweep(); // the box selection's pick over every player's units
+            sys::ee_units_fill_sweep(); // the active groups' Fill test over every player's units
             h(O::GroupCommandSweep, 0, &[]); // the group commands' bodies over the dry host (ee/EEUnitHost.h)
         }
         EE_SIM_DRIVER_SWEEP_MESSAGES => {

@@ -12,7 +12,7 @@
 //!   - executes the newest line of <dir>/test.command, "<seq> <op> <form> <a> [<b> [<c>]]", once per sequence
 //!     number, only while <form> is on top: click, select, check, lselect, editnum (a control's own methods), zoom, pointer
 //!     (held ms milliseconds), lclick, key, wheel (the platform's events), clickevent, screenevent, chat, boxselect,
-//!     cast ([`cast`]), order, and the lobby's won* commands (run on the lobby's own loop); the verdict goes to
+//!     cast ([`cast`]), order, halt, freeze and camera (the reference scenes' holds, [`scene`]), and the lobby's won* commands (run on the lobby's own loop); the verdict goes to
 //!     stderr ("TEST UI ...").
 //!
 //! The C++ side (Empire Earth/EETestFixture.cpp) is the host ([`host`]): the UI's controls, the input devices, the
@@ -35,6 +35,8 @@ pub mod lobby;
 pub mod orders;
 /// cbindgen:ignore
 pub mod poll;
+/// cbindgen:ignore
+pub mod scene;
 /// cbindgen:ignore
 pub mod text;
 

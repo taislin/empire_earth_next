@@ -176,8 +176,7 @@ struct FnHost {
 
 impl ImprovementHost for FnHost {
     fn call(&mut self, op: i32, index: u32, io: &mut EeUnitsPlayerSaveIo) -> i32 {
-        // SAFETY: the C++ callback over its context
-        unsafe { (self.f)(self.ctx, op, index, io) }
+        (self.f)(crate::units::player_save::SaveCtx::from_ptr(self.ctx), op, index, io)
     }
 }
 

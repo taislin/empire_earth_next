@@ -25,13 +25,13 @@ pub(crate) fn t_io(t: &mut GeTransformation, io: &mut impl FieldIo, write: bool)
 
 /// `GETransformation::Load(FSFile&)` over a C++ file ([`t_io`]).
 pub fn ee_ge_t_load(t: &mut GeTransformation, file: *mut c_void) -> i32 {
-    t_io(t, &mut CppFileIo::from_raw(file), false)
+    t_io(t, &mut CppFileIo(ee_base::fs::CppFile(file)), false)
 }
 
 /// `GETransformation::Save(FSFile&)` over a C++ file ([`t_io`]).
 pub fn ee_ge_t_save(t: &GeTransformation, file: *mut c_void) -> i32 {
     let mut copy = *t;
-    t_io(&mut copy, &mut CppFileIo::from_raw(file), true)
+    t_io(&mut copy, &mut CppFileIo(ee_base::fs::CppFile(file)), true)
 }
 
 /// `kErrorNotOpen`.
@@ -68,7 +68,7 @@ pub(crate) fn fields_io(fields: &mut [&mut f32], io: &mut impl FieldIo, open: i3
 /// [`fields_io`] over an `FSFile*`, asking `GetIsOpen()` first when `ask_open`, with no position to restore.
 fn file_fields_io(fields: &mut [&mut f32], file: *mut c_void, ask_open: bool, write: bool) -> i32 {
     let open = if ask_open { i32::from(CppFile(file).is_open()) } else { -1 };
-    fields_io(fields, &mut CppFileIo::from_raw(file), open, write, false)
+    fields_io(fields, &mut CppFileIo(ee_base::fs::CppFile(file)), open, write, false)
 }
 
 /// `GE3DPoint::Load(F&)`: x, y, z; `kErrorNotOpen` when the file is not open ([`fields_io`]).

@@ -184,9 +184,9 @@ fn put_ghosts(tx: i32, ty: i32) {
         let py = gy as f32 + half;
         let mut pz = 0.0f32;
         if h(O::MapGetTile, 0, &[gx as i64, gy as i64]) != 0 {
-            let mesh = h(O::MapMesh, 0, &[]) as usize as *const ee_render::ge::tmobj::EeGeTerrainMesh;
-            // SAFETY: the map's live mesh; the tile under the point exists
-            pz = unsafe { ee_render::ge::tmobj::ee_ge_tm_mesh_z(mesh, px, py) };
+            let map = h(O::WorldMap, 0, &[]) as usize;
+            // the tile under the point exists
+            pz = crate::gamecpp::rast::terrain_of(map).mesh_z(px, py);
             if pz < 0.0 {
                 pz = 0.0;
             }
@@ -251,7 +251,7 @@ fn write_elevation_file(name: &str, width: i32, height: i32) {
     for (extension, bytes) in [(".dat", data.as_slice()), (".txt", info.as_bytes())] {
         let file = x::spec_in(DIRECTORY);
         hs(O::SpecSetFile, file, &format!("{name}{extension}"));
-        gc::h(gc::O::UsgCreate, file, &[]);
+        gc::spec_create(file);
         let mut written: u32 = 0;
         if h(O::SpecOpenWrite, file, &[]) == 0 {
             h(O::SpecWrite, file, &[bytes.as_ptr() as i64, bytes.len() as i64, &mut written as *mut u32 as i64]);

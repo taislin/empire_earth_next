@@ -86,7 +86,7 @@ pub fn ee_gamecpp_capture_statistics_sweep() {
         }
         r.u32(1);
         // SAFETY: the player's saved numbers, copied
-        let caps = unsafe { (*crate::gamecpp::records::pl_saved(p)).mResourceCaps };
+        let caps = crate::gamecpp::records::saved(p).mResourceCaps;
         for k in 2..7 {
             r.i32(caps[k] as i32);
         }

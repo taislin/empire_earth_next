@@ -379,7 +379,7 @@ unsafe fn run(line: &str) {
             }
             "New" => {
                 let h = new_object(Kind::Bitmap(std::ptr::null_mut()));
-                let p = EeGeBitmap::create(host, h);
+                let p = ee_ge_bmp_new(host, h as *mut c_void);
                 with(|x| x.objects.get_mut(&h).unwrap().kind = Kind::Bitmap(p));
                 emit(format!("= {}", name(h)));
             }
@@ -393,7 +393,7 @@ unsafe fn run(line: &str) {
                 emit(format!("ref {} {n}", name(h)));
             }
             "Deref" => deref(handle(w[2])),
-            "SetTexture" => (*b()).set_texture(handle(w[3]), w[4].parse().unwrap()),
+            "SetTexture" => ee_ge_bmp_set_texture(b(), handle(w[3]) as *mut c_void, w[4].parse().unwrap()),
             "Stretch" => {
                 let r: [f32; 12] = floats(&w[4..16]);
                 let rect = |k: usize| GeRectangle {
@@ -402,7 +402,7 @@ unsafe fn run(line: &str) {
                     right: r[k * 4 + 2],
                     top: r[k * 4 + 3],
                 };
-                (*b()).stretch(&rect(0), &rect(1), &rect(2), w[3].parse().unwrap());
+                ee_ge_bmp_stretch(b(), &rect(0), &rect(1), &rect(2), w[3].parse().unwrap());
             }
             "FlipHorizontally" => ee_ge_bmp_flip(b(), false),
             "FlipVertically" => ee_ge_bmp_flip(b(), true),
@@ -418,16 +418,16 @@ unsafe fn run(line: &str) {
             "SetOpacity" => ee_ge_bmp_set_opacities(b(), &[hex(w[3]); 4]),
             "SetOpacityPerVertex" => ee_ge_bmp_set_opacities(b(), &floats(&w[3..7])),
             "SetRotation" => ee_ge_bmp_set_rotation(b(), hex(w[3])),
-            "SetScale" => (*b()).set_xy_scale(hex(w[3]), hex(w[3])),
-            "SetXYScale" => (*b()).set_xy_scale(hex(w[3]), hex(w[4])),
+            "SetScale" => ee_ge_bmp_set_xy_scale(b(), hex(w[3]), hex(w[3])),
+            "SetXYScale" => ee_ge_bmp_set_xy_scale(b(), hex(w[3]), hex(w[4])),
             "SetLocation" => ee_ge_bmp_set_location(b(), &Ge2DPoint { x: hex(w[3]), y: hex(w[4]) }),
             "SetTextureCoordinates" => {
                 let t: Vec<[f32; 2]> = (0..4).map(|k| floats(&w[3 + k * 2..5 + k * 2])).collect();
                 let q: EeGeBmpQuad = std::array::from_fn(|k| &t[k] as *const [f32; 2] as *mut c_void);
                 ee_ge_bmp_set_uvs(b(), &q);
             }
-            "SetZ" => (*b()).set_z_per_vertex([hex(w[3]); 4]),
-            "SetZPerVertex" => (*b()).set_z_per_vertex(floats(&w[3..7])),
+            "SetZ" => ee_ge_bmp_set_depths(b(), &[hex(w[3]); 4]),
+            "SetZPerVertex" => ee_ge_bmp_set_depths(b(), &floats(&w[3..7])),
             other => panic!("unknown op {other}"),
         }
     }
@@ -485,15 +485,15 @@ fn set_texture_swaps_references_and_takes_the_frame_size() {
     let h = new_object(Kind::Bitmap(std::ptr::null_mut()));
     // SAFETY: the mock host
     unsafe {
-        let p = EeGeBitmap::create(host, h);
+        let p = ee_ge_bmp_new(host, h as *mut c_void);
         with(|w| w.out.clear());
-        (*p).set_texture(t1, 1);
+        ee_ge_bmp_set_texture(p, t1 as *mut c_void, 1);
         assert_eq!(ee_ge_bmp_getf(p, EeGeBmpFloat::Width), 8.0);
         assert_eq!(ee_ge_bmp_getf(p, EeGeBmpFloat::Height), 4.0);
         with(|w| w.out.clear());
-        (*p).set_texture(t1, 1);
+        ee_ge_bmp_set_texture(p, t1 as *mut c_void, 1);
         assert!(with(|w| w.out.is_empty()));
-        (*p).set_texture(t2, 1);
+        ee_ge_bmp_set_texture(p, t2 as *mut c_void, 1);
         let out = with(|w| std::mem::take(&mut w.out));
         assert_eq!(&out[..3], ["tex deref R1", "deref R1 1", "ref R2 2"]);
         assert_eq!(ee_ge_bmp_texture(p, 1) as usize, t2);
@@ -515,7 +515,7 @@ fn the_flips_mirror_the_whole_texture() {
     let h = new_object(Kind::Bitmap(std::ptr::null_mut()));
     // SAFETY: the mock host
     unsafe {
-        let p = EeGeBitmap::create(host, h);
+        let p = ee_ge_bmp_new(host, h as *mut c_void);
         with(|w| w.out.clear());
         ee_ge_bmp_flip(p, false);
         ee_ge_bmp_flip(p, true);
@@ -542,9 +542,9 @@ fn the_stretch_uses_the_textures_dropped_levels() {
     assert_ne!(expect, bitmap::stretched_coords(&texture, &source, &destination, 64, 32, 0));
     // SAFETY: the mock host
     unsafe {
-        let p = EeGeBitmap::create(host, h);
-        (*p).set_texture(t, 0);
-        (*p).stretch(&texture, &source, &destination, 0);
+        let p = ee_ge_bmp_new(host, h as *mut c_void);
+        ee_ge_bmp_set_texture(p, t as *mut c_void, 0);
+        ee_ge_bmp_stretch(p, &texture, &source, &destination, 0);
         let mut uvs = [[0.0f32; 2]; 4];
         let q: EeGeBmpQuad = std::array::from_fn(|k| &mut uvs[k] as *mut [f32; 2] as *mut c_void);
         ee_ge_bmp_uvs(p, &q);

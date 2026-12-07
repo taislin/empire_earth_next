@@ -175,7 +175,7 @@ pub fn body(op: i32, p: u64, a: u64, b: i64, c: i64) -> Option<i64> {
                 let tb = to::tree_bodies()?;
                 let slot = std::ptr::addr_of_mut!((*o).mTechnologies).cast::<u64>();
                 let tree = *slot as usize;
-                let node = |id: i64| to::tree_get(tree as *mut _, id as i32) as usize;
+                let node = |id: i64| to::tree_get(tree, id as i32) as usize;
                 match op {
                     EE_UNITS_PLAYER_BODY_TECH_NEW => *slot = (tb.new)() as u64,
                     EE_UNITS_PLAYER_BODY_TECH_COPY => (tb.copy_global)(tree),
@@ -714,29 +714,18 @@ fn owner_of(u: u64) -> u64 {
     crate::units::rec::unit_player_handle(u)
 }
 
-/// `UWideString::operator=(const char*)` on a live C++ string (lle/UWideString.h: one pointer to its Rust record).
-unsafe extern "C" fn assign_wide(target: *mut c_void, text: *const std::ffi::c_char) {
-    // SAFETY: the caller's live string, a C string
-    unsafe {
-        (*target.cast::<ee_base::ustring::EeUWideStringObj>()).assign_bytes(std::ffi::CStr::from_ptr(text).to_bytes());
-    }
-}
-
 fn edit_unit(unit: u64, f: impl FnOnce(&mut crate::world::unit::Unit)) {
     crate::units::rec::with_unit_mut(unit, f);
 }
 
 /// The answer of player host operation `op` (`EEPlayerHost`'s) of player `p` that is a call of another of the
 /// player's Rust bodies, or a read of a unit or a unit class (None: the C++ does it).
-///
-/// # Safety
-/// As [`body`]; `io` the operation's operands.
 #[cfg_attr(test, allow(unused_variables))]
-pub unsafe fn player(
+pub fn player(
     op: i32,
     p: u64,
     io: &mut crate::units::player::EeUnitsPlayerIo,
-    host: (crate::units::player::EeUnitsPlayerFn, *const crate::units::player_stats::EeUnitsPlayerStats),
+    host: (crate::units::player::EeUnitsPlayerFn, usize),
 ) -> Option<i64> {
     use crate::units::player_diplomacy::EE_UNITS_PLAYER_RESET_WONDER_TIMERS;
     use crate::units::player_rest::{
@@ -925,11 +914,12 @@ pub unsafe fn player(
             }
             // `gResource->GetString(a[0], *(UWideString*)a[1])` (player/tech round 12: was EEPlayer.cpp's case)
             EE_UNITS_PLAYER_X_STRING => {
-                ee_base::util::strings::ee_util_resource_string_get(
-                    a0 as u16,
-                    assign_wide,
-                    io.i[1] as usize as *mut c_void,
-                );
+                if let Some(text) = ee_base::util::strings::resource_string_for_get(a0 as u16) {
+                    let s = &mut *(io.i[1] as usize as *mut ee_base::ustring::EeUWideStringObj);
+                    s.assign_bytes(&text[..text.len() - 1]);
+                } else {
+                    ee_base::error::ee_error_record_native(1814);
+                }
                 return Some(0);
             }
             EE_UNITS_PLAYER_X_CAMOUFLAGE_ON | EE_UNITS_PLAYER_X_CAMOUFLAGE_OFF => {
@@ -1011,7 +1001,7 @@ pub unsafe fn player(
                     host: host.0,
                     saved: saved(p),
                     fields: player_fields_ptr(p),
-                    stats: host.1,
+                    stats: std::ptr::with_exposed_provenance(host.1),
                 };
                 let (object, a, b) = match op {
                     crate::units::player::EE_UNITS_PLAYER_POPULATION_LIMIT => (0, 0, 0),
@@ -1085,7 +1075,7 @@ pub unsafe fn player(
                     host: host.0,
                     saved: saved(p),
                     fields: player_fields_ptr(p),
-                    stats: host.1,
+                    stats: std::ptr::with_exposed_provenance(host.1),
                 };
                 let what = match op {
                     pu::EE_UNITS_PLAYER_ADD_TO_TOWN => 0,
@@ -1251,7 +1241,7 @@ pub unsafe fn player(
             };
             let a = io.i;
             let tree = (*objects(p)).mTechnologies.raw();
-            let get = |id: i64| to::tree_get(tree as *mut _, id as i32) as usize;
+            let get = |id: i64| to::tree_get(tree, id as i32) as usize;
             match op {
                 EE_UNITS_PLAYER_NODE | EE_UNITS_PLAYER_X_NODE => return Some(get(a[0]) as i64),
                 EE_UNITS_PLAYER_NODE_AVAILABLE => {
@@ -1278,7 +1268,7 @@ pub unsafe fn player(
                     let t = crate::world::WorldRead::begin();
                     let u = crate::units::rec::unit_view(&t, a[0] as u64)?;
                     let owner = (*objects(u.player()?.handle())).mTechnologies.raw();
-                    return Some(to::tree_get(owner as *mut _, u.class()?.technology() as i32) as i64);
+                    return Some(to::tree_get(owner, u.class()?.technology() as i32) as i64);
                 }
                 _ => {}
             }

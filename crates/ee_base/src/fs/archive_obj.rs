@@ -73,36 +73,29 @@ impl FsWrite for SpecFile<'_> {
 }
 
 /// A local `EeFsString`, freed on drop.
-struct Local(EeFsString);
+struct Local(crate::ustring::OwnedUString);
 
 impl Local {
     fn capacity(capacity: u32) -> Local {
-        Local(EeFsString::with_capacity(capacity))
+        Local(crate::ustring::OwnedUString::with_capacity(capacity))
     }
     fn concat(a: &EeFsString, b: &EeFsString) -> Local {
         let mut buf = Vec::with_capacity(a.bytes().len() + b.bytes().len());
         buf.extend_from_slice(a.bytes());
         buf.extend_from_slice(b.bytes());
-        Local(EeFsString::from_bytes(&buf))
+        Local(crate::ustring::OwnedUString::from_bytes(&buf))
     }
     fn concat_bytes(a: &EeFsString, b: &[u8]) -> Local {
         let mut buf = Vec::with_capacity(a.bytes().len() + b.len());
         buf.extend_from_slice(a.bytes());
         buf.extend_from_slice(b);
-        Local(EeFsString::from_bytes(&buf))
+        Local(crate::ustring::OwnedUString::from_bytes(&buf))
     }
     fn copy_of(a: &EeFsString) -> Local {
-        Local(EeFsString::from_bytes(a.bytes()))
+        Local(crate::ustring::OwnedUString::from_bytes(a.bytes()))
     }
     fn text(text: &[u8]) -> Local {
-        Local(EeFsString::from_bytes(text))
-    }
-}
-
-impl Drop for Local {
-    fn drop(&mut self) {
-        // SAFETY: `self.0` is a live local handle owned by this `Local`.
-        unsafe { self.0.free() };
+        Local(crate::ustring::OwnedUString::from_bytes(text))
     }
 }
 
@@ -686,21 +679,6 @@ pub unsafe fn ee_fs_arch_close(a: *mut EeFsArchiveObj) -> i32 {
 /// `a` is a live record.
 pub unsafe fn ee_fs_arch_open(a: *mut EeFsArchiveObj) -> i32 {
     (*a).open()
-}
-
-/// `Create(root, files, level)`: the archive built from the listed files under the root.
-///
-/// # Safety
-/// `a` is a live record, `root` a live spec, `files` an array of `count` live `UString`s.
-pub unsafe fn ee_fs_arch_create_list(
-    a: *mut EeFsArchiveObj,
-    root: *const EeFsSpec,
-    files: *const EeFsString,
-    count: usize,
-    level: u32,
-) -> i32 {
-    let slice = if count == 0 { &[] } else { std::slice::from_raw_parts(files, count) };
-    (*a).create_list(&*root, slice, level)
 }
 
 #[cfg(test)]

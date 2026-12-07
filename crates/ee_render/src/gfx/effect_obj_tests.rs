@@ -119,8 +119,9 @@ fn screen(_: bool) -> u32 {
 fn height(_: *const Ge3DPoint) -> f32 {
     0.0
 }
-fn mesh() -> *const crate::ge::tmobj::EeGeTerrainMesh {
-    std::ptr::null()
+fn terrain() -> &'static ee_sim::terrain::TerrainField {
+    static EMPTY: std::sync::OnceLock<ee_sim::terrain::TerrainField> = std::sync::OnceLock::new();
+    EMPTY.get_or_init(ee_sim::terrain::TerrainField::default)
 }
 
 fn world_once() {
@@ -155,7 +156,7 @@ fn world_once() {
             screen,
             weapon_point: unused(),
             height,
-            mesh,
+            terrain,
             // a raster table of answers never called (the tests draw nothing)
             raster: {
                 let n = std::mem::size_of::<EeGfxRaster>() / std::mem::size_of::<usize>();

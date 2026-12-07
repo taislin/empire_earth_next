@@ -1,19 +1,20 @@
 //! `GETerrainMesh`'s queries the simulation makes (`GETerrainMesh.cpp`): the height and normal under a map position,
 //! the four map-edge planes, the tile closest to a point or a line, and a line's first hit on the terrain.
 //!
-//! These functions read the mesh's point and tile rows (`tmobj.rs`) in place through a `TerrainView` built per
+//! These functions read the terrain's point and tile rows (`field.rs`) in place through a `TerrainView` built per
 //! call.
-//! `unsigned long` is `c_ulong` and `long` is `c_long`, so index arithmetic wraps as the C++'s does on each data model.
+//! The C++'s `unsigned long` and `long` index arithmetic is `u32` and `i32` here, wrapping as it did on its 32 bits.
 
-use crate::ge::terrain_mesh::GeTmTile;
+use crate::terrain::mesh::GeTmTile;
 use ee_base::math::types::{Ge3DLine, Ge3DPlane, Ge3DPoint, GeVector};
 use ee_base::math::um::lrintf;
 
-/// `GETerrainMesh::GETMPoint`: height, quantized normal (a pointer into the quantized-vector table), colour index.
+/// `GETerrainMesh::GETMPoint`: height, quantized normal (an entry of the quantized-vector table; `None` where the
+/// C++ stored NULL), colour index.
 #[derive(Clone, Copy, Debug)]
 pub struct GeTmPoint {
     pub z: f32,
-    pub normal: *const GeVector,
+    pub normal: Option<&'static GeVector>,
     pub color_table_index: u8,
 }
 
@@ -63,7 +64,7 @@ fn floor_unsigned(value: f32) -> u32 {
 }
 
 /// `UMFloor` on `long`.
-pub(crate) fn floor(value: f32) -> i32 {
+pub fn floor(value: f32) -> i32 {
     let result = long_lrintf(value);
     if result as f32 > value {
         result.wrapping_sub(1)
@@ -88,7 +89,7 @@ fn long_lrintf(value: f32) -> i32 {
 
 impl GeTerrainView<'_> {
     /// The point at map column `x` of point row `y` (`mPoints[x - mStart]`).
-    pub(crate) fn point(&self, x: u32, y: u32) -> GeTmPoint {
+    pub fn point(&self, x: u32, y: u32) -> GeTmPoint {
         let row = &self.point_rows[y as usize];
         row.items[x.wrapping_sub(row.start) as usize]
     }
@@ -129,24 +130,19 @@ impl GeTerrainView<'_> {
         (z10 * fx + a) * (1.0 - t) + t * diagonal
     }
 
-    /// `GetMeshNormal`: the four surrounding points' normals, interpolated bilinearly.
-    ///
-    /// # Safety
-    /// The surrounding points' `normal` pointers are valid.
-    pub unsafe fn mesh_normal(&self, x: f32, y: f32) -> GeVector {
+    /// `GetMeshNormal`: the four surrounding points' normals, interpolated bilinearly. A point without a normal
+    /// (the C++'s NULL) panics where the C++ read through it.
+    pub fn mesh_normal(&self, x: f32, y: f32) -> GeVector {
         let tx = floor_unsigned(x);
         let ty = floor_unsigned(y);
         let fx = x - tx as f32;
         let fy = y - ty as f32;
-        // SAFETY: the function's contract
-        let (n00, n10, n01, n11) = unsafe {
-            (
-                *self.point(tx, ty).normal,
-                *self.point(tx.wrapping_add(1), ty).normal,
-                *self.point(tx, ty.wrapping_add(1)).normal,
-                *self.point(tx.wrapping_add(1), ty.wrapping_add(1)).normal,
-            )
-        };
+        let (n00, n10, n01, n11) = (
+            *self.point(tx, ty).normal.expect("a quantized normal"),
+            *self.point(tx.wrapping_add(1), ty).normal.expect("a quantized normal"),
+            *self.point(tx, ty.wrapping_add(1)).normal.expect("a quantized normal"),
+            *self.point(tx.wrapping_add(1), ty.wrapping_add(1)).normal.expect("a quantized normal"),
+        );
         let ix = 1.0 - fx;
         let bottom = GeVector::new(n00.x * ix + n10.x * fx, n00.y * ix + n10.y * fx, n00.z * ix + n10.z * fx);
         let top = GeVector::new(n01.x * ix + n11.x * fx, n01.y * ix + n11.y * fx, n01.z * ix + n11.z * fx);
@@ -336,20 +332,19 @@ mod tests {
         point_rows: Vec<GeTmRow<GeTmPoint>>,
         tile_rows: Vec<GeTmRow<GeTmTile>>,
         planes: [Ge3DPlane; 4],
-        up: Box<GeVector>,
     }
 
     fn mesh(heights: [[f32; 2]; 2]) -> Mesh {
-        let up = Box::new(GeVector::new(0.0, 0.0, 1.0));
+        let up: &'static GeVector = Box::leak(Box::new(GeVector::new(0.0, 0.0, 1.0)));
         let point_rows: Vec<GeTmRow<GeTmPoint>> = heights
             .iter()
             .map(|row| {
-                GeTmRow::new(0, row.iter().map(|&z| GeTmPoint { z, normal: &*up, color_table_index: 0 }).collect())
+                GeTmRow::new(0, row.iter().map(|&z| GeTmPoint { z, normal: Some(up), color_table_index: 0 }).collect())
             })
             .collect();
         let tile_rows = vec![GeTmRow::span(0, 1)];
         let planes = edge_planes(&tile_rows);
-        Mesh { point_rows, tile_rows, planes, up }
+        Mesh { point_rows, tile_rows, planes }
     }
 
     fn view(m: &Mesh) -> GeTerrainView<'_> {
@@ -361,13 +356,11 @@ mod tests {
         let m = mesh([[0.0, 1.0], [2.0, 3.0]]);
         let v = view(&m);
         assert_eq!(m.point_rows.len(), 2);
-        assert_eq!(*m.up, GeVector::new(0.0, 0.0, 1.0));
         assert_eq!(v.mesh_z(0.0, 0.0), 0.0);
         assert_eq!(v.mesh_z(0.5, 0.5), 1.5); // on the diagonal
         assert_eq!(v.mesh_z(0.5, 0.0), 0.5); // the lower triangle
         assert_eq!(v.mesh_z(0.0, 0.5), 1.0); // the upper triangle
-                                             // SAFETY: `m.up` is live
-        assert_eq!(unsafe { v.mesh_normal(0.3, 0.6) }, GeVector::new(0.0, 0.0, 1.0));
+        assert_eq!(v.mesh_normal(0.3, 0.6), GeVector::new(0.0, 0.0, 1.0));
     }
 
     #[test]

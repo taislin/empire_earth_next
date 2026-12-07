@@ -71,17 +71,11 @@ pub(crate) mod game {
             return -1;
         };
         use crate::tech::tree_objects as to;
-        // SAFETY: the unit's live player, its tree, and its loaded node data
-        unsafe {
-            let node = to::tree_get(
-                std::ptr::with_exposed_provenance_mut(to::player_tree(player as usize)),
-                technology as i32,
-            );
-            if node.is_null() || (*node).mData.is_null() {
-                -1
-            } else {
-                (*(*node).mData).mKind as i64
-            }
+        let node = to::tree_get(to::player_tree(player as usize), technology as i32) as usize;
+        if node == 0 {
+            -1
+        } else {
+            to::with_node_data(node, |d| d.mKind as i64).unwrap_or(-1)
         }
     }
 

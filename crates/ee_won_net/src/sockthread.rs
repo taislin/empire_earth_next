@@ -7,11 +7,16 @@
 
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use tokio::sync::Notify;
 
 use crate::asyncop::{socket_op_finishes, socket_pump_wait, OpHandle, OpSet};
 use crate::platlock::PlatLock;
 use crate::rc::WonObj;
+use crate::runtime;
 use crate::status::*;
 
 /// Host callbacks for [`EeWonSocketThread`].
@@ -164,56 +169,96 @@ pub fn ee_won_socket_thread_purge(t: &EeWonSocketThread) {
     t.purge()
 }
 
-/// The library's socket thread: the ops ([`EeWonSocketThread`]), the thread that pumps them, and the single-threaded
-/// flag. Field order drops `ops` before `thread`, matching `~SocketThreadSimple` then `~ThreadBase`.
+/// The library's socket task: the ops ([`EeWonSocketThread`]), its Tokio pump task state, and the single-threaded
+/// flag.
 pub struct EeWonApiSocketThread {
     ops: EeWonSocketThread,
-    thread: Option<Box<crate::thread::EeWonThread>>,
-    single: std::sync::atomic::AtomicBool,
+    single: AtomicBool,
+    stopped: AtomicBool,
+    running: AtomicBool,
+    notify: Notify,
+    done: (Mutex<bool>, Condvar),
 }
 
-// SAFETY: `ops` is synchronized by its `PlatLock`, `thread` by atomics and its `PlatSignal`, and `single` is atomic.
+// SAFETY: `ops` is synchronized by its `PlatLock`; the rest are atomics, Notify, and Mutex/Condvar.
 unsafe impl Sync for EeWonApiSocketThread {}
 
 impl EeWonApiSocketThread {
-    /// `new SocketThreadSimple`: on its own thread (not single-threaded), no ops; its thread made, not started.
+    /// `new SocketThreadSimple`: on its own Tokio task (not single-threaded), no ops; not started.
     pub fn new() -> Arc<EeWonApiSocketThread> {
-        let mut arc = Arc::new(EeWonApiSocketThread {
+        Arc::new(EeWonApiSocketThread {
             ops: EeWonSocketThread::new(&crate::cppcore::NATIVE_SOCKET_THREAD),
-            thread: None,
-            single: std::sync::atomic::AtomicBool::new(false),
+            single: AtomicBool::new(false),
+            stopped: AtomicBool::new(true),
+            running: AtomicBool::new(false),
+            notify: Notify::new(),
+            done: (Mutex::new(true), Condvar::new()),
+        })
+    }
+
+    /// Starts the async socket pump task on the WON Tokio runtime (no-op if already running).
+    pub fn start(self: &Arc<Self>) {
+        if self.running.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.stopped.store(false, Ordering::SeqCst);
+        {
+            let mut done = self.done.0.lock().unwrap_or_else(|e| e.into_inner());
+            *done = false;
+        }
+        let t = Arc::clone(self);
+        runtime::spawn(async move {
+            while !t.stopped.load(Ordering::SeqCst) {
+                let w = t.ops.pump(20);
+                if w > 0 {
+                    let _ = tokio::time::timeout(Duration::from_millis(u64::from(w)), t.notify.notified()).await;
+                } else {
+                    tokio::task::yield_now().await;
+                }
+            }
+            t.running.store(false, Ordering::SeqCst);
+            let mut done = t.done.0.lock().unwrap_or_else(|e| e.into_inner());
+            *done = true;
+            t.done.1.notify_all();
         });
-        let p: *const EeWonApiSocketThread = Arc::as_ptr(&arc);
-        let body =
-            crate::thread::EeWonThreadBody { run: Some(api_socket_run), destroy: None, context: p.cast_mut().cast() };
-        Arc::get_mut(&mut arc).expect("unique Arc").thread = Some(Box::new(crate::thread::EeWonThread::new(body)));
-        arc
     }
 
-    fn thread(&self) -> &crate::thread::EeWonThread {
-        self.thread.as_deref().expect("thread set in new")
+    pub fn stop(&self, wait: bool) {
+        if !self.stopped.swap(true, Ordering::SeqCst) {
+            self.notify.notify_one();
+        }
+        if wait {
+            self.wait_for_stop();
+        }
     }
 
-    /// `SocketThreadSimple::Pump(wait)`: every op continued once, the finished dropped, then a wait on the thread's
-    /// signal for the time the pump gives (none for 0).
+    pub fn wait_for_stop(&self) {
+        let mut finished = self.done.0.lock().unwrap_or_else(|e| e.into_inner());
+        while !*finished {
+            finished = self.done.1.wait(finished).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+
+    /// `SocketThreadSimple::Pump(wait)`: every op continued once, the finished dropped, then a wait on the notify
+    /// for the time the pump gives (none for 0).
     pub fn pump(&self, wait: u32) {
         let w = self.ops.pump(wait);
         if w > 0 {
-            self.thread().wait_signal(w);
+            let dur = Duration::from_millis(u64::from(w));
+            let _ = runtime::block_on(async { tokio::time::timeout(dur, self.notify.notified()).await });
         }
     }
 
     pub fn single_threaded(&self) -> bool {
-        self.single.load(std::sync::atomic::Ordering::SeqCst)
-    }
-}
-
-/// `SocketThreadSimple::ThreadFunc`: pumps with a 20 ms wait until the thread is stopped.
-unsafe fn api_socket_run(context: *mut c_void) {
-    // SAFETY: the body's context is the live object (its thread stops before it is freed)
-    let t = unsafe { &*(context as *const EeWonApiSocketThread) };
-    while !t.thread().is_stopped() {
-        t.pump(20);
+        self.single.load(Ordering::SeqCst)
     }
 }
 
@@ -239,13 +284,14 @@ impl crate::apicore::ApiSocketHost for NativeApiSocketHost {
             if let Some(pos) = list.iter().position(|(k, _)| *k == id) {
                 let (_, t) = list.swap_remove(pos);
                 drop(list);
+                t.stop(true);
                 drop(t);
             }
         }
     }
     fn set_single(&self, id: usize, on: bool) {
         if let Some(t) = api_sock(id) {
-            t.single.store(on, std::sync::atomic::Ordering::SeqCst);
+            t.single.store(on, Ordering::SeqCst);
         }
     }
     fn need_thread(&self, _id: usize) -> bool {
@@ -253,18 +299,17 @@ impl crate::apicore::ApiSocketHost for NativeApiSocketHost {
     }
     fn start(&self, id: usize) {
         if let Some(t) = api_sock(id) {
-            // SAFETY: the object's boxed thread stays at its address while it runs
-            unsafe { t.thread().start() };
+            t.start();
         }
     }
     fn stop(&self, id: usize, wait: bool) {
         if let Some(t) = api_sock(id) {
-            t.thread().stop(wait);
+            t.stop(wait);
         }
     }
     fn wait_for_stop(&self, id: usize) {
         if let Some(t) = api_sock(id) {
-            t.thread().wait_for_stop();
+            t.wait_for_stop();
         }
     }
     fn purge(&self, id: usize) {
@@ -421,14 +466,14 @@ mod tests {
         h.set_single(t, true);
         assert!(api_sock(t).unwrap().single_threaded());
         assert!(h.need_thread(t));
-        assert!(!api_sock(t).unwrap().thread().is_running());
+        assert!(!api_sock(t).unwrap().is_running());
         h.start(t);
-        assert!(api_sock(t).unwrap().thread().is_running());
+        assert!(api_sock(t).unwrap().is_running());
         h.pump(t, 0);
         h.purge(t);
         h.stop(t, true);
-        assert!(!api_sock(t).unwrap().thread().is_running());
-        assert!(api_sock(t).unwrap().thread().is_stopped());
+        assert!(!api_sock(t).unwrap().is_running());
+        assert!(api_sock(t).unwrap().is_stopped());
         h.wait_for_stop(t);
         assert_eq!(api_sock(t).unwrap().ops.len(), 0);
         h.delete(t);

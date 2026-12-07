@@ -284,33 +284,56 @@ impl Replay {
         let ret: Vec<u8> = unsafe {
             match t[1] {
                 b"new" => {
-                    self.mgr = EeGeModelManager::create(host, me, id(t[2]));
+                    self.mgr = ee_ge_modman_new(host, me, id(t[2]) as *mut c_void);
                     Vec::new()
                 }
                 b"free" => {
-                    EeGeModelManager::destroy(p);
+                    ee_ge_modman_free(p);
                     Vec::new()
                 }
                 b"create" => {
                     let (before, name, _) = split_named(&line);
                     let n: Vec<u32> = before[2..].iter().map(|v| num(v) as u32).collect();
                     let cname = c_string(&name);
-                    tok((*p).create_model(&create_args(&n), cname.as_ptr().cast()))
+                    let a = create_args(&n);
+                    tok(ee_ge_modman_create(
+                        p,
+                        a.counts[0],
+                        a.counts[1],
+                        a.counts[2],
+                        a.counts[3],
+                        a.counts[4],
+                        a.counts[5],
+                        cname.as_ptr().cast(),
+                        a.flags,
+                    ) as usize)
                 }
                 b"create_sub" => {
                     let n: Vec<u32> = t[2..9].iter().map(|v| num(v) as u32).collect();
                     let index = num(t[9]) as u32;
-                    tok((*p).create_sub_model(&create_args(&n), index, id(t[10])))
+                    let a = create_args(&n);
+                    tok(ee_ge_modman_create_sub(
+                        p,
+                        a.counts[0],
+                        a.counts[1],
+                        a.counts[2],
+                        a.counts[3],
+                        a.counts[4],
+                        a.counts[5],
+                        a.flags,
+                        index,
+                        id(t[10]) as *mut c_void,
+                    ) as usize)
                 }
                 b"load" => {
                     let (_, name, after) = split_named(&line);
                     let cname = c_string(&name);
-                    tok((*p).load(cname.as_ptr().cast(), id(after[0]) as *mut c_void))
+                    tok(ee_ge_modman_load(p, cname.as_ptr().cast(), id(after[0]) as *const _) as usize)
                 }
-                b"remove" => (*p).remove(id(t[2])).to_string().into_bytes(),
-                b"remove_all" => (*p).remove_all().to_string().into_bytes(),
+                b"remove" => ee_ge_modman_remove(p, id(t[2]) as *mut c_void).to_string().into_bytes(),
+                b"remove_all" => ee_ge_modman_remove_all(p).to_string().into_bytes(),
                 b"set_path" => {
-                    (*p).set_path(id(t[2]));
+                    ee_ge_modman_set_path(p, id(t[2]) as *mut c_void);
                     Vec::new()
                 }
                 b"verify" => {
@@ -319,7 +342,7 @@ impl Replay {
                 }
                 b"dump" => {
                     self.last_dump = id(t[2]);
-                    (*p).dump(id(t[2]));
+                    ee_ge_modman_dump(p, id(t[2]) as *mut c_void);
                     Vec::new()
                 }
                 b"footprint" => (*p).footprint.to_string().into_bytes(),

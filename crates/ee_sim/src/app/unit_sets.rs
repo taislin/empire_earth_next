@@ -164,7 +164,7 @@ fn write() -> std::sync::RwLockWriteGuard<'static, Table> {
 #[cfg(not(test))]
 fn family_of(t: u32) -> Option<u32> {
     crate::world::game_hooks::with_world(|w| {
-        u16::try_from(t).ok().and_then(|i| w.class(crate::ids::ClassId::new(i))).map(|c| c.fields.mFamily as u32)
+        u16::try_from(t).ok().and_then(|i| w.class(crate::ids::ClassId::new(i))).map(|c| c.fields.mFamily)
     })
 }
 

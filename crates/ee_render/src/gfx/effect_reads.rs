@@ -477,7 +477,7 @@ impl Ask<'_> {
     pub(crate) fn with_views<R>(&self, f: impl FnOnce(Option<UnitView<'_>>, Option<PlayerView<'_>>) -> R) -> R {
         let unit_id = resolve_unit_id(self.unit);
         // SAFETY: the effect steps with the world held; its unit and current player are live while referenced
-        unsafe {
+        {
             let t = WorldRead::begin();
             let u = match unit_id {
                 Some(id) => UnitView::of_id(&t, id),
@@ -498,7 +498,7 @@ impl Ask<'_> {
     fn view<R>(&self, handle: u64, f: impl FnOnce(UnitView<'_>) -> R) -> R {
         let unit_id = resolve_unit_id(handle);
         // SAFETY: the effect steps with the world held; the unit is live while referenced
-        unsafe {
+        {
             let t = WorldRead::begin();
             let u = match unit_id {
                 Some(id) => UnitView::of_id(&t, id),
@@ -553,7 +553,7 @@ impl Ask<'_> {
     /// `gWorld.GetNumGhostUnits()`
     pub fn ghost_units(&self) -> u32 {
         // SAFETY: the effect steps with the world held
-        unsafe {
+        {
             let t = WorldRead::begin();
             ee_sim::world::WorldView::global(&t).map_or(0, |w| w.ghost_units_len() as u32)
         }

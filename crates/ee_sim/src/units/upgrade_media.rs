@@ -308,25 +308,21 @@ pub mod game {
 
     impl Game<'_> {
         fn op(&mut self, op: i32, object: u64) -> i32 {
-            let p = ptr_mut(object);
-            // SAFETY: the C++ switch over the live object the entry point was handed
-            unsafe {
-                match op {
-                    EE_UNITS_UPGRADE_OP_SOUND_LOAD => (crate::host::game().ee_units_snd_media)(p, true),
-                    EE_UNITS_UPGRADE_OP_SOUND_UNLOAD => {
-                        (crate::host::game().ee_units_snd_media)(p, false);
-                        0
-                    }
-                    EE_UNITS_UPGRADE_OP_MODEL_LOAD => {
-                        (crate::host::game().ee_units_media_load)(p, true);
-                        0
-                    }
-                    EE_UNITS_UPGRADE_OP_MODEL_UNLOAD => {
-                        (crate::host::game().ee_units_media_load)(p, false);
-                        0
-                    }
-                    _ => (crate::host::game().ee_units_upgrade_host)(op),
+            match op {
+                EE_UNITS_UPGRADE_OP_SOUND_LOAD => (crate::host::game().ee_units_snd_media)(object, true),
+                EE_UNITS_UPGRADE_OP_SOUND_UNLOAD => {
+                    (crate::host::game().ee_units_snd_media)(object, false);
+                    0
                 }
+                EE_UNITS_UPGRADE_OP_MODEL_LOAD => {
+                    (crate::host::game().ee_units_media_load)(object, true);
+                    0
+                }
+                EE_UNITS_UPGRADE_OP_MODEL_UNLOAD => {
+                    (crate::host::game().ee_units_media_load)(object, false);
+                    0
+                }
+                _ => (crate::host::game().ee_units_upgrade_host)(op),
             }
         }
         fn fields(&mut self) -> &mut crate::world::stats_fields::EeUnitsUnitClassUpgradeFields {

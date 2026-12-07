@@ -118,11 +118,6 @@ impl Section {
         }
     }
 
-    pub(crate) fn showing(mut self, shown: usize) -> Self {
-        self.shown = shown;
-        self
-    }
-
     pub(crate) fn i(&mut self, v: f32) {
         self.inputs.push(v.to_bits());
     }

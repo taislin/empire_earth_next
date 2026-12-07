@@ -169,13 +169,13 @@ impl Host for MusicHost {
         (p != 0).then_some(Song(p))
     }
     fn song_load(&mut self, s: Song) {
-        unsafe { crate::preload_media::ee_preload_music_load_score(s.0 as *mut c_void) };
+        crate::preload_media::music_load_score(s.0);
     }
     fn song_score_id(&self, s: Song) -> i32 {
         song_obj(s).mScoreID
     }
     fn song_unload(&mut self, s: Song) -> i32 {
-        unsafe { crate::preload_media::ee_preload_music_unload_score(s.0 as *mut c_void) }
+        crate::preload_media::music_unload_score(s.0)
     }
     fn song_reverb(&self, s: Song) -> [f32; 4] {
         let f = &song_obj(s).fields;
@@ -226,81 +226,79 @@ pub(crate) fn request_intensity(manager: *mut c_void, intensity: u32) {
 /// seven events, the music thread started at `priority` and waited for, then the conductor's intensity.
 pub unsafe fn ee_gamecpp_music_init(manager: *mut c_void, priority: i32) {
     let m = members(manager);
-    // SAFETY: the manager's members; the thread starts after they are set and reads them as the C++'s did
-    unsafe {
-        (*m).mMusic = std::ptr::null_mut();
-        (*m).mScoreID = 0;
-        (*m).mIntensityDelay = 0;
-        (*m).mIntensity = 0;
-        (*m).mRequestedIntensity = 0;
-        (*m).mState = 0;
-        write_volatile(addr_of_mut!((*m).mTimeToNextSong), 600000);
-        (*m).mRandom = EeURandom {
-            seed: ee_base::time::ee_time_get(),
-            multiplier: 0x343fd,
-            modulus: 0x8000_0000,
-            increment: 0x269ec3,
-        };
-        for (k, expression) in EVENT_EXPRESSIONS.iter().enumerate() {
-            let r = ts::ee_ts_event_new(addr_of_mut!((*m).mEvents[k]), false);
-            verify(r == EE_TS_OK, 124 + k as u32, expression);
-        }
-        let r = ts::ee_ts_thread_new(addr_of_mut!((*m).mThread), Some(ee_gamecpp_music_main), manager, 0, false);
-        verify(
-            r == EE_TS_OK,
-            133,
-            b"TSScheduler::CreateThread(this->mThread, EEMusicManager::MusicManagerMain, (void*)this) == keseOK",
-        );
-        let r = ts::ee_ts_thread_set_priority((*m).mThread, priority as i32);
-        verify(r == EE_TS_OK, 134, b"this->mThread->SetPriority(inThreadPriority) == keseOK");
-        ts::ee_ts_event_wait((*m).mEvents[CREATED], EE_TS_WAIT_INFINITE);
-        ts::ee_ts_thread_set_name((*m).mThread, c"MusicManager".as_ptr());
-        conductorobj::ee_sound_conductor_set_intensity(conductor(manager), (*m).mIntensity as u32, true);
+    (*m).mMusic = std::ptr::null_mut();
+    (*m).mScoreID = 0;
+    (*m).mIntensityDelay = 0;
+    (*m).mIntensity = 0;
+    (*m).mRequestedIntensity = 0;
+    (*m).mState = 0;
+    write_volatile(addr_of_mut!((*m).mTimeToNextSong), 600000);
+    (*m).mRandom = EeURandom {
+        seed: ee_base::time::ee_time_get(),
+        multiplier: 0x343fd,
+        modulus: 0x8000_0000,
+        increment: 0x269ec3,
+    };
+    for (k, expression) in EVENT_EXPRESSIONS.iter().enumerate() {
+        let r = ts::ee_ts_event_new(addr_of_mut!((*m).mEvents[k]), false);
+        verify(r == EE_TS_OK, 124 + k as u32, expression);
     }
+    let r = ts::SCHEDULER.create_rust_thread_into(
+        &ts::PlatHost,
+        &mut *addr_of_mut!((*m).mThread),
+        ee_gamecpp_music_main,
+        manager,
+        0,
+        false,
+    );
+    verify(
+        r == EE_TS_OK,
+        133,
+        b"TSScheduler::CreateThread(this->mThread, EEMusicManager::MusicManagerMain, (void*)this) == keseOK",
+    );
+    let r = ts::ee_ts_thread_set_priority((*m).mThread, priority as i32);
+    verify(r == EE_TS_OK, 134, b"this->mThread->SetPriority(inThreadPriority) == keseOK");
+    ts::ee_ts_event_wait((*m).mEvents[CREATED], EE_TS_WAIT_INFINITE);
+    ts::ee_ts_thread_set_name((*m).mThread, c"MusicManager".as_ptr());
+    conductorobj::ee_sound_conductor_set_intensity(conductor(manager), (*m).mIntensity as u32, true);
 }
 
 /// The destructor: the thread told to exit and waited for, the events and the thread freed.
 pub unsafe fn ee_gamecpp_music_destroy(manager: *mut c_void) {
     let m = members(manager);
-    // SAFETY: the manager's members
-    unsafe {
-        ts::ee_ts_event_set((*m).mEvents[EXIT]);
-        ts::ee_ts_event_wait((*m).mEvents[DONE], EE_TS_WAIT_INFINITE);
-        for e in (*m).mEvents {
-            ts::ee_ts_event_free(e);
-        }
-        ts::ee_ts_thread_free((*m).mThread);
+    ts::ee_ts_event_set((*m).mEvents[EXIT]);
+    ts::ee_ts_event_wait((*m).mEvents[DONE], EE_TS_WAIT_INFINITE);
+    for e in (*m).mEvents {
+        ts::ee_ts_event_free(e);
     }
+    ts::ee_ts_thread_free((*m).mThread);
 }
 
 /// `MusicManagerMain`: the music thread. It waits for exit, pause, intensity, start or stop (or the time to the
 /// next song) and hands each wake-up to the Rust step (`ee_audio::sound::music::step`) until it says to exit.
-pub unsafe extern "C" fn ee_gamecpp_music_main(manager: *mut c_void) -> u32 {
+pub unsafe fn ee_gamecpp_music_main(manager: *mut c_void) -> u32 {
     let m = members(manager);
     let mut last = ee_base::time::ee_time_get();
-    // SAFETY: the manager's members (its events live until the destructor has waited for this thread)
-    unsafe {
-        ts::ee_ts_event_set((*m).mEvents[CREATED]);
-        let events: [*const EeTsEvent; WAKE_UPS] = std::array::from_fn(|k| (*m).mEvents[EXIT + k] as *const EeTsEvent);
-        ee_base::util::fp::ee_util_fp_set_precision(PRECISION_53);
-        loop {
-            if ee_base::util::fp::ee_util_fp_precision() != PRECISION_53 {
-                ee_base::util::fp::ee_util_fp_set_precision(PRECISION_53);
-            }
-            if ee_base::util::fp::ee_util_fp_rounding() != 0 {
-                ee_base::util::fp::ee_util_fp_set_rounding(0);
-            }
-            let timeout = read_volatile(addr_of!((*m).mTimeToNextSong));
-            let result = ts::ee_ts_event_wait_any(events.as_ptr(), WAKE_UPS as u32, timeout as u32);
-            let now = ee_base::time::ee_time_get();
-            let elapsed = now.wrapping_sub(last);
-            last = now;
-            if music::step(&mut MusicHost { manager }, result, elapsed) {
-                break;
-            }
+    ts::ee_ts_event_set((*m).mEvents[CREATED]);
+    let events: [&EeTsEvent; WAKE_UPS] = std::array::from_fn(|k| &*((*m).mEvents[EXIT + k] as *const EeTsEvent));
+    ee_base::util::fp::ee_util_fp_set_precision(PRECISION_53);
+    loop {
+        if ee_base::util::fp::ee_util_fp_precision() != PRECISION_53 {
+            ee_base::util::fp::ee_util_fp_set_precision(PRECISION_53);
         }
-        ts::ee_ts_event_set((*m).mEvents[DONE]);
+        if ee_base::util::fp::ee_util_fp_rounding() != 0 {
+            ee_base::util::fp::ee_util_fp_set_rounding(0);
+        }
+        let timeout = read_volatile(addr_of!((*m).mTimeToNextSong));
+        let result = EeTsEvent::wait_any(&ts::PlatHost, &events, timeout as u32);
+        let now = ee_base::time::ee_time_get();
+        let elapsed = now.wrapping_sub(last);
+        last = now;
+        if music::step(&mut MusicHost { manager }, result, elapsed) {
+            break;
+        }
     }
+    ts::ee_ts_event_set((*m).mEvents[DONE]);
     0
 }
 
@@ -313,8 +311,7 @@ pub(crate) fn request_start(manager: *mut c_void) {
 
 /// `Stop()`: `mStop->Set()`.
 pub unsafe fn ee_musiccpp_request_stop(manager: *mut c_void) {
-    // SAFETY: the manager's events
-    unsafe { ts::ee_ts_event_set((*members(manager)).mEvents[STOP]) };
+    ts::ee_ts_event_set((*members(manager)).mEvents[STOP]);
 }
 
 #[cfg(test)]

@@ -95,16 +95,14 @@ pub unsafe fn ee_gamecpp_camera_update(camera: *mut c_void, elapsed: f32) {
         if action == EE_APP_CAMERA_UPDATE_ORTHO {
             // GERectangle(-size, -size, size, size): left, top, right, bottom
             let r = ee_base::math::types::GeRectangle { bottom: size, left: -size, right: size, top: -size };
-            // SAFETY: the game's viewport (Rust's storage, for the program's life); a rectangle of this call
             ee_render::geval::viewport_ffi::ee_ge_viewport_set_orthographic_rectangle(
-                unsafe { &mut *super::rast::game_viewport() },
+                &mut *super::rast::game_viewport(),
                 &r,
             );
         }
-        set_world_camera(unsafe { &(*fields(c)).mView });
-        // SAFETY: the game's viewport (Rust's storage, for the program's life)
+        set_world_camera(&(*fields(c)).mView);
         ee_render::geval::viewport_ffi::ee_ge_viewport_set_field_of_view(
-            unsafe { &mut *super::rast::game_viewport() },
+            &mut *super::rast::game_viewport(),
             CAMERA_FIELD_OF_VIEW,
         );
         super::camera_io::with_camera(|f, h| camera::set_clipping_distances(f, h));

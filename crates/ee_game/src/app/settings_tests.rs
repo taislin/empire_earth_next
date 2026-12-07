@@ -96,9 +96,9 @@ fn an_empty_file_gets_every_default_in_the_rows_order() {
     read(&mut f, &mut t, s.records(), d.records(), false);
     read(&mut f, &mut t, s.records(), d.records(), true);
     assert_eq!(s.settings, EeAppSettingsFields::default());
-    assert_eq!(f.writes.len(), 75 + 17);
+    assert_eq!(f.writes.len(), 89 + 17);
     assert_eq!(&f.writes[..3], &["player.name", "player.computer_difficulty", "display.screen"]);
-    assert_eq!(f.writes[75], "game_options.map.size");
+    assert_eq!(f.writes[89], "game_options.map.size");
     assert_eq!(f.get("player", "name").unwrap(), "Unknown");
     assert_eq!(f.get("audio", "sound_volume").unwrap(), "100");
     assert_eq!(f.get("audio.music", "volume").unwrap(), "65");
@@ -108,6 +108,7 @@ fn an_empty_file_gets_every_default_in_the_rows_order() {
     assert_eq!(f.get("ui_iced", "single_player").unwrap(), "false");
     assert_eq!(f.get("ui_iced", "settings").unwrap(), "false");
     assert_eq!(f.get("ui_iced", "random_map").unwrap(), "false");
+    assert_eq!(f.get("render", "engine").unwrap(), "classic");
     assert_eq!(f.get("ui_iced", "campaign").unwrap(), "false");
     assert_eq!(f.get("ui_iced", "load_save").unwrap(), "false");
     assert_eq!(f.get("ui_iced", "scenario_picker").unwrap(), "false");
@@ -120,8 +121,48 @@ fn an_empty_file_gets_every_default_in_the_rows_order() {
     assert_eq!(f.get("ui_iced", "game_tools").unwrap(), "false");
     assert_eq!(f.get("ui_iced", "scenario_intro").unwrap(), "false");
     assert_eq!(f.get("ui_iced", "diplomacy").unwrap(), "false");
+    assert_eq!(f.get("ui_iced", "scenario_editor").unwrap(), "false");
+    assert_eq!(f.get("ui_iced", "custom_campaign").unwrap(), "false");
+    assert_eq!(f.get("ui_iced", "campaign_scenario").unwrap(), "false");
+    assert_eq!(f.get("ui_iced", "civ_choice").unwrap(), "false");
+    assert_eq!(f.get("ui_iced", "chat_input").unwrap(), "false");
+    assert_eq!(f.get("ui_iced", "splash").unwrap(), "false");
+    assert_eq!(f.get("ui_iced", "editor_subscreens").unwrap(), "false");
+    assert_eq!(f.get("ui_iced", "campaign_editor").unwrap(), "false");
+    assert_eq!(f.get("ui_iced", "editor_triggers").unwrap(), "false");
+    assert_eq!(f.get("ui_iced", "lan_lobby").unwrap(), "false");
+    assert_eq!(f.get("ui_iced", "won_internet").unwrap(), "false");
+    assert_eq!(f.get("ui_iced", "won_dialogs").unwrap(), "false");
+    assert_eq!(f.get("ui_iced", "won_staging").unwrap(), "false");
     assert_eq!(f.get("game_options", "unit_limit").unwrap(), "500");
     assert_eq!(f.get("game_options.epochs", "end").unwrap(), "14");
+}
+
+#[test]
+fn the_render_engine_is_a_word_and_an_unknown_one_the_default_written_back() {
+    let mut t = Text::default();
+    let mut d = Pair::new();
+    for (word, engine) in [("wgpu", 1), (" Classic ", 0), ("WGPU", 1)] {
+        let mut f = File::default();
+        f.put("render", "engine", word);
+        let mut s = Pair::new();
+        read(&mut f, &mut t, s.records(), d.records(), false);
+        assert_eq!(s.settings.mRenderEngine, engine, "{word:?}");
+        assert!(!f.writes.contains(&"render.engine".to_string()), "a known word is not written back");
+    }
+    let mut f = File::default();
+    f.put("render", "engine", "dx7");
+    let mut s = Pair::new();
+    s.settings.mRenderEngine = 1;
+    read(&mut f, &mut t, s.records(), d.records(), false);
+    assert_eq!(s.settings.mRenderEngine, 0);
+    assert_eq!(f.get("render", "engine").unwrap(), "classic");
+    s.settings.mRenderEngine = 1;
+    assert_eq!(write(&mut f, &mut t, s.records(), false), 0);
+    assert_eq!(f.get("render", "engine").unwrap(), "wgpu");
+    let words: Vec<&str> = ee_render::renderer::Engine::ALL.iter().map(|e| e.word()).collect();
+    assert_eq!(words, RENDER_ENGINES, "the settings' words are the renderer's engines");
+    assert_eq!(ee_render::renderer::Engine::from_index(1), ee_render::renderer::Engine::Wgpu);
 }
 
 #[test]
@@ -176,7 +217,7 @@ fn writes_take_whole_percents_and_flags() {
     // the clamp applies to writes too
     assert_eq!(f.get("audio", "sound_volume").unwrap(), "100");
     assert_eq!(f.get("recent", "game_file").unwrap(), "x.ees");
-    assert_eq!(f.writes.len(), 75);
+    assert_eq!(f.writes.len(), 89);
 }
 
 #[test]

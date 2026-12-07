@@ -52,7 +52,7 @@ const _: () = {
     assert!(offset_of!(EeActionHead, references) == core::mem::size_of::<usize>());
 };
 
-unsafe extern "C" fn ga_delete(object: *mut c_void) {
+unsafe fn ga_delete(object: *mut c_void) {
     let mut b = Box::from_raw(object as *mut EeARustObj);
     #[cfg(not(test))]
     crate::screens::game_actions_ffi::ee_screens_ga_free(&mut *addr_of_mut!(b.fields));
@@ -69,7 +69,8 @@ unsafe extern "C" fn ga_delete(object: *mut c_void) {
 pub(crate) fn ga_new(kind: u32) -> *mut c_void {
     // SAFETY: zero-initializing plain POD structs and initializing fresh boxed fields
     unsafe {
-        let ref_kind = ee_base::util::refcount::ee_ref_kind(ee_base::util::refcount::EeRefKind::ActionRust, ga_delete);
+        let ref_kind =
+            ee_base::util::refcount::ee_ref_kind_rust(ee_base::util::refcount::EeRefKind::ActionRust, ga_delete);
         let mut poll: EeTimePoll = core::mem::zeroed();
         ee_base::time::ee_time_poll_init(&mut poll, 10, 0, false);
         let obj = Box::new(EeARustObj {
@@ -218,7 +219,7 @@ unsafe fn as_complex(p: *mut c_void, is_complex: i64) -> usize {
 /// `ee_screenscpp_ga` (was `EEARust.cpp`).
 /// cbindgen:ignore
 #[allow(unused_variables)]
-pub unsafe extern "C" fn ga(op: u32, r: *mut c_void, p: *mut c_void, i: *mut i64, f: *mut f32) -> i64 {
+pub unsafe fn ga(op: u32, r: *mut c_void, p: *mut c_void, i: *mut i64, f: *mut f32) -> i64 {
     use crate::screens::game_actions::*;
     use crate::screens::game_actions_host::*;
     let iv = |idx: usize| *i.add(idx);
@@ -370,8 +371,8 @@ pub unsafe extern "C" fn ga(op: u32, r: *mut c_void, p: *mut c_void, i: *mut i64
         EE_SCREENS_GAH_FD_FIRST_ID => GA_FARMERS.with(|v| rec::rts(v.borrow()[0] as usize).mUnitID as i64),
         EE_SCREENS_GAH_M_CLOSEST => {
             let pt = Ge3DPoint { x: fv(0), y: fv(1), z: fv(2) };
-            let mesh = crate::gamecpp::rast::mesh_of(rec::g_rts().mMap as P);
-            ee_render::ge::tmobj::ee_ge_tm_closest_tile_point(mesh, &pt, i.add(1) as *mut i32, i.add(2) as *mut i32);
+            let (x, y) = crate::gamecpp::rast::terrain_of(rec::g_rts().mMap as P).closest_tile_to_point(pt);
+            (*(i.add(1) as *mut i32), *(i.add(2) as *mut i32)) = (x, y);
             0
         }
         EE_SCREENS_GAH_FX_CREATE => {

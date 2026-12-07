@@ -418,6 +418,13 @@ pub(crate) fn route_call(call: crate::routelogic::EeWonRouteLogicCall, a: isize,
     Some(obj.call(call, a, b))
 }
 
+/// `gLobbyData->mLanLogic->Call(call, 0, 0, c, 0)` (None: the host's).
+pub(crate) fn lan_call(call: crate::lanobj::EeWonLanCall, c: isize) -> Option<isize> {
+    let p = logic(Logic::Lan)?;
+    let obj = crate::logicshell::made_lan(p)?;
+    Some(obj.call(call, core::ptr::null_mut(), core::ptr::null_mut(), c, 0))
+}
+
 /// The staging logic's slot `slot` (`GetMyLobbyGame()`: 0, `GetMyLobbyClient()`: 1; borrowed; None: the host's).
 pub(crate) fn staging_slot(slot: i32) -> Option<isize> {
     let p = logic(Logic::Staging)?;

@@ -6,8 +6,6 @@
 
 #![allow(clippy::unnecessary_cast)]
 
-use std::ffi::c_void;
-
 use crate::scenario::manager::{EeScenarioManagerFields, EeScenarioTimedQueue};
 
 /// `gWorld.mGameSpeed`'s bits (an `f32`).
@@ -187,10 +185,10 @@ pub fn camera_step(m: &mut EeScenarioManagerFields, at: &mut [f32; 2], step: f32
 
 /// The C ABI's round host: the manager's numbers and queue, and the operation callback.
 pub struct EeScenarioRoundHost {
-    pub ctx: *mut c_void,
+    pub ctx: crate::scenario::host::ScenarioHostCtx,
     pub fields: *mut EeScenarioManagerFields,
     pub queue: *mut EeScenarioTimedQueue,
-    pub op: unsafe fn(ctx: *mut c_void, op: u32, a: i64, b: i64, time: f32) -> i64,
+    pub op: fn(ctx: crate::scenario::host::ScenarioHostCtx, op: u32, a: i64, b: i64, time: f32) -> i64,
 }
 
 impl Round for EeScenarioRoundHost {
@@ -202,16 +200,13 @@ impl Round for EeScenarioRoundHost {
         if let Some(value) = crate::scenario::manager_compose::compose(self, op, a) {
             return value;
         }
-        // SAFETY: the table's contract: `ctx` is live for the call that handed the table over, `op` callable with it
-        unsafe { (self.op)(self.ctx, op, a, b, time) }
+        (self.op)(self.ctx, op, a, b, time)
     }
     fn fields<R>(&mut self, f: impl FnOnce(&mut EeScenarioManagerFields) -> R) -> R {
-        // SAFETY: the table's contract: `fields` is the live manager's; the borrow ends before the next callback
-        f(unsafe { &mut *self.fields })
+        f(crate::scenario::elements::of_handle(self.fields as usize))
     }
     fn queue<R>(&mut self, f: impl FnOnce(&mut EeScenarioTimedQueue) -> R) -> R {
-        // SAFETY: the table's contract: `queue` is the live manager's; the borrow ends before the next callback
-        f(unsafe { &mut *self.queue })
+        f(crate::scenario::elements::of_handle(self.queue as usize))
     }
 }
 

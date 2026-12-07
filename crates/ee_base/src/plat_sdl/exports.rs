@@ -53,7 +53,7 @@ fn set_last_error(text: &[u8]) {
 }
 
 /// Native Win32 window message hook callback.
-pub type PlatNativeMessageHook = unsafe extern "C" fn(*mut c_void, u32, u64, i64) -> c_int;
+pub type PlatNativeMessageHook = unsafe fn(*mut c_void, u32, u64, i64) -> c_int;
 
 /// The game's text for SDL: both UTF-8 (decision D6), so a terminated copy with any stray byte made U+FFFD.
 fn utf8_terminated(bytes: &[u8]) -> Vec<u8> {
@@ -386,11 +386,7 @@ pub unsafe fn PlatWindowGetClientSize(window: *mut PlatWindow, out_width: *mut i
     *out_height = h;
 }
 
-pub unsafe extern "C" fn PlatWindowGetDisplaySize(
-    window: *mut PlatWindow,
-    out_width: *mut i32,
-    out_height: *mut i32,
-) -> c_int {
+pub unsafe fn PlatWindowGetDisplaySize(window: *mut PlatWindow, out_width: *mut i32, out_height: *mut i32) -> c_int {
     // EE-SIM: the fixed display (plat_core::sim::SIM_DISPLAY_SIZE), never the real one
     if let Some((w, h)) = crate::plat_core::sim::sim_display_size() {
         *out_width = w;
@@ -408,7 +404,7 @@ pub unsafe extern "C" fn PlatWindowGetDisplaySize(
     1
 }
 
-pub unsafe extern "C" fn PlatWindowGetDisplayLogicalSize(
+pub unsafe fn PlatWindowGetDisplayLogicalSize(
     window: *mut PlatWindow,
     out_width: *mut i32,
     out_height: *mut i32,

@@ -58,8 +58,11 @@ pub unsafe fn ee_units_unit_file(
     };
     let mut op_fn = |op: i32, index: u32, io: &mut EeUnitsUnitSaveIo| -> i32 {
         if crate::units::save_prim::is_primitive(op) {
-            // SAFETY: live file and io for this save/load
-            return unsafe { crate::units::save_prim::game::ee_units_save_primitive(ctx.file, op, io) };
+            return crate::units::save_prim::game::ee_units_save_primitive(
+                crate::units::player_save::SaveCtx::from_ptr(ctx.file),
+                op,
+                io,
+            );
         }
         statement(&ctx, op, index, io)
     };

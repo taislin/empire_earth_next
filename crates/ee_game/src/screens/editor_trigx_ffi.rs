@@ -151,7 +151,7 @@ thread_local! {
 unsafe fn scenario(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> Option<i32> {
     use crate::screens::editor_trigger::*;
     use ee_sim::scenario::elements::EESMTrigger;
-    use ee_sim::scenario::elements::{of, EESMArea, EESMCondition, EESMEffect, EESMObject};
+    use ee_sim::scenario::elements::{of_handle as of, EESMArea, EESMCondition, EESMEffect, EESMObject};
     use ee_sim::scenario::entry::*;
     use ee_sim::scenario::fields::{EeScenarioTConditionWrapper, EeScenarioTEffectWrapper};
     use ee_sim::scenario::ids::EE_SCENARIO_SM_CONDITION_OBJECT;
@@ -180,7 +180,7 @@ unsafe fn scenario(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -
     // SAFETY: (every read and write) the live element or manager the statement names, as the C++ statements did
     unsafe {
         let effect_text = |k: u32| -> &mut EeUWideStringObj {
-            let r = of::<EESMEffect>(e);
+            let r = of::<EESMEffect>(p[0]);
             match k {
                 0 => &mut r.mNewName,
                 1 => &mut r.mMessage,
@@ -191,15 +191,15 @@ unsafe fn scenario(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -
             }
         };
         let condition_text = |k: u32| -> &mut EeUWideStringObj {
-            let r = of::<EESMCondition>(e);
+            let r = of::<EESMCondition>(p[0]);
             match k {
                 0 => &mut r.mChatText,
                 1 => &mut r.mText,
                 _ => &mut r.mName,
             }
         };
-        let trigger = || of::<EESMTrigger>(e);
-        let area = || of::<EESMArea>(e);
+        let trigger = || of::<EESMTrigger>(p[0]);
+        let area = || of::<EESMArea>(p[0]);
         let member = |m: u32, k: i64, a: i64, b: i64, c: i64| ee_scenario_trigger_member(e, m, k, a, b, c);
         let manager = scenario_manager;
         use crate::tech_tree::objects::{get, global_tree, node_data};
@@ -208,13 +208,13 @@ unsafe fn scenario(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -
         Some(match op {
             // ee_screenscpp_seetx: the elements and their texts
             EE_SCREENS_SEETX_OBJECT => found(p, scenario_entry(EE_SCENARIO_LIST_OBJECTS, index(i[0]))),
-            EE_SCREENS_SEETX_OBJECT_NAME => out(p, i, of::<EESMObject>(e).mName.bytes()),
+            EE_SCREENS_SEETX_OBJECT_NAME => out(p, i, of::<EESMObject>(p[0]).mName.bytes()),
             EE_SCREENS_SEETX_TRIGGER => found(p, scenario_entry(EE_SCENARIO_LIST_TRIGGERS, index(i[0]))),
             EE_SCREENS_SEETX_TRIGGER_NAME => out(p, i, trigger().mName.bytes()),
             EE_SCREENS_SEETX_EFFECT_ENTRY => found(p, scenario_entry(EE_SCENARIO_LIST_EFFECTS, index(i[0]))),
             EE_SCREENS_SEETX_CONDITION_ENTRY => found(p, scenario_entry(EE_SCENARIO_LIST_CONDITIONS, index(i[0]))),
-            EE_SCREENS_SEETX_EFFECT_FIELDS => found(p, &mut of::<EESMEffect>(e).mFields as *mut _ as usize),
-            EE_SCREENS_SEETX_CONDITION_FIELDS => found(p, &mut of::<EESMCondition>(e).mFields as *mut _ as usize),
+            EE_SCREENS_SEETX_EFFECT_FIELDS => found(p, &mut of::<EESMEffect>(p[0]).mFields as *mut _ as usize),
+            EE_SCREENS_SEETX_CONDITION_FIELDS => found(p, &mut of::<EESMCondition>(p[0]).mFields as *mut _ as usize),
             EE_SCREENS_SEETX_EFFECT_TEXT..=EFFECT_TEXT_END => {
                 out(p, i, effect_text(op - EE_SCREENS_SEETX_EFFECT_TEXT).bytes())
             }
@@ -231,7 +231,7 @@ unsafe fn scenario(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -
             }
             EE_SCREENS_SEETX_SET_OBJECTS => {
                 let ids = ids_in(p[1], i[0]);
-                of::<EESMEffect>(e).mObjects.assign(&ids);
+                of::<EESMEffect>(p[0]).mObjects.assign(&ids);
                 0
             }
             // the manager's lists
@@ -279,11 +279,11 @@ unsafe fn scenario(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -
             }
             EE_SCREENS_SEOBX_SET_UNITS => {
                 let ids = ids_in(p[1], i[0]);
-                of::<EESMObject>(e).mUnits.assign(&ids);
+                of::<EESMObject>(p[0]).mUnits.assign(&ids);
                 0
             }
             EE_SCREENS_SEOBX_UNITS_GET => {
-                let u = &of::<EESMObject>(e).mUnits;
+                let u = &of::<EESMObject>(p[0]).mUnits;
                 let v =
                     if u.mCount == 0 { Vec::new() } else { core::slice::from_raw_parts(u.mData, u.mCount).to_vec() };
                 SEOB_UNITS.with(|s| *s.borrow_mut() = v);
@@ -320,7 +320,7 @@ unsafe fn scenario(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -
             }
             EE_SCREENS_SETRX_CONDITION_IS_OBJECT => {
                 let c = scenario_entry(EE_SCENARIO_LIST_CONDITIONS, index(i[0])) as *mut c_void;
-                (of::<EESMCondition>(c).mFields.mType == EE_SCENARIO_SM_CONDITION_OBJECT as u32) as i32
+                (of::<EESMCondition>(c as usize).mFields.mType == EE_SCENARIO_SM_CONDITION_OBJECT as u32) as i32
             }
             EE_SCREENS_SETRX_CONDITION_COUNT => {
                 manager_lists(manager()).list(EE_SCENARIO_LIST_CONDITIONS).len() as u32 as i32

@@ -7,7 +7,7 @@
 
 #![allow(clippy::unnecessary_cast)] // c_long is i32 on Windows, i64 on LP64
 
-use std::ffi::{c_char, c_void, CStr, CString};
+use std::ffi::{c_char, c_void, CStr};
 
 use ee_sim::ai::next_game::next_host::{
     EE_AI_NEXT_HOST_NEAREST_AREA, EE_AI_NEXT_HOST_SET_ATTACK, EE_AI_NEXT_HOST_SET_LOCATION,
@@ -17,7 +17,7 @@ use ee_sim::ai::next_game::next_host::{
 use ee_sim::ai::next_game::schedule::EE_AI_NEXT_HOST_GAME_LOG_TICK;
 use ee_sim::ai::next_game::*;
 
-use crate::cp_engine::{ee_cp_engine_by_choice, ee_cp_engine_by_id, ee_cp_engine_classic, EeCpAiEntry};
+use crate::cp_engine::{classic_entry, entry_by_choice, entry_by_id};
 use crate::gamecpp::{h, O};
 
 /// `kEECPEngineNext`: the computer player's engine kind of a seat with an AI (EeCpObjects::mEngine)
@@ -26,28 +26,6 @@ const ENGINE_NEXT: u8 = 1;
 const PATH_LAND_MASS: i32 = 2;
 /// `kGoalAttackUnit`
 const GOAL_ATTACK_UNIT: u8 = 2;
-
-/// The bytes of a manifest text.
-///
-/// # Safety
-/// `text` holds `len` bytes (or `len` is 0).
-unsafe fn text<'a>(text: *const u8, len: usize) -> &'a [u8] {
-    if len == 0 {
-        &[]
-    } else {
-        // SAFETY: the caller's contract
-        unsafe { std::slice::from_raw_parts(text, len) }
-    }
-}
-
-/// An AI's id (`EECPAIID`).
-///
-/// # Safety
-/// `entry` is a manifest entry (they live as long as the process).
-unsafe fn entry_id<'a>(entry: *const EeCpAiEntry) -> &'a [u8] {
-    // SAFETY: the caller's contract
-    unsafe { text((*entry).id, (*entry).id_len) }
-}
 
 /// The computer player's objects (`mEngine`, `mNextState`, `mUnitsState`).
 fn cp_objects(cp: *mut c_void) -> *mut ee_sim::cp::objects::EeCpObjects {
@@ -59,25 +37,20 @@ pub fn set_ai(cp: *mut c_void, ai: &[u8]) {
     next_state_set_ai(ee_sim::ai::CpHandle::from_ptr(cp), ai);
 }
 
-/// The manifest entry of the seat's AI (null: none).
-fn engine_entry(cp: *mut c_void) -> *const EeCpAiEntry {
+/// The manifest entry of the seat's AI.
+fn engine_entry(cp: *mut c_void) -> Option<&'static ee_sim::ai::manifest::Entry> {
     let ai = engine_ai(cp);
-    // SAFETY: the id's bytes (an empty id is in no manifest)
-    unsafe { ee_cp_engine_by_id(ai.as_ptr(), ai.len()) }
+    entry_by_id(&ai)
 }
 
 /// `EECPEngineSeesAll`: whether the seat's AI declares "sees_all" in the manifest.
 pub fn ee_cp_engine_sees_all(cp: *mut c_void) -> bool {
-    let e = engine_entry(cp);
-    // SAFETY: a manifest entry
-    !e.is_null() && unsafe { (*e).sees_all }
+    engine_entry(cp).is_some_and(|e| e.sees_all)
 }
 
 /// `EECPEngineFillsGarrison`: whether the seat's AI declares "fills_garrison" in the manifest.
 pub fn ee_cp_engine_fills_garrison(cp: *mut c_void) -> bool {
-    let e = engine_entry(cp);
-    // SAFETY: a manifest entry
-    !e.is_null() && unsafe { (*e).fills_garrison }
+    engine_entry(cp).is_some_and(|e| e.fills_garrison)
 }
 
 /// `EECPEngineSet`: a computer player's AI from a resolved lobby choice (classic or 2 + k; none: the seat stands
@@ -85,10 +58,8 @@ pub fn ee_cp_engine_fills_garrison(cp: *mut c_void) -> bool {
 pub fn engine_set(cp: *mut c_void, choice: u64) {
     // SAFETY: the live computer player's record
     unsafe { (*cp_objects(cp)).mEngine = ENGINE_NEXT };
-    let e = ee_cp_engine_by_choice(choice);
-    // SAFETY: a manifest entry
-    let ai = if e.is_null() { b"none".to_vec() } else { unsafe { entry_id(e) }.to_vec() };
-    set_ai(cp, &ai);
+    let ai = entry_by_choice(choice).map_or(b"none".as_slice(), |e| e.id.as_slice());
+    set_ai(cp, ai);
 }
 
 /// A computer player's AI for a scenario, a campaign or the editor's test: the seat starts its new AI with no state
@@ -101,20 +72,12 @@ pub fn engine_set_fresh(cp: *mut c_void, choice: u64) {
 
 /// The manifest's "classic" AI's id (None: the manifest has none).
 pub fn classic_ai_id() -> Option<Vec<u8>> {
-    let e = ee_cp_engine_classic();
-    // SAFETY: a manifest entry
-    (!e.is_null()).then(|| unsafe { entry_id(e) }.to_vec())
+    classic_entry().map(|e| e.id.clone())
 }
 
 /// `EECPEngineLog("%s", text)`: the engine's log line (at most 899 bytes, as the C++'s 900-byte buffer).
 pub fn engine_log(line: &str) {
-    engine_log_bytes(line.as_bytes());
-}
-
-fn engine_log_bytes(bytes: &[u8]) {
-    let line = CString::new(&bytes[..bytes.len().min(899)]).unwrap_or_default();
-    // SAFETY: a NUL-ended text
-    unsafe { crate::cp_engine::ee_cp_engine_log(line.as_ptr()) };
+    crate::cp_engine::log(line.as_bytes());
 }
 
 /// `gPhysics` (0 without one).
@@ -123,10 +86,10 @@ fn physics() -> usize {
 }
 
 /// The host of the next engine: one operation of next_game.rs's `EE_AI_NEXT_HOST_*` (0 for an unknown one).
-///
-/// # Safety
-/// The operation's objects are live; `out` is its record (or null).
-pub unsafe fn ee_ai_next_host(op: i32, me: *mut c_void, a: i64, b: i64, c: i64, out: *mut c_void) -> i64 {
+pub fn ee_ai_next_host(op: i32, me: u64, args: [i64; 3], out: u64) -> i64 {
+    let [a, b, c] = args;
+    let me = core::ptr::with_exposed_provenance_mut::<c_void>(me as usize);
+    let out = core::ptr::with_exposed_provenance_mut::<c_void>(out as usize);
     // SAFETY (every arm): the engine hands live objects of the operation, on the simulation thread
     unsafe {
         match op {
@@ -158,27 +121,21 @@ pub unsafe fn ee_ai_next_host(op: i32, me: *mut c_void, a: i64, b: i64, c: i64, 
             }
             EE_AI_NEXT_HOST_SIM_MODE => i64::from(ee_base::plat_core::sim::gPlatSimMode.get() != 0),
             EE_AI_NEXT_HOST_ENGINE_LOG => {
-                engine_log_bytes(CStr::from_ptr(core::ptr::with_exposed_provenance::<c_char>(a as usize)).to_bytes());
+                crate::cp_engine::log(
+                    CStr::from_ptr(core::ptr::with_exposed_provenance::<c_char>(a as usize)).to_bytes(),
+                );
                 0
             }
             EE_AI_NEXT_HOST_GAME_SEED => crate::gamecpp::records::user_interface().mRandomSeed as i64,
             EE_AI_NEXT_HOST_CLASSIC_AI => {
-                let e = ee_cp_engine_classic();
-                if e.is_null() {
-                    return 0;
-                }
-                let id = entry_id(e);
-                ee_ai_next_append(out, id.as_ptr(), id.len());
+                let Some(e) = classic_entry() else { return 0 };
+                ee_ai_next_append(out, e.id.as_ptr(), e.id.len());
                 1
             }
             EE_AI_NEXT_HOST_AI_SCRIPT => {
                 let id = CStr::from_ptr(core::ptr::with_exposed_provenance::<c_char>(a as usize)).to_bytes();
-                let e = ee_cp_engine_by_id(id.as_ptr(), id.len());
-                if e.is_null() {
-                    return 0;
-                }
-                let script = text((*e).script, (*e).script_len);
-                ee_ai_next_append(out, script.as_ptr(), script.len());
+                let Some(e) = entry_by_id(id) else { return 0 };
+                ee_ai_next_append(out, e.script.as_ptr(), e.script.len());
                 1
             }
             EE_AI_NEXT_HOST_PENDING_EPOCH => ee_sim::cp::player_game::ee_cp_pl_pending_epoch(me as u64) as i64,
@@ -290,10 +247,10 @@ fn exec(kind: u8, m: &EeAiUnitsMessage, slot: u8) {
 }
 
 /// The host of the per-unit interface: one operation of units_bind.rs's `EE_AI_UNITS_HOST_*` (0 for an unknown one).
-///
-/// # Safety
-/// The operation's objects are live; `out` is its record (or null).
-pub unsafe fn ee_ai_units_host_cpp(op: i32, me: *mut c_void, a: i64, b: i64, c: i64, out: *mut c_void) -> i64 {
+pub fn ee_ai_units_host_cpp(op: i32, me: u64, args: [i64; 3], out: u64) -> i64 {
+    let [a, b, c] = args;
+    let me = core::ptr::with_exposed_provenance_mut::<c_void>(me as usize);
+    let out = core::ptr::with_exposed_provenance_mut::<c_void>(out as usize);
     // SAFETY (every arm): the bindings hand live objects of the operation, on the simulation thread
     unsafe {
         if let Some(r) = ee_sim::ai::units_bind::native::op(op, me, a, b, c, out) {

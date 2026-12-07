@@ -41,11 +41,9 @@ pub fn ee_ge_tset_new(
 /// # Safety
 /// `p` is live and not used again.
 pub unsafe fn ee_ge_tset_free(p: *mut EeGeTextureSet) {
-    // SAFETY: the caller's contract
-    let p = unsafe { Box::from_raw(p) };
+    let p = Box::from_raw(p);
     for &t in p.textures.iter().filter(|t| !t.is_null()) {
-        // SAFETY: a texture the grid references
-        unsafe { (p.dereference)(t) };
+        (p.dereference)(t);
     }
 }
 
@@ -54,17 +52,14 @@ pub unsafe fn ee_ge_tset_free(p: *mut EeGeTextureSet) {
 /// # Safety
 /// `p` is live, the slot inside the grid, `texture` null or a live `GETexture`.
 pub unsafe fn ee_ge_tset_set(p: *mut EeGeTextureSet, x: u32, y: u32, texture: *mut c_void) {
-    // SAFETY: the caller's contract
-    unsafe {
-        let p = &mut *p;
-        let i = p.at(x, y);
-        if !p.textures[i].is_null() {
-            (p.dereference)(p.textures[i]);
-        }
-        p.textures[i] = texture;
-        if !texture.is_null() {
-            cppobj::reference(texture as usize);
-        }
+    let p = &mut *p;
+    let i = p.at(x, y);
+    if !p.textures[i].is_null() {
+        (p.dereference)(p.textures[i]);
+    }
+    p.textures[i] = texture;
+    if !texture.is_null() {
+        cppobj::reference(texture as usize);
     }
 }
 

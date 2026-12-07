@@ -35,7 +35,6 @@ pub fn ee_of_texture_frame(texture: &PngTexture, index: u32) -> EeOfTextureFrame
 /// `texture` came from `ee_of_find_texture` (or is null) and is freed once.
 pub unsafe fn ee_of_texture_free(texture: *mut PngTexture) {
     if !texture.is_null() {
-        // SAFETY: the function's contract
-        drop(unsafe { Box::from_raw(texture) });
+        drop(Box::from_raw(texture));
     }
 }

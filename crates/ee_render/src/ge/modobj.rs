@@ -798,7 +798,7 @@ impl EeGeModel {
             }
             let target_mat = cppobj::counted::<EeGeMat>(target);
             if !material.name.is_empty() {
-                cppobj::str_set_bytes(ee_ge_mat_name(target_mat) as usize, &material.name);
+                cppobj::str_set_bytes(ee_ge_mat_name(&*target_mat) as usize, &material.name);
             }
             let lods = self.lod_count as usize;
             for (k, value) in material.values.iter().enumerate() {
@@ -1560,29 +1560,18 @@ pub unsafe fn ee_ge_mod_ptr(p: *mut EeGeModel, field: EeGeModPtr) -> *mut c_void
 }
 
 /// `mSharedFrames`' entry `index` in frame order.
-///
-/// # Safety
-/// `p` is live; the outputs are valid for writes.
-pub unsafe fn ee_ge_mod_shared_frame(p: *mut EeGeModel, index: u32, frame: *mut u32, offset: *mut i32) {
-    let (f, o) = (&*p).shared.get(index as usize).copied().unwrap_or((0, 0));
-    *frame = f;
-    *offset = o;
+pub fn ee_ge_mod_shared_frame(m: &EeGeModel, index: u32) -> (u32, i32) {
+    m.shared.get(index as usize).copied().unwrap_or((0, 0))
 }
 
 /// `GetClipToPlane(plane)` (false past the six planes).
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_mod_clip(p: *mut EeGeModel, plane: u32) -> bool {
-    (&*p).clip.get(plane as usize).copied().unwrap_or(false)
+pub fn ee_ge_mod_clip(m: &EeGeModel, plane: u32) -> bool {
+    m.clip.get(plane as usize).copied().unwrap_or(false)
 }
 
 /// `SetClipToPlane(plane, clip)`.
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_mod_set_clip(p: *mut EeGeModel, plane: u32, clip: bool) {
-    if let Some(slot) = (&mut *p).clip.get_mut(plane as usize) {
+pub fn ee_ge_mod_set_clip(m: &mut EeGeModel, plane: u32, clip: bool) {
+    if let Some(slot) = m.clip.get_mut(plane as usize) {
         *slot = clip;
     }
 }

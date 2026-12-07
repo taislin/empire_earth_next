@@ -19,21 +19,17 @@ ee_base::cpp_shims! {
 /// mesh's Rust object.
 #[cfg(not(test))]
 mod rust {
-    #[cfg(not(test))]
-    use core::ffi::c_void;
     /// `ReserveTiles` (the slot +0x1c)
     pub fn reserve_tiles(map: usize, count: u32) {
-        crate::gamecpp::map::ee_gamecpp_map_reserve_tiles(map as *mut c_void, count)
+        crate::gamecpp::map::map_reserve_tiles(map, count)
     }
     /// `CreateTile` (the slot +0x18)
     pub fn create_tile(map: usize, height: f32) -> usize {
-        crate::gamecpp::map::ee_gamecpp_map_create_tile(map as *mut c_void, height) as usize
+        crate::gamecpp::map::map_create_tile(map, height)
     }
     /// `mTerrainMesh.CreateFlatMesh(width, height)`
     pub fn create_flat_mesh(map: usize, width: i32, height: i32) {
-        let mesh = crate::gamecpp::rast::mesh_of(map) as *mut ee_render::ge::tmobj::EeGeTerrainMesh;
-        // SAFETY: the live map's mesh
-        unsafe { ee_render::ge::tmobj::EeGeTerrainMesh::create_flat_mesh(mesh, width, height) }
+        crate::gamecpp::rast::terrain_of_mut(map).create_flat_mesh(width, height)
     }
 }
 
@@ -139,8 +135,7 @@ pub fn create<C: MapCpp>(
 /// `map` is a live `Map`.
 #[cfg(not(test))]
 pub unsafe fn create_map(map: usize, width: i32, height: i32, players: u32, create_tiles: bool) {
-    // SAFETY: the live `Map`
-    let m = unsafe { map_mut(map) };
+    let m = map_mut(map);
     create(&mut ee_base::shim::ShimFfi, map, m, width, height, players, create_tiles)
 }
 
@@ -154,7 +149,7 @@ mod ffi {
     /// `map` is the `Map` under construction.
     pub unsafe fn ee_rts_map_construct(map: *mut c_void, scale: f32) {
         let lock = ee_base::ts::ee_ts_section_new() as usize;
-        construct(unsafe { map_mut(map as usize) }, scale, lock);
+        construct(map_mut(map as usize), scale, lock);
     }
 
     /// `RTSMap::~RTSMap`: the tiles, rectangles, runs, and lock.
@@ -162,13 +157,13 @@ mod ffi {
     /// # Safety
     /// `map` is the `Map` being destroyed.
     pub unsafe fn ee_rts_map_destruct(map: *mut c_void) {
-        let m = unsafe { map_mut(map as usize) };
+        let m = map_mut(map as usize);
         m.clear_tiles();
         m.colored_rectangles.clear();
         m.tile_runs.clear();
         let lock = m.colored_rectangles_lock_handle();
         if lock != 0 {
-            unsafe { ee_base::ts::ee_ts_section_free(lock as *mut ee_base::ts::EeTsSection) };
+            ee_base::ts::ee_ts_section_free(lock as *mut ee_base::ts::EeTsSection);
             m.set_colored_rectangles_lock_handle(0);
         }
     }

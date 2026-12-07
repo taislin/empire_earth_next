@@ -2,7 +2,7 @@
 //! is the file HANDLE, a `PlatFind*` the search HANDLE, a `PlatFileMapping*` the mapping HANDLE.
 
 use crate::plat_sys::constants::*;
-use std::ffi::{c_char, c_void};
+use std::ffi::{c_char, c_void, CStr};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, SetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_INVALID_NAME,
@@ -63,8 +63,9 @@ pub unsafe fn PlatDeleteFile(path: *const c_char) -> i32 {
     result_of(DeleteFileA(path.cast()))
 }
 
-pub unsafe fn PlatCopyFile(source: *const c_char, destination: *const c_char, fail_if_exists: i32) -> i32 {
-    result_of(CopyFileA(source.cast(), destination.cast(), (fail_if_exists != 0) as i32))
+pub fn copy_file(source: &CStr, destination: &CStr, fail_if_exists: bool) -> bool {
+    // SAFETY: `source` and `destination` are NUL-terminated.
+    unsafe { CopyFileA(source.as_ptr().cast(), destination.as_ptr().cast(), i32::from(fail_if_exists)) != 0 }
 }
 
 pub unsafe fn PlatCreateDirectory(path: *const c_char) -> PlatFileResult {
@@ -78,20 +79,26 @@ pub unsafe fn PlatCreateDirectory(path: *const c_char) -> PlatFileResult {
     }
 }
 
-pub unsafe fn PlatRemoveDirectory(path: *const c_char) -> i32 {
-    result_of(RemoveDirectoryA(path.cast()))
+pub fn remove_directory(path: &CStr) -> bool {
+    // SAFETY: `path` is NUL-terminated.
+    unsafe { RemoveDirectoryA(path.as_ptr().cast()) != 0 }
 }
 
 pub unsafe fn PlatGetCurrentDirectory(path: *mut c_char, size: u32) -> u32 {
     GetCurrentDirectoryA(size, path.cast())
 }
 
-pub unsafe fn PlatGetTempDirectory(path: *mut c_char, size: u32) -> u32 {
-    GetTempPathA(size, path.cast())
+pub fn get_temp_directory(out: &mut [u8]) -> u32 {
+    // SAFETY: `out` is writable for `out.len()` bytes.
+    unsafe { GetTempPathA(out.len() as u32, out.as_mut_ptr()) }
 }
 
-pub unsafe fn PlatCreateTempFile(directory: *const c_char, prefix: *const c_char, path: *mut c_char) -> i32 {
-    (GetTempFileNameA(directory.cast(), prefix.cast(), 0, path.cast()) != 0) as i32
+pub fn create_temp_file(directory: &CStr, prefix: &CStr, out: &mut [u8]) -> bool {
+    if out.len() < PLAT_MAX_PATH {
+        return false;
+    }
+    // SAFETY: `directory` and `prefix` are NUL-terminated; `out` holds at least `MAX_PATH` bytes.
+    unsafe { GetTempFileNameA(directory.as_ptr().cast(), prefix.as_ptr().cast(), 0, out.as_mut_ptr()) != 0 }
 }
 
 pub unsafe fn PlatFileOpen(path: *const c_char, access: u32) -> *mut PlatFile {
@@ -123,16 +130,19 @@ pub unsafe fn PlatFOpen(path: *const c_char, mode: *const c_char) -> *mut c_void
     libc::fopen(path, mode).cast()
 }
 
-pub unsafe fn PlatFileCreateNew(path: *const c_char) -> PlatFileResult {
-    let file = CreateFileA(path.cast(), 0, 0, null(), CREATE_NEW, FILE_ATTRIBUTE_NORMAL, null_mut());
-    if file != INVALID_HANDLE_VALUE {
-        CloseHandle(file);
-        return PlatFileResult::Ok;
-    }
-    match GetLastError() {
-        ERROR_PATH_NOT_FOUND | ERROR_INVALID_NAME => PlatFileResult::BadPath,
-        ERROR_FILE_EXISTS => PlatFileResult::Exists,
-        _ => PlatFileResult::NativeError,
+pub fn file_create_new(path: &CStr) -> PlatFileResult {
+    // SAFETY: `path` is NUL-terminated.
+    unsafe {
+        let file = CreateFileA(path.as_ptr().cast(), 0, 0, null(), CREATE_NEW, FILE_ATTRIBUTE_NORMAL, null_mut());
+        if file != INVALID_HANDLE_VALUE {
+            CloseHandle(file);
+            return PlatFileResult::Ok;
+        }
+        match GetLastError() {
+            ERROR_PATH_NOT_FOUND | ERROR_INVALID_NAME => PlatFileResult::BadPath,
+            ERROR_FILE_EXISTS => PlatFileResult::Exists,
+            _ => PlatFileResult::NativeError,
+        }
     }
 }
 

@@ -5,18 +5,14 @@
 //! (`GetNumRaisedCorners`, `IsTileFlat`), and the selected group's continent outlines (`BuildAreaOutlines`,
 //! `AddOutlineEdge`: the tile runs the terrain draws).
 //!
-//! The terrain mesh is its Rust object (tmobj.rs, through the C entry points the C++ accessors called); what stays
-//! the C++'s is the map's tiles (their height member, their units put back on the ground: `PlaceUnitOnGround`) and its
+//! The terrain is the map's field (`field.rs`); what stays the game's is the map's tiles (their height member, their units put back on the ground: `PlaceUnitOnGround`) and its
 //! water upkeep (`UpdateWater`), both virtuals of `EEMap`, asked through [`EeGeMapHost`]. The arithmetic is the
 //! original's in its order (RUST_PLAN 2.1): the editor's actions run in the simulation.
 
-use std::ffi::c_void;
-
+use crate::terrain::field::TerrainField;
+use crate::world::map_fields::EeUnitsRtsMapFields;
 use ee_base::math::types::{Ge3DLine, Ge3DPoint};
 use ee_base::math::um;
-use ee_sim::world::map_fields::EeUnitsRtsMapFields;
-
-use crate::ge::tmobj::{ee_ge_tm_is_valid, ee_ge_tm_point, ee_ge_tm_point_edit, ee_ge_tm_tile_edit, EeGeTerrainMesh};
 
 /// `kNegativeHeightEpsilon` (0x441dbc) and `kHeightEpsilon` (EEGlobalConstants): a smoothed height this close to 0
 /// is 0.
@@ -523,71 +519,62 @@ pub fn area_outlines(
     }
 }
 
-// ---- the C interface (RTSMap.cpp)
+// ---- the map's entry points (RTSMap.cpp)
 
-/// The map's tiles and water for the edits: the map (`EEMap*`) and its mesh's Rust object, then the C++'s calls.
-pub struct EeGeMapHost {
-    pub map: *mut c_void,
-    pub mesh: *mut EeGeTerrainMesh,
+/// The map's tiles and water as the edits use them besides its terrain (`EEMap`'s, the game's).
+pub trait MapTiles {
     /// `GetTile(x, y) != NULL`
-    pub has_tile: fn(map: *mut c_void, x: u32, y: u32) -> bool,
-    /// the tile's `mHeight`, then `PlaceUnitOnGround` of each unit on it
-    pub settle_tile: fn(map: *mut c_void, x: u32, y: u32, height: f32),
+    fn has_tile(&self, x: u32, y: u32) -> bool;
+    /// the tile's `mHeight` set, then `PlaceUnitOnGround` of each unit on it
+    fn settle_tile(&mut self, x: u32, y: u32, height: f32);
     /// `UpdateWater(x, y)`
-    pub update_water: fn(map: *mut c_void, x: i32, y: i32),
-    /// `GetTile(x, y)` (NULL off the map)
-    pub tile: fn(map: *mut c_void, x: u32, y: u32) -> *mut c_void,
+    fn update_water(&mut self, x: i32, y: i32);
 }
 
-struct Cpp<'a>(&'a EeGeMapHost);
+/// The map's terrain and its tiles, as the edits see them.
+struct Edit<'a, M> {
+    tiles: &'a mut M,
+    terrain: &'a mut TerrainField,
+}
 
-impl Terrain for Cpp<'_> {
+impl<M: MapTiles> Terrain for Edit<'_, M> {
     fn valid_point(&self, x: u32, y: u32) -> bool {
-        // SAFETY: the map's live mesh
-        unsafe { ee_ge_tm_is_valid(self.0.mesh, x, y, false) }
+        self.terrain.is_valid_point(x, y)
     }
     fn valid_tile(&self, x: u32, y: u32) -> bool {
-        // SAFETY: as above
-        unsafe { ee_ge_tm_is_valid(self.0.mesh, x, y, true) }
+        self.terrain.is_valid_tile(x, y)
     }
     fn z(&self, x: u32, y: u32) -> f32 {
-        // SAFETY: as above; the point exists (the C++ read it alike)
-        unsafe { (*ee_ge_tm_point(self.0.mesh, x, y)).z }
+        self.terrain.z(x, y)
     }
     fn set_z(&mut self, x: u32, y: u32, z: f32) {
-        // SAFETY: as above
-        unsafe { ee_ge_tm_point_edit(self.0.mesh, x, y, 0, 0, z) }
+        self.terrain.set_z(x, y, z)
     }
     fn set_water(&mut self, x: u32, y: u32, water: bool) {
-        // SAFETY: as above
-        unsafe { ee_ge_tm_tile_edit(self.0.mesh, x, y, 5, water as u32) }
+        self.terrain.set_is_water(x, y, water)
     }
     fn vertex_normal(&mut self, x: u32, y: u32) {
-        // SAFETY: as above
-        unsafe { ee_ge_tm_point_edit(self.0.mesh, x, y, 4, 0, 0.0) }
+        self.terrain.compute_vertex_normal(x, y)
     }
     fn shorelines(&mut self, x: u32, y: u32) {
-        // SAFETY: as above
-        unsafe { ee_ge_tm_tile_edit(self.0.mesh, x, y, 7, 0) }
+        self.terrain.compute_shorelines(x, y)
     }
     fn has_tile(&self, x: u32, y: u32) -> bool {
-        (self.0.has_tile)(self.0.map, x, y)
+        self.tiles.has_tile(x, y)
     }
     fn settle_tile(&mut self, x: u32, y: u32, height: f32) {
-        (self.0.settle_tile)(self.0.map, x, y, height)
+        self.tiles.settle_tile(x, y, height)
     }
     fn update_water(&mut self, x: i32, y: i32) {
-        (self.0.update_water)(self.0.map, x, y)
+        self.tiles.update_water(x, y)
     }
 }
 
-/// `RTSMap::Raise` with its four in/out bounds (left, right, top, bottom).
-///
-/// # Safety
-/// The host's map and mesh are live.
+/// `RTSMap::Raise` with its four in/out bounds (left, right, top, bottom) over the map's terrain and tiles.
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn ee_ge_map_raise_bounds(
-    host: &EeGeMapHost,
+pub fn raise_terrain(
+    tiles: &mut impl MapTiles,
+    terrain: &mut TerrainField,
     fields: &mut EeUnitsRtsMapFields,
     bounds: &mut [i32; 4],
     height: f32,
@@ -596,7 +583,7 @@ pub unsafe fn ee_ge_map_raise_bounds(
     edge_slope: f32,
     raise_first: bool,
 ) {
-    raise(&mut Cpp(host), fields, bounds, height, slope, edge_height, edge_slope, raise_first);
+    raise(&mut Edit { tiles, terrain }, fields, bounds, height, slope, edge_height, edge_slope, raise_first);
 }
 
 /// `EEMap::IsAreaOnMap`: the radius's diagonal (`sqrt(r * r * 2.0)` as a float, floored after + 0.5) reaches a tile
@@ -611,7 +598,7 @@ pub fn area_on_map(t: &impl Terrain, x: u32, y: u32, radius: u32) -> bool {
 }
 
 struct ReadMesh<'a, F> {
-    mesh: &'a EeGeTerrainMesh,
+    mesh: &'a TerrainField,
     has_tile: F,
 }
 
@@ -623,7 +610,7 @@ impl<F: Fn(u32, u32) -> bool> Terrain for ReadMesh<'_, F> {
         self.mesh.is_valid_tile(x, y)
     }
     fn z(&self, x: u32, y: u32) -> f32 {
-        self.mesh.point_ref(x, y).z
+        self.mesh.z(x, y)
     }
     fn set_z(&mut self, _: u32, _: u32, _: f32) {}
     fn set_water(&mut self, _: u32, _: u32, _: bool) {}
@@ -637,13 +624,13 @@ impl<F: Fn(u32, u32) -> bool> Terrain for ReadMesh<'_, F> {
 }
 
 /// `RTSMap::GetNumRaisedCorners`.
-pub fn ee_ge_map_raised_corners(mesh: &EeGeTerrainMesh, has_tile: impl Fn(u32, u32) -> bool, x: u32, y: u32) -> i32 {
+pub fn terrain_raised_corners(mesh: &TerrainField, has_tile: impl Fn(u32, u32) -> bool, x: u32, y: u32) -> i32 {
     raised_corners(&ReadMesh { mesh, has_tile }, x, y)
 }
 
 /// `RTSMap::IsTileFlat` (`tile_size` is `mF1955F4`).
-pub fn ee_ge_map_tile_flat(
-    mesh: &EeGeTerrainMesh,
+pub fn terrain_tile_flat(
+    mesh: &TerrainField,
     has_tile: impl Fn(u32, u32) -> bool,
     tile_size: f32,
     x: u32,
@@ -706,7 +693,7 @@ pub fn location_on_line(map: &impl LinePicks, line: &Ge3DLine, hit_water: bool) 
 }
 
 struct ReadLinePicks<'a, F> {
-    mesh: &'a EeGeTerrainMesh,
+    mesh: &'a TerrainField,
     tile: F,
 }
 
@@ -719,28 +706,26 @@ impl<F: Fn(i32, i32) -> usize> LinePicks for ReadLinePicks<'_, F> {
     }
 }
 
-/// `RTSMap::GetTileOnLine`: the tile (null: none) and coordinates when hit.
-pub fn ee_ge_map_tile_on_line(
-    mesh: &EeGeTerrainMesh,
+/// `RTSMap::GetTileOnLine`: the tile (0: none) and coordinates when hit.
+pub fn terrain_tile_on_line(
+    mesh: &TerrainField,
     tile: impl Fn(i32, i32) -> usize,
     line: &Ge3DLine,
     hit_water: bool,
-) -> (*mut c_void, Option<(i32, i32)>) {
-    let (t, at) = tile_on_line(&ReadLinePicks { mesh, tile }, line, hit_water);
-    (std::ptr::with_exposed_provenance_mut(t), at)
+) -> (usize, Option<(i32, i32)>) {
+    tile_on_line(&ReadLinePicks { mesh, tile }, line, hit_water)
 }
 
-/// `RTSMap::GetLocationOnLine`: the tile (null: none) and hit point when hit.
-pub fn ee_ge_map_location_on_line(
-    mesh: &EeGeTerrainMesh,
+/// `RTSMap::GetLocationOnLine`: the tile (0: none) and hit point when hit.
+pub fn terrain_location_on_line(
+    mesh: &TerrainField,
     tile: impl Fn(i32, i32) -> usize,
     line: &Ge3DLine,
     hit_water: bool,
-) -> (*mut c_void, Option<Ge3DPoint>) {
-    let (t, at) = location_on_line(&ReadLinePicks { mesh, tile }, line, hit_water);
-    (std::ptr::with_exposed_provenance_mut(t), at)
+) -> (usize, Option<Ge3DPoint>) {
+    location_on_line(&ReadLinePicks { mesh, tile }, line, hit_water)
 }
 
 #[cfg(test)]
-#[path = "map_raise_tests.rs"]
+#[path = "raise_tests.rs"]
 mod tests;

@@ -107,8 +107,7 @@ struct FfiHost {
 
 impl PlayerSaveHost for FfiHost {
     fn call(&mut self, op: i32, index: u32, io: &mut EeUnitsPlayerSaveIo) -> i32 {
-        // SAFETY: the C++ callback with its own context; io lives for the call
-        unsafe { (self.f)(self.ctx, op, index, io) }
+        (self.f)(crate::units::player_save::SaveCtx::from_ptr(self.ctx), op, index, io)
     }
 }
 

@@ -1,11 +1,9 @@
 //! The POSIX entry point's own work (was Empire Earth.cpp's `main`, EEDataPresent, EEReportMissingData and
 //! EESmokeTest): EE-SIM's argument test, the game's command line from the arguments, the data root's check and
 //! entry, and `--smoke-test` (CI: the window system, a window, the renderer's wgpu device and 30 presented frames
-//! read back, then whether the data root holds the game's data), and the POSIX entry point itself
-//! ([`ee_game_main`]). Built on every platform; only the POSIX entry calls it (Windows' is WinMain, entry.rs).
+//! read back, then whether the data root holds the game's data), and the POSIX entry point itself ([`run`]).
 
-use std::ffi::{c_char, c_int, CStr, CString};
-use std::sync::Mutex;
+use std::ffi::{CStr, CString};
 
 /// The data root's text (`PlatPathGetDataRoot`) and whether it holds the game's data (a `Data\Db` folder).
 fn data_present() -> (bool, String) {
@@ -85,7 +83,7 @@ fn message(text: &str) {
 
 /// EE-SIM's arguments: the count to skip before EESimMain's (1 for `--sim`, 0 for an executable named `ee-sim*`),
 /// or -1 for the game.
-pub fn sim_skip(args: &[&[u8]]) -> c_int {
+pub fn sim_skip(args: &[&[u8]]) -> i32 {
     let name = args.first().copied().unwrap_or(b"");
     let name = name.rsplit(|b| *b == b'/').next().unwrap_or(name);
     let sim_flag = args.len() > 1 && args[1] == b"--sim";
@@ -120,82 +118,46 @@ pub fn start_of(args: &[&[u8]]) -> Start {
     Start::Game(line)
 }
 
-/// The command line the game runs with (kept for the process's life: EERun's argument).
-static LINE: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-
-/// The POSIX `main`'s start after EE-SIM's turn: -1 and the command line in `out_line` to run the game (EERun);
-/// else the exit code (the smoke test's, 3 for no game data, 1 when the data root cannot be entered).
-///
-/// # Safety
-/// `argv` holds `argc` NUL-ended arguments; `out_line` is writable.
-pub unsafe fn ee_gamecpp_posix_start(argc: c_int, argv: *const *const c_char, out_line: *mut *mut c_char) -> c_int {
-    // SAFETY: the caller's arguments
-    let args: Vec<&[u8]> = (0..argc.max(0) as usize)
-        .map(|i| unsafe { *argv.add(i) })
-        .map(|a| if a.is_null() { &b""[..] } else { unsafe { CStr::from_ptr(a) }.to_bytes() })
-        .collect();
-    let line = match start_of(&args) {
-        Start::SmokeTest => return smoke_test(),
+/// The POSIX `main`'s start after EE-SIM's turn: `Ok(command_line)` to run the game (`entry::run`), else `Err(code)`
+/// (the smoke test's exit code, 3 for no game data, 1 when the data root cannot be entered).
+pub fn posix_start(args: &[String]) -> Result<String, i32> {
+    let byte_args: Vec<&[u8]> = args.iter().map(String::as_bytes).collect();
+    let line = match start_of(&byte_args) {
+        Start::SmokeTest => return Err(smoke_test()),
         Start::Game(line) => line,
     };
     let (present, root) = data_present();
     if !present {
         message(&missing_data_text(&root));
-        return 3;
+        return Err(3);
     }
     if sys::PlatPathEnterDataRoot() == 0 {
         message("The game's data directory could not be entered (EE_DATA_ROOT).");
-        return 1;
+        return Err(1);
     }
-    let mut kept = LINE.lock().unwrap_or_else(|e| e.into_inner());
-    *kept = line;
-    kept.push(0);
-    // SAFETY: the caller's out pointer; the buffer lives in a static for the process's life
-    unsafe { *out_line = kept.as_mut_ptr().cast() };
-    -1
-}
-
-/// EE-SIM's argument test for the POSIX `main` (see [`sim_skip`]).
-///
-/// # Safety
-/// `argv` holds `argc` NUL-ended arguments.
-pub unsafe fn ee_gamecpp_posix_sim_skip(argc: c_int, argv: *const *const c_char) -> c_int {
-    // SAFETY: the caller's arguments
-    let args: Vec<&[u8]> = (0..argc.max(0) as usize)
-        .map(|i| unsafe { *argv.add(i) })
-        .map(|a| if a.is_null() { &b""[..] } else { unsafe { CStr::from_ptr(a) }.to_bytes() })
-        .collect();
-    sim_skip(&args)
+    Ok(String::from_utf8_lossy(&line).into_owned())
 }
 
 /// The POSIX entry point (was Empire Earth.cpp's `main`): EE-SIM's run (`ee-aoc --sim ...`, or an executable named
-/// `ee-sim*`), else the game; the arguments' test, the command line, the data root's check and entry and
-/// --smoke-test above. tools/xbuild.py links the game with `main` as this symbol (`--defsym` on Linux, the entry
-/// point `-e` on macOS): a C `main` in the library would clash with the test programs' own (they link it too).
-///
-/// # Safety
-/// `argv` holds `argc` NUL-ended arguments (the C library's).
+/// `ee-sim*`), else the game; the arguments' test, the command line, the data root's check and entry, and
+/// `--smoke-test`.
 #[cfg(unix)]
-pub unsafe fn ee_game_main(argc: c_int, argv: *const *const c_char) -> c_int {
-    let mut argc = argc;
-    // SAFETY: the caller's arguments
-    let skip = unsafe { ee_gamecpp_posix_sim_skip(argc, argv) };
+pub fn run(args: &[String]) -> i32 {
+    let byte_args: Vec<&[u8]> = args.iter().map(String::as_bytes).collect();
+    let skip = sim_skip(&byte_args);
+    let mut game_args = args;
     if skip >= 0 {
-        // SAFETY: as above (skip <= 1 < argc, or 0)
-        let result = unsafe { crate::sim_driver::ffi::sim_main(argc - skip, argv.add(skip as usize)) };
+        let result = crate::sim_driver::ffi::sim_main(&args[skip as usize..]);
         if result != -1 {
             return result;
         }
-        argc = 1; // the simulation's own options are not the game's command line
+        game_args = &args[..1.min(args.len())]; // the simulation's own options are not the game's command line
     }
-    let mut line: *mut c_char = std::ptr::null_mut();
-    // SAFETY: as above
-    let code = unsafe { ee_gamecpp_posix_start(argc, argv, &mut line) };
-    if code >= 0 {
-        return code;
-    }
-    // SAFETY: the command line's static buffer; no module instance on POSIX
-    let result = unsafe { super::entry::ee_gamecpp_entry_run(std::ptr::null_mut(), line) };
+    let line = match posix_start(game_args) {
+        Ok(line) => line,
+        Err(code) => return code,
+    };
+    let result = super::entry::run(&line);
     if ee_base::plat_core::sim::gPlatSimMode.get() != 0 {
         crate::sim_driver::ffi::ee_sim_driver_game_ended(result); // (does not return)
     }
@@ -203,7 +165,7 @@ pub unsafe fn ee_game_main(argc: c_int, argv: *const *const c_char) -> c_int {
 }
 
 #[cfg(not(test))]
-fn smoke_test() -> c_int {
+fn smoke_test() -> i32 {
     use ee_render::gx::abi::*;
     use std::ffi::c_void;
     use sys as gx;
@@ -305,7 +267,7 @@ fn smoke_test() -> c_int {
             );
         }
         plat::PlatWindowSystemStop();
-        c_int::from(failed)
+        i32::from(failed)
     }
 }
 
@@ -331,12 +293,12 @@ pub fn menu_width() -> u32 {
 /// cbindgen:ignore
 #[cfg_attr(windows, export_name = "?EEMenuHeight@@YAKXZ")]
 #[cfg_attr(not(windows), export_name = "_Z12EEMenuHeightv")]
-pub extern "C" fn menu_height() -> u32 {
+pub fn menu_height() -> u32 {
     super::records::settings().mGameWindowHeight.min(768)
 }
 
 #[cfg(test)]
-fn smoke_test() -> c_int {
+fn smoke_test() -> i32 {
     9
 }
 
@@ -380,9 +342,8 @@ mod tests {
 
     #[test]
     fn the_smoke_test_and_no_data() {
-        let args = [c"ee-aoc".as_ptr(), c"--smoke-test".as_ptr()];
-        let mut line = std::ptr::null_mut();
-        assert_eq!(unsafe { ee_gamecpp_posix_start(2, args.as_ptr(), &mut line) }, 9);
-        assert_eq!(unsafe { ee_gamecpp_posix_sim_skip(2, args.as_ptr()) }, -1);
+        let args = ["ee-aoc".to_owned(), "--smoke-test".to_owned()];
+        assert_eq!(posix_start(&args), Err(9));
+        assert_eq!(sim_skip(&[b"ee-aoc", b"--smoke-test"]), -1);
     }
 }

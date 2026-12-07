@@ -9,7 +9,6 @@
 use std::ffi::c_void;
 
 use ee_base::math::types::{Ge3DPoint, GeTransformation};
-use ee_render::ge::tmobj::{ee_ge_tm_is_valid, ee_ge_tm_mesh_z, ee_ge_tm_plane};
 use ee_render::gfx::ffi_manager::EeGfxEffectManager;
 use ee_render::gfx::geffect_table::ee_gfx_geffect_get;
 use ee_render::gfx::tags::{ee_gfx_tag_point, ee_gfx_tags_scale, EeGfxTagList, EeGfxTagPoint};
@@ -27,7 +26,7 @@ const GRAPHIC_EFFECT_LAND_RIPPLE: u32 = 13;
 fn with_unit<R: Default>(obj: u64, f: impl FnOnce(&UnitView<'_>) -> R) -> R {
     // SAFETY: the physics' call runs on the simulation thread inside the C++ caller's hold of the world
     let t = crate::gamecpp::records::world_read();
-    match unsafe { UnitView::of(&t, obj) } {
+    match UnitView::of(&t, obj) {
         Some(u) => f(&u),
         None => R::default(),
     }
@@ -81,25 +80,22 @@ pub fn ee_units_pm_host_edge_plane(which: i32) -> *const f32 {
         2 => 0,
         _ => 1,
     };
-    // SAFETY: the world's live mesh
-    unsafe { ee_ge_tm_plane(rast::world_mesh(), plane) as *const f32 }
+    let plane: *const ee_base::math::types::Ge3DPlane = &rast::world_terrain().planes()[plane];
+    plane.cast()
 }
 
 /// The terrain mesh: its tile at the point's floors is valid (`which` 0: 1.0 or 0.0), its height at the point.
 pub fn ee_units_pm_host_mesh(which: i32, x: f32, y: f32) -> f32 {
-    let mesh = rast::world_mesh();
-    // SAFETY: the world's live mesh
-    unsafe {
-        if which == 0 {
-            let (tx, ty) = (ee_base::math::um::floor_unsigned(x), ee_base::math::um::floor_unsigned(y));
-            if ee_ge_tm_is_valid(mesh, tx as u32, ty as u32, true) {
-                1.0
-            } else {
-                0.0
-            }
+    let terrain = rast::world_terrain();
+    if which == 0 {
+        let (tx, ty) = (ee_base::math::um::floor_unsigned(x), ee_base::math::um::floor_unsigned(y));
+        if terrain.is_valid_tile(tx as u32, ty as u32) {
+            1.0
         } else {
-            ee_ge_tm_mesh_z(mesh, x, y)
+            0.0
         }
+    } else {
+        terrain.mesh_z(x, y)
     }
 }
 

@@ -38,7 +38,7 @@ use ee_render::geval::viewport_ffi::{
 use super::music_io::EeGamecppMusicMembers;
 use super::rast::{
     frame_viewport, game_viewport, mesh_cliff_textures, mesh_visible_row, mesh_visible_rows, rast, rear_clipping,
-    tex_mip_bias, tex_reference, tex_stage, view_rectangle, world_mesh, TexStage,
+    tex_mip_bias, tex_reference, tex_stage, view_rectangle, world_mesh, world_terrain, TexStage,
 };
 use super::records::dop;
 use super::ro_lists::{object_at, object_count, set_object_count, set_unit_count, unit_at, unit_count, with_pools};
@@ -403,6 +403,19 @@ pub fn ee_gamecpp_ro_letterbox(out: bool, frames: u32) {
     }
 }
 
+/// TEST ONLY (the renderer's reference scenes, fixture/scene.rs): the frame clocks restarted at time `now` (the
+/// graphics thread's frozen clock): the grid, water and cloud clocks at 0 and the last frame times at `now`, so the
+/// frames show the same phases whatever the run's history.
+pub fn restart_frame_clocks(now: u32) {
+    *SCENE_LAST.lock().unwrap() = Some(now);
+    *TERRAIN_LAST.lock().unwrap() = Some(now);
+    with_env(|e| {
+        e.water_phase = 0.0;
+        e.cloud_offset = 0.0;
+    });
+    super::globals::set!(gU4E9330, 0.0);
+}
+
 /// EERenderObject::Fn10C036: the grid, water and cloud clocks, the light fade, the letterbox and the view zoom (the
 /// bars cleared, the view band set, the UI's backgrounds shown or hidden), the camera and viewport, and the light
 /// colours on a time-of-day change; once per frame (gB529066).
@@ -518,7 +531,7 @@ pub fn ee_gamecpp_ro_fn10c036(_ro: *mut c_void) {
     }
     if (changed || step.fade_changed) && super::globals::get!(gCameraFollowing) {
         apply_lighting(EeGfxLighting::Terrain);
-        rast().light_terrain(world_mesh());
+        rast().light_terrain(world_mesh(), world_terrain());
     }
     let hidden = h(O::RoHiddenUnitsMode, 0, &[]) as i32;
     with_env(|e| e.show_hidden_units = hidden);
@@ -556,16 +569,24 @@ pub fn ee_gamecpp_ro_fn10e8d1(ro: *mut c_void) {
         unsafe {
             ee_render::ge::tmobj::EeGeTerrainMesh::update_visible_terrain(
                 world_mesh().cast_mut(),
+                world_terrain(),
                 viewport,
                 orthographic(),
             )
         };
         apply_lighting(EeGfxLighting::Terrain);
-        rast().light_terrain(world_mesh());
+        rast().light_terrain(world_mesh(), world_terrain());
     }
     if !super::globals::get!(gCameraFollowing) || elapsed >= 100 {
         let following = super::globals::get!(gCameraFollowing);
-        rast().transform_to_camera(world_mesh(), viewport, elapsed as f32 / 1000.0, following, orthographic());
+        rast().transform_to_camera(
+            world_mesh(),
+            world_terrain(),
+            viewport,
+            elapsed as f32 / 1000.0,
+            following,
+            orthographic(),
+        );
         *TERRAIN_LAST.lock().unwrap() = Some(now);
     }
     super::globals::set!(gCameraFollowing, true);
@@ -718,8 +739,7 @@ fn apply_lighting(kind: EeGfxLighting) {
 /// # Safety
 /// `location` is a readable point (three floats).
 pub unsafe fn ee_gamecpp_ro_fog_factor(location: *const f32, fog: u32) -> f32 {
-    // SAFETY: the function's contract
-    let p = unsafe { *(location as *const Ge3DPoint) };
+    let p = *(location as *const Ge3DPoint);
     super::picker::fog_factor(p, fog as u32)
 }
 
@@ -736,16 +756,13 @@ pub fn ee_gamecpp_ro_depth_range(near_z: f32, far_z: f32) {
 /// # Safety
 /// The pointers are valid (`point` three floats).
 pub unsafe fn ee_gamecpp_ro_screen_point(point: *const f32, x: *mut f32, y: *mut f32) {
-    // SAFETY: the frame's viewport, the function's contract
-    unsafe {
-        let out = ee_render::gfx::ffi::ee_gfx_units_screen_point(
-            &*super::rast::frame_viewport(),
-            orthographic(),
-            *(point as *const Ge3DPoint),
-        );
-        *x = out.x;
-        *y = out.y;
-    }
+    let out = ee_render::gfx::ffi::ee_gfx_units_screen_point(
+        &*super::rast::frame_viewport(),
+        orthographic(),
+        *(point as *const Ge3DPoint),
+    );
+    *x = out.x;
+    *y = out.y;
 }
 
 /// The raster table's draw_text (EEE3DGoal::DrawPass3, 0xf13db): centred transparent Tahoma 10 at a point, clipped
@@ -1722,6 +1739,16 @@ mod tests {
         assert_eq!(t.m[3], [0.0, 0.0, 0.0, 1.0]);
         assert_eq!(t.m[0][0], 1.0);
         assert_eq!(t.m[1][1], 1.0);
+    }
+
+    #[test]
+    fn a_pooled_render_unit_and_its_head_lead_back_to_each_other() {
+        // the fills take the pool's render unit (`unit_at`), write its head and file the unit itself in the maps
+        // (units_lists.rs indexes them by the unit's stride); list_unit goes back from the head
+        let (first, unit) = (unit_at(0), unit_at(3));
+        assert_eq!(unit as usize - first as usize, 3 * size_of::<EeGfxListUnit>());
+        let head = unit.wrapping_byte_add(offset_of!(EeGfxListUnit, head)).cast::<EeGfxFillUnit>();
+        assert!(core::ptr::eq(list_unit(head), unit));
     }
 
     #[test]

@@ -45,6 +45,32 @@ pub(crate) fn set_broadcast(socket: PlatSocket, broadcast: bool) -> bool {
     with_socket(socket, |s| s.set_broadcast(broadcast)) != 0
 }
 
+pub(crate) fn set_linger(socket: PlatSocket, on: bool, seconds: i32) -> bool {
+    let linger = on.then(|| Duration::from_secs(seconds.max(0) as u64));
+    with_socket(socket, |s| s.set_linger(linger)) != 0
+}
+
+pub(crate) fn set_reuse_address(socket: PlatSocket, reuse: bool) -> bool {
+    with_socket(socket, |s| s.set_reuse_address(reuse)) != 0
+}
+
+pub(crate) fn set_no_delay(socket: PlatSocket, no_delay: bool) -> bool {
+    with_socket(socket, |s| s.set_tcp_nodelay(no_delay)) != 0
+}
+
+pub(crate) fn get_error(socket: PlatSocket) -> u32 {
+    let mut pending = None;
+    let ok = with_socket(socket, |s| {
+        pending = s.take_error()?;
+        Ok(())
+    });
+    if ok == 0 {
+        // SAFETY: reads thread-local socket error state.
+        return unsafe { PlatSocketLastError() };
+    }
+    pending.map_or(0, |error| winsock_of(&error))
+}
+
 pub unsafe fn PlatSocketSetNonBlocking(socket: PlatSocket, non_blocking: i32) -> i32 {
     i32::from(set_non_blocking(socket, non_blocking != 0))
 }
@@ -54,29 +80,20 @@ pub unsafe fn PlatSocketSetBroadcast(socket: PlatSocket, broadcast: i32) -> i32 
 }
 
 pub unsafe fn PlatSocketSetLinger(socket: PlatSocket, on: i32, seconds: i32) -> i32 {
-    let linger = (on != 0).then(|| Duration::from_secs(seconds.max(0) as u64));
-    with_socket(socket, |s| s.set_linger(linger))
+    i32::from(set_linger(socket, on != 0, seconds))
 }
 
 pub unsafe fn PlatSocketSetReuseAddress(socket: PlatSocket, reuse: i32) -> i32 {
-    with_socket(socket, |s| s.set_reuse_address(reuse != 0))
+    i32::from(set_reuse_address(socket, reuse != 0))
 }
 
 pub unsafe fn PlatSocketSetNoDelay(socket: PlatSocket, no_delay: i32) -> i32 {
-    with_socket(socket, |s| s.set_tcp_nodelay(no_delay != 0))
+    i32::from(set_no_delay(socket, no_delay != 0))
 }
 
 /// `SO_ERROR`, in Winsock's numbering (0: none). A failed query gives the query's error.
 pub unsafe fn PlatSocketGetError(socket: PlatSocket) -> u32 {
-    let mut pending = None;
-    let ok = with_socket(socket, |s| {
-        pending = s.take_error()?;
-        Ok(())
-    });
-    if ok == 0 {
-        return PlatSocketLastError();
-    }
-    pending.map_or(0, |error| winsock_of(&error))
+    get_error(socket)
 }
 
 /// Copies `text` and its terminator into `out` -> false when it does not fit.

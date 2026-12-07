@@ -1,5 +1,5 @@
 //! TEST ONLY: TSGT, the tile sight's capture record (ee/EESightCapture.h; tools/sim_capture.py; was
-//! Map/EESightCapture.cpp's `EESightScope`), over the world views and the terrain mesh's Rust object.
+//! Map/EESightCapture.cpp's `EESightScope`), over the world views and the map's terrain.
 //!
 //! Every sight function opens a scope ([`ee_app_sight_enter`]); when the outermost one on the thread returns
 //! ([`ee_app_sight_leave`]), one record holds its kind, the player, its arguments, the tile range it can reach and an
@@ -11,8 +11,8 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 
-use ee_render::ge::tmobj::{ee_ge_tm_is_valid, ee_ge_tm_tile, EeGeTerrainMesh};
 use ee_sim::app::capture;
+use ee_sim::terrain::TerrainField;
 use ee_sim::world::{MapView, PlayerView, TileView};
 
 use crate::app::map_capture::{tag, Fnv, Payload};
@@ -75,7 +75,7 @@ fn tile_words(h: &mut Fnv, tile: TileView, words: usize) {
 }
 
 /// `RectHash`: every tile of the rectangle (clipped to the map), in row order
-fn rect_hash(map: MapView, mesh: *const EeGeTerrainMesh, rect: [i64; 4]) -> (u64, u32) {
+fn rect_hash(map: MapView, terrain: &TerrainField, rect: [i64; 4]) -> (u64, u32) {
     let mut h = Fnv::default();
     let mut tiles = 0u32;
     let size = map.size();
@@ -100,13 +100,10 @@ fn rect_hash(map: MapView, mesh: *const EeGeTerrainMesh, rect: [i64; 4]) -> (u64
             };
             tile_words(&mut h, tile, words);
             let (cx, cy) = (x as i32 as u32, y as i32 as u32);
-            // SAFETY: the map's live mesh, a cell it checks
-            unsafe {
-                if ee_ge_tm_is_valid(mesh, cx, cy, true) {
-                    h.u16((*ee_ge_tm_tile(mesh, cx, cy)).reference_count);
-                } else {
-                    h.u32(0xfffffff2);
-                }
+            if terrain.is_valid_tile(cx, cy) {
+                h.u16(terrain.tile(cx, cy).reference_count);
+            } else {
+                h.u32(0xfffffff2);
             }
         }
     }
@@ -128,12 +125,12 @@ pub fn ee_app_sight_leave(outer: bool) -> bool {
     outer && capture::ee_app_capture_active()
 }
 
-/// The outermost scope's TSGT record. `map` is the world's `EEMap` and `mesh` its mesh; `player` the
+/// The outermost scope's TSGT record. `map` is the world's `EEMap` and `terrain` its terrain; `player` the
 /// `EEPlayer*` (0: none), `tile` the tile's `RTSTile*` (0: none) and `tile_index` its place in the map's tile array
 /// (-1: not one of them); `args` the five float arguments.
 ///
 /// # Safety
-/// The caller holds the world; `map`, `mesh`, `player` and `tile` are live (or 0); `args` points to 5 floats.
+/// The caller holds the world; `map`, `player` and `tile` are live (or 0); `args` points to 5 floats.
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn ee_app_sight_record(
     shape: u32,
@@ -146,18 +143,15 @@ pub unsafe fn ee_app_sight_record(
     value: u32,
     args: *const f32,
     map: u64,
-    mesh: *const EeGeTerrainMesh,
+    terrain: &TerrainField,
 ) {
-    // SAFETY: the caller's contract
-    let args = unsafe { *(args as *const [f32; 5]) };
-    // SAFETY: the caller holds the world
+    let args = *(args as *const [f32; 5]);
     let token = crate::gamecpp::records::world_read();
-    let Some(map) = (unsafe { MapView::of(&token, map) }) else { return };
+    let Some(map) = MapView::of(&token, map) else { return };
     let rect = rect(shape, kind, &args);
     let (hash, tiles, index) = if tile != 0 || kind <= SIGHT_PLAYER_REMOVE_OWN {
         let mut h = Fnv::default();
-        // SAFETY: the caller's live tile (or 0)
-        match unsafe { TileView::of(&token, tile) }.filter(|t| t.has_visibility()) {
+        match TileView::of(&token, tile).filter(|t| t.has_visibility()) {
             Some(t) => {
                 tile_words(&mut h, t, map.visibility_words());
                 (h.0, 1, tile_index)
@@ -165,11 +159,10 @@ pub unsafe fn ee_app_sight_record(
             None => (h.0, 0, tile_index),
         }
     } else {
-        let (h, n) = rect_hash(map, mesh, rect);
+        let (h, n) = rect_hash(map, terrain, rect);
         (h, n, -1)
     };
-    // SAFETY: the caller's live player (or 0)
-    let player = unsafe { PlayerView::of(&token, player) }.map_or(0xffffffff, |p| p.id() as u32);
+    let player = PlayerView::of(&token, player).map_or(0xffffffff, |p| p.id() as u32);
     let mut r = Payload::default();
     r.u32(kind).u32(player).u32(value as u32).i32(index as i32).i32(tile_x as i32).i32(tile_y as i32);
     for a in args {

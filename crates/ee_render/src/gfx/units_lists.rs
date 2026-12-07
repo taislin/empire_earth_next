@@ -111,7 +111,7 @@ fn unit_record<'a>(t: &WorldRead, unit: &'a EeGfxListUnit) -> EeGfxRenderUnit<'a
         r.drawn2 = object_fields(object2).mIsDrawn;
     }
     // SAFETY: the render unit's live class
-    if let Some(class) = unsafe { ClassView::of(t, u.info) } {
+    if let Some(class) = ClassView::of(t, u.info) {
         r.inner_collision_sphere = class.inner_collision_sphere();
         r.air = class.domains() & MOVEMENT_AIR != 0;
     }
@@ -183,7 +183,7 @@ fn pool_or_none(entry: *const c_void, pool: usize, stride: usize) -> i32 {
 /// The frame's pointers are live (the fill's lists, under the world's read lock); `scene`'s viewport valid.
 pub unsafe fn draw_lists(mut raster: &EeGfxRaster, f: &EeGfxRfilFrame, s: EeGfxUnitsScene<'_>, labels: bool) {
     // SAFETY: inside the graphics thread's fill, the world's read lock held
-    let t = unsafe { WorldRead::begin() };
+    let t = { WorldRead::begin() };
     let (units_pool, unit_stride) = (f.units as usize, std::mem::size_of::<EeGfxListUnit>());
     let (shadows_pool, shadow_stride) = (f.shadows as usize, std::mem::size_of::<EeGfxFillObject>());
     // SAFETY: the caller's contract
@@ -214,7 +214,7 @@ pub unsafe fn draw_lists(mut raster: &EeGfxRaster, f: &EeGfxRfilFrame, s: EeGfxU
                 grid_size: u.grid_size as i32,
                 can_place: u.can_place,
                 // SAFETY: the record's live class
-                land_building: unsafe { ClassView::of(&t, u.info) }.is_some_and(|c| c.land_building()),
+                land_building: { ClassView::of(&t, u.info) }.is_some_and(|c| c.land_building()),
             }
         })
         .collect();

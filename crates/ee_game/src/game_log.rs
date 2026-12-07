@@ -56,32 +56,23 @@ pub fn text_mode(text: &str) -> std::borrow::Cow<'_, str> {
 
 /// The log wanted (the settings' game log on, not EE-SIM) -> the data root.
 fn wanted() -> Option<String> {
-    let settings = gobj::prefs() + gobj::PREFS_SETTINGS;
-    // SAFETY: the settings' plain members, read at once
-    let on = unsafe { (*(settings as *const crate::app::settings::EeAppSettingsFields)).mGameLog } != 0;
+    let on = gobj::with_pref(|s| s.mGameLog != 0);
     if !on || ee_base::plat_core::sim::gPlatSimMode.get() != 0 {
         return None;
     }
-    let mut root = [0 as c_char; 1024];
+    let mut root = [0u8; 1024];
     // SAFETY: the buffer and its size
-    if unsafe { ee_base::plat_core::path::PlatPathGetDataRoot(root.as_mut_ptr(), root.len() as u32) } == 0 {
+    if unsafe { ee_base::plat_core::path::PlatPathGetDataRoot(root.as_mut_ptr().cast(), root.len() as u32) } == 0 {
         return None;
     }
-    // SAFETY: NUL ended
-    Some(unsafe { std::ffi::CStr::from_ptr(root.as_ptr()) }.to_string_lossy().into_owned())
+    let text = std::ffi::CStr::from_bytes_until_nul(&root).ok()?;
+    Some(text.to_string_lossy().into_owned())
 }
 
 /// A path in the game's form (the data root's drive form on POSIX too) as the system's.
 fn native(path: &str) -> Option<std::path::PathBuf> {
-    let c = std::ffi::CString::new(path).ok()?;
-    let mut out = [0 as c_char; 1024];
-    // SAFETY: a NUL-ended path, the buffer and its size
-    if unsafe { ee_base::plat_core::path::PlatPathToNative(c.as_ptr(), out.as_mut_ptr(), out.len() as u32) } == 0 {
-        return None;
-    }
-    // SAFETY: NUL ended
-    let n = unsafe { std::ffi::CStr::from_ptr(out.as_ptr()) }.to_string_lossy().into_owned();
-    Some(n.into())
+    let resolved = ee_base::plat_core::path::resolve_path(path.as_bytes())?;
+    Some(String::from_utf8_lossy(&resolved).into_owned().into())
 }
 
 static FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
@@ -217,9 +208,7 @@ fn open(l: &mut Log) {
     if let Some(d) = native(&dir) {
         let _ = std::fs::create_dir(d);
     }
-    let mut now = ee_base::plat_core::time::PlatDateTime::default();
-    // SAFETY: a live out value
-    unsafe { ee_base::plat_core::time::PlatGetLocalTime(&mut now) };
+    let now = ee_base::plat_core::time::local_time();
     let path = format!("{dir}{}", file_name(&now));
     let opened = native(&path)
         .ok_or_else(|| "not a path".to_string())
@@ -244,8 +233,7 @@ fn open(l: &mut Log) {
     let t = crate::gamecpp::records::world_read();
     let Some(world) = WorldView::global(&t) else { return };
     let lobby = crate::gamecpp::records::lobby_options_ptr();
-    // SAFETY: the lobby options' plain members, copied
-    let o = unsafe { *(lobby as *const crate::app::game_options::EeAppOptionsFields) };
+    let o = *crate::gamecpp::records::lobby_options();
     write(&format!(
         "EE-GAME 0 p0 start map={} size={} difficulty={} players={}\n",
         narrow(&wide_text(lobby + gobj::OPT_MAP_TYPE)),
@@ -269,7 +257,7 @@ fn open(l: &mut Log) {
         let engine = if ai != 0 {
             String::from_utf8_lossy(&ee_sim::ai::next_game::engine_name(core::ptr::with_exposed_provenance_mut::<
                 std::ffi::c_void,
-            >(ai as usize)))
+            >(ai)))
             .into_owned()
         } else {
             "-".to_string()
@@ -517,6 +505,12 @@ pub fn ee_game_log_tick(time: u32) {
     }
 }
 
+/// Safe whole-line game log writer (its newline included).
+pub fn log_line_bytes(text: &[u8]) {
+    let _l = log();
+    write(&String::from_utf8_lossy(text));
+}
+
 /// `EEGameLogLine`: a whole line, its new line included (the AI trace).
 ///
 /// # Safety
@@ -525,10 +519,7 @@ pub unsafe fn ee_game_log_line(text: *const c_char) {
     if text.is_null() {
         return;
     }
-    let _l = log();
-    // SAFETY: the contract
-    let text = unsafe { std::ffi::CStr::from_ptr(text) }.to_string_lossy();
-    write(&text);
+    log_line_bytes(std::ffi::CStr::from_ptr(text).to_bytes());
 }
 
 /// The game log's human orders and selections' host (TEST ONLY; ee_sim units order_log.rs; was EEPhysics.cpp's): a
@@ -536,22 +527,12 @@ pub unsafe fn ee_game_log_line(text: *const c_char) {
 /// written (2).
 pub fn ee_units_order_log_host(op: u8, key: i64, text: &mut [u8]) -> usize {
     if op == 2 {
-        if text.contains(&0) {
-            // SAFETY: verified NUL-terminated within `text`
-            unsafe { ee_game_log_line(text.as_ptr() as *const c_char) };
+        if let Some(end) = text.iter().position(|&b| b == 0) {
+            log_line_bytes(&text[..end]);
         }
         return 0;
     }
     ee_sim::ai::names_db::name_copy(op, key, text)
-}
-
-/// `void EEGameLogIncome(EEPlayer*, long, long)` itself, under its C++ symbol (ee/EEPlayer.h's inline AddResource
-/// calls it; game core 24: was EEGameLog.cpp's forwarder): [`ee_game_log_income`].
-/// cbindgen:ignore
-#[cfg_attr(windows, export_name = "?EEGameLogIncome@@YAXPEAVEEPlayer@@JJ@Z")]
-#[cfg_attr(not(windows), export_name = "_Z15EEGameLogIncomeP8EEPlayerll")]
-pub extern "C" fn ee_game_log_income_cpp(player: *mut std::ffi::c_void, resource: i32, amount: i32) {
-    ee_game_log_income(player as usize as u64, resource, amount);
 }
 
 /// `EEGameLogIncome`: EEPlayer::AddResource's amount for `player` (NULL: none).
@@ -573,7 +554,7 @@ pub fn ee_game_log_unit_lost(player: u64, unit: u64) {
     // SAFETY: the caller's live player and unit (the physics thread)
     let t = crate::gamecpp::records::world_read();
     // SAFETY: as above
-    let (Some(p), Some(u)) = (unsafe { PlayerView::of(&t, player) }, unsafe { UnitView::of(&t, unit) }) else {
+    let (Some(p), Some(u)) = ({ PlayerView::of(&t, player) }, { UnitView::of(&t, unit) }) else {
         return;
     };
     let Some(kind) = Kind::of(&u) else { return };
@@ -605,8 +586,7 @@ pub unsafe fn ee_game_log_chat(player: u32, text: *const c_char) {
     if !OPEN.load(Ordering::SeqCst) || text.is_null() {
         return;
     }
-    // SAFETY: the contract
-    let text = unsafe { std::ffi::CStr::from_ptr(text) }.to_string_lossy().replace(['\n', '\r'], " ");
+    let text = std::ffi::CStr::from_ptr(text).to_string_lossy().replace(['\n', '\r'], " ");
     write(&format!("EE-GAME {} p{player} chat text={text}\n", physics().0));
 }
 

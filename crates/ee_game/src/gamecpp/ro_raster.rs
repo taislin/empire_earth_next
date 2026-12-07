@@ -182,7 +182,7 @@ fn opacity_physical_frame(_: *mut c_void, complex: u64) -> u32 {
     h(O::RrPhysicalFrame, complex as P, &[]) as u32
 }
 fn opacity_mesh_z(_: *mut c_void, x: f32, y: f32) -> f32 {
-    super::rast::mesh_z(super::rast::world_mesh(), x, y)
+    super::rast::world_terrain().mesh_z(x, y)
 }
 
 /// EERenderObject::GetUnitOpacity: a unit's opacity this frame (see-through modes, its own fade, buildings fading in

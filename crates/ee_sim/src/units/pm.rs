@@ -325,17 +325,20 @@ pub trait PmHost {
 
 // ---- the records, read and written in place
 
+pub(crate) fn cx_mut<'a>(u: EeUnitsPmUnit) -> &'a mut crate::world::unit_fields::EeUnitsComplexUnitFields {
+    // SAFETY: the unit's records are valid for the call (the C++ object lives across it)
+    unsafe { &mut *u.cx }
+}
+
 macro_rules! rd {
     ($u:expr, $f:ident) => {
-        // SAFETY: the unit's records are valid for the call (the C++ object lives across it)
-        unsafe { (*$u.cx).$f }
+        crate::units::pm::cx_mut($u).$f
     };
 }
 macro_rules! wr {
     ($u:expr, $f:ident, $v:expr) => {{
         let value = $v;
-        // SAFETY: as rd!
-        unsafe { (*$u.cx).$f = value }
+        crate::units::pm::cx_mut($u).$f = value
     }};
 }
 /// a `bool` member read as its byte (a byte other than 0 or 1 is a C++ `true`)

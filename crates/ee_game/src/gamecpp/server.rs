@@ -88,7 +88,7 @@ fn member(f: P, which: i64, index: i64, set: bool, v: i64) -> i64 {
     let comms = session_objs::frame_server(f);
     if server_member(which, || session_objs::with_frame(f, |fr| fr.server)) {
         // SAFETY: the server's plain tail, no C++ call while used
-        let t = unsafe { &mut *crate::gamecpp::records::server_fields(comms) };
+        let t = crate::gamecpp::records::server_mut(comms);
         match which {
             EE_NETMSG_SESS_SELF_VOTED => {
                 if set && index < 0 {
@@ -111,7 +111,7 @@ fn member(f: P, which: i64, index: i64, set: bool, v: i64) -> i64 {
         }
     } else {
         // SAFETY: the client's plain tail, no C++ call while used
-        let t = unsafe { &mut *crate::gamecpp::records::client_fields(comms) };
+        let t = crate::gamecpp::records::client_mut(comms);
         match which {
             EE_NETMSG_SESS_SELF_HAS_LEFT => rw_bool(&mut t.mHasLeftGame, set, v),
             EE_NETMSG_SESS_SELF_MIGRATING => rw_bool(&mut t.mIsMigrating, set, v),
@@ -307,7 +307,7 @@ fn reg(f: P, v: &[i64; 8]) -> i64 {
         EE_NETMSG_SESS_REG_STORE_OPTIONS | EE_NETMSG_SESS_REG_STORE_LOBBY => sd::player_copy(sd::lobby_player(x), r),
         EE_NETMSG_SESS_REG_GET | EE_NETMSG_SESS_REG_SET => {
             // SAFETY: the register's plain members (EEGameOptionsPlayer's base), no C++ call while held
-            let fields = unsafe { &mut *super::records::opt_player_fields(r) };
+            let fields = super::records::opt_player_mut(r);
             return player_field(fields, x, kind == EE_NETMSG_SESS_REG_SET, v[3]);
         }
         EE_NETMSG_SESS_REG_NAME_CLEAR => wstr::assign(name(r), b""),
@@ -581,7 +581,7 @@ fn ui(f: P, v: &[i64; 8]) -> i64 {
         }
         _ => {
             // SAFETY: the register's plain members
-            let player = unsafe { &*super::records::opt_player_fields(session_objs::register(f, v[2])) };
+            let player = &*super::records::opt_player_mut(session_objs::register(f, v[2]));
             ee_gamecpp_client_slot_update(v[1] as u8, player);
         }
     }

@@ -921,29 +921,22 @@ impl<H: Host> Tcp<H> {
             return code;
         }
         let mut found: Vec<DetectedGame> = Vec::new();
-        let deadline = self.host.time_ms().wrapping_add(1000);
-        while deadline > self.host.time_ms() {
-            let mut buffer = [0u8; 0x200];
-            let mut from = SockAddr::default();
-            let count = self.host.recv_from(receive_socket, &mut buffer, &mut from);
-            if count > 0 {
-                let key = buffer[0];
-                self.encipher(&mut buffer[1..count as usize], key);
-            }
-            if count == ANNOUNCEMENT_PACKET_SIZE as i32 && buffer[1] == ANNOUNCEMENT_PACKET_TYPE {
+        self.host.collect_datagrams(receive_socket, 1000, &mut |packet, from| {
+            let key = packet[0];
+            self.encipher(&mut packet[1..], key);
+            if packet.len() == ANNOUNCEMENT_PACKET_SIZE && packet[1] == ANNOUNCEMENT_PACKET_TYPE {
                 let ip = self.host.format_ipv4(from.address);
                 if found.iter().all(|g| g.name != ip) {
                     found.push(DetectedGame {
                         name: ip,
-                        host: c_field(&buffer[2..2 + NAME_FIELD]).to_vec(),
-                        address: c_field(&buffer[0x43..0x43 + ADDRESS_FIELD]).to_vec(),
+                        host: c_field(&packet[2..2 + NAME_FIELD]).to_vec(),
+                        address: c_field(&packet[0x43..0x43 + ADDRESS_FIELD]).to_vec(),
                         stream_address: SockAddr::default(),
                         datagram_address: from,
                     });
                 }
             }
-            self.host.sleep_ms(1);
-        }
+        });
         *self.detected.lock().expect("no panics while locked") = found;
         self.host.close(receive_socket);
         OK

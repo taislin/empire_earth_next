@@ -72,15 +72,7 @@ fn class_stats(player: i64, class: i64) -> u64 {
 fn set_class_media(player: i64, class: i64, slot: usize, value: i64) -> i64 {
     let up = class_stats(player, class);
     if up != 0 {
-        // SAFETY: `up` is a live upgrade record from `class_stats`
-        unsafe {
-            (crate::host::game().ee_units_upgrade_call)(
-                UPGRADE_MEDIA_SET,
-                core::ptr::with_exposed_provenance_mut(up as usize),
-                slot as i32,
-                ptr(value),
-            );
-        }
+        (crate::host::game().ee_units_upgrade_call)(UPGRADE_MEDIA_SET, [up, value as u64], slot as i32);
     }
     0
 }
@@ -238,7 +230,7 @@ pub fn event(op: u32, a: &[i64; 4]) -> Option<i64> {
             }
             EE_SCENARIO_EV_UNIT_SET => crate::app::unit_sets::ee_unit_sets_get(a[0] as u32 as usize) as usize as i64,
             EE_SCENARIO_EV_COPY_LEVELS => {
-                (crate::host::game().ee_units_upgrade_call)(UPGRADE_COPY_LEVELS, ptr(a[0]), 0, ptr(a[1]));
+                (crate::host::game().ee_units_upgrade_call)(UPGRADE_COPY_LEVELS, [a[0] as u64, a[1] as u64], 0);
                 0
             }
             EE_SCENARIO_EV_REPLACE_QUEUED => {
@@ -348,9 +340,8 @@ pub fn event(op: u32, a: &[i64; 4]) -> Option<i64> {
                 let mut name = ee_base::ustring::EeUWideStringObj::from_bytes(&kept);
                 (crate::host::game().ee_units_upgrade_call)(
                     UPGRADE_SET_NAME,
-                    ptr(a[0]),
+                    [a[0] as u64, core::ptr::from_mut(&mut name) as usize as u64],
                     0,
-                    core::ptr::from_mut(&mut name).cast(),
                 );
                 name.free();
                 0
@@ -362,15 +353,21 @@ pub fn event(op: u32, a: &[i64; 4]) -> Option<i64> {
                 core::ptr::with_exposed_provenance_mut(a[1] as usize),
             ) as i64,
             EE_SCENARIO_EV_EFFECTS_READ => {
-                read(a[0], core::ptr::with_exposed_provenance_mut(a[1] as usize), a[2] as u32)
+                let out = core::slice::from_raw_parts_mut(
+                    core::ptr::with_exposed_provenance_mut::<u8>(a[1] as usize),
+                    a[2] as u32 as usize,
+                );
+                read(a[0], out)
             }
             EE_SCENARIO_EV_READ_NAME => {
                 let mut name = [0u8; 100];
-                read(a[0], name.as_mut_ptr(), 100)
+                read(a[0], &mut name)
             }
             EE_SCENARIO_EV_READ_EFFECTS => {
                 let e = &*core::ptr::with_exposed_provenance::<EeScenarioEvent>(a[1] as usize);
-                read(a[0], e.mEffects.cast(), e.mNumEffects.wrapping_mul(4))
+                let out =
+                    core::slice::from_raw_parts_mut(e.mEffects.cast::<u8>(), e.mNumEffects.wrapping_mul(4) as usize);
+                read(a[0], out)
             }
             _ => return None,
         })
@@ -378,50 +375,38 @@ pub fn event(op: u32, a: &[i64; 4]) -> Option<i64> {
 }
 
 /// File `file`'s `Read(char*, length, read)` (its virtual) into `out`: the status.
-///
-/// # Safety
-/// `file` a live `FSFile`, `out` `length` bytes.
-unsafe fn read(file: i64, out: *mut u8, length: u32) -> i64 {
-    let n = length as usize;
-    let mut buf = vec![0u8; n];
-    let (status, got) = ee_base::fs::cppfile::CppFile(ptr(file)).read_text(&mut buf);
-    // SAFETY: the caller's contract
-    unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), out, (got as usize).min(n)) };
-    status as i64
+fn read(file: i64, out: &mut [u8]) -> i64 {
+    ee_base::fs::cppfile::CppFile(ptr(file)).read_text(out).0 as i64
+}
+
+fn with_stats_mut(
+    upgrade: u64,
+    f: impl FnOnce(
+        &crate::world::view::WorldRead,
+        &mut crate::world::stats_fields::EeUnitsUnitClassUpgradeFields,
+        crate::world::view::ClassView<'_>,
+    ),
+) {
+    let t = crate::world::view::WorldRead::begin();
+    let Some(s) = crate::world::view::StatsView::of(&t, upgrade) else { return };
+    let Some(class) = s.class() else { return };
+    // SAFETY: a live upgrade (the C++ statement's) and its class
+    f(&t, unsafe { &mut *s.fields().ptr().cast_mut() }, class);
 }
 
 /// `upgrade->SetRange(value)`: `ee_units_upgrade_set_range(upgrade, upgrade->mUnitClass,
 /// upgrade->mUnitClass->mProjectileClass, value)` on the records (the class attribute's and the event's statement).
 pub fn set_range(upgrade: u64, value: f32) {
-    use crate::world::view::{ClassView, StatsView};
-    // SAFETY: a live upgrade (the C++ statement's), its class and projectile class
-    unsafe {
-        let t = crate::world::view::WorldRead::begin();
-        let Some(s) = StatsView::of(&t, upgrade) else { return };
-        let Some(class) = s.class() else { return };
+    with_stats_mut(upgrade, |t, fields, class| {
         let own = class.fields().get();
-        let projectile = ClassView::of(&t, class.projectile_class_handle());
-        crate::units::improve::ee_units_upgrade_set_range(
-            &mut *s.fields().ptr().cast_mut(),
-            own,
-            projectile.map(|k| k.fields().get()),
-            value,
-        );
-    }
+        let projectile = crate::world::view::ClassView::of(t, class.projectile_class_handle());
+        crate::units::improve::ee_units_upgrade_set_range(fields, own, projectile.map(|k| k.fields().get()), value);
+    });
 }
 
 /// `upgrade->SetMaxVelocity(value)`: `ee_units_upgrade_set_max_velocity(upgrade, upgrade->mUnitClass, value)`.
 pub fn set_max_velocity(upgrade: u64, value: f32) {
-    use crate::world::view::StatsView;
-    // SAFETY: a live upgrade (the C++ statement's) and its class
-    unsafe {
-        let t = crate::world::view::WorldRead::begin();
-        let Some(s) = StatsView::of(&t, upgrade) else { return };
-        let Some(class) = s.class() else { return };
-        crate::units::stats::ee_units_upgrade_set_max_velocity(
-            &mut *s.fields().ptr().cast_mut(),
-            class.fields().get(),
-            value,
-        );
-    }
+    with_stats_mut(upgrade, |_t, fields, class| {
+        crate::units::stats::ee_units_upgrade_set_max_velocity(fields, class.fields().get(), value);
+    });
 }

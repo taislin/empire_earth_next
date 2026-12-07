@@ -385,6 +385,9 @@ pub fn draw<B: Backend, P: Platform>(
     });
 
     gx.begin_pass(target, depth);
+    if depth.is_some() {
+        gx.scene_target = Some(target);
+    }
     let v = device.viewport;
     let (target_width, target_height) = (gx.s(target).width as f32, gx.s(target).height as f32);
     let mut x = (v.dwX as f32).min(target_width);

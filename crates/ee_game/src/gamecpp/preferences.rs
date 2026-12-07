@@ -254,6 +254,7 @@ pub fn ee_gamecpp_prefs_apply_port(settings: *mut c_void) {
     sys::frame_limit(s.mFrameRateLimit);
     sys::texture_filtering(s.mTextureFiltering as _);
     sys::brightness(s.mBrightness as f32 / 100.0f32);
+    sys::render_engine(ee_render::renderer::Engine::from_index(s.mRenderEngine));
     sys::master_volume(s.mMasterVolume as f32 / 100.0f32);
     sys::output_device(s.mAudioDevice.as_ptr());
 }
@@ -382,6 +383,15 @@ mod sys {
     pub fn brightness(gamma: f32) {
         gx_set_brightness(gamma)
     }
+    /// `render.engine` (docs/progress/renderer-simplification-plan.md), and `EE_RENDER_STATS=<n>`: the renderer's
+    /// stats line every n frames
+    pub fn render_engine(engine: ee_render::renderer::Engine) {
+        let every = std::env::var("EE_RENDER_STATS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        ee_render::gx::ffi::with_renderer(|r| {
+            r.set_engine(engine);
+            r.set_stats_every(every);
+        });
+    }
     pub fn master_volume(volume: f32) {
         ee_audio::mixer::ffi::SPIMSetMasterVolume(volume)
     }
@@ -411,6 +421,9 @@ mod sys {
         panic!("no renderer in the tests")
     }
     pub fn brightness(_: f32) {
+        panic!("no renderer in the tests")
+    }
+    pub fn render_engine(_: ee_render::renderer::Engine) {
         panic!("no renderer in the tests")
     }
     pub fn master_volume(_: f32) {

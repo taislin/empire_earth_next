@@ -136,9 +136,6 @@ mod sys {
     pub(crate) use ee_sim::units::uck_dispatch::game::ee_units_uck_dispatch;
     pub(crate) use ee_sim::units::uu_fill::game::ee_units_lf_can_heal;
     pub(crate) use ee_sim::units::uu_search::game::ee_units_sr_search_along_list;
-    extern "C" {
-        // ee_sim units (exports of private modules)
-    }
 }
 
 fn call(op: O, p: usize, a: &[i64], f: &[f32], _s: Option<&str>) -> i64 {

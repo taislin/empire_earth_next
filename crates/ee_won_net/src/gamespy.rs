@@ -35,17 +35,18 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void, CStr, CString};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, ToSocketAddrs};
 use std::ptr::null_mut;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
+use std::time::Duration;
 
-use ee_base::plat_sys::constants::PLAT_SOCKET_WAIT_READ;
-use ee_base::plat_sys::constants::{PlatSockAddrIn, PlatSocket, PLAT_AF_INET, PLAT_SOCKET_DGRAM, PLAT_SOCKET_INVALID};
-use ee_base::plat_sys::socket::imp as plat;
+use tokio::net::UdpSocket;
 
 use crate::authobj::ReLock;
 use crate::cppcore::{self, EeWonCoreHooks, Hold};
 use crate::hostop::{EeWonHostOp, Obj, SetValue};
 use crate::reqhost::{Plain, ReqPlan, EE_WON_REQHOST_CONTEXT};
+use crate::runtime;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -53,13 +54,14 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 // ---- nonport.c
 
-/// `current_time()`: the system's millisecond clock (`GetTickCount`, wrapping at 32 bits).
+/// `current_time()`: real-time monotonic millisecond clock (`GetTickCount`, wrapping at 32 bits),
+/// never scaled by the harness time factor.
 pub fn current_time() -> u32 {
     #[cfg(test)]
     if let Some(t) = tests::clock() {
         return t;
     }
-    ee_base::plat_core::time::PlatTimeMilliseconds64() as u32
+    crate::ops::tick()
 }
 
 /// `msleep(msec)`.
@@ -67,29 +69,11 @@ pub fn msleep(msec: u32) {
     std::thread::sleep(std::time::Duration::from_millis(u64::from(msec)));
 }
 
-/// `SocketStartUp()`: the socket system started (counted, as `WSAStartup`).
-pub fn socket_startup() {
-    // SAFETY: a plain platform call
-    unsafe { plat::PlatSocketStartup() };
-}
+/// `SocketStartUp()`: no-op on Tokio (std/tokio initializes Winsock automatically).
+pub fn socket_startup() {}
 
-/// `SocketShutDown()`.
-pub fn socket_shutdown() {
-    // SAFETY: a plain platform call
-    unsafe { plat::PlatSocketCleanup() };
-}
-
-/// `SetSockBlocking(sock, isblocking)`: 1 when set, else 0.
-pub fn set_sock_blocking(sock: PlatSocket, blocking: bool) -> i32 {
-    // SAFETY: the caller's socket
-    i32::from(unsafe { plat::PlatSocketSetNonBlocking(sock, i32::from(!blocking)) } != 0)
-}
-
-/// `DisableNagle(sock)`: 1 when set, else 0.
-pub fn disable_nagle(sock: PlatSocket) -> i32 {
-    // SAFETY: the caller's socket
-    i32::from(unsafe { plat::PlatSocketSetNoDelay(sock, 1) } != 0)
-}
+/// `SocketShutDown()`: no-op on Tokio.
+pub fn socket_shutdown() {}
 
 /// The SDK's random numbers (`nextlongrand`, Park and Miller's minimal standard over 32-bit `unsigned long`s).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -245,10 +229,10 @@ const QUERIES: [&[u8]; 9] = [b"", b"basic", b"info", b"rules", b"players", b"sta
 pub type QueryCallback = Arc<dyn Fn(usize) -> Vec<u8> + Send + Sync>;
 
 /// `struct qr_implementation_s`.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct QrRec {
-    pub querysock: PlatSocket,
-    pub hbsock: PlatSocket,
+    pub querysock: Option<Arc<UdpSocket>>,
+    pub hbsock: Option<Arc<UdpSocket>>,
     pub gamename: Vec<u8>,
     pub secret_key: Vec<u8>,
     pub callback: Option<QueryCallback>,
@@ -259,37 +243,9 @@ pub struct QrRec {
     pub no_query: i8,
 }
 
-impl Default for QrRec {
-    /// `static_rec`: no sockets, the rest zero.
-    fn default() -> QrRec {
-        QrRec {
-            querysock: PLAT_SOCKET_INVALID,
-            hbsock: PLAT_SOCKET_INVALID,
-            gamename: Vec::new(),
-            secret_key: Vec::new(),
-            callback: None,
-            lastheartbeat: 0,
-            queryid: 0,
-            packetnumber: 0,
-            qport: 0,
-            no_query: 0,
-        }
-    }
-}
-
 /// A record (`qr_t`): the SDK's functions take one, or none for the current record.
 pub struct Qr(Mutex<QrRec>);
 pub type QrHandle = Arc<Qr>;
-
-impl Drop for Qr {
-    fn drop(&mut self) {
-        let r = lock(&self.0);
-        if r.querysock != PLAT_SOCKET_INVALID {
-            // SAFETY: the record's own socket, closed once
-            unsafe { plat::PlatSocketClose(r.querysock) };
-        }
-    }
-}
 
 impl Qr {
     pub fn rec(&self) -> QrRec {
@@ -303,7 +259,7 @@ impl Qr {
 /// `qr_hostname` ("master.gamespy.com"), and the master's port (27900; a test's stand-in may move it).
 static MASTER: Mutex<(Vec<u8>, u16)> = Mutex::new((Vec::new(), MASTER_PORT));
 /// `hbaddr`: the master's address, as the last `qr_init` resolved it.
-static HB_ADDR: Mutex<PlatSockAddrIn> = Mutex::new(PlatSockAddrIn { mFamily: 0, mPort: 0, mAddress: 0, mZero: [0; 8] });
+static HB_ADDR: Mutex<Option<SocketAddrV4>> = Mutex::new(None);
 /// `static_rec` and `current_rec`.
 static STATIC_REC: LazyLock<QrHandle> = LazyLock::new(|| Arc::new(Qr(Mutex::new(QrRec::default()))));
 static CURRENT: LazyLock<Mutex<QrHandle>> = LazyLock::new(|| Mutex::new(STATIC_REC.clone()));
@@ -335,25 +291,19 @@ fn c_string(s: &[u8]) -> CString {
     CString::new(c_bytes(s)).unwrap_or_default()
 }
 
-/// `get_sockaddrin(host, port, saddr, NULL)`: the address (a dotted IP, else the host's first address); false when
-/// the host does not resolve (the address is then `INADDR_NONE`).
-fn get_sockaddrin(host: Option<&[u8]>, port: i32) -> (bool, PlatSockAddrIn) {
-    let mut a = PlatSockAddrIn { mFamily: PLAT_AF_INET, mPort: (port as u16).to_be(), ..Default::default() };
+/// Resolves `host` + `port` to an IPv4 `SocketAddrV4` (dotted IPv4 or DNS lookup).
+fn resolve_v4(host: Option<&[u8]>, port: u16) -> Option<SocketAddrV4> {
     let Some(host) = host else {
-        return (true, a);
+        return Some(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port));
     };
-    let text = c_string(host);
-    // SAFETY: a C string
-    a.mAddress = unsafe { plat::PlatSocketParseIPv4(text.as_ptr()) };
-    if a.mAddress == 0xffff_ffff && text.as_bytes() != b"255.255.255.255" {
-        let mut found = [0u32; 1];
-        // SAFETY: a C string and room for one address
-        if unsafe { plat::PlatSocketResolveIPv4(text.as_ptr(), found.as_mut_ptr(), 1) } == 0 {
-            return (false, a);
-        }
-        a.mAddress = found[0];
+    let text = std::str::from_utf8(c_bytes(host)).ok()?;
+    if let Ok(ip) = text.parse::<Ipv4Addr>() {
+        return Some(SocketAddrV4::new(ip, port));
     }
-    (true, a)
+    (text, port).to_socket_addrs().ok()?.find_map(|addr| match addr {
+        SocketAddr::V4(v4) => Some(v4),
+        SocketAddr::V6(_) => None,
+    })
 }
 
 /// `qr_init(qrec, ip, baseport, gamename, secret_key, callbacks, userdata)`: 0 and the new record (made current),
@@ -367,44 +317,34 @@ pub fn qr_init(
     callback: QueryCallback,
 ) -> (i32, Option<QrHandle>) {
     socket_startup();
-    // SAFETY: a plain platform call
-    let querysock = unsafe { plat::PlatSocketOpen(PLAT_SOCKET_DGRAM) };
-    if querysock == PLAT_SOCKET_INVALID {
-        return (E_GOA_WSOCKERROR, None);
-    }
     let maxport = baseport + NUM_PORTS_TO_TRY;
-    let mut bound = false;
+    let mut bound_sock: Option<UdpSocket> = None;
     while baseport < maxport {
-        let (_, mut saddr) = get_sockaddrin(ip, baseport);
-        if saddr.mAddress == 0x7f00_0001u32.to_be() {
-            saddr.mAddress = 0; // localhost: INADDR_ANY instead
+        let Some(mut saddr) = resolve_v4(ip, baseport as u16) else {
+            break;
+        };
+        if *saddr.ip() == Ipv4Addr::LOCALHOST {
+            saddr.set_ip(Ipv4Addr::UNSPECIFIED); // localhost: INADDR_ANY instead
         }
-        // SAFETY: the new socket and an address
-        if unsafe { plat::PlatSocketBind(querysock, &saddr) } != 0 {
-            bound = true;
+        if let Ok(sock) = runtime::block_on(UdpSocket::bind(SocketAddr::V4(saddr))) {
+            bound_sock = Some(sock);
             break;
         }
         baseport += 1;
     }
-    let close = |code: i32| {
-        // SAFETY: the new socket, closed once (the original left it open)
-        unsafe { plat::PlatSocketClose(querysock) };
-        (code, None)
+    let Some(sock) = bound_sock else {
+        return (E_GOA_BINDERROR, None);
     };
-    if !bound {
-        return close(E_GOA_BINDERROR);
-    }
     if baseport == 0 {
-        let mut saddr = PlatSockAddrIn::default();
-        // SAFETY: the bound socket and a writable address
-        if unsafe { plat::PlatSocketGetName(querysock, &mut saddr) } == 0 {
-            return close(E_GOA_BINDERROR);
-        }
-        baseport = i32::from(u16::from_be(saddr.mPort));
+        let Ok(local) = sock.local_addr() else {
+            return (E_GOA_BINDERROR, None);
+        };
+        baseport = i32::from(local.port());
     }
+    let sock = Arc::new(sock);
     let rec = QrRec {
-        querysock,
-        hbsock: querysock, // one socket for both (no TCP_HEARTBEATS)
+        querysock: Some(Arc::clone(&sock)),
+        hbsock: Some(sock), // one socket for both (no TCP_HEARTBEATS)
         gamename: c_bytes(gamename).to_vec(),
         secret_key: c_bytes(secret_key).to_vec(),
         callback: Some(callback),
@@ -421,9 +361,9 @@ pub fn qr_init(
         STATIC_REC.clone()
     };
     *lock(&CURRENT) = handle.clone();
-    // do_connect: the master's address resolved (INADDR_NONE when it does not)
+    // do_connect: the master's address resolved (None when it does not)
     let (host, port) = master();
-    *lock(&HB_ADDR) = get_sockaddrin(Some(&host), i32::from(port)).1;
+    *lock(&HB_ADDR) = resolve_v4(Some(&host), port);
     (0, if want_rec { Some(handle) } else { None })
 }
 
@@ -448,39 +388,28 @@ pub fn qr_send_statechanged(qrec: Option<&QrHandle>) {
 pub fn qr_shutdown(qrec: Option<&QrHandle>) {
     let r = rec_or_current(qrec);
     r.with(|r| {
-        if r.querysock != PLAT_SOCKET_INVALID {
-            // SAFETY: the record's socket, closed once (it is cleared below)
-            unsafe { plat::PlatSocketClose(r.querysock) };
-        }
-        if r.hbsock != PLAT_SOCKET_INVALID && r.hbsock != r.querysock {
-            // SAFETY: as above
-            unsafe { plat::PlatSocketClose(r.hbsock) };
-        }
-        r.hbsock = PLAT_SOCKET_INVALID;
-        r.querysock = PLAT_SOCKET_INVALID;
+        r.hbsock = None;
+        r.querysock = None;
         r.lastheartbeat = 0;
     });
     socket_shutdown();
 }
 
-/// `qr_check_queries(qrec)`: every query waiting on the socket read (255 bytes at most, as the platform's
-/// `recvfrom` gives them: Winsock drops a longer datagram) and answered.
+/// `qr_check_queries(qrec)`: every query waiting on the socket read (255 bytes at most) and answered.
 pub fn qr_check_queries(qrec: &QrHandle) {
-    let sock = qrec.rec().querysock;
-    if sock == PLAT_SOCKET_INVALID {
+    let Some(sock) = qrec.rec().querysock else {
         return;
-    }
+    };
     loop {
-        // SAFETY: the record's socket
-        if unsafe { plat::PlatSocketWait(sock, PLAT_SOCKET_WAIT_READ, 0) } <= 0 {
-            return;
-        }
         let mut data = [0u8; QUERY_MAX as usize + 1];
-        let mut from = PlatSockAddrIn::default();
-        // SAFETY: the socket, a buffer of the length given and a writable address
-        let n = unsafe { plat::PlatSocketRecvFrom(sock, data.as_mut_ptr().cast(), QUERY_MAX, &mut from) };
-        if n >= 0 {
-            parse_query(qrec, c_bytes(&data[..n as usize]), &from);
+        let got = runtime::block_on(async {
+            tokio::time::timeout(Duration::ZERO, sock.recv_from(&mut data[..QUERY_MAX as usize])).await
+        });
+        match got {
+            Ok(Ok((n, SocketAddr::V4(from)))) => {
+                parse_query(qrec, c_bytes(&data[..n]), from);
+            }
+            _ => return,
         }
     }
 }
@@ -490,7 +419,7 @@ pub fn qr_check_queries(qrec: &QrHandle) {
 pub fn qr_check_send_heartbeat(qrec: &QrHandle) {
     let tc = current_time();
     let r = qrec.rec();
-    if r.hbsock == PLAT_SOCKET_INVALID {
+    if r.hbsock.is_none() {
         return;
     }
     if tc.wrapping_sub(r.lastheartbeat) > HB_TIME || r.lastheartbeat == 0 || tc < r.lastheartbeat {
@@ -514,9 +443,9 @@ fn send_heartbeat(qrec: &QrHandle, statechanged: bool) {
     if statechanged {
         buf.extend_from_slice(b"\\statechanged\\");
     }
-    let to = *lock(&HB_ADDR);
-    // SAFETY: the record's socket (an invalid one fails), the bytes and an address
-    unsafe { plat::PlatSocketSendTo(r.hbsock, buf.as_ptr().cast(), buf.len() as u32, &to) };
+    if let (Some(sock), Some(to)) = (r.hbsock, *lock(&HB_ADDR)) {
+        let _ = runtime::block_on(sock.send_to(&buf, SocketAddr::V4(to)));
+    }
     qrec.with(|r| r.lastheartbeat = current_time());
 }
 
@@ -533,7 +462,7 @@ pub fn value_for_key<'a>(s: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
 /// One reply's packets: where they go and the record whose numbers they take.
 struct Reply<'a> {
     qrec: &'a QrHandle,
-    to: &'a PlatSockAddrIn,
+    to: SocketAddrV4,
     buffer: Vec<u8>,
 }
 
@@ -545,11 +474,12 @@ impl Reply<'_> {
         }
         let (sock, id, packet) = self.qrec.with(|r| {
             r.packetnumber += 1;
-            (r.querysock, r.queryid, r.packetnumber)
+            (r.querysock.clone(), r.queryid, r.packetnumber)
         });
         self.buffer.extend_from_slice(format!("\\queryid\\{id}.{packet}").as_bytes());
-        // SAFETY: the record's socket, the bytes and the sender's address
-        unsafe { plat::PlatSocketSendTo(sock, self.buffer.as_ptr().cast(), self.buffer.len() as u32, self.to) };
+        if let Some(sock) = sock {
+            let _ = runtime::block_on(sock.send_to(&self.buffer, SocketAddr::V4(self.to)));
+        }
         self.buffer.clear();
     }
 
@@ -616,7 +546,7 @@ impl Reply<'_> {
 }
 
 /// `parse_query(qrec, query, sender)`: a new query id, then each query type the text names, in the types' order.
-fn parse_query(qrec: &QrHandle, query: &[u8], to: &PlatSockAddrIn) {
+fn parse_query(qrec: &QrHandle, query: &[u8], to: SocketAddrV4) {
     qrec.with(|r| {
         r.queryid += 1;
         r.packetnumber = 0;

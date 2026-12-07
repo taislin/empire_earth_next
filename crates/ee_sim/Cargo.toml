@@ -16,4 +16,3 @@ libc = "0.2"
 # there)
 serde = "1.0.229"
 mlua-sys = { version = "0.13", default-features = false, features = ["lua55", "vendored"] }
-native-tls = "0.2"

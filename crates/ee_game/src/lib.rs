@@ -6,8 +6,6 @@
 // only those.
 #![cfg_attr(not(windows), allow(clippy::unnecessary_cast, clippy::useless_conversion))]
 
-use std::ffi::c_char;
-
 // the RTS Engine's bodies over one-statement C++ shims (LLE round 8: src/RTS Engine)
 /// The records C++ classes derive from or embed (include/rust/game/records.h, declaring no function).
 pub mod records;
@@ -76,18 +74,7 @@ use ee_data as _;
 // glTF -> .cem and PNG -> .sst (ee_openformats/src/ffi.rs): the open-format readers GEOpenFormatsFile.cpp calls
 use ee_render as _;
 
-// The platform layer's leaves: its `#[no_mangle]` functions and variables reach the staticlib through this
-// dependency.
-use ee_base as _;
-
-// The platform layer's PlatFile, PlatThread and PlatSocket: `#[no_mangle]` exports, as above.
-use ee_base as _;
-
-// The window (PlatWindow.h on SDL3) and the fonts (PlatFont.h): `#[no_mangle]` exports. Two
-// crates so that a program using only text does not pull in an object file that references SDL (the linker pulls whole
-// objects); ee_plat_sdl's exports are compiled out of `cargo test`, whose binaries do not link SDL.
-#[cfg(not(test))]
-use ee_base as _;
+// The platform layer (PlatFile, PlatThread, PlatSocket, PlatWindow on SDL3, PlatFont).
 use ee_base as _;
 
 // the WON library's leaves (ee_won/src/ffi.rs): the buffers' and text helpers, CRC-16, MD5, Blowfish, ElGamal, the auth
@@ -247,11 +234,7 @@ pub fn ee_rust_abi_version() -> u32 {
 }
 
 /// Installs the panic hook: a Rust panic gives `log` one line, then the process aborts. Call once at startup.
-///
-/// # Safety
-/// `log` must be callable from any thread for the life of the process, with a NUL-terminated line valid during the
-/// call.
-pub unsafe fn ee_rust_init(log: unsafe extern "C" fn(line: *const c_char)) {
+pub fn ee_rust_init(log: fn(line: &str)) {
     ee_base::panic::install(log);
     // the game's functions the simulation calls (sim_host.rs; ee_sim host.rs)
     #[cfg(not(test))]
@@ -269,7 +252,7 @@ pub unsafe fn ee_rust_init(log: unsafe extern "C" fn(line: *const c_char)) {
     #[cfg(not(test))]
     ee_sim::rmap::object::register_game(gamecpp::rmap_host::answer);
     // the continent manager's host: its map passes, players, randoms and regrown trees (continent_host.rs)
-    ee_sim::astar::cm_io::ee_astar_cm_set_host(continent_host::host, std::ptr::null_mut());
+    ee_sim::astar::cm_io::ee_astar_cm_set_host(continent_host::host);
     // the random map's loading progress on the loading screen (ee_sim rmap object.rs)
     #[cfg(not(test))]
     ee_sim::rmap::object::register_load_progress(screens::ui_objects::ui_set_load_progress);
@@ -374,6 +357,7 @@ pub unsafe fn ee_rust_init(log: unsafe extern "C" fn(line: *const c_char)) {
     ee_ui::eventobj::register_event_kinds(screens::cpp_events::event_kind);
     // Rust-owned global objects (was Empire Earth.cpp's EE_CONSTRUCT_GLOBAL; constructed in original link order)
     #[cfg(not(test))]
+    // SAFETY: called once at startup before any game thread reads global objects
     unsafe {
         gamecpp::global_objects::init_globals();
     }
@@ -388,6 +372,25 @@ pub unsafe fn ee_rust_init(log: unsafe extern "C" fn(line: *const c_char)) {
         file: tech_tree::objects::player_tree_file,
         save_version: tech_tree::objects::save_version,
     });
+    // the AI language model HTTP/HTTPS transport on ee_net's Tokio runtime (docs/progress/c2-tokio-plan.md C2.6)
+    #[cfg(not(test))]
+    ee_sim::ai::llm::register_transport(std::sync::Arc::new(dispatch_llm_request));
+}
+
+/// Bridges `ee_sim::ai::llm` requests onto `ee_net::llm` (`reqwest` + `rustls`/`ring` on the `ee_net` Tokio runtime).
+#[cfg(not(test))]
+fn dispatch_llm_request(req: ee_sim::ai::llm::LlmRequest, on_complete: ee_sim::ai::llm::CompleteFn) -> bool {
+    let player = req.player;
+    let seq = req.seq;
+    let post = ee_net::llm::LlmPostRequest {
+        url: req.url,
+        api_key: req.api_key,
+        body: req.body,
+        timeout: std::time::Duration::from_secs(req.timeout_s),
+    };
+    ee_net::llm::dispatch_on_active_runtime(post, move |answer| {
+        on_complete(ee_sim::ai::llm::LlmResponse { player, seq, answer: answer.into_bytes() });
+    })
 }
 
 /// `gWorld.GetUnit(id)` for ee_sim (rts/world.rs).
@@ -596,3 +599,28 @@ pub mod won_glue;
 pub mod won_front;
 // direct Rust host ops for the UI test fixture and EE-SIM drivers (TEST ONLY)
 pub mod test_fixture;
+
+/// Run `ee-aoc` with process arguments (`argv`, including `argv[0]`).
+pub fn run_aoc(args: &[String]) -> i32 {
+    #[cfg(windows)]
+    {
+        let cmd = if args.len() > 1 { args[1..].join(" ") } else { String::new() };
+        gamecpp::entry::run(&cmd)
+    }
+    #[cfg(not(windows))]
+    {
+        gamecpp::posix_main::run(args)
+    }
+}
+
+/// Run `ee-sim` with process arguments (`argv`, including `argv[0]`).
+pub fn run_sim(args: &[String]) -> i32 {
+    #[cfg(windows)]
+    {
+        sim_driver::ffi::sim_main(args)
+    }
+    #[cfg(not(windows))]
+    {
+        gamecpp::posix_main::run(args)
+    }
+}

@@ -690,10 +690,7 @@ pub(crate) fn with_town_fields<R>(handle: u64, f: impl FnOnce(&EeTownFields) -> 
 }
 
 /// Resolves an area handle's `mTiles` sparse-array pointer via `AREA_STORE`.
-///
-/// # Safety
-/// `handle` is a live CM area, herd, or town handle.
-pub unsafe fn area_tiles_ptr(handle: u64) -> *mut EeSparseArray {
+pub fn area_tiles_ptr(handle: u64) -> *mut EeSparseArray {
     if handle == 0 {
         return std::ptr::null_mut();
     }
@@ -701,9 +698,7 @@ pub unsafe fn area_tiles_ptr(handle: u64) -> *mut EeSparseArray {
         return ptr;
     }
     // Fallback for test-constructed stack `EeAStarAreaObj`s not registered in `AREA_STORE`.
-    let o = std::ptr::with_exposed_provenance_mut::<EeAStarAreaObj>(handle as usize);
-    // SAFETY: caller's contract for unregistered test objects.
-    std::ptr::addr_of_mut!((*o).tiles)
+    std::ptr::with_exposed_provenance_mut(handle as usize + std::mem::offset_of!(EeAStarAreaObj, tiles))
 }
 
 #[cfg(test)]

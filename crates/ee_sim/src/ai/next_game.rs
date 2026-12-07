@@ -175,11 +175,8 @@ pub(crate) fn next_state_of(me: CpHandle) -> *mut NextState {
 }
 
 fn host_raw(op: i32, me: CpHandle, args: [i64; 3], out: *mut c_void) -> i64 {
-    // SAFETY: the C++ switch over the live game (the simulation thread, inside a call from it)
-    unsafe {
-        crate::ai::units_bind::tech_ops::next(op, args[0], args[1])
-            .unwrap_or_else(|| (crate::host::game().ee_ai_next_host)(op, me.as_ptr(), args[0], args[1], args[2], out))
-    }
+    crate::ai::units_bind::tech_ops::next(op, args[0], args[1])
+        .unwrap_or_else(|| (crate::host::game().ee_ai_next_host)(op, me.0, args, out as usize as u64))
 }
 
 fn host(op: i32, me: CpHandle, a: i64, b: i64, c: i64) -> i64 {

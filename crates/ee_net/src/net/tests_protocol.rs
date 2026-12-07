@@ -33,6 +33,7 @@ pub mod stub {
         String::from_utf8_lossy(b).into_owned()
     }
 
+    pub fn set_runtime(_: crate::runtime::NetHandle) {}
     pub fn activate() -> i32 {
         log("activate".into());
         answer()

@@ -17,21 +17,34 @@
 //! or a frame).
 
 pub mod campaign;
+pub mod campaign_editor;
+pub mod campaign_scenario;
+pub mod chat_input;
 pub mod chat_log;
 pub mod civ_builder;
+pub mod civ_choice;
+pub mod custom_campaign;
 pub mod diplomacy;
+pub mod editor_subscreens;
+pub mod editor_triggers;
 pub mod file_picker;
 pub mod game_tools;
 pub mod hud;
+pub mod lan_lobby;
 pub mod main_menu;
 pub mod pause_menu;
 pub mod post_game;
 pub mod random_map;
 pub mod save_game;
+pub mod scenario_editor;
 pub mod scenario_intro;
 pub mod settings;
 pub mod single_player;
+pub mod splash;
 pub mod theme;
+pub mod won_dialogs;
+pub mod won_internet;
+pub mod won_staging;
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -84,6 +97,32 @@ pub const FORM_GAME_TOOLS: u32 = 9;
 pub const FORM_SCENARIO_INTRO: u32 = scenario_intro::FORM_SCENARIO_INTRO;
 /// The in-game diplomacy & tribute dialog (`dbuiforms.csv`, `diplomacy_screen`).
 pub const FORM_DIPLOMACY: u32 = diplomacy::FORM_DIPLOMACY;
+/// The scenario editor main shell (`EEUIFScenarioEditor`, `ui_make.rs`).
+pub const FORM_SCENARIO_EDITOR: u32 = scenario_editor::FORM_SCENARIO_EDITOR;
+/// The custom campaign picker dialog (`dbuiforms.csv`, `choose_custom_campaign_form`).
+pub const FORM_CUSTOM_CAMPAIGN: u32 = custom_campaign::FORM_CUSTOM_CAMPAIGN;
+/// The campaign scenario select screen (`dbuiforms.csv`, `campaign_scenario_select_form`).
+pub const FORM_CAMPAIGN_SCENARIO: u32 = campaign_scenario::FORM_CAMPAIGN_SCENARIO;
+/// The predefined civilization choice screen (`dbuiforms.csv`, `predefined_civ_form`).
+pub const FORM_CIV_CHOICE: u32 = civ_choice::FORM_CIV_CHOICE;
+/// The in-game chat input popup dialog (`dbuiforms.csv`, `chat_in_game_pop_up_dialog`).
+pub const FORM_CHAT_INPUT: u32 = chat_input::FORM_CHAT_INPUT;
+/// The splash / loading screen (`dbuiforms.csv`, `splash_screen`).
+pub const FORM_SPLASH: u32 = splash::FORM_SPLASH;
+/// The scenario editor sub-dialogs overlay (Map/Players/Areas/Instructions/Groups/Tech over `EEUIFScenarioEditor`).
+pub const FORM_EDITOR_SUBSCREENS: u32 = editor_subscreens::FORM_EDITOR_SUBSCREENS;
+/// The campaign editor screen (`dbuiforms.csv`, `campaign_editor_form`).
+pub const FORM_CAMPAIGN_EDITOR: u32 = campaign_editor::FORM_CAMPAIGN_EDITOR;
+/// The scenario editor triggers / conditions / effects / actions sub-dialog overlay (`EESETriggerScreen`).
+pub const FORM_EDITOR_TRIGGERS: u32 = editor_triggers::FORM_EDITOR_TRIGGERS;
+/// The LAN lobby screen (`EEFormID::kFormMultiplayer` / `ee_won_lobby` LAN mode).
+pub const FORM_LAN_LOBBY: u32 = lan_lobby::FORM_LAN_LOBBY;
+/// The WON Internet lobby & account screens (`ee_won_lobby` Internet/Login mode).
+pub const FORM_WON_INTERNET: u32 = won_internet::FORM_WON_INTERNET;
+/// The WON multiplayer dialogs overlay (`ui_iced.won_dialogs`).
+pub const FORM_WON_DIALOGS: u32 = won_dialogs::FORM_WON_DIALOGS;
+/// The multiplayer game staging room & scenario transfer screen (`ee_won_lobby` staging mode).
+pub const FORM_WON_STAGING: u32 = won_staging::FORM_WON_STAGING;
 
 /// Screens implemented in iced.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,10 +146,23 @@ pub enum ScreenId {
     GameTools,
     ScenarioIntro,
     Diplomacy,
+    ScenarioEditor,
+    CustomCampaign,
+    CampaignScenario,
+    CivChoice,
+    ChatInput,
+    Splash,
+    EditorSubscreens,
+    CampaignEditor,
+    EditorTriggers,
+    LanLobby,
+    WonInternet,
+    WonDialogs,
+    WonStaging,
 }
 
 #[cfg(not(test))]
-const ALL_SCREENS: [ScreenId; 19] = [
+const ALL_SCREENS: [ScreenId; 32] = [
     ScreenId::MainMenu,
     ScreenId::SinglePlayer,
     ScreenId::Settings,
@@ -130,6 +182,19 @@ const ALL_SCREENS: [ScreenId; 19] = [
     ScreenId::GameTools,
     ScreenId::ScenarioIntro,
     ScreenId::Diplomacy,
+    ScreenId::ScenarioEditor,
+    ScreenId::CustomCampaign,
+    ScreenId::CampaignScenario,
+    ScreenId::CivChoice,
+    ScreenId::ChatInput,
+    ScreenId::Splash,
+    ScreenId::EditorSubscreens,
+    ScreenId::CampaignEditor,
+    ScreenId::EditorTriggers,
+    ScreenId::LanLobby,
+    ScreenId::WonInternet,
+    ScreenId::WonDialogs,
+    ScreenId::WonStaging,
 ];
 
 impl ScreenId {
@@ -154,6 +219,19 @@ impl ScreenId {
             ScreenId::GameTools => FORM_GAME_TOOLS,
             ScreenId::ScenarioIntro => FORM_SCENARIO_INTRO,
             ScreenId::Diplomacy => FORM_DIPLOMACY,
+            ScreenId::ScenarioEditor => FORM_SCENARIO_EDITOR,
+            ScreenId::CustomCampaign => FORM_CUSTOM_CAMPAIGN,
+            ScreenId::CampaignScenario => FORM_CAMPAIGN_SCENARIO,
+            ScreenId::CivChoice => FORM_CIV_CHOICE,
+            ScreenId::ChatInput => FORM_CHAT_INPUT,
+            ScreenId::Splash => FORM_SPLASH,
+            ScreenId::EditorSubscreens => FORM_EDITOR_SUBSCREENS,
+            ScreenId::CampaignEditor => FORM_CAMPAIGN_EDITOR,
+            ScreenId::EditorTriggers => FORM_EDITOR_TRIGGERS,
+            ScreenId::LanLobby => FORM_LAN_LOBBY,
+            ScreenId::WonInternet => FORM_WON_INTERNET,
+            ScreenId::WonDialogs => FORM_WON_DIALOGS,
+            ScreenId::WonStaging => FORM_WON_STAGING,
         }
     }
 
@@ -178,6 +256,19 @@ impl ScreenId {
             FORM_GAME_TOOLS => Some(ScreenId::GameTools),
             FORM_SCENARIO_INTRO => Some(ScreenId::ScenarioIntro),
             FORM_DIPLOMACY => Some(ScreenId::Diplomacy),
+            FORM_SCENARIO_EDITOR => Some(ScreenId::ScenarioEditor),
+            FORM_CUSTOM_CAMPAIGN => Some(ScreenId::CustomCampaign),
+            FORM_CAMPAIGN_SCENARIO => Some(ScreenId::CampaignScenario),
+            FORM_CIV_CHOICE => Some(ScreenId::CivChoice),
+            FORM_CHAT_INPUT => Some(ScreenId::ChatInput),
+            FORM_SPLASH => Some(ScreenId::Splash),
+            FORM_EDITOR_SUBSCREENS => Some(ScreenId::EditorSubscreens),
+            FORM_CAMPAIGN_EDITOR => Some(ScreenId::CampaignEditor),
+            FORM_EDITOR_TRIGGERS => Some(ScreenId::EditorTriggers),
+            FORM_LAN_LOBBY => Some(ScreenId::LanLobby),
+            FORM_WON_INTERNET => Some(ScreenId::WonInternet),
+            FORM_WON_DIALOGS => Some(ScreenId::WonDialogs),
+            FORM_WON_STAGING => Some(ScreenId::WonStaging),
             _ => None,
         }
     }
@@ -205,6 +296,19 @@ impl ScreenId {
             ScreenId::GameTools => &FAILED_GAME_TOOLS,
             ScreenId::ScenarioIntro => &FAILED_SCENARIO_INTRO,
             ScreenId::Diplomacy => &FAILED_DIPLOMACY,
+            ScreenId::ScenarioEditor => &FAILED_SCENARIO_EDITOR,
+            ScreenId::CustomCampaign => &FAILED_CUSTOM_CAMPAIGN,
+            ScreenId::CampaignScenario => &FAILED_CAMPAIGN_SCENARIO,
+            ScreenId::CivChoice => &FAILED_CIV_CHOICE,
+            ScreenId::ChatInput => &FAILED_CHAT_INPUT,
+            ScreenId::Splash => &FAILED_SPLASH,
+            ScreenId::EditorSubscreens => &FAILED_EDITOR_SUBSCREENS,
+            ScreenId::CampaignEditor => &FAILED_CAMPAIGN_EDITOR,
+            ScreenId::EditorTriggers => &FAILED_EDITOR_TRIGGERS,
+            ScreenId::LanLobby => &FAILED_LAN_LOBBY,
+            ScreenId::WonInternet => &FAILED_WON_INTERNET,
+            ScreenId::WonDialogs => &FAILED_WON_DIALOGS,
+            ScreenId::WonStaging => &FAILED_WON_STAGING,
         }
     }
 
@@ -232,6 +336,19 @@ impl ScreenId {
             ScreenId::GameTools => s.mIcedGameTools,
             ScreenId::ScenarioIntro => s.mIcedScenarioIntro,
             ScreenId::Diplomacy => s.mIcedDiplomacy,
+            ScreenId::ScenarioEditor => s.mIcedScenarioEditor,
+            ScreenId::CustomCampaign => s.mIcedCustomCampaign,
+            ScreenId::CampaignScenario => s.mIcedCampaignScenario,
+            ScreenId::CivChoice => s.mIcedCivChoice,
+            ScreenId::ChatInput => s.mIcedChatInput,
+            ScreenId::Splash => s.mIcedSplash,
+            ScreenId::EditorSubscreens => s.mIcedEditorSubscreens,
+            ScreenId::CampaignEditor => s.mIcedCampaignEditor,
+            ScreenId::EditorTriggers => s.mIcedEditorTriggers,
+            ScreenId::LanLobby => s.mIcedLanLobby,
+            ScreenId::WonInternet => s.mIcedWonInternet,
+            ScreenId::WonDialogs => s.mIcedWonDialogs,
+            ScreenId::WonStaging => s.mIcedWonStaging,
         };
         flag && !self.failed_flag().load(Ordering::SeqCst)
     }
@@ -257,6 +374,19 @@ impl ScreenId {
             ScreenId::GameTools => "game tools menu",
             ScreenId::ScenarioIntro => "scenario intro dialog",
             ScreenId::Diplomacy => "diplomacy dialog",
+            ScreenId::ScenarioEditor => "scenario editor",
+            ScreenId::CustomCampaign => "custom campaign picker",
+            ScreenId::CampaignScenario => "campaign scenario select",
+            ScreenId::CivChoice => "civilization choice screen",
+            ScreenId::ChatInput => "in-game chat input dialog",
+            ScreenId::Splash => "splash loading screen",
+            ScreenId::EditorSubscreens => "scenario editor sub-dialogs",
+            ScreenId::CampaignEditor => "campaign editor",
+            ScreenId::EditorTriggers => "scenario editor triggers dialog",
+            ScreenId::LanLobby => "LAN lobby",
+            ScreenId::WonInternet => "WON Internet lobby",
+            ScreenId::WonDialogs => "WON multiplayer dialogs",
+            ScreenId::WonStaging => "multiplayer staging room",
         }
     }
 }
@@ -280,6 +410,19 @@ static FAILED_SAVE_GAME: AtomicBool = AtomicBool::new(false);
 static FAILED_GAME_TOOLS: AtomicBool = AtomicBool::new(false);
 static FAILED_SCENARIO_INTRO: AtomicBool = AtomicBool::new(false);
 static FAILED_DIPLOMACY: AtomicBool = AtomicBool::new(false);
+static FAILED_SCENARIO_EDITOR: AtomicBool = AtomicBool::new(false);
+static FAILED_CUSTOM_CAMPAIGN: AtomicBool = AtomicBool::new(false);
+static FAILED_CAMPAIGN_SCENARIO: AtomicBool = AtomicBool::new(false);
+static FAILED_CIV_CHOICE: AtomicBool = AtomicBool::new(false);
+static FAILED_CHAT_INPUT: AtomicBool = AtomicBool::new(false);
+static FAILED_SPLASH: AtomicBool = AtomicBool::new(false);
+static FAILED_EDITOR_SUBSCREENS: AtomicBool = AtomicBool::new(false);
+static FAILED_CAMPAIGN_EDITOR: AtomicBool = AtomicBool::new(false);
+static FAILED_EDITOR_TRIGGERS: AtomicBool = AtomicBool::new(false);
+static FAILED_LAN_LOBBY: AtomicBool = AtomicBool::new(false);
+static FAILED_WON_INTERNET: AtomicBool = AtomicBool::new(false);
+static FAILED_WON_DIALOGS: AtomicBool = AtomicBool::new(false);
+static FAILED_WON_STAGING: AtomicBool = AtomicBool::new(false);
 
 /// Texts read on the UI thread when a screen (re)opens.
 #[cfg_attr(test, allow(dead_code))]
@@ -299,6 +442,19 @@ enum OpenedTexts {
     GameTools(game_tools::Texts),
     ScenarioIntro(scenario_intro::Snapshot),
     Diplomacy(Box<diplomacy::Snapshot>),
+    ScenarioEditor(Box<scenario_editor::Snapshot>),
+    CustomCampaign(custom_campaign::Snapshot),
+    CampaignScenario(Box<campaign_scenario::Snapshot>),
+    CivChoice(civ_choice::Snapshot),
+    ChatInput(chat_input::Snapshot),
+    Splash(splash::Snapshot),
+    EditorSubscreens(Box<editor_subscreens::Snapshot>),
+    CampaignEditor(Box<campaign_editor::Snapshot>),
+    EditorTriggers(Box<editor_triggers::Snapshot>),
+    LanLobby(Box<lan_lobby::Snapshot>),
+    WonInternet(Box<won_internet::Snapshot>),
+    WonDialogs(Box<won_dialogs::Snapshot>),
+    WonStaging(Box<won_staging::Snapshot>),
 }
 
 /// Unified message type for [`ee_iced::Overlay`] across all iced screens.
@@ -319,6 +475,19 @@ enum ScreenMessage {
     GameTools(game_tools::Message),
     ScenarioIntro(scenario_intro::Message),
     Diplomacy(diplomacy::Message),
+    ScenarioEditor(scenario_editor::Message),
+    CustomCampaign(custom_campaign::Message),
+    CampaignScenario(campaign_scenario::Message),
+    CivChoice(civ_choice::Message),
+    ChatInput(chat_input::Message),
+    Splash(splash::Message),
+    EditorSubscreens(editor_subscreens::Message),
+    CampaignEditor(campaign_editor::Message),
+    EditorTriggers(editor_triggers::Message),
+    LanLobby(lan_lobby::Message),
+    WonInternet(won_internet::Message),
+    WonDialogs(won_dialogs::Message),
+    WonStaging(won_staging::Message),
 }
 
 /// Actions sent from the graphics thread back to the UI thread.
@@ -326,13 +495,31 @@ enum ScreenMessage {
 #[derive(Debug, PartialEq, Eq)]
 enum ScreenAction {
     Event(u32),
-    SetEditText { control: u32, text: String },
+    SetEditText {
+        control: u32,
+        text: String,
+    },
     Settings(settings::Action),
-    LobbyEvent { control: u32, event: u32 },
-    LobbyCombo { control: u32, selection: u32, event: u32 },
-    LobbyCheckbox { control: u32, checked: bool, event: u32 },
+    LobbyEvent {
+        control: u32,
+        event: u32,
+    },
+    LobbyCombo {
+        control: u32,
+        selection: u32,
+        event: u32,
+    },
+    LobbyCheckbox {
+        control: u32,
+        checked: bool,
+        event: u32,
+    },
     SaveLoadEvent(u32),
-    ListSelect { form: u32, control: u32, line: u32 },
+    ListSelect {
+        form: u32,
+        control: u32,
+        line: u32,
+    },
     PauseMenuEvent(u32),
     ChatEvent(u32),
     PostGameEvent(u32),
@@ -340,6 +527,82 @@ enum ScreenAction {
     Hud(hud::Action),
     ScenarioIntroEvent(u32),
     Diplomacy(diplomacy::Action),
+    ScenarioEditor(scenario_editor::Action),
+    CustomCampaign(custom_campaign::Action),
+    CampaignScenario(campaign_scenario::Action),
+    CivChoice(civ_choice::Action),
+    ChatInput(chat_input::Action),
+    EditorSubscreens(editor_subscreens::Action),
+    CampaignEditor(campaign_editor::Action),
+    EditorTriggers(editor_triggers::Action),
+    LanLobby(lan_lobby::Action),
+    WonInternet(won_internet::Action),
+    WonDialogs(won_dialogs::Action),
+    WonStaging(won_staging::Action),
+    /// Plays an explicit UI sound effect on the UI thread (non-blocking for the graphics thread).
+    #[allow(dead_code)]
+    PlaySound(&'static str),
+}
+
+impl ScreenAction {
+    /// Whether this dispatched action represents a UI button click that should play `mButtonDownSound`
+    /// (`sounds\button3.wav`).
+    fn plays_click_sound(&self) -> bool {
+        matches!(
+            self,
+            ScreenAction::Event(_)
+                | ScreenAction::Settings(settings::Action::Event(_))
+                | ScreenAction::LobbyEvent { .. }
+                | ScreenAction::SaveLoadEvent(_)
+                | ScreenAction::PauseMenuEvent(_)
+                | ScreenAction::ChatEvent(_)
+                | ScreenAction::PostGameEvent(_)
+                | ScreenAction::ScenarioIntroEvent(_)
+                | ScreenAction::Diplomacy(diplomacy::Action::Event(_) | diplomacy::Action::TributeClick { .. })
+                | ScreenAction::CustomCampaign(custom_campaign::Action::Event(_))
+                | ScreenAction::CampaignScenario(campaign_scenario::Action::Event(_))
+                | ScreenAction::CivChoice(civ_choice::Action::Event(_))
+                | ScreenAction::ChatInput(chat_input::Action::Event(_))
+                | ScreenAction::WonInternet(
+                    won_internet::Action::SelectRootTab(_)
+                        | won_internet::Action::OpenOptions
+                        | won_internet::Action::BackToMainMenu
+                        | won_internet::Action::Login { .. }
+                        | won_internet::Action::CreateAccount { .. }
+                        | won_internet::Action::AcceptTou
+                        | won_internet::Action::DeclineTou
+                        | won_internet::Action::CreateRoom { .. }
+                        | won_internet::Action::JoinGame { .. }
+                        | won_internet::Action::HostGame
+                        | won_internet::Action::RefreshGames
+                        | won_internet::Action::Logout
+                )
+                | ScreenAction::WonDialogs(won_dialogs::Action::DirectConnect { .. })
+                | ScreenAction::WonDialogs(won_dialogs::Action::SetLanName(_))
+                | ScreenAction::WonDialogs(won_dialogs::Action::SetLanPort(_))
+                | ScreenAction::WonDialogs(won_dialogs::Action::SubmitPassword(_))
+                | ScreenAction::WonDialogs(won_dialogs::Action::AddFriend(_))
+                | ScreenAction::WonDialogs(won_dialogs::Action::SelectNetworkAdapter(_))
+                | ScreenAction::WonDialogs(won_dialogs::Action::SaveLobbyOptions(_))
+                | ScreenAction::WonDialogs(won_dialogs::Action::AbortLaunch)
+                | ScreenAction::WonDialogs(won_dialogs::Action::LeaveGame)
+                | ScreenAction::WonDialogs(won_dialogs::Action::LoadSavedGame { .. })
+                | ScreenAction::WonDialogs(won_dialogs::Action::DeleteSavedGame { .. })
+                | ScreenAction::WonDialogs(won_dialogs::Action::CancelStatus)
+                | ScreenAction::WonDialogs(won_dialogs::Action::ConfirmAccepted)
+                | ScreenAction::WonDialogs(won_dialogs::Action::RetryLobby)
+                | ScreenAction::WonDialogs(won_dialogs::Action::DismissDialog)
+                | ScreenAction::WonStaging(
+                    won_staging::Action::LaunchGame
+                        | won_staging::Action::StartCountdown(_)
+                        | won_staging::Action::CancelCountdown
+                        | won_staging::Action::LeaveGame
+                        | won_staging::Action::SetReady(_)
+                        | won_staging::Action::KickPlayer { .. }
+                        | won_staging::Action::BrowseGameFile(_)
+                )
+        )
+    }
 }
 
 /// What the threads hand each other.
@@ -383,6 +646,55 @@ struct Mailbox {
     /// last diplomacy snapshot sent from the UI thread (for change detection)
     #[cfg_attr(test, allow(dead_code))]
     last_diplomacy: Option<diplomacy::Snapshot>,
+    /// to the scenario editor screen: live refreshes
+    updated_scenario_editor: Option<Box<scenario_editor::Snapshot>>,
+    /// last scenario editor snapshot sent from the UI thread (for change detection)
+    #[cfg_attr(test, allow(dead_code))]
+    last_scenario_editor: Option<scenario_editor::Snapshot>,
+    /// to the custom campaign picker: live description refreshes after selection change
+    updated_custom_campaign: Option<custom_campaign::Snapshot>,
+    #[cfg_attr(test, allow(dead_code))]
+    last_custom_campaign: Option<custom_campaign::Snapshot>,
+    /// to the campaign scenario select screen: live description/list refreshes
+    updated_campaign_scenario: Option<Box<campaign_scenario::Snapshot>>,
+    #[cfg_attr(test, allow(dead_code))]
+    last_campaign_scenario: Option<campaign_scenario::Snapshot>,
+    /// to the civ choice screen: live stats refreshes after async civ load
+    updated_civ_choice: Option<civ_choice::Snapshot>,
+    #[cfg_attr(test, allow(dead_code))]
+    last_civ_choice: Option<civ_choice::Snapshot>,
+    /// to the splash screen: live progress bar and multiplayer row updates
+    updated_splash: Option<splash::Snapshot>,
+    #[cfg_attr(test, allow(dead_code))]
+    last_splash: Option<splash::Snapshot>,
+    /// to the scenario editor sub-dialogs: live refreshes
+    updated_editor_subscreens: Option<Box<editor_subscreens::Snapshot>>,
+    #[cfg_attr(test, allow(dead_code))]
+    last_editor_subscreens: Option<editor_subscreens::Snapshot>,
+    /// to the campaign editor screen: live refreshes
+    updated_campaign_editor: Option<Box<campaign_editor::Snapshot>>,
+    #[cfg_attr(test, allow(dead_code))]
+    last_campaign_editor: Option<campaign_editor::Snapshot>,
+    /// to the scenario editor triggers sub-dialog: live refreshes
+    updated_editor_triggers: Option<Box<editor_triggers::Snapshot>>,
+    #[cfg_attr(test, allow(dead_code))]
+    last_editor_triggers: Option<editor_triggers::Snapshot>,
+    /// to the LAN lobby screen: live games/players/chat refreshes
+    updated_lan_lobby: Option<Box<lan_lobby::Snapshot>>,
+    #[cfg_attr(test, allow(dead_code))]
+    last_lan_lobby: Option<lan_lobby::Snapshot>,
+    /// to the WON Internet lobby screen: live rooms/games/players/chat refreshes
+    updated_won_internet: Option<Box<won_internet::Snapshot>>,
+    #[cfg_attr(test, allow(dead_code))]
+    last_won_internet: Option<won_internet::Snapshot>,
+    /// to the WON dialogs overlay: live dialog refreshes
+    updated_won_dialogs: Option<Box<won_dialogs::Snapshot>>,
+    #[cfg_attr(test, allow(dead_code))]
+    last_won_dialogs: Option<won_dialogs::Snapshot>,
+    /// to the multiplayer staging room: live slots/settings/transfer/chat refreshes
+    updated_won_staging: Option<Box<won_staging::Snapshot>>,
+    #[cfg_attr(test, allow(dead_code))]
+    last_won_staging: Option<won_staging::Snapshot>,
     /// from the screen: actions for the UI thread
     outbox: Vec<ScreenAction>,
     /// from the screen: its probed widgets, as of its last frame
@@ -413,6 +725,19 @@ enum Screen {
     GameTools(game_tools::GameTools),
     ScenarioIntro(Box<scenario_intro::ScenarioIntroDialog>),
     Diplomacy(Box<diplomacy::DiplomacyDialog>),
+    ScenarioEditor(Box<scenario_editor::ScenarioEditorScreen>),
+    CustomCampaign(Box<custom_campaign::CustomCampaignDialog>),
+    CampaignScenario(Box<campaign_scenario::CampaignScenarioScreen>),
+    CivChoice(Box<civ_choice::CivChoiceScreen>),
+    ChatInput(Box<chat_input::ChatInputDialog>),
+    Splash(Box<splash::SplashScreen>),
+    EditorSubscreens(Box<editor_subscreens::EditorSubscreensScreen>),
+    CampaignEditor(Box<campaign_editor::CampaignEditorScreen>),
+    EditorTriggers(Box<editor_triggers::EditorTriggersScreen>),
+    LanLobby(Box<lan_lobby::LanLobbyScreen>),
+    WonInternet(Box<won_internet::WonRootScreen>),
+    WonDialogs(Box<won_dialogs::WonDialogsScreen>),
+    WonStaging(Box<won_staging::WonStagingScreen>),
 }
 
 impl Screen {
@@ -436,6 +761,19 @@ impl Screen {
             Screen::GameTools(_) => ScreenId::GameTools,
             Screen::ScenarioIntro(_) => ScreenId::ScenarioIntro,
             Screen::Diplomacy(_) => ScreenId::Diplomacy,
+            Screen::ScenarioEditor(_) => ScreenId::ScenarioEditor,
+            Screen::CustomCampaign(_) => ScreenId::CustomCampaign,
+            Screen::CampaignScenario(_) => ScreenId::CampaignScenario,
+            Screen::CivChoice(_) => ScreenId::CivChoice,
+            Screen::ChatInput(_) => ScreenId::ChatInput,
+            Screen::Splash(_) => ScreenId::Splash,
+            Screen::EditorSubscreens(_) => ScreenId::EditorSubscreens,
+            Screen::CampaignEditor(_) => ScreenId::CampaignEditor,
+            Screen::EditorTriggers(_) => ScreenId::EditorTriggers,
+            Screen::LanLobby(_) => ScreenId::LanLobby,
+            Screen::WonInternet(_) => ScreenId::WonInternet,
+            Screen::WonDialogs(_) => ScreenId::WonDialogs,
+            Screen::WonStaging(_) => ScreenId::WonStaging,
         }
     }
 
@@ -456,6 +794,19 @@ impl Screen {
             Screen::GameTools(g) => g.view::<ee_iced::Renderer>(size).map(ScreenMessage::GameTools),
             Screen::ScenarioIntro(s) => s.view::<ee_iced::Renderer>(size).map(ScreenMessage::ScenarioIntro),
             Screen::Diplomacy(d) => d.view::<ee_iced::Renderer>(size).map(ScreenMessage::Diplomacy),
+            Screen::ScenarioEditor(se) => se.view::<ee_iced::Renderer>(size).map(ScreenMessage::ScenarioEditor),
+            Screen::CustomCampaign(c) => c.view::<ee_iced::Renderer>(size).map(ScreenMessage::CustomCampaign),
+            Screen::CampaignScenario(c) => c.view::<ee_iced::Renderer>(size).map(ScreenMessage::CampaignScenario),
+            Screen::CivChoice(c) => c.view::<ee_iced::Renderer>(size).map(ScreenMessage::CivChoice),
+            Screen::ChatInput(c) => c.view::<ee_iced::Renderer>(size).map(ScreenMessage::ChatInput),
+            Screen::Splash(s) => s.view::<ee_iced::Renderer>(size).map(ScreenMessage::Splash),
+            Screen::EditorSubscreens(e) => e.view::<ee_iced::Renderer>(size).map(ScreenMessage::EditorSubscreens),
+            Screen::CampaignEditor(c) => c.view::<ee_iced::Renderer>(size).map(ScreenMessage::CampaignEditor),
+            Screen::EditorTriggers(et) => et.view::<ee_iced::Renderer>(size).map(ScreenMessage::EditorTriggers),
+            Screen::LanLobby(l) => l.view::<ee_iced::Renderer>(size).map(ScreenMessage::LanLobby),
+            Screen::WonInternet(w) => w.view::<ee_iced::Renderer>(size).map(ScreenMessage::WonInternet),
+            Screen::WonDialogs(w) => w.view::<ee_iced::Renderer>(size).map(ScreenMessage::WonDialogs),
+            Screen::WonStaging(w) => w.view::<ee_iced::Renderer>(size).map(ScreenMessage::WonStaging),
         }
     }
 
@@ -534,6 +885,46 @@ impl Screen {
             (Screen::Diplomacy(d), ScreenMessage::Diplomacy(msg)) => {
                 d.update(msg).map(ScreenAction::Diplomacy).into_iter().collect()
             }
+            (Screen::ScenarioEditor(se), ScreenMessage::ScenarioEditor(msg)) => {
+                se.update(msg).into_iter().map(ScreenAction::ScenarioEditor).collect()
+            }
+            (Screen::CustomCampaign(c), ScreenMessage::CustomCampaign(msg)) => {
+                c.update(msg).map(ScreenAction::CustomCampaign).into_iter().collect()
+            }
+            (Screen::CampaignScenario(c), ScreenMessage::CampaignScenario(msg)) => {
+                c.update(msg).map(ScreenAction::CampaignScenario).into_iter().collect()
+            }
+            (Screen::CivChoice(c), ScreenMessage::CivChoice(msg)) => {
+                c.update(msg).map(ScreenAction::CivChoice).into_iter().collect()
+            }
+            (Screen::ChatInput(c), ScreenMessage::ChatInput(msg)) => {
+                c.update(msg).into_iter().map(ScreenAction::ChatInput).collect()
+            }
+            (Screen::Splash(s), ScreenMessage::Splash(msg)) => {
+                s.update(msg);
+                Vec::new()
+            }
+            (Screen::EditorSubscreens(e), ScreenMessage::EditorSubscreens(msg)) => {
+                e.update(msg).into_iter().map(ScreenAction::EditorSubscreens).collect()
+            }
+            (Screen::CampaignEditor(c), ScreenMessage::CampaignEditor(msg)) => {
+                c.update(msg).into_iter().map(ScreenAction::CampaignEditor).collect()
+            }
+            (Screen::EditorTriggers(et), ScreenMessage::EditorTriggers(msg)) => {
+                et.update(msg).into_iter().map(ScreenAction::EditorTriggers).collect()
+            }
+            (Screen::LanLobby(l), ScreenMessage::LanLobby(msg)) => {
+                l.update(msg).into_iter().map(ScreenAction::LanLobby).collect()
+            }
+            (Screen::WonInternet(w), ScreenMessage::WonInternet(msg)) => {
+                w.update(msg).into_iter().map(ScreenAction::WonInternet).collect()
+            }
+            (Screen::WonDialogs(w), ScreenMessage::WonDialogs(msg)) => {
+                w.update(msg).into_iter().map(ScreenAction::WonDialogs).collect()
+            }
+            (Screen::WonStaging(w), ScreenMessage::WonStaging(msg)) => {
+                w.update(msg).into_iter().map(ScreenAction::WonStaging).collect()
+            }
             _ => Vec::new(),
         }
     }
@@ -558,6 +949,19 @@ struct Runtime {
     game_tools_assets: Option<game_tools::Assets>,
     scenario_intro_assets: Option<scenario_intro::Assets>,
     diplomacy_assets: Option<diplomacy::Assets>,
+    scenario_editor_assets: Option<scenario_editor::Assets>,
+    custom_campaign_assets: Option<custom_campaign::Assets>,
+    campaign_scenario_assets: Option<campaign_scenario::Assets>,
+    civ_choice_assets: Option<civ_choice::Assets>,
+    chat_input_assets: Option<chat_input::Assets>,
+    splash_assets: Option<splash::Assets>,
+    editor_subscreens_assets: Option<editor_subscreens::Assets>,
+    campaign_editor_assets: Option<campaign_editor::Assets>,
+    editor_triggers_assets: Option<editor_triggers::Assets>,
+    lan_lobby_assets: Option<lan_lobby::Assets>,
+    won_internet_assets: Option<won_internet::Assets>,
+    won_dialogs_assets: Option<won_dialogs::Assets>,
+    won_staging_assets: Option<won_staging::Assets>,
     active: Option<Screen>,
 }
 
@@ -581,15 +985,26 @@ impl Runtime {
             game_tools_assets: None,
             scenario_intro_assets: None,
             diplomacy_assets: None,
+            scenario_editor_assets: None,
+            custom_campaign_assets: None,
+            campaign_scenario_assets: None,
+            civ_choice_assets: None,
+            chat_input_assets: None,
+            splash_assets: None,
+            editor_subscreens_assets: None,
+            campaign_editor_assets: None,
+            editor_triggers_assets: None,
+            lan_lobby_assets: None,
+            won_internet_assets: None,
+            won_dialogs_assets: None,
+            won_staging_assets: None,
             active: None,
         }
     }
 
     fn ensure_fonts(&mut self) {
         if !self.fonts_loaded {
-            for face in ee_base::plat_ui::font::builtin_sans() {
-                ee_iced::load_font(face);
-            }
+            theme::load_runtime_fonts();
             self.fonts_loaded = true;
         }
     }
@@ -843,6 +1258,223 @@ impl Runtime {
                 self.active = Some(Screen::Diplomacy(Box::new(diplomacy::DiplomacyDialog::new(assets, *snap))));
                 Ok(())
             }
+            OpenedTexts::ScenarioEditor(snap) => {
+                if let Some(Screen::ScenarioEditor(se)) = self.active.as_mut() {
+                    se.set_snapshot(*snap);
+                    return Ok(());
+                }
+                let assets = match self.scenario_editor_assets.clone() {
+                    Some(a) => a,
+                    None => {
+                        let loaded = scenario_editor::Assets::load().map_err(|e| (ScreenId::ScenarioEditor, e))?;
+                        self.scenario_editor_assets = Some(loaded.clone());
+                        loaded
+                    }
+                };
+                self.active =
+                    Some(Screen::ScenarioEditor(Box::new(scenario_editor::ScenarioEditorScreen::new(assets, *snap))));
+                Ok(())
+            }
+            OpenedTexts::CustomCampaign(snap) => {
+                if let Some(Screen::CustomCampaign(c)) = self.active.as_mut() {
+                    c.set_snapshot(snap);
+                    return Ok(());
+                }
+                let assets = match self.custom_campaign_assets.clone() {
+                    Some(a) => a,
+                    None => {
+                        let loaded = custom_campaign::Assets::load().map_err(|e| (ScreenId::CustomCampaign, e))?;
+                        self.custom_campaign_assets = Some(loaded.clone());
+                        loaded
+                    }
+                };
+                self.active =
+                    Some(Screen::CustomCampaign(Box::new(custom_campaign::CustomCampaignDialog::new(assets, snap))));
+                Ok(())
+            }
+            OpenedTexts::CampaignScenario(snap) => {
+                if let Some(Screen::CampaignScenario(c)) = self.active.as_mut() {
+                    c.set_snapshot(*snap);
+                    return Ok(());
+                }
+                let assets = match self.campaign_scenario_assets.clone() {
+                    Some(a) => a,
+                    None => {
+                        let loaded = campaign_scenario::Assets::load().map_err(|e| (ScreenId::CampaignScenario, e))?;
+                        self.campaign_scenario_assets = Some(loaded.clone());
+                        loaded
+                    }
+                };
+                self.active = Some(Screen::CampaignScenario(Box::new(campaign_scenario::CampaignScenarioScreen::new(
+                    assets, *snap,
+                ))));
+                Ok(())
+            }
+            OpenedTexts::CivChoice(snap) => {
+                if let Some(Screen::CivChoice(c)) = self.active.as_mut() {
+                    c.set_snapshot(snap);
+                    return Ok(());
+                }
+                let assets = match self.civ_choice_assets.clone() {
+                    Some(a) => a,
+                    None => {
+                        let loaded = civ_choice::Assets::load().map_err(|e| (ScreenId::CivChoice, e))?;
+                        self.civ_choice_assets = Some(loaded.clone());
+                        loaded
+                    }
+                };
+                self.active = Some(Screen::CivChoice(Box::new(civ_choice::CivChoiceScreen::new(assets, snap))));
+                Ok(())
+            }
+            OpenedTexts::ChatInput(snap) => {
+                if let Some(Screen::ChatInput(c)) = self.active.as_mut() {
+                    c.set_snapshot(snap);
+                    return Ok(());
+                }
+                let assets = match self.chat_input_assets.clone() {
+                    Some(a) => a,
+                    None => {
+                        let loaded = chat_input::Assets::load().map_err(|e| (ScreenId::ChatInput, e))?;
+                        self.chat_input_assets = Some(loaded.clone());
+                        loaded
+                    }
+                };
+                self.active = Some(Screen::ChatInput(Box::new(chat_input::ChatInputDialog::new(assets, snap))));
+                Ok(())
+            }
+            OpenedTexts::Splash(snap) => {
+                if let Some(Screen::Splash(s)) = self.active.as_mut() {
+                    s.set_snapshot(snap);
+                    return Ok(());
+                }
+                let assets = match self.splash_assets.clone() {
+                    Some(a) => a,
+                    None => {
+                        let loaded = splash::Assets::load().map_err(|e| (ScreenId::Splash, e))?;
+                        self.splash_assets = Some(loaded.clone());
+                        loaded
+                    }
+                };
+                self.active = Some(Screen::Splash(Box::new(splash::SplashScreen::new(assets, snap))));
+                Ok(())
+            }
+            OpenedTexts::EditorSubscreens(snap) => {
+                if let Some(Screen::EditorSubscreens(e)) = self.active.as_mut() {
+                    e.set_snapshot(*snap);
+                    return Ok(());
+                }
+                let assets = match self.editor_subscreens_assets.clone() {
+                    Some(a) => a,
+                    None => {
+                        let loaded = editor_subscreens::Assets::load().map_err(|e| (ScreenId::EditorSubscreens, e))?;
+                        self.editor_subscreens_assets = Some(loaded.clone());
+                        loaded
+                    }
+                };
+                self.active = Some(Screen::EditorSubscreens(Box::new(editor_subscreens::EditorSubscreensScreen::new(
+                    assets, *snap,
+                ))));
+                Ok(())
+            }
+            OpenedTexts::CampaignEditor(snap) => {
+                if let Some(Screen::CampaignEditor(c)) = self.active.as_mut() {
+                    c.set_snapshot(*snap);
+                    return Ok(());
+                }
+                let assets = match self.campaign_editor_assets.clone() {
+                    Some(a) => a,
+                    None => {
+                        let loaded = campaign_editor::Assets::load().map_err(|e| (ScreenId::CampaignEditor, e))?;
+                        self.campaign_editor_assets = Some(loaded.clone());
+                        loaded
+                    }
+                };
+                self.active =
+                    Some(Screen::CampaignEditor(Box::new(campaign_editor::CampaignEditorScreen::new(assets, *snap))));
+                Ok(())
+            }
+            OpenedTexts::EditorTriggers(snap) => {
+                if let Some(Screen::EditorTriggers(et)) = self.active.as_mut() {
+                    et.set_snapshot(*snap);
+                    return Ok(());
+                }
+                let assets = match self.editor_triggers_assets.clone() {
+                    Some(a) => a,
+                    None => {
+                        let loaded = editor_triggers::Assets::load().map_err(|e| (ScreenId::EditorTriggers, e))?;
+                        self.editor_triggers_assets = Some(loaded.clone());
+                        loaded
+                    }
+                };
+                self.active =
+                    Some(Screen::EditorTriggers(Box::new(editor_triggers::EditorTriggersScreen::new(assets, *snap))));
+                Ok(())
+            }
+            OpenedTexts::LanLobby(snap) => {
+                if let Some(Screen::LanLobby(l)) = self.active.as_mut() {
+                    l.set_snapshot(*snap);
+                    return Ok(());
+                }
+                let assets = match self.lan_lobby_assets.clone() {
+                    Some(a) => a,
+                    None => {
+                        let loaded = lan_lobby::Assets::load().map_err(|e| (ScreenId::LanLobby, e))?;
+                        self.lan_lobby_assets = Some(loaded.clone());
+                        loaded
+                    }
+                };
+                self.active = Some(Screen::LanLobby(Box::new(lan_lobby::LanLobbyScreen::new(assets, *snap))));
+                Ok(())
+            }
+            OpenedTexts::WonInternet(snap) => {
+                if let Some(Screen::WonInternet(w)) = self.active.as_mut() {
+                    w.set_snapshot(*snap);
+                    return Ok(());
+                }
+                let assets = match self.won_internet_assets.clone() {
+                    Some(a) => a,
+                    None => {
+                        let loaded = won_internet::Assets::load().map_err(|e| (ScreenId::WonInternet, e))?;
+                        self.won_internet_assets = Some(loaded.clone());
+                        loaded
+                    }
+                };
+                self.active = Some(Screen::WonInternet(Box::new(won_internet::WonRootScreen::new(assets, *snap))));
+                Ok(())
+            }
+            OpenedTexts::WonDialogs(snap) => {
+                if let Some(Screen::WonDialogs(w)) = self.active.as_mut() {
+                    w.set_snapshot(*snap);
+                    return Ok(());
+                }
+                let assets = match self.won_dialogs_assets.clone() {
+                    Some(a) => a,
+                    None => {
+                        let loaded = won_dialogs::Assets::load().map_err(|e| (ScreenId::WonDialogs, e))?;
+                        self.won_dialogs_assets = Some(loaded.clone());
+                        loaded
+                    }
+                };
+                self.active =
+                    Some(Screen::WonDialogs(Box::new(won_dialogs::WonDialogsScreen::from_snapshot(assets, *snap))));
+                Ok(())
+            }
+            OpenedTexts::WonStaging(snap) => {
+                if let Some(Screen::WonStaging(w)) = self.active.as_mut() {
+                    w.set_snapshot(*snap);
+                    return Ok(());
+                }
+                let assets = match self.won_staging_assets.clone() {
+                    Some(a) => a,
+                    None => {
+                        let loaded = won_staging::Assets::load().map_err(|e| (ScreenId::WonStaging, e))?;
+                        self.won_staging_assets = Some(loaded.clone());
+                        loaded
+                    }
+                };
+                self.active = Some(Screen::WonStaging(Box::new(won_staging::WonStagingScreen::new(assets, *snap))));
+                Ok(())
+            }
         }
     }
 }
@@ -874,10 +1506,38 @@ fn top_form() -> (Cpp, u32) {
 #[cfg(not(test))]
 pub fn pump_begin() {
     for screen in ALL_SCREENS {
-        ee_ui::iced_forms::set(screen.form_id(), screen.is_enabled());
+        if !matches!(screen, ScreenId::EditorTriggers | ScreenId::WonDialogs) {
+            ee_ui::iced_forms::set(screen.form_id(), screen.is_enabled());
+        }
     }
+    ee_ui::iced_forms::set(
+        FORM_SCENARIO_EDITOR,
+        ScreenId::ScenarioEditor.is_enabled() || ScreenId::EditorSubscreens.is_enabled(),
+    );
     let (form, id) = top_form();
-    let active_screen = ScreenId::from_form(id).filter(|s| s.is_enabled());
+    let active_screen = if ScreenId::WonInternet.is_enabled()
+        && (ee_won_lobby::gameprv::ee_won_lobby_on_login_screen()
+            || ee_won_lobby::gameprv::ee_won_lobby_game_screen_type() == 2)
+    {
+        Some(ScreenId::WonInternet)
+    } else if ScreenId::WonStaging.is_enabled() && ee_won_lobby::gameprv::ee_won_lobby_game_screen_type() != 0 {
+        Some(ScreenId::WonStaging)
+    } else if ScreenId::LanLobby.is_enabled() && ee_won_lobby::gameprv::lan_is_active() {
+        Some(ScreenId::LanLobby)
+    } else if id == FORM_SCENARIO_EDITOR && ScreenId::EditorTriggers.is_enabled() && is_editor_triggers_tab_active(form)
+    {
+        ee_ui::iced_forms::set(FORM_SCENARIO_EDITOR, true);
+        Some(ScreenId::EditorTriggers)
+    } else if id == FORM_SCENARIO_EDITOR && ScreenId::EditorSubscreens.is_enabled() {
+        let active_tab = scenario_editor::ScenarioEditorHost::active_tab_index(&mut LiveScenarioEditorHost(form));
+        if !ScreenId::ScenarioEditor.is_enabled() || editor_subscreens::is_subscreen_tab(active_tab) {
+            Some(ScreenId::EditorSubscreens)
+        } else {
+            Some(ScreenId::ScenarioEditor)
+        }
+    } else {
+        ScreenId::from_form(id).filter(|s| s.is_enabled())
+    };
     let active = active_screen.map_or(0, ScreenId::form_id);
     let was = ACTIVE.swap(active, Ordering::SeqCst);
     let Some(screen) = active_screen else { return };
@@ -889,6 +1549,18 @@ pub fn pump_begin() {
         let mut last_hud = None;
         let mut last_save = None;
         let mut last_dip = None;
+        let mut last_se = None;
+        let mut last_cc = None;
+        let mut last_cs = None;
+        let mut last_civ_choice = None;
+        let mut last_splash = None;
+        let mut last_editor_sub = None;
+        let mut last_camp_ed = None;
+        let mut last_editor_triggers = None;
+        let mut last_lan_lobby = None;
+        let mut last_won_internet = None;
+        let mut last_won_dialogs = None;
+        let mut last_won_staging = None;
         let texts = match screen {
             ScreenId::MainMenu => OpenedTexts::MainMenu(main_menu::Texts::read(&mut host)),
             ScreenId::SinglePlayer => OpenedTexts::SinglePlayer(single_player::Texts::read(&mut host)),
@@ -937,6 +1609,67 @@ pub fn pump_begin() {
                 last_dip = Some(snap.clone());
                 OpenedTexts::Diplomacy(Box::new(snap))
             }
+            ScreenId::ScenarioEditor => {
+                let snap = read_scenario_editor_snapshot(form);
+                last_se = Some(snap.clone());
+                OpenedTexts::ScenarioEditor(Box::new(snap))
+            }
+            ScreenId::CustomCampaign => {
+                let snap = custom_campaign::Snapshot::read(&mut host);
+                last_cc = Some(snap.clone());
+                OpenedTexts::CustomCampaign(snap)
+            }
+            ScreenId::CampaignScenario => {
+                let snap = campaign_scenario::Snapshot::read(&mut host);
+                last_cs = Some(snap.clone());
+                OpenedTexts::CampaignScenario(Box::new(snap))
+            }
+            ScreenId::CivChoice => {
+                let snap = read_civ_choice_snapshot(form);
+                last_civ_choice = Some(snap.clone());
+                OpenedTexts::CivChoice(snap)
+            }
+            ScreenId::ChatInput => OpenedTexts::ChatInput(chat_input::Snapshot::read(&mut host)),
+            ScreenId::Splash => {
+                let snap = read_splash_snapshot(form);
+                last_splash = Some(snap.clone());
+                OpenedTexts::Splash(snap)
+            }
+            ScreenId::EditorSubscreens => {
+                let snap = read_editor_subscreens_snapshot(form);
+                last_editor_sub = Some(snap.clone());
+                OpenedTexts::EditorSubscreens(Box::new(snap))
+            }
+            ScreenId::CampaignEditor => {
+                let snap = read_campaign_editor_snapshot(form);
+                last_camp_ed = Some(snap.clone());
+                OpenedTexts::CampaignEditor(Box::new(snap))
+            }
+            ScreenId::EditorTriggers => {
+                let snap = read_editor_triggers_snapshot(form);
+                last_editor_triggers = Some(snap.clone());
+                OpenedTexts::EditorTriggers(Box::new(snap))
+            }
+            ScreenId::LanLobby => {
+                let snap = read_lan_lobby_snapshot();
+                last_lan_lobby = Some(snap.clone());
+                OpenedTexts::LanLobby(Box::new(snap))
+            }
+            ScreenId::WonInternet => {
+                let snap = read_won_internet_snapshot();
+                last_won_internet = Some(snap.clone());
+                OpenedTexts::WonInternet(Box::new(snap))
+            }
+            ScreenId::WonDialogs => {
+                let snap = read_won_dialogs_snapshot().unwrap_or_default();
+                last_won_dialogs = Some(snap.clone());
+                OpenedTexts::WonDialogs(Box::new(snap))
+            }
+            ScreenId::WonStaging => {
+                let snap = read_won_staging_snapshot();
+                last_won_staging = Some(snap.clone());
+                OpenedTexts::WonStaging(Box::new(snap))
+            }
         };
         mailbox(|m| {
             m.events.clear();
@@ -956,6 +1689,30 @@ pub fn pump_begin() {
             m.last_save_game = last_save;
             m.updated_diplomacy = None;
             m.last_diplomacy = last_dip;
+            m.updated_scenario_editor = None;
+            m.last_scenario_editor = last_se;
+            m.updated_custom_campaign = None;
+            m.last_custom_campaign = last_cc;
+            m.updated_campaign_scenario = None;
+            m.last_campaign_scenario = last_cs;
+            m.updated_civ_choice = None;
+            m.last_civ_choice = last_civ_choice;
+            m.updated_splash = None;
+            m.last_splash = last_splash;
+            m.updated_editor_subscreens = None;
+            m.last_editor_subscreens = last_editor_sub;
+            m.updated_campaign_editor = None;
+            m.last_campaign_editor = last_camp_ed;
+            m.updated_editor_triggers = None;
+            m.last_editor_triggers = last_editor_triggers;
+            m.updated_lan_lobby = None;
+            m.last_lan_lobby = last_lan_lobby;
+            m.updated_won_internet = None;
+            m.last_won_internet = last_won_internet;
+            m.updated_won_dialogs = None;
+            m.last_won_dialogs = last_won_dialogs;
+            m.updated_won_staging = None;
+            m.last_won_staging = last_won_staging;
             m.opened = Some(texts);
         });
     } else if screen == ScreenId::RandomMap {
@@ -1014,10 +1771,116 @@ pub fn pump_begin() {
                 m.updated_diplomacy = Some(Box::new(snap));
             }
         });
+    } else if screen == ScreenId::ScenarioEditor {
+        let snap = read_scenario_editor_snapshot(form);
+        mailbox(|m| {
+            if m.last_scenario_editor.as_ref() != Some(&snap) {
+                m.last_scenario_editor = Some(snap.clone());
+                m.updated_scenario_editor = Some(Box::new(snap));
+            }
+        });
+    } else if screen == ScreenId::CustomCampaign {
+        let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+        let snap = custom_campaign::Snapshot::read(&mut host);
+        mailbox(|m| {
+            if m.last_custom_campaign.as_ref() != Some(&snap) {
+                m.last_custom_campaign = Some(snap.clone());
+                m.updated_custom_campaign = Some(snap);
+            }
+        });
+    } else if screen == ScreenId::CampaignScenario {
+        let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+        let snap = campaign_scenario::Snapshot::read(&mut host);
+        mailbox(|m| {
+            if m.last_campaign_scenario.as_ref() != Some(&snap) {
+                m.last_campaign_scenario = Some(snap.clone());
+                m.updated_campaign_scenario = Some(Box::new(snap));
+            }
+        });
+    } else if screen == ScreenId::CivChoice {
+        let snap = read_civ_choice_snapshot(form);
+        mailbox(|m| {
+            if m.last_civ_choice.as_ref() != Some(&snap) {
+                m.last_civ_choice = Some(snap.clone());
+                m.updated_civ_choice = Some(snap);
+            }
+        });
+    } else if screen == ScreenId::Splash {
+        let snap = read_splash_snapshot(form);
+        mailbox(|m| {
+            if m.last_splash.as_ref() != Some(&snap) {
+                m.last_splash = Some(snap.clone());
+                m.updated_splash = Some(snap);
+            }
+        });
+    } else if screen == ScreenId::EditorSubscreens {
+        let snap = read_editor_subscreens_snapshot(form);
+        mailbox(|m| {
+            if m.last_editor_subscreens.as_ref() != Some(&snap) {
+                m.last_editor_subscreens = Some(snap.clone());
+                m.updated_editor_subscreens = Some(Box::new(snap));
+            }
+        });
+    } else if screen == ScreenId::CampaignEditor {
+        let snap = read_campaign_editor_snapshot(form);
+        mailbox(|m| {
+            if m.last_campaign_editor.as_ref() != Some(&snap) {
+                m.last_campaign_editor = Some(snap.clone());
+                m.updated_campaign_editor = Some(Box::new(snap));
+            }
+        });
+    } else if screen == ScreenId::EditorTriggers {
+        let snap = read_editor_triggers_snapshot(form);
+        mailbox(|m| {
+            if m.last_editor_triggers.as_ref() != Some(&snap) {
+                m.last_editor_triggers = Some(snap.clone());
+                m.updated_editor_triggers = Some(Box::new(snap));
+            }
+        });
+    } else if screen == ScreenId::LanLobby {
+        let snap = read_lan_lobby_snapshot();
+        mailbox(|m| {
+            if m.last_lan_lobby.as_ref() != Some(&snap) {
+                m.last_lan_lobby = Some(snap.clone());
+                m.updated_lan_lobby = Some(Box::new(snap));
+            }
+        });
+    } else if screen == ScreenId::WonInternet {
+        let snap = read_won_internet_snapshot();
+        mailbox(|m| {
+            if m.last_won_internet.as_ref() != Some(&snap) {
+                m.last_won_internet = Some(snap.clone());
+                m.updated_won_internet = Some(Box::new(snap));
+            }
+        });
+    } else if screen == ScreenId::WonDialogs {
+        if let Some(snap) = read_won_dialogs_snapshot() {
+            mailbox(|m| {
+                if m.last_won_dialogs.as_ref() != Some(&snap) {
+                    m.last_won_dialogs = Some(snap.clone());
+                    m.updated_won_dialogs = Some(Box::new(snap));
+                }
+            });
+        }
+    } else if screen == ScreenId::WonStaging {
+        let snap = read_won_staging_snapshot();
+        mailbox(|m| {
+            if m.last_won_staging.as_ref() != Some(&snap) {
+                m.last_won_staging = Some(snap.clone());
+                m.updated_won_staging = Some(Box::new(snap));
+            }
+        });
     }
     let actions = mailbox(|m| std::mem::take(&mut m.outbox));
     let manager = ui_manager();
     for action in actions {
+        if let ScreenAction::PlaySound(path) = action {
+            theme::play_ui_sound(path);
+            continue;
+        }
+        if action.plays_click_sound() {
+            theme::play_button_click_sound();
+        }
         // under the UI's lock, as the toolkit runs its own events (`UpdateUI`)
         direct::manager_call(manager, EeUiManagerCall::LockForCopy, 0, 0, 0);
         match action {
@@ -1107,6 +1970,91 @@ pub fn pump_begin() {
                     crate::screens::diplomacy_ffi::dispatch(&mut host, event);
                 }
             },
+            ScreenAction::ScenarioEditor(act) => dispatch_scenario_editor_action(form, act),
+            ScreenAction::CustomCampaign(act) => match act {
+                custom_campaign::Action::SelectCampaign(line) => {
+                    let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+                    host.op(
+                        file_picker::OP_FORM_LIST_SELECT,
+                        FORM_CUSTOM_CAMPAIGN,
+                        custom_campaign::CTL_CAMPAIGN_LIST,
+                        line,
+                        0,
+                    );
+                    crate::screens::custom_campaign::dispatch(&mut host, custom_campaign::EVENT_SELECT);
+                }
+                custom_campaign::Action::Event(event) => {
+                    let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+                    crate::screens::custom_campaign::dispatch(&mut host, event);
+                }
+            },
+            ScreenAction::CampaignScenario(act) => match act {
+                campaign_scenario::Action::SelectScenario(line) => {
+                    let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+                    host.op(
+                        file_picker::OP_FORM_LIST_SELECT,
+                        FORM_CAMPAIGN_SCENARIO,
+                        campaign_scenario::CTL_SCENARIO_LIST,
+                        line,
+                        0,
+                    );
+                    crate::screens::scenario_screens_ffi::dispatch(&mut host, campaign_scenario::EVENT_SELECT_SCENARIO);
+                }
+                campaign_scenario::Action::SelectDifficulty(level) => {
+                    use crate::screens::settings_form::SettingsHost;
+                    let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+                    host.combo_select(campaign_scenario::CTL_DIFFICULTY_COMBO, level);
+                    crate::screens::scenario_screens_ffi::dispatch(&mut host, campaign_scenario::EVENT_DIFFICULTY);
+                }
+                campaign_scenario::Action::Event(event) => {
+                    let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+                    crate::screens::scenario_screens_ffi::dispatch(&mut host, event);
+                }
+            },
+            ScreenAction::CivChoice(act) => match act {
+                civ_choice::Action::SelectCiv(line) => {
+                    use crate::screens::civ_whole::{Cb, EE_SCREENS_CBW_L_SELECT};
+                    let h = &mut crate::screens::civ_whole_ffi::Host;
+                    let list = crate::screens::civ_whole::upgrade_list(
+                        h,
+                        FORM_CIV_CHOICE as i64,
+                        civ_choice::CTL_CIV_LIST as i64,
+                    );
+                    if list != 0 {
+                        h.v(EE_SCREENS_CBW_L_SELECT, list, line as i64, 0, 0);
+                    }
+                    let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+                    crate::screens::civ_choice_ffi::dispatch(&mut host, civ_choice::EVENT_SELECT);
+                }
+                civ_choice::Action::Event(event) => {
+                    let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+                    crate::screens::civ_choice_ffi::dispatch(&mut host, event);
+                }
+            },
+            ScreenAction::ChatInput(act) => match act {
+                chat_input::Action::SetEditText(text) => {
+                    use crate::screens::menus::MenuHost;
+                    let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+                    host.set_edit_text(chat_input::CTL_EDIT, text.as_bytes());
+                }
+                chat_input::Action::SelectRecipient { control, event } => {
+                    let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+                    host.op(crate::screens::settings_form::EE_SCREENS_OP_CHECK_RADIO, control, 0, 0, 0);
+                    crate::screens::chat_ffi::dispatch(&mut host, event);
+                }
+                chat_input::Action::Event(event) => {
+                    let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+                    crate::screens::chat_ffi::dispatch(&mut host, event);
+                }
+            },
+            ScreenAction::PlaySound(_) => unreachable!(),
+            ScreenAction::EditorSubscreens(act) => dispatch_editor_subscreens_action(form, act),
+            ScreenAction::CampaignEditor(act) => dispatch_campaign_editor_action(form, act),
+            ScreenAction::EditorTriggers(act) => dispatch_editor_triggers_action(form, act),
+            ScreenAction::LanLobby(act) => dispatch_lan_lobby_action(act),
+            ScreenAction::WonInternet(act) => dispatch_won_internet_action(act),
+            ScreenAction::WonDialogs(act) => dispatch_won_dialogs_action(act),
+            ScreenAction::WonStaging(act) => dispatch_won_staging_action(act),
         }
         direct::manager_call(manager, EeUiManagerCall::LockForCopy, 1, 0, 0);
     }
@@ -1358,6 +2306,731 @@ fn dispatch_hud_action(form: Cpp, action: hud::Action) {
     }
 }
 
+#[cfg(not(test))]
+struct LiveScenarioEditorHost(Cpp);
+
+#[cfg(not(test))]
+impl scenario_editor::ScenarioEditorHost for LiveScenarioEditorHost {
+    fn string(&mut self, id: u32) -> String {
+        crate::screens::hud_direct::resource_string(id as i64)
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .unwrap_or_default()
+    }
+
+    fn label_text(&mut self, control: u32) -> String {
+        let ctl = direct::control(self.0, control);
+        if ctl.is_null() {
+            return String::new();
+        }
+        String::from_utf8_lossy(&crate::screens::hud_direct::label_text(ctl)).into_owned()
+    }
+
+    fn list_lines(&mut self, control: u32) -> Vec<String> {
+        let ctl = direct::control(self.0, control);
+        if ctl.is_null() {
+            return Vec::new();
+        }
+        let mut lines = Vec::new();
+        let mut i = 0isize;
+        while let Some(line) = direct::list_line(ctl, i) {
+            lines.push(String::from_utf8_lossy(&line).into_owned());
+            i += 1;
+        }
+        lines
+    }
+
+    fn active_tab_index(&mut self) -> usize {
+        for idx in 0..7usize {
+            let ctl = direct::control(self.0, scenario_editor::CTL_TAB_BASE + idx as u32);
+            if !ctl.is_null() && direct::with_fields(ctl, |f| f.mDisplayMode != 0).unwrap_or(false) {
+                return idx;
+            }
+        }
+        0
+    }
+
+    fn ui_hidden(&mut self) -> bool {
+        false
+    }
+}
+
+#[cfg(not(test))]
+struct LiveCivChoiceHost(Cpp);
+
+#[cfg(not(test))]
+impl civ_choice::CivChoiceUiHost for LiveCivChoiceHost {
+    fn string(&mut self, id: u32) -> String {
+        use crate::screens::civ_whole::Cb;
+        let (_, bytes) = crate::screens::civ_whole_ffi::Host.string(id as i64);
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    fn civ_list(&mut self) -> (Vec<String>, Option<usize>) {
+        let h = &mut crate::screens::civ_whole_ffi::Host;
+        let list = crate::screens::civ_whole::upgrade_list(h, FORM_CIV_CHOICE as i64, civ_choice::CTL_CIV_LIST as i64);
+        if list == 0 {
+            return (Vec::new(), None);
+        }
+        let lines = crate::screens::civ_list::lines(h, list)
+            .into_iter()
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .collect();
+        let selected = crate::screens::civ_list::current_selection(h, list).map(|s| s as usize);
+        (lines, selected)
+    }
+
+    fn stats_list(&mut self) -> Vec<String> {
+        let h = &mut crate::screens::civ_whole_ffi::Host;
+        let list =
+            crate::screens::civ_whole::upgrade_list(h, FORM_CIV_CHOICE as i64, civ_choice::CTL_STATS_LIST as i64);
+        if list == 0 {
+            return Vec::new();
+        }
+        crate::screens::civ_list::lines(h, list).into_iter().map(|b| String::from_utf8_lossy(&b).into_owned()).collect()
+    }
+
+    fn is_visible(&mut self, control: u32) -> bool {
+        let ctl = direct::control(self.0, control);
+        if ctl.is_null() {
+            return false;
+        }
+        direct::with_fields(ctl, |f| f.mDisplayMode != 0).unwrap_or(false)
+    }
+
+    fn label_text(&mut self, control: u32) -> String {
+        let ctl = direct::control(self.0, control);
+        if ctl.is_null() {
+            return String::new();
+        }
+        String::from_utf8_lossy(&crate::screens::hud_direct::label_text(ctl)).into_owned()
+    }
+}
+
+#[cfg(not(test))]
+fn read_civ_choice_snapshot(form: Cpp) -> civ_choice::Snapshot {
+    civ_choice::Snapshot::read(&mut LiveCivChoiceHost(form))
+}
+
+#[cfg(not(test))]
+struct LiveSplashHost(Cpp);
+
+#[cfg(not(test))]
+impl splash::SplashUiHost for LiveSplashHost {
+    fn label_text(&mut self, control: u32) -> String {
+        let ctl = direct::control(self.0, control);
+        if ctl.is_null() {
+            return String::new();
+        }
+        String::from_utf8_lossy(&crate::screens::hud_direct::label_text(ctl)).into_owned()
+    }
+
+    fn is_visible(&mut self, control: u32) -> bool {
+        let ctl = direct::control(self.0, control);
+        if ctl.is_null() {
+            return false;
+        }
+        direct::with_fields(ctl, |f| f.mDisplayMode != 0).unwrap_or(false)
+    }
+
+    fn status_bar(&mut self, control: u32) -> (i32, i32) {
+        let ctl = direct::control(self.0, control);
+        if ctl.is_null() {
+            return (0, 100);
+        }
+        let mut f = [0.0f32; 4];
+        let cur = direct::status_call(ctl, ee_ui::statusobj::EeUiStatusBarCall::CurrentRangeValue, 0, 0, &mut f)
+            .unwrap_or(0) as i32;
+        let max =
+            direct::status_call(ctl, ee_ui::statusobj::EeUiStatusBarCall::MaxRange, 0, 0, &mut f).unwrap_or(100) as i32;
+        (cur, max)
+    }
+}
+
+#[cfg(not(test))]
+fn read_scenario_editor_snapshot(form: Cpp) -> scenario_editor::Snapshot {
+    scenario_editor::Snapshot::read(&mut LiveScenarioEditorHost(form))
+}
+
+#[cfg(not(test))]
+fn dispatch_scenario_editor_action(form: Cpp, action: scenario_editor::Action) {
+    match action {
+        scenario_editor::Action::ScenarioEvent(event) => {
+            let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+            crate::screens::scenario_editor_ffi::dispatch(&mut host, event);
+        }
+        scenario_editor::Action::TriggerControl(control) => {
+            let ctl = direct::control(form, control);
+            if !ctl.is_null() {
+                let mut f = [0.0f32; 4];
+                direct::control_virtual(ctl, ee_ui::obj::EeUiOp::ButtonUp, 0, 0, &mut f);
+            }
+        }
+        scenario_editor::Action::SelectListLine { control, line } => {
+            let ctl = direct::control(form, control);
+            if !ctl.is_null() {
+                direct::list_call(ctl, ee_ui::listobj::EeUiListCall::ChangeSelectionIndex, line as isize, 0);
+            }
+        }
+        scenario_editor::Action::SelectPlayer(idx) => {
+            let ctl = direct::control(form, scenario_editor::CTL_PLAYER_COMBO);
+            if !ctl.is_null() {
+                direct::list_call(ctl, ee_ui::listobj::EeUiListCall::ChangeSelectionIndex, idx as isize, 0);
+            }
+        }
+    }
+}
+
+#[cfg(not(test))]
+fn read_splash_snapshot(form: Cpp) -> splash::Snapshot {
+    splash::Snapshot::read(&mut LiveSplashHost(form))
+}
+
+#[cfg(not(test))]
+impl editor_subscreens::EditorSubscreensHost for LiveScenarioEditorHost {
+    fn string(&mut self, id: u32) -> String {
+        <Self as scenario_editor::ScenarioEditorHost>::string(self, id)
+    }
+
+    fn label_text(&mut self, control: u32) -> String {
+        <Self as scenario_editor::ScenarioEditorHost>::label_text(self, control)
+    }
+
+    fn list_lines(&mut self, control: u32) -> Vec<String> {
+        <Self as scenario_editor::ScenarioEditorHost>::list_lines(self, control)
+    }
+
+    fn active_tab_index(&mut self) -> usize {
+        <Self as scenario_editor::ScenarioEditorHost>::active_tab_index(self)
+    }
+}
+
+#[cfg(not(test))]
+struct LiveLanLobbyHost;
+
+#[cfg(not(test))]
+impl lan_lobby::LanLobbyHost for LiveLanLobbyHost {
+    fn player_name(&mut self) -> String {
+        ee_won_lobby::gameprv::lan_player_name()
+    }
+
+    fn games(&mut self) -> Vec<lan_lobby::LanGameRow> {
+        Vec::new()
+    }
+
+    fn chat_log(&mut self) -> Vec<lan_lobby::ChatEntry> {
+        Vec::new()
+    }
+
+    fn in_staging(&mut self) -> bool {
+        ee_won_lobby::gameprv::ee_won_lobby_game_screen_type() != 0
+    }
+
+    fn is_host(&mut self) -> bool {
+        ee_won_lobby::gameprv::lan_is_captain()
+    }
+
+    fn is_ready(&mut self) -> bool {
+        ee_won_lobby::gameprv::lan_is_ready()
+    }
+
+    fn staging_players(&mut self) -> Vec<lan_lobby::StagingPlayer> {
+        Vec::new()
+    }
+
+    fn game_settings(&mut self) -> lan_lobby::GameSettingsSummary {
+        lan_lobby::GameSettingsSummary::default()
+    }
+
+    fn status_banner(&mut self) -> String {
+        if ee_won_lobby::gameprv::lan_is_active() {
+            String::from("LAN Discovery Active")
+        } else {
+            String::from("Disconnected")
+        }
+    }
+}
+
+#[cfg(not(test))]
+fn read_editor_subscreens_snapshot(form: Cpp) -> editor_subscreens::Snapshot {
+    editor_subscreens::Snapshot::read(&mut LiveScenarioEditorHost(form))
+}
+
+#[cfg(not(test))]
+fn dispatch_editor_subscreens_action(form: Cpp, action: editor_subscreens::Action) {
+    match action {
+        editor_subscreens::Action::ScenarioEvent(event) => {
+            let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+            crate::screens::scenario_editor_ffi::dispatch(&mut host, event);
+        }
+        editor_subscreens::Action::TriggerControl(control) => {
+            let ctl = direct::control(form, control);
+            if !ctl.is_null() {
+                let mut f = [0.0f32; 4];
+                direct::control_virtual(ctl, ee_ui::obj::EeUiOp::ButtonUp, 0, 0, &mut f);
+            }
+        }
+        editor_subscreens::Action::SelectPlayer(idx) => {
+            let ctl = direct::control(form, editor_subscreens::CTL_PLAYER_COMBO);
+            if !ctl.is_null() {
+                direct::list_call(ctl, ee_ui::listobj::EeUiListCall::ChangeSelectionIndex, idx as isize, 0);
+            }
+        }
+    }
+}
+
+#[cfg(not(test))]
+struct LiveCampaignEditorHost(Cpp);
+
+#[cfg(not(test))]
+impl campaign_editor::CampaignEditorUiHost for LiveCampaignEditorHost {
+    fn string(&mut self, id: u32) -> String {
+        crate::screens::hud_direct::resource_string(id as i64)
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .unwrap_or_default()
+    }
+
+    fn edit_text(&mut self, control: u32) -> String {
+        use crate::screens::campaign_editor::CampaignEditorHost;
+        let mut host = crate::screens::menus_ffi::Form(self.0, std::ptr::null_mut());
+        let bytes = host.text(crate::screens::menus::EE_SCREENS_TEXT_EDIT, control);
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    fn list_lines(&mut self, control: u32) -> Vec<String> {
+        let ctl = direct::control(self.0, control);
+        if ctl.is_null() {
+            return Vec::new();
+        }
+        let mut lines = Vec::new();
+        let mut i = 0isize;
+        while let Some(line) = direct::list_line(ctl, i) {
+            lines.push(String::from_utf8_lossy(&line).into_owned());
+            i += 1;
+        }
+        lines
+    }
+
+    fn list_selected(&mut self, control: u32) -> Option<usize> {
+        use crate::screens::campaign_editor::CampaignEditorHost;
+        let mut host = crate::screens::menus_ffi::Form(self.0, std::ptr::null_mut());
+        let sel = host.call(crate::screens::save_load::EE_SCREENS_OP_FORM_LIST_SELECTED, 0, control, 0);
+        (sel != u32::MAX).then_some(sel as usize)
+    }
+
+    fn combo_lines(&mut self, control: u32) -> Vec<String> {
+        use crate::screens::campaign_editor::CampaignEditorHost;
+        let mut host = crate::screens::menus_ffi::Form(self.0, std::ptr::null_mut());
+        let count = host.call(crate::screens::campaign_editor::EE_SCREENS_OP_CE_COMBO_COUNT, control, 0, 0);
+        let mut out = Vec::with_capacity(count.min(256) as usize);
+        for i in 0..count.min(256) {
+            let bytes =
+                host.text(crate::screens::settings_form::EE_SCREENS_TEXT_COMBO_DATA, control << 16 | (i & 0xffff));
+            out.push(String::from_utf8_lossy(&bytes).into_owned());
+        }
+        out
+    }
+
+    fn combo_selected(&mut self, control: u32) -> Option<usize> {
+        use crate::screens::campaign_editor::CampaignEditorHost;
+        let mut host = crate::screens::menus_ffi::Form(self.0, std::ptr::null_mut());
+        let sel = host.call(crate::screens::campaign_editor::EE_SCREENS_OP_CE_COMBO_SELECTION, control, 0, 0);
+        (sel != u32::MAX).then_some(sel as usize)
+    }
+
+    fn is_unlocked(&mut self) -> bool {
+        use crate::screens::campaign_editor::CampaignEditorHost;
+        let mut host = crate::screens::menus_ffi::Form(self.0, std::ptr::null_mut());
+        host.call(crate::screens::campaign_editor::EE_SCREENS_GAME_CE_UNLOCKED, 0, 0, 0) != 0
+    }
+}
+
+#[cfg(not(test))]
+fn is_editor_triggers_tab_active(form: Cpp) -> bool {
+    let ctl = direct::control(form, editor_triggers::CTL_ENTRY_LIST);
+    !ctl.is_null() && direct::with_fields(ctl, |f| f.mDisplayMode != 0).unwrap_or(false)
+}
+
+#[cfg(not(test))]
+struct LiveEditorTriggersHost(Cpp);
+
+#[cfg(not(test))]
+impl editor_triggers::EditorTriggersHost for LiveEditorTriggersHost {
+    fn string(&mut self, id: u32) -> String {
+        crate::screens::hud_direct::resource_string(id as i64)
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .unwrap_or_default()
+    }
+
+    fn label_text(&mut self, control: u32) -> String {
+        let ctl = direct::control(self.0, control);
+        if ctl.is_null() {
+            return String::new();
+        }
+        String::from_utf8_lossy(&crate::screens::hud_direct::label_text(ctl)).into_owned()
+    }
+
+    fn list_lines(&mut self, control: u32) -> Vec<String> {
+        let ctl = direct::control(self.0, control);
+        if ctl.is_null() {
+            return Vec::new();
+        }
+        let mut lines = Vec::new();
+        let mut i = 0isize;
+        while let Some(line) = direct::list_line(ctl, i) {
+            lines.push(String::from_utf8_lossy(&line).into_owned());
+            i += 1;
+        }
+        lines
+    }
+
+    fn list_selection(&mut self, control: u32) -> Option<usize> {
+        use crate::screens::settings_form::SettingsHost;
+        let mut host = crate::screens::menus_ffi::Form(self.0, std::ptr::null_mut());
+        let (rc, sel) = host.list_selection(control);
+        (rc == 0).then_some(sel as usize)
+    }
+
+    fn is_visible(&mut self, control: u32) -> bool {
+        let ctl = direct::control(self.0, control);
+        if ctl.is_null() {
+            return false;
+        }
+        direct::with_fields(ctl, |f| f.mDisplayMode != 0).unwrap_or(false)
+    }
+
+    fn is_checked(&mut self, control: u32) -> bool {
+        use crate::screens::settings_form::SettingsHost;
+        let mut host = crate::screens::menus_ffi::Form(self.0, std::ptr::null_mut());
+        host.checkbox(control)
+    }
+}
+
+#[cfg(not(test))]
+fn read_campaign_editor_snapshot(form: Cpp) -> campaign_editor::Snapshot {
+    campaign_editor::Snapshot::read(&mut LiveCampaignEditorHost(form))
+}
+
+#[cfg(not(test))]
+fn dispatch_campaign_editor_action(form: Cpp, action: campaign_editor::Action) {
+    match action {
+        campaign_editor::Action::SetEditText { control, text } => {
+            use crate::screens::menus::MenuHost;
+            let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+            host.set_edit_text(control, text.as_bytes());
+        }
+        campaign_editor::Action::SelectListLine { control, line } => {
+            use crate::screens::campaign_editor::CampaignEditorHost;
+            let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+            host.call(crate::screens::campaign_editor::EE_SCREENS_OP_CE_LIST_SELECT, control, line, 1);
+        }
+        campaign_editor::Action::SelectComboLine { control, line } => {
+            use crate::screens::settings_form::SettingsHost;
+            let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+            host.combo_select(control, line);
+        }
+        campaign_editor::Action::Event(event) => {
+            let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+            crate::screens::campaign_editor_ffi::dispatch(&mut host, event);
+        }
+    }
+}
+
+#[cfg(not(test))]
+fn read_editor_triggers_snapshot(form: Cpp) -> editor_triggers::Snapshot {
+    editor_triggers::Snapshot::read(&mut LiveEditorTriggersHost(form))
+}
+
+#[cfg(not(test))]
+fn dispatch_editor_triggers_action(form: Cpp, action: editor_triggers::Action) {
+    match action {
+        editor_triggers::Action::ScenarioEvent(event) => {
+            let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+            crate::screens::scenario_editor_ffi::dispatch(&mut host, event);
+        }
+        editor_triggers::Action::ScenarioControlEvent { control, event } => {
+            let entity = direct::control(form, control);
+            let mut host = crate::screens::menus_ffi::Form(form, entity);
+            crate::screens::scenario_editor_ffi::dispatch(&mut host, event);
+        }
+        editor_triggers::Action::SelectListLine { control, line, event } => {
+            let ctl = direct::control(form, control);
+            if !ctl.is_null() {
+                direct::list_call(ctl, ee_ui::listobj::EeUiListCall::ChangeSelectionIndex, line as isize, 0);
+            }
+            if let Some(ev) = event {
+                let mut host = crate::screens::menus_ffi::Form(form, ctl);
+                crate::screens::scenario_editor_ffi::dispatch(&mut host, ev);
+            }
+        }
+        editor_triggers::Action::TriggerControl(control) => {
+            let ctl = direct::control(form, control);
+            if !ctl.is_null() {
+                let mut f = [0.0f32; 4];
+                direct::control_virtual(ctl, ee_ui::obj::EeUiOp::ButtonUp, 0, 0, &mut f);
+            }
+        }
+        editor_triggers::Action::SetEditText { control, text, commit_event } => {
+            use crate::screens::menus::MenuHost;
+            let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+            host.set_edit_text(control, text.as_bytes());
+            if let Some(ev) = commit_event {
+                let ctl = direct::control(form, control);
+                let mut ev_host = crate::screens::menus_ffi::Form(form, ctl);
+                crate::screens::scenario_editor_ffi::dispatch(&mut ev_host, ev);
+            }
+        }
+    }
+}
+
+#[cfg(not(test))]
+fn read_lan_lobby_snapshot() -> lan_lobby::Snapshot {
+    lan_lobby::Snapshot::read(&mut LiveLanLobbyHost)
+}
+
+#[cfg(not(test))]
+fn dispatch_lan_lobby_action(action: lan_lobby::Action) {
+    match action {
+        lan_lobby::Action::SetPlayerName(name) => ee_won_lobby::gameprv::lan_set_player_name(&name),
+        lan_lobby::Action::RefreshGames => ee_won_lobby::gameprv::lan_refresh_games(),
+        lan_lobby::Action::HostGame { .. } => ee_won_lobby::gameprv::lan_host_game(),
+        lan_lobby::Action::SetReady(_) | lan_lobby::Action::LaunchGame => {
+            ee_won_lobby::gameprv::lan_toggle_ready_or_start()
+        }
+        lan_lobby::Action::LeaveGame => ee_won_lobby::gameprv::lan_leave_game(),
+        lan_lobby::Action::ExitLobby => ee_won_lobby::gameprv::lan_exit_lobby(),
+        lan_lobby::Action::JoinGame { .. }
+        | lan_lobby::Action::SendChat(_)
+        | lan_lobby::Action::KickPlayer(_)
+        | lan_lobby::Action::SetPlayerTeam { .. }
+        | lan_lobby::Action::SetPlayerCiv { .. }
+        | lan_lobby::Action::SetPlayerColor { .. } => {}
+    }
+}
+
+#[cfg(not(test))]
+struct LiveWonInternetHost;
+
+#[cfg(not(test))]
+impl won_internet::WonInternetHost for LiveWonInternetHost {
+    fn connection_status(&mut self) -> won_internet::ConnectionStatus {
+        if ee_won_lobby::gameprv::ee_won_lobby_game_screen_type() == 2 {
+            won_internet::ConnectionStatus::Authenticated
+        } else if ee_won_lobby::gameprv::ee_won_lobby_on_login_screen() {
+            won_internet::ConnectionStatus::Connected
+        } else {
+            won_internet::ConnectionStatus::Disconnected
+        }
+    }
+
+    fn motd(&mut self) -> String {
+        String::from("Welcome to Empire Earth Online (WON.net).")
+    }
+
+    fn server_news(&mut self) -> String {
+        String::from("All regions online.")
+    }
+
+    fn username(&mut self) -> String {
+        ee_won_lobby::gameprv::lan_player_name()
+    }
+
+    fn is_logged_in(&mut self) -> bool {
+        ee_won_lobby::gameprv::ee_won_lobby_game_screen_type() == 2
+    }
+
+    fn is_moderator(&mut self) -> bool {
+        false
+    }
+
+    fn tou_text(&mut self) -> String {
+        won_internet::DEFAULT_TOU_TEXT.to_owned()
+    }
+
+    fn credits_text(&mut self) -> String {
+        won_internet::DEFAULT_CREDITS_TEXT.to_owned()
+    }
+
+    fn rooms(&mut self) -> Vec<won_internet::WonRoomRow> {
+        Vec::new()
+    }
+
+    fn games(&mut self) -> Vec<won_internet::WonGameRow> {
+        Vec::new()
+    }
+
+    fn players(&mut self) -> Vec<won_internet::WonPlayerRow> {
+        Vec::new()
+    }
+
+    fn bad_users(&mut self) -> Vec<won_internet::BadUserEntry> {
+        Vec::new()
+    }
+
+    fn chat_log(&mut self) -> Vec<won_internet::WonChatEntry> {
+        Vec::new()
+    }
+}
+
+#[cfg(not(test))]
+struct LiveWonDialogsHost;
+
+#[cfg(not(test))]
+impl won_dialogs::WonDialogsHost for LiveWonDialogsHost {
+    fn active_dialog(&mut self) -> Option<won_dialogs::WonDialog> {
+        None
+    }
+}
+
+#[cfg(not(test))]
+fn read_won_internet_snapshot() -> won_internet::Snapshot {
+    won_internet::Snapshot::read(&mut LiveWonInternetHost)
+}
+
+#[cfg(not(test))]
+fn dispatch_won_internet_action(action: won_internet::Action) {
+    match action {
+        won_internet::Action::BackToMainMenu => ee_won_lobby::gameprv::lan_exit_lobby(),
+        won_internet::Action::RefreshGames => ee_won_lobby::gameprv::lan_refresh_games(),
+        won_internet::Action::HostGame => ee_won_lobby::gameprv::lan_host_game(),
+        won_internet::Action::SelectRootTab(_)
+        | won_internet::Action::OpenOptions
+        | won_internet::Action::Login { .. }
+        | won_internet::Action::CreateAccount { .. }
+        | won_internet::Action::AcceptTou
+        | won_internet::Action::DeclineTou
+        | won_internet::Action::JoinRoom { .. }
+        | won_internet::Action::CreateRoom { .. }
+        | won_internet::Action::JoinGame { .. }
+        | won_internet::Action::SendRoomChat(_)
+        | won_internet::Action::SendWhisper { .. }
+        | won_internet::Action::AddFriend(_)
+        | won_internet::Action::ToggleIgnore { .. }
+        | won_internet::Action::AdminAction { .. }
+        | won_internet::Action::RemoveBadUser(_)
+        | won_internet::Action::Logout => {}
+    }
+}
+
+#[cfg(not(test))]
+fn read_won_dialogs_snapshot() -> Option<won_dialogs::Snapshot> {
+    won_dialogs::Snapshot::read(&mut LiveWonDialogsHost)
+}
+
+#[cfg(not(test))]
+fn dispatch_won_dialogs_action(action: won_dialogs::Action) {
+    match action {
+        won_dialogs::Action::SetLanName(name) => ee_won_lobby::gameprv::lan_set_player_name(&name),
+        won_dialogs::Action::LeaveGame => ee_won_lobby::gameprv::lan_leave_game(),
+        won_dialogs::Action::DirectConnect { .. }
+        | won_dialogs::Action::DirectConnectSaveHistory(_)
+        | won_dialogs::Action::SetLanPort(_)
+        | won_dialogs::Action::SubmitPassword(_)
+        | won_dialogs::Action::AddFriend(_)
+        | won_dialogs::Action::SelectNetworkAdapter(_)
+        | won_dialogs::Action::SaveLobbyOptions(_)
+        | won_dialogs::Action::AbortLaunch
+        | won_dialogs::Action::LoadSavedGame { .. }
+        | won_dialogs::Action::DeleteSavedGame { .. }
+        | won_dialogs::Action::CancelStatus
+        | won_dialogs::Action::ConfirmAccepted
+        | won_dialogs::Action::RetryLobby
+        | won_dialogs::Action::DismissDialog => {}
+    }
+}
+
+#[cfg(not(test))]
+struct LiveWonStagingHost;
+
+#[cfg(not(test))]
+impl won_staging::WonStagingHost for LiveWonStagingHost {
+    fn local_player_id(&mut self) -> u16 {
+        1
+    }
+
+    fn local_player_name(&mut self) -> String {
+        ee_won_lobby::gameprv::lan_player_name()
+    }
+
+    fn is_host(&mut self) -> bool {
+        ee_won_lobby::gameprv::lan_is_captain()
+    }
+
+    fn slots(&mut self) -> Vec<won_staging::PlayerSlot> {
+        let mut slots: Vec<won_staging::PlayerSlot> =
+            (0..won_staging::MAX_PLAYER_SLOTS as u8).map(won_staging::PlayerSlot::open).collect();
+        let is_host = ee_won_lobby::gameprv::lan_is_captain();
+        let name = ee_won_lobby::gameprv::lan_player_name();
+        slots[0].kind = won_staging::SlotKind::Human {
+            player_id: 1,
+            name: if name.is_empty() { String::from("Player") } else { name },
+            ping_ms: 0,
+            is_host,
+            is_local: true,
+        };
+        slots[0].ready = is_host || ee_won_lobby::gameprv::lan_is_ready();
+        slots
+    }
+
+    fn observers(&mut self) -> Vec<won_staging::ObserverSlot> {
+        (0..won_staging::MAX_OBSERVER_SLOTS as u8).map(won_staging::ObserverSlot::open).collect()
+    }
+
+    fn settings(&mut self) -> won_staging::GameSettings {
+        won_staging::GameSettings::default()
+    }
+
+    fn file_transfer(&mut self) -> Option<won_staging::FileTransferState> {
+        None
+    }
+
+    fn chat_log(&mut self) -> Vec<won_staging::ChatEntry> {
+        Vec::new()
+    }
+
+    fn status_banner(&mut self) -> String {
+        if ee_won_lobby::gameprv::lan_is_captain() {
+            String::from("Hosting Game")
+        } else {
+            String::from("In Staging Room")
+        }
+    }
+}
+
+#[cfg(not(test))]
+fn read_won_staging_snapshot() -> won_staging::Snapshot {
+    won_staging::Snapshot::read(&mut LiveWonStagingHost)
+}
+
+#[cfg(not(test))]
+fn dispatch_won_staging_action(action: won_staging::Action) {
+    match action {
+        won_staging::Action::SetReady(_) | won_staging::Action::LaunchGame => {
+            ee_won_lobby::gameprv::lan_toggle_ready_or_start()
+        }
+        won_staging::Action::LeaveGame => ee_won_lobby::gameprv::lan_leave_game(),
+        won_staging::Action::SetSlotKind { .. }
+        | won_staging::Action::SetSlotCiv { .. }
+        | won_staging::Action::SetSlotTeam { .. }
+        | won_staging::Action::SetSlotColor { .. }
+        | won_staging::Action::KickPlayer { .. }
+        | won_staging::Action::SetObserverKind { .. }
+        | won_staging::Action::SetGameMode(_)
+        | won_staging::Action::BrowseGameFile(_)
+        | won_staging::Action::SetMapType(_)
+        | won_staging::Action::SetMapSize(_)
+        | won_staging::Action::SetEpochRange { .. }
+        | won_staging::Action::SetResources(_)
+        | won_staging::Action::SetPopLimit(_)
+        | won_staging::Action::SetGameSpeed(_)
+        | won_staging::Action::SetVictory(_)
+        | won_staging::Action::SetDifficulty(_)
+        | won_staging::Action::SetFlag { .. }
+        | won_staging::Action::SendChat(_)
+        | won_staging::Action::StartCountdown(_)
+        | won_staging::Action::CancelCountdown => {}
+    }
+}
+
 /// The UI thread: a window event for the screen; true when the screen took it (the game does not see it).
 pub fn offer(event_type: u32, button: u32, wheel: f32) -> bool {
     let active = ACTIVE.load(Ordering::SeqCst);
@@ -1365,7 +3038,7 @@ pub fn offer(event_type: u32, button: u32, wheel: f32) -> bool {
         return false;
     }
     let Some(event) = ee_iced::events::mouse_event(event_type, button, wheel) else { return false };
-    if active == FORM_MAIN_GAME {
+    if active == FORM_MAIN_GAME || active == FORM_SCENARIO_EDITOR || active == FORM_EDITOR_TRIGGERS {
         let pointer = crate::gamecpp::msg_direct::mouse_position();
         let point = Point::new(pointer.x, pointer.y);
         return mailbox(|m| {
@@ -1413,19 +3086,51 @@ fn debug_out(text: &str) {
 pub fn draw_frame() {
     let Some(active_id) = ScreenId::from_form(ACTIVE.load(Ordering::SeqCst)) else { return };
     let pointer = crate::gamecpp::msg_direct::mouse_position();
-    let (events, opened, updated_rmap, updated_fp, updated_civ, updated_hud, updated_save, updated_dip) =
-        mailbox(|m| {
-            (
-                std::mem::take(&mut m.events),
-                m.opened.take(),
-                m.updated_random_map.take(),
-                m.updated_file_picker.take(),
-                m.updated_civ_builder.take(),
-                m.updated_hud.take(),
-                m.updated_save_game.take(),
-                m.updated_diplomacy.take(),
-            )
-        });
+    let (
+        events,
+        opened,
+        updated_rmap,
+        updated_fp,
+        updated_civ,
+        updated_hud,
+        updated_save,
+        updated_dip,
+        updated_se,
+        updated_cc,
+        updated_cs,
+        updated_civ_choice,
+        updated_splash,
+        updated_editor_sub,
+        updated_camp_ed,
+        updated_editor_triggers,
+        updated_lan_lobby,
+        updated_won_internet,
+        updated_won_dialogs,
+        updated_won_staging,
+    ) = mailbox(|m| {
+        (
+            std::mem::take(&mut m.events),
+            m.opened.take(),
+            m.updated_random_map.take(),
+            m.updated_file_picker.take(),
+            m.updated_civ_builder.take(),
+            m.updated_hud.take(),
+            m.updated_save_game.take(),
+            m.updated_diplomacy.take(),
+            m.updated_scenario_editor.take(),
+            m.updated_custom_campaign.take(),
+            m.updated_campaign_scenario.take(),
+            m.updated_civ_choice.take(),
+            m.updated_splash.take(),
+            m.updated_editor_subscreens.take(),
+            m.updated_campaign_editor.take(),
+            m.updated_editor_triggers.take(),
+            m.updated_lan_lobby.take(),
+            m.updated_won_internet.take(),
+            m.updated_won_dialogs.take(),
+            m.updated_won_staging.take(),
+        )
+    });
     RUNTIME.with_borrow_mut(|slot| {
         let rt = slot.get_or_insert_with(Runtime::new);
         if let Some(texts) = opened {
@@ -1468,6 +3173,66 @@ pub fn draw_frame() {
                 d.set_snapshot(*snap);
             }
         }
+        if let Some(snap) = updated_se {
+            if let Some(Screen::ScenarioEditor(se)) = rt.active.as_mut() {
+                se.refresh_snapshot(*snap);
+            }
+        }
+        if let Some(snap) = updated_cc {
+            if let Some(Screen::CustomCampaign(c)) = rt.active.as_mut() {
+                c.set_snapshot(snap);
+            }
+        }
+        if let Some(snap) = updated_cs {
+            if let Some(Screen::CampaignScenario(c)) = rt.active.as_mut() {
+                c.refresh_snapshot(*snap);
+            }
+        }
+        if let Some(snap) = updated_civ_choice {
+            if let Some(Screen::CivChoice(c)) = rt.active.as_mut() {
+                c.set_snapshot(snap);
+            }
+        }
+        if let Some(snap) = updated_splash {
+            if let Some(Screen::Splash(s)) = rt.active.as_mut() {
+                s.set_snapshot(snap);
+            }
+        }
+        if let Some(snap) = updated_editor_sub {
+            if let Some(Screen::EditorSubscreens(e)) = rt.active.as_mut() {
+                e.set_snapshot(*snap);
+            }
+        }
+        if let Some(snap) = updated_camp_ed {
+            if let Some(Screen::CampaignEditor(c)) = rt.active.as_mut() {
+                c.set_snapshot(*snap);
+            }
+        }
+        if let Some(snap) = updated_editor_triggers {
+            if let Some(Screen::EditorTriggers(et)) = rt.active.as_mut() {
+                et.refresh_snapshot(*snap);
+            }
+        }
+        if let Some(snap) = updated_lan_lobby {
+            if let Some(Screen::LanLobby(l)) = rt.active.as_mut() {
+                l.refresh_snapshot(*snap);
+            }
+        }
+        if let Some(snap) = updated_won_internet {
+            if let Some(Screen::WonInternet(w)) = rt.active.as_mut() {
+                w.refresh_snapshot(*snap);
+            }
+        }
+        if let Some(snap) = updated_won_dialogs {
+            if let Some(Screen::WonDialogs(w)) = rt.active.as_mut() {
+                w.set_snapshot(*snap);
+            }
+        }
+        if let Some(snap) = updated_won_staging {
+            if let Some(Screen::WonStaging(w)) = rt.active.as_mut() {
+                w.refresh_snapshot(*snap);
+            }
+        }
         let Some(screen) = rt.active.as_mut().filter(|s| s.id() == active_id) else { return };
         for (event, at) in events {
             match at {
@@ -1477,7 +3242,7 @@ pub fn draw_frame() {
         }
         let mut messages = Vec::new();
         let mut logical_size = Size::ZERO;
-        ee_render::gx::ffi::draw_overlay(&mut |t| {
+        crate::rts::frame::overlay(&mut |t| {
             let target = ee_iced::Target {
                 adapter: t.adapter,
                 device: t.device,
@@ -1494,6 +3259,8 @@ pub fn draw_frame() {
         let probed = rt.overlay.probed().to_vec();
         let hud_hit_rects = match screen {
             Screen::Hud(h) => h.hit_rects(logical_size),
+            Screen::ScenarioEditor(se) => se.hit_rects(logical_size),
+            Screen::EditorTriggers(et) => et.hit_rects(logical_size),
             _ => Vec::new(),
         };
         mailbox(|m| {
@@ -1558,6 +3325,19 @@ mod tests {
         assert_eq!(ScreenId::from_form(FORM_GAME_TOOLS), Some(ScreenId::GameTools));
         assert_eq!(ScreenId::from_form(FORM_SCENARIO_INTRO), Some(ScreenId::ScenarioIntro));
         assert_eq!(ScreenId::from_form(FORM_DIPLOMACY), Some(ScreenId::Diplomacy));
+        assert_eq!(ScreenId::from_form(FORM_SCENARIO_EDITOR), Some(ScreenId::ScenarioEditor));
+        assert_eq!(ScreenId::from_form(FORM_CUSTOM_CAMPAIGN), Some(ScreenId::CustomCampaign));
+        assert_eq!(ScreenId::from_form(FORM_CAMPAIGN_SCENARIO), Some(ScreenId::CampaignScenario));
+        assert_eq!(ScreenId::from_form(FORM_CIV_CHOICE), Some(ScreenId::CivChoice));
+        assert_eq!(ScreenId::from_form(FORM_CHAT_INPUT), Some(ScreenId::ChatInput));
+        assert_eq!(ScreenId::from_form(FORM_SPLASH), Some(ScreenId::Splash));
+        assert_eq!(ScreenId::from_form(FORM_EDITOR_SUBSCREENS), Some(ScreenId::EditorSubscreens));
+        assert_eq!(ScreenId::from_form(FORM_CAMPAIGN_EDITOR), Some(ScreenId::CampaignEditor));
+        assert_eq!(ScreenId::from_form(FORM_EDITOR_TRIGGERS), Some(ScreenId::EditorTriggers));
+        assert_eq!(ScreenId::from_form(FORM_LAN_LOBBY), Some(ScreenId::LanLobby));
+        assert_eq!(ScreenId::from_form(FORM_WON_INTERNET), Some(ScreenId::WonInternet));
+        assert_eq!(ScreenId::from_form(FORM_WON_DIALOGS), Some(ScreenId::WonDialogs));
+        assert_eq!(ScreenId::from_form(FORM_WON_STAGING), Some(ScreenId::WonStaging));
         assert_eq!(ScreenId::from_form(0), None);
         assert_eq!(ScreenId::from_form(999), None);
         assert_eq!(ScreenId::MainMenu.form_id(), FORM_MAIN_MENU);
@@ -1579,5 +3359,34 @@ mod tests {
         assert_eq!(ScreenId::GameTools.form_id(), FORM_GAME_TOOLS);
         assert_eq!(ScreenId::ScenarioIntro.form_id(), FORM_SCENARIO_INTRO);
         assert_eq!(ScreenId::Diplomacy.form_id(), FORM_DIPLOMACY);
+        assert_eq!(ScreenId::ScenarioEditor.form_id(), FORM_SCENARIO_EDITOR);
+        assert_eq!(ScreenId::CustomCampaign.form_id(), FORM_CUSTOM_CAMPAIGN);
+        assert_eq!(ScreenId::CampaignScenario.form_id(), FORM_CAMPAIGN_SCENARIO);
+        assert_eq!(ScreenId::CivChoice.form_id(), FORM_CIV_CHOICE);
+        assert_eq!(ScreenId::ChatInput.form_id(), FORM_CHAT_INPUT);
+        assert_eq!(ScreenId::Splash.form_id(), FORM_SPLASH);
+        assert_eq!(ScreenId::EditorSubscreens.form_id(), FORM_EDITOR_SUBSCREENS);
+        assert_eq!(ScreenId::CampaignEditor.form_id(), FORM_CAMPAIGN_EDITOR);
+    }
+
+    #[test]
+    fn screen_action_click_sound_classification() {
+        assert!(ScreenAction::Event(1).plays_click_sound());
+        assert!(ScreenAction::Settings(settings::Action::Event(1)).plays_click_sound());
+        assert!(ScreenAction::PauseMenuEvent(1).plays_click_sound());
+        assert!(ScreenAction::SaveLoadEvent(1).plays_click_sound());
+        assert!(!ScreenAction::SetEditText { control: 1, text: "hi".into() }.plays_click_sound());
+        assert!(!ScreenAction::Settings(settings::Action::SetRange { control: 1, value: 50 }).plays_click_sound());
+        assert!(!ScreenAction::ListSelect { form: 1, control: 1, line: 0 }.plays_click_sound());
+        assert!(!ScreenAction::PlaySound(theme::BUTTON_DOWN_SOUND).plays_click_sound());
+        assert_eq!(ScreenId::EditorTriggers.form_id(), FORM_EDITOR_TRIGGERS);
+        assert_eq!(ScreenId::LanLobby.form_id(), FORM_LAN_LOBBY);
+        assert_eq!(ScreenId::WonInternet.form_id(), FORM_WON_INTERNET);
+        assert!(ScreenAction::WonInternet(won_internet::Action::RefreshGames).plays_click_sound());
+        assert_eq!(ScreenId::WonDialogs.form_id(), FORM_WON_DIALOGS);
+        assert!(ScreenAction::WonDialogs(won_dialogs::Action::DismissDialog).plays_click_sound());
+        assert_eq!(ScreenId::WonStaging.form_id(), FORM_WON_STAGING);
+        assert!(ScreenAction::WonStaging(won_staging::Action::LaunchGame).plays_click_sound());
+        assert!(!ScreenAction::WonStaging(won_staging::Action::SendChat("hi".into())).plays_click_sound());
     }
 }

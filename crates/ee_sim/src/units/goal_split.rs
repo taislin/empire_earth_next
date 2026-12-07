@@ -672,8 +672,7 @@ impl GoalSplitHost for FfiSplit<'_> {
         if let Some(v) = crate::units::goal_view::goal_view(op, a, b, io) {
             return v;
         }
-        // SAFETY: the table's contract: `context` and `op` are live for the FFI call that handed it out
-        unsafe { (self.0.op)(self.0.context, op, a, b, io) }
+        (self.0.op)(crate::units::rust_goal::GoalHostCtx::from_ptr(self.0.context), op, [a, b], io)
     }
     fn read(&mut self, unit: u64, what: UnitRead) -> i64 {
         crate::units::goal_obj::with_world_read(|token| {

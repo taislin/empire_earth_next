@@ -267,53 +267,44 @@ unsafe fn surface_op(op: EeGeTexOp, obj: usize, a: isize, b: isize) -> Option<is
     use crate::dx7::scrobj::{ee_dx7sc_create_surface, EeDx7Screen};
     use crate::dx7::surfobj::*;
     use crate::ge::cppobj::{self, CppScreen};
-    // SAFETY (every use): the caller's contract
-    let s = || unsafe { cppobj::counted::<EeDx7Surface>(obj) };
-    let desc = || unsafe { *ee_dx7sf_description(s()) };
-    // SAFETY (each call): the caller's contract
-    unsafe {
-        Some(match op {
-            EeGeTexOp::SurfParentScreen => ee_dx7sf_parent(s()) as isize,
-            EeGeTexOp::SurfAllocatedSize => crate::dx7::surfobj::EeDx7Surface::allocated_size(s()) as isize,
-            EeGeTexOp::SurfLock => ee_dx7sf_lock(s()) as isize,
-            EeGeTexOp::SurfUnlock => ee_dx7sf_unlock(s()) as isize,
-            EeGeTexOp::SurfMemory => ee_dx7sf_memory(s()) as isize,
-            EeGeTexOp::SurfBytesPerRow => ee_dx7sf_bytes_per_row(s()) as isize,
-            EeGeTexOp::SurfDescription => {
-                *(a as *mut SurfaceDescription) = desc();
-                0
+    let s = || cppobj::counted::<EeDx7Surface>(obj);
+    let desc = || *ee_dx7sf_description(s());
+    Some(match op {
+        EeGeTexOp::SurfParentScreen => ee_dx7sf_parent(s()) as isize,
+        EeGeTexOp::SurfAllocatedSize => crate::dx7::surfobj::EeDx7Surface::allocated_size(s()) as isize,
+        EeGeTexOp::SurfLock => ee_dx7sf_lock(s()) as isize,
+        EeGeTexOp::SurfUnlock => ee_dx7sf_unlock(s()) as isize,
+        EeGeTexOp::SurfMemory => ee_dx7sf_memory(s()) as isize,
+        EeGeTexOp::SurfBytesPerRow => ee_dx7sf_bytes_per_row(s()) as isize,
+        EeGeTexOp::SurfDescription => {
+            *(a as *mut SurfaceDescription) = desc();
+            0
+        }
+        EeGeTexOp::SurfAttached => ee_dx7sf_attached(s(), 0) as isize,
+        EeGeTexOp::SurfAttachedCount => ee_dx7sf_attached_count(s()) as isize,
+        EeGeTexOp::SurfWidth => cppobj::surface_logical_size(obj, false) as isize,
+        EeGeTexOp::SurfHeight => cppobj::surface_logical_size(obj, true) as isize,
+        // `b` an `EeGeTexCopy` (two `GERectangle`s); CopyTo's `inTransparent` is always false here
+        EeGeTexOp::SurfCopyWithFilter | EeGeTexOp::SurfCopyTo => {
+            let r = b as *const GeRectangle;
+            let (from, to) = (r as *const f32, r.add(1) as *const f32);
+            if op == EeGeTexOp::SurfCopyTo {
+                ee_dx7sf_copy_to(s(), a as *mut c_void, from, to, false) as isize
+            } else {
+                ee_dx7sf_copy_with_filter(s(), a as *mut c_void, from, to) as isize
             }
-            EeGeTexOp::SurfAttached => ee_dx7sf_attached(s(), 0) as isize,
-            EeGeTexOp::SurfAttachedCount => ee_dx7sf_attached_count(s()) as isize,
-            EeGeTexOp::SurfWidth => cppobj::surface_logical_size(obj, false) as isize,
-            EeGeTexOp::SurfHeight => cppobj::surface_logical_size(obj, true) as isize,
-            // `b` an `EeGeTexCopy` (two `GERectangle`s); CopyTo's `inTransparent` is always false here
-            EeGeTexOp::SurfCopyWithFilter | EeGeTexOp::SurfCopyTo => {
-                let r = b as *const GeRectangle;
-                let (from, to) = (r as *const f32, r.add(1) as *const f32);
-                if op == EeGeTexOp::SurfCopyTo {
-                    ee_dx7sf_copy_to(s(), a as *mut c_void, from, to, false) as isize
-                } else {
-                    ee_dx7sf_copy_with_filter(s(), a as *mut c_void, from, to) as isize
-                }
-            }
-            EeGeTexOp::ScreenCreateSurface => {
-                let screen = (*(obj as *const CppScreen)).dx7 as *mut EeDx7Screen;
-                ee_dx7sc_create_surface(screen, a as *mut SurfaceDescription, b as *mut *mut c_void) as isize
-            }
-            EeGeTexOp::SurfPixelFormat => desc().mPixelFormat as isize,
-            EeGeTexOp::SurfPixelDepth => desc().mPixelDepth as isize,
-            EeGeTexOp::SurfVolatility => desc().mSurfaceVolatility as isize,
-            EeGeTexOp::SurfIs3DRenderable => desc().mIs3DRenderable as isize,
-            EeGeTexOp::SurfIsTransparencyEnabled => desc().mIsTransparencyEnabled as isize,
-            _ => return None,
-        })
-    }
-}
-
-#[cfg(test)]
-unsafe fn surface_op(_op: EeGeTexOp, _obj: usize, _a: isize, _b: isize) -> Option<isize> {
-    None
+        }
+        EeGeTexOp::ScreenCreateSurface => {
+            let screen = (*(obj as *const CppScreen)).dx7 as *mut EeDx7Screen;
+            ee_dx7sc_create_surface(screen, a as *mut SurfaceDescription, b as *mut *mut c_void) as isize
+        }
+        EeGeTexOp::SurfPixelFormat => desc().mPixelFormat as isize,
+        EeGeTexOp::SurfPixelDepth => desc().mPixelDepth as isize,
+        EeGeTexOp::SurfVolatility => desc().mSurfaceVolatility as isize,
+        EeGeTexOp::SurfIs3DRenderable => desc().mIs3DRenderable as isize,
+        EeGeTexOp::SurfIsTransparencyEnabled => desc().mIsTransparencyEnabled as isize,
+        _ => return None,
+    })
 }
 
 /// The original's `GETexture::sRasterizer`: the active rasterizer when the last C++ texture was made (each
@@ -325,89 +316,72 @@ fn rasterizer() -> isize {
     RASTERIZER.load(std::sync::atomic::Ordering::SeqCst) as isize
 }
 
-/// Every access to an object is one short statement: a host call may come back in and use it.
-///
-/// # Safety
-/// `p` is a live object from `ee_ge_tex_new`.
-unsafe fn tx<'a>(p: *mut EeGeTexture) -> &'a mut EeGeTexture {
-    // SAFETY: the caller's contract; the reference is not held across a host call
-    unsafe { &mut *p }
-}
-
 impl EeGeTexture {
     /// A host call made by texture `p`.
     ///
     /// # Safety
     /// `p` is live; the operation's arguments are as `EeGeTexOp` describes.
     unsafe fn op(p: *mut Self, op: EeGeTexOp, obj: usize, a: isize, b: isize) -> isize {
-        // SAFETY: the caller's contract (host and owner are copied out before the call)
-        let (host, owner, direct) = unsafe { (tx(p).host, tx(p).owner, tx(p).direct) };
+        let (host, owner, direct) = ((*p).host, (*p).owner, (*p).direct);
         if direct {
-            // SAFETY: a C++ texture's textures are GETextures (cppobj.rs's layout)
             match op {
-                EeGeTexOp::TexObj => return unsafe { crate::ge::cppobj::counted::<Self>(obj) as isize },
-                EeGeTexOp::TexRefCount => return unsafe { crate::ge::cppobj::reference_count(obj) as isize },
+                EeGeTexOp::TexObj => return crate::ge::cppobj::counted::<Self>(obj) as isize,
+                EeGeTexOp::TexRefCount => return crate::ge::cppobj::reference_count(obj) as isize,
                 EeGeTexOp::TexDereference => {
-                    unsafe { ee_ge_tex_dereference(crate::ge::cppobj::counted::<Self>(obj)) };
+                    ee_ge_tex_dereference(crate::ge::cppobj::counted::<Self>(obj));
                     return 0;
                 }
                 EeGeTexOp::SurfDereference | EeGeTexOp::TexBaseDereference if !cfg!(test) => {
-                    unsafe { crate::ge::cppobj::release(obj) };
+                    crate::ge::cppobj::release(obj);
                     return 0;
                 }
                 EeGeTexOp::TexNew if !cfg!(test) => {
-                    return unsafe { crate::ge::cppobj::made::texture_make(obj as *mut c_void) as isize };
+                    return crate::ge::cppobj::made::texture_make(obj as *mut c_void) as isize;
                 }
                 // the decoded file's reads (ee_openformats) and the rasterizer's texture handles (no handle is
                 // needed: CreateTextureHandle is kErrorOK, DestroyTextureHandle does nothing)
                 EeGeTexOp::FileInfo => {
-                    unsafe {
-                        *(a as *mut EeOfTextureInfo) = crate::openformats::ffi::ee_of_texture_info(&*(obj as *const _))
-                    };
+                    *(a as *mut EeOfTextureInfo) = crate::openformats::ffi::ee_of_texture_info(&*(obj as *const _));
                     return 0;
                 }
                 EeGeTexOp::FileFrame => {
-                    unsafe {
-                        *(b as *mut EeOfTextureFrame) =
-                            crate::openformats::ffi::ee_of_texture_frame(&*(obj as *const _), a as u32);
-                    }
+                    *(b as *mut EeOfTextureFrame) =
+                        crate::openformats::ffi::ee_of_texture_frame(&*(obj as *const _), a as u32);
                     return 0;
                 }
                 EeGeTexOp::RasterCreate | EeGeTexOp::RasterDestroy => return 0,
                 // a surface's reference count and logical shift: its C++ members, read in place (cppobj.rs
                 // CppSurface)
                 EeGeTexOp::SurfReference => {
-                    unsafe { crate::ge::cppobj::reference(obj) };
+                    crate::ge::cppobj::reference(obj);
                     return 0;
                 }
                 EeGeTexOp::SurfLogicalShift => {
-                    return unsafe { (*(obj as *const crate::ge::cppobj::CppSurface)).logical_shift } as isize
+                    return (*(obj as *const crate::ge::cppobj::CppSurface)).logical_shift as isize;
                 }
                 EeGeTexOp::SurfSetLogicalShift => {
-                    unsafe { (*(obj as *mut crate::ge::cppobj::CppSurface)).logical_shift = a as u32 };
+                    (*(obj as *mut crate::ge::cppobj::CppSurface)).logical_shift = a as u32;
                     return 0;
                 }
                 // the manager's RemoveTexture and PromoteTexture (a GETextureManager is its Rust manager alone)
                 EeGeTexOp::ManagerRemove => {
-                    return unsafe {
-                        crate::ge::texobj::ee_ge_texman_remove(crate::ge::cppobj::plain(obj), a as *mut c_void)
-                    } as isize
+                    return crate::ge::texobj::ee_ge_texman_remove(crate::ge::cppobj::plain(obj), a as *mut c_void)
+                        as isize;
                 }
                 EeGeTexOp::ManagerPromote => {
-                    return unsafe {
-                        crate::ge::texobj::ee_ge_texman_promote(crate::ge::cppobj::plain(obj), a as *mut c_void)
-                    } as isize
+                    return crate::ge::texobj::ee_ge_texman_promote(crate::ge::cppobj::plain(obj), a as *mut c_void)
+                        as isize;
                 }
-                _ => {
-                    // SAFETY: a C++ texture's surfaces and screens are GESurfaces and GEScreens
-                    if let Some(r) = unsafe { surface_op(op, obj, a, b) } {
+                _ =>
+                {
+                    #[cfg(not(test))]
+                    if let Some(r) = surface_op(op, obj, a, b) {
                         return r;
                     }
                 }
             }
         }
-        // SAFETY: the host's contract
-        unsafe { host(owner as *mut c_void, op, obj as *mut c_void, a, b, 0) }
+        host(owner as *mut c_void, op, obj as *mut c_void, a, b, 0)
     }
 
     /// The Rust object of texture `tex` (`p`'s own for `p`'s owner).
@@ -415,58 +389,10 @@ impl EeGeTexture {
     /// # Safety
     /// `p` is live; `tex` a live texture.
     unsafe fn obj(p: *mut Self, tex: usize) -> *mut Self {
-        if tex == tx(p).owner {
+        if tex == (*p).owner {
             return p;
         }
         Self::op(p, EeGeTexOp::TexObj, tex, 0, 0) as *mut Self
-    }
-
-    /// # Safety
-    /// `p` is live; `surface` a surface.
-    unsafe fn surf(p: *mut Self, op: EeGeTexOp, surface: usize) -> isize {
-        // SAFETY: the caller's contract
-        unsafe { Self::op(p, op, surface, 0, 0) }
-    }
-
-    /// `GetWidth()` and `GetHeight()` of a surface, as floats.
-    ///
-    /// # Safety
-    /// `p` is live; `surface` a surface.
-    unsafe fn surf_size(p: *mut Self, surface: usize) -> (f32, f32) {
-        let w = Self::surf(p, EeGeTexOp::SurfWidth, surface) as u32 as f32;
-        let h = Self::surf(p, EeGeTexOp::SurfHeight, surface) as u32 as f32;
-        (w, h)
-    }
-
-    /// `screen->CreateSurface(description, &surface)`.
-    ///
-    /// # Safety
-    /// `p` is live; `screen` a screen.
-    unsafe fn create_surface(p: *mut Self, screen: usize, d: &mut EeGeSurfaceDescription, out: &mut usize) -> i32 {
-        Self::op(
-            p,
-            EeGeTexOp::ScreenCreateSurface,
-            screen,
-            d as *mut EeGeSurfaceDescription as isize,
-            out as *mut usize as isize,
-        ) as i32
-    }
-
-    /// `from->CopyTo` or `CopyWithFilter` (`op`) into `to`.
-    ///
-    /// # Safety
-    /// `p` is live; `from` and `to` surfaces.
-    unsafe fn copy(
-        p: *mut Self,
-        op: EeGeTexOp,
-        from: usize,
-        to: usize,
-        source: EeGeTexRect,
-        destination: EeGeTexRect,
-    ) -> i32 {
-        let mut copy = EeGeTexCopy { source: ge_rect(&source), destination: ge_rect(&destination) };
-        // SAFETY: the caller's contract
-        unsafe { Self::op(p, op, from, to as isize, &mut copy as *mut EeGeTexCopy as isize) as i32 }
     }
 
     /// `GEStoreFrame(surface, frame)`: frame `frame` of the decoded file `file` stored into `surface` as the
@@ -478,44 +404,38 @@ impl EeGeTexture {
     unsafe fn store_frame(p: *mut Self, surface: usize, file: usize, frame: u32) -> i32 {
         let mut f = EeOfTextureFrame { width: 0, height: 0, channels: 0, pixels: std::ptr::null() };
         let mut desc = EeGeSurfaceDescription::default();
-        // SAFETY: the caller's contract; each out value is a local
-        unsafe {
-            Self::op(p, EeGeTexOp::FileFrame, file, frame as isize, &mut f as *mut EeOfTextureFrame as isize);
-            let pixel_depth = Self::surf(p, EeGeTexOp::SurfPixelDepth, surface) as u32;
-            let pixel_format = Self::surf(p, EeGeTexOp::SurfPixelFormat, surface) as u32;
-            Self::op(p, EeGeTexOp::SurfDescription, surface, &mut desc as *mut EeGeSurfaceDescription as isize, 0);
-            let mut target = pixel::StoreTarget {
-                pixel_depth,
-                pixel_format,
-                no_alpha: desc.no_alpha,
-                pixel_width: desc.width,
-                pixel_height: desc.height,
-                bytes_per_row: 0,
-            };
-            if !pixel::frame_fits(&target, f.width, f.height) {
-                return FAILED;
-            }
-            let result = Self::surf(p, EeGeTexOp::SurfLock, surface) as i32;
-            if result != OK {
-                return result;
-            }
-            target.bytes_per_row = Self::surf(p, EeGeTexOp::SurfBytesPerRow, surface) as u32;
-            let memory = Self::surf(p, EeGeTexOp::SurfMemory, surface) as *mut u8;
-            let src_len = f.width as usize * f.height as usize * f.channels as usize;
-            let dst_len = target.bytes_per_row as usize * target.pixel_height as usize;
-            let pixels = if src_len == 0 || f.pixels.is_null() {
-                &[][..]
-            } else {
-                std::slice::from_raw_parts(f.pixels, src_len)
-            };
-            let dst = if dst_len == 0 || memory.is_null() {
-                &mut [][..]
-            } else {
-                std::slice::from_raw_parts_mut(memory, dst_len)
-            };
-            pixel::store_frame(&target, f.width, f.height, f.channels, pixels, dst);
-            Self::surf(p, EeGeTexOp::SurfUnlock, surface) as i32
+        Self::op(p, EeGeTexOp::FileFrame, file, frame as isize, &mut f as *mut EeOfTextureFrame as isize);
+        let pixel_depth = Self::op(p, EeGeTexOp::SurfPixelDepth, surface, 0, 0) as u32;
+        let pixel_format = Self::op(p, EeGeTexOp::SurfPixelFormat, surface, 0, 0) as u32;
+        Self::op(p, EeGeTexOp::SurfDescription, surface, &mut desc as *mut EeGeSurfaceDescription as isize, 0);
+        let mut target = pixel::StoreTarget {
+            pixel_depth,
+            pixel_format,
+            no_alpha: desc.no_alpha,
+            pixel_width: desc.width,
+            pixel_height: desc.height,
+            bytes_per_row: 0,
+        };
+        if !pixel::frame_fits(&target, f.width, f.height) {
+            return FAILED;
         }
+        let result = Self::op(p, EeGeTexOp::SurfLock, surface, 0, 0) as i32;
+        if result != OK {
+            return result;
+        }
+        target.bytes_per_row = Self::op(p, EeGeTexOp::SurfBytesPerRow, surface, 0, 0) as u32;
+        let memory = Self::op(p, EeGeTexOp::SurfMemory, surface, 0, 0) as *mut u8;
+        let src_len = f.width as usize * f.height as usize * f.channels as usize;
+        let dst_len = target.bytes_per_row as usize * target.pixel_height as usize;
+        let pixels =
+            if src_len == 0 || f.pixels.is_null() { &[][..] } else { std::slice::from_raw_parts(f.pixels, src_len) };
+        let dst = if dst_len == 0 || memory.is_null() {
+            &mut [][..]
+        } else {
+            std::slice::from_raw_parts_mut(memory, dst_len)
+        };
+        pixel::store_frame(&target, f.width, f.height, f.channels, pixels, dst);
+        Self::op(p, EeGeTexOp::SurfUnlock, surface, 0, 0) as i32
     }
 
     /// The texture manager's surface description of `p` (its host's `TexSurfaceDescription`): `GetSurface()`'s pixel
@@ -530,12 +450,12 @@ impl EeGeTexture {
     /// # Safety
     /// `p` is live with a surface.
     pub(crate) unsafe fn surface_description(p: *mut Self, desc: &mut EeGeSurfaceDescription) {
-        let s = tx(p).surface;
-        desc.pixel_format = Self::surf(p, EeGeTexOp::SurfPixelFormat, s) as u32;
-        desc.pixel_depth = Self::surf(p, EeGeTexOp::SurfPixelDepth, s) as u32;
-        desc.surface_volatility = Self::surf(p, EeGeTexOp::SurfVolatility, s) as u32;
-        desc.is_3d_renderable = Self::surf(p, EeGeTexOp::SurfIs3DRenderable, s) != 0;
-        desc.is_transparency_enabled = Self::surf(p, EeGeTexOp::SurfIsTransparencyEnabled, s) != 0;
+        let s = (*p).surface;
+        desc.pixel_format = Self::op(p, EeGeTexOp::SurfPixelFormat, s, 0, 0) as u32;
+        desc.pixel_depth = Self::op(p, EeGeTexOp::SurfPixelDepth, s, 0, 0) as u32;
+        desc.surface_volatility = Self::op(p, EeGeTexOp::SurfVolatility, s, 0, 0) as u32;
+        desc.is_3d_renderable = Self::op(p, EeGeTexOp::SurfIs3DRenderable, s, 0, 0) != 0;
+        desc.is_transparency_enabled = Self::op(p, EeGeTexOp::SurfIsTransparencyEnabled, s, 0, 0) != 0;
         let mut own = EeGeSurfaceDescription::default();
         Self::op(p, EeGeTexOp::SurfDescription, s, &mut own as *mut EeGeSurfaceDescription as isize, 0);
         desc.no_alpha = own.no_alpha;
@@ -550,20 +470,17 @@ impl EeGeTexture {
         if std::env::var_os("EE_TEXTURE_PACK_LOG").is_none() {
             return;
         }
-        // SAFETY: the caller's contract
-        unsafe {
-            let s = tx(p).surface;
-            let (w, h) =
-                (Self::surf(p, EeGeTexOp::SurfWidth, s) as u32, Self::surf(p, EeGeTexOp::SurfHeight, s) as u32);
-            let mut desc = EeGeSurfaceDescription::default();
-            Self::op(p, EeGeTexOp::SurfDescription, s, &mut desc as *mut EeGeSurfaceDescription as isize, 0);
-            eprintln!(
-                "texture pack: {} logical {w}x{h} pixels {}x{} ({dropped} MIP levels dropped)",
-                String::from_utf8_lossy(name),
-                desc.width,
-                desc.height
-            );
-        }
+        let s = (*p).surface;
+        let (w, h) =
+            (Self::op(p, EeGeTexOp::SurfWidth, s, 0, 0) as u32, Self::op(p, EeGeTexOp::SurfHeight, s, 0, 0) as u32);
+        let mut desc = EeGeSurfaceDescription::default();
+        Self::op(p, EeGeTexOp::SurfDescription, s, &mut desc as *mut EeGeSurfaceDescription as isize, 0);
+        eprintln!(
+            "texture pack: {} logical {w}x{h} pixels {}x{} ({dropped} MIP levels dropped)",
+            String::from_utf8_lossy(name),
+            desc.width,
+            desc.height
+        );
     }
 
     /// The constructor from a manager: an empty single-frame texture, point filtering, clamped addressing.
@@ -611,11 +528,11 @@ impl EeGeTexture {
     /// # Safety
     /// `p` is live; `surface` a surface.
     pub unsafe fn construct_on_surface(p: *mut Self, surface: usize) {
-        tx(p).surface = surface;
-        Self::surf(p, EeGeTexOp::SurfReference, surface);
-        let screen = Self::surf(p, EeGeTexOp::SurfParentScreen, surface) as usize;
-        tx(p).screen = screen;
-        let owner = tx(p).owner;
+        (*p).surface = surface;
+        Self::op(p, EeGeTexOp::SurfReference, surface, 0, 0);
+        let screen = Self::op(p, EeGeTexOp::SurfParentScreen, surface, 0, 0) as usize;
+        (*p).screen = screen;
+        let owner = (*p).owner;
         Self::op(p, EeGeTexOp::RasterCreate, owner, rasterizer(), 0);
     }
 
@@ -625,53 +542,31 @@ impl EeGeTexture {
     /// # Safety
     /// `p` is live; it is freed.
     pub unsafe fn destroy(p: *mut Self) {
-        if tx(p).frame_format == 0 {
+        if (*p).frame_format == 0 {
             let mut i: u32 = 1;
-            while i < tx(p).frame_count {
-                let frame = Self::frame_at(p, i);
+            while i < (*p).frame_count {
+                let frame = (*p).frame_at(i);
                 if frame != 0 {
                     Self::op(p, EeGeTexOp::TexBaseDereference, frame, 0, 0);
                 }
                 i += 1;
             }
-            Self::set_frame(p, 0);
-            tx(p).frames = None;
+            ee_ge_tex_set_frame(p, 0);
+            (*p).frames = None;
         }
-        let owner = tx(p).owner;
+        let owner = (*p).owner;
         Self::op(p, EeGeTexOp::RasterDestroy, owner, rasterizer(), 0);
-        let surface = tx(p).surface;
+        let surface = (*p).surface;
         if surface != 0 {
-            Self::surf(p, EeGeTexOp::SurfDereference, surface);
-            tx(p).surface = 0;
+            Self::op(p, EeGeTexOp::SurfDereference, surface, 0, 0);
+            (*p).surface = 0;
         }
         drop(Box::from_raw(p));
     }
 
     /// `mFrames[i]` (NULL past the array or without one: the original read past it).
-    ///
-    /// # Safety
-    /// `p` is live.
-    unsafe fn frame_at(p: *mut Self, i: u32) -> usize {
-        // SAFETY: the caller's contract
-        unsafe { tx(p).frames.as_ref().and_then(|f| f.get(i as usize).copied()).unwrap_or(0) }
-    }
-
-    /// `Dereference`: one reference dropped while others remain; at the last outside reference a managed texture
-    /// removes itself from its manager.
-    ///
-    /// # Safety
-    /// `p` is live.
-    pub unsafe fn dereference(p: *mut Self) {
-        let (owner, manager, managed) = (tx(p).owner, tx(p).manager, tx(p).is_managed);
-        let count = Self::op(p, EeGeTexOp::TexRefCount, owner, 0, 0) as u32;
-        let (dereference, remove) = texture::dereference_decision(count, managed);
-        if dereference {
-            Self::op(p, EeGeTexOp::TexBaseDereference, owner, 0, 0);
-        }
-        if remove {
-            // the original read `mManager` here, after the reference it dropped (one is left)
-            Self::op(p, EeGeTexOp::ManagerRemove, manager, owner as isize, 0);
-        }
+    fn frame_at(&self, i: u32) -> usize {
+        self.frames.as_ref().and_then(|f| f.get(i as usize).copied()).unwrap_or(0)
     }
 
     /// `GetAllocatedSize`.
@@ -679,205 +574,14 @@ impl EeGeTexture {
     /// # Safety
     /// `p` is live with a surface.
     pub unsafe fn allocated_size(p: *mut Self) -> u32 {
-        let surface = tx(p).surface;
-        let size = Self::surf(p, EeGeTexOp::SurfAllocatedSize, surface) as u32;
-        texture::allocated_size(size, tx(p).frame_format, tx(p).frame_count)
-    }
-
-    /// `Load`: the texture (and its frames) from a decoded file. Frame format 0 makes one texture per frame, each
-    /// with its own surface (MIP levels filtered down, levels dropped into a smaller surface); format 1 puts the
-    /// frames into the cells of one grid surface. `description` is read and written as the original's reference.
-    ///
-    /// # Safety
-    /// `p` is live; `file` a decoded file; `screen` a screen.
-    pub unsafe fn load(
-        p: *mut Self,
-        file: usize,
-        description: &mut EeGeSurfaceDescription,
-        screen: usize,
-        create_mipmaps: bool,
-        num_mip_levels_to_drop: i32,
-        frame_format: u32,
-    ) -> i32 {
-        let mut drop_levels = num_mip_levels_to_drop;
-        let mut source: EeGeTexRect = [0.0; 4];
-        let mut destination: EeGeTexRect = [0.0; 4];
-        let mut result: i32;
-        // SAFETY: the caller's contract; every object below comes from the host
-        unsafe {
-            let surface = tx(p).surface;
-            if surface != 0 {
-                Self::surf(p, EeGeTexOp::SurfDereference, surface);
-                tx(p).surface = 0;
-            }
-            if tx(p).frame_format == 0 {
-                let mut i: u32 = 1;
-                while i < tx(p).frame_count {
-                    let frame = Self::frame_at(p, i);
-                    if frame != 0 {
-                        Self::op(p, EeGeTexOp::TexDereference, frame, 0, 0);
-                    }
-                    i += 1;
-                }
-                tx(p).frames = None;
-            }
-            tx(p).num_mip_levels_to_drop = drop_levels as u32;
-            tx(p).create_mipmaps = create_mipmaps;
-            let mut info = EeOfTextureInfo { width: 0, height: 0, frame_count: 0 };
-            Self::op(p, EeGeTexOp::FileInfo, file, &mut info as *mut EeOfTextureInfo as isize, 0);
-            let (width, height, count) = (info.width, info.height, info.frame_count);
-            result = OK;
-            if frame_format == 0 {
-                let owner = tx(p).owner;
-                tx(p).frame_format = 0;
-                tx(p).frames = Some(vec![0; count as usize]);
-                Self::set_frame_entry(p, 0, owner);
-                tx(p).frame_texture = owner;
-                for i in 1..count as usize {
-                    let manager = tx(p).manager;
-                    let frame = Self::op(p, EeGeTexOp::TexNew, manager, 0, 0) as usize;
-                    Self::set_frame_entry(p, i, frame);
-                }
-                let mut desc = *description;
-                desc.width = width;
-                desc.height = height;
-                desc.m14 = 0;
-                let plan = texture::frame_plan(width, height, create_mipmaps, drop_levels);
-                drop_levels = plan.drop;
-                desc.kind = plan.surface_type;
-                desc.mip_level_count = plan.mip_level_count;
-                let mut drop_desc = EeGeSurfaceDescription::default();
-                if plan.has_drop {
-                    drop_desc = desc;
-                    drop_desc.width = plan.drop_width;
-                    drop_desc.height = plan.drop_height;
-                    drop_desc.kind = plan.drop_type;
-                    drop_desc.mip_level_count = plan.drop_mip_level_count;
-                    *description = drop_desc;
-                    tx(p).mip_level_count = drop_desc.mip_level_count;
-                }
-                tx(p).frame_count = count;
-                for frame in 0..count {
-                    let mut surface = 0usize;
-                    if Self::create_surface(p, screen, &mut desc, &mut surface) == OK {
-                        if Self::store_frame(p, surface, file, frame) == OK {
-                            let mut mip = surface;
-                            let mut j: i32 = 1;
-                            while j < desc.mip_level_count {
-                                let next = Self::surf(p, EeGeTexOp::SurfAttached, mip) as usize;
-                                (source[2], source[3]) = Self::surf_size(p, mip);
-                                (destination[2], destination[3]) = Self::surf_size(p, next);
-                                Self::copy(p, EeGeTexOp::SurfCopyWithFilter, mip, next, source, destination);
-                                mip = next;
-                                j += 1;
-                            }
-                        }
-                    } else {
-                        // no surface for this frame: reported (the original set a stale pointer)
-                        result = OUT_OF_MEMORY;
-                        continue;
-                    }
-                    if drop_levels > 0 {
-                        let mut drop_surface = 0usize;
-                        // the reduced surface replaces the frame's only when it was made
-                        if Self::create_surface(p, screen, &mut drop_desc, &mut drop_surface) == OK {
-                            let mut target = drop_surface;
-                            let mut mip = surface;
-                            for _ in 0..drop_levels {
-                                mip = Self::surf(p, EeGeTexOp::SurfAttached, mip) as usize;
-                            }
-                            let mut j: i32 = 0;
-                            while j < tx(p).mip_level_count {
-                                (source[2], source[3]) = Self::surf_size(p, mip);
-                                Self::copy(p, EeGeTexOp::SurfCopyTo, mip, target, source, source);
-                                j += 1;
-                                if j < tx(p).mip_level_count {
-                                    mip = Self::surf(p, EeGeTexOp::SurfAttached, mip) as usize;
-                                    target = Self::surf(p, EeGeTexOp::SurfAttached, target) as usize;
-                                }
-                            }
-                            Self::surf(p, EeGeTexOp::SurfDereference, surface);
-                            surface = drop_surface;
-                        }
-                    }
-                    let texture = Self::frame_at(p, frame);
-                    result = Self::set_surface(Self::obj(p, texture), surface);
-                    if result == OK {
-                        Self::surf(p, EeGeTexOp::SurfDereference, surface);
-                    }
-                }
-            } else if frame_format == 1 {
-                let grid = texture::grid_plan(count);
-                tx(p).frames_per_row = grid.frames_per_row;
-                tx(p).frame_uv_size = grid.uv_size;
-                tx(p).frame_texture = tx(p).owner;
-                tx(p).frame_format = 1;
-                tx(p).frame_count = count;
-                tx(p).corner = EeGeTexCoord { u: 0.0, v: 0.0 };
-                description.width = width;
-                description.height = height;
-                description.m14 = 0;
-                // the file has one MIP level
-                description.kind = SURFACE_TEXTURE;
-                description.mip_level_count = 1;
-                let mut surface = 0usize;
-                result = Self::create_surface(p, screen, description, &mut surface);
-                if result == OK {
-                    let per_row = tx(p).frames_per_row;
-                    description.width = per_row.wrapping_mul(width);
-                    description.height = per_row.wrapping_mul(height);
-                    let mut grid_surface = 0usize;
-                    result = Self::create_surface(p, screen, description, &mut grid_surface);
-                    if result == OK {
-                        // a failed store or copy ends the loops (the surfaces are released below)
-                        let mut i: u32 = 0;
-                        while i < count && result == OK {
-                            let mut mip = surface;
-                            let mut target = grid_surface;
-                            result = Self::store_frame(p, mip, file, i);
-                            if result == OK {
-                                let (w, h) = Self::surf_size(p, mip);
-                                source = [0.0, 0.0, w, h];
-                                let mw = Self::surf(p, EeGeTexOp::SurfWidth, mip) as u32;
-                                let mh = Self::surf(p, EeGeTexOp::SurfHeight, mip) as u32;
-                                destination = texture::grid_cell(i, tx(p).frames_per_row, mw, mh);
-                                result = Self::copy(p, EeGeTexOp::SurfCopyTo, mip, target, source, destination);
-                                if result == OK {
-                                    if Self::surf(p, EeGeTexOp::SurfAttachedCount, mip) as u32 > 0 {
-                                        mip = Self::surf(p, EeGeTexOp::SurfAttached, mip) as usize;
-                                    }
-                                    if Self::surf(p, EeGeTexOp::SurfAttachedCount, target) as u32 > 0 {
-                                        target = Self::surf(p, EeGeTexOp::SurfAttached, target) as usize;
-                                    }
-                                    let _ = (mip, target);
-                                }
-                            }
-                            i += 1;
-                        }
-                        if result == OK {
-                            result = Self::set_surface(p, grid_surface);
-                            if result == OK {
-                                Self::surf(p, EeGeTexOp::SurfDereference, grid_surface);
-                            }
-                        } else {
-                            Self::surf(p, EeGeTexOp::SurfDereference, grid_surface);
-                        }
-                    }
-                    // the single-frame staging surface (the original leaked it on every path)
-                    Self::surf(p, EeGeTexOp::SurfDereference, surface);
-                }
-            }
-        }
-        result
+        let surface = (*p).surface;
+        let size = Self::op(p, EeGeTexOp::SurfAllocatedSize, surface, 0, 0) as u32;
+        texture::allocated_size(size, (*p).frame_format, (*p).frame_count)
     }
 
     /// `mFrames[i] = texture`.
-    ///
-    /// # Safety
-    /// `p` is live.
-    unsafe fn set_frame_entry(p: *mut Self, i: usize, texture: usize) {
-        // SAFETY: the caller's contract
-        if let Some(entry) = unsafe { tx(p).frames.as_mut() }.and_then(|f| f.get_mut(i)) {
+    fn set_frame_entry(&mut self, i: usize, texture: usize) {
+        if let Some(entry) = self.frames.as_mut().and_then(|f| f.get_mut(i)) {
             *entry = texture;
         }
     }
@@ -887,11 +591,11 @@ impl EeGeTexture {
     /// # Safety
     /// `p` is live with a surface.
     pub unsafe fn lock(p: *mut Self, memory: &mut usize, bytes_per_row: &mut u32) -> i32 {
-        let surface = tx(p).surface;
-        let result = Self::surf(p, EeGeTexOp::SurfLock, surface) as i32;
+        let surface = (*p).surface;
+        let result = Self::op(p, EeGeTexOp::SurfLock, surface, 0, 0) as i32;
         if result == OK {
-            *memory = Self::surf(p, EeGeTexOp::SurfMemory, tx(p).surface) as usize;
-            *bytes_per_row = Self::surf(p, EeGeTexOp::SurfBytesPerRow, tx(p).surface) as u32;
+            *memory = Self::op(p, EeGeTexOp::SurfMemory, (*p).surface, 0, 0) as usize;
+            *bytes_per_row = Self::op(p, EeGeTexOp::SurfBytesPerRow, (*p).surface, 0, 0) as u32;
         }
         result
     }
@@ -901,30 +605,7 @@ impl EeGeTexture {
     /// # Safety
     /// `p` is live with a surface.
     pub unsafe fn unlock(p: *mut Self) -> i32 {
-        // SAFETY: the caller's contract
-        unsafe { Self::surf(p, EeGeTexOp::SurfUnlock, tx(p).surface) as i32 }
-    }
-
-    /// `Recreate`: the surface made again on `screen` with its description (and its logical size).
-    ///
-    /// # Safety
-    /// `p` is live with a surface; `screen` a screen.
-    pub unsafe fn recreate(p: *mut Self, screen: usize) -> i32 {
-        tx(p).screen = screen;
-        let mut desc = EeGeSurfaceDescription::default();
-        let surface = tx(p).surface;
-        Self::op(p, EeGeTexOp::SurfDescription, surface, &mut desc as *mut EeGeSurfaceDescription as isize, 0);
-        let shift = Self::surf(p, EeGeTexOp::SurfLogicalShift, surface);
-        Self::surf(p, EeGeTexOp::SurfDereference, surface);
-        tx(p).surface = 0;
-        let mut created = 0usize;
-        let screen = tx(p).screen;
-        let result = Self::create_surface(p, screen, &mut desc, &mut created);
-        tx(p).surface = created;
-        if result == OK {
-            Self::op(p, EeGeTexOp::SurfSetLogicalShift, created, shift, 0);
-        }
-        result
+        Self::op(p, EeGeTexOp::SurfUnlock, (*p).surface, 0, 0) as i32
     }
 
     /// The logical shift of every frame's surface (a texture pack's texture).
@@ -932,16 +613,16 @@ impl EeGeTexture {
     /// # Safety
     /// `p` is live.
     pub unsafe fn set_logical_shift(p: *mut Self, shift: u32) {
-        let surface = tx(p).surface;
+        let surface = (*p).surface;
         if surface != 0 {
             Self::op(p, EeGeTexOp::SurfSetLogicalShift, surface, shift as isize, 0);
         }
-        if tx(p).frame_format == 0 && tx(p).frames.is_some() {
+        if (*p).frame_format == 0 && (*p).frames.is_some() {
             let mut i: u32 = 1;
-            while i < tx(p).frame_count {
-                let frame = Self::frame_at(p, i);
+            while i < (*p).frame_count {
+                let frame = (*p).frame_at(i);
                 if frame != 0 {
-                    let frame_surface = tx(Self::obj(p, frame)).surface;
+                    let frame_surface = (*Self::obj(p, frame)).surface;
                     if frame_surface != 0 {
                         Self::op(p, EeGeTexOp::SurfSetLogicalShift, frame_surface, shift as isize, 0);
                     }
@@ -957,66 +638,27 @@ impl EeGeTexture {
     /// # Safety
     /// `p` is live; format 0's frames are live.
     unsafe fn set_stage_with<T: PartialEq + Copy>(p: *mut Self, value: T, field: fn(&mut EeGeTStage) -> &mut T) {
-        if tx(p).frame_format == 0 {
+        if (*p).frame_format == 0 {
             let mut i: u32 = 0;
-            while i < tx(p).frame_count {
-                let texture = Self::frame_at(p, i);
+            while i < (*p).frame_count {
+                let texture = (*p).frame_at(i);
                 if texture != 0 {
                     let frame = Self::obj(p, texture);
-                    let slot = field(&mut tx(frame).stage);
+                    let slot = field(&mut (*frame).stage);
                     if *slot != value {
                         *slot = value;
-                        tx(frame).has_changed = true;
+                        (*frame).has_changed = true;
                     }
                 }
                 i += 1;
             }
         } else {
-            let slot = field(&mut tx(p).stage);
+            let slot = field(&mut (*p).stage);
             if *slot != value {
                 *slot = value;
-                tx(p).has_changed = true;
+                (*p).has_changed = true;
             }
         }
-    }
-
-    /// `SetStageAlphaMode` .. `SetStageTextureAddressingMode` (the stage argument is unused).
-    ///
-    /// # Safety
-    /// `p` is live; format 0's frames are live.
-    pub unsafe fn set_stage(p: *mut Self, which: EeGeTexStageField, mut mode: u32) {
-        match which {
-            EeGeTexStageField::AlphaMode => Self::set_stage_with(p, mode, |s| &mut s.alpha_mode),
-            EeGeTexStageField::ColorMode => Self::set_stage_with(p, mode, |s| &mut s.color_mode),
-            EeGeTexStageField::MagFilterMode => Self::set_stage_with(p, mode, |s| &mut s.mag_filter_mode),
-            EeGeTexStageField::MinFilterMode => Self::set_stage_with(p, mode, |s| &mut s.min_filter_mode),
-            EeGeTexStageField::MipFilterMode => {
-                // a texture pack's texture is drawn smaller than its pixels: its MIP levels are used even where
-                // the game asks for none
-                let surface = tx(p).surface;
-                let shift = if surface != 0 { Self::surf(p, EeGeTexOp::SurfLogicalShift, surface) as u32 } else { 0 };
-                mode = texture::mip_filter_mode(mode, surface != 0, shift, tx(p).create_mipmaps);
-                Self::set_stage_with(p, mode, |s| &mut s.mip_filter_mode)
-            }
-            EeGeTexStageField::TextureAddressingMode => {
-                Self::set_stage_with(p, mode, |s| &mut s.texture_addressing_mode)
-            }
-        }
-    }
-
-    /// `SetFrame`: the frame's texture (format 0) or its cell's UV corner (format 1); marked changed.
-    ///
-    /// # Safety
-    /// `p` is live.
-    pub unsafe fn set_frame(p: *mut Self, frame: u32) {
-        tx(p).frame = frame;
-        if tx(p).frame_format == 0 {
-            tx(p).frame_texture = Self::frame_at(p, frame);
-        } else {
-            let (u, v) = texture::frame_corner(frame, tx(p).frames_per_row);
-            tx(p).corner = EeGeTexCoord { u, v };
-        }
-        tx(p).has_changed = true;
     }
 
     /// `SetSurface`: a new surface (referenced; the old one's handle destroyed and the surface released, the new
@@ -1025,22 +667,22 @@ impl EeGeTexture {
     /// # Safety
     /// `p` is live; `surface` a surface.
     pub unsafe fn set_surface(p: *mut Self, surface: usize) -> i32 {
-        if surface == tx(p).surface {
+        if surface == (*p).surface {
             return ALREADY_EXISTS;
         }
-        let owner = tx(p).owner;
-        if tx(p).surface != 0 {
+        let owner = (*p).owner;
+        if (*p).surface != 0 {
             Self::op(p, EeGeTexOp::RasterDestroy, owner, rasterizer(), 0);
-            let old = tx(p).surface;
-            Self::surf(p, EeGeTexOp::SurfDereference, old);
+            let old = (*p).surface;
+            Self::op(p, EeGeTexOp::SurfDereference, old, 0, 0);
         }
-        tx(p).surface = surface;
-        Self::surf(p, EeGeTexOp::SurfReference, surface);
-        let screen = Self::surf(p, EeGeTexOp::SurfParentScreen, surface) as usize;
-        tx(p).screen = screen;
-        tx(p).is_promoted = false;
+        (*p).surface = surface;
+        Self::op(p, EeGeTexOp::SurfReference, surface, 0, 0);
+        let screen = Self::op(p, EeGeTexOp::SurfParentScreen, surface, 0, 0) as usize;
+        (*p).screen = screen;
+        (*p).is_promoted = false;
         Self::op(p, EeGeTexOp::RasterCreate, owner, rasterizer(), 0);
-        tx(p).has_changed = true;
+        (*p).has_changed = true;
         OK
     }
 
@@ -1049,60 +691,12 @@ impl EeGeTexture {
     /// # Safety
     /// `p` is live; the current frame's texture is live.
     pub unsafe fn promote(p: *mut Self) -> i32 {
-        let frame = tx(p).frame_texture;
-        if tx(Self::obj(p, frame)).is_promoted {
+        let frame = (*p).frame_texture;
+        if (*Self::obj(p, frame)).is_promoted {
             return OK;
         }
-        let manager = tx(p).manager;
+        let manager = (*p).manager;
         Self::op(p, EeGeTexOp::ManagerPromote, manager, frame as isize, 0) as i32
-    }
-
-    /// The current frame's texture's object.
-    ///
-    /// # Safety
-    /// `p` is live; the current frame's texture is live.
-    unsafe fn current(p: *mut Self) -> *mut Self {
-        // SAFETY: the caller's contract
-        unsafe { Self::obj(p, tx(p).frame_texture) }
-    }
-
-    /// A field (`EeGeTexVal`) as an integer.
-    ///
-    /// # Safety
-    /// `p` is live; for the `Frame...` fields the current frame's texture is live.
-    pub unsafe fn get(p: *mut Self, field: EeGeTexVal) -> isize {
-        match field {
-            EeGeTexVal::FrameData => return tx(Self::current(p)).data as isize,
-            EeGeTexVal::FrameSurface => return tx(Self::current(p)).surface as isize,
-            EeGeTexVal::FrameIsCompressed => return tx(Self::current(p)).is_compressed as isize,
-            EeGeTexVal::FrameIsPromoted => return tx(Self::current(p)).is_promoted as isize,
-            _ => {}
-        }
-        let t = tx(p);
-        match field {
-            EeGeTexVal::FrameData
-            | EeGeTexVal::FrameSurface
-            | EeGeTexVal::FrameIsCompressed
-            | EeGeTexVal::FrameIsPromoted => 0,
-            EeGeTexVal::CreateMipMaps => t.create_mipmaps as isize,
-            EeGeTexVal::HasChanged => t.has_changed as isize,
-            EeGeTexVal::Frame => t.frame as isize,
-            EeGeTexVal::FrameCount => t.frame_count as isize,
-            EeGeTexVal::MipLevelCount => t.mip_level_count as isize,
-            EeGeTexVal::NumMipLevelsToDrop => t.num_mip_levels_to_drop as isize,
-            EeGeTexVal::Screen => t.screen as isize,
-            EeGeTexVal::Surface => t.surface as isize,
-            EeGeTexVal::FrameFormat => t.frame_format as isize,
-            EeGeTexVal::IsPromoted => t.is_promoted as isize,
-            EeGeTexVal::IsManaged => t.is_managed as isize,
-            EeGeTexVal::FrameTexture => t.frame_texture as isize,
-            EeGeTexVal::FramesPerRow => t.frames_per_row as isize,
-            EeGeTexVal::Data => t.data as isize,
-            EeGeTexVal::IsCompressed => t.is_compressed as isize,
-            EeGeTexVal::FromPack => t.is_from_texture_pack as isize,
-            EeGeTexVal::PackMipLevels => t.texture_pack_mip_levels as isize,
-            EeGeTexVal::Manager => t.manager as isize,
-        }
     }
 
     /// A field (`EeGeTexVal`) set; fields without a setter are left alone.
@@ -1111,13 +705,13 @@ impl EeGeTexture {
     /// `p` is live; for `FrameData` the current frame's texture is live.
     pub unsafe fn set(p: *mut Self, field: EeGeTexVal, value: isize) {
         match field {
-            EeGeTexVal::FrameData => tx(Self::current(p)).data = value as usize,
-            EeGeTexVal::HasChanged => tx(p).has_changed = value != 0,
-            EeGeTexVal::NumMipLevelsToDrop => tx(p).num_mip_levels_to_drop = value as u32,
-            EeGeTexVal::IsPromoted => tx(p).is_promoted = value != 0,
-            EeGeTexVal::IsManaged => tx(p).is_managed = value != 0,
-            EeGeTexVal::FromPack => tx(p).is_from_texture_pack = value != 0,
-            EeGeTexVal::PackMipLevels => tx(p).texture_pack_mip_levels = value as i32,
+            EeGeTexVal::FrameData => (*Self::obj(p, (*p).frame_texture)).data = value as usize,
+            EeGeTexVal::HasChanged => (*p).has_changed = value != 0,
+            EeGeTexVal::NumMipLevelsToDrop => (*p).num_mip_levels_to_drop = value as u32,
+            EeGeTexVal::IsPromoted => (*p).is_promoted = value != 0,
+            EeGeTexVal::IsManaged => (*p).is_managed = value != 0,
+            EeGeTexVal::FromPack => (*p).is_from_texture_pack = value != 0,
+            EeGeTexVal::PackMipLevels => (*p).texture_pack_mip_levels = value as i32,
             _ => {}
         }
     }
@@ -1130,8 +724,7 @@ impl EeGeTexture {
 pub unsafe fn ee_ge_tex_new(host: EeGeTexHostFn, owner: *mut c_void, manager: *mut c_void) -> *mut EeGeTexture {
     RASTERIZER.store(crate::ge::rastobj::ee_ge_rast_active() as usize, std::sync::atomic::Ordering::SeqCst);
     let p = EeGeTexture::create(host, owner as usize, manager as usize);
-    // SAFETY: just made
-    unsafe { (*p).direct = true };
+    (*p).direct = true;
     p
 }
 
@@ -1156,8 +749,16 @@ pub unsafe fn ee_ge_tex_new_on_surface(
 /// # Safety
 /// `p` is live.
 pub unsafe fn ee_ge_tex_dereference(p: *mut EeGeTexture) {
-    // SAFETY: the caller's contract
-    unsafe { EeGeTexture::dereference(p) }
+    let (owner, manager, managed) = ((*p).owner, (*p).manager, (*p).is_managed);
+    let count = EeGeTexture::op(p, EeGeTexOp::TexRefCount, owner, 0, 0) as u32;
+    let (dereference, remove) = texture::dereference_decision(count, managed);
+    if dereference {
+        EeGeTexture::op(p, EeGeTexOp::TexBaseDereference, owner, 0, 0);
+    }
+    if remove {
+        // the original read `mManager` here, after the reference it dropped (one is left)
+        EeGeTexture::op(p, EeGeTexOp::ManagerRemove, manager, owner as isize, 0);
+    }
 }
 
 /// `Load(file, description, screen, create_mipmaps, drop, frame_format)`.
@@ -1173,15 +774,227 @@ pub unsafe fn ee_ge_tex_load(
     num_mip_levels_to_drop: i32,
     frame_format: u32,
 ) -> i32 {
-    EeGeTexture::load(
-        p,
-        file as usize,
-        &mut *description,
-        screen as usize,
-        create_mipmaps,
-        num_mip_levels_to_drop,
-        frame_format,
-    )
+    let (file, description, screen) = (file as usize, &mut *description, screen as usize);
+    let mut drop_levels = num_mip_levels_to_drop;
+    let mut source: EeGeTexRect = [0.0; 4];
+    let mut destination: EeGeTexRect = [0.0; 4];
+    let mut result: i32;
+    let surface = (*p).surface;
+    if surface != 0 {
+        EeGeTexture::op(p, EeGeTexOp::SurfDereference, surface, 0, 0);
+        (*p).surface = 0;
+    }
+    if (*p).frame_format == 0 {
+        let mut i: u32 = 1;
+        while i < (*p).frame_count {
+            let frame = (*p).frame_at(i);
+            if frame != 0 {
+                EeGeTexture::op(p, EeGeTexOp::TexDereference, frame, 0, 0);
+            }
+            i += 1;
+        }
+        (*p).frames = None;
+    }
+    (*p).num_mip_levels_to_drop = drop_levels as u32;
+    (*p).create_mipmaps = create_mipmaps;
+    let mut info = EeOfTextureInfo { width: 0, height: 0, frame_count: 0 };
+    EeGeTexture::op(p, EeGeTexOp::FileInfo, file, &mut info as *mut EeOfTextureInfo as isize, 0);
+    let (width, height, count) = (info.width, info.height, info.frame_count);
+    result = OK;
+    if frame_format == 0 {
+        let owner = (*p).owner;
+        (*p).frame_format = 0;
+        (*p).frames = Some(vec![0; count as usize]);
+        (*p).set_frame_entry(0, owner);
+        (*p).frame_texture = owner;
+        for i in 1..count as usize {
+            let manager = (*p).manager;
+            let frame = EeGeTexture::op(p, EeGeTexOp::TexNew, manager, 0, 0) as usize;
+            (*p).set_frame_entry(i, frame);
+        }
+        let mut desc = *description;
+        desc.width = width;
+        desc.height = height;
+        desc.m14 = 0;
+        let plan = texture::frame_plan(width, height, create_mipmaps, drop_levels);
+        drop_levels = plan.drop;
+        desc.kind = plan.surface_type;
+        desc.mip_level_count = plan.mip_level_count;
+        let mut drop_desc = EeGeSurfaceDescription::default();
+        if plan.has_drop {
+            drop_desc = desc;
+            drop_desc.width = plan.drop_width;
+            drop_desc.height = plan.drop_height;
+            drop_desc.kind = plan.drop_type;
+            drop_desc.mip_level_count = plan.drop_mip_level_count;
+            *description = drop_desc;
+            (*p).mip_level_count = drop_desc.mip_level_count;
+        }
+        (*p).frame_count = count;
+        for frame in 0..count {
+            let mut surface = 0usize;
+            if EeGeTexture::op(
+                p,
+                EeGeTexOp::ScreenCreateSurface,
+                screen,
+                std::ptr::from_mut(&mut desc) as isize,
+                std::ptr::from_mut(&mut surface) as isize,
+            ) as i32
+                == OK
+            {
+                if EeGeTexture::store_frame(p, surface, file, frame) == OK {
+                    let mut mip = surface;
+                    let mut j: i32 = 1;
+                    while j < desc.mip_level_count {
+                        let next = EeGeTexture::op(p, EeGeTexOp::SurfAttached, mip, 0, 0) as usize;
+                        source[2] = EeGeTexture::op(p, EeGeTexOp::SurfWidth, mip, 0, 0) as u32 as f32;
+                        source[3] = EeGeTexture::op(p, EeGeTexOp::SurfHeight, mip, 0, 0) as u32 as f32;
+                        destination[2] = EeGeTexture::op(p, EeGeTexOp::SurfWidth, next, 0, 0) as u32 as f32;
+                        destination[3] = EeGeTexture::op(p, EeGeTexOp::SurfHeight, next, 0, 0) as u32 as f32;
+                        let mut copy = EeGeTexCopy { source: ge_rect(&source), destination: ge_rect(&destination) };
+                        EeGeTexture::op(
+                            p,
+                            EeGeTexOp::SurfCopyWithFilter,
+                            mip,
+                            next as isize,
+                            std::ptr::from_mut(&mut copy) as isize,
+                        );
+                        mip = next;
+                        j += 1;
+                    }
+                }
+            } else {
+                // no surface for this frame: reported (the original set a stale pointer)
+                result = OUT_OF_MEMORY;
+                continue;
+            }
+            if drop_levels > 0 {
+                let mut drop_surface = 0usize;
+                // the reduced surface replaces the frame's only when it was made
+                if EeGeTexture::op(
+                    p,
+                    EeGeTexOp::ScreenCreateSurface,
+                    screen,
+                    std::ptr::from_mut(&mut drop_desc) as isize,
+                    std::ptr::from_mut(&mut drop_surface) as isize,
+                ) as i32
+                    == OK
+                {
+                    let mut target = drop_surface;
+                    let mut mip = surface;
+                    for _ in 0..drop_levels {
+                        mip = EeGeTexture::op(p, EeGeTexOp::SurfAttached, mip, 0, 0) as usize;
+                    }
+                    let mut j: i32 = 0;
+                    while j < (*p).mip_level_count {
+                        source[2] = EeGeTexture::op(p, EeGeTexOp::SurfWidth, mip, 0, 0) as u32 as f32;
+                        source[3] = EeGeTexture::op(p, EeGeTexOp::SurfHeight, mip, 0, 0) as u32 as f32;
+                        let mut copy = EeGeTexCopy { source: ge_rect(&source), destination: ge_rect(&source) };
+                        EeGeTexture::op(
+                            p,
+                            EeGeTexOp::SurfCopyTo,
+                            mip,
+                            target as isize,
+                            std::ptr::from_mut(&mut copy) as isize,
+                        );
+                        j += 1;
+                        if j < (*p).mip_level_count {
+                            mip = EeGeTexture::op(p, EeGeTexOp::SurfAttached, mip, 0, 0) as usize;
+                            target = EeGeTexture::op(p, EeGeTexOp::SurfAttached, target, 0, 0) as usize;
+                        }
+                    }
+                    EeGeTexture::op(p, EeGeTexOp::SurfDereference, surface, 0, 0);
+                    surface = drop_surface;
+                }
+            }
+            let texture = (*p).frame_at(frame);
+            result = EeGeTexture::set_surface(EeGeTexture::obj(p, texture), surface);
+            if result == OK {
+                EeGeTexture::op(p, EeGeTexOp::SurfDereference, surface, 0, 0);
+            }
+        }
+    } else if frame_format == 1 {
+        let grid = texture::grid_plan(count);
+        (*p).frames_per_row = grid.frames_per_row;
+        (*p).frame_uv_size = grid.uv_size;
+        (*p).frame_texture = (*p).owner;
+        (*p).frame_format = 1;
+        (*p).frame_count = count;
+        (*p).corner = EeGeTexCoord { u: 0.0, v: 0.0 };
+        description.width = width;
+        description.height = height;
+        description.m14 = 0;
+        // the file has one MIP level
+        description.kind = SURFACE_TEXTURE;
+        description.mip_level_count = 1;
+        let mut surface = 0usize;
+        result = EeGeTexture::op(
+            p,
+            EeGeTexOp::ScreenCreateSurface,
+            screen,
+            std::ptr::from_mut(description) as isize,
+            std::ptr::from_mut(&mut surface) as isize,
+        ) as i32;
+        if result == OK {
+            let per_row = (*p).frames_per_row;
+            description.width = per_row.wrapping_mul(width);
+            description.height = per_row.wrapping_mul(height);
+            let mut grid_surface = 0usize;
+            result = EeGeTexture::op(
+                p,
+                EeGeTexOp::ScreenCreateSurface,
+                screen,
+                std::ptr::from_mut(description) as isize,
+                std::ptr::from_mut(&mut grid_surface) as isize,
+            ) as i32;
+            if result == OK {
+                // a failed store or copy ends the loops (the surfaces are released below)
+                let mut i: u32 = 0;
+                while i < count && result == OK {
+                    let mut mip = surface;
+                    let mut target = grid_surface;
+                    result = EeGeTexture::store_frame(p, mip, file, i);
+                    if result == OK {
+                        let w = EeGeTexture::op(p, EeGeTexOp::SurfWidth, mip, 0, 0) as u32 as f32;
+                        let h = EeGeTexture::op(p, EeGeTexOp::SurfHeight, mip, 0, 0) as u32 as f32;
+                        source = [0.0, 0.0, w, h];
+                        let mw = EeGeTexture::op(p, EeGeTexOp::SurfWidth, mip, 0, 0) as u32;
+                        let mh = EeGeTexture::op(p, EeGeTexOp::SurfHeight, mip, 0, 0) as u32;
+                        destination = texture::grid_cell(i, (*p).frames_per_row, mw, mh);
+                        let mut copy = EeGeTexCopy { source: ge_rect(&source), destination: ge_rect(&destination) };
+                        result = EeGeTexture::op(
+                            p,
+                            EeGeTexOp::SurfCopyTo,
+                            mip,
+                            target as isize,
+                            std::ptr::from_mut(&mut copy) as isize,
+                        ) as i32;
+                        if result == OK {
+                            if EeGeTexture::op(p, EeGeTexOp::SurfAttachedCount, mip, 0, 0) as u32 > 0 {
+                                mip = EeGeTexture::op(p, EeGeTexOp::SurfAttached, mip, 0, 0) as usize;
+                            }
+                            if EeGeTexture::op(p, EeGeTexOp::SurfAttachedCount, target, 0, 0) as u32 > 0 {
+                                target = EeGeTexture::op(p, EeGeTexOp::SurfAttached, target, 0, 0) as usize;
+                            }
+                            let _ = (mip, target);
+                        }
+                    }
+                    i += 1;
+                }
+                if result == OK {
+                    result = EeGeTexture::set_surface(p, grid_surface);
+                    if result == OK {
+                        EeGeTexture::op(p, EeGeTexOp::SurfDereference, grid_surface, 0, 0);
+                    }
+                } else {
+                    EeGeTexture::op(p, EeGeTexOp::SurfDereference, grid_surface, 0, 0);
+                }
+            }
+            // the single-frame staging surface (the original leaked it on every path)
+            EeGeTexture::op(p, EeGeTexOp::SurfDereference, surface, 0, 0);
+        }
+    }
+    result
 }
 
 /// `Recreate(screen)`.
@@ -1189,17 +1002,52 @@ pub unsafe fn ee_ge_tex_load(
 /// # Safety
 /// `p` is live with a surface.
 pub unsafe fn ee_ge_tex_recreate(p: *mut EeGeTexture, screen: *mut c_void) -> i32 {
-    // SAFETY: the caller's contract
-    unsafe { EeGeTexture::recreate(p, screen as usize) }
+    (*p).screen = screen as usize;
+    let mut desc = EeGeSurfaceDescription::default();
+    let surface = (*p).surface;
+    EeGeTexture::op(p, EeGeTexOp::SurfDescription, surface, &mut desc as *mut EeGeSurfaceDescription as isize, 0);
+    let shift = EeGeTexture::op(p, EeGeTexOp::SurfLogicalShift, surface, 0, 0);
+    EeGeTexture::op(p, EeGeTexOp::SurfDereference, surface, 0, 0);
+    (*p).surface = 0;
+    let mut created = 0usize;
+    let screen = (*p).screen;
+    let result = EeGeTexture::op(
+        p,
+        EeGeTexOp::ScreenCreateSurface,
+        screen,
+        std::ptr::from_mut(&mut desc) as isize,
+        std::ptr::from_mut(&mut created) as isize,
+    ) as i32;
+    (*p).surface = created;
+    if result == OK {
+        EeGeTexture::op(p, EeGeTexOp::SurfSetLogicalShift, created, shift, 0);
+    }
+    result
 }
 
 /// `SetStageAlphaMode` .. `SetStageTextureAddressingMode`.
 ///
 /// # Safety
 /// `p` is live.
-pub unsafe fn ee_ge_tex_set_stage(p: *mut EeGeTexture, which: EeGeTexStageField, mode: u32) {
-    // SAFETY: the caller's contract
-    unsafe { EeGeTexture::set_stage(p, which, mode) }
+pub unsafe fn ee_ge_tex_set_stage(p: *mut EeGeTexture, which: EeGeTexStageField, mut mode: u32) {
+    match which {
+        EeGeTexStageField::AlphaMode => EeGeTexture::set_stage_with(p, mode, |s| &mut s.alpha_mode),
+        EeGeTexStageField::ColorMode => EeGeTexture::set_stage_with(p, mode, |s| &mut s.color_mode),
+        EeGeTexStageField::MagFilterMode => EeGeTexture::set_stage_with(p, mode, |s| &mut s.mag_filter_mode),
+        EeGeTexStageField::MinFilterMode => EeGeTexture::set_stage_with(p, mode, |s| &mut s.min_filter_mode),
+        EeGeTexStageField::MipFilterMode => {
+            // a texture pack's texture is drawn smaller than its pixels: its MIP levels are used even where
+            // the game asks for none
+            let surface = (*p).surface;
+            let shift =
+                if surface != 0 { EeGeTexture::op(p, EeGeTexOp::SurfLogicalShift, surface, 0, 0) as u32 } else { 0 };
+            mode = texture::mip_filter_mode(mode, surface != 0, shift, (*p).create_mipmaps);
+            EeGeTexture::set_stage_with(p, mode, |s| &mut s.mip_filter_mode)
+        }
+        EeGeTexStageField::TextureAddressingMode => {
+            EeGeTexture::set_stage_with(p, mode, |s| &mut s.texture_addressing_mode)
+        }
+    }
 }
 
 /// `SetStageMipMapBias(bias)`.
@@ -1207,8 +1055,7 @@ pub unsafe fn ee_ge_tex_set_stage(p: *mut EeGeTexture, which: EeGeTexStageField,
 /// # Safety
 /// `p` is live.
 pub unsafe fn ee_ge_tex_set_stage_bias(p: *mut EeGeTexture, bias: f32) {
-    // SAFETY: the caller's contract
-    unsafe { EeGeTexture::set_stage_with(p, bias, |s| &mut s.mip_map_bias) }
+    EeGeTexture::set_stage_with(p, bias, |s| &mut s.mip_map_bias)
 }
 
 /// `SetStageTexture(texture)`.
@@ -1216,8 +1063,7 @@ pub unsafe fn ee_ge_tex_set_stage_bias(p: *mut EeGeTexture, bias: f32) {
 /// # Safety
 /// `p` is live.
 pub unsafe fn ee_ge_tex_set_stage_texture(p: *mut EeGeTexture, texture: *mut c_void) {
-    // SAFETY: the caller's contract
-    unsafe { EeGeTexture::set_stage_with(p, texture, |s| &mut s.texture) }
+    EeGeTexture::set_stage_with(p, texture, |s| &mut s.texture)
 }
 
 /// `SetFrame(frame)`.
@@ -1225,8 +1071,14 @@ pub unsafe fn ee_ge_tex_set_stage_texture(p: *mut EeGeTexture, texture: *mut c_v
 /// # Safety
 /// `p` is live.
 pub unsafe fn ee_ge_tex_set_frame(p: *mut EeGeTexture, frame: u32) {
-    // SAFETY: the caller's contract
-    unsafe { EeGeTexture::set_frame(p, frame) }
+    (*p).frame = frame;
+    if (*p).frame_format == 0 {
+        (*p).frame_texture = (*p).frame_at(frame);
+    } else {
+        let (u, v) = texture::frame_corner(frame, (*p).frames_per_row);
+        (*p).corner = EeGeTexCoord { u, v };
+    }
+    (*p).has_changed = true;
 }
 
 /// A field (the header's accessors).
@@ -1234,8 +1086,38 @@ pub unsafe fn ee_ge_tex_set_frame(p: *mut EeGeTexture, frame: u32) {
 /// # Safety
 /// `p` is live.
 pub unsafe fn ee_ge_tex_get(p: *mut EeGeTexture, field: EeGeTexVal) -> isize {
-    // SAFETY: the caller's contract
-    unsafe { EeGeTexture::get(p, field) }
+    match field {
+        EeGeTexVal::FrameData => return (*EeGeTexture::obj(p, (*p).frame_texture)).data as isize,
+        EeGeTexVal::FrameSurface => return (*EeGeTexture::obj(p, (*p).frame_texture)).surface as isize,
+        EeGeTexVal::FrameIsCompressed => return (*EeGeTexture::obj(p, (*p).frame_texture)).is_compressed as isize,
+        EeGeTexVal::FrameIsPromoted => return (*EeGeTexture::obj(p, (*p).frame_texture)).is_promoted as isize,
+        _ => {}
+    }
+    let t = &*p;
+    match field {
+        EeGeTexVal::FrameData
+        | EeGeTexVal::FrameSurface
+        | EeGeTexVal::FrameIsCompressed
+        | EeGeTexVal::FrameIsPromoted => 0,
+        EeGeTexVal::CreateMipMaps => t.create_mipmaps as isize,
+        EeGeTexVal::HasChanged => t.has_changed as isize,
+        EeGeTexVal::Frame => t.frame as isize,
+        EeGeTexVal::FrameCount => t.frame_count as isize,
+        EeGeTexVal::MipLevelCount => t.mip_level_count as isize,
+        EeGeTexVal::NumMipLevelsToDrop => t.num_mip_levels_to_drop as isize,
+        EeGeTexVal::Screen => t.screen as isize,
+        EeGeTexVal::Surface => t.surface as isize,
+        EeGeTexVal::FrameFormat => t.frame_format as isize,
+        EeGeTexVal::IsPromoted => t.is_promoted as isize,
+        EeGeTexVal::IsManaged => t.is_managed as isize,
+        EeGeTexVal::FrameTexture => t.frame_texture as isize,
+        EeGeTexVal::FramesPerRow => t.frames_per_row as isize,
+        EeGeTexVal::Data => t.data as isize,
+        EeGeTexVal::IsCompressed => t.is_compressed as isize,
+        EeGeTexVal::FromPack => t.is_from_texture_pack as isize,
+        EeGeTexVal::PackMipLevels => t.texture_pack_mip_levels as isize,
+        EeGeTexVal::Manager => t.manager as isize,
+    }
 }
 
 /// `GetStage()`: the stage inside the object.
@@ -1243,8 +1125,7 @@ pub unsafe fn ee_ge_tex_get(p: *mut EeGeTexture, field: EeGeTexVal) -> isize {
 /// # Safety
 /// `p` is live.
 pub unsafe fn ee_ge_tex_stage(p: *mut EeGeTexture) -> *const EeGeTStage {
-    // SAFETY: the caller's contract
-    unsafe { &tx(p).stage }
+    &(*p).stage
 }
 
 /// `GetFrameTopLeftCorner()`: the corner inside the object.
@@ -1252,8 +1133,7 @@ pub unsafe fn ee_ge_tex_stage(p: *mut EeGeTexture) -> *const EeGeTStage {
 /// # Safety
 /// `p` is live.
 pub unsafe fn ee_ge_tex_corner(p: *mut EeGeTexture) -> *const EeGeTexCoord {
-    // SAFETY: the caller's contract
-    unsafe { &tx(p).corner }
+    &(*p).corner
 }
 
 /// `GetFrameUVSize()`.
@@ -1261,27 +1141,19 @@ pub unsafe fn ee_ge_tex_corner(p: *mut EeGeTexture) -> *const EeGeTexCoord {
 /// # Safety
 /// `p` is live.
 pub unsafe fn ee_ge_tex_frame_uv_size(p: *mut EeGeTexture) -> f32 {
-    // SAFETY: the caller's contract
-    unsafe { tx(p).frame_uv_size }
+    (*p).frame_uv_size
 }
 
 /// `mFrames` (NULL without an array).
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_tex_frames(p: *mut EeGeTexture) -> *const *mut c_void {
-    // SAFETY: the caller's contract
-    unsafe { tx(p).frames.as_ref().map_or(std::ptr::null(), |f| f.as_ptr() as *const *mut c_void) }
+pub fn ee_ge_tex_frames(t: &EeGeTexture) -> *const *mut c_void {
+    t.frames.as_ref().map_or(std::ptr::null(), |f| f.as_ptr() as *const *mut c_void)
 }
 
 /// `GetFrameTexture(frame)`: frame `frame`'s texture in format 0, else the array's first (NULL without an array or
 /// past it: the original read past it).
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_tex_frame_texture(p: *mut EeGeTexture, frame: u32) -> *mut c_void {
-    let i = if tx(p).frame_format == 0 { frame } else { 0 };
-    EeGeTexture::frame_at(p, i) as *mut c_void
+pub fn ee_ge_tex_frame_texture(t: &EeGeTexture, frame: u32) -> *mut c_void {
+    let i = if t.frame_format == 0 { frame } else { 0 };
+    t.frame_at(i) as *mut c_void
 }
 
 #[cfg(test)]

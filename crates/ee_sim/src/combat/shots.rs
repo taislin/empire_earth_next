@@ -703,8 +703,7 @@ impl ShotStatements for ShotHostImpl {
         if let Some(answer) = crate::combat::shot_view::shot_x(self.unit, op, a, f) {
             return answer;
         }
-        // SAFETY: live unit and class handles during the shot step
-        unsafe { crate::units::uc_host_fwd::shot64(op, self.unit, self.class, a, b, f.as_mut_ptr()).unwrap_or(0) }
+        crate::units::uc_host_fwd::shot64(op, self.unit, self.class, a, b, f).unwrap_or(0)
     }
 }
 

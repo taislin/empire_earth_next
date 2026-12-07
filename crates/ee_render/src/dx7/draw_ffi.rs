@@ -37,13 +37,14 @@ use crate::ge::smallobj::{
 };
 use crate::ge::texobj_tex::{ee_ge_tex_corner, ee_ge_tex_frame_uv_size, ee_ge_tex_get, EeGeTexVal, EeGeTexture};
 use crate::ge::tmobj::{
-    ee_ge_tm_edge_points, ee_ge_tm_edge_vertices, ee_ge_tm_get, ee_ge_tm_get_f, ee_ge_tm_is_valid, ee_ge_tm_material,
-    ee_ge_tm_material_map, ee_ge_tm_point, ee_ge_tm_point_visibility, ee_ge_tm_render_vertices, ee_ge_tm_vertex_color,
-    ee_ge_tm_water_color, EeGeTerrainMesh, EeGeTmMaterialView, EeGeTmVal,
+    ee_ge_tm_edge_points, ee_ge_tm_edge_vertices, ee_ge_tm_get, ee_ge_tm_get_f, ee_ge_tm_material,
+    ee_ge_tm_material_map, ee_ge_tm_point_visibility, ee_ge_tm_render_vertices, EeGeTerrainMesh, EeGeTmMaterialView,
+    EeGeTmVal,
 };
 use crate::ge::viewport::GeViewport;
 use core::fmt::Write as _;
 use ee_base::math::types::GeTransformation;
+use ee_sim::terrain::TerrainField;
 
 /// cbindgen:ignore
 mod cpp {
@@ -63,6 +64,8 @@ pub(crate) struct Host {
     pub rast: *mut EeDx7Rasterizer,
     pub screen: u32,
     pub state: *mut ScreenState,
+    /// The map's terrain a terrain draw reads (null for the other draws).
+    pub terrain: *const TerrainField,
 }
 
 impl Host {
@@ -71,7 +74,21 @@ impl Host {
     /// # Safety
     /// `rast` is live; `screen` is one of its screens.
     unsafe fn new(rast: *mut EeDx7Rasterizer, screen: u32) -> Host {
-        Host { rast, screen, state: (&mut *rast).record(screen) }
+        Host { rast, screen, state: (&mut *rast).record(screen), terrain: core::ptr::null() }
+    }
+
+    /// The draw host of a terrain draw over `terrain`.
+    ///
+    /// # Safety
+    /// As `new`; `terrain` outlives the host.
+    unsafe fn with_terrain(rast: *mut EeDx7Rasterizer, screen: u32, terrain: &TerrainField) -> Host {
+        Host { terrain, ..Host::new(rast, screen) }
+    }
+
+    /// The map's terrain of a terrain draw.
+    fn terrain(&self) -> &TerrainField {
+        // SAFETY: a terrain draw's host was made over its live terrain (`with_terrain`)
+        unsafe { &*self.terrain }
     }
 
     /// The screen's viewport (`GetViewport(screen)`), copied.
@@ -288,23 +305,25 @@ impl ModelHost for Host {
 }
 
 impl TerrainHost for Host {
-    // the mesh is the Rust mesh (`TerrainMeshView::mesh`): `GetZ`, `GetVertexNormal`, `GetVertexColor`,
-    // `GetWaterColor` (one colour for every point) and `GetIsValidTile`
-    fn mesh_z(&mut self, mesh: Handle, x: u32, y: u32) -> f32 {
-        unsafe { (*ee_ge_tm_point(tm(mesh), x, y)).z }
+    // the mesh is the Rust mesh (`TerrainMeshView::mesh`), the heights the map's terrain: `GetZ`,
+    // `GetVertexNormal`, `GetVertexColor`, `GetWaterColor` (one colour for every point) and `GetIsValidTile`
+    fn mesh_z(&mut self, _mesh: Handle, x: u32, y: u32) -> f32 {
+        self.terrain().z(x, y)
     }
-    fn mesh_normal(&mut self, mesh: Handle, x: u32, y: u32) -> [f32; 3] {
-        let n = unsafe { *(*ee_ge_tm_point(tm(mesh), x, y)).normal };
+    fn mesh_normal(&mut self, _mesh: Handle, x: u32, y: u32) -> [f32; 3] {
+        let n = self.terrain().point(x, y).normal.expect("a quantized normal");
         [n.x, n.y, n.z]
     }
     fn mesh_vertex_color(&mut self, mesh: Handle, x: u32, y: u32) -> [f32; 3] {
-        unsafe { *(ee_ge_tm_vertex_color(tm(mesh), x, y) as *const [f32; 3]) }
+        // SAFETY: the view's live mesh
+        unsafe { (*tm(mesh)).vertex_color(self.terrain(), x, y) }
     }
     fn mesh_water_color(&mut self, mesh: Handle, _x: u32, _y: u32) -> [f32; 3] {
-        unsafe { *(ee_ge_tm_water_color(tm(mesh)) as *const [f32; 3]) }
+        // SAFETY: as above
+        unsafe { (*tm(mesh)).water_color() }
     }
-    fn mesh_valid_tile(&mut self, mesh: Handle, x: u32, y: u32) -> bool {
-        unsafe { ee_ge_tm_is_valid(tm(mesh), x, y, true) }
+    fn mesh_valid_tile(&mut self, _mesh: Handle, x: u32, y: u32) -> bool {
+        self.terrain().is_valid_tile(x, y)
     }
     fn mark_viewport_changed(&mut self) {
         unsafe { (*self.state).mViewportChanged = true };
@@ -443,25 +462,40 @@ pub unsafe fn ee_dx7r_draw_terrain(
     rast: *mut EeDx7Rasterizer,
     screen: u32,
     mesh: *mut EeGeTerrainMesh,
+    terrain: &TerrainField,
     orthographic: bool,
 ) -> i32 {
-    let view = mesh_view(mesh);
+    let view = mesh_view(mesh, terrain);
     let map = material_map(mesh);
     let materials = material_views(mesh, false);
     let viewport = screen_viewport(rast, screen);
-    draw_terrain::draw_terrain(&mut Host::new(rast, screen), &view, &map, &materials, &viewport, orthographic)
+    draw_terrain::draw_terrain(
+        &mut Host::with_terrain(rast, screen, terrain),
+        &view,
+        &map,
+        &materials,
+        &viewport,
+        orthographic,
+    )
 }
 
 pub unsafe fn ee_dx7r_draw_water(
     rast: *mut EeDx7Rasterizer,
     screen: u32,
     mesh: *mut EeGeTerrainMesh,
+    terrain: &TerrainField,
     orthographic: bool,
 ) -> i32 {
-    let view = mesh_view(mesh);
+    let view = mesh_view(mesh, terrain);
     let materials = material_views(mesh, true);
     let viewport = screen_viewport(rast, screen);
-    draw_terrain::draw_water_and_mark(&mut Host::new(rast, screen), &view, &materials, &viewport, orthographic)
+    draw_terrain::draw_water_and_mark(
+        &mut Host::with_terrain(rast, screen, terrain),
+        &view,
+        &materials,
+        &viewport,
+        orthographic,
+    )
 }
 
 /// `DrawGridLines`: `lines` is `count` `(x1, y1, x2, y2)` records.
@@ -470,6 +504,7 @@ pub unsafe fn ee_dx7r_draw_grid_lines(
     rast: *mut EeDx7Rasterizer,
     screen: u32,
     mesh: *mut EeGeTerrainMesh,
+    terrain: &TerrainField,
     lines: *const [i32; 4],
     count: usize,
     texture: Handle,
@@ -477,20 +512,29 @@ pub unsafe fn ee_dx7r_draw_grid_lines(
     orthographic: bool,
 ) -> i32 {
     let lines = if count == 0 { &[][..] } else { core::slice::from_raw_parts(lines, count) };
-    let view = mesh_view(mesh);
+    let view = mesh_view(mesh, terrain);
     let viewport = screen_viewport(rast, screen);
-    draw_terrain::draw_grid_lines(&mut Host::new(rast, screen), &view, lines, texture, width, &viewport, orthographic)
+    draw_terrain::draw_grid_lines(
+        &mut Host::with_terrain(rast, screen, terrain),
+        &view,
+        lines,
+        texture,
+        width,
+        &viewport,
+        orthographic,
+    )
 }
 
 pub unsafe fn ee_dx7r_draw_terrain_grid(
     rast: *mut EeDx7Rasterizer,
     screen: u32,
     mesh: *mut EeGeTerrainMesh,
+    terrain: &TerrainField,
     orthographic: bool,
 ) -> i32 {
-    let view = mesh_view(mesh);
+    let view = mesh_view(mesh, terrain);
     let viewport = screen_viewport(rast, screen);
-    draw_terrain::draw_terrain_grid(&mut Host::new(rast, screen), &view, &viewport, orthographic)
+    draw_terrain::draw_terrain_grid(&mut Host::with_terrain(rast, screen, terrain), &view, &viewport, orthographic)
 }
 
 /// `DrawTerrainHighlight`: `color` is a `GEColor`.
@@ -499,48 +543,56 @@ pub unsafe fn ee_dx7r_draw_terrain_highlight(
     rast: *mut EeDx7Rasterizer,
     screen: u32,
     mesh: *mut EeGeTerrainMesh,
+    terrain: &TerrainField,
     rect: *const i32,
     color: *const f32,
     opacity: f32,
     orthographic: bool,
 ) -> i32 {
-    let view = mesh_view(mesh);
+    let view = mesh_view(mesh, terrain);
     // a U2DRectangle<long>'s members (bottom, left, right, top) as left, top, right, bottom
     let rect = [*rect.add(1), *rect.add(3), *rect.add(2), *rect];
     let color = [*color, *color.add(1), *color.add(2)];
     let viewport = screen_viewport(rast, screen);
-    let host = &mut Host::new(rast, screen);
+    let host = &mut Host::with_terrain(rast, screen, terrain);
     draw_terrain::draw_terrain_highlight(host, &view, rect, color, opacity, &viewport, orthographic)
 }
 
 /// `Light`: the base's computed ambient colour.
-pub unsafe fn ee_dx7r_light_terrain(rast: *mut EeDx7Rasterizer, screen: u32, mesh: *mut EeGeTerrainMesh) {
-    let view = mesh_view(mesh);
+pub unsafe fn ee_dx7r_light_terrain(
+    rast: *mut EeDx7Rasterizer,
+    screen: u32,
+    mesh: *mut EeGeTerrainMesh,
+    terrain: &TerrainField,
+) {
+    let view = mesh_view(mesh, terrain);
     let c = *crate::ge::rastobj::ee_ge_rast_color((&*rast).base(), true);
-    draw_terrain::light_terrain(&mut Host::new(rast, screen), &view, [c.red, c.green, c.blue]);
+    draw_terrain::light_terrain(&mut Host::with_terrain(rast, screen, terrain), &view, [c.red, c.green, c.blue]);
 }
 
 /// `TransformToCamera`: `viewport` is the `GEViewport` given; the base's water ripple and the water clock.
 pub unsafe fn ee_dx7r_transform_to_camera(
     rast: *mut EeDx7Rasterizer,
     mesh: *mut EeGeTerrainMesh,
+    terrain: &TerrainField,
     viewport: *const c_void,
     scale: f32,
     water_only: bool,
     orthographic: bool,
 ) {
-    let (view, mut terrain, mut water) = (mesh_view(mesh), material_views(mesh, false), material_views(mesh, true));
+    let (view, mut terrain_materials, mut water) =
+        (mesh_view(mesh, terrain), material_views(mesh, false), material_views(mesh, true));
     let mut ripple = [0.0f32; 3];
     ee_ge_rast_ripple((&*rast).base(), &mut ripple, false);
     let ripple = WaterRipple { time_rate: ripple[0], water_height: ripple[1], terrain_height: ripple[2] };
     // only the mesh and the UM functions are reached: no device or vertex-buffer call
-    let mut host = Host { rast, screen: 0, state: core::ptr::null_mut() };
+    let mut host = Host { rast, screen: 0, state: core::ptr::null_mut(), terrain };
     let info = viewport_info(&*viewport.cast::<GeViewport>());
     EeDx7Rasterizer::with_water_time(|water_time| {
         draw_terrain::transform_to_camera(
             &mut host,
             &view,
-            &mut terrain,
+            &mut terrain_materials,
             &mut water,
             &info,
             scale,
@@ -572,7 +624,7 @@ const _: () = {
 ///
 /// # Safety
 /// `mesh` is a live mesh.
-unsafe fn mesh_view<'a>(mesh: *mut EeGeTerrainMesh) -> TerrainMeshView<'a> {
+unsafe fn mesh_view<'a>(mesh: *mut EeGeTerrainMesh, terrain: &TerrainField) -> TerrainMeshView<'a> {
     let vis_len = draw_terrain::VISIBLE_POINTS * draw_terrain::VISIBLE_POINTS;
     let edge_count = ee_ge_tm_get(mesh, EeGeTmVal::EdgeVertexCount) as usize;
     let cliff_count = ee_ge_tm_get(mesh, EeGeTmVal::CliffVertexCount) as usize;
@@ -592,7 +644,7 @@ unsafe fn mesh_view<'a>(mesh: *mut EeGeTerrainMesh) -> TerrainMeshView<'a> {
         width: ee_ge_tm_get(mesh, EeGeTmVal::VisibleTileWidth),
         height: ee_ge_tm_get(mesh, EeGeTmVal::VisibleTileHeight),
         water_percentage: ee_ge_tm_get_f(mesh, EeGeTmVal::VisibleWaterPercentage),
-        is_space: ee_ge_tm_get(mesh, EeGeTmVal::SpaceTileCount) > 0,
+        is_space: terrain.is_space_map(),
         edge_world: if edge_count == 0 { &[] } else { core::slice::from_raw_parts(edge_world_ptr, edge_count) },
         edge_vertices: if edge_count == 0 { &[] } else { core::slice::from_raw_parts(edge_verts_ptr, edge_count) },
         cliff_world: if cliff_count == 0 { &[] } else { core::slice::from_raw_parts(cliff_world_ptr, cliff_count) },

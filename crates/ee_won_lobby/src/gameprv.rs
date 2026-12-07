@@ -1869,3 +1869,65 @@ pub(crate) fn dlglogic_op(op: crate::dlglogic::EeWonDlgLogicOp, a: isize, b: isi
         _ => return None,
     })
 }
+
+// ---- Safe bridge exports for the iced LAN lobby (Phase 2.4)
+
+/// Returns true when the WON lobby is initialized and currently on the LAN screen.
+pub fn lan_is_active() -> bool {
+    has_prv() && ee_won_lobby_on_lan_screen()
+}
+
+/// Returns true when the local player is the host (captain) of the active staging room.
+pub fn lan_is_captain() -> bool {
+    lobbyprv::staging_call(EeWonStagingCall::IAmCaptain, 0, 0, 0).unwrap_or(0) != 0
+}
+
+/// Returns true when the local player is marked ready in the active staging room.
+pub fn lan_is_ready() -> bool {
+    lobbyprv::staging_call(EeWonStagingCall::IAmReady, 0, 0, 0).unwrap_or(0) != 0
+}
+
+/// Reads the current saved LAN player name from `LobbyPersistentData`.
+pub fn lan_player_name() -> String {
+    if !has_prv() {
+        return String::new();
+    }
+    let units = persistobj::lobby_call_text_out(EeWonPersistCall::Text, 1);
+    units.into_iter().filter_map(char::from_u32).collect()
+}
+
+/// Updates the saved LAN player name in `LobbyPersistentData`.
+pub fn lan_set_player_name(name: &str) {
+    if !has_prv() || name.is_empty() {
+        return;
+    }
+    let units: Vec<u32> = name.chars().map(u32::from).collect();
+    persistobj::lobby_call_text1(EeWonPersistCall::SetLanName, &units, 0);
+}
+
+/// Triggers a LAN game list refresh (`LanLogic` control 3: `ID_RefreshGameList`).
+pub fn lan_refresh_games() {
+    let _ = lobbyprv::lan_call(EeWonLanCall::Control, 3);
+}
+
+/// Triggers hosting a game via `StagingLogic` control 1 (`ID_HostGame`).
+pub fn lan_host_game() {
+    let _ = lobbyprv::staging_call(EeWonStagingCall::Control, 0, 0, 1);
+}
+
+/// Triggers leaving the current staged game via `StagingLogic` control 2 (`ID_LeaveGame`).
+pub fn lan_leave_game() {
+    let _ = lobbyprv::staging_call(EeWonStagingCall::Control, 0, 0, 2);
+}
+
+/// Toggles ready (client) or launches the game (host) via `StagingLogic` control 4 (`ID_StartGame`).
+pub fn lan_toggle_ready_or_start() {
+    let _ = lobbyprv::staging_call(EeWonStagingCall::Control, 0, 0, 4);
+}
+
+/// Exits the WON lobby back to the main menu (`LobbyExit(0)`).
+pub fn lan_exit_lobby() {
+    if has_prv() {
+        ee_won_lobby_exit(0);
+    }
+}

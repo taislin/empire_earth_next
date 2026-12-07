@@ -407,7 +407,7 @@ pub(crate) fn create(m: *mut EeGfxEffectManager, args: &EeGfxEffectArgs, out_han
     let fallback_alive = |unit: u64| {
         unit != 0 && {
             // SAFETY: synthetic non-arena test handle
-            unsafe {
+            {
                 let t = WorldRead::begin();
                 UnitView::of(&t, unit).expect("an entry's unit").complex_unit_handle() != 0
             }

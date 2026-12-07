@@ -117,9 +117,7 @@ mod imp {
     use super::super::{map, pobj, rast, O, P};
     use crate::rts::ge_direct as ge;
     use ee_base::math::types::Ge3DPlane;
-    use ee_render::ge::tmobj::{
-        ee_ge_tm_get, ee_ge_tm_get_pair, ee_ge_tm_plane, ee_ge_tm_point, ee_ge_tm_tile, EeGeTmVal,
-    };
+    use ee_render::ge::tmobj::{ee_ge_tm_get, ee_ge_tm_get_pair, EeGeTmVal};
     use ee_render::geval::viewport_ffi::ee_ge_viewport_set_orthographic_rectangle;
 
     /// A preference global's value (`gOrthographicView`, ...: references into `gGamePreferences`).
@@ -600,7 +598,7 @@ mod imp {
                 // gSoundManager (the Rust manager itself): a sound object played for a referenced node, a node stopped
                 O::FxPlayNodeNamed => {
                     let sample = crate::preload_media::sound_sample_id(p);
-                    let s = &*crate::preload_media::sound_fields(p);
+                    let s = &crate::preload_media::sound_obj(p).fields;
                     let manager = sound_manager();
                     ee_audio::sound::managerobj::ee_sound_manager_play_node(
                         manager, sample, s.mVolume, 0.0, 1.0, s.mLooping,
@@ -613,9 +611,7 @@ mod imp {
                 }
                 // an effect's graphic object (EEMedia first in it), `gAEManager.HasEffect(kind, x, y, player, false,
                 // &cx->mAreaEffects)`
-                O::FwGeffMedia => {
-                    crate::preload_media::ee_preload_effect_media(core::ptr::with_exposed_provenance_mut(p)) as i64
-                }
+                O::FwGeffMedia => crate::preload_media::effect_media_of(p) as i64,
                 O::FwAreaEffect => {
                     let manager = gobj::gAEManager.as_mut_ptr().cast::<c_void>();
                     let list = std::ptr::addr_of_mut!(rec::cx(p).mAreaEffects) as *mut c_void;
@@ -1167,13 +1163,10 @@ mod imp {
                 O::RtMeshFrontPlane | O::RtMeshLeftPlane => {
                     let which = if op == O::RtMeshFrontPlane { 0 } else { 2 };
                     *(core::ptr::with_exposed_provenance_mut::<Ge3DPlane>(a[0] as usize)) =
-                        *ee_ge_tm_plane(rast::world_mesh(), which);
+                        rast::world_terrain().planes()[which];
                     0
                 }
-                O::RoMeshWaterTile => {
-                    ((*ee_ge_tm_tile(rast::world_mesh(), a[0] as u32, a[1] as u32)).water_info & 127 != 0) as i64
-                    // kWaterInfoWaterMask
-                }
+                O::RoMeshWaterTile => rast::world_terrain().is_water_tile(a[0] as u32, a[1] as u32) as i64,
                 O::FwGlowRows => ee_ge_tm_get(rast::world_mesh(), EeGeTmVal::VisibleTileRows) as u32 as i64,
                 O::FxVisibleBottomLeft | O::FxVisibleDimensions => {
                     let (x, y) = if op == O::FxVisibleBottomLeft {
@@ -1191,8 +1184,9 @@ mod imp {
                     0
                 }
                 O::FxVertexNormal => {
-                    let point = ee_ge_tm_point(rast::world_mesh(), a[0] as u32, a[1] as u32);
-                    *(core::ptr::with_exposed_provenance_mut::<GeVector>(a[2] as usize)) = *(*point).normal;
+                    let point = rast::world_terrain().point(a[0] as u32, a[1] as u32);
+                    *(core::ptr::with_exposed_provenance_mut::<GeVector>(a[2] as usize)) =
+                        *point.normal.expect("a quantized normal");
                     0
                 }
                 // ---- the passes' texts and lines, Rust-made (a GEText or GELine is its Rust object alone; only these
@@ -1286,8 +1280,8 @@ mod imp {
                             input.kind = EE_COMBAT_WEAPON_KIND_TURRET;
                             let mut part: u32 = 0;
                             if crate::preload_media::ee_preload_find_turret_part(
-                                ee_model as *mut c_void,
-                                point.mModel,
+                                ee_model as u64,
+                                point.mModel as usize as u64,
                                 &mut part,
                             ) == 0
                             {
@@ -1342,9 +1336,9 @@ mod imp {
                 O::SnBrushHighlightShown => (*crate::screens::ui_objects::editor_brush_group()).highlight_shown as i64,
                 // the terrain's colour under a volcano and a farm
                 O::FxTerrainColor => {
-                    let tile = ee_ge_tm_tile(rast::world_mesh(), a[0] as u32, a[1] as u32);
+                    let tile = rast::world_terrain().tile(a[0] as u32, a[1] as u32);
                     *(core::ptr::with_exposed_provenance_mut::<GeColor>(a[2] as usize)) =
-                        super::super::db_media::terrain_color((*tile).texture_set_id as u32 as i32);
+                        super::super::db_media::terrain_color(tile.texture_set_id as u32 as i32);
                     0
                 }
                 // the sounds
@@ -1389,11 +1383,11 @@ mod imp {
                 O::FxGoalAttackTarget => ee_sim::combat::goal_attack::ee_combat_attack_of(p as u64).target as i64,
                 // the graphic effects' media
                 O::FwGeffLoad => {
-                    crate::preload_media::ee_preload_effect_load(core::ptr::with_exposed_provenance_mut(p), a[0] != 0);
+                    crate::preload_media::effect_load(p, a[0] != 0);
                     0
                 }
                 O::FwGeffUnload => {
-                    crate::preload_media::ee_preload_effect_unload(core::ptr::with_exposed_provenance_mut(p));
+                    crate::preload_media::effect_unload(p);
                     0
                 }
                 // the C++ file objects: `new FSMemoryFile`, `FSDeleteFile` (the files' C++ calls table)
@@ -1436,10 +1430,7 @@ mod imp {
             O::MpViewYCenter => viewport().y_center as f64,
             O::MpViewFrontClip => viewport().front_clipping_distance as f64,
             O::MpViewRearClip => viewport().rear_clipping_distance as f64,
-            O::FwMeshGetZ => {
-                // SAFETY: the live map's mesh point
-                unsafe { (*ee_ge_tm_point(rast::mesh_of(p), a[0] as i32 as u32, a[1] as i32 as u32)).z as f64 }
-            }
+            O::FwMeshGetZ => rast::terrain_of(p).z(a[0] as i32 as u32, a[1] as i32 as u32) as f64,
             O::PkPixelSize => {
                 // SAFETY: the picker's entry and viewport; the game's rasterizer
                 unsafe {

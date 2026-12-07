@@ -11,7 +11,7 @@
 #![allow(clippy::unnecessary_cast, clippy::bool_comparison, clippy::nonminimal_bool)]
 
 use crate::gamecpp::pobj;
-use std::ffi::{c_char, c_void, CStr};
+use std::ffi::{c_void, CStr};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
 use ee_base::math::types::GeRectangle;
@@ -143,7 +143,7 @@ const STARTUP_FOLDERS: [&CStr; 6] =
 
 /// `spec->SetDirectory(gStartupDirectory + STARTUP_FOLDERS[k])`.
 fn set_startup_folder(spec: P, k: usize) {
-    h(O::UsgSetDirectory, spec, &[pa(STARTUP_FOLDERS[k].as_ptr() as P)]);
+    super::spec_set_startup_dir(spec, STARTUP_FOLDERS[k].to_bytes());
 }
 
 /// `strtoul(text, NULL, 10)` (the C library's: white space, a sign, the digits; ULONG_MAX past its range).
@@ -186,22 +186,22 @@ fn window_rect(origin: &[f32; 2], end: &[f32; 2]) -> GeRectangle {
 }
 
 /// `URegisterShutdown`: a routine run at the game's shutdown, last registered first.
-fn register_shutdown(routine: unsafe extern "C" fn(bool)) -> i64 {
-    i64::from(ee_base::util::system::ee_util_register_shutdown(routine))
+fn register_shutdown(routine: fn(bool)) -> i64 {
+    i64::from(ee_base::util::system::register_shutdown_fn(routine))
 }
 
 // the shutdown routines whose argument is not read (EEGraphicsShutdown, EEShutdownThreads, EEDeleteSoundManager,
 // EEDeleteGameObjects)
-extern "C" fn graphics_shutdown(_shutdown: bool) {
+fn graphics_shutdown(_shutdown: bool) {
     ee_gamecpp_startup_graphics_shutdown();
 }
-extern "C" fn shutdown_threads(_shutdown: bool) {
+fn shutdown_threads(_shutdown: bool) {
     ee_gamecpp_startup_shutdown_threads();
 }
-extern "C" fn delete_sound_manager(_shutdown: bool) {
+fn delete_sound_manager(_shutdown: bool) {
     ee_gamecpp_startup_delete_sound_manager();
 }
-extern "C" fn delete_game_objects(_shutdown: bool) {
+fn delete_game_objects(_shutdown: bool) {
     ee_gamecpp_startup_delete_game_objects();
 }
 
@@ -313,7 +313,7 @@ pub fn ee_gamecpp_startup_attack_players(player: i32, flag: u8) {
         .mNumPlayers;
     let pid = |p: P| -> u32 {
         // SAFETY: a live player's record
-        unsafe { (*crate::gamecpp::records::pl_rts(p)).mPlayerID }
+        crate::gamecpp::records::pl_rts_mut(p).mPlayerID
     };
     for i in 1..players {
         let other = crate::gamecpp::records::g_player(i as usize);
@@ -322,10 +322,10 @@ pub fn ee_gamecpp_startup_attack_players(player: i32, flag: u8) {
         }
         let computer = pobj(other).mComputerPlayer.raw();
         // SAFETY: as pid
-        let observer = unsafe { (*crate::gamecpp::records::pl_rts(other)).mObserverMode };
+        let observer = crate::gamecpp::records::pl_rts_mut(other).mObserverMode;
         if computer != 0 && !observer {
             // SAFETY: the player's saved numbers
-            let enemy = unsafe { (*crate::gamecpp::records::pl_saved(pl)).mEnemies[pid(computer) as usize] };
+            let enemy = crate::gamecpp::records::saved(pl).mEnemies[pid(computer) as usize];
             let is_enemy = computer != pl && enemy != 0;
             if !is_enemy {
                 allies.push(computer);
@@ -351,9 +351,8 @@ pub fn ee_gamecpp_startup_network_settings() {
     let s = Owned::new(O::StrNew, O::StrFree);
     for (k, id) in [0x32i64, 0x33, 0x34, 0x37, 0x36].into_iter().enumerate() {
         if h(O::ResString, s.0, &[id]) == KESE_OK {
-            // SAFETY: the string's text, read before the next C++ call
-            let text = unsafe { CStr::from_ptr(hp(O::EntryStrData, s.0, &[]) as *const c_char) };
-            let value = startup_strtoul(text.to_bytes()) as i32;
+            let text = super::wstr::obj(s.0).bytes();
+            let value = startup_strtoul(text) as i32;
             use super::globals as g;
             match k {
                 0 => g::set!(gAOCRomanChecksum, value),
@@ -368,7 +367,7 @@ pub fn ee_gamecpp_startup_network_settings() {
 
 /// EEInitializePart1: the engine (input, threads, timers) started, the display opened and the graphics, sound,
 /// network, database, game objects and user interface initialised; false (after a message box) when the sound fails.
-pub fn ee_gamecpp_startup_part1() -> bool {
+pub fn ee_gamecpp_startup_part1(net_handle: ee_net::runtime::NetHandle) -> bool {
     let r = register_shutdown(super::entry::release_instance_mutex);
     verify(r == KESE_OK, 796);
     let r = i64::from(ee_base::ts::ee_ts_system_initialize());
@@ -404,7 +403,7 @@ pub fn ee_gamecpp_startup_part1() -> bool {
             return false;
         }
         ee_gamecpp_startup_thread_fp();
-        super::entry::ee_gamecpp_entry_initialize_network();
+        super::entry::ee_gamecpp_entry_initialize_network(net_handle);
         ee_gamecpp_startup_thread_fp();
         ee_gamecpp_startup_database();
         ee_gamecpp_startup_thread_fp();
@@ -1033,8 +1032,6 @@ fn load_table(k: usize, load: Load, line: i64) {
     let r = match load {
         Load::Host(op) => h(op, file, &[]),
         Load::Rust(load) => i64::from(load(file as *mut c_void)),
-        // SAFETY: the table's open file
-        Load::UnsafeRust(load) => i64::from(unsafe { load(file as *mut c_void) }),
     };
     verify(r == KESE_OK, line + 3);
     h(O::FxFileSpecDelete, file, &[]);
@@ -1045,7 +1042,6 @@ fn load_table(k: usize, load: Load, line: i64) {
 enum Load {
     Host(O),
     Rust(fn(*mut c_void) -> i32),
-    UnsafeRust(unsafe fn(*mut c_void) -> i32),
 }
 use Load::Host;
 
@@ -1078,10 +1074,10 @@ fn load_civilizations(file: *mut c_void) -> i32 {
 const TABLES_1: [(Load, i64); 10] = [
     (Host(O::DbLoadStartingResources), 909),
     (Host(O::DbLoadUnitBehavior), 917),
-    (Load::UnsafeRust(crate::preload_media::ee_preload_load_sounds), 925),
-    (Load::UnsafeRust(crate::preload_media::ee_preload_load_graphic_objects), 933),
-    (Host(O::DbLoadGfxEffects), 941),
-    (Load::UnsafeRust(crate::preload_media::ee_preload_load_music), 949),
+    (Load::Rust(crate::preload_media::load_sounds_file), 925),
+    (Load::Rust(crate::preload_media::load_graphic_objects_file), 933),
+    (Load::Rust(crate::preload_media::load_effects_file), 941),
+    (Load::Rust(crate::preload_media::load_music_file), 949),
     (Host(O::DbLoadWorld), 962),
     (Host(O::DbLoadFamily), 970),
     (Load::Rust(super::db_media::ee_gamecpp_db_button_load), 978),
@@ -1187,8 +1183,7 @@ const SOUND_HOT_KEY_ALARM: i64 = 0x3c2;
 
 /// EEInitGamePools: the memory pools of the tile unit lists, sounds, doppelgangers and particles.
 pub fn ee_gamecpp_startup_game_pools() {
-    h(O::TileSetUnitListPool, 0, &[500, 100]);
-    h(O::SoundsPoolInit, 0, &[500, 100, 10]);
+    crate::rts::tile::set_unit_list_pool_size(500, 100);
     h(O::DoppelgangerSetPool, 0, &[500, 100]);
     h(O::DoppelgangerSetComplexPool, 0, &[100, 100]);
 }
@@ -1257,7 +1252,7 @@ pub fn ee_gamecpp_startup_delete_game_objects() {
 
 /// EEDeleteDatabase: every db table and its media unloaded, the calamity manager and the language resources
 /// deleted, the pools freed.
-pub extern "C" fn ee_gamecpp_startup_delete_database(_shutdown: bool) {
+pub fn ee_gamecpp_startup_delete_database(_shutdown: bool) {
     super::app_direct::path_manager_call(3);
     h(O::TileReleaseUnitListPool, 0, &[]);
     super::app_direct::doppelgangers_release();
@@ -1284,13 +1279,13 @@ pub extern "C" fn ee_gamecpp_startup_delete_database(_shutdown: bool) {
     ee_sim::combat::damage_table::ee_combat_damage_table_clear();
     let calamities = crate::gamecpp::calamity_objects::calamity_manager();
     if calamities != 0 {
-        crate::gamecpp::calamity_objects::ee_gamecpp_calamity_destroy_classes(calamities as *mut std::ffi::c_void);
+        crate::gamecpp::calamity_objects::calamity_destroy_classes(calamities);
     }
     ee_data::tables::ee_data_objects_clear();
     super::db_media::ee_gamecpp_db_button_unload();
     crate::preload_media::ee_preload_unload_effects();
     crate::preload_media::ee_preload_delete_media_table();
-    h(O::MusicObjectsClear, 0, &[]);
+    crate::preload_media::clear_songs();
     crate::preload_media::ee_preload_unload_sounds();
     use ee_data::tables::{ee_data_list_clear, EeDataList};
     ee_data_list_clear(EeDataList::Colors);
@@ -1303,11 +1298,11 @@ pub extern "C" fn ee_gamecpp_startup_delete_database(_shutdown: bool) {
     ee_data_list_clear(EeDataList::UnitBehaviors);
     ee_data_list_clear(EeDataList::StartingResources);
     ee_data_list_clear(EeDataList::GameVariants);
-    h(O::WorldTableClear, 0, &[]);
+    ee_data::tables::ee_data_world_clear();
     crate::tech_tree::host::ee_gamecpp_tech_unload_all(
         crate::tech_tree::objects::global_tree() as *mut std::ffi::c_void
     );
-    h(O::CalamityManagerDestroy, 0, &[]);
+    super::calamity_objects::calamity_manager_destroy();
     h(O::DeleteResource, 0, &[]);
     crate::gamecpp::sim_calls::cu_release_pool();
     h(O::NodePoolDumpStats, 0, &[]);

@@ -21,8 +21,7 @@ pub struct GeTextOps {
 pub fn platform_text_ops() -> *const GeTextOps {
     use ee_base::plat_core::string::{PlatCp1252ByteOf, PlatMbsNInc, PlatUtf8Decode};
     unsafe extern "C" fn measure(font: *const c_void, text: *const c_char, length: u32) -> i32 {
-        // SAFETY: the table's contract (a live platform font, `length` bytes of text)
-        unsafe { ee_base::plat_ui::font::PlatFontMeasure(font.cast(), text, length) }
+        ee_base::plat_ui::font::PlatFontMeasure(font.cast(), text, length)
     }
     static OPS: GeTextOps =
         GeTextOps { decode: PlatUtf8Decode, next_chars: PlatMbsNInc, cp1252_byte_of: PlatCp1252ByteOf, measure };
@@ -50,8 +49,7 @@ impl TextOps for GeTextOps {
 /// # Safety
 /// `text` is a valid NUL-terminated string.
 unsafe fn terminated<'a>(text: *const c_char) -> &'a [u8] {
-    // SAFETY: the function's contract
-    unsafe { std::ffi::CStr::from_ptr(text).to_bytes_with_nul() }
+    std::ffi::CStr::from_ptr(text).to_bytes_with_nul()
 }
 
 /// `GEText::ComputeTextExtent` with the font (`PlatFont*`, not NULL), its cell height and the text's character count.
@@ -66,14 +64,9 @@ pub unsafe fn ee_ge_text_extent(
     height: i32,
     out: *mut GeRectangle,
 ) {
-    // SAFETY: the function's contract
-    unsafe {
-        let ops = &*ops;
-        let text = terminated(text);
-        *out = font::text_extent(text, characters, height, ops, |s| {
-            (ops.measure)(font, s.as_ptr().cast(), s.len() as u32)
-        });
-    }
+    let ops = &*ops;
+    let text = terminated(text);
+    *out = font::text_extent(text, characters, height, ops, |s| (ops.measure)(font, s.as_ptr().cast(), s.len() as u32));
 }
 
 /// `GEFBCharacter`, one glyph cell of a font bitmap (`fbobj.rs`).

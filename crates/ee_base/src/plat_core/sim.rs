@@ -3,12 +3,12 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use std::ffi::{c_char, c_int};
+use std::ffi::c_int;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-/// `PlatDebugHandler`: NULL is the default.
-pub type PlatDebugHandler = Option<unsafe extern "C" fn(*const c_char)>;
+/// `PlatDebugHandler`: `None` is the default.
+pub type PlatDebugHandler = Option<fn(&std::ffi::CStr)>;
 
 /// An atomic integer simulation switch (`get` / `set`).
 #[repr(transparent)]
@@ -47,7 +47,7 @@ impl CVarU32 {
 }
 
 /// `gPlatSimAfterTick` callback type.
-pub type PlatSimAfterTick = Option<unsafe extern "C" fn()>;
+pub type PlatSimAfterTick = Option<fn()>;
 
 /// A simulation callback hook (`get` / `set`).
 pub struct CVarHook(Mutex<PlatSimAfterTick>);
@@ -138,13 +138,13 @@ mod tests {
     #[test]
     fn debug_handler_set_get_and_clear() {
         static CALLS: AtomicU32 = AtomicU32::new(0);
-        unsafe extern "C" fn handler(_text: *const c_char) {
+        fn handler(_text: &std::ffi::CStr) {
             CALLS.fetch_add(1, Ordering::SeqCst);
         }
         let _guard = test_globals();
         assert!(PlatDebugGetHandler().is_none());
         PlatDebugSetHandler(Some(handler));
-        unsafe { PlatDebugGetHandler().unwrap()(c"x".as_ptr()) };
+        PlatDebugGetHandler().unwrap()(c"x");
         assert_eq!(CALLS.load(Ordering::SeqCst), 1);
         PlatDebugSetHandler(None);
         assert!(PlatDebugGetHandler().is_none());

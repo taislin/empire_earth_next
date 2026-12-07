@@ -24,7 +24,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use ee_base::math::types::{Ge2DPoint, GeRectangle};
-use ee_sim::world::{UnitView, WorldRead, WorldView};
+use ee_sim::world::{UnitView, WorldView};
 
 use super::host::{self, Call, EeFixtureOp as Op};
 use super::text;
@@ -91,12 +91,10 @@ pub fn lasso(ids: &[i64]) {
     }
 }
 
-/// The unit `id` of `player`'s list when it is its own complex unit.
-pub fn own_complex<'t>(t: &'t WorldRead, player: u64, id: i64) -> Option<UnitView<'t>> {
+/// Runs `f` on the unit `id` of `player`'s list when it is its own complex unit.
+fn with_own_complex<R>(player: u64, id: i64, f: impl FnOnce(&UnitView) -> R) -> Option<R> {
     let handle = Call::new(Op::PlayerUnit).h(player).i(&[id]).go() as u64;
-    // SAFETY: the player's list names live units (the world's read lock is held)
-    let u = unsafe { UnitView::of(t, handle) }?;
-    (u.complex_unit_handle() == handle).then_some(u)
+    ee_sim::units::unit_geom::with_unit(handle, |u| (u.complex_unit_handle() == handle).then(|| f(u))).flatten()
 }
 
 /// The handles of the local player's active group (None: no player or group).
@@ -126,11 +124,12 @@ pub fn snapshot() -> String {
         let mut group = Vec::new();
         let (mut candidate, mut fallback) = (-1i64, -1i64); // a living unit it may delete; else any living one
         for &h in &handles {
-            // SAFETY: the group's units are live (the read lock)
-            let Some(u) = (unsafe { UnitView::of(&t, h) }) else { continue };
-            let id = i64::from(u.id());
+            let Some((id, living)) =
+                ee_sim::units::unit_geom::with_unit(h, |u| (i64::from(u.id()), u.valid() && u.hit_points() > 0))
+            else {
+                continue;
+            };
             group.push(id);
-            let living = u.valid() && u.hit_points() > 0;
             if candidate < 0 && living && Call::new(Op::CanDelete).h(h).go() != 0 {
                 candidate = id;
             }
@@ -152,19 +151,20 @@ pub fn snapshot() -> String {
             let mut expected = Vec::new();
             if boxed.mode == 1 {
                 for &id in &boxed.before {
-                    if own_complex(&t, player.handle(), id).is_some_and(|u| u.valid()) {
+                    if with_own_complex(player.handle(), id, |u| u.valid()).unwrap_or(false) {
                         expected.push(id);
                     }
                 }
             }
             if boxed.phase == 3 {
                 for &id in &boxed.lasso {
-                    let Some(u) = own_complex(&t, player.handle(), id) else { continue };
-                    if u.is_built()
-                        && u.class().map_or(0, |c| c.unit_type()) != EE_FIXTURE_TYPE_PATH_POINT
-                        && u.valid()
-                        && !expected.contains(&id)
-                    {
+                    let keep = with_own_complex(player.handle(), id, |u| {
+                        u.is_built()
+                            && u.class().map_or(0, |c| c.unit_type()) != EE_FIXTURE_TYPE_PATH_POINT
+                            && u.valid()
+                    })
+                    .unwrap_or(false);
+                    if keep && !expected.contains(&id) {
                         expected.push(id);
                     }
                 }
@@ -177,13 +177,16 @@ pub fn snapshot() -> String {
             let mut dead_state = "none";
             if boxed.dead >= 0 {
                 let h = Call::new(Op::PlayerUnit).h(player.handle()).i(&[boxed.dead]).go() as u64;
-                // SAFETY: as above
-                dead_state = match unsafe { UnitView::of(&t, h) } {
-                    None => "gone",
-                    Some(u) if !u.valid() => "invalid",
-                    Some(u) if u.hit_points() <= 0 => "dying",
-                    Some(_) => "alive",
-                };
+                dead_state = ee_sim::units::unit_geom::with_unit(h, |u| {
+                    if !u.valid() {
+                        "invalid"
+                    } else if u.hit_points() <= 0 {
+                        "dying"
+                    } else {
+                        "alive"
+                    }
+                })
+                .unwrap_or("gone");
             }
             let dead_in_lasso = boxed.dead >= 0 && boxed.lasso.contains(&boxed.dead);
             out.push_str(&format!(

@@ -147,11 +147,25 @@ pub struct EeUnitsGoalContext {
     pub dump: *mut c_void,
 }
 
-/// The host: `op(context, operation, a, b, io)` (`EE_UNITS_GOAL_HOST_*`).
-#[repr(C)]
+/// Opaque context handle passed to [`EeUnitsGoalHost::op`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GoalHostCtx(pub usize);
+
+impl GoalHostCtx {
+    #[inline]
+    pub fn from_ptr<T>(p: *mut T) -> Self {
+        Self(p as usize)
+    }
+    #[inline]
+    pub fn as_ptr<T>(self) -> *mut T {
+        core::ptr::with_exposed_provenance_mut(self.0)
+    }
+}
+
+/// The host: `op(context, operation, [a, b], io)` (`EE_UNITS_GOAL_HOST_*`).
 pub struct EeUnitsGoalHost {
     pub context: *mut c_void,
-    pub op: unsafe extern "C" fn(*mut c_void, i32, u64, u64, *mut EeUnitsGoalIo) -> i64,
+    pub op: fn(GoalHostCtx, i32, [u64; 2], &mut EeUnitsGoalIo) -> i64,
 }
 
 // the operations: the common ones
@@ -646,8 +660,7 @@ impl OpHost<'_> {
         if let Some(v) = crate::units::goal_view::goal_view(op, a, b, io) {
             return v;
         }
-        // SAFETY: the table's contract: `context` and `op` are live for the FFI call that handed out the table
-        unsafe { (self.0.op)(self.0.context, op, a, b, io) }
+        (self.0.op)(GoalHostCtx::from_ptr(self.0.context), op, [a, b], io)
     }
     fn op(&mut self, op: i32, a: u64, b: u64) -> i64 {
         let mut io = EeUnitsGoalIo::default();

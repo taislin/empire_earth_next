@@ -11,6 +11,9 @@ use ee_render::ge::modobj::{ee_ge_mod_get, ee_ge_mod_ptr, EeGeModPtr, EeGeModVal
 use ee_render::gfx::effect_reads::layout as gfx;
 use ee_render::gfx::tags::ee_gfx_tags_find;
 
+use super::records::at_head_mut;
+use super::P;
+
 #[repr(C)]
 struct StdVec<T> {
     first: *mut T,
@@ -26,155 +29,105 @@ struct EeTurretPart {
 }
 
 /// `EEGraphicObject::mModels[anim]`.
-///
-/// # Safety
-/// `gobj` is a live `EEGraphicObject*`, `anim < 14`.
-pub unsafe fn ee_units_gobj_model(gobj: *const c_void, anim: usize) -> *mut c_void {
-    // SAFETY: gobj_models offset from EeGfxLayout
-    unsafe { *((gobj as usize + gfx().gobj_models as usize) as *const *mut c_void).add(anim) }
+pub fn ee_units_gobj_model(gobj: u64, anim: usize) -> u64 {
+    let base = gobj as usize + gfx().gobj_models as usize + anim * core::mem::size_of::<usize>();
+    *at_head_mut::<usize>(base as P, 0) as u64
 }
 
 /// `EEGraphicObject::mModel`.
-///
-/// # Safety
-/// `gobj` is a live `EEGraphicObject*`.
-pub unsafe fn ee_units_gobj_main_model(gobj: *const c_void) -> *mut c_void {
-    // SAFETY: gobj_model offset from EeGfxLayout
-    unsafe { *((gobj as usize + gfx().gobj_model as usize) as *const *mut c_void) }
+pub fn ee_units_gobj_main_model(gobj: u64) -> u64 {
+    *at_head_mut::<usize>(gobj as P, gfx().gobj_model as usize) as u64
 }
 
-/// `EEGraphicObject::mSounds1[anim]` (`which == 0`) / `mSounds2[anim]` (`which != 0`).
-///
-/// # Safety
-/// `gobj` is a live `EEGraphicObject*`, `anim < 14`.
-pub unsafe fn ee_units_gobj_sound(gobj: *const c_void, which: i32, anim: usize) -> *mut c_void {
-    let off = if which == 0 { gfx().gobj_sounds1 } else { gfx().gobj_sounds2 };
-    // SAFETY: gobj_sounds1/2 offset from EeGfxLayout
-    unsafe { *((gobj as usize + off as usize) as *const *mut c_void).add(anim) }
+/// `EEGraphicObject::mSounds1[anim]` (`!second`) / `mSounds2[anim]` (`second`).
+pub fn ee_units_gobj_sound(gobj: u64, second: bool, anim: usize) -> u64 {
+    let off = if !second { gfx().gobj_sounds1 } else { gfx().gobj_sounds2 };
+    let base = gobj as usize + off as usize + anim * core::mem::size_of::<usize>();
+    *at_head_mut::<usize>(base as P, 0) as u64
 }
 
 /// `EEGraphicObject::mTagPoints[anim]`.
-///
-/// # Safety
-/// `gobj` is a live `EEGraphicObject*`, `anim < 14`.
-pub unsafe fn ee_units_gobj_tag_points(gobj: *const c_void, anim: usize) -> *mut c_void {
-    // SAFETY: gobj_tag_points offset from EeGfxLayout
-    unsafe { *((gobj as usize + gfx().gobj_tag_points as usize) as *const *mut c_void).add(anim) }
+pub fn ee_units_gobj_tag_points(gobj: u64, anim: usize) -> u64 {
+    let base = gobj as usize + gfx().gobj_tag_points as usize + anim * core::mem::size_of::<usize>();
+    *at_head_mut::<usize>(base as P, 0) as u64
 }
 
 /// `EEGraphicObject::GetTagPoints(part, kind)`: `ee_gfx_tags_find(mTags, mModels[part], kind)`.
-///
-/// # Safety
-/// `gobj` is a live `EEGraphicObject*`, `part < 14`.
-pub unsafe fn ee_units_gobj_find_tags(gobj: *const c_void, part: usize, kind: i32) -> *mut c_void {
-    // SAFETY: gobj_tags and gobj_models offsets from EeGfxLayout
-    unsafe {
-        let tags =
-            *((gobj as usize + gfx().gobj_tags as usize) as *const *const ee_render::gfx::tags::EeGfxGraphicTags);
-        let model = ee_units_gobj_model(gobj, part);
-        ee_gfx_tags_find(tags, model, kind).cast()
-    }
+pub fn ee_units_gobj_find_tags(gobj: u64, part: u8, tag_type: i32) -> u64 {
+    let tags = *at_head_mut::<*const ee_render::gfx::tags::EeGfxGraphicTags>(gobj as P, gfx().gobj_tags as usize);
+    let model = core::ptr::with_exposed_provenance_mut(ee_units_gobj_model(gobj, part as usize) as usize);
+    // SAFETY: live `EeGfxGraphicTags` and `GEModel`
+    unsafe { ee_gfx_tags_find(tags, model, tag_type) as usize as u64 }
 }
 
 /// Reads an opaque `EeGfxTagList*` (op 0: len, op 1: point ptr at `index`) or `EeGfxTagPoint*` (op 2: `(mModel, mIndex)`).
-///
-/// # Safety
-/// `ptr` is null or points to a live `EeGfxTagList` (op 0/1) or `EeGfxTagPoint` (op 2).
-pub unsafe fn ee_units_tag_op(op: i32, ptr: *const c_void, index: usize) -> (*mut c_void, usize) {
-    if ptr.is_null() {
-        return (std::ptr::null_mut(), 0);
+pub fn ee_units_tag_op(op: u8, handle: u64, index: usize) -> (u64, usize) {
+    if handle == 0 {
+        return (0, 0);
     }
-    // SAFETY: caller guarantees `ptr` is a live `EeGfxTagList` or `EeGfxTagPoint`
-    unsafe {
-        match op {
-            0 => (std::ptr::null_mut(), (*(ptr.cast::<ee_render::gfx::tags::EeGfxTagList>())).len()),
-            1 => {
-                let p = (*(ptr.cast::<ee_render::gfx::tags::EeGfxTagList>()))
-                    .points()
-                    .get(index)
-                    .map_or(std::ptr::null(), std::ptr::from_ref)
-                    .cast_mut()
-                    .cast();
-                (p, 0)
-            }
-            2 => {
-                let tag = &*(ptr.cast::<ee_render::gfx::tags::EeGfxTagPoint>());
-                (tag.mModel, tag.mIndex as usize)
-            }
-            _ => (std::ptr::null_mut(), 0),
+    match op {
+        0 => (0, at_head_mut::<ee_render::gfx::tags::EeGfxTagList>(handle as P, 0).len()),
+        1 => {
+            let p = at_head_mut::<ee_render::gfx::tags::EeGfxTagList>(handle as P, 0)
+                .points()
+                .get(index)
+                .map_or(0, |r| std::ptr::from_ref(r) as usize as u64);
+            (p, 0)
         }
+        2 => {
+            let tag = at_head_mut::<ee_render::gfx::tags::EeGfxTagPoint>(handle as P, 0);
+            (tag.mModel as usize as u64, tag.mIndex as usize)
+        }
+        _ => (0, 0),
     }
 }
 
 /// `EEGraphicObject::mTopPoint` (`top`) / `mDefaultPoint` (`!top`).
-///
-/// # Safety
-/// `gobj` is a live `EEGraphicObject*`, `out` is writable.
-pub unsafe fn ee_units_gobj_point(gobj: *const c_void, top: bool, out: *mut [f32; 3]) {
+pub fn ee_units_gobj_point(gobj: u64, top: bool) -> [f32; 3] {
     let off = if top { gfx().gobj_top_point } else { gfx().gobj_default_point };
-    // SAFETY: gobj_top_point/gobj_default_point offset from EeGfxLayout
-    unsafe { *out = *((gobj as usize + off as usize) as *const [f32; 3]) }
+    *at_head_mut::<[f32; 3]>(gobj as P, off as usize)
 }
 
 /// `EEGraphicObject::mTurretParts.size()` (`which == 0`) / `mOrbitals.size()` (`which == 1`).
-///
-/// # Safety
-/// `gobj` is a live `EEGraphicObject*`.
-pub unsafe fn ee_units_gobj_vec_len(gobj: *const c_void, which: i32) -> usize {
+pub fn ee_units_gobj_vec_len(gobj: u64, which: i32) -> usize {
     let off = if which == 0 { gfx().gobj_turret_parts } else { gfx().gobj_orbitals };
-    // SAFETY: MSVC std::vector<T*> layout {first, last, end}
-    unsafe {
-        let v = &*((gobj as usize + off as usize) as *const StdVec<*mut c_void>);
-        if v.first.is_null() {
-            0
-        } else {
-            v.last.offset_from(v.first) as usize
-        }
+    let v = at_head_mut::<StdVec<*mut c_void>>(gobj as P, off as usize);
+    if v.first.is_null() {
+        0
+    } else {
+        // SAFETY: MSVC std::vector<T*> layout {first, last, end}
+        unsafe { v.last.offset_from(v.first) as usize }
     }
 }
 
 /// `EEGraphicObject::mTurretParts[idx]` position and/or transformation.
-///
-/// # Safety
-/// `gobj` is a live `EEGraphicObject*`, `idx < mTurretParts.size()`.
-pub unsafe fn ee_units_gobj_turret_part(
-    gobj: *const c_void,
-    idx: usize,
-    pos: *mut [f32; 3],
-    xform: *mut [[f32; 4]; 4],
-) {
+pub fn ee_units_gobj_turret_part(gobj: u64, idx: usize, pos: Option<&mut [f32; 3]>, xform: Option<&mut [[f32; 4]; 4]>) {
     // SAFETY: live turret part vector and element
     unsafe {
         let v = &*((gobj as usize + gfx().gobj_turret_parts as usize) as *const StdVec<*mut EeTurretPart>);
         let part = &**v.first.add(idx);
-        if !pos.is_null() {
+        if let Some(pos) = pos {
             *pos = part.position;
         }
-        if !xform.is_null() {
+        if let Some(xform) = xform {
             *xform = part.transformation;
         }
     }
 }
 
 /// `GEModel::GetBoundingBox(frame).GetTopRightBack()`.
-///
-/// # Safety
-/// `model` is a live `GEModel*`, `out` is writable.
-pub unsafe fn ee_units_gemod_box_top(model: *const c_void, frame: u32, out: *mut [f32; 3]) {
+pub fn ee_units_gemod_box_top(model: u64, frame: u32) -> [f32; 3] {
     // SAFETY: live GEModel and its bounding boxes
     unsafe {
         let r = cppobj::counted::<EeGeModel>(model as usize);
         let boxes = ee_ge_mod_ptr(r, EeGeModPtr::BoundingBoxes) as *const GeBoundingBox;
         let top = (*boxes.add(frame as usize)).top_right_back;
-        *out = [top.x, top.y, top.z];
+        [top.x, top.y, top.z]
     }
 }
 
 /// `GEModel::GetBoundingBox(frame).Transform(t).GetTopRightBack().GetZ()`.
-///
-/// # Safety
-/// `model` is a live `GEModel*`, `t` is a valid 4x4 transformation.
-pub unsafe fn ee_units_gemod_box_transform_top_z(model: *const c_void, frame: u32, t: *const [[f32; 4]; 4]) -> f32 {
+pub fn ee_units_gemod_box_transform_top_z(model: u64, frame: u32, t: &[[f32; 4]; 4]) -> f32 {
     // SAFETY: live GEModel and its bounding boxes
     unsafe {
         let r = cppobj::counted::<EeGeModel>(model as usize);
@@ -185,52 +138,38 @@ pub unsafe fn ee_units_gemod_box_transform_top_z(model: *const c_void, frame: u3
 }
 
 /// `GEModel::GetInternalTransform(frame)`.
-///
-/// # Safety
-/// `model` is a live `GEModel*`, `out` is writable.
-pub unsafe fn ee_units_gemod_internal_transform(model: *const c_void, frame: u32, out: *mut [[f32; 4]; 4]) {
+pub fn ee_units_gemod_internal_transform(model: u64, frame: u32) -> [[f32; 4]; 4] {
     // SAFETY: live GEModel and its internal transforms
     unsafe {
         let r = cppobj::counted::<EeGeModel>(model as usize);
         let xs = ee_ge_mod_ptr(r, EeGeModPtr::InternalTransforms) as *const [[f32; 4]; 4];
-        *out = *xs.add(frame as usize);
+        *xs.add(frame as usize)
     }
+}
+
+fn mod_get(model: u64, val: EeGeModVal) -> isize {
+    // SAFETY: live GEModel
+    unsafe { ee_ge_mod_get(cppobj::counted::<EeGeModel>(model as usize), val) }
 }
 
 /// `GEModel::GetParentModel()`.
-///
-/// # Safety
-/// `model` is a live `GEModel*`.
-pub unsafe fn ee_units_gemod_parent(model: *const c_void) -> *mut c_void {
-    // SAFETY: live GEModel
-    unsafe {
-        let r = cppobj::counted::<EeGeModel>(model as usize);
-        ee_ge_mod_get(r, EeGeModVal::Parent) as usize as *mut c_void
-    }
+pub fn ee_units_gemod_parent(model: u64) -> u64 {
+    mod_get(model, EeGeModVal::Parent) as u64
 }
 
 /// `GEModel::GetFrameCount()`.
-///
-/// # Safety
-/// `model` is a live `GEModel*`.
-pub unsafe fn ee_units_gemod_frame_count(model: *const c_void) -> u32 {
-    // SAFETY: live GEModel
-    unsafe {
-        let r = cppobj::counted::<EeGeModel>(model as usize);
-        ee_ge_mod_get(r, EeGeModVal::FrameCount) as u32
-    }
+pub fn ee_units_gemod_frame_count(model: u64) -> u32 {
+    mod_get(model, EeGeModVal::FrameCount) as u32
 }
 
 /// `GEModel::GetTagPoint(idx, frame)`.
-///
-/// # Safety
-/// `model` is a live `GEModel*`, `out` is writable.
-pub unsafe fn ee_units_gemod_tag_point(model: *const c_void, idx: u32, frame: u32, out: *mut [f32; 3]) {
+pub fn ee_units_gemod_tag_point(model: u64, idx_frame: [u32; 2]) -> [f32; 3] {
+    let [idx, frame] = idx_frame;
     // SAFETY: live GEModel and its frame tag points
     unsafe {
         let r = cppobj::counted::<EeGeModel>(model as usize);
         let frames = ee_ge_mod_ptr(r, EeGeModPtr::FrameTagPoints) as *const *const Ge3DPoint;
         let pt = *(*frames.add(frame as usize)).add(idx as usize);
-        *out = [pt.x, pt.y, pt.z];
+        [pt.x, pt.y, pt.z]
     }
 }

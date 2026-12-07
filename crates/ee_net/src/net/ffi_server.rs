@@ -313,6 +313,18 @@ impl ServerHost for SvFfiHost {
         }
         self.call(EeNetSvOp::WaitAny, events.as_ptr() as usize, events.len(), timeout as usize, 0) as i32
     }
+    fn real_time(&self) -> u32 {
+        if self.tcp.is_some() {
+            return native::real_time();
+        }
+        self.time()
+    }
+    fn wait_any_real(&self, events: &[Ev], timeout: u32) -> i32 {
+        if self.tcp.is_some() {
+            return native::wait_any_real(events, timeout);
+        }
+        self.wait_any(events, timeout)
+    }
     fn thread_priority(&self, t: Thr) {
         if self.tcp.is_some() {
             return native::thread_priority(t);
@@ -324,6 +336,12 @@ impl ServerHost for SvFfiHost {
             return native::sleep(ms);
         }
         self.call(EeNetSvOp::Sleep, ms as usize, 0, 0, 0);
+    }
+    fn sleep_real(&self, ms: u32) {
+        if self.tcp.is_some() {
+            return native::sleep_real(ms);
+        }
+        self.sleep(ms);
     }
     fn sim_mode(&self) -> bool {
         if self.tcp.is_some() {

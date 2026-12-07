@@ -154,9 +154,11 @@ fn refresh_group() {
     }
 }
 
-/// `EEEvent::Get(id)` (NULL: none).
-fn event(id: i32) -> *const ee_sim::scenario::event::EeScenarioEvent {
-    ee_sim::scenario::event::ee_scenario_ev_event(id) as *const ee_sim::scenario::event::EeScenarioEvent
+/// `EEEvent::Get(id)` (None: none).
+fn event_ref(id: i32) -> Option<&'static ee_sim::scenario::event::EeScenarioEvent> {
+    let p = ee_sim::scenario::event::ee_scenario_ev_event(id) as *const ee_sim::scenario::event::EeScenarioEvent;
+    // SAFETY: live event record from the event table (or null)
+    unsafe { p.as_ref() }
 }
 
 /// `ESVERIFY_AT(false, line)` (EEPlayer.cpp's TkAssert).
@@ -164,26 +166,31 @@ fn verify_failed(line: i64) {
     ee_base::error::verify("C:\\EEX\\Empire Earth\\Player\\EEPlayer.cpp", line as u32, "false");
 }
 
+fn world_options_ref() -> &'static ee_sim::app::options_fields::EeAppOptionsFields {
+    let world = crate::gamecpp::gameops_direct::world_addr(0, &[], &[]) as usize;
+    // SAFETY: the world's live game options record
+    unsafe { &*crate::gamecpp::records::world_options_at(world) }
+}
+
 /// `EEGameVariant::GetGameVariant(gWorld.mGameOptions.mVariant)`'s record.
 pub(crate) fn world_variant() -> *const EeDataGameVariantFields {
-    let world = crate::gamecpp::gameops_direct::world_addr(0, &[], &[]) as usize;
-    // SAFETY: the world's options record
-    let variant = unsafe { (*crate::gamecpp::records::world_options_at(world)).mVariant };
+    let variant = world_options_ref().mVariant;
     ee_data::tables::ee_data_list_get(ee_data::tables::EeDataList::GameVariants, variant as usize)
         as *const EeDataGameVariantFields
+}
+
+fn world_variant_ref() -> &'static EeDataGameVariantFields {
+    // SAFETY: the game variant's live record
+    unsafe { &*world_variant() }
 }
 
 /// `gUnitClassTable[class]->HasRallyPoint()` (false without the class).
 fn class_has_rally_point(class: i64) -> bool {
     use ee_sim::unit_ids::{EEUnitCategory, EEUnitTypeID};
-    let c = ob::class_at(class);
-    if c == 0 {
-        return false;
-    }
-    // SAFETY: a read of the class table
+    let Ok(idx) = usize::try_from(class) else { return false };
     let t = crate::gamecpp::records::world_read();
-    // SAFETY: a live class
-    let Some(v) = (unsafe { ee_sim::world::ClassView::of(&t, c as u64) }) else { return false };
+    let Some(v) = ee_sim::world::ClassView::by_index(&t, idx) else { return false };
+    let c = v.handle() as P;
     let f = &v.unit_class().fields;
     let land = crate::gamecpp::gameops_direct::uc_is_land_building(c, &[], &[]) != 0;
     let can_set: bool = f.mCanSetRallyPoint;
@@ -198,13 +205,8 @@ fn class_has_rally_point(class: i64) -> bool {
 
 /// The walks' host (ee_sim tech nodes.rs EE_TECH_HOST_*; was EETechTree.cpp's EETechHost): the tree's containers, the
 /// entry points the simulation capture wraps, the world, the events, the interface and the media.
-///
-/// # Safety
-/// `io` is the walk's live record; `tree` an EETechTree.
-pub unsafe extern "C" fn ee_gamecpp_tech_host(tree: *mut c_void, op: i32, io: *mut EeTechHostIo) -> i32 {
-    let tree = tree as P;
-    // SAFETY: the caller's record
-    let io = unsafe { &mut *io };
+pub fn ee_gamecpp_tech_host(tree: ee_sim::tech::nodes::TechCtx, op: i32, io: &mut EeTechHostIo) -> i32 {
+    let tree = tree.0;
     let node = io.node.obj as P;
     let unit = io.unit as P;
     let (nodes, count) = (io.nodes, io.count);
@@ -224,9 +226,7 @@ pub unsafe extern "C" fn ee_gamecpp_tech_host(tree: *mut c_void, op: i32, io: *m
         EE_TECH_HOST_PLAYER_INDEX => v[0] = load::player_index(tree) as i64 as i32,
         EE_TECH_HOST_UNIT_ID => {
             // the complex unit's mUnitID
-            let t = crate::gamecpp::records::world_read();
-            // SAFETY: the host's live unit
-            let id = unsafe { ee_sim::world::UnitView::of(&t, unit as u64) }.map(|u| u.id());
+            let id = ee_sim::units::unit_geom::with_unit(unit as u64, |u| u.id());
             v[0] = if unit != 0 { id.unwrap_or(0) as i32 } else { -1 };
         }
         EE_TECH_HOST_NODE => {
@@ -283,9 +283,7 @@ pub unsafe extern "C" fn ee_gamecpp_tech_host(tree: *mut c_void, op: i32, io: *m
             verify_failed(v[0] as i64);
         }
         EE_TECH_HOST_EFFECT_COUNT => {
-            let event = event(node_data(node).mResearchedEvent);
-            // SAFETY: the event's live record
-            return if !event.is_null() { (unsafe { (*event).mNumEffects }) as i32 } else { 0 };
+            return event_ref(node_data(node).mResearchedEvent).map_or(0, |e| e.mNumEffects as i32);
         }
         EE_TECH_HOST_EFFECT => {
             let e = effect(node, v[0]);
@@ -319,15 +317,9 @@ pub unsafe extern "C" fn ee_gamecpp_tech_host(tree: *mut c_void, op: i32, io: *m
 
 /// Effect `i` of the node's researched event (a record of gEventEffects, copied out).
 fn effect(node: P, i: i32) -> ee_sim::scenario::event::EeScenarioEvEffect {
-    let event = event(node_data(node).mResearchedEvent);
-    // SAFETY: the event's live record (`GetEffect(i)`: 100000 past its effects)
-    let id = unsafe {
-        if (i as u32) < (*event).mNumEffects {
-            *(*event).mEffects.add(i as usize)
-        } else {
-            100000
-        }
-    };
+    let event = event_ref(node_data(node).mResearchedEvent).expect("live researched event");
+    // SAFETY: the event's effects array (`GetEffect(i)`: 100000 past its effects)
+    let id = if (i as u32) < event.mNumEffects { unsafe { *event.mEffects.add(i as usize) } } else { 100000 };
     let at = ee_sim::scenario::event::ee_scenario_ev_effect_at(id as u32) as usize;
     // SAFETY: the event's effect record (gEventEffects' element)
     unsafe { *(at as *const ee_sim::scenario::event::EeScenarioEvEffect) }
@@ -460,8 +452,7 @@ pub fn ee_gamecpp_tech_node_cost(node: *mut c_void, resource: i32, unit_class: i
             // gWorldTable.GetFloatValue(kWorldUnitEpochCostFactor)
             input.epoch_cost_factor = world_float(W::kWorldUnitEpochCostFactor);
         }
-        // SAFETY: the game variant's record (EEGameVariant's base)
-        let variant = unsafe { &*world_variant() };
+        let variant = world_variant_ref();
         // gUnitSetManager.GetSet(cost set) != NULL && ...->Contains(class)
         let set = ee_sim::app::unit_sets::ee_unit_sets_get(variant.mCostSet as usize);
         // SAFETY: a live set
@@ -475,14 +466,13 @@ pub fn ee_gamecpp_tech_node_cost(node: *mut c_void, resource: i32, unit_class: i
             // SAFETY: a read of the player's upgrades
             let t = crate::gamecpp::records::world_read();
             // SAFETY: a live upgrade
-            input.cost_scale = unsafe { ee_sim::world::StatsView::of(&t, stats as u64) }
-                .map_or(0.0, |s| s.upgrade().fields.mCostScale) as _;
+            input.cost_scale =
+                { ee_sim::world::StatsView::of(&t, stats as u64) }.map_or(0.0, |s| s.upgrade().fields.mCostScale) as _;
         }
         input.jit = player_jit(player) && class_has_rally_point(unit_class as i64);
         if input.jit {
             // a deathmatch's (resources 4) or the other games' factor
-            // SAFETY: the world's game options record
-            let deathmatch = unsafe { (*crate::gamecpp::records::world_options()).mResources } == 4;
+            let deathmatch = world_options_ref().mResources == 4;
             input.jit_factor = world_float(if deathmatch {
                 W::kWorldJitManufacturingCostFactorDeathmatch
             } else {
@@ -495,8 +485,10 @@ pub fn ee_gamecpp_tech_node_cost(node: *mut c_void, resource: i32, unit_class: i
 
 /// The player's `mJITManufacturing`.
 fn player_jit(player: P) -> bool {
-    // SAFETY: a live player's record
-    unsafe { (*crate::gamecpp::records::pl_fields(player)).mJITManufacturing }
+    let t = crate::gamecpp::records::world_read();
+    ee_sim::world::WorldView::global(&t)
+        .and_then(|w| (0..w.num_players() as usize).filter_map(|i| w.player(i)).find(|p| p.handle() == player as u64))
+        .is_some_and(|p| p.player().fields.mJITManufacturing)
 }
 
 /// TCST (TEST ONLY: ee_sim tech capture_rec.rs): a node's (`kind` 0) or an epoch's (1) GetCost, recorded while the
@@ -520,8 +512,7 @@ pub fn ee_gamecpp_tech_node_get_cost(node: *mut c_void, resource: i32, unit_clas
 /// EETechTreeEpoch::GetCost: the node's cost (recorded) at the scale of the epochs advanced in this game (the game
 /// variant's first, second or later epoch cost factor: ee_sim's `ee_tech_epoch_cost_scale`), recorded (TCST kind 1).
 pub fn ee_gamecpp_tech_epoch_get_cost(epoch: *mut c_void, resource: i32, unit_class: i32, scale: f32) -> i32 {
-    // SAFETY: the game variant's record (EEGameVariant's base), copied out
-    let v = unsafe { *world_variant() };
+    let v = world_variant_ref();
     let t = ob::tf(ob::tree_of(epoch as P));
     let epochs = t.mCurrentEpoch.wrapping_sub(t.mStartEpoch) as u32;
     let s = ee_tech_epoch_cost_scale(

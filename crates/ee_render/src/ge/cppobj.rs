@@ -684,6 +684,7 @@ pub mod made {
 }
 
 /// A C++-layout `UString` made and freed by Rust (the unit tests' hosts).
+#[cfg(test)]
 pub mod testing {
     use super::*;
 

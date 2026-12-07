@@ -215,17 +215,43 @@ impl NativeFs for RealFs {
     }
 }
 
-/// `PlatPathToNative` for Rust callers (PlatFile, `tools`): the native path of a game path; the failure is recorded
-/// as the last error.
-#[cfg(unix)]
+/// `PlatPathToNative` for Rust callers (PlatFile, `tools`, `game_log`): the native path of a game path; the failure
+/// is recorded as the last error.
 pub fn resolve_path(input: &[u8]) -> Option<Vec<u8>> {
-    let volumes = VOLUMES.lock().unwrap();
-    match resolve(input, &volumes, &RealFs) {
-        Ok(native) => Some(native),
-        Err(failure) => {
-            imp::record(&failure);
-            None
+    #[cfg(unix)]
+    {
+        let volumes = VOLUMES.lock().unwrap();
+        match resolve(input, &volumes, &RealFs) {
+            Ok(native) => Some(native),
+            Err(failure) => {
+                imp::record(&failure);
+                None
+            }
         }
+    }
+    #[cfg(windows)]
+    {
+        if input.is_empty() {
+            imp::set_error(windows_sys::Win32::Foundation::ERROR_PATH_NOT_FOUND);
+            return None;
+        }
+        Some(input.to_vec())
+    }
+}
+
+/// `PlatPathFromNative` for Rust callers: the game form of a native path; the failure is recorded as the last error.
+pub fn from_native_path(input: &[u8]) -> Option<Vec<u8>> {
+    #[cfg(unix)]
+    {
+        imp::from_native(input)
+    }
+    #[cfg(windows)]
+    {
+        if input.is_empty() {
+            imp::set_error(windows_sys::Win32::Foundation::ERROR_PATH_NOT_FOUND);
+            return None;
+        }
+        Some(input.to_vec())
     }
 }
 
@@ -343,10 +369,6 @@ mod imp {
         0
     }
 
-    pub fn to_native(input: &[u8]) -> Option<Vec<u8>> {
-        super::resolve_path(input)
-    }
-
     pub fn from_native(input: &[u8]) -> Option<Vec<u8>> {
         match game_form(input, &VOLUMES.lock().unwrap()) {
             Ok(path) => Some(path),
@@ -451,57 +473,6 @@ pub(crate) fn data_root_native() -> Option<Vec<u8>> {
     {
         let root = imp::data_root()?;
         resolve_path(&root)
-    }
-}
-
-pub unsafe fn PlatPathToNative(input: *const c_char, out: *mut c_char, size: u32) -> u32 {
-    #[cfg(windows)]
-    {
-        if input.is_null() || out.is_null() {
-            return imp::invalid_param();
-        }
-        let buf = std::slice::from_raw_parts_mut(out.cast::<u8>(), size as usize);
-        imp::copy_path(crate::plat_core::c_text::bytes(input), buf)
-    }
-    #[cfg(unix)]
-    {
-        match imp::to_native(crate::plat_core::c_text::bytes(input)) {
-            Some(native) => {
-                if out.is_null() {
-                    return imp::fail_too_long();
-                }
-                let buf = std::slice::from_raw_parts_mut(out.cast::<u8>(), size as usize);
-                imp::copy_out(&native, buf)
-            }
-            None => 0,
-        }
-    }
-}
-
-pub unsafe fn PlatPathFromNative(input: *const c_char, out: *mut c_char, size: u32) -> u32 {
-    #[cfg(windows)]
-    {
-        if input.is_null() || out.is_null() {
-            return imp::invalid_param();
-        }
-        let buf = std::slice::from_raw_parts_mut(out.cast::<u8>(), size as usize);
-        imp::copy_path(crate::plat_core::c_text::bytes(input), buf)
-    }
-    #[cfg(unix)]
-    {
-        if input.is_null() {
-            return 0;
-        }
-        match imp::from_native(crate::plat_core::c_text::bytes(input)) {
-            Some(path) => {
-                if out.is_null() {
-                    return imp::fail_too_long();
-                }
-                let buf = std::slice::from_raw_parts_mut(out.cast::<u8>(), size as usize);
-                imp::copy_out(&path, buf)
-            }
-            None => 0,
-        }
     }
 }
 
@@ -670,35 +641,20 @@ mod tests {
     mod ffi {
         use super::*;
         use crate::plat_core::{test_globals, test_set_env};
-        use windows_sys::Win32::Foundation::GetLastError;
-
-        fn to_vec(buffer: &[u8], length: u32) -> Vec<u8> {
-            buffer[..length as usize].to_vec()
-        }
 
         #[test]
         fn native_conversions_copy() {
-            let mut out = [0u8; 64];
-            unsafe {
-                let n = PlatPathToNative(c"C:\\Games".as_ptr(), out.as_mut_ptr().cast(), 64);
-                assert_eq!(to_vec(&out, n), b"C:\\Games");
-                assert_eq!(out[8], 0);
-                let n = PlatPathFromNative(c"D:\\x".as_ptr(), out.as_mut_ptr().cast(), 64);
-                assert_eq!(to_vec(&out, n), b"D:\\x");
-            }
+            assert_eq!(resolve_path(b"C:\\Games").as_deref(), Some(&b"C:\\Games"[..]));
+            assert_eq!(from_native_path(b"D:\\x").as_deref(), Some(&b"D:\\x"[..]));
         }
 
         #[test]
         fn native_conversion_errors_set_the_win32_last_error() {
+            assert!(resolve_path(b"").is_none());
+            assert_eq!(crate::plat_sys::thread::last_error(), 3); // ERROR_PATH_NOT_FOUND
             let mut out = [0u8; 8];
-            unsafe {
-                assert_eq!(PlatPathToNative(c"".as_ptr(), out.as_mut_ptr().cast(), 8), 0);
-                assert_eq!(GetLastError(), 3); // ERROR_PATH_NOT_FOUND
-                assert_eq!(PlatPathToNative(c"longer than 8".as_ptr(), out.as_mut_ptr().cast(), 8), 0);
-                assert_eq!(GetLastError(), 206); // ERROR_FILENAME_EXCED_RANGE
-                assert_eq!(PlatPathToNative(std::ptr::null(), out.as_mut_ptr().cast(), 8), 0);
-                assert_eq!(GetLastError(), 87); // ERROR_INVALID_PARAMETER
-            }
+            assert_eq!(imp::copy_path(b"longer than 8", &mut out), 0);
+            assert_eq!(crate::plat_sys::thread::last_error(), 206); // ERROR_FILENAME_EXCED_RANGE
         }
 
         #[test]
@@ -748,7 +704,6 @@ mod tests {
     #[cfg(unix)]
     mod ffi {
         use super::*;
-        use crate::plat_sys::thread::imp::PlatGetLastError;
 
         #[test]
         fn c_api_on_the_real_file_system() {
@@ -757,21 +712,15 @@ mod tests {
             let root = dir.to_str().unwrap().as_bytes();
             std::fs::create_dir(dir.join("Data")).unwrap();
             let expected = dir.join("Data").join("new");
-            let native = std::ffi::CString::new(expected.to_str().unwrap()).unwrap();
-            let mut out = [0u8; 512];
+            let native_bytes = expected.to_str().unwrap().as_bytes();
             assert_eq!(imp::set_volume_root(b'q' as c_char, root), 1);
-            unsafe {
-                let n = PlatPathToNative(c"Q:\\DATA\\new".as_ptr(), out.as_mut_ptr().cast(), 512);
-                assert!(n > 0);
-                assert_eq!(&out[..n as usize], expected.to_str().unwrap().as_bytes());
-                let m = PlatPathFromNative(native.as_ptr(), out.as_mut_ptr().cast(), 512);
-                assert_eq!(&out[..m as usize], b"Q:\\Data\\new");
-                assert_eq!(PlatPathToNative(c"".as_ptr(), out.as_mut_ptr().cast(), 512), 0);
-                assert_eq!(PlatGetLastError(), 3);
-                assert_eq!(imp::set_volume_root(b'q' as c_char, b""), 1);
-                assert_eq!(imp::set_volume_root(b'1' as c_char, root), 0);
-                assert_eq!(PlatGetLastError(), 87);
-            }
+            assert_eq!(resolve_path(b"Q:\\DATA\\new").as_deref(), Some(native_bytes));
+            assert_eq!(from_native_path(native_bytes).as_deref(), Some(&b"Q:\\Data\\new"[..]));
+            assert!(resolve_path(b"").is_none());
+            assert_eq!(crate::plat_sys::thread::last_error(), 3);
+            assert_eq!(imp::set_volume_root(b'q' as c_char, b""), 1);
+            assert_eq!(imp::set_volume_root(b'1' as c_char, root), 0);
+            assert_eq!(crate::plat_sys::thread::last_error(), 87);
             crate::plat_core::test_remove_dir(dir);
         }
     }

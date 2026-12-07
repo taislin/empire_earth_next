@@ -205,8 +205,8 @@ pub struct EeGfxEffectWorld {
     pub weapon_point: fn(unit: u64, site: i32, test_list: bool, tagged: *mut bool) -> Ge3DPoint,
     /// the map's height at a point (`gWorld.mMap->GetHeight`)
     pub height: fn(point: *const Ge3DPoint) -> f32,
-    /// the map's terrain mesh (`gWorld.mMap->mTerrainMesh`'s Rust object)
-    pub mesh: fn() -> *const crate::ge::tmobj::EeGeTerrainMesh,
+    /// the map's terrain (`gWorld.mMap->mTerrainMesh`'s data)
+    pub terrain: fn() -> &'static ee_sim::terrain::TerrainField,
     /// the raster table (`gEERustRaster`)
     pub raster: *const EeGfxRaster,
     /// a unit's graphic (`EEUnit::GetModel`, a virtual: a foundation shows its player's class graphic)
@@ -300,7 +300,7 @@ fn resolve_unit_id(unit: u64) -> Option<UnitId> {
 fn with_unit<R>(id: Option<UnitId>, unit: u64, f: impl FnOnce(UnitView<'_>) -> R) -> R {
     let resolved = id.or_else(|| resolve_unit_id(unit));
     // SAFETY: the effect's unit is live while referenced; the world is held by the effects' callers
-    unsafe {
+    {
         let t = WorldRead::begin();
         let u = match resolved {
             Some(uid) => UnitView::of_id(&t, uid),
@@ -561,7 +561,7 @@ pub(crate) fn unit_location(e: EffectPtr) -> Ge3DPoint {
 
 fn current_player() -> (u64, i64) {
     // SAFETY: the world is held by the effects' callers
-    unsafe {
+    {
         let t = WorldRead::begin();
         // (no world: the unit tests')
         WorldView::global(&t)
@@ -1085,12 +1085,10 @@ fn create_parts(e: EffectPtr, lift: f32) -> EeGfx2DPlace {
             )
         });
         let list = model.tag_points(complex.unwrap_or(0), g.fields().mKind);
-        let mesh = (w.mesh)();
+        let terrain = (w.terrain)();
         let (y, x) = (um::floor_unsigned(position.y), um::floor_unsigned(position.x));
-        // SAFETY: the map's live terrain mesh
-        if unsafe { crate::ge::tmobj::ee_ge_tm_is_valid(mesh, x as _, y as _, false) } {
-            // SAFETY: as above
-            let z = unsafe { crate::ge::tmobj::ee_ge_tm_mesh_z(mesh, position.x, position.y) };
+        if terrain.is_valid_point(x as _, y as _) {
+            let z = terrain.mesh_z(position.x, position.y);
             if position.z < z {
                 position.z = z + lift;
             }
@@ -1505,13 +1503,11 @@ fn decal_host() -> crate::gfx::effect_placement::EeGfxDecalHost {
 
 /// the terrain mesh's height at a point (`GetMeshZ`)
 fn a_terrain_z(_: *mut c_void, x: f32, y: f32) -> f32 {
-    // SAFETY: the map's live terrain mesh
-    unsafe { crate::ge::tmobj::ee_ge_tm_mesh_z((world().mesh)(), x, y) }
+    (world().terrain)().mesh_z(x, y)
 }
 /// the terrain mesh's tile is a space tile (`GetIsSpaceTile`)
 fn a_space_tile(_: *mut c_void, x: u32, y: u32) -> bool {
-    // SAFETY: as above
-    unsafe { crate::ge::tmobj::ee_ge_tm_is_space_tile((world().mesh)(), x as _, y as _) }
+    (world().terrain)().is_space_tile(x as _, y as _)
 }
 
 /// a tracer's end: its linked effect 1 placed at its position, then its unit's hit (`EEE3DTracers::Step`)
@@ -1567,24 +1563,18 @@ fn a_wind(_: *mut c_void) -> Ge3DPoint {
 
 // the terrain the particles bounce off (the map's mesh)
 fn g_valid_tile(_: *mut c_void, x: u32, y: u32) -> bool {
-    // SAFETY: the map's live terrain mesh
-    unsafe { crate::ge::tmobj::ee_ge_tm_is_valid((world().mesh)(), x as _, y as _, true) }
+    (world().terrain)().is_valid_tile(x as _, y as _)
 }
 fn g_space_tile(_: *mut c_void, x: u32, y: u32) -> bool {
-    // SAFETY: as above
-    unsafe { crate::ge::tmobj::ee_ge_tm_is_space_tile((world().mesh)(), x as _, y as _) }
+    (world().terrain)().is_space_tile(x as _, y as _)
 }
 fn g_mesh_z(_: *mut c_void, x: f32, y: f32) -> f32 {
-    // SAFETY: as above
-    unsafe { crate::ge::tmobj::ee_ge_tm_mesh_z((world().mesh)(), x, y) }
+    (world().terrain)().mesh_z(x, y)
 }
 fn g_mesh_normal(_: *mut c_void, x: f32, y: f32, out: *mut Ge3DPoint) {
-    let mut n = GeVector::default();
-    // SAFETY: as above; the caller's point
-    unsafe {
-        crate::ge::tmobj::ee_ge_tm_mesh_normal((world().mesh)(), x, y, &mut n);
-        *out = Ge3DPoint { x: n.x, y: n.y, z: n.z };
-    }
+    let n = (world().terrain)().mesh_normal(x, y);
+    // SAFETY: the caller's point
+    unsafe { *out = Ge3DPoint { x: n.x, y: n.y, z: n.z } };
 }
 
 /// The terrain mesh as the particles' move asks it (`EEParticleGround`).
@@ -1621,8 +1611,7 @@ fn a_emitter_place(context: *mut c_void) {
         None => {
             let half = size as f32 * 0.5;
             let mut at = Ge3DPoint { x: tx as i32 as f32 + half, y: ty as i32 as f32 + half, z: 0.0 };
-            // SAFETY: the map's live terrain mesh
-            if unsafe { crate::ge::tmobj::ee_ge_tm_is_valid((world().mesh)(), tx as _, ty as _, true) } {
+            if (world().terrain)().is_valid_tile(tx as _, ty as _) {
                 at.z = (world().height)(&at);
             }
             let mut t = GeTransformation::IDENTITY;

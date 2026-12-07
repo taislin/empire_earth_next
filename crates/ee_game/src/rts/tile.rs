@@ -2,85 +2,111 @@
 //! `ee_sim::world::Tile`): a tile's checksum, its saved height and visibility words, its dump, and
 //! its unit list operations. Simulation code (the oracle and the saves).
 
-use core::ffi::c_char;
+use core::ffi::CStr;
 
-ee_base::cpp_shims! {
-    trait TileCpp;
-    fn terrain_type(tile: usize) -> i32 = rust::terrain_type;
-    fn visibility(tile: usize) -> *const u32 = rust::visibility;
-    fn height_slot(tile: usize) -> *mut f32 = rust::height_slot;
-    fn read_float(file: usize, out: ee_base::shim::ShimOut<f32>) -> i32 = rust::read_float;
-    fn write_float(file: usize, value: f32) -> i32 = rust::write_float;
-    fn read_bytes(file: usize, data: *mut u8, length: u32, done: *mut u32) -> i32 = rust::read_bytes;
-    fn write_bytes(file: usize, data: *const u8, length: u32, done: *mut u32) -> i32 = rust::write_bytes;
-    fn puts(file: usize, text: *const c_char) = rust::puts;
+/// Tile operations for [`checksum`], [`load`], [`save`], and [`dump`].
+pub trait TileCpp {
+    fn terrain_type(&mut self, tile: usize) -> i32;
+    fn visibility_word(&mut self, tile: usize, index: usize) -> u32;
+    fn height(&mut self, tile: usize) -> f32;
+    fn set_height(&mut self, tile: usize, value: f32);
+    fn read_float(&mut self, file: usize, out: &mut f32) -> i32;
+    fn write_float(&mut self, file: usize, value: f32) -> i32;
+    fn read_visibility(&mut self, tile: usize, file: usize, bytes: &u32) -> i32;
+    fn write_visibility(&mut self, tile: usize, file: usize, bytes: &u32) -> i32;
+    fn puts(&mut self, file: usize, text: &CStr);
+}
+
+#[cfg(not(test))]
+fn tile_mut<'a>(tile: usize) -> &'a mut ee_sim::world::Tile {
+    // SAFETY: a live `Tile`
+    unsafe { &mut *(tile as *mut ee_sim::world::Tile) }
 }
 
 /// The calls [`TileCpp`] answers in Rust over [`ee_sim::world::Tile`], the C++ file through
 /// [`CppFile`], and the dump's lines through `fputs`.
 #[cfg(not(test))]
-mod rust {
-    use core::ffi::{c_char, c_int, c_void};
-    use ee_base::fs::cppfile::CppFile;
-    use ee_base::shim::ShimOut;
-    use ee_sim::world::Tile;
-
-    pub fn terrain_type(tile: usize) -> i32 {
-        // SAFETY: a live `Tile`
-        unsafe { (*(tile as *const Tile)).terrain_type() as i32 }
+impl TileCpp for ee_base::shim::ShimFfi {
+    fn terrain_type(&mut self, tile: usize) -> i32 {
+        tile_mut(tile).terrain_type() as i32
     }
-    pub fn visibility(tile: usize) -> *const u32 {
-        // SAFETY: a live `Tile`
-        let words = unsafe { (*(tile as *const Tile)).visibility_words() };
-        if words.is_empty() {
-            core::ptr::null()
-        } else {
-            words.as_ptr()
+    fn visibility_word(&mut self, tile: usize, index: usize) -> u32 {
+        tile_mut(tile).visibility_words()[index]
+    }
+    fn height(&mut self, tile: usize) -> f32 {
+        tile_mut(tile).height
+    }
+    fn set_height(&mut self, tile: usize, value: f32) {
+        tile_mut(tile).height = value;
+    }
+    fn read_float(&mut self, file: usize, out: &mut f32) -> i32 {
+        ee_base::fs::cppfile::CppFile(file as *mut core::ffi::c_void).read_f32(out) as i32
+    }
+    fn write_float(&mut self, file: usize, value: f32) -> i32 {
+        ee_base::fs::cppfile::CppFile(file as *mut core::ffi::c_void).write_f32(value) as i32
+    }
+    fn read_visibility(&mut self, tile: usize, file: usize, bytes: &u32) -> i32 {
+        let mut buf = vec![0u8; *bytes as usize];
+        let (status, _) = ee_base::fs::cppfile::CppFile(file as *mut core::ffi::c_void).read_text(&mut buf);
+        let words = tile_mut(tile).visibility_words_mut();
+        let (chunks, _) = buf.as_chunks::<4>();
+        for (dst, chunk) in words.iter_mut().zip(chunks) {
+            *dst = u32::from_le_bytes(*chunk);
         }
-    }
-    pub fn height_slot(tile: usize) -> *mut f32 {
-        // SAFETY: a live `Tile`
-        unsafe { &mut (*(tile as *mut Tile)).height }
-    }
-    pub fn read_float(file: usize, out: ShimOut<f32>) -> i32 {
-        // SAFETY: the tile's height slot
-        CppFile(file as *mut c_void).read_f32(unsafe { &mut *out.0 }) as i32
-    }
-    pub fn write_float(file: usize, value: f32) -> i32 {
-        CppFile(file as *mut c_void).write_f32(value) as i32
-    }
-    pub fn read_bytes(file: usize, data: *mut u8, length: u32, done: *mut u32) -> i32 {
-        // SAFETY: the tile's visibility words cover `length` bytes
-        let out = unsafe { core::slice::from_raw_parts_mut(data, length as usize) };
-        let (status, read) = CppFile(file as *mut c_void).read_text(out);
-        // SAFETY: the caller's count
-        unsafe { *done = read };
         status as i32
     }
-    pub fn write_bytes(file: usize, data: *const u8, length: u32, done: *mut u32) -> i32 {
-        // SAFETY: as `read_bytes`
-        let bytes = unsafe { core::slice::from_raw_parts(data, length as usize) };
-        let (status, written) = CppFile(file as *mut c_void).write_text(bytes);
-        // SAFETY: the caller's count
-        unsafe { *done = written };
+    fn write_visibility(&mut self, tile: usize, file: usize, bytes: &u32) -> i32 {
+        let words = tile_mut(tile).visibility_words();
+        let mut buf = Vec::with_capacity(*bytes as usize);
+        for &w in words {
+            buf.extend_from_slice(&w.to_le_bytes());
+        }
+        buf.truncate(*bytes as usize);
+        let (status, _) = ee_base::fs::cppfile::CppFile(file as *mut core::ffi::c_void).write_text(&buf);
         status as i32
     }
-    extern "C" {
-        fn fputs(text: *const c_char, file: *mut c_void) -> c_int;
-    }
-    pub fn puts(file: usize, text: *const c_char) {
+    fn puts(&mut self, file: usize, text: &CStr) {
+        extern "C" {
+            fn fputs(text: *const core::ffi::c_char, file: *mut core::ffi::c_void) -> core::ffi::c_int;
+        }
         // SAFETY: the dump's C stream and a NUL-terminated line
-        unsafe { fputs(text, file as *mut c_void) };
+        unsafe { fputs(text.as_ptr(), file as *mut core::ffi::c_void) };
     }
+}
+
+#[cfg(test)]
+impl TileCpp for ee_base::shim::ShimFake {
+    fn terrain_type(&mut self, _: usize) -> i32 {
+        self.next("terrain_type") as i32
+    }
+    fn visibility_word(&mut self, _: usize, _: usize) -> u32 {
+        self.next("visibility_word") as u32
+    }
+    fn height(&mut self, _: usize) -> f32 {
+        f32::from_bits(self.next("height") as u32)
+    }
+    fn set_height(&mut self, _: usize, _: f32) {}
+    fn read_float(&mut self, _: usize, _: &mut f32) -> i32 {
+        self.next("read_float") as i32
+    }
+    fn write_float(&mut self, _: usize, _: f32) -> i32 {
+        self.next("write_float") as i32
+    }
+    fn read_visibility(&mut self, _: usize, _: usize, _: &u32) -> i32 {
+        self.next("read_visibility") as i32
+    }
+    fn write_visibility(&mut self, _: usize, _: usize, _: &u32) -> i32 {
+        self.next("write_visibility") as i32
+    }
+    fn puts(&mut self, _: usize, _: &CStr) {}
 }
 
 const OK: i32 = 0;
 
 /// `GetVisibility`: player `id`'s count, two 16-bit entries a word, its low byte.
-fn visibility_of(words: *const u32, id: u32) -> u32 {
-    // SAFETY: the tile's words cover every player
-    let w = unsafe { *words.add((id >> 1) as usize) };
-    ((w >> ((id & 1) << 4)) & 0xff) as u32
+fn visibility_of<C: TileCpp>(c: &mut C, tile: usize, id: u32) -> u32 {
+    let w = c.visibility_word(tile, (id >> 1) as usize);
+    (w >> ((id & 1) << 4)) & 0xff
 }
 
 /// The visibility words' bytes for `players` (two players a word).
@@ -90,48 +116,50 @@ fn visibility_bytes(players: u32) -> u32 {
 
 /// `RTSTile::GetChecksum`: the terrain type plus every player's visibility count.
 pub fn checksum<C: TileCpp>(c: &mut C, tile: usize, players: u32) -> i32 {
-    let words = c.visibility(tile);
     let mut count: i32 = 0;
     for i in 0..players {
-        count = count.wrapping_add(visibility_of(words, i) as i32);
+        count = count.wrapping_add(visibility_of(c, tile, i) as i32);
     }
     c.terrain_type(tile).wrapping_add(count)
 }
 
 /// `RTSTile::Load`: the height, then the visibility words.
 pub fn load<C: TileCpp>(c: &mut C, tile: usize, file: usize, players: u32) -> i32 {
-    let height = c.height_slot(tile);
-    let r = c.read_float(file, ee_base::shim::ShimOut(height));
+    let mut height = 0.0f32;
+    let r = c.read_float(file, &mut height);
     if r != OK {
         return r;
     }
-    let words = c.visibility(tile) as *mut u8;
-    let mut done: u32 = 0;
-    c.read_bytes(file, words, visibility_bytes(players), &mut done)
+    c.set_height(tile, height);
+    let bytes = visibility_bytes(players);
+    c.read_visibility(tile, file, &bytes)
 }
 
 /// `RTSTile::Save`: the height, then the visibility words.
 pub fn save<C: TileCpp>(c: &mut C, tile: usize, file: usize, players: u32) -> i32 {
-    // SAFETY: the tile's member
-    let height = unsafe { *c.height_slot(tile) };
+    let height = c.height(tile);
     let r = c.write_float(file, height);
     if r != OK {
         return r;
     }
-    let words = c.visibility(tile) as *const u8;
-    let mut done: u32 = 0;
-    c.write_bytes(file, words, visibility_bytes(players), &mut done)
+    let bytes = visibility_bytes(players);
+    c.write_visibility(tile, file, &bytes)
 }
 
 /// `RTSTile::Dump`: every player's visibility count, then the terrain type.
 pub fn dump<C: TileCpp>(c: &mut C, tile: usize, file: usize, players: u32) {
-    let words = c.visibility(tile);
     for i in 0..players {
-        let line = format!("Tile Vis Count For Player {} has a value of {}\n\0", i, visibility_of(words, i) as i32);
-        c.puts(file, line.as_ptr().cast());
+        let line = std::ffi::CString::new(format!(
+            "Tile Vis Count For Player {} has a value of {}\n",
+            i,
+            visibility_of(c, tile, i) as i32
+        ))
+        .unwrap_or_default();
+        c.puts(file, &line);
     }
-    let line = format!("Tile Terrain Type has value {}\n\0", c.terrain_type(tile));
-    c.puts(file, line.as_ptr().cast());
+    let line =
+        std::ffi::CString::new(format!("Tile Terrain Type has value {}\n", c.terrain_type(tile))).unwrap_or_default();
+    c.puts(file, &line);
 }
 
 /// No-op: `Tile::units` is a `Vec<u64>` directly on each tile (retired `NODE_POOL`).
@@ -145,13 +173,11 @@ pub(crate) fn set_unit_list_pool_size(_chunk_size: u32, _max_chunks: u32) {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ee_base::shim::ShimFake;
 
     #[test]
     fn the_checksum_adds_each_players_low_byte() {
-        let words = [0x0203_0105u32, 0x0000_0007];
-        let mut c = ShimFake::default();
-        c.answer("visibility", &[words.as_ptr() as i64]);
+        let mut c = ee_base::shim::ShimFake::default();
+        c.answer("visibility_word", &[0x0203_0105, 0x0203_0105, 0x0000_0007]);
         c.answer("terrain_type", &[10]);
         // players 0..3: 5, 3, 7
         assert_eq!(checksum(&mut c, 1, 3), 10 + 5 + 3 + 7);

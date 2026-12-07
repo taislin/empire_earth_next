@@ -102,8 +102,7 @@ fn series<R: Default>(record: u32, f: impl FnOnce(&EeUnitsPlayerStats) -> R) -> 
 /// # Safety
 /// `out` is an `EeScreensShimOut` of a live `Vec<u8>`.
 unsafe fn shim_out(out: *mut c_void, text: &[u8]) {
-    // SAFETY: the caller's contract
-    unsafe { crate::screens::game_cpp::ee_screens_shim_out(out, text.as_ptr(), text.len()) };
+    crate::screens::game_cpp::ee_screens_shim_out(out, text.as_ptr(), text.len());
 }
 
 // ---- the game view's texts and the game form (were EEScreens.cpp's and EEUserInterface.cpp's shims)
@@ -114,8 +113,7 @@ unsafe fn shim_out(out: *mut c_void, text: &[u8]) {
 /// `out` is an `EeScreensShimOut` of a live `Vec<u8>`.
 pub unsafe fn ee_screenscpp_gt_world_campaign_name(out: crate::screens::game_cpp::EeScreensShimOut) {
     let name = with(|h| h.campaign_name.clone());
-    // SAFETY: the caller's contract
-    unsafe { shim_out(out.0, &name) };
+    shim_out(out.0, &name);
 }
 
 /// The records' count.
@@ -129,8 +127,7 @@ pub fn ee_screenscpp_gt_record_count() -> u32 {
 /// `out` is an `EeScreensShimOut` of a live `Vec<u8>`.
 pub unsafe fn ee_screenscpp_gt_record_name(index: u32, out: crate::screens::game_cpp::EeScreensShimOut) {
     let name = with(|h| h.records.get(index as usize).map(|r| r.name.clone()).unwrap_or_default());
-    // SAFETY: the caller's contract
-    unsafe { shim_out(out.0, &name) };
+    shim_out(out.0, &name);
 }
 
 /// `gWorld.mStatistics.GetRecords().size() == 1`.

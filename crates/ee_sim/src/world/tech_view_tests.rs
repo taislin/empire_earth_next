@@ -1,7 +1,5 @@
 //! The tech tree's views over fake objects laid out like the C++ classes, and a fake tree host.
 
-use std::os::raw::c_void;
-
 use super::*;
 use crate::tech::nodes::{EeTechNodeDataFields, EeTechNodeFields, EeTechTreeFields};
 
@@ -34,38 +32,39 @@ fn fake_player(tree: usize, cp: EeCpFields) -> Box<crate::world::player::Player>
 
 /// The fake tree's host: two epochs (the fake tree's `epochs`), epoch 1 holding the three `nodes`; `Get` finds a
 /// node by its data's id
-unsafe extern "C" fn fake_host(tree: *mut c_void, op: i32, io: *mut EeTechHostIo) -> i32 {
-    let t = &*(tree as *const FakeTree);
-    let io = &mut *io;
-    let r = |at: usize| {
-        let n = at as *mut FakeNode;
-        EeTechNodeRef { obj: n.cast(), node: std::ptr::addr_of_mut!((*n).fields), data: (*n).fields.mData }
-    };
-    let id = |at: usize| (*((*(at as *const FakeNode)).fields.mData as *const FakeData)).fields.mID as i32;
-    match op {
-        EE_TECH_HOST_EPOCHS => io.v[0] = 2,
-        EE_TECH_HOST_EPOCH => io.node = r(t.epochs[io.v[0] as usize]),
-        EE_TECH_HOST_EPOCH_NODES => {
-            if io.node.obj as usize != t.epochs[1] {
+fn fake_host(tree: crate::tech::nodes::TechCtx, op: i32, io: &mut EeTechHostIo) -> i32 {
+    unsafe {
+        let t = &*(tree.as_ptr::<FakeTree>());
+        let r = |at: usize| {
+            let n = at as *mut FakeNode;
+            EeTechNodeRef { obj: n.cast(), node: std::ptr::addr_of_mut!((*n).fields), data: (*n).fields.mData }
+        };
+        let id = |at: usize| (*((*(at as *const FakeNode)).fields.mData as *const FakeData)).fields.mID as i32;
+        match op {
+            EE_TECH_HOST_EPOCHS => io.v[0] = 2,
+            EE_TECH_HOST_EPOCH => io.node = r(t.epochs[io.v[0] as usize]),
+            EE_TECH_HOST_EPOCH_NODES => {
+                if io.node.obj as usize != t.epochs[1] {
+                    return 0;
+                }
+                for k in 0..(io.count as usize).min(3) {
+                    *io.nodes.add(k) = r(t.nodes[k]);
+                }
+                return 3;
+            }
+            EE_TECH_HOST_NODE => {
+                for &n in t.epochs.iter().chain(t.nodes.iter()) {
+                    if id(n) == io.v[0] {
+                        io.node = r(n);
+                        return 1;
+                    }
+                }
                 return 0;
             }
-            for k in 0..(io.count as usize).min(3) {
-                *io.nodes.add(k) = r(t.nodes[k]);
-            }
-            return 3;
+            _ => {}
         }
-        EE_TECH_HOST_NODE => {
-            for &n in t.epochs.iter().chain(t.nodes.iter()) {
-                if id(n) == io.v[0] {
-                    io.node = r(n);
-                    return 1;
-                }
-            }
-            return 0;
-        }
-        _ => {}
+        0
     }
-    0
 }
 
 fn node(id: i32, epoch: i32, classes: &[u32]) -> (Box<FakeNode>, Box<FakeData>, Vec<u32>) {
@@ -100,7 +99,7 @@ fn tree_and_nodes() {
     let player = fake_player(&*tree as *const FakeTree as usize, cp);
     let _l = with_test_tech_host(Some(fake_host));
     // SAFETY: live test fixtures on current thread
-    unsafe {
+    {
         let t = WorldRead::begin();
         let p = PlayerView::of(&t, &*player as *const crate::world::player::Player as u64).unwrap();
         let cpf = p.computer_fields();
@@ -130,15 +129,12 @@ fn tree_and_nodes() {
 fn no_tree_no_data() {
     let player = fake_player(0, EeCpFields::default());
     let _l = with_test_tech_host(None);
-    // SAFETY: live test fixtures on current thread
-    unsafe {
-        let t = WorldRead::begin();
-        let p = PlayerView::of(&t, &*player as *const crate::world::player::Player as u64).unwrap();
-        assert!(p.tech_tree().is_none());
-        let bare = Box::new(FakeNode { fields: EeTechNodeFields::default() });
-        let n = NodeView::of(&t, &*bare as *const FakeNode as u64).unwrap();
-        assert!(n.data().is_none());
-        assert_eq!((n.id(), n.unit_classes_len(), n.unit_class(0)), (-1, 0, 0));
-        assert!(NodeView::of(&t, 0).is_none());
-    }
+    let t = WorldRead::begin();
+    let p = PlayerView::of(&t, &*player as *const crate::world::player::Player as u64).unwrap();
+    assert!(p.tech_tree().is_none());
+    let bare = Box::new(FakeNode { fields: EeTechNodeFields::default() });
+    let n = NodeView::of(&t, &*bare as *const FakeNode as u64).unwrap();
+    assert!(n.data().is_none());
+    assert_eq!((n.id(), n.unit_classes_len(), n.unit_class(0)), (-1, 0, 0));
+    assert!(NodeView::of(&t, 0).is_none());
 }

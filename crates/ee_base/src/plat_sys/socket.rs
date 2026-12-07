@@ -75,6 +75,26 @@ pub mod safe {
     pub fn set_broadcast(socket: PlatSocket, broadcast: bool) -> bool {
         super::shared::set_broadcast(socket, broadcast)
     }
+    pub fn set_linger(socket: PlatSocket, on: bool, seconds: i32) -> bool {
+        super::shared::set_linger(socket, on, seconds)
+    }
+    pub fn set_reuse_address(socket: PlatSocket, reuse: bool) -> bool {
+        super::shared::set_reuse_address(socket, reuse)
+    }
+    pub fn set_no_delay(socket: PlatSocket, no_delay: bool) -> bool {
+        super::shared::set_no_delay(socket, no_delay)
+    }
+    pub fn get_error(socket: PlatSocket) -> u32 {
+        super::shared::get_error(socket)
+    }
+    pub fn shutdown(socket: PlatSocket, how: i32) -> bool {
+        // SAFETY: OS validates the descriptor/handle.
+        unsafe { PlatSocketShutdown(socket, how as c_int) != 0 }
+    }
+    pub fn wait(socket: PlatSocket, mask: u32, timeout_ms: u32) -> i32 {
+        // SAFETY: OS validates the descriptor/handle.
+        unsafe { PlatSocketWait(socket, mask, timeout_ms) }
+    }
     pub fn send(socket: PlatSocket, data: &[u8]) -> i32 {
         // SAFETY: `data` is readable for `data.len()` bytes.
         unsafe { PlatSocketSend(socket, data.as_ptr().cast::<c_void>(), data.len() as u32) }
@@ -320,67 +340,63 @@ mod tests {
     #[test]
     fn wait_timeout_shutdown_and_options() {
         let _serial = startup();
-        unsafe {
-            let listen = PlatSocketOpen(PLAT_SOCKET_STREAM);
-            assert_eq!(PlatSocketSetReuseAddress(listen, 1), 1);
-            let any = loopback();
-            assert_eq!(PlatSocketBind(listen, &any), 1);
-            assert_eq!(PlatSocketListen(listen, 4), 1);
-            let mut bound = PlatSockAddrIn::default();
-            assert_eq!(PlatSocketGetName(listen, &mut bound), 1);
-            assert_eq!(PlatSocketWait(listen, PLAT_SOCKET_WAIT_READ, 0), 0);
-            let client = PlatSocketOpen(PLAT_SOCKET_STREAM);
-            assert_eq!(PlatSocketSetNoDelay(client, 1), 1);
-            assert_eq!(PlatSocketSetLinger(client, 1, 2), 1);
-            assert_eq!(PlatSocketSetNonBlocking(client, 1), 1);
-            let connected = PlatSocketConnect(client, &bound);
-            assert!(connected == 1 || PlatSocketLastError() == PLAT_SOCK_EWOULDBLOCK);
-            let mask = PLAT_SOCKET_WAIT_WRITE | PLAT_SOCKET_WAIT_EXCEPT;
-            assert_eq!(PlatSocketWait(client, mask, 5000), PLAT_SOCKET_WAIT_WRITE as i32);
-            assert_eq!(PlatSocketGetError(client), 0);
-            assert_eq!(PlatSocketWait(listen, PLAT_SOCKET_WAIT_READ, 5000), PLAT_SOCKET_WAIT_READ as i32);
-            let server = PlatSocketAccept(listen, null_mut());
-            assert_ne!(server, PLAT_SOCKET_INVALID);
-            let t0 = Instant::now();
-            assert_eq!(PlatSocketWait(server, PLAT_SOCKET_WAIT_READ, 60), 0);
-            assert!(t0.elapsed() >= Duration::from_millis(40));
-            assert_eq!(PlatSocketSend(client, b"abc".as_ptr().cast(), 3), 3);
-            let both = PLAT_SOCKET_WAIT_READ | PLAT_SOCKET_WAIT_WRITE;
-            assert_eq!(PlatSocketWait(server, both, 5000), both as i32);
-            let mut buffer = [0u8; 16];
-            assert_eq!(safe::peek(server, &mut buffer), 3);
-            assert_eq!(PlatSocketRecv(server, buffer.as_mut_ptr().cast(), 16), 3); // the peek left it queued
-            assert_eq!(PlatSocketShutdown(client, PLAT_SOCKET_SHUT_SEND), 1);
-            assert_ne!(PlatSocketWait(server, PLAT_SOCKET_WAIT_READ, 5000) & PLAT_SOCKET_WAIT_READ as i32, 0);
-            assert_eq!(PlatSocketRecv(server, buffer.as_mut_ptr().cast(), 16), 0);
-            assert_eq!(PlatSocketSend(server, b"back".as_ptr().cast(), 4), 4); // the other direction still open
-            assert_ne!(PlatSocketWait(client, PLAT_SOCKET_WAIT_READ, 5000) & PLAT_SOCKET_WAIT_READ as i32, 0);
-            assert_eq!(PlatSocketRecv(client, buffer.as_mut_ptr().cast(), 16), 4);
-            assert_eq!(PlatSocketShutdown(server, PLAT_SOCKET_SHUT_BOTH), 1);
-            PlatSocketClose(client);
-            PlatSocketClose(server);
-            assert_eq!(PlatSocketClose(listen), 1);
-        }
+        let listen = safe::open(PLAT_SOCKET_STREAM);
+        assert!(safe::set_reuse_address(listen, true));
+        let any = loopback();
+        assert!(safe::bind(listen, &any));
+        assert!(safe::listen(listen, 4));
+        let mut bound = PlatSockAddrIn::default();
+        assert!(safe::get_name(listen, &mut bound));
+        assert_eq!(safe::wait(listen, PLAT_SOCKET_WAIT_READ, 0), 0);
+        let client = safe::open(PLAT_SOCKET_STREAM);
+        assert!(safe::set_no_delay(client, true));
+        assert!(safe::set_linger(client, true, 2));
+        assert!(safe::set_non_blocking(client, true));
+        let connected = safe::connect(client, &bound);
+        assert!(connected || safe::last_error() == PLAT_SOCK_EWOULDBLOCK);
+        let mask = PLAT_SOCKET_WAIT_WRITE | PLAT_SOCKET_WAIT_EXCEPT;
+        assert_eq!(safe::wait(client, mask, 5000), PLAT_SOCKET_WAIT_WRITE as i32);
+        assert_eq!(safe::get_error(client), 0);
+        assert_eq!(safe::wait(listen, PLAT_SOCKET_WAIT_READ, 5000), PLAT_SOCKET_WAIT_READ as i32);
+        let server = safe::accept(listen, None);
+        assert_ne!(server, PLAT_SOCKET_INVALID);
+        let t0 = Instant::now();
+        assert_eq!(safe::wait(server, PLAT_SOCKET_WAIT_READ, 60), 0);
+        assert!(t0.elapsed() >= Duration::from_millis(40));
+        assert_eq!(safe::send(client, b"abc"), 3);
+        let both = PLAT_SOCKET_WAIT_READ | PLAT_SOCKET_WAIT_WRITE;
+        assert_eq!(safe::wait(server, both, 5000), both as i32);
+        let mut buffer = [0u8; 16];
+        assert_eq!(safe::peek(server, &mut buffer), 3);
+        assert_eq!(safe::recv(server, &mut buffer), 3); // the peek left it queued
+        assert!(safe::shutdown(client, PLAT_SOCKET_SHUT_SEND));
+        assert_ne!(safe::wait(server, PLAT_SOCKET_WAIT_READ, 5000) & PLAT_SOCKET_WAIT_READ as i32, 0);
+        assert_eq!(safe::recv(server, &mut buffer), 0);
+        assert_eq!(safe::send(server, b"back"), 4); // the other direction still open
+        assert_ne!(safe::wait(client, PLAT_SOCKET_WAIT_READ, 5000) & PLAT_SOCKET_WAIT_READ as i32, 0);
+        assert_eq!(safe::recv(client, &mut buffer), 4);
+        assert!(safe::shutdown(server, PLAT_SOCKET_SHUT_BOTH));
+        safe::close(client);
+        safe::close(server);
+        assert!(safe::close(listen));
     }
 
     #[test]
     fn refused_nonblocking_connect_is_except_with_the_reason_pending() {
         let _serial = startup();
-        unsafe {
-            let (listen, bound) = bound_listener();
-            PlatSocketClose(listen);
-            let refused = PlatSocketOpen(PLAT_SOCKET_STREAM);
-            assert_eq!(PlatSocketSetNonBlocking(refused, 1), 1);
-            assert_eq!(PlatSocketConnect(refused, &bound), 0);
-            if PlatSocketLastError() == PLAT_SOCK_EWOULDBLOCK {
-                let ready = PlatSocketWait(refused, PLAT_SOCKET_WAIT_WRITE | PLAT_SOCKET_WAIT_EXCEPT, 10_000);
-                assert_eq!(ready, PLAT_SOCKET_WAIT_EXCEPT as i32);
-                assert_eq!(PlatSocketGetError(refused), PLAT_SOCK_ECONNREFUSED);
-            } else {
-                assert_eq!(PlatSocketLastError(), PLAT_SOCK_ECONNREFUSED);
-            }
-            PlatSocketClose(refused);
+        let (listen, bound) = bound_listener();
+        safe::close(listen);
+        let refused = safe::open(PLAT_SOCKET_STREAM);
+        assert!(safe::set_non_blocking(refused, true));
+        assert!(!safe::connect(refused, &bound));
+        if safe::last_error() == PLAT_SOCK_EWOULDBLOCK {
+            let ready = safe::wait(refused, PLAT_SOCKET_WAIT_WRITE | PLAT_SOCKET_WAIT_EXCEPT, 10_000);
+            assert_eq!(ready, PLAT_SOCKET_WAIT_EXCEPT as i32);
+            assert_eq!(safe::get_error(refused), PLAT_SOCK_ECONNREFUSED);
+        } else {
+            assert_eq!(safe::last_error(), PLAT_SOCK_ECONNREFUSED);
         }
+        safe::close(refused);
     }
 
     #[test]
@@ -394,10 +410,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(40));
             safe::send(client, b"x")
         });
-        assert_eq!(
-            unsafe { PlatSocketWait(server, PLAT_SOCKET_WAIT_READ, PLAT_WAIT_INFINITE) },
-            PLAT_SOCKET_WAIT_READ as i32
-        );
+        assert_eq!(safe::wait(server, PLAT_SOCKET_WAIT_READ, PLAT_WAIT_INFINITE), PLAT_SOCKET_WAIT_READ as i32);
         assert_eq!(sender.join().unwrap(), 1);
         safe::close(client);
         safe::close(server);
@@ -532,12 +545,10 @@ mod tests {
     #[test]
     fn options_on_no_socket_fail_as_enotsock() {
         let _serial = startup();
-        unsafe {
-            assert_eq!(PlatSocketSetBroadcast(PLAT_SOCKET_INVALID, 1), 0);
-            assert_eq!(PlatSocketLastError(), PLAT_SOCK_ENOTSOCK);
-            assert_eq!(PlatSocketSetLinger(PLAT_SOCKET_INVALID, 1, 2), 0);
-            assert_eq!(PlatSocketGetError(PLAT_SOCKET_INVALID), PLAT_SOCK_ENOTSOCK);
-        }
+        assert!(!safe::set_broadcast(PLAT_SOCKET_INVALID, true));
+        assert_eq!(safe::last_error(), PLAT_SOCK_ENOTSOCK);
+        assert!(!safe::set_linger(PLAT_SOCKET_INVALID, true, 2));
+        assert_eq!(safe::get_error(PLAT_SOCKET_INVALID), PLAT_SOCK_ENOTSOCK);
     }
 
     #[test]

@@ -98,13 +98,10 @@ pub(crate) fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> Optio
             }
             crate::units::rust_goal::EE_UNITS_GOAL_HOST_CAN_CAST_AT => i64::from(
                 (crate::host::game().ee_gamecpp_calamity_class_can_cast)(
-                    p(a),
-                    p(b),
-                    io.i[7] as usize as *const [f32; 3],
-                    io.i[0] as u32,
-                    io.i[1] as u32,
+                    [a, b, 0],
+                    &*(io.i[7] as usize as *const [f32; 3]),
+                    [io.i[0] as u32, io.i[1] as u32],
                     true,
-                    null_mut(),
                 ) == 0,
             ),
             crate::units::goal_more::EE_UNITS_GOAL_HOST_X_MINING_BEAM_EFFECT => {
@@ -161,15 +158,15 @@ pub(crate) fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> Optio
                 (crate::host::game().ee_units_snd_get)(io.i[0] as i32 as u32) as usize as i64
             }
             crate::units::goal_split::EE_UNITS_GOAL_HOST_X_SOUND_PLAY => {
-                (crate::host::game().ee_units_snd_play)(p(a), io.f[0], io.f[1], io.f[2]);
+                (crate::host::game().ee_units_snd_play)(a, io.f[0], io.f[1], io.f[2]);
                 0
             }
             crate::units::goal_split::EE_UNITS_GOAL_HOST_X_SOUND_PLAY_PLAIN => {
-                (crate::host::game().ee_units_snd_play)(p(a), 1.0, 0.0, 1.0);
+                (crate::host::game().ee_units_snd_play)(a, 1.0, 0.0, 1.0);
                 0
             }
             crate::units::goal_split::EE_UNITS_GOAL_HOST_X_PLAY_SAMPLE => {
-                (crate::host::game().ee_units_snd_play_sample)(p(a), 0.0, 0.0, 1.0, true, false);
+                (crate::host::game().ee_units_snd_play_sample)(a, 0.0, 0.0, 1.0, true, false);
                 0
             }
             crate::units::goal_split::EE_UNITS_GOAL_HOST_X_TELL_GROUP => {

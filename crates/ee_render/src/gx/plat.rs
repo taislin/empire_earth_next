@@ -18,8 +18,7 @@ pub fn gx_log(line: &str) {
     text.truncate(1021); // the C++'s 1024-byte buffer
     text.push('\n');
     if let Ok(text) = CString::new(text) {
-        // SAFETY: a valid NUL-terminated string
-        unsafe { ee_base::plat_core::message::PlatDebugOutput(text.as_ptr()) };
+        ee_base::plat_core::message::PlatDebugOutput(&text);
         if std::env::var_os("EE_GX_LOG").is_some() {
             eprint!("{}", text.to_string_lossy());
         }
@@ -32,7 +31,7 @@ pub struct RealPlatform;
 // `window` values reach here from the renderer's objects: never null, always a live PlatWindow
 
 fn size_of_call(
-    f: unsafe extern "C" fn(*mut ee_base::plat_sdl::exports::PlatWindow, *mut i32, *mut i32) -> i32,
+    f: unsafe fn(*mut ee_base::plat_sdl::exports::PlatWindow, *mut i32, *mut i32) -> i32,
 ) -> Option<(i32, i32)> {
     let (mut width, mut height) = (0, 0);
     // SAFETY: the window system is started by the time GX is created; the pointers are to local variables

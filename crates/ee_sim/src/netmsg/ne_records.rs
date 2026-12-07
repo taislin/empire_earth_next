@@ -207,7 +207,7 @@ pub fn ee_netmsg_ne_field(message_type: u8, index: u32) -> EeNetMsgNeField {
 // ---- the factory: the builders the engine and the game register by type (the original's sConstructors[256])
 
 /// Builds a message from the received bytes at `data` (its type at `data[1]`); NULL when it cannot.
-pub type EeNetMsgBuilder = unsafe extern "C" fn(data: *mut u8) -> *mut c_void;
+pub type EeNetMsgBuilder = unsafe fn(data: *mut u8) -> *mut c_void;
 
 static BUILDERS: [AtomicUsize; 256] = [const { AtomicUsize::new(0) }; 256];
 
@@ -334,7 +334,7 @@ mod tests {
         assert_eq!(label(0x2c), "");
     }
 
-    unsafe extern "C" fn build_one(data: *mut u8) -> *mut c_void {
+    unsafe fn build_one(data: *mut u8) -> *mut c_void {
         std::ptr::with_exposed_provenance_mut(*data.add(2) as usize + 1)
     }
 

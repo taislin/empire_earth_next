@@ -141,7 +141,7 @@ pub mod camera;
 mod camera_ffi;
 pub mod campaign_editor;
 #[cfg(not(test))]
-mod campaign_editor_ffi;
+pub(crate) mod campaign_editor_ffi;
 pub mod campaign_model;
 #[cfg(not(test))]
 mod campaign_model_ffi;
@@ -157,7 +157,7 @@ pub mod civ_builder;
 pub(crate) mod civ_builder_ffi;
 pub mod civ_choice;
 #[cfg(not(test))]
-mod civ_choice_ffi;
+pub(crate) mod civ_choice_ffi;
 pub mod civ_edit;
 pub mod civ_list;
 pub mod civ_whole;
@@ -378,7 +378,7 @@ pub mod save_load;
 pub(crate) mod save_load_ffi;
 pub mod scenario_editor;
 #[cfg(not(test))]
-mod scenario_editor_ffi;
+pub(crate) mod scenario_editor_ffi;
 pub mod scenario_screens;
 #[cfg(not(test))]
 pub(crate) mod scenario_screens_ffi;

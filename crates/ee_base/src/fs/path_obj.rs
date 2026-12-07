@@ -89,7 +89,7 @@ pub unsafe fn path_dereference(path: *mut c_void) {
 /// `new FSPath` made in Rust: reference-counted object (`UReferenceCounter`'s kind word and count, then its Rust
 /// path); one reference. Its last `Dereference` frees it by its kind.
 pub fn path_object_new() -> *mut c_void {
-    unsafe extern "C" fn delete(object: *mut c_void) {
+    unsafe fn delete(object: *mut c_void) {
         // SAFETY: a Rust-made path object whose last reference went
         unsafe {
             let o = Box::from_raw(object.cast::<PathObj>());
@@ -97,7 +97,7 @@ pub fn path_object_new() -> *mut c_void {
         }
     }
     // SAFETY: the deletion frees exactly this kind's objects
-    let kind = unsafe { crate::util::refcount::ee_ref_kind(crate::util::refcount::EeRefKind::FsPathRust, delete) };
+    let kind = unsafe { crate::util::refcount::ee_ref_kind_rust(crate::util::refcount::EeRefKind::FsPathRust, delete) };
     let rust = Box::into_raw(Box::<EeFsPath>::default());
     Box::into_raw(Box::new(PathObj { vtable: kind as *const c_void, count: 1, rust })).cast()
 }
@@ -127,10 +127,7 @@ pub unsafe fn path_find_file_status(path: *mut c_void, name: *const c_char, out:
 }
 
 /// `new FSMemoryFile(member, true)` as its `FSFileSpec`.
-///
-/// # Safety
-/// `member` is a live memory file nothing else owns.
-pub unsafe fn new_memory_file(member: *mut EeFsMemFile) -> *mut c_void {
+pub fn new_memory_file(member: *mut EeFsMemFile) -> *mut c_void {
     rust_memory_file_new(member).cast()
 }
 
@@ -315,11 +312,8 @@ impl EeFsPath {
 
     /// `FindFile(inName)` taking a Rust byte slice.
     pub fn has_file_bytes(&self, name: &[u8]) -> i32 {
-        let mut text = EeFsString::from_bytes(name);
-        let result = self.has_file(&text);
-        // SAFETY: `text` is a local handle owned by this function.
-        unsafe { text.free() };
-        result
+        let text = crate::ustring::OwnedUString::from_bytes(name);
+        self.has_file(&text)
     }
 
     /// `GetFileArchiveStatus(inName, outArchived)`: false when the path lacks the file; else whether it was found in
@@ -404,29 +398,6 @@ pub unsafe fn ee_fs_path_find_file(
     }
 }
 
-/// `FindFile(inName)` (`name` is a C string).
-///
-/// # Safety
-/// `p` is live, `name` a C string.
-pub unsafe fn ee_fs_path_has_file(p: *const EeFsPath, name: *const c_char) -> i32 {
-    // SAFETY: the caller's contract
-    unsafe { (*p).has_file_bytes(CStr::from_ptr(name).to_bytes()) }
-}
-
-/// `GetFileArchiveStatus(inName, outArchived)`.
-///
-/// # Safety
-/// `p` is live, `name` a C string, `archived` writable.
-pub unsafe fn ee_fs_path_archive_status(p: *const EeFsPath, name: *const c_char, archived: *mut bool) -> bool {
-    // SAFETY: the caller's contract
-    unsafe {
-        let mut text = EeFsString::from_bytes(CStr::from_ptr(name).to_bytes());
-        let result = (*p).archive_status(&text, &mut *archived);
-        text.free();
-        result
-    }
-}
-
 /// A list of file names in `std::set<UString>` order, each once. Zeroed, it is the empty list;
 /// [`EeFsNameList::clear`] frees it.
 #[derive(Debug)]
@@ -476,16 +447,6 @@ pub unsafe fn list_names_of(path: *const c_void, pattern: *const c_char, out: &m
     // SAFETY: the caller's contract: the object's Rust path and valid C string pattern
     let (rust_path, pat) = unsafe { (&*(*path.cast::<PathObj>()).rust, CStr::from_ptr(pattern)) };
     rust_path.list_into(pat, out)
-}
-
-/// `GetArchive(inIndex)`: the archive (null past the end).
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_fs_path_archive(p: *const EeFsPath, index: u32) -> *mut EeFsArchiveObj {
-    // SAFETY: the caller's contract
-    let p = unsafe { &*p };
-    p.archives.get(index as usize).map_or(std::ptr::null_mut(), |a| (&**a as *const EeFsArchiveObj).cast_mut())
 }
 
 /// `GetArchive(inIndex, outArchive)` / `GetDirectory(inIndex, outDirectory)` (`directory`): the item assigned to

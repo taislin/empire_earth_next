@@ -1015,7 +1015,7 @@ pub mod game {
     /// cbindgen:ignore
     #[cfg_attr(all(windows, target_arch = "x86_64"), export_name = "?SetGameResult@EEPlayer@@QEAAXJ@Z")]
     #[inline(never)]
-    pub unsafe extern "C" fn ee_player_set_game_result(player: *mut c_void, state: i32) {
+    pub extern "C" fn ee_player_set_game_result(player: *mut c_void, state: i32) {
         set_game_result(&mut Game, player as u64, state);
     }
 

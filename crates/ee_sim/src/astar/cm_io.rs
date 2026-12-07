@@ -15,9 +15,6 @@
 // `c_long`/`c_ulong` are 32 bits on Windows, 64 on LP64: their casts are needed on one or the other
 #![allow(clippy::unnecessary_cast)]
 
-use std::ffi::c_void;
-use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
-
 use crate::astar::area_geom::EeHullRect;
 use crate::astar::cm::{EeAStarCmFree, EeAStarCmGrid, EeAStarCmRecord, EeAStarCmShore, EeAStarCmTable};
 use crate::astar::continent::{EeAStarContinentList, EE_ASTAR_CONTINENT_LISTS};
@@ -57,7 +54,7 @@ pub struct EeAStarCmIo {
 }
 
 /// The host: `op` with `io`; the answer.
-pub type EeAStarCmHostFn = unsafe extern "C" fn(ctx: *mut c_void, op: i32, io: *mut EeAStarCmIo) -> i64;
+pub type EeAStarCmHostFn = fn(op: i32, io: &mut EeAStarCmIo) -> i64;
 
 /// `h0` an `EEAIArea*`, `i0`/`i1` a tile: `Contains` (1/0)
 pub const EE_ASTAR_CM_CONTAINS: i32 = 1;
@@ -74,13 +71,11 @@ pub const EE_ASTAR_CM_AI_VALUE: i32 = 6;
 /// tile (`i0`, `i1`)'s `mAIValue = i2` (nothing off the map)
 pub const EE_ASTAR_CM_SET_AI_VALUE: i32 = 7;
 
-static HOST_FN: AtomicUsize = AtomicUsize::new(0);
-static HOST_CTX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static HOST_FN: std::sync::Mutex<Option<EeAStarCmHostFn>> = std::sync::Mutex::new(None);
 
 /// The host the state's readers and writers call.
-pub fn ee_astar_cm_set_host(f: EeAStarCmHostFn, ctx: *mut c_void) {
-    HOST_CTX.store(ctx, Ordering::Release);
-    HOST_FN.store(f as usize, Ordering::Release);
+pub fn ee_astar_cm_set_host(f: EeAStarCmHostFn) {
+    *HOST_FN.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
 }
 
 /// A host call (the other modules' questions to the C++).
@@ -89,18 +84,13 @@ pub(crate) fn call_host(op: i32, io: &mut EeAStarCmIo) -> i64 {
 }
 
 fn host(op: i32, io: &mut EeAStarCmIo) -> i64 {
-    let f = HOST_FN.load(Ordering::Acquire);
-    if f == 0 {
+    let Some(f) = *HOST_FN.lock().unwrap_or_else(|e| e.into_inner()) else {
         return 0;
-    }
+    };
     if let Some(v) = crate::astar::cm_host::answer(op, io) {
         return v;
     }
-    // SAFETY: stored from an `EeAStarCmHostFn` by `ee_astar_cm_set_host`
-    unsafe {
-        let f: EeAStarCmHostFn = std::mem::transmute::<usize, EeAStarCmHostFn>(f);
-        f(HOST_CTX.load(Ordering::Acquire), op, io)
-    }
+    f(op, io)
 }
 
 fn host1(op: i32, h: u64, i: [i64; 4]) -> (i64, EeAStarCmIo) {

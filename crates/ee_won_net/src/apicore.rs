@@ -8,10 +8,15 @@
 use std::ffi::c_void;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use tokio::sync::Notify;
 
 use crate::asyncop::OpHandle;
 use crate::rc::WonObj;
-use crate::thread::{EeWonOpContainer, EeWonThread, EeWonThreadBody, EeWonTimerThread};
+use crate::runtime;
+use crate::thread::{EeWonOpContainer, EeWonTimerThread};
 
 /// The core's socket thread host (`SocketThread*` operations).
 pub trait ApiSocketHost: Send + Sync {
@@ -51,11 +56,14 @@ static INSTANCE: AtomicPtr<EeWonApiCore> = AtomicPtr::new(null_mut());
 static WROTE_VERSION: AtomicBool = AtomicBool::new(false);
 
 /// The core (`WONAPICore`'s members).
-/// Drop order matches the original destructor: the pump thread, the timer, the container.
+/// Drop order matches the original destructor: the pump task, the timer, the container.
 pub struct EeWonApiCore {
     cpp: WonObj,
     hooks: &'static EeWonApiHooks,
-    pump: Option<Box<EeWonThread>>,
+    pump_stopped: AtomicBool,
+    pump_running: AtomicBool,
+    pump_notify: Arc<Notify>,
+    pump_done: (Mutex<bool>, Condvar),
     timer: Box<EeWonTimerThread>,
     container: EeWonOpContainer,
     socket: AtomicUsize,
@@ -108,14 +116,82 @@ impl EeWonApiCore {
             if self.hooks.host.need_thread(self.socket()) {
                 self.hooks.host.start(self.socket());
             }
-            // SAFETY: `self.timer` is boxed and stays at its address while it runs
-            unsafe { self.timer.thread().start() };
+            self.timer.start();
         }
         if self.pump_thread_on.load(Ordering::Acquire) {
-            if let Some(pump) = self.pump.as_deref() {
-                // SAFETY: `pump` is boxed and stays at its address while it runs
-                unsafe { pump.start() };
+            self.start_pump_task();
+        }
+    }
+
+    fn start_pump_task(&self) {
+        if self.pump_running.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.pump_stopped.store(false, Ordering::SeqCst);
+        {
+            let mut done = self.pump_done.0.lock().unwrap_or_else(|e| e.into_inner());
+            *done = false;
+        }
+        let ptr = self as *const EeWonApiCore as usize;
+        let pump_notify = Arc::clone(&self.pump_notify);
+        let container_notify = self.container.notifier();
+        let with_core_ref = move |f: fn(&EeWonApiCore) -> u8| -> u8 {
+            // SAFETY: `ee_won_api_free` calls `shutdown()` which waits for `pump_done` before freeing the core.
+            // The borrow never crosses an `.await`.
+            f(unsafe { &*(ptr as *const EeWonApiCore) })
+        };
+        runtime::spawn(async move {
+            loop {
+                let step = with_core_ref(|c| {
+                    if c.pump_stopped.load(Ordering::SeqCst) {
+                        2
+                    } else if c.threads.load(Ordering::Acquire) {
+                        u8::from(c.container.is_empty())
+                    } else {
+                        c.pump(20, 0);
+                        0
+                    }
+                });
+                if step == 2 {
+                    break;
+                }
+                if step == 1 {
+                    let _ = tokio::time::timeout(Duration::from_millis(20), async {
+                        tokio::select! {
+                            _ = pump_notify.notified() => {}
+                            _ = container_notify.notified() => {}
+                        }
+                    })
+                    .await;
+                }
+                let stop = with_core_ref(|c| {
+                    if c.pump_stopped.load(Ordering::SeqCst) {
+                        1
+                    } else {
+                        if c.threads.load(Ordering::Acquire) {
+                            c.container.pump(0, 0);
+                        }
+                        0
+                    }
+                });
+                if stop != 0 {
+                    break;
+                }
             }
+            with_core_ref(|c| {
+                c.pump_running.store(false, Ordering::SeqCst);
+                let mut done = c.pump_done.0.lock().unwrap_or_else(|e| e.into_inner());
+                *done = true;
+                c.pump_done.1.notify_all();
+                0
+            });
+        });
+    }
+
+    fn wait_pump_stop(&self) {
+        let mut finished = self.pump_done.0.lock().unwrap_or_else(|e| e.into_inner());
+        while !*finished {
+            finished = self.pump_done.1.wait(finished).unwrap_or_else(|e| e.into_inner());
         }
     }
 
@@ -125,18 +201,13 @@ impl EeWonApiCore {
             return;
         }
         self.started.store(false, Ordering::Release);
-        // `mPumpThread.Stop(false)`: marked, signalled
-        if let Some(pump) = self.pump.as_deref() {
-            if pump.mark_stopped() {
-                pump.signal();
-            }
+        if !self.pump_stopped.swap(true, Ordering::SeqCst) {
+            self.pump_notify.notify_one();
         }
         self.timer.stop(false);
         self.hooks.host.stop(self.socket(), false);
-        if let Some(pump) = self.pump.as_deref() {
-            pump.wait_for_stop();
-        }
-        self.timer.thread().wait_for_stop();
+        self.wait_pump_stop();
+        self.timer.wait_for_stop();
         self.hooks.host.wait_for_stop(self.socket());
         self.timer.purge();
         self.hooks.host.purge(self.socket());
@@ -170,25 +241,14 @@ impl EeWonApiCore {
 }
 
 fn instance<'a>() -> Option<&'a EeWonApiCore> {
-    // SAFETY: the instance lives until its C++ core's destructor clears it
+    // SAFETY: the instance lives until its core's destructor clears it
     unsafe { INSTANCE.load(Ordering::Acquire).as_ref() }
-}
-
-unsafe fn pump_run(core: *mut c_void) {
-    // SAFETY: the core outlives its pump thread (the destructor's Shutdown waits for it)
-    let c = unsafe { &*(core as *const EeWonApiCore) };
-    loop {
-        c.pump(20, 0);
-        if c.pump.as_deref().is_none_or(EeWonThread::is_stopped) {
-            return;
-        }
-    }
 }
 
 // ---- the C ABI
 
-/// `WONAPICore(name)` (`Init`): the version "wonapi121401", socket and timer threads on, no pump thread, no socket
-/// thread yet; the WON directory cleared; Winsock started. It becomes the instance.
+/// `WONAPICore(name)` (`Init`): the version "wonapi121401", socket and timer tasks on, no pump task, no socket
+/// task yet; the WON directory cleared; Winsock started. It becomes the instance.
 ///
 /// # Safety
 /// `cpp` is the C++ core; `core` and `hooks` static tables.
@@ -198,11 +258,14 @@ pub unsafe fn ee_won_api_new(
     hooks: *const EeWonApiHooks,
 ) -> *mut EeWonApiCore {
     crate::cppcore::bind(core);
-    let mut c = Box::new(EeWonApiCore {
+    let c = Box::new(EeWonApiCore {
         cpp: WonObj::of(cpp),
         // SAFETY: a static table
         hooks: unsafe { &*hooks },
-        pump: None,
+        pump_stopped: AtomicBool::new(true),
+        pump_running: AtomicBool::new(false),
+        pump_notify: Arc::new(Notify::new()),
+        pump_done: (Mutex::new(true), Condvar::new()),
         timer: EeWonTimerThread::new_native(core),
         container: EeWonOpContainer::new_native(core),
         socket: AtomicUsize::new(0),
@@ -211,9 +274,6 @@ pub unsafe fn ee_won_api_new(
         pump_thread_on: AtomicBool::new(false),
         version: b"wonapi121401".to_vec(),
     });
-    let p: *mut EeWonApiCore = &mut *c;
-    c.pump =
-        Some(Box::new(EeWonThread::new(EeWonThreadBody { run: Some(pump_run), destroy: None, context: p.cast() })));
     let raw = Box::into_raw(c);
     INSTANCE.store(raw, Ordering::Release);
     // SAFETY: NULL clears it

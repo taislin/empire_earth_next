@@ -441,13 +441,11 @@ pub unsafe fn ee_cp_pl_destroy(player: u64) {
 
 /// The computer player's own part of its construction: attaches `ComputerPlayer` state, sets the kind to Computer,
 /// then runs `Init`.
-///
-/// # Safety
-/// `player` is a live `Player` whose base fields are constructed.
-pub unsafe fn ee_cp_pl_construct(player: u64) {
-    let p = &mut *ptr_mut::<crate::world::player::Player>(player);
-    p.kind.mKind = crate::units::player_kind::EeUnitsPlayerKindTag::Computer;
-    p.computer = Some(Box::new(crate::world::player::ComputerPlayer::new()));
+pub fn ee_cp_pl_construct(player: u64) {
+    crate::units::player::with_player_mut(player, |p| {
+        p.kind.mKind = crate::units::player_kind::EeUnitsPlayerKindTag::Computer;
+        p.computer = Some(Box::new(crate::world::player::ComputerPlayer::new()));
+    });
     ee_cp_pl_init(player);
 }
 
