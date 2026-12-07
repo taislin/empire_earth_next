@@ -398,7 +398,9 @@ impl Texts {
         let window_modes = read_range(host, 33110, 33111);
         let ui_scales = read_range(host, 33112, 33119);
         let render_resolutions = read_range(host, 33120, 33123);
-        let texture_resolutions = read_range(host, 33100, 33102);
+        // the Goliath line is there only when one of its asset folders is
+        let texture_last = if crate::screens::settings::goliath_assets_present() { 33103 } else { 33102 };
+        let texture_resolutions = read_range(host, 33100, texture_last);
         let frame_rates = read_range(host, 33124, 33127);
         let texture_filterings = read_range(host, 33128, 33130);
         let brightnesses = read_range(host, 33131, 33137);
@@ -509,7 +511,7 @@ impl Texts {
             help_window_mode: read_str(host, 33150),
             help_ui_scale: read_str(host, 33151),
             help_render_res: read_str(host, 33152),
-            help_texture_res: read_str(host, 33103),
+            help_texture_res: read_str(host, 33104),
             help_frame_rate: read_str(host, 33153),
             help_filtering: read_str(host, 33154),
             help_brightness: read_str(host, 33155),

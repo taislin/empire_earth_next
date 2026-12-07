@@ -94,7 +94,7 @@ pub struct EeAppSettingsFields {
     pub mAntiAliasing: bool,
     pub mTakeEndGameScreenshots: bool,
     pub mShowAutoWaypoints: bool,
-    /// port: 0 (the original textures), 2 or 4 (Data/Textures-4x)
+    /// port: 0 (the original textures), 2 or 4 (Data/Textures-4x), 3 (Data/Textures-goliath and Data/Models-goliath)
     pub mTextureResolution: i32,
     /// port: percent, 0 Auto
     pub mUIScale: i32,
@@ -404,7 +404,7 @@ fn setting_rows() -> Vec<Row> {
         row("display", "render_resolution", Long, s!(mRenderResolution), 50, 100, false),
         row("display", "frame_rate_limit", Long, s!(mFrameRateLimit), -1, 1000, false), // 0 v-sync, -1 none
         row("display", "brightness", Long, s!(mBrightness), 50, 200, false),
-        row("graphics", "texture_resolution", Long, s!(mTextureResolution), 0, 4, false), // 0, 2 or 4
+        row("graphics", "texture_resolution", Long, s!(mTextureResolution), 0, 4, false), // 0, 2, 3 or 4
         row("graphics", "texture_filtering", Long, s!(mTextureFiltering), 0, 2, false),
         flag("graphics", "trilinear_filter", s!(mTrilinearFilter)),
         row("graphics.mip_levels_to_drop", "textures", Long, s!(mMIPLevelsToDrop), 0, 8, true),
@@ -696,12 +696,12 @@ pub fn last_options_default(o: &mut EeAppOptionsFields, epochs: i32) {
     o.mVictory = true;
 }
 
-/// `Load`'s rest after the rows: a texture resolution other than 0, 2 or 4 is the default's (written back: returns
-/// true), no blood when `korean`, the settings that are not stored (the defaults' or fixed), and the port's switches
-/// (full screen is window mode 0, v-sync is frame rate limit 0).
+/// `Load`'s rest after the rows: a texture resolution other than 0, 2, 3 or 4 is the default's (written back:
+/// returns true), no blood when `korean`, the settings that are not stored (the defaults' or fixed), and the port's
+/// switches (full screen is window mode 0, v-sync is frame rate limit 0).
 pub fn after_load(s: &mut EeAppSettingsFields, d: &EeAppSettingsFields, korean: bool) -> bool {
     let mut rewrite = false;
-    if s.mTextureResolution != 0 && s.mTextureResolution != 2 && s.mTextureResolution != 4 {
+    if !matches!(s.mTextureResolution, 0 | 2 | 3 | 4) {
         s.mTextureResolution = d.mTextureResolution;
         rewrite = true;
     }

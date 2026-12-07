@@ -201,6 +201,40 @@ fn a_model_is_glb_first_then_gltf_with_its_buffers_beside_it() {
 }
 
 #[test]
+fn the_goliath_pack_comes_first_and_its_buffers_fall_back_to_the_original() {
+    let doc = br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":3,"uri":"a.bin"}]}"#;
+    let host = TestHost::new(&[
+        ("models-goliath\\m.gltf", doc),
+        ("models-goliath\\a.bin", &[4, 5, 6]),
+        ("models\\m.gltf", doc),
+        ("models\\a.bin", &[1, 2, 3]),
+    ]);
+    let (r, m) = find_model_in(&host, b"models-goliath\\m", &[], b"models\\m");
+    assert_eq!(r, K_ERROR_FAILED);
+    assert!(m.is_none());
+    let log = host.take_log();
+    assert_eq!(log[0], "find models-goliath\\m.glb false");
+    assert_eq!(log[1], "find models-goliath\\m.gltf true");
+    assert_eq!(log[2], "open models-goliath\\m.gltf");
+    assert_eq!(log[3], "close models-goliath\\m.gltf");
+    assert_eq!(log[4], "find models-goliath\\a.bin true");
+    assert!(log.contains(&"verify models-goliath\\m.gltf: no node with a mesh".to_string()));
+    assert!(!log.iter().any(|l| l == "find models\\a.bin true"));
+
+    // a buffer that only the original has is found beside the original model
+    let host = TestHost::new(&[("models-goliath\\m.gltf", doc), ("models\\a.bin", &[1, 2, 3])]);
+    let (r, _) = find_model_in(&host, b"models-goliath\\m", &[], b"models\\m");
+    assert_eq!(r, K_ERROR_FAILED);
+    let log = host.take_log();
+    assert_eq!(log[0], "find models-goliath\\m.glb false");
+    assert_eq!(log[1], "find models-goliath\\m.gltf true");
+    assert_eq!(log[2], "open models-goliath\\m.gltf");
+    assert_eq!(log[3], "close models-goliath\\m.gltf");
+    assert_eq!(log[4], "find models-goliath\\a.bin false");
+    assert_eq!(log[5], "find models\\a.bin true");
+}
+
+#[test]
 fn the_directory_is_the_names_part_up_to_its_last_separator() {
     assert_eq!(directory_of(b"models\\a\\b"), b"models\\a\\");
     assert_eq!(directory_of(b"models/b"), b"models/");

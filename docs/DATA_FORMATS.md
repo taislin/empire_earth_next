@@ -118,8 +118,9 @@ Not loaded although they are present or referenced:
   `EE_AI_SCRIPTS=<absolute dir>` is read before `Data\ai`.
 * **Texture packs** (port): an optional `Data\Textures-4x\` next to `Data\Textures\` holds upscaled textures with
   the same names and format (PNG) at 4x the original's pixel size. It may hold any subset; a missing folder or file
-  means the original is used, with no error. config.yaml `graphics: texture_resolution` (0, 2 or 4; the settings' video
-  tab "Textures: Original / 2x Upscale / 4x Upscale") picks the set: 0 loads only `Data\Textures`; 4 loads
+  means the original is used, with no error. config.yaml `graphics: texture_resolution` (0, 2, 3 or 4; the settings'
+  video tab "Textures: Original / 2x Upscale / 4x Upscale / Goliath Models") picks the set: 0 loads only
+  `Data\Textures`; 4 loads
   `textures-4x\<name>` when it is on the path, else `textures\<name>`; 2 loads the same pack file with one more MIP
   level dropped, so the GPU surface is half its size (a 2x2 box filter, `DX7Surface::CopyWithFilter`). The texture
   quality setting ("MIP Levels to Drop") stacks on top. Every texture the texture manager loads may come from the
@@ -140,6 +141,13 @@ Not loaded although they are present or referenced:
   The setting applies to textures loaded after it changes. Textures already cached keep theirs until they are
   released, so the settings screen says to restart. `GETextureManager::SetTexturePack`, `EESetTextureResolution`
   (EEPreferences.cpp); `EE_TEXTURE_PACK_LOG=1` prints every pack texture and pointer loaded with both sizes.
+  Resolution 3 is the rebuilt **Goliath** pack: `Data\Textures-goliath\` stands in for `Data\Textures\` (same names,
+  PNG: rebuilt 3D art at its own larger pixel size, the 2D/UI art at the original size) and `Data\Models-goliath\`
+  stands in for `Data\Models\` (glTF/GLB, name for name). Each is
+  optional and per file: a texture or model the pack does not have comes from the original folder, so one of the two
+  may be dropped in alone. The settings' "Goliath Models" line is added to the texture dropdown only when at least
+  one of the folders is there (`screens::settings::goliath_assets_present`); the model pack is
+  `ge::managers::ModelPack` (`EeGeManOp::ModelFindFile` tries `models-goliath\<name>` first).
 
 ### 2.1a The settings file `config.yaml` (port)
 

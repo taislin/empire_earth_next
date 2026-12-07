@@ -149,18 +149,42 @@ fn png_material<H: OpenFormatHost>(host: &H, file: &[u8]) -> Option<RawImage> {
 
 /// A model on the path: `<name>.glb`, else `<name>.gltf` (its external buffers relative to it), decoded with the
 /// frames the model shares -> `(kErrorOK, Some(model))`, `(kErrorNotFound, None)` when neither file is there, or
-/// `(kErrorFailed, None)` (after `ESVerify`) when the file does not convert.
+/// `(kErrorFailed, None)` (after `ESVerify`) when the file does not convert. The Goliath pack's copy of the model is
+/// tried first; a model it does not have comes from the original directory.
 pub fn find_model<H: OpenFormatHost>(host: &H, name: &[u8], shared: &[(u32, i32)]) -> (i32, Option<CemModel>) {
+    if let Some(packed) = crate::ge::managers::model_pack_name(name) {
+        let found = find_model_in(host, &packed, shared, name);
+        if found.0 != K_ERROR_NOT_FOUND {
+            return found;
+        }
+    }
+    find_model_in(host, name, shared, name)
+}
+
+/// [`find_model`]'s lookup of `name`, its glTF's external buffers first relative to it and then to `fallback` (the
+/// original model's directory, when `name` is the pack's).
+fn find_model_in<H: OpenFormatHost>(
+    host: &H,
+    name: &[u8],
+    shared: &[(u32, i32)],
+    fallback: &[u8],
+) -> (i32, Option<CemModel>) {
     for extension in [&b".glb"[..], b".gltf"] {
         let mut file = name.to_vec();
         file.extend_from_slice(extension);
         let Some(source) = read_from_path(host, &file) else { continue };
         let directory = directory_of(name);
+        let else_directory = directory_of(fallback);
         // a glTF's external buffer: its uri relative to the .gltf, with Windows separators
         let mut fetch = |uri: &[u8]| -> Option<Vec<u8>> {
-            let mut buffer = directory.to_vec();
-            buffer.extend(uri.iter().map(|&b| if b == b'/' { b'\\' } else { b }));
-            read_from_path(host, &buffer)
+            let relative = |base: &[u8]| -> Vec<u8> {
+                let mut buffer = base.to_vec();
+                buffer.extend(uri.iter().map(|&b| if b == b'/' { b'\\' } else { b }));
+                buffer
+            };
+            read_from_path(host, &relative(directory)).or_else(|| {
+                (else_directory != directory).then(|| read_from_path(host, &relative(else_directory))).flatten()
+            })
         };
         return match gltf_to_model(&source, Some(&mut fetch), SharedFrames(shared)) {
             Ok(model) => (K_ERROR_OK, Some(model)),
