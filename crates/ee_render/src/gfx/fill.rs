@@ -50,7 +50,7 @@ pub struct EeGfxFillObject {
 
 /// `EERenderUnit`'s head (ee/EERenderLists.h): every member but the vectors and the name, which follow it (the C++
 /// static_asserts every offset).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct EeGfxFillUnit {
     pub transformation: GeTransformation,
     pub player_color: [f32; 3],
@@ -355,7 +355,7 @@ pub fn fill_object_fields<H: FillHost>(
     let size = tile_size(class);
     let stats = unit.stats().expect("a unit's stats");
     let (tile_x, tile_y) = unit.tile_xy();
-    let (x, y) = object_place(id as i32, size as i32, tile_x as i32, tile_y as i32);
+    let (x, y) = object_place(id as i32, size, tile_x as i32, tile_y as i32);
     out.location[0] = x;
     out.location[1] = y;
     out.location[2] = host.mesh_z(out.location[0], out.location[1]);
@@ -458,7 +458,7 @@ pub unsafe fn fill_unit_fields<H: FillHost>(
     head.selection_size = class_fields.mSelectionSize;
     head.player_id = owner.id() as i32;
     head.current_research = EE_GFX_FILL_TECH_NONE;
-    head.unit_id = unit.id() as u32;
+    head.unit_id = unit.id();
     head.source2 = 0;
     head.is_tinted = false;
     head.has_sub_model_offset = false;
@@ -667,7 +667,7 @@ pub fn unit_drawn_facts(
         unit_type: class.unit_type() as u32 as i32,
         unit_count,
         object_count,
-        tile_size: tile_size(class) as i32,
+        tile_size: tile_size(class),
         mine: owner.handle() == current.handle(),
         // EEUnit::Fn27C0B4: the original's ICF-folded `return false`
         marker_shown: false,
@@ -766,7 +766,7 @@ pub fn unit_opacity(
         if (obstacle || unit.hidden_flags() & EE_GFX_FILL_HIDDEN_MOVED == EE_GFX_FILL_HIDDEN_MOVED)
             // the unit's `UpdateHidden()` (ee_sim units hidden.rs; it may write the hidden flags)
             // SAFETY: a viewed unit is live and the renderer holds the world for its read
-            && unsafe { ee_sim::units::hidden::ee_units_update_hidden(unit.handle()) }
+            && { ee_sim::units::hidden::ee_units_update_hidden(unit.handle()) }
         {
             result = true;
             *opacity = EE_GFX_FILL_SEE_THROUGH;

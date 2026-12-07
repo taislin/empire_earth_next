@@ -142,7 +142,11 @@ pub fn file_digest(name: &str, out: &mut Vec<String>) {
         h(O::MemFree, memory, &[]);
         gc::h(gc::O::FxFileSpecDelete, spec, &[]);
     };
-    if result != 0 || gc::persist_parts::ee_gamecpp_hdr_load(header as *mut c_void, memory as usize as *mut c_void) != 0
+    if result != 0
+        || gc::persist_parts::ee_gamecpp_hdr_load(
+            header as *mut c_void,
+            core::ptr::with_exposed_provenance_mut::<c_void>(memory as usize),
+        ) != 0
     {
         done(out, "  unreadable");
         return;
@@ -173,7 +177,7 @@ pub fn digest(label: &str, out: &mut Vec<String>) {
     let e = x::editor();
     let ids: String = (0..x::selected_count(e)).map(|i| format!(" {}", h(O::SelectedUnitId, e, &[i]) as u32)).collect();
     out.push(format!("  selection{ids}"));
-    out.push(format!("  paint area {}", rect_text(x::rect(h(O::BrushRect, x::brush_group(), &[]) as usize))));
+    out.push(format!("  paint area {}", rect_text(x::brush_rect(x::brush_group()))));
     save_digest(out);
 }
 
@@ -224,7 +228,7 @@ fn effect_entry(e: usize) -> EeScenarioTEffectWrapper {
 }
 
 /// `gWorld.mGameOptions`.
-pub fn with_world_options<R>(f: impl FnOnce(&mut crate::app::game_options::EeAppOptionsFields) -> R) -> R {
+pub fn with_game_options<R>(f: impl FnOnce(&mut crate::app::game_options::EeAppOptionsFields) -> R) -> R {
     // SAFETY: the world's options under the world's write lock (a step)
     f(unsafe { &mut *gc::records::world_options() })
 }
@@ -618,9 +622,8 @@ pub fn area_digest(out: &mut Vec<String>) {
     let mut r = [0f32; 4];
     let mut p = [0f32; 2];
     let mut middle = [0f32; 2];
-    // SAFETY: the area screen's Rust object (or null)
-    let flags = unsafe { x::ee_screens_sear_state(s, r.as_mut_ptr(), p.as_mut_ptr()) };
-    let center = unsafe { x::ee_screens_sear_center(s, middle.as_mut_ptr()) };
+    let flags = x::ee_screens_sear_state(s, &mut r, &mut p);
+    let center = x::ee_screens_sear_center(s, &mut middle);
     let b = x::brush_group();
     let c = if center { format!("{},{}", f6(middle[0]), f6(middle[1])) } else { "none".into() };
     out.push(format!(
@@ -629,7 +632,7 @@ pub fn area_digest(out: &mut Vec<String>) {
         g(p[0]),
         g(p[1]),
         h(O::BrushHighlight, b, &[]),
-        rect_text(x::rect(h(O::BrushRect, b, &[]) as usize))
+        rect_text(x::brush_rect(b))
     ));
     for (i, &a) in sm_list(L_AREAS).iter().enumerate() {
         out.push(format!(
@@ -923,7 +926,7 @@ pub fn players_digest(out: &mut Vec<String>) {
                 h(O::OptionsPlayerB36, 0, &[p as i64 - 1])
             );
         }
-        let c = gc::pobj(q).mComputerPlayer as usize;
+        let c = gc::pobj(q).mComputerPlayer.raw();
         if c != 0 {
             let f = gc::cpf(c);
             let flags: String = [
@@ -945,7 +948,7 @@ pub fn players_digest(out: &mut Vec<String>) {
     }
     let w = gc::records::g_fields();
     let rts = gc::records::g_rts();
-    with_world_options(|o| {
+    with_game_options(|o| {
         out.push(format!(
             "  world max={} population={} wonders={} victory={} teams={} cheats={} improvements={} carbon={} \
              options={},{},{},{},{}",
@@ -1046,7 +1049,7 @@ pub fn terrain_digest(out: &mut Vec<String>) {
         h(O::BrushSize, b, &[]) as u32,
         h(O::BrushHighlight, b, &[]),
         h(O::BrushCentered, b, &[]),
-        rect_text(x::rect(h(O::BrushRect, b, &[]) as usize))
+        rect_text(x::brush_rect(b))
     ));
 }
 
@@ -1177,8 +1180,17 @@ pub fn trigger_report(setup: bool, out: &mut Vec<String>) {
         "  result {}",
         x::form_call(x::editor(), crate::screens::editor_form::EE_SCREENS_SEFM_SAVE_TRIGGERS, 0, 0, None)
     ));
-    let path = ht(O::StartupPath, 0, 0) + "ScenarioTriggers.txt";
-    let Ok(bytes) = std::fs::read(&path) else {
+    let game_path = ht(O::StartupPath, 0, 0) + "ScenarioTriggers.txt";
+    #[cfg(unix)]
+    let native_path = {
+        use std::os::unix::ffi::OsStringExt;
+        ee_base::plat_core::path::resolve_path(game_path.as_bytes())
+            .map(|bytes| std::path::PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+            .unwrap_or_else(|| std::path::PathBuf::from(&game_path))
+    };
+    #[cfg(not(unix))]
+    let native_path = std::path::PathBuf::from(&game_path);
+    let Ok(bytes) = std::fs::read(&native_path) else {
         out.push("  no report".into());
         return;
     };
@@ -1203,7 +1215,7 @@ fn sub_selection(k: u32) -> (i32, bool) {
     let mut selection = 0i32;
     let mut has = false;
     // SAFETY: the trigger tab's Rust object
-    unsafe { x::ee_screens_sets_sub(x::trigger_tab(), k, &mut selection, &mut has) };
+    x::ee_screens_sets_sub(x::trigger_tab(), k, Some(&mut selection), Some(&mut has));
     (selection, has)
 }
 
@@ -1298,7 +1310,10 @@ pub fn condition_state(out: &mut Vec<String>) {
         let words = std::mem::offset_of!(EeScenarioConditionFields, mIsTriggerOn);
         // SAFETY: the fields' bytes (a plain repr(C) struct)
         let bytes = unsafe {
-            std::slice::from_raw_parts(&f as *const _ as *const u8, std::mem::size_of::<EeScenarioConditionFields>())
+            std::slice::from_raw_parts(
+                core::ptr::from_ref(&f).cast::<u8>(),
+                std::mem::size_of::<EeScenarioConditionFields>(),
+            )
         };
         let mut s = format!("  condition {} '{}' n", num(i as u32), ht(O::ConditionName, c, 0));
         s += &word_list(&bytes[..words]);
@@ -1317,7 +1332,10 @@ pub fn effect_state(out: &mut Vec<String>) {
         let f = with_effect_fields(e, |f| *f);
         // SAFETY: as condition_state
         let bytes = unsafe {
-            std::slice::from_raw_parts(&f as *const _ as *const u8, std::mem::size_of::<EeScenarioEffectFields>())
+            std::slice::from_raw_parts(
+                core::ptr::from_ref(&f).cast::<u8>(),
+                std::mem::size_of::<EeScenarioEffectFields>(),
+            )
         };
         let mut s = format!("  effect {} '{}' n", num(i as u32), ht(O::EffectName, e, 0));
         s += &word_list(bytes);

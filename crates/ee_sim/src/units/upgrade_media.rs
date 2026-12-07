@@ -239,7 +239,7 @@ pub fn sound_slot(selection: bool, index: i32) -> usize {
         let turn = if selection { &SELECTION_TURN } else { &ACKNOWLEDGE_TURN };
         let i = turn.load(Ordering::Relaxed);
         turn.store(i.wrapping_sub(1) & 1, Ordering::Relaxed);
-        i as u32 as usize
+        i as usize
     } else {
         index as usize
     };
@@ -325,7 +325,7 @@ pub mod game {
                         (crate::host::game().ee_units_media_load)(p, false);
                         0
                     }
-                    _ => (crate::host::game().ee_units_upgrade_host)(op, self.0.upgrade, p, self.0.player),
+                    _ => (crate::host::game().ee_units_upgrade_host)(op),
                 }
             }
         }
@@ -333,16 +333,18 @@ pub mod game {
             // SAFETY: the live object's record; the borrow ends before any host call
             unsafe { &mut *self.0.fields }
         }
+        fn slots_mut(&mut self) -> &mut [*mut c_void; 8] {
+            // SAFETY: the live object's eight media slots
+            unsafe { &mut *self.0.slots.cast::<[*mut c_void; 8]>() }
+        }
     }
 
     impl MediaHost for Game<'_> {
         fn slot(&mut self, slot: usize) -> u64 {
-            // SAFETY: one of the eight members
-            unsafe { *self.0.slots.add(slot) as u64 }
+            self.slots_mut()[slot] as u64
         }
         fn set_slot(&mut self, slot: usize, value: u64) {
-            // SAFETY: as above
-            unsafe { *self.0.slots.add(slot) = ptr_mut(value) }
+            self.slots_mut()[slot] = ptr_mut(value);
         }
         fn counts(&mut self) -> (i32, i32) {
             let f = self.fields();
@@ -388,39 +390,15 @@ pub mod game {
             // player (units round 21: were the host's cases)
             use crate::units::cls_dispatch::{EE_UNITS_BODY_LOAD_MEDIA, EE_UNITS_BODY_UNLOAD_MEDIA};
             use crate::units::uc_media::{EE_UNITS_UC_DO_LOAD_BUTTONS, EE_UNITS_UC_DO_UNLOAD_BUTTONS};
-            // SAFETY: the live upgrade's class member and player the entry point was handed
-            unsafe {
-                let class = {
-                    let t = crate::world::view::WorldRead::begin();
-                    crate::world::view::StatsView::of(&t, self.0.upgrade as usize as u64)
-                        .map_or(0, |v| v.class_handle())
-                };
-                let (class, player) = (ptr_mut(class), self.0.player as usize as u64);
-                let none = std::ptr::null_mut();
-                if buttons {
-                    let what = if load { EE_UNITS_UC_DO_LOAD_BUTTONS } else { EE_UNITS_UC_DO_UNLOAD_BUTTONS };
-                    crate::units::uc_create::game::ee_units_uc_call(
-                        what,
-                        class,
-                        none,
-                        player,
-                        0,
-                        0,
-                        std::ptr::null(),
-                        std::ptr::null(),
-                    );
-                } else {
-                    let row = if load { EE_UNITS_BODY_LOAD_MEDIA } else { EE_UNITS_BODY_UNLOAD_MEDIA };
-                    crate::units::uck_dispatch::game::ee_units_uck_dispatch(
-                        row,
-                        class,
-                        none,
-                        player,
-                        0,
-                        0,
-                        std::ptr::null_mut(),
-                    );
-                }
+            let class =
+                crate::units::rec::with_stats(self.0.upgrade as usize as u64, |v| v.class_handle()).unwrap_or(0);
+            let player = self.0.player as usize as u64;
+            if buttons {
+                let what = if load { EE_UNITS_UC_DO_LOAD_BUTTONS } else { EE_UNITS_UC_DO_UNLOAD_BUTTONS };
+                crate::units::uc_create::game::call(what, [class, 0, player], [0, 0], None, None);
+            } else {
+                let row = if load { EE_UNITS_BODY_LOAD_MEDIA } else { EE_UNITS_BODY_UNLOAD_MEDIA };
+                crate::units::uck_dispatch::game::call(row, [class, 0, player], [0, 0], None);
             }
         }
         fn enter(&mut self, lock: Lock) {

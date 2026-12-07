@@ -187,6 +187,7 @@ pub struct EeWonCfgSetCall {
 }
 
 /// A setter as the original statement called it and as its forward's calls.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeWonCfgSetTrace {
     /// The method's name (`len` bytes).
@@ -206,7 +207,8 @@ static TRACE: std::sync::RwLock<Option<EeWonCfgSetTraceFn>> = std::sync::RwLock:
 static TRACE_CTX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
 /// Installs a trace hook (NULL removes it), for the drivers.
-pub fn ee_won_cfg_set_trace(
+#[cfg(test)]
+pub(crate) fn ee_won_cfg_set_trace(
     f: Option<fn(ctx: *mut c_void, component: *mut c_void, setter: i32, t: *const EeWonCfgSetTrace)>,
     ctx: *mut c_void,
 ) {

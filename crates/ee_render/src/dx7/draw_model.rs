@@ -114,87 +114,70 @@ fn track_u(u: f32, turn: f32) -> f32 {
     u - strip + (run - run.floor()) / 256.0
 }
 
-/// The moving tracks among `count` vertices made for the draw ([`set_track_turn`]).
-unsafe fn run_tracks(out: *mut Dx7StdColorVertex, count: u32) {
+/// The moving tracks among the vertices made for the draw ([`set_track_turn`]).
+fn run_tracks(out: &mut [Dx7StdColorVertex]) {
     let turn = f32::from_bits(TRACK_TURN.load(Ordering::Relaxed));
-    for i in 0..count as usize {
-        let v = unsafe { &mut *out.add(i) };
+    for v in out {
         if v.tu >= 100.0 {
             v.tu = track_u(v.tu, turn);
         }
     }
 }
 
-unsafe fn white_copy(source: *const Dx7Vertex, count: u32, out: *mut Dx7StdColorVertex) {
-    for i in 0..count as usize {
-        let v = unsafe { *source.add(i) };
-        unsafe {
-            *out.add(i) = Dx7StdColorVertex {
-                x: v.x,
-                y: v.y,
-                z: v.z,
-                nx: v.nx,
-                ny: v.ny,
-                nz: v.nz,
-                color: 0xffff_ffff,
-                tu: v.tu,
-                tv: v.tv,
-            };
-        }
+fn white_copy(source: &[Dx7Vertex], out: &mut [Dx7StdColorVertex]) {
+    for (v, dst) in source.iter().zip(out.iter_mut()) {
+        *dst = Dx7StdColorVertex {
+            x: v.x,
+            y: v.y,
+            z: v.z,
+            nx: v.nx,
+            ny: v.ny,
+            nz: v.nz,
+            color: 0xffff_ffff,
+            tu: v.tu,
+            tv: v.tv,
+        };
     }
 }
 
 /// `CopyAndSmoothStdColorVertices`: blend between the two frames; colour and UV from the current one.
-unsafe fn blend_color(
-    current: *const Dx7StdColorVertex,
-    next: *const Dx7StdColorVertex,
-    count: u32,
+fn blend_color(
+    current: &[Dx7StdColorVertex],
+    next: &[Dx7StdColorVertex],
     fraction: f32,
-    out: *mut Dx7StdColorVertex,
+    out: &mut [Dx7StdColorVertex],
 ) {
     let inverse = 1.0 - fraction;
-    for i in 0..count as usize {
-        let (c, n) = unsafe { (*current.add(i), *next.add(i)) };
-        unsafe {
-            *out.add(i) = Dx7StdColorVertex {
-                x: n.x * fraction + c.x * inverse,
-                y: c.y * inverse + n.y * fraction,
-                z: c.z * inverse + n.z * fraction,
-                nx: c.nx * inverse + n.nx * fraction,
-                ny: c.ny * inverse + n.ny * fraction,
-                nz: c.nz * inverse + n.nz * fraction,
-                color: c.color,
-                tu: c.tu,
-                tv: c.tv,
-            };
-        }
+    for ((c, n), dst) in current.iter().zip(next.iter()).zip(out.iter_mut()) {
+        *dst = Dx7StdColorVertex {
+            x: n.x * fraction + c.x * inverse,
+            y: c.y * inverse + n.y * fraction,
+            z: c.z * inverse + n.z * fraction,
+            nx: c.nx * inverse + n.nx * fraction,
+            ny: c.ny * inverse + n.ny * fraction,
+            nz: c.nz * inverse + n.nz * fraction,
+            color: c.color,
+            tu: c.tu,
+            tv: c.tv,
+        };
     }
 }
 
 /// `CopyAndSmoothStdVertices`: blended positions and normals, white colour.
-unsafe fn blend_std(
-    current: *const Dx7Vertex,
-    next: *const Dx7Vertex,
-    count: u32,
-    fraction: f32,
-    out: *mut Dx7StdColorVertex,
-) {
+fn blend_std(current: &[Dx7Vertex], next: &[Dx7Vertex], fraction: f32, out: &mut [Dx7StdColorVertex]) {
     let inverse = 1.0 - fraction;
-    for i in 0..count as usize {
-        let (c, n) = unsafe { (*current.add(i), *next.add(i)) };
-        unsafe {
-            *out.add(i) = Dx7StdColorVertex {
-                x: n.x * fraction + c.x * inverse,
-                y: c.y * inverse + n.y * fraction,
-                z: c.z * inverse + n.z * fraction,
-                nx: c.nx * inverse + n.nx * fraction,
-                ny: c.ny * inverse + n.ny * fraction,
-                nz: c.nz * inverse + n.nz * fraction,
-                color: 0xffff_ffff,
-                tu: c.tu,
-                tv: c.tv,
-            };
-        }
+    for ((c, n), dst) in current.iter().zip(next.iter()).zip(out.iter_mut()) {
+        *dst = Dx7StdColorVertex {
+            x: n.x * fraction + c.x * inverse,
+            y: c.y * inverse + n.y * fraction,
+            z: c.z * inverse + n.z * fraction,
+            nx: c.nx * inverse + n.nx * fraction,
+            ny: c.ny * inverse + n.ny * fraction,
+            nz: c.nz * inverse + n.nz * fraction,
+            color: 0xffff_ffff,
+            tu: c.tu,
+            tv: c.tv,
+        };
     }
 }
 
@@ -204,25 +187,38 @@ fn copy_material_vertices(
     info: &ModelInfo,
     start: u32,
     length: u32,
-    out: *mut Dx7StdColorVertex,
+    out: &mut [Dx7StdColorVertex],
 ) {
+    let len = length as usize;
+    if len == 0 {
+        return;
+    }
     let current = h.frame_vertices(model, info.current_frame);
+    let next = if info.fraction != 0.0 { Some(h.frame_vertices(model, info.next_frame)) } else { None };
     if info.vertex_type == 0 {
-        let current = unsafe { (current as *const Dx7Vertex).add(start as usize) };
-        if info.fraction != 0.0 {
-            let next = unsafe { (h.frame_vertices(model, info.next_frame) as *const Dx7Vertex).add(start as usize) };
-            unsafe { blend_std(current, next, length, info.fraction, out) };
+        // SAFETY: `frame_vertices` holds at least `start + length` `Dx7Vertex` elements
+        let (cur, nxt) = unsafe {
+            let cur = core::slice::from_raw_parts((current as *const Dx7Vertex).add(start as usize), len);
+            let nxt = next.map(|p| core::slice::from_raw_parts((p as *const Dx7Vertex).add(start as usize), len));
+            (cur, nxt)
+        };
+        if let Some(nxt) = nxt {
+            blend_std(cur, nxt, info.fraction, out);
         } else {
-            unsafe { white_copy(current, length, out) };
+            white_copy(cur, out);
         }
     } else {
-        let current = unsafe { (current as *const Dx7StdColorVertex).add(start as usize) };
-        if info.fraction != 0.0 {
-            let next =
-                unsafe { (h.frame_vertices(model, info.next_frame) as *const Dx7StdColorVertex).add(start as usize) };
-            unsafe { blend_color(current, next, length, info.fraction, out) };
+        // SAFETY: `frame_vertices` holds at least `start + length` `Dx7StdColorVertex` elements
+        let (cur, nxt) = unsafe {
+            let cur = core::slice::from_raw_parts((current as *const Dx7StdColorVertex).add(start as usize), len);
+            let nxt =
+                next.map(|p| core::slice::from_raw_parts((p as *const Dx7StdColorVertex).add(start as usize), len));
+            (cur, nxt)
+        };
+        if let Some(nxt) = nxt {
+            blend_color(cur, nxt, info.fraction, out);
         } else {
-            unsafe { core::ptr::copy_nonoverlapping(current, out, length as usize) };
+            out.copy_from_slice(cur);
         }
     }
 }
@@ -244,11 +240,17 @@ pub fn draw_polygon_array(
     h.set_render_state(RS_CLIPPING, 1);
     h.set_texture(texture);
     let locked = h.lock_vb(vertex_count);
-    let buffer = unsafe { locked.add(h.vb_position() as usize) };
-    if vertex_type == 1 {
-        unsafe { core::ptr::copy_nonoverlapping(vertices as *const Dx7StdColorVertex, buffer, vertex_count as usize) };
-    } else {
-        unsafe { white_copy(vertices as *const Dx7Vertex, vertex_count, buffer) };
+    let len = vertex_count as usize;
+    if len > 0 {
+        // SAFETY: locked VB holds `vertex_count` vertices at `vb_position`; `vertices` holds `vertex_count` elements
+        let buffer = unsafe { core::slice::from_raw_parts_mut(locked.add(h.vb_position() as usize), len) };
+        if vertex_type == 1 {
+            let src = unsafe { core::slice::from_raw_parts(vertices as *const Dx7StdColorVertex, len) };
+            buffer.copy_from_slice(src);
+        } else {
+            let src = unsafe { core::slice::from_raw_parts(vertices as *const Dx7Vertex, len) };
+            white_copy(src, buffer);
+        }
     }
     let result = h.unlock_vb();
     let start = h.vb_position();
@@ -320,9 +322,19 @@ pub fn draw_model_hierarchy(
             };
             h.set_material(&d3d);
             let locked = h.lock_vb(material.vertex_length);
-            let buffer = unsafe { locked.add(h.vb_position() as usize) };
+            let buffer = if material.vertex_length == 0 {
+                &mut [][..]
+            } else {
+                // SAFETY: locked VB holds `material.vertex_length` vertices at `vb_position`
+                unsafe {
+                    core::slice::from_raw_parts_mut(
+                        locked.add(h.vb_position() as usize),
+                        material.vertex_length as usize,
+                    )
+                }
+            };
             copy_material_vertices(h, model, &info, material.vertex_start, material.vertex_length, buffer);
-            unsafe { run_tracks(buffer, material.vertex_length) };
+            run_tracks(buffer);
             result = h.unlock_vb();
             let start = h.vb_position();
             let first_index = unsafe { indices.add(material.polygon_start as usize * 3) };
@@ -370,7 +382,8 @@ pub fn draw_3d_line(
         count = 0x4b1;
     }
     let locked = h.lock_vb(vertex_count);
-    let mut out = unsafe { locked.add(h.vb_position() as usize) };
+    // SAFETY: locked VB holds `vertex_count` vertices at `vb_position`
+    let out = unsafe { core::slice::from_raw_parts_mut(locked.add(h.vb_position() as usize), vertex_count as usize) };
     let mut tv = v;
     let line_vertex = |p: [f32; 3], tv: f32| Dx7StdColorVertex {
         x: p[0],
@@ -385,16 +398,10 @@ pub fn draw_3d_line(
     };
     for i in 1..count as usize {
         let first = apply_point(&viewport.camera_inverse, [points[i - 1][0], points[i - 1][1], points[i - 1][2]]);
-        unsafe {
-            *out = line_vertex(first, tv);
-            out = out.add(1);
-        }
+        out[(i - 1) * 2] = line_vertex(first, tv);
         tv += points[i - 1][3];
         let second = apply_point(&viewport.camera_inverse, [points[i][0], points[i][1], points[i][2]]);
-        unsafe {
-            *out = line_vertex(second, tv);
-            out = out.add(1);
-        }
+        out[(i - 1) * 2 + 1] = line_vertex(second, tv);
         if tv <= -1.0 {
             tv = um_ceil(tv) as f32 - tv;
         } else if tv > 1.0 {
@@ -760,10 +767,10 @@ mod tests {
         let mut v = [cv(1.0)];
         v[0].tu = 3.5;
         set_track_turn(0.4);
-        unsafe { run_tracks(v.as_mut_ptr(), 1) };
+        run_tracks(&mut v);
         assert_eq!(v[0].tu, 3.5);
         v[0].tu = 108.5;
-        unsafe { run_tracks(v.as_mut_ptr(), 1) };
+        run_tracks(&mut v);
         set_track_turn(0.0);
         assert!((v[0].tu - (0.5 + 0.2 / 256.0)).abs() < 1e-4);
     }

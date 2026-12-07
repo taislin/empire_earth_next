@@ -27,6 +27,38 @@ pub struct DbUnitSet {
 
 const _: () = assert!(std::mem::size_of::<DbUnitSet>() == 184);
 
+impl Default for DbUnitSet {
+    fn default() -> Self {
+        Self {
+            mName: [0; 0x68],
+            mID: 0,
+            mFamilies: [0; 8],
+            mUnitTypes: [0; 8],
+            mIncludedSet: 0,
+            mExcludedSet: 0,
+            mShowInEditor: 0,
+        }
+    }
+}
+
+impl DbUnitSet {
+    fn from_le_bytes(bytes: &[u8]) -> Self {
+        let u32_at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
+        let i32_at = |o: usize| i32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
+        let mut r = Self::default();
+        r.mName.copy_from_slice(&bytes[0..0x68]);
+        r.mID = i32_at(0x68);
+        for i in 0..8 {
+            r.mFamilies[i] = u32_at(0x6c + i * 4);
+            r.mUnitTypes[i] = i32_at(0x8c + i * 4);
+        }
+        r.mIncludedSet = i32_at(0xac);
+        r.mExcludedSet = i32_at(0xb0);
+        r.mShowInEditor = bytes[0xb4];
+        r
+    }
+}
+
 /// A unit set.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EeUnitSet {
@@ -128,13 +160,12 @@ fn write() -> std::sync::RwLockWriteGuard<'static, Table> {
     TABLE.write().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The family of unit type `t`'s class (`gUnitClassTable[t]->mFamily`), through the world views.
+/// The family of unit type `t`'s class (`gUnitClassTable[t]->mFamily`).
 #[cfg(not(test))]
 fn family_of(t: u32) -> Option<u32> {
-    use crate::world::view::{ClassView, WorldRead};
-    // SAFETY: the unit classes are the database's, live while the sets are asked
-    let token = unsafe { WorldRead::begin() };
-    ClassView::by_index(&token, t as usize).map(|c| c.family() as u32)
+    crate::world::game_hooks::with_world(|w| {
+        u16::try_from(t).ok().and_then(|i| w.class(crate::ids::ClassId::new(i))).map(|c| c.fields.mFamily as u32)
+    })
 }
 
 #[cfg(test)]
@@ -146,10 +177,7 @@ fn family_of(t: u32) -> Option<u32> {
 /// `EEUnitClassCount()` (`gUnitClassTable.size()`).
 #[cfg(not(test))]
 fn class_count() -> u32 {
-    use crate::world::view::{ClassView, WorldRead};
-    // SAFETY: as in `family_of`
-    let token = unsafe { WorldRead::begin() };
-    ClassView::count(&token) as u32
+    crate::world::unit_class::class_table_len() as u32
 }
 
 #[cfg(test)]
@@ -169,16 +197,11 @@ pub fn ee_unit_sets_clear() {
     t.links.clear();
 }
 
-/// The next record's set (an empty slot for an unused record), appended; linked by [`ee_unit_sets_link`].
-/// `bytes` is a whole record (a shorter slice panics).
-pub fn load_record(bytes: &[u8]) {
-    assert!(bytes.len() >= std::mem::size_of::<DbUnitSet>(), "a dbunitset record");
-    // SAFETY: a whole record's bytes (checked above); the record is plain integers and bytes, any bits valid
-    let r: DbUnitSet = unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast::<DbUnitSet>()) };
+fn load_db_record(r: &DbUnitSet) {
     let families = crate::combat::damage_table::ee_combat_damage_table_rows();
     let mut t = write();
     if r.mID > 0 {
-        let mut set = EeUnitSet::from_record(&r, families);
+        let mut set = EeUnitSet::from_record(r, families);
         set.index = t.sets.len();
         t.sets.push(Some(Box::new(set)));
         t.links.push((r.mIncludedSet, r.mExcludedSet));
@@ -186,6 +209,14 @@ pub fn load_record(bytes: &[u8]) {
         t.sets.push(None);
         t.links.push((0, 0));
     }
+}
+
+/// The next record's set (an empty slot for an unused record), appended; linked by [`ee_unit_sets_link`].
+/// `bytes` is a whole record (a shorter slice panics).
+pub fn load_record(bytes: &[u8]) {
+    assert!(bytes.len() >= std::mem::size_of::<DbUnitSet>(), "a dbunitset record");
+    let r = DbUnitSet::from_le_bytes(bytes);
+    load_db_record(&r);
 }
 
 /// `Load`'s end: the sets' included and excluded sets.
@@ -208,24 +239,10 @@ pub fn ee_unit_sets_get(index: usize) -> *const EeUnitSet {
     }
 }
 
-/// The index of `set` (one of the table's).
-///
-/// # Safety
-/// `set` is a live set of the table.
-unsafe fn index_of(set: *const EeUnitSet) -> usize {
-    // SAFETY: the caller's contract
-    unsafe { (*set).index }
-}
-
 /// `EEUnitSet::Contains(type)`.
-///
-/// # Safety
-/// `set` is one of [`ee_unit_sets_get`]'s, the table not cleared since.
-pub unsafe fn ee_unit_set_contains(set: *const EeUnitSet, unit_type: u32) -> bool {
+pub fn ee_unit_set_contains(set: &EeUnitSet, unit_type: u32) -> bool {
     let t = read();
-    // SAFETY: the caller's contract
-    let i = unsafe { index_of(set) };
-    contains(&t.sets, i, unit_type, &family_of)
+    contains(&t.sets, set.index, unit_type, &family_of)
 }
 
 /// `EEUnitSetManager::Contains(type, set)`: false for no set at `index`.
@@ -243,12 +260,8 @@ fn next_type(index: usize, after: u32) -> u32 {
 }
 
 /// `ForEach`'s walk: the first unit type above `after` the set holds, 0 when none.
-///
-/// # Safety
-/// As [`ee_unit_set_contains`].
-pub unsafe fn ee_unit_set_next(set: *const EeUnitSet, after: u32) -> u32 {
-    // SAFETY: the caller's contract
-    next_type(unsafe { index_of(set) }, after)
+pub fn ee_unit_set_next(set: &EeUnitSet, after: u32) -> u32 {
+    next_type(set.index, after)
 }
 
 /// `EEUnitSetManager::ForEach(index, functor)`'s walk (units round 12; was the C++ loop): set `index`'s unit types
@@ -274,14 +287,10 @@ mod tests {
     use super::*;
 
     fn record(id: i32, families: &[u32], types: &[i32], inc: i32, exc: i32) -> DbUnitSet {
-        // SAFETY: a plain record
-        let mut r: DbUnitSet = unsafe { std::mem::zeroed() };
-        r.mID = id;
+        let mut r = DbUnitSet { mID: id, mIncludedSet: inc, mExcludedSet: exc, ..DbUnitSet::default() };
         r.mName[..3].copy_from_slice(b"set");
         r.mFamilies[..families.len()].copy_from_slice(families);
         r.mUnitTypes[..types.len()].copy_from_slice(types);
-        r.mIncludedSet = inc;
-        r.mExcludedSet = exc;
         r
     }
 
@@ -318,10 +327,7 @@ mod tests {
         // (the only test of the table)
         ee_unit_sets_clear();
         for r in [record(1, &[], &[12, 14], 0, 0), record(0, &[], &[], 0, 0), record(3, &[], &[13], 0, 0)] {
-            // SAFETY: the record's own bytes
-            load_record(unsafe {
-                std::slice::from_raw_parts(std::ptr::from_ref(&r).cast::<u8>(), std::mem::size_of::<DbUnitSet>())
-            });
+            load_db_record(&r);
         }
         ee_unit_sets_link();
         assert_eq!(ee_unit_sets_count(), 3);
@@ -329,11 +335,12 @@ mod tests {
         let s = ee_unit_sets_get(0);
         // SAFETY: a set of the table
         unsafe {
+            let s = &*s;
             assert!(ee_unit_set_contains(s, 12) && !ee_unit_set_contains(s, 13));
             assert_eq!(ee_unit_set_next(s, 0), 12);
             assert_eq!(ee_unit_set_next(s, 12), 14);
             assert_eq!(ee_unit_set_next(s, 14), 0);
-            assert_eq!((*s).name, b"set\0");
+            assert_eq!(s.name, b"set\0");
         }
         // the walks: every type in order; an unused slot or no set has none
         assert_eq!(unit_types(0).collect::<Vec<_>>(), [12, 14]);

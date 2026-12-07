@@ -27,7 +27,14 @@ jpeg-encoder = "0.7.1"
 log = "0.4"
 parking_lot = "0.12"
 raw-window-handle = "0.6"
-wgpu = { git = "https://github.com/gfx-rs/wgpu", tag = "v24.0.3", default-features = false, features = ["wgsl", "dx12", "metal", "counters"] }
+wgpu = { version = "27.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12", "metal", "counters"] }
+
+# the backends wgpu 24 turned on by target and wgpu 27 leaves to features: Vulkan on Windows and Linux (Windows
+# falls back to it without DX12), GLES on Linux
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "27.0.1", default-features = false, features = ["vulkan"] }
+[target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]
+wgpu = { version = "27.0.1", default-features = false, features = ["vulkan", "gles"] }
 
 [dev-dependencies]
 naga = { workspace = true, features = ["wgsl-in"] }

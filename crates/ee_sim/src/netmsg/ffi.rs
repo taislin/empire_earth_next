@@ -38,9 +38,13 @@ fn class(id: u32) -> &'static MsgClass {
     }
 }
 
-/// A players' inputs slot's list. Safety: `data` points to `count` slots, each with `size` bytes at its `data`
-/// (or a NULL `data` when `with_bytes` is false).
-unsafe fn input_list<'a>(slot: &EeNetMsgSlot, with_bytes: bool) -> Vec<Input<'a>> {
+/// A players' inputs slot's list (if the class has one). Safety: `data` points to `count` slots, each with `size`
+/// bytes at its `data` (or a NULL `data` when `with_bytes` is false).
+unsafe fn input_list<'a>(c: &MsgClass, slots: &[EeNetMsgSlot], with_bytes: bool) -> Vec<Input<'a>> {
+    let Some(i) = c.fields.iter().position(|f| f.kind == Kind::Inputs) else {
+        return Vec::new();
+    };
+    let slot = &slots[HEADER_SIZE + i];
     if slot.count == 0 {
         return Vec::new();
     }
@@ -56,14 +60,6 @@ unsafe fn input_list<'a>(slot: &EeNetMsgSlot, with_bytes: bool) -> Vec<Input<'a>
             },
         })
         .collect()
-}
-
-/// The inputs of a class's inputs slot, if it has one.
-unsafe fn class_inputs<'a>(c: &MsgClass, slots: &[EeNetMsgSlot], with_bytes: bool) -> Vec<Input<'a>> {
-    match c.fields.iter().position(|f| f.kind == Kind::Inputs) {
-        Some(i) => input_list(&slots[HEADER_SIZE + i], with_bytes),
-        None => Vec::new(),
-    }
 }
 
 /// The slots as values (`inputs`: the inputs slot's list, from `class_inputs`). Safety: every slot's `data` holds
@@ -119,7 +115,7 @@ pub unsafe fn ee_netmsg_export_size(class_id: u32, slots: *const EeNetMsgSlot, c
     let c = class(class_id);
     check_arity(c, count);
     let slots = std::slice::from_raw_parts(slots, count);
-    let inputs = class_inputs(c, slots, false);
+    let inputs = input_list(c, slots, false);
     match codec::encoded_size(c, &values(c, slots, &inputs)) {
         Ok(n) => n as u32,
         Err(e) => panic!("ee_netmsg: {}: {:?}", c.name, e),
@@ -149,7 +145,7 @@ pub unsafe fn ee_netmsg_export(
         *h = *s.data;
     }
     let out = std::slice::from_raw_parts_mut(out, out_size);
-    let inputs = class_inputs(c, slots, true);
+    let inputs = input_list(c, slots, true);
     match codec::encode(c, header, &values(c, slots, &inputs), out) {
         Ok(n) => n as u32,
         Err(e) => panic!("ee_netmsg: {}: {:?}", c.name, e),
@@ -261,44 +257,30 @@ pub fn ee_netmsg_message_kind(message_type: u8) -> u8 {
     }
 }
 
-/// Builds one nested input from the bytes at `data`: its `ExportSize`, or 0 when no message has its type.
-pub type EeNetMsgBuildInput = unsafe extern "C" fn(context: *mut std::ffi::c_void, data: *const u8) -> u32;
-
 /// `NEMPlayerInput::ImportMessage`: reads the count byte at `data` and has `build` make each input in turn
 /// (`codec::walk_inputs`); returns the offset after the last input built.
 ///
 /// # Safety
-/// `data` holds a received inputs list; `build` is safe to call with `context` and a pointer into it.
-pub unsafe fn ee_netmsg_inputs_import(
-    data: *const u8,
-    build: EeNetMsgBuildInput,
-    context: *mut std::ffi::c_void,
-) -> u32 {
-    codec::walk_inputs(*data, |at| match build(context, data.add(at)) {
+/// `data` holds a received inputs list; `build` is safe to call with a pointer into it.
+pub unsafe fn ee_netmsg_inputs_import(data: *const u8, mut build: impl FnMut(*const u8) -> u32) -> u32 {
+    codec::walk_inputs(*data, |at| match build(data.add(at)) {
         0 => None,
         n => Some(n as usize),
     }) as u32
 }
 
-/// `CompressUnits`: packs `count` ids for `owner` into `out` (256 bytes); returns the byte count.
-///
-/// # Safety
-/// `ids` holds `count` values; `out` 256 bytes.
-pub unsafe fn ee_netmsg_compress_units(ids: *const u32, count: usize, owner: u32, out: *mut u8) -> u8 {
-    let ids = if count == 0 { &[][..] } else { std::slice::from_raw_parts(ids, count) };
-    units::compress(ids, owner, &mut *out.cast::<[u8; 256]>())
+/// `CompressUnits`: packs `ids` for `owner` into `out` (256 bytes); returns the byte count.
+pub fn ee_netmsg_compress_units(ids: &[u32], owner: u32, out: &mut [u8; 256]) -> u8 {
+    units::compress(ids, owner, out)
 }
 
-/// `DecompressUnits`: the ids of a buffer (256 bytes, `size` of them used) into `out` (room for `capacity`, at least
-/// `units::MAX_BUFFER`); returns how many.
-///
-/// # Safety
-/// `buffer` holds 256 bytes; `out` `capacity` values.
-pub unsafe fn ee_netmsg_decompress_units(buffer: *const u8, size: u8, out: *mut i32, capacity: usize) -> usize {
+/// `DecompressUnits`: the ids of a buffer (256 bytes, `size` of them used) into `out` (at most `out.len()`); returns
+/// the total decoded count.
+pub fn ee_netmsg_decompress_units(buffer: &[u8; 256], size: u8, out: &mut [i32]) -> usize {
     let mut ids = Vec::new();
-    units::decompress(&*buffer.cast::<[u8; 256]>(), size, &mut ids);
-    let n = ids.len().min(capacity);
-    std::ptr::copy_nonoverlapping(ids.as_ptr(), out, n);
+    units::decompress(buffer, size, &mut ids);
+    let n = ids.len().min(out.len());
+    out[..n].copy_from_slice(&ids[..n]);
     ids.len()
 }
 
@@ -313,6 +295,17 @@ mod tests {
             size: std::mem::size_of::<T>() as u32,
             count: 0,
             offset: 0,
+        }
+    }
+
+    fn round_trip_slots(c: u32, slots: &[EeNetMsgSlot], back: &mut [EeNetMsgSlot]) -> Vec<u8> {
+        // SAFETY: callers pass live local slot arrays matching class `c`
+        unsafe {
+            let n = ee_netmsg_export_size(c, slots.as_ptr(), slots.len()) as usize;
+            let mut out = vec![0u8; n];
+            assert_eq!(ee_netmsg_export(c, slots.as_ptr(), slots.len(), out.as_mut_ptr(), n) as usize, n);
+            ee_netmsg_import(c, out.as_ptr(), back.as_mut_ptr(), back.len());
+            out
         }
     }
 
@@ -333,11 +326,6 @@ mod tests {
             slot(&mut queued),
             slot(&mut convert),
         ];
-        let n = unsafe { ee_netmsg_export_size(c, slots.as_ptr(), slots.len()) };
-        assert_eq!(n, 11);
-        let mut out = [0u8; 11];
-        assert_eq!(unsafe { ee_netmsg_export(c, slots.as_ptr(), slots.len(), out.as_mut_ptr(), 11) }, 11);
-        assert_eq!(out, [0, 0x4c, 0xff, 1, 9, 0xf9, 0xff, 0xff, 0xff, 1, 0]);
         let (mut r2, mut t2, mut f2, mut o2) = (5u8, 5u8, 5u8, 5u8);
         let (mut sel2, mut target2, mut queued2, mut convert2) = (0u8, 0i32, 0u8, 9u8);
         let mut slots2 = [
@@ -350,7 +338,8 @@ mod tests {
             slot(&mut queued2),
             slot(&mut convert2),
         ];
-        unsafe { ee_netmsg_import(c, out.as_ptr(), slots2.as_mut_ptr(), slots2.len()) };
+        let out = round_trip_slots(c, &slots, &mut slots2);
+        assert_eq!(out, [0, 0x4c, 0xff, 1, 9, 0xf9, 0xff, 0xff, 0xff, 1, 0]);
         assert_eq!((r2, t2, f2, o2, sel2, target2, queued2, convert2), (0, 0x4c, 0xff, 1, 9, -7, 1, 0));
     }
 
@@ -369,15 +358,12 @@ mod tests {
             slot(&mut player),
             EeNetMsgSlot { data: text.as_ptr().cast_mut(), size: 2, count: 0, offset: 0 },
         ];
-        let n = unsafe { ee_netmsg_export_size(c, slots.as_ptr(), slots.len()) } as usize;
-        assert_eq!(n, 6 + 2 + 6);
-        let mut out = vec![0u8; n];
-        unsafe { ee_netmsg_export(c, slots.as_ptr(), slots.len(), out.as_mut_ptr(), n) };
         let mut back = slots;
         let (mut sel2, mut player2) = (0u8, 0u8);
         back[4] = slot(&mut sel2);
         back[5] = slot(&mut player2);
-        unsafe { ee_netmsg_import(c, out.as_ptr(), back.as_mut_ptr(), back.len()) };
+        let out = round_trip_slots(c, &slots, &mut back);
+        assert_eq!(out.len(), 6 + 2 + 6);
         assert_eq!((sel2, player2, back[6].offset, back[6].count), (1, 2, 6, 4));
         assert_eq!(&out[10..12], b"hi");
     }
@@ -399,7 +385,7 @@ mod tests {
         use crate::netmsg::engine::EE_NETMSG_NE_COMMUNICATIONS_TICK as TICK;
         let mut h = [0u8, 0x26, 0xff, 3];
         let hs = h.as_mut_ptr();
-        let header = |i: usize| EeNetMsgSlot { data: unsafe { hs.add(i) }, size: 1, count: 0, offset: 0 };
+        let header = |i: usize| EeNetMsgSlot { data: hs.wrapping_add(i), size: 1, count: 0, offset: 0 };
         let (mut ct, mut perform, mut rate, mut sum, mut dump) = (0x1234u32, 2u8, 8u8, 1u8, 0u8);
         let a = [0u8, 0x3a, 1, 2];
         let b = [0u8, 0x41, 1, 2, 5];
@@ -419,14 +405,6 @@ mod tests {
             slot(&mut dump),
             EeNetMsgSlot { data: parts.as_ptr().cast::<u8>().cast_mut(), size: 0, count: 2, offset: 0 },
         ];
-        let n = unsafe { ee_netmsg_export_size(TICK, slots.as_ptr(), slots.len()) } as usize;
-        assert_eq!(n, 12 + 1 + 9);
-        let mut out = vec![0u8; n];
-        assert_eq!(unsafe { ee_netmsg_export(TICK, slots.as_ptr(), slots.len(), out.as_mut_ptr(), n) } as usize, n);
-        assert_eq!(&out[..13], &[0, 0x26, 0xff, 3, 0x34, 0x12, 0, 0, 2, 8, 1, 0, 2]);
-        assert_eq!(&out[13..], &[0, 0x3a, 1, 2, 0, 0x41, 1, 2, 5]);
-
-        // back: the fixed members, then where the inputs are
         let mut back = slots;
         let (mut ct2, mut perform2, mut rate2, mut sum2, mut dump2) = (0u32, 0u8, 0u8, 0u8, 9u8);
         back[4] = slot(&mut ct2);
@@ -434,22 +412,30 @@ mod tests {
         back[6] = slot(&mut rate2);
         back[7] = slot(&mut sum2);
         back[8] = slot(&mut dump2);
-        unsafe { ee_netmsg_import(TICK, out.as_ptr(), back.as_mut_ptr(), back.len()) };
+
+        let mut seen: Vec<u8> = Vec::new();
+        // SAFETY: local buffers and callback live for the round trip
+        let (out, end) = unsafe {
+            let n = ee_netmsg_export_size(TICK, slots.as_ptr(), slots.len()) as usize;
+            assert_eq!(n, 12 + 1 + 9);
+            let mut out = vec![0u8; n];
+            assert_eq!(ee_netmsg_export(TICK, slots.as_ptr(), slots.len(), out.as_mut_ptr(), n) as usize, n);
+            ee_netmsg_import(TICK, out.as_ptr(), back.as_mut_ptr(), back.len());
+            let end = ee_netmsg_inputs_import(out.as_ptr().add(12), |data| {
+                let kind = *data.add(1);
+                seen.push(kind);
+                match kind {
+                    0x3a => 4,
+                    0x41 => 5,
+                    _ => 0,
+                }
+            });
+            (out, end)
+        };
+        assert_eq!(&out[..13], &[0, 0x26, 0xff, 3, 0x34, 0x12, 0, 0, 2, 8, 1, 0, 2]);
+        assert_eq!(&out[13..], &[0, 0x3a, 1, 2, 0, 0x41, 1, 2, 5]);
         assert_eq!((ct2, perform2, rate2, sum2, dump2), (0x1234, 2, 8, 1, 0));
         assert_eq!((back[9].offset, back[9].count), (12, 2));
-
-        // the walk over a C callback: sizes by type; an unknown type builds nothing
-        unsafe extern "C" fn build(context: *mut std::ffi::c_void, data: *const u8) -> u32 {
-            let seen = &mut *context.cast::<Vec<u8>>();
-            seen.push(*data.add(1));
-            match *data.add(1) {
-                0x3a => 4,
-                0x41 => 5,
-                _ => 0,
-            }
-        }
-        let mut seen: Vec<u8> = Vec::new();
-        let end = unsafe { ee_netmsg_inputs_import(out.as_ptr().add(12), build, std::ptr::from_mut(&mut seen).cast()) };
         assert_eq!((end, seen.as_slice()), (10, &[0x3a, 0x41][..]));
     }
 
@@ -501,12 +487,12 @@ mod tests {
     fn units_through_the_abi() {
         let ids = [1u32, 0x205];
         let mut buf = [0u8; 256];
-        let n = unsafe { ee_netmsg_compress_units(ids.as_ptr(), 2, 4, buf.as_mut_ptr()) };
-        assert_eq!(&buf[..n as usize], &[4, 1, 1, 0x41, 2, 5]);
         let mut out = [0i32; units::MAX_BUFFER];
-        let k = unsafe { ee_netmsg_decompress_units(buf.as_ptr(), n, out.as_mut_ptr(), out.len()) };
+        let n = ee_netmsg_compress_units(&ids, 4, &mut buf);
+        assert_eq!(&buf[..n as usize], &[4, 1, 1, 0x41, 2, 5]);
+        let k = ee_netmsg_decompress_units(&buf, n, &mut out);
         assert_eq!(&out[..k], &[0x0400_0001, 0x0400_0205]);
-        assert_eq!(unsafe { ee_netmsg_compress_units(std::ptr::null(), 0, 0, buf.as_mut_ptr()) }, 2);
+        assert_eq!(ee_netmsg_compress_units(&[], 0, &mut buf), 2);
     }
 
     #[test]
@@ -516,7 +502,7 @@ mod tests {
         let c = &CLASSES[classes::EE_NETMSG_ATTACK_UNIT as usize];
         let (mut h, mut sel, mut target, mut q, mut v) = ([0u8; 4], 0u8, 0u16, 0u8, 0u8);
         let hs = h.as_mut_ptr();
-        let header = |i: usize| EeNetMsgSlot { data: unsafe { hs.add(i) }, size: 1, count: 0, offset: 0 };
+        let header = |i: usize| EeNetMsgSlot { data: hs.wrapping_add(i), size: 1, count: 0, offset: 0 };
         let slots =
             [header(0), header(1), header(2), header(3), slot(&mut sel), slot(&mut target), slot(&mut q), slot(&mut v)];
         unsafe { values(c, &slots, &[]) };

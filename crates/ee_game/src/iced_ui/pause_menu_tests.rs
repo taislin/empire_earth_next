@@ -1,0 +1,270 @@
+//! Unit tests (Levels 1–3) for the iced in-game pause/options menu (form 28, `in_game_options_form`).
+
+use super::*;
+use iced_core::{Point, Rectangle, Settings, Theme};
+use iced_test::simulator::Simulator;
+
+type Cpu = iced_tiny_skia::Renderer;
+
+const SIZE: Size = Size::new(1024.0, 768.0);
+
+const LABELS: [&str; 11] = [
+    "Return to Game",
+    "Resign",
+    "Pause",
+    "Restart Game",
+    "Previous Messages",
+    "Play Saved Game",
+    "Play Scenario",
+    "Save Game",
+    "Game Briefing",
+    "Game Settings",
+    "Exit Empire Earth",
+];
+
+#[derive(Default)]
+struct FakeOptionsHost {
+    user_paused: bool,
+    is_server: bool,
+    multiplayer: bool,
+    in_editor: bool,
+    hide_resign: bool,
+}
+
+impl OptionsHost for FakeOptionsHost {
+    fn call(&mut self, op: u32, _a: u32, _b: u32, _c: u32) -> u32 {
+        match op {
+            EE_SCREENS_GAME_GO_USER_PAUSED => self.user_paused as u32,
+            EE_SCREENS_GAME_IS_SERVER => self.is_server as u32,
+            EE_SCREENS_GAME_MULTIPLAYER_SESSION => self.multiplayer as u32,
+            EE_SCREENS_GAME_IN_EDITOR => self.in_editor as u32,
+            EE_SCREENS_GAME_GO_HIDE_RESIGN => self.hide_resign as u32,
+            _ => 0,
+        }
+    }
+
+    fn put_text(&mut self, _which: u32, _arg: u32, _text: &[u8]) {}
+
+    fn string(&mut self, id: u32) -> Vec<u8> {
+        format!("S{id}").into_bytes()
+    }
+}
+
+fn texts_sp() -> Texts {
+    let mut visible = BUTTONS.map(|b| b.default_visible);
+    visible[7] = true; // host/server in SP
+    Texts {
+        labels: LABELS.iter().map(|s| (*s).to_string()).collect(),
+        helps: (0..11).map(|n| format!("Pause Help {n}")).collect(),
+        visible,
+        in_editor: false,
+        user_paused: false,
+    }
+}
+
+fn screen_sp() -> PauseMenu {
+    theme::load_test_fonts();
+    PauseMenu::new(Assets::synthetic(), texts_sp())
+}
+
+fn simulator(s: &PauseMenu) -> Simulator<'_, Message, Theme, Cpu> {
+    Simulator::with_size(Settings::default(), SIZE, s.view::<Cpu>(SIZE))
+}
+
+// ---- Level 1: Logic
+
+#[test]
+fn press_emits_screen_event_and_hover_tracks_help() {
+    let mut s = screen_sp();
+    for b in &BUTTONS {
+        assert_eq!(s.update(Message::Press(b.event)), Some(b.event));
+    }
+    assert_eq!(s.help, None);
+    assert_eq!(s.update(Message::Hover(0, true)), None);
+    assert_eq!(s.help, Some(0));
+    s.update(Message::Hover(1, false));
+    assert_eq!(s.help, Some(0));
+    s.update(Message::Hover(0, false));
+    assert_eq!(s.help, None);
+}
+
+#[test]
+fn set_texts_clears_hover_and_updates_mode() {
+    let mut s = screen_sp();
+    s.update(Message::Hover(2, true));
+    let mut t = texts_sp();
+    t.in_editor = true;
+    t.labels[10] = "Return to Editor".into();
+    s.set_texts(t);
+    assert_eq!(s.help, None);
+    assert_eq!(s.event_for_button(10), EE_SCREENS_GO_RETURN_TO_EDITOR);
+}
+
+#[test]
+fn texts_read_single_player_host() {
+    let mut host = FakeOptionsHost { is_server: true, ..Default::default() };
+    let t = Texts::read(&mut host);
+    assert_eq!(t.labels[0], "S7129");
+    assert_eq!(t.labels[2], "S7131");
+    assert_eq!(t.labels[10], "S7134");
+    assert_eq!(t.helps[10], "S8549");
+    assert!(t.visible[0] && t.visible[1] && t.visible[2] && t.visible[3]);
+    assert!(!t.visible[4] && !t.visible[8]);
+    assert!(t.visible[5] && t.visible[6] && t.visible[7] && t.visible[9] && t.visible[10]);
+}
+
+#[test]
+fn texts_read_paused_multiplayer_client_and_editor() {
+    let mut mp_client = FakeOptionsHost { user_paused: true, multiplayer: true, ..Default::default() };
+    let t = Texts::read(&mut mp_client);
+    assert!(t.user_paused);
+    assert_eq!(t.labels[2], "S30666"); // Unpause
+    assert!(!t.visible[3] && !t.visible[5] && !t.visible[6]); // SP-only buttons hidden
+    assert!(!t.visible[7]); // Save hidden for non-server
+
+    let mut editor = FakeOptionsHost { is_server: true, in_editor: true, hide_resign: true, ..Default::default() };
+    let te = Texts::read(&mut editor);
+    assert!(te.in_editor);
+    assert!(!te.visible[1]); // Resign hidden
+    assert_eq!(te.labels[10], "S31257"); // Return to Editor
+    assert_eq!(te.helps[10], "S10046");
+}
+
+#[test]
+fn button_rects_scale_proportionally() {
+    let r1 = button_rect(&BUTTONS[0], Size::new(800.0, 600.0));
+    let r2 = button_rect(&BUTTONS[0], Size::new(1600.0, 1200.0));
+    assert!((r2.x - r1.x * 2.0).abs() < 1e-3);
+    assert!((r2.y - r1.y * 2.0).abs() < 1e-3);
+    assert!((r2.width - r1.width * 2.0).abs() < 1e-3);
+    assert!((r2.height - r1.height * 2.0).abs() < 1e-3);
+    assert_eq!(
+        button_rect(&BUTTONS[10], SIZE),
+        Rectangle {
+            x: 0.3755 * 1024.0,
+            y: 0.1018 * 768.0,
+            width: (0.6245 - 0.3755) * 1024.0,
+            height: (0.1469 - 0.1018) * 768.0
+        }
+    );
+}
+
+// ---- Level 2: Interaction
+
+#[test]
+fn every_visible_button_clicks_to_its_event() {
+    let s = screen_sp();
+    for (n, b) in BUTTONS.iter().enumerate() {
+        if !s.texts.visible[n] {
+            continue;
+        }
+        let label = LABELS[n];
+        let mut ui = simulator(&s);
+        ui.click(label).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+        let presses: Vec<u32> =
+            ui.into_messages().filter_map(|m| if let Message::Press(e) = m { Some(e) } else { None }).collect();
+        assert_eq!(presses, vec![b.event], "{label}");
+    }
+}
+
+#[test]
+fn editor_mode_exit_button_clicks_return_to_editor() {
+    let mut t = texts_sp();
+    t.in_editor = true;
+    t.labels[10] = "Return to Editor".into();
+    theme::load_test_fonts();
+    let s = PauseMenu::new(Assets::synthetic(), t);
+    let mut ui = simulator(&s);
+    ui.click("Return to Editor").expect("Return to Editor button");
+    let presses: Vec<u32> =
+        ui.into_messages().filter_map(|m| if let Message::Press(e) = m { Some(e) } else { None }).collect();
+    assert_eq!(presses, vec![EE_SCREENS_GO_RETURN_TO_EDITOR]);
+}
+
+#[test]
+fn hovering_button_shows_tooltip() {
+    let mut s = screen_sp();
+    let centre = button_rect(&BUTTONS[0], SIZE).center();
+    let messages: Vec<Message> = {
+        let mut ui = simulator(&s);
+        ui.point_at(centre);
+        ui.simulate([iced_core::Event::Mouse(iced_core::mouse::Event::CursorMoved { position: centre })]);
+        ui.into_messages().collect()
+    };
+    for msg in messages {
+        s.update(msg);
+    }
+    let mut ui = simulator(&s);
+    ui.find("Pause Help 0").expect("tooltip for Return to Game");
+    assert!(ui.find("Pause Help 1").is_err());
+}
+
+#[test]
+fn fixture_probe_lists_visible_buttons_in_control_order() {
+    let s = screen_sp();
+    let mut renderer = Cpu::new(iced_core::Font::DEFAULT, iced_core::Pixels(16.0));
+    let found = ee_iced::probe::probe(s.view::<Cpu>(SIZE), SIZE, &mut renderer);
+    let keys: Vec<&str> = found.iter().map(|p| p.key).collect();
+    assert_eq!(
+        keys,
+        [
+            "return_to_game",
+            "resign",
+            "pause_unpause",
+            "restart_game",
+            "play_saved_game",
+            "play_scenario",
+            "save_game",
+            "game_settings",
+            "exit_game",
+        ]
+    );
+    let visible_defs: Vec<&ButtonDef> =
+        BUTTONS.iter().enumerate().filter(|(n, _)| s.texts.visible[*n]).map(|(_, b)| b).collect();
+    for (p, b) in found.iter().zip(visible_defs) {
+        assert_eq!(p.bounds, button_rect(b, SIZE), "{}", p.key);
+    }
+}
+
+// ---- Level 3: Pixels
+
+fn check(ui: &mut Simulator<'_, Message, Theme, Cpu>, name: &str) -> String {
+    let path = format!("{}/snapshots/{name}", env!("CARGO_MANIFEST_DIR"));
+    let snapshot = ui.snapshot(&Theme::Dark).expect("a snapshot");
+    assert!(
+        snapshot.matches_hash(&path).expect("the golden"),
+        "{name}: the pixels changed (snapshots/{name}-tiny-skia.sha256)"
+    );
+    std::fs::read_to_string(format!("{path}-tiny-skia.sha256")).expect("the golden")
+}
+
+#[test]
+fn pixels_plain_hovered_and_multiplayer() {
+    let mut s = screen_sp();
+    let plain = {
+        let mut ui = simulator(&s);
+        check(&mut ui, "pause_menu_plain")
+    };
+
+    let centre: Point = button_rect(&BUTTONS[0], SIZE).center();
+    s.update(Message::Hover(0, true));
+    let hovered = {
+        let mut ui = simulator(&s);
+        ui.point_at(centre);
+        ui.simulate([iced_core::Event::Mouse(iced_core::mouse::Event::CursorMoved { position: centre })]);
+        check(&mut ui, "pause_menu_hovered")
+    };
+    assert_ne!(plain, hovered);
+
+    let mut t_mp = texts_sp();
+    t_mp.visible[3] = false;
+    t_mp.visible[5] = false;
+    t_mp.visible[6] = false;
+    t_mp.visible[7] = false;
+    let s_mp = PauseMenu::new(Assets::synthetic(), t_mp);
+    let mp = {
+        let mut ui = simulator(&s_mp);
+        check(&mut ui, "pause_menu_multiplayer")
+    };
+    assert_ne!(plain, mp);
+}

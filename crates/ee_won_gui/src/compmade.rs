@@ -614,7 +614,7 @@ pub(crate) fn image_set(c: isize, image: isize, tile: Option<bool>) {
 }
 
 /// `new ImageComponent(image)` for the C++ (the grabber's debug window, a config's cursor): no reference yet.
-pub fn ee_won_image_comp_new(image: *mut c_void, tile: bool) -> *mut c_void {
+pub(crate) fn ee_won_image_comp_new(image: *mut c_void, tile: bool) -> *mut c_void {
     new_image_component(image as isize, tile) as *mut c_void
 }
 
@@ -800,7 +800,7 @@ pub(crate) fn new_text_area() -> isize {
 }
 
 /// `new TextArea` for the C++ (the page view's): no reference yet.
-pub fn ee_won_text_area_new() -> *mut c_void {
+pub(crate) fn ee_won_text_area_new() -> *mut c_void {
     new_text_area() as *mut c_void
 }
 
@@ -1343,7 +1343,7 @@ fn sub_at(k: EeWonMadeClass) -> Option<usize> {
 
 /// A Rust-made button's Rust button (`Button::mBtn`, the tail's first word of every made button class), 0 for any
 /// other component.
-pub fn button_rust(c: isize) -> isize {
+pub(crate) fn button_rust(c: isize) -> isize {
     if !is_button(class_of(c)) {
         return 0;
     }
@@ -1456,11 +1456,6 @@ pub fn sub_of(c: isize, free: EeWonSubFree) -> isize {
     }
 }
 
-/// The byte offset of the subclass object's word in a Rust-made component of `k` (0 for none).
-pub fn sub_offset(k: EeWonMadeClass) -> usize {
-    sub_at(k).map_or(0, |at| crate::records::EE_WON_COMPONENT_SIZE + 8 * at)
-}
-
 /// A shell kind's widget over a Rust-made base (`WONShellNew` of a kind whose base is not MSButtonBase, Dialog or
 /// WONButton; the C++ `WONShellComp`, `WONShellButton`, `WONShellInput`, `WONShellContainer`, `WONShellCombo`,
 /// `WONShellBar`, `WONShellScroller`, `WONShellHeader` and `WONShellTab` until R6 WON GUI round 51): the base made
@@ -1469,7 +1464,7 @@ pub fn sub_offset(k: EeWonMadeClass) -> usize {
 ///
 /// # Safety
 /// `host` answers the shells' host ops with no shell object.
-pub unsafe fn ee_won_shell_made_new(
+pub(crate) unsafe fn ee_won_shell_made_new(
     kind: crate::shell::EeWonShellKind,
     host: crate::shell::EeWonShellHostFn,
     a: isize,
@@ -1524,7 +1519,7 @@ pub enum EeWonInputSet {
 ///
 /// # Safety
 /// `c` NULL or a live component; `v` as `what` says.
-pub unsafe fn ee_won_input_made_set(c: *mut c_void, what: EeWonInputSet, v: isize) -> isize {
+pub(crate) unsafe fn ee_won_input_made_set(c: *mut c_void, what: EeWonInputSet, v: isize) -> isize {
     use EeWonInputSet as S;
     let c = c as isize;
     if class_of(c) != EeWonMadeClass::InputBox {

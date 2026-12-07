@@ -190,7 +190,7 @@ pub struct EeScenarioRoundHost {
     pub ctx: *mut c_void,
     pub fields: *mut EeScenarioManagerFields,
     pub queue: *mut EeScenarioTimedQueue,
-    pub op: unsafe extern "C" fn(ctx: *mut c_void, op: u32, a: i64, b: i64, time: f32) -> i64,
+    pub op: unsafe fn(ctx: *mut c_void, op: u32, a: i64, b: i64, time: f32) -> i64,
 }
 
 impl Round for EeScenarioRoundHost {

@@ -11,7 +11,6 @@
 use crate::netmsg::execute::ffi as decide;
 use crate::netmsg::records::{record_member, EE_NETMSG_RECORD_FIELD_NONE};
 use crate::netmsg::units;
-use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
 
 /// One world call: the message (`EEMRecord*`), two objects (a player, a group, a unit: their addresses), integers
@@ -25,8 +24,8 @@ pub struct EeNetMsgCall {
     pub f: [f32; 2],
 }
 
-/// The C++ host (EEMessage.cpp's `EENetMsgHost`).
-pub type EeNetMsgHostFn = unsafe extern "C" fn(op: u32, call: *mut EeNetMsgCall) -> i64;
+/// The host callback (was EEMessage.cpp's `EENetMsgHost`).
+pub type EeNetMsgHostFn = fn(op: u32, call: &mut EeNetMsgCall) -> i64;
 
 // ---- the host operations (a: the first object, b: the second, i/f: the values) ----
 /// the sender (`gWorld.GetPlayerBySlot` of the message's originating slot)
@@ -1711,8 +1710,7 @@ struct GameHost(EeNetMsgHostFn);
 
 impl MsgHost for GameHost {
     fn call(&mut self, op: u32, call: &mut EeNetMsgCall) -> i64 {
-        // SAFETY: the C++ host reads and writes the call for its duration
-        unsafe { (self.0)(op, call) }
+        (self.0)(op, call)
     }
 
     fn order(&mut self, player: u64, group: u64, order: Order) -> OrderResult {
@@ -1721,33 +1719,29 @@ impl MsgHost for GameHost {
 }
 
 /// `EEMRecord::Execute` (`framing` 0), `EEMessage::ExecuteSelectionMessage` (1) or `ExecuteMessage` (2): the type's
-/// body over a copy of the message's record (64 bytes, written back when the body changed it: no Rust reference lives
-/// across the host's calls) and of its list (`list_len` bytes), with the C++ host.
-///
-/// # Safety
-/// `record` points to the record's bytes, `list` to `list_len` bytes (any pointer when 0); the host is EEMessage.cpp's.
+/// body over the message's record (64 bytes, copied while running so no reference lives across host calls) and its
+/// list, with the host callback.
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn ee_netmsg_execute(
+pub fn ee_netmsg_execute(
     host: EeNetMsgHostFn,
-    message: *mut c_void,
+    message: u64,
     message_type: u8,
     slot: u8,
     fast_id: u8,
-    record: *mut u8,
-    list: *const u8,
-    list_len: usize,
+    record: &mut [u8; crate::netmsg::records::EE_NETMSG_RECORD_BYTES],
+    list: &[u8],
     framing: u8,
 ) {
-    let before = std::ptr::read(record.cast::<[u8; crate::netmsg::records::EE_NETMSG_RECORD_BYTES]>());
+    let before = *record;
     let mut copy = before;
-    let list = if list_len == 0 { Vec::new() } else { std::slice::from_raw_parts(list, list_len).to_vec() };
+    let list_copy = list.to_vec();
     let mut h = GameHost(host);
     match framing {
-        0 => execute(&mut h, message as u64, message_type, slot, &mut copy, &list),
-        f => execute_framed(&mut h, message as u64, message_type, slot, fast_id, &mut copy, &list, f == 1),
+        0 => execute(&mut h, message, message_type, slot, &mut copy, &list_copy),
+        f => execute_framed(&mut h, message, message_type, slot, fast_id, &mut copy, &list_copy, f == 1),
     }
     if copy != before {
-        std::ptr::write(record.cast::<[u8; crate::netmsg::records::EE_NETMSG_RECORD_BYTES]>(), copy);
+        *record = copy;
     }
 }
 

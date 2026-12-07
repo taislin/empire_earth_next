@@ -134,22 +134,6 @@ pub fn dump<C: TileCpp>(c: &mut C, tile: usize, file: usize, players: u32) {
     c.puts(file, line.as_ptr().cast());
 }
 
-#[cfg(not(test))]
-pub(crate) mod ffi {
-    use core::ffi::c_void;
-    use ee_sim::world::Tile;
-
-    /// `RTSTile::RemoveUnit`.
-    ///
-    /// # Safety
-    /// `tile` is a live `Tile`.
-    pub unsafe extern "C" fn ee_rts_tile_remove_unit(tile: *mut c_void, unit: *mut c_void) {
-        if !tile.is_null() {
-            (*(tile as *mut Tile)).remove_unit(unit as usize as u64);
-        }
-    }
-}
-
 /// No-op: `Tile::units` is a `Vec<u64>` directly on each tile (retired `NODE_POOL`).
 #[allow(dead_code)]
 pub(crate) fn release_unit_list_pool() {}

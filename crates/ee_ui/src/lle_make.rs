@@ -959,7 +959,7 @@ pub fn strings_clear(strings: usize) {
 }
 
 /// Resizes a `RustWideVec` to `count` elements.
-pub fn strings_resize(strings: usize, count: u32) {
+pub(crate) fn strings_resize(strings: usize, count: u32) {
     let target = count as usize;
     // SAFETY: live `RustWideVec`
     unsafe {
@@ -977,7 +977,7 @@ pub fn strings_resize(strings: usize, count: u32) {
 }
 
 /// Returns the number of strings in a `RustWideVec`.
-pub fn strings_count(strings: usize) -> u32 {
+pub(crate) fn strings_count(strings: usize) -> u32 {
     if strings == 0 {
         return 0;
     }
@@ -993,7 +993,7 @@ pub fn strings_count(strings: usize) -> u32 {
 }
 
 /// Loads string `id` from manager `m`'s string table into `strings[index]`.
-pub fn mgr_string_at(m: usize, id: i32, strings: usize, index: u32) {
+pub(crate) fn mgr_string_at(m: usize, id: i32, strings: usize, index: u32) {
     // SAFETY: live `RustWideVec` with `index < len`
     unsafe {
         let v = &*(strings as *const RustWideVec);

@@ -66,8 +66,8 @@ impl LevelHost for ClsGame {
     fn map_mesh(&mut self) -> u64 {
         self.lv(EE_UNITS_CLS_LV_MAP_MESH, 0, 0, 0, 0, 0.0).0 as u64
     }
-    fn class(&mut self, class: u64) -> *const EeUnitsUnitClassFields {
-        self.0.class(class).fields
+    fn class(&mut self, class: u64) -> EeUnitsUnitClassFields {
+        crate::units::host_fwd::class_fields_opt(class).unwrap_or_default()
     }
     fn land_building(&mut self, class: u64) -> bool {
         self.0.class(class).land_building != 0
@@ -82,7 +82,7 @@ impl LevelHost for ClsGame {
         read_unit(unit, |u| u.complex.mFacing as u64).unwrap_or(0)
     }
     fn unit_class(&mut self, unit: u64) -> u64 {
-        read_unit(unit, |u| u.unit.mUnitClass as u64).unwrap_or(0)
+        crate::units::rec::unit_class_handle(unit)
     }
     fn create_unit(&mut self, class: u64, x: i64, y: i64, player: i64, foundation: bool, creator: u64) -> u64 {
         let mut io = EeUnitsClsIo { a: player, b: i64::from(foundation), ..Default::default() };
@@ -104,15 +104,8 @@ fn game() -> ClsGame {
 }
 
 /// `EEUnitClass::LevelGround(mesh, x, y, z)`.
-///
-/// # Safety
-/// `z` is a writable float.
-pub unsafe fn ee_units_lv_level_ground(class: u64, mesh: u64, x: u64, y: u64, z: *mut f32) {
-    // SAFETY: the caller's contract (copied: the body calls back into C++)
-    let mut value = unsafe { *z };
-    lv::level_ground(&mut game(), class, mesh, x, y, &mut value);
-    // SAFETY: as above
-    unsafe { *z = value };
+pub fn ee_units_lv_level_ground(class: u64, mesh: u64, x: u64, y: u64, z: &mut f32) {
+    lv::level_ground(&mut game(), class, mesh, x, y, z);
 }
 
 /// `EEUnitClass::CreateRunways(airport, player, foundation)`.

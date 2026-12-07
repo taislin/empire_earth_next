@@ -18,15 +18,7 @@ fn take() -> Vec<String> {
 }
 
 /// Objects and values are small integers; a value's text is "v<n>", its default flag n even.
-unsafe extern "C" fn host(
-    op: EeWonCfgoOp,
-    o: *mut c_void,
-    a: isize,
-    b: isize,
-    _c: isize,
-    _d: isize,
-    _x: *mut c_void,
-) -> isize {
+unsafe fn host(op: EeWonCfgoOp, o: *mut c_void, a: isize, b: isize, _c: isize, _d: isize, _x: *mut c_void) -> isize {
     let n = o as isize;
     match op {
         EeWonCfgoOp::ValWrite => {

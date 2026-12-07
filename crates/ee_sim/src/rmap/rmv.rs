@@ -1362,16 +1362,13 @@ pub fn read_script<H: ScriptHost>(
 
 // ---------------------------------------------------------------------------------------------- the C interface
 
-/// The bytes of one script file, filled by the host's `read` through `ee_rmap_script_bytes_push`.
+/// The bytes of one script file, filled by the host's `read`.
 pub struct EeRmapScriptBytes(pub(crate) Vec<u8>);
 
-/// Appends `length` bytes to a read's file text.
-///
-/// # Safety
-/// `sink` is the sink the host's `read` received; `bytes` holds `length` readable bytes.
-pub unsafe fn ee_rmap_script_bytes_push(sink: *mut EeRmapScriptBytes, bytes: *const u8, length: usize) {
-    if length != 0 {
-        (*sink).0.extend_from_slice(std::slice::from_raw_parts(bytes, length));
+impl EeRmapScriptBytes {
+    /// Appends `bytes` to a read's file text.
+    pub fn push(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
     }
 }
 

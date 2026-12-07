@@ -86,7 +86,6 @@ fn op1<H: WorldHost>(h: &mut H, code: i32, object: EeCombatHandle, other: EeComb
 }
 
 /// One hit's damage arguments (`ComputeDamage`'s after the units).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeCombatDamageCall {
     /// `DAMAGE_DIRECT`, `DAMAGE_SPLASH` or `DAMAGE_TRAMPLE`
@@ -330,17 +329,13 @@ fn hit<H: WorldHost>(h: &mut H, unit: EeCombatHandle, target: EeCombatHandle) {
 // ---- the C ABI
 
 /// `ComputeDamage` of `unit` on `target` over `host` (the trample's): true with `call.amount` set when it does damage.
-///
-/// # Safety
-/// `call` must point to a writable record, `host` to a valid table whose callbacks may be called with its context.
-pub unsafe fn ee_combat_compute_damage(
-    call: *mut EeCombatDamageCall,
+pub fn ee_combat_compute_damage(
+    call: &mut EeCombatDamageCall,
     unit: u64,
     target: u64,
-    host: *const EeCombatWorldHost,
+    host: &EeCombatWorldHost,
 ) -> bool {
-    let mut world = unsafe { *host };
-    let call = unsafe { &mut *call };
+    let mut world = *host;
     match compute_damage(&mut Stored::new(&mut world), unit, target, call) {
         Some(amount) => {
             call.amount = amount;

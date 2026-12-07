@@ -147,14 +147,14 @@ pub mod campaign_model;
 mod campaign_model_ffi;
 pub mod chat;
 #[cfg(not(test))]
-mod chat_ffi;
+pub(crate) mod chat_ffi;
 pub mod chat_line;
 pub mod chat_log;
 #[cfg(not(test))]
 pub(crate) mod chat_log_ffi;
 pub mod civ_builder;
 #[cfg(not(test))]
-mod civ_builder_ffi;
+pub(crate) mod civ_builder_ffi;
 pub mod civ_choice;
 #[cfg(not(test))]
 mod civ_choice_ffi;
@@ -177,7 +177,7 @@ mod debug_sound_ffi;
 pub mod dialog;
 pub mod diplomacy;
 #[cfg(not(test))]
-mod diplomacy_ffi;
+pub(crate) mod diplomacy_ffi;
 pub mod editor_actions;
 #[cfg(not(test))]
 pub(crate) mod editor_actions_ffi;
@@ -328,7 +328,7 @@ mod icon_bar_ffi;
 pub mod lobby;
 pub mod lobby_form;
 #[cfg(not(test))]
-mod lobby_form_ffi;
+pub(crate) mod lobby_form_ffi;
 pub mod lobby_options;
 pub mod main_form;
 pub(crate) mod main_form_calls;
@@ -337,10 +337,10 @@ pub(crate) mod main_form_ffi;
 pub mod main_form_fields;
 pub mod main_game;
 #[cfg(not(test))]
-mod main_game_ffi;
+pub(crate) mod main_game_ffi;
 pub mod main_game_options;
 #[cfg(not(test))]
-mod main_game_options_ffi;
+pub(crate) mod main_game_options_ffi;
 pub mod main_group;
 pub(crate) mod main_group_calls;
 #[cfg(not(test))]
@@ -370,25 +370,25 @@ pub mod portrait;
 pub(crate) mod portrait_ffi;
 pub mod post_game;
 #[cfg(not(test))]
-mod post_game_ffi;
+pub(crate) mod post_game_ffi;
 #[cfg(not(test))]
 pub(crate) mod question_answers_ffi;
 pub mod save_load;
 #[cfg(not(test))]
-mod save_load_ffi;
+pub(crate) mod save_load_ffi;
 pub mod scenario_editor;
 #[cfg(not(test))]
 mod scenario_editor_ffi;
 pub mod scenario_screens;
 #[cfg(not(test))]
-mod scenario_screens_ffi;
+pub(crate) mod scenario_screens_ffi;
 // the C++ objects the shims keep between calls (the files' scratch statics), Rust-owned slots
 pub mod scratch;
 pub mod select_units;
 pub mod settings;
 pub mod settings_form;
 #[cfg(not(test))]
-mod settings_form_ffi;
+pub(crate) mod settings_form_ffi;
 // TEST ONLY: the SGVW trace of the screens' and the editor's game reads (EE_SGVW)
 pub(crate) mod sgvw;
 // the shells' moved host cases (UI lane round 7)

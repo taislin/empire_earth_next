@@ -500,15 +500,6 @@ impl Map {
     }
 }
 
-/// Borrows a live [`Tile`] mutably from its transitional `u64` handle (`None` for 0).
-///
-/// # Safety
-/// `handle` is 0 or a live `Tile` owned by the active `Map` with no aliasing references.
-#[inline]
-pub unsafe fn tile_mut<'a>(handle: u64) -> Option<&'a mut Tile> {
-    (handle != 0).then(|| &mut *std::ptr::with_exposed_provenance_mut::<Tile>(handle as usize))
-}
-
 /// Snapshot cursor over a [`Tile`]'s unit list for legacy `FIRST_NODE` / `NODE_UNIT` / `NODE_NEXT`
 /// op handlers, replacing raw `TileUnitNode` linked lists and `NODE_POOL`.
 ///

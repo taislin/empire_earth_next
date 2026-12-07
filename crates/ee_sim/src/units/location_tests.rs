@@ -186,7 +186,7 @@ fn create_clone_destroy() {
     assert_eq!(get(g), EeUnitsLocationGoal::default());
     let mut out = EeUnitsLocationGoal { yaw: 9.0, ..Default::default() };
     // SAFETY: a writable record
-    unsafe { ee_units_location_goal_get(0x71_0002, &mut out) };
+    ee_units_location_goal_get(0x71_0002, &mut out);
     assert_eq!(out, EeUnitsLocationGoal::default());
 }
 

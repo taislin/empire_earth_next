@@ -12,7 +12,6 @@ use core::ffi::c_void;
 use core::fmt;
 
 /// Bytes handed to a shim (valid for the call): `ee/EEScreensShims.h`'s `EeScreensShimText`.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeScreensShimText {
     pub ptr: *const u8,

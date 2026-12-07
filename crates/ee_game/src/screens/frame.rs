@@ -34,7 +34,6 @@ const FRAME_FLIP_BOTH: u32 = order(3, 2, 1, 0);
 /// `destination` with the cell's texture, its texture coordinates reordered by each of `orders` in turn
 /// (`EE_SCREENS_FRAME_KEEP` for none; the scales swapped after the first when `swap_scale`), placed at `location`.
 /// Rectangles are left, top, right, bottom.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensFramePiece {
     pub texture: [f32; 4],

@@ -79,17 +79,9 @@ pub fn ee_app_capture_active() -> bool {
     stream().is_some()
 }
 
-/// `Only(tags, count)`: this thread's records of other tags are dropped (count 0 clears it; at most four).
-///
-/// # Safety
-/// `tags` points to `count` tags (or `count` is 0).
-pub unsafe fn ee_app_capture_only(tags: *const u32, count: u32) {
-    let tags = if count == 0 || tags.is_null() {
-        Vec::new()
-    } else {
-        // SAFETY: the caller's contract
-        only_tags(unsafe { std::slice::from_raw_parts(tags, count as usize) })
-    };
+/// `Only(tags)`: this thread's records of other tags are dropped (empty slice clears it; at most four).
+pub fn ee_app_capture_only(tags: &[u32]) {
+    let tags = if tags.is_empty() { Vec::new() } else { only_tags(tags) };
     ONLY.with(|o| *o.borrow_mut() = tags);
 }
 
@@ -123,20 +115,6 @@ pub fn commit(tag: u32, payload: &[u8]) {
     let bytes = record_bytes(tag, payload);
     let mut writer = f.lock().unwrap_or_else(|e| e.into_inner());
     let _ = writer.write_all(&bytes);
-}
-
-/// `Commit()`: the record of `tag` with `size` payload bytes.
-///
-/// # Safety
-/// `data` points to `size` bytes (or `size` is 0).
-pub unsafe fn ee_app_capture_commit(tag: u32, data: *const u8, size: usize) {
-    let payload = if size == 0 || data.is_null() {
-        &[][..]
-    } else {
-        // SAFETY: the caller's contract
-        unsafe { std::slice::from_raw_parts(data, size) }
-    };
-    commit(tag, payload);
 }
 
 /// `Flush()`: the stream's buffer written out (EE-SIM's Quit, before the process ends).

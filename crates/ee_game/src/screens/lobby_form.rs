@@ -391,7 +391,6 @@ const LE_CLOSED: u32 = 4;
 const LE_LOAD_ERROR: i32 = 9;
 
 /// A lobby slot (`EEGameOptionsPlayer`) but its name.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensLobbyPlayerRecord {
     pub kind: u32,
@@ -409,7 +408,6 @@ pub struct EeScreensLobbyPlayerRecord {
 }
 
 /// The lobby options' (`EEGameOptions`) values the lobby reads, but the map type.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensLobbyOptionsRecord {
     pub load_type: u32,

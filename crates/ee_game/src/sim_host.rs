@@ -100,7 +100,6 @@ pub(crate) static GAME_HOST: GameHost = GameHost {
     ee_gamecpp_world_resort: crate::gamecpp::world::ee_gamecpp_world_resort,
     ee_gamecpp_world_clear_ghosts: crate::gamecpp::world::ee_gamecpp_world_clear_ghosts,
     ee_gamecpp_state_doppelganger_push: crate::gamecpp::state::ee_gamecpp_state_doppelganger_push,
-    ee_gamecpp_tile_add_doppelganger: crate::gamecpp::map::ee_gamecpp_tile_add_doppelganger,
     ee_gamecpp_tile_remove_image: crate::gamecpp::tile::ee_gamecpp_tile_remove_image,
     ee_gamecpp_find_loaded_ghost_unit: crate::gamecpp::persist_world::ee_gamecpp_find_loaded_ghost_unit,
     ee_physics_unit_swap_kind: crate::physics::ee_physics_unit_swap_kind,
@@ -119,9 +118,8 @@ pub(crate) static GAME_HOST: GameHost = GameHost {
     ee_screens_ael_mark_dirty: crate::screens::civ_whole_ffi::ee_screens_ael_mark_dirty,
     ee_rts_player_pending_unit: crate::rts::units::ffi::ee_rts_player_pending_unit,
     ee_physics_queue_unit_swap: crate::physics::ee_physics_queue_unit_swap,
-    ee_rts_world_flush_queued_placements: crate::rts::world::ffi::ee_rts_world_flush_queued_placements,
-    ee_rts_tile_remove_unit: crate::rts::tile::ffi::ee_rts_tile_remove_unit,
-    ee_rts_world_unit: crate::rts::world::ffi::ee_rts_world_unit,
+    ee_rts_world_flush_queued_placements: world_flush_queued_placements,
+    ee_rts_world_unit: world_unit,
     ee_rts_eeplayer_add_pending_units: crate::rts::units::ffi::ee_rts_eeplayer_add_pending_units,
     ee_gamecpp_tech_obj_unit_class: crate::tech_tree::objects::ee_gamecpp_tech_obj_unit_class,
     ee_ge_pm_set_model: ee_render::ge::modobj::ee_ge_pm_set_model,
@@ -145,6 +143,7 @@ pub(crate) static GAME_HOST: GameHost = GameHost {
     ee_units_gobj_sound: crate::gamecpp::unit_gfx::ee_units_gobj_sound,
     ee_units_gobj_tag_points: crate::gamecpp::unit_gfx::ee_units_gobj_tag_points,
     ee_units_gobj_find_tags: crate::gamecpp::unit_gfx::ee_units_gobj_find_tags,
+    ee_units_tag_op: crate::gamecpp::unit_gfx::ee_units_tag_op,
     ee_units_gobj_vec_len: crate::gamecpp::unit_gfx::ee_units_gobj_vec_len,
     ee_units_gemod_parent: crate::gamecpp::unit_gfx::ee_units_gemod_parent,
     ee_units_gemod_frame_count: crate::gamecpp::unit_gfx::ee_units_gemod_frame_count,
@@ -163,7 +162,6 @@ pub(crate) static GAME_HOST: GameHost = GameHost {
     ee_rts_player_checksum: crate::rts::units::ffi::ee_rts_player_checksum,
     ee_rts_player_add_unit: crate::rts::units::ffi::ee_rts_player_add_unit,
     ee_game_log_unit_lost: crate::game_log::ee_game_log_unit_lost,
-    ee_rts_physics_random_range: crate::rts::physics::ee_rts_physics_random_range,
     ee_gamecpp_civ_load: crate::civilization::ee_gamecpp_civ_load,
     ee_gamecpp_civ_save: crate::civilization::ee_gamecpp_civ_save,
     EEPlayerUnitOperation: crate::gamecpp::player_hosts::hosts::EEPlayerUnitOperation,
@@ -184,7 +182,7 @@ pub(crate) static GAME_HOST: GameHost = GameHost {
     ee_app_sight_open_circle: crate::sight_capture::ee_app_sight_open_circle,
     ee_app_sight_close: crate::sight_capture::ee_app_sight_close,
     ee_rts_player_remove_killed_units: crate::rts::units::ffi::ee_rts_player_remove_killed_units,
-    ee_rts_world_add_unit_entry: crate::rts::world::ffi::ee_rts_world_add_unit_entry,
+    ee_rts_world_add_unit_entry: world_add_unit_entry,
     ee_units_uh_host: crate::gamecpp::unit_ai_host::uh_host,
     ee_ge_t_save: ee_render::geval::values::ee_ge_t_save,
     ee_ge_t_load: ee_render::geval::values::ee_ge_t_load,
@@ -198,7 +196,6 @@ pub(crate) static GAME_HOST: GameHost = GameHost {
     ee_units_uu_host_tiles_delete: crate::gamecpp::app_direct_ops::ee_units_uu_host_tiles_delete,
     ee_units_uu_host_units_new: crate::gamecpp::app_direct_ops::ee_units_uu_host_units_new,
     ee_units_uu_host_units_delete: crate::gamecpp::app_direct_ops::ee_units_uu_host_units_delete,
-    ee_units_uu_host_set_transformation: crate::gamecpp::unit_ai_host::uu_host_set_transformation,
     ee_units_uu_host_units_len: crate::gamecpp::unit_ai_host::uu_host_units_len,
     ee_units_uu_host_units_get: crate::gamecpp::unit_ai_host::uu_host_units_get,
     ee_units_uu_host_units_set: crate::gamecpp::app_direct_ops::ee_units_uu_host_units_set,
@@ -247,16 +244,34 @@ pub fn register() {
 // The functions whose records the simulation cannot name (the user interface's, the minimap's, the renderer's tag
 // point): the same call with the pointers cast to them.
 
-unsafe fn ui_post(rec: *const c_void, message: u32, p1: *mut c_void, p2: *mut c_void) -> i32 {
-    crate::screens::ui_objects_ffi::ee_screens_ui_post(rec.cast(), message, p1, p2)
+fn ui_post(message: u32, p1: *mut c_void, p2: *mut c_void) -> i32 {
+    let rec = crate::gamecpp::globals::get!(gUserInterface);
+    // SAFETY: global `gUserInterface`
+    unsafe { crate::screens::ui_objects_ffi::ee_screens_ui_post(rec.cast(), message, p1, p2) }
 }
 
-unsafe fn ui_post_icon_bar_once(rec: *mut c_void) {
-    crate::screens::ui_objects_ffi::ee_screens_ui_post_icon_bar_once(rec.cast())
+fn ui_post_icon_bar_once() {
+    let rec = crate::gamecpp::globals::get!(gUserInterface);
+    // SAFETY: global `gUserInterface` (null-checked by callee)
+    unsafe { crate::screens::ui_objects_ffi::ee_screens_ui_post_icon_bar_once(rec.cast()) }
 }
 
-unsafe fn minimap_ping(map: *mut c_void, point: *const [f32; 2]) {
-    crate::rts::minimap::ffi::ee_rts_minimap_ping(map.cast(), point.cast())
+fn minimap_ping(point: &[f32; 2]) {
+    let map = crate::gamecpp::globals::get!(gMiniMap);
+    // SAFETY: global `gMiniMap`
+    unsafe { crate::rts::minimap::ffi::ee_rts_minimap_ping(map.cast(), point.as_ptr().cast()) }
+}
+
+fn world_flush_queued_placements() {
+    crate::rts::world::ffi::ee_rts_world_flush_queued_placements(crate::gamecpp::records::g_world() as *mut c_void)
+}
+
+fn world_unit(id: u32) -> *mut c_void {
+    crate::rts::world::g_world_unit(id) as *mut c_void
+}
+
+fn world_add_unit_entry(unit: u64, after: u64) {
+    crate::rts::world::add_unit_entry(&mut ee_base::shim::ShimFfi, 0, unit as usize, after as usize)
 }
 
 unsafe fn tag_point(tag: *const c_void, frame: u32, t: *const [[f32; 4]; 4], part: *const f32, out: *mut [f32; 3]) {

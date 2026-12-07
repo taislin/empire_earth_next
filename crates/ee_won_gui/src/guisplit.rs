@@ -136,27 +136,48 @@ pub fn ee_won_gui_text_game(comp: *mut c_void, op: EeWonGuiOp, a: isize, b: isiz
 }
 
 /// The input box's host in the game.
-pub fn ee_won_gui_input_game(comp: *mut c_void, op: EeWonGuiOp, a: isize, b: isize, c: isize, d: isize) -> isize {
+pub(crate) fn ee_won_gui_input_game(
+    comp: *mut c_void,
+    op: EeWonGuiOp,
+    a: isize,
+    b: isize,
+    c: isize,
+    d: isize,
+) -> isize {
     game(EeWonGuiSplitHost::Input, comp, op, a, b, c, d)
 }
 
 /// The label's host in the game.
-pub fn ee_won_gui_label_game(comp: *mut c_void, op: EeWonGuiOp, a: isize, b: isize, c: isize, d: isize) -> isize {
+pub(crate) fn ee_won_gui_label_game(
+    comp: *mut c_void,
+    op: EeWonGuiOp,
+    a: isize,
+    b: isize,
+    c: isize,
+    d: isize,
+) -> isize {
     game(EeWonGuiSplitHost::Label, comp, op, a, b, c, d)
 }
 
 /// The splitter's host in the game.
-pub fn ee_won_gui_split_game(comp: *mut c_void, op: EeWonGuiOp, a: isize, b: isize, c: isize, d: isize) -> isize {
+pub(crate) fn ee_won_gui_split_game(
+    comp: *mut c_void,
+    op: EeWonGuiOp,
+    a: isize,
+    b: isize,
+    c: isize,
+    d: isize,
+) -> isize {
     game(EeWonGuiSplitHost::Split, comp, op, a, b, c, d)
 }
 
 /// The list area's host in the game (the multi-column list's, the tree's and the menu's too).
-pub fn ee_won_gui_list_game(comp: *mut c_void, op: EeWonGuiOp, a: isize, b: isize, c: isize, d: isize) -> isize {
+pub(crate) fn ee_won_gui_list_game(comp: *mut c_void, op: EeWonGuiOp, a: isize, b: isize, c: isize, d: isize) -> isize {
     game(EeWonGuiSplitHost::List, comp, op, a, b, c, d)
 }
 
 /// The window manager's host in the game.
-pub fn ee_won_gui_wm_game(comp: *mut c_void, op: EeWonGuiOp, a: isize, b: isize, c: isize, d: isize) -> isize {
+pub(crate) fn ee_won_gui_wm_game(comp: *mut c_void, op: EeWonGuiOp, a: isize, b: isize, c: isize, d: isize) -> isize {
     game(EeWonGuiSplitHost::Wm, comp, op, a, b, c, d)
 }
 

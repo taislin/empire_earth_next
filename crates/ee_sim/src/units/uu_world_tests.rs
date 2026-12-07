@@ -428,6 +428,12 @@ impl UuWorld for World {
             .map(|i| (i as u64 + 1) * 0x100)
             .collect()
     }
+    fn clear_resource_amount(&mut self, unit: u64) {
+        let u = &mut self.units[(unit / 0x100) as usize - 1];
+        if u.unit.mResourceAmount != 0 {
+            u.unit.mResourceAmount = 0;
+        }
+    }
 }
 
 #[test]

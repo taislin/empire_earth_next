@@ -104,7 +104,7 @@ pub(crate) fn bg_virt(
                     sx,
                     sy,
                     flags as u32,
-                    f.as_ptr() as *const c_void,
+                    f.as_ptr().cast::<c_void>(),
                 )
             } as isize)
         }
@@ -326,7 +326,7 @@ fn main_game_slot(form: *mut c_void, slot: ee_ui::formobj::EeUiFormSlot) -> Opti
     let mut objects: EeScreensFormCallObjects = unsafe { core::mem::zeroed() };
     objects.mForm = form;
     let mut call = FormCallHead { o: objects, text: wide(), name: wide(), chat: wide() };
-    let p = &mut call as *mut FormCallHead as *mut c_void;
+    let p = core::ptr::from_mut(&mut call).cast();
     let r =
         if slot == S::CopyData { ee_screens_main_form_copy_data(p) } else { ee_screens_main_form_member(p, which, a) };
     // SAFETY: the three strings were made here and nothing holds them

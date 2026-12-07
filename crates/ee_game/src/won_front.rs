@@ -17,9 +17,7 @@ mod imp {
         ee_time_get, ee_time_poll_init, ee_time_poll_is_running, ee_time_poll_poll, ee_time_poll_start,
         ee_time_poll_stop, EeTimePoll,
     };
-    use ee_base::ustring::{
-        ee_uwstring_assign_text, ee_uwstring_length, ee_uwstring_new, ee_uwstring_text, EeUWideStringObj,
-    };
+    use ee_base::ustring::{EeUWideString, EeUWideStringObj};
     use ee_render::ge::cppobj;
     use ee_render::ge::smallobj::{
         ee_ge_font_name, ee_ge_font_value, ee_ge_text_assign, ee_ge_text_color, ee_ge_text_extent_of, ee_ge_text_font,
@@ -110,10 +108,8 @@ mod imp {
     fn front_stat() -> *mut StatLine {
         static STAT: OnceLock<usize> = OnceLock::new();
         *STAT.get_or_init(|| {
-            Box::into_raw(Box::new(StatLine {
-                fields: EeWonFrontStatFields::default(),
-                text: EeUWideStringObj { rec: ee_uwstring_new() },
-            })) as usize
+            Box::into_raw(Box::new(StatLine { fields: EeWonFrontStatFields::default(), text: EeUWideStringObj::new() }))
+                as usize
         }) as *mut StatLine
     }
 
@@ -263,7 +259,7 @@ mod imp {
         }
         let mut out = Vec::new();
         // SAFETY: live dirlist and Vec<u16> context
-        unsafe { ee_won_dirlist_text(list, idx, which, collect, (&mut out as *mut Vec<u16>).cast()) };
+        unsafe { ee_won_dirlist_text(list, idx, which, collect, core::ptr::from_mut(&mut out).cast()) };
         out
     }
 
@@ -295,7 +291,7 @@ mod imp {
             let user = (*ee_won_wonnet_objects(w)).user as *const AuthCtxLayout;
             if !user.is_null() && !(*user).core.is_null() {
                 let login = ee_won_authctx_login((*user).core);
-                ee_won_auth_login_text(login, 1, collect, (&mut out as *mut Vec<u8>).cast());
+                ee_won_auth_login_text(login, 1, collect, core::ptr::from_mut(&mut out).cast());
             }
         }
         out
@@ -400,7 +396,7 @@ mod imp {
                     ee_screens_dialog_show(
                         manager(),
                         EE_SCREENS_DIALOG_MESSAGE,
-                        &w as *const _ as *const c_void,
+                        core::ptr::from_ref(&w).cast::<c_void>(),
                         1,
                         null_mut(),
                         null(),
@@ -419,7 +415,7 @@ mod imp {
                     ee_screens_dialog_show(
                         manager(),
                         EE_SCREENS_DIALOG_PASSWORD,
-                        &w as *const _ as *const c_void,
+                        core::ptr::from_ref(&w).cast::<c_void>(),
                         1,
                         null_mut(),
                         on_game_password as *const c_void,
@@ -434,22 +430,16 @@ mod imp {
             Op::ResString => sink_bytes(hud_direct::resource_string(a as i32 as i64).unwrap_or(b""), c),
             Op::Time => ee_time_get() as isize,
             Op::TextLength => {
-                let mut w = EeUWideStringObj::from_bytes(&c_bytes(a));
-                // SAFETY: temporary string
-                unsafe {
-                    let n = ee_uwstring_length(w.rec) as isize;
-                    w.free();
-                    n
-                }
+                let mut w = EeUWideString::from_bytes(&c_bytes(a));
+                let n = w.length as isize;
+                w.free_buffer();
+                n
             }
             Op::IsValidName => {
-                let mut w = EeUWideStringObj::from_bytes(&c_bytes(a));
+                let mut w = EeUWideString::from_bytes(&c_bytes(a));
                 // SAFETY: temporary string
-                let ok = unsafe {
-                    let v = ee_screens_valid_name(ee_uwstring_text(w.rec), ee_uwstring_length(w.rec));
-                    w.free();
-                    v
-                };
+                let ok = unsafe { ee_screens_valid_name(w.as_cstr().as_ptr(), w.length) };
+                w.free_buffer();
                 ok as isize
             }
             // events
@@ -546,7 +536,7 @@ mod imp {
                     let mut w = EeUWideStringObj::from_bytes(&c_bytes(b));
                     // SAFETY: live list and temporary string
                     unsafe {
-                        ee_ui_list_append(&l, &w as *const _ as *const c_void);
+                        ee_ui_list_append(&l, core::ptr::from_ref(&w).cast::<c_void>());
                         w.free();
                     }
                 }
@@ -760,7 +750,7 @@ mod imp {
                             Wc::SelectServer,
                             wide.as_ptr() as isize,
                             wide.len() as isize,
-                            (&addr as *const _) as isize,
+                            (core::ptr::from_ref(&addr)) as isize,
                         );
                         ee_won_ipaddr_free(addr);
                     }
@@ -893,7 +883,7 @@ mod imp {
                 if !t.is_null() {
                     let cs = direct::c_text(&bytes);
                     // SAFETY: live GEText and NUL-terminated string
-                    unsafe { text_set_c_string(t, cs.as_ptr() as *const c_char) };
+                    unsafe { text_set_c_string(t, cs.as_ptr().cast::<c_char>()) };
                 }
                 0
             }
@@ -1045,9 +1035,8 @@ mod imp {
             Op::StatLineSet => front_stat() as isize,
             Op::StatLineSetText => {
                 let bytes = c_bytes(a);
-                let cs = direct::c_text(&bytes);
-                // SAFETY: static `StatLine` and NUL-terminated string
-                unsafe { ee_uwstring_assign_text((*front_stat()).text.rec, cs.as_ptr() as *const c_char) };
+                // SAFETY: static `StatLine`
+                unsafe { (*front_stat()).text.assign_bytes(&bytes) };
                 0
             }
             Op::StatAppendLine => {

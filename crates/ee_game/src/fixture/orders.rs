@@ -447,7 +447,7 @@ pub fn message(msg: u64, kind_type: u64, local: bool, phase: i32) {
         return;
     }
     // SAFETY: the world's write lock is held by the physics thread
-    let t = unsafe { WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     let value = |k: i64, as_type: i64| Call::new(Op::MessageValue).h(msg).i(&[k, as_type]).run();
     if phase == 0 {
         s.before = true;
@@ -612,7 +612,7 @@ fn find_button(button: i64) -> Option<Point> {
 fn selected(ids: &[i64]) -> bool {
     let group = host::with_read_lock(|| {
         // SAFETY: the world's read lock is held
-        let t = unsafe { WorldRead::begin() };
+        let t = crate::gamecpp::records::world_read();
         let mut group = Vec::new();
         if let Some(g) = WorldView::global(&t).and_then(|w| w.current_player()).and_then(|p| p.selected_group()) {
             for i in 0..g.len() {
@@ -738,7 +738,7 @@ fn scout_target(world: &WorldView, worker: &UnitView, plan: &mut OrderPlan) {
 /// Chooses the units, the target and the click point (the world's read lock held).
 fn choose(kind: i32, plan: &mut OrderPlan) {
     // SAFETY: the caller holds the world's read lock
-    let t = unsafe { WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     let Some(world) = WorldView::global(&t) else { return };
     let Some(player) = world.current_player() else {
         plan.refusal = Some("no-player");
@@ -947,7 +947,7 @@ fn scout(kind: i32, plan: &mut OrderPlan) {
         host::sleep_ms(500);
         seen = host::with_read_lock(|| {
             // SAFETY: the world's read lock is held
-            let t = unsafe { WorldRead::begin() };
+            let t = crate::gamecpp::records::world_read();
             let unit = unit_by_id(&t, target);
             let worker = own_complex(&t, worker_id);
             let player = WorldView::global(&t).and_then(|w| w.current_player());
@@ -974,14 +974,14 @@ fn scout(kind: i32, plan: &mut OrderPlan) {
             host::sleep_ms(100);
             idle = host::with_read_lock(|| {
                 // SAFETY: the world's read lock is held
-                let t = unsafe { WorldRead::begin() };
+                let t = crate::gamecpp::records::world_read();
                 units.iter().all(|&id| own_complex(&t, id).is_none_or(|u| u.goal_handle() == 0))
             })
             .unwrap_or(true);
         }
         let (wx, wy) = host::with_read_lock(|| {
             // SAFETY: the world's read lock is held
-            let t = unsafe { WorldRead::begin() };
+            let t = crate::gamecpp::records::world_read();
             own_complex(&t, worker_id).map_or((-1, -1), |w| w.tile_xy())
         })
         .unwrap_or((-1, -1));
@@ -1087,7 +1087,7 @@ fn verify_click(kind: i32, plan: &mut OrderPlan) -> bool {
             let over = pointer_over_view();
             let (good, pick) = host::with_read_lock(|| {
                 // SAFETY: the world's read lock is held
-                let t = unsafe { WorldRead::begin() };
+                let t = crate::gamecpp::records::world_read();
                 let pick = picked(&t, at, i64::from(targeted));
                 let good = if targeted { pick == plan.target } else { pick == -1 && picked(&t, at, 1) == -1 };
                 (good, pick)
@@ -1124,7 +1124,7 @@ fn verify_click(kind: i32, plan: &mut OrderPlan) -> bool {
 fn target_tile(id: i64) -> Option<(i64, i64)> {
     host::with_read_lock(|| {
         // SAFETY: the world's read lock is held
-        let t = unsafe { WorldRead::begin() };
+        let t = crate::gamecpp::records::world_read();
         unit_by_id(&t, id).map(|u| u.tile_xy())
     })
     .flatten()
@@ -1175,7 +1175,7 @@ fn send_order(kind: i32, plan: &mut OrderPlan, button: Point) -> i32 {
 fn damage(id: i64) {
     host::with_write_lock(|| {
         // SAFETY: the world's write lock is held
-        let t = unsafe { WorldRead::begin() };
+        let t = crate::gamecpp::records::world_read();
         if let Some(b) = own_complex(&t, id) {
             let max = max_hit_points(&b);
             if b.hit_points() > max / 2 {

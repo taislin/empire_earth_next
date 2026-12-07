@@ -1,0 +1,1538 @@
+//! The game settings screen (form 5, `game_settings_screen`) in iced: the collage background, the framed silver
+//! panels (`EEGenericBack`), the three tabs (Video, Audio, Interface), and all original and port-added controls.
+//!
+//! All state changes are synced to the toolkit form's controls and dispatched through `screens::settings_form`
+//! (`SettingsHost`), so OK/Cancel/Reset Defaults and live audio/video changes behave identically to the toolkit form.
+
+use ee_iced::{Element, FlatButton, PanelSkin, SkinnedCombo, SkinnedPanel, SkinnedSlider, SkinnedToggle, UiRenderer};
+use iced_core::{alignment, Color, Length, Size};
+use iced_widget::{container, text, Stack};
+
+use super::theme::{self, ControlSkins, DESIGN};
+use crate::screens::settings::{graphics_quality, quality_preset, EeScreensGraphics, EE_SCREENS_QUALITY_CUSTOM};
+use crate::screens::settings_form::{
+    SettingsHost, EE_SCREENS_GAME_NOT_KOREAN, EE_SCREENS_GS_ADVANCED_CHANGED, EE_SCREENS_GS_AUDIO_TAB,
+    EE_SCREENS_GS_CANCEL, EE_SCREENS_GS_INTERFACE_TAB, EE_SCREENS_GS_IN_GAME_OK, EE_SCREENS_GS_MUSIC_QUALITY,
+    EE_SCREENS_GS_MUSIC_VOLUME, EE_SCREENS_GS_OUT_OF_GAME_OK, EE_SCREENS_GS_PORT_QUALITY,
+    EE_SCREENS_GS_RESTORE_DEFAULT, EE_SCREENS_GS_TEST_SOUND, EE_SCREENS_GS_VIDEO_TAB, EE_SCREENS_TEXT_OUTPUT_DEVICES,
+};
+
+// Toolkit control indices on form 5 (`dbuicontrols.csv` and `screens::ui_manager::PORT_CONTROLS`).
+pub const CTL_SHOW_BLOOD: u32 = 13;
+pub const CTL_MUSIC_VOLUME: u32 = 25;
+pub const CTL_REVERB_ON: u32 = 27;
+pub const CTL_REVERB_OFF: u32 = 28;
+pub const CTL_MUSIC_OFF: u32 = 29;
+pub const CTL_SOUND_VOLUME: u32 = 35;
+pub const CTL_MAX_SOUNDS: u32 = 39;
+pub const CTL_SIDE_SCROLL: u32 = 49;
+pub const CTL_RIGHT_HANDED: u32 = 53;
+pub const CTL_LEFT_HANDED: u32 = 54;
+pub const CTL_MOUSE_SENSITIVITY: u32 = 56;
+pub const CTL_GRAB_SCROLL: u32 = 62;
+pub const CTL_AMBIENT_SOUNDS: u32 = 66;
+pub const CTL_MODEL_RADIOS: [u32; 3] = [75, 76, 77]; // High, Medium, Low
+pub const CTL_EFFECT_RADIOS: [u32; 3] = [79, 80, 81]; // High, Medium, Low
+pub const CTL_SHADOWS: u32 = 86;
+pub const CTL_CLOUDS: u32 = 87;
+pub const CTL_AUTOSAVE_MINUTES: u32 = 91;
+pub const CTL_AUTOSAVE_COUNT: u32 = 94;
+pub const CTL_BATTLEFIELD_AMBIENTS: u32 = 110;
+pub const CTL_TEXTURE_RESOLUTION: u32 = 111;
+pub const CTL_WINDOW_MODE: u32 = 112;
+pub const CTL_UI_SCALE: u32 = 113;
+pub const CTL_RENDER_RESOLUTION: u32 = 114;
+pub const CTL_FRAME_RATE: u32 = 115;
+pub const CTL_TEXTURE_FILTERING: u32 = 116;
+pub const CTL_BRIGHTNESS: u32 = 117;
+pub const CTL_ZOOM_OUT: u32 = 118;
+pub const CTL_MASTER_VOLUME: u32 = 120;
+pub const CTL_OUTPUT_DEVICE: u32 = 121;
+pub const CTL_MUTE_IN_BACKGROUND: u32 = 122;
+pub const CTL_QUALITY: u32 = 123;
+
+/// Active settings tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Video,
+    Audio,
+    Interface,
+}
+
+/// Which detail level radio is selected (2 = High, 1 = Medium, 0 = Low, matching `screens::settings`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DetailLevel {
+    High = 2,
+    Medium = 1,
+    Low = 0,
+}
+
+impl DetailLevel {
+    fn from_i32(v: i32) -> Self {
+        match v {
+            0 => DetailLevel::Low,
+            1 => DetailLevel::Medium,
+            _ => DetailLevel::High,
+        }
+    }
+
+    fn radio_index(self) -> usize {
+        match self {
+            DetailLevel::High => 0,
+            DetailLevel::Medium => 1,
+            DetailLevel::Low => 2,
+        }
+    }
+
+    fn as_flags(self) -> [bool; 3] {
+        match self {
+            DetailLevel::High => [true, false, false],
+            DetailLevel::Medium => [false, true, false],
+            DetailLevel::Low => [false, false, true],
+        }
+    }
+}
+
+/// Music quality radio selection on the Audio tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MusicQuality {
+    High,
+    Low,
+    Off,
+}
+
+/// Messages produced by the Settings screen widgets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Message {
+    SelectTab(Tab),
+    Ok,
+    Cancel,
+    RestoreDefaults,
+    Hover(Option<String>),
+    // Video tab
+    WindowMode(usize),
+    UiScale(usize),
+    RenderResolution(usize),
+    TextureResolution(usize),
+    FrameRate(usize),
+    TextureFiltering(usize),
+    Brightness(usize),
+    ShowBlood(bool),
+    QualityPreset(usize),
+    ModelDetail(DetailLevel),
+    EffectDetail(DetailLevel),
+    Shadows(bool),
+    Clouds(bool),
+    BattlefieldAmbients(bool),
+    // Audio tab
+    MusicVolume(i32),
+    MusicQuality(MusicQuality),
+    SoundVolume(i32),
+    TestSound,
+    MasterVolume(i32),
+    MaxSounds(i32),
+    AmbientSounds(bool),
+    MuteInBackground(bool),
+    OutputDevice(usize),
+    // Interface tab
+    SideScroll(i32),
+    GrabScroll(i32),
+    ZoomOut(usize),
+    MouseSensitivity(i32),
+    RightHanded(bool),
+    AutosaveMinutes(i32),
+    AutosaveCount(i32),
+}
+
+/// Actions sent from the graphics thread back to the UI thread for `screens::settings_form`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    Event(u32),
+    SetCheckbox { control: u32, checked: bool },
+    CheckRadio { control: u32 },
+    SetRange { control: u32, value: i32 },
+    ComboSelect { control: u32, line: u32 },
+    SetSoundVolume(i32),
+}
+
+/// Initial control values read from the toolkit form when it opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialState {
+    pub in_game: bool,
+    pub show_blood_visible: bool,
+    // Video
+    pub window_mode: usize,
+    pub ui_scale: usize,
+    pub render_resolution: usize,
+    pub texture_resolution: usize,
+    pub frame_rate: usize,
+    pub texture_filtering: usize,
+    pub brightness: usize,
+    pub show_blood: bool,
+    pub quality: usize,
+    pub model_detail: DetailLevel,
+    pub effect_detail: DetailLevel,
+    pub shadows: bool,
+    pub clouds: bool,
+    pub battlefield_ambients: bool,
+    /// Hidden graphics flags needed to compute `graphics_quality` identically to the toolkit.
+    pub hidden_checks: [bool; 6], // [82, 83, 84, 85, 88, 105]
+    // Audio
+    pub music_volume: i32,
+    pub music_quality: MusicQuality,
+    pub sound_volume: i32,
+    pub master_volume: i32,
+    pub max_sounds: i32,
+    pub ambient_sounds: bool,
+    pub mute_in_background: bool,
+    pub output_device: usize,
+    // Interface
+    pub side_scroll: i32,
+    pub grab_scroll: i32,
+    pub zoom_out: usize,
+    pub mouse_sensitivity: i32,
+    pub right_handed: bool,
+    pub autosave_minutes: i32,
+    pub autosave_count: i32,
+}
+
+impl Default for InitialState {
+    fn default() -> Self {
+        InitialState {
+            in_game: false,
+            show_blood_visible: true,
+            window_mode: 0,
+            ui_scale: 0,
+            render_resolution: 0,
+            texture_resolution: 0,
+            frame_rate: 0,
+            texture_filtering: 2,
+            brightness: 3,
+            show_blood: true,
+            quality: 4,
+            model_detail: DetailLevel::High,
+            effect_detail: DetailLevel::High,
+            shadows: true,
+            clouds: true,
+            battlefield_ambients: true,
+            hidden_checks: [true, true, true, true, false, false],
+            music_volume: 65,
+            music_quality: MusicQuality::High,
+            sound_volume: 100,
+            master_volume: 100,
+            max_sounds: 100,
+            ambient_sounds: true,
+            mute_in_background: true,
+            output_device: 0,
+            side_scroll: 200,
+            grab_scroll: 20,
+            zoom_out: 4,
+            mouse_sensitivity: 31,
+            right_handed: true,
+            autosave_minutes: 10,
+            autosave_count: 10,
+        }
+    }
+}
+
+/// Localized strings and initial values read on the UI thread when form 5 opens.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Texts {
+    // Tabs & bottom buttons
+    pub video_tab: String,
+    pub audio_tab: String,
+    pub interface_tab: String,
+    pub ok: String,
+    pub cancel: String,
+    pub restore_defaults: String,
+    // Video tab labels & options
+    pub video_title: String,
+    pub graphics_options_title: String,
+    pub show_blood: String,
+    pub model_detail: String,
+    pub effect_detail: String,
+    pub high: String,
+    pub medium: String,
+    pub low: String,
+    pub shadows: String,
+    pub clouds: String,
+    pub battlefield_ambients: String,
+    pub window_modes: Vec<String>,
+    pub ui_scales: Vec<String>,
+    pub render_resolutions: Vec<String>,
+    pub texture_resolutions: Vec<String>,
+    pub frame_rates: Vec<String>,
+    pub texture_filterings: Vec<String>,
+    pub brightnesses: Vec<String>,
+    pub qualities: Vec<String>,
+    // Audio tab labels & options
+    pub audio_title: String,
+    pub music_volume: String,
+    pub music_quality: String,
+    pub off: String,
+    pub min: String,
+    pub max: String,
+    pub sound_fx_title: String,
+    pub sound_volume: String,
+    pub test_sound: String,
+    pub master_volume: String,
+    pub max_sounds: String,
+    pub best: String,
+    pub performance: String,
+    pub ambient_sounds: String,
+    pub mute_in_background: String,
+    pub output_devices: Vec<String>,
+    // Interface tab labels & options
+    pub interface_title: String,
+    pub side_scroll: String,
+    pub grab_scroll: String,
+    pub slow: String,
+    pub fast: String,
+    pub mouse_sensitivity: String,
+    pub mouse_orientation: String,
+    pub right_handed: String,
+    pub left_handed: String,
+    pub save_options_title: String,
+    pub autosave_freq: String,
+    pub autosaves_to_keep: String,
+    pub off_number: String,
+    pub zoom_outs: Vec<String>,
+    // Help tooltips
+    pub help_video_tab: String,
+    pub help_audio_tab: String,
+    pub help_interface_tab: String,
+    pub help_window_mode: String,
+    pub help_ui_scale: String,
+    pub help_render_res: String,
+    pub help_texture_res: String,
+    pub help_frame_rate: String,
+    pub help_filtering: String,
+    pub help_brightness: String,
+    pub help_show_blood: String,
+    pub help_quality: String,
+    pub help_model_detail: String,
+    pub help_effect_detail: String,
+    pub help_shadows: String,
+    pub help_clouds: String,
+    pub help_ambients: String,
+    pub help_music_vol: String,
+    pub help_music_qual: String,
+    pub help_sound_vol: String,
+    pub help_test_sound: String,
+    pub help_master_vol: String,
+    pub help_max_sounds: String,
+    pub help_ambient_sounds: String,
+    pub help_mute_bg: String,
+    pub help_output_device: String,
+    pub help_side_scroll: String,
+    pub help_grab_scroll: String,
+    pub help_zoom_out: String,
+    pub help_mouse_sens: String,
+    pub help_mouse_orient: String,
+    pub help_autosave_freq: String,
+    pub help_autosave_keep: String,
+    // Initial control state
+    pub initial: InitialState,
+}
+
+fn read_str(host: &mut impl SettingsHost, id: u32) -> String {
+    String::from_utf8_lossy(&host.string(id)).into_owned()
+}
+
+fn read_range(host: &mut impl SettingsHost, first: u32, last: u32) -> Vec<String> {
+    (first..=last).map(|id| read_str(host, id)).collect()
+}
+
+fn split_nul(bytes: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == 0 {
+            if i > start {
+                out.push(String::from_utf8_lossy(&bytes[start..i]).into_owned());
+            }
+            start = i + 1;
+        }
+    }
+    out
+}
+
+fn combo_sel(host: &mut impl SettingsHost, ctl: u32, max_len: usize) -> usize {
+    let (rc, sel) = host.combo_selection(ctl);
+    if rc == 0 && (sel as usize) < max_len {
+        sel as usize
+    } else {
+        0
+    }
+}
+
+impl Texts {
+    /// Reads all localized strings and current control values from `host` (called on the UI thread when form 5 opens).
+    pub fn read(host: &mut impl SettingsHost, in_game: bool) -> Texts {
+        let mut output_devices = vec![read_str(host, 33148)];
+        output_devices.extend(split_nul(&host.text(EE_SCREENS_TEXT_OUTPUT_DEVICES, 0)));
+
+        let model_detail = if host.radio(CTL_MODEL_RADIOS[2]) {
+            DetailLevel::Low
+        } else if host.radio(CTL_MODEL_RADIOS[1]) {
+            DetailLevel::Medium
+        } else {
+            DetailLevel::High
+        };
+        let effect_detail = if host.radio(CTL_EFFECT_RADIOS[2]) {
+            DetailLevel::Low
+        } else if host.radio(CTL_EFFECT_RADIOS[1]) {
+            DetailLevel::Medium
+        } else {
+            DetailLevel::High
+        };
+        let music_quality = if host.radio(CTL_MUSIC_OFF) {
+            MusicQuality::Off
+        } else if host.radio(CTL_REVERB_OFF) {
+            MusicQuality::Low
+        } else {
+            MusicQuality::High
+        };
+
+        let window_modes = read_range(host, 33110, 33111);
+        let ui_scales = read_range(host, 33112, 33119);
+        let render_resolutions = read_range(host, 33120, 33123);
+        let texture_resolutions = read_range(host, 33100, 33102);
+        let frame_rates = read_range(host, 33124, 33127);
+        let texture_filterings = read_range(host, 33128, 33130);
+        let brightnesses = read_range(host, 33131, 33137);
+        let qualities = read_range(host, 33160, 33165);
+        let zoom_outs = read_range(host, 33138, 33146);
+
+        let initial = InitialState {
+            in_game,
+            show_blood_visible: host.call_with(EE_SCREENS_GAME_NOT_KOREAN, 0, 0) != 0,
+            window_mode: combo_sel(host, CTL_WINDOW_MODE, window_modes.len()),
+            ui_scale: combo_sel(host, CTL_UI_SCALE, ui_scales.len()),
+            render_resolution: combo_sel(host, CTL_RENDER_RESOLUTION, render_resolutions.len()),
+            texture_resolution: combo_sel(host, CTL_TEXTURE_RESOLUTION, texture_resolutions.len()),
+            frame_rate: combo_sel(host, CTL_FRAME_RATE, frame_rates.len()),
+            texture_filtering: combo_sel(host, CTL_TEXTURE_FILTERING, texture_filterings.len()),
+            brightness: combo_sel(host, CTL_BRIGHTNESS, brightnesses.len()),
+            show_blood: host.checkbox(CTL_SHOW_BLOOD),
+            quality: combo_sel(host, CTL_QUALITY, qualities.len()),
+            model_detail,
+            effect_detail,
+            shadows: host.checkbox(CTL_SHADOWS),
+            clouds: host.checkbox(CTL_CLOUDS),
+            battlefield_ambients: host.checkbox(CTL_BATTLEFIELD_AMBIENTS),
+            hidden_checks: [
+                host.checkbox(82),
+                host.checkbox(83),
+                host.checkbox(84),
+                host.checkbox(85),
+                host.checkbox(88),
+                host.checkbox(105),
+            ],
+            music_volume: host.range(CTL_MUSIC_VOLUME).clamp(0, 100),
+            music_quality,
+            sound_volume: host.range(CTL_SOUND_VOLUME).clamp(0, 100),
+            master_volume: host.range(CTL_MASTER_VOLUME).clamp(0, 100),
+            max_sounds: host.range(CTL_MAX_SOUNDS).clamp(0, 200),
+            ambient_sounds: host.checkbox(CTL_AMBIENT_SOUNDS),
+            mute_in_background: host.checkbox(CTL_MUTE_IN_BACKGROUND),
+            output_device: combo_sel(host, CTL_OUTPUT_DEVICE, output_devices.len()),
+            side_scroll: host.range(CTL_SIDE_SCROLL).clamp(150, 600),
+            grab_scroll: host.range(CTL_GRAB_SCROLL).clamp(4, 100),
+            zoom_out: combo_sel(host, CTL_ZOOM_OUT, zoom_outs.len()),
+            mouse_sensitivity: host.range(CTL_MOUSE_SENSITIVITY).clamp(1, 100),
+            right_handed: !host.radio(CTL_LEFT_HANDED),
+            autosave_minutes: host.range(CTL_AUTOSAVE_MINUTES).clamp(0, 20),
+            autosave_count: host.range(CTL_AUTOSAVE_COUNT).clamp(1, 100),
+        };
+
+        Texts {
+            video_tab: read_str(host, 7006),
+            audio_tab: read_str(host, 7007),
+            interface_tab: read_str(host, 7008),
+            ok: read_str(host, 7021),
+            cancel: read_str(host, 7004),
+            restore_defaults: read_str(host, 30268),
+            video_title: read_str(host, 7010),
+            graphics_options_title: read_str(host, 7014),
+            show_blood: read_str(host, 7020),
+            model_detail: read_str(host, 7136),
+            effect_detail: read_str(host, 7137),
+            high: read_str(host, 7024),
+            medium: read_str(host, 7138),
+            low: read_str(host, 7025),
+            shadows: read_str(host, 7143),
+            clouds: read_str(host, 7144),
+            battlefield_ambients: read_str(host, 5852),
+            window_modes,
+            ui_scales,
+            render_resolutions,
+            texture_resolutions,
+            frame_rates,
+            texture_filterings,
+            brightnesses,
+            qualities,
+            audio_title: read_str(host, 7022),
+            music_volume: read_str(host, 7027),
+            music_quality: read_str(host, 7023),
+            off: read_str(host, 7026),
+            min: read_str(host, 7028),
+            max: read_str(host, 7029),
+            sound_fx_title: read_str(host, 7030),
+            sound_volume: read_str(host, 7031),
+            test_sound: read_str(host, 7073),
+            master_volume: read_str(host, 33147),
+            max_sounds: read_str(host, 7032),
+            best: read_str(host, 7016),
+            performance: read_str(host, 7017),
+            ambient_sounds: read_str(host, 7083),
+            mute_in_background: read_str(host, 33149),
+            output_devices,
+            interface_title: read_str(host, 7047),
+            side_scroll: read_str(host, 7051),
+            grab_scroll: read_str(host, 7072),
+            slow: read_str(host, 7052),
+            fast: read_str(host, 7053),
+            mouse_sensitivity: read_str(host, 7054),
+            mouse_orientation: read_str(host, 7048),
+            right_handed: read_str(host, 7049),
+            left_handed: read_str(host, 7050),
+            save_options_title: read_str(host, 7158),
+            autosave_freq: read_str(host, 7159),
+            autosaves_to_keep: read_str(host, 7160),
+            off_number: read_str(host, 30280),
+            zoom_outs,
+            help_video_tab: read_str(host, 8517),
+            help_audio_tab: read_str(host, 8518),
+            help_interface_tab: read_str(host, 8519),
+            help_window_mode: read_str(host, 33150),
+            help_ui_scale: read_str(host, 33151),
+            help_render_res: read_str(host, 33152),
+            help_texture_res: read_str(host, 33103),
+            help_frame_rate: read_str(host, 33153),
+            help_filtering: read_str(host, 33154),
+            help_brightness: read_str(host, 33155),
+            help_show_blood: read_str(host, 8525),
+            help_quality: read_str(host, 33166),
+            help_model_detail: read_str(host, 8589),
+            help_effect_detail: read_str(host, 8590),
+            help_shadows: read_str(host, 8595),
+            help_clouds: read_str(host, 8596),
+            help_ambients: read_str(host, 5853),
+            help_music_vol: read_str(host, 8526),
+            help_music_qual: read_str(host, 8528),
+            help_sound_vol: read_str(host, 8527),
+            help_test_sound: read_str(host, 8535),
+            help_master_vol: read_str(host, 33157),
+            help_max_sounds: read_str(host, 8529),
+            help_ambient_sounds: read_str(host, 8598),
+            help_mute_bg: read_str(host, 33159),
+            help_output_device: read_str(host, 33158),
+            help_side_scroll: read_str(host, 8530),
+            help_grab_scroll: read_str(host, 8533),
+            help_zoom_out: read_str(host, 33156),
+            help_mouse_sens: read_str(host, 8531),
+            help_mouse_orient: read_str(host, 8532),
+            help_autosave_freq: read_str(host, 8554),
+            help_autosave_keep: read_str(host, 8555),
+            initial,
+        }
+    }
+}
+
+/// Pictures loaded once on the graphics thread: collage background, generic panel skin, and control skins.
+#[derive(Clone)]
+pub struct Assets {
+    background: iced_core::image::Handle,
+    panel: PanelSkin,
+    controls: ControlSkins,
+}
+
+impl Assets {
+    #[cfg(test)]
+    pub(crate) fn synthetic() -> Assets {
+        Assets {
+            background: theme::synthetic_background(70),
+            panel: theme::synthetic_panel_skin(),
+            controls: theme::synthetic_control_skins(),
+        }
+    }
+
+    pub fn load() -> Result<Assets, String> {
+        let background = theme::tiled_background("bkg_collage", 4, 3)?;
+        let panel = theme::load_panel_skin()?;
+        let controls = theme::load_control_skins()?;
+        Ok(Assets { background, panel, controls })
+    }
+}
+
+/// The iced Settings screen state.
+pub struct SettingsScreen {
+    assets: Assets,
+    texts: Texts,
+    tab: Tab,
+    state: InitialState,
+    help: Option<String>,
+}
+
+// Design rectangles at 1024 x 768 (`dbuiback.csv`, `dbuicontrols.csv`, `screens::ui_manager::PORT_CONTROLS`).
+pub(crate) const RECT_TAB_PANEL: [f32; 4] = [219.2, 9.0, 805.8, 55.1];
+pub(crate) const RECT_MAIN_PANEL: [f32; 4] = [150.1, 65.1, 878.9, 720.9];
+pub(crate) const RECT_VIDEO_SUBPANEL: [f32; 4] = [240.2, 452.6, 783.8, 709.9];
+
+pub(crate) const RECT_VIDEO_TAB: [f32; 4] = [229.2, 20.0, 417.4, 45.1];
+pub(crate) const RECT_AUDIO_TAB: [f32; 4] = [418.4, 20.0, 605.6, 45.1];
+pub(crate) const RECT_INTERFACE_TAB: [f32; 4] = [606.6, 20.0, 794.8, 45.1];
+
+pub(crate) const RECT_OK: [f32; 4] = [20.0, 731.0, 249.2, 761.0];
+pub(crate) const RECT_RESTORE: [f32; 4] = [398.4, 731.0, 624.6, 761.0];
+pub(crate) const RECT_CANCEL: [f32; 4] = [774.8, 731.0, 1004.0, 761.0];
+
+impl SettingsScreen {
+    pub fn new(assets: Assets, texts: Texts) -> SettingsScreen {
+        let state = texts.initial.clone();
+        SettingsScreen { assets, texts, tab: Tab::Video, state, help: None }
+    }
+
+    pub fn set_texts(&mut self, texts: Texts) {
+        self.state = texts.initial.clone();
+        self.texts = texts;
+        self.tab = Tab::Video;
+        self.help = None;
+    }
+
+    pub fn active_tab(&self) -> Tab {
+        self.tab
+    }
+
+    fn recompute_quality(&mut self) {
+        let g = EeScreensGraphics {
+            checks: [
+                self.state.hidden_checks[0],
+                self.state.hidden_checks[1],
+                self.state.hidden_checks[2],
+                self.state.hidden_checks[3],
+                self.state.shadows,
+                self.state.clouds,
+                self.state.battlefield_ambients,
+                self.state.hidden_checks[4],
+                self.state.hidden_checks[5],
+            ],
+            model: self.state.model_detail.as_flags(),
+            effect: self.state.effect_detail.as_flags(),
+        };
+        let q = graphics_quality(&g).min(EE_SCREENS_QUALITY_CUSTOM);
+        self.state.quality = q as usize;
+    }
+
+    /// Processes a widget message and returns UI-thread actions to sync/dispatch to `screens::settings_form`.
+    pub fn update(&mut self, message: Message) -> Vec<Action> {
+        match message {
+            Message::SelectTab(tab) => {
+                self.tab = tab;
+                self.help = None;
+                let ev = match tab {
+                    Tab::Video => EE_SCREENS_GS_VIDEO_TAB,
+                    Tab::Audio => EE_SCREENS_GS_AUDIO_TAB,
+                    Tab::Interface => EE_SCREENS_GS_INTERFACE_TAB,
+                };
+                vec![Action::Event(ev)]
+            }
+            Message::Ok => {
+                let ev = if self.state.in_game { EE_SCREENS_GS_IN_GAME_OK } else { EE_SCREENS_GS_OUT_OF_GAME_OK };
+                vec![Action::Event(ev)]
+            }
+            Message::Cancel => vec![Action::Event(EE_SCREENS_GS_CANCEL)],
+            Message::RestoreDefaults => vec![Action::Event(EE_SCREENS_GS_RESTORE_DEFAULT)],
+            Message::Hover(h) => {
+                self.help = h.filter(|s| !s.is_empty());
+                vec![]
+            }
+            // Video
+            Message::WindowMode(i) => {
+                self.state.window_mode = i;
+                vec![Action::ComboSelect { control: CTL_WINDOW_MODE, line: i as u32 }]
+            }
+            Message::UiScale(i) => {
+                self.state.ui_scale = i;
+                vec![Action::ComboSelect { control: CTL_UI_SCALE, line: i as u32 }]
+            }
+            Message::RenderResolution(i) => {
+                self.state.render_resolution = i;
+                vec![Action::ComboSelect { control: CTL_RENDER_RESOLUTION, line: i as u32 }]
+            }
+            Message::TextureResolution(i) => {
+                self.state.texture_resolution = i;
+                vec![Action::ComboSelect { control: CTL_TEXTURE_RESOLUTION, line: i as u32 }]
+            }
+            Message::FrameRate(i) => {
+                self.state.frame_rate = i;
+                vec![Action::ComboSelect { control: CTL_FRAME_RATE, line: i as u32 }]
+            }
+            Message::TextureFiltering(i) => {
+                self.state.texture_filtering = i;
+                vec![Action::ComboSelect { control: CTL_TEXTURE_FILTERING, line: i as u32 }]
+            }
+            Message::Brightness(i) => {
+                self.state.brightness = i;
+                vec![Action::ComboSelect { control: CTL_BRIGHTNESS, line: i as u32 }]
+            }
+            Message::ShowBlood(on) => {
+                self.state.show_blood = on;
+                vec![Action::SetCheckbox { control: CTL_SHOW_BLOOD, checked: on }]
+            }
+            Message::QualityPreset(q) => {
+                self.state.quality = q;
+                if let Some(p) = quality_preset(q as u32) {
+                    self.state.hidden_checks =
+                        [p.checks[0], p.checks[1], p.checks[2], p.checks[3], p.checks[7], p.checks[8]];
+                    self.state.shadows = p.checks[4];
+                    self.state.clouds = p.checks[5];
+                    self.state.battlefield_ambients = p.checks[6];
+                    self.state.model_detail = DetailLevel::from_i32(p.model);
+                    self.state.effect_detail = DetailLevel::from_i32(p.effect);
+                }
+                vec![
+                    Action::ComboSelect { control: CTL_QUALITY, line: q as u32 },
+                    Action::Event(EE_SCREENS_GS_PORT_QUALITY),
+                ]
+            }
+            Message::ModelDetail(level) => {
+                self.state.model_detail = level;
+                self.recompute_quality();
+                vec![
+                    Action::CheckRadio { control: CTL_MODEL_RADIOS[level.radio_index()] },
+                    Action::Event(EE_SCREENS_GS_ADVANCED_CHANGED),
+                ]
+            }
+            Message::EffectDetail(level) => {
+                self.state.effect_detail = level;
+                self.recompute_quality();
+                vec![
+                    Action::CheckRadio { control: CTL_EFFECT_RADIOS[level.radio_index()] },
+                    Action::Event(EE_SCREENS_GS_ADVANCED_CHANGED),
+                ]
+            }
+            Message::Shadows(on) => {
+                self.state.shadows = on;
+                self.recompute_quality();
+                vec![
+                    Action::SetCheckbox { control: CTL_SHADOWS, checked: on },
+                    Action::Event(EE_SCREENS_GS_ADVANCED_CHANGED),
+                ]
+            }
+            Message::Clouds(on) => {
+                self.state.clouds = on;
+                self.recompute_quality();
+                vec![
+                    Action::SetCheckbox { control: CTL_CLOUDS, checked: on },
+                    Action::Event(EE_SCREENS_GS_ADVANCED_CHANGED),
+                ]
+            }
+            Message::BattlefieldAmbients(on) => {
+                self.state.battlefield_ambients = on;
+                self.recompute_quality();
+                vec![
+                    Action::SetCheckbox { control: CTL_BATTLEFIELD_AMBIENTS, checked: on },
+                    Action::Event(EE_SCREENS_GS_ADVANCED_CHANGED),
+                ]
+            }
+            // Audio
+            Message::MusicVolume(v) => {
+                let v = v.clamp(0, 100);
+                self.state.music_volume = v;
+                vec![
+                    Action::SetRange { control: CTL_MUSIC_VOLUME, value: v },
+                    Action::Event(EE_SCREENS_GS_MUSIC_VOLUME),
+                ]
+            }
+            Message::MusicQuality(q) => {
+                self.state.music_quality = q;
+                let ctl = match q {
+                    MusicQuality::High => CTL_REVERB_ON,
+                    MusicQuality::Low => CTL_REVERB_OFF,
+                    MusicQuality::Off => CTL_MUSIC_OFF,
+                };
+                vec![Action::CheckRadio { control: ctl }, Action::Event(EE_SCREENS_GS_MUSIC_QUALITY)]
+            }
+            Message::SoundVolume(v) => {
+                let v = v.clamp(0, 100);
+                self.state.sound_volume = v;
+                vec![Action::SetRange { control: CTL_SOUND_VOLUME, value: v }, Action::SetSoundVolume(v)]
+            }
+            Message::TestSound => vec![Action::Event(EE_SCREENS_GS_TEST_SOUND)],
+            Message::MasterVolume(v) => {
+                let v = v.clamp(0, 100);
+                self.state.master_volume = v;
+                vec![Action::SetRange { control: CTL_MASTER_VOLUME, value: v }]
+            }
+            Message::MaxSounds(v) => {
+                let v = v.clamp(0, 200);
+                self.state.max_sounds = v;
+                vec![Action::SetRange { control: CTL_MAX_SOUNDS, value: v }]
+            }
+            Message::AmbientSounds(on) => {
+                self.state.ambient_sounds = on;
+                vec![Action::SetCheckbox { control: CTL_AMBIENT_SOUNDS, checked: on }]
+            }
+            Message::MuteInBackground(on) => {
+                self.state.mute_in_background = on;
+                vec![Action::SetCheckbox { control: CTL_MUTE_IN_BACKGROUND, checked: on }]
+            }
+            Message::OutputDevice(i) => {
+                self.state.output_device = i;
+                vec![Action::ComboSelect { control: CTL_OUTPUT_DEVICE, line: i as u32 }]
+            }
+            // Interface
+            Message::SideScroll(v) => {
+                let v = v.clamp(150, 600);
+                self.state.side_scroll = v;
+                vec![Action::SetRange { control: CTL_SIDE_SCROLL, value: v }]
+            }
+            Message::GrabScroll(v) => {
+                let v = v.clamp(4, 100);
+                self.state.grab_scroll = v;
+                vec![Action::SetRange { control: CTL_GRAB_SCROLL, value: v }]
+            }
+            Message::ZoomOut(i) => {
+                self.state.zoom_out = i;
+                vec![Action::ComboSelect { control: CTL_ZOOM_OUT, line: i as u32 }]
+            }
+            Message::MouseSensitivity(v) => {
+                let v = v.clamp(1, 100);
+                self.state.mouse_sensitivity = v;
+                vec![Action::SetRange { control: CTL_MOUSE_SENSITIVITY, value: v }]
+            }
+            Message::RightHanded(right) => {
+                self.state.right_handed = right;
+                let ctl = if right { CTL_RIGHT_HANDED } else { CTL_LEFT_HANDED };
+                vec![Action::CheckRadio { control: ctl }]
+            }
+            Message::AutosaveMinutes(v) => {
+                let v = v.clamp(0, 20);
+                self.state.autosave_minutes = v;
+                vec![Action::SetRange { control: CTL_AUTOSAVE_MINUTES, value: v }]
+            }
+            Message::AutosaveCount(v) => {
+                let v = v.clamp(1, 100);
+                self.state.autosave_count = v;
+                vec![Action::SetRange { control: CTL_AUTOSAVE_COUNT, value: v }]
+            }
+        }
+    }
+
+    pub fn view<'a, R: UiRenderer + 'static>(&'a self, size: Size) -> Element<'a, Message, R> {
+        let (sx, sy) = (size.width / DESIGN.width, size.height / DESIGN.height);
+        let mut layers: Vec<Element<'a, Message, R>> = vec![iced_widget::image(self.assets.background.clone())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .content_fit(iced_core::ContentFit::Fill)
+            .into()];
+
+        let place_rect = |el: Element<'a, Message, R>, rect: [f32; 4]| -> Element<'a, Message, R> {
+            let r = theme::scale_rect(rect, size);
+            theme::place(el, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height))
+        };
+
+        // Framed panels (`dbuiback.csv` rows 69, 40, 140)
+        layers
+            .push(place_rect(SkinnedPanel::new(self.assets.panel.clone(), 1.0, false, sx, sy).into(), RECT_TAB_PANEL));
+        layers
+            .push(place_rect(SkinnedPanel::new(self.assets.panel.clone(), 0.6, true, sx, sy).into(), RECT_MAIN_PANEL));
+        if self.tab == Tab::Video {
+            layers.push(place_rect(
+                SkinnedPanel::new(self.assets.panel.clone(), 0.4, false, sx, sy).into(),
+                RECT_VIDEO_SUBPANEL,
+            ));
+        }
+
+        // Scaled skins
+        let mut tab_skin = self.assets.controls.radio.clone();
+        tab_skin.text_size = 18.0 * sy;
+        tab_skin.icon_size = 20.0 * sy;
+        tab_skin.gap = 6.0 * sx;
+
+        let mut radio_skin = self.assets.controls.radio.clone();
+        radio_skin.text_size = 14.0 * sy;
+        radio_skin.icon_size = 17.0 * sy;
+        radio_skin.gap = 4.0 * sx;
+
+        let mut check_skin = self.assets.controls.checkbox.clone();
+        check_skin.text_size = 14.0 * sy;
+        check_skin.icon_size = 17.0 * sy;
+        check_skin.gap = 4.0 * sx;
+
+        let mut combo_skin = self.assets.controls.combo.clone();
+        combo_skin.text_size = 13.0 * sy;
+
+        let slider_skin = self.assets.controls.slider.clone();
+        let bottom_btn_skin = theme::flat_button_skin(0.75, 16.0 * sy);
+
+        let hover_msg = |help: &str| {
+            let h = help.to_owned();
+            move |over: bool| Message::Hover(if over { Some(h.clone()) } else { None })
+        };
+
+        // Tabs (controls 1, 2, 3 in toolkit order)
+        layers.push(place_rect(
+            SkinnedToggle::new(tab_skin.clone(), "video_tab", &self.texts.video_tab, self.tab == Tab::Video)
+                .on_press(Message::SelectTab(Tab::Video))
+                .on_hover(hover_msg(&self.texts.help_video_tab))
+                .into(),
+            RECT_VIDEO_TAB,
+        ));
+        layers.push(place_rect(
+            SkinnedToggle::new(tab_skin.clone(), "audio_tab", &self.texts.audio_tab, self.tab == Tab::Audio)
+                .on_press(Message::SelectTab(Tab::Audio))
+                .on_hover(hover_msg(&self.texts.help_audio_tab))
+                .into(),
+            RECT_AUDIO_TAB,
+        ));
+        layers.push(place_rect(
+            SkinnedToggle::new(tab_skin, "interface_tab", &self.texts.interface_tab, self.tab == Tab::Interface)
+                .on_press(Message::SelectTab(Tab::Interface))
+                .on_hover(hover_msg(&self.texts.help_interface_tab))
+                .into(),
+            RECT_INTERFACE_TAB,
+        ));
+
+        // Tab-specific content
+        match self.tab {
+            Tab::Video => self.view_video(&mut layers, size, sy, &radio_skin, &check_skin, &combo_skin),
+            Tab::Audio => self.view_audio(&mut layers, size, sy, &radio_skin, &check_skin, &combo_skin, &slider_skin),
+            Tab::Interface => self.view_interface(&mut layers, size, sy, &radio_skin, &combo_skin, &slider_skin),
+        }
+
+        // Bottom buttons (controls 18, 19, 60)
+        layers.push(place_rect(
+            FlatButton::new(bottom_btn_skin.clone(), "ok", &self.texts.ok).on_press(Message::Ok).into(),
+            RECT_OK,
+        ));
+        layers.push(place_rect(
+            FlatButton::new(bottom_btn_skin.clone(), "cancel", &self.texts.cancel).on_press(Message::Cancel).into(),
+            RECT_CANCEL,
+        ));
+        layers.push(place_rect(
+            FlatButton::new(bottom_btn_skin, "restore_defaults", &self.texts.restore_defaults)
+                .on_press(Message::RestoreDefaults)
+                .into(),
+            RECT_RESTORE,
+        ));
+
+        // Hover tooltip banner
+        if let Some(help) = &self.help {
+            layers.push(theme::place(
+                theme::help_banner(help, sx, sy),
+                0.0,
+                750.0 * sy,
+                Length::Shrink,
+                Length::Shrink,
+            ));
+        }
+
+        Stack::with_children(layers).width(Length::Fill).height(Length::Fill).into()
+    }
+
+    fn view_video<'a, R: UiRenderer + 'static>(
+        &'a self,
+        layers: &mut Vec<Element<'a, Message, R>>,
+        size: Size,
+        sy: f32,
+        radio_skin: &ee_iced::ToggleSkin,
+        check_skin: &ee_iced::ToggleSkin,
+        combo_skin: &ee_iced::ComboSkin,
+    ) {
+        let place = |el: Element<'a, Message, R>, rect: [f32; 4]| {
+            let r = theme::scale_rect(rect, size);
+            theme::place(el, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height))
+        };
+        let title_label = |s: &str, sz: f32, bold: bool, align: alignment::Horizontal| -> Element<'a, Message, R> {
+            let weight = if bold { iced_core::font::Weight::Bold } else { iced_core::font::Weight::Normal };
+            let t = text(s.to_owned()).size(sz * sy).font(theme::sans(weight)).color(Color::WHITE);
+            container(t).align_x(align).center_y(Length::Fill).width(Length::Fill).height(Length::Fill).into()
+        };
+        let hover = |h: &str| {
+            let h = h.to_owned();
+            move |over: bool| Message::Hover(if over { Some(h.clone()) } else { None })
+        };
+
+        // Video Settings title (idx 0)
+        layers.push(place(
+            title_label(&self.texts.video_title, 22.0, true, alignment::Horizontal::Center),
+            [20.0, 70.1, 1004.0, 104.1],
+        ));
+
+        // Port display combo boxes (hidden in-game for 112..=114)
+        if !self.state.in_game {
+            layers.push(place(
+                SkinnedCombo::new(
+                    combo_skin.clone(),
+                    "window_mode",
+                    self.texts.window_modes.clone(),
+                    self.state.window_mode,
+                    Message::WindowMode,
+                )
+                .on_hover(hover(&self.texts.help_window_mode))
+                .into(),
+                [253.2, 122.9, 472.5, 142.1],
+            ));
+            layers.push(place(
+                SkinnedCombo::new(
+                    combo_skin.clone(),
+                    "ui_scale",
+                    self.texts.ui_scales.clone(),
+                    self.state.ui_scale,
+                    Message::UiScale,
+                )
+                .on_hover(hover(&self.texts.help_ui_scale))
+                .into(),
+                [253.2, 165.1, 472.5, 184.3],
+            ));
+            layers.push(place(
+                SkinnedCombo::new(
+                    combo_skin.clone(),
+                    "render_resolution",
+                    self.texts.render_resolutions.clone(),
+                    self.state.render_resolution,
+                    Message::RenderResolution,
+                )
+                .on_hover(hover(&self.texts.help_render_res))
+                .into(),
+                [253.2, 207.4, 472.5, 226.6],
+            ));
+        }
+        layers.push(place(
+            SkinnedCombo::new(
+                combo_skin.clone(),
+                "texture_resolution",
+                self.texts.texture_resolutions.clone(),
+                self.state.texture_resolution,
+                Message::TextureResolution,
+            )
+            .on_hover(hover(&self.texts.help_texture_res))
+            .into(),
+            [253.2, 249.6, 472.5, 268.8],
+        ));
+        layers.push(place(
+            SkinnedCombo::new(
+                combo_skin.clone(),
+                "frame_rate",
+                self.texts.frame_rates.clone(),
+                self.state.frame_rate,
+                Message::FrameRate,
+            )
+            .on_hover(hover(&self.texts.help_frame_rate))
+            .into(),
+            [553.0, 122.9, 772.1, 142.1],
+        ));
+        layers.push(place(
+            SkinnedCombo::new(
+                combo_skin.clone(),
+                "texture_filtering",
+                self.texts.texture_filterings.clone(),
+                self.state.texture_filtering,
+                Message::TextureFiltering,
+            )
+            .on_hover(hover(&self.texts.help_filtering))
+            .into(),
+            [553.0, 165.1, 772.1, 184.3],
+        ));
+        layers.push(place(
+            SkinnedCombo::new(
+                combo_skin.clone(),
+                "brightness",
+                self.texts.brightnesses.clone(),
+                self.state.brightness,
+                Message::Brightness,
+            )
+            .on_hover(hover(&self.texts.help_brightness))
+            .into(),
+            [553.0, 207.4, 772.1, 226.6],
+        ));
+
+        // Graphics Options section (idx 11, 13, 123)
+        layers.push(place(
+            title_label(&self.texts.graphics_options_title, 22.0, true, alignment::Horizontal::Center),
+            [20.0, 302.4, 1004.0, 336.4],
+        ));
+        if self.state.show_blood_visible {
+            layers.push(place(
+                SkinnedToggle::new(check_skin.clone(), "show_blood", &self.texts.show_blood, self.state.show_blood)
+                    .on_press(Message::ShowBlood(!self.state.show_blood))
+                    .on_hover(hover(&self.texts.help_show_blood))
+                    .into(),
+                [590.6, 341.4, 799.8, 360.5],
+            ));
+        }
+        layers.push(place(
+            SkinnedCombo::new(
+                combo_skin.clone(),
+                "graphics_quality",
+                self.texts.qualities.clone(),
+                self.state.quality,
+                Message::QualityPreset,
+            )
+            .on_hover(hover(&self.texts.help_quality))
+            .into(),
+            [320.5, 376.3, 539.6, 395.5],
+        ));
+
+        // Inner detail box: Model Detail (idx 74..=77)
+        layers.push(place(
+            title_label(&self.texts.model_detail, 16.0, false, alignment::Horizontal::Left),
+            [320.3, 465.6, 539.5, 488.6],
+        ));
+        for (key, label, lvl, y0, y1) in [
+            ("model_high", &self.texts.high, DetailLevel::High, 490.6, 509.7),
+            ("model_med", &self.texts.medium, DetailLevel::Medium, 520.7, 539.7),
+            ("model_low", &self.texts.low, DetailLevel::Low, 550.7, 569.7),
+        ] {
+            layers.push(place(
+                SkinnedToggle::new(radio_skin.clone(), key, label, self.state.model_detail == lvl)
+                    .on_press(Message::ModelDetail(lvl))
+                    .on_hover(hover(&self.texts.help_model_detail))
+                    .into(),
+                [320.3, y0, 499.5, y1],
+            ));
+        }
+
+        // Effect Detail (idx 78..=81)
+        layers.push(place(
+            title_label(&self.texts.effect_detail, 16.0, false, alignment::Horizontal::Left),
+            [590.6, 465.6, 779.8, 488.6],
+        ));
+        for (key, label, lvl, y0, y1) in [
+            ("effect_high", &self.texts.high, DetailLevel::High, 490.6, 509.7),
+            ("effect_med", &self.texts.medium, DetailLevel::Medium, 520.7, 539.7),
+            ("effect_low", &self.texts.low, DetailLevel::Low, 550.7, 569.7),
+        ] {
+            layers.push(place(
+                SkinnedToggle::new(radio_skin.clone(), key, label, self.state.effect_detail == lvl)
+                    .on_press(Message::EffectDetail(lvl))
+                    .on_hover(hover(&self.texts.help_effect_detail))
+                    .into(),
+                [590.6, y0, 779.8, y1],
+            ));
+        }
+
+        // Checkboxes: Shadows (86), Clouds (87), Battlefield ambients (110)
+        layers.push(place(
+            SkinnedToggle::new(check_skin.clone(), "shadows", &self.texts.shadows, self.state.shadows)
+                .on_press(Message::Shadows(!self.state.shadows))
+                .on_hover(hover(&self.texts.help_shadows))
+                .into(),
+            [590.6, 590.8, 779.8, 609.8],
+        ));
+        layers.push(place(
+            SkinnedToggle::new(check_skin.clone(), "clouds", &self.texts.clouds, self.state.clouds)
+                .on_press(Message::Clouds(!self.state.clouds))
+                .on_hover(hover(&self.texts.help_clouds))
+                .into(),
+            [590.6, 620.8, 779.8, 639.8],
+        ));
+        layers.push(place(
+            SkinnedToggle::new(
+                check_skin.clone(),
+                "battlefield_ambients",
+                &self.texts.battlefield_ambients,
+                self.state.battlefield_ambients,
+            )
+            .on_press(Message::BattlefieldAmbients(!self.state.battlefield_ambients))
+            .on_hover(hover(&self.texts.help_ambients))
+            .into(),
+            [590.6, 650.8, 779.8, 669.9],
+        ));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn view_audio<'a, R: UiRenderer + 'static>(
+        &'a self,
+        layers: &mut Vec<Element<'a, Message, R>>,
+        size: Size,
+        sy: f32,
+        radio_skin: &ee_iced::ToggleSkin,
+        check_skin: &ee_iced::ToggleSkin,
+        combo_skin: &ee_iced::ComboSkin,
+        slider_skin: &ee_iced::SliderSkin,
+    ) {
+        let place = |el: Element<'a, Message, R>, rect: [f32; 4]| {
+            let r = theme::scale_rect(rect, size);
+            theme::place(el, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height))
+        };
+        let label = |s: &str, sz: f32, bold: bool, align: alignment::Horizontal| -> Element<'a, Message, R> {
+            let weight = if bold { iced_core::font::Weight::Bold } else { iced_core::font::Weight::Normal };
+            let t = text(s.to_owned()).size(sz * sy).font(theme::sans(weight)).color(Color::WHITE);
+            container(t).align_x(align).center_y(Length::Fill).width(Length::Fill).height(Length::Fill).into()
+        };
+        let hover = |h: &str| {
+            let h = h.to_owned();
+            move |over: bool| Message::Hover(if over { Some(h.clone()) } else { None })
+        };
+
+        // Music Settings (idx 23..=32)
+        layers.push(place(
+            label(&self.texts.audio_title, 22.0, true, alignment::Horizontal::Center),
+            [20.0, 70.1, 1004.0, 104.1],
+        ));
+        layers.push(place(
+            label(&self.texts.music_volume, 15.0, true, alignment::Horizontal::Center),
+            [253.2, 120.2, 472.5, 139.2],
+        ));
+        layers.push(place(
+            SkinnedSlider::new(
+                slider_skin.clone(),
+                "music_volume",
+                0..=100,
+                self.state.music_volume,
+                Message::MusicVolume,
+            )
+            .on_hover(hover(&self.texts.help_music_vol))
+            .into(),
+            [253.2, 140.2, 472.5, 159.2],
+        ));
+        layers.push(place(
+            label(&self.texts.min, 12.0, false, alignment::Horizontal::Left),
+            [253.2, 164.2, 361.4, 183.2],
+        ));
+        layers.push(place(
+            label(&self.texts.max, 12.0, false, alignment::Horizontal::Right),
+            [362.4, 164.2, 473.5, 183.2],
+        ));
+
+        layers.push(place(
+            label(&self.texts.music_quality, 15.0, true, alignment::Horizontal::Left),
+            [552.5, 120.2, 774.8, 139.2],
+        ));
+        for (key, lbl, q, y0, y1) in [
+            ("music_high", &self.texts.high, MusicQuality::High, 140.2, 159.2),
+            ("music_low", &self.texts.low, MusicQuality::Low, 170.2, 189.2),
+            ("music_off", &self.texts.off, MusicQuality::Off, 200.3, 219.3),
+        ] {
+            layers.push(place(
+                SkinnedToggle::new(radio_skin.clone(), key, lbl, self.state.music_quality == q)
+                    .on_press(Message::MusicQuality(q))
+                    .on_hover(hover(&self.texts.help_music_qual))
+                    .into(),
+                [552.5, y0, 771.8, y1],
+            ));
+        }
+
+        // Sound Effects Settings (idx 33..=43, 65, 66, 119..=122)
+        layers.push(place(
+            label(&self.texts.sound_fx_title, 22.0, true, alignment::Horizontal::Center),
+            [20.0, 245.3, 1004.0, 279.4],
+        ));
+        layers.push(place(
+            label(&self.texts.sound_volume, 15.0, true, alignment::Horizontal::Center),
+            [253.2, 290.4, 472.5, 309.4],
+        ));
+        layers.push(place(
+            SkinnedSlider::new(
+                slider_skin.clone(),
+                "sound_volume",
+                0..=100,
+                self.state.sound_volume,
+                Message::SoundVolume,
+            )
+            .on_hover(hover(&self.texts.help_sound_vol))
+            .into(),
+            [253.2, 310.4, 472.5, 329.4],
+        ));
+        layers.push(place(
+            label(&self.texts.min, 12.0, false, alignment::Horizontal::Left),
+            [253.2, 334.4, 361.4, 353.5],
+        ));
+        layers.push(place(
+            label(&self.texts.max, 12.0, false, alignment::Horizontal::Right),
+            [362.4, 334.4, 473.5, 353.5],
+        ));
+
+        let test_btn_skin = theme::flat_button_skin(0.4, 14.0 * sy);
+        layers.push(place(
+            FlatButton::new(test_btn_skin, "test_sound", &self.texts.test_sound)
+                .on_press(Message::TestSound)
+                .on_hover(hover(&self.texts.help_test_sound))
+                .into(),
+            [263.3, 378.5, 462.5, 402.5],
+        ));
+
+        layers.push(place(
+            label(&self.texts.master_volume, 15.0, true, alignment::Horizontal::Center),
+            [253.2, 430.1, 472.5, 448.9],
+        ));
+        layers.push(place(
+            SkinnedSlider::new(
+                slider_skin.clone(),
+                "master_volume",
+                0..=100,
+                self.state.master_volume,
+                Message::MasterVolume,
+            )
+            .on_hover(hover(&self.texts.help_master_vol))
+            .into(),
+            [253.2, 450.8, 472.5, 469.6],
+        ));
+
+        layers.push(place(
+            label(&self.texts.max_sounds, 15.0, true, alignment::Horizontal::Center),
+            [532.5, 290.4, 791.8, 309.4],
+        ));
+        layers.push(place(
+            SkinnedSlider::new(slider_skin.clone(), "max_sounds", 0..=200, self.state.max_sounds, Message::MaxSounds)
+                .on_hover(hover(&self.texts.help_max_sounds))
+                .into(),
+            [552.5, 310.4, 771.8, 329.4],
+        ));
+        layers.push(place(
+            label(&self.texts.best, 12.0, false, alignment::Horizontal::Left),
+            [552.5, 332.4, 661.6, 351.5],
+        ));
+        layers.push(place(
+            label(&self.texts.performance, 12.0, false, alignment::Horizontal::Left),
+            [552.5, 352.5, 661.6, 371.5],
+        ));
+        layers.push(place(
+            label(&self.texts.best, 12.0, false, alignment::Horizontal::Right),
+            [662.6, 332.4, 771.8, 351.5],
+        ));
+        layers.push(place(
+            label(&self.texts.audio_tab, 12.0, false, alignment::Horizontal::Right),
+            [662.6, 352.5, 771.8, 371.5],
+        ));
+
+        layers.push(place(
+            SkinnedToggle::new(
+                check_skin.clone(),
+                "ambient_sounds",
+                &self.texts.ambient_sounds,
+                self.state.ambient_sounds,
+            )
+            .on_press(Message::AmbientSounds(!self.state.ambient_sounds))
+            .on_hover(hover(&self.texts.help_ambient_sounds))
+            .into(),
+            [552.5, 383.5, 771.8, 402.5],
+        ));
+        layers.push(place(
+            SkinnedToggle::new(
+                check_skin.clone(),
+                "mute_in_background",
+                &self.texts.mute_in_background,
+                self.state.mute_in_background,
+            )
+            .on_press(Message::MuteInBackground(!self.state.mute_in_background))
+            .on_hover(hover(&self.texts.help_mute_bg))
+            .into(),
+            [553.0, 410.9, 772.1, 429.7],
+        ));
+        layers.push(place(
+            SkinnedCombo::new(
+                combo_skin.clone(),
+                "output_device",
+                self.texts.output_devices.clone(),
+                self.state.output_device,
+                Message::OutputDevice,
+            )
+            .on_hover(hover(&self.texts.help_output_device))
+            .into(),
+            [553.0, 450.8, 772.1, 470.0],
+        ));
+    }
+
+    fn view_interface<'a, R: UiRenderer + 'static>(
+        &'a self,
+        layers: &mut Vec<Element<'a, Message, R>>,
+        size: Size,
+        sy: f32,
+        radio_skin: &ee_iced::ToggleSkin,
+        combo_skin: &ee_iced::ComboSkin,
+        slider_skin: &ee_iced::SliderSkin,
+    ) {
+        let place = |el: Element<'a, Message, R>, rect: [f32; 4]| {
+            let r = theme::scale_rect(rect, size);
+            theme::place(el, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height))
+        };
+        let label = |s: &str, sz: f32, bold: bool, align: alignment::Horizontal| -> Element<'a, Message, R> {
+            let weight = if bold { iced_core::font::Weight::Bold } else { iced_core::font::Weight::Normal };
+            let t = text(s.to_owned()).size(sz * sy).font(theme::sans(weight)).color(Color::WHITE);
+            container(t).align_x(align).center_y(Length::Fill).width(Length::Fill).height(Length::Fill).into()
+        };
+        let num_box = |s: String| -> Element<'a, Message, R> {
+            let t = text(s).size(14.0 * sy).font(theme::sans(iced_core::font::Weight::Normal)).color(Color::WHITE);
+            container(t)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.5).into()),
+                    ..Default::default()
+                })
+                .into()
+        };
+        let hover = |h: &str| {
+            let h = h.to_owned();
+            move |over: bool| Message::Hover(if over { Some(h.clone()) } else { None })
+        };
+
+        // Interface Settings (idx 47..=64, 118)
+        layers.push(place(
+            label(&self.texts.interface_title, 22.0, true, alignment::Horizontal::Center),
+            [20.0, 70.1, 1004.0, 104.1],
+        ));
+        layers.push(place(
+            label(&self.texts.side_scroll, 15.0, true, alignment::Horizontal::Center),
+            [253.2, 120.2, 472.5, 139.2],
+        ));
+        layers.push(place(
+            SkinnedSlider::new(
+                slider_skin.clone(),
+                "side_scroll",
+                150..=600,
+                self.state.side_scroll,
+                Message::SideScroll,
+            )
+            .on_hover(hover(&self.texts.help_side_scroll))
+            .into(),
+            [253.2, 140.2, 472.5, 159.2],
+        ));
+        layers.push(place(
+            label(&self.texts.slow, 12.0, false, alignment::Horizontal::Left),
+            [254.2, 164.2, 362.4, 183.2],
+        ));
+        layers.push(place(
+            label(&self.texts.fast, 12.0, false, alignment::Horizontal::Right),
+            [363.4, 164.2, 474.5, 183.2],
+        ));
+
+        layers.push(place(
+            label(&self.texts.grab_scroll, 15.0, true, alignment::Horizontal::Center),
+            [253.2, 190.2, 472.5, 209.3],
+        ));
+        layers.push(place(
+            SkinnedSlider::new(
+                slider_skin.clone(),
+                "grab_scroll",
+                4..=100,
+                self.state.grab_scroll,
+                Message::GrabScroll,
+            )
+            .on_hover(hover(&self.texts.help_grab_scroll))
+            .into(),
+            [253.2, 210.3, 472.5, 229.3],
+        ));
+        layers.push(place(
+            label(&self.texts.slow, 12.0, false, alignment::Horizontal::Left),
+            [254.2, 234.3, 363.4, 253.3],
+        ));
+        layers.push(place(
+            label(&self.texts.fast, 12.0, false, alignment::Horizontal::Right),
+            [364.4, 234.3, 474.5, 253.3],
+        ));
+
+        layers.push(place(
+            SkinnedCombo::new(
+                combo_skin.clone(),
+                "zoom_out",
+                self.texts.zoom_outs.clone(),
+                self.state.zoom_out,
+                Message::ZoomOut,
+            )
+            .on_hover(hover(&self.texts.help_zoom_out))
+            .into(),
+            [253.2, 261.1, 472.5, 280.3],
+        ));
+
+        layers.push(place(
+            label(&self.texts.mouse_sensitivity, 15.0, true, alignment::Horizontal::Center),
+            [552.5, 120.2, 771.8, 139.2],
+        ));
+        layers.push(place(
+            SkinnedSlider::new(
+                slider_skin.clone(),
+                "mouse_sensitivity",
+                1..=100,
+                self.state.mouse_sensitivity,
+                Message::MouseSensitivity,
+            )
+            .on_hover(hover(&self.texts.help_mouse_sens))
+            .into(),
+            [552.5, 140.2, 771.8, 159.2],
+        ));
+        layers.push(place(
+            label(&self.texts.low, 12.0, false, alignment::Horizontal::Left),
+            [553.5, 164.2, 661.6, 183.2],
+        ));
+        layers.push(place(
+            label(&self.texts.high, 12.0, false, alignment::Horizontal::Right),
+            [662.6, 164.2, 773.8, 183.2],
+        ));
+
+        layers.push(place(
+            label(&self.texts.mouse_orientation, 15.0, true, alignment::Horizontal::Left),
+            [552.5, 190.2, 771.8, 209.3],
+        ));
+        layers.push(place(
+            SkinnedToggle::new(radio_skin.clone(), "right_handed", &self.texts.right_handed, self.state.right_handed)
+                .on_press(Message::RightHanded(true))
+                .on_hover(hover(&self.texts.help_mouse_orient))
+                .into(),
+            [552.5, 210.3, 771.8, 229.3],
+        ));
+        layers.push(place(
+            SkinnedToggle::new(radio_skin.clone(), "left_handed", &self.texts.left_handed, !self.state.right_handed)
+                .on_press(Message::RightHanded(false))
+                .on_hover(hover(&self.texts.help_mouse_orient))
+                .into(),
+            [552.5, 240.3, 771.8, 259.3],
+        ));
+
+        // Save Options (idx 89..=95)
+        layers.push(place(
+            label(&self.texts.save_options_title, 22.0, true, alignment::Horizontal::Center),
+            [20.0, 290.4, 1004.0, 324.4],
+        ));
+        layers.push(place(
+            label(&self.texts.autosave_freq, 15.0, true, alignment::Horizontal::Center),
+            [402.4, 340.4, 621.6, 359.5],
+        ));
+        layers.push(place(
+            SkinnedSlider::new(
+                slider_skin.clone(),
+                "autosave_freq",
+                0..=20,
+                self.state.autosave_minutes,
+                Message::AutosaveMinutes,
+            )
+            .on_hover(hover(&self.texts.help_autosave_freq))
+            .into(),
+            [402.4, 360.5, 621.6, 379.5],
+        ));
+        let freq_text = if self.state.autosave_minutes == 0 {
+            self.texts.off_number.clone()
+        } else {
+            self.state.autosave_minutes.to_string()
+        };
+        layers.push(place(num_box(freq_text), [625.6, 360.5, 674.7, 379.5]));
+
+        layers.push(place(
+            label(&self.texts.autosaves_to_keep, 15.0, true, alignment::Horizontal::Center),
+            [402.4, 400.5, 621.6, 419.5],
+        ));
+        layers.push(place(
+            SkinnedSlider::new(
+                slider_skin.clone(),
+                "autosaves_to_keep",
+                1..=100,
+                self.state.autosave_count,
+                Message::AutosaveCount,
+            )
+            .on_hover(hover(&self.texts.help_autosave_keep))
+            .into(),
+            [402.4, 420.5, 621.6, 439.6],
+        ));
+        layers.push(place(num_box(self.state.autosave_count.to_string()), [625.6, 420.5, 674.7, 439.6]));
+    }
+}
+
+#[cfg(test)]
+#[path = "settings_tests.rs"]
+mod tests;

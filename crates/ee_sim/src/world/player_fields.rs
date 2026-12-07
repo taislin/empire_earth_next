@@ -20,22 +20,22 @@ pub fn rts_of(p: u64) -> *mut EeUnitsRtsPlayerFields {
 pub fn saved_of(p: u64) -> *mut EeUnitsPlayerSaved {
     std::ptr::with_exposed_provenance_mut((p as usize).wrapping_add(offset_of!(EePlayerHead, saved)))
 }
-pub fn fields_of(p: u64) -> *mut EeUnitsPlayerFields {
-    std::ptr::with_exposed_provenance_mut((p as usize).wrapping_add(offset_of!(EePlayerHead, fields)))
-}
 pub use crate::units::player_objects::{objects_of, EePlayerHead};
 
 /// `EEPlayer::IsAlliedWith`: players `p` and `q` are the same, or neither is at war with the other.
-///
-/// # Safety
-/// `p` and `q` are live players.
-pub unsafe fn allied_with(p: u64, q: u64) -> bool {
-    // SAFETY: the caller's contract
-    unsafe {
-        p == q
-            || (*saved_of(p)).mEnemies[(*rts_of(q)).mPlayerID as usize] == 0
-                && (*saved_of(q)).mEnemies[(*rts_of(p)).mPlayerID as usize] == 0
+pub fn allied_with(p: u64, q: u64) -> bool {
+    if p == q {
+        return true;
     }
+    crate::world::game_hooks::with_world(|w| {
+        let Some(p1) = w.player_id_of_addr(p as usize).and_then(|id| w.player(id)) else {
+            return false;
+        };
+        let Some(p2) = w.player_id_of_addr(q as usize).and_then(|id| w.player(id)) else {
+            return false;
+        };
+        p1.is_allied_with(p2)
+    })
 }
 
 /// `RTSPlayer`'s plain members, in the class's order.
@@ -107,7 +107,7 @@ impl EeUnitsQueued {
 }
 
 /// `EEPlayer`'s other members.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct EeUnitsPlayerFields {
     /// `kNoUnitClass` (0xffffffff): none; a unit class table index
     pub mHackUnitClass: u32,
@@ -137,14 +137,14 @@ pub struct EeUnitsPlayerFields {
     pub mEarthquakeShaken: bool,
     pub mShiftMode: bool,
     pub mJITManufacturing: bool,
-    /// the queued improvements (made by the constructors, freed by the destructor)
-    pub mQueued: *mut EeUnitsQueued,
-    /// the wonders' types and powers (player_units.rs; made by the constructors, freed by the destructor)
-    pub mWonderState: *mut EeUnitsPlayerWonders,
+    /// the queued improvements
+    pub mQueued: EeUnitsQueued,
+    /// the wonders' types and powers (player_units.rs)
+    pub mWonderState: EeUnitsPlayerWonders,
 }
 
 impl Default for EeUnitsPlayerFields {
-    /// zeros and no queue (`Reset` sets the C++ values)
+    /// zeros and empty queue/wonders (`Reset` sets the C++ values)
     fn default() -> Self {
         EeUnitsPlayerFields {
             mHackUnitClass: 0,
@@ -172,8 +172,8 @@ impl Default for EeUnitsPlayerFields {
             mEarthquakeShaken: false,
             mShiftMode: false,
             mJITManufacturing: false,
-            mQueued: std::ptr::null_mut(),
-            mWonderState: std::ptr::null_mut(),
+            mQueued: EeUnitsQueued::default(),
+            mWonderState: EeUnitsPlayerWonders::default(),
         }
     }
 }

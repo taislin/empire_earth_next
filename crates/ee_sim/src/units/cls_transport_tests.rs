@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 struct MockUnit {
     rts: Box<EeUnitsRtsUnitFields>,
-    unit: Box<EeUnitsUnitFields>,
+    _unit: Box<EeUnitsUnitFields>,
     cx: Box<EeUnitsComplexUnitFields>,
     class: Box<EeUnitsUnitClassFields>,
     player: u64,
@@ -69,7 +69,7 @@ impl Mock {
         let id = self.units.len() as u64 + 1;
         self.units.push(MockUnit {
             rts: Box::new(EeUnitsRtsUnitFields { mTileX: x as _, mTileY: y as _, ..Default::default() }),
-            unit: Box::default(),
+            _unit: Box::default(),
             cx: Box::new(EeUnitsComplexUnitFields { mIsCommandable: true, ..Default::default() }),
             class,
             player: 5,
@@ -87,26 +87,22 @@ impl Mock {
         &mut self.units[(obj / 0x100 - 1) as usize]
     }
     fn cls(&mut self, obj: u64) -> Cls {
-        Cls(&*self.u(obj).class)
+        Cls(*self.u(obj).class)
     }
 }
 
 impl TrHost for Mock {
-    fn unit(&mut self, obj: u64) -> EeUnitsUuUnit {
+    fn unit(&mut self, obj: u64) -> TrUnit {
         let u = self.u(obj);
-        EeUnitsUuUnit {
-            obj,
-            rts: &*u.rts,
-            unit: &*u.unit,
-            cx: &*u.cx,
-            class_fields: &*u.class,
-            player: u.player,
-            location: u.location,
-            ..Default::default()
+        TrUnit {
+            uu: EeUnitsUuUnit { obj, player: u.player, location: u.location, ..Default::default() },
+            tile: [u.rts.mTileX as i32, u.rts.mTileY as i32],
+            class: *u.class,
+            cx: (*u.cx).clone(),
         }
     }
-    fn class(&mut self, class: u64) -> *const EeUnitsUnitClassFields {
-        class as *const EeUnitsUnitClassFields
+    fn class(&mut self, _class: u64) -> EeUnitsUnitClassFields {
+        EeUnitsUnitClassFields::default()
     }
     fn map_tile(&mut self, x: i32, y: i32) -> u64 {
         if self.tiles.contains_key(&(x, y)) {
@@ -293,7 +289,7 @@ fn the_carry_tests_read_the_cargo_class_and_the_continents() {
     m.u(s).rts.mTileX = TR_NONE as _;
     assert!(!can_carry(&mut m, cls, t, s));
     // a plain class carries nothing
-    let plain = Cls(&*Box::leak(Mock::class(8, 0x10, |_| {})));
+    let plain = Cls(*Mock::class(8, 0x10, |_| {}));
     assert!(!can_carry(&mut m, plain, t, s));
 }
 
@@ -522,7 +518,7 @@ fn unload_tiles_by_kind() {
     let cls = m.cls(t);
     assert!(unload_tiles(&mut m, cls, t, [7, 7], &mut out));
     assert_eq!(out, [[7, 7]; 3]);
-    let plain = Cls(&*Box::leak(Mock::class(8, 0x10, |_| {})));
+    let plain = Cls(*Mock::class(8, 0x10, |_| {}));
     let mut out = [[1, 1]; 3];
     assert!(!unload_tiles(&mut m, plain, t, [7, 7], &mut out));
     assert_eq!(out, [[1, 1]; 3]);

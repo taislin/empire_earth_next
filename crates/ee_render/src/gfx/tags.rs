@@ -17,7 +17,6 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void, CStr};
-use std::mem::ManuallyDrop;
 
 use ee_base::math::types::{Ge3DPoint, GeBoundingBox, GeTransformation};
 
@@ -37,86 +36,44 @@ pub struct EeGfxTagPoint {
     pub mIndex: u32,
 }
 
-/// The tag points of one kind (`EETagPointList`): the original's `std::vector<EETagPoint*>` as its data, size and
-/// capacity (a Rust `Vec`'s raw parts).
-#[derive(Debug)]
+/// The tag points of one kind (`EETagPointList`).
+#[derive(Debug, Default)]
 pub struct EeGfxTagList {
-    pub points: *mut *mut EeGfxTagPoint,
-    pub len: usize,
-    pub cap: usize,
+    points: Vec<EeGfxTagPoint>,
 }
 
 impl EeGfxTagList {
-    fn new() -> Box<EeGfxTagList> {
-        let mut v = ManuallyDrop::new(Vec::<*mut EeGfxTagPoint>::new());
-        Box::new(EeGfxTagList { points: v.as_mut_ptr(), len: 0, cap: 0 })
+    /// Number of points in the list.
+    pub fn len(&self) -> usize {
+        self.points.len()
     }
 
-    fn with_vec<R>(&mut self, f: impl FnOnce(&mut Vec<*mut EeGfxTagPoint>) -> R) -> R {
-        // SAFETY: the raw parts of a Vec this list made
-        let mut v = unsafe { Vec::from_raw_parts(self.points, self.len, self.cap) };
-        let r = f(&mut v);
-        let mut v = ManuallyDrop::new(v);
-        self.points = v.as_mut_ptr();
-        self.len = v.len();
-        self.cap = v.capacity();
-        r
+    /// Whether the list is empty.
+    pub fn is_empty(&self) -> bool {
+        self.points.is_empty()
     }
 
     /// The points (`mPoints`).
-    pub fn points(&self) -> &[*mut EeGfxTagPoint] {
-        if self.len == 0 {
-            return &[];
-        }
-        // SAFETY: the list's own vector
-        unsafe { std::slice::from_raw_parts(self.points, self.len) }
+    pub fn points(&self) -> &[EeGfxTagPoint] {
+        &self.points
     }
 
     /// Point `i`.
     pub fn point(&self, i: usize) -> &EeGfxTagPoint {
-        // SAFETY: a point this list made
-        unsafe { &*self.points()[i] }
+        &self.points[i]
     }
 
     /// `Add` (0xd9a5d): a new point for tag point `index` of `model`, which it references.
     fn add<M: TagModels>(&mut self, models: &M, model: usize, index: u32) {
         models.reference(model);
-        let p = Box::into_raw(Box::new(EeGfxTagPoint {
-            mModel: std::ptr::with_exposed_provenance_mut(model),
-            mIndex: index,
-        }));
-        self.with_vec(|v| v.push(p));
+        self.points.push(EeGfxTagPoint { mModel: std::ptr::with_exposed_provenance_mut(model), mIndex: index });
     }
 
-    /// `Clear` (0xdab52): each point's model dereferenced and the point freed, in order; the list empty.
+    /// `Clear` (0xdab52): each point's model dereferenced and the list emptied, in order.
     fn clear<M: TagModels>(&mut self, models: &M) {
-        self.with_vec(|v| {
-            for p in v.drain(..) {
-                if !p.is_null() {
-                    // SAFETY: a point this list made, freed once
-                    let point = unsafe { Box::from_raw(p) };
-                    models.dereference(point.mModel as usize);
-                }
-            }
-        });
-    }
-}
-
-impl Drop for EeGfxTagList {
-    fn drop(&mut self) {
-        // the points' models are released by `clear` first; a list dropped with points frees only its memory
-        self.with_vec(|v| {
-            for p in v.drain(..) {
-                if !p.is_null() {
-                    // SAFETY: a point this list made
-                    drop(unsafe { Box::from_raw(p) });
-                }
-            }
-        });
-        // SAFETY: the raw parts of the list's Vec, dropped once
-        drop(unsafe { Vec::from_raw_parts(self.points, self.len, self.cap) });
-        self.len = 0;
-        self.cap = 0;
+        for point in self.points.drain(..) {
+            models.dereference(point.mModel as usize);
+        }
     }
 }
 
@@ -201,11 +158,11 @@ impl EeGfxGraphicTags {
             if root != part0 || part == 0 {
                 for kind in ee_data::tables::tag_point_kinds(&name) {
                     let lists = self.kinds.entry(kind).or_default();
-                    lists.entry(root).or_insert_with(EeGfxTagList::new).add(models, model, i as u32);
+                    lists.entry(root).or_default().add(models, model, i as u32);
                 }
             }
             if starts(&name, b"weapon_mount") {
-                self.weapons[part].get_or_insert_with(EeGfxTagList::new).add(models, model, i as u32);
+                self.weapons[part].get_or_insert_default().add(models, model, i as u32);
             }
             if starts(&name, b"attack") {
                 out.default_point = transformation.apply_point(models.tag_point(model, i, 0));
@@ -256,7 +213,7 @@ impl EeGfxGraphicTags {
         self.weapons.get(part).and_then(|w| w.as_deref())
     }
 
-    fn weapon_ptr(&self, part: usize) -> *mut EeGfxTagList {
+    pub(crate) fn weapon_ptr(&self, part: usize) -> *mut EeGfxTagList {
         match self.weapon(part) {
             Some(l) => std::ptr::from_ref(l).cast_mut(),
             None => std::ptr::null_mut(),
@@ -459,36 +416,6 @@ pub unsafe fn ee_gfx_tags_free(p: *mut EeGfxGraphicTags) {
     tags.clear(&CppModels);
 }
 
-/// `CollectTagPoints(part, model, parent)`; `default_point`, `top` and `bar` are `&mDefaultPoint`, `&mTopPoint` and
-/// `&mBar` (read and written), `weapons` the object's `mTagPoints` (its part's entry set to the part's list).
-///
-/// # Safety
-/// `p` is a live store; `model` and `part0` live models (or `part0` NULL); the pointers valid.
-#[allow(clippy::too_many_arguments)]
-pub unsafe fn ee_gfx_tags_collect(
-    p: *mut EeGfxGraphicTags,
-    part: u32,
-    model: *mut c_void,
-    parent: *const GeTransformation,
-    part0: *mut c_void,
-    last5: u32,
-    default_point: *mut Ge3DPoint,
-    top: *mut Ge3DPoint,
-    bar: *mut Ge3DPoint,
-    weapons: *mut *mut EeGfxTagList,
-) {
-    // SAFETY: the caller's contract
-    unsafe {
-        let tags = &mut *p;
-        let mut out = ScanPoints { default_point: *default_point, top: *top, bar: *bar };
-        tags.collect(&CppModels, part as usize, model as usize, &*parent, part0 as usize, last5, &mut out);
-        *default_point = out.default_point;
-        *top = out.top;
-        *bar = out.bar;
-        *weapons.add(part as usize) = tags.weapon_ptr(part as usize);
-    }
-}
-
 /// `GetTagPoints`' lookup: the list of `kind` for `model` (NULL without one or without a store).
 ///
 /// # Safety
@@ -499,45 +426,6 @@ pub unsafe fn ee_gfx_tags_find(p: *const EeGfxGraphicTags, model: *const c_void,
     }
     // SAFETY: the caller's contract
     unsafe { (*p).find_ptr(model as usize, kind) }
-}
-
-/// `PickPoint`'s attack point at game time `time` (NULL: none, the default point then).
-///
-/// # Safety
-/// `p` is NULL or a live store.
-pub unsafe fn ee_gfx_tags_pick(p: *const EeGfxGraphicTags, time: i32) -> *const Ge3DPoint {
-    if p.is_null() {
-        return std::ptr::null();
-    }
-    // SAFETY: the caller's contract
-    match unsafe { (*p).pick(time) } {
-        Some(point) => point,
-        None => std::ptr::null(),
-    }
-}
-
-/// `SetGroupColor(color, part)`.
-///
-/// # Safety
-/// `p` is NULL or a live store whose models are live; `color` is three floats.
-pub unsafe fn ee_gfx_tags_set_color(p: *const EeGfxGraphicTags, part: u32, color: *const f32) {
-    if p.is_null() {
-        return;
-    }
-    // SAFETY: the caller's contract
-    unsafe { (*p).set_color(&CppModels, part as usize, *color.cast::<[f32; 3]>()) }
-}
-
-/// The unload's release of part `part`'s list.
-///
-/// # Safety
-/// `p` is NULL or a live store whose models are live.
-pub unsafe fn ee_gfx_tags_clear_weapon(p: *mut EeGfxGraphicTags, part: u32) {
-    if p.is_null() {
-        return;
-    }
-    // SAFETY: the caller's contract
-    unsafe { (*p).clear_weapon(&CppModels, part as usize) }
 }
 
 /// `EETagPoint::GetOffset(frame[, part])` (`part` NULL: none).
@@ -570,12 +458,8 @@ pub unsafe fn ee_gfx_tag_point(
 }
 
 /// `EETagPointList::Scale(transformation, scale)`.
-///
-/// # Safety
-/// `t` is valid.
-pub unsafe extern "C" fn ee_gfx_tags_scale(t: *mut GeTransformation, s: f32) {
-    // SAFETY: the caller's contract
-    scale(unsafe { &mut *t }, s)
+pub fn ee_gfx_tags_scale(t: &mut GeTransformation, s: f32) {
+    scale(t, s)
 }
 
 #[cfg(test)]

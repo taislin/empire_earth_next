@@ -36,7 +36,7 @@ fn ctx_completion(ctx: *mut c_void, call: fn(&EeWonAuthCtx, WonObj)) -> *mut c_v
 }
 
 /// `new GetCertOp(context)`, the maker (one for the program)
-pub type EeWonNewCertOp = unsafe extern "C" fn(context: *mut c_void) -> *mut c_void;
+pub type EeWonNewCertOp = unsafe fn(context: *mut c_void) -> *mut c_void;
 static NEW_CERT_OP: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 
 fn new_cert_op(ctx: *mut c_void) -> *mut c_void {
@@ -58,27 +58,22 @@ impl AuthFlowHost for NativeAuthHost {
         ref_release(obj.ptr());
     }
     fn op_kill(&self, o: WonObj) {
-        // SAFETY: the op
-        unsafe { n_op_kill(o.ptr()) };
+        n_op_kill(o.ptr());
     }
     fn op_killed(&self, o: WonObj) -> bool {
-        // SAFETY: the op
-        unsafe { n_op_killed(o.ptr()) }
+        n_op_killed(o.ptr())
     }
     fn op_status(&self, o: WonObj) -> i32 {
-        // SAFETY: the op
-        unsafe { n_op_status(o.ptr()) as i32 }
+        n_op_status(o.ptr())
     }
     fn op_run_async(&self, o: WonObj, timeout: i32) {
-        // SAFETY: the op
-        unsafe { n_op_run_async(o.ptr(), timeout as _) };
+        n_op_run_async(o.ptr(), timeout as _);
     }
     fn op_run(&self, o: WonObj, mode: i32, timeout: u32) -> i32 {
         op(o.ptr()).map_or(crate::status::WS_NONE as i32, |x| x.run(mode, timeout) as i32)
     }
     fn op_finish(&self, o: WonObj, status: i32) {
-        // SAFETY: the op
-        unsafe { n_op_finish(o.ptr(), status as _) };
+        n_op_finish(o.ptr(), status as _);
     }
     fn new_timer(&self) -> WonObj {
         // SAFETY: the table's contract
@@ -116,7 +111,7 @@ impl AuthFlowHost for NativeAuthHost {
 pub(crate) fn new_authctx_core(
     ctx: *mut c_void,
     core: *const crate::cppcore::EeWonCoreHooks,
-    new_cert_op: Option<unsafe extern "C" fn(context: *mut c_void) -> *mut c_void>,
+    new_cert_op: Option<unsafe fn(context: *mut c_void) -> *mut c_void>,
     secret_file: &[u8],
 ) -> *const EeWonAuthCtx {
     crate::cppcore::bind(core);
@@ -135,7 +130,7 @@ pub(crate) fn new_authctx_core(
 pub unsafe fn ee_won_authctx_new_default(
     ctx: *mut c_void,
     core: *const crate::cppcore::EeWonCoreHooks,
-    new_cert_op: Option<unsafe extern "C" fn(context: *mut c_void) -> *mut c_void>,
+    new_cert_op: Option<unsafe fn(context: *mut c_void) -> *mut c_void>,
     servers: *mut c_void,
 ) -> *const EeWonAuthCtx {
     let mut file = crate::hostnative::file_directory();
@@ -149,7 +144,7 @@ pub unsafe fn ee_won_authctx_new_default(
     c
 }
 
-unsafe extern "C" fn new_cert_op_made(ctx: *mut c_void) -> *mut c_void {
+unsafe fn new_cert_op_made(ctx: *mut c_void) -> *mut c_void {
     // SAFETY: `ctx` is a live Rust-made `AuthContext` (`RcBoxed`)
     let core = unsafe { crate::rckind::boxed_data(ctx) } as *const EeWonAuthCtx;
     // SAFETY: `core` is live

@@ -88,16 +88,17 @@ pub struct TableHost<'a>(pub &'a EeCombatGoalTable);
 impl TableHost<'_> {
     /// An operation of ee_units' common host with its whole block (`a`, `b` the handles).
     pub fn call(&mut self, code: i32, a: u64, b: u64, io: &mut EeCombatGoalIo) -> i64 {
-        #[cfg(not(test))]
-        {
-            // SAFETY: ee_units' block (the same fields in the same order, its #[repr(C)] twin)
-            let block = unsafe { &mut *core::ptr::from_mut(io).cast::<crate::units::rust_goal::EeUnitsGoalIo>() };
-            if let Some(v) = crate::units::goal_view::goal_view(code, a, b, block) {
-                return v;
+        // SAFETY: `io` has the same C layout as `EeUnitsGoalIo`, and the C++ host context is live for this call
+        unsafe {
+            #[cfg(not(test))]
+            {
+                let block = &mut *core::ptr::from_mut(io).cast::<crate::units::rust_goal::EeUnitsGoalIo>();
+                if let Some(v) = crate::units::goal_view::goal_view(code, a, b, block) {
+                    return v;
+                }
             }
+            (self.0.op)(self.0.context, code, a, b, io)
         }
-        // SAFETY: the C++ host answers over its own context for the duration of the call
-        unsafe { (self.0.op)(self.0.context, code, a, b, io) }
     }
 }
 
@@ -127,8 +128,7 @@ fn view_read(code: i32, unit: u64) -> Option<i64> {
     ) {
         return None;
     }
-    // SAFETY: a goal's operation runs inside the C++ call that holds the world; its units are live
-    let t = unsafe { crate::world::WorldRead::begin() };
+    let t = crate::combat::world_views::token();
     let u = crate::combat::world_views::unit_view(&t, unit)?;
     Some(match code {
         EE_COMBAT_G_ON_TILE => i64::from(u.has_tile_node()),
@@ -167,7 +167,7 @@ fn view_op(code: i32, unit: u64, a: &mut EeCombatGoalArgs) -> Option<i64> {
     use crate::combat::goal_dispatch::EE_COMBAT_G_SAVE_FLAGS;
     use crate::combat::goal_heal::EE_COMBAT_G_HEAL_ENV;
     use crate::combat::world_views::{unit_view, write_unit};
-    use crate::world::{PlayerView, WorldRead, WorldView};
+    use crate::world::WorldView;
     if let Some(r) = capture_op(code, unit, a) {
         return Some(r);
     }
@@ -194,8 +194,7 @@ fn view_op(code: i32, unit: u64, a: &mut EeCombatGoalArgs) -> Option<i64> {
     if code == EE_COMBAT_G_ATTACKER_FLAGS && unit == 0 {
         return Some(0);
     }
-    // SAFETY: a goal's operation runs inside the C++ call that holds the world; its objects are live
-    let t = unsafe { WorldRead::begin() };
+    let t = crate::combat::world_views::token();
     if code == EE_COMBAT_G_HEAL_ENV {
         let w = WorldView::global(&t)?;
         a[0] = i64::from(w.in_cinematic());
@@ -203,9 +202,13 @@ fn view_op(code: i32, unit: u64, a: &mut EeCombatGoalArgs) -> Option<i64> {
         return Some(0);
     }
     if code == EE_COMBAT_G_PLAYER_READ {
-        // SAFETY: as above (the handle is a player's: EE_COMBAT_G_PLAYER's answer)
-        let p = unsafe { PlayerView::of(&t, unit) }?;
-        return Some(if a[0] == 1 { p.enemy(a[1] as usize) as i64 } else { i64::from(p.id()) });
+        return crate::combat::world_views::read_player(unit, |p| {
+            if a[0] == 1 {
+                p.saved.mEnemies.get(a[1] as usize).map_or(0, |&v| v as u64) as i64
+            } else {
+                p.rts.mPlayerID as i64
+            }
+        });
     }
     if code == EE_COMBAT_G_NUM_ATTACKERS {
         return write_unit(unit, |u| {
@@ -251,29 +254,27 @@ fn view_op(code: i32, unit: u64, a: &mut EeCombatGoalArgs) -> Option<i64> {
         }
         _ => {
             // the attacker's player's attack count and combat state
-            let p = u.player()?;
-            let fields = p.fields().ptr().cast_mut();
-            let saved = p.saved().ptr().cast_mut();
-            // SAFETY: a live player's records, no other reference held
-            unsafe {
-                let attacks = (*fields).mNumAttacks;
+            let pid = u.player()?.handle();
+            drop(t);
+            crate::units::rec::with_player_mut(pid, |pl| {
+                let attacks = pl.fields.mNumAttacks;
                 if a[0] == 1 {
                     if attacks == 0 {
-                        (*saved).mCombatState = 2;
+                        pl.saved.mCombatState = 2;
                     }
-                    (*fields).mNumAttacks = attacks.wrapping_add(1);
+                    pl.fields.mNumAttacks = attacks.wrapping_add(1);
                 } else if a[0] == -1 {
-                    (*fields).mNumAttacks = attacks.wrapping_sub(1);
-                    if (*fields).mNumAttacks == 0 {
-                        (*saved).mCombatState = 1;
+                    pl.fields.mNumAttacks = attacks.wrapping_sub(1);
+                    if pl.fields.mNumAttacks == 0 {
+                        pl.saved.mCombatState = 1;
                     }
                 } else {
                     if attacks == 0 && a[1] == 0 {
-                        (*saved).mCombatState = 2;
+                        pl.saved.mCombatState = 2;
                     }
-                    (*fields).mNumAttacks = attacks.wrapping_add(1);
+                    pl.fields.mNumAttacks = attacks.wrapping_add(1);
                 }
-            }
+            });
             Some(0)
         }
     }
@@ -289,14 +290,12 @@ fn capture_op(code: i32, unit: u64, a: &mut EeCombatGoalArgs) -> Option<i64> {
     use crate::combat::goal_dispatch::{EE_COMBAT_G_CAPTURE, EE_COMBAT_G_PROJECTILE_CLASS};
     use crate::combat::goal_heal::EE_COMBAT_G_CAPTURE_HEAL_WORK;
     use crate::combat::world_views::unit_view;
-    use crate::world::WorldRead;
     /// `EE_COMBAT_SO_HEAL_WORK`
     const SO_HEAL_WORK: u32 = 6;
     if !matches!(code, EE_COMBAT_G_PROJECTILE_CLASS | EE_COMBAT_G_CAPTURE | EE_COMBAT_G_CAPTURE_HEAL_WORK) {
         return None;
     }
-    // SAFETY: the goal host's call runs inside the C++ caller's hold of the world; its handles are live units
-    let t = unsafe { WorldRead::begin() };
+    let t = crate::combat::world_views::token();
     let view = |h: u64| unit_view(&t, h);
     let fold = |which: u32, words: &[u32]| {
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
@@ -306,8 +305,11 @@ fn capture_op(code: i32, unit: u64, a: &mut EeCombatGoalArgs) -> Option<i64> {
         EE_COMBAT_G_PROJECTILE_CLASS => Some(i64::from(view(unit)?.class()?.projectile_class_handle() != 0)),
         EE_COMBAT_G_CAPTURE => {
             let (unit_id, other_id) = read_world(|w| {
-                let id_in =
-                    |h: u64| w.units().id_of_handle(h).and_then(|id| w.units().get(id)).map_or(0, |u| u.rts.mUnitID);
+                let id_in = |h: u64| {
+                    crate::combat::world_views::unit_id_in(w, h)
+                        .and_then(|id| w.units().get(id))
+                        .map_or(0, |u| u.rts.mUnitID)
+                };
                 (id_in(unit), id_in(a[2] as u64))
             });
             let words = [
@@ -326,15 +328,16 @@ fn capture_op(code: i32, unit: u64, a: &mut EeCombatGoalArgs) -> Option<i64> {
             Some(0)
         }
         _ => {
-            let target = view(a[0] as u64);
-            let unit_id = crate::combat::world_views::read_unit(unit, |u| u.rts.mUnitID).unwrap_or(0);
-            let words = [
-                SO_HEAL_WORK,
-                unit_id,
-                target.map_or(0, |t| t.id()),
-                target.map_or(0, |t| t.hit_points() as u32),
-                a[1] as u32,
-            ];
+            let (unit_id, target_id, target_hp) = read_world(|w| {
+                let unit_id = crate::combat::world_views::unit_id_in(w, unit)
+                    .and_then(|id| w.units().get(id))
+                    .map_or(0, |u| u.rts.mUnitID);
+                let (tid, thp) = crate::combat::world_views::unit_id_in(w, a[0] as u64)
+                    .and_then(|id| w.units().get(id))
+                    .map_or((0, 0), |u| (u.rts.mUnitID, u.unit.mHitPoints as u32));
+                (unit_id, tid, thp)
+            });
+            let words = [SO_HEAL_WORK, unit_id, target_id, target_hp, a[1] as u32];
             fold(EE_COMBAT_FOLD_SHOTS, &words);
             Some(0)
         }
@@ -358,7 +361,7 @@ impl TableHost<'_> {
     fn group_op(&mut self, code: i32, unit: u64, a: &mut EeCombatGoalArgs) -> Option<i64> {
         match code {
             EE_COMBAT_G_TELL_GROUP => {
-                let grouped = crate::combat::world_views::read_unit(unit, |u| !u.complex.mActiveGroup.is_null())?;
+                let grouped = crate::combat::world_views::read_unit(unit, |u| u.complex.mActiveGroup.is_some())?;
                 if !grouped {
                     return Some(0);
                 }
@@ -598,13 +601,9 @@ pub fn ground_load<H: GoalHost>(h: &mut H, goal: u64) -> i32 {
 // ---- the C ABI (the accessors' reads; the bodies are goal_dispatch.rs's)
 
 /// The attack-ground goal's target into `out` (0, 0, 0 for a goal without a record).
-///
-/// # Safety
-/// `out` must point to three writable floats.
-pub unsafe fn ee_combat_ground_target(goal: u64, out: *mut [f32; 3]) {
+pub fn ee_combat_ground_target(goal: u64, out: &mut [f32; 3]) {
     let t = ground_of(goal).target;
-    // SAFETY: the caller's contract
-    unsafe { *out = [f32::from_bits(t[0]), f32::from_bits(t[1]), f32::from_bits(t[2])] };
+    *out = [f32::from_bits(t[0]), f32::from_bits(t[1]), f32::from_bits(t[2])];
 }
 
 /// The attack-ground goal's target point by value (`GetGroundTarget()`).

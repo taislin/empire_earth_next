@@ -141,28 +141,24 @@ const ERROR_NOT_OPEN: i32 = 4;
 
 /// The rectangle's members in their order (bottom, left, right, top), as `U2DRectangle<long>` or `<float>` holds
 /// them.
-#[derive(Clone, Copy)]
-enum RectFields {
-    Long(*mut [i32; 4]),
-    Float(*mut [f32; 4]),
+enum RectFields<'a> {
+    Long(&'a mut [i32; 4]),
+    Float(&'a mut [f32; 4]),
 }
 
 /// `U2DRectangle<T>::Load` / `Save`: left, top, right, bottom through the file's typed calls (`Read(long&)`'s
 /// 32-bit copy, or `Read(float&)`), the first error ending it; `kErrorNotOpen` when the file is not open.
-#[allow(clippy::unnecessary_cast)] // (c_long/c_ulong: 32 bits on Windows, 64 on LP64)
-fn rect_io(file: &mut CppFile, open: bool, fields: RectFields, write: bool) -> i32 {
+fn rect_io(file: &mut CppFile, open: bool, mut fields: RectFields<'_>, write: bool) -> i32 {
     if !open {
         return ERROR_NOT_OPEN;
     }
     for i in [1, 3, 2, 0] {
-        // SAFETY: the rectangle is valid for the call (the FFI's contract)
-        let status = unsafe {
-            match (fields, write) {
-                (RectFields::Long(r), false) => ee_fs_read_long(file.0, &mut (*r)[i]),
-                (RectFields::Long(r), true) => file.write_i32((*r)[i] as i32) as i32,
-                (RectFields::Float(r), false) => file.read_f32(&mut (*r)[i]) as i32,
-                (RectFields::Float(r), true) => file.write_f32((*r)[i]) as i32,
-            }
+        let status = match (&mut fields, write) {
+            // SAFETY: `file.0` is a live C++ `FSFile*` and `&mut r[i]` is a valid local reference.
+            (RectFields::Long(r), false) => unsafe { ee_fs_read_long(file.0, &mut r[i]) },
+            (RectFields::Long(r), true) => file.write_i32(r[i]),
+            (RectFields::Float(r), false) => file.read_f32(&mut r[i]),
+            (RectFields::Float(r), true) => file.write_f32(r[i]),
         };
         if status != 0 {
             return status;
@@ -177,8 +173,39 @@ fn rect_io(file: &mut CppFile, open: bool, fields: RectFields, write: bool) -> i
 /// # Safety
 /// `file` is a live C++ `FSFile*`; `rect` points at the four members.
 pub unsafe fn ee_u2d_rect_io(file: *mut c_void, open: bool, rect: *mut c_void, float: bool, write: bool) -> i32 {
-    let fields = if float { RectFields::Float(rect.cast()) } else { RectFields::Long(rect.cast()) };
+    // SAFETY: caller's contract on `rect`
+    let fields = unsafe {
+        if float {
+            RectFields::Float(&mut *rect.cast::<[f32; 4]>())
+        } else {
+            RectFields::Long(&mut *rect.cast::<[i32; 4]>())
+        }
+    };
     rect_io(&mut CppFile(file), open, fields, write)
+}
+
+enum PointFields<'a> {
+    Long(&'a mut [i32; 2]),
+    Float(&'a mut [f32; 2]),
+}
+
+fn point_io(file: &mut CppFile, mut fields: PointFields<'_>, write: bool) -> i32 {
+    if !file.is_open() {
+        return ERROR_NOT_OPEN;
+    }
+    for i in 0..2 {
+        let status = match (&mut fields, write) {
+            // SAFETY: `file.0` is a live C++ `FSFile*` and `&mut p[i]` is a valid local reference.
+            (PointFields::Long(p), false) => unsafe { ee_fs_read_long(file.0, &mut p[i]) },
+            (PointFields::Long(p), true) => file.write_i32(p[i]),
+            (PointFields::Float(p), false) => file.read_f32(&mut p[i]),
+            (PointFields::Float(p), true) => file.write_f32(p[i]),
+        };
+        if status != 0 {
+            return status;
+        }
+    }
+    0
 }
 
 /// `U2DPoint<T>::Load` (`write` false) and `Save` over a C++ `FSFile*`: x, then y (when x went), through the file's
@@ -187,27 +214,16 @@ pub unsafe fn ee_u2d_rect_io(file: *mut c_void, open: bool, rect: *mut c_void, f
 ///
 /// # Safety
 /// `file` is a live C++ `FSFile*`; `point` points at the two members.
-#[allow(clippy::unnecessary_cast)] // (c_long: 32 bits on Windows, 64 on LP64)
 pub unsafe fn ee_u2d_point_io(file: *mut c_void, point: *mut c_void, float: bool, write: bool) -> i32 {
-    let mut file = CppFile(file);
-    if !file.is_open() {
-        return ERROR_NOT_OPEN;
-    }
-    for i in 0..2 {
-        // SAFETY: the point is valid for the call (the function's contract)
-        let status = unsafe {
-            match (float, write) {
-                (false, false) => ee_fs_read_long(file.0, point.cast::<i32>().add(i)),
-                (false, true) => file.write_i32(*point.cast::<i32>().add(i) as i32) as i32,
-                (true, false) => file.read_f32(&mut *point.cast::<f32>().add(i)) as i32,
-                (true, true) => file.write_f32(*point.cast::<f32>().add(i)) as i32,
-            }
-        };
-        if status != 0 {
-            return status;
+    // SAFETY: caller's contract on `point`
+    let fields = unsafe {
+        if float {
+            PointFields::Float(&mut *point.cast::<[f32; 2]>())
+        } else {
+            PointFields::Long(&mut *point.cast::<[i32; 2]>())
         }
-    }
-    0
+    };
+    point_io(&mut CppFile(file), fields, write)
 }
 
 #[cfg(test)]
@@ -218,22 +234,19 @@ mod tests {
     fn a_point_goes_x_then_y_and_asks_whether_the_file_is_open() {
         use crate::fs::cppfile::tests::with_file;
         let mut longs: [i32; 2] = [-3, 7];
-        let ((), m) = with_file(&[], |f| {
-            // SAFETY: a registered file and a valid point
-            assert_eq!(unsafe { ee_u2d_point_io(f.0, longs.as_mut_ptr().cast(), false, true) }, 0);
+        let ((), m) = with_file(&[], |mut f| {
+            assert_eq!(point_io(&mut f, PointFields::Long(&mut longs), true), 0);
         });
         assert_eq!(m.log, ["is_open", "write_i32 -3", "write_i32 7"]);
         let mut back: [i32; 2] = [0, 0];
-        let ((), _) = with_file(&m.data, |f| {
-            // SAFETY: as above
-            assert_eq!(unsafe { ee_u2d_point_io(f.0, back.as_mut_ptr().cast(), false, false) }, 0);
+        let ((), _) = with_file(&m.data, |mut f| {
+            assert_eq!(point_io(&mut f, PointFields::Long(&mut back), false), 0);
         });
         assert_eq!(back, longs);
         // a short file: x read, y's error returned and y untouched
         let mut floats = [0.0f32, 9.0];
-        let ((), m) = with_file(&1.5f32.to_bits().to_le_bytes(), |f| {
-            // SAFETY: as above
-            assert_eq!(unsafe { ee_u2d_point_io(f.0, floats.as_mut_ptr().cast(), true, false) }, 0x12);
+        let ((), m) = with_file(&1.5f32.to_bits().to_le_bytes(), |mut f| {
+            assert_eq!(point_io(&mut f, PointFields::Float(&mut floats), false), 0x12);
         });
         assert_eq!(floats, [1.5, 9.0]);
         assert_eq!(m.log, ["is_open", "read_f32", "read_f32"]);
@@ -282,23 +295,20 @@ mod tests {
         use crate::fs::cppfile::tests::with_file;
         // bottom, left, right, top in memory; left, top, right, bottom in the file
         let mut longs: [i32; 4] = [4, 1, 3, -2];
-        let ((), m) = with_file(&[], |f| {
-            // SAFETY: a registered file, a valid rectangle
-            assert_eq!(unsafe { ee_u2d_rect_io(f.0, true, longs.as_mut_ptr().cast(), false, true) }, 0);
+        let ((), m) = with_file(&[], |mut f| {
+            assert_eq!(rect_io(&mut f, true, RectFields::Long(&mut longs), true), 0);
         });
         assert_eq!(m.log, ["write_i32 1", "write_i32 -2", "write_i32 3", "write_i32 4"]);
         let mut back: [i32; 4] = [0; 4];
-        let ((), m) = with_file(&m.data, |f| {
-            // SAFETY: as above
-            assert_eq!(unsafe { ee_u2d_rect_io(f.0, true, back.as_mut_ptr().cast(), false, false) }, 0);
+        let ((), m) = with_file(&m.data, |mut f| {
+            assert_eq!(rect_io(&mut f, true, RectFields::Long(&mut back), false), 0);
         });
         assert_eq!((back, m.log.len()), (longs, 4));
         // a short file: the first error, the fields after it untouched; not open: 4 and nothing read
         let mut floats: [f32; 4] = [9.0; 4];
-        let ((), m) = with_file(&1.5f32.to_bits().to_le_bytes(), |f| {
-            // SAFETY: as above
-            assert_eq!(unsafe { ee_u2d_rect_io(f.0, true, floats.as_mut_ptr().cast(), true, false) }, 0x12);
-            assert_eq!(unsafe { ee_u2d_rect_io(f.0, false, floats.as_mut_ptr().cast(), true, false) }, 4);
+        let ((), m) = with_file(&1.5f32.to_bits().to_le_bytes(), |mut f| {
+            assert_eq!(rect_io(&mut f, true, RectFields::Float(&mut floats), false), 0x12);
+            assert_eq!(rect_io(&mut f, false, RectFields::Float(&mut floats), false), 4);
         });
         assert_eq!(floats, [9.0, 1.5, 9.0, 9.0]);
         assert_eq!(m.log, ["read_f32", "read_f32"]);

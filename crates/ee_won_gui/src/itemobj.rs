@@ -123,7 +123,7 @@ pub fn paint(item: isize, g: isize, list: isize) {
 }
 
 /// `item->CalcDimensions(list)`.
-pub fn calc_dimensions(item: isize, list: isize) {
+pub(crate) fn calc_dimensions(item: isize, list: isize) {
     use crate::multiobj::EeWonMRowCall as M;
     use crate::rowobj::EeWonRowCall as R;
     use crate::treeobj::EeWonTNodeCall as N;
@@ -207,7 +207,7 @@ pub fn compare(item: isize, other: isize, list: isize) -> i32 {
 }
 
 /// `item->CanSelect(list, x, y)`.
-pub fn can_select(item: isize, list: isize, x: isize, y: isize) -> bool {
+pub(crate) fn can_select(item: isize, list: isize, x: isize, y: isize) -> bool {
     match kind(item) {
         Kind::RustRow => row_call(item, crate::rowobj::EeWonRowCall::CanSelect, list, x, y, 0) != 0,
         Kind::Tree => node_call(item, list, crate::treeobj::EeWonTNodeCall::CanSelect, x, y, 0) != 0,
@@ -219,7 +219,7 @@ pub fn can_select(item: isize, list: isize, x: isize, y: isize) -> bool {
 }
 
 /// `item->SetPos(x, y)`.
-pub fn set_pos(item: isize, x: isize, y: isize) {
+pub(crate) fn set_pos(item: isize, x: isize, y: isize) {
     match kind(item) {
         Kind::Component => comp_leaf(item).component_item_set_pos(x, y),
         Kind::Tree => {

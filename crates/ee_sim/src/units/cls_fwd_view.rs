@@ -21,7 +21,7 @@ fn long(v: i64) -> i64 {
 ///
 /// # Safety
 /// As the host's: `a` the unit (or the area id), `b` the goal, class or other object, `io` the operation's values.
-pub(crate) unsafe fn cls_fwd(op: i32, a: u64, b: u64, c: i64, d: i64, io: &mut EeUnitsClsIo) -> Option<i64> {
+pub(crate) fn cls_fwd(op: i32, a: u64, b: u64, c: i64, d: i64, io: &mut EeUnitsClsIo) -> Option<i64> {
     // SAFETY: the host's contract: each statement calls the member's Rust body on live objects, as its C++ did
     unsafe {
         Some(match op {
@@ -36,7 +36,9 @@ pub(crate) unsafe fn cls_fwd(op: i32, a: u64, b: u64, c: i64, d: i64, io: &mut E
             }
             // `inUnit->mLastAttacker->Dereference()`
             EE_UNITS_CLS_MV_DEREFERENCE_LAST_ATTACKER => {
-                let attacker = crate::units::rec::with_unit(a, |u| u.complex.mLastAttacker as u64)?;
+                let attacker = crate::units::rec::with_units(|units| {
+                    units.get_by_handle(a).map(|u| units.handle_of_opt(u.complex.mLastAttacker))
+                })?;
                 crate::units::cu_fwd_view::unit_dereference(attacker);
                 0
             }

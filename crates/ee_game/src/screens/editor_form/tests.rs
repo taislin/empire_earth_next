@@ -55,24 +55,19 @@ impl ScenarioRecords for Scenario {
 }
 
 fn trigger(on: bool, duration: u32, looping: bool) -> EeScenarioTriggerFields {
-    EeScenarioTriggerFields {
-        mIsOn: on,
-        mConditionDuration: duration as u32,
-        mIsLooping: looping,
-        ..Default::default()
-    }
+    EeScenarioTriggerFields { mIsOn: on, mConditionDuration: duration, mIsLooping: looping, ..Default::default() }
 }
 
 fn condition(ty: u32, object: u32) -> EeScenarioConditionFields {
-    EeScenarioConditionFields { mType: ty as u32, mObjectIndex: object as u32, ..Default::default() }
+    EeScenarioConditionFields { mType: ty, mObjectIndex: object, ..Default::default() }
 }
 
 fn effect(ty: u32, object_action: u32) -> EeScenarioEffectFields {
-    EeScenarioEffectFields { mType: ty as u32, mObjectAction: object_action as u32, ..Default::default() }
+    EeScenarioEffectFields { mType: ty, mObjectAction: object_action, ..Default::default() }
 }
 
 fn object(parent: u32, area: u32) -> EeScenarioObjectFields {
-    EeScenarioObjectFields { mParent: parent as u32, mArea: area as u32, ..Default::default() }
+    EeScenarioObjectFields { mParent: parent, mArea: area, ..Default::default() }
 }
 
 /// The original's report over a scenario with a described, off, timed and looping trigger (a NOT, an OR, a delay, an

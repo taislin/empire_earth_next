@@ -166,7 +166,7 @@ fn nul(text: &[u8]) -> Vec<u8> {
 
 /// The C runtime's `"%.2f"` of a float (promoted to double): the exact value rounded half to even at two places,
 /// as the Universal CRT prints it (`inf`, `-inf`, `nan`, `-nan(ind)`).
-pub fn format_2f(value: f32) -> Vec<u8> {
+pub(crate) fn format_2f(value: f32) -> Vec<u8> {
     let v = value as f64;
     if v.is_nan() {
         return if v.is_sign_negative() { b"-nan(ind)".to_vec() } else { b"nan".to_vec() };
@@ -641,7 +641,7 @@ impl SeriesHost for Points<'_> {
 // ---- the C interface (lle/UIGraph.h)
 
 /// The constructor's part after `UIControl`'s ([`EeUiGraph::new`]); the graph recorded for the direct path.
-pub fn ee_ui_graph_new(
+pub(crate) fn ee_ui_graph_new(
     graph: *mut c_void,
     host: EeUiHostFn,
     kind: EeUiGraphKind,
@@ -655,7 +655,7 @@ pub fn ee_ui_graph_new(
 }
 
 /// The destructor: deletes the texts and unregisters the object.
-pub fn ee_ui_graph_free(graph: &EeUiGraph) {
+pub(crate) fn ee_ui_graph_free(graph: &EeUiGraph) {
     crate::direct::forget_cpp(crate::direct::Kind::Graph, graph.host.obj_ptr());
     graph.release();
 }

@@ -17,7 +17,3 @@ libc = "0.2"
 serde = "1.0.229"
 mlua-sys = { version = "0.13", default-features = false, features = ["lua55", "vendored"] }
 native-tls = "0.2"
-
-[features]
-# TEST ONLY: `world::layout::with_test_layout` for the dependents' tests (ee_game's, through its dev-dependency)
-test_layout = []

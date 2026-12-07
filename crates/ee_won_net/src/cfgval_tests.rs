@@ -1,5 +1,16 @@
 use super::*;
 
+unsafe extern "C" fn sink_vec(context: *mut c_void, bytes: *const u8, length: usize) {
+    let out = unsafe { &mut *(context as *mut Vec<u8>) };
+    if !bytes.is_null() && length > 0 {
+        out.extend_from_slice(unsafe { std::slice::from_raw_parts(bytes, length) });
+    }
+}
+
+fn ctx<T>(v: &mut T) -> isize {
+    v as *mut T as isize
+}
+
 fn parser(text: &[u8]) -> (Vec<u8>, EeWonCfgStringParser) {
     let mut t = text.to_vec();
     t.push(0);

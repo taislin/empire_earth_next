@@ -45,12 +45,12 @@ pub struct TerrainPolygon {
 
 /// The parts of one `GETerrainMesh` the draws read directly (plain data, valid during the forwarded call).
 #[derive(Clone, Copy)]
-pub struct TerrainMeshView {
+pub struct TerrainMeshView<'a> {
     pub mesh: Handle,
     pub terrain_vertices: *mut RenderVertex,
     pub water_vertices: *mut RenderVertex,
-    pub terrain_visible: *const bool,
-    pub water_visible: *const bool,
+    pub terrain_visible: &'a [bool],
+    pub water_visible: &'a [bool],
     pub visible_tile_rows: u32,
     pub start_x: u32,
     pub start_y: u32,
@@ -58,12 +58,10 @@ pub struct TerrainMeshView {
     pub height: u32,
     pub water_percentage: f32,
     pub is_space: bool,
-    pub edge_world: *const [f32; 3],
-    pub edge_vertices: *const *mut RenderVertex,
-    pub edge_count: u32,
-    pub cliff_world: *const [f32; 3],
-    pub cliff_vertices: *const *mut RenderVertex,
-    pub cliff_count: u32,
+    pub edge_world: &'a [[f32; 3]],
+    pub edge_vertices: &'a [*mut RenderVertex],
+    pub cliff_world: &'a [[f32; 3]],
+    pub cliff_vertices: &'a [*mut RenderVertex],
 }
 
 /// One `(texture, material index)` of the terrain material map, in map order.
@@ -74,15 +72,11 @@ pub struct MaterialMapEntry {
 }
 
 /// One `GETMMaterial` (its vectors' memory).
-#[derive(Clone, Copy)]
-pub struct MaterialView {
+pub struct MaterialView<'a> {
     pub texture: Handle,
-    pub polygons: *const *mut TerrainPolygon,
-    pub polygon_count: u32,
-    pub indices: *mut *mut TerrainPolygon,
-    pub indices_length: u32,
-    pub strips: *mut *mut TerrainPolygon,
-    pub strips_length: u32,
+    pub polygons: &'a [*mut TerrainPolygon],
+    pub indices: &'a mut [*mut TerrainPolygon],
+    pub strips: &'a mut [*mut TerrainPolygon],
 }
 
 /// One device light as `Light` gathers it.
@@ -114,54 +108,65 @@ pub trait TerrainHost: DrawHost {
 
 /// A material's polygon-list count (`DX7ListCount`): its last slot holds the count as a pointer value.
 #[inline]
-unsafe fn list_count(list: *mut *mut TerrainPolygon, length: u32) -> u32 {
-    (unsafe { *list.add(length as usize - 1) }) as usize as u32
+fn list_count(list: &[*mut TerrainPolygon]) -> u32 {
+    list[list.len() - 1] as usize as u32
 }
 
 #[inline]
-unsafe fn visible_at(array: *const bool, column: usize, row: usize) -> bool {
-    unsafe { *array.add(column * VISIBLE_POINTS + row) }
-}
-
-#[inline]
-unsafe fn vertex_at(array: *mut RenderVertex, column: usize, row: usize) -> *mut RenderVertex {
-    unsafe { array.add(column * VISIBLE_POINTS + row) }
+fn visible_at(array: &[bool], column: usize, row: usize) -> bool {
+    array[column * VISIBLE_POINTS + row]
 }
 
 /// `DrawTerrainMaterial`: a `NULL`-terminated polygon list (count in its last element) in batches of at most 0x960
 /// vertices, with fog-darkened vertex colours; a triangle whose vertices are all fully visible with no alpha is
 /// skipped. Returns the last unlock's result.
-pub(crate) fn draw_terrain_material(h: &mut impl DrawHost, list: *mut *mut TerrainPolygon, length: u32) -> LongResult {
+pub(crate) fn draw_terrain_material(h: &mut impl DrawHost, list: &[*mut TerrainPolygon]) -> LongResult {
     let mut result: LongResult = 0;
-    let mut polygon = list as *const *mut TerrainPolygon;
-    let mut remaining = unsafe { list_count(list, length) } * 3;
+    let mut poly_idx = 0usize;
+    let mut remaining = list_count(list) * 3;
     while remaining > 0 {
         let mut batch = remaining.min(0x960);
         remaining -= batch;
-        let mut vertex_count = 0;
+        let mut vertex_count = 0usize;
         let locked = h.lock_vb(batch);
-        let mut buffer = unsafe { locked.add(h.vb_position() as usize) };
-        while !unsafe { *polygon }.is_null() && batch > 0 {
-            let triangle = unsafe { *polygon };
-            let mut vertices = [core::ptr::null_mut::<RenderVertex>(); 3];
-            let mut visibilities = [0.0f32; 3];
+        // SAFETY: locked VB holds `batch` vertices at `vb_position`
+        let buffer = unsafe { core::slice::from_raw_parts_mut(locked.add(h.vb_position() as usize), batch as usize) };
+        while batch > 0 {
+            let triangle_ptr = list[poly_idx];
+            if triangle_ptr.is_null() {
+                break;
+            }
+            // SAFETY: each non-null entry points to a live `TerrainPolygon` and its 3 live `RenderVertex`s
+            let (tri_verts, tri_alpha, tri_uv, visibilities) = unsafe {
+                let tri = &*triangle_ptr;
+                let mut verts = [RenderVertex {
+                    point: [0.0; 3],
+                    color: [0.0; 3],
+                    visibility: 0.0,
+                    fog: 0.0,
+                    clip_flags: 0,
+                    linked_visibility: core::ptr::null_mut(),
+                }; 3];
+                let mut vis = [0.0f32; 3];
+                for i in 0..3 {
+                    let v = *tri.vertices[i];
+                    vis[i] = if v.visibility >= 0.0 { v.visibility } else { *v.linked_visibility };
+                    verts[i] = v;
+                }
+                (verts, tri.alpha, tri.uv, vis)
+            };
             let mut alphas = [0.0f32; 3];
             let mut is_visible = false;
             for i in 0..3 {
-                let vertex = unsafe { (*triangle).vertices[i] };
-                vertices[i] = vertex;
-                let visibility = unsafe { (*vertex).visibility };
-                visibilities[i] = if visibility >= 0.0 { visibility } else { unsafe { *(*vertex).linked_visibility } };
-                let alpha = unsafe { (*triangle).alpha[i] };
-                alphas[i] = if alpha >= 0.0 { alpha } else { 1.0 - visibilities[i] };
+                alphas[i] = if tri_alpha[i] >= 0.0 { tri_alpha[i] } else { 1.0 - visibilities[i] };
                 if visibilities[i] < 1.0 || alphas[i] > 0.0 {
                     is_visible = true;
                 }
             }
             if is_visible {
                 for i in 0..3 {
-                    let vertex = unsafe { *vertices[i] };
-                    let color = if unsafe { (*triangle).alpha[i] } >= 0.0 {
+                    let vertex = tri_verts[i];
+                    let color = if tri_alpha[i] >= 0.0 {
                         rgba(
                             float_to_long(vertex.color[0] * visibilities[i] * 255.0),
                             float_to_long(vertex.color[1] * visibilities[i] * 255.0),
@@ -176,45 +181,42 @@ pub(crate) fn draw_terrain_material(h: &mut impl DrawHost, list: *mut *mut Terra
                             float_to_long(alphas[i] * 255.0),
                         )
                     };
-                    let uv = unsafe { (*triangle).uv[i] };
-                    unsafe {
-                        *buffer = Dx7StdColorVertex {
-                            x: vertex.point[0],
-                            y: vertex.point[1],
-                            z: vertex.point[2],
-                            nx: 0.0,
-                            ny: 0.0,
-                            nz: 0.0,
-                            color,
-                            tu: uv[0],
-                            tv: uv[1],
-                        };
-                        buffer = buffer.add(1);
-                    }
+                    let uv = tri_uv[i];
+                    buffer[vertex_count] = Dx7StdColorVertex {
+                        x: vertex.point[0],
+                        y: vertex.point[1],
+                        z: vertex.point[2],
+                        nx: 0.0,
+                        ny: 0.0,
+                        nz: 0.0,
+                        color,
+                        tu: uv[0],
+                        tv: uv[1],
+                    };
+                    vertex_count += 1;
                 }
-                vertex_count += 3;
             }
-            polygon = unsafe { polygon.add(1) };
+            poly_idx += 1;
             batch -= 3;
         }
         result = h.unlock_vb();
         if vertex_count > 0 {
             let start = h.vb_position();
-            draw_primitive_retry(h, PT_TRIANGLELIST, start, vertex_count);
+            draw_primitive_retry(h, PT_TRIANGLELIST, start, vertex_count as u32);
         }
-        h.advance_vb(vertex_count);
+        h.advance_vb(vertex_count as u32);
     }
     result
 }
 
 fn draw_one_material(h: &mut impl DrawHost, texture: Handle, m: &MaterialView) -> LongResult {
-    h.add_triangles(unsafe { list_count(m.indices, m.indices_length) });
-    h.add_triangles(unsafe { list_count(m.strips, m.strips_length) });
+    h.add_triangles(list_count(m.indices));
+    h.add_triangles(list_count(m.strips));
     h.set_texture(texture);
     h.set_render_state(RS_CLIPPING, 0);
-    draw_terrain_material(h, m.indices, m.indices_length);
+    draw_terrain_material(h, m.indices);
     h.set_render_state(RS_CLIPPING, 1);
-    draw_terrain_material(h, m.strips, m.strips_length)
+    draw_terrain_material(h, m.strips)
 }
 
 /// `Draw(GETerrainMesh&)`: the terrain texture by texture, unclipped then clipped polygons (space maps draw materials
@@ -286,23 +288,12 @@ fn draw_terrain_black(h: &mut impl DrawHost, viewport: &ViewportInfo) {
     h.set_texture(core::ptr::null_mut());
     h.set_render_state(RS_CLIPPING, 1);
     let locked = h.lock_vb(12);
-    let mut buffer = unsafe { locked.add(h.vb_position() as usize) };
-    for n in [2usize, 3, 0, 3, 1, 0, 4, 5, 2, 5, 3, 2] {
+    // SAFETY: locked VB holds 12 vertices at `vb_position`
+    let buffer = unsafe { core::slice::from_raw_parts_mut(locked.add(h.vb_position() as usize), 12) };
+    for (slot, n) in buffer.iter_mut().zip([2usize, 3, 0, 3, 1, 0, 4, 5, 2, 5, 3, 2]) {
         let p = camera_points[n];
-        unsafe {
-            *buffer = Dx7StdColorVertex {
-                x: p[0],
-                y: p[1],
-                z: p[2],
-                nx: 0.0,
-                ny: 0.0,
-                nz: 0.0,
-                color: BLACK,
-                tu: 0.0,
-                tv: 0.0,
-            };
-            buffer = buffer.add(1);
-        }
+        *slot =
+            Dx7StdColorVertex { x: p[0], y: p[1], z: p[2], nx: 0.0, ny: 0.0, nz: 0.0, color: BLACK, tu: 0.0, tv: 0.0 };
     }
     h.unlock_vb();
     let start = h.vb_position();
@@ -322,13 +313,13 @@ pub fn draw_water(
     if mesh.visible_tile_rows != 0 {
         result = set_world_view_projection(h, &viewport.perspective, &viewport.orthographic, orthographic);
         for m in materials {
-            h.add_triangles(unsafe { list_count(m.indices, m.indices_length) });
-            h.add_triangles(unsafe { list_count(m.strips, m.strips_length) });
+            h.add_triangles(list_count(m.indices));
+            h.add_triangles(list_count(m.strips));
             h.set_texture(m.texture);
             h.set_render_state(RS_CLIPPING, 0);
-            draw_terrain_material(h, m.indices, m.indices_length);
+            draw_terrain_material(h, m.indices);
             h.set_render_state(RS_CLIPPING, 1);
-            result = draw_terrain_material(h, m.strips, m.strips_length);
+            result = draw_terrain_material(h, m.strips);
         }
     }
     result
@@ -380,7 +371,12 @@ pub fn draw_grid_lines(
         line_count = 0x4b0;
     }
     let locked = h.lock_vb(vertex_count);
-    let mut buffer = unsafe { locked.add(h.vb_position() as usize) };
+    let buffer = if vertex_count == 0 {
+        &mut [][..]
+    } else {
+        // SAFETY: locked VB holds `vertex_count` vertices at `vb_position`
+        unsafe { core::slice::from_raw_parts_mut(locked.add(h.vb_position() as usize), vertex_count as usize) }
+    };
     let in_range = |v: u32, start: u32, end: u32| v >= start && v < end;
     for line in &lines[..line_count as usize] {
         let (x1, y1, x2, y2) = (line[0] as u32, line[1] as u32, line[2] as u32, line[3] as u32);
@@ -392,19 +388,16 @@ pub fn draw_grid_lines(
         }
         let (c1, r1) = ((x1 - mesh.start_x) as usize, (y1 - mesh.start_y) as usize);
         let (c2, r2) = ((x2 - mesh.start_x) as usize, (y2 - mesh.start_y) as usize);
-        if !unsafe { visible_at(mesh.terrain_visible, c1, r1) } || !unsafe { visible_at(mesh.terrain_visible, c2, r2) }
-        {
+        if !visible_at(mesh.terrain_visible, c1, r1) || !visible_at(mesh.terrain_visible, c2, r2) {
             continue;
         }
         let z1 = h.mesh_z(mesh.mesh, x1, y1);
         let p1 = apply_point(&viewport.camera_inverse, [x1 as f32, y1 as f32, if z1 >= 0.0 { z1 } else { 0.0 }]);
         let z2 = h.mesh_z(mesh.mesh, x2, y2);
         let p2 = apply_point(&viewport.camera_inverse, [x2 as f32, y2 as f32, if z2 >= 0.0 { z2 } else { 0.0 }]);
-        unsafe {
-            *buffer = red_vertex(p1, width);
-            *buffer.add(1) = red_vertex(p2, end_v);
-            buffer = buffer.add(2);
-        }
+        let base = (drawn as usize) * 2;
+        buffer[base] = red_vertex(p1, width);
+        buffer[base + 1] = red_vertex(p2, end_v);
         drawn += 1;
     }
     let result = h.unlock_vb();
@@ -439,14 +432,14 @@ pub fn draw_terrain_grid(
     for y in mesh.start_y..end_y {
         for x in mesh.start_x..end_x {
             let (c, r) = ((x - mesh.start_x) as usize, (y - mesh.start_y) as usize);
-            if unsafe { visible_at(vis, c, r) && visible_at(vis, c + 1, r) && visible_at(vis, c, r + 1) } {
+            if visible_at(vis, c, r) && visible_at(vis, c + 1, r) && visible_at(vis, c, r + 1) {
                 let locked = h.lock_vb(4);
-                let mut buffer = unsafe { locked.add(h.vb_position() as usize) };
-                for (dx, dy) in [(0, 0), (0, 1), (0, 0), (1, 0)] {
-                    let p = unsafe { (*vertex_at(verts, c + dx, r + dy)).point };
-                    unsafe {
-                        *buffer = red_vertex(p, 0.0);
-                        buffer = buffer.add(1);
+                // SAFETY: locked VB holds 4 vertices at `vb_position`; visible grid cells are in bounds
+                unsafe {
+                    let buffer = core::slice::from_raw_parts_mut(locked.add(h.vb_position() as usize), 4);
+                    for (slot, (dx, dy)) in buffer.iter_mut().zip([(0, 0), (0, 1), (0, 0), (1, 0)]) {
+                        let p = (*verts.add((c + dx) * VISIBLE_POINTS + (r + dy))).point;
+                        *slot = red_vertex(p, 0.0);
                     }
                 }
                 result = h.unlock_vb();
@@ -495,9 +488,11 @@ pub fn draw_terrain_highlight(
     set_world_view_projection(h, &viewport.perspective, &viewport.orthographic, orthographic);
     let end_x = mesh.width.wrapping_add(mesh.start_x).wrapping_add(1);
     let end_y = mesh.height.wrapping_add(mesh.start_y).wrapping_add(1);
-    let lock_size = |remaining: i32| 400.min(remaining) * 6;
-    let locked = h.lock_vb(lock_size(remaining) as u32);
-    let mut buffer = unsafe { locked.add(h.vb_position() as usize) };
+    let lock_size = |remaining: i32| (400.min(remaining) * 6) as u32;
+    let mut cap = lock_size(remaining);
+    let locked = h.lock_vb(cap);
+    // SAFETY: locked VB holds `cap` vertices at `vb_position`
+    let mut buffer = unsafe { core::slice::from_raw_parts_mut(locked.add(h.vb_position() as usize), cap as usize) };
     let (vis, verts) = (mesh.terrain_visible, mesh.terrain_vertices);
     let mut y = top;
     while y <= bottom {
@@ -511,29 +506,27 @@ pub fn draw_terrain_highlight(
                 && x <= end_x
                 && y >= mesh.start_y
                 && y <= end_y
-                && unsafe {
-                    visible_at(vis, column, row)
-                        && visible_at(vis, column + 1, row)
-                        && visible_at(vis, column, row + 1)
-                        && visible_at(vis, column + 1, row + 1)
-                }
+                && visible_at(vis, column, row)
+                && visible_at(vis, column + 1, row)
+                && visible_at(vis, column, row + 1)
+                && visible_at(vis, column + 1, row + 1)
             {
-                for (dx, dy) in [(0usize, 0usize), (0, 1), (1, 0), (0, 1), (1, 1), (1, 0)] {
-                    let p = unsafe { (*vertex_at(verts, column + dx, row + dy)).point };
-                    unsafe {
-                        *buffer = Dx7StdColorVertex {
-                            x: p[0],
-                            y: p[1],
-                            z: p[2],
-                            nx: 0.0,
-                            ny: 0.0,
-                            nz: 0.0,
-                            color: packed,
-                            tu: 0.0,
-                            tv: 0.0,
-                        };
-                        buffer = buffer.add(1);
-                    }
+                let base = (quad_count as usize) * 6;
+                for (k, (dx, dy)) in [(0usize, 0usize), (0, 1), (1, 0), (0, 1), (1, 1), (1, 0)].into_iter().enumerate()
+                {
+                    // SAFETY: visible tile corners are inside the `VISIBLE_POINTS x VISIBLE_POINTS` grid
+                    let p = unsafe { (*verts.add((column + dx) * VISIBLE_POINTS + (row + dy))).point };
+                    buffer[base + k] = Dx7StdColorVertex {
+                        x: p[0],
+                        y: p[1],
+                        z: p[2],
+                        nx: 0.0,
+                        ny: 0.0,
+                        nz: 0.0,
+                        color: packed,
+                        tu: 0.0,
+                        tv: 0.0,
+                    };
                 }
                 quad_count += 1;
                 if quad_count == 400 && remaining > 0 {
@@ -542,8 +535,11 @@ pub fn draw_terrain_highlight(
                     draw_primitive_retry(h, PT_TRIANGLELIST, start, 0x960);
                     quad_count = 0;
                     h.advance_vb(0x960);
-                    let locked = h.lock_vb(lock_size(remaining) as u32);
-                    buffer = unsafe { locked.add(h.vb_position() as usize) };
+                    cap = lock_size(remaining);
+                    let locked = h.lock_vb(cap);
+                    // SAFETY: locked VB holds `cap` vertices at `vb_position`
+                    buffer =
+                        unsafe { core::slice::from_raw_parts_mut(locked.add(h.vb_position() as usize), cap as usize) };
                 }
             }
             x = x.wrapping_add(1);
@@ -596,7 +592,7 @@ pub fn light_terrain(h: &mut impl TerrainHost, mesh: &TerrainMeshView, ambient: 
         let mut x = mesh.start_x;
         while x < end_x {
             let column = (x - mesh.start_x) as usize;
-            if !unsafe { visible_at(mesh.terrain_visible, column, row) } {
+            if !visible_at(mesh.terrain_visible, column, row) {
                 x += 1;
                 continue;
             }
@@ -613,14 +609,17 @@ pub fn light_terrain(h: &mut impl TerrainHost, mesh: &TerrainMeshView, ambient: 
             }
             let terrain_light = clamp_color(terrain_light);
             let color = h.mesh_vertex_color(mesh.mesh, x, y);
+            let idx = column * VISIBLE_POINTS + row;
+            // SAFETY: visible cell is inside the `VISIBLE_POINTS x VISIBLE_POINTS` render-vertex grid
             unsafe {
-                (*vertex_at(mesh.terrain_vertices, column, row)).color =
+                (*mesh.terrain_vertices.add(idx)).color =
                     [color[0] * terrain_light[0], color[1] * terrain_light[1], color[2] * terrain_light[2]];
             }
-            if unsafe { visible_at(mesh.water_visible, column, row) } {
+            if visible_at(mesh.water_visible, column, row) {
                 let water = h.mesh_water_color(mesh.mesh, x, y);
+                // SAFETY: visible cell is inside the `VISIBLE_POINTS x VISIBLE_POINTS` render-vertex grid
                 unsafe {
-                    (*vertex_at(mesh.water_vertices, column, row)).color =
+                    (*mesh.water_vertices.add(idx)).color =
                         [water[0] * water_light[0], water[1] * water_light[1], water[2] * water_light[2]];
                 }
             }
@@ -692,11 +691,11 @@ impl ClipPlanes {
     }
 }
 
-unsafe fn sort_material_polygons(material: &MaterialView) {
-    let mut strip_count: u32 = 0;
-    let mut index_count: u32 = 0;
-    for j in 0..material.polygon_count as usize {
-        let polygon = unsafe { *material.polygons.add(j) };
+unsafe fn sort_material_polygons(material: &mut MaterialView) {
+    let mut strip_count: usize = 0;
+    let mut index_count: usize = 0;
+    for &polygon in material.polygons {
+        // SAFETY: each polygon and its 3 vertices are live for the duration of the frame
         let flags = unsafe {
             [
                 (*(*polygon).vertices[0]).clip_flags,
@@ -706,19 +705,19 @@ unsafe fn sort_material_polygons(material: &MaterialView) {
         };
         let clipped = (flags[0] != 0) as u32 + (flags[1] != 0) as u32 + (flags[2] != 0) as u32;
         if clipped == 0 {
-            unsafe { *material.indices.add(index_count as usize) = polygon };
+            material.indices[index_count] = polygon;
             index_count += 1;
         } else if clipped != 3 || (flags[0] & flags[1] & flags[2]) == 0 || (flags[0] & flags[1] & flags[2]) == 0x3f {
-            unsafe { *material.strips.add(strip_count as usize) = polygon };
+            material.strips[strip_count] = polygon;
             strip_count += 1;
         }
     }
-    unsafe {
-        *material.strips.add(strip_count as usize) = core::ptr::null_mut();
-        *material.indices.add(index_count as usize) = core::ptr::null_mut();
-        *material.strips.add(material.strips_length as usize - 1) = strip_count as usize as *mut TerrainPolygon;
-        *material.indices.add(material.indices_length as usize - 1) = index_count as usize as *mut TerrainPolygon;
-    }
+    material.strips[strip_count] = core::ptr::null_mut();
+    material.indices[index_count] = core::ptr::null_mut();
+    let slen = material.strips.len();
+    let ilen = material.indices.len();
+    material.strips[slen - 1] = strip_count as *mut TerrainPolygon;
+    material.indices[ilen - 1] = index_count as *mut TerrainPolygon;
 }
 
 /// `TransformToCamera`: moves the visible terrain and water vertices to camera space (animating the water waves), sets
@@ -728,8 +727,8 @@ unsafe fn sort_material_polygons(material: &MaterialView) {
 pub fn transform_to_camera(
     h: &mut impl TerrainHost,
     mesh: &TerrainMeshView,
-    terrain_materials: &[MaterialView],
-    water_materials: &[MaterialView],
+    terrain_materials: &mut [MaterialView],
+    water_materials: &mut [MaterialView],
     viewport: &ViewportInfo,
     scale: f32,
     water_only: bool,
@@ -777,14 +776,14 @@ pub fn transform_to_camera(
         while x < end_x {
             let (column, row) = ((x - mesh.start_x) as usize, (y - mesh.start_y) as usize);
             let (fx, fy) = (x as f32, y as f32);
-            if !unsafe { visible_at(mesh.terrain_visible, column, row) } {
+            if !visible_at(mesh.terrain_visible, column, row) {
                 x += 1;
                 continue;
             }
             let z = h.mesh_z(mesh.mesh, x, y);
-            let water_visible = unsafe { visible_at(mesh.water_visible, column, row) };
+            let water_visible = visible_at(mesh.water_visible, column, row);
             let wave = (fx * fy + time).sin();
-            let terrain_vertex = unsafe { vertex_at(mesh.terrain_vertices, column, row) };
+            let idx = column * VISIBLE_POINTS + row;
             if water_only {
                 if !(z < 0.0) && !water_visible {
                     x += 1;
@@ -792,27 +791,32 @@ pub fn transform_to_camera(
                 }
                 if z < -0.5 {
                     let camera = apply_point(inverse, [fx, fy, z - wave * ripple.terrain_height]);
+                    // SAFETY: visible cell is inside the `VISIBLE_POINTS x VISIBLE_POINTS` render-vertex grid
                     unsafe {
-                        (*terrain_vertex).point = camera;
-                        (*terrain_vertex).clip_flags = planes.flags(camera);
+                        let tv = &mut *mesh.terrain_vertices.add(idx);
+                        tv.point = camera;
+                        tv.clip_flags = planes.flags(camera);
                     }
                 }
             } else {
                 let terrain_z = if z >= -0.5 { z } else { z - wave * ripple.terrain_height };
                 let camera = apply_point(inverse, [fx, fy, terrain_z]);
+                // SAFETY: visible cell is inside the `VISIBLE_POINTS x VISIBLE_POINTS` render-vertex grid
                 unsafe {
-                    (*terrain_vertex).point = camera;
-                    (*terrain_vertex).clip_flags = planes.flags(camera);
+                    let tv = &mut *mesh.terrain_vertices.add(idx);
+                    tv.point = camera;
+                    tv.clip_flags = planes.flags(camera);
                 }
             }
             if water_visible {
                 let water_z =
                     if z < 0.0 { wave * ripple.water_height } else { (wave - 1.0) * ripple.water_height * 0.5 };
                 let camera = apply_point(inverse, [fx, fy, water_z]);
-                let water_vertex = unsafe { vertex_at(mesh.water_vertices, column, row) };
+                // SAFETY: visible cell is inside the `VISIBLE_POINTS x VISIBLE_POINTS` render-vertex grid
                 unsafe {
-                    (*water_vertex).point = camera;
-                    (*water_vertex).clip_flags = planes.flags(camera);
+                    let wv = &mut *mesh.water_vertices.add(idx);
+                    wv.point = camera;
+                    wv.clip_flags = planes.flags(camera);
                 }
             }
             x += 1;
@@ -820,16 +824,17 @@ pub fn transform_to_camera(
         y += 1;
     }
     if !water_only {
-        for i in 0..mesh.edge_count as usize {
-            let world = unsafe { *mesh.edge_world.add(i) };
-            unsafe { (**mesh.edge_vertices.add(i)).point = apply_point(inverse, world) };
+        for (&world, &vertex) in mesh.edge_world.iter().zip(mesh.edge_vertices) {
+            unsafe { (*vertex).point = apply_point(inverse, world) };
         }
-        for i in 0..mesh.cliff_count as usize {
-            let world = unsafe { *mesh.cliff_world.add(i) };
-            unsafe { (**mesh.cliff_vertices.add(i)).point = apply_point(inverse, world) };
+        for (&world, &vertex) in mesh.cliff_world.iter().zip(mesh.cliff_vertices) {
+            unsafe { (*vertex).point = apply_point(inverse, world) };
         }
     }
-    for material in terrain_materials.iter().chain(water_materials) {
+    for material in terrain_materials.iter_mut() {
+        unsafe { sort_material_polygons(material) };
+    }
+    for material in water_materials.iter_mut() {
         unsafe { sort_material_polygons(material) };
     }
 }

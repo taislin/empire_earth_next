@@ -33,7 +33,6 @@ const HEIGHT_EPSILON: f32 = 0.01;
 const SILENCE: f32 = 0.005;
 
 /// The world analyzer's counts (`EEAmbientWorldAnalyzer`, after its vtable), in the class's order.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeAppAmbientCounts {
     pub mNumAirRaiders: i32,
@@ -51,7 +50,6 @@ pub struct EeAppAmbientCounts {
 }
 
 /// `EEAmbientSoundManager`'s plain members (the analyzer, the generator and the sounds stay C++).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeAppAmbientFields {
     /// the day phase: 1 night .. 4 dawn (see [`phase`])
@@ -127,7 +125,6 @@ impl Default for EeAppAmbientSoundFields {
 }
 
 /// The database record's fields `Init` copies (EEAmbientSoundRecord).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeAppAmbientRecord {
     pub sound_id: i32,
@@ -183,10 +180,10 @@ fn put<H: AmbientHost + ?Sized>(h: &mut H, slot: usize, s: &EeAppAmbientSoundFie
 
 /// `EEAmbientSound::Init`: the slot from its database record, silent.
 pub fn init(s: &mut EeAppAmbientSoundFields, r: &EeAppAmbientRecord) {
-    s.mSoundIndex = r.sound_id as i32;
+    s.mSoundIndex = r.sound_id;
     s.mFadeUp = r.fade_up;
     s.mFadeDown = r.fade_down;
-    s.mSoundID = r.sound_id as i32;
+    s.mSoundID = r.sound_id;
     s.mStartVolume = r.start_volume;
     s.mMaximumVolume = r.maximum_volume;
     s.mProbability = r.probability;
@@ -194,7 +191,7 @@ pub fn init(s: &mut EeAppAmbientSoundFields, r: &EeAppAmbientRecord) {
     s.mVolume = 0.0;
     s.mIsLooping = false;
     s.mNextTime = 0;
-    s.mInterval = if r.interval_seconds != 0 { (r.interval_seconds as i32).wrapping_mul(1000) } else { 0 };
+    s.mInterval = if r.interval_seconds != 0 { r.interval_seconds.wrapping_mul(1000) } else { 0 };
 }
 
 /// `SetTargetVolume`: kept within 0 .. the maximum.

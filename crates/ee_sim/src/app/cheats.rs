@@ -7,7 +7,7 @@
 //! C++ called them.
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong are 32 bits on Windows, 64 on LP64
 
-use ee_base::plat_core::string::{PlatMbsDec, PlatMbsLen, PlatMbsLwr, PlatMbsNInc};
+use ee_base::plat_core::utf8;
 use std::collections::BTreeMap;
 
 /// The string resources' ids (ee/EEStringIDs.h).
@@ -147,10 +147,8 @@ pub struct EeAppCheats {
 /// `PlatMbsLwr` of a text.
 fn lower(text: &[u8]) -> Vec<u8> {
     let mut z = text.to_vec();
-    z.push(0);
-    // SAFETY: a NUL-terminated buffer the call lowers in place
-    unsafe { PlatMbsLwr(z.as_mut_ptr()) };
-    z.pop();
+    let end = z.iter().position(|&b| b == 0).unwrap_or(z.len());
+    utf8::map_in_place(&mut z[..end], utf8::fold);
     z
 }
 
@@ -266,25 +264,19 @@ impl EeAppCheats {
             }
             *code = 0;
         } else {
-            let mut z = text.to_vec();
-            z.push(0);
-            // SAFETY: `z` is NUL-terminated; the steps stay inside it (the length is its characters')
-            unsafe {
-                let start = z.as_mut_ptr();
-                let length = PlatMbsLen(start);
-                if length > 1 {
-                    let mut last = PlatMbsNInc(start, length - 2);
-                    let tail = std::ffi::CStr::from_ptr(last.cast()).to_bytes();
-                    *parameter = atoi(tail);
-                    if *parameter != 0 || tail == b" 0" {
-                        if *parameter as u32 > 9 && last != start {
-                            last = PlatMbsDec(start, last);
-                        }
-                        *last = 0;
+            let end = text.iter().position(|&b| b == 0).unwrap_or(text.len());
+            let mut z = text[..end].to_vec();
+            let length = utf8::char_len(&z);
+            if length > 1 {
+                let mut last = utf8::bytes_of_chars(&z, length - 2);
+                let tail = &z[last..];
+                *parameter = atoi(tail);
+                if *parameter != 0 || tail == b" 0" {
+                    if *parameter as u32 > 9 && last > 0 {
+                        last = utf8::prev(&z, last);
                     }
+                    z.truncate(last);
                 }
-                let end = std::ffi::CStr::from_ptr(start.cast()).to_bytes().len();
-                z.truncate(end);
             }
             *code = self.look_up(h, &lower(&z));
         }

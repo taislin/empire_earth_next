@@ -3,7 +3,6 @@
 use ee_base::png::PngTexture;
 
 /// A texture's size and frame count (`ee_of_texture_info`).
-#[repr(C)]
 pub struct EeOfTextureInfo {
     pub width: u32,
     pub height: u32,
@@ -12,7 +11,6 @@ pub struct EeOfTextureInfo {
 
 /// One frame (`ee_of_texture_frame`): `width` x `height` pixels, top row first, `channels` (3 or 4) bytes per
 /// pixel, R, G, B(, A); `pixels` borrows from the texture.
-#[repr(C)]
 pub struct EeOfTextureFrame {
     pub width: u32,
     pub height: u32,
@@ -21,28 +19,15 @@ pub struct EeOfTextureFrame {
 }
 
 /// The texture's size and frame count.
-///
-/// # Safety
-/// `texture` came from `ee_of_find_texture` and is live; `out` is valid for writing.
-pub unsafe fn ee_of_texture_info(texture: *const PngTexture, out: *mut EeOfTextureInfo) {
-    // SAFETY: the function's contract
-    let t = unsafe { &*texture };
-    crate::gx::compressed::set_pending(texture as usize);
-    let info = EeOfTextureInfo { width: t.width, height: t.height, frame_count: t.frames.len() as u32 };
-    // SAFETY: the function's contract
-    unsafe { *out = info };
+pub fn ee_of_texture_info(texture: &PngTexture) -> EeOfTextureInfo {
+    crate::gx::compressed::set_pending(texture as *const PngTexture as usize);
+    EeOfTextureInfo { width: texture.width, height: texture.height, frame_count: texture.frames.len() as u32 }
 }
 
 /// Frame `index` (below the frame count).
-///
-/// # Safety
-/// `texture` is live; `out` is valid for writing.
-pub unsafe fn ee_of_texture_frame(texture: *const PngTexture, index: u32, out: *mut EeOfTextureFrame) {
-    // SAFETY: the function's contract
-    let f = unsafe { &(&*texture).frames[index as usize] };
-    let view = EeOfTextureFrame { width: f.width, height: f.height, channels: f.channels, pixels: f.pixels.as_ptr() };
-    // SAFETY: the function's contract
-    unsafe { *out = view };
+pub fn ee_of_texture_frame(texture: &PngTexture, index: u32) -> EeOfTextureFrame {
+    let f = &texture.frames[index as usize];
+    EeOfTextureFrame { width: f.width, height: f.height, channels: f.channels, pixels: f.pixels.as_ptr() }
 }
 
 /// Frees a texture from `ee_of_find_texture`.

@@ -297,7 +297,6 @@ pub enum EeGameCpp {
     WOptionsPlayerSet,
     WSetEffectManager,
     WSetMap,
-    WorldLayoutRegister,
     // ---- the calamity objects' bodies (calamity_objects.rs): EECalamity, EECalamityManager (Mgr), EECalamityClass,
     // the contagion functors (Fn), the cast tests' host
     // ---- the calamity capture's (calamity_capture.rs, TEST ONLY)
@@ -1058,13 +1057,13 @@ fn args(a: &[i64], f: &[f32]) -> ([i64; 8], [f32; 8]) {
 /// `EEUnit::Reference()` on a unit (its head's counter; were EEContagionManager.cpp's `CgUnitReference`).
 pub(crate) fn unit_reference(u: P) {
     // SAFETY: the callers hand live units
-    unsafe { ee_sim::units::cu_fwd_view::unit_reference(u as u64) }
+    ee_sim::units::cu_fwd_view::unit_reference(u as u64)
 }
 
 /// `EEUnit::Dereference()` on a unit (the count down, or its `LastDereference`; were `CgUnitDereference`).
 pub(crate) fn unit_dereference(u: P) {
     // SAFETY: as `unit_reference`
-    unsafe { ee_sim::units::cu_fwd_view::unit_dereference(u as u64) }
+    ee_sim::units::cu_fwd_view::unit_dereference(u as u64)
 }
 
 /// `fputs(text, file)` on a C stream of the dumps (were `C11CgText`).
@@ -1169,7 +1168,10 @@ impl Drop for Owned {
 /// `((FSFileSpec*)spec)->SetFile(name)` (the spec's record, ee_base fs spec.rs).
 pub(crate) fn spec_set_file(spec: P, name: *const std::ffi::c_char) {
     // SAFETY: a live file spec; a C string
-    unsafe { ee_base::ustring::ee_ustring_assign_text((*(spec as *mut ee_base::fs::spec::EeFsSpec)).file.us(), name) }
+    unsafe {
+        let bytes = if name.is_null() { &[][..] } else { std::ffi::CStr::from_ptr(name).to_bytes() };
+        (*(spec as *mut ee_base::fs::spec::EeFsSpec)).file.assign_bytes(bytes);
+    }
 }
 
 /// A transformation's position.

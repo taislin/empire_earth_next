@@ -42,15 +42,6 @@ pub(crate) fn lobby_ref(op: crate::lobbyhost::EeWonLobbyOp, a: isize) -> Option<
     }
 }
 
-/// A screen given back (lobbyscreens.rs in the game).
-pub(crate) fn screens_ref(op: crate::lobbyscreens::EeWonLobbyScreensOp, a: isize) -> Option<isize> {
-    use crate::lobbyscreens::EeWonLobbyScreensOp as O;
-    match op {
-        O::Release => rc(false, a),
-        _ => None,
-    }
-}
-
 /// A config text given back (lobbycfgrd.rs in the game).
 pub(crate) fn cfgrd_ref(op: crate::lobbycfgrd::EeWonLobbyCfgRdOp, a: isize) -> Option<isize> {
     use crate::lobbycfgrd::EeWonLobbyCfgRdOp as O;
@@ -455,8 +446,8 @@ fn draw_ping(g: isize, ping: u16, height: i32, out: Out) {
     }
 }
 
-/// The drivers' reset of the remembered state (the ping ceiling back to 5000).
-pub fn ee_won_lobby_hostops_reset() {
+#[cfg(test)]
+pub(crate) fn ee_won_lobby_hostops_reset() {
     PING_CEILING.store(5000, Ordering::Relaxed);
 }
 

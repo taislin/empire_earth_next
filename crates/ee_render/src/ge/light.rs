@@ -5,8 +5,7 @@
 use crate::dx7::raster::LightParams;
 use ee_base::math::types::GeVector;
 
-/// `GELight`'s members in the C++'s order (sizeof 0x74).
-#[repr(C)]
+/// `GELight`'s members.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeGeLight {
     pub color: [f32; 3],
@@ -112,30 +111,18 @@ impl Default for EeGeLight {
 }
 
 /// `SetColor(inColor)`.
-///
-/// # Safety
-/// `l` is live; `color` points at three floats.
-pub unsafe fn ee_ge_light_set_color(l: *mut EeGeLight, color: *const [f32; 3]) {
-    // SAFETY: the caller's contract
-    unsafe { (*l).set_color(*color) };
+pub fn ee_ge_light_set_color(l: &mut EeGeLight, color: [f32; 3]) {
+    l.set_color(color);
 }
 
 /// `SetDirection(inDirection)`.
-///
-/// # Safety
-/// `l` is live; `direction` points at three floats.
-pub unsafe fn ee_ge_light_set_direction(l: *mut EeGeLight, direction: *const [f32; 3]) {
-    // SAFETY: the caller's contract
-    unsafe { (*l).set_direction(*direction) };
+pub fn ee_ge_light_set_direction(l: &mut EeGeLight, direction: [f32; 3]) {
+    l.set_direction(direction);
 }
 
 /// `SetIntensity(inIntensity)`.
-///
-/// # Safety
-/// `l` is live.
-pub unsafe fn ee_ge_light_set_intensity(l: *mut EeGeLight, intensity: f32) {
-    // SAFETY: the caller's contract
-    unsafe { (*l).set_intensity(intensity) };
+pub fn ee_ge_light_set_intensity(l: &mut EeGeLight, intensity: f32) {
+    l.set_intensity(intensity);
 }
 
 #[cfg(test)]

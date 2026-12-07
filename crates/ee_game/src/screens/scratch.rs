@@ -308,7 +308,7 @@ pub(crate) unsafe fn ee_screens_scratch(
     slot: EeScreensScratch,
     size: usize,
     align: usize,
-    make: Option<unsafe extern "C" fn(*mut c_void)>,
+    make: Option<unsafe fn(*mut c_void)>,
 ) -> *mut c_void {
     let cell = &TABLE[slot as usize];
     let p = cell.load(Ordering::Acquire);
@@ -336,13 +336,27 @@ pub(crate) unsafe fn ee_screens_scratch(
     p
 }
 
+/// A plain zero-initialized scratch slot for `T`.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn plain_slot<T>(slot: EeScreensScratch) -> *mut T {
+    // SAFETY: plain slot sized and aligned for `T` with no custom constructor
+    unsafe { ee_screens_scratch(slot, core::mem::size_of::<T>(), core::mem::align_of::<T>(), None).cast::<T>() }
+}
+
+/// Reads a plain `Copy` value from a scratch slot.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn slot_get<T: Copy>(slot: EeScreensScratch) -> T {
+    // SAFETY: `plain_slot` returns a valid, aligned, zero-initialized static allocation for `T`
+    unsafe { *plain_slot::<T>(slot) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    unsafe extern "C" fn make_seven(p: *mut c_void) {
+    unsafe fn make_seven(p: *mut c_void) {
         // SAFETY: the test's slot is a u64
-        unsafe { *(p as *mut u64) = 7 };
+        unsafe { *p.cast::<u64>() = 7 };
     }
 
     #[test]

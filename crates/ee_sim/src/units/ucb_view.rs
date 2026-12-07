@@ -6,7 +6,6 @@
 // `c_long` is 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use crate::units::goals::EeUnitsGoalQueue;
 use crate::units::rec::with_unit_mut;
 use crate::units::uc_view::Ctx;
 use crate::units::ucb_release::*;
@@ -14,9 +13,7 @@ use crate::world::view::UnitView;
 
 /// Unit `u`'s goal queue `i`'s goals (`mGoalQueues[i].mGoals`).
 fn queue(u: &UnitView<'_>, i: i64) -> Vec<u64> {
-    let q = u.goal_queues()[i as u32 as usize];
-    // SAFETY: the unit's live Rust goal queue (every complex unit's queues have one)
-    unsafe { (*(q as usize as *const EeUnitsGoalQueue)).goals.clone() }
+    crate::units::goals::with_queue(u.handle(), i as u32 as usize, |q| q.goals.clone()).unwrap_or_default()
 }
 
 /// The buildings' statement `op` when it is one of these.

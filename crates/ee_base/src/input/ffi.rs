@@ -344,26 +344,26 @@ mod tests {
             assert_eq!(ee_input_keyboard_entity(k, 0, &mut none), ERROR_OK);
             assert!(none.is_null());
             assert_eq!(ee_input_keyboard_entity(k, 300, &mut none), ERROR_BEYOND_END);
-        }
-        let name = unsafe { CStr::from_ptr(ee_input_entity_name(shift)) };
-        assert_eq!(name.to_str().unwrap(), "SHIFT key (left) and SHIFT key (right)");
-        ee_input_keyboard_resume(k, 0);
-        ee_input_handle_event(super::super::event::KEY_DOWN, 0x36, 0, 0, 0, 0.0);
-        ee_input_keyboard_refresh(k, 10);
-        assert!(ee_input_entity_just_pressed(shift) && ee_input_entity_value(shift) == 1);
-        assert_eq!(ee_input_keyboard_modifiers(k), 1);
-        assert!(ee_input_keyboard_should_update(k));
-        // a NULL entity reads as released
-        assert!(!ee_input_entity_just_pressed(ptr::null()) && ee_input_entity_value(ptr::null()) == 0);
+            let name = CStr::from_ptr(ee_input_entity_name(shift));
+            assert_eq!(name.to_str().unwrap(), "SHIFT key (left) and SHIFT key (right)");
+            ee_input_keyboard_resume(k, 0);
+            ee_input_handle_event(super::super::event::KEY_DOWN, 0x36, 0, 0, 0, 0.0);
+            ee_input_keyboard_refresh(k, 10);
+            assert!(ee_input_entity_just_pressed(shift) && ee_input_entity_value(shift) == 1);
+            assert_eq!(ee_input_keyboard_modifiers(k), 1);
+            assert!(ee_input_keyboard_should_update(k));
+            // a NULL entity reads as released
+            assert!(!ee_input_entity_just_pressed(ptr::null()) && ee_input_entity_value(ptr::null()) == 0);
 
-        let mut left: *const EeInputEntity = ptr::null();
-        assert_eq!(unsafe { ee_input_mouse_entity(m, 3, &mut left) }, ERROR_OK);
-        ee_input_mouse_resume(m);
-        ee_input_handle_event(super::super::event::MOUSE_DOWN, 0, 0, 0, 1, 0.0);
-        ee_input_mouse_refresh(m, 10);
-        assert!(ee_input_entity_just_pressed(left) && unsafe { ee_input_entity_index(left) } == 3);
-        let name = unsafe { CStr::from_ptr(ee_input_entity_name(left)) };
-        assert_eq!(name.to_str().unwrap(), "Left button");
+            let mut left: *const EeInputEntity = ptr::null();
+            assert_eq!(ee_input_mouse_entity(m, 3, &mut left), ERROR_OK);
+            ee_input_mouse_resume(m);
+            ee_input_handle_event(super::super::event::MOUSE_DOWN, 0, 0, 0, 1, 0.0);
+            ee_input_mouse_refresh(m, 10);
+            assert!(ee_input_entity_just_pressed(left) && ee_input_entity_index(left) == 3);
+            let name = CStr::from_ptr(ee_input_entity_name(left));
+            assert_eq!(name.to_str().unwrap(), "Left button");
+        }
 
         ee_input_mouse_suspend(m);
         ee_input_mouse_destroy(m);

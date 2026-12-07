@@ -269,14 +269,11 @@ macro_rules! pointer_array {
                 };
                 *self = Self::default();
                 let r = f(&mut v);
-                let mut v = core::mem::ManuallyDrop::new(v);
                 if v.capacity() != 0 {
+                    let mut v = core::mem::ManuallyDrop::new(v);
                     self.mItems = v.as_mut_ptr();
                     self.mCount = v.len();
                     self.mCapacity = v.capacity();
-                } else {
-                    // SAFETY: an empty Vec owns nothing
-                    unsafe { core::mem::ManuallyDrop::drop(&mut v) };
                 }
                 r
             }
@@ -289,7 +286,6 @@ macro_rules! pointer_array {
 
         // SAFETY: the C++ objects' lists, used on the thread that owns them (as the C++ vectors were)
         unsafe impl Send for $t {}
-        unsafe impl Sync for $t {}
     };
 }
 pointer_array!(EeAreaEffectList, EeCxxAreaEffect);
@@ -845,12 +841,8 @@ pub fn checksum(e: &EeAreaEffectFields, location: Ge2DPoint, unit_id: i32) -> i3
 }
 
 /// [`mark_dirty`].
-///
-/// # Safety
-/// `e` must be valid.
-pub unsafe fn ee_area_effect_mark_dirty(e: *mut EeAreaEffectFields) {
-    // SAFETY: the caller's contract
-    mark_dirty(unsafe { &mut *e });
+pub fn ee_area_effect_mark_dirty(e: &mut EeAreaEffectFields) {
+    mark_dirty(e);
 }
 
 #[cfg(test)]

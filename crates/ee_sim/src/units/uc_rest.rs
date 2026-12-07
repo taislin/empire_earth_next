@@ -742,11 +742,9 @@ pub fn upgrade_init<H: UcHost + ?Sized>(h: &mut H, upgrade: u64) {
 
 /// Runs body `what` (`EE_UNITS_UC_DO_R_*`) of `class` on `unit`: `a`, `b`, `c` its arguments, `f` its floats (a
 /// point in, a float out); the answer, or 0.
-///
-/// # Safety
-/// `f` is a writable `[f32; 4]`; `c` the out target of `FindTargetNear` (`b` its range's bits).
+/// Runs class body `what` (`EE_UNITS_UC_DO_R_*`) over `h`.
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn run<H: UcHost + UcRestRust + ?Sized>(
+pub fn run<H: UcHost + UcRestRust + ?Sized>(
     h: &mut H,
     what: i32,
     class: u64,
@@ -754,10 +752,9 @@ pub unsafe fn run<H: UcHost + UcRestRust + ?Sized>(
     a: u64,
     b: i64,
     c: i64,
-    f: *mut [f32; 4],
+    f: &mut [f32; 4],
+    out_target: Option<&mut u64>,
 ) -> i64 {
-    // SAFETY: the caller's contract
-    let f = unsafe { &mut *f };
     match what {
         EE_UNITS_UC_DO_R_HELICOPTER_PRIEST_PATH => helicopter_priest_path(h, class, unit),
         EE_UNITS_UC_DO_R_HELICOPTER_PRIEST_CREATED => helicopter_priest_created(h, class, unit),
@@ -779,10 +776,10 @@ pub unsafe fn run<H: UcHost + UcRestRust + ?Sized>(
         EE_UNITS_UC_DO_R_FOURTH_PART => return fourth_part(h, a) as i64,
         EE_UNITS_UC_DO_R_SECOND_PART => return second_part(h, a) as i64,
         EE_UNITS_UC_DO_R_FIRST_PART => return first_part(h, a) as i64,
-        // SAFETY: the caller's contract
         EE_UNITS_UC_DO_R_FIND_TARGET_NEAR => {
-            let out = unsafe { &mut *std::ptr::with_exposed_provenance_mut::<u64>(c as usize) };
-            return i64::from(find_target_near(h, class, unit, f32::from_bits(b as u32), out));
+            if let Some(out) = out_target {
+                return i64::from(find_target_near(h, class, unit, f32::from_bits(b as u32), out));
+            }
         }
         EE_UNITS_UC_DO_R_CONTAINER_CONTINENT => return container_continent(h, class, unit, a) as i64,
         EE_UNITS_UC_DO_R_DISTANCE_3D => f[0] = distance_3d(h, unit, [f[0], f[1], f[2]]),
@@ -823,18 +820,7 @@ pub mod game {
                 {
                     return v;
                 }
-                // SAFETY: the body runs inside the C++ member that handed over its live class and unit
-                unsafe {
-                    crate::units::uc_body::game::ee_units_uc_host(
-                        op,
-                        class as usize as *mut c_void,
-                        unit as usize as *mut c_void,
-                        a,
-                        b,
-                        c,
-                        f,
-                    )
-                }
+                crate::units::uc_body::game::uc_host(op, [class, unit, a], [b, c], f)
             } else {
                 crate::units::uc_body::game::Game.uc(op, class, unit, a, b, c, f)
             }
@@ -864,86 +850,47 @@ pub mod game {
             crate::units::uu_host::surrounding_tiles_of(class, unit, 1)
         }
         fn block_ring(&mut self, corners: i32, ring: [i32; 4], tiles: u64, append: bool) {
-            // SAFETY: the caller's live tile vector
-            unsafe {
-                crate::units::uu_ffi::ee_units_uu_block_ring(
-                    corners,
-                    ring[0],
-                    ring[1],
-                    ring[2],
-                    ring[3],
-                    tiles as usize as *mut std::ffi::c_void,
-                    u8::from(append),
-                    1,
-                )
-            }
+            crate::units::uu_ffi::block_ring_handle(corners, ring, tiles, append, true);
         }
     }
 
-    /// The class body `what` (`EE_UNITS_UC_DO_R_*`) of `class` on `unit` (see [`run`]).
-    ///
-    /// # Safety
-    /// `class` a live `EEUnitClass` (or NULL for the table's bodies), `unit` a live `EEComplexUnit` (or NULL), `a`
-    /// a live object of the body's, `f` four writable floats, on the simulation thread.
-    pub unsafe fn ee_units_uc_rest(
-        what: i32,
-        class: *mut c_void,
-        unit: *mut c_void,
-        a: u64,
-        b: i64,
-        c: i64,
-        f: *mut [f32; 4],
-    ) -> i64 {
+    /// Safe handle-based float entry point for Rust callers.
+    pub(crate) fn call_f(stmt: i32, objs: [u64; 3], pt: [f32; 3]) -> f32 {
+        let mut f = [pt[0], pt[1], pt[2], 0.0];
+        let mut h = GameR { buildings: stmt == EE_UNITS_UC_DO_R_ERUPT_VOLCANO };
+        run(&mut h, stmt, objs[0], objs[1], objs[2], 0, 0, &mut f, None);
+        f[0]
+    }
+
+    /// Safe entry for `EE_UNITS_UC_DO_R_*` bodies that do not write an out-target pointer.
+    pub fn run_rest(action: i32, objs: (u64, u64), args: (u64, i64, i64), f: &mut [f32; 4]) -> i64 {
+        let mut h = GameR { buildings: action == EE_UNITS_UC_DO_R_ERUPT_VOLCANO };
+        run(&mut h, action, objs.0, objs.1, args.0, args.1, args.2, f, None)
+    }
+
+    /// Safe entry for `EE_UNITS_UC_DO_R_*` bodies that need neither float I/O nor an out-target pointer.
+    pub fn call(action: i32, objs: (u64, u64), args: (u64, i64, i64)) -> i64 {
         let mut local = [0.0f32; 4];
-        let f = if f.is_null() { &mut local as *mut [f32; 4] } else { f };
-        let mut h = GameR { buildings: what == EE_UNITS_UC_DO_R_ERUPT_VOLCANO };
-        // SAFETY: the caller's contract
-        unsafe { run(&mut h, what, class as usize as u64, unit as usize as u64, a, b, c, f) }
+        run_rest(action, objs, args, &mut local)
+    }
+
+    /// Safe entry for `EE_UNITS_UC_DO_R_FIND_TARGET_NEAR`.
+    pub(crate) fn find_target_near(objs: (u64, u64), sight_bits: i64, out_target: &mut u64) -> bool {
+        let mut local = [0.0f32; 4];
+        let mut h = GameR { buildings: false };
+        run(&mut h, EE_UNITS_UC_DO_R_FIND_TARGET_NEAR, objs.0, objs.1, 0, sight_bits, 0, &mut local, Some(out_target))
+            != 0
     }
 
     /// The class body `what` (`EE_UNITS_UC_DO_R_*`) of `class` on `unit` that answers a float (`a` its object,
     /// (`x`, `y`, `z`) its point).
-    ///
-    /// # Safety
-    /// As [`ee_units_uc_rest`].
-    pub unsafe fn ee_units_uc_rest_f(
-        what: i32,
-        class: *mut c_void,
-        unit: *mut c_void,
-        a: u64,
-        x: f32,
-        y: f32,
-        z: f32,
-    ) -> f32 {
-        let mut f = [x, y, z, 0.0];
-        // SAFETY: the caller's contract
-        unsafe { ee_units_uc_rest(what, class, unit, a, 0, 0, &mut f) };
-        f[0]
+    pub fn ee_units_uc_rest_f(what: i32, class: *mut c_void, unit: *mut c_void, a: u64, x: f32, y: f32, z: f32) -> f32 {
+        call_f(what, [class as usize as u64, unit as usize as u64, a], [x, y, z])
     }
 
-    /// The sound body `what` (`EE_UNITS_UC_SOUND_*`) of `class` for `unit` (an `EEUnit`) and `sound`.
-    ///
-    /// # Safety
-    /// `class`, `unit` live; `sound` a live `EESoundObject` or NULL; the outs live floats.
-    pub unsafe fn ee_units_uc_rest_sound(
-        what: i32,
-        class: *mut c_void,
-        unit: *mut c_void,
-        sound: *mut c_void,
-        volume: *mut f32,
-        pan: *mut f32,
-        pitch: *mut f32,
-    ) {
-        // SAFETY: the caller's contract
-        let mut outs = unsafe { SoundOuts { volume: &mut *volume, pan: &mut *pan, pitch: &mut *pitch } };
-        super::sound(
-            &mut GameR { buildings: false },
-            what,
-            class as usize as u64,
-            unit as usize as u64,
-            sound as usize as u64,
-            &mut outs,
-        );
+    /// The sound body `stmt` (`EE_UNITS_UC_SOUND_*`) of `objs[0]` for `objs[1]` (an `EEUnit`) and `objs[2]`.
+    pub fn ee_units_uc_rest_sound(stmt: i32, objs: [u64; 3], outs: &mut SoundOuts<'_>) {
+        super::sound(&mut GameR { buildings: false }, stmt, objs[0], objs[1], objs[2], outs);
     }
 }
 

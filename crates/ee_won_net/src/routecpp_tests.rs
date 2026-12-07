@@ -40,8 +40,8 @@ static OP_HOOKS: EeWonAsyncOpHooks = EeWonAsyncOpHooks {
     core_queue: Some(r_queue),
     timer_add: None,
     timer_remove: None,
-    completion_add_ref: Some(r_add),
-    completion_release: Some(r_release),
+    completion_add_ref: Some(|o| log(format!("+{:x}", o as usize))),
+    completion_release: Some(|o| log(format!("-{:x}", o as usize))),
     completion_call: None,
     op_add_ref: None,
     op_release: None,
@@ -51,7 +51,7 @@ static OP_HOOKS: EeWonAsyncOpHooks = EeWonAsyncOpHooks {
     new_completion: None,
     callback_hook: None,
 };
-unsafe extern "C" fn r_queue(o: *mut c_void) {
+fn r_queue(o: *mut c_void) {
     log(format!("queue {:x}", o as usize));
 }
 /// a new op: C++ pointer 0x100 + its index, its Rust objects kept (leaked: the test's)

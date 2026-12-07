@@ -51,7 +51,6 @@ pub const EE_GOAL_CTOR_BUILD_REPAIR: u32 = 13;
 pub const EE_UNIT_ID_NONE: u32 = 0xffff_ffff;
 
 /// A goal to create: the constructor and its arguments, units by id (resolved by the host through the registry).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeGoalSpec {
     pub ctor: u32,
@@ -427,18 +426,12 @@ pub mod game {
 
     /// Runs `f` inside a `WorldRead` token (simulation thread holds the world).
     fn read_world_view<R>(f: impl FnOnce(&crate::world::WorldRead) -> R) -> R {
-        // SAFETY: a decision runs inside the C++ call that holds the world
-        let t = unsafe { crate::world::WorldRead::begin() };
-        f(&t)
+        crate::units::host_fwd::with_world_read(f)
     }
 
     /// Runs `f` on a live `PlayerView`.
     fn with_player<R>(player: HostRef, f: impl FnOnce(crate::world::view::PlayerView<'_>) -> R) -> Option<R> {
-        read_world_view(|t| {
-            // SAFETY: the player is live while the world is held
-            let p = unsafe { crate::world::view::PlayerView::of(t, player.0 as u64) }?;
-            Some(f(p))
-        })
+        read_world_view(|t| crate::units::host_fwd::player_view(t, player.0 as u64).map(f))
     }
 
     /// Wraps a handle integer as a [`HostRef`].
@@ -482,8 +475,7 @@ pub mod game {
 
     /// `ee_units_cu_body(what, ComplexOf(unit), a, b, 0)` (units round 19: were EEGroup.cpp's shims)
     fn cu_body(what: i32, unit: u32, a: i64, b: i64) {
-        // SAFETY: a registered unit is live (the units a body names are alive for its call)
-        unsafe { crate::units::cu_body::game::ee_units_cu_body(what, by_id(unit), a, b, 0) };
+        crate::units::cu_body::game::run_body(what, by_id(unit) as u64, (a, b, 0));
     }
 
     fn view_of<R>(id: u32, f: impl FnOnce(&crate::world::UnitView) -> R) -> Option<R> {
@@ -512,15 +504,14 @@ pub mod game {
         }
         fn goal_new(&mut self, spec: &EeGoalSpec) -> Option<GoalHandle> {
             // SAFETY: the sweep runs on the simulation's thread holding the world (goal_spec.rs)
-            GoalHandle::from_ptr(unsafe { crate::units::goal_spec::new_goal(spec) })
+            GoalHandle::from_ptr(crate::units::goal_spec::new_goal(spec))
         }
         fn goal_kind(&mut self, goal: &GoalHandle) -> u8 {
             // SAFETY: a goal the host created and nothing consumed: its `mKind`
             crate::units::goal_obj::goal_kind_at(goal.as_ptr() as usize)
         }
         fn goal_release(&mut self, goal: GoalHandle) {
-            // SAFETY: as above; the handle is consumed
-            unsafe { crate::units::goal_obj::goal_delete(goal.as_ptr() as usize as u64) }
+            crate::units::goal_obj::delete_goal(goal.as_ptr() as usize as u64);
         }
         // SAFETY (each call below): the references are objects the host handed out (the sender, its selection, a
         // group from active_group_new) and live for the body's call
@@ -553,7 +544,7 @@ pub mod game {
         }
         fn random(&mut self, low: i32, high: i32) -> i32 {
             // `gPhysics->GetRandom((long)low, (long)high)` (units round 20: the C++ shims of this impl went)
-            crate::units::uc_view::physics_random_range(low as _, high as _) as i32
+            crate::units::uc_view::physics_random_range(low as _, high as _)
         }
         fn play_acknowledgement(&mut self, player: HostRef, group: HostRef, index: i32) {
             // SAFETY: a live group the host handed out
@@ -665,7 +656,7 @@ pub mod game {
         }
         fn wall_build(&mut self, group: HostRef, pieces: HostRef) {
             // SAFETY: the group's live list of pieces (uu_world.rs build_wall)
-            unsafe { crate::units::uu_ffi::ee_units_uu_build_wall(group.0 as u64, pieces.0) }
+            crate::units::uu_ffi::ee_units_uu_build_wall(group.0 as u64, pieces.0)
         }
         fn wall_release(&mut self, pieces: HostRef) {
             uh::UhHost::uh(&mut UhGame, uh::EE_UNITS_UH_DELETE_PIECES, 0, pieces.0 as u64, 0, 0, &mut [0.0; 4]);
@@ -686,11 +677,11 @@ pub mod game {
         }
         fn goal_set_transport(&mut self, goal: &GoalHandle, unit: u32) {
             // SAFETY: a goal the host created and nothing consumed yet
-            unsafe { crate::units::goal_spec::set_transport(goal.as_ptr() as usize as u64, unit) }
+            crate::units::goal_spec::set_transport(goal.as_ptr() as usize as u64, unit)
         }
         fn goal_can_unload(&mut self, goal: &GoalHandle) -> bool {
             // SAFETY: as above
-            unsafe { crate::units::goal_spec::can_unload(goal.as_ptr() as usize as u64) }
+            crate::units::goal_spec::can_unload(goal.as_ptr() as usize as u64)
         }
         fn unload_warning(&mut self, player: HostRef, x: i64, y: i64) {
             self.player_event(player, x, y, 0x7c3b)
@@ -698,8 +689,7 @@ pub mod game {
         fn technology_unit_class(&mut self, player: HostRef, technology: i32) -> Option<i64> {
             with_player(player, |p| {
                 let node = p.tech_tree()?.node(i64::from(technology))?;
-                // SAFETY: live tech node data while `WorldRead` token lives
-                Some(node.data().map_or(-1, |d| unsafe { (*d.ptr()).mUnitClass } as i64))
+                Some(node.data().map_or(-1, |d| d.get().mUnitClass as i64))
             })
             .flatten()
         }
@@ -710,33 +700,20 @@ pub mod game {
         #[allow(clippy::unnecessary_cast)]
         fn can_produce(&mut self, player: HostRef, technology: i32) -> bool {
             // CanProduce(technology, 0x20, 1, true, 3, NULL): the player's kind's body (player_kind.rs)
-            // SAFETY: a body runs inside the C++ call that holds the world; its players are live
-            unsafe {
-                crate::units::player_kind::ee_units_player_can_produce(
-                    player.0,
-                    technology as i32,
-                    0x20,
-                    1,
-                    true,
-                    3,
-                    std::ptr::null_mut(),
-                )
-            }
+            crate::units::player_kind::can_produce(player.0 as usize as u64, (technology as i32, 0x20, 1), true, 3, 0)
         }
         fn can_place_on_tile(&mut self, player: HostRef, unit_type: i64, x: i64, y: i64) -> bool {
             // EECanPlaceOnTile(player, type, x, y, false, true) (uu_ffi.rs)
-            unsafe {
-                crate::units::uu_ffi::ee_units_uu_can_place_unit_on_tile(
-                    player.0 as usize as u64,
-                    0,
-                    unit_type as i32,
-                    x as i32,
-                    y as i32,
-                    0,
-                    1,
-                    std::ptr::null_mut(),
-                ) != 0
-            }
+            crate::units::uu_ffi::ee_units_uu_can_place_unit_on_tile(
+                player.0 as usize as u64,
+                0,
+                unit_type as i32,
+                x as i32,
+                y as i32,
+                0,
+                1,
+                None,
+            ) != 0
         }
         fn make_building(&mut self, player: HostRef, unit_type: i64, x: i64, y: i64) -> u32 {
             uh::make_building(&mut UhGame, player.0 as usize as u64, unit_type, x, y)
@@ -779,16 +756,14 @@ pub mod game {
         fn work_farm(&mut self, farm: u32, unit: u32) {
             // `EEWorkFarm(ComplexOf(farm), ComplexOf(unit))` (uu_body.rs)
             // SAFETY: registered units are live
-            unsafe {
-                crate::units::uu_body::game::ee_units_ub_body(
-                    crate::units::uu_body::EE_UNITS_UB_DO_WORK_FARM,
-                    by_id(farm) as u64,
-                    by_id(unit) as u64,
-                    0,
-                    0,
-                    0,
-                )
-            };
+            crate::units::uu_body::game::ee_units_ub_body(
+                crate::units::uu_body::EE_UNITS_UB_DO_WORK_FARM,
+                by_id(farm) as u64,
+                by_id(unit) as u64,
+                0,
+                0,
+                0,
+            );
         }
         fn unit_set_goal(&mut self, unit: u32, goal: GoalHandle) {
             // the unit's SetGoal(goal, 0, 0) (goals.rs); the unit takes the goal
@@ -814,12 +789,10 @@ pub mod game {
         fn technology_contains(&mut self, player: HostRef, technology: i32, unit_type: i64) -> bool {
             // `mTechnologies->Get(technology)->Contains(unit_type)` (nodes.rs)
             with_player(player, |p| {
-                p.tech_tree().and_then(|tree| tree.node(i64::from(technology))).and_then(|n| n.data()).is_some_and(
-                    |d| {
-                        // SAFETY: the node's live data record
-                        unsafe { &*d.ptr() }.contains_class(unit_type as i32)
-                    },
-                )
+                p.tech_tree()
+                    .and_then(|tree| tree.node(i64::from(technology)))
+                    .and_then(|n| n.data())
+                    .is_some_and(|d| d.get().contains_class(unit_type as i32))
             })
             .unwrap_or(false)
         }
@@ -854,7 +827,7 @@ pub mod game {
         }
         fn goal_clone(&mut self, goal: &GoalHandle) -> Option<GoalHandle> {
             // SAFETY: a goal the host created and nothing consumed
-            goal_from_u64(unsafe { crate::units::goal_spec::clone(goal.as_ptr() as usize as u64) })
+            goal_from_u64(crate::units::goal_spec::clone(goal.as_ptr() as usize as u64))
         }
         fn group_remove_unit(&mut self, group: HostRef, unit: u32) {
             // `UnitOf(unit)->GetComplexUnit()`
@@ -872,13 +845,14 @@ pub mod game {
         }
         fn player_selection(&mut self, player: HostRef) -> HostRef {
             // `static_cast<EEGroup*>(mActiveGroup)` (the group base at offset 0: EEWorldLayout.cpp checks it)
-            // SAFETY: a live player's record
-            HostRef(unsafe { (*crate::world::player_fields::objects_of(player.0 as u64)).mActiveGroup }.cast())
+            let g = crate::units::host_fwd::with_player(player.0 as u64, |p| p.objects.mActiveGroup.cast())
+                .unwrap_or(std::ptr::null_mut());
+            HostRef(g)
         }
         fn unit_seen_by(&mut self, unit: u32, player: HostRef) -> bool {
             // `EECombatIsSeenBy(UnitOf(unit), player, true)` (cg_query.rs)
             // SAFETY: a registered unit and a live player
-            unsafe { crate::combat::cg_query::ee_units_cgq_is_seen_by(by_id(unit) as u64, player.0 as u64, true) }
+            crate::combat::cg_query::ee_units_cgq_is_seen_by(by_id(unit) as u64, player.0 as u64, true)
         }
         fn unit_ghost_seen(&mut self, unit: u32) -> bool {
             uh::unit_ghost_seen(&mut UhGame, unit)
@@ -922,15 +896,11 @@ pub mod game {
             cu_body(crate::units::cu_misc::EE_UNITS_CU_DO_CLEAR_GOAL_QUEUE, unit, queue as u32 as i64, 0)
         }
         fn unit_clear_all_goal_queues(&mut self, unit: u32) {
-            // SAFETY: a registered unit is live
-            unsafe {
-                crate::units::cu_small::game::ee_units_cu_small(
-                    crate::units::cu_small::EE_UNITS_CU_S_DO_CLEAR_ALL_GOAL_QUEUES,
-                    by_id(unit),
-                    std::ptr::null_mut(),
-                    0,
-                )
-            };
+            crate::units::cu_small::game::run_small(
+                crate::units::cu_small::EE_UNITS_CU_S_DO_CLEAR_ALL_GOAL_QUEUES,
+                by_id(unit) as u64,
+                (0, 0),
+            );
         }
         fn unit_queue_goal(&mut self, unit: u32, goal: GoalHandle, queue: i64) {
             // SAFETY: the unit takes the goal the host created
@@ -938,14 +908,10 @@ pub mod game {
         }
         fn unit_queue_timer(&mut self, unit: u32, queue: i64, ms: i64) {
             // the queue's ResetTimer, then AddTime((unsigned long)ms) (goals.rs)
-            if let Some(q) =
-                crate::units::goals::unit_queues(crate::units::goal_spec::resolve(unit)).get(queue as usize)
-            {
-                // SAFETY: the unit's live queue
-                let q = unsafe { &mut **q };
+            crate::units::goals::with_queue(crate::units::goal_spec::resolve(unit), queue as usize, |q| {
                 q.reset_timer();
-                q.add_time_now(ms as i32 as i32);
-            }
+                q.add_time_now(ms as i32);
+            });
         }
         fn unit_goal_clone(&mut self, unit: u32) -> Option<GoalHandle> {
             // mGoalState->Clone()
@@ -954,7 +920,7 @@ pub mod game {
                 return None;
             }
             // SAFETY: the unit's live goal
-            goal_from_u64(unsafe { crate::units::goal_spec::clone(goal) })
+            goal_from_u64(crate::units::goal_spec::clone(goal))
         }
         fn garrison_rally_load(&mut self, garrison: u32) -> Option<GoalHandle> {
             goal_from_u64(uh::garrison_rally_load(&mut UhGame, garrison))
@@ -984,12 +950,7 @@ pub mod game {
             view_of(unit, |u| u.class().map_or(0, |c| c.unit_class().fields.mAirTrafficType as i64)).unwrap_or(0)
         }
         fn unit_queue_clear(&mut self, unit: u32, queue: i64) {
-            if let Some(q) =
-                crate::units::goals::unit_queues(crate::units::goal_spec::resolve(unit)).get(queue as usize)
-            {
-                // SAFETY: the unit's live queue
-                unsafe { crate::units::goals::EeUnitsGoalQueue::clear(*q, &mut crate::units::goals::Goals) };
-            }
+            crate::units::goals::clear_queue(crate::units::goal_spec::resolve(unit), queue as usize);
         }
         fn unit_clear_air_traffic(&mut self, unit: u32) {
             uh::UhHost::uh(&mut UhGame, uh::EE_UNITS_UH_CLEAR_AIR_TRAFFIC, u64::from(unit), 0, 0, 0, &mut [0.0; 4]);
@@ -1005,20 +966,19 @@ pub mod game {
         }
         fn unit_action_changed(&mut self, unit: u32) {
             let complex = by_id(unit);
-            let class = crate::units::rec::with_unit(complex as u64, |u| u.unit.mUnitClass as *mut c_void)
-                .unwrap_or(std::ptr::null_mut());
+            let class = std::ptr::with_exposed_provenance_mut::<c_void>(crate::units::rec::unit_class_handle(
+                complex as u64,
+            ) as usize);
             // SAFETY: a registered unit is live; its class's ActionChanged
-            unsafe {
-                crate::units::uck_kinds::game::ee_units_uck_call(
-                    crate::units::uck_kinds::EE_UNITS_UCK_DO_ACTION_CHANGED,
-                    class,
-                    complex,
-                    0,
-                    0,
-                    0,
-                    0.0,
-                )
-            };
+            crate::units::uck_kinds::game::ee_units_uck_call(
+                crate::units::uck_kinds::EE_UNITS_UCK_DO_ACTION_CHANGED,
+                class,
+                complex,
+                0,
+                0,
+                0,
+                0.0,
+            );
         }
         fn unit_halt(&mut self, unit: u32) {
             cu_body(crate::units::cu_misc::EE_UNITS_CU_DO_HALT, unit, 0, 0)
@@ -1040,7 +1000,7 @@ pub mod game {
         }
         fn load_goal_clone(&mut self, goal: HostRef) -> Option<GoalHandle> {
             // SAFETY: a live load goal the unit's queue holds
-            goal_from_u64(unsafe { crate::units::goal_spec::clone(goal.0 as usize as u64) })
+            goal_from_u64(crate::units::goal_spec::clone(goal.0 as usize as u64))
         }
         fn unit_take_load_goal(&mut self, unit: u32, goal: HostRef) {
             let object = crate::units::goal_spec::resolve(unit);
@@ -1088,11 +1048,8 @@ pub mod game {
             crate::world::view::world_options(false).mIsScenarioGame
         }
         fn unit_shares_research(&mut self, unit: u32, unit_type: i64) -> bool {
-            // SAFETY: as above
             view_of(unit, |u| {
-                u.class().is_some_and(|c| unsafe {
-                    crate::units::cls_answers::shares_research(&*c.fields().ptr(), unit_type)
-                })
+                u.class().is_some_and(|c| crate::units::cls_answers::shares_research(&c.unit_class().fields, unit_type))
             })
             .unwrap_or(false)
         }
@@ -1102,21 +1059,12 @@ pub mod game {
                 .unwrap_or((0, 0, false))
         }
         fn unit_queue_research(&mut self, unit: u32, technology: i32, front: bool) {
-            // SAFETY: a registered unit is live
-            unsafe {
-                crate::units::cu_more::game::ee_units_cu_more(
-                    crate::units::cu_more::EE_UNITS_CUM_DO_QUEUE_RESEARCH,
-                    by_id(unit),
-                    i64::from(technology),
-                    i64::from(front),
-                    0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                )
-            };
+            crate::units::cu_more::game::run_more(
+                crate::units::cu_more::EE_UNITS_CUM_DO_QUEUE_RESEARCH,
+                by_id(unit) as u64,
+                (i64::from(technology), i64::from(front), 0),
+                &mut [0.0; 4],
+            );
         }
         fn player_hack_class(&mut self, player: HostRef) -> i32 {
             with_player(player, |p| p.player().fields.mHackUnitClass as i32).unwrap_or(0)
@@ -1139,7 +1087,7 @@ pub mod game {
                 let Some(class) = crate::world::view::ClassView::by_index(t, unit_type as usize) else { return 0.0 };
                 let upgrade = crate::units::player_upgrades::at(player.handle(), class.unit_type() as usize);
                 // SAFETY: live upgrade for the player
-                unsafe { crate::world::StatsView::of(t, upgrade) }.map_or(0.0, |s| s.scale())
+                crate::units::rec::stats_view(t, upgrade).map_or(0.0, |s| s.scale())
             })
         }
         fn map_has_tile(&mut self, x: i64, y: i64) -> bool {
@@ -1409,16 +1357,13 @@ pub(crate) mod tests {
             }
             let kind = spec.kind()?;
             self.live += 1;
-            GoalHandle::from_ptr(Box::into_raw(Box::new(kind)) as *mut c_void)
+            GoalHandle::from_ptr(std::ptr::without_provenance_mut(usize::from(kind) + 1))
         }
         fn goal_kind(&mut self, goal: &GoalHandle) -> u8 {
-            // SAFETY: a goal this host boxed
-            unsafe { *(goal.as_ptr() as *const u8) }
+            ((goal.as_ptr() as usize) - 1) as u8
         }
-        fn goal_release(&mut self, goal: GoalHandle) {
+        fn goal_release(&mut self, _goal: GoalHandle) {
             self.live -= 1;
-            // SAFETY: as above, released once
-            drop(unsafe { Box::from_raw(goal.as_ptr() as *mut u8) });
         }
         fn active_group_new(&mut self, player: HostRef) -> HostRef {
             self.made += 1;
@@ -1733,7 +1678,7 @@ pub(crate) mod tests {
             let kind = self.goal_kind(goal);
             self.calls.push(Call::Clone(kind));
             self.live += 1;
-            GoalHandle::from_ptr(Box::into_raw(Box::new(kind)) as *mut c_void)
+            GoalHandle::from_ptr(std::ptr::without_provenance_mut(usize::from(kind) + 1))
         }
         fn group_remove_unit(&mut self, group: HostRef, unit: u32) {
             if let Some(ids) = self.groups.get_mut(&(group.0 as usize)) {
@@ -1816,7 +1761,7 @@ pub(crate) mod tests {
             self.calls.push(Call::GoalStateClone(unit));
             let kind = self.units.get(&unit).map_or(0, |u| u.goal_kind as u8);
             self.live += 1;
-            GoalHandle::from_ptr(Box::into_raw(Box::new(kind)) as *mut c_void)
+            GoalHandle::from_ptr(std::ptr::without_provenance_mut(usize::from(kind) + 1))
         }
         fn garrison_rally_load(&mut self, garrison: u32) -> Option<GoalHandle> {
             self.calls.push(Call::GarrisonLoad(garrison));
@@ -1824,7 +1769,7 @@ pub(crate) mod tests {
                 return None;
             }
             self.live += 1;
-            GoalHandle::from_ptr(Box::into_raw(Box::new(12u8)) as *mut c_void)
+            GoalHandle::from_ptr(std::ptr::without_provenance_mut(12 + 1))
         }
         fn object_record(&mut self, unit: u32) -> Option<EeUnitRecord> {
             self.calls.push(Call::ObjectRecord(unit));
@@ -1873,7 +1818,7 @@ pub(crate) mod tests {
         fn load_goal_clone(&mut self, _goal: HostRef) -> Option<GoalHandle> {
             self.calls.push(Call::Clone(7));
             self.live += 1;
-            GoalHandle::from_ptr(Box::into_raw(Box::new(7u8)) as *mut c_void)
+            GoalHandle::from_ptr(std::ptr::without_provenance_mut(7 + 1))
         }
         fn unit_take_load_goal(&mut self, unit: u32, goal: HostRef) {
             self.calls.push(Call::TakeLoadGoal(unit, goal.0 as usize));

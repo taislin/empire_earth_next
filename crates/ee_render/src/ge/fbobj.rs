@@ -186,15 +186,11 @@ unsafe fn direct_op(op: EeGeFbOp, obj: usize, a: isize, b: isize) -> Option<isiz
                     return Some(0);
                 }
                 EeGeFbOp::VerifySurface => {
-                    ee_base::error::ee_error_verify(c"GEFontBitmap".as_ptr(), 228, c"theResult == keseOK".as_ptr());
+                    ee_base::error::verify("GEFontBitmap", 228, "theResult == keseOK");
                     return Some(0);
                 }
                 EeGeFbOp::VerifyTexture => {
-                    ee_base::error::ee_error_verify(
-                        c"GEFontBitmap".as_ptr(),
-                        235,
-                        c"((GETexture*)inObj) != NULL".as_ptr(),
-                    );
+                    ee_base::error::verify("GEFontBitmap", 235, "((GETexture*)inObj) != NULL");
                     return Some(0);
                 }
                 _ => {}

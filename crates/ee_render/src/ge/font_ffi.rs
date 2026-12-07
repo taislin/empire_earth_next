@@ -9,7 +9,6 @@ use ee_base::math::types::GeRectangle;
 
 /// The platform's text functions and the font's measure (`PlatUtf8Decode`, `PlatMbsNInc`, `PlatCp1252ByteOf`,
 /// `PlatFontMeasure`).
-#[repr(C)]
 pub struct GeTextOps {
     pub decode: unsafe extern "C" fn(text: *const c_char, out_length: *mut u32) -> u32,
     pub next_chars: unsafe extern "C" fn(text: *const u8, characters: usize) -> *mut u8,

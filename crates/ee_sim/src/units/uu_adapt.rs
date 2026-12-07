@@ -237,67 +237,67 @@ pub(crate) fn doppler_pitch_of(unit: u64, volume: f32, camera: [f32; 3], pitch: 
 }
 
 /// `EEFindFreeFarm`
-/// # Safety
-/// As above.
 #[cfg(not(test))]
-pub unsafe fn ee_units_uu_find_free_farm_at(unit: u64, free_only: bool, ring: *mut i32) -> u64 {
-    find_free_farm(&mut game::Game, unit, free_only, unsafe { &mut *ring })
+pub fn ee_units_uu_find_free_farm_at(unit: u64, free_only: bool, ring: &mut i32) -> u64 {
+    find_free_farm(&mut game::Game, unit, free_only, ring)
 }
 
 /// `EEGetFootprintDistance`
-/// # Safety
-/// As above.
 #[cfg(not(test))]
-pub unsafe fn ee_units_uu_footprint_distance(unit: u64, x: i32, y: i32, out_x: *mut i32, out_y: *mut i32) -> f32 {
-    footprint_distance(&mut game::Game, unit, x, y, unsafe { (&mut *out_x, &mut *out_y) })
+pub fn ee_units_uu_footprint_distance(unit: u64, x: i32, y: i32, out_x: &mut i32, out_y: &mut i32) -> f32 {
+    footprint_distance(&mut game::Game, unit, x, y, (out_x, out_y))
 }
 
 /// `EEGetNextTile(inTile, outTile, direction, distance)`
-/// # Safety
-/// As above.
 #[cfg(not(test))]
-pub unsafe fn ee_units_uu_next_tile(x: i32, y: i32, direction: i32, distance: i32, out_x: *mut i32, out_y: *mut i32) {
+pub fn ee_units_uu_next_tile(x: i32, y: i32, direction: i32, distance: i32) -> [i32; 2] {
     let mut t = [0i32; 2];
-    game::Game.tile_in_direction(x as i32, y as i32, direction as i32, distance as i32, &mut t);
-    unsafe {
-        *out_x = t[0] as i32;
-        *out_y = t[1] as i32;
-    }
+    game::Game.tile_in_direction(x, y, direction, distance, &mut t);
+    t
 }
 
-/// `EEIsLineBlocked` (`wall` an `EEUnit**`)
-/// # Safety
-/// As above.
+/// `EEIsLineBlocked` (`wall` an `EEUnit*` handle)
 #[cfg(not(test))]
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn ee_units_uu_line_blocked_at(
+pub fn ee_units_uu_line_blocked_at(
     x1: i32,
     y1: i32,
     x2: i32,
     y2: i32,
-    wall: *mut u64,
-    out_x: *mut i32,
-    out_y: *mut i32,
+    wall: &mut u64,
+    out_x: &mut i32,
+    out_y: &mut i32,
 ) -> bool {
-    line_blocked(&mut game::Game, [x1, y1], [x2, y2], unsafe { &mut *wall }, unsafe { (&mut *out_x, &mut *out_y) })
+    line_blocked(&mut game::Game, [x1, y1], [x2, y2], wall, (out_x, out_y))
+}
+
+/// Safe `EECanPlace` entry point for Rust callers.
+#[cfg(not(test))]
+pub(crate) fn can_place_at(
+    free_camera: bool,
+    target: (u64, i32),
+    at: [f32; 3],
+    tile: [i32; 2],
+    skip_player_checks: bool,
+    ignore_owner: i32,
+) -> bool {
+    can_place(&mut game::Game, free_camera, target.0, target.1, at, tile, skip_player_checks, ignore_owner)
 }
 
 /// `EECanPlace` (`free_camera` the C++'s `gFreeCamera`)
-/// # Safety
-/// As above; `at` three readable floats.
 #[cfg(not(test))]
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn ee_units_uu_can_place_at(
+pub fn ee_units_uu_can_place_at(
     free_camera: bool,
     player: u64,
     unit_type: i32,
-    at: *const [f32; 3],
+    at: [f32; 3],
     x: i32,
     y: i32,
     skip_player_checks: bool,
     ignore_owner: i32,
 ) -> bool {
-    can_place(&mut game::Game, free_camera, player, unit_type, unsafe { *at }, [x, y], skip_player_checks, ignore_owner)
+    can_place(&mut game::Game, free_camera, player, unit_type, at, [x, y], skip_player_checks, ignore_owner)
 }
 
 #[cfg(test)]
@@ -371,11 +371,12 @@ mod tests {
     fn a_vectors_pointers_are_read_from_its_begin_and_end() {
         let items: Vec<usize> = vec![0x10, 0x20, 0x30];
         let words = [items.as_ptr() as usize, items.as_ptr() as usize + 3 * std::mem::size_of::<usize>(), 0];
-        // SAFETY: a vector-shaped local
-        assert_eq!(unsafe { vector_pointers(words.as_ptr() as *const core::ffi::c_void) }, [0x10, 0x20, 0x30]);
         let empty = [0usize; 3];
-        // SAFETY: as above
-        assert!(unsafe { vector_pointers(empty.as_ptr() as *const core::ffi::c_void) }.is_empty());
+        // SAFETY: vector-shaped locals
+        unsafe {
+            assert_eq!(vector_pointers(words.as_ptr() as *const core::ffi::c_void), [0x10, 0x20, 0x30]);
+            assert!(vector_pointers(empty.as_ptr() as *const core::ffi::c_void).is_empty());
+        }
     }
 
     #[test]

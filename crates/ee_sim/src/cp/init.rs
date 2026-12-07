@@ -16,7 +16,6 @@ use ee_base::random::float_to_long;
 use super::fields::EeCpFields;
 
 /// One record of the behaviour table (`EECPBehavior`, ee/EECPBehavior.h: 56 bytes).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeCpBehavior {
     pub unused1: i32,

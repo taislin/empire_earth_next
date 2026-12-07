@@ -178,15 +178,12 @@ const fn object_table() -> [u32; 256] {
 }
 
 /// The unit object classes by `RTSUnit::mObjectKind`, read by `EEUnitCast<T>` (ee/EEUnitKind.h).
-#[no_mangle]
 pub static EE_UNIT_OBJECT_KINDS: [u32; 256] = object_table();
 
 /// The goal kinds by `EEUnitGoal::mKind`, read by `EEGoalCast<T>` (ee/EEUnitKind.h).
-#[no_mangle]
 pub static EE_UNIT_GOAL_KINDS: [u32; 256] = goal_table();
 
 /// The class kinds by `EEUnitClass::mCategory` (below 256), read by `EEUnitClassCast<T>` (ee/EEUnitKind.h).
-#[no_mangle]
 pub static EE_UNIT_CLASS_KINDS: [u64; 256] = class_table();
 
 #[cfg(test)]

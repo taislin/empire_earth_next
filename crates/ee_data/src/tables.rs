@@ -124,29 +124,29 @@ pub struct EeDataAnimalMedia {
 
 /// Seconds to the class's milliseconds (the C++'s `int` product, wrapping).
 fn ms(seconds: i32) -> i32 {
-    seconds.wrapping_mul(1000) as i32
+    seconds.wrapping_mul(1000)
 }
 
 /// `EEAnimal::Load`'s copy of a record.
 pub fn animal_fields(r: &DbAnimal) -> (EeDataAnimalFields, EeDataAnimalMedia) {
     let fields = EeDataAnimalFields {
         mF28: r.mUnusedFactor,
-        mL2C: r.mUnusedPredatorFleeChance as i32,
+        mL2C: r.mUnusedPredatorFleeChance,
         mNewbornGrowth: r.mNewbornGrowth,
         mGrowthStep: r.mGrowthStep,
-        mUnitType: r.mUnitType as i32,
-        mAnimalID: r.mAnimalID as i32,
-        mMinHerdSize: r.mMinHerdSize as i32,
-        mMaxHerdSize: r.mMaxHerdSize as i32,
+        mUnitType: r.mUnitType,
+        mAnimalID: r.mAnimalID,
+        mMinHerdSize: r.mMinHerdSize,
+        mMaxHerdSize: r.mMaxHerdSize,
         mMinBirthInterval: ms(r.mMinBirthInterval),
         mMaxBirthInterval: ms(r.mMaxBirthInterval),
         mMinHuntInterval: ms(r.mMinHuntInterval),
         mMaxHuntInterval: ms(r.mMaxHuntInterval),
-        mMinTerritoryMargin: r.mMinRoamMargin as i32,
-        mMaxTerritoryMargin: r.mMaxRoamMargin as i32,
+        mMinTerritoryMargin: r.mMinRoamMargin,
+        mMaxTerritoryMargin: r.mMaxRoamMargin,
         mMinGrazeTime: ms(r.mMinGrazeTime),
         mMaxGrazeTime: ms(r.mMaxGrazeTime),
-        mHerdRadius: r.mHerdRadius as i32,
+        mHerdRadius: r.mHerdRadius,
         mGrowInterval: ms(r.mGrowInterval),
         mMinRestInterval: ms(r.mMinRestInterval),
         mMaxRestInterval: ms(r.mMaxRestInterval),
@@ -334,8 +334,8 @@ pub struct EeDataStartingResourcesFields {
 /// `EEStartingResources::Load`'s copy of a record: `None` for a skipped row.
 pub fn starting_resources_fields(r: &DbStartingResources) -> Option<EeDataStartingResourcesFields> {
     (r.mIndex >= 0).then_some(EeDataStartingResourcesFields {
-        mAmounts: [r.mFood, r.mWood, r.mStone, r.mGold, r.mIron].map(|a| a as i32),
-        mNameID: r.mNameID as i32,
+        mAmounts: [r.mFood, r.mWood, r.mStone, r.mGold, r.mIron].map(|a| a),
+        mNameID: r.mNameID,
     })
 }
 
@@ -421,7 +421,7 @@ pub fn upgrade_fields(r: &DbUpgrade) -> Option<EeDataUpgradeFields> {
         return None;
     }
     let mut f = upgrade_default();
-    f.mMaxLevel = r.mMaxLevel as i32;
+    f.mMaxLevel = r.mMaxLevel;
     let pairs = [
         (0, r.mAreaEffectCost, r.mAreaEffectStep),
         (1, r.mAttackCost, r.mAttackStep),
@@ -563,7 +563,7 @@ pub fn ai_targeting_row(r: &DbAiTargeting) -> [i32; 10] {
         r.mImmobileTargetBonus,
         r.mMaxValue,
     ]
-    .map(|v| v as i32)
+    .map(|v| v)
 }
 
 /// The size of a dbaiunittargeting record.
@@ -648,11 +648,11 @@ pub struct EeDataTerrainTypeFields {
 pub fn terrain_type_fields(r: &DbTerrainType) -> EeDataTerrainTypeFields {
     EeDataTerrainTypeFields {
         mColorSetID: 0,
-        mID: r.mID as i32,
-        mFirstColor: r.mFirstColor as i32,
-        mLastColor: r.mLastColor as i32,
-        mNameID: r.mNameID as i32,
-        mL18: r.mUnusedPaletteIndex as i32,
+        mID: r.mID,
+        mFirstColor: r.mFirstColor,
+        mLastColor: r.mLastColor,
+        mNameID: r.mNameID,
+        mL18: r.mUnusedPaletteIndex,
         mIsInEditor: r.mIsInEditor != 0,
     }
 }
@@ -763,12 +763,11 @@ pub fn game_variant_fields(r: &DbGameVariant) -> Option<EeDataGameVariantFields>
         mSecondEpochCostFactor: r.mSecondEpochCostFactor,
         mCostSetFactor: r.mCostSetFactor,
         mEarthquakeDamageFactor: r.mEarthquakeDamageFactor,
-        mSets: [r.mSet0, r.mSet1, r.mSet2, r.mSet3, r.mSet4, r.mSet5, r.mSet6, r.mSet7, r.mSet8, r.mSet9]
-            .map(|s| s as i32),
-        mIndex: r.mIndex as i32,
-        mMoraleBonus: r.mMoraleBonus as i32,
-        mNameID: r.mNameID as i32,
-        mCostSet: r.mCostSet as i32,
+        mSets: [r.mSet0, r.mSet1, r.mSet2, r.mSet3, r.mSet4, r.mSet5, r.mSet6, r.mSet7, r.mSet8, r.mSet9].map(|s| s),
+        mIndex: r.mIndex,
+        mMoraleBonus: r.mMoraleBonus,
+        mNameID: r.mNameID,
+        mCostSet: r.mCostSet,
         mSelectable: r.mSelectable != 0,
     })
 }
@@ -885,18 +884,18 @@ pub fn terrain_default() -> EeDataTerrainFields {
 /// `EETerrainTable::Load`'s copy of a record's plain members.
 pub fn terrain_fields(r: &DbTerrain) -> EeDataTerrainFields {
     EeDataTerrainFields {
-        mWaterAnimationPeriod: r.mWaterAnimationPeriod as i32,
-        mTextureID: r.mTextureID as i32,
-        mID: r.mID as i32,
-        mNameID: r.mNameID as i32,
-        mTextureTileCoverage: r.mTextureTileCoverage as i32,
-        mTerrainType: r.mTerrainType as i32,
-        mColumns: r.mColumns as i32,
-        mRows: r.mRows as i32,
-        mColorType: r.mColorType as i32,
-        mAmbientUnitChance: r.mAmbientUnitChance as i32,
-        mWaterDepth: r.mWaterDepth as i32,
-        mNumTextures: (r.mColumns as i32).wrapping_mul(r.mRows as i32),
+        mWaterAnimationPeriod: r.mWaterAnimationPeriod,
+        mTextureID: r.mTextureID,
+        mID: r.mID,
+        mNameID: r.mNameID,
+        mTextureTileCoverage: r.mTextureTileCoverage,
+        mTerrainType: r.mTerrainType,
+        mColumns: r.mColumns,
+        mRows: r.mRows,
+        mColorType: r.mColorType,
+        mAmbientUnitChance: r.mAmbientUnitChance,
+        mWaterDepth: r.mWaterDepth,
+        mNumTextures: r.mColumns.wrapping_mul(r.mRows),
         mIsWater: r.mIsWater != 0,
         mIsInEditor: r.mIsInEditor != 0,
         mHasAlpha: r.mHasAlpha != 0,
@@ -962,9 +961,9 @@ pub struct EeDataCliffTerrainFields {
 /// `EECliffTerrainTable::Load`'s copy of a record: `None` for a row with a negative index.
 pub fn cliff_terrain_fields(r: &DbCliffTerrain) -> Option<EeDataCliffTerrainFields> {
     (r.mIndex >= 0).then_some(EeDataCliffTerrainFields {
-        mFirstTerrain: r.mFirstTerrain as i32,
-        mLastTerrain: r.mLastTerrain as i32,
-        mL1C: r.mUnusedValue as i32,
+        mFirstTerrain: r.mFirstTerrain,
+        mLastTerrain: r.mLastTerrain,
+        mL1C: r.mUnusedValue,
         mB20: r.mUnusedFlag != 0,
     })
 }
@@ -1025,13 +1024,7 @@ pub struct EeDataButtonFields {
 
 /// `EEButtonObject::Load`'s copy of a record.
 pub fn button_fields(r: &DbButton) -> EeDataButtonFields {
-    EeDataButtonFields {
-        mPosition: r.mPosition as i32,
-        mHotKeyIndex: r.mHotKey as i32,
-        mColumn: r.mColumn as i32,
-        mRow: r.mRow as i32,
-        mID: r.mID as i32,
-    }
+    EeDataButtonFields { mPosition: r.mPosition, mHotKeyIndex: r.mHotKey, mColumn: r.mColumn, mRow: r.mRow, mID: r.mID }
 }
 
 /// The size of a dbbuttons record.
@@ -1193,9 +1186,9 @@ pub struct EeDataSoundFields {
 pub fn sound_fields(r: &DbSound) -> EeDataSoundFields {
     EeDataSoundFields {
         mVolume: r.mVolume as f32 * PERCENT,
-        mMaxInstances: r.mMaxInstances as i32,
-        mCategory: r.mCategory as i32,
-        mL24: r.mUnusedPriority as i32,
+        mMaxInstances: r.mMaxInstances,
+        mCategory: r.mCategory,
+        mL24: r.mUnusedPriority,
         mLooping: r.mLooping != 0,
     }
 }
@@ -1331,17 +1324,17 @@ pub fn graphic_effect_fields(r: &DbGraphicEffect) -> Option<(EeDataGraphicEffect
         mParam10: r.mParam10,
         mParam11: r.mParam11,
         mEmitPositionSpread: r.mEmitPositionSpread,
-        mKind: r.mKind as i32,
-        mTagPointKind: r.mTagPointKind as i32,
-        mID: r.mID as i32 as u32,
-        mIntParam1: r.mIntParam1 as i32,
-        mIntParam2: r.mIntParam2 as i32,
-        mIntParam3: r.mIntParam3 as i32,
-        mTime1: r.mTime1 as i32 as u32,
-        mTime2: r.mTime2 as i32,
-        mDuration: r.mDuration as i32 as u32,
-        mNameStringId: r.mNameStringId as i32,
-        mDetailLevel: r.mDetailLevel as i32,
+        mKind: r.mKind,
+        mTagPointKind: r.mTagPointKind,
+        mID: r.mID as u32,
+        mIntParam1: r.mIntParam1,
+        mIntParam2: r.mIntParam2,
+        mIntParam3: r.mIntParam3,
+        mTime1: r.mTime1 as u32,
+        mTime2: r.mTime2,
+        mDuration: r.mDuration as u32,
+        mNameStringId: r.mNameStringId,
+        mDetailLevel: r.mDetailLevel,
         mFlag1: r.mFlag1 != 0,
         mFlag2: r.mFlag2 != 0,
         mEndsWithUnitOrDuration: r.mEndsWithUnitOrDuration != 0,
@@ -1349,9 +1342,9 @@ pub fn graphic_effect_fields(r: &DbGraphicEffect) -> Option<(EeDataGraphicEffect
         mIsEmitFlat: r.mIsEmitFlat != 0,
     };
     // the original kept each index in the pointer member (sign-extended) and read it back unsigned
-    let index = |i: i32| i as i32 as u32;
+    let index = |i: i32| i as u32;
     let links = EeDataGraphicEffectLinks {
-        media: r.mMediaIndex as i32,
+        media: r.mMediaIndex,
         linked: [index(r.mLinkedEffectIndex1), index(r.mLinkedEffectIndex2), index(r.mLinkedEffectIndex3)],
     };
     Some((fields, links))
@@ -1810,24 +1803,24 @@ pub fn graphic_object_fields(r: &DbGraphicObject, fields: &mut EeDataGraphicObje
         sound2: [EE_DATA_NO_SOUND; EE_DATA_GRAPHIC_STATES],
     };
     let f = fields;
-    f.mMediaIndex = r.mMediaIndex as i32;
+    f.mMediaIndex = r.mMediaIndex;
     f.mKind = r.mKind as u32;
     f.mIsDrawn = r.mIsDrawn != 0;
-    f.mL318 = r.mUnusedBuildingValue1 as i32;
-    f.mL31C = r.mUnusedBuildingValue2 as i32;
+    f.mL318 = r.mUnusedBuildingValue1;
+    f.mL31C = r.mUnusedBuildingValue2;
     for (i, s) in graphic_states(r).iter().enumerate() {
-        f.mStartFrames[i] = s.first as u32;
-        f.mLastFrames[i] = s.last as u32;
-        f.mFrameTimes[i] = s.time as u32;
+        f.mStartFrames[i] = s.first;
+        f.mLastFrames[i] = s.last;
+        f.mFrameTimes[i] = s.time;
         f.mLoops[i] = s.loops != 0;
         f.mSharesFrames[i] = s.shares != 0;
-        f.mHoldTimes[i] = s.hold as u32;
+        f.mHoldTimes[i] = s.hold;
         match s.sounds {
             Some([f1, f2, i1, i2]) => {
-                f.mSound1Frames[i] = f1 as u32;
-                f.mSound2Frames[i] = f2 as u32;
-                sounds.sound1[i] = i1 as u32;
-                sounds.sound2[i] = i2 as u32;
+                f.mSound1Frames[i] = f1;
+                f.mSound2Frames[i] = f2;
+                sounds.sound1[i] = i1;
+                sounds.sound2[i] = i2;
             }
             None => {
                 f.mSound1Frames[i] = u32::MAX;
@@ -1836,16 +1829,16 @@ pub fn graphic_object_fields(r: &DbGraphicObject, fields: &mut EeDataGraphicObje
         }
         f.mIsSpeedScaled[i] = s.speed != 0;
     }
-    f.mL4B4 = r.mUnusedIsBuilding as i32;
+    f.mL4B4 = r.mUnusedIsBuilding;
     f.mB4CE = r.mUnusedIsSprite != 0;
-    f.mL4B0 = r.mUnusedDummyValue as i32;
-    f.mL2FC = r.mUnusedBaseGraphic as i32;
-    f.mL320 = r.mUnusedBuildingIndex as i32;
+    f.mL4B0 = r.mUnusedDummyValue;
+    f.mL2FC = r.mUnusedBaseGraphic;
+    f.mL320 = r.mUnusedBuildingIndex;
     f.mHasAlpha = r.mHasAlpha != 0;
     f.mMipMapBias = r.mMipMapBias;
     f.mOpacity = r.mOpacity;
     f.mAlphaReference = r.mAlphaReference as f32 * PERCENT;
-    f.mNumMipLevelsToDrop = r.mNumMipLevelsToDrop as i32;
+    f.mNumMipLevelsToDrop = r.mNumMipLevelsToDrop;
     f.mCreateMipMaps = r.mCreateMipMaps != 0;
     f.mMaxMipLevelsToDrop = r.mMaxMipLevelsToDrop as u32;
     for i in 0..EE_DATA_GRAPHIC_STATES {
@@ -3213,7 +3206,7 @@ mod tests {
         ee_data_animal_from_record(&r.to_bytes(), &mut f, &mut m);
         assert_eq!(f.mUnitType, 77);
         assert_eq!(f.mMinBirthInterval, 30_000);
-        assert_eq!(f.mMaxFollowInterval, 3_000_000i32.wrapping_mul(1000) as i32);
+        assert_eq!(f.mMaxFollowInterval, 3_000_000i32.wrapping_mul(1000));
         assert_eq!(f.mMinTerritoryMargin, 4);
         assert!(f.mBreeds && f.mB84 && !f.mIsPredator);
         assert_eq!(f.mF28, 1.5);
@@ -3442,7 +3435,7 @@ mod tests_round3 {
         assert_eq!((f.mHoldTimes[0], f.mFrameCounts[0]), (300000, 5));
         // states 4 and 5 have no sounds; a range backwards wraps its count
         assert_eq!((s.sound1[4], s.sound2[5], f.mSound1Frames[4]), (EE_DATA_NO_SOUND, EE_DATA_NO_SOUND, u32::MAX));
-        assert_eq!(f.mFrameCounts[4], (3 as u32).wrapping_sub(5).wrapping_add(1));
+        assert_eq!(f.mFrameCounts[4], 3_u32.wrapping_sub(5).wrapping_add(1));
         assert!(f.mIsSpeedScaled[4] && f.mSharesFrames[2] && !f.mSharesFrames[1]);
         let d = graphic_object_default();
         assert_eq!(
@@ -3508,8 +3501,8 @@ mod tests_round3 {
         for _ in 0..2000 {
             let parts: Vec<GraphicFramePart<'_>> = (0..14)
                 .map(|_| {
-                    let start = next(20) as u32;
-                    let last = start + next(12) as u32;
+                    let start = next(20);
+                    let last = start + next(12);
                     GraphicFramePart {
                         frame_count: last - start + 1,
                         shares: next(3) != 0,

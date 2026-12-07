@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 static UNITS: [AtomicU32; 2] = [AtomicU32::new(EE_APP_CAMERA_NO_UNIT), AtomicU32::new(EE_APP_CAMERA_NO_UNIT)];
 
 /// The followed unit's saved id in `slot` (`mUnitA` 0, `mUnitB` 1), resolved or not.
-pub extern "C" fn ee_app_camera_unit(slot: u32) -> u32 {
+pub fn ee_app_camera_unit(slot: u32) -> u32 {
     UNITS[(slot != EE_APP_CAMERA_UNIT_A) as usize].load(Ordering::Relaxed)
 }
 

@@ -1136,7 +1136,7 @@ pub unsafe fn ee_ui_controls_tables(call: EeUiTablesCall, a: isize, b: isize, ho
         EeUiTablesCall::MoveControlsHorizontally => {
             // SAFETY: the contract
             let v = unsafe { read_buf(f) };
-            let (first, last) = (b as u64 as u32 as i32 as i32, (b as u64 >> 32) as u32 as i32 as i32);
+            let (first, last) = ((b as u64 as u32 as i32), ((b as u64 >> 32) as u32 as i32));
             let t = tables();
             ct::move_horizontally(&mut Array(&t), a as i32, first, last, v[0], v[1]) as isize
         }

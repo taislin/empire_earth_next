@@ -3,47 +3,77 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_int};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 /// `PlatDebugHandler`: NULL is the default.
 pub type PlatDebugHandler = Option<unsafe extern "C" fn(*const c_char)>;
 
-/// A C variable: the same layout as `T`, with no synchronisation of its own (as the C++ `int` was).
+/// An atomic integer simulation switch (`get` / `set`).
 #[repr(transparent)]
-pub struct CVar<T>(UnsafeCell<T>);
+pub struct CVar(AtomicI32);
 
-// SAFETY: as the C++ globals these replace: the game sets them before the threads that read them start, or accepts a
-// racy read of a flag.
-unsafe impl<T> Sync for CVar<T> {}
-
-impl<T: Copy> CVar<T> {
-    pub(crate) const fn new(value: T) -> Self {
-        Self(UnsafeCell::new(value))
+impl CVar {
+    pub(crate) const fn new(value: c_int) -> Self {
+        Self(AtomicI32::new(value))
     }
 
-    /// The current value, read the way C reads a `volatile`.
-    pub fn get(&self) -> T {
-        // SAFETY: the pointer is valid for the life of the program; the C side writes it without a lock (see `Sync`).
-        unsafe { self.0.get().read_volatile() }
+    pub fn get(&self) -> c_int {
+        self.0.load(Ordering::Relaxed)
     }
 
-    /// Sets the value, written the way C writes a `volatile`.
-    pub fn set(&self, value: T) {
-        // SAFETY: as for `get`.
-        unsafe { self.0.get().write_volatile(value) }
+    pub fn set(&self, value: c_int) {
+        self.0.store(value, Ordering::Relaxed);
     }
 }
 
-pub static gPlatSimMode: CVar<c_int> = CVar::new(0);
-pub static gPlatSimRun: CVar<c_int> = CVar::new(0);
-pub static gPlatSimAfterTick: CVar<Option<unsafe extern "C" fn()>> = CVar::new(None);
-pub static gPlatSimSeedSet: CVar<c_int> = CVar::new(0);
-pub static gPlatSimSeed: CVar<u32> = CVar::new(0);
-pub static gPlatSimNoHumanDefeat: CVar<c_int> = CVar::new(0);
-pub static gPlatSimPortOffset: CVar<c_int> = CVar::new(0);
-pub static gPlatSimNoHumanDefeatHits: CVar<i32> = CVar::new(0);
+/// An atomic u32 simulation switch (`get` / `set`).
+#[repr(transparent)]
+pub struct CVarU32(AtomicU32);
+
+impl CVarU32 {
+    pub(crate) const fn new(value: u32) -> Self {
+        Self(AtomicU32::new(value))
+    }
+
+    pub fn get(&self) -> u32 {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    pub fn set(&self, value: u32) {
+        self.0.store(value, Ordering::Relaxed);
+    }
+}
+
+/// `gPlatSimAfterTick` callback type.
+pub type PlatSimAfterTick = Option<unsafe extern "C" fn()>;
+
+/// A simulation callback hook (`get` / `set`).
+pub struct CVarHook(Mutex<PlatSimAfterTick>);
+
+impl CVarHook {
+    pub(crate) const fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    pub fn get(&self) -> PlatSimAfterTick {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn set(&self, value: PlatSimAfterTick) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = value;
+    }
+}
+
+pub static gPlatSimMode: CVar = CVar::new(0);
+pub static gPlatSimRun: CVar = CVar::new(0);
+pub static gPlatSimAfterTick: CVarHook = CVarHook::new();
+pub static gPlatSimSeedSet: CVar = CVar::new(0);
+pub static gPlatSimSeed: CVarU32 = CVarU32::new(0);
+pub static gPlatSimNoHumanDefeat: CVar = CVar::new(0);
+pub static gPlatSimPortOffset: CVar = CVar::new(0);
+pub static gPlatSimNoHumanDefeatHits: CVar = CVar::new(0);
 
 /// The display EE-SIM's game sees (logical size and pixels): the one the simulation goldens were made with (the
 /// harness machine's desktop until 2026-11-27, 1728x1084 at 96 DPI: a windowed game of 1382x866 in a 1382x867
@@ -57,15 +87,14 @@ pub fn sim_display_size() -> Option<(c_int, c_int)> {
     (gPlatSimMode.get() != 0).then_some(SIM_DISPLAY_SIZE)
 }
 
-static DEBUG_HANDLER: AtomicUsize = AtomicUsize::new(0);
+static DEBUG_HANDLER: Mutex<PlatDebugHandler> = Mutex::new(None);
 
 pub fn PlatDebugSetHandler(handler: PlatDebugHandler) {
-    DEBUG_HANDLER.store(handler.map_or(0, |f| f as usize), Ordering::SeqCst);
+    *DEBUG_HANDLER.lock().unwrap_or_else(PoisonError::into_inner) = handler;
 }
 
 pub fn PlatDebugGetHandler() -> PlatDebugHandler {
-    // SAFETY: only `PlatDebugSetHandler` stores here, and only 0 or a valid `PlatDebugHandler` function pointer.
-    unsafe { std::mem::transmute::<usize, PlatDebugHandler>(DEBUG_HANDLER.load(Ordering::SeqCst)) }
+    *DEBUG_HANDLER.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]
@@ -84,9 +113,9 @@ mod tests {
         assert!(gPlatSimAfterTick.get().is_none());
         assert_eq!(gPlatSimSeed.get(), 0);
         assert_eq!(gPlatSimNoHumanDefeatHits.get(), 0);
-        assert_eq!(size_of::<CVar<i32>>(), size_of::<i32>());
-        assert_eq!(align_of::<CVar<c_int>>(), align_of::<c_int>());
-        assert_eq!(size_of::<CVar<Option<unsafe extern "C" fn()>>>(), size_of::<usize>());
+        assert_eq!(size_of::<CVar>(), size_of::<i32>());
+        assert_eq!(align_of::<CVar>(), align_of::<c_int>());
+        assert_eq!(size_of::<CVarU32>(), size_of::<u32>());
     }
 
     #[test]

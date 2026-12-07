@@ -61,7 +61,7 @@ fn set_relative(relative: c_int) {
 }
 
 fn now() -> u32 {
-    crate::time::ee_time_get() as u32
+    crate::time::ee_time_get()
 }
 
 /// The keys' names from the resource strings `first_id`, `first_id + 1`, ... (`ISInitialize`'s loop over
@@ -91,7 +91,7 @@ pub unsafe fn initialize_globals(window: *mut c_void, has_names: bool, first_id:
         key_names(first_id).into_iter().map(|bytes| CString::from_vec_with_nul(bytes).unwrap_or_default()).collect()
     });
     ee_input_set_double_press_delay(delay);
-    crate::util::ee_util_register_shutdown(ee_input_shutdown);
+    crate::util::system::register_shutdown_fn(ee_input_shutdown);
     ee_input_system_init();
     KEYBOARD_GLOBAL.store(keyboard_create(owned.as_deref(), now()).cast_mut(), Ordering::Release);
     MOUSE_WINDOW.store(window, Ordering::Release);
@@ -103,7 +103,7 @@ pub unsafe fn initialize_globals(window: *mut c_void, has_names: bool, first_id:
 
 /// `ISShutdown` (a shutdown-list function): the mouse and the keyboard suspended and destroyed, their globals
 /// cleared, then the devices.
-pub extern "C" fn ee_input_shutdown(_forced: bool) {
+pub fn ee_input_shutdown(_forced: bool) {
     let mouse = MOUSE_GLOBAL.swap(ptr::null_mut(), Ordering::AcqRel).cast_const();
     if !mouse.is_null() {
         ee_input_mouse_suspend_window(mouse);

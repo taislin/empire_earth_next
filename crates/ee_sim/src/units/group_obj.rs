@@ -152,7 +152,7 @@ pub fn needs_sort_of(g: u64) -> bool {
 }
 
 /// Returns a copy of an active group's plain fields (`EeUnitsActiveGroupFields`).
-pub fn fields_of(g: u64) -> EeUnitsActiveGroupFields {
+pub fn active_group_fields(g: u64) -> EeUnitsActiveGroupFields {
     try_group(g, |gr| gr.fields).unwrap_or_default()
 }
 
@@ -2066,30 +2066,18 @@ pub unsafe fn ee_units_player_groups_free(p: *mut EeUnitsPlayerGroups) {
 }
 
 /// List `list`'s length.
-///
-/// # Safety
-/// `p` a player's live lists.
-pub unsafe fn ee_units_player_groups_len(p: *const EeUnitsPlayerGroups, list: u32) -> u32 {
-    // SAFETY: the caller's contract
-    unsafe { (*p).get(list).len() as u32 }
+pub fn ee_units_player_groups_len(p: &EeUnitsPlayerGroups, list: u32) -> u32 {
+    p.get(list).len() as u32
 }
 
 /// List `list`'s group `i` (null past the end).
-///
-/// # Safety
-/// As [`ee_units_player_groups_len`].
-pub unsafe fn ee_units_player_groups_at(p: *const EeUnitsPlayerGroups, list: u32, i: u32) -> *mut EeUnitsGroup {
-    // SAFETY: the caller's contract
-    unsafe { (*p).get(list).get(i as usize).map_or(std::ptr::null_mut(), |&g| g as usize as *mut EeUnitsGroup) }
+pub fn ee_units_player_groups_at(p: &EeUnitsPlayerGroups, list: u32, i: u32) -> *mut EeUnitsGroup {
+    p.get(list).get(i as usize).map_or(std::ptr::null_mut(), |&g| g as usize as *mut EeUnitsGroup)
 }
 
 /// `push_back(group)` onto list `list`.
-///
-/// # Safety
-/// As [`ee_units_player_groups_len`].
-pub unsafe fn ee_units_player_groups_push(p: *mut EeUnitsPlayerGroups, list: u32, group: *mut EeUnitsGroup) {
-    // SAFETY: the caller's contract
-    unsafe { (*p).push(list, group as usize as u64) }
+pub fn ee_units_player_groups_push(p: &mut EeUnitsPlayerGroups, list: u32, group: *mut EeUnitsGroup) {
+    p.push(list, group as usize as u64);
 }
 
 /// `op` 0: [`EeUnitsPlayerGroups::start_pending`] (`AddPendingUnits`), 1: the pending list cleared
@@ -2097,9 +2085,7 @@ pub unsafe fn ee_units_player_groups_push(p: *mut EeUnitsPlayerGroups, list: u32
 ///
 /// # Safety
 /// As [`ee_units_player_groups_len`].
-pub unsafe fn ee_units_player_groups_do(p: *mut EeUnitsPlayerGroups, op: u32) {
-    // SAFETY: the caller's contract
-    let l = unsafe { &mut *p };
+pub fn ee_units_player_groups_do(l: &mut EeUnitsPlayerGroups, op: u32) {
     match op {
         0 => l.start_pending(),
         1 => l.clear(EE_UNITS_PLAYER_GROUPS_PENDING),

@@ -103,7 +103,7 @@ pub struct Game;
 use crate::units::sweep_game::sweep as ee_units_sweep_host;
 
 #[cfg(test)]
-unsafe fn ee_units_sweep_host(_op: i32, _a: u64, _b: u64, _c: i64, _d: i64, _f: *mut f32) -> i64 {
+fn ee_units_sweep_host(_op: i32, _a: u64, _b: u64, _c: i64, _d: i64, _f: &mut [f32; 4]) -> i64 {
     0
 }
 
@@ -113,8 +113,7 @@ static POINT: Mutex<[f32; 4]> = Mutex::new([0.0; 4]);
 impl SweepHost for Game {
     fn op(&mut self, op: i32, a: u64, b: u64, c: i64, d: i64) -> i64 {
         let mut p = point();
-        // SAFETY: the host's contract: live objects of the world, the point four floats
-        let r = unsafe { ee_units_sweep_host(op, a, b, c, d, p.as_mut_ptr()) };
+        let r = ee_units_sweep_host(op, a, b, c, d, &mut p);
         set_point(p);
         r
     }
@@ -362,8 +361,7 @@ fn make_producers(
 
 /// `EEPhysicsUnitSweep(call)`: one call of the sweep -> (made, failed).
 pub fn sweep(h: &mut dyn SweepHost, call: i64) -> (i64, i64) {
-    // SAFETY: the physics thread's sweep reads the world it steps
-    let t = unsafe { WorldRead::begin() };
+    let t = crate::units::rec::read_token();
     let Some(world) = WorldView::global(&t) else { return (0, 0) };
     let n = world.num_players() as usize;
     let mut producers = PRODUCERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

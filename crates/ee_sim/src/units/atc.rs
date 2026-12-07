@@ -64,7 +64,6 @@ pub struct Candidate {
 }
 
 /// One host operation's values.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsAtcIo {
     pub a: i64,
@@ -75,7 +74,7 @@ pub struct EeUnitsAtcIo {
 }
 
 /// The host: `(ctx, op, unit, other, io) -> the answer`.
-pub type EeUnitsAtcFn = unsafe extern "C" fn(*mut c_void, i32, *mut c_void, *mut c_void, *mut EeUnitsAtcIo) -> i64;
+pub type EeUnitsAtcFn = unsafe fn(*mut c_void, i32, *mut c_void, *mut c_void, *mut EeUnitsAtcIo) -> i64;
 
 // ---- the host operations (the callback's `op`)
 /// the unit's class's `mWeight`
@@ -882,26 +881,18 @@ mod game {
     use crate::units::cu_body::game::ee_units_cu_body as cu_body;
     use crate::units::cu_world::{EE_UNITS_CU_DO_FIND_PASSENGER, EE_UNITS_CU_DO_SET_HOME_BASE};
 
-    extern "C" {
-        fn fputs(text: *const std::ffi::c_char, file: *mut c_void) -> std::ffi::c_int;
-    }
-
     /// `kActionRequestLanding`
     const ACTION_REQUEST_LANDING: i64 = 1021;
 
     /// `unit->GetUnitClass()`
     fn class_of(unit: *mut c_void) -> *mut c_void {
-        // SAFETY: the control's live unit (its caller holds the world)
-        let t = unsafe { crate::world::WorldRead::begin() };
-        crate::units::rec::unit_view(&t, unit as u64)
-            .and_then(|u| u.class())
-            .map_or(std::ptr::null_mut(), |c| c.handle() as usize as *mut c_void)
+        std::ptr::with_exposed_provenance_mut(crate::units::rec::unit_class_handle(unit as u64) as usize)
     }
 
     /// # Safety
     /// The control's contract: live units (`unit` the dump's text for `EE_UNITS_ATC_DUMP_LINE`, `ctx` its
     /// `FILE*`); `io` valid.
-    pub(super) unsafe extern "C" fn host(
+    pub(super) unsafe fn host(
         ctx: *mut c_void,
         op: i32,
         unit: *mut c_void,
@@ -912,8 +903,8 @@ mod game {
         unsafe {
             let io = &mut *io;
             match op {
-                EE_UNITS_ATC_REFERENCE => crate::units::cu_fwd_view::unit_reference(unit as u64),
-                EE_UNITS_ATC_DEREFERENCE => crate::units::cu_fwd_view::unit_dereference(unit as u64),
+                EE_UNITS_ATC_REFERENCE => crate::units::cu_fwd_view::add_unit_ref(unit as u64),
+                EE_UNITS_ATC_DEREFERENCE => crate::units::cu_fwd_view::release_unit_ref(unit as u64),
                 EE_UNITS_ATC_SET_CLEARANCE => {
                     crate::units::rec::with_unit_mut(unit as u64, |u| u.complex.mIsClearanceGranted = io.a != 0);
                 }
@@ -957,7 +948,7 @@ mod game {
                 }
                 EE_UNITS_ATC_RESOLVE => return crate::world::game_hooks::world_complex(io.a as u32) as i64,
                 EE_UNITS_ATC_DUMP_LINE => {
-                    fputs(unit as *const std::ffi::c_char, ctx);
+                    libc::fputs(unit as *const std::ffi::c_char, ctx.cast());
                 }
                 _ => {}
             }
@@ -1025,40 +1016,28 @@ pub fn host_update(p: *mut EeUnitsAtc) {
 // ---- external C ABI entry points
 
 /// `RemoveAirport(airport)` (the airport is gone)
-///
-/// # Safety
-/// `p` is a live state and `airport` a live complex unit.
-pub unsafe fn ee_units_atc_remove_airport(p: *mut EeUnitsAtc, airport: Unit) {
+pub fn ee_units_atc_remove_airport(p: *mut EeUnitsAtc, airport: Unit) {
     remove_airport(AtcRef(p), &mut host(), airport);
 }
 /// `GetChecksum()` (the out-of-sync checksum)
 ///
 /// # Safety
 /// `p` is a live state.
-pub unsafe fn ee_units_atc_checksum(p: *mut EeUnitsAtc) -> i32 {
+pub fn ee_units_atc_checksum(p: *mut EeUnitsAtc) -> i32 {
     checksum(AtcRef(p), &mut host()) as i32
 }
 /// `Dump(file)`: the lines go to the host's `DUMP_LINE` with `file` as its context
 ///
 /// # Safety
 /// `p` is a live state; `file` is the host's `FILE*`.
-pub unsafe fn ee_units_atc_dump(p: *mut EeUnitsAtc, file: *mut c_void) {
+pub fn ee_units_atc_dump(p: *mut EeUnitsAtc, file: *mut c_void) {
     let mut h = host();
     h.ctx = file;
     dump(AtcRef(p), &mut h);
 }
-/// `ReplaceUnits`: `count` (old, new) pairs at `swaps` (the physics' `EEPUnitSwap`s: two unit pointers each)
-///
-/// # Safety
-/// `p` is a live state; `swaps` holds `2 * count` units (null with `count` 0).
-pub unsafe fn ee_units_atc_replace(p: *mut EeUnitsAtc, swaps: *const Unit, count: usize) {
-    let swaps: Vec<(Unit, Unit)> = if count == 0 || swaps.is_null() {
-        Vec::new()
-    } else {
-        // SAFETY: the contract
-        unsafe { (0..count).map(|i| (*swaps.add(2 * i), *swaps.add(2 * i + 1))).collect() }
-    };
-    replace_units(AtcRef(p), &mut host(), &swaps);
+/// `ReplaceUnits`: (old, new) pairs (the physics' `EEPUnitSwap`s)
+pub fn ee_units_atc_replace(p: *mut EeUnitsAtc, swaps: &[(Unit, Unit)]) {
+    replace_units(AtcRef(p), &mut host(), swaps);
 }
 
 /// The units' tiles in place (`mTileX`, `mTileY`: the `RTSUnit` record), for [`tile_distance_squared`] alone.

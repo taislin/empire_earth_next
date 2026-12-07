@@ -554,6 +554,15 @@ pub const EE_CONTAGION_WORLD_TEXT: u32 = 17;
 pub const EE_CONTAGION_WORLD_FILE: u32 = 18;
 pub const EE_CONTAGION_WORLD_CAPTURE: u32 = 19;
 
+/// Typed I/O payload for `ee_contagion_world`.
+pub enum EeContagionWorldIo<'a> {
+    None,
+    Near(&'a mut Vec<u64>),
+    Text(&'a str),
+    Number(ContagionNumber<'a>),
+    Capture(f32),
+}
+
 /// A near-unit list the C++ fills (`EE_CONTAGION_WORLD_NEAR`).
 pub struct EeContagionUnitList(pub(crate) Vec<u64>);
 

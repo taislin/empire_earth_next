@@ -435,7 +435,7 @@ impl Models for GameModels {
         unsafe { ee_ge_mod_get(model_obj(m), EeGeModVal::LodCount) as u32 }
     }
     fn polygon_count(&self, m: Self::M, lod: u32) -> u32 {
-        unsafe { crate::ge::modobj::EeGeModel::polygon_count_at(model_obj(m), lod) }
+        unsafe { (*model_obj(m)).polygon_count_at(lod) }
     }
     fn retry_line(
         &self,

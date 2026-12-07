@@ -342,24 +342,102 @@ pub struct EeEnvironmentFields {
 impl Default for EeGameStateFields {
     /// All zero (no objects made).
     fn default() -> Self {
-        // SAFETY: integers, floats, bools and raw pointers only: all zero bits are valid
-        unsafe { core::mem::zeroed() }
+        Self {
+            mMap: core::ptr::null_mut(),
+            mScenarioManager: core::ptr::null_mut(),
+            mEnvironmentManager: core::ptr::null_mut(),
+            mEffectManager: core::ptr::null_mut(),
+            mCalamityHelper: core::ptr::null_mut(),
+            mZoom: 0.0,
+            mTimeOfDay: 0.0,
+            mGameSpeed: 0.0,
+            mLocalPlayer: 0,
+            mRandomSeed: 0,
+            mMajorVersion: 0,
+            mMinorVersion: 0,
+            mNumPlayersMade: 0,
+            mTownIDCounter: 0,
+            mHerdIDCounter: 0,
+            mC4FA: 0,
+            mB4FB: false,
+            mIsLoadedGame: false,
+            mInScenarioEditor: false,
+            mTeamsLocked: false,
+            mUnitImprovementsAllowed: false,
+            mUsingCarbon: false,
+            mB501: false,
+            mRevealMap: false,
+            mMapCenter: m::Ge3DPoint::default(),
+            mLock: core::ptr::null_mut(),
+        }
     }
 }
 
 impl Default for EeRtsWorldFields {
     /// All zero (no players, no map, no lock).
     fn default() -> Self {
-        // SAFETY: integers, floats and raw pointers only: all zero bits are valid
-        unsafe { core::mem::zeroed() }
+        Self {
+            mPlayers: [core::ptr::null_mut(); 17],
+            mLock: core::ptr::null_mut(),
+            mMap: core::ptr::null_mut(),
+            mGameSpeed: 0.0,
+            mCameraYaw: 0.0,
+            mCameraPitch: 0.0,
+            mNumPlayers: 0,
+            mPopulationLimit: 0,
+            mPlayerPopulationLimit: 0,
+            mTransformation: m::GeTransformation::default(),
+            mLine: m::Ge3DLine::default(),
+        }
     }
 }
 
 impl Default for EeWorldFields {
     /// All zero (no managers, every flag false).
     fn default() -> Self {
-        // SAFETY: integers, floats, bools and raw pointers only: all zero bits are valid
-        unsafe { core::mem::zeroed() }
+        Self {
+            mGhostUnitsLock: core::ptr::null_mut(),
+            mEffectManager: core::ptr::null_mut(),
+            mInfluenceTable: core::ptr::null_mut(),
+            mScenarioManager: core::ptr::null_mut(),
+            mEnvironmentManager: core::ptr::null_mut(),
+            mCalamityHelper: core::ptr::null_mut(),
+            mUB30: [0; 10],
+            mUB58: 0,
+            mHerdIDCounter: 0,
+            mTownIDCounter: 0,
+            mSavedGameSpeed: 0.0,
+            mTimeOfDay: 0.0,
+            mWindYaw: 0.0,
+            mCollisionDetectionFlags: 0,
+            mUB80: 0,
+            mCurrentPlayer: 0,
+            mNumberOfWondersToWin: 0,
+            mMaxPlayers: 0,
+            mStartTime: 0,
+            mLagStatus: 0,
+            mVictoryEnabled: false,
+            mGameScreenActive: false,
+            mLoadingSavedGame: false,
+            mClearing: false,
+            mCheatsEnabled: false,
+            mUnitImprovementsAllowed: false,
+            mShowCollisionSpheres: false,
+            mBB9D: false,
+            mExecutingLocalSelection: false,
+            mTeamsLocked: false,
+            mInCinematic: false,
+            mMediaLoaded: false,
+            mUserPaused: false,
+            mLoadingPlayerMedia: false,
+            mUsingCarbon: false,
+            mU928: m::GeVector::default(),
+            mU934: m::GeVector::default(),
+            mU940: m::GeTransformation::default(),
+            mMoonDirection: m::GeVector::default(),
+            mSunDirection: m::GeVector::default(),
+            mWindDirection: m::GeVector::default(),
+        }
     }
 }
 

@@ -129,17 +129,17 @@ mod tests {
 
     static CALLS: AtomicU32 = AtomicU32::new(0);
 
-    unsafe extern "C" fn first(forced: bool) {
+    extern "C" fn first(forced: bool) {
         assert!(forced);
         CALLS.fetch_add(1, Ordering::SeqCst);
         assert_eq!(CALLS.load(Ordering::SeqCst), 3, "the first registered runs last");
     }
-    unsafe extern "C" fn second(_: bool) {
+    extern "C" fn second(_: bool) {
         CALLS.fetch_add(1, Ordering::SeqCst);
         // registered during the shutdown: runs next
         ee_util_register_shutdown(third);
     }
-    unsafe extern "C" fn third(_: bool) {
+    extern "C" fn third(_: bool) {
         CALLS.fetch_add(1, Ordering::SeqCst);
         assert_eq!(CALLS.load(Ordering::SeqCst), 2);
     }
@@ -159,7 +159,7 @@ mod tests {
     #[test]
     fn another_threads_shutdown_does_not_run_this_threads_functions() {
         static RAN: AtomicU32 = AtomicU32::new(0);
-        unsafe extern "C" fn mine(_: bool) {
+        extern "C" fn mine(_: bool) {
             RAN.fetch_add(1, Ordering::SeqCst);
         }
         ee_util_register_shutdown(mine);

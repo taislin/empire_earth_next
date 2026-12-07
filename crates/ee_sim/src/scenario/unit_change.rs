@@ -102,11 +102,11 @@ fn amount<H: Host>(h: &mut H, percent: bool, minimum: i32, maximum: u32, random_
         if !percent {
             a = random(h, 0, minimum);
         } else {
-            let rest = (if maximum > 100 { 0 } else { (100 as u32).wrapping_sub(maximum) }) as i32;
+            let rest = (if maximum > 100 { 0 } else { 100_u32.wrapping_sub(maximum) }) as i32;
             a = random(h, 0, minimum.wrapping_add(rest));
             if a >= minimum {
                 // `theAmount += 1 + (inMaximum - inMinimum)` in unsigned long
-                let step = (1 as u32).wrapping_add(maximum.wrapping_sub(minimum as u32));
+                let step = 1_u32.wrapping_add(maximum.wrapping_sub(minimum as u32));
                 a = (a as u32).wrapping_add(step) as i32;
             }
         }
@@ -175,9 +175,9 @@ pub fn change_unit<H: Host>(
         7 if complex => {
             let time = if percent {
                 let stats = value(h, EE_SCENARIO_CU_STATS_FLIGHT_TIME) as i32;
-                lrintf(stats as f32 * a as f32 * 0.01f32) as i32
+                lrintf(stats as f32 * a as f32 * 0.01f32)
             } else {
-                ftol(a as f32 / 0.001f32 + 0.5f32) as i32
+                ftol(a as f32 / 0.001f32 + 0.5f32)
             };
             let current = value(h, EE_SCENARIO_CU_FLIGHT_TIME) as i32;
             set(h, EE_SCENARIO_CU_FLIGHT_TIME, unit_amount(false, mode, time, 0.0, current, true) as i64);

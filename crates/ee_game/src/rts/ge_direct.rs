@@ -91,9 +91,7 @@ pub fn raster_debug_mode(_rasterizer: usize, _on: bool, _screen: u32) {}
 pub fn raster_clear_view(rasterizer: usize, screen: u32) {
     let rect = rs(rasterizer, screen).viewport.view_rectangle;
     // SAFETY: a GERectangle's four floats; the live DX7 rasterizer
-    unsafe {
-        ee_dx7r_clear(dx7r(rasterizer), (&rect as *const ee_base::math::types::GeRectangle).cast(), &BLACK, 0.0, screen)
-    };
+    unsafe { ee_dx7r_clear(dx7r(rasterizer), core::ptr::from_ref(&rect).cast(), &BLACK, 0.0, screen) };
 }
 /// `Clear(black, GERectangle(0, 0, inRight, inBottom), inScreen)` (bottom, left, right, top).
 pub fn raster_clear_rect(rasterizer: usize, right: f32, bottom: f32, screen: u32) {
@@ -289,7 +287,7 @@ fn g_mouse() -> usize {
 }
 
 /// The frame's one surface call: a surface's `Dereference()` (UReferenceCounter's).
-extern "C" fn surface_release(surface: *mut c_void) {
+fn surface_release(surface: *mut c_void) {
     // SAFETY: a counted surface the frame held a reference to
     unsafe { ee_base::util::refcount::release(surface) }
 }
@@ -375,18 +373,15 @@ pub fn mouse_input_leave() {
 
 /// `inFile->Open(kFileAccessRead)`.
 pub fn file_open_read(file: usize) -> i32 {
-    // SAFETY: a live file spec
-    unsafe { ee_base::fs::cppfile::ee_fs_file_open(file as *mut ee_base::fs::spec::EeFsSpec, 1) }
+    ee_base::fs::CppFile(file as *mut _).open(1)
 }
 /// `inFile->SetPosition(0, kFileOriginBegin, true)`.
 pub fn file_rewind(file: usize) -> i32 {
-    // SAFETY: a live file spec
-    unsafe { ee_base::fs::cppfile::ee_fs_file_set_position(file as *mut ee_base::fs::spec::EeFsSpec, 0, 0, true) }
+    ee_base::fs::CppFile(file as *mut _).set_position(0, 0, true)
 }
 /// `inFile->Close()`.
 pub fn file_close(file: usize) -> i32 {
-    // SAFETY: a live file spec
-    unsafe { ee_base::fs::cppfile::ee_fs_file_close(file as *mut ee_base::fs::spec::EeFsSpec) }
+    ee_base::fs::CppFile(file as *mut _).close()
 }
 
 /// `inManager`'s path's `FindFile(*inName, *outFile)` (a `GETextureManager` is its Rust object).
@@ -404,10 +399,10 @@ fn screen_manager(screen: usize) -> usize {
 }
 /// `((FSPath*)ee_ge_texman_path(inManager->mRust))->FindFile(UString(inName), *outFile)`.
 pub fn find_in_manager(manager: usize, name: *const c_char, out: *mut usize) -> i32 {
-    let mut text = ee_base::fs::spec::EeFsString::blank();
-    // SAFETY: a C string into a blank string, freed after the search
+    // SAFETY: a C string into a temporary string, freed after the search
     unsafe {
-        ee_base::ustring::ee_ustring_init_text(text.us(), name);
+        let bytes = if name.is_null() { &[][..] } else { std::ffi::CStr::from_ptr(name).to_bytes() };
+        let mut text = ee_base::fs::spec::EeFsString::from_bytes(bytes);
         let result = manager_find(manager, &text, out);
         text.free();
         result
@@ -417,15 +412,7 @@ pub fn find_in_manager(manager: usize, name: *const c_char, out: *mut usize) -> 
 pub fn debug_out_long(format: *const c_char, value: i32) {
     // SAFETY: a NUL-terminated format
     let text = unsafe { std::ffi::CStr::from_ptr(format) }.to_string_lossy().replace("%ld", &value.to_string());
-    let text = std::ffi::CString::new(text).unwrap_or_default();
-    // SAFETY: a NUL-terminated text; the startup paths' live strings
-    unsafe {
-        ee_base::error::ee_error_debug_out(
-            text.as_ptr(),
-            ee_base::ustring::ee_ustring_startup_path(false).cast(),
-            ee_base::ustring::ee_ustring_startup_path(true).cast(),
-        )
-    }
+    ee_base::error::debug_out_str(&text);
 }
 /// `inScreen->GetTextureManager()->GetPath()->FindFile(*inName, *outFile)` (`inName` a `UString`).
 pub fn find_text(screen: usize, name: usize, out: ee_base::shim::ShimOut<usize>) -> i32 {

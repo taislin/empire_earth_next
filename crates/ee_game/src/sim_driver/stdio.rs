@@ -243,9 +243,8 @@ mod rng_hook {
         set_trace_hook(hook);
     }
 
-    pub fn seed(r: *mut EeURandom) -> u32 {
-        // SAFETY: the drawing generator
-        unsafe { (*r).seed }
+    pub fn seed(r: &EeURandom) -> u32 {
+        r.seed
     }
 }
 
@@ -281,15 +280,12 @@ fn callers() -> Vec<u64> {
 }
 
 /// gURandomTraceHook: a draw of any generator; only the physics' stream after the trace's game ms is written.
-///
-/// # Safety
-/// `r` is the generator that drew.
 #[cfg(not(test))]
 #[inline(never)]
-unsafe extern "C" fn rng_draw(r: *mut ee_base::random::EeURandom) {
+fn rng_draw(r: &ee_base::random::EeURandom) {
     use super::sim_ops::{h, EeSimDriverSim as O};
     let physics_random = h(O::PhysicsRandom, 0, &[]) as usize;
-    if physics_random == 0 || physics_random != r as usize {
+    if physics_random == 0 || physics_random != std::ptr::from_ref(r) as usize {
         return;
     }
     let ms = (crate::gamecpp::records::g_physics_saved().mGameTime as i64) as i32;

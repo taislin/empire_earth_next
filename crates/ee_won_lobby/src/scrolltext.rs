@@ -58,6 +58,7 @@ pub enum EeWonScrollTextOp {
 /// The inward calls.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum EeWonScrollTextCall {
     /// `AddLine(*(const GUIString*)a, (unsigned long)b)`.
     AddLine = 1,
@@ -86,7 +87,7 @@ use EeWonScrollTextOp as Op;
 const WHITE: u32 = 0xff_ffff;
 
 /// `DimColor`: a colour faded towards white (0 percent white, 100 the colour itself).
-pub fn dim_color(color: u32, percent: i32) -> u32 {
+pub(crate) fn dim_color(color: u32, percent: i32) -> u32 {
     if percent <= 0 {
         return WHITE;
     }

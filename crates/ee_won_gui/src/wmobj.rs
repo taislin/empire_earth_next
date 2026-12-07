@@ -1498,7 +1498,7 @@ const STANDARD_COLORS: [u32; 17] = [
 ///
 /// # Safety
 /// `out` has room for 17 colours.
-pub unsafe fn ee_won_wm_standard_colors(out: *mut u32) {
+pub(crate) unsafe fn ee_won_wm_standard_colors(out: *mut u32) {
     // SAFETY: room for 17 (the contract)
     unsafe { std::ptr::copy_nonoverlapping(STANDARD_COLORS.as_ptr(), out, STANDARD_COLORS.len()) };
 }

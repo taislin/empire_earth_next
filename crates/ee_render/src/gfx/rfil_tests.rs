@@ -62,7 +62,7 @@ fn a_frame_of_objects_writes_its_keys_pools_and_lists() {
         gap: [0; 3],
     };
     let shadows = [shadow];
-    let map = [EeGfxRfilPair { key: 0x77 as *const c_void, value: &shadows[0] as *const _ as *const c_void }];
+    let map = [EeGfxRfilPair { key: 0x77, value: &shadows[0] as *const _ as usize }];
     let selected = [&shadows[0] as *const EeGfxFillObject];
     let ids: [u32; 2] = [5, 9];
     let empty = EeGfxRfilSpan { data: std::ptr::null(), count: 0 };

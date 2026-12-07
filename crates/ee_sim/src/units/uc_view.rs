@@ -19,28 +19,10 @@ use crate::units::uc_create::*;
 use crate::units::uc_media::*;
 use crate::units::uc_produce::*;
 use crate::units::uc_rest::*;
-use crate::world::layout::layout;
 use crate::world::unit_class_fields::{EeUnitsUnitClassFields, EeUnitsUnitClassLinks};
 use crate::world::unit_fields::EeUnitsComplexUnitFields;
-use crate::world::view::{ClassView, PlayerView, Record, TileView, UnitView, WorldRead, WorldView};
+use crate::world::view::{ClassView, PlayerView, TileView, UnitView, WorldRead, WorldView};
 use ee_data::tables::DbUnitClass;
-
-/// `EEUnitClass`'s links record.
-pub(crate) fn links<'t>(class: &ClassView<'t>) -> Record<'t, EeUnitsUnitClassLinks> {
-    Record::from_ref(class.links())
-}
-
-/// The pointer member at `object + offset` (0 for no object).
-///
-/// # Safety
-/// `object` is 0 or a live object with a pointer member there.
-pub(crate) unsafe fn word(object: u64, offset: u64) -> u64 {
-    if object == 0 {
-        return 0;
-    }
-    // SAFETY: the caller's contract
-    unsafe { std::ptr::read(std::ptr::with_exposed_provenance::<usize>(object as usize + offset as usize)) as u64 }
-}
 
 /// A complex unit's record, for a store.
 pub(crate) fn complex_mut(u: &UnitView<'_>) -> *mut EeUnitsComplexUnitFields {
@@ -52,34 +34,25 @@ pub(crate) fn class_mut(c: &ClassView<'_>) -> *mut EeUnitsUnitClassFields {
     c.fields().ptr().cast_mut()
 }
 
-/// A class's pointer members, for a store.
-pub(crate) fn links_mut(c: &ClassView<'_>) -> *mut EeUnitsUnitClassLinks {
-    links(c).ptr().cast_mut()
+/// Mutates a class's `UnitClass` in place.
+fn with_unit_class_mut<R>(c: &ClassView<'_>, f: impl FnOnce(&mut crate::world::UnitClass) -> R) -> R {
+    // SAFETY: live class under simulation thread ownership
+    f(unsafe { &mut *std::ptr::with_exposed_provenance_mut::<crate::world::UnitClass>(c.handle() as usize) })
 }
 
 /// Mutates a class's `EeUnitsUnitClassLinks` record in place.
 fn with_links_mut<R>(c: &ClassView<'_>, f: impl FnOnce(&mut EeUnitsUnitClassLinks) -> R) -> R {
-    // SAFETY: live class under simulation thread ownership
-    f(unsafe { &mut *links_mut(c) })
+    with_unit_class_mut(c, |uc| f(&mut uc.links))
 }
 
 /// Mutates a class's `EeUnitsUnitClassFields` record in place.
 pub(crate) fn with_class_mut<R>(c: &ClassView<'_>, f: impl FnOnce(&mut EeUnitsUnitClassFields) -> R) -> R {
-    // SAFETY: live class under simulation thread ownership
-    f(unsafe { &mut *class_mut(c) })
+    with_unit_class_mut(c, |uc| f(&mut uc.fields))
 }
 
-/// `gPhysics->mRandom.Generate()` (units round 14: the generator's registered place in the physics).
+/// `gPhysics->mRandom.Generate()`.
 pub(crate) fn physics_generate() -> f32 {
-    let l = layout();
-    // SAFETY: the registered address of the `gPhysics` pointer variable; the live physics' generator
-    unsafe {
-        let physics = word(l.physics_pointer, 0);
-        let random = std::ptr::with_exposed_provenance_mut::<ee_base::random::EeURandom>(
-            physics as usize + l.physics_random as usize,
-        );
-        ee_base::random::ee_urandom_generate(random)
-    }
+    crate::world::game_hooks::physics_generate()
 }
 
 /// Reads `gPhysics`'s saved block (`EeUnitsPhysicsSaved`), if `gPhysics` is live.
@@ -100,17 +73,16 @@ pub(crate) fn physics_random_range(min: i32, max: i32) -> i32 {
     }
 }
 
+/// A live graphic effect's record (`EeDataGraphicEffectFields`).
+pub(crate) fn effect_fields<'a>(effect: u64) -> &'a ee_data::tables::EeDataGraphicEffectFields {
+    // SAFETY: live graphic effect handle
+    unsafe { &*crate::world::game_hooks::graphic_effect_fields(effect) }
+}
+
 /// `effect->mDetailLevel <= gEffectDetail` (a `long` with an `unsigned long`: unsigned) for a live effect.
 pub(crate) fn effect_detailed(effect: u64) -> bool {
-    let l = layout();
-    let at = effect as usize
-        + l.graphic_effect_fields as usize
-        + std::mem::offset_of!(ee_data::tables::EeDataGraphicEffectFields, mDetailLevel);
-    // SAFETY: a live effect's record member; the registered preference
-    unsafe {
-        let level = std::ptr::read(std::ptr::with_exposed_provenance::<i32>(at));
-        level as u32 <= std::ptr::read(std::ptr::with_exposed_provenance::<u32>(l.effect_detail as usize))
-    }
+    let level = effect_fields(effect).mDetailLevel;
+    level as u32 <= crate::world::game_hooks::effect_detail()
 }
 
 pub(crate) fn long(v: i32) -> i64 {
@@ -119,10 +91,6 @@ pub(crate) fn long(v: i32) -> i64 {
 
 pub(crate) fn ulong(v: u32) -> i64 {
     v as u64 as i64
-}
-
-pub(crate) fn obj<T>(p: *mut T) -> i64 {
-    p as usize as i64
 }
 
 /// The host a body's statements go to: the class host's, or a kind's (whose own statements are tried first).
@@ -148,8 +116,7 @@ pub(crate) struct Ctx<'t> {
 
 impl<'t> Ctx<'t> {
     pub(crate) fn class_of(&self, h: u64) -> Option<ClassView<'t>> {
-        // SAFETY: a live class the body handed over (the world held)
-        unsafe { ClassView::of(self.t, h) }
+        crate::units::rec::class_view(self.t, h)
     }
     pub(crate) fn cls(&self) -> Option<ClassView<'t>> {
         self.class_of(self.class)
@@ -167,13 +134,11 @@ impl<'t> Ctx<'t> {
     }
     /// `a` as a player
     pub(crate) fn op(&self) -> Option<PlayerView<'t>> {
-        // SAFETY: the live player the body handed over
-        unsafe { PlayerView::of(self.t, self.a) }
+        crate::units::rec::player_view(self.t, self.a)
     }
     /// `a` as a tile
     pub(crate) fn ot(&self) -> Option<TileView<'t>> {
-        // SAFETY: the live tile the body handed over
-        unsafe { TileView::of(self.t, self.a) }
+        crate::units::rec::tile_view(self.t, self.a)
     }
     pub(crate) fn world(&self) -> Option<WorldView<'t>> {
         WorldView::global(self.t)
@@ -189,14 +154,13 @@ impl<'t> Ctx<'t> {
 pub(crate) fn air_traffic(u: &UnitView<'_>) -> Option<u64> {
     let kind: i32 = u.class()?.unit_class().fields.mAirTrafficType;
     let atc = u.player()?.player().objects.mAirTraffic;
-    Some(usize::try_from(kind as i64 - 1).ok().and_then(|i| atc.get(i).copied()).map_or(0, |p| p as u64))
+    Some(usize::try_from(kind as i64 - 1).ok().and_then(|i| atc.get(i).copied()).map_or(0, |p| p.raw() as u64))
 }
 
 /// `player->mAirTraffic[kind - 1]` (an `EeUnitsAtc*`) of a live player (its objects record).
 pub(crate) fn player_atc(player: u64, kind: i64) -> u64 {
-    // SAFETY: the live player's objects record: its air traffic pointer for the kind (1..4: an airport class's)
-    let atc = unsafe { (*crate::world::player_fields::objects_of(player)).mAirTraffic };
-    usize::try_from(kind - 1).ok().and_then(|i| atc.get(i).copied()).map_or(0, |p| p as u64)
+    let atc = crate::units::uu_host::player_read(player, |p| p.player().objects.mAirTraffic);
+    usize::try_from(kind - 1).ok().and_then(|i| atc.get(i).copied()).map_or(0, |p| p.raw() as u64)
 }
 
 /// The statement `op` of a body's host `kind` when it is a plain one (`class` the class, `unit` its unit, `a` an
@@ -215,22 +179,21 @@ pub(crate) fn uc_view(
     if let Some(v) = shots(op, class, unit, b) {
         return Some(v);
     }
-    // SAFETY: the class bodies run inside the C++ member that handed over its live class, unit and objects (the
-    // world held); every handle below is one of those or a member of one
-    let t = unsafe { WorldRead::begin() };
-    let x = Ctx { t: &t, class, unit, a };
-    if kind != Kind::Class {
-        if let Some(v) = crate::units::uc_kind_view::kind_view(kind, &x, op, b, c, f) {
+    crate::units::uu_host::read(|t| {
+        let x = Ctx { t, class, unit, a };
+        if kind != Kind::Class {
+            if let Some(v) = crate::units::uc_kind_view::kind_view(kind, &x, op, b, c, f) {
+                return Some(v);
+            }
+        }
+        if let Some(v) = crate::units::uc_fwd_view::fwd_view(kind, &x, op, b, c, f) {
             return Some(v);
         }
-    }
-    if let Some(v) = crate::units::uc_fwd_view::fwd_view(kind, &x, op, b, c, f) {
-        return Some(v);
-    }
-    if let Some(v) = crate::units::uc_scratch_view::scratch_view(&x, op, b, c, f) {
-        return Some(v);
-    }
-    base(&x, op, b, c, f)
+        if let Some(v) = crate::units::uc_scratch_view::scratch_view(&x, op, b, c, f) {
+            return Some(v);
+        }
+        base(&x, op, b, c, f)
+    })
 }
 
 /// The shots' ActionChanged, Update and trigger tests of `class` on `unit` (`b` the event): their Rust bodies (units
@@ -294,23 +257,27 @@ fn base(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
             0
         }
         EE_UNITS_UC_SET_PHYSICS_MODEL => {
-            with_links_mut(&cls()?, |l| l.mPhysicsModel = std::ptr::with_exposed_provenance_mut(a as usize));
+            with_links_mut(&cls()?, |l| {
+                l.mPhysicsModel = crate::world::unit_class_fields::PhysicsModelHandle::from_raw(a as usize)
+            });
             0
         }
         // `inPlayer->mPendingUnits.push_back(inUnit)`: the player's Rust list (player_lists.rs)
         EE_UNITS_UC_PENDING_PUSH => {
-            let o = crate::world::player_fields::objects_of(a);
-            // SAFETY: the live player the body was handed; its lists made by its constructors
-            unsafe { (*(*o).mLists).lists[crate::units::player_lists::EE_UNITS_LISTS_PENDING as usize].push(b as u64) };
+            crate::units::player_lists::with_lists_mut(a, |l| {
+                l.lists[crate::units::player_lists::EE_UNITS_LISTS_PENDING as usize].push(b as u64);
+            });
             0
         }
         EE_UNITS_UC_RECORD_ATTRIBUTES => i64::from(row(unit).mNumAttributes),
         EE_UNITS_UC_LOS_TOO_FAR => i64::from(row(unit).mLineOfSight > 32.0),
         EE_UNITS_UC_SET_EFFECT => {
-            with_links_mut(&cls()?, |l| *l.effect_slot(b as usize) = std::ptr::with_exposed_provenance_mut(a as usize));
+            with_links_mut(&cls()?, |l| {
+                *l.effect_slot(b as usize) = crate::world::unit_class_fields::GraphicEffectHandle::from_raw(a as usize)
+            });
             0
         }
-        EE_UNITS_UC_AI_SCRIPT => obj(cls()?.links().mAIScript),
+        EE_UNITS_UC_AI_SCRIPT => cls()?.links().mAIScript.raw() as i64,
         EE_UNITS_UC_CLASS_FILL => {
             // SAFETY: the class's record base, its db row and the fill's inputs (the constructor's)
             let filled = unsafe {
@@ -331,14 +298,12 @@ fn base(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
         EE_UNITS_UC_RECORD_CATEGORY => i64::from(row(a).mCategory),
         EE_UNITS_UC_RECORD_RELATED => i64::from(crate::world::unit_class_fields::record_related(row(a), b as usize)),
         EE_UNITS_UC_SET_RELATED => {
-            let to = ClassView::by_index(t, c as usize).map_or(0, |k| k.handle());
-            with_links_mut(&oc()?, |l| {
-                *l.related_slot(b as usize) = std::ptr::with_exposed_provenance_mut(to as usize)
-            });
+            let to = ClassView::by_index(t, c as usize).map(|k| k.unit_class().id());
+            with_links_mut(&oc()?, |l| *l.related_slot(b as usize) = to);
             0
         }
         // Heal's
-        EE_UNITS_UC_HEAL_EFFECT => obj(u()?.class()?.links().mHealEffect),
+        EE_UNITS_UC_HEAL_EFFECT => u()?.class()?.links().mHealEffect.raw() as i64,
         EE_UNITS_UC_HEAL_HANDLE => i64::from(u()?.heal_effect()),
         EE_UNITS_UC_SET_HEAL_HANDLE => {
             crate::units::rec::with_unit_mut(unit, |u| u.complex.mHealEffect.mValue = b as u32)?;
@@ -407,7 +372,7 @@ fn base(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
         EE_UNITS_UC_R_GROUP_INVERSE_VELOCITY => {
             // `EEActiveGroup::GetInverseMaxVelocity(unit)`: the group's when it moves together, else the unit's
             // stats' (units round 20: was EEGroup.cpp's)
-            let g = crate::units::group_obj::fields_of(a);
+            let g = crate::units::group_obj::active_group_fields(a);
             f[0] = if g.mMovesTogether { g.mInverseSpeed } else { u()?.stats()?.upgrade().fields.mInverseMaxVelocity };
             0
         }
@@ -430,7 +395,7 @@ fn base(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
             i64::from(r.to_bits())
         }
         EE_UNITS_UC_GOAL_STATE => o()?.goal_handle() as i64,
-        EE_UNITS_UC_CREATION_SOUND => obj(o()?.stats()?.links().mCreationSound),
+        EE_UNITS_UC_CREATION_SOUND => o()?.stats()?.links().mCreationSound.raw() as i64,
         EE_UNITS_UC_PRODUCER_TILE_X | EE_UNITS_UC_TILE_X => u()?.tile_xy().0,
         EE_UNITS_UC_PRODUCER_TILE_Y => u()?.tile_xy().1,
         // UpdateBuilding's
@@ -445,31 +410,33 @@ fn base(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
         EE_UNITS_UC_FRAME => u()?.model_frame() as i64,
         EE_UNITS_UC_HAS_PHYSICS_MODEL => i64::from(!cls()?.links().mPhysicsModel.is_null()),
         // RefreshSound's
-        EE_UNITS_UC_HAS_SOUND => i64::from(!u()?.complex_fields().mSound.is_null()),
+        EE_UNITS_UC_HAS_SOUND => i64::from(u()?.complex_fields().mSound.is_some()),
         EE_UNITS_UC_TICKS_DONE => ulong(physics_saved(&world()?)?.mNumTicksDone),
         EE_UNITS_UC_UNIT_ID => i64::from(u()?.id()),
         // CreateDeathUnit's
-        EE_UNITS_UC_DEATH_SPAWN_CLASS => obj(cls()?.links().mDeathSpawnClass),
+        EE_UNITS_UC_DEATH_SPAWN_CLASS => {
+            crate::world::unit_class::class_id_to_handle(cls()?.links().mDeathSpawnClass) as i64
+        }
         EE_UNITS_UC_CONTAINER => u()?.container_handle() as i64,
         EE_UNITS_UC_LOCATION => {
             let p = o()?.location();
             f[..3].copy_from_slice(&p);
             0
         }
-        EE_UNITS_UC_MUZZLE_FLASH => obj(o()?.class()?.links().mMuzzleFlashEffect),
+        EE_UNITS_UC_MUZZLE_FLASH => o()?.class()?.links().mMuzzleFlashEffect.raw() as i64,
         // the creations', launches' and deaths'
         EE_UNITS_UC_IS_COMPLEX => long(cls()?.unit_class().fields.mIsComplex),
         EE_UNITS_UC_PITCHES => i64::from(cls()?.unit_class().fields.mPitchesWithTerrain),
         EE_UNITS_UC_ROLLS => i64::from(cls()?.unit_class().fields.mRollsWithTerrain),
         EE_UNITS_UC_WORLD_MAP => world()?.map().map_or(0, |m| m.handle() as i64),
         EE_UNITS_UC_PLAYER_AT => world()?.player(b as usize).map_or(0, |p| p.handle() as i64),
-        EE_UNITS_UC_ATTACHED_EFFECT => obj(cls()?.links().mAttachedEffect),
+        EE_UNITS_UC_ATTACHED_EFFECT => cls()?.links().mAttachedEffect.raw() as i64,
         EE_UNITS_UC_CLASS_TILE_SIZE => oc()?.tile_size(),
         EE_UNITS_UC_PLAYER_ID => i64::from(x.op()?.id()),
-        EE_UNITS_UC_REMAINS_CLASS => obj(cls()?.links().mRemainsClass),
+        EE_UNITS_UC_REMAINS_CLASS => crate::world::unit_class::class_id_to_handle(cls()?.links().mRemainsClass) as i64,
         EE_UNITS_UC_UNIT_PLAYER_ID => i64::from(u()?.player()?.id()),
         EE_UNITS_UC_PROJECTILE_CLASS => cls()?.projectile_class_handle() as i64,
-        EE_UNITS_UC_CREATION_EFFECT => obj(cls()?.links().mCreationEffect),
+        EE_UNITS_UC_CREATION_EFFECT => cls()?.links().mCreationEffect.raw() as i64,
         EE_UNITS_UC_VELOCITY_FIELD | EE_UNITS_UC_GET_VELOCITY => {
             f[0] = u()?.complex_fields().mVelocity;
             0
@@ -487,15 +454,13 @@ fn base(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
         }
         EE_UNITS_UC_CLASS_OF => o()?.class().map_or(0, |k| k.handle() as i64),
         EE_UNITS_UC_TURRET_ANGLE => {
-            let angles: *mut f32 = u()?.complex_fields().mTurretAngles;
-            // SAFETY: the unit's turret angle b (one per turret part)
-            f[0] = unsafe { *angles.add(b as usize) };
+            f[0] = u()?.complex_fields().mTurretAngles[b as usize];
             0
         }
-        EE_UNITS_UC_DEATH_CLASS => obj(cls()?.links().mDeathClass),
+        EE_UNITS_UC_DEATH_CLASS => crate::world::unit_class::class_id_to_handle(cls()?.links().mDeathClass) as i64,
         EE_UNITS_UC_UNIT_TILE => u()?.tile().map_or(0, |k| k.handle() as i64),
-        EE_UNITS_UC_DEATH_EFFECT => obj(cls()?.links().mDeathEffect),
-        EE_UNITS_UC_DEATH_SOUND => obj(u()?.stats()?.links().mDeathSound),
+        EE_UNITS_UC_DEATH_EFFECT => cls()?.links().mDeathEffect.raw() as i64,
+        EE_UNITS_UC_DEATH_SOUND => u()?.stats()?.links().mDeathSound.raw() as i64,
         EE_UNITS_UC_UNIT_IS_WALL => i64::from(u()?.class()?.wall()),
         EE_UNITS_UC_COMPUTER_PLAYER => u()?.player()?.computer_player_handle() as i64,
         EE_UNITS_UC_GOAL_STATE_SELF => u()?.goal_handle() as i64,
@@ -517,7 +482,7 @@ fn base(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
             f[0] = cls()?.unit_class().fields.mMaxAngularVelocity;
             0
         }
-        EE_UNITS_UC_SOUND_INSTANCE => obj(u()?.complex_fields().mSound),
+        EE_UNITS_UC_SOUND_INSTANCE => crate::ids::SoundInstanceHandle::opt_raw(u()?.complex_fields().mSound) as i64,
         EE_UNITS_UC_IS_HORSE => i64::from(cls()?.unit_class().fields.mIsHorse),
         EE_UNITS_UC_FRACTION => {
             f[0] = u()?.complex_fields().mAnimationFraction;
@@ -548,7 +513,9 @@ fn base(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
             let current = x.current_player()?;
             i64::from(u()?.player().map_or(0, |p| p.handle()) == current)
         }
-        EE_UNITS_UC_TILE_NODE => crate::units::rec::with_unit(a, |u| u.rts.mTileNode as usize as i64)?,
+        EE_UNITS_UC_TILE_NODE => {
+            crate::units::rec::with_unit(a, |u| crate::ids::TileNodeHandle::opt_raw(u.rts.mTileNode) as i64)?
+        }
         // `IsPathMarker()`: a waypoint or a path point (was EECPEngineHelpers.cpp's)
         EE_UNITS_UC_IS_PATH_MARKER => {
             let kind = o()?.class()?.unit_type();
@@ -560,46 +527,43 @@ fn base(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
             0
         }
         // the media and lifetime bodies'
-        EE_UNITS_UC_ACKNOWLEDGE_SOUND => obj(cls()?.links().mAcknowledgeSounds[b as usize]),
-        EE_UNITS_UC_SELECTION_SOUND => obj(cls()?.links().mSelectionSounds[b as usize]),
-        EE_UNITS_UC_CLASS_DEATH_SOUND => obj(cls()?.links().mDeathSound),
-        EE_UNITS_UC_CLASS_CREATION_SOUND => obj(cls()?.links().mCreationSound),
-        EE_UNITS_UC_CLASS_MODEL => obj(cls()?.links().mModel),
-        EE_UNITS_UC_CLASS_BUTTON => obj(cls()?.links().mButton),
+        EE_UNITS_UC_ACKNOWLEDGE_SOUND => cls()?.links().mAcknowledgeSounds[b as usize].raw() as i64,
+        EE_UNITS_UC_SELECTION_SOUND => cls()?.links().mSelectionSounds[b as usize].raw() as i64,
+        EE_UNITS_UC_CLASS_DEATH_SOUND => cls()?.links().mDeathSound.raw() as i64,
+        EE_UNITS_UC_CLASS_CREATION_SOUND => cls()?.links().mCreationSound.raw() as i64,
+        EE_UNITS_UC_CLASS_MODEL => cls()?.links().mModel.raw() as i64,
+        EE_UNITS_UC_CLASS_BUTTON => cls()?.links().mButton.raw() as i64,
         EE_UNITS_UC_COMMAND => ulong(cls()?.unit_class().fields.mCommands[b as usize]),
-        EE_UNITS_UC_RELATED_CLASS => obj(with_links_mut(&cls()?, |l| *l.related_slot(b as usize))),
+        EE_UNITS_UC_RELATED_CLASS => {
+            crate::world::unit_class::class_id_to_handle(cls()?.links().related_class(b as usize)) as i64
+        }
         EE_UNITS_UC_CLASS_TYPE_FIELD => oc()?.unit_type() as i64,
         EE_UNITS_UC_EFFECT_AT => cls()?.effect_handle(b as usize) as i64,
         EE_UNITS_UC_CLEAR_AI_SCRIPT => {
-            with_links_mut(&cls()?, |l| l.mAIScript = std::ptr::null_mut());
+            with_links_mut(&cls()?, |l| l.mAIScript = crate::world::unit_class_fields::AiScriptHandle::NONE);
             0
         }
         // the constructor's tables (the unit is the class's db row; a negative index is past the end: NULL)
         EE_UNITS_UC_SET_IMPROVEMENTS => {
             let index = row(unit).mUpgradeTableIndex as usize;
             let p = ee_data::tables::ee_data_list_get(ee_data::tables::EeDataList::Upgrades, index);
-            with_links_mut(&cls()?, |l| l.mImprovements = p.cast());
+            with_links_mut(&cls()?, |l| {
+                l.mImprovements = crate::world::unit_class_fields::UpgradeDataHandle::from_ptr(p.cast())
+            });
             0
         }
         EE_UNITS_UC_SET_CLASS_BEHAVIOR => {
             let index = row(unit).mBehavior as usize;
-            let p = ee_data::tables::ee_data_list_get(ee_data::tables::EeDataList::UnitBehaviors, index);
-            with_links_mut(&cls()?, |l| l.mBehavior = p.cast());
+            let id = crate::world::unit_fields::behavior_id_from_index(index);
+            with_links_mut(&cls()?, |l| l.mBehavior = id);
             0
         }
         EE_UNITS_UC_SET_TURRET_ANGLE => {
-            let angles: *mut f32 = u()?.complex_fields().mTurretAngles;
-            // SAFETY: the unit's turret angle b (one per turret part)
-            unsafe { *angles.add(b as usize) = f[0] };
+            crate::units::rec::with_unit_mut(unit, |u| u.complex.mTurretAngles[b as usize] = f[0])?;
             0
         }
         EE_UNITS_UC_RIPPLE_TIME1 | EE_UNITS_UC_RIPPLE_TIME2 => {
-            let effect = cls()?.links().mRippleEffect as usize;
-            let at = std::ptr::with_exposed_provenance::<ee_data::tables::EeDataGraphicEffectFields>(
-                effect + layout().graphic_effect_fields as usize,
-            );
-            // SAFETY: the class's live ripple effect's record
-            let r = unsafe { &*at };
+            let r = effect_fields(cls()?.links().mRippleEffect.raw() as u64);
             if op == EE_UNITS_UC_RIPPLE_TIME1 {
                 ulong(r.mTime1)
             } else {
@@ -607,7 +571,7 @@ fn base(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
             }
         }
         EE_UNITS_UC_CLEAR_RELATED => {
-            with_links_mut(&cls()?, |l| *l.related_slot(b as usize) = std::ptr::null_mut());
+            with_links_mut(&cls()?, |l| *l.related_slot(b as usize) = None);
             0
         }
         _ => return None,

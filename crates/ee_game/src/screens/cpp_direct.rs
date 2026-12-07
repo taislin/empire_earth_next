@@ -62,7 +62,7 @@ pub fn gv_not_korean() -> bool {
 
 /// The texture resolution preference set.
 pub fn rc_texture_resolution(value: i32) {
-    crate::gamecpp::preferences::ee_gamecpp_prefs_texture_resolution(value as i32);
+    crate::gamecpp::preferences::ee_gamecpp_prefs_texture_resolution(value);
 }
 
 /// `delete gWonNet`'s object `won` (its Rust object freed).
@@ -130,7 +130,7 @@ pub fn preferences_save() -> bool {
 
 /// `(int32_t)gGamePreferences.Save()` (game core 24: was EEScreens.cpp's shim).
 pub fn sc_preferences_save() -> i32 {
-    crate::gamecpp::preferences::save_g_prefs() as i32
+    crate::gamecpp::preferences::save_g_prefs()
 }
 
 /// `EESetGameViewRectangle(GERectangle(left, top, right, bottom))` (game core 24: was EEScreens.cpp's shim).

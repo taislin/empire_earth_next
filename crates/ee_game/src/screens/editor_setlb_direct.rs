@@ -307,7 +307,7 @@ pub(crate) fn answer(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4])
         EE_SCREENS_SETNX_LINE_NEW => {
             let mut c = [0.0f32; 4];
             call(o, L::CopiedFocusedRectColor, 0, &mut c);
-            let (zero, color) = (Ge2DPoint { x: 0.0, y: 0.0 }, c.as_ptr() as *const c_void);
+            let (zero, color) = (Ge2DPoint { x: 0.0, y: 0.0 }, c.as_ptr().cast::<c_void>());
             // SAFETY: the game's vertex host; the box is the line until LINE_DELETE
             let l = unsafe {
                 ee_render::ge::game_hosts::ee_ge_game_prim_new_line(

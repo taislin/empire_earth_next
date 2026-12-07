@@ -1134,16 +1134,7 @@ pub mod game {
             if op == EE_UNITS_PLAYER_BODY_REPLACE_UNITS {
                 // unit a's ReplaceUnits(swaps) (cu_body.rs; player/tech round 12: no C++ case)
                 use crate::units::cu_world::EE_UNITS_CU_DO_REPLACE_UNITS;
-                // SAFETY: the player's live complex unit, the caller's vector
-                unsafe {
-                    crate::units::cu_body::game::ee_units_cu_body(
-                        EE_UNITS_CU_DO_REPLACE_UNITS,
-                        a as *mut c_void,
-                        swaps as i64,
-                        0,
-                        0,
-                    )
-                };
+                crate::units::cu_body::game::run_body(EE_UNITS_CU_DO_REPLACE_UNITS, a, (swaps as i64, 0, 0));
                 return;
             }
             // SAFETY: as above; `swaps` the caller's vector
@@ -1160,14 +1151,14 @@ pub mod game {
         }
         fn reset_record(&mut self, player: u64, part: u32) {
             let id = self.player_id(player) as u32;
-            let rec = crate::world::player_fields::saved_of(player);
-            // SAFETY: the live player's record
-            unsafe { crate::units::player_tick::ee_units_player_reset(rec, id, part) }
+            crate::units::player::with_player_mut(player, |pl| {
+                crate::units::player_tick::reset(&mut pl.saved, id, part);
+            });
         }
         fn reset_fields(&mut self, player: u64, starting_citizens: i32, mining_limit: i32) {
-            let rec = crate::world::player_fields::fields_of(player);
-            // SAFETY: the live player's record
-            unsafe { crate::units::player::ee_units_player_fields_reset(rec, starting_citizens, mining_limit) }
+            crate::units::player::with_player_mut(player, |pl| {
+                crate::units::player::reset_fields(&mut pl.fields, starting_citizens, mining_limit);
+            });
         }
         fn list_op(&mut self, player: u64, list: u32, op: ListOp) -> u64 {
             crate::units::player_lists::player_op(player, list, op)
@@ -1178,20 +1169,22 @@ pub mod game {
         }
         fn off_map(&mut self, player: u64, what: u32) {
             use crate::units::player_lists::OffMapOp;
-            let lists = crate::units::player_lists::player_lists(player);
-            // SAFETY: the live player's lists
-            unsafe { &mut *lists }.off_map(if what == 2 { OffMapOp::Clear } else { OffMapOp::Repair });
+            crate::units::player_lists::with_lists_mut(player, |lists| {
+                lists.off_map(if what == 2 { OffMapOp::Clear } else { OffMapOp::Repair });
+            });
         }
         fn patrol_repair(&mut self, group: u64) {
             crate::units::patrol_group::game_repair(group);
         }
         fn adopt_town_patrol(&mut self, player: u64, town: u64) -> bool {
-            use crate::units::player_rest::{game::ee_units_player_rest, EE_UNITS_PLAYER_REST_ADOPT_TOWN_PATROL};
-            // SAFETY: the live player and its town
-            unsafe {
-                ee_units_player_rest(player as *mut c_void, EE_UNITS_PLAYER_REST_ADOPT_TOWN_PATROL, town, 0, 0) != 0
-            }
+            use crate::units::player_rest::{game::run_rest, EE_UNITS_PLAYER_REST_ADOPT_TOWN_PATROL};
+            run_rest(player, EE_UNITS_PLAYER_REST_ADOPT_TOWN_PATROL, (town, 0, 0)) != 0
         }
+    }
+
+    /// Safe internal entry for `EE_UNITS_PLAYER_DO_*` actions on `player`.
+    pub(crate) fn run_body(player: u64, what: u32, args: (u64, i64, i64), f: f32) -> i64 {
+        run(&mut GameGroups, player, what, args.0, args.1, args.2, f)
     }
 
     /// The player's members (`what`, `EE_UNITS_PLAYER_DO_*`) over the game; `swaps`/`n` `UnitsSwapped`'s pairs
@@ -1199,26 +1192,13 @@ pub mod game {
     ///
     /// # Safety
     /// `player` a live player; `a` the member's object where it takes one; `swaps` `n` pairs.
-    pub unsafe fn ee_units_player_body(player: *mut c_void, what: u32, a: u64, b: i64, c: i64, f: f32) -> i64 {
-        run(&mut GameGroups, player as u64, what, a, b, c, f)
+    pub fn ee_units_player_body(player: *mut c_void, what: u32, a: u64, b: i64, c: i64, f: f32) -> i64 {
+        run_body(player as u64, what, (a, b, c), f)
     }
 
     /// `UnitsSwapped(swaps)`.
-    ///
-    /// # Safety
-    /// `player` a live player; `swaps` `n` (old, new) unit pairs, the data of `vector`.
-    pub unsafe fn ee_units_player_units_swapped(
-        player: *mut c_void,
-        swaps: *const [*mut c_void; 2],
-        n: usize,
-        vector: *mut c_void,
-    ) {
-        // SAFETY: the caller's contract
-        let pairs: Vec<(u64, u64)> = if n == 0 || swaps.is_null() {
-            Vec::new()
-        } else {
-            unsafe { std::slice::from_raw_parts(swaps, n) }.iter().map(|s| (s[0] as u64, s[1] as u64)).collect()
-        };
+    pub fn ee_units_player_units_swapped(player: *mut c_void, swaps: &[[*mut c_void; 2]], vector: *mut c_void) {
+        let pairs: Vec<(u64, u64)> = swaps.iter().map(|s| (s[0] as u64, s[1] as u64)).collect();
         units_swapped(&mut GameGroups, player as u64, &pairs, vector as u64)
     }
 }

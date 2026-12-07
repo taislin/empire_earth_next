@@ -80,7 +80,7 @@ pub fn primitive<F: FilePrims + ?Sized>(f: &mut F, op: i32, io: &mut EeUnitsPlay
         EE_UNITS_PLAYER_SAVE_WRITE_USHORT => f.write_u16(io.i as u16),
         _ => return -1,
     };
-    r as i32
+    r
 }
 
 /// The primitives `EESaveIsPrimitive` names (the reads and writes of a number, a float, a bool, an unsigned short).
@@ -110,22 +110,22 @@ pub mod game {
     #[allow(clippy::not_unsafe_ptr_arg_deref)]
     impl FilePrims for GameFile {
         fn read_u32(&mut self, v: &mut u32) -> i32 {
-            self.file().read_u32(v) as i32
+            self.file().read_u32(v)
         }
         fn read_i32(&mut self, v: &mut i32) -> i32 {
-            self.file().read_i32(v) as i32
+            self.file().read_i32(v)
         }
         fn read_f32(&mut self, v: &mut f32) -> i32 {
-            self.file().read_f32(v) as i32
+            self.file().read_f32(v)
         }
         fn read_bool(&mut self, v: &mut u8) -> i32 {
             let mut b = *v != 0;
             let r = self.file().read_bool(&mut b);
             *v = u8::from(b);
-            r as i32
+            r
         }
         fn read_u16(&mut self, v: &mut u16) -> i32 {
-            self.file().read_u16(v) as i32
+            self.file().read_u16(v)
         }
         fn read_bytes(&mut self, data: *mut u8, len: u32, read: &mut u32) -> i32 {
             // (the `char*` overload, as the C++ called); SAFETY: the caller's buffer of `len` bytes
@@ -133,29 +133,29 @@ pub mod game {
                 if len == 0 { &mut [][..] } else { unsafe { std::slice::from_raw_parts_mut(data, len as usize) } };
             let (r, n) = self.file().read_text(out);
             *read = n;
-            r as i32
+            r
         }
         fn write_u32(&mut self, v: u32) -> i32 {
-            self.file().write_u32(v) as i32
+            self.file().write_u32(v)
         }
         fn write_i32(&mut self, v: i32) -> i32 {
-            self.file().write_i32(v) as i32
+            self.file().write_i32(v)
         }
         fn write_f32(&mut self, v: f32) -> i32 {
-            self.file().write_f32(v) as i32
+            self.file().write_f32(v)
         }
         fn write_bool(&mut self, v: bool) -> i32 {
-            self.file().write_bool(v) as i32
+            self.file().write_bool(v)
         }
         fn write_u16(&mut self, v: u16) -> i32 {
-            self.file().write_u16(v) as i32
+            self.file().write_u16(v)
         }
         fn write_bytes(&mut self, data: *const u8, len: u32, written: &mut u32) -> i32 {
             // SAFETY: the caller's buffer of `len` bytes
             let bytes = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, len as usize) } };
             let (r, n) = self.file().write_text(bytes);
             *written = n;
-            r as i32
+            r
         }
     }
 

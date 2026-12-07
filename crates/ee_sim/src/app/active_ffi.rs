@@ -18,27 +18,23 @@ pub fn ee_app_active_start(id: u32) {
     Lists::world().start(id)
 }
 
-/// The list `which` (0 stepped, 1 activation, 2 deactivation) into `out` (at most `cap`) -> its length.
-///
-/// # Safety
-/// `out` holds `cap` ids (NULL with 0).
-pub unsafe fn ee_app_active_list(which: u32, out: *mut u32, cap: usize) -> usize {
+/// The list `list` (0 stepped, 1 activation, 2 deactivation).
+pub fn active_list(list: u32) -> Vec<u32> {
+    Lists::world().list(list)
+}
+
+/// The list `which` (0 stepped, 1 activation, 2 deactivation) into `out` -> its length.
+pub fn ee_app_active_list(which: u32, out: &mut [u32]) -> usize {
     let ids = Lists::world().list(which);
-    for (k, id) in ids.iter().take(cap).enumerate() {
-        // SAFETY: k < cap
-        unsafe { *out.add(k) = *id };
+    for (dst, &id) in out.iter_mut().zip(ids.iter()) {
+        *dst = id;
     }
     ids.len()
 }
 
-/// The list `which` replaced by `n` ids.
-///
-/// # Safety
-/// `ids` holds `n` ids (NULL with 0).
-pub unsafe fn ee_app_active_set_list(which: u32, ids: *const u32, n: usize) {
-    // SAFETY: the caller's contract
-    let ids = if n == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(ids, n) } };
-    Lists::world().set_list(which, ids)
+/// The list `list` replaced by `ids`.
+pub fn active_set_list(list: u32, ids: &[u32]) {
+    Lists::world().set_list(list, ids)
 }
 
 /// A unit put in the stepped set or taken out of it.

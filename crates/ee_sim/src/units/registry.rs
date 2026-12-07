@@ -14,6 +14,7 @@
 
 use std::ptr;
 use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::OnceLock;
 
 const TOP_BITS: u32 = 8;
 const MID_BITS: u32 = 12;
@@ -27,12 +28,12 @@ struct Leaf<T> {
 }
 
 struct Branch<T> {
-    leaves: [AtomicPtr<Leaf<T>>; MID_COUNT],
+    leaves: [OnceLock<Box<Leaf<T>>>; MID_COUNT],
 }
 
 /// The table. `T` is the unit type the pointers name; the registry never reads through them.
 pub struct Registry<T> {
-    roots: [AtomicPtr<Branch<T>>; TOP_COUNT],
+    roots: [OnceLock<Box<Branch<T>>>; TOP_COUNT],
 }
 
 impl<T> Leaf<T> {
@@ -43,7 +44,7 @@ impl<T> Leaf<T> {
 
 impl<T> Branch<T> {
     fn boxed() -> Box<Self> {
-        Box::new(Branch { leaves: [const { AtomicPtr::new(ptr::null_mut()) }; MID_COUNT] })
+        Box::new(Branch { leaves: [const { OnceLock::new() }; MID_COUNT] })
     }
 }
 
@@ -56,46 +57,15 @@ fn split(id: u32) -> (usize, usize, usize) {
     )
 }
 
-/// The node behind `slot`, allocated by `make` when there is none yet. Two threads allocating at once both try
-/// to install theirs; the loser frees its own and uses the winner's.
-fn get_or_insert<N>(slot: &AtomicPtr<N>, make: impl FnOnce() -> Box<N>) -> &N {
-    let existing = slot.load(Ordering::Acquire);
-    if !existing.is_null() {
-        // SAFETY: a node installed in a slot lives as long as the registry (see Drop)
-        return unsafe { &*existing };
-    }
-    let fresh = Box::into_raw(make());
-    match slot.compare_exchange(ptr::null_mut(), fresh, Ordering::AcqRel, Ordering::Acquire) {
-        // SAFETY: installed, so it lives as long as the registry
-        Ok(_) => unsafe { &*fresh },
-        Err(winner) => {
-            // SAFETY: `fresh` came from Box::into_raw above and was never shared
-            drop(unsafe { Box::from_raw(fresh) });
-            // SAFETY: as above
-            unsafe { &*winner }
-        }
-    }
-}
-
 impl<T> Registry<T> {
     /// An empty registry (no allocation: a `static` can hold one).
     pub const fn new() -> Self {
-        Registry { roots: [const { AtomicPtr::new(ptr::null_mut()) }; TOP_COUNT] }
+        Registry { roots: [const { OnceLock::new() }; TOP_COUNT] }
     }
 
     /// The leaf that holds `id`'s slot, if any level on the way has been allocated.
     fn leaf(&self, top: usize, mid: usize) -> Option<&Leaf<T>> {
-        let branch = self.roots[top].load(Ordering::Acquire);
-        if branch.is_null() {
-            return None;
-        }
-        // SAFETY: an installed node lives as long as the registry
-        let leaf = unsafe { (*branch).leaves[mid].load(Ordering::Acquire) };
-        if leaf.is_null() {
-            return None;
-        }
-        // SAFETY: as above
-        Some(unsafe { &*leaf })
+        self.roots[top].get()?.leaves[mid].get().map(|l| l.as_ref())
     }
 
     /// The object registered under `id`, or null.
@@ -110,8 +80,8 @@ impl<T> Registry<T> {
     /// Makes `id` resolve to `unit` (replacing whatever it resolved to).
     pub fn register(&self, id: u32, unit: *mut T) {
         let (top, mid, low) = split(id);
-        let branch = get_or_insert(&self.roots[top], Branch::boxed);
-        let leaf = get_or_insert(&branch.leaves[mid], Leaf::boxed);
+        let branch = self.roots[top].get_or_init(Branch::boxed);
+        let leaf = branch.leaves[mid].get_or_init(Leaf::boxed);
         leaf.slots[low].store(unit, Ordering::Release);
     }
 
@@ -131,14 +101,11 @@ impl<T> Registry<T> {
         let mut branches = 0;
         let mut leaves = 0;
         for root in &self.roots {
-            let branch = root.load(Ordering::Acquire);
-            if branch.is_null() {
+            let Some(branch) = root.get() else {
                 continue;
-            }
+            };
             branches += 1;
-            // SAFETY: an installed node lives as long as the registry
-            let branch = unsafe { &*branch };
-            leaves += branch.leaves.iter().filter(|leaf| !leaf.load(Ordering::Acquire).is_null()).count();
+            leaves += branch.leaves.iter().filter(|leaf| leaf.get().is_some()).count();
         }
         (branches, leaves)
     }
@@ -147,29 +114,6 @@ impl<T> Registry<T> {
 impl<T> Default for Registry<T> {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-impl<T> Drop for Registry<T> {
-    /// Frees the tree. A `static` registry is never dropped; a registry a test owns is dropped when no other thread
-    /// reads it any more (`&self` methods borrow it).
-    fn drop(&mut self) {
-        for root in &self.roots {
-            let branch = root.swap(ptr::null_mut(), Ordering::AcqRel);
-            if branch.is_null() {
-                continue;
-            }
-            // SAFETY: installed by get_or_insert from Box::into_raw, unlinked just now, and `&mut self` means no
-            // reader can reach it
-            let branch = unsafe { Box::from_raw(branch) };
-            for leaf in &branch.leaves {
-                let leaf = leaf.swap(ptr::null_mut(), Ordering::AcqRel);
-                if !leaf.is_null() {
-                    // SAFETY: as above
-                    drop(unsafe { Box::from_raw(leaf) });
-                }
-            }
-        }
     }
 }
 

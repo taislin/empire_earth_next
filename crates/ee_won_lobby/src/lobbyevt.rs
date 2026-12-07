@@ -242,7 +242,8 @@ pub fn layout(k: K) -> &'static [(F, Ty)] {
 }
 
 /// How many values a kind's maker passes (two for each copied string).
-pub fn arg_count(k: K) -> usize {
+#[cfg(test)]
+pub(crate) fn arg_count(k: K) -> usize {
     layout(k).iter().map(|&(_, t)| if t == Bytes { 2 } else { 1 }).sum()
 }
 
@@ -284,11 +285,6 @@ impl EeWonLobbyEvt {
         if let Some(f) = self.host {
             f(op, obj);
         }
-    }
-
-    /// The kind.
-    pub fn kind(&self) -> K {
-        self.kind
     }
 
     fn slot(&self, f: F) -> Option<usize> {
@@ -349,7 +345,7 @@ impl Drop for EeWonLobbyEvt {
 }
 
 /// A new event of `kind` over `args` in member order (`arg_count`), returning a 1-based handle.
-pub fn ee_won_lobbyevt_new(kind: EeWonLobbyEvtKind, args: &[isize], host: EeWonLobbyEvtHostFn) -> usize {
+pub(crate) fn ee_won_lobbyevt_new(kind: EeWonLobbyEvtKind, args: &[isize], host: EeWonLobbyEvtHostFn) -> usize {
     let mut e = EeWonLobbyEvt { kind, vals: Vec::new(), host, shell: 0 };
     let mut at = 0usize;
     let mut next = || {
@@ -395,7 +391,7 @@ pub fn ee_won_lobbyevt_new(kind: EeWonLobbyEvtKind, args: &[isize], host: EeWonL
 }
 
 /// Binds an event handle to its shell so `of` / `shell_*` find it.
-pub fn ee_won_lobbyevt_bind(handle: usize, shell: usize) {
+pub(crate) fn ee_won_lobbyevt_bind(handle: usize, shell: usize) {
     let bound = {
         let mut g = evts();
         if let Some(Some(e)) = handle.checked_sub(1).and_then(|i| g.get_mut(i)) {
@@ -411,7 +407,7 @@ pub fn ee_won_lobbyevt_bind(handle: usize, shell: usize) {
 }
 
 /// Frees an event handle: removes it from the table first, then drops it outside the lock.
-pub fn ee_won_lobbyevt_free(handle: usize) {
+pub(crate) fn ee_won_lobbyevt_free(handle: usize) {
     let removed = handle.checked_sub(1).and_then(|i| evts().get_mut(i).and_then(Option::take));
     drop(removed);
 }
@@ -429,27 +425,30 @@ fn with_handle_mut<R>(handle: usize, f: impl FnOnce(&mut EeWonLobbyEvt) -> R) ->
 }
 
 /// A member's value on an event handle.
-pub fn ee_won_lobbyevt_get(handle: usize, field: EeWonLobbyEvtField) -> isize {
+#[cfg(test)]
+pub(crate) fn ee_won_lobbyevt_get(handle: usize, field: EeWonLobbyEvtField) -> isize {
     with_handle(handle, |e| e.get(field)).unwrap_or(0)
 }
 
 /// A copied string member's byte count on an event handle.
-pub fn ee_won_lobbyevt_len(handle: usize, field: EeWonLobbyEvtField) -> usize {
+#[cfg(test)]
+pub(crate) fn ee_won_lobbyevt_len(handle: usize, field: EeWonLobbyEvtField) -> usize {
     with_handle(handle, |e| e.bytes(field).len()).unwrap_or(0)
 }
 
 /// A copied string member's bytes on an event handle.
-pub fn ee_won_lobbyevt_bytes(handle: usize, field: EeWonLobbyEvtField) -> Vec<u8> {
+#[cfg(test)]
+pub(crate) fn ee_won_lobbyevt_bytes(handle: usize, field: EeWonLobbyEvtField) -> Vec<u8> {
     with_handle(handle, |e| e.bytes(field).to_vec()).unwrap_or_default()
 }
 
 /// A number member written on an event handle.
-pub fn ee_won_lobbyevt_set(handle: usize, field: EeWonLobbyEvtField, v: isize) {
+pub(crate) fn ee_won_lobbyevt_set(handle: usize, field: EeWonLobbyEvtField, v: isize) {
     with_handle_mut(handle, |e| e.set(field, v));
 }
 
 /// A copied string member written on an event handle.
-pub fn ee_won_lobbyevt_set_bytes(handle: usize, field: EeWonLobbyEvtField, bytes: &[u8]) {
+pub(crate) fn ee_won_lobbyevt_set_bytes(handle: usize, field: EeWonLobbyEvtField, bytes: &[u8]) {
     with_handle_mut(handle, |e| e.set_bytes(field, bytes));
 }
 
@@ -637,21 +636,6 @@ pub(crate) fn route_event_num(e: isize, n: isize) -> Option<isize> {
         return None;
     }
     read(e, Read::Val(FIELDS[n as usize - 1]))
-}
-
-/// `ctl_op` for a driver (`isize::MIN`: not answered here).
-pub fn ee_won_lobbyevt_ctl_op(op: crate::lobbyctl::EeWonLobbyCtlOp, a: isize, b: isize) -> isize {
-    ctl_op(op, a, b).unwrap_or(isize::MIN)
-}
-
-/// `lobby_op` for a driver (`isize::MIN`: not answered here).
-pub fn ee_won_lobbyevt_lobby_op(op: crate::lobbyhost::EeWonLobbyOp, a: isize) -> isize {
-    lobby_op(op, a).unwrap_or(isize::MIN)
-}
-
-/// `route_event_num` for a driver (`isize::MIN`: not answered here).
-pub fn ee_won_lobbyevt_route_num(e: isize, n: isize) -> isize {
-    route_event_num(e, n).unwrap_or(isize::MIN)
 }
 
 #[cfg(test)]

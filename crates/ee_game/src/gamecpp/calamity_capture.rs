@@ -53,8 +53,7 @@ impl Record {
     }
     /// The record under a tag's number (EECaptureTag's value).
     pub(crate) fn commit_tag(self, tag: u32) {
-        // SAFETY: our payload
-        unsafe { ee_sim::app::capture::ee_app_capture_commit(tag, self.0.as_ptr(), self.0.len()) };
+        ee_sim::app::capture::commit(tag, &self.0);
     }
 }
 
@@ -287,7 +286,7 @@ pub fn ee_gamecpp_capture_calamity_classes() {
     if m == 0 {
         return;
     }
-    let n = super::calamity_objects::mgr(m).mCalamityClasses.mCount as u32;
+    let n = super::calamity_objects::mgr(m).mCalamityClasses.len() as u32;
     for i in 0..n {
         let kl = super::calamity_objects::ee_gamecpp_calamity_class_of(m as *mut c_void, i) as P;
         let mut r = Record::default();
@@ -317,8 +316,7 @@ pub fn ee_gamecpp_capture_calamity_classes() {
 /// The file's bytes so far: their length and the bytes.
 fn file_bytes(r: &mut Record, file: P) {
     let mut length: i32 = 0; // GetPosition's out value
-                             // SAFETY: the live memory file (an FSFile)
-    unsafe { ee_base::fs::cppfile::ee_fs_file_get_position(file as *const ee_base::fs::spec::EeFsSpec, &mut length) };
+    ee_base::fs::CppFile(file as *mut _).position(&mut length);
     r.u32(length as u32);
     if length > 0 {
         let data = hp(O::FxMemoryData, file, &[]) as *const u8;
@@ -341,10 +339,7 @@ fn loaded_state(r: &mut Record, k: P) {
     for v in [rect.left, rect.top, rect.right, rect.bottom, at.x, at.y, at.z, shake.x, shake.y, shake.z] {
         r.f32(v);
     }
-    let generations = {
-        use ee_sim::world::unit_arrays::RawArray;
-        super::records::cal_tail(k).mEffectGeneration.as_slice().to_vec()
-    };
+    let generations = super::records::cal_tail(k).mEffectGeneration.clone();
     r.u32(generations.len() as u32);
     for g in generations {
         r.i32(g as i32);
@@ -470,10 +465,7 @@ pub fn ee_gamecpp_capture_calamity_saves() {
     if m == 0 {
         return;
     }
-    let list = {
-        use ee_sim::world::unit_arrays::RawArray;
-        super::calamity_objects::mgr(m).mCalamities.as_slice().to_vec()
-    };
+    let list = super::calamity_objects::mgr(m).mCalamities.clone();
     for (i, c) in list.into_iter().enumerate() {
         ee_gamecpp_capture_calamity_save(c as *mut c_void, i as u32);
     }
@@ -682,11 +674,11 @@ pub unsafe fn ee_gamecpp_capture_can_cast_record(
 /// The player's `skip`-th living unit with a complex unit.
 fn living_unit(pl: P, skip: i64) -> P {
     let mut skip = skip;
-    let mut u = pobj(pl).mFirstUnit as P;
+    let mut u = pobj(pl).mFirstUnit.raw();
     while u != 0 {
         // SAFETY: a live unit's record
         let alive = unsafe { (*crate::gamecpp::records::un_fields(u)).mHitPoints } > 0;
-        if !crate::gamecpp::records::un(u).mComplexUnit.is_null() && alive {
+        if crate::gamecpp::records::un(u).mComplexUnit.is_some() && alive {
             if skip == 0 {
                 return u;
             }
@@ -715,7 +707,7 @@ pub fn ee_gamecpp_capture_calamity_sweep() {
         let t = unsafe { *crate::gamecpp::records::un_rts(u) };
         (t.mTileX, t.mTileY)
     };
-    for row in 0..super::calamity_objects::mgr(m).mCalamityClasses.mCount as u32 {
+    for row in 0..super::calamity_objects::mgr(m).mCalamityClasses.len() as u32 {
         let kl = super::calamity_objects::ee_gamecpp_calamity_class_of(m as *mut c_void, row) as P;
         if kl == 0 {
             continue;
@@ -741,7 +733,7 @@ pub fn ee_gamecpp_capture_calamity_sweep() {
                 for (t, &target) in targets.iter().enumerate() {
                     let (x, y) = (px as u32, py as u32);
                     let at = Ge3DPoint::new(x as i32 as f32 + 0.5, y as i32 as f32 + 0.5, 0.0);
-                    let unit = crate::gamecpp::records::un(caster).mComplexUnit as P;
+                    let unit = crate::gamecpp::records::complex_of(caster);
                     let cast = |unit: P, check: bool, target: P| {
                         // SAFETY: the live class, unit and target; `at` three floats
                         unsafe {
@@ -781,13 +773,13 @@ fn unit_state(r: &mut Record, u: P) {
     }
     // SAFETY: a live unit's record
     r.i32(unsafe { (*crate::gamecpp::records::un_fields(u)).mHitPoints } as i32);
-    let cx = crate::gamecpp::records::un(u).mComplexUnit as P;
+    let cx = crate::gamecpp::records::complex_of(u);
     r.u32((cx != 0) as u32);
     if cx == 0 {
         return;
     }
     // SAFETY: a live complex unit's record
-    let f = unsafe { *crate::gamecpp::records::cx_fields(cx) };
+    let f = unsafe { &*crate::gamecpp::records::cx_fields(cx) };
     r.u32(f.mIsDisabled as u32 | (f.mIsTinted as u32) << 1 | (f.mIsDeletable as u32) << 2);
     r.u32(f.mDisabledReason as u32);
     r.f32(f.mSight);
@@ -912,7 +904,7 @@ fn helper_state(r: &mut Record, helper: &EeContagionHelper) {
             let u = u as P;
             r.u32(unit_id(u));
             r.i32((*crate::gamecpp::records::un_fields(u)).mHitPoints as i32);
-            let cx = crate::gamecpp::records::un(u).mComplexUnit as P;
+            let cx = crate::gamecpp::records::complex_of(u);
             r.u32(if cx != 0 { (*crate::gamecpp::records::cx_fields(cx)).mCalamityFlags as u32 } else { 0xffff_ffff });
         }
     }

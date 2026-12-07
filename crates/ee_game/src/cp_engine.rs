@@ -14,7 +14,6 @@ use ee_sim::ai::seat;
 
 /// `EEComputerPlayer::mEngine`: the engine a computer player plays with.
 /// cbindgen:enum-class=false
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(non_camel_case_types, clippy::enum_variant_names)]
 pub enum EECPEngineKind {
@@ -25,7 +24,6 @@ pub enum EECPEngineKind {
 /// The lobby's choices (`EEGameOptionsPlayer::mEngine`; the engine box's lines, in this order): 0 classic, 1 random,
 /// 2 + k the manifest's entry k.
 /// cbindgen:enum-class=false
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(non_camel_case_types, clippy::enum_variant_names)]
 pub enum EECPEngineChoice {
@@ -38,7 +36,6 @@ const CHOICE_FIRST_AI: u64 = 2;
 const MAX_AIS: usize = 64;
 
 /// An AI of the manifest as C++ reads it (`EECPAIEntry`): the texts point into the process's manifest.
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeCpAiEntry {
     /// `[a-z0-9_]+`, unique

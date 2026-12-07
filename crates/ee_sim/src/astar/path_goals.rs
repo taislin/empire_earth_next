@@ -36,7 +36,6 @@ pub trait PathView: ModView {
 
 /// A path goal's state (`EEAIAStarGoalBase` and `EEAIAStarPathfindingGoalBase` members, the bounded goal's
 /// window, the machine's members its hooks read).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeAStarPathGoal {
     /// `EEAIAStarBoundedPathGoal`: tiles outside `bounds` are refused

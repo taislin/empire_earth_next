@@ -15,7 +15,7 @@ pub enum EeWonStageRoute {
 }
 
 /// `SendToCaptain`: the host handles its own, a joiner sends to the host.
-pub fn send_to_captain(have_game: bool, i_am_captain: bool) -> EeWonStageRoute {
+pub(crate) fn send_to_captain(have_game: bool, i_am_captain: bool) -> EeWonStageRoute {
     match (have_game, i_am_captain) {
         (false, _) => EeWonStageRoute::Drop,
         (true, true) => EeWonStageRoute::Local,
@@ -33,7 +33,7 @@ pub fn broadcast(have_game: bool, i_am_captain: bool) -> EeWonStageRoute {
 }
 
 /// `SendToClient`: only the host.
-pub fn send_to_client(have_game: bool, i_am_captain: bool) -> EeWonStageRoute {
+pub(crate) fn send_to_client(have_game: bool, i_am_captain: bool) -> EeWonStageRoute {
     if have_game && i_am_captain {
         EeWonStageRoute::Net
     } else {
@@ -43,7 +43,7 @@ pub fn send_to_client(have_game: bool, i_am_captain: bool) -> EeWonStageRoute {
 
 /// `HandlePlayerJoined` on a found client: a client without a player reads the announced one (0); one with a
 /// player is announced again only by the host (1), and ignored elsewhere (2).
-pub fn player_joined(has_player: bool, i_am_captain: bool) -> i32 {
+pub(crate) fn player_joined(has_player: bool, i_am_captain: bool) -> i32 {
     if !has_player {
         0
     } else if i_am_captain {
@@ -54,12 +54,12 @@ pub fn player_joined(has_player: bool, i_am_captain: bool) -> i32 {
 }
 
 /// `HandlePlayerJoined`: a player who is not ready ends the remembered all-ready state.
-pub fn joined_keeps_all_ready(last_all_ready: bool, ready: bool) -> bool {
+pub(crate) fn joined_keeps_all_ready(last_all_ready: bool, ready: bool) -> bool {
     last_all_ready && ready
 }
 
 /// `SetGameInProgress`: only the host changes it, and only to another value.
-pub fn sets_in_progress(have_game: bool, in_progress: bool, want: bool, i_am_captain: bool) -> bool {
+pub(crate) fn sets_in_progress(have_game: bool, in_progress: bool, want: bool, i_am_captain: bool) -> bool {
     have_game && in_progress != want && i_am_captain
 }
 
@@ -74,7 +74,12 @@ pub struct EeWonToggleReady {
     pub ask_can_ready: bool,
 }
 
-pub fn toggle_ready(have_client: bool, have_game: bool, i_am_captain: bool, i_am_ready: bool) -> EeWonToggleReady {
+pub(crate) fn toggle_ready(
+    have_client: bool,
+    have_game: bool,
+    i_am_captain: bool,
+    i_am_ready: bool,
+) -> EeWonToggleReady {
     if !have_client || !have_game {
         return EeWonToggleReady::default();
     }
@@ -87,7 +92,12 @@ pub fn toggle_ready(have_client: bool, have_game: bool, i_am_captain: bool, i_am
 
 /// `HostGame`'s warning before the create-game dialog: -1 no game screen (stop), 0 none, 1 the firewall test is
 /// not done, 2 behind a firewall. LAN games and players who turned confirmations off get none.
-pub fn host_warning(game_type: i32, show_confirmations: bool, firewall_test_done: bool, behind_firewall: bool) -> i32 {
+pub(crate) fn host_warning(
+    game_type: i32,
+    show_confirmations: bool,
+    firewall_test_done: bool,
+    behind_firewall: bool,
+) -> i32 {
     if game_type == 0 {
         return -1;
     }
@@ -105,7 +115,7 @@ pub fn host_warning(game_type: i32, show_confirmations: bool, firewall_test_done
 
 /// `VerifyPingBeforeJoin`: join (0); ping the Internet game and wait for its reply (1); ask whether to join
 /// without one (2).
-pub fn verify_ping(
+pub(crate) fn verify_ping(
     game_type: i32,
     ping_replied: bool,
     have_config: bool,
@@ -124,12 +134,12 @@ pub fn verify_ping(
 }
 
 /// `JoinGame`: a join status shown to the player (not 0, joinable, nor 1, still joining or cancelled).
-pub fn join_status_shown(status: i16) -> bool {
+pub(crate) fn join_status_shown(status: i16) -> bool {
     status != 0 && status != 1
 }
 
 /// `LeaveGame`'s confirmation: none (0), dissolve the hosted game (1), leave the game (2).
-pub fn leave_confirm(confirm: bool, show_confirmations: bool, i_am_captain: bool) -> i32 {
+pub(crate) fn leave_confirm(confirm: bool, show_confirmations: bool, i_am_captain: bool) -> i32 {
     if !confirm || !show_confirmations {
         0
     } else if i_am_captain {
@@ -149,7 +159,7 @@ pub struct EeWonKicked {
     pub message: i32,
 }
 
-pub fn kicked(ban: bool, game_type: i32, is_me: bool) -> EeWonKicked {
+pub(crate) fn kicked(ban: bool, game_type: i32, is_me: bool) -> EeWonKicked {
     EeWonKicked {
         kind: i32::from(!ban),
         flags: if game_type == crate::staging::GAME_INTERNET { 6 } else { 10 },
@@ -163,7 +173,7 @@ pub fn kicked(ban: bool, game_type: i32, is_me: bool) -> EeWonKicked {
 
 /// `HandleGameAction`: the action run on a listed game: 7 options, 1 join, 2 ping, 3 details (3 and 4), 5 hide
 /// the details, 6 edit a direct-connect entry (direct-connect games only); 0 nothing.
-pub fn game_action(action: i32, game_type: i32) -> i32 {
+pub(crate) fn game_action(action: i32, game_type: i32) -> i32 {
     match action {
         7 | 1 | 2 | 5 => action,
         3 | 4 => 3,
@@ -173,17 +183,17 @@ pub fn game_action(action: i32, game_type: i32) -> i32 {
 }
 
 /// `NotifyPingChange`: a joiner reports its ping to the host of the game it is in.
-pub fn reports_ping(have_game: bool, i_am_captain: bool, same_game: bool) -> bool {
+pub(crate) fn reports_ping(have_game: bool, i_am_captain: bool, same_game: bool) -> bool {
     have_game && !i_am_captain && same_game
 }
 
 /// `KickClient`: only the host kicks.
-pub fn kicks(have_client: bool, have_game: bool, i_am_captain: bool) -> bool {
+pub(crate) fn kicks(have_client: bool, have_game: bool, i_am_captain: bool) -> bool {
     have_client && have_game && i_am_captain
 }
 
 /// `HandleClientLeft`: a departed player of the current game is removed (and the host advertises again).
-pub fn client_left(has_player: bool, have_game: bool) -> bool {
+pub(crate) fn client_left(has_player: bool, have_game: bool) -> bool {
     has_player && have_game
 }
 
@@ -198,19 +208,19 @@ pub struct EeWonInitErrors {
     pub allow_ignore: bool,
 }
 
-pub fn init_errors(error: i32, ignored: i32) -> EeWonInitErrors {
+pub(crate) fn init_errors(error: i32, ignored: i32) -> EeWonInitErrors {
     let errors = error & !ignored;
     EeWonInitErrors { errors, allow_ignore: errors & 5 == errors }
 }
 
 /// `Start`: the no-Internet error, when the config asks to check.
-pub fn no_internet(check_for_internet: bool, has_connection: bool) -> bool {
+pub(crate) fn no_internet(check_for_internet: bool, has_connection: bool) -> bool {
     check_for_internet && !has_connection
 }
 
 /// `DirectoryCompletion`: which server list a directory request's answer fills: 1 the auth servers (only when the
 /// config names none), 2 the account servers, 3 the firewall servers, 4 the version servers, 0 none.
-pub fn dir_request_target(index: i32, config_has_auth_servers: bool) -> i32 {
+pub(crate) fn dir_request_target(index: i32, config_has_auth_servers: bool) -> i32 {
     match index {
         0 if !config_has_auth_servers => 1,
         1 => 2,
@@ -221,13 +231,13 @@ pub fn dir_request_target(index: i32, config_has_auth_servers: bool) -> i32 {
 }
 
 /// `DirectoryCompletion`: the directory answered (fully or partly).
-pub fn dir_answered(status: i32) -> bool {
+pub(crate) fn dir_answered(status: i32) -> bool {
     status == 0 || status == WS_DIR_MULTI_GET_PARTIAL
 }
 
 /// `DirectoryCompletion`: the missing server lists' error bits (8 auth, 4 account, 0x10 version), whose names
 /// the C++ joins with ", " in that order.
-pub fn missing_servers(auth: usize, account: usize, versions: usize) -> i32 {
+pub(crate) fn missing_servers(auth: usize, account: usize, versions: usize) -> i32 {
     let mut errors = 0;
     if auth == 0 {
         errors = 8;
@@ -248,7 +258,7 @@ pub(crate) const WS_DB_OUT_OF_DATE: i32 = -2814;
 pub(crate) const WS_DB_ERROR: i32 = -2800;
 
 /// `VersionCompletion`: the version is usable (0); not, with the version server marked failed (1); not (2).
-pub fn version_outcome(status: i32) -> i32 {
+pub(crate) fn version_outcome(status: i32) -> i32 {
     match status {
         0 | WS_DB_VALID_NOT_LATEST | WS_DB_OUT_OF_DATE => 0,
         WS_DB_OUT_OF_DATE_NO_UPDATE | WS_DB_ERROR => 1,
@@ -258,7 +268,7 @@ pub fn version_outcome(status: i32) -> i32 {
 
 /// `AcceptCompletion`: no connection means behind a firewall (0); one from the firewall server means not (1);
 /// one from elsewhere waits for another (2).
-pub fn accept_outcome(accepted: bool, from_firewall_server: bool) -> i32 {
+pub(crate) fn accept_outcome(accepted: bool, from_firewall_server: bool) -> i32 {
     if !accepted {
         0
     } else if from_firewall_server {
@@ -270,17 +280,17 @@ pub fn accept_outcome(accepted: bool, from_firewall_server: bool) -> i32 {
 
 /// `HandleTOU`: a downloaded terms-of-use document is saved when it came (status 0) and is newer than the saved
 /// one; its bytes are written without the last (the terminator) when there are more than one.
-pub fn tou_saved(doc_status: i32, modified: i32, saved: i32) -> bool {
+pub(crate) fn tou_saved(doc_status: i32, modified: i32, saved: i32) -> bool {
     doc_status == 0 && modified > saved
 }
 
 /// (one byte, or none, writes nothing: the original's `length() > 1`)
-pub fn document_bytes(length: usize) -> usize {
+pub(crate) fn document_bytes(length: usize) -> usize {
     length.saturating_sub(1)
 }
 
 /// `HandleComponentEvent`: 100045 retries, 100025 ignores the current errors and retries; 0 for anything else.
-pub fn init_event(kind: i32) -> i32 {
+pub(crate) fn init_event(kind: i32) -> i32 {
     match kind {
         100045 => 1,
         100025 => 2,
@@ -292,7 +302,7 @@ pub fn init_event(kind: i32) -> i32 {
 /// them: words split at blanks, tabs, newlines and '=', a `link` or `image` word (any case) takes the rest of its
 /// line (the next run up to a newline, so "link = x" gives "= x"); the document ends at its first NUL. A later line
 /// replaces an earlier one; a keyword with nothing after it ends the parse.
-pub fn cross_promotion(doc: &[u8]) -> (Vec<u8>, Vec<u8>) {
+pub(crate) fn cross_promotion(doc: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let end = doc.iter().position(|&b| b == 0).unwrap_or(doc.len());
     let mut t = Strtok { s: &doc[..end], pos: 0 };
     let mut link = Vec::new();
@@ -344,128 +354,10 @@ impl<'a> Strtok<'a> {
     }
 }
 
-// ---- the C ABI
-
-pub fn ee_won_stage_send_to_captain(have_game: bool, i_am_captain: bool) -> EeWonStageRoute {
-    send_to_captain(have_game, i_am_captain)
-}
-
-pub fn ee_won_stage_broadcast(have_game: bool, i_am_captain: bool) -> EeWonStageRoute {
-    broadcast(have_game, i_am_captain)
-}
-
-pub fn ee_won_stage_send_to_client(have_game: bool, i_am_captain: bool) -> EeWonStageRoute {
-    send_to_client(have_game, i_am_captain)
-}
-
-pub fn ee_won_stage_player_joined(has_player: bool, i_am_captain: bool) -> i32 {
-    player_joined(has_player, i_am_captain)
-}
-
-pub fn ee_won_stage_joined_keeps_all_ready(last_all_ready: bool, ready: bool) -> bool {
-    joined_keeps_all_ready(last_all_ready, ready)
-}
-
-pub fn ee_won_stage_sets_in_progress(have_game: bool, in_progress: bool, want: bool, i_am_captain: bool) -> bool {
-    sets_in_progress(have_game, in_progress, want, i_am_captain)
-}
-
-pub fn ee_won_stage_toggle_ready(
-    have_client: bool,
-    have_game: bool,
-    i_am_captain: bool,
-    i_am_ready: bool,
-) -> EeWonToggleReady {
-    toggle_ready(have_client, have_game, i_am_captain, i_am_ready)
-}
-
-pub fn ee_won_stage_host_warning(
-    game_type: i32,
-    show_confirmations: bool,
-    firewall_test_done: bool,
-    behind_firewall: bool,
-) -> i32 {
-    host_warning(game_type, show_confirmations, firewall_test_done, behind_firewall)
-}
-
-pub fn ee_won_stage_verify_ping(
-    game_type: i32,
-    ping_replied: bool,
-    have_config: bool,
-    allow_join_without_ping: bool,
-    show_confirmations: bool,
-) -> i32 {
-    verify_ping(game_type, ping_replied, have_config, allow_join_without_ping, show_confirmations)
-}
-
-pub fn ee_won_stage_join_status_shown(status: i16) -> bool {
-    join_status_shown(status)
-}
-
-pub fn ee_won_stage_leave_confirm(confirm: bool, show_confirmations: bool, i_am_captain: bool) -> i32 {
-    leave_confirm(confirm, show_confirmations, i_am_captain)
-}
-
-pub fn ee_won_stage_kicked(ban: bool, game_type: i32, is_me: bool) -> EeWonKicked {
-    kicked(ban, game_type, is_me)
-}
-
-pub fn ee_won_stage_game_action(action: i32, game_type: i32) -> i32 {
-    game_action(action, game_type)
-}
-
-pub fn ee_won_stage_reports_ping(have_game: bool, i_am_captain: bool, same_game: bool) -> bool {
-    reports_ping(have_game, i_am_captain, same_game)
-}
-
-pub fn ee_won_stage_kicks(have_client: bool, have_game: bool, i_am_captain: bool) -> bool {
-    kicks(have_client, have_game, i_am_captain)
-}
-
-pub fn ee_won_stage_client_left(has_player: bool, have_game: bool) -> bool {
-    client_left(has_player, have_game)
-}
-
-pub fn ee_won_init_errors(error: i32, ignored: i32) -> EeWonInitErrors {
-    init_errors(error, ignored)
-}
-
-pub fn ee_won_init_no_internet(check_for_internet: bool, has_connection: bool) -> bool {
-    no_internet(check_for_internet, has_connection)
-}
-
-pub fn ee_won_init_dir_request_target(index: i32, config_has_auth_servers: bool) -> i32 {
-    dir_request_target(index, config_has_auth_servers)
-}
-
-pub fn ee_won_init_dir_answered(status: i32) -> bool {
-    dir_answered(status)
-}
-
-pub fn ee_won_init_missing_servers(auth: usize, account: usize, versions: usize) -> i32 {
-    missing_servers(auth, account, versions)
-}
-
-pub fn ee_won_init_version_outcome(status: i32) -> i32 {
-    version_outcome(status)
-}
-
-pub fn ee_won_init_accept_outcome(accepted: bool, from_firewall_server: bool) -> i32 {
-    accept_outcome(accepted, from_firewall_server)
-}
-
-pub fn ee_won_init_tou_saved(doc_status: i32, modified: i32, saved: i32) -> bool {
-    tou_saved(doc_status, modified, saved)
-}
-
-pub fn ee_won_init_document_bytes(length: usize) -> usize {
-    document_bytes(length)
-}
-
 /// InitLogic's `SaveTOU`: the terms-of-use `document` written to `path` without its last byte ([`document_bytes`]);
 /// a read-only file is made writable and opened again. True unless the write failed: a file that does not open counts
 /// as written.
-pub fn save_tou(path: &std::ffi::CStr, document: &[u8]) -> bool {
+pub(crate) fn save_tou(path: &std::ffi::CStr, document: &[u8]) -> bool {
     let name = path.to_bytes();
     let mut writer = ee_won_net::file::EeWonFileWriter::new();
     // SAFETY: `path` is a valid NUL-terminated C string
@@ -479,10 +371,6 @@ pub fn save_tou(path: &std::ffi::CStr, document: &[u8]) -> bool {
     let written = !opened || n == 0 || writer.write(&document[..n]) == 0;
     writer.close();
     written
-}
-
-pub fn ee_won_init_event(kind: i32) -> i32 {
-    init_event(kind)
 }
 
 #[cfg(test)]

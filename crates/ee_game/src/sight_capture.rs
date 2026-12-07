@@ -13,7 +13,7 @@ use std::ffi::c_void;
 
 use ee_render::ge::tmobj::{ee_ge_tm_is_valid, ee_ge_tm_tile, EeGeTerrainMesh};
 use ee_sim::app::capture;
-use ee_sim::world::{MapView, PlayerView, TileView, WorldRead};
+use ee_sim::world::{MapView, PlayerView, TileView};
 
 use crate::app::map_capture::{tag, Fnv, Payload};
 
@@ -100,11 +100,13 @@ fn rect_hash(map: MapView, mesh: *const EeGeTerrainMesh, rect: [i64; 4]) -> (u64
             };
             tile_words(&mut h, tile, words);
             let (cx, cy) = (x as i32 as u32, y as i32 as u32);
-            // SAFETY (each): the map's live mesh, a cell it checks
-            if unsafe { ee_ge_tm_is_valid(mesh, cx, cy, true) } {
-                h.u16(unsafe { (*ee_ge_tm_tile(mesh, cx, cy)).reference_count });
-            } else {
-                h.u32(0xfffffff2);
+            // SAFETY: the map's live mesh, a cell it checks
+            unsafe {
+                if ee_ge_tm_is_valid(mesh, cx, cy, true) {
+                    h.u16((*ee_ge_tm_tile(mesh, cx, cy)).reference_count);
+                } else {
+                    h.u32(0xfffffff2);
+                }
             }
         }
     }
@@ -149,7 +151,7 @@ pub unsafe fn ee_app_sight_record(
     // SAFETY: the caller's contract
     let args = unsafe { *(args as *const [f32; 5]) };
     // SAFETY: the caller holds the world
-    let token = unsafe { WorldRead::begin() };
+    let token = crate::gamecpp::records::world_read();
     let Some(map) = (unsafe { MapView::of(&token, map) }) else { return };
     let rect = rect(shape, kind, &args);
     let (hash, tiles, index) = if tile != 0 || kind <= SIGHT_PLAYER_REMOVE_OWN {
@@ -208,21 +210,14 @@ fn open(shape: u32, kind: u32, player: *const c_void, tile: *const c_void, at: (
 
 /// `EESightScope`'s tile constructor: a tile's call (`x`, `y` the coordinates it takes, -1 when none; `value`
 /// SetVisibility's).
-pub extern "C" fn ee_app_sight_open_tile(
-    kind: u32,
-    player: *const c_void,
-    tile: *const c_void,
-    x: i32,
-    y: i32,
-    value: u32,
-) {
+pub fn ee_app_sight_open_tile(kind: u32, player: *const c_void, tile: *const c_void, x: i32, y: i32, value: u32) {
     open(EE_APP_SIGHT_TILE, kind, player, tile, (x, y), value, [0.0; 5]);
 }
 
 /// `EESightScope`'s circle constructor: a circle around (`x0`, `y0`), or a step from it to (`x1`, `y1`); `value` the
 /// map sight's shared flag.
 #[allow(clippy::too_many_arguments)]
-pub extern "C" fn ee_app_sight_open_circle(
+pub fn ee_app_sight_open_circle(
     kind: u32,
     player: *const c_void,
     x0: f32,
@@ -241,7 +236,7 @@ pub fn ee_app_sight_open_whole(kind: u32, player: *const c_void) {
 }
 
 /// `EESightScope`'s destructor: the last scope closed; the outermost one's TSGT record when the capture runs.
-pub extern "C" fn ee_app_sight_close() {
+pub fn ee_app_sight_close() {
     let Some(s) = SCOPES.with(|v| v.borrow_mut().pop()) else { return };
     if ee_app_sight_leave(s.outer) {
         crate::gamecpp::map::ee_gamecpp_map_sight_record(

@@ -136,7 +136,7 @@ pub struct EeWonPlatWinInfo {
 
 /// `PlatGUIWindow::GetClientRect`: inside the frame and caption of a framed window (never negative), else the
 /// window rectangle.
-pub fn client_rect(i: &EeWonPlatWinInfo) -> [i32; 4] {
+pub(crate) fn client_rect(i: &EeWonPlatWinInfo) -> [i32; 4] {
     if i.frame {
         [
             i.x + FRAME_BORDER,
@@ -306,7 +306,7 @@ pub fn key_mod(m: u32) -> i32 {
 }
 
 /// The windows in drawing order, bottom to top: those that fill the surface, the others, the topmost ones, popups.
-pub fn drawing_order(z: &[(*mut c_void, EeWonPlatWinInfo)]) -> Vec<(*mut c_void, EeWonPlatWinInfo)> {
+pub(crate) fn drawing_order(z: &[(*mut c_void, EeWonPlatWinInfo)]) -> Vec<(*mut c_void, EeWonPlatWinInfo)> {
     let layer = |i: &EeWonPlatWinInfo| {
         if i.popup {
             3

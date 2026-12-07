@@ -78,8 +78,16 @@ pub struct EeRtsGraphicsFields {
 /// pixels, as the C++ host's call had them).
 #[cfg(not(test))]
 fn pack_bgrx_row(source: *const u8, row: *mut u8, width: u32, format: u32) {
+    if width == 0 {
+        return;
+    }
+    let wide = format <= ee_render::gestate::GEPixelFormatID::kPixelFormatX8R8G8B8 as u32;
+    let dst_bytes = width as usize * if wide { 4 } else { 2 };
     // SAFETY: the shim's contract above
-    unsafe { ee_render::ge::pixel::ee_ge_pack_bgrx_row(source, row, width, format) }
+    let (src, dst) = unsafe {
+        (std::slice::from_raw_parts(source, width as usize * 4), std::slice::from_raw_parts_mut(row, dst_bytes))
+    };
+    ee_render::ge::pixel::ee_ge_pack_bgrx_row(src, dst, width, format);
 }
 
 ee_base::cpp_shims! {
@@ -222,18 +230,18 @@ mod rust {
     use ee_ui::managerobj::EeUiManagerCall;
 
     pub fn fields(graphics: usize) -> *mut EeRtsGraphicsFields {
-        graphics as *mut EeRtsGraphicsFields
+        core::ptr::with_exposed_provenance_mut(graphics)
     }
-    fn f(graphics: usize) -> *mut EeRtsGraphicsFields {
-        fields(graphics)
+    fn g<'a>(graphics: usize) -> &'a mut EeRtsGraphicsFields {
+        // SAFETY: the live graphics object's record (owned by the graphics thread).
+        unsafe { &mut *fields(graphics) }
     }
     pub fn game_handle_message(graphics: usize, message: u32, first: usize, second: usize) {
         let (g, a, b) = (graphics as *mut c_void, first as *mut c_void, second as *mut c_void);
         game::ee_gamecpp_gfx_handle_message(g, message as u32, a, b)
     }
     pub fn render(graphics: usize, draw_mouse: bool, show_scene: bool) {
-        // SAFETY: the live object
-        unsafe { super::render(&mut Ffi, graphics, draw_mouse, show_scene) }
+        super::render(&mut Ffi, graphics, draw_mouse, show_scene)
     }
     pub fn game_restore_surfaces(graphics: usize) -> i32 {
         game::ee_gamecpp_gfx_restore_surfaces(graphics as *mut c_void)
@@ -242,44 +250,33 @@ mod rust {
         game::ee_gamecpp_gfx_frame_starting(graphics as *mut c_void)
     }
     pub fn scene_starting(graphics: usize) {
-        // SAFETY: the live object
-        unsafe { objects_pass(&mut Ffi, graphics, 1) }
+        objects_pass(&mut Ffi, graphics, 1)
     }
     pub fn render_scene(graphics: usize) {
-        // SAFETY: the live object
-        unsafe { objects_pass(&mut Ffi, graphics, 2) }
+        objects_pass(&mut Ffi, graphics, 2)
     }
     pub fn game_frame_done(graphics: usize) {
         game::ee_gamecpp_gfx_frame_done(graphics as *mut c_void)
     }
     pub fn objects_size(graphics: usize) -> usize {
-        // SAFETY: the live object's record (the graphics thread's)
-        unsafe { (*f(graphics)).mRenderObjectCount }
+        g(graphics).mRenderObjectCount
     }
     pub fn object_at(graphics: usize, index: usize) -> usize {
-        // SAFETY: as `objects_size`
-        unsafe { (*f(graphics)).mRenderObjects[index] as usize }
+        g(graphics).mRenderObjects[index] as usize
     }
     pub fn objects_push(graphics: usize, object: usize) {
-        // SAFETY: as `objects_size`; a full list (the game pushes six kinds at most) keeps its objects
-        unsafe {
-            let r = &mut *f(graphics);
-            if r.mRenderObjectCount < r.mRenderObjects.len() {
-                r.mRenderObjects[r.mRenderObjectCount] = object as u8;
-                r.mRenderObjectCount += 1;
-            }
+        let r = g(graphics);
+        if r.mRenderObjectCount < r.mRenderObjects.len() {
+            r.mRenderObjects[r.mRenderObjectCount] = object as u8;
+            r.mRenderObjectCount += 1;
         }
     }
     pub fn objects_pop(graphics: usize) {
-        // SAFETY: as `objects_size`
-        unsafe {
-            let r = &mut *f(graphics);
-            r.mRenderObjectCount = r.mRenderObjectCount.saturating_sub(1);
-        }
+        let r = g(graphics);
+        r.mRenderObjectCount = r.mRenderObjectCount.saturating_sub(1);
     }
     pub fn objects_clear(graphics: usize) {
-        // SAFETY: as `objects_size`
-        unsafe { (*f(graphics)).mRenderObjectCount = 0 };
+        g(graphics).mRenderObjectCount = 0;
     }
     pub fn object_pass(object: usize, which: u32) {
         crate::rts::render_objects::pass(object as u8, which)
@@ -291,68 +288,52 @@ mod rust {
         ee_ui::direct::manager_call(manager as _, EeUiManagerCall::RedrawAll, 0, 0, 0);
     }
     pub fn thread_slot(graphics: usize) -> *mut *mut c_void {
-        // SAFETY: the live object's record
-        unsafe { addr_of_mut!((*f(graphics)).mThread).cast() }
+        core::ptr::from_mut(&mut g(graphics).mThread).cast()
     }
     pub fn render_now_slot(graphics: usize) -> *mut *mut c_void {
-        // SAFETY: as `thread_slot`
-        unsafe { addr_of_mut!((*f(graphics)).mRenderNow).cast() }
+        core::ptr::from_mut(&mut g(graphics).mRenderNow).cast()
     }
     pub fn created_slot(graphics: usize) -> *mut *mut c_void {
-        // SAFETY: as `thread_slot`
-        unsafe { addr_of_mut!((*f(graphics)).mThreadCreated).cast() }
+        core::ptr::from_mut(&mut g(graphics).mThreadCreated).cast()
     }
     pub fn done_slot(graphics: usize) -> *mut *mut c_void {
-        // SAFETY: as `thread_slot`
-        unsafe { addr_of_mut!((*f(graphics)).mThreadDone).cast() }
+        core::ptr::from_mut(&mut g(graphics).mThreadDone).cast()
     }
     pub fn lobby_frame_slot(graphics: usize) -> *mut *mut c_void {
-        // SAFETY: as `thread_slot`
-        unsafe { addr_of_mut!((*f(graphics)).mLobbyFrame).cast() }
+        core::ptr::from_mut(&mut g(graphics).mLobbyFrame).cast()
     }
     pub fn rasterizer(graphics: usize) -> usize {
-        // SAFETY: as `thread_slot`
-        unsafe { (*f(graphics)).mRasterizer as usize }
+        g(graphics).mRasterizer as usize
     }
     pub fn set_rasterizer(graphics: usize, rasterizer: usize) {
-        // SAFETY: as `thread_slot`
-        unsafe { (*f(graphics)).mRasterizer = rasterizer as *mut EeCxxGeRasterizer };
+        g(graphics).mRasterizer = core::ptr::with_exposed_provenance_mut(rasterizer);
     }
     pub fn surface(graphics: usize) -> usize {
-        // SAFETY: as `thread_slot`
-        unsafe { (*f(graphics)).mSurface as usize }
+        g(graphics).mSurface as usize
     }
     pub fn set_surface_field(graphics: usize, surface: usize) {
-        // SAFETY: as `thread_slot`
-        unsafe { (*f(graphics)).mSurface = surface as *mut EeCxxGeSurface };
+        g(graphics).mSurface = core::ptr::with_exposed_provenance_mut(surface);
     }
     pub fn u38(graphics: usize) -> usize {
-        // SAFETY: as `thread_slot`
-        unsafe { (*f(graphics)).mU38 as usize }
+        g(graphics).mU38 as usize
     }
     pub fn set_u38(graphics: usize, surface: usize) {
-        // SAFETY: as `thread_slot`
-        unsafe { (*f(graphics)).mU38 = surface as *mut EeCxxGeSurface };
+        g(graphics).mU38 = core::ptr::with_exposed_provenance_mut(surface);
     }
     pub fn mouse(graphics: usize) -> usize {
-        // SAFETY: as `thread_slot`
-        unsafe { (*f(graphics)).mMouse as usize }
+        g(graphics).mMouse as usize
     }
     pub fn set_mouse(graphics: usize, mouse: usize) {
-        // SAFETY: as `thread_slot`
-        unsafe { (*f(graphics)).mMouse = mouse as *mut EeCxxRtsMouse };
+        g(graphics).mMouse = core::ptr::with_exposed_provenance_mut(mouse);
     }
     pub fn ui_manager(graphics: usize) -> usize {
-        // SAFETY: as `thread_slot`
-        unsafe { (*f(graphics)).mUIManager as usize }
+        g(graphics).mUIManager as usize
     }
     pub fn set_ui_manager(graphics: usize, manager: usize) {
-        // SAFETY: as `thread_slot`
-        unsafe { (*f(graphics)).mUIManager = manager as *mut EeCxxUiManager };
+        g(graphics).mUIManager = core::ptr::with_exposed_provenance_mut(manager);
     }
     pub fn lobby_frame(graphics: usize) -> usize {
-        // SAFETY: as `thread_slot`
-        unsafe { (*f(graphics)).mLobbyFrame as usize }
+        g(graphics).mLobbyFrame as usize
     }
 }
 
@@ -381,12 +362,22 @@ fn surface_chain<C: GraphicsCpp>(c: &mut C, graphics: usize, first: usize) {
     }
 }
 
+fn gf<'a, C: GraphicsCpp>(c: &mut C, graphics: usize) -> &'a mut EeRtsGraphicsFields {
+    // SAFETY: the live graphics object's record
+    unsafe { &mut *c.fields(graphics) }
+}
+fn slot_get(slot: *mut *mut c_void) -> *mut c_void {
+    // SAFETY: a live graphics object's pointer slot
+    unsafe { *slot }
+}
+fn slot_clear(slot: *mut *mut c_void) {
+    // SAFETY: a live graphics object's pointer slot
+    unsafe { *slot = core::ptr::null_mut() };
+}
+
 /// `RTSGraphics::RTSGraphics`: the events, the members, the surface chain, the thread (waited for).
-///
-/// # Safety
-/// `graphics` is the C++ object under construction.
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn construct<C: GraphicsCpp, P: GraphicsPlat>(
+pub fn construct<C: GraphicsCpp, P: GraphicsPlat>(
     c: &mut C,
     p: &mut P,
     graphics: usize,
@@ -397,7 +388,7 @@ pub unsafe fn construct<C: GraphicsCpp, P: GraphicsPlat>(
     full_screen: bool,
     priority: i32,
 ) {
-    let f = c.fields(graphics);
+    let f = gf(c, graphics);
     let r = p.event_new(c.render_now_slot(graphics), false);
     p.verify(r == OK, 72, b"TSScheduler::CreateEvent(this->mRenderNow, false) == keseOK");
     let r = p.event_new(c.created_slot(graphics), true);
@@ -409,84 +400,74 @@ pub unsafe fn construct<C: GraphicsCpp, P: GraphicsPlat>(
     c.set_surface_field(graphics, surface);
     c.set_mouse(graphics, mouse);
     c.set_ui_manager(graphics, ui_manager);
-    unsafe {
-        (*f).mScreen = screen;
-        (*f).mL50 = 0;
-        (*f).mB54 = false;
-        (*f).mIsPaused = true;
-        (*f).mIsQuitting = false;
-        (*f).mIsPausePending = false;
-        (*f).mIsResumePending = false;
-        (*f).mIsWindowed = !full_screen;
-        (*f).mIsSlowPlayback = false;
-        (*f).mShowOverdraw = false;
-        (*f).mLobbySerial = 0;
-        (*f).mLobbySecondaryWidth = 0;
-        (*f).mLobbySecondaryHeight = 0;
-        (*f).mLobbyShownTime = 0;
-        *c.lobby_frame_slot(graphics) = core::ptr::null_mut();
-        // the render objects' list empty and EEGraphics' own members cleared before the thread starts (the C++
-        // object's record is not zeroed; EEGraphics' constructor body, gamecpp render_to.rs, makes the event)
-        (*f).mRenderObjectCount = 0;
-        (*f).mMessageQueueDone = core::ptr::null_mut();
-        write_volatile(addr_of_mut!((*f).mLockMode), 0);
-    }
+    f.mScreen = screen;
+    f.mL50 = 0;
+    f.mB54 = false;
+    f.mIsPaused = true;
+    f.mIsQuitting = false;
+    f.mIsPausePending = false;
+    f.mIsResumePending = false;
+    f.mIsWindowed = !full_screen;
+    f.mIsSlowPlayback = false;
+    f.mShowOverdraw = false;
+    f.mLobbySerial = 0;
+    f.mLobbySecondaryWidth = 0;
+    f.mLobbySecondaryHeight = 0;
+    f.mLobbyShownTime = 0;
+    slot_clear(c.lobby_frame_slot(graphics));
+    // the render objects' list empty and EEGraphics' own members cleared before the thread starts (the C++
+    // object's record is not zeroed; EEGraphics' constructor body, gamecpp render_to.rs, makes the event)
+    f.mRenderObjectCount = 0;
+    f.mMessageQueueDone = core::ptr::null_mut();
+    // SAFETY: volatile init of the lock mode before starting the thread
+    unsafe { write_volatile(addr_of_mut!(f.mLockMode), 0) };
     surface_chain(c, graphics, surface);
     let r = p.thread_new(c.thread_slot(graphics), graphics);
     p.verify(r == OK, 111, b"TSScheduler::CreateThread(this->mThread, RTSGraphics::Main, (void*)this) == keseOK");
-    let thread = unsafe { *c.thread_slot(graphics) };
-    let r = p.thread_set_priority(thread, priority as i32);
+    let thread = slot_get(c.thread_slot(graphics));
+    let r = p.thread_set_priority(thread, priority);
     p.verify(r == OK, 112, b"this->mThread->SetPriority(inThreadPriority) == keseOK");
-    p.event_wait(unsafe { *c.created_slot(graphics) });
+    p.event_wait(slot_get(c.created_slot(graphics)));
     p.thread_set_name(thread, c.thread_name());
 }
 
 /// `RTSGraphics::~RTSGraphics`: the lobby frame dereferenced, the events and the thread destroyed.
-///
-/// # Safety
-/// `graphics` is the C++ object being destroyed.
-pub unsafe fn destruct<C: GraphicsCpp, P: GraphicsPlat>(c: &mut C, p: &mut P, graphics: usize) {
+pub fn destruct<C: GraphicsCpp, P: GraphicsPlat>(c: &mut C, p: &mut P, graphics: usize) {
     let frame = c.lobby_frame(graphics);
     if frame != 0 {
         c.surf_dereference(frame);
-        unsafe { *c.lobby_frame_slot(graphics) = core::ptr::null_mut() };
+        slot_clear(c.lobby_frame_slot(graphics));
     }
-    unsafe {
-        p.event_free(*c.render_now_slot(graphics));
-        p.event_free(*c.created_slot(graphics));
-        p.event_free(*c.done_slot(graphics));
-        p.thread_free(*c.thread_slot(graphics));
-    }
+    p.event_free(slot_get(c.render_now_slot(graphics)));
+    p.event_free(slot_get(c.created_slot(graphics)));
+    p.event_free(slot_get(c.done_slot(graphics)));
+    p.thread_free(slot_get(c.thread_slot(graphics)));
 }
 
 /// `RTSGraphics::Main`'s start: the creation event set, single precision.
-///
-/// # Safety
-/// `graphics` is the live object.
-pub unsafe fn main_start<C: GraphicsCpp, P: GraphicsPlat>(c: &mut C, p: &mut P, graphics: usize) {
-    unsafe { p.event_set(*c.created_slot(graphics)) };
+pub fn main_start<C: GraphicsCpp, P: GraphicsPlat>(c: &mut C, p: &mut P, graphics: usize) {
+    p.event_set(slot_get(c.created_slot(graphics)));
     p.fp_precision24();
 }
 
 /// One pass of `RTSGraphics::Main`'s loop (its `Sleep(1)` is the C++'s): false when the thread is to end (the done
 /// event set). A message is handled; then, unless paused, quitting or the headless simulation, the mouse is updated
 /// and a frame rendered, or the lobby's frame while the lobby is shown.
-///
-/// # Safety
-/// `graphics` is the live object.
-pub unsafe fn main_pass<C: GraphicsCpp, P: GraphicsPlat>(c: &mut C, p: &mut P, graphics: usize) -> bool {
+pub fn main_pass<C: GraphicsCpp, P: GraphicsPlat>(c: &mut C, p: &mut P, graphics: usize) -> bool {
     let f = c.fields(graphics);
+    // SAFETY: live graphics record's volatile flags
     let quitting = || unsafe { read_volatile(addr_of!((*f).mIsQuitting)) };
     if quitting() {
-        unsafe { p.event_set(*c.done_slot(graphics)) };
+        p.event_set(slot_get(c.done_slot(graphics)));
         return false;
     }
-    let (mut message, mut first, mut second) = (0 as u32, 0usize, 0usize);
-    let r = p.thread_receive(unsafe { *c.thread_slot(graphics) }, &mut message, &mut first, &mut second);
+    let (mut message, mut first, mut second) = (0u32, 0usize, 0usize);
+    let r = p.thread_receive(slot_get(c.thread_slot(graphics)), &mut message, &mut first, &mut second);
     p.fp_check24();
     if r == OK {
         c.handle_message(graphics, message, first, second);
     }
+    // SAFETY: live graphics record's volatile flag
     let paused = unsafe { read_volatile(addr_of!((*f).mIsPaused)) };
     if !c.sim_mode() && !c.lobby_shown() && !paused && !quitting() {
         c.mouse_input_enter();
@@ -495,7 +476,7 @@ pub unsafe fn main_pass<C: GraphicsCpp, P: GraphicsPlat>(c: &mut C, p: &mut P, g
         c.mouse_input_leave();
         c.render(graphics, true, true);
     } else if !c.sim_mode() && c.lobby_shown() && !quitting() {
-        unsafe { render_lobby(c, p, graphics) };
+        render_lobby(c, p, graphics);
     }
     true
 }
@@ -503,69 +484,67 @@ pub unsafe fn main_pass<C: GraphicsCpp, P: GraphicsPlat>(c: &mut C, p: &mut P, g
 /// `RTSGraphics::HandleMessage`: quit, vsync, pause and resume, the render objects, the rasterizer and the UI
 /// manager, the flags, the debug display modes (the original's 0x40c and 0x40d started and stopped a movie). The bool
 /// messages take the parameter's low bit pattern as the C++'s `(bool)` cast did (any non-zero is true).
-///
-/// # Safety
-/// `graphics` is the live object.
-pub unsafe fn handle_message<C: GraphicsCpp>(c: &mut C, graphics: usize, message: u32, first: usize, second: usize) {
-    let f = c.fields(graphics);
+pub fn handle_message<C: GraphicsCpp>(c: &mut C, graphics: usize, message: u32, first: usize, second: usize) {
+    let f = gf(c, graphics);
     let on = first != 0;
-    unsafe {
-        match message {
-            MESSAGE_QUIT => (*f).mIsQuitting = true,
-            0x40b => {
-                let r = c.rasterizer(graphics);
-                c.raster_vsync(r, on, (*f).mScreen)
-            }
-            0x402 => {
-                write_volatile(addr_of_mut!((*f).mIsPausePending), false);
-                write_volatile(addr_of_mut!((*f).mIsPaused), true);
-            }
-            0x403 => {
-                write_volatile(addr_of_mut!((*f).mIsResumePending), false);
-                write_volatile(addr_of_mut!((*f).mIsPaused), false);
-            }
-            0x404 => c.objects_push(graphics, first),
-            0x405 => c.objects_pop(graphics),
-            0x406 => c.objects_clear(graphics),
-            0x407 => {
-                c.set_rasterizer(graphics, first);
-                (*f).mScreen = second as u32;
-            }
-            0x409 => c.set_ui_manager(graphics, first),
-            0x408 => {
-                (*f).mB54 = on;
-                let m = c.ui_manager(graphics);
-                if !(*f).mB54 && m != 0 && c.ui_current_form(m) != 0 {
-                    c.ui_redraw_all(m);
-                }
-            }
-            0x40a => (*f).mIsSlowPlayback = on,
-            0x40e => {
-                let r = c.rasterizer(graphics);
-                c.raster_overdraw(r, on, (*f).mScreen);
-                (*f).mShowOverdraw = on;
-            }
-            0x40f => {
-                let r = c.rasterizer(graphics);
-                c.raster_no_texture(r, on, (*f).mScreen)
-            }
-            _ => {}
+    match message {
+        MESSAGE_QUIT => f.mIsQuitting = true,
+        0x40b => {
+            let r = c.rasterizer(graphics);
+            c.raster_vsync(r, on, f.mScreen)
         }
+        0x402 => {
+            // SAFETY: volatile pause flags
+            unsafe {
+                write_volatile(addr_of_mut!(f.mIsPausePending), false);
+                write_volatile(addr_of_mut!(f.mIsPaused), true);
+            }
+        }
+        0x403 => {
+            // SAFETY: volatile resume flags
+            unsafe {
+                write_volatile(addr_of_mut!(f.mIsResumePending), false);
+                write_volatile(addr_of_mut!(f.mIsPaused), false);
+            }
+        }
+        0x404 => c.objects_push(graphics, first),
+        0x405 => c.objects_pop(graphics),
+        0x406 => c.objects_clear(graphics),
+        0x407 => {
+            c.set_rasterizer(graphics, first);
+            f.mScreen = second as u32;
+        }
+        0x409 => c.set_ui_manager(graphics, first),
+        0x408 => {
+            f.mB54 = on;
+            let m = c.ui_manager(graphics);
+            if !f.mB54 && m != 0 && c.ui_current_form(m) != 0 {
+                c.ui_redraw_all(m);
+            }
+        }
+        0x40a => f.mIsSlowPlayback = on,
+        0x40e => {
+            let r = c.rasterizer(graphics);
+            c.raster_overdraw(r, on, f.mScreen);
+            f.mShowOverdraw = on;
+        }
+        0x40f => {
+            let r = c.rasterizer(graphics);
+            c.raster_no_texture(r, on, f.mScreen)
+        }
+        _ => {}
     }
 }
 
 /// `RTSGraphics::Render`: every render object's scene, then the mouse pointer and the flip as asked; lost surfaces
 /// restored on failure.
-///
-/// # Safety
-/// `graphics` is the live object.
-pub unsafe fn render<C: GraphicsCpp>(c: &mut C, graphics: usize, draw_mouse: bool, show_scene: bool) {
-    let f = c.fields(graphics);
-    let screen = unsafe { (*f).mScreen };
+pub fn render<C: GraphicsCpp>(c: &mut C, graphics: usize, draw_mouse: bool, show_scene: bool) {
+    let f = gf(c, graphics);
+    let screen = f.mScreen;
     let rasterizer = c.rasterizer(graphics);
     c.frame_starting(graphics);
     c.scene_starting(graphics);
-    if unsafe { (*f).mShowOverdraw } {
+    if f.mShowOverdraw {
         c.raster_clear_view(rasterizer, screen);
     }
     c.lobby_lock();
@@ -583,6 +562,9 @@ pub unsafe fn render<C: GraphicsCpp>(c: &mut C, graphics: usize, draw_mouse: boo
     let surface = c.surface(graphics);
     c.surf_text_unlock(surface);
     if result == OK {
+        // an iced screen into the frame, under the pointer (docs/progress/iced-migration-plan.md)
+        #[cfg(not(test))]
+        crate::iced_ui::draw_frame();
         let mouse = c.mouse(graphics);
         if draw_mouse {
             c.mouse_begin_frame(mouse);
@@ -612,14 +594,11 @@ pub unsafe fn render<C: GraphicsCpp>(c: &mut C, graphics: usize, draw_mouse: boo
 
 /// The render objects' pass `which` (0 FrameStarting, 1 SceneStarting, 2 RenderScene, 3 FrameDone), each object's
 /// slot in order; RenderScene first resets the alpha test reference.
-///
-/// # Safety
-/// `graphics` is the live object.
-pub unsafe fn objects_pass<C: GraphicsCpp>(c: &mut C, graphics: usize, which: u32) {
+pub fn objects_pass<C: GraphicsCpp>(c: &mut C, graphics: usize, which: u32) {
     if which == 2 {
-        let f = c.fields(graphics);
+        let screen = gf(c, graphics).mScreen;
         let r = c.rasterizer(graphics);
-        c.raster_alpha_ref_zero(r, unsafe { (*f).mScreen });
+        c.raster_alpha_ref_zero(r, screen);
     }
     let mut i = 0;
     while i < c.objects_size(graphics) {
@@ -633,12 +612,9 @@ pub unsafe fn objects_pass<C: GraphicsCpp>(c: &mut C, graphics: usize, which: u3
 /// format, copied letterboxed (the largest 4:3 rectangle of whole back-buffer pixels, centred) to the back buffer and
 /// shown; an unchanged frame is shown again every 100 ms. The lobby's pixel scale is the letterbox's height in
 /// pixels over the lobby's logical height, from 1 to 4. Lock order: the lobby lock, then the lobby's frame lock.
-///
-/// # Safety
-/// `graphics` is the live object.
-pub unsafe fn render_lobby<C: GraphicsCpp, P: GraphicsPlat>(c: &mut C, p: &mut P, graphics: usize) {
-    let f = c.fields(graphics);
-    let screen = unsafe { (*f).mScreen };
+pub fn render_lobby<C: GraphicsCpp, P: GraphicsPlat>(c: &mut C, p: &mut P, graphics: usize) {
+    let f = gf(c, graphics);
+    let screen = f.mScreen;
     let rasterizer = c.rasterizer(graphics);
     let target = c.raster_secondary(rasterizer, screen);
     if target == 0 {
@@ -646,12 +622,10 @@ pub unsafe fn render_lobby<C: GraphicsCpp, P: GraphicsPlat>(c: &mut C, p: &mut P
     }
     let mut changed = false;
     c.lobby_lock();
-    unsafe {
-        if c.surf_width(target) != (*f).mLobbySecondaryWidth || c.surf_height(target) != (*f).mLobbySecondaryHeight {
-            (*f).mLobbySecondaryWidth = c.surf_width(target);
-            (*f).mLobbySecondaryHeight = c.surf_height(target);
-            changed = true;
-        }
+    if c.surf_width(target) != f.mLobbySecondaryWidth || c.surf_height(target) != f.mLobbySecondaryHeight {
+        f.mLobbySecondaryWidth = c.surf_width(target);
+        f.mLobbySecondaryHeight = c.surf_height(target);
+        changed = true;
     }
     let scale = if c.surf_render_scale(target) > 0.0 { c.surf_render_scale(target) } else { 1.0 };
     let target_width = c.surf_width(target) as i32;
@@ -682,7 +656,7 @@ pub unsafe fn render_lobby<C: GraphicsCpp, P: GraphicsPlat>(c: &mut C, p: &mut P
                 || c.surf_pixel_format(lobby) != c.surf_pixel_format(target))
         {
             c.surf_dereference(lobby);
-            unsafe { *c.lobby_frame_slot(graphics) = core::ptr::null_mut() };
+            slot_clear(c.lobby_frame_slot(graphics));
             lobby = 0;
         }
         if lobby == 0 && frame.width > 0 && frame.height > 0 && frame.logical_width > 0 && frame.logical_height > 0 {
@@ -700,9 +674,9 @@ pub unsafe fn render_lobby<C: GraphicsCpp, P: GraphicsPlat>(c: &mut C, p: &mut P
                 no_alpha: false,
             };
             let slot = c.lobby_frame_slot(graphics);
-            let d = &description as *const _ as *const c_void;
+            let d = core::ptr::from_ref(&description).cast::<c_void>();
             if c.raster_create_surface(rasterizer, screen, d, slot) != OK {
-                unsafe { *slot = core::ptr::null_mut() };
+                slot_clear(slot);
             } else {
                 let made = c.lobby_frame(graphics);
                 c.surf_set_logical_size(made, frame.logical_width as u32, frame.logical_height as u32);
@@ -710,7 +684,7 @@ pub unsafe fn render_lobby<C: GraphicsCpp, P: GraphicsPlat>(c: &mut C, p: &mut P
             lobby = c.lobby_frame(graphics);
             changed = true;
         }
-        if lobby != 0 && (changed || frame.serial != unsafe { (*f).mLobbySerial }) && c.surf_lock(lobby) == OK {
+        if lobby != 0 && (changed || frame.serial != f.mLobbySerial) && c.surf_lock(lobby) == OK {
             let mut row = c.surf_memory(lobby);
             let format = c.surf_pixel_format(lobby);
             let source = frame.pixels as *const u8;
@@ -719,14 +693,14 @@ pub unsafe fn render_lobby<C: GraphicsCpp, P: GraphicsPlat>(c: &mut C, p: &mut P
                 row = row.wrapping_add(c.surf_bytes_per_row(lobby) as usize);
             }
             c.surf_unlock(lobby);
-            unsafe { (*f).mLobbySerial = frame.serial };
+            f.mLobbySerial = frame.serial;
             changed = true;
         }
         c.lobby_unlock_frame();
     }
     let time = p.time();
     let lobby = c.lobby_frame(graphics);
-    if lobby != 0 && (changed || time.wrapping_sub(unsafe { (*f).mLobbyShownTime }) >= 100) {
+    if lobby != 0 && (changed || time.wrapping_sub(f.mLobbyShownTime) >= 100) {
         // GERectangle's storage order: bottom, left, right, top
         let mut source = [c.surf_height(lobby) as f32, 0.0, c.surf_width(lobby) as f32, 0.0];
         let mut destination =
@@ -741,58 +715,46 @@ pub unsafe fn render_lobby<C: GraphicsCpp, P: GraphicsPlat>(c: &mut C, p: &mut P
         if r == FAILED {
             c.restore_surfaces(graphics);
         }
-        unsafe { (*f).mLobbyShownTime = time };
+        f.mLobbyShownTime = time;
     }
     c.lobby_unlock();
 }
 
 /// `RTSGraphics::PostPause`: once a pending resume is handled, the pause pending and posted (0x402).
-///
-/// # Safety
-/// `graphics` is the live object.
-pub unsafe fn post_pause<C: GraphicsCpp, P: GraphicsPlat>(c: &mut C, p: &mut P, graphics: usize) -> i32 {
+pub fn post_pause<C: GraphicsCpp, P: GraphicsPlat>(c: &mut C, p: &mut P, graphics: usize) -> i32 {
     let f = c.fields(graphics);
+    // SAFETY: live graphics record's volatile flags
     unsafe {
         while read_volatile(addr_of!((*f).mIsResumePending)) {
             p.sleep(1);
         }
         write_volatile(addr_of_mut!((*f).mIsPausePending), true);
-        p.thread_post(*c.thread_slot(graphics), 0x402, 0, 0)
     }
+    p.thread_post(slot_get(c.thread_slot(graphics)), 0x402, 0, 0)
 }
 
 /// `RTSGraphics::Shutdown`: the quit posted, then waited for.
-///
-/// # Safety
-/// `graphics` is the live object.
-pub unsafe fn shutdown<C: GraphicsCpp, P: GraphicsPlat>(c: &mut C, p: &mut P, graphics: usize) {
-    unsafe {
-        p.thread_post(*c.thread_slot(graphics), MESSAGE_QUIT, 0, 0);
-        p.event_wait(*c.done_slot(graphics));
-    }
+pub fn shutdown<C: GraphicsCpp, P: GraphicsPlat>(c: &mut C, p: &mut P, graphics: usize) {
+    p.thread_post(slot_get(c.thread_slot(graphics)), MESSAGE_QUIT, 0, 0);
+    p.event_wait(slot_get(c.done_slot(graphics)));
 }
 
 /// `RTSGraphics::PostResume`: once a pending pause is handled, the resume pending and posted (0x403).
-///
-/// # Safety
-/// `graphics` is the live object.
-pub unsafe fn post_resume<C: GraphicsCpp, P: GraphicsPlat>(c: &mut C, p: &mut P, graphics: usize) {
+pub fn post_resume<C: GraphicsCpp, P: GraphicsPlat>(c: &mut C, p: &mut P, graphics: usize) {
     let f = c.fields(graphics);
+    // SAFETY: live graphics record's volatile flags
     unsafe {
         while read_volatile(addr_of!((*f).mIsPausePending)) {
             p.sleep(1);
         }
         write_volatile(addr_of_mut!((*f).mIsResumePending), true);
-        p.thread_post(*c.thread_slot(graphics), 0x403, 0, 0);
     }
+    p.thread_post(slot_get(c.thread_slot(graphics)), 0x403, 0, 0);
 }
 
 /// `RTSGraphics::SetSurface`: the surface drawn on and the mouse's restore surface (the chain's last before the
 /// z-buffer).
-///
-/// # Safety
-/// `graphics` is the live object.
-pub unsafe fn set_surface<C: GraphicsCpp>(c: &mut C, graphics: usize, surface: usize) {
+pub fn set_surface<C: GraphicsCpp>(c: &mut C, graphics: usize, surface: usize) {
     c.set_surface_field(graphics, surface);
     surface_chain(c, graphics, surface);
 }
@@ -868,16 +830,7 @@ impl GraphicsPlat for Plat {
     }
     fn verify(&mut self, ok: bool, line: u32, expression: &'static [u8]) {
         if !ok {
-            let mut e = expression.to_vec();
-            e.push(0);
-            // SAFETY: C strings
-            unsafe {
-                ee_base::error::ee_error_verify(
-                    c"C:\\EEX\\RTS Engine\\Graphics\\RTSGraphics.cpp".as_ptr(),
-                    line,
-                    e.as_ptr().cast(),
-                )
-            };
+            ee_base::error::verify_bytes(b"C:\\EEX\\RTS Engine\\Graphics\\RTSGraphics.cpp", line, expression);
         }
     }
 }
@@ -930,19 +883,17 @@ pub unsafe fn ee_rts_graphics_construct(
     full_screen: bool,
     priority: i32,
 ) {
-    unsafe {
-        construct(
-            &mut Ffi,
-            &mut Plat,
-            graphics as usize,
-            rasterizer as usize,
-            screen,
-            mouse as usize,
-            ui_manager as usize,
-            full_screen,
-            priority,
-        )
-    }
+    construct(
+        &mut Ffi,
+        &mut Plat,
+        graphics as usize,
+        rasterizer as usize,
+        screen,
+        mouse as usize,
+        ui_manager as usize,
+        full_screen,
+        priority,
+    );
     crate::gamecpp::render_to::ee_gamecpp_gfx_construct(graphics);
 }
 
@@ -953,7 +904,7 @@ pub unsafe fn ee_rts_graphics_construct(
 #[cfg(not(test))]
 pub unsafe fn ee_rts_graphics_destruct(graphics: *mut c_void) {
     crate::gamecpp::render_to::ee_gamecpp_gfx_destruct(graphics);
-    unsafe { destruct(&mut Ffi, &mut Plat, graphics as usize) }
+    destruct(&mut Ffi, &mut Plat, graphics as usize)
 }
 
 /// `RTSGraphics::RestoreSurfaces`: the screen's surfaces restored (the game's restore, gamecpp graphics.rs, calls it
@@ -986,7 +937,7 @@ pub unsafe fn post(graphics: *mut c_void, message: u32, first: usize, second: us
 /// `graphics` is the live object.
 #[cfg(not(test))]
 pub unsafe fn ee_rts_graphics_start(graphics: *mut c_void) {
-    unsafe { main_start(&mut Ffi, &mut Plat, graphics as usize) }
+    main_start(&mut Ffi, &mut Plat, graphics as usize)
 }
 
 /// One pass of `RTSGraphics::Main`'s loop; false at its end.
@@ -995,7 +946,7 @@ pub unsafe fn ee_rts_graphics_start(graphics: *mut c_void) {
 /// `graphics` is the live object.
 #[cfg(not(test))]
 pub unsafe fn ee_rts_graphics_pass(graphics: *mut c_void) -> bool {
-    unsafe { main_pass(&mut Ffi, &mut Plat, graphics as usize) }
+    main_pass(&mut Ffi, &mut Plat, graphics as usize)
 }
 
 /// `RTSGraphics::HandleMessage` (the game's, gamecpp graphics.rs, passes it the engine's messages).
@@ -1009,7 +960,7 @@ pub unsafe fn ee_rts_graphics_handle_message(
     first: *mut c_void,
     second: *mut c_void,
 ) {
-    unsafe { handle_message(&mut Ffi, graphics as usize, message, first as usize, second as usize) }
+    handle_message(&mut Ffi, graphics as usize, message, first as usize, second as usize)
 }
 
 /// `RTSGraphics::Render`.
@@ -1018,7 +969,7 @@ pub unsafe fn ee_rts_graphics_handle_message(
 /// `graphics` is the live object.
 #[cfg(not(test))]
 pub unsafe fn ee_rts_graphics_render(graphics: *mut c_void, draw_mouse: bool, show_scene: bool) {
-    unsafe { render(&mut Ffi, graphics as usize, draw_mouse, show_scene) }
+    render(&mut Ffi, graphics as usize, draw_mouse, show_scene)
 }
 
 /// The render objects' passes (`FrameStarting` 0, `SceneStarting` 1, `RenderScene` 2, `FrameDone` 3).
@@ -1027,7 +978,7 @@ pub unsafe fn ee_rts_graphics_render(graphics: *mut c_void, draw_mouse: bool, sh
 /// `graphics` is the live object.
 #[cfg(not(test))]
 pub unsafe fn ee_rts_graphics_objects_pass(graphics: *mut c_void, which: u32) {
-    unsafe { objects_pass(&mut Ffi, graphics as usize, which) }
+    objects_pass(&mut Ffi, graphics as usize, which)
 }
 
 /// `RTSGraphics::PostPause`.
@@ -1036,7 +987,7 @@ pub unsafe fn ee_rts_graphics_objects_pass(graphics: *mut c_void, which: u32) {
 /// `graphics` is the live object.
 #[cfg(not(test))]
 pub unsafe fn ee_rts_graphics_post_pause(graphics: *mut c_void) -> i32 {
-    unsafe { post_pause(&mut Ffi, &mut Plat, graphics as usize) }
+    post_pause(&mut Ffi, &mut Plat, graphics as usize)
 }
 
 /// `RTSGraphics::Shutdown`.
@@ -1045,7 +996,7 @@ pub unsafe fn ee_rts_graphics_post_pause(graphics: *mut c_void) -> i32 {
 /// `graphics` is the live object.
 #[cfg(not(test))]
 pub unsafe fn ee_rts_graphics_shutdown(graphics: *mut c_void) {
-    unsafe { shutdown(&mut Ffi, &mut Plat, graphics as usize) }
+    shutdown(&mut Ffi, &mut Plat, graphics as usize)
 }
 
 /// `RTSGraphics::PostResume`.
@@ -1054,7 +1005,7 @@ pub unsafe fn ee_rts_graphics_shutdown(graphics: *mut c_void) {
 /// `graphics` is the live object.
 #[cfg(not(test))]
 pub unsafe fn ee_rts_graphics_post_resume(graphics: *mut c_void) {
-    unsafe { post_resume(&mut Ffi, &mut Plat, graphics as usize) }
+    post_resume(&mut Ffi, &mut Plat, graphics as usize)
 }
 
 /// `RTSGraphics::SetSurface`.
@@ -1063,7 +1014,7 @@ pub unsafe fn ee_rts_graphics_post_resume(graphics: *mut c_void) {
 /// `graphics` is the live object.
 #[cfg(not(test))]
 pub unsafe fn ee_rts_graphics_set_surface(graphics: *mut c_void, surface: *mut c_void) {
-    unsafe { set_surface(&mut Ffi, graphics as usize, surface as usize) }
+    set_surface(&mut Ffi, graphics as usize, surface as usize)
 }
 
 #[cfg(test)]
@@ -1121,7 +1072,7 @@ mod tests {
         c.answer("surf_attached_count", &[1, 1]);
         c.answer("surf_attached", &[0x11, 0x11, 0x12]);
         c.answer("surf_type", &[0, 3]);
-        unsafe { set_surface(&mut c, 1, 0x10) };
+        set_surface(&mut c, 1, 0x10);
         let sets: Vec<_> = c.log.iter().filter(|l| l.starts_with("set_u38")).cloned().collect();
         assert_eq!(sets, ["set_u38(1, 16)", "set_u38(1, 17)"]);
     }
@@ -1132,13 +1083,11 @@ mod tests {
         let mut c = fake(&mut f);
         c.answer("ui_manager", &[0x60]);
         c.answer("ui_current_form", &[0x61]);
-        unsafe {
-            handle_message(&mut c, 1, 0x403, 0, 0);
-            handle_message(&mut c, 1, 0x40e, 7, 0);
-            handle_message(&mut c, 1, 0x407, 0x71, 5);
-            handle_message(&mut c, 1, 0x408, 0, 0);
-            handle_message(&mut c, 1, 0x401, 0, 0);
-        }
+        handle_message(&mut c, 1, 0x403, 0, 0);
+        handle_message(&mut c, 1, 0x40e, 7, 0);
+        handle_message(&mut c, 1, 0x407, 0x71, 5);
+        handle_message(&mut c, 1, 0x408, 0, 0);
+        handle_message(&mut c, 1, 0x401, 0, 0);
         assert!(!f.mIsPaused);
         assert!(f.mShowOverdraw);
         assert_eq!(f.mScreen, 5);
@@ -1154,7 +1103,7 @@ mod tests {
         let mut f = record();
         let mut c = fake(&mut f);
         c.answer("u38", &[0x81]);
-        unsafe { render(&mut c, 1, true, true) };
+        render(&mut c, 1, true, true);
         let order: Vec<&str> = c
             .log
             .iter()
@@ -1189,7 +1138,7 @@ mod tests {
         // a lost surface: restored, nothing drawn
         let mut c = fake(&mut f);
         c.answer("raster_begin", &[9]);
-        unsafe { render(&mut c, 1, true, true) };
+        render(&mut c, 1, true, true);
         assert_eq!(c.count("restore_surfaces"), 1);
         assert_eq!(c.count("mouse_draw"), 0);
     }
@@ -1200,7 +1149,7 @@ mod tests {
         let mut c = fake(&mut f);
         c.answer("objects_size", &[2, 2, 2]);
         c.answer("object_at", &[5, 6]);
-        unsafe { objects_pass(&mut c, 1, 2) };
+        objects_pass(&mut c, 1, 2);
         let calls = c.calls();
         assert!(calls.starts_with("fields(1)\nrasterizer(1)\nraster_alpha_ref_zero(112, 2)"));
         assert!(calls.contains("object_pass(5, 2)") && calls.contains("object_pass(6, 2)"));

@@ -5,12 +5,12 @@ use std::sync::Mutex;
 /// The media are one set of statics: one test at a time.
 static LOCK: Mutex<()> = Mutex::new(());
 
-extern "C" fn no_effects(context: *mut c_void) {
+fn no_effects(context: *mut c_void) {
     // SAFETY: the tests pass a Vec<String>
     unsafe { (*(context as *mut Vec<String>)).push("effects".into()) }
 }
 
-fn unit() -> EeGfxRenderUnit {
+fn unit() -> EeGfxRenderUnit<'static> {
     let mut t = GeTransformation::IDENTITY;
     t.m[0][3] = 10.0;
     t.m[1][3] = 20.0;
@@ -31,18 +31,14 @@ fn unit() -> EeGfxRenderUnit {
         model2: std::ptr::null_mut(),
         texture2: std::ptr::null_mut(),
         drawn2: false,
-        health_bars: std::ptr::null(),
-        health_bar_count: 0,
-        turret_angles: std::ptr::null(),
-        turret_models: std::ptr::null(),
-        turret_count: 0,
-        orbital_angles: std::ptr::null(),
-        orbital_models: std::ptr::null(),
-        orbital_count: 0,
-        wheel_angles: std::ptr::null(),
-        wheel_models: std::ptr::null(),
-        wheel_count: 0,
-        name: std::ptr::null(),
+        health_bars: &[],
+        turret_angles: &[],
+        turret_models: &[],
+        orbital_angles: &[],
+        orbital_models: &[],
+        wheel_angles: &[],
+        wheel_models: &[],
+        name: &[],
         scale: 1.5,
         selection_size: 1.0,
         opacity: 1.0,
@@ -66,20 +62,20 @@ fn unit() -> EeGfxRenderUnit {
     }
 }
 
-struct Frame {
+struct Frame<'a> {
     vp: GeViewport,
-    units: Vec<EeGfxRenderUnit>,
+    units: Vec<EeGfxRenderUnit<'a>>,
     units0: Vec<u32>,
     selected: Vec<u32>,
     log: Vec<String>,
 }
 
-impl Frame {
-    fn new(units: Vec<EeGfxRenderUnit>) -> Frame {
+impl<'a> Frame<'a> {
+    fn new(units: Vec<EeGfxRenderUnit<'a>>) -> Frame<'a> {
         let all = (0..units.len() as u32).collect::<Vec<_>>();
         Frame { vp: GeViewport::default(), units, units0: all.clone(), selected: all, log: Vec::new() }
     }
-    fn scene(&mut self) -> EeGfxUnitsScene {
+    fn scene(&mut self) -> EeGfxUnitsScene<'_> {
         EeGfxUnitsScene {
             context: &mut self.log as *mut Vec<String> as *mut c_void,
             viewport: &self.vp,
@@ -94,28 +90,19 @@ impl Frame {
             camera_yaw: 0.0,
             window_width: 1024,
             window_height: 768,
-            units: self.units.as_ptr(),
-            unit_count: self.units.len(),
-            objects: std::ptr::null(),
-            object_count: 0,
-            units0: self.units0.as_ptr(),
-            units0_count: self.units0.len(),
-            units1: std::ptr::null(),
-            units1_count: 0,
-            selected_units: self.selected.as_ptr(),
-            selected_unit_count: self.selected.len(),
-            objects0: std::ptr::null(),
-            objects0_count: 0,
-            objects1: std::ptr::null(),
-            objects1_count: 0,
-            selected_objects: std::ptr::null(),
-            selected_object_count: 0,
+            units: &self.units,
+            objects: &[],
+            units0: &self.units0,
+            units1: &[],
+            selected_units: &self.selected,
+            objects0: &[],
+            objects1: &[],
+            selected_objects: &[],
             selected_unit: -1,
             selected_object: -1,
-            ghosts: std::ptr::null(),
-            ghost_count: 0,
+            ghosts: &[],
             debug_unit: -1,
-            debug_text: std::ptr::null(),
+            debug_text: &[],
             draw_effects: no_effects,
         }
     }
@@ -149,8 +136,7 @@ fn air_units_get_the_small_ring_and_ground_units_one_by_size() {
     big.selection_size = 2.0;
     let mut f = Frame::new(vec![air, big]);
     let s = f.scene();
-    // SAFETY: the frame's arrays live
-    let l = unsafe { s.lists() };
+    let l = s.lists();
     let mut x = LogRaster::default();
     draw_selection_rings(&mut x, &l);
     assert_eq!(x.calls.iter().filter(|c| c.starts_with("scale")).cloned().collect::<Vec<_>>(), ["scale 1"]);
@@ -170,8 +156,7 @@ fn the_area_effect_ring_colours_one_segment_per_strength_point() {
     u.area_effect_strength = 3;
     let mut f = Frame::new(vec![u, unit()]);
     let s = f.scene();
-    // SAFETY: the frame's arrays live
-    let l = unsafe { s.lists() };
+    let l = s.lists();
     x.calls.clear();
     draw_rings(&mut x, &l, 0.0);
     assert!(x.calls.contains(&format!("store {} 21 0", get(RING_MODEL) as usize)));
@@ -188,10 +173,9 @@ fn a_unit_model_takes_its_detail_opacity_and_second_model() {
     u.second_full_opacity = true;
     u.opacity = 0.5;
     let angles = [0.25_f32];
-    let models = [0x60 as EeGfxModel];
-    u.wheel_angles = angles.as_ptr();
-    u.wheel_models = models.as_ptr();
-    u.wheel_count = 1;
+    let models = [0x60usize];
+    u.wheel_angles = &angles;
+    u.wheel_models = &models;
     let mut f = Frame::new(vec![u]);
     let mut s = f.scene();
     s.model_detail = 1;
@@ -229,8 +213,7 @@ fn a_tinted_unit_is_drawn_in_its_fog_band_and_the_fog_put_back() {
     u.tinted = true;
     let mut f = Frame::new(vec![u]);
     let s = f.scene();
-    // SAFETY: the frame's arrays live
-    let l = unsafe { s.lists() };
+    let l = s.lists();
     let mut x = LogRaster { fog: 7, can_modulate: false, ..LogRaster::default() };
     x.fog_attributes.kind = 3;
     draw_unit_models(&mut x, &s, &l, l.units0);
@@ -254,21 +237,21 @@ fn the_scene_skips_the_rings_and_bars_in_cinematics() {
 
 #[test]
 fn labels_are_a_blank_led_command_name_or_the_debug_label() {
-    let named = b" Name\0";
-    let plain = b"Name\0";
-    let debug = b"Debug\0";
+    let named = b" Name";
+    let plain = b"Name";
+    let debug = b"Debug";
     let mut a = unit();
     a.command_type = 1;
-    a.name = named.as_ptr();
+    a.name = named;
     let mut b = unit();
     b.command_type = 1;
-    b.name = plain.as_ptr();
+    b.name = plain;
     let mut d = unit();
     d.player_color = c(0.25, 0.0, 0.0);
     let mut f = Frame::new(vec![a, b, d, unit()]);
     let mut s = f.scene();
     s.debug_unit = 2;
-    s.debug_text = debug.as_ptr();
+    s.debug_text = debug;
     let mut x = LogRaster::default();
     draw_labels(&mut x, &s);
     let labels: Vec<_> = x.calls.iter().map(|c| c.split(' ').nth(1).unwrap_or("").to_string()).collect();

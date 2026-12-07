@@ -19,17 +19,18 @@
 //! order the binding built them in, which the port must keep.
 #![allow(clippy::missing_safety_doc)] // each function's contract is its doc's "Safety:"
 
-use std::ffi::{c_char, c_int, CStr};
+use std::ffi::{CStr, CString};
 use std::fmt::Write as _;
-use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::Mutex;
 
 use crate::ai::lua_api::*;
 
-/// The output the C++ registers (`ESDebugOut("%s", text)`).
-pub type EeAiBindingTraceOut = unsafe extern "C" fn(text: *const c_char);
+/// The output callback (`ESDebugOut("%s", text)`).
+pub type EeAiBindingTraceOut = fn(&CStr);
 
 static MODE: AtomicI32 = AtomicI32::new(-1);
-static OUT: AtomicUsize = AtomicUsize::new(0);
+static OUT: Mutex<Option<EeAiBindingTraceOut>> = Mutex::new(None);
 
 /// 0 off, 1 hashes, 2 hashes and text (`EE_AI_BINDING_TRACE`, read once).
 pub fn mode() -> i32 {
@@ -53,7 +54,7 @@ pub fn ee_ai_binding_trace_on() -> bool {
 
 /// Registers the trace's output.
 pub fn ee_ai_binding_trace_set_out(out: EeAiBindingTraceOut) {
-    OUT.store(out as usize, Ordering::Relaxed);
+    *OUT.lock().unwrap_or_else(|e| e.into_inner()) = Some(out);
 }
 
 /// FNV-1a 64.
@@ -67,18 +68,16 @@ pub fn fnv64(bytes: &[u8]) -> u64 {
 }
 
 fn emit(line: &str) {
-    let out = OUT.load(Ordering::Relaxed);
-    let mut text = Vec::with_capacity(line.len() + 2);
-    text.extend_from_slice(line.as_bytes());
-    text.extend_from_slice(b"\n\0");
-    if out == 0 {
+    let out = *OUT.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(f) = out else {
         eprintln!("{line}");
         return;
-    }
-    // SAFETY: the registered function takes a NUL-terminated text
-    unsafe {
-        let f: EeAiBindingTraceOut = std::mem::transmute::<usize, EeAiBindingTraceOut>(out);
-        f(text.as_ptr().cast::<c_char>());
+    };
+    let mut text = Vec::with_capacity(line.len() + 1);
+    text.extend_from_slice(line.as_bytes());
+    text.push(b'\n');
+    if let Ok(c) = CString::new(text) {
+        f(&c);
     }
 }
 
@@ -98,61 +97,56 @@ fn escape(out: &mut String, bytes: &[u8]) {
 }
 
 /// The text of the value at `index` (absolute), as the module doc says.
-///
-/// # Safety
-/// `l` is a live state and `index` a valid absolute index.
-pub unsafe fn value_text(l: *mut lua_State, index: c_int, depth: u32, out: &mut String) {
-    let t = lua_type(l, index);
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn value_text(l: LuaCtx<'_>, index: i32, depth: u32, out: &mut String) {
+    let t = l.type_of(index);
     match t {
         LUA_TNIL => out.push_str("nil"),
-        LUA_TBOOLEAN => out.push_str(if lua_toboolean(l, index) != 0 { "true" } else { "false" }),
+        LUA_TBOOLEAN => out.push_str(if l.to_boolean(index) { "true" } else { "false" }),
         LUA_TNUMBER => {
-            if lua_isinteger(l, index) != 0 {
-                let _ = write!(out, "{}", lua_tointegerx(l, index, std::ptr::null_mut()));
+            if l.is_integer(index) {
+                let _ = write!(out, "{}", l.to_integer(index));
             } else {
-                let _ = write!(out, "{:?}", lua_tonumberx(l, index, std::ptr::null_mut()));
+                let _ = write!(out, "{:?}", l.to_number(index));
             }
         }
         LUA_TSTRING => {
-            let mut len = 0usize;
-            let p = lua_tolstring(l, index, &mut len);
-            let bytes = if p.is_null() { &[][..] } else { std::slice::from_raw_parts(p.cast::<u8>(), len) };
-            escape(out, bytes);
+            escape(out, l.to_bytes(index).unwrap_or(&[]));
         }
         LUA_TTABLE => {
             if depth >= 4 {
                 out.push_str("{...}");
                 return;
             }
-            if lua_checkstack(l, 12) == 0 {
+            if !l.check_stack(12) {
                 out.push_str("{?}");
                 return;
             }
             out.push('{');
             let mut first = true;
-            lua_pushnil(l);
-            while lua_next(l, index) != 0 {
+            l.push_nil();
+            while l.next(index) {
                 if !first {
                     out.push(',');
                 }
                 first = false;
-                let top = lua_gettop(l);
+                let top = l.get_top();
                 value_text(l, top - 1, depth + 1, out);
                 out.push('=');
                 value_text(l, top, depth + 1, out);
-                lua_pop(l, 1);
+                l.pop(1);
             }
             out.push('}');
         }
         _ => {
-            let name = CStr::from_ptr(lua_typename(l, t));
-            out.push_str(&name.to_string_lossy());
+            out.push_str(&l.type_name(t).to_string_lossy());
         }
     }
 }
 
 /// The text of the stack slots `first..=last` (absolute), comma separated.
-unsafe fn slots_text(l: *mut lua_State, first: c_int, last: c_int) -> String {
+#[cfg_attr(test, allow(dead_code))]
+fn slots_text(l: LuaCtx<'_>, first: i32, last: i32) -> String {
     let mut s = String::new();
     for i in first..=last {
         if i > first {
@@ -163,6 +157,7 @@ unsafe fn slots_text(l: *mut lua_State, first: c_int, last: c_int) -> String {
     s
 }
 
+#[cfg_attr(test, allow(dead_code))]
 fn line(head: &str, text: &str) -> String {
     let mut s = format!("{head}{:016x}", fnv64(text.as_bytes()));
     if mode() >= 2 {
@@ -173,63 +168,39 @@ fn line(head: &str, text: &str) -> String {
 }
 
 /// A binding's call begins: its arguments are the stack.
-///
-/// # Safety
-/// `state` is the binding's live state; `name` NUL-terminated.
-pub unsafe extern "C-unwind" fn ee_ai_binding_trace_enter(state: *mut std::ffi::c_void, name: *const c_char) {
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn trace_enter(l: LuaCtx<'_>, name: &CStr) {
     if mode() == 0 {
         return;
     }
-    let l = state.cast::<lua_State>();
-    let text = slots_text(l, 1, lua_gettop(l));
-    let name = CStr::from_ptr(name).to_string_lossy();
+    let text = slots_text(l, 1, l.get_top());
+    let name = name.to_string_lossy();
     emit(&line(&format!("EE-AIB > {name} a="), &text));
 }
 
 /// A binding returned `results` values (the stack's top ones).
-///
-/// # Safety
-/// As [`ee_ai_binding_trace_enter`].
-pub unsafe extern "C-unwind" fn ee_ai_binding_trace_leave(
-    state: *mut std::ffi::c_void,
-    name: *const c_char,
-    results: c_int,
-) {
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn trace_leave(l: LuaCtx<'_>, name: &CStr, results: i32) {
     if mode() == 0 {
         return;
     }
-    let l = state.cast::<lua_State>();
-    let top = lua_gettop(l);
+    let top = l.get_top();
     let text = slots_text(l, top - results + 1, top);
-    let name = CStr::from_ptr(name).to_string_lossy();
+    let name = name.to_string_lossy();
     emit(&line(&format!("EE-AIB < {name} n={results} r="), &text));
 }
 
 /// A strategy step's view and orders (their `EECPLuaValue` texts).
-///
-/// # Safety
-/// The texts are `len` bytes each (or null with 0).
-pub unsafe fn ee_ai_binding_trace_step(
-    player: i64,
-    what: *const c_char,
-    view: *const u8,
-    view_len: usize,
-    orders: *const u8,
-    orders_len: usize,
-) {
+pub fn trace_step(player: i64, what: &str, view: &[u8], orders: &[u8]) {
     if mode() == 0 {
         return;
     }
-    let bytes = |p: *const u8, n: usize| if p.is_null() { &[][..] } else { std::slice::from_raw_parts(p, n) };
-    let v = bytes(view, view_len);
-    let o = bytes(orders, orders_len);
-    let what = if what.is_null() { "step".into() } else { CStr::from_ptr(what).to_string_lossy() };
-    let mut s = format!("EE-AIB {what} p{player} v={:016x} o={:016x}", fnv64(v), fnv64(o));
+    let mut s = format!("EE-AIB {what} p{player} v={:016x} o={:016x}", fnv64(view), fnv64(orders));
     if mode() >= 2 {
         s.push(' ');
-        s.push_str(&String::from_utf8_lossy(v));
+        s.push_str(&String::from_utf8_lossy(view));
         s.push_str(" -> ");
-        s.push_str(&String::from_utf8_lossy(o));
+        s.push_str(&String::from_utf8_lossy(orders));
     }
     emit(&s);
 }

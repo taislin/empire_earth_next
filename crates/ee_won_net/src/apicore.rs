@@ -10,26 +10,39 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 
 use crate::asyncop::OpHandle;
+use crate::rc::WonObj;
 use crate::thread::{EeWonOpContainer, EeWonThread, EeWonThreadBody, EeWonTimerThread};
 
-/// The C++ calls of the core: the socket thread's (a `SocketThread*`), its deletion and the default one.
+/// The core's socket thread host (`SocketThread*` operations).
+pub trait ApiSocketHost: Send + Sync {
+    /// `new SocketThreadSimple`
+    fn new_socket(&self) -> usize;
+    /// `delete thread` (virtual)
+    fn delete(&self, thread: usize);
+    /// `SetSingleThreaded(on)`
+    fn set_single(&self, thread: usize, on: bool);
+    /// `NeedThread()`
+    fn need_thread(&self, thread: usize) -> bool;
+    /// `Start()`
+    fn start(&self, thread: usize);
+    /// `Stop(wait)`
+    fn stop(&self, thread: usize, wait: bool);
+    /// `WaitForStop()`
+    fn wait_for_stop(&self, thread: usize);
+    /// `PurgeOps()`
+    fn purge(&self, thread: usize);
+    /// `Pump(wait)`
+    fn pump(&self, thread: usize, wait: u32);
+    /// `AddSocketOp(op)`
+    fn add(&self, thread: usize, op: OpHandle);
+    /// `RemoveSocketOp(op)`
+    fn remove(&self, thread: usize, op: OpHandle);
+}
+
+/// The socket thread hooks of the core.
 #[derive(Clone, Copy)]
 pub struct EeWonApiHooks {
-    /// `new SocketThreadSimple`
-    pub socket_new: Option<unsafe extern "C" fn() -> *mut c_void>,
-    /// `delete thread` (virtual)
-    pub socket_delete: Option<unsafe extern "C" fn(thread: *mut c_void)>,
-    /// `SetSingleThreaded(on)`, `NeedThread()`, `Start()`, `Stop(wait)`, `WaitForStop()`, `PurgeOps()`
-    pub socket_set_single: Option<unsafe extern "C" fn(thread: *mut c_void, on: bool)>,
-    pub socket_need_thread: Option<unsafe extern "C" fn(thread: *mut c_void) -> bool>,
-    pub socket_start: Option<unsafe extern "C" fn(thread: *mut c_void)>,
-    pub socket_stop: Option<unsafe extern "C" fn(thread: *mut c_void, wait: bool)>,
-    pub socket_wait_for_stop: Option<unsafe extern "C" fn(thread: *mut c_void)>,
-    pub socket_purge: Option<unsafe extern "C" fn(thread: *mut c_void)>,
-    /// `Pump(wait)`, `AddSocketOp(op)`, `RemoveSocketOp(op)` (an op as its `SocketOp*`)
-    pub socket_pump: Option<unsafe extern "C" fn(thread: *mut c_void, wait: u32)>,
-    pub socket_add: Option<unsafe extern "C" fn(thread: *mut c_void, op: *mut c_void)>,
-    pub socket_remove: Option<unsafe extern "C" fn(thread: *mut c_void, op: *mut c_void)>,
+    pub host: &'static dyn ApiSocketHost,
 }
 
 /// The library's one core (`WONAPICore::mInstance`).
@@ -40,7 +53,7 @@ static WROTE_VERSION: AtomicBool = AtomicBool::new(false);
 /// The core (`WONAPICore`'s members).
 /// Drop order matches the original destructor: the pump thread, the timer, the container.
 pub struct EeWonApiCore {
-    cpp: *mut c_void,
+    cpp: WonObj,
     hooks: &'static EeWonApiHooks,
     pump: Option<Box<EeWonThread>>,
     timer: Box<EeWonTimerThread>,
@@ -52,18 +65,9 @@ pub struct EeWonApiCore {
     version: Vec<u8>,
 }
 
-// SAFETY: the raw pointers are the core's own objects (thread-safe Rust objects) and a C++ object the C++ owns
-unsafe impl Send for EeWonApiCore {}
-
 impl EeWonApiCore {
-    fn socket(&self) -> *mut c_void {
-        self.socket.load(Ordering::Acquire) as *mut c_void
-    }
-    fn sock(&self, f: Option<unsafe extern "C" fn(*mut c_void)>) {
-        if let Some(h) = f {
-            // SAFETY: the table's contract, the core's socket thread
-            unsafe { h(self.socket()) };
-        }
+    fn socket(&self) -> usize {
+        self.socket.load(Ordering::Acquire)
     }
     fn is_started(&self) -> bool {
         self.started.load(Ordering::Acquire)
@@ -94,20 +98,15 @@ impl EeWonApiCore {
         }
         self.started.store(true, Ordering::Release);
         self.write_version();
-        if self.socket().is_null() {
-            // SAFETY: the table's contract
-            let t = self.hooks.socket_new.map_or(null_mut(), |h| unsafe { h() });
-            self.socket.store(t as usize, Ordering::Release);
+        if self.socket() == 0 {
+            let t = self.hooks.host.new_socket();
+            self.socket.store(t, Ordering::Release);
         }
         let threads = self.threads.load(Ordering::Acquire);
-        if let Some(h) = self.hooks.socket_set_single {
-            // SAFETY: as above
-            unsafe { h(self.socket(), !threads) };
-        }
+        self.hooks.host.set_single(self.socket(), !threads);
         if threads {
-            // SAFETY: as above
-            if self.hooks.socket_need_thread.is_some_and(|h| unsafe { h(self.socket()) }) {
-                self.sock(self.hooks.socket_start);
+            if self.hooks.host.need_thread(self.socket()) {
+                self.hooks.host.start(self.socket());
             }
             // SAFETY: `self.timer` is boxed and stays at its address while it runs
             unsafe { self.timer.thread().start() };
@@ -133,17 +132,14 @@ impl EeWonApiCore {
             }
         }
         self.timer.stop(false);
-        if let Some(h) = self.hooks.socket_stop {
-            // SAFETY: the table's contract
-            unsafe { h(self.socket(), false) };
-        }
+        self.hooks.host.stop(self.socket(), false);
         if let Some(pump) = self.pump.as_deref() {
             pump.wait_for_stop();
         }
         self.timer.thread().wait_for_stop();
-        self.sock(self.hooks.socket_wait_for_stop);
+        self.hooks.host.wait_for_stop(self.socket());
         self.timer.purge();
-        self.sock(self.hooks.socket_purge);
+        self.hooks.host.purge(self.socket());
         self.container.purge();
     }
 
@@ -161,10 +157,7 @@ impl EeWonApiCore {
                 if timer_wait < wait {
                     wait = timer_wait;
                 }
-                if let Some(h) = self.hooks.socket_pump {
-                    // SAFETY: the table's contract
-                    unsafe { h(self.socket(), wait) };
-                }
+                self.hooks.host.pump(self.socket(), wait);
                 self.timer.pump();
                 self.container.pump(0, max_ops);
             }
@@ -181,7 +174,7 @@ fn instance<'a>() -> Option<&'a EeWonApiCore> {
     unsafe { INSTANCE.load(Ordering::Acquire).as_ref() }
 }
 
-unsafe extern "C" fn pump_run(core: *mut c_void) {
+unsafe fn pump_run(core: *mut c_void) {
     // SAFETY: the core outlives its pump thread (the destructor's Shutdown waits for it)
     let c = unsafe { &*(core as *const EeWonApiCore) };
     loop {
@@ -206,7 +199,7 @@ pub unsafe fn ee_won_api_new(
 ) -> *mut EeWonApiCore {
     crate::cppcore::bind(core);
     let mut c = Box::new(EeWonApiCore {
-        cpp,
+        cpp: WonObj::of(cpp),
         // SAFETY: a static table
         hooks: unsafe { &*hooks },
         pump: None,
@@ -240,12 +233,9 @@ pub unsafe fn ee_won_api_free(c: *mut EeWonApiCore) {
     // SAFETY: the caller's contract
     let core = unsafe { &*c };
     core.shutdown();
-    let s = core.socket.swap(0, Ordering::AcqRel) as *mut c_void;
-    if !s.is_null() {
-        if let Some(h) = core.hooks.socket_delete {
-            // SAFETY: the table's contract
-            unsafe { h(s) };
-        }
+    let s = core.socket.swap(0, Ordering::AcqRel);
+    if s != 0 {
+        core.hooks.host.delete(s);
     }
     crate::ffi_net::ee_won_socket_stop();
     let _ = INSTANCE.compare_exchange(c, null_mut(), Ordering::AcqRel, Ordering::Acquire);
@@ -278,11 +268,8 @@ pub unsafe fn ee_won_api_shutdown(c: *const EeWonApiCore) {
 }
 
 /// `Pump(milliseconds, maxOps)`.
-///
-/// # Safety
-/// `c` is a live core.
-pub unsafe fn ee_won_api_pump(c: *const EeWonApiCore, milliseconds: u32, max_ops: i32) {
-    with_core(c, |x| x.pump(milliseconds, max_ops));
+pub fn ee_won_api_pump(c: &EeWonApiCore, milliseconds: u32, max_ops: i32) {
+    c.pump(milliseconds, max_ops);
 }
 
 /// The setters of `WONAPICoreEx`, each only before start-up: 0 `SetDoPumpThread`, 1 `SetDoSocketAndTimerThreads`.
@@ -298,23 +285,17 @@ pub unsafe fn ee_won_api_set(c: *const EeWonApiCore, which: i32, on: bool) {
 }
 
 /// `SetSocketThread(thread)`: before start-up the old one deleted and this one kept; after, this one deleted.
-///
-/// # Safety
-/// `c` is a live core; `thread` a `SocketThread*` it takes (or NULL).
-pub unsafe fn ee_won_api_set_socket_thread(c: *const EeWonApiCore, thread: *mut c_void) {
-    with_core(c, |x| {
-        let delete = |t: *mut c_void| {
-            if let (false, Some(h)) = (t.is_null(), x.hooks.socket_delete) {
-                // SAFETY: the table's contract
-                unsafe { h(t) };
-            }
-        };
-        if x.is_started() {
-            delete(thread);
-        } else {
-            delete(x.socket.swap(thread as usize, Ordering::AcqRel) as *mut c_void);
+pub fn ee_won_api_set_socket_thread(c: &EeWonApiCore, thread: usize) {
+    let delete = |t: usize| {
+        if t != 0 {
+            c.hooks.host.delete(t);
         }
-    });
+    };
+    if c.is_started() {
+        delete(thread);
+    } else {
+        delete(c.socket.swap(thread, Ordering::AcqRel));
+    }
 }
 
 /// `IsStarted()`: a core exists and is started.
@@ -324,14 +305,11 @@ pub fn ee_won_api_is_started() -> bool {
 
 /// `GetInstance()`: the C++ core (NULL for none).
 pub fn ee_won_api_instance() -> *mut c_void {
-    instance().map_or(null_mut(), |c| c.cpp)
+    instance().map_or(null_mut(), |c| c.cpp.ptr())
 }
 
 /// `QueueOp(op)`: started, into the queue; not started, only a finished op; no core, nothing.
-///
-/// # Safety
-/// `op` is a live `AsyncOp*` (as its `RefCount*`).
-pub unsafe extern "C" fn ee_won_api_queue_op(op: *mut c_void) {
+pub fn ee_won_api_queue_op(op: *mut c_void) {
     let Some(c) = instance() else { return };
     if c.is_started() || crate::cppcore::op(op).is_some_and(|o| o.status() != crate::status::WS_PENDING) {
         c.container.queue(op as OpHandle);
@@ -339,10 +317,7 @@ pub unsafe extern "C" fn ee_won_api_queue_op(op: *mut c_void) {
 }
 
 /// `AddTimerOp(op, timeout)`: started, to the timer thread (a reference held while it waits); else killed.
-///
-/// # Safety
-/// As `ee_won_api_queue_op`.
-pub unsafe extern "C" fn ee_won_api_add_timer_op(op: *mut c_void, timeout: u32) {
+pub fn ee_won_api_add_timer_op(op: *mut c_void, timeout: u32) {
     match instance().filter(|c| c.is_started()) {
         Some(c) => {
             crate::cppcore::ref_add(op);
@@ -359,10 +334,7 @@ pub unsafe extern "C" fn ee_won_api_add_timer_op(op: *mut c_void, timeout: u32) 
 }
 
 /// `RemoveTimerOp(op)`: started, taken back from the timer thread (its reference given back).
-///
-/// # Safety
-/// As `ee_won_api_queue_op`.
-pub unsafe extern "C" fn ee_won_api_remove_timer_op(op: *mut c_void) {
+pub fn ee_won_api_remove_timer_op(op: *mut c_void) {
     if let Some(c) = instance().filter(|c| c.is_started()) {
         if c.timer.remove(op as OpHandle) {
             crate::cppcore::ref_release(op);
@@ -372,15 +344,13 @@ pub unsafe extern "C" fn ee_won_api_remove_timer_op(op: *mut c_void) {
 
 /// `AddToSocketThread(op)` / `RemoveFromSocketThread(op)` (`add`): started, to (from) the socket thread; an op added
 /// to no started core is killed. `op` is the `SocketOp*`.
-///
-/// # Safety
-/// As `ee_won_api_queue_op`.
-pub unsafe fn ee_won_api_socket_op(op: *mut c_void, add: bool) {
+pub fn ee_won_api_socket_op(op: *mut c_void, add: bool) {
     match instance().filter(|c| c.is_started()) {
         Some(c) => {
-            if let Some(h) = if add { c.hooks.socket_add } else { c.hooks.socket_remove } {
-                // SAFETY: the table's contract
-                unsafe { h(c.socket(), op) };
+            if add {
+                c.hooks.host.add(c.socket(), op as OpHandle);
+            } else {
+                c.hooks.host.remove(c.socket(), op as OpHandle);
             }
         }
         None if add => {

@@ -613,8 +613,8 @@ pub fn help_string(host: &mut impl ButtonHost) -> bool {
             out.extend_from_slice(format!(" {price} ").as_bytes());
             out.extend_from_slice(&cost);
         } else {
-            out = h.string(command_panel::command_help_string(button as u32) as i64);
-            if command_panel::command_help_priest(button as u32)
+            out = h.string(command_panel::command_help_string(button) as i64);
+            if command_panel::command_help_priest(button)
                 && h.a(EE_SCREENS_SB_OP_GROUP_COUNT, 0) > 0
                 && h.a(EE_SCREENS_SB_OP_UNIT_PRIEST, 0) != 0
             {

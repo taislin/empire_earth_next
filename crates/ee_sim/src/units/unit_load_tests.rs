@@ -162,11 +162,9 @@ fn a_load_reads_back_what_the_save_wrote() {
     let mut r2 = EeUnitsRtsUnitFields { mIsEditorSelected: true, ..Default::default() };
     let mut u2 = EeUnitsUnitFields::default();
     let mut c2 = EeUnitsComplexUnitFields::default();
-    // SAFETY: live records
-    let base = unsafe { unit_load(&mut f, &mut r2, &mut u2) };
+    let base = unit_load(&mut f, &mut r2, &mut u2);
     assert_eq!(base, 0);
-    // SAFETY: a live record
-    assert_eq!(unsafe { complex_load_rest(&mut f, &mut c2, &NOW, base) }, 0);
+    assert_eq!(complex_load_rest(&mut f, &mut c2, &NOW, base), 0);
     assert_eq!(r2, EeUnitsRtsUnitFields { mIsEditorSelected: false, ..rts });
     assert_eq!((u2.mResourceType, u2.mResourceAmount), (2, 300));
     // the fractions' bits wait in the longs for FinishLoad: 50 / 100, 25 / 100, 50 / 100; a zero flight time 0
@@ -205,10 +203,8 @@ fn a_failed_read_goes_on_at_the_original_labels() {
     let mut r2 = EeUnitsRtsUnitFields::default();
     let mut u2 = EeUnitsUnitFields::default();
     let mut c2 = EeUnitsComplexUnitFields::default();
-    // SAFETY: live records
-    let base = unsafe { unit_load(&mut f, &mut r2, &mut u2) };
-    // SAFETY: a live record
-    unsafe { complex_load_rest(&mut f, &mut c2, &NOW, base) };
+    let base = unit_load(&mut f, &mut r2, &mut u2);
+    complex_load_rest(&mut f, &mut c2, &NOW, base);
     let reads: Vec<usize> = f
         .log
         .iter()
@@ -225,8 +221,7 @@ fn a_failed_read_goes_on_at_the_original_labels() {
     let mut f = File::default();
     let mut c3 = EeUnitsComplexUnitFields { mIsSpecialAttack: true, mSight: 2.0, ..Default::default() };
     let old = EeUnitsUnitSaveIn { major: 0, minor: 0xe0, ..Default::default() };
-    // SAFETY: a live record
-    assert_eq!(unsafe { complex_load_rest(&mut f, &mut c3, &old, 7) }, 7);
+    assert_eq!(complex_load_rest(&mut f, &mut c3, &old, 7), 7);
     assert!(f.log.is_empty());
     assert!(!c3.mIsSpecialAttack && c3.mSight == 0.0 && c3.mPlanetID == 0);
 }
@@ -240,8 +235,7 @@ fn old_saves_take_their_eras_reads() {
         f.data.push_back((1, 0, 1));
     }
     let mut c = EeUnitsComplexUnitFields { mOpacity: 0.5, mFormationRank: 9, ..Default::default() };
-    // SAFETY: a live record
-    assert_eq!(unsafe { complex_load_rest(&mut f, &mut c, &old, 0) }, 0);
+    assert_eq!(complex_load_rest(&mut f, &mut c, &old, 0), 0);
     assert_eq!(c.mOpacity, 0.5);
     assert_eq!(c.mFormationRank, 9);
     assert!(!c.mIsCloaked && !c.mIsFoundation);
@@ -249,17 +243,13 @@ fn old_saves_take_their_eras_reads() {
     // the RTS part up to 0.6 reads the same order as later (only its save differs)
     let mut f = saved(&EeUnitsUnitSaveIn { major: 0, minor: 0x118, ..Default::default() });
     let mut r = EeUnitsRtsUnitFields::default();
-    // SAFETY: a live record
-    assert_eq!(unsafe { rts_load(&mut f, &mut r) }, 0);
+    assert_eq!(rts_load(&mut f, &mut r), 0);
     assert_eq!((r.mTileX, r.mTileY, r.mUnitID), (40, 41, 0x0300_0102));
 }
 
 /// a fraction's bits as a load leaves them in a `long` (its first four bytes)
 fn held(fraction: f32) -> i32 {
-    let mut v: i32 = 0;
-    // SAFETY: a long has at least four bytes (little-endian)
-    unsafe { std::ptr::write_unaligned(std::ptr::addr_of_mut!(v).cast::<u32>(), fraction.to_bits()) };
-    v
+    fraction.to_bits() as i32
 }
 
 #[test]

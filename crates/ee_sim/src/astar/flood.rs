@@ -18,7 +18,6 @@ use crate::astar::storage::{AStarRect, GridKind, List, Storage, StorageKind};
 use std::ptr;
 
 /// Which goal a fill has.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeAStarFloodKind {
     /// `EEAIAStarContinentGoal` (machine type 6)
@@ -35,7 +34,6 @@ pub enum EeAStarFloodKind {
 
 /// The goal's members the pass reads and writes between fills: the next ids, and each kind's fill state (the one of
 /// the fill's kind is used).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeAStarFloodState {
     /// `mNextID` (continent, hill, sub sector), `mNextPathAreaID`, `mNextIndex` (choke point): 1 at the start
@@ -663,87 +661,78 @@ pub(crate) mod test_view {
     use crate::astar::area_goals::{EeAStarBlocker, EeAStarContinentInfo, EeAStarPathAreaInfo};
     use crate::astar::ffi::EeAStarViewCallbacks;
     use crate::astar::modifiers::{Skip, Unit};
+    use crate::astar::world_view::EeAStarWorldView;
     use std::ffi::c_void;
-    use std::ptr;
 
-    pub(crate) extern "C" fn no_i(_: *mut c_void, _: i32, _: i32) -> i32 {
+    pub(crate) fn no_i(_: &EeAStarWorldView, _: i32, _: i32) -> i32 {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_b(_: *mut c_void, _: i32, _: i32) -> bool {
+    pub(crate) fn no_b(_: &EeAStarWorldView, _: i32, _: i32) -> bool {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_u16(_: *mut c_void, _: i32, _: i32) -> u16 {
+    pub(crate) fn no_u16(_: &EeAStarWorldView, _: i32, _: i32) -> u16 {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_choke(_: *mut c_void, _: i32, _: *mut u32) -> bool {
+    pub(crate) fn no_choke(_: &EeAStarWorldView, _: i32) -> Option<u32> {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_ui(_: *mut c_void, _: Unit) -> i32 {
+    pub(crate) fn no_ui(_: &EeAStarWorldView, _: Unit) -> i32 {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_ub(_: *mut c_void, _: Unit) -> bool {
+    pub(crate) fn no_ub(_: &EeAStarWorldView, _: Unit) -> bool {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_ut(_: *mut c_void, _: Unit, _: i32) -> bool {
+    pub(crate) fn no_ut(_: &EeAStarWorldView, _: Unit, _: i32) -> bool {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_uxy(_: *mut c_void, _: Unit, _: i32, _: i32) -> i32 {
+    pub(crate) fn no_uxy(_: &EeAStarWorldView, _: Unit, _: i32, _: i32) -> i32 {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_pass(_: *mut c_void, _: Unit, _: i32, _: i32, _: Skip) -> bool {
+    pub(crate) fn no_pass(_: &EeAStarWorldView, _: Unit, _: i32, _: i32, _: Skip) -> bool {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_step(_: *mut c_void, _: Unit, _: bool, _: i32, _: i32) -> bool {
+    pub(crate) fn no_step(_: &EeAStarWorldView, _: Unit, _: bool, _: i32, _: i32) -> bool {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_rand(_: *mut c_void, _: f32) -> bool {
+    pub(crate) fn no_rand(_: &EeAStarWorldView, _: f32) -> bool {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_probe(_: *mut c_void, _: Unit, _: u16, _: i32, _: i32) -> bool {
+    pub(crate) fn no_probe(_: &EeAStarWorldView, _: Unit, _: u16, _: i32, _: i32) -> bool {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_enter(_: *mut c_void, _: *mut c_void, _: i32, _: i32, _: bool) -> bool {
+    pub(crate) fn no_enter(_: &EeAStarWorldView, _: *mut c_void, _: i32, _: i32, _: bool) -> bool {
         unreachable!()
     }
     #[allow(clippy::too_many_arguments)]
-    pub(crate) extern "C" fn no_cost(
-        _: *mut c_void,
-        _: *mut c_void,
-        _: i32,
-        _: i32,
-        _: i32,
-        _: i32,
-        _: i32,
-        _: i32,
-    ) -> i32 {
+    pub(crate) fn no_cost(_: &EeAStarWorldView, _: *mut c_void, _: i32, _: i32, _: i32, _: i32, _: i32, _: i32) -> i32 {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_cont(_: *mut c_void, _: i32, _: i32, _: *mut EeAStarContinentInfo) {
+    pub(crate) fn no_cont(_: &EeAStarWorldView, _: i32, _: i32) -> EeAStarContinentInfo {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_area_at(_: *mut c_void, _: i32, _: i32, _: *mut EeAStarPathAreaInfo) {
+    pub(crate) fn no_area_at(_: &EeAStarWorldView, _: i32, _: i32) -> EeAStarPathAreaInfo {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_area(_: *mut c_void, _: u16, _: *mut EeAStarPathAreaInfo) {
+    pub(crate) fn no_area(_: &EeAStarWorldView, _: u16) -> EeAStarPathAreaInfo {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_stored(_: *mut c_void, _: *const c_void, _: i32, _: i32) -> u16 {
+    pub(crate) fn no_stored(_: &EeAStarWorldView, _: *const c_void, _: i32, _: i32) -> u16 {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_blocker(_: *mut c_void, _: i32, _: i32, _: *mut EeAStarBlocker) {
+    pub(crate) fn no_blocker(_: &EeAStarWorldView, _: i32, _: i32) -> EeAStarBlocker {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_owner(_: *mut c_void, _: i32, _: i32, _: i32) -> i32 {
+    pub(crate) fn no_owner(_: &EeAStarWorldView, _: i32, _: i32, _: i32) -> i32 {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_wall(_: *mut c_void, _: i32, _: i32, _: i32) -> bool {
+    pub(crate) fn no_wall(_: &EeAStarWorldView, _: i32, _: i32, _: i32) -> bool {
         unreachable!()
     }
 
     /// A view whose every query panics; the tests set the ones their search asks.
     pub(crate) fn callbacks() -> EeAStarViewCallbacks {
         EeAStarViewCallbacks {
-            ctx: ptr::null_mut(),
+            view: EeAStarWorldView::default(),
             has_tile: no_b,
             terrain: no_i,
             is_edge: no_b,
@@ -793,8 +782,8 @@ pub(crate) mod test_view {
 mod tests {
     use super::*;
     use crate::astar::goals::View;
+    use crate::astar::world_view::EeAStarWorldView;
     use std::cell::RefCell;
-    use std::ffi::c_void;
 
     /// A square map of rows of terrain digits ('0' land, '1' deep water, '9' cliff).
     struct Map {
@@ -835,13 +824,13 @@ mod tests {
         static MAP: RefCell<Option<Map>> = const { RefCell::new(None) };
     }
 
-    extern "C" fn has_tile(_: *mut c_void, x: i32, y: i32) -> bool {
+    fn has_tile(_: &EeAStarWorldView, x: i32, y: i32) -> bool {
         MAP.with(|m| m.borrow_mut().as_mut().unwrap().has_tile(x, y))
     }
-    extern "C" fn terrain(_: *mut c_void, x: i32, y: i32) -> i32 {
+    fn terrain(_: &EeAStarWorldView, x: i32, y: i32) -> i32 {
         MAP.with(|m| m.borrow().as_ref().unwrap().terrain_at(x, y))
     }
-    extern "C" fn is_edge(_: *mut c_void, _x: i32, _y: i32) -> bool {
+    fn is_edge(_: &EeAStarWorldView, _x: i32, _y: i32) -> bool {
         false
     }
 

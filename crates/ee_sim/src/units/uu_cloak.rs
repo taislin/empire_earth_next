@@ -468,7 +468,7 @@ pub mod game {
         fn ck(&mut self, op: i32, a: u64, c: i64, d: i64, f: &mut [f32; 4]) -> i64 {
             // SAFETY: the body runs inside the C++ function that handed over its live objects (the plain record
             // reads and stores first: cu_view.rs; the world calls are the sight host's, EEComplexUnit.cpp)
-            unsafe {
+            {
                 match op {
                     EE_UNITS_CK_CREATE_CLOAK => {
                         // the handle the effect manager writes is the kept one (in f[0]'s bytes)
@@ -501,13 +501,11 @@ pub mod game {
                     }
                     // `EECanPlace(player a, kUnitTypeSpaceDock, &the point f, c, d, 0, 0)` (uu_adapt.rs)
                     EE_UNITS_CK_CAN_PLACE_DOCK => {
-                        return i64::from(crate::units::uu_adapt::ee_units_uu_can_place_at(
+                        return i64::from(crate::units::uu_adapt::can_place_at(
                             crate::units::host_fwd::free_camera() != 0,
-                            a,
-                            crate::unit_ids::EEUnitTypeID::kUnitTypeSpaceDock as i32,
-                            f.as_ptr().cast(),
-                            c as i32,
-                            d as i32,
+                            (a, crate::unit_ids::EEUnitTypeID::kUnitTypeSpaceDock as i32),
+                            [f[0], f[1], f[2]],
+                            [c as i32, d as i32],
                             false,
                             0,
                         ))
@@ -536,7 +534,7 @@ pub mod game {
     ///
     /// # Safety
     /// The objects are live game objects.
-    pub unsafe fn ee_units_ck_body(what: i32, a: u64, b: u64, c: i64, d: i64) -> i64 {
+    pub fn ee_units_ck_body(what: i32, a: u64, b: u64, c: i64, d: i64) -> i64 {
         run(&mut Game, what, a, b, c, d)
     }
 }

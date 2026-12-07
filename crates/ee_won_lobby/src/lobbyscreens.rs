@@ -8,10 +8,6 @@
 use std::ffi::c_void;
 use std::sync::Mutex;
 
-/// The host: `(container, op, a, b) -> result`.
-pub type EeWonLobbyScreensHostFn =
-    Option<unsafe extern "C" fn(container: *mut c_void, op: EeWonLobbyScreensOp, a: isize, b: isize) -> isize>;
-
 /// The host's ops: each one C++ statement.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,26 +149,6 @@ fn call(c: usize, call: C, a: isize, op: &dyn Fn(Op, isize, isize) -> isize) -> 
     }
 }
 
-/// One of the container `container`'s calls over the host `host`.
-///
-/// # Safety
-/// `host` answers the ops for `container` (a live LobbyContainer).
-pub unsafe fn ee_won_lobbyscreens_call(
-    container: *mut c_void,
-    host: EeWonLobbyScreensHostFn,
-    which: EeWonLobbyScreensCall,
-    a: isize,
-) -> isize {
-    let op = |o: Op, x: isize, y: isize| match host {
-        // a screen's release in the game (ee_won_net rc.rs, R6 WON lobby and network round 44)
-        _ if ee_won_gui::compobj::is_game() && crate::hostops::screens_ref(o, x).is_some() => 0,
-        // SAFETY: the contract
-        Some(f) => unsafe { f(container, o, x, y) },
-        None => 0,
-    };
-    call(container as usize, which, a, &op)
-}
-
 /// The game's lobby container (R6 WON round 55: no C++ class): a Rust-made Container's subclass object, the
 /// ScreenContainer's current screen (borrowed).
 struct GameScreens {
@@ -270,7 +246,7 @@ unsafe fn screens_sub_free(c: isize, obj: isize) {
 
 /// `new LobbyContainer` in the game: a Rust-made Container with its current screen and its layer. No reference to
 /// it yet.
-pub fn ee_won_lobbyscreens_make() -> *mut c_void {
+pub(crate) fn ee_won_lobbyscreens_make() -> *mut c_void {
     let c = ee_won_gui::compmade::ee_won_comp_made_new(ee_won_gui::compmade::EeWonMadeClass::Container, 0);
     let g = Box::into_raw(Box::new(GameScreens { cur: std::cell::Cell::new(std::ptr::null_mut()) }));
     ee_won_gui::compmade::set_sub(c as isize, g as isize, screens_sub_free);
@@ -279,7 +255,7 @@ pub fn ee_won_lobbyscreens_make() -> *mut c_void {
 }
 
 /// One of the game's lobby container's calls (`container` one `ee_won_lobbyscreens_make` made; 0 for any other).
-pub fn ee_won_lobbyscreens_game_call(container: *mut c_void, which: EeWonLobbyScreensCall, a: isize) -> isize {
+pub(crate) fn ee_won_lobbyscreens_game_call(container: *mut c_void, which: EeWonLobbyScreensCall, a: isize) -> isize {
     let g = ee_won_gui::compmade::sub_of(container as isize, screens_sub_free) as *const GameScreens;
     // SAFETY: the container's live object
     match unsafe { g.as_ref() } {

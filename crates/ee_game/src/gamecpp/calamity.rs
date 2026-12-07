@@ -158,7 +158,7 @@ fn effect_handle<'a>(c: P) -> &'a mut u32 {
 }
 
 fn complex(u: P) -> P {
-    crate::gamecpp::records::un(u).mComplexUnit as P
+    crate::gamecpp::records::complex_of(u)
 }
 
 fn unit_player(u: P) -> P {
@@ -166,7 +166,7 @@ fn unit_player(u: P) -> P {
 }
 
 fn unit_class(u: P) -> P {
-    crate::gamecpp::records::un(u).mUnitClass as P
+    crate::gamecpp::records::unit_class(u)
 }
 
 fn target(c: P) -> P {
@@ -312,24 +312,21 @@ fn find_placement(kl: P, cx: P, x: u32, y: u32) -> Option<GeTransformation> {
     let mut t = GeTransformation::IDENTITY;
     let found = Ge3DPoint::default();
     let size = ucf(unit_class(cx)).mTileSize as i32;
-    // SAFETY: the unit and its class are live; the point and matrix are ours for the call
-    let ok = unsafe {
-        ee_sim::units::uu_ffi::ee_units_uu_find_placement(
-            &[found.x, found.y, found.z],
-            cx as u64,
-            0,
-            x as u32,
-            y as u32,
-            size,
-            klass(kl).mPlacementRange as i32,
-            1,
-            1,
-            0,
-            0,
-            &mut t.m,
-            0,
-        )
-    };
+    let ok = ee_sim::units::uu_ffi::ee_units_uu_find_placement(
+        [found.x, found.y, found.z],
+        cx as u64,
+        0,
+        x,
+        y,
+        size,
+        klass(kl).mPlacementRange as i32,
+        1,
+        1,
+        0,
+        0,
+        &mut t.m,
+        0,
+    );
     (ok != 0).then_some(t)
 }
 
@@ -765,7 +762,7 @@ fn teleport_to(kl: P, caster_unit: P, x: i32, y: i32) -> bool {
     let cx = complex(caster_unit);
     let Some(t) = find_placement(kl, cx, x as u32, y as u32) else { return false };
     set_transformation(cx, &t);
-    let group = crate::gamecpp::records::cx(cx).mActiveGroup as P;
+    let group = crate::gamecpp::records::cx(cx).mActiveGroup.map_or(0, ee_sim::ids::GroupId::to_raw) as P;
     if group != 0 {
         let at = position(&t);
         crate::gamecpp::gameops_direct::group_tell(group, &[pa(cx), cptr(&at)], &[]);
@@ -941,7 +938,7 @@ fn launch_meteor(kl: P, c: P) {
 /// EECCCloaking::CloakUnit 0xafd37: a living capitol that is not already casting casts cloaking on itself, its power
 /// topped up to the cost first.
 fn cloak_unit(c: P, cx: P) {
-    let goal = crate::gamecpp::records::cx(cx).mGoalState as usize;
+    let goal = crate::gamecpp::records::cx(cx).mGoalState.map_or(0, ee_sim::ids::GoalId::to_raw) as usize;
     if !(uf(cx).mHitPoints > 0)
         || (goal != 0 && (ee_sim::units::goal_obj::goal_kind_at(goal) as i64) == k::CAL_C_GOAL_CAST_CALAMITY)
     {
@@ -1282,17 +1279,14 @@ fn answer(r: &Run, call: &EeCalamityCall, out: &mut EeCalamityReply) -> bool {
                     out.flags |= 8;
                     if uf(u).mHitPoints > 0 {
                         out.flags |= 16;
-                        // SAFETY: live units
-                        unsafe {
-                            out.x = ee_sim::units::uu_ffi::ee_units_uu_distance_squared(u as u64, storm_unit as u64);
-                            out.y = ee_sim::units::uu_ffi::ee_units_uu_angle(
-                                0,
-                                u as u64,
-                                storm_unit as u64,
-                                std::ptr::null(),
-                                std::ptr::null(),
-                            );
-                        }
+                        out.x = ee_sim::units::uu_ffi::ee_units_uu_distance_squared(u as u64, storm_unit as u64);
+                        out.y = ee_sim::units::uu_ffi::ee_units_uu_angle(
+                            0,
+                            u as u64,
+                            storm_unit as u64,
+                            [0.0; 3],
+                            [0.0; 3],
+                        );
                         if player == crate::gamecpp::records::g_player(0) {
                             out.flags |= 32;
                         }
@@ -1520,7 +1514,7 @@ fn answer(r: &Run, call: &EeCalamityCall, out: &mut EeCalamityReply) -> bool {
         C::Morale => {
             capture(cap::CAL_W_MORALE, 0, 0, 0.0, 0.0);
             let t = target(c);
-            let e = crate::gamecpp::records::uc_links(unit_class(t)).mMoraleEffect as P;
+            let e = crate::gamecpp::records::uc_links(unit_class(t)).mMoraleEffect.raw();
             if e != 0 {
                 let mut handle = 0u32;
                 eff_unit(t, e, Some(&mut handle));

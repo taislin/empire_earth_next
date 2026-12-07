@@ -39,6 +39,11 @@ macro_rules! settings_fields {
 /// The form's state (the UI thread's; locked only around its own reads and writes).
 static SETTINGS: Mutex<SettingsForm> = Mutex::new(SettingsForm::new());
 
+/// Whether the settings form was opened from an active game (`SettingsForm::in_game`).
+pub(crate) fn is_in_game() -> bool {
+    SETTINGS.lock().unwrap_or_else(|e| e.into_inner()).in_game
+}
+
 /// One of the settings form's events (`EEScreenEvent::ProcessEvent`): its result; none for another form's.
 pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<i32> {
     if !is_settings_event(event) {

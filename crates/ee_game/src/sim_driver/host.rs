@@ -2,14 +2,11 @@
 //! fake game in the unit tests, and the game's own answers ([`CppGame`]: sim_host.rs and the other modules; the C++
 //! table EESim.cpp filled, its world lock, after-load dump, extensions, cancel and wonder count, is Rust's).
 
-use std::ffi::{c_void, CString};
-use std::os::raw::c_char;
-
-/// A sink for lines: `push(sink, text)` per line.
-pub type EeSimDriverPushFn = unsafe extern "C" fn(*mut c_void, *const c_char);
+#[cfg(not(test))]
+use std::ffi::c_void;
+use std::ffi::CString;
 
 /// The physics' clock and state (`gPhysics`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeSimDriverPhysics {
     /// `gPhysics != NULL`
@@ -21,7 +18,6 @@ pub struct EeSimDriverPhysics {
 }
 
 /// A flare's or a volcano's target: the player's first living building and what was done there.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeSimDriverSpot {
     pub found: bool,
@@ -32,7 +28,6 @@ pub struct EeSimDriverSpot {
 }
 
 /// The platform switches EE-SIM sets (platform/PlatSim.h).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeSimDriverSwitches {
     pub seed_set: i32,

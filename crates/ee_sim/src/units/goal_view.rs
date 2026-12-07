@@ -69,9 +69,10 @@ pub(crate) fn goal_view(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> Opti
             }
             EE_UNITS_GOAL_HOST_LINE_TO_UNIT_BLOCKED => {
                 let mut tile = BLOCK_TILE.get();
+                let mut blocker = BLOCKER.get();
                 let [x, y] = &mut tile;
-                let blocked =
-                    crate::units::uu_line::game::ee_units_lf_line_blocked(a, b, BLOCKER.with(|c| c.as_ptr()), x, y);
+                let blocked = crate::units::uu_line::game::ee_units_lf_line_blocked(a, b, &mut blocker, x, y);
+                BLOCKER.set(blocker);
                 BLOCK_TILE.set(tile);
                 return Some(i64::from(blocked != 0));
             }
@@ -107,7 +108,7 @@ pub(crate) fn goal_view(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> Opti
                 let w = WorldView::global(&t)?;
                 w.player(w.current_player_index() as usize).map_or(0, |q| q.handle() as i64)
             }
-            EE_UNITS_GOAL_HOST_X_CREATION_SOUND => u()?.stats()?.links().mCreationSound as usize as i64,
+            EE_UNITS_GOAL_HOST_X_CREATION_SOUND => u()?.stats()?.links().mCreationSound.raw() as i64,
             EE_UNITS_GOAL_HOST_X_NEXT_PART => u()?.next_part_handle() as i64,
             EE_UNITS_GOAL_HOST_X_COMPUTER_PLAYER => u()?.player()?.computer_player_handle() as i64,
             EE_UNITS_GOAL_HOST_X_GATHER_TIME => *u()?.stats()?.upgrade().fields.mGatherTimes.get(i0 as usize)? as i64,
@@ -163,8 +164,7 @@ pub(crate) fn goal_view(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> Opti
             EE_UNITS_GOAL_HOST_SET_HIT_POINTS => set_hit_points(a, long(i0)),
             EE_UNITS_GOAL_HOST_FACE_TARGET => {
                 let w = crate::units::cu_more::EE_UNITS_CUM_DO_FACE_TARGET;
-                let n = std::ptr::null_mut();
-                crate::units::cu_more::game::ee_units_cu_more(w, p(a), b as i64, 0, 0, 0.0, 0.0, 0.0, n, n);
+                crate::units::cu_more::game::ee_units_cu_more(w, a, b as i64, 0, 0, 0.0, 0.0, 0.0, None, None);
                 0
             }
             EE_UNITS_GOAL_HOST_X_PART_FINISHED => {
@@ -202,53 +202,49 @@ fn done(_: i64) -> i64 {
 /// `SetHitPoints(value)` of the unit `unit`.
 fn set_hit_points(unit: u64, value: i64) -> i64 {
     let w = crate::units::eu_body::EE_UNITS_EU_DO_SET_HIT_POINTS;
-    // SAFETY: the member's call on the live unit
-    unsafe { crate::units::eu_body::game::ee_units_eu_body(w, unit as usize as *mut c_void, value, 0, 0) };
+    crate::units::eu_body::game::run_eu(w, unit, (value, 0, 0));
     0
 }
 
 /// `ee_units_gt_host`'s plain statements (the tree gathering's: `a` a unit or a tile node, `b` a unit; EEUGRust.cpp).
 pub(crate) fn gt_view(op: i32, a: u64, b: u64, c: i64, d: i64) -> Option<i64> {
     use crate::units::uu_gather_tree::*;
-    // SAFETY: the gathering runs inside the C++ caller's hold of the world; the handles are live
-    let t = unsafe { WorldRead::begin() };
-    // SAFETY: as above
-    let u = || crate::units::rec::unit_view(&t, a);
-    Some(match op {
-        EE_UNITS_GT_RESOURCE_AMOUNT => u()?.resource_amount(),
-        EE_UNITS_GT_RESOURCE_TYPE => u()?.resource_type() as i64,
-        EE_UNITS_GT_CLEAR_RESOURCE_AMOUNT => edit_unit(a, |u| u.unit.mResourceAmount = 0)?,
-        EE_UNITS_GT_TILE_X => u()?.tile_xy().0,
-        EE_UNITS_GT_TILE_Y => u()?.tile_xy().1,
-        EE_UNITS_GT_LINE_OF_SIGHT => {
-            let u = u()?;
-            let sight: f32 = u.stats()?.upgrade().fields.mLineOfSight;
-            i64::from((sight + u.sight()).to_bits())
-        }
-        EE_UNITS_GT_PLAYER => u()?.player().map_or(0, |q| q.handle() as i64),
-        // `CanTake(b, kResourceWood)` asks the unit's own resource type
-        EE_UNITS_GT_CAN_TAKE => {
-            let kind = u()?.resource_type();
-            i64::from(kind == RESOURCE_ANY || kind == 3)
-        }
-        EE_UNITS_GT_MAP_TILE => {
-            let map = WorldView::global(&t)?.map()?;
-            map.tile(c as i32 as i64, d as i32 as i64).map_or(0, |k| k.handle() as i64)
-        }
-        EE_UNITS_GT_FIRST_NODE => crate::world::game_hooks::with_world(|w| {
-            w.map()
-                .and_then(|m| m.array_index_of_handle(a).and_then(|idx| m.tile_by_array_index(idx as usize)))
-                .map_or(0, |tl| crate::world::map::tile_cursor::first(tl) as i64)
-        }),
-        EE_UNITS_GT_NODE_UNIT => crate::world::map::tile_cursor::unit(a) as i64,
-        EE_UNITS_GT_NEXT_NODE => crate::world::map::tile_cursor::next(a) as i64,
-        EE_UNITS_GT_SET_GATHERED => {
-            // SAFETY: the member's call on the live unit
-            done(unsafe {
-                ee_units_cu_body(EE_UNITS_CU_DO_SET_GATHERED_RESOURCE, a as usize as *mut c_void, b as i64, 0, 0)
-            })
-        }
-        EE_UNITS_GT_FAMILY => u()?.class()?.family() as i64,
-        _ => return None,
+    crate::units::goal_obj::with_world_read(|t| {
+        let u = || crate::units::rec::unit_view(t, a);
+        Some(match op {
+            EE_UNITS_GT_RESOURCE_AMOUNT => u()?.resource_amount(),
+            EE_UNITS_GT_RESOURCE_TYPE => u()?.resource_type() as i64,
+            EE_UNITS_GT_CLEAR_RESOURCE_AMOUNT => edit_unit(a, |u| u.unit.mResourceAmount = 0)?,
+            EE_UNITS_GT_TILE_X => u()?.tile_xy().0,
+            EE_UNITS_GT_TILE_Y => u()?.tile_xy().1,
+            EE_UNITS_GT_LINE_OF_SIGHT => {
+                let u = u()?;
+                let sight: f32 = u.stats()?.upgrade().fields.mLineOfSight;
+                i64::from((sight + u.sight()).to_bits())
+            }
+            EE_UNITS_GT_PLAYER => u()?.player().map_or(0, |q| q.handle() as i64),
+            // `CanTake(b, kResourceWood)` asks the unit's own resource type
+            EE_UNITS_GT_CAN_TAKE => {
+                let kind = u()?.resource_type();
+                i64::from(kind == RESOURCE_ANY || kind == 3)
+            }
+            EE_UNITS_GT_MAP_TILE => {
+                let map = WorldView::global(t)?.map()?;
+                map.tile(c as i32 as i64, d as i32 as i64).map_or(0, |k| k.handle() as i64)
+            }
+            EE_UNITS_GT_FIRST_NODE => {
+                crate::units::host_fwd::with_tile(a, |tl| crate::world::map::tile_cursor::first(tl) as i64).unwrap_or(0)
+            }
+            EE_UNITS_GT_NODE_UNIT => crate::world::map::tile_cursor::unit(a) as i64,
+            EE_UNITS_GT_NEXT_NODE => crate::world::map::tile_cursor::next(a) as i64,
+            EE_UNITS_GT_SET_GATHERED => {
+                // SAFETY: the member's call on the live unit
+                done({
+                    ee_units_cu_body(EE_UNITS_CU_DO_SET_GATHERED_RESOURCE, a as usize as *mut c_void, b as i64, 0, 0)
+                })
+            }
+            EE_UNITS_GT_FAMILY => u()?.class()?.family() as i64,
+            _ => return None,
+        })
     })
 }

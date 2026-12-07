@@ -147,8 +147,8 @@ impl<H: TownSplitHost> TownHost for TownSplit<H> {
                 let p = self.player(player);
                 let town = self.town(p, index);
                 let point = self.h.body(EE_UNITS_PLAYER_BODY_HULL_POINT, p, town, io.prim.i as u32 as i64, 0);
-                io.x = (point >> 32) as i32 as i32;
-                io.y = point as i32 as i32;
+                io.x = (point >> 32) as i32;
+                io.y = point as i32;
                 0
             }
             EE_UNITS_TOWN_AREA => {
@@ -168,11 +168,11 @@ impl<H: TownSplitHost> TownHost for TownSplit<H> {
                 let mut read: u32 = 0;
                 let r = self.h.file().read_bytes(io.bytes, io.len as u32, &mut read);
                 io.prim.i = read as i64;
-                r as i32
+                r
             }
             EE_UNITS_TOWN_WRITE_BYTES => {
                 let mut written: u32 = 0;
-                self.h.file().write_bytes(io.bytes, io.len as u32, &mut written) as i32
+                self.h.file().write_bytes(io.bytes, io.len as u32, &mut written)
             }
             EE_UNITS_TOWN_MAKE => {
                 let p = self.player(player);
@@ -249,17 +249,15 @@ pub mod game {
         pub area: Vec<u8>,
     }
 
-    fn with_world_view<R: Default>(f: impl FnOnce(&crate::world::WorldView<'_>) -> R) -> R {
-        // SAFETY: town split runs on the simulation thread, which holds the world
-        let t = unsafe { crate::world::WorldRead::begin() };
-        crate::world::WorldView::global(&t).map_or_else(R::default, |w| f(&w))
+    fn world_view<R: Default>(f: impl FnOnce(&crate::world::WorldView<'_>) -> R) -> R {
+        crate::units::rec::with_read(|t| crate::world::WorldView::global(t).map_or_else(R::default, |w| f(&w)))
     }
 
     impl TownSplitHost for GameTowns {
         fn town(&mut self, op: i32, _player: u32, _index: u32, io: &mut EeUnitsTownIo) -> i32 {
             match op {
                 EE_UNITS_TOWN_PLAYERS | EE_UNITS_TOWN_X_WORLD_PLAYER => {
-                    io.prim.i = with_world_view(|w| {
+                    io.prim.i = world_view(|w| {
                         if op == EE_UNITS_TOWN_PLAYERS {
                             w.num_players() as i64
                         } else {
@@ -268,10 +266,10 @@ pub mod game {
                     });
                 }
                 EE_UNITS_TOWN_COUNTER => {
-                    io.prim.i = with_world_view(|w| w.fields().get().mTownIDCounter) as i64;
+                    io.prim.i = world_view(|w| w.fields().get().mTownIDCounter) as i64;
                 }
                 EE_UNITS_TOWN_SET_COUNTER => {
-                    with_world_view(|w| {
+                    world_view(|w| {
                         // SAFETY: gWorld's record, the towns' load on the game's thread
                         unsafe { (*w.fields().ptr().cast_mut()).mTownIDCounter = io.prim.i as i32 };
                     });
@@ -280,7 +278,7 @@ pub mod game {
                 EE_UNITS_TOWN_X_AREA_CLEAR => self.area.clear(),
                 EE_UNITS_TOWN_X_AREA_WRITE => {
                     // SAFETY: town `prim.i` (an `EETown*`, its `EEAIArea` base first) is live
-                    self.area = unsafe { crate::astar::cm_io::area_bytes(io.prim.i as u64) };
+                    self.area = crate::astar::cm_io::area_bytes(io.prim.i as u64);
                 }
                 EE_UNITS_TOWN_X_AREA_DATA => io.prim.i = self.area.as_ptr() as i64,
                 EE_UNITS_TOWN_X_AREA_SIZE => io.prim.i = self.area.len() as i64,
@@ -288,17 +286,8 @@ pub mod game {
                 EE_UNITS_TOWN_DEBUG => {
                     // `ESDebugOut("%.*s", len, bytes)` (its 1023-byte cut)
                     // SAFETY: the walk's `len` bytes at `bytes`
-                    let mut text = unsafe { std::slice::from_raw_parts(io.bytes, io.len) }.to_vec();
-                    text.truncate(1023);
-                    text.push(0);
-                    // SAFETY: a NUL-terminated text; the startup paths' live strings
-                    unsafe {
-                        ee_base::error::ee_error_debug_out(
-                            text.as_ptr().cast(),
-                            ee_base::ustring::ee_ustring_startup_path(false).cast(),
-                            ee_base::ustring::ee_ustring_startup_path(true).cast(),
-                        )
-                    };
+                    let text = unsafe { std::slice::from_raw_parts(io.bytes, io.len) };
+                    ee_base::error::debug_out(text);
                 }
                 _ => {}
             }

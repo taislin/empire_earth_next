@@ -211,14 +211,14 @@ fn direct(op: O, p: usize, a: &[i64; 6], f: &[f32; 4]) -> Option<i64> {
         // the units and their classes (the records; the class bodies' dispatch)
         O::UnitIsBuilding => {
             // EEUnitClass::IsBuilding: the class body table's row by category (ee/EEUnitKind.h EEClassBody)
-            let category = rec::uc(rec::un(p).mUnitClass as usize).mCategory;
+            let category = rec::uc(rec::unit_class(p)).mCategory;
             use ee_sim::units::cls_dispatch::{EE_UNITS_BODY_IS_BUILDING, EE_UNIT_CLASS_BODIES};
             i64::from(category < 256 && EE_UNIT_CLASS_BODIES[EE_UNITS_BODY_IS_BUILDING][category as usize] == 1)
         }
-        O::UnitType => rec::uc(rec::un(p).mUnitClass as usize).mUnitType as i32 as i64,
-        O::ComplexOnMap => i64::from(!rec::rts(p).mTileNode.is_null()),
+        O::UnitType => rec::uc(rec::unit_class(p)).mUnitType as i32 as i64,
+        O::ComplexOnMap => i64::from(rec::rts(p).mTileNode.is_some()),
         O::ComplexIsPriest => i64::from(ee_sim::units::uc_is::ee_units_uc_is(
-            rec::un(p).mUnitClass as u64,
+            rec::unit_class(p) as u64,
             ee_sim::units::uc_is::EE_UNITS_UC_IS_PRIEST,
         )),
         O::ComplexPosition => crate::gamecpp::gameops_direct::un_position(p, &[a[0]], &[]),
@@ -284,17 +284,13 @@ fn direct(op: O, p: usize, a: &[i64; 6], f: &[f32; 4]) -> Option<i64> {
                 0
             } else {
                 // SAFETY: a live complex unit
-                i64::from(
-                    unsafe { sys::ee_units_cu_body(CU_DO_GET_CHECKSUM, c as *mut c_void, a[0], 0, 0) } as i32 as u32
-                )
+                i64::from({ sys::ee_units_cu_body(CU_DO_GET_CHECKSUM, c as *mut c_void, a[0], 0, 0) } as i32 as u32)
             }
         }
         // SAFETY: a live complex unit (EEComplexUnit::GetChecksum's body)
-        O::DmComplexChecksum => {
-            i64::from(unsafe { sys::ee_units_cu_body(CU_DO_GET_CHECKSUM, cpp, a[0], 0, 0) } as i32 as u32)
-        }
+        O::DmComplexChecksum => i64::from({ sys::ee_units_cu_body(CU_DO_GET_CHECKSUM, cpp, a[0], 0, 0) } as i32 as u32),
         O::DmUnitPlayerId => {
-            let pl = rec::rts(p).mPlayer as usize;
+            let pl = rec::unit_player(p);
             if pl == 0 {
                 -1
             } else {
@@ -312,8 +308,7 @@ fn direct(op: O, p: usize, a: &[i64; 6], f: &[f32; 4]) -> Option<i64> {
         O::DmGoalOos => {
             let goal = p as *const ee_sim::units::goal_obj::EeUnitsGoalBase;
             // SAFETY: a live goal (EEUnitGoal::GetOutOfSynchChecksum's call)
-            let r =
-                unsafe { ee_sim::units::goal_obj::ee_units_goal_call(GOAL_CHECKSUM, goal, 0, 0, std::ptr::null_mut()) };
+            let r = { ee_sim::units::goal_obj::ee_units_goal_call(GOAL_CHECKSUM, goal, 0, 0, std::ptr::null_mut()) };
             i64::from(r as i32 as u32)
         }
         O::DmCalOos => i64::from(gc::calamity_objects::ee_gamecpp_calamity_checksum(cpp) as u32),
@@ -344,7 +339,7 @@ pub fn location(cx: usize) -> GeTransformation {
 fn direct_float(op: O, p: usize, a: &[i64; 6]) -> Option<f64> {
     use gc::records as rec;
     Some(match op {
-        O::ComplexAttack => f64::from(rec::stats(rec::un(p).mStats as usize).mAttack),
+        O::ComplexAttack => f64::from(rec::stats(ee_sim::ids::StatsHandle::opt_raw(rec::un(p).mStats)).mAttack),
         O::ClassAcceleration => f64::from(rec::uc(p).mAcceleration),
         O::DmCxLocX => f64::from(location(p).m[0][3]),
         O::DmCxLocY => f64::from(location(p).m[1][3]),

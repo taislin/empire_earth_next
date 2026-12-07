@@ -66,53 +66,39 @@ pub struct EeCpLists {
     pub zones: Vec<EeCpDangerZone>,
 }
 
-/// A centre by its handle.
-///
-/// # Safety
-/// `c` is a live centre's handle; no other borrow of it is live.
-#[allow(clippy::mut_from_ref)]
-pub unsafe fn center<'a>(c: u64) -> &'a mut CpCenter {
-    // SAFETY: the caller's contract
-    unsafe { &mut *std::ptr::with_exposed_provenance_mut::<CpCenter>(c as usize) }
+/// Runs `f` on the live centre identified by handle `c`.
+pub(crate) fn with_center<R>(c: u64, f: impl FnOnce(&mut CpCenter) -> R) -> R {
+    // SAFETY: `c` is a live centre handle owned by `EeCpLists`; no other borrow of it is live.
+    f(unsafe { &mut *std::ptr::with_exposed_provenance_mut::<CpCenter>(c as usize) })
 }
 
-fn with_center<R>(c: u64, f: impl FnOnce(&mut CpCenter) -> R) -> R {
-    // SAFETY: a live centre handle
-    f(unsafe { center(c) })
-}
-
-pub fn handle_of(c: &CpCenter) -> u64 {
+pub fn center_addr(c: &CpCenter) -> u64 {
     std::ptr::from_ref(c) as usize as u64
 }
 
-/// A new centre, not listed (`new EECPResourceCenter`): its handle; [`list_center`] takes it.
-pub fn new_center() -> u64 {
-    Box::into_raw(Box::<CpCenter>::default()) as usize as u64
+/// A new centre, not listed (`new EECPResourceCenter`); [`EeCpLists::list_center`] takes it.
+pub fn new_center() -> Box<CpCenter> {
+    Box::default()
 }
 
 impl EeCpLists {
     /// Lists a centre made by [`new_center`] at the end or the front.
-    ///
-    /// # Safety
-    /// `c` came from [`new_center`] and is not listed yet.
-    pub unsafe fn list_center(&mut self, c: u64, front: bool) {
-        // SAFETY: the caller's contract: the box new_center leaked
-        let b = unsafe { Box::from_raw(std::ptr::with_exposed_provenance_mut::<CpCenter>(c as usize)) };
+    pub fn list_center(&mut self, c: Box<CpCenter>, front: bool) {
         if front {
-            self.centers.insert(0, b);
+            self.centers.insert(0, c);
         } else {
-            self.centers.push(b);
+            self.centers.push(c);
         }
     }
 
     /// The centres' handles, in order.
     pub fn handles(&self) -> impl Iterator<Item = u64> + '_ {
-        self.centers.iter().map(|c| handle_of(c))
+        self.centers.iter().map(|c| center_addr(c))
     }
 
     /// Centre `i`'s handle.
     pub fn handle_at(&self, i: usize) -> u64 {
-        handle_of(&self.centers[i])
+        center_addr(&self.centers[i])
     }
 }
 
@@ -157,10 +143,17 @@ pub fn add_unit<H: PlaceHost + ?Sized>(h: &mut H, c: u64, unit: u64) {
 }
 
 /// `EECPResourceCenter(player, unit)`: a new centre (not listed) holding the unit if any.
-pub fn create<H: PlaceHost + ?Sized>(h: &mut H, unit: u64) -> u64 {
-    let c = new_center();
+pub fn create<H: PlaceHost + ?Sized>(h: &mut H, unit: u64) -> Box<CpCenter> {
+    let mut c = new_center();
     if unit != 0 {
-        add_unit(h, c, unit);
+        let s = open(h, EE_CP_PLCE_CENTER_ADD_UNIT);
+        h.scope_unit(s.0, unit);
+        h.unit_reference(unit);
+        let handle = h.unit_handle(unit);
+        c.units.push(handle);
+        let addr = center_addr(&c);
+        state(h, &s, addr);
+        close(h, s);
     }
     c
 }
@@ -293,7 +286,7 @@ pub fn load<H: PlaceHost + ?Sized>(h: &mut H, major: u32, minor: u32, f: &mut Sa
     word(h, &s, i64::from(minor));
     let r = rc::load_into(f, minor, &mut c);
     word(h, &s, i64::from(r));
-    state(h, &s, handle_of(&c));
+    state(h, &s, center_addr(&c));
     word(h, &s, if minor >= rc::CP_ACTIVE_FLAG_VERSION && r == OK { i64::from(c.active) } else { 2 });
     close(h, s);
     (r, c)

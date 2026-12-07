@@ -202,17 +202,7 @@ pub(crate) fn upgrade_record(u: P) -> Vec<u8> {
     if u == 0 {
         return 0u32.to_le_bytes().to_vec();
     }
-    use std::mem::offset_of;
-    type F = ee_sim::world::stats_fields::EeUnitsUnitClassUpgradeFields;
-    // SAFETY: the upgrade's record from mAreaEffectScale (its first member) up to mIsInitialized
-    let first = unsafe { std::ptr::addr_of!((*(u as *const ee_sim::world::UnitClassUpgrade)).fields) } as *const u8;
-    let mut bytes = unsafe { std::slice::from_raw_parts(first, offset_of!(F, mIsInitialized)) }.to_vec();
-    for at in [offset_of!(F, mMediaCount), offset_of!(F, mButtonLoadCount)] {
-        bytes[at..at + std::mem::size_of::<i32>()].fill(0);
-    }
-    let mut out = (bytes.len() as u32).to_le_bytes().to_vec();
-    out.extend_from_slice(&bytes);
-    out
+    ee_sim::scenario::event::upgrade_bytes(crate::gamecpp::records::stats(u))
 }
 
 /// The player's record (EVAT, CVAP): the fields the effects change (population bonus, tribute fee, mBB44); -1 for no

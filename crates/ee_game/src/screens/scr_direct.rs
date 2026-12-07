@@ -761,7 +761,7 @@ pub(crate) fn sc_hk_group_button(form: usize, control: u32) {
     // SAFETY: a live player's objects record and its selected group
     let unit = unsafe {
         let g = (*ee_sim::units::player_objects::objects_of(player as u64)).mSelectedGroup;
-        ee_sim::units::group_host::ee_units_group_unit(g as *mut _, 0)
+        ee_sim::units::group_host::ee_units_group_unit(g.cast(), 0)
     };
     let op = crate::screens::shells_saved::EE_SCREENS_SKOP_SG_SET_UNIT;
     crate::screens::shells_ffi::op_of(ctl(ui(form), control), op, unit as i64, 0);

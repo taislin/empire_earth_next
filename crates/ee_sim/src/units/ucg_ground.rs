@@ -268,7 +268,7 @@ pub(crate) mod game {
     use super::*;
     use std::os::raw::c_void;
 
-    use crate::units::uc_body::game::ee_units_uc_host;
+    use crate::units::uc_body::game::uc_host;
 
     /// The ground classes' host (`ee_units_uc_host`; the class host's statements pass through it).
     pub(crate) struct GameG;
@@ -284,8 +284,7 @@ pub(crate) mod game {
             {
                 return v;
             }
-            // SAFETY: the body runs inside the C++ member that handed over its live class and unit
-            unsafe { ee_units_uc_host(op, class as usize as *mut c_void, unit as usize as *mut c_void, a, b, c, f) }
+            uc_host(op, [class, unit, a], [b, c], f)
         }
     }
 
@@ -310,7 +309,7 @@ pub(crate) mod game {
     /// # Safety
     /// `class` is a live `EEUnitClass`, `unit` a live `EEComplexUnit` (or NULL), `a` a live `EEUnit` (or 0), on the
     /// simulation thread.
-    pub unsafe fn ee_units_ucg_call(what: i32, class: *mut c_void, unit: *mut c_void, a: u64, f: f32) -> i64 {
+    pub fn ee_units_ucg_call(what: i32, class: *mut c_void, unit: *mut c_void, a: u64, f: f32) -> i64 {
         run(&mut GameG, what, class as usize as u64, unit as usize as u64, a, f)
     }
 }

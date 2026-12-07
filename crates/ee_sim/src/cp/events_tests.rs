@@ -6,8 +6,8 @@ use super::place_host::{PlaceHost, Tile};
 use super::placement_tests::Fake;
 
 impl PlayerHost for Fake {
-    fn fields(&mut self) -> *mut EeCpFields {
-        &mut *self.rec
+    fn fields(&mut self) -> &mut EeCpFields {
+        &mut self.rec
     }
     fn behavior_float(&mut self, _i: i32) -> f32 {
         1.0

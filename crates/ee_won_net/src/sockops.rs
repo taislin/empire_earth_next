@@ -947,7 +947,7 @@ pub unsafe fn ee_won_socketop_cleanup(o: *const EeWonSocketOp, cpp_op: *mut c_vo
     }
     if op!(o).in_socket_thread() {
         // SAFETY: the op is live
-        unsafe { crate::apicore::ee_won_api_socket_op(cpp_op, false) };
+        crate::apicore::ee_won_api_socket_op(cpp_op, false);
     }
     op!(o).close_file(status as Status);
 }

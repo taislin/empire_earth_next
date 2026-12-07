@@ -385,7 +385,7 @@ pub fn to_value(view: &View, results: &[OrderResult], class_name: &mut dyn FnMut
         e.set("verb", Value::Str(r.verb.clone()))
             .text("code", names::code_name(r.code as i64).to_bytes())
             .text("reason", reason.to_bytes())
-            .int("count", r.count as i32);
+            .int("count", r.count);
         out.push(e.done());
     }
     v.set("results", Value::Array(out));
@@ -447,7 +447,6 @@ pub fn one_line(text: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
     use crate::ai::lua_value::to_text;
-    use core::ffi::c_long;
 
     fn text(v: &Value) -> String {
         let mut out = Vec::new();
@@ -458,7 +457,7 @@ mod tests {
     #[test]
     fn a_tribute_event_carries_the_sender_and_amount() {
         let mut view = View::default();
-        view.events.push(ViewEvent { kind: names::EVENT_TRIBUTE as c_long, unit_type: 3, count: 200 });
+        view.events.push(ViewEvent { kind: names::EVENT_TRIBUTE as i32, unit_type: 3, count: 200 });
         let v = to_value(&view, &[], &mut |t| format!("c{t}").into_bytes());
         let t = text(&v);
         assert!(t.contains("events=[{amount=200,kind=\"tribute\",player=3}]"), "{t}");
@@ -467,7 +466,7 @@ mod tests {
     #[test]
     fn a_help_request_carries_the_sender_and_count() {
         let mut view = View::default();
-        view.events.push(ViewEvent { kind: names::EVENT_HELP_REQUEST as c_long, unit_type: 2, count: 3 });
+        view.events.push(ViewEvent { kind: names::EVENT_HELP_REQUEST as i32, unit_type: 2, count: 3 });
         let v = to_value(&view, &[], &mut |t| format!("c{t}").into_bytes());
         let t = text(&v);
         assert!(t.contains("events=[{count=3,kind=\"help_request\",player=2}]"), "{t}");

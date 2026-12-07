@@ -84,13 +84,11 @@ EXE = 'EE-AOC.exe' if WINDOWS else 'ee-aoc'
 
 
 def default_exe():
-    if WINDOWS:
-        return ROOT / 'build' / 'clang-test' / 'exe' / 'EE-AOC.exe'
-    for d in ('rust-test', 'rust'):
-        p = ROOT / 'build' / d / 'release' / EXE
+    for d in ('game-test', 'game'):
+        p = ROOT / 'build' / d / EXE
         if p.exists():
             return p
-    return ROOT / 'build' / 'rust-test' / 'release' / EXE
+    return ROOT / 'build' / 'game-test' / EXE
 
 
 def use_slot(a):
@@ -222,10 +220,10 @@ def milestone(g, results, name, form, check=None, minimap=False, differ=None):
     return pixels
 
 
-def trigger(g, form, control, then_form, what):
+def trigger(g, form, control, then_form, what, timeout=60):
     """A click the fixture must execute ('triggered'), then the form expected on top."""
     seq = g.command(f'click {form} {control}')
-    st = g.wait(lambda s: s['command'] >= seq and s['form'] == then_form, what, 60)
+    st = g.wait(lambda s: s['command'] >= seq and s['form'] == then_form, what, timeout)
     end = time.monotonic() + 5
     while g.verdict(seq) is None and time.monotonic() < end:
         time.sleep(0.1)
@@ -233,6 +231,37 @@ def trigger(g, form, control, then_form, what):
     if verdict != 'triggered':
         raise RuntimeError(f'{what}: the fixture says {verdict!r} for click {form} {control}')
     g.note(f'UI {what}: form {form} control {control} -> form {then_form}')
+    return st
+
+
+def menu_trigger(g, control, then_form, what, form=MAIN, iced_key=None, timeout=60):
+    """A menu button: the iced screen's (iclick, when the form is drawn by iced: config ui_iced.*) or the
+    toolkit form's (click). When iced_key is given, looks up the probed widget by key; otherwise uses control."""
+    st = g.wait(lambda s: s['form'] == form, f'form {form}', 60)
+    end = time.monotonic() + 3   # an iced screen lists its widgets after its first frame
+    while not st['iced'] and time.monotonic() < end:
+        time.sleep(0.25)
+        st = g.state()
+    if not st['iced']:
+        return trigger(g, form, control, then_form, what, timeout=timeout)
+    if iced_key is not None:
+        match = [idx for idx, w in st['iced'].items() if w['key'] == iced_key]
+        if not match:
+            raise RuntimeError(f'{what}: no iced widget with key {iced_key!r} on form {form}: {st["iced"]}')
+        iced_idx = match[0]
+        key = iced_key
+    else:
+        iced_idx = control
+        key = st['iced'][control]['key']
+    seq = g.command(f'iclick {form} {iced_idx}')
+    st = g.wait(lambda s: s['command'] >= seq and s['form'] == then_form, what, timeout)
+    end = time.monotonic() + 5
+    while g.verdict(seq) is None and time.monotonic() < end:
+        time.sleep(0.1)
+    verdict = g.verdict(seq)
+    if verdict != 'iced-clicked':
+        raise RuntimeError(f'{what}: the fixture says {verdict!r} for iclick {form} {iced_idx} ({key})')
+    g.note(f'UI {what}: iced form {form} {key} -> form {then_form}')
     return st
 
 
@@ -373,27 +402,49 @@ def chat_check(g):
     return dict(seq=seq, capture=capture)
 
 
+def sp_shells(g, _a, summary):
+    """Walks the Single Player shell screens: Campaign Picker (8), Load Game (13), and Scenario Picker (20)."""
+    results = summary['milestones']
+    PLAY_CAMPAIGN, SP_LOAD, SCENARIO_LOAD = 8, 13, 20
+    menu_trigger(g, 0, SINGLE, 'single player')
+    milestone(g, results, 'single-player', SINGLE)
+
+    menu_trigger(g, 2, PLAY_CAMPAIGN, 'campaign picker', form=SINGLE, iced_key='campaign')
+    milestone(g, results, 'campaign-picker', PLAY_CAMPAIGN)
+    menu_trigger(g, 9, SINGLE, 'single player from campaign', form=PLAY_CAMPAIGN, iced_key='back')
+
+    menu_trigger(g, 4, SP_LOAD, 'load game', form=SINGLE, iced_key='load_game')
+    time.sleep(0.5)   # async SPL_LOAD_SCREEN file-list fill
+    milestone(g, results, 'load-game', SP_LOAD)
+    menu_trigger(g, 2, SINGLE, 'single player from load game', form=SP_LOAD, iced_key='cancel')
+
+    menu_trigger(g, 3, SCENARIO_LOAD, 'scenario picker', form=SINGLE, iced_key='scenario')
+    time.sleep(0.5)   # async SCL_LOAD_SCREEN file-list fill
+    milestone(g, results, 'scenario-picker', SCENARIO_LOAD)
+    menu_trigger(g, 1, SINGLE, 'single player from scenario', form=SCENARIO_LOAD, iced_key='cancel')
+    summary['result'] = 'PASS'
+
+
 def tour(g, a, summary):
     results = summary['milestones']
     if a.exercise == 'tour':
-        trigger(g, MAIN, 3, SETTINGS, 'game settings')
+        menu_trigger(g, 3, SETTINGS, 'game settings')
         milestone(g, results, 'settings-video', SETTINGS)
-        trigger(g, SETTINGS, 2, SETTINGS, 'audio tab')
+        menu_trigger(g, 2, SETTINGS, 'audio tab', form=SETTINGS, iced_key='audio_tab')
         milestone(g, results, 'settings-audio', SETTINGS)
-        trigger(g, SETTINGS, 3, SETTINGS, 'interface tab')
+        menu_trigger(g, 3, SETTINGS, 'interface tab', form=SETTINGS, iced_key='interface_tab')
         milestone(g, results, 'settings-interface', SETTINGS)
-        trigger(g, SETTINGS, 19, MAIN, 'settings closed')
+        menu_trigger(g, 19, MAIN, 'settings closed', form=SETTINGS, iced_key='cancel')
         milestone(g, results, 'settings-closed', MAIN)
-    trigger(g, MAIN, 0, SINGLE, 'single player')
+    menu_trigger(g, 0, SINGLE, 'single player')
     milestone(g, results, 'single-player', SINGLE)
-    trigger(g, SINGLE, 1, LOBBY, 'random map setup')
+    menu_trigger(g, 1, LOBBY, 'random map setup', form=SINGLE, iced_key='random_map')
     milestone(g, results, 'random-map-setup', LOBBY)
     time.sleep(5)   # local-server readiness and queued lobby updates
     if a.lobby or a.lobby_check:   # the lobby set up as ai-game's (e.g. --lobby-check 215=1: Reveal Map)
         summary['lobby'] = fixture_driver.setup_lobby(g, a)
-    seq = g.command(f'click {LOBBY} 10')
+    menu_trigger(g, 10, GAME, 'the game form', form=LOBBY, iced_key='start_game', timeout=150)
     g.note('UI ACTION Start Game queued')
-    g.wait(lambda s: s['command'] >= seq and s['form'] == GAME, 'the game form', 150)
     tel = fixture_driver.wait_running(g, timeout=60)
     if tel['world_players'] < 2:
         raise RuntimeError(f'only {tel["world_players"]} world players')
@@ -824,6 +875,8 @@ def run(a):
         milestone(g, summary['milestones'], 'main-menu', MAIN)
         if a.exercise == 'menu':
             summary['result'] = 'PASS'
+        elif a.exercise == 'sp-shells':
+            sp_shells(g, a, summary)
         elif a.exercise in ('tour', 'random-game'):
             tour(g, a, summary)
         elif a.exercise == 'editor':
@@ -878,7 +931,8 @@ def main():
     ap.add_argument('--tree', choices=['open'], help='(kept for old command lines: open is the only tree)')
     ap.add_argument('--out', help='the evidence directory (default build/fixture_game/<time>[-s<K>])')
     ap.add_argument('--slot', type=int, help='the harness slot (default EE_HARNESS_SLOT; tools/harness/slot.py)')
-    ap.add_argument('--exercise', choices=['menu', 'tour', 'random-game', 'editor', 'ai-game'], default='tour')
+    ap.add_argument('--exercise', choices=['menu', 'sp-shells', 'tour', 'random-game', 'editor', 'ai-game'],
+                    default='tour')
     ap.add_argument('--timeout', type=float, default=1800, help='wall seconds the whole run may take')
     ap.add_argument('--config', action='append', default=[], help='block.key=VALUE in the fresh config.yaml')
     ap.add_argument('--play-seconds', type=float, default=None, help='wall seconds of play after the start')
@@ -940,7 +994,7 @@ def main():
         a.play_seconds = 0
     a.exe = a.exe.resolve()
     if not a.exe.exists():
-        ap.error(f'{a.exe} does not exist: python -I build.py --test-profile windowed-software')
+        ap.error(f'{a.exe} does not exist: python -I tools/build_game.py --test-profile')
     a.out_kind = 'fixture_game'
     use_slot(a)
     return 0 if run(a)['result'] == 'PASS' else 1

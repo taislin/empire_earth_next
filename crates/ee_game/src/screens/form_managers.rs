@@ -216,7 +216,7 @@ pub(crate) fn uh_intro_media_prefix() {
         let s = &mut m.mMediaStrings[which];
         let text: Vec<u8> = prefix.iter().chain(s.bytes()).copied().chain([0]).collect();
         // SAFETY: the manager's own string; a C string
-        unsafe { ee_base::ustring::ee_uwstring_assign_text(s.rec, text.as_ptr() as *const core::ffi::c_char) };
+        unsafe { ee_base::ustring::ee_uwstring_assign_text(s.rec, text.as_ptr().cast::<core::ffi::c_char>()) };
     }
 }
 

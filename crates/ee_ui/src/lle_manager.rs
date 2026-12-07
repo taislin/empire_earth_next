@@ -193,7 +193,7 @@ pub(crate) fn event_call<C: Cpp + ?Sized>(c: &mut C, h: &HostArgs) -> Option<isi
 /// # Safety
 /// The C++ class's host contract: `obj` its live object, `f` the live floats its op reads and writes.
 #[cfg(not(test))]
-pub unsafe fn ee_ui_event_host(
+pub(crate) unsafe fn ee_ui_event_host(
     obj: *mut core::ffi::c_void,
     op: crate::obj::EeUiOp,
     a: isize,
@@ -336,7 +336,7 @@ pub fn ee_ui_manager_destroy(manager: &crate::managerobj::EeUiManager) {
 static MOUSE_LEFT_HANDED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// `UIManager::sMouseLeftHanded`.
-pub fn ee_ui_mouse_left_handed() -> bool {
+pub(crate) fn ee_ui_mouse_left_handed() -> bool {
     MOUSE_LEFT_HANDED.load(core::sync::atomic::Ordering::Relaxed)
 }
 

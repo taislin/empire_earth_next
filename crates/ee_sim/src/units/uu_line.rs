@@ -300,14 +300,13 @@ pub(crate) mod game {
 
     impl LfHost for Game {
         fn lf(&mut self, op: i32, a: u64, b: u64, c: i64, d: i64, f: &mut [f32; 4]) -> i64 {
-            // SAFETY (both): inside the C++ call that handed over its live objects (the stats' wonder set: its record,
-            // units round 15)
-            if op == crate::units::uu_fill::EE_UNITS_LF_ALLIED {
-                // unit `a`'s player not at war with unit `b`'s
-                return i64::from(unsafe { crate::units::cu_view::units_enemy_state(a, b) } == 0);
-            }
+            // SAFETY: inside the C++ call that handed over its live objects
             unsafe {
                 match op {
+                    crate::units::uu_fill::EE_UNITS_LF_ALLIED => {
+                        // unit `a`'s player not at war with unit `b`'s
+                        i64::from(crate::units::cu_view::units_enemy_state(a, b) == 0)
+                    }
                     crate::units::uu_fill::EE_UNITS_LF_WONDER_SET => {
                         (*crate::units::rec::stats(a)).mWonderUnitSet as i64
                     }
@@ -338,19 +337,13 @@ pub(crate) mod game {
     }
 
     /// `EEIsLineToUnitBlocked`: `blocker` written only when a tile was asked; `x`, `y` the last tile reached.
-    ///
-    /// # Safety
-    /// `blocker` points to a pointer, `x` and `y` to longs.
-    pub unsafe fn ee_units_lf_line_blocked(unit: u64, target: u64, blocker: *mut u64, x: *mut i32, y: *mut i32) -> u8 {
+    pub fn ee_units_lf_line_blocked(unit: u64, target: u64, blocker: &mut u64, x: &mut i32, y: &mut i32) -> u8 {
         let (blocked, wall, last_x, last_y) = line_to_unit_blocked(&mut Game, unit, target);
-        // SAFETY: the caller's contract
-        unsafe {
-            if let Some(w) = wall {
-                *blocker = w;
-            }
-            *x = last_x as i32;
-            *y = last_y as i32;
+        if let Some(w) = wall {
+            *blocker = w;
         }
+        *x = last_x as i32;
+        *y = last_y as i32;
         u8::from(blocked)
     }
 }

@@ -65,20 +65,14 @@ pub fn entry(record: &DbFont) -> FontEntry {
     if record.bold != 0 {
         style |= STYLE_BOLD;
     }
-    FontEntry {
-        present: true,
-        string_id: record.string_id as u32,
-        style,
-        quality: record.quality as u32,
-        size: record.size as u32,
-    }
+    FontEntry { present: true, string_id: record.string_id, style, quality: record.quality, size: record.size }
 }
 
 /// The screen's `LOGPIXELSY` as the game saw it (a DPI-unaware process): fonts are sized in game pixels.
 pub const LOG_PIXELS_Y: i64 = 96;
 
 /// `CreateClosestFont`'s point size for a pixel height: `height * 72 / 96 + 1` (64-bit, truncated).
-pub fn closest_size(pixel_height: u32) -> i32 {
+pub(crate) fn closest_size(pixel_height: u32) -> i32 {
     ((pixel_height as i64 * 72 / LOG_PIXELS_Y) as i32).wrapping_add(1)
 }
 
@@ -95,7 +89,7 @@ pub trait FontHost {
 }
 
 /// `FindOrCreateFont`: the first shared font that matches, referenced; else a new one -> its index in the list.
-pub fn find_or_create(h: &mut impl FontHost) -> usize {
+pub(crate) fn find_or_create(h: &mut impl FontHost) -> usize {
     let mut i = 0;
     while i < h.count() {
         if h.matches(i) {

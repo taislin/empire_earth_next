@@ -16,7 +16,6 @@ use std::collections::VecDeque;
 use ee_base::math::um;
 
 /// One waypoint (`EEComplexUnitWaypoint`, 20 bytes).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsWaypoint {
     /// `mLocation`
@@ -216,7 +215,7 @@ mod game {
     use crate::astar::pm::{self, PathCall};
     use crate::units::cls_dispatch::{EE_UNITS_BODY_ADJUST_PATH, EE_UNIT_CLASS_BODIES};
     use crate::units::goal_obj;
-    use crate::units::rec::{unit_view, with_unit, with_unit_mut};
+    use crate::units::rec::{unit_view, with_unit_mut};
     use crate::units::rust_goal::{EeUnitsGoalIo, EE_UNITS_GOAL_LOCATION, EE_UNITS_GOAL_PATH_TAKEN};
     use crate::world::{UnitView, WorldRead, WorldView};
 
@@ -239,9 +238,8 @@ mod game {
         }
     }
 
-    fn token() -> WorldRead {
-        // SAFETY: a unit's path changes on the simulation thread, which holds the world
-        unsafe { WorldRead::begin() }
+    fn read<R>(f: impl FnOnce(&WorldRead) -> R) -> R {
+        crate::units::uu_host::read(f)
     }
 
     /// One of the path bodies' C++ calls (`EE_UNITS_WP_*`).
@@ -249,39 +247,26 @@ mod game {
         if let Some(v) = crate::units::cu_view::wp_view(op, unit) {
             return v;
         }
-        // units round 20: the unit's StartAction and its class's ActionChanged, Rust bodies called here
-        // SAFETY: the operation's live complex unit
-        unsafe {
-            match op {
-                EE_UNITS_WP_START_ACTION => {
-                    crate::units::cu_body::game::ee_units_cu_body(
-                        crate::units::cu_body::EE_UNITS_CU_DO_START_ACTION,
-                        ptr_mut(unit),
-                        arg as u32 as i32 as i64,
-                        0,
-                        0,
-                    );
-                    return 0;
-                }
-                EE_UNITS_WP_ACTION_CHANGED => {
-                    let class = with_unit(unit, |u| u.unit.mUnitClass as u64).unwrap_or(0);
-                    crate::units::uck_kinds::game::ee_units_uck_call(
-                        crate::units::uck_kinds::EE_UNITS_UCK_DO_ACTION_CHANGED,
-                        ptr_mut(class),
-                        ptr_mut(unit),
-                        0,
-                        0,
-                        0,
-                        0.0,
-                    );
-                    return 0;
-                }
-                // units round 20 (fork C): `GetPlayer()->IsHuman()` (the player's kind tag)
-                EE_UNITS_WP_IS_HUMAN => {
-                    return crate::units::cu_fwd_view::human(crate::units::cu_fwd_view::owner(unit));
-                }
-                _ => {}
+        match op {
+            EE_UNITS_WP_START_ACTION => {
+                crate::units::uai_fwd_view::start_action(unit, arg as u32 as i32 as i64);
+                return 0;
             }
+            EE_UNITS_WP_ACTION_CHANGED => {
+                let class = crate::units::rec::unit_class_handle(unit);
+                crate::units::uck_kinds::game::call(
+                    crate::units::uck_kinds::EE_UNITS_UCK_DO_ACTION_CHANGED,
+                    [class, unit, 0],
+                    [0, 0],
+                    0.0,
+                );
+                return 0;
+            }
+            // units round 20 (fork C): `GetPlayer()->IsHuman()` (the player's kind tag)
+            EE_UNITS_WP_IS_HUMAN => {
+                return crate::units::cu_fwd_view::human(crate::units::cu_fwd_view::owner(unit));
+            }
+            _ => {}
         }
         ee_units_wp_host(op, unit, arg, std::ptr::null_mut())
     }
@@ -289,16 +274,15 @@ mod game {
     /// `EEComplexUnit::RefreshPath`: the unit's pending group path completed (`CompleteAutoPath` of its active
     /// group's request for it, while not done) and, with at most two waypoints left, its own (`CompletePath`).
     pub fn refresh_path(unit: u64) {
-        let (group, id) = {
-            let t = token();
-            unit_view(&t, unit).map_or((0, 0), |u| (u.active_group_handle(), u.id()))
-        };
+        let (group, id) = read(|t| unit_view(t, unit).map_or((0, 0), |u| (u.active_group_handle(), u.id())));
         if group != 0 {
             // the group's GetUnitPath (group_obj.rs)
-            // SAFETY: the unit's live active group
-            let path = unsafe { crate::units::group_host::ee_units_group_get(ptr_mut(group), 6, i64::from(id)) } as u64;
-            // SAFETY: the group's live request
-            if path != 0 && !unsafe { crate::astar::request::get(path) }.r.done {
+            // SAFETY: the unit's live active group and its live path request
+            let pending = unsafe {
+                let path = crate::units::group_host::ee_units_group_get(ptr_mut(group), 6, i64::from(id)) as u64;
+                (path != 0 && !crate::astar::request::get(path).r.done).then_some(path)
+            };
+            if let Some(path) = pending {
                 pm::call(PathCall::CompleteAutoPath { request: path });
             }
         }
@@ -329,9 +313,7 @@ mod game {
         }
     }
     fn sector_center(h: u64) -> (i64, i64) {
-        // SAFETY: a listed sector is a live object
-        let c = unsafe { crate::astar::cm_io::sector(h).center };
-        (c.x as i64, c.y as i64)
+        crate::astar::objects::with_sector(h, |s| (s.center.x as i64, s.center.y as i64)).unwrap_or((0, 0))
     }
     fn distance_squared(a: (i64, i64), b: (i64, i64)) -> i64 {
         let (dx, dy) = ((a.0 - b.0) as i32, (a.1 - b.1) as i32);
@@ -342,12 +324,11 @@ mod game {
     ///
     /// # Safety
     /// `unit` a live complex unit.
-    pub unsafe fn next_auto(unit: u64) -> bool {
-        let (goal, location) = {
-            let t = token();
-            let Some(u) = unit_view(&t, unit) else { return false };
+    pub fn next_auto(unit: u64) -> bool {
+        let (goal, location) = read(|t| {
+            let Some(u) = unit_view(t, unit) else { return (0, false) };
             (u.goal_handle(), u.goal().is_some_and(|(k, _)| k == crate::units::location::GOAL_LOCATION))
-        };
+        });
         if !location
             || !crate::units::location::get(goal).auto_waypoint
             || host(EE_UNITS_WP_QUEUE_LENGTH, unit, 0) <= 1
@@ -365,21 +346,22 @@ mod game {
             return result;
         }
         let back = back.expect("a waypoint");
-        let t = token();
-        let Some(u) = unit_view(&t, unit) else { return false };
-        let (tx, ty) = u.tile_xy();
-        let from = sector_at(tx, ty);
-        if from == 0 {
-            return false;
-        }
-        let to = sector_at(i64::from(um::floor(back[0])), i64::from(um::floor(back[1])));
-        if to == 0 {
-            return false;
-        }
-        let sea = u.class().is_some_and(|c| c.unit_class().fields.mDomains & MOVEMENT_SEA != 0);
-        let rank = u.complex_fields().mFormationRank as i32;
-        let limit = auto_waypoint_limit(sea, region_size, rank);
-        n <= limit && distance_squared(sector_center(from), sector_center(to)) < 2
+        read(|t| {
+            let Some(u) = unit_view(t, unit) else { return false };
+            let (tx, ty) = u.tile_xy();
+            let from = sector_at(tx, ty);
+            if from == 0 {
+                return false;
+            }
+            let to = sector_at(i64::from(um::floor(back[0])), i64::from(um::floor(back[1])));
+            if to == 0 {
+                return false;
+            }
+            let sea = u.class().is_some_and(|c| c.unit_class().fields.mDomains & MOVEMENT_SEA != 0);
+            let rank = u.complex_fields().mFormationRank as i32;
+            let limit = auto_waypoint_limit(sea, region_size, rank);
+            n <= limit && distance_squared(sector_center(from), sector_center(to)) < 2
+        })
     }
 
     /// The trigger host's waypoint step (`EE_UNITS_COND_WAYPOINT_STEP`, `c`): no more waypoints (0), the next one
@@ -387,7 +369,7 @@ mod game {
     ///
     /// # Safety
     /// `unit` a live complex unit.
-    pub unsafe fn waypoint_step(unit: u64, c: i64) -> i64 {
+    pub fn waypoint_step(unit: u64, c: i64) -> i64 {
         let len = || with_list(unit, |l| l.len()).unwrap_or(0);
         let flag = match c {
             0 => {
@@ -408,10 +390,7 @@ mod game {
                 }
                 return 1;
             }
-            2 => {
-                let t = token();
-                unit_view(&t, unit).is_some_and(|u| u.complex_fields().mHasArrived)
-            }
+            2 => read(|t| unit_view(t, unit).is_some_and(|u| u.complex_fields().mHasArrived)),
             _ => return i64::from(len() == 1 && is_path_done(unit)),
         };
         if flag {
@@ -429,15 +408,9 @@ mod game {
         let points = with_list(unit, |l| l.locations())?;
         for (i, p) in points.iter().enumerate() {
             let (mut wx, mut wy) = (i64::from(um::floor(p[0])), i64::from(um::floor(p[1])));
-            let on = {
-                let t = token();
-                WorldView::global(&t).and_then(|w| w.map()).is_some_and(|m| m.tile(wx, wy).is_some())
-            };
+            let on = read(|t| WorldView::global(t).and_then(|w| w.map()).is_some_and(|m| m.tile(wx, wy).is_some()));
             if !on {
-                let pt = [p[0], p[1], p[2], 0.0];
-                let (mut qx, mut qy) = (0i32, 0i32);
-                // SAFETY: the point's floats and tile outputs
-                unsafe { (crate::host::game().ee_units_map_closest_tile)(0, pt.as_ptr(), &mut qx, &mut qy) };
+                let (_, qx, qy) = (crate::host::game().ee_units_map_closest_tile)(0, [p[0], p[1], p[2]]);
                 wx = i64::from(qx);
                 wy = i64::from(qy);
             }
@@ -452,18 +425,30 @@ mod game {
     /// an empty paratrooper bomber's) is replaced by its landing point.
     pub fn fly_check_path(unit: u64) {
         let Some((next, _)) = with_list(unit, |l| l.path_start()).flatten() else { return };
-        let ok = {
-            let t = token();
-            let Some(u) = unit_view(&t, unit) else { return };
+        let Some(ok) = read(|t| {
+            let u = unit_view(t, unit)?;
             let bomber = u.class().is_some_and(|c| c.unit_class().fields.mIsParatrooperBomber);
-            !bomber || u.cargo_len() != 0
+            Some(!bomber || u.cargo_len() != 0)
+        }) else {
+            return;
         };
         if ok && !crate::units::uu_host::can_get_to(unit, next[0] as i32, next[1] as i32) {
             drop_path_safe(unit);
             let mut target = next;
             // SAFETY: a live unit, three floats
-            unsafe { crate::units::landing::ee_units_find_landing_point(unit, &mut target) };
+            crate::units::landing::ee_units_find_landing_point(unit, &mut target);
             add_safe(unit, target, false);
+        }
+    }
+
+    fn goal_call(stmt: i32, goal: u64, unit: u64, io: Option<&mut EeUnitsGoalIo>) {
+        match io {
+            Some(io) => {
+                goal_obj::invoke_io(goal, stmt, (unit, 0), io);
+            }
+            None => {
+                goal_obj::invoke(goal, stmt, (unit, 0));
+            }
         }
     }
 
@@ -474,8 +459,7 @@ mod game {
         io.i[0] = i64::from(forced);
         io.i[2] = 1;
         io.f[..3].copy_from_slice(&at);
-        // SAFETY: the goal made above
-        unsafe { goal_obj::call(crate::units::rust_goal::EE_UNITS_GOAL_NEW_LOCATION, goal, 0, 0, &mut io) };
+        goal_call(crate::units::rust_goal::EE_UNITS_GOAL_NEW_LOCATION, goal, 0, Some(&mut io));
         goal
     }
 
@@ -494,8 +478,7 @@ mod game {
     }
 
     fn goal_of(unit: u64) -> u64 {
-        let t = token();
-        unit_view(&t, unit).map_or(0, |u| u.goal_handle())
+        read(|t| unit_view(t, unit).map_or(0, |u| u.goal_handle()))
     }
 
     fn finish(unit: u64) {
@@ -513,13 +496,12 @@ mod game {
         let attack = kind == 2;
         let has_location = kind == GOAL_LOCATION || kind == GOAL_HEAL_UNIT;
         let location = kind == GOAL_LOCATION;
-        let (alive, start, command) = {
-            let t = token();
-            let u = unit_view(&t, unit).expect("a live unit");
+        let (alive, start, command) = read(|t| {
+            let u = unit_view(t, unit).expect("a live unit");
             let (tx, ty) = u.tile_xy();
             let alive = u.hit_points() >= 1 && !u.complex_fields().mIsDisabled && u.tile().is_some();
             (alive, sector_at(tx, ty), u.command_type())
-        };
+        });
         let mut keep_attack = false;
         let mut replaced = false;
         if !alive {
@@ -577,10 +559,7 @@ mod game {
             let mut at = [0.0f32; 3];
             ee_units_wp_host(EE_UNITS_WP_GOAL_POINT, unit, current, at.as_mut_ptr());
             let (x, y) = (i64::from(um::floor(at[0])), i64::from(um::floor(at[1])));
-            let tile = {
-                let t = token();
-                unit_view(&t, unit).map_or((0, 0), |u| u.tile_xy())
-            };
+            let tile = read(|t| unit_view(t, unit).map_or((0, 0), |u| u.tile_xy()));
             if tile == (x, y) {
                 return finish(unit);
             }
@@ -607,7 +586,7 @@ mod game {
     ///
     /// # Safety
     /// `unit` is a live complex unit; the list is not used across a call that could delete the unit.
-    pub unsafe fn list<'a>(unit: u64) -> &'a mut EeUnitsWaypoints {
+    pub fn list<'a>(unit: u64) -> &'a mut EeUnitsWaypoints {
         let ptr = with_unit_mut(unit, |u| u.waypoints_mut_ptr()).expect("live complex unit waypoints");
         // SAFETY: the caller's contract; `Unit::waypoints` is non-null for every complex unit
         unsafe { &mut *ptr }
@@ -620,19 +599,22 @@ mod game {
     }
 
     fn add_safe(unit: u64, at: [f32; 3], snap: bool) {
-        let t = token();
-        let Some(u) = unit_view(&t, unit) else { return };
-        if !snap {
-            if let Some(m) = WorldView::global(&t).and_then(|w| w.map()) {
-                let (x, y) = (um::floor(at[0]) as i32, um::floor(at[1]) as i32);
-                let f = &m.as_map().rts;
-                let (a, b, c) = (f.mL195608, f.mL19560C, f.mL195610);
-                if x + y == a || y - x == c || x + y == b || x - y == c {
-                    return;
+        let Some(from) = read(|t| {
+            let u = unit_view(t, unit)?;
+            if !snap {
+                if let Some(m) = WorldView::global(t).and_then(|w| w.map()) {
+                    let (x, y) = (um::floor(at[0]) as i32, um::floor(at[1]) as i32);
+                    let f = &m.as_map().rts;
+                    let (a, b, c) = (f.mL195608, f.mL19560C, f.mL195610);
+                    if x + y == a || y - x == c || x + y == b || x - y == c {
+                        return None;
+                    }
                 }
             }
-        }
-        let from = u.location();
+            Some(u.location())
+        }) else {
+            return;
+        };
         with_list(unit, |l| l.add(at, from));
     }
 
@@ -640,16 +622,17 @@ mod game {
     ///
     /// # Safety
     /// `unit` is a live complex unit.
-    pub unsafe fn add(unit: u64, at: [f32; 3], snap: bool) {
+    pub fn add(unit: u64, at: [f32; 3], snap: bool) {
         add_safe(unit, at, snap);
     }
 
     pub(crate) fn next_safe(unit: u64) -> i32 {
-        let t = token();
         let r = if with_list(unit, |l| l.pop_front().is_some()).unwrap_or(false) { 0 } else { EE_UNITS_WAYPOINTS_NONE };
-        if let Some(u) = unit_view(&t, unit) {
-            reset_collision_count(&u);
-        }
+        read(|t| {
+            if let Some(u) = unit_view(t, unit) {
+                reset_collision_count(&u);
+            }
+        });
         r
     }
 
@@ -657,41 +640,45 @@ mod game {
     ///
     /// # Safety
     /// `unit` is a live complex unit.
-    pub unsafe fn next(unit: u64) -> i32 {
+    pub fn next(unit: u64) -> i32 {
         next_safe(unit)
     }
 
     pub(crate) fn drop_path_safe(unit: u64) {
-        let t = token();
         with_list(unit, |l| l.clear());
-        if let Some(u) = unit_view(&t, unit) {
-            reset_collision_count(&u);
-        }
+        read(|t| {
+            if let Some(u) = unit_view(t, unit) {
+                reset_collision_count(&u);
+            }
+        });
     }
 
     /// `DropPath()`
     ///
     /// # Safety
     /// `unit` is a live complex unit.
-    pub unsafe fn drop_path(unit: u64) {
+    pub fn drop_path(unit: u64) {
         drop_path_safe(unit);
     }
 
     /// `SnapLastWaypoint()`: the last waypoint re-added at the goal's location when both share a tile.
     pub fn snap_last(unit: u64) {
-        let t = token();
-        let Some(u) = unit_view(&t, unit) else { return };
-        let goal = u.goal_handle();
-        if with_list(unit, |l| l.is_empty()).unwrap_or(true) || goal == 0 {
+        let Some((goal, kind)) = read(|t| {
+            let u = unit_view(t, unit)?;
+            let goal = u.goal_handle();
+            if goal == 0 {
+                return None;
+            }
+            let (kind, _) = u.goal()?;
+            Some((goal, kind))
+        }) else {
             return;
-        }
-        let Some((kind, _)) = u.goal() else { return };
-        if !snaps_to_goal(kind) {
+        };
+        if with_list(unit, |l| l.is_empty()).unwrap_or(true) || !snaps_to_goal(kind) {
             return;
         }
         let mut io = EeUnitsGoalIo::default();
-        // SAFETY: the unit's live goal
-        unsafe { goal_obj::call(EE_UNITS_GOAL_LOCATION, goal, 0, 0, &mut io) };
+        goal_call(EE_UNITS_GOAL_LOCATION, goal, 0, Some(&mut io));
         let at = [io.f[0], io.f[1], io.f[2]];
         let Some(last) = with_list(unit, |l| l.back().copied()).flatten() else { return };
         if um::floor(last.location[0]) == um::floor(at[0]) && um::floor(last.location[1]) == um::floor(at[1]) {
@@ -704,27 +691,28 @@ mod game {
     ///
     /// # Safety
     /// `unit` is a live complex unit.
-    pub unsafe fn snap_and_take(unit: u64, taken: bool) {
+    pub fn snap_and_take(unit: u64, taken: bool) {
         snap_last(unit);
         if taken {
-            let t = token();
-            let goal = unit_view(&t, unit).map_or(0, |u| u.goal_handle());
+            let goal = read(|t| unit_view(t, unit).map_or(0, |u| u.goal_handle()));
             if goal != 0 {
-                // SAFETY: the unit's live goal
-                unsafe { goal_obj::call(EE_UNITS_GOAL_PATH_TAKEN, goal, unit, 0, std::ptr::null_mut()) };
+                goal_call(EE_UNITS_GOAL_PATH_TAKEN, goal, unit, None);
             }
         }
     }
 
     /// `EEUnitClass::AdjustPath(unit, path, smooth)`: the naval classes' bodies (ee_sim::units cls_dispatch.rs).
     pub fn adjust_path(unit: u64, path: &mut Vec<[f32; 3]>, smooth: bool) {
-        let t = token();
-        let Some(u) = unit_view(&t, unit) else { return };
-        let Some(c) = u.class() else { return };
-        let category = c.category();
-        let body = if category < 256 { EE_UNIT_CLASS_BODIES[EE_UNITS_BODY_ADJUST_PATH][category as usize] } else { 0 };
-        let sphere: f32 = c.unit_class().fields.mInnerCollisionSphere;
-        let class = c.handle();
+        let Some((body, sphere, class)) = read(|t| {
+            let u = unit_view(t, unit)?;
+            let c = u.class()?;
+            let category = c.category();
+            let body =
+                if category < 256 { EE_UNIT_CLASS_BODIES[EE_UNITS_BODY_ADJUST_PATH][category as usize] } else { 0 };
+            Some((body, c.unit_class().fields.mInnerCollisionSphere, c.handle()))
+        }) else {
+            return;
+        };
         match body {
             // the naval citizen's (a step under 1 is 1), the priest ship's (a step of 0 is 1)
             1 | 2 | 5 => {
@@ -752,8 +740,7 @@ mod game {
     /// `TakePath(path, smooth)`: the class's `AdjustPath`, then the points as waypoints, last first, skipping the
     /// start (and the unit's own tile).
     pub fn take_path(unit: u64, path: &mut Vec<[f32; 3]>, smooth: bool) {
-        let t = token();
-        let tile = unit_view(&t, unit).map_or((0, 0), |u| u.tile_xy());
+        let tile = read(|t| unit_view(t, unit).map_or((0, 0), |u| u.tile_xy()));
         let skip = take_path_skip(tile, path);
         adjust_path(unit, path, smooth);
         let mut i = path.len() as i64 - skip as i64;
@@ -771,7 +758,7 @@ mod game {
 /// # Safety
 /// `unit` is a live complex unit.
 #[cfg(not(test))]
-pub unsafe fn ee_units_waypoints_next(unit: u64) -> i32 {
+pub fn ee_units_waypoints_next(unit: u64) -> i32 {
     next_safe(unit)
 }
 
@@ -780,7 +767,7 @@ pub unsafe fn ee_units_waypoints_next(unit: u64) -> i32 {
 /// # Safety
 /// `unit` is a live complex unit.
 #[cfg(not(test))]
-pub unsafe fn ee_units_waypoints_drop(unit: u64) {
+pub fn ee_units_waypoints_drop(unit: u64) {
     drop_path_safe(unit)
 }
 
@@ -795,7 +782,7 @@ pub fn ee_units_waypoints_group_path_goals(unit: u64, path: &[[f32; 3]]) {
 /// # Safety
 /// `unit` is a live complex unit.
 #[cfg(not(test))]
-pub unsafe fn waypoint_at_tile(unit: u64, x: i32, y: i32) -> Option<EeUnitsWaypoint> {
+pub fn waypoint_at_tile(unit: u64, x: i32, y: i32) -> Option<EeUnitsWaypoint> {
     let i = at_tile(unit, x as i64, y as i64)?;
     with_list(unit, |l| l.get(i).copied()).flatten()
 }

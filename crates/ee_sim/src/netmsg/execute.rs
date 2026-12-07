@@ -224,8 +224,7 @@ pub mod ffi {
             _ => 1.0,
         };
         let saved = crate::world::player_fields::saved_of(player as usize as u64);
-        // SAFETY: the caller's live player and resource
-        let trade = unsafe { (*saved).mResourceTrade[(resource - 2) as usize] };
+        let trade = (*saved).mResourceTrade[(resource - 2) as usize];
         trade_price(rate, trade as i64, buy != 0) as i32
     }
 

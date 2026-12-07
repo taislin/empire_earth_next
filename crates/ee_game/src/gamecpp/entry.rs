@@ -465,19 +465,19 @@ mod run_sys {
     pub unsafe fn PlatWindowSetAppName(_: *const c_char, _: u32) {
         panic!("no platform in the tests")
     }
-    pub unsafe fn PlatWindowSystemStart() -> i32 {
+    pub fn PlatWindowSystemStart() -> i32 {
         panic!("no platform in the tests")
     }
-    pub unsafe fn PlatWindowSystemStop() {
+    pub fn PlatWindowSystemStop() {
         panic!("no platform in the tests")
     }
-    pub unsafe fn PlatWindowLastError() -> *const c_char {
+    pub fn PlatWindowLastError() -> *const c_char {
         panic!("no platform in the tests")
     }
     pub unsafe fn PlatMessageShow(_: *const c_char, _: *const c_char, _: u32) {
         panic!("no platform in the tests")
     }
-    pub unsafe fn PlatPathEnterDataRoot() -> i32 {
+    pub fn PlatPathEnterDataRoot() -> i32 {
         panic!("no platform in the tests")
     }
 }
@@ -546,7 +546,7 @@ pub unsafe fn ee_gamecpp_entry_run(instance: *mut std::ffi::c_void, command_line
     {
         // Replaces Empire Earth.cpp's static `gViewportConstructed`, EEGraphics.cpp's `sWonFrontHostSet` /
         // `sWonLobbyGameInit`, and EETestFixture.cpp's `sEETestFixtureRegistered`.
-        unsafe { ee_render::geval::viewport_ffi::ee_ge_viewport_default(gobj::gViewport.as_mut_ptr().cast()) };
+        ee_render::geval::viewport_ffi::ee_ge_viewport_default(unsafe { &mut *gobj::gViewport.as_mut_ptr().cast() });
         crate::won_glue::init_won_glue();
         unsafe extern "C" fn noop_fixture_cb(_: *mut crate::fixture::host::EeFixtureCall) -> i64 {
             0
@@ -699,8 +699,7 @@ pub fn EECreateInstanceMutex() -> bool {
     #[cfg(unix)]
     {
         let name = instance_mutex_name_of_environment();
-        // SAFETY: a terminated name (the POSIX platform's lock file; per-instance under EE_TEST_UI + EE_TEST_INSTANCE)
-        unsafe { ee_base::plat_core::message::PlatSystemSingleInstance(name.as_ptr()) != 0 }
+        ee_base::plat_core::message::PlatSystemSingleInstance(&name) != 0
     }
 }
 

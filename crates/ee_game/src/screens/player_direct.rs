@@ -6,7 +6,7 @@
 /// `gWorld.GetCurrentPlayer()` (0: none).
 fn current_player() -> u64 {
     // SAFETY: the interface's calls come from the game's thread inside a C++ host, which holds the world
-    let t = unsafe { ee_sim::world::WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     ee_sim::world::WorldView::global(&t).and_then(|w| w.current_player()).map_or(0, |p| p.handle())
 }
 
@@ -17,7 +17,7 @@ pub(crate) fn civf_civ_set_name(ctx: usize) {
     // SAFETY: the context player's live civilization; the context's live name
     unsafe {
         let name = crate::screens::civ_file_calls::context(ctx).name.rec;
-        ee_base::ustring::ee_uwstring_assign((*civ).mName.rec, name);
+        ee_base::ustring::ee_uwstring_assign((*civ).mName.as_ptr(), name);
         (*civ).mUnchanged = false;
     }
 }
@@ -100,7 +100,7 @@ pub(crate) fn picked_owner_hostile(rec: usize) -> bool {
     let (picked, _) = unsafe { crate::screens::hud_direct::picked_and_first(rec as *const _) };
     let current = current_player();
     // SAFETY: as current_player
-    let t = unsafe { ee_sim::world::WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     // SAFETY: the world's live current player
     let me = unsafe { ee_sim::world::PlayerView::of(&t, current) }.map_or(0, |p| p.id() as usize);
     crate::gamecpp::records::arena_unit_view(&t, picked).and_then(|u| u.player()).is_some_and(|p| p.enemy(me) != 0)

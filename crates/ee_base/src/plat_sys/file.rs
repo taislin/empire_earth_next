@@ -20,7 +20,6 @@ pub mod imp;
 mod tests {
     use super::imp::*;
     use crate::plat_sys::constants::*;
-    use crate::plat_sys::cstr::cstr_bytes;
     use crate::plat_sys::test_util::{c, c_text, scratch};
     use crate::plat_sys::thread::imp::PlatGetLastError;
     use std::ffi::{c_char, c_void};
@@ -436,13 +435,5 @@ mod tests {
             assert_eq!(PlatGetLastError(), 2);
             PlatFindClose(null_mut());
         }
-    }
-
-    #[test]
-    fn strncpy_shape_of_find_names() {
-        // sanity of the helper used for entry names
-        let text = c("A.dat");
-        assert_eq!(unsafe { cstr_bytes(text.as_ptr()) }, b"A.dat");
-        let _ = null::<c_void>();
     }
 }

@@ -610,8 +610,7 @@ pub mod game {
         let find = |unit_type: u64| {
             nodes
                 .iter()
-                // SAFETY: live tech node data record while `WorldRead` token lives
-                .find(|(_, d)| d.is_some_and(|d| unsafe { (*d.ptr()).mUnitClass } as i64 == unit_type as i64))
+                .find(|(_, d)| d.is_some_and(|d| d.get().mUnitClass as i64 == unit_type as i64))
                 .map_or(NONE, |(id, _)| *id as i32)
         };
         let build_techs = [find(UNIT_TYPE_GRANARY), find(UNIT_TYPE_HOUSE), find(UNIT_TYPE_CAPITOL)];
@@ -621,8 +620,7 @@ pub mod game {
         let mut slots = [NONE; 3];
         for (id, d) in &nodes {
             let Some(d) = d else { continue };
-            // SAFETY: live tech node data record while `WorldRead` token lives
-            if unsafe { (*d.ptr()).mCalamity } == 0 || *id == TECH_TELEPORT {
+            if d.get().mCalamity == 0 || *id == TECH_TELEPORT {
                 continue;
             }
             let Some((_, class_enum, by_all)) = host.calamity_of(HostRef(p.handle() as *mut c_void), *id as i32) else {
@@ -647,8 +645,7 @@ pub mod game {
         let mut by_kind = [NONE; 11];
         for (id, d) in &nodes {
             let Some(d) = d else { continue };
-            // SAFETY: live tech node data record while `WorldRead` token lives
-            let (kind, class) = unsafe { ((*d.ptr()).mKind as i64, (*d.ptr()).mUnitClass as i64) };
+            let (kind, class) = (d.get().mKind as i64, d.get().mUnitClass as i64);
             if (0..10).contains(&kind) && by_kind[kind as usize] == NONE {
                 by_kind[kind as usize] = *id as i32;
             }
@@ -676,20 +673,17 @@ pub mod game {
             SWEEP_PATH_TO => {
                 let (mut x, mut y) = (x, y);
                 let f = c.flags;
-                // SAFETY: the two points are live for the call
-                unsafe {
-                    ee_units_path_to(
-                        player,
-                        selection,
-                        &mut x,
-                        &mut y,
-                        c.facing,
-                        f & 1 != 0,
-                        f & 2 != 0,
-                        f & 4 != 0,
-                        f & 8 != 0,
-                    )
-                };
+                ee_units_path_to(
+                    player,
+                    selection,
+                    &mut x,
+                    &mut y,
+                    c.facing,
+                    f & 1 != 0,
+                    f & 2 != 0,
+                    f & 4 != 0,
+                    f & 8 != 0,
+                );
             }
             SWEEP_BUILD_WALL => ee_units_build_wall(player, selection, c.target, x, y, c.end_x, c.end_y),
             SWEEP_UNLOAD_TRANSPORT => ee_units_unload_transport(player, selection, x as i64, y as i64),
@@ -734,36 +728,36 @@ pub mod game {
         if !crate::app::capture::ee_app_capture_active() {
             return;
         }
-        // SAFETY: called from the simulation thread between ticks
-        let t = unsafe { WorldRead::begin() };
-        let Some(w) = WorldView::global(&t) else { return };
-        let n = w.num_players() as usize;
-        // the first unit of any list with resources left (a mine, a tree, a herd animal)
-        let resource = (0..n)
-            .filter_map(|p| w.player(p))
-            .find_map(|p| p.units().find(|u| u.is_unit() && u.resource_amount() > 0))
-            .map(|u| (u.id(), u.class().map(|c| c.unit_type())));
-        let map_size = w.map().map_or(0, |m| m.size());
-        let facts = WorldFacts { resource, map_size };
-        for index in 0..n {
-            let Some(p) = player_facts(&t, &w, index, n) else { continue };
-            let player = w.player(index).map_or(std::ptr::null_mut(), |v| v.handle() as *mut c_void);
-            let on_map = |x: i64, y: i64| w.map().is_some_and(|m| m.tile(x, y).is_some());
-            player_cases(&p, &facts, on_map, |c, units| {
-                let selection: HostRef = dry::begin(units);
-                run_body(c, player, selection.0);
-                let (log, mismatches) = dry::end();
-                crate::app::capture::commit(SWEEP_TAG, &record(c, p.index, units, &log, mismatches));
-                if mismatches != 0 {
-                    eprintln!(
-                        "EE-GROUP-COMMAND: body {} player {} selection {} target {}: {} dry host mismatches",
-                        c.body, p.index, c.selection, c.target, mismatches
-                    );
-                    crate::app::capture::ee_app_capture_flush();
-                    std::process::exit(3);
-                }
-            });
-        }
+        crate::units::goal_obj::with_world_read(|t| {
+            let Some(w) = WorldView::global(t) else { return };
+            let n = w.num_players() as usize;
+            // the first unit of any list with resources left (a mine, a tree, a herd animal)
+            let resource = (0..n)
+                .filter_map(|p| w.player(p))
+                .find_map(|p| p.units().find(|u| u.is_unit() && u.resource_amount() > 0))
+                .map(|u| (u.id(), u.class().map(|c| c.unit_type())));
+            let map_size = w.map().map_or(0, |m| m.size());
+            let facts = WorldFacts { resource, map_size };
+            for index in 0..n {
+                let Some(p) = player_facts(t, &w, index, n) else { continue };
+                let player = w.player(index).map_or(std::ptr::null_mut(), |v| v.handle() as *mut c_void);
+                let on_map = |x: i64, y: i64| w.map().is_some_and(|m| m.tile(x, y).is_some());
+                player_cases(&p, &facts, on_map, |c, units| {
+                    let selection: HostRef = dry::begin(units);
+                    run_body(c, player, selection.0);
+                    let (log, mismatches) = dry::end();
+                    crate::app::capture::commit(SWEEP_TAG, &record(c, p.index, units, &log, mismatches));
+                    if mismatches != 0 {
+                        eprintln!(
+                            "EE-GROUP-COMMAND: body {} player {} selection {} target {}: {} dry host mismatches",
+                            c.body, p.index, c.selection, c.target, mismatches
+                        );
+                        crate::app::capture::ee_app_capture_flush();
+                        std::process::exit(3);
+                    }
+                });
+            }
+        });
     }
 }
 

@@ -381,8 +381,7 @@ fn a_debug_text_without_a_target_and_the_load_kind() {
     ee_combat_heal_set_location(goal, 1.0f32.to_bits(), 0, 0);
     assert_eq!(run(OP_DEBUG_LINE, goal, 0, 0, &mut w, &mut p).1, "loc 1.00,0.00,0.00: auto(0)");
     let mut out = EeCombatHealGoal::default();
-    // SAFETY: a valid record
-    unsafe { ee_combat_heal_get(goal, &mut out) };
+    ee_combat_heal_get(goal, &mut out);
     assert_eq!(out.location[0], 1.0f32.to_bits());
     crate::combat::goal_objects::goal_drop(goal);
 }

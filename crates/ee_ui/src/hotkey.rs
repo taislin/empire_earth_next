@@ -33,7 +33,7 @@ pub fn before(left_always: bool, left_keys: u32, right_always: bool, right_keys:
 }
 
 /// `UString::Find(" key", 0)` then `GetSubstring(0, ..)`: the name up to its first " key" (all of it without one).
-pub fn without_key_suffix(name: &[u8]) -> &[u8] {
+pub(crate) fn without_key_suffix(name: &[u8]) -> &[u8] {
     const SUFFIX: &[u8] = b" key";
     match name.windows(SUFFIX.len()).position(|w| w == SUFFIX) {
         Some(at) => &name[..at],
@@ -43,7 +43,7 @@ pub fn without_key_suffix(name: &[u8]) -> &[u8] {
 
 /// `GetHotKeyName`: "Ctrl + Shift + A" from the modifiers' and the key's names (each without " key").
 /// Returns an empty name when the key itself has no name (avoids emitting a broken "D + " label).
-pub fn hot_key_name(modifiers: [Option<&[u8]>; 3], key: &[u8]) -> Vec<u8> {
+pub(crate) fn hot_key_name(modifiers: [Option<&[u8]>; 3], key: &[u8]) -> Vec<u8> {
     let key = without_key_suffix(key);
     if key.is_empty() {
         return Vec::new();
@@ -98,7 +98,7 @@ pub trait FireHost {
 
 /// `FireEvents`: when enabled and every set modifier is down, and the keyboard's modifier state is the hot key's (or
 /// the key's own, for a modifier used as the key), the first event whose test passes fires -> whether one did.
-pub fn fire_events(h: &mut impl FireHost) -> bool {
+pub(crate) fn fire_events(h: &mut impl FireHost) -> bool {
     if !h.enabled() {
         return false;
     }
@@ -322,14 +322,14 @@ pub fn create(h: &mut impl CreateHost) -> i32 {
                 for m in 0..3 {
                     let code = record.modifiers[m];
                     if code != KEY_NONE {
-                        h.get_entity(k, code as u32, m);
-                        let s = h.state(k) | h.modifier_state(code as u32);
+                        h.get_entity(k, code, m);
+                        let s = h.state(k) | h.modifier_state(code);
                         h.set_state(k, s);
                     } else {
                         h.clear_modifier(k, m);
                     }
                 }
-                result = h.get_entity(k, record.key as u32, KEY_SLOT);
+                result = h.get_entity(k, record.key, KEY_SLOT);
                 h.count_keys(k);
                 k
             } else {

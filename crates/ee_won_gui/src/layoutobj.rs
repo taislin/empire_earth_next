@@ -547,7 +547,7 @@ impl EeWonLayoutMgr {
 /// centre, same-size, clear-right, space-evenly, no-overlap and size-at-least layouts; R6 WON round 33: its
 /// statements filled the record in C++).
 #[allow(clippy::too_many_arguments)]
-pub fn basic_init(
+pub(crate) fn basic_init(
     kind: EeWonLayoutKind,
     r0: isize,
     r1: isize,
@@ -562,7 +562,7 @@ pub fn basic_init(
 
 /// `ChildLayoutInstruction(flags, child, reference, x, y, width, height)`'s numbers (Fn2F6140's instruction).
 #[allow(clippy::too_many_arguments)]
-pub fn child_init(
+pub(crate) fn child_init(
     flags: i32,
     child: isize,
     reference: isize,
@@ -581,7 +581,7 @@ pub fn child_init(
 }
 
 /// `PercentLayout(target, param)`'s numbers: the target, the param's anchors, its percentages and padding.
-pub fn percent_init(target: isize, anchors: [isize; 4], ints: [i32; 8]) -> EeWonLayoutInit {
+pub(crate) fn percent_init(target: isize, anchors: [isize; 4], ints: [i32; 8]) -> EeWonLayoutInit {
     EeWonLayoutInit {
         kind: EeWonLayoutKind::Percent,
         refs: [target, anchors[0], anchors[1], anchors[2], anchors[3]],
@@ -593,7 +593,7 @@ pub fn percent_init(target: isize, anchors: [isize; 4], ints: [i32; 8]) -> EeWon
 
 /// `PercentLayoutParam(left, top, right, bottom, ...)`'s anchors after its `SetBorders`: a missing edge takes
 /// the opposite edge on its axis, then the last anchor given (`guilayout::percent_borders`).
-pub fn percent_anchors(given: [isize; 4]) -> [isize; 4] {
+pub(crate) fn percent_anchors(given: [isize; 4]) -> [isize; 4] {
     let idx = guilayout::percent_borders([given[0] != 0, given[1] != 0, given[2] != 0, given[3] != 0]);
     idx.map(|i| if i < 0 { 0 } else { given[i as usize] })
 }
@@ -604,7 +604,7 @@ pub fn percent_anchors(given: [isize; 4]) -> [isize; 4] {
 ///
 /// # Safety
 /// `given` holds four pointers and `ints` eight integers.
-pub unsafe fn ee_won_layout_init_percent(
+pub(crate) unsafe fn ee_won_layout_init_percent(
     target: *mut c_void,
     given: *const *mut c_void,
     ints: *const i32,
@@ -620,7 +620,7 @@ pub unsafe fn ee_won_layout_init_percent(
 
 /// `ChildLayoutInstruction(flags, child, reference, x, y, width, height)`'s numbers (`child_init`), for the one
 /// instruction class's constructor.
-pub fn ee_won_layout_init_child(
+pub(crate) fn ee_won_layout_init_child(
     flags: i32,
     child: *mut c_void,
     reference: *mut c_void,
@@ -659,7 +659,7 @@ pub(crate) fn rc_layout(init: &EeWonLayoutInit) -> *mut c_void {
 ///
 /// # Safety
 /// `init` is live.
-pub unsafe fn ee_won_layout_rc(init: *const EeWonLayoutInit) -> *mut c_void {
+pub(crate) unsafe fn ee_won_layout_rc(init: *const EeWonLayoutInit) -> *mut c_void {
     // SAFETY: the contract
     rc_layout(unsafe { &*init })
 }
@@ -667,7 +667,7 @@ pub unsafe fn ee_won_layout_rc(init: *const EeWonLayoutInit) -> *mut c_void {
 /// `new ChildLayoutInstructionBase(kind, r0, r1, i0, i1, i2, horz, vert)` (a `CenterLayout` is the kind Center): a
 /// layout instruction of a class (no reference yet).
 #[allow(clippy::too_many_arguments)]
-pub fn ee_won_layout_rc_basic(
+pub(crate) fn ee_won_layout_rc_basic(
     kind: EeWonLayoutKind,
     r0: *mut c_void,
     r1: *mut c_void,
@@ -715,7 +715,7 @@ pub fn add_same_size(container: isize, child: isize) {
 }
 
 /// `((Container*)container)->AddChildLayout(l, 0)` of a Rust-made instruction `l` (its reference the manager's).
-pub fn add_layout(container: isize, l: isize) {
+pub(crate) fn add_layout(container: isize, l: isize) {
     // SAFETY: the instruction's own
     let lay = unsafe { rc_lay_id(l) };
     let ct = mem::get(container).ct;
@@ -773,7 +773,8 @@ pub(crate) unsafe fn free_layout_rc(p: *mut c_void) {
 
 /// `CenterLayout::Center(parent, child, horz, vert)`: a temporary centre layout (centre box the parent, the child
 /// listed) run on the parent.
-pub fn ee_won_layout_center(host: EeWonGuiHostFn, parent: isize, child: isize, horz: bool, vert: bool) {
+#[cfg(test)]
+pub(crate) fn ee_won_layout_center(host: EeWonGuiHostFn, parent: isize, child: isize, horz: bool, vert: bool) {
     let init = EeWonLayoutInit { kind: EeWonLayoutKind::Center, refs: [parent, 0, 0, 0, 0], ints: [0; 8], horz, vert };
     let l = EeWonLayout::new(std::ptr::null_mut(), host, &init);
     l.add(child);

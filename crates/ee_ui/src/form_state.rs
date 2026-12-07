@@ -36,7 +36,7 @@ pub const TOOL_TIP_SHADOW_OFFSET: f32 = 3.0;
 pub const FADE_IN_RATE: f32 = 1.0 / 700.0;
 
 /// `GERectangle::Contains(const GERectangle&)`: `inner` inside `outer`, edges included.
-pub fn contains_rect(outer: &UiRect, inner: &UiRect) -> bool {
+pub(crate) fn contains_rect(outer: &UiRect, inner: &UiRect) -> bool {
     inner.left >= outer.left && inner.right <= outer.right && inner.top >= outer.top && inner.bottom <= outer.bottom
 }
 
@@ -71,7 +71,7 @@ pub const HELP_TEXT_OFFSET: f32 = 32.0;
 /// `SetHelpTextPopupLocation`: the tool tip `label` (its rectangle) at the mouse, moved left to end a pixel inside the
 /// form's right edge when it would pass it, above the mouse when it would pass the bottom (else
 /// [`HELP_TEXT_OFFSET`] below), on whole pixels (each coordinate floored, then rounded).
-pub fn help_popup_location(mouse: crate::rect::UiPoint, label: UiRect, form: UiRect) -> crate::rect::UiPoint {
+pub(crate) fn help_popup_location(mouse: crate::rect::UiPoint, label: UiRect, form: UiRect) -> crate::rect::UiPoint {
     use crate::rect::um_floor;
     let mut at = mouse;
     let width = label.width();
@@ -89,7 +89,7 @@ pub fn help_popup_location(mouse: crate::rect::UiPoint, label: UiRect, form: UiR
 }
 
 /// `GetToolTipShadowRectangle`: the rectangle moved 3 pixels right and down.
-pub fn tool_tip_shadow(r: &UiRect) -> UiRect {
+pub(crate) fn tool_tip_shadow(r: &UiRect) -> UiRect {
     UiRect::new(
         r.left + TOOL_TIP_SHADOW_OFFSET,
         r.top + TOOL_TIP_SHADOW_OFFSET,
@@ -120,7 +120,7 @@ pub trait Lists {
 /// A listed rectangle inside the new one is dropped and the new one added again; a new one inside a listed one is
 /// dropped; an overlapping one is split into the parts right of, left of, above and below the listed one (each added
 /// the same way). The first listed rectangle that touches the new one decides.
-pub fn add_copy_dirty_rectangle(h: &mut impl Lists, r: UiRect) {
+pub(crate) fn add_copy_dirty_rectangle(h: &mut impl Lists, r: UiRect) {
     let mut add = true;
     let mut i = 0;
     while i < h.copy_len() {
@@ -166,7 +166,7 @@ pub fn add_copy_dirty_rectangle(h: &mut impl Lists, r: UiRect) {
 
 /// `AddDirtyRectangle` after its popup test: queues the rectangle for every surface, dropping the queued rectangles
 /// it covers; a queued rectangle that covers it with the same surface count keeps it out. The queue keeps its order.
-pub fn add_dirty_rectangle(h: &mut impl Lists, r: UiRect, surfaces: u32) {
+pub(crate) fn add_dirty_rectangle(h: &mut impl Lists, r: UiRect, surfaces: u32) {
     let new = DirtyRect { rect: r, surface_count: surfaces };
     let mut add = true;
     let mut i = h.dirty_len();
@@ -187,7 +187,7 @@ pub fn add_dirty_rectangle(h: &mut impl Lists, r: UiRect, surfaces: u32) {
 
 /// `CopyData`'s last loop: each queued rectangle goes to the background-redraw list and stays queued while it has
 /// surfaces left (the count drops by one; a count of 0 wraps and stays, as the C++'s `--` did).
-pub fn age_dirty_rectangles(h: &mut impl Lists) {
+pub(crate) fn age_dirty_rectangles(h: &mut impl Lists) {
     let mut k = h.dirty_len();
     while k > 0 {
         k -= 1;
@@ -308,7 +308,7 @@ pub trait LifeHost: Lists {
 }
 
 /// `SetAllControlsDirty`: every control slot's `SetDirty(true)`, last first.
-pub fn set_all_controls_dirty(h: &mut impl LifeHost) {
+pub(crate) fn set_all_controls_dirty(h: &mut impl LifeHost) {
     let mut i = h.control_count() - 1;
     while i >= 0 {
         let c = h.control(i);
@@ -320,7 +320,7 @@ pub fn set_all_controls_dirty(h: &mut impl LifeHost) {
 }
 
 /// `RedrawIntersectControls`: dirties every control of an enabled group that is not hidden and overlaps `r`.
-pub fn redraw_intersect_controls(h: &mut impl LifeHost, r: UiRect) {
+pub(crate) fn redraw_intersect_controls(h: &mut impl LifeHost, r: UiRect) {
     let mut g = h.group_count() - 1;
     while g >= 0 {
         if h.group_enabled(g) {
@@ -338,7 +338,7 @@ pub fn redraw_intersect_controls(h: &mut impl LifeHost, r: UiRect) {
 }
 
 /// `SetPopup`: the old popup hidden and what it (and a tool tip's shadow) covered redrawn; the new one dirtied.
-pub fn set_popup(h: &mut impl LifeHost, control: Handle) {
+pub(crate) fn set_popup(h: &mut impl LifeHost, control: Handle) {
     if !h.popup().is_null() {
         let mut r = h.ctl_rect(h.popup());
         if control.is_null() {

@@ -40,8 +40,7 @@ pub(crate) fn load_op(unit: u64, op: i32, index: u32, value: i64) -> Option<i64>
             0
         }
         (EE_UNITS_UNIT_LOAD_SET, EE_UNITS_UNIT_LOAD_SET_CONTACTS_BEGIN) => {
-            // SAFETY: the live unit being loaded
-            let id = unsafe { (*crate::units::rec::rts(unit)).mUnitID } as u32;
+            let id = crate::units::rec::with_unit(unit, |u| u.rts.mUnitID).unwrap_or(0);
             lock(&LOADED).push((unit, id, Vec::new()));
             0
         }
@@ -52,16 +51,15 @@ pub(crate) fn load_op(unit: u64, op: i32, index: u32, value: i64) -> Option<i64>
             0
         }
         (EE_UNITS_UNIT_LOAD_SET, EE_UNITS_UNIT_LOAD_SET_LIVE_REGISTER) => {
-            // SAFETY: the live unit being loaded
-            let id = unsafe { (*crate::units::rec::rts(unit)).mUnitID } as u32;
+            let id = crate::units::rec::with_unit(unit, |u| u.rts.mUnitID).unwrap_or(0);
             let live = value as usize;
             game_hooks::after_load(Box::new(move || {
-                // SAFETY: the state the load boxed for this fixup; the unit is compared with the world's of its id
-                // before any other use
-                unsafe {
-                    crate::units::dop_load::game::ee_units_unit_live_apply(unit as usize as _, id, live as *const _);
-                    crate::units::dop_load::ee_units_unit_live_free(live as *mut _);
+                if live == 0 {
+                    return;
                 }
+                // SAFETY: the state the load boxed for this fixup
+                let state = unsafe { Box::from_raw(live as *mut crate::units::dop_load::EeUnitsLiveState) };
+                crate::units::dop_load::game::apply(unit, id, &state);
             }));
             0
         }
@@ -70,10 +68,7 @@ pub(crate) fn load_op(unit: u64, op: i32, index: u32, value: i64) -> Option<i64>
 }
 
 /// The first tick's statements on the lists being restored (`EE_UNITS_DOP_CONTACTS_*`; None: not one of them).
-///
-/// # Safety
-/// At the loaded game's first tick (the units the lists name are compared with the world's of their ids first).
-pub(crate) unsafe fn restore_op(op: i32, a: u64, b: i64, c: i64) -> Option<i64> {
+pub(crate) fn restore_op(op: i32, a: u64, b: i64, c: i64) -> Option<i64> {
     let at = |i: i64| lock(&TAKEN)[i as usize].clone();
     Some(match op {
         EE_UNITS_DOP_CONTACTS_TAKE => {
@@ -88,29 +83,19 @@ pub(crate) unsafe fn restore_op(op: i32, a: u64, b: i64, c: i64) -> Option<i64> 
         EE_UNITS_DOP_CONTACTS_ID_COUNT => at(b).2.len() as i64,
         EE_UNITS_DOP_CONTACTS_UNIT => game_hooks::world_complex(at(b).2[c as usize]) as i64,
         EE_UNITS_DOP_CONTACTS_CLEAR => {
-            // SAFETY: a live unit (CONTACTS_VALID)
-            unsafe {
-                crate::units::cu_body::game::ee_units_cu_body(
-                    crate::units::cu_world::EE_UNITS_CU_DO_CLEAR_CONTACTS,
-                    at(b).0 as usize as _,
-                    0,
-                    0,
-                    0,
-                )
-            };
+            crate::units::cu_body::game::run_body(
+                crate::units::cu_world::EE_UNITS_CU_DO_CLEAR_CONTACTS,
+                at(b).0,
+                (0, 0, 0),
+            );
             0
         }
         EE_UNITS_DOP_CONTACTS_ADD => {
-            // SAFETY: as above; `a` the world's complex unit of a saved id
-            unsafe {
-                crate::units::cu_body::game::ee_units_cu_body(
-                    crate::units::cu_cargo::EE_UNITS_CU_DO_ADD_CONTACT,
-                    at(b).0 as usize as _,
-                    a as i64,
-                    0,
-                    0,
-                )
-            };
+            crate::units::cu_body::game::run_body(
+                crate::units::cu_cargo::EE_UNITS_CU_DO_ADD_CONTACT,
+                at(b).0,
+                (a as i64, 0, 0),
+            );
             0
         }
         _ => return None,

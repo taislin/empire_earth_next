@@ -715,29 +715,25 @@ pub(crate) mod game {
             if let Some(v) = crate::units::tech_cases::dop(op, unit, a, b) {
                 return v;
             }
-            // SAFETY: the body runs inside the C++ member that handed over its live unit (the plain record reads
-            // and stores first: cu_view.rs; a doppelganger's record from the host)
-            unsafe {
-                let mut fields = || crate::units::obj_fields::EeUnitsComplexDopFields::of(unit);
-                if let Some(v) = crate::units::cu_view::dop_view(op, unit, a, b, c, &mut fields) {
-                    return v;
-                }
-                if let Some(v) = crate::units::dop_fwd_view::dop_fwd(op, unit, a, b, c) {
-                    return v;
-                }
-                // units round 20 (fork C): the class's IsLandBuilding (uck_dispatch.rs)
-                if op == EE_UNITS_DOP_IS_LAND_BUILDING {
-                    let class = (*crate::units::rec::unit(unit)).mUnitClass as u64;
-                    return crate::units::cu_fwd_view::class_test(
-                        crate::units::cls_dispatch::EE_UNITS_BODY_IS_LAND_BUILDING,
-                        class,
-                    );
-                }
-                if let Some(v) = crate::units::host_fwd::dop(op, unit, a, b, c) {
-                    return v;
-                }
-                (crate::host::game().ee_units_dop_host)(op, unit as usize as *mut c_void, a, b, c)
+            let mut fields = || crate::units::obj_fields::EeUnitsComplexDopFields::of(unit);
+            if let Some(v) = crate::units::cu_view::dop_view(op, unit, a, b, c, &mut fields) {
+                return v;
             }
+            if let Some(v) = crate::units::dop_fwd_view::dop_fwd(op, unit, a, b, c) {
+                return v;
+            }
+            // units round 20 (fork C): the class's IsLandBuilding (uck_dispatch.rs)
+            if op == EE_UNITS_DOP_IS_LAND_BUILDING {
+                let class = crate::units::rec::unit_class_handle(unit);
+                return crate::units::cu_fwd_view::class_test(
+                    crate::units::cls_dispatch::EE_UNITS_BODY_IS_LAND_BUILDING,
+                    class,
+                );
+            }
+            if let Some(v) = crate::units::host_fwd::dop(op, unit, a, b, c) {
+                return v;
+            }
+            (crate::host::game().ee_units_dop_host)(op, unit, a, b, c)
         }
     }
 
@@ -752,10 +748,7 @@ pub(crate) mod game {
     }
 
     /// `EEComplexUnit::RepairPointers(major, minor)` on `unit`.
-    ///
-    /// # Safety
-    /// `unit` is a live `EEComplexUnit` being loaded, on the simulation thread.
-    pub unsafe fn ee_units_dop_repair_pointers(unit: *mut c_void, major: u32, minor: u32) -> i64 {
+    pub fn ee_units_dop_repair_pointers(unit: *mut c_void, major: u32, minor: u32) -> i64 {
         repair_pointers(&mut Game, unit as usize as u64, i64::from(major), i64::from(minor))
     }
 }

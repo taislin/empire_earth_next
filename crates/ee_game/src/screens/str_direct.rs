@@ -48,7 +48,7 @@ use crate::screens::scratch::{ee_screens_scratch, EeScreensScratch as S};
 // ---- the helpers
 
 /// `EEScratchMake<UWideString>`: a default string's handle in the slot's fresh memory.
-unsafe extern "C" fn make_wide(at: *mut c_void) {
+unsafe fn make_wide(at: *mut c_void) {
     // SAFETY: the slot's memory, sized and aligned for a handle
     unsafe { *(at as *mut *mut EeUWideString) = ee_uwstring_new() };
 }
@@ -174,7 +174,7 @@ pub(crate) fn assign_shim_text(w: *mut EeUWideString, t: EeScreensShimText) {
     let text = shim_c_text(t);
     // SAFETY: a live record; the temporary is this call's own
     unsafe {
-        let temp = ee_uwstring_new_text(text.as_ptr() as *const c_char);
+        let temp = ee_uwstring_new_text(text.as_ptr().cast::<c_char>());
         ee_uwstring_assign(w, temp);
         ee_uwstring_delete(temp);
     }
@@ -323,7 +323,7 @@ pub(crate) fn tp_pgs_file_name(t: EeScreensShimText) {
         let extension = ee_ustring_text(g_ustring(gobj::gCampaignExtension.as_mut_ptr().cast()));
         let extension = if extension.is_null() { c"".as_ptr() } else { extension };
         let prefix = ee_uwstring_new_text(c"Campaigns\\".as_ptr());
-        let name = ee_uwstring_new_text(text.as_ptr() as *const c_char);
+        let name = ee_uwstring_new_text(text.as_ptr().cast::<c_char>());
         let first = ee_uwstring_blank();
         ee_uwstring_concat(
             first,
@@ -397,7 +397,7 @@ pub(crate) fn upx_out_bytes(call: usize, a: i64, b: i64) {
         if b <= 0 || a == 0 { &[] } else { unsafe { core::slice::from_raw_parts(a as *const u8, b as usize) } };
     let text = direct::c_text(bytes);
     // SAFETY: a live record, a C string
-    unsafe { ee_uwstring_append(out, text.as_ptr() as *const c_char) };
+    unsafe { ee_uwstring_append(out, text.as_ptr().cast::<c_char>()) };
 }
 /// `static_cast<UWideString*>(UPX_CALL.mOut)->GetLength()`.
 pub(crate) fn upx_out_length(call: usize, _a: i64, _b: i64) -> i64 {
@@ -617,7 +617,7 @@ fn list_with_extension(path: *const c_void, extension: *mut c_void, list: S) {
     pattern.extend_from_slice(ext.to_bytes());
     pattern.push(0);
     // SAFETY: the slot's live C++ path, a C string
-    with_names(list, |n| unsafe { list_names_of(path, pattern.as_ptr() as *const c_char, n) });
+    with_names(list, |n| unsafe { list_names_of(path, pattern.as_ptr().cast::<c_char>(), n) });
 }
 
 /// `EEShimOut(out, list[index])`: the name up to its terminator.
@@ -725,14 +725,14 @@ pub(crate) fn tp_ce_lines_append(form: usize, control: u32) {
             let mut z = l.clone();
             z.push(0);
             // SAFETY: a C string
-            unsafe { ee_uwstring_new_text(z.as_ptr() as *const c_char) }
+            unsafe { ee_uwstring_new_text(z.as_ptr().cast::<c_char>()) }
         })
         .collect();
     // SAFETY: a live list of UWideStrings; the handles are live UWideStrings
     unsafe {
         ee_ui::listobj::ee_ui_list_append_n(
             &list,
-            strings.as_ptr() as *const c_void,
+            strings.as_ptr().cast::<c_void>(),
             strings.len(),
             core::mem::size_of::<*mut EeUWideString>(),
         );
@@ -924,7 +924,7 @@ fn print_into(out: *mut EeUWideString, format: *const EeUWideString, args: &[Pri
     let mut text = c_print(wide_bytes(format), args);
     text.push(0);
     // SAFETY: a live record, a C string
-    unsafe { ee_uwstring_assign_text(out, text.as_ptr() as *const c_char) };
+    unsafe { ee_uwstring_assign_text(out, text.as_ptr().cast::<c_char>()) };
 }
 
 /// `sprintf(*EEScratch<UWideString*>(kScratchPortraitHelp), EEScratch<UWideString>(kScratchPTFormat),

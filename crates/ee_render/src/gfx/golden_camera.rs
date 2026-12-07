@@ -280,12 +280,8 @@ impl World {
             let r = if y < h { y } else { h - 1 } as usize;
             points[y as usize] = Row { start: tiles[r].start, count: tiles[r].count + 1 };
         }
-        let raw: Vec<GeTmRow> = tiles
-            .iter()
-            .map(|r| GeTmRow { start: r.start as _, count: r.count as _, items: std::ptr::null() })
-            .collect();
-        // SAFETY: `raw` holds `h` rows
-        let p = unsafe { edge_planes(raw.as_ptr(), h as _) };
+        let raw: Vec<GeTmRow<()>> = tiles.iter().map(|r| GeTmRow::span(r.start as _, r.count as _)).collect();
+        let p = edge_planes(&raw);
         let seed = self.rng.r();
         self.mesh = Mesh {
             w,

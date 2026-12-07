@@ -143,10 +143,8 @@ pub fn compose(w: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: i32, b: i32,
             }) as i64
         }
         EE_SCENARIO_READ_FOOTPRINT_DISTANCE => {
-            let (mut tx, mut ty): (i32, i32) = (0, 0);
             let unit = x(EE_SCENARIO_WZ_UNIT, &[a]);
-            let (px, py) = (core::ptr::from_mut(&mut tx) as usize as i64, core::ptr::from_mut(&mut ty) as usize as i64);
-            x(EE_SCENARIO_WZ_FOOTPRINT_DISTANCE, &[unit, b, c, px, py])
+            x(EE_SCENARIO_WZ_FOOTPRINT_DISTANCE, &[unit, b, c])
         }
         EE_SCENARIO_READ_UNIT_NEAREST_TILE => {
             let (mut tx, mut ty): (i32, i32) = (0, 0);
@@ -204,19 +202,16 @@ pub fn tiles(w: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: i32, b: i32, c
 /// The lists the C++ fills: cleared, filled, read back.
 fn cpp_tiles(w: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: i32, b: i32, c: i32) -> Option<Vec<(i32, i32)>> {
     use crate::scenario::placement::*;
-    let point = [a as f32, b as f32, 0.0f32];
     let (a, b) = (a as i64, b as i64);
     let fill = match op {
-        EE_SCENARIO_TILES_AREA => [EE_SCENARIO_WZ_TILES_AREA as i64, a, 0],
-        EE_SCENARIO_TILES_CONTINENT => [EE_SCENARIO_WZ_TILES_CONTINENT as i64, a, 0],
-        EE_SCENARIO_TILES_TOWN => [EE_SCENARIO_WZ_TILES_TOWN as i64, a, b],
-        EE_SCENARIO_TILES_NEAR_POINT => {
-            [EE_SCENARIO_WZ_TILES_NEAR_POINT as i64, point.as_ptr() as usize as i64, c as u32 as i64]
-        }
+        EE_SCENARIO_TILES_AREA => [EE_SCENARIO_WZ_TILES_AREA as i64, a, 0, 0],
+        EE_SCENARIO_TILES_CONTINENT => [EE_SCENARIO_WZ_TILES_CONTINENT as i64, a, 0, 0],
+        EE_SCENARIO_TILES_TOWN => [EE_SCENARIO_WZ_TILES_TOWN as i64, a, b, 0],
+        EE_SCENARIO_TILES_NEAR_POINT => [EE_SCENARIO_WZ_TILES_NEAR_POINT as i64, a, b, c as u32 as i64],
         _ => return None,
     };
     w(EE_SCENARIO_WZ_TILES_CLEAR, [0; 6]);
-    w(fill[0] as u32, [fill[1], fill[2], 0, 0, 0, 0]);
+    w(fill[0] as u32, [fill[1], fill[2], fill[3], 0, 0, 0]);
     let n = w(EE_SCENARIO_WZ_TILES_COUNT, [0; 6]);
     Some(
         (0..n)
@@ -263,9 +258,10 @@ mod tests {
                     EE_SCENARIO_WZ_TILE_X => 10 + v[0],
                     EE_SCENARIO_WZ_TILE_Y => -v[0],
                     EE_SCENARIO_WZ_TILES_NEAR_POINT => {
-                        // SAFETY: the composer's point, alive through the call
-                        let p = unsafe { *core::ptr::with_exposed_provenance::<[f32; 3]>(v[0] as usize) };
-                        assert_eq!((p, f32::from_bits(v[1] as u32)), ([3.0, 4.0, 0.0], 2.5));
+                        assert_eq!(
+                            ([v[0] as f32, v[1] as f32, 0.0], f32::from_bits(v[2] as u32)),
+                            ([3.0, 4.0, 0.0], 2.5)
+                        );
                         0
                     }
                     _ => 0,

@@ -13,7 +13,6 @@ use ee_base::math::types::{Ge3DLine, Ge3DPoint, GeVector};
 use ee_base::math::um::sqrt;
 
 /// `U2DPoint<long>` (the C++ class's layout: two `long`s).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeHullPoint {
     pub x: i32,
@@ -34,7 +33,6 @@ impl EeHullPoint {
 
 /// What `SetPoints` leaves besides the points: the input's bounds (`U2DRectangle<long>`'s members in their order),
 /// the center and the area.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeHullShape {
     pub bottom: i32,

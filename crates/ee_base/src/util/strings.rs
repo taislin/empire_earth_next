@@ -107,8 +107,8 @@ mod tests {
         assert_eq!(resource_string(7), None);
         assert_eq!(resource_string(u16::MAX), None);
         assert!(ee_util_resource_string(7).is_null());
-        let p = ee_util_resource_string(1);
-        assert_eq!(unsafe { core::ffi::CStr::from_ptr(p.cast()) }.to_bytes(), b"Arial");
+        assert!(!ee_util_resource_string(1).is_null());
+        assert_eq!(resource_string(1), Some("Arial"));
         assert_eq!(ee_util_resource_strings_language(), 0x409);
     }
 }

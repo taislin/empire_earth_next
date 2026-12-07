@@ -316,7 +316,6 @@ impl Default for EeCalamityClassFields {
 
 // SAFETY: the pointers are the C++ class's members, read and written only on the simulation thread
 unsafe impl Send for EeCalamityClassFields {}
-unsafe impl Sync for EeCalamityClassFields {}
 
 /// `EEContagionFunctor` (opaque; rust/cbindgen.toml's rename)
 pub struct EeCxxContagionFunctor {
@@ -929,36 +928,6 @@ pub fn ee_calamity_class_fetches(mode: u32, id: i32) -> bool {
     fetches(mode, id)
 }
 
-/// [`initialize_base`] into `*fields`.
-///
-/// # Safety
-/// `fields` valid for reads and writes, `data` for reads.
-pub unsafe fn ee_calamity_class_initialize_base(fields: *mut EeCalamityClassFields, data: *const EeCalamityData) {
-    // SAFETY: the caller's contract
-    unsafe {
-        let (mut f, d) = (*fields, *data);
-        initialize_base(&mut f, &d);
-        *fields = f;
-    }
-}
-
-/// [`fill`] into `*fields`.
-///
-/// # Safety
-/// `fields` valid for reads and writes, `data` and `media` for reads.
-pub unsafe fn ee_calamity_class_fill(
-    fields: *mut EeCalamityClassFields,
-    data: *const EeCalamityData,
-    media: *const EeCalamityClassMedia,
-) {
-    // SAFETY: the caller's contract
-    unsafe {
-        let (mut f, d, m) = (*fields, *data, *media);
-        fill(&mut f, &d, &m);
-        *fields = f;
-    }
-}
-
 /// [`functor_kind`].
 pub fn ee_calamity_class_functor_kind(class_enum: i32) -> u32 {
     functor_kind(class_enum)
@@ -979,54 +948,9 @@ pub fn ee_calamity_class_sound_mode(class_enum: i32) -> u32 {
     sound_mode(class_enum)
 }
 
-/// [`run`].
-///
-/// # Safety
-/// `fields` and `media` valid for reads.
-pub unsafe fn ee_calamity_class_run(
-    fields: *const EeCalamityClassFields,
-    media: *const EeCalamityClassMedia,
-    which: u32,
-) -> EeCalamityClassRun {
-    // SAFETY: the caller's contract
-    let (f, m) = unsafe { (*fields, *media) };
-    run(&f, &m, which)
-}
-
-/// [`reset`] over `*state`.
-///
-/// # Safety
-/// `state` valid for reads and writes.
-pub unsafe fn ee_calamity_class_reset(class_enum: i32, state: *mut EeCalamityReset) {
-    // SAFETY: the caller's contract
-    unsafe {
-        let mut r = *state;
-        reset(class_enum, &mut r);
-        *state = r;
-    }
-}
-
 /// [`targets_by_functor`].
 pub fn ee_calamity_class_targets_by_functor(class_enum: i32) -> bool {
     targets_by_functor(class_enum)
-}
-
-/// [`cast_fields`] into `*cast`; the unit class it places.
-///
-/// # Safety
-/// `fields` valid for reads, `cast` for reads and writes.
-pub unsafe fn ee_calamity_class_cast_fields(
-    fields: *const EeCalamityClassFields,
-    cast: *mut crate::tech::calamity_cast::EeCalamityCast,
-    space_terrain: i32,
-) -> i32 {
-    // SAFETY: the caller's contract
-    unsafe {
-        let (f, mut c) = (*fields, *cast);
-        let unit_class = cast_fields(&f, &mut c, space_terrain);
-        *cast = c;
-        unit_class
-    }
 }
 
 #[cfg(test)]

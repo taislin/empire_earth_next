@@ -347,7 +347,7 @@ def main():
     a.render_key_ms = 1000
     a.exe = a.exe.resolve()
     if not a.exe.exists():
-        ap.error(f'{a.exe} does not exist: python -I build.py --test-profile windowed-software')
+        ap.error(f'{a.exe} does not exist: python -I tools/build_game.py --test-profile')
     a.out_kind = 'lan_game'
     fixture_game.use_slot(a)
     if a.game_name is None:

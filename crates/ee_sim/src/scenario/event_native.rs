@@ -49,22 +49,18 @@ fn ptr(v: i64) -> *mut c_void {
     core::ptr::with_exposed_provenance_mut(v as usize)
 }
 
-/// Reads a field from arena unit `u` (returning default if absent).
-fn read_unit<R: Default>(u: i64, f: impl FnOnce(&crate::world::unit::Unit) -> R) -> R {
+/// Unit `u`'s `mComplexUnit` (0: none).
+fn complex_of(u: i64) -> i64 {
     crate::scenario::world_views::read_world(|w| {
-        w.units().id_of_handle(u as u64).and_then(|id| w.units().get(id)).map_or_else(R::default, f)
+        crate::scenario::world_views::unit_id_in(w, u as u64)
+            .and_then(|id| w.units().get(id))
+            .map_or(0, |unit| w.units().handle_of_opt(unit.unit.mComplexUnit) as i64)
     })
 }
 
-/// Unit `u`'s `mComplexUnit` (0: none).
-fn complex_of(u: i64) -> i64 {
-    read_unit(u, |unit| unit.unit.mComplexUnit as usize as i64)
-}
-
 /// `EEPlayerClassStats(player, class)`: the player's upgrade of class `class` (0 past the classes or without one).
-unsafe fn class_stats(player: i64, class: i64) -> u64 {
-    // SAFETY: the caller's contract (on the simulation thread)
-    let count = unsafe { ClassView::count(&WorldRead::begin()) } as u32;
+fn class_stats(player: i64, class: i64) -> u64 {
+    let count = crate::scenario::world_views::with_read(|t| ClassView::count(t)) as u32;
     if (class as u32) < count {
         crate::units::player_upgrades::at(player as u64, class as u32 as usize)
     } else {
@@ -73,11 +69,11 @@ unsafe fn class_stats(player: i64, class: i64) -> u64 {
 }
 
 /// The player's class setter `slot` (`EEPlayer::SetClass*`: the upgrade's media slot set, when it has one).
-unsafe fn set_class_media(player: i64, class: i64, slot: usize, value: i64) -> i64 {
-    // SAFETY: the caller's contract
-    unsafe {
-        let up = class_stats(player, class);
-        if up != 0 {
+fn set_class_media(player: i64, class: i64, slot: usize, value: i64) -> i64 {
+    let up = class_stats(player, class);
+    if up != 0 {
+        // SAFETY: `up` is a live upgrade record from `class_stats`
+        unsafe {
             (crate::host::game().ee_units_upgrade_call)(
                 UPGRADE_MEDIA_SET,
                 core::ptr::with_exposed_provenance_mut(up as usize),
@@ -90,23 +86,15 @@ unsafe fn set_class_media(player: i64, class: i64, slot: usize, value: i64) -> i
 }
 
 /// `gUserInterface->Post(message, p1)`.
-unsafe fn ui_post(message: u32, p1: i64) {
-    // SAFETY: the live interface (the callers test it, as the C++ did)
-    unsafe {
-        (crate::host::game().ee_screens_ui_post)(
-            *(crate::host::game().g_user_interface)(),
-            message,
-            ptr(p1),
-            core::ptr::null_mut(),
-        )
-    };
+fn ui_post(message: u32, p1: i64) {
+    (crate::host::game().ee_screens_ui_post)(message, ptr(p1), core::ptr::null_mut());
 }
 
 /// The answer of event statement `op`, or None for an operation this host does not name (the C++ host answered 0).
 ///
 /// # Safety
 /// The handles in `a` are the operation's live objects (event.rs's contract), on the simulation thread.
-pub unsafe fn event(op: u32, a: &[i64; 4]) -> Option<i64> {
+pub fn event(op: u32, a: &[i64; 4]) -> Option<i64> {
     // SAFETY (every statement): the caller's contract
     unsafe {
         Some(match op {
@@ -132,16 +120,9 @@ pub unsafe fn event(op: u32, a: &[i64; 4]) -> Option<i64> {
             }
             EE_SCENARIO_EV_SET_FLIGHT => {
                 // mComplexUnit->SetFlightTime(a1) (inline: the member set when it differs)
-                crate::scenario::world_views::write_world(|w| {
-                    let complex_id = w
-                        .units()
-                        .id_of_handle(a[0] as u64)
-                        .and_then(|id| w.units().get(id))
-                        .and_then(|u| w.units().id_of_handle(u.unit.mComplexUnit as usize as u64));
-                    if let Some(u) = complex_id.and_then(|id| w.units_mut().get_mut(id)) {
-                        if u.complex.mFlightTime != a[1] as i32 {
-                            u.complex.mFlightTime = a[1] as i32;
-                        }
+                crate::scenario::world_views::mutate_complex(a[0] as u64, |u| {
+                    if u.complex.mFlightTime != a[1] as i32 {
+                        u.complex.mFlightTime = a[1] as i32;
                     }
                 });
                 0
@@ -212,9 +193,10 @@ pub unsafe fn event(op: u32, a: &[i64; 4]) -> Option<i64> {
             )
             .unwrap_or_else(|| {
                 (crate::host::game().ee_scenariocpp_world_y)(
-                    core::ptr::null_mut(),
+                    crate::scenario::entry::EeScenarioYCtx::None,
                     crate::scenario::effect_text::EE_SCENARIO_WY_SOUND_OBJECT,
-                    a.as_ptr(),
+                    &[a[0], a[1], a[2], a[3], 0, 0],
+                    None,
                 )
             }),
             EE_SCENARIO_EV_PLAY => {
@@ -226,9 +208,10 @@ pub unsafe fn event(op: u32, a: &[i64; 4]) -> Option<i64> {
                 .is_none()
                 {
                     (crate::host::game().ee_scenariocpp_world_y)(
-                        core::ptr::null_mut(),
+                        crate::scenario::entry::EeScenarioYCtx::None,
                         crate::scenario::effect_text::EE_SCENARIO_WY_SOUND_PLAY,
-                        a.as_ptr(),
+                        &[a[0], a[1], a[2], a[3], 0, 0],
+                        None,
                     );
                 }
                 0
@@ -264,8 +247,11 @@ pub unsafe fn event(op: u32, a: &[i64; 4]) -> Option<i64> {
                 0
             }
             EE_SCENARIO_EV_MOVE_QUEUED => {
-                let q = (*crate::world::player_fields::fields_of(a[0] as u64)).mQueued;
-                crate::units::player::ee_units_queued_op(q, 1, a[1] as u32, a[2] as u32);
+                crate::world::game_hooks::with_world_mut(|w| {
+                    if let Some(p) = w.player_id_of_addr(a[0] as usize).and_then(|id| w.player_mut(id)) {
+                        crate::units::player::ee_units_queued_op(&mut p.fields.mQueued, 1, a[1] as u32, a[2] as u32);
+                    }
+                });
                 0
             }
             EE_SCENARIO_EV_REPLACE_UNIT => {
@@ -286,7 +272,7 @@ pub unsafe fn event(op: u32, a: &[i64; 4]) -> Option<i64> {
             EE_SCENARIO_EV_SET_BEHAVIOR => {
                 // SetBehavior(GetClass()->mBehavior): the class host's statement on the unit and its class
                 use crate::units::uc_create::EE_UNITS_UC_SET_BEHAVIOR;
-                let class = read_unit(a[0], |u| u.unit.mUnitClass as usize as i64);
+                let class = crate::units::rec::unit_class_handle(a[0] as u64) as i64;
                 let mut f = [0.0f32; 4];
                 crate::units::uc_body::game::ee_units_uc_host(
                     EE_UNITS_UC_SET_BEHAVIOR,
@@ -340,7 +326,7 @@ pub unsafe fn event(op: u32, a: &[i64; 4]) -> Option<i64> {
             }
             EE_SCENARIO_EV_PATHFINDING => {
                 // set a0's ForEach of the functor (player a1, terrain a2, enabled a3): every unit type in order
-                let set = core::ptr::with_exposed_provenance::<crate::app::unit_sets::EeUnitSet>(a[0] as usize);
+                let set = &*core::ptr::with_exposed_provenance::<crate::app::unit_sets::EeUnitSet>(a[0] as usize);
                 let mut unit_type = crate::app::unit_sets::ee_unit_set_next(set, 0);
                 while unit_type != 0
                     && pathfinding(&mut EeScenarioEvGame, a[1], a[2] as i32, a[3] != 0, unit_type as i32)
@@ -412,12 +398,15 @@ pub fn set_range(upgrade: u64, value: f32) {
     unsafe {
         let t = crate::world::view::WorldRead::begin();
         let Some(s) = StatsView::of(&t, upgrade) else { return };
-        let class = s.class();
-        let own = class.map_or(std::ptr::null(), |k| k.fields().ptr());
-        let projectile = class
-            .and_then(|k| ClassView::of(&t, k.projectile_class_handle()))
-            .map_or(std::ptr::null(), |k| k.fields().ptr());
-        crate::units::improve::ee_units_upgrade_set_range(s.fields().ptr().cast_mut(), own, projectile, value);
+        let Some(class) = s.class() else { return };
+        let own = class.fields().get();
+        let projectile = ClassView::of(&t, class.projectile_class_handle());
+        crate::units::improve::ee_units_upgrade_set_range(
+            &mut *s.fields().ptr().cast_mut(),
+            own,
+            projectile.map(|k| k.fields().get()),
+            value,
+        );
     }
 }
 
@@ -428,7 +417,11 @@ pub fn set_max_velocity(upgrade: u64, value: f32) {
     unsafe {
         let t = crate::world::view::WorldRead::begin();
         let Some(s) = StatsView::of(&t, upgrade) else { return };
-        let own = s.class().map_or(std::ptr::null(), |k| k.fields().ptr());
-        crate::units::stats::ee_units_upgrade_set_max_velocity(s.fields().ptr().cast_mut(), own, value);
+        let Some(class) = s.class() else { return };
+        crate::units::stats::ee_units_upgrade_set_max_velocity(
+            &mut *s.fields().ptr().cast_mut(),
+            class.fields().get(),
+            value,
+        );
     }
 }

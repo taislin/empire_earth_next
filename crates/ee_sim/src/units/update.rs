@@ -206,8 +206,8 @@ const OFF_MAP: i64 = -10000;
 /// The C++ side of a unit's `Update` (`ctx`: the host's: the class and the unit).
 pub struct EeUnitsUpdateHost {
     pub ctx: *mut c_void,
-    pub read: extern "C" fn(ctx: *mut c_void, code: i32) -> i64,
-    pub act: extern "C" fn(ctx: *mut c_void, code: i32, a: i64, b: i64) -> i64,
+    pub read: fn(ctx: *mut c_void, code: i32) -> i64,
+    pub act: fn(ctx: *mut c_void, code: i32, a: i64, b: i64) -> i64,
     /// the class whose sequence runs (an `EEUnitClass*`: the host's `theClass`, for update_views.rs's reads)
     pub class: u64,
 }
@@ -775,12 +775,8 @@ pub fn update(kind: i32, host: &mut impl UpdateHost, record: &mut dyn FnMut() ->
 }
 
 /// A class's `Update` of the unit `id` (`object`: its address, the record's check) over the store and `host`.
-///
-/// # Safety
-/// `host` points to a valid table for the call.
-pub unsafe fn ee_units_update(kind: i32, id: u32, object: u64, host: *const EeUnitsUpdateHost) -> bool {
-    // SAFETY: the caller's contract
-    let mut h = crate::units::update_views::ViewUpdateHost { host: unsafe { &*host }, unit: object };
+pub fn ee_units_update(kind: i32, id: u32, object: u64, host: &EeUnitsUpdateHost) -> bool {
+    let mut h = crate::units::update_views::ViewUpdateHost { host, unit: object };
     let mut record = || with_store(|s| crate::units::step::record_of(s, id, object).copied());
     update(kind, &mut h, &mut record)
 }

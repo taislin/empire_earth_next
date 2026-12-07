@@ -21,7 +21,7 @@ fn at(s: &[u32], i: i32) -> u32 {
 }
 
 /// `GetStr(text, subs, n)` over units: `subs[i]` the substitution for `<s{i+1}>` (None where the caller gave NULL).
-pub fn get_str(text: &[u32], subs: &[Option<Vec<u32>>]) -> Vec<u32> {
+pub(crate) fn get_str(text: &[u32], subs: &[Option<Vec<u32>>]) -> Vec<u32> {
     let (lt, gt) = (i32::from(b'<'), i32::from(b'>'));
     let length = text.len() as i32;
     let mut out = Vec::new();

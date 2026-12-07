@@ -188,10 +188,8 @@ struct TextureSet {
 
 /// The mesh the driver builds, with the members the plan reads.
 struct Mesh {
-    points: Vec<Vec<GeTmPoint>>,
-    tiles: Vec<Vec<GeTmTile>>,
-    point_rows: Vec<GeTmRow>,
-    tile_rows: Vec<GeTmRow>,
+    point_rows: Vec<GeTmRow<GeTmPoint>>,
+    tile_rows: Vec<GeTmRow<GeTmTile>>,
     planes: [Ge3DPlane; 4],
     edges: [i32; 4],
     space_tile_count: u32,
@@ -206,32 +204,23 @@ struct Mesh {
 impl Mesh {
     fn flat(width: i32, height: i32) -> Mesh {
         let layout = flat_mesh(width, height);
-        let tiles: Vec<Vec<GeTmTile>> =
-            layout.tile_rows.iter().map(|&(s, e)| vec![GeTmTile::default(); (e - s + 1) as usize]).collect();
-        let points: Vec<Vec<GeTmPoint>> = layout
+        let tile_rows: Vec<GeTmRow<GeTmTile>> = layout
+            .tile_rows
+            .iter()
+            .map(|&(s, e)| GeTmRow::new(s, vec![GeTmTile::default(); (e - s + 1) as usize]))
+            .collect();
+        let point_rows: Vec<GeTmRow<GeTmPoint>> = layout
             .point_rows
             .iter()
             .map(|&(s, e)| {
-                vec![GeTmPoint { z: 0.0, normal: std::ptr::null(), color_table_index: 0 }; (e - s + 1) as usize]
+                GeTmRow::new(
+                    s,
+                    vec![GeTmPoint { z: 0.0, normal: std::ptr::null(), color_table_index: 0 }; (e - s + 1) as usize],
+                )
             })
             .collect();
-        let tile_rows: Vec<GeTmRow> = layout
-            .tile_rows
-            .iter()
-            .zip(&tiles)
-            .map(|(&(s, e), t)| GeTmRow { start: s, count: e - s + 1, items: t.as_ptr() as *const u8 })
-            .collect();
-        let point_rows = layout
-            .point_rows
-            .iter()
-            .zip(&points)
-            .map(|(&(s, e), p)| GeTmRow { start: s, count: e - s + 1, items: p.as_ptr() as *const u8 })
-            .collect();
-        // SAFETY: at least one tile row
-        let planes = unsafe { edge_planes(tile_rows.as_ptr(), tile_rows.len() as u32) };
+        let planes = edge_planes(&tile_rows);
         Mesh {
-            points,
-            tiles,
             point_rows,
             tile_rows,
             planes,
@@ -245,18 +234,13 @@ impl Mesh {
         }
     }
 
-    fn view(&self) -> GeTerrainView {
-        GeTerrainView {
-            point_rows: self.point_rows.as_ptr(),
-            tile_rows: self.tile_rows.as_ptr(),
-            tile_row_count: self.tile_rows.len() as u32,
-            planes: self.planes.as_ptr(),
-        }
+    fn view(&self) -> GeTerrainView<'_> {
+        GeTerrainView { point_rows: &self.point_rows, tile_rows: &self.tile_rows, planes: &self.planes }
     }
 
     fn tile(&mut self, x: i32, y: i32) -> &mut GeTmTile {
-        let start = self.tile_rows[y as usize].start;
-        &mut self.tiles[y as usize][(x as u32 - start) as usize]
+        let row = &mut self.tile_rows[y as usize];
+        &mut row.items[(x as u32 - row.start) as usize]
     }
 
     /// `SetIsWater(x, y, true)`.
@@ -279,30 +263,30 @@ impl Mesh {
 
     /// `ComputeShorelines` over every tile, in row order.
     fn compute_shorelines(&mut self) {
-        let view = self.view();
         let space_map = self.space_tile_count > 0;
-        for y in 0..self.tile_rows.len() {
-            let row = self.tile_rows[y];
-            for i in 0..row.count as usize {
-                let x = row.start + i as u32;
-                // SAFETY: a tile of the mesh
-                if let Some(bits) = unsafe { view.shoreline(space_map, x, y as u32) } {
-                    let t = &mut self.tiles[y][i];
-                    t.water_info = (t.water_info & 0x80) | bits;
+        let mut updates = Vec::new();
+        {
+            let view = self.view();
+            for y in 0..self.tile_rows.len() {
+                let row = &self.tile_rows[y];
+                for i in 0..row.count as usize {
+                    let x = row.start + i as u32;
+                    if let Some(bits) = view.shoreline(space_map, x, y as u32) {
+                        updates.push((y, i, bits));
+                    }
                 }
             }
         }
+        for (y, i, bits) in updates {
+            let t = &mut self.tile_rows[y].items[i];
+            t.water_info = (t.water_info & 0x80) | bits;
+        }
     }
 
-    fn set_views(&self) -> Vec<GeTextureSetView> {
+    fn set_views(&self) -> Vec<GeTextureSetView<'_>> {
         self.sets
             .iter()
-            .map(|s| GeTextureSetView {
-                textures: s.textures.as_ptr(),
-                width: s.width,
-                height: s.height,
-                coverage: s.coverage,
-            })
+            .map(|s| GeTextureSetView { textures: &s.textures, width: s.width, height: s.height, coverage: s.coverage })
             .collect()
     }
 }
@@ -320,10 +304,10 @@ fn build_mesh(r: &mut Rng) -> (Mesh, u32) {
         let base = r.r(-6.0, 4.0);
         let seed = r.next();
         for y in 0..m.point_rows.len() {
-            let row = m.point_rows[y];
-            for i in 0..row.count as usize {
-                let x = (row.start + i as u32) as i32;
-                m.points[y][i].z = base + amp * noise(x, y as i32, cell, seed);
+            let start = m.point_rows[y].start;
+            for i in 0..m.point_rows[y].items.len() {
+                let x = (start + i as u32) as i32;
+                m.point_rows[y].items[i].z = base + amp * noise(x, y as i32, cell, seed);
             }
         }
     }
@@ -361,9 +345,9 @@ fn build_mesh(r: &mut Rng) -> (Mesh, u32) {
     let ida = r.next() % nsets;
     let idb = r.next() % nsets;
     for y in 0..m.tile_rows.len() {
-        let row = m.tile_rows[y];
-        for i in 0..row.count as usize {
-            let x = (row.start + i as u32) as i32;
+        let start = m.tile_rows[y].start;
+        for i in 0..m.tile_rows[y].items.len() {
+            let x = (start + i as u32) as i32;
             let id = if mode == 1 {
                 r.next() % nsets
             } else if mode == 2 {
@@ -375,7 +359,7 @@ fn build_mesh(r: &mut Rng) -> (Mesh, u32) {
             } else {
                 0
             };
-            m.tiles[y][i].texture_set_id = id as u8;
+            m.tile_rows[y].items[i].texture_set_id = id as u8;
         }
     }
     if kind == 1 || kind == 2 {
@@ -383,9 +367,9 @@ fn build_mesh(r: &mut Rng) -> (Mesh, u32) {
         let cell3 = (2 + r.next() % 5) as i32;
         let seed3 = r.next();
         for y in 0..m.tile_rows.len() {
-            let row = m.tile_rows[y];
-            for i in 0..row.count as usize {
-                let x = (row.start + i as u32) as i32;
+            let (start, count) = (m.tile_rows[y].start, m.tile_rows[y].count);
+            for i in 0..count as usize {
+                let x = (start + i as u32) as i32;
                 if noise(x, y as i32, cell3, seed3) < fraction {
                     if kind == 1 {
                         m.set_water(x, y as i32);
@@ -411,7 +395,7 @@ fn rect(l: f32, t: f32, r: f32, b: f32) -> GeRectangle {
 /// The driver's `BuildViewport`: a camera aimed at a point of the mesh and its viewport; whether it is orthographic.
 fn build_viewport(r: &mut Rng, cam: u32, m: &Mesh) -> (GeTransformation, GeViewport, bool) {
     let ty = r.next() % m.tile_rows.len() as u32;
-    let row = m.tile_rows[ty as usize];
+    let row = &m.tile_rows[ty as usize];
     let tx = row.start as u32 + r.next() % row.count as u32;
     let tz = r.r(-2.0, 12.0);
     let yaw = r.r(0.0, 6.2831853);
@@ -676,21 +660,17 @@ fn the_visible_terrain_the_viewport_and_the_model_test_match_the_cpp() {
                 let sets = mesh.set_views();
                 let input = GeVisibleInput {
                     view: mesh.view(),
-                    point_row_count: mesh.point_rows.len() as u32,
                     left_edge: mesh.edges[0],
                     top_edge: mesh.edges[1],
                     right_edge: mesh.edges[2],
                     bottom_edge: mesh.edges[3],
                     space_tile_count: mesh.space_tile_count,
-                    texture_sets: sets.as_ptr(),
-                    texture_set_count: sets.len(),
-                    space_cliff_textures: mesh.cliffs.as_ptr(),
-                    space_cliff_texture_count: mesh.cliffs.len(),
-                    water_texture_indices: mesh.water_grid.as_ptr(),
+                    texture_sets: &sets,
+                    space_cliff_textures: &mesh.cliffs,
+                    water_texture_indices: &mesh.water_grid,
                     side: SIDE as u32,
                 };
-                // SAFETY: the input describes this test's mesh
-                let plan = unsafe { update_visible_terrain(&input, &viewport, ortho) };
+                let plan = update_visible_terrain(&input, &viewport, ortho);
                 seen_cliffs += plan.cliff_points.len();
                 vis.iu(m);
                 vis.iu(c);

@@ -114,7 +114,7 @@ fn construct(_made: *mut c_void, component: *mut c_void, host: EeWonGuiHostFn, k
 ///
 /// # Safety
 /// `slot` the component's member for its Rust object; `component` the C++ component `host` answers for.
-pub unsafe fn ee_won_gui_construct(
+pub(crate) unsafe fn ee_won_gui_construct(
     slot: *mut *mut c_void,
     made: *mut c_void,
     component: *mut c_void,

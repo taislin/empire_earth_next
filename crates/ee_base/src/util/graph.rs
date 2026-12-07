@@ -20,7 +20,6 @@ const EMPTY_MIN: i32 = 0x7fff_ffff;
 const EMPTY_MAX: i32 = i32::MIN as i32;
 
 /// A data point, laid out as the C++ `U2DPoint<long>`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeUtilPoint {
     pub x: i32,
@@ -28,7 +27,6 @@ pub struct EeUtilPoint {
 }
 
 /// A colour, laid out as the C++ `GEColor` (red, green, blue).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeUtilColor {
     pub red: f32,

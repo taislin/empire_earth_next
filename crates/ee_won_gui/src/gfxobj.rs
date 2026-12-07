@@ -347,13 +347,13 @@ impl<S: GfxStore, H: FnMut(EeWonGfxHook, &[i32; 7], *const c_void) -> u32> Gfx<S
 }
 
 /// A new Graphics' clip stack (empty).
-pub fn ee_won_gfx_new() -> *mut EeWonGfx {
+pub(crate) fn ee_won_gfx_new() -> *mut EeWonGfx {
     Box::into_raw(Box::default())
 }
 
 /// # Safety
 /// `o` is null or from `ee_won_gfx_new`, not freed before.
-pub unsafe fn ee_won_gfx_free(o: *mut EeWonGfx) {
+pub(crate) unsafe fn ee_won_gfx_free(o: *mut EeWonGfx) {
     if !o.is_null() {
         // SAFETY: the contract
         drop(unsafe { Box::from_raw(o) });

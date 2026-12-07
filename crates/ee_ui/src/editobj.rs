@@ -1014,7 +1014,7 @@ pub fn ee_ui_edit_new(
 }
 
 /// The destructor: deletes the polls, lines, texts and scroll bar and unregisters the object.
-pub fn ee_ui_edit_free(edit: &EeUiEdit) {
+pub(crate) fn ee_ui_edit_free(edit: &EeUiEdit) {
     edit.release();
     crate::direct::forget_cpp(crate::direct::Kind::Edit, edit.host.obj_ptr());
 }

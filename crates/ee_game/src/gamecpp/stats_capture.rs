@@ -92,7 +92,7 @@ pub fn ee_gamecpp_capture_statistics_sweep() {
         }
         let s = ee_sim::units::player_objects::statistics_of(p as u64) as *const EeUnitsPlayerStatistics;
         // SAFETY: the player's live statistics (its record at its address) and series
-        let (series, end_time) = unsafe { (&*(*s).mStats, (*s).mEndTime) };
+        let (series, end_time) = unsafe { (&*(*s).mStats.as_ptr(), (*s).mEndTime) };
         statistics(&mut r, series, end_time);
     }
     r.u32(physics_seed());

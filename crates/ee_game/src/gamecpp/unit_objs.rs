@@ -6,12 +6,10 @@
 #![cfg_attr(test, allow(unused_imports, dead_code))]
 
 use core::ffi::c_void;
-use core::mem::{offset_of, size_of};
+use core::mem::offset_of;
 use core::ptr::{addr_of_mut, null_mut};
 
-use ee_base::record_head::EeRecordBase;
 use ee_sim::world::unit::Unit;
-use ee_sim::world::EeWorldLayout;
 
 /// cbindgen:ignore
 #[cfg(not(test))]
@@ -22,14 +20,13 @@ mod runtime {
     use crate::gamecpp::unit_complex_host::cu_leaked_push as ee_units_cu_leaked_push;
     use crate::rts::units::ffi::ee_rts_unit_construct;
     use crate::screens::area_effect_ffi::ee_screens_ael_clear;
-    use ee_base::error::ee_error_verify;
     use ee_render::ge::modobj::ee_ge_pm_set_model;
     use ee_sim::units::eu_more::game::ee_units_eu_more;
     use ee_sim::units::goals::{ee_units_gq_copy, ee_units_gq_free, ee_units_gq_new};
     use ee_sim::units::unit_calls::game::ee_units_unit_call;
     use ee_sim::units::us_fill::game::ee_units_store_remove_object;
     use ee_sim::world::heads::ee_world_record_bases_check;
-    use ee_sim::world::unit_arrays::ee_units_cu_arrays_free;
+    use ee_sim::world::unit_arrays::free as ee_units_cu_arrays_free;
 
     use ee_sim::units::eu_more::{
         EE_UNITS_EUM_DO_CONSTRUCT, EE_UNITS_EUM_DO_CONSTRUCT_COMPLEX, EE_UNITS_EUM_DO_DESTROY, EE_UNITS_EUM_DO_INIT_AT,
@@ -47,13 +44,11 @@ mod runtime {
         ee_units_eu_more(EE_UNITS_EUM_DO_DESTROY, u.cast(), null_mut(), 0, 0);
         (*u).rts.mObjectKind.mValue = 0;
         if (*u).rts.mIsValid {
-            ee_error_verify(c"Empire Earth.cpp".as_ptr(), 62, c"this->mIsValid == false".as_ptr());
+            ee_base::error::verify("Empire Earth.cpp", 62, "this->mIsValid == false");
         }
         ee_units_store_remove_object(u as usize as u64);
-        let node = (*u).rts.mTileNode as usize;
-        if node != 0 {
-            ee_rtsucpp_link_delete(node);
-            (*u).rts.mTileNode = null_mut();
+        if let Some(node) = (*u).rts.mTileNode.take() {
+            ee_rtsucpp_link_delete(node.raw());
         }
     }
 
@@ -69,7 +64,7 @@ mod runtime {
         ee_units_unit_call(EE_UNITS_VC_FREE_NODE, u.cast(), 0, 0, 0, 0);
         ee_screens_ael_clear(addr_of_mut!((*u).complex.mAffectingAreaEffects).cast());
         ee_screens_ael_clear(addr_of_mut!((*u).complex.mAreaEffects).cast());
-        ee_units_cu_arrays_free(u.cast());
+        ee_units_cu_arrays_free(&mut (*u).complex);
         (*u).waypoints = None;
         // Reverse member destruction order: mPhysicalModel, mContacts, mGoalQueues, EEUnit.
         ee_ge_pm_set_model(addr_of_mut!((*u).physical_model.model).cast(), null_mut());
@@ -107,14 +102,16 @@ mod runtime {
     }
 
     fn remove_unit_handle(handle: u64) {
-        let _ = crate::gamecpp::records::with_units_mut(|u| u.remove_by_handle(handle));
+        let _ = crate::gamecpp::records::with_units_mut(|u| {
+            crate::gamecpp::records::unit_id_in(u, handle).and_then(|id| u.remove(id))
+        });
     }
 
     // ---- Public Rust entry points replacing Empire Earth.cpp & EEWorldLayout.cpp
 
     pub(crate) unsafe fn unit_new() -> u64 {
         let handle = alloc_unit(false, false);
-        init_unit(handle as usize as *mut Unit);
+        init_unit(core::ptr::with_exposed_provenance_mut::<Unit>(handle as usize));
         handle
     }
 
@@ -133,7 +130,7 @@ mod runtime {
         }
     }
 
-    pub(crate) unsafe fn complex_pool_op(op: i32, unit: *mut c_void, a: u64, b: i64, _c: i64) -> i64 {
+    pub(crate) unsafe fn complex_pool_op(op: i32, unit: *mut c_void, a: u64, b: i64, c: i64) -> i64 {
         use ee_sim::units::cu_cargo::EE_UNITS_CU_CONTACT_ADD_HEAD;
         use ee_sim::units::cu_life::*;
         use ee_sim::units::cu_small::*;
@@ -143,38 +140,29 @@ mod runtime {
         match op {
             EE_UNITS_CU_T_POOL_NEW => {
                 let new_handle = alloc_unit(true, b == 0);
-                init_complex(new_handle as usize as *mut Unit);
+                init_complex(core::ptr::with_exposed_provenance_mut::<Unit>(new_handle as usize));
                 new_handle as i64
             }
             EE_UNITS_CU_T_NODE_POOL_SET_SIZE | EE_UNITS_CU_T_NODE_POOL_DUMP_STATS | EE_UNITS_CU_T_POOL_DUMP_STATS => 0,
-            EE_UNITS_CU_T_POOL_SET_SIZE
-            | EE_UNITS_CU_CONTACT_ADD_HEAD
-            | EE_UNITS_CU_CONTACTS_CLEAR
-            | EE_UNITS_CU_CONTACTS_REMOVE => crate::gamecpp::records::with_units_mut(|units| match op {
-                EE_UNITS_CU_T_POOL_SET_SIZE => {
-                    units.preallocate(b.max(0) as usize);
-                    1
-                }
-                EE_UNITS_CU_CONTACT_ADD_HEAD => {
-                    if let Some(u) = units.get_by_handle_mut(handle) {
-                        u.add_contact_head(a);
-                    }
-                    0
-                }
-                EE_UNITS_CU_CONTACTS_CLEAR => {
-                    if let Some(u) = units.get_by_handle_mut(handle) {
-                        u.clear_contacts();
-                    }
-                    0
-                }
-                EE_UNITS_CU_CONTACTS_REMOVE => {
-                    if let Some(u) = units.get_by_handle_mut(handle) {
-                        u.remove_contact(a);
-                    }
-                    0
-                }
-                _ => 0,
+            EE_UNITS_CU_T_POOL_SET_SIZE => crate::gamecpp::records::with_units_mut(|units| {
+                i64::from(units.set_pool_size(b.max(0) as u32, c.max(0) as u32))
             }),
+            EE_UNITS_CU_CONTACT_ADD_HEAD | EE_UNITS_CU_CONTACTS_CLEAR | EE_UNITS_CU_CONTACTS_REMOVE => {
+                crate::gamecpp::records::with_units_mut(|units| {
+                    if let Some(u) = crate::gamecpp::records::unit_id_in(units, handle).and_then(|id| units.get_mut(id))
+                    {
+                        match op {
+                            EE_UNITS_CU_CONTACT_ADD_HEAD => u.add_contact_head(a),
+                            EE_UNITS_CU_CONTACTS_CLEAR => u.clear_contacts(),
+                            EE_UNITS_CU_CONTACTS_REMOVE => {
+                                u.remove_contact(a);
+                            }
+                            _ => {}
+                        }
+                    }
+                    0
+                })
+            }
             EE_UNITS_CU_T_POOL_RELEASE => {
                 let mut entries = crate::gamecpp::records::with_units_mut(|u| u.drain_all());
                 for entry in entries.iter_mut().rev() {
@@ -214,18 +202,17 @@ mod runtime {
         }
     }
 
-    /// Replaces `EEWorldLayout.cpp`'s `ee_world_layout_fill`.
-    pub(crate) unsafe fn world_layout_fill(out: *mut EeWorldLayout) {
-        let bases = [EeRecordBase {
-            class: c"EEServer".as_ptr(),
-            record: c"EeServerFields".as_ptr(),
-            offset: offset_of!(ee_sim::world::heads::ServerHead, fields) as u64,
+    /// Replaces `EEWorldLayout.cpp`'s `ee_world_layout_fill` record-base check.
+    pub(crate) fn world_record_bases_check() {
+        let bases = [ee_base::record_head::RecordBase {
+            class: "EEServer",
+            record: "EeServerFields",
+            offset: offset_of!(ee_sim::world::heads::ServerHead, fields),
         }];
         assert!(
-            ee_world_record_bases_check(bases.as_ptr(), bases.len()),
+            ee_world_record_bases_check(&bases),
             "EE-WORLD-LAYOUT: a record base is not where its Rust head puts it"
         );
-        *out = EeWorldLayout { size: size_of::<EeWorldLayout>() as u64, ..Default::default() };
     }
 
     /// Kept out of line for `tools/harness/human/human.py` (`EEPointUnitOrTile`).

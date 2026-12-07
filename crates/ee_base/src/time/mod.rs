@@ -19,7 +19,8 @@ mod golden;
 
 use std::cell::Cell;
 use std::ffi::{c_int, c_void};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU32, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU32, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 
 use crate::plat_core::time as plat;
 
@@ -294,12 +295,12 @@ impl TimerHost for PlatTimers {
 }
 
 /// A user callback of a callback timer.
-pub type EeTimeCallback = Option<unsafe extern "C" fn(*mut c_void)>;
+pub type EeTimeCallback = Option<fn(*mut c_void)>;
 
 /// `TMTimer`: a system timer that calls a callback or sets an event, once or periodically. The procedure runs on the
 /// platform's timer thread, so every field is atomic (the original raced on plain fields).
 pub struct EeTimeTimer {
-    callback: AtomicUsize,
+    callback: Mutex<EeTimeCallback>,
     parameter: AtomicPtr<c_void>,
     /// The event's platform handle (the original kept the `TSEvent*` and read its handle at Start).
     event: AtomicPtr<c_void>,
@@ -317,7 +318,7 @@ impl EeTimeTimer {
     /// A stopped timer with an interval (ms, or us for unit 1, kept in ms) and no callback or event.
     pub fn new(interval: u32, unit: u32, repeating: bool) -> Self {
         EeTimeTimer {
-            callback: AtomicUsize::new(0),
+            callback: Mutex::new(None),
             parameter: AtomicPtr::new(std::ptr::null_mut()),
             event: AtomicPtr::new(std::ptr::null_mut()),
             timer_type: AtomicU32::new(0),
@@ -345,7 +346,7 @@ impl EeTimeTimer {
 
     pub fn set_callback(&self, callback: EeTimeCallback, parameter: *mut c_void) -> c_int {
         self.when_stopped(|| {
-            self.callback.store(callback.map_or(0, |f| f as usize), Relaxed);
+            *self.callback.lock().unwrap_or_else(|e| e.into_inner()) = callback;
             self.parameter.store(parameter, Relaxed);
         })
     }
@@ -418,12 +419,9 @@ impl EeTimeTimer {
         } else {
             self.running.store(false, Relaxed);
         }
-        let callback = self.callback.load(Relaxed);
-        if callback != 0 {
-            // SAFETY: stored from an `EeTimeCallback` by set_callback
-            let f: unsafe extern "C" fn(*mut c_void) = unsafe { std::mem::transmute(callback) };
-            // SAFETY: the owner's callback with its parameter, as the original called it
-            unsafe { f(self.parameter.load(Relaxed)) };
+        let callback = *self.callback.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(f) = callback {
+            f(self.parameter.load(Relaxed));
         }
     }
 
@@ -431,7 +429,7 @@ impl EeTimeTimer {
     #[cfg(test)]
     fn fields(&self) -> (usize, usize, usize, u32, u32, u32, u32, u32, bool, bool) {
         (
-            self.callback.load(Relaxed),
+            self.callback.lock().unwrap_or_else(|e| e.into_inner()).map_or(0, |f| f as usize),
             self.parameter.load(Relaxed) as usize,
             self.event.load(Relaxed) as usize,
             self.timer_type.load(Relaxed),
@@ -449,8 +447,8 @@ impl EeTimeTimer {
 ///
 /// # Safety
 /// `user` is a live [`EeTimeTimer`].
-pub unsafe extern "C" fn ee_time_timer_proc(user: *mut c_void) {
-    (*(user as *const EeTimeTimer)).fire(&PlatTimers)
+unsafe fn ee_time_timer_proc(user: *mut c_void) {
+    (*user.cast::<EeTimeTimer>()).fire(&PlatTimers)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -467,11 +465,11 @@ pub fn ee_time_initialize() {
 /// (ee_util; always 0, `kErrorOK`).
 pub fn ee_time_system_initialize() -> i32 {
     ee_time_initialize();
-    crate::util::ee_util_register_shutdown(ee_time_shutdown)
+    crate::util::system::register_shutdown_fn(ee_time_shutdown)
 }
 
 /// The Time Manager's shutdown (`URegisterShutdown`): the timer resolution restored.
-pub extern "C" fn ee_time_shutdown(_forced: bool) {
+pub fn ee_time_shutdown(_forced: bool) {
     plat::PlatTimeEndPeriod(1);
 }
 
@@ -577,52 +575,62 @@ pub unsafe fn ee_time_poll_poll(poll: *mut EeTimePoll) -> u32 {
     (*poll).poll(&TIME, &PlatClock)
 }
 
-/// `TMTimer`'s constructor -> the timer ([`ee_time_timer_free`] stops and frees it).
-pub fn ee_time_timer_new(interval: u32, unit: u32, repeating: bool) -> *mut EeTimeTimer {
-    Box::into_raw(Box::new(EeTimeTimer::new(interval, unit, repeating)))
+/// Handle id for a managed [`EeTimeTimer`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TimerId(pub usize);
+
+static TIMERS: Mutex<Vec<Option<Arc<EeTimeTimer>>>> = Mutex::new(Vec::new());
+
+fn get_timer(id: TimerId) -> Option<Arc<EeTimeTimer>> {
+    if id.0 == 0 {
+        return None;
+    }
+    TIMERS.lock().unwrap_or_else(|e| e.into_inner()).get(id.0 - 1).and_then(|t| t.clone())
 }
 
-/// `TMTimer`'s destructor: stops the timer, then frees it (NULL is ignored).
-///
-/// # Safety
-/// `timer` came from [`ee_time_timer_new`] and is not used again.
-pub unsafe fn ee_time_timer_free(timer: *mut EeTimeTimer) {
-    if !timer.is_null() {
-        (*timer).stop(&PlatTimers);
-        drop(Box::from_raw(timer));
+/// `TMTimer`'s constructor -> a handle id (`timer_free` stops and frees it).
+pub fn timer_new(interval: u32, unit: u32, repeating: bool) -> usize {
+    let mut slots = TIMERS.lock().unwrap_or_else(|e| e.into_inner());
+    let arc = Arc::new(EeTimeTimer::new(interval, unit, repeating));
+    if let Some((i, slot)) = slots.iter_mut().enumerate().find(|(_, s)| s.is_none()) {
+        *slot = Some(arc);
+        i + 1
+    } else {
+        slots.push(Some(arc));
+        slots.len()
+    }
+}
+
+/// `TMTimer`'s destructor: stops the timer, then frees it (0 is ignored).
+pub fn timer_free(timer: usize) {
+    if timer == 0 {
+        return;
+    }
+    let removed = TIMERS.lock().unwrap_or_else(|e| e.into_inner()).get_mut(timer - 1).and_then(Option::take);
+    if let Some(t) = removed {
+        t.stop(&PlatTimers);
     }
 }
 
 /// `SetEvent`: `event` is the event's platform handle (`TSEvent::mHandle`; NULL for none).
-///
-/// # Safety
-/// `timer` is a live timer.
-pub unsafe fn ee_time_timer_set_event(timer: *const EeTimeTimer, event: *mut c_void) -> c_int {
-    (*timer).set_event(event)
+pub fn timer_set_event(timer: TimerId, event: *mut c_void) -> c_int {
+    get_timer(timer).map_or(EE_TIME_NOT_FOUND, |t| t.set_event(event))
 }
 
-/// # Safety
-/// `timer` is a live timer.
-pub unsafe fn ee_time_timer_set_interval(timer: *const EeTimeTimer, interval: u32, unit: u32) -> c_int {
-    (*timer).set_interval(interval, unit)
+pub fn timer_set_interval(timer: TimerId, interval: u32, unit: u32) -> c_int {
+    get_timer(timer).map_or(EE_TIME_NOT_FOUND, |t| t.set_interval(interval, unit))
 }
 
-/// # Safety
-/// `timer` is a live timer.
-pub unsafe fn ee_time_timer_set_type(timer: *const EeTimeTimer, timer_type: u32) -> c_int {
-    (*timer).set_timer_type(timer_type)
+pub fn timer_set_type(timer: TimerId, timer_type: u32) -> c_int {
+    get_timer(timer).map_or(EE_TIME_NOT_FOUND, |t| t.set_timer_type(timer_type))
 }
 
-/// # Safety
-/// `timer` is a live timer.
-pub unsafe fn ee_time_timer_start(timer: *const EeTimeTimer) -> c_int {
-    (*timer).start(&PlatTimers)
+pub fn timer_start(timer: TimerId) -> c_int {
+    get_timer(timer).map_or(EE_TIME_NOT_FOUND, |t| t.start(&PlatTimers))
 }
 
-/// # Safety
-/// `timer` is a live timer.
-pub unsafe fn ee_time_timer_stop(timer: *const EeTimeTimer) -> c_int {
-    (*timer).stop(&PlatTimers)
+pub fn timer_stop(timer: TimerId) -> c_int {
+    get_timer(timer).map_or(EE_TIME_NOT_FOUND, |t| t.stop(&PlatTimers))
 }
 
 #[cfg(test)]

@@ -424,7 +424,7 @@ fn message(f: P, v: &[i64; 8]) -> i64 {
             unsafe {
                 core::ptr::copy_nonoverlapping(
                     super::mrecord::record(m as P),
-                    v[2] as usize as *mut u8,
+                    core::ptr::with_exposed_provenance_mut::<u8>(v[2] as usize),
                     super::mrecord::MR_RECORD_BYTES,
                 )
             };
@@ -659,9 +659,7 @@ fn world(v: &[i64; 8]) -> i64 {
             use ee_sim::units::player_body::{game::ee_units_player_body, EE_UNITS_PLAYER_DO_EXECUTE_SELECTION};
             let pl = super::records::world_current_player(super::records::g_world());
             // SAFETY: the current player; the selection message
-            unsafe {
-                ee_units_player_body(pl as *mut c_void, EE_UNITS_PLAYER_DO_EXECUTE_SELECTION, v[1] as u64, 0, 0, 0.0)
-            };
+            ee_units_player_body(pl as *mut c_void, EE_UNITS_PLAYER_DO_EXECUTE_SELECTION, v[1] as u64, 0, 0, 0.0);
             0
         }
     }
@@ -771,7 +769,7 @@ fn start(v: &[i64; 8]) {
         {
             let physics = super::globals::get!(gPhysics);
             // SAFETY: the live physics
-            unsafe { crate::rts::physics::ee_rts_physics_random_range(physics, 0, 0x7fff_ffff) };
+            crate::rts::physics::physics_random_range(physics as usize, (0, 0x7fff_ffff));
         }
         protocol_0(&mut protocol);
         ee_net::net::ffi_protocol::ee_net_pr_status(protocol);

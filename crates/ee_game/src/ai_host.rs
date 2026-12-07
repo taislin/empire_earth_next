@@ -56,8 +56,7 @@ fn cp_objects(cp: *mut c_void) -> *mut ee_sim::cp::objects::EeCpObjects {
 
 /// `EECPNextSetAI`: the computer player's AI id (its state made when missing).
 pub fn set_ai(cp: *mut c_void, ai: &[u8]) {
-    // SAFETY: the state's AI id from the bytes
-    unsafe { ee_ai_next_state_set_ai(next_state_get(cp), ai.as_ptr(), ai.len()) };
+    next_state_set_ai(ee_sim::ai::CpHandle::from_ptr(cp), ai);
 }
 
 /// The manifest entry of the seat's AI (null: none).
@@ -68,14 +67,14 @@ fn engine_entry(cp: *mut c_void) -> *const EeCpAiEntry {
 }
 
 /// `EECPEngineSeesAll`: whether the seat's AI declares "sees_all" in the manifest.
-pub extern "C" fn ee_cp_engine_sees_all(cp: *mut c_void) -> bool {
+pub fn ee_cp_engine_sees_all(cp: *mut c_void) -> bool {
     let e = engine_entry(cp);
     // SAFETY: a manifest entry
     !e.is_null() && unsafe { (*e).sees_all }
 }
 
 /// `EECPEngineFillsGarrison`: whether the seat's AI declares "fills_garrison" in the manifest.
-pub extern "C" fn ee_cp_engine_fills_garrison(cp: *mut c_void) -> bool {
+pub fn ee_cp_engine_fills_garrison(cp: *mut c_void) -> bool {
     let e = engine_entry(cp);
     // SAFETY: a manifest entry
     !e.is_null() && unsafe { (*e).fills_garrison }
@@ -95,20 +94,9 @@ pub fn engine_set(cp: *mut c_void, choice: u64) {
 /// A computer player's AI for a scenario, a campaign or the editor's test: the seat starts its new AI with no state
 /// from the map it was saved in (a scenario file can carry the editor's previous test's state).
 pub fn engine_set_fresh(cp: *mut c_void, choice: u64) {
-    let e = ee_cp_engine_by_choice(choice);
-    // SAFETY: a manifest entry
-    let ai = if e.is_null() { b"none".to_vec() } else { unsafe { entry_id(e) }.to_vec() };
-    // SAFETY: the live computer player's record
-    unsafe {
-        let o = cp_objects(cp);
-        (*o).mEngine = ENGINE_NEXT;
-        // the old AI's next state (its script and memory) and per-unit state are not the new AI's
-        ee_sim::ai::next_game::ee_ai_next_state_free(
-            std::mem::replace(&mut (*o).mNextState, std::ptr::null_mut()).cast(),
-        );
-        ee_sim::ai::units_bind::ee_ai_units_state_free(std::mem::replace(&mut (*o).mUnitsState, std::ptr::null_mut()));
-    }
-    set_ai(cp, &ai);
+    // the old AI's next state (its script and memory) and per-unit state are not the new AI's
+    ee_sim::ai::reset_cp_states(cp as u64);
+    engine_set(cp, choice);
 }
 
 /// The manifest's "classic" AI's id (None: the manifest has none).
@@ -138,7 +126,7 @@ fn physics() -> usize {
 ///
 /// # Safety
 /// The operation's objects are live; `out` is its record (or null).
-pub unsafe extern "C" fn ee_ai_next_host(op: i32, me: *mut c_void, a: i64, b: i64, c: i64, out: *mut c_void) -> i64 {
+pub unsafe fn ee_ai_next_host(op: i32, me: *mut c_void, a: i64, b: i64, c: i64, out: *mut c_void) -> i64 {
     // SAFETY (every arm): the engine hands live objects of the operation, on the simulation thread
     unsafe {
         match op {
@@ -165,12 +153,12 @@ pub unsafe extern "C" fn ee_ai_next_host(op: i32, me: *mut c_void, a: i64, b: i6
             }
             EE_AI_NEXT_HOST_GAME_LOG_ON => i64::from(crate::game_log::ee_game_log_on()),
             EE_AI_NEXT_HOST_GAME_LOG => {
-                crate::game_log::ee_game_log_line(a as usize as *const c_char);
+                crate::game_log::ee_game_log_line(core::ptr::with_exposed_provenance::<c_char>(a as usize));
                 0
             }
             EE_AI_NEXT_HOST_SIM_MODE => i64::from(ee_base::plat_core::sim::gPlatSimMode.get() != 0),
             EE_AI_NEXT_HOST_ENGINE_LOG => {
-                engine_log_bytes(CStr::from_ptr(a as usize as *const c_char).to_bytes());
+                engine_log_bytes(CStr::from_ptr(core::ptr::with_exposed_provenance::<c_char>(a as usize)).to_bytes());
                 0
             }
             EE_AI_NEXT_HOST_GAME_SEED => crate::gamecpp::records::user_interface().mRandomSeed as i64,
@@ -184,7 +172,7 @@ pub unsafe extern "C" fn ee_ai_next_host(op: i32, me: *mut c_void, a: i64, b: i6
                 1
             }
             EE_AI_NEXT_HOST_AI_SCRIPT => {
-                let id = CStr::from_ptr(a as usize as *const c_char).to_bytes();
+                let id = CStr::from_ptr(core::ptr::with_exposed_provenance::<c_char>(a as usize)).to_bytes();
                 let e = ee_cp_engine_by_id(id.as_ptr(), id.len());
                 if e.is_null() {
                     return 0;
@@ -197,14 +185,14 @@ pub unsafe extern "C" fn ee_ai_next_host(op: i32, me: *mut c_void, a: i64, b: i6
             EE_AI_NEXT_HOST_RC_COUNT => (*crate::gamecpp::records::cp_fields(me as usize)).lists().centers.len() as i64,
             EE_AI_NEXT_HOST_RESOURCE_USERS => crate::gamecpp::world::ee_gamecpp_world_resource_users(
                 std::ptr::null_mut(),
-                a as usize as *mut c_void,
+                core::ptr::with_exposed_provenance_mut::<c_void>(a as usize),
                 0,
             ) as i64,
             EE_AI_NEXT_HOST_CONTINENT_OF => {
                 ee_sim::astar::world_view::cm().map_or(0, |r| i64::from(r.unit_region_id(a as u64, PATH_LAND_MASS)))
             }
             EE_AI_NEXT_HOST_NEAREST_AREA => ee_sim::units::player_rest::game::ee_units_player_rest(
-                a as usize as *mut c_void,
+                core::ptr::with_exposed_provenance_mut::<c_void>(a as usize),
                 ee_sim::units::player_rest::EE_UNITS_PLAYER_REST_NEAREST_AREA,
                 1,
                 b as i32 as i64,
@@ -213,7 +201,7 @@ pub unsafe extern "C" fn ee_ai_next_host(op: i32, me: *mut c_void, a: i64, b: i6
             EE_AI_NEXT_HOST_UNIT => crate::rts::world::g_world_unit(a as u32) as i64,
             EE_AI_NEXT_HOST_NODE_COST => {
                 let cost = crate::tech_tree::objects::ee_gamecpp_tech_obj_cost(
-                    a as usize as *mut c_void,
+                    core::ptr::with_exposed_provenance_mut::<c_void>(a as usize),
                     b as i32,
                     c as i32,
                     1.0,
@@ -244,7 +232,7 @@ pub unsafe extern "C" fn ee_ai_next_host(op: i32, me: *mut c_void, a: i64, b: i6
                 {
                     ee_sim::units::cu_body::game::ee_units_cu_body(
                         ee_sim::units::cu_life::EE_UNITS_CU_DO_GET_CHECKSUM,
-                        a as usize as *mut c_void,
+                        core::ptr::with_exposed_provenance_mut::<c_void>(a as usize),
                         3,
                         0,
                         0,
@@ -305,14 +293,7 @@ fn exec(kind: u8, m: &EeAiUnitsMessage, slot: u8) {
 ///
 /// # Safety
 /// The operation's objects are live; `out` is its record (or null).
-pub unsafe extern "C" fn ee_ai_units_host_cpp(
-    op: i32,
-    me: *mut c_void,
-    a: i64,
-    b: i64,
-    c: i64,
-    out: *mut c_void,
-) -> i64 {
+pub unsafe fn ee_ai_units_host_cpp(op: i32, me: *mut c_void, a: i64, b: i64, c: i64, out: *mut c_void) -> i64 {
     // SAFETY (every arm): the bindings hand live objects of the operation, on the simulation thread
     unsafe {
         if let Some(r) = ee_sim::ai::units_bind::native::op(op, me, a, b, c, out) {
@@ -338,7 +319,7 @@ pub unsafe extern "C" fn ee_ai_units_host_cpp(
             EE_AI_UNITS_HOST_FILLS_GARRISON => i64::from(ee_cp_engine_fills_garrison(me)),
             EE_AI_UNITS_HOST_NODE_COST => {
                 let cost = crate::tech_tree::objects::ee_gamecpp_tech_obj_cost(
-                    a as usize as *mut c_void,
+                    core::ptr::with_exposed_provenance_mut::<c_void>(a as usize),
                     b as i32,
                     c as i32,
                     1.0,
@@ -380,14 +361,18 @@ pub unsafe extern "C" fn ee_ai_units_host_cpp(
             }
             EE_AI_UNITS_HOST_TAKE_RESOURCE => {
                 ee_sim::units::player_kind::ee_units_player_take_resource(
-                    a as usize as *mut c_void,
+                    core::ptr::with_exposed_provenance_mut::<c_void>(a as usize),
                     b as i32,
                     c as i32,
                 );
                 0
             }
             EE_AI_UNITS_HOST_ADD_RESOURCE => {
-                ee_sim::units::player_kind::ee_units_player_add_resource(a as usize as *mut c_void, b as i32, c as i32);
+                ee_sim::units::player_kind::ee_units_player_add_resource(
+                    core::ptr::with_exposed_provenance_mut::<c_void>(a as usize),
+                    b as i32,
+                    c as i32,
+                );
                 0
             }
             EE_AI_UNITS_HOST_ADD_TRIBUTE => {
@@ -401,17 +386,11 @@ pub unsafe extern "C" fn ee_ai_units_host_cpp(
 
 /// `EECPUnitsOnAttackPlayer`: the order to attack (or defend) a player, as the computer player's per-unit event.
 pub fn units_on_attack_player(cp: *mut c_void, player: i32, defend: bool) {
-    let units = cp_objects(cp);
-    // SAFETY: the live computer player's per-unit state (or none)
-    unsafe {
-        if !(*units).mUnitsState.is_null() {
-            ee_sim::ai::units_bind::ee_ai_units_on_player(
-                (*units).mUnitsState,
-                if defend { 9 } else { 8 },
-                player,
-                0,
-                0,
-            );
-        }
-    }
+    ee_sim::ai::units_bind::units_on_player(
+        ee_sim::ai::CpHandle::from_ptr(cp),
+        if defend { 9 } else { 8 },
+        player,
+        0,
+        0,
+    );
 }

@@ -1,24 +1,19 @@
-//! The File System's C++ object calls (LLE round 13): what the moved bodies of `FSChunk` (its persistent loads and
-//! saves), `FSPersistentList` (the default objects, the registration) and `FSArchive::FindFile` (the member's new
-//! `FSMemoryFile`) make on C++ objects, as a table of one-statement C++ calls (`kFSCppCalls`, lle/FSMemoryFile.h)
-//! that the C++ entry points reaching them hand over first (`ee_fs_cpp_register`).
+//! The File System's object callbacks (`FSChunk`, `FSPersistentList`, and `FSArchive::FindFile`).
 
 #![deny(unsafe_op_in_unsafe_fn)]
-#![allow(clippy::unnecessary_cast)] // (c_long/c_ulong: 32 bits on Windows, 64 on LP64)
 
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
-use crate::fs::archive_obj::{ee_fs_arch_find, ee_fs_arch_name_member, EeFsArchiveObj};
+use crate::fs::archive_obj::EeFsArchiveObj;
 use crate::fs::chunk::EeFsChunk;
 use crate::fs::memfile::EeFsMemFile;
 use crate::fs::persistent_list::{ee_fs_persistent_find, ee_fs_persistent_register};
-use crate::fs::spec::EeFsString;
+use crate::fs::spec::{EeFsSpec, EeFsString};
 use crate::fs::status;
-use crate::ustring::{ee_ustring_change_case, ee_ustring_init_copy};
 
-/// The C++ calls (`kFSCppCalls`, lle/FSMemoryFile.h): each the one call it names. `p` is an `FSPersistent*`.
+/// The persistent object callback table. `p` is an `FSPersistent*`.
 pub struct EeFsCppCalls {
     /// `new FSMemoryFile(state, true)` (the memory file owns the state).
     pub new_mem_file: unsafe extern "C" fn(state: *mut EeFsMemFile) -> *mut c_void,
@@ -36,8 +31,7 @@ pub struct EeFsCppCalls {
 
 static CALLS: AtomicPtr<EeFsCppCalls> = AtomicPtr::new(ptr::null_mut());
 
-/// Registers the C++ calls (the C++ entry points' first statement: `RegisterPersistent`, `SavePersistentToChunk`,
-/// `FSArchive::FindFile`); returns true.
+/// Registers the object callbacks; returns true.
 ///
 /// # Safety
 /// `calls` lives for the rest of the process.
@@ -55,11 +49,11 @@ fn calls() -> &'static EeFsCppCalls {
 
 /// `FSPersistentList::CreateDefaultPersistent`: a new default object of the type registered under the tag, or NULL.
 pub fn ee_fs_persistent_create_default(tag: i32) -> *mut c_void {
-    let prototype = ee_fs_persistent_find(tag as i32);
+    let prototype = ee_fs_persistent_find(tag);
     if prototype.is_null() {
         return ptr::null_mut();
     }
-    // SAFETY: a registered prototype is a live C++ FSPersistent
+    // SAFETY: a registered prototype is a live FSPersistent
     unsafe { (calls().create_default)(prototype) }
 }
 
@@ -67,17 +61,17 @@ pub fn ee_fs_persistent_create_default(tag: i32) -> *mut c_void {
 /// taken the prototype is deleted (kErrorAlreadyExists).
 ///
 /// # Safety
-/// `p` is a live C++ `FSPersistent` the registry takes over.
+/// `p` is a live `FSPersistent` the registry takes over.
 pub unsafe fn ee_fs_persistent_register_object(p: *mut c_void) -> i32 {
     let c = calls();
     // SAFETY: the function's contract
     unsafe {
-        if ee_fs_persistent_register((c.tag)(p) as i32, p) {
-            return status::OK as i32;
+        if ee_fs_persistent_register((c.tag)(p), p) {
+            return status::OK;
         }
         (c.delete)(p);
     }
-    status::NOT_SUSPENDED as i32 // kErrorAlreadyExists
+    status::NOT_SUSPENDED // kErrorAlreadyExists
 }
 
 /// `FSChunk::LoadPersistentFromChunk`: the object registered for the chunk's tag, created and loaded from the chunk
@@ -90,38 +84,38 @@ pub unsafe fn ee_fs_chunk_load_persistent(chunk: *const EeFsChunk, out: *mut *mu
     unsafe {
         let chunk = &*chunk;
         if chunk.data.is_null() {
-            return status::NOT_SUSPENDED as i32;
+            return status::NOT_SUSPENDED;
         }
-        *out = ee_fs_persistent_create_default(chunk.tag as i32);
+        *out = ee_fs_persistent_create_default(chunk.tag);
         if (*out).is_null() {
-            return status::NOT_FOUND as i32;
+            return status::NOT_FOUND;
         }
-        (calls().load)(*out, chunk.major as u32, chunk.minor as u32, chunk.data)
+        (calls().load)(*out, chunk.major, chunk.minor, chunk.data)
     }
 }
 
 /// `FSChunk::SavePersistentToChunk`: the object saved into new chunk data (kErrorOK without a save when the chunk
-/// has data already); the save's error when it fails (fixed: it used to be reported as success).
+/// has data already); the save's error when it fails.
 ///
 /// # Safety
-/// `chunk` is a live record; `p` a live C++ `FSPersistent`.
+/// `chunk` is a live record; `p` a live `FSPersistent`.
 pub unsafe fn ee_fs_chunk_save_persistent(chunk: *mut EeFsChunk, major: u32, minor: u32, p: *mut c_void) -> i32 {
     // SAFETY: the function's contract
     unsafe {
         let Some(data) = (*chunk).begin_save() else {
-            return status::OK as i32;
+            return status::OK;
         };
         let c = calls();
         let result = (c.save)(p, major, minor, data);
-        if result != status::OK as i32 {
+        if result != status::OK {
             return result;
         }
-        (*chunk).finish_save(major as u32, minor as u32, (c.tag)(p) as i32);
+        (*chunk).finish_save(major, minor, (c.tag)(p));
     }
-    status::OK as i32
+    status::OK
 }
 
-/// `FSArchive::FindFile`: the member of the lower-cased name, decompressed into a new C++ `FSMemoryFile` named after
+/// `FSArchive::FindFile`: the member of the lower-cased name, decompressed into a new `FSMemoryFile` named after
 /// the archive (always made on a hit, even when the decompression failed); a miss returns kErrorNotFound.
 ///
 /// # Safety
@@ -129,14 +123,16 @@ pub unsafe fn ee_fs_chunk_save_persistent(chunk: *mut EeFsChunk, major: u32, min
 pub unsafe fn ee_fs_arch_find_file(a: *const EeFsArchiveObj, name: *const EeFsString, out: *mut *mut c_void) -> i32 {
     // SAFETY: the function's contract
     unsafe {
-        let mut lower = EeFsString::blank();
-        ee_ustring_init_copy(lower.us(), (*name).usc());
-        ee_ustring_change_case(lower.us(), false);
-        let mut data: *mut EeFsMemFile = ptr::null_mut();
-        let result = ee_fs_arch_find(a, lower.string(), &mut data);
-        if !data.is_null() {
+        let a = &*a;
+        let mut lower = EeFsString::from_bytes((*name).bytes());
+        if let Some(r) = lower.as_record_mut() {
+            r.change_case(false);
+        }
+        let (result, member) = a.find_member(lower.bytes());
+        if let Some(member) = member {
+            let data = Box::into_raw(Box::new(member));
             *out = (calls().new_mem_file)(data);
-            ee_fs_arch_name_member(a, (*out).cast(), &lower);
+            a.name_member(&mut *(*out).cast::<EeFsSpec>(), &lower);
         }
         lower.free();
         result

@@ -6,7 +6,7 @@ use crate::units::unit_fields::{EeUnitsComplexUnitFields, EeUnitsRtsUnitFields, 
 use std::collections::BTreeMap;
 
 struct MockUnit {
-    rts: Box<EeUnitsRtsUnitFields>,
+    _rts: Box<EeUnitsRtsUnitFields>,
     unit: Box<EeUnitsUnitFields>,
     cx: Box<EeUnitsComplexUnitFields>,
     class: Box<EeUnitsUnitClassFields>,
@@ -44,7 +44,7 @@ impl Mock {
         self.units.insert(
             obj,
             MockUnit {
-                rts: Box::default(),
+                _rts: Box::default(),
                 unit: Box::new(EeUnitsUnitFields { mHitPoints: 10, ..Default::default() }),
                 cx: Box::default(),
                 class: Box::new(c),
@@ -68,24 +68,25 @@ impl Mock {
 }
 
 impl CondHost for Mock {
-    fn unit(&mut self, obj: u64) -> EeUnitsUuUnit {
+    fn unit_snap(&mut self, obj: u64) -> CondUnit {
         let u = self.units.get(&obj).unwrap();
-        EeUnitsUuUnit {
-            obj,
-            rts: &*u.rts,
-            unit: &*u.unit,
-            cx: &*u.cx,
-            class_fields: &*u.class,
-            class_obj: u.class_obj,
-            complex: obj,
-            location: u.location,
-            land_building: u8::from(u.land_building),
-            stats_attack: u.stats_attack,
-            ..Default::default()
+        CondUnit {
+            uu: EeUnitsUuUnit {
+                obj,
+                class_obj: u.class_obj,
+                complex: obj,
+                location: u.location,
+                land_building: u8::from(u.land_building),
+                stats_attack: u.stats_attack,
+                ..Default::default()
+            },
+            cx: (*u.cx).clone(),
+            unit: *u.unit,
+            class: *u.class,
         }
     }
-    fn class(&mut self, class: u64) -> *const EeUnitsUnitClassFields {
-        &**self.classes.get(&class).unwrap()
+    fn class(&mut self, class: u64) -> EeUnitsUnitClassFields {
+        **self.classes.get(&class).unwrap()
     }
     fn location(&mut self, unit: u64) -> [f32; 3] {
         self.units[&unit].location

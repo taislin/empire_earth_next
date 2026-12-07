@@ -121,21 +121,18 @@ pub trait Stream {
     }
 }
 
-/// The C ABI's stream: a context and the I/O callback (`value` the field or local the operation reads or writes).
-pub struct EeScenarioStream {
-    pub ctx: *mut c_void,
-    pub io: unsafe extern "C" fn(ctx: *mut c_void, op: u32, slot: u32, index: u32, value: *mut c_void) -> i32,
+/// The stream host: an I/O callback (`value` the field or local the operation reads or writes).
+pub struct EeScenarioStream<'a> {
+    pub io: &'a mut dyn FnMut(u32, u32, u32, *mut c_void) -> i32,
 }
 
-impl EeScenarioStream {
+impl EeScenarioStream<'_> {
     fn call(&mut self, op: u32, slot: u32, index: u32, value: *mut c_void) -> i32 {
-        // SAFETY: the table's contract: `ctx` is live for the call that handed the table over, `io` is callable with
-        // it, and `value` points to the value of the operation's type for the call
-        unsafe { (self.io)(self.ctx, op, slot, index, value) }
+        (self.io)(op, slot, index, value)
     }
 }
 
-impl EeScenarioStream {
+impl EeScenarioStream<'_> {
     /// The stream's trigger (`EE_SCENARIO_IO_TRIGGER`).
     fn trigger(&mut self) -> i64 {
         let mut t: *mut c_void = std::ptr::null_mut();
@@ -144,7 +141,7 @@ impl EeScenarioStream {
     }
 }
 
-impl Stream for EeScenarioStream {
+impl Stream for EeScenarioStream<'_> {
     fn read_ulong(&mut self, value: &mut u32) -> i32 {
         self.call(EE_SCENARIO_IO_READ_ULONG, 0, 0, core::ptr::from_mut(value).cast())
     }
@@ -562,13 +559,12 @@ mod tests {
 
     #[test]
     fn the_media_strings_load_and_save_are_two_operations() {
-        unsafe extern "C" fn io(ctx: *mut c_void, op: u32, slot: u32, _index: u32, _value: *mut c_void) -> i32 {
-            // SAFETY: the test's log
-            unsafe { (*ctx.cast::<Vec<(u32, u32)>>()).push((op, slot)) };
-            0
-        }
         let mut log: Vec<(u32, u32)> = Vec::new();
-        let mut s = EeScenarioStream { ctx: core::ptr::from_mut(&mut log).cast(), io };
+        let mut io = |op: u32, slot: u32, _index: u32, _value: *mut c_void| {
+            log.push((op, slot));
+            0
+        };
+        let mut s = EeScenarioStream { io: &mut io };
         s.media(false);
         s.media(true);
         assert_eq!(log, vec![(EE_SCENARIO_IO_MEDIA, 0), (EE_SCENARIO_IO_MEDIA_SAVE, 0)]);

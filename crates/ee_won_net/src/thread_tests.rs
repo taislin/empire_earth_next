@@ -211,7 +211,7 @@ fn the_timer_thread_times_out_replaces_removes_and_purges() {
 
 static RAN: AtomicU32 = AtomicU32::new(0);
 
-unsafe extern "C" fn body_run(context: *mut c_void) {
+unsafe fn body_run(context: *mut c_void) {
     // SAFETY: the test passes its thread
     let t = unsafe { &*(context as *const EeWonThread) };
     if t.in_this_thread() {

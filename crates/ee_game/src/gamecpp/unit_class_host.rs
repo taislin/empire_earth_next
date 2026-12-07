@@ -7,8 +7,7 @@ use core::cell::RefCell;
 use core::ffi::c_void;
 use core::ptr::{addr_of, null_mut};
 
-use ee_base::fs::cppfile::{ee_fs_file_close, ee_fs_file_open, ee_fs_file_read};
-use ee_base::fs::spec::EeFsSpec;
+use ee_base::fs::CppFile;
 use ee_base::math::types::{Ge3DLine, Ge3DPoint, GeTransformation};
 use ee_base::ustring::ee_uwstring_assign;
 use ee_render::ge::cppobj;
@@ -28,7 +27,6 @@ fn with_unit_classes_mut<R>(f: impl FnOnce(&mut ee_sim::world::UnitClassTable) -
     crate::sim_world::with_world_mut(|w| f(w.unit_classes_mut()))
 }
 
-#[repr(C)]
 struct ImpCtx {
     upgrade: *mut UnitClassUpgrade,
     file: *mut c_void,
@@ -38,8 +36,6 @@ struct ImpCtx {
 #[cfg(not(test))]
 mod sys {
     pub(crate) use crate::screens::area_effect_ffi::ee_screens_ae_covers;
-
-    pub(crate) use ee_base::error::ee_error_verify;
     pub(crate) use ee_base::ustring::fileio::ee_uwstring_load_file;
     pub(crate) use ee_base::ustring::fileio::ee_uwstring_save_file;
     pub(crate) use ee_render::gfx::geffect_table::ee_gfx_geffect_get;
@@ -50,7 +46,7 @@ mod sys {
     pub(crate) use ee_sim::units::save_prim::game::ee_units_save_primitive;
     pub(crate) use ee_sim::units::script::game::ee_units_script_get;
     pub(crate) use ee_sim::units::uc_class::game::ee_units_uc_class;
-    pub(crate) use ee_sim::units::uc_rest::game::ee_units_uc_rest;
+    pub(crate) use ee_sim::units::uc_rest::game::call as uc_rest_call;
     pub(crate) use ee_sim::units::upgrade_media::game::ee_units_upgrade_media;
 }
 
@@ -65,28 +61,28 @@ unsafe fn uc_mut<'a>(cls: *mut c_void) -> &'a mut UnitClass {
 unsafe fn change_level(upg: *mut UnitClassUpgrade, imp: i32, delta: i32) {
     #[cfg(not(test))]
     {
-        let cls = (*upg).links.mUnitClass as usize;
-        let cls_fields = rec::uc(cls) as *const _;
+        let cls = rec::class_handle((*upg).links.mUnitClass);
+        let cls_fields = rec::uc(cls);
         let cls_links = rec::uc_links(cls);
-        let proj = cls_links.mProjectileClass as usize;
-        let proj_fields = if proj == 0 { core::ptr::null() } else { rec::uc(proj) as *const _ };
+        let proj = rec::class_handle(cls_links.mProjectileClass);
+        let proj_fields = if proj == 0 { None } else { Some(rec::uc(proj)) };
         sys::ee_units_improve_change_level_records(
             cls_fields,
-            cls_links.mImprovements.cast(),
-            core::ptr::addr_of_mut!((*upg).fields).cast(),
+            cls_links.mImprovements.as_ptr().as_ref(),
+            &mut (*upg).fields,
             cls_fields,
             proj_fields,
-            (*upg).levels.as_mut_ptr(),
+            &mut (*upg).levels,
             &mut (*upg).total_cost,
-            imp as i32,
-            delta as i32,
+            imp,
+            delta,
         );
     }
     #[cfg(test)]
     let _ = (upg, imp, delta);
 }
 
-unsafe extern "C" fn improvement_host(
+unsafe fn improvement_host(
     ctx: *mut c_void,
     op: i32,
     index: u32,
@@ -105,7 +101,7 @@ unsafe extern "C" fn improvement_host(
             #[cfg(not(test))]
             #[allow(clippy::unnecessary_cast)]
             {
-                sys::ee_uwstring_load_file((*c.upgrade).name.rec.cast(), c.file) as i32
+                sys::ee_uwstring_load_file((*c.upgrade).name_rec().cast(), c.file) as i32
             }
             #[cfg(test)]
             0
@@ -114,7 +110,7 @@ unsafe extern "C" fn improvement_host(
             #[cfg(not(test))]
             #[allow(clippy::unnecessary_cast)]
             {
-                sys::ee_uwstring_save_file((*c.upgrade).name.rec.cast(), c.file) as i32
+                sys::ee_uwstring_save_file((*c.upgrade).name_rec().cast(), c.file) as i32
             }
             #[cfg(test)]
             0
@@ -162,7 +158,7 @@ thread_local! {
 /// `ee_units_uc_host` (was `EEUnitClass.cpp`).
 /// cbindgen:ignore
 #[allow(unused_variables)]
-pub unsafe extern "C" fn uc_host(
+pub unsafe fn uc_host(
     op: i32,
     cls: *mut c_void,
     unit: *mut c_void,
@@ -221,7 +217,7 @@ pub unsafe extern "C" fn uc_host(
             uc_ref(cls).research_technologies()[b as usize],
         ) as usize as i64,
         EE_UNITS_UC_RESEARCH_NODE => crate::tech_tree::objects::ee_gamecpp_tech_obj_get(
-            a as usize as *mut c_void,
+            core::ptr::with_exposed_provenance_mut::<c_void>(a as usize),
             uc_ref(cls).research_technologies()[b as usize],
         ) as usize as i64,
         EE_UNITS_UC_SCRIPT_NAME_LENGTH => uc_ref(cls).ai_script_name_len() as i64,
@@ -230,8 +226,8 @@ pub unsafe extern "C" fn uc_host(
             {
                 let c = uc_mut(cls);
                 let text = c.ai_script_name_str();
-                let script = sys::ee_units_script_get(text.as_ptr().cast(), text.len());
-                c.links.mAIScript = script as usize as *mut c_void;
+                let script = sys::ee_units_script_get(text.as_bytes());
+                c.links.mAIScript = ee_sim::world::unit_class_fields::AiScriptHandle::from_raw(script as usize);
             }
             0
         }
@@ -247,30 +243,30 @@ pub unsafe extern "C" fn uc_host(
         EE_UNITS_UC_VERIFY => {
             #[cfg(not(test))]
             if b == 0 {
-                sys::ee_error_verify(c"EEUnitClass.cpp".as_ptr(), c as u32, c"verify".as_ptr());
+                ee_base::error::verify("EEUnitClass.cpp", c as u32, "verify");
             }
             0
         }
         EE_UNITS_UC_DB_LOAD => {
             ee_data::tables::ee_data_objects_clear();
-            let file = a as usize as *mut EeFsSpec;
+            let mut file = CppFile(core::ptr::with_exposed_provenance_mut(a as usize));
             let rec_size = ee_data::tables::ee_data_object_record_size();
             let mut buf = vec![0u8; rec_size];
-            let mut count: u32 = 0;
-            let mut read: u32 = 0;
-            ee_fs_file_open(file, FILE_ACCESS_READ);
-            let mut res = ee_fs_file_read(file, (&mut count as *mut u32).cast(), 4, &mut read);
+            let mut count_bytes = [0u8; 4];
+            file.open(FILE_ACCESS_READ);
+            let mut res = file.as_file_mut().read_bytes(&mut count_bytes).0;
+            let count = u32::from_le_bytes(count_bytes);
             if res == 0 {
                 ee_data::tables::ee_data_objects_begin(count as usize);
                 for i in 0..count as usize {
-                    res = ee_fs_file_read(file, buf.as_mut_ptr().cast(), rec_size as u32, &mut read);
+                    res = file.as_file_mut().read_bytes(&mut buf).0;
                     ee_data::tables::ee_data_objects_load(i, &buf);
                     if res != 0 {
                         break;
                     }
                 }
             }
-            ee_fs_file_close(file);
+            file.close();
             res as i64
         }
         EE_UNITS_UC_DB_DELETE => {
@@ -297,8 +293,8 @@ pub unsafe extern "C" fn uc_host(
                 let handle = with_unit_classes_mut(|classes| classes.alloc_pending());
                 sys::ee_units_uc_class(
                     EE_UNITS_UC_DO_CONSTRUCT,
-                    handle as usize as *mut c_void,
-                    a as usize as *mut c_void,
+                    core::ptr::with_exposed_provenance_mut::<c_void>(handle as usize),
+                    core::ptr::with_exposed_provenance_mut::<c_void>(a as usize),
                     i64::from(i32::from(b >= 0)),
                     pm,
                 );
@@ -315,10 +311,10 @@ pub unsafe extern "C" fn uc_host(
         EE_UNITS_UC_POPULATION_LIMIT => {
             #[cfg(not(test))]
             {
-                let pl = rec::rts(unit_p).mPlayer as u64;
+                let pl = rec::unit_player(unit_p) as u64;
                 if let Some(refs) = ee_sim::units::player::refs_of(pl) {
                     sys::ee_units_player_virtual(
-                        (&refs as *const ee_sim::units::player::EeUnitsPlayerRefs).cast(),
+                        &refs,
                         ee_sim::units::player::EE_UNITS_PLAYER_POPULATION_LIMIT,
                         null_mut(),
                         0,
@@ -335,20 +331,20 @@ pub unsafe extern "C" fn uc_host(
         EE_UNITS_UC_R_RTS_TILE_ADD | EE_UNITS_UCG_TILE_ADD => {
             #[cfg(not(test))]
             if a != 0 {
-                (*(a as usize as *mut ee_sim::world::Tile)).add_unit(b as u64);
+                (*(core::ptr::with_exposed_provenance_mut::<ee_sim::world::Tile>(a as usize))).add_unit(b as u64);
             }
             0
         }
         EE_UNITS_UC_R_UPGRADE_REAPPLY => {
             #[cfg(not(test))]
             {
-                let upg = a as usize as *mut UnitClassUpgrade;
+                let upg = core::ptr::with_exposed_provenance_mut::<UnitClassUpgrade>(a as usize);
                 let mut ctx = ImpCtx { upgrade: upg, file: null_mut() };
                 sys::ee_units_improvement(
                     ee_sim::units::improvement::EE_UNITS_IMPROVEMENT_DO_REAPPLY,
                     (*upg).levels.as_mut_ptr(),
                     &mut (*upg).total_cost,
-                    (&mut ctx as *mut ImpCtx).cast(),
+                    core::ptr::from_mut(&mut ctx).cast(),
                     improvement_host,
                     0,
                     0,
@@ -370,8 +366,7 @@ pub unsafe extern "C" fn uc_host(
             0
         }
         EE_UNITS_UC_GATHER_BEHAVIOR => {
-            let beh = ee_data::tables::ee_data_list_get(ee_data::tables::EeDataList::UnitBehaviors, 5);
-            rec::cx(a as usize).mBehavior = beh.cast();
+            rec::cx(a as usize).mBehavior = ee_sim::world::unit_fields::behavior_id_from_index(5);
             0
         }
         EE_UNITS_UC_IN_VIEW => {
@@ -392,7 +387,12 @@ pub unsafe extern "C" fn uc_host(
         EE_UNITS_UC_SIMPLE_CREATE => {
             #[cfg(not(test))]
             {
-                super::unit_objs::unit_create(cls, b as i32, c as i32, a as usize as *mut c_void) as i64
+                super::unit_objs::unit_create(
+                    cls,
+                    b as i32,
+                    c as i32,
+                    core::ptr::with_exposed_provenance_mut::<c_void>(a as usize),
+                ) as i64
             }
             #[cfg(test)]
             0
@@ -406,13 +406,14 @@ pub unsafe extern "C" fn uc_host(
                 as *const crate::preload_media::EeGameGraphicObject;
             let anim = rec::cx(unit_p).mAnimation as usize;
             let list = (*model).mTagPoints[anim] as *const ee_render::gfx::tags::EeGfxTagList;
-            let tp = *(*list).points.add(c as usize);
+            let tp = (*list).point(c as usize);
             let frame = (*(unit_p as *const ee_sim::world::unit::Unit)).physical_model.frame;
-            let launch_in = &mut *(b as usize as *mut ee_sim::combat::launch::EeCombatLaunchIn);
+            let launch_in =
+                &mut *(core::ptr::with_exposed_provenance_mut::<ee_sim::combat::launch::EeCombatLaunchIn>(b as usize));
             let mut local = [0.0f32; 3];
-            crate::gamecpp::unit_gfx::ee_units_gemod_tag_point((*tp).mModel.cast(), (*tp).mIndex, frame, &mut local);
+            crate::gamecpp::unit_gfx::ee_units_gemod_tag_point(tp.mModel.cast(), tp.mIndex, frame, &mut local);
             launch_in.point = local;
-            let mut link = (*tp).mModel as usize;
+            let mut link = tp.mModel as usize;
             UC_CHAIN.with(|ch| {
                 let mut chain = ch.borrow_mut();
                 while link != 0 {
@@ -432,15 +433,15 @@ pub unsafe extern "C" fn uc_host(
         EE_UNITS_UC_CHAIN_CAPTURE => {
             UC_CHAIN.with(|ch| {
                 let chain = ch.borrow();
-                ee_sim::combat::captured::ee_combat_chain_capture(
-                    a as u32,
-                    b as usize as *const u8,
+                let inp = core::slice::from_raw_parts(
+                    core::ptr::with_exposed_provenance::<u8>(b as usize),
                     core::mem::size_of::<ee_sim::combat::launch::EeCombatLaunchIn>(),
-                    chain.as_ptr(),
-                    chain.len(),
-                    c as usize as *const u8,
+                );
+                let out = core::slice::from_raw_parts(
+                    core::ptr::with_exposed_provenance::<u8>(c as usize),
                     core::mem::size_of::<ee_sim::combat::launch::EeCombatLaunchOut>(),
                 );
+                ee_sim::combat::captured::chain_capture(a as u32, inp, &chain, out);
             });
             0
         }
@@ -462,26 +463,28 @@ pub unsafe extern "C" fn uc_host(
             0
         }
         EE_UNITS_UCG_WORLD_LINE => {
-            *(a as usize as *mut Ge3DLine) = rec::g_rts().mLine;
+            *(core::ptr::with_exposed_provenance_mut::<Ge3DLine>(a as usize)) = rec::g_rts().mLine;
             0
         }
         EE_UNITS_UCS_CAPTURE_IMPACT => {
             let tag = if b != 0 { u32::from_le_bytes(*b"CBWI") } else { u32::from_le_bytes(*b"CBGI") };
-            ee_sim::combat::captured::ee_combat_capture(
-                tag,
-                a as usize as *const u8,
+            let inp = core::slice::from_raw_parts(
+                core::ptr::with_exposed_provenance::<u8>(a as usize),
                 core::mem::size_of::<ee_sim::combat::impact::EeCombatImpactIn>(),
-                c as usize as *const u8,
+            );
+            let out = core::slice::from_raw_parts(
+                core::ptr::with_exposed_provenance::<u8>(c as usize),
                 core::mem::size_of::<ee_sim::combat::impact::EeCombatImpactOut>(),
             );
+            ee_sim::combat::captured::ee_combat_capture(tag, inp, out);
             0
         }
         EE_UNITS_UCP_REMOVAL_EFFECT => {
             #[cfg(not(test))]
             {
-                let pl = rec::rts(unit_p).mPlayer as usize;
+                let pl = rec::unit_player(unit_p);
                 let tech = (*ee_sim::units::player_objects::objects_of(pl as u64)).mTechnologies;
-                let epoch = crate::tech_tree::objects::current_epoch(tech as P) as i32;
+                let epoch = crate::tech_tree::objects::current_epoch(tech.raw()) as i32;
                 let rules = ee_data::ffi::game_rules();
                 let idx = (epoch.clamp(0, rules.epochs.len().saturating_sub(1) as i32)) as usize;
                 let eff_id = rules.epochs[idx].removal_effects[b as usize] as u32;
@@ -491,27 +494,29 @@ pub unsafe extern "C" fn uc_host(
                     crate::gamecpp::fx_world::current(),
                     &pt,
                     geff,
-                    c as usize as *mut u32,
+                    core::ptr::with_exposed_provenance_mut::<u32>(c as usize),
                 );
             }
             0
         }
         EE_UNITS_UCP_CAN_CONVERT_CAPTURE => {
-            ee_sim::combat::captured::ee_combat_capture(
-                u32::from_le_bytes(*b"CBCN"),
-                a as usize as *const u8,
+            let inp = core::slice::from_raw_parts(
+                core::ptr::with_exposed_provenance::<u8>(a as usize),
                 core::mem::size_of::<ee_sim::combat::decide::EeCombatCanConvertIn>(),
-                b as usize as *const u8,
+            );
+            let out = core::slice::from_raw_parts(
+                core::ptr::with_exposed_provenance::<u8>(b as usize),
                 core::mem::size_of::<ee_sim::combat::decide::EeCombatCanConvertOut>(),
             );
+            ee_sim::combat::captured::ee_combat_capture(u32::from_le_bytes(*b"CBCN"), inp, out);
             0
         }
         EE_UNITS_UCB_R_VOLCANO_VERIFY => {
             #[cfg(not(test))]
-            sys::ee_error_verify(
-                c"EEUnitClass.cpp".as_ptr(),
+            ee_base::error::verify(
+                "EEUnitClass.cpp",
                 261,
-                c"EECalamityManager::Instance()->FindCalamityClass(keectVolcano, theVolcanoClass)".as_ptr(),
+                "EECalamityManager::Instance()->FindCalamityClass(keectVolcano, theVolcanoClass)",
             );
             0
         }
@@ -521,7 +526,7 @@ pub unsafe extern "C" fn uc_host(
 
 /// `ee_units_upgrade_call` (was `EEUnitClass.cpp`).
 /// cbindgen:ignore
-pub unsafe extern "C" fn upgrade_call(op: i32, upgrade: *mut c_void, arg: i32, value: *mut c_void) -> u64 {
+pub unsafe fn upgrade_call(op: i32, upgrade: *mut c_void, arg: i32, value: *mut c_void) -> u64 {
     use ee_sim::units::improvement::*;
     use ee_sim::units::upgrade_media::*;
     let upg = upgrade as *mut UnitClassUpgrade;
@@ -536,7 +541,7 @@ pub unsafe extern "C" fn upgrade_call(op: i32, upgrade: *mut c_void, arg: i32, v
                     EE_UNITS_IMPROVEMENT_DO_COPY_LEVELS,
                     (*upg).levels.as_mut_ptr(),
                     &mut (*upg).total_cost,
-                    (&mut ctx as *mut ImpCtx).cast(),
+                    core::ptr::from_mut(&mut ctx).cast(),
                     improvement_host,
                     0,
                     0,
@@ -545,19 +550,20 @@ pub unsafe extern "C" fn upgrade_call(op: i32, upgrade: *mut c_void, arg: i32, v
             0
         }
         2 => {
-            ee_uwstring_assign((*upg).name.rec, wstr::state(value as P));
+            ee_uwstring_assign((*upg).name_rec(), wstr::state(value as P));
             0
         }
         3 => {
             #[cfg(not(test))]
             {
                 let args = core::slice::from_raw_parts(value as *const u64, 3);
-                let mut ctx = ImpCtx { upgrade: upg, file: args[0] as usize as *mut c_void };
+                let mut ctx =
+                    ImpCtx { upgrade: upg, file: core::ptr::with_exposed_provenance_mut::<c_void>(args[0] as usize) };
                 sys::ee_units_improvement(
                     EE_UNITS_IMPROVEMENT_DO_UPGRADE_LOAD,
                     (*upg).levels.as_mut_ptr(),
                     &mut (*upg).total_cost,
-                    (&mut ctx as *mut ImpCtx).cast(),
+                    core::ptr::from_mut(&mut ctx).cast(),
                     improvement_host,
                     args[1] as u32,
                     args[2] as u32,
@@ -570,12 +576,13 @@ pub unsafe extern "C" fn upgrade_call(op: i32, upgrade: *mut c_void, arg: i32, v
             #[cfg(not(test))]
             {
                 let args = core::slice::from_raw_parts(value as *const u64, 3);
-                let mut ctx = ImpCtx { upgrade: upg, file: args[0] as usize as *mut c_void };
+                let mut ctx =
+                    ImpCtx { upgrade: upg, file: core::ptr::with_exposed_provenance_mut::<c_void>(args[0] as usize) };
                 sys::ee_units_improvement(
                     EE_UNITS_IMPROVEMENT_DO_UPGRADE_SAVE,
                     (*upg).levels.as_mut_ptr(),
                     &mut (*upg).total_cost,
-                    (&mut ctx as *mut ImpCtx).cast(),
+                    core::ptr::from_mut(&mut ctx).cast(),
                     improvement_host,
                     0,
                     0,
@@ -585,16 +592,13 @@ pub unsafe extern "C" fn upgrade_call(op: i32, upgrade: *mut c_void, arg: i32, v
             0
         }
         5 => {
-            let raw = Box::into_raw(UnitClassUpgrade::new(value.cast()));
+            let cls_id = ee_sim::world::unit_class::class_id_of_handle(value as usize as u64);
+            let raw = Box::into_raw(UnitClassUpgrade::new(cls_id));
             #[cfg(not(test))]
-            sys::ee_units_uc_rest(
+            sys::uc_rest_call(
                 ee_sim::units::uc_rest::EE_UNITS_UC_DO_R_UPGRADE_INIT,
-                null_mut(),
-                null_mut(),
-                raw as usize as u64,
-                0,
-                0,
-                null_mut(),
+                (0, 0),
+                (raw as usize as u64, 0, 0),
             );
             raw as usize as u64
         }

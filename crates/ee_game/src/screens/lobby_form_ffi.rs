@@ -66,22 +66,22 @@ impl LobbyHost for Form {
 }
 
 /// `LobbyUpdatePlayer`: the given parts (`LobbyShowPlayer`'s flags) of one slot's row.
-pub extern "C" fn ee_screens_lobby_update_player(slot: i32, flags: i32) {
+pub fn ee_screens_lobby_update_player(slot: i32, flags: i32) {
     update_player(&mut Form(core::ptr::null_mut(), core::ptr::null_mut()), &LOBBY, slot, flags);
 }
 
 /// `LobbyUpdateGameOptions`: the lobby's game options redrawn.
-pub extern "C" fn ee_screens_lobby_update_game_options() {
+pub fn ee_screens_lobby_update_game_options() {
     update_game_options(&mut Form(core::ptr::null_mut(), core::ptr::null_mut()));
 }
 
 /// `LobbyUpdateForm`: the lobby's end epoch, its events and its controls enabled.
-pub extern "C" fn ee_screens_lobby_update_form() {
+pub fn ee_screens_lobby_update_form() {
     update_form(&mut Form(core::ptr::null_mut(), core::ptr::null_mut()), &LOBBY);
 }
 
 /// `LobbyShowTransferProgress`: a client's file transfer on its row.
-pub extern "C" fn ee_screens_lobby_show_transfer_progress(slot: u8, progress: u8) {
+pub fn ee_screens_lobby_show_transfer_progress(slot: u8, progress: u8) {
     show_transfer_progress(&mut Form(core::ptr::null_mut(), core::ptr::null_mut()), slot, progress);
 }
 

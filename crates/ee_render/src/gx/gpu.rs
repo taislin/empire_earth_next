@@ -34,24 +34,30 @@ const MAX_FRAMES_IN_FLIGHT: usize = 2;
 const GPU_WAIT_MS: u64 = 10_000;
 
 /// Polls the device until `done` (no blocking wait: a blocking device poll never returned in an x64 session, wgpu-native
-/// v29 on DX12/WARP); false after `timeout_ms`.
+/// v29 on DX12/WARP); false after `timeout_ms` of real time. Real time, not the game's clock: the harness's time
+/// factor (`EE_TEST_TIME_FACTOR`, PlatSim) speeds the game's clock up, not the GPU, and at 32 x the 10 s were 0.3 s,
+/// shorter than WARP's first frames (the null 3D device's read-backs timed out in every run on wgpu 27, now and
+/// then on wgpu 24).
 fn poll_until(core: &Core, done: impl Fn() -> bool, timeout_ms: u64) -> bool {
-    let start = ee_base::plat_core::time::PlatTimeMilliseconds64();
+    let start = std::time::Instant::now();
+    let timeout = std::time::Duration::from_millis(timeout_ms);
     let mut spin = 0u64;
     loop {
         if done() {
             return true;
         }
-        core.device.poll(Maintain::Poll);
+        let _ = core.device.poll(PollType::Poll);
         core.instance.poll_all(false);
         if done() {
             return true;
         }
-        if ee_base::plat_core::time::PlatTimeMilliseconds64() - start > timeout_ms {
+        if start.elapsed() > timeout {
             return false;
         }
-        if spin > 64 {
-            ee_base::plat_core::time::PlatSleep(if spin > 1000 { 1 } else { 0 });
+        if spin > 1000 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        } else if spin > 64 {
+            std::thread::yield_now();
         }
         spin += 1;
     }
@@ -94,7 +100,7 @@ fn base_limits(adapter: &Limits) -> Limits {
 
 fn backend_number(backend: Backend) -> u32 {
     match backend {
-        Backend::Empty => 1,
+        Backend::Noop => 1,
         Backend::BrowserWebGpu => 2,
         Backend::Dx12 => 4,
         Backend::Metal => 5,
@@ -531,8 +537,11 @@ impl crate::gx::gx::Backend for WgpuBackend {
                 gl: GlBackendOptions::default(),
                 dx12: Dx12BackendOptions {
                     shader_compiler: if config.dxc { Dx12Compiler::StaticDxc } else { Dx12Compiler::Fxc },
+                    ..Dx12BackendOptions::default()
                 },
+                ..BackendOptions::default()
             },
+            ..InstanceDescriptor::default()
         });
         let mut adapter = None;
         for fallback in 0..2 {
@@ -541,7 +550,8 @@ impl crate::gx::gx::Backend for WgpuBackend {
                 power_preference: PowerPreference::HighPerformance,
                 force_fallback_adapter: fallback != 0 || config.force_fallback,
                 compatible_surface: None,
-            }));
+            }))
+            .ok();
             if adapter.is_some() {
                 break;
             }
@@ -551,17 +561,15 @@ impl crate::gx::gx::Backend for WgpuBackend {
         // block-compressed textures (.dds, crate::gx::compressed) where the GPU samples them
         let bc = adapter.features().contains(Features::TEXTURE_COMPRESSION_BC);
         crate::gx::compressed::set_bc_supported(bc);
-        let (device, queue) = block_on(adapter.request_device(
-            &DeviceDescriptor {
-                label: None,
-                required_features: if bc { Features::TEXTURE_COMPRESSION_BC } else { Features::empty() },
-                required_limits: limits,
-                memory_hints: MemoryHints::default(),
-            },
-            None,
-        ))
+        let (device, queue) = block_on(adapter.request_device(&DeviceDescriptor {
+            label: None,
+            required_features: if bc { Features::TEXTURE_COMPRESSION_BC } else { Features::empty() },
+            required_limits: limits,
+            memory_hints: MemoryHints::default(),
+            ..DeviceDescriptor::default()
+        }))
         .map_err(|_| StartError::NoDevice)?;
-        device.on_uncaptured_error(Box::new(|error| {
+        device.on_uncaptured_error(std::sync::Arc::new(|error| {
             // WGPUErrorType's numbering; the default handler panics, the C++ logged
             let kind = match &error {
                 wgpu::Error::OutOfMemory { .. } => 3,
@@ -858,6 +866,7 @@ impl crate::gx::gx::Backend for WgpuBackend {
                 label: None,
                 color_attachments: &[Some(RenderPassColorAttachment {
                     view: &target_view,
+                    depth_slice: None,
                     resolve_target: None,
                     ops: Operations { load: LoadOp::Load, store: StoreOp::Store },
                 })],
@@ -1005,6 +1014,7 @@ impl crate::gx::gx::Backend for WgpuBackend {
                 label: None,
                 color_attachments: &[Some(RenderPassColorAttachment {
                     view: &view,
+                    depth_slice: None,
                     resolve_target: None,
                     ops: Operations { load: LoadOp::Clear(Color::TRANSPARENT), store: StoreOp::Store },
                 })],
@@ -1024,6 +1034,21 @@ impl crate::gx::gx::Backend for WgpuBackend {
             frame.present();
         }
         self.frame_presented();
+    }
+
+    fn overlay(&mut self, target: SurfaceId, logical: (u32, u32), draw: &mut dyn FnMut(&gx::OverlayTarget<'_>)) {
+        let Some(core) = self.core.as_ref() else { return };
+        let Some(slot) = self.surfaces.get(target) else { return };
+        let (Some(texture), Some(view)) = (slot.texture.as_ref(), slot.target_view.as_ref()) else { return };
+        draw(&gx::OverlayTarget {
+            adapter: &core.adapter,
+            device: &core.device,
+            queue: &core.queue,
+            view,
+            format: texture.format(),
+            physical: (texture.width(), texture.height()),
+            logical,
+        });
     }
 
     fn live(&self) -> gx::LiveCounts {
@@ -1287,7 +1312,7 @@ mod tests {
         if let Some(flag) = flag {
             gx.backend.wait_for(&flag);
         }
-        gx.backend.core().device.poll(Maintain::Poll);
+        let _ = gx.backend.core().device.poll(PollType::Poll);
         assert_eq!(gx.backend.live().bind_groups, base.bind_groups);
         assert_eq!(gx.backend.live().textures, base.textures);
     }

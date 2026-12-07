@@ -439,6 +439,9 @@ impl UuHost for Mock {
     fn gate_ends(&mut self, _gate: u64) -> [[f32; 3]; 2] {
         [[0.0; 3], [0.0, 10.0, 0.0]]
     }
+    fn set_launch_yaw(&mut self, unit: u64, yaw: f32) {
+        self.units[(unit / 0x100) as usize - 1].cx.mLaunchYaw = yaw;
+    }
 }
 
 #[test]

@@ -4,7 +4,7 @@
 //! gate of the tiles before it. No gate (or a dead one) passes; a side part never does; an open gate does, and a
 //! closed one only for its owner or a player at peace with it, while it is unlocked.
 
-use crate::astar::ffi::EeSparseArray;
+use crate::astar::objects;
 use crate::world::view::{UnitView, WorldRead, WorldView};
 
 /// `kUnitCategoryGate`
@@ -73,19 +73,18 @@ fn gate_of(token: &WorldRead, world: &WorldView<'_>, gate: &UnitView<'_>, player
     }
 }
 
-/// `IsPassable(player)` of the sub-sector whose tile set is `tiles`.
-///
-/// # Safety
-/// `tiles` is a live set; the caller holds the world (the AI's path searches).
-pub unsafe fn ee_astar_sub_sector_is_passable(tiles: *const EeSparseArray, player: i32) -> bool {
-    // SAFETY: the caller's contract
-    let set = unsafe { &(*tiles).set };
-    // SAFETY: as above
-    let token = unsafe { WorldRead::begin() };
+/// `IsPassable(player)` of the sub-sector `h`.
+pub(crate) fn sub_sector_is_passable(h: u64, player: i32) -> bool {
+    let points = objects::with_sub(h, |_rec, tiles| {
+        let set = &tiles.set;
+        (0..set.size()).rev().map(|i| set.get(i)).collect::<Vec<_>>()
+    })
+    .unwrap_or_default();
+    // SAFETY: the AI's path searches hold the world
+    let token = crate::astar::world_view::token();
     let Some(world) = WorldView::global(&token) else { return false };
     let map = world.map();
-    let walk = (0..set.size()).rev().map(|i| {
-        let p = set.get(i);
+    let walk = points.into_iter().map(|p| {
         let tile = map.as_ref().and_then(|m| m.tile(i64::from(p.x), i64::from(p.y)))?;
         let unit = tile.units().flatten().find(|u| u.class().is_some_and(|c| c.category() == CATEGORY_GATE));
         Some(unit.map(|u| u.complex_unit().map(|g| gate_of(&token, &world, &g, player))))

@@ -19,7 +19,6 @@ use crate::units::step::{
     EE_UNITS_CAMO_SHOW,
 };
 use crate::units::unit_fields::EeUnitsComplexUnitFields;
-use crate::units::uu::EeUnitsUuUnit;
 use crate::world::stats_fields::EeUnitsUnitClassUpgradeFields;
 
 /// The USTM kinds (ee/EEUnitStore.h `kUnitStep*`) and the capitol's unit type.
@@ -45,13 +44,26 @@ pub struct Clock {
     pub game_time: i64,
 }
 
+/// A unit's non-complex metadata read by status ticks.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UnitMeta {
+    pub id: u32,
+    pub hit_points: i32,
+    pub unit_type: u64,
+    pub is_projectile: bool,
+    pub player: u64,
+    pub player_id: i32,
+}
+
 /// The world the status ticks ask (the game's: cls_status_host.rs).
 pub trait StatusHost {
-    /// a unit's records; its stats record; a class's `IsLandBuilding()`
-    fn unit(&mut self, obj: u64) -> EeUnitsUuUnit;
-    fn stats(&mut self, unit: u64) -> *const EeUnitsUnitClassUpgradeFields;
+    /// a unit's complex fields snapshot, in-place editor, metadata, stats, and class fields
+    fn cx(&mut self, obj: u64) -> EeUnitsComplexUnitFields;
+    fn edit_cx(&mut self, obj: u64, f: &mut dyn FnMut(&mut EeUnitsComplexUnitFields));
+    fn unit_meta(&mut self, obj: u64) -> UnitMeta;
+    fn stats(&mut self, unit: u64) -> EeUnitsUnitClassUpgradeFields;
     fn land_building(&mut self, class: u64) -> bool;
-    fn class_fields(&mut self, class: u64) -> *const crate::units::unit_class_fields::EeUnitsUnitClassFields;
+    fn class_fields(&mut self, class: u64) -> crate::units::unit_class_fields::EeUnitsUnitClassFields;
     /// the unit's player's `mNumVitalBuildings < 1`
     fn no_vital_buildings(&mut self, unit: u64) -> bool;
     fn clock(&mut self) -> Clock;
@@ -107,29 +119,6 @@ pub trait StatusHost {
     ) -> EeUnitsPowerOut;
 }
 
-struct U(EeUnitsUuUnit);
-
-impl U {
-    fn cx(&self) -> &EeUnitsComplexUnitFields {
-        // SAFETY: a live complex unit's record (read at once)
-        unsafe { &*self.0.cx }
-    }
-    // the record is the C++ object's: a store through it is the C++'s member store
-    #[allow(clippy::mut_from_ref)]
-    fn cx_mut(&self) -> &mut EeUnitsComplexUnitFields {
-        // SAFETY: as cx
-        unsafe { &mut *(self.0.cx as *mut EeUnitsComplexUnitFields) }
-    }
-    fn id(&self) -> u32 {
-        // SAFETY: the unit's RTSUnit record
-        unsafe { (*self.0.rts).mUnitID as u32 }
-    }
-    fn unit_type(&self) -> u64 {
-        // SAFETY: the unit's class record
-        unsafe { (*self.0.class_fields).mUnitType as u64 }
-    }
-}
-
 /// `CamouflageNote`'s 48 words at most.
 struct Words(Vec<u32>);
 
@@ -144,9 +133,10 @@ impl Words {
 /// `EEUnitClass::UpdateCamouflageTimer(unit)`: the timers' events (the mini map's move only when the unit is then
 /// a cloaked enemy of the local player), then for a cloakable unit the detection and the cloak's fade.
 pub fn update_camouflage_timer<H: StatusHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
-    let u = U(h.unit(unit));
-    let timer = u.cx().mCamouflageTimer as u32;
-    let second = u.cx().mU32C as u32;
+    let meta = h.unit_meta(unit);
+    let cx = h.cx(unit);
+    let timer = cx.mCamouflageTimer as u32;
+    let second = cx.mU32C as u32;
     let mut note = Words(Vec::new());
     let noting = h.noting() && ((timer & 0x7fff_ffff) > 0 || second > 0);
     let no_vital = h.no_vital_buildings(unit);
@@ -155,7 +145,7 @@ pub fn update_camouflage_timer<H: StatusHost + ?Sized>(h: &mut H, class: u64, un
     note.add(second);
     note.add(u32::from(no_vital));
     note.add(clock.tick_ms as u32);
-    let events = h.step_camouflage(u.id(), unit, timer, second, no_vital, clock.tick_ms);
+    let events = h.step_camouflage(meta.id, unit, timer, second, no_vital, clock.tick_ms);
     for e in events.iter().take(EE_UNITS_CAMO_MAX_EVENTS) {
         match e.code {
             EE_UNITS_CAMO_SHOW | EE_UNITS_CAMO_HIDE => {
@@ -175,18 +165,20 @@ pub fn update_camouflage_timer<H: StatusHost + ?Sized>(h: &mut H, class: u64, un
             }
             EE_UNITS_CAMO_CAMOUFLAGED_OFF | EE_UNITS_CAMO_CAMOUFLAGED_ON => {
                 // `SetCamouflaged`: the timer's top bit
-                let t = u.cx().mCamouflageTimer as u32;
-                let t = if e.code == EE_UNITS_CAMO_CAMOUFLAGED_ON { t | 0x8000_0000 } else { t & 0x7fff_ffff };
-                u.cx_mut().mCamouflageTimer = t as _;
+                h.edit_cx(unit, &mut |cx| {
+                    let t = cx.mCamouflageTimer as u32;
+                    let t = if e.code == EE_UNITS_CAMO_CAMOUFLAGED_ON { t | 0x8000_0000 } else { t & 0x7fff_ffff };
+                    cx.mCamouflageTimer = t as _;
+                });
                 note.add(e.code);
             }
             EE_UNITS_CAMO_SET_TIMER => {
-                u.cx_mut().mCamouflageTimer = e.value as _;
+                h.edit_cx(unit, &mut |cx| cx.mCamouflageTimer = e.value as _);
                 note.add(e.code);
                 note.add(e.value);
             }
             EE_UNITS_CAMO_SET_SECOND => {
-                u.cx_mut().mU32C = e.value as _;
+                h.edit_cx(unit, &mut |cx| cx.mU32C = e.value as _);
                 note.add(e.code);
                 note.add(e.value);
             }
@@ -194,19 +186,20 @@ pub fn update_camouflage_timer<H: StatusHost + ?Sized>(h: &mut H, class: u64, un
         }
     }
     if noting {
-        note.add(u.cx().mCamouflageTimer as u32);
-        note.add(u.cx().mU32C as u32);
-        h.note(STEP_CAMOUFLAGE, u.id(), &note.0);
+        let cx = h.cx(unit);
+        note.add(cx.mCamouflageTimer as u32);
+        note.add(cx.mU32C as u32);
+        h.note(STEP_CAMOUFLAGE, meta.id, &note.0);
     }
-    if !u.cx().mIsCloakable {
+    if !h.cx(unit).mIsCloakable {
         return;
     }
     h.cloak_detection(class, unit);
-    let before = u.cx().mOpacity;
-    let cloaked = if u.cx().mIsCloakable { u.cx().mIsCloaked } else { false };
-    // SAFETY: the unit's live stats record
-    let power = unsafe { (*h.stats(unit)).mPower };
-    let pulse = u.unit_type() == T_CAPITOL && power > 0 && !h.cloaked_enemy(unit) && u.cx().mCloaked != 0;
+    let cx = h.cx(unit);
+    let before = cx.mOpacity;
+    let cloaked = if cx.mIsCloakable { cx.mIsCloaked } else { false };
+    let power = h.stats(unit).mPower;
+    let pulse = meta.unit_type == T_CAPITOL && power > 0 && !h.cloaked_enemy(unit) && cx.mCloaked != 0;
     let clock = h.clock();
     let opacity = crate::units::step::ee_units_step_cloak_fade(
         before,
@@ -224,7 +217,7 @@ pub fn update_camouflage_timer<H: StatusHost + ?Sized>(h: &mut H, class: u64, un
             clock.game_time as u32,
             bits(opacity),
         ];
-        h.note(STEP_CLOAK_FADE, u.id(), &words);
+        h.note(STEP_CLOAK_FADE, meta.id, &words);
     }
     h.set_opacity_chain(unit, opacity);
 }
@@ -232,21 +225,21 @@ pub fn update_camouflage_timer<H: StatusHost + ?Sized>(h: &mut H, class: u64, un
 /// `EEUnitClass::RegeneratePower(unit)`: the regeneration over the unit store (step.rs `step_power`), its writes
 /// through the C++'s setters' stores.
 pub fn regenerate_power<H: StatusHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
-    let u = U(h.unit(unit));
-    // SAFETY: the unit's live stats record (copied)
-    let s = unsafe { *h.stats(unit) };
+    let meta = h.unit_meta(unit);
+    let s = h.stats(unit);
     let in_cinematic = h.in_cinematic();
     let land = h.land_building(class);
     let clock = h.clock();
     let interval = h.power_interval();
+    let cx = h.cx(unit);
     let mut words = [
         s.mPowerRegeneration as u32,
         s.mPower as u32,
         u32::from(in_cinematic),
         u32::from(land),
-        u32::from(u.cx().mIsBuilt),
-        u.cx().mPower as u32,
-        u.cx().mPowerRegenTimer as u32,
+        u32::from(cx.mIsBuilt),
+        cx.mPower as u32,
+        cx.mPowerRegenTimer as u32,
         clock.tick_ms as u32,
         interval as u32,
         0,
@@ -261,22 +254,24 @@ pub fn regenerate_power<H: StatusHost + ?Sized>(h: &mut H, class: u64, unit: u64
         interval,
         tick_ms: clock.tick_ms,
     };
-    let out =
-        h.step_power(u.id(), unit, u.cx().mPower as i64, u.cx().mPowerRegenTimer as i64, u.cx().mIsBuilt, land, &inp);
+    let out = h.step_power(meta.id, unit, cx.mPower as i64, cx.mPowerRegenTimer as i64, cx.mIsBuilt, land, &inp);
     if out.write != 0 {
-        if out.set_power != 0 && u.cx().mPower as i64 != out.power {
-            u.cx_mut().mPower = out.power as _;
-        }
-        if u.cx().mPowerRegenTimer as i64 != out.regen_timer {
-            u.cx_mut().mPowerRegenTimer = out.regen_timer as _;
-        }
+        h.edit_cx(unit, &mut |cx| {
+            if out.set_power != 0 && cx.mPower as i64 != out.power {
+                cx.mPower = out.power as _;
+            }
+            if cx.mPowerRegenTimer as i64 != out.regen_timer {
+                cx.mPowerRegenTimer = out.regen_timer as _;
+            }
+        });
     }
     if h.noting() {
+        let cx = h.cx(unit);
         words[9] = u32::from(out.write);
         words[10] = u32::from(out.set_power);
-        words[11] = if words[10] != 0 { u.cx().mPower as u32 } else { 0 };
-        words[12] = if words[9] != 0 { u.cx().mPowerRegenTimer as u32 } else { 0 };
-        h.note(STEP_POWER, u.id(), &words);
+        words[11] = if words[10] != 0 { cx.mPower as u32 } else { 0 };
+        words[12] = if words[9] != 0 { cx.mPowerRegenTimer as u32 } else { 0 };
+        h.note(STEP_POWER, meta.id, &words);
     }
 }
 
@@ -284,39 +279,35 @@ pub fn regenerate_power<H: StatusHost + ?Sized>(h: &mut H, class: u64, unit: u64
 /// radius (an area effect's, the camouflage's share of its range, else its class's); the mini map moves it when the
 /// local player's view of it changes.
 pub fn update_cloak_detection<H: StatusHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
-    let u = U(h.unit(unit));
-    let player = u.0.player;
-    let old_concealed = if u.cx().mIsCloakable { u.cx().mIsCloaked } else { false };
+    let meta = h.unit_meta(unit);
+    let player = meta.player;
+    let cx = h.cx(unit);
+    let old_concealed = if cx.mIsCloakable { cx.mIsCloaked } else { false };
     let mut concealed = true;
-    // SAFETY: the unit's EEUnit record
-    if !(unsafe { (*u.0.unit).mHitPoints } > 0) {
+    if !(meta.hit_points > 0) {
         return;
     }
     let position = h.position(unit);
     let old_visible = h.cloaked_enemy(unit);
     h.set_cloaked_chain(unit, true);
-    // SAFETY: a live class's record
-    let cloak_radius = unsafe { (*h.class_fields(class)).mCloakRadius } as i64;
+    let cloak_radius = h.class_fields(class).mCloakRadius as i64;
     let radius = if let Some(r) = h.area_cloak_radius(unit) {
         r.max(cloak_radius)
-    } else if u.cx().mU32C != 0 {
+    } else if h.cx(unit).mU32C != 0 {
         let timing = h.camouflage_timing();
-        // SAFETY: the unit's live stats record
-        i64::from(ee_base::math::um::lrintf(timing * unsafe { (*h.stats(unit)).mRange }))
+        i64::from(ee_base::math::um::lrintf(timing * h.stats(unit).mRange))
     } else {
         cloak_radius
     };
     if radius as f32 > 0.0 {
         for other in h.units_near(position, radius as f32 + 0.5) {
-            let o = U(h.unit(other));
-            // SAFETY: the other unit's records (read at once)
-            let (hp, projectile) = unsafe { ((*o.0.unit).mHitPoints, (*o.0.class_fields).mIsProjectile) };
+            let o = h.unit_meta(other);
             if other == unit
-                || !(hp > 0)
-                || o.0.player_id == 0
-                || projectile
-                || o.0.player == player
-                || !h.enemy(player, o.0.player_id)
+                || !(o.hit_points > 0)
+                || o.player_id == 0
+                || o.is_projectile
+                || o.player == player
+                || !h.enemy(player, o.player_id)
             {
                 continue;
             }
@@ -341,26 +332,23 @@ pub fn update_cloak_detection<H: StatusHost + ?Sized>(h: &mut H, class: u64, uni
 pub fn unit_damaged<H: StatusHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
     const MIN_ROLL: f32 = 0.05;
     const MAX_ROLL: f32 = 0.2;
-    // SAFETY: a live class's record
-    let domains = unsafe { (*h.class_fields(class)).mDomains };
+    let domains = h.class_fields(class).mDomains;
     if domains & 8 == 0 || unit == 0 || !(h.max_velocity(unit) > 0.0) {
         return;
     }
-    let u = U(h.unit(unit));
-    // SAFETY: the unit's EEUnit record
-    if !(unsafe { (*u.0.unit).mHitPoints } > 0) {
+    if !(h.unit_meta(unit).hit_points > 0) {
         return;
     }
     let delta =
         if h.random() < 0.5 { h.random_range(MIN_ROLL, MAX_ROLL) } else { h.random_range(-MAX_ROLL, -MIN_ROLL) };
-    let mut value = u.cx().mRoll;
+    let mut value = h.cx(unit).mRoll;
     value += delta;
     if value > MAX_ROLL {
         value = MAX_ROLL;
     } else if value < -MAX_ROLL {
         value = -MAX_ROLL;
     }
-    u.cx_mut().mRoll = value;
+    h.edit_cx(unit, &mut |cx| cx.mRoll = value);
 }
 
 #[cfg(test)]
@@ -385,24 +373,30 @@ mod tests {
     }
 
     impl StatusHost for Mock {
-        fn unit(&mut self, obj: u64) -> EeUnitsUuUnit {
-            EeUnitsUuUnit {
-                obj,
-                rts: &*self.rts,
-                unit: &*self.unit,
-                cx: &*self.cx,
-                class_fields: &*self.class,
-                ..Default::default()
+        fn cx(&mut self, _obj: u64) -> EeUnitsComplexUnitFields {
+            (*self.cx).clone()
+        }
+        fn edit_cx(&mut self, _obj: u64, f: &mut dyn FnMut(&mut EeUnitsComplexUnitFields)) {
+            f(&mut self.cx);
+        }
+        fn unit_meta(&mut self, _obj: u64) -> UnitMeta {
+            UnitMeta {
+                id: self.rts.mUnitID as u32,
+                hit_points: self.unit.mHitPoints,
+                unit_type: self.class.mUnitType as u64,
+                is_projectile: self.class.mIsProjectile,
+                player: 0,
+                player_id: 0,
             }
         }
-        fn stats(&mut self, _unit: u64) -> *const EeUnitsUnitClassUpgradeFields {
-            &*self.stats
+        fn stats(&mut self, _unit: u64) -> EeUnitsUnitClassUpgradeFields {
+            *self.stats
         }
         fn land_building(&mut self, _class: u64) -> bool {
             true
         }
-        fn class_fields(&mut self, _class: u64) -> *const EeUnitsUnitClassFields {
-            &*self.class
+        fn class_fields(&mut self, _class: u64) -> EeUnitsUnitClassFields {
+            *self.class
         }
         fn area_cloak_radius(&mut self, _unit: u64) -> Option<i64> {
             None

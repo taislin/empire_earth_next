@@ -61,8 +61,8 @@ impl RuleNumber {
         match self.world_value {
             0 => e.mFloatValue,
             1 => e.mFloatValue2,
-            2 => e.mLongValue as i32 as u32 as f32,
-            _ => e.mLongValue2 as u32 as f32,
+            2 => e.mLongValue as u32 as f32,
+            _ => e.mLongValue2 as f32,
         }
     }
 }
@@ -84,7 +84,7 @@ pub struct RuleNumberC {
 
 impl RuleNumberC {
     pub fn of(n: &RuleNumber) -> RuleNumberC {
-        RuleNumberC { float: n.float, long: n.long as i32, world_row: n.world_row as i32, world_value: n.world_value }
+        RuleNumberC { float: n.float, long: n.long, world_row: n.world_row, world_value: n.world_value }
     }
 }
 
@@ -1455,7 +1455,7 @@ mod tests {
         let r = Rules::default();
         let mut s = MirrorStore;
         let m = r.mirror(&mut s);
-        assert_eq!(m.mCombat.mMinimumDamage, r.combat.minimum_damage as i32);
+        assert_eq!(m.mCombat.mMinimumDamage, r.combat.minimum_damage);
         assert_eq!(m.mCombat.mFanaticFactor, RuleNumberC::of(&r.combat.fanatic_factor));
         assert_eq!(m.mEpochs.size, r.epochs.len());
         let e = &m.mEpochs.data[m.mEpochs.size - 1];
@@ -1467,7 +1467,7 @@ mod tests {
         let id = &first.mID.data;
         assert_eq!(&id[..first.mID.size], &r.game_options.map_sizes[0].id[..]);
         assert_eq!(id[first.mID.size], 0);
-        assert_eq!(first.mTiles, r.game_options.map_sizes[0].tiles as i32);
+        assert_eq!(first.mTiles, r.game_options.map_sizes[0].tiles);
         let p = &m.mAIPersonalities;
         assert_eq!(p.mPersonalities.size, r.ai_personalities.personalities.len());
         let p0 = &p.mPersonalities.data[0];

@@ -51,7 +51,6 @@ pub fn tech_test(calamity: bool, cost: i32) -> u32 {
 }
 
 /// What a button's test reads of one selected unit (`present` false: the group's entry is empty).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensButtonUnit {
     pub present: bool,
@@ -65,7 +64,6 @@ pub struct EeScreensButtonUnit {
 }
 
 /// What a button's test reads besides the units.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensButtonFacts {
     /// The player has a selected group (else no unit test passes).
@@ -143,7 +141,6 @@ pub fn command_help_priest(button: u32) -> bool {
 }
 
 /// A technology button's tooltip: where the name comes from, the cost, the population cost, the unit's name.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensTechHelp {
     /// 0 the class's name string, 1 the player's upgrade name, 2 the node's name string.
@@ -184,7 +181,6 @@ pub fn tech_help(
 
 /// A targeting mode a command starts (`Command`): the main game form's UI state, and for the attack ground and
 /// rally commands the cursor locked to a pointer first. The form then shows its cancel button and refreshes.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensCommandMode {
     pub ui_state: i32,
@@ -215,7 +211,6 @@ pub fn command_mode(button: u32) -> Option<EeScreensCommandMode> {
 /// What `EEUIFMGMainGroup::ShowCommands` reads before it lays the panel out: whether it shows at all (a built,
 /// living, commandable complex unit of the local human, non-observing player, no targeting mode on) and what the
 /// mode's buttons need.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensPanelView {
     pub unit: bool,
@@ -244,7 +239,6 @@ pub struct EeScreensPanelView {
 
 /// One research technology of the class: its button object's position and id, its node's kind, and whether it is
 /// shown (a position in 0..10000, available, allowed or already queued).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensPanelResearch {
     pub position: i32,
@@ -261,7 +255,6 @@ pub const EE_SCREENS_PANEL_TECH: u32 = 1;
 pub const EE_SCREENS_PANEL_STOP: u32 = 2;
 
 /// One button the panel shows, in the order the original shows them.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensPanelButton {
     pub kind: u32,

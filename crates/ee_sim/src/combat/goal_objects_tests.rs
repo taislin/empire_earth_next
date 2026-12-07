@@ -88,7 +88,7 @@ fn save_and_load_round_trip_and_stop_at_the_first_error() {
     ground_create(other, [0.0, 0.0, 0.0]);
     assert_eq!(ground_load(&mut h, other), 0);
     let mut t = [0.0f32; 3];
-    unsafe { ee_combat_ground_target(other, &mut t) };
+    ee_combat_ground_target(other, &mut t);
     assert_eq!(t, [4.0, 5.0, 6.0]);
     // a failed second write: one coordinate written, the error answered
     let mut h = Mock { fail_at: Some(1), ..Default::default() };
@@ -97,7 +97,7 @@ fn save_and_load_round_trip_and_stop_at_the_first_error() {
     // a failed second read: the first coordinate read is kept, the rest as before
     let mut h = Mock { file: bits([7.0, 8.0, 9.0]).to_vec(), fail_at: Some(1), ..Default::default() };
     assert_eq!(ground_load(&mut h, other), 3);
-    unsafe { ee_combat_ground_target(other, &mut t) };
+    ee_combat_ground_target(other, &mut t);
     assert_eq!(t, [7.0, 5.0, 6.0]);
     goal_drop(goal);
     goal_drop(other);

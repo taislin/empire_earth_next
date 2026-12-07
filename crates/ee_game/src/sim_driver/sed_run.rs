@@ -23,7 +23,7 @@ use crate::gamecpp as gc;
 /// What an action or the end does when the UI thread runs it.
 pub enum Act {
     /// a step: its code and context, the end's rounds
-    Step { code: extern "C" fn(*mut c_void), ctx: *mut c_void, rounds: i64 },
+    Step { code: fn(*mut c_void), ctx: *mut c_void, rounds: i64 },
     /// the step's last action: reposts left, then the end with its rounds
     Marker { left: i64, rounds: i64 },
     /// the step's end (an event on the UI thread's message queue)
@@ -137,7 +137,7 @@ pub unsafe fn ee_sim_driver_sed_done(state: *mut c_void) -> i64 {
 }
 
 /// RunStep: the code run as a step and its end waited for; false after a minute without it.
-pub fn run(code: extern "C" fn(*mut c_void), ctx: *mut c_void) -> bool {
+pub fn run(code: fn(*mut c_void), ctx: *mut c_void) -> bool {
     *FINISHED.lock().unwrap_or_else(|e| e.into_inner()) = false;
     CLOCK.fetch_add(1000, Ordering::SeqCst);
     post(Act::Step { code, ctx, rounds: 1 });

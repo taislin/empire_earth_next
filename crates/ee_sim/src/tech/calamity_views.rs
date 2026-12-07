@@ -73,8 +73,7 @@ pub struct Facts {
 pub fn read_unit_id_in(world: &crate::World, id: crate::ids::UnitId) -> Option<UnitFacts> {
     let units = world.units();
     let u = units.get(id)?;
-    let complex_h = u.unit.mComplexUnit as usize as u64;
-    let complex = units.id_of_handle(complex_h).and_then(|cid| units.get(cid)).map(|c| ComplexFacts {
+    let complex = u.unit.mComplexUnit.and_then(|cid| units.get(cid)).map(|c| ComplexFacts {
         hit_points: c.unit.mHitPoints as i64,
         tinted: c.complex.mIsTinted,
         power: c.complex.mPower as i64,
@@ -85,7 +84,7 @@ pub fn read_unit_id_in(world: &crate::World, id: crate::ids::UnitId) -> Option<U
 /// Reads [`UnitFacts`] for unit handle `h` from `world`'s `Units` arena.
 #[cfg(not(test))]
 pub fn read_unit_in(world: &crate::World, h: u64) -> Option<UnitFacts> {
-    let id = world.units().id_of_handle(h)?;
+    let id = crate::scenario::world_views::unit_id_in(world, h)?;
     read_unit_id_in(world, id)
 }
 
@@ -93,7 +92,7 @@ pub fn read_unit_in(world: &crate::World, h: u64) -> Option<UnitFacts> {
 /// the host answers.
 #[cfg(not(test))]
 pub fn answer(handle: &mut dyn FnMut(EeCalamityOp) -> u64, call: &EeCalamityCall) -> Option<EeCalamityReply> {
-    use crate::world::{WorldRead, WorldView};
+    use crate::world::WorldView;
     let (target, caster, tile) = needs(call.op)?;
     let mut f = Facts::default();
     if target || caster {
@@ -109,11 +108,12 @@ pub fn answer(handle: &mut dyn FnMut(EeCalamityOp) -> u64, call: &EeCalamityCall
         });
     }
     if tile {
-        // SAFETY: inside a simulation-thread host call; global world is live
-        let t = unsafe { WorldRead::begin() };
-        let w = WorldView::global(&t)?;
-        // the tile (index, index2) as `GetTile` takes them: longs, compared unsigned
-        f.terrain = w.map()?.tile(call.index as i64, call.index2 as i64).map(|t| t.terrain_type());
+        let map_terrain = crate::scenario::world_views::with_read(|t| {
+            let w = WorldView::global(t)?;
+            // the tile (index, index2) as `GetTile` takes them: longs, compared unsigned
+            Some(w.map()?.tile(call.index as i64, call.index2 as i64).map(|t| t.terrain_type()))
+        })?;
+        f.terrain = map_terrain;
     }
     reply(call.op, &f)
 }

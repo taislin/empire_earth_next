@@ -105,14 +105,9 @@ fn abs(v: f32) -> f32 {
 }
 
 /// `EEFindLandingPoint(unit, ioTarget)` (EEWheel.cpp's forwarder).
-///
-/// # Safety
-/// `unit` a live complex unit, `target` three floats.
 #[cfg(not(test))]
-pub unsafe fn ee_units_find_landing_point(unit: u64, target: *mut [f32; 3]) {
+pub fn ee_units_find_landing_point(unit: u64, target: &mut [f32; 3]) {
     let l = crate::units::unit_geom::with_unit(unit, |u| u.location()).expect("a live unit");
-    // SAFETY: the caller's contract
-    let target = unsafe { &mut *target };
     find_landing_point(&mut |x, y| crate::units::uu_host::can_get_to(unit, x, y), [l[0], l[1]], target);
 }
 
@@ -143,11 +138,8 @@ impl AheadWorld for Ahead {
 }
 
 /// `EEGetRandomPointAhead(unit, outPoint)` (EEWheel.cpp's forwarder) -> found.
-///
-/// # Safety
-/// `unit` a live complex unit, `out` two floats.
 #[cfg(not(test))]
-pub unsafe fn ee_units_random_point_ahead(unit: u64, out: *mut [f32; 2]) -> bool {
+pub fn ee_units_random_point_ahead(unit: u64, out: &mut [f32; 2]) -> bool {
     let (goal, position, tile) = crate::units::unit_geom::with_unit(unit, |u| {
         let goal = u.goal_handle();
         let (x, y) = u.tile_xy();
@@ -156,13 +148,11 @@ pub unsafe fn ee_units_random_point_ahead(unit: u64, out: *mut [f32; 2]) -> bool
     .expect("a live unit");
     let location = (goal != 0).then(|| {
         let mut io = crate::units::rust_goal::EeUnitsGoalIo::default();
-        // SAFETY: the unit's live goal; its location out in the floats
-        unsafe { crate::units::goal_obj::call(crate::units::rust_goal::EE_UNITS_GOAL_LOCATION, goal, 0, 0, &mut io) };
+        crate::units::goal_obj::invoke_io(goal, crate::units::rust_goal::EE_UNITS_GOAL_LOCATION, (0, 0), &mut io);
         [io.f[0], io.f[1], io.f[2]]
     });
     let (found, p) = point_ahead(&mut Ahead, location, if goal != 0 { position } else { [0.0; 3] }, tile);
-    // SAFETY: the caller's contract
-    unsafe { *out = p };
+    *out = p;
     found
 }
 

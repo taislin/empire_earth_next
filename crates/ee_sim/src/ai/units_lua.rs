@@ -385,14 +385,6 @@ mod tests {
         }
     }
 
-    fn text(p: *const c_char) -> String {
-        if p.is_null() {
-            "(null)".into()
-        } else {
-            unsafe { CStr::from_ptr(p).to_string_lossy().into_owned() }
-        }
-    }
-
     fn opt_text(s: Option<&CStr>) -> String {
         match s {
             Some(c) => c.to_string_lossy().into_owned(),
@@ -408,41 +400,43 @@ mod tests {
         }
     }
 
-    unsafe fn value(l: *mut lua_State, i: c_int) -> String {
-        match lua_type(l, i) {
+    fn value(l: LuaCtx<'_>, i: i32) -> String {
+        match l.type_of(i) {
             LUA_TNIL => "nil".into(),
-            LUA_TBOOLEAN => (if lua_toboolean(l, i) != 0 { "true" } else { "false" }).into(),
-            LUA_TNUMBER if lua_isinteger(l, i) != 0 => lua_tointeger(l, i).to_string(),
-            LUA_TNUMBER => number(lua_tonumber(l, i)),
-            LUA_TSTRING => format!("\"{}\"", text(lua_tostring(l, i))),
+            LUA_TBOOLEAN => (if l.to_boolean(i) { "true" } else { "false" }).into(),
+            LUA_TNUMBER if l.is_integer(i) => l.to_integer(i).to_string(),
+            LUA_TNUMBER => number(l.to_number(i)),
+            LUA_TSTRING => format!("\"{}\"", opt_text(l.to_cstr(i))),
             LUA_TTABLE => {
                 let mut s = String::from("{");
-                let n = lua_rawlen(l, i) as lua_Integer;
+                let n = l.raw_len(i) as i64;
                 for k in 1..=n {
-                    lua_rawgeti(l, i, k);
-                    s += &value(l, lua_gettop(l));
+                    l.raw_geti(i, k);
+                    s += &value(l, l.get_top());
                     s += ",";
-                    lua_pop(l, 1);
+                    l.pop(1);
                 }
                 let mut keys = Vec::new();
-                lua_pushnil(l);
-                while lua_next(l, i) != 0 {
-                    lua_pop(l, 1);
-                    if lua_type(l, -1) == LUA_TSTRING {
-                        keys.push(CStr::from_ptr(lua_tostring(l, -1)).to_owned());
+                l.push_nil();
+                while l.next(i) {
+                    l.pop(1);
+                    if l.type_of(-1) == LUA_TSTRING {
+                        if let Some(cs) = l.to_cstr(-1) {
+                            keys.push(cs.to_owned());
+                        }
                     }
                 }
                 keys.sort();
                 for k in keys {
-                    lua_getfield(l, i, k.as_ptr());
+                    l.get_field(i, &k);
                     s += &format!("{}=", k.to_string_lossy());
-                    s += &value(l, lua_gettop(l));
+                    s += &value(l, l.get_top());
                     s += ",";
-                    lua_pop(l, 1);
+                    l.pop(1);
                 }
                 s + "}"
             }
-            t => text(lua_typename(l, t)),
+            t => l.type_name(t).to_string_lossy().into_owned(),
         }
     }
 
@@ -457,7 +451,7 @@ mod tests {
 
     unsafe extern "C-unwind" fn run_helper(l: *mut lua_State) -> c_int {
         let ctx = LuaCtx::from_raw(l);
-        let h = lua_tointeger(l, lua_upvalueindex(1));
+        let h = ctx.to_integer(lua_upvalueindex(1));
         let mut s = String::new();
         match h {
             0 => {
@@ -539,22 +533,21 @@ mod tests {
         0
     }
 
-    unsafe fn others(l: *mut lua_State) {
-        let ctx = LuaCtx::from_raw(l);
-        let top = lua_gettop(l);
+    fn others(ctx: LuaCtx<'_>) {
+        let top = ctx.get_top();
         for reason in 0..=10 {
             for id in [0, 5, -2] {
                 let n = push_result(ctx, reason, (reason * 3 - 4, id));
                 let mut s = format!("result {reason} {id} n={n}:");
-                for k in top + 1..=lua_gettop(l) {
+                for k in top + 1..=ctx.get_top() {
                     s += " ";
-                    s += &value(l, k);
+                    s += &value(ctx, k);
                 }
-                out(&format!("{s} top={} bytes={}\n", lua_gettop(l), bytes()));
-                lua_settop(l, top);
+                out(&format!("{s} top={} bytes={}\n", ctx.get_top(), bytes()));
+                ctx.set_top(top);
             }
         }
-        lua_createtable(l, 0, 0);
+        ctx.new_table();
         set_int(ctx, c"a", 5);
         set_int(ctx, c"b", -2147483648);
         set_str(ctx, c"s", c"text");
@@ -562,9 +555,9 @@ mod tests {
         set_bool(ctx, c"t", true);
         set_bool(ctx, c"f", false);
         set_int(ctx, c"a", 6);
-        let v = value(l, lua_gettop(l));
-        out(&format!("set {v} top={} bytes={}\n", lua_gettop(l), bytes()));
-        lua_settop(l, top);
+        let v = value(ctx, ctx.get_top());
+        out(&format!("set {v} top={} bytes={}\n", ctx.get_top(), bytes()));
+        ctx.set_top(top);
         let mut g: u64 = 12345;
         for size in [0, 1, 2, 5, 40, 1000] {
             for limit in [-1, 0, 3, 100000] {
@@ -577,21 +570,21 @@ mod tests {
                     sorted.push(EeAiUnitsSortEntry { key, id });
                 }
                 push_sorted(ctx, &mut sorted, limit);
-                let n = lua_rawlen(l, -1) as lua_Integer;
+                let n = ctx.raw_len(-1) as i64;
                 let mut v = Vec::new();
                 for k in 1..=n {
-                    lua_rawgeti(l, -1, k);
-                    v.push(lua_tointeger(l, -1) as i32);
-                    lua_pop(l, 1);
+                    ctx.raw_geti(-1, k);
+                    v.push(ctx.to_integer(-1) as i32);
+                    ctx.pop(1);
                 }
                 out(&format!(
                     "sorted {size} {limit}: n={n} hash={} first={} top={} bytes={}\n",
                     hash(&v),
                     v.first().copied().unwrap_or(0),
-                    lua_gettop(l),
+                    ctx.get_top(),
                     bytes()
                 ));
-                lua_settop(l, top);
+                ctx.set_top(top);
             }
         }
     }
@@ -601,38 +594,39 @@ mod tests {
         let cases = include_str!("golden_units_lua_cases.lua");
         unsafe {
             let l = lua_newstate(alloc, std::ptr::null_mut(), 0x5eed_5eed);
+            let ctx = LuaCtx::from_raw(l);
             luaL_requiref(l, c"_G".as_ptr(), luaopen_base, 1);
             luaL_requiref(l, c"table".as_ptr(), luaopen_table, 1);
             luaL_requiref(l, c"string".as_ptr(), luaopen_string, 1);
             luaL_requiref(l, c"math".as_ptr(), luaopen_math, 1);
-            lua_settop(l, 0);
+            ctx.set_top(0);
             let st =
                 luaL_loadbufferx(l, cases.as_ptr().cast::<c_char>(), cases.len(), c"=cases".as_ptr(), c"t".as_ptr());
             assert_eq!(st, LUA_OK);
-            assert_eq!(lua_pcall(l, 0, 1, 0), LUA_OK);
-            let all = lua_gettop(l);
-            let n = lua_rawlen(l, all) as lua_Integer;
+            assert_eq!(ctx.pcall(0, 1, 0), LUA_OK);
+            let all = ctx.get_top();
+            let n = ctx.raw_len(all) as i64;
             for c in 1..=n {
-                lua_rawgeti(l, all, c);
-                let v = value(l, lua_gettop(l));
+                ctx.raw_geti(all, c);
+                let v = value(ctx, ctx.get_top());
                 out(&format!("case {c}: {v}\n"));
-                let at = lua_gettop(l);
+                let at = ctx.get_top();
                 for h in 0..=8 {
-                    lua_pushinteger(l, h);
-                    lua_pushcclosure(l, run_helper, 1);
-                    lua_pushvalue(l, at);
+                    ctx.push_integer(h);
+                    ctx.push_cclosure(run_helper, 1);
+                    ctx.push_value(at);
                     out("  ");
-                    let st = lua_pcall(l, 1, 0, 0);
+                    let st = ctx.pcall(1, 0, 0);
                     if st != LUA_OK {
-                        out(&format!("ERROR {st} {}", text(lua_tostring(l, -1))));
-                        lua_pop(l, 1);
+                        out(&format!("ERROR {st} {}", opt_text(ctx.to_cstr(-1))));
+                        ctx.pop(1);
                     }
-                    out(&format!(" top={} bytes={}\n", lua_gettop(l), bytes()));
+                    out(&format!(" top={} bytes={}\n", ctx.get_top(), bytes()));
                 }
-                lua_settop(l, all);
+                ctx.set_top(all);
             }
-            lua_settop(l, 0);
-            others(l);
+            ctx.set_top(0);
+            others(ctx);
             out(&format!("end bytes={}\n", bytes()));
             lua_close(l);
         }

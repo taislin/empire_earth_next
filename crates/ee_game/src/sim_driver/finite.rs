@@ -8,7 +8,7 @@
 //! integer, skipped) and, for a complex unit, every `f32` of its record (`EeUnitsComplexUnitFields`: the plain
 //! members, the points, orientations and colour), its location, velocity and path waypoints.
 
-use super::dump::{cx_fields, hexf, unit_fields};
+use super::dump::{cx_fields, hexf};
 use super::sim_ops::{h, hdd, EeSimDriverSim as O};
 use crate::gamecpp as gc;
 use ee_base::math::types::{Ge3DPoint, GeOrientation};
@@ -49,7 +49,7 @@ pub fn first_non_finite() -> Option<String> {
             continue;
         }
         // SAFETY: the world's live player, read under the world's lock (the after-tick hook)
-        let (saved, fields) = unsafe { (*gc::records::pl_saved(p), *gc::records::pl_fields(p)) };
+        let (saved, fields) = unsafe { (&*gc::records::pl_saved(p), &*gc::records::pl_fields(p)) };
         s.f(|| format!("player {i} mHighGroundBonus"), saved.mHighGroundBonus);
         s.f(|| format!("player {i} mHealTimer"), saved.mHealTimer);
         s.f(|| format!("player {i} mConversionFactor"), fields.mConversionFactor);
@@ -65,14 +65,13 @@ pub fn first_non_finite() -> Option<String> {
 
 fn unit(s: &mut Scan, u: usize) {
     let c = gc::h(gc::O::FxDynComplex, u, &[]) as usize;
-    // SAFETY: the live unit's Rust record, read under the world's lock
-    let x = if c != 0 { (unsafe { (*unit_fields(c)).mComplexUnit }) as usize } else { 0 };
+    let x = crate::gamecpp::records::complex_of(c);
     if x == 0 {
         return;
     }
     let id = gc::h(gc::O::RoUnitId, u, &[]) as u32;
     // SAFETY: as above: the complex unit's record
-    let r = unsafe { *cx_fields(x) };
+    let r = unsafe { &*cx_fields(x) };
     let named = |field: &str| format!("unit {id} {field}");
     for (field, v) in [
         ("mHeight", r.mHeight),

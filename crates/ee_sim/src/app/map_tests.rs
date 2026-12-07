@@ -198,7 +198,7 @@ fn update_cliffs_makes_steep_tiles_cliffs_with_the_random_table() {
     assert_eq!(m.terrain_type[Mock::t(2, 2)], TERRAIN_CLIFF);
     // flat normals face neither slope: the table's entries, drawn from seed 0
     let mut r = URandom { seed: 0 };
-    let table: Vec<i32> = (0..32 * 32).map(|_| r.generate_int(0, 3) as i32 + 2).collect();
+    let table: Vec<i32> = (0..32 * 32).map(|_| r.generate_int(0, 3) + 2).collect();
     let expect = |tx: usize, ty: usize| 10 + table[tx * 32 + ty];
     assert_eq!(m.texture[Mock::t(1, 1)] as i32, expect(1, 1));
     assert_eq!(m.texture[Mock::t(2, 1)] as i32, expect(2, 1));

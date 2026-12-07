@@ -14,7 +14,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use ee_base::ts::{ee_ts_section_free, ee_ts_section_new, EeTsSection};
 use ee_base::ustring::EeUWideStringObj;
-use ee_sim::app::teams_ffi::ee_app_teams_get;
+use ee_sim::app::teams_ffi;
 use ee_sim::netmsg::session::{
     ee_netmsg_session, EeNetSessCall, EE_NETMSG_SESS_DO_BOOT, EE_NETMSG_SESS_DO_CLIENT_MESSAGE,
     EE_NETMSG_SESS_DO_CONNECTION_LOST, EE_NETMSG_SESS_DO_CONNECTION_REQUEST, EE_NETMSG_SESS_DO_CONNECTION_STATE,
@@ -385,8 +385,9 @@ pub fn ee_gamecpp_client_reset_fast(client: *mut c_void) {
 }
 
 /// The session host as ee_sim's host type.
-unsafe extern "C" fn session_host(op: u32, call: *mut EeNetSessCall) -> i64 {
-    ee_gamecpp_session_host(op, call as *mut c_void)
+fn session_host(op: u32, call: &mut EeNetSessCall) -> i64 {
+    // SAFETY: live call record passed by ee_netmsg_session
+    unsafe { ee_gamecpp_session_host(op, (call as *mut EeNetSessCall).cast()) }
 }
 
 /// EESession: the server's (`server`) or client's member `what` (EE_NETMSG_SESS_DO_*) over the session host, in a
@@ -408,7 +409,7 @@ pub unsafe fn ee_gamecpp_session(
     let registers = [hp(O::OptionsPlayerNew, 0, &[]), hp(O::OptionsPlayerNew, 0, &[])];
     let mut frame =
         Frame { comms: comms as P, server, registers, player: player as P, version: version as P, protocol: 0 };
-    let r = ee_netmsg_session(session_host, &mut frame as *mut Frame as *mut c_void, server, what, a, b, c, d);
+    let r = ee_netmsg_session(session_host, core::ptr::from_mut(&mut frame).cast(), server, what, a, b, c, d);
     for register in registers {
         h(O::OptionsPlayerDelete, register, &[]);
     }
@@ -652,8 +653,7 @@ pub unsafe fn ee_gamecpp_server_game_host(
             0
         }
         // ServerSlot28: the world has no teams
-        // SAFETY: a count only
-        S::ServerSlot28 => (unsafe { ee_app_teams_get(usize::MAX, std::ptr::null_mut(), 0) } == 0) as isize,
+        S::ServerSlot28 => (teams_ffi::count() == 0) as isize,
         S::IsMigrating => with_server_tail(s as P, |t| t.mIsMigrating) as isize,
         S::BeforeRemovingPlayers => 0,
         S::HandleReconnectWaitTimedOut => {
@@ -748,8 +748,7 @@ pub unsafe fn ee_gamecpp_client_game_host(
             // SAFETY: the transfer's NUL-terminated name
             let name = unsafe { std::ffi::CStr::from_ptr(a as *const std::ffi::c_char) };
             let mut wide = EeUWideStringObj::from_bytes(name.to_bytes());
-            let file =
-                super::server::ee_gamecpp_client_xfer_file(&wide as *const EeUWideStringObj as *const c_void, b as u32);
+            let file = super::server::ee_gamecpp_client_xfer_file(core::ptr::from_ref(&wide).cast(), b as u32);
             // SAFETY: the name made above, not kept by the call
             unsafe { wide.free() };
             file as isize

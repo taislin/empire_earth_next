@@ -6,7 +6,7 @@
 //! the domain of `RTSPlayer::GetUnit` / `gWorld.GetUnit`. Between, every read refreshes the record from its object
 //! ([`refresh`]): the plain members from the Rust records the unit classes derive from (round 26), the pointer
 //! members' derived values from the members at their places in the object (round 27; the world's layout,
-//! [`crate::world::layout`], since the world views' lane); only
+//! [`crate::world::game_hooks`], since the world views' lane); only
 //! the location and the on-map flag are still reported (`set`); the stats object (`mStats`) is read in place too
 //! (round 28).
 //!
@@ -235,8 +235,7 @@ macro_rules! member {
 /// A `bool` member's byte (0 or 1) of a record at `$p`.
 macro_rules! flag {
     ($p:expr, $f:ident) => {
-        // SAFETY: the caller's pointer names a live record
-        unsafe { crate::units::unit_fields::bool_byte(std::ptr::addr_of!((*$p).$f)) }
+        u8::from(member!($p, $f))
     };
 }
 
@@ -284,8 +283,8 @@ pub fn refresh(r: &mut EeUnitRecord) {
         r.cloakable = flag!(p, mIsCloakable);
         r.cloaked = flag!(p, mIsCloaked);
     }
-    if let Some(layout) = crate::world::layout::get() {
-        refresh_pointers(r, Some(layout.action_type));
+    if crate::world::game_hooks::is_installed() {
+        refresh_pointers(r, Some(std::mem::offset_of!(crate::units::script::Action, kind) as u64));
     } else {
         refresh_pointers(r, None);
     }
@@ -344,24 +343,18 @@ const CRUSADER_LAST: u64 = 0x2e9;
 /// group, the container, the herd), read from its `unit_fields` and `complex_fields` records.
 fn refresh_pointers(r: &mut EeUnitRecord, action_type_offset: Option<u64>) {
     use crate::units::unit_fields::{EeUnitsComplexUnitFields, EeUnitsUnitFields};
-    let object = r.object as usize;
     if r.unit_fields != 0 {
         let p = r.unit_fields as usize as *const EeUnitsUnitFields;
-        let class = member!(p, mUnitClass) as usize;
+        let class = member!(p, mUnitClass)
+            .and_then(|cid| crate::world::unit_class::class_handle_at(cid.index()))
+            .unwrap_or(0) as usize;
         refresh_class(r, class);
-        r.stats = member!(p, mStats) as usize as u64;
-        let complex = member!(p, mComplexUnit) as usize;
-        r.complex = if complex == 0 {
-            EE_UNIT_COMPLEX_NONE
-        } else if complex == object {
-            EE_UNIT_COMPLEX_SELF
-        } else {
-            EE_UNIT_COMPLEX_OTHER
-        };
+        r.stats = crate::ids::StatsHandle::opt_u64(member!(p, mStats));
+        r.complex = if member!(p, mComplexUnit).is_some() { EE_UNIT_COMPLEX_SELF } else { EE_UNIT_COMPLEX_NONE };
     }
     if r.complex_fields != 0 {
         let p = r.complex_fields as usize as *const EeUnitsComplexUnitFields;
-        let goal = member!(p, mGoalState) as usize;
+        let goal = member!(p, mGoalState).map_or(0, crate::ids::GoalId::to_raw) as usize;
         if goal == 0 {
             r.goal_kind = -1;
             r.goal_id = 0;
@@ -369,7 +362,7 @@ fn refresh_pointers(r: &mut EeUnitRecord, action_type_offset: Option<u64>) {
             r.goal_kind = i32::from(crate::units::goal_obj::goal_kind_at(goal));
             r.goal_id = crate::units::goal_obj::goal_id_at(goal) as u32;
         }
-        let command = member!(p, mCommand) as usize;
+        let command = crate::ids::ActionHandle::opt_raw(member!(p, mCommand));
         r.command = match (command, action_type_offset) {
             (0, _) | (_, None) => 0,
             (cmd, Some(off)) => {
@@ -377,9 +370,9 @@ fn refresh_pointers(r: &mut EeUnitRecord, action_type_offset: Option<u64>) {
                 i64::from(unsafe { std::ptr::read_volatile((cmd + off as usize) as *const u32) })
             }
         };
-        r.active_group = u8::from(!member!(p, mActiveGroup).is_null());
-        r.herd = u8::from(!member!(p, mHerd).is_null());
-        r.container = u8::from(!member!(p, mContainer).is_null());
+        r.active_group = u8::from(member!(p, mActiveGroup).is_some());
+        r.herd = u8::from(member!(p, mHerd).is_some());
+        r.container = u8::from(member!(p, mContainer).is_some());
     }
 }
 
@@ -607,13 +600,25 @@ impl Store {
         Some((crate::ids::SavedUnitId::new(record.id), record.object))
     }
 
+    fn sync_saved_id(
+        units: &mut crate::world::unit::Units,
+        saved: crate::ids::SavedUnitId,
+        object: u64,
+        register: bool,
+    ) {
+        if let Some(uid) = units.id_of_handle(object) {
+            if register {
+                units.register_saved_id(saved, uid);
+            } else {
+                units.unregister_saved_id(saved, uid);
+            }
+        }
+    }
+
     /// [`insert`](Self::insert) operating directly on `w`.
     pub fn insert_in(&mut self, w: &mut crate::World, record: EeUnitRecord) {
         if let Some((saved, object)) = self.insert_record(record) {
-            let units = w.units_mut();
-            if let Some(uid) = units.id_of_handle(object) {
-                units.register_saved_id(saved, uid);
-            }
+            Self::sync_saved_id(w.units_mut(), saved, object, true);
         }
     }
 
@@ -621,11 +626,7 @@ impl Store {
     /// record made of it).
     pub fn insert(&mut self, record: EeUnitRecord) {
         if let Some((saved, object)) = self.insert_record(record) {
-            crate::units::rec::with_units_mut(|units| {
-                if let Some(uid) = units.id_of_handle(object) {
-                    units.register_saved_id(saved, uid);
-                }
-            });
+            crate::units::rec::with_units_mut(|units| Self::sync_saved_id(units, saved, object, true));
         }
     }
 
@@ -645,10 +646,7 @@ impl Store {
     pub fn remove_in(&mut self, w: &mut crate::World, id: u32, object: u64) -> bool {
         let (removed, saved) = self.remove_record(id, object);
         if let Some(saved) = saved {
-            let units = w.units_mut();
-            if let Some(uid) = units.id_of_handle(object) {
-                units.unregister_saved_id(saved, uid);
-            }
+            Self::sync_saved_id(w.units_mut(), saved, object, false);
         }
         removed
     }
@@ -658,11 +656,7 @@ impl Store {
     pub fn remove(&mut self, id: u32, object: u64) -> bool {
         let (removed, saved) = self.remove_record(id, object);
         if let Some(saved) = saved {
-            crate::units::rec::with_units_mut(|units| {
-                if let Some(uid) = units.id_of_handle(object) {
-                    units.unregister_saved_id(saved, uid);
-                }
-            });
+            crate::units::rec::with_units_mut(|units| Self::sync_saved_id(units, saved, object, false));
         }
         removed
     }
@@ -698,9 +692,7 @@ impl Store {
         if !gone.is_empty() {
             let units = w.units_mut();
             for r in &gone {
-                if let Some(uid) = units.id_of_handle(r.object) {
-                    units.unregister_saved_id(crate::ids::SavedUnitId::new(r.id), uid);
-                }
+                Self::sync_saved_id(units, crate::ids::SavedUnitId::new(r.id), r.object, false);
             }
         }
         removed
@@ -712,9 +704,7 @@ impl Store {
         if !gone.is_empty() {
             crate::units::rec::with_units_mut(|units| {
                 for r in &gone {
-                    if let Some(uid) = units.id_of_handle(r.object) {
-                        units.unregister_saved_id(crate::ids::SavedUnitId::new(r.id), uid);
-                    }
+                    Self::sync_saved_id(units, crate::ids::SavedUnitId::new(r.id), r.object, false);
                 }
             });
         }
@@ -735,9 +725,7 @@ impl Store {
         if !gone.is_empty() {
             let units = w.units_mut();
             for (id, object) in gone {
-                if let Some(uid) = units.id_of_handle(object) {
-                    units.unregister_saved_id(crate::ids::SavedUnitId::new(id), uid);
-                }
+                Self::sync_saved_id(units, crate::ids::SavedUnitId::new(id), object, false);
             }
         }
     }
@@ -748,9 +736,7 @@ impl Store {
         if !gone.is_empty() {
             crate::units::rec::with_units_mut(|units| {
                 for (id, object) in gone {
-                    if let Some(uid) = units.id_of_handle(object) {
-                        units.unregister_saved_id(crate::ids::SavedUnitId::new(id), uid);
-                    }
+                    Self::sync_saved_id(units, crate::ids::SavedUnitId::new(id), object, false);
                 }
             });
         }
@@ -1380,18 +1366,19 @@ mod tests {
         crate::units::goal_obj::goal_set_id(goal, 0x1234);
         let action: u32 = 5000;
         let base = 0x1000usize;
+        let _class_guard = crate::world::unit_class::with_test_class_handles(&[class.as_handle() as usize]);
         let mut unit = Box::new(EeUnitsUnitFields {
-            mUnitClass: std::ptr::with_exposed_provenance_mut(class.as_handle() as usize),
-            mComplexUnit: std::ptr::with_exposed_provenance_mut(base),
-            mStats: std::ptr::with_exposed_provenance_mut(0x5000),
+            mUnitClass: Some(crate::ids::ClassId::new(0)),
+            mComplexUnit: Some(crate::ids::UnitId::from_parts(1, 1)),
+            mStats: crate::ids::StatsHandle::from_raw(0x5000),
             ..Default::default()
         });
         let mut cx = Box::new(EeUnitsComplexUnitFields {
-            mActiveGroup: std::ptr::with_exposed_provenance_mut(0x40),
-            mContainer: std::ptr::null_mut(),
-            mCommand: std::ptr::with_exposed_provenance_mut(std::ptr::addr_of!(action) as usize),
-            mGoalState: std::ptr::with_exposed_provenance_mut(goal as usize),
-            mHerd: std::ptr::with_exposed_provenance_mut(0x80),
+            mActiveGroup: Some(crate::ids::GroupId::from_parts(1, 1)),
+            mContainer: None,
+            mCommand: crate::ids::ActionHandle::from_raw(std::ptr::addr_of!(action) as usize),
+            mGoalState: crate::ids::GoalId::from_raw(goal),
+            mHerd: crate::ids::HerdHandle::from_raw(0x80),
             ..Default::default()
         });
         let mut r = EeUnitRecord {
@@ -1409,14 +1396,14 @@ mod tests {
         assert_eq!((r.goal_kind, r.goal_id, r.command), (11, 0x1234, 5000));
         assert_eq!((r.active_group, r.container, r.herd), (1, 0, 1));
         assert_eq!(r.stats, 0x5000);
-        // no class, no goal, no command, another complex unit
-        unit.mUnitClass = std::ptr::null_mut();
-        unit.mComplexUnit = std::ptr::with_exposed_provenance_mut(0x99);
-        cx.mCommand = std::ptr::null_mut();
-        cx.mGoalState = std::ptr::null_mut();
+        // no class, no goal, no command, no complex unit
+        unit.mUnitClass = None;
+        unit.mComplexUnit = None;
+        cx.mCommand = None;
+        cx.mGoalState = None;
         refresh_pointers(&mut r, Some(0));
         assert_eq!((r.category, r.unit_type, r.domains, r.class_flags, r.heal_threshold), (-1, -1, 0, 0, 0));
-        assert_eq!((r.complex, r.goal_kind, r.goal_id, r.command), (EE_UNIT_COMPLEX_OTHER, -1, 0, 0));
+        assert_eq!((r.complex, r.goal_kind, r.goal_id, r.command), (EE_UNIT_COMPLEX_NONE, -1, 0, 0));
         crate::units::goal_obj::dealloc(goal);
     }
 }

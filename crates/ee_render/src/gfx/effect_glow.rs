@@ -82,7 +82,6 @@ pub struct EeGfxGlowPlace {
 
 /// The visible terrain's bottom-left tile and size, and the unit's tile.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-#[repr(C)]
 pub struct EeGfxGlowArea {
     pub x: u32,
     pub y: u32,

@@ -552,6 +552,6 @@ fn clipped_text_pieces() {
 fn rows_wrap_as_unsigned_32_bit_products() {
     let ctr = UiRect::new(0.0, 5.0, 10.0, 100.0);
     let big: u32 = 0x1000_0000;
-    assert_eq!(string_list_row(&ctr, 16, big).top, (16 as u32).wrapping_mul(big) as f32 + 5.0);
+    assert_eq!(string_list_row(&ctr, 16, big).top, 16_u32.wrapping_mul(big) as f32 + 5.0);
     assert_eq!(string_list_row(&ctr, 1, 12).right, 11.0);
 }

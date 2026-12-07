@@ -50,20 +50,20 @@ pub enum EeGfxCaptureOp {
 /// What the manager asks the C++ besides the effects' world (`EEEffectHost.cpp`).
 pub struct EeGfxManagerWorld {
     /// the damage controller's tick facts (the unit's damage points, health, cloak)
-    pub damaged_tick: extern "C" fn(effect: EffectPtr) -> EeGfxDamagedTick,
+    pub damaged_tick: fn(effect: EffectPtr) -> EeGfxDamagedTick,
     /// `gEffectDetail` (`set` >= 0: set it first)
-    pub effect_detail: extern "C" fn(set: i64) -> u32,
+    pub effect_detail: fn(set: i64) -> u32,
     /// the game's manager (`gEffectManager`'s Rust object; null: none)
-    pub current: extern "C" fn() -> *mut EeGfxEffectManager,
+    pub current: fn() -> *mut EeGfxEffectManager,
     /// the goal markers' questions (their effect calls are answered here)
     pub goals: EeGfxGoalHost,
     /// the capture (`EESimCaptureRecord`)
-    pub capture: extern "C" fn(op: EeGfxCaptureOp, tag: u32, data: *const u8, len: u32) -> u32,
+    pub capture: fn(op: EeGfxCaptureOp, tag: u32, data: *const u8, len: u32) -> u32,
     /// an `FSMemoryFile` as the effects' file (TEST ONLY: EFST and the sweep), its bytes, its rewind and its end
-    pub memory_file: extern "C" fn() -> EeGfxEffectFile,
-    pub memory_file_data: extern "C" fn(context: *mut c_void, len: *mut u32) -> *const u8,
-    pub memory_file_rewind: extern "C" fn(context: *mut c_void),
-    pub memory_file_free: extern "C" fn(context: *mut c_void),
+    pub memory_file: fn() -> EeGfxEffectFile,
+    pub memory_file_data: fn(context: *mut c_void, len: *mut u32) -> *const u8,
+    pub memory_file_rewind: fn(context: *mut c_void),
+    pub memory_file_free: fn(context: *mut c_void),
     /// the save's version (`kSaveGameMajorVersion`, `kSaveGameMinorVersion`)
     pub save_major: u32,
     pub save_minor: u32,
@@ -252,7 +252,7 @@ pub fn ee_gfx_effect_new_loaded(kind: u32) -> EffectPtr {
 
 // ---- the damage controller's step (its children through the game's manager)
 
-extern "C" fn damaged_create(context: *mut c_void, secondary: bool, index: u32) -> u32 {
+fn damaged_create(context: *mut c_void, secondary: bool, index: u32) -> u32 {
     let e = context as EffectPtr;
     // SAFETY: the live controller
     let (unit, g) = unsafe { ((*e).unit, GraphicEffect((*e).graphic_effect as usize)) };
@@ -268,7 +268,7 @@ extern "C" fn damaged_create(context: *mut c_void, secondary: bool, index: u32) 
     handle
 }
 
-extern "C" fn damaged_destroy(_context: *mut c_void, handle: u32) {
+fn damaged_destroy(_context: *mut c_void, handle: u32) {
     destroy(current(), handle);
 }
 
@@ -397,7 +397,11 @@ pub(crate) fn create(m: *mut EeGfxEffectManager, args: &EeGfxEffectArgs, out_han
     let g = GraphicEffect(args.graphic_effect as usize).fields();
     let detail_ok = u64::from(g.mDetailLevel as u32) <= detail();
     let (unit_in_arena, to_in_arena) = crate::gfx::effect_reads::with_units(|units| {
-        let check = |u: u64| (u != 0).then(|| units.get_by_handle(u).map(|e| !e.unit.mComplexUnit.is_null())).flatten();
+        let check = |u: u64| {
+            crate::gfx::effect_reads::resolve_unit_id_in(units, u)
+                .and_then(|id| units.get(id))
+                .map(|e| e.unit.mComplexUnit.is_some())
+        };
         (check(args.unit), check(args.to_unit))
     });
     let fallback_alive = |unit: u64| {

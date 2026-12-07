@@ -80,7 +80,6 @@ pub struct EeGfxEffectSprite {
 
 /// A point the host may not have (`has` false: no complex unit).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-#[repr(C)]
 pub struct EeGfx2DPoint {
     pub has: bool,
     pub point: Ge3DPoint,

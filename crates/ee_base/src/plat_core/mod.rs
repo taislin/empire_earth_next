@@ -49,22 +49,10 @@ pub(crate) fn test_globals() -> std::sync::MutexGuard<'static, ()> {
     TEST_GLOBALS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// A process environment change for a test (the C runtime's copy too, which `getenv` reads).
+/// A process environment change for a test.
 #[cfg(test)]
 pub(crate) fn test_set_env(name: &str, value: &str) {
-    use std::ffi::CString;
-    let (n, v) = (CString::new(name).unwrap(), CString::new(value).unwrap());
-    #[cfg(windows)]
-    unsafe {
-        extern "C" {
-            fn _putenv_s(name: *const std::ffi::c_char, value: *const std::ffi::c_char) -> i32;
-        }
-        assert_eq!(_putenv_s(n.as_ptr(), v.as_ptr()), 0);
-    }
-    #[cfg(unix)]
-    unsafe {
-        assert_eq!(libc::setenv(n.as_ptr(), v.as_ptr(), 1), 0);
-    }
+    std::env::set_var(name, value);
 }
 
 /// A fresh directory for a test's files, as bytes ending in a separator.

@@ -59,24 +59,23 @@ mod game {
     use super::*;
     use crate::astar::cm::EeAStarCmTable;
     use crate::astar::pm::EePathIo;
-    use crate::astar::world_view::{read_unit, unit_view, write_world};
+    use crate::astar::world_view::{read_unit, unit_id_in, unit_view, write_world};
     use crate::units::goal_obj;
     use crate::units::waypoints as wp;
-    use crate::world::{MapView, UnitView, WorldRead, WorldView};
+    use crate::world::{UnitView, WorldRead};
 
     type Raw<'a> = &'a mut dyn FnMut(i32, &mut EePathIo) -> i64;
 
     fn token() -> WorldRead {
         // SAFETY: the manager's calls run on the simulation thread, which holds the world
-        unsafe { WorldRead::begin() }
+        crate::astar::world_view::token()
     }
 
     /// Sub sector `id`'s location (`GetPathSubSector(id)->GetLocation()`).
     fn sub_location(id: i32) -> (i32, i32) {
         let r = crate::astar::world_view::cm().expect("the continent manager");
         let h = r.tables().tables[EeAStarCmTable::PathSubSectors as usize][id as u16 as usize];
-        // SAFETY: a listed sub sector is a live object
-        let l = unsafe { crate::astar::cm_io::sub(h).location };
+        let l = crate::astar::objects::with_sub(h, |s, _| s.location).unwrap_or_default();
         (l.x as i32, l.y as i32)
     }
 
@@ -91,7 +90,7 @@ mod game {
     ///
     /// # Safety
     /// `unit` 0 or a live complex unit; `request` 0 or a live request; `from` 0 or a live sub sector.
-    pub unsafe fn request_unit_paths(unit: u64, request: u64, path: &[i32], from: u64) {
+    pub fn request_unit_paths(unit: u64, request: u64, path: &[i32], from: u64) {
         if unit != 0 {
             let goal = goal_of(unit);
             let kind = if goal != 0 { goal_obj::goal_kind_at(goal as usize) } else { 0 };
@@ -117,7 +116,7 @@ mod game {
                     return;
                 }
             }
-            let on_tile = read_unit(unit, |u| !u.rts.mTile.is_null()).unwrap_or(false);
+            let on_tile = read_unit(unit, |u| u.rts.mTile.is_some()).unwrap_or(false);
             if path.len() > 1 && on_tile {
                 let mut set = false;
                 for &id in &path[..unit_goal_count(path.len())] {
@@ -143,28 +142,24 @@ mod game {
             }
         } else if request != 0 {
             let locations: Vec<(i32, i32)> = path.iter().map(|&id| sub_location(id)).collect();
-            let start = (from != 0).then(|| {
-                // SAFETY: the caller's contract
-                let l = unsafe { crate::astar::cm_io::sub(from).location };
-                (l.x as i32, l.y as i32)
-            });
+            let start = crate::astar::objects::with_sub(from, |s, _| (s.location.x as i32, s.location.y as i32));
             let (tiles, length) = request_path(&locations, start);
-            // SAFETY: the caller's live request
-            unsafe { crate::astar::request::set_path(request, &tiles, length) };
+            crate::astar::request::set_path(request, &tiles, length);
         }
     }
 
-    fn count_request_in(w: &mut crate::World, unit: u64) -> Option<(crate::ids::UnitId, bool, bool)> {
-        let id = w.units().id_of_handle(unit)?;
+    fn count_request_id_in(w: &mut crate::World, id: crate::ids::UnitId) -> Option<(crate::ids::UnitId, bool, bool)> {
         let u = w.units_mut().get_mut(id)?;
         u.complex.mNumPathRequests = u.complex.mNumPathRequests.wrapping_add(1);
-        Some((id, u.complex.mIsDetachedFromAI, !u.complex.mPreviousPart.is_null()))
+        Some((id, u.complex.mIsDetachedFromAI, u.complex.mPreviousPart.is_some()))
     }
 
     /// `EE_PATH_UNIT_COUNT_REQUEST`: the unit's request counted; whether it goes into the history (a computer
     /// player's or player 0's, not detached from the AI, not a part).
     pub fn count_request(unit: u64) -> i64 {
-        let Some((id, detached, has_prev_part)) = write_world(|w| count_request_in(w, unit)) else {
+        let Some((id, detached, has_prev_part)) =
+            write_world(|w| unit_id_in(w, unit).and_then(|id| count_request_id_in(w, id)))
+        else {
             return 0;
         };
         let human = wp::host(wp::EE_UNITS_WP_IS_HUMAN, unit, 0) != 0;
@@ -186,7 +181,7 @@ mod game {
     /// `EE_PATH_UNIT_PATH_DONE`: the path-done flag set, the bounded tiles dropped.
     pub fn path_done(unit: u64) {
         write_world(|w| {
-            if let Some(id) = w.units().id_of_handle(unit) {
+            if let Some(id) = unit_id_in(w, unit) {
                 path_done_in(w, id);
             }
         });
@@ -211,13 +206,11 @@ mod game {
     /// world's).
     #[allow(clippy::unnecessary_cast)] // c_long is i32 on Windows, i64 on LP64
     pub fn clamp(raw: Raw<'_>, map: u64, x: i64, y: i64) -> (i64, i64) {
-        let (map, on) = {
-            let t = token();
-            let map =
-                if map != 0 { map } else { WorldView::global(&t).and_then(|w| w.map()).map_or(0, |m| m.handle()) };
-            // SAFETY: the live map of the operation
-            (map, unsafe { MapView::of(&t, map) }.is_some_and(|m| m.tile(x, y).is_some()))
-        };
+        let (map, on) = crate::world::game_hooks::with_world(|w| {
+            let Some(m) = w.map() else { return (map, false) };
+            let h = if map != 0 { map } else { m.as_handle() };
+            (h, h == m.as_handle() && m.tile(x, y).is_some())
+        });
         if on {
             return (x, y);
         }
@@ -227,11 +220,8 @@ mod game {
         io.h[1] = map;
         io.i[2] = i64::from(fx.to_bits()) | (i64::from(fy.to_bits()) << 32);
         raw(EE_PATH_CLOSEST_TILE, &mut io);
-        // SAFETY: the C++ wrote a `long` at the start of each of i0 and i1
-        unsafe {
-            let at = io.i.as_ptr();
-            (*at.cast::<i32>() as i64, *at.add(1).cast::<i32>() as i64)
-        }
+        // the host wrote a `long` at the low 32 bits of i0 and i1
+        (i64::from(io.i[0] as i32), i64::from(io.i[1] as i32))
     }
 }
 

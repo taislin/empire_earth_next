@@ -84,20 +84,51 @@ unsafe fn with<R>(
 /// `StringParser(text).ReadValue(std::list<std::string>&)` over a narrow text (cut at its first NUL, as `c_str()`):
 /// a token, then another after each `,` (a string read never fails), R6 WON round 34 (the lobby's address names).
 pub fn read_string_list(text: &[u8]) -> Vec<Vec<u8>> {
+    struct SliceText<'a>(&'a [u8]);
+    impl Text for SliceText<'_> {
+        fn char_at(&self, index: i32) -> u8 {
+            usize::try_from(index).ok().and_then(|i| self.0.get(i).copied()).unwrap_or(0)
+        }
+        fn wchar_at(&self, index: i32) -> u32 {
+            u32::from(self.char_at(index))
+        }
+    }
     let end = text.iter().position(|&b| b == 0).unwrap_or(text.len());
-    let mut nul = text[..end].to_vec();
-    nul.push(0);
-    let mut pos = 0i32;
+    let slice = SliceText(&text[..end]);
+    let mut p = Parser::new(&slice, &CrtCtype, 0);
     let mut out = Vec::new();
-    // SAFETY: a NUL-terminated narrow text and its cursor
-    unsafe {
-        with(nul.as_ptr() as *const c_void, 1, &mut pos, |p| loop {
-            out.push(p.read_string(false));
-            if !p.check_next_char(',' as i32) {
-                break;
-            }
-        })
-    };
+    loop {
+        out.push(p.read_string(false));
+        if !p.check_next_char(',' as i32) {
+            break;
+        }
+    }
+    out
+}
+
+pub(crate) unsafe fn read_string(
+    text: *const c_void,
+    unit_size: u32,
+    pos: &mut i32,
+    stop_at_whitespace: bool,
+) -> Vec<u8> {
+    let raw = RawText { text, unit_size };
+    let mut p = Parser::new(&raw, &CrtCtype, *pos);
+    let out = p.read_string(stop_at_whitespace);
+    *pos = p.pos;
+    out
+}
+
+pub(crate) unsafe fn read_wstring(
+    text: *const c_void,
+    unit_size: u32,
+    pos: &mut i32,
+    stop_at_whitespace: bool,
+) -> Vec<u32> {
+    let raw = RawText { text, unit_size };
+    let mut p = Parser::new(&raw, &CrtCtype, *pos);
+    let out = p.read_wstring(stop_at_whitespace);
+    *pos = p.pos;
     out
 }
 

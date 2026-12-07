@@ -295,35 +295,35 @@ impl Replay {
                     let (before, name, _) = split_named(&line);
                     let n: Vec<u32> = before[2..].iter().map(|v| num(v) as u32).collect();
                     let cname = c_string(&name);
-                    tok(EeGeModelManager::create_model(p, &create_args(&n), cname.as_ptr().cast()))
+                    tok((*p).create_model(&create_args(&n), cname.as_ptr().cast()))
                 }
                 b"create_sub" => {
                     let n: Vec<u32> = t[2..9].iter().map(|v| num(v) as u32).collect();
                     let index = num(t[9]) as u32;
-                    tok(EeGeModelManager::create_sub_model(p, &create_args(&n), index, id(t[10])))
+                    tok((*p).create_sub_model(&create_args(&n), index, id(t[10])))
                 }
                 b"load" => {
                     let (_, name, after) = split_named(&line);
                     let cname = c_string(&name);
-                    tok(EeGeModelManager::load(p, cname.as_ptr().cast(), id(after[0]) as *mut c_void))
+                    tok((*p).load(cname.as_ptr().cast(), id(after[0]) as *mut c_void))
                 }
-                b"remove" => EeGeModelManager::remove(p, id(t[2])).to_string().into_bytes(),
-                b"remove_all" => EeGeModelManager::remove_all(p).to_string().into_bytes(),
+                b"remove" => (*p).remove(id(t[2])).to_string().into_bytes(),
+                b"remove_all" => (*p).remove_all().to_string().into_bytes(),
                 b"set_path" => {
-                    EeGeModelManager::set_path(p, id(t[2]));
+                    (*p).set_path(id(t[2]));
                     Vec::new()
                 }
                 b"verify" => {
-                    EeGeModelManager::verify(p);
+                    (*p).verify();
                     Vec::new()
                 }
                 b"dump" => {
                     self.last_dump = id(t[2]);
-                    EeGeModelManager::dump(p, id(t[2]));
+                    (*p).dump(id(t[2]));
                     Vec::new()
                 }
-                b"footprint" => mm(p).footprint.to_string().into_bytes(),
-                b"count" => mm(p).models.len().to_string().into_bytes(),
+                b"footprint" => (*p).footprint.to_string().into_bytes(),
+                b"count" => (&*p).models.len().to_string().into_bytes(),
                 _ => self.fail("an unknown call"),
             }
         };

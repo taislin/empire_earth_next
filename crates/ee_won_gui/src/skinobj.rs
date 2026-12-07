@@ -625,7 +625,7 @@ unsafe fn gui_units(p: *const c_void) -> Vec<u32> {
 static GLOBAL: Mutex<Option<SkinRef>> = Mutex::new(None);
 
 /// The game's skin, made (`gSkin = new WONMSSkin`) when there is none (`WONSkinConfig::PreParse`).
-pub fn ensure(host: EeWonShellHostFn) -> SkinRef {
+pub(crate) fn ensure(host: EeWonShellHostFn) -> SkinRef {
     if let Ok(g) = GLOBAL.lock() {
         if let Some(s) = g.clone() {
             return s;

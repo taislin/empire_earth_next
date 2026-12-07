@@ -31,14 +31,14 @@ const UNDERLINE: i32 = 4;
 const ANTIALIASED: i32 = 0;
 
 /// MulDiv: `a * b / c` rounded half away from zero.
-pub fn mul_div_round(a: i32, b: i32, c: i32) -> i32 {
+pub(crate) fn mul_div_round(a: i32, b: i32, c: i32) -> i32 {
     let p = a as i64 * b as i64;
     let half = (c / 2) as i64;
     ((if p >= 0 { p + half } else { p - half }) / c as i64) as i32
 }
 
 /// Wide text as UTF-8 (`PlatGUIToUtf8`).
-pub fn to_utf8(text: &[WChar]) -> Vec<u8> {
+pub(crate) fn to_utf8(text: &[WChar]) -> Vec<u8> {
     if text.is_empty() {
         return Vec::new();
     }
@@ -344,7 +344,7 @@ impl EeWonMadeFont {
 
 /// `new Font(context, FontDescriptor(face, style, size))`: the platform font of that descriptor, no reference yet
 /// (the context was never used).
-pub fn new_font(face: &[u8], style: i32, size: i32) -> isize {
+pub(crate) fn new_font(face: &[u8], style: i32, size: i32) -> isize {
     let rust = PlatFontRef::new(face, size, style);
     let bytes: Box<[u8]> = face.into();
     let face_len = bytes.len();
@@ -365,7 +365,7 @@ pub fn new_font(face: &[u8], style: i32, size: i32) -> isize {
 ///
 /// # Safety
 /// `f` is 0 or a live font made by [`new_font`].
-pub unsafe fn made_font<'a>(f: isize) -> Option<&'a EeWonMadeFont> {
+pub(crate) unsafe fn made_font<'a>(f: isize) -> Option<&'a EeWonMadeFont> {
     // SAFETY: the contract
     (f != 0).then(|| unsafe { &*(f as *const EeWonMadeFont) })
 }

@@ -182,31 +182,33 @@ fn texture_pack_log() -> bool {
     std::env::var_os("EE_TEXTURE_PACK_LOG").is_some_and(|v| !v.is_empty())
 }
 
+fn mf<'a, C: MouseCpp>(c: &mut C, mouse: usize) -> &'a mut EeRtsMouseFields {
+    // SAFETY: the live mouse object's record
+    unsafe { &mut *c.fields(mouse) }
+}
+fn slot_mut<'a>(slot: *mut *mut c_void) -> &'a mut *mut c_void {
+    // SAFETY: a live mouse object's pointer slot
+    unsafe { &mut *slot }
+}
+
 /// `RTSMouse::RTSMouse` (after its frame): the locks, the desktop's size, the defaults.
-///
-/// # Safety
-/// `mouse` is the C++ object under construction.
-pub unsafe fn construct<C: MouseCpp>(c: &mut C, mouse: usize, verify: &mut dyn FnMut(bool, u32, &'static [u8])) {
-    let f = c.fields(mouse);
-    unsafe {
-        *c.render_lock_slot(mouse) = new_section();
-        verify(true, 68, b"TSScheduler::CreateCriticalSection(this->mRenderLock) == keseOK");
-        *c.input_lock_slot(mouse) = new_section();
-        verify(true, 69, b"TSScheduler::CreateCriticalSection(this->mInputLock) == keseOK");
-    }
+pub fn construct<C: MouseCpp>(c: &mut C, mouse: usize, verify: &mut dyn FnMut(bool, u32, &'static [u8])) {
+    let f = mf(c, mouse);
+    *slot_mut(c.render_lock_slot(mouse)) = new_section();
+    verify(true, 68, b"TSScheduler::CreateCriticalSection(this->mRenderLock) == keseOK");
+    *slot_mut(c.input_lock_slot(mouse)) = new_section();
+    verify(true, 69, b"TSScheduler::CreateCriticalSection(this->mInputLock) == keseOK");
     let (mut width, mut height) = (0i32, 0i32);
     c.display_size(ShimOut::of(&mut width), ShimOut::of(&mut height));
-    unsafe {
-        (*f).mSensitivity = 1.0;
-        (*f).mDesktopHeight = height as u32;
-        (*f).mDesktopWidth = width as u32;
-        (*f).mWheel = 0;
-        (*f).mPointer = 0;
-        (*f).mOverlay = 8;
-        (*f).mIsFrozen = false;
-        (*f).mBA2 = false;
-        (*f).mShiftMode = false;
-    }
+    f.mSensitivity = 1.0;
+    f.mDesktopHeight = height as u32;
+    f.mDesktopWidth = width as u32;
+    f.mWheel = 0;
+    f.mPointer = 0;
+    f.mOverlay = 8;
+    f.mIsFrozen = false;
+    f.mBA2 = false;
+    f.mShiftMode = false;
 }
 
 #[cfg(not(test))]
@@ -221,28 +223,25 @@ fn new_section() -> *mut c_void {
 /// `LoadPackPointer` (port): the texture pack's picture for `file` when the pack has one (its file is 32x32 << the
 /// pack's scale; held at its pixel size, halved for the pack's extra MIP drop, with 32x32 as its logical size), in
 /// `*slot` (the old one dereferenced); an error, and the slot untouched, otherwise.
-///
-/// # Safety
-/// `screen` is a live screen, `slot` a pointer slot.
-pub unsafe fn load_pack_pointer<C: MouseCpp>(
+pub fn load_pack_pointer<C: MouseCpp>(
     c: &mut C,
     file: &core::ffi::CStr,
     screen: usize,
     base: &ee_render::ge::texobj::EeGeSurfaceDescription,
-    slot: *mut *mut c_void,
+    slot: &mut *mut c_void,
 ) -> i32 {
     let pack = c.text_new();
-    let result = unsafe { load_pack_pointer_named(c, file, screen, base, slot, pack) };
+    let result = load_pack_pointer_named(c, file, screen, base, slot, pack);
     c.text_delete(pack);
     result
 }
 
-unsafe fn load_pack_pointer_named<C: MouseCpp>(
+fn load_pack_pointer_named<C: MouseCpp>(
     c: &mut C,
     file: &core::ffi::CStr,
     screen: usize,
     base: &ee_render::ge::texobj::EeGeSurfaceDescription,
-    slot: *mut *mut c_void,
+    slot: &mut *mut c_void,
     pack: usize,
 ) -> i32 {
     let shift = c.pack_shift();
@@ -273,7 +272,7 @@ unsafe fn load_pack_pointer_named<C: MouseCpp>(
     d.height = height;
     let mut full: *mut c_void = core::ptr::null_mut();
     if result == OK {
-        result = c.screen_create_surface(screen, &d as *const _ as *const c_void, &mut full);
+        result = c.screen_create_surface(screen, core::ptr::from_ref(&d).cast::<c_void>(), &mut full);
     }
     if result == OK {
         result = c.surf_load_png(full as usize, found);
@@ -285,7 +284,7 @@ unsafe fn load_pack_pointer_named<C: MouseCpp>(
         d.width = width >> drop;
         d.height = height >> drop;
         surface = core::ptr::null_mut();
-        result = c.screen_create_surface(screen, &d as *const _ as *const c_void, &mut surface);
+        result = c.screen_create_surface(screen, core::ptr::from_ref(&d).cast::<c_void>(), &mut surface);
         if result == OK {
             // GERectangle's storage order: bottom, left, right, top
             let mut source = [height as f32, 0.0, width as f32, 0.0];
@@ -306,12 +305,10 @@ unsafe fn load_pack_pointer_named<C: MouseCpp>(
     }
     c.surf_set_logical_shift(surface as usize, shift as u32);
     c.surf_set_transparency(surface as usize);
-    unsafe {
-        if !(*slot).is_null() {
-            c.surf_dereference(*slot as usize);
-        }
-        *slot = surface;
+    if !slot.is_null() {
+        c.surf_dereference(*slot as usize);
     }
+    *slot = surface;
     if texture_pack_log() {
         let s = surface as usize;
         let name = pack_text(c, pack);
@@ -339,30 +336,20 @@ fn pack_text<C: MouseCpp>(c: &mut C, text: usize) -> String {
 
 /// `RTSMouse::LoadPointer`: a 32x32 pointer picture (PNG, the texture pack's first) from the texture path into
 /// `*slot` (created if needed), blue transparent; the first error of finding, loading and closing the file.
-///
-/// # Safety
-/// `screen` is a live screen, `slot` a pointer slot.
-pub unsafe fn load_pointer<C: MouseCpp>(
-    c: &mut C,
-    file: &core::ffi::CStr,
-    screen: usize,
-    slot: *mut *mut c_void,
-) -> i32 {
+pub fn load_pointer<C: MouseCpp>(c: &mut C, file: &core::ffi::CStr, screen: usize, slot: &mut *mut c_void) -> i32 {
     let mut mode = EeRtsVideoMode::default();
     c.screen_mode(screen, &mut mode);
     let d = description(&mode, 1, true);
-    if unsafe { load_pack_pointer(c, file, screen, &d, slot) } == OK {
+    if load_pack_pointer(c, file, screen, &d, slot) == OK {
         return OK;
     }
-    unsafe {
-        if !(*slot).is_null() && c.surf_logical_shift(*slot as usize) != 0 {
-            // was a pack pointer: back to 32x32 pixels
-            c.surf_dereference(*slot as usize);
-            *slot = core::ptr::null_mut();
-        }
-        if (*slot).is_null() {
-            c.screen_create_surface(screen, &d as *const _ as *const c_void, slot);
-        }
+    if !slot.is_null() && c.surf_logical_shift(*slot as usize) != 0 {
+        // was a pack pointer: back to 32x32 pixels
+        c.surf_dereference(*slot as usize);
+        *slot = core::ptr::null_mut();
+    }
+    if slot.is_null() {
+        c.screen_create_surface(screen, core::ptr::from_ref(&d).cast::<c_void>(), slot);
     }
     let mut found = 0usize;
     let result = c.find_file(screen, file.as_ptr(), ShimOut::of(&mut found));
@@ -370,7 +357,7 @@ pub unsafe fn load_pointer<C: MouseCpp>(
         // a missing pointer texture fails instead of being loaded through NULL
         return if result != OK { result } else { NOT_FOUND };
     }
-    let surface = unsafe { *slot } as usize;
+    let surface = *slot as usize;
     let mut result = c.surf_load_png(surface, found);
     let close = c.file_close(found);
     if result == OK {
@@ -382,14 +369,11 @@ pub unsafe fn load_pointer<C: MouseCpp>(
 }
 
 /// `RTSMouse::Load`: the ten pointer pictures and the two 32x32 save-under surfaces on a screen; the first error.
-///
-/// # Safety
-/// `mouse` is the live object, `screen` a live screen.
-pub unsafe fn load<C: MouseCpp>(
+pub fn load<C: MouseCpp>(
     c: &mut C,
     mouse: usize,
     screen: usize,
-    load_one: &mut dyn FnMut(&mut C, &core::ffi::CStr, *mut *mut c_void) -> i32,
+    load_one: &mut dyn FnMut(&mut C, &core::ffi::CStr, &mut *mut c_void) -> i32,
     verify: &mut dyn FnMut(bool, u32, &'static [u8]),
 ) -> i32 {
     let mut mode = EeRtsVideoMode::default();
@@ -397,16 +381,16 @@ pub unsafe fn load<C: MouseCpp>(
     let mut result = OK;
     let mut i = 0;
     while i < 10 && result == OK {
-        let slot = c.slot(mouse, i as u32);
+        let slot = slot_mut(c.slot(mouse, i as u32));
         result = load_one(c, POINTER_FILES[i], slot);
         i += 1;
     }
     if result == OK {
         let d = description(&mode, 0, false);
         for (index, line) in [(24, 349), (25, 356)] {
-            let slot = c.slot(mouse, index);
-            if unsafe { (*slot).is_null() } {
-                result = c.screen_create_surface(screen, &d as *const _ as *const c_void, slot);
+            let slot = slot_mut(c.slot(mouse, index));
+            if slot.is_null() {
+                result = c.screen_create_surface(screen, core::ptr::from_ref(&d).cast::<c_void>(), slot);
                 verify(result == OK, line, b"theResult == keseOK");
             }
         }
@@ -425,65 +409,57 @@ pub trait MouseInput {
 
 /// `RTSMouse::Update`: the pointer moved by the raw axes (scaled by bounds over desktop, sensitivity and the
 /// smallest move seen: gfx mouse.rs) unless frozen; the wheel read (0 without one).
-///
-/// # Safety
-/// `mouse` is the live object.
-pub unsafe fn update<C: MouseCpp, I: MouseInput>(c: &mut C, i: &mut I, mouse: usize) {
-    let f = c.fields(mouse);
+pub fn update<C: MouseCpp, I: MouseInput>(c: &mut C, i: &mut I, mouse: usize) {
+    let f = mf(c, mouse);
     let x = i.entity(AXIS_X);
     let y = i.entity(AXIS_Y);
     let wheel = i.entity(AXIS_Z);
-    if !unsafe { (*f).mIsFrozen } {
+    if !f.mIsFrozen {
         let position = c.position(mouse);
         let bounds = c.bounds(mouse);
-        let input = unsafe {
-            ee_render::gfx::mouse::EeGfxMouseInput {
-                position: *position,
-                bounds: *bounds,
-                desktop_width: (*f).mDesktopWidth as u32,
-                desktop_height: (*f).mDesktopHeight as u32,
-                sensitivity: (*f).mSensitivity,
-                move_x: i.normalized(x) as i32,
-                move_y: i.normalized(y) as i32,
-            }
+        let input = ee_render::gfx::mouse::EeGfxMouseInput {
+            // SAFETY: live mouse position & bounds
+            position: unsafe { *position },
+            // SAFETY: live mouse position & bounds
+            bounds: unsafe { *bounds },
+            desktop_width: f.mDesktopWidth,
+            desktop_height: f.mDesktopHeight,
+            sensitivity: f.mSensitivity,
+            move_x: i.normalized(x),
+            move_y: i.normalized(y),
         };
         let (mut min_x, mut min_y) = (MIN_X.load(Ordering::Relaxed), MIN_Y.load(Ordering::Relaxed));
         let m = ee_render::gfx::mouse::update_move(&input, &mut min_x, &mut min_y);
         MIN_X.store(min_x, Ordering::Relaxed);
         MIN_Y.store(min_y, Ordering::Relaxed);
         if m.min_x_changed {
-            c.debug_out_long(c"!MinXValue now %ld\n".as_ptr(), min_x as i32);
+            c.debug_out_long(c"!MinXValue now %ld\n".as_ptr(), min_x);
         }
         if m.min_y_changed {
-            c.debug_out_long(c"!MinYValue now %ld\n".as_ptr(), min_y as i32);
+            c.debug_out_long(c"!MinYValue now %ld\n".as_ptr(), min_y);
         }
         if m.moved {
+            // SAFETY: live mouse position
             unsafe { *position = m.position };
         }
     }
-    unsafe { (*f).mWheel = if wheel != 0 { i.value(wheel) } else { 0 } };
+    f.mWheel = if wheel != 0 { i.value(wheel) } else { 0 };
 }
 
 /// `RTSMouse::BeginFrame`: the render lock entered (EndFrame leaves it), then the frame started at the position
 /// (in shift mode the pointer with the overlay over it).
-///
-/// # Safety
-/// `mouse` is the live object.
-pub unsafe fn begin_frame<C: MouseCpp>(c: &mut C, mouse: usize, enter: &mut dyn FnMut(*mut c_void)) {
+pub fn begin_frame<C: MouseCpp>(c: &mut C, mouse: usize, enter: &mut dyn FnMut(*mut c_void)) {
     let f = c.fields(mouse);
-    enter(unsafe { *c.render_lock_slot(mouse) });
-    let position = unsafe { *c.position(mouse) };
-    let shift = unsafe { read_volatile(addr_of!((*f).mShiftMode)) };
+    enter(*slot_mut(c.render_lock_slot(mouse)));
+    // SAFETY: live mouse position and volatile shift mode
+    let (position, shift) = unsafe { (*c.position(mouse), read_volatile(addr_of!((*f).mShiftMode))) };
     c.frame_call(mouse, 0, 0, &position, shift);
 }
 
 /// `RTSMouse::EndFrame`: the frame's pointer released, the render lock left.
-///
-/// # Safety
-/// `mouse` is the live object.
-pub unsafe fn end_frame<C: MouseCpp>(c: &mut C, mouse: usize, leave: &mut dyn FnMut(*mut c_void)) {
+pub fn end_frame<C: MouseCpp>(c: &mut C, mouse: usize, leave: &mut dyn FnMut(*mut c_void)) {
     c.frame_call(mouse, 4, 0, core::ptr::null(), false);
-    leave(unsafe { *c.render_lock_slot(mouse) });
+    leave(*slot_mut(c.render_lock_slot(mouse)));
 }
 
 #[cfg(not(test))]
@@ -493,16 +469,7 @@ pub(crate) mod ffi {
 
     fn verify(ok: bool, line: u32, expression: &'static [u8]) {
         if !ok {
-            let mut e = expression.to_vec();
-            e.push(0);
-            // SAFETY: C strings
-            unsafe {
-                ee_base::error::ee_error_verify(
-                    c"C:\\EEX\\RTS Engine\\Graphics\\RTSMouse.cpp".as_ptr(),
-                    line,
-                    e.as_ptr().cast(),
-                )
-            };
+            ee_base::error::verify_bytes(b"C:\\EEX\\RTS Engine\\Graphics\\RTSMouse.cpp", line, expression);
         }
     }
 
@@ -511,7 +478,7 @@ pub(crate) mod ffi {
     /// # Safety
     /// `mouse` is the C++ object under construction.
     pub unsafe fn ee_rts_mouse_construct(mouse: *mut c_void) {
-        unsafe { construct(&mut Ffi, mouse as usize, &mut verify) }
+        construct(&mut Ffi, mouse as usize, &mut verify)
     }
 
     /// `RTSMouse::~RTSMouse`: the locks.
@@ -532,9 +499,8 @@ pub(crate) mod ffi {
     pub unsafe fn ee_rts_mouse_load(mouse: *mut c_void, screen: *mut c_void) -> i32 {
         let m = mouse as usize;
         let s = screen as usize;
-        let mut one =
-            |c: &mut Ffi, file: &core::ffi::CStr, slot: *mut *mut c_void| unsafe { load_pointer(c, file, s, slot) };
-        unsafe { load(&mut Ffi, m, s, &mut one, &mut verify) }
+        let mut one = |c: &mut Ffi, file: &core::ffi::CStr, slot: &mut *mut c_void| load_pointer(c, file, s, slot);
+        load(&mut Ffi, m, s, &mut one, &mut verify)
     }
 
     /// The Rust mouse device.
@@ -561,7 +527,7 @@ pub(crate) mod ffi {
     /// # Safety
     /// `mouse` is the live object.
     pub unsafe fn ee_rts_mouse_update(mouse: *mut c_void) {
-        unsafe { update(&mut Ffi, &mut Input, mouse as usize) }
+        update(&mut Ffi, &mut Input, mouse as usize)
     }
 
     /// `RTSMouse::BeginFrame`.
@@ -570,7 +536,7 @@ pub(crate) mod ffi {
     /// `mouse` is the live object.
     pub unsafe fn ee_rts_mouse_begin_frame(mouse: *mut c_void) {
         let mut enter = |s: *mut c_void| unsafe { ee_base::ts::ee_ts_section_enter(s.cast()) };
-        unsafe { begin_frame(&mut Ffi, mouse as usize, &mut enter) }
+        begin_frame(&mut Ffi, mouse as usize, &mut enter)
     }
 
     /// `RTSMouse::EndFrame`.
@@ -579,7 +545,7 @@ pub(crate) mod ffi {
     /// `mouse` is the live object.
     pub unsafe fn ee_rts_mouse_end_frame(mouse: *mut c_void) {
         let mut leave = |s: *mut c_void| unsafe { ee_base::ts::ee_ts_section_leave(s.cast()) };
-        unsafe { end_frame(&mut Ffi, mouse as usize, &mut leave) }
+        end_frame(&mut Ffi, mouse as usize, &mut leave)
     }
 }
 
@@ -617,7 +583,7 @@ mod tests {
         c.answer("input_lock_slot", &[&mut slots[1] as *mut _ as i64]);
         c.out("display_size", 1920).out("display_size", 1080);
         let mut lines = Vec::new();
-        unsafe { construct(&mut c, 1, &mut |_, l, _| lines.push(l)) };
+        construct(&mut c, 1, &mut |_, l, _| lines.push(l));
         assert_eq!(lines, [68, 69]);
         assert_eq!((f.mDesktopWidth, f.mDesktopHeight, f.mOverlay, f.mPointer), (1920, 1080, 8, 0));
         assert!(!f.mIsFrozen && !f.mShiftMode && !f.mBA2);
@@ -646,14 +612,14 @@ mod tests {
         let mut c = ShimFake::default();
         c.answer("fields", &[&mut *f as *mut _ as i64]);
         let mut i = FakeInput(vec![1, 2, 3], vec![]);
-        unsafe { update(&mut c, &mut i, 9) };
+        update(&mut c, &mut i, 9);
         assert_eq!(f.mWheel, -120);
         assert_eq!(i.1, ["entity(0)", "entity(1)", "entity(2)", "value(3)"]);
         // no wheel device: 0
         let mut c = ShimFake::default();
         c.answer("fields", &[&mut *f as *mut _ as i64]);
         let mut i = FakeInput(vec![1, 2], vec![]);
-        unsafe { update(&mut c, &mut i, 9) };
+        update(&mut c, &mut i, 9);
         assert_eq!(f.mWheel, 0);
     }
 
@@ -671,7 +637,7 @@ mod tests {
         c.answer("position", &[&mut position as *mut _ as i64]);
         c.answer("bounds", &[&mut bounds as *mut _ as i64]);
         let mut i = FakeInput(vec![1, 2, 0], vec![]);
-        unsafe { update(&mut c, &mut i, 9) };
+        update(&mut c, &mut i, 9);
         assert_eq!(i.1, ["entity(0)", "entity(1)", "entity(2)", "normalized(1)", "normalized(2)"]);
         assert_eq!(f.mWheel, 0);
         assert_eq!((position.x, position.y), (10.0, 10.0), "no motion, no move");
@@ -684,7 +650,7 @@ mod tests {
         let base = slots.as_mut_ptr() as i64;
         c.answer("slot", &(0..26).map(|i| base + i * 8).collect::<Vec<_>>());
         let mut seen = Vec::new();
-        let mut one = |_: &mut ShimFake, file: &core::ffi::CStr, _slot: *mut *mut c_void| {
+        let mut one = |_: &mut ShimFake, file: &core::ffi::CStr, _slot: &mut *mut c_void| {
             seen.push(file.to_str().unwrap().to_string());
             if seen.len() == 3 {
                 5
@@ -692,7 +658,7 @@ mod tests {
                 0
             }
         };
-        let r = unsafe { load(&mut c, 1, 2, &mut one, &mut |_, _, _| {}) };
+        let r = load(&mut c, 1, 2, &mut one, &mut |_, _, _| {});
         assert_eq!(r, 5);
         assert_eq!(
             seen,
@@ -706,9 +672,9 @@ mod tests {
             "slot",
             &(0..12).map(|i| base + [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 24, 25][i as usize] * 8).collect::<Vec<_>>(),
         );
-        let mut ok = |_: &mut ShimFake, _: &core::ffi::CStr, _: *mut *mut c_void| 0;
+        let mut ok = |_: &mut ShimFake, _: &core::ffi::CStr, _: &mut *mut c_void| 0;
         let mut lines = Vec::new();
-        let r = unsafe { load(&mut c, 1, 2, &mut ok, &mut |ok, l, _| lines.push((ok, l))) };
+        let r = load(&mut c, 1, 2, &mut ok, &mut |ok, l, _| lines.push((ok, l)));
         assert_eq!(r, 0);
         assert_eq!(c.count("screen_create_surface"), 2);
         assert_eq!(lines, [(true, 349), (true, 356)]);
@@ -723,7 +689,7 @@ mod tests {
         c.out("find_file", 0x44);
         c.answer("surf_load_png", &[0]);
         c.answer("file_close", &[6]);
-        let r = unsafe { load_pointer(&mut c, c"Textures\\Normal Pointer.png", 2, &mut slot) };
+        let r = load_pointer(&mut c, c"Textures\\Normal Pointer.png", 2, &mut slot);
         assert_eq!(r, 6, "the close's error counts once the load succeeded");
         let names: Vec<&str> = c.log.iter().map(|l| l.split('(').next().unwrap()).collect();
         assert_eq!(
@@ -744,7 +710,7 @@ mod tests {
         );
         // a missing file: not found, nothing loaded
         let mut c = ShimFake::default();
-        let r = unsafe { load_pointer(&mut c, c"x", 2, &mut slot) };
+        let r = load_pointer(&mut c, c"x", 2, &mut slot);
         assert_eq!(r, NOT_FOUND);
         assert_eq!(c.count("surf_load_png"), 0);
     }

@@ -10,7 +10,7 @@ use crate::screens::menus::*;
 use crate::screens::single_player::EeScreensSinglePlayerSlot;
 
 /// The menus' state (the UI thread's; locked only around its own reads and writes).
-static MENUS: Mutex<Menus> = Mutex::new(Menus {
+pub(crate) static MENUS: Mutex<Menus> = Mutex::new(Menus {
     descriptions: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
     first_scenarios: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
 });
@@ -210,7 +210,7 @@ impl MenuHost for Form {
 }
 
 /// `EEScreenEvent::ProcessEvent`: the screen event `event` on `form` (`UIForm*`) from `entity`; `kErrorOK` (0).
-pub unsafe extern "C" fn ee_screens_event(event: u32, form: *mut c_void, entity: *mut c_void) -> i32 {
+pub unsafe fn ee_screens_event(event: u32, form: *mut c_void, entity: *mut c_void) -> i32 {
     let mut host = Form(form, entity);
     // (first: its posted loads' codes carry a slot in bits 16..23)
     if let Some(result) = crate::screens::civ_choice_ffi::dispatch(&mut host, event) {

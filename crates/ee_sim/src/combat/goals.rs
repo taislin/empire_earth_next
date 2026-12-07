@@ -12,8 +12,6 @@
 //! test, the animation, the shot or the reload timer's random draw, the path): every operation and its answer is
 //! logged in order into [`EeCombatStepIn`], so that a capture of the record shows the plan and the C++ order.
 
-use std::ffi::c_void;
-
 /// `EEUGAttackUnit`.
 pub const EE_COMBAT_GOAL_ATTACK_UNIT: i32 = 0;
 /// `EEUGAttackGround`.
@@ -291,26 +289,10 @@ const OFF_MAP: i32 = -10000;
 const TURNING_ANIMATION: i32 = 0xd;
 const HIGH_FIRING_ANIMATION: i32 = 8;
 
-/// The lazy reads of a trigger test (`EeCombatConditionHost` over the C++, a mock in the tests).
+/// The lazy reads of a trigger test.
 pub trait ConditionHost {
     /// The answer to `EE_COMBAT_READ_*`: 0/1, the `long` result, or an f32's bits.
     fn read(&mut self, code: i32) -> u32;
-}
-
-/// The C++ host of a trigger test: `read` answers a lazy read over `context` (the unit, its goal or class, the
-/// impact unit the C++ keeps between the impact read and the outcome).
-#[repr(C)]
-pub struct EeCombatConditionHost {
-    pub context: *mut c_void,
-    pub read: Option<unsafe extern "C" fn(context: *mut c_void, code: i32) -> u32>,
-}
-
-impl ConditionHost for &EeCombatConditionHost {
-    fn read(&mut self, code: i32) -> u32 {
-        let f = self.read.expect("the condition host has a read");
-        // SAFETY: the C++ host answers over its own context for the duration of the test
-        unsafe { f(self.context, code) }
-    }
 }
 
 /// The record and the host: every lazy read goes through here, logged in order.
@@ -498,25 +480,10 @@ fn torpedo<H: ConditionHost>(r: &mut Reads<'_, H>) -> EeCombatConditionOut {
 
 // ---- the steps
 
-/// The world operations of a step (`EeCombatStepHost` over the C++, a mock in the tests).
+/// The world operations of a step.
 pub trait StepHost {
     /// Executes `EE_COMBAT_STEP_*` with its argument; a read returns its answer, an action 0.
     fn op(&mut self, op: i32, arg: i32) -> i32;
-}
-
-/// The C++ host of a step: `op` executes an operation on the unit and its goal over `context`.
-#[repr(C)]
-pub struct EeCombatStepHost {
-    pub context: *mut c_void,
-    pub op: Option<unsafe extern "C" fn(context: *mut c_void, op: i32, arg: i32) -> i32>,
-}
-
-impl StepHost for &EeCombatStepHost {
-    fn op(&mut self, op: i32, arg: i32) -> i32 {
-        let f = self.op.expect("the step host has an op");
-        // SAFETY: the C++ host acts on its own context for the duration of the step
-        unsafe { f(self.context, op, arg) }
-    }
 }
 
 struct Plan<'a, H: StepHost> {
@@ -594,31 +561,6 @@ pub fn step(rec: &mut EeCombatStepIn, host: impl StepHost) {
         }
         _ => {}
     }
-}
-
-/// The trigger test of `input.kind`; the lazy reads go to `host` and are logged into `*input`.
-///
-/// # Safety
-/// `input` must point to a valid record and `host` to a valid table whose function may be called with its context.
-pub unsafe fn ee_combat_condition(
-    input: *mut EeCombatConditionIn,
-    host: *const EeCombatConditionHost,
-) -> EeCombatConditionOut {
-    // a copy: no Rust reference to the C++'s record lives across the host's calls (a read may run another test)
-    let mut record = unsafe { *input };
-    let out = condition(&mut record, unsafe { &*host });
-    unsafe { *input = record };
-    out
-}
-
-/// The step of `input.kind` on `input.command`: its operations go to `host` and are logged into `*input`.
-///
-/// # Safety
-/// As [`ee_combat_condition`].
-pub unsafe fn ee_combat_goal_step(input: *mut EeCombatStepIn, host: *const EeCombatStepHost) {
-    let mut record = unsafe { *input };
-    step(&mut record, unsafe { &*host });
-    unsafe { *input = record };
 }
 
 #[cfg(test)]

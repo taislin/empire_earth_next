@@ -119,26 +119,23 @@ pub unsafe fn ee_app_capture_player_state(
     }
     // the economy's records (PLEC) come from this thread (player_econ.rs)
     crate::units::player_econ::note_capture_thread();
-    // SAFETY: the caller holds the player and its live Rust objects
     let mut r = Vec::new();
-    unsafe {
-        let token = WorldRead::begin();
-        let Some(p) = PlayerView::of(&token, player) else { return };
-        let pl = p.player();
-        put(&mut r, pl.rts.mPlayerID as u32);
-        put(&mut r, game_time);
-        put_hash(&mut r, statistics_digest(&*stats, end_time));
-        put_hash(&mut r, ee_units_events_digest(events));
-        put_hash(&mut r, ee_units_queued_digest(pl.fields.mQueued));
-        put_hash(&mut r, fields_digest(&p));
-        let s = &pl.saved;
-        for v in &s.mResourceCaps[2..7] {
-            put(&mut r, *v as u32);
-        }
-        let counts = [s.mPopulationCount, s.mEndOfGameCount, s.mNumVitalBuildings, s.mNumCapitols, s.mPopLimit];
-        for v in counts {
-            put(&mut r, v as u32);
-        }
+    let token = WorldRead::begin();
+    let Some(p) = PlayerView::of(&token, player) else { return };
+    let pl = p.player();
+    put(&mut r, pl.rts.mPlayerID as u32);
+    put(&mut r, game_time);
+    put_hash(&mut r, statistics_digest(&*stats, end_time));
+    put_hash(&mut r, ee_units_events_digest(&*events));
+    put_hash(&mut r, ee_units_queued_digest(&pl.fields.mQueued));
+    put_hash(&mut r, fields_digest(&p));
+    let s = &pl.saved;
+    for v in &s.mResourceCaps[2..7] {
+        put(&mut r, *v as u32);
+    }
+    let counts = [s.mPopulationCount, s.mEndOfGameCount, s.mNumVitalBuildings, s.mNumCapitols, s.mPopLimit];
+    for v in counts {
+        put(&mut r, v as u32);
     }
     capture::commit(u32::from_le_bytes(*b"PLST"), &r);
 }

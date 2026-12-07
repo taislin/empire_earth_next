@@ -110,39 +110,6 @@ impl EeUtilFractal {
     }
 }
 
-// ---- the C interface (lle/U2DFractal.h)
-
-/// `U2DFractal(dimension)`: an uncomputed map (all 0).
-pub fn ee_util_fractal_new(dimension: u32) -> *mut EeUtilFractal {
-    Box::into_raw(Box::new(EeUtilFractal::new(dimension as u32)))
-}
-
-/// The destructor.
-///
-/// # Safety
-/// `fractal` came from `ee_util_fractal_new` and is not used again.
-pub unsafe fn ee_util_fractal_free(fractal: *mut EeUtilFractal) {
-    if !fractal.is_null() {
-        drop(Box::from_raw(fractal));
-    }
-}
-
-/// `ComputeFractal`.
-///
-/// # Safety
-/// `fractal` is a live map.
-pub unsafe fn ee_util_fractal_compute(fractal: *mut EeUtilFractal, corner: f32, range: f32, seed: u32) {
-    (*fractal).compute(corner, range, seed as u32);
-}
-
-/// `GetValue`.
-///
-/// # Safety
-/// `fractal` is a live map.
-pub unsafe fn ee_util_fractal_value(fractal: *const EeUtilFractal, x: u32, y: u32) -> f32 {
-    (*fractal).value(x as u32, y as u32)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

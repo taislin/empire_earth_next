@@ -224,7 +224,6 @@ const EE_SCREENS_MM_EVENT_UNLOAD_NONE: i64 = 0x7c3b;
 /// (0 no start, 1 dragging), the tile centres, the wall's technology and player; `editor` the scenario editor's
 /// placement (the original's `EESEUIBuildWall`, whose Cancel and Build were its own).
 /// cbindgen:field-names=[mState, mStart, mEnd, mTechnology, mPlayer, mEditor]
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensBuildWallFields {
     pub state: u32,
@@ -239,7 +238,6 @@ pub struct EeScreensBuildWallFields {
 /// technology, the highlighted walls' type, the gate's direction, the player; `editor` the scenario editor's
 /// (`EESEUIBuildGate`).
 /// cbindgen:field-names=[mUnitClass, mTileX, mTileY, mTechnology, mWallType, mDirection, mPlayer, mEditor]
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeScreensBuildGateFields {
     pub unit_class: *mut core::ffi::c_void,

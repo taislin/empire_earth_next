@@ -10,7 +10,7 @@
 //! - the client flags the anonymous and dirty-word settings send; the friends list's limit.
 
 /// `GetRoomSpec(id)`: 5 the joined chat room, 6 the joined game room, 0 another.
-pub fn room_spec(id: u16, chat_group: Option<u16>, game_group: Option<u16>) -> i32 {
+pub(crate) fn room_spec(id: u16, chat_group: Option<u16>, game_group: Option<u16>) -> i32 {
     if chat_group == Some(id) {
         5
     } else if game_group == Some(id) {
@@ -21,7 +21,7 @@ pub fn room_spec(id: u16, chat_group: Option<u16>, game_group: Option<u16>) -> i
 }
 
 /// `GetGroup(spec)`: 1 the chat room (bit 1), 2 the game room (bit 2), 0 none.
-pub fn group_of_spec(spec: i32) -> i32 {
+pub(crate) fn group_of_spec(spec: i32) -> i32 {
     if spec & 1 != 0 {
         1
     } else if spec & 2 != 0 {
@@ -32,7 +32,7 @@ pub fn group_of_spec(spec: i32) -> i32 {
 }
 
 /// `SelectGame`'s ping ceiling: the config's (0 or above 0xf000: 0xf000), 10000 without a config.
-pub fn ping_ceiling(have_config: bool, config_ceiling: u16) -> u16 {
+pub(crate) fn ping_ceiling(have_config: bool, config_ceiling: u16) -> u16 {
     if !have_config {
         10000
     } else if config_ceiling == 0 || config_ceiling > 0xf000 {
@@ -54,7 +54,7 @@ pub struct EeWonQuickPlay {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn quick_play_rank(
+pub(crate) fn quick_play_rank(
     password: bool,
     ask_to_join: bool,
     can_join: bool,
@@ -94,7 +94,7 @@ pub fn quick_play_rank(
 
 /// `ShouldLocateFriend`: not being located, not on this server, other servers to search, 30 seconds since the
 /// last search (the difference of two `unsigned long`s as a `long`).
-pub fn should_locate_friend(
+pub(crate) fn should_locate_friend(
     locating: bool,
     on_current_server: bool,
     server_count: usize,
@@ -124,7 +124,7 @@ pub struct EeWonServerPick {
 
 /// `GetDefaultServer` over the servers in map order: the first last-used one, else the busiest listing the
 /// language, else the busiest (the first of equals); `None` for none.
-pub fn default_server(servers: &[EeWonServerPick]) -> Option<usize> {
+pub(crate) fn default_server(servers: &[EeWonServerPick]) -> Option<usize> {
     let mut best: Option<usize> = None;
     let mut preferred: Option<usize> = None;
     for (i, s) in servers.iter().enumerate() {
@@ -143,62 +143,17 @@ pub fn default_server(servers: &[EeWonServerPick]) -> Option<usize> {
 
 /// The client flags `HandleAnonymousModeChange` (0x40, set when anonymous) and `HandleDirtyWordFilterChange` (4,
 /// set when the filter is off) send: (mask, flags).
-pub fn anonymous_flags(anonymous: bool) -> (u32, u32) {
+pub(crate) fn anonymous_flags(anonymous: bool) -> (u32, u32) {
     (0x40, if anonymous { 0x40 } else { 0 })
 }
 
-pub fn dirty_word_flags(filter: bool) -> (u32, u32) {
+pub(crate) fn dirty_word_flags(filter: bool) -> (u32, u32) {
     (4, if filter { 0 } else { 4 })
 }
 
 /// `CanAddFriend`: the friends list holds at most 255.
-pub fn can_add_friend(count: usize) -> bool {
+pub(crate) fn can_add_friend(count: usize) -> bool {
     count < 255
-}
-
-// ---- the C ABI
-
-/// `room_spec`; a negative group is none.
-pub fn ee_won_routing_room_spec(id: u16, chat_group: i32, game_group: i32) -> i32 {
-    let g = |v: i32| u16::try_from(v).ok();
-    room_spec(id, g(chat_group), g(game_group))
-}
-
-pub fn ee_won_routing_group_of_spec(spec: i32) -> i32 {
-    group_of_spec(spec)
-}
-
-pub fn ee_won_routing_ping_ceiling(have_config: bool, config_ceiling: u16) -> u16 {
-    ping_ceiling(have_config, config_ceiling)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn ee_won_routing_quick_play_rank(
-    password: bool,
-    ask_to_join: bool,
-    can_join: bool,
-    ping: u16,
-    skill: i32,
-    wanted: i32,
-    ping_limit: u16,
-    ceiling: u16,
-) -> EeWonQuickPlay {
-    quick_play_rank(password, ask_to_join, can_join, ping, skill, wanted, ping_limit, ceiling)
-}
-
-pub fn ee_won_routing_should_locate_friend(
-    locating: bool,
-    on_current_server: bool,
-    server_count: usize,
-    connected: bool,
-    now: u32,
-    last_locate: u32,
-) -> bool {
-    should_locate_friend(locating, on_current_server, server_count, connected, now, last_locate)
-}
-
-pub fn ee_won_routing_can_add_friend(count: usize) -> bool {
-    can_add_friend(count)
 }
 
 #[cfg(test)]
@@ -211,7 +166,6 @@ mod tests {
         assert_eq!(room_spec(4, Some(3), Some(4)), 6);
         assert_eq!(room_spec(4, None, None), 0);
         assert_eq!((group_of_spec(5), group_of_spec(6), group_of_spec(8)), (1, 2, 0));
-        assert_eq!(ee_won_routing_room_spec(0xffff, -1, 0xffff), 6);
     }
 
     #[test]

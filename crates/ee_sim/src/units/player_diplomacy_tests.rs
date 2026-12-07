@@ -2,7 +2,6 @@ use super::*;
 use crate::units::player::{EeUnitsPlayerFields, EeUnitsPlayerIo};
 use crate::units::player_save::EeUnitsPlayerSaved;
 use crate::units::player_stats::EeUnitsPlayerStats;
-use crate::units::player_units::EeUnitsPlayerWonders;
 
 /// Two players: this one (id 1) and the other (address 7, id 2) with its stance toward this one; every call but the
 /// reads is logged.
@@ -38,19 +37,12 @@ impl PlayerHost for World {
 struct Records {
     saved: Box<EeUnitsPlayerSaved>,
     fields: Box<EeUnitsPlayerFields>,
-    wonders: Box<EeUnitsPlayerWonders>,
     stats: EeUnitsPlayerStats,
 }
 
 impl Records {
     fn new() -> Self {
-        let mut r = Records {
-            saved: Box::default(),
-            fields: Box::default(),
-            wonders: Box::default(),
-            stats: EeUnitsPlayerStats::default(),
-        };
-        r.fields.mWonderState = &mut *r.wonders;
+        let mut r = Records { saved: Box::default(), fields: Box::default(), stats: EeUnitsPlayerStats::default() };
         r.saved.mEnemies = [1; 17];
         r
     }
@@ -68,7 +60,7 @@ fn world(other_stance: u32) -> World {
 fn a_mutual_alliance_moves_both_players_sight_and_lists_the_allies() {
     let mut w = world(0);
     let mut r = Records::new();
-    r.wonders.powers = vec![5, 3, 5];
+    r.fields.mWonderState.powers = vec![5, 3, 5];
     r.run(&mut w, |p| p.set_diplomatic_stance(7, 0, true));
     assert_eq!(r.saved.mEnemies[2], 0);
     assert_eq!(
@@ -112,7 +104,7 @@ fn breaking_a_mutual_alliance_drops_the_allies_and_the_viewed_unit() {
     w.current = 7;
     let mut r = Records::new();
     r.saved.mEnemies[2] = 0;
-    r.wonders.powers = vec![5];
+    r.fields.mWonderState.powers = vec![5];
     r.run(&mut w, |p| p.set_diplomatic_stance(7, 2, true));
     assert_eq!(r.saved.mEnemies[2], 2);
     assert_eq!(

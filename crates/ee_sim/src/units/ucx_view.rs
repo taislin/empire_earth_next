@@ -8,10 +8,9 @@
 #![allow(clippy::unnecessary_cast)]
 
 use std::cell::RefCell;
-use std::os::raw::c_void;
 
 use crate::units::rec::with_unit_mut;
-use crate::units::uc_body::game::ee_units_uc_host;
+use crate::units::uc_body::game::uc_host;
 use crate::units::uc_view::Ctx;
 use crate::units::ucg_ground::{EE_UNITS_UCG_TILE_ADD, EE_UNITS_UCG_TILE_REMOVE};
 use crate::units::ucx_transports::*;
@@ -23,9 +22,7 @@ thread_local! {
 }
 
 fn host(x: &Ctx<'_>, op: i32, a: u64, b: i64, c: i64, f: &mut [f32; 4]) -> i64 {
-    let p = |h: u64| h as usize as *mut c_void;
-    // SAFETY: the C++ host's statement with the live class, unit and objects the body handed over
-    unsafe { ee_units_uc_host(op, p(x.class), p(x.unit), a, b, c, f) }
+    uc_host(op, [x.class, x.unit, a], [b, c], f)
 }
 
 /// The transports' statement `op` when it is one of these.

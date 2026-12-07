@@ -23,7 +23,7 @@ fn play_object(id: u32) {
     let object = sound_object_get(0, &[id as i64], &[]) as usize;
     // SAFETY: a live sound object's member (the world layout's offset)
     let sample = crate::preload_media::sound_sample_id(object);
-    ee_sound_manager_play(manager(), sample as u32, 1.0, 0.0, 1.0, false);
+    ee_sound_manager_play(manager(), sample, 1.0, 0.0, 1.0, false);
 }
 
 pub(crate) fn mf_play_sound(sound: i64) {

@@ -141,18 +141,9 @@ fn unload(effect: Effect, host: &EeGfxGeffectHost) {
 
 // ---- the C interface (EEGraphicEffect.cpp, ee/EEGraphicEffect.h)
 
-/// The table replaced by `count` effects (`LoadTable`, after its links; NULL and 0: `UnloadTable`'s clear).
-///
-/// # Safety
-/// `effects` holds `count` entries (each NULL or a live effect).
-pub unsafe fn ee_gfx_geffect_table_set(effects: *const *mut c_void, count: usize) {
-    let list = if effects.is_null() || count == 0 {
-        Vec::new()
-    } else {
-        // SAFETY: the caller's contract
-        unsafe { std::slice::from_raw_parts(effects, count) }.iter().map(|&e| e as usize).collect()
-    };
-    *EFFECTS.write().unwrap() = list;
+/// The table replaced by `effects` (`LoadTable`, after its links; empty: `UnloadTable`'s clear).
+pub fn ee_gfx_geffect_table_set(effects: &[usize]) {
+    *EFFECTS.write().unwrap() = effects.to_vec();
 }
 
 /// `EEGraphicEffect::Get(index)`: NULL past the end.
@@ -171,18 +162,14 @@ pub fn ee_gfx_geffect_index_of(effect: *const c_void) -> u32 {
     effects.iter().position(|&e| e == effect as usize).unwrap_or(effects.len()) as u32
 }
 
-/// `SortMediaByKind`: every graphic object of the media table (`count` `EEGraphicObject*`s, NULL for none) filed
+/// `SortMediaByKind`: every graphic object of the media table (`EEGraphicObject*`s, NULL for none) filed
 /// under its kind, after those filed before.
 ///
 /// # Safety
-/// `media` holds `count` entries, each NULL or a live graphic object of the registered layout.
-pub unsafe fn ee_gfx_geffect_sort_media(media: *const *mut c_void, count: usize) {
-    if media.is_null() {
-        return;
-    }
+/// Each non-null entry in `media` is a live graphic object of the registered layout.
+pub unsafe fn ee_gfx_geffect_sort_media(media: &[*mut c_void]) {
     let l = layout();
-    // SAFETY: the caller's contract
-    let entries: Vec<(usize, Option<u32>)> = unsafe { std::slice::from_raw_parts(media, count) }
+    let entries: Vec<(usize, Option<u32>)> = media
         .iter()
         .map(|&m| {
             let m = m as usize;
@@ -221,32 +208,22 @@ pub fn ee_gfx_geffect_kind_at(kind: i32, index: i32) -> *mut c_void {
 /// demand before its graphic was) or every graphic of its kind, then the three follow-on effects.
 ///
 /// # Safety
-/// `effect` is a live effect of the registered layout (its graphics and links live); `host` is valid.
-pub unsafe fn ee_gfx_geffect_load(effect: *mut c_void, on_demand: bool, host: *const EeGfxGeffectHost) {
-    // SAFETY: the caller's contract
-    load(Effect(effect as usize), on_demand, unsafe { &*host });
+/// `effect` is a live effect of the registered layout (its graphics and links live).
+pub unsafe fn ee_gfx_geffect_load(effect: *mut c_void, on_demand: bool, host: &EeGfxGeffectHost) {
+    load(Effect(effect as usize), on_demand, host);
 }
 
 /// `Unload()`: a use counted down, the graphic (or every graphic of the kind) unloaded, then the follow-on effects.
 ///
 /// # Safety
 /// As [`ee_gfx_geffect_load`].
-pub unsafe fn ee_gfx_geffect_unload(effect: *mut c_void, host: *const EeGfxGeffectHost) {
-    // SAFETY: the caller's contract
-    unload(Effect(effect as usize), unsafe { &*host });
+pub unsafe fn ee_gfx_geffect_unload(effect: *mut c_void, host: &EeGfxGeffectHost) {
+    unload(Effect(effect as usize), host);
 }
 
-/// The recorded ids in order (`DumpIDs`): `out` gets up to `room` of them; the number recorded.
-///
-/// # Safety
-/// `out` has room for `room` ids (or `room` is 0).
-pub unsafe fn ee_gfx_geffect_ids(out: *mut u32, room: usize) -> usize {
-    let ids = IDS.lock().unwrap();
-    for (i, &id) in ids.iter().take(room).enumerate() {
-        // SAFETY: the caller's room
-        unsafe { *out.add(i) = id };
-    }
-    ids.len()
+/// The recorded ids in order (`DumpIDs`).
+pub fn ee_gfx_geffect_ids() -> Vec<u32> {
+    IDS.lock().unwrap().iter().copied().collect()
 }
 
 #[cfg(test)]

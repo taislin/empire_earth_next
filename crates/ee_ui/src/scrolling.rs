@@ -156,7 +156,7 @@ pub fn copy_data(h: &mut impl ScrollHost) -> i32 {
 /// `ScrollText(speed, start delay, end delay, start offset, end offset)`: the scroll timer's period is a pixel's
 /// time at `speed` lines a second (at least 1 ms), the start delay runs first, the first line starts `start offset`
 /// pixels below the text's top.
-pub fn scroll_text(
+pub(crate) fn scroll_text(
     h: &mut impl ScrollHost,
     speed: f32,
     start_delay: i32,
@@ -187,7 +187,7 @@ pub fn scroll_text(
 /// `ScrollText(time, end delay)`: a text longer than the label scrolls at half a line a second, its start delay
 /// the time's share of half the visible lines and its end delay what the scroll leaves of `time`; a text that fits
 /// waits `time` and ends.
-pub fn scroll_text_for(h: &mut impl ScrollHost, time: u32, end_delay: u32) {
+pub(crate) fn scroll_text_for(h: &mut impl ScrollHost, time: u32, end_delay: u32) {
     let lines = h.line_count() as u32;
     let displayed = h.displayed();
     let start;
@@ -206,7 +206,7 @@ pub fn scroll_text_for(h: &mut impl ScrollHost, time: u32, end_delay: u32) {
 
 /// `PauseScrolling` (`resume` false) and `ResumeScrolling`: the running timer, the end delay first, then the start
 /// delay, then the scroll; a resume redraws.
-pub fn pause_or_resume(h: &mut impl ScrollHost, resume: bool) {
+pub(crate) fn pause_or_resume(h: &mut impl ScrollHost, resume: bool) {
     if h.get(ScrollField::Scrolling) == 0 {
         return;
     }
@@ -223,7 +223,7 @@ pub fn pause_or_resume(h: &mut impl ScrollHost, resume: bool) {
 }
 
 /// `StopScrolling`: the timers stop and the trigger fires.
-pub fn stop_scrolling(h: &mut impl ScrollHost) {
+pub(crate) fn stop_scrolling(h: &mut impl ScrollHost) {
     if h.get(ScrollField::Scrolling) == 0 {
         return;
     }
@@ -236,7 +236,7 @@ pub fn stop_scrolling(h: &mut impl ScrollHost) {
 
 /// `DrawTextA`'s place for snapshot line `i`: the draw rectangle's left, the font's height times `i` past the draw
 /// offset (`unsigned long` arithmetic).
-pub fn draw_line_at(draw_left: f32, font_height: u32, i: u32, offset: u32) -> (f32, f32) {
+pub(crate) fn draw_line_at(draw_left: f32, font_height: u32, i: u32, offset: u32) -> (f32, f32) {
     (draw_left, font_height.wrapping_mul(i).wrapping_add(offset) as f32)
 }
 

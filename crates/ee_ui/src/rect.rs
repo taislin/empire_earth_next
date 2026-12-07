@@ -88,7 +88,7 @@ pub fn um_floor(value: f32) -> i32 {
 
 /// `UMFloorUnsigned`: as [`um_floor`], on the `unsigned long` the rounding gives.
 #[inline]
-pub fn um_floor_unsigned(value: f32) -> u32 {
+pub(crate) fn um_floor_unsigned(value: f32) -> u32 {
     let r = float_to_long(value) as u32;
     if (r as f32) > value {
         r.wrapping_sub(1)

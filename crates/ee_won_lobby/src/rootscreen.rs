@@ -218,6 +218,7 @@ pub enum EeWonRootScreenOp {
 /// The calls in (`ee_won_rootscreen_call`).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum EeWonRootScreenCall {
     /// The constructor's body (`a`: is the LAN screen).
     Construct = 1,
@@ -795,7 +796,7 @@ pub(crate) fn is_root(c: *mut c_void) -> bool {
 
 /// A method of the game's root screen `screen` (one `make` made; 0 for any other component): `OnDirectConnectTab`,
 /// `OnLanTab`, `EnterGameTab(a)`, `ShowLobbyTab`.
-pub fn ee_won_rootscreen_made_call(screen: *mut c_void, call: EeWonRootScreenCall, a: isize) -> isize {
+pub(crate) fn ee_won_rootscreen_made_call(screen: *mut c_void, call: EeWonRootScreenCall, a: isize) -> isize {
     match ee_won_gui::compmade::sub_of_arc::<GameRoot>(screen as isize) {
         Some(root) => game_call(screen, &root, call, a, 0),
         None => 0,

@@ -10,6 +10,7 @@
 use crate::astar::cm_io::{self, EeAStarCmIo};
 use crate::astar::continent_grid::EePoint;
 use crate::astar::hull::EeHullPoint;
+use crate::astar::objects;
 use crate::world::{MapView, TileView, WorldRead, WorldView};
 
 const AREA_FOREST: i32 = 3;
@@ -18,7 +19,7 @@ const RESOURCE_WOOD: i64 = 3;
 
 fn token() -> WorldRead {
     // SAFETY: the simulation thread's reads of the live world
-    unsafe { WorldRead::begin() }
+    crate::astar::world_view::token()
 }
 
 fn map(t: &WorldRead) -> Option<MapView<'_>> {
@@ -30,12 +31,11 @@ fn tile<'t>(t: &'t WorldRead, x: i64, y: i64) -> Option<TileView<'t>> {
 }
 
 /// `EEAIArea::Contains(tile)`: the hull (its HULL record), then the tile set.
-///
-/// # Safety
-/// `h` a live area.
-pub unsafe fn contains(h: u64, x: i32, y: i32) -> bool {
-    crate::astar::area_ops::ee_astar_area_hull_contains(cm_io::area(h), EeHullPoint::new(x, y))
-        && ee_base::sparse::ee_sparse_contains(cm_io::area_tiles(h), x as i32, y as i32)
+pub fn contains(h: u64, x: i32, y: i32) -> bool {
+    objects::with_area(h, |a, tiles| {
+        crate::astar::area_ops::hull_contains(a, EeHullPoint::new(x, y)) && tiles.set.contains(EePoint { x, y })
+    })
+    .unwrap_or(false)
 }
 
 /// The influence table's region size (`gWorld.mInfluenceTable->mRegionSize`, 0 without one).
@@ -44,50 +44,49 @@ fn region_size() -> i32 {
 }
 
 /// `EEAIArea::AreaCreate(tiles)`: the tile set made of them, the hull and bounds rebuilt (`UpdateHull`).
+pub fn area_create_safe(h: u64, points: &[EePoint]) {
+    let region = region_size();
+    objects::with_area(h, |a, tiles| {
+        tiles.set.create(points);
+        crate::astar::area_ops::update_hull_captured(a, tiles, region);
+    });
+}
+
+/// `EEAIArea::AreaCreate(tiles)`: the tile set made of them, the hull and bounds rebuilt (`UpdateHull`).
 ///
 /// # Safety
 /// `h` a live area.
-pub unsafe fn area_create(h: u64, points: &[EePoint]) {
-    let set = core::ptr::from_mut(cm_io::area_tiles(h));
-    ee_base::sparse::ee_sparse_insert_list(set, points.as_ptr(), points.len(), true);
-    update_hull(h);
+pub fn area_create(h: u64, points: &[EePoint]) {
+    area_create_safe(h, points);
 }
 
 /// `EEAIArea::UpdateHull()`: the hull from the tiles' extreme edge points, the bounds in the world's influence
 /// table's regions (HULL 1).
-///
-/// # Safety
-/// `h` a live area.
-pub unsafe fn update_hull(h: u64) {
-    crate::astar::area_ops::update_hull_captured(cm_io::area(h), cm_io::area_tiles(h), region_size());
+pub fn update_hull(h: u64) {
+    let region = region_size();
+    objects::with_area(h, |a, tiles| {
+        crate::astar::area_ops::update_hull_captured(a, tiles, region);
+    });
 }
 
 /// `EEAIArea::AreaCreate(tiles)` for the C++ (`EEAIArea::Create` of every kind but a herd).
-///
-/// # Safety
-/// `h` a live area (an `EEAIArea*`); `points` holds `n` points.
-pub unsafe fn ee_astar_area_create_of(h: u64, points: *const EeHullPoint, n: usize) {
-    let points: Vec<EePoint> = if n == 0 || points.is_null() {
-        Vec::new()
-    } else {
-        std::slice::from_raw_parts(points, n).iter().map(|q| EePoint { x: q.x as i32, y: q.y as i32 }).collect()
-    };
-    area_create(h, &points);
+pub fn ee_astar_area_create_of(h: u64, points: &[EeHullPoint]) {
+    let points: Vec<EePoint> = points.iter().map(|q| EePoint { x: q.x as i32, y: q.y as i32 }).collect();
+    area_create_safe(h, &points);
 }
 
 /// `EEAIArea::RemoveTile(tile)` of the kind (a forest's count of the tile's wood kind drops).
-///
-/// # Safety
-/// `h` a live area.
-pub unsafe fn remove_tile(h: u64, x: i32, y: i32) -> bool {
-    let removed =
-        crate::astar::area_ops::remove_tile_captured(cm_io::area(h), cm_io::area_tiles(h), EeHullPoint::new(x, y));
-    if removed && cm_io::area(h).area_type == AREA_FOREST {
+pub fn remove_tile(h: u64, x: i32, y: i32) -> bool {
+    let Some((removed, is_forest)) = objects::with_area(h, |a, tiles| {
+        let removed = crate::astar::area_ops::remove_tile_captured(a, tiles, EeHullPoint::new(x, y));
+        (removed, a.area_type == AREA_FOREST)
+    }) else {
+        return false;
+    };
+    if removed && is_forest {
         let t = token();
-        let kind = crate::astar::world_view::ee_astar_tile_resource_kind(
-            tile(&t, x as i64, y as i64).map_or(0, |tl| tl.handle()),
-        );
-        cm_io::forest(h).remove_resource(kind as i32);
+        let kind = crate::astar::world_view::tile_resource_kind(tile(&t, x as i64, y as i64));
+        objects::with_forest(h, |f| f.remove_resource(kind));
     }
     removed
 }
@@ -98,8 +97,7 @@ pub fn tile_kind(x: i32, y: i32) -> i32 {
     let Some(tl) = tile(&t, x as i64, y as i64) else { return 0 };
     let r = crate::astar::world_view::cm().expect("the continent manager");
     let c = r.continent_at(x, y);
-    // SAFETY: the tile's continent (the C++ read it without a test)
-    let category = unsafe { cm_io::continent(c).category };
+    let category = objects::with_continent(c, |rec| rec.category).unwrap_or(0);
     let flag = tl.ai_value() as i32;
     let units = crate::astar::cm_passes::tile_units(&tl);
     crate::astar::tile_kind::tile_kind(category, tl.terrain_type() as i32, flag, &units)
@@ -145,12 +143,11 @@ pub(crate) fn answer(op: i32, io: &mut EeAStarCmIo) -> Option<i64> {
             }
             cm_io::EE_ASTAR_CM_SET_AI_VALUE => {
                 // `Tile::ai_value` of the map's tile (none off the map or without a map)
-                let t = token();
-                if let Some(tl) = tile(&t, x as i64, y as i64) {
-                    if let Some(tile) = crate::world::map::tile_mut(tl.handle()) {
+                crate::world::game_hooks::with_world_mut(|w| {
+                    if let Some(tile) = w.map_mut().and_then(|m| m.tile_mut(x as i64, y as i64)) {
                         tile.set_ai_value(io.i[2] as i8);
                     }
-                }
+                });
                 0
             }
             cm_io::EE_ASTAR_CM_AI_VALUE => {
@@ -170,7 +167,7 @@ pub(crate) fn answer(op: i32, io: &mut EeAStarCmIo) -> Option<i64> {
                 tile(&t, x as i64, y as i64).map_or(-1, |tl| tl.terrain_type())
             }
             crate::astar::cm_repair::EE_ASTAR_CM_AREA_CREATE => {
-                if cm_io::area(io.h[0]).area_type == AREA_HERD {
+                if crate::astar::objects::with_area(io.h[0], |ar, _| ar.area_type) == Some(AREA_HERD) {
                     // the herd's own (ee_sim::cp town_game.rs; was EEAIContinentSave.cpp's case)
                     #[cfg(not(test))]
                     {

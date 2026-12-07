@@ -528,14 +528,11 @@ fn airport_end_and_wonder_rings() {
     assert!(!find_wonder_site(&mut h, 0x200, 2, &mut out));
 }
 
-/// `EECPPlacement` is a view of [`EeCpPlacementObj`]: the town tile first, then the player and
-/// the Rust placement (the C++ asserts its size against two longs and two pointers).
+/// `EeCpPlacementObj` holds the town tile, player handle, and owned Rust placement state.
 #[test]
 fn placement_object_layout() {
-    use super::placement::EeCpPlacementObj;
-    use std::mem::{offset_of, size_of};
-    assert_eq!(offset_of!(EeCpPlacementObj, town), 0);
-    assert_eq!(offset_of!(EeCpPlacementObj, player), 2 * size_of::<i32>());
-    assert_eq!(size_of::<EeCpPlacementObj>(), 2 * size_of::<i32>() + 2 * size_of::<usize>());
-    assert_eq!(offset_of!(EeCpPlacementObj, rust), 2 * size_of::<i32>() + size_of::<usize>());
+    use super::placement::{EeCpPlacement, EeCpPlacementObj};
+    let obj = EeCpPlacementObj { town: [CP_NO_TILE, CP_NO_TILE], player: 42, rust: Box::new(EeCpPlacement::default()) };
+    assert_eq!(obj.town, [CP_NO_TILE, CP_NO_TILE]);
+    assert_eq!(obj.player, 42);
 }

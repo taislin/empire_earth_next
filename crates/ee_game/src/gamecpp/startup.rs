@@ -320,7 +320,7 @@ pub fn ee_gamecpp_startup_attack_players(player: i32, flag: u8) {
         if other == 0 {
             continue;
         }
-        let computer = pobj(other).mComputerPlayer as P;
+        let computer = pobj(other).mComputerPlayer.raw();
         // SAFETY: as pid
         let observer = unsafe { (*crate::gamecpp::records::pl_rts(other)).mObserverMode };
         if computer != 0 && !observer {
@@ -481,7 +481,7 @@ pub fn ee_gamecpp_startup_persistents() {
 /// CreatePlaneModels: the effects' plane models, made with the render objects' rasterizer.
 pub(super) fn create_plane_models() {
     // SAFETY: the render objects' rasterizer
-    unsafe { ee_render::gfx::ffi::ee_gfx_effect_planes_create(super::ro_raster::ee_gamecpp_ro_raster()) };
+    ee_render::gfx::ffi::ee_gfx_effect_planes_create(super::ro_raster::ee_gamecpp_ro_raster());
 }
 
 /// EELoadGameMedia: the status box's icons, the mini map's, the effects', the units', the sky's and the ground
@@ -493,7 +493,7 @@ pub fn ee_gamecpp_startup_load_media() {
     super::ro_units::ee_gamecpp_ru_load_media();
     super::ro_views::ee_gamecpp_te_create_sky_model();
     // SAFETY: the render objects' rasterizer
-    unsafe { ee_render::gfx::shadows::ee_gfx_ground_shadows_create(super::ro_raster::ee_gamecpp_ro_raster()) };
+    ee_render::gfx::shadows::ee_gfx_ground_shadows_create(super::ro_raster::ee_gamecpp_ro_raster());
 }
 
 /// EEUnloadGameMedia: the same released.
@@ -501,11 +501,11 @@ pub fn ee_gamecpp_startup_unload_media() {
     game_ui(UI_UNLOAD_ICONS);
     game_ui(UI_MINIMAP_UNLOAD_MEDIA);
     // SAFETY: the render objects' rasterizer
-    unsafe { ee_render::gfx::ffi::ee_gfx_effect_planes_release(super::ro_raster::ee_gamecpp_ro_raster()) };
+    ee_render::gfx::ffi::ee_gfx_effect_planes_release(super::ro_raster::ee_gamecpp_ro_raster());
     super::ro_units::ee_gamecpp_ru_release_media();
     super::ro_views::ee_gamecpp_te_release_sky_models();
     // SAFETY: the same
-    unsafe { ee_render::gfx::shadows::ee_gfx_ground_shadows_release(super::ro_raster::ee_gamecpp_ro_raster()) };
+    ee_render::gfx::shadows::ee_gfx_ground_shadows_release(super::ro_raster::ee_gamecpp_ro_raster());
 }
 
 /// EESetDataPaths: the texture, model and sound managers pointed at the data search path.
@@ -1032,8 +1032,9 @@ fn load_table(k: usize, load: Load, line: i64) {
     verify(file != 0, line + 1);
     let r = match load {
         Load::Host(op) => h(op, file, &[]),
+        Load::Rust(load) => i64::from(load(file as *mut c_void)),
         // SAFETY: the table's open file
-        Load::Rust(load) => i64::from(unsafe { load(file as *mut c_void) }),
+        Load::UnsafeRust(load) => i64::from(unsafe { load(file as *mut c_void) }),
     };
     verify(r == KESE_OK, line + 3);
     h(O::FxFileSpecDelete, file, &[]);
@@ -1043,21 +1044,13 @@ fn load_table(k: usize, load: Load, line: i64) {
 #[derive(Clone, Copy)]
 enum Load {
     Host(O),
-    Rust(unsafe extern "C" fn(*mut c_void) -> i32),
+    Rust(fn(*mut c_void) -> i32),
+    UnsafeRust(unsafe fn(*mut c_void) -> i32),
 }
 use Load::Host;
 
-/// `EEButtonObject::Load` (db_media.rs).
-unsafe extern "C" fn load_buttons(file: *mut c_void) -> i32 {
-    super::db_media::ee_gamecpp_db_button_load(file)
-}
-/// `EEAnimal::Load` (db_media.rs).
-unsafe extern "C" fn load_animals(file: *mut c_void) -> i32 {
-    super::db_media::ee_gamecpp_db_animal_load(file)
-}
-
 /// `gCivPowersManager.Load` (the powers' records).
-unsafe extern "C" fn load_civ_powers(file: *mut c_void) -> i32 {
+fn load_civ_powers(file: *mut c_void) -> i32 {
     // (the screens' civilization FFI is out of the test build)
     #[cfg(not(test))]
     return crate::screens::civ_manager_ffi::ee_screens_civm_load(file as usize, 2);
@@ -1069,7 +1062,7 @@ unsafe extern "C" fn load_civ_powers(file: *mut c_void) -> i32 {
 }
 
 /// `gCivilizationManager.Load` (the categories, then the powers' category).
-unsafe extern "C" fn load_civilizations(file: *mut c_void) -> i32 {
+fn load_civilizations(file: *mut c_void) -> i32 {
     // (the screens' civilization FFI is out of the test build)
     #[cfg(not(test))]
     return crate::screens::civ_manager_ffi::ee_screens_civm_load(file as usize, 0);
@@ -1085,17 +1078,17 @@ unsafe extern "C" fn load_civilizations(file: *mut c_void) -> i32 {
 const TABLES_1: [(Load, i64); 10] = [
     (Host(O::DbLoadStartingResources), 909),
     (Host(O::DbLoadUnitBehavior), 917),
-    (Load::Rust(crate::preload_media::ee_preload_load_sounds), 925),
-    (Load::Rust(crate::preload_media::ee_preload_load_graphic_objects), 933),
+    (Load::UnsafeRust(crate::preload_media::ee_preload_load_sounds), 925),
+    (Load::UnsafeRust(crate::preload_media::ee_preload_load_graphic_objects), 933),
     (Host(O::DbLoadGfxEffects), 941),
-    (Load::Rust(crate::preload_media::ee_preload_load_music), 949),
+    (Load::UnsafeRust(crate::preload_media::ee_preload_load_music), 949),
     (Host(O::DbLoadWorld), 962),
     (Host(O::DbLoadFamily), 970),
-    (Load::Rust(load_buttons), 978),
+    (Load::Rust(super::db_media::ee_gamecpp_db_button_load), 978),
     (Host(O::DbLoadTechTree), 986),
 ];
 const TABLES_2: [(Load, i64); 4] = [
-    (Load::Rust(load_animals), 1006),
+    (Load::Rust(super::db_media::ee_gamecpp_db_animal_load), 1006),
     (Host(O::DbLoadColorTable), 1014),
     (Host(O::DbLoadAIUnitTargeting), 1022),
     (Load::Rust(super::db_media::ee_gamecpp_db_terrain_load), 1030),
@@ -1235,8 +1228,8 @@ pub fn ee_gamecpp_startup_game_objects() {
     verify(crate::gamecpp::globals::have!(gArtificialIntelligence), 0x514);
     h(O::NewCheatCodes, 0, &[]);
     verify(crate::gamecpp::globals::have!(gCheatCodes), 0x518);
-    let timer = ee_base::time::ee_time_timer_new(0, 0, true) as usize as i64;
-    GAME_TIMER.store(timer as usize, Ordering::Relaxed);
+    let timer = ee_base::time::timer_new(0, 0, true);
+    GAME_TIMER.store(timer, Ordering::Relaxed);
     verify(timer != 0, 1876);
     let r = register_shutdown(delete_game_objects);
     verify(r == KESE_OK, 0x51f);
@@ -1245,10 +1238,7 @@ pub fn ee_gamecpp_startup_game_objects() {
 /// EEDeleteGameObjects: the game timer, the AI, the cheat codes, the UI manager, the mouse and the mini map deleted
 /// and the world and the game state cleared.
 pub fn ee_gamecpp_startup_delete_game_objects() {
-    // SAFETY: the game timer made at start-up (or null)
-    unsafe {
-        ee_base::time::ee_time_timer_free(GAME_TIMER.swap(0, Ordering::Relaxed) as *mut ee_base::time::EeTimeTimer)
-    };
+    ee_base::time::timer_free(GAME_TIMER.swap(0, Ordering::Relaxed));
     super::app_direct::continents_shutdown();
     h(O::DeleteCheatCodes, 0, &[]);
     h(O::DeleteArtificialIntelligence, 0, &[]);
@@ -1273,18 +1263,16 @@ pub extern "C" fn ee_gamecpp_startup_delete_database(_shutdown: bool) {
     super::app_direct::doppelgangers_release();
     // EEReportLeakingUnits() (ee_sim u12a_small.rs; units round 21: was EEComplexUnit.cpp's)
     // SAFETY: no unit (the pool's own walk)
-    unsafe {
-        ee_sim::units::u12a_small::game::ee_units_cu_tiny(
-            ee_sim::units::u12a_small::EE_UNITS_CU_T_DO_REPORT_LEAKING,
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            0,
-            0,
-            0.0,
-            0.0,
-            0.0,
-        )
-    };
+    ee_sim::units::u12a_small::game::ee_units_cu_tiny(
+        ee_sim::units::u12a_small::EE_UNITS_CU_T_DO_REPORT_LEAKING,
+        std::ptr::null_mut(),
+        std::ptr::null(),
+        0,
+        0,
+        0.0,
+        0.0,
+        0.0,
+    );
     ee_sim::units::script::ee_units_script_delete_all();
     crate::gamecpp::sim_calls::release_unit_classes();
     let alarm = crate::gamecpp::gameops_direct::sound_object_get(0, &[962], &[]) as usize;
@@ -1336,7 +1324,7 @@ pub extern "C" fn ee_gamecpp_startup_delete_database(_shutdown: bool) {
 /// cbindgen:ignore
 #[cfg_attr(windows, export_name = "?EELoadSound@@YAXAEBVUString@@KAEAK1K@Z")]
 #[cfg_attr(not(windows), export_name = "_Z11EELoadSoundRK7UStringmRmS2_m")]
-pub unsafe extern "C" fn ee_gamecpp_startup_load_sound(
+pub unsafe fn ee_gamecpp_startup_load_sound(
     name: *const c_void,
     kind: u32,
     sample: *mut u32,

@@ -4,7 +4,9 @@
 //! `GetSystemColorScheme` were C++ statements over [`crate::platwm`]'s calls; with the class folded into
 //! WindowManager they are composed here. The platform's wait, clock and sleep come as function pointers (the
 //! platform layer's `PlatWindowWaitEvent`, `PlatTimeMilliseconds64`, `PlatSleep`), so the tests script them.
-use crate::platwm::{EeWonPlatEvent, EeWonPlatWmCall as C, PlatWmRef, CLASSIC};
+#[cfg(test)]
+use crate::platwm::CLASSIC;
+use crate::platwm::{EeWonPlatEvent, EeWonPlatWmCall as C, PlatWmRef};
 use crate::wmobj::{EeWonWmCall, WmRef};
 use std::ffi::c_void;
 
@@ -61,7 +63,7 @@ pub fn pass(
 ///
 /// # Safety
 /// `m` and `wm` are the live manager's two objects; `fns` is live; the calls out may re-enter both.
-pub unsafe fn ee_won_plat_wm_next_event(
+pub(crate) unsafe fn ee_won_plat_wm_next_event(
     m: &PlatWmRef,
     fns: *const EeWonPlatLoopFns,
     wm: &WmRef,
@@ -132,7 +134,7 @@ pub unsafe fn ee_won_plat_wm_lock_frame_out(
 ///
 /// # Safety
 /// The outs are writable.
-pub unsafe fn ee_won_plat_wm_surface_size(m: &PlatWmRef, width: *mut i32, height: *mut i32) {
+pub(crate) unsafe fn ee_won_plat_wm_surface_size(m: &PlatWmRef, width: *mut i32, height: *mut i32) {
     let w = m.call(C::SurfaceWidth, 0, 0) as i32;
     let h = m.call(C::SurfaceHeight, 0, 0) as i32;
     // SAFETY: the contract
@@ -146,7 +148,7 @@ pub unsafe fn ee_won_plat_wm_surface_size(m: &PlatWmRef, width: *mut i32, height
 ///
 /// # Safety
 /// `rect` holds four ints.
-pub unsafe fn ee_won_plat_wm_screen_rect(m: &PlatWmRef, rect: *mut i32) {
+pub(crate) unsafe fn ee_won_plat_wm_screen_rect(m: &PlatWmRef, rect: *mut i32) {
     let w = m.call(C::SurfaceWidth, 0, 0) as i32;
     let h = m.call(C::SurfaceHeight, 0, 0) as i32;
     // SAFETY: the contract
@@ -159,7 +161,8 @@ pub unsafe fn ee_won_plat_wm_screen_rect(m: &PlatWmRef, rect: *mut i32) {
 }
 
 /// `GetSystemColorScheme()`: fills the scheme's first 15 standard colours from the classic Windows scheme (`CLASSIC`).
-pub fn classic_colors(colors: &mut [u32; 17]) {
+#[cfg(test)]
+pub(crate) fn classic_colors(colors: &mut [u32; 17]) {
     colors[..15].copy_from_slice(&CLASSIC);
 }
 

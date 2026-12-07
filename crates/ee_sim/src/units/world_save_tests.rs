@@ -266,8 +266,14 @@ fn the_tech_flags_follow_the_graph_searches_from_0_282_only() {
     load_live(&mut n);
     assert_eq!(n.parts.len(), 10);
     assert_eq!(n.parts.last(), Some(&(EE_UNITS_WORLD_PART_LOAD, EE_UNITS_WORLD_PART_TECH_ALLOWED)));
-    for p in l.after.iter().chain(n.after.iter()) {
-        drop(unsafe { Box::from_raw(*p as usize as *mut Pending) });
+    drop_pending(&l.after);
+    drop_pending(&n.after);
+}
+
+fn drop_pending(list: &[i64]) {
+    for &p in list {
+        // SAFETY: pending boxes allocated by load_live in these tests
+        drop(unsafe { Box::from_raw(p as usize as *mut Pending) });
     }
 }
 
@@ -290,9 +296,8 @@ fn the_tile_types_follow_the_tech_flags_from_0_283_only() {
     load_live(&mut n);
     assert_eq!(n.parts.len(), 11);
     assert_eq!(n.parts.last(), Some(&(EE_UNITS_WORLD_PART_LOAD, EE_UNITS_WORLD_PART_TILE_TYPES)));
-    for p in l.after.iter().chain(n.after.iter()) {
-        drop(unsafe { Box::from_raw(*p as usize as *mut Pending) });
-    }
+    drop_pending(&l.after);
+    drop_pending(&n.after);
 }
 
 #[test]
@@ -312,9 +317,7 @@ fn a_failed_read_stops_the_parts_after_it() {
     let mut l = World { file: v.file.clone(), has_upto: 0, ..Default::default() };
     load_live(&mut l);
     assert_eq!(l.after.len(), 2);
-    for p in l.after {
-        drop(unsafe { Box::from_raw(p as usize as *mut Pending) });
-    }
+    drop_pending(&l.after);
 }
 
 #[test]

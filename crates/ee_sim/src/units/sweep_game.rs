@@ -22,8 +22,6 @@ use crate::units::rust_goal::{
     EE_UNITS_GOAL_NEW_UNLOAD,
 };
 use crate::units::unit_sweep::*;
-use crate::world::WorldRead;
-use crate::world::WorldView;
 
 /// `PLAYER_GROUPS_PENDING` (rust/sim/units.h `EE_UNITS_PLAYER_GROUPS_PENDING`)
 use crate::units::group_obj::EE_UNITS_PLAYER_GROUPS_PENDING as PENDING;
@@ -44,44 +42,35 @@ fn p(h: u64) -> *mut c_void {
 /// The class `class`'s plain fields.
 ///
 /// `EEClassBody(class, row)` (ee/EEUnitKind.h)
-///
-/// # Safety
-/// A live unit class.
-unsafe fn body(class: u64, row: usize) -> u8 {
-    // SAFETY: the caller's contract
-    let category = unsafe { &(*(class as usize as *const crate::world::UnitClass)).fields }.mCategory as u32;
-    if category < 256 {
-        crate::units::cls_dispatch::EE_UNIT_CLASS_BODIES[row][category as usize]
-    } else {
-        0
-    }
+fn body(class: u64, row: usize) -> u8 {
+    crate::units::uu_host::class_read(class, |c| {
+        let category = c.category() as u32;
+        if category < 256 {
+            crate::units::cls_dispatch::EE_UNIT_CLASS_BODIES[row][category as usize]
+        } else {
+            0
+        }
+    })
 }
 
 /// `EEUnit::GetPosition(out)`: a complex unit's location, else its tile's centre at the tile's height.
-///
-/// # Safety
-/// A live unit.
 fn position(unit: u64) -> [f32; 3] {
-    // SAFETY: the sweep's live unit
-    let t = unsafe { WorldRead::begin() };
-    let Some(u) = crate::units::rec::unit_view(&t, unit) else { return [0.0; 3] };
-    if u.is_complex() {
-        return u.location();
-    }
-    let (x, y) = u.tile_xy();
-    [x as f32 + 0.5, y as f32 + 0.5, u.tile().map_or(0.0, |tile| tile.height())]
+    crate::units::uu_host::read(|t| {
+        let Some(u) = crate::units::rec::unit_view(t, unit) else { return [0.0; 3] };
+        if u.is_complex() {
+            return u.location();
+        }
+        let (x, y) = u.tile_xy();
+        [x as f32 + 0.5, y as f32 + 0.5, u.tile().map_or(0.0, |tile| tile.height())]
+    })
 }
 
-/// The sweeps' host: operation `op` on the objects `a`, `b` and the values `c`, `d`; `point` the four floats a call
+/// The sweeps' host: operation `op` on the objects `a`, `b` and the values `c`, `d`; `pt` the four floats a call
 /// reads or writes (unit_sweep.rs).
-///
-/// # Safety
-/// `a` and `b` are the live objects the operation names; `point` four floats.
-pub unsafe fn sweep(op: i32, a: u64, b: u64, c: i64, d: i64, point: *mut f32) -> i64 {
+pub fn sweep(op: i32, a: u64, b: u64, c: i64, d: i64, pt: &mut [f32; 4]) -> i64 {
     let goal = |g: *mut crate::units::goal_obj::EeUnitsGoalBase| g as usize as i64;
-    // SAFETY: the operations' live objects and `point` (four floats) (the caller's contract)
+    // SAFETY: the operations' live objects on the simulation thread
     unsafe {
-        let pt = &mut *(point as *mut [f32; 4]);
         match op {
             EE_UNITS_SWEEP_OP_IS_BUILDING => i64::from(body(a, EE_UNITS_BODY_IS_BUILDING) == 1),
             EE_UNITS_SWEEP_OP_IS_LAND_BUILDING => {
@@ -90,7 +79,7 @@ pub unsafe fn sweep(op: i32, a: u64, b: u64, c: i64, d: i64, point: *mut f32) ->
             EE_UNITS_SWEEP_OP_IS_AIRCRAFT => crate::units::cu_fwd_view::is_aircraft(a),
             EE_UNITS_SWEEP_OP_MODEL_KIND => {
                 // `mPhysicsModel->mKind` (EEPhysicsModel: its kind, the gPhysicsModels index, is its one member)
-                let model = (*(a as usize as *const crate::world::UnitClass)).links.mPhysicsModel as usize;
+                let model = (*(a as usize as *const crate::world::UnitClass)).links.mPhysicsModel.raw();
                 if model != 0 {
                     *(model as *const i32) as i64
                 } else {
@@ -110,18 +99,16 @@ pub unsafe fn sweep(op: i32, a: u64, b: u64, c: i64, d: i64, point: *mut f32) ->
                 )
             }
             EE_UNITS_SWEEP_OP_ADD_PENDING => {
-                let groups = (*crate::world::player_fields::objects_of(a)).mGroupLists;
-                (crate::host::game().ee_rts_eeplayer_add_pending_units)(p(a), groups.cast(), false, true);
+                let groups = &mut *(*crate::world::player_fields::objects_of(a)).mGroupLists.as_ptr();
+                (crate::host::game().ee_rts_eeplayer_add_pending_units)(p(a), groups, false, true);
                 0
             }
             EE_UNITS_SWEEP_OP_FLUSH_PLACEMENTS => {
-                let t = WorldRead::begin();
-                let world = WorldView::global(&t).map_or(0, |w| w.handle());
-                (crate::host::game().ee_rts_world_flush_queued_placements)(p(world));
+                (crate::host::game().ee_rts_world_flush_queued_placements)();
                 0
             }
             EE_UNITS_SWEEP_OP_SET_BUILT => {
-                let cx = crate::units::rec::complex_unit(a);
+                let cx = crate::units::rec::complex_handle(a);
                 crate::units::cu_body::game::ee_units_cu_body(
                     crate::units::cu_body::EE_UNITS_CU_DO_SET_BUILT,
                     p(cx),
@@ -136,7 +123,7 @@ pub unsafe fn sweep(op: i32, a: u64, b: u64, c: i64, d: i64, point: *mut f32) ->
                 0
             }
             EE_UNITS_SWEEP_OP_PRODUCE_UNIT => {
-                let class = (*crate::units::rec::unit(a)).mUnitClass as usize as u64;
+                let class = crate::units::rec::unit_class_handle(a);
                 i64::from(crate::units::uc_produce::game::ee_units_uc_produce(p(class), p(a), p(b), false))
             }
             EE_UNITS_SWEEP_OP_NEW_ATTACK_ORDER | EE_UNITS_SWEEP_OP_GOAL_ATTACK_UNIT => {
@@ -169,8 +156,8 @@ pub unsafe fn sweep(op: i32, a: u64, b: u64, c: i64, d: i64, point: *mut f32) ->
             }
             EE_UNITS_SWEEP_OP_ADD_PENDING_GROUP => {
                 let player = crate::units::group_obj::player_of(a);
-                let groups = (*crate::world::player_fields::objects_of(player)).mGroupLists;
-                ee_units_player_groups_push(groups, PENDING, a as usize as *mut EeUnitsGroup);
+                let groups = (*crate::world::player_fields::objects_of(player)).mGroupLists.as_ptr();
+                ee_units_player_groups_push(&mut *groups, PENDING, a as usize as *mut EeUnitsGroup);
                 0
             }
             EE_UNITS_SWEEP_OP_PLAN => {
@@ -193,12 +180,12 @@ pub unsafe fn sweep(op: i32, a: u64, b: u64, c: i64, d: i64, point: *mut f32) ->
                 0
             }
             EE_UNITS_SWEEP_OP_PENDING_GROUPS => {
-                let groups = (*crate::world::player_fields::objects_of(a)).mGroupLists;
-                ee_units_player_groups_len(groups, PENDING) as i64
+                let groups = (*crate::world::player_fields::objects_of(a)).mGroupLists.as_ptr();
+                ee_units_player_groups_len(&*groups, PENDING) as i64
             }
             EE_UNITS_SWEEP_OP_TELL => {
                 let at = [pt[0], pt[1], pt[2]];
-                crate::units::group_host::ee_units_group_tell(a as usize as *mut EeUnitsGroup, p(b), &at);
+                crate::units::group_host::ee_units_group_tell(a as usize as *mut EeUnitsGroup, p(b), at);
                 0
             }
             // the goals (ag_sweep.rs): unit a, target b (a unit or a patrol group), the point
@@ -214,13 +201,13 @@ pub unsafe fn sweep(op: i32, a: u64, b: u64, c: i64, d: i64, point: *mut f32) ->
                 pt[2],
             )),
             EE_UNITS_SWEEP_OP_GOAL_GATHER => {
-                goal(ee_units_goal_new_io(KIND_GATHER, true, EE_UNITS_GOAL_NEW_GATHER, a, b, null_mut()))
+                goal(ee_units_goal_new_io(KIND_GATHER, true, EE_UNITS_GOAL_NEW_GATHER, a, b, None))
             }
             EE_UNITS_SWEEP_OP_GOAL_HEAL => {
-                goal(ee_units_goal_new_io(KIND_HEAL, true, EE_COMBAT_GOAL_NEW_HEAL, a, 0, null_mut()))
+                goal(ee_units_goal_new_io(KIND_HEAL, true, EE_COMBAT_GOAL_NEW_HEAL, a, 0, None))
             }
             EE_UNITS_SWEEP_OP_GOAL_EXPLORE => {
-                goal(ee_units_goal_new_io(KIND_EXPLORE, true, EE_UNITS_GOAL_NEW_EXPLORE, 0, 0, null_mut()))
+                goal(ee_units_goal_new_io(KIND_EXPLORE, true, EE_UNITS_GOAL_NEW_EXPLORE, 0, 0, None))
             }
             EE_UNITS_SWEEP_OP_GOAL_UNLOAD => goal(ee_units_goal_new_call(
                 KIND_UNLOAD,
@@ -234,7 +221,7 @@ pub unsafe fn sweep(op: i32, a: u64, b: u64, c: i64, d: i64, point: *mut f32) ->
             )),
             EE_UNITS_SWEEP_OP_GOAL_PATROL => {
                 let last = crate::units::patrol_group::game_last(b);
-                goal(ee_units_goal_new_io(KIND_PATROL, true, EE_UNITS_GOAL_NEW_PATROL, b, last, null_mut()))
+                goal(ee_units_goal_new_io(KIND_PATROL, true, EE_UNITS_GOAL_NEW_PATROL, b, last, None))
             }
             _ => 0,
         }

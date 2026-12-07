@@ -18,7 +18,6 @@ use crate::astar::hull::EeHullPoint;
 pub const EE_ASTAR_CM_TABLES: usize = 8;
 
 /// Which table of objects by id (the C++ manager's vectors).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeAStarCmTable {
     /// `mContinents` (`EEAIContinent*` by its id)
@@ -40,7 +39,6 @@ pub enum EeAStarCmTable {
 }
 
 /// Which free id list.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeAStarCmFree {
     /// `mFreeSubSectorIDs`
@@ -50,7 +48,6 @@ pub enum EeAStarCmFree {
 }
 
 /// Which shore list.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeAStarCmShore {
     /// `mShoreTiles` (sorted after the grid is built)
@@ -60,7 +57,6 @@ pub enum EeAStarCmShore {
 }
 
 /// Which tile grid.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeAStarCmGrid {
     /// `mTileValues` (`long` per tile)
@@ -74,7 +70,6 @@ pub enum EeAStarCmGrid {
 }
 
 /// One entry of the serial table.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAStarCmArea {
     /// the area's serial (`EEAIArea::GetSerial()` when added)

@@ -20,7 +20,7 @@ fn thread(rec: &EeScreensUserInterfaceFields) -> *const EeTsThread {
 /// `mThread->Post(message, p1, p2, true)`.
 fn post(rec: &EeScreensUserInterfaceFields, message: u32, p1: *mut c_void, p2: *mut c_void) -> i32 {
     // SAFETY: the UI object's live thread (made by the scheduler before the object)
-    unsafe { ee_base::ts::ee_ts_thread_post(thread(rec), message as u32, p1, p2, true) }
+    unsafe { ee_base::ts::ee_ts_thread_post(thread(rec), message, p1, p2, true) }
 }
 
 /// `EEUserInterface::EEUserInterface` (0x276631): the current thread, the flags, `TMGetTime()` as the seed and the
@@ -80,7 +80,7 @@ pub unsafe fn ee_screens_ui_post(
 }
 
 /// `EEUserInterface::PostStartLoading` (0x2792c3): 0x407, 0x413 from the scenario editor.
-pub unsafe extern "C" fn ee_screens_ui_post_start_loading(rec: *const EeScreensUserInterfaceFields) {
+pub unsafe fn ee_screens_ui_post_start_loading(rec: *const EeScreensUserInterfaceFields) {
     let message = ui_objects::start_loading_message(ui_objects::in_scenario_editor());
     post(&*rec, message, core::ptr::null_mut(), core::ptr::null_mut());
 }
@@ -96,14 +96,19 @@ pub unsafe fn ee_screens_ui_post_icon_bar_once(rec: *mut EeScreensUserInterfaceF
 
 /// `EEUserInterface::SetLoadProgress(fraction)` (0x27965e): the percentage to the UI thread (0x40a); in a game of
 /// several humans also `EEMLoadPercent(mLocalPlayer, percent)` at every new 20 percent step.
-pub unsafe extern "C" fn ee_screens_ui_set_load_progress(rec: *const EeScreensUserInterfaceFields, fraction: f32) {
+pub unsafe fn ee_screens_ui_set_load_progress(rec: *const EeScreensUserInterfaceFields, fraction: f32) {
     const MSG_LOAD_PERCENT: u8 = 0x94;
     let (percent, step) = ui_objects::load_progress(fraction);
     if step && crate::screens::ui14a_direct::ui_humans() > 1 {
         use crate::screens::hud_sends::{long, send, Msg};
         send(&Msg { kind: MSG_LOAD_PERCENT, values: vec![long((*rec).mLocalPlayer as i64), long(percent as i64)] });
     }
-    post(&*rec, ui_objects::EE_SCREENS_UI_POST_LOAD_PERCENT, percent as usize as *mut c_void, core::ptr::null_mut());
+    post(
+        &*rec,
+        ui_objects::EE_SCREENS_UI_POST_LOAD_PERCENT,
+        core::ptr::with_exposed_provenance_mut::<c_void>(percent as usize),
+        core::ptr::null_mut(),
+    );
 }
 
 /// `EEUIManager`'s constructor's stores (`EE_SCREENS_UM_OP_FORMS`), on the registered record.
@@ -343,7 +348,7 @@ pub(crate) fn screens(op: u32, a: u32, b: u32) -> Option<u32> {
     use crate::screens::{settings_form::*, splash::*};
     let null = core::ptr::null_mut();
     let m = direct::manager_of(null);
-    let by_id = |id: u32| direct::form_by_id(m, id as u32);
+    let by_id = |id: u32| direct::form_by_id(m, id);
     Some(match op {
         EE_SCREENS_OP_SWITCH => {
             ui_post(0x414, by_id(a), null);

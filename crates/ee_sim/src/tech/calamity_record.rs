@@ -76,11 +76,11 @@ pub struct EeCalamityTile {
 
 /// An active calamity's last members (`EECalamity`'s third record base; game core round 25, were a `std::vector` and
 /// a `U2DPoint`): the effect generations (six entries from its construction; a load appends what it reads, as
-/// `FSLoadVector` did), a Rust-owned array (ee_sim world/unit_arrays.rs), and the remembered tile. The calamity itself
-/// is Rust-made (ee_game gamecpp calamity_objects.rs `calamity_new`, `calamity_delete`).
+/// `FSLoadVector` did) and the remembered tile. The calamity itself is Rust-made (ee_game gamecpp calamity_objects.rs
+/// `calamity_new`, `calamity_delete`).
 #[derive(Debug)]
 pub struct EeCalamityTail {
-    pub mEffectGeneration: crate::world::unit_fields::EeUnitsLongArray,
+    pub mEffectGeneration: Vec<i32>,
     pub mTilePlaceHolder1: EeCalamityTile,
 }
 
@@ -89,30 +89,12 @@ pub struct EeCxxCalamity {
     _opaque: [u8; 0],
 }
 
-/// A Rust-owned array of `EECalamity*` (game core round 25: the calamity manager's `mCalamities`; was a
-/// `std::vector`), as ee_sim world/unit_arrays.rs's.
-#[derive(Clone, Copy, Debug)]
-pub struct EeCalamityArray {
-    pub mData: *mut *mut EeCxxCalamity,
-    pub mCount: usize,
-    pub mCapacity: usize,
-}
-
-/// A Rust-owned array of `EECalamityClass*` (the manager's classes by enum; was a `std::vector`).
-#[derive(Clone, Copy, Debug)]
-pub struct EeCalamityClassArray {
-    pub mData: *mut *mut EeCxxCalamityClass,
-    pub mCount: usize,
-    pub mCapacity: usize,
-}
-
 /// `EECalamityManager`'s members (its only record base, at its address): the active calamities and the classes
-/// by enum. The manager's constructor zeroes them; the Rust grows and frees them (ee_game gamecpp
-/// calamity_objects.rs).
-#[derive(Clone, Copy, Debug)]
+/// by enum.
+#[derive(Clone, Debug, Default)]
 pub struct EeCalamityManagerFields {
-    pub mCalamities: EeCalamityArray,
-    pub mCalamityClasses: EeCalamityClassArray,
+    pub mCalamities: Vec<*mut EeCxxCalamity>,
+    pub mCalamityClasses: Vec<*mut EeCxxCalamityClass>,
 }
 
 /// `Reset`'s numbers (the C++ releases the units and sounds, clears the class, the effect generations and the effect
@@ -361,68 +343,21 @@ pub(crate) struct FfiIo(pub(crate) EeCalamityIoFfi);
 impl CalamityIo for FfiIo {
     fn io(&mut self, op: u32, value: *mut c_void) -> i32 {
         match self.0.call {
-            // SAFETY: the C++ callback's contract: `value` points at the op's type or is null for a part
+            // SAFETY: the callback's contract: `value` points at the op's type or is null for a part
             Some(call) => unsafe { call(self.0.ctx, op, value) },
             None => 1,
         }
     }
 }
 
-// ---- the C ABI (`EECalamity.cpp`) ----------------------------------------------------------------------------------
-// SAFETY (every function below): the caller passes valid, aligned pointers; the record is copied in and out.
-
-/// [`reset`] of `*fields`.
-///
-/// # Safety
-/// `fields` valid for reads and writes.
-pub unsafe fn ee_calamity_record_reset(fields: *mut EeCalamityFields) {
-    // SAFETY: the caller's contract
-    unsafe {
-        let mut f = *fields;
-        reset(&mut f);
-        *fields = f;
-    }
+/// [`load`] over `io`; the first error.
+pub fn load_ffi(fields: &mut EeCalamityFields, io: EeCalamityIoFfi) -> i32 {
+    load(&mut FfiIo(io), fields)
 }
 
-/// [`checksum`].
-///
-/// # Safety
-/// `fields` valid for reads.
-pub unsafe fn ee_calamity_record_checksum(
-    fields: *const EeCalamityFields,
-    target_x: f32,
-    target_y: f32,
-    target_z: f32,
-    tile_x: u32,
-    tile_y: u32,
-) -> i32 {
-    // SAFETY: the caller's contract
-    let f = unsafe { *fields };
-    checksum(&f, [target_x, target_y, target_z], [tile_x, tile_y])
-}
-
-/// [`load`] into `*fields` over `io`; the first error.
-///
-/// # Safety
-/// `fields` valid for reads and writes; `io`'s callback valid, not touching `*fields`.
-pub unsafe fn ee_calamity_record_load(fields: *mut EeCalamityFields, io: EeCalamityIoFfi) -> i32 {
-    // SAFETY: the caller's contract
-    unsafe {
-        let mut f = *fields;
-        let result = load(&mut FfiIo(io), &mut f);
-        *fields = f;
-        result
-    }
-}
-
-/// [`save`] of `*fields` over `io`; the first error.
-///
-/// # Safety
-/// `fields` valid for reads; `io`'s callback valid.
-pub unsafe fn ee_calamity_record_save(fields: *const EeCalamityFields, io: EeCalamityIoFfi) -> i32 {
-    // SAFETY: the caller's contract
-    let f = unsafe { *fields };
-    save(&mut FfiIo(io), &f)
+/// [`save`] over `io`; the first error.
+pub fn save_ffi(fields: &EeCalamityFields, io: EeCalamityIoFfi) -> i32 {
+    save(&mut FfiIo(io), fields)
 }
 
 #[cfg(test)]

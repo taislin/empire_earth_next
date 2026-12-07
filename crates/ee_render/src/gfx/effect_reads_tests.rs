@@ -10,7 +10,7 @@ use std::sync::Once;
 
 use super::*;
 use crate::gfx::effect_state::EeGfxEffectRecord;
-use crate::gfx::golden_fill_replay::{ptr, register_layout, FClass, FCommand, FPlayer, FStats};
+use crate::gfx::golden_fill_replay::{FClass, FCommand, FPlayer, FStats};
 use ee_data::media::EeDataMediaUse;
 use ee_sim::world::unit::Unit;
 use ee_sim::world::unit_fields::EeUnitsComplexUnitFields;
@@ -74,7 +74,6 @@ pub(crate) struct FGeffect {
 }
 
 pub(crate) fn register() {
-    register_layout();
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         set_test_layout(EeGfxObjectLayout {
@@ -123,7 +122,7 @@ thread_local! {
     static GRAPHIC: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-extern "C" fn unit_graphic(_context: *mut c_void, _unit: u64) -> u64 {
+fn unit_graphic(_context: *mut c_void, _unit: u64) -> u64 {
     GRAPHIC.with(|g| g.get())
 }
 
@@ -170,7 +169,7 @@ fn world(kind: i32) -> World {
     let mut class = FClass::new();
     class.fields.mTileSize = 2;
     class.fields.mIsLandBuildingClass = true;
-    let mut stats = FStats::new(std::ptr::null_mut());
+    let mut stats = FStats::new(None);
     stats.fields.mScale = 1.5;
     stats.fields.mMaxHitPoints = 80;
     let mut player = Box::new(FPlayer::default());
@@ -186,7 +185,7 @@ fn world(kind: i32) -> World {
     graphic.textures[1] = 0x7100;
     graphic.models[2] = 0x7200;
     graphic.model = 0x7300;
-    stats.links.mModel = ptr(addr(&*graphic));
+    stats.links.mModel = ee_sim::world::unit_class_fields::GraphicObjectHandle::from_raw(addr(&*graphic));
     let turrets = vec![
         Box::new(FTurret { model: 0x8100, ..Default::default() }),
         Box::new(FTurret { model: 0x8200, ..Default::default() }),
@@ -203,12 +202,23 @@ fn world(kind: i32) -> World {
     effect.fields.mDuration = 1500;
     effect.object = addr(&*effect_object);
     let mut sim_world = ee_sim::World::new();
+    let class_id = ee_sim::ids::ClassId::new(500);
+    let player_id = ee_sim::ids::PlayerId::new(3).unwrap();
+    let mut sim_player = Box::new(ee_sim::world::Player::new());
+    sim_player.rts.mPlayerID = 3;
+    ee_sim::world::game_hooks::with_world_mut(|w| {
+        w.set_player(player_id, sim_player);
+        let mut c = FClass::new();
+        c.fields.mTileSize = 2;
+        c.fields.mIsLandBuildingClass = true;
+        w.unit_classes_mut().insert(class_id, c);
+    });
     let mut u0 = Box::new(Unit::new(true));
     let mut u1 = Box::new(Unit::new(false));
     for u in [&mut u0, &mut u1] {
-        u.unit.mUnitClass = ptr(addr(&*class));
-        u.unit.mStats = ptr(addr(&*stats));
-        u.rts.mPlayer = ptr(addr(&*player));
+        u.unit.mUnitClass = Some(class_id);
+        u.unit.mStats = ee_sim::ids::StatsHandle::from_raw(addr(&*stats));
+        u.rts.mPlayer = Some(player_id);
         u.unit.mHitPoints = 40;
         u.rts.mObjectKind.mValue = 1;
     }
@@ -217,11 +227,11 @@ fn world(kind: i32) -> World {
     u0.physical_model.scale = 0.5;
     u0.physical_model.frame = 7;
     u0.complex.mAnimation = 2;
-    u0.complex.mCommand = ptr(addr(&*command));
+    u0.complex.mCommand = ee_sim::ids::ActionHandle::from_raw(addr(&*command));
     u1.rts.mTileX = 4;
     u1.rts.mTileY = 6;
     let (id0, h0) = sim_world.units_mut().insert(u0, true);
-    sim_world.units_mut().get_mut(id0).unwrap().unit.mComplexUnit = ptr(h0 as usize);
+    sim_world.units_mut().get_mut(id0).unwrap().unit.mComplexUnit = Some(id0);
     let (_, h1) = sim_world.units_mut().insert(u1, true);
     let unit_handles = vec![h0, h1];
     GRAPHIC.with(|g| g.set(addr(&*graphic) as u64));

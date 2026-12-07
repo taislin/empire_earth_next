@@ -67,7 +67,7 @@ pub fn narrow(a: &[u32], wchar_size: u32) -> Vec<u8> {
 
 /// `CompareNoCase(const char*, offset)`: the text from `offset` against narrow text (to its NUL) as `widen` gives
 /// it: 1 when the narrow text ends first, the first difference, else 0 when both end, -1.
-pub fn compare_no_case_narrow(a: &[u32], offset: i32, narrow: &[u32], ct: &impl ChatCtype) -> i32 {
+pub(crate) fn compare_no_case_narrow(a: &[u32], offset: i32, narrow: &[u32], ct: &impl ChatCtype) -> i32 {
     let count = a.len() as i64 - i64::from(offset);
     let mut i = 0usize;
     while (i as i64) < count {
@@ -90,7 +90,7 @@ pub fn compare_no_case_narrow(a: &[u32], offset: i32, narrow: &[u32], ct: &impl 
 
 /// `compare(const char*, offset)`: as `compare_no_case_narrow` without the case map, except that the end answers 0
 /// only when the narrow text continues with '0' (the original's bug), else -1.
-pub fn compare_narrow(a: &[u32], offset: i32, narrow: &[u32]) -> i32 {
+pub(crate) fn compare_narrow(a: &[u32], offset: i32, narrow: &[u32]) -> i32 {
     let count = a.len() as i64 - i64::from(offset);
     let mut i = 0usize;
     while (i as i64) < count {
@@ -139,7 +139,7 @@ pub fn to_int(a: &[u32], offset: u16, ct: &impl ChatCtype) -> i32 {
 }
 
 /// `find(int, start)`: the first `ch` at or after `start`, or -1.
-pub fn find_char(a: &[u32], ch: i32, start: i32) -> i32 {
+pub(crate) fn find_char(a: &[u32], ch: i32, start: i32) -> i32 {
     let mut i = i64::from(start);
     while i < a.len() as i64 {
         if at(a, i) as i32 == ch {
@@ -179,7 +179,7 @@ pub fn find_no_case(a: &[u32], needle: &[u32], start: i32, ct: &impl ChatCtype) 
 }
 
 /// `rFind(int, start)`: the last `ch` at or before `start` (-1: from the end), or -1.
-pub fn rfind_char(a: &[u32], ch: i32, start: i32) -> i32 {
+pub(crate) fn rfind_char(a: &[u32], ch: i32, start: i32) -> i32 {
     let mut i = if start == -1 { a.len() as i64 - 1 } else { i64::from(start) };
     while i >= 0 {
         if at(a, i) as i32 == ch {
@@ -191,7 +191,7 @@ pub fn rfind_char(a: &[u32], ch: i32, start: i32) -> i32 {
 }
 
 /// `findOneOf`: the first position of any of `set`'s units at or after `start`, or -1.
-pub fn find_one_of(a: &[u32], set: &[u32], start: i32) -> i32 {
+pub(crate) fn find_one_of(a: &[u32], set: &[u32], start: i32) -> i32 {
     set.iter().map(|&c| find_char(a, c as i32, start)).filter(|&f| f != -1).min().unwrap_or(-1)
 }
 
@@ -206,7 +206,7 @@ pub fn rfind(a: &[u32], needle: &[u32], start: i32) -> i32 {
 }
 
 /// `toUpper` / `toLowerCase`: units below 256 through the CRT's `toupper` / `tolower`.
-pub fn change_case(a: &mut [u32], upper: bool, ct: &impl ChatCtype) {
+pub(crate) fn change_case(a: &mut [u32], upper: bool, ct: &impl ChatCtype) {
     for c in a.iter_mut().filter(|c| **c < 256) {
         *c = if upper { ct.toupper(*c) } else { ct.tolower(*c) };
     }
@@ -242,7 +242,7 @@ pub enum EeWonGuiStringOp {
 ///
 /// # Safety
 /// `a` holds `a_length` units of `wchar_size` bytes; `narrow` is NUL-terminated.
-pub unsafe fn ee_won_guistring_compare_narrow(
+pub(crate) unsafe fn ee_won_guistring_compare_narrow(
     a: *const c_void,
     a_length: u16,
     offset: i32,

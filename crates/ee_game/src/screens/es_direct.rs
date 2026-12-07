@@ -605,7 +605,7 @@ fn chat_log_line(t: crate::screens::game_cpp::EeScreensShimText) {
     let entry = crate::screens::chat_log_ffi::ee_screens_chat_entry_new(
         head,
         c" > ".as_ptr(),
-        text.as_ptr() as *const core::ffi::c_char,
+        text.as_ptr().cast::<core::ffi::c_char>(),
     );
     ui_post(0x418, entry as usize, 0);
 }
@@ -790,7 +790,7 @@ pub fn cem_file_byte() -> u32 {
 // ---- the chat log's colour (`EEScratch<GEColor>(kScratchChatLogColour)`, made white as GEColor() makes it)
 
 /// `EEScratchMake<GEColor>`: `GEColor()`, white.
-unsafe extern "C" fn make_colour(at: *mut c_void) {
+unsafe fn make_colour(at: *mut c_void) {
     // SAFETY: the slot's fresh memory, sized and aligned for three floats
     unsafe { *(at as *mut [f32; 3]) = [1.0; 3] };
 }
@@ -850,8 +850,7 @@ pub fn formation_set_b5c(formation: usize) {
 
 /// `formation->Dereference()`.
 pub fn formation_dereference(formation: usize) {
-    // SAFETY: the formation the caller made
-    unsafe { ee_sim::formations::units::formation_dereference(formation as u64) };
+    ee_sim::formations::units::formation_dereference(formation as u64);
 }
 
 /// `gWorld.GetCurrentPlayer()->GetSelectedGroup()->GetFormation()->GetType()`.
@@ -1039,7 +1038,7 @@ pub fn tt_output_devices() -> u32 {
         // SAFETY: the slot holds 16 names of 128 bytes
         unsafe {
             let slot = &mut *out.add(n as usize);
-            core::ptr::copy_nonoverlapping(bytes.as_ptr() as *const core::ffi::c_char, slot.as_mut_ptr(), len);
+            core::ptr::copy_nonoverlapping(bytes.as_ptr().cast::<core::ffi::c_char>(), slot.as_mut_ptr(), len);
             slot[len] = 0;
         }
         n += 1;
@@ -1088,7 +1087,7 @@ fn assign_ustring_from_shim(s: *mut ee_base::ustring::EeUString, text: EeScreens
     let text = str_direct::shim_c_text(text);
     // SAFETY: a live record; the temporary is this call's own
     unsafe {
-        let temp = ee_base::ustring::ee_ustring_new_text(text.as_ptr() as *const core::ffi::c_char);
+        let temp = ee_base::ustring::ee_ustring_new_text(text.as_ptr().cast::<core::ffi::c_char>());
         ee_base::ustring::ee_ustring_assign(s, temp);
         ee_base::ustring::ee_ustring_delete(temp);
     }
@@ -1111,7 +1110,7 @@ pub fn tp_rasterizer_setting(text: EeScreensShimText) {
     unsafe {
         ee_base::ustring::ee_ustring_assign_text(
             settings_ustring(gobj::SET_RASTERIZER_NAME),
-            text.as_ptr() as *const core::ffi::c_char,
+            text.as_ptr().cast::<core::ffi::c_char>(),
         )
     }
 }
@@ -1158,19 +1157,15 @@ pub fn rc_save_post() {
 
 /// `ee_units_selection(gWorld.GetCurrentPlayer(), 0, NULL, 0, NULL, 0, true, false)` (UpdateSelection).
 pub fn sc_hk_update_selection() {
-    // SAFETY: the live current player
-    unsafe {
-        ee_sim::units::group_host::ee_units_selection(
-            current_player() as *mut c_void,
-            0,
-            core::ptr::null_mut(),
-            0,
-            core::ptr::null(),
-            0,
-            true,
-            false,
-        )
-    };
+    ee_sim::units::group_host::ee_units_selection(
+        current_player() as *mut c_void,
+        0,
+        core::ptr::null_mut(),
+        0,
+        &[],
+        true,
+        false,
+    );
 }
 
 /// `EEShimOut(out, UWideString(GOPT(options)->mMapType))` (the copy's text is the string's).
@@ -1199,7 +1194,7 @@ use crate::gamecpp::utilities::{display_list, DisplayMode};
 
 /// `EEShimOut(out, text)` of bytes.
 fn shim_out(o: EeScreensShimOut, text: &[u8]) {
-    str_direct::out_bytes(o, text.as_ptr() as *const core::ffi::c_char, text.len());
+    str_direct::out_bytes(o, text.as_ptr().cast::<core::ffi::c_char>(), text.len());
 }
 
 /// The display list's rasterizer count (`gDisplayRasterizers.size()`).
@@ -1404,7 +1399,7 @@ struct WonInfo {
 }
 
 /// `EEWonNetGameInfo()`: zero numbers, three empty texts.
-unsafe extern "C" fn make_won_info(at: *mut c_void) {
+unsafe fn make_won_info(at: *mut c_void) {
     let texts =
         [ee_base::ustring::ee_uwstring_new(), ee_base::ustring::ee_uwstring_new(), ee_base::ustring::ee_uwstring_new()];
     // SAFETY: the slot's fresh memory, sized and aligned for the info
@@ -1639,13 +1634,15 @@ pub fn gt_player(index: u32) -> usize {
 /// `EEShimOut(out, UWideString(player->GetName()))`.
 pub fn gt_player_name_of(player: usize, out: EeScreensShimOut) {
     // SAFETY: a live player's names record
-    str_direct::out_wide(out, unsafe { (*ee_sim::units::player_objects::names_of(player as u64)).mName.rec });
+    str_direct::out_wide(out, unsafe { (*ee_sim::units::player_objects::names_of(player as u64)).mName.as_ptr() });
 }
 
 /// `EEShimOut(out, UWideString(player->mCivilization.mName))`.
 pub fn gt_player_civilization(player: usize, out: EeScreensShimOut) {
     // SAFETY: a live player's civilization record
-    str_direct::out_wide(out, unsafe { (*ee_sim::units::player_objects::civilization_of(player as u64)).mName.rec });
+    str_direct::out_wide(out, unsafe {
+        (*ee_sim::units::player_objects::civilization_of(player as u64)).mName.as_ptr()
+    });
 }
 
 /// `gWorld.GetPlayer(index)->IsHuman()`.
@@ -1709,8 +1706,8 @@ pub fn cl_read_string(file: usize) -> i32 {
 
 /// `EEScratch<GEColor>(kScratchChatLogColour).Load(file)`.
 pub fn cl_read_colour(file: usize) -> i32 {
-    // SAFETY: the slot's three floats; the live file
-    unsafe { ee_render::geval::values::ee_ge_color_load(colour(), file as *mut c_void) as i32 }
+    // SAFETY: the slot's three floats
+    ee_render::geval::values::ee_ge_color_load(unsafe { &mut *colour() }, file as *mut c_void)
 }
 
 /// `file.Write(value)` (an `unsigned long`, written as its 32 bits).
@@ -1719,7 +1716,7 @@ pub fn cl_write_ulong(file: usize, value: u32) -> i32 {
     unsafe {
         ee_base::fs::cppfile::file_write(
             file as *mut c_void,
-            &value as *const u32 as *const u8,
+            core::ptr::from_ref(&value) as *const u8,
             4,
             core::ptr::null_mut(),
         )
@@ -1731,7 +1728,7 @@ pub fn cl_write_string(file: usize, text: EeScreensShimText) -> i32 {
     let t = str_direct::shim_c_text(text);
     // SAFETY: a NUL-terminated text; the temporary is this call's own; the live file
     unsafe {
-        let w = ee_base::ustring::ee_uwstring_new_text(t.as_ptr() as *const core::ffi::c_char);
+        let w = ee_base::ustring::ee_uwstring_new_text(t.as_ptr().cast::<core::ffi::c_char>());
         let r = ee_base::ustring::ee_uwstring_save_file(w, file as *mut c_void);
         ee_base::ustring::ee_uwstring_delete(w);
         r as i32
@@ -1740,8 +1737,8 @@ pub fn cl_write_string(file: usize, text: EeScreensShimText) -> i32 {
 
 /// `EEScratch<GEColor>(kScratchChatLogColour).Save(file)`.
 pub fn cl_write_colour(file: usize) -> i32 {
-    // SAFETY: the slot's three floats; the live file
-    unsafe { ee_render::geval::values::ee_ge_color_save(colour(), file as *mut c_void) as i32 }
+    // SAFETY: the slot's three floats
+    ee_render::geval::values::ee_ge_color_save(unsafe { &*colour() }, file as *mut c_void)
 }
 
 // ---- the screens' game messages (LLE/UI round 11: `new EEMRecord(kind, {values})` made in Rust, gamecpp
@@ -1768,7 +1765,7 @@ fn send_guaranteed(kind: M, values: &[V]) {
 /// `values` with the text `text` (a `UWideString` temporary alive for the record's making) at the end.
 fn with_text<R>(bytes: &[u8], f: impl FnOnce(V) -> R) -> R {
     let mut w = crate::screens::hud_direct::CppWide::from_bytes(bytes);
-    let r = f(V::string(&w as *const _ as crate::gamecpp::P));
+    let r = f(V::string(core::ptr::from_ref(&w) as crate::gamecpp::P));
     // SAFETY: made here; the record copied it
     unsafe { w.free() };
     r
@@ -1979,13 +1976,24 @@ fn map_type_text(options: usize) -> *const core::ffi::c_char {
 /// `EERMFindGenerator(GOPT(options)->GetMapType(), *line)`.
 pub fn find_generator(options: usize, line: crate::screens::game_cpp::EeScreensShimULongOut) -> i32 {
     // SAFETY: a C string; the out number of the call
-    unsafe { ee_sim::rmap::object::ee_rmap_find_generator(map_type_text(options), line.0) as i32 }
+    let name = unsafe { std::ffi::CStr::from_ptr(map_type_text(options)) }.to_bytes();
+    match ee_sim::rmap::object::find_generator_index(name) {
+        Some(index) => {
+            // SAFETY: the out number of the call
+            unsafe { *line.0 = index };
+            0
+        }
+        None => 3,
+    }
 }
 
 /// `EEShimOut(out, UWideString(EERMGetGeneratorDisplayName(GOPT(options)->GetMapType())))`.
 pub fn le_map_display(options: usize, o: EeScreensShimOut) {
+    let raw = map_type_text(options);
     // SAFETY: a C string
-    str_direct::out_wide_of_text(o, unsafe { ee_sim::rmap::object::ee_rmap_generator_display(map_type_text(options)) });
+    let name = unsafe { std::ffi::CStr::from_ptr(raw) }.to_bytes();
+    let display = ee_sim::rmap::object::generator_display_cstr(name).unwrap_or(raw);
+    str_direct::out_wide_of_text(o, display);
 }
 
 /// `EEShimOut(out, UWideString(EERMGetGeneratorDisplayName(index)))`.
@@ -2168,18 +2176,13 @@ pub fn cem_password(o: EeScreensShimOut) {
 /// `dsu->mComplexUnit != NULL`.
 pub fn sc_dsu_has_complex() -> bool {
     let unit = ptr_slot(S::kScratchDsuUnit);
-    crate::gamecpp::records::with_unit(unit, |u| !u.unit.mComplexUnit.is_null())
+    crate::gamecpp::records::with_unit(unit, |u| u.unit.mComplexUnit.is_some())
 }
 
 /// `dsu->mComplexUnit->mUnitClass`'s links record.
 fn dsu_class() -> &'static ee_sim::world::unit_class_fields::EeUnitsUnitClassLinks {
     let unit = ptr_slot(S::kScratchDsuUnit);
-    let class = crate::gamecpp::records::with_units(|units| {
-        let complex = units.get_by_handle(unit as u64).expect("live dsu unit").unit.mComplexUnit as u64;
-        units.get_by_handle(complex).expect("live dsu complex unit").unit.mUnitClass as usize
-    });
-    // SAFETY: the panel's live unit, its complex unit and that one's class (sc_dsu_has_complex checked)
-    unsafe { &(*(class as *const ee_sim::world::UnitClass)).links }
+    crate::gamecpp::records::uc_links(crate::gamecpp::records::unit_complex_class(unit))
 }
 
 /// `EEScratch<EESoundObject*>(kScratchDebugSound) = sound`.
@@ -2189,20 +2192,20 @@ fn set_debug_sound(sound: *mut c_void) {
 }
 
 pub fn sc_dsu_sound1() {
-    set_debug_sound(dsu_class().mAcknowledgeSounds[0].cast())
+    set_debug_sound(dsu_class().mAcknowledgeSounds[0].as_ptr().cast())
 }
 pub fn sc_dsu_sound2() {
-    set_debug_sound(dsu_class().mAcknowledgeSounds[1].cast())
+    set_debug_sound(dsu_class().mAcknowledgeSounds[1].as_ptr().cast())
 }
 pub fn sc_dsu_sound3() {
-    set_debug_sound(dsu_class().mCreationSound.cast())
+    set_debug_sound(dsu_class().mCreationSound.as_ptr().cast())
 }
 pub fn sc_dsu_sound4() {
-    set_debug_sound(dsu_class().mDeathSound.cast())
+    set_debug_sound(dsu_class().mDeathSound.as_ptr().cast())
 }
 pub fn sc_dsu_sound5() {
-    set_debug_sound(dsu_class().mSelectionSounds[0].cast())
+    set_debug_sound(dsu_class().mSelectionSounds[0].as_ptr().cast())
 }
 pub fn sc_dsu_sound6() {
-    set_debug_sound(dsu_class().mSelectionSounds[1].cast())
+    set_debug_sound(dsu_class().mSelectionSounds[1].as_ptr().cast())
 }

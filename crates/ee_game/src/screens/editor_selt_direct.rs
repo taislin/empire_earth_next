@@ -30,14 +30,11 @@ pub struct EeScreensSeLoadThread {
 /// `ESVERIFY_AT(ok, line)` with the C++ statement's text.
 fn verify(ok: bool, line: u32, expression: &core::ffi::CStr) {
     if !ok {
-        // SAFETY: NUL-terminated strings
-        unsafe {
-            ee_base::error::ee_error_verify(
-                c"C:\\EEX\\Empire Earth\\Scenario Editor\\EEUIFScenarioEditor.cpp".as_ptr(),
-                line,
-                expression.as_ptr(),
-            )
-        };
+        ee_base::error::verify_bytes(
+            b"C:\\EEX\\Empire Earth\\Scenario Editor\\EEUIFScenarioEditor.cpp",
+            line,
+            expression.to_bytes(),
+        );
     }
 }
 

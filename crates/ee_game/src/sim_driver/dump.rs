@@ -174,10 +174,7 @@ pub fn dump_state(path: &str) {
     ));
     // the stepped units and the (de)activation queues, in order (EEPWorldHelper's unit order) (ee_sim app active.rs)
     for (l, name) in ["UPDATE", "ACTIVATE", "DEACTIVATE"].iter().enumerate() {
-        // SAFETY: the counting call, then a buffer of that many ids
-        let n = unsafe { ee_sim::app::active_ffi::ee_app_active_list(l as u32, std::ptr::null_mut(), 0) };
-        let mut ids = vec![0u32; n];
-        unsafe { ee_sim::app::active_ffi::ee_app_active_list(l as u32, ids.as_mut_ptr(), ids.len()) };
+        let ids = ee_sim::app::active_ffi::active_list(l as u32);
         let mut s = format!("{name} {}:", ids.len());
         for id in ids {
             s.push_str(&format!(" {}", lu(h(O::DmActiveUnitId, 0, &[i64::from(id)]))));
@@ -188,7 +185,7 @@ pub fn dump_state(path: &str) {
     dump_players(&mut o);
     // the "ai" parts per player and the computer players' timers (ee_sim next_trace.rs)
     // SAFETY: the simulation thread's dump, the world live
-    o.push(&String::from_utf8_lossy(&unsafe { ee_sim::ai::next_game::trace::out_of_synch_dump() }));
+    o.push(&String::from_utf8_lossy(&ee_sim::ai::next_game::trace::out_of_synch_dump()));
     o.cpp(O::DmPathDump, 0); // the searches in progress, the pending requests, the timers
     let mut u = h(O::DmWorldFirstUnit, 0, &[]) as usize;
     while u != 0 {
@@ -286,7 +283,7 @@ fn dump_players(o: &mut Out) {
             continue;
         }
         let mut s = format!("PLAYERUNITS {i}:");
-        let mut u = gc::pobj(p).mFirstUnit as usize;
+        let mut u = gc::pobj(p).mFirstUnit.raw();
         while u != 0 {
             s.push_str(&format!(" {}", lu(gc::h(gc::O::RoUnitId, u, &[]))));
             u = crate::gamecpp::records::unit_next(u);
@@ -298,14 +295,12 @@ fn dump_players(o: &mut Out) {
 
 /// The unit's Rust record (`static_cast<EeUnitsUnitFields*>`).
 pub(super) fn unit_fields(u: usize) -> *const EeUnitsUnitFields {
-    // SAFETY: a live unit of the world (the record's address only)
-    unsafe { gc::records::un_fields(u) }
+    gc::records::un_fields(u)
 }
 
 /// The complex unit's Rust record (`static_cast<EeUnitsComplexUnitFields*>`).
 pub(super) fn cx_fields(c: usize) -> *const EeUnitsComplexUnitFields {
-    // SAFETY: as unit_fields
-    unsafe { gc::records::cx_fields(c) }
+    gc::records::cx_fields(c)
 }
 
 /// A player's saved numbers (`static_cast<EeUnitsPlayerSaved*>`).
@@ -320,7 +315,7 @@ const RESOURCE_FOOD: usize = 2;
 /// `(long)unit->mUnitClass->mUnitType`
 pub(super) fn unit_type_raw(u: usize) -> i64 {
     // SAFETY: a live unit of the world and its class
-    unsafe { (*gc::records::uc_fields((*unit_fields(u)).mUnitClass as usize)).mUnitType as i64 }
+    unsafe { (*gc::records::uc_fields(gc::records::unit_class(u))).mUnitType as i64 }
 }
 
 /// `(unsigned)goal->mKind`
@@ -350,7 +345,7 @@ fn dump_unit(o: &mut Out, u: usize) {
     );
     let c = gc::h(gc::O::FxDynComplex, u, &[]) as usize;
     // SAFETY (the unit records here): the live unit's (complex unit's) Rust record, read under the world lock
-    let x = if c != 0 { (unsafe { (*unit_fields(c)).mComplexUnit }) as usize } else { 0 };
+    let x = crate::gamecpp::records::complex_of(c);
     if x == 0 {
         s.push_str("\n  rawu "); // a simple unit's bytes (layout.json "EEUnit")
         s.push_str(&raw(u, h(O::DmUnitSize, 0, &[]) as usize));
@@ -364,7 +359,7 @@ fn dump_unit(o: &mut Out, u: usize) {
         " upd={} cmd={} grp={} loc={},{},{} h={} c1={} c2={} wp={} pathdone={} arrived={} vel={} blocked={}",
         lu(unsafe { (*r).mTimesUpdated } as i64),
         ld(h(O::DmCxCommand, x, &[])),
-        i64::from(!unsafe { (*r).mActiveGroup }.is_null()),
+        i64::from(unsafe { (*r).mActiveGroup }.is_some()),
         f(O::DmCxLocX, x, &[]),
         f(O::DmCxLocY, x, &[]),
         f(O::DmCxLocZ, x, &[]),
@@ -375,7 +370,7 @@ fn dump_unit(o: &mut Out, u: usize) {
         i64::from(unsafe { (*r).mIsPathDone }),
         i64::from(unsafe { (*r).mHasArrived }),
         hexf(f64::from(crate::gamecpp::records::cx(x).mVelocity)),
-        unit_id(unsafe { (*r).mBlockingUnit } as usize)
+        unit_id(crate::gamecpp::records::unit_handle_opt(unsafe { (*r).mBlockingUnit }))
     ));
     s.push_str(&format!(
         " anim={}/{}/{}/{} reload={}",
@@ -412,11 +407,20 @@ fn dump_unit(o: &mut Out, u: usize) {
     }
     let ae = h(O::DmCxAeCount, x, &[]);
     let affecting = h(O::DmCxAffectingCount, x, &[]);
+    let (attacker_h, owner_h, holder_h) = crate::gamecpp::records::with_units(|units| {
+        units.get_by_handle(x as u64).map_or((0, 0, 0), |u| {
+            (
+                units.handle_of_opt(u.complex.mLastAttacker) as usize,
+                units.handle_of_opt(u.complex.mOwner) as usize,
+                units.handle_of_opt(u.complex.mHolder) as usize,
+            )
+        })
+    });
     s.push_str(&format!(
         " attacker={} owner={} holder={} ae={}/{}",
-        unit_id(unsafe { (*r).mLastAttacker } as usize),
-        unit_id(unsafe { (*r).mOwner } as usize),
-        unit_id(unsafe { (*r).mHolder } as usize),
+        unit_id(attacker_h),
+        unit_id(owner_h),
+        unit_id(holder_h),
         ae as u64,
         affecting as u64
     ));
@@ -447,10 +451,7 @@ fn dump_calamities(o: &mut Out) {
     if manager == 0 {
         return;
     }
-    let list = {
-        use ee_sim::world::unit_arrays::RawArray;
-        gc::calamity_objects::mgr(manager).mCalamities.as_slice().to_vec()
-    };
+    let list = gc::calamity_objects::mgr(manager).mCalamities.clone();
     for (i, k) in list.into_iter().enumerate() {
         let k = k as usize;
         if k == 0 {
@@ -501,12 +502,8 @@ fn dump_regions(o: &mut Out) {
     if table.is_null() {
         return;
     }
-    // SAFETY: the map's live region table, under the world's lock: the counting call, then a buffer of that size
-    let n = unsafe { ee_sim::combat::regions::ee_combat_regions_order(table, std::ptr::null_mut(), 0) };
-    let mut order = vec![0u32; n];
-    if n != 0 {
-        unsafe { ee_sim::combat::regions::ee_combat_regions_order(table, order.as_mut_ptr(), order.len()) };
-    }
+    // SAFETY: the map's live region table, under the world's lock
+    let order = ee_sim::combat::regions::regions_order(unsafe { table.as_ref() });
     let mut k = 1;
     while k < order.len() {
         let count = order[k + 1] as usize;

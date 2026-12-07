@@ -48,7 +48,6 @@ const MESSAGE_SPACING: f32 = 5.0;
 
 /// `EEUICChatLine`'s members (its protected base): the C++ objects it owns by address (the timer a `TMPoll*`,
 /// the texts `GEText*`s, made and deleted by the class's constructor and destructor; the UI cluster lane, round 1).
-#[repr(C)]
 #[allow(non_snake_case)]
 #[derive(Debug)]
 pub struct EeScreensChatLineFields {

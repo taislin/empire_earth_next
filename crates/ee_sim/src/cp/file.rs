@@ -19,17 +19,27 @@ pub const OK: i32 = 0;
 /// `kErrorFailed`.
 pub const FAILED: i32 = 9;
 
-/// The file: the host's context and callback (`index` 0 for the primitives).
-pub struct SaveFile {
-    ctx: *mut c_void,
-    host: EeUnitsPlayerSaveFn,
+type SaveHostFn<'a> = Box<dyn FnMut(i32, u32, &mut EeUnitsPlayerSaveIo) -> i32 + 'a>;
+
+enum Host<'a> {
+    Raw(*mut c_void, EeUnitsPlayerSaveFn),
+    Fn(SaveHostFn<'a>),
 }
 
-impl SaveFile {
+/// The file: the host's context and callback (`index` 0 for the primitives).
+pub struct SaveFile<'a> {
+    host: Host<'a>,
+}
+
+impl<'a> SaveFile<'a> {
     /// # Safety
     /// `host` must accept `ctx` with the primitives' operations for as long as the value lives.
-    pub unsafe fn new(ctx: *mut c_void, host: EeUnitsPlayerSaveFn) -> SaveFile {
-        SaveFile { ctx, host }
+    pub fn new(ctx: *mut c_void, host: EeUnitsPlayerSaveFn) -> SaveFile<'static> {
+        SaveFile { host: Host::Raw(ctx, host) }
+    }
+
+    pub fn from_fn(f: impl FnMut(i32, u32, &mut EeUnitsPlayerSaveIo) -> i32 + 'a) -> SaveFile<'a> {
+        SaveFile { host: Host::Fn(Box::new(f)) }
     }
 
     pub fn call(&mut self, op: i32, io: &mut EeUnitsPlayerSaveIo) -> i32 {
@@ -38,8 +48,11 @@ impl SaveFile {
 
     /// The host's operation `op` with an index (the caller's parts beyond the primitives).
     pub fn call_at(&mut self, op: i32, index: u32, io: &mut EeUnitsPlayerSaveIo) -> i32 {
-        // SAFETY: the contract of `new`
-        unsafe { (self.host)(self.ctx, op, index, io) }
+        match &mut self.host {
+            // SAFETY: the contract of `new`
+            Host::Raw(ctx, host) => unsafe { host(*ctx, op, index, io) },
+            Host::Fn(f) => f(op, index, io),
+        }
     }
 
     /// `Read(unsigned long&)` into `old` (4 bytes).
@@ -132,13 +145,8 @@ pub mod test_file {
         }
     }
 
-    /// The host over a [`Bytes`] (the context).
-    ///
-    /// # Safety
-    /// `ctx` is a live [`Bytes`], `io` a live value.
-    pub unsafe extern "C" fn host(ctx: *mut c_void, op: i32, _index: u32, io: *mut EeUnitsPlayerSaveIo) -> i32 {
-        // SAFETY: the tests pass a live Bytes and io
-        let (f, io) = unsafe { (&mut *ctx.cast::<Bytes>(), &mut *io) };
+    /// Applies one primitive operation on a [`Bytes`] buffer.
+    pub fn call(f: &mut Bytes, op: i32, io: &mut EeUnitsPlayerSaveIo) -> i32 {
         match op {
             EE_UNITS_PLAYER_SAVE_READ_ULONG | EE_UNITS_PLAYER_SAVE_READ_LONG => match f.take(4) {
                 Some(s) => {
@@ -189,8 +197,7 @@ pub mod test_file {
         }
     }
 
-    pub fn file(b: &mut Bytes) -> SaveFile {
-        // SAFETY: b outlives the returned file in every test
-        unsafe { SaveFile::new(std::ptr::from_mut(b).cast(), host) }
+    pub fn file(b: &mut Bytes) -> SaveFile<'_> {
+        SaveFile::from_fn(move |op, _index, io| call(b, op, io))
     }
 }

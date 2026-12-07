@@ -130,6 +130,8 @@ pub trait UuWorld: UuHost {
     /// the complex units of unit region (x, y) (`EEUnitRegion(gWorld.mMap->mUnitRegions, x, y)`, its entries in
     /// order; NULL entries as 0)
     fn region_units(&mut self, x: i32, y: i32) -> Vec<u64>;
+    /// clears `mResourceAmount` on `unit` when non-zero
+    fn clear_resource_amount(&mut self, _unit: u64) {}
 }
 
 fn view<H: UuHost + ?Sized>(h: &mut H, obj: u64) -> UuView {
@@ -1166,11 +1168,5 @@ pub fn deposit_load<H: UuWorld + ?Sized>(h: &mut H, unit: u64, container: u64) {
     if series != 0 {
         h.statistic(container, series, amount);
     }
-    // SAFETY: the unit's own record (the C++'s `if (mResourceAmount != 0) mResourceAmount = 0`)
-    unsafe {
-        let amount = std::ptr::addr_of!((*u.unit).mResourceAmount) as *mut _;
-        if *amount != 0 {
-            *amount = 0;
-        }
-    }
+    h.clear_resource_amount(unit);
 }

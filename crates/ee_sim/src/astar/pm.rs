@@ -231,7 +231,6 @@ pub struct Pending {
 }
 
 /// A queued search as the capture and the dumps see it.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EePathQueued {
     /// 0 `mPaths`, 1 `mAutoPaths`
@@ -1228,7 +1227,6 @@ impl RunningState {
 pub const EE_PATH_ERROR_BEYOND_END: i32 = 0xa;
 
 /// A path request as the saved game holds it (save 0.277, `EESaveAutoPathRequest`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EePathRequestRecord {
     pub from: [i32; 2],
@@ -1281,7 +1279,6 @@ impl RequestRecord {
 }
 
 /// A tile search's machine and goal as the saved game holds them (save 0.276; the C++ fills and applies it).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EePathSavedMachine {
     pub tile: [i32; 2],
@@ -1408,7 +1405,6 @@ pub const EE_PATH_MODIFIER_STORM_RAIN: i32 = 9;
 pub const EE_PATH_MODIFIER_STORM_SNOW: i32 = 10;
 
 /// A graph search's machine, goal and modifier as the saved game holds them (save 0.278).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EePathSavedGraph {
     /// `mTile`'s x, y, `mType`, `mRevs`, `mNumRuns`, `mSteps`, `mSector`, `mNodeCount`, `mCount`
@@ -1856,9 +1852,8 @@ pub type EePathHostFn = unsafe extern "C" fn(*mut c_void, i32, *mut EePathIo) ->
 struct FnHost {
     ctx: *mut c_void,
     f: EePathHostFn,
-    /// the manager's bounded machine (`EePathManager::bounded`): a raw pointer, read afresh on each operation,
-    /// since the manager's calls nest (a host call may enter the manager again)
-    bounded: *mut *mut crate::astar::path_search::PathSearch,
+    /// the manager's bounded machine handle (`EePathManager::bounded`), shared across nested host calls
+    bounded: &'static std::sync::atomic::AtomicU64,
 }
 
 impl PathHost for FnHost {
@@ -1871,8 +1866,7 @@ impl PathHost for FnHost {
             crate::astar::pm_host::answer(op, io, &mut cpp).unwrap_or_else(|| cpp(op, io))
         };
         // the searches' operations are the Rust searches'; the rest is the C++ host's
-        // SAFETY: `bounded` points into the live manager (its calls nest, never overlap on it)
-        if let Some(r) = crate::astar::path_search::intercept(unsafe { &mut *self.bounded }, op, io, &mut raw) {
+        if let Some(r) = crate::astar::path_search::intercept(self.bounded, op, io, &mut raw) {
             return r;
         }
         if let Some(r) = crate::astar::graph_search::intercept(op, io, &mut raw) {
@@ -1887,8 +1881,8 @@ pub struct EePathManager {
     m: PathManager,
     ctx: *mut c_void,
     f: EePathHostFn,
-    /// the bounded machine (`mBoundedMachine`; null for none): a Rust search (path_search.rs)
-    bounded: *mut crate::astar::path_search::PathSearch,
+    /// the bounded machine handle (`mBoundedMachine`; 0 for none): a Rust search (path_search.rs)
+    bounded: std::sync::atomic::AtomicU64,
 }
 
 /// The game's manager (null before `gPathManager` is constructed); made once, never freed.
@@ -1897,7 +1891,12 @@ static GLOBAL: AtomicPtr<EePathManager> = AtomicPtr::new(std::ptr::null_mut());
 /// Makes the game's manager over the host (`f` called with `ctx`): the first one made is the one every call
 /// reaches. Returns it for `gPathManager.mRust`.
 pub fn install(f: EePathHostFn, ctx: *mut c_void) -> *mut EePathManager {
-    let p = Box::into_raw(Box::new(EePathManager { m: PathManager::default(), ctx, f, bounded: std::ptr::null_mut() }));
+    let p = Box::into_raw(Box::new(EePathManager {
+        m: PathManager::default(),
+        ctx,
+        f,
+        bounded: std::sync::atomic::AtomicU64::new(0),
+    }));
     let _ = GLOBAL.compare_exchange(std::ptr::null_mut(), p, Ordering::AcqRel, Ordering::Acquire);
     p
 }
@@ -1913,20 +1912,20 @@ pub(crate) fn with_manager<R>(body: impl FnOnce(&mut PathManager, &mut dyn PathH
         return None;
     }
     // SAFETY: the leaked box `install` made, never freed; the calls nest on the simulation thread
-    let (m, ctx, f, bounded) = unsafe { (&mut (*p).m, (*p).ctx, (*p).f, &raw mut (*p).bounded) };
+    let (m, ctx, f, bounded) = unsafe { (&mut (*p).m, (*p).ctx, (*p).f, &(*p).bounded) };
     let mut host = FnHost { ctx, f, bounded };
     Some(body(m, &mut host))
 }
 
-/// The game's manager's bounded machine (null for none).
+/// The game's manager's bounded machine handle (0 for none).
 #[cfg(not(test))]
-fn bounded() -> *const c_void {
+fn bounded() -> u64 {
     let p = GLOBAL.load(Ordering::Acquire);
     if p.is_null() {
-        return std::ptr::null();
+        return 0;
     }
     // SAFETY: as `with_manager`
-    unsafe { core::ptr::with_exposed_provenance((*p).bounded as usize) }
+    unsafe { (*p).bounded.load(Ordering::Relaxed) }
 }
 
 /// One of the manager's calls with its inputs (the C++ `EEPathManager` entry points): tiles as `(x, y)`, units,
@@ -2142,7 +2141,7 @@ pub unsafe fn dump_file(dump: PathDump, file: *mut c_void) {
     let s = dump_text(dump);
     if !s.is_empty() {
         // SAFETY: the caller's open stream
-        unsafe { libc::fwrite(s.as_ptr().cast(), 1, s.len(), file.cast()) };
+        libc::fwrite(s.as_ptr().cast(), 1, s.len(), file.cast());
     }
 }
 
@@ -2161,17 +2160,16 @@ fn dump_text(dump: PathDump) -> String {
     .unwrap_or_default()
 }
 
-/// `DumpSim`'s last line: the bounded machine (null for none) and its storage's digest.
+/// `DumpSim`'s last line: the bounded machine (0 for none) and its storage's digest.
 #[cfg(not(test))]
-fn dump_bounded(bounded: *const c_void) -> String {
-    let i = if bounded.is_null() {
+fn dump_bounded(bounded: u64) -> String {
+    let i = if bounded == 0 {
         crate::astar::path_search::EeAStarPathSearchInfo { storage_hash: 2_166_136_261, ..Default::default() }
     } else {
         crate::astar::path_search::path_search_info(bounded, true)
     };
-    let mut s =
-        format!("BOUNDED {} bytes={} hash={:08x}", i32::from(!bounded.is_null()), i.storage_len, i.storage_hash);
-    if !bounded.is_null() {
+    let mut s = format!("BOUNDED {} bytes={} hash={:08x}", i32::from(bounded != 0), i.storage_len, i.storage_hash);
+    if bounded != 0 {
         s += &format!(
             " size={},{} map={},{} found={}",
             i.width,
@@ -2201,14 +2199,8 @@ impl PathManager {
         };
         let _ = writeln!(s, "{P} Path SubSectors: {}", subs.len());
         for k in (1..subs.len()).rev() {
-            if subs[k] != 0 {
-                // SAFETY: a listed sub sector is a live object
-                let sub = unsafe { crate::astar::cm_io::sub(subs[k]) };
-                let _ = writeln!(
-                    s,
-                    "{P} PathSubSector[{}] with center point: {},{}",
-                    sub.id, sub.location.x, sub.location.y
-                );
+            if let Some((id, loc)) = crate::astar::objects::with_sub(subs[k], |sub, _| (sub.id, sub.location)) {
+                let _ = writeln!(s, "{P} PathSubSector[{id}] with center point: {},{}", loc.x, loc.y);
             }
         }
         let queued = self.queued();
@@ -2228,24 +2220,14 @@ impl PathManager {
                     continue;
                 }
                 if q == 0 {
-                    let i = crate::astar::path_search::path_search_info(
-                        core::ptr::with_exposed_provenance(e.machine as usize),
-                        false,
-                    );
+                    let i = crate::astar::path_search::path_search_info(e.machine, false);
                     let _ = writeln!(
                         s,
                         "{P} Revs completed: {}. Tile Cap is: {} Pathfinder Type is: {}",
                         i.revs, i.max_revs, i.machine_type
                     );
                 } else {
-                    let mut i = crate::astar::graph_search::EeAStarGraphSearchInfo::default();
-                    // SAFETY: as above
-                    unsafe {
-                        crate::astar::graph_search::ee_astar_graph_search_info(
-                            core::ptr::with_exposed_provenance(e.machine as usize),
-                            &mut i,
-                        )
-                    };
+                    let i = crate::astar::graph_search::graph_search_info(e.machine);
                     let _ = writeln!(s, "{P} Revs completed: {}. Tile Cap is: {}", i.revs, i.max_revs);
                 }
             }

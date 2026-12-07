@@ -167,7 +167,11 @@ fn state<H: CivFileHost>(h: &mut H) -> (Vec<c_char>, Vec<EeTechCivUpgrade>) {
     let r = h.call(EE_TECH_CIVF_OP_STATE, 0);
     // SAFETY: the host's name and upgrades, live until its next step
     unsafe {
-        let name = civ::character_bytes(r.text, r.characters);
+        let name = if r.text.is_null() {
+            Vec::new()
+        } else {
+            civ::character_bytes(std::ffi::CStr::from_ptr(r.text).to_bytes(), r.characters)
+        };
         let upgrades =
             if r.upgrades.is_null() { Vec::new() } else { std::slice::from_raw_parts(r.upgrades, r.count).to_vec() };
         (name, upgrades)

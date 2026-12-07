@@ -26,6 +26,7 @@ pub const EE_WON_IMGBTN_DISABLED: isize = 3;
 pub const EE_WON_IMGBTN_CHECKED: isize = 4;
 
 /// The inward calls.
+#[allow(dead_code)]
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeWonLeafCall {
@@ -181,7 +182,7 @@ use crate::records::list_item as item_rec;
 static IMGBTN_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// `offsetof(ImageButton, mImages)` (Button.cpp at static initialisation; R6 WON GUI round 39).
-pub fn ee_won_leaf_imgbtn_register(at: usize) {
+pub(crate) fn ee_won_leaf_imgbtn_register(at: usize) {
     IMGBTN_AT.store(at, std::sync::atomic::Ordering::Release);
 }
 
@@ -202,8 +203,10 @@ pub struct EeWonLeafAt {
     /// are its record, records.rs)
     pub list_font: usize,
     pub list_sel: usize,
+    #[allow(dead_code)]
     pub list_pane: usize,
     /// `Font::mRust`
+    #[allow(dead_code)]
     pub font_rust: usize,
     /// `ComponentListItem::mComponent` (a SmartPtr)
     pub comp_item_component: usize,
@@ -271,7 +274,7 @@ pub(crate) fn leaf_at() -> Option<EeWonLeafAt> {
 ///
 /// # Safety
 /// `at` points at the offsets.
-pub unsafe fn ee_won_leaf_members_register(at: *const EeWonLeafAt) {
+pub(crate) unsafe fn ee_won_leaf_members_register(at: *const EeWonLeafAt) {
     if let Ok(mut s) = LEAF_AT.lock() {
         // SAFETY: the contract
         *s = Some(unsafe { *at });

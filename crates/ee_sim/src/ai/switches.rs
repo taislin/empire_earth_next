@@ -9,7 +9,7 @@
 //! The values stay as the C++ kept them; the C++'s accessors (EECPExperiment, EECPPersonality, EECPCheats,
 //! EECPDemandSplitOn) ask here.
 
-use std::ffi::{c_char, CString};
+use std::ffi::{CStr, CString};
 use std::sync::OnceLock;
 
 /// The cheats' names in their bits' order (gameoptions.yaml ai_cheats; EERules.cpp kEEAICheatNames)
@@ -110,23 +110,11 @@ fn env(name: &str) -> Option<String> {
 
 /// Reads the switches from the environment (once; later calls do nothing). `find` gives a personality's position
 /// in the rules (-1: unknown), `out` writes a line to the game's debug output.
-///
-/// # Safety
-/// `find` and `out` are callable with a NUL-terminated string.
-pub unsafe fn ee_ai_switches_init(
-    find: unsafe extern "C" fn(*const c_char) -> i32,
-    out: unsafe extern "C" fn(*const c_char),
-) {
+pub fn init(mut find: impl FnMut(&str) -> i32, mut out: impl FnMut(&CStr)) {
     SWITCHES.get_or_init(|| {
-        let mut find = |name: &str| {
-            let c = CString::new(name).unwrap_or_default();
-            // SAFETY: the caller's contract
-            unsafe { find(c.as_ptr()) }
-        };
         let mut warn = |line: String| {
             let c = CString::new(line).unwrap_or_default();
-            // SAFETY: the caller's contract
-            unsafe { out(c.as_ptr()) }
+            out(&c);
         };
         parse(
             env("EE_AI_PERSONALITY").as_deref(),
@@ -145,10 +133,10 @@ pub fn experiment_of(id: u64, name: &str) -> bool {
 }
 
 /// `EECPExperimentNames`: the player's set as ",a,b," ("-": none or empty); the text lives as long as the game.
-pub fn ee_ai_switch_experiment_names(id: u64) -> *const c_char {
+pub fn experiment_names(id: u64) -> &'static CStr {
     match pick(&switches().experiments, id) {
-        Some(set) if set.as_bytes().len() > 2 => set.as_ptr(),
-        _ => c"-".as_ptr(),
+        Some(set) if set.as_bytes().len() > 2 => set.as_c_str(),
+        _ => c"-",
     }
 }
 

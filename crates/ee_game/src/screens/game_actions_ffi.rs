@@ -68,8 +68,7 @@ fn record_case(key: u32, p: usize, i: &[i64; 8], f: &mut [f32; 8]) -> Option<i64
     use crate::screens::game_actions_host::*;
     use ee_net::net::ffi_comms::EeNetCommsField;
     use ee_sim::units::uc_is::{EE_UNITS_UC_IS_AIR_BASE, EE_UNITS_UC_IS_DROP_SITE, EE_UNITS_UC_IS_TRANSPORT};
-    use ee_sim::world::layout;
-    use ee_sim::world::view::{ClassView, TileView, WorldRead, WorldView};
+    use ee_sim::world::view::{ClassView, TileView, WorldView};
 
     // the globals' records (gMouse, gWorld.mLobbyOptions, gPhysics), answered before the world's views
     match key {
@@ -90,9 +89,11 @@ fn record_case(key: u32, p: usize, i: &[i64; 8], f: &mut [f32; 8]) -> Option<i64
         }
         _ => {}
     }
-    let _ = layout::get()?;
+    if !ee_sim::world::game_hooks::is_installed() {
+        return None;
+    }
     // SAFETY: the actions run on the UI thread over the world the C++ cases read in place, as they did
-    let token = unsafe { WorldRead::begin() };
+    let token = crate::gamecpp::records::world_read();
     let world = WorldView::global(&token)?;
     let unit = || crate::gamecpp::records::arena_unit_view(&token, p as u64);
     // AsComplex: the object itself (i1 set) or its unit's complex unit
@@ -100,7 +101,7 @@ fn record_case(key: u32, p: usize, i: &[i64; 8], f: &mut [f32; 8]) -> Option<i64
     let class = || unit().and_then(|u| u.class());
     let current = || world.current_player();
     let selection = || current().map_or(0, |pl| pl.selected_group_handle() as usize);
-    let active = |pl: usize| crate::gamecpp::pobj(pl).mActiveGroup as usize;
+    let active = |pl: usize| crate::gamecpp::pobj(pl).mActiveGroup.raw();
     let comms = crate::gamecpp::net::global;
     let comms_ptr = || get!(gCommunications) as usize;
     let (op, field) = (key >> 8, (key & 0xff) as i64);
@@ -192,15 +193,14 @@ fn record_case(key: u32, p: usize, i: &[i64; 8], f: &mut [f32; 8]) -> Option<i64
         (EE_SCREENS_GA_OP_GROUP, EE_SCREENS_GA_G_CONTAINS) => group_contains(selection(), p) as i64,
         (EE_SCREENS_GA_OP_GROUP, EE_SCREENS_GA_G_FOREST) => {
             // `GetFlags().mFlags[kAITileForest] == true` (ee_sim units group_obj.rs flags; units round 20)
-            let mut flags = [0u8; 17];
-            // SAFETY: the current player's live selection
-            unsafe { ee_sim::units::group_host::ee_units_group_flags(selection() as *mut _, &mut flags) };
+            let flags = ee_sim::units::group_host::ee_units_group_flags(selection() as *mut _);
             (flags[4] != 0) as i64
         }
         _ if key == EE_SCREENS_GAH_G_BOUNDS => {
             let g = selection() as *mut ee_sim::units::group_obj::EeUnitsGroup;
-            // SAFETY: the current player's live selection; f holds the rectangle's four floats
-            unsafe { ee_sim::units::group_host::ee_units_group_bounds(g, f.as_mut_ptr() as *mut [f32; 4]) };
+            let mut bounds = [0.0f32; 4];
+            ee_sim::units::group_host::ee_units_group_bounds(g, &mut bounds);
+            f[..4].copy_from_slice(&bounds);
             0
         }
         (EE_SCREENS_GA_OP_GROUP, EE_SCREENS_GA_G_FIRST_ID) => unit_id(group_unit(selection(), 0)) as i64,
@@ -310,7 +310,7 @@ fn record_case(key: u32, p: usize, i: &[i64; 8], f: &mut [f32; 8]) -> Option<i64
         (EE_SCREENS_GA_OP_NET, EE_SCREENS_GA_N_CTS_PROCESSED) => {
             (comms().get(EeNetCommsField::CtsProcessed) > 0) as i64
         }
-        _ if key == EE_SCREENS_GAH_N_CTS => comms().get(EeNetCommsField::CtsProcessed) as u32 as i64,
+        _ if key == EE_SCREENS_GAH_N_CTS => comms().get(EeNetCommsField::CtsProcessed) as i64,
         (EE_SCREENS_GA_OP_EDITOR, EE_SCREENS_GA_E_PAUSED) => (comms().get(EeNetCommsField::IsGamePaused) != 0) as i64,
         _ if key == EE_SCREENS_GAH_N_LAST_TICK => {
             comms().set(EeNetCommsField::LastTickReceived, -2i32 as u32);
@@ -460,7 +460,7 @@ fn tech(key: u32, i: &[i64; 8]) -> Option<i64> {
         return None;
     }
     // SAFETY: the actions run on the UI thread inside the game's call, which holds the world
-    let t = unsafe { ee_sim::world::WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     let player = ee_sim::world::WorldView::global(&t)?.current_player()?.handle() as usize;
     let data = node_data(get(player_tree(player), i[1] as i32));
     if key == EE_SCREENS_GAH_K_CLASS {
@@ -533,7 +533,7 @@ pub fn ee_screens_ga_free(r: &mut EeScreensGaFields) {
 ///
 /// # Safety
 /// As `ee_screens_ga_init`.
-pub unsafe extern "C" fn ee_screens_ga_run(r: *mut EeScreensGaFields) {
+pub unsafe fn ee_screens_ga_run(r: *mut EeScreensGaFields) {
     unsafe { with(r, |g| g.run()) }
 }
 
@@ -674,7 +674,7 @@ fn direct_case(key: u32, r: *mut EeScreensGaFields, p: usize, i: &mut [i64; 8], 
     use crate::gamecpp::calamity_objects as cal;
     use crate::gamecpp::globals::get;
     use crate::gamecpp::pobj;
-    use crate::gamecpp::records::{g_player, g_rts, g_world, rts, un, world_current_player};
+    use crate::gamecpp::records::{g_player, g_rts, g_world, rts, world_current_player};
     use crate::screens::game_actions::*;
     use crate::screens::game_actions_host::*;
 
@@ -691,7 +691,7 @@ fn direct_case(key: u32, r: *mut EeScreensGaFields, p: usize, i: &mut [i64; 8], 
                 0
             }
             EE_SCREENS_GAH_FS_CALL => {
-                let mut out: *mut c_void = i[1] as usize as *mut c_void;
+                let mut out: *mut c_void = core::ptr::with_exposed_provenance_mut::<c_void>(i[1] as usize);
                 let res = sys::ee_gamecpp_first_selected_unit(&mut out) as i64;
                 i[1] = out as usize as i64;
                 res
@@ -719,7 +719,7 @@ fn direct_case(key: u32, r: *mut EeScreensGaFields, p: usize, i: &mut [i64; 8], 
                 0
             }
             EE_SCREENS_GAH_CAM_MOVE_TO => {
-                let cx = un(p).mComplexUnit as usize;
+                let cx = crate::gamecpp::records::complex_of(p);
                 let off = ee_base::records::Ge3DPoint { x: -10000.0, y: 0.0, z: 0.0 };
                 crate::gamecpp::scenario_host::camera_move_to(cx, off, false, 0.0, cx, off, false, 0.0, 0.0, 0.0);
                 0
@@ -786,7 +786,7 @@ fn direct_case(key: u32, r: *mut EeScreensGaFields, p: usize, i: &mut [i64; 8], 
             }
             _ => match (op, field) {
                 (EE_SCREENS_GA_OP_UNIT, EE_SCREENS_GA_U_ANIMAL_ON_MAP) => {
-                    let cx = if i[1] != 0 { p } else { un(p).mComplexUnit as usize };
+                    let cx = if i[1] != 0 { p } else { crate::gamecpp::records::complex_of(p) };
                     sys::ee_cp_is_animal_on_map(cx as u64) as i64
                 }
                 (EE_SCREENS_GA_OP_UNIT, EE_SCREENS_GA_U_FOOTPRINT_VISIBLE) => {
@@ -799,7 +799,7 @@ fn direct_case(key: u32, r: *mut EeScreensGaFields, p: usize, i: &mut [i64; 8], 
                     crate::rts::units::ee_rts_unit_resolve(i[2] as u32) as usize as i64
                 }
                 (EE_SCREENS_GA_OP_CLASS, EE_SCREENS_GA_C_TARGETABLE) => {
-                    let cls = un(p).mUnitClass as u64;
+                    let cls = crate::gamecpp::records::unit_class(p) as u64;
                     sys::ee_units_uu_targetable(0, cls, 0) as i64
                 }
                 (EE_SCREENS_GA_OP_MAP, EE_SCREENS_GA_M_VALID_TILE) => {
@@ -818,19 +818,22 @@ fn direct_case(key: u32, r: *mut EeScreensGaFields, p: usize, i: &mut [i64; 8], 
                 }
                 (EE_SCREENS_GA_OP_CALAMITY, EE_SCREENS_GA_A_ORDER_AT_CURSOR) => {
                     let pt = [f[0], f[1]];
-                    sys::ee_gamecpp_order_at_cursor(pt.as_ptr().cast(), i[1] as usize as *mut c_void);
+                    sys::ee_gamecpp_order_at_cursor(
+                        pt.as_ptr().cast(),
+                        core::ptr::with_exposed_provenance_mut::<c_void>(i[1] as usize),
+                    );
                     0
                 }
                 (EE_SCREENS_GA_OP_CALAMITY, EE_SCREENS_GA_A_CAN_CAST) => {
                     let pt = [f[0], f[1], f[2]];
                     cal::ee_gamecpp_calamity_class_can_cast(
                         p as *mut c_void,
-                        i[1] as usize as *mut c_void,
+                        core::ptr::with_exposed_provenance_mut::<c_void>(i[1] as usize),
                         &pt,
                         i[2] as u32,
                         i[3] as u32,
                         i[4] != 0,
-                        i[5] as usize as *mut c_void,
+                        core::ptr::with_exposed_provenance_mut::<c_void>(i[5] as usize),
                     ) as i64
                 }
                 (EE_SCREENS_GA_OP_NET, EE_SCREENS_GA_N_LOBBY_CURRENT) => {

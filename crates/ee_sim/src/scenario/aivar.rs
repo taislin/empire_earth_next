@@ -363,9 +363,9 @@ fn value(v: V, e: &EeScenarioEffectFields) -> (i32, f32) {
         Max => (i1.max(i2), 0.0),
         I1Minutes => (i1.wrapping_mul(60000), 0.0),
         I2Minutes => (i2.wrapping_mul(60000), 0.0),
-        FMinutes => (ftol(fl * 60000.0) as i32, 0.0),
-        FCut => (ftol(fl) as i32, 0.0),
-        FRound => (lrintf(fl) as i32, 0.0),
+        FMinutes => (ftol(fl * 60000.0), 0.0),
+        FCut => (ftol(fl), 0.0),
+        FRound => (lrintf(fl), 0.0),
         F => (0, fl),
         FSquared => (0, fl * fl),
         I1Percent => (0, i1 as f32 * 0.01),
@@ -692,7 +692,7 @@ mod tests {
         out.clear();
         ai_variable(&effect(4, 2, 100_000, 1.5), &mut out);
         let got: Vec<i32> = out.iter().map(|w| w.long_value).collect();
-        assert_eq!(got, vec![120_000, 100_000i32.wrapping_mul(60000) as i32, 90_000]);
+        assert_eq!(got, vec![120_000, 100_000i32.wrapping_mul(60000), 90_000]);
     }
 
     #[test]

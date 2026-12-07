@@ -12,7 +12,7 @@
 //! data (the personality, the cheats, the behaviour table) and the continent manager's objects are host ops.
 #![allow(clippy::missing_safety_doc)]
 
-use std::ffi::{c_int, c_long, c_void, CStr};
+use std::ffi::{c_int, CStr};
 
 use super::*;
 use crate::world::{NodeView, TechTreeView};
@@ -99,7 +99,7 @@ pub struct EeAiUnitsImproveCost {
 
 /// `EE_AI_UNITS_HOST_PLACE`'s arguments and answer.
 #[derive(Clone, Copy, Debug)]
-pub struct EeAiUnitsPlace {
+pub struct EeAiUnitsPlace<'a> {
     pub unit_type: i32,
     pub mode: i32,
     pub x: i32,
@@ -108,8 +108,7 @@ pub struct EeAiUnitsPlace {
     pub last: i32,
     /// the site's index (the script's, less one)
     pub site: i32,
-    pub units: *const i32,
-    pub units_len: usize,
+    pub units: &'a [i32],
     pub out_x: i32,
     pub out_y: i32,
     pub out_gap: i32,
@@ -269,9 +268,7 @@ fn node_flag(g: &Game<'_>, op: i32, n: &NodeView<'_>) -> bool {
 }
 
 fn node_data<'t>(n: &NodeView<'t>) -> Option<&'t crate::tech::nodes::EeTechNodeDataFields> {
-    let d = n.data()?;
-    // SAFETY: a live tech node's data record
-    Some(unsafe { &*d.ptr() })
+    Some(n.data()?.get())
 }
 
 fn data_costs(n: &NodeView<'_>) -> [i32; 7] {
@@ -280,7 +277,7 @@ fn data_costs(n: &NodeView<'_>) -> [i32; 7] {
 
 /// The name of a tech into a buffer (the binding pushes it before the buffer goes)
 fn tech_name(id: i32, buf: &mut [u8; 1024]) -> &CStr {
-    let n = host_out(EE_AI_UNITS_HOST_TECH_NAME, std::ptr::null_mut(), id as i64, buf.as_mut_ptr().cast());
+    let n = host_out(EE_AI_UNITS_HOST_TECH_NAME, CpHandle::NULL, id as i64, buf.as_mut_ptr().cast());
     let len = n.clamp(0, 1023) as usize;
     buf[len] = 0;
     CStr::from_bytes_until_nul(&buf[..=len]).unwrap_or(c"")
@@ -475,8 +472,7 @@ pub(super) fn lua_class(l: LuaCtx<'_>) -> i32 {
         set_str(l, c"domain", domain);
     }
     let upgrade = host(EE_AI_UNITS_HOST_UPGRADE, me_ptr, g.me.handle() as i64, unit_type as i64, 0) as u64;
-    // SAFETY: live player's upgrade record
-    if let Some(u) = unsafe { StatsView::of(&t, upgrade) } {
+    if let Some(u) = crate::ai::stats_view(&t, upgrade) {
         let uf = &u.upgrade().fields;
         set_int(l, c"hp", uf.mMaxHitPoints);
         set_int(l, c"attack", um::lrintf(uf.mAttack) as i32);
@@ -949,8 +945,8 @@ pub(super) fn lua_say(l: LuaCtx<'_>) -> i32 {
     let me_ptr = me_of(l);
     let s = StateRef::of(me_ptr);
     charge(l, s, COST_CALL);
-    let ok = l.type_of(1) == LUA_TSTRING as i32
-        && host(EE_AI_UNITS_HOST_SAY, me_ptr, l.to_string_ptr(1) as i64, 0, 0) != 0;
+    let ok = l.type_of(1) == LUA_TSTRING
+        && l.to_cstr(1).is_some_and(|text| host(EE_AI_UNITS_HOST_SAY, me_ptr, text.as_ptr() as i64, 0, 0) != 0);
     l.push_boolean(ok);
     1
 }
@@ -962,7 +958,7 @@ pub(super) fn lua_chat(l: LuaCtx<'_>) -> i32 {
     charge(l, s, COST_CALL);
     match crate::ai::chat::poll() {
         Some((player, text)) => {
-            l.push_lstring(&text);
+            l.push_bytes(&text);
             l.push_integer(player as i64);
             2
         }
@@ -978,8 +974,8 @@ pub(super) fn lua_name(l: LuaCtx<'_>) -> i32 {
     let me_ptr = me_of(l);
     let s = StateRef::of(me_ptr);
     charge(l, s, COST_CALL);
-    let ok = l.type_of(1) == LUA_TSTRING as i32
-        && host(EE_AI_UNITS_HOST_NAME, me_ptr, l.to_string_ptr(1) as i64, 0, 0) != 0;
+    let ok = l.type_of(1) == LUA_TSTRING
+        && l.to_cstr(1).is_some_and(|text| host(EE_AI_UNITS_HOST_NAME, me_ptr, text.as_ptr() as i64, 0, 0) != 0);
     l.push_boolean(ok);
     1
 }
@@ -1007,8 +1003,8 @@ pub(super) fn lua_civ(l: LuaCtx<'_>) -> i32 {
     let me_ptr = me_of(l);
     let s = StateRef::of(me_ptr);
     charge(l, s, COST_CALL);
-    let ok = l.type_of(1) == LUA_TSTRING as i32
-        && host(EE_AI_UNITS_HOST_CIV, me_ptr, l.to_string_ptr(1) as i64, 0, 0) != 0;
+    let ok = l.type_of(1) == LUA_TSTRING
+        && l.to_cstr(1).is_some_and(|text| host(EE_AI_UNITS_HOST_CIV, me_ptr, text.as_ptr() as i64, 0, 0) != 0);
     l.push_boolean(ok);
     1
 }
@@ -1021,7 +1017,6 @@ fn table_text(l: LuaCtx<'_>, table: i32, key: &CStr) -> String {
     text
 }
 
-
 /// Lua's type of a missing argument (`lua.h`'s `LUA_TNONE`).
 const LUA_TNONE: i32 = -1;
 
@@ -1032,14 +1027,14 @@ pub(super) fn lua_llm(l: LuaCtx<'_>) -> i32 {
     let me_ptr = me_of(l);
     let s = StateRef::of(me_ptr);
     charge(l, s, COST_CALL);
-    let t = unsafe { WorldRead::begin() };
+    let t = read_token();
     let player = Game::new(&t, me_ptr).map_or(0, |g| g.me.id() as i32);
     let kind = l.type_of(1);
     if kind == LUA_TNONE || kind == LUA_TNIL || kind == LUA_TNUMBER {
         let since = if kind == LUA_TNUMBER { l.to_integer(1) as u64 } else { 0 };
         match crate::ai::llm::poll(player, since) {
             Some((answer, seq)) => {
-                l.push_lstring(&answer);
+                l.push_bytes(&answer);
                 l.push_integer(seq as i64);
             }
             None => {
@@ -1057,19 +1052,16 @@ pub(super) fn lua_llm(l: LuaCtx<'_>) -> i32 {
         let key = table_text(l, 1, c"api_key");
         let model = table_text(l, 1, c"model");
         l.get_field(1, c"timeout");
-        let timeout =
-            if matches!(l.type_of(-1), LUA_TNUMBER | LUA_TSTRING) { l.to_integer(-1) as i32 } else { 20 };
+        let timeout = if matches!(l.type_of(-1), LUA_TNUMBER | LUA_TSTRING) { l.to_integer(-1) as i32 } else { 20 };
         l.pop(1);
         l.get_field(1, c"think");
         let think = l.to_boolean(-1);
         l.pop(1);
         l.get_field(1, c"max_tokens");
-        let max_tokens =
-            if matches!(l.type_of(-1), LUA_TNUMBER | LUA_TSTRING) { l.to_integer(-1) as i32 } else { 300 };
+        let max_tokens = if matches!(l.type_of(-1), LUA_TNUMBER | LUA_TSTRING) { l.to_integer(-1) as i32 } else { 300 };
         l.pop(1);
         l.get_field(1, c"temperature");
-        let temperature =
-            if matches!(l.type_of(-1), LUA_TNUMBER | LUA_TSTRING) { l.to_integer(-1) as i32 } else { 80 };
+        let temperature = if matches!(l.type_of(-1), LUA_TNUMBER | LUA_TSTRING) { l.to_integer(-1) as i32 } else { 80 };
         l.pop(1);
         let extra = table_text(l, 1, c"extra");
         crate::ai::llm::configure(&url, &key, &model, enabled, timeout, think, max_tokens, temperature, &extra);
@@ -1208,32 +1200,20 @@ pub(super) fn lua_request_help(l: LuaCtx<'_>) -> i32 {
     let me_ptr = me_of(l);
     let s = StateRef::of(me_ptr);
     charge(l, s, COST_COMMAND);
-    let t = unsafe { WorldRead::begin() };
+    let t = read_token();
     let Some(g) = Game::new(&t, me_ptr) else { return result(l, BAD_ARGUMENT, 0, 0) };
     let other = if is_int(l, 1) { int_at(l, 1) } else { -1 };
     if other <= 0 || other as u64 >= g.world.num_players() {
         return result(l, BAD_ARGUMENT, 0, 0);
     }
     let n = if is_int(l, 2) { int_at(l, 2).clamp(1, 20) } else { 3 };
-    let sender = g.me.id() as c_long;
+    let sender = g.me.id() as i32;
     let Some(receiver) = g.world.player(other as usize) else { return result(l, BAD_ARGUMENT, 0, 0) };
     let cp = receiver.computer_player_handle();
-    if cp == 0 {
+    if cp == 0 || !crate::cp::objects::with_objects(cp, |o| !o.mNextState.is_null()) {
         return result(l, BAD_ARGUMENT, 0, 0);
     }
-    let objects = crate::cp::objects::objects_of(cp);
-    // SAFETY: the receiver's live computer player; its next state may not be made yet
-    let next = unsafe { (*objects).mNextState };
-    if next.is_null() {
-        return result(l, BAD_ARGUMENT, 0, 0);
-    }
-    // SAFETY: the receiver's live next-engine state; the event is merged like its others
-    crate::ai::next_game::next_event_add(
-        next.cast(),
-        crate::ai::names::EVENT_HELP_REQUEST as i32,
-        sender as i32,
-        n as i32,
-    );
+    crate::ai::next_game::next_event_add(CpHandle(cp), crate::ai::names::EVENT_HELP_REQUEST as i32, sender, n as i32);
     result(l, OK, 1, 0)
 }
 
@@ -1413,7 +1393,9 @@ pub(super) fn lua_site_blocked(l: LuaCtx<'_>) -> i32 {
     charge(l, s, COST_CALL + 400);
     let handle = if is_int(l, 1) { unit_handle(l.to_integer(1) as i32) } else { 0 };
     let usable = crate::ai::ai_world(|w| {
-        w.units().get_by_handle(handle).is_some_and(|u| u.rts.mIsValid && !u.rts.mTile.is_null())
+        crate::ai::unit_id_in(w, handle)
+            .and_then(|id| w.units().get(id))
+            .is_some_and(|u| u.rts.mIsValid && u.rts.mTile.is_some())
     });
     if !usable {
         l.push_cstr(c"unexplored");
@@ -1483,13 +1465,12 @@ pub(super) fn lua_place(l: LuaCtx<'_>) -> i32 {
         first,
         last,
         site: site - 1,
-        units: s.get_mut().ids.as_ptr(),
-        units_len: s.get_mut().ids.len(),
+        units: &s.get().ids,
         out_x: 0,
         out_y: 0,
         out_gap: 0,
     };
-    if host_out(EE_AI_UNITS_HOST_PLACE, me_ptr, 0, std::ptr::from_mut(&mut p).cast()) == 0 {
+    if !world_ops::place(me_ptr, &mut p) {
         return 0;
     }
     l.push_integer(p.out_x as i64);
@@ -1567,52 +1548,40 @@ pub struct EeAiUnitsAreaPick {
     pub py: i32,
 }
 
-/// A tile list the host fills or reads: `len` (x, y) pairs at `xy` (room for `cap`); `from`, `to` the ends
-#[derive(Clone, Copy, Debug)]
+/// A tile list the host fills or reads; `from`, `to` the ends.
+#[derive(Clone, Debug, Default)]
 pub struct EeAiUnitsTiles {
-    pub xy: *mut i32,
-    pub len: usize,
-    pub cap: usize,
+    pub xy: Vec<(i32, i32)>,
     pub from: [i32; 2],
     pub to: [i32; 2],
 }
 
 fn area_at(x: i32, y: i32) -> u64 {
-    host(EE_AI_UNITS_HOST_AREA_AT, std::ptr::null_mut(), x as i64, y as i64, 0) as u64
+    host(EE_AI_UNITS_HOST_AREA_AT, CpHandle::NULL, x as i64, y as i64, 0) as u64
 }
 
 fn area_info(a: u64) -> EeAiUnitsArea {
     let mut r = EeAiUnitsArea::default();
-    host_out(EE_AI_UNITS_HOST_AREA_INFO, std::ptr::null_mut(), a as i64, std::ptr::from_mut(&mut r).cast());
+    host_out(EE_AI_UNITS_HOST_AREA_INFO, CpHandle::NULL, a as i64, std::ptr::from_mut(&mut r).cast());
     r
 }
 
-/// The host fills `s.tiles` (the op with `a` and the list's ends) -> the count it has (-1: none). A list longer
-/// than the room is read again from the host's copy (`EE_AI_UNITS_HOST_TILES_AGAIN`), never computed twice.
-fn fill_tiles(op: i32, me: *mut c_void, s: StateRef, a: i64, ends: [[i32; 2]; 2]) -> i64 {
+/// The host fills `s.tiles` (the op with `a` and the list's ends) -> the count it has (-1: none).
+fn fill_tiles(op: i32, me: CpHandle, s: StateRef, a: i64, ends: [[i32; 2]; 2]) -> i64 {
     let v = &mut s.get_mut().tiles;
-    let cap = v.capacity().max(256);
-    v.resize(cap, (0, 0));
-    let mut t = EeAiUnitsTiles { xy: v.as_mut_ptr().cast(), len: 0, cap, from: ends[0], to: ends[1] };
+    v.clear();
+    let mut t = EeAiUnitsTiles { xy: std::mem::take(v), from: ends[0], to: ends[1] };
     let n = host_out(op, me, a, std::ptr::from_mut(&mut t).cast());
     if n < 0 {
-        v.clear();
-        return n;
+        t.xy.clear();
     }
-    if n as usize > cap {
-        let cap = n as usize;
-        v.resize(cap, (0, 0));
-        let mut t = EeAiUnitsTiles { xy: v.as_mut_ptr().cast(), len: 0, cap, from: ends[0], to: ends[1] };
-        host_out(EE_AI_UNITS_HOST_TILES_AGAIN, me, 0, std::ptr::from_mut(&mut t).cast());
-    }
-    v.truncate(n as usize);
+    *v = t.xy;
     n
 }
 
 /// The host reads `tiles` (the op with `a`) -> its answer
-fn read_tiles(op: i32, me: *mut c_void, tiles: &mut [(i32, i32)], a: i64) -> i64 {
-    let mut t =
-        EeAiUnitsTiles { xy: tiles.as_mut_ptr().cast(), len: tiles.len(), cap: tiles.len(), from: [0; 2], to: [0; 2] };
+fn read_tiles(op: i32, me: CpHandle, tiles: &[(i32, i32)], a: i64) -> i64 {
+    let mut t = EeAiUnitsTiles { xy: tiles.to_vec(), from: [0; 2], to: [0; 2] };
     host_out(op, me, a, std::ptr::from_mut(&mut t).cast())
 }
 
@@ -1726,7 +1695,7 @@ pub(super) fn lua_area(l: LuaCtx<'_>) -> i32 {
     } else if is_int(l, 1) {
         let id = l.to_integer(1);
         if id > 0 {
-            area = host(EE_AI_UNITS_HOST_AREA_BY_ID, std::ptr::null_mut(), id, 0, 0) as u64;
+            area = host(EE_AI_UNITS_HOST_AREA_BY_ID, CpHandle::NULL, id, 0, 0) as u64;
         }
     }
     if area == 0 {
@@ -1797,7 +1766,7 @@ pub(super) fn lua_area_point(l: LuaCtx<'_>) -> i32 {
     if id <= 0 {
         return 0;
     }
-    let area = host(EE_AI_UNITS_HOST_AREA_BY_ID, std::ptr::null_mut(), id, 0, 0);
+    let area = host(EE_AI_UNITS_HOST_AREA_BY_ID, CpHandle::NULL, id, 0, 0);
     if area == 0 {
         return 0;
     }
@@ -1923,7 +1892,7 @@ pub(super) fn lua_wall_stretches(l: LuaCtx<'_>) -> i32 {
     let ends = [[int_at(l, 1), int_at(l, 2)], [int_at(l, 3), int_at(l, 4)]];
     let n = fill_tiles(EE_AI_UNITS_HOST_WALL_LINE, me_ptr, s, 0, ends);
     charge(l, s, COST_CALL + n * 25 * COST_SCAN);
-    let blocked = read_tiles(EE_AI_UNITS_HOST_WALL_BLOCKED, me_ptr, &mut s.get_mut().tiles, 0) != 0;
+    let blocked = read_tiles(EE_AI_UNITS_HOST_WALL_BLOCKED, me_ptr, &s.get().tiles, 0) != 0;
     l.push_boolean(blocked);
     l.create_table(0, 0);
     if blocked {
@@ -1967,7 +1936,7 @@ pub(super) fn lua_wall_stretches(l: LuaCtx<'_>) -> i32 {
         while a + m + 4 <= b && !level {
             let mut five: [(i32, i32); 5] = [(0, 0); 5];
             five.copy_from_slice(&(s.get().tiles)[a + m..a + m + 5]);
-            level = read_tiles(EE_AI_UNITS_HOST_TILES_LEVEL, me_ptr, &mut five, 0) != 0;
+            level = read_tiles(EE_AI_UNITS_HOST_TILES_LEVEL, me_ptr, &five, 0) != 0;
             m += 1;
         }
         let (pa, pb) = ((s.get().tiles)[a], (s.get().tiles)[b]);
@@ -2034,14 +2003,7 @@ pub(super) fn lua_wall_route(l: LuaCtx<'_>) -> i32 {
         l.push_nil();
         return 1;
     }
-    let t = EeAiUnitsTiles {
-        xy: std::ptr::null_mut(),
-        len: 0,
-        cap: 0,
-        from: [int_at(l, 2), int_at(l, 3)],
-        to: [int_at(l, 4), int_at(l, 5)],
-    };
-    let handle = route_request(s.get_mut(), enemy as i64, t.from, t.to);
+    let handle = route_request(s.get_mut(), enemy as i64, [int_at(l, 2), int_at(l, 3)], [int_at(l, 4), int_at(l, 5)]);
     if handle == 0 {
         l.push_nil();
         return 1;
@@ -2092,7 +2054,7 @@ fn wall_path_tiles(s: &mut UnitsState, unit: u64, ends: [[i32; 2]; 2]) -> i64 {
     };
     let pather = new_wall_pather();
     // SAFETY: live unit, map and wall pather on simulation thread
-    let path = unsafe { crate::astar::pm_entry::find_path(unit, map, from, to, window, 1, 0x32, handle(&pather)) };
+    let path = { crate::astar::pm_entry::find_path(unit, map, from, to, window, 1, 0x32, handle(&pather)) };
     drop(pather);
     let v = &mut s.tiles;
     v.clear();
@@ -2110,7 +2072,7 @@ fn wall_path_tiles(s: &mut UnitsState, _unit: u64, _ends: [[i32; 2]; 2]) -> i64 
 pub(crate) fn routes_clear(s: &mut UnitsState) {
     for (_, r) in std::mem::take(&mut s.routes) {
         // SAFETY: the state's reference
-        unsafe { crate::astar::request::dereference(r) };
+        crate::astar::request::dereference(r);
     }
 }
 

@@ -77,9 +77,7 @@ pub(crate) fn cp_world<R>(f: impl FnOnce(&crate::World) -> R) -> R {
 /// Simulation-thread [`crate::world::WorldRead`] helper for `cp`.
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn cp_world_read<R>(f: impl FnOnce(&crate::world::WorldRead) -> R) -> R {
-    // SAFETY: simulation thread world read
-    let t = unsafe { crate::world::WorldRead::begin() };
-    f(&t)
+    crate::units::rec::with_read(f)
 }
 
 /// Single exclusive-write boundary into the simulation's owned [`crate::World`] for `cp`.
@@ -89,8 +87,33 @@ pub(crate) fn cp_world_mut<R>(f: impl FnOnce(&mut crate::World) -> R) -> R {
     crate::world::game_hooks::with_world_mut(f)
 }
 
+/// Resolves a transitional unit handle to a typed [`crate::ids::UnitId`] inside an existing [`crate::World`] borrow.
+#[cfg_attr(test, allow(dead_code))]
+#[inline]
+pub(crate) fn unit_id_in(w: &crate::World, handle: u64) -> Option<crate::ids::UnitId> {
+    w.units().id_of_handle(handle)
+}
+
 /// Resolves a transitional unit handle to a typed [`crate::ids::UnitId`] through the `cp` boundary.
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn unit_id_of(handle: u64) -> Option<crate::ids::UnitId> {
-    cp_world(|w| w.units().id_of_handle(handle))
+    cp_world(|w| unit_id_in(w, handle))
+}
+
+/// Shared-read helper for a live player handle inside `cp`.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn cp_player_view<'t>(t: &'t crate::world::WorldRead, handle: u64) -> Option<crate::world::PlayerView<'t>> {
+    crate::units::rec::player_view(t, handle)
+}
+
+/// Shared-read helper for a live unit-class handle inside `cp`.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn cp_class_view<'t>(t: &'t crate::world::WorldRead, handle: u64) -> Option<crate::world::ClassView<'t>> {
+    crate::units::rec::class_view(t, handle)
+}
+
+/// Shared-read helper for a live tile handle inside `cp`.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn cp_tile_view<'t>(t: &'t crate::world::WorldRead, handle: u64) -> Option<crate::world::TileView<'t>> {
+    crate::units::rec::tile_view(t, handle)
 }

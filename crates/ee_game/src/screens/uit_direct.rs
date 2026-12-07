@@ -631,7 +631,7 @@ use ee_sim::world::{ClassView, NodeView, PlayerView, StatsView, UnitView, WorldR
 
 pub(crate) fn token() -> WorldRead {
     // SAFETY: the UI thread's calls run where the C++ shims read the same objects
-    unsafe { WorldRead::begin() }
+    crate::gamecpp::records::world_read()
 }
 
 /// The unit `unit`'s view handed to `f` (`default` for 0).
@@ -931,10 +931,17 @@ pub(crate) fn um_form_data_id(data: usize) -> u32 {
 // ---- gWorld's flags and counts, a unit's player and tile node, the form's mouse mode (the world's members the
 // layout places; the form's record)
 
-/// `gWorld`'s view over `f` (`default` without a world).
-pub(crate) fn with_world<R>(default: R, f: impl FnOnce(&WorldView<'_>) -> R) -> R {
-    let t = token();
-    WorldView::global(&t).map_or(default, |w| f(&w))
+/// Reads a field from `gWorld`'s `WorldView` (`default` without a world).
+macro_rules! world_query {
+    ($($(#[$meta:meta])* $vis:vis fn $name:ident() -> $ret:ty = $default:expr, |$w:ident| $body:expr;)*) => {
+        $(
+            $(#[$meta])*
+            $vis fn $name() -> $ret {
+                let t = token();
+                WorldView::global(&t).map_or($default, |$w| $body)
+            }
+        )*
+    };
 }
 
 /// `gWorld.mGameScreenActive = active` (the world's record).
@@ -942,27 +949,28 @@ fn set_game_screen_active(active: bool) {
     crate::gamecpp::records::g_fields().mGameScreenActive = active;
 }
 
-pub(crate) fn loading_saved_game() -> bool {
-    with_world(false, |w| w.loading_saved_game())
-}
-pub(crate) fn game_screen_active() -> bool {
-    with_world(false, |w| w.game_screen_active())
-}
 pub(crate) fn ug_screen_active(active: bool) {
     set_game_screen_active(active)
 }
 pub(crate) fn uim_screen_active() {
     set_game_screen_active(true)
 }
-pub(crate) fn mf_user_paused() -> bool {
-    with_world(false, |w| w.user_paused())
-}
-pub(crate) fn mf_using_carbon() -> bool {
-    with_world(false, |w| w.using_carbon())
-}
-/// `(int32_t)gWorld.mNumberOfWondersToWin` (the panel groups' value, panel_groups_ffi.rs).
-pub(crate) fn group_wonders_to_win() -> i32 {
-    with_world(0, |w| w.wonders_to_win() as i32)
+
+world_query! {
+    pub(crate) fn loading_saved_game() -> bool = false, |w| w.loading_saved_game();
+    pub(crate) fn game_screen_active() -> bool = false, |w| w.game_screen_active();
+    pub(crate) fn mf_user_paused() -> bool = false, |w| w.user_paused();
+    pub(crate) fn mf_using_carbon() -> bool = false, |w| w.using_carbon();
+    /// `(int32_t)gWorld.mNumberOfWondersToWin` (the panel groups' value, panel_groups_ffi.rs).
+    pub(crate) fn group_wonders_to_win() -> i32 = 0, |w| w.wonders_to_win() as i32;
+    /// `gWorld.mMap`'s RTS record's width (0 without a map).
+    pub(crate) fn mm_map_width() -> i32 = 0, |w| w.map().map_or(0, |m| m.as_map().rts.mL195614);
+    /// `gWorld.mMap`'s RTS record's height (0 without a map).
+    pub(crate) fn mm_map_height() -> i32 = 0, |w| w.map().map_or(0, |m| m.as_map().rts.mL195610);
+    /// `gWorld.mMap`'s RTS record's size (0 without a map).
+    pub(crate) fn mm_map_size() -> i32 = 0, |w| w.map().map_or(0, |m| m.as_map().rts.mSize);
+    /// `(int32_t)gWorld.GetCurrentPlayer()->mPlayerID` (0 without a world or a current player).
+    fn current_player_id() -> i32 = 0, |w| w.current_player().map_or(0, |p| p.id() as i32);
 }
 /// The unit's `mPlayer`.
 pub(crate) fn mg_unit_player(unit: usize) -> usize {
@@ -1170,7 +1178,7 @@ fn up_factor(call: usize, unit: usize) -> Option<ee_data::tables::EeDataUpgradeF
             return None;
         }
         // SAFETY: the class's improvements record, live with the class
-        unsafe { (*improvements).mFactors.get(attribute).copied() }
+        unsafe { (*improvements.as_ptr()).mFactors.get(attribute).copied() }
     })
 }
 /// `mUnitClass->mImprovements->mFactors[UPB(call)->mAttribute].mOffset`.
@@ -1185,22 +1193,6 @@ pub(crate) fn mf_node_class_exists(rec: usize) -> bool {
     let node = with_call(rec, |c| c.mNode as usize);
     let class = node_data!(node, -1, mUnitClass) as i64;
     with_class_at(class, false, |_| true)
-}
-
-/// `gWorld.mMap`'s RTS record's member `$f` (0 without a map).
-macro_rules! map_field {
-    ($f:ident) => {
-        with_world(0, |w| w.map().map_or(0, |m| m.as_map().rts.$f))
-    };
-}
-pub(crate) fn mm_map_width() -> i32 {
-    map_field!(mL195614)
-}
-pub(crate) fn mm_map_height() -> i32 {
-    map_field!(mL195610)
-}
-pub(crate) fn mm_map_size() -> i32 {
-    map_field!(mSize)
 }
 
 // ---- the call record's wall and gate placements (`R(rec)->mWall`, `R(rec)->mGate`: the Rust records), handed to
@@ -1247,10 +1239,6 @@ fn with_wall<R>(rec: usize, f: impl FnOnce(&mut WallF) -> R) -> R {
 /// The call record's form's gate placement over `f`.
 fn with_gate<R>(rec: usize, f: impl FnOnce(&mut GateF) -> R) -> R {
     with_rec!(call_form(rec), MainFormObjects, MfO, |r| f(&mut r.mBuildGate))
-}
-/// `(int32_t)gWorld.GetCurrentPlayer()->mPlayerID` (0 without a world or a current player).
-fn current_player_id() -> i32 {
-    with_world(0, |w| w.current_player().map_or(0, |p| p.id() as i32))
 }
 
 pub(crate) fn mf_wall_start_x(rec: usize) -> f32 {

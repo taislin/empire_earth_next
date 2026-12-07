@@ -13,10 +13,12 @@
 use crate::astar::continent_grid::EePoint;
 use crate::astar::flood::capture_graph_storage;
 use crate::astar::graph::{self, GraphHost, GraphKind, GraphMachineState, GraphNodeView, GraphStorage, Obj};
-use crate::astar::modifier_obj;
+use crate::astar::modifier_obj::{self, Modifier};
 use crate::astar::path_search::Raw;
 use crate::astar::pm::*;
 use crate::astar::search_note::*;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::ptr;
 
@@ -37,8 +39,6 @@ pub const EE_PATH_APPLY_GRAPH_PATH: i32 = 151;
 /// `StartGraphPath`'s world: tiles (`i0`, `i1`), (`i2`, `i3`) moved onto the map (written back), their sub sectors
 /// `h0`, `h1`, those sub sectors' sector centers (`i4`, `i5`), (`i6`, `i7`) and ids `i8`, `i9`
 pub const EE_PATH_GRAPH_ENDS: i32 = 152;
-/// request `h0`'s flags into the goal record `h1` (`EECPASGFlags::operator=`)
-pub const EE_PATH_REQUEST_FLAGS: i32 = 153;
 /// `SetGraphRevs`' world: from (`i0`, `i1`) to (`i2`, `i3`), the goal's unit `h0` -> `i0` the distance, `i1` the kind of
 /// the sub sector at the end, `i2` the unit's id when a computer player's citizen (else 0xffffffff)
 pub const EE_PATH_GRAPH_REVS_WORLD: i32 = 154;
@@ -53,7 +53,6 @@ const ACCEPT_NEAREST: usize = 2;
 const TOOK_NEAREST: usize = 5;
 
 /// `EEAIAStarPathGraphGoal`'s members with its base's.
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeAStarGraphGoalRec {
     /// `mStartTile`, `mGoalTile`
@@ -83,7 +82,7 @@ pub struct EeAStarGraphGoalRec {
 }
 
 impl EeAStarGraphGoalRec {
-    fn new() -> EeAStarGraphGoalRec {
+    pub(crate) fn new() -> EeAStarGraphGoalRec {
         EeAStarGraphGoalRec {
             start: EePoint::default(),
             goal: EePoint::default(),
@@ -147,26 +146,20 @@ pub struct GraphSearch {
     node_count: i32,
     st: GraphStorage,
     pub m: GraphMachineState,
-    goal: *mut EeAStarGraphGoalRec,
-}
-
-impl Drop for GraphSearch {
-    fn drop(&mut self) {
-        // SAFETY: made by `new`, freed only here
-        drop(unsafe { Box::from_raw(self.goal) });
-    }
+    goal: EeAStarGraphGoalRec,
+    modifier: Option<Modifier>,
 }
 
 struct Hooks<'a, 'r> {
     m: &'a mut GraphMachineState,
-    goal: *mut EeAStarGraphGoalRec,
+    goal: &'a mut EeAStarGraphGoalRec,
+    modifier: Option<&'a modifier_obj::EeAStarModifier>,
     raw: &'a mut Raw<'r>,
 }
 
 impl Hooks<'_, '_> {
     fn g(&self) -> EeAStarGraphGoalRec {
-        // SAFETY: the record lives as long as the search; the C++ writes it only during the calls below
-        unsafe { *self.goal }
+        *self.goal
     }
     fn id(&mut self, o: Obj) -> i32 {
         sub_sector(self.raw, o).id
@@ -231,10 +224,8 @@ impl GraphHost for Hooks<'_, '_> {
     }
     fn can_enter(&mut self, neighbor: Obj, from: Obj) -> bool {
         let g = self.g();
-        // SAFETY: the goal's referenced route planner, attached to this goal
-        let result = if let Some(m) = unsafe { modifier_obj::from_handle(g.modifier) } {
-            // SAFETY: as above; live sub sectors
-            unsafe { m.graph_can_enter(neighbor as u64, from as u64) }
+        let result = if let Some(m) = self.modifier {
+            m.graph_can_enter(&g, neighbor as u64, from as u64)
         } else {
             // AcceptNeighbor: a passable kind (or a gate open to the player), then a passable link from `from`
             let s = sub_sector(self.raw, neighbor);
@@ -251,9 +242,7 @@ impl GraphHost for Hooks<'_, '_> {
         note_bool(EV_GRAPH_ENTER, n, f, 0, 0, 0, result)
     }
     fn step_cost(&mut self, parent: &GraphNodeView, object: Obj) -> i32 {
-        let g = self.g();
-        // SAFETY: as in `can_enter`
-        let cost = if let Some(m) = unsafe { modifier_obj::from_handle(g.modifier) } {
+        let cost = if let Some(m) = self.modifier {
             m.graph_cost(parent.object as u64, object as u64)
         } else {
             // the default: 1 inside one sector, else 10 straight or 14 diagonal between the sectors' centers
@@ -292,11 +281,8 @@ impl GraphHost for Hooks<'_, '_> {
         if !g.flags[FAILED] {
             g.flags[FAILED] = !found && self.m.revs >= g.max_revs;
         }
-        // SAFETY: as `g`
-        unsafe {
-            (*self.goal).flags[FAILED] = g.flags[FAILED];
-            (*self.goal).flags[TOOK_NEAREST] = g.flags[TOOK_NEAREST];
-        }
+        self.goal.flags[FAILED] = g.flags[FAILED];
+        self.goal.flags[TOOK_NEAREST] = g.flags[TOOK_NEAREST];
         note(EV_GRAPH_SEARCH_DONE, i32::from(g.flags[FAILED]), i32::from(g.flags[TOOK_NEAREST]), 0, 0, 0, 0);
     }
     fn search_failed(&mut self) -> bool {
@@ -332,17 +318,16 @@ impl GraphSearch {
             node_count,
             st: GraphStorage::new(GraphKind::Hashed),
             m: GraphMachineState::default(),
-            goal: Box::into_raw(Box::new(EeAStarGraphGoalRec::new())),
+            goal: EeAStarGraphGoalRec::new(),
+            modifier: None,
         }
     }
 
     pub fn goal(&self) -> EeAStarGraphGoalRec {
-        // SAFETY: as `Hooks::g`
-        unsafe { *self.goal }
+        self.goal
     }
     fn goal_mut(&mut self) -> &mut EeAStarGraphGoalRec {
-        // SAFETY: as `Hooks::g`; no host call is made while the reference lives
-        unsafe { &mut *self.goal }
+        &mut self.goal
     }
 
     /// The machine's dtor: the goal's (its unit and its route planner released).
@@ -352,35 +337,30 @@ impl GraphSearch {
     }
 
     pub fn set_unit(&mut self, raw: &mut Raw, unit: u64) {
-        let old = self.goal().unit as u64;
+        let old = self.goal.unit as u64;
         if unit == old {
             return;
         }
         if old != 0 {
             call(raw, EE_PATH_UNIT_DEREFERENCE, &[old], &[]);
         }
-        self.goal_mut().unit = ptr::with_exposed_provenance_mut(unit as usize);
+        self.goal.unit = ptr::with_exposed_provenance_mut(unit as usize);
         if unit != 0 {
             call(raw, EE_PATH_UNIT_REFERENCE, &[unit], &[]);
         }
     }
 
     pub fn release_modifier(&mut self, _raw: &mut Raw) {
-        // SAFETY: the goal's reference
-        unsafe { modifier_obj::release(self.goal().modifier) };
-        self.goal_mut().modifier = ptr::null_mut();
+        self.modifier = None;
+        self.goal.modifier = ptr::null_mut();
     }
 
     pub fn set_modifier(&mut self, raw: &mut Raw, modifier: u64) {
         self.release_modifier(raw);
         let mod_ptr = ptr::with_exposed_provenance_mut::<c_void>(modifier as usize);
-        self.goal_mut().modifier = mod_ptr;
+        self.goal.modifier = mod_ptr;
         // SAFETY: the caller's live route planner (or none)
-        if let Some(m) = unsafe { modifier_obj::from_handle(mod_ptr) } {
-            // SAFETY: as above
-            unsafe { modifier_obj::reference(mod_ptr) };
-            m.attach_graph(self.goal);
-        }
+        self.modifier = modifier_obj::clone_from_handle(mod_ptr);
     }
 
     /// The goal's `Reset` (its base's, the unit and planner released, the ends and flags cleared).
@@ -437,15 +417,18 @@ impl GraphSearch {
             self.m.revs = 0;
             self.st.init(self.node_count);
             // Prepare: the unit's terrain flags, the goal sub sector's sector center
-            let g = self.goal();
-            if !g.unit.is_null() {
-                call(raw, EE_PATH_GRAPH_TERRAIN_FLAGS, &[g.unit as u64, self.goal as u64], &[]);
+            let unit = self.goal.unit;
+            let to = self.goal.to;
+            if !unit.is_null() {
+                let goal_ptr = ptr::from_mut(&mut self.goal) as usize as u64;
+                call(raw, EE_PATH_GRAPH_TERRAIN_FLAGS, &[unit as u64, goal_ptr], &[]);
             }
-            let center = sub_sector(raw, g.to as Obj).center;
-            self.goal_mut().point40 = EePoint { x: center.0, y: center.1 };
+            let center = sub_sector(raw, to as Obj).center;
+            self.goal.point40 = EePoint { x: center.0, y: center.1 };
         }
         {
-            let mut hooks = Hooks { m: &mut self.m, goal: self.goal, raw: &mut *raw };
+            let mut hooks =
+                Hooks { m: &mut self.m, goal: &mut self.goal, modifier: self.modifier.as_deref(), raw: &mut *raw };
             if fresh {
                 graph::start(&mut self.st, &mut hooks);
             }
@@ -499,7 +482,10 @@ impl GraphSearch {
         let (from_id, to_id) = (ends.i[8] as i32, ends.i[9] as i32);
         self.set_unit(raw, h[1]);
         if h[2] != 0 {
-            call(raw, EE_PATH_REQUEST_FLAGS, &[h[2], self.goal as u64], &[]);
+            let r = crate::astar::request::record(h[2]);
+            let g = self.goal_mut();
+            g.flags_player = r.r.flags_player;
+            g.path_flags = r.r.flags;
         }
         let g = self.goal_mut();
         g.start = from_center;
@@ -518,9 +504,7 @@ impl GraphSearch {
     /// The saved game's record (`EESaveGraphMachine`) when a load can make every part of it.
     fn save(&self, raw: &mut Raw, out: &mut EePathSavedGraph, storage: &mut Vec<u8>) -> bool {
         let g = self.goal();
-        // SAFETY: the goal's referenced route planner (or none)
-        let kind =
-            unsafe { modifier_obj::from_handle(g.modifier) }.map_or(Some(modifier_obj::SAVED_NONE), |m| m.save(out));
+        let kind = self.modifier.as_deref().map_or(Some(modifier_obj::SAVED_NONE), |m| m.save(out));
         let sectors = call(raw, EE_PATH_SUB_SECTORS, &[], &[]);
         let Some(kind) = kind else { return false };
         if i64::from(self.node_count) != sectors + 1
@@ -616,7 +600,6 @@ impl GraphSearch {
 }
 
 /// A graph search's members as the path manager's dumps and its PMRQ capture read them.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAStarGraphSearchInfo {
     pub machine_type: i32,
@@ -627,87 +610,97 @@ pub struct EeAStarGraphSearchInfo {
     pub rev_limit: i32,
 }
 
-/// # Safety
-/// `search` a live graph search (a graph machine's handle); `out` writable.
-pub unsafe fn ee_astar_graph_search_info(search: *const c_void, out: *mut EeAStarGraphSearchInfo) {
-    let s = unsafe { &*search.cast::<GraphSearch>() };
-    let g = s.goal();
-    unsafe {
-        *out = EeAStarGraphSearchInfo {
-            machine_type: s.machine_type,
-            revs: s.m.revs,
-            steps: s.m.steps,
-            found: s.m.found,
-            max_revs: g.max_revs,
-            rev_limit: g.rev_limit,
-        }
-    };
+thread_local! {
+    static GRAPH_SEARCHES: RefCell<(u64, BTreeMap<u64, GraphSearch>)> = const { RefCell::new((0, BTreeMap::new())) };
 }
 
-/// # Safety
-/// `h` a graph machine's handle, made by `intercept`.
-unsafe fn search<'a>(h: u64) -> &'a mut GraphSearch {
-    unsafe { &mut *ptr::with_exposed_provenance_mut::<GraphSearch>(h as usize) }
+fn with_search<R>(h: u64, f: impl FnOnce(&mut GraphSearch) -> R) -> Option<R> {
+    let mut s = GRAPH_SEARCHES.with(|m| m.borrow_mut().1.remove(&h))?;
+    let r = f(&mut s);
+    GRAPH_SEARCHES.with(|m| m.borrow_mut().1.insert(h, s));
+    Some(r)
+}
+
+pub fn graph_search_info(search: u64) -> EeAStarGraphSearchInfo {
+    GRAPH_SEARCHES.with(|m| {
+        m.borrow().1.get(&search).map_or_else(EeAStarGraphSearchInfo::default, |s| {
+            let g = s.goal();
+            EeAStarGraphSearchInfo {
+                machine_type: s.machine_type,
+                revs: s.m.revs,
+                steps: s.m.steps,
+                found: s.m.found,
+                max_revs: g.max_revs,
+                rev_limit: g.rev_limit,
+            }
+        })
+    })
 }
 
 /// The graph machine operations of the path manager's host over the Rust searches (`None`: not one of them).
 pub fn intercept(op: i32, io: &mut EePathIo, raw: &mut Raw) -> Option<i64> {
     let (h, i) = (io.h, io.i);
-    // SAFETY (every `search` / `Box::from_raw` below): the handles are the manager's graph machines, made here
-    unsafe {
-        let r = match op {
-            EE_PATH_GM_NEW => Box::into_raw(Box::new(GraphSearch::new(i[0] as i32, i[1] as i32))) as i64,
-            EE_PATH_GM_DELETE => {
-                let s = Box::from_raw(ptr::with_exposed_provenance_mut::<GraphSearch>(h[0] as usize));
+    let r = match op {
+        EE_PATH_GM_NEW => GRAPH_SEARCHES.with(|m| {
+            let mut g = m.borrow_mut();
+            g.0 = g.0.wrapping_add(1).max(1);
+            let id = g.0;
+            g.1.insert(id, GraphSearch::new(i[0] as i32, i[1] as i32));
+            id as i64
+        }),
+        EE_PATH_GM_DELETE => {
+            if let Some(s) = GRAPH_SEARCHES.with(|m| m.borrow_mut().1.remove(&h[0])) {
                 s.destroy(raw);
-                0
             }
-            EE_PATH_GM_COUNT => i64::from(search(h[0]).st.count),
-            EE_PATH_GM_TYPE => {
-                search(h[0]).machine_type = i[0] as i32;
-                0
-            }
-            EE_PATH_GM_RUN => i64::from(search(h[0]).run(raw)),
-            EE_PATH_GM_FOUND => i64::from(search(h[0]).m.found),
-            EE_PATH_GM_SET_REV_LIMIT => {
-                search(h[0]).goal_mut().rev_limit = i[0] as i32;
-                0
-            }
-            EE_PATH_GM_REV_LIMIT => i64::from(search(h[0]).goal().rev_limit),
-            EE_PATH_GM_STEPS => i64::from(search(h[0]).m.steps),
-            EE_PATH_GM_RESET => {
-                search(h[0]).reset(raw);
-                0
-            }
-            EE_PATH_GM_RELEASE => {
-                let s = search(h[0]);
+            0
+        }
+        EE_PATH_GM_COUNT => with_search(h[0], |s| i64::from(s.st.count)).unwrap_or(0),
+        EE_PATH_GM_TYPE => {
+            with_search(h[0], |s| s.machine_type = i[0] as i32);
+            0
+        }
+        EE_PATH_GM_RUN => with_search(h[0], |s| i64::from(s.run(raw))).unwrap_or(0),
+        EE_PATH_GM_FOUND => with_search(h[0], |s| i64::from(s.m.found)).unwrap_or(0),
+        EE_PATH_GM_SET_REV_LIMIT => {
+            with_search(h[0], |s| s.goal_mut().rev_limit = i[0] as i32);
+            0
+        }
+        EE_PATH_GM_REV_LIMIT => with_search(h[0], |s| i64::from(s.goal().rev_limit)).unwrap_or(0),
+        EE_PATH_GM_STEPS => with_search(h[0], |s| i64::from(s.m.steps)).unwrap_or(0),
+        EE_PATH_GM_RESET => {
+            with_search(h[0], |s| s.reset(raw));
+            0
+        }
+        EE_PATH_GM_RELEASE => {
+            with_search(h[0], |s| {
                 s.reset(raw);
                 s.m.found = false;
                 if i[0] != 0 {
                     s.release_modifier(raw);
                     s.set_unit(raw, 0);
                 }
-                0
-            }
-            EE_PATH_GM_START => {
-                search(h[0]).start(raw, io);
-                0
-            }
-            EE_PATH_GRAPH_REVS => {
-                let g = search(h[0]).goal();
-                let (_, w) = ask(raw, EE_PATH_GRAPH_REVS_WORLD, &[g.unit as u64], &i[..4]);
-                io.i[0] = w.i[0];
-                io.i[1] = i64::from(g.path_flags[w.i[1] as usize]);
-                io.i[2] = w.i[2];
-                0
-            }
-            EE_PATH_SET_MAX_REVS if i[0] != 0 => {
-                search(h[0]).goal_mut().max_revs = i[1] as i32;
-                0
-            }
-            EE_PATH_REQUEST_UNIT_PATHS => {
-                // RequestUnitPaths: the path's sub sectors to the unit or the request; whether it reached the goal's
-                let s = search(h[0]);
+            });
+            0
+        }
+        EE_PATH_GM_START => {
+            with_search(h[0], |s| s.start(raw, io));
+            0
+        }
+        EE_PATH_GRAPH_REVS => {
+            let g = with_search(h[0], |s| s.goal()).unwrap_or_else(EeAStarGraphGoalRec::new);
+            let (_, w) = ask(raw, EE_PATH_GRAPH_REVS_WORLD, &[g.unit as u64], &i[..4]);
+            io.i[0] = w.i[0];
+            io.i[1] = i64::from(g.path_flags[w.i[1] as usize]);
+            io.i[2] = w.i[2];
+            0
+        }
+        EE_PATH_SET_MAX_REVS if i[0] != 0 => {
+            with_search(h[0], |s| s.goal_mut().max_revs = i[1] as i32);
+            0
+        }
+        EE_PATH_REQUEST_UNIT_PATHS => {
+            // RequestUnitPaths: the path's sub sectors to the unit or the request; whether it reached the goal's
+            with_search(h[0], |s| {
                 let path = s.path();
                 let g = s.goal();
                 call(
@@ -718,29 +711,37 @@ pub fn intercept(op: i32, io: &mut EePathIo, raw: &mut Raw) -> Option<i64> {
                 );
                 let to = i64::from(sub_sector(raw, g.to as Obj).id as u16);
                 i64::from(to == i64::from(s.m.sector))
-            }
-            EE_PATH_GM_SAVE => {
-                let s = search(h[0]);
-                let (out, bytes) = (
+            })
+            .unwrap_or(0)
+        }
+        EE_PATH_GM_SAVE => with_search(h[0], |s| {
+            // SAFETY: `h[1]` and `h[2]` are the caller's live `EePathSavedGraph` and `Vec<u8>`
+            let (out, bytes) = unsafe {
+                (
                     &mut *ptr::with_exposed_provenance_mut::<EePathSavedGraph>(h[1] as usize),
                     &mut *ptr::with_exposed_provenance_mut::<Vec<u8>>(h[2] as usize),
-                );
-                i64::from(s.save(raw, out, bytes))
-            }
-            EE_PATH_GM_LOAD => {
-                let s = search(h[0]);
+                )
+            };
+            i64::from(s.save(raw, out, bytes))
+        })
+        .unwrap_or(0),
+        EE_PATH_GM_LOAD => with_search(h[0], |s| {
+            // SAFETY: `h[1]` is a live `EePathSavedGraph`; `i[0]` holds `i[1]` bytes when non-zero
+            let (rec, bytes) = unsafe {
                 let rec = &*ptr::with_exposed_provenance::<EePathSavedGraph>(h[1] as usize);
                 let bytes: &[u8] = if i[1] == 0 || i[0] == 0 {
                     &[]
                 } else {
                     std::slice::from_raw_parts(ptr::with_exposed_provenance::<u8>(i[0] as usize), i[1] as usize)
                 };
-                i64::from(s.load(raw, rec, h[2], h[3], bytes))
-            }
-            _ => return None,
-        };
-        Some(r)
-    }
+                (rec, bytes)
+            };
+            i64::from(s.load(raw, rec, h[2], h[3], bytes))
+        })
+        .unwrap_or(0),
+        _ => return None,
+    };
+    Some(r)
 }
 
 #[cfg(test)]

@@ -259,12 +259,8 @@ pub fn repair<H: GoalHost>(h: &mut H, goal: u64) -> i32 {
 // ---- the C ABI (the accessors' reads and writes; the bodies are goal_dispatch.rs's)
 
 /// The record of the goal into `out` (zeroes for none).
-///
-/// # Safety
-/// `out` must point to a writable record.
-pub unsafe fn ee_combat_heal_get(goal: u64, out: *mut EeCombatHealGoal) {
-    // SAFETY: the caller's contract
-    unsafe { *out = heal_of(goal) };
+pub fn ee_combat_heal_get(goal: u64, out: &mut EeCombatHealGoal) {
+    *out = heal_of(goal);
 }
 
 /// The heal goal's location replaced by `location` (float bits; the location goal's `SetLocation`, which the carrier

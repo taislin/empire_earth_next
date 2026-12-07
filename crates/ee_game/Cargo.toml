@@ -5,9 +5,6 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-[lib]
-crate-type = ["staticlib", "rlib"]
-
 [[bin]]
 name = "ee-aoc"
 path = "src/bin/ee_aoc.rs"
@@ -17,6 +14,10 @@ name = "ee-sim"
 path = "src/bin/ee_sim.rs"
 
 [dependencies]
+# the iced UI (docs/progress/iced-migration-plan.md)
+ee_iced = { path = "../ee_iced" }
+iced_core = "0.14.0"
+iced_widget = { version = "0.14.0", default-features = false, features = ["image", "wgpu"] }
 ee_audio = { path = "../ee_audio" }
 ee_base = { path = "../ee_base" }
 ee_data = { path = "../ee_data" }
@@ -28,6 +29,8 @@ ee_ui = { path = "../ee_ui" }
 ee_won_gui = { path = "../ee_won_gui" }
 ee_won_lobby = { path = "../ee_won_lobby" }
 ee_won_net = { path = "../ee_won_net" }
+# in-process crash backtrace symbolication (sim_driver fault.rs)
+backtrace = "0.3"
 # the C library's streams (sim_driver dump.rs) and POSIX signals (sim_driver fault.rs)
 libc = "0.2"
 # the AI manifest's reader (cp_engine.rs; ee_sim keeps only its tree)
@@ -37,12 +40,14 @@ serde_json = "1.0.143"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
-# TEST ONLY: the Windows test profile's build (tools/build.py --test-profile): WinMain loads the harness's
+# TEST ONLY: the Windows test profile's build (tools/build_game.py --test-profile): WinMain loads the harness's
 # presentation bridge (TestPresentation.dll) when it is staged, and the display's no-matching-mode fallback is
 # 32-bit (gamecpp startup.rs); the default exe has neither
 [features]
 test_profile = []
 
 [dev-dependencies]
+# the iced screens' tests (docs/progress/iced-migration-plan.md "Testing")
+iced_test = "0.14.0"
+iced_tiny_skia = { version = "0.14.1", features = ["image"] }
 ee_ui = { path = "../ee_ui" }
-ee_sim = { path = "../ee_sim", features = ["test_layout"] }

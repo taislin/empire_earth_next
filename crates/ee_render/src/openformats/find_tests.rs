@@ -2,7 +2,6 @@
 //! order: what is looked up, opened, read, closed and deleted, and what stops the game.
 
 use super::*;
-use crate::ge::model_ffi::EeGeSharedFrame;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -15,114 +14,85 @@ struct World {
     log: Vec<String>,
 }
 
-thread_local! {
-    static WORLD: RefCell<World> = RefCell::new(World::default());
+struct TestHost {
+    world: RefCell<World>,
 }
 
-fn with<R>(f: impl FnOnce(&mut World) -> R) -> R {
-    WORLD.with(|w| f(&mut w.borrow_mut()))
-}
-
-const PATH: usize = 0x10;
-
-unsafe fn host(op: EeOfFileOp, obj: *mut c_void, a: isize, b: isize) -> isize {
-    // SAFETY: the tests' pointers: a C string for a name, the files' own boxed names
-    unsafe {
-        let name = |o: *mut c_void| (*(o as *const String)).clone();
-        match op {
-            EeOfFileOp::PathFind => {
-                assert_eq!(obj as usize, PATH);
-                let wanted = CStr::from_ptr(a as *const c_char).to_str().unwrap().to_string();
-                let found = with(|w| w.files.contains_key(&wanted));
-                with(|w| w.log.push(format!("find {wanted} {found}")));
-                if found {
-                    *(b as *mut *mut String) = Box::into_raw(Box::new(wanted));
-                    0
-                } else {
-                    3
-                }
-            }
-            EeOfFileOp::FileOpen => {
-                assert_eq!(a, K_FILE_ACCESS_READ);
-                let n = name(obj);
-                with(|w| w.log.push(format!("open {n}")));
-                if with(|w| w.faults.get(&n) == Some(&1)) {
-                    return 5;
-                }
-                with(|w| w.open.push(n));
-                0
-            }
-            EeOfFileOp::FileLength => {
-                let n = name(obj);
-                if with(|w| w.faults.get(&n) == Some(&2)) {
-                    return 4;
-                }
-                *(a as *mut u32) = with(|w| w.files[&n].len()) as u32;
-                0
-            }
-            EeOfFileOp::FileRead => {
-                let n = name(obj);
-                let data = with(|w| w.files[&n].clone());
-                let count = if with(|w| w.faults.get(&n) == Some(&3)) { data.len() / 2 } else { data.len() };
-                std::ptr::copy_nonoverlapping(data.as_ptr(), a as *mut u8, (b as usize).min(count));
-                count as isize
-            }
-            EeOfFileOp::FileClose => {
-                let n = name(obj);
-                with(|w| {
-                    w.open.retain(|o| *o != n);
-                    w.log.push(format!("close {n}"));
-                });
-                0
-            }
-            EeOfFileOp::FileDelete => {
-                drop(Box::from_raw(obj as *mut String));
-                0
-            }
-            EeOfFileOp::Verify => {
-                let message = CStr::from_ptr(a as *const c_char).to_str().unwrap().to_string();
-                with(|w| w.log.push(format!("verify {message}")));
-                0
-            }
+impl TestHost {
+    fn new(files: &[(&str, &[u8])]) -> Self {
+        let mut world = World::default();
+        for (n, d) in files {
+            world.files.insert((*n).to_string(), d.to_vec());
         }
+        Self { world: RefCell::new(world) }
+    }
+
+    fn take_log(&self) -> Vec<String> {
+        std::mem::take(&mut self.world.borrow_mut().log)
+    }
+
+    fn set_fault(&self, name: &str, fault: u8) {
+        self.world.borrow_mut().faults.insert(name.into(), fault);
+    }
+
+    fn is_open_empty(&self) -> bool {
+        self.world.borrow().open.is_empty()
     }
 }
 
-fn reset(files: &[(&str, &[u8])]) {
-    with(|w| {
-        *w = World::default();
-        for (n, d) in files {
-            w.files.insert(n.to_string(), d.to_vec());
+impl OpenFormatHost for TestHost {
+    type File = String;
+
+    fn find_file(&self, name: &[u8]) -> Option<String> {
+        let wanted = std::str::from_utf8(name).unwrap().to_string();
+        let mut w = self.world.borrow_mut();
+        let found = w.files.contains_key(&wanted);
+        w.log.push(format!("find {wanted} {found}"));
+        found.then_some(wanted)
+    }
+
+    fn open(&self, file: &mut String, access: u32) -> i32 {
+        assert_eq!(access, K_FILE_ACCESS_READ);
+        let mut w = self.world.borrow_mut();
+        w.log.push(format!("open {file}"));
+        if w.faults.get(file) == Some(&1) {
+            return 5;
         }
-    });
-}
+        w.open.push(file.clone());
+        0
+    }
 
-fn take_log() -> Vec<String> {
-    with(|w| std::mem::take(&mut w.log))
-}
+    fn length(&self, file: &String, out: &mut u32) -> i32 {
+        let w = self.world.borrow();
+        if w.faults.get(file) == Some(&2) {
+            return 4;
+        }
+        *out = w.files[file].len() as u32;
+        0
+    }
 
-fn texture(name: &str) -> (i32, *mut PngTexture) {
-    let mut out = std::ptr::null_mut();
-    let c = std::ffi::CString::new(name).unwrap();
-    // SAFETY: the test host serves the path
-    let r = unsafe { ee_of_find_texture(host, PATH as *mut c_void, c.as_ptr(), &mut out) };
-    (r, out)
-}
+    fn read(&self, file: &mut String, out: &mut [u8]) -> Option<u32> {
+        let w = self.world.borrow();
+        let data = &w.files[file];
+        let count = if w.faults.get(file) == Some(&3) { data.len() / 2 } else { data.len() };
+        let n = out.len().min(count);
+        out[..n].copy_from_slice(&data[..n]);
+        Some(count as u32)
+    }
 
-fn model(name: &str, shared: &[EeGeSharedFrame]) -> (i32, *mut CemModel) {
-    let mut out = std::ptr::null_mut();
-    let c = std::ffi::CString::new(name).unwrap();
-    // SAFETY: as above
-    let r = unsafe {
-        ee_of_find_model(
-            host,
-            PATH as *mut c_void,
-            c.as_ptr(),
-            &EeGeSharedFrames { frames: shared.as_ptr(), count: shared.len() },
-            &mut out,
-        )
-    };
-    (r, out)
+    fn close(&self, file: &mut String) -> i32 {
+        let mut w = self.world.borrow_mut();
+        w.open.retain(|o| o != file);
+        w.log.push(format!("close {file}"));
+        0
+    }
+
+    fn delete(&self, _file: String) {}
+
+    fn verify(&self, message: &[u8]) {
+        let message = std::str::from_utf8(message).unwrap().to_string();
+        self.world.borrow_mut().log.push(format!("verify {message}"));
+    }
 }
 
 /// A 1x1 RGB PNG (stored zlib block; the CRCs are not checked).
@@ -152,11 +122,11 @@ fn png(rgb: [u8; 3]) -> Vec<u8> {
 #[test]
 fn a_texture_is_its_png_and_the_further_frames_up_to_the_first_missing_one() {
     let (a, b) = (png([1, 2, 3]), png([4, 5, 6]));
-    reset(&[("t\\x.png", &a), ("t\\x@1.png", &b), ("t\\x@3.png", &a)]);
-    let (r, t) = texture("t\\x");
+    let host = TestHost::new(&[("t\\x.png", &a), ("t\\x@1.png", &b), ("t\\x@3.png", &a)]);
+    let (r, t, _) = find_texture(&host, b"t\\x");
     assert_eq!(r, K_ERROR_OK);
     assert_eq!(
-        take_log(),
+        host.take_log(),
         [
             "find t\\x_m.png false",
             "find t\\x.png true",
@@ -168,65 +138,66 @@ fn a_texture_is_its_png_and_the_further_frames_up_to_the_first_missing_one() {
             "find t\\x@2.png false"
         ]
     );
-    // SAFETY: a texture from the lookup
-    unsafe {
-        assert_eq!((*t).frames.len(), 2);
-        crate::openformats::ffi::ee_of_texture_free(t);
-    }
-    assert!(with(|w| w.open.is_empty()));
+    assert_eq!(t.unwrap().frames.len(), 2);
+    assert!(host.is_open_empty());
 
-    reset(&[]);
-    assert_eq!(texture("t\\missing"), (K_ERROR_NOT_FOUND, std::ptr::null_mut()));
+    let host = TestHost::new(&[]);
+    let (r, t, _) = find_texture(&host, b"t\\missing");
+    assert_eq!(r, K_ERROR_NOT_FOUND);
+    assert!(t.is_none());
 }
 
 #[test]
 fn a_frame_that_does_not_decode_stops_the_game_with_the_first_files_name() {
     let a = png([1, 2, 3]);
-    reset(&[("t\\x.png", &a), ("t\\x@1.png", b"not a png")]);
-    let (r, t) = texture("t\\x");
-    assert_eq!((r, t), (K_ERROR_FAILED, std::ptr::null_mut()));
-    assert_eq!(take_log().last().unwrap(), "verify t\\x.png: not a PNG file");
+    let host = TestHost::new(&[("t\\x.png", &a), ("t\\x@1.png", b"not a png")]);
+    let (r, t, _) = find_texture(&host, b"t\\x");
+    assert_eq!(r, K_ERROR_FAILED);
+    assert!(t.is_none());
+    assert_eq!(host.take_log().last().unwrap(), "verify t\\x.png: not a PNG file");
 }
 
 #[test]
 fn a_file_that_cannot_be_read_counts_as_missing_and_is_closed() {
     let a = png([1, 2, 3]);
     for fault in 1..=3u8 {
-        reset(&[("t\\x.png", &a)]);
-        with(|w| w.faults.insert("t\\x.png".into(), fault));
-        assert_eq!(texture("t\\x").0, K_ERROR_NOT_FOUND);
-        let log = take_log();
+        let host = TestHost::new(&[("t\\x.png", &a)]);
+        host.set_fault("t\\x.png", fault);
+        assert_eq!(find_texture(&host, b"t\\x").0, K_ERROR_NOT_FOUND);
+        let log = host.take_log();
         // a failed open is not closed; a failed length or short read is
         assert_eq!(log.contains(&"close t\\x.png".to_string()), fault != 1);
-        assert!(with(|w| w.open.is_empty()));
+        assert!(host.is_open_empty());
     }
     // an empty file is read without a read call and refused by the decoder
-    reset(&[("t\\e.png", b"")]);
-    assert_eq!(texture("t\\e").0, K_ERROR_FAILED);
+    let host = TestHost::new(&[("t\\e.png", b"")]);
+    assert_eq!(find_texture(&host, b"t\\e").0, K_ERROR_FAILED);
 }
 
 #[test]
 fn a_model_is_glb_first_then_gltf_with_its_buffers_beside_it() {
     let doc = br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":3,"uri":"sub/a.bin"}]}"#;
-    reset(&[("models\\m.gltf", doc), ("models\\sub\\a.bin", &[1, 2, 3])]);
-    let shared = [EeGeSharedFrame { frame: 1, offset: -1 }];
-    let (r, m) = model("models\\m", &shared);
+    let host = TestHost::new(&[("models\\m.gltf", doc), ("models\\sub\\a.bin", &[1, 2, 3])]);
+    let (r, m) = find_model(&host, b"models\\m", &[(1, -1)]);
     // no node with a mesh: the lookup's order and the buffer's name are under test
-    assert_eq!((r, m), (K_ERROR_FAILED, std::ptr::null_mut()));
-    let log = take_log();
+    assert_eq!(r, K_ERROR_FAILED);
+    assert!(m.is_none());
+    let log = host.take_log();
     assert_eq!(log[0], "find models\\m.glb false");
     assert_eq!(log[1], "find models\\m.gltf true");
     assert!(log.contains(&"find models\\sub\\a.bin true".to_string()));
     assert_eq!(log.last().unwrap(), "verify models\\m.gltf: no node with a mesh");
 
-    reset(&[("models\\m.glb", b"glTF bad")]);
-    let (r, _) = model("models\\m", &[]);
+    let host = TestHost::new(&[("models\\m.glb", b"glTF bad")]);
+    let (r, _) = find_model(&host, b"models\\m", &[]);
     assert_eq!(r, K_ERROR_FAILED);
-    assert!(!take_log().iter().any(|l| l.contains(".gltf")));
+    assert!(!host.take_log().iter().any(|l| l.contains(".gltf")));
 
-    reset(&[]);
-    assert_eq!(model("models\\none", &[]), (K_ERROR_NOT_FOUND, std::ptr::null_mut()));
-    assert_eq!(take_log(), ["find models\\none.glb false", "find models\\none.gltf false"]);
+    let host = TestHost::new(&[]);
+    let (r, m) = find_model(&host, b"models\\none", &[]);
+    assert_eq!(r, K_ERROR_NOT_FOUND);
+    assert!(m.is_none());
+    assert_eq!(host.take_log(), ["find models\\none.glb false", "find models\\none.gltf false"]);
 }
 
 #[test]

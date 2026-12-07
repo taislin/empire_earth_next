@@ -480,7 +480,7 @@ fn an_active_group_fills_moves_members_and_finishes() {
     let sel = new(&mut w, EE_UNITS_GROUP_KIND_SELECTED, PLAYER, 0);
     let g = new(&mut w, EE_UNITS_GROUP_KIND_ACTIVE, PLAYER, 0);
     {
-        assert_eq!(fields_of(g as usize as u64).mAction, 5000);
+        assert_eq!(active_group_fields(g as usize as u64).mAction, 5000);
         for u in [c, b, a] {
             add(&mut w, sel, u);
         }
@@ -499,14 +499,16 @@ fn an_active_group_fills_moves_members_and_finishes() {
         assert_eq!(active_group_of(&mut w, PLAYER, c), g as u64);
         // the goal, the destinations, the finish
         set_goal(&mut w, g, 0xaa, true);
-        assert!(fields_of(g as usize as u64).mIsQueued && fields_of(g as usize as u64).mMovesTogether);
+        assert!(
+            active_group_fields(g as usize as u64).mIsQueued && active_group_fields(g as usize as u64).mMovesTogether
+        );
         tell_group(&mut w, g, c, [1.0, 2.0, 3.0]);
         assert_eq!(destinations(g), vec![(3, [1.0, 2.0, 3.0])]);
         w.u(c).hit_points = 0;
         validate(&mut w, g);
         assert_eq!(len(g), 0);
         assert!(destinations(g).is_empty());
-        assert!(fields_of(g as usize as u64).mIsFinished);
+        assert!(active_group_fields(g as usize as u64).mIsFinished);
         assert!(w.log.contains(&"delete goal 0xaa".to_string()));
         assert_eq!(w.lists[&(PLAYER, 2)], vec![g as u64]);
         assert_eq!(references(g), 2, "its own and the finished list's");
@@ -636,8 +638,8 @@ fn active_groups_save_load_and_restore() {
         assert_eq!(units(r), vec![a, b]);
         assert_eq!(w.u(a).active_group, r as u64);
         assert_eq!(type_counts(r), vec![(7, 1), (9, 1)]);
-        assert_eq!(fields_of(r as usize as u64).mAction, 77);
-        assert!(fields_of(r as usize as u64).mIsQueued);
+        assert_eq!(active_group_fields(r as usize as u64).mAction, 77);
+        assert!(active_group_fields(r as usize as u64).mIsQueued);
         assert_eq!(destinations(r), vec![(2, [4.0, 5.0, 6.0])]);
         assert_eq!(requests(r)[0].1.path, 0x7777);
         assert_eq!(w.paths[&0x7777].refs, 1, "the group request's reference");
@@ -855,15 +857,15 @@ fn the_player_group_lists_keep_the_vectors_order() {
     // the C ABI over a box
     let p = crate::units::group_obj::ee_units_player_groups_new();
     unsafe {
-        crate::units::group_obj::ee_units_player_groups_push(p, 2, 0x40 as *mut _);
-        assert_eq!(crate::units::group_obj::ee_units_player_groups_len(p, 2), 1);
-        assert_eq!(crate::units::group_obj::ee_units_player_groups_at(p, 2, 0) as usize, 0x40);
-        assert!(crate::units::group_obj::ee_units_player_groups_at(p, 2, 1).is_null());
-        crate::units::group_obj::ee_units_player_groups_push(p, 1, 0x50 as *mut _);
-        crate::units::group_obj::ee_units_player_groups_do(p, 0);
-        assert_eq!(crate::units::group_obj::ee_units_player_groups_len(p, 0), 1);
-        crate::units::group_obj::ee_units_player_groups_do(p, 1);
-        assert_eq!(crate::units::group_obj::ee_units_player_groups_len(p, 1), 0);
+        crate::units::group_obj::ee_units_player_groups_push(&mut *p, 2, 0x40 as *mut _);
+        assert_eq!(crate::units::group_obj::ee_units_player_groups_len(&*p, 2), 1);
+        assert_eq!(crate::units::group_obj::ee_units_player_groups_at(&*p, 2, 0) as usize, 0x40);
+        assert!(crate::units::group_obj::ee_units_player_groups_at(&*p, 2, 1).is_null());
+        crate::units::group_obj::ee_units_player_groups_push(&mut *p, 1, 0x50 as *mut _);
+        crate::units::group_obj::ee_units_player_groups_do(&mut *p, 0);
+        assert_eq!(crate::units::group_obj::ee_units_player_groups_len(&*p, 0), 1);
+        crate::units::group_obj::ee_units_player_groups_do(&mut *p, 1);
+        assert_eq!(crate::units::group_obj::ee_units_player_groups_len(&*p, 1), 0);
         crate::units::group_obj::ee_units_player_groups_free(p);
     }
 }

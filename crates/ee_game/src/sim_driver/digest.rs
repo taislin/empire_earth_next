@@ -5,7 +5,7 @@
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong are 32 bits on Windows, 64 on LP64
 
 use ee_render::ge::tmobj::{ee_ge_tm_is_valid, ee_ge_tm_point, ee_ge_tm_tile, EeGeTerrainMesh};
-use ee_sim::world::{WorldRead, WorldView};
+use ee_sim::world::WorldView;
 
 /// The digests' 64-bit FNV-1a hash and a count.
 pub struct Hash {
@@ -148,7 +148,7 @@ fn world_lines(world: &WorldView, mesh: *const EeGeTerrainMesh, out: &mut Vec<St
 /// `mesh` is the map's terrain mesh (`GETerrainMesh::GetRust`, 0 without a map).
 pub fn world_digest(mesh: usize, out: &mut Vec<String>) -> bool {
     // SAFETY: the caller (a step) holds the world
-    let token = unsafe { WorldRead::begin() };
+    let token = crate::gamecpp::records::world_read();
     match WorldView::global(&token) {
         Some(world) => world_lines(&world, mesh as *const EeGeTerrainMesh, out),
         None => {

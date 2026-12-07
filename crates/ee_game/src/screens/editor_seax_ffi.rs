@@ -6,7 +6,7 @@ use core::ffi::c_void;
 use ee_sim::world::view::WorldRead;
 
 use crate::app::game_options::EeAppOptionsFields;
-use crate::gamecpp::records::{cx_fields, g_fields, ghost_fields, pl_rts, uc_fields, un_fields, un_rts};
+use crate::gamecpp::records::{cx_fields, g_fields, ghost_fields, pl_rts, uc_fields, un_rts};
 use crate::screens::editor_actions::{EE_SCREENS_SEU_CONTAINER, EE_SCREENS_SEU_IS_SELECTED, EE_SCREENS_SEU_NEXT_PART};
 use crate::screens::editor_seax::*;
 use crate::screens::editor_whole::{
@@ -89,11 +89,13 @@ unsafe fn record(op: u32, p: usize, i0: impl FnOnce() -> i32) -> Option<isize> {
                 0
             }
             IS_SELECTED | EE_SCREENS_SEAX_COMPLEX_EDITOR_SELECTED => (*un_rts(p)).mIsEditorSelected as isize,
-            NEXT_PART | EE_SCREENS_SEAX_COMPLEX_NEXT => (*cx_fields(p)).mNextPart as isize,
-            CONTAINER => (*cx_fields(p)).mContainer as isize,
-            EE_SCREENS_SEAX_UNIT_PREVIOUS_PART => {
-                (*cx_fields((*un_fields(p)).mComplexUnit as usize)).mPreviousPart as isize
+            NEXT_PART | EE_SCREENS_SEAX_COMPLEX_NEXT => {
+                crate::gamecpp::records::unit_handle_opt((*cx_fields(p)).mNextPart) as isize
             }
+            CONTAINER => crate::gamecpp::records::unit_handle_opt((*cx_fields(p)).mContainer) as isize,
+            EE_SCREENS_SEAX_UNIT_PREVIOUS_PART => crate::gamecpp::records::unit_handle_opt(
+                (*cx_fields(crate::gamecpp::records::complex_of(p))).mPreviousPart,
+            ) as isize,
             #[cfg(not(test))]
             EE_SCREENS_SEAX_GRAPHICS_PAUSED => {
                 use crate::rts::graphics::GraphicsCpp;
@@ -122,7 +124,7 @@ unsafe fn record(op: u32, p: usize, i0: impl FnOnce() -> i32) -> Option<isize> {
             }
             EE_SCREENS_SEAX_GHOST_ANIMATION => ghost().mAnimation as i32 as isize,
             EE_SCREENS_SEAX_GHOST_CAN_PLACE => ghost().mCanPlace as isize,
-            EE_SCREENS_SEAX_UNIT_COMPLEX => crate::gamecpp::records::with_unit(p, |u| u.unit.mComplexUnit as isize),
+            EE_SCREENS_SEAX_UNIT_COMPLEX => crate::gamecpp::records::complex_of(p) as isize,
             EE_SCREENS_SEAX_COMPLEX_ID | EE_SCREENS_SEAX_UNIT_ID => {
                 crate::gamecpp::records::with_unit(p, |u| u.rts.mUnitID as i32 as isize)
             }

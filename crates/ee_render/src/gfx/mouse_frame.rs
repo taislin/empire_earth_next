@@ -31,7 +31,7 @@ pub struct EeGfxMouseSaveUnder {
 
 /// The surface call the frame makes of the C++ (`GESurface::Dereference`, whose last one deletes the surface).
 pub struct EeGfxMouseSurfaces {
-    pub dereference: extern "C" fn(surface: *mut c_void),
+    pub dereference: fn(surface: *mut c_void),
 }
 
 /// The surface calls (the tests' log).
@@ -55,11 +55,11 @@ pub trait Surfaces {
 impl Surfaces for &EeGfxMouseSurfaces {
     fn width(&mut self, s: *mut c_void) -> u32 {
         // SAFETY: a live surface (the frame's contract)
-        unsafe { crate::ge::cppobj::surface_logical_size(s as usize, false) as u32 }
+        unsafe { crate::ge::cppobj::surface_logical_size(s as usize, false) }
     }
     fn height(&mut self, s: *mut c_void) -> u32 {
         // SAFETY: as above
-        unsafe { crate::ge::cppobj::surface_logical_size(s as usize, true) as u32 }
+        unsafe { crate::ge::cppobj::surface_logical_size(s as usize, true) }
     }
     // (the surfaces are the frame's live ones: `ee_gfx_mouse_frame_call`'s contract)
     #[allow(clippy::not_unsafe_ptr_arg_deref)]

@@ -170,14 +170,14 @@ impl EeAreaEffectRunning {
     ///
     /// # Safety
     /// `io`'s callback is valid with its context.
-    pub unsafe fn save_to(&self, io: EeCalamityIoFfi) {
+    pub fn save_to(&self, io: EeCalamityIoFfi) {
         save(&mut FfiIo(io), self);
     }
     /// [`load`] over the game's file: the state read, or the read's error.
     ///
     /// # Safety
     /// As [`Self::save_to`].
-    pub unsafe fn load_from(io: EeCalamityIoFfi) -> Result<Self, i32> {
+    pub fn load_from(io: EeCalamityIoFfi) -> Result<Self, i32> {
         match load(&mut FfiIo(io)) {
             (0, r) => Ok(r),
             (code, _) => Err(code),

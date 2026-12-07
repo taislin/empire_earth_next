@@ -253,7 +253,7 @@ pub fn ee_screens_see_process(event: &SeeEventRef, form: *mut c_void, entity: *m
         return crate::screens::editor_form_ffi::save_triggers();
     }
     if let SeeKind::Text { import } = e {
-        return crate::screens::editor_selt_ffi::ee_screens_seia_event(form, import) as i32;
+        return crate::screens::editor_selt_ffi::ee_screens_seia_event(form, import);
     }
     e.process_in(&mut Host, form as usize, entity as usize)
 }

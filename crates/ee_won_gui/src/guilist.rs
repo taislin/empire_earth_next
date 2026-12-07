@@ -16,13 +16,6 @@
 //! The list flags are the original's: 0x40 full-line scroll, 0x80 partial lines count as visible, 0x800 the
 //! selection wraps round, 0x1000 the view never follows inserts and deletes.
 
-use std::ffi::c_void;
-
-/// An item's top (`i` below the count), read from the C++ list.
-pub type EeWonTopOf = fn(ctx: *const c_void, i: usize) -> i32;
-/// Whether item `i` (below the count) is selectable.
-pub type EeWonSelectableOf = fn(ctx: *const c_void, i: usize) -> bool;
-
 /// `std::lower_bound` over the tops (`top < y`), the walk the STL's implementation makes: the first index whose
 /// top is not below `y` when the tops are sorted.
 pub fn lower_bound(count: usize, y: i32, top: impl Fn(usize) -> i32) -> usize {
@@ -43,7 +36,7 @@ pub fn lower_bound(count: usize, y: i32, top: impl Fn(usize) -> i32) -> usize {
 
 /// `FindLineAt`: the item whose line covers `y`, the one before when `y` falls between items or past the last
 /// (`count` for an empty list).
-pub fn find_line_at(count: usize, y: i32, top: impl Fn(usize) -> i32) -> usize {
+pub(crate) fn find_line_at(count: usize, y: i32, top: impl Fn(usize) -> i32) -> usize {
     let mut i = lower_bound(count, y, &top);
     if (i == count || top(i) > y) && i != 0 {
         i -= 1;
@@ -57,7 +50,7 @@ pub fn covers(top: i32, height: i32, y: i32) -> bool {
 }
 
 /// `IsItemVisible`: not above the view, and its bottom (with `partial`, its top) not below it.
-pub fn is_item_visible(top: i32, height: i32, offset: i32, view_height: i32, partial: bool) -> bool {
+pub(crate) fn is_item_visible(top: i32, height: i32, offset: i32, view_height: i32, partial: bool) -> bool {
     if top.wrapping_add(height) < offset {
         return false;
     }
@@ -66,7 +59,7 @@ pub fn is_item_visible(top: i32, height: i32, offset: i32, view_height: i32, par
 }
 
 /// `EnsureVisible`: the offset that shows the item whole (its top wins), `None` when the view stays.
-pub fn ensure_visible(top: i32, height: i32, offset: i32, view_height: i32) -> Option<i32> {
+pub(crate) fn ensure_visible(top: i32, height: i32, offset: i32, view_height: i32) -> Option<i32> {
     let mut o = offset;
     if top.wrapping_add(height) > offset.wrapping_add(view_height) {
         o = top.wrapping_sub(view_height).wrapping_add(height);
@@ -97,7 +90,7 @@ pub fn stack(heights: &[i32], widths: &[i32], tops: &mut [i32]) -> (i32, i32) {
 
 /// `AdjustPosition`'s full-line extra height: the room that lets the last page start on the item found at
 /// `total - view + 1` (its top and height), at least 0.
-pub fn full_line_extra(total_height: i32, view_height: i32, item_top: i32, item_height: i32) -> i32 {
+pub(crate) fn full_line_extra(total_height: i32, view_height: i32, item_top: i32, item_height: i32) -> i32 {
     item_top.wrapping_add(item_height).wrapping_add(view_height).wrapping_sub(total_height).max(0)
 }
 
@@ -107,7 +100,7 @@ pub fn full_line_extra(total_height: i32, view_height: i32, item_top: i32, item_
 ///
 /// Found: with `wrap` and neither end selectable the original called itself without end (a stack overflow);
 /// this answers `None` there.
-pub fn find_selectable(
+pub(crate) fn find_selectable(
     count: usize,
     start: i32,
     up: bool,
@@ -171,7 +164,7 @@ pub fn select_range(start: i32, end: i32, size: i32) -> Option<(i32, i32, i32)> 
 /// (40, 38, 34, 33), and whether to search up; the selection wraps round at the ends with `wrap`. Right and left
 /// (39, 37) scroll sideways and look for no line (-1), but with `wrap` the original's -1 wrapped to the end like
 /// any line above the first, so they then move the selection too. `None` for another key.
-pub fn key_target(
+pub(crate) fn key_target(
     key: i32,
     top: i32,
     height: i32,
@@ -202,7 +195,7 @@ pub fn key_target(
 }
 
 /// `KeyDown`'s scroll to the new keyboard item: its bottom into view (with the extra height), its top wins.
-pub fn key_scroll(top: i32, height: i32, offset: i32, view_height: i32, extra_height: i32) -> i32 {
+pub(crate) fn key_scroll(top: i32, height: i32, offset: i32, view_height: i32, extra_height: i32) -> i32 {
     let mut o = offset;
     if top.wrapping_add(height) > o.wrapping_add(view_height) {
         o = top.wrapping_add(height).wrapping_sub(view_height).wrapping_add(extra_height);
@@ -216,7 +209,7 @@ pub fn key_scroll(top: i32, height: i32, offset: i32, view_height: i32, extra_he
 /// The scroll an insert leaves: at the end the view follows the bottom; elsewhere it keeps its items when the
 /// insert is above the top line (or the view is on the bottom) and the list overflows. `fixed` (0x1000): never.
 #[allow(clippy::too_many_arguments)]
-pub fn insert_scroll(
+pub(crate) fn insert_scroll(
     at_end: bool,
     fixed: bool,
     on_bottom: bool,
@@ -239,7 +232,7 @@ pub fn insert_scroll(
 }
 
 /// A batch insert's provisional top: just below the item before (0 for the first), at most the next one's top.
-pub fn batch_top(prev_top: Option<i32>, next_top: i32) -> i32 {
+pub(crate) fn batch_top(prev_top: Option<i32>, next_top: i32) -> i32 {
     let y = prev_top.unwrap_or(0).wrapping_add(1);
     if y > next_top {
         next_top
@@ -250,7 +243,7 @@ pub fn batch_top(prev_top: Option<i32>, next_top: i32) -> i32 {
 
 /// `RefreshItem`'s new place for an item moved from `position`: `insert` (its sorted place found with it
 /// replaced by a neighbour) less one past it, clamped to the list.
-pub fn refresh_place(position: i32, insert: i32, size: usize) -> i32 {
+pub(crate) fn refresh_place(position: i32, insert: i32, size: usize) -> i32 {
     let mut i = insert;
     if position < i {
         i -= 1;
@@ -268,7 +261,7 @@ pub fn refresh_place(position: i32, insert: i32, size: usize) -> i32 {
 /// The scroll a refresh leaves: the view keeps its items when the item is above the view's top (or the view is
 /// on the bottom) and the list overflows.
 #[allow(clippy::too_many_arguments)]
-pub fn refresh_scroll(
+pub(crate) fn refresh_scroll(
     fixed: bool,
     on_bottom: bool,
     top: i32,
@@ -286,7 +279,7 @@ pub fn refresh_scroll(
 }
 
 /// The scroll a delete leaves: up by the item when it is at or above the view's top.
-pub fn delete_scroll(fixed: bool, top: i32, offset: i32, height: i32) -> i32 {
+pub(crate) fn delete_scroll(fixed: bool, top: i32, offset: i32, height: i32) -> i32 {
     if !fixed && offset >= top {
         offset.wrapping_sub(height)
     } else {
@@ -296,7 +289,7 @@ pub fn delete_scroll(fixed: bool, top: i32, offset: i32, height: i32) -> i32 {
 
 /// `DeleteRange(start, end)`: (start, amount) of the items to remove, `None` for nothing. A negative or too
 /// large end is the list's end.
-pub fn delete_range(start: i32, end: i32, size: usize) -> Option<(i32, i32)> {
+pub(crate) fn delete_range(start: i32, end: i32, size: usize) -> Option<(i32, i32)> {
     let mut e = end;
     if e < 0 || e as u32 as usize > size {
         e = size as i32;
@@ -312,7 +305,7 @@ pub fn delete_range(start: i32, end: i32, size: usize) -> Option<(i32, i32)> {
 }
 
 /// `MouseMove`'s item tool tip: the item is wider than the view and its middle is inside it.
-pub fn item_tip(width: i32, height: i32, top: i32, view_width: i32, offset: i32, view_height: i32) -> bool {
+pub(crate) fn item_tip(width: i32, height: i32, top: i32, view_width: i32, offset: i32, view_height: i32) -> bool {
     if width <= view_width {
         return false;
     }
@@ -322,7 +315,7 @@ pub fn item_tip(width: i32, height: i32, top: i32, view_width: i32, offset: i32,
 
 // ---- the C ABI
 
-pub fn ee_won_gui_list_visible(top: i32, height: i32, offset: i32, view_height: i32, partial: bool) -> bool {
+pub(crate) fn ee_won_gui_list_visible(top: i32, height: i32, offset: i32, view_height: i32, partial: bool) -> bool {
     is_item_visible(top, height, offset, view_height, partial)
 }
 

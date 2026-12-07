@@ -594,15 +594,15 @@ impl PatrolGroupHost for Ffi {
     fn distance_squared_to_tile(&mut self, unit: u64, x: i64, y: i64) -> f32 {
         // the unit's location's squared distance to the tile's centre
         let m = with_unit_or(unit, |u| u.physical_model.location.m);
-        crate::units::u12a_small::distance_squared_to_tile([m[0][3], m[1][3]], x as i32 as i32, y as i32 as i32)
+        crate::units::u12a_small::distance_squared_to_tile([m[0][3], m[1][3]], x as i32, y as i32)
     }
     fn tile_at(&mut self, x: f32, y: f32, probe: u64) -> (f32, bool) {
         // the map's tile at ((long)x, (long)y): its height; whether it `HasUnit(probe)` (AddPoint's first point)
-        let (height, mut cur) = crate::world::game_hooks::with_world(|w| {
-            w.map()
-                .and_then(|m| m.tile(x as i32 as i64, y as i32 as i64))
+        let (height, mut cur) = crate::units::rec::with_map(0, |m| {
+            m.tile(x as i32 as i64, y as i32 as i64)
                 .map_or((0.0, 0), |tile| (tile.height(), crate::world::map::tile_cursor::first(tile)))
-        });
+        })
+        .unwrap_or((0.0, 0));
         let mut has = false;
         if probe != 0 {
             while cur != 0 {
@@ -621,72 +621,51 @@ impl PatrolGroupHost for Ffi {
         let class = crate::world::unit_class::class_handle_at(UNIT_TYPE_PATH_POINT).unwrap_or(0);
         let at = (x as i32 as u32 as u64 | ((y as i32 as u32 as u64) << 32)) as i64;
         let owner = player as i32 as i64 * 2;
-        // SAFETY: the live class; the body creates the unit
-        let created = unsafe {
-            crate::units::uck_dispatch::game::ee_units_uck_dispatch(
-                crate::units::cls_dispatch::EE_UNITS_BODY_CREATE_UNIT,
-                vp(class),
-                std::ptr::null_mut(),
-                0,
-                at,
-                owner,
-                std::ptr::null_mut(),
-            )
-        } as u64;
-        let unit = with_unit_or(created, |u| u.unit.mComplexUnit as u64);
+        let created = crate::units::uck_dispatch::game::run_dispatch(
+            crate::units::cls_dispatch::EE_UNITS_BODY_CREATE_UNIT,
+            (class, 0),
+            (0, at, owner),
+            None,
+        ) as u64;
+        let unit = crate::units::rec::complex_handle(created);
         self.set_patrol_group(unit, group);
         unit
     }
     fn set_patrol_group(&mut self, unit: u64, group: u64) {
-        // SAFETY: a live complex unit
-        unsafe {
-            crate::units::cu_body::game::ee_units_cu_body(
-                crate::units::cu_world::EE_UNITS_CU_DO_SET_PATROL_GROUP,
-                vp(unit),
-                group as i64,
-                0,
-                0,
-            )
-        };
+        crate::units::cu_body::game::run_body(
+            crate::units::cu_world::EE_UNITS_CU_DO_SET_PATROL_GROUP,
+            unit,
+            (group as i64, 0, 0),
+        );
     }
     fn patrol_group_of(&mut self, unit: u64) -> u64 {
-        with_unit_or(unit, |u| u.complex.mPatrolGroup as u64)
+        with_unit_or(unit, |u| u.complex.mPatrolGroup.map_or(0, PatrolGroupId::to_raw))
     }
     fn kill_unit(&mut self, unit: u64, kill: bool) {
         if kill {
             // SAFETY: a live unit's `Kill(true)`
-            unsafe {
-                crate::units::unit_calls::game::ee_units_unit_call(
-                    crate::units::unit_calls::EE_UNITS_VC_KILL,
-                    vp(unit),
-                    1,
-                    0,
-                    0,
-                    0,
-                )
-            };
+            crate::units::unit_calls::game::ee_units_unit_call(
+                crate::units::unit_calls::EE_UNITS_VC_KILL,
+                vp(unit),
+                1,
+                0,
+                0,
+                0,
+            );
         }
-        let player = with_unit_or(unit, |u| u.rts.mPlayer as u64);
+        let player = crate::units::rec::unit_player_handle(unit);
         (crate::host::game().ee_rts_player_kill_unit)(vp(player), vp(unit), false);
     }
     fn remove_from_player(&mut self, unit: u64, group: u64) {
-        let player = with_unit_or(unit, |u| u.rts.mPlayer as u64);
-        // SAFETY: the unit's live owner
-        unsafe {
-            crate::units::player_rest::game::ee_units_player_rest(
-                vp(player),
-                crate::units::player_rest::EE_UNITS_PLAYER_REST_REMOVE_PATROL,
-                group,
-                0,
-                0,
-            )
-        };
+        let player = crate::units::rec::unit_player_handle(unit);
+        crate::units::player_rest::game::run_rest(
+            player,
+            crate::units::player_rest::EE_UNITS_PLAYER_REST_REMOVE_PATROL,
+            (group, 0, 0),
+        );
     }
     fn try_select(&mut self, player: u64, unit: u64, flag: bool) -> bool {
-        // SAFETY: the live player and unit
-        unsafe {
-            crate::units::group_host::ee_units_selection(vp(player), 1, vp(unit), 0, std::ptr::null(), 0, flag, false)
-        }
+        crate::units::group_host::selection_call(player, 1, (unit, 0), &[], (flag, false))
     }
     // `c_ulong` is 64 bits off Windows: the cast is needed there
     #[allow(clippy::unnecessary_cast)]
@@ -697,7 +676,7 @@ impl PatrolGroupHost for Ffi {
         crate::world::game_hooks::world_complex(id)
     }
     fn live_state(&mut self, major: u32, minor: u32) -> bool {
-        crate::save_versions::EESaveHasLiveState(major as u32, minor as u32)
+        crate::save_versions::EESaveHasLiveState(major, minor)
     }
     fn write_u32(&mut self, value: u32) -> i32 {
         ee_base::fs::FsWrite::write_u32(&mut self.file(), value)
@@ -815,7 +794,7 @@ pub fn ee_units_pg_new() -> *mut EeUnitsPatrolGroup {
 /// # Safety
 /// See above.
 #[cfg(not(test))]
-pub unsafe fn ee_units_pg_nearest(group: *mut EeUnitsPatrolGroup, x: i32, y: i32) -> *mut std::ffi::c_void {
+pub fn ee_units_pg_nearest(group: *mut EeUnitsPatrolGroup, x: i32, y: i32) -> *mut std::ffi::c_void {
     ptr(nearest(g(group), i64::from(x), i64::from(y), &mut Ffi { file: 0 }))
 }
 /// `Select(player, flag)` (stops at the first point the player cannot select)
@@ -823,7 +802,7 @@ pub unsafe fn ee_units_pg_nearest(group: *mut EeUnitsPatrolGroup, x: i32, y: i32
 /// # Safety
 /// See above; `player` is a live `EEPlayer*`.
 #[cfg(not(test))]
-pub unsafe fn ee_units_pg_select(group: *mut EeUnitsPatrolGroup, player: *mut std::ffi::c_void, flag: bool) {
+pub fn ee_units_pg_select(group: *mut EeUnitsPatrolGroup, player: *mut std::ffi::c_void, flag: bool) {
     select(g(group), h(player), flag, &mut Ffi { file: 0 });
 }
 

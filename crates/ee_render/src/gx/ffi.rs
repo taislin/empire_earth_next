@@ -54,6 +54,12 @@ fn with<R>(f: impl FnOnce(&mut GxCore) -> R) -> R {
     f(&mut gx)
 }
 
+/// The UI overlay (iced, docs/progress/iced-migration-plan.md): `draw` gets the back buffer of the frame being built
+/// ([`Gx::draw_overlay`](crate::gx::gx::Gx::draw_overlay)); false when there is none yet. `draw` must not call GX.
+pub fn draw_overlay(draw: &mut dyn FnMut(&crate::gx::gx::OverlayTarget<'_>)) -> bool {
+    with(|gx| gx.draw_overlay(draw))
+}
+
 fn alloc_slot<T>(slots: &mut Vec<Option<T>>, value: T) -> *mut c_void {
     if let Some((i, slot)) = slots.iter_mut().enumerate().find(|(_, s)| s.is_none()) {
         *slot = Some(value);

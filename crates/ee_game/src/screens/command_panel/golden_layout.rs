@@ -37,12 +37,12 @@ fn replays_the_cpp_golden() {
         let rally_point = (flag("land") && flag("rally"))
             || ((category == 0x15 || category == 0x20) && one("air") != "0")
             || unit_type == 0x2ed;
-        let mut commands = [0 as u32; 9];
+        let mut commands = [0_u32; 9];
         for (k, c) in after(&t, "commands", 9).iter().enumerate() {
             commands[k] = c.parse().unwrap();
         }
         let positions: Vec<i32> = after(&t, "positions", 11).iter().map(|s| l(s)).collect();
-        let mut trade_positions = [0 as i32; 8];
+        let mut trade_positions = [0_i32; 8];
         trade_positions.copy_from_slice(&positions[3..11]);
         let view = EeScreensPanelView {
             unit: !flag("none"),

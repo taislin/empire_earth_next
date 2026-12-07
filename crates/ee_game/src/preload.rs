@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use ee_base::ts::{
     ee_ts_event_clear, ee_ts_event_free, ee_ts_event_new, ee_ts_event_set, ee_ts_event_wait, ee_ts_thread_free,
     ee_ts_thread_new, ee_ts_thread_post, ee_ts_thread_priority, ee_ts_thread_receive, ee_ts_thread_set_name,
-    ee_ts_thread_set_priority, EeTsEvent, EeTsThread,
+    ee_ts_thread_set_priority, EeTsThread,
 };
 use ee_base::util::fp;
 
@@ -37,7 +37,7 @@ fn fields<'a>(p: P) -> &'a mut EePreloadFields {
 
 /// The pre-loader's thread.
 fn thread(p: P) -> *const EeTsThread {
-    fields(p).mThread as *const EeTsThread
+    fields(p).mThread.cast()
 }
 
 /// The event `which`: 0 `mThreadCreated`, 1 `mThreadDone`, 2 `mMessageQueueDone`.
@@ -53,19 +53,19 @@ fn event<'a>(p: P, which: i64) -> &'a mut *mut EeCxxTsEvent {
 /// `TSEvent::Set` of the event `which`.
 fn event_set(p: P, which: i64) {
     // SAFETY: the pre-loader's live event (made by its constructor)
-    unsafe { ee_ts_event_set(*event(p, which) as *const EeTsEvent) };
+    unsafe { ee_ts_event_set((*event(p, which)).cast()) };
 }
 
 /// `TSEvent::Clear` of the event `which`.
 fn event_clear(p: P, which: i64) {
     // SAFETY: as above
-    unsafe { ee_ts_event_clear(*event(p, which) as *const EeTsEvent) };
+    unsafe { ee_ts_event_clear((*event(p, which)).cast()) };
 }
 
 /// `TSEvent::Wait(kTSWaitInfinite)` of the event `which`.
 fn event_wait(p: P, which: i64) {
     // SAFETY: as above
-    unsafe { ee_ts_event_wait(*event(p, which) as *const EeTsEvent, WAIT_INFINITE) };
+    unsafe { ee_ts_event_wait((*event(p, which)).cast(), WAIT_INFINITE) };
 }
 
 /// `kTSWaitInfinite` (`PLAT_WAIT_INFINITE`)
@@ -89,7 +89,7 @@ pub fn set_unit_class_media(player: P, unit_type: i64) {
 #[cfg(not(test))]
 fn player_media(player: P, unit_type: i64, media_op: i32) {
     // SAFETY: `player` is a live `EEPlayer*`
-    unsafe {
+    {
         ee_sim::units::host_fwd::player_class_media(player as u64, unit_type as i32, media_op);
     }
 }
@@ -146,7 +146,7 @@ fn handle_message(p: P, message: u32, parameter1: usize, parameter2: usize) {
             if player != 0 {
                 // `gUnitClassTable[parameter2]`
                 // SAFETY: the pre-loader's read of the class table (the classes live for the game)
-                let token = unsafe { ee_sim::world::WorldRead::begin() };
+                let token = crate::gamecpp::records::world_read();
                 let class = ee_sim::world::ClassView::by_index(&token, parameter2 as isize as usize)
                     .map_or(0, |c| c.handle() as P);
                 drop(token);
@@ -195,16 +195,15 @@ fn handle_message(p: P, message: u32, parameter1: usize, parameter2: usize) {
 /// `LoadGame`: the game world built from the current game options with the load progress, then loaded reported to
 /// the host; on failure the game exits and shows the error.
 fn load_game(p: P, skip_game_media: bool, clear_world: bool) {
-    // SAFETY: `gWorld.mLobbyOptions` is live
-    let options =
-        unsafe { crate::gamecpp::global_objects::new_game_options_copy(crate::gamecpp::records::lobby_options_ptr()) };
-    // `new UWideString()` (the error text; freed below)
-    let error =
-        Box::into_raw(Box::new(ee_base::ustring::EeUWideStringObj { rec: ee_base::ustring::ee_uwstring_new() })) as i64;
-    // SAFETY: the pre-loader's live thread (this function runs on it)
-    let priority = unsafe { ee_ts_thread_priority(thread(p)) };
-    // SAFETY: as above
-    unsafe { ee_ts_thread_set_priority(thread(p), PRIORITY_ABOVE_NORMAL) };
+    let mut error = ee_base::ustring::EeUWideStringObj::new();
+    // SAFETY: `gWorld.mLobbyOptions` is live; the pre-loader's thread is live (this runs on it)
+    let (options, priority) = unsafe {
+        let options =
+            crate::gamecpp::global_objects::new_game_options_copy(crate::gamecpp::records::lobby_options_ptr());
+        let priority = ee_ts_thread_priority(thread(p));
+        ee_ts_thread_set_priority(thread(p), PRIORITY_ABOVE_NORMAL);
+        (options, priority)
+    };
     crate::screens::ui_objects::ui_set_load_progress(0.0);
     crate::screens::ui_objects::ui_set_loading_text(IDS_LOADING_GLOBAL_MEDIA);
     if !skip_game_media {
@@ -216,8 +215,11 @@ fn load_game(p: P, skip_game_media: bool, clear_world: bool) {
         crate::gamecpp::records::g_fields().mLoadingSavedGame = true;
     }
     let state = crate::gamecpp::global_objects::gGameState.as_mut_ptr().cast();
-    let created =
-        crate::gamecpp::state::ee_gamecpp_state_create(state, options as P as *mut c_void, error as P as *mut c_void);
+    let created = crate::gamecpp::state::ee_gamecpp_state_create(
+        state,
+        options as *mut c_void,
+        core::ptr::from_mut(&mut error).cast(),
+    );
     if created {
         if clear_world {
             // `gGraphics->PostReleaseScene()`
@@ -278,22 +280,19 @@ fn load_game(p: P, skip_game_media: bool, clear_world: bool) {
         crate::gamecpp::server_direct::error_display_at(
             crate::gamecpp::globals::get!(gUIManager),
             0,
-            error as P as *const c_void,
+            core::ptr::from_ref(&error).cast(),
             null_mut(),
             Some(load_game_error_done),
             None,
             true,
         );
     }
-    // SAFETY: as above
-    unsafe { ee_ts_thread_set_priority(thread(p), priority) };
-    // SAFETY: the string made above, nothing holds it now
+    // SAFETY: live thread; local error string; `options` allocated by `new_game_options_copy` above
     unsafe {
-        let mut text = Box::from_raw(error as P as *mut ee_base::ustring::EeUWideStringObj);
-        text.free();
+        ee_ts_thread_set_priority(thread(p), priority);
+        error.free();
+        crate::gamecpp::global_objects::delete_game_options(options);
     }
-    // SAFETY: `options` was allocated by `new_game_options_copy` above
-    unsafe { crate::gamecpp::global_objects::delete_game_options(options) };
 }
 
 /// `FlushQueue`: queueing off, every queued message handled in order, the queue emptied.
@@ -320,18 +319,11 @@ fn queue_message(p: P, message: u32, parameter1: usize, parameter2: usize) {
 /// One `Receive` of the thread: its result, the message and the two parameters.
 fn receive(p: P) -> (i64, u32, usize, usize) {
     let mut message: u32 = 0;
-    let mut parameter1: usize = 0;
-    let mut parameter2: usize = 0;
+    let mut parameter1: *mut c_void = null_mut();
+    let mut parameter2: *mut c_void = null_mut();
     // SAFETY: the pre-loader's live thread; the three outs are locals
-    let result = unsafe {
-        ee_ts_thread_receive(
-            thread(p),
-            &mut message,
-            &mut parameter1 as *mut usize as *mut *mut c_void,
-            &mut parameter2 as *mut usize as *mut *mut c_void,
-        )
-    } as i64;
-    (result, message as u32, parameter1, parameter2)
+    let result = unsafe { ee_ts_thread_receive(thread(p), &mut message, &mut parameter1, &mut parameter2) } as i64;
+    (result, message, parameter1 as usize, parameter2 as usize)
 }
 
 /// `Main`: the thread drains its messages (queueing or handling each, 1 ms apart) until told to quit.
@@ -379,27 +371,24 @@ pub fn ee_preload_construct(p: *mut c_void, priority: i32) {
     for (which, line) in [(0, 55), (1, 56), (2, 57)] {
         // `TSScheduler::CreateEvent(event) == keseOK`
         // SAFETY: the event's slot in the live pre-loader
-        let made = unsafe { ee_ts_event_new(event(p, which) as *mut *mut EeCxxTsEvent as *mut *mut EeTsEvent, true) };
+        let made = unsafe { ee_ts_event_new(core::ptr::from_mut(event(p, which)).cast(), true) };
         verify(made == 0, line);
     }
     ee_preload_reset();
     // `TSScheduler::CreateThread(mThread, EEDataPreLoading::Main, this) == keseOK`
     // SAFETY: the thread's slot in the live pre-loader; the thread runs `ee_preload_main` over it
-    let made = unsafe {
-        ee_ts_thread_new(
-            &mut fields(p).mThread as *mut *mut EeCxxTsThread as *mut *mut EeTsThread,
+    let (made, prio_ok) = unsafe {
+        let made = ee_ts_thread_new(
+            core::ptr::from_mut(&mut fields(p).mThread).cast(),
             Some(ee_preload_main),
             p as *mut c_void,
             0,
             false,
-        )
+        );
+        (made, ee_ts_thread_set_priority(thread(p), priority) == 0)
     };
     verify(made == 0, 65);
-    // `c_long` is `i32` on Windows, `i64` elsewhere
-    #[allow(clippy::unnecessary_cast)]
-    let priority = priority as i32;
-    // SAFETY: the thread just made
-    verify(unsafe { ee_ts_thread_set_priority(thread(p), priority) } == 0, 66);
+    verify(prio_ok, 66);
     event_wait(p, 0);
     // `mThread->SetName(gDataPreLoadingThreadName)` (a UString global: its handle)
     // SAFETY: the global's storage holds the constructed UString's handle; the thread is live
@@ -413,13 +402,14 @@ pub fn ee_preload_construct(p: *mut c_void, priority: i32) {
 /// The destructor's body: the events destroyed, the queue reset, the thread destroyed.
 pub fn ee_preload_destruct(p: *mut c_void) {
     let p = p as P;
-    for which in 0..3 {
-        // SAFETY: the pre-loader's events (NULL is ignored)
-        unsafe { ee_ts_event_free(*event(p, which) as *mut EeTsEvent) };
-    }
     ee_preload_reset();
-    // SAFETY: the pre-loader's thread (NULL is ignored)
-    unsafe { ee_ts_thread_free(fields(p).mThread as *mut EeTsThread) };
+    // SAFETY: the pre-loader's events and thread (NULL is ignored)
+    unsafe {
+        for which in 0..3 {
+            ee_ts_event_free((*event(p, which)).cast());
+        }
+        ee_ts_thread_free(fields(p).mThread.cast());
+    }
 }
 
 pub fn ee_preload_reset() {
@@ -433,8 +423,7 @@ pub fn ee_preload_reset() {
 pub fn ee_preload_wait_for_queue(p: *mut c_void) -> i64 {
     let p = p as P;
     // SAFETY: the pre-loader's live thread
-    let result =
-        unsafe { ee_ts_thread_post(thread(p), MESSAGE_QUEUE_DONE as u32, null_mut(), null_mut(), true) } as i64;
+    let result = unsafe { ee_ts_thread_post(thread(p), MESSAGE_QUEUE_DONE, null_mut(), null_mut(), true) } as i64;
     if result == 0 {
         event_wait(p, 2);
         event_clear(p, 2);

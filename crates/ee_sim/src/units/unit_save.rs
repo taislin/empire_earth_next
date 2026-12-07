@@ -16,16 +16,14 @@
 // `c_ulong` and `c_long` are 32 bits on Windows and 64 elsewhere: the casts to the i64 slot are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use std::ffi::c_void;
-
 use crate::units::unit_fields::{EeUnitsComplexUnitFields, EeUnitsRtsUnitFields, EeUnitsUnitFields};
 
 /// One operation's values: a number (`long`/`unsigned long`/`unsigned short`/an id/a count), a float, a bool (0 or 1):
 /// the player's saves' io, so the file's primitives are `EESavePrimitive`'s (ee/EEPlayer.h).
 pub type EeUnitsUnitSaveIo = crate::units::player_save::EeUnitsPlayerSaveIo;
 
-/// The host: `(ctx, op, index, io) -> the operation's result` (kErrorOK 0; a query's answer in `io`).
-pub type EeUnitsUnitSaveFn = unsafe extern "C" fn(*mut c_void, i32, u32, *mut EeUnitsUnitSaveIo) -> i32;
+/// The host callback: `(op, index, io) -> the operation's result` (kErrorOK 0; a query's answer in `io`).
+pub type EeUnitsUnitSaveFn<'a> = &'a mut dyn FnMut(i32, u32, &mut EeUnitsUnitSaveIo) -> i32;
 
 // ---- the file's primitives (io holds the value)
 pub const EE_UNITS_UNIT_SAVE_WRITE_LONG: i32 = crate::units::player_save::EE_UNITS_PLAYER_SAVE_WRITE_LONG;
@@ -114,21 +112,20 @@ pub trait SaveHost {
     fn op(&mut self, op: i32, index: u32, io: &mut EeUnitsUnitSaveIo) -> i32;
 }
 
-/// The game's host: the C++ callback and its context.
-pub(crate) struct CallbackHost {
-    pub(crate) ctx: *mut c_void,
-    pub(crate) f: EeUnitsUnitSaveFn,
+/// The game's host: the callback and unit handle.
+pub(crate) struct CallbackHost<'a> {
+    pub(crate) f: EeUnitsUnitSaveFn<'a>,
     /// the complex unit's handle when the layout is registered (its plain statements are cu_view.rs's), else 0
     #[cfg_attr(test, allow(dead_code))]
     pub(crate) unit: u64,
 }
 
-impl SaveHost for CallbackHost {
+impl SaveHost for CallbackHost<'_> {
     fn op(&mut self, op: i32, index: u32, io: &mut EeUnitsUnitSaveIo) -> i32 {
-        // SAFETY: the live unit and C++ callback/context for this save or load
-        unsafe {
-            #[cfg(not(test))]
-            if self.unit != 0 {
+        #[cfg(not(test))]
+        if self.unit != 0 {
+            // SAFETY: the live unit for this save or load
+            {
                 if let Some(r) = crate::units::cu_view::save_view(self.unit, op, index, io) {
                     return r;
                 }
@@ -136,16 +133,8 @@ impl SaveHost for CallbackHost {
                     return r;
                 }
             }
-            (self.f)(self.ctx, op, index, io)
         }
-    }
-}
-
-/// The complex unit's handle for a save or load (0 without the layout or for a unit that is not complex).
-pub(crate) fn complex_handle(unit_handle: u64, complex: *const EeUnitsComplexUnitFields) -> u64 {
-    match crate::world::layout::get() {
-        Some(_) if unit_handle != 0 && !complex.is_null() => unit_handle,
-        _ => 0,
+        (self.f)(op, index, io)
     }
 }
 
@@ -573,32 +562,25 @@ fn save_to_final<H: SaveHost>(w: &mut W<'_, H>, cx: &EeUnitsComplexUnitFields) {
     }
 }
 
-/// The C ABI: `RTSUnit::Save` (`unit`, `complex` null), `EEUnit::Save` (`complex` null) or `EEComplexUnit::Save`
-/// (all three) of one unit over the host callback.
-///
-/// # Safety
-/// The record pointers name the live records of the unit the callback saves (null where noted); `inp` is valid.
-pub unsafe fn ee_units_unit_save(
-    ctx: *mut c_void,
-    f: EeUnitsUnitSaveFn,
-    unit_handle: u64,
-    rts: *const EeUnitsRtsUnitFields,
-    unit: *const EeUnitsUnitFields,
-    complex: *const EeUnitsComplexUnitFields,
-    inp: *const EeUnitsUnitSaveIn,
-) -> i32 {
-    let mut c_host = CallbackHost { ctx, f, unit: complex_handle(unit_handle, complex) };
+/// `RTSUnit::Save` (`depth == 0`), `EEUnit::Save` (`depth == 1`) or `EEComplexUnit::Save` (`depth >= 2`) of one unit
+/// in the `Units` arena over the host callback.
+pub fn ee_units_unit_save(f: EeUnitsUnitSaveFn<'_>, unit_handle: u64, depth: i32, inp: &EeUnitsUnitSaveIn) -> i32 {
+    let complex_h =
+        if crate::world::game_hooks::is_installed() && unit_handle != 0 && depth >= 2 { unit_handle } else { 0 };
+    let mut c_host = CallbackHost { f, unit: complex_h };
     // the C++ loops' parts in Rust over the callback's statements (dop_save.rs)
     let mut callback = crate::units::dop_save::DopSaveHost { inner: &mut c_host };
     // the views answer the plain reads once the layout is registered (unit_save_views.rs)
-    let view_unit = if crate::world::layout::get().is_some() && !rts.is_null() { unit_handle } else { 0 };
-    // SAFETY: the caller's contract
-    let (inp, rts_ref, unit_ref, complex_ref) = unsafe { (&*inp, &*rts, unit.as_ref(), complex.as_ref()) };
+    let view_unit = if crate::world::game_hooks::is_installed() { unit_handle } else { 0 };
+    let (rts_val, unit_val, complex_val) = crate::units::rec::with_unit(unit_handle, |u| {
+        (u.rts, (depth >= 1).then_some(u.unit), (depth >= 2).then(|| u.complex.clone()))
+    })
+    .expect("live unit");
     if view_unit == 0 {
-        return save_with(&mut callback, rts_ref, unit_ref, complex_ref, inp);
+        return save_with(&mut callback, &rts_val, unit_val.as_ref(), complex_val.as_ref(), inp);
     }
     let mut host = crate::units::unit_save_views::ViewSaveHost { inner: &mut callback, unit: view_unit };
-    save_with(&mut host, rts_ref, unit_ref, complex_ref, inp)
+    save_with(&mut host, &rts_val, unit_val.as_ref(), complex_val.as_ref(), inp)
 }
 
 /// [`ee_units_unit_save`] over a host.

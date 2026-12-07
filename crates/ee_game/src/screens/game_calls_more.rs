@@ -235,7 +235,7 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
         EE_SCREENS_OP_PGS_NEW_STAR => {
             // the gold star: the template's rectangle, the texture "textures\gold star"
             let mut description = crate::screens::game_calls::backdrop_description();
-            description.pixel_depth = c.form_ui_bit_depth(form) as u32;
+            description.pixel_depth = c.form_ui_bit_depth(form);
             let texture = c.texture_load(Text::of(b"textures\\gold star"), &description as *const _ as usize);
             ui_texture_stages(c, texture, 0.0);
             let bitmap = c.bitmap_new();

@@ -120,7 +120,7 @@ pub fn ee_gamecpp_gfx_construct(g: *mut c_void) {
     crate::gamecpp::gameops_direct::verify(0, &[created as i64, 78], &[]);
     // SAFETY: gViewport lives as long as the program
     unsafe {
-        ee_render::gfx::input_views::ee_gfx_main_viewport_set(super::global_objects::gViewport.as_mut_ptr() as *mut _)
+        ee_render::gfx::input_views::ee_gfx_main_viewport_set(super::global_objects::gViewport.as_mut_ptr().cast())
     };
 }
 
@@ -167,7 +167,7 @@ fn render_frame(g: P) {
 
 /// EEGraphics::RenderTo (its member forwards here).
 #[cfg_attr(test, allow(unused_assignments))]
-pub extern "C" fn ee_gamecpp_gfx_render_to(g: *mut c_void, capture: *mut c_void) {
+pub fn ee_gamecpp_gfx_render_to(g: *mut c_void, capture: *mut c_void) {
     let (g, capture) = (g as P, capture as P);
     let width_slot: *mut i32 = &mut capture_of(capture).width;
     let surface_slot = &mut capture_of(capture).surface as *mut *mut c_void as P;

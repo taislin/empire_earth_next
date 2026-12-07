@@ -15,17 +15,17 @@
 
 /// `CreateGameDialog::CheckInput` and `CreateRoomDialog::CheckInput`: a name, and a password when its field
 /// shows.
-pub fn create_enabled(name_len: u32, password_shown: bool, password_len: u32) -> bool {
+pub(crate) fn create_enabled(name_len: u32, password_shown: bool, password_len: u32) -> bool {
     name_len != 0 && !(password_shown && password_len == 0)
 }
 
 /// `AddFriendDialog::CheckInput`: a name.
-pub fn name_enabled(name_len: u32) -> bool {
+pub(crate) fn name_enabled(name_len: u32) -> bool {
     name_len != 0
 }
 
 /// `CreateGameDialog::GetGame`: the combo's selection as a skill level (0..4; anything else is 0).
-pub fn skill_level(sel: i32) -> i32 {
+pub(crate) fn skill_level(sel: i32) -> i32 {
     if (0..5).contains(&sel) {
         sel
     } else {
@@ -34,26 +34,22 @@ pub fn skill_level(sel: i32) -> i32 {
 }
 
 /// `CreateGameDialog::SetGameType`: the invite-only and ask-to-join radios show for Internet games (type 2) only.
-pub fn internet_access(game_type: i32) -> bool {
+pub(crate) fn internet_access(game_type: i32) -> bool {
     game_type == 2
 }
 
 /// `LanPortDialog::CheckInput`: a port of 5000 to 65535 that is not the game port.
-pub fn lan_port_ok(port: i32, game_port: u16) -> bool {
+pub(crate) fn lan_port_ok(port: i32, game_port: u16) -> bool {
     port != i32::from(game_port) && port > 4999 && port < 65536
 }
 
-/// `NetworkAdapterListItem::Compare`: the default entry (host 0) first; `None` when the columns decide (the game's
-/// rows compare in ee_won_gui itemobj.rs, R6 WON GUI round 43).
-pub use ee_won_gui::itemobj::adapter_order;
-
 /// `GetSelectedAddress`: the selected adapter's host, or the local host when none is selected.
-pub fn selected_address(selected: Option<u32>, local_host: u32) -> u32 {
+pub(crate) fn selected_address(selected: Option<u32>, local_host: u32) -> u32 {
     selected.unwrap_or(local_host)
 }
 
 /// `StatusDialog::SetText`: the message's width: its text's width, at least 30 'M's, at most half the root.
-pub fn status_body_width(text_width: i32, m_width: i32, root_width: i32) -> i32 {
+pub(crate) fn status_body_width(text_width: i32, m_width: i32, root_width: i32) -> i32 {
     let mut w = text_width;
     let min = m_width.wrapping_mul(30);
     if w < min {
@@ -67,14 +63,14 @@ pub fn status_body_width(text_width: i32, m_width: i32, root_width: i32) -> i32 
 
 /// `StatusDialog::SetText`: the padding above and below a message of fewer than 5 lines (`None` for longer).
 /// A font of no height (a build without its fonts) gives `None` where the original divided by zero.
-pub fn status_pad(label_height: i32, line_height: i32) -> Option<i32> {
+pub(crate) fn status_pad(label_height: i32, line_height: i32) -> Option<i32> {
     let lines = label_height.checked_div(line_height)?;
     (lines < 5).then(|| (5 - lines).wrapping_mul(line_height) / 2)
 }
 
 /// `StatusDialog::SetText`: the extra width a tall dialog takes (it grows to 5/4 of its width) when it is
 /// taller than wide or reaches the root's height; `None` when it keeps its shape.
-pub fn status_extra_width(
+pub(crate) fn status_extra_width(
     new_width: i32,
     new_height: i32,
     root_height: i32,
@@ -89,7 +85,7 @@ pub fn status_extra_width(
 }
 
 /// `StatusDialog::SetText`: whether the dialog is still in its first 50 ms (it does not shrink then).
-pub fn status_young(now: u32, start: u32) -> bool {
+pub(crate) fn status_young(now: u32, start: u32) -> bool {
     now.wrapping_sub(start) < 50
 }
 
@@ -98,57 +94,10 @@ pub fn growth(new: i32, old: i32) -> i32 {
     new.wrapping_sub(old).max(0)
 }
 
-// ---- the C ABI
-
-pub fn ee_won_dlg_create_enabled(name_len: u32, password_shown: bool, password_len: u32) -> bool {
-    create_enabled(name_len, password_shown, password_len)
-}
-
-pub fn ee_won_dlg_name_enabled(name_len: u32) -> bool {
-    name_enabled(name_len)
-}
-
-pub fn ee_won_dlg_skill_level(sel: i32) -> i32 {
-    skill_level(sel)
-}
-
-pub fn ee_won_dlg_internet_access(game_type: i32) -> bool {
-    internet_access(game_type)
-}
-
-pub fn ee_won_dlg_lan_port_ok(port: i32, game_port: u16) -> bool {
-    lan_port_ok(port, game_port)
-}
-
-/// `adapter_order`: the order, or 2 when the columns decide.
-pub fn ee_won_dlg_adapter_order(host: i32, other: i32) -> i32 {
-    adapter_order(host, other).unwrap_or(2)
-}
-
-pub fn ee_won_dlg_selected_address(has_selection: bool, selected: u32, local_host: u32) -> u32 {
-    selected_address(has_selection.then_some(selected), local_host)
-}
-
-pub fn ee_won_dlg_status_body_width(text_width: i32, m_width: i32, root_width: i32) -> i32 {
-    status_body_width(text_width, m_width, root_width)
-}
-
-/// `status_pad`: -1 for 5 lines or more.
-pub fn ee_won_dlg_status_pad(label_height: i32, line_height: i32) -> i32 {
-    status_pad(label_height, line_height).unwrap_or(-1)
-}
-
-pub fn ee_won_dlg_status_young(now: u32, start: u32) -> bool {
-    status_young(now, start)
-}
-
-pub fn ee_won_dlg_growth(new: i32, old: i32) -> i32 {
-    growth(new, old)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ee_won_gui::itemobj::adapter_order;
 
     #[test]
     fn forms() {

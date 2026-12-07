@@ -266,7 +266,7 @@ fn fold(kind: u32, words: &[u32]) {
 
 #[cfg(not(test))]
 fn unit_id(unit: u64) -> i64 {
-    crate::units::rec::with_unit(unit, |u| i64::from(u.rts.mUnitID as u32)).unwrap_or(-2)
+    crate::units::rec::with_unit(unit, |u| i64::from(u.rts.mUnitID)).unwrap_or(-2)
 }
 
 #[cfg(not(test))]

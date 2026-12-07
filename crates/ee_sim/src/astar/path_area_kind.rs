@@ -18,7 +18,6 @@ pub const PATH_SPACE_REGION: i32 = 3;
 pub const PATH_NON_SPACE: i32 = 4;
 
 /// The map's diagonal edge lines (`EEMap::mL195608`, `mL195610`, `mL19560C`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeMapEdges {
     pub sum_low: i32,
@@ -43,7 +42,6 @@ pub fn check_corners(terrain: i32, no_corners: i32, x: i32, y: i32, edges: &EeMa
 }
 
 /// The tile's path area as the start test reads it.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EePathAreaIDs {
     /// the area exists

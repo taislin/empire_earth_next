@@ -454,7 +454,7 @@ pub trait TechHost {
 
 // ---- the records through their raw pointers
 
-fn rd(n: EeTechNodeRef) -> EeTechNodeFields {
+pub(crate) fn rd(n: EeTechNodeRef) -> EeTechNodeFields {
     // SAFETY: the host hands live records; copied out, no reference kept
     unsafe { *n.node }
 }
@@ -464,7 +464,7 @@ fn wr(n: EeTechNodeRef, f: impl FnOnce(&mut EeTechNodeFields)) {
     unsafe { f(&mut *n.node) }
 }
 
-fn data(n: EeTechNodeRef) -> EeTechNodeDataFields {
+pub(crate) fn data(n: EeTechNodeRef) -> EeTechNodeDataFields {
     // SAFETY: as rd (a node of a loaded tree has its data)
     unsafe { *n.data }
 }
@@ -478,17 +478,17 @@ fn id_of(n: EeTechNodeRef) -> i32 {
 pub struct Tree(pub *mut EeTechTreeFields);
 
 impl Tree {
+    pub(crate) fn with_ref<R>(self, f: impl FnOnce(&EeTechTreeFields) -> R) -> R {
+        // SAFETY: the caller's contract (a live record); the reference ends with the closure
+        f(unsafe { &*self.0 })
+    }
     fn get(self) -> TreeView {
-        // SAFETY: the caller's contract (a live record); copied out field by field
-        unsafe {
-            let t = &*self.0;
-            TreeView {
-                current: t.mCurrentEpoch as i32,
-                start: t.mStartEpoch as i32,
-                end: t.mEndEpoch as i32,
-                before_wonders: t.mEpochsBeforeWonders as i32,
-            }
-        }
+        self.with_ref(|t| TreeView {
+            current: t.mCurrentEpoch as i32,
+            start: t.mStartEpoch as i32,
+            end: t.mEndEpoch as i32,
+            before_wonders: t.mEpochsBeforeWonders as i32,
+        })
     }
     fn set(self, f: impl FnOnce(&mut EeTechTreeFields)) {
         // SAFETY: as get; the reference ends with the closure
@@ -499,8 +499,7 @@ impl Tree {
         self.set(|t| f(t.mSaved.get_or_insert_with(Box::default)))
     }
     fn saved_copy(self) -> EeTechTreeSaved {
-        // SAFETY: as get
-        unsafe { (*self.0).mSaved.as_deref().cloned().unwrap_or_default() }
+        self.with_ref(|t| t.mSaved.as_deref().cloned().unwrap_or_default())
     }
 }
 
@@ -1376,6 +1375,61 @@ pub struct EeTechTreeRecord {
 
 const _: () = assert!(std::mem::size_of::<EeTechTreeRecord>() == 268);
 
+impl Default for EeTechTreeRecord {
+    fn default() -> Self {
+        Self {
+            mLabel: [0; 0x68],
+            mID: 0,
+            mEpoch: 0,
+            mObsoleteEpoch: 0,
+            mResearchedEvent: 0,
+            mObsoleteEvent: 0,
+            mCost3: 0,
+            mCost4: 0,
+            mUnused1: 0,
+            mCost5: 0,
+            mUnused2: 0,
+            mCost6: 0,
+            mCost2: 0,
+            mBuildTime: 0,
+            mPrerequisite1: 0,
+            mPrerequisite2: 0,
+            mPrerequisite3: 0,
+            mPrerequisite4: 0,
+            mUnitClass: 0,
+            mButton: 0,
+            mMakesUnit: 0,
+            mCountsTowardEpoch: 0,
+            mUnused3: 0,
+            mUnused4: 0,
+            mNameID: 0,
+            mKind: 0,
+            mCostResource: 0,
+            mRequiredStatistic: 0,
+            mRequiredStatisticValue: 0,
+            mCalamity: 0,
+            mHotKey: 0,
+            mTitleID: 0,
+            mUnused6: 0,
+            mUnused7: 0,
+            mUnused8: 0,
+            mFactor1: 0.0,
+            mFactor2: 0.0,
+            mFactor3: 0.0,
+            mFactor4: 0.0,
+            mShowInEditor: 0,
+            mObsoletedByDefault: 0,
+            mAvailableWithEpoch: 0,
+            mResearchedWithEpoch: 0,
+            mUnused9: 0,
+            mNextEpoch: 0,
+            mRequiredSOL: 0,
+            mFirstNodeID: 0,
+            mDefaultUnitClass: 0,
+        }
+    }
+}
+
 /// The data both loads copy (the costs zeroed, then five of them; a flag true for a byte other than 0).
 pub fn fill_data(d: &mut EeTechNodeDataFields, r: &EeTechTreeRecord) {
     d.mCosts = [0; 7];
@@ -1609,7 +1663,7 @@ pub enum EeTechNodeOp {
 /// # Safety
 /// `f` is valid with `ctx`; `t` and `n`'s records are live.
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn ee_tech_walk_node(
+pub fn ee_tech_walk_node(
     ctx: *mut c_void,
     f: EeTechHostFn,
     op: EeTechNodeOp,
@@ -1663,7 +1717,7 @@ pub enum EeTechEpochOp {
 /// # Safety
 /// As [`ee_tech_walk_node`].
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn ee_tech_walk_epoch(
+pub fn ee_tech_walk_epoch(
     ctx: *mut c_void,
     f: EeTechHostFn,
     op: EeTechEpochOp,
@@ -1728,7 +1782,7 @@ pub enum EeTechTreeOp {
 ///
 /// # Safety
 /// As [`ee_tech_walk_node`].
-pub unsafe fn ee_tech_walk_tree(
+pub fn ee_tech_walk_tree(
     ctx: *mut c_void,
     f: EeTechHostFn,
     op: EeTechTreeOp,
@@ -1765,7 +1819,7 @@ pub unsafe fn ee_tech_walk_tree(
 ///
 /// # Safety
 /// As [`ee_tech_walk_node`].
-pub unsafe fn ee_tech_is_latest_effect(
+pub fn ee_tech_is_latest_effect(
     ctx: *mut c_void,
     f: EeTechHostFn,
     t: *mut EeTechTreeFields,
@@ -1805,18 +1859,6 @@ pub fn assign(dst: &mut EeTechNodeFields, src: &EeTechNodeFields, epoch: bool) {
         dst.mScenEditorObsoleted = src.mScenEditorObsoleted;
         dst.mResearchDelay = src.mResearchDelay;
     }
-}
-
-/// [`assign`] over the records' pointers (a self-assignment does nothing).
-///
-/// # Safety
-/// Both are live records.
-pub unsafe fn ee_tech_node_assign(dst: *mut EeTechNodeFields, src: *const EeTechNodeFields, epoch: bool) {
-    if std::ptr::eq(dst, src) {
-        return;
-    }
-    // SAFETY: the contract; distinct records
-    unsafe { assign(&mut *dst, &*src, epoch) }
 }
 
 #[cfg(test)]

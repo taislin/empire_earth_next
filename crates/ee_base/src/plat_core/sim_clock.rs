@@ -12,7 +12,8 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::RwLock;
 
 /// The largest factor (as the time shim's); the smallest is 1/1000.
 pub const MAX_FACTOR: u32 = 4096;
@@ -96,14 +97,17 @@ pub fn parse_factor(text: &str) -> Option<(u32, u32)> {
     valid_factor(num, den).then_some((num, den))
 }
 
-/// The scale in force; null: none (real time). Each set leaks one `Scale`: a test sets the factor once or a few
-/// times, and readers on other threads may still hold the previous one.
-static CURRENT: AtomicPtr<Scale> = AtomicPtr::new(std::ptr::null_mut());
+/// Whether a time scale is currently active (fast path avoids taking the lock in real-time runs).
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// The scale in force; None for real time.
+static CURRENT: RwLock<Option<Scale>> = RwLock::new(None);
 
 /// The scale in force, None for real time.
-pub fn scale() -> Option<&'static Scale> {
-    // SAFETY: only `set` stores here, a leaked box that is never freed.
-    unsafe { CURRENT.load(Ordering::Acquire).as_ref() }
+pub fn scale() -> Option<Scale> {
+    if !ACTIVE.load(Ordering::Acquire) {
+        return None;
+    }
+    *CURRENT.read().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The real duration of a finite, nonzero timeout of `virtual_ms` under the scale in force, in nanoseconds; None
@@ -130,14 +134,16 @@ pub(crate) fn set(num: u32, den: u32, real: (i64, i64), now: (i64, u32, u64)) ->
         milliseconds0: now.1,
         milliseconds64_0: now.2,
     };
-    CURRENT.store(Box::into_raw(Box::new(scale)), Ordering::Release);
+    *CURRENT.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(scale);
+    ACTIVE.store(true, Ordering::Release);
     true
 }
 
 /// Back to real time (the tests only: a game never goes back, its clocks would jump).
 #[cfg(test)]
 pub(crate) fn reset() {
-    CURRENT.store(std::ptr::null_mut(), Ordering::Release);
+    *CURRENT.write().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    ACTIVE.store(false, Ordering::Release);
 }
 
 #[cfg(test)]

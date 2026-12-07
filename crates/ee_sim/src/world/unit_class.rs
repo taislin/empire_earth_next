@@ -9,11 +9,13 @@
 use std::mem::{offset_of, size_of};
 use std::sync::RwLock;
 
-use ee_base::ustring::{ee_ustring_assign_text, ee_ustring_delete, ee_ustring_new, EeUString, EeUStringObj};
+use ee_base::ustring::{ee_ustring_delete, ee_ustring_new, EeUString, EeUStringObj};
 
 use crate::ids::ClassId;
 use crate::world::heads::UnitClassHead;
-use crate::world::unit_class_fields::{EeUnitsUnitClassFields, EeUnitsUnitClassLinks, EE_UNIT_CLASS_EFFECTS};
+use crate::world::unit_class_fields::{
+    AiScriptHandle, EeUnitsUnitClassFields, EeUnitsUnitClassLinks, GraphicEffectHandle, EE_UNIT_CLASS_EFFECTS,
+};
 
 /// Read-only mirror of live class table handles (`Vec<usize>`, 0 for empty slots), synced
 /// whenever [`UnitClassTable`] is populated or cleared so transitional callers that do not
@@ -140,13 +142,13 @@ impl UnitClass {
     /// Handle of `mProjectileClass` (0: none).
     #[inline]
     pub fn projectile_class_handle(&self) -> u64 {
-        self.links.mProjectileClass as usize as u64
+        class_id_to_handle(self.links.mProjectileClass)
     }
 
     /// `GetEffects()[i]` (the class's i-th `EEGraphicEffect*`, `i < 29`; 0: none).
     #[inline]
     pub fn effect_handle(&self, i: usize) -> u64 {
-        self.links.effect_member(i) as usize as u64
+        self.links.effect_member(i).raw() as u64
     }
 
     /// Typed class id (`ClassId`).
@@ -172,26 +174,21 @@ impl UnitClass {
         std::ptr::with_exposed_provenance_mut(self.ai_script_name_rec)
     }
 
+    fn assign_ustring(slot: *mut EeUString, raw: &[u8]) -> String {
+        let len = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+        // SAFETY: `slot` is owned by `self` and lives until `Drop`.
+        unsafe { (*slot).assign_bytes(&raw[..len]) };
+        String::from_utf8_lossy(&raw[..len]).into_owned()
+    }
+
     /// Sets `mName` and `name_text` from a NUL-terminated or fixed-length byte buffer.
     pub fn set_name_bytes(&mut self, raw: &[u8]) {
-        let len = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-        let mut nul = Vec::with_capacity(len + 1);
-        nul.extend_from_slice(&raw[..len]);
-        nul.push(0);
-        // SAFETY: `name_rec` is owned by `self` and `nul` is NUL-terminated.
-        unsafe { ee_ustring_assign_text(self.name_ustring(), nul.as_ptr().cast()) };
-        self.name_text = String::from_utf8_lossy(&raw[..len]).into_owned();
+        self.name_text = Self::assign_ustring(self.name_ustring(), raw);
     }
 
     /// Sets `mAIScriptName` and `ai_script_name_text` from a NUL-terminated or fixed-length byte buffer.
     pub fn set_ai_script_name_bytes(&mut self, raw: &[u8]) {
-        let len = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-        let mut nul = Vec::with_capacity(len + 1);
-        nul.extend_from_slice(&raw[..len]);
-        nul.push(0);
-        // SAFETY: `ai_script_name_rec` is owned by `self` and `nul` is NUL-terminated.
-        unsafe { ee_ustring_assign_text(self.ai_script_name_ustring(), nul.as_ptr().cast()) };
-        self.ai_script_name_text = String::from_utf8_lossy(&raw[..len]).into_owned();
+        self.ai_script_name_text = Self::assign_ustring(self.ai_script_name_ustring(), raw);
     }
 
     /// Length of `mAIScriptName`.
@@ -233,17 +230,17 @@ impl UnitClass {
         }
     }
 
-    /// Sets related class slot `k` (0..6) to `(target_id, target_handle)`.
-    pub fn set_related(&mut self, k: usize, target_id: Option<ClassId>, target_handle: u64) {
+    /// Sets related class slot `k` (0..6) to `target_id`.
+    pub fn set_related(&mut self, k: usize, target_id: Option<ClassId>) {
         if k < 6 {
             self.related_ids[k] = target_id;
-            *self.links.related_slot(k) = std::ptr::with_exposed_provenance_mut(target_handle as usize);
+            *self.links.related_slot(k) = target_id;
         }
     }
 
     /// Clears related class slot `k` (0..6).
     pub fn clear_related(&mut self, k: usize) {
-        self.set_related(k, None, 0);
+        self.set_related(k, None);
     }
 
     /// Releases the class's referenced graphic effects and clears AI script and related links.
@@ -253,11 +250,11 @@ impl UnitClass {
             let eff = *slot;
             if !eff.is_null() {
                 // SAFETY: each effect pointer was referenced during class construction.
-                unsafe { ee_base::util::refcount::release(eff.cast()) };
-                *slot = std::ptr::null_mut();
+                unsafe { ee_base::util::refcount::release(eff.as_ptr().cast()) };
+                *slot = GraphicEffectHandle::NONE;
             }
         }
-        self.links.mAIScript = std::ptr::null_mut();
+        self.links.mAIScript = AiScriptHandle::NONE;
         for k in 0..6 {
             self.clear_related(k);
         }
@@ -266,15 +263,16 @@ impl UnitClass {
 
 impl Drop for UnitClass {
     fn drop(&mut self) {
-        if self.name_rec != 0 {
-            // SAFETY: `name_rec` was created with `ee_ustring_new` and is owned by `self`.
-            unsafe { ee_ustring_delete(self.name_ustring()) };
-            self.name_rec = 0;
-        }
-        if self.ai_script_name_rec != 0 {
-            // SAFETY: `ai_script_name_rec` was created with `ee_ustring_new` and is owned by `self`.
-            unsafe { ee_ustring_delete(self.ai_script_name_ustring()) };
-            self.ai_script_name_rec = 0;
+        // SAFETY: both handles were created with `ee_ustring_new` and are owned by `self`.
+        unsafe {
+            if self.name_rec != 0 {
+                ee_ustring_delete(self.name_ustring());
+                self.name_rec = 0;
+            }
+            if self.ai_script_name_rec != 0 {
+                ee_ustring_delete(self.ai_script_name_ustring());
+                self.ai_script_name_rec = 0;
+            }
         }
     }
 }
@@ -380,6 +378,11 @@ impl UnitClassTable {
         self.slots.iter().filter_map(|s| s.as_deref()).find(|c| c.as_handle() == handle)
     }
 
+    /// Looks up the [`ClassId`] of a registered class by its stable handle (`u64`).
+    pub fn id_of_handle(&self, handle: u64) -> Option<ClassId> {
+        self.by_handle(handle).map(UnitClass::id)
+    }
+
     /// Iterates over every occupied `(ClassId, &UnitClass)` slot in index order.
     pub fn iter(&self) -> impl Iterator<Item = (ClassId, &UnitClass)> {
         self.slots.iter().enumerate().filter_map(|(i, slot)| slot.as_deref().map(|c| (ClassId::new(i as u16), c)))
@@ -433,14 +436,14 @@ impl UnitClassTable {
     }
 }
 
-#[cfg(any(test, feature = "test_layout"))]
+#[cfg(test)]
 thread_local! {
     static TEST_CLASS_HANDLES: std::cell::RefCell<Option<Vec<usize>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Transitional reader: number of slots in the active unit-class table (`EEUnitClassCount()`).
 pub fn class_table_len() -> usize {
-    #[cfg(any(test, feature = "test_layout"))]
+    #[cfg(test)]
     if let Some(len) = TEST_CLASS_HANDLES.with(|t| t.borrow().as_ref().map(Vec::len)) {
         return len;
     }
@@ -449,13 +452,39 @@ pub fn class_table_len() -> usize {
 
 /// Transitional reader: handle at `index` in the active unit-class table (`None` if empty or out of bounds).
 pub fn class_handle_at(index: usize) -> Option<u64> {
-    #[cfg(any(test, feature = "test_layout"))]
+    #[cfg(test)]
     if let Some(val) = TEST_CLASS_HANDLES
         .with(|t| t.borrow().as_ref().map(|v| v.get(index).copied().filter(|&p| p != 0).map(|p| p as u64)))
     {
         return val;
     }
     CLASS_HANDLES.read().unwrap_or_else(|e| e.into_inner()).get(index).copied().filter(|&p| p != 0).map(|p| p as u64)
+}
+
+/// Transitional reader: resolves an `Option<ClassId>` to its class handle (`0` if `None` or absent).
+#[inline]
+pub fn class_id_to_handle(id: Option<ClassId>) -> u64 {
+    id.and_then(|c| class_handle_at(c.index())).unwrap_or(0)
+}
+
+/// Transitional reader: looks up the [`ClassId`] of a registered class handle (`0` -> `None`).
+pub fn class_id_of_handle(handle: u64) -> Option<ClassId> {
+    if handle == 0 {
+        return None;
+    }
+    let target = handle as usize;
+    #[cfg(test)]
+    if let Some(found) =
+        TEST_CLASS_HANDLES.with(|t| t.borrow().as_ref().and_then(|v| v.iter().position(|&p| p == target)))
+    {
+        return Some(ClassId::new(found as u16));
+    }
+    CLASS_HANDLES
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .position(|&p| p == target)
+        .map(|i| ClassId::new(i as u16))
 }
 
 /// Transitional reader: registered unit-type count (`EEUnitClass::GetUnitTypes().size()`).
@@ -480,16 +509,16 @@ pub(crate) fn sorted_types_sort_raw(name: impl Fn(u32) -> Vec<u8>) {
 }
 
 /// TEST ONLY: installs `handles` as this thread's class table until the guard drops.
-#[cfg(any(test, feature = "test_layout"))]
+#[cfg(test)]
 pub fn with_test_class_handles(handles: &[usize]) -> TestClassHandles {
     TEST_CLASS_HANDLES.with(|t| *t.borrow_mut() = Some(handles.to_vec()));
     TestClassHandles(())
 }
 
-#[cfg(any(test, feature = "test_layout"))]
+#[cfg(test)]
 pub struct TestClassHandles(());
 
-#[cfg(any(test, feature = "test_layout"))]
+#[cfg(test)]
 impl Drop for TestClassHandles {
     fn drop(&mut self) {
         TEST_CLASS_HANDLES.with(|t| *t.borrow_mut() = None);

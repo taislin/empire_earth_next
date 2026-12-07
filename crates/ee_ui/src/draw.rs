@@ -24,7 +24,7 @@ pub struct BorderLine {
 /// `DrawBorder`'s line `i` (0 .. thickness) of side `side`: 0 the top rows, 1 the bottom rows, 2 the left columns,
 /// 3 the right columns, drawn in that order. The top and left take the top-left colour (dark for border type 0,
 /// light for any other type), the bottom and right the other.
-pub fn border_line(r: &UiRect, side: u32, i: u32, border_type: u32) -> BorderLine {
+pub(crate) fn border_line(r: &UiRect, side: u32, i: u32, border_type: u32) -> BorderLine {
     let fi = i as f32;
     let top_left_light = border_type != 0;
     let p = |x: f32, y: f32| UiPoint { x, y };
@@ -85,7 +85,7 @@ fn draw_pieces(h: &mut impl TextDraw, pieces: &[UiRect]) -> i32 {
 /// `UIForm::DrawClippedText(r, text, control)`: the text drawn into `r` whole, or into the pieces of `r` outside
 /// the rectangles that cover it (none when they cover it all). The whole draw's result is returned as it is; a
 /// pieced draw stops at its first failing piece.
-pub fn draw_clipped_text(h: &mut impl TextDraw, r: UiRect, clipping: &Clipping) -> i32 {
+pub(crate) fn draw_clipped_text(h: &mut impl TextDraw, r: UiRect, clipping: &Clipping) -> i32 {
     let mut pieces = Vec::new();
     match clipping {
         Clipping::Plain { candidate: None } => h.draw(r),
@@ -132,7 +132,7 @@ pub const TEXT_LABEL_MARGIN: f32 = 6.0;
 
 /// `UITextLabel::CopyData`, a one-line label: where its text goes in the text rectangle `tr` (alignment 0 left,
 /// 1 centred, any other right; `fit` keeps half the margin from the left or right edge), the text being `w` x `h`.
-pub fn label_one_line_location(alignment: u32, fit: bool, tr: &UiRect, w: f32, h: f32) -> UiPoint {
+pub(crate) fn label_one_line_location(alignment: u32, fit: bool, tr: &UiRect, w: f32, h: f32) -> UiPoint {
     let x = match alignment {
         0 => {
             let mut x = tr.left;
@@ -162,7 +162,7 @@ pub struct LineRange {
     pub last: i32,
 }
 
-pub fn label_line_range(scroll_value: Option<i32>, shown: u32, lines: u32) -> LineRange {
+pub(crate) fn label_line_range(scroll_value: Option<i32>, shown: u32, lines: u32) -> LineRange {
     match scroll_value {
         Some(v) => {
             let first = v as u32;
@@ -177,7 +177,7 @@ pub fn label_line_range(scroll_value: Option<i32>, shown: u32, lines: u32) -> Li
 /// rectangle `ctr` and moves left by half the scroll bar's copied width when the label has one; the right
 /// alignment ends at the control's right edge.
 #[allow(clippy::too_many_arguments)]
-pub fn label_line(
+pub(crate) fn label_line(
     alignment: u32,
     fit: bool,
     rect: &UiRect,
@@ -217,7 +217,7 @@ pub fn label_line(
 
 /// `UIListBox::CopyData`: the lines copied (`first .. end`) and drawn (`mDrawLineCount`): the scroll bar's window of
 /// `shown` lines from its value, or every line.
-pub fn list_line_range(scroll_value: Option<i32>, shown: u32, lines: u32) -> (u32, u32, u32) {
+pub(crate) fn list_line_range(scroll_value: Option<i32>, shown: u32, lines: u32) -> (u32, u32, u32) {
     match scroll_value {
         Some(v) => {
             let first = v as u32;
@@ -248,7 +248,7 @@ pub fn list_selection(
 
 /// `UIListBox::DrawPolygons`: the focus rectangle around the selection, four lines in the C++'s order (top, left,
 /// bottom, right; each keeps the previous line's other end).
-pub fn list_focus_lines(r: &UiRect) -> [(UiPoint, UiPoint); 4] {
+pub(crate) fn list_focus_lines(r: &UiRect) -> [(UiPoint, UiPoint); 4] {
     let p = |x: f32, y: f32| UiPoint { x, y };
     let (tl, tr, bl, br) = (p(r.left, r.top), p(r.right, r.top), p(r.left, r.bottom), p(r.right, r.bottom));
     [(tl, tr), (tl, bl), (br, bl), (br, tr)]
@@ -256,7 +256,7 @@ pub fn list_focus_lines(r: &UiRect) -> [(UiPoint, UiPoint); 4] {
 
 /// `UILBString::DrawTextA`: row `i`'s rectangle (one pixel wider than the copied text rectangle `ctr`; the row's
 /// pixel offset an unsigned 32-bit product, as the C++'s).
-pub fn string_list_row(ctr: &UiRect, i: u32, line_height: u32) -> UiRect {
+pub(crate) fn string_list_row(ctr: &UiRect, i: u32, line_height: u32) -> UiRect {
     let top = i.wrapping_mul(line_height) as f32 + ctr.top;
     UiRect { left: ctr.left, right: ctr.right + 1.0, top, bottom: line_height as f32 + top }
 }
@@ -264,10 +264,10 @@ pub fn string_list_row(ctr: &UiRect, i: u32, line_height: u32) -> UiRect {
 /// The scaled bitmap of `UICheckBox::DrawPolygons` (`border` = the border thickness: the box's inner height) and
 /// `UIRadioButton::DrawPolygons` (`border` = `None`: its whole height): `scale * (height * 0.05)`, a box of 20
 /// pixels being the bitmap's own size.
-pub fn box_bitmap_scale(x_scale: f32, y_scale: f32, height: f32, border: Option<u32>) -> (f32, f32) {
+pub(crate) fn box_bitmap_scale(x_scale: f32, y_scale: f32, height: f32, border: Option<u32>) -> (f32, f32) {
     match border {
         Some(b) => {
-            let border = (2 as u32).wrapping_mul(b) as f32;
+            let border = 2_u32.wrapping_mul(b) as f32;
             (x_scale * ((height - border) * 0.05), y_scale * ((height - border) * 0.05))
         }
         None => (x_scale * (height * 0.05), y_scale * (height * 0.05)),

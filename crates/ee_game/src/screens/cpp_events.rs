@@ -48,13 +48,7 @@ mod ffi {
 
     /// `EEScreenEvent::ProcessEvent`: the event `event` with its arguments on `form` from `entity`; a screen event's
     /// code without arguments goes on to `ee_screens_event`.
-    pub unsafe extern "C" fn ee_screens_event_args(
-        event: u32,
-        a: usize,
-        b: usize,
-        form: *mut c_void,
-        entity: *mut c_void,
-    ) -> i32 {
+    pub unsafe fn ee_screens_event_args(event: u32, a: usize, b: usize, form: *mut c_void, entity: *mut c_void) -> i32 {
         match super::event_args(&mut Ffi, event, a, b, form as usize) {
             Some(result) => result,
             // SAFETY: the caller's form and entity
@@ -89,7 +83,7 @@ mod ffi {
                     if let Some(ev) =
                         (*rec).payload::<std::sync::Mutex<Option<crate::screens::editor_events::SeeKind>>>()
                     {
-                        crate::screens::editor_whole_ffi::ee_screens_see_process(&ev, form, entity) as i32
+                        crate::screens::editor_whole_ffi::ee_screens_see_process(&ev, form, entity)
                     } else {
                         0
                     }

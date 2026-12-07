@@ -280,7 +280,7 @@ pub(crate) fn aes_templates_push(m: usize, t: usize) {
 
 fn token() -> WorldRead {
     // SAFETY: these calls come from the area effects' passes and hosts, on the thread that holds the world
-    unsafe { WorldRead::begin() }
+    crate::gamecpp::records::world_read()
 }
 
 fn with_unit<R>(handle: usize, default: R, f: impl FnOnce(&UnitView<'_>) -> R) -> R {
@@ -325,8 +325,7 @@ pub(crate) fn aeh_minimap_hide(t: usize) {
 }
 
 pub(crate) fn aeh_allied(player: usize, other: usize) -> bool {
-    // SAFETY: the area effects' live players
-    unsafe { ee_sim::world::player_fields::allied_with(player as u64, other as u64) }
+    ee_sim::world::player_fields::allied_with(player as u64, other as u64)
 }
 
 pub(crate) fn aeh_set_hit_points(t: usize, v: i32) {
@@ -396,17 +395,13 @@ pub(crate) fn aem_for_each(pass: u32, arg: usize, player: u64, elapsed: f32, x: 
 pub(crate) fn aem_apply_area_effects(unit: usize) {
     use ee_sim::units::cu_world::EE_UNITS_CU_DO_APPLY_AREA_EFFECTS;
     // SAFETY: a live complex unit, on the simulation thread
-    unsafe {
-        ee_sim::units::cu_body::game::ee_units_cu_body(EE_UNITS_CU_DO_APPLY_AREA_EFFECTS, unit as *mut c_void, 0, 0, 0)
-    };
+    ee_sim::units::cu_body::game::ee_units_cu_body(EE_UNITS_CU_DO_APPLY_AREA_EFFECTS, unit as *mut c_void, 0, 0, 0);
 }
 
 pub(crate) fn aem_remove_affecting(unit: usize) {
     use ee_sim::units::cu_world::EE_UNITS_CU_DO_REMOVE_AFFECTING;
     // SAFETY: as above
-    unsafe {
-        ee_sim::units::cu_body::game::ee_units_cu_body(EE_UNITS_CU_DO_REMOVE_AFFECTING, unit as *mut c_void, 0, 0, 0)
-    };
+    ee_sim::units::cu_body::game::ee_units_cu_body(EE_UNITS_CU_DO_REMOVE_AFFECTING, unit as *mut c_void, 0, 0, 0);
 }
 
 /// `unit->UpdateAreaEffects((unsigned long)elapsed)`: its own effects moved to its 2D location and recounted.
@@ -692,7 +687,7 @@ pub(crate) fn aec_media_at(index: u64) -> usize {
 /// `EEMedia::Get(index)` for the scenario events' media effect (ee_sim scenario event_native.rs: was EEAEManager.cpp's
 /// shim)
 #[cfg(not(test))]
-pub extern "C" fn ee_screenscpp_aec_media_at(index: u64) -> usize {
+pub fn ee_screenscpp_aec_media_at(index: u64) -> usize {
     aec_media_at(index)
 }
 

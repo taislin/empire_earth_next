@@ -34,7 +34,6 @@ pub const EE_SCREENS_SP_COMPUTER: u32 = 1;
 pub const EE_SCREENS_SP_CLOSED: u32 = 2;
 
 /// A slot's fields the random map sets (a closed slot: a new slot's, with `slot` 4, as the original's).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensSinglePlayerSlot {
     /// `EE_SCREENS_SP_*`: whose slot (the human's and the computer's take their names; a closed one keeps a new

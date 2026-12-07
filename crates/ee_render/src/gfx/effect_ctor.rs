@@ -49,8 +49,8 @@ fn call(e: EffectPtr, op: EeGfxEffect3DOp, arg: *mut c_void) {
     crate::gfx::effect_obj::ee_gfx_effect_call_arg(e, op, arg);
 }
 
-fn attach(e: EffectPtr, unit: u64, g: u64, kind: i32, keeps_unit: bool) {
-    obj::ee_gfx_effect_attach(e, unit, g, kind, keeps_unit);
+fn attach(e: EffectPtr, unit: u64, g: u64, slot: i32, keeps_unit: bool) {
+    obj::ee_gfx_effect_attach(e, unit, g, slot, keeps_unit);
 }
 
 fn position(t: &GeTransformation) -> Ge3DPoint {
@@ -81,10 +81,10 @@ struct ComplexReads {
 fn read(unit: u64) -> Reads {
     let (unit_id, complex_physical) = effect_reads::with_units(|units| {
         let id = effect_reads::resolve_unit_id_in(units, unit);
-        let cx_phys = units.get_by_handle(unit).and_then(|u| {
-            let cx = u.unit.mComplexUnit as u64;
-            (cx != 0).then(|| effect_reads::physical_in(units, cx)).flatten()
-        });
+        let cx_phys = id
+            .and_then(|id| units.get(id))
+            .and_then(|u| u.unit.mComplexUnit)
+            .and_then(|cx_id| effect_reads::physical_in(units, cx_id));
         (id, cx_phys)
     });
     // SAFETY: an entry's unit is live; the world is held by the effects' callers
@@ -171,8 +171,7 @@ fn place_at(e: EffectPtr, at: Ge3DPoint) {
             flag1: f.mFlag1,
         };
         let ground = obj::ee_gfx_particle_ground();
-        // SAFETY: the effect's live record; the C++'s ground
-        unsafe { crate::gfx::ffi_effect::ee_gfx_effect_ambient_new((*e).record, &at, &n, &ground) };
+        crate::gfx::ffi_effect::ee_gfx_effect_ambient_new(rec(e), at, &n, &ground);
         return;
     }
     // SAFETY: a live effect
@@ -405,7 +404,14 @@ pub(crate) fn construct(a: &EeGfxEffectArgs) -> EffectPtr {
         EeGfxEffectEntry::Weather => {
             attach(e, 0, g, kind, false);
             // SAFETY: the effect's live record; the entry's tiles
-            unsafe { crate::gfx::ffi_effect::ee_gfx_storm_new((*e).record, a.tiles, a.tile_count) };
+            unsafe {
+                let tiles = if a.tiles.is_null() || a.tile_count == 0 {
+                    &[]
+                } else {
+                    std::slice::from_raw_parts(a.tiles.cast::<[i32; 2]>(), a.tile_count as usize)
+                };
+                crate::gfx::ffi_effect::ee_gfx_storm_new(&mut *(*e).record, tiles);
+            }
             call(e, EeGfxEffect3DOp::Create, std::ptr::null_mut());
         }
     }

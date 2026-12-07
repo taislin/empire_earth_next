@@ -15,7 +15,7 @@ unsafe fn bytes<'a>(value: *const u8, size: usize) -> &'a [u8] {
         &[]
     } else {
         // SAFETY: the caller's contract
-        unsafe { std::slice::from_raw_parts(value, size) }
+        std::slice::from_raw_parts(value, size)
     }
 }
 
@@ -43,65 +43,40 @@ fn record<I, O>(name: &[u8; 4], input: &I, output: &O) {
 }
 
 /// `EECombatCapture(tag, input, output)`: one record of two plain values, when the capture is on.
-///
-/// # Safety
-/// `input` points to `input_size` bytes and `output` to `output_size` bytes.
-pub unsafe fn ee_combat_capture(tag: u32, input: *const u8, input_size: usize, output: *const u8, output_size: usize) {
+pub fn ee_combat_capture(tag: u32, input: &[u8], output: &[u8]) {
     if !capture::ee_app_capture_active() {
         return;
     }
-    // SAFETY: the caller's contract
-    let (i, o) = unsafe { (bytes(input, input_size), bytes(output, output_size)) };
-    capture::commit(tag, &payload(i, &[], o));
+    capture::commit(tag, &payload(input, &[], output));
 }
 
-/// `EECombatChainCapture(tag, input, chain, output)`: the same with `chain_floats` floats between the two.
-///
-/// # Safety
-/// `input` points to `input_size` bytes, `chain` to `chain_floats` floats (or the count is 0) and `output` to
-/// `output_size` bytes.
-pub unsafe fn ee_combat_chain_capture(
-    tag: u32,
-    input: *const u8,
-    input_size: usize,
-    chain: *const f32,
-    chain_floats: usize,
-    output: *const u8,
-    output_size: usize,
-) {
+/// `EECombatChainCapture(tag, input, chain, output)`: the same with `chain` floats between the two.
+pub fn chain_capture(tag: u32, input: &[u8], chain: &[f32], output: &[u8]) {
     if !capture::ee_app_capture_active() {
         return;
     }
-    // SAFETY: the caller's contract
-    let (i, c, o) =
-        unsafe { (bytes(input, input_size), bytes(chain.cast(), chain_floats * 4), bytes(output, output_size)) };
-    capture::commit(tag, &payload(i, c, o));
+    let mut c = Vec::with_capacity(chain.len() * 4);
+    for &f in chain {
+        c.extend_from_slice(&f.to_le_bytes());
+    }
+    capture::commit(tag, &payload(input, &c, output));
 }
 
 /// `EECombatEffectWeaponPoint`'s end: the weapon point of `input` over `chain` into `out` (three floats), and its
 /// CBEW record (the site, the input, the chain, the point).
-///
-/// # Safety
-/// `input` must point to a valid record, `chain` to `input.chain` matrices (or be NULL when it is 0) and `out` to
-/// three floats.
-pub unsafe fn ee_combat_effect_weapon_point(
-    site: i32,
-    input: *const EeCombatWeaponIn,
-    chain: *const [f32; 16],
-    out: *mut f32,
-) {
-    // SAFETY: the caller's contract
-    unsafe { crate::combat::geometry::ee_combat_weapon_point(input, chain, out) };
+pub fn effect_weapon_point(site: i32, input: &EeCombatWeaponIn, chain: &[[f32; 16]], out: &mut [f32; 3]) {
+    let n = if input.chain <= 0 { 0 } else { (input.chain as usize).min(chain.len()) };
+    let chain_slice = &chain[..n];
+    crate::combat::geometry::ee_combat_weapon_point(input, chain_slice, out);
     if !capture::ee_app_capture_active() {
         return;
     }
-    // SAFETY: the caller's contract
+    // SAFETY: plain records of 4-byte fields
     let (i, c, o) = unsafe {
-        let count = if chain.is_null() || (*input).chain <= 0 { 0 } else { (*input).chain as usize };
         (
-            bytes(input.cast(), std::mem::size_of::<EeCombatWeaponIn>()),
-            bytes(chain.cast(), count * 64),
-            bytes(out.cast(), 12),
+            bytes(core::ptr::from_ref(input).cast(), std::mem::size_of::<EeCombatWeaponIn>()),
+            bytes(chain_slice.as_ptr().cast(), chain_slice.len() * 64),
+            bytes(out.as_ptr().cast(), 12),
         )
     };
     capture::commit(u32::from_le_bytes(*b"CBEW"), &payload(&site.to_le_bytes(), &payload(i, c, &[]), o));
@@ -177,18 +152,15 @@ pub fn ee_combat_conversion_captured(input: &EeCombatConversionIn) -> EeCombatCo
 ///
 /// # Safety
 /// `class` a live `EEUnitClass*`; the world readable (the physics or the UI thread under the world's lock).
-#[no_mangle]
 #[allow(clippy::unnecessary_cast)] // (c_long: 32 bits on Windows, 64 on LP64)
-pub unsafe extern "C" fn ee_combat_attack_factor_of(kind: i32, class: u64, player: u32, target: u32) -> f32 {
+pub fn ee_combat_attack_factor_of(kind: i32, class: u64, player: u32, target: u32) -> f32 {
     let mut input = EeCombatAttackFactorIn::default();
-    // SAFETY: a read of the live class and the world's players (the caller's contract)
-    let t = unsafe { crate::world::WorldRead::begin() };
-    // SAFETY: as above
-    let Some(c) = (unsafe { crate::world::view::ClassView::of(&t, class) }) else {
+    let Some((is_flare, family)) =
+        crate::combat::world_views::read_class(class, |c| (c.fields.mIsFlare, c.fields.mFamily))
+    else {
         return 0.0;
     };
-    let fields = &c.unit_class().fields;
-    input.attackable = i32::from(!fields.mIsFlare);
+    input.attackable = i32::from(!is_flare);
     if input.attackable != 0 {
         let p = crate::tech::tree_objects::world_player(player as i64) as u64;
         let q = crate::tech::tree_objects::world_player(target as i64) as u64;
@@ -197,7 +169,6 @@ pub unsafe extern "C" fn ee_combat_attack_factor_of(kind: i32, class: u64, playe
             use crate::units::player_kind::{kind_of, EeUnitsPlayerKindTag};
             input.attacker_human = i32::from(kind_of(p) == EeUnitsPlayerKindTag::Human && player != 0);
             input.target_human = i32::from(kind_of(q) == EeUnitsPlayerKindTag::Human && target != 0);
-            let family = fields.mFamily;
             input.factor = crate::combat::damage_table::ee_combat_damage_factor(family as i32, kind as i32);
             let rules = ee_data::ffi::game_rules();
             let list = &rules.game_options.difficulties;
@@ -209,8 +180,6 @@ pub unsafe extern "C" fn ee_combat_attack_factor_of(kind: i32, class: u64, playe
             }
         }
     }
-    drop(t);
-    // SAFETY: a live record
     let output = attack_factor(&input);
     record(b"CBAF", &input, &output);
     output
@@ -240,11 +209,8 @@ mod tests {
     fn without_a_capture_file_nothing_is_written() {
         // no EE_SIM_CAPTURE in the tests: the calls return before reading anything
         let v = [1.0f32, 2.0];
-        // SAFETY: valid pointers and sizes
-        unsafe {
-            ee_combat_capture(1, v.as_ptr().cast(), 8, v.as_ptr().cast(), 4);
-            ee_combat_chain_capture(1, v.as_ptr().cast(), 8, v.as_ptr(), 2, v.as_ptr().cast(), 4);
-        }
+        ee_combat_capture(1, &[0u8; 8], &[0u8; 4]);
+        chain_capture(1, &[0u8; 8], &v, &[0u8; 4]);
         assert!(!capture::ee_app_capture_active());
     }
 }

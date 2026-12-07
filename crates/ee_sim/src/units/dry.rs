@@ -238,23 +238,19 @@ fn resolved(unit: u32) -> u32 {
 #[cfg(not(test))]
 mod reads {
     //! The objects' reads the dry host makes itself (the C++ dry branches' member reads), over the world views.
-    use crate::world::{PlayerView, UnitView, WorldRead};
+    use crate::world::UnitView;
 
     pub(super) fn unit<R>(id: u32, f: impl FnOnce(&UnitView) -> R) -> Option<R> {
         let object = crate::units::ffi::ee_units_resolve(id) as u64;
-        // SAFETY: a body runs inside the C++ call that holds the world; a registered unit is live
-        let t = unsafe { WorldRead::begin() };
-        // SAFETY: as above
-        let u = crate::units::rec::unit_view(&t, object)?;
-        Some(f(&u))
+        crate::units::goal_obj::with_world_read(|t| {
+            let u = crate::units::rec::unit_view(t, object)?;
+            Some(f(&u))
+        })
     }
 
     /// `PlayerID(player)`: `mPlayerID`
     pub(super) fn player_id(player: *mut std::ffi::c_void) -> u32 {
-        // SAFETY: as above; the bodies' players are live
-        let t = unsafe { WorldRead::begin() };
-        // SAFETY: as above
-        unsafe { PlayerView::of(&t, player as u64) }.map_or(0, |p| p.id())
+        crate::units::host_fwd::player_id_of(player as u64)
     }
 
     /// `mIsCommandable && mHitPoints > 0`
@@ -296,10 +292,7 @@ mod reads {
         }
         let points = crate::units::patrol_group::host_points(route as u64);
         let first = points.first().copied().filter(|&p| p != 0).map_or(crate::units::host::EE_UNIT_ID_NONE, |p| {
-            // SAFETY: as above; a route's points are live units
-            let t = unsafe { WorldRead::begin() };
-            // SAFETY: as above
-            crate::units::rec::unit_view(&t, p).map_or(crate::units::host::EE_UNIT_ID_NONE, |u| u.id())
+            crate::units::rec::with_unit(p, |u| u.rts.mUnitID).unwrap_or(crate::units::host::EE_UNIT_ID_NONE)
         });
         [points.len() as u32 + 1, first]
     }

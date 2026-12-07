@@ -10,8 +10,10 @@
 
 use core::ffi::c_void;
 
+#[cfg(test)]
+use crate::button::box_rect;
 use crate::button::{
-    box_rect, label_bitmap_offset, SCROLL_BAR_WIDTH, STATE_FOCUSED, STATE_NORMAL, STATE_PRESSED, TRIGGER_CHECKED,
+    label_bitmap_offset, SCROLL_BAR_WIDTH, STATE_FOCUSED, STATE_NORMAL, STATE_PRESSED, TRIGGER_CHECKED,
 };
 use crate::rect::{UiPoint, UiRect};
 
@@ -71,17 +73,18 @@ pub trait TriStateHost {
 }
 
 /// The constructor's `UIButton` rectangle: a box at most 19 pixels square at the top-left.
-pub fn tri_state_rect(rect: &UiRect) -> UiRect {
+#[cfg(test)]
+pub(crate) fn tri_state_rect(rect: &UiRect) -> UiRect {
     box_rect(rect, false)
 }
 
 /// The constructor's bitmap offset: centred vertically in a box taller than the bitmap column (`None` keeps it).
-pub fn tri_state_bitmap_offset(height: f32, border: u32) -> Option<UiPoint> {
+pub(crate) fn tri_state_bitmap_offset(height: f32, border: u32) -> Option<UiPoint> {
     label_bitmap_offset(height, border, false, true)
 }
 
 /// `ChangeWidth`: the label shrunk to fit beside the box, then the box's own width.
-pub fn tri_state_change_width(h: &mut impl TriStateHost, width: u32) {
+pub(crate) fn tri_state_change_width(h: &mut impl TriStateHost, width: u32) {
     if !h.load().text_label.is_null() {
         let mut r = h.label_rect();
         r.right = (r.left + width as f32) - SCROLL_BAR_WIDTH;
@@ -93,7 +96,7 @@ pub fn tri_state_change_width(h: &mut impl TriStateHost, width: u32) {
 }
 
 /// `CopyData`: the box's draw state, then the label's; a label whose text was cleared is deleted.
-pub fn tri_state_copy_data(h: &mut impl TriStateHost) -> i32 {
+pub(crate) fn tri_state_copy_data(h: &mut impl TriStateHost) -> i32 {
     let mut result = h.base_copy_data();
     let mut f = h.load();
     if f.has_text {
@@ -108,7 +111,7 @@ pub fn tri_state_copy_data(h: &mut impl TriStateHost) -> i32 {
 }
 
 /// `SetCheckState`: the state, its bitmaps and the checked trigger (an unknown state only stores the value).
-pub fn tri_state_set_check_state(h: &mut impl TriStateHost, state: u32) {
+pub(crate) fn tri_state_set_check_state(h: &mut impl TriStateHost, state: u32) {
     let mut f = h.load();
     f.check_state = state;
     h.store(&f);
@@ -125,7 +128,7 @@ fn tri_state_label_at(rect: &UiRect, border: u32) -> UiPoint {
 }
 
 /// `SetLocation`: the box moved, then its label.
-pub fn tri_state_set_location(h: &mut impl TriStateHost, at: UiPoint) {
+pub(crate) fn tri_state_set_location(h: &mut impl TriStateHost, at: UiPoint) {
     h.base_set_location(at);
     if h.load().text_label.is_null() {
         return;
@@ -136,7 +139,7 @@ pub fn tri_state_set_location(h: &mut impl TriStateHost, at: UiPoint) {
 
 /// `SetText` (`text`: the new text's bytes, NUL-terminated): the label's text (and the box dirty), or a new label
 /// beside the box; empty text hides the label.
-pub fn tri_state_set_text(h: &mut impl TriStateHost, text: &[u8]) {
+pub(crate) fn tri_state_set_text(h: &mut impl TriStateHost, text: &[u8]) {
     let mut f = h.load();
     if crate::text::is_empty(text) {
         f.has_text = false;
@@ -159,7 +162,7 @@ pub fn tri_state_set_text(h: &mut impl TriStateHost, text: &[u8]) {
 }
 
 /// `CycleCheck`: off -> on -> not -> off.
-pub fn tri_state_cycle(h: &mut impl TriStateHost) {
+pub(crate) fn tri_state_cycle(h: &mut impl TriStateHost) {
     let mut f = h.load();
     f.check_state = (f.check_state + 1) % 3;
     h.store(&f);
@@ -185,7 +188,7 @@ pub struct BlinkFields {
 }
 
 /// The constructor's blink period: 0 means 250, else clamped to 50..5000.
-pub fn blink_rate(rate: u32) -> u32 {
+pub(crate) fn blink_rate(rate: u32) -> u32 {
     if rate == 0 {
         250
     } else {
@@ -195,7 +198,7 @@ pub fn blink_rate(rate: u32) -> u32 {
 
 /// The constructor's record after `UIButton`'s: fading out, the clamped rate, the full opacities still to be sampled
 /// (the C++ left them unset; zero here), `mAlwaysDirty` saved.
-pub fn blink_init(rate: u32, always_dirty: bool) -> BlinkFields {
+pub(crate) fn blink_init(rate: u32, always_dirty: bool) -> BlinkFields {
     BlinkFields {
         blink_phase: 1,
         blink_rate: blink_rate(rate),
@@ -221,7 +224,7 @@ pub struct BlinkShow {
 /// `CopyData`'s fade: the full opacities sampled on the first call (`bg`, `border`: the control's), the phase flipped
 /// when the poll expired, and, while blinking and not pressed, every opacity scaled by the sine of the phase's
 /// progress (`time_left` of `blink_rate` milliseconds); full otherwise.
-pub fn blink_copy_data(
+pub(crate) fn blink_copy_data(
     f: &mut BlinkFields,
     polled: bool,
     time_left: u32,
@@ -266,7 +269,7 @@ pub fn blink_copy_data(
 
 /// `CopyData`'s source rectangle for the state (focused falls back to normal without a focus bitmap; another state
 /// keeps the current one).
-pub fn scalable_copied_rect(
+pub(crate) fn scalable_copied_rect(
     state: u32,
     has_focused_bitmap: bool,
     normal: &UiRect,
@@ -299,7 +302,7 @@ pub struct Slice {
 /// `DrawPolygons`' slices in draw order: the left cap (the bitmap's left edge to the source's left), the right cap
 /// (the source's right to the texture's width) and the middle stretched between them; `copied` is the state's source
 /// rectangle, `draw` the control's rectangle as of `CopyData`.
-pub fn scalable_slices(copied: &UiRect, draw: &UiRect, texture_width: u32) -> [Slice; 3] {
+pub(crate) fn scalable_slices(copied: &UiRect, draw: &UiRect, texture_width: u32) -> [Slice; 3] {
     let left_source = UiRect::new(0.0, copied.top, copied.left + 1.0, copied.bottom);
     let mut destination = UiRect::new(draw.left, draw.top, (draw.left + left_source.width()) - 1.0, draw.bottom);
     let left = Slice { source: left_source, destination, location: draw.top_left() };

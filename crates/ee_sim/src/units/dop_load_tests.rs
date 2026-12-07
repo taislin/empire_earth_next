@@ -26,7 +26,7 @@ impl SaveHost for File {
         if op == EE_UNITS_UNIT_LOAD_SET && index == EE_UNITS_UNIT_LOAD_SET_LIVE_REGISTER {
             // the C++ shared pointer's deleter
             // SAFETY: the Box live_state made
-            unsafe { ee_units_unit_live_free(io.i as usize as *mut std::ffi::c_void) };
+            drop(unsafe { Box::from_raw(io.i as usize as *mut EeUnitsLiveState) });
             return 0;
         }
         if is_save_read(op) {

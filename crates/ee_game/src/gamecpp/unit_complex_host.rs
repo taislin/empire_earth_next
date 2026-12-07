@@ -6,8 +6,8 @@
 use core::cell::RefCell;
 use core::ffi::{c_char, c_void, CStr};
 
-use ee_base::fs::cppfile::ee_fs_file_write;
 use ee_base::fs::spec::EeFsSpec;
+use ee_base::fs::CppFile;
 
 use crate::gamecpp::records::{self as rec};
 use crate::gamecpp::wstr;
@@ -39,20 +39,22 @@ mod sys {
     }
 }
 
-unsafe extern "C" fn dump_write(file: *mut c_void, text: *const c_char, len: usize) {
+fn dump_write(file: *mut c_void, text: &str) {
     #[cfg(not(test))]
-    sys::fwrite(text.cast(), 1, len, file);
+    // SAFETY: `file` is the dump's open `FILE*`
+    unsafe {
+        sys::fwrite(text.as_ptr().cast(), 1, text.len(), file);
+    }
     #[cfg(test)]
-    let _ = (file, text, len);
+    let _ = (file, text);
 }
 
 unsafe fn class_name_ptr(cls: usize) -> *const c_char {
-    ee_base::ustring::ee_ustring_text((*rec::class_ptr(cls)).name_ustring())
+    (*rec::class_ptr(cls)).name_ustring().as_ref().map_or(core::ptr::null(), |r| r.string)
 }
 
-unsafe fn write_fs_str(spec: *mut EeFsSpec, s: &[u8]) {
-    let mut written: u32 = 0;
-    ee_fs_file_write(spec, s.as_ptr().cast(), s.len() as u32, &mut written);
+fn write_fs_str(spec: *mut EeFsSpec, s: &[u8]) {
+    CppFile(spec.cast()).as_file_mut().write_bytes(s);
 }
 
 thread_local! {
@@ -61,14 +63,14 @@ thread_local! {
 
 /// Callback for `EEComplexUnit::sMemoryPool.GetUsed` (called from `ee_units_cu_cpp_pool`).
 /// cbindgen:ignore
-pub extern "C" fn cu_leaked_push(unit: usize) {
+pub fn cu_leaked_push(unit: usize) {
     CU_LEAKED.with(|v| v.borrow_mut().push(unit));
 }
 
 /// `ee_units_cu_host` (was `EEComplexUnit.cpp`).
 /// cbindgen:ignore
 #[allow(unused_variables)]
-pub unsafe extern "C" fn cu_host(op: i32, unit: *mut c_void, a: u64, b: i64, c: i64, io_f: *mut [f32; 4]) -> i64 {
+pub unsafe fn cu_host(op: i32, unit: *mut c_void, a: u64, b: i64, c: i64, io_f: *mut [f32; 4]) -> i64 {
     use ee_sim::units::cu_body::*;
     use ee_sim::units::cu_cargo::EE_UNITS_CU_CONTACT_ADD_HEAD;
     use ee_sim::units::cu_dump::*;
@@ -100,9 +102,8 @@ pub unsafe extern "C" fn cu_host(op: i32, unit: *mut c_void, a: u64, b: i64, c: 
         }
         EE_UNITS_CU_T_LEAKED_ZERO_REFERENCES => {
             let leaked_u = CU_LEAKED.with(|v| v.borrow()[b as usize]);
-            let handled = crate::sim_world::with_world_mut(|w| {
-                let units = w.units_mut();
-                units.id_of_handle(leaked_u as u64).is_some_and(|id| units.set_holders(id, 0))
+            let handled = crate::gamecpp::records::with_units_mut(|units| {
+                crate::gamecpp::records::unit_id_in(units, leaked_u as u64).is_some_and(|id| units.set_holders(id, 0))
             });
             if !handled {
                 *(leaked_u as *mut i32) = 0;
@@ -115,30 +116,33 @@ pub unsafe extern "C" fn cu_host(op: i32, unit: *mut c_void, a: u64, b: i64, c: 
         }
         EE_UNITS_CU_S_LEAKED_COUNT => CU_LEAKED.with(|v| v.borrow().len() as i64),
         EE_UNITS_CU_S_LEAKED_HEADER => {
-            write_fs_str(a as usize as *mut EeFsSpec, b"\n\n**********LEAKED UNITS*********\n\n");
+            write_fs_str(
+                core::ptr::with_exposed_provenance_mut::<EeFsSpec>(a as usize),
+                b"\n\n**********LEAKED UNITS*********\n\n",
+            );
             0
         }
         EE_UNITS_CU_S_LEAKED_LINE => {
             #[cfg(not(test))]
             {
                 let lu = CU_LEAKED.with(|v| v.borrow()[b as usize]);
-                let cls = rec::un(lu).mUnitClass as usize;
+                let cls = rec::unit_class(lu);
                 let cname = CStr::from_ptr(class_name_ptr(cls)).to_string_lossy();
                 let r = rec::rts(lu);
                 let cx = rec::cx(lu);
-                let cmd_type = (*(cx.mCommand as *const u32)) as u32;
+                let cmd_type = *(ee_sim::ids::ActionHandle::opt_raw(cx.mCommand) as *const u32);
                 let aname = CStr::from_ptr(sys::ee_units_script_action_name(cmd_type)).to_string_lossy();
                 let line = format!(
                     "Leaking Unit: {} at ({},{}). UnitID: {} with action:{}, with {:.6} growth rate\n",
                     cname, r.mTileX, r.mTileY, r.mUnitID, aname, cx.mGrowth
                 );
-                write_fs_str(a as usize as *mut EeFsSpec, line.as_bytes());
+                write_fs_str(core::ptr::with_exposed_provenance_mut::<EeFsSpec>(a as usize), line.as_bytes());
             }
             0
         }
         EE_UNITS_CU_S_INSURANCE_CHAT_LINE => {
             let pl = a as usize;
-            let text = CStr::from_ptr(b as usize as *const c_char).to_bytes();
+            let text = CStr::from_ptr(core::ptr::with_exposed_provenance::<c_char>(b as usize)).to_bytes();
             wstr::add_chat_line(crate::gamecpp::pcolor(pl), b"", text, 5000, 2);
             0
         }
@@ -171,17 +175,11 @@ pub unsafe extern "C" fn cu_host(op: i32, unit: *mut c_void, a: u64, b: i64, c: 
             crate::gamecpp::net::global().local_input(msg as *mut c_void, 0xff);
             0
         }
-        EE_UNITS_CU_NEW_ORBITALS => {
-            let n = rec::cx(u).mNumOrbitals as usize;
-            let ptr = libc::calloc(n.max(1), core::mem::size_of::<*mut c_void>()) as *mut *mut c_void;
-            rec::cx(u).mOrbitals = ptr.cast();
-            0
-        }
         EE_UNITS_CU_NEW_ORBITAL => {
             let begin = (*gobj_of(a)).mOrbitals.first.cast::<*const EeSubPart>();
             let src = *(*begin.add(b as usize));
-            let copy = Box::into_raw(Box::new(src));
-            *(rec::cx(u).mOrbitals as *mut *mut EeSubPart).add(b as usize) = copy;
+            rec::cx(u).mOrbitals[b as usize] =
+                ee_sim::world::unit_fields::EeUnitsOrbital { model: src.model as usize, speed: src.a, angle: src.b };
             0
         }
         EE_UNITS_CU_MODEL_WHEEL_COUNT | EE_UNITS_CU_GRAPHIC_WHEEL_COUNT => {
@@ -192,17 +190,11 @@ pub unsafe extern "C" fn cu_host(op: i32, unit: *mut c_void, a: u64, b: i64, c: 
                 end.offset_from(begin) as i64
             }
         }
-        EE_UNITS_CU_NEW_WHEELS => {
-            let n = rec::cx(u).mNumWheels as usize;
-            let ptr = libc::calloc(n.max(1), core::mem::size_of::<*mut c_void>()) as *mut *mut c_void;
-            rec::cx(u).mWheels = ptr.cast();
-            0
-        }
         EE_UNITS_CU_NEW_WHEEL => {
             let begin = (*gobj_of(a)).mWheels.first.cast::<*const EeSubPart>();
             let src = *(*begin.add(b as usize));
-            let copy = Box::into_raw(Box::new(src));
-            *(rec::cx(u).mWheels as *mut *mut EeSubPart).add(b as usize) = copy;
+            rec::cx(u).mWheels[b as usize] =
+                ee_sim::world::unit_fields::EeUnitsWheel { model: src.model as usize, radius: src.a, angle: src.b };
             0
         }
         EE_UNITS_CU_DUMP_PART => {
@@ -211,14 +203,15 @@ pub unsafe extern "C" fn cu_host(op: i32, unit: *mut c_void, a: u64, b: i64, c: 
                 let un = rec::un(u);
                 sys::ee_units_complex_dump(
                     b as u32,
-                    rec::rts(u) as *const _,
-                    un as *const _,
-                    rec::cx(u) as *const _,
-                    rec::uc(un.mUnitClass as usize) as *const _,
-                    rec::stats(un.mStats as usize) as *const _,
-                    (c as usize as *const c_void).cast(),
+                    rec::rts(u),
+                    un,
+                    rec::cx(u),
+                    rec::uc(rec::class_handle(un.mUnitClass)),
+                    rec::stats(ee_sim::ids::StatsHandle::opt_raw(un.mStats)),
+                    &*(core::ptr::with_exposed_provenance::<c_void>(c as usize))
+                        .cast::<ee_sim::units::unit_bulk::EeUnitsComplexDumpIn>(),
                     dump_write,
-                    a as usize as *mut c_void,
+                    core::ptr::with_exposed_provenance_mut::<c_void>(a as usize),
                 );
             }
             0
@@ -230,7 +223,10 @@ pub unsafe extern "C" fn cu_host(op: i32, unit: *mut c_void, a: u64, b: i64, c: 
                     as *const ee_sim::units::goals::EeUnitsGoalQueue;
                 let goal =
                     (*q).goal(c as usize).unwrap_or(0) as usize as *const ee_sim::units::goal_obj::EeUnitsGoalBase;
-                crate::gamecpp::unit_ai_host::ee_gamecpp_goal_dump(goal, a as usize as *mut c_void);
+                crate::gamecpp::unit_ai_host::ee_gamecpp_goal_dump(
+                    goal,
+                    core::ptr::with_exposed_provenance_mut::<c_void>(a as usize),
+                );
             }
             0
         }
@@ -245,13 +241,22 @@ pub unsafe extern "C" fn cu_host(op: i32, unit: *mut c_void, a: u64, b: i64, c: 
                     "OUT OF SYNCH DUMP:  Waypoint[{}]: X:{:.6}, Y:{:.6}, Z:{:.6}\n",
                     b as i32, wp.location[0] as f64, wp.location[1] as f64, wp.location[2] as f64
                 );
-                sys::fwrite(line.as_ptr().cast(), 1, line.len(), a as usize as *mut c_void);
+                sys::fwrite(
+                    line.as_ptr().cast(),
+                    1,
+                    line.len(),
+                    core::ptr::with_exposed_provenance_mut::<c_void>(a as usize),
+                );
             }
             0
         }
         EE_UNITS_CU_DESCRIBE_GOAL => {
-            let goal = rec::cx(u).mGoalState as *const ee_sim::units::goal_obj::EeUnitsGoalBase;
-            crate::gamecpp::unit_ai_host::ee_gamecpp_goal_debug_line(goal, a as usize as *mut c_void);
+            let goal = rec::cx(u).mGoalState.map_or(0, ee_sim::ids::GoalId::to_raw) as usize
+                as *const ee_sim::units::goal_obj::EeUnitsGoalBase;
+            crate::gamecpp::unit_ai_host::ee_gamecpp_goal_debug_line(
+                goal,
+                core::ptr::with_exposed_provenance_mut::<c_void>(a as usize),
+            );
             0
         }
         EE_UNITS_CU_COLLECT_EFFECTS => {
@@ -294,51 +299,22 @@ pub unsafe extern "C" fn cu_host(op: i32, unit: *mut c_void, a: u64, b: i64, c: 
             *(a as usize as *mut *mut c_void) = geff;
             0
         }
-        EE_UNITS_CU_DELETE_ORBITAL => {
-            let ptr = *(rec::cx(u).mOrbitals as *const *mut EeSubPart).add(b as usize);
-            if !ptr.is_null() {
-                drop(Box::from_raw(ptr));
-            }
-            0
-        }
-        EE_UNITS_CU_DELETE_ORBITALS => {
-            let ptr = rec::cx(u).mOrbitals;
-            if !ptr.is_null() {
-                libc::free(ptr.cast());
-            }
-            0
-        }
-        EE_UNITS_CU_DELETE_WHEEL => {
-            let ptr = *(rec::cx(u).mWheels as *const *mut EeSubPart).add(b as usize);
-            if !ptr.is_null() {
-                drop(Box::from_raw(ptr));
-            }
-            0
-        }
-        EE_UNITS_CU_DELETE_WHEELS => {
-            let ptr = rec::cx(u).mWheels;
-            if !ptr.is_null() {
-                libc::free(ptr.cast());
-            }
-            0
-        }
-        EE_UNITS_CU_SCRATCH_ORBITALS_NEW | EE_UNITS_CU_SCRATCH_WHEELS_NEW => {
-            if b != 0 {
-                libc::calloc(b as usize, core::mem::size_of::<*mut c_void>()) as usize as i64
-            } else {
-                0
-            }
-        }
         EE_UNITS_CU_SCRATCH_ORBITAL_NEW => {
             let begin = (*gobj_of(a)).mOrbitals.first.cast::<*const EeSubPart>();
             let src = *(*begin.add(b as usize));
-            *(c as usize as *mut *mut EeSubPart).add(b as usize) = Box::into_raw(Box::new(src));
+            ee_sim::units::set_scratch_orbital(
+                b as usize,
+                ee_sim::world::unit_fields::EeUnitsOrbital { model: src.model as usize, speed: src.a, angle: src.b },
+            );
             0
         }
         EE_UNITS_CU_SCRATCH_WHEEL_NEW => {
             let begin = (*gobj_of(a)).mWheels.first.cast::<*const EeSubPart>();
             let src = *(*begin.add(b as usize));
-            *(c as usize as *mut *mut EeSubPart).add(b as usize) = Box::into_raw(Box::new(src));
+            ee_sim::units::set_scratch_wheel(
+                b as usize,
+                ee_sim::world::unit_fields::EeUnitsWheel { model: src.model as usize, radius: src.a, angle: src.b },
+            );
             0
         }
         EE_UNITS_CU_SCRATCH_TILES_SHUFFLE => {
@@ -354,7 +330,7 @@ pub unsafe extern "C" fn cu_host(op: i32, unit: *mut c_void, a: u64, b: i64, c: 
 
 /// `ee_units_eu_host` (was `EEComplexUnit.cpp`).
 /// cbindgen:ignore
-pub unsafe extern "C" fn eu_host(op: i32, unit: *mut c_void, _a: u64, _b: i64, _c: i64) -> i64 {
+pub unsafe fn eu_host(op: i32, unit: *mut c_void) -> i64 {
     use ee_sim::units::eu_describe::EE_UNITS_EUM_CLASS_NAME;
     use ee_sim::units::eu_more::EE_UNITS_EUM_DELETE;
     match op {
@@ -363,7 +339,7 @@ pub unsafe extern "C" fn eu_host(op: i32, unit: *mut c_void, _a: u64, _b: i64, _
             super::unit_objs::unit_delete(unit);
             0
         }
-        EE_UNITS_EUM_CLASS_NAME => class_name_ptr(rec::un(unit as usize).mUnitClass as usize) as usize as i64,
+        EE_UNITS_EUM_CLASS_NAME => class_name_ptr(rec::unit_class(unit as usize)) as usize as i64,
         _ => 0,
     }
 }
@@ -377,7 +353,7 @@ struct ComplexDoppelgangerObj {
 
 /// `ee_units_dm_host` (was `EEComplexUnit.cpp` / `EEDoppelgangerManager`).
 /// cbindgen:ignore
-pub unsafe extern "C" fn dm_host(op: i32, a: u64, b: i64, _c: i64) -> i64 {
+pub fn dm_host(op: i32, a: u64, b: i64, _c: i64) -> i64 {
     use ee_sim::units::dm_body::{
         EE_UNITS_DM_COMPLEX_POOL_DELETE, EE_UNITS_DM_DOPPELGANGER_AT, EE_UNITS_DM_NEW, EE_UNITS_DM_NUM_DOPPELGANGERS,
         EE_UNITS_DM_POOL_DELETE,
@@ -385,56 +361,73 @@ pub unsafe extern "C" fn dm_host(op: i32, a: u64, b: i64, _c: i64) -> i64 {
     use ee_sim::units::dm_dop::EE_UNITS_DM_DG_DO_RESET;
     use ee_sim::units::dop_calls::EE_UNITS_DC_CLEAR;
     use ee_sim::units::dop_more::EE_UNITS_DOPX_DO_RESET;
-    match op {
-        EE_UNITS_DM_NUM_DOPPELGANGERS => {
-            let dops = crate::gamecpp::map::tile_doppelgangers(a as usize);
-            dops.len() as i64
-        }
-        EE_UNITS_DM_DOPPELGANGER_AT => {
-            let dops = crate::gamecpp::map::tile_doppelgangers(a as usize);
-            dops[b as usize] as i64
-        }
-        EE_UNITS_DM_NEW => {
-            #[cfg(not(test))]
-            {
-                let null = core::ptr::null_mut();
-                if b != 0 {
-                    let mut obj: Box<ComplexDoppelgangerObj> = Box::new(core::mem::zeroed());
-                    let ptr = (&mut *obj as *mut ComplexDoppelgangerObj).cast::<c_void>();
-                    sys::ee_units_dm_dop(EE_UNITS_DM_DG_DO_RESET, ptr, null, null, null);
-                    obj.base.mIsComplex = true;
-                    sys::ee_units_dop_more(EE_UNITS_DOPX_DO_RESET, ptr, 0, 0);
-                    Box::into_raw(obj) as usize as i64
-                } else {
-                    let mut obj: Box<ee_sim::units::obj_fields::EeUnitsDopFields> = Box::new(core::mem::zeroed());
-                    obj.mIsComplex = false;
-                    let ptr = (&mut *obj as *mut ee_sim::units::obj_fields::EeUnitsDopFields).cast::<c_void>();
-                    sys::ee_units_dm_dop(EE_UNITS_DM_DG_DO_RESET, ptr, null, null, null);
-                    Box::into_raw(obj) as usize as i64
+    #[allow(unused_unsafe)]
+    unsafe {
+        match op {
+            EE_UNITS_DM_NUM_DOPPELGANGERS => {
+                let dops = crate::gamecpp::map::tile_doppelgangers(a as usize);
+                dops.len() as i64
+            }
+            EE_UNITS_DM_DOPPELGANGER_AT => {
+                let dops = crate::gamecpp::map::tile_doppelgangers(a as usize);
+                dops[b as usize] as i64
+            }
+            EE_UNITS_DM_NEW => {
+                #[cfg(not(test))]
+                {
+                    let null = core::ptr::null_mut();
+                    if b != 0 {
+                        let mut obj: Box<ComplexDoppelgangerObj> = Box::new(core::mem::zeroed());
+                        let ptr = (&mut *obj as *mut ComplexDoppelgangerObj).cast::<c_void>();
+                        sys::ee_units_dm_dop(EE_UNITS_DM_DG_DO_RESET, ptr, null, null, null);
+                        obj.base.mIsComplex = true;
+                        sys::ee_units_dop_more(EE_UNITS_DOPX_DO_RESET, ptr, 0, 0);
+                        Box::into_raw(obj) as usize as i64
+                    } else {
+                        let mut obj: Box<ee_sim::units::obj_fields::EeUnitsDopFields> = Box::new(core::mem::zeroed());
+                        obj.mIsComplex = false;
+                        let ptr = (&mut *obj as *mut ee_sim::units::obj_fields::EeUnitsDopFields).cast::<c_void>();
+                        sys::ee_units_dm_dop(EE_UNITS_DM_DG_DO_RESET, ptr, null, null, null);
+                        Box::into_raw(obj) as usize as i64
+                    }
                 }
+                #[cfg(test)]
+                0
             }
-            #[cfg(test)]
-            0
-        }
-        EE_UNITS_DM_COMPLEX_POOL_DELETE => {
-            #[cfg(not(test))]
-            if a != 0 {
-                let ptr = a as usize as *mut ComplexDoppelgangerObj;
-                ee_sim::units::dop_calls::ee_units_dop_call(EE_UNITS_DC_CLEAR, ptr.cast(), core::ptr::null_mut(), 0, 0);
-                (*ptr).base.mIsComplex = false;
-                drop(Box::from_raw(ptr));
+            EE_UNITS_DM_COMPLEX_POOL_DELETE => {
+                #[cfg(not(test))]
+                if a != 0 {
+                    let ptr = core::ptr::with_exposed_provenance_mut::<ComplexDoppelgangerObj>(a as usize);
+                    ee_sim::units::dop_calls::ee_units_dop_call(
+                        EE_UNITS_DC_CLEAR,
+                        ptr.cast(),
+                        core::ptr::null_mut(),
+                        0,
+                        0,
+                    );
+                    (*ptr).base.mIsComplex = false;
+                    drop(Box::from_raw(ptr));
+                }
+                0
             }
-            0
-        }
-        EE_UNITS_DM_POOL_DELETE => {
-            #[cfg(not(test))]
-            if a != 0 {
-                let ptr = a as usize as *mut ee_sim::units::obj_fields::EeUnitsDopFields;
-                ee_sim::units::dop_calls::ee_units_dop_call(EE_UNITS_DC_CLEAR, ptr.cast(), core::ptr::null_mut(), 0, 0);
-                drop(Box::from_raw(ptr));
+            EE_UNITS_DM_POOL_DELETE => {
+                #[cfg(not(test))]
+                if a != 0 {
+                    let ptr = core::ptr::with_exposed_provenance_mut::<ee_sim::units::obj_fields::EeUnitsDopFields>(
+                        a as usize,
+                    );
+                    ee_sim::units::dop_calls::ee_units_dop_call(
+                        EE_UNITS_DC_CLEAR,
+                        ptr.cast(),
+                        core::ptr::null_mut(),
+                        0,
+                        0,
+                    );
+                    drop(Box::from_raw(ptr));
+                }
+                0
             }
-            0
+            _ => 0,
         }
-        _ => 0,
     }
 }

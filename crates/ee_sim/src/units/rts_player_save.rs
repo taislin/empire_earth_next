@@ -46,11 +46,12 @@ struct Rec(*mut EeUnitsRtsPlayerFields);
 
 impl Rec {
     fn get(&self) -> EeUnitsRtsPlayerFields {
-        // SAFETY: the caller's contract (a live record); copied out
-        unsafe { *self.0 }
+        let mut out = EeUnitsRtsPlayerFields::default();
+        self.set(|r| out = *r);
+        out
     }
     fn set(&self, f: impl FnOnce(&mut EeUnitsRtsPlayerFields)) {
-        // SAFETY: as get; the reference ends with the closure, before any host call
+        // SAFETY: the caller's contract (a live record); the reference ends with the closure, before any host call
         unsafe { f(&mut *self.0) }
     }
 }
@@ -168,15 +169,14 @@ struct FfiHost {
 impl PlayerSaveHost for FfiHost {
     fn call(&mut self, op: i32, _: u32, io: &mut EeUnitsPlayerSaveIo) -> i32 {
         // the player's parts and the file's primitives (player_save_members.rs); a unit's load through the C++'s
-        // SAFETY: the live player's load or save over its open file
-        #[cfg(not(test))]
-        if let Some(r) = unsafe { crate::units::player_save_members::rts_answer(op, self.player, io, self.file) } {
-            return r;
-        }
-        let _ = (op, io);
         let (major, minor) = (self.file.major, self.file.minor);
-        // SAFETY: the C++ callback with its own context, the live player
-        unsafe {
+        // SAFETY: the live player's load or save over its open file, and the C++ callback with its own context
+        {
+            #[cfg(not(test))]
+            if let Some(r) = crate::units::player_save_members::rts_answer(op, self.player, io, self.file) {
+                return r;
+            }
+            let _ = (op, io);
             crate::units::player_save::ee_units_player_unit(
                 self.ctx,
                 self.f,
@@ -199,7 +199,7 @@ fn player_of(rec: *mut EeUnitsRtsPlayerFields) -> u64 {
 ///
 /// # Safety
 /// `rec` points to the player's live record; `file` is its saved game's open `FSFile`; `f` is valid with `ctx`.
-pub unsafe fn ee_units_rts_player_load(
+pub fn ee_units_rts_player_load(
     ctx: *mut c_void,
     f: EeUnitsPlayerSaveFn,
     rec: *mut EeUnitsRtsPlayerFields,
@@ -215,7 +215,7 @@ pub unsafe fn ee_units_rts_player_load(
 ///
 /// # Safety
 /// As [`ee_units_rts_player_load`].
-pub unsafe fn ee_units_rts_player_save(
+pub fn ee_units_rts_player_save(
     ctx: *mut c_void,
     f: EeUnitsPlayerSaveFn,
     rec: *mut EeUnitsRtsPlayerFields,

@@ -129,19 +129,6 @@ pub fn turn_turrets(input: &EeUnitsTurretsIn, parts: &mut [EeUnitsTurretPart]) {
     }
 }
 
-/// `TurnTurrets` / `TurnTurretsBack` for one unit (see [`turn_turrets`]).
-///
-/// # Safety
-/// `input` is valid; `parts` holds `count` parts (NULL when `count` is 0).
-pub unsafe fn ee_units_turn_turrets(input: *const EeUnitsTurretsIn, parts: *mut EeUnitsTurretPart, count: u32) {
-    if count == 0 {
-        return;
-    }
-    // SAFETY: the caller's contract
-    let (input, parts) = unsafe { (&*input, std::slice::from_raw_parts_mut(parts, count as usize)) };
-    turn_turrets(input, parts);
-}
-
 #[cfg(test)]
 #[path = "turret_tests.rs"]
 mod tests;

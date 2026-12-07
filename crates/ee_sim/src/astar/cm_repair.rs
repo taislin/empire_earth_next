@@ -17,6 +17,7 @@ use crate::astar::cm_query;
 use crate::astar::continent::EeAStarContinentList;
 use crate::astar::continent_grid::EePoint;
 use crate::astar::hull::EeHullPoint;
+use crate::astar::objects;
 use crate::astar::repair::{self, EeAreaTile, NEIGHBOURS};
 
 /// `EEAIGetTileKind((i0, i1))`
@@ -60,17 +61,18 @@ fn area_tile(r: &EeAStarCmRecord, x: i32, y: i32) -> (EeAreaTile, u64) {
     }
     t.area = a != 0;
     if a != 0 {
-        // SAFETY: a live path area
-        let (p, size) = unsafe { (cm_io::path_area(a), cm_io::area_tiles(a).set.size()) };
-        t.id = p.id;
-        t.continent = p.continent_id;
-        t.kind = p.kind as i32;
-        t.unit_id = p.unit_id as i32;
-        t.size = size;
-        t.land_mass = p.land_mass;
-        t.water_body = p.water_body;
-        t.space_region = p.space_region;
-        t.surface_region = p.surface_region;
+        let size = cm_io::area_tile_count(a);
+        objects::with_path_area(a, |p| {
+            t.id = p.id;
+            t.continent = p.continent_id;
+            t.kind = p.kind as i32;
+            t.unit_id = p.unit_id as i32;
+            t.size = size;
+            t.land_mass = p.land_mass;
+            t.water_body = p.water_body;
+            t.space_region = p.space_region;
+            t.surface_region = p.surface_region;
+        });
     }
     (t, a)
 }
@@ -97,11 +99,6 @@ pub fn adjacent_area_id(r: &EeAStarCmRecord, kind: i32, x: i32, y: i32, area_kin
     repair::adjacent_area_id(kind, area_kind, &centre, &around)
 }
 
-fn path_area_rec<'a>(h: u64) -> &'a mut crate::astar::area_kinds::EeAStarPathAreaRecord {
-    // SAFETY: a listed path area is a live object
-    unsafe { cm_io::path_area(h) }
-}
-
 fn points_of(h: u64, out: &mut Vec<EeHullPoint>) {
     let list = cm_io::area_tile_points(h);
     out.clear();
@@ -115,42 +112,39 @@ fn create(h: u64, tiles: &[EeHullPoint]) {
 /// The area goes: its continent's and sectors' lists, the sub sectors that named it take `new_id`, the serial table,
 /// the table (its id freed), the object.
 fn drop_area(r: &mut EeAStarCmRecord, old: u64, new_id: u16, sector_ids: &[u16], from_sector_table_index: bool) {
-    let old_p = path_area_rec(old);
-    let (old_id, old_continent) = (old_p.id, old_p.continent_id);
-    // SAFETY: a live path area
-    let serial = unsafe { cm_io::area(old).serial };
+    let Some((old_id, old_continent)) = objects::with_path_area(old, |p| (p.id, p.continent_id)) else {
+        return;
+    };
+    let serial = objects::with_area(old, |a, _| a.serial).unwrap_or(0);
     let c = r.table_at(EeAStarCmTable::Continents, old_continent as usize);
     if c != 0 {
-        // SAFETY: a live continent
-        unsafe { cm_io::continent(c).lists_mut().remove_id(EeAStarContinentList::PathAreas, old_id) };
+        objects::with_continent(c, |rec| rec.lists_mut().remove_id(EeAStarContinentList::PathAreas, old_id));
     }
     for &s in sector_ids.iter().rev() {
         let sector = r.table_at(EeAStarCmTable::PathSectors, s as usize);
         if sector != 0 {
-            // SAFETY: a live sector
-            if let Some(lists) = unsafe { cm_io::sector(sector).lists_mut() } {
-                lists.remove_path_area_id(old_id);
+            objects::with_sector(sector, |sec| {
+                sec.lists.remove_path_area_id(old_id);
                 if from_sector_table_index {
-                    lists.add_path_area_id(new_id);
+                    sec.lists.add_path_area_id(new_id);
                 }
-            }
+            });
         }
     }
     let subs = r.tables().tables[EeAStarCmTable::PathSubSectors as usize].clone();
     for &s in subs.iter().rev() {
         if s != 0 {
-            // SAFETY: a live sub sector
-            let sub = unsafe { cm_io::sub(s) };
-            if sub.path_area_id == old_id {
-                sub.path_area_id = new_id;
-            }
+            objects::with_sub(s, |sub, _| {
+                if sub.path_area_id == old_id {
+                    sub.path_area_id = new_id;
+                }
+            });
         }
     }
     r.tables_mut().remove_area(serial);
     set_table(r, EeAStarCmTable::PathAreas, old_id as usize, 0);
     r.tables_mut().free[EeAStarCmFree::PathAreas as usize].push(old_id);
-    // SAFETY: the path area just taken out of its table
-    unsafe { crate::astar::objects::delete_object(EeAStarCmTable::PathAreas, old) };
+    objects::free_object(old);
 }
 
 /// `RepairPathArea(tile)`.
@@ -163,12 +157,14 @@ pub fn repair_path_area(r: &mut EeAStarCmRecord, x: i32, y: i32) {
     let terrain = host(EE_ASTAR_CM_TERRAIN, [0, 0], [x as i64, y as i64, 0, 0]);
     let kind = host(EE_ASTAR_CM_TILE_KIND, [0, 0], [x as i64, y as i64, 0, 0]) as i32;
     let continent = r.continent_id_at(x, y);
-    if area == 0 || path_area_rec(area).kind as i32 == kind {
+    let Some((area_kind, area_continent_id)) = objects::with_path_area(area, |p| (p.kind, p.continent_id)) else {
+        return;
+    };
+    if area_kind == kind {
         return;
     }
     if sub != 0 {
-        // SAFETY: a live sub sector
-        unsafe { cm_io::sub(sub).is_stale = true };
+        objects::with_sub(sub, |s, _| s.is_stale = true);
     }
     let mut merged: Vec<u64> = Vec::new();
     let mut tiles: Vec<EeHullPoint> = Vec::new();
@@ -182,12 +178,11 @@ pub fn repair_path_area(r: &mut EeAStarCmRecord, x: i32, y: i32) {
         } else {
             -1
         };
-        let plan = repair::repair_plan(kind, path_area_rec(area).continent_id, continent, wall, &around);
+        let plan = repair::repair_plan(kind, area_continent_id, continent, wall, &around);
         if plan.action == repair::REPAIR_JOIN {
             let best = areas[plan.target as usize];
             points_of(best, &mut tiles);
-            // SAFETY: a live area (its tile set only: no hull)
-            unsafe { cm_io::area_tiles(best).set.insert(EePoint { x: x as i32, y: y as i32 }) };
+            objects::with_area(best, |_, set| set.set.insert(EePoint { x: x as i32, y: y as i32 }));
             tiles.push(tile);
             for k in 0..plan.merged_count as usize {
                 let o = areas[plan.merged[k] as usize];
@@ -196,15 +191,15 @@ pub fn repair_path_area(r: &mut EeAStarCmRecord, x: i32, y: i32) {
                 tiles.extend_from_slice(&other);
             }
             create(best, &tiles);
-            new_id = path_area_rec(best).id;
+            new_id = objects::with_path_area(best, |p| p.id).unwrap_or(0);
         } else if plan.action == repair::REPAIR_SINGLE {
             let single = areas[plan.target as usize];
             points_of(single, &mut tiles);
             tiles.push(tile);
             create(single, &tiles);
-            new_id = path_area_rec(single).id;
+            new_id = objects::with_path_area(single, |p| p.id).unwrap_or(0);
         } else {
-            let single = crate::astar::objects::new_object(EeAStarCmTable::PathAreas);
+            let single = objects::new_object(EeAStarCmTable::PathAreas);
             let id = r.new_path_area_id();
             r.last_serial = r.last_serial.wrapping_add(1);
             let serial = r.last_serial;
@@ -243,9 +238,7 @@ pub fn repair_path_area(r: &mut EeAStarCmRecord, x: i32, y: i32) {
                 }
             }
             let continent_id = r.continent_id_at(x, y);
-            // SAFETY: the new path area is uniquely owned here before insertion into `r`
-            unsafe {
-                let p = cm_io::path_area(single);
+            objects::with_path_area(single, |p| {
                 p.continent_id = continent_id;
                 p.kind = kind as i32;
                 p.id = id;
@@ -264,8 +257,8 @@ pub fn repair_path_area(r: &mut EeAStarCmRecord, x: i32, y: i32) {
                 if let Some(lm) = land_mass {
                     p.land_mass = lm;
                 }
-                cm_io::area(single).serial = serial;
-            }
+            });
+            objects::with_area(single, |a, _| a.serial = serial);
             tiles.push(tile);
             create(single, &tiles);
             let areas_table = &mut r.tables_mut().tables[EeAStarCmTable::PathAreas as usize];
@@ -278,21 +271,21 @@ pub fn repair_path_area(r: &mut EeAStarCmRecord, x: i32, y: i32) {
             r.tables_mut().add_area(serial, single);
             let c = r.continent_at(x, y);
             if c != 0 {
-                // SAFETY: a live continent
-                unsafe { cm_io::continent(c).lists_mut().add_id(EeAStarContinentList::PathAreas, id) };
+                objects::with_continent(c, |rec| rec.lists_mut().add_id(EeAStarContinentList::PathAreas, id));
             }
         }
     }
     // the merged areas hand their sectors and sub sectors to the new id
     let mut sector_ids: Vec<u16> = Vec::new();
     for &old in merged.iter().rev() {
-        let ids = path_area_rec(old).sector_ids().to_vec();
+        let ids = objects::with_path_area(old, |p| p.sector_ids().to_vec()).unwrap_or_default();
         sector_ids.extend_from_slice(&ids);
         drop_area(r, old, new_id, &ids, true);
     }
     // the tile leaves its old area; an emptied area goes
     host(EE_ASTAR_CM_AREA_REMOVE_TILE, [area, 0], [x as i64, y as i64, 0, 0]);
-    let empty_ids = (cm_io::area_tile_count(area) == 0).then(|| path_area_rec(area).sector_ids().to_vec());
+    let empty_ids = (cm_io::area_tile_count(area) == 0)
+        .then(|| objects::with_path_area(area, |p| p.sector_ids().to_vec()).unwrap_or_default());
     if let Some(ids) = empty_ids {
         drop_area(r, area, new_id, &ids, false);
     }
@@ -302,15 +295,12 @@ pub fn repair_path_area(r: &mut EeAStarCmRecord, x: i32, y: i32) {
         return;
     }
     let join = |r: &mut EeAStarCmRecord, s: u64| {
-        // SAFETY: a live sector
-        let sid = unsafe {
-            let sec = cm_io::sector(s);
-            if let Some(lists) = sec.lists_mut() {
-                lists.add_path_area_id(new_id);
-            }
+        if let Some(sid) = objects::with_sector(s, |sec| {
+            sec.lists.add_path_area_id(new_id);
             sec.id
-        };
-        path_area_rec(new_area).add_sector_id(sid);
+        }) {
+            objects::with_path_area(new_area, |p| p.add_sector_id(sid));
+        }
         let _ = r;
     };
     if let Some(s) = r.sector_index(x, y).map(|i| r.table_at(EeAStarCmTable::PathSectors, i)) {

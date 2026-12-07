@@ -13,7 +13,7 @@ use super::*;
 use crate::ai::personality;
 use crate::astar::cm::{EeAStarCmRecord, EeAStarCmTable};
 use crate::astar::continent::EeAStarContinentList;
-use crate::world::{UnitView, WorldRead};
+use crate::world::UnitView;
 
 // ---- the C++ host's cases these bodies ask (EECPNextUnits.cpp ee_ai_units_host_cpp)
 /// `((EEUnitGoal*)a)->GetGoalLocation(*(GE3DPoint*)out)`
@@ -48,19 +48,11 @@ mod k {
     pub(super) const TILE_FOREST: usize = 4;
 }
 
-fn cpp(op: i32, me: *mut c_void, a: i64, b: i64, c: i64, out: *mut c_void) -> i64 {
-    // SAFETY: the C++ switch over the live game, on the simulation thread
-    unsafe {
-        super::tech_ops::op(op, me, a, b)
-            .unwrap_or_else(|| (crate::host::game().ee_ai_units_host_cpp)(op, me, a, b, c, out))
-    }
-}
+use super::cpp_call as cpp;
 
 /// The computer player's id (`me` its `EEPlayer*`; 0: none).
 fn me_id(me: *mut c_void) -> u64 {
-    let t = unsafe { WorldRead::begin() };
-    // SAFETY: the host's live computer player
-    unsafe { crate::world::PlayerView::of(&t, me as u64) }.map_or(0, |p| p.id() as u64)
+    crate::ai::ai_world_read(|t| crate::ai::player_view(t, me).map_or(0, |p| p.id() as u64))
 }
 
 fn record() -> Option<&'static EeAStarCmRecord> {
@@ -103,125 +95,111 @@ pub(super) unsafe fn op(op: i32, me: *mut c_void, a: i64, b: i64, c: i64, out: *
             tiles_out(t, tiles.iter().map(|p| (p[0] as i32, p[1] as i32)).collect())
         }
         more::EE_AI_UNITS_HOST_WALL_BLOCKED => i64::from(wall_blocked(me, &*out.cast::<EeAiUnitsTiles>())),
-        more::EE_AI_UNITS_HOST_TILES_AGAIN => {
-            let tiles = LAST_TILES.with(|l| l.borrow_mut().take())?;
-            tiles_out(&mut *out.cast::<EeAiUnitsTiles>(), tiles)
-        }
         more::EE_AI_UNITS_HOST_GATE_SIDE => gate_side(me, a as i32, b as i32),
         _ => return None,
     })
 }
 
-thread_local! {
-    /// The last list handed out past the caller's room, for its second read (`EE_AI_UNITS_HOST_TILES_AGAIN`): a list
-    /// is never computed twice (the shore's GetTilesNextTo is captured).
-    static LAST_TILES: std::cell::RefCell<Option<Vec<(i32, i32)>>> = const { std::cell::RefCell::new(None) };
-}
-
 pub(super) fn tiles_out(t: &mut EeAiUnitsTiles, tiles: Vec<(i32, i32)>) -> i64 {
-    for (k, &(x, y)) in tiles.iter().enumerate().take(t.cap) {
-        // SAFETY: the caller's room of `cap` pairs
-        unsafe {
-            *t.xy.add(2 * k) = x;
-            *t.xy.add(2 * k + 1) = y;
-        }
-    }
     let n = tiles.len() as i64;
-    if tiles.len() > t.cap {
-        LAST_TILES.with(|l| *l.borrow_mut() = Some(tiles));
-    }
+    t.xy = tiles;
     n
 }
 
 /// `EE_AI_UNITS_HOST_FACTS`: the goal's place and target, a gatherer's kind and wait, a stalled builder, the home
 /// base, the terrain it crosses, the garrison, the stance.
-unsafe fn facts(me: *mut c_void, unit: u64, f: &mut EeAiUnitsFacts) {
+fn facts(me: *mut c_void, unit: u64, f: &mut EeAiUnitsFacts) {
     f.reset();
     let Some(uid) = crate::ai::unit_id_of(unit) else { return };
-    let t = WorldRead::begin();
-    let Some(u) = UnitView::of_id(&t, uid) else { return };
-    let g = u.goal_handle();
-    let call = |op: i32| {
-        let mut io = crate::units::rust_goal::EeUnitsGoalIo::default();
-        let r = crate::units::goal_obj::ee_units_goal_call(
-            op,
-            std::ptr::with_exposed_provenance::<crate::units::goal_obj::EeUnitsGoalBase>(g as usize),
-            0,
-            0,
-            &mut io,
-        );
-        (r, io)
-    };
-    let mut target = 0u64;
-    let mut check_stalled = false;
-    if g != 0 {
-        f.has_goal = true;
-        let mut place = [0.0f32; 3];
-        cpp(EE_AI_UNITS_HOST_GOAL_LOCATION, me, g as i64, 0, 0, place.as_mut_ptr().cast());
-        f.tx = ee_base::math::um::floor(place[0]) as i32;
-        f.ty = ee_base::math::um::floor(place[1]) as i32;
-        target = match u.goal().map(|k| k.0) {
-            Some(k::GOAL_GATHER) => {
-                let target = call(crate::units::rust_goal::EE_UNITS_GOAL_GATHER_FIELDS).0 as u64;
-                let r = u.resource_type() as i32 - 2;
-                if (0..5).contains(&r) {
-                    f.gathers = r;
+    crate::ai::ai_world_read(|t| {
+        let Some(u) = UnitView::of_id(t, uid) else { return };
+        let g = u.goal_handle();
+        let call = |op: i32| {
+            let mut io = crate::units::rust_goal::EeUnitsGoalIo::default();
+            let r = crate::units::goal_obj::ee_units_goal_call(
+                op,
+                std::ptr::with_exposed_provenance::<crate::units::goal_obj::EeUnitsGoalBase>(g as usize),
+                0,
+                0,
+                &mut io,
+            );
+            (r, io)
+        };
+        let mut target = 0u64;
+        let mut check_stalled = false;
+        if g != 0 {
+            f.has_goal = true;
+            let mut place = [0.0f32; 3];
+            cpp(EE_AI_UNITS_HOST_GOAL_LOCATION, me, g as i64, 0, 0, place.as_mut_ptr().cast());
+            f.tx = ee_base::math::um::floor(place[0]) as i32;
+            f.ty = ee_base::math::um::floor(place[1]) as i32;
+            target = match u.goal().map(|k| k.0) {
+                Some(k::GOAL_GATHER) => {
+                    let target = call(crate::units::rust_goal::EE_UNITS_GOAL_GATHER_FIELDS).0 as u64;
+                    let r = u.resource_type() as i32 - 2;
+                    if (0..5).contains(&r) {
+                        f.gathers = r;
+                    }
+                    f.waiting = call(crate::units::rust_goal::EE_UNITS_GOAL_GATHER_FIELDS).1.i[2] != 0
+                        && u.complex_fields().mCurrentPhysicsAction != 0;
+                    target
                 }
-                f.waiting = call(crate::units::rust_goal::EE_UNITS_GOAL_GATHER_FIELDS).1.i[2] != 0
-                    && u.complex_fields().mCurrentPhysicsAction != 0;
-                target
-            }
-            Some(k::GOAL_BUILD_REPAIR) => {
-                let target = call(crate::units::rust_goal::EE_UNITS_GOAL_BUILD_FIELDS).0 as u64;
-                check_stalled = u.command_type() == k::ACTION_WAIT_FOR_SITE && target != 0;
-                target
-            }
-            Some(k::GOAL_ATTACK_UNIT) => crate::combat::goal_attack::attack_of(g).target,
-            _ => 0,
-        };
-    }
-    let home_base = u.home_base_handle();
-    let (unbuilt, target_id, home_base_id) = crate::ai::ai_world(|w| {
-        let units = w.units();
-        let unbuilt = check_stalled && {
-            let c = units.get_by_handle(target).map_or(0, |v| v.unit.mComplexUnit as usize as u64);
-            (c != 0).then(|| units.get_by_handle(c)).flatten().is_some_and(|cu| !cu.complex.mIsBuilt)
-        };
-        let target_id = (target != 0)
-            .then(|| units.get_by_handle(target).filter(|v| v.rts.mIsValid).map(|v| v.rts.mUnitID as i32))
-            .flatten();
-        let home_base_id = units.get_by_handle(home_base).filter(|v| v.rts.mIsValid).map(|v| v.rts.mUnitID as i32);
-        (unbuilt, target_id, home_base_id)
-    });
-    if unbuilt {
-        f.stalled = call(crate::units::rust_goal::EE_UNITS_GOAL_BUILD_SITE_TAKEN).0 != 0;
-    }
-    if let Some(id) = target_id {
-        f.target = id;
-    }
-    if let Some(id) = home_base_id {
-        f.home_base = id;
-    }
-    if cpp(EE_AI_UNITS_HOST_MOVES, me, unit as i64, 0, 0, std::ptr::null_mut()) != 0 {
-        f.moves = true;
-        // the terrain it crosses (EEUnitClass::GetTerrainFlags, the classic's sub-group common move flags)
-        let class = u.class().map_or(0, |c| c.handle());
-        let crosses = crate::units::gather_spot::class_terrain_flags(class, unit);
-        f.crosses_forest = crosses[k::TILE_FOREST];
-        f.crosses_cliff = crosses[k::TILE_CLIFF];
-    }
-    f.garrisoned = u.complex_fields().mGarrisonCount as i32;
-    let behavior = u.behavior_handle();
-    let n = cpp(EE_AI_UNITS_HOST_BEHAVIORS, me, 0, 0, 0, std::ptr::null_mut());
-    for k in 0..n {
-        if cpp(EE_AI_UNITS_HOST_BEHAVIOR_AT, me, k, 0, 0, std::ptr::null_mut()) as u64 == behavior {
-            f.stance = k as i32;
+                Some(k::GOAL_BUILD_REPAIR) => {
+                    let target = call(crate::units::rust_goal::EE_UNITS_GOAL_BUILD_FIELDS).0 as u64;
+                    check_stalled = u.command_type() == k::ACTION_WAIT_FOR_SITE && target != 0;
+                    target
+                }
+                Some(k::GOAL_ATTACK_UNIT) => crate::combat::goal_attack::attack_of(g).target,
+                _ => 0,
+            };
         }
-    }
+        let home_base = u.home_base_handle();
+        let (unbuilt, target_id, home_base_id) = crate::ai::ai_world(|w| {
+            let units = w.units();
+            let target_u =
+                (target != 0).then(|| crate::ai::unit_id_in(w, target).and_then(|id| units.get(id))).flatten();
+            let unbuilt = check_stalled
+                && target_u
+                    .and_then(|v| v.unit.mComplexUnit)
+                    .and_then(|cid| units.get(cid))
+                    .is_some_and(|cu| !cu.complex.mIsBuilt);
+            let target_id = target_u.filter(|v| v.rts.mIsValid).map(|v| v.rts.mUnitID as i32);
+            let home_base_id = crate::ai::unit_id_in(w, home_base)
+                .and_then(|id| units.get(id))
+                .filter(|v| v.rts.mIsValid)
+                .map(|v| v.rts.mUnitID as i32);
+            (unbuilt, target_id, home_base_id)
+        });
+        if unbuilt {
+            f.stalled = call(crate::units::rust_goal::EE_UNITS_GOAL_BUILD_SITE_TAKEN).0 != 0;
+        }
+        if let Some(id) = target_id {
+            f.target = id;
+        }
+        if let Some(id) = home_base_id {
+            f.home_base = id;
+        }
+        if cpp(EE_AI_UNITS_HOST_MOVES, me, unit as i64, 0, 0, std::ptr::null_mut()) != 0 {
+            f.moves = true;
+            // the terrain it crosses (EEUnitClass::GetTerrainFlags, the classic's sub-group common move flags)
+            let class = u.class().map_or(0, |c| c.handle());
+            let crosses = crate::units::gather_spot::class_terrain_flags(class, unit);
+            f.crosses_forest = crosses[k::TILE_FOREST];
+            f.crosses_cliff = crosses[k::TILE_CLIFF];
+        }
+        f.garrisoned = u.complex_fields().mGarrisonCount as i32;
+        let behavior = u.behavior_handle();
+        let n = cpp(EE_AI_UNITS_HOST_BEHAVIORS, me, 0, 0, 0, std::ptr::null_mut());
+        for k in 0..n {
+            if cpp(EE_AI_UNITS_HOST_BEHAVIOR_AT, me, k, 0, 0, std::ptr::null_mut()) as u64 == behavior {
+                f.stance = k as i32;
+            }
+        }
+    });
 }
 
 /// ai.tuning's values beyond the computer player's record.
-unsafe fn tuning(me: *mut c_void, t: &mut EeAiUnitsTuning) {
+fn tuning(me: *mut c_void, t: &mut EeAiUnitsTuning) {
     let q = |op: i32, a: i64| cpp(op, me, a, 0, 0, std::ptr::null_mut());
     t.deathmatch = crate::cp::player_game::is_deathmatch();
     let options = crate::world::view::world_options(false);
@@ -294,24 +272,19 @@ unsafe fn tuning(me: *mut c_void, t: &mut EeAiUnitsTuning) {
 }
 
 /// An area's random point (`GetTileSet().GetRandomPoint(URandom(seed))`); false for an empty area.
-///
-/// # Safety
-/// `area` a live area.
-unsafe fn random_point(area: u64, seed: i64) -> Option<(i32, i32)> {
-    let tiles = crate::astar::cm_io::area_tiles(area);
-    if ee_base::sparse::ee_sparse_size(tiles) == 0 {
-        return None;
-    }
-    extern "C" fn generate(r: *mut c_void) -> f32 {
-        // SAFETY: the generator below
-        unsafe { (*r.cast::<ee_base::random::URandom>()).generate() }
-    }
+fn random_point(area: u64, seed: i64) -> Option<(i32, i32)> {
     let mut random = ee_base::random::URandom::new(seed as u32);
-    let p = ee_base::sparse::ee_sparse_random_point(tiles, generate, std::ptr::from_mut(&mut random).cast());
-    Some((p.x as i32, p.y as i32))
+    crate::astar::objects::with_area(area, |_, tiles| {
+        if tiles.set.size() == 0 {
+            return None;
+        }
+        let p = tiles.set.random_point(&mut || random.generate());
+        Some((p.x, p.y))
+    })
+    .flatten()
 }
 
-unsafe fn area_point(area: u64, seed: i64, out: &mut EeAiUnitsArea) -> i64 {
+fn area_point(area: u64, seed: i64, out: &mut EeAiUnitsArea) -> i64 {
     match random_point(area, seed) {
         Some((x, y)) => {
             out.x = x;
@@ -332,7 +305,7 @@ fn distance2(a: crate::astar::hull::EeHullPoint, x: i32, y: i32) -> i32 {
 }
 
 /// `EECPUnitsPickOf`: the pick of the found areas, its random point.
-unsafe fn pick_of(found: &[u64], p: &mut EeAiUnitsAreaPick) {
+fn pick_of(found: &[u64], p: &mut EeAiUnitsAreaPick) {
     p.found = found.len() as i32;
     if found.is_empty() {
         return;
@@ -349,7 +322,7 @@ unsafe fn pick_of(found: &[u64], p: &mut EeAiUnitsAreaPick) {
 }
 
 /// ai.forest_point, ai.hill_point, ai.choke_point (`kind` 0, 1, 2) on the land `land`.
-unsafe fn area_pick(p: &mut EeAiUnitsAreaPick) {
+fn area_pick(p: &mut EeAiUnitsAreaPick) {
     let Some(r) = record() else { return };
     let land = p.land;
     let (x, y, radius) = (p.x, p.y, p.r);
@@ -359,19 +332,22 @@ unsafe fn area_pick(p: &mut EeAiUnitsAreaPick) {
         } else {
             (EeAStarContinentList::Hills, table(r, EeAStarCmTable::Hills))
         };
-        let ids: &[u16] = crate::astar::cm_io::continent(land).lists().map_or(&[], |l| l.ids(list));
+        let ids: Vec<u16> =
+            crate::astar::objects::with_continent(land, |c| c.lists().map_or(Vec::new(), |l| l.ids(list).to_vec()))
+                .unwrap_or_default();
         let mut found = Vec::new();
-        for &id in ids {
+        for &id in &ids {
             let area = objects.get(id as usize).copied().unwrap_or(0);
             if area == 0 {
                 continue;
             }
-            let a = std::ptr::with_exposed_provenance::<crate::astar::area::EeAStarAreaRecord>(area as usize);
-            let inside = crate::astar::area_ops::ee_astar_area_hull_contains(a, hull_point(x, y));
-            if inside
-                || distance2(crate::astar::area_ops::closest_hull_point(&*a, hull_point(x, y)), x, y)
-                    <= radius.wrapping_mul(radius)
-            {
+            let hit = crate::astar::objects::with_area(area, |a, _| {
+                crate::astar::area_ops::hull_contains(a, hull_point(x, y))
+                    || distance2(crate::astar::area_ops::closest_hull_point(a, hull_point(x, y)), x, y)
+                        <= radius.wrapping_mul(radius)
+            })
+            .unwrap_or(false);
+            if hit {
                 found.push(area);
             }
         }
@@ -381,7 +357,7 @@ unsafe fn area_pick(p: &mut EeAiUnitsAreaPick) {
     }
     // the choke points of the land; of the `r` nearest (by their closest point) when r is above 0
     let mut chokes: Vec<u64> = Vec::new();
-    let id = crate::astar::cm_io::continent(land).id as u16;
+    let Some(id) = crate::astar::objects::with_continent(land, |c| c.id as u16) else { return };
     crate::astar::cm_queries::choke_points(r, id, false, &mut chokes);
     p.total = chokes.len() as i32;
     if radius > 0 && !chokes.is_empty() {
@@ -390,9 +366,11 @@ unsafe fn area_pick(p: &mut EeAiUnitsAreaPick) {
             .iter()
             .rev()
             .map(|&ch| {
-                let c =
-                    ee_base::sparse::ee_sparse_closest_point(crate::astar::cm_io::area_tiles(ch), x as i32, y as i32);
-                (distance2(hull_point(c.x as i32, c.y as i32), x, y), ch)
+                let c = crate::astar::objects::with_area(ch, |_, tiles| {
+                    tiles.set.closest_point(crate::astar::continent_grid::EePoint { x, y })
+                })
+                .unwrap_or_default();
+                (distance2(hull_point(c.x, c.y), x, y), ch)
             })
             .collect();
         keyed.sort_by_key(|e| e.0);
@@ -402,7 +380,7 @@ unsafe fn area_pick(p: &mut EeAiUnitsAreaPick) {
 }
 
 /// The largest water body's shore tiles next to the land mass at the tile; -1 when it does not touch it.
-unsafe fn water_shore(t: &mut EeAiUnitsTiles) -> i64 {
+fn water_shore(t: &mut EeAiUnitsTiles) -> i64 {
     let Some(r) = record() else { return -1 };
     let water_id = r.largest_continent(k::CATEGORY_WATER) as u16;
     let continents = table(r, EeAStarCmTable::Continents);
@@ -412,29 +390,26 @@ unsafe fn water_shore(t: &mut EeAiUnitsTiles) -> i64 {
     if water == 0 || land == 0 {
         return -1;
     }
-    let land_id = crate::astar::cm_io::continent(land).id as i32;
+    let Some(land_id) = crate::astar::objects::with_continent(land, |c| c.id as i32) else { return -1 };
     let adjacent = r.adjacent(water_id as usize, land_id as usize);
     if !adjacent {
         return -1;
     }
-    extern "C" fn push(list: *mut c_void, x: i32, y: i32) {
-        // SAFETY: the vector below
-        unsafe { (*list.cast::<Vec<(i32, i32)>>()).push((x, y)) }
-    }
+    let own = crate::astar::objects::with_continent(water, |c| c.lists().map_or(Vec::new(), |l| l.shore().to_vec()))
+        .unwrap_or_default();
     let mut shore: Vec<(i32, i32)> = Vec::new();
-    crate::astar::area_shore::ee_astar_continent_shore_next_to(
-        water,
-        land_id as u16,
-        std::ptr::from_mut(&mut shore).cast(),
-        push,
-    );
+    for pt in own.iter().rev() {
+        if land_id == 0 || crate::astar::cm_queries::is_next_to_area(r, pt.x, pt.y, land_id as u16) {
+            shore.push((pt.x, pt.y));
+        }
+    }
     tiles_out(t, shore)
 }
 
 /// IsPathBlocked (EECPWallManager::PlanWall): a land building on the line or within 2 tiles of it, the player's own
 /// wall pieces on the line excepted.
-unsafe fn wall_blocked(me: *mut c_void, t: &EeAiUnitsTiles) -> bool {
-    let line: Vec<[i32; 2]> = (0..t.len).map(|k| [*t.xy.add(2 * k) as i32, *t.xy.add(2 * k + 1) as i32]).collect();
+fn wall_blocked(me: *mut c_void, t: &EeAiUnitsTiles) -> bool {
+    let line: Vec<[i32; 2]> = t.xy.iter().map(|&(x, y)| [x, y]).collect();
     let mut all: Vec<[i32; 2]> = Vec::new();
     for p in &line {
         all.push(*p);
@@ -448,24 +423,25 @@ unsafe fn wall_blocked(me: *mut c_void, t: &EeAiUnitsTiles) -> bool {
     let mut units = Vec::new();
     crate::units::uu_ffi::units_on(&all, &mut units);
     let unit_ids: Vec<crate::ids::UnitId> =
-        crate::ai::ai_world(|world| units.iter().filter_map(|&u| world.units().id_of_handle(u)).collect());
-    let w = WorldRead::begin();
-    for uid in unit_ids {
-        let Some(v) = UnitView::of_id(&w, uid) else { continue };
-        let Some(class) = v.class() else { continue };
-        if !class.land_building() {
-            continue;
+        crate::ai::ai_world(|world| units.iter().filter_map(|&u| crate::ai::unit_id_in(world, u)).collect());
+    crate::ai::ai_world_read(|w| {
+        for uid in unit_ids {
+            let Some(v) = UnitView::of_id(w, uid) else { continue };
+            let Some(class) = v.class() else { continue };
+            if !class.land_building() {
+                continue;
+            }
+            let (x, y) = v.tile_xy();
+            let own_wall = v.player().is_some_and(|p| p.handle() == me as u64)
+                && class.wall()
+                && class.category() != k::CATEGORY_GATE
+                && line.contains(&[x as i32, y as i32]);
+            if !own_wall {
+                return true;
+            }
         }
-        let (x, y) = v.tile_xy();
-        let own_wall = v.player().is_some_and(|p| p.handle() == me as u64)
-            && class.wall()
-            && class.category() != k::CATEGORY_GATE
-            && line.contains(&[x as i32, y as i32]);
-        if !own_wall {
-            return true;
-        }
-    }
-    false
+        false
+    })
 }
 
 /// The side (1..4) a gate fits on over the player's finished wall at the tile, as the classic wall manager picks it.
@@ -482,10 +458,9 @@ fn gate_side(me: *mut c_void, x: i32, y: i32) -> i64 {
         units.iter().copied().find(|&u| cpp(EE_AI_UNITS_HOST_GATE_WALL, me, u as i64, 0, 0, std::ptr::null_mut()) != 0);
     let Some(wall) = wall else { return 0 };
     let Some(uid) = crate::ai::unit_id_of(wall) else { return 0 };
-    // SAFETY: simulation thread world read
-    let w = unsafe { WorldRead::begin() };
-    let wall_type = UnitView::of_id(&w, uid).and_then(|v| v.class()).map_or(0, |c| c.unit_type()) as i64;
-    drop(w);
+    let wall_type = crate::ai::ai_world_read(|w| {
+        UnitView::of_id(w, uid).and_then(|v| v.class()).map_or(0, |c| c.unit_type()) as i64
+    });
     for side in 1..=4 {
         if cpp(EE_AI_UNITS_HOST_GATE_FITS, me, wall as i64, side, wall_type, std::ptr::null_mut()) != 0 {
             return side;

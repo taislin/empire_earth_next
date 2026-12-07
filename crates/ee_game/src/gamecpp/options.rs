@@ -157,8 +157,7 @@ fn construct(o: P, line: u32) {
     let lock = (o + gobj::OPT_LOCK) as *mut *mut ee_base::ts::EeTsLock;
     // SAFETY: the options' lock member
     if unsafe { ee_base::ts::ee_ts_lock_new(lock) } != ee_base::ts::EE_TS_OK {
-        // SAFETY: C strings
-        unsafe { ee_base::error::ee_error_verify(OPTIONS_CPP.as_ptr(), line, LOCK_EXPRESSION.as_ptr()) };
+        ee_base::error::verify_bytes(OPTIONS_CPP.to_bytes(), line, LOCK_EXPRESSION.to_bytes());
     }
     let l = defaults();
     *fields(o) = game_options::options_default(&l);
@@ -183,14 +182,14 @@ pub fn ee_gamecpp_options_init(options: *mut c_void) {
 }
 
 /// The options' twenty strings (the sixteen slots' names, then the four names), in member order.
-fn strings_of(o: P) -> impl DoubleEndedIterator<Item = *mut *mut ee_base::ustring::EeUWideString> {
+fn strings_of(o: P) -> impl DoubleEndedIterator<Item = *mut ee_base::ustring::EeUWideStringObj> {
     (0..EE_APP_OPTIONS_SLOTS)
         .map(move |i| gobj::opt_slot_name(o, i))
         .chain(
             [gobj::OPT_CAMPAIGN_NAME, gobj::OPT_SCENARIO_NAME, gobj::OPT_MAP_TYPE, gobj::OPT_MAP_NAME]
                 .map(|off| o + off),
         )
-        .map(|a| a as *mut *mut ee_base::ustring::EeUWideString)
+        .map(|a| a as *mut ee_base::ustring::EeUWideStringObj)
 }
 
 /// `EEGameOptions()` over zeroed memory Rust allocated (player/tech round 13: the save header's options): the
@@ -198,7 +197,7 @@ fn strings_of(o: P) -> impl DoubleEndedIterator<Item = *mut *mut ee_base::ustrin
 pub(crate) fn construct_in_place(o: P) {
     for s in strings_of(o) {
         // SAFETY: the zeroed member of the caller's options
-        unsafe { *s = ee_base::ustring::ee_uwstring_new() };
+        unsafe { *s = ee_base::ustring::EeUWideStringObj::new() };
     }
     ee_gamecpp_options_init(o as *mut c_void);
 }
@@ -209,7 +208,7 @@ pub(crate) fn destruct_in_place(o: P) {
     unsafe {
         ee_base::ts::ee_ts_lock_free(*((o + gobj::OPT_LOCK) as *mut *mut ee_base::ts::EeTsLock));
         for s in strings_of(o).rev() {
-            ee_base::ustring::ee_uwstring_delete(*s);
+            (*s).free();
         }
     }
 }
@@ -231,11 +230,8 @@ pub fn ee_gamecpp_options_assign(options: *mut c_void, other: *const c_void) {
     game_options::assign(&mut target, &source, &l);
     *fields(o) = target;
     let map_type = src + gobj::OPT_MAP_TYPE;
-    let mut index: u32 = 0;
-    let name = std::ffi::CString::new(wstr::bytes(map_type)).unwrap_or_default();
-    // SAFETY: a C string, our out value
-    if source.mLoadType != 0 || unsafe { ee_sim::rmap::object::ee_rmap_find_generator(name.as_ptr(), &mut index) } == 0
-    {
+    let name = wstr::bytes(map_type);
+    if source.mLoadType != 0 || ee_sim::rmap::object::find_generator_index(&name).is_some() {
         wstr::assign_from(o + gobj::OPT_MAP_TYPE, map_type);
     } else {
         first_generator(o);

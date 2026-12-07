@@ -88,7 +88,7 @@ impl BackgroundTablesHost for Tables {
     fn read_count(&mut self, count: &mut u32) -> i32 {
         let mut f = [0.0f32; 4];
         let r = self.0.op_f(Op::BgtFileCount, 0, 0, 0, 0, &mut f);
-        *count = f[0].to_bits() as u32;
+        *count = f[0].to_bits();
         r as i32
     }
     fn resize(&mut self, count: u32) {
@@ -139,7 +139,8 @@ pub fn make(host: Host, r: &DbBackground) -> usize {
 }
 
 /// The goldens' trace of an entry's record: FNV-1a over its fields, each widened to 64 bits.
-pub fn entry_digest(r: &EeUiBgTableFields) -> isize {
+#[cfg(test)]
+pub(crate) fn entry_digest(r: &EeUiBgTableFields) -> isize {
     let mut h: u32 = 2166136261;
     let mut mix = |v: u64| {
         for i in 0..8 {
@@ -175,7 +176,7 @@ pub fn entry_digest(r: &EeUiBgTableFields) -> isize {
 /// `UIManager::CreateBackgrounds`: each entry's background made on its form (by `BgtMake`, the type's class or the
 /// manager's user-defined one), entries without a form skipped; the textures 16 bits deep until the manager's depth,
 /// with alpha as the entry says.
-pub fn create_backgrounds(host: Host) {
+pub(crate) fn create_backgrounds(host: Host) {
     let mut description = EeUiTextureDescription {
         mSurfaceVolatility: 1,
         mFrameFormat: 0,
@@ -207,12 +208,12 @@ pub fn create_backgrounds(host: Host) {
 ///
 /// # Safety
 /// `file` is a live `FSFileSpec`.
-pub unsafe fn ee_ui_bgtable_create(file: *mut c_void, host: EeUiHostFn) -> i32 {
+pub(crate) unsafe fn ee_ui_bgtable_create(file: *mut c_void, host: EeUiHostFn) -> i32 {
     background_table::create(&mut Tables(Host::new(file, host)))
 }
 
 /// `UIBackgroundTable::DeleteAll()`: each entry deleted (`BgtDelete`) in order, the array emptied.
-pub fn ee_ui_bgtable_delete_all(host: EeUiHostFn) {
+pub(crate) fn ee_ui_bgtable_delete_all(host: EeUiHostFn) {
     let all = core::mem::take(&mut *table());
     let h = Host::new(core::ptr::null_mut(), host);
     for e in all {
@@ -223,17 +224,19 @@ pub fn ee_ui_bgtable_delete_all(host: EeUiHostFn) {
 }
 
 /// `UIBackgroundTable::GetArraySize()`.
-pub fn ee_ui_bgtable_count() -> u32 {
+#[cfg(test)]
+pub(crate) fn ee_ui_bgtable_count() -> u32 {
     table().len() as u32
 }
 
 /// `UIBackgroundTable::GetUIBackgroundTable(i)`: its record (NULL for an empty slot).
-pub fn ee_ui_bgtable_at(i: u32) -> *mut EeUiBgTableFields {
+#[cfg(test)]
+pub(crate) fn ee_ui_bgtable_at(i: u32) -> *mut EeUiBgTableFields {
     table()[i as usize] as *mut EeUiBgTableFields
 }
 
 /// `UIManager::CreateBackgrounds()` (`manager` the host's object).
-pub fn ee_ui_bgtable_create_backgrounds(manager: *mut c_void, host: EeUiHostFn) {
+pub(crate) fn ee_ui_bgtable_create_backgrounds(manager: *mut c_void, host: EeUiHostFn) {
     create_backgrounds(Host::new(manager, host))
 }
 

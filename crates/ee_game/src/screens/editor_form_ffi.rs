@@ -47,7 +47,7 @@ pub(crate) fn editor_rust() -> *const EeScreensSeForm {
 
 /// The form's object over the C++ `EEUIFScenarioEditor` `shell`, empty until `EE_SCREENS_SEFM_BUILD` (the shell
 /// stores it first: the build's controls call back into it). Freed by `ee_screens_sefm_free`.
-pub extern "C" fn ee_screens_sefm_new(shell: *mut c_void) -> *mut EeScreensSeForm {
+pub fn ee_screens_sefm_new(shell: *mut c_void) -> *mut EeScreensSeForm {
     Box::into_raw(Box::new(EeScreensSeForm(EditorForm::new(shell as usize))))
 }
 
@@ -152,7 +152,7 @@ pub(crate) fn editor_slot(form: *mut c_void, slot: ee_ui::formobj::EeUiFormSlot,
 ///
 /// # Safety
 /// `form` comes from `ee_screens_sefm_new` (or is NULL) and is not used again.
-pub unsafe extern "C" fn ee_screens_sefm_free(form: *mut EeScreensSeForm) {
+pub unsafe fn ee_screens_sefm_free(form: *mut EeScreensSeForm) {
     if form.is_null() {
         return;
     }
@@ -181,7 +181,7 @@ pub unsafe fn ee_screens_sefm_get(form: *const EeScreensSeForm, slot: u32) -> us
 ///
 /// # Safety
 /// `form` comes from `ee_screens_sefm_new` (or is NULL).
-pub unsafe extern "C" fn ee_screens_sefm_set(form: *const EeScreensSeForm, slot: u32, value: usize) {
+pub unsafe fn ee_screens_sefm_set(form: *const EeScreensSeForm, slot: u32, value: usize) {
     if !form.is_null() {
         unsafe { (*form).0.set(slot, value) };
     }

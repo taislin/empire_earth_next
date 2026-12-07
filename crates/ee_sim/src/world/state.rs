@@ -29,6 +29,9 @@ pub struct World {
 
     // ---- WP-B: Players and computer players (PlayerId -> Option<Player>) ----
     players: [Option<Box<Player>>; PlayerId::MAX_SLOTS],
+    /// Non-owning addresses of players staged in `EEGameState` during map generation or save loading,
+    /// before `set_player` transfers ownership into `players`.
+    staging_players: [usize; PlayerId::MAX_SLOTS],
     /// Computer-player experiment timers and resource-claim state (moved from `cp::timers::STATE`).
     pub cp_timers: crate::cp::timers::State,
 
@@ -52,6 +55,7 @@ impl Default for World {
         Self {
             unit_classes: UnitClassTable::default(),
             players: std::array::from_fn(|_| None),
+            staging_players: [0; PlayerId::MAX_SLOTS],
             cp_timers: crate::cp::timers::State::new(),
             map: None,
             areas: AreaTable::default(),
@@ -64,10 +68,10 @@ impl Default for World {
     }
 }
 
-// SAFETY: `World` is owned behind a single lock in `ee_game::sim_world` and accessed under the simulation's
-// synchronization contract (the raw pointers inside `Player` point to other simulation families still being migrated
-// in WP-A/C/D/E).
-unsafe impl Send for World {}
+const _: fn() = || {
+    fn assert_send<T: Send>() {}
+    assert_send::<World>();
+};
 
 impl World {
     /// Creates a fresh empty simulation world.
@@ -80,6 +84,7 @@ impl World {
         for slot in &mut self.players {
             *slot = None;
         }
+        self.staging_players = [0; PlayerId::MAX_SLOTS];
         self.cp_timers = crate::cp::timers::State::new();
         self.goals.clear();
         self.groups.clear();
@@ -112,29 +117,52 @@ impl World {
 
     /// Installs an owned [`Player`] into slot `id`, returning any previously stored player in that slot.
     pub fn set_player(&mut self, id: PlayerId, player: Box<Player>) -> Option<Box<Player>> {
+        self.staging_players[id.index()] = 0;
         self.players[id.index()].replace(player)
+    }
+
+    /// Records the transitional address of a player staged in `EEGameState` before ownership moves to [`World`].
+    pub fn stage_player(&mut self, id: PlayerId, addr: usize) {
+        if self.players[id.index()].is_none() {
+            self.staging_players[id.index()] = addr;
+        }
+    }
+
+    /// Returns the transitional `u64` handle for player slot `id` (`0` if neither owned nor staged).
+    pub fn player_handle(&self, id: PlayerId) -> u64 {
+        let idx = id.index();
+        self.players[idx].as_deref().map_or(self.staging_players[idx] as u64, Player::as_handle)
     }
 
     /// Removes and returns the [`Player`] in slot `id`, if present.
     pub fn take_player(&mut self, id: PlayerId) -> Option<Box<Player>> {
+        self.staging_players[id.index()] = 0;
         self.players[id.index()].take()
     }
 
     /// Removes and returns the [`Player`] whose heap address matches `addr`, if stored in this `World`.
     pub fn take_player_by_addr(&mut self, addr: usize) -> Option<Box<Player>> {
-        for slot in &mut self.players {
+        for (i, slot) in self.players.iter_mut().enumerate() {
             if slot.as_deref().is_some_and(|p| (std::ptr::from_ref(p) as usize) == addr) {
+                self.staging_players[i] = 0;
                 return slot.take();
             }
         }
         None
     }
 
-    /// Returns the [`PlayerId`] of the stored player whose heap address matches `addr`, if any.
+    /// Returns the [`PlayerId`] of the stored or staged player whose heap address matches `addr`, if any.
     pub fn player_id_of_addr(&self, addr: usize) -> Option<PlayerId> {
         for (i, slot) in self.players.iter().enumerate() {
             if slot.as_deref().is_some_and(|p| (std::ptr::from_ref(p) as usize) == addr) {
                 return PlayerId::from_index(i);
+            }
+        }
+        if addr != 0 {
+            for (i, &staged) in self.staging_players.iter().enumerate() {
+                if staged == addr {
+                    return PlayerId::from_index(i);
+                }
             }
         }
         None

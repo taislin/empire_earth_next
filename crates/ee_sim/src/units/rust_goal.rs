@@ -140,7 +140,7 @@ impl Default for EeUnitsGoalIo {
 /// Where a goal body's file calls and text go (EEUGRust.cpp's `Goal` hands it as its table's `context`): the
 /// C++ `FSFile*` of a Load or Save (Rust reads and writes it: goal_obj.rs), the `UWideString*` of a debug line and
 /// the `FILE*` of an out-of-synch dump (the C++ appends to those).
-#[repr(C)]
+/// Context carried into `EeUnitsGoalHost::op` (pure Rust).
 pub struct EeUnitsGoalContext {
     pub file: *mut c_void,
     pub text: *mut c_void,
@@ -466,21 +466,21 @@ pub struct EeUnitsBuildUnit {
 
 /// Runs `f` under a `WorldRead` token (a goal body runs on the simulation thread, which holds the world).
 fn with_read<R>(f: impl FnOnce(&crate::world::WorldRead) -> R) -> R {
-    // SAFETY: a goal body runs inside the C++ call that handed out the host, which holds the world
-    let token = unsafe { crate::world::WorldRead::begin() };
-    f(&token)
+    crate::units::rec::with_read(f)
 }
 
 /// Runs `f` on a live `PlayerView` (returns default when `player == 0`).
 fn read_player<R: Default>(player: u64, f: impl FnOnce(crate::world::PlayerView<'_>) -> R) -> R {
-    // SAFETY: a goal body runs inside the C++ call that holds the world; the handle is 0 or a live player
-    with_read(|t| unsafe { crate::world::PlayerView::of(t, player) }.map(f).unwrap_or_default())
+    crate::units::rec::with_player(player, f).unwrap_or_default()
 }
 
-/// Runs `f` on a live `ClassView` (returns default when `class == 0`).
+/// Runs `f` on a live `TileView` (returns default when `tile == 0`).
+fn read_tile<R: Default>(tile: u64, f: impl FnOnce(crate::world::TileView<'_>) -> R) -> R {
+    crate::units::rec::with_tile(tile, f).unwrap_or_default()
+}
+
 fn read_class<R: Default>(class: u64, f: impl FnOnce(crate::world::view::ClassView<'_>) -> R) -> R {
-    // SAFETY: a goal body runs inside the C++ call that holds the world; the handle is 0 or a live class
-    with_read(|t| unsafe { crate::world::view::ClassView::of(t, class) }.map(f).unwrap_or_default())
+    crate::units::rec::with_class(class, f).unwrap_or_default()
 }
 
 /// A plain read of the unit `unit` (a handle the C++ passed in) through the world's views, where the adapter called
@@ -805,7 +805,7 @@ impl PatrolHost for OpHost<'_> {
         pg::group_id(group)
     }
     fn group_nearest(&mut self, group: u64, x: i64, y: i64) -> u64 {
-        unsafe { pg::ee_units_pg_nearest(pg_of(group), x as i32, y as i32) as usize as u64 }
+        pg::ee_units_pg_nearest(pg_of(group), x as i32, y as i32) as usize as u64
     }
     fn player_group(&mut self, unit: u64, id: u32) -> u64 {
         self.op(EE_UNITS_GOAL_HOST_PLAYER_GROUP, unit, u64::from(id)) as u64
@@ -960,12 +960,7 @@ impl ExploreHost for OpHost<'_> {
     }
     fn group_units(&mut self, unit: u64) -> i64 {
         // the active group's GetNumUnits() (-1: none)
-        read_unit(unit, |u| {
-            // SAFETY: the unit's live group
-            with_read(|t| {
-                unsafe { crate::world::GroupView::of(t, u.active_group_handle()) }.map_or(-1, |g| g.len() as i64)
-            })
-        })
+        read_unit(unit, |u| crate::units::rec::with_group(u.active_group_handle(), |g| g.len() as i64).unwrap_or(-1))
     }
     fn path_area_bounds(&mut self, unit: u64) -> Option<[i32; 4]> {
         let mut io = EeUnitsGoalIo::default();
@@ -1010,7 +1005,7 @@ impl ExploreHost for OpHost<'_> {
         #[cfg(not(test))]
         {
             // SAFETY: the goal's live unit
-            unsafe { crate::astar::request::path_reachable(unit, from, to) }
+            crate::astar::request::path_reachable(unit, from, to)
         }
         #[cfg(test)]
         {
@@ -1046,16 +1041,6 @@ impl ExploreHost for OpHost<'_> {
         let owner = read_unit(unit, |u| u.player().map_or(0, |p| p.id()));
         !crate::units::uu_direct::player_units_of_type(LIGHTHOUSE_AT_ALEXANDRIA, owner as i32).is_empty()
     }
-}
-
-/// The host pushes one tile onto a list sink (`io.sink` of the ring tiles' operation).
-///
-/// # Safety
-/// `sink` is the `io.sink` of the operation in progress.
-pub unsafe fn ee_units_goal_push_tile(sink: *mut c_void, x: i32, y: i32) {
-    // SAFETY: the caller's contract: the sink is the Vec the operation made
-    let tiles = unsafe { &mut *sink.cast::<Vec<(i32, i32)>>() };
-    tiles.push((x, y));
 }
 
 impl crate::units::world::WorldHost for OpHost<'_> {
@@ -1673,13 +1658,7 @@ impl GatherHost for OpHost<'_> {
         // IsAtResource: on its farm's tile or within reach of another resource; a land gatherer faces it
         let (x, y) = read_unit(unit, |u| u.tile_xy());
         let tile = crate::units::uu_direct::map_tile(x as i32, y as i32);
-        // SAFETY: the goal's caller holds the world; the unit's live tile
-        let on_tile = with_read(|t| {
-            unsafe { crate::world::TileView::of(t, tile) }
-                .expect("the gatherer's tile")
-                .units()
-                .any(|u| u.is_some_and(|u| u.handle() == resource))
-        });
+        let on_tile = read_tile(tile, |v| v.units().any(|u| u.is_some_and(|u| u.handle() == resource)));
         let farm = read_unit(resource, |r| r.class().map_or(0, |c| c.unit_type())) == UNIT_TYPE_FARM;
         let result = if farm { on_tile } else { crate::units::uu_direct::within_reach(unit, resource) };
         let naval = read_unit(unit, |u| u.class().map_or(0, |c| c.category())) == CATEGORY_NAVAL_CITIZEN;
@@ -1854,69 +1833,69 @@ pub unsafe fn ee_units_rust_goal(
 ) -> i64 {
     // the base goal's fields are Rust's (goal_obj.rs): every table is wrapped once in their operations
     let wrapped;
-    // SAFETY: the caller's contract
-    let (host_ptr, table) = unsafe {
-        let base_op = [(*host).op, crate::units::goal_obj::base_host_op][1];
-        if std::ptr::fn_addr_eq((*host).op, base_op) {
-            (host, &*host)
-        } else {
-            wrapped = EeUnitsGoalHost { context: host.cast_mut().cast(), op: crate::units::goal_obj::base_host_op };
-            (std::ptr::from_ref(&wrapped), &wrapped)
+    // SAFETY: the caller's contract: `host` and `io` are valid for the call
+    unsafe {
+        let (host_ptr, table) = {
+            let base_op = [(*host).op, crate::units::goal_obj::base_host_op][1];
+            if std::ptr::fn_addr_eq((*host).op, base_op) {
+                (host, &*host)
+            } else {
+                wrapped = EeUnitsGoalHost { context: host.cast_mut().cast(), op: crate::units::goal_obj::base_host_op };
+                (std::ptr::from_ref(&wrapped), &wrapped)
+            }
+        };
+        // the base goal's record first (EEUnitGoal's Save and Load; not the heal goal's), for every kind
+        if (op == EE_UNITS_GOAL_LOAD || op == EE_UNITS_GOAL_SAVE) && kind != GOAL_HEAL_UNIT {
+            let result = OpHost(table).base_record(op, goal, a, b);
+            if result != 0 {
+                return i64::from(result);
+            }
         }
-    };
-    // the base goal's record first (EEUnitGoal's Save and Load; not the heal goal's), for every kind
-    if (op == EE_UNITS_GOAL_LOAD || op == EE_UNITS_GOAL_SAVE) && kind != GOAL_HEAL_UNIT {
-        let result = OpHost(table).base_record(op, goal, a, b);
-        if result != 0 {
-            return i64::from(result);
+        if op == EE_UNITS_GOAL_UNFINISHED_FARM {
+            return crate::units::world::unfinished_farm(&mut OpHost(table), a) as i64;
         }
-    }
-    if op == EE_UNITS_GOAL_UNFINISHED_FARM {
-        return crate::units::world::unfinished_farm(&mut OpHost(table), a) as i64;
-    }
-    if !matches!(
-        kind,
-        GOAL_LOCATION
-            | GOAL_PATROL
-            | GOAL_CAST_CALAMITY
-            | GOAL_EXPLORE
-            | GOAL_UNLOAD_TRANSPORT
-            | GOAL_LOAD_TRANSPORT
-            | GOAL_LOAD_GARRISON
-            | GOAL_BUILD_REPAIR
-            | GOAL_GATHER
-    ) {
-        // another crate's kinds (the combat lane's attack goals: ee_combat), through the same host
-        let other = *OTHER_KINDS.lock().unwrap_or_else(|e| e.into_inner());
-        // SAFETY: the caller's contract, passed on
-        return other.map_or(0, |f| unsafe { f(op, kind, goal, a, b, io.cast(), host_ptr.cast()) });
-    }
-    // SAFETY: the caller's contract
-    let io = unsafe { &mut *io };
-    let mut h = OpHost(table);
-    // the base goal's answers for the classes that keep them
-    if kind != GOAL_UNLOAD_TRANSPORT
-        && kind != GOAL_LOAD_TRANSPORT
-        && kind != GOAL_LOAD_GARRISON
-        && kind != GOAL_BUILD_REPAIR
-        && kind != GOAL_GATHER
-    {
-        match op {
-            EE_UNITS_GOAL_MAX_PATH_ATTEMPTS => return 3,
-            EE_UNITS_GOAL_SUITS => return 1,
-            _ => {}
+        if !matches!(
+            kind,
+            GOAL_LOCATION
+                | GOAL_PATROL
+                | GOAL_CAST_CALAMITY
+                | GOAL_EXPLORE
+                | GOAL_UNLOAD_TRANSPORT
+                | GOAL_LOAD_TRANSPORT
+                | GOAL_LOAD_GARRISON
+                | GOAL_BUILD_REPAIR
+                | GOAL_GATHER
+        ) {
+            // another crate's kinds (the combat lane's attack goals: ee_combat), through the same host
+            let other = *OTHER_KINDS.lock().unwrap_or_else(|e| e.into_inner());
+            return other.map_or(0, |f| f(op, kind, goal, a, b, io.cast(), host_ptr.cast()));
         }
-    }
-    match kind {
-        GOAL_LOCATION => crate::units::location::body(op, goal, a, b, io, &mut h),
-        GOAL_PATROL => crate::units::patrol::body(op, goal, a, b, io, &mut h),
-        GOAL_CAST_CALAMITY => crate::units::calamity::body(op, goal, a, b, io, &mut h),
-        GOAL_EXPLORE => crate::units::explore::body(op, goal, a, b, io, &mut h),
-        GOAL_UNLOAD_TRANSPORT => crate::units::unload::body(op, goal, a, b, io, &mut h),
-        GOAL_LOAD_TRANSPORT | GOAL_LOAD_GARRISON => crate::units::load::body(op, kind, goal, a, b, io, &mut h),
-        GOAL_BUILD_REPAIR => crate::units::build::body(op, goal, a, b, io, &mut h),
-        GOAL_GATHER => crate::units::gather::body(op, goal, a, b, io, &mut h),
-        _ => 0,
+        let io = &mut *io;
+        let mut h = OpHost(table);
+        // the base goal's answers for the classes that keep them
+        if kind != GOAL_UNLOAD_TRANSPORT
+            && kind != GOAL_LOAD_TRANSPORT
+            && kind != GOAL_LOAD_GARRISON
+            && kind != GOAL_BUILD_REPAIR
+            && kind != GOAL_GATHER
+        {
+            match op {
+                EE_UNITS_GOAL_MAX_PATH_ATTEMPTS => return 3,
+                EE_UNITS_GOAL_SUITS => return 1,
+                _ => {}
+            }
+        }
+        match kind {
+            GOAL_LOCATION => crate::units::location::body(op, goal, a, b, io, &mut h),
+            GOAL_PATROL => crate::units::patrol::body(op, goal, a, b, io, &mut h),
+            GOAL_CAST_CALAMITY => crate::units::calamity::body(op, goal, a, b, io, &mut h),
+            GOAL_EXPLORE => crate::units::explore::body(op, goal, a, b, io, &mut h),
+            GOAL_UNLOAD_TRANSPORT => crate::units::unload::body(op, goal, a, b, io, &mut h),
+            GOAL_LOAD_TRANSPORT | GOAL_LOAD_GARRISON => crate::units::load::body(op, kind, goal, a, b, io, &mut h),
+            GOAL_BUILD_REPAIR => crate::units::build::body(op, goal, a, b, io, &mut h),
+            GOAL_GATHER => crate::units::gather::body(op, goal, a, b, io, &mut h),
+            _ => 0,
+        }
     }
 }
 
@@ -2000,11 +1979,7 @@ impl crate::units::gather_world::GatherWorldHost for OpHost<'_> {
         if tile == 0 {
             return None;
         }
-        with_read(|t| {
-            // SAFETY: a live tile
-            let v = unsafe { crate::world::TileView::of(t, tile) }?;
-            Some(v.units().map(|u| u.map_or(0, |u| u.handle())).collect())
-        })
+        read_tile(tile, |v| Some(v.units().map(|u| u.map_or(0, |u| u.handle())).collect()))
     }
     fn passable_by(&mut self, unit: u64, by: u64) -> bool {
         crate::units::uu_direct::with_game(|g| g.passable_by(unit, by))

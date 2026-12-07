@@ -664,16 +664,10 @@ pub unsafe fn ee_gfx_orbital_speed(name: *const c_char) -> f32 {
 }
 
 /// `EEOrbital::Update` (0x208e28): `*angle` advanced by `speed` over the tick, wrapped to -pi..pi.
-///
-/// # Safety
-/// `angle` is valid.
-pub unsafe extern "C" fn ee_gfx_orbital_update(angle: *mut f32, speed: f32, tick_seconds: f32) {
-    // SAFETY: the caller's contract
-    unsafe {
-        let mut o = EeGfxOrbital { model: std::ptr::null_mut(), speed, angle: *angle };
-        o.update(tick_seconds);
-        *angle = o.angle;
-    }
+pub fn ee_gfx_orbital_update(angle: &mut f32, speed: f32, tick_seconds: f32) {
+    let mut o = EeGfxOrbital { model: std::ptr::null_mut(), speed, angle: *angle };
+    o.update(tick_seconds);
+    *angle = o.angle;
 }
 
 #[cfg(test)]

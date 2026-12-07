@@ -1101,7 +1101,6 @@ pub fn particle_set_up(r: &mut EeGfxEffectRecord, s: &EeGfxParticleSetUp) {
 
 /// What a particle's move reads (the C++ fills it per call).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-#[repr(C)]
 pub struct EeGfxParticleTick {
     /// `gPhysics->mGameClock`, `mGameOver`
     pub now: f32,
@@ -1465,7 +1464,6 @@ pub struct EeGfxEffectLists {
 
 /// What the damage controller's tick reads (the C++ fills it from the unit, the head part of a multi-part one).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-#[repr(C)]
 pub struct EeGfxDamagedTick {
     /// the effect has a unit
     pub has_unit: bool,

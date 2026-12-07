@@ -1067,29 +1067,10 @@ pub mod game {
     /// `EEUnitClass`'s body `what` (`EE_UNITS_UC_DO_*` from 20) of `class` on `unit`: `a` an object, `b`, `c`
     /// values, `f` a point (three floats, or NULL), `m` a transformation (or NULL); the created unit or 0.
     ///
-    /// # Safety
-    /// `class` is a live `EEUnitClass`, `unit` a live `EEComplexUnit` (or NULL), `f` and `m` NULL or live, on the
-    /// simulation thread.
-    #[allow(clippy::too_many_arguments)]
-    pub unsafe fn ee_units_uc_call(
-        what: i32,
-        class: *mut c_void,
-        unit: *mut c_void,
-        a: u64,
-        b: i64,
-        c: i64,
-        f: *const [f32; 3],
-        m: *const [[f32; 4]; 4],
-    ) -> i64 {
-        // SAFETY: the caller's point and transformation
-        // SAFETY: the caller's contract
-        let (floats, matrix) = unsafe {
-            (
-                if f.is_null() { [0.0; 4] } else { [(*f)[0], (*f)[1], (*f)[2], 0.0] },
-                if m.is_null() { None } else { Some(*m) },
-            )
-        };
-        dispatch(&mut Game, what, class as usize as u64, unit as usize as u64, a, b, c, floats, matrix)
+    /// Safe handle-based entry point for [`dispatch`].
+    pub fn call(what: i32, objs: [u64; 3], args: [i64; 2], f: Option<[f32; 3]>, m: Option<[[f32; 4]; 4]>) -> i64 {
+        let floats = f.map_or([0.0; 4], |[x, y, z]| [x, y, z, 0.0]);
+        dispatch(&mut Game, what, objs[0], objs[1], objs[2], args[0], args[1], floats, m)
     }
 
     /// `CreateUnitAtTile`/`CreateUnitAtPoint` of `class`: a unit for `player` at (`x`, `y`) (its tile `tile_x`,
@@ -1099,7 +1080,7 @@ pub mod game {
     /// `class` is a live `EEUnitClass`, `player` a live `EEPlayer`, `map` NULL or the live map, on the simulation
     /// thread.
     #[allow(clippy::too_many_arguments)]
-    pub unsafe fn ee_units_uc_create_at(
+    pub fn ee_units_uc_create_at(
         class: *mut c_void,
         player: *mut c_void,
         x: f32,

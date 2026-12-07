@@ -30,6 +30,7 @@ const EVENT_CHAT_COMMAND: isize = 0x186ac;
 /// message is `a` its `ByteBuffer*`, `c` its bytes, `d` their length.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum EeWonLanCall {
     /// The LAN name (1), LAN port (2), refresh (3) and LAN screen (4) buttons (`c`).
     Control = 1,
@@ -90,6 +91,7 @@ impl Deref for LanRef {
 
 impl LanRef {
     /// Creates a new `LanLogic` object.
+    #[cfg(test)]
     pub fn new(logic: *mut c_void, host: EeWonLobbyHostFn) -> Self {
         Self(Arc::new(EeWonLan::new(logic, host)))
     }

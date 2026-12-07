@@ -38,7 +38,7 @@ pub struct EeUnitsPlayerSaveIo {
 }
 
 /// The host: `(ctx, op, index, io) -> the operation's result` (kErrorOK 0; a query's answer for the queries).
-pub type EeUnitsPlayerSaveFn = unsafe extern "C" fn(*mut c_void, i32, u32, *mut EeUnitsPlayerSaveIo) -> i32;
+pub type EeUnitsPlayerSaveFn = unsafe fn(*mut c_void, i32, u32, *mut EeUnitsPlayerSaveIo) -> i32;
 
 // ---- the operations (the callback's `op`)
 // the file's primitives: io holds the old value in, the read value out
@@ -226,7 +226,7 @@ pub struct Rec(*mut EeUnitsPlayerSaved);
 impl Rec {
     /// # Safety
     /// `p` points to a live record for the body's whole run, written meanwhile only by the C++ it calls.
-    pub unsafe fn new(p: *mut EeUnitsPlayerSaved) -> Self {
+    pub fn new(p: *mut EeUnitsPlayerSaved) -> Self {
         Rec(p)
     }
     fn get(self) -> EeUnitsPlayerSaved {
@@ -851,11 +851,11 @@ pub fn save_unit<H: PlayerSaveHost + ?Sized>(h: &mut H, major: u32, minor: u32) 
 
 // ---- FFI
 
-struct FfiHost {
+struct FfiHost<'a> {
     ctx: *mut c_void,
     f: EeUnitsPlayerSaveFn,
     /// the player's queued improvements (player.rs): the QUEUED operations are answered here
-    queued: *mut EeUnitsQueued,
+    queued: Option<&'a mut EeUnitsQueued>,
     /// the player (0 for a unit's save): its containers' operations are answered from its lists ([`lists_answer`])
     player: u64,
     /// the saved game's file and version (the player's tech tree's load and save: player_native.rs)
@@ -872,14 +872,6 @@ pub struct SaveFile {
 
 /// A herd's file primitive over the saved game's `FSFile` (was EEPlayer.cpp's `EESaveFilePrimitive`).
 ///
-/// # Safety
-/// `file` the open `FSFile`; `io` a live value.
-#[cfg(not(test))]
-unsafe extern "C" fn herd_file_primitive(file: *mut c_void, op: i32, _index: u32, io: *mut EeUnitsPlayerSaveIo) -> i32 {
-    // SAFETY: the caller's contract
-    unsafe { crate::units::save_prim::game::ee_units_save_primitive(file, op, io) }
-}
-
 /// The player `p`'s containers' operations answered from its lists (player_lists.rs; were EEPlayerSaveOperation's
 /// cases); a herd's load and save (a Rust object since player/tech round 11) and a patrol group's save get the element
 /// in `io.i`, a new herd is stored at `index`; no case needs the C++ host (`_cpp`) any more. None for the others.
@@ -903,7 +895,7 @@ fn lists_answer(
         EE_UNITS_PLAYER_SAVE_X_WONDERS_ITEMS_CLEAR,
     };
     // the player's own Rust calls and plain reads (player_native.rs); SAFETY: a live player's save (p 0: a unit's)
-    if let Some(r) = unsafe { crate::units::player_native::save(op, p, index, io, tree_file) } {
+    if let Some(r) = crate::units::player_native::save(op, p, index, io, tree_file) {
         return Some(r);
     }
     if let Some(r) = crate::units::player_upgrades::save(op, p, index, io) {
@@ -933,15 +925,20 @@ fn lists_answer(
             let h = at(EE_UNITS_LISTS_HERDS);
             let (ctx, major, minor) = (tree_file.file as *mut c_void, tree_file.major, tree_file.minor);
             return Some(if op == EE_UNITS_PLAYER_SAVE_HERD_SAVE {
-                crate::cp::herd_game::save(h, major, minor, ctx, herd_file_primitive)
+                crate::cp::herd_game::save(h, major, minor, ctx, crate::units::player_save_members::file_primitive)
             } else {
-                crate::cp::herd_game::load(h, major, minor, ctx, herd_file_primitive)
+                crate::cp::herd_game::load(h, major, minor, ctx, crate::units::player_save_members::file_primitive)
             });
         }
         EE_UNITS_PLAYER_SAVE_PATROL_SAVE => {
-            io.i = at(EE_UNITS_LISTS_PATROLS) as i64;
-            // SAFETY: the live player's save (its file)
-            return unsafe { crate::units::player_save_members::answer(op, p, index, io, file.0, tree_file) };
+            let patrol = at(EE_UNITS_LISTS_PATROLS);
+            io.i = patrol as i64;
+            return Some(crate::units::patrol_group::game_save(
+                patrol,
+                tree_file.major,
+                tree_file.minor,
+                tree_file.file as u64,
+            ));
         }
         EE_UNITS_PLAYER_SAVE_PATROL_SLOTS => io.i = len(EE_UNITS_LISTS_PATROLS),
         EE_UNITS_PLAYER_SAVE_X_PATROL_AT => io.i = at(EE_UNITS_LISTS_PATROLS) as i64,
@@ -1001,23 +998,20 @@ fn lists_answer(
     None
 }
 
-impl PlayerSaveHost for FfiHost {
+impl PlayerSaveHost for FfiHost<'_> {
     fn call(&mut self, op: i32, index: u32, io: &mut EeUnitsPlayerSaveIo) -> i32 {
         // the compound operations as the C++'s one-statement ones (player_save_split.rs), the containers' from the
         // player's lists
         let (ctx, f, player, file) = (self.ctx, self.f, self.player, self.file);
+        // SAFETY: the C++ callback with its own context; io lives for each call
+        let mut cpp = |op: i32, index: u32, io: &mut EeUnitsPlayerSaveIo| unsafe { f(ctx, op, index, io) };
         let mut call = |op: i32, index: u32, io: &mut EeUnitsPlayerSaveIo| {
-            // SAFETY: the C++ callback with its own context; io lives for the call
-            let mut cpp = |op: i32, index: u32, io: &mut EeUnitsPlayerSaveIo| unsafe { f(ctx, op, index, io) };
             lists_answer(player, op, index, io, (ctx, f), file, &mut cpp).unwrap_or_else(|| cpp(op, index, io))
         };
         if let Some(r) = crate::units::player_save_split::split(op, index, io, &mut call) {
             return r;
         }
-        if let Some(r) = lists_answer(player, op, index, io, (ctx, f), file, &mut |op, index, io| {
-            // SAFETY: as above
-            unsafe { f(ctx, op, index, io) }
-        }) {
+        if let Some(r) = lists_answer(player, op, index, io, (ctx, f), file, &mut cpp) {
             return r;
         }
         // the goals' counter is Rust's (goal_obj.rs)
@@ -1032,9 +1026,7 @@ impl PlayerSaveHost for FfiHost {
             }
             _ => {}
         }
-        if !self.queued.is_null() {
-            // SAFETY: the player's live queue; the C++ primitives never reach it
-            let q = unsafe { &mut *self.queued };
+        if let Some(q) = self.queued.as_deref_mut() {
             match op {
                 EE_UNITS_PLAYER_SAVE_QUEUED_FLOAT => {
                     io.f = q.entry(io.i as u32).0;
@@ -1046,8 +1038,7 @@ impl PlayerSaveHost for FfiHost {
                 }
                 EE_UNITS_PLAYER_SAVE_QUEUED_VECTOR_LOAD => {
                     let list = &mut q.entry(io.i as u32).1;
-                    // SAFETY: the C++ callback with its own context
-                    return load_list(list, |op, io| unsafe { f(ctx, op, 0, io) });
+                    return load_list(list, |op, io| cpp(op, 0, io));
                 }
                 EE_UNITS_PLAYER_SAVE_QUEUED_COUNT => {
                     io.i = q.map.len() as i64;
@@ -1062,14 +1053,12 @@ impl PlayerSaveHost for FfiHost {
                 }
                 EE_UNITS_PLAYER_SAVE_QUEUED_VECTOR_SAVE => {
                     let Some((_, entry)) = q.map.iter().nth(index as usize) else { return OK };
-                    // SAFETY: the C++ callback with its own context
-                    return save_list(&entry.1, |op, io| unsafe { f(ctx, op, 0, io) });
+                    return save_list(&entry.1, |op, io| cpp(op, 0, io));
                 }
                 _ => {}
             }
         }
-        // SAFETY: the C++ callback with its own context; io lives for the call
-        unsafe { (self.f)(self.ctx, op, index, io) }
+        cpp(op, index, io)
     }
 }
 
@@ -1085,34 +1074,34 @@ fn player_of(rec: *mut EeUnitsPlayerSaved) -> u64 {
 /// # Safety
 /// `rec` points to the player's live record, `queued` to its queue (or is null: `f` answers it); `f` is valid with
 /// `ctx` for the call.
-pub unsafe fn ee_units_player_load(
+pub fn ee_units_player_load(
     ctx: *mut c_void,
     f: EeUnitsPlayerSaveFn,
     rec: *mut EeUnitsPlayerSaved,
-    queued: *mut EeUnitsQueued,
+    queued: &mut EeUnitsQueued,
     major: u32,
     minor: u32,
     file: *mut c_void,
 ) -> i32 {
     let file = SaveFile { file: file as usize, major, minor };
-    load(&mut FfiHost { ctx, f, queued, player: player_of(rec), file }, Rec::new(rec), major, minor)
+    load(&mut FfiHost { ctx, f, queued: Some(queued), player: player_of(rec), file }, Rec::new(rec), major, minor)
 }
 
 /// `EEPlayer::Save`: as [`ee_units_player_load`].
 ///
 /// # Safety
 /// As [`ee_units_player_load`].
-pub unsafe fn ee_units_player_save(
+pub fn ee_units_player_save(
     ctx: *mut c_void,
     f: EeUnitsPlayerSaveFn,
     rec: *mut EeUnitsPlayerSaved,
-    queued: *mut EeUnitsQueued,
+    queued: &mut EeUnitsQueued,
     major: u32,
     minor: u32,
     file: *mut c_void,
 ) -> i32 {
     let file = SaveFile { file: file as usize, major, minor };
-    save(&mut FfiHost { ctx, f, queued, player: player_of(rec), file }, Rec::new(rec), major, minor)
+    save(&mut FfiHost { ctx, f, queued: Some(queued), player: player_of(rec), file }, Rec::new(rec), major, minor)
 }
 
 /// `EEPlayer::LoadUnit` (`save` false) or `SaveUnit` (see [`load_unit`], [`save_unit`]) of `player` through `f` on
@@ -1120,7 +1109,7 @@ pub unsafe fn ee_units_player_save(
 ///
 /// # Safety
 /// `f` is valid with `ctx` for the call; `player` is the live `EEPlayer`.
-pub unsafe fn ee_units_player_unit(
+pub fn ee_units_player_unit(
     ctx: *mut c_void,
     f: EeUnitsPlayerSaveFn,
     player: *mut c_void,
@@ -1129,7 +1118,7 @@ pub unsafe fn ee_units_player_unit(
     minor: u32,
 ) -> i32 {
     let file = SaveFile { file: 0, major, minor };
-    let mut h = FfiHost { ctx, f, queued: std::ptr::null_mut(), player: player as u64, file };
+    let mut h = FfiHost { ctx, f, queued: None, player: player as u64, file };
     if save_it {
         save_unit(&mut h, major, minor)
     } else {

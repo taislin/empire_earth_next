@@ -165,11 +165,11 @@ pub(crate) mod ffi {
         super::construct(&mut Ffi, bg, opacity, flags, color, sx, sy)
     }
     /// `EEUIBGenericBackground::Open`.
-    pub extern "C" fn ee_screens_gb_open(bg: usize) {
+    pub fn ee_screens_gb_open(bg: usize) {
         super::open(&mut Ffi, bg)
     }
     /// `EEUIBMapBackground::LoadBackground`.
-    pub extern "C" fn ee_screens_mb_load(bg: usize) -> i64 {
+    pub fn ee_screens_mb_load(bg: usize) -> i64 {
         super::load_map(&mut Ffi, bg)
     }
     /// The frame host's fill (frame_ffi.rs).

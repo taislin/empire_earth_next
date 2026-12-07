@@ -66,7 +66,10 @@ pub(crate) fn sbt_node_hot_key(node: usize) -> usize {
 /// `ee_gamecpp_order_at_cursor(&GE2DPoint(x, y), NULL)`.
 pub(crate) fn md_order_at_none(x: f32, y: f32) {
     let point = ee_base::math::types::Ge2DPoint { x, y };
-    crate::gamecpp::utilities::ee_gamecpp_order_at_cursor(&point as *const _ as *const c_void, core::ptr::null_mut());
+    crate::gamecpp::utilities::ee_gamecpp_order_at_cursor(
+        core::ptr::from_ref(&point).cast::<c_void>(),
+        core::ptr::null_mut(),
+    );
 }
 /// `ee_physics_minutes_and_seconds(gPhysics, minutes, seconds, time)`.
 pub(crate) fn mg_minutes_seconds(time: u32, minutes: EeScreensShimULongOut, seconds: EeScreensShimULongOut) {
@@ -118,7 +121,6 @@ pub(crate) fn sbt_game_clock() -> f32 {
 }
 
 /// A message box's callback data (`EEUIFErrorCallbackData`, ee/EEUIManager.h): the callback and its form.
-#[repr(C)]
 struct ErrorCallbackData {
     callback: Option<unsafe extern "C" fn(form: *mut c_void)>,
     data: *mut c_void,

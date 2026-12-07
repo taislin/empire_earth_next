@@ -15,7 +15,8 @@
 // (the casts of the records' `long`s are no-ops on Windows and conversions on LP64)
 #![allow(clippy::unnecessary_cast)]
 
-use ee_sim::world::{ClassView, GroupView, PlayerView, UnitView, WorldRead, WorldView};
+use ee_sim::records::{EeRtsWorldFields, EeWorldFields};
+use ee_sim::world::{ClassView, GroupView, PlayerView, UnitView, WorldRead};
 use ee_ui::bgobj::EeUiBgCall;
 use ee_ui::direct;
 use ee_ui::formobj::EeUiFormCall;
@@ -50,11 +51,82 @@ const RESOURCE_FOOD: usize = 2;
 /// The token of one read (the caller holds the world: see the module's threads).
 fn token() -> WorldRead {
     // SAFETY: the HUD's hosts run on the UI thread holding the world's read or write lock
-    unsafe { WorldRead::begin() }
+    crate::gamecpp::records::world_read()
 }
 
-fn world(t: &WorldRead) -> Option<WorldView<'_>> {
-    WorldView::global(t)
+#[derive(Clone, Copy)]
+struct HudWorld<'t> {
+    rts: &'t EeRtsWorldFields,
+    fields: &'t EeWorldFields,
+    token: &'t WorldRead,
+}
+
+impl<'t> HudWorld<'t> {
+    fn num_players(&self) -> u64 {
+        self.rts.mNumPlayers as u64
+    }
+    fn current_player_index(&self) -> i64 {
+        self.fields.mCurrentPlayer as i64
+    }
+    fn player(&self, index: usize) -> Option<PlayerView<'t>> {
+        let p = *self.rts.mPlayers.get(index)?;
+        // SAFETY: `mPlayers` entries are null or live `EEPlayer` objects while the read token lives.
+        unsafe { PlayerView::of(self.token, p as u64) }
+    }
+    fn current_player(&self) -> Option<PlayerView<'t>> {
+        usize::try_from(self.current_player_index()).ok().and_then(|i| self.player(i))
+    }
+    fn victory_enabled(&self) -> bool {
+        self.fields.mVictoryEnabled
+    }
+    fn in_cinematic(&self) -> bool {
+        self.fields.mInCinematic
+    }
+    fn using_carbon(&self) -> bool {
+        self.fields.mUsingCarbon
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_WORLD: std::cell::Cell<Option<(*const EeRtsWorldFields, *const EeWorldFields)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+struct TestWorldGuard;
+
+#[cfg(test)]
+impl Drop for TestWorldGuard {
+    fn drop(&mut self) {
+        TEST_WORLD.with(|w| w.set(None));
+    }
+}
+
+#[cfg(test)]
+fn with_test_world(rts: &EeRtsWorldFields, fields: &EeWorldFields) -> TestWorldGuard {
+    TEST_WORLD.with(|w| w.set(Some((rts as *const _, fields as *const _))));
+    TestWorldGuard
+}
+
+fn world(t: &WorldRead) -> Option<HudWorld<'_>> {
+    #[cfg(test)]
+    if let Some((rts, fields)) = TEST_WORLD.with(|w| w.get()) {
+        // SAFETY: the test keeps its world alive for the duration of `TestWorldGuard`.
+        return Some(unsafe { HudWorld { rts: &*rts, fields: &*fields, token: t } });
+    }
+    // SAFETY: `gWorld` holds a `WorldM` readable while the caller holds `WorldRead`.
+    let w =
+        unsafe { &*crate::gamecpp::global_objects::gWorld.as_ptr().cast::<crate::gamecpp::global_objects::WorldM>() };
+    Some(HudWorld { rts: &w.rts, fields: &w.fields, token: t })
+}
+
+fn command_type(c: &UnitView<'_>) -> u32 {
+    match c.command_handle() as usize {
+        0 => 0,
+        // SAFETY: live unit's `mCommand` points to an `Action` whose first field is `kind: u32`.
+        action => unsafe { std::ptr::read(std::ptr::with_exposed_provenance::<u32>(action)) },
+    }
 }
 
 /// `gWorld.GetCurrentPlayer()`.
@@ -329,7 +401,7 @@ pub(crate) fn hot_key_units(aircraft: bool, target: [f32; 2], complexes: &mut Ve
             r.complex_id = c.id();
             r.unit_type = unit_type(&u) as i32;
             r.category = category(&u) as u32;
-            r.command = c.command_type();
+            r.command = command_type(&c);
             r.max_velocity = u.stats().map_or(0, |s| s.upgrade().fields.mMaxVelocity.to_bits());
         }
         if group.is_some_and(|g| g.contains(c.handle())) {
@@ -344,7 +416,7 @@ pub(crate) fn hot_key_units(aircraft: bool, target: [f32; 2], complexes: &mut Ve
         if c.tile_xy().0 != -10000 {
             r.flags |= EE_SCREENS_HK_F_C_TILE;
         }
-        if c.container_handle() != 0 {
+        if c.container_id().is_some() {
             r.flags |= EE_SCREENS_HK_F_C_CONTAINER;
         }
         if c.complex_fields().mIsDisabled {

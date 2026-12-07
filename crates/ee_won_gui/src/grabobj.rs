@@ -177,7 +177,7 @@ fn scale8(c: u32, n: i32) -> u32 {
 
 /// `GetColor8th(color, n)`: the same of an `int` colour (its shifts arithmetic, as the original's on an `int`); 0
 /// outside 1..7.
-pub fn color_8th(color: i32, n: i32) -> i32 {
+pub(crate) fn color_8th(color: i32, n: i32) -> i32 {
     let one = ((color >> 3) as u32) & 0xff1f1f1f;
     let two = ((color >> 2) as u32) & 0xff3f3f3f;
     let four = ((color >> 1) as u32) & 0xff7f7f7f;

@@ -734,7 +734,7 @@ pub struct EeScenarioListHost {
     pub ctx: *mut c_void,
     pub manager: *mut EeScenarioManagerFields,
     pub timed: *mut EeScenarioTimedQueue,
-    pub op: unsafe extern "C" fn(
+    pub op: unsafe fn(
         ctx: *mut c_void,
         op: u32,
         list: u32,
@@ -764,6 +764,10 @@ impl HostLists<'_> {
         }
         // SAFETY: the host answers a NUL-terminated string valid until its next operation
         unsafe { CStr::from_ptr(p.cast()) }.to_bytes().to_vec()
+    }
+    fn elem<T>(&mut self, p: Element) -> &mut T {
+        // SAFETY: live record of type `T`, borrowed until the next operation (`&mut self`)
+        unsafe { &mut *p.cast::<T>() }
     }
 }
 
@@ -810,30 +814,23 @@ impl Lists for HostLists<'_> {
     }
     fn condition(&mut self, element: Element) -> &mut EeScenarioConditionFields {
         let p = self.call(EE_SCENARIO_LIST_OP_FIELDS, EE_SCENARIO_LIST_CONDITIONS, 0, element);
-        // SAFETY: the condition's fields record, borrowed until the next operation (`&mut self`)
-        unsafe { &mut *p.cast::<EeScenarioConditionFields>() }
+        self.elem(p)
     }
     fn effect(&mut self, element: Element) -> &mut EeScenarioEffectFields {
         let p = self.call(EE_SCENARIO_LIST_OP_FIELDS, EE_SCENARIO_LIST_EFFECTS, 0, element);
-        // SAFETY: as `condition`
-        unsafe { &mut *p.cast::<EeScenarioEffectFields>() }
+        self.elem(p)
     }
     fn object(&mut self, element: Element) -> &mut EeScenarioObjectFields {
         let p = self.call(EE_SCENARIO_LIST_OP_FIELDS, EE_SCENARIO_LIST_OBJECTS, 0, element);
-        // SAFETY: as `condition`
-        unsafe { &mut *p.cast::<EeScenarioObjectFields>() }
+        self.elem(p)
     }
     fn effect_objects(&mut self, element: Element) -> &mut [u32] {
         use crate::world::unit_arrays::RawArray;
-        // SAFETY: a live effect (a Rust record, elements.rs), borrowed until the next operation
-        unsafe { crate::scenario::elements::of::<crate::scenario::elements::EESMEffect>(element) }
-            .mObjects
-            .as_mut_slice()
+        self.elem::<crate::scenario::elements::EESMEffect>(element).mObjects.as_mut_slice()
     }
     fn entry_count(&mut self, trigger: Element, effects: bool) -> usize {
         use crate::world::unit_arrays::RawArray;
-        // SAFETY: a live trigger (a Rust record, elements.rs)
-        let t = unsafe { crate::scenario::elements::of::<crate::scenario::elements::EESMTrigger>(trigger) };
+        let t = self.elem::<crate::scenario::elements::EESMTrigger>(trigger);
         if effects {
             t.mEffects.len()
         } else {
@@ -842,9 +839,9 @@ impl Lists for HostLists<'_> {
     }
     fn entry(&mut self, trigger: Element, effects: bool, index: usize) -> &mut u32 {
         use crate::world::unit_arrays::RawArray;
-        // SAFETY: a live trigger and its boxed entry, borrowed until the next operation
+        let t = self.elem::<crate::scenario::elements::EESMTrigger>(trigger);
+        // SAFETY: live boxed entry of the trigger, borrowed until the next operation
         unsafe {
-            let t = crate::scenario::elements::of::<crate::scenario::elements::EESMTrigger>(trigger);
             if effects {
                 &mut (*t.mEffects.as_slice()[index]).mEffectIndex
             } else {

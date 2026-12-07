@@ -90,7 +90,6 @@ pub const EE_SCREENS_SEPL_NONE: i32 = -1;
 
 /// One control as the host makes it: `new` of the kind's class at the index, the alignment, the opacities, the
 /// text colour, then `AddControl` to each control group of `groups` (a bit per group).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeScreensSeplCtl {
     pub kind: u32,

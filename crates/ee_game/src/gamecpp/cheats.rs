@@ -37,17 +37,17 @@ fn cf<'a>(cx: P) -> &'a mut EeUnitsComplexUnitFields {
 }
 
 fn stats<'a>(u: P) -> &'a EeUnitsUnitClassUpgradeFields {
-    crate::gamecpp::records::stats(crate::gamecpp::records::un(u).mStats as P)
+    crate::gamecpp::records::stats(ee_sim::ids::StatsHandle::opt_raw(crate::gamecpp::records::un(u).mStats))
 }
 
 fn class_of<'a>(u: P) -> &'a EeUnitsUnitClassFields {
     // SAFETY: the unit's class record, as uf
-    unsafe { &*crate::gamecpp::records::uc_fields(crate::gamecpp::records::un(u).mUnitClass as P) }
+    unsafe { &*crate::gamecpp::records::uc_fields(crate::gamecpp::records::unit_class(u)) }
 }
 
 /// The units of a player's list, each one's next read after the body ran.
 fn each_unit(pl: P, mut body: impl FnMut(P)) {
-    let mut u = pobj(pl).mFirstUnit as P;
+    let mut u = pobj(pl).mFirstUnit.raw();
     while u != 0 {
         body(u);
         u = crate::gamecpp::records::unit_next(u);
@@ -105,12 +105,12 @@ fn c_line(line: &[u8]) -> CString {
 fn kill(pl: P, all: bool) {
     let current = crate::gamecpp::gameops_direct::world_current_player(0, &[], &[]) as usize;
     each_unit(pl, |u| {
-        let cx = crate::gamecpp::records::un(u).mComplexUnit as P;
-        if !all && pobj(current).mViewedUnit as P == u {
+        let cx = crate::gamecpp::records::complex_of(u);
+        if !all && pobj(current).mViewedUnit.raw() == u {
             return;
         }
         if cx != 0 {
-            if all || !super::message::group_contains(pobj(current).mActiveGroup as P, cx) {
+            if all || !super::message::group_contains(pobj(current).mActiveGroup.raw(), cx) {
                 crate::gamecpp::gameops_direct::un_kill(cx, &[0, 0, 0], &[]);
             }
         } else {
@@ -148,7 +148,8 @@ fn research_all(pl: P) {
             }
         }
         // SAFETY: the player's live queued improvements
-        unsafe { ee_sim::units::player::ee_units_queued_op((*super::records::pl_fields(pl)).mQueued, 0, i as u32, 0) };
+        let queued = unsafe { &mut (*super::records::pl_fields(pl)).mQueued };
+        ee_sim::units::player::ee_units_queued_op(queued, 0, i as u32, 0);
     }
 }
 
@@ -183,7 +184,7 @@ fn action(action: CheatAction, player: u32) {
             }
         }
         CheatAction::RestorePower => each_unit(pl, |u| {
-            let cx = crate::gamecpp::records::un(u).mComplexUnit as P;
+            let cx = crate::gamecpp::records::complex_of(u);
             if uf(u).mHitPoints > 0 && cx != 0 && cf(cx).mPowerRegenTimer > 0 && cf(cx).mPower != stats(u).mPower {
                 cf(cx).mPower = stats(u).mPower;
             }
@@ -191,20 +192,18 @@ fn action(action: CheatAction, player: u32) {
         CheatAction::Heal => each_unit(pl, |u| {
             if uf(u).mHitPoints > 0 {
                 // SAFETY: a live unit
-                unsafe {
-                    ee_sim::units::eu_body::game::ee_units_eu_body(
-                        ee_sim::units::eu_body::EE_UNITS_EU_DO_SET_HIT_POINTS,
-                        u as *mut c_void,
-                        stats(u).mMaxHitPoints as i64,
-                        0,
-                        0,
-                    )
-                };
+                ee_sim::units::eu_body::game::ee_units_eu_body(
+                    ee_sim::units::eu_body::EE_UNITS_EU_DO_SET_HIT_POINTS,
+                    u as *mut c_void,
+                    stats(u).mMaxHitPoints as i64,
+                    0,
+                    0,
+                );
             }
         }),
         CheatAction::Refuel => each_unit(pl, |u| {
             // living aircraft refuelled; grounded ones commandable again
-            let cx = crate::gamecpp::records::un(u).mComplexUnit as P;
+            let cx = crate::gamecpp::records::complex_of(u);
             if !(uf(u).mHitPoints > 0) || cx == 0 || !(stats(u).mFlightTime > 0) {
                 return;
             }
@@ -232,13 +231,11 @@ fn action(action: CheatAction, player: u32) {
         }
         CheatAction::AddResource(resource, amount) => {
             // SAFETY: a live player
-            unsafe {
-                ee_sim::units::player_kind::ee_units_player_add_resource(
-                    pl as *mut std::ffi::c_void,
-                    resource as i32,
-                    amount as i32,
-                )
-            };
+            ee_sim::units::player_kind::ee_units_player_add_resource(
+                pl as *mut std::ffi::c_void,
+                resource as i32,
+                amount as i32,
+            );
         }
         CheatAction::ClearResource(resource) => {
             // SAFETY: the player's record

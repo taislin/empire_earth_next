@@ -489,7 +489,7 @@ mod tests {
         // no type
         assert_eq!(ee_netmsg_record_class(0x40), u32::MAX);
         assert_eq!(ee_netmsg_record_flags(0x40), 0);
-        let label = |t| unsafe { std::ffi::CStr::from_ptr(ee_netmsg_record_label(t)) }.to_str().unwrap().to_string();
+        let label = |t| record_type(t).map_or("", |r| r.label.trim_end_matches('\0'));
         assert_eq!(label(0x44), "Pay Tribute");
         assert_eq!(label(0x4d), "Path To");
         assert_eq!(label(0x5c), "Delete Unit");

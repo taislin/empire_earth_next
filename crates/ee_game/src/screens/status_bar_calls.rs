@@ -154,19 +154,19 @@ pub(crate) mod ffi {
         super::construct(&mut Ffi, bar, rect, form, editor, large_icon)
     }
     /// `~EEUIFMGStatusBar`'s body.
-    pub extern "C" fn ee_screens_sba_destroy(bar: usize) {
+    pub fn ee_screens_sba_destroy(bar: usize) {
         super::destroy(&mut Ffi, bar)
     }
     /// `EEUIFMGStatusBar::CopyData`.
-    pub extern "C" fn ee_screens_sba_copy_data(bar: usize) -> i64 {
+    pub fn ee_screens_sba_copy_data(bar: usize) -> i64 {
         super::copy_data(&mut Ffi, bar)
     }
     /// `EEUIFMGStatusBar::DrawPolygons`.
-    pub extern "C" fn ee_screens_sba_draw_polygons(bar: usize) -> i64 {
+    pub fn ee_screens_sba_draw_polygons(bar: usize) -> i64 {
         super::draw_polygons(&mut Ffi, bar)
     }
     /// `EEUIFMGStatusBar::DrawTextA`.
-    pub extern "C" fn ee_screens_sba_draw_text(bar: usize) -> i64 {
+    pub fn ee_screens_sba_draw_text(bar: usize) -> i64 {
         super::draw_text(&mut Ffi, bar)
     }
 }

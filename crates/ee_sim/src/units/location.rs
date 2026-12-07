@@ -351,12 +351,8 @@ pub fn body(op: i32, goal: u64, a: u64, b: u64, io: &mut EeUnitsGoalIo, host: &m
 // ---- the C ABI: the accessors' record (no host call)
 
 /// The goal's record into `out` (zeros for a goal that has none).
-///
-/// # Safety
-/// `out` must point to a writable record.
-pub unsafe fn ee_units_location_goal_get(goal: u64, out: *mut EeUnitsLocationGoal) {
-    // SAFETY: the caller's contract
-    unsafe { *out = get(goal) };
+pub fn ee_units_location_goal_get(goal: u64, out: &mut EeUnitsLocationGoal) {
+    *out = get(goal);
 }
 
 #[cfg(test)]

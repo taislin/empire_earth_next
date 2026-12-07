@@ -165,7 +165,7 @@ pub fn ee_screens_setn_get(tab: &TerrainTab, what: u32, k: u32) -> i32 {
 ///
 /// # Safety
 /// `index` points at the form's next control index, `out` at six handles.
-pub unsafe extern "C" fn ee_screens_sebr_build(
+pub unsafe fn ee_screens_sebr_build(
     group: *mut c_void,
     form: *mut c_void,
     x: f32,

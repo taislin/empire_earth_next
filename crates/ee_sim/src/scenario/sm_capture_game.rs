@@ -17,44 +17,32 @@ struct Game;
 impl CaptureWorld for Game {
     fn read(&mut self, op: u32, p: u64, a: i64, b: i64) -> i64 {
         use crate::scenario::{entry, world_views};
-        // SAFETY: the reads take the addresses the earlier reads answered (live objects for the hook's call); the
-        // world's and the records' members are the views' (world_views.rs capture)
-        unsafe {
-            if op == crate::scenario::sm_capture::EE_SCENARIO_CAP_UNIT {
-                return entry::unit_by_id(a) as i64;
-            }
-            // the manager's lists (Rust's): EE_SCENARIO_CAP_TRIGGERS .. _PENDING_AT, a count and an element a list
-            use crate::scenario::sm_capture::{EE_SCENARIO_CAP_PENDING_AT, EE_SCENARIO_CAP_TRIGGERS};
-            if (EE_SCENARIO_CAP_TRIGGERS..=EE_SCENARIO_CAP_PENDING_AT).contains(&op) {
-                let list = entry::manager_lists(core::ptr::with_exposed_provenance_mut(p as usize))
-                    .list((op - EE_SCENARIO_CAP_TRIGGERS) / 2);
-                return if (op - EE_SCENARIO_CAP_TRIGGERS).is_multiple_of(2) {
-                    list.len() as i64
-                } else {
-                    list.get(a as usize).map_or(0, |&e| e as i64)
-                };
-            }
-            if let Some(v) = entry::record_capture(op, p, a, b) {
-                return v;
-            }
-            if let Some(v) = crate::scenario::host_native::capture(op, p) {
-                return v;
-            }
-            world_views::capture(op, p, a, &entry::element_record).unwrap_or_else(|| {
-                (crate::host::game().ee_scenariocpp_capture)(op, core::ptr::with_exposed_provenance(p as usize), a, b)
-            })
+        if op == crate::scenario::sm_capture::EE_SCENARIO_CAP_UNIT {
+            return entry::unit_by_id(a) as i64;
         }
+        // the manager's lists (Rust's): EE_SCENARIO_CAP_TRIGGERS .. _PENDING_AT, a count and an element a list
+        use crate::scenario::sm_capture::{EE_SCENARIO_CAP_PENDING_AT, EE_SCENARIO_CAP_TRIGGERS};
+        if (EE_SCENARIO_CAP_TRIGGERS..=EE_SCENARIO_CAP_PENDING_AT).contains(&op) {
+            let list = entry::manager_lists(core::ptr::with_exposed_provenance_mut(p as usize))
+                .list((op - EE_SCENARIO_CAP_TRIGGERS) / 2);
+            return if (op - EE_SCENARIO_CAP_TRIGGERS).is_multiple_of(2) {
+                list.len() as i64
+            } else {
+                list.get(a as usize).map_or(0, |&e| e as i64)
+            };
+        }
+        if let Some(v) = entry::record_capture(op, p, a, b) {
+            return v;
+        }
+        if let Some(v) = crate::scenario::host_native::capture(op, p) {
+            return v;
+        }
+        world_views::capture(op, p, a, &entry::element_record)
+            .unwrap_or_else(|| (crate::host::game().ee_scenariocpp_capture)(op, p, a, b))
     }
     fn readf(&mut self, op: u32, p: u64) -> f32 {
-        // SAFETY: as above
-        unsafe {
-            crate::scenario::world_views::capture_f(op, p, &crate::scenario::entry::element_record).unwrap_or_else(
-                || {
-                    (crate::host::game().ee_scenariocpp_capture_f)(op, core::ptr::with_exposed_provenance(p as usize))
-                        as f32
-                },
-            )
-        }
+        crate::scenario::world_views::capture_f(op, p, &crate::scenario::entry::element_record)
+            .unwrap_or_else(|| (crate::host::game().ee_scenariocpp_capture_f)(op) as f32)
     }
 }
 

@@ -26,17 +26,17 @@ impl UiHost for GameHost {
 }
 
 /// `EEUserInterface::TestScenario` on the UI object `ui`.
-pub extern "C" fn ee_screens_ui_test_scenario(ui: *mut c_void) {
+pub fn ee_screens_ui_test_scenario(ui: *mut c_void) {
     ui_game::test_scenario(&mut GameHost(ui));
 }
 
 /// `EEUserInterface::SaveAndTestScenario` on the UI object `ui`.
-pub extern "C" fn ee_screens_ui_save_and_test_scenario(ui: *mut c_void) {
+pub fn ee_screens_ui_save_and_test_scenario(ui: *mut c_void) {
     ui_game::save_and_test_scenario(&mut GameHost(ui));
 }
 
 /// `EEUserInterface::LoadSavedGame(file)` on the UI object `ui` (`file` an `FSFile*`, deleted).
-pub extern "C" fn ee_screens_ui_load_saved_game(ui: *mut c_void, file: *mut c_void) {
+pub fn ee_screens_ui_load_saved_game(ui: *mut c_void, file: *mut c_void) {
     ui_game::load_saved_game(&mut GameHost(ui), file as i64);
 }
 
@@ -55,7 +55,7 @@ pub fn ee_screens_ui_member(ui: *mut c_void, which: u32, a: i64, b: i64, c: i64)
 /// `EEUserInterface::ShowLagStatus(player, lagging)` (`ui_game::lag_status`) on the toolkit's Rust objects: under the
 /// manager's copy lock, the current form compared with the main game form (11) and the lobby (26); the waiting
 /// message through the host's string and chat log texts; the lobby's lag button (control 0x111) by index.
-pub extern "C" fn ee_screens_ui_show_lag_status(player: u32, lagging: bool) {
+pub fn ee_screens_ui_show_lag_status(player: u32, lagging: bool) {
     use ee_ui::buttonobj::EeUiButtonCall;
     use ee_ui::direct;
     use ee_ui::managerobj::EeUiManagerCall;

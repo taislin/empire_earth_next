@@ -300,7 +300,7 @@ impl ComboHost for Bridge<'_> {
     }
     fn list_selection(&self, out: &mut u32) -> i32 {
         let (r, f) = self.qf(EeUiComboQuery::ListSelection, 0);
-        *out = f[0].to_bits() as u32;
+        *out = f[0].to_bits();
         r as i32
     }
     fn list_change_selection(&mut self, i: u32, fire: bool, scroll: bool) {
@@ -666,7 +666,7 @@ pub unsafe fn ee_ui_combo_new(
 }
 
 /// The destructor: deletes the parts and the focus highlight and unregisters the object.
-pub fn ee_ui_combo_free(combo: &EeUiCombo) {
+pub(crate) fn ee_ui_combo_free(combo: &EeUiCombo) {
     combo.release();
     crate::direct::forget_cpp(crate::direct::Kind::Combo, combo.host.obj_ptr());
 }
@@ -675,7 +675,13 @@ pub fn ee_ui_combo_free(combo: &EeUiCombo) {
 ///
 /// # Safety
 /// See [`EeUiCombo::call`].
-pub unsafe fn ee_ui_combo_call(combo: &EeUiCombo, call: EeUiComboCall, a: isize, b: isize, f: *mut f32) -> isize {
+pub(crate) unsafe fn ee_ui_combo_call(
+    combo: &EeUiCombo,
+    call: EeUiComboCall,
+    a: isize,
+    b: isize,
+    f: *mut f32,
+) -> isize {
     // SAFETY: the contract
     unsafe { combo.call(call, a, b, f) }
 }
@@ -697,7 +703,7 @@ pub unsafe fn ee_ui_combo_append_line(combo: &EeUiCombo, list: &crate::listobj::
 ///
 /// # Safety
 /// `out` writable.
-pub unsafe fn ee_ui_combo_current_selection(combo: &EeUiCombo, out: *mut u32) -> i32 {
+pub(crate) unsafe fn ee_ui_combo_current_selection(combo: &EeUiCombo, out: *mut u32) -> i32 {
     let s = unsafe { combo.call(EeUiComboCall::Selection, 0, 0, core::ptr::null_mut()) } as u32;
     // SAFETY: the contract
     unsafe { *out = s };
@@ -709,7 +715,7 @@ pub unsafe fn ee_ui_combo_current_selection(combo: &EeUiCombo, out: *mut u32) ->
 }
 
 /// `GetGEText()`: the label's text (a label combo box) or the edit box's.
-pub fn ee_ui_combo_ge_text(combo: &EeUiCombo) -> *mut c_void {
+pub(crate) fn ee_ui_combo_ge_text(combo: &EeUiCombo) -> *mut c_void {
     let part = |p: isize| unsafe { combo.call(EeUiComboCall::Part, p, 0, core::ptr::null_mut()) } as crate::direct::Cpp;
     let label = part(4);
     if !label.is_null() {
@@ -720,17 +726,17 @@ pub fn ee_ui_combo_ge_text(combo: &EeUiCombo) -> *mut c_void {
 }
 
 /// The constructor's drop button ([`combo::drop_rect`]).
-pub fn ee_ui_combo_drop_rect(control: UiRect, given: UiRect) -> UiRect {
+pub(crate) fn ee_ui_combo_drop_rect(control: UiRect, given: UiRect) -> UiRect {
     combo::drop_rect(&control, &given)
 }
 
 /// The constructor's text box ([`combo::text_rect`]).
-pub fn ee_ui_combo_text_rect(control: UiRect, given: UiRect, drop_width: u32) -> UiRect {
+pub(crate) fn ee_ui_combo_text_rect(control: UiRect, given: UiRect, drop_width: u32) -> UiRect {
     combo::text_rect(&control, &given, drop_width)
 }
 
 /// The constructor's list ([`combo::list_rect`]).
-pub fn ee_ui_combo_list_rect(control: UiRect, text_bottom: f32, max_height: u32) -> UiRect {
+pub(crate) fn ee_ui_combo_list_rect(control: UiRect, text_bottom: f32, max_height: u32) -> UiRect {
     combo::list_rect(&control, text_bottom, max_height)
 }
 

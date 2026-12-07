@@ -166,7 +166,7 @@ pub unsafe fn ee_gfx_effects_sweep(m: *mut EeGfxEffectManager) {
                 let c = u.complex_unit().expect("a placed unit's complex unit");
                 if let Some(list) = Gobj(model as usize).weapon_tags(effect_reads::animation(&c)) {
                     let weapon = c.complex_fields().mWeaponTagPoint;
-                    if (weapon as usize) < list.len {
+                    if (weapon as usize) < list.len() {
                         armed = u.handle();
                     }
                 }

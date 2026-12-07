@@ -271,15 +271,16 @@ pub fn nearest_area<H: RestHost + ?Sized>(h: &mut H, p: u64, x: i32, y: i32, sam
     area
 }
 
+fn with_saved<H: RestHost + ?Sized, R>(h: &mut H, p: u64, f: impl FnOnce(&mut EeUnitsPlayerSaved) -> R) -> R {
+    // SAFETY: the live player's record (reference does not escape `f`)
+    f(unsafe { &mut *h.saved(p) })
+}
+
 /// `GetChecksum(io)`: `RTSPlayer`'s, then the resources and population summed (unsigned), the tech tree's, and the
 /// sum as "EEPlayer".
 pub fn checksum<H: RestHost + ?Sized>(h: &mut H, p: u64, io: u64) {
     h.body(EE_UNITS_PLAYER_BODY_RTS_CHECKSUM, p, io, 0, 0);
-    // SAFETY: the live player's record (a copy of its values)
-    let (caps, population) = unsafe {
-        let s = h.saved(p);
-        ((*s).mResourceCaps, (*s).mPopulationCount)
-    };
+    let (caps, population) = with_saved(h, p, |s| (s.mResourceCaps, s.mPopulationCount));
     let mut sum: u32 = 0;
     for c in caps {
         sum = sum.wrapping_add(c as u32);
@@ -431,10 +432,7 @@ pub fn delay_wonder_timers<H: RestHost + ?Sized>(h: &mut H, p: u64, amount: i32)
 
 /// `SetAllResources(value)`: resources 2..6.
 pub fn set_all_resources<H: RestHost + ?Sized>(h: &mut H, p: u64, value: i32) {
-    let saved = h.saved(p);
-    // SAFETY: the live player's record (no reference kept)
-    let caps = unsafe { &mut (*saved).mResourceCaps };
-    caps[2..7].fill(value);
+    with_saved(h, p, |s| s.mResourceCaps[2..7].fill(value));
 }
 
 /// `RemovingUnit(unit)`: off its tile; when on one, out of its region and the influence table.
@@ -458,14 +456,12 @@ pub fn set_game_result<H: RestHost + ?Sized>(h: &mut H, p: u64, state: i32) {
         h.body(EE_UNITS_PLAYER_BODY_NO_DEFEAT_HIT, p, 0, 0, 0);
         return;
     }
-    // SAFETY: the live player's record
-    let old = unsafe { (*h.saved(p)).mGameResult };
+    let old = with_saved(h, p, |s| s.mGameResult);
     let announce = if state == 1 { old != 1 } else { state == 2 && old != 2 };
     if announce && !local {
         announce_result(h, p, state == 1);
     }
-    // SAFETY: as above
-    unsafe { (*h.saved(p)).mGameResult = state as u32 };
+    with_saved(h, p, |s| s.mGameResult = state as u32);
 }
 
 /// The chat log's line of a player's victory or defeat ("--GAME--", the reason with the player's name; a computer
@@ -830,7 +826,6 @@ pub fn run<H: RestHost + ?Sized>(h: &mut H, p: u64, what: u32, a: u64, b: i64, c
 pub mod game {
     use super::*;
     use crate::units::patrol_group::{game_dereference, group_is_town_patrol, group_points, reference};
-    use crate::world::{PlayerView, WorldRead};
     use std::ffi::c_void;
 
     struct Game;
@@ -843,13 +838,12 @@ pub mod game {
             crate::units::player_lists::player_op(p, list, op)
         }
         fn media_warning(&mut self, p: u64, text: Vec<u8>) {
-            // SAFETY: the live player's lists
-            let l = unsafe { &mut *crate::units::player_lists::player_lists(p) };
-            l.warnings.push(std::ffi::CString::from_vec_with_nul(text).unwrap_or_default());
+            crate::units::player_lists::with_lists_mut(p, |l| {
+                l.warnings.push(std::ffi::CString::from_vec_with_nul(text).unwrap_or_default());
+            });
         }
         fn media_warnings(&mut self, p: u64) -> Vec<std::ffi::CString> {
-            // SAFETY: as above
-            unsafe { &*crate::units::player_lists::player_lists(p) }.warnings.clone()
+            crate::units::player_lists::with_lists_mut(p, |l| l.warnings.clone())
         }
         fn saved(&mut self, p: u64) -> *mut EeUnitsPlayerSaved {
             crate::world::player_fields::saved_of(p)
@@ -859,17 +853,13 @@ pub mod game {
                 .unwrap_or(false)
         }
         fn on_tile(&mut self, u: u64) -> bool {
-            crate::units::rec::with_unit(u, |v| !v.rts.mTileNode.is_null()).unwrap_or(false)
+            crate::units::rec::with_unit(u, |v| v.rts.mTileNode.is_some()).unwrap_or(false)
         }
         fn tile(&mut self, u: u64) -> (i32, i32) {
             crate::units::rec::with_unit(u, |v| (v.rts.mTileX as i32, v.rts.mTileY as i32)).unwrap_or((0, 0))
         }
         fn influence(&mut self, u: u64) -> i32 {
-            crate::world::game_hooks::with_world(|w| {
-                let c = w.units().get_by_handle(u)?.unit.mUnitClass as u64;
-                Some(w.unit_classes().by_handle(c)?.fields.mInfluence)
-            })
-            .unwrap_or(0)
+            crate::units::rec::with_unit_class(u, |_, c| c.fields.mInfluence).unwrap_or(0)
         }
         fn pg_reference(&mut self, group: u64) {
             reference(group)
@@ -886,15 +876,11 @@ pub mod game {
             group_points(group)
         }
         fn class_size_type(&mut self, u: u64) -> (i32, i32) {
-            crate::world::game_hooks::with_world(|w| {
-                let c = w.units().get_by_handle(u)?.unit.mUnitClass as u64;
-                let f = &w.unit_classes().by_handle(c)?.fields;
-                Some((f.mTileSize as i32, f.mUnitType as i32))
-            })
-            .unwrap_or((0, 0))
+            crate::units::rec::with_unit_class(u, |_, c| (c.fields.mTileSize as i32, c.fields.mUnitType as i32))
+                .unwrap_or((0, 0))
         }
         fn complex_of(&mut self, u: u64) -> u64 {
-            crate::units::rec::with_unit(u, |v| v.unit.mComplexUnit as u64).unwrap_or(0)
+            crate::units::rec::complex_handle(u)
         }
         fn location_z(&mut self, u: u64) -> f32 {
             crate::units::rec::with_unit(u, |v| v.physical_model.location.m[2][3]).unwrap_or(0.0)
@@ -921,51 +907,44 @@ pub mod game {
             crate::units::uu_ffi::ee_units_uu_is_unit_movable(u) != 0
         }
         fn loaded_media_classes(&mut self, p: u64) -> Vec<i32> {
-            // SAFETY: the live player and its tree; the world is held
-            unsafe {
-                let t = WorldRead::begin();
-                let Some(tree) = PlayerView::of(&t, p).and_then(|v| v.tech_tree()) else { return Vec::new() };
+            crate::units::rec::with_player(p, |v| {
+                let Some(tree) = v.tech_tree() else {
+                    return Vec::new();
+                };
                 let mut ids = Vec::new();
                 for e in 0..tree.epochs() {
                     tree.epoch_node_ids(e, &mut ids);
                 }
                 ids.iter()
                     .filter_map(|&id| tree.node(id as i64))
-                    .filter(|n| {
-                        crate::world::unit_fields::bool_byte(std::ptr::addr_of!((*n.fields().ptr()).mIsUnitMediaLoaded))
-                            != 0
-                    })
-                    .filter_map(|n| n.data().map(|d| (*d.ptr()).mUnitClass))
+                    .filter(|n| n.fields().get().mIsUnitMediaLoaded)
+                    .filter_map(|n| n.data().map(|d| d.get().mUnitClass))
                     .collect()
-            }
+            })
+            .unwrap_or_default()
         }
         fn epoch_range(&mut self, p: u64) -> (i32, i32) {
-            // SAFETY: as above
-            unsafe {
-                let t = WorldRead::begin();
-                PlayerView::of(&t, p).and_then(|v| v.tech_tree()).map_or((0, 0), |tree| {
-                    let f = tree.fields().ptr();
-                    ((*f).mStartEpoch, (*f).mEndEpoch)
+            crate::units::rec::with_player(p, |v| {
+                v.tech_tree().map_or((0, 0), |tree| {
+                    let f = tree.fields().get();
+                    (f.mStartEpoch, f.mEndEpoch)
                 })
-            }
+            })
+            .unwrap_or((0, 0))
         }
         fn reset_tech_tree(&mut self, p: u64) {
             use crate::units::player_body::{run, EE_UNITS_PLAYER_DO_RESET_TECH_TREE};
             run(&mut crate::units::group_host::GameGroups, p, EE_UNITS_PLAYER_DO_RESET_TECH_TREE, 0, 0, 0, 0.0);
         }
         fn unit_player(&mut self, u: u64) -> u64 {
-            crate::units::rec::with_unit(u, |v| v.rts.mPlayer as u64).unwrap_or(0)
+            crate::units::rec::unit_player_handle(u)
         }
         fn player_id(&mut self, p: u64) -> u32 {
             crate::units::host_fwd::player_id_of(p)
         }
         fn names(&mut self, p: u64) -> (Vec<u8>, Vec<u8>) {
-            crate::world::game_hooks::with_world(|w| {
-                w.player_id_of_addr(p as usize).and_then(|id| w.player(id)).map_or_else(
-                    || (Vec::new(), Vec::new()),
-                    |pl| (pl.names.mName.bytes().to_vec(), pl.civilization.mName.bytes().to_vec()),
-                )
-            })
+            crate::units::rec::with_player_ref(p, |pl| (pl.names.mName.bytes_vec(), pl.civilization.mName.bytes_vec()))
+                .unwrap_or_else(|| (Vec::new(), Vec::new()))
         }
         fn c_string(&mut self, text: u64) -> Vec<u8> {
             if text == 0 {
@@ -975,30 +954,18 @@ pub mod game {
             unsafe { std::ffi::CStr::from_ptr(text as usize as *const std::ffi::c_char) }.to_bytes().to_vec()
         }
         fn refresh_upgrades(&mut self, p: u64) {
-            // SAFETY: the live player (selection.rs's refresh_upgrades)
-            unsafe {
-                crate::units::group_host::ee_units_selection(
-                    p as *mut c_void,
-                    10,
-                    std::ptr::null_mut(),
-                    0,
-                    std::ptr::null(),
-                    0,
-                    false,
-                    false,
-                )
-            };
+            crate::units::group_host::selection_call(p, 10, (0, 0), &[], (false, false));
         }
     }
 
     /// `EEAddDeadUnitStatistic(unit)` (an `EEComplexUnit*` as its `RTSUnit` address; see [`dead_unit_statistic`]).
     pub fn ee_units_dead_unit_statistic(unit: u64) -> i32 {
-        // SAFETY: the C++ passes a live unit and holds the world for the call
-        let t = unsafe { WorldRead::begin() };
-        let Some(u) = crate::units::rec::unit_view(&t, unit) else { return 0 };
-        let Some(c) = u.class() else { return 0 };
-        let velocity: f32 = u.stats().map_or(0.0, |s| s.upgrade().fields.mMaxVelocity);
-        dead_unit_statistic(c.category(), c.family(), c.unit_type(), velocity)
+        crate::units::rec::with_read(|t| {
+            let Some(u) = crate::units::rec::unit_view(t, unit) else { return 0 };
+            let Some(c) = u.class() else { return 0 };
+            let velocity: f32 = u.stats().map_or(0.0, |s| s.upgrade().fields.mMaxVelocity);
+            dead_unit_statistic(c.category(), c.family(), c.unit_type(), velocity)
+        })
     }
 
     struct GameCloak;
@@ -1024,7 +991,9 @@ pub mod game {
             });
         }
         fn next_part(&mut self, u: u64) -> u64 {
-            crate::units::rec::with_unit(u, |v| v.complex.mNextPart as u64).unwrap_or(0)
+            crate::units::rec::with_units(|units| {
+                units.get_by_handle(u).map_or(0, |v| units.handle_of_opt(v.complex.mNextPart))
+            })
         }
     }
 
@@ -1050,16 +1019,21 @@ pub mod game {
         set_game_result(&mut Game, player as u64, state);
     }
 
+    /// Safe internal entry for `EE_UNITS_PLAYER_REST_*` actions on `player`.
+    pub(crate) fn run_rest(player: u64, what: u32, args: (u64, i64, i64)) -> i64 {
+        if what == EE_UNITS_PLAYER_REST_SET_GAME_RESULT {
+            set_game_result(&mut Game, player, args.1 as i32);
+            return 0;
+        }
+        run(&mut Game, player, what, args.0, args.1, args.2)
+    }
+
     /// The player's member `what` (`EE_UNITS_PLAYER_REST_*`) on `player`.
     ///
     /// # Safety
     /// `player` a live player; `a` the member's object where it takes one.
-    pub unsafe fn ee_units_player_rest(player: *mut c_void, what: u32, a: u64, b: i64, c: i64) -> i64 {
-        if what == EE_UNITS_PLAYER_REST_SET_GAME_RESULT {
-            ee_player_set_game_result(player, b as i32);
-            return 0;
-        }
-        run(&mut Game, player as u64, what, a, b, c)
+    pub fn ee_units_player_rest(player: *mut c_void, what: u32, a: u64, b: i64, c: i64) -> i64 {
+        run_rest(player as u64, what, (a, b, c))
     }
 }
 

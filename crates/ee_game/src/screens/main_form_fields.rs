@@ -13,7 +13,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::screens::main_form::*;
 
 /// `EEUIFMainGame`'s plain members (ee/EEUIFMainGame.h), in the class's order.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensMainFormFields {
     /// the keyboard and mouse modes of each interface state (`EE_SCREENS_MF_MODE_*`; 2: the cinematic's keys)
@@ -45,7 +44,6 @@ pub struct EeScreensMainFormFields {
 /// its uses: the unit information background, the wheel zoom and grab scroll events, the error strings' lock, the
 /// unit hack, the 200 ms poll and the mouse actions (scroll, click, lasso, build, calamity); and its wall and gate
 /// placements (LLE/UI round 4); the main panel group (game core round 26; the C++ reads it typed).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeScreensMainFormObjects {
     /// the background 0x64 (Open)
@@ -83,7 +81,6 @@ pub struct EEUIFMGMainGroup {
 
 /// `EEUIFMGStatusButton`'s plain members (ee/EEUIFMGStatusButton.h), in the class's order (the UI cluster lane,
 /// round 1); its C++ objects (the button object, the icon, the dither, the queue text, `mU104`) stay members.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensStatusButtonFields {
     /// `TMGetTime()` of the last "cannot" chat line
@@ -109,7 +106,6 @@ pub struct EeScreensStatusButtonFields {
 /// `EEUIFMGStatusBox`'s members (ee/EEUIFMGStatusBox.h) as the record the class is (its only base, at offset 0:
 /// the box's pointer is the record's): the attributes shown, the main game form's controls it fills (`UIControl*`s),
 /// its form, the counts (the UI cluster lane, round 1).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeScreensStatusBoxFields {
     /// (= -1) the icon index of each attribute shown
@@ -226,7 +222,7 @@ pub(crate) fn button_record(button: *mut c_void) -> Option<*mut EeScreensStatusB
 static OFFSET: AtomicUsize = AtomicUsize::new(usize::MAX);
 
 /// `EEUIFMainGame`'s constructor: the form `form` and its record `fields` (the record's offset is the class's).
-pub extern "C" fn ee_screens_main_form_fields(form: *mut c_void, fields: *mut EeScreensMainFormFields) {
+pub fn ee_screens_main_form_fields(form: *mut c_void, fields: *mut EeScreensMainFormFields) {
     OFFSET.store(fields as usize - form as usize, Ordering::Relaxed);
 }
 
@@ -303,7 +299,6 @@ pub(crate) fn op(r: &mut EeScreensMainFormFields, op: u32, a: i64, b: i64) -> Op
 
 /// `EEUIFMGMainGroup`'s plain members (ee/EEUIFMGMainGroup.h, the original's +0x0c `mMode` .. +0x25 `mReset`), a
 /// Rust record the C++ class derives from as `EeScreensMainFormFields` is the form's.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensMainGroupFields {
     /// the mode: 0, 3, 4 (the market's unit type 0x321); 1, 2 tested

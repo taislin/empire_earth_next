@@ -139,7 +139,7 @@ pub(crate) fn host(
 ) -> i32 {
     crate::screens::sgvw::editor(op, i, f, |i, f| {
         // SAFETY: the editor's reads hold the world (the caller's lock, or no game running; see the module's note)
-        let t = unsafe { WorldRead::begin() };
+        let t = crate::gamecpp::records::world_read();
         let r = answer(&Views(&t), op, i, f);
         drop(t);
         r.unwrap_or_else(|| call(i, f))

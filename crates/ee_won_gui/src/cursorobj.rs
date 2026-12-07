@@ -38,6 +38,7 @@ pub enum EeWonCursorOp {
 /// The host of [`EeWonCursorOp`].
 pub type EeWonCursorHost = Option<fn(op: EeWonCursorOp, a: isize, b: isize, c: isize) -> isize>;
 
+#[allow(dead_code)]
 enum Kind {
     /// `Cursor` itself.
     Plain,
@@ -222,12 +223,13 @@ fn boxed(host: EeWonCursorHost, kind: Kind) -> CursorRef {
 }
 
 /// `Cursor()`: no native cursor, no component.
-pub fn new_plain() -> CursorRef {
+#[cfg(test)]
+pub(crate) fn new_plain() -> CursorRef {
     boxed(None, Kind::Plain)
 }
 
 /// `PlatCursor(inSystem)`: a system cursor (`PlatSystemCursor`).
-pub fn new_system_cursor(fns: &EeWonPlatCursorFns, cursor: u32) -> CursorRef {
+pub(crate) fn new_system_cursor(fns: &EeWonPlatCursorFns, cursor: u32) -> CursorRef {
     boxed(None, Kind::Plat(Mutex::new(new_system(fns, cursor))))
 }
 
@@ -253,7 +255,7 @@ pub fn new_ref(host: EeWonCursorHost, cursor: isize) -> CursorRef {
 }
 
 /// `ComponentCursor(component, mouseX, mouseY)`: holds the component (NULL: none).
-pub fn new_component(host: EeWonCursorHost, component: isize, x: i32, y: i32) -> CursorRef {
+pub(crate) fn new_component(host: EeWonCursorHost, component: isize, x: i32, y: i32) -> CursorRef {
     let c = boxed(host, Kind::Component(component, x, y));
     if component != 0 {
         c.host(EeWonCursorOp::CompHold, component, 0, 0);
@@ -269,13 +271,13 @@ fn slot(kind: i32) -> Option<usize> {
 }
 
 /// `Cursor::GetStandardCursor(type)`: the table's cursor (a reference to the one last set), NULL when none was set.
-pub fn ee_won_cursor_standard(kind: i32) -> isize {
+pub(crate) fn ee_won_cursor_standard(kind: i32) -> isize {
     slot(kind).map_or(0, |i| STANDARD.lock().unwrap_or_else(|e| e.into_inner())[i])
 }
 
 /// `Cursor::SetStandardCursor(type, cursor)`: the first time the table gets a new reference to the cursor (held);
 /// afterwards that reference is pointed at the new cursor, so everyone who took the table's cursor follows.
-pub fn ee_won_cursor_set_standard(host: EeWonCursorHost, kind: i32, cursor: isize) {
+pub(crate) fn ee_won_cursor_set_standard(host: EeWonCursorHost, kind: i32, cursor: isize) {
     let (Some(i), Some(h)) = (slot(kind), host) else { return };
     let have = STANDARD.lock().unwrap_or_else(|e| e.into_inner())[i];
     if have == 0 {
@@ -297,7 +299,7 @@ pub fn ee_won_cursor_set_standard(host: EeWonCursorHost, kind: i32, cursor: isiz
 /// PlatWindowManager's constructor: the standard cursors, the WON hand from its bits (32 x 32, hot spot 12, 4;
 /// platimg.rs), the others the system's (`PLAT_CURSOR_ARROW`, `_IBEAM`, `_SIZE_WE`, `_SIZE_NS`, `_SIZE_ALL`), set in
 /// the original's order.
-pub fn ee_won_cursor_install_standard(host: EeWonCursorHost, fns: &EeWonPlatCursorFns) {
+pub(crate) fn ee_won_cursor_install_standard(host: EeWonCursorHost, fns: &EeWonPlatCursorFns) {
     let Some(h) = host else { return };
     let hand = crate::platimg::hand_cursor();
     // (StandardCursor, the cursor): Hand, Arrow, IBeam, EastWest, NorthSouth, NorthSouthEastWest
@@ -361,7 +363,7 @@ pub(crate) fn handle_apply(handle: isize, show: unsafe extern "C" fn(show: i32))
 
 /// The game's cursor host (WindowManager.cpp's WONCursorHost until R6 WON GUI round 49): the references through the
 /// game's RefCount, another handle's answers from its Rust cursor, a new handle Rust-made.
-pub fn ee_won_cursor_game_host(op: EeWonCursorOp, a: isize, b: isize, c: isize) -> isize {
+pub(crate) fn ee_won_cursor_game_host(op: EeWonCursorOp, a: isize, b: isize, c: isize) -> isize {
     use EeWonCursorOp as O;
     match op {
         O::Hold | O::CompHold => crate::gamewin::rf(a, true).unwrap_or(0),

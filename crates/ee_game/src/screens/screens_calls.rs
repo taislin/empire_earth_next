@@ -227,7 +227,7 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
             if c.pdcs_selection(EeScreensShimULongOut::of(&mut selection)) != 0 {
                 0
             } else {
-                (selection as u32).wrapping_add(1)
+                selection.wrapping_add(1)
             }
         }
         EE_SCREENS_OP_PDCS_CONTROLS => {

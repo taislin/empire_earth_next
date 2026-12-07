@@ -15,6 +15,7 @@ use ee_won_net::ipobj::EeWonIpAddr;
 use crate::model::{dir_object, DirObject};
 
 /// The host's statements (`obj` the list or a server, `a`, `b` as each says).
+#[allow(clippy::enum_variant_names)]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeWonDirReadOp {
@@ -70,7 +71,7 @@ fn game_op(op: EeWonDirReadOp, obj: *mut c_void, a: isize, b: isize) -> isize {
 }
 
 /// `UpdateFromDirectory`'s statements over `out`.
-pub fn update_from_directory(
+pub(crate) fn update_from_directory(
     list: *mut c_void,
     dir: &EeWonDirList,
     out: &mut dyn FnMut(EeWonDirReadOp, *mut c_void, isize, isize) -> isize,
@@ -109,7 +110,7 @@ pub fn update_from_directory(
 ///
 /// # Safety
 /// `dir` is NULL or a live listing.
-pub unsafe fn ee_won_lobby_dir_update(list: *mut c_void, dir: *const EeWonDirList, host: EeWonDirReadHost) {
+pub(crate) unsafe fn ee_won_lobby_dir_update(list: *mut c_void, dir: *const EeWonDirList, host: EeWonDirReadHost) {
     // SAFETY: the contract
     let Some(dir) = (unsafe { dir.as_ref() }) else { return };
     update_from_directory(list, dir, &mut |op, obj, a, b| match host {

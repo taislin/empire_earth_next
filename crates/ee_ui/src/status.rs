@@ -40,7 +40,7 @@ pub fn inset(rect: UiRect, border: u32) -> UiRect {
 }
 
 /// `CopyData`'s fill: inset by the border when there is one (`None`: the copy keeps the bar's rectangle).
-pub fn copy_fill(fill: UiRect, border: u32) -> Option<UiRect> {
+pub(crate) fn copy_fill(fill: UiRect, border: u32) -> Option<UiRect> {
     if border == 0 {
         return None;
     }

@@ -23,8 +23,7 @@ use crate::scenario::world_route::{ee_scenario_bits_f32 as float, ee_scenario_f3
 /// The run's values (`EESMEffectRun`'s second base): the calamity's point, the camera move's end and start, the task
 /// placement's point, the unit's transformation and the terrain's roll and pitch, the facing's transformation and
 /// point, the ground's transformation, Create Units' location and transformation; the group, found units and held unit.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct EeScenarioRunState {
     pub mPoint: Ge3DPoint,
     pub mEnd: Ge3DPoint,
@@ -58,14 +57,14 @@ pub struct EeScenarioRunState {
     pub mTown: *mut c_void,
     pub mPatrol: *mut EeUnitsPatrolGroup,
     pub mPatrolTarget: *mut c_void,
-    /// the run's Rust lists (null until one is used; freed with the run: [`ee_scenario_run_state_free`])
-    pub mLists: *mut EeScenarioRunLists,
+    /// the run's Rust lists (allocated lazily on first use)
+    lists: Option<Box<EeScenarioRunLists>>,
 }
 
 /// The run's lists (were EESMEffectRun's std::vectors): the units Create Units made (their ids), the units a
 /// calamity's tile walk has seen (`EEUnit*`s), the load goal's units and the ones its transport refused
 /// (`EEComplexUnit*`s).
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub struct EeScenarioRunLists {
     pub created: Vec<u32>,
     pub seen: Vec<usize>,
@@ -80,25 +79,7 @@ pub struct EeScenarioRunLists {
 impl EeScenarioRunState {
     /// The run's lists, made at their first use.
     pub fn lists(&mut self) -> &mut EeScenarioRunLists {
-        if self.mLists.is_null() {
-            self.mLists = Box::into_raw(Box::default());
-        }
-        // SAFETY: the run's own allocation, live until the run's free
-        unsafe { &mut *self.mLists }
-    }
-}
-
-/// Frees a run's lists (`EESMEffectRun`'s destructor).
-///
-/// # Safety
-/// `s` is a live run's record, freed once.
-pub unsafe fn ee_scenario_run_state_free(s: *mut EeScenarioRunState) {
-    // SAFETY: the caller's contract
-    unsafe {
-        if !(*s).mLists.is_null() {
-            drop(Box::from_raw((*s).mLists));
-            (*s).mLists = std::ptr::null_mut();
-        }
+        self.lists.get_or_insert_with(Box::default)
     }
 }
 
@@ -132,7 +113,7 @@ impl Default for EeScenarioRunState {
             mTown: std::ptr::null_mut(),
             mPatrol: std::ptr::null_mut(),
             mPatrolTarget: std::ptr::null_mut(),
-            mLists: std::ptr::null_mut(),
+            lists: None,
         }
     }
 }
@@ -140,6 +121,34 @@ impl Default for EeScenarioRunState {
 /// A new run's values (`EESMEffectRun`'s constructor).
 pub fn ee_scenario_run_state_new() -> EeScenarioRunState {
     EeScenarioRunState::default()
+}
+
+/// `EESMEffectRun` layout: `EeScenarioHostContext`, `EeScenarioRunState`, `mText`, `mWallPieces`.
+#[repr(C)]
+pub struct EeScenarioRun {
+    pub ctx: crate::scenario::entry::EeScenarioHostContext,
+    pub state: EeScenarioRunState,
+    pub text: ee_base::ustring::EeUWideStringObj,
+    pub wall_pieces: Vec<u64>,
+}
+
+impl EeScenarioRun {
+    /// Creates a new effect run for `effect`.
+    pub fn new(effect: *mut c_void) -> Self {
+        Self {
+            ctx: crate::scenario::entry::EeScenarioHostContext { effect, ..Default::default() },
+            state: ee_scenario_run_state_new(),
+            text: ee_base::ustring::EeUWideStringObj::new(),
+            wall_pieces: Vec::new(),
+        }
+    }
+}
+
+impl Drop for EeScenarioRun {
+    fn drop(&mut self) {
+        // SAFETY: `self.text` is owned by `self` and dropped once.
+        unsafe { self.text.free() };
+    }
 }
 
 /// `GE3DPoint(t)`: a transformation's translation.

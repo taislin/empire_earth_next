@@ -29,7 +29,6 @@ use std::sync::Mutex;
 
 /// One host operation's values: numbers, a placement, and a list the host fills (up to `cap`, answering the full
 /// count) or reads (`cap` entries).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeUnitsWorldIo {
     pub a: i64,
@@ -1004,7 +1003,7 @@ impl WorldHost for FfiHost {
 ///
 /// # Safety
 /// `f` is valid with `ctx` for the call.
-pub unsafe fn ee_units_world_load_live(ctx: *mut c_void, f: EeUnitsWorldFn) {
+pub fn ee_units_world_load_live(ctx: *mut c_void, f: EeUnitsWorldFn) {
     load_live(&mut FfiHost { ctx, f });
 }
 
@@ -1012,7 +1011,7 @@ pub unsafe fn ee_units_world_load_live(ctx: *mut c_void, f: EeUnitsWorldFn) {
 ///
 /// # Safety
 /// As [`ee_units_world_load_live`].
-pub unsafe fn ee_units_world_save_live(ctx: *mut c_void, f: EeUnitsWorldFn) {
+pub fn ee_units_world_save_live(ctx: *mut c_void, f: EeUnitsWorldFn) {
     save_live(&mut FfiHost { ctx, f });
 }
 
@@ -1034,17 +1033,9 @@ pub(crate) fn ghost_find(id: u32) -> Option<EeUnitsWorldGhost> {
     ghosts().records.iter().find(|r| r.id == id).copied()
 }
 
-/// The loaded ghost of id `id` into `out`: false when no record has the id.
-///
-/// # Safety
-/// `out` is writable.
-pub unsafe fn ee_units_world_ghost_find(id: u32, out: *mut EeUnitsWorldGhost) -> bool {
-    let Some(record) = ghost_find(id) else {
-        return false;
-    };
-    // SAFETY: the contract
-    unsafe { *out = record };
-    true
+/// The loaded ghost of id `id`, if any.
+pub fn ee_units_world_ghost_find(id: u32) -> Option<EeUnitsWorldGhost> {
+    ghost_find(id)
 }
 
 /// A unit made from a loaded ghost (one reference, dropped at the first tick).
@@ -1053,17 +1044,10 @@ pub fn ee_units_world_ghost_made(unit: *mut c_void) {
 }
 
 /// The made ghost unit whose id `unit_id` answers `id`, or null.
-///
-/// # Safety
-/// `unit_id` is valid for every made unit.
-pub unsafe fn ee_units_world_ghost_made_find(
-    id: u32,
-    unit_id: unsafe extern "C" fn(*mut c_void) -> u32,
-) -> *mut c_void {
+pub fn ee_units_world_ghost_made_find(id: u32, unit_id: fn(*mut c_void) -> u32) -> *mut c_void {
     let made = ghosts().made.clone();
     for unit in made {
-        // SAFETY: the contract
-        if unsafe { unit_id(unit as *mut c_void) } == id {
+        if unit_id(unit as *mut c_void) == id {
             return unit as *mut c_void;
         }
     }

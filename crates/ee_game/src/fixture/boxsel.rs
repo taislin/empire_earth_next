@@ -120,7 +120,7 @@ pub fn snapshot() -> String {
     }
     let text = host::with_read_lock(|| {
         // SAFETY: the world's read lock is held
-        let t = unsafe { WorldRead::begin() };
+        let t = crate::gamecpp::records::world_read();
         let player = WorldView::global(&t)?.current_player()?;
         let handles = active_group()?;
         let mut group = Vec::new();

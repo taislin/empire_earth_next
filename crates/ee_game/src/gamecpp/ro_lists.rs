@@ -15,20 +15,10 @@ use ee_render::gfx::rfil::{
     EeGfxListGhost, EeGfxListLine, EeGfxListUnit, EeGfxRfilFrame, EeGfxRfilPair, EeGfxRfilPairs, EeGfxRfilSpan,
 };
 
-/// One entry of a texture map (`EeGfxRfilPair`'s layout: the texture, the render unit or object).
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct RlPair {
-    key: usize,
-    value: usize,
-}
-
-const _: () = assert!(std::mem::size_of::<RlPair>() == std::mem::size_of::<EeGfxRfilPair>());
-
 /// The maps (0..2 the units' `mUnits0..2`, 3..5 the objects' `mShadows0..2`), whether each is in its order, the
 /// selections.
 struct Lists {
-    maps: [Vec<RlPair>; 6],
+    maps: [Vec<EeGfxRfilPair>; 6],
     sorted: [bool; 6],
     selected_units: Vec<usize>,
     selected_objects: Vec<usize>,
@@ -55,7 +45,7 @@ fn map_index(objects: bool, k: i64) -> usize {
 }
 
 /// A multimap's order: by key, equal keys in insertion order (a stable sort).
-fn order(map: &mut [RlPair]) {
+fn order(map: &mut [EeGfxRfilPair]) {
     map.sort_by_key(|p| p.key);
 }
 
@@ -74,7 +64,7 @@ pub fn clear() {
 pub fn insert(objects: bool, k: i64, texture: usize, item: usize) {
     let mut l = lists();
     let i = map_index(objects, k);
-    l.maps[i].push(RlPair { key: texture, value: item });
+    l.maps[i].push(EeGfxRfilPair { key: texture, value: item });
     l.sorted[i] = false;
 }
 
@@ -220,7 +210,7 @@ pub fn view(f: &mut EeGfxRfilFrame) {
         f.shadows = p.objects.as_ptr();
         f.shadows_used = p.object_count as usize;
         f.label_unit = p.label_unit as *const c_void;
-        f.label_name = p.label_name.as_ptr() as *const c_char;
+        f.label_name = p.label_name.as_ptr().cast::<c_char>();
         f.picked_ids = span(p.picked.as_ptr() as usize, p.picked.len());
         f.ghosts = span(p.ghosts.as_ptr() as usize, p.ghosts.len());
         f.lines = span(p.lines.as_ptr() as usize, p.lines.len());
@@ -233,7 +223,7 @@ pub fn view(f: &mut EeGfxRfilFrame) {
                 order(m);
                 l.sorted[i] = true;
             }
-            f.maps[i] = EeGfxRfilPairs { data: m.as_ptr() as *const EeGfxRfilPair, count: m.len() };
+            f.maps[i] = EeGfxRfilPairs { data: m.as_ptr(), count: m.len() };
         }
         f.selected_units = span(l.selected_units.as_ptr() as usize, l.selected_units.len());
         f.selected_objects = span(l.selected_objects.as_ptr() as usize, l.selected_objects.len());
@@ -249,11 +239,11 @@ mod tests {
     #[test]
     fn a_map_is_in_key_order_with_equal_keys_in_insertion_order() {
         let mut m = vec![
-            RlPair { key: 30, value: 1 },
-            RlPair { key: 10, value: 2 },
-            RlPair { key: 30, value: 3 },
-            RlPair { key: 10, value: 4 },
-            RlPair { key: 20, value: 5 },
+            EeGfxRfilPair { key: 30, value: 1 },
+            EeGfxRfilPair { key: 10, value: 2 },
+            EeGfxRfilPair { key: 30, value: 3 },
+            EeGfxRfilPair { key: 10, value: 4 },
+            EeGfxRfilPair { key: 20, value: 5 },
         ];
         order(&mut m);
         let values: Vec<usize> = m.iter().map(|p| p.value).collect();

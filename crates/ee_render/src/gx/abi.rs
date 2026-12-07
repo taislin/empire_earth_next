@@ -1,4 +1,4 @@
-//! The C ABI's data: `#[repr(C)]` mirrors of `include/gx/GX.h`'s structures and the DirectX 7 constants GX uses.
+//! The C ABI's data: C-layout mirrors of `include/gx/GX.h`'s structures and the DirectX 7 constants GX uses.
 //! `unsigned long` and `long` keep their C meaning (`c_ulong`/`c_long`, 32 bits on Windows and 64 on Unix); the rest of
 //! the crate works in `u32`/`i32`, which is what these values are.
 

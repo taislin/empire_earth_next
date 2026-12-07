@@ -42,7 +42,7 @@ static AREA_AT: Mutex<Option<EeWonAreaAt>> = Mutex::new(None);
 ///
 /// # Safety
 /// `at` points at the offsets.
-pub unsafe fn ee_won_area_members_register(at: *const EeWonAreaAt) {
+pub(crate) unsafe fn ee_won_area_members_register(at: *const EeWonAreaAt) {
     if let Ok(mut s) = AREA_AT.lock() {
         // SAFETY: the contract
         *s = Some(unsafe { *at });

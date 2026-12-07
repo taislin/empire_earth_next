@@ -64,15 +64,6 @@ pub struct EeWonPersistHost {
     pub op: Option<EeWonPersistHostFn>,
 }
 
-/// A text handed over: `count` units of `unit_size` bytes at `text` (NULL with a count of 0: none).
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct EeWonPersistText {
-    pub text: *const c_void,
-    pub count: usize,
-    pub unit_size: u32,
-}
-
 /// A saved login user (`LobbyUserInfo`): the record the user functions hand out (it lives while it is saved).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EeWonPersistUser {
@@ -1233,7 +1224,7 @@ static BY_RC: Mutex<Option<HashMap<usize, PersistRef>>> = Mutex::new(None);
 ///
 /// # Safety
 /// `u` is a live record.
-pub unsafe fn ee_won_persist_user_number(u: *const EeWonPersistUser, field: i32) -> i64 {
+pub(crate) unsafe fn ee_won_persist_user_number(u: *const EeWonPersistUser, field: i32) -> i64 {
     // SAFETY: the caller's contract
     let u = unsafe { &*u };
     match field {
@@ -1248,7 +1239,7 @@ pub unsafe fn ee_won_persist_user_number(u: *const EeWonPersistUser, field: i32)
 ///
 /// # Safety
 /// `u` is a live record.
-pub unsafe fn ee_won_persist_user_set_tou(u: *mut EeWonPersistUser, value04: i64, value08: i64) {
+pub(crate) unsafe fn ee_won_persist_user_set_tou(u: *mut EeWonPersistUser, value04: i64, value08: i64) {
     // SAFETY: the caller's contract
     let u = unsafe { &mut *u };
     u.value04 = value04;
@@ -1269,7 +1260,7 @@ fn free_made_persist(data: *mut c_void) {
 }
 
 /// A new Rust-made `LobbyPersistentData` (`EeWonRcKind::Boxed`, 0 references).
-pub fn made_new() -> *mut c_void {
+pub(crate) fn made_new() -> *mut c_void {
     IN_GAME.store(true, std::sync::atomic::Ordering::Release);
     // SAFETY: machine id read (null out flag)
     let id = unsafe { ee_won_net::cdkeystore::ee_won_cdkey_machine_id(std::ptr::null_mut()) } as i32;
@@ -1298,7 +1289,7 @@ pub fn made_new() -> *mut c_void {
 }
 
 /// The `PersistRef` inside a Rust-made `LobbyPersistentData*`.
-pub fn made_persist(p: *const c_void) -> Option<PersistRef> {
+pub(crate) fn made_persist(p: *const c_void) -> Option<PersistRef> {
     if p.is_null() {
         return None;
     }

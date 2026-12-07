@@ -1108,52 +1108,16 @@ pub fn run<H: CuHost + ?Sized>(h: &mut H, what: i32, unit: u64, a: i64, b: i64, 
 pub(crate) mod game {
     use super::*;
     use crate::units::cu_body::game::Game;
-    use std::os::raw::c_void;
 
     /// `EEComplexUnit::Init(class, placement, player, goal_queues)` on `unit` (more arguments than
     /// `ee_units_cu_body` carries).
-    ///
-    /// # Safety
-    /// `unit` is a live `EEComplexUnit`; `class`, `placement` (a `GETransformation*`) and `player` live, on the
-    /// simulation thread.
-    pub unsafe fn ee_units_cu_init(
-        unit: *mut c_void,
-        class: *mut c_void,
-        placement: *const c_void,
-        player: *mut c_void,
-        goal_queues: u32,
-    ) {
-        init(
-            &mut Game,
-            unit as usize as u64,
-            class as usize as u64,
-            placement as usize as u64,
-            player as usize as u64,
-            i64::from(goal_queues),
-        );
+    pub fn ee_units_cu_init(unit: u64, args: (u64, u64, u64, u32)) {
+        init(&mut Game, unit, args.0, args.1, args.2, i64::from(args.3));
     }
 
     /// `EEComplexUnit::StepAside(player, class, x, y, force)` on `unit`.
-    ///
-    /// # Safety
-    /// `unit` is a live `EEComplexUnit`, `class` a live class, `player` a live player or null.
-    pub unsafe fn ee_units_cu_step_aside(
-        unit: *mut c_void,
-        player: *mut c_void,
-        class: *mut c_void,
-        x: i64,
-        y: i64,
-        force: u8,
-    ) -> u8 {
-        u8::from(step_aside(
-            &mut Game,
-            unit as usize as u64,
-            player as usize as u64,
-            class as usize as u64,
-            x,
-            y,
-            force != 0,
-        ))
+    pub fn ee_units_cu_step_aside(unit: u64, actors: (u64, u64), tile: (i64, i64), force: bool) -> bool {
+        step_aside(&mut Game, unit, actors.0, actors.1, tile.0, tile.1, force)
     }
 }
 

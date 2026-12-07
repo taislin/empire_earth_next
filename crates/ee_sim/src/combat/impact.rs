@@ -8,7 +8,6 @@
 //! tile, the shell hole.
 
 use ee_base::math::types::Ge3DPoint;
-use std::ffi::c_void;
 
 /// `EEUCProjectile::CheckGroundImpact`.
 pub const EE_COMBAT_IMPACT_PROJECTILE_GROUND: i32 = 0;
@@ -106,7 +105,6 @@ pub struct EeCombatImpactOut {
 }
 
 /// The attack target's footprint (projectile ground).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeCombatImpactTarget {
     pub building: i32,
@@ -348,21 +346,6 @@ pub fn replay(i: &EeCombatImpactIn) -> (EeCombatImpactIn, EeCombatImpactOut) {
     let mut input = eager_part(i);
     let out = impact(&mut input, &mut RecordHost(*i));
     (input, out)
-}
-
-// ---- the C ABI
-
-/// The host's lazy reads (`ctx` is the C++'s).
-#[repr(C)]
-pub struct EeCombatImpactHost {
-    pub ctx: *mut c_void,
-    pub ground_z: unsafe extern "C" fn(ctx: *mut c_void, x: f32, y: f32, z: f32) -> f32,
-    pub tile_height: unsafe extern "C" fn(ctx: *mut c_void) -> f32,
-    pub target: unsafe extern "C" fn(ctx: *mut c_void, out: *mut EeCombatImpactTarget),
-    pub goal_location: unsafe extern "C" fn(ctx: *mut c_void, out: *mut f32),
-    pub on_target_tiles: unsafe extern "C" fn(ctx: *mut c_void) -> i32,
-    pub same_tile: unsafe extern "C" fn(ctx: *mut c_void, x: f32, y: f32) -> i32,
-    pub can_move: unsafe extern "C" fn(ctx: *mut c_void) -> i32,
 }
 
 #[cfg(test)]

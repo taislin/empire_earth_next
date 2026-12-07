@@ -29,9 +29,9 @@ pub(crate) fn shot_op(unit: u64, class: u64, op: i32, arg: i32) -> Option<i32> {
             // ---- reads
             EE_COMBAT_SHOT_R_CLASS_ROTTING_TIME => k()?.unit_class().fields.mRottingTime as i32,
             EE_COMBAT_SHOT_R_TILE_HEIGHT => u()?.tile()?.height().to_bits() as i32,
-            EE_COMBAT_SHOT_R_SPLASH_EFFECT => null(k()?.links().mSplashEffect.cast()),
-            EE_COMBAT_SHOT_R_DEATH_EFFECT => null(k()?.links().mDeathEffect.cast()),
-            EE_COMBAT_SHOT_R_DEATH_SOUND => null(u()?.stats()?.links().mDeathSound.cast()),
+            EE_COMBAT_SHOT_R_SPLASH_EFFECT => null(k()?.links().mSplashEffect.as_ptr().cast()),
+            EE_COMBAT_SHOT_R_DEATH_EFFECT => null(k()?.links().mDeathEffect.as_ptr().cast()),
+            EE_COMBAT_SHOT_R_DEATH_SOUND => null(u()?.stats()?.links().mDeathSound.as_ptr().cast()),
             EE_COMBAT_SHOT_R_CARGO => u()?.cargo_len() as u32 as i32,
             EE_COMBAT_SHOT_R_LINE_OF_SIGHT => {
                 let u = u()?;
@@ -45,17 +45,16 @@ pub(crate) fn shot_op(unit: u64, class: u64, op: i32, arg: i32) -> Option<i32> {
                 }
                 i32::from(crate::units::goal_obj::goal_kind_at(goal as usize))
             }
-            EE_COMBAT_SHOT_R_REMAINS => null(k()?.links().mRemainsClass.cast()),
+            EE_COMBAT_SHOT_R_REMAINS => i32::from(k()?.links().mRemainsClass.is_some()),
             EE_COMBAT_SHOT_R_IS_PROJECTILE => i32::from(k()?.unit_class().fields.mIsProjectile),
             EE_COMBAT_SHOT_R_POPULATION_COST => u()?.class()?.unit_class().fields.mWeight as i32,
-            EE_COMBAT_SHOT_R_PHYSICS_MODEL => null(k()?.links().mPhysicsModel.cast()),
+            EE_COMBAT_SHOT_R_PHYSICS_MODEL => null(k()?.links().mPhysicsModel.as_ptr().cast()),
             EE_COMBAT_SHOT_R_TICK => WorldView::global(&t)?.tick_ms() as i32,
             // ---- operations
             // `theClass->CreateRemainsUnit(theUnit)` (its inline body's one call)
             EE_COMBAT_SHOT_CREATE_REMAINS => {
                 let w = crate::units::uc_create::EE_UNITS_UC_DO_CREATE_REMAINS_UNIT;
-                let (none, nm) = (std::ptr::null(), std::ptr::null());
-                crate::units::uc_create::game::ee_units_uc_call(w, p(class), p(unit), 0, 0, 0, none, nm);
+                crate::units::uc_create::game::call(w, [class, unit, 0], [0, 0], None, None);
                 0
             }
             EE_COMBAT_SHOT_SET_ANIMATION => {
@@ -107,8 +106,7 @@ pub(crate) fn shot_op(unit: u64, class: u64, op: i32, arg: i32) -> Option<i32> {
             }
             EE_COMBAT_SHOT_ORBITALS => {
                 let w = crate::units::uc_rest::EE_UNITS_UC_DO_R_UPDATE_ORBITALS;
-                let n = std::ptr::null_mut();
-                crate::units::uc_rest::game::ee_units_uc_rest(w, n, p(unit), 0, 0, 0, std::ptr::null_mut());
+                crate::units::uc_rest::game::call(w, (0, unit), (0, 0, 0));
                 0
             }
             EE_COMBAT_SHOT_EFFECTS => {
@@ -117,10 +115,9 @@ pub(crate) fn shot_op(unit: u64, class: u64, op: i32, arg: i32) -> Option<i32> {
                 0
             }
             EE_COMBAT_SHOT_SET_OPACITY => {
-                let mut value = f32::from_bits(arg as u32);
+                let mut f = [f32::from_bits(arg as u32), 0.0, 0.0];
                 let w = crate::units::uca_air::EE_UNITS_UCA_DO_OPACITY_CHAIN;
-                let n = std::ptr::null_mut();
-                crate::units::uca_air::game::ee_units_uca_call(w, n, p(unit), 0, 0, 0, &mut value);
+                crate::units::uca_air::game::run_uca(w, (0, unit), &mut f);
                 0
             }
             _ => return None,
@@ -147,7 +144,7 @@ pub(crate) fn shot_x(unit: u64, op: i32, a: u64, f: &mut [f32; 4]) -> Option<i64
             EE_COMBAT_SHOT_X_GOAL_STATE => unit_view(&t, unit)?.goal_handle() as i64,
             EE_COMBAT_SHOT_X_DEATH_SOUND => {
                 let s = unit_view(&t, unit)?.stats()?;
-                s.links().mDeathSound as usize as i64
+                s.links().mDeathSound.raw() as i64
             }
             // `theUnit->SetTransformation(*a, true)`: the transformation's x and y (its last column)
             EE_COMBAT_SHOT_X_SET_TRANSFORMATION => {
@@ -167,8 +164,7 @@ pub(crate) fn shot_x(unit: u64, op: i32, a: u64, f: &mut [f32; 4]) -> Option<i64
             }
             // the world map's ground point of f (EEPhysics.cpp)
             EE_COMBAT_SHOT_X_GROUND_POINT => {
-                let mut out = [0.0f32; 3];
-                (crate::host::game().ee_units_pm_host_ground_point)(f[0], f[1], f[2], out.as_mut_ptr());
+                let out = (crate::host::game().ee_units_pm_host_ground_point)(f[0], f[1], f[2]);
                 f[..3].copy_from_slice(&out);
                 0
             }

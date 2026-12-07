@@ -136,7 +136,6 @@ impl PlayerHost for World {
 struct Run {
     w: World,
     fields: Box<EeUnitsPlayerFields>,
-    queue: Box<EeUnitsQueued>,
     stats: Box<EeUnitsPlayerStats>,
 }
 
@@ -144,14 +143,13 @@ impl Run {
     fn new(w: World) -> Self {
         let mut fields = Box::new(EeUnitsPlayerFields::default());
         reset_fields(&mut fields, 3, 5);
-        Run { w, fields, queue: Box::default(), stats: Box::default() }
+        Run { w, fields, stats: Box::default() }
     }
     fn caps(&mut self, caps: [i32; 7]) -> &mut Self {
         self.w.saved.mResourceCaps = caps;
         self
     }
     fn p<R>(&mut self, body: impl FnOnce(&mut Player<World>) -> R) -> R {
-        self.fields.mQueued = &mut *self.queue;
         let saved: *mut EeUnitsPlayerSaved = &mut *self.w.saved;
         let fields: *mut EeUnitsPlayerFields = &mut *self.fields;
         let stats: *const EeUnitsPlayerStats = &*self.stats;
@@ -166,11 +164,12 @@ fn node(id: i32, costs: [i32; 7]) -> NodeRow {
 #[test]
 fn reset_sets_the_members_and_leaves_the_queue() {
     let mut f = EeUnitsPlayerFields { mNumHeroes: 9, mDamageFrom: [4; 17], mInstantBuild: true, ..Default::default() };
+    f.mQueued.map.insert(7, (1.5, vec![2]));
     reset_fields(&mut f, 7, 8);
     assert_eq!((f.mConversionFactor, f.mTributeFee, f.mHeroLimit, f.mNumHeroes), (1.0, 0.4, 1, 0));
     assert_eq!((f.mMaxStartingCitizens, f.mMiningLimit, f.mHackUnitClass), (7, 8, 0xffff_ffff));
     assert_eq!(f.mDamageFrom, [0; 17]);
-    assert!(!f.mInstantBuild && f.mQueued.is_null());
+    assert!(!f.mInstantBuild && f.mQueued.map.contains_key(&7));
 }
 
 #[test]
@@ -313,7 +312,7 @@ fn improving() -> Run {
 #[test]
 fn the_level_counts_the_queue_and_can_buy_counts_its_points_and_cost() {
     let mut r = improving();
-    r.queue.map.insert(40, (0.0, vec![3, 4, 3]));
+    r.fields.mQueued.map.insert(40, (0.0, vec![3, 4, 3]));
     assert_eq!(r.p(|p| p.level(40, 3)), 3);
     assert_eq!(r.p(|p| p.count_queued(40, 3)), 1);
     assert_eq!(r.p(|p| p.level(41, 3)), -1);
@@ -324,7 +323,7 @@ fn the_level_counts_the_queue_and_can_buy_counts_its_points_and_cost() {
     r.caps([0, 0, 150, 0, 0, 0, 0]);
     assert!(r.p(|p| p.can_buy(40, 3, 7)));
     // one more queued: 12 points, the maximum
-    r.queue.map.get_mut(&40).unwrap().1.push(3);
+    r.fields.mQueued.map.get_mut(&40).unwrap().1.push(3);
     assert!(!r.p(|p| p.can_buy(40, 3, 7)));
     assert_eq!(*r.w.log.last().unwrap(), "reason 6");
     assert!(r.p(|p| p.is_improvement_maxed(40, 3)));
@@ -339,34 +338,34 @@ fn queue_pays_unless_paid_and_remove_refunds_and_stops_the_running_one() {
     r.caps([0, 0, 1000, 0, 0, 0, 0]);
     r.p(|p| p.queue_improvement(40, 3, false, false));
     r.p(|p| p.queue_improvement(40, 4, true, true));
-    assert_eq!(r.queue.map[&40].1, vec![4, 3]);
+    assert_eq!(r.fields.mQueued.map[&40].1, vec![4, 3]);
     assert_eq!(r.w.log.iter().filter(|l| l.starts_with("pay improvement")).count(), 1);
-    r.queue.map.get_mut(&40).unwrap().0 = 5.0;
+    r.fields.mQueued.map.get_mut(&40).unwrap().0 = 5.0;
     // not the running one: 4 is running, so 4 is not found past it
     r.p(|p| p.remove_queued(40, 4, true));
-    assert_eq!(r.queue.map[&40].1, vec![4, 3]);
+    assert_eq!(r.fields.mQueued.map[&40].1, vec![4, 3]);
     r.w.log.clear();
     r.p(|p| p.remove_queued(40, 4, false));
-    assert_eq!(r.queue.map[&40], (0.0, vec![3]));
+    assert_eq!(r.fields.mQueued.map[&40], (0.0, vec![3]));
     // the refund at the level after the removal: improvement 4's is 0 (none queued now), so nothing
     assert_eq!(r.w.log.iter().filter(|l| l.starts_with("add 2")).collect::<Vec<_>>(), ["add 2 0"]);
     r.p(|p| p.remove_queued(40, 3, false));
-    assert!(r.queue.map.is_empty());
+    assert!(r.fields.mQueued.map.is_empty());
 }
 
 #[test]
 fn advance_starts_the_first_improvement_for_its_level_and_reports_an_empty_queue() {
     let mut r = improving();
     r.w.local = true;
-    r.queue.map.insert(40, (0.0, vec![3]));
+    r.fields.mQueued.map.insert(40, (0.0, vec![3]));
     assert!(!r.p(|p| p.advance(40)));
     // its level is 1: the first time
-    assert_eq!(r.queue.map[&40].0, 1000.0);
+    assert_eq!(r.fields.mQueued.map[&40].0, 1000.0);
     assert_eq!(r.w.log, ["jit"]);
     r.fields.mInstantBuild = true;
     r.p(|p| p.advance(40));
-    assert_eq!(r.queue.map[&40].0, 1.0);
-    r.queue.map.get_mut(&40).unwrap().1.clear();
+    assert_eq!(r.fields.mQueued.map[&40].0, 1.0);
+    r.fields.mQueued.map.get_mut(&40).unwrap().1.clear();
     assert!(r.p(|p| p.advance(40)));
     assert!(!r.p(|p| p.advance(99)));
 }
@@ -375,13 +374,13 @@ fn advance_starts_the_first_improvement_for_its_level_and_reports_an_empty_queue
 fn the_requeue_keeps_what_can_be_bought() {
     let mut r = improving();
     r.caps([0, 0, 1000, 0, 0, 0, 0]);
-    r.queue.map.insert(40, (7.0, vec![3, 3, 3]));
-    r.queue.map.insert(41, (0.0, vec![3]));
+    r.fields.mQueued.map.insert(40, (7.0, vec![3, 3, 3]));
+    r.fields.mQueued.map.insert(41, (0.0, vec![3]));
     r.w.max_level = 2;
     r.p(|p| p.requeue());
     // 40: the level may reach 2 (1 + 1 queued, then 2 <= 2), a third asks at 3 > 2; 41 has no class: erased
-    assert_eq!(r.queue.map.len(), 1);
-    assert_eq!(r.queue.map[&40], (7.0, vec![3, 3]));
+    assert_eq!(r.fields.mQueued.map.len(), 1);
+    assert_eq!(r.fields.mQueued.map[&40], (7.0, vec![3, 3]));
     assert!(!r.w.log.iter().any(|l| l.starts_with("pay improvement")));
 }
 
@@ -425,20 +424,16 @@ fn the_list_io_reads_into_the_last_value_and_writes_until_a_failure() {
 
 #[test]
 fn the_queue_ffi_erases_moves_and_reads() {
-    let q = ee_units_queued_new();
-    // SAFETY: a live queue from ee_units_queued_new, freed at the end
-    unsafe {
-        (*q).map.insert(3, (2.5, vec![9, 1]));
-        assert_eq!(ee_units_queued_timer(q, 3), 2.5);
-        assert_eq!(ee_units_queued_timer(q, 4), 0.0);
-        assert_eq!(ee_units_queued_op(q, 2, 3, 0), 9);
-        assert_eq!(ee_units_queued_op(q, 2, 4, 0), 0x10);
-        ee_units_queued_op(q, 1, 3, 8);
-        assert_eq!((*q).map.keys().copied().collect::<Vec<_>>(), [8]);
-        let d = ee_units_queued_digest(q);
-        ee_units_queued_op(q, 0, 8, 0);
-        assert!((*q).map.is_empty());
-        assert_ne!(d, ee_units_queued_digest(q));
-        ee_units_queued_free(q);
-    }
+    let mut q = EeUnitsQueued::default();
+    q.map.insert(3, (2.5, vec![9, 1]));
+    assert_eq!(ee_units_queued_timer(&q, 3), 2.5);
+    assert_eq!(ee_units_queued_timer(&q, 4), 0.0);
+    assert_eq!(ee_units_queued_op(&mut q, 2, 3, 0), 9);
+    assert_eq!(ee_units_queued_op(&mut q, 2, 4, 0), 0x10);
+    ee_units_queued_op(&mut q, 1, 3, 8);
+    assert_eq!(q.map.keys().copied().collect::<Vec<_>>(), [8]);
+    let d = ee_units_queued_digest(&q);
+    ee_units_queued_op(&mut q, 0, 8, 0);
+    assert!(q.map.is_empty());
+    assert_ne!(d, ee_units_queued_digest(&q));
 }

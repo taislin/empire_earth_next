@@ -40,8 +40,8 @@ fn replays_the_cpp_golden() {
             }
             out[0] = mine;
         } else {
-            let mut class = [0 as i32; 6];
-            let mut other = [0 as i32; 6];
+            let mut class = [0_i32; 6];
+            let mut other = [0_i32; 6];
             let mut stat = [0f32; 6];
             for k in 0..6 {
                 let v: Vec<&str> = t[5 + k].split('/').collect();

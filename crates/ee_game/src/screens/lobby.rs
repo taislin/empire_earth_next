@@ -10,7 +10,6 @@
 pub const EE_SCREENS_HIDDEN: u32 = 0;
 
 /// A slot of the lobby as the rows read it (`EEGameOptionsPlayer`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensLobbySlot {
     /// `mType`: 0 computer, 1 human, 2 observer, 3 open, 4 closed.
@@ -26,7 +25,6 @@ pub struct EeScreensLobbySlot {
 }
 
 /// The lobby's state the rows depend on.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensLobbyContext {
     /// `gCommunications->IsServer()`: this machine hosts.
@@ -124,7 +122,6 @@ pub fn player_type_line(menu: i32, kind: u32) -> Option<u32> {
 
 /// A row's choice: its type box's menu, its name label's text (`EE_SCREENS_LOBBY_TEXT_*`) and the arguments of
 /// `LobbyShowRowControls` (ready, team, colour, citizens: 0 the label, 1 the editable control, 2 neither).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensLobbyRow {
     pub menu: i32,
@@ -204,7 +201,6 @@ pub fn row_pair(argument: u32) -> [u32; 2] {
 
 /// `LobbyShowName`'s plan: the type box's and the name label's display modes, the name's colour
 /// (`EE_SCREENS_LOBBY_*` colours) and whether the type box is marked dirty (the label always is).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensLobbyName {
     pub box_mode: u32,
@@ -238,7 +234,6 @@ pub fn name_plan(p: &EeScreensLobbySlot, c: &EeScreensLobbyContext) -> EeScreens
 /// `LobbyShowPlayer`'s display modes for each of a row's parts, as (editable control, label) pairs: the ready check
 /// box and its bitmap, the colour button and label, the team box and label, the citizens box and label, the engine
 /// box and label (`LobbyShowEngine`), then the ping meter.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensLobbyPlayer {
     pub ready: [u32; 2],

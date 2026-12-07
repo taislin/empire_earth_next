@@ -605,7 +605,7 @@ fn read_frame(o: &Ops, image: isize) -> R<()> {
 
 /// The composition `which` over the host's frame: true when it ran, false when an op threw or it failed (the
 /// frame holds the exception; the host rethrows it).
-pub fn ee_won_cfg_comp(ops: EeWonCfgTabOpFn, frame: *mut c_void, which: EeWonCfgComp) -> bool {
+pub(crate) fn ee_won_cfg_comp(ops: EeWonCfgTabOpFn, frame: *mut c_void, which: EeWonCfgComp) -> bool {
     let Some(f) = ops else { return false };
     run(&Ops { f, frame }, which).is_ok()
 }
@@ -750,7 +750,7 @@ fn run_small(o: &Ops, which: Small) -> R<()> {
 
 /// The table setter `setter` when it is a composition: 1 when it ran, 0 when an op threw (the host keeps the
 /// exception), -1 for another setter (the host's own case).
-pub fn ee_won_cfg_comp_setter(ops: EeWonCfgTabOpFn, frame: *mut c_void, setter: i32) -> i32 {
+pub(crate) fn ee_won_cfg_comp_setter(ops: EeWonCfgTabOpFn, frame: *mut c_void, setter: i32) -> i32 {
     if let Some(w) = of_setter(setter) {
         return i32::from(ee_won_cfg_comp(ops, frame, w));
     }
@@ -769,10 +769,6 @@ pub enum EeWonCfgKeyOp {
     /// `HandleMapComponent()` (guarded).
     HandleMapComponent,
 }
-
-/// The op function of `Virtual24`'s config: `ok` cleared by an op that threw (the host keeps the exception).
-pub type EeWonCfgKeyHost =
-    Option<fn(config: *mut c_void, op: EeWonCfgKeyOp, table: i32, key: *const u8, len: usize, ok: &mut bool) -> bool>;
 
 /// The walk of `kind`'s steps for the key `k` over `op` (`Virtual24`'s three ops): whether a step held the key; the
 /// first failure ends it (the game's walk: cfgtabgame.rs `v24`).

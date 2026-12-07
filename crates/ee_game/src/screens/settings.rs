@@ -30,7 +30,6 @@ const QUALITY_MODEL: [i32; 5] = [0, 1, 1, 2, 2];
 const QUALITY_EFFECT: [i32; 5] = [0, 1, 1, 2, 2];
 
 /// The graphics controls' states as `GetGraphicsQuality` reads them.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensGraphics {
     /// The check boxes, in [`CHECK_CONTROLS`]' order.
@@ -62,7 +61,6 @@ pub fn graphics_quality(g: &EeScreensGraphics) -> u32 {
 
 /// What `SetGraphicsQuality` sets for a preset: the check boxes ([`CHECK_CONTROLS`]' order: the C++ calls
 /// `SetChecked` in that order), then the model and the effects detail radio to check (0 low, 1 medium, 2 high).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensPreset {
     pub checks: [bool; 9],
@@ -102,7 +100,6 @@ pub fn texture_resolution_line(value: i32) -> u32 {
 }
 
 /// The settings `ShowGraphics` puts on the video tab's graphics controls.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensGraphicsSettings {
     pub trilinear_filter: bool,
@@ -123,7 +120,6 @@ pub struct EeScreensGraphicsSettings {
 /// `ShowGraphics`' plan: the check boxes' states in [`CHECK_CONTROLS`]' order (the C++ sets 82, 83, 84, the texture
 /// resolution line, 86, 87, 110, 88, 105, the detail radios, then 85, the v-sync box, last), the texture resolution
 /// line and the detail radios (0 low, 1 medium, 2 high).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensGraphicsShow {
     pub checks: [bool; 9],
@@ -235,7 +231,6 @@ pub const EE_SCREENS_MINIMUM_MOUSE_SENSITIVITY: f32 = 0.01;
 pub const EE_SCREENS_MINIMUM_CHANNELS: u32 = 8;
 
 /// The controls `ApplySettings` reads.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensApplyControls {
     /// 13: show blood.
@@ -278,7 +273,6 @@ pub struct EeScreensApplyControls {
 
 /// The settings `ApplySettings` writes, in and out: a detail level, the reverb and the texture resolution stay when
 /// no control decides them.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensApplied {
     pub show_blood: bool,
@@ -379,7 +373,6 @@ pub fn apply(c: &EeScreensApplyControls, io: &mut EeScreensApplied) {
 
 /// The audio tab's settings as `ShowAudio` reads them (with the defaults' volumes: a volume equal to its default is
 /// put into effect, as Restore Default does).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensAudioSettings {
     pub music_volume: f32,
@@ -394,7 +387,6 @@ pub struct EeScreensAudioSettings {
 /// `ShowAudio`'s plan: whether to put the music and the sound volume into effect, the voices slider, the reverb
 /// radio to check (27 on, else 28 off) and whether to check music off (29). The music and sound sliders show the
 /// engine's volumes afterwards ([`slider_percent`]).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensAudioShow {
     pub set_music_volume: bool,
@@ -415,7 +407,6 @@ pub fn audio_show(s: &EeScreensAudioSettings) -> EeScreensAudioShow {
 }
 
 /// The interface tab's settings as `ShowInterface` reads them.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensInterfaceSettings {
     pub mouse_sensitivity: f32,
@@ -431,7 +422,6 @@ pub struct EeScreensInterfaceSettings {
 
 /// `ShowInterface`'s plan: the three sliders, the adapter box's line (an adapter past the list: Default), the mouse
 /// hand (`SetMouseLeftHanded`; 53 or 54 checked) and the autosave sliders' and labels' values.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensInterfaceShow {
     pub mouse_sensitivity: i32,
@@ -457,7 +447,6 @@ pub fn interface_show(s: &EeScreensInterfaceSettings) -> EeScreensInterfaceShow 
 }
 
 /// A video mode as the settings' lists see it (`GEVideoMode` without its pixel format).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensVideoMode {
     pub width: u32,

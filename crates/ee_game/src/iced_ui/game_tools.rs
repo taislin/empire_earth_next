@@ -1,0 +1,198 @@
+//! The Game Tools menu (form 9, `game_tools_menu`) in iced: the boats/planes background, title label, four gold
+//! buttons (Civilization Builder, Scenario Editor, Campaign Editor, Return to Main Menu) and hover help banner.
+//! All button presses dispatch through `screens::menus::dispatch`.
+
+use ee_iced::{ButtonSkin, Element, SkinnedButton, UiRenderer};
+use iced_core::{Color, Length, Size};
+use iced_widget::{container, text, Stack};
+
+use super::theme::{self, DESIGN};
+use crate::screens::menus::{
+    MenuHost, EE_SCREENS_EDITORS_CAMPAIGN_EDITOR, EE_SCREENS_EDITORS_CIV_BUILDER, EE_SCREENS_EDITORS_MAIN_MENU,
+    EE_SCREENS_EDITORS_SCENARIO_EDITOR,
+};
+
+/// One menu button: probe key, label string ID, help string ID, screen event, and fractional rectangle (`dbuicontrols.csv`).
+struct ButtonDef {
+    key: &'static str,
+    label: u32,
+    help: u32,
+    event: u32,
+    rect: [f32; 4],
+}
+
+/// Title label (`eee_game_tools_label`, control 0, `dbuicontrols.csv`).
+const TITLE_STRING: u32 = 7108;
+const TITLE_RECT: [f32; 4] = [0.30498534, 0.02607562, 0.69501466, 0.0821382];
+const TITLE_COLOR: Color = Color::from_rgb8(130, 20, 0);
+
+/// Four gold buttons in toolkit control order (controls 1..=4, `dbuicontrols.csv`).
+const BUTTONS: [ButtonDef; 4] = [
+    ButtonDef {
+        key: "civ_builder",
+        label: 30617,
+        help: 8575,
+        event: EE_SCREENS_EDITORS_CIV_BUILDER,
+        rect: [0.30498534, 0.29335073, 0.69501466, 0.40156454],
+    },
+    ButtonDef {
+        key: "scenario_editor",
+        label: 30202,
+        help: 8573,
+        event: EE_SCREENS_EDITORS_SCENARIO_EDITOR,
+        rect: [0.30498534, 0.42764017, 0.69501466, 0.535854],
+    },
+    ButtonDef {
+        key: "campaign_editor",
+        label: 7046,
+        help: 8574,
+        event: EE_SCREENS_EDITORS_CAMPAIGN_EDITOR,
+        rect: [0.30498534, 0.5619296, 0.69501466, 0.6701434],
+    },
+    ButtonDef {
+        key: "return_to_main",
+        label: 7061,
+        help: 8576,
+        event: EE_SCREENS_EDITORS_MAIN_MENU,
+        rect: [0.30498534, 0.8305085, 0.69501466, 0.9387223],
+    },
+];
+
+/// Messages produced by the Game Tools menu widgets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Message {
+    /// A menu button's screen event (`EE_SCREENS_EDITORS_*`).
+    Press(u32),
+    /// Pointer entered (`true`) or left (`false`) button `n`.
+    Hover(usize, bool),
+}
+
+/// Localized strings read on the UI thread when form 9 opens.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Texts {
+    pub title: String,
+    pub labels: Vec<String>,
+    pub helps: Vec<String>,
+}
+
+impl Texts {
+    pub fn read(host: &mut impl MenuHost) -> Texts {
+        let mut string = |id: u32| String::from_utf8_lossy(&host.string(id)).into_owned();
+        let title = string(TITLE_STRING);
+        let labels = BUTTONS.iter().map(|b| string(b.label)).collect();
+        let helps = BUTTONS.iter().map(|b| string(b.help)).collect();
+        Texts { title, labels, helps }
+    }
+}
+
+/// Graphics assets (`bkg_boats_planes` 4 x 3 tiles and `eegenericbutton_gold` button skin).
+#[derive(Clone)]
+pub struct Assets {
+    background: iced_core::image::Handle,
+    skin: ButtonSkin,
+}
+
+impl Assets {
+    #[cfg(test)]
+    pub(crate) fn synthetic() -> Assets {
+        Assets { background: theme::synthetic_background(115), skin: theme::synthetic_gold_button_skin() }
+    }
+
+    pub fn load() -> Result<Assets, String> {
+        let background = theme::tiled_background("bkg_boats_planes", 4, 3)?;
+        let skin = theme::load_gold_button_skin()?;
+        Ok(Assets { background, skin })
+    }
+}
+
+/// Game Tools menu state on the graphics thread.
+pub struct GameTools {
+    assets: Assets,
+    texts: Texts,
+    help: Option<usize>,
+}
+
+#[cfg(test)]
+pub(crate) fn button_rect(index: usize, size: Size) -> iced_core::Rectangle {
+    theme::scale_frac_rect(BUTTONS[index].rect, size)
+}
+
+impl GameTools {
+    pub fn new(assets: Assets, texts: Texts) -> GameTools {
+        GameTools { assets, texts, help: None }
+    }
+
+    /// Refreshes localized texts when form 9 (re)opens.
+    pub fn set_texts(&mut self, texts: Texts) {
+        self.texts = texts;
+        self.help = None;
+    }
+
+    /// Processes a widget message; returns `Some(event)` when a button is pressed.
+    pub fn update(&mut self, message: Message) -> Option<u32> {
+        match message {
+            Message::Press(event) => Some(event),
+            Message::Hover(n, true) => {
+                self.help = Some(n);
+                None
+            }
+            Message::Hover(n, false) => {
+                if self.help == Some(n) {
+                    self.help = None;
+                }
+                None
+            }
+        }
+    }
+
+    /// Lays out form 9 at `size` (`R`: `iced_wgpu` in game or `iced_tiny_skia` in unit tests).
+    pub fn view<R: UiRenderer + 'static>(&self, size: Size) -> Element<'_, Message, R> {
+        let (sx, sy) = (size.width / DESIGN.width, size.height / DESIGN.height);
+        let mut layers: Vec<Element<'_, Message, R>> = vec![iced_widget::image(self.assets.background.clone())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .content_fit(iced_core::ContentFit::Fill)
+            .into()];
+
+        // Title (`eee_game_tools_label`, control 0)
+        let tr = theme::scale_frac_rect(TITLE_RECT, size);
+        let title = container(
+            text(self.texts.title.clone())
+                .size(34.0 * sy)
+                .font(theme::sans(iced_core::font::Weight::Bold))
+                .color(TITLE_COLOR),
+        )
+        .center_x(Length::Fill)
+        .center_y(Length::Fill);
+        layers.push(theme::place(title, tr.x, tr.y, Length::Fixed(tr.width), Length::Fixed(tr.height)));
+
+        // Four gold buttons in toolkit control order (controls 1..=4)
+        let mut skin = self.assets.skin.clone();
+        skin.text_size = 20.0 * sy;
+        for (n, b) in BUTTONS.iter().enumerate() {
+            let label = self.texts.labels.get(n).cloned().unwrap_or_default();
+            let r = theme::scale_frac_rect(b.rect, size);
+            let button = SkinnedButton::new(skin.clone(), b.key, label)
+                .on_press(Message::Press(b.event))
+                .on_hover(move |over| Message::Hover(n, over));
+            layers.push(theme::place(button, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height)));
+        }
+
+        // Tooltip banner (`game_tools_menu_tool_tips`, control 5)
+        if let Some(help) = self.help.and_then(|n| self.texts.helps.get(n)).filter(|h| !h.is_empty()) {
+            layers.push(theme::place(
+                theme::help_banner(help, sx, sy),
+                0.0,
+                750.0 * sy,
+                Length::Shrink,
+                Length::Shrink,
+            ));
+        }
+
+        Stack::with_children(layers).width(Length::Fill).height(Length::Fill).into()
+    }
+}
+
+#[cfg(test)]
+#[path = "game_tools_tests.rs"]
+mod tests;

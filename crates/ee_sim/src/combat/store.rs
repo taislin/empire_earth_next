@@ -103,7 +103,6 @@ pub const EE_COMBAT_STORED_COMPLEX_SELF: u8 = 1;
 pub const EE_COMBAT_STORED_COMPLEX_OTHER: u8 = 2;
 
 /// A player object's diplomacy table: `mPlayerID` and `mEnemies` (the 17 ids).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeCombatStoredPlayer {
     pub id: u32,
@@ -112,12 +111,12 @@ pub struct EeCombatStoredPlayer {
 
 /// The unit store's bridges (ee_game's: the store's fallbacks read the game's objects), registered at startup.
 pub struct StoreHost {
-    /// the record of a unit object into the out-parameter (false: none)
-    pub unit_of: unsafe extern "C" fn(u64, *mut EeCombatStoredUnit) -> bool,
+    /// the record of a unit object (None: absent)
+    pub unit_of: fn(u64) -> Option<EeCombatStoredUnit>,
     /// the table of a player object
-    pub player_of: unsafe extern "C" fn(u64, *mut EeCombatStoredPlayer) -> bool,
+    pub player_of: fn(u64) -> Option<EeCombatStoredPlayer>,
     /// the record of a stats object
-    pub stats_of: unsafe extern "C" fn(u64, *mut EeCombatStoredStats) -> bool,
+    pub stats_of: fn(u64) -> Option<EeCombatStoredStats>,
 }
 
 static STORE: std::sync::OnceLock<&'static StoreHost> = std::sync::OnceLock::new();
@@ -140,9 +139,7 @@ pub fn unit_of(object: EeCombatHandle) -> Option<EeCombatStoredUnit> {
     }
     #[cfg(not(test))]
     {
-        let mut out = EeCombatStoredUnit::default();
-        // SAFETY: the bridge writes one record into `out`
-        unsafe { (store().unit_of)(object, &mut out) }.then_some(out)
+        (store().unit_of)(object)
     }
     #[cfg(test)]
     {
@@ -157,9 +154,7 @@ pub fn player_of(object: EeCombatHandle) -> Option<EeCombatStoredPlayer> {
     }
     #[cfg(not(test))]
     {
-        let mut out = EeCombatStoredPlayer::default();
-        // SAFETY: the bridge writes one table into `out`
-        unsafe { (store().player_of)(object, &mut out) }.then_some(out)
+        (store().player_of)(object)
     }
     #[cfg(test)]
     {
@@ -175,9 +170,7 @@ pub fn stats_of(object: u64) -> Option<EeCombatStoredStats> {
     }
     #[cfg(not(test))]
     {
-        let mut out = EeCombatStoredStats::default();
-        // SAFETY: the bridge writes one record into `out`
-        unsafe { (store().stats_of)(object, &mut out) }.then_some(out)
+        (store().stats_of)(object)
     }
     #[cfg(test)]
     {

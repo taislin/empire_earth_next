@@ -288,12 +288,7 @@ impl HiddenHost for ViewHidden<'_> {
         self.unit(unit).map_or(0, |u| u.hidden_flags())
     }
     fn set_flags(&mut self, unit: u64, flags: u8) {
-        if let Some(u) = self.unit(unit) {
-            let at = u.fields().ptr() as *mut crate::world::unit_fields::EeUnitsUnitFields;
-            // SAFETY: a live unit's own record member, written on the thread that holds the world (the caller's
-            // token): the original's write of `mHiddenFlags`
-            unsafe { std::ptr::addr_of_mut!((*at).mHiddenFlags).write(flags) };
-        }
+        crate::units::rec::with_unit_mut(unit, |u| u.unit.mHiddenFlags = flags);
     }
 }
 
@@ -312,10 +307,8 @@ pub fn update_hidden_view(t: &WorldRead, unit: u64) -> bool {
 ///
 /// # Safety
 /// `unit` is a live unit; the caller holds the world (the simulation thread, or the renderer's read).
-pub unsafe fn ee_units_update_hidden(unit: u64) -> bool {
-    // SAFETY: the caller's contract
-    let t = unsafe { WorldRead::begin() };
-    update_hidden_view(&t, unit)
+pub fn ee_units_update_hidden(unit: u64) -> bool {
+    crate::units::goal_obj::with_world_read(|t| update_hidden_view(t, unit))
 }
 
 #[cfg(test)]

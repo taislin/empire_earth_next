@@ -166,7 +166,7 @@ pub enum EeWonLobbyPopupOp {
 }
 
 /// The resource row of a menu string (LobbyDialogHost.cpp's `PopupString` as it was).
-pub fn string_row(s: isize) -> Option<crate::resource::EeWonLobbyRes> {
+pub(crate) fn string_row(s: isize) -> Option<crate::resource::EeWonLobbyRes> {
     use crate::resource::EeWonLobbyRes as R;
     use EeWonLobbyPopupString as S;
     const T: [(S, R); 25] = [
@@ -207,14 +207,10 @@ fn game_string_op(op: EeWonLobbyPopupOp) -> Option<EeWonLobbyPopupOp> {
     }
 }
 
-/// `string_row` for the drivers: the row, or -1.
-pub fn ee_won_lobbypopup_string_row(s: isize) -> i32 {
-    string_row(s).map_or(-1, |r| r as i32)
-}
-
 /// The inward calls.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum EeWonLobbyPopupCall {
     /// The constructor's body: the menu made, held and added.
     Construct = 1,
@@ -265,6 +261,7 @@ impl Deref for LobbyPopupRef {
 
 impl LobbyPopupRef {
     /// Creates a new options popup object.
+    #[cfg(test)]
     pub fn new(popup: *mut c_void, kind: Kind, host: EeWonLobbyPopupHostFn) -> Self {
         Self(Arc::new(EeWonLobbyPopup::new(popup, kind, host)))
     }
@@ -277,6 +274,7 @@ impl LobbyPopupRef {
     }
 
     /// Releases the members (reverse member order).
+    #[cfg(test)]
     pub fn free(&self) {
         self.0.release_all();
     }
@@ -613,7 +611,7 @@ fn popup_sub_free(c: isize, popup: Arc<EeWonLobbyPopup>) {
 }
 
 /// `new LobbyRustPopup(kind)`: a Rust-made Container with the kind's Rust object over `host`.
-pub fn ee_won_lobbypopup_make(kind: EeWonLobbyPopupKind, host: EeWonLobbyPopupHostFn) -> *mut c_void {
+pub(crate) fn ee_won_lobbypopup_make(kind: EeWonLobbyPopupKind, host: EeWonLobbyPopupHostFn) -> *mut c_void {
     let c = ee_won_gui::compmade::ee_won_comp_made_new(ee_won_gui::compmade::EeWonMadeClass::Container, 0);
     let p = LobbyPopupRef::new_model(c, kind, host);
     ee_won_gui::compmade::set_sub_arc(c as isize, Arc::clone(&p.0), popup_sub_free);
@@ -623,7 +621,7 @@ pub fn ee_won_lobbypopup_make(kind: EeWonLobbyPopupKind, host: EeWonLobbyPopupHo
 }
 
 /// The options popup's Rust object of the component `c`, `None` for any other component.
-pub fn ee_won_lobbypopup_of(c: *const c_void) -> Option<LobbyPopupRef> {
+pub(crate) fn ee_won_lobbypopup_of(c: *const c_void) -> Option<LobbyPopupRef> {
     ee_won_gui::compmade::sub_of_arc::<EeWonLobbyPopup>(c as isize).map(LobbyPopupRef)
 }
 

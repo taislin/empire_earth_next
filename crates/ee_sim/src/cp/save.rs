@@ -24,13 +24,11 @@
 // needed there
 #![allow(clippy::unnecessary_cast)]
 
-use std::ffi::c_void;
-
 use super::ffi::EE_CP_LEGACY_LAST_VERSION;
 use super::fields::EeCpFields;
 use super::file::{SaveFile, FAILED, OK};
 use super::legacy_load;
-use crate::units::player_save::{EeUnitsPlayerSaveFn, EeUnitsPlayerSaveIo};
+use crate::units::player_save::EeUnitsPlayerSaveIo;
 
 // ---- the host's operations beyond the file's primitives
 /// `mPlacement->Load(file)` (the town centre tile): its result.
@@ -118,9 +116,8 @@ macro_rules! load_fields {
     ($f:expr, $r:expr, $p:expr; $($n:ident),* $(,)?) => {
         $(
             if $r == OK {
-                let field = &raw mut (*$p).$n;
-                let (res, v) = Prim::load($f, field.read());
-                field.write(v);
+                let (res, v) = Prim::load($f, $p.$n);
+                $p.$n = v;
                 $r = res;
             }
         )*
@@ -132,7 +129,7 @@ macro_rules! save_fields {
     ($f:expr, $r:expr, $p:expr; $($n:ident),* $(,)?) => {
         $(
             if $r == OK {
-                $r = Prim::save($f, (*$p).$n);
+                $r = Prim::save($f, $p.$n);
             }
         )*
     };
@@ -254,19 +251,7 @@ fn set(f: &mut SaveFile, op: i32, index: u32, v: i64) {
 
 /// `EEComputerPlayer::Load` after `EEPlayer::Load` (whose result is `r`): the refusals, the managers' blocks (or a
 /// retail file's legacy blocks), the fields, the centres, the history; `out` gets the running state.
-///
-/// # Safety
-/// `p` is the computer player's live record; `host` serves the file's primitives and the operations above on `ctx`.
-pub unsafe fn load(
-    ctx: *mut c_void,
-    host: EeUnitsPlayerSaveFn,
-    p: *mut EeCpFields,
-    major: u32,
-    minor: u32,
-    r: i32,
-    out: &mut EeCpLoaded,
-) -> i32 {
-    let f = &mut SaveFile::new(ctx, host);
+pub fn load(f: &mut SaveFile<'_>, p: &mut EeCpFields, major: u32, minor: u32, r: i32, out: &mut EeCpLoaded) -> i32 {
     let mut r = r;
     *out = EeCpLoaded::default();
     // only the original's last two blocks load (from 0.229: the Learning Campaign's scenarios are 0.231 files)
@@ -316,7 +301,7 @@ pub unsafe fn load(
     if r == OK {
         (r, count) = f.read_ulong(count);
         if r == OK {
-            let history = &mut (*p).lists_mut().history;
+            let history = &mut p.lists_mut().history;
             history.resize(count as usize, (0, 0));
             for entry in history.iter_mut() {
                 let (rf, first) = f.read_ulong(entry.0 as u32);
@@ -373,19 +358,7 @@ pub unsafe fn load(
 /// `EEComputerPlayer::Save` after `EEPlayer::Save` (whose result is `r`): the managers' blocks, the fields (the
 /// enable-time flag as false, the next attack and expansion times relative to `game_time`), the centres, the
 /// history and the running state.
-///
-/// # Safety
-/// As [`load`].
-pub unsafe fn save(
-    ctx: *mut c_void,
-    host: EeUnitsPlayerSaveFn,
-    p: *const EeCpFields,
-    major: u32,
-    minor: u32,
-    game_time: u32,
-    r: i32,
-) -> i32 {
-    let f = &mut SaveFile::new(ctx, host);
+pub fn save(f: &mut SaveFile<'_>, p: &EeCpFields, major: u32, minor: u32, game_time: u32, r: i32) -> i32 {
     let mut r = r;
     if r == OK {
         r = op(f, EE_CP_SAVE_PLACEMENT_SAVE, 0).0;
@@ -396,11 +369,11 @@ pub unsafe fn save(
     }
     seg_b!(save_fields, f, r, p);
     if r == OK {
-        r = f.write_ulong(((*p).mNextAttackTime as u32).wrapping_sub(game_time));
+        r = f.write_ulong((p.mNextAttackTime as u32).wrapping_sub(game_time));
     }
     seg_c!(save_fields, f, r, p);
     if r == OK {
-        let count = (*p).lists().centers.len() as u32;
+        let count = p.lists().centers.len() as u32;
         r = f.write_ulong(count);
         // a resource center's write error is reported (it used to be discarded)
         let mut i = 0;
@@ -411,11 +384,11 @@ pub unsafe fn save(
     }
     seg_d!(save_fields, f, r, p);
     if r == OK {
-        r = f.write_ulong(((*p).mNextExpansionTime as u32).wrapping_sub(game_time));
+        r = f.write_ulong((p.mNextExpansionTime as u32).wrapping_sub(game_time));
     }
     seg_e!(save_fields, f, r, p);
     if r == OK {
-        let history = (*p).lists().history.clone();
+        let history = p.lists().history.clone();
         r = f.write_ulong(history.len() as u32);
         for (first, second) in history {
             if r == OK {

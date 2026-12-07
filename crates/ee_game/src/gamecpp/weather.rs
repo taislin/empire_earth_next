@@ -17,7 +17,7 @@ use ee_base::math::um;
 use ee_sim::app::capture_record::{self, Record};
 use ee_sim::app::storm::{self as st, EeAppStormFields, StormHost};
 use ee_sim::astar::modifier_obj::{handle, new_storm_planner, new_storm_shaper};
-use ee_sim::astar::request::{ee_path_request_dereference, ee_path_request_done, ee_path_request_tiles};
+use ee_sim::astar::request::{ee_path_request_dereference, ee_path_request_done, path_tiles};
 use ee_sim::astar::storage::AStarRect;
 
 use ee_sim::units::player_lists::{player_op, ListOp, EE_UNITS_LISTS_TOWNS};
@@ -43,7 +43,6 @@ const WIND_MAXIMUM: f32 = 1.4285714e-06;
 const WIND_STEP_MINIMUM: f32 = 1e-08;
 
 /// `U2DRectangle<long>` in its member order (bottom, left, right, top).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeGamecppStormRect {
     pub bottom: i32,
@@ -247,7 +246,7 @@ fn cancel_request(s: P) {
     if r != 0 {
         h(O::DsCancelRequest, r, &[]);
         // SAFETY: the storm's own reference to its request (the Rust request, ee_sim astar request.rs)
-        unsafe { ee_path_request_dereference(r as *mut c_void) };
+        ee_path_request_dereference(r as *mut c_void);
         *request(s) = 0;
     }
 }
@@ -266,17 +265,14 @@ pub fn ee_gamecpp_storm_request_route(storm: *mut c_void) {
 
 /// `TakePath`: the finished route reversed (to pop from the back); the request released.
 fn take_path(s: P) {
-    let r = *request(s) as *const c_void;
-    // SAFETY: the storm's finished request: its tiles as (x, y) pairs
-    let mut tiles = vec![0 as i32; 2 * unsafe { ee_path_request_tiles(r, std::ptr::null_mut(), 0) } as usize];
-    unsafe { ee_path_request_tiles(r, tiles.as_mut_ptr(), (tiles.len() / 2) as u32) };
+    let r = *request(s);
+    let tiles = path_tiles(r as u64);
     let path = &mut sm(s).path;
     path.clear();
-    for k in (0..tiles.len() / 2).rev() {
-        path.push([tiles[2 * k], tiles[2 * k + 1]]);
+    for &t in tiles.iter().rev() {
+        path.push(t);
     }
-    // SAFETY: as cancel_request
-    unsafe { ee_path_request_dereference(r as *mut c_void) };
+    ee_path_request_dereference(r as *mut c_void);
     *request(s) = 0;
 }
 
@@ -401,7 +397,7 @@ impl StormHost for Host {
         if r == 0 {
             None
         } else {
-            Some(unsafe { ee_path_request_done(r as *const c_void) })
+            Some(ee_path_request_done(r as *const c_void))
         }
     }
     fn take_path(&mut self) {
@@ -739,20 +735,18 @@ pub fn ee_gamecpp_env_load(manager: *mut c_void, file: *mut c_void) -> i32 {
         r = f.read_long(&mut ef(m).mInterval);
         r == 0
     } && {
-        r = unsafe {
-            ee_render::geval::values::ee_ge_color_load(
-                (&raw mut (*super::records::env_fields(m)).mC24).cast(),
-                f.0 as *mut c_void,
-            )
-        } as _;
+        let mut c = [ef(m).mC24.red, ef(m).mC24.green, ef(m).mC24.blue];
+        r = ee_render::geval::values::ee_ge_color_load(&mut c, f.0 as *mut c_void) as _;
+        ef(m).mC24.red = c[0];
+        ef(m).mC24.green = c[1];
+        ef(m).mC24.blue = c[2];
         r == 0
     } && {
-        r = unsafe {
-            ee_render::geval::values::ee_ge_color_load(
-                (&raw mut (*super::records::env_fields(m)).mC18).cast(),
-                f.0 as *mut c_void,
-            )
-        } as _;
+        let mut c = [ef(m).mC18.red, ef(m).mC18.green, ef(m).mC18.blue];
+        r = ee_render::geval::values::ee_ge_color_load(&mut c, f.0 as *mut c_void) as _;
+        ef(m).mC18.red = c[0];
+        ef(m).mC18.green = c[1];
+        ef(m).mC18.blue = c[2];
         r == 0
     } {
         r = f.read_ulong(&mut ef(m).mL50);
@@ -810,20 +804,12 @@ pub fn ee_gamecpp_env_save(manager: *mut c_void, file: *mut c_void) -> i32 {
         r = f.write_long(ef(m).mInterval);
         r == 0
     } && {
-        r = unsafe {
-            ee_render::geval::values::ee_ge_color_save(
-                (&raw mut (*super::records::env_fields(m)).mC24).cast(),
-                f.0 as *mut c_void,
-            )
-        } as _;
+        let c = ef(m).mC24;
+        r = ee_render::geval::values::ee_ge_color_save(&[c.red, c.green, c.blue], f.0 as *mut c_void) as _;
         r == 0
     } && {
-        r = unsafe {
-            ee_render::geval::values::ee_ge_color_save(
-                (&raw mut (*super::records::env_fields(m)).mC18).cast(),
-                f.0 as *mut c_void,
-            )
-        } as _;
+        let c = ef(m).mC18;
+        r = ee_render::geval::values::ee_ge_color_save(&[c.red, c.green, c.blue], f.0 as *mut c_void) as _;
         r == 0
     } {
         r = f.write_ulong(ef(m).mL50);

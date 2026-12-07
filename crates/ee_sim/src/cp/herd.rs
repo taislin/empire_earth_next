@@ -16,7 +16,6 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord, clippy::field_reassign_with_default)]
 
 use std::collections::BTreeMap;
-use std::ffi::c_void;
 
 use ee_base::math::types::Ge3DPoint;
 use ee_base::math::um;
@@ -210,36 +209,16 @@ pub struct EeHerdUnit {
 }
 
 /// One host operation's values.
+#[derive(Default)]
 pub struct EeHerdIo {
     pub v: [i64; 6],
     pub f: [f32; 4],
     pub unit: EeHerdUnit,
-    /// the units an operation reads (`EEComplexUnit*`)
-    pub input: *const u64,
-    pub input_len: usize,
-    /// the lists an operation pushes onto (`ee_cp_herd_push`: four values a row)
-    pub list: *mut c_void,
-    pub list2: *mut c_void,
-}
-
-impl Default for EeHerdIo {
-    fn default() -> Self {
-        EeHerdIo {
-            v: [0; 6],
-            f: [0.0; 4],
-            unit: EeHerdUnit::default(),
-            input: std::ptr::null(),
-            input_len: 0,
-            list: std::ptr::null_mut(),
-            list2: std::ptr::null_mut(),
-        }
-    }
-}
-
-/// Pushes a row onto an operation's list (`EeHerdIo::list`, `list2`).
-pub fn ee_cp_herd_push(list: *mut c_void, a: i64, b: i64, c: i64, d: i64) {
-    // SAFETY: `list` is always a live `Vec<[i64; 4]>` from `Herd`/`Town`
-    unsafe { (*list.cast::<Vec<[i64; 4]>>()).push([a, b, c, d]) }
+    /// the units or point coordinates an operation reads
+    pub input: Vec<u64>,
+    /// the lists an operation pushes onto (four values a row)
+    pub list: Vec<[i64; 4]>,
+    pub list2: Vec<[i64; 4]>,
 }
 
 // ---- the host operations (`a`, `b` objects; `io.v`, `io.f` values; the result)
@@ -400,31 +379,41 @@ struct Slot {
 /// The herd over its record and its host.
 pub struct Herd<'h, H: HerdHost + ?Sized> {
     h: &'h mut H,
-    f: *mut EeHerdFields,
+    f: &'h mut EeHerdFields,
 }
 
 impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
-    /// # Safety
-    /// `f` is a live record with its lists for as long as the value lives.
-    pub unsafe fn new(h: &'h mut H, f: *mut EeHerdFields) -> Self {
+    pub fn new(h: &'h mut H, f: &'h mut EeHerdFields) -> Self {
         Herd { h, f }
     }
 
-    // ---- the record (short borrows only: never across a host call)
-    #[allow(clippy::mut_from_ref)]
-    fn f(&self) -> &mut EeHerdFields {
-        // SAFETY: the contract of `new`; no borrow outlives the expression that takes it
-        unsafe { &mut *self.f }
+    fn f(&mut self) -> &mut EeHerdFields {
+        self.f
     }
-    #[allow(clippy::mut_from_ref)]
-    fn lists(&self) -> &mut EeHerdLists {
-        // SAFETY: as `f`; the lists live as long as the record
-        unsafe { &mut *self.f().mLists }
+    fn lists(&mut self) -> &mut EeHerdLists {
+        // SAFETY: the lists live as long as the record
+        unsafe { &mut *self.f.mLists }
     }
-    fn unit_count(&self) -> usize {
+    /// Initializes leader and target handles to `EE_CP_HERD_NONE` on a freshly allocated herd.
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) fn reset_handles(&mut self) {
+        self.f().mLeader = EE_CP_HERD_NONE;
+        self.f().mTarget = EE_CP_HERD_NONE;
+    }
+
+    fn with_other_fields<R>(&mut self, herd: u64, f: impl FnOnce(&EeHerdFields) -> R) -> R {
+        if herd == self.h.this() {
+            return f(self.f);
+        }
+        let p = std::ptr::with_exposed_provenance::<EeHerdFields>(self.op0(EE_CP_HERD_FIELDS_OF, herd, 0) as usize);
+        // SAFETY: `herd` is a live distinct herd; its record is borrowed only for `f` and never across a host call.
+        f(unsafe { &*p })
+    }
+
+    fn unit_count(&mut self) -> usize {
         self.lists().units.len()
     }
-    fn unit_handle(&self, i: usize) -> u32 {
+    fn unit_handle(&mut self, i: usize) -> u32 {
         self.lists().units[i]
     }
     fn animal(&mut self) -> EeDataAnimalFields {
@@ -533,7 +522,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
     /// The area's points list (`input`).
     fn area_create(&mut self, tiles: &[EeHerdPoint]) {
         let flat: Vec<u64> = tiles.iter().flat_map(|t| [t.mX as i64 as u64, t.mY as i64 as u64]).collect();
-        let mut io = EeHerdIo { input: flat.as_ptr(), input_len: tiles.len(), ..Default::default() };
+        let mut io = EeHerdIo { input: flat, ..Default::default() };
         self.h.call(EE_CP_HERD_AREA_CREATE, 0, 0, &mut io);
     }
     /// `GiveGoal` of an attack goal on `target`.
@@ -567,21 +556,14 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         place: bool,
         units: &[u64],
     ) -> (Vec<u64>, Vec<Slot>) {
-        let mut slots: Vec<[i64; 4]> = Vec::new();
-        let mut placed: Vec<[i64; 4]> = Vec::new();
-        let mut io = EeHerdIo {
-            input: units.as_ptr(),
-            input_len: units.len(),
-            list: std::ptr::from_mut(&mut slots).cast(),
-            list2: std::ptr::from_mut(&mut placed).cast(),
-            ..Default::default()
-        };
+        let mut io = EeHerdIo { input: units.to_vec(), ..Default::default() };
         io.v[0] = mode;
         io.v[1] = i64::from(place);
         io.f = [center.x, center.y, center.z, radius];
         self.h.call(EE_CP_HERD_FORMATION, 0, 0, &mut io);
-        let units = placed.iter().map(|r| r[0] as u64).collect();
-        let slots = slots
+        let units = io.list2.iter().map(|r| r[0] as u64).collect();
+        let slots = io
+            .list
             .iter()
             .map(|r| Slot {
                 position: Ge3DPoint {
@@ -595,11 +577,10 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         (units, slots)
     }
     fn pushed(&mut self, op: i32, a: u64, v: &[i64]) -> Vec<[i64; 4]> {
-        let mut rows: Vec<[i64; 4]> = Vec::new();
-        let mut io = EeHerdIo { list: std::ptr::from_mut(&mut rows).cast(), ..Default::default() };
+        let mut io = EeHerdIo::default();
         io.v[..v.len()].copy_from_slice(v);
         self.h.call(op, a, 0, &mut io);
-        rows
+        io.list
     }
     fn units_in_rect(&mut self, r: EeHerdRect, continent: u16, huntable: bool, moving: bool) -> Vec<u64> {
         let flags = i64::from(huntable) | (i64::from(moving) << 1);
@@ -614,8 +595,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         self.pushed(EE_CP_HERD_UNITS_IN_RECT, 0, &v).iter().map(|r| r[0] as u64).collect()
     }
     fn stand(&mut self, u: u64, x: i32, y: i32) -> bool {
-        let units = self.units();
-        let mut io = EeHerdIo { input: units.as_ptr(), input_len: units.len(), ..Default::default() };
+        let mut io = EeHerdIo { input: self.units(), ..Default::default() };
         io.v[0] = i64::from(x);
         io.v[1] = i64::from(y);
         self.h.call(EE_CP_HERD_STAND, u, 0, &mut io) != 0
@@ -680,7 +660,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         if request != 0 {
             // `gPathManager.CancelAutoPathRequest(request)`, then `request->Dereference()` (request.rs)
             // SAFETY: the herd's reference to its live request
-            unsafe { crate::astar::request::cancel_and_release(request) };
+            crate::astar::request::cancel_and_release(request);
             self.f().mPathRequest = 0;
         }
         self.release_leader();
@@ -773,11 +753,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         let u = self.unit(unit);
         let attacker = u.last_attacker;
         let herd = u.herd;
-        let herd_animal = {
-            let p = std::ptr::with_exposed_provenance::<EeHerdFields>(self.op0(EE_CP_HERD_FIELDS_OF, herd, 0) as usize);
-            // SAFETY: the unit's herd is a live herd (the original read it the same way)
-            unsafe { (*p).mAnimal }
-        };
+        let herd_animal = self.with_other_fields(herd, |p| p.mAnimal);
         let predator = self.animal_of(herd_animal).mIsPredator;
         if predator && !(self.float_op(EE_CP_HERD_GENERATE, 0, 0) < 0.75) {
             if attacker != 0 && u.attack > 0 {
@@ -1206,11 +1182,12 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         let mut herds = Vec::new();
         for row in all {
             let herd = row[0] as u64;
-            let p = std::ptr::with_exposed_provenance::<EeHerdFields>(self.op0(EE_CP_HERD_FIELDS_OF, herd, 0) as usize);
-            // SAFETY: the player's herds are live; their records are read here and not kept
-            let (animal_id, animal, continent) = unsafe { ((*p).mAnimalID, (*p).mAnimal, (*p).mContinent) };
-            if herd != this
-                && animal_id != own_animal
+            if herd == this {
+                continue;
+            }
+            let (animal_id, animal, continent) =
+                self.with_other_fields(herd, |p| (p.mAnimalID, p.mAnimal, p.mContinent));
+            if animal_id != own_animal
                 && animal != 0
                 && !self.animal_of(animal).mIsPredator
                 && continent == own_continent

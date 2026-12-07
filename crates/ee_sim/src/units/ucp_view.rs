@@ -10,10 +10,9 @@
 #![allow(clippy::unnecessary_cast)]
 
 use std::cell::{Cell, RefCell};
-use std::os::raw::c_void;
 
 use crate::units::rec::with_unit_mut;
-use crate::units::uc_body::game::ee_units_uc_host;
+use crate::units::uc_body::game::uc_host;
 use crate::units::uc_view::Ctx;
 use crate::units::ucp_people::*;
 use crate::world::unit_fields::EeUnitsEffectHandle;
@@ -34,9 +33,7 @@ const DISABLED_PROTECTED: [u32; 2] = [0x1a, 0x1c];
 const EFFECT_SHIELD: i64 = 4;
 
 fn host(x: &Ctx<'_>, op: i32, a: u64, b: i64, c: i64, f: &mut [f32; 4]) -> i64 {
-    let p = |h: u64| h as usize as *mut c_void;
-    // SAFETY: the C++ host's statement with the live class, unit and objects the body handed over
-    unsafe { ee_units_uc_host(op, p(x.class), p(x.unit), a, b, c, f) }
+    uc_host(op, [x.class, x.unit, a], [b, c], f)
 }
 
 fn handle_cell() -> i64 {
@@ -59,18 +56,11 @@ pub(crate) fn people_view(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]
     Some(match op {
         // `theUnit->mGoalQueues[0].mGoals.size()` and its goal b's kind (an `unsigned char`)
         EE_UNITS_UCP_QUEUE0_LEN | EE_UNITS_UCP_QUEUE0_KIND => {
-            let q = u()?.goal_queues().first().copied().unwrap_or(0);
-            let goals: Vec<u64> = if q == 0 {
-                Vec::new()
-            } else {
-                // SAFETY: the unit's live Rust goal queue
-                unsafe { (*(q as usize as *const crate::units::goals::EeUnitsGoalQueue)).goals.clone() }
-            };
+            let goals = crate::units::goals::with_queue(x.unit, 0, |q| q.goals.clone()).unwrap_or_default();
             if op == EE_UNITS_UCP_QUEUE0_LEN {
                 goals.len() as i64
             } else {
                 let goal = goals[b as usize];
-                // SAFETY: a live goal's kind byte
                 i64::from(crate::units::goal_obj::goal_kind_at(goal as usize))
             }
         }
@@ -85,11 +75,7 @@ pub(crate) fn people_view(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]
         EE_UNITS_UCP_WORK_TIMER_INT => i64::from(u()?.complex_fields().mWorkTimer as i32),
         // the tech node a's record's `mMakesUnit`, `mKind`
         EE_UNITS_UCP_NODE_MAKES_UNIT | EE_UNITS_UCP_NODE_KIND => {
-            if x.a == 0 {
-                return None;
-            }
-            // SAFETY: the live node the body handed over and its non-null data pointer
-            let data = unsafe { crate::units::rec::node_data(x.a).as_ref() }?;
+            let data = crate::units::rec::node_view(x.t, x.a)?.data()?.get();
             if op == EE_UNITS_UCP_NODE_MAKES_UNIT {
                 i64::from(data.mMakesUnit)
             } else {
@@ -226,20 +212,14 @@ fn can_convert_read(x: &Ctx<'_>, which: i64, f: &mut [f32; 4]) -> Option<i64> {
         EE_UNITS_UCP_CC_CONVERTS_BUILDINGS => i64::from(priest.stats()?.upgrade().fields.mConvertsBuildings),
         // `IsLandBuilding()`: the kinds' dispatcher's row (uck_dispatch.rs)
         EE_UNITS_UCP_CC_TARGET_LAND_BUILDING => {
-            let class = class_of(&target)?.handle() as usize as *mut c_void;
-            // SAFETY: the target's live class, as `EEUnitClass::IsLandBuilding` passes it
+            let cat = class_of(&target)?.category();
             i64::from(
-                unsafe {
-                    crate::units::uck_dispatch::game::ee_units_uck_dispatch(
-                        crate::units::cls_dispatch::EE_UNITS_BODY_IS_LAND_BUILDING,
-                        class,
-                        std::ptr::null_mut(),
-                        0,
-                        0,
-                        0,
-                        std::ptr::null_mut(),
-                    )
-                } != 0,
+                cat < 256
+                    && matches!(
+                        crate::units::cls_dispatch::EE_UNIT_CLASS_BODIES
+                            [crate::units::cls_dispatch::EE_UNITS_BODY_IS_LAND_BUILDING][cat as usize],
+                        1 | 3
+                    ),
             )
         }
         EE_UNITS_UCP_CC_EPOCH => priest.player()?.tech_tree()?.current_epoch(),
@@ -247,24 +227,14 @@ fn can_convert_read(x: &Ctx<'_>, which: i64, f: &mut [f32; 4]) -> Option<i64> {
         EE_UNITS_UCP_CC_PRIEST_CYBER => i64::from(class_of(&priest)?.unit_class().fields.mIsCyber),
         EE_UNITS_UCP_CC_TARGET_CYBER => i64::from(class_of(&target)?.unit_class().fields.mIsCyber),
         // `HasEffect(4)` (u12a_small.rs)
-        EE_UNITS_UCP_CC_SHIELDED => {
-            let p = target.handle() as usize as *mut c_void;
-            // SAFETY: the member's entry point on the live target
-            i64::from(
-                unsafe {
-                    crate::units::u12a_small::game::ee_units_cu_tiny(
-                        crate::units::u12a_small::EE_UNITS_CU_T_DO_HAS_EFFECT,
-                        p,
-                        std::ptr::null(),
-                        EFFECT_SHIELD,
-                        0,
-                        0.0,
-                        0.0,
-                        0.0,
-                    )
-                } != 0,
-            )
-        }
+        EE_UNITS_UCP_CC_SHIELDED => i64::from(
+            crate::units::u12a_small::game::call(
+                crate::units::u12a_small::EE_UNITS_CU_T_DO_HAS_EFFECT,
+                [target.handle(), 0],
+                [EFFECT_SHIELD, 0],
+                [0.0; 3],
+            ) != 0,
+        ),
         _ => 0,
     })
 }

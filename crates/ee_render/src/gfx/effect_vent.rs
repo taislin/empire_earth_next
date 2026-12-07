@@ -115,7 +115,6 @@ pub struct EeGfxVentPoints {
 
 /// A graphic object's animation `index`: its start frame, frame time (ms), frame count and last frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-#[repr(C)]
 pub struct EeGfxFrames {
     pub start: u32,
     pub time: u32,

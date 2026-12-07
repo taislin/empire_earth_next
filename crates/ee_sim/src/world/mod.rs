@@ -1,11 +1,10 @@
 //! The world's objects as Rust reads them in place ("Rust layout, C++ allocation"; docs/progress/world-views.md).
 //!
 //! The records the C++ classes derive from are defined here ([`unit_fields`], [`unit_class_fields`],
-//! [`stats_fields`], [`player_fields`], [`map_fields`]; ee_sim::units re-exports them at their old paths). The
-//! objects stay C++ allocations: [`layout`] holds where the compiler put the records and the pointer members (the
-//! C++ registers it once, `EEWorldLayout.cpp`), and [`view`] the typed read-only views over them (`UnitView`,
-//! `ClassView`, `StatsView`, `PlayerView`, `MapView`, `TileView`, `WorldView`), each bound to a [`WorldRead`]
-//! token. [`check`] is the TEST ONLY VWCK digest the C++ compares with its own every tick.
+//! [`stats_fields`], [`player_fields`], [`map_fields`]; ee_sim::units re-exports them at their old paths). [`view`]
+//! holds the typed read-only views over them (`UnitView`, `ClassView`, `StatsView`, `PlayerView`, `MapView`,
+//! `TileView`, `WorldView`), each bound to a [`WorldRead`] token. [`check`] is the TEST ONLY VWCK digest the C++
+//! compares with its own every tick.
 
 pub mod check;
 /// The C++ classes the game core's records point to (opaque).
@@ -17,7 +16,6 @@ pub mod game_hooks;
 pub mod goal;
 pub mod group;
 pub mod heads;
-pub mod layout;
 pub mod map;
 pub mod map_fields;
 pub mod player;
@@ -37,7 +35,6 @@ pub(crate) mod view_tests;
 
 pub use goal::{Goal, GoalKind, Goals};
 pub use group::{Group, GroupKind, Groups};
-pub use layout::EeWorldLayout;
 pub use map::{Map, Tile};
 pub use player::{ComputerPlayer, Player};
 pub use state::World;

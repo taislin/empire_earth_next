@@ -80,7 +80,7 @@ fn selected_background(ctl: Cpp, color: bool, f: &[f32; 4]) {
     // SAFETY: a live GERhombus (its one member, its Rust object)
     let p = unsafe { *(rhombus as *const *mut EeGePrim) };
     let rgb = [f[0], f[1], f[2]];
-    let c = rgb.as_ptr() as *const c_void;
+    let c = rgb.as_ptr().cast::<c_void>();
     // SAFETY: the live rhombus; the colour three floats (GEColor)
     unsafe {
         if color {
@@ -212,12 +212,7 @@ pub(crate) fn virt_of_f(ctl: Cpp, v: u32, a: i64, b: i64, f: &mut [f32; 4]) -> O
 ///
 /// # Safety
 /// `args` holds `n` words (or is NULL with `n` 0).
-pub unsafe extern "C" fn ee_screens_shell_new(
-    kind: u32,
-    ctl: *mut c_void,
-    args: *const i64,
-    n: u32,
-) -> *mut EeScreensShell {
+pub unsafe fn ee_screens_shell_new(kind: u32, ctl: *mut c_void, args: *const i64, n: u32) -> *mut EeScreensShell {
     let args = if args.is_null() || n == 0 {
         &[][..]
     } else {
@@ -272,7 +267,7 @@ pub unsafe fn ee_screens_shell_op_at(ctl: *const c_void, op: u32, a: i64, b: i64
 ///
 /// # Safety
 /// `s` is NULL or a live shell.
-pub unsafe extern "C" fn ee_screens_shell_overrides(s: *const EeScreensShell) -> u64 {
+pub unsafe fn ee_screens_shell_overrides(s: *const EeScreensShell) -> u64 {
     // SAFETY: the contract
     unsafe { s.as_ref() }.map_or(0, |s| s.kind.overrides())
 }
@@ -281,7 +276,7 @@ pub unsafe extern "C" fn ee_screens_shell_overrides(s: *const EeScreensShell) ->
 ///
 /// # Safety
 /// `s` is NULL or a live shell.
-pub unsafe extern "C" fn ee_screens_shell_init(s: *const EeScreensShell) {
+pub unsafe fn ee_screens_shell_init(s: *const EeScreensShell) {
     // SAFETY: the contract
     if let Some(s) = unsafe { s.as_ref() } {
         s.kind.init(&Ctx { ctl: s.ctl, host: &CppHost });
@@ -292,7 +287,7 @@ pub unsafe extern "C" fn ee_screens_shell_init(s: *const EeScreensShell) {
 ///
 /// # Safety
 /// `s` is NULL or a live shell; `f` is NULL or four floats.
-pub unsafe extern "C" fn ee_screens_shell_op(s: *const EeScreensShell, op: u32, a: i64, b: i64, f: *mut f32) -> i64 {
+pub unsafe fn ee_screens_shell_op(s: *const EeScreensShell, op: u32, a: i64, b: i64, f: *mut f32) -> i64 {
     // SAFETY: the contract
     let Some(s) = (unsafe { s.as_ref() }) else {
         return 0;

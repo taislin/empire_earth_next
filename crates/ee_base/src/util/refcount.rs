@@ -80,19 +80,6 @@ pub unsafe fn ee_ref_kind(kind: EeRefKind, delete_fn: DeleteFn) -> usize {
     kind as usize
 }
 
-/// Deletes a counted object by its kind (its last `Dereference`).
-///
-/// # Safety
-/// `object` is a live counted object no one references any more.
-pub unsafe fn ee_ref_delete(object: *mut c_void) {
-    // SAFETY: the kind word at 0 (the callers' contract)
-    let kind = unsafe { *object.cast::<usize>() };
-    let delete_fn = DELETES.get(kind).map_or(core::ptr::null_mut(), |d| d.load(Ordering::Acquire));
-    assert!(!delete_fn.is_null(), "UReferenceCounter: no deletion for kind {kind}");
-    // SAFETY: the deletion its class's constructor registered
-    unsafe { core::mem::transmute::<*mut c_void, DeleteFn>(delete_fn)(object) }
-}
-
 /// `Reference()`.
 ///
 /// # Safety
@@ -107,11 +94,15 @@ pub unsafe fn reference(object: *mut c_void) {
 /// # Safety
 /// `object` is a live counted object the caller holds a reference to.
 pub unsafe fn release(object: *mut c_void) {
-    // SAFETY: its count (the callers' contract)
-    let count = unsafe { &mut *object.cast::<u8>().add(COUNT_AT).cast::<u32>() };
-    *count -= 1;
-    if *count == 0 {
-        // SAFETY: its last reference
-        unsafe { ee_ref_delete(object) }
+    // SAFETY: its count and kind word at offset 0 (the callers' contract)
+    unsafe {
+        let count = &mut *object.cast::<u8>().add(COUNT_AT).cast::<u32>();
+        *count -= 1;
+        if *count == 0 {
+            let kind = *object.cast::<usize>();
+            let delete_fn = DELETES.get(kind).map_or(core::ptr::null_mut(), |d| d.load(Ordering::Acquire));
+            assert!(!delete_fn.is_null(), "UReferenceCounter: no deletion for kind {kind}");
+            core::mem::transmute::<*mut c_void, DeleteFn>(delete_fn)(object);
+        }
     }
 }

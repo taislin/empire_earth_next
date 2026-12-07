@@ -45,6 +45,36 @@ impl ClassId {
     }
 }
 
+/// Unit behavior table index (`EEUnitBehavior::sTable` / `dbunitbehavior.dat`), fixed after load.
+#[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
+pub struct BehaviorId(u8);
+
+impl BehaviorId {
+    /// Creates a `BehaviorId` from a table index.
+    pub const fn new(index: u8) -> Self {
+        Self(index)
+    }
+
+    /// Creates a `BehaviorId` from a `usize` table index if it fits in `u8`.
+    pub const fn from_index(index: usize) -> Option<Self> {
+        if index <= u8::MAX as usize {
+            Some(Self(index as u8))
+        } else {
+            None
+        }
+    }
+
+    /// Returns the index as `usize` for table lookup.
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+
+    /// Returns the raw `u8` index.
+    pub const fn raw(self) -> u8 {
+        self.0
+    }
+}
+
 /// Player slot index (`0..17`), matching `RTSWorld::mPlayers`.
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
 pub struct PlayerId(u8);
@@ -216,6 +246,76 @@ define_generational_id! {
     AreaId;
     /// Generational key for an area/visual effect in the world's effect arena.
     EffectId;
+}
+
+macro_rules! define_opaque_handle {
+    ($($(#[$meta:meta])* $name:ident;)*) => {
+        $(
+            $(#[$meta])*
+            #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
+            pub struct $name(core::num::NonZeroUsize);
+
+            impl $name {
+                /// Wraps a non-zero raw address handle, returning `None` for `0`.
+                #[inline]
+                pub const fn from_raw(raw: usize) -> Option<Self> {
+                    match core::num::NonZeroUsize::new(raw) {
+                        Some(nz) => Some(Self(nz)),
+                        None => None,
+                    }
+                }
+
+                /// Wraps a non-zero `u64` handle, returning `None` for `0`.
+                #[inline]
+                pub const fn from_u64(raw: u64) -> Option<Self> {
+                    Self::from_raw(raw as usize)
+                }
+
+                /// Returns the underlying non-zero `usize` handle.
+                #[inline]
+                pub const fn raw(self) -> usize {
+                    self.0.get()
+                }
+
+                /// Returns the underlying non-zero handle as `u64`.
+                #[inline]
+                pub const fn raw_u64(self) -> u64 {
+                    self.0.get() as u64
+                }
+
+                /// Unwraps an optional handle to its `usize` address (`0` for `None`).
+                #[inline]
+                pub const fn opt_raw(opt: Option<Self>) -> usize {
+                    match opt {
+                        Some(h) => h.0.get(),
+                        None => 0,
+                    }
+                }
+
+                /// Unwraps an optional handle to its `u64` address (`0` for `None`).
+                #[inline]
+                pub const fn opt_u64(opt: Option<Self>) -> u64 {
+                    match opt {
+                        Some(h) => h.0.get() as u64,
+                        None => 0,
+                    }
+                }
+            }
+        )*
+    };
+}
+
+define_opaque_handle! {
+    /// Non-zero handle to a unit's tile-chain link node (`RTSUnitLink`).
+    TileNodeHandle;
+    /// Non-zero handle to a player's unit-class upgrade record (`UnitClassUpgrade`).
+    StatsHandle;
+    /// Non-zero handle to a unit's active script action (`EEUnitAction`).
+    ActionHandle;
+    /// Non-zero handle to a computer-player herd (`EEHerd`).
+    HerdHandle;
+    /// Non-zero handle to a sound-manager node (`SoundInstance`).
+    SoundInstanceHandle;
 }
 
 #[cfg(test)]

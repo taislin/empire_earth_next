@@ -357,16 +357,21 @@ pub mod game {
                 if let Some(v) = crate::units::cu_view::eu_view(op, unit, a, b, c) {
                     return v;
                 }
-                (crate::host::game().ee_units_eu_host)(op, unit as usize as *mut c_void, a, b, c)
+                (crate::host::game().ee_units_eu_host)(op, unit as usize as *mut c_void)
             }
         }
+    }
+
+    /// Safe internal entry for `EEUnit::TakeHit`.
+    pub(crate) fn run_take_hit(units: (u64, u64), damage: i64, player: u32, mode: i64) {
+        take_hit(&mut Game, units.0, units.1, damage, i64::from(player), mode);
     }
 
     /// `EEUnit::TakeHit(attacker, damage, player, mode)` on `unit`.
     ///
     /// # Safety
     /// `unit` is a live `EEUnit`, `attacker` a live one or null, on the simulation thread.
-    pub unsafe fn ee_units_eu_take_hit(unit: *mut c_void, attacker: *mut c_void, damage: i64, player: u32, mode: i64) {
+    pub fn ee_units_eu_take_hit(unit: *mut c_void, attacker: *mut c_void, damage: i64, player: u32, mode: i64) {
         take_hit(&mut Game, unit as usize as u64, attacker as usize as u64, damage, i64::from(player), mode);
     }
 }

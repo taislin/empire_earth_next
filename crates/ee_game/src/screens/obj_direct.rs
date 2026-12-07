@@ -180,7 +180,7 @@ fn text_set(t: usize, s: EeScreensShimText) {
     };
     let c = direct::c_text(bytes);
     // SAFETY: a live text; `c` NUL-terminated
-    unsafe { text_set_c_string(p, c.as_ptr() as *const core::ffi::c_char) };
+    unsafe { text_set_c_string(p, c.as_ptr().cast::<core::ffi::c_char>()) };
 }
 
 // ---- GEBitmap (reference-counted: the vtable, the count, then its Rust object)

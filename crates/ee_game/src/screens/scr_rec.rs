@@ -1,6 +1,6 @@
 //! EEScreens.cpp's member shims Rust answers itself (LLE/UI lane, round 4, the data records pass): the calls of
 //! [`Cpp`](crate::screens::game_cpp::Cpp) marked `= scr_rec::name` in game_cpp.rs. Each was a one-statement C++
-//! shim that read or wrote one member of a Rust `#[repr(C)]` record a C++ class derives from: the game options'
+//! shim that read or wrote one member of a Rust C-layout record a C++ class derives from: the game options'
 //! and their players' (`EeAppOptionsFields`, `EeAppOptionsPlayerFields`, each its class's first base), the
 //! settings', the camera's, the mouse's, the units', the scenario intro manager's and the main game form's. The
 //! reaches are uit_direct.rs' helpers.

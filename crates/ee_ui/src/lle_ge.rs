@@ -80,7 +80,7 @@ fn ui_description(depth: u32, alpha: bool) -> EeGeTextureDescription {
     EeGeTextureDescription {
         surface_volatility: 1,
         frame_format: 0,
-        pixel_depth: depth as u32,
+        pixel_depth: depth,
         num_mip_levels_to_drop: 0,
         is_3d_renderable: false,
         is_transparency_enabled: false,
@@ -165,7 +165,7 @@ pub(crate) fn bg_texture_load(record: usize, name: EeUiShimText, description: us
 }
 fn stage(t: usize, field: EeGeTexStageField, mode: u32) {
     // SAFETY: a live GETexture
-    unsafe { ee_ge_tex_set_stage(tex(t), field, mode as u32) }
+    unsafe { ee_ge_tex_set_stage(tex(t), field, mode) }
 }
 pub(crate) fn texture_stage_alpha(t: usize, mode: u32) {
     stage(t, EeGeTexStageField::AlphaMode, mode)
@@ -195,10 +195,10 @@ fn texture_size(t: usize, height: bool) -> u32 {
     unsafe { surface_logical_size(ee_ge_tex_get(tex(t), EeGeTexVal::Surface) as usize, height) }
 }
 pub(crate) fn texture_width(t: usize) -> u32 {
-    texture_size(t, false) as u32
+    texture_size(t, false)
 }
 pub(crate) fn texture_height(t: usize) -> u32 {
-    texture_size(t, true) as u32
+    texture_size(t, true)
 }
 /// `GEBitmap::Make()`.
 pub(crate) fn bitmap_new() -> usize {
@@ -206,11 +206,11 @@ pub(crate) fn bitmap_new() -> usize {
 }
 pub(crate) fn bitmap_set_texture(b: usize, t: usize, screen: u32) {
     // SAFETY: a live GEBitmap
-    unsafe { ee_ge_bmp_set_texture(bmp(b), t as *mut c_void, screen as u32) }
+    unsafe { ee_ge_bmp_set_texture(bmp(b), t as *mut c_void, screen) }
 }
 pub(crate) fn bitmap_texture(b: usize, screen: u32) -> usize {
     // SAFETY: a live GEBitmap
-    unsafe { ee_ge_bmp_texture(bmp(b), screen as u32) as usize }
+    unsafe { ee_ge_bmp_texture(bmp(b), screen) as usize }
 }
 pub(crate) fn bitmap_set_opacity(b: usize, opacity: f32) {
     // SAFETY: a live GEBitmap
@@ -235,7 +235,7 @@ pub(crate) fn bitmap_set_uvs(b: usize, u0: f32, v0: f32, u1: f32, v1: f32, u2: f
 /// `b->ComputeStretchedCoordsAndScale(*rect, *rect, *texture_rect, screen)`.
 pub(crate) fn bitmap_stretch(b: usize, rect: usize, texture_rect: usize, screen: u32) {
     // SAFETY: a live GEBitmap; two live GERectangles
-    unsafe { ee_ge_bmp_stretch(bmp(b), rect as *const _, rect as *const _, texture_rect as *const _, screen as u32) }
+    unsafe { ee_ge_bmp_stretch(bmp(b), rect as *const _, rect as *const _, texture_rect as *const _, screen) }
 }
 /// `file->Open(kFileAccessRead)`.
 pub(crate) fn file_open(file: usize) {
@@ -362,7 +362,7 @@ pub(crate) fn hot_key_set_double_pressed(key: usize, event: usize) {
 /// `callback` is such a C++ function.
 pub(crate) unsafe fn callback_manager(callback: usize, m: usize, id: u32) -> usize {
     // SAFETY: the contract
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(usize, u32) -> usize>(callback)(m, id as u32) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(usize, u32) -> usize>(callback)(m, id) }
 }
 /// `((UIEvent* (*)(UIForm*, unsigned long))callback)(form, id)`.
 ///
@@ -418,9 +418,9 @@ ops! {
 /// `EeSoundWide`: preserves all-ones sentinel values (`-1`, `-2`) on LP64.
 fn sound_wide(v: u32) -> u32 {
     if v >= 0xffff_fffe {
-        v as i32 as i32 as u32
+        v as i32 as u32
     } else {
-        v as u32
+        v
     }
 }
 
@@ -572,8 +572,7 @@ pub(crate) fn form_translated_key(form: usize, repeat: i32) -> i32 {
 
 pub(crate) fn es_verify(line: u32, expression: EeUiShimText) {
     let expr = c_text(expression);
-    // SAFETY: NUL-terminated C strings
-    unsafe { ee_base::error::ee_error_verify(c"User Interface.cpp".as_ptr(), line as u32, expr.as_ptr()) };
+    ee_base::error::verify_bytes(b"User Interface.cpp", line, expr.as_bytes());
 }
 
 pub(crate) fn instance_reference(instance: usize) {

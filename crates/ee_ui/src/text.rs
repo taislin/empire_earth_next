@@ -130,18 +130,18 @@ impl Mbcs for Platform {
 }
 
 /// `GetMultiByteChar` (`lle/UIMultiByte.h`): the character at `s[0]` as `_ismbcspace` takes it ([`Mbcs::char_at`]).
-pub fn multi_byte_char(m: &impl Mbcs, s: &[u8]) -> i32 {
+pub(crate) fn multi_byte_char(m: &impl Mbcs, s: &[u8]) -> i32 {
     m.char_at(s)
 }
 
 /// The character `s[..]` (one character's bytes) ends a word: a newline, a space as the code page sees it, or a tab
 /// (`UITextLabel::ReadWord`'s test, which looks at the first byte for the newline and the tab).
-pub fn ends_word(m: &impl Mbcs, ch: &[u8]) -> bool {
+pub(crate) fn ends_word(m: &impl Mbcs, ch: &[u8]) -> bool {
     ch[0] == b'\n' || m.is_space(multi_byte_char(m, ch) as c_uint) || ch[0] == b'\t'
 }
 
 /// The character at `s[at]` is a line end (`ReadLine` and `SetText` compare its first byte with a newline).
-pub fn is_line_end(s: &[u8], at: usize) -> bool {
+pub(crate) fn is_line_end(s: &[u8], at: usize) -> bool {
     s[at] == b'\n'
 }
 
@@ -156,12 +156,12 @@ pub fn starts_with(s: &[u8], at: usize, b: u8) -> bool {
 }
 
 /// The character at `s[at..]` is a space as the code page sees it (`_ismbcspace(GetMultiByteChar(s))`).
-pub fn is_space_at(m: &impl Mbcs, s: &[u8], at: usize) -> bool {
+pub(crate) fn is_space_at(m: &impl Mbcs, s: &[u8], at: usize) -> bool {
     m.is_space(multi_byte_char(m, &s[at..]) as c_uint)
 }
 
 /// The character at `s[at..]` is a digit (`_ismbcdigit(GetMultiByteChar(s))`: the edit boxes' numbers-only filter).
-pub fn is_digit_at(m: &impl Mbcs, s: &[u8], at: usize) -> bool {
+pub(crate) fn is_digit_at(m: &impl Mbcs, s: &[u8], at: usize) -> bool {
     m.is_digit(multi_byte_char(m, &s[at..]) as c_uint)
 }
 
@@ -223,7 +223,7 @@ pub fn append(a: &mut Vec<u8>, b: &[u8]) {
 }
 
 /// `_mbschr(s, '\n') != NULL`: the text holds a line end (a single-byte character; a trail byte never matches).
-pub fn has_line_end(m: &impl Mbcs, s: &[u8]) -> bool {
+pub(crate) fn has_line_end(m: &impl Mbcs, s: &[u8]) -> bool {
     let mut at = 0;
     while s[at] != 0 {
         let next = m.inc(s, at);
@@ -236,7 +236,7 @@ pub fn has_line_end(m: &impl Mbcs, s: &[u8]) -> bool {
 }
 
 /// `_mbsnccnt(s, bytes)`: the characters in the first `bytes` bytes.
-pub fn chars_in_bytes(m: &impl Mbcs, s: &[u8], bytes: usize) -> usize {
+pub(crate) fn chars_in_bytes(m: &impl Mbcs, s: &[u8], bytes: usize) -> usize {
     let (mut at, mut n) = (0, 0);
     while at < bytes && s[at] != 0 {
         at = m.inc(s, at);
@@ -246,7 +246,7 @@ pub fn chars_in_bytes(m: &impl Mbcs, s: &[u8], bytes: usize) -> usize {
 }
 
 /// `UWSNoCaseAlphaSort`: `a` sorts before `b` with the case folded (the list boxes' alphabetical order).
-pub fn less_no_case(m: &impl Mbcs, a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn less_no_case(m: &impl Mbcs, a: &[u8], b: &[u8]) -> bool {
     m.compare_no_case(a, b) < 0
 }
 

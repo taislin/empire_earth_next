@@ -1532,12 +1532,12 @@ unsafe fn show_screen(
 }
 
 /// One of the container's layout methods (`EeWonContainer::layout_call`).
-pub fn ct_layout_call(ct: isize, call: EeWonLayoutMgrCall, a: isize, b: isize, c: isize) -> isize {
+pub(crate) fn ct_layout_call(ct: isize, call: EeWonLayoutMgrCall, a: isize, b: isize, c: isize) -> isize {
     by_id(ct).map_or(0, |ct| ct.layout_call(call, a, b, c))
 }
 
 /// `Container::Relayout`.
-pub fn ct_relayout(ct: isize) {
+pub(crate) fn ct_relayout(ct: isize) {
     if let Some(ct) = by_id(ct) {
         ct.relayout();
     }

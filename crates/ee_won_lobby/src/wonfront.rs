@@ -1442,7 +1442,8 @@ pub fn ee_won_front_call(call_: EeWonFrontCall, obj: *mut c_void, a: isize) -> i
 }
 
 /// Resets the originals' statics (the driver, between its two sides' runs).
-pub fn ee_won_front_reset() {
+#[cfg(test)]
+pub(crate) fn ee_won_front_reset() {
     set_last(&HOST_OR_JOIN_LAST, 0);
     set_last(&JOIN_ROOM_LAST, 0);
     set_last(&ROOMS_LAST_UPDATE, 0);

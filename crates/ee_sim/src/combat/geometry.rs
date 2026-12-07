@@ -383,19 +383,10 @@ pub fn weapon_height(i: &EeCombatWeaponIn, chain: &[[f32; 16]]) -> f32 {
 
 /// The weapon tag point's world point (`weapon_point`) into `out` (three floats).
 ///
-/// # Safety
-/// `input` must point to a valid record, `chain` to `input.chain` matrices (or be NULL when it is 0) and `out` to
-/// three floats.
-pub unsafe fn ee_combat_weapon_point(input: *const EeCombatWeaponIn, chain: *const [f32; 16], out: *mut f32) {
-    let input = unsafe { &*input };
-    let chain: &[[f32; 16]] = if chain.is_null() || input.chain <= 0 {
-        &[]
-    } else {
-        unsafe { std::slice::from_raw_parts(chain, input.chain as usize) }
-    };
+/// Computes the weapon point of `input` over `chain` into `out`.
+pub fn ee_combat_weapon_point(input: &EeCombatWeaponIn, chain: &[[f32; 16]], out: &mut [f32; 3]) {
     let p = weapon_point(input, chain);
-    let out = unsafe { std::slice::from_raw_parts_mut(out, 3) };
-    out.copy_from_slice(&[p.x, p.y, p.z]);
+    *out = [p.x, p.y, p.z];
 }
 
 #[cfg(test)]
@@ -522,11 +513,10 @@ mod tests {
         assert_eq!((p.x, p.y, p.z), (10.0, 20.0, 7.0));
         let p = weapon_point(&weapon(EE_COMBAT_WEAPON_KIND_BARE), &[]);
         assert_eq!((p.x, p.y, p.z), (10.0, 20.0, 3.0));
-        // the C ABI
+        // the helper
         let w = weapon(EE_COMBAT_WEAPON_KIND_POINT);
         let mut out = [0.0f32; 3];
-        // SAFETY: a valid record, no chain, three floats
-        unsafe { ee_combat_weapon_point(&w, std::ptr::null(), out.as_mut_ptr()) };
+        ee_combat_weapon_point(&w, &[], &mut out);
         assert_eq!(out, [10.0, 22.0, 4.0]);
     }
 

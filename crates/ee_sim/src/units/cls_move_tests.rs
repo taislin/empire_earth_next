@@ -137,8 +137,33 @@ impl MoveHost for Mock {
             ..Default::default()
         }
     }
-    fn class(&mut self, class: u64) -> *const EeUnitsUnitClassFields {
-        &*self.classes[(class - CLASS) as usize]
+    fn class(&mut self, class: u64) -> EeUnitsUnitClassFields {
+        *self.classes[(class - CLASS) as usize]
+    }
+    fn cx(&mut self, obj: u64) -> EeUnitsComplexUnitFields {
+        if obj == 0 {
+            return EeUnitsComplexUnitFields::default();
+        }
+        (*self.u(obj).cx).clone()
+    }
+    fn edit_cx(&mut self, obj: u64, f: &mut dyn FnMut(&mut EeUnitsComplexUnitFields)) {
+        if obj != 0 {
+            f(&mut self.u(obj).cx);
+        }
+    }
+    fn unit_class_fields(&mut self, obj: u64) -> EeUnitsUnitClassFields {
+        if obj == 0 {
+            return EeUnitsUnitClassFields::default();
+        }
+        let class = self.u(obj).class;
+        *self.classes[(class - CLASS) as usize]
+    }
+    fn unit_tile(&mut self, obj: u64) -> Tile {
+        if obj == 0 {
+            return [0, 0];
+        }
+        let r = &self.u(obj).rts;
+        [r.mTileX as i32, r.mTileY as i32]
     }
     fn position(&mut self, obj: u64) -> Ge3DPoint {
         let l = self.u(obj).location;

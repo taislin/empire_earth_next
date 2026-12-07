@@ -22,7 +22,6 @@ pub const EE_GFX_MESH_COLOR: u32 = 8;
 pub const EE_GFX_MESH_OPACITY: u32 = 16;
 
 /// One vertex of a built mesh: `set` names the values a builder wrote.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxMeshVertex {
     pub set: u32,
@@ -34,7 +33,6 @@ pub struct EeGfxMeshVertex {
 }
 
 /// One triangle of a built mesh: `set` is non-zero once a builder wrote its three indices.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxMeshTriangle {
     pub set: u32,

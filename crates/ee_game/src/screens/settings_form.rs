@@ -170,7 +170,6 @@ const GS_IDS_CIV_POWER_DEFAULT: u32 = 32813;
 const GS_TEST_SOUNDS: [u32; 4] = [0x34, 0x47, 0xa0, 0x17a];
 
 /// The settings the form reads and writes (`EEGameSettings`' fields; the texts are the host's).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensSettingsRecord {
     pub mouse_sensitivity: f32,

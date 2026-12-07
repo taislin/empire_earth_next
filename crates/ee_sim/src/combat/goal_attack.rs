@@ -463,11 +463,8 @@ pub fn repair<H: GoalHost>(h: &mut H, goal: u64, live: bool) -> i32 {
 
 /// The record of the goal replaced by `*value` (the C++'s writes of single fields: the attacker, the location, the
 /// sidestep count).
-///
-/// # Safety
-/// `value` must point to a valid record.
-pub unsafe fn ee_combat_attack_set(goal: u64, value: *const EeCombatAttackGoal) {
-    put(goal, unsafe { *value });
+pub fn ee_combat_attack_set(goal: u64, value: &EeCombatAttackGoal) {
+    put(goal, *value);
 }
 
 /// The attack goal's record by value (`EEUnitGoal::Attack()`).

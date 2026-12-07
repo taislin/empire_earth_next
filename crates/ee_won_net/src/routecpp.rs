@@ -25,7 +25,6 @@ use crate::cppcore::{
 use crate::rc::WonObj;
 use crate::routeconn::{EeWonRouteConn, RouteConnHost};
 use crate::routeop::*;
-use crate::servconn::{ee_won_servconn_close_hook, ee_won_servconn_kill_hook};
 use crate::smartroute::*;
 use crate::status::WS_PENDING;
 
@@ -351,8 +350,7 @@ pub fn request(conn: *mut c_void, kind: i32, values: &[Value], completion: *mut 
         fill(unsafe { &mut (*r).0 }, slots, extra, values);
     }
     let _local = hold(o);
-    // SAFETY: the held op
-    unsafe { n_op_run_async(o, -1) };
+    n_op_run_async(o, -1);
 }
 
 /// A new routing op of a type (`RoutingOpType`) on the connection `conn` (borrowed: the C++ op holds its reference;
@@ -390,8 +388,7 @@ unsafe fn firewall_listen(op: *mut EeWonRouteOp, cpp: *mut c_void) -> bool {
             status = socket(s).map_or(crate::status::WS_ASYNC_SOCKET_INVALID_SOCKET, |x| x.listen(1000));
         }
         if status != 0 {
-            // SAFETY: the live C++ op
-            unsafe { n_op_finish(cpp, status as _) };
+            n_op_finish(cpp, status as _);
             return false;
         }
         let port = socket(s).map_or(0, |x| x.local_port());
@@ -479,12 +476,10 @@ impl RouteConnHost for NativeRouteConnHost {
         ref_release(object.ptr());
     }
     fn op_kill(&self, o: WonObj) {
-        // SAFETY: the op
-        unsafe { n_op_kill(o.ptr()) };
+        n_op_kill(o.ptr());
     }
     fn op_completion(&self, o: WonObj) -> WonObj {
-        // SAFETY: the op
-        WonObj::of(unsafe { n_op_completion(o.ptr()) })
+        WonObj::of(n_op_completion(o.ptr()))
     }
     fn op_set_completion(&self, o: WonObj, completion: WonObj) {
         // SAFETY: the op
@@ -552,14 +547,14 @@ impl RouteConnHost for NativeRouteConnHost {
         let s = servconn(conn.ptr());
         if !s.is_null() {
             // SAFETY: the connection's live Rust object
-            unsafe { ee_won_servconn_close_hook(s) };
+            unsafe { (*s).close_hook() };
         }
     }
     fn server_kill_hook(&self, conn: WonObj) {
         let s = servconn(conn.ptr());
         if !s.is_null() {
             // SAFETY: as above
-            unsafe { ee_won_servconn_kill_hook(s) };
+            unsafe { (*s).kill_hook() };
         }
     }
 }

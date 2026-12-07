@@ -277,12 +277,17 @@ pub mod game {
         *OFF.get_or_init(|| pool_off(std::env::var_os("EE_UNIT_POOL").as_ref().map(|v| v.as_encoded_bytes())))
     }
 
+    /// Safe handle-based entry point for Rust callers.
+    pub(crate) fn call(stmt: i32, objs: [u64; 2], args: [i64; 2], pt: [f32; 3]) -> i64 {
+        run(&mut Game, stmt, objs[0], objs[1], args[0], args[1], pt, heap())
+    }
+
     /// `EEComplexUnit`'s body `what` (`EE_UNITS_CU_T_DO_*`) on `unit` (NULL for the pool's).
     ///
     /// # Safety
     /// `unit` is a live `EEComplexUnit` or NULL as the body needs it, `a` live likewise; the simulation thread.
     #[allow(clippy::too_many_arguments)]
-    pub unsafe fn ee_units_cu_tiny(
+    pub fn ee_units_cu_tiny(
         what: i32,
         unit: *mut c_void,
         a: *const c_void,
@@ -292,24 +297,18 @@ pub mod game {
         y: f32,
         z: f32,
     ) -> i64 {
-        run(&mut Game, what, unit as usize as u64, a as usize as u64, b, c, [x, y, z], heap())
+        call(what, [unit as usize as u64, a as usize as u64], [b, c], [x, y, z])
+    }
+
+    /// Safe handle-based `EEComplexUnit::SetTransformation(m, update_tiles)`.
+    pub(crate) fn set_transformation_of(unit: u64, m: &[[f32; 4]; 4], update_tiles: bool) {
+        set_transformation(&mut Game, unit, std::ptr::from_ref(m) as usize as u64, [m[0][3], m[1][3]], update_tiles);
     }
 
     /// `EEComplexUnit::SetTransformation(transformation, update tiles)`: the unit moved to the transformation's x and
     /// y (its row-major matrix's translation), then its model's transformation.
-    ///
-    /// # Safety
-    /// `unit` is a live `EEComplexUnit`, `transformation` a live `GETransformation`; the simulation thread.
-    pub unsafe fn ee_units_cu_set_transformation(unit: *mut c_void, transformation: *const c_void, update_tiles: bool) {
-        // SAFETY: the caller's contract (the matrix is the transformation's first member)
-        let m = unsafe { &*(transformation as *const [[f32; 4]; 4]) };
-        set_transformation(
-            &mut Game,
-            unit as usize as u64,
-            transformation as usize as u64,
-            [m[0][3], m[1][3]],
-            update_tiles,
-        );
+    pub fn ee_units_cu_set_transformation(unit: u64, m: &[[f32; 4]; 4], update_tiles: bool) {
+        set_transformation(&mut Game, unit, std::ptr::from_ref(m) as usize as u64, [m[0][3], m[1][3]], update_tiles);
     }
 
     /// `EEComplexUnit::SetLocation(point, update tiles)`: the unit moved, then its model's 3D location.

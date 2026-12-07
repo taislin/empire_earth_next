@@ -4,17 +4,15 @@
 
 #![allow(clippy::unnecessary_cast)] // c_long is i32 on Windows, i64 on LP64
 
-use std::ffi::c_void;
-
 use crate::app::capture_record::{
     capture_geom_points, ee_sim_capture_geom_begin as begin, ee_sim_capture_geom_commit as commit,
     ee_sim_capture_geom_enter, ee_sim_capture_geom_leave, ee_sim_capture_geom_value as value,
 };
 use crate::astar::area_geom::{self, ShoreHost};
 use crate::astar::cm::EeAStarCmRecord;
-use crate::astar::cm_io;
 use crate::astar::cm_queries;
 use crate::astar::hull::EeHullPoint;
+use crate::astar::objects;
 
 /// `kGeomCaptureArea`
 const AREA: u32 = 0x4145_5241;
@@ -27,8 +25,7 @@ fn record() -> &'static EeAStarCmRecord {
 }
 
 fn shore(h: u64) -> Vec<EeHullPoint> {
-    // SAFETY: a live continent
-    unsafe { cm_io::continent(h).lists() }.map_or(Vec::new(), |l| l.shore().to_vec())
+    objects::with_continent(h, |c| c.lists().map_or(Vec::new(), |l| l.shore().to_vec())).unwrap_or_default()
 }
 
 /// The manager's queries the walk asks (the C++'s `EeShoreCallbacks` over `gContinentManager`).
@@ -37,17 +34,11 @@ struct Manager;
 impl ShoreHost for Manager {
     fn path_area_region(&mut self, tile: EeHullPoint, space: bool) -> Option<u16> {
         let a = record().area_at(crate::astar::cm_queries::CmArea::PathArea, tile.x, tile.y);
-        if a == 0 {
-            return None;
-        }
-        // SAFETY: a live path area
-        let p = unsafe { cm_io::path_area(a) };
-        Some(if space { p.space_region } else { p.water_body })
+        objects::with_path_area(a, |p| if space { p.space_region } else { p.water_body })
     }
     fn is_land(&mut self, tile: EeHullPoint) -> bool {
         let c = record().continent_at(tile.x, tile.y);
-        // SAFETY: a live continent
-        c != 0 && unsafe { cm_io::continent(c).category } == CATEGORY_LAND
+        objects::with_continent(c, |r| r.category == CATEGORY_LAND).unwrap_or(false)
     }
     fn region(&mut self, tile: EeHullPoint, space: bool) -> u16 {
         record().region_id(tile.x, tile.y, if space { PATH_SPACE_REGION } else { PATH_WATER_BODY })
@@ -58,43 +49,23 @@ impl ShoreHost for Manager {
     }
 }
 
-/// `GetShoreNextTo(id, out)`: `push(ctx, x, y)` for the shore tiles (from the last) next to area `id` (every one for 0).
-///
-/// # Safety
-/// `h` a live continent of the registered manager; `push` accepts `ctx`.
-pub unsafe fn ee_astar_continent_shore_next_to(
-    h: u64,
-    id: u16,
-    ctx: *mut c_void,
-    push: extern "C" fn(*mut c_void, i32, i32),
-) {
+/// `GetShoreNextTo(id, out)`: the shore tiles (from the last) next to area `id` (every one for 0).
+pub fn ee_astar_continent_shore_next_to(h: u64, id: u16) -> Vec<(i32, i32)> {
+    let mut out = Vec::new();
     for t in shore(h).iter().rev() {
         if id == 0 || cm_queries::is_next_to_area(record(), t.x, t.y, id) {
-            push(ctx, t.x, t.y);
+            out.push((t.x, t.y));
         }
     }
+    out
 }
 
-/// `GetShoreInRegions(ids, out, kind)`: `push(ctx, x, y)` for each shore tile found (the caller clears its list).
-///
-/// # Safety
-/// `h` a live continent of the registered manager; `ids` holds `n` ids; `push` accepts `ctx`.
-pub unsafe fn ee_astar_continent_shore_in_regions(
-    h: u64,
-    ids: *const u16,
-    n: usize,
-    kind: i32,
-    ctx: *mut c_void,
-    push: extern "C" fn(*mut c_void, i32, i32),
-) {
+/// `GetShoreInRegions(ids, out, kind)`: each shore tile found.
+pub fn ee_astar_continent_shore_in_regions(h: u64, ids: &[u16], kind: i32) -> Vec<(i32, i32)> {
     let outer = ee_sim_capture_geom_enter();
-    let ids: &[u16] = if n == 0 || ids.is_null() { &[] } else { std::slice::from_raw_parts(ids, n) };
     let own = shore(h);
     let mut tiles = Vec::new();
     area_geom::shore_in_regions(&own, ids, kind == PATH_SPACE_REGION, &mut Manager, &mut tiles);
-    for t in &tiles {
-        push(ctx, t.x, t.y);
-    }
     if outer {
         begin(AREA, 6);
         capture_geom_points(own.iter().map(|q| (q.x as i64 as i32, q.y as i64 as i32)), false);
@@ -107,4 +78,5 @@ pub unsafe fn ee_astar_continent_shore_in_regions(
         commit();
     }
     ee_sim_capture_geom_leave();
+    tiles.into_iter().map(|t| (t.x, t.y)).collect()
 }

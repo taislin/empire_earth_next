@@ -124,13 +124,13 @@ fn build_circle(size: f32, radius: f32) {
 }
 
 /// A flat terrain for hosts that answer no farm (the tests').
-pub(crate) unsafe extern "C" fn flat_z(_: *mut c_void, _: u32, _: u32) -> f32 {
+pub(crate) fn flat_z(_: *mut c_void, _: u32, _: u32) -> f32 {
     0.0
 }
-pub(crate) unsafe extern "C" fn flat_normal(_: *mut c_void, _: u32, _: u32) -> GeVector {
+pub(crate) fn flat_normal(_: *mut c_void, _: u32, _: u32) -> GeVector {
     GeVector { x: 0.0, y: 0.0, z: 1.0 }
 }
-pub(crate) unsafe extern "C" fn flat_mesh_z(_: *mut c_void, _: f32, _: f32) -> f32 {
+pub(crate) fn flat_mesh_z(_: *mut c_void, _: f32, _: f32) -> f32 {
     0.0
 }
 

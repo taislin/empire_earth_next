@@ -27,11 +27,9 @@ use crate::units::player_lists::{
     EE_UNITS_LISTS_TOWNS,
 };
 use crate::units::player_objects::EeUnitsPlayerObjects;
-use crate::world::layout::layout;
 use crate::world::map_fields::{EeUnitsMapFields, EeUnitsRtsMapFields};
 use crate::world::player_fields::{EeUnitsPlayerFields, EeUnitsPlayerSaved, EeUnitsRtsPlayerFields};
 use crate::world::stats_fields::EeUnitsUnitClassUpgradeFields;
-use crate::world::unit_arrays::RawArray;
 use crate::world::unit_class_fields::EeUnitsUnitClassFields;
 use crate::world::unit_fields::{bool_byte, EeUnitsComplexUnitFields, EeUnitsRtsUnitFields, EeUnitsUnitFields};
 
@@ -246,16 +244,11 @@ impl<'t> UnitView<'t> {
 
     /// `mComplexUnit` resolved against `world` without re-entering the global world lock.
     pub fn complex_unit_in(&self, world: &crate::World) -> Option<UnitView<'t>> {
-        let handle = self.complex_unit_handle();
-        if handle == 0 {
-            return None;
-        }
-        if let Some(view) = Self::lookup_handle_in(world, handle) {
-            return Some(view);
-        }
-        let kind = unit_kind_at(handle as usize);
-        debug_assert!(kind <= OBJECT_COMPLEX_UNIT, "ee_sim::world: {handle:#x} is not a unit (kind byte {kind})");
-        Some(UnitView { object: handle as usize, unit_id: None, kind, _t: PhantomData })
+        let id = self.unit_fields().mComplexUnit?;
+        let u = world.units().get(id)?;
+        let kind = u.rts.mObjectKind.mValue;
+        debug_assert!(kind <= OBJECT_COMPLEX_UNIT, "ee_sim::world: {id:?} is not a unit (kind byte {kind})");
+        Some(UnitView { object: u.as_handle() as usize, unit_id: Some(id), kind, _t: PhantomData })
     }
 
     /// Returns the generational [`crate::ids::UnitId`] of this unit when backed by the `Units` arena.
@@ -276,9 +269,7 @@ impl<'t> UnitView<'t> {
 
     #[inline]
     fn unit_ref(&self) -> &'t crate::world::unit::Unit {
-        // SAFETY: `self.object` is a live `Unit` (either in `Units` or a test `Box<Unit>`),
-        // valid for `'t` under `WorldRead`'s contract.
-        unsafe { &*std::ptr::with_exposed_provenance::<crate::world::unit::Unit>(self.object) }
+        Record::<'t, crate::world::unit::Unit>::at(self.object, 0).get()
     }
 
     fn need_unit(&self) {
@@ -354,21 +345,53 @@ impl<'t> UnitView<'t> {
     pub fn node_freed(&self) -> bool {
         read_bool_ref(&self.rts_fields().mIsNodeFreed)
     }
+    /// `mNext`'s [`crate::ids::UnitId`]
+    pub fn next_id(&self) -> Option<crate::ids::UnitId> {
+        self.rts_fields().mNext
+    }
     /// `mNext`: the next unit of its owner's list
     pub fn next(&self) -> Option<UnitView<'t>> {
-        self.other(self.rts_fields().mNext as usize)
+        self.view_of_id(self.rts_fields().mNext)
+    }
+    /// `mNext` resolved against `world` without re-entering the global world lock.
+    pub fn next_in(&self, world: &crate::World) -> Option<UnitView<'t>> {
+        let id = self.rts_fields().mNext?;
+        let u = world.units().get(id)?;
+        let kind = u.rts.mObjectKind.mValue;
+        debug_assert!(kind <= OBJECT_COMPLEX_UNIT, "ee_sim::world: {id:?} is not a unit (kind byte {kind})");
+        Some(UnitView { object: u.as_handle() as usize, unit_id: Some(id), kind, _t: PhantomData })
+    }
+    /// `mTile`'s [`crate::ids::TilePos`] (`None` off the map)
+    pub fn tile_pos(&self) -> Option<crate::ids::TilePos> {
+        self.rts_fields().mTile
+    }
+    /// `mTile` resolved against `world` without re-entering the global world lock (`None` off the map).
+    pub fn tile_in(&self, world: &crate::World) -> Option<TileView<'t>> {
+        let pos = self.rts_fields().mTile?;
+        TileView::at(world.map()?.tile_at_pos(pos)?.as_handle() as usize)
     }
     /// `mTile` (None off the map)
     pub fn tile(&self) -> Option<TileView<'t>> {
-        TileView::at(self.rts_fields().mTile as usize)
+        let pos = self.rts_fields().mTile?;
+        crate::world::game_hooks::with_world(|w| TileView::at(w.map()?.tile_at_pos(pos)?.as_handle() as usize))
+    }
+    /// `mPlayer`'s [`crate::ids::PlayerId`]
+    pub fn player_id(&self) -> Option<crate::ids::PlayerId> {
+        self.rts_fields().mPlayer
+    }
+    /// `mPlayer` resolved against `world` without re-entering the global world lock.
+    pub fn player_in(&self, world: &crate::World) -> Option<PlayerView<'t>> {
+        let pid = self.rts_fields().mPlayer?;
+        PlayerView::at(world.player_handle(pid) as usize)
     }
     /// `mPlayer` (its owner)
     pub fn player(&self) -> Option<PlayerView<'t>> {
-        PlayerView::at(self.rts_fields().mPlayer as usize)
+        let pid = self.rts_fields().mPlayer?;
+        crate::world::game_hooks::with_world(|w| PlayerView::at(w.player_handle(pid) as usize))
     }
     /// `mTileNode != NULL` (0: not a valid target)
     pub fn has_tile_node(&self) -> bool {
-        !self.rts_fields().mTileNode.is_null()
+        self.rts_fields().mTileNode.is_some()
     }
 
     // -- EEUnit
@@ -385,21 +408,43 @@ impl<'t> UnitView<'t> {
     pub fn hidden_flags(&self) -> u8 {
         self.unit_fields().mHiddenFlags
     }
+    /// `mUnitClass`'s [`crate::ids::ClassId`]
+    pub fn class_id(&self) -> Option<crate::ids::ClassId> {
+        self.unit_fields().mUnitClass
+    }
+    /// `mUnitClass` resolved against `world`.
+    pub fn class_in(&self, world: &crate::World) -> Option<ClassView<'t>> {
+        let cid = self.unit_fields().mUnitClass?;
+        ClassView::at(world.class(cid)?.as_handle() as usize)
+    }
     /// `mUnitClass`
     pub fn class(&self) -> Option<ClassView<'t>> {
-        ClassView::at(self.unit_fields().mUnitClass as usize)
+        let cid = self.unit_fields().mUnitClass?;
+        crate::world::unit_class::class_handle_at(cid.index()).and_then(|h| ClassView::at(h as usize))
     }
     /// `mStats` (its player's upgrade of its class)
     pub fn stats(&self) -> Option<StatsView<'t>> {
-        StatsView::at(self.unit_fields().mStats as usize)
+        StatsView::at(crate::ids::StatsHandle::opt_raw(self.unit_fields().mStats))
+    }
+    /// `mComplexUnit`'s [`crate::ids::UnitId`] (`None`: not a complex unit)
+    pub fn complex_unit_id(&self) -> Option<crate::ids::UnitId> {
+        self.unit_fields().mComplexUnit
     }
     /// `mComplexUnit`'s handle (0: none; the unit itself for every complex unit on the map)
     pub fn complex_unit_handle(&self) -> u64 {
-        self.unit_fields().mComplexUnit as u64
+        match self.unit_fields().mComplexUnit {
+            None => 0,
+            Some(id) if self.unit_id == Some(id) || self.unit_id.is_none() => self.object as u64,
+            Some(id) => Self::handle_of_opt(Some(id)),
+        }
     }
     /// `mComplexUnit`
     pub fn complex_unit(&self) -> Option<UnitView<'t>> {
-        self.other(self.complex_unit_handle() as usize)
+        match self.unit_fields().mComplexUnit {
+            None => None,
+            Some(id) if self.unit_id == Some(id) || self.unit_id.is_none() => Some(*self),
+            Some(id) => self.view_of_id(Some(id)),
+        }
     }
 
     // -- EEComplexUnit
@@ -460,21 +505,24 @@ impl<'t> UnitView<'t> {
     }
     /// `mCommand`'s handle (an `EEUnitAction*`, 0: none)
     pub fn command_handle(&self) -> u64 {
-        self.complex_fields().mCommand as u64
+        crate::ids::ActionHandle::opt_u64(self.complex_fields().mCommand)
     }
     /// `mCommand ? mCommand->mType : 0`
     pub fn command_type(&self) -> u32 {
         match self.command_handle() as usize {
             0 => 0,
-            // SAFETY: a live unit's action is live while it points to it
-            action => unsafe {
-                std::ptr::read(std::ptr::with_exposed_provenance::<u32>(action + layout().action_type as usize))
-            },
+            action => {
+                *Record::<'t, u32>::at(action, std::mem::offset_of!(crate::units::script::Action, kind) as u64).get()
+            }
         }
+    }
+    /// `mGoalState`'s [`crate::ids::GoalId`]
+    pub fn goal_id(&self) -> Option<crate::ids::GoalId> {
+        self.complex_fields().mGoalState
     }
     /// `mGoalState`'s handle (an `EEUnitGoal*`, 0: none)
     pub fn goal_handle(&self) -> u64 {
-        self.complex_fields().mGoalState as u64
+        self.complex_fields().mGoalState.map_or(0, crate::ids::GoalId::to_raw)
     }
     /// `mGoalState`'s `mKind` and `mID` (None: no goal)
     pub fn goal(&self) -> Option<(u8, u32)> {
@@ -499,40 +547,77 @@ impl<'t> UnitView<'t> {
         }
         self.unit_ref().goal_queues().iter().map(|&q| q as u64).collect()
     }
+    /// `mActiveGoal`'s [`crate::ids::GoalId`]
+    pub fn active_goal_id(&self) -> Option<crate::ids::GoalId> {
+        self.complex_fields().mActiveGoal
+    }
     pub fn active_goal_handle(&self) -> u64 {
-        self.complex_fields().mActiveGoal as u64
+        self.complex_fields().mActiveGoal.map_or(0, crate::ids::GoalId::to_raw)
     }
     /// `mActiveGoal`'s `mKind` and `mID` (None: none)
     pub fn active_goal(&self) -> Option<(u8, u32)> {
         goal_kind_id(self.active_goal_handle() as usize)
     }
+    /// `mActiveGroup`'s [`crate::ids::GroupId`]
+    pub fn active_group_id(&self) -> Option<crate::ids::GroupId> {
+        self.complex_fields().mActiveGroup
+    }
     /// `mActiveGroup`'s handle (an `EEActiveGroup*`, 0: none)
     pub fn active_group_handle(&self) -> u64 {
-        self.complex_fields().mActiveGroup as u64
+        self.complex_fields().mActiveGroup.map_or(0, crate::ids::GroupId::to_raw)
     }
     /// `mHerd`'s handle (an `EEHerd*`, 0: none)
     pub fn herd_handle(&self) -> u64 {
-        self.complex_fields().mHerd as u64
+        crate::ids::HerdHandle::opt_u64(self.complex_fields().mHerd)
+    }
+    fn handle_of_opt(id: Option<crate::ids::UnitId>) -> u64 {
+        let Some(id) = id else {
+            return 0;
+        };
+        crate::world::game_hooks::with_world(|w| w.units().handle_of(id).unwrap_or(0))
+    }
+
+    fn view_of_id(&self, id: Option<crate::ids::UnitId>) -> Option<UnitView<'t>> {
+        let id = id?;
+        crate::world::game_hooks::with_world(|w| {
+            let u = w.units().get(id)?;
+            let kind = u.rts.mObjectKind.mValue;
+            debug_assert!(kind <= OBJECT_COMPLEX_UNIT, "ee_sim::world: {id:?} is not a unit (kind byte {kind})");
+            Some(UnitView { object: u.as_handle() as usize, unit_id: Some(id), kind, _t: PhantomData })
+        })
+    }
+
+    /// `mContainer`'s [`crate::ids::UnitId`]
+    pub fn container_id(&self) -> Option<crate::ids::UnitId> {
+        self.complex_fields().mContainer
     }
     /// `mContainer`'s handle (0: none)
     pub fn container_handle(&self) -> u64 {
-        self.complex_fields().mContainer as u64
+        Self::handle_of_opt(self.complex_fields().mContainer)
     }
     /// `mContainer` (an airport holding an aircraft, a transport its cargo)
     pub fn container(&self) -> Option<UnitView<'t>> {
-        self.other(self.container_handle() as usize)
+        self.view_of_id(self.complex_fields().mContainer)
+    }
+    /// `mPreviousPart`'s [`crate::ids::UnitId`]
+    pub fn previous_part_id(&self) -> Option<crate::ids::UnitId> {
+        self.complex_fields().mPreviousPart
     }
     /// `mPreviousPart`'s handle (0: none, the first part of a linked group or a single unit)
     pub fn previous_part_handle(&self) -> u64 {
-        self.complex_fields().mPreviousPart as u64
+        Self::handle_of_opt(self.complex_fields().mPreviousPart)
     }
-    /// `mNextPart`'s handle (0: none)
     /// `mPreviousPart`
     pub fn previous_part(&self) -> Option<UnitView<'t>> {
-        self.other(self.previous_part_handle() as usize)
+        self.view_of_id(self.complex_fields().mPreviousPart)
     }
+    /// `mNextPart`'s [`crate::ids::UnitId`]
+    pub fn next_part_id(&self) -> Option<crate::ids::UnitId> {
+        self.complex_fields().mNextPart
+    }
+    /// `mNextPart`'s handle (0: none)
     pub fn next_part_handle(&self) -> u64 {
-        self.complex_fields().mNextPart as u64
+        Self::handle_of_opt(self.complex_fields().mNextPart)
     }
     /// `mCurrentResearch`
     pub fn current_research(&self) -> i64 {
@@ -544,7 +629,7 @@ impl<'t> UnitView<'t> {
     }
     /// `mBuildQueue[i].mTechnology` (None past the end)
     pub fn build_queue_technology(&self, i: usize) -> Option<i64> {
-        self.complex_fields().mBuildQueue.as_slice().get(i).map(|e| e.mTechnology as i64)
+        self.complex_fields().mBuildQueue.get(i).map(|e| e.mTechnology as i64)
     }
     /// The complex unit's record (its containers: units round 18).
     pub fn complex_fields(&self) -> &'t EeUnitsComplexUnitFields {
@@ -554,65 +639,107 @@ impl<'t> UnitView<'t> {
     pub fn cargo_len(&self) -> usize {
         self.complex_fields().mCargo.len()
     }
+    /// `mCargo[i]`'s [`crate::ids::UnitId`] (`None` past the end or for a NULL entry).
+    pub fn cargo_id(&self, i: usize) -> Option<crate::ids::UnitId> {
+        self.complex_fields().mCargo.get(i).copied().flatten()
+    }
     /// `mCargo[i]`'s handle (0 past the end or for a NULL entry)
     pub fn cargo_handle(&self, i: usize) -> u64 {
-        self.complex_fields().mCargo.as_slice().get(i).map_or(0, |&c| c as u64)
+        Self::handle_of_opt(self.cargo_id(i))
     }
     /// `mCargo[i]`
     pub fn cargo(&self, i: usize) -> Option<UnitView<'t>> {
-        self.other(self.cargo_handle(i) as usize)
+        self.view_of_id(self.cargo_id(i))
     }
 }
 
 /// The members the units' saves read (the units' state lane, round 1: unit_save_views.rs).
 impl<'t> UnitView<'t> {
+    /// `mLauncherClass`'s [`crate::ids::ClassId`]
+    pub fn launcher_class_id(&self) -> Option<crate::ids::ClassId> {
+        self.complex_fields().mLauncherClass
+    }
     /// `mLauncherClass`, `mPatrolGroup`, `mHomeBase`, `mGatheredResource`, `mLastAttacker`, `mOwner`, `mMine`,
     /// `mHolder`, `mBehavior`, `mLastResource` (0: none)
     pub fn launcher_class_handle(&self) -> u64 {
-        self.complex_fields().mLauncherClass as u64
+        self.complex_fields()
+            .mLauncherClass
+            .and_then(|cid| crate::world::unit_class::class_handle_at(cid.index()))
+            .unwrap_or(0)
+    }
+    pub fn patrol_group_id(&self) -> Option<crate::ids::PatrolGroupId> {
+        self.complex_fields().mPatrolGroup
     }
     pub fn patrol_group_handle(&self) -> u64 {
-        self.complex_fields().mPatrolGroup as u64
+        self.complex_fields().mPatrolGroup.map_or(0, crate::ids::PatrolGroupId::to_raw)
+    }
+    pub fn home_base_id(&self) -> Option<crate::ids::UnitId> {
+        self.complex_fields().mHomeBase
     }
     pub fn home_base_handle(&self) -> u64 {
-        self.complex_fields().mHomeBase as u64
+        Self::handle_of_opt(self.complex_fields().mHomeBase)
+    }
+    pub fn gathered_resource_id(&self) -> Option<crate::ids::UnitId> {
+        self.complex_fields().mGatheredResource
     }
     pub fn gathered_resource_handle(&self) -> u64 {
-        self.complex_fields().mGatheredResource as u64
+        Self::handle_of_opt(self.complex_fields().mGatheredResource)
+    }
+    pub fn last_attacker_id(&self) -> Option<crate::ids::UnitId> {
+        self.complex_fields().mLastAttacker
     }
     pub fn last_attacker_handle(&self) -> u64 {
-        self.complex_fields().mLastAttacker as u64
+        Self::handle_of_opt(self.complex_fields().mLastAttacker)
+    }
+    pub fn owner_id(&self) -> Option<crate::ids::UnitId> {
+        self.complex_fields().mOwner
     }
     pub fn owner_handle(&self) -> u64 {
-        self.complex_fields().mOwner as u64
+        Self::handle_of_opt(self.complex_fields().mOwner)
+    }
+    pub fn mine_id(&self) -> Option<crate::ids::UnitId> {
+        self.complex_fields().mMine
     }
     pub fn mine_handle(&self) -> u64 {
-        self.complex_fields().mMine as u64
+        Self::handle_of_opt(self.complex_fields().mMine)
+    }
+    pub fn holder_id(&self) -> Option<crate::ids::UnitId> {
+        self.complex_fields().mHolder
     }
     pub fn holder_handle(&self) -> u64 {
-        self.complex_fields().mHolder as u64
+        Self::handle_of_opt(self.complex_fields().mHolder)
+    }
+    pub fn behavior_id(&self) -> Option<crate::ids::BehaviorId> {
+        self.complex_fields().mBehavior
     }
     pub fn behavior_handle(&self) -> u64 {
-        self.complex_fields().mBehavior as u64
+        crate::world::unit_fields::behavior_handle(self.complex_fields().mBehavior)
+    }
+    pub fn last_resource_id(&self) -> Option<crate::ids::UnitId> {
+        self.complex_fields().mLastResource
     }
     pub fn last_resource_handle(&self) -> u64 {
-        self.complex_fields().mLastResource as u64
+        Self::handle_of_opt(self.complex_fields().mLastResource)
     }
     /// A unit pointer member as a view (`home_base_handle` etc.; the C++ dereferenced it as a live unit).
     pub fn unit_at(&self, handle: u64) -> Option<UnitView<'t>> {
         self.other(handle as usize)
     }
+    /// `mHeldUnits`' [`crate::ids::UnitId`]s
+    pub fn held_unit_ids(&self) -> &[Option<crate::ids::UnitId>] {
+        &self.complex_fields().mHeldUnits
+    }
     /// `mHeldUnits`' handles
     pub fn held_unit_handles(&self) -> Vec<u64> {
-        self.complex_fields().mHeldUnits.as_slice().iter().map(|&h| h as u64).collect()
+        self.complex_fields().mHeldUnits.iter().map(|&id| Self::handle_of_opt(id)).collect()
     }
     /// `mUnitVariables` (`long`s)
     pub fn unit_variables(&self) -> Vec<i64> {
-        self.complex_fields().mUnitVariables.as_slice().iter().map(|&v| v as i64).collect()
+        self.complex_fields().mUnitVariables.iter().map(|&v| v as i64).collect()
     }
     /// `mBoundedPathTiles` (`U2DPoint<long>`s: x, y)
     pub fn bounded_path_tiles(&self) -> Vec<(i64, i64)> {
-        self.complex_fields().mBoundedPathTiles.as_slice().iter().map(|t| (t.mX as i64, t.mY as i64)).collect()
+        self.complex_fields().mBoundedPathTiles.iter().map(|t| (t.mX as i64, t.mY as i64)).collect()
     }
     /// `mContacts.mCount` and the contact unit handles in H5 prepend order, resolved against `world`.
     pub fn contacts_in(&self, world: &crate::World) -> (u64, Vec<u64>) {
@@ -681,7 +808,7 @@ impl<'t> UnitView<'t> {
     }
     /// `mBuildQueue[i]`'s `mTechnology` and `mFlag`, in order
     pub fn build_queue(&self) -> Vec<(i64, i64)> {
-        self.complex_fields().mBuildQueue.as_slice().iter().map(|e| (e.mTechnology as i64, e.mFlag as i64)).collect()
+        self.complex_fields().mBuildQueue.iter().map(|e| (e.mTechnology as i64, e.mFlag as i64)).collect()
     }
 }
 
@@ -691,10 +818,9 @@ impl<'t> UnitView<'t> {
 /// `herd` is a live `EEHerd*`.
 pub unsafe fn herd_id(herd: u64) -> u16 {
     let f = std::ptr::with_exposed_provenance::<crate::cp::herd::EeHerdFields>(
-        herd as usize + layout().herd_fields as usize,
+        herd as usize + crate::cp::herd::HERD_FIELDS,
     );
-    // SAFETY: the caller's contract
-    unsafe { (*f).mID }
+    (*f).mID
 }
 
 /// A goal's `mKind` and `mID` (None for 0).
@@ -745,8 +871,7 @@ impl<'t> ClassView<'t> {
     }
     /// The underlying [`UnitClass`](crate::world::unit_class::UnitClass).
     pub fn unit_class(&self) -> &'t crate::world::unit_class::UnitClass {
-        // SAFETY: a live `UnitClass` while the world read token lives
-        unsafe { &*std::ptr::with_exposed_provenance::<crate::world::unit_class::UnitClass>(self.object) }
+        Record::<'t, crate::world::unit_class::UnitClass>::at(self.object, 0).get()
     }
     /// The class's record (`EeUnitsUnitClassFields`).
     pub fn fields(&self) -> Record<'t, EeUnitsUnitClassFields> {
@@ -840,10 +965,7 @@ impl<'t> StatsView<'t> {
     }
     /// The underlying [`UnitClassUpgrade`](crate::world::unit_class_upgrade::UnitClassUpgrade).
     pub fn upgrade(&self) -> &'t crate::world::unit_class_upgrade::UnitClassUpgrade {
-        // SAFETY: a live `UnitClassUpgrade` while the world read token lives
-        unsafe {
-            &*std::ptr::with_exposed_provenance::<crate::world::unit_class_upgrade::UnitClassUpgrade>(self.object)
-        }
+        Record::<'t, crate::world::unit_class_upgrade::UnitClassUpgrade>::at(self.object, 0).get()
     }
     /// The stats' record (`EeUnitsUnitClassUpgradeFields`).
     pub fn fields(&self) -> Record<'t, EeUnitsUnitClassUpgradeFields> {
@@ -896,10 +1018,7 @@ impl<'t> GroupView<'t> {
         (object != 0).then_some(GroupView { object, _t: PhantomData })
     }
     /// The view of the group `handle` (an `EEGroup*`; None for 0).
-    ///
-    /// # Safety
-    /// `handle` is 0 or a live group while `token` lives.
-    pub unsafe fn of(token: &'t WorldRead, handle: u64) -> Option<Self> {
+    pub fn of(token: &'t WorldRead, handle: u64) -> Option<Self> {
         let _ = token;
         Self::at(handle as usize)
     }
@@ -959,8 +1078,7 @@ impl<'t> PlayerView<'t> {
     }
     /// Direct shared reference to the underlying [`crate::world::player::Player`].
     pub fn player(&self) -> &'t crate::world::player::Player {
-        // SAFETY: `self.object` is a live `Player` for `'t` (the view's contract)
-        unsafe { &*std::ptr::with_exposed_provenance::<crate::world::player::Player>(self.object) }
+        Record::<'t, crate::world::player::Player>::at(self.object, 0).get()
     }
     /// `RTSPlayer`'s record (`EeUnitsRtsPlayerFields`)
     pub fn rts(&self) -> Record<'t, EeUnitsRtsPlayerFields> {
@@ -999,7 +1117,7 @@ impl<'t> PlayerView<'t> {
     }
     /// `mSelectedGroup`'s handle (an `EESelectedGroup*`, 0: none)
     pub fn selected_group_handle(&self) -> u64 {
-        self.player().objects.mSelectedGroup as u64
+        self.player().objects.mSelectedGroup.raw() as u64
     }
     /// `mSelectedGroup`
     pub fn selected_group(&self) -> Option<GroupView<'t>> {
@@ -1007,11 +1125,11 @@ impl<'t> PlayerView<'t> {
     }
     /// `mViewedUnit`'s handle (an `RTSUnit*`, 0: none)
     pub fn viewed_unit_handle(&self) -> u64 {
-        self.player().objects.mViewedUnit as u64
+        self.player().objects.mViewedUnit.raw() as u64
     }
     /// `mSelectedViewedUnit`'s handle (an `RTSUnit*`, 0: none)
     pub fn selected_viewed_unit_handle(&self) -> u64 {
-        self.player().objects.mSelectedViewedUnit as u64
+        self.player().objects.mSelectedViewedUnit.raw() as u64
     }
     /// `mComputerPlayer != NULL`
     pub fn has_computer_player(&self) -> bool {
@@ -1019,15 +1137,15 @@ impl<'t> PlayerView<'t> {
     }
     /// `mComputerPlayer`'s handle (an `EEComputerPlayer*`, 0: a human player)
     pub fn computer_player_handle(&self) -> u64 {
-        self.player().objects.mComputerPlayer as u64
+        self.player().objects.mComputerPlayer.raw() as u64
     }
     /// `mActiveGroup`'s handle (an `EESelectedGroup*`)
     pub fn active_group_handle(&self) -> u64 {
-        self.player().objects.mActiveGroup as u64
+        self.player().objects.mActiveGroup.raw() as u64
     }
     /// `mGroups[i]`'s handle (a hot-key `EEGroup*`; 0 past the 20)
     pub fn hot_key_group_handle(&self, i: usize) -> u64 {
-        self.player().objects.mGroups.get(i).map_or(0, |&g| g as u64)
+        self.player().objects.mGroups.get(i).map_or(0, |&g| g.raw() as u64)
     }
     /// `mEnemies[player]` (non-zero: at war; 0 past the table)
     pub fn enemy(&self, player: usize) -> u64 {
@@ -1036,7 +1154,7 @@ impl<'t> PlayerView<'t> {
     /// `mFirstUnit`: the first unit of its list (then [`UnitView::next`])
     pub fn first_unit(&self) -> Option<UnitView<'t>> {
         // a live player's list head is a live unit or 0
-        UnitView::from_live_handle(self.player().objects.mFirstUnit as usize)
+        UnitView::from_live_handle(self.player().objects.mFirstUnit.raw())
     }
     /// Its units in list order (`mFirstUnit`, then each unit's `mNext`).
     pub fn units(&self) -> impl Iterator<Item = UnitView<'t>> {
@@ -1054,8 +1172,14 @@ impl<'t> PlayerView<'t> {
     pub fn list(&self, list: u32) -> &[u64] {
         // a live player's lists (made by its constructor, freed by its destructor) or 0
         let lists = self.player().objects.mLists;
-        // SAFETY: as above; nothing changes them while the world is read
-        unsafe { lists.as_ref() }.and_then(|l| l.lists.get(list as usize)).map_or(&[], Vec::as_slice)
+        if lists.is_null() {
+            return &[];
+        }
+        Record::<'t, crate::units::player_lists::EeUnitsPlayerLists>::at(lists.raw(), 0)
+            .get()
+            .lists
+            .get(list as usize)
+            .map_or(&[], Vec::as_slice)
     }
     fn list_at(&self, list: u32, i: usize) -> u64 {
         self.list(list).get(i).copied().unwrap_or(0)
@@ -1121,11 +1245,19 @@ impl<'t> WorldView<'t> {
     }
     /// `RTSWorld`'s record (`EeRtsWorldFields`)
     pub fn rts(&self) -> Record<'t, EeRtsWorldFields> {
-        Record::at(self.object, layout().rts_world_fields)
+        #[cfg(test)]
+        if let Some(o) = TEST_WORLD_OFFSETS.with(|t| t.get()) {
+            return Record::at(self.object, o.rts_world_fields);
+        }
+        Record::at(crate::world::game_hooks::world_rts_fields(self.object as u64) as usize, 0)
     }
     /// `EEWorld`'s record (`EeWorldFields`)
     pub fn fields(&self) -> Record<'t, EeWorldFields> {
-        Record::at(self.object, layout().world_fields)
+        #[cfg(test)]
+        if let Some(o) = TEST_WORLD_OFFSETS.with(|t| t.get()) {
+            return Record::at(self.object, o.world_fields);
+        }
+        Record::at(crate::world::game_hooks::world_fields(self.object as u64) as usize, 0)
     }
     /// `mNumPlayers`
     pub fn num_players(&self) -> u64 {
@@ -1164,7 +1296,11 @@ impl<'t> WorldView<'t> {
     }
     /// `&mGameOptions` (an `EEGameOptions*`)
     pub fn game_options_handle(&self) -> u64 {
-        (self.object + layout().world_game_options as usize) as u64
+        #[cfg(test)]
+        if let Some(o) = TEST_WORLD_OFFSETS.with(|t| t.get()) {
+            return (self.object + o.world_game_options as usize) as u64;
+        }
+        crate::world::game_hooks::world_game_options(self.object as u64)
     }
     /// `mGameOptions`' plain members (`EeAppOptionsFields`, at the `EEGameOptions` head's offset: heads.rs)
     pub fn game_options(&self) -> Record<'t, EeAppOptionsFields> {
@@ -1175,10 +1311,15 @@ impl<'t> WorldView<'t> {
     }
     /// `mLobbyOptions`' plain members (`gGameOptions`, the lobby's: as [`WorldView::game_options`])
     pub fn lobby_options(&self) -> Record<'t, EeAppOptionsFields> {
-        Record::at(
-            self.object + layout().world_lobby_options as usize,
-            core::mem::offset_of!(crate::world::heads::GameOptionsHead, fields) as u64,
-        )
+        #[cfg(test)]
+        let base = if let Some(o) = TEST_WORLD_OFFSETS.with(|t| t.get()) {
+            self.object + o.world_lobby_options as usize
+        } else {
+            crate::world::game_hooks::world_lobby_options(self.object as u64) as usize
+        };
+        #[cfg(not(test))]
+        let base = crate::world::game_hooks::world_lobby_options(self.object as u64) as usize;
+        Record::at(base, core::mem::offset_of!(crate::world::heads::GameOptionsHead, fields) as u64)
     }
     /// The ghost units' count and the ghost `i` (an `EEGhostUnit*`, 0 past the end): the list is Rust's
     /// (ee_sim app ghosts.rs); the ghosts' own lock (`mGhostUnitsLock`) is the caller's to hold
@@ -1218,13 +1359,8 @@ impl<'t> WorldView<'t> {
     }
     /// `gPhysics`'s saved block (`EeUnitsPhysicsSaved`, a base of `EEPhysics`; None before the physics exists)
     pub fn physics(&self) -> Option<Record<'t, EeUnitsPhysicsSaved>> {
-        let at = layout().physics_pointer as usize;
-        if at == 0 {
-            return None;
-        }
-        // SAFETY: the registered address of the `gPhysics` pointer variable
-        let physics = unsafe { std::ptr::read(std::ptr::with_exposed_provenance::<usize>(at)) };
-        (physics != 0).then(|| Record::at(physics, layout().physics_saved))
+        let p = crate::world::game_hooks::physics_saved() as usize;
+        (p != 0).then(|| Record::at(p, 0))
     }
     /// `gPhysics->mGameTime` (0 before the physics exists)
     pub fn game_time(&self) -> i64 {
@@ -1237,7 +1373,11 @@ impl<'t> WorldView<'t> {
     /// The world (`&gWorld`, registered with the layout).
     pub fn global(token: &'t WorldRead) -> Option<Self> {
         let _ = token;
-        let handle = layout().world_address;
+        #[cfg(test)]
+        if let Some(o) = TEST_WORLD_OFFSETS.with(|t| t.get()) {
+            return (o.world_address != 0).then_some(WorldView { object: o.world_address as usize, _t: PhantomData });
+        }
+        let handle = crate::world::game_hooks::world_address();
         (handle != 0).then_some(WorldView { object: handle as usize, _t: PhantomData })
     }
     /// `mMap`
@@ -1253,11 +1393,10 @@ pub fn world_options(lobby: bool) -> EeAppOptionsFields {
     if let Some(o) = TEST_OPTIONS.with(|t| t.get()) {
         return o;
     }
-    if crate::world::layout::get().is_none() {
+    if !crate::world::game_hooks::is_installed() {
         return EeAppOptionsFields::default();
     }
-    // SAFETY: a read of the one live world's members
-    let t = unsafe { WorldRead::begin() };
+    let t = crate::units::rec::read_token();
     WorldView::global(&t).map_or_else(EeAppOptionsFields::default, |w| {
         let r = if lobby { w.lobby_options() } else { w.game_options() };
         *r.get()
@@ -1275,6 +1414,38 @@ pub fn set_test_options(options: Option<EeAppOptionsFields>) {
     TEST_OPTIONS.with(|t| t.set(options));
 }
 
+/// Test-only overrides for `WorldView` offsets so unit tests can use `FakeWorld` without `game_hooks`.
+#[cfg(test)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct TestWorldOffsets {
+    pub(crate) rts_world_fields: u64,
+    pub(crate) world_fields: u64,
+    pub(crate) world_game_options: u64,
+    pub(crate) world_lobby_options: u64,
+    pub(crate) world_address: u64,
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_WORLD_OFFSETS: std::cell::Cell<Option<TestWorldOffsets>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) struct TestWorldOffsetsGuard(Option<TestWorldOffsets>);
+
+#[cfg(test)]
+impl Drop for TestWorldOffsetsGuard {
+    fn drop(&mut self) {
+        TEST_WORLD_OFFSETS.with(|t| t.set(self.0));
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn with_test_world_offsets(offsets: TestWorldOffsets) -> TestWorldOffsetsGuard {
+    let prev = TEST_WORLD_OFFSETS.with(|t| t.replace(Some(offsets)));
+    TestWorldOffsetsGuard(prev)
+}
+
 // ============================================================================
 // WP-C: Map, tiles and areas (`MapView`, `TileView`)
 // ============================================================================
@@ -1287,9 +1458,7 @@ pub struct MapView<'t> {
 
 impl<'t> MapView<'t> {
     fn at(object: usize) -> Option<Self> {
-        // SAFETY: `object` is 0 or a live `Map` owned by `World` while the read token lives.
-        (object != 0)
-            .then(|| MapView { map: unsafe { &*std::ptr::with_exposed_provenance::<crate::world::map::Map>(object) } })
+        (object != 0).then(|| MapView { map: Record::<'t, crate::world::map::Map>::at(object, 0).get() })
     }
     /// The view of a borrowed [`Map`](crate::world::map::Map).
     pub fn from_map(map: &'t crate::world::map::Map) -> Self {
@@ -1348,10 +1517,7 @@ pub struct TileView<'t> {
 
 impl<'t> TileView<'t> {
     fn at(object: usize) -> Option<Self> {
-        // SAFETY: `object` is 0 or a live `Tile` while the owning `WorldRead` token lives.
-        (object != 0).then(|| TileView {
-            tile: unsafe { &*std::ptr::with_exposed_provenance::<crate::world::map::Tile>(object) },
-        })
+        (object != 0).then(|| TileView { tile: Record::<'t, crate::world::map::Tile>::at(object, 0).get() })
     }
     /// The view of a borrowed [`Tile`](crate::world::map::Tile).
     pub fn from_tile(tile: &'t crate::world::map::Tile) -> Self {

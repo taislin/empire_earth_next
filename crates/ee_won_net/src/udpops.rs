@@ -572,61 +572,6 @@ pub unsafe fn ee_won_udprecvop_free(r: *mut EeWonUdpRecvOp) {
 pub unsafe fn ee_won_udprecvop_address(r: *const EeWonUdpRecvOp) -> *mut EeWonIpAddr {
     boxed(obj!(r).address())
 }
-/// `SetFromAddr`.
-///
-/// # Safety
-/// `r` is live, `addr` a live value.
-pub unsafe fn ee_won_udprecvop_set_address(r: *const EeWonUdpRecvOp, addr: *const EeWonIpAddr) {
-    // SAFETY: the caller's value
-    obj!(r).set_address(unsafe { &*addr })
-}
-/// `SetMsg`.
-///
-/// # Safety
-/// `r` is live; `bytes` null or live.
-pub unsafe fn ee_won_udprecvop_set_msg(r: *const EeWonUdpRecvOp, bytes: *mut c_void) {
-    obj!(r).set_msg(WonObj::of(bytes))
-}
-/// `SetMessageVerifier`: the C++ check function and its context, kept as they are.
-///
-/// # Safety
-/// `r` is live.
-pub unsafe fn ee_won_udprecvop_set_verifier(r: *const EeWonUdpRecvOp, verifier: *mut c_void, context: *mut c_void) {
-    obj!(r).set_verifier(verifier as usize, context as usize)
-}
-/// `RecvCallback`: a datagram from `from` (`data` null for none).
-///
-/// # Safety
-/// `r` is live; `data` null or `length` readable bytes; `from` a live value.
-pub unsafe fn ee_won_udprecvop_recv(
-    r: *const EeWonUdpRecvOp,
-    data: *const u8,
-    length: usize,
-    from: *const EeWonIpAddr,
-) {
-    let d = if data.is_null() || length == 0 {
-        &[][..]
-    } else {
-        // SAFETY: the caller's bytes
-        unsafe { std::slice::from_raw_parts(data, length) }
-    };
-    // SAFETY: the caller's value
-    obj!(r).recv(d, unsafe { &*from })
-}
-/// `CleanupHook`.
-///
-/// # Safety
-/// `r` is live.
-pub unsafe fn ee_won_udprecvop_cleanup(r: *const EeWonUdpRecvOp) {
-    obj!(r).cleanup()
-}
-/// `RunHook`.
-///
-/// # Safety
-/// `r` is live.
-pub unsafe fn ee_won_udprecvop_run(r: *const EeWonUdpRecvOp) {
-    obj!(r).run()
-}
 
 /// A request op's object with a Rust body, its address and manager set (the deleted subclasses' constructors).
 ///
@@ -677,27 +622,6 @@ pub unsafe fn ee_won_udpsendrecvop_free(r: *mut EeWonUdpSendRecvOp) {
         // SAFETY: the caller's object
         drop(unsafe { Box::from_raw(r) });
     }
-}
-/// `RunHook`.
-///
-/// # Safety
-/// `r` is live.
-pub unsafe fn ee_won_udpsendrecvop_run(r: *const EeWonUdpSendRecvOp) {
-    obj!(r).run()
-}
-/// `RecvCallback` (`wait` the ended op as `RefCount*`).
-///
-/// # Safety
-/// `r` is live; `wait` is live.
-pub unsafe fn ee_won_udpsendrecvop_recv_done(r: *const EeWonUdpSendRecvOp, wait: *mut c_void) {
-    obj!(r).recv_done(WonObj::of(wait))
-}
-/// `CleanupHook`.
-///
-/// # Safety
-/// `r` is live.
-pub unsafe fn ee_won_udpsendrecvop_cleanup(r: *const EeWonUdpSendRecvOp) {
-    obj!(r).cleanup()
 }
 
 #[cfg(test)]

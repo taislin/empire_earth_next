@@ -3,7 +3,7 @@
 //! `offset_of!` here, a constant. `EEWorldLayoutRegister` checks every head once at start-up
 //! ([`ee_world_record_bases_check`]), so a view may read a record at its head's offset instead of a layout entry.
 
-use ee_base::record_head::{self, EeRecordBase, NESynchronousCommunicationsHead, RecordBase, UReferenceCounterHead};
+use ee_base::record_head::{self, NESynchronousCommunicationsHead, RecordBase, UReferenceCounterHead};
 
 use crate::app::options_fields::{EeAppOptionsFields, EeAppOptionsPlayerFields};
 use crate::records::{EeClientFields, EeEnvironmentFields, EeGameStateFields, EeServerFields};
@@ -127,14 +127,11 @@ ee_base::record_head! {
 /// Every remaining C++-instantiated head's record bases (checked at start-up by `EEWorldLayout.cpp`).
 pub const HEADS: &[&[RecordBase]] = &[ServerHead::BASES];
 
-/// The C++ hands its compiler's record bases (`EE_RECORD_BASE`, ee/EERecordBase.h) once at start-up: false, with each
-/// difference on stderr, when one differs from its head's, a head lacks one or a head was not checked.
-///
-/// # Safety
-/// `bases` points to `count` records with NUL-terminated names.
-pub unsafe fn ee_world_record_bases_check(bases: *const EeRecordBase, count: usize) -> bool {
-    // SAFETY: the caller's contract
-    let cpp = unsafe { record_head::from_ffi(bases, count) };
+/// Checks the caller's record bases once at start-up: false, with each difference on stderr, when one differs from
+/// its head's, a head lacks one or a head was not checked.
+pub fn ee_world_record_bases_check(bases: &[RecordBase]) -> bool {
+    let cpp: Vec<(String, String, u64)> =
+        bases.iter().map(|b| (b.class.to_owned(), b.record.to_owned(), b.offset as u64)).collect();
     match record_head::check(&cpp, HEADS) {
         Ok(()) => true,
         Err(e) => {

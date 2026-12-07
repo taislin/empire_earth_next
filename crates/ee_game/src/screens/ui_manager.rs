@@ -89,7 +89,6 @@ pub const EE_SCREENS_UM_ENGINE_HEADER_STRING: i32 = 33173;
 pub const EE_SCREENS_UM_ENGINE_HELP: i32 = 33175;
 
 /// One `UIControlsTable::AddControlLike`'s arguments.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensManagerControl {
     pub template_id: i32,
@@ -106,7 +105,6 @@ pub struct EeScreensManagerControl {
 }
 
 /// One `UIControlsTable::MoveControlsHorizontally`'s arguments.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensManagerMove {
     pub form: i32,
@@ -118,7 +116,6 @@ pub struct EeScreensManagerMove {
 
 /// One lobby slot `StartScenarioEditor` sets: the player's fields, its name the call's name `name` (0 the human's,
 /// 1 the computer's).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensManagerPlayer {
     pub slot: u32,

@@ -39,7 +39,7 @@ fn is_radio(h: &impl FormHost, i: i32) -> bool {
 
 /// `CheckedRadioButton`: a radio button's index moved to the checked button of its run (first looking back, then
 /// on); other controls and checked buttons stay.
-pub fn checked_radio_button(h: &impl FormHost, index: &mut i32) {
+pub(crate) fn checked_radio_button(h: &impl FormHost, index: &mut i32) {
     let mut i = *index;
     if h.kind(i) != RADIO_BUTTON || h.checked(i) {
         return;
@@ -132,7 +132,7 @@ pub fn tab(h: &mut impl FormHost, tabbing: bool, tab_stop: u32) {
 }
 
 /// `ShiftTab`: the tab stop back to the previous shown, enabled, tabbable control, wrapping round.
-pub fn shift_tab(h: &mut impl FormHost, tabbing: bool, tab_stop: u32) {
+pub(crate) fn shift_tab(h: &mut impl FormHost, tabbing: bool, tab_stop: u32) {
     if !tabbing {
         return;
     }

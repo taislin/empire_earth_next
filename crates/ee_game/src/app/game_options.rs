@@ -15,7 +15,6 @@ use crate::app::save_io::SaveHost;
 pub use ee_sim::app::options_fields::{EeAppOptionsFields, EeAppOptionsPlayerFields};
 
 /// The limits and defaults the bodies check against (gameoptions.yaml's lists and numbers, the tables' sizes).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeAppOptionsLimits {
     /// `kLoadTypeCount`

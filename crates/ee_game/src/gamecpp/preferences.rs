@@ -71,17 +71,17 @@ pub fn get_text(m: P, wide: bool) -> Vec<u8> {
 /// A string member set to a text (no NUL inside: the text ends at the first; a `UString` through a `UWideString`
 /// of the text, the same bytes).
 pub fn set_text(m: P, wide: bool, text: &[u8]) {
-    use ee_base::ustring::{ee_ustring_new, ee_uwstring_new, EeUString, EeUWideString};
+    use ee_base::ustring::{EeUStringObj, EeUWideStringObj};
     if wide {
         if wstr::state(m).is_null() {
             // SAFETY: the member's record slot, written by its owner
-            unsafe { *(m as *mut *mut EeUWideString) = ee_uwstring_new() };
+            unsafe { *(m as *mut EeUWideStringObj) = EeUWideStringObj::new() };
         }
         wstr::assign(m, text)
     } else {
         if narrow::state(m).is_null() {
             // SAFETY: the member's record slot, written by its owner
-            unsafe { *(m as *mut *mut EeUString) = ee_ustring_new() };
+            unsafe { *(m as *mut EeUStringObj) = EeUStringObj::new() };
         }
         narrow::assign(m, text)
     }
@@ -90,17 +90,17 @@ pub fn set_text(m: P, wide: bool, text: &[u8]) {
 /// A string member copied from another of the same kind (a member the fixed globals left unconstructed gets its
 /// record first: the simplified `EEGameSettings` has no string members for C++ to construct).
 fn copy(m: P, wide: bool, from: P) {
-    use ee_base::ustring::{ee_ustring_new, ee_uwstring_new, EeUString, EeUWideString};
+    use ee_base::ustring::{EeUStringObj, EeUWideStringObj};
     if wide {
         if wstr::state(m).is_null() {
             // SAFETY: the member's record slot, written by its owner
-            unsafe { *(m as *mut *mut EeUWideString) = ee_uwstring_new() };
+            unsafe { *(m as *mut EeUWideStringObj) = EeUWideStringObj::new() };
         }
         wstr::assign_from(m, from)
     } else {
         if narrow::state(m).is_null() {
             // SAFETY: the member's record slot, written by its owner
-            unsafe { *(m as *mut *mut EeUString) = ee_ustring_new() };
+            unsafe { *(m as *mut EeUStringObj) = EeUStringObj::new() };
         }
         narrow::assign_from(m, from)
     }

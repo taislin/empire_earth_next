@@ -116,16 +116,10 @@ pub fn wait_result(result: u32, count: u32) -> i32 {
 }
 
 pub unsafe fn PlatEventWait(event: *mut PlatEvent, timeout_ms: u32) -> i32 {
-    if let Some(result) = sim_wait(&[event_handle(event)], timeout_ms) {
+    if let Some(result) = crate::plat_core::time::sim_wait(&[event_handle(event)], timeout_ms) {
         return wait_result(result, 1);
     }
     wait_result(WaitForSingleObject(event_handle(event), timeout_ms), 1)
-}
-
-/// The harness clock (platform/PlatSim.h PlatSimSetTimeFactor): a finite timeout lasts 1/F of its real time. None
-/// without a factor: the Win32 wait as always.
-unsafe fn sim_wait(handles: &[HANDLE], timeout_ms: u32) -> Option<u32> {
-    crate::plat_core::time::sim_wait(handles, timeout_ms)
 }
 
 pub unsafe fn PlatEventWaitAny(events: *const *mut PlatEvent, count: u32, timeout_ms: u32) -> i32 {
@@ -137,7 +131,7 @@ pub unsafe fn PlatEventWaitAny(events: *const *mut PlatEvent, count: u32, timeou
     for (i, slot) in handles.iter_mut().enumerate().take(count as usize) {
         *slot = event_handle(*events.add(i));
     }
-    if let Some(result) = sim_wait(&handles[..count as usize], timeout_ms) {
+    if let Some(result) = crate::plat_core::time::sim_wait(&handles[..count as usize], timeout_ms) {
         return wait_result(result, count);
     }
     wait_result(WaitForMultipleObjects(count, handles.as_ptr(), 0, timeout_ms), count)
@@ -218,7 +212,7 @@ pub unsafe fn PlatThreadGetExitCode(thread: *mut PlatThread, exit_code: *mut u32
 }
 
 pub unsafe fn PlatThreadWait(thread: *mut PlatThread, timeout_ms: u32) -> i32 {
-    if let Some(result) = sim_wait(&[thread_handle(thread)], timeout_ms) {
+    if let Some(result) = crate::plat_core::time::sim_wait(&[thread_handle(thread)], timeout_ms) {
         return wait_result(result, 1);
     }
     wait_result(WaitForSingleObject(thread_handle(thread), timeout_ms), 1)

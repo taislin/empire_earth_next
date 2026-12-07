@@ -135,19 +135,18 @@ fn forget(goal: u64) -> Gather {
     })
 }
 
-/// `GetGatherResource()`, `GetGatherStorage()`, `IsGathering()` of a gather goal (zeros for another goal)
-#[cfg_attr(test, allow(dead_code))]
-pub(crate) fn fields_of(goal: u64) -> (u64, u64, bool) {
-    let g = get(goal);
-    (g.resource.object(), g.storage.object(), g.gathering)
-}
-
-fn resource(goal: u64) -> u64 {
+/// `GetGatherResource()`, `GetGatherStorage()`, `IsGathering()` of a gather goal (zeros for another goal).
+pub(crate) fn resource(goal: u64) -> u64 {
     get(goal).resource.object()
 }
 
-fn storage(goal: u64) -> u64 {
+pub(crate) fn storage(goal: u64) -> u64 {
     get(goal).storage.object()
+}
+
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn is_gathering(goal: u64) -> bool {
+    get(goal).gathering
 }
 
 /// What the gatherer's search results and world calls are (the FFI adapter; the tests' mock).

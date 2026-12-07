@@ -97,7 +97,7 @@ pub(crate) fn save<C: Cpp + ?Sized>(c: &mut C, io: EeCalamityIoFfi) {
                 for i in 0..c.aes_own_count(u) {
                     let e = c.aes_own_at(u, i);
                     let f = fields(c, e);
-                    let morale = f.mKind == EE_AREA_EFFECT_MORALE_FROM_BUILDINGS as i32;
+                    let morale = f.mKind == EE_AREA_EFFECT_MORALE_FROM_BUILDINGS;
                     let (dirty, count) = (f.mDirty, f.mCount);
                     let own = EeAreaEffectSavedOwn {
                         mX: c.aes_effect_x(e),
@@ -124,7 +124,7 @@ pub(crate) fn save<C: Cpp + ?Sized>(c: &mut C, io: EeCalamityIoFfi) {
         state.add_active(r);
     }
     // SAFETY: the caller's I/O
-    unsafe { state.save_to(io) };
+    state.save_to(io);
 }
 
 #[cfg_attr(test, allow(dead_code))]
@@ -132,7 +132,7 @@ pub(crate) fn save<C: Cpp + ?Sized>(c: &mut C, io: EeCalamityIoFfi) {
 /// first tick (the record, boxed, owned by it). The read's result.
 pub(crate) fn load<C: Cpp + ?Sized>(c: &mut C, io: EeCalamityIoFfi) -> i32 {
     // SAFETY: the caller's I/O
-    match unsafe { EeAreaEffectRunning::load_from(io) } {
+    match EeAreaEffectRunning::load_from(io) {
         Ok(state) => {
             c.aes_after_load(Box::into_raw(Box::new(state)) as usize);
             0
@@ -157,7 +157,7 @@ pub(crate) fn restore<C: Cpp + ?Sized>(c: &mut C, s: &EeAreaEffectRunning) {
             c.aes_set_x(effect, saved.mX);
             c.aes_set_y(effect, saved.mY);
             let f = fields(c, effect);
-            if f.mKind == EE_AREA_EFFECT_MORALE_FROM_BUILDINGS as i32 && saved.mIsMorale {
+            if f.mKind == EE_AREA_EFFECT_MORALE_FROM_BUILDINGS && saved.mIsMorale {
                 f.mDirty = saved.mDirty;
                 f.mCount = saved.mCount;
             }
@@ -282,7 +282,7 @@ mod tests {
         fake.answer("cbh_num_players", &[2]).answer("aeh_player", &[100]).answer("civh_first_unit", &[10]);
         fake.answer("aes_unit_complex", &[11]).answer("aes_own_count", &[1; 6]).answer("aes_own_at", &[50; 4]);
         let mut effect = ee_sim::tech::area_effect::EeAreaEffectFields {
-            mKind: EE_AREA_EFFECT_MORALE_FROM_BUILDINGS as i32,
+            mKind: EE_AREA_EFFECT_MORALE_FROM_BUILDINGS,
             mCount: 4,
             mDirty: true,
             ..Default::default()
@@ -302,10 +302,10 @@ mod tests {
         fake.answer("aes_after_load", &[0]);
         let io = EeCalamityIoFfi { ctx: &mut buf as *mut Buf as *mut core::ffi::c_void, call: Some(buf_io) };
         // SAFETY: the buffer's I/O
-        let state = unsafe { EeAreaEffectRunning::load_from(io) }.expect("the saved state");
+        let state = { EeAreaEffectRunning::load_from(io) }.expect("the saved state");
         fake.answer("aes_world_unit", &[10; 4]).answer("aes_unit_complex", &[11; 4]).answer("aes_own_count", &[1; 3]);
         let mut loaded = ee_sim::tech::area_effect::EeAreaEffectFields {
-            mKind: EE_AREA_EFFECT_MORALE_FROM_BUILDINGS as i32,
+            mKind: EE_AREA_EFFECT_MORALE_FROM_BUILDINGS,
             ..Default::default()
         };
         fake.answer("aes_own_at", &[50; 3]).answer("ae_fields", &[&mut loaded as *mut _ as i64]);

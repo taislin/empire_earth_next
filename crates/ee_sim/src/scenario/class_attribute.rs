@@ -59,14 +59,14 @@ pub fn class_value(
     current: i32,
     fcurrent: f32,
 ) -> EeScenarioClassValue {
-    let scaled = |a: i32| lrintf(base * a as f32 * 0.01f32) as i32;
+    let scaled = |a: i32| lrintf(base * a as f32 * 0.01f32);
     let mut out = EeScenarioClassValue::default();
     match kind {
         EE_SCENARIO_CA_INT | EE_SCENARIO_CA_HIT_POINTS | EE_SCENARIO_CA_FLIGHT_TIME => {
             let mut a = if percent {
                 scaled(amount)
             } else if kind == EE_SCENARIO_CA_FLIGHT_TIME {
-                ftol(amount as f32 / 0.001f32 + 0.5f32) as i32
+                ftol(amount as f32 / 0.001f32 + 0.5f32)
             } else {
                 amount
             };
@@ -118,7 +118,7 @@ pub fn class_value(
         }
         EE_SCENARIO_CA_CAMERA => {
             let a = if add { amount } else { amount.wrapping_neg() };
-            let mut t = a.wrapping_add(ftol(fcurrent * 100.0f32) as i32);
+            let mut t = a.wrapping_add(ftol(fcurrent * 100.0f32));
             if t < 0 {
                 t = 0;
             }
@@ -192,7 +192,7 @@ pub fn modify_unit_attribute<H: Host>(
 /// `EEChangeUnit`'s amount for one unit value: a percent of `base` (rounded as `UMFloatToLong`) when `percent`, then
 /// added to (`mode` 0) or taken from (1) `current`, or the amount itself (2, exactly); with `clamp`, at least 0.
 pub fn unit_amount(percent: bool, mode: i32, amount: i32, base: f32, current: i32, clamp: bool) -> i32 {
-    let mut a = if percent { lrintf(base * amount as f32 * 0.01f32) as i32 } else { amount };
+    let mut a = if percent { lrintf(base * amount as f32 * 0.01f32) } else { amount };
     if mode == 0 {
         a = a.wrapping_add(current);
     } else if mode == 1 {

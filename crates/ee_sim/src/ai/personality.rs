@@ -7,7 +7,7 @@
 //! The rules are the game's (`EEGetRules()`'s Rust owner, bound by the civilization manager: `tech::civ::rules`).
 //! Every accessor reads the environment first, as each C++ accessor called EECPTraceInit.
 
-use std::ffi::{c_char, CStr};
+use std::ffi::CStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ee_data::generated::rules_gen::{AIPersonalityRule, AIPersonalityRules};
@@ -78,22 +78,15 @@ fn trace_init() {
         // the sim hash only with EE_AI_TRACE (the game log turns the trace on alone)
         TRACE_HASH_ON.store(trace_on, Ordering::Relaxed);
     }
-    extern "C" fn find_c(name: *const c_char) -> i32 {
-        // SAFETY: switches' NUL-terminated name
-        let name = unsafe { CStr::from_ptr(name) }.to_str().unwrap_or("");
-        find(&crate::tech::civ::rules().ai_personalities, name)
-    }
-    extern "C" fn out_c(line: *const c_char) {
-        // SAFETY: a NUL-terminated line
-        #[cfg(not(test))]
-        unsafe {
-            super::next_game::debug_out(line)
-        }
-        #[cfg(test)]
-        let _ = line;
-    }
-    // SAFETY: both callbacks take NUL-terminated strings
-    unsafe { switches::ee_ai_switches_init(find_c, out_c) };
+    switches::init(
+        |name| find(&crate::tech::civ::rules().ai_personalities, name),
+        |line| {
+            #[cfg(not(test))]
+            super::next_game::debug_out(line);
+            #[cfg(test)]
+            let _ = line;
+        },
+    );
 }
 
 /// `EEAIPersonalityRules::ForPlayer`: the assignment's personality for player `id` (n takes `assign[(n - 1) %
@@ -137,19 +130,10 @@ pub fn experiment(id: u64, name: &str) -> bool {
     switches::experiment_of(id, name)
 }
 
-/// `EECPExperiment(player, name)` for the C++.
-///
-/// # Safety
-/// `name` is a NUL-terminated string.
-pub unsafe fn ee_ai_experiment(id: u64, name: *const c_char) -> bool {
-    // SAFETY: the caller's contract
-    experiment(id, unsafe { CStr::from_ptr(name) }.to_str().unwrap_or(""))
-}
-
 /// `EECPExperimentNames`: ",a,b," or "-".
-pub fn ee_ai_experiment_names(id: u64) -> *const c_char {
+pub fn experiment_names(id: u64) -> &'static CStr {
     init();
-    switches::ee_ai_switch_experiment_names(id)
+    switches::experiment_names(id)
 }
 
 /// on when `on` names an experiment, else the rule unless `off` does
@@ -180,7 +164,7 @@ pub fn prehistoric_army(id: u64) -> i32 {
     if experiment(id, "noprearmy") {
         0
     } else {
-        rule(id).prehistoric_army as i32
+        rule(id).prehistoric_army
     }
 }
 /// economy.forage_patches; foodeco, nofoodeco
@@ -203,7 +187,7 @@ pub fn early_town_centers(id: u64) -> i32 {
     if experiment(id, "nonoupgrade") {
         0
     } else {
-        rule(id).early_town_centers as i32
+        rule(id).early_town_centers
     }
 }
 /// economy.early_trainers (0: no cap); fewbarracks, manybarracks
@@ -214,7 +198,7 @@ pub fn early_trainers(id: u64) -> i32 {
     if experiment(id, "manybarracks") {
         0
     } else {
-        rule(id).early_trainers as i32
+        rule(id).early_trainers
     }
 }
 /// economy.patch_expand; patchexpand, nopatchexpand
@@ -278,7 +262,7 @@ pub fn cheats(id: u64) -> i32 {
     let mask = switches::ee_ai_switch_cheats(if id == 0 { 1 } else { id });
     let difficulty = ee_ai_host_difficulty() as usize;
     let list = &crate::tech::civ::rules().game_options.difficulties;
-    list.get(difficulty).map_or(0, |d| d.ai_cheats as i32) & mask
+    list.get(difficulty).map_or(0, |d| d.ai_cheats) & mask
 }
 
 /// `EECPCheatOn`: whether that cheat stays on
@@ -335,7 +319,7 @@ mod tests {
         assert_eq!(prehistoric_peace_on(2), !p.prehistoric_attacks);
         assert_eq!(claim_range_on(2), forage_patches_on(2));
         assert_eq!(stone_span(2), p.stone_span);
-        assert_eq!(early_trainers(2), p.early_trainers as i32);
+        assert_eq!(early_trainers(2), p.early_trainers);
         assert!(!experiment(2, "nomilitia"));
         assert_eq!(cheats(2) & !switches::CHEAT_ALL, 0);
     }

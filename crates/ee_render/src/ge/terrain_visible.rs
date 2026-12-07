@@ -14,9 +14,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::ge::terrain::{floor, GeTerrainView, GeTmRow};
+use crate::ge::terrain::{floor, GeTerrainView};
 use crate::ge::terrain_mesh::GeTmTile;
-use crate::ge::terrain_volume::tile_rows_in_volume_raw;
+use crate::ge::terrain_volume::tile_rows_in_volume_rows;
 use crate::ge::texture::texture_set_slot;
 use crate::ge::viewport::GeViewport;
 use ee_base::math::types::{Ge3DLine, Ge3DPlane, Ge3DPoint, GeVector};
@@ -24,8 +24,8 @@ use ee_base::math::types::{Ge3DLine, Ge3DPlane, Ge3DPoint, GeVector};
 /// A registered texture set as the plan reads it: its textures as handles (`GETexture*` values, 0 for none) in
 /// column-major order (`mTextures[x][y]` at `x * height + y`), its grid and its tile coverage.
 #[derive(Clone, Copy, Debug)]
-pub struct GeTextureSetView {
-    pub textures: *const usize,
+pub struct GeTextureSetView<'a> {
+    pub textures: &'a [usize],
     pub width: u32,
     pub height: u32,
     pub coverage: u32,
@@ -33,20 +33,17 @@ pub struct GeTextureSetView {
 
 /// What `UpdateVisibleTerrain` reads of a `GETerrainMesh`.
 #[derive(Clone, Copy, Debug)]
-pub struct GeVisibleInput {
-    pub view: GeTerrainView,
-    pub point_row_count: u32,
+pub struct GeVisibleInput<'a> {
+    pub view: GeTerrainView<'a>,
     pub left_edge: i32,
     pub top_edge: i32,
     pub right_edge: i32,
     pub bottom_edge: i32,
     pub space_tile_count: u32,
-    pub texture_sets: *const GeTextureSetView,
-    pub texture_set_count: usize,
-    pub space_cliff_textures: *const usize,
-    pub space_cliff_texture_count: usize,
+    pub texture_sets: &'a [GeTextureSetView<'a>],
+    pub space_cliff_textures: &'a [usize],
     /// `mWaterTextureIndices[33][33]`, row-major.
-    pub water_texture_indices: *const u32,
+    pub water_texture_indices: &'a [u32],
     /// `GETM_VISIBLE_POINTS`: the side of the visible point arrays.
     pub side: u32,
 }
@@ -195,45 +192,41 @@ struct EdgeTrack {
 
 /// The mesh as the plan reads it.
 struct Mesh<'a> {
-    input: &'a GeVisibleInput,
-    sets: &'a [GeTextureSetView],
+    input: &'a GeVisibleInput<'a>,
+    sets: &'a [GeTextureSetView<'a>],
     water_indices: &'a [u32],
 }
 
 impl Mesh<'_> {
     /// `GetIsValidTile(long, long)`: the coordinates as `unsigned long`.
-    unsafe fn is_valid_tile(&self, x: i32, y: i32) -> bool {
-        // SAFETY: the view describes a live mesh
-        unsafe { self.input.view.is_valid_tile(x as u32, y as u32) }
+    fn is_valid_tile(&self, x: i32, y: i32) -> bool {
+        self.input.view.is_valid_tile(x as u32, y as u32)
     }
 
     /// `GetIsValidPoint(long, long)`.
-    unsafe fn is_valid_point(&self, x: i32, y: i32) -> bool {
+    fn is_valid_point(&self, x: i32, y: i32) -> bool {
         let (x, y) = (x as u32, y as u32);
-        if y >= self.input.point_row_count {
+        let Some(row) = self.input.view.point_rows.get(y as usize) else {
             return false;
-        }
-        // SAFETY: the row exists
-        let row: GeTmRow = unsafe { *self.input.view.point_rows.add(y as usize) };
+        };
         x.wrapping_sub(row.start) < row.count
     }
 
-    /// `GetZ` (unchecked).
-    unsafe fn z(&self, x: i32, y: i32) -> f32 {
-        // SAFETY: the caller's contract (the point exists)
-        unsafe { self.input.view.point(x as u32, y as u32).z }
+    /// `GetZ` (bounds-checked against `is_valid_point`).
+    fn z(&self, x: i32, y: i32) -> f32 {
+        debug_assert!(self.is_valid_point(x, y));
+        self.input.view.point(x as u32, y as u32).z
     }
 
-    /// `GetTile` (unchecked).
-    unsafe fn tile(&self, x: i32, y: i32) -> GeTmTile {
-        // SAFETY: the caller's contract (the tile exists)
-        unsafe { *self.input.view.tile(x as u32, y as u32) }
+    /// `GetTile` (bounds-checked against `is_valid_tile`).
+    fn tile(&self, x: i32, y: i32) -> GeTmTile {
+        debug_assert!(self.is_valid_tile(x, y));
+        *self.input.view.tile(x as u32, y as u32)
     }
 
     /// `GetIsSpaceTile`: false off the map.
-    unsafe fn is_space_tile(&self, x: i32, y: i32) -> bool {
-        // SAFETY: the view describes a live mesh
-        unsafe { self.input.view.is_space_tile(x as u32, y as u32) }
+    fn is_space_tile(&self, x: i32, y: i32) -> bool {
+        self.input.view.is_space_tile(x as u32, y as u32)
     }
 
     fn is_right_edge_tile(&self, x: i32, y: i32) -> bool {
@@ -254,26 +247,21 @@ impl Mesh<'_> {
 
     /// `GETextureSet::GetTexture(x, y)` of a registered set (0 when the set is not registered, where the C++ read
     /// past its vector, or its slot is empty: no textures, no width, height or coverage).
-    unsafe fn set_texture(&self, id: u32, x: i32, y: i32) -> usize {
+    fn set_texture(&self, id: u32, x: i32, y: i32) -> usize {
         let Some(set) = self.sets.get(id as usize) else {
             return 0;
         };
-        if set.textures.is_null() || set.width == 0 || set.height == 0 || set.coverage == 0 {
+        if set.textures.is_empty() || set.width == 0 || set.height == 0 || set.coverage == 0 {
             return 0;
         }
         let (tx, ty) = texture_set_slot(x as u32, y as u32, set.coverage, set.width, set.height);
         let index = (tx as usize) * (set.height as usize) + ty as usize;
-        if set.textures.is_null() || index >= (set.width as usize) * (set.height as usize) {
-            return 0;
-        }
-        // SAFETY: the set's textures are width * height handles
-        unsafe { *set.textures.add(index) }
+        set.textures.get(index).copied().unwrap_or(0)
     }
 
     /// The plane `index` (front 0, back 1, left 2, right 3).
-    unsafe fn plane(&self, index: usize) -> Ge3DPlane {
-        // SAFETY: the view's planes are four
-        unsafe { *self.input.view.planes.add(index) }
+    fn plane(&self, index: usize) -> Ge3DPlane {
+        self.input.view.planes[index]
     }
 }
 
@@ -376,7 +364,7 @@ impl Builder<'_> {
     /// `AddCliffPolys`: a two-triangle cliff wall 8 units deep (noisy lower edge) along a space tile's shoreline,
     /// between the end points in `offsets`, with visibility linked to those points; nothing on the left or right
     /// map edge.
-    unsafe fn add_cliff_polys(&mut self, x: i32, y: i32, offsets: &[f32; 4], material: u32) {
+    fn add_cliff_polys(&mut self, x: i32, y: i32, offsets: &[f32; 4], material: u32) {
         if x.wrapping_add(y) == self.mesh.input.left_edge || x.wrapping_add(y) == self.mesh.input.right_edge {
             return;
         }
@@ -395,7 +383,7 @@ impl Builder<'_> {
         let a_link = [(apx as u32).wrapping_sub(blx) as u32, (apy as u32).wrapping_sub(bly) as u32];
         let b_link = [(bpx as u32).wrapping_sub(blx) as u32, (bpy as u32).wrapping_sub(bly) as u32];
         // SAFETY: the shoreline's end points are corners of a map tile
-        let mut z = unsafe { self.mesh.z(apx, apy) } - 0.02;
+        let mut z = self.mesh.z(apx, apy) - 0.02;
         let base = self.plan.cliff_points.len() as u32;
         let mut point = Ge3DPoint::new(ax, ay, z);
         self.plan.cliff_points.push(point);
@@ -404,8 +392,8 @@ impl Builder<'_> {
         self.plan.cliff_points.push(point);
         self.plan.cliff_links.extend_from_slice(&a_link);
         // SAFETY: the point is read only when it is valid
-        if unsafe { self.mesh.is_valid_point(bpx, bpy) } {
-            z = unsafe { self.mesh.z(bpx, bpy) } - 0.05;
+        if self.mesh.is_valid_point(bpx, bpy) {
+            z = self.mesh.z(bpx, bpy) - 0.05;
         }
         point.x = bx;
         point.y = by;
@@ -455,11 +443,10 @@ impl Builder<'_> {
 
     /// The skirt depth below a map edge plane: how far the camera's rear clip reaches past the plane, at least 1
     /// (the C++'s `theLimit` and `UMFloor`).
-    unsafe fn skirt_depth(&self, plane: usize) -> i32 {
+    fn skirt_depth(&self, plane: usize) -> i32 {
         let c = &self.viewport.camera;
         let start = Ge3DPoint::new(c.x(), c.y(), c.z());
-        // SAFETY: the view's planes are four
-        let plane = unsafe { self.mesh.plane(plane) };
+        let plane = self.mesh.plane(plane);
         let n = plane.normal;
         let line = Ge3DLine { start, direction: GeVector::new(-n.x, -n.y, -n.z) };
         let limit = match line.intersects_plane(&plane) {
@@ -471,9 +458,8 @@ impl Builder<'_> {
 
     /// `Is*EdgeVisible`: whether the skirt from map point (x, y), `depth` tiles along (dx, dy), is in view; false
     /// off the map.
-    unsafe fn is_edge_visible(&self, x: i32, y: i32, depth: i32, dx: i32, dy: i32) -> bool {
-        // SAFETY: the view describes a live mesh
-        if !unsafe { self.mesh.is_valid_point(x, y) } {
+    fn is_edge_visible(&self, x: i32, y: i32, depth: i32, dx: i32, dy: i32) -> bool {
+        if !self.mesh.is_valid_point(x, y) {
             return false;
         }
         let start = Ge3DPoint::new(x as f32, y as f32, 0.0);
@@ -491,7 +477,7 @@ impl Builder<'_> {
     /// step). `plane` is the map edge's plane, (`sx`, `sy`) the skirt's direction, (`ex`, `ey`) the strip's step
     /// from its first to its last tile, `order` the four triangles' vertex indices.
     #[allow(clippy::too_many_arguments)]
-    unsafe fn generate_edge(
+    fn generate_edge(
         &mut self,
         edge: &mut [(i32, i32); 2],
         plane: usize,
@@ -499,46 +485,42 @@ impl Builder<'_> {
         (ex, ey): (i32, i32),
         order: [[u32; 3]; 4],
     ) {
-        // SAFETY: the view describes a live mesh
-        unsafe {
-            let depth = self.skirt_depth(plane);
-            while self.is_edge_visible(edge[0].0 - ex, edge[0].1 - ey, depth, sx, sy) {
-                edge[0] = (edge[0].0 - ex, edge[0].1 - ey);
-            }
-            if self.mesh.is_valid_tile(edge[0].0 - ex, edge[0].1 - ey) {
-                edge[0] = (edge[0].0 - ex, edge[0].1 - ey);
-            }
-            while self.is_edge_visible(edge[1].0 + ex, edge[1].1 + ey, depth, sx, sy) {
-                edge[1] = (edge[1].0 + ex, edge[1].1 + ey);
-            }
-            if self.mesh.is_valid_tile(edge[1].0 + ex, edge[1].1 + ey) {
-                edge[1] = (edge[1].0 + ex, edge[1].1 + ey);
-            }
-            let (mut x, mut y) = edge[0];
-            while x <= edge[1].0 {
-                let z = self.mesh.z(x, y);
-                self.new_edge_vertex(x, y, z);
-                self.new_edge_vertex(x + 5 * sx, y + 5 * sy, 0.0);
-                self.new_edge_vertex(x + depth * sx, y + depth * sy, 0.0);
-                if x != edge[0].0 {
-                    for [a, b, c] in order {
-                        self.define_edge_polygon(a, b, c);
-                    }
-                    self.vertex_base = self.vertex_base.wrapping_add(3);
-                }
-                x += ex;
-                y += ey;
-            }
-            self.vertex_base = self.vertex_base.wrapping_add(3);
+        let depth = self.skirt_depth(plane);
+        while self.is_edge_visible(edge[0].0 - ex, edge[0].1 - ey, depth, sx, sy) {
+            edge[0] = (edge[0].0 - ex, edge[0].1 - ey);
         }
+        if self.mesh.is_valid_tile(edge[0].0 - ex, edge[0].1 - ey) {
+            edge[0] = (edge[0].0 - ex, edge[0].1 - ey);
+        }
+        while self.is_edge_visible(edge[1].0 + ex, edge[1].1 + ey, depth, sx, sy) {
+            edge[1] = (edge[1].0 + ex, edge[1].1 + ey);
+        }
+        if self.mesh.is_valid_tile(edge[1].0 + ex, edge[1].1 + ey) {
+            edge[1] = (edge[1].0 + ex, edge[1].1 + ey);
+        }
+        let (mut x, mut y) = edge[0];
+        while x <= edge[1].0 {
+            let z = self.mesh.z(x, y);
+            self.new_edge_vertex(x, y, z);
+            self.new_edge_vertex(x + 5 * sx, y + 5 * sy, 0.0);
+            self.new_edge_vertex(x + depth * sx, y + depth * sy, 0.0);
+            if x != edge[0].0 {
+                for [a, b, c] in order {
+                    self.define_edge_polygon(a, b, c);
+                }
+                self.vertex_base = self.vertex_base.wrapping_add(3);
+            }
+            x += ex;
+            y += ey;
+        }
+        self.vertex_base = self.vertex_base.wrapping_add(3);
     }
 
     /// The lone-strip half of a corner: when the strip does not reach the map's corner tile the skirt is extended
     /// 1000 tiles past its end point (x, y) along (`fx`, `fy`), with the skirt direction (`sx`, `sy`) and depth.
     #[allow(clippy::too_many_arguments)]
-    unsafe fn corner_extension(&mut self, (x, y): (i32, i32), (fx, fy): (i32, i32), (sx, sy): (i32, i32), depth: i32) {
-        // SAFETY: the strip's end point is a map point
-        let z = unsafe { self.mesh.z(x, y) };
+    fn corner_extension(&mut self, (x, y): (i32, i32), (fx, fy): (i32, i32), (sx, sy): (i32, i32), depth: i32) {
+        let z = self.mesh.z(x, y);
         self.new_edge_vertex(x, y, z);
         self.new_edge_vertex(x + 5 * sx, y + 5 * sy, 0.0);
         self.new_edge_vertex(x + depth * sx, y + depth * sy, 0.0);
@@ -557,7 +539,7 @@ impl Builder<'_> {
     /// with its depth moves the far pair, the first (`bx`, `by`) with its depth gives the near vertices, the middle
     /// vertex is at `mid` (the back corners take the left or right strip first, the front corners the front strip).
     #[allow(clippy::too_many_arguments)]
-    unsafe fn corner_fan(
+    fn corner_fan(
         &mut self,
         (x, y): (i32, i32),
         (ax, ay): (i32, i32),
@@ -566,8 +548,7 @@ impl Builder<'_> {
         depth_a: i32,
         depth_b: i32,
     ) {
-        // SAFETY: the corner is a map point
-        let z = unsafe { self.mesh.z(x, y) };
+        let z = self.mesh.z(x, y);
         self.new_edge_vertex(x, y, z);
         self.new_edge_vertex(x + 5 * bx, y + 5 * by, 0.0);
         self.new_edge_vertex(x + mid.0, y + mid.1, 0.0);
@@ -586,90 +567,78 @@ impl Builder<'_> {
     }
 
     /// `GenerateCornerBackLeftPolygons`.
-    unsafe fn corner_back_left(&mut self, t: &EdgeTrack) {
-        // SAFETY: as the callers'
-        unsafe {
-            let depth_a = self.skirt_depth(1);
-            let depth_b = self.skirt_depth(2);
-            if t.has_back && !t.has_left {
-                if self.mesh.is_valid_tile(t.back[0].0 - 1, t.back[0].1 - 1) {
-                    return;
-                }
-                self.corner_extension(t.back[0], (-1, -1), (1, -1), depth_a);
-            } else if !t.has_back && t.has_left {
-                if self.mesh.is_valid_tile(t.left[1].0 + 1, t.left[1].1 - 1) {
-                    return;
-                }
-                self.corner_extension(t.left[1], (1, -1), (-1, -1), depth_b);
-            } else if t.has_back && t.has_left {
-                self.corner_fan(t.back[0], (1, -1), (-1, -1), (0, -7), depth_a, depth_b);
+    fn corner_back_left(&mut self, t: &EdgeTrack) {
+        let depth_a = self.skirt_depth(1);
+        let depth_b = self.skirt_depth(2);
+        if t.has_back && !t.has_left {
+            if self.mesh.is_valid_tile(t.back[0].0 - 1, t.back[0].1 - 1) {
+                return;
             }
+            self.corner_extension(t.back[0], (-1, -1), (1, -1), depth_a);
+        } else if !t.has_back && t.has_left {
+            if self.mesh.is_valid_tile(t.left[1].0 + 1, t.left[1].1 - 1) {
+                return;
+            }
+            self.corner_extension(t.left[1], (1, -1), (-1, -1), depth_b);
+        } else if t.has_back && t.has_left {
+            self.corner_fan(t.back[0], (1, -1), (-1, -1), (0, -7), depth_a, depth_b);
         }
     }
 
     /// `GenerateCornerBackRightPolygons`.
-    unsafe fn corner_back_right(&mut self, t: &EdgeTrack) {
-        // SAFETY: as the callers'
-        unsafe {
-            let depth_a = self.skirt_depth(1);
-            let depth_b = self.skirt_depth(3);
-            if t.has_back && !t.has_right {
-                if self.mesh.is_valid_tile(t.back[1].0 + 1, t.back[1].1 + 1) {
-                    return;
-                }
-                self.corner_extension(t.back[1], (1, 1), (1, -1), depth_a);
-            } else if !t.has_back && t.has_right {
-                if self.mesh.is_valid_tile(t.right[1].0 + 1, t.right[1].1 - 1) {
-                    return;
-                }
-                self.corner_extension(t.right[1], (1, -1), (1, 1), depth_b);
-            } else if t.has_back && t.has_right {
-                self.corner_fan(t.back[1], (1, -1), (1, 1), (7, 0), depth_a, depth_b);
+    fn corner_back_right(&mut self, t: &EdgeTrack) {
+        let depth_a = self.skirt_depth(1);
+        let depth_b = self.skirt_depth(3);
+        if t.has_back && !t.has_right {
+            if self.mesh.is_valid_tile(t.back[1].0 + 1, t.back[1].1 + 1) {
+                return;
             }
+            self.corner_extension(t.back[1], (1, 1), (1, -1), depth_a);
+        } else if !t.has_back && t.has_right {
+            if self.mesh.is_valid_tile(t.right[1].0 + 1, t.right[1].1 - 1) {
+                return;
+            }
+            self.corner_extension(t.right[1], (1, -1), (1, 1), depth_b);
+        } else if t.has_back && t.has_right {
+            self.corner_fan(t.back[1], (1, -1), (1, 1), (7, 0), depth_a, depth_b);
         }
     }
 
     /// `GenerateCornerFrontLeftPolygons`.
-    unsafe fn corner_front_left(&mut self, t: &EdgeTrack) {
-        // SAFETY: as the callers'
-        unsafe {
-            let depth_a = self.skirt_depth(0);
-            let depth_b = self.skirt_depth(2);
-            if t.has_front && !t.has_left {
-                if self.mesh.is_valid_tile(t.front[0].0 - 1, t.front[0].1 - 1) {
-                    return;
-                }
-                self.corner_extension(t.front[0], (-1, -1), (-1, 1), depth_a);
-            } else if !t.has_front && t.has_left {
-                if self.mesh.is_valid_tile(t.left[0].0 - 1, t.left[0].1 + 1) {
-                    return;
-                }
-                self.corner_extension(t.left[0], (-1, 1), (-1, -1), depth_b);
-            } else if t.has_front && t.has_left {
-                self.corner_fan(t.front[0], (-1, -1), (-1, 1), (-7, 0), depth_b, depth_a);
+    fn corner_front_left(&mut self, t: &EdgeTrack) {
+        let depth_a = self.skirt_depth(0);
+        let depth_b = self.skirt_depth(2);
+        if t.has_front && !t.has_left {
+            if self.mesh.is_valid_tile(t.front[0].0 - 1, t.front[0].1 - 1) {
+                return;
             }
+            self.corner_extension(t.front[0], (-1, -1), (-1, 1), depth_a);
+        } else if !t.has_front && t.has_left {
+            if self.mesh.is_valid_tile(t.left[0].0 - 1, t.left[0].1 + 1) {
+                return;
+            }
+            self.corner_extension(t.left[0], (-1, 1), (-1, -1), depth_b);
+        } else if t.has_front && t.has_left {
+            self.corner_fan(t.front[0], (-1, -1), (-1, 1), (-7, 0), depth_b, depth_a);
         }
     }
 
     /// `GenerateCornerFrontRightPolygons`.
-    unsafe fn corner_front_right(&mut self, t: &EdgeTrack) {
-        // SAFETY: as the callers'
-        unsafe {
-            let depth_a = self.skirt_depth(0);
-            let depth_b = self.skirt_depth(3);
-            if t.has_front && !t.has_right {
-                if self.mesh.is_valid_tile(t.front[1].0 + 1, t.front[1].1 + 1) {
-                    return;
-                }
-                self.corner_extension(t.front[1], (1, 1), (-1, 1), depth_a);
-            } else if !t.has_front && t.has_right {
-                if self.mesh.is_valid_tile(t.right[0].0 - 1, t.right[0].1 + 1) {
-                    return;
-                }
-                self.corner_extension(t.right[0], (-1, 1), (1, 1), depth_b);
-            } else if t.has_front && t.has_right {
-                self.corner_fan(t.front[1], (1, 1), (-1, 1), (0, 7), depth_b, depth_a);
+    fn corner_front_right(&mut self, t: &EdgeTrack) {
+        let depth_a = self.skirt_depth(0);
+        let depth_b = self.skirt_depth(3);
+        if t.has_front && !t.has_right {
+            if self.mesh.is_valid_tile(t.front[1].0 + 1, t.front[1].1 + 1) {
+                return;
             }
+            self.corner_extension(t.front[1], (1, 1), (-1, 1), depth_a);
+        } else if !t.has_front && t.has_right {
+            if self.mesh.is_valid_tile(t.right[0].0 - 1, t.right[0].1 + 1) {
+                return;
+            }
+            self.corner_extension(t.right[0], (-1, 1), (1, 1), depth_b);
+        } else if t.has_front && t.has_right {
+            self.corner_fan(t.front[1], (1, 1), (-1, 1), (0, 7), depth_b, depth_a);
         }
     }
 }
@@ -730,16 +699,11 @@ fn track_space_edges(t: &mut EdgeTrack, m: &Mesh, x: i32, y: i32) {
 ///
 /// # Safety
 /// `input` describes a live mesh (its rows, planes, texture sets and cliff textures).
-pub unsafe fn update_visible_terrain(input: &GeVisibleInput, viewport: &GeViewport, orthographic: bool) -> VisiblePlan {
+pub fn update_visible_terrain(input: &GeVisibleInput<'_>, viewport: &GeViewport, orthographic: bool) -> VisiblePlan {
     let side = input.side as usize;
-    // SAFETY: the caller's contract
-    let (sets, cliffs, water_indices) = unsafe {
-        (
-            slice_or_empty(input.texture_sets, input.texture_set_count),
-            slice_or_empty(input.space_cliff_textures, input.space_cliff_texture_count),
-            slice_or_empty(input.water_texture_indices, (WATER_GRID * WATER_GRID) as usize),
-        )
-    };
+    let sets = input.texture_sets;
+    let cliffs = input.space_cliff_textures;
+    let water_indices = input.water_texture_indices;
     let mesh = Mesh { input, sets, water_indices };
     let mut plan = VisiblePlan {
         terrain_visible: vec![0; side * side],
@@ -747,9 +711,7 @@ pub unsafe fn update_visible_terrain(input: &GeVisibleInput, viewport: &GeViewpo
         ..VisiblePlan::default()
     };
     let frustum = viewport.frustum_world_points(&viewport.view_rectangle, orthographic);
-    // SAFETY: the caller's contract
-    let (mut rows, min, mut max) =
-        unsafe { tile_rows_in_volume_raw(&frustum, input.view.tile_rows, input.view.tile_row_count) };
+    let (mut rows, min, mut max) = tile_rows_in_volume_rows(&frustum, input.view.tile_rows);
     // port: the visible tiles stay inside the point arrays (a tile uses its far corner's point too)
     let span = (side as i32) - 3;
     // (the empty bounds are 0x7fffffff and 0x80000000: the differences wrap as the C++'s do)
@@ -809,13 +771,11 @@ pub unsafe fn update_visible_terrain(input: &GeVisibleInput, viewport: &GeViewpo
             ];
             quad.uv = [[1.0, 0.0], [0.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
             let mut layer_count = 4;
-            // SAFETY: the tile is a visible tile of the mesh
-            if input.space_tile_count != 0 && unsafe { b.mesh.is_space_tile(x, y) } {
+            if input.space_tile_count != 0 && b.mesh.is_space_tile(x, y) {
                 layer_count = 0;
                 quad.alpha = [-1.0; 4];
                 b.add_quad_polys(x, y, &quad, 0, false);
-                // SAFETY: the tile exists
-                let water_info = unsafe { b.mesh.tile(x, y) }.water_info;
+                let water_info = b.mesh.tile(x, y).water_info;
                 if water_info & SHORELINE_MASK != 0 {
                     let code = ((water_info >> 1) & 0xf) as usize;
                     let shore = &SHORELINES[code];
@@ -836,8 +796,7 @@ pub unsafe fn update_visible_terrain(input: &GeVisibleInput, viewport: &GeViewpo
                     };
                     if cliff % 8 >= 0 {
                         let material = (cliff % 8 + b.first_cliff_material as i32) as u32;
-                        // SAFETY: the shoreline's end points are the tile's corners
-                        unsafe { b.add_cliff_polys(x, y, &shore.cliff_offsets, material) };
+                        b.add_cliff_polys(x, y, &shore.cliff_offsets, material);
                     }
                 }
             }
@@ -845,20 +804,15 @@ pub unsafe fn update_visible_terrain(input: &GeVisibleInput, viewport: &GeViewpo
             let mut best: i32 = -1;
             for layer in 0..layer_count {
                 let (cx, cy) = (x.wrapping_add(CORNER_TILES[layer].0), y.wrapping_add(CORNER_TILES[layer].1));
-                // SAFETY: the tile is read only when it is valid
-                if unsafe { b.mesh.is_valid_tile(cx, cy) } {
-                    // SAFETY: the tile is valid
-                    layers[layer].texture_set_id = unsafe { b.mesh.tile(cx, cy) }.texture_set_id as u32;
+                if b.mesh.is_valid_tile(cx, cy) {
+                    layers[layer].texture_set_id = b.mesh.tile(cx, cy).texture_set_id as u32;
                     if input.space_tile_count != 0 {
                         for (nx, ny) in CORNER_NEIGHBOURS[layer] {
                             if layers[layer].texture_set_id as u32 == u32::MAX {
                                 break;
                             }
                             let (nx, ny) = (x.wrapping_add(nx), y.wrapping_add(ny));
-                            // SAFETY: the tile is read only when it is valid
-                            if unsafe { b.mesh.is_valid_tile(nx, ny) }
-                                && unsafe { b.mesh.tile(nx, ny) }.water_info & SHORELINE_MASK != 0
-                            {
+                            if b.mesh.is_valid_tile(nx, ny) && b.mesh.tile(nx, ny).water_info & SHORELINE_MASK != 0 {
                                 layers[layer].texture_set_id = NONE;
                                 layers[layer].texture = cliffs.get(12).copied().unwrap_or(0);
                             }
@@ -870,8 +824,7 @@ pub unsafe fn update_visible_terrain(input: &GeVisibleInput, viewport: &GeViewpo
                     } else {
                         layers[layer].is_used = true;
                         if layers[layer].texture_set_id as u32 != u32::MAX {
-                            // SAFETY: the registered sets are live
-                            layers[layer].texture = unsafe { b.mesh.set_texture(layers[layer].texture_set_id, x, y) };
+                            layers[layer].texture = b.mesh.set_texture(layers[layer].texture_set_id, x, y);
                         }
                         if best == -1 || layers[layer].texture < layers[best as usize].texture {
                             best = layer as i32;
@@ -914,8 +867,7 @@ pub unsafe fn update_visible_terrain(input: &GeVisibleInput, viewport: &GeViewpo
             } else {
                 track_space_edges(&mut track, &b.mesh, x, y);
             }
-            // SAFETY: the tile exists
-            if input.space_tile_count != 0 || unsafe { b.mesh.tile(x, y) }.water_info & WATER_MASK == 0 {
+            if input.space_tile_count != 0 || b.mesh.tile(x, y).water_info & WATER_MASK == 0 {
                 x += 1;
                 continue;
             }
@@ -930,8 +882,7 @@ pub unsafe fn update_visible_terrain(input: &GeVisibleInput, viewport: &GeViewpo
             b.see_water(ax, ay.wrapping_add(1));
             b.see_water(ax.wrapping_add(1), ay.wrapping_add(1));
             quad.uv = [[1.0, 0.0], [0.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
-            // SAFETY: the tile exists
-            let water_info = unsafe { b.mesh.tile(x, y) }.water_info;
+            let water_info = b.mesh.tile(x, y).water_info;
             quad.alpha[2] = if water_info & 2 != 0 { 0.0 } else { 0.5 };
             quad.alpha[1] = if water_info & 4 != 0 { 0.0 } else { 0.5 };
             quad.alpha[0] = if water_info & 8 != 0 { 0.0 } else { 0.5 };
@@ -942,47 +893,31 @@ pub unsafe fn update_visible_terrain(input: &GeVisibleInput, viewport: &GeViewpo
             x += 1;
         }
     }
-    // SAFETY: the caller's contract (the strips' points are map points)
-    unsafe {
-        if input.space_tile_count == 0 {
-            if track.has_front {
-                b.generate_edge(&mut track.front, 0, (-1, 1), (1, 1), [[0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4]]);
-            }
-            if track.has_back {
-                b.generate_edge(&mut track.back, 1, (1, -1), (1, 1), [[0, 4, 1], [0, 3, 4], [1, 5, 2], [1, 4, 5]]);
-            }
-            if track.has_left {
-                b.generate_edge(&mut track.left, 2, (-1, -1), (1, -1), [[0, 4, 1], [0, 3, 4], [1, 5, 2], [1, 4, 5]]);
-            }
-            if track.has_right {
-                b.generate_edge(&mut track.right, 3, (1, 1), (1, -1), [[0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4]]);
-            }
-            b.corner_front_left(&track);
-            b.corner_front_right(&track);
-            b.corner_back_left(&track);
-            b.corner_back_right(&track);
-        } else {
-            if track.has_back {
-                b.generate_edge(&mut track.back, 1, (1, -1), (1, 1), [[0, 4, 1], [0, 3, 4], [1, 5, 2], [1, 4, 5]]);
-            }
-            b.corner_back_left(&track);
-            b.corner_back_right(&track);
+    if input.space_tile_count == 0 {
+        if track.has_front {
+            b.generate_edge(&mut track.front, 0, (-1, 1), (1, 1), [[0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4]]);
         }
+        if track.has_back {
+            b.generate_edge(&mut track.back, 1, (1, -1), (1, 1), [[0, 4, 1], [0, 3, 4], [1, 5, 2], [1, 4, 5]]);
+        }
+        if track.has_left {
+            b.generate_edge(&mut track.left, 2, (-1, -1), (1, -1), [[0, 4, 1], [0, 3, 4], [1, 5, 2], [1, 4, 5]]);
+        }
+        if track.has_right {
+            b.generate_edge(&mut track.right, 3, (1, 1), (1, -1), [[0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4]]);
+        }
+        b.corner_front_left(&track);
+        b.corner_front_right(&track);
+        b.corner_back_left(&track);
+        b.corner_back_right(&track);
+    } else {
+        if track.has_back {
+            b.generate_edge(&mut track.back, 1, (1, -1), (1, 1), [[0, 4, 1], [0, 3, 4], [1, 5, 2], [1, 4, 5]]);
+        }
+        b.corner_back_left(&track);
+        b.corner_back_right(&track);
     }
     b.plan
-}
-
-/// A slice over `count` elements at `data`, empty for a null pointer.
-///
-/// # Safety
-/// `data` is null or valid for `count` elements.
-unsafe fn slice_or_empty<'a, T>(data: *const T, count: usize) -> &'a [T] {
-    if data.is_null() || count == 0 {
-        &[]
-    } else {
-        // SAFETY: the caller's contract
-        unsafe { std::slice::from_raw_parts(data, count) }
-    }
 }
 
 #[cfg(test)]
@@ -1019,24 +954,17 @@ mod tests {
 
     #[test]
     fn edge_tracking_grows_each_strip_from_its_tiles() {
+        let planes = [Ge3DPlane::default(); 4];
         let input = GeVisibleInput {
-            view: GeTerrainView {
-                point_rows: std::ptr::null(),
-                tile_rows: std::ptr::null(),
-                tile_row_count: 0,
-                planes: std::ptr::null(),
-            },
-            point_row_count: 0,
+            view: GeTerrainView { point_rows: &[], tile_rows: &[], planes: &planes },
             left_edge: 1,
             top_edge: 2,
             right_edge: 7,
             bottom_edge: 2,
             space_tile_count: 0,
-            texture_sets: std::ptr::null(),
-            texture_set_count: 0,
-            space_cliff_textures: std::ptr::null(),
-            space_cliff_texture_count: 0,
-            water_texture_indices: std::ptr::null(),
+            texture_sets: &[],
+            space_cliff_textures: &[],
+            water_texture_indices: &[],
             side: 257,
         };
         let m = Mesh { input: &input, sets: &[], water_indices: &[] };
@@ -1059,38 +987,29 @@ mod tests {
 
     #[test]
     fn an_unregistered_texture_set_slot_gives_no_texture() {
+        let planes = [Ge3DPlane::default(); 4];
         let input = GeVisibleInput {
-            view: GeTerrainView {
-                point_rows: std::ptr::null(),
-                tile_rows: std::ptr::null(),
-                tile_row_count: 0,
-                planes: std::ptr::null(),
-            },
-            point_row_count: 0,
+            view: GeTerrainView { point_rows: &[], tile_rows: &[], planes: &planes },
             left_edge: 0,
             top_edge: 0,
             right_edge: 0,
             bottom_edge: 0,
             space_tile_count: 0,
-            texture_sets: std::ptr::null(),
-            texture_set_count: 0,
-            space_cliff_textures: std::ptr::null(),
-            space_cliff_texture_count: 0,
-            water_texture_indices: std::ptr::null(),
+            texture_sets: &[],
+            space_cliff_textures: &[],
+            water_texture_indices: &[],
             side: 257,
         };
         let textures: [usize; 6] = [11, 12, 13, 21, 22, 23];
         // slot 0 is NULL in the C++ vector (an empty view), slot 1 a 2 x 3 set covering 4 tiles a texture
         let sets = [
-            GeTextureSetView { textures: std::ptr::null(), width: 0, height: 0, coverage: 0 },
-            GeTextureSetView { textures: textures.as_ptr(), width: 2, height: 3, coverage: 4 },
+            GeTextureSetView { textures: &[], width: 0, height: 0, coverage: 0 },
+            GeTextureSetView { textures: &textures, width: 2, height: 3, coverage: 4 },
         ];
         let m = Mesh { input: &input, sets: &sets, water_indices: &[] };
-        unsafe {
-            assert_eq!(m.set_texture(0, 5, 13), 0);
-            assert_eq!(m.set_texture(1, 5, 13), 21);
-            assert_eq!(m.set_texture(2, 5, 13), 0);
-        }
+        assert_eq!(m.set_texture(0, 5, 13), 0);
+        assert_eq!(m.set_texture(1, 5, 13), 21);
+        assert_eq!(m.set_texture(2, 5, 13), 0);
     }
 
     use ee_base::math::types::GeRectangle;

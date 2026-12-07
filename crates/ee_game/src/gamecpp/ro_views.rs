@@ -20,9 +20,9 @@ use ee_render::gfx::effect_obj::{ee_gfx_effect_queues_draw, ee_gfx_effect_storm_
 use ee_render::gfx::effect_state::EeGfxEffectRecord;
 use ee_render::gfx::effects::EeGfxColor;
 use ee_render::gfx::ffi_effect::ee_gfx_storm_bounds;
-use ee_render::gfx::fill::{EeGfxFillObject, EeGfxFillUnit};
+use ee_render::gfx::fill::EeGfxFillObject;
 use ee_render::gfx::lighting::EeGfxLighting;
-use ee_render::gfx::rfil::{self, EeGfxRfilPairs};
+use ee_render::gfx::rfil::{self, EeGfxListUnit, EeGfxRfilPairs};
 use ee_render::gfx::ro_terrain::{
     ee_gfx_ro_terrain_create, ee_gfx_ro_terrain_frame, ee_gfx_ro_terrain_release, ee_gfx_ro_terrain_render,
     EeGfxTerrainFrame, EeGfxTerrainMedia, EeGfxTerrainScene,
@@ -124,7 +124,7 @@ pub fn ee_gamecpp_gu_render_scene(ro: *mut c_void) {
     };
     let viewport = ui_viewport();
     // SAFETY: the UI's viewport (graphics thread only); the rectangle outlives the call
-    unsafe { ee_render::geval::viewport_ffi::ee_ge_viewport_set_view_rectangle(viewport, &rectangle) };
+    ee_render::geval::viewport_ffi::ee_ge_viewport_set_view_rectangle(unsafe { &mut *viewport }, &rectangle);
     r.set_viewport(viewport);
     let _ = ro;
     ui_manager(ee_ui::managerobj::EeUiManagerCall::DrawPolygons);
@@ -138,7 +138,7 @@ fn ui_viewport() -> *mut GeViewport {
     *VIEWPORT.get_or_init(|| {
         let v = Box::into_raw(Box::new(std::mem::MaybeUninit::<GeViewport>::uninit())).cast::<GeViewport>();
         // SAFETY: room for a viewport, made as GEViewport's default constructor makes it
-        unsafe { ee_render::geval::viewport_ffi::ee_ge_viewport_default(v) };
+        ee_render::geval::viewport_ffi::ee_ge_viewport_default(unsafe { &mut *v });
         v as usize
     }) as *mut GeViewport
 }
@@ -206,8 +206,8 @@ pub fn ee_gamecpp_gs_render_scene() {
             });
         }
         for pair in pairs(&frame.maps[2]) {
-            // SAFETY: a render unit of the pool (its head is EeGfxFillUnit)
-            let u = unsafe { &*(pair.value as *const EeGfxFillUnit) };
+            // SAFETY: a render unit of the pool
+            let u = unsafe { &(*(pair.value as *const EeGfxListUnit)).head };
             if u.category == GS_SUBMERGED_NAVAL || !(u.shadow_scale > 0.0) {
                 continue;
             }
@@ -227,17 +227,14 @@ pub fn ee_gamecpp_gs_render_scene() {
     }
     let scene = EeGfxShadowScene {
         context: std::ptr::null_mut(),
-        shadows: if shadows.is_empty() { std::ptr::null() } else { shadows.as_ptr() },
-        shadow_count: shadows.len(),
-        units: if units.is_empty() { std::ptr::null() } else { units.as_ptr() },
-        unit_count: units.len(),
+        shadows: &shadows,
+        units: &units,
         draw_shadows: draw,
         space_map: snapshot().space_map,
         tile_water: gs_tile_water,
         draw_effects: gs_effects,
     };
-    // SAFETY: the raster table, the scene and its arrays live through the call
-    unsafe { ee_gfx_ground_shadows_render(raster(), &scene) };
+    ee_gfx_ground_shadows_render(raster(), &scene);
 }
 
 // ---- EEROTerrain
@@ -264,7 +261,7 @@ pub fn ee_gamecpp_te_frame_starting(ro: *mut c_void) {
         media: te_media(),
     };
     // SAFETY: the raster table and the frame live through the call
-    let out = unsafe { ee_gfx_ro_terrain_frame(raster(), &frame) };
+    let out = ee_gfx_ro_terrain_frame(raster(), &frame);
     // SAFETY: gU4E9220 (a GEColor: red, green, blue)
     unsafe { *(hp(O::RoFogColor, 0, &[]) as *mut EeGfxColor) = out.fog };
     super::render_object::set_cloud_offset(out.cloud_offset);
@@ -291,7 +288,7 @@ pub fn ee_gamecpp_te_frame_starting(ro: *mut c_void) {
 pub fn ee_gamecpp_te_create_sky_model() {
     let media = te_media();
     // SAFETY: the raster table and the media live through the call
-    let textures = unsafe { ee_gfx_ro_terrain_create(raster(), &media) };
+    let textures = ee_gfx_ro_terrain_create(raster(), &media);
     AREA_EFFECT_TEXTURE.store(textures.area_effect as usize, Ordering::Relaxed);
     CIRCLE_AREA_EFFECT_TEXTURE.store(textures.circle_area_effect as usize, Ordering::Relaxed);
 }
@@ -299,7 +296,7 @@ pub fn ee_gamecpp_te_create_sky_model() {
 /// EEROTerrain::ReleaseSkyModels: the sky, cloud and star models and textures, and the area-effect textures.
 pub fn ee_gamecpp_te_release_sky_models() {
     // SAFETY: the raster table
-    unsafe { ee_gfx_ro_terrain_release(raster()) };
+    ee_gfx_ro_terrain_release(raster());
     AREA_EFFECT_TEXTURE.store(0, Ordering::Relaxed);
     CIRCLE_AREA_EFFECT_TEXTURE.store(0, Ordering::Relaxed);
 }
@@ -389,7 +386,7 @@ pub fn ee_gamecpp_te_render_scene(ro: *mut c_void) {
         draw_effects: te_effects,
     };
     // SAFETY: the raster table and the scene live through the call
-    unsafe { ee_gfx_ro_terrain_render(raster(), &scene) };
+    ee_gfx_ro_terrain_render(raster(), &scene);
 }
 
 // ---- the render snapshot (was ee/EERenderSnapshot.h's EERenderSnapshot)
@@ -536,7 +533,7 @@ pub fn ee_gamecpp_mo_load(mouse: *mut c_void, screen: *mut c_void) -> i32 {
         }
         let slot = ShimFfi.slot(mouse as usize, 10 + i as u32);
         // SAFETY: the live mouse's pointer slot and the game screen
-        result = unsafe { load_pointer(&mut ShimFfi, name, screen as usize, slot) };
+        result = load_pointer(&mut ShimFfi, name, screen as usize, unsafe { &mut *slot });
     }
     if result == 0 {
         // SAFETY: the live mouse and the game screen
@@ -587,7 +584,6 @@ pub fn rc_fill(picked_unit: P, yaw: f32, fighting: f32, frame: u32, ambient: boo
 // ---- EEEffect's storm bounds (EEEffectHost.cpp)
 
 /// A `U2DRectangle<long>` as the C++ stores it: bottom, left, right, top.
-#[repr(C)]
 pub struct EeGameCppTileBounds {
     bottom: i32,
     left: i32,
@@ -624,7 +620,7 @@ pub unsafe fn ee_gamecpp_fx_storm_move(effect: *mut c_void, x: i32, y: i32, boun
 pub unsafe fn ee_gamecpp_fx_storm_bounds(record: *const c_void, bounds: *mut EeGameCppTileBounds) {
     let mut b = [0i32; 4];
     // SAFETY: the function's contract
-    if unsafe { ee_gfx_storm_bounds(record as *const EeGfxEffectRecord, b.as_mut_ptr()) } {
+    if ee_gfx_storm_bounds(unsafe { &*record.cast::<EeGfxEffectRecord>() }, &mut b) {
         // SAFETY: as above
         fx_put_bounds(unsafe { &mut *bounds }, &b);
     }

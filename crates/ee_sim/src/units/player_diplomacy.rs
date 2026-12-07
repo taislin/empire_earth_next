@@ -14,7 +14,7 @@
 
 use std::ffi::c_void;
 
-use crate::units::player::{with, EeUnitsPlayerRefs, Player, PlayerHost};
+use crate::units::player::{with_ref, EeUnitsPlayerRefs, Player, PlayerHost};
 use crate::units::player_units::{EE_UNITS_PLAYER_SHARE_BONUS, EE_UNITS_PLAYER_SIGHT_SHARER};
 
 // ---- the host's operations (the player's host, after player_units.rs's)
@@ -68,19 +68,18 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
         self.h.ask(EE_UNITS_PLAYER_ALLY, &[player, other, i64::from(add)]);
     }
     fn stance(&self, id: usize) -> u32 {
-        // SAFETY: the player's record (a field read)
-        unsafe { (*self.saved).mEnemies.get(id).copied().unwrap_or(0) }
+        self.saved_ref(|s| s.mEnemies.get(id).copied().unwrap_or(0))
     }
     fn set_stance(&mut self, id: usize, stance: u32) {
-        // SAFETY: the player's record (a store; no reference kept)
-        if let Some(s) = unsafe { (*self.saved).mEnemies.get_mut(id) } {
-            *s = stance;
-        }
+        self.saved_mut(|s| {
+            if let Some(slot) = s.mEnemies.get_mut(id) {
+                *slot = stance;
+            }
+        });
         self.h.ask(EE_UNITS_PLAYER_STORE_TABLE, &[]);
     }
     fn enemy_sight_powers(&mut self) -> u32 {
-        // SAFETY: the record's wonder state (a read)
-        unsafe { (*(*self.fields).mWonderState).powers.iter().filter(|&&p| p == POWER_ENEMY_SIGHT as _).count() as u32 }
+        self.wonders(|w| w.powers.iter().filter(|&&p| p == POWER_ENEMY_SIGHT as _).count() as u32)
     }
 
     /// `EEPlayer::SetDiplomaticStance(other, stance, map)`.
@@ -150,14 +149,12 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
 
     /// `SetSharedLOS`: on a change, every unit's sight and the events off, the flag, then on again.
     pub fn set_shared_los(&mut self, flag: bool) {
-        // SAFETY: the player's record (a field read)
-        if unsafe { (*self.saved).mSharedLOS } == flag {
+        if self.saved_ref(|s| s.mSharedLOS) == flag {
             return;
         }
         self.sight(0, false, false);
         self.events(0, false);
-        // SAFETY: as above (a store)
-        unsafe { (*self.saved).mSharedLOS = flag };
+        self.saved_mut(|s| s.mSharedLOS = flag);
         self.sight(0, true, false);
         self.events(0, true);
     }
@@ -178,14 +175,13 @@ pub unsafe fn ee_units_player_diplomacy(
 ) {
     let other = other as i64;
     // SAFETY: the caller's contract
-    unsafe {
-        with(refs, |p| match what {
-            0 => p.set_diplomatic_stance(other, stance, flag),
-            1 => p.sight_sharer(other, true),
-            2 => p.sight_sharer(other, false),
-            _ => p.set_shared_los(flag),
-        })
-    }
+    let r = unsafe { *refs };
+    with_ref(&r, |p| match what {
+        0 => p.set_diplomatic_stance(other, stance, flag),
+        1 => p.sight_sharer(other, true),
+        2 => p.sight_sharer(other, false),
+        _ => p.set_shared_los(flag),
+    })
 }
 
 #[cfg(test)]

@@ -27,9 +27,7 @@ use crate::ge::texobj_tex::{
 };
 use crate::gfx::effect_orbit::is_orbital_name;
 use crate::gfx::effect_reads::{layout, EeGfxObjectLayout};
-use crate::gfx::tags::{
-    ee_gfx_tags_clear_weapon, ee_gfx_tags_collect, ee_gfx_tags_free, ee_gfx_tags_new, EeGfxGraphicTags, EeGfxTagList,
-};
+use crate::gfx::tags::{ee_gfx_tags_free, ee_gfx_tags_new, CppModels, EeGfxGraphicTags, EeGfxTagList, ScanPoints};
 
 /// The parts of a graphic object (`EEGraphicObject::mModels`, `mTextures`, the names, the sounds).
 const PARTS: usize = EE_DATA_GRAPHIC_STATES;
@@ -416,18 +414,16 @@ pub unsafe fn ee_gfx_gobj_load(object: *mut c_void, load: *const EeGfxGobjLoad) 
         if model != 0 {
             // SAFETY: the store, the models and the object's points and lists
             unsafe {
-                ee_gfx_tags_collect(
-                    std::ptr::with_exposed_provenance_mut(obj.get(l.gobj_tags, 0)),
-                    part as u32,
-                    std::ptr::with_exposed_provenance_mut(model),
-                    &identity,
-                    std::ptr::with_exposed_provenance_mut(obj.get(l.gobj_models, 0)),
-                    f.mLastFrames[5],
-                    obj.point(l.gobj_default_point),
-                    obj.point(l.gobj_top_point),
-                    obj.point(l.gobj_bar),
-                    obj.slot(l.gobj_tag_points, 0).cast::<*mut EeGfxTagList>(),
-                );
+                let tags = &mut *std::ptr::with_exposed_provenance_mut::<EeGfxGraphicTags>(obj.get(l.gobj_tags, 0));
+                let default_point = obj.point(l.gobj_default_point);
+                let top = obj.point(l.gobj_top_point);
+                let bar = obj.point(l.gobj_bar);
+                let mut out = ScanPoints { default_point: *default_point, top: *top, bar: *bar };
+                tags.collect(&CppModels, part, model, &identity, obj.get(l.gobj_models, 0), f.mLastFrames[5], &mut out);
+                *default_point = out.default_point;
+                *top = out.top;
+                *bar = out.bar;
+                *obj.slot(l.gobj_tag_points, 0).cast::<*mut EeGfxTagList>().add(part) = tags.weapon_ptr(part);
             }
         }
     }
@@ -479,8 +475,10 @@ pub unsafe fn ee_gfx_gobj_unload(object: *mut c_void, host: *const EeGfxGobjHost
             dereference_texture(texture);
             obj.set(l.gobj_textures, i, 0);
         }
-        // SAFETY: the store (or NULL) and its live models
-        unsafe { ee_gfx_tags_clear_weapon(tags, i as u32) };
+        if !tags.is_null() {
+            // SAFETY: the store and its live models
+            unsafe { (*tags).clear_weapon(&CppModels, i) };
+        }
         obj.set(l.gobj_tag_points, i, 0);
         let model = obj.get(l.gobj_models, i);
         if model != 0 {

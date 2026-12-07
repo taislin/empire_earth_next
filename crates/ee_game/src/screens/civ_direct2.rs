@@ -21,7 +21,7 @@ use crate::screens::game_cpp::{
 
 fn token() -> WorldRead {
     // SAFETY: these calls come from hosts that hold the world (the module's threads)
-    unsafe { WorldRead::begin() }
+    crate::gamecpp::records::world_read()
 }
 
 /// `gWorld.mPlayers[index]` (0: none).
@@ -57,9 +57,9 @@ pub(crate) fn civh_put_range(up: usize, v: f32) {
     // SAFETY: the live upgrade's, its class's and its projectile class's records
     unsafe {
         ee_sim::units::improve::ee_units_upgrade_set_range(
-            fields as *mut _,
-            class as *const _,
-            projectile as *const _,
+            &mut *(fields as *mut _),
+            &*(class as *const _),
+            if projectile == 0 { None } else { Some(&*(projectile as *const _)) },
             v,
         )
     }
@@ -69,7 +69,9 @@ pub(crate) fn civh_put_range(up: usize, v: f32) {
 pub(crate) fn civh_put_max_velocity(up: usize, v: f32) {
     let (fields, class, _) = upgrade_records(up);
     // SAFETY: the live upgrade's and its class's records
-    unsafe { ee_sim::units::stats::ee_units_upgrade_set_max_velocity(fields as *mut _, class as *const _, v) }
+    unsafe {
+        ee_sim::units::stats::ee_units_upgrade_set_max_velocity(&mut *(fields as *mut _), &*(class as *const _), v)
+    }
 }
 
 /// `gWorld.GetGameVariant()->GetFactor(kind)`: the factor of the first (set, factor) pair whose unit set holds the
@@ -86,7 +88,7 @@ pub(crate) fn civh_variant_factor(kind: i64) -> f32 {
 }
 
 /// `civh_variant_factor` for ee_sim's scenario events (event_native.rs: was EECivilizationBuilder.cpp's shim).
-pub extern "C" fn ee_screenscpp_civh_variant_factor(kind: i64) -> f32 {
+pub fn ee_screenscpp_civh_variant_factor(kind: i64) -> f32 {
     civh_variant_factor(kind)
 }
 
@@ -110,7 +112,7 @@ pub(crate) fn civh_show_selection_areas(player: i32) {
     // SAFETY: the live player's objects record and its selected group
     unsafe {
         let group = (*objects_of(p)).mSelectedGroup;
-        ee_sim::units::group_host::ee_units_group_do(group as *mut _, 7, core::ptr::null_mut());
+        ee_sim::units::group_host::ee_units_group_do(group.cast(), 7, core::ptr::null_mut());
     }
 }
 
@@ -352,12 +354,12 @@ pub(crate) fn civl_delete(s: usize) {
 }
 
 /// `civl_open` for ee_sim's scenario events (event_native.rs: was EECivilizationBuilder.cpp's shim).
-pub extern "C" fn ee_screenscpp_civl_open(s: usize) -> i32 {
+pub fn ee_screenscpp_civl_open(s: usize) -> i32 {
     civl_open(s)
 }
 
 /// `civl_length` for ee_sim's scenario events (event_native.rs: was EECivilizationBuilder.cpp's shim).
-pub extern "C" fn ee_screenscpp_civl_length(s: usize, out: *mut u32) -> i32 {
+pub fn ee_screenscpp_civl_length(s: usize, out: *mut u32) -> i32 {
     // SAFETY: a live C++ file; the out number is writable
     unsafe { cppfile::file_length(s as *mut c_void, out) as i32 }
 }
@@ -460,7 +462,7 @@ fn civ_name(civ: usize) -> Vec<u8> {
         return Vec::new();
     }
     // SAFETY: a live civilization's record
-    unsafe { (*(civ as *const ee_sim::units::player_civ::EeGameCivFields)).mName.bytes().to_vec() }
+    unsafe { (*(civ as *const ee_sim::units::player_civ::EeGameCivFields)).mName.bytes_vec() }
 }
 
 /// `EEShimOut(out, civ->mName)`.
@@ -480,7 +482,7 @@ pub(crate) fn cbh_player_civ_file_is(player: u32, file: EeScreensShimText) -> bo
         return false;
     }
     // SAFETY: the live player's names record
-    let mut name = unsafe { (*ee_sim::units::player_objects::names_of(p)).mCivilizationFile.bytes().to_vec() };
+    let mut name = unsafe { (*ee_sim::units::player_objects::names_of(p)).mCivilizationFile.bytes_vec() };
     name.extend_from_slice(b".civ");
     name == text_bytes(file)
 }
@@ -544,7 +546,7 @@ fn raw_bytes<'a>(t: EeScreensShimText) -> &'a [u8] {
 pub(crate) fn civ_upgrades_message(kind: u8, player: u8, points: i32, upgrades: &[u32], name: usize) -> usize {
     use crate::gamecpp::mrecord::{new_record, EeGamecppMrValue as V};
     let list = V {
-        list: upgrades.as_ptr() as *const u8,
+        list: upgrades.as_ptr().cast::<u8>(),
         list_count: upgrades.len(),
         list_element: core::mem::size_of::<u32>(),
         ..V::integer(0)
@@ -775,7 +777,7 @@ pub(crate) fn cbh_players_clear() {
 }
 
 pub(crate) fn cbh_players_push(player: u32) {
-    CB_PLAYERS.lock().unwrap_or_else(|e| e.into_inner()).push(player as u32);
+    CB_PLAYERS.lock().unwrap_or_else(|e| e.into_inner()).push(player);
 }
 
 pub(crate) fn cbh_reset_players_new() -> usize {
@@ -892,7 +894,7 @@ pub(crate) fn cbl_text_set(text: usize, value: EeScreensShimText) {
     let mut w = crate::screens::hud_direct::CppWide::from_bytes(&b[..end]);
     // SAFETY: live `GEText` and temporary `UWideString`
     unsafe {
-        ee_render::ge::smallobj::ee_ge_text_set_text(ge_text(text), &w as *const _ as *const c_void);
+        ee_render::ge::smallobj::ee_ge_text_set_text(ge_text(text), core::ptr::from_ref(&w).cast::<c_void>());
         w.free();
     }
 }
@@ -1022,17 +1024,14 @@ pub(crate) fn civh_population_limit(player: i32) -> i64 {
         return 0;
     }
     let refs = ee_sim::units::player::ee_units_player_refs(p as *const c_void);
-    // SAFETY: live player
-    unsafe {
-        cb_sys::ee_units_player_virtual(
-            (&refs as *const ee_sim::units::player::EeUnitsPlayerRefs).cast(),
-            ee_sim::units::player::EE_UNITS_PLAYER_POPULATION_LIMIT,
-            core::ptr::null_mut(),
-            0,
-            0,
-            false,
-        ) as i32 as i64
-    }
+    cb_sys::ee_units_player_virtual(
+        &refs,
+        ee_sim::units::player::EE_UNITS_PLAYER_POPULATION_LIMIT,
+        core::ptr::null_mut(),
+        0,
+        0,
+        false,
+    ) as i32 as i64
 }
 
 pub(crate) fn civh_sound(kind: i64) -> usize {
@@ -1070,7 +1069,7 @@ pub(crate) fn civh_add_effect(player: i32, effect: usize) {
     unsafe {
         let lists = (*objects_of(p)).mLists;
         cb_sys::ee_units_lists_add(
-            lists.cast(),
+            &mut *lists.cast(),
             ee_sim::units::player_lists::EE_UNITS_LISTS_MEDIA,
             effect_to_media(effect) as u64,
         );

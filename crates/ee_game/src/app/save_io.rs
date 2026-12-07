@@ -2,8 +2,6 @@
 //! (`EESavePrimitive`'s, ee/EEPlayer.h), repeated here because ee_units' FFI imports C++ (absent from a test binary).
 //! The C++ asserts that the codes and the record's layout are the same (EEGameOptions.cpp).
 
-use std::ffi::c_void;
-
 /// `EeUnitsPlayerSaveIo`'s layout: a primitive's value in and out.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -12,9 +10,6 @@ pub struct EeAppSaveIo {
     pub f: f32,
     pub b: u8,
 }
-
-/// The host: `(ctx, op, index, io) -> the operation's result` (kErrorOK 0).
-pub type EeAppSaveFn = unsafe extern "C" fn(*mut c_void, i32, u32, *mut EeAppSaveIo) -> i32;
 
 // the file's primitives (EE_UNITS_PLAYER_SAVE_READ_ULONG .. WRITE_BOOL)
 pub const EE_APP_SAVE_READ_ULONG: i32 = 1;
@@ -68,18 +63,5 @@ pub trait SaveHost {
     }
     fn write_bool(&mut self, v: bool) -> i32 {
         self.call(EE_APP_SAVE_WRITE_BOOL, 0, &mut EeAppSaveIo { b: u8::from(v), ..Default::default() })
-    }
-}
-
-/// The callback host over the C++ object (the context).
-pub struct Host {
-    pub ctx: *mut c_void,
-    pub call: EeAppSaveFn,
-}
-
-impl SaveHost for Host {
-    fn call(&mut self, op: i32, index: u32, io: &mut EeAppSaveIo) -> i32 {
-        // SAFETY: the C++ passed a live context and its callback for the call's duration
-        unsafe { (self.call)(self.ctx, op, index, io) }
     }
 }

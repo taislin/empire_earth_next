@@ -8,10 +8,9 @@
 #![allow(clippy::unnecessary_cast)]
 
 use std::cell::Cell;
-use std::os::raw::c_void;
 
 use crate::units::rec::{unit_view, with_unit_mut};
-use crate::units::uc_body::game::ee_units_uc_host;
+use crate::units::uc_body::game::uc_host;
 use crate::units::uc_view::Ctx;
 use crate::units::uca_air::*;
 
@@ -21,9 +20,7 @@ thread_local! {
 }
 
 fn host(x: &Ctx<'_>, op: i32, a: u64, b: i64, c: i64, f: &mut [f32; 4]) -> i64 {
-    let p = |h: u64| h as usize as *mut c_void;
-    // SAFETY: the C++ host's statement with the live class, unit and objects the body handed over
-    unsafe { ee_units_uc_host(op, p(x.class), p(x.unit), a, b, c, f) }
+    uc_host(op, [x.class, x.unit, a], [b, c], f)
 }
 
 fn set_f(f: &mut [f32; 4], v: f32) -> i64 {
@@ -35,7 +32,7 @@ fn set_f(f: &mut [f32; 4], v: f32) -> i64 {
 pub(crate) fn air_view(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
     let u = || x.u();
     Some(match op {
-        EE_UNITS_UCA_HAS_PROJECTILE => i64::from(!u()?.class()?.links().mProjectileClass.is_null()),
+        EE_UNITS_UCA_HAS_PROJECTILE => i64::from(u()?.class()?.links().mProjectileClass.is_some()),
         EE_UNITS_UCA_LOCATION_OF => {
             let at = x.o()?.location();
             f[..3].copy_from_slice(&at);

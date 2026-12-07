@@ -5,17 +5,13 @@
 
 use core::ffi::{c_char, c_void};
 
-use ee_base::fs::cppfile;
-use ee_base::fs::spec::{self, EeFsString, TempSpec};
-use ee_base::ustring::{
-    ee_ustring_assign, ee_ustring_assign_text, ee_ustring_length, ee_ustring_startup_path, ee_ustring_text,
-    EeUStringObj,
-};
+use ee_base::fs::spec::{EeFsString, TempSpec};
+use ee_base::ustring::{ee_ustring_startup_path, EeUStringObj};
 use ee_render::ge::tmobj::{
     ee_ge_tm_is_valid, ee_ge_tm_point, ee_ge_tm_point_edit, ee_ge_tm_tile_edit, EeGeTerrainMesh,
 };
 use ee_sim::rmap::object::EeRmapCpp as O;
-use ee_sim::rmap::rmv::{ee_rmap_script_bytes_push, EeRmapScriptBytes};
+use ee_sim::rmap::rmv::EeRmapScriptBytes;
 use ee_sim::units::cu_body::EE_UNITS_CU_DO_SET_BUILT;
 
 use super::db_media::{self, EeGameCliff, EeGameTerrain};
@@ -33,7 +29,7 @@ mod sys {
 #[cfg(not(test))]
 use sys::{ee_units_cu_body, ee_units_uc_create_at};
 #[cfg(test)]
-unsafe fn ee_units_uc_create_at(
+fn ee_units_uc_create_at(
     _: *mut c_void,
     _: *mut c_void,
     _: f32,
@@ -46,7 +42,7 @@ unsafe fn ee_units_uc_create_at(
     unreachable!("ee_units_uc_create_at: no game in the tests")
 }
 #[cfg(test)]
-unsafe fn ee_units_cu_body(_: i32, _: *mut c_void, _: i64, _: i64, _: i64) -> i64 {
+fn ee_units_cu_body(_: i32, _: *mut c_void, _: i64, _: i64, _: i64) -> i64 {
     unreachable!("ee_units_cu_body: no game in the tests")
 }
 
@@ -70,16 +66,13 @@ fn startup(directory: bool) -> *const EeFsString {
 
 fn push_bytes(sink: i64, bytes: &[u8]) {
     // SAFETY: `sink` is the live `EeRmapScriptBytes` of `object.rs::text`
-    unsafe { ee_rmap_script_bytes_push(sink as *mut EeRmapScriptBytes, bytes.as_ptr(), bytes.len()) };
+    unsafe { (*(sink as *mut EeRmapScriptBytes)).push(bytes) };
 }
 
 fn push_ustring_obj(sink: i64, s: &EeUStringObj) {
-    // SAFETY: a live `UString` handle
-    unsafe {
-        let ptr = ee_ustring_text(s.rec);
-        let len = ee_ustring_length(s.rec) as usize;
-        if !ptr.is_null() {
-            ee_rmap_script_bytes_push(sink as *mut EeRmapScriptBytes, ptr.cast(), len);
+    if let Some(r) = s.as_record() {
+        if !r.string.is_null() {
+            push_bytes(sink, r.text_bytes());
         }
     }
 }
@@ -104,18 +97,10 @@ pub(crate) fn create_random_map(
     out_location: &mut [f32; 3],
 ) -> i32 {
     let mut world = RmapWorld { map, players_ptr: players.as_ptr(), players_len: players.len() };
-    // SAFETY: live options, map, generator C string, and 3-float out_location
-    unsafe {
-        ee_sim::rmap::object::ee_rmap_create_random_map(
-            (&mut world as *mut RmapWorld).cast(),
-            map as *mut c_void,
-            options as *mut c_void,
-            local_index,
-            generator,
-            seed,
-            out_location.as_mut_ptr(),
-        )
-    }
+    // SAFETY: live generator C string
+    let generator_bytes = unsafe { std::ffi::CStr::from_ptr(generator) }.to_bytes();
+    let world_arg = ee_sim::rmap::object::World { context: core::ptr::from_mut(&mut world) as usize, map, options };
+    ee_sim::rmap::object::create_random_map_by_name(world_arg, local_index, generator_bytes, seed, out_location)
 }
 
 /// The answer to the random map's operation `op` (`p` the world it makes the map in, an `RmapWorld*`, or the object
@@ -132,6 +117,27 @@ pub(crate) fn answer(op: O, p: usize, a: &[i64; 6], f: &[f32; 4]) -> Option<i64>
     Some(match op {
         O::PlayerCount => world().players_len as i64,
         O::Player => unsafe { *world().players_ptr.add(a[0] as usize) as i64 },
+        O::PlayerId => {
+            if p == 0 {
+                0
+            } else {
+                super::message::prts(p).mPlayerID as i64
+            }
+        }
+        O::PlayerEnemy => {
+            if p == 0 {
+                0
+            } else {
+                super::message::psaved(p).mEnemies.get(a[0] as usize).copied().unwrap_or(0) as i64
+            }
+        }
+        O::PlayerMaxStartingCitizens => {
+            if p == 0 {
+                0
+            } else {
+                super::message::pfields(p).mMaxStartingCitizens as i64
+            }
+        }
         O::RuleMapSizeCount => ee_data::ffi::game_rules().game_options.map_sizes.len() as i64,
         O::RuleMapSizeTiles => ee_data::ffi::game_rules().game_options.map_sizes[a[0] as usize].tiles as i32 as i64,
         O::RuleMapSizeScript => {
@@ -197,19 +203,17 @@ pub(crate) fn answer(op: O, p: usize, a: &[i64; 6], f: &[f32; 4]) -> Option<i64>
             let kinds = ee_sim::units::kinds::class_kinds_of(rec::uc(p).mCategory as u32);
             ((kinds & ee_sim::records::EE_CLASS_KIND_LAND_CITIZEN) != 0) as i64
         }
-        O::ClassCreateAtPoint => unsafe {
-            ee_units_uc_create_at(
-                p as *mut c_void,
-                a[0] as *mut c_void,
-                f[0],
-                f[1],
-                floor_unsigned(f[0]),
-                floor_unsigned(f[1]),
-                a[1] as *mut c_void,
-                f[2],
-            ) as i64
-        },
-        O::ClassCreateAtTile => unsafe {
+        O::ClassCreateAtPoint => ee_units_uc_create_at(
+            p as *mut c_void,
+            a[0] as *mut c_void,
+            f[0],
+            f[1],
+            floor_unsigned(f[0]),
+            floor_unsigned(f[1]),
+            a[1] as *mut c_void,
+            f[2],
+        ) as i64,
+        O::ClassCreateAtTile => {
             let (tx, ty) = (a[1] as i32 as u32, a[2] as i32 as u32);
             ee_units_uc_create_at(
                 p as *mut c_void,
@@ -221,7 +225,7 @@ pub(crate) fn answer(op: O, p: usize, a: &[i64; 6], f: &[f32; 4]) -> Option<i64>
                 a[3] as *mut c_void,
                 f[0],
             ) as i64
-        },
+        }
         O::TerrainCount => db_media::terrains_len() as i64,
         O::Terrain => db_media::terrain_get(a[0] as u32 as i32) as i64,
         O::TerrainName => {
@@ -239,15 +243,13 @@ pub(crate) fn answer(op: O, p: usize, a: &[i64; 6], f: &[f32; 4]) -> Option<i64>
             0
         }
         O::CxSetBuilt => {
-            unsafe {
-                ee_units_cu_body(
-                    EE_UNITS_CU_DO_SET_BUILT,
-                    p as *mut c_void,
-                    a[0] as i32 as i64,
-                    a[1] as i32 as i64,
-                    a[2] as i32 as i64,
-                )
-            };
+            ee_units_cu_body(
+                EE_UNITS_CU_DO_SET_BUILT,
+                p as *mut c_void,
+                a[0] as i32 as i64,
+                a[1] as i32 as i64,
+                a[2] as i32 as i64,
+            );
             0
         }
         O::CxAnimation => rec::cx(p).mAnimation as u32 as i64,
@@ -260,30 +262,17 @@ pub(crate) fn answer(op: O, p: usize, a: &[i64; 6], f: &[f32; 4]) -> Option<i64>
         }
         O::DebugOut => {
             let bytes = unsafe { core::ffi::CStr::from_ptr(a[0] as *const c_char) }.to_bytes();
-            let mut cut = bytes[..bytes.len().min(1023)].to_vec();
-            cut.push(0);
-            unsafe {
-                ee_base::error::ee_error_debug_out(
-                    cut.as_ptr().cast(),
-                    ee_ustring_startup_path(false).cast(),
-                    ee_ustring_startup_path(true).cast(),
-                )
-            };
+            ee_base::error::debug_out(bytes);
             0
         }
         O::FindNew => {
-            let mut directory = TempSpec::new();
-            let mut file = TempSpec::new();
-            unsafe {
-                spec::ee_fs_basic_init(&mut directory.0);
-                spec::ee_fs_spec_init(&mut directory.0, startup(false), startup(true));
-                spec::ee_fs_basic_init(&mut file.0);
-                spec::ee_fs_spec_init(&mut file.0, startup(false), startup(true));
-                ee_ustring_assign(directory.0.volume.us(), (*startup(false)).usc());
-                let mut d = (*startup(true)).bytes().to_vec();
-                d.extend_from_slice(b"Data\\Random Map Scripts\\\0");
-                ee_ustring_assign_text(directory.0.directory.us(), d.as_ptr().cast());
-            }
+            let mut directory = TempSpec::startup();
+            let file = TempSpec::startup();
+            let (vol, dir) = unsafe { (&*startup(false), &*startup(true)) };
+            directory.0.volume.assign(vol);
+            let mut d = dir.bytes().to_vec();
+            d.extend_from_slice(b"Data\\Random Map Scripts\\");
+            directory.0.directory.assign_bytes(&d);
             Box::into_raw(Box::new(RmapFind { directory, file })) as i64
         }
         O::FindDelete => {
@@ -291,20 +280,12 @@ pub(crate) fn answer(op: O, p: usize, a: &[i64; 6], f: &[f32; 4]) -> Option<i64>
             0
         }
         O::FindFirst => {
-            let find = unsafe { &mut *(p as *mut RmapFind) };
-            unsafe {
-                cppfile::ee_fs_file_first_file(
-                    &mut find.directory.0,
-                    c"*.rmv".as_ptr(),
-                    &mut find.file.0,
-                    startup(false),
-                    startup(true),
-                ) as i64
-            }
+            let (find, vol, dir) = unsafe { (&mut *(p as *mut RmapFind), &*startup(false), &*startup(true)) };
+            find.directory.0.first_file(c"*.rmv", &mut find.file.0, vol, dir) as i64
         }
         O::FindNext => {
             let find = unsafe { &mut *(p as *mut RmapFind) };
-            unsafe { cppfile::ee_fs_file_next_file(&mut find.directory.0, &mut find.file.0) as i64 }
+            find.directory.0.next_file(&mut find.file.0) as i64
         }
         O::FindName => {
             let find = unsafe { &*(p as *const RmapFind) };
@@ -328,13 +309,7 @@ pub(crate) fn answer(op: O, p: usize, a: &[i64; 6], f: &[f32; 4]) -> Option<i64>
         }
         O::Verify => {
             if a[0] == 0 {
-                unsafe {
-                    ee_base::error::ee_error_verify(
-                        c"EERandomMap.cpp".as_ptr(),
-                        a[1] as i32 as u32,
-                        c"a[0] != 0".as_ptr(),
-                    )
-                };
+                ee_base::error::verify("EERandomMap.cpp", a[1] as i32 as u32, "a[0] != 0");
             }
             0
         }

@@ -10,12 +10,9 @@
 //! projectile class's acceleration are host reads.
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong are 32 bits on Windows, 64 on LP64
 
-use std::ffi::c_void;
-
 use ee_sim::app::capture;
-use ee_sim::combat::ffi::*;
 use ee_sim::combat::*;
-use ee_sim::world::{UnitView, WorldRead, WorldView};
+use ee_sim::world::{UnitView, WorldView};
 
 /// `EECanHeal(a, b)` (the C++ records CBCH)
 pub const EE_SIM_DRIVER_COMBAT_CAN_HEAL: u32 = 1;
@@ -25,7 +22,6 @@ pub const EE_SIM_DRIVER_COMBAT_POSITION: u32 = 2;
 pub const EE_SIM_DRIVER_COMBAT_PROJECTILE: u32 = 3;
 
 /// The sweep's inputs from the C++: the physics' tick, the rules' and the world table's numbers, the host.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeSimDriverCombatSweep {
     /// `gPhysics->mTickTimeMs`
@@ -36,9 +32,8 @@ pub struct EeSimDriverCombatSweep {
     pub regeneration_interval: i32,
     /// `gWorldTable.GetLongValue(kWorldConversionFaithCost)`
     pub conversion_faith_cost: i32,
-    pub ctx: *mut c_void,
     /// one `EE_SIM_DRIVER_COMBAT_*` call over two handles; its answer
-    pub host: unsafe extern "C" fn(ctx: *mut c_void, op: u32, a: u64, b: u64, out: *mut f32) -> i32,
+    pub host: fn(op: u32, a: u64, b: u64, out: &mut [f32; 3]) -> i32,
 }
 
 fn tag(name: &[u8; 4]) -> u32 {
@@ -71,8 +66,7 @@ struct Host<'a>(&'a EeSimDriverCombatSweep);
 
 impl Host<'_> {
     fn call(&self, op: u32, a: u64, b: u64, out: &mut [f32; 3]) -> i32 {
-        // SAFETY: the C++'s host over its own world
-        unsafe { (self.0.host)(self.0.ctx, op, a, b, out.as_mut_ptr()) }
+        (self.0.host)(op, a, b, out)
     }
     fn can_heal(&self, a: u64, b: u64) {
         self.call(EE_SIM_DRIVER_COMBAT_CAN_HEAL, a, b, &mut [0.0; 3]);
@@ -111,52 +105,51 @@ fn pair(h: &Host, a: UnitView, b: UnitView, other: Option<u64>) {
     let regeneration: i32 = sf.mRegeneration;
     let timers = [regeneration_timer as i32, 0, i.tick_ms, 1000];
     let hits = [hit_points, 0, max, max / 3 + 1];
-    for timer in timers {
-        let t_in = EeCombatTimerIn { timer, tick_ms: i.tick_ms, interval: i.regeneration_interval };
-        // SAFETY (each formula call): a local record
-        record(b"CBTM", &t_in, &unsafe { ee_combat_timer(&t_in) });
+    for timer_val in timers {
+        let t_in = EeCombatTimerIn { timer: timer_val, tick_ms: i.tick_ms, interval: i.regeneration_interval };
+        record(b"CBTM", &t_in, &timer(&t_in));
         for hp in hits {
             let mut r = EeCombatRegenerateIn {
-                timer,
+                timer: timer_val,
                 tick_ms: i.tick_ms,
                 hit_points: hp,
-                regeneration: regeneration as i32,
+                regeneration,
                 max_hit_points: max,
                 interval: i.regeneration_interval,
             };
-            record(b"CBRG", &r, &unsafe { ee_combat_regenerate(&r) });
+            record(b"CBRG", &r, &regenerate(&r));
             r.regeneration = 3;
-            record(b"CBRG", &r, &unsafe { ee_combat_regenerate(&r) });
+            record(b"CBRG", &r, &regenerate(&r));
         }
     }
     let healing: i32 = tf.mHealingPoints;
     let t_max = t.max_hit_points() as i32;
     for hp in hits {
-        let mut heal = EeCombatHealIn { hit_points: hp, healing: healing as i32, max_hit_points: max };
-        record(b"CBHL", &heal, &unsafe { ee_combat_heal(&heal) });
-        heal.healing = 7;
-        record(b"CBHL", &heal, &unsafe { ee_combat_heal(&heal) });
+        let mut heal_in = EeCombatHealIn { hit_points: hp, healing, max_hit_points: max };
+        record(b"CBHL", &heal_in, &heal(&heal_in));
+        heal_in.healing = 7;
+        record(b"CBHL", &heal_in, &heal(&heal_in));
         let e = EeCombatDamageEffectIn {
             old_hit_points: hp,
             hit_points: hp.wrapping_sub(t_max / 4),
             max_hit_points: max,
             threshold: 0.5,
         };
-        record(b"CBDE", &e, &unsafe { ee_combat_damage_effect(&e) });
+        record(b"CBDE", &e, &damage_effect(&e));
     }
     for elapsed in [0u32, 900, 999, 1000] {
         let mut step = EeCombatHealStepIn { elapsed, tick_ms: i.tick_ms };
-        record(b"CBHS", &step, &unsafe { ee_combat_heal_step(&step) });
+        record(b"CBHS", &step, &heal_step(&step));
         step.tick_ms = 0;
-        record(b"CBHS", &step, &unsafe { ee_combat_heal_step(&step) });
+        record(b"CBHS", &step, &heal_step(&step));
     }
     let power: i32 = sf.mPower;
     let cost = EeCombatConversionCostIn { cost: i.conversion_faith_cost, power };
-    record(b"CBCC", &cost, &unsafe { ee_combat_conversion_cost(&cost) });
+    record(b"CBCC", &cost, &conversion_cost(&cost));
     let resistance: f32 = tf.mConversionResistance;
     let rate: f32 = sf.mConversionRate;
     let factor: f32 = b.player().map(|p| p.player().fields.mConversionFactor).unwrap_or(0.0);
-    for work in [work_timer as i32, 950, 999, -5] {
+    for work in [work_timer, 950, 999, -5] {
         for adaptation in 0..2 {
             let mut v = EeCombatConversionIn {
                 work_timer: work,
@@ -166,29 +159,29 @@ fn pair(h: &Host, a: UnitView, b: UnitView, other: Option<u64>) {
                 rate,
                 factor,
             };
-            record(b"CBCV", &v, &unsafe { ee_combat_conversion(&v) });
+            record(b"CBCV", &v, &conversion(&v));
             v.resistance = 1.0;
             v.rate = 0.4;
-            record(b"CBCV", &v, &unsafe { ee_combat_conversion(&v) });
+            record(b"CBCV", &v, &conversion(&v));
         }
     }
     let distance = distance_squared(a.location(), b.location());
     let heal_range: f32 = af.mHealRange;
-    let range: f32 = sf.mRange;
-    for r in [heal_range, range] {
-        record(b"CBHR", &[distance, r], &ee_combat_within_range(distance, r));
+    let range_val: f32 = sf.mRange;
+    for r in [heal_range, range_val] {
+        record(b"CBHR", &[distance, r], &within_range(distance, r));
     }
     let b_inner: f32 = bf.mInnerCollisionSphere;
     for crusader in 0..2 {
         let g = EeCombatRangeIn {
-            range,
+            range: range_val,
             heal_range,
             crusader,
             distance_squared: distance,
             building: bc.land_building() as i32,
             inner_sphere: b_inner,
         };
-        record(b"CBRH", &g, &unsafe { ee_combat_range(&g) });
+        record(b"CBRH", &g, &range(&g));
     }
     let a_inner: f32 = af.mInnerCollisionSphere;
     for flags in 0..4 {
@@ -200,8 +193,8 @@ fn pair(h: &Host, a: UnitView, b: UnitView, other: Option<u64>) {
             flag_a: flags & 1,
             flag_b: flags >> 1,
         };
-        record(b"CBRW", &q, &unsafe { ee_combat_work_reach(&q) });
-        record(b"CBRT", &q, &unsafe { ee_combat_gather_reach(&q) });
+        record(b"CBRW", &q, &work_reach(&q));
+        record(b"CBRT", &q, &gather_reach(&q));
     }
     if let Some(acceleration) = h.projectile(s.handle()) {
         let from = h.position(a.handle());
@@ -219,20 +212,16 @@ fn pair(h: &Host, a: UnitView, b: UnitView, other: Option<u64>) {
                 acceleration,
                 high,
             };
-            record(b"CBBP", &p, &unsafe { ee_combat_ballistic(&p) });
+            record(b"CBBP", &p, &ballistic(&p));
         }
     }
 }
 
 /// The sweep (EE-SIM's capture, every five game minutes, under the world).
-///
-/// # Safety
-/// `input` points to a valid record whose host answers for the world the caller holds.
-pub unsafe fn ee_sim_driver_combat_sweep(input: *const EeSimDriverCombatSweep) {
-    // SAFETY: the caller's contract
-    let h = Host(unsafe { &*input });
+pub fn ee_sim_driver_combat_sweep(input: &EeSimDriverCombatSweep) {
+    let h = Host(input);
     // SAFETY: the caller holds the world
-    let token = unsafe { WorldRead::begin() };
+    let token = crate::gamecpp::records::world_read();
     let Some(world) = WorldView::global(&token) else { return };
     let mut other: Option<u64> = None;
     for p in 1..world.num_players() as usize {

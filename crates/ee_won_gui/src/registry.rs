@@ -161,7 +161,7 @@ registered! {
 }
 
 /// Records a typed `Arc`-backed `object` as `widget`'s object of `T`'s kind (holds a `Weak` back-reference).
-pub fn register_arc<T: Send + Sync + Registered>(widget: usize, obj: &Arc<T>) {
+pub(crate) fn register_arc<T: Send + Sync + Registered>(widget: usize, obj: &Arc<T>) {
     if widget == 0 {
         return;
     }
@@ -171,7 +171,7 @@ pub fn register_arc<T: Send + Sync + Registered>(widget: usize, obj: &Arc<T>) {
 }
 
 /// Forgets `widget`'s typed `Arc`-backed entry of `T`'s kind if it still points to `obj`.
-pub fn unregister_arc<T: Send + Sync + Registered>(widget: usize, obj: &Arc<T>) {
+pub(crate) fn unregister_arc<T: Send + Sync + Registered>(widget: usize, obj: &Arc<T>) {
     if widget == 0 {
         return;
     }
@@ -186,7 +186,7 @@ pub fn unregister_arc<T: Send + Sync + Registered>(widget: usize, obj: &Arc<T>) 
 }
 
 /// Whether `widget` currently has a live registered object of `kind` (either legacy handle or typed `Arc`).
-pub fn has_kind(widget: isize, kind: EeWonGuiKind) -> bool {
+pub(crate) fn has_kind(widget: isize, kind: EeWonGuiKind) -> bool {
     if widget == 0 {
         return false;
     }
@@ -264,7 +264,7 @@ pub enum EeWonGuiBase {
 /// In the game, a Rust object's `Base*` op on its widget `comp` answered here: the call the C++ host's case made
 /// through the base class's inline virtual, by construction the same Rust call. `None`: not a base op, not the
 /// game (the drivers' hosts answer their ops), or no object.
-pub fn base_op(
+pub(crate) fn base_op(
     comp: isize,
     base: EeWonGuiBase,
     op: crate::guihost::EeWonGuiOp,

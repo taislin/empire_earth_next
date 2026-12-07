@@ -89,6 +89,12 @@ pub unsafe fn ee_won_cdkey_file_write(path: *const c_char, data: *const u8, data
     f.write(d) == d.len()
 }
 
+fn file_read_bytes(path: &[u8]) -> Option<Vec<u8>> {
+    let mut b = crate::authlogin::read_file(path, c"rb")?;
+    b.truncate(2048);
+    Some(b)
+}
+
 /// `LoadFromFile`'s read: up to 2,048 bytes of the file to `sink` (false when it does not open).
 ///
 /// # Safety
@@ -96,8 +102,7 @@ pub unsafe fn ee_won_cdkey_file_write(path: *const c_char, data: *const u8, data
 pub unsafe fn ee_won_cdkey_file_read(path: *const c_char, sink: EeWonByteSink, context: *mut c_void) -> bool {
     // SAFETY: the caller's C string
     let p = unsafe { CStr::from_ptr(path) }.to_bytes();
-    let Some(mut b) = crate::authlogin::read_file(p, c"rb") else { return false };
-    b.truncate(2048);
+    let Some(b) = file_read_bytes(p) else { return false };
     // SAFETY: the caller's sink
     unsafe { give(sink, context, &b) };
     true
@@ -184,19 +189,11 @@ impl EeWonCdKeyObj {
         if self.product.is_empty() {
             return false;
         }
-        let mut b: Vec<u8> = Vec::new();
-        // SAFETY: the caller's path; the sink fills `b`
-        let read = unsafe {
-            ee_won_cdkey_registry_read(
-                root,
-                path,
-                self.product.as_ptr(),
-                self.product.len(),
-                keep_bytes,
-                &mut b as *mut Vec<u8> as *mut c_void,
-            )
-        };
-        read && self.init_encrypted(Some(&b))
+        let Some(key) = open_key(root, path) else { return false };
+        match key.query_binary(&self.product) {
+            Some(Binary::Bytes(b)) => self.init_encrypted(Some(&b)),
+            _ => false,
+        }
     }
 
     /// `SaveToRegistry`.
@@ -225,16 +222,10 @@ impl EeWonCdKeyObj {
 
     /// `LoadFromFile`.
     fn load_file(&mut self, path: *const c_char) -> bool {
-        let mut b: Vec<u8> = Vec::new();
-        // SAFETY: the caller's C string; the sink fills `b`
-        let read = unsafe { ee_won_cdkey_file_read(path, keep_bytes, &mut b as *mut Vec<u8> as *mut c_void) };
-        read && self.init_encrypted(Some(&b))
+        // SAFETY: the caller's C string
+        let p = unsafe { CStr::from_ptr(path) }.to_bytes();
+        file_read_bytes(p).is_some_and(|b| self.init_encrypted(Some(&b)))
     }
-}
-
-unsafe extern "C" fn keep_bytes(context: *mut c_void, data: *const u8, length: usize) {
-    // SAFETY: the Vec the caller passed, the sink's bytes
-    unsafe { *(context as *mut Vec<u8>) = bytes(data, length).to_vec() };
 }
 
 /// The CDKey's calls (`ee_won_cdkey_obj_call`).
@@ -376,10 +367,6 @@ pub unsafe fn ee_won_cdkey_obj_bytes(
 mod tests {
     use super::*;
 
-    unsafe extern "C" fn keep(context: *mut c_void, data: *const u8, length: usize) {
-        unsafe { *(context as *mut Vec<u8>) = bytes(data, length).to_vec() };
-    }
-
     #[test]
     fn a_file_round_trips_its_first_2048_bytes() {
         let dir = std::env::temp_dir().join(format!("ee_won_cdkeystore_{}", std::process::id()));
@@ -387,11 +374,9 @@ mod tests {
         let f = std::ffi::CString::new(dir.join("key.bin").to_str().unwrap()).unwrap();
         let data: Vec<u8> = (0..3000u32).map(|i| i as u8).collect();
         assert!(unsafe { ee_won_cdkey_file_write(f.as_ptr(), data.as_ptr(), data.len()) });
-        let mut out = Vec::new();
-        assert!(unsafe { ee_won_cdkey_file_read(f.as_ptr(), keep, &mut out as *mut Vec<u8> as *mut c_void) });
-        assert_eq!(out, data[..2048]);
+        assert_eq!(file_read_bytes(f.as_bytes()), Some(data[..2048].to_vec()));
         let missing = std::ffi::CString::new(dir.join("none.bin").to_str().unwrap()).unwrap();
-        assert!(!unsafe { ee_won_cdkey_file_read(missing.as_ptr(), keep, &mut out as *mut Vec<u8> as *mut c_void) });
+        assert_eq!(file_read_bytes(missing.as_bytes()), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

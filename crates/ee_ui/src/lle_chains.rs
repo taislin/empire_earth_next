@@ -457,7 +457,7 @@ pub(crate) fn mgr_ui_depth(m: usize) -> u32 {
 }
 /// `m->GetFormByID(id)`.
 pub(crate) fn mgr_form_by_id(m: usize, id: u32) -> usize {
-    mgr_call(m as Cpp, M::FormById, id as u32 as isize, 0, 0) as usize
+    mgr_call(m as Cpp, M::FormById, id as isize, 0, 0) as usize
 }
 /// `m->AddForm(form)`.
 pub(crate) fn mgr_add_form(m: usize, form: usize) {
@@ -465,7 +465,7 @@ pub(crate) fn mgr_add_form(m: usize, form: usize) {
 }
 /// `form->AddEvent(id, kind)`.
 pub(crate) fn form_add_event(form: usize, id: u32, kind: u32) {
-    form_call(form as Cpp, F::AddEvent, id as u32 as isize, kind as u32 as isize);
+    form_call(form as Cpp, F::AddEvent, id as isize, kind as isize);
 }
 /// `form->GetKeyboardCaptured()`.
 pub(crate) fn form_keyboard_captured(form: usize) -> usize {
@@ -477,7 +477,7 @@ pub(crate) fn form_enable_group0(form: usize) {
 }
 /// `form->AddDatabaseControl(index, NULL)`.
 pub(crate) fn form_add_database_control(form: usize, index: u32) {
-    form_call(form as Cpp, F::AddDatabaseControl, index as u32 as isize, 0);
+    form_call(form as Cpp, F::AddDatabaseControl, index as isize, 0);
 }
 /// `rect = control->GetRectangle()`.
 ///
@@ -498,7 +498,7 @@ pub(crate) fn control_mouse_y(control: usize) -> f32 {
 }
 /// `control->GetWidth()`.
 pub(crate) fn control_width(control: usize) -> u32 {
-    ctl_width(control as Cpp) as u32
+    ctl_width(control as Cpp)
 }
 /// `form->GetManager()->CreateBitmapForScaledControl(form->GetManager()->GetBitmap(index), GERectangle(left, top,
 /// right, bottom))`.
@@ -511,7 +511,7 @@ pub(crate) fn form_scaled_manager_bitmap(
     bottom: f32,
 ) -> usize {
     let m = mgr(form as Cpp);
-    let bitmap = mgr_call(m, M::Bitmap, index as u32 as isize, 0, 0);
+    let bitmap = mgr_call(m, M::Bitmap, index as isize, 0, 0);
     direct::manager_call_f(m, M::ScaledBitmap, bitmap, 0, 0, &mut [bottom, left, right, top]) as usize
 }
 
@@ -663,7 +663,7 @@ pub(crate) unsafe fn control_ime_change(c: usize, text: usize, attributes: usize
             &e,
             crate::editobj::EeUiEditCall::ImeChange,
             t,
-            cursor as u32 as isize,
+            cursor as isize,
             a,
             0,
             f.as_mut_ptr(),
@@ -870,11 +870,11 @@ pub(crate) fn table_string_end(t: usize) -> i32 {
 }
 /// `UIControlsTable::GetUIControlsTable(index)`.
 pub(crate) fn table_get(index: u32) -> usize {
-    table_at(index as u32 as isize) as usize
+    table_at(index as isize) as usize
 }
 /// `table->AddEvent(id, kind)`.
 pub(crate) fn table_add_event(t: usize, id: u32, kind: u32) {
-    table_call(t as Cpp, crate::tableobj::EeUiTableCall::AddEvent, id as u32 as isize, kind as u32 as isize);
+    table_call(t as Cpp, crate::tableobj::EeUiTableCall::AddEvent, id as isize, kind as isize);
 }
 
 // ---- the UI database's loaders and the shared tables' statics (each a static C++ member of one Rust call: the
@@ -1672,7 +1672,7 @@ pub(crate) fn list_line_count(list_c: usize) -> u32 {
 }
 /// `list->ChangeSelectionIndex(index, fire, scroll_to)`.
 pub(crate) fn list_change_selection(list_c: usize, index: u32, fire: bool, scroll_to: bool) {
-    on_list(list_c as Cpp, |l| l.change_selection_flags(index as u32, fire as isize | (scroll_to as isize) << 1));
+    on_list(list_c as Cpp, |l| l.change_selection_flags(index, fire as isize | (scroll_to as isize) << 1));
 }
 
 // ---- the counted objects (LLE/UI round 12: UReferenceCounter's members are Rust's, ee_base util refcount.rs)

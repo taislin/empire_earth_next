@@ -66,7 +66,6 @@ pub const EE_SCREENS_GA_EDITOR_UNDO: u32 = 27;
 pub const EE_SCREENS_GA_EDITOR_REDO: u32 = 28;
 
 /// An action's plain members (the C++ class's second base; the names are the original members').
-#[repr(C)]
 #[derive(Debug, Clone)]
 pub struct EeScreensGaFields {
     /// The kind (`EE_SCREENS_GA_*`).
@@ -176,7 +175,6 @@ impl EeScreensGaFields {
 }
 
 /// One member of a record message (`EEMRecordValue`): an integer, a float or a point.
-#[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EeScreensGaValue {
     /// `EE_SCREENS_GA_VALUE_*`.

@@ -268,13 +268,20 @@ pub fn ee_ui_slider_new(slider: *mut c_void, host: EeUiHostFn, style: u32) -> Sl
 }
 
 /// The destructor: releases the thumb bitmap and unregisters the object.
-pub fn ee_ui_slider_free(slider: &EeUiSlider) {
+pub(crate) fn ee_ui_slider_free(slider: &EeUiSlider) {
     crate::direct::forget_cpp(crate::direct::Kind::Slider, slider.host.obj_ptr());
     slider.release();
 }
 
 /// One of UISlider's methods ([`EeUiSliderCall`]).
-pub fn ee_ui_slider_call_f(slider: &EeUiSlider, call: EeUiSliderCall, a: isize, b: isize, f: &mut [f32; 4]) -> isize {
+#[cfg(test)]
+pub(crate) fn ee_ui_slider_call_f(
+    slider: &EeUiSlider,
+    call: EeUiSliderCall,
+    a: isize,
+    b: isize,
+    f: &mut [f32; 4],
+) -> isize {
     slider.call_f(call, a, b, f)
 }
 
@@ -282,7 +289,13 @@ pub fn ee_ui_slider_call_f(slider: &EeUiSlider, call: EeUiSliderCall, a: isize, 
 ///
 /// # Safety
 /// `f` is NULL or four live floats.
-pub unsafe fn ee_ui_slider_call(slider: &EeUiSlider, call: EeUiSliderCall, a: isize, b: isize, f: *mut f32) -> isize {
+pub(crate) unsafe fn ee_ui_slider_call(
+    slider: &EeUiSlider,
+    call: EeUiSliderCall,
+    a: isize,
+    b: isize,
+    f: *mut f32,
+) -> isize {
     // SAFETY: the contract
     unsafe { slider.call(call, a, b, f) }
 }

@@ -13,9 +13,8 @@
 
 use std::cell::Cell;
 use std::mem::offset_of;
-use std::sync::atomic::{AtomicU32, Ordering};
-
-use ee_base::plat_sys::thread::imp::PlatCurrentThreadId;
+use std::sync::OnceLock;
+use std::thread::ThreadId;
 
 use super::fields::EeCpFields;
 use super::lists::{centers_digest, lists_digest};
@@ -28,8 +27,8 @@ thread_local! {
     static EVENT_DEPTH: Cell<i32> = const { Cell::new(0) };
 }
 
-/// The computer players' Update thread (0: not noted yet).
-static EVENT_THREAD: AtomicU32 = AtomicU32::new(0);
+/// The computer players' Update thread (unset until its first call while capture is on).
+static EVENT_THREAD: OnceLock<ThreadId> = OnceLock::new();
 
 /// `EECaptureTag`: the four characters as a little-endian word.
 const fn tag(name: &[u8; 4]) -> u32 {
@@ -55,14 +54,14 @@ fn depth(events: bool) -> &'static std::thread::LocalKey<Cell<i32>> {
 
 /// Whether a scope opened now records: it is the outermost of its kind, the capture is on and (CPEV) this is the
 /// noted thread. Counts the depth either way.
-fn enter(events: bool, active: bool, thread: u32) -> bool {
+fn enter(events: bool, active: bool, thread: Option<ThreadId>) -> bool {
     let outer = depth(events).with(|d| {
         let v = d.get();
         d.set(v + 1);
         v == 0
     });
-    let noted = EVENT_THREAD.load(Ordering::Relaxed);
-    outer && active && (!events || (noted != 0 && thread == noted))
+    let noted = EVENT_THREAD.get().copied();
+    outer && active && (!events || (noted.is_some() && thread == noted))
 }
 
 fn leave(events: bool) {
@@ -90,23 +89,19 @@ fn fields_hash(fields: &EeCpFields) -> u64 {
     capture_record::fnv(FNV_BASIS, bytes)
 }
 
-/// The placement's town centre tile (a `U2DPoint<long>`) and its Rust data (`EECPPlacement` is the record
-/// [`super::placement::EeCpPlacementObj`]: EEWorldLayout.cpp checks it).
-///
-fn placement_parts(placement: u64) -> ([i32; 2], *const EeCpPlacement) {
+/// Runs `f` with the placement's town centre tile and Rust data (`EECPPlacement` is `EeCpPlacementObj`).
+fn with_placement_parts<R>(placement: u64, f: impl FnOnce([i32; 2], &EeCpPlacement) -> R) -> R {
     let o = std::ptr::with_exposed_provenance::<super::placement::EeCpPlacementObj>(placement as usize);
-    // SAFETY: `placement` is a live `EECPPlacement`
-    unsafe { ([(*o).town[0] as i32, (*o).town[1] as i32], (*o).rust) }
+    // SAFETY: `placement` is a live `EECPPlacement` whose `rust` is initialized by its constructor.
+    unsafe { f([(*o).town[0] as i32, (*o).town[1] as i32], &(*o).rust) }
 }
 
-/// The computer player's state (CPEV, at the close): the record's hash, the lists' digest, the town centre tile.
-fn player_ref<'a>(player: u64) -> Option<&'a Player> {
+/// Reads a live player by stable address through the `cp` world boundary.
+fn with_player<R>(player: u64, f: impl FnOnce(&Player) -> R) -> Option<R> {
     if player == 0 {
-        None
-    } else {
-        // SAFETY: `player` is a live `Player` for the duration of the capture call
-        Some(unsafe { &*std::ptr::with_exposed_provenance::<Player>(player as usize) })
+        return None;
     }
+    crate::cp::cp_world(|w| w.player_id_of_addr(player as usize).and_then(|id| w.player(id)).map(f))
 }
 
 impl EeCpPlaceScope {
@@ -118,28 +113,33 @@ impl EeCpPlaceScope {
         if placement == 0 {
             return;
         }
-        let (town, rust) = placement_parts(placement);
-        self.word(town[0] as u32);
-        self.word(town[1] as u32);
-        // SAFETY: a live placement's data (EECPPlacement's constructor makes it)
-        for w in placement_digest(unsafe { &*rust }) {
-            self.word(w);
-        }
+        with_placement_parts(placement, |town, rust| {
+            self.word(town[0] as u32);
+            self.word(town[1] as u32);
+            for w in placement_digest(rust) {
+                self.word(w);
+            }
+        });
     }
     /// The computer player's state (CPEV, at the close): the record's hash, the lists' digest, the town centre tile.
     fn player_state(&mut self) {
-        let Some(cp) = player_ref(self.player).and_then(Player::computer) else { return };
-        let h = fields_hash(&cp.fields);
+        let Some((h, lists, placement)) = with_player(self.player, |p| {
+            let cp = p.computer()?;
+            Some((fields_hash(&cp.fields), lists_digest(cp.fields.lists()), cp.objects.mPlacement.raw() as u64))
+        })
+        .flatten() else {
+            return;
+        };
         self.word(h as u32);
         self.word((h >> 32) as u32);
-        for w in lists_digest(cp.fields.lists()) {
+        for w in lists {
             self.word(w);
         }
-        let placement = cp.objects.mPlacement as u64;
         if placement != 0 {
-            let (town, _) = placement_parts(placement);
-            self.word(town[0] as u32);
-            self.word(town[1] as u32);
+            with_placement_parts(placement, |town, _| {
+                self.word(town[0] as u32);
+                self.word(town[1] as u32);
+            });
         }
     }
 }
@@ -148,12 +148,11 @@ impl EeCpPlaceScope {
 /// `None` when it does not record; close it with [`scope_end`] and the same `events` either way.
 pub fn scope_begin(player: u64, method: u32, events: bool) -> Option<EeCpPlaceScope> {
     let active = capture_record::active();
-    // SAFETY: the platform's thread id
-    let thread = if events && active { unsafe { PlatCurrentThreadId() } } else { 0 };
+    let thread = if events && active { Some(std::thread::current().id()) } else { None };
     if !enter(events, active, thread) {
         return None;
     }
-    let player_id = player_ref(player).map_or(0xffff_ffff, Player::raw_id);
+    let player_id = with_player(player, Player::raw_id).unwrap_or(0xffff_ffff);
     Some(EeCpPlaceScope { player, events, method, player_id, words: Vec::new() })
 }
 
@@ -170,7 +169,9 @@ pub fn scope_end(scope: Option<EeCpPlaceScope>, events: bool) {
 impl EeCpPlaceScope {
     /// A unit's id (`unit` its `RTSUnit*`; 0: none, recorded as 0xfffffffe).
     pub fn record_unit(&mut self, unit: u64) {
-        let id = crate::cp::cp_world(|w| w.units().get_by_handle(unit).map_or(0xffff_fffe, |u| u.rts.mUnitID));
+        let id = crate::cp::cp_world(|w| {
+            crate::cp::unit_id_in(w, unit).and_then(|id| w.units().get(id)).map_or(0xffff_fffe, |u| u.rts.mUnitID)
+        });
         self.word(id);
     }
 
@@ -182,8 +183,11 @@ impl EeCpPlaceScope {
 
     /// Every resource centre of the computer player `player`: their count and FNV-1a 64.
     pub fn record_centers(&mut self, player: u64) {
-        let Some(cp) = player_ref(player).and_then(Player::computer) else { return };
-        for w in centers_digest(cp.fields.lists()) {
+        let Some(digest) = with_player(player, |p| p.computer().map(|cp| centers_digest(cp.fields.lists()))).flatten()
+        else {
+            return;
+        };
+        for w in digest {
             self.word(w);
         }
     }
@@ -192,9 +196,8 @@ impl EeCpPlaceScope {
 /// Notes the thread that runs the computer players' Update (CPEV records only there): its first call while the
 /// capture is on.
 pub fn ee_cp_capture_thread() {
-    if EVENT_THREAD.load(Ordering::Relaxed) == 0 && capture_record::active() {
-        // SAFETY: the platform's thread id
-        EVENT_THREAD.store(unsafe { PlatCurrentThreadId() }, Ordering::Relaxed);
+    if EVENT_THREAD.get().is_none() && capture_record::active() {
+        let _ = EVENT_THREAD.set(std::thread::current().id());
     }
 }
 
@@ -211,14 +214,14 @@ mod tests {
     #[test]
     fn only_the_outermost_scope_of_a_kind_records() {
         // the capture off: never records, the depths still count
-        assert!(!enter(false, false, 0));
-        assert!(!enter(false, true, 0)); // nested
+        assert!(!enter(false, false, None));
+        assert!(!enter(false, true, None)); // nested
         leave(false);
         leave(false);
-        assert!(enter(false, true, 0));
-        assert!(!enter(false, true, 0));
+        assert!(enter(false, true, None));
+        assert!(!enter(false, true, None));
         // the other kind keeps its own depth; CPEV needs the noted thread (none here)
-        assert!(!enter(true, true, 7));
+        assert!(!enter(true, true, Some(std::thread::current().id())));
         leave(true);
         leave(false);
         leave(false);

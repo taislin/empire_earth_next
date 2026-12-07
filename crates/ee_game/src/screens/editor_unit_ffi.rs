@@ -33,7 +33,7 @@ unsafe fn record(op: u32, p: [usize; 3], i: &[i32; 4], f: &mut [f32; 4]) -> Opti
             ClassView::by_index(&t, k as usize).map(|c| c.handle())
         };
         // the unit u's `mUnitClass`
-        let class_of = |u: usize| crate::gamecpp::records::with_unit(u, |unit| unit.unit.mUnitClass as usize);
+        let class_of = |u: usize| crate::gamecpp::records::unit_class(u);
         // the tab p1's placement records (its Rust-owned `EeScreensSeUnitParts`)
         let gate = || crate::screens::editor_more_direct::unit_gate(p[1]);
         let wall = || crate::screens::editor_more_direct::unit_wall(p[1]);
@@ -267,7 +267,7 @@ pub const EE_SCREENS_SEUN_GET_SELECT_UNITS: u32 = 27;
 ///
 /// # Safety
 /// `index` points at the form's next control index.
-pub unsafe extern "C" fn ee_screens_seun_new(
+pub unsafe fn ee_screens_seun_new(
     shell: *mut c_void,
     form: *mut c_void,
     players: *mut c_void,
@@ -284,7 +284,7 @@ pub unsafe extern "C" fn ee_screens_seun_new(
 ///
 /// # Safety
 /// `tab` comes from `ee_screens_seun_new` (or is NULL) and is not used again.
-pub unsafe extern "C" fn ee_screens_seun_free(tab: *mut EeScreensSeUnit) {
+pub unsafe fn ee_screens_seun_free(tab: *mut EeScreensSeUnit) {
     if tab.is_null() {
         return;
     }

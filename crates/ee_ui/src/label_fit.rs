@@ -53,7 +53,7 @@ pub trait LabelHost {
 /// `ComputeTextLabelRect`: with fit-to-text on, a one-line label's rectangle is its text's width (plus the margin)
 /// placed by its alignment and centred vertically on its original rectangle; a multi-line label's is its widest
 /// visible line by the visible lines' heights from the original top left. Rounded; set (and dirty) when it changed.
-pub fn compute_rect(h: &mut impl LabelHost) {
+pub(crate) fn compute_rect(h: &mut impl LabelHost) {
     let mut r = h.original();
     if !h.fit() {
         return;
@@ -99,7 +99,7 @@ pub fn compute_rect(h: &mut impl LabelHost) {
 /// `CheckScrollBar`: a shown scroll bar the lines now fit without is marked for removal (the next `CopyData`
 /// deletes it), otherwise its range follows the lines; when the lines overflow, a missing scroll bar is made
 /// (its page a line less than the visible rows, the background narrowed to its left). Then the fit.
-pub fn check_scroll_bar(h: &mut impl LabelHost) {
+pub(crate) fn check_scroll_bar(h: &mut impl LabelHost) {
     let lines = h.lines() as u32;
     let displayed = h.displayed();
     if h.has_scroll_bar() && !h.removed() {
@@ -132,7 +132,7 @@ pub fn check_scroll_bar(h: &mut impl LabelHost) {
 /// `SetLocation`'s rectangles after `UIControl::SetLocation`: the scroll bar's strip at the right and the text
 /// rectangle inset by the border and a pixel, less the strip when there is a scroll bar -> (scroll bar rectangle,
 /// text rectangle).
-pub fn location_rects(rect: UiRect, border: u32, scroll_bar: bool) -> (UiRect, UiRect) {
+pub(crate) fn location_rects(rect: UiRect, border: u32, scroll_bar: bool) -> (UiRect, UiRect) {
     let s = UiRect::new(rect.right - SCROLL_BAR_WIDTH + 1.0, rect.top, rect.right, rect.bottom);
     let b = border as f32;
     let mut t = UiRect::new(rect.left + b + 1.0, rect.top + b + 1.0, rect.right - b - 1.0, rect.bottom - b - 1.0);

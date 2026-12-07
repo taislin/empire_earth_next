@@ -499,7 +499,7 @@ pub type EeWonShellHostFn =
 ///
 /// # Safety
 /// The ops' contracts: `a` a live component for `MsgShellOp`; a kind's or op's own number.
-pub fn ee_won_shell_game_host(
+pub(crate) fn ee_won_shell_game_host(
     _shell: *mut c_void,
     op: EeWonShellHostOp,
     a: isize,
@@ -963,7 +963,7 @@ impl Sh {
 }
 
 /// `WONMsPaintOf(kind, width, height, flags, a, b, c)`.
-pub fn ms_paint_of(kind: EeWonMsPaintKind, w: i32, h: i32, flags: u32, a: i32, b: i32, c: i32) -> EeWonMsPaint {
+pub(crate) fn ms_paint_of(kind: EeWonMsPaintKind, w: i32, h: i32, flags: u32, a: i32, b: i32, c: i32) -> EeWonMsPaint {
     EeWonMsPaint { kind, flags, width: w, height: h, a, b, c, d: 0, e: 0 }
 }
 
@@ -971,7 +971,7 @@ pub fn ms_paint_of(kind: EeWonMsPaintKind, w: i32, h: i32, flags: u32, a: i32, b
 ///
 /// # Safety
 /// `p` is a live `GUIString` (or NULL: 0).
-pub unsafe fn gui_string_len(p: isize) -> usize {
+pub(crate) unsafe fn gui_string_len(p: isize) -> usize {
     if p == 0 {
         return 0;
     }
@@ -1138,12 +1138,12 @@ impl EeWonShell {
 }
 
 /// The C++ shell class of `kind`'s widget.
-pub fn ee_won_shell_base(kind: EeWonShellKind) -> EeWonShellBase {
+pub(crate) fn ee_won_shell_base(kind: EeWonShellKind) -> EeWonShellBase {
     crate::shell_won::base(kind).unwrap_or_else(|| crate::shell_ms::base(kind))
 }
 
 /// A new shell of `kind` for the widget `comp` (a `Component*`), its C++ shell `me` and host.
-pub fn ee_won_shell_new(
+pub(crate) fn ee_won_shell_new(
     kind: EeWonShellKind,
     comp: *mut c_void,
     me: *mut c_void,
@@ -1245,29 +1245,31 @@ fn shell_layer(
 }
 
 /// The kind's override mask (0 for a shell that is gone).
-pub fn ee_won_shell_overrides(s: Handle<EeWonShell>) -> u64 {
+#[cfg(test)]
+pub(crate) fn ee_won_shell_overrides(s: Handle<EeWonShell>) -> u64 {
     s.get().map_or(0, |s| s.overrides())
 }
 
 /// The constructor's body (the arguments are what the kind's constructor takes).
-pub fn ee_won_shell_init(s: Handle<EeWonShell>, a: isize, b: isize, c: isize) {
+pub(crate) fn ee_won_shell_init(s: Handle<EeWonShell>, a: isize, b: isize, c: isize) {
     if let Some(s) = s.get() {
         s.init([a, b, c]);
     }
 }
 
 /// An overridden virtual.
-pub fn ee_won_shell_virtual(s: Handle<EeWonShell>, v: EeWonShellVirt, a: isize, b: isize, c: isize) -> isize {
+#[cfg(test)]
+pub(crate) fn ee_won_shell_virtual(s: Handle<EeWonShell>, v: EeWonShellVirt, a: isize, b: isize, c: isize) -> isize {
     s.get().map_or(0, |s| s.virt(v, a, b, c))
 }
 
 /// One of the kind's own methods.
-pub fn ee_won_shell_op(s: Handle<EeWonShell>, op: EeWonShellOp, a: isize, b: isize) -> isize {
+pub(crate) fn ee_won_shell_op(s: Handle<EeWonShell>, op: EeWonShellOp, a: isize, b: isize) -> isize {
     s.get().map_or(0, |s| s.op(op, a, b))
 }
 
 /// The shell's kind (None for a shell that is gone).
-pub fn ee_won_shell_kind(s: Handle<EeWonShell>) -> Option<EeWonShellKind> {
+pub(crate) fn ee_won_shell_kind(s: Handle<EeWonShell>) -> Option<EeWonShellKind> {
     s.get().map(|s| s.kind())
 }
 
@@ -1291,17 +1293,18 @@ pub(crate) fn skin_part_fits(kind: Option<EeWonShellKind>, name: &[u8]) -> bool 
 }
 
 /// [`skin_part_fits`] for the shell `s` (none: the component is not a shell) and the class `name`.
-pub fn ee_won_shell_skin_part(s: Handle<EeWonShell>, name: &CStr) -> bool {
+pub(crate) fn ee_won_shell_skin_part(s: Handle<EeWonShell>, name: &CStr) -> bool {
     skin_part_fits(ee_won_shell_kind(s), name.to_bytes())
 }
 
 /// The deleted class's name.
-pub fn ee_won_shell_name(s: Handle<EeWonShell>) -> &'static CStr {
+#[cfg(test)]
+pub(crate) fn ee_won_shell_name(s: Handle<EeWonShell>) -> &'static CStr {
     s.get().map_or(c"", |s| s.name())
 }
 
 /// The destructor's body, then the shell goes (its handle is not used again).
-pub fn ee_won_shell_free(s: Handle<EeWonShell>) {
+pub(crate) fn ee_won_shell_free(s: Handle<EeWonShell>) {
     let Some(b) = s.get() else { return };
     b.imp.free(&b.sh);
     crate::compkind::pop_obj(b.sh.comp, s.raw() as isize);

@@ -278,7 +278,7 @@ pub fn ee_ui_scroll_bar_layout(at: UiPoint, length: f32, style: u32) -> scrollba
 ///
 /// # Safety
 /// `f` points at four live floats.
-pub unsafe fn ee_ui_scroll_bar_new(
+pub(crate) unsafe fn ee_ui_scroll_bar_new(
     bar: *mut c_void,
     host: EeUiHostFn,
     f: *const f32,
@@ -296,13 +296,13 @@ pub unsafe fn ee_ui_scroll_bar_new(
 }
 
 /// The destructor: deletes the parts and unregisters the object.
-pub fn ee_ui_scroll_bar_free(bar: &EeUiScrollBar) {
+pub(crate) fn ee_ui_scroll_bar_free(bar: &EeUiScrollBar) {
     crate::direct::forget_cpp(crate::direct::Kind::ScrollBar, bar.host.obj_ptr());
     bar.release();
 }
 
 /// One of UIScrollBar's methods ([`EeUiScrollBarCall`]).
-pub fn ee_ui_scroll_bar_call_f(
+pub(crate) fn ee_ui_scroll_bar_call_f(
     bar: &EeUiScrollBar,
     call: EeUiScrollBarCall,
     a: isize,

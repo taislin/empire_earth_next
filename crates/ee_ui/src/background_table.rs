@@ -101,17 +101,17 @@ pub struct BackgroundTable {
 /// `Create`'s record copy: `GERectangle`'s `long` constructor for the texture rectangle (left, top, right, bottom),
 /// the colour channels times `1 / 255`, a draw priority of at least 1. The record's bytes are taken as the C++'s
 /// `bool`s took them (0 is false).
-pub fn from_record(r: &DbBackground) -> BackgroundTable {
+pub(crate) fn from_record(r: &DbBackground) -> BackgroundTable {
     let fields = BackgroundTableFields {
         tile_width_percent: r.tile_width_percent,
         tile_height_percent: r.tile_height_percent,
         opacity: r.opacity,
-        id: r.id as i32,
-        background_id: r.background_id as u32,
-        form_id: r.form_id as u32,
-        background_type: r.background_type as u32,
-        num_cols: r.num_cols as i32,
-        num_rows: r.num_rows as i32,
+        id: r.id,
+        background_id: r.background_id,
+        form_id: r.form_id,
+        background_type: r.background_type,
+        num_cols: r.num_cols,
+        num_rows: r.num_rows,
         draw_priority: if r.draw_priority <= 1 { 1 } else { r.draw_priority as u32 },
         visible: r.visible != 0,
         has_alpha: r.has_alpha != 0,
@@ -124,17 +124,13 @@ pub fn from_record(r: &DbBackground) -> BackgroundTable {
         right_offset: r.right_offset,
         top_offset: r.top_offset,
         bottom_offset: r.bottom_offset,
-        left_type: r.left_offset_type as u32,
-        right_type: r.right_offset_type as u32,
-        top_type: r.top_offset_type as u32,
-        bottom_type: r.bottom_offset_type as u32,
+        left_type: r.left_offset_type,
+        right_type: r.right_offset_type,
+        top_type: r.top_offset_type,
+        bottom_type: r.bottom_offset_type,
     };
-    let texture_rect = UiRect::new(
-        r.texture_left as i32 as f32,
-        r.texture_top as i32 as f32,
-        r.texture_right as i32 as f32,
-        r.texture_bottom as i32 as f32,
-    );
+    let texture_rect =
+        UiRect::new(r.texture_left as f32, r.texture_top as f32, r.texture_right as f32, r.texture_bottom as f32);
     let k = 1.0f32 / 255.0;
     let color = UiColor { red: r.red as f32 * k, green: r.green as f32 * k, blue: r.blue as f32 * k };
     BackgroundTable { fields, layout, texture_rect, color }

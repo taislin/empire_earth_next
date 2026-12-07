@@ -39,7 +39,8 @@ pub struct EeUiTextureDescription {
 
 /// The goldens' trace of a description: FNV-1a over its fields (each 32 bits, then the five flags).
 #[allow(clippy::unnecessary_cast)] // `c_ulong` is 64 bits on LP64
-pub fn description_digest(d: &EeUiTextureDescription) -> isize {
+#[cfg(test)]
+pub(crate) fn description_digest(d: &EeUiTextureDescription) -> isize {
     let mut h: u32 = 2166136261;
     let mut mix = |b: u8| h = (h ^ b as u32).wrapping_mul(16777619);
     for v in [d.mSurfaceVolatility as u32, d.mFrameFormat as u32, d.mPixelDepth as u32, d.mNumMipLevelsToDrop as u32] {
@@ -678,7 +679,7 @@ impl Bg {
             }
             C::BFullSetBitmapTexture => {
                 // SAFETY: four floats
-                let row = unsafe { *f }.to_bits() as u32;
+                let row = unsafe { *f }.to_bits();
                 self.lock(true);
                 let i = self.grid().0.wrapping_mul(row).wrapping_add(b as u32);
                 self.op(Op::BgBitmapSetTexture, self.tile(i), a);

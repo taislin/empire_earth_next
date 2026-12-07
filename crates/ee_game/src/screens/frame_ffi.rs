@@ -22,7 +22,7 @@ impl FrameHost for Background {
 
 /// `EEUIBGenericBackground::DrawBackground`: the background (its `GERectangle`, frame scale and flags) drawn within
 /// `clip` (a `GERectangle`); the panel's draw result.
-pub unsafe extern "C" fn ee_screens_frame_draw(
+pub unsafe fn ee_screens_frame_draw(
     background: *mut c_void,
     rectangle: *const c_void,
     scale_x: f32,

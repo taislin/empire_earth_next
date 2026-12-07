@@ -54,7 +54,7 @@ pub trait ControlMouseHost {
 /// `UIControl::UpdateMouse`: a double click, else the left button's release (the control thought it down and the
 /// button is released or up) or press; then the right button's release or press (no double click); then the move,
 /// whose result is the result.
-pub fn control_update_mouse(h: &mut impl ControlMouseHost) -> i32 {
+pub(crate) fn control_update_mouse(h: &mut impl ControlMouseHost) -> i32 {
     if h.button(false, ButtonQuery::JustDoublePressed) {
         h.call(ControlMouseCall::LeftDouble);
     } else if h.down(false) && (h.button(false, ButtonQuery::JustUnpressed) || !h.button(false, ButtonQuery::Value)) {
@@ -141,7 +141,7 @@ pub trait FormMouseHost {
 /// control holds the mouse after that and the result is OK, the form's events fire (move, the wheel unless a control
 /// took it, the left, middle and right buttons' presses, releases and double clicks); the last one's result is the
 /// result.
-pub fn form_update_mouse(h: &mut impl FormMouseHost) -> i32 {
+pub(crate) fn form_update_mouse(h: &mut impl FormMouseHost) -> i32 {
     let mut result = ERROR_OK;
     let mut control = None;
     if let Some(c) = h.captured() {

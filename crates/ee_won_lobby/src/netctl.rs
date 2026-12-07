@@ -43,7 +43,7 @@ pub struct EeWonLobbyCtlFiles {
 }
 
 /// `LobbyIsValidEmail`: an `@` after the first character, a `.` after it with text after the dot.
-pub fn is_valid_email(email: &[u8]) -> bool {
+pub(crate) fn is_valid_email(email: &[u8]) -> bool {
     if email.is_empty() {
         return false;
     }
@@ -57,7 +57,7 @@ pub fn is_valid_email(email: &[u8]) -> bool {
 }
 
 /// `IsValidBirthDate`: month 1-12, day 1-31, year 1890-1999.
-pub fn is_valid_birth_date(month: i32, day: i32, year: i32) -> bool {
+pub(crate) fn is_valid_birth_date(month: i32, day: i32, year: i32) -> bool {
     !(month <= 0 || day <= 0 || year <= 1889 || month > 12 || day > 31 || year > 1999)
 }
 

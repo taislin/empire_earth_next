@@ -273,8 +273,12 @@ pub struct PlatInputEvent {
 impl PlatInputEvent {
     /// The C's `memset(out, 0, sizeof(*out))`.
     pub fn zeroed() -> Self {
-        // SAFETY: all fields are integers, floats, a pointer, or their arrays; zero is valid for each
-        unsafe { std::mem::zeroed() }
+        Self {
+            event_type: 0,
+            time: 0,
+            window: std::ptr::null_mut(),
+            data: PlatEventData { text: PlatTextData { text: [0; 64], cursor: 0, length: 0 } },
+        }
     }
 }
 
@@ -616,29 +620,27 @@ mod tests {
             let host = fake(true);
             host.modifiers.set(m);
             let mut out = PlatInputEvent::zeroed();
-            let r = unsafe { translate(&e, &host, &mut out) };
-            let expected_r: i32 = p[18].parse().unwrap();
-            assert_eq!(i32::from(r), expected_r, "{line}");
-            if r {
-                let num = |i: usize| -> i64 { p[i].parse().unwrap() };
-                assert_eq!(p[19], "t", "{line}");
-                assert_eq!(out.event_type as i64, num(20), "type {line}");
-                assert_eq!(out.time as i64, num(21), "time {line}");
-                assert_eq!(out.window as i64, num(23), "win {line}");
-                if event_type == SDL_EVENT_TEXT_INPUT || event_type == SDL_EVENT_TEXT_EDITING {
-                    // the golden's text is the C++'s Windows-1252 conversion; the game's text is UTF-8 now (D6),
-                    // so the event carries SDL's bytes (whole characters only), which alias the other union fields
-                    let mut want = [0u8; 64];
-                    text_into(&unhex(p[16]), &mut want);
-                    unsafe {
+            unsafe {
+                let r = translate(&e, &host, &mut out);
+                let expected_r: i32 = p[18].parse().unwrap();
+                assert_eq!(i32::from(r), expected_r, "{line}");
+                if r {
+                    let num = |i: usize| -> i64 { p[i].parse().unwrap() };
+                    assert_eq!(p[19], "t", "{line}");
+                    assert_eq!(out.event_type as i64, num(20), "type {line}");
+                    assert_eq!(out.time as i64, num(21), "time {line}");
+                    assert_eq!(out.window as i64, num(23), "win {line}");
+                    if event_type == SDL_EVENT_TEXT_INPUT || event_type == SDL_EVENT_TEXT_EDITING {
+                        // the golden's text is the C++'s Windows-1252 conversion; the game's text is UTF-8 now (D6),
+                        // so the event carries SDL's bytes (whole characters only), which alias the other union fields
+                        let mut want = [0u8; 64];
+                        text_into(&unhex(p[16]), &mut want);
                         assert_eq!(text_of(&out.data.text.text), text_of(&want), "{line}");
                         assert_eq!(out.data.text.cursor as i64, num(40), "{line}");
                         assert_eq!(out.data.text.length as i64, num(41), "{line}");
+                        compared += 1;
+                        continue;
                     }
-                    compared += 1;
-                    continue;
-                }
-                unsafe {
                     assert_eq!(out.data.key.scan_code as i64, num(25), "{line}");
                     assert_eq!(out.data.key.virtual_key as i64, num(26), "{line}");
                     assert_eq!(out.data.key.modifiers as i64, num(27), "{line}");
@@ -678,18 +680,20 @@ mod tests {
             data1: 0,
             data2: 0,
         };
-        assert!(unsafe { translate(&e, &host, &mut out) });
-        assert_eq!(out.event_type, PLAT_EVENT_FOCUS_GAINED);
-        assert_eq!(out.window as usize, 3);
-        e.window.event_type = SDL_EVENT_WINDOW_FOCUS_LOST;
-        assert!(unsafe { translate(&e, &host, &mut out) });
-        assert_eq!(out.event_type, PLAT_EVENT_FOCUS_LOST);
-        assert_eq!(host.events.borrow().len(), 2);
-        assert_eq!(host.events.borrow()[0], (SDL_EVENT_WINDOW_FOCUS_GAINED, 3));
-        // the activation user event does nothing on POSIX (activate_event is 0)
-        let mut u = SdlEvent::zeroed();
-        u.event_type = 0x8002;
-        assert!(!unsafe { translate(&u, &host, &mut out) });
+        unsafe {
+            assert!(translate(&e, &host, &mut out));
+            assert_eq!(out.event_type, PLAT_EVENT_FOCUS_GAINED);
+            assert_eq!(out.window as usize, 3);
+            e.window.event_type = SDL_EVENT_WINDOW_FOCUS_LOST;
+            assert!(translate(&e, &host, &mut out));
+            assert_eq!(out.event_type, PLAT_EVENT_FOCUS_LOST);
+            assert_eq!(host.events.borrow().len(), 2);
+            assert_eq!(host.events.borrow()[0], (SDL_EVENT_WINDOW_FOCUS_GAINED, 3));
+            // the activation user event does nothing on POSIX (activate_event is 0)
+            let mut u = SdlEvent::zeroed();
+            u.event_type = 0x8002;
+            assert!(!translate(&u, &host, &mut out));
+        }
     }
 
     #[test]
@@ -731,10 +735,12 @@ mod tests {
         let mut out = PlatInputEvent::zeroed();
         let mut e = SdlEvent::zeroed();
         e.event_type = 0x8001;
-        assert!(unsafe { translate(&e, &host, &mut out) });
-        assert_eq!(out.event_type, PLAT_EVENT_WAKE);
-        e.event_type = 0; // zero is not "the wake event" when it is unregistered
-        assert!(!unsafe { translate(&e, &NoWake, &mut out) });
-        assert_eq!(out.event_type, 0);
+        unsafe {
+            assert!(translate(&e, &host, &mut out));
+            assert_eq!(out.event_type, PLAT_EVENT_WAKE);
+            e.event_type = 0; // zero is not "the wake event" when it is unregistered
+            assert!(!translate(&e, &NoWake, &mut out));
+            assert_eq!(out.event_type, 0);
+        }
     }
 }

@@ -96,26 +96,26 @@ fn registry() -> std::sync::MutexGuard<'static, Registry> {
 }
 
 /// Registers a control's base record in [`direct`](self).
-pub fn put_control(cpp: *const c_void, rec: *mut EeUiControlFields) {
+pub(crate) fn put_control(cpp: *const c_void, rec: *mut EeUiControlFields) {
     if !cpp.is_null() && !rec.is_null() {
         put_ref(Kind::Control, cpp, Arc::new(ControlRecord(rec as usize)));
     }
 }
 
 /// Removes a control's base record from [`direct`](self).
-pub fn forget_control(cpp: *const c_void) {
+pub(crate) fn forget_control(cpp: *const c_void) {
     forget_cpp(Kind::Control, cpp);
 }
 
 /// Registers a background's base record in [`direct`](self).
-pub fn put_background(cpp: *const c_void, rec: *mut EeUiBackgroundFields) {
+pub(crate) fn put_background(cpp: *const c_void, rec: *mut EeUiBackgroundFields) {
     if !cpp.is_null() && !rec.is_null() {
         put_ref(Kind::Background, cpp, Arc::new(BackgroundRecord(rec as usize)));
     }
 }
 
 /// Removes a background's base record from [`direct`](self).
-pub fn forget_background(cpp: *const c_void) {
+pub(crate) fn forget_background(cpp: *const c_void) {
     forget_cpp(Kind::Background, cpp);
 }
 
@@ -135,7 +135,7 @@ pub fn list_copy_line(control: Cpp, index: usize) -> usize {
 }
 
 /// Records that the C++ object `cpp` has the typed Rust object `obj` of `kind`.
-pub fn put_ref<T: Any + Send + Sync + 'static>(kind: Kind, cpp: *const c_void, obj: Arc<T>) {
+pub(crate) fn put_ref<T: Any + Send + Sync + 'static>(kind: Kind, cpp: *const c_void, obj: Arc<T>) {
     if cpp.is_null() {
         return;
     }
@@ -147,13 +147,13 @@ pub fn put_ref<T: Any + Send + Sync + 'static>(kind: Kind, cpp: *const c_void, o
 }
 
 /// A constructor's new typed object `obj`, recorded for its C++ object `cpp` ([`put_ref`]) and handed back.
-pub fn made_ref<T: Any + Send + Sync + 'static>(kind: Kind, cpp: *mut c_void, obj: Arc<T>) -> Arc<T> {
+pub(crate) fn made_ref<T: Any + Send + Sync + 'static>(kind: Kind, cpp: *mut c_void, obj: Arc<T>) -> Arc<T> {
     put_ref(kind, cpp, obj.clone());
     obj
 }
 
 /// Drops the typed Rust object for `(cpp, kind)` from the registry.
-pub fn forget_cpp(kind: Kind, cpp: *const c_void) {
+pub(crate) fn forget_cpp(kind: Kind, cpp: *const c_void) {
     if cpp.is_null() {
         return;
     }
@@ -175,7 +175,7 @@ pub fn get_ref<T: Any + Send + Sync + 'static>(kind: Kind, cpp: *const c_void) -
 }
 
 /// Looks up the typed Rust object of `kind` for `cpp` without logging a lookup check line.
-pub fn peek_ref<T: Any + Send + Sync + 'static>(kind: Kind, cpp: *const c_void) -> Option<Arc<T>> {
+pub(crate) fn peek_ref<T: Any + Send + Sync + 'static>(kind: Kind, cpp: *const c_void) -> Option<Arc<T>> {
     if cpp.is_null() {
         return None;
     }
@@ -453,7 +453,7 @@ pub fn group_call(group: Cpp, call: EeUiEntityGroupCall, a: isize) -> isize {
 }
 
 /// The background's record, or NULL.
-pub fn background_fields(background: Cpp) -> *mut EeUiBackgroundFields {
+pub(crate) fn background_fields(background: Cpp) -> *mut EeUiBackgroundFields {
     get_ref::<BackgroundRecord>(Kind::Background, background)
         .map_or(core::ptr::null_mut(), |r| r.0 as *mut EeUiBackgroundFields)
 }

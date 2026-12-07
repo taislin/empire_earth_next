@@ -38,7 +38,7 @@ pub(crate) fn event_call4<C: Cpp + ?Sized>(c: &mut C, event: usize, b: isize) {
 /// # Safety
 /// The C++ class's host contract: `obj` its live object, `f` the live floats its op reads and writes.
 #[cfg(not(test))]
-pub unsafe fn ee_ui_control_host(
+pub(crate) unsafe fn ee_ui_control_host(
     obj: *mut core::ffi::c_void,
     op: crate::obj::EeUiOp,
     a: isize,
@@ -215,13 +215,13 @@ pub(crate) fn handler<C: Cpp + ?Sized>(c: &mut C, control: usize, location: usiz
 const OBJ_MANAGER_BITMAPS: [u32; 18] = [2, 8, 3, 9, 6, 4, 7, 5, 11, 13, 12, 14, 15, 16, 17, 19, 18, 20];
 
 /// `EeUiOp::ManagerBitmap`'s `a` as the manager's bitmap index.
-pub fn ee_ui_obj_manager_bitmap(a: isize) -> u32 {
+pub(crate) fn ee_ui_obj_manager_bitmap(a: isize) -> u32 {
     OBJ_MANAGER_BITMAPS[a as usize]
 }
 
 /// The constructor's key lookup.
 #[cfg(not(test))]
-pub fn ee_ui_control_fetch_keys() {
+pub(crate) fn ee_ui_control_fetch_keys() {
     fetch_keys(&mut crate::lle_cpp::Ffi);
 }
 
@@ -243,7 +243,7 @@ pub unsafe fn ee_ui_set_border_colors(dark: *const f32, light: *const f32) {
 ///
 /// # Safety
 /// As `ee_ui_draw_border`.
-pub unsafe fn ee_ui_control_draw_border(
+pub(crate) unsafe fn ee_ui_control_draw_border(
     rasterizer: *mut c_void,
     screen: u32,
     rect: crate::rect::UiRect,
@@ -311,7 +311,7 @@ pub unsafe fn ee_ui_control_construct(
 /// # Safety
 /// `rec` a live record [`ee_ui_control_construct`] set up, its control being destroyed.
 #[cfg(not(test))]
-pub fn ee_ui_control_destruct(rec: &mut crate::controlobj::EeUiControlFields) {
+pub(crate) fn ee_ui_control_destruct(rec: &mut crate::controlobj::EeUiControlFields) {
     // SAFETY: the contract
     unsafe {
         crate::ctlslots::drop_kinds(rec);

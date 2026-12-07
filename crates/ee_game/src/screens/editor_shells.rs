@@ -57,7 +57,7 @@ pub(crate) fn sized(x: f32, y: f32, w: f32, h: f32) -> [f32; 4] {
 pub(crate) fn shell(base: u32, kind: u32, a: &[i64], m: &Make, text: &[u8], lines: &[Vec<u8>]) -> usize {
     let mut m = *m;
     let t = direct::c_text(text);
-    m.chars = t.as_ptr() as *const c_char;
+    m.chars = t.as_ptr().cast::<c_char>();
     let mut v: Vec<EeUWideStringObj> = lines.iter().map(|l| EeUWideStringObj::from_bytes(l)).collect();
     // SAFETY: a record of live arguments, `a` and `v` live for the call (the constructor copies them)
     let c = unsafe { crate::screens::ui_make::make_shell(&m, base, kind, a, v.as_ptr().cast(), v.len() as u32) };

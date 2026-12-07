@@ -187,25 +187,22 @@ pub fn units_in_radius(x: f32, y: f32, radius: f32) -> Vec<u64> {
 
 /// The world map's tile (x, y) (`GetTile`, 0 off the map).
 pub fn map_tile(x: i32, y: i32) -> u64 {
-    game!({
-        // SAFETY: the game host's caller holds the world
-        let t = unsafe { crate::world::WorldRead::begin() };
-        crate::world::WorldView::global(&t)
+    game!(crate::units::uu_host::read(|t| {
+        crate::world::WorldView::global(t)
             .and_then(|w| w.map())
             .and_then(|m| m.tile(x.into(), y.into()))
             .map_or(0, |t| t.handle())
-    })
+    }))
 }
 
 /// `EEStepAsideFromSite(unit, its class, its player, its tile, false)`: the units on a unit's site make way.
 pub fn clear_site(unit: u64) {
     game!({
-        // SAFETY: the game host's caller holds the world; a live unit
-        let t = unsafe { crate::world::WorldRead::begin() };
-        let u = crate::units::rec::unit_view(&t, unit).expect("a unit");
-        let (x, y) = u.tile_xy();
-        let class = u.class().map_or(0, |c| c.handle());
-        let player = u.player().map_or(0, |p| p.handle());
+        let (x, y, class, player) = crate::units::uu_host::read(|t| {
+            let u = crate::units::rec::unit_view(t, unit).expect("a unit");
+            let (x, y) = u.tile_xy();
+            (x, y, u.class().map_or(0, |c| c.handle()), u.player().map_or(0, |p| p.handle()))
+        });
         ffi::ee_units_uu_step_aside(unit, class, player, x as i32, y as i32, 0)
     })
 }

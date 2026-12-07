@@ -8,10 +8,10 @@
 
 use std::collections::HashMap;
 
-use ee_base::math::transform::{make_inverse_raw, RotationOrder};
+use ee_base::math::transform::RotationOrder;
 use ee_base::math::types::*;
 use ee_base::math::um;
-use ee_base::math::vector::{build_quantized_table, cross_product_raw, quantized_index, QUANT_COUNT};
+use ee_base::math::vector::{build_quantized_table, quantized_index, QUANT_COUNT};
 
 const GOLDEN: &str = include_str!("golden_math.txt");
 pub(crate) const SENTINEL: f32 = -12345.5;
@@ -396,24 +396,16 @@ fn run_all() -> Vec<Section> {
         let b = r.vector(10.0);
         s.iv(a);
         s.iv(b);
-        // SAFETY: valid pointers, some of them equal (the raw helper matches C++ aliasing)
-        unsafe {
-            let mut o = GeVector { x: SENTINEL, y: SENTINEL, z: SENTINEL };
-            cross_product_raw(&a, &b, &mut o);
-            s.ov(o);
-            let mut a1 = a;
-            let a1p: *mut GeVector = &mut a1;
-            cross_product_raw(a1p, &b, a1p);
-            s.ov(a1);
-            let mut b1 = b;
-            let b1p: *mut GeVector = &mut b1;
-            cross_product_raw(&a, b1p, b1p);
-            s.ov(b1);
-            let mut a2 = a;
-            let a2p: *mut GeVector = &mut a2;
-            cross_product_raw(a2p, a2p, a2p);
-            s.ov(a2);
-        }
+        s.ov(a.cross(b));
+        let mut a1 = a;
+        a1.cross_aliased_left(b);
+        s.ov(a1);
+        let mut b1 = b;
+        GeVector::cross_aliased_right(a, &mut b1);
+        s.ov(b1);
+        let mut a2 = a;
+        a2.cross_aliased_both();
+        s.ov(a2);
         s.o(a.magnitude());
         s.o(a.magnitude_squared());
         s.end();
@@ -740,16 +732,10 @@ fn run_all() -> Vec<Section> {
     for _ in 0..N {
         let a = r.transformation();
         s.im(&a);
-        // SAFETY: valid pointers, two of them equal (the raw helper matches C++ aliasing)
-        unsafe {
-            let mut o = GeTransformation::default();
-            make_inverse_raw(&a, &mut o);
-            s.om(&o);
-            let mut a1 = a;
-            let a1p: *mut GeTransformation = &mut a1;
-            make_inverse_raw(a1p, a1p);
-            s.om(&a1);
-        }
+        s.om(&a.inverse());
+        let mut a1 = a;
+        a1.make_inverse_aliased();
+        s.om(&a1);
         let mut n = a;
         n.normalize();
         s.om(&n);

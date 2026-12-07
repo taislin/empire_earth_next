@@ -9,7 +9,7 @@ Everything else (Users, saves, logs, the media) is left alone unless --data refr
 
   python -I tools/update_play_dir.py OUT [--exe PATH] [--data TREE|ZIP ...] [--no-db] [--no-ai]
 
-OUT must already contain a Data folder. The exe defaults to build\\clang\\exe\\EE-AOC.exe.
+OUT must already contain a Data folder. The exe defaults to build\\game\\EE-AOC.exe.
 """
 import argparse
 import json
@@ -26,7 +26,7 @@ TOOLS = ROOT / "tools"
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("out", type=pathlib.Path)
-    ap.add_argument("--exe", type=pathlib.Path, help="the game exe (default build/clang/exe/EE-AOC.exe)")
+    ap.add_argument("--exe", type=pathlib.Path, help="the game exe (default build/game/EE-AOC.exe)")
     ap.add_argument("--data", type=pathlib.Path, action="append",
                     help="also refresh the media from a tree or bundle (repeatable, each over the ones before)")
     ap.add_argument("--no-db", action="store_true", help="do not refresh Data/db")
@@ -38,7 +38,7 @@ def main():
         # build the play directory from scratch, then update it in place
         print(f"{out}: not a play directory, building it first", flush=True)
         cmd = [sys.executable, "-I", str(ROOT / "tools" / "make_play_dir.py"), str(out)]
-        exe_arg = a.exe if a.exe else (ROOT / "build" / "clang" / "exe" / "EE-AOC.exe")
+        exe_arg = a.exe if a.exe else (ROOT / "build" / "game" / "EE-AOC.exe")
         cmd += ["--exe", str(exe_arg)]
         if a.data:
             for d in a.data:
@@ -49,9 +49,9 @@ def main():
     data = out / "Data"
     if not data.is_dir():
         sys.exit(f"{data} does not exist: not a play directory")
-    exe = (a.exe or ROOT / "build" / "clang" / "exe" / "EE-AOC.exe").resolve()
+    exe = (a.exe or ROOT / "build" / "game" / "EE-AOC.exe").resolve()
     if not exe.is_file():
-        sys.exit(f"{exe} does not exist: build it first (python -I build.py)")
+        sys.exit(f"{exe} does not exist: build it first (python -I tools/build_game.py)")
 
     sys.path.insert(0, str(TOOLS))
     import open_data  # noqa: E402

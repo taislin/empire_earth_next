@@ -16,15 +16,6 @@ pub enum EeWonImgKind {
     Jpg = 1,
 }
 
-/// A decoded image: its size, its transparency flag, and its ARGB pixels (rows top first) until taken.
-pub struct EeWonImgRaw {
-    pub width: i32,
-    pub height: i32,
-    pub transparent: bool,
-    /// A `Box<Vec<u32>>`.
-    pub pixels: *mut std::ffi::c_void,
-}
-
 /// `FileReader::Available()` (`length() - pos()`).
 fn available(r: &mut EeWonFileReader) -> Result<u64, Stop> {
     let (len, s) = r.length();
@@ -58,7 +49,7 @@ fn read_max(r: &mut EeWonFileReader, out: &mut [u8]) -> Result<usize, Stop> {
 
 /// `PNGDecoder::DoGetAttrib`: the signature and IHDR, then the chunks up to the first IDAT, as libpng's
 /// png_read_info read them (their CRCs not checked).
-pub fn png_attributes(r: &mut EeWonFileReader) -> Result<(i32, i32), Stop> {
+pub(crate) fn png_attributes(r: &mut EeWonFileReader) -> Result<(i32, i32), Stop> {
     const HEAD: [u8; 16] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
     let mut head = [0u8; 33];
     if read_max(r, &mut head)? != 33 || head[..16] != HEAD {
@@ -73,7 +64,7 @@ pub fn png_attributes(r: &mut EeWonFileReader) -> Result<(i32, i32), Stop> {
             break;
         }
         // unsigned long arithmetic (32 bits in the Windows build)
-        let length = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as u32;
+        let length = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         if (available(r)? as u32) < length.wrapping_add(4) {
             return Err(Stop::Fail);
         }
@@ -87,7 +78,7 @@ pub fn png_attributes(r: &mut EeWonFileReader) -> Result<(i32, i32), Stop> {
 }
 
 /// `PNGDecoder::DoDecodeRaw`: the rest of the file decoded; transparent when it has alpha or a tRNS chunk.
-pub fn png_decode(r: &mut EeWonFileReader) -> Result<(i32, i32, bool, Vec<u32>), Stop> {
+pub(crate) fn png_decode(r: &mut EeWonFileReader) -> Result<(i32, i32, bool, Vec<u32>), Stop> {
     let n = available(r)? as usize;
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(n).map_err(|_| Stop::Fail)?;

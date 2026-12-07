@@ -15,7 +15,6 @@ pub type EeCombatHandle = u64;
 // ---- EEIsLineToUnitBlocked
 
 /// `EEIsLineToUnitBlocked`'s inputs (`inUnit` shooting at `inTarget`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeCombatLineIn {
     pub from_x: i32,
@@ -31,7 +30,6 @@ pub struct EeCombatLineIn {
 }
 
 /// The target's top, as the C++ reads it (`EeCombatLineHost::target_top`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeCombatTargetTop {
     /// the target is a complex unit (else nothing below is read)
@@ -48,7 +46,6 @@ pub struct EeCombatTargetTop {
 }
 
 /// The result: blocked, and the last tile reached.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeCombatLineOut {
     pub blocked: i32,
@@ -129,7 +126,6 @@ pub fn line_blocked(i: &EeCombatLineIn, host: &mut dyn LineHost) -> EeCombatLine
 // ---- EEUnitClass::ApplyAreaDamage
 
 /// `ApplyAreaDamage`'s inputs.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeCombatAreaIn {
     /// the attacker's tile
@@ -222,7 +218,6 @@ pub const TARGET_TEST_CAN_ATTACK_CLASS: u32 = 10;
 pub const TARGET_TEST_IGNORED: u32 = 11;
 
 /// `EEFindNewTarget`'s inputs.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeCombatFindTargetIn {
     /// the area's tiles, inclusive (the tile less and plus the radius)

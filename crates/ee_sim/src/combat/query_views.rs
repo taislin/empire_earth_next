@@ -27,7 +27,9 @@ use crate::combat::world::EE_COMBAT_Q_AMMUNITION;
 /// The read `code` of `object` (an `EEUnit*`; the complex members' only from a complex unit), None for one the C++
 /// host answers.
 pub fn query_read(t: &WorldRead, code: i32, object: u64) -> Option<u32> {
-    crate::world::layout::get()?;
+    if !crate::world::game_hooks::is_installed() {
+        return None;
+    }
     let world = || WorldView::global(t);
     // the reads of the world alone
     match code {
@@ -82,7 +84,7 @@ mod tests {
     #[test]
     fn without_a_layout_every_read_is_the_hosts() {
         // SAFETY: nothing is read without a layout
-        let t = unsafe { WorldRead::begin() };
+        let t = crate::combat::world_views::token();
         assert_eq!(query_read(&t, EE_COMBAT_Q_GAME_TIME, 0), None);
         assert_eq!(query_read(&t, EE_COMBAT_Q_FIRING_HIGH, 0x1000), None);
     }

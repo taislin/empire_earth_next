@@ -138,20 +138,12 @@ fn complex(n: u64, mut u: EeUnitsPlayerUnit) -> EeUnitsPlayerUnit {
 struct Records {
     saved: Box<EeUnitsPlayerSaved>,
     fields: Box<EeUnitsPlayerFields>,
-    wonders: Box<EeUnitsPlayerWonders>,
     stats: EeUnitsPlayerStats,
 }
 
 impl Records {
     fn new() -> Self {
-        let mut r = Records {
-            saved: Box::default(),
-            fields: Box::default(),
-            wonders: Box::default(),
-            stats: EeUnitsPlayerStats::default(),
-        };
-        r.fields.mWonderState = &mut *r.wonders;
-        r
+        Records { saved: Box::default(), fields: Box::default(), stats: EeUnitsPlayerStats::default() }
     }
     fn run<R>(&mut self, w: &mut World, body: impl FnOnce(&mut Player<World>) -> R) -> R {
         let mut p = Player { h: w, saved: &mut *self.saved, fields: &mut *self.fields, stats: &self.stats };
@@ -373,16 +365,16 @@ fn wonders_count_per_type_and_grant_their_power_once() {
         p.add_wonder(1, false);
         p.add_wonder(2, true);
     });
-    assert_eq!(r.wonders.powers, [5]);
-    assert_eq!(r.wonders.counts.get(&0x80), Some(&2));
+    assert_eq!(r.fields.mWonderState.powers, [5]);
+    assert_eq!(r.fields.mWonderState.counts.get(&0x80), Some(&2));
     assert_eq!(w.log, ["62 1 1", "68 102 1"], "the listing, then the one enemy shares its sight");
     w.log.clear();
     r.run(&mut w, |p| {
         p.remove_wonder(1);
         p.remove_wonder(2);
     });
-    assert!(r.wonders.powers.is_empty());
-    assert!(r.wonders.counts.is_empty());
+    assert!(r.fields.mWonderState.powers.is_empty());
+    assert!(r.fields.mWonderState.counts.is_empty());
     assert_eq!(w.log, ["62 1 0", "62 2 0", "68 102 0"]);
 }
 
@@ -397,7 +389,7 @@ fn wonder_powers_set_their_members() {
         w.units[0] = u;
         r.run(&mut w, |p| p.add_wonder_power(1));
     }
-    assert_eq!(r.wonders.powers, [1, 2, 3, 4, 5, 6]);
+    assert_eq!(r.fields.mWonderState.powers, [1, 2, 3, 4, 5, 6]);
     assert!(r.fields.mAreaConversion && r.fields.mHealsUnits);
     assert_eq!(r.saved.mHealTimer, EE_UNITS_PLAYER_HEAL_INTERVAL);
     assert_eq!(w.log, ["hp 0 150", "hp 3 150", "67 1 0", "67 0 0", "69 0 1"]);
@@ -407,14 +399,14 @@ fn wonder_powers_set_their_members() {
         w.units[0] = u;
         r.run(&mut w, |p| p.remove_wonder_power(1));
     }
-    assert_eq!(r.wonders.powers, [3, 5]);
+    assert_eq!(r.fields.mWonderState.powers, [3, 5]);
     assert!(!r.fields.mAreaConversion && !r.fields.mHealsUnits);
     assert_eq!(w.log, ["hp 0 -150", "hp 3 -150", "67 1 0", "67 0 0", "69 0 0"]);
     // a power not held: nothing to take
     u.wonder_bonus = 1;
     w.units[0] = u;
     r.run(&mut w, |p| p.remove_wonder_power(1));
-    assert_eq!(r.wonders.powers, [3, 5]);
+    assert_eq!(r.fields.mWonderState.powers, [3, 5]);
     assert_eq!(w.log.len(), 5);
     assert_eq!(ops(&w), [67, 67, 69]);
 }
@@ -461,7 +453,7 @@ fn share_change_truncates_the_products() {
 fn the_share_bonus_entry_changes_every_present_player() {
     let mut a = Records::new();
     let mut b = Records::new();
-    a.wonders.powers.push(4);
+    a.fields.mWonderState.powers.push(4);
     a.saved.mEnemies[2] = 0;
     b.saved.mEnemies[1] = 0;
     a.fields.mShareBonus = 1;
@@ -484,8 +476,7 @@ fn the_share_bonus_entry_changes_every_present_player() {
     // SAFETY: as above
     unsafe { ee_units_player_share_bonus(players.as_ptr(), 3, true, 0.25, 0.5, 100) };
     assert_eq!((a.fields.mShareBonus, b.fields.mShareBonus), (1, 0));
-    // SAFETY: a's state is live
-    assert_eq!(unsafe { ee_units_wonders_count(&*a.wonders, 4) }, 1);
+    assert_eq!(ee_units_wonders_count(&a.fields.mWonderState, 4), 1);
 }
 
 #[test]

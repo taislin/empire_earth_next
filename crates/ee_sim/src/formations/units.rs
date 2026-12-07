@@ -3,7 +3,9 @@
 //! outer collision radii are read through the world's views, the slots are written into the caller's
 //! `EEFormationSlot`s.
 
+use std::collections::HashMap;
 use std::ffi::c_void;
+use std::sync::{LazyLock, Mutex};
 
 use ee_base::math::transform::RotationOrder;
 use ee_base::math::types::GeTransformation;
@@ -11,10 +13,8 @@ use ee_base::math::types::GeTransformation;
 use crate::app::capture_record::{self, Record};
 use crate::formations::capture::{replay_shape, shape_of, shape_words};
 use crate::formations::{EeFormationFrame, EeFormationSlot, Vec3};
-use crate::world::view::{GroupView, UnitView, WorldRead, WorldView};
 
 /// `EEFormationSlot` (ee/EEFormation.h): the position, the unit (an `EEComplexUnit*`) and the heading.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeFormationUnitSlot {
     pub position: Vec3,
@@ -87,23 +87,22 @@ fn place(
 }
 
 /// A complex unit's `mUnitClass->mOuterCollisionSphere`.
-fn outer_radius(token: &WorldRead, unit: u64) -> f32 {
-    // SAFETY: the caller's units are live complex units of the world it holds
-    let class = unsafe { UnitView::of(token, unit) }.and_then(|u| u.class()).expect("a formation's unit has a class");
-    class.unit_class().fields.mOuterCollisionSphere
+fn outer_radius_in(world: &crate::World, unit: u64) -> f32 {
+    let u = world.units().get_by_handle(unit).expect("a formation's unit exists");
+    let cid = u.unit.mUnitClass.expect("a formation's unit has a class");
+    world.class(cid).expect("a formation's unit has a class").fields.mOuterCollisionSphere
 }
 
 /// Places `units` and writes one `EEFormationSlot` per unit into `out`.
 fn place_into(kind: i32, min_radius: f32, frame: &EeFormationFrame, units: &[u64], out: &mut [EeFormationUnitSlot]) {
-    // SAFETY: the caller holds the world (a call from the simulation)
-    let token = unsafe { WorldRead::begin() };
-    let radii: Vec<f32> = units.iter().map(|&u| outer_radius(&token, u)).collect();
+    let radii: Vec<f32> =
+        crate::world::game_hooks::with_world(|w| units.iter().map(|&u| outer_radius_in(w, u)).collect());
     let Some(slots) = place(kind, min_radius, frame, &radii, &|j, k| units[j] == units[k]) else { return };
     debug_assert!(slots.len() == units.len(), "a Place fills one slot per unit");
     for (dst, slot) in out.iter_mut().zip(slots.iter()) {
         *dst = EeFormationUnitSlot {
             position: slot.position,
-            unit: units[slot.unit as usize] as *mut c_void,
+            unit: std::ptr::with_exposed_provenance_mut(units[slot.unit as usize] as usize),
             heading: slot.heading,
         };
     }
@@ -111,7 +110,6 @@ fn place_into(kind: i32, min_radius: f32, frame: &EeFormationFrame, units: &[u64
 
 /// `EEFormation`'s members (the original's from `mOrientation` on; ee/EEFormation.h until units round 21: the groups'
 /// and the herds' formation statements read and write them here).
-#[repr(C)]
 #[allow(non_snake_case)]
 pub struct EeFormationFields {
     /// `mOrientation` (a `GETransformation`: its `mMatrix`)
@@ -133,6 +131,14 @@ struct Formation {
     references: u32,
 }
 
+struct FormationStore {
+    next_id: u64,
+    entries: HashMap<u64, Formation>,
+}
+
+static FORMATIONS: LazyLock<Mutex<FormationStore>> =
+    LazyLock::new(|| Mutex::new(FormationStore { next_id: 1, entries: HashMap::new() }));
+
 /// `EEFormation::Create(kind)`: types 0-3 short, long, loose, staggered line; 4-5 deep, shallow wedge; 6-7 inward,
 /// outward circle (one reference; the identity orientation, centre 0, heading 0, `mB5C` set, a circle's minimum
 /// radius 0.5); 0 for another type.
@@ -148,68 +154,67 @@ pub fn formation_new(kind: i32) -> u64 {
         mB5C: true,
         mMinRadius: 0.5,
     };
-    Box::into_raw(Box::new(Formation { fields, references: 1 })) as usize as u64
+    let mut store = FORMATIONS.lock().unwrap_or_else(|e| e.into_inner());
+    let id = store.next_id;
+    store.next_id += 1;
+    store.entries.insert(id, Formation { fields, references: 1 });
+    id
 }
 
 /// `formation->Reference()`.
-///
-/// # Safety
-/// `formation` is a live formation.
-pub unsafe fn formation_reference(formation: u64) {
-    // SAFETY: the caller's contract
-    unsafe { (*(formation as usize as *mut Formation)).references += 1 };
-}
-
-/// `formation->Dereference()`: the formation deleted with its last reference.
-///
-/// # Safety
-/// `formation` is a live formation; it is gone after its last reference.
-pub unsafe fn formation_dereference(formation: u64) {
-    let f = formation as usize as *mut Formation;
-    // SAFETY: the caller's contract; the last reference owns the box `formation_new` made
-    unsafe {
-        (*f).references -= 1;
-        if (*f).references == 0 {
-            drop(Box::from_raw(f));
-        }
+pub fn formation_reference(formation: u64) {
+    if formation == 0 {
+        return;
+    }
+    let mut store = FORMATIONS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(f) = store.entries.get_mut(&formation) {
+        f.references += 1;
     }
 }
 
-/// The fields of the formation `formation` (a [`formation_new`] handle).
-///
-/// # Safety
-/// `formation` is a live formation, and nothing else holds its fields for the reference's life.
-pub unsafe fn formation_fields<'a>(formation: u64) -> &'a mut EeFormationFields {
-    // SAFETY: the caller's contract
-    unsafe { &mut (*(formation as usize as *mut Formation)).fields }
+/// `formation->Dereference()`: the formation deleted with its last reference.
+pub fn formation_dereference(formation: u64) {
+    if formation == 0 {
+        return;
+    }
+    let mut store = FORMATIONS.lock().unwrap_or_else(|e| e.into_inner());
+    let remove = if let Some(f) = store.entries.get_mut(&formation) {
+        f.references -= 1;
+        f.references == 0
+    } else {
+        false
+    };
+    if remove {
+        store.entries.remove(&formation);
+    }
+}
+
+/// Runs `f` on the fields of the live formation `formation` (a [`formation_new`] handle).
+pub fn with_formation_fields<R>(formation: u64, f: impl FnOnce(&mut EeFormationFields) -> R) -> R {
+    let mut store = FORMATIONS.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = store.entries.get_mut(&formation).expect("live formation handle");
+    f(&mut entry.fields)
 }
 
 /// `EEFormation::Place(units, slots)` into a fresh slot list (one slot per unit; a circle's appending is the
 /// same into an empty list), and the capture's record of the call. An empty circle places and records nothing.
-///
-/// # Safety
-/// `formation` is a live formation, `units` live complex units; the caller holds the world.
-// (`c_long` is 32 bits on Windows and 64 elsewhere: the cast is needed there)
-#[allow(clippy::unnecessary_cast)]
 pub fn formation_place(formation: u64, units: &[u64]) -> Vec<EeFormationUnitSlot> {
-    // SAFETY: live formation and units handles
-    let f = unsafe { formation_fields(formation) };
-    let frame = frame_of(&GeTransformation { m: f.mOrientation }, f.mCenter, f.mHeading);
+    let (kind, min_radius, frame) = with_formation_fields(formation, |f| {
+        (f.mType, f.mMinRadius, frame_of(&GeTransformation { m: f.mOrientation }, f.mCenter, f.mHeading))
+    });
     let mut out =
         vec![EeFormationUnitSlot { position: [0.0; 3], unit: std::ptr::null_mut(), heading: 0.0 }; units.len()];
-    place_into(f.mType as i32, f.mMinRadius, &frame, units, &mut out);
+    place_into(kind, min_radius, &frame, units, &mut out);
     out
 }
 
 /// `EEFormation::Arrange(group, slots)`: `Place` over the group's units, in the group's order.
 pub fn formation_arrange(formation: u64, group: u64) -> Vec<EeFormationUnitSlot> {
-    let units: Vec<u64> = {
-        // SAFETY: live group handle on simulation thread
-        unsafe {
-            let token = WorldRead::begin();
-            let view = GroupView::of(&token, group);
-            view.map_or(Vec::new(), |g| (0..g.len()).map(|i| g.unit_handle(i)).collect())
-        }
+    let units: Vec<u64> = if group != 0 {
+        let g = group as crate::units::group_obj::G;
+        (0..crate::units::group_obj::len(g)).map(|i| crate::units::group_obj::unit_at(g, i)).collect()
+    } else {
+        Vec::new()
     };
     formation_place(formation, &units)
 }
@@ -242,25 +247,39 @@ fn sweep_formation(kind: i32, size: usize, first: Vec3, yaw: f32) -> (EeFormatio
 /// TEST ONLY: `EEFormationCaptureSweep`. With the capture on, EE-SIM calls this every few game minutes: every
 /// formation type places groups of each player's newest living units (their real radii and positions), so that
 /// lines and wedges, which the computer players never form, are captured too. Reads the world; changes nothing.
-///
-/// # Safety
-/// The caller holds the world (the simulation thread).
-pub unsafe fn capture_sweep() {
-    // SAFETY: the caller's contract
-    let token = unsafe { WorldRead::begin() };
-    let Some(world) = WorldView::global(&token) else { return };
-    for p in 1..world.num_players() as usize {
-        let Some(player) = world.player(p) else { continue };
-        let all: Vec<UnitView> =
-            player.units().filter(|u| u.hit_points() > 0).filter_map(|u| u.complex_unit()).collect();
+pub fn capture_sweep() {
+    let per_player: Vec<Vec<(u64, Vec3, f32)>> = crate::world::game_hooks::with_world(|w| {
+        let mut out = Vec::new();
+        for (pid, player) in w.players() {
+            if pid.index() == 0 {
+                continue;
+            }
+            let first = player.objects.mFirstUnit.raw() as u64;
+            let all: Vec<(u64, Vec3, f32)> =
+                std::iter::successors(w.units().get_by_handle(first), |u| u.rts.mNext.and_then(|id| w.units().get(id)))
+                    .filter(|u| u.unit.mHitPoints > 0)
+                    .filter_map(|u| u.unit.mComplexUnit.and_then(|cid| w.units().get(cid)))
+                    .map(|cu| {
+                        let h = cu.as_handle();
+                        let m = cu.physical_model.location.m;
+                        let loc = [m[0][3], m[1][3], m[2][3]];
+                        let r = outer_radius_in(w, h);
+                        (h, loc, r)
+                    })
+                    .collect();
+            out.push(all);
+        }
+        out
+    });
+    for all in &per_player {
         for &size in SWEEP_SIZES.iter().take_while(|&&s| s <= all.len()) {
             let units = &all[all.len() - size..];
-            let (first, last) = (units[0].location(), units[size - 1].location());
+            let (first, last) = (units[0].1, units[size - 1].1);
             let yaw = heading_between(first, last);
-            let radii: Vec<f32> = units.iter().map(|u| outer_radius(&token, u.handle())).collect();
+            let radii: Vec<f32> = units.iter().map(|u| u.2).collect();
             for kind in 0..8 {
                 let (frame, min_radius) = sweep_formation(kind, size, first, yaw);
-                place(kind, min_radius, &frame, &radii, &|j, k| units[j].handle() == units[k].handle());
+                place(kind, min_radius, &frame, &radii, &|j, k| units[j].0 == units[k].0);
             }
         }
     }

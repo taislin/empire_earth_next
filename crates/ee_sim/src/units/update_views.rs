@@ -23,14 +23,11 @@ fn bits(v: f32) -> i64 {
 }
 
 fn class_view<'t>(t: &'t WorldRead, class_handle: u64) -> Option<crate::world::view::ClassView<'t>> {
-    // SAFETY: the host's class is live for the call
-    unsafe { crate::world::view::ClassView::of(t, class_handle) }
+    crate::units::rec::class_view(t, class_handle)
 }
 
 fn with_read<R>(f: impl FnOnce(&WorldRead) -> R) -> R {
-    // SAFETY: the host's call runs on the simulation thread, which holds the world (the C++ caller's)
-    let t = unsafe { WorldRead::begin() };
-    f(&t)
+    crate::units::rec::with_read(f)
 }
 
 /// The plain read `code` of the complex unit `unit` (an `EEComplexUnit*`) whose class `class` (the host's
@@ -60,16 +57,8 @@ pub fn view_read(t: &WorldRead, unit: u64, class_handle: u64, code: i32) -> Opti
         EE_UNITS_ACT_R_PATH_ATTEMPTS_EXCEEDED => {
             let goal = u.goal_handle();
             let attempts = crate::units::goal_obj::goal_path_attempts(goal);
-            // SAFETY: the unit's live goal
-            let max = unsafe {
-                crate::units::goal_obj::call(
-                    crate::units::rust_goal::EE_UNITS_GOAL_MAX_PATH_ATTEMPTS,
-                    goal,
-                    0,
-                    0,
-                    core::ptr::null_mut(),
-                )
-            };
+            let max =
+                crate::units::goal_obj::invoke(goal, crate::units::rust_goal::EE_UNITS_GOAL_MAX_PATH_ATTEMPTS, (0, 0));
             b(attempts as u32 > max as i32 as u32)
         }
         EE_UNITS_UPD_R_REGENERATES => match stats() {
@@ -122,7 +111,7 @@ pub fn view_read(t: &WorldRead, unit: u64, class_handle: u64, code: i32) -> Opti
         EE_UNITS_ACT_R_WORLD_CLEARING => b(world()?.clearing()),
         EE_UNITS_ACT_R_IS_HUMAN => b(crate::units::player_kind::kind_of(u.player()?.handle())
             == crate::units::player_kind::EeUnitsPlayerKindTag::Human),
-        EE_UNITS_ACT_R_BUILD_QUEUE_EMPTY => b(c.mCitizenBuildQueue.mCount == 0),
+        EE_UNITS_ACT_R_BUILD_QUEUE_EMPTY => b(c.mCitizenBuildQueue.is_empty()),
         // EEGetAttackFrameSet (cu_wheel.rs), as an unsigned long
         EE_UNITS_ACT_R_ATTACK_FRAME_SET => i64::from(crate::units::cu_wheel::attack_frame_set(
             c.mIsSpecialAttack,
@@ -156,8 +145,7 @@ impl UpdateHost for ViewUpdateHost<'_> {
             return v;
         }
         #[cfg(not(test))]
-        // SAFETY: the host's live context
-        if let Some(v) = unsafe { crate::units::cu_view::upd_read_view(self.host.ctx, code) } {
+        if let Some(v) = crate::units::cu_view::upd_read_view((self.unit, self.host.class), code) {
             return v;
         }
         (self.host.read)(self.host.ctx, code)
@@ -168,7 +156,7 @@ impl UpdateHost for ViewUpdateHost<'_> {
             // `EEUpdateClass(ctx)->mPhysicsModel->Step(unit)` (pm.rs), noted first as the C++ act host noted it
             crate::units::notes::host_op(code, EE_UNITS_ACT_RELEASE_HEAL_EFFECT, a, b);
             // SAFETY: the update's live class and unit
-            unsafe { crate::units::pm::step_of_class(self.host.class, self.unit) };
+            crate::units::pm::step_of_class(self.host.class, self.unit);
             return 0;
         }
         #[cfg(not(test))]
@@ -183,7 +171,7 @@ impl UpdateHost for ViewUpdateHost<'_> {
             EE_UNITS_ACT_HERD_ATTACK_BACK | EE_UNITS_ACT_HERD_UNIT_HIT => {
                 crate::units::notes::host_op(code, EE_UNITS_ACT_RELEASE_HEAL_EFFECT, a, b);
                 // SAFETY: the update's live complex unit, in a herd (actions.rs `base`)
-                unsafe { crate::cp::herd_game::unit_herd_act(self.unit, code == EE_UNITS_ACT_HERD_ATTACK_BACK) };
+                crate::cp::herd_game::unit_herd_act(self.unit, code == EE_UNITS_ACT_HERD_ATTACK_BACK);
                 return 0;
             }
             _ => {}
@@ -409,9 +397,9 @@ mod tests {
 
     #[test]
     fn no_unit_reads_nothing() {
-        // SAFETY: no object is read for handle 0
-        let t = unsafe { WorldRead::begin() };
-        assert_eq!(view_read(&t, 0, 0, EE_UNITS_UPD_R_HIT_POINTS), None);
+        with_read(|t| {
+            assert_eq!(view_read(t, 0, 0, EE_UNITS_UPD_R_HIT_POINTS), None);
+        });
     }
 
     #[test]

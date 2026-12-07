@@ -67,7 +67,7 @@ thread_local! {
 
 fn token() -> WorldRead {
     // SAFETY: the manager's calls run on the thread that holds the world
-    unsafe { WorldRead::begin() }
+    crate::astar::world_view::token()
 }
 
 fn with_top(f: impl FnOnce(&mut Record)) {
@@ -104,20 +104,10 @@ fn entries(m: &PathManager, host: &mut dyn PathHost) -> Vec<Entry> {
         w[4] = q.passes;
         w[5] = if q.request != 0 { request_record(host, q.request).r.id } else { -1 };
         if q.queue == 0 && q.machine != 0 {
-            let i = crate::astar::path_search::path_search_info(
-                core::ptr::with_exposed_provenance(q.machine as usize),
-                false,
-            );
+            let i = crate::astar::path_search::path_search_info(q.machine, false);
             w[6..12].copy_from_slice(&[i.machine_type, i.revs, i.steps, i32::from(i.found), i.max_revs, i.rev_limit]);
         } else if q.queue == 1 && q.machine != 0 {
-            let mut i = crate::astar::graph_search::EeAStarGraphSearchInfo::default();
-            // SAFETY: a queued graph search's machine
-            unsafe {
-                crate::astar::graph_search::ee_astar_graph_search_info(
-                    core::ptr::with_exposed_provenance(q.machine as usize),
-                    &mut i,
-                )
-            };
+            let i = crate::astar::graph_search::graph_search_info(q.machine);
             w[6..12].copy_from_slice(&[i.machine_type, i.revs, i.steps, i32::from(i.found), i.max_revs, i.rev_limit]);
         }
         out.push(Entry { words: w, request: q.request });

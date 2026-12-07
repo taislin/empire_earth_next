@@ -23,7 +23,6 @@ pub const EE_SCREENS_LOBBY_NO_STRING: i32 = -1;
 pub const EE_SCREENS_LOBBY_FLAGS: usize = 6;
 
 /// What `LobbyShowGameOptions` reads.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensLobbyOptionsView {
     /// The shown options' load type, and the lobby's own (`gGameOptions`: the map type box follows it).
@@ -53,7 +52,6 @@ pub struct EeScreensLobbyOptionsView {
 }
 
 /// `LobbyShowGameOptions`' plan.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensLobbyOptionsPlan {
     /// Whether the server sets the game type box, and to which line (0 random map, 1 saved game, 2 scenario).
@@ -190,7 +188,6 @@ pub const EE_SCREENS_OPTION_COUNT: usize = 17;
 
 /// The lobby's options as the option events compare them: each option's current value by its number (a flag 0 or
 /// 1, an `unsigned long` option its bits), and what the unit limit and epoch events need.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensLobbyOptionState {
     pub current: [i32; EE_SCREENS_OPTION_COUNT],
@@ -200,7 +197,6 @@ pub struct EeScreensLobbyOptionState {
 }
 
 /// A game options message: the option and its value (the value the lobby then stores).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensLobbyMessage {
     pub option: i32,
@@ -210,7 +206,6 @@ pub struct EeScreensLobbyMessage {
 /// What an option event does: the messages to send in order (each one then stored), whether the end epoch box is
 /// trimmed first (`LobbyUpdateEpochEnd`: the start epoch's) and whether the global difficulty levels take the
 /// first message's value before it is sent (the difficulty's).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensLobbyOptionChange {
     pub count: u32,
@@ -306,7 +301,6 @@ pub const EE_SCREENS_START_TRANSFER: u32 = 6;
 pub const EE_SCREENS_START_MESSAGES: usize = 24;
 
 /// A slot as the start check reads it.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensLobbyStartSlot {
     pub kind: u32,
@@ -318,7 +312,6 @@ pub struct EeScreensLobbyStartSlot {
 
 /// The start check's outcome: whether the game may start, its messages in order, and whether a loaded game's
 /// failed check hides the rows' controls 257..271.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EeScreensLobbyStart {
     pub result: bool,

@@ -6,8 +6,8 @@ use crate::units::cls_move::k::MV_GOAL_LOCATION;
 use crate::units::cls_move::tests::{Mock, MockGoal};
 
 impl CarrierHost for Mock {
-    fn stats(&mut self, unit: u64) -> *const EeUnitsUnitClassUpgradeFields {
-        &*self.u(unit).stats
+    fn stats(&mut self, unit: u64) -> EeUnitsUnitClassUpgradeFields {
+        *self.u(unit).stats
     }
     fn home_base(&mut self, unit: u64) -> u64 {
         self.home.get(&unit).copied().unwrap_or(0)

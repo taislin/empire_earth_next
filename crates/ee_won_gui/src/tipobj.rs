@@ -95,7 +95,7 @@ pub enum EeWonTipOp {
 static TIP_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// `offsetof(ListAreaToolTip, mListArea)` (TextListItem.cpp at static initialisation; R6 WON GUI round 39).
-pub fn ee_won_tip_register(at: usize) {
+pub(crate) fn ee_won_tip_register(at: usize) {
     TIP_AT.store(at, std::sync::atomic::Ordering::Release);
 }
 
@@ -341,7 +341,7 @@ impl EeWonTip {
 }
 
 /// One of the class's methods (`EeWonTipCall`) on the C++ tip `me` through its host.
-pub fn ee_won_tip_call(me: *mut c_void, host: EeWonTipHostFn, c: EeWonTipCall, a: isize) {
+pub(crate) fn ee_won_tip_call(me: *mut c_void, host: EeWonTipHostFn, c: EeWonTipCall, a: isize) {
     EeWonTip::new(me, host).call(c, a)
 }
 

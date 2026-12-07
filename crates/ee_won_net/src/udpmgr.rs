@@ -195,7 +195,7 @@ impl EeWonUdpManager {
         }
         let run = |m: &Self| {
             if m.status(op) != WS_PENDING {
-                m.host.op_run_async(op, timeout as i32 as i32);
+                m.host.op_run_async(op, timeout as i32);
             }
         };
         if self.st().socket.is_null() {
@@ -484,13 +484,6 @@ pub unsafe fn ee_won_udpmanager_bind_lobby(m: *const EeWonUdpManager, port: u16)
 pub unsafe fn ee_won_udpmanager_close(m: *const EeWonUdpManager) {
     mgr!(m).close()
 }
-/// `QueueOp` (`op` a `UDPManagerRecvOp` as `RefCount*`).
-///
-/// # Safety
-/// As `ee_won_udpmanager_bind`; `op` is live.
-pub unsafe fn ee_won_udpmanager_queue_op(m: *const EeWonUdpManager, op: *mut c_void, timeout: u32) {
-    mgr!(m).queue_op(op as usize, timeout)
-}
 /// `Send`.
 ///
 /// # Safety
@@ -498,26 +491,6 @@ pub unsafe fn ee_won_udpmanager_queue_op(m: *const EeWonUdpManager, op: *mut c_v
 pub unsafe fn ee_won_udpmanager_send(m: *const EeWonUdpManager, bytes: *mut c_void, addr: *const EeWonIpAddr) {
     // SAFETY: the caller's value
     mgr!(m).send(bytes as usize, unsafe { &*addr })
-}
-/// `RecvCallback`: the datagram (`bytes`, its `data`) and its sender.
-///
-/// # Safety
-/// As `ee_won_udpmanager_bind`; `data` holds `length` bytes; `from` is a live value.
-pub unsafe fn ee_won_udpmanager_recv(
-    m: *const EeWonUdpManager,
-    bytes: *mut c_void,
-    data: *const u8,
-    length: usize,
-    from: *const EeWonIpAddr,
-) {
-    let d = if data.is_null() || length == 0 {
-        &[][..]
-    } else {
-        // SAFETY: the caller's bytes
-        unsafe { std::slice::from_raw_parts(data, length) }
-    };
-    // SAFETY: the caller's value
-    mgr!(m).recv(bytes as usize, d, unsafe { &*from })
 }
 
 #[cfg(test)]

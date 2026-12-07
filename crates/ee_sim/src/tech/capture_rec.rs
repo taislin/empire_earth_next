@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::sync::Mutex;
 
 use crate::app::capture;
-use crate::tech::civ::{self, EeTechCivEntry, EeTechCivPower, EeTechCivUpgrade};
+use crate::tech::civ::{self, CivRecord, EeTechCivEntry, EeTechCivPower, EeTechCivUpgrade};
 use crate::tech::nodes::{EeTechNodeDataFields, EeTechNodeFields, EeTechTreeFields};
 
 /// The bytes of a node's state ([`capture_node`])
@@ -285,9 +285,8 @@ pub fn ee_tech_capture_walk_tag(kind: i32) -> u32 {
 // ---- CVMG: the civilization manager's and the powers' data and every query over it (was EECivCapture.cpp's
 // CaptureManager; the premade civilizations' files, loaded through the C++, are the record's tail)
 
-fn bytes_of<T>(v: &T) -> &[u8] {
-    // SAFETY: a plain record's bytes
-    unsafe { std::slice::from_raw_parts(core::ptr::from_ref(v).cast::<u8>(), std::mem::size_of::<T>()) }
+fn push_record<T: CivRecord>(r: &mut Bytes, v: &T) {
+    v.write_le_bytes(&mut r.0);
 }
 
 /// A text as the C++'s Text: its strlen, then its bytes.
@@ -315,7 +314,7 @@ fn civ_manager_bytes() -> Bytes {
         let entry = t.category(i);
         r.u32(entry.is_some() as u32);
         if let Some(e) = entry {
-            r.0.extend_from_slice(bytes_of(e));
+            push_record(&mut r, e);
         }
         r.u32(entry.is_some() as u32).i32(entry.map_or(-7, |e| e.mNameID as i64));
         let levels = t.level_count(i);
@@ -333,7 +332,7 @@ fn civ_manager_bytes() -> Bytes {
     let civs: &[EeTechCivEntry] = &t.civilizations;
     r.u32(civs.len() as u32);
     for c in civs {
-        r.0.extend_from_slice(bytes_of(c));
+        push_record(&mut r, c);
     }
     r.u32(t.eras.len() as u32);
     for &era in &t.eras {
@@ -392,7 +391,7 @@ fn civ_manager_bytes() -> Bytes {
             None => (false, EeTechCivPower::default()),
         };
         r.u32(ok as u32);
-        r.0.extend_from_slice(bytes_of(&power));
+        push_record(&mut r, &power);
     }
     r
 }

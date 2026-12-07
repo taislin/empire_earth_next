@@ -114,11 +114,11 @@ fn enemy(pl: P, other: u32) -> u32 {
 }
 
 fn complex(u: P) -> P {
-    crate::gamecpp::records::un(u).mComplexUnit as P
+    crate::gamecpp::records::complex_of(u)
 }
 
 fn unit_class(u: P) -> P {
-    crate::gamecpp::records::un(u).mUnitClass as P
+    crate::gamecpp::records::unit_class(u)
 }
 
 fn unit_player(u: P) -> P {
@@ -191,9 +191,7 @@ fn puts(file: P, text: &str) {
 pub fn calamity_new(kl: P, caster_unit: P, with_class: bool) -> P {
     use core::ptr::null_mut as null;
     use ee_sim::tech::calamity_record::{EeCalamityLinks, EeCalamityTail, EeCalamityTile};
-    use ee_sim::world::unit_arrays::RawArray;
-    use ee_sim::world::unit_fields::EeUnitsLongArray;
-    let mut head = Box::new(ee_sim::world::heads::CalamityHead {
+    let head = Box::new(ee_sim::world::heads::CalamityHead {
         fields: EeCalamityFields::default(),
         links: EeCalamityLinks {
             mTargetUnit: null(),
@@ -206,25 +204,19 @@ pub fn calamity_new(kl: P, caster_unit: P, with_class: bool) -> P {
             mTargetLocation: Default::default(),
             mShakeLocation: Default::default(),
         },
-        tail: EeCalamityTail {
-            mEffectGeneration: EeUnitsLongArray { mData: core::ptr::null_mut(), mCount: 0, mCapacity: 0 },
-            mTilePlaceHolder1: EeCalamityTile::default(),
-        },
+        tail: EeCalamityTail { mEffectGeneration: vec![0; 6], mTilePlaceHolder1: EeCalamityTile::default() },
     });
-    head.tail.mEffectGeneration.assign(&[0; 6]);
     let c = Box::into_raw(head) as P;
     ee_gamecpp_calamity_construct(c as *mut c_void, kl as *mut c_void, caster_unit as *mut c_void, with_class);
     c
 }
 
-/// `delete calamity`: the destructor's body, the effect generations freed, the object freed.
+/// `delete calamity`: the destructor's body, the object freed (Vecs dropped automatically).
 pub fn ee_gamecpp_calamity_delete(c: *mut c_void) {
-    use ee_sim::world::unit_arrays::RawArray;
     if c.is_null() {
         return;
     }
     ee_gamecpp_calamity_destruct(c);
-    super::records::cal_tail(c as P).mEffectGeneration.free();
     // SAFETY: made by `calamity_new` (the head is the whole object), deleted once
     drop(unsafe { Box::from_raw(c as *mut ee_sim::world::heads::CalamityHead) });
 }
@@ -293,17 +285,13 @@ pub fn ee_gamecpp_calamity_reset(c: *mut c_void) {
         super::app_direct::unit_dereference(caster(c));
         super::records::cal_links(c).mCasterUnit = core::ptr::null_mut();
     }
-    {
-        use ee_sim::world::unit_arrays::RawArray;
-        for g in super::records::cal_tail(c).mEffectGeneration.as_mut_slice().iter_mut().take(6) {
-            *g = 0;
-        }
+    for g in super::records::cal_tail(c).mEffectGeneration.iter_mut().take(6) {
+        *g = 0;
     }
     ee_gamecpp_calamity_release_sound(c as *mut c_void, false);
     ee_gamecpp_calamity_release_sound(c as *mut c_void, true);
     *effect_handle(c) = 0;
-    // SAFETY: the calamity's live record
-    unsafe { ee_sim::tech::calamity_record::ee_calamity_record_reset(crate::gamecpp::records::cal_fields(c)) };
+    ee_sim::tech::calamity_record::reset(cal(c));
 }
 
 /// The C `%6.6f` (width 6, precision 6).
@@ -442,8 +430,7 @@ pub fn calamity_manager_get_or_init() -> P {
     if cur != 0 {
         return cur;
     }
-    // SAFETY: EeCalamityManagerFields is a plain repr(C) struct of zero-initialized arrays.
-    let boxed = Box::new(unsafe { core::mem::zeroed::<ee_sim::tech::calamity_record::EeCalamityManagerFields>() });
+    let boxed = Box::new(ee_sim::tech::calamity_record::EeCalamityManagerFields::default());
     let ptr = Box::into_raw(boxed) as P;
     MANAGER.store(ptr, std::sync::atomic::Ordering::Relaxed);
     ptr
@@ -474,25 +461,22 @@ pub fn mgr<'a>(m: P) -> &'a mut ee_sim::tech::calamity_record::EeCalamityManager
 }
 
 fn classes(m: P) -> u32 {
-    mgr(m).mCalamityClasses.mCount as u32
+    mgr(m).mCalamityClasses.len() as u32
 }
 
 fn class_at(m: P, i: usize) -> P {
-    use ee_sim::world::unit_arrays::RawArray;
-    mgr(m).mCalamityClasses.as_slice()[i] as P
+    mgr(m).mCalamityClasses[i] as P
 }
 
 fn active(m: P) -> usize {
-    mgr(m).mCalamities.mCount
+    mgr(m).mCalamities.len()
 }
 
 fn active_at(m: P, i: usize) -> P {
-    use ee_sim::world::unit_arrays::RawArray;
-    mgr(m).mCalamities.as_slice()[i] as P
+    mgr(m).mCalamities[i] as P
 }
 
 fn active_push(m: P, c: P) {
-    use ee_sim::world::unit_arrays::RawArray;
     mgr(m).mCalamities.push(c as *mut _);
 }
 
@@ -561,10 +545,7 @@ pub fn ee_gamecpp_calamity_destroy_all(m: *mut c_void) {
     for &c in &list {
         ee_gamecpp_calamity_delete(c as *mut c_void);
     }
-    {
-        use ee_sim::world::unit_arrays::RawArray;
-        mgr(m).mCalamities.free();
-    }
+    mgr(m).mCalamities = Vec::new();
     crate::gamecpp::gameops_direct::verify(0, &[(list.len() == n) as i64, 77], &[]);
 }
 
@@ -577,10 +558,7 @@ pub fn ee_gamecpp_calamity_load_classes(m: *mut c_void, file: *mut c_void) -> i3
     crate::gamecpp::gameops_direct::file_open_read(file, &[], &[]);
     let mut result = crate::gamecpp::gameops_direct::file_read_u_long(file, &[ptr(&mut count)], &[]) as i32;
     if result == 0 {
-        {
-            use ee_sim::world::unit_arrays::RawArray;
-            mgr(m).mCalamityClasses.with(|v| v.resize(count as usize, std::ptr::null_mut()));
-        }
+        mgr(m).mCalamityClasses.resize(count as usize, std::ptr::null_mut());
         for i in 0..count {
             let mut read: u32 = 0;
             // SAFETY: an all-zero record is a valid EeCalamityData (numbers and bools)
@@ -597,10 +575,7 @@ pub fn ee_gamecpp_calamity_load_classes(m: *mut c_void, file: *mut c_void) -> i3
             if kl != 0 {
                 unsafe { ee_gamecpp_calamity_class_initialize(kl as *mut c_void, &data) };
             }
-            {
-                use ee_sim::world::unit_arrays::RawArray;
-                mgr(m).mCalamityClasses.as_mut_slice()[i as usize] = kl as *mut _;
-            }
+            mgr(m).mCalamityClasses[i as usize] = kl as *mut _;
         }
     }
     crate::gamecpp::gameops_direct::file_close(file, &[], &[]);
@@ -627,8 +602,7 @@ impl Record {
         self
     }
     fn commit(self) {
-        // SAFETY: our payload
-        unsafe { ee_sim::app::capture::ee_app_capture_commit(self.0, self.1.as_ptr(), self.1.len()) };
+        ee_sim::app::capture::commit(self.0, &self.1);
     }
 }
 
@@ -772,17 +746,7 @@ pub fn ee_gamecpp_calamity_checksum(c: *mut c_void) -> i32 {
     let c = c as P;
     let at = target_location(c);
     let tile = super::records::cal_tile(c);
-    // SAFETY: the calamity's live record
-    unsafe {
-        ee_sim::tech::calamity_record::ee_calamity_record_checksum(
-            crate::gamecpp::records::cal_fields(c),
-            at.x,
-            at.y,
-            at.z,
-            tile[0],
-            tile[1],
-        )
-    }
+    ee_sim::tech::calamity_record::checksum(cal(c), [at.x, at.y, at.z], tile)
 }
 
 /// `IsCalamityActive`: a calamity of the class is active.
@@ -854,10 +818,7 @@ pub fn ee_gamecpp_calamity_destroy_classes(m: *mut c_void) {
     for &kl in &list {
         class_delete(kl);
     }
-    {
-        use ee_sim::world::unit_arrays::RawArray;
-        mgr(m).mCalamityClasses.free();
-    }
+    mgr(m).mCalamityClasses = Vec::new();
     crate::gamecpp::gameops_direct::verify(0, &[(list.len() as u32 == n) as i64, 690], &[]);
 }
 
@@ -896,10 +857,7 @@ pub fn ee_gamecpp_calamity_update_all(m: *mut c_void, elapsed: f32) {
             let c = active_at(m, i);
             cap::ee_gamecpp_capture_calamity_start(class_of(c) as *mut c_void, c as *mut c_void, true); // CALT (TEST ONLY): Stop
             ee_gamecpp_calamity_delete(c as *mut c_void);
-            {
-                use ee_sim::world::unit_arrays::RawArray;
-                mgr(m).mCalamities.remove(i);
-            }
+            mgr(m).mCalamities.remove(i);
         } else {
             i += 1;
         }
@@ -1048,8 +1006,7 @@ pub unsafe fn ee_gamecpp_calamity_class_initialize(kl: *mut c_void, data: *const
     let kl = kl as P;
     // SAFETY: the caller's contract
     let d = unsafe { *data };
-    // SAFETY: the class's live record
-    unsafe { cc::ee_calamity_class_initialize_base(super::records::kl_fields(kl), &d) };
+    cc::initialize_base(klass(kl), &d);
     let ids = [
         d.mGraphicEffectID1,
         d.mGraphicEffectID2,
@@ -1079,8 +1036,7 @@ pub unsafe fn ee_gamecpp_calamity_class_initialize(kl: *mut c_void, data: *const
         }
     }
     let m = media(kl);
-    // SAFETY: as above
-    unsafe { cc::ee_calamity_class_fill(super::records::kl_fields(kl), &d, &m) };
+    cc::fill(klass(kl), &d, &m);
     let kind = cc::ee_calamity_class_functor_kind(d.mClassEnum);
     if kind != cc::EE_CALAMITY_FUNCTOR_NONE {
         klass(kl).mFunctor = functor_new(kl, kind) as *mut _;
@@ -1096,8 +1052,7 @@ pub fn ee_gamecpp_calamity_class_run(kl: *mut c_void, c: *mut c_void, which: u32
         let variant = options_variant();
         m.quake_damage_factor = crate::gamecpp::gameops_direct::variant_quake_factor_f(0, &[variant], &[]) as f32;
     }
-    // SAFETY: the class's live record
-    let run = unsafe { cc::ee_calamity_class_run(super::records::kl_fields(kl), &m, which) };
+    let run = cc::run(klass(kl), &m, which);
     if which == cc::EE_CALAMITY_RUN_STOP && !run.runs {
         return 0;
     }
@@ -1136,8 +1091,7 @@ pub fn ee_gamecpp_calamity_class_reset(kl: *mut c_void, c: *mut c_void) {
     let tile = super::records::cal_tile(c);
     r.tile_x = tile[0] as i32;
     r.tile_y = tile[1] as i32;
-    // SAFETY: our record
-    unsafe { cc::ee_calamity_class_reset(klass(kl).mClassEnum as i32, &mut r) };
+    cc::reset(klass(kl).mClassEnum, &mut r);
     let f = cal(c);
     f.mBoolPlaceHolder1 = r.bool1;
     f.mBoolPlaceHolder2 = r.bool2;
@@ -1218,7 +1172,7 @@ pub fn ee_gamecpp_calamity_class_play_sound(kl: *mut c_void, c: *mut c_void) {
 ///
 /// # Safety
 /// `at` is the location (three floats).
-pub unsafe extern "C" fn ee_gamecpp_calamity_class_can_cast(
+pub unsafe fn ee_gamecpp_calamity_class_can_cast(
     kl: *mut c_void,
     cx: *mut c_void,
     at: *const [f32; 3],
@@ -1254,20 +1208,18 @@ pub unsafe extern "C" fn ee_gamecpp_calamity_class_can_cast(
 pub fn ee_gamecpp_calamity_class_valid_location(kl: *mut c_void, cx: *mut c_void, x: u32, y: u32) -> bool {
     let kl = kl as P;
     let mut cast = cast_of(kl, cx as P, x, y);
-    // SAFETY: the class's live record; our cast
-    let unit_class_index =
-        unsafe { cc::ee_calamity_class_cast_fields(super::records::kl_fields(kl), &mut cast, CAL_O_TERRAIN_SPACE) };
+    let unit_class_index = cc::cast_fields(klass(kl), &mut cast, CAL_O_TERRAIN_SPACE);
     valid_location(kl, &cast, cx as P, unit_class_index)
 }
 
 /// `EEContagionFunctor::CanInfect(unit)` (every kind's `CanInfectType`, the ICF-shared 0xb6c4d): the unit's class's
 /// type is in the functor's unit set.
 pub(crate) fn functor_can_infect(functor: P, unit: P) -> bool {
-    use ee_sim::world::view::{UnitView, WorldRead};
+    use ee_sim::world::view::UnitView;
     // SAFETY: a live functor, whose record is its first base
     let set = unsafe { (*(functor as *const ee_sim::tech::contagion_functor::EeContagionFunctorFields)).mUnitSet };
     // SAFETY: a live unit, read on the simulation thread
-    let t = unsafe { WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     let kind = unsafe { UnitView::of(&t, unit as u64) }.and_then(|u| u.class()).map_or(0, |k| k.unit_type() as i32);
     ee_sim::app::unit_sets::ee_unit_sets_contains(set as usize, kind as u32)
 }
@@ -1287,14 +1239,9 @@ pub fn ee_gamecpp_calamity_class_valid_target(kl: *mut c_void, cx: *mut c_void, 
 ///
 /// # Safety
 /// `center` and `out` are three floats each.
-pub unsafe extern "C" fn ee_gamecpp_calamity_class_random_location(
-    kl: *mut c_void,
-    center: *const [f32; 3],
-    out: *mut [f32; 3],
-) {
+pub unsafe fn ee_gamecpp_calamity_class_random_location(kl: *mut c_void, center: &[f32; 3], out: &mut [f32; 3]) {
     let kl = kl as P;
-    // SAFETY: the caller's contract
-    let (center, o) = unsafe { (*center, *out) };
+    let (center, o) = (*center, *out);
     let center = Ge3DPoint::new(center[0], center[1], center[2]);
     let mut o = Ge3DPoint::new(o[0], o[1], o[2]);
     let mut tile;
@@ -1316,12 +1263,11 @@ pub unsafe extern "C" fn ee_gamecpp_calamity_class_random_location(
         }
     }
     o.z = crate::gamecpp::gameops_direct::tile_height_f(tile, &[], &[]) as f32;
-    // SAFETY: the caller's contract
-    unsafe { *out = [o.x, o.y, o.z] };
+    *out = [o.x, o.y, o.z];
 }
 
 /// `Place`: the volcano makes units step aside from its site at the tile; nothing for the other classes.
-pub extern "C" fn ee_gamecpp_calamity_class_place(kl: *mut c_void, u: *mut c_void, x: u32, y: u32) {
+pub fn ee_gamecpp_calamity_class_place(kl: *mut c_void, u: *mut c_void, x: u32, y: u32) {
     let kl = kl as P;
     if klass(kl).mClassEnum != CAL_O_VOLCANO {
         return;
@@ -1398,7 +1344,9 @@ pub fn ee_gamecpp_functor_infect(fu: *mut c_void, u: *mut c_void, c: *mut c_void
     match kind {
         cc::EE_CALAMITY_FUNCTOR_FIRE => {
             // alight: the burning effect once, then burn percent of its maximum hit points as damage unless carried
-            let max_hit_points = super::records::stats(crate::gamecpp::records::un(u).mStats as P).mMaxHitPoints as i32;
+            let max_hit_points =
+                super::records::stats(ee_sim::ids::StatsHandle::opt_raw(crate::gamecpp::records::un(u).mStats))
+                    .mMaxHitPoints as i32;
             let damage = ee_sim::tech::ffi::ee_contagion_fire_burn(functor(fu).mBurn as i32, max_hit_points);
             if cx != 0 {
                 crate::gamecpp::gameops_direct::cx_set_is_deletable(cx, &[0], &[]);
@@ -1426,7 +1374,7 @@ pub fn ee_gamecpp_functor_infect(fu: *mut c_void, u: *mut c_void, c: *mut c_void
             // the unit class's leprosy or plague effect; the plague keeps the unit from being deleted
             let links = crate::gamecpp::records::uc_links(unit_class(u));
             let e =
-                if kind == cc::EE_CALAMITY_FUNCTOR_LEPROSY { links.mLeprosyEffect } else { links.mPlagueEffect } as P;
+                if kind == cc::EE_CALAMITY_FUNCTOR_LEPROSY { links.mLeprosyEffect } else { links.mPlagueEffect }.raw();
             if e != 0 {
                 crate::gamecpp::gameops_direct::eff_unit(u, &[pa(e), 0, 0, 0, 0], &[]);
             }
@@ -1461,7 +1409,7 @@ pub fn ee_gamecpp_functor_infect(fu: *mut c_void, u: *mut c_void, c: *mut c_void
                 }
             }
             let links = crate::gamecpp::records::uc_links(unit_class(u));
-            let e = if functor(fu).mFlag { links.mPulseCannonEffect } else { links.mBattleCryEffect } as P;
+            let e = if functor(fu).mFlag { links.mPulseCannonEffect } else { links.mBattleCryEffect }.raw();
             if e != 0 {
                 crate::gamecpp::gameops_direct::eff_unit(u, &[pa(e), 0, 0, 0, 0], &[]);
             }
@@ -1771,10 +1719,14 @@ fn cast_of(kl: P, cx: P, x: u32, y: u32) -> EeCalamityCast {
     }
 }
 
-fn with_cast_host<R>(host: CastHost, run: impl FnOnce(&ee_sim::tech::ffi::EeCalamityHostFfi) -> R) -> R {
-    let mut host = host;
-    let ffi = ee_sim::tech::ffi::EeCalamityHostFfi { ctx: &mut host as *mut CastHost as *mut c_void, call: cast_call };
-    run(&ffi)
+fn make_cast_call(host: &mut CastHost) -> impl FnMut(&mut EeCalamityState, &EeCalamityCall) -> EeCalamityReply + '_ {
+    let ctx = core::ptr::from_mut(host).cast::<c_void>();
+    move |state, call| {
+        let mut reply = EeCalamityReply::default();
+        // SAFETY: live CastHost and valid call/reply pointers for this call
+        unsafe { cast_call(ctx, state, call, &mut reply) };
+        reply
+    }
 }
 
 /// `EECalamityCanCastAt`: CanCastAt as the override of `mode` runs it (0 allowed, 1 refused, 2 protected).
@@ -1783,23 +1735,20 @@ fn can_cast_at(kl: P, mode: EeCalamityCastMode, cx: P, x: u32, y: u32, check: bo
     cast.mode = mode;
     cast.check = check;
     cast.cost = klass(kl).mCost as i64 as i32;
-    let host = CastHost { class: kl, unit: cx, target_unit, target: 0, unit_class_index: 0, units: Vec::new() };
-    // SAFETY: our cast and host
-    with_cast_host(host, |ffi| unsafe { ee_sim::tech::ffi::ee_calamity_can_cast_at(&cast, ffi) }) as i32
+    let mut host = CastHost { class: kl, unit: cx, target_unit, target: 0, unit_class_index: 0, units: Vec::new() };
+    ee_sim::tech::ffi::ee_calamity_can_cast_at(&cast, make_cast_call(&mut host))
 }
 
 fn valid_target(kl: P, cx: P, target_unit: P) -> bool {
     let cast = cast_of(kl, cx, 0, 0);
-    let host =
+    let mut host =
         CastHost { class: kl, unit: cx, target_unit, target: target_unit, unit_class_index: 0, units: Vec::new() };
-    // SAFETY: our cast and host
-    with_cast_host(host, |ffi| unsafe { ee_sim::tech::ffi::ee_calamity_valid_target(&cast, ffi) })
+    ee_sim::tech::ffi::ee_calamity_valid_target(&cast, make_cast_call(&mut host))
 }
 
 fn valid_location(kl: P, cast: &EeCalamityCast, cx: P, unit_class_index: i32) -> bool {
-    let host = CastHost { class: kl, unit: cx, target_unit: 0, target: 0, unit_class_index, units: Vec::new() };
-    // SAFETY: our cast and host
-    with_cast_host(host, |ffi| unsafe { ee_sim::tech::ffi::ee_calamity_valid_location(cast, ffi) })
+    let mut host = CastHost { class: kl, unit: cx, target_unit: 0, target: 0, unit_class_index, units: Vec::new() };
+    ee_sim::tech::ffi::ee_calamity_valid_location(cast, make_cast_call(&mut host))
 }
 
 #[cfg(test)]
