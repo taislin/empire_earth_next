@@ -29,20 +29,13 @@ unsafe fn select_ids(data: *const u8, size: usize) -> Vec<i32> {
         std::ptr::copy_nonoverlapping(data, buffer.as_mut_ptr(), size.min(0x100));
     }
     let mut ids = [0i32; SELECT_IDS];
-    let n = ee_netmsg_decompress_units(buffer.as_ptr(), size as u8, ids.as_mut_ptr(), SELECT_IDS);
+    let n = ee_netmsg_decompress_units(&buffer, size as u8, &mut ids);
     ids[..n.min(SELECT_IDS)].to_vec()
 }
 
 /// `ESVERIFY_AT(expression, line)`'s failure, at the file it was EEMessage.cpp's.
 fn verify(line: u32, expression: &std::ffi::CStr) {
-    // SAFETY: C strings
-    unsafe {
-        ee_base::error::ee_error_verify(
-            c"C:\\EEX\\Empire Earth\\Communications\\EEMessage.cpp".as_ptr(),
-            line,
-            expression.as_ptr(),
-        )
-    };
+    ee_base::error::verify_bytes(b"C:\\EEX\\Empire Earth\\Communications\\EEMessage.cpp", line, expression.to_bytes());
 }
 
 /// EEMessage::BuildEEMessage: the game message object of a received buffer from its type byte (a record; NULL and
@@ -82,12 +75,12 @@ pub unsafe fn ee_gamecpp_msg_select_units(rectangle: *const c_void, unit_type: i
     let owner = super::message::prts(crate::gamecpp::gameops_direct::world_current_player(0, &[], &[]) as usize)
         .mPlayerID as u32;
     let mut buffer = [0u8; 0x100];
-    let size = ee_netmsg_compress_units(ids.as_ptr(), ids.len(), owner, buffer.as_mut_ptr());
+    let size = ee_netmsg_compress_units(&ids, owner, &mut buffer);
     // the list's size, 0, 0, the unit type (the C++'s `(unsigned char)`, `(long)`)
     let values = [size as u8 as i64, 0, 0, unit_type as i32 as i64].map(super::mrecord::EeGamecppMrValue::integer);
     let message = super::mrecord::new_record(kind as u8, &values);
     // SAFETY: the new record; the buffer's `size` bytes
-    unsafe { super::mrecord::list_assign(message, buffer.as_ptr(), usize::from(size)) };
+    super::mrecord::list_assign_slice(message, &buffer[..usize::from(size)]);
     // MSG->Set<GERectangle>(3, rectangle): the type's off-the-wire member 3 (four floats)
     // SAFETY: the record's member and the caller's rectangle
     unsafe {
@@ -130,7 +123,7 @@ mod tests {
     fn the_ids_round_trip_through_the_compact_buffer() {
         let ids = [0x0102_0304u32 & 0xff_ffff, 0x0102_0305 & 0xff_ffff, 0x0102_0400 & 0xff_ffff];
         let mut buffer = [0u8; 0x100];
-        let size = unsafe { ee_netmsg_compress_units(ids.as_ptr(), ids.len(), 2, buffer.as_mut_ptr()) };
+        let size = ee_netmsg_compress_units(&ids, 2, &mut buffer);
         let back = unsafe { select_ids(buffer.as_ptr(), size as usize) };
         assert_eq!(back.len(), 3);
         assert!(back.iter().zip(&ids).all(|(&b, &i)| b as u32 & 0xff_ffff == i));

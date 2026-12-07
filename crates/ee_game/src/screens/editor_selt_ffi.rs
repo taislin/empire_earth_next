@@ -193,7 +193,7 @@ fn world(op: u32, p: [usize; 3], a: [i64; 4]) -> Option<i64> {
             EE_SCREENS_SELTX_FLUSH_PLACEMENTS => sys::ee_rts_world_flush_queued_placements(records::g_world() as _),
             EE_SCREENS_SELTX_REMOVE_KILLED => sys::ee_rts_player_remove_killed_units(player),
             EE_SCREENS_SELTX_RELEASE_PENDING => {
-                let groups = crate::gamecpp::pobj(p[1] as _).mGroupLists as *mut c_void;
+                let groups = &mut *crate::gamecpp::pobj(p[1] as _).mGroupLists.as_ptr();
                 sys::ee_rts_eeplayer_release_pending_units(player, groups);
             }
             EE_SCREENS_SELTX_EXPORT_TEXT | EE_SCREENS_SELTX_IMPORT_TEXT => {
@@ -281,7 +281,7 @@ pub fn ee_screens_selt_main(thread: *mut c_void) -> u32 {
 }
 
 /// The text actions' `Virtual4` (`action` its [`EeScreensSeltInfo`]): the export (`import` false) or the import.
-pub extern "C" fn ee_screens_seia_run(action: *mut c_void, import_text: bool) {
+pub fn ee_screens_seia_run(action: *mut c_void, import_text: bool) {
     if import_text {
         import(&mut host(), action as usize);
     } else {
@@ -290,7 +290,7 @@ pub extern "C" fn ee_screens_seia_run(action: *mut c_void, import_text: bool) {
 }
 
 /// The questions' answers: `EESEExportTextAnswer(spec)` (`import` false) or `EESEImportTextAnswer(info)`.
-pub extern "C" fn ee_screens_seia_answer(p: *mut c_void, import_text: bool) {
+pub fn ee_screens_seia_answer(p: *mut c_void, import_text: bool) {
     if import_text {
         import_answer(&mut host(), p as usize);
     } else {
@@ -300,7 +300,7 @@ pub extern "C" fn ee_screens_seia_answer(p: *mut c_void, import_text: bool) {
 
 /// The buttons' events' `ProcessEvent(form)` (the `EESEERust` kinds `EE_SCREENS_SEE_TEXT_*`): the export (`import`
 /// false) or the import.
-pub extern "C" fn ee_screens_seia_event(form: *mut c_void, import_text: bool) -> i32 {
+pub fn ee_screens_seia_event(form: *mut c_void, import_text: bool) -> i32 {
     (if import_text { import_event(&mut host(), form as usize) } else { export_event(&mut host(), form as usize) })
         as i32
 }

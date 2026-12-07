@@ -41,7 +41,7 @@ pub const EE_UNITS_DC_CLEAR: i32 = 6;
 ///
 /// # Safety
 /// `d` is a live doppelganger.
-pub unsafe fn is_complex(d: u64) -> bool {
+pub fn is_complex(d: u64) -> bool {
     // SAFETY: the caller's contract
     unsafe { (*EeUnitsDopFields::of(d)).mIsComplex }
 }
@@ -51,10 +51,10 @@ pub unsafe fn is_complex(d: u64) -> bool {
 ///
 /// # Safety
 /// `dop` is a live doppelganger; the arguments are what the call's C++ member takes.
-pub unsafe fn ee_units_dop_call(what: i32, dop: *mut c_void, a: *mut c_void, b: i64, c: i64) -> i64 {
+pub fn ee_units_dop_call(what: i32, dop: *mut c_void, a: *mut c_void, b: i64, c: i64) -> i64 {
     let p = |v: i64| v as usize as *mut c_void;
     // SAFETY: the caller's contract; each body's own
-    unsafe {
+    {
         match (what, is_complex(dop as usize as u64)) {
             (EE_UNITS_DC_LOAD, true) => ee_units_dop_body(EE_UNITS_DOP_DO_LOAD, dop, a, b, c),
             (EE_UNITS_DC_LOAD, false) => ee_units_dm_dop(EE_UNITS_DM_DG_DO_LOAD, dop, a, null_mut(), null_mut()),

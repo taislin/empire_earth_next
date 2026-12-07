@@ -24,24 +24,24 @@ pub(crate) fn take() -> Vec<String> {
     std::mem::take(&mut *LOG.lock().unwrap())
 }
 
-extern "C" fn never() {
+fn never() {
     panic!("an answer the tests do not reach");
 }
 
 /// A function pointer of any answer's type that the tests never call.
 pub(crate) fn unused<F: Copy>() -> F {
-    assert_eq!(std::mem::size_of::<F>(), std::mem::size_of::<extern "C" fn()>());
+    assert_eq!(std::mem::size_of::<F>(), std::mem::size_of::<fn()>());
     // SAFETY: a function pointer of another signature, never called
-    unsafe { std::mem::transmute_copy(&(never as extern "C" fn())) }
+    unsafe { std::mem::transmute_copy(&(never as fn())) }
 }
 
-extern "C" fn unit_reference(u: u64) {
+fn unit_reference(u: u64) {
     log(format!("unit+ {u:x}"));
 }
-extern "C" fn unit_release(u: u64) {
+fn unit_release(u: u64) {
     log(format!("unit- {u:x}"));
 }
-extern "C" fn unit_by_id(id: u32) -> u64 {
+fn unit_by_id(id: u32) -> u64 {
     log(format!("unit? {id}"));
     if id == 7 {
         0
@@ -49,77 +49,77 @@ extern "C" fn unit_by_id(id: u32) -> u64 {
         0x1000 + u64::from(id)
     }
 }
-extern "C" fn ge_reference(g: u64) {
+fn ge_reference(g: u64) {
     log(format!("ge+ {g:x}"));
 }
-extern "C" fn ge_release(g: u64) {
+fn ge_release(g: u64) {
     log(format!("ge- {g:x}"));
 }
-extern "C" fn ge_load(g: u64, on_demand: bool) {
+fn ge_load(g: u64, on_demand: bool) {
     log(format!("ge load {g:x} {on_demand}"));
 }
-extern "C" fn ge_unload(g: u64) {
+fn ge_unload(g: u64) {
     log(format!("ge unload {g:x}"));
 }
-extern "C" fn ge_media(g: u64) -> u64 {
+fn ge_media(g: u64) -> u64 {
     log(format!("ge media {g:x}"));
     MEDIA.load(Ordering::Relaxed) as u64
 }
-extern "C" fn ge_by_id(id: u32) -> u64 {
+fn ge_by_id(id: u32) -> u64 {
     log(format!("ge? {id}"));
     GRAPHIC.load(Ordering::Relaxed) as u64
 }
-extern "C" fn ge_count() -> u32 {
+fn ge_count() -> u32 {
     0
 }
-extern "C" fn model_reference(m: u64) {
+fn model_reference(m: u64) {
     log(format!("model+ {m:x}"));
 }
-extern "C" fn model_release(m: u64) {
+fn model_release(m: u64) {
     log(format!("model- {m:x}"));
 }
-extern "C" fn media_load(o: u64) -> i32 {
+fn media_load(o: u64) -> i32 {
     log(format!("media load {o:x}"));
     0
 }
-extern "C" fn media_unload(o: u64) {
+fn media_unload(o: u64) {
     log(format!("media unload {o:x}"));
 }
-extern "C" fn sound_release(n: u64) {
+fn sound_release(n: u64) {
     log(format!("sound- {n:x}"));
 }
-extern "C" fn sound_object_unload(id: u32) {
+fn sound_object_unload(id: u32) {
     log(format!("sound object unload {id}"));
 }
-extern "C" fn loading() -> bool {
+fn loading() -> bool {
     false
 }
-extern "C" fn regions() -> *mut EeGfxEffectRegions {
+fn regions() -> *mut EeGfxEffectRegions {
     REGIONS.load(Ordering::Relaxed)
 }
-extern "C" fn tile_seen(x: i64, y: i64) -> i32 {
+fn tile_seen(x: i64, y: i64) -> i32 {
     if x < 0 || y < 0 {
         -1
     } else {
         *TILES.lock().unwrap()
     }
 }
-extern "C" fn doppelganger(_: i64, _: i64, _: u64, _: bool) -> bool {
+fn doppelganger(_: i64, _: i64, _: u64, _: bool) -> bool {
     false
 }
-extern "C" fn in_view(_: *const Ge3DPoint, radius: f32) -> bool {
+fn in_view(_: *const Ge3DPoint, radius: f32) -> bool {
     radius < 100.0
 }
-extern "C" fn tick() -> EeGfxEffectTick {
+fn tick() -> EeGfxEffectTick {
     EeGfxEffectTick::default()
 }
-extern "C" fn screen(_: bool) -> u32 {
+fn screen(_: bool) -> u32 {
     0
 }
-extern "C" fn height(_: *const Ge3DPoint) -> f32 {
+fn height(_: *const Ge3DPoint) -> f32 {
     0.0
 }
-extern "C" fn mesh() -> *const crate::ge::tmobj::EeGeTerrainMesh {
+fn mesh() -> *const crate::ge::tmobj::EeGeTerrainMesh {
     std::ptr::null()
 }
 
@@ -404,46 +404,46 @@ fn read<const N: usize>(c: *mut c_void) -> Option<[u8; N]> {
     Some(v)
 }
 
-extern "C" fn is_open(_: *mut c_void) -> bool {
+fn is_open(_: *mut c_void) -> bool {
     true
 }
-extern "C" fn ru(c: *mut c_void, v: *mut u32) -> i32 {
+fn ru(c: *mut c_void, v: *mut u32) -> i32 {
     let Some(b) = read::<4>(c) else { return 0xe };
     // SAFETY: the reader's value
     unsafe { *v = u32::from_le_bytes(b) };
     0
 }
-extern "C" fn ri(c: *mut c_void, v: *mut i32) -> i32 {
+fn ri(c: *mut c_void, v: *mut i32) -> i32 {
     let Some(b) = read::<4>(c) else { return 0xe };
     // SAFETY: as above
     unsafe { *v = i32::from_le_bytes(b) };
     0
 }
-extern "C" fn rf(c: *mut c_void, v: *mut f32) -> i32 {
+fn rf(c: *mut c_void, v: *mut f32) -> i32 {
     let Some(b) = read::<4>(c) else { return 0xe };
     // SAFETY: as above
     unsafe { *v = f32::from_le_bytes(b) };
     0
 }
-extern "C" fn rb(c: *mut c_void, v: *mut bool) -> i32 {
+fn rb(c: *mut c_void, v: *mut bool) -> i32 {
     let Some(b) = read::<1>(c) else { return 0xe };
     // SAFETY: as above
     unsafe { *v = b[0] != 0 };
     0
 }
-extern "C" fn wu(c: *mut c_void, v: u32) -> i32 {
+fn wu(c: *mut c_void, v: u32) -> i32 {
     me(c).data.extend_from_slice(&v.to_le_bytes());
     0
 }
-extern "C" fn wi(c: *mut c_void, v: i32) -> i32 {
+fn wi(c: *mut c_void, v: i32) -> i32 {
     me(c).data.extend_from_slice(&v.to_le_bytes());
     0
 }
-extern "C" fn wf(c: *mut c_void, v: f32) -> i32 {
+fn wf(c: *mut c_void, v: f32) -> i32 {
     me(c).data.extend_from_slice(&v.to_le_bytes());
     0
 }
-extern "C" fn wb(c: *mut c_void, v: bool) -> i32 {
+fn wb(c: *mut c_void, v: bool) -> i32 {
     me(c).data.push(u8::from(v));
     0
 }

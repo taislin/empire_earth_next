@@ -36,11 +36,9 @@ pub fn node_new(epoch: bool) -> *mut EeTechNodeFields {
 /// # Safety
 /// `n` is a node [`node_new`] made, unused after.
 pub unsafe fn node_drop(n: *mut EeTechNodeFields) {
-    // SAFETY: the contract
-    let n = unsafe { Box::from_raw(n) };
+    let n = Box::from_raw(n);
     if n.mLists != 0 {
-        // SAFETY: the lists node_new made
-        drop(unsafe { Box::from_raw(core::ptr::with_exposed_provenance_mut::<EeTechEpochLists>(n.mLists)) });
+        drop(Box::from_raw(core::ptr::with_exposed_provenance_mut::<EeTechEpochLists>(n.mLists)));
     }
 }
 
@@ -54,8 +52,7 @@ pub fn node(n: usize) -> *mut EeTechNodeFields {
 /// # Safety
 /// `n` is a live node.
 pub unsafe fn is_epoch(n: usize) -> bool {
-    // SAFETY: the contract
-    unsafe { (*node(n)).mLists != 0 }
+    (*node(n)).mLists != 0
 }
 
 /// The node as the walks take it.
@@ -63,8 +60,7 @@ pub unsafe fn is_epoch(n: usize) -> bool {
 /// # Safety
 /// `n` is a live node.
 pub unsafe fn node_ref(n: usize) -> EeTechNodeRef {
-    // SAFETY: the contract
-    EeTechNodeRef { obj: core::ptr::with_exposed_provenance_mut(n), node: node(n), data: unsafe { (*node(n)).mData } }
+    EeTechNodeRef { obj: core::ptr::with_exposed_provenance_mut(n), node: node(n), data: (*node(n)).mData }
 }
 
 /// An epoch's lists (no other borrow of them lives while this one is used).
@@ -72,8 +68,7 @@ pub unsafe fn node_ref(n: usize) -> EeTechNodeRef {
 /// # Safety
 /// `e` is a live epoch.
 pub unsafe fn lists<'a>(e: usize) -> &'a mut EeTechEpochLists {
-    // SAFETY: the contract: an epoch's lists node_new made
-    unsafe { &mut *core::ptr::with_exposed_provenance_mut::<EeTechEpochLists>((*node(e)).mLists) }
+    &mut *core::ptr::with_exposed_provenance_mut::<EeTechEpochLists>((*node(e)).mLists)
 }
 
 /// A new node data record (`new RTSTechTreeNodeData()`: zeroed, no class table).
@@ -86,11 +81,8 @@ pub fn data_new() -> *mut EeTechNodeDataFields {
 /// # Safety
 /// `d` is a record [`data_new`] made, unused after.
 pub unsafe fn data_drop(d: *mut EeTechNodeDataFields) {
-    // SAFETY: the contract
-    unsafe {
-        (*d).free_class_table();
-        drop(Box::from_raw(d));
-    }
+    (*d).free_class_table();
+    drop(Box::from_raw(d));
 }
 
 impl EeTechTreeFields {
@@ -117,21 +109,15 @@ impl EeTechTreeFields {
         };
         // SAFETY: the tree's epochs are live epochs node_new made, with their data (the tree owns them until its
         // destructor takes them)
-        node(unsafe { epoch_get(e, id) })
+        let found = unsafe {
+            if (*(*node(e)).mData).mID == id {
+                e
+            } else {
+                lists(e).nodes.get(&id).copied().unwrap_or(0)
+            }
+        };
+        node(found)
     }
-}
-
-/// `EETechTreeEpoch::Get`: the epoch for its own id, else one of its nodes, else 0.
-///
-/// # Safety
-/// `e` is a live epoch with its data.
-pub unsafe fn epoch_get(e: usize, id: i32) -> usize {
-    // SAFETY: the contract
-    if unsafe { (*(*node(e)).mData).mID } == id {
-        return e;
-    }
-    // SAFETY: as above
-    unsafe { lists(e) }.nodes.get(&id).copied().unwrap_or(0)
 }
 
 /// [`EeTechTreeFields::get`] of a tree by its address (an `EETechTree*`).
@@ -139,35 +125,27 @@ pub unsafe fn epoch_get(e: usize, id: i32) -> usize {
 /// # Safety
 /// `t` is a live tree record.
 pub unsafe fn tree_get(t: *mut EeTechTreeFields, id: i32) -> *mut EeTechNodeFields {
-    // SAFETY: the contract
-    unsafe { (*t).get(id) }
+    (*t).get(id)
 }
 
 /// The player's tree (`mTechnologies`; 0 for no player or no tree).
-///
-/// # Safety
-/// `player` is 0 or a live `EEPlayer`.
-pub unsafe fn player_tree(player: usize) -> usize {
+pub fn player_tree(player: usize) -> usize {
     if player == 0 {
         return 0;
     }
-    // SAFETY: the contract: a live player's pointer member
-    unsafe { (*crate::world::player_fields::objects_of(player as u64)).mTechnologies as usize }
+    crate::units::rec::with_player_ref(player as u64, |p| p.objects.mTechnologies.raw()).unwrap_or(0)
 }
 
 /// `gWorld.mPlayers[i]` (0 off the slots or for an empty one).
 pub fn world_player(i: i64) -> usize {
-    // SAFETY: a read of the world's player slots
-    let t = unsafe { crate::world::WorldRead::begin() };
+    let t = crate::scenario::world_views::token();
     let w = crate::world::WorldView::global(&t);
     usize::try_from(i).ok().and_then(|i| w?.player(i)).map_or(0, |p| p.handle() as usize)
 }
 
-/// The tree's walks' host (`&EETechHost`, the layout's).
+/// The tree's walks' host (`&EETechHost`, registered via `game_hooks`).
 fn host() -> Option<crate::tech::nodes::EeTechHostFn> {
-    let at = crate::world::layout::get()?.tech_host as usize;
-    // SAFETY: the registered address of `EETechHost` (EEWorldLayout.cpp), a function of this signature
-    (at != 0).then(|| unsafe { std::mem::transmute::<usize, crate::tech::nodes::EeTechHostFn>(at) })
+    crate::world::game_hooks::tech_host()
 }
 
 /// `node->Walk(op, a, b, unit)` over its tree (0 without the layout).
@@ -176,20 +154,17 @@ fn host() -> Option<crate::tech::nodes::EeTechHostFn> {
 /// `n` is a live node of a live tree.
 pub unsafe fn walk_node(n: usize, op: crate::tech::nodes::EeTechNodeOp, a: i32, b: bool, unit: usize) -> i32 {
     let Some(f) = host() else { return 0 };
-    // SAFETY: the contract
-    unsafe {
-        let t = (*node(n)).mTree.cast::<EeTechTreeFields>();
-        crate::tech::nodes::ee_tech_walk_node(
-            t.cast(),
-            f,
-            op,
-            t,
-            node_ref(n),
-            a,
-            b,
-            core::ptr::with_exposed_provenance_mut(unit),
-        )
-    }
+    let t = (*node(n)).mTree.cast::<EeTechTreeFields>();
+    crate::tech::nodes::ee_tech_walk_node(
+        t.cast(),
+        f,
+        op,
+        t,
+        node_ref(n),
+        a,
+        b,
+        core::ptr::with_exposed_provenance_mut(unit),
+    )
 }
 
 /// `epoch->EpochWalk(op, a, b, unit)` over its tree (0 without the layout).
@@ -198,40 +173,34 @@ pub unsafe fn walk_node(n: usize, op: crate::tech::nodes::EeTechNodeOp, a: i32, 
 /// `e` is a live epoch of a live tree.
 pub unsafe fn walk_epoch(e: usize, op: crate::tech::nodes::EeTechEpochOp, a: i32, b: bool, unit: usize) -> i32 {
     let Some(f) = host() else { return 0 };
-    // SAFETY: the contract
-    unsafe {
-        let t = (*node(e)).mTree.cast::<EeTechTreeFields>();
-        crate::tech::nodes::ee_tech_walk_epoch(
-            t.cast(),
-            f,
-            op,
-            t,
-            node_ref(e),
-            a,
-            b,
-            core::ptr::with_exposed_provenance_mut(unit),
-        )
-    }
+    let t = (*node(e)).mTree.cast::<EeTechTreeFields>();
+    crate::tech::nodes::ee_tech_walk_epoch(
+        t.cast(),
+        f,
+        op,
+        t,
+        node_ref(e),
+        a,
+        b,
+        core::ptr::with_exposed_provenance_mut(unit),
+    )
 }
 
 /// `tree->Walk(op, a, b, unit)`.
 ///
 /// # Safety
 /// `t` is a live tree.
-pub unsafe fn walk_tree(t: usize, op: crate::tech::nodes::EeTechTreeOp, a: i32, b: i32, unit: usize) -> i32 {
+pub fn walk_tree(t: usize, op: crate::tech::nodes::EeTechTreeOp, a: i32, b: i32, unit: usize) -> i32 {
     let Some(f) = host() else { return 0 };
-    // SAFETY: the contract
-    unsafe {
-        crate::tech::nodes::ee_tech_walk_tree(
-            core::ptr::with_exposed_provenance_mut(t),
-            f,
-            op,
-            core::ptr::with_exposed_provenance_mut(t),
-            a,
-            b,
-            core::ptr::with_exposed_provenance_mut(unit),
-        )
-    }
+    crate::tech::nodes::ee_tech_walk_tree(
+        core::ptr::with_exposed_provenance_mut(t),
+        f,
+        op,
+        core::ptr::with_exposed_provenance_mut(t),
+        a,
+        b,
+        core::ptr::with_exposed_provenance_mut(unit),
+    )
 }
 
 /// The virtual `GetIsObsolete`: an epoch's flag, a node's walk.
@@ -239,13 +208,10 @@ pub unsafe fn walk_tree(t: usize, op: crate::tech::nodes::EeTechTreeOp, a: i32, 
 /// # Safety
 /// As [`walk_node`].
 pub unsafe fn is_obsolete(n: usize) -> bool {
-    // SAFETY: the contract
-    unsafe {
-        if is_epoch(n) {
-            return (*node(n)).mIsObsolete;
-        }
-        walk_node(n, crate::tech::nodes::EeTechNodeOp::IsObsolete, 0, false, 0) != 0
+    if is_epoch(n) {
+        return (*node(n)).mIsObsolete;
     }
+    walk_node(n, crate::tech::nodes::EeTechNodeOp::IsObsolete, 0, false, 0) != 0
 }
 
 /// `GetUnitClass(i)`: the data's unit class `i`, its default class past the end (0 without data).
@@ -253,13 +219,11 @@ pub unsafe fn is_obsolete(n: usize) -> bool {
 /// # Safety
 /// `n` is a live node.
 pub unsafe fn unit_class(n: usize, i: usize) -> i32 {
-    // SAFETY: the contract
-    let d = unsafe { (*node(n)).mData };
+    let d = (*node(n)).mData;
     if d.is_null() {
         return 0;
     }
-    // SAFETY: the node's data
-    let d = unsafe { &*d };
+    let d = &*d;
     d.unit_classes().get(i).map_or(d.mDefaultUnitClass, |&c| c as i32)
 }
 
@@ -306,10 +270,12 @@ mod tests {
             let d = data_new();
             (*d).mID = 3;
             (*e).mData = d;
-            lists(e as usize).nodes.insert(3001, n as usize);
-            assert_eq!(epoch_get(e as usize, 3), e as usize);
-            assert_eq!(epoch_get(e as usize, 3001), n as usize);
-            assert_eq!(epoch_get(e as usize, 3002), 0);
+            lists(e as usize).nodes.insert(2, n as usize);
+            let mut t = EeTechTreeFields::default();
+            t.epochs_mut().extend([0, e as usize, e as usize, e as usize]);
+            assert_eq!(t.get(3), e);
+            assert_eq!(t.get(2), n);
+            assert!(t.get(1).is_null());
             data_drop(d);
             node_drop(n);
             node_drop(e);

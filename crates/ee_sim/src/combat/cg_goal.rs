@@ -156,7 +156,7 @@ pub fn heal_location_condition<H: CgHost + ?Sized>(h: &mut H, unit: u64, event: 
     op(h, EE_UNITS_CG_LOCATION, unit, 0, m.as_mut_ptr() as i64);
     let t = crate::combat::geometry::matrix(&m);
     face_yaw_with(0.0, t, |turned| {
-        op(h, EE_UNITS_CG_SET_TRANSFORMATION, unit, 0, turned as *const GeTransformation as i64);
+        op(h, EE_UNITS_CG_SET_TRANSFORMATION, unit, 0, core::ptr::from_ref(turned) as usize as i64);
     })
 }
 
@@ -419,10 +419,7 @@ pub(crate) mod game {
             }
             // SAFETY: a repr(C) record of 4-byte fields (no padding) read as its bytes, as the C++ wrote it
             let bytes = unsafe {
-                std::slice::from_raw_parts(
-                    (i as *const EeCombatStepIn).cast::<u8>(),
-                    std::mem::size_of::<EeCombatStepIn>(),
-                )
+                std::slice::from_raw_parts(core::ptr::from_ref(i).cast::<u8>(), std::mem::size_of::<EeCombatStepIn>())
             };
             crate::app::capture_record::commit(TAG_CBGS, bytes);
         }

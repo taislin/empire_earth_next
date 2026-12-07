@@ -13,104 +13,123 @@ use crate::units::cls_host::*;
 use crate::units::cls_level_host::*;
 use crate::units::cls_move_host::*;
 use crate::units::cls_status_host::*;
+use crate::units::goal_obj::{goal_add_path_attempts_in, goal_b1c_in, goal_b1d_in, goal_kind_at_in};
 use crate::units::uc_view::air_traffic;
-use crate::world::unit::with_units;
-use crate::world::view::{UnitView, WorldRead, WorldView};
+use crate::world::view::{WorldRead, WorldView};
 
 /// `kResourceWood`
 const RESOURCE_WOOD: u64 = 3;
 
 /// The statement `op` when it is a plain one; None for the C++ host's.
 pub(crate) fn cls_mv_view(op: i32, a: u64, b: u64, c: i64, d: i64, io: &mut EeUnitsClsIo) -> Option<i64> {
+    let point = |p: [f32; 3]| ee_base::math::types::Ge3DPoint { x: p[0], y: p[1], z: p[2] };
+    if matches!(
+        op,
+        EE_UNITS_CLS_MV_CONTACT_DIFFERS
+            | EE_UNITS_CLS_MV_INITIAL_CONTACT
+            | EE_UNITS_CLS_CR_SET_ORIENTATION
+            | EE_UNITS_CLS_MV_BLOCKING_UNIT
+            | EE_UNITS_CLS_MV_CLEAR_LAST_ATTACKER
+            | EE_UNITS_CLS_MV_BOUNDED
+            | EE_UNITS_CLS_MV_PUSH_BOUNDED
+            | EE_UNITS_CLS_MV_GOAL_FLAG
+            | EE_UNITS_CLS_MV_GOAL_B1D
+            | EE_UNITS_CLS_MV_PATH_ATTEMPTS
+            | EE_UNITS_CLS_MV_GOAL_KIND
+    ) {
+        return crate::world::game_hooks::with_world_mut(|w| {
+            let id = w.units().id_of_handle(a);
+            Some(match op {
+                EE_UNITS_CLS_MV_CONTACT_DIFFERS => {
+                    let loc = w.units().get(id?)?.complex.mInitialContactLocation;
+                    i64::from(loc != point(io.p))
+                }
+                EE_UNITS_CLS_MV_INITIAL_CONTACT => {
+                    w.units_mut().get_mut(id?)?.complex.mInitialContactLocation = point(io.p);
+                    0
+                }
+                EE_UNITS_CLS_CR_SET_ORIENTATION => {
+                    let o = ee_base::math::types::GeOrientation { yaw: io.p[0], pitch: io.p[1], roll: io.p[2] };
+                    w.units_mut().get_mut(id?)?.complex.mOrientation = o;
+                    0
+                }
+                EE_UNITS_CLS_MV_BLOCKING_UNIT => {
+                    w.units().handle_of_opt(w.units().get(id?)?.complex.mBlockingUnit) as i64
+                }
+                EE_UNITS_CLS_MV_CLEAR_LAST_ATTACKER => {
+                    w.units_mut().get_mut(id?)?.complex.mLastAttacker = None;
+                    0
+                }
+                EE_UNITS_CLS_MV_BOUNDED | EE_UNITS_CLS_MV_PUSH_BOUNDED => {
+                    if let Some(u) = id.and_then(|id| w.units_mut().get_mut(id)) {
+                        if op == EE_UNITS_CLS_MV_BOUNDED {
+                            u.complex.mBoundedPathTiles.clear();
+                        } else {
+                            u.complex
+                                .mBoundedPathTiles
+                                .push(crate::world::unit_fields::EeUnitsTilePoint { mX: io.a as i32, mY: io.b as i32 });
+                        }
+                    }
+                    0
+                }
+                EE_UNITS_CLS_MV_GOAL_FLAG => i64::from(goal_b1c_in(w, b)),
+                EE_UNITS_CLS_MV_GOAL_B1D => i64::from(goal_b1d_in(w, b)),
+                EE_UNITS_CLS_MV_PATH_ATTEMPTS => {
+                    goal_add_path_attempts_in(w, b, c as i32);
+                    0
+                }
+                EE_UNITS_CLS_MV_GOAL_KIND => {
+                    if b == 0 {
+                        return None;
+                    }
+                    i64::from(goal_kind_at_in(w, b as usize))
+                }
+                _ => return None,
+            })
+        });
+    }
     if let Some(v) = calls(op, a, b, c, d, io) {
         return Some(v);
     }
-    // SAFETY: the class bodies run inside the C++ caller's hold of the world; their handles are live
-    let t = unsafe { WorldRead::begin() };
-    // SAFETY: as above (`a` a complex unit)
-    let u = || unsafe { UnitView::of(&t, a) };
-    // SAFETY: as above (`b` a unit)
-    let o = || unsafe { UnitView::of(&t, b) };
-    let point = |p: [f32; 3]| ee_base::math::types::Ge3DPoint { x: p[0], y: p[1], z: p[2] };
-    Some(match op {
-        // units round 17 (fork A): the math members are the record's
-        EE_UNITS_CLS_MV_CONTACT_DIFFERS => {
-            let loc = with_units(|units| units.get_by_handle(a).map(|u| u.complex.mInitialContactLocation))?;
-            i64::from(loc != point(io.p))
-        }
-        EE_UNITS_CLS_MV_INITIAL_CONTACT => with_units(|units| {
-            units.get_by_handle_mut(a).map(|u| {
-                u.complex.mInitialContactLocation = point(io.p);
-                0
-            })
-        })?,
-        EE_UNITS_CLS_CR_SET_ORIENTATION => {
-            let o = ee_base::math::types::GeOrientation { yaw: io.p[0], pitch: io.p[1], roll: io.p[2] };
-            with_units(|units| {
-                units.get_by_handle_mut(a).map(|u| {
-                    u.complex.mOrientation = o;
-                    0
-                })
-            })?
-        }
-        EE_UNITS_CLS_MV_GOAL | EE_UNITS_CLS_CR_GOAL => u()?.goal_handle() as i64,
-        EE_UNITS_CLS_MV_ACTIVE_GOAL => u()?.active_goal_handle() as i64,
-        EE_UNITS_CLS_MV_BLOCKING_UNIT => {
-            with_units(|units| units.get_by_handle(a).map(|u| u.complex.mBlockingUnit as usize as i64))?
-        }
-        EE_UNITS_CLS_MV_LAST_ATTACKER => u()?.last_attacker_handle() as i64,
-        EE_UNITS_CLS_MV_CLEAR_LAST_ATTACKER => with_units(|units| {
-            units.get_by_handle_mut(a).map(|u| {
-                u.complex.mLastAttacker = std::ptr::null_mut();
-                0
-            })
-        })?,
-        EE_UNITS_CLS_MV_GOAL_FLAG => i64::from(crate::units::goal_obj::goal_b1c(b)),
-        EE_UNITS_CLS_MV_GOAL_B1D => i64::from(crate::units::goal_obj::goal_b1d(b)),
-        EE_UNITS_CLS_MV_PATH_ATTEMPTS => {
-            crate::units::goal_obj::goal_add_path_attempts(b, c as i32);
-            0
-        }
-        EE_UNITS_CLS_MV_GOAL_KIND => {
-            if b == 0 {
-                return None;
+    crate::units::goal_obj::with_world_read(|t| {
+        let u = || crate::units::rec::unit_view(t, a);
+        let o = || crate::units::rec::unit_view(t, b);
+        Some(match op {
+            EE_UNITS_CLS_MV_GOAL | EE_UNITS_CLS_CR_GOAL => u()?.goal_handle() as i64,
+            EE_UNITS_CLS_MV_ACTIVE_GOAL => u()?.active_goal_handle() as i64,
+            EE_UNITS_CLS_MV_LAST_ATTACKER => u()?.last_attacker_handle() as i64,
+            EE_UNITS_CLS_MV_RESOURCE_IS_WOOD => i64::from(o()?.resource_type() == RESOURCE_WOOD),
+            EE_UNITS_CLS_CR_HAS_AIR_TRAFFIC => i64::from(air_traffic(&u()?)? != 0),
+            EE_UNITS_CLS_R_ATC => air_traffic(&u()?)? as i64,
+            EE_UNITS_CLS_CR_ATC_SLOTS => {
+                let atc = air_traffic(&u()?)?;
+                // SAFETY: the player's live air traffic state
+                unsafe { (*(atc as usize as *const crate::units::atc::EeUnitsAtc)).slot_count() as u64 as i64 }
             }
-            // SAFETY: a live goal's kind byte
-            i64::from(crate::units::goal_obj::goal_kind_at(b as usize))
-        }
-        EE_UNITS_CLS_MV_RESOURCE_IS_WOOD => i64::from(o()?.resource_type() == RESOURCE_WOOD),
-        EE_UNITS_CLS_CR_HAS_AIR_TRAFFIC => i64::from(air_traffic(&u()?)? != 0),
-        EE_UNITS_CLS_R_ATC => air_traffic(&u()?)? as i64,
-        EE_UNITS_CLS_CR_ATC_SLOTS => {
-            let atc = air_traffic(&u()?)?;
-            // SAFETY: the player's live air traffic state
-            unsafe { (*(atc as usize as *const crate::units::atc::EeUnitsAtc)).slot_count() as u64 as i64 }
-        }
-        EE_UNITS_CLS_ST_CINEMATIC_INTERVAL => i64::from(WorldView::global(&t)?.in_cinematic()),
-        EE_UNITS_CLS_ST_CLOAKED_ENEMY => {
-            let w = WorldView::global(&t)?;
-            let current = w.player(w.current_player_index() as usize).map_or(0, |p| p.handle());
-            i64::from(crate::units::uu_ffi::ee_units_uu_cloaked_enemy(a, current))
-        }
-        EE_UNITS_CLS_R_HIT_POINTS_OF => o()?.hit_points(),
-        EE_UNITS_CLS_R_COMPLEX_OF => o()?.complex_unit_handle() as i64,
-        EE_UNITS_CLS_R_LOCATION_OF => {
-            io.p = o()?.location();
-            0
-        }
-        EE_UNITS_CLS_R_TILE_CENTER_OF => {
-            let o = o()?;
-            let (x, y) = o.tile_xy();
-            io.p = [x as i32 as f32 + 0.5, y as i32 as f32 + 0.5, o.tile()?.height()];
-            0
-        }
-        EE_UNITS_CLS_LV_SET_TILE_HEIGHT => {
-            // SAFETY: the map tile `a` is a live `Tile`
-            let tile = unsafe { crate::world::map::tile_mut(a) }?;
-            tile.set_height(io.f);
-            0
-        }
-        _ => return None,
+            EE_UNITS_CLS_ST_CINEMATIC_INTERVAL => i64::from(WorldView::global(t)?.in_cinematic()),
+            EE_UNITS_CLS_ST_CLOAKED_ENEMY => {
+                let w = WorldView::global(t)?;
+                let current = w.player(w.current_player_index() as usize).map_or(0, |p| p.handle());
+                i64::from(crate::units::uu_ffi::ee_units_uu_cloaked_enemy(a, current))
+            }
+            EE_UNITS_CLS_R_HIT_POINTS_OF => o()?.hit_points(),
+            EE_UNITS_CLS_R_COMPLEX_OF => o()?.complex_unit_handle() as i64,
+            EE_UNITS_CLS_R_LOCATION_OF => {
+                io.p = o()?.location();
+                0
+            }
+            EE_UNITS_CLS_R_TILE_CENTER_OF => {
+                let o = o()?;
+                let (x, y) = o.tile_xy();
+                io.p = [x as i32 as f32 + 0.5, y as i32 as f32 + 0.5, o.tile()?.height()];
+                0
+            }
+            EE_UNITS_CLS_LV_SET_TILE_HEIGHT => {
+                crate::units::rec::with_tile_mut(a, |tile| tile.set_height(io.f))?;
+                0
+            }
+            _ => return None,
+        })
     })
 }
 
@@ -126,7 +145,7 @@ fn calls(op: i32, a: u64, b: u64, c: i64, d: i64, io: &mut EeUnitsClsIo) -> Opti
     use crate::units::cu_world::*;
     use crate::units::u12a_small::game::ee_units_cu_tiny;
     use crate::units::u12a_small::*;
-    use crate::units::uca_air::game::ee_units_uca_call;
+    use crate::units::uca_air::game::run_uca;
     use crate::units::uca_air::*;
     use crate::units::uck_kinds::game::ee_units_uck_call;
     use crate::units::uck_kinds::*;
@@ -136,21 +155,6 @@ fn calls(op: i32, a: u64, b: u64, c: i64, d: i64, io: &mut EeUnitsClsIo) -> Opti
     // as the members passed them on
     unsafe {
         match op {
-            // units round 18: the bounded path tiles are a Rust-owned array of the unit's record
-            EE_UNITS_CLS_MV_BOUNDED | EE_UNITS_CLS_MV_PUSH_BOUNDED => {
-                use crate::world::unit_arrays::RawArray;
-                with_units(|units| {
-                    if let Some(u) = units.get_by_handle_mut(a) {
-                        if op == EE_UNITS_CLS_MV_BOUNDED {
-                            u.complex.mBoundedPathTiles.clear();
-                        } else {
-                            u.complex
-                                .mBoundedPathTiles
-                                .push(crate::world::unit_fields::EeUnitsTilePoint { mX: io.a as i32, mY: io.b as i32 });
-                        }
-                    }
-                });
-            }
             EE_UNITS_CLS_MV_IGNORE_TARGET => {
                 ee_units_cu_small(EE_UNITS_CU_S_DO_IGNORE_TARGET, u, o, 0);
             }
@@ -160,8 +164,12 @@ fn calls(op: i32, a: u64, b: u64, c: i64, d: i64, io: &mut EeUnitsClsIo) -> Opti
             EE_UNITS_CLS_MV_SET_VELOCITY => {
                 // SAFETY: the live unit (its two records, as the member passed them)
                 let t = WorldRead::begin();
-                let v = UnitView::of(&t, a)?;
-                crate::units::cu_inline::ee_units_cu_set_velocity(v.fields().ptr(), v.complex().ptr() as *mut _, io.f);
+                let v = crate::units::rec::unit_view(&t, a)?;
+                crate::units::cu_inline::ee_units_cu_set_velocity(
+                    &*v.fields().ptr(),
+                    &mut *v.complex().ptr().cast_mut(),
+                    io.f,
+                );
             }
             EE_UNITS_CLS_MV_START_ACTION => {
                 ee_units_cu_body(EE_UNITS_CU_DO_START_ACTION, u, c as i32 as i64, 0, 0);
@@ -183,7 +191,7 @@ fn calls(op: i32, a: u64, b: u64, c: i64, d: i64, io: &mut EeUnitsClsIo) -> Opti
             }
             EE_UNITS_CLS_CR_HOME_FIRST_SLOT => {
                 let t = WorldRead::begin();
-                let atc = air_traffic(&UnitView::of(&t, a)?)?;
+                let atc = air_traffic(&crate::units::rec::unit_view(&t, a)?)?;
                 drop(t);
                 let airport = (*(atc as usize as *const crate::units::atc::EeUnitsAtc)).slot_airport(0);
                 ee_units_cu_body(EE_UNITS_CU_DO_SET_HOME_BASE, u, airport as usize as i64, 0, 0);
@@ -194,8 +202,8 @@ fn calls(op: i32, a: u64, b: u64, c: i64, d: i64, io: &mut EeUnitsClsIo) -> Opti
             EE_UNITS_CLS_ST_CHAIN => crate::units::player_rest::game::ee_units_cloak_chain(a, 0, d != 0),
             EE_UNITS_CLS_ST_CLOAKED_CHAIN => crate::units::player_rest::game::ee_units_cloak_chain(a, 1, d != 0),
             EE_UNITS_CLS_ST_OPACITY_CHAIN => {
-                let mut value = io.f;
-                ee_units_uca_call(EE_UNITS_UCA_DO_OPACITY_CHAIN, std::ptr::null_mut(), u, 0, 0, 0, &mut value);
+                let mut f = [io.f, 0.0, 0.0];
+                run_uca(EE_UNITS_UCA_DO_OPACITY_CHAIN, (0, a), &mut f);
             }
             EE_UNITS_CLS_ST_CLOAK_DETECTION => ee_units_st_cloak_detection(b, a),
             EE_UNITS_CLS_ST_HAS_AREA_CLOAK => {

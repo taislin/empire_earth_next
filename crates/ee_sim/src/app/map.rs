@@ -21,7 +21,6 @@ const CLIFF_NORMAL_TOLERANCE: f32 = 0.075;
 const CHECKSUM_SCALE: f32 = -1000.0;
 
 /// The map's numbers the bodies read (`RTSMap`'s and `EEMap`'s plain members, names kept).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeAppMapDims {
     /// `mSize`: the square's side in tiles

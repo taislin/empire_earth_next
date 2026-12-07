@@ -8,10 +8,10 @@ use std::cell::RefCell;
 thread_local! {
     static CALLBACKS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
-unsafe extern "C" fn callback_a(param: *mut c_void) {
+fn callback_a(param: *mut c_void) {
     CALLBACKS.with(|c| c.borrow_mut().push(format!("cb 1 {}", param as usize)));
 }
-unsafe extern "C" fn callback_b(param: *mut c_void) {
+fn callback_b(param: *mut c_void) {
     CALLBACKS.with(|c| c.borrow_mut().push(format!("cb 2 {}", param as usize)));
 }
 

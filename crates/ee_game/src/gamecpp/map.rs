@@ -29,7 +29,7 @@ use ee_sim::units::cu_more::EE_UNITS_CUM_DO_PLACE_ON_GROUND;
 use ee_sim::units::player_save::EeUnitsPlayerSaveIo;
 use ee_sim::units::uu_ffi::ee_units_uu_get_tiles_near_point;
 use ee_sim::world::map_fields::{EeMapTileRun, EeUnitsMapFields, EeUnitsRtsMapFields};
-use ee_sim::world::view::{MapView, PlayerView, UnitView, WorldRead, WorldView};
+use ee_sim::world::view::{MapView, PlayerView, UnitView, WorldView};
 
 use crate::app::world_capture::{ee_app_capture_map_checksum, ee_app_capture_slope};
 use crate::sight_capture::ee_app_sight_record;
@@ -75,48 +75,48 @@ fn free_unit_regions(m: P) {
 /// `gWorld.mMap` (0 before the world has one), from the world views.
 pub(crate) fn world_map() -> P {
     // SAFETY: a read of the world's member (the C++'s read of it, from whichever thread read it)
-    let t = unsafe { WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     WorldView::global(&t).and_then(|w| w.map()).map_or(0, |m| m.handle() as P)
 }
 
 /// `gWorld.mNumPlayers`.
 pub(crate) fn num_players() -> i64 {
     // SAFETY: as above
-    let t = unsafe { WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     WorldView::global(&t).map_or(0, |w| w.num_players() as i64)
 }
 
 /// `gWorld.mPlayers[gWorld.mCurrentPlayer]` (0: none).
 pub(crate) fn local_player() -> P {
     // SAFETY: as above
-    let t = unsafe { WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     WorldView::global(&t).and_then(|w| w.current_player()).map_or(0, |p| p.handle() as P)
 }
 
 /// The player `player`'s `mSharedLOS`.
 pub(crate) fn shared_los(player: P) -> bool {
     // SAFETY: a live player
-    let t = unsafe { WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     unsafe { PlayerView::of(&t, player as u64) }.is_some_and(|p| p.shared_los())
 }
 
 /// The map `m`'s records (`static_cast<EeUnitsRtsMapFields*>`, `<EeUnitsMapFields*>`).
 pub(crate) fn map_rts(m: P) -> *mut EeUnitsRtsMapFields {
     // SAFETY: a live map
-    let t = unsafe { WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     unsafe { MapView::of(&t, m as u64) }.map_or(std::ptr::null_mut(), |v| v.rts().ptr() as *mut EeUnitsRtsMapFields)
 }
 
 pub(crate) fn map_fields(m: P) -> *mut EeUnitsMapFields {
     // SAFETY: as above
-    let t = unsafe { WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     unsafe { MapView::of(&t, m as u64) }.map_or(std::ptr::null_mut(), |v| v.fields().ptr() as *mut EeUnitsMapFields)
 }
 
 /// The map `m`'s `GetTile((unsigned long)x, (unsigned long)y)` (0: off the map).
 pub(crate) fn map_tile(m: P, x: i64, y: i64) -> P {
     // SAFETY: as above
-    let t = unsafe { WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     unsafe { MapView::of(&t, m as u64) }
         .and_then(|v| v.tile(x as u32 as i64, y as u32 as i64))
         .map_or(0, |k| k.handle() as P)
@@ -125,7 +125,7 @@ pub(crate) fn map_tile(m: P, x: i64, y: i64) -> P {
 /// The unit `unit`'s `GetUnitClass()` (0: none).
 pub(crate) fn unit_class(unit: P) -> P {
     // SAFETY: a live unit
-    let t = unsafe { WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     unsafe { UnitView::of(&t, unit as u64) }.and_then(|u| u.class()).map_or(0, |k| k.handle() as P)
 }
 
@@ -153,17 +153,7 @@ pub(crate) fn rts_create(m: P, width: i32, height: i32, players: u32, create_til
 
 /// `gWorld.GetUnit(id)` (0: none).
 pub(crate) fn world_unit(id: i64) -> P {
-    #[cfg(not(test))]
-    {
-        let world = ee_sim::world::layout::layout().world_address as usize as *mut c_void;
-        // SAFETY: the registered world, live
-        unsafe { crate::rts::world::ffi::ee_rts_world_unit(world, id as u32) as P }
-    }
-    #[cfg(test)]
-    {
-        let _ = id;
-        0
-    }
+    crate::rts::world::g_world_unit(id as u32) as P
 }
 
 pub(crate) fn map_tile_at(m: P, i: i64) -> P {
@@ -174,9 +164,13 @@ pub(crate) fn map_rts_tile(m: P, i: i64) -> P {
     map_mut(m).tile_by_grid_index(i as usize).map_or(0, |t| t.as_handle() as P)
 }
 
-pub(crate) fn tile_height(t: P) -> f32 {
+fn tile_ref<'a>(t: P) -> &'a ee_sim::world::Tile {
     // SAFETY: a live `Tile`
-    unsafe { (*(t as *const ee_sim::world::Tile)).height() }
+    unsafe { &*(t as *const ee_sim::world::Tile) }
+}
+
+pub(crate) fn tile_height(t: P) -> f32 {
+    tile_ref(t).height()
 }
 
 pub(crate) fn tile_set_terrain_type(t: P, kind: i32) {
@@ -187,7 +181,7 @@ pub(crate) fn tile_set_terrain_type(t: P, kind: i32) {
 /// The tile `t`'s `GetVisibility(player)`.
 pub(crate) fn tile_visibility(t: P, player: usize) -> u32 {
     // SAFETY: a live tile
-    let r = unsafe { WorldRead::begin() };
+    let r = crate::gamecpp::records::world_read();
     unsafe { ee_sim::world::view::TileView::of(&r, t as u64) }.map_or(0, |k| k.visibility(player) as u32)
 }
 
@@ -196,24 +190,27 @@ pub(crate) fn tile_first_node(t: P) -> P {
     if t == 0 {
         return 0;
     }
-    // SAFETY: a live `Tile`
-    unsafe { ee_sim::world::map::tile_cursor::first(&*(t as *const ee_sim::world::Tile)) as P }
+    ee_sim::world::map::tile_cursor::first(tile_ref(t)) as P
 }
 
 /// `tile->mTerrainType`.
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn tile_terrain_type(t: P) -> i32 {
-    // SAFETY: a live `Tile`
-    unsafe { (*(t as *const ee_sim::world::Tile)).terrain_type() as i32 }
+    tile_ref(t).terrain_type() as i32
+}
+
+#[cfg_attr(test, allow(dead_code))]
+fn player_vis(player: P) -> (usize, bool) {
+    // SAFETY: a live player's record
+    let r = unsafe { &*super::records::pl_rts(player) };
+    (r.mPlayerID as usize, r.mSeesAll)
 }
 
 /// `tile->IsVisibleTo(player)`: the player sees the tile now (its visibility above 0) or sees everything.
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn tile_visible_to(t: P, player: P) -> bool {
-    // SAFETY: a live player's record
-    let (id, sees_all) =
-        unsafe { ((*super::records::pl_rts(player)).mPlayerID, (*super::records::pl_rts(player)).mSeesAll) };
-    tile_visibility(t, id as usize) > 0 || sees_all
+    let (id, sees_all) = player_vis(player);
+    tile_visibility(t, id) > 0 || sees_all
 }
 
 /// `player->IsAlly(other)`: the same player, or not its enemy.
@@ -227,10 +224,8 @@ pub(crate) fn player_is_ally(player: P, other: P) -> bool {
 
 /// `tile->IsSeenBy(player)`: the player explored the tile (its visibility above 1) or sees everything.
 pub(crate) fn tile_seen_by(t: P, player: P) -> bool {
-    // SAFETY: a live player's record
-    let (id, sees_all) =
-        unsafe { ((*super::records::pl_rts(player)).mPlayerID, (*super::records::pl_rts(player)).mSeesAll) };
-    tile_visibility(t, id as usize) > 1 || sees_all
+    let (id, sees_all) = player_vis(player);
+    tile_visibility(t, id) > 1 || sees_all
 }
 
 /// `tile->mDoppelgangers`: the doppelgangers seen on the tile.
@@ -238,29 +233,18 @@ pub(crate) fn tile_doppelgangers<'a>(t: P) -> &'a [P] {
     if t == 0 {
         return &[];
     }
-    // SAFETY: a live `Tile` (its elements live while the world is read)
-    unsafe { (*(t as *const ee_sim::world::Tile)).doppelgangers() }
-}
-
-/// `tile->AddDoppelganger(dop)`.
-///
-/// # Safety
-/// `tile` is a live `Tile*` from `map_new_tiles`.
-pub unsafe extern "C" fn ee_gamecpp_tile_add_doppelganger(tile: *mut c_void, dop: *mut c_void) {
-    if !tile.is_null() {
-        (*(tile as *mut ee_sim::world::Tile)).add_doppelganger(dop as P);
-    }
+    tile_ref(t).doppelgangers()
 }
 
 /// Reserves `count` zeroed tiles with cleared per-tile visibility words on `Map`.
 #[cfg(not(test))]
-pub(crate) unsafe fn map_new_tiles(m: P, count: usize) {
+pub(crate) fn map_new_tiles(m: P, count: usize) {
     map_mut(m).reserve_tiles(count);
 }
 
 /// Clears every tile's unit list and drops the tile buffer on `Map`.
 #[cfg(not(test))]
-pub(crate) unsafe fn map_delete_tiles(m: P) {
+pub(crate) fn map_delete_tiles(m: P) {
     map_mut(m).clear_tiles();
 }
 
@@ -296,12 +280,6 @@ pub(crate) fn mesh_ground_point(mesh: *const EeGeTerrainMesh, at: &Ge3DPoint) ->
         }
     };
     Ge3DPoint { x: at.x, y: at.y, z }
-}
-
-/// `EEMap::GetGroundPoint(point, out)` for the C++ (`mesh` the map's `mTerrainMesh.GetRust()`; `out` may be `point`).
-pub unsafe fn ee_gamecpp_map_ground_point(mesh: *const c_void, point: *const Ge3DPoint, out: *mut Ge3DPoint) {
-    // SAFETY: the caller's mesh and points
-    unsafe { *out = mesh_ground_point(mesh.cast(), &*point) }
 }
 
 /// The map's ground point under `at`.
@@ -351,7 +329,7 @@ fn make_regions(m: P) {
 }
 
 /// `ClearU1955DC` (0x1225ef): the continent outlines' runs emptied (EESelectedGroup::ShowSelectionAreas).
-pub extern "C" fn ee_gamecpp_map_clear_runs(map: *mut c_void) {
+pub fn ee_gamecpp_map_clear_runs(map: *mut c_void) {
     map_mut(map as P).tile_runs.clear();
 }
 
@@ -361,28 +339,26 @@ pub extern "C" fn ee_gamecpp_map_clear_runs(map: *mut c_void) {
 ///
 /// # Safety
 /// `areas` and `continents` hold `count` entries.
-pub unsafe extern "C" fn ee_gamecpp_map_area_outlines(
-    map: *mut c_void,
-    areas: *const c_void,
-    continents: *const u16,
-    count: usize,
-) {
-    fn continent(_: *mut c_void, x: i32, y: i32) -> u16 {
-        ee_sim::astar::world_view::registered().region_id(x, y, 4)
-    }
-    fn run(map: *mut c_void, at: *const i32) {
-        // SAFETY: the run's four longs (start x, y, end x, y)
-        let r = unsafe { std::slice::from_raw_parts(at, 4) };
-        map_mut(map as P).tile_runs.push(EeMapTileRun { mStartX: r[0], mStartY: r[1], mEndX: r[2], mEndY: r[3] });
-    }
-    let m = map as P;
+pub fn ee_gamecpp_map_area_outlines(areas: &[[i32; 4]], continents: &[u16]) {
+    let m = world_map();
+    let count = areas.len().min(continents.len());
     map_mut(m).tile_runs.clear();
-    // SAFETY: the map's mesh
-    let space = unsafe { ee_ge_tm_get(mesh(m), EeGeTmVal::SpaceTileCount) } > 0;
-    // SAFETY: the caller's arrays
-    unsafe {
-        ee_render::ge::map_raise::ee_ge_map_area_outlines(map, areas.cast(), continents, count, space, continent, run)
-    };
+    if count == 0 {
+        return;
+    }
+    // SAFETY: the map's live mesh
+    let space = unsafe { ee_ge_tm_get(mesh(m), EeGeTmVal::SpaceTileCount) > 0 };
+    let rects: Vec<ee_render::ge::map_raise::EeGeAreaRect> = areas[..count]
+        .iter()
+        .map(|a| ee_render::ge::map_raise::EeGeAreaRect { bottom: a[0], left: a[1], right: a[2], top: a[3] })
+        .collect();
+    ee_render::ge::map_raise::area_outlines(
+        &rects,
+        &continents[..count],
+        space,
+        &mut |x, y| ee_sim::astar::world_view::registered().region_id(x, y, 4),
+        &mut |r| map_mut(m).tile_runs.push(EeMapTileRun { mStartX: r[0], mStartY: r[1], mEndX: r[2], mEndY: r[3] }),
+    );
 }
 
 /// The map's dimensions for ee_app map.rs.
@@ -423,7 +399,9 @@ pub fn ee_gamecpp_map_destroy(map: *mut c_void) {
 
 /// EEMap::CreateTile: the next reserved tile at the height.
 pub fn ee_gamecpp_map_create_tile(map: *mut c_void, height: f32) -> *mut c_void {
-    map_mut(map as P).take_next_tile(height).map_or(std::ptr::null_mut(), |(_, h)| h as usize as *mut c_void)
+    map_mut(map as P)
+        .take_next_tile(height)
+        .map_or(std::ptr::null_mut(), |(_, h)| core::ptr::with_exposed_provenance_mut::<c_void>(h as usize))
 }
 
 /// EEMap::ReserveTiles: the tiles and cleared per-tile visibility words, the old ones dropped.
@@ -442,7 +420,7 @@ pub fn ee_gamecpp_map_tile_count(map: *mut c_void) -> u32 {
 }
 
 /// EEMap::PlaceUnitOnGround: a placed unit dropped onto the ground at its position (camera objects excluded).
-pub extern "C" fn ee_gamecpp_map_place_on_ground(unit: *mut c_void) {
+pub fn ee_gamecpp_map_place_on_ground(unit: *mut c_void) {
     let cx = unit as P;
     if crate::gamecpp::gameops_direct::un_tile_node(cx, &[], &[]) as usize == 0 {
         return;
@@ -455,21 +433,18 @@ pub extern "C" fn ee_gamecpp_map_place_on_ground(unit: *mut c_void) {
         let at = position(&t);
         // `EEComplexUnit::PlaceOnGround` at the point (ee_units cu_more.rs)
         #[cfg(not(test))]
-        // SAFETY: the live complex unit, on the simulation thread
-        unsafe {
-            sys::ee_units_cu_more(
-                EE_UNITS_CUM_DO_PLACE_ON_GROUND,
-                unit,
-                0,
-                0,
-                0,
-                at.x,
-                at.y,
-                at.z,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        };
+        sys::ee_units_cu_more(
+            EE_UNITS_CUM_DO_PLACE_ON_GROUND,
+            unit as usize as u64,
+            0,
+            0,
+            0,
+            at.x,
+            at.y,
+            at.z,
+            None,
+            None,
+        );
         #[cfg(test)]
         let _ = at;
     }
@@ -536,7 +511,7 @@ pub fn ee_gamecpp_map_tile_at(map: *mut c_void, at: *const Ge2DPoint, x: *mut i3
 }
 
 /// EEMap::GetTileLocation: the ground point at a tile's centre; false without the tile.
-pub extern "C" fn ee_gamecpp_map_tile_location(map: *mut c_void, x: i32, y: i32, out: *mut Ge3DPoint) -> bool {
+pub fn ee_gamecpp_map_tile_location(map: *mut c_void, x: i32, y: i32, out: *mut Ge3DPoint) -> bool {
     let m = map as P;
     if super::map::map_tile(m, x as i64, y as i64) == 0 {
         return false;
@@ -566,14 +541,14 @@ fn slope(m: P, t: &GeTransformation, offset: GeVector, back: GeVector, kind: u32
 }
 
 /// EEMap::GetTerrainPitch: from the ground heights 0.65 ahead of and behind the location.
-pub extern "C" fn ee_gamecpp_map_terrain_pitch(map: *mut c_void, t: *const GeTransformation) -> f32 {
+pub fn ee_gamecpp_map_terrain_pitch(map: *mut c_void, t: *const GeTransformation) -> f32 {
     // SAFETY: the caller's transformation
     let t = unsafe { &*t };
     slope(map as P, t, GeVector::new(0.0, 0.65, 0.0), GeVector::new(0.0, -0.65, 0.0), 0)
 }
 
 /// EEMap::GetTerrainRoll: from the ground heights 0.65 to either side of the location.
-pub extern "C" fn ee_gamecpp_map_terrain_roll(map: *mut c_void, t: *const GeTransformation) -> f32 {
+pub fn ee_gamecpp_map_terrain_roll(map: *mut c_void, t: *const GeTransformation) -> f32 {
     // SAFETY: the caller's transformation
     let t = unsafe { &*t };
     slope(map as P, t, GeVector::new(0.65, 0.0, 0.0), GeVector::new(-0.65, 0.0, 0.0), 1)
@@ -593,9 +568,7 @@ pub fn ee_gamecpp_map_sight_pass(map: *mut c_void, pass: u32, player: *mut c_voi
             let player = crate::gamecpp::records::g_player(i) as *mut c_void;
             // SAFETY: a live player of the world, on the simulation thread
             #[cfg(not(test))]
-            unsafe {
-                sys::ee_units_dm_body(ee_sim::units::dm_body::EE_UNITS_DM_DO_UNREGISTER_PLAYER, player, 0, 0, 0)
-            };
+            sys::ee_units_dm_body(ee_sim::units::dm_body::EE_UNITS_DM_DO_UNREGISTER_PLAYER, player, 0, 0, 0);
             #[cfg(test)]
             let _ = player;
         }
@@ -944,8 +917,7 @@ impl MapHost for MapIoHost {
         let local = super::map::local_player();
         local == self.player
             || (shared
-                // SAFETY: the live local player and player
-                && unsafe { ee_sim::world::player_fields::allied_with(local as u64, self.player as u64) }
+                && ee_sim::world::player_fields::allied_with(local as u64, self.player as u64)
                 && (super::map::shared_los(local) as i64) != 0
                 && (super::map::shared_los(self.player) as i64) != 0)
     }
@@ -953,8 +925,7 @@ impl MapHost for MapIoHost {
         let tiles = self.tiles.get_or_insert_with(|| Owned::new(O::MpTileVecNew, O::MpTileVecDelete)).0;
         let point: [f32; 3] = [x, y, 0.0];
         h(O::MpTileVecClear, tiles, &[]);
-        // SAFETY: a live std::vector<EETileCoordinate>
-        unsafe { ee_units_uu_get_tiles_near_point(&point, radius, tiles as *mut c_void) };
+        ee_units_uu_get_tiles_near_point(point, radius, tiles as u64);
         let data = hp(O::MpTileVecData, tiles, &[]) as *const i32;
         let count = h(O::MpTileVecSize, tiles, &[]) as i32;
         for i in 0..count.max(0) as usize {

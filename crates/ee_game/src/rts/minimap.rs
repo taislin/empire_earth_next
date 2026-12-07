@@ -63,13 +63,15 @@ pub struct EeRtsMiniMapFields {
     pub mB12185: bool,
 }
 
-/// A live (or constructing) record.
-type M = *mut EeRtsMiniMapFields;
-
 /// The Graphics Engine calls the bodies make (Rust objects; the release of a surface is `EEGraphics`' shim).
 pub trait MiniMapGe {
     /// `inScreen->CreateSurface(inDescription, outSurface)`
-    fn screen_create_surface(&mut self, screen: usize, description: *mut c_void, slot: *mut *mut c_void) -> i32;
+    fn screen_create_surface(
+        &mut self,
+        screen: usize,
+        description: &mut ee_render::ge::texobj::EeGeSurfaceDescription,
+        slot: &mut *mut c_void,
+    ) -> i32;
     /// `inScreen->GetTextureManager()->MakeTexture(inSurface)`
     fn make_texture(&mut self, screen: usize, surface: usize) -> usize;
     fn texture_reference(&mut self, texture: usize);
@@ -129,52 +131,47 @@ fn description(
 
 /// `RTSMiniMap::RTSMiniMap`: a 128x128 terrain texture (R5G6B5), a 64x64 world texture (A4R4G4B4) and a 64x64 unit
 /// layer in system memory, both cleared to black, their locks and an empty 64x64 battle-flag grid.
-///
-/// # Safety
-/// `map` is the C++ object's record under construction, `screen` a live screen.
-pub unsafe fn construct<G: MiniMapGe>(g: &mut G, map: M, player: usize, screen: usize) {
-    unsafe {
-        let m = &mut *map;
-        m.mViewingPlayer = player as *mut EeCxxPlayer;
-        m.mTerrainTexture = core::ptr::null_mut();
-        m.mWorldTexture = core::ptr::null_mut();
-        m.mUnitSurface = core::ptr::null_mut();
-        // the terrain texture
-        let mut d = description(SURFACE_TEXTURE, FORMAT_R5G6B5, 0x10, 1, 0x80);
-        let mut surface: *mut c_void = core::ptr::null_mut();
-        let r = g.screen_create_surface(screen, &mut d as *mut _ as *mut c_void, &mut surface);
-        g.verify(r == OK, 61, b"theResult == keseOK");
-        let t = g.make_texture(screen, surface as usize);
-        m.mTerrainTexture = t as *mut EeCxxGeTexture;
-        g.verify(t != 0, 65, b"this->mTerrainTexture != NULL");
-        setup_texture(g, t, 1);
-        g.surf_dereference(surface as usize);
-        // the world texture (its depth: the previous description's)
-        let mut d = description(SURFACE_TEXTURE, FORMAT_A4R4G4B4, 0x10, 0, 0x40);
-        let r = g.screen_create_surface(screen, &mut d as *mut _ as *mut c_void, &mut surface);
-        g.verify(r == OK, 91, b"theResult == keseOK");
-        g.surf_clear_black(surface as usize);
-        let t = g.make_texture(screen, surface as usize);
-        m.mWorldTexture = t as *mut EeCxxGeTexture;
-        g.verify(t != 0, 98, b"this->mWorldTexture != NULL");
-        setup_texture(g, t, 0);
-        g.surf_dereference(surface as usize);
-        // the unit layer
-        let mut d = description(SURFACE_SYSTEM_MEMORY, FORMAT_A4R4G4B4, 0x10, 0, 0x40);
-        let slot = core::ptr::addr_of_mut!(m.mUnitSurface).cast::<*mut c_void>();
-        let r = g.screen_create_surface(screen, &mut d as *mut _ as *mut c_void, slot);
-        g.verify(r == OK, 124, b"theResult == keseOK");
-        g.surf_clear_black(m.mUnitSurface as usize);
-        m.mTerrainCriticalSection = g.section_new().cast();
-        g.verify(true, 131, b"TSScheduler::CreateCriticalSection(this->mTerrainCriticalSection) == keseOK");
-        m.mUnitCriticalSection = g.section_new().cast();
-        g.verify(true, 132, b"TSScheduler::CreateCriticalSection(this->mUnitCriticalSection) == keseOK");
-        m.mBattleFlagsWidth = 0x40;
-        m.mBattleFlagsHeight = 0x40;
-        // (zeroed: the original new[]'ed it and cleared it)
-        m.mBattleFlags = Box::into_raw(Box::new([0u8; FLAGS_BYTES])).cast();
-        g.verify(!m.mBattleFlags.is_null(), 138, b"this->mBattleFlags != NULL");
-    }
+pub fn construct<G: MiniMapGe>(g: &mut G, m: &mut EeRtsMiniMapFields, player: usize, screen: usize) {
+    m.mViewingPlayer = player as *mut EeCxxPlayer;
+    m.mTerrainTexture = core::ptr::null_mut();
+    m.mWorldTexture = core::ptr::null_mut();
+    m.mUnitSurface = core::ptr::null_mut();
+    // the terrain texture
+    let mut d = description(SURFACE_TEXTURE, FORMAT_R5G6B5, 0x10, 1, 0x80);
+    let mut surface: *mut c_void = core::ptr::null_mut();
+    let r = g.screen_create_surface(screen, &mut d, &mut surface);
+    g.verify(r == OK, 61, b"theResult == keseOK");
+    let t = g.make_texture(screen, surface as usize);
+    m.mTerrainTexture = t as *mut EeCxxGeTexture;
+    g.verify(t != 0, 65, b"this->mTerrainTexture != NULL");
+    setup_texture(g, t, 1);
+    g.surf_dereference(surface as usize);
+    // the world texture (its depth: the previous description's)
+    let mut d = description(SURFACE_TEXTURE, FORMAT_A4R4G4B4, 0x10, 0, 0x40);
+    let r = g.screen_create_surface(screen, &mut d, &mut surface);
+    g.verify(r == OK, 91, b"theResult == keseOK");
+    g.surf_clear_black(surface as usize);
+    let t = g.make_texture(screen, surface as usize);
+    m.mWorldTexture = t as *mut EeCxxGeTexture;
+    g.verify(t != 0, 98, b"this->mWorldTexture != NULL");
+    setup_texture(g, t, 0);
+    g.surf_dereference(surface as usize);
+    // the unit layer
+    let mut d = description(SURFACE_SYSTEM_MEMORY, FORMAT_A4R4G4B4, 0x10, 0, 0x40);
+    let mut unit_surface: *mut c_void = core::ptr::null_mut();
+    let r = g.screen_create_surface(screen, &mut d, &mut unit_surface);
+    m.mUnitSurface = unit_surface.cast();
+    g.verify(r == OK, 124, b"theResult == keseOK");
+    g.surf_clear_black(m.mUnitSurface as usize);
+    m.mTerrainCriticalSection = g.section_new().cast();
+    g.verify(true, 131, b"TSScheduler::CreateCriticalSection(this->mTerrainCriticalSection) == keseOK");
+    m.mUnitCriticalSection = g.section_new().cast();
+    g.verify(true, 132, b"TSScheduler::CreateCriticalSection(this->mUnitCriticalSection) == keseOK");
+    m.mBattleFlagsWidth = 0x40;
+    m.mBattleFlagsHeight = 0x40;
+    // (zeroed: the original new[]'ed it and cleared it)
+    m.mBattleFlags = Box::into_raw(Box::new([0u8; FLAGS_BYTES])).cast();
+    g.verify(!m.mBattleFlags.is_null(), 138, b"this->mBattleFlags != NULL");
 }
 
 fn setup_texture<G: MiniMapGe>(g: &mut G, t: usize, filter: u32) {
@@ -186,21 +183,16 @@ fn setup_texture<G: MiniMapGe>(g: &mut G, t: usize, filter: u32) {
 }
 
 /// `RTSMiniMap::~RTSMiniMap`: the locks, the textures, the unit layer, the battle-flag grid.
-///
-/// # Safety
-/// `map` is the C++ object's record being destroyed.
-pub unsafe fn destruct<G: MiniMapGe>(g: &mut G, map: M) {
-    unsafe {
-        let m = &mut *map;
-        g.section_free(m.mTerrainCriticalSection.cast());
-        g.section_free(m.mUnitCriticalSection.cast());
-        g.texture_dereference(m.mTerrainTexture as usize);
-        g.texture_dereference(m.mWorldTexture as usize);
-        g.surf_dereference(m.mUnitSurface as usize);
-        if !m.mBattleFlags.is_null() {
-            drop(Box::from_raw(m.mBattleFlags.cast::<[u8; FLAGS_BYTES]>()));
-            m.mBattleFlags = core::ptr::null_mut();
-        }
+pub fn destruct<G: MiniMapGe>(g: &mut G, m: &mut EeRtsMiniMapFields) {
+    g.section_free(m.mTerrainCriticalSection.cast());
+    g.section_free(m.mUnitCriticalSection.cast());
+    g.texture_dereference(m.mTerrainTexture as usize);
+    g.texture_dereference(m.mWorldTexture as usize);
+    g.surf_dereference(m.mUnitSurface as usize);
+    if !m.mBattleFlags.is_null() {
+        // SAFETY: the battle-flag grid allocated by `construct`
+        drop(unsafe { Box::from_raw(m.mBattleFlags.cast::<[u8; FLAGS_BYTES]>()) });
+        m.mBattleFlags = core::ptr::null_mut();
     }
 }
 
@@ -213,20 +205,15 @@ fn apply(t: &GeTransformation, p: Ge2DPoint) -> Ge2DPoint {
 /// `RTSMiniMap::Ping`: the cell under a map point (its centre through the map-to-cell transformation, truncated to
 /// bytes) flagged as a fresh battle (8). (The original also queued a newly flagged cell in a list nothing read; the
 /// list is gone.)
-///
-/// # Safety
-/// `map` is the live object's record.
-pub unsafe fn ping(map: M, point: Ge2DPoint) {
+pub fn ping(m: &mut EeRtsMiniMapFields, point: Ge2DPoint) {
     let center = Ge2DPoint { x: point.x + 0.5, y: point.y + 0.5 };
-    unsafe {
-        let m = &mut *map;
-        let cell = apply(&m.mMapToCell, center);
-        // (unsigned char)float: the conversion through int the C++ compiles to
-        let x = cell.x as i32 as u8;
-        let y = cell.y as i32 as u8;
-        let at = m.mBattleFlags.wrapping_offset((y as i32 * m.mBattleFlagsWidth + x as i32) as isize);
-        *at = 8;
-    }
+    let cell = apply(&m.mMapToCell, center);
+    // (unsigned char)float: the conversion through int the C++ compiles to
+    let x = cell.x as i32 as u8;
+    let y = cell.y as i32 as u8;
+    let at = m.mBattleFlags.wrapping_offset((y as i32 * m.mBattleFlagsWidth + x as i32) as isize);
+    // SAFETY: a cell inside the live battle-flag grid
+    unsafe { *at = 8 };
 }
 
 #[cfg(not(test))]
@@ -243,11 +230,20 @@ pub(crate) mod ffi {
         }
     }
     impl MiniMapGe for Ge {
-        fn screen_create_surface(&mut self, screen: usize, description: *mut c_void, slot: *mut *mut c_void) -> i32 {
+        fn screen_create_surface(
+            &mut self,
+            screen: usize,
+            description: &mut ee_render::ge::texobj::EeGeSurfaceDescription,
+            slot: &mut *mut c_void,
+        ) -> i32 {
             // SAFETY: a live C++ GEScreen (cppobj.rs CppScreen) and a surface description
             unsafe {
                 let dx7 = (*(screen as *const CppScreen)).dx7;
-                ee_render::dx7::scrobj::ee_dx7sc_create_surface(dx7.cast(), description.cast(), slot) as i32
+                ee_render::dx7::scrobj::ee_dx7sc_create_surface(
+                    dx7.cast(),
+                    core::ptr::from_mut(description).cast(),
+                    slot,
+                ) as i32
             }
         }
         fn make_texture(&mut self, screen: usize, surface: usize) -> usize {
@@ -292,16 +288,7 @@ pub(crate) mod ffi {
         }
         fn verify(&mut self, ok: bool, line: u32, expression: &'static [u8]) {
             if !ok {
-                let mut e = expression.to_vec();
-                e.push(0);
-                // SAFETY: C strings
-                unsafe {
-                    ee_base::error::ee_error_verify(
-                        c"C:\\EEX\\RTS Engine\\Map\\RTSMiniMap.cpp".as_ptr(),
-                        line,
-                        e.as_ptr().cast(),
-                    )
-                };
+                ee_base::error::verify_bytes(b"C:\\EEX\\RTS Engine\\Map\\RTSMiniMap.cpp", line, expression);
             }
         }
         fn section_new(&mut self) -> *mut c_void {
@@ -318,7 +305,7 @@ pub(crate) mod ffi {
     /// # Safety
     /// `map` is the C++ object's record under construction, `screen` a live screen.
     pub unsafe fn ee_rts_minimap_construct(map: *mut EeRtsMiniMapFields, player: *mut c_void, screen: *mut c_void) {
-        unsafe { construct(&mut Ge, map, player as usize, screen as usize) }
+        construct(&mut Ge, unsafe { &mut *map }, player as usize, screen as usize)
     }
 
     /// `RTSMiniMap::~RTSMiniMap`.
@@ -326,7 +313,7 @@ pub(crate) mod ffi {
     /// # Safety
     /// `map` is the C++ object's record being destroyed.
     pub unsafe fn ee_rts_minimap_destruct(map: *mut EeRtsMiniMapFields) {
-        unsafe { destruct(&mut Ge, map) }
+        destruct(&mut Ge, unsafe { &mut *map })
     }
 
     /// `RTSMiniMap::Ping`.
@@ -334,7 +321,8 @@ pub(crate) mod ffi {
     /// # Safety
     /// `map` is the live object's record.
     pub unsafe fn ee_rts_minimap_ping(map: *mut EeRtsMiniMapFields, point: *const Ge2DPoint) {
-        unsafe { ping(map, *point) }
+        let (m, pt) = unsafe { (&mut *map, *point) };
+        ping(m, pt)
     }
 }
 
@@ -392,10 +380,14 @@ mod tests {
         textures: Vec<usize>,
     }
     impl MiniMapGe for Fake {
-        fn screen_create_surface(&mut self, _: usize, _: *mut c_void, slot: *mut *mut c_void) -> i32 {
+        fn screen_create_surface(
+            &mut self,
+            _: usize,
+            _: &mut ee_render::ge::texobj::EeGeSurfaceDescription,
+            slot: &mut *mut c_void,
+        ) -> i32 {
             self.calls.push("create".into());
-            // SAFETY: the body's slot
-            unsafe { *slot = 0x70 as *mut c_void };
+            *slot = 0x70 as *mut c_void;
             0
         }
         fn make_texture(&mut self, _: usize, surface: usize) -> usize {
@@ -437,7 +429,7 @@ mod tests {
     fn construction_makes_three_surfaces_two_textures_and_the_grid_and_destruction_frees_them() {
         let mut r = record();
         let mut g = Fake { textures: vec![0x50, 0x51], ..Fake::default() };
-        unsafe { construct(&mut g, &mut r, 2, 3) };
+        construct(&mut g, &mut r, 2, 3);
         assert_eq!(g.lines.iter().map(|l| l.1).collect::<Vec<_>>(), [61, 65, 91, 98, 124, 131, 132, 138]);
         assert!(g.lines.iter().all(|l| l.0));
         assert_eq!(g.calls.iter().filter(|c| *c == "create").count(), 3);
@@ -449,7 +441,7 @@ mod tests {
         // SAFETY: the grid the constructor made
         assert!(unsafe { core::slice::from_raw_parts(r.mBattleFlags, FLAGS_BYTES) }.iter().all(|&b| b == 0));
         g.calls.clear();
-        unsafe { destruct(&mut g, &mut r) };
+        destruct(&mut g, &mut r);
         assert_eq!(g.calls, ["free(0x99)", "free(0x99)", "deref(0x50)", "deref(0x51)", "sderef(0x70)"]);
         assert!(r.mBattleFlags.is_null());
     }
@@ -463,7 +455,7 @@ mod tests {
         // the cell transformation halves the map coordinates
         r.mMapToCell.m[0][0] = 0.5;
         r.mMapToCell.m[1][1] = 0.5;
-        unsafe { ping(&mut r, Ge2DPoint { x: 6.0, y: 9.0 }) };
+        ping(&mut r, Ge2DPoint { x: 6.0, y: 9.0 });
         // (6.5 / 2, 9.5 / 2) -> (3, 4)
         assert_eq!(flags[4 * 0x40 + 3], 8);
         assert_eq!(flags.iter().filter(|&&b| b != 0).count(), 1);

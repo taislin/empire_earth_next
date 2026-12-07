@@ -37,7 +37,6 @@ const FILL_SHARE: f32 = 0.333333;
 /// The light fade's and the letterbox's state (the C++'s statics `sLightFade` 0x4be368, `sLightFadeStart`,
 /// `sL529070`, `sF529074`, `sF529078`, `sLetterboxDirection` 0x4be370, `sLetterboxStart`, `sF52907C`, `sF529080`,
 /// `sB529088`); the zoom itself is the C++'s `gF4BE374`, which the scenario manager reads.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeGfxSceneFade {
     pub light_fade: f32,

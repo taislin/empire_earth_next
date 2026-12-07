@@ -339,24 +339,25 @@ class Stream:
         self.batch, self.used = [], 0
 
 
+DEFAULT_TREE = ROOT / 'build' / 'open_data' / 'tree'
+
+
 def tree_fingerprint(tree):
-    import storegate
-    return storegate.tree_hash(tree)
+    """The models and textures a tree holds: their names and sizes."""
+    h = hashlib.sha256()
+    for sub in ('Models', 'Textures'):
+        folder = tree / 'Data' / sub
+        for p in sorted(folder.iterdir()) if folder.is_dir() else []:
+            h.update(f'{sub}/{p.name}:{p.stat().st_size};'.encode('utf-8', 'surrogateescape'))
+    return h.hexdigest()[:16]
 
 
 def run(a):
     t0 = time.time()
-    import storegate
     out = pathlib.Path(a.out or ROOT / 'build' / 'eemodel-cppgate').resolve()
-    tree = pathlib.Path(a.tree).resolve() if a.tree else storegate.DEFAULT_TREE
+    tree = pathlib.Path(a.tree).resolve() if a.tree else DEFAULT_TREE
     subset = max(1, a.subset)
     bad = 0
-    if not a.no_store:
-        print('--- the store gate (storegate.py): the GEModel / GETexture the game stores', flush=True)
-        cmd = [sys.executable, '-I', str(HERE / 'storegate.py'), '--tree', str(tree), '--subset', str(subset)]
-        if a.build:
-            cmd += ['--build', str(a.build)]
-        bad += subprocess.run(cmd).returncode != 0
     exe = pathlib.Path(a.exe) if a.exe else build(out)
     fingerprint = tree_fingerprint(tree)
     limit = int(a.limit_mb * 1_000_000)

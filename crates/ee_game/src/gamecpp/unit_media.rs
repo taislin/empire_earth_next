@@ -18,12 +18,11 @@ use crate::preload_media::{
 };
 
 fn sound_manager() -> usize {
-    // SAFETY: global sound manager handle (0 before startup / after teardown)
-    unsafe { super::globals::gSoundManager as usize }
+    super::globals::get!(gSoundManager) as usize
 }
 
 /// `EESoundObject::Get(index)`.
-pub extern "C" fn ee_units_snd_get(index: u32) -> *mut c_void {
+pub fn ee_units_snd_get(index: u32) -> *mut c_void {
     ee_data::db_tables::sounds().at(index as usize)
 }
 
@@ -31,7 +30,7 @@ pub extern "C" fn ee_units_snd_get(index: u32) -> *mut c_void {
 ///
 /// # Safety
 /// `sound` is a live `EESoundObject*`.
-pub unsafe extern "C" fn ee_units_snd_media(sound: *mut c_void, load: bool) -> i32 {
+pub unsafe fn ee_units_snd_media(sound: *mut c_void, load: bool) -> i32 {
     // SAFETY: the caller's contract
     unsafe {
         if load {
@@ -46,7 +45,7 @@ pub unsafe extern "C" fn ee_units_snd_media(sound: *mut c_void, load: bool) -> i
 ///
 /// # Safety
 /// `sound` is a live `EESoundObject*`.
-pub unsafe extern "C" fn ee_units_snd_play(sound: *mut c_void, vol: f32, pan: f32, pitch: f32) -> i32 {
+pub unsafe fn ee_units_snd_play(sound: *mut c_void, vol: f32, pan: f32, pitch: f32) -> i32 {
     // SAFETY: the caller's contract
     unsafe { ee_preload_play_sound(sound, vol, pan, pitch) }
 }
@@ -55,7 +54,7 @@ pub unsafe extern "C" fn ee_units_snd_play(sound: *mut c_void, vol: f32, pan: f3
 ///
 /// # Safety
 /// `sound` is a live `EESoundObject*`.
-pub unsafe extern "C" fn ee_units_snd_volume(sound: *const c_void) -> f32 {
+pub unsafe fn ee_units_snd_volume(sound: *const c_void) -> f32 {
     // SAFETY: EESoundObject is a view of EeGameSound
     unsafe { (*(sound as *const EeGameSound)).fields.mVolume }
 }
@@ -66,7 +65,7 @@ pub unsafe extern "C" fn ee_units_snd_volume(sound: *const c_void) -> f32 {
 ///
 /// # Safety
 /// `sound` is a live `EESoundObject*`.
-pub unsafe extern "C" fn ee_units_snd_play_sample(
+pub unsafe fn ee_units_snd_play_sample(
     sound: *const c_void,
     vol: f32,
     pan: f32,
@@ -87,7 +86,7 @@ pub unsafe extern "C" fn ee_units_snd_play_sample(
 ///
 /// # Safety
 /// `sound` is a live `EESoundObject*`.
-pub unsafe extern "C" fn ee_units_snd_play_node(sound: *const c_void, vol: f32, pan: f32, pitch: f32) -> *mut c_void {
+pub unsafe fn ee_units_snd_play_node(sound: *const c_void, vol: f32, pan: f32, pitch: f32) -> *mut c_void {
     // SAFETY: live sound
     unsafe {
         let s = &*(sound as *const EeGameSound);
@@ -99,11 +98,7 @@ pub unsafe extern "C" fn ee_units_snd_play_node(sound: *const c_void, vol: f32, 
 /// `SESMInstanceNode` / `gSoundManager` node operations:
 /// 0=Reference, 1=Dereference, 2=Stop(false), 3=Stop(!GetIsLooping), 4=GetIsLooping,
 /// 5=UIsNone32(GetInstanceID), 6=GetSampleID, 7=SetSoundParameters(f0, f1, f2).
-///
-/// # Safety
-/// `node` is a live `SESMInstanceNode*` (or null where the sound manager accepts null).
-pub unsafe extern "C" fn ee_units_snd_node_op(node: *mut c_void, op: i32, f0: f32, f1: f32, f2: f32) -> i64 {
-    let n = node as usize;
+pub fn ee_units_snd_node_op(n: usize, op: i32, f0: f32, f1: f32, f2: f32) -> i64 {
     let m = sound_manager();
     match op {
         0 => {
@@ -142,7 +137,7 @@ pub unsafe extern "C" fn ee_units_snd_node_op(node: *mut c_void, op: i32, f0: f3
 ///
 /// # Safety
 /// `effect` is a live `EEGraphicEffect*`.
-pub unsafe extern "C" fn ee_units_fx_media(effect: *mut c_void, load: bool) {
+pub unsafe fn ee_units_fx_media(effect: *mut c_void, load: bool) {
     // SAFETY: the caller's contract
     unsafe {
         if load {
@@ -154,7 +149,7 @@ pub unsafe extern "C" fn ee_units_fx_media(effect: *mut c_void, load: bool) {
 }
 
 /// `EEMedia::Get(index)` (`ee_db_media`).
-pub extern "C" fn ee_units_media_get(index: u32) -> *mut c_void {
+pub fn ee_units_media_get(index: u32) -> *mut c_void {
     ee_data::db_tables::media().at(index as usize)
 }
 
@@ -162,13 +157,13 @@ pub extern "C" fn ee_units_media_get(index: u32) -> *mut c_void {
 ///
 /// # Safety
 /// `media` is a live `EEModel*` / `EEMedia*`.
-pub unsafe extern "C" fn ee_units_media_load(media: *mut c_void, load: bool) -> i32 {
+pub unsafe fn ee_units_media_load(media: *mut c_void, load: bool) -> i32 {
     // SAFETY: the caller's contract
     unsafe { ee_media_load(media, load) }
 }
 
 /// `EEButtonObject::Get(index)` (`ee_db_buttons`).
-pub extern "C" fn ee_units_btn_get(index: i32) -> *mut c_void {
+pub fn ee_units_btn_get(index: i32) -> *mut c_void {
     if index < 0 {
         return std::ptr::null_mut();
     }
@@ -176,7 +171,7 @@ pub extern "C" fn ee_units_btn_get(index: i32) -> *mut c_void {
 }
 
 /// `ee_gamecpp_db_button_acquire(EEButtonObject::Get(index))` (`acquire`) / `release` (`!acquire`).
-pub extern "C" fn ee_units_btn_acquire(index: i32, acquire: bool) {
+pub fn ee_units_btn_acquire(index: i32, acquire: bool) {
     let btn = ee_units_btn_get(index);
     if acquire {
         super::db_media::ee_gamecpp_db_button_acquire(btn);

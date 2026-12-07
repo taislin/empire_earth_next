@@ -13,50 +13,47 @@ struct Host {
 
 const PLACEMENT: u32 = 0x9191_9191;
 
-unsafe extern "C" fn host(ctx: *mut c_void, op: i32, index: u32, io: *mut EeUnitsPlayerSaveIo) -> i32 {
-    // SAFETY: the tests pass a live Host and io
-    let (h, io) = unsafe { (&mut *(ctx as *mut Host), &mut *io) };
-    if op >= 400 {
-        h.log.push(op);
-    }
-    let file = &mut h.file as *mut Bytes as *mut c_void;
-    let word = |h: &mut Host| {
-        let mut w = EeUnitsPlayerSaveIo::default();
-        // SAFETY: the file
-        let r = unsafe { crate::cp::file::test_file::host(&mut h.file as *mut Bytes as *mut c_void, 1, 0, &mut w) };
-        (r, w.i as u32)
-    };
-    match op {
-        EE_CP_SAVE_PLACEMENT_SAVE => {
-            h.file.u32(PLACEMENT);
-            OK
+fn host_file(h: &mut Host) -> SaveFile<'_> {
+    SaveFile::from_fn(move |op, index, io| {
+        if op >= 400 {
+            h.log.push(op);
         }
-        EE_CP_SAVE_PLACEMENT_LOAD => {
-            let (r, w) = word(h);
-            assert_eq!(w, PLACEMENT);
-            r
+        let word = |h: &mut Host| {
+            let mut w = EeUnitsPlayerSaveIo::default();
+            let r = crate::cp::file::test_file::call(&mut h.file, 1, &mut w);
+            (r, w.i as u32)
+        };
+        match op {
+            EE_CP_SAVE_PLACEMENT_SAVE => {
+                h.file.u32(PLACEMENT);
+                OK
+            }
+            EE_CP_SAVE_PLACEMENT_LOAD => {
+                let (r, w) = word(h);
+                assert_eq!(w, PLACEMENT);
+                r
+            }
+            EE_CP_SAVE_TOWN_TILE => {
+                io.i = h.tile[index as usize];
+                OK
+            }
+            EE_CP_SAVE_SET_TOWN_TILE => {
+                h.tile[index as usize] = io.i;
+                OK
+            }
+            EE_CP_SAVE_CENTER_SAVE => {
+                let c = h.centers[index as usize];
+                h.file.u32(c);
+                OK
+            }
+            EE_CP_SAVE_CENTER_LOAD => {
+                let (r, w) = word(h);
+                h.centers.push(w);
+                r
+            }
+            _ => crate::cp::file::test_file::call(&mut h.file, op, io),
         }
-        EE_CP_SAVE_TOWN_TILE => {
-            io.i = h.tile[index as usize];
-            OK
-        }
-        EE_CP_SAVE_SET_TOWN_TILE => {
-            h.tile[index as usize] = io.i;
-            OK
-        }
-        EE_CP_SAVE_CENTER_SAVE => {
-            let c = h.centers[index as usize];
-            h.file.u32(c);
-            OK
-        }
-        EE_CP_SAVE_CENTER_LOAD => {
-            let (r, w) = word(h);
-            h.centers.push(w);
-            r
-        }
-        // SAFETY: the file's primitives
-        _ => unsafe { crate::cp::file::test_file::host(file, op, index, io) },
-    }
+    })
 }
 
 /// A record whose every field has its own value (the k-th field: k + 1, as a word, a float k + 0.5, or a bool of
@@ -68,8 +65,7 @@ macro_rules! set_distinct {
 }
 
 fn save_of(f: &EeCpFields, h: &mut Host, minor: u32, time: u32) -> i32 {
-    // SAFETY: a live host and record
-    unsafe { save(h as *mut Host as *mut c_void, host, f, 0, minor, time, OK) }
+    save(&mut host_file(h), f, 0, minor, time, OK)
 }
 
 /// A record with lists: `centers` centres and the history.
@@ -162,8 +158,7 @@ fn distinct_of<T: Distinct>(_: &T, k: u32) -> T {
 }
 
 fn load_into(f: &mut EeCpFields, h: &mut Host, minor: u32, out: &mut EeCpLoaded) -> i32 {
-    // SAFETY: as above
-    unsafe { load(h as *mut Host as *mut c_void, host, f, 0, minor, OK, out) }
+    load(&mut host_file(h), f, 0, minor, OK, out)
 }
 
 #[test]

@@ -1271,7 +1271,7 @@ pub enum EeWonLobbyCtlOp {
 }
 
 /// The resource row of a control string (LobbyCtrlHost.cpp's `CtlString` as it was).
-pub fn string_row(s: isize) -> Option<crate::resource::EeWonLobbyRes> {
+pub(crate) fn string_row(s: isize) -> Option<crate::resource::EeWonLobbyRes> {
     use crate::resource::EeWonLobbyRes as R;
     use EeWonLobbyCtlString as S;
     const T: [(S, R); 9] = [
@@ -1305,14 +1305,10 @@ fn game_image_op(op: EeWonLobbyCtlOp) -> Option<EeWonLobbyCtlOp> {
     }
 }
 
-/// `string_row` for the drivers: the row, or -1.
-pub fn ee_won_lobbyctl_string_row(s: isize) -> i32 {
-    string_row(s).map_or(-1, |r| r as i32)
-}
-
 /// The inward calls.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum EeWonLobbyCtlCall {
     /// `InitComponent` of a config init: `a` the `ComponentConfig*`.
     Init = 1,
@@ -1672,7 +1668,7 @@ fn member_count(kind: Kind) -> usize {
 }
 
 /// LobbyOptionsCtrl's `GetConnectionSpeed`: the speed value (5, 15, .., 55) of a combo box entry.
-pub fn connection_speed(selection: i32) -> i32 {
+pub(crate) fn connection_speed(selection: i32) -> i32 {
     match selection {
         i32::MIN..=0 => 5,
         1 => 15,
@@ -1684,7 +1680,7 @@ pub fn connection_speed(selection: i32) -> i32 {
 }
 
 /// LobbyOptionsCtrl's `GetConnectionSpeedIndex`: the combo box entry of a saved speed.
-pub fn connection_speed_index(speed: i32) -> i32 {
+pub(crate) fn connection_speed_index(speed: i32) -> i32 {
     let mut i = 1;
     while i < 6 {
         if connection_speed(i) > speed {
@@ -1760,6 +1756,7 @@ impl LobbyCtlRef {
     }
 
     /// Creates a new lobby control object.
+    #[cfg(test)]
     pub fn new(ctl: *mut c_void, kind: EeWonLobbyCtlKind, host: EeWonLobbyCtlHostFn) -> Self {
         Self::insert(EeWonLobbyCtl::new(ctl, kind, host))
     }
@@ -3230,13 +3227,9 @@ impl Ext {
 }
 
 /// The look-up `index` of `SLOTS` (NULL past the end).
-pub fn ee_won_lobbyctl_slot(index: u32) -> *const EeWonLobbyCtlSlot {
+#[cfg(test)]
+pub(crate) fn ee_won_lobbyctl_slot(index: u32) -> *const EeWonLobbyCtlSlot {
     SLOTS.get(index as usize).map_or(std::ptr::null(), |s| s as *const _)
-}
-
-/// The number of look-ups in `SLOTS`.
-pub fn ee_won_lobbyctl_slot_count() -> u32 {
-    SLOTS.len() as u32
 }
 
 /// Weak back-references to the game's controls' Rust objects by their control handle.
@@ -3293,7 +3286,7 @@ fn dlg_ctl_sub_free(c: isize, ctl: Arc<EeWonLobbyCtl>) {
 }
 
 /// `new LobbyRustCtrl(kind)` and its subclasses: a Rust-made Container with the kind's Rust control over `host`.
-pub fn ee_won_lobbyctl_make(kind: EeWonLobbyCtlKind, host: EeWonLobbyCtlHostFn) -> *mut c_void {
+pub(crate) fn ee_won_lobbyctl_make(kind: EeWonLobbyCtlKind, host: EeWonLobbyCtlHostFn) -> *mut c_void {
     let c = ee_won_gui::compmade::ee_won_comp_made_new(ee_won_gui::compmade::EeWonMadeClass::Container, 0);
     let p = LobbyCtlRef::new_model(c, kind, host);
     ee_won_gui::compmade::set_sub_arc(c as isize, Arc::clone(&p.0), dlg_ctl_sub_free);
@@ -3302,13 +3295,13 @@ pub fn ee_won_lobbyctl_make(kind: EeWonLobbyCtlKind, host: EeWonLobbyCtlHostFn) 
 }
 
 /// The Rust control of the lobby control `c` when it is of the kind numbered `kind` (`u32::MAX`: any), `None` otherwise.
-pub fn ee_won_lobbyctl_of(c: *const c_void, kind: u32) -> Option<LobbyCtlRef> {
+pub(crate) fn ee_won_lobbyctl_of(c: *const c_void, kind: u32) -> Option<LobbyCtlRef> {
     let ctl = ee_won_gui::compmade::sub_of_arc::<EeWonLobbyCtl>(c as isize)?;
     (kind == u32::MAX || ctl.kind as u32 == kind).then_some(LobbyCtlRef(ctl))
 }
 
 /// `new LobbyRustDialogCtrl(kind)`: a Rust-made Dialog with the kind's Rust control over `host`.
-pub fn ee_won_lobbyctl_make_dialog(kind: EeWonLobbyCtlKind, host: EeWonLobbyCtlHostFn) -> *mut c_void {
+pub(crate) fn ee_won_lobbyctl_make_dialog(kind: EeWonLobbyCtlKind, host: EeWonLobbyCtlHostFn) -> *mut c_void {
     let c = ee_won_gui::compmade::ee_won_comp_made_new(ee_won_gui::compmade::EeWonMadeClass::Dialog, 0);
     let p = LobbyCtlRef::new_model(c, kind, host);
     ee_won_gui::compmade::set_sub_arc(c as isize, Arc::clone(&p.0), dlg_ctl_sub_free);

@@ -20,11 +20,80 @@
 #![allow(non_snake_case)]
 #![allow(clippy::unnecessary_cast)]
 
-use std::ffi::c_void;
-use std::ptr::{addr_of, addr_of_mut};
-
 use crate::units::unit_fields::{EeUnitsComplexUnitFields, EeUnitsRtsUnitFields, EeUnitsUnitFields};
 use crate::units::unit_save::{EeUnitsUnitSaveFn, EeUnitsUnitSaveIn, EeUnitsUnitSaveIo, SaveHost};
+
+/// Safe scoped access to a unit record field block so no `&mut` borrow is held across host callbacks.
+pub trait RecordAccess<T> {
+    fn get_with<R>(&self, f: impl FnOnce(&T) -> R) -> R;
+    fn set_with(&mut self, f: impl FnOnce(&mut T));
+}
+
+impl RecordAccess<EeUnitsRtsUnitFields> for EeUnitsRtsUnitFields {
+    fn get_with<R>(&self, f: impl FnOnce(&EeUnitsRtsUnitFields) -> R) -> R {
+        f(self)
+    }
+    fn set_with(&mut self, f: impl FnOnce(&mut EeUnitsRtsUnitFields)) {
+        f(self)
+    }
+}
+
+impl RecordAccess<EeUnitsUnitFields> for EeUnitsUnitFields {
+    fn get_with<R>(&self, f: impl FnOnce(&EeUnitsUnitFields) -> R) -> R {
+        f(self)
+    }
+    fn set_with(&mut self, f: impl FnOnce(&mut EeUnitsUnitFields)) {
+        f(self)
+    }
+}
+
+impl RecordAccess<EeUnitsComplexUnitFields> for EeUnitsComplexUnitFields {
+    fn get_with<R>(&self, f: impl FnOnce(&EeUnitsComplexUnitFields) -> R) -> R {
+        f(self)
+    }
+    fn set_with(&mut self, f: impl FnOnce(&mut EeUnitsComplexUnitFields)) {
+        f(self)
+    }
+}
+
+impl<T, A: RecordAccess<T> + ?Sized> RecordAccess<T> for &mut A {
+    fn get_with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        (**self).get_with(f)
+    }
+    fn set_with(&mut self, f: impl FnOnce(&mut T)) {
+        (**self).set_with(f)
+    }
+}
+
+struct ArenaRts(u64);
+impl RecordAccess<EeUnitsRtsUnitFields> for ArenaRts {
+    fn get_with<R>(&self, f: impl FnOnce(&EeUnitsRtsUnitFields) -> R) -> R {
+        crate::units::rec::with_unit(self.0, |u| f(&u.rts)).expect("live unit")
+    }
+    fn set_with(&mut self, f: impl FnOnce(&mut EeUnitsRtsUnitFields)) {
+        crate::units::rec::with_unit_mut(self.0, |u| f(&mut u.rts)).expect("live unit");
+    }
+}
+
+struct ArenaUnit(u64);
+impl RecordAccess<EeUnitsUnitFields> for ArenaUnit {
+    fn get_with<R>(&self, f: impl FnOnce(&EeUnitsUnitFields) -> R) -> R {
+        crate::units::rec::with_unit(self.0, |u| f(&u.unit)).expect("live unit")
+    }
+    fn set_with(&mut self, f: impl FnOnce(&mut EeUnitsUnitFields)) {
+        crate::units::rec::with_unit_mut(self.0, |u| f(&mut u.unit)).expect("live unit");
+    }
+}
+
+struct ArenaComplex(u64);
+impl RecordAccess<EeUnitsComplexUnitFields> for ArenaComplex {
+    fn get_with<R>(&self, f: impl FnOnce(&EeUnitsComplexUnitFields) -> R) -> R {
+        crate::units::rec::with_unit(self.0, |u| f(&u.complex)).expect("live unit")
+    }
+    fn set_with(&mut self, f: impl FnOnce(&mut EeUnitsComplexUnitFields)) {
+        crate::units::rec::with_unit_mut(self.0, |u| f(&mut u.complex)).expect("live unit");
+    }
+}
 
 // ---- the file's primitives (io holds the old value in, the read value out)
 pub const EE_UNITS_UNIT_LOAD_READ_LONG: i32 = crate::units::player_save::EE_UNITS_PLAYER_SAVE_READ_LONG;
@@ -152,70 +221,56 @@ impl<H: SaveHost> R<'_, H> {
     }
 }
 
-/// Reads a `long` member (`c_long`) through the record's raw pointer: the old value in, the read value stored.
-macro_rules! rd_long {
-    ($r:expr, $p:expr, $f:ident) => {{
-        // SAFETY: the caller's pointer names a live record; no reference is held across the host call
-        let old = unsafe { std::ptr::read(addr_of!((*$p).$f)) } as i64;
-        let (res, v) = $r.read_i(EE_UNITS_UNIT_LOAD_READ_LONG, old);
-        // SAFETY: as above
-        unsafe { std::ptr::write(addr_of_mut!((*$p).$f), v as _) };
+/// Reads an integer member (`long`, `unsigned long`, `unsigned short`) through scoped record access.
+macro_rules! rd_int {
+    ($r:expr, $p:expr, $f:ident, $op:expr) => {{
+        let old = $p.get_with(|rec| rec.$f) as i64;
+        let (res, v) = $r.read_i($op, old);
+        $p.set_with(|rec| rec.$f = v as _);
         res
     }};
+}
+macro_rules! rd_long {
+    ($r:expr, $p:expr, $f:ident) => {
+        rd_int!($r, $p, $f, EE_UNITS_UNIT_LOAD_READ_LONG)
+    };
 }
 macro_rules! rd_ulong {
-    ($r:expr, $p:expr, $f:ident) => {{
-        // SAFETY: the caller's pointer names a live record
-        let old = unsafe { std::ptr::read(addr_of!((*$p).$f)) } as i64;
-        let (res, v) = $r.read_i(EE_UNITS_UNIT_LOAD_READ_ULONG, old);
-        // SAFETY: as above
-        unsafe { std::ptr::write(addr_of_mut!((*$p).$f), v as _) };
-        res
-    }};
+    ($r:expr, $p:expr, $f:ident) => {
+        rd_int!($r, $p, $f, EE_UNITS_UNIT_LOAD_READ_ULONG)
+    };
 }
 macro_rules! rd_ushort {
-    ($r:expr, $p:expr, $f:ident) => {{
-        // SAFETY: the caller's pointer names a live record
-        let old = i64::from(unsafe { std::ptr::read(addr_of!((*$p).$f)) });
-        let (res, v) = $r.read_i(EE_UNITS_UNIT_LOAD_READ_USHORT, old);
-        // SAFETY: as above
-        unsafe { std::ptr::write(addr_of_mut!((*$p).$f), v as u16) };
-        res
-    }};
+    ($r:expr, $p:expr, $f:ident) => {
+        rd_int!($r, $p, $f, EE_UNITS_UNIT_LOAD_READ_USHORT)
+    };
 }
 macro_rules! rd_float {
     ($r:expr, $p:expr, $f:ident) => {{
-        // SAFETY: the caller's pointer names a live record
-        let old = unsafe { std::ptr::read(addr_of!((*$p).$f)) };
+        let old = $p.get_with(|rec| rec.$f);
         let (res, v) = $r.read_f(old);
-        // SAFETY: as above
-        unsafe { std::ptr::write(addr_of_mut!((*$p).$f), v) };
+        $p.set_with(|rec| rec.$f = v);
         res
     }};
 }
 macro_rules! rd_bool {
     ($r:expr, $p:expr, $f:ident) => {{
-        // SAFETY: the caller's pointer names a live record (its byte read, never a Rust bool of it)
-        let old = unsafe { crate::units::unit_fields::bool_byte(addr_of!((*$p).$f)) };
+        let old = u8::from($p.get_with(|rec| rec.$f));
         let (res, v) = $r.read_b(old);
-        // SAFETY: as above
-        unsafe { std::ptr::write(addr_of_mut!((*$p).$f), v != 0) };
+        $p.set_with(|rec| rec.$f = v != 0);
         res
     }};
 }
 /// Stores a value into a member (no read).
 macro_rules! put {
     ($p:expr, $f:ident, $v:expr) => {
-        // SAFETY: the caller's pointer names a live record
-        unsafe { std::ptr::write(addr_of_mut!((*$p).$f), $v) }
+        $p.set_with(|rec| rec.$f = $v)
     };
 }
-/// The original's `memcpy(&this->m, &theFraction, 4)`: the float's bits into the `long`'s first four bytes (its low
-/// half where `long` has 64 bits; `FinishLoad` reads the same four bytes back).
+/// The original's `memcpy(&this->m, &theFraction, 4)`: the float's bits into the `long`'s low 32 bits.
 macro_rules! put_bits {
     ($p:expr, $f:ident, $v:expr) => {
-        // SAFETY: the caller's pointer names a live record; a long has at least four bytes (little-endian)
-        unsafe { std::ptr::write_unaligned(addr_of_mut!((*$p).$f).cast::<u32>(), ($v as f32).to_bits()) }
+        $p.set_with(|rec| rec.$f = ($v as f32).to_bits() as i32)
     };
 }
 
@@ -229,10 +284,7 @@ macro_rules! chain {
 }
 
 /// `RTSUnit::Load`: the tile, the id, the flags (the editor selection cleared). The first read error.
-///
-/// # Safety
-/// `rts` points to a live record.
-pub unsafe fn rts_load<H: SaveHost>(host: &mut H, rts: *mut EeUnitsRtsUnitFields) -> i32 {
+pub fn rts_load<H: SaveHost, A: RecordAccess<EeUnitsRtsUnitFields>>(host: &mut H, mut rts: A) -> i32 {
     let mut rd = R { host, value: 0, fraction: 0.0, flag: 0, state: 0, minor: 0, running: false };
     let r = rd_long!(rd, rts, mTileX);
     if r != 0 {
@@ -260,16 +312,12 @@ pub unsafe fn rts_load<H: SaveHost>(host: &mut H, rts: *mut EeUnitsRtsUnitFields
 
 /// `EEUnit::Load`: the base unit, the resource type, the hit points' saved fraction (its bits held in `mHitPoints`
 /// until `FinishLoad`), the amount and an unused word. The first read error.
-///
-/// # Safety
-/// The pointers name the live records of one unit.
-pub unsafe fn unit_load<H: SaveHost>(
+pub fn unit_load<H: SaveHost, A: RecordAccess<EeUnitsRtsUnitFields>, U: RecordAccess<EeUnitsUnitFields>>(
     host: &mut H,
-    rts: *mut EeUnitsRtsUnitFields,
-    unit: *mut EeUnitsUnitFields,
+    rts: A,
+    mut unit: U,
 ) -> i32 {
-    // SAFETY: the caller's contract
-    let mut r = unsafe { rts_load(host, rts) };
+    let mut r = rts_load(host, rts);
     if r == 0 {
         let mut rd = R { host, value: 0, fraction: 0.0, flag: 0, state: 0, minor: 0, running: false };
         r = rd_ulong!(rd, unit, mResourceType);
@@ -290,12 +338,9 @@ pub unsafe fn unit_load<H: SaveHost>(
 
 /// `EEComplexUnit::Load` after `EEUnit::Load` (its result `base`): the sections, the members, the version-dependent
 /// tail and the port's live state, in the original's order with its labels. The read status.
-///
-/// # Safety
-/// `cx` points to the live record of the unit the host loads.
-pub unsafe fn complex_load_rest<H: SaveHost>(
+pub fn complex_load_rest<H: SaveHost, C: RecordAccess<EeUnitsComplexUnitFields>>(
     host: &mut H,
-    cx: *mut EeUnitsComplexUnitFields,
+    mut cx: C,
     inp: &EeUnitsUnitSaveIn,
     base: i32,
 ) -> i32 {
@@ -305,7 +350,7 @@ pub unsafe fn complex_load_rest<H: SaveHost>(
     let mut r = base;
     if r == 0 {
         // (a failed read goes on at LoadFlags, whose first read starts a new result)
-        load_to_flags(&mut rd, cx);
+        load_to_flags(&mut rd, &mut cx);
         // LoadFlags:
         r = chain!(
             rd_ulong!(rd, cx, mConversionStartTime),
@@ -403,7 +448,7 @@ pub unsafe fn complex_load_rest<H: SaveHost>(
         let (res, jumped) = crate::units::dop_load::held_units(rd.host, &mut rd.value);
         r = res;
         if !jumped {
-            r = load_to_late(&mut rd, cx);
+            r = load_to_late(&mut rd, &mut cx);
         }
         // LoadLateVersions:
         if minor >= 0xc9 && r == 0 {
@@ -460,7 +505,7 @@ pub unsafe fn complex_load_rest<H: SaveHost>(
 
 /// From the build queue to the times updated: the part a failed read leaves for `LoadFlags` (whose first read
 /// starts a new result).
-fn load_to_flags<H: SaveHost>(rd: &mut R<'_, H>, cx: *mut EeUnitsComplexUnitFields) -> i32 {
+fn load_to_flags<H: SaveHost, C: RecordAccess<EeUnitsComplexUnitFields>>(rd: &mut R<'_, H>, cx: &mut C) -> i32 {
     put!(cx, mInitialContactHeading, EE_UNITS_UNSET_HEADING);
     rd.set(EE_UNITS_UNIT_LOAD_SET_DEFAULT_BEHAVIOR, 0, 0.0);
     // each section's count read starts a new result: the build queue's, the citizen queue's and the cargo's errors
@@ -604,7 +649,7 @@ fn load_to_flags<H: SaveHost>(rd: &mut R<'_, H>, cx: *mut EeUnitsComplexUnitFiel
 
 /// From the growth to the last resource: the part after the held units (a failed read goes on at
 /// `LoadLateVersions`). The result.
-fn load_to_late<H: SaveHost>(rd: &mut R<'_, H>, cx: *mut EeUnitsComplexUnitFields) -> i32 {
+fn load_to_late<H: SaveHost, C: RecordAccess<EeUnitsComplexUnitFields>>(rd: &mut R<'_, H>, cx: &mut C) -> i32 {
     let mut r = chain!(
         rd_float!(rd, cx, mGrowth),
         rd_bool!(rd, cx, mB34F),
@@ -651,62 +696,34 @@ fn load_to_late<H: SaveHost>(rd: &mut R<'_, H>, cx: *mut EeUnitsComplexUnitField
     r
 }
 
-/// The C ABI: `RTSUnit::Load` (`unit`, `complex` null), `EEUnit::Load` (`complex` null) or `EEComplexUnit::Load` (all
-/// three) of one unit over the host callback.
-///
-/// # Safety
-/// The record pointers name the live records of the unit the callback loads (null where noted); `inp` is valid.
-pub unsafe fn ee_units_unit_load(
-    ctx: *mut c_void,
-    f: EeUnitsUnitSaveFn,
-    rts: *mut EeUnitsRtsUnitFields,
-    unit: *mut EeUnitsUnitFields,
-    complex: *mut EeUnitsComplexUnitFields,
-    inp: *const EeUnitsUnitSaveIn,
-) -> i32 {
-    let mut c_host =
-        crate::units::unit_save::CallbackHost { ctx, f, unit: crate::units::unit_save::complex_handle(rts, complex) };
+/// `RTSUnit::Load` (`depth == 0`), `EEUnit::Load` (`depth == 1`) or `EEComplexUnit::Load` (`depth >= 2`) of one unit
+/// in the `Units` arena over the host callback.
+pub fn ee_units_unit_load(f: EeUnitsUnitSaveFn<'_>, unit_handle: u64, depth: i32, inp: &EeUnitsUnitSaveIn) -> i32 {
+    let complex_h =
+        if crate::world::game_hooks::is_installed() && unit_handle != 0 && depth >= 2 { unit_handle } else { 0 };
+    let mut c_host = crate::units::unit_save::CallbackHost { f, unit: complex_h };
     // the C++ loops' parts in Rust over the callback's statements (dop_save.rs)
     let mut callback = crate::units::dop_save::DopSaveHost { inner: &mut c_host };
-    // the plain stores in place once the layout is registered (unit_save_views.rs); the unit's handle is its
-    // RTSUnit*, the record's address less the record's base
-    let unit_handle = match crate::world::layout::get() {
-        Some(_) if !rts.is_null() => (rts as usize as u64).wrapping_sub(crate::world::heads::RTS_UNIT_FIELDS as u64),
-        _ => 0,
-    };
-    if unit_handle == 0 {
-        // SAFETY: the caller's contract
-        return unsafe { load_with(&mut callback, rts, unit, complex, inp) };
+    // the plain stores in place once the layout is registered (unit_save_views.rs)
+    let view_unit = if crate::world::game_hooks::is_installed() { unit_handle } else { 0 };
+    if view_unit == 0 {
+        load_with(&mut callback, unit_handle, depth, inp)
+    } else {
+        let mut host = crate::units::unit_save_views::ViewLoadHost { inner: &mut callback, unit: view_unit };
+        load_with(&mut host, unit_handle, depth, inp)
     }
-    let mut host = crate::units::unit_save_views::ViewLoadHost { inner: &mut callback, unit: unit_handle };
-    // SAFETY: the caller's contract
-    unsafe { load_with(&mut host, rts, unit, complex, inp) }
 }
 
 /// [`ee_units_unit_load`] over a host.
-///
-/// # Safety
-/// As `ee_units_unit_load`.
-unsafe fn load_with<H: SaveHost>(
-    host: &mut H,
-    rts: *mut EeUnitsRtsUnitFields,
-    unit: *mut EeUnitsUnitFields,
-    complex: *mut EeUnitsComplexUnitFields,
-    inp: *const EeUnitsUnitSaveIn,
-) -> i32 {
-    // SAFETY: the caller's contract
-    let inp = unsafe { *inp };
-    if unit.is_null() {
-        // SAFETY: the caller's contract
-        return unsafe { rts_load(host, rts) };
+fn load_with<H: SaveHost>(host: &mut H, unit_handle: u64, depth: i32, inp: &EeUnitsUnitSaveIn) -> i32 {
+    if depth < 1 {
+        return rts_load(host, ArenaRts(unit_handle));
     }
-    // SAFETY: the caller's contract
-    let r = unsafe { unit_load(host, rts, unit) };
-    if complex.is_null() {
+    let r = unit_load(host, ArenaRts(unit_handle), ArenaUnit(unit_handle));
+    if depth < 2 {
         return r;
     }
-    // SAFETY: the caller's contract
-    unsafe { complex_load_rest(host, complex, &inp, r) }
+    complex_load_rest(host, ArenaComplex(unit_handle), inp, r)
 }
 
 /// The maxima `EEComplexUnit::FinishLoad` turns the saved fractions back into amounts with (the unit's stats' and
@@ -756,24 +773,6 @@ pub fn finish_hit_points(unit: &mut EeUnitsUnitFields, max_hit_points: i32) {
     let f = bits_of(unit.mHitPoints);
     let v = ee_base::math::um::lrintf(max_hit_points as f32 * f + 0.00001) as i32;
     unit.mHitPoints = if f != 0.0 && v == 0 { 1 } else { v };
-}
-
-/// `EEComplexUnit::FinishLoad`'s four fractions over the unit's record.
-///
-/// # Safety
-/// `cx` is the unit's live record; `input` readable.
-pub unsafe fn ee_units_unit_finish_fractions(cx: *mut EeUnitsComplexUnitFields, input: *const EeUnitsFinishLoadIn) {
-    // SAFETY: the caller's contract; no host call while the references live
-    unsafe { finish_fractions(&mut *cx, &*input) };
-}
-
-/// `EEUnit::FinishLoad`'s hit points over the unit's record.
-///
-/// # Safety
-/// `unit` is the unit's live record.
-pub unsafe fn ee_units_unit_finish_hit_points(unit: *mut EeUnitsUnitFields, max_hit_points: i32) {
-    // SAFETY: the caller's contract
-    unsafe { finish_hit_points(&mut *unit, max_hit_points) };
 }
 
 #[cfg(test)]

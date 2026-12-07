@@ -241,7 +241,14 @@ fn lobby_host_message(buf: *mut c_void, bytes: isize, len: isize) -> (*mut c_voi
 ///
 /// # Safety
 /// Arguments match `EeWonEeGameOp`'s FFI contract.
-pub fn game_ee_game_host(_obj: *mut c_void, op: EeWonEeGameOp, a: isize, b: isize, _c: isize, _d: isize) -> isize {
+pub(crate) fn game_ee_game_host(
+    _obj: *mut c_void,
+    op: EeWonEeGameOp,
+    a: isize,
+    b: isize,
+    _c: isize,
+    _d: isize,
+) -> isize {
     use EeWonEeGameOp as Op;
     match op {
         Op::ReadByte => modelbuf::read_le(a, 1).map_or(isize::MIN, |v| (v as u8) as isize),
@@ -273,7 +280,7 @@ pub fn game_ee_game_host(_obj: *mut c_void, op: EeWonEeGameOp, a: isize, b: isiz
 ///
 /// # Safety
 /// Arguments match `EeWonLogicOp`'s FFI contract.
-pub fn game_ping_host(_obj: *mut c_void, op: EeWonLogicOp, a: isize, b: isize, c: isize, d: isize) -> isize {
+pub(crate) fn game_ping_host(_obj: *mut c_void, op: EeWonLogicOp, a: isize, b: isize, c: isize, d: isize) -> isize {
     use EeWonLogicOp as O;
     match op {
         O::ReplyNew => modelbuf::game_writer_new_cfg(3, true),
@@ -499,7 +506,7 @@ pub(crate) fn game_init_host(obj: *mut c_void, op: EeWonLogicOp, a: isize, b: is
 ///
 /// # Safety
 /// Arguments match `EeWonLogicOp`'s FFI contract.
-pub fn game_account_host(_obj: *mut c_void, op: EeWonLogicOp, a: isize, b: isize, c: isize, _d: isize) -> isize {
+pub(crate) fn game_account_host(_obj: *mut c_void, op: EeWonLogicOp, a: isize, b: isize, c: isize, _d: isize) -> isize {
     use EeWonLogicOp as O;
     match op {
         O::BroadcastLobby => {
@@ -673,7 +680,7 @@ pub fn game_account_host(_obj: *mut c_void, op: EeWonLogicOp, a: isize, b: isize
 ///
 /// # Safety
 /// Arguments match `EeWonRouteLogicOp`'s FFI contract.
-pub fn game_routing_host(
+pub(crate) fn game_routing_host(
     obj: *mut c_void,
     op: EeWonRouteLogicOp,
     a: isize,

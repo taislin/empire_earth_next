@@ -7,7 +7,6 @@ use std::mem::{offset_of, size_of};
 pub const PLAT_MAX_PATH: usize = 260;
 
 /// `PlatFileResult`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlatFileResult {
     Ok = 0,
@@ -33,7 +32,6 @@ pub const PLAT_SEEK_CURRENT: i32 = 1;
 pub const PLAT_SEEK_END: i32 = 2;
 
 /// `PlatFindData`.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct PlatFindData {
     pub mName: [u8; PLAT_MAX_PATH],
@@ -143,7 +141,6 @@ const _: () = assert!(offset_of!(PlatSockAddrIn, mPort) == 2);
 const _: () = assert!(offset_of!(PlatSockAddrIn, mAddress) == 4);
 
 /// `PlatNetAdapter`.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct PlatNetAdapter {
     pub mDescription: [u8; 132],

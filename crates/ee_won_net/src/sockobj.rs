@@ -25,12 +25,12 @@ use crate::platlock::PlatLock;
 use crate::socket::{self, Socket, KIND_STREAM};
 use crate::status::*;
 
-/// A C++ call on a socket (`AsyncSocket*`).
-pub type EeWonAsyncSocketFn = Option<unsafe extern "C" fn(socket: *mut c_void)>;
+/// A call on a socket (`AsyncSocket*`).
+pub type EeWonAsyncSocketFn = Option<unsafe fn(socket: *mut c_void)>;
 /// A transform's `Send` / `Recv` on a message (`MsgTransform*`, `ByteBufferPtr*`): its status.
-pub type EeWonTransformFn = Option<unsafe extern "C" fn(transform: *mut c_void, message: *mut c_void) -> i32>;
+pub type EeWonTransformFn = Option<unsafe fn(transform: *mut c_void, message: *mut c_void) -> i32>;
 
-/// What the socket object calls back in the C++. One static table serves every socket.
+/// What the socket object calls back in the host. One static table serves every socket.
 #[derive(Clone, Copy)]
 pub struct EeWonAsyncSocketHooks {
     /// the virtual `OpenHook`, `CloseHook`, `KillHook`
@@ -41,7 +41,7 @@ pub struct EeWonAsyncSocketHooks {
     pub transform_send: EeWonTransformFn,
     pub transform_recv: EeWonTransformFn,
     /// `delete transform`
-    pub transform_free: Option<unsafe extern "C" fn(transform: *mut c_void)>,
+    pub transform_free: Option<unsafe fn(transform: *mut c_void)>,
 }
 
 /// `AsyncSocket`'s state and steps.

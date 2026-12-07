@@ -319,7 +319,6 @@ const fn body_table() -> [[u8; 256]; EE_UNITS_BODY_COUNT] {
 }
 
 /// The body each virtual runs by `EEUnitClass::mCategory` (below 256), read by `EE_CLASS_BODY` (ee/EEUnitKind.h).
-#[no_mangle]
 pub static EE_UNIT_CLASS_BODIES: [[u8; 256]; EE_UNITS_BODY_COUNT] = body_table();
 
 #[cfg(test)]

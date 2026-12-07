@@ -72,18 +72,18 @@ impl SeuHost for Selection {
 }
 
 /// `EESEAMouseClick::Virtual4`: the click's message (an `EEMessage*`, not NULL) applied and released.
-pub extern "C" fn ee_screens_seu_click(message: *mut c_void) {
+pub fn ee_screens_seu_click(message: *mut c_void) {
     apply_click(&mut Selection, message as usize);
 }
 
 /// `EESEAMouseClick::Execute`: the click at the mouse made into the action's message and the action (`action`, an
 /// `EEAction*`: the `EEAMouseClick`) posted; nothing while rotating.
-pub extern "C" fn ee_screens_seu_click_execute(action: *mut c_void, rotating: u8) {
+pub fn ee_screens_seu_click_execute(action: *mut c_void, rotating: u8) {
     click_execute(&mut Selection, action as usize, rotating != 0);
 }
 
 /// `EESEALasso::Virtual4`: the lasso's message (an `EEMSelectUnits*`) applied over its rectangle and released.
-pub extern "C" fn ee_screens_seu_lasso_message(message: *mut c_void) {
+pub fn ee_screens_seu_lasso_message(message: *mut c_void) {
     if message.is_null() {
         return;
     }
@@ -93,7 +93,7 @@ pub extern "C" fn ee_screens_seu_lasso_message(message: *mut c_void) {
 
 /// `EESEALasso::SelectInRectangle`: the selected units in the rectangle (a `GERectangle*`) deselected, the action
 /// (`action`, an `EEAction*`) posted.
-pub extern "C" fn ee_screens_seu_lasso_in_rectangle(action: *mut c_void, rectangle: *const c_void) {
+pub fn ee_screens_seu_lasso_in_rectangle(action: *mut c_void, rectangle: *const c_void) {
     lasso_in_rectangle(&mut Selection, action as usize, rectangle as usize);
 }
 

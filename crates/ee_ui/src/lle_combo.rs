@@ -56,7 +56,7 @@ fn query<C: Cpp + ?Sized>(c: &mut C, h: &HostArgs, combo: usize, q: u32, arg: is
             let list = c.combo_part(combo, PART_LIST);
             let mut selection: u32 = 0;
             let result = c.list_selection(list, ULongOut::of(&mut selection));
-            h.set_f_bits(0, selection as u32);
+            h.set_f_bits(0, selection);
             result as isize
         }
         q if q == Query::MouseLocation as u32 => {
@@ -140,7 +140,7 @@ fn act<C: Cpp + ?Sized>(c: &mut C, h: &HostArgs, combo: usize) -> Option<isize> 
 /// # Safety
 /// The C++ class's host contract: `obj` its live object, `f` the live floats its op reads and writes.
 #[cfg(not(test))]
-pub unsafe fn ee_ui_combo_host(
+pub(crate) unsafe fn ee_ui_combo_host(
     obj: *mut core::ffi::c_void,
     op: crate::obj::EeUiOp,
     a: isize,
@@ -212,7 +212,7 @@ pub(crate) fn construct<C: Cpp + ?Sized>(
     c.bitmap_dereference(pressed);
     let own = rect_of(c, combo);
     let drop_width = c.control_width(drop);
-    let t = ee_ui_combo_text_rect(own, args.rect, drop_width as u32);
+    let t = ee_ui_combo_text_rect(own, args.rect, drop_width);
     let (mut label, mut edit) = (0usize, 0usize);
     let text_box = if args.text_box_type == 1 {
         label = c.combo_new_label(combo, args.font, t.left, t.top, t.right, t.bottom, args.border);

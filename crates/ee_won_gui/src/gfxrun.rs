@@ -95,7 +95,7 @@ struct MadeScheme {
 const _: () = assert!(std::mem::offset_of!(MadeScheme, colors) == crate::records::EE_WON_SCHEME_COLORS_AT);
 
 /// `new ColorScheme`: its 17 colours zero, no reference yet.
-pub fn ee_won_scheme_new() -> *mut c_void {
+pub(crate) fn ee_won_scheme_new() -> *mut c_void {
     let s = MadeScheme { vtable: std::ptr::null(), refs: 0, kind: EE_WON_RC_SCHEME, colors: [0; 17] };
     Box::into_raw(Box::new(s)) as *mut c_void
 }
@@ -477,7 +477,7 @@ unsafe fn one(g: *mut EeWonGraphics, o: &EeWonDrawOp, s: &EeWonDrawSlots) {
 /// # Safety
 /// `g` is a live C++ Graphics; `ops` holds `n` operations; `slots` is NULL or live, its objects live for the kinds
 /// that name them.
-pub unsafe fn ee_won_graphics_draw(
+pub(crate) unsafe fn ee_won_graphics_draw(
     g: *mut EeWonGraphics,
     ops: *const EeWonDrawOp,
     n: usize,

@@ -48,7 +48,7 @@ pub unsafe fn ee_screens_dialog_show(
                 &[],
                 7,
                 1,
-                u32::MAX as u32,
+                u32::MAX,
                 true,
             )
         };

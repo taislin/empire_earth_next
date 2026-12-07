@@ -5,7 +5,6 @@
 #![allow(non_snake_case)]
 
 /// `EEVoting`'s members (the class's base; zero when made).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAppVoting {
     /// the proposed edict (0: none)
@@ -26,15 +25,6 @@ pub fn propose(v: &mut EeAppVoting, edict: u16, arg: i32) -> i32 {
     v.mB08 = false;
     v.mB0A = false;
     0
-}
-
-/// `EEVoting::Propose`
-///
-/// # Safety
-/// `v` is the world's live vote.
-pub unsafe fn ee_app_voting_propose(v: *mut EeAppVoting, edict: u16, arg: i32) -> i32 {
-    // SAFETY: the caller's contract
-    propose(unsafe { &mut *v }, edict, arg)
 }
 
 #[cfg(test)]

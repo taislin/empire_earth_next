@@ -415,27 +415,27 @@ impl Replay {
                     let d = Self::description(&after);
                     let cname = crate::ge::manobj::c_string(&name);
                     if t[1] == b"load" {
-                        tok(EeGeTextureManager::load(p, cname.as_ptr().cast(), &d))
+                        tok((*p).load(cname.as_ptr().cast(), &d))
                     } else {
-                        EeGeTextureManager::reload(p, cname.as_ptr().cast(), &d).to_string().into_bytes()
+                        (*p).reload(cname.as_ptr().cast(), &d).to_string().into_bytes()
                     }
                 }
-                b"make" => tok(EeGeTextureManager::make(p, id(t[2]))),
-                b"promote" => EeGeTextureManager::promote(p, id(t[2])).to_string().into_bytes(),
-                b"refresh_all" => EeGeTextureManager::refresh_all(p).to_string().into_bytes(),
-                b"remove" => EeGeTextureManager::remove(p, id(t[2])).to_string().into_bytes(),
-                b"remove_all" => EeGeTextureManager::remove_all(p).to_string().into_bytes(),
+                b"make" => tok((*p).make(id(t[2]))),
+                b"promote" => (*p).promote(id(t[2])).to_string().into_bytes(),
+                b"refresh_all" => (*p).refresh_all().to_string().into_bytes(),
+                b"remove" => (*p).remove(id(t[2])).to_string().into_bytes(),
+                b"remove_all" => (*p).remove_all().to_string().into_bytes(),
                 b"set_path" => {
-                    EeGeTextureManager::set_path(p, id(t[2]));
+                    (*p).set_path(id(t[2]));
                     Vec::new()
                 }
                 b"update_mip" => {
-                    EeGeTextureManager::update_mip_filter(p, unum(t[2]) as u32);
+                    (*p).update_mip_filter(unum(t[2]) as u32);
                     Vec::new()
                 }
                 b"dump" => {
                     self.last_dump = id(t[2]);
-                    EeGeTextureManager::dump(p, id(t[2]));
+                    (*p).dump(id(t[2]));
                     Vec::new()
                 }
                 b"footprint" => ee_ge_texman_footprint(p).to_string().into_bytes(),

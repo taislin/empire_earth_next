@@ -301,7 +301,7 @@ pub(crate) unsafe fn image_of<'a>(h: isize) -> Option<&'a EeWonImage> {
 }
 
 /// `PlatGUIPixels(logical, scale)`.
-pub fn plat_pixels(logical: i32, scale: f32) -> i32 {
+pub(crate) fn plat_pixels(logical: i32, scale: f32) -> i32 {
     if scale == 1.0 {
         logical
     } else {
@@ -1339,7 +1339,7 @@ fn obj<'a>(o: *const EeWonImage) -> &'a EeWonImage {
 }
 
 /// The handle `me` now owns the image.
-pub fn ee_won_image_bind(o: *const EeWonImage, me: isize) {
+pub(crate) fn ee_won_image_bind(o: *const EeWonImage, me: isize) {
     obj(o).me.set(me);
 }
 
@@ -1347,29 +1347,36 @@ pub fn ee_won_image_bind(o: *const EeWonImage, me: isize) {
 ///
 /// # Safety
 /// `o` came from a maker here, freed once.
-pub unsafe fn ee_won_image_free(o: *mut EeWonImage) {
+pub(crate) unsafe fn ee_won_image_free(o: *mut EeWonImage) {
     if !o.is_null() {
         // SAFETY: the contract
         drop(unsafe { Box::from_raw(o) });
     }
 }
 
-pub fn ee_won_image_new_raw32(host: EeWonImageHostFn, w: i32, h: i32) -> *mut EeWonImage {
+#[cfg(test)]
+pub(crate) fn ee_won_image_new_raw32(host: EeWonImageHostFn, w: i32, h: i32) -> *mut EeWonImage {
     Box::into_raw(EeWonImage::new_raw32(host, w, h))
 }
 
 /// `new RawImage8(w, h, NULL)`.
-pub fn ee_won_image_new_raw8(host: EeWonImageHostFn, w: i32, h: i32) -> *mut EeWonImage {
+pub(crate) fn ee_won_image_new_raw8(host: EeWonImageHostFn, w: i32, h: i32) -> *mut EeWonImage {
     Box::into_raw(EeWonImage::new_raw8(host, w, h, None))
 }
 
-pub fn ee_won_image_new_ms(host: EeWonImageHostFn, image_type: u8, flags: u8, w: i32, h: i32) -> *mut EeWonImage {
+pub(crate) fn ee_won_image_new_ms(
+    host: EeWonImageHostFn,
+    image_type: u8,
+    flags: u8,
+    w: i32,
+    h: i32,
+) -> *mut EeWonImage {
     Box::into_raw(EeWonImage::new_ms(host, image_type, flags, w, h))
 }
 
 /// # Safety
 /// `path` holds `len` bytes.
-pub unsafe fn ee_won_image_new_delay(
+pub(crate) unsafe fn ee_won_image_new_delay(
     host: EeWonImageHostFn,
     path: *const u8,
     len: usize,
@@ -1382,7 +1389,7 @@ pub unsafe fn ee_won_image_new_delay(
 }
 
 /// `new StretchImage((RawImage*)raw, left, top, right, bottom)`.
-pub fn ee_won_image_new_stretch(
+pub(crate) fn ee_won_image_new_stretch(
     host: EeWonImageHostFn,
     raw: isize,
     left: i32,
@@ -1393,12 +1400,16 @@ pub fn ee_won_image_new_stretch(
     Box::into_raw(EeWonImage::new_stretch(host, raw, EeWonStretchImg::new(left, top, right, bottom)))
 }
 
-pub fn ee_won_image_new_stretch_center(host: EeWonImageHostFn, stretch: isize, center: isize) -> *mut EeWonImage {
+pub(crate) fn ee_won_image_new_stretch_center(
+    host: EeWonImageHostFn,
+    stretch: isize,
+    center: isize,
+) -> *mut EeWonImage {
     Box::into_raw(EeWonImage::new_stretch_center(host, stretch, center))
 }
 
 /// `new PlatNativeImage(context, w, h, scale)` (the context is not kept, as the original's was replaced).
-pub fn ee_won_image_new_native(host: EeWonImageHostFn, w: i32, h: i32, scale: f32) -> *mut EeWonImage {
+pub(crate) fn ee_won_image_new_native(host: EeWonImageHostFn, w: i32, h: i32, scale: f32) -> *mut EeWonImage {
     Box::into_raw(EeWonImage::new_native(host, w, h, scale))
 }
 
@@ -1473,18 +1484,25 @@ pub unsafe fn ee_won_image_get(o: *const EeWonImage, f: EeWonImageField) -> isiz
 }
 
 /// The image's kind (the original's class).
-pub fn ee_won_image_kind(o: *const EeWonImage) -> EeWonImageKind {
+pub(crate) fn ee_won_image_kind(o: *const EeWonImage) -> EeWonImageKind {
     obj(o).kind_id()
 }
 
 /// `Draw((DisplayContext*)ctx, x, y, left, top, width, height)`.
 #[allow(clippy::too_many_arguments)]
-pub fn ee_won_image_draw(o: *const EeWonImage, ctx: isize, x: i32, y: i32, left: i32, top: i32, w: i32, h: i32) {
+pub(crate) fn ee_won_image_draw(o: *const EeWonImage, ctx: isize, x: i32, y: i32, left: i32, top: i32, w: i32, h: i32) {
     obj(o).draw(ctx, x, y, left, top, w, h);
 }
 
 /// A call (`EeWonImageCall`); an image comes back as a handle with one reference.
-pub fn ee_won_image_call(o: *const EeWonImage, call: EeWonImageCall, a: isize, b: isize, c: isize, d: isize) -> isize {
+pub(crate) fn ee_won_image_call(
+    o: *const EeWonImage,
+    call: EeWonImageCall,
+    a: isize,
+    b: isize,
+    c: isize,
+    d: isize,
+) -> isize {
     let i = obj(o);
     let host = i.host;
     use EeWonImageCall as C;

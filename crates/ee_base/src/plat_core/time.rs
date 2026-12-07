@@ -11,8 +11,7 @@
 use crate::plat_core::sim_clock;
 use std::ffi::{c_int, c_void};
 
-/// `PlatDateTime`: the header's layout.
-#[repr(C)]
+/// `PlatDateTime`: local date and time fields.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct PlatDateTime {
     pub year: u16,
@@ -25,12 +24,10 @@ pub struct PlatDateTime {
     pub milliseconds: u16,
 }
 
-const _: () = assert!(std::mem::size_of::<PlatDateTime>() == 16);
-
 /// `PlatEvent`: opaque here.
 pub type PlatEvent = c_void;
 /// `PlatTimerCallback`: NULL is rejected by `PlatTimerStartCallback` on POSIX and never called.
-pub type PlatTimerCallback = Option<unsafe extern "C" fn(*mut c_void)>;
+pub type PlatTimerCallback = Option<unsafe fn(*mut c_void)>;
 
 /// FILETIME units (100 ns since 1601-01-01) of a Unix time.
 #[cfg(any(unix, test))]
@@ -134,12 +131,6 @@ mod imp {
         }
     }
 
-    /// Arms `timer` to fire once, `nanoseconds` from now (100 ns units, rounded up).
-    unsafe fn arm(timer: HANDLE, nanoseconds: u64) {
-        let due = -(nanoseconds.div_ceil(100).max(1) as i64);
-        SetWaitableTimer(timer, &due, 0, None, null(), 0);
-    }
-
     pub fn sleep_nanoseconds(nanoseconds: u64) {
         TIMER.with(|timer| {
             // SAFETY: the thread's own timer, or a plain Sleep when there is none.
@@ -148,15 +139,18 @@ mod imp {
                     Sleep(nanoseconds.div_ceil(1_000_000) as u32);
                     return;
                 }
-                arm(timer.0, nanoseconds);
+                let due = -(nanoseconds.div_ceil(100).max(1) as i64);
+                SetWaitableTimer(timer.0, &due, 0, None, null(), 0);
                 WaitForSingleObject(timer.0, INFINITE);
             }
         })
     }
 
-    /// WaitForMultipleObjects (any one) on `handles` for `nanoseconds` of real time -> its result, WAIT_TIMEOUT when
-    /// the time ran out. None when it cannot (too many handles, no timer): the caller then waits as without a factor.
-    pub unsafe fn wait_nanoseconds(handles: &[HANDLE], nanoseconds: u64) -> Option<u32> {
+    /// A wait of the platform layer (ee_plat_sys: PlatEventWait, PlatEventWaitAny, PlatThreadWait) under the harness
+    /// clock: WaitForMultipleObjects (any) on `handles` with the timeout scaled -> its Win32 result. None when no factor
+    /// is set or the timeout is 0 or INFINITE: the caller then makes its own Win32 wait, exactly as without the harness.
+    pub unsafe fn sim_wait(handles: &[*mut c_void], timeout_ms: u32) -> Option<u32> {
+        let nanoseconds = crate::plat_core::sim_clock::real_timeout_nanoseconds(timeout_ms)?;
         if handles.is_empty() || handles.len() >= MAXIMUM_WAIT_OBJECTS {
             return None;
         }
@@ -167,8 +161,9 @@ mod imp {
             let mut set = [null_mut(); MAXIMUM_WAIT_OBJECTS];
             set[..handles.len()].copy_from_slice(handles);
             set[handles.len()] = timer.0;
-            arm(timer.0, nanoseconds);
+            let due = -(nanoseconds.div_ceil(100).max(1) as i64);
             let count = handles.len() as u32;
+            SetWaitableTimer(timer.0, &due, 0, None, null(), 0);
             let result = WaitForMultipleObjects(count + 1, set.as_ptr(), 0, INFINITE);
             if result == WAIT_OBJECT_0 + count {
                 return Some(WAIT_TIMEOUT);
@@ -190,16 +185,18 @@ mod imp {
 
     pub const SCALED_FIRST: u32 = 0x7e00_0001;
 
-    struct StopEvent(HANDLE);
+    struct StopEvent(usize);
 
-    // SAFETY: an event handle, usable from any thread.
-    unsafe impl Send for StopEvent {}
-    unsafe impl Sync for StopEvent {}
+    impl StopEvent {
+        fn handle(&self) -> HANDLE {
+            std::ptr::with_exposed_provenance_mut(self.0)
+        }
+    }
 
     impl Drop for StopEvent {
         fn drop(&mut self) {
             // SAFETY: the event this owns.
-            unsafe { CloseHandle(self.0) };
+            unsafe { CloseHandle(self.handle()) };
         }
     }
 
@@ -217,12 +214,9 @@ mod imp {
 
     #[derive(Clone, Copy)]
     enum Fire {
-        Callback(PlatTimerCallback, *mut c_void),
-        Event(*mut PlatEvent),
+        Callback(PlatTimerCallback, usize),
+        Event(usize),
     }
-
-    // SAFETY: as `Entry`: the pointers are only handed back to the callback, or to SetEvent.
-    unsafe impl Send for Fire {}
 
     fn scaled_start(period_ns: u64, periodic: bool, fire: Fire) -> u32 {
         // SAFETY: an unnamed manual-reset event; a NULL result is checked.
@@ -230,7 +224,7 @@ mod imp {
         if stop.is_null() {
             return 0;
         }
-        let stop = std::sync::Arc::new(StopEvent(stop));
+        let stop = std::sync::Arc::new(StopEvent(stop.expose_provenance()));
         let id = NEXT_SCALED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // the table is locked across the spawn, so a one-shot timer that fires at once finds its entry to remove
         let mut table = scaled_table();
@@ -249,27 +243,29 @@ mod imp {
         // SAFETY: the current thread's pseudo handle.
         unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) }; // as winmm's timer thread
         let mut deadline = real_nanoseconds_now() + period_ns;
+        let stop_handle = stop.handle();
         TIMER.with(|timer| loop {
             let now = real_nanoseconds_now();
             // SAFETY: the stop event lives while this thread holds it; the timer is this thread's.
             unsafe {
                 if deadline > now && !timer.0.is_null() {
-                    arm(timer.0, deadline - now);
-                    let set = [stop.0, timer.0];
+                    let due = -((deadline - now).div_ceil(100).max(1) as i64);
+                    SetWaitableTimer(timer.0, &due, 0, None, null(), 0);
+                    let set = [stop_handle, timer.0];
                     if WaitForMultipleObjects(2, set.as_ptr(), 0, INFINITE) != WAIT_OBJECT_0 + 1 {
                         return;
                     }
                 } else if deadline > now {
                     Sleep((deadline - now).div_ceil(1_000_000) as u32);
                 }
-                if WaitForSingleObject(stop.0, 0) == WAIT_OBJECT_0 {
+                if WaitForSingleObject(stop_handle, 0) == WAIT_OBJECT_0 {
                     return;
                 }
                 match fire {
-                    Fire::Callback(Some(callback), user) => callback(user),
+                    Fire::Callback(Some(callback), user) => callback(std::ptr::with_exposed_provenance_mut(user)),
                     Fire::Callback(None, _) => {}
                     Fire::Event(event) => {
-                        SetEvent(event as HANDLE);
+                        SetEvent(std::ptr::with_exposed_provenance_mut(event));
                     }
                 }
             }
@@ -290,7 +286,7 @@ mod imp {
             return 0;
         };
         // SAFETY: the event lives while `entry` holds it.
-        unsafe { SetEvent(entry.stop.0) };
+        unsafe { SetEvent(entry.stop.handle()) };
         if let Some(thread) = entry.thread.take() {
             if thread.thread().id() != std::thread::current().id() {
                 let _ = thread.join(); // a callback that stops its own timer cannot wait for itself
@@ -309,11 +305,14 @@ mod imp {
         unsafe { timeEndPeriod(milliseconds) };
     }
 
-    pub unsafe fn get_local_time(out: *mut PlatDateTime) {
+    pub fn get_local_time() -> PlatDateTime {
         let mut time = MaybeUninit::<SYSTEMTIME>::uninit();
-        GetLocalTime(time.as_mut_ptr());
-        let time = time.assume_init();
-        *out = PlatDateTime {
+        // SAFETY: `time` is written by `GetLocalTime`.
+        let time = unsafe {
+            GetLocalTime(time.as_mut_ptr());
+            time.assume_init()
+        };
+        PlatDateTime {
             year: time.wYear,
             month: time.wMonth,
             day_of_week: time.wDayOfWeek,
@@ -322,7 +321,7 @@ mod imp {
             minute: time.wMinute,
             second: time.wSecond,
             milliseconds: time.wMilliseconds,
-        };
+        }
     }
 
     pub fn wall_clock_100ns() -> u64 {
@@ -346,12 +345,9 @@ mod imp {
     #[derive(Clone, Copy)]
     struct Entry {
         callback: PlatTimerCallback,
-        user: *mut c_void,
+        user: usize,
         periodic: bool,
     }
-
-    // SAFETY: `user` is only handed back to the callback that came with it, as the C++ table did.
-    unsafe impl Send for Entry {}
 
     static TIMERS: Mutex<BTreeMap<u32, Entry>> = Mutex::new(BTreeMap::new());
 
@@ -371,11 +367,11 @@ mod imp {
             entry
         };
         if let Some(callback) = entry.callback {
-            callback(entry.user);
+            callback(std::ptr::with_exposed_provenance_mut(entry.user));
         }
     }
 
-    pub unsafe fn start_callback(
+    pub unsafe fn PlatTimerStartCallback(
         interval_ms: u32,
         periodic: c_int,
         callback: PlatTimerCallback,
@@ -383,22 +379,22 @@ mod imp {
     ) -> u32 {
         if let Some(scale) = crate::plat_core::sim_clock::scale() {
             let period = scale.real_nanoseconds(interval_ms.max(1));
-            return scaled_start(period, periodic != 0, Fire::Callback(callback, user));
+            return scaled_start(period, periodic != 0, Fire::Callback(callback, user.expose_provenance()));
         }
         // the lock is held across timeSetEvent, so a timer that fires at once waits until its entry exists
         let mut table = table();
         let flags = TIME_CALLBACK_FUNCTION | if periodic != 0 { TIME_PERIODIC } else { TIME_ONESHOT };
         let id = timeSetEvent(interval_ms, 0, Some(thunk), 0, flags);
         if id != 0 {
-            table.insert(id, Entry { callback, user, periodic: periodic != 0 });
+            table.insert(id, Entry { callback, user: user.expose_provenance(), periodic: periodic != 0 });
         }
         id
     }
 
-    pub unsafe fn start_event(interval_ms: u32, periodic: c_int, event: *mut PlatEvent) -> u32 {
+    pub unsafe fn PlatTimerStartEvent(interval_ms: u32, periodic: c_int, event: *mut PlatEvent) -> u32 {
         if let Some(scale) = crate::plat_core::sim_clock::scale() {
             let period = scale.real_nanoseconds(interval_ms.max(1));
-            return scaled_start(period, periodic != 0, Fire::Event(event));
+            return scaled_start(period, periodic != 0, Fire::Event(event.expose_provenance()));
         }
         let flags = TIME_CALLBACK_EVENT_SET | if periodic != 0 { TIME_PERIODIC } else { TIME_ONESHOT };
         // TIME_CALLBACK_EVENT_SET: the "callback" is the event handle
@@ -423,14 +419,13 @@ mod imp {
 mod imp {
     use super::*;
     use std::collections::BTreeMap;
-    use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
-    use std::time::Duration;
+    use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    static ORIGIN: OnceLock<Instant> = OnceLock::new();
 
     fn monotonic_nanoseconds() -> u64 {
-        let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-        // SAFETY: `now` is writable.
-        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
-        now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
+        ORIGIN.get_or_init(Instant::now).elapsed().as_nanos() as u64
     }
 
     pub fn milliseconds() -> u32 {
@@ -450,44 +445,32 @@ mod imp {
     }
 
     pub fn sleep(milliseconds: u32) {
-        // SAFETY: no pointers (sched_yield) or both valid (nanosleep).
-        unsafe {
-            if milliseconds == 0 {
-                libc::sched_yield();
-                return;
-            }
-            let mut left = libc::timespec {
-                tv_sec: (milliseconds / 1000) as _,
-                tv_nsec: ((milliseconds % 1000) * 1_000_000) as _,
-            };
-            while libc::nanosleep(&left, &mut left) != 0
-                && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR)
-            {}
+        if milliseconds == 0 {
+            std::thread::yield_now();
+            return;
         }
+        std::thread::sleep(Duration::from_millis(u64::from(milliseconds)));
     }
 
     pub fn sleep_nanoseconds(nanoseconds: u64) {
-        let mut left =
-            libc::timespec { tv_sec: (nanoseconds / 1_000_000_000) as _, tv_nsec: (nanoseconds % 1_000_000_000) as _ };
-        // SAFETY: both valid.
-        unsafe {
-            while libc::nanosleep(&left, &mut left) != 0
-                && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR)
-            {}
-        }
+        std::thread::sleep(Duration::from_nanos(nanoseconds));
     }
 
     pub fn begin_period(_milliseconds: u32) {} // the POSIX clocks and sleeps have no system-wide resolution setting
 
     pub fn end_period(_milliseconds: u32) {}
 
-    pub unsafe fn get_local_time(out: *mut PlatDateTime) {
+    pub fn get_local_time() -> PlatDateTime {
         let mut now = libc::timeval { tv_sec: 0, tv_usec: 0 };
-        libc::gettimeofday(&mut now, std::ptr::null_mut());
-        let seconds = now.tv_sec;
-        let mut local: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&seconds, &mut local);
-        *out = PlatDateTime {
+        // SAFETY: `now` and `local` are stack-allocated and writable.
+        let local = unsafe {
+            libc::gettimeofday(&mut now, std::ptr::null_mut());
+            let seconds = now.tv_sec;
+            let mut local: libc::tm = std::mem::zeroed();
+            libc::localtime_r(&seconds, &mut local);
+            local
+        };
+        PlatDateTime {
             year: (local.tm_year + 1900) as u16,
             month: (local.tm_mon + 1) as u16,
             day_of_week: local.tm_wday as u16,
@@ -496,14 +479,13 @@ mod imp {
             minute: local.tm_min as u16,
             second: local.tm_sec.min(59) as u16, // no leap second
             milliseconds: (now.tv_usec / 1000) as u16,
-        };
+        }
     }
 
     pub fn wall_clock_100ns() -> u64 {
-        let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-        // SAFETY: `now` is writable.
-        unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut now) };
-        filetime_of_unix(now.tv_sec as u64, now.tv_nsec as u64)
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| filetime_of_unix(d.as_secs(), u64::from(d.subsec_nanos())))
     }
 
     // ---- system timers: one thread, started on first use, keeps the timers and calls each on itself, as the Win32
@@ -515,12 +497,9 @@ mod imp {
         interval: u64, // ns
         periodic: bool,
         callback: PlatTimerCallback, // or
-        user: *mut c_void,
-        event: *mut PlatEvent,
+        user: usize,
+        event: usize,
     }
-
-    // SAFETY: the pointers are only handed back to the callback or to PlatEventSet, as the C++ table did.
-    unsafe impl Send for Timer {}
 
     struct Timers {
         table: BTreeMap<u32, Timer>,
@@ -559,9 +538,9 @@ mod imp {
             // SAFETY: as the C++: a callback given to PlatTimerStartCallback with its user pointer, or a live event.
             unsafe {
                 match timer.callback {
-                    Some(callback) => callback(timer.user),
+                    Some(callback) => callback(std::ptr::with_exposed_provenance_mut(timer.user)),
                     None => {
-                        crate::plat_sys::thread::imp::PlatEventSet(timer.event.cast());
+                        crate::plat_sys::thread::imp::PlatEventSet(std::ptr::with_exposed_provenance_mut(timer.event));
                     }
                 }
             }
@@ -590,12 +569,7 @@ mod imp {
         crate::plat_core::sim_clock::real_timeout_nanoseconds(interval_ms).unwrap_or(u64::from(interval_ms) * 1_000_000)
     }
 
-    pub unsafe fn start_callback(
-        interval_ms: u32,
-        periodic: c_int,
-        callback: PlatTimerCallback,
-        user: *mut c_void,
-    ) -> u32 {
+    pub fn start_callback(interval_ms: u32, periodic: c_int, callback: PlatTimerCallback, user: *mut c_void) -> u32 {
         if callback.is_none() {
             return 0;
         }
@@ -605,12 +579,12 @@ mod imp {
             interval,
             periodic: periodic != 0,
             callback,
-            user,
-            event: std::ptr::null_mut(),
+            user: user.expose_provenance(),
+            event: 0,
         })
     }
 
-    pub unsafe fn start_event(interval_ms: u32, periodic: c_int, event: *mut PlatEvent) -> u32 {
+    pub fn start_event(interval_ms: u32, periodic: c_int, event: *mut PlatEvent) -> u32 {
         if event.is_null() {
             return 0;
         }
@@ -620,9 +594,22 @@ mod imp {
             interval,
             periodic: periodic != 0,
             callback: None,
-            user: std::ptr::null_mut(),
-            event,
+            user: 0,
+            event: event.expose_provenance(),
         })
+    }
+
+    pub unsafe fn PlatTimerStartCallback(
+        interval_ms: u32,
+        periodic: c_int,
+        callback: PlatTimerCallback,
+        user: *mut c_void,
+    ) -> u32 {
+        start_callback(interval_ms, periodic, callback, user)
+    }
+
+    pub unsafe fn PlatTimerStartEvent(interval_ms: u32, periodic: c_int, event: *mut PlatEvent) -> u32 {
+        start_event(interval_ms, periodic, event)
     }
 
     pub fn stop(id: u32) -> c_int {
@@ -676,24 +663,12 @@ pub fn PlatSimSetTimeFactor(num: u32, den: u32) -> c_int {
 }
 
 /// `PlatSimGetTimeFactor`: the factor in force (1/1 when none was set).
-pub unsafe fn PlatSimGetTimeFactor(num: *mut u32, den: *mut u32) {
-    let (n, d) = sim_clock::scale().map_or((1, 1), |s| (s.num, s.den));
-    if !num.is_null() {
-        *num = n;
-    }
-    if !den.is_null() {
-        *den = d;
-    }
+pub fn PlatSimGetTimeFactor() -> (u32, u32) {
+    sim_clock::scale().map_or((1, 1), |s| (s.num, s.den))
 }
 
-/// A wait of the platform layer (ee_plat_sys: PlatEventWait, PlatEventWaitAny, PlatThreadWait) under the harness
-/// clock: WaitForMultipleObjects (any) on `handles` with the timeout scaled -> its Win32 result. None when no factor
-/// is set or the timeout is 0 or INFINITE: the caller then makes its own Win32 wait, exactly as without the harness.
 #[cfg(windows)]
-pub unsafe fn sim_wait(handles: &[*mut c_void], timeout_ms: u32) -> Option<u32> {
-    let nanoseconds = sim_clock::real_timeout_nanoseconds(timeout_ms)?;
-    imp::wait_nanoseconds(handles, nanoseconds)
-}
+pub use imp::sim_wait;
 
 pub fn PlatTimeBeginPeriod(milliseconds: u32) {
     imp::begin_period(milliseconds)
@@ -703,26 +678,19 @@ pub fn PlatTimeEndPeriod(milliseconds: u32) {
     imp::end_period(milliseconds)
 }
 
+pub fn local_time() -> PlatDateTime {
+    imp::get_local_time()
+}
+
 pub unsafe fn PlatGetLocalTime(out: *mut PlatDateTime) {
-    imp::get_local_time(out)
+    *out = imp::get_local_time();
 }
 
 pub fn PlatTimeWallClock100ns() -> u64 {
     imp::wall_clock_100ns()
 }
 
-pub unsafe fn PlatTimerStartCallback(
-    interval_ms: u32,
-    periodic: c_int,
-    callback: PlatTimerCallback,
-    user: *mut c_void,
-) -> u32 {
-    imp::start_callback(interval_ms, periodic, callback, user)
-}
-
-pub unsafe fn PlatTimerStartEvent(interval_ms: u32, periodic: c_int, event: *mut PlatEvent) -> u32 {
-    imp::start_event(interval_ms, periodic, event)
-}
+pub use imp::{PlatTimerStartCallback, PlatTimerStartEvent};
 
 pub fn PlatTimerStop(id: u32) -> c_int {
     imp::stop(id)
@@ -732,12 +700,6 @@ pub fn PlatTimerStop(id: u32) -> c_int {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
-
-    #[test]
-    fn date_time_layout_is_the_headers() {
-        assert_eq!(std::mem::size_of::<PlatDateTime>(), 16);
-        assert_eq!(std::mem::offset_of!(PlatDateTime, milliseconds), 14);
-    }
 
     #[test]
     fn filetime_epoch_conversion() {
@@ -783,10 +745,7 @@ mod tests {
     #[test]
     fn the_harness_clock_runs_factor_times_faster_and_sleeps_shorter() {
         with_factor(20, 1, || {
-            let mut num = 0;
-            let mut den = 0;
-            unsafe { PlatSimGetTimeFactor(&mut num, &mut den) };
-            assert_eq!((num, den), (20, 1));
+            assert_eq!(PlatSimGetTimeFactor(), (20, 1));
             let (ms, ms64, ticks) = (PlatTimeMilliseconds(), PlatTimeMilliseconds64(), PlatCounterTicks());
             let start = std::time::Instant::now();
             PlatSleep(1000); // 50 real ms
@@ -819,18 +778,18 @@ mod tests {
     }
 
     static SCALED_TICKS: AtomicU32 = AtomicU32::new(0);
-    unsafe extern "C" fn scaled_tick(_user: *mut c_void) {
+    unsafe fn scaled_tick(_user: *mut c_void) {
         SCALED_TICKS.fetch_add(1, Ordering::SeqCst);
     }
 
     #[test]
     fn timers_under_a_factor_fire_at_the_scaled_rate_until_stopped() {
-        with_factor(50, 1, || {
+        with_factor(50, 1, || unsafe {
             SCALED_TICKS.store(0, Ordering::SeqCst);
             // 25 virtual ms = 0.5 real ms: at most 2 periods a real ms (+ slack for the timer's start), and 40 ticks
             // reached however long a loaded machine takes (a 1 ms timer would need 40 real ms)
             let start = std::time::Instant::now(); // before the timer's start, as the periodic callback test's
-            let id = unsafe { PlatTimerStartCallback(25, 1, Some(scaled_tick), std::ptr::null_mut()) };
+            let id = PlatTimerStartCallback(25, 1, Some(scaled_tick), std::ptr::null_mut());
             assert_ne!(id, 0);
             wait_until(20_000, || SCALED_TICKS.load(Ordering::SeqCst) >= 40);
             assert_eq!(PlatTimerStop(id), 1);
@@ -843,7 +802,7 @@ mod tests {
             assert_eq!(PlatTimerStop(id), 0);
             // a one-shot timer fires once and its id is gone
             SCALED_TICKS.store(0, Ordering::SeqCst);
-            let id = unsafe { PlatTimerStartCallback(100, 0, Some(scaled_tick), std::ptr::null_mut()) };
+            let id = PlatTimerStartCallback(100, 0, Some(scaled_tick), std::ptr::null_mut());
             wait_until(20_000, || SCALED_TICKS.load(Ordering::SeqCst) >= 1);
             std::thread::sleep(std::time::Duration::from_millis(100)); // 50 periods: a second firing would show
             assert_eq!(SCALED_TICKS.load(Ordering::SeqCst), 1);
@@ -897,8 +856,7 @@ mod tests {
 
     #[test]
     fn local_and_wall_clock() {
-        let mut now = PlatDateTime::default();
-        unsafe { PlatGetLocalTime(&mut now) };
+        let now = local_time();
         assert!(now.year >= 2024 && (1..=12).contains(&now.month) && (1..=31).contains(&now.day));
         assert!(
             now.day_of_week <= 6 && now.hour <= 23 && now.minute <= 59 && now.second <= 59 && now.milliseconds <= 999
@@ -909,7 +867,7 @@ mod tests {
     }
 
     static TICKS: AtomicU32 = AtomicU32::new(0);
-    unsafe extern "C" fn tick(user: *mut c_void) {
+    unsafe fn tick(user: *mut c_void) {
         assert_eq!(user as usize, 0x1234);
         TICKS.fetch_add(1, Ordering::SeqCst);
     }
@@ -959,19 +917,21 @@ mod tests {
 
         #[test]
         fn null_arguments_are_refused() {
-            assert_eq!(unsafe { PlatTimerStartCallback(1, 0, None, std::ptr::null_mut()) }, 0);
-            assert_eq!(unsafe { PlatTimerStartEvent(1, 0, std::ptr::null_mut()) }, 0);
+            assert_eq!(imp::start_callback(1, 0, None, std::ptr::null_mut()), 0);
+            assert_eq!(imp::start_event(1, 0, std::ptr::null_mut()), 0);
         }
 
         #[test]
         fn event_timers_set_the_event() {
             let _guard = crate::plat_core::test_globals();
-            let event = unsafe { PlatEventCreate(0, 0) };
-            let id = unsafe { PlatTimerStartEvent(5, 0, event.cast()) };
-            assert_ne!(id, 0);
-            PlatSleep(100);
-            assert_eq!(unsafe { PlatEventWait(event, 0) }, 0, "the timer set the event");
-            unsafe { PlatEventDestroy(event) };
+            unsafe {
+                let event = PlatEventCreate(0, 0);
+                let id = imp::start_event(5, 0, event.cast());
+                assert_ne!(id, 0);
+                PlatSleep(100);
+                assert_eq!(PlatEventWait(event, 0), 0, "the timer set the event");
+                PlatEventDestroy(event);
+            }
         }
     }
 

@@ -8,8 +8,9 @@
 //! The group and the point are reference-counted C++ objects held by handle (their addresses); between `Load` and
 //! `RepairPointers` they are the saved ids, as the original kept them in its pointer fields.
 
+use crate::units::goal_obj::{with_goals, with_goals_mut};
 use crate::units::rust_goal::{hex8, EeUnitsGoalIo, GoalHost, Held};
-use crate::world::goal::{with_goals, GoalKind};
+use crate::world::goal::GoalKind;
 
 /// `kActionGetNextPatrolPoint`, `kActionPrepareToMove`
 const ACTION_GET_NEXT_PATROL_POINT: i64 = 8020;
@@ -24,14 +25,14 @@ pub struct Patrol {
 }
 
 fn get(goal: u64) -> Patrol {
-    with_goals(|goals| match goals.kind_state(goal) {
+    with_goals(|g| match g.kind_state(goal) {
         Some(GoalKind::Patrol(p)) => *p,
         _ => Patrol { group: Held::None, target: Held::None, forward: true },
     })
 }
 
 fn put(goal: u64, state: Patrol) {
-    with_goals(|goals| goals.set_kind_state(goal, GoalKind::Patrol(state)));
+    with_goals_mut(|g| g.set_kind_state(goal, GoalKind::Patrol(state)));
 }
 
 /// The patrol group's calls (the FFI adapter; the tests' mock).
@@ -70,7 +71,7 @@ pub fn create(goal: u64, group: u64, target: u64, host: &mut dyn PatrolHost) {
 
 /// The destructor: the group and the point released.
 pub fn destroy(goal: u64, host: &mut dyn PatrolHost) {
-    let Some(GoalKind::Patrol(p)) = with_goals(|goals| goals.take_kind_state(goal)) else { return };
+    let Some(GoalKind::Patrol(p)) = with_goals_mut(|g| g.take_kind_state(goal)) else { return };
     if let Held::Object(g) = p.group {
         host.dereference(g, true);
     }

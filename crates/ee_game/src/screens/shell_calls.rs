@@ -407,7 +407,13 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, ctl: usize, op: u32, a: i64, b: i
             line.truncate(4499);
             line.resize(4500, 0);
             // SAFETY: the 4,500-byte buffer shells.rs hands with the op
-            unsafe { core::ptr::copy_nonoverlapping(line.as_ptr(), b as usize as *mut u8, line.len()) };
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    line.as_ptr(),
+                    core::ptr::with_exposed_provenance_mut::<u8>(b as usize),
+                    line.len(),
+                )
+            };
             0
         }
         EE_SCREENS_SH_UNIT_NAME_AND_ID => {
@@ -446,7 +452,13 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, ctl: usize, op: u32, a: i64, b: i
                 c.sh_line_direction_z(),
             ];
             // SAFETY: the six floats shells_paint.rs hands with the op
-            unsafe { core::ptr::copy_nonoverlapping(line.as_ptr(), a as usize as *mut f32, 6) };
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    line.as_ptr(),
+                    core::ptr::with_exposed_provenance_mut::<f32>(a as usize),
+                    6,
+                )
+            };
             0
         }
         EE_SCREENS_SH_MOUSE_BUTTONS => {

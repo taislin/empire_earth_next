@@ -11,12 +11,14 @@
 //! newline, which the stored line drops.
 
 use crate::rect::{um_floor, um_floor_unsigned};
+use crate::text::Mbcs;
 use crate::text::{at_end, ends_word, is_line_end};
-pub use crate::text::{Mbcs, Platform, SingleByte};
+#[cfg(test)]
+use crate::text::{Platform, SingleByte};
 
 /// `ReadWord`: the next word of `text` (NUL-terminated), up to and including a space, tab or newline, at most 256
 /// characters -> (the character count, the word's bytes). The count is 257 when the cap stops a word that goes on.
-pub fn read_word(m: &impl Mbcs, text: &[u8]) -> (u32, Vec<u8>) {
+pub(crate) fn read_word(m: &impl Mbcs, text: &[u8]) -> (u32, Vec<u8>) {
     let mut count: u32 = 0;
     let mut at = 0;
     let mut word = Vec::new();
@@ -50,7 +52,7 @@ fn terminated(bytes: &[u8]) -> Vec<u8> {
 
 /// `ReadLine`: how many characters of `text` (NUL-terminated) fit `width` by whole words; an over-wide first word is
 /// cut to the longest start narrower than the width. `measure` is the text's width (`GEText::GetTextExtent`).
-pub fn read_line(m: &impl Mbcs, measure: &mut impl FnMut(&[u8]) -> f32, text: &[u8], width: f32) -> u32 {
+pub(crate) fn read_line(m: &impl Mbcs, measure: &mut impl FnMut(&[u8]) -> f32, text: &[u8], width: f32) -> u32 {
     let mut total: u32 = 0;
     let mut length: u32 = 0;
     let mut at = 0;

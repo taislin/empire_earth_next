@@ -28,7 +28,7 @@ pub struct EeWonRawPixels {
 
 /// `ScaleImageFilter::CheckSize`: the target size (a percentage of the image when `is_percent`, at least 1 x 1),
 /// written back; true when it is the image's size.
-pub fn check_size(is_percent: bool, pw: i32, ph: i32, w: &mut i32, h: &mut i32, img_w: i32, img_h: i32) -> bool {
+pub(crate) fn check_size(is_percent: bool, pw: i32, ph: i32, w: &mut i32, h: &mut i32, img_w: i32, img_h: i32) -> bool {
     if is_percent {
         *w = img_w.wrapping_mul(pw) / 100;
         *h = img_h.wrapping_mul(ph) / 100;
@@ -102,7 +102,7 @@ pub unsafe fn scale(src: &EeWonRawPixels, dst: &EeWonRawPixels) {
 /// `TintColor`: each channel times its percentage, at most 255; the alpha byte 0. The channel is a `DWORD`, so the
 /// original's product and quotient are unsigned (a negative percentage wraps), then stored in an int and compared
 /// signed.
-pub fn tint_color(color: u32, r: i32, g: i32, b: i32) -> u32 {
+pub(crate) fn tint_color(color: u32, r: i32, g: i32, b: i32) -> u32 {
     let red = (((color >> 16) & 0xff).wrapping_mul(r as u32) / 100) as i32;
     let green = (((color >> 8) & 0xff).wrapping_mul(g as u32) / 100) as i32;
     let blue = ((color & 0xff).wrapping_mul(b as u32) / 100) as i32;
@@ -122,7 +122,7 @@ pub fn tint(colors: &mut [u32], r: i32, g: i32, b: i32, keep_alpha: bool) {
 }
 
 /// TransparentImageFilter's 32-bit pass: the colour's pixels alpha 0 (the whole pixel 0), the others opaque.
-pub fn transparent32(pixels: &mut [u32], color: u32) {
+pub(crate) fn transparent32(pixels: &mut [u32], color: u32) {
     for p in pixels {
         *p = if *p == color { 0 } else { *p | 0xff00_0000 };
     }
@@ -130,7 +130,8 @@ pub fn transparent32(pixels: &mut [u32], color: u32) {
 
 /// TransparentImageFilter's corner sample (`UpperLeft`, `UpperRight`, `LowerLeft`, `LowerRight`; another value
 /// samples the upper left).
-pub fn sample_place(sample: i32, w: i32, h: i32) -> (i32, i32) {
+#[cfg(test)]
+pub(crate) fn sample_place(sample: i32, w: i32, h: i32) -> (i32, i32) {
     match sample {
         1 => (w.wrapping_sub(1), 0),
         2 => (0, h.wrapping_sub(1)),
@@ -140,7 +141,7 @@ pub fn sample_place(sample: i32, w: i32, h: i32) -> (i32, i32) {
 }
 
 /// The first palette index holding `color`, or -1.
-pub fn palette_find(colors: &[u32], color: u32) -> i32 {
+pub(crate) fn palette_find(colors: &[u32], color: u32) -> i32 {
     colors.iter().position(|c| *c == color).map_or(-1, |i| i as i32)
 }
 
@@ -150,6 +151,7 @@ pub fn palette_find(colors: &[u32], color: u32) -> i32 {
 ///
 /// # Safety
 /// `img` holds its rows as described (kind 1 or 2).
+#[cfg(test)]
 pub unsafe fn trim(img: &EeWonRawPixels, transparent: u8) -> Option<(i32, i32, i32, i32)> {
     let (w, h) = (img.width, img.height);
     let filled = |x: i32, y: i32| -> bool {
@@ -182,7 +184,14 @@ pub unsafe fn trim(img: &EeWonRawPixels, transparent: u8) -> Option<(i32, i32, i
 ///
 /// # Safety
 /// Both buffers hold the rows read and written.
-pub unsafe fn crop_rows(src: &EeWonRawPixels, dst: &EeWonRawPixels, x_bytes: i32, y: i32, row_bytes: i32, height: i32) {
+pub(crate) unsafe fn crop_rows(
+    src: &EeWonRawPixels,
+    dst: &EeWonRawPixels,
+    x_bytes: i32,
+    y: i32,
+    row_bytes: i32,
+    height: i32,
+) {
     for row in 0..height {
         // SAFETY: the contract
         unsafe {
@@ -201,7 +210,7 @@ pub unsafe fn crop_rows(src: &EeWonRawPixels, dst: &EeWonRawPixels, x_bytes: i32
 /// # Safety
 /// Both buffers hold their images' rows as described, and the plan's rectangles are inside them (the plan makes
 /// them so).
-pub unsafe fn stretch_run(src: &EeWonRawPixels, dst: &EeWonRawPixels, ops: &[EeWonDrawOp]) {
+pub(crate) unsafe fn stretch_run(src: &EeWonRawPixels, dst: &EeWonRawPixels, ops: &[EeWonDrawOp]) {
     let size: isize = if dst.kind == 1 { 1 } else { 4 };
     let at = |img: &EeWonRawPixels, x: i32, y: i32| -> *mut u8 {
         // SAFETY: the contract (inside the image)
@@ -269,6 +278,7 @@ pub unsafe fn stretch_run(src: &EeWonRawPixels, dst: &EeWonRawPixels, ops: &[EeW
 }
 
 /// A mask's bit for pixel (x, y): set or cleared (RawImage1's rows `pitch` bytes apart, the high bit first).
+#[cfg(test)]
 fn mask_bit(mask: &mut [u8], pitch: i32, x: i32, y: i32, on: bool) {
     let idx = (y as isize * pitch as isize + (x / 8) as isize) as usize;
     let m = 0x80u8 >> (x % 8);
@@ -281,7 +291,8 @@ fn mask_bit(mask: &mut [u8], pitch: i32, x: i32, y: i32, on: bool) {
 
 /// RawImage32::GetNative's transparency pass (R6 WON round 37, Image.cpp): each pixel whose alpha byte is 0 made 0
 /// and set in the mask, the others cleared in it.
-pub fn mask32(pixels: &mut [u32], width: i32, height: i32, mask: &mut [u8], pitch: i32) {
+#[cfg(test)]
+pub(crate) fn mask32(pixels: &mut [u32], width: i32, height: i32, mask: &mut [u8], pitch: i32) {
     for y in 0..height {
         for x in 0..width {
             let idx = (y as isize * width as isize + x as isize) as usize;
@@ -296,7 +307,16 @@ pub fn mask32(pixels: &mut [u32], width: i32, height: i32, mask: &mut [u8], pitc
 
 /// RawImage8::GetNative's mask: each pixel set where it is the transparent index (an `unsigned char` compared with the
 /// `int`, so an index outside 0..255 matches none), cleared elsewhere.
-pub fn mask8(pixels: &[u8], width: i32, height: i32, pixel_pitch: i32, transparent: i32, mask: &mut [u8], pitch: i32) {
+#[cfg(test)]
+pub(crate) fn mask8(
+    pixels: &[u8],
+    width: i32,
+    height: i32,
+    pixel_pitch: i32,
+    transparent: i32,
+    mask: &mut [u8],
+    pitch: i32,
+) {
     for y in 0..height {
         for x in 0..width {
             let idx = (y as isize * pixel_pitch as isize + x as isize) as usize;

@@ -121,13 +121,11 @@ fn the_c_interface_answers_off_the_grid_and_without_a_table() {
         );
         assert_eq!(r.collect(0, 0, 5, 5), [11, 12]);
         // no region of two units: the order is its count 0
-        let mut order = [9u32; 1];
-        assert_eq!(ee_combat_regions_order(t, order.as_mut_ptr(), 1), 1);
-        assert_eq!(order, [0]);
-        assert_eq!(ee_combat_regions_order(std::ptr::null(), order.as_mut_ptr(), 1), 1);
+        assert_eq!(regions_order(Some(r)), vec![0]);
+        assert_eq!(regions_order(None), vec![0]);
         // no table, a region off the table: -1 (the load stops)
-        assert_eq!(ee_combat_regions_restore(std::ptr::null_mut(), 0, std::ptr::null(), 0), -1);
-        assert_eq!(ee_combat_regions_restore(t, 4, std::ptr::null(), 0), -1);
+        assert_eq!(regions_restore(None, 0, &[]), -1);
+        assert_eq!(regions_restore(Some(r), 4, &[]), -1);
         (*t).remove(1, 0, 11);
         assert_eq!((*t).region(1, 0).map_or(-1, |v| v.len() as i32), 0);
         ee_combat_regions_free(t);

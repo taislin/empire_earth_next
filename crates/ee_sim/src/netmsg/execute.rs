@@ -115,7 +115,6 @@ pub fn trade_price(rate: f32, trade: i64, buy: bool) -> i64 {
 
 /// One step of `EEMExchangeResources` (ee/EEMessageExecute.h): whether it applies, the traded resource's amount
 /// (`cost`) and the gold's (`amount`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EeNetMsgExchangeStep {
     pub apply: u8,
@@ -225,8 +224,7 @@ pub mod ffi {
             _ => 1.0,
         };
         let saved = crate::world::player_fields::saved_of(player as usize as u64);
-        // SAFETY: the caller's live player and resource
-        let trade = unsafe { (*saved).mResourceTrade[(resource - 2) as usize] };
+        let trade = (*saved).mResourceTrade[(resource - 2) as usize];
         trade_price(rate, trade as i64, buy != 0) as i32
     }
 

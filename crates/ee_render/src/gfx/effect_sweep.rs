@@ -17,7 +17,6 @@
 
 use ee_base::math::types::{Ge3DLine, GeVector};
 use ee_sim::world::{UnitView, WorldRead, WorldView};
-use ee_sim::world_field;
 
 use crate::gfx::effect_manager::EeGfxEffectEntry;
 use crate::gfx::effect_obj::{self as obj};
@@ -166,8 +165,8 @@ pub unsafe fn ee_gfx_effects_sweep(m: *mut EeGfxEffectManager) {
                 }
                 let c = u.complex_unit().expect("a placed unit's complex unit");
                 if let Some(list) = Gobj(model as usize).weapon_tags(effect_reads::animation(&c)) {
-                    let weapon: u32 = world_field!(c.complex(), mWeaponTagPoint);
-                    if (weapon as usize) < list.len {
+                    let weapon = c.complex_fields().mWeaponTagPoint;
+                    if (weapon as usize) < list.len() {
                         armed = u.handle();
                     }
                 }

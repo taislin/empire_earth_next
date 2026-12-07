@@ -22,7 +22,6 @@ use crate::gfx::pick::{self, EeGfxPickHit, EeGfxPickQuestion, EeGfxPickUnit};
 
 /// `EEUnitPickerEntry` (0x50 bytes in the original): its `GEPhysicalModel` (location, model, scale, frame) and the
 /// unit's id.
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeGfxPickEntry {
     pub location: GeTransformation,

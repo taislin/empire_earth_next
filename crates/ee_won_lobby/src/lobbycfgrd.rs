@@ -29,6 +29,7 @@ pub type EeWonLobbyCfgRdHostFn =
 /// The host's ops: each one C++ statement (the reads under `WonGuard`).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum EeWonLobbyCfgRdOp {
     // ---- the reads (LobbyCfgReadHost: on the `ComponentConfig*`)
     /// `Held(c->ReadString(false))`.
@@ -126,6 +127,7 @@ pub enum EeWonLobbyCfgRdOp {
 }
 
 /// The calls in: `(key's bytes, its length, the key as a `const std::string*`, d)`.
+#[allow(dead_code)]
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeWonLobbyCfgRdCall {
@@ -469,7 +471,7 @@ fn read(which: EeWonLobbyCfgRdCall, key_bytes: isize, len: isize, k: isize, d: i
 
 /// One of the config readers on `config` (a `ComponentConfig*`) over the host `host`: 1 or 0 (handled or not), or
 /// `EE_WON_LOBBY_THROWN`.
-pub fn ee_won_lobbycfgrd_call(
+pub(crate) fn ee_won_lobbycfgrd_call(
     config: *mut c_void,
     host: EeWonLobbyCfgRdHostFn,
     which: EeWonLobbyCfgRdCall,

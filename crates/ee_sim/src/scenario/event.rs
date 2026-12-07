@@ -266,18 +266,16 @@ impl<'a, H: EvHost + ?Sized> Ev<'a, H> {
     fn player_id(&mut self, player: i64) -> u32 {
         self.x(EE_SCENARIO_EV_PLAYER_ID, player) as u32
     }
-    fn player_fields(&mut self, player: i64) -> *mut EeUnitsPlayerFields {
-        core::ptr::with_exposed_provenance_mut(self.x(EE_SCENARIO_EV_PLAYER_FIELDS, player) as usize)
+    fn with_rec<T, R>(&mut self, entry: u32, h: i64, f: impl FnOnce(&mut T) -> R) -> R {
+        let p = core::ptr::with_exposed_provenance_mut::<T>(self.x(entry, h) as usize);
+        // SAFETY: live record of type `T`, borrowed only for `f` (no host calls inside `f`)
+        f(unsafe { &mut *p })
     }
     fn class(&mut self, index: i64) -> i64 {
         self.x(EE_SCENARIO_EV_CLASS, index)
     }
     fn class_fields(&mut self, class: i64) -> EeUnitsUnitClassFields {
-        let p = core::ptr::with_exposed_provenance::<EeUnitsUnitClassFields>(
-            self.x(EE_SCENARIO_EV_CLASS_FIELDS, class) as usize,
-        );
-        // SAFETY: a live class's record (the C++ dereferenced it the same way)
-        unsafe { *p }
+        self.with_rec::<EeUnitsUnitClassFields, _>(EE_SCENARIO_EV_CLASS_FIELDS, class, |r| *r)
     }
     fn upgrade_fields(&mut self, upgrade: i64) -> *mut EeUnitsUnitClassUpgradeFields {
         core::ptr::with_exposed_provenance_mut(self.x(EE_SCENARIO_EV_UPGRADE_FIELDS, upgrade) as usize)
@@ -490,9 +488,10 @@ impl<'a, H: EvHost + ?Sized> Ev<'a, H> {
             if self.x(EE_SCENARIO_EV_GET_COMPLEX, u) != 0 {
                 let c = self.x(EE_SCENARIO_EV_GET_COMPLEX, u);
                 if self.x(EE_SCENARIO_EV_COMPLEX_CLASS, c) == class {
-                    let fields = self.upgrade_fields(upgrade);
-                    // SAFETY: the live upgrade's record
-                    let media = unsafe { (*fields).mMediaCount } as u32;
+                    let media =
+                        self.with_rec::<EeUnitsUnitClassUpgradeFields, _>(EE_SCENARIO_EV_UPGRADE_FIELDS, upgrade, |f| {
+                            f.mMediaCount
+                        }) as u32;
                     if media > 0 {
                         let c = self.x(EE_SCENARIO_EV_GET_COMPLEX, u);
                         self.x3(EE_SCENARIO_EV_SWAP_GRAPHIC, c, old, model);
@@ -664,12 +663,12 @@ impl<'a, H: EvHost + ?Sized> Ev<'a, H> {
             return;
         }
         r.i32(self.player_id(p) as i32);
-        let f = self.player_fields(p);
-        // SAFETY: the live player's record
-        let f = unsafe { &*f };
-        r.i32(f.mPopulationLimitBonus as i32);
-        r.f32(f.mTributeFee);
-        r.u32(f.mBB44 as u32);
+        let (bonus, fee, flag) = self.with_rec::<EeUnitsPlayerFields, _>(EE_SCENARIO_EV_PLAYER_FIELDS, p, |f| {
+            (f.mPopulationLimitBonus, f.mTributeFee, f.mBB44)
+        });
+        r.i32(bonus);
+        r.f32(fee);
+        r.u32(flag as u32);
     }
 
     /// `EETechCaptureUpgrade`: the record's bytes up to `mIsInitialized`, the two media counts written as 0.
@@ -678,9 +677,9 @@ impl<'a, H: EvHost + ?Sized> Ev<'a, H> {
             r.u32(0);
             return;
         }
-        let f = self.upgrade_fields(upgrade);
-        // SAFETY: the live upgrade's record
-        r.bytes(&upgrade_bytes(unsafe { &*f }));
+        let bytes = self
+            .with_rec::<EeUnitsUnitClassUpgradeFields, _>(EE_SCENARIO_EV_UPGRADE_FIELDS, upgrade, |f| upgrade_bytes(f));
+        r.bytes(&bytes);
     }
 
     /// `ApplyEventAttribute` with its EVAT records.
@@ -700,15 +699,16 @@ impl<'a, H: EvHost + ?Sized> Ev<'a, H> {
         let values = EeTechEffectValues { value: e.mValue, offset: e.mOffset, factor: e.mFactor };
         let op = effects::attribute(e.mAttribute);
         if p != 0 {
-            let pf = self.player_fields(p);
             match op.op {
-                // SAFETY (the three): the live player's record
-                EeTechAttributeOp::PopulationBonus => unsafe {
-                    (*pf).mPopulationLimitBonus =
-                        effects::population_bonus((*pf).mPopulationLimitBonus as i32, &values) as i32;
-                },
-                EeTechAttributeOp::TributeFee => unsafe { (*pf).mTributeFee = e.mFactor },
-                EeTechAttributeOp::PlayerFlag => unsafe { (*pf).mBB44 = true },
+                EeTechAttributeOp::PopulationBonus | EeTechAttributeOp::TributeFee | EeTechAttributeOp::PlayerFlag => {
+                    self.with_rec::<EeUnitsPlayerFields, _>(EE_SCENARIO_EV_PLAYER_FIELDS, p, |pf| match op.op {
+                        EeTechAttributeOp::PopulationBonus => {
+                            pf.mPopulationLimitBonus = effects::population_bonus(pf.mPopulationLimitBonus, &values);
+                        }
+                        EeTechAttributeOp::TributeFee => pf.mTributeFee = e.mFactor,
+                        _ => pf.mBB44 = true,
+                    });
+                }
                 _ => {
                     let mut class = 0;
                     if e.mUnitClass != -1 {
@@ -789,21 +789,20 @@ impl<'a, H: EvHost + ?Sized> Ev<'a, H> {
         capture: bool,
         result: i32,
     ) -> i32 {
-        // SAFETY (every access of `u` below): the live upgrade's record; no reference lives across a C++ call
-        macro_rules! u {
-            () => {
-                (*uf)
-            };
-        }
+        let with_u = |f: &mut dyn FnMut(&mut EeUnitsUnitClassUpgradeFields)| {
+            // SAFETY: the live upgrade's record; the borrow ends before any host call
+            f(unsafe { &mut *uf });
+        };
         match op {
-            EeTechAttributeOp::Attack => unsafe {
-                u!().mAttack = effects::apply_f32(cf.mAttack as f32, u!().mAttack, v)
-            },
-            EeTechAttributeOp::ReloadTime => unsafe {
-                u!().mReloadTime = effects::apply_i32(cf.mReloadTime as i32, u!().mReloadTime as i32, v) as i32
-            },
+            EeTechAttributeOp::Attack => with_u(&mut |u| {
+                u.mAttack = effects::apply_f32(cf.mAttack as f32, u.mAttack, v);
+            }),
+            EeTechAttributeOp::ReloadTime => with_u(&mut |u| {
+                u.mReloadTime = effects::apply_i32(cf.mReloadTime as i32, u.mReloadTime as i32, v) as i32;
+            }),
             EeTechAttributeOp::Range => {
-                let range = unsafe { effects::apply_f32(cf.mRange, u!().mRange, v) };
+                let mut range = 0.0;
+                with_u(&mut |u| range = effects::apply_f32(cf.mRange, u.mRange, v));
                 self.x2(EE_SCENARIO_EV_SET_RANGE, upgrade, bits(range));
             }
             EeTechAttributeOp::LineOfSight => {
@@ -816,7 +815,7 @@ impl<'a, H: EvHost + ?Sized> Ev<'a, H> {
                     }
                 }
                 self.h.unit_walk(0, k, cf.mUnitType as i32, 0, 0);
-                unsafe { u!().mLineOfSight = effects::apply_f32(cf.mLineOfSight, u!().mLineOfSight, v) };
+                with_u(&mut |u| u.mLineOfSight = effects::apply_f32(cf.mLineOfSight, u.mLineOfSight, v));
                 for u in self.units(p) {
                     let view = self.view(u);
                     let applies = effects::sight_applies(&view, cf.mUnitType as i32);
@@ -827,62 +826,68 @@ impl<'a, H: EvHost + ?Sized> Ev<'a, H> {
                 }
                 self.h.unit_walk(1, k, cf.mUnitType as i32, 0, 0);
             }
-            EeTechAttributeOp::AreaEffect => unsafe {
-                u!().mAreaEffect = effects::apply_f32(cf.mAreaEffect, u!().mAreaEffect, v)
-            },
+            EeTechAttributeOp::AreaEffect => with_u(&mut |u| {
+                u.mAreaEffect = effects::apply_f32(cf.mAreaEffect, u.mAreaEffect, v);
+            }),
             EeTechAttributeOp::MaxHitPoints => {
-                let old = unsafe { u!().mMaxHitPoints } as u32;
+                let mut old = 0u32;
+                with_u(&mut |u| old = u.mMaxHitPoints as u32);
                 let upgrade_class = self.x(EE_SCENARIO_EV_UPGRADE_CLASS, upgrade);
                 let upgrade_type = self.class_fields(upgrade_class).mUnitType;
                 let factor = f32::from_bits(self.x(EE_SCENARIO_EV_VARIANT_FACTOR, upgrade_type as i64) as u32);
                 let new = effects::max_hit_points(cf.mHitPoints as i32, factor, old as u32, v) as i32;
-                unsafe { u!().mMaxHitPoints = new };
+                with_u(&mut |u| u.mMaxHitPoints = new);
                 if old != 0 && !self.loading() {
                     self.rescale_units(p, false, cf.mUnitType, old, new, capture, k);
                 }
             }
             EeTechAttributeOp::MaxVelocity => {
-                let velocity = unsafe { effects::apply_f32(cf.mMaxVelocity, u!().mMaxVelocity, v) };
+                let mut velocity = 0.0;
+                with_u(&mut |u| velocity = effects::apply_f32(cf.mMaxVelocity, u.mMaxVelocity, v));
                 self.x2(EE_SCENARIO_EV_SET_MAX_VELOCITY, upgrade, bits(velocity));
             }
             EeTechAttributeOp::FlightTime => {
-                let old = unsafe { u!().mFlightTime } as u32;
-                let new = unsafe { effects::apply_i32(cf.mFlightTime as i32, u!().mFlightTime as i32, v) } as i32;
-                unsafe { u!().mFlightTime = new };
+                let mut old = 0u32;
+                let mut new = 0i32;
+                with_u(&mut |u| {
+                    old = u.mFlightTime as u32;
+                    new = effects::apply_i32(cf.mFlightTime as i32, u.mFlightTime as i32, v) as i32;
+                    u.mFlightTime = new;
+                });
                 if old != 0 && !self.loading() {
                     self.rescale_units(p, true, cf.mUnitType, old, new, capture, k);
                 }
             }
-            EeTechAttributeOp::Leadership => unsafe {
-                u!().mLeadership = effects::apply_f32(cf.mLeadership as f32, u!().mLeadership, v)
-            },
-            EeTechAttributeOp::Armor => unsafe {
-                u!().mArmor[i] = effects::apply_f32(cf.mArmor[i] as f32, u!().mArmor[i], v)
-            },
+            EeTechAttributeOp::Leadership => with_u(&mut |u| {
+                u.mLeadership = effects::apply_f32(cf.mLeadership as f32, u.mLeadership, v);
+            }),
+            EeTechAttributeOp::Armor => with_u(&mut |u| {
+                u.mArmor[i] = effects::apply_f32(cf.mArmor[i] as f32, u.mArmor[i], v);
+            }),
             EeTechAttributeOp::Nothing => {}
             EeTechAttributeOp::GatherTime => {
                 // ApplyEventGatherRate
                 if upgrade != 0 {
-                    unsafe {
-                        u!().mGatherTimes[i] =
-                            effects::gather_time(u!().mGatherTimes[i] as i32, cf.mGatherTimes[i] as i32, v) as i32
-                    };
+                    with_u(&mut |u| {
+                        u.mGatherTimes[i] =
+                            effects::gather_time(u.mGatherTimes[i] as i32, cf.mGatherTimes[i] as i32, v) as i32;
+                    });
                 }
             }
-            EeTechAttributeOp::ConvertsPriests => unsafe { u!().mConvertsPriests = true },
-            EeTechAttributeOp::ConvertsBuildings => unsafe { u!().mConvertsBuildings = true },
+            EeTechAttributeOp::ConvertsPriests => with_u(&mut |u| u.mConvertsPriests = true),
+            EeTechAttributeOp::ConvertsBuildings => with_u(&mut |u| u.mConvertsBuildings = true),
             EeTechAttributeOp::AreaEffectTemplate => return self.area_effect(k, e, index, player, class, uf),
-            EeTechAttributeOp::PowerRegeneration => unsafe {
-                u!().mPowerRegeneration =
-                    effects::apply_i32(cf.mPowerRegeneration as i32, u!().mPowerRegeneration as i32, v) as i32
-            },
+            EeTechAttributeOp::PowerRegeneration => with_u(&mut |u| {
+                u.mPowerRegeneration =
+                    effects::apply_i32(cf.mPowerRegeneration as i32, u.mPowerRegeneration as i32, v) as i32;
+            }),
             EeTechAttributeOp::Terrain => {
                 if effects::terrain_type_valid(e.mTerrainType) {
                     if upgrade != 0 {
-                        unsafe {
-                            u!().mTerrainMask =
-                                effects::terrain_mask(u!().mTerrainMask as u32, e.mTerrainType, e.mValue != 0.0) as u32
-                        };
+                        with_u(&mut |u| {
+                            u.mTerrainMask =
+                                effects::terrain_mask(u.mTerrainMask as u32, e.mTerrainType, e.mValue != 0.0) as u32;
+                        });
                     }
                     let set = self.x(EE_SCENARIO_EV_UNIT_SET, e.mUnitSet as i64);
                     if set != 0 {
@@ -890,12 +895,12 @@ impl<'a, H: EvHost + ?Sized> Ev<'a, H> {
                     }
                 }
             }
-            EeTechAttributeOp::Regeneration => unsafe {
-                u!().mRegeneration = effects::apply_i32(cf.mRegeneration as i32, u!().mRegeneration as i32, v) as i32
-            },
-            EeTechAttributeOp::Power => unsafe {
-                u!().mPower = effects::apply_i32(cf.mPower as i32, u!().mPower as i32, v) as i32
-            },
+            EeTechAttributeOp::Regeneration => with_u(&mut |u| {
+                u.mRegeneration = effects::apply_i32(cf.mRegeneration as i32, u.mRegeneration as i32, v) as i32;
+            }),
+            EeTechAttributeOp::Power => with_u(&mut |u| {
+                u.mPower = effects::apply_i32(cf.mPower as i32, u.mPower as i32, v) as i32;
+            }),
             EeTechAttributeOp::Name => {
                 self.x2(EE_SCENARIO_EV_SET_NAME, upgrade, bits(e.mValue));
             }
@@ -939,11 +944,9 @@ impl<'a, H: EvHost + ?Sized> Ev<'a, H> {
         if (unit_type as u32 as u64) < self.x(EE_SCENARIO_EV_CLASS_COUNT, 0) as u32 as u64 {
             let upgrade = self.x2(EE_SCENARIO_EV_GET_UPGRADE, player, unit_type as i64);
             if upgrade != 0 {
-                let f = self.upgrade_fields(upgrade);
-                // SAFETY: the live upgrade's record
-                unsafe {
-                    (*f).mTerrainMask = effects::terrain_mask((*f).mTerrainMask as u32, terrain as i32, enabled) as u32
-                };
+                self.with_rec::<EeUnitsUnitClassUpgradeFields, _>(EE_SCENARIO_EV_UPGRADE_FIELDS, upgrade, |f| {
+                    f.mTerrainMask = effects::terrain_mask(f.mTerrainMask, terrain, enabled);
+                });
             }
         }
         true
@@ -985,14 +988,74 @@ impl<'a, H: EvHost + ?Sized> Ev<'a, H> {
 /// `EETechCaptureUpgrade`'s block: its size, then the record's bytes before `mIsInitialized` with `mMediaCount` and
 /// `mButtonLoadCount` written as 0.
 pub fn upgrade_bytes(f: &EeUnitsUnitClassUpgradeFields) -> Vec<u8> {
-    let mut copy = *f;
-    copy.mMediaCount = 0;
-    copy.mButtonLoadCount = 0;
-    let size = std::mem::offset_of!(EeUnitsUnitClassUpgradeFields, mIsInitialized);
-    let mut out = Vec::with_capacity(size + 4);
-    out.extend_from_slice(&(size as u32).to_le_bytes());
-    // SAFETY: the record is plain data with no padding before mIsInitialized (4-byte fields, then four bools)
-    out.extend_from_slice(unsafe { std::slice::from_raw_parts(core::ptr::from_ref(&copy).cast::<u8>(), size) });
+    // Serialize EeUnitsUnitClassUpgradeFields up to mIsInitialized in the exact C ABI
+    // (32-bit long, little-endian, 0xE4 = 228 bytes) layout expected by golden_cpp.txt.
+    // mMediaCount and mButtonLoadCount are written as 0 (presentation-only counters).
+    let mut out = Vec::with_capacity(4 + 228);
+    out.extend_from_slice(&228u32.to_le_bytes());
+    for v in [
+        f.mAreaEffectScale,
+        f.mConversionResistance,
+        f.mConversionRate,
+        f.mCostScale,
+        f.mBuildTimeScale,
+        f.mScale,
+        f.mRange,
+        f.mAreaEffect,
+        f.mLineOfSight,
+        f.mAcceleration,
+        f.mMaxVelocity,
+        f.mAngularAcceleration,
+        f.mMaxAngularVelocity,
+        f.mTurretMaxAngularVelocity,
+        f.mBC,
+        f.mLaunchSpeed,
+        f.mInverseAcceleration,
+        f.mInverseAngularAcceleration,
+        f.mInverseMaxAngularVelocity,
+        f.mInverseMaxVelocity,
+        f.mInverseTurretMaxAngularVelocity,
+        f.mAttack,
+        f.mLeadership,
+    ] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    for v in f.mArmor {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(&f.mCameraFocus.to_le_bytes());
+    for v in f.mAreaEffectTemplates {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(&f.mWonderUnitSet.to_le_bytes());
+    for v in f.mGatherTimes {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    for v in [
+        f.mPowerRegeneration,
+        f.mFlightTime,
+        f.mWorkRate,
+        f.mReloadTime,
+        f.mMaxObjectCarry,
+        f.mRepairRate,
+        f.mMaxHitPoints,
+        f.mPower,
+        f.mCarryAmount,
+        f.mHealingPoints,
+        0, // mMediaCount
+        0, // mButtonLoadCount
+        f.mRegeneration,
+    ] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(&f.mTerrainMask.to_le_bytes());
+    out.extend_from_slice(&[
+        u8::from(f.mCanFireOverWalls),
+        u8::from(f.mBuildsOnElevation),
+        u8::from(f.mConvertsBuildings),
+        u8::from(f.mConvertsPriests),
+    ]);
+    debug_assert_eq!(out.len(), 4 + 228);
     out
 }
 
@@ -1014,7 +1077,6 @@ pub fn pathfinding<H: EvHost + ?Sized>(h: &mut H, player: i64, terrain: i32, ena
 // ---- the tables (were EEEvent.cpp's `gEventEffects` and `EEEvent::sEvents`)
 
 /// An event (`EEEvent`, ee/EEEvent.h's class over this record): its effect indices (4 bytes each in the file) and id.
-#[repr(C)]
 #[derive(Debug)]
 pub struct EeScenarioEvent {
     /// the effect indices (null for none)
@@ -1062,21 +1124,30 @@ impl EvTable {
                 at
             }
             // SAFETY (the event's members): `a[0]` (`a[1]` for the reads) is an event of the table
-            EE_SCENARIO_EV_EVENT_EFFECTS => unsafe { (*ev(a[0])).mEffects as usize as i64 },
-            EE_SCENARIO_EV_EVENT_NUM => unsafe { (*ev(a[0])).mNumEffects as i64 },
-            EE_SCENARIO_EV_READ_ID => read(a[0], unsafe { &mut (*ev(a[1])).mID }),
-            EE_SCENARIO_EV_READ_COUNT => read(a[0], unsafe { &mut (*ev(a[1])).mNumEffects }),
-            EE_SCENARIO_EV_EVENT_ALLOC => {
-                let mut list = vec![0i32; a[1] as usize];
-                let at = list.as_mut_ptr();
-                self.lists.push(list);
-                unsafe { (*ev(a[0])).mEffects = at };
-                at as usize as i64
-            }
-            EE_SCENARIO_EV_EVENT_NO_EFFECTS => {
-                unsafe { (*ev(a[0])).mEffects = std::ptr::null_mut() };
-                0
-            }
+            EE_SCENARIO_EV_EVENT_EFFECTS
+            | EE_SCENARIO_EV_EVENT_NUM
+            | EE_SCENARIO_EV_READ_ID
+            | EE_SCENARIO_EV_READ_COUNT
+            | EE_SCENARIO_EV_EVENT_ALLOC
+            | EE_SCENARIO_EV_EVENT_NO_EFFECTS => unsafe {
+                match op {
+                    EE_SCENARIO_EV_EVENT_EFFECTS => (*ev(a[0])).mEffects as usize as i64,
+                    EE_SCENARIO_EV_EVENT_NUM => (*ev(a[0])).mNumEffects as i64,
+                    EE_SCENARIO_EV_READ_ID => read(a[0], &mut (*ev(a[1])).mID),
+                    EE_SCENARIO_EV_READ_COUNT => read(a[0], &mut (*ev(a[1])).mNumEffects),
+                    EE_SCENARIO_EV_EVENT_ALLOC => {
+                        let mut list = vec![0i32; a[1] as usize];
+                        let at = list.as_mut_ptr();
+                        self.lists.push(list);
+                        (*ev(a[0])).mEffects = at;
+                        at as usize as i64
+                    }
+                    _ => {
+                        (*ev(a[0])).mEffects = std::ptr::null_mut();
+                        0
+                    }
+                }
+            },
             _ => return None,
         })
     }
@@ -1095,28 +1166,27 @@ impl EvTable {
     }
 }
 
-/// The one table (the C++'s globals: loaded once at start-up, read by the simulation's and the AI's threads as the
-/// C++ read its vectors, unlocked; a lock would also be held across an effect's run, which reads the table again).
-struct GameTable(std::cell::UnsafeCell<Option<EvTable>>);
-// SAFETY: as the C++ globals were: written by the load before the readers start
-unsafe impl Sync for GameTable {}
-static TABLE: GameTable = GameTable(std::cell::UnsafeCell::new(None));
+/// The one table (the C++'s globals: loaded once at start-up, read by the simulation's and the AI's threads).
+struct TableGuard(EvTable);
+// SAFETY: `EvTable` holds raw `*mut i32` pointers into its own `lists` allocations; access is serialized by `TABLE`.
+unsafe impl Send for TableGuard {}
+static TABLE: std::sync::Mutex<TableGuard> =
+    std::sync::Mutex::new(TableGuard(EvTable { effects: Vec::new(), events: Vec::new(), lists: Vec::new() }));
 
-/// The game's table.
-#[allow(clippy::mut_from_ref)]
-fn table() -> &'static mut EvTable {
-    // SAFETY: see GameTable
-    unsafe { (*TABLE.0.get()).get_or_insert_with(EvTable::default) }
+/// Run `f` with exclusive access to the global event table.
+fn with_table<R>(f: impl FnOnce(&mut EvTable) -> R) -> R {
+    let mut guard = TABLE.lock().unwrap_or_else(|e| e.into_inner());
+    f(&mut guard.0)
 }
 
 /// `EEEvent::GetEventEffect(index)`: the effect record `index` (null past the table).
 pub fn ee_scenario_ev_effect_at(index: u32) -> *mut EeScenarioEvEffect {
-    table().effect_at(index)
+    with_table(|t| t.effect_at(index))
 }
 
 /// `EEEvent::Get(id)`: the event of id `id` (null off the table).
 pub fn ee_scenario_ev_event(id: i32) -> *mut EeScenarioEvent {
-    table().event(id)
+    with_table(|t| t.event(id))
 }
 
 // ---- the game's host and the C ABI (EEEvent.cpp's members forward here)
@@ -1166,14 +1236,16 @@ impl EvHost for EeScenarioEvGame {
                     ee_base::fs::cppfile::ee_fs_read_ulong(core::ptr::with_exposed_provenance_mut(file as usize), value)
                         as i64
                 };
-                if let Some(v) = table().op(op, &a, &mut read) {
+                if let Some(v) = with_table(|t| t.op(op, &a, &mut read)) {
                     return v;
                 }
                 if op == EE_SCENARIO_EV_EFFECTS_READ {
                     // the effect records' bytes into the table's (a1, a2: where and how many)
-                    let t = table();
-                    let bytes = (t.effects.len() * std::mem::size_of::<EeScenarioEvEffect>()) as i64;
-                    let args = [a[0], t.effects.as_mut_ptr() as usize as i64, bytes, 0];
+                    let (ptr, bytes) = with_table(|t| {
+                        let bytes = (t.effects.len() * std::mem::size_of::<EeScenarioEvEffect>()) as i64;
+                        (t.effects.as_mut_ptr() as usize as i64, bytes)
+                    });
+                    let args = [a[0], ptr, bytes, 0];
                     return crate::scenario::event_native::event(op, &args).unwrap_or(0);
                 }
                 // the world's reads (world_views.rs), then the other statements (event_native.rs; an operation

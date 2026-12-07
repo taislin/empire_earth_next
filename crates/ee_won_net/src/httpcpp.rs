@@ -9,7 +9,7 @@ use crate::cppcore::{
     completion, core, hold, n_completion_call, n_op_completion, n_op_force_finish, n_op_kill, n_op_set_completion,
     n_op_status, object_of, op, ref_add, ref_release, socket, EeWonCoreHooks, EeWonCoreObject,
 };
-use crate::hostop::{ee_won_hostop_bytes, ee_won_hostop_num, ee_won_hostop_set, EeWonHostOp};
+use crate::hostop::{ee_won_hostop_num, ee_won_hostop_set, EeWonHostOp};
 use crate::httpengine::{EeWonHttpConn, EeWonHttpSession, HttpConnHost, HttpObj, HttpSessionHost};
 use crate::httpget::{
     EE_WON_HTTPGET_CLOSE, EE_WON_HTTPGET_HOST, EE_WON_HTTPGET_MODE, EE_WON_HTTPGET_RANGE_RESUME, EE_WON_HTTPGET_SOCKET,
@@ -53,15 +53,6 @@ fn conn_of(c: HttpObj) -> Option<&'static EeWonHttpConn> {
     unsafe { p.as_ref() }
 }
 
-unsafe extern "C" fn vec_sink(context: *mut c_void, bytes: *const u8, length: usize) {
-    // SAFETY: the Vec handed to ee_won_hostop_bytes
-    let v = unsafe { &mut *context.cast::<Vec<u8>>() };
-    if length > 0 {
-        // SAFETY: the hook's bytes
-        v.extend_from_slice(unsafe { std::slice::from_raw_parts(bytes, length) });
-    }
-}
-
 pub(crate) struct NativeHttpConn(pub(crate) HttpObj);
 
 impl HttpConnHost for NativeHttpConn {
@@ -78,20 +69,16 @@ impl HttpConnHost for NativeHttpConn {
         ref_release(obj.ptr());
     }
     fn op_status(&self, o: HttpObj) -> i32 {
-        // SAFETY: the op
-        unsafe { n_op_status(o.ptr()) as i32 }
+        n_op_status(o.ptr())
     }
     fn op_kill(&self, o: HttpObj) {
-        // SAFETY: the op
-        unsafe { n_op_kill(o.ptr()) };
+        n_op_kill(o.ptr());
     }
     fn op_force_finish(&self, o: HttpObj, status: i32) {
-        // SAFETY: the op
-        unsafe { n_op_force_finish(o.ptr(), status as _) };
+        n_op_force_finish(o.ptr(), status as _);
     }
     fn op_completion(&self, o: HttpObj) -> Option<HttpObj> {
-        // SAFETY: the op
-        let c = unsafe { n_op_completion(o.ptr()) };
+        let c = n_op_completion(o.ptr());
         if c.is_null() {
             return None;
         }
@@ -178,12 +165,12 @@ impl HttpSessionHost for NativeHttpSession {
     }
     fn op_host(&self, o: HttpObj) -> Vec<u8> {
         let h = host_op(o);
-        let mut out = Vec::new();
-        if !h.is_null() {
-            // SAFETY: the op's live Rust op; vec_sink borrows `out`
-            unsafe { ee_won_hostop_bytes(h, EE_WON_HTTPGET_HOST, 0, vec_sink, (&mut out as *mut Vec<u8>).cast()) };
+        if h.is_null() {
+            Vec::new()
+        } else {
+            // SAFETY: the op's live Rust op
+            unsafe { &*h }.bytes(EE_WON_HTTPGET_HOST, 0).unwrap_or_default()
         }
-        out
     }
     fn new_conn(&self) -> HttpObj {
         // SAFETY: the table's contract

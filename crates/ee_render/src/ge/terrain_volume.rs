@@ -89,21 +89,12 @@ pub fn tile_rows_in_volume(volume: &[Ge3DPoint], tile_rows: &[(u32, u32)]) -> (V
     (out, (min_x, min_y), (max_x, max_y))
 }
 
-/// `tile_rows_in_volume` over the C++ rows in place.
-///
-/// # Safety
-/// `rows` holds `count` rows.
-pub unsafe fn tile_rows_in_volume_raw(
+/// `tile_rows_in_volume` over `GeTmRow` slices.
+pub fn tile_rows_in_volume_rows<T>(
     volume: &[Ge3DPoint],
-    rows: *const GeTmRow,
-    count: u32,
+    rows: &[GeTmRow<T>],
 ) -> (Vec<TileRow>, (i32, i32), (i32, i32)) {
-    let mut starts = Vec::with_capacity(count as usize);
-    for i in 0..count as usize {
-        // SAFETY: the caller's contract
-        let row = unsafe { *rows.add(i) };
-        starts.push((row.start, row.count));
-    }
+    let starts: Vec<(u32, u32)> = rows.iter().map(|r| (r.start, r.count)).collect();
     tile_rows_in_volume(volume, &starts)
 }
 

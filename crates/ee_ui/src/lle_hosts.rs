@@ -525,7 +525,7 @@ pub unsafe fn ee_ui_control_virt(control: *mut c_void, which: u32, f: *const f32
 /// # Safety
 /// The host contract: `o` the class's live object, `f` the live floats its op reads and writes.
 #[cfg(not(test))]
-pub unsafe fn ee_ui_background_full_host(
+pub(crate) unsafe fn ee_ui_background_full_host(
     o: *mut c_void,
     op: EeUiOp,
     a: isize,
@@ -816,7 +816,7 @@ fn bg_table_file_count(o: *mut c_void, _a: isize, _b: isize, _c: isize, _d: isiz
     use crate::lle_cpp::{Cpp, EeUiShimULongOut};
     let mut count: u32 = 0;
     let result = crate::lle_cpp::Ffi.file_read_count(o as usize, EeUiShimULongOut::of(&mut count));
-    f[0] = f32::from_bits(count as u32);
+    f[0] = f32::from_bits(count);
     result as isize
 }
 

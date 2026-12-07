@@ -45,8 +45,8 @@ pub fn platform_priority(priority: i32) -> i32 {
 /// to auto-delete, `destroy(context)` (the C++ deletes the object, and with it this one).
 #[derive(Clone, Copy)]
 pub struct EeWonThreadBody {
-    pub run: Option<unsafe extern "C" fn(context: *mut c_void)>,
-    pub destroy: Option<unsafe extern "C" fn(context: *mut c_void)>,
+    pub run: Option<unsafe fn(context: *mut c_void)>,
+    pub destroy: Option<unsafe fn(context: *mut c_void)>,
     pub context: *mut c_void,
 }
 
@@ -232,7 +232,7 @@ pub struct EeWonTimerThread {
 // SAFETY: `state` is touched only under `lock`; the rest are platform handles and atomics
 unsafe impl Send for EeWonTimerThread {}
 
-unsafe extern "C" fn timer_thread_run(context: *mut c_void) {
+unsafe fn timer_thread_run(context: *mut c_void) {
     // SAFETY: the timer thread passes itself
     let t = unsafe { &*(context as *const EeWonTimerThread) };
     t.thread_func();

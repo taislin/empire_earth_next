@@ -114,6 +114,19 @@ pub struct StartConfig {
     pub force_fallback: bool,
 }
 
+/// What the UI overlay draws into (docs/progress/iced-migration-plan.md): the device, and the back buffer's texture
+/// view, format and size in texels (`physical`) and in the game's pixels (`logical`; they differ under a render
+/// scale).
+pub struct OverlayTarget<'a> {
+    pub adapter: &'a wgpu::Adapter,
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
+    pub view: &'a wgpu::TextureView,
+    pub format: wgpu::TextureFormat,
+    pub physical: (u32, u32),
+    pub logical: (u32, u32),
+}
+
 /// Everything GX needs of a GPU. The real one is `gpu::WgpuBackend`.
 pub trait Backend {
     fn start(&mut self, config: &StartConfig) -> Result<AdapterInfo, StartError>;
@@ -140,6 +153,8 @@ pub trait Backend {
     fn swap_acquire(&mut self, primary: SurfaceId) -> bool;
     fn swap_begin_pass(&mut self, primary: SurfaceId);
     fn swap_present(&mut self, primary: SurfaceId);
+    /// Hands surface `target`'s texture to `draw` (the UI overlay, [`Gx::draw_overlay`]); a fake has none.
+    fn overlay(&mut self, _target: SurfaceId, _logical: (u32, u32), _draw: &mut dyn FnMut(&OverlayTarget<'_>)) {}
     /// The live GPU objects (`EE_GX_STATS`'s "GX live" line); a fake has none.
     fn live(&self) -> LiveCounts {
         LiveCounts::default()
@@ -311,6 +326,8 @@ pub struct Gx<B: Backend, P: Platform> {
     check_present: Option<bool>,
     check_frame: u32,
     last_present_size: (u32, u32),
+    /// the surface the last present showed: the back buffer the overlay draws into
+    last_present_source: Option<SurfaceId>,
     next_frame_us: u64,
     pub hook: Option<PresentHook>,
     /// frames presented, and presents dropped because no swap chain image was acquired (`EE_GX_STATS`'s "GX live")
@@ -356,6 +373,7 @@ impl<B: Backend, P: Platform> Gx<B, P> {
             check_present: None,
             check_frame: 0,
             last_present_size: (0, 0),
+            last_present_source: None,
             next_frame_us: 0,
             hook: None,
             presents: 0,
@@ -383,6 +401,9 @@ impl<B: Backend, P: Platform> Gx<B, P> {
     }
 
     fn remove_surface(&mut self, id: SurfaceId) {
+        if self.last_present_source == Some(id) {
+            self.last_present_source = None;
+        }
         self.backend.release_surface(id);
         self.surfaces[id] = None;
         self.free.push(id);
@@ -961,9 +982,25 @@ impl<B: Backend, P: Platform> Gx<B, P> {
         Some((hook, self.s(request.primary).native.window, self.s(request.source).handle))
     }
 
+    /// The UI overlay: `draw` gets the back buffer the last present showed (the frame being built, before the
+    /// game's software pointer goes on top), after GX's own work is submitted, so that the overlay's submission
+    /// follows it on the queue. False when nothing was presented yet.
+    pub fn draw_overlay(&mut self, draw: &mut dyn FnMut(&OverlayTarget<'_>)) -> bool {
+        let Some(source) = self.last_present_source else { return false };
+        if self.surfaces.get(source).is_none_or(Option::is_none) {
+            return false;
+        }
+        self.for_gpu_write(source);
+        self.submit();
+        let logical = (self.s(source).width, self.s(source).height);
+        self.backend.overlay(source, logical, draw);
+        true
+    }
+
     /// `GXSurfaceData::Present` after the hook.
     pub fn present(&mut self, request: &PresentRequest) {
         let PresentRequest { primary, source, wait } = *request;
+        self.last_present_source = Some(source);
         let (client_width, client_height) = self.plat.client_size(self.s(primary).window);
         if client_width <= 0 || client_height <= 0 {
             return;

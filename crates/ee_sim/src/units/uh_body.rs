@@ -655,7 +655,6 @@ pub fn hack_create_building<H: UhHost + ?Sized>(h: &mut H, unit_type: i32, x: i6
 #[cfg(not(test))]
 pub(crate) mod game {
     use super::*;
-    use std::ffi::c_void;
 
     /// The game's: `ee_units_uh_host` and the Rust patrol groups and unit utilities.
     pub(crate) struct UhGame;
@@ -667,7 +666,7 @@ pub(crate) mod game {
             }
             // SAFETY: one statement over the world's live objects (the decision runs on the simulation thread; the
             // plain record reads and stores first: cu_view.rs)
-            unsafe {
+            {
                 if let Some(v) = crate::units::cu_view::uh_view(op, a, b, c, d, f) {
                     return v;
                 }
@@ -677,12 +676,12 @@ pub(crate) mod game {
                 if let Some(v) = crate::units::host_fwd::uh_map(op, a, b, c, d, f) {
                     return v;
                 }
-                (crate::host::game().ee_units_uh_host)(op, a, b, c, d, f.as_mut_ptr())
+                (crate::host::game().ee_units_uh_host)(op, a, b, c, d)
             }
         }
         fn pg_nearest(&mut self, group: u64, x: i32, y: i32) -> u64 {
             // SAFETY: a town's live patrol group
-            unsafe { crate::units::patrol_group::ee_units_pg_nearest(group as usize as *mut _, x, y) as usize as u64 }
+            crate::units::patrol_group::ee_units_pg_nearest(group as usize as *mut _, x, y) as usize as u64
         }
         fn pg_new(&mut self) -> u64 {
             crate::units::patrol_group::ee_units_pg_new() as usize as u64
@@ -694,24 +693,16 @@ pub(crate) mod game {
             crate::units::patrol_group::game_dereference(group)
         }
         fn plan_wall(&mut self, start: (f32, f32), end: (f32, f32), class: u64, player: u64, pieces: u64) {
-            // SAFETY: a live class and player, the host's new list
-            unsafe {
-                crate::units::uu_ffi::ee_units_uu_plan_wall(
-                    start.0,
-                    start.1,
-                    end.0,
-                    end.1,
-                    class,
-                    player,
-                    1,
-                    0,
-                    pieces as usize as *mut c_void,
-                )
-            }
+            crate::units::uu_ffi::plan_wall_handle(
+                [start.0, start.1],
+                [end.0, end.1],
+                [class, player, pieces],
+                true,
+                false,
+            );
         }
         fn farm_drop_sites(&mut self, farm: u64, sites: u64) -> bool {
-            // SAFETY: a live farm, the host's new list
-            unsafe { crate::units::uu_ffi::ee_units_uu_farm_drop_sites(farm, sites as usize as *mut c_void) != 0 }
+            crate::units::uu_ffi::farm_drop_sites_handle(farm, sites)
         }
         fn farm_key(&mut self, unit: u64) -> FarmKey {
             crate::units::rec::with_unit(unit, |u| FarmKey {
@@ -723,42 +714,29 @@ pub(crate) mod game {
             .unwrap_or_default()
         }
         fn new_load(&mut self, kind: u8, container: u64, units: &mut Vec<u64>, arg: bool) -> u64 {
-            // SAFETY: live units (goal_calls.rs)
-            unsafe {
-                crate::units::goal_calls::sort_load_units(units);
-                crate::units::goal_calls::new_load(kind, arg, container, units) as usize as u64
-            }
+            crate::units::goal_calls::sort_load_units(units);
+            let goal = crate::units::goal_obj::goal_new(kind, arg);
+            crate::units::goal_obj::invoke_list(
+                goal,
+                crate::units::rust_goal::EE_UNITS_GOAL_NEW_LOAD,
+                (container, 0),
+                units,
+            );
+            goal
         }
         fn add_load_units(&mut self, goal: u64, units: &[u64]) {
-            use crate::units::goal_obj::{ee_units_goal_call, EeUnitsGoalBase};
             for &unit in units {
-                // SAFETY: a live load goal, live units
-                unsafe {
-                    ee_units_goal_call(
-                        crate::units::rust_goal::EE_UNITS_GOAL_LOAD_ADD_UNIT,
-                        goal as usize as *const EeUnitsGoalBase,
-                        unit,
-                        0,
-                        std::ptr::null_mut(),
-                    )
-                };
+                crate::units::goal_obj::invoke(goal, crate::units::rust_goal::EE_UNITS_GOAL_LOAD_ADD_UNIT, (unit, 0));
             }
         }
         fn filter_loadable(&mut self, transport: u64, units: &mut Vec<u64>, rejected: &mut Vec<u64>) {
-            use crate::units::cls_transport::Cls;
             // EEUnitClassOfKind<EE_CLASS_KIND_TRANSPORT>(ComplexOf(a)->mUnitClass)
-            // SAFETY: a live complex unit and its class
-            let class = unsafe {
-                let class = (*crate::units::rec::unit(transport)).mUnitClass as usize as u64;
-                let transporting = class != 0
-                    && Cls(crate::units::rec::class(transport)).kinds() & crate::units::kinds::EE_CLASS_KIND_TRANSPORT
-                        != 0;
-                if transporting {
-                    class
-                } else {
-                    0
-                }
-            };
+            let class = crate::units::uu_host::read(|t| {
+                let c = crate::units::rec::unit_view(t, transport)?.class()?;
+                let kinds = crate::units::kinds::class_kinds_of(c.category() as u32);
+                (kinds & crate::units::kinds::EE_CLASS_KIND_TRANSPORT != 0).then(|| c.handle())
+            })
+            .unwrap_or(0);
             crate::units::ucn_noted::filter_loadable_list(class, units, transport, rejected);
         }
     }

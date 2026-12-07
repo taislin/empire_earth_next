@@ -72,7 +72,10 @@ pub(crate) fn op<C: Cpp + ?Sized>(c: &mut C, p: usize, op: u32, a: i64, b: i64, 
         EE_SCREENS_PT_OP_POINTS_MAX => c.pt_points_max(),
         // a: the text's address, b: its length
         EE_SCREENS_PT_OP_TEXT => {
-            c.pt_text(p, EeScreensShimText { ptr: a as usize as *const u8, len: b as usize });
+            c.pt_text(
+                p,
+                EeScreensShimText { ptr: core::ptr::with_exposed_provenance::<u8>(a as usize), len: b as usize },
+            );
             0
         }
         EE_SCREENS_PT_OP_UPDATE_HELP => {

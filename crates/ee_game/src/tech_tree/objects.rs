@@ -8,8 +8,8 @@
 use std::ffi::c_void;
 
 use ee_sim::tech::nodes::{
-    ee_tech_walk_node, ee_tech_walk_tree, EeTechHostIo, EeTechNodeDataFields, EeTechNodeFields, EeTechNodeOp,
-    EeTechNodeRef, EeTechTreeFields, EeTechTreeOp,
+    ee_tech_walk_node, ee_tech_walk_tree, EeTechNodeDataFields, EeTechNodeFields, EeTechNodeOp, EeTechNodeRef,
+    EeTechTreeFields, EeTechTreeOp,
 };
 use ee_sim::tech::tree_objects as to;
 
@@ -21,8 +21,18 @@ pub(crate) fn tree_fields(tree: P) -> *mut EeTechTreeFields {
     tree as *mut EeTechTreeFields
 }
 
+pub(crate) fn tf<'a>(tree: P) -> &'a mut EeTechTreeFields {
+    // SAFETY: a live tree's record
+    unsafe { &mut *tree_fields(tree) }
+}
+
 pub(crate) fn node_fields(node: P) -> *mut EeTechNodeFields {
     node as *mut EeTechNodeFields
+}
+
+pub(crate) fn nf<'a>(node: P) -> &'a mut EeTechNodeFields {
+    // SAFETY: a live node's record
+    unsafe { &mut *node_fields(node) }
 }
 
 /// The node's data record (NULL without data, or for a NULL node).
@@ -30,62 +40,66 @@ pub(crate) fn node_data(node: P) -> *mut EeTechNodeDataFields {
     if node == 0 {
         return std::ptr::null_mut();
     }
-    // SAFETY: a live node's record
-    unsafe { (*node_fields(node)).mData }
+    nf(node).mData
+}
+
+pub(crate) fn nd<'a>(node: P) -> &'a EeTechNodeDataFields {
+    // SAFETY: a live node with its data
+    unsafe { &*node_data(node) }
+}
+
+pub(crate) fn nd_mut<'a>(node: P) -> &'a mut EeTechNodeDataFields {
+    // SAFETY: a live node with its data
+    unsafe { &mut *node_data(node) }
 }
 
 /// The node's tree (`mTree`).
 pub(crate) fn tree_of(node: P) -> P {
-    // SAFETY: a live node's record
-    unsafe { (*node_fields(node)).mTree as P }
+    nf(node).mTree as P
 }
 
 pub(crate) fn set_tree(node: P, tree: P) {
-    // SAFETY: a live node's record
-    unsafe { (*node_fields(node)).mTree = tree as *mut _ };
+    nf(node).mTree = tree as *mut _;
 }
 
 /// The node's button (`mButton`, an `EEButtonObject*`).
 pub(crate) fn button(node: P) -> P {
-    // SAFETY: a live node's record
-    unsafe { (*node_fields(node)).mButton as P }
+    nf(node).mButton as P
 }
 
 /// `EEButtonObject::Get(id)` (NULL past the table).
 pub(crate) fn button_get(id: i64) -> P {
-    ee_data::db_tables::buttons().at(id as u32 as u32 as usize) as P
+    ee_data::db_tables::buttons().at(id as u32 as usize) as P
 }
 
 /// `mButton = EEButtonObject::Get(id)`.
 pub(crate) fn set_button_id(node: P, id: i32) {
     let b = button_get(id as i64);
-    // SAFETY: a live node's record
-    unsafe { (*node_fields(node)).mButton = b as *mut _ };
+    nf(node).mButton = b as *mut _;
 }
 
 /// The other node's data and button shared (operator='s pointers).
 pub(crate) fn share(node: P, other: P) {
-    // SAFETY: two live nodes' records
-    unsafe {
-        (*node_fields(node)).mData = (*node_fields(other)).mData;
-        (*node_fields(node)).mButton = (*node_fields(other)).mButton;
-    }
+    let (data, button) = {
+        let o = nf(other);
+        (o.mData, o.mButton)
+    };
+    let n = nf(node);
+    n.mData = data;
+    n.mButton = button;
 }
 
 /// `mData = new RTSTechTreeNodeData()`.
 pub(crate) fn data_new(node: P) {
-    // SAFETY: a live node's record
-    unsafe { (*node_fields(node)).mData = to::data_new() };
+    nf(node).mData = to::data_new();
 }
 
 /// `delete std::exchange(mData, nullptr)`.
 pub(crate) fn data_delete(node: P) {
-    // SAFETY: a live node's record; its data the load made (not shared with a live copy: Unload's contract)
-    unsafe {
-        let d = std::mem::replace(&mut (*node_fields(node)).mData, std::ptr::null_mut());
-        if !d.is_null() {
-            to::data_drop(d);
-        }
+    let d = std::mem::replace(&mut nf(node).mData, std::ptr::null_mut());
+    if !d.is_null() {
+        // SAFETY: its data the load made (not shared with a live copy: Unload's contract)
+        unsafe { to::data_drop(d) };
     }
 }
 
@@ -120,20 +134,17 @@ pub(crate) fn node_ref(node: P) -> EeTechNodeRef {
 
 /// `mEpochs.size()`.
 pub(crate) fn epoch_count(tree: P) -> i64 {
-    // SAFETY: a live tree's record
-    unsafe { (*tree_fields(tree)).epochs().len() as i64 }
+    tf(tree).epochs().len() as i64
 }
 
 /// `&mEpochs[i]`.
 pub(crate) fn epoch_at(tree: P, i: i64) -> P {
-    // SAFETY: a live tree's record
-    unsafe { (*tree_fields(tree)).epoch(i).unwrap_or(0) }
+    tf(tree).epoch(i).unwrap_or(0)
 }
 
 /// `mEpochs.Resize(n)`: new epochs until there are `n`.
 pub(crate) fn epochs_resize(tree: P, n: i64) {
-    // SAFETY: a live tree's record; no other borrow of its list
-    let list = unsafe { (*tree_fields(tree)).epochs_mut() };
+    let list = tf(tree).epochs_mut();
     while (list.len() as i64) < n {
         list.push(to::node_new(true) as P);
     }
@@ -148,37 +159,27 @@ pub(crate) fn get(tree: P, id: i32) -> P {
 /// The player's tree (`mTechnologies`; 0 without one).
 pub(crate) fn player_tree(player: P) -> P {
     // SAFETY: a live player's pointer member
-    unsafe { (*ee_sim::world::player_fields::objects_of(player as u64)).mTechnologies as P }
-}
-
-/// The tree walks' host (`EETechHost`).
-pub(crate) unsafe extern "C" fn tech_host(tree: *mut c_void, op: i32, io: *mut EeTechHostIo) -> i32 {
-    // SAFETY: the walk's live io
-    unsafe { ee_gamecpp_tech_host(tree, op, io as *mut _) }
+    unsafe { (*ee_sim::world::player_fields::objects_of(player as u64)).mTechnologies.raw() }
 }
 
 /// `EETechTreeNode::Walk`: a node's (or an epoch's) operation over its tree.
 pub(crate) fn walk(node: P, op: EeTechNodeOp, a: i32, b: bool, unit: P) -> i32 {
     let tree = tree_of(node);
-    // SAFETY: the node's live records and its tree's
-    unsafe {
-        ee_tech_walk_node(
-            tree as *mut c_void,
-            tech_host,
-            op,
-            tree_fields(tree),
-            node_ref(node),
-            a,
-            b,
-            unit as *mut c_void,
-        )
-    }
+    ee_tech_walk_node(
+        tree as *mut c_void,
+        ee_gamecpp_tech_host,
+        op,
+        tree_fields(tree),
+        node_ref(node),
+        a,
+        b,
+        unit as *mut c_void,
+    )
 }
 
 /// `EETechTree::Walk`.
 pub(crate) fn tree_walk(tree: P, op: EeTechTreeOp, a: i32, b: i32) -> i32 {
-    // SAFETY: the tree's live record
-    unsafe { ee_tech_walk_tree(tree as *mut c_void, tech_host, op, tree_fields(tree), a, b, std::ptr::null_mut()) }
+    ee_tech_walk_tree(tree as *mut c_void, ee_gamecpp_tech_host, op, tree_fields(tree), a, b, std::ptr::null_mut())
 }
 
 /// The virtual `GetIsAvailable` (an epoch's answer is the walk's too).
@@ -187,17 +188,16 @@ pub(crate) fn is_available(node: P) -> bool {
 }
 
 /// The virtual `GetIsObsolete`: an epoch's flag, a node's walk.
-pub extern "C" fn ee_gamecpp_tech_obj_obsolete(node: *mut c_void) -> bool {
+pub fn ee_gamecpp_tech_obj_obsolete(node: *mut c_void) -> bool {
     let n = node as P;
     if is_epoch(n) {
-        // SAFETY: a live epoch's record
-        return unsafe { (*node_fields(n)).mIsObsolete };
+        return nf(n).mIsObsolete;
     }
     walk(n, EeTechNodeOp::IsObsolete, 0, false, 0) != 0
 }
 
 /// The virtual `GetCost`: an epoch's or a node's.
-pub extern "C" fn ee_gamecpp_tech_obj_cost(node: *mut c_void, resource: i32, unit_class: i32, scale: f32) -> i32 {
+pub fn ee_gamecpp_tech_obj_cost(node: *mut c_void, resource: i32, unit_class: i32, scale: f32) -> i32 {
     if is_epoch(node as P) {
         super::host::ee_gamecpp_tech_epoch_get_cost(node, resource, unit_class, scale)
     } else {
@@ -206,17 +206,16 @@ pub extern "C" fn ee_gamecpp_tech_obj_cost(node: *mut c_void, resource: i32, uni
 }
 
 /// The virtual `GetBuildTime`: an epoch's (half for a computer player), a node's data's.
-pub extern "C" fn ee_gamecpp_tech_obj_build_time(node: *mut c_void) -> i32 {
+pub fn ee_gamecpp_tech_obj_build_time(node: *mut c_void) -> i32 {
     if is_epoch(node as P) {
         return super::load::ee_gamecpp_tech_epoch_build_time(node);
     }
-    // SAFETY: a node with its data
-    unsafe { (*node_data(node as P)).mBuildTime }
+    nd(node as P).mBuildTime
 }
 
 /// The virtual `LoadMedia` (`load`) and `UnloadMedia`: an epoch's (its buildings' unit classes, then its own), a
 /// node's walk.
-pub extern "C" fn ee_gamecpp_tech_obj_media(node: *mut c_void, player: *mut c_void, load: bool) {
+pub fn ee_gamecpp_tech_obj_media(node: *mut c_void, player: *mut c_void, load: bool) {
     let n = node as P;
     match (is_epoch(n), load) {
         (true, true) => super::host::ee_gamecpp_tech_epoch_load_media(node, player),
@@ -234,20 +233,18 @@ pub(crate) fn unit_class(node: P, i: usize) -> i32 {
 }
 
 /// `GetUnitClass(i)` for the C++.
-pub extern "C" fn ee_gamecpp_tech_obj_unit_class(node: *mut c_void, i: u32) -> i32 {
+pub fn ee_gamecpp_tech_obj_unit_class(node: *mut c_void, i: u32) -> i32 {
     unit_class(node as P, i as usize)
 }
 
 /// `EETechTree::Get` for the C++ (an `EETechTreeNode*`, or NULL).
-pub extern "C" fn ee_gamecpp_tech_obj_get(tree: *mut c_void, id: i32) -> *mut c_void {
+pub fn ee_gamecpp_tech_obj_get(tree: *mut c_void, id: i32) -> *mut c_void {
     get(tree as P, id) as *mut c_void
 }
 
 /// `~EETechTree`: the saved game's lists, then the epochs in order.
 pub fn ee_gamecpp_tech_tree_free(tree: *mut c_void) {
-    let t = tree_fields(tree as P);
-    // SAFETY: the tree's live record, freed once
-    let t = unsafe { &mut *t };
+    let t = tf(tree as P);
     t.mSaved = None;
     for epoch in t.take_epochs() {
         node_delete(epoch);
@@ -312,48 +309,48 @@ pub(crate) fn save_version() -> (u32, u32) {
 /// `EEUnitClassCount()`.
 pub(crate) fn class_count() -> i64 {
     // SAFETY: a read of the class table
-    let t = unsafe { ee_sim::world::WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     ee_sim::world::ClassView::count(&t) as i64
 }
 
 /// `gUnitClassTable[i]` (0: none).
 pub(crate) fn class_at(i: i64) -> P {
     // SAFETY: as class_count
-    let t = unsafe { ee_sim::world::WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     usize::try_from(i).ok().and_then(|i| ee_sim::world::ClassView::by_index(&t, i)).map_or(0, |c| c.handle() as P)
 }
 
 /// A class's `mUnitType`, `mFamily`.
 pub(crate) fn class_type(class: P) -> i64 {
     // SAFETY: a live class
-    let t = unsafe { ee_sim::world::WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     unsafe { ee_sim::world::ClassView::of(&t, class as u64) }.map_or(0, |c| c.unit_type() as i64)
 }
 
 pub(crate) fn class_family(class: P) -> i64 {
     // SAFETY: a live class
-    let t = unsafe { ee_sim::world::WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     unsafe { ee_sim::world::ClassView::of(&t, class as u64) }.map_or(0, |c| c.family() as i64)
 }
 
 /// Class `i`'s `mTechnology` (`kTechNone` without the class).
 pub(crate) fn class_technology(i: i64) -> i64 {
     // SAFETY: as class_count
-    let t = unsafe { ee_sim::world::WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     usize::try_from(i).ok().and_then(|i| ee_sim::world::ClassView::by_index(&t, i)).map_or(100000, |c| c.technology())
 }
 
 /// `gWorld.GetNumPlayers()`.
 pub(crate) fn world_players() -> i64 {
     // SAFETY: a read of the world
-    let t = unsafe { ee_sim::world::WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     ee_sim::world::WorldView::global(&t).map_or(0, |w| w.num_players() as i64)
 }
 
 /// `gWorld.GetPlayer(i)` (0: none).
 pub fn world_player(i: i64) -> P {
     // SAFETY: a read of the world
-    let t = unsafe { ee_sim::world::WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     let w = ee_sim::world::WorldView::global(&t);
     usize::try_from(i).ok().and_then(|i| w?.player(i)).map_or(0, |p| p.handle() as P)
 }
@@ -361,42 +358,37 @@ pub fn world_player(i: i64) -> P {
 /// `gWorld.GetCurrentPlayer()` (0: none).
 pub(crate) fn current_player() -> P {
     // SAFETY: a read of the world
-    let t = unsafe { ee_sim::world::WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     ee_sim::world::WorldView::global(&t).and_then(|w| w.current_player()).map_or(0, |p| p.handle() as P)
 }
 
 /// A player's `mPlayerID`.
 pub(crate) fn player_id(player: P) -> i64 {
     // SAFETY: a live player
-    let t = unsafe { ee_sim::world::WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     unsafe { ee_sim::world::PlayerView::of(&t, player as u64) }.map_or(0, |p| p.id() as i64)
 }
 
 /// The tree's `mCurrentEpoch`.
 pub(crate) fn current_epoch(tree: P) -> i64 {
-    // SAFETY: a live tree's record
-    unsafe { (*tree_fields(tree)).mCurrentEpoch as i64 }
+    tf(tree).mCurrentEpoch as i64
 }
 
 /// The tree's `mIsLoaded`.
 pub(crate) fn is_loaded(tree: P) -> bool {
-    // SAFETY: a live tree's record
-    unsafe { (*tree_fields(tree)).mIsLoaded }
+    tf(tree).mIsLoaded
 }
 
 /// The node data's `mKind`.
 pub(crate) fn data_kind(node: P) -> i64 {
-    // SAFETY: a node with its data
-    unsafe { (*node_data(node)).mKind as i64 }
+    nd(node).mKind as i64
 }
 
 /// The node's `mIsAllowed`.
 pub(crate) fn allowed(node: P) -> bool {
-    // SAFETY: a live node's record
-    unsafe { (*node_fields(node)).mIsAllowed }
+    nf(node).mIsAllowed
 }
 
 pub(crate) fn set_allowed(node: P, value: bool) {
-    // SAFETY: a live node's record
-    unsafe { (*node_fields(node)).mIsAllowed = value };
+    nf(node).mIsAllowed = value;
 }

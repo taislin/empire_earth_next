@@ -302,12 +302,11 @@ unsafe fn dx7_window_error(error: *const std::ffi::c_char) {
             std::ffi::CStr::from_ptr(error).to_str().unwrap_or("")
         }
     };
-    let mut line = Vec::with_capacity(16 + msg.len() + 2);
+    let mut line = Vec::with_capacity(16 + msg.len() + 1);
     line.extend_from_slice(b"CreateAWindow: ");
     line.extend_from_slice(msg.as_bytes());
-    line.extend_from_slice(b"\n\0");
-    // SAFETY: `line` is NUL-terminated.
-    unsafe { ee_base::error::ee_error_debug_out(line.as_ptr().cast(), core::ptr::null(), core::ptr::null()) };
+    line.push(b'\n');
+    ee_base::error::debug_out(&line);
 }
 
 #[cfg(not(test))]

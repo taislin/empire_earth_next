@@ -258,7 +258,7 @@ impl PlayerSaveHost for FfiHost {
 ///
 /// # Safety
 /// The records are the live map's; `f` is valid with `ctx` for the call.
-pub unsafe fn ee_units_map_load(
+pub fn ee_units_map_load(
     ctx: *mut c_void,
     f: EeUnitsPlayerSaveFn,
     rts: *mut EeUnitsRtsMapFields,
@@ -273,7 +273,7 @@ pub unsafe fn ee_units_map_load(
 ///
 /// # Safety
 /// As [`ee_units_map_load`].
-pub unsafe fn ee_units_map_save(
+pub fn ee_units_map_save(
     ctx: *mut c_void,
     f: EeUnitsPlayerSaveFn,
     rts: *mut EeUnitsRtsMapFields,

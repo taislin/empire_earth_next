@@ -3,7 +3,8 @@ use crate::hostop::*;
 
 pub(crate) unsafe extern "C" fn sink(context: *mut c_void, data: *const u8, length: usize) {
     // SAFETY: a Vec, the callee's bytes
-    unsafe { vec_sink(context, data, length) }
+    let v = unsafe { &mut *(context as *mut Vec<u8>) };
+    v.extend_from_slice(unsafe { crate::ffi::bytes(data, length) });
 }
 
 fn call(code: i32, o: [Obj; 3], n: [i64; 2], data: &[u8], ctx: Option<&Arc<EeWonAuthCtx>>) -> Reply {
@@ -137,28 +138,8 @@ fn new_session(auth_type: i32, id: u16, at: i64) -> Obj {
     call(hostop::EE_WON_HOST_PEER_NEW_SESSION, [N; 3], [s as usize as i64, 0], &[], None).obj
 }
 
-unsafe extern "C" fn keep(context: *mut c_void, data: *const u8, length: usize) {
-    // SAFETY: the Vec the test passed; the callee's bytes
-    let v = unsafe { &mut *(context as *mut Vec<u8>) };
-    *v = unsafe { crate::ffi::bytes(data, length) }.to_vec();
-}
-
 fn crypt(session: Obj, decrypt: bool, msg: &[u8]) -> (i32, Option<Vec<u8>>) {
-    let mut out = Vec::new();
-    let mut replaced = false;
-    // SAFETY: a handle (or none), the bytes, a Vec sink, a flag
-    let st = unsafe {
-        ee_won_session_crypt(
-            session.ptr(),
-            decrypt,
-            msg.as_ptr(),
-            msg.len(),
-            keep,
-            &mut out as *mut Vec<u8> as *mut c_void,
-            &mut replaced,
-        )
-    };
-    (st, replaced.then_some(out))
+    session_crypt(session.ptr(), decrypt, msg)
 }
 
 #[test]
@@ -185,8 +166,7 @@ fn a_new_session_is_a_handle_owning_the_ops_session() {
 fn the_transform_encrypts_and_decrypts_through_the_handle() {
     let (a, b) = (new_session(1, 0x1234, 0), new_session(1, 0x1234, 0));
     // CryptTransform's reference
-    // SAFETY: live handles
-    unsafe { ee_won_session_hold(a.ptr()) };
+    ee_won_session_hold(a.ptr());
     assert_eq!(count(a), 2);
     let plain = [9u8, 0, 0, 0, b'h', b'e', b'l', b'l', b'o'];
     let (st, enc) = crypt(a, false, &plain);
@@ -200,8 +180,7 @@ fn the_transform_encrypts_and_decrypts_through_the_handle() {
     assert_eq!(crypt(b, true, &enc[4..]).0, 100086);
     // anything but a session leaves the message
     assert_eq!(crypt(N, false, &plain), (0, None));
-    // SAFETY: the transform's reference
-    unsafe { ee_won_session_release(a.ptr()) };
+    ee_won_session_release(a.ptr());
     assert_eq!(count(a), 1);
     release(a);
     release(b);

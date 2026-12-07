@@ -517,7 +517,7 @@ pub(crate) fn status_string(status: i32) -> isize {
         return held(t(text));
     }
     // SAFETY: a static string or this thread's latest unnamed one, NUL-terminated
-    let d = unsafe { std::ffi::CStr::from_ptr(ee_won_net::ffi_net::ee_won_status_text(status as i32)) };
+    let d = unsafe { std::ffi::CStr::from_ptr(ee_won_net::ffi_net::ee_won_status_text(status)) };
     let desc = held(narrow_new(d.as_ptr() as isize, d.to_bytes().len()));
     let r = format(text, desc);
     release(desc);
@@ -525,7 +525,7 @@ pub(crate) fn status_string(status: i32) -> isize {
 }
 
 /// `GetWONStatusString` for the C++ (WONLobbyCore.h's inline): a text with one reference.
-pub fn ee_won_lobby_status_string(status: i32) -> *mut EeWonGstr {
+pub(crate) fn ee_won_lobby_status_string(status: i32) -> *mut EeWonGstr {
     status_string(status) as *mut EeWonGstr
 }
 

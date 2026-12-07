@@ -498,7 +498,7 @@ fn sequence(index: u32, verbose: bool) -> (u64, Vec<String>) {
         // SAFETY: every rasterizer in the list is live; the pointers handed over are the fakes'
         unsafe {
             let n = pick.map_or(0, |x| ee_ge_rast_get((*x).rust, EeGeRastVal::ScreenCount) as u32);
-            let s: u32 = if n == 0 { 0 } else { r() as u32 % n };
+            let s: u32 = if n == 0 { 0 } else { r() % n };
             if k == 0 || pick.is_none() {
                 let serial = w(|w| {
                     w.next_serial += 1;
@@ -536,7 +536,7 @@ fn sequence(index: u32, verbose: bool) -> (u64, Vec<String>) {
                 trace("deactivate 0".into());
             } else if k == 6 && n > 0 {
                 let which = r() % 22;
-                let v: u32 = if r() % 4 == 0 { r() as u32 } else { (r() % 5) as u32 };
+                let v: u32 = if r() % 4 == 0 { r() } else { r() % 5 };
                 let fl = f();
                 trace(format!("do set R{rs} s{s} {which} {v} {:08x}", bits(fl)));
                 let set = |state, value: isize| ee_ge_rast_screen_set(p, s, state, value);
@@ -594,8 +594,8 @@ fn sequence(index: u32, verbose: bool) -> (u64, Vec<String>) {
                     }
                     _ => {
                         let i = (r() % 4) as usize;
-                        t.counters[i] += (r() % 100) as u32;
-                        t.drawn_poly_count += (r() % 50) as u32;
+                        t.counters[i] += r() % 100;
+                        t.drawn_poly_count += r() % 50;
                         t.drawn_poly_area += range(0, 10);
                         t.frames_per_second = range(0, 100);
                     }
@@ -619,7 +619,7 @@ fn sequence(index: u32, verbose: bool) -> (u64, Vec<String>) {
             } else if k == 12 {
                 let placed = fake("placed") as usize;
                 fk(placed).model = model();
-                fk(placed).frame = (r() % 4) as u32;
+                fk(placed).frame = r() % 4;
                 fk(placed).scale = if r() % 2 != 0 {
                     1.0
                 } else if r() % 8 == 0 {

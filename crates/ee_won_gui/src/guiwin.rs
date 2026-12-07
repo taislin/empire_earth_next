@@ -32,7 +32,7 @@ fn bottom(r: &EeWonRect4) -> i32 {
 
 /// `AdjustPopupPosition`: the popup's `SetPos` calls (each place in turn; none when it fits) that move it back
 /// inside `bounds`, past the side it overflows, and off `avoid` when it then covers it.
-pub fn popup_adjust(popup: EeWonRect4, bounds: EeWonRect4, avoid: EeWonRect4) -> Vec<(i32, i32)> {
+pub(crate) fn popup_adjust(popup: EeWonRect4, bounds: EeWonRect4, avoid: EeWonRect4) -> Vec<(i32, i32)> {
     let mut p = popup;
     let mut moves = Vec::new();
     let mut set = |p: &mut EeWonRect4, x: i32, y: i32| {
@@ -80,17 +80,17 @@ pub fn popup_adjust(popup: EeWonRect4, bounds: EeWonRect4, avoid: EeWonRect4) ->
 }
 
 /// `DoPopup`: whether the popup joins the open ones (flagged additional while some are up).
-pub fn popup_additional(flags: i32, open: bool) -> bool {
+pub(crate) fn popup_additional(flags: i32, open: bool) -> bool {
     flags & POPUP_ADDITIONAL != 0 && open
 }
 
 /// `DoPopup`: the popup's place (-1: the parent's mouse).
-pub fn popup_place(x: i32, y: i32, mouse_x: i32, mouse_y: i32) -> (i32, i32) {
+pub(crate) fn popup_place(x: i32, y: i32, mouse_x: i32, mouse_y: i32) -> (i32, i32) {
     (if x == -1 { mouse_x } else { x }, if y == -1 { mouse_y } else { y })
 }
 
 /// `DoPopup`: whether the popup gets its own window (the flags win over the manager's default).
-pub fn popup_own_window(flags: i32, default: bool) -> bool {
+pub(crate) fn popup_own_window(flags: i32, default: bool) -> bool {
     if flags & POPUP_IN_OWN_WINDOW != 0 {
         true
     } else if flags & POPUP_NOT_IN_OWN_WINDOW != 0 {
@@ -101,24 +101,24 @@ pub fn popup_own_window(flags: i32, default: bool) -> bool {
 }
 
 /// `FindMouseWindow`'s test: the point is inside the rectangle (right and bottom edges out).
-pub fn rect_contains(r: EeWonRect4, x: i32, y: i32) -> bool {
+pub(crate) fn rect_contains(r: EeWonRect4, x: i32, y: i32) -> bool {
     x >= r.x && x < right(&r) && y >= r.y && y < bottom(&r)
 }
 
 /// `FindMouseWindow`: the topmost of the popups' windows (`rects`, oldest first) under the point.
-pub fn popup_window_at(rects: &[EeWonRect4], x: i32, y: i32) -> Option<usize> {
+pub(crate) fn popup_window_at(rects: &[EeWonRect4], x: i32, y: i32) -> Option<usize> {
     (0..rects.len()).rev().find(|&i| rect_contains(rects[i], x, y))
 }
 
 /// `CheckPopupClick`: whether a press of `button` ends the popups (the flags' low bits name the buttons).
-pub fn popup_click_ends(flags: i32, button: i32) -> bool {
+pub(crate) fn popup_click_ends(flags: i32, button: i32) -> bool {
     // the original shifted an int: only 0..31 mean anything
     (0..32).contains(&button) && flags & (1i32 << button) != 0
 }
 
 /// What `CalcModality` decides (bits): 1 the windows go modal, 2 the dialog is marked modal itself (no modal
 /// popup does it).
-pub fn modality(popups_open: bool, flags: i32, has_dialog: bool) -> u32 {
+pub(crate) fn modality(popups_open: bool, flags: i32, has_dialog: bool) -> u32 {
     let mut modal = popups_open && flags & POPUP_IS_MODAL != 0;
     let mut bits = 0;
     if has_dialog {
@@ -135,7 +135,7 @@ pub fn modality(popups_open: bool, flags: i32, has_dialog: bool) -> u32 {
 
 /// `CalcModality`'s per-window state: the dialog's own window stays free while no popup is up and the dialog is
 /// its root; every other window takes `modal`.
-pub fn window_modal(is_dialog_window: bool, popup_up: bool, dialog_is_root: bool, modal: bool) -> bool {
+pub(crate) fn window_modal(is_dialog_window: bool, popup_up: bool, dialog_is_root: bool, modal: bool) -> bool {
     if is_dialog_window && !popup_up && dialog_is_root {
         false
     } else {
@@ -144,13 +144,18 @@ pub fn window_modal(is_dialog_window: bool, popup_up: bool, dialog_is_root: bool
 }
 
 /// `EndDialog`: whether the call names the current dialog (no window or dialog named, or the current ones).
-pub fn ends_dialog(window_given: bool, window_is_modal: bool, dialog_given: bool, dialog_is_modal: bool) -> bool {
+pub(crate) fn ends_dialog(
+    window_given: bool,
+    window_is_modal: bool,
+    dialog_given: bool,
+    dialog_is_modal: bool,
+) -> bool {
     !(window_given && !window_is_modal) && !(dialog_given && !dialog_is_modal)
 }
 
 /// `PopupMenu::TimerEvent`: (the timer's new total, check the submenu now, keep the timer). In keyboard mode the
 /// timer stops untouched.
-pub fn menu_timer(keyboard: bool, acc: i32, delta: i32) -> (i32, bool, bool) {
+pub(crate) fn menu_timer(keyboard: bool, acc: i32, delta: i32) -> (i32, bool, bool) {
     if keyboard {
         return (acc, false, false);
     }
@@ -164,7 +169,7 @@ pub fn menu_timer(keyboard: bool, acc: i32, delta: i32) -> (i32, bool, bool) {
 
 /// `PopupMenu::MouseUp`: (the release count, whether the release goes to the list): the first left release
 /// after the menu opened is swallowed.
-pub fn menu_mouse_up(button: i32, count: i32) -> (i32, bool) {
+pub(crate) fn menu_mouse_up(button: i32, count: i32) -> (i32, bool) {
     if button == 0 {
         let c = count.wrapping_add(1);
         return (c, c >= 2);
@@ -174,7 +179,7 @@ pub fn menu_mouse_up(button: i32, count: i32) -> (i32, bool) {
 
 /// `PopupMenu::MouseMove`: in keyboard mode, whether the mouse really moved (which ends the mode); `None`: it did
 /// not, the move is ignored.
-pub fn menu_mouse_move(keyboard: bool, x: i32, y: i32, last_x: i32, last_y: i32) -> Option<bool> {
+pub(crate) fn menu_mouse_move(keyboard: bool, x: i32, y: i32, last_x: i32, last_y: i32) -> Option<bool> {
     if keyboard && x == last_x && y == last_y {
         return None;
     }
@@ -182,17 +187,17 @@ pub fn menu_mouse_move(keyboard: bool, x: i32, y: i32, last_x: i32, last_y: i32)
 }
 
 /// `MenuItem::CalcDimensions`: the text's size grown for the icon and the submenu arrow.
-pub fn menu_item_size(width: i32, height: i32) -> (i32, i32) {
+pub(crate) fn menu_item_size(width: i32, height: i32) -> (i32, i32) {
     (width.wrapping_add(32), height.wrapping_add(4))
 }
 
 /// `CheckSubMenu`: the submenu's place in the menu's scroll area (the item's top, 2 in from the right edge) and,
 /// from its root place, the rectangle it must not cover (the menu's width, none tall).
-pub fn submenu_place(view_width: i32, item_top: i32) -> (i32, i32) {
+pub(crate) fn submenu_place(view_width: i32, item_top: i32) -> (i32, i32) {
     (view_width.wrapping_sub(2), item_top)
 }
 
-pub fn submenu_avoid(root_x: i32, view_width: i32) -> EeWonRect4 {
+pub(crate) fn submenu_avoid(root_x: i32, view_width: i32) -> EeWonRect4 {
     EeWonRect4 { x: root_x.wrapping_sub(view_width).wrapping_add(2), y: 0, w: view_width.wrapping_sub(2), h: 0 }
 }
 

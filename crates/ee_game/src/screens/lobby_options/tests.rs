@@ -36,7 +36,7 @@ fn game_type_lines_and_strings() {
 #[test]
 fn unit_limit_lines_wrap_unsigned() {
     assert_eq!(unit_limit_line(275, 50, 25), 9);
-    assert_eq!(unit_limit_line(40, 50, 50), (40 as u32).wrapping_sub(50) / 50);
+    assert_eq!(unit_limit_line(40, 50, 50), 40_u32.wrapping_sub(50) / 50);
     assert_eq!(unit_limit_line(40, 50, 0), 0);
 }
 

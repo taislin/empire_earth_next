@@ -54,6 +54,7 @@ pub type EeWonLogicMgrHostFn = Option<fn(op: EeWonLogicMgrOp, a: isize, b: isize
 /// The inward calls (the C++ class's methods).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum EeWonLogicMgrCall {
     /// `AddLogic(a)`.
     AddLogic = 1,
@@ -193,7 +194,7 @@ impl Drop for EeWonLogicMgr {
 static MGRS: Mutex<Vec<Option<Arc<EeWonLogicMgr>>>> = Mutex::new(Vec::new());
 
 /// A new, empty manager (1-based handle).
-pub fn ee_won_logicmgr_new(host: EeWonLogicMgrHostFn) -> usize {
+pub(crate) fn ee_won_logicmgr_new(host: EeWonLogicMgrHostFn) -> usize {
     let arc = Arc::new(EeWonLogicMgr { host, list: Mutex::new(Vec::new()) });
     let mut g = MGRS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(pos) = g.iter().position(|s| s.is_none()) {
@@ -206,7 +207,7 @@ pub fn ee_won_logicmgr_new(host: EeWonLogicMgrHostFn) -> usize {
 }
 
 /// Frees a manager, releasing its logics.
-pub fn ee_won_logicmgr_free(handle: usize) {
+pub(crate) fn ee_won_logicmgr_free(handle: usize) {
     let removed = {
         let mut g = MGRS.lock().unwrap_or_else(|e| e.into_inner());
         handle.checked_sub(1).and_then(|i| g.get_mut(i)).and_then(Option::take)
@@ -215,7 +216,7 @@ pub fn ee_won_logicmgr_free(handle: usize) {
 }
 
 /// A call on a manager: 0, or `EE_WON_LOBBY_THROWN` when a logic's call threw.
-pub fn ee_won_logicmgr_call(handle: usize, call: EeWonLogicMgrCall, a: isize, b: isize) -> isize {
+pub(crate) fn ee_won_logicmgr_call(handle: usize, call: EeWonLogicMgrCall, a: isize, b: isize) -> isize {
     let mgr = {
         let g = MGRS.lock().unwrap_or_else(|e| e.into_inner());
         handle.checked_sub(1).and_then(|i| g.get(i)).and_then(|s| s.as_ref()).cloned()

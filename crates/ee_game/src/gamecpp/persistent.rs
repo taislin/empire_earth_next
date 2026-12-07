@@ -9,9 +9,8 @@
 
 use std::ffi::c_void;
 
-use ee_base::fs::cppfile::{ee_fs_read_long, ee_fs_read_ulong, file_close, file_open};
 use ee_base::fs::spec::EeFsMemFileObj;
-use ee_base::fs::CppFile;
+use ee_base::fs::{CppFile, FsFile};
 use ee_base::math::types::Ge3DPoint;
 use ee_render::geval::values::{ee_ge_3d_point_load, ee_ge_3d_point_save};
 use ee_render::gfx::ffi_manager::EeGfxEffectManager;
@@ -33,8 +32,7 @@ pub(super) const PF_BEYOND_END: i64 = 0xa;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pf(pub P);
 
-// (c_long/c_ulong: 32 bits on Windows, 64 on LP64; the reads take the value's address as the C++ `Read(T&)` did:
-// the callers pass a live value, as they did when the host case dereferenced it)
+// (c_long/c_ulong: 32 bits on Windows, 64 on LP64)
 #[allow(clippy::unnecessary_cast, clippy::not_unsafe_ptr_arg_deref)]
 impl Pf {
     fn f(self) -> CppFile {
@@ -42,28 +40,28 @@ impl Pf {
     }
     /// `Read(unsigned long&)`
     pub fn read_ulong(self, v: *mut u32) -> i64 {
-        // SAFETY: the file is a live C++ `FSFile*` and `v` a valid value (the callers' contract)
-        unsafe { ee_fs_read_ulong(self.0 as *mut c_void, v) as i64 }
+        // SAFETY: `v` is a valid value (the callers' contract)
+        self.f().read_u32(unsafe { &mut *v }) as i64
     }
     /// `Read(long&)`
     pub fn read_long(self, v: *mut i32) -> i64 {
         // SAFETY: as `read_ulong`
-        unsafe { ee_fs_read_long(self.0 as *mut c_void, v) as i64 }
+        self.f().read_i32(unsafe { &mut *v }) as i64
     }
     /// `Read(unsigned short&)`
-    pub fn read_u16(self, v: *mut u16) -> i64 {
-        // SAFETY: as `read_ulong`
-        self.f().read_u16(unsafe { &mut *v }) as i64
+    pub fn read_u16(self, v: &mut u16) -> i64 {
+        self.f().read_u16(v) as i64
     }
     /// `Read(signed char&)`
-    pub fn read_i8(self, v: *mut i8) -> i64 {
-        // SAFETY: as `read_ulong` (the byte read in place)
-        self.f().read_u8(unsafe { &mut *(v as *mut u8) }) as i64
+    pub fn read_i8(self, v: &mut i8) -> i64 {
+        let mut b = *v as u8;
+        let r = self.f().read_u8(&mut b);
+        *v = b as i8;
+        r as i64
     }
     /// `Read(unsigned char&)`
-    pub fn read_u8(self, v: *mut u8) -> i64 {
-        // SAFETY: as `read_ulong`
-        self.f().read_u8(unsafe { &mut *v }) as i64
+    pub fn read_u8(self, v: &mut u8) -> i64 {
+        self.f().read_u8(v) as i64
     }
     /// `Read(float&)`
     pub fn read_f32(self, v: *mut f32) -> i64 {
@@ -120,13 +118,11 @@ impl Pf {
     }
     /// `Open(access)`
     pub fn open(self, access: i64) -> i64 {
-        // SAFETY: as `read_ulong`
-        unsafe { file_open(self.0 as *mut c_void, access as u32) as i64 }
+        self.f().open(access as u32) as i64
     }
     /// `Close()`
     pub fn close(self) -> i64 {
-        // SAFETY: as `read_ulong`
-        unsafe { file_close(self.0 as *mut c_void) as i64 }
+        self.f().close() as i64
     }
     /// `GetIsOpen()`
     pub fn is_open(self) -> bool {
@@ -205,7 +201,7 @@ pub fn new_multiplayer() -> P {
 
 /// `new EEPChecksum(verbose)`: an empty checksum chunk.
 pub fn new_checksum(verbose: bool) -> P {
-    let rust = ee_base::error::checksum::ee_error_checksum_new(verbose);
+    let rust = Box::into_raw(Box::new(ee_base::error::checksum::EeErrorChecksum::new(verbose)));
     Box::into_raw(Box::new(ChecksumChunk { tag: PS_TAG_CHECKSUM as i32, rust })) as P
 }
 
@@ -302,8 +298,7 @@ pub fn scenario_object(p: P) -> P {
     if tag_of(p) as i64 != PS_TAG_SCENARIO {
         return 0;
     }
-    // SAFETY: a live scenario chunk
-    unsafe { object(p as *mut c_void) as P }
+    chunk_object(p)
 }
 
 /// A seed chunk's value (`EEPTGeneric<unsigned long>::mValue`).
@@ -368,7 +363,7 @@ unsafe fn seed_io(p: *mut c_void, file: *mut c_void, save: bool) -> i32 {
         f.write_chars_count(&bytes)
     } else {
         let (r, read) = f.read_chars(bytes.as_mut_ptr(), 4);
-        chunk.value = u32::from_le_bytes(bytes) as u32;
+        chunk.value = u32::from_le_bytes(bytes);
         (r, read)
     };
     if r == PF_OK && n != 4 {
@@ -421,24 +416,6 @@ unsafe fn persistent_io(p: *mut c_void, major: u32, minor: u32, file: *mut c_voi
     }
 }
 
-/// `Load` by kind (FSChunk's load of a persistent; kFSCppCalls, lle/FSMemoryFile.h).
-///
-/// # Safety
-/// As [`persistent_io`].
-pub unsafe fn ee_gamecpp_persistent_load(p: *mut c_void, major: u32, minor: u32, file: *mut c_void) -> i32 {
-    // SAFETY: the function's contract
-    unsafe { persistent_io(p, major, minor, file, false) }
-}
-
-/// `Save` by kind (FSChunk's save of a persistent).
-///
-/// # Safety
-/// As [`persistent_io`].
-pub unsafe fn ee_gamecpp_persistent_save(p: *mut c_void, major: u32, minor: u32, file: *mut c_void) -> i32 {
-    // SAFETY: the function's contract
-    unsafe { persistent_io(p, major, minor, file, true) }
-}
-
 /// `delete` by kind (a template chunk deletes its object when it owns it); nothing for NULL or an unknown tag.
 ///
 /// # Safety
@@ -453,7 +430,9 @@ pub unsafe extern "C" fn ee_gamecpp_persistent_delete(p: *mut c_void) {
             _ if p.is_null() => {}
             PS_TAG_CHECKSUM => {
                 let chunk = Box::from_raw(p as *mut ChecksumChunk);
-                ee_base::error::checksum::ee_error_checksum_free(chunk.rust);
+                if !chunk.rust.is_null() {
+                    drop(Box::from_raw(chunk.rust));
+                }
             }
             PS_TAG_SEED => drop(Box::from_raw(p as *mut SeedChunk)),
             PS_TAG_CAMERA => drop(Box::from_raw(p as *mut CameraChunk)),
@@ -486,47 +465,41 @@ impl MemFile {
     }
 
     pub fn new_with(block_size: usize, growable: bool, block_count: usize) -> MemFile {
-        use ee_base::fs::spec::{ee_fs_spec_init, TempSpec, EE_FS_KIND_MEMORY};
-        use ee_base::ustring::{ee_ustring_new, ee_ustring_startup_path, EeUStringObj};
-        let mut spec = TempSpec::new().into_inner();
-        // SAFETY: the fresh record's strings and the startup paths (FSFileSpec())
-        unsafe { ee_fs_spec_init(&mut spec, ee_ustring_startup_path(false), ee_ustring_startup_path(true)) };
+        use ee_base::fs::spec::{TempSpec, EE_FS_KIND_MEMORY};
+        use ee_base::ustring::EeUStringObj;
+        let mut spec = TempSpec::startup().into_inner();
         spec.kind = EE_FS_KIND_MEMORY;
-        let state = ee_base::fs::ffi::ee_fs_mem_new(block_size, growable, block_count);
-        let temporary_file_name = EeUStringObj { rec: ee_ustring_new() };
+        let state = Box::into_raw(Box::new(ee_base::fs::EeFsMemFile::new(block_size, growable, block_count)));
+        let temporary_file_name = EeUStringObj::new();
         MemFile(Box::into_raw(Box::new(EeFsMemFileObj { spec, temporary_file_name, state, owns_state: true })) as P)
     }
 
     /// `Load(inFile)`: the contents from a length-prefixed block of `file` (a C++ `FSFile*`).
     /// `new FSMemoryFile(state, owns_state)`: wraps an existing `EeFsMemFile*`.
     pub fn from_state(state: *mut c_void, owns_state: bool) -> MemFile {
-        use ee_base::fs::spec::{ee_fs_spec_init, TempSpec, EE_FS_KIND_MEMORY};
-        use ee_base::ustring::{ee_ustring_new, ee_ustring_startup_path, EeUStringObj};
-        let mut spec = TempSpec::new().into_inner();
-        // SAFETY: the fresh record's strings and the startup paths (FSFileSpec())
-        unsafe { ee_fs_spec_init(&mut spec, ee_ustring_startup_path(false), ee_ustring_startup_path(true)) };
+        use ee_base::fs::spec::{TempSpec, EE_FS_KIND_MEMORY};
+        use ee_base::ustring::EeUStringObj;
+        let mut spec = TempSpec::startup().into_inner();
         spec.kind = EE_FS_KIND_MEMORY;
-        let temporary_file_name = EeUStringObj { rec: ee_ustring_new() };
+        let temporary_file_name = EeUStringObj::new();
         MemFile(
             Box::into_raw(Box::new(EeFsMemFileObj { spec, temporary_file_name, state: state.cast(), owns_state })) as P
         )
     }
 
+    #[allow(clippy::mut_from_ref)]
+    fn state(&self) -> &mut ee_base::fs::EeFsMemFile {
+        // SAFETY: the live memory file's Rust state
+        unsafe { &mut *(*(self.0 as *const EeFsMemFileObj)).state }
+    }
+
     /// `Load(inFile)`: the contents from a length-prefixed block of `file` (a C++ `FSFile*`).
     pub fn load(&self, file: P) -> i64 {
-        // SAFETY: the live contents and file
-        unsafe {
-            ee_base::fs::ffi::ee_fs_mem_load_prefixed((*(self.0 as *const EeFsMemFileObj)).state, file as *mut c_void)
-                as i64
-        }
+        self.state().load_prefixed(&mut CppFile(file as *mut c_void)) as i64
     }
     /// `Save(outFile)`: the length, then the compacted contents, to `file`.
     pub fn save(&self, file: P) -> i64 {
-        // SAFETY: the live contents and file
-        unsafe {
-            ee_base::fs::ffi::ee_fs_mem_save_prefixed((*(self.0 as *const EeFsMemFileObj)).state, file as *mut c_void)
-                as i64
-        }
+        self.state().save_prefixed(&mut CppFile(file as *mut c_void)) as i64
     }
 
     /// The file, no longer freed here ([`MemFile::free`] frees it).
@@ -574,11 +547,11 @@ pub unsafe fn register_persistent(p: *mut c_void) -> i32 {
     }
     unsafe extern "C" fn load(p: *mut c_void, ma: u32, mi: u32, d: *mut EeFsMemFile) -> i32 {
         let mf = MemFile::from_state(d.cast(), false);
-        ee_gamecpp_persistent_load(p, ma, mi, mf.0 as *mut c_void)
+        persistent_io(p, ma, mi, mf.0 as *mut c_void, false)
     }
     unsafe extern "C" fn save(p: *mut c_void, ma: u32, mi: u32, d: *mut EeFsMemFile) -> i32 {
         let mf = MemFile::from_state(d.cast(), false);
-        ee_gamecpp_persistent_save(p, ma, mi, mf.0 as *mut c_void)
+        persistent_io(p, ma, mi, mf.0 as *mut c_void, true)
     }
 
     static CALLS: EeFsCppCalls = EeFsCppCalls {

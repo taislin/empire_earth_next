@@ -24,21 +24,21 @@ fn take() -> Vec<String> {
     LOG.with(|l| std::mem::take(&mut *l.borrow_mut()))
 }
 
-unsafe extern "C" fn quiet(_: *mut c_void) {}
-unsafe extern "C" fn timer_add(_: *mut c_void, _: u32) {}
-unsafe extern "C" fn c_add(c: *mut c_void) {
+fn quiet(_: *mut c_void) {}
+fn timer_add(_: *mut c_void, _: u32) {}
+fn c_add(c: *mut c_void) {
     log(format!("cref+ {}", name(c)));
 }
-unsafe extern "C" fn c_release(c: *mut c_void) {
+fn c_release(c: *mut c_void) {
     log(format!("cref- {}", name(c)));
 }
-unsafe extern "C" fn c_call(c: *mut c_void, op: *mut c_void) {
+fn c_call(c: *mut c_void, op: *mut c_void) {
     log(format!("complete {} {}", name(c), op as usize));
 }
-unsafe extern "C" fn r_add(o: *mut c_void) {
+fn r_add(o: *mut c_void) {
     log(format!("ref+ {}", o as usize));
 }
-unsafe extern "C" fn r_release(o: *mut c_void) {
+fn r_release(o: *mut c_void) {
     log(format!("ref- {}", o as usize));
 }
 thread_local! {
@@ -55,7 +55,7 @@ unsafe extern "C" fn new_completion(body: *mut EeWonCompletion) -> *mut c_void {
     log(format!("new {}", name(body as *mut c_void)));
     body as *mut c_void
 }
-unsafe extern "C" fn callback_hook(_op: *mut c_void, child: *mut c_void, param: i32) -> bool {
+unsafe fn callback_hook(_op: *mut c_void, child: *mut c_void, param: i32) -> bool {
     let h = HOST.with(|h| *h.borrow());
     unsafe { crate::hostop::ee_won_hostop_callback(h as *const EeWonHostOp, param, child) }
 }

@@ -5,7 +5,6 @@
 #![allow(non_snake_case)]
 
 /// `EEGameOptionsPlayer`'s plain members (its name stays a C++ `UWideString`), in the class's order.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeAppOptionsPlayerFields {
     /// 0/1 human, 2 computer, 3 closed
@@ -28,7 +27,6 @@ pub struct EeAppOptionsPlayerFields {
 }
 
 /// `EEGameOptions`' plain members (the slots, strings and lock stay C++), in the class's order.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeAppOptionsFields {
     pub mGameSpeed: u32,

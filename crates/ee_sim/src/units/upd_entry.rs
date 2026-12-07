@@ -10,7 +10,7 @@ use crate::World;
 /// EEUnitUpdate.cpp's `EEUpdateContext` (units round 12: this record, rust/cbindgen.toml's rename): the class, the
 /// unit, an ActionChanged's healee found (`EE_UNITS_ACT_FIND_HEALEE`) and the nearest airport found
 /// (`EE_UNITS_ACT_FIND_NEAREST_AIRPORT`).
-#[repr(C)]
+/// Update callback context (pure Rust).
 #[allow(non_snake_case)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EeUnitsUpdateContext {
@@ -44,8 +44,8 @@ pub trait UpdEntry {
 /// The host table over `context` (the C++ read and act).
 pub fn host_of(
     context: &mut EeUnitsUpdateContext,
-    read: extern "C" fn(*mut core::ffi::c_void, i32) -> i64,
-    act: extern "C" fn(*mut core::ffi::c_void, i32, i64, i64) -> i64,
+    read: fn(*mut core::ffi::c_void, i32) -> i64,
+    act: fn(*mut core::ffi::c_void, i32, i64, i64) -> i64,
 ) -> EeUnitsUpdateHost {
     EeUnitsUpdateHost {
         ctx: context as *mut EeUnitsUpdateContext as *mut core::ffi::c_void,
@@ -92,17 +92,17 @@ pub fn class_action_changed<E: UpdEntry + ?Sized>(
 mod game {
     use super::*;
 
-    extern "C" fn read(ctx: *mut core::ffi::c_void, code: i32) -> i64 {
+    fn read(ctx: *mut core::ffi::c_void, code: i32) -> i64 {
         // SAFETY: the context of the sequence's call (the one-call reads: uai_fwd_view.rs)
-        unsafe { crate::units::uai_fwd_view::upd_read_fwd(ctx, code).unwrap_or(0) }
+        let ctx = unsafe { &*ctx.cast::<EeUnitsUpdateContext>() };
+        crate::units::uai_fwd_view::upd_read_fwd(ctx, code).unwrap_or(0)
     }
-    extern "C" fn act(ctx: *mut core::ffi::c_void, code: i32, a: i64, b: i64) -> i64 {
+    fn act(ctx: *mut core::ffi::c_void, code: i32, a: i64, b: i64) -> i64 {
         // SAFETY: as above (the one-call operations first: upd_calls.rs)
-        unsafe {
-            crate::units::upd_calls::upd_call(ctx, code, a, b)
-                .or_else(|| crate::units::uai_fwd_view::upd_act_fwd(ctx, code, a, b))
-                .unwrap_or(0)
-        }
+        let ctx = unsafe { &mut *ctx.cast::<EeUnitsUpdateContext>() };
+        crate::units::upd_calls::upd_call(ctx, code, a, b)
+            .or_else(|| crate::units::uai_fwd_view::upd_act_fwd(ctx, code, a, b))
+            .unwrap_or(0)
     }
 
     pub fn host(context: &mut EeUnitsUpdateContext) -> EeUnitsUpdateHost {
@@ -116,12 +116,10 @@ mod game {
             crate::units::unit_geom::with_unit(unit, |u| u.id()).expect("a live unit")
         }
         fn update(&mut self, _world: &mut World, kind: i32, id: u32, unit: u64, host: &EeUnitsUpdateHost) {
-            // SAFETY: a table live for the call
-            unsafe { crate::units::update::ee_units_update(kind, id, unit, host) };
+            crate::units::update::ee_units_update(kind, id, unit, host);
         }
         fn action_changed(&mut self, _world: &mut World, kind: i32, id: u32, unit: u64, host: &EeUnitsUpdateHost) {
-            // SAFETY: as above
-            unsafe { crate::units::actions::ee_units_action_changed(kind, id, unit, host) };
+            crate::units::actions::ee_units_action_changed(kind, id, unit, host);
         }
         fn note_action_begin(&mut self, id: u32) {
             crate::units::notes::ee_units_note_action_begin(id);
@@ -173,10 +171,10 @@ mod tests {
         }
     }
 
-    extern "C" fn read(_: *mut core::ffi::c_void, _: i32) -> i64 {
+    fn read(_: *mut core::ffi::c_void, _: i32) -> i64 {
         0
     }
-    extern "C" fn act(_: *mut core::ffi::c_void, _: i32, _: i64, _: i64) -> i64 {
+    fn act(_: *mut core::ffi::c_void, _: i32, _: i64, _: i64) -> i64 {
         0
     }
 

@@ -28,7 +28,6 @@ use crate::gfx::effect_wall::EeGfxEffectWall;
 pub(crate) const OK: i32 = 0;
 
 /// `EEE3DSmokeGenerator`'s state (and the destruction smoke's radius, kind 0x1e).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxEffectSmoke {
     /// `mTime`: milliseconds alive (saved)
@@ -41,7 +40,6 @@ pub struct EeGfxEffectSmoke {
 
 /// `EEE2DSmokePlume`'s state (kind 0xb) and the velocity particle's (kind 0xc, the original's
 /// `EEE2DVelocityParticle`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxEffectPlume {
     /// `mAge`: 0..1 (saved)
@@ -57,7 +55,6 @@ pub struct EeGfxEffectPlume {
 }
 
 /// `EEE2DParticle`'s and `EEE3DParticle`'s state.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxEffectParticle {
     /// `mVelocity` (saved)
@@ -83,7 +80,6 @@ pub struct EeGfxEffectParticle {
 }
 
 /// `EEE2DBattlefieldAmbient`'s state (a ground decal: shell holes, blood stains).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeGfxEffectAmbient {
     /// `mType`: the graphic effect's int param 1 (saved)
@@ -128,7 +124,6 @@ impl Default for EeGfxEffectAmbient {
 
 /// `EEEDamagedEffect`'s state: its child effects' handles (owned: made on first use, freed with the record) and the
 /// finished flag (the fire functor sets it).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeGfxEffectDamaged {
     pub lists: *mut EeGfxEffectLists,
@@ -142,7 +137,6 @@ impl Default for EeGfxEffectDamaged {
 }
 
 /// `EEE3DParticleEmitter`'s state.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxEffectEmitter {
     /// `mVelocity` (saved)
@@ -159,7 +153,6 @@ pub struct EeGfxEffectEmitter {
 
 /// The aged effects' state (water splash, shock wave, screen flash, water ripple, blast wave; the teleport's and the
 /// time warp's age in milliseconds).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeGfxEffectAged {
     /// `mAge`: 0..1 over the duration, the teleport's and time warp's in ms (saved)
@@ -187,7 +180,6 @@ impl Default for EeGfxEffectAged {
 
 /// The shield's state (`effect_follow.rs`): its texture scroll and direction, its opacity, its unit's hit points at
 /// the last tick, and the draw's copies.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxEffectShield {
     /// saved
@@ -203,7 +195,6 @@ pub struct EeGfxEffectShield {
 }
 
 /// An effect's plain state: `EEEffect`'s, `EEEffect3D`'s, `EEEffect2D`'s and the leaves' that moved.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeGfxEffectRecord {
     /// `mKind`
@@ -442,7 +433,6 @@ fn save_transformation<F: EffectFile>(f: &mut F, t: &GeTransformation) -> i32 {
 /// What `EEEffect::Load` read for the C++: the graphic effect's id (when read: the C++ resolves, references and
 /// loads it) and the unit's saved id (when its read was made: the C++ keeps it in the unit pointer for
 /// RepairPointers, even after a failed read, as the original).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeGfxEffectLoaded {
     pub graphic_effect_id: u32,
@@ -527,7 +517,6 @@ pub fn save_3d<F: EffectFile>(r: &EeGfxEffectRecord, f: &mut F) -> i32 {
 }
 
 /// A 2D effect's part as saved (`EEEffect2DPart` without its graphic object and draw frame).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxEffectPart {
     pub position: Ge3DPoint,
@@ -763,7 +752,6 @@ pub const EE_GFX_EFFECT_KIND_DESTRUCTION_SMOKE: i32 = 0x1e;
 pub const EE_GFX_EFFECT_ACTION_DEAD: i32 = 0x1773;
 
 /// What a smoke generator's tick reads (the C++ fills it from the world; the unit's fields only with a unit).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxSmokeTick {
     /// `gPhysics->GetTickSeconds()`
@@ -874,7 +862,6 @@ fn damage_smoke_step<H: SmokeHost>(r: &mut EeGfxEffectRecord, t: &EeGfxSmokeTick
 
 /// The destruction smoke's set-up reads: the graphic effect's `mParam2` (the speed), `GetParam1()` and
 /// `mIntParam1`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxSmokeSetUp {
     pub param1: f32,
@@ -934,7 +921,6 @@ pub fn plume_new(r: &mut EeGfxEffectRecord, start: Ge3DPoint, param1: f32, param
 }
 
 /// What a puff's tick reads.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxPlumeTick {
     /// `gPhysics->GetTickSeconds()` (the puff) and `GetTickTime()` (the velocity particle)
@@ -1079,7 +1065,6 @@ pub const EE_GFX_EFFECT_KIND_PARTICLE_3D: i32 = 0x39;
 
 /// What a particle's set-up reads from its graphic effect: `mIntParam1` (0: random turn), `GetParam2()`,
 /// `GetParam3()` and (the 3D particle's other spelling of the same values) `mParam2`, `mParam3`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxParticleSetUp {
     pub int_param1: i32,
@@ -1115,7 +1100,6 @@ pub fn particle_set_up(r: &mut EeGfxEffectRecord, s: &EeGfxParticleSetUp) {
 }
 
 /// What a particle's move reads (the C++ fills it per call).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxParticleTick {
     /// `gPhysics->mGameClock`, `mGameOver`
@@ -1315,7 +1299,6 @@ pub fn save_particle<F: EffectFile>(r: &EeGfxEffectRecord, f: &mut F) -> i32 {
 // ---- the battlefield decals (EEE2DBattlefieldAmbient, kind 0x32)
 
 /// What a decal's constructor reads from its graphic effect: `GetStartSize()`, `GetSize()`, `mIntParam1`, `mFlag1`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxAmbientNew {
     pub start_size: f32,
@@ -1480,7 +1463,6 @@ pub struct EeGfxEffectLists {
 }
 
 /// What the damage controller's tick reads (the C++ fills it from the unit, the head part of a multi-part one).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxDamagedTick {
     /// the effect has a unit
@@ -1644,7 +1626,6 @@ pub fn save_damaged<F: EffectFile>(finished: bool, lists: &EeGfxEffectLists, f: 
 
 /// What the emitter's move reads: the wind and the graphic effect's `GetParam4()`, `GetParam8()`, `GetParam9()`,
 /// `GetParam10()`, `mParam11`, `mFlag2`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxEmitterMove {
     pub wind: Ge3DPoint,
@@ -1712,7 +1693,6 @@ pub fn emitter_move<G: ParticleGround>(
 /// What the emitter's burst reads: the graphic effect's `mIntParam3` (particles a burst), `mEmitPositionSpread`,
 /// `mIsEmitFlat`, `GetParam1()`..`GetParam6()` (pitch, yaw and speed: centre and spread), `mIntParam1`/`mIntParam2`
 /// (the countdown's centre and spread).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxEmitterBurst {
     pub count: u32,
@@ -1870,7 +1850,6 @@ pub const EE_GFX_EFFECT_MOVED: i32 = 1;
 
 /// What the timed effects' `Step` reads: the tick in seconds and in ms (`GetTickSeconds`, `GetTickTime`), the
 /// graphic effect's duration (ms), the speed (the time warp's param 1, the teleport's param 2) and flag 1 (sinking).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxTimedTick {
     pub tick_seconds: f32,

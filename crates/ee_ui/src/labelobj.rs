@@ -710,7 +710,7 @@ impl EeUiLabel {
             }
             C::ScrollText => {
                 if let Some(s) = self.scrolling() {
-                    let (start, end) = (buf[1].to_bits() as i32 as i32, buf[2].to_bits() as i32 as i32);
+                    let (start, end) = ((buf[1].to_bits() as i32), (buf[2].to_bits() as i32));
                     scrolling::scroll_text(&mut Scrolling(self, s), buf[0], a as i32, b as i32, start, end);
                 }
             }
@@ -957,7 +957,7 @@ pub unsafe fn ee_ui_label_new(
 
 /// The destructor: deletes the lines, the scroll bar, the texts (and a scrolling label's polls) and unregisters the
 /// object.
-pub fn ee_ui_label_free(label: &EeUiLabel) {
+pub(crate) fn ee_ui_label_free(label: &EeUiLabel) {
     label.release();
     crate::direct::forget_cpp(crate::direct::Kind::Label, label.host.obj_ptr());
 }
@@ -966,7 +966,13 @@ pub fn ee_ui_label_free(label: &EeUiLabel) {
 ///
 /// # Safety
 /// `f` is NULL or four live floats; a text argument is NUL-terminated bytes.
-pub unsafe fn ee_ui_label_call(label: &EeUiLabel, call: EeUiLabelCall, a: isize, b: isize, f: *mut f32) -> isize {
+pub(crate) unsafe fn ee_ui_label_call(
+    label: &EeUiLabel,
+    call: EeUiLabelCall,
+    a: isize,
+    b: isize,
+    f: *mut f32,
+) -> isize {
     // SAFETY: the contract
     unsafe { label.call(call, a, b, f) }
 }

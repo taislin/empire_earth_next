@@ -5,10 +5,9 @@
 //! cover. [`ViewUpdateHost`] wraps the C++ table for both entry points (update.rs, actions.rs).
 
 use crate::units::actions::*;
-use crate::units::rec::{unit_view, with_unit_mut};
+use crate::units::rec::{unit_view, with_unit_mut, with_units_mut};
 use crate::units::update::*;
 use crate::world::view::{UnitView, WorldRead, WorldView};
-use crate::world_field;
 
 /// `kAIKindAircraftCarrier`
 const AI_KIND_AIRCRAFT_CARRIER: u64 = 0xf;
@@ -23,6 +22,14 @@ fn bits(v: f32) -> i64 {
     i64::from(v.to_bits())
 }
 
+fn class_view<'t>(t: &'t WorldRead, class_handle: u64) -> Option<crate::world::view::ClassView<'t>> {
+    crate::units::rec::class_view(t, class_handle)
+}
+
+fn with_read<R>(f: impl FnOnce(&WorldRead) -> R) -> R {
+    crate::units::rec::with_read(f)
+}
+
 /// The plain read `code` of the complex unit `unit` (an `EEComplexUnit*`) whose class `class` (the host's
 /// `EEUnitClass*`, the one the C++ host read as `theClass`) runs the sequence; None for a read the C++ host answers
 /// (or one whose object the unit lacks: the C++ expression's own outcome).
@@ -33,15 +40,14 @@ pub fn view_read(t: &WorldRead, unit: u64, class_handle: u64, code: i32) -> Opti
     }
     // the unit's own class (`theUnit->mUnitClass`) and the host's (`theClass`)
     let class = u.class()?;
-    // SAFETY: the host's class is live for the call
-    let host_class = unsafe { crate::world::view::ClassView::of(t, class_handle) };
-    let hf = || host_class.map(|h| h.fields());
-    let cf = class.fields();
-    let c = u.complex();
-    let stats = || u.stats().map(|s| s.fields());
+    let host_class = class_view(t, class_handle);
+    let hf = || host_class.map(|h| &h.unit_class().fields);
+    let cf = &class.unit_class().fields;
+    let c = u.complex_fields();
+    let stats = || u.stats().map(|s| &s.upgrade().fields);
     let world = || WorldView::global(t);
     Some(match code {
-        EE_UNITS_UPD_R_MEDIC => b(world_field!(hf()?, mIsMedic)),
+        EE_UNITS_UPD_R_MEDIC => b(hf()?.mIsMedic),
         // units round 22 (was the C++ host's): `EEHerd::IsAnimalOnMap(theUnit)` (cp herd_world.rs)
         #[cfg(not(test))]
         EE_UNITS_UPD_R_ANIMAL_ON_MAP => b(crate::cp::herd_world::game::ee_cp_is_animal_on_map(unit)),
@@ -51,20 +57,12 @@ pub fn view_read(t: &WorldRead, unit: u64, class_handle: u64, code: i32) -> Opti
         EE_UNITS_ACT_R_PATH_ATTEMPTS_EXCEEDED => {
             let goal = u.goal_handle();
             let attempts = crate::units::goal_obj::goal_path_attempts(goal);
-            // SAFETY: the unit's live goal
-            let max = unsafe {
-                crate::units::goal_obj::call(
-                    crate::units::rust_goal::EE_UNITS_GOAL_MAX_PATH_ATTEMPTS,
-                    goal,
-                    0,
-                    0,
-                    core::ptr::null_mut(),
-                )
-            };
+            let max =
+                crate::units::goal_obj::invoke(goal, crate::units::rust_goal::EE_UNITS_GOAL_MAX_PATH_ATTEMPTS, (0, 0));
             b(attempts as u32 > max as i32 as u32)
         }
         EE_UNITS_UPD_R_REGENERATES => match stats() {
-            Some(s) => b(world_field!(s, mRegeneration) > 0),
+            Some(s) => b(s.mRegeneration > 0),
             None => 0,
         },
         EE_UNITS_UPD_R_HERD => b(u.herd_handle() != 0),
@@ -76,50 +74,50 @@ pub fn view_read(t: &WorldRead, unit: u64, class_handle: u64, code: i32) -> Opti
         EE_UNITS_UPD_R_HIT_POINTS => u.hit_points(),
         EE_UNITS_UPD_R_FAMILY => class.family() as i64,
         EE_UNITS_UPD_R_BUILT => b(u.is_built()),
-        EE_UNITS_UPD_R_FLIGHT_TIME => world_field!(c, mFlightTime) as i64,
-        EE_UNITS_UPD_R_CONVERSION_START => world_field!(c, mConversionStartTime) as i64,
+        EE_UNITS_UPD_R_FLIGHT_TIME => c.mFlightTime as i64,
+        EE_UNITS_UPD_R_CONVERSION_START => c.mConversionStartTime as i64,
         EE_UNITS_UPD_R_CINEMATIC => b(world()?.in_cinematic()),
         EE_UNITS_UPD_R_TICK_MS => world()?.tick_ms(),
-        EE_UNITS_UPD_R_PHYSICS_ORDER => world_field!(c, mCurrentPhysicsOrder) as i64,
-        EE_UNITS_UPD_R_PHYSICS_ACTION => world_field!(c, mCurrentPhysicsAction) as i64,
-        EE_UNITS_UPD_R_CLASS_UNARMED => b(world_field!(hf()?, mAttack) == 0),
-        EE_UNITS_UPD_R_STATS_POWER => world_field!(stats()?, mPower) as i64,
+        EE_UNITS_UPD_R_PHYSICS_ORDER => c.mCurrentPhysicsOrder as i64,
+        EE_UNITS_UPD_R_PHYSICS_ACTION => c.mCurrentPhysicsAction as i64,
+        EE_UNITS_UPD_R_CLASS_UNARMED => b(hf()?.mAttack == 0),
+        EE_UNITS_UPD_R_STATS_POWER => stats()?.mPower as i64,
         EE_UNITS_UPD_R_GAME_TIME => world()?.game_time(),
-        EE_UNITS_UPD_R_GRAZE_TIME => world_field!(c, mGrazeTime) as i64,
-        EE_UNITS_UPD_R_GATHER_TIME_2 => world_field!(stats()?, mGatherTimes)[2] as i64,
-        EE_UNITS_UPD_R_GATHER_TIME_6 => world_field!(stats()?, mGatherTimes)[6] as i64,
-        EE_UNITS_UPD_R_WORK_TIMER => world_field!(c, mWorkTimer) as i64,
+        EE_UNITS_UPD_R_GRAZE_TIME => c.mGrazeTime as i64,
+        EE_UNITS_UPD_R_GATHER_TIME_2 => stats()?.mGatherTimes[2] as i64,
+        EE_UNITS_UPD_R_GATHER_TIME_6 => stats()?.mGatherTimes[6] as i64,
+        EE_UNITS_UPD_R_WORK_TIMER => c.mWorkTimer as i64,
         EE_UNITS_UPD_R_FIRST_PART => b(u.previous_part_handle() == 0),
         EE_UNITS_UPD_R_HAS_NEXT_PART => b(u.next_part_handle() != 0),
-        EE_UNITS_UPD_R_OPEN_FRACTION => bits(world_field!(c, mOpenFraction)),
-        EE_UNITS_ACT_R_ANIMATION => world_field!(c, mAnimation) as i64,
+        EE_UNITS_UPD_R_OPEN_FRACTION => bits(c.mOpenFraction),
+        EE_UNITS_ACT_R_ANIMATION => c.mAnimation as i64,
         EE_UNITS_ACT_R_LAND_BUILDING => b(host_class?.land_building()),
-        EE_UNITS_ACT_R_CLASS_ARMED => b(world_field!(hf()?, mAttack) > 0),
-        EE_UNITS_ACT_R_FIRE_OVER_WALLS => b(world_field!(stats()?, mCanFireOverWalls)),
+        EE_UNITS_ACT_R_CLASS_ARMED => b(hf()?.mAttack > 0),
+        EE_UNITS_ACT_R_FIRE_OVER_WALLS => b(stats()?.mCanFireOverWalls),
         EE_UNITS_ACT_R_IS_WALL => b(class.wall()),
-        EE_UNITS_ACT_R_ROTTING_TIME => world_field!(hf()?, mRottingTime) as i64,
-        EE_UNITS_ACT_R_CLASS_RESOURCE_AMOUNT => world_field!(cf, mResourceAmount) as i64,
-        EE_UNITS_ACT_R_NO_HEADING => b(world_field!(c, mInitialContactHeading) == NO_HEADING),
-        EE_UNITS_ACT_R_DOMAINS => i64::from(world_field!(cf, mDomains)),
+        EE_UNITS_ACT_R_ROTTING_TIME => hf()?.mRottingTime as i64,
+        EE_UNITS_ACT_R_CLASS_RESOURCE_AMOUNT => cf.mResourceAmount as i64,
+        EE_UNITS_ACT_R_NO_HEADING => b(c.mInitialContactHeading == NO_HEADING),
+        EE_UNITS_ACT_R_DOMAINS => i64::from(cf.mDomains),
         EE_UNITS_ACT_R_CATEGORY => class.category() as i64,
         EE_UNITS_ACT_R_CONTAINER => b(u.container_handle() != 0),
         EE_UNITS_ACT_R_RESOURCE_AMOUNT => u.resource_amount(),
         EE_UNITS_ACT_R_AIRCRAFT_CARRIER => b(class.ai_kind() == AI_KIND_AIRCRAFT_CARRIER),
-        EE_UNITS_ACT_R_EXITING_UNIT => world_field!(c, mExitingUnitID) as i64,
-        EE_UNITS_ACT_R_AIR_TRAFFIC_TYPE => world_field!(cf, mAirTrafficType) as i64,
-        EE_UNITS_ACT_R_CLEARANCE_GRANTED => b(world_field!(c, mIsClearanceGranted)),
+        EE_UNITS_ACT_R_EXITING_UNIT => c.mExitingUnitID as i64,
+        EE_UNITS_ACT_R_AIR_TRAFFIC_TYPE => cf.mAirTrafficType as i64,
+        EE_UNITS_ACT_R_CLEARANCE_GRANTED => b(c.mIsClearanceGranted),
         EE_UNITS_ACT_R_COMMANDABLE => b(u.commandable()),
         // units round 20 (fork C): were the C++ host's
         EE_UNITS_ACT_R_WORLD_CLEARING => b(world()?.clearing()),
         EE_UNITS_ACT_R_IS_HUMAN => b(crate::units::player_kind::kind_of(u.player()?.handle())
             == crate::units::player_kind::EeUnitsPlayerKindTag::Human),
-        EE_UNITS_ACT_R_BUILD_QUEUE_EMPTY => b(u.complex_fields().mCitizenBuildQueue.mCount == 0),
+        EE_UNITS_ACT_R_BUILD_QUEUE_EMPTY => b(c.mCitizenBuildQueue.is_empty()),
         // EEGetAttackFrameSet (cu_wheel.rs), as an unsigned long
         EE_UNITS_ACT_R_ATTACK_FRAME_SET => i64::from(crate::units::cu_wheel::attack_frame_set(
-            world_field!(c, mIsSpecialAttack),
+            c.mIsSpecialAttack,
             class.unit_type() as u32,
-            world_field!(stats()?, mCanFireOverWalls),
-            world_field!(c, mIsFiringHigh),
+            stats()?.mCanFireOverWalls,
+            c.mIsFiringHigh,
         ) as u32),
         _ => return None,
     })
@@ -143,14 +141,11 @@ impl UpdateHost for ViewUpdateHost<'_> {
         if code == EE_UNITS_ACT_R_WAYPOINTS {
             return crate::units::waypoints::with_list(self.unit, |l| l.len()).unwrap_or(0) as i64;
         }
-        // SAFETY: the host's call runs on the simulation thread, which holds the world (the C++ caller's)
-        let t = unsafe { WorldRead::begin() };
-        if let Some(v) = view_read(&t, self.unit, self.host.class, code) {
+        if let Some(v) = with_read(|t| view_read(t, self.unit, self.host.class, code)) {
             return v;
         }
         #[cfg(not(test))]
-        // SAFETY: the host's live context
-        if let Some(v) = unsafe { crate::units::cu_view::upd_read_view(self.host.ctx, code) } {
+        if let Some(v) = crate::units::cu_view::upd_read_view((self.unit, self.host.class), code) {
             return v;
         }
         (self.host.read)(self.host.ctx, code)
@@ -161,7 +156,7 @@ impl UpdateHost for ViewUpdateHost<'_> {
             // `EEUpdateClass(ctx)->mPhysicsModel->Step(unit)` (pm.rs), noted first as the C++ act host noted it
             crate::units::notes::host_op(code, EE_UNITS_ACT_RELEASE_HEAL_EFFECT, a, b);
             // SAFETY: the update's live class and unit
-            unsafe { crate::units::pm::step_of_class(self.host.class, self.unit) };
+            crate::units::pm::step_of_class(self.host.class, self.unit);
             return 0;
         }
         #[cfg(not(test))]
@@ -176,14 +171,12 @@ impl UpdateHost for ViewUpdateHost<'_> {
             EE_UNITS_ACT_HERD_ATTACK_BACK | EE_UNITS_ACT_HERD_UNIT_HIT => {
                 crate::units::notes::host_op(code, EE_UNITS_ACT_RELEASE_HEAL_EFFECT, a, b);
                 // SAFETY: the update's live complex unit, in a herd (actions.rs `base`)
-                unsafe { crate::cp::herd_game::unit_herd_act(self.unit, code == EE_UNITS_ACT_HERD_ATTACK_BACK) };
+                crate::cp::herd_game::unit_herd_act(self.unit, code == EE_UNITS_ACT_HERD_ATTACK_BACK);
                 return 0;
             }
             _ => {}
         }
-        // SAFETY: as `read`'s
-        let t = unsafe { WorldRead::begin() };
-        if view_act(&t, self.unit, self.host.class, code, a, b) {
+        if with_read(|t| view_act(t, self.unit, self.host.class, code, a, b)) {
             return 0;
         }
         // the C++ host's note of every operation (TEST ONLY: USST kinds 12, 13), then its compound cases split into
@@ -219,10 +212,32 @@ fn path_act(unit: u64, code: i32) {
     // SAFETY: the update's live complex unit
     match code {
         EE_UNITS_ACT_CANCEL_PATHS => waypoints::cancel_paths(unit),
-        EE_UNITS_ACT_FLY_CHECK_PATH => unsafe { waypoints::fly_check_path(unit) },
+        EE_UNITS_ACT_FLY_CHECK_PATH => waypoints::fly_check_path(unit),
         _ => {
-            unsafe { waypoints::next(unit) };
+            waypoints::next_safe(unit);
         }
+    }
+}
+
+fn halt_unit(unit: &mut crate::world::unit::Unit, bc: f32, action: Option<u32>) {
+    let cx = &mut unit.complex;
+    if let Some(a) = action {
+        cx.mCurrentPhysicsAction = a;
+    }
+    // (the setter's "when it differs" test keeps a -0.0)
+    if cx.mVelocity != 0.0 {
+        cx.mVelocity = 0.0;
+    }
+    cx.mF21C = if 0.0 > bc { 0.0 } else { bc };
+    cx.mAngularVelocity = ee_base::math::types::GeOrientation { yaw: 0.0, pitch: 0.0, roll: 0.0 };
+}
+
+/// [`halt`] operating directly on `w`.
+pub fn halt_in(w: &mut crate::World, u: &UnitView<'_>, action: Option<u32>) {
+    let bc = u.stats().map_or(0.0, |s| s.upgrade().fields.mBC);
+    let Some(id) = u.unit_id() else { return };
+    if let Some(unit) = w.units_mut().get_mut(id) {
+        halt_unit(unit, bc, action);
     }
 }
 
@@ -230,18 +245,12 @@ fn path_act(unit: u64, code: i32) {
 /// not below 0: `max(0.0f, mBC)`), after `SetCurrentPhysicsAction(action)` when one is given: the unit stopped (the
 /// update host's `STOP`, the goal host's `HALT`).
 pub fn halt(u: &UnitView<'_>, action: Option<u32>) {
-    let bc = u.stats().map_or(0.0, |s| world_field!(s.fields(), mBC));
-    with_unit_mut(u.handle(), |unit| {
-        let cx = &mut unit.complex;
-        if let Some(a) = action {
-            cx.mCurrentPhysicsAction = a;
+    let bc = u.stats().map_or(0.0, |s| s.upgrade().fields.mBC);
+    let Some(id) = u.unit_id() else { return };
+    with_units_mut(|units| {
+        if let Some(unit) = units.get_mut(id) {
+            halt_unit(unit, bc, action);
         }
-        // (the setter's "when it differs" test keeps a -0.0)
-        if cx.mVelocity != 0.0 {
-            cx.mVelocity = 0.0;
-        }
-        cx.mF21C = if 0.0 > bc { 0.0 } else { bc };
-        cx.mAngularVelocity = ee_base::math::types::GeOrientation { yaw: 0.0, pitch: 0.0, roll: 0.0 };
     });
 }
 
@@ -289,14 +298,13 @@ pub fn view_act(t: &WorldRead, unit: u64, class_handle: u64, code: i32, a: i64, 
     if !u.is_complex() {
         return false;
     }
-    // SAFETY: the host's class is live for the call
-    let class = unsafe { crate::world::view::ClassView::of(t, class_handle) };
+    let class = class_view(t, class_handle);
     // what the stores read, before any store
     let hit_points = u.hit_points();
     let game_time = WorldView::global(t).map_or(0, |w| w.game_time());
-    let stats_flight = u.stats().map(|s| world_field!(s.fields(), mFlightTime));
-    let heal_delay = class.map(|c| world_field!(c.fields(), mHealDelay));
-    let ammunition = class.map(|c| world_field!(c.fields(), mAmmunition));
+    let stats_flight = u.stats().map(|s| s.upgrade().fields.mFlightTime);
+    let heal_delay = class.map(|c| c.unit_class().fields.mHealDelay);
+    let ammunition = class.map(|c| c.unit_class().fields.mAmmunition);
     if (code == EE_UNITS_ACT_SET_FLIGHT_TIME_STATS && stats_flight.is_none())
         || (code == EE_UNITS_ACT_RESET_HEAL_SEARCH && heal_delay.is_none())
         || (code == EE_UNITS_ACT_SET_AMMUNITION && ammunition.is_none())
@@ -307,18 +315,20 @@ pub fn view_act(t: &WorldRead, unit: u64, class_handle: u64, code: i32, a: i64, 
     let mut parts = Vec::new();
     if code == EE_UNITS_UPD_SET_PARTS_ROTTING {
         let mut next = u.next_part_handle();
-        while next != 0 {
-            parts.push(next);
-            next = unit_view(t, next).map_or(0, |p| p.next_part_handle());
+        while let Some(part) = unit_view(t, next) {
+            if let Some(id) = part.unit_id() {
+                parts.push(id);
+            }
+            next = part.next_part_handle();
         }
     }
     let death_effect = class.map_or(0, |c| c.effect_handle(1));
     crate::units::notes::host_op(code, EE_UNITS_ACT_RELEASE_HEAL_EFFECT, a, b);
     match code {
         EE_UNITS_UPD_SET_PARTS_ROTTING => {
-            crate::world::unit::with_units(|units| {
-                for p in parts {
-                    if let Some(part) = units.get_by_handle_mut(p) {
+            with_units_mut(|units| {
+                for id in parts {
+                    if let Some(part) = units.get_mut(id) {
                         part.complex.mRottingAwayTime = a as i32;
                     }
                 }
@@ -387,9 +397,9 @@ mod tests {
 
     #[test]
     fn no_unit_reads_nothing() {
-        // SAFETY: no object is read for handle 0
-        let t = unsafe { WorldRead::begin() };
-        assert_eq!(view_read(&t, 0, 0, EE_UNITS_UPD_R_HIT_POINTS), None);
+        with_read(|t| {
+            assert_eq!(view_read(t, 0, 0, EE_UNITS_UPD_R_HIT_POINTS), None);
+        });
     }
 
     #[test]

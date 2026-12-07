@@ -208,8 +208,7 @@ fn set_is_space_on_row_zero_recomputes_no_shoreline() {
     let p = mesh(3, 3);
     // SAFETY: `p` is live
     unsafe {
-        let row0 = obj(p).tile_rows[0];
-        let x = row0.start;
+        let x = obj(p).tile_rows[0].start;
         // a neighbour's water info that a shoreline pass would rewrite
         ee_ge_tm_tile_edit(p, x, 1, 4, 0x1e);
         ee_ge_tm_tile_edit(p, x, 0, 6, 1);

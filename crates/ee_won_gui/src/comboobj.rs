@@ -123,7 +123,7 @@ struct State {
 static PARTS_AT: [std::sync::atomic::AtomicUsize; 4] = [const { std::sync::atomic::AtomicUsize::new(0) }; 4];
 
 /// The ComboBox's part offsets (R6 WON GUI round 41: its parts are read and set in place in the game).
-pub fn ee_won_combo_parts_register(edit: usize, button: usize, list_box: usize, list_area: usize) {
+pub(crate) fn ee_won_combo_parts_register(edit: usize, button: usize, list_box: usize, list_area: usize) {
     for (slot, at) in PARTS_AT.iter().zip([edit, button, list_box, list_area]) {
         slot.store(at, std::sync::atomic::Ordering::Release);
     }

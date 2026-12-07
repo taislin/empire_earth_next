@@ -42,7 +42,6 @@ pub(crate) const PATH_NONE: i32 = 0;
 pub(crate) const PATH_NON_SPACE: i32 = 4;
 
 /// A continent at a tile (`EEAIAStarContinentInfo`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAStarContinentInfo {
     pub id: u16,
@@ -50,7 +49,6 @@ pub struct EeAStarContinentInfo {
 }
 
 /// A path area at a tile or by id (`EEAIAStarPathAreaInfo`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAStarPathAreaInfo {
     pub found: bool,
@@ -60,7 +58,6 @@ pub struct EeAStarPathAreaInfo {
 }
 
 /// The first blocking unit of a tile (`EEAIAStarBlocker`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAStarBlocker {
     pub found: bool,
@@ -116,7 +113,6 @@ fn by_value(value: i32, shore: i32, near: i32, flat: i32) -> i32 {
 }
 
 /// `EEAIAStarPathAreaGoal`'s fill state.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAStarPathAreaFill {
     /// `mMode` (`EEAIPathKind`: 0 the path area pass, 1..4 a kind pass)
@@ -382,7 +378,6 @@ pub fn path_area_accept<V: AreaView + ?Sized>(fill: &mut EeAStarPathAreaFill, vi
 }
 
 /// `EEAIAStarPathSectorGoal`'s fill state.
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeAStarPathSectorFill {
     /// `mPathAreaStorage` (the path area fill's storage, whose id grid the fill reads)

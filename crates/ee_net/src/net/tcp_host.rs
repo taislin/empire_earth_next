@@ -115,7 +115,7 @@ impl Host for PlatHost {
         ee_base::time::ee_time_get()
     }
     fn record_native_error(&self, error: u32) {
-        ee_base::error::ee_error_record_native(error as u32);
+        ee_base::error::ee_error_record_native(error);
     }
     fn native_error(&self) -> u32 {
         ee_base::error::ee_error_native() as u32

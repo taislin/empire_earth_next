@@ -132,7 +132,7 @@ fn replay(text: &str) -> (usize, usize, Option<String>) {
             "kb" => Some(dump_keyboard(&k)),
             "ms" => Some(dump_mouse(&m)),
             "time" => {
-                time = num::<u32>(f[1]) as u32;
+                time = num::<u32>(f[1]);
                 None
             }
             "ev" => {

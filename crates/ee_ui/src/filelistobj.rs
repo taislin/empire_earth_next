@@ -193,7 +193,7 @@ impl EeUiFileList {
 }
 
 /// A new Rust file list for the C++ list box or combo box `obj` (`full_names`: the combo box's).
-pub fn ee_ui_file_list_new(obj: *mut c_void, host: EeUiHostFn, full_names: bool) -> FileListRef {
+pub(crate) fn ee_ui_file_list_new(obj: *mut c_void, host: EeUiHostFn, full_names: bool) -> FileListRef {
     crate::direct::made_ref(
         crate::direct::Kind::FileList,
         obj,
@@ -202,7 +202,7 @@ pub fn ee_ui_file_list_new(obj: *mut c_void, host: EeUiHostFn, full_names: bool)
 }
 
 /// The destructor: the path released, the object unregistered.
-pub fn ee_ui_file_list_free(list: &EeUiFileList) {
+pub(crate) fn ee_ui_file_list_free(list: &EeUiFileList) {
     crate::direct::forget_cpp(crate::direct::Kind::FileList, list.host.obj_ptr());
     let p = core::mem::take(&mut list.state.lock().unwrap_or_else(|e| e.into_inner()).path);
     if p != 0 {

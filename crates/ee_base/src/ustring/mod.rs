@@ -156,24 +156,6 @@ pub fn nested_tokenize(text: &[u8], separators: &[u8], open: u8, close: u8) -> V
 
 // ------------------------------------------------------------------------------------------- the C interface
 
-/// A record's text up to its length.
-///
-/// # Safety
-/// `s` is a live record.
-unsafe fn record_text<'a>(s: *const EeUString) -> &'a [u8] {
-    counted((*s).string, (*s).length)
-}
-
-/// # Safety
-/// `p` points at `n` readable bytes (or `n` is 0).
-unsafe fn counted<'a>(p: *const c_char, n: u32) -> &'a [u8] {
-    if n == 0 || p.is_null() {
-        &[]
-    } else {
-        std::slice::from_raw_parts(p.cast(), n as usize)
-    }
-}
-
 /// `UString::Find` (`backwards`: `FindBackwards`) on `s` for `needle_length` bytes of `needle` (a `UString`'s
 /// text and length, or a C string and its `strlen`).
 ///
@@ -186,9 +168,17 @@ pub unsafe fn ee_ustring_find(
     start: u32,
     backwards: bool,
 ) -> u32 {
-    let (text, needle) = (record_text(s), counted(needle, needle_length));
-    let start = start as u32;
-    u32::from(if backwards { find_backwards(text, needle, start) } else { find(text, needle, start) })
+    let text = (*s).text_bytes();
+    let needle = if needle_length == 0 || needle.is_null() {
+        &[]
+    } else {
+        std::slice::from_raw_parts(needle.cast(), needle_length as usize)
+    };
+    if backwards {
+        find_backwards(text, needle, start)
+    } else {
+        find(text, needle, start)
+    }
 }
 
 #[cfg(test)]

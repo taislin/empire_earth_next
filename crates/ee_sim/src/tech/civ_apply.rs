@@ -16,7 +16,6 @@
 
 use crate::tech::civ::{self, find_attribute, find_power_rule, EeTechCivUpgrade, LEVEL_BITS, LEVEL_MASK, POWER_FIRST};
 use ee_data::generated::rules_gen::*;
-use std::ffi::c_void;
 
 /// The host's operations (`EeTechCivCall::op`): whether unit set `a` exists
 pub const EE_TECH_CIV_OP_SET_EXISTS: u32 = 1;
@@ -85,7 +84,6 @@ pub const EE_TECH_CIV_STAT_AREA_EFFECT_SCALE: i64 = 11;
 pub const EE_TECH_CIV_STAT_COST: i64 = 12;
 
 /// A class upgrade's stats a level changes (`up_*`; the C++ `long`s as i64) and its class's base values (`class_*`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeTechCivStats {
     pub up_attack: f32,
@@ -117,7 +115,6 @@ pub struct EeTechCivStats {
 }
 
 /// One host call: `player` the player's index (`gWorld.mPlayers`); `stats` what [`EE_TECH_CIV_OP_PUT`] writes.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeTechCivCall {
     pub op: u32,
@@ -129,7 +126,6 @@ pub struct EeTechCivCall {
 }
 
 /// The host's answer.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeTechCivReply {
     pub value: i64,
@@ -137,24 +133,9 @@ pub struct EeTechCivReply {
     pub stats: EeTechCivStats,
 }
 
-/// The world, as the C++ answers (a test host in the tests).
+/// The world, as the host answers (a test host in the tests).
 pub trait CivHost {
     fn call(&mut self, call: &EeTechCivCall) -> EeTechCivReply;
-}
-
-/// The C++ host: a callback.
-pub struct EeTechCivHost {
-    pub ctx: *mut c_void,
-    pub call: unsafe extern "C" fn(ctx: *mut c_void, call: *const EeTechCivCall, reply: *mut EeTechCivReply),
-}
-
-impl CivHost for EeTechCivHost {
-    fn call(&mut self, call: &EeTechCivCall) -> EeTechCivReply {
-        let mut reply = EeTechCivReply::default();
-        // SAFETY: the C++ host answers every op on its own objects
-        unsafe { (self.call)(self.ctx, call, &mut reply) };
-        reply
-    }
 }
 
 fn ask<H: CivHost>(h: &mut H, op: u32, player: i32, a: i64, b: i64, real: f32) -> EeTechCivReply {
@@ -165,7 +146,7 @@ fn ask<H: CivHost>(h: &mut H, op: u32, player: i32, a: i64, b: i64, real: f32) -
 /// minimum) for NaN or out of range.
 pub fn to_long(value: f32) -> i32 {
     if std::mem::size_of::<i32>() == 4 {
-        crate::tech::ftol(value) as i32
+        crate::tech::ftol(value)
     } else if (-9.223_372e18..9.223_372e18).contains(&value) {
         value as i64 as i32
     } else {

@@ -112,8 +112,8 @@ impl Rect {
 
 /// `U2DPoint<long>::DistanceToSquared` (and `EETileDistanceLess::DistanceSquared`): the C++ `long` sum of squares.
 pub fn distance_squared(a: Tile, b: Tile) -> i64 {
-    let dx = (a[0] as i32).wrapping_sub(b[0] as i32);
-    let dy = (a[1] as i32).wrapping_sub(b[1] as i32);
+    let dx = a[0].wrapping_sub(b[0]);
+    let dy = a[1].wrapping_sub(b[1]);
     dx.wrapping_mul(dx).wrapping_add(dy.wrapping_mul(dy)) as i64
 }
 
@@ -124,8 +124,8 @@ pub fn within(tile: Tile, center: Tile, squared: f32) -> bool {
 
 /// `U2DPoint<long>::DistanceTo` (the exe's: the squares summed as float, `sqrt`, truncated).
 pub fn distance_to(a: Tile, b: Tile) -> i32 {
-    let dy = (a[1] as i32).wrapping_sub(b[1] as i32);
-    let dx = (a[0] as i32).wrapping_sub(b[0] as i32);
+    let dy = a[1].wrapping_sub(b[1]);
+    let dx = a[0].wrapping_sub(b[0]);
     let (dx, dy) = (dx.wrapping_mul(dx), dy.wrapping_mul(dy));
     ((dx as f32) + (dy as f32)).sqrt() as i32
 }

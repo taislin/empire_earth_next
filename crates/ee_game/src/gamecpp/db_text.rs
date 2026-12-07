@@ -17,9 +17,8 @@ use ee_data::content::{text_extension, Content};
 use ee_data::dump::dump_table;
 use ee_data::spec::find_table;
 
-use ee_base::fs::cppfile::{ee_fs_file_close, ee_fs_file_get_length, ee_fs_file_open, ee_fs_file_read};
 use ee_base::fs::path_obj::{delete_found_file, new_memory_file, path_find_file_status};
-use ee_base::fs::spec::EeFsSpec;
+use ee_base::fs::CppFile;
 
 use super::P;
 
@@ -46,26 +45,28 @@ const DX_READ: u32 = 1;
 
 /// `file->Open(kFileAccessRead)`.
 pub(crate) fn file_open_read(file: P) -> i64 {
-    // SAFETY: a live C++ file (the callers' contract)
-    unsafe { ee_fs_file_open(file as *mut EeFsSpec, DX_READ) as i64 }
+    CppFile(file as *mut _).open(DX_READ) as i64
 }
 
 /// `file->Close()`.
 pub(crate) fn file_close(file: P) -> i64 {
-    // SAFETY: as file_open_read
-    unsafe { ee_fs_file_close(file as *mut EeFsSpec) as i64 }
+    CppFile(file as *mut _).close() as i64
 }
 
 /// `file->GetLength(length)`.
 pub(crate) fn file_length(file: P, length: &mut u32) -> i64 {
-    // SAFETY: as file_open_read
-    unsafe { ee_fs_file_get_length(file as *const EeFsSpec, length) as i64 }
+    CppFile(file as *mut _).length(length) as i64
 }
 
 /// `file->Read(bytes, length, read)` into the buffer's first `length` bytes.
 pub(crate) fn file_read(file: P, bytes: *mut u8, length: u32, read: &mut u32) -> i64 {
-    // SAFETY: as file_open_read; the buffer holds `length` bytes (the callers' contract)
-    unsafe { ee_fs_file_read(file as *mut EeFsSpec, bytes, length, read) as i64 }
+    // SAFETY: the buffer holds `length` bytes (the callers' contract)
+    let buf = if length == 0 { &mut [] } else { unsafe { std::slice::from_raw_parts_mut(bytes, length as usize) } };
+    let (status, got) = CppFile(file as *mut _).as_file_mut().read_bytes(buf);
+    if let Some(n) = got {
+        *read = n;
+    }
+    status as i64
 }
 
 /// `FSDeleteFile(file)` of a file a path found (a memory file too).
@@ -108,8 +109,8 @@ fn stop(title: &CStr, text: &CStr, line: u32) {
     // SAFETY: C strings
     unsafe {
         ee_base::plat_core::message::PlatMessageShow(title.as_ptr(), text.as_ptr(), DX_MESSAGE_ERROR);
-        ee_base::error::ee_error_verify(DX_FILE.as_ptr(), line, text.as_ptr());
     }
+    ee_base::error::verify_bytes(DX_FILE.to_bytes(), line, text.to_bytes());
 }
 
 /// `PLAT_MESSAGE_ERROR` (platform/PlatMessage.h).
@@ -243,8 +244,7 @@ pub(crate) const DB_AMBIENT_SOUNDS_FILE: &CStr = c"db\\dbambientsounds.dat";
 
 /// `EEDbFindFile(gDataPath, name, file)`: the table served into `file`; the error.
 pub(crate) fn find_in_data_path(name: &CStr, file: &mut P) -> i64 {
-    // SAFETY: the game's data path, set before the tables load (a read of the pointer's storage)
-    let path = unsafe { *std::ptr::addr_of!(super::globals::gDataPath) };
+    let path = super::globals::get!(gDataPath);
     ee_gamecpp_db_find_file(path, name.as_ptr(), file as *mut P as *mut *mut c_void) as i64
 }
 
@@ -297,8 +297,9 @@ pub fn ee_gamecpp_db_find_file(path: *mut c_void, name: *const c_char, out: *mut
     };
     dump_content(&stem, &data);
     // `new FSMemoryFile(a copy of the data, its length, 1000, true)`
-    // SAFETY: the caller's out pointer; the data is live for the copy
-    unsafe { *out = new_memory_file(ee_base::fs::ffi::ee_fs_mem_new_over(data.as_ptr(), data.len(), 1000, true)) as P };
+    let mem = Box::into_raw(Box::new(ee_base::fs::EeFsMemFile::over(data.into_boxed_slice(), 1000, true)));
+    // SAFETY: the caller's out pointer; `mem` is a freshly boxed `EeFsMemFile`
+    unsafe { *out = new_memory_file(mem) as P };
     DX_OK as i32
 }
 

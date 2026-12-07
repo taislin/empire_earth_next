@@ -159,14 +159,14 @@ pub fn button_up(h: &mut impl SliderHost, mouse: UiPoint) {
 }
 
 /// `DecrementByPageSize`: a page down, stopping at the minimum.
-pub fn decrement_by_page_size(h: &mut impl SliderHost) {
+pub(crate) fn decrement_by_page_size(h: &mut impl SliderHost) {
     let f = h.load();
     let value = (f.current as u32).wrapping_sub(f.page_size) as i32;
     set_current_range_value(h, if value <= f.min_range { f.min_range } else { value });
 }
 
 /// `IncrementByPageSize`: a page up, stopping at the maximum.
-pub fn increment_by_page_size(h: &mut impl SliderHost) {
+pub(crate) fn increment_by_page_size(h: &mut impl SliderHost) {
     let f = h.load();
     let value = (f.current as u32).wrapping_add(f.page_size) as i32;
     set_current_range_value(h, if value >= f.max_range { f.max_range } else { value });
@@ -202,7 +202,7 @@ pub fn mouse_move(h: &mut impl SliderHost, at: UiPoint) {
 }
 
 /// `SetCurrentRangeValue`: the value clamped to the range, the thumb moved to match.
-pub fn set_current_range_value(h: &mut impl SliderHost, value: i32) {
+pub(crate) fn set_current_range_value(h: &mut impl SliderHost, value: i32) {
     let f = h.load();
     let mut location = f.thumb.top_left();
     let value = if value < f.min_range {

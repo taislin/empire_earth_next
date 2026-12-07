@@ -3,7 +3,6 @@
 
 use super::*;
 use std::cell::RefCell;
-use std::ffi::c_char;
 
 extern "C" {
     fn tmpfile() -> *mut c_void;
@@ -23,7 +22,7 @@ struct World {
     lock_fails: bool,
     locked: bool,
     open: bool,
-    access: isize,
+    access: u32,
     stream: usize,
     position: i32,
     /// what `FileWrite`/`FileWriteU16`/`FileWriteLong` wrote
@@ -44,96 +43,128 @@ fn log(s: &str) {
     with(|w| w.log.push(s.to_string()));
 }
 
-const SURFACE: usize = 0x5000;
-const FILE: usize = 0x6000;
+struct TestHost;
 
-unsafe fn host(op: EeOfSurfOp, obj: *mut c_void, a: isize, b: isize, c: isize) -> isize {
-    use EeOfSurfOp::*;
-    let o = obj as usize;
-    match op {
-        Format | Depth | BytesPerRow | Memory | PixelWidth | PixelHeight | NoAlpha | Lock | Unlock => {
-            assert_eq!(o, SURFACE)
-        }
-        _ => assert_eq!(o, FILE),
+impl SurfTarget for TestHost {
+    fn format(&self) -> u32 {
+        log("Format");
+        with(|w| w.format)
     }
-    log(&format!("{op:?}"));
-    // SAFETY: the tests' pointers are valid for what each operation reads or writes
-    unsafe {
-        with(|w| match op {
-            Format => w.format as isize,
-            Depth => w.depth as isize,
-            BytesPerRow => w.bytes_per_row as isize,
-            Memory => {
-                if w.locked {
-                    w.pixels.as_mut_ptr() as isize
-                } else {
-                    0
-                }
-            }
-            PixelWidth => w.width as isize,
-            PixelHeight => w.height as isize,
-            NoAlpha => w.no_alpha as isize,
-            Lock => {
-                w.locked = !w.lock_fails;
-                if w.lock_fails {
-                    9
-                } else {
-                    0
-                }
-            }
-            Unlock => {
-                w.locked = false;
-                0
-            }
-            FileIsOpen => w.open as isize,
-            FileAccess => w.access,
-            FileOpen => {
-                w.open = true;
-                w.access = a;
-                0
-            }
-            FileClose => {
-                w.open = false;
-                0
-            }
-            FileFOpen => {
-                let mode = std::ffi::CStr::from_ptr(a as *const c_char).to_str().unwrap().to_string();
-                w.log.push(format!("mode {mode}"));
-                w.open = true;
-                0
-            }
-            FileStream => w.stream as isize,
-            FilePosition => {
-                *(a as *mut i32) = w.position;
-                0
-            }
-            FileSetPosition => {
-                w.log.push(format!("at {a} {b} {c}"));
-                0
-            }
-            FileWrite => {
-                w.written.extend_from_slice(std::slice::from_raw_parts(a as *const u8, b as usize));
-                0
-            }
-            FileWriteU16 => {
-                w.written.extend_from_slice(&(a as u16).to_le_bytes());
-                0
-            }
-            FileWriteLong => {
-                w.written.extend_from_slice(&(a as i32).to_le_bytes());
-                0
-            }
-            FileRead => {
-                let n = (b as usize).min(w.contents.len());
-                std::ptr::copy_nonoverlapping(w.contents.as_ptr(), a as *mut u8, n);
-                *(c as *mut u32) = n as u32;
-                0
-            }
-            FileLength => {
-                *(a as *mut u32) = w.contents.len() as u32;
+    fn pixel_depth(&self) -> u32 {
+        log("Depth");
+        with(|w| w.depth)
+    }
+    fn bytes_per_row(&self) -> u32 {
+        log("BytesPerRow");
+        with(|w| w.bytes_per_row)
+    }
+    fn memory(&self) -> *mut u8 {
+        log("Memory");
+        with(|w| if w.locked { w.pixels.as_mut_ptr() } else { std::ptr::null_mut() })
+    }
+    fn pixel_width(&self) -> u32 {
+        log("PixelWidth");
+        with(|w| w.width)
+    }
+    fn pixel_height(&self) -> u32 {
+        log("PixelHeight");
+        with(|w| w.height)
+    }
+    fn no_alpha(&self) -> bool {
+        log("NoAlpha");
+        with(|w| w.no_alpha)
+    }
+    fn lock(&self) -> i32 {
+        log("Lock");
+        with(|w| {
+            w.locked = !w.lock_fails;
+            if w.lock_fails {
+                9
+            } else {
                 0
             }
         })
+    }
+    fn unlock(&self) -> i32 {
+        log("Unlock");
+        with(|w| w.locked = false);
+        0
+    }
+}
+
+impl SurfFile for TestHost {
+    fn is_open(&self) -> bool {
+        log("FileIsOpen");
+        with(|w| w.open)
+    }
+    fn access(&self) -> u32 {
+        log("FileAccess");
+        with(|w| w.access)
+    }
+    fn open(&mut self, access: u32) -> i32 {
+        log("FileOpen");
+        with(|w| {
+            w.open = true;
+            w.access = access;
+        });
+        0
+    }
+    fn close(&mut self) -> i32 {
+        log("FileClose");
+        with(|w| w.open = false);
+        0
+    }
+    fn fopen(&mut self, mode: &CStr) -> i32 {
+        log("FileFOpen");
+        let mode = mode.to_str().unwrap().to_string();
+        with(|w| {
+            w.log.push(format!("mode {mode}"));
+            w.open = true;
+        });
+        0
+    }
+    fn stream(&self) -> *mut c_void {
+        log("FileStream");
+        with(|w| w.stream as *mut c_void)
+    }
+    fn position(&self, out: &mut i32) -> i32 {
+        log("FilePosition");
+        *out = with(|w| w.position);
+        0
+    }
+    fn set_position(&mut self, offset: i32, origin: u32, extend: bool) -> i32 {
+        log("FileSetPosition");
+        with(|w| w.log.push(format!("at {offset} {origin} {}", i32::from(extend))));
+        0
+    }
+    fn write(&mut self, data: &[u8]) -> i32 {
+        log("FileWrite");
+        with(|w| w.written.extend_from_slice(data));
+        0
+    }
+    fn write_u16(&mut self, value: u16) -> i32 {
+        log("FileWriteU16");
+        with(|w| w.written.extend_from_slice(&value.to_le_bytes()));
+        0
+    }
+    fn write_i32(&mut self, value: i32) -> i32 {
+        log("FileWriteLong");
+        with(|w| w.written.extend_from_slice(&value.to_le_bytes()));
+        0
+    }
+    fn read(&mut self, out: &mut [u8], read: &mut u32) -> i32 {
+        log("FileRead");
+        with(|w| {
+            let n = out.len().min(w.contents.len());
+            out[..n].copy_from_slice(&w.contents[..n]);
+            *read = n as u32;
+        });
+        0
+    }
+    fn length(&self, out: &mut u32) -> i32 {
+        log("FileLength");
+        *out = with(|w| w.contents.len() as u32);
+        0
     }
 }
 
@@ -163,11 +194,15 @@ fn pixel32(x: usize, y: usize) -> u32 {
 }
 
 fn save(kind: u8) -> i32 {
-    unsafe { ee_of_surf_save(host, SURFACE as *mut c_void, FILE as *mut c_void, kind) }
+    save_surface(&TestHost, &mut TestHost, kind)
 }
 
 fn load(kind: u8) -> i32 {
-    unsafe { ee_of_surf_load(host, SURFACE as *mut c_void, FILE as *mut c_void, kind) }
+    load_surface(&TestHost, &mut TestHost, kind)
+}
+
+fn attrs(kind: u8, out: &mut [u32; 3]) -> i32 {
+    image_file_attributes(&mut TestHost, kind, out)
 }
 
 #[test]
@@ -272,36 +307,12 @@ fn a_png_lands_in_the_top_left_corner_and_a_larger_one_is_refused() {
 
     let mut out = [0; 3];
     with(|w| w.contents = png(2, 1, &[0; 8]));
-    assert_eq!(
-        unsafe {
-            ee_of_surf_attributes(
-                host,
-                FILE as *mut c_void,
-                K_IMAGE_FILE_PNG,
-                out.as_mut_ptr(),
-                out.as_mut_ptr().add(1),
-                out.as_mut_ptr().add(2),
-            )
-        },
-        0
-    );
+    assert_eq!(attrs(K_IMAGE_FILE_PNG, &mut out), 0);
     assert_eq!(out, [2, 1, 32]);
     // a broken PNG fails and leaves the outputs alone
     let mut out = [7; 3];
     with(|w| w.contents = b"not a png".to_vec());
-    assert_eq!(
-        unsafe {
-            ee_of_surf_attributes(
-                host,
-                FILE as *mut c_void,
-                K_IMAGE_FILE_PNG,
-                out.as_mut_ptr(),
-                out.as_mut_ptr().add(1),
-                out.as_mut_ptr().add(2),
-            )
-        },
-        K_ERROR_FAILED
-    );
+    assert_eq!(attrs(K_IMAGE_FILE_PNG, &mut out), K_ERROR_FAILED);
     assert_eq!(out, [7; 3]);
 }
 
@@ -401,19 +412,7 @@ fn a_corrupt_or_larger_jpeg_fails_where_libjpeg_ended_the_process() {
     with(|w| w.stream = stream as usize);
     assert_eq!(load(K_IMAGE_FILE_JPG), K_ERROR_FAILED);
     let mut out = [7; 3];
-    assert_eq!(
-        unsafe {
-            ee_of_surf_attributes(
-                host,
-                FILE as *mut c_void,
-                K_IMAGE_FILE_JPG,
-                out.as_mut_ptr(),
-                out.as_mut_ptr().add(1),
-                out.as_mut_ptr().add(2),
-            )
-        },
-        K_ERROR_FAILED
-    );
+    assert_eq!(attrs(K_IMAGE_FILE_JPG, &mut out), K_ERROR_FAILED);
     assert_eq!(out, [7; 3]);
     unsafe { fclose(stream) };
     // a 3 x 1 image does not go into a 2 x 2 surface
@@ -424,19 +423,7 @@ fn a_corrupt_or_larger_jpeg_fails_where_libjpeg_ended_the_process() {
     assert_eq!(pixel32(0, 0), 0);
     let mut out = [0; 3];
     unsafe { fseek(stream, 0, SEEK_SET) };
-    assert_eq!(
-        unsafe {
-            ee_of_surf_attributes(
-                host,
-                FILE as *mut c_void,
-                K_IMAGE_FILE_JPG,
-                out.as_mut_ptr(),
-                out.as_mut_ptr().add(1),
-                out.as_mut_ptr().add(2),
-            )
-        },
-        0
-    );
+    assert_eq!(attrs(K_IMAGE_FILE_JPG, &mut out), 0);
     assert_eq!(out, [3, 1, 24]);
     unsafe { fclose(stream) };
 }
@@ -499,19 +486,7 @@ fn a_jpg2_round_trips_its_colour_and_alpha() {
     // the attributes of a JPG2: its colour image's, 32 bits
     let mut out = [0; 3];
     unsafe { fseek(stream, 0, SEEK_SET) };
-    assert_eq!(
-        unsafe {
-            ee_of_surf_attributes(
-                host,
-                FILE as *mut c_void,
-                K_IMAGE_FILE_JPG2,
-                out.as_mut_ptr(),
-                out.as_mut_ptr().add(1),
-                out.as_mut_ptr().add(2),
-            )
-        },
-        0
-    );
+    assert_eq!(attrs(K_IMAGE_FILE_JPG2, &mut out), 0);
     assert_eq!(out, [32, 16, 32]);
     unsafe { fclose(stream) };
 }

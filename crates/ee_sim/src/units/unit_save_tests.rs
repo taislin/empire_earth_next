@@ -78,8 +78,7 @@ fn the_base_unit_writes_its_tile_id_and_flags() {
     let (rts, _, _) = records();
     let mut m = Mock::default();
     let inp = EeUnitsUnitSaveIn { major: 0, minor: 0x100, ..Default::default() };
-    // SAFETY: a live record
-    assert_eq!(unsafe { rts_save(&mut m, &rts, &inp) }, 0);
+    assert_eq!(rts_save(&mut m, &rts, &inp), 0);
     let values: Vec<(i32, i64, u8)> = m.log.iter().map(|e| (e.0, e.2, e.4)).collect();
     assert_eq!(
         values,
@@ -96,13 +95,11 @@ fn the_base_unit_writes_its_tile_id_and_flags() {
     // up to 0.6: the id, then the tile
     let mut m = Mock::default();
     let old = EeUnitsUnitSaveIn { major: 0, minor: 6, ..Default::default() };
-    // SAFETY: a live record
-    assert_eq!(unsafe { rts_save(&mut m, &rts, &old) }, 0);
+    assert_eq!(rts_save(&mut m, &rts, &old), 0);
     assert_eq!(m.log.iter().map(|e| e.2).collect::<Vec<_>>(), [0x0200_0031, 12, -10000]);
     // the first error ends it
     let mut m = Mock { fail_at: Some(2), ..Default::default() };
-    // SAFETY: a live record
-    assert_eq!(unsafe { rts_save(&mut m, &rts, &inp) }, 1);
+    assert_eq!(rts_save(&mut m, &rts, &inp), 1);
     assert_eq!(m.log.len(), 2);
 }
 
@@ -111,8 +108,7 @@ fn the_unit_writes_its_hit_points_as_a_fraction() {
     let (rts, unit, _) = records();
     let mut m = Mock::default();
     let inp = EeUnitsUnitSaveIn { major: 0, minor: 0x100, ..Default::default() };
-    // SAFETY: live records
-    assert_eq!(unsafe { unit_save(&mut m, &rts, &unit, &inp) }, 0);
+    assert_eq!(unit_save(&mut m, &rts, &unit, &inp), 0);
     let tail: Vec<_> = m.log[6..].to_vec();
     assert_eq!(tail[0], (EE_UNITS_UNIT_SAVE_WRITE_ULONG, 0, 3, 0, 0));
     assert_eq!(tail[1].0, EE_UNITS_UNIT_SAVE_MAX);
@@ -127,12 +123,10 @@ fn the_complex_unit_writes_every_section_in_order() {
     let (rts, unit, cx) = records();
     let mut m = Mock::default();
     let inp = EeUnitsUnitSaveIn { major: 0, minor: 0x118, live_state: 1, running_state: 1 };
-    // SAFETY: live records
-    let r = unsafe { unit_save(&mut m, &rts, &unit, &inp) };
+    let r = unit_save(&mut m, &rts, &unit, &inp);
     assert_eq!(r, 0);
     let base = m.log.len();
-    // SAFETY: a live record
-    assert_eq!(unsafe { complex_save_rest(&mut m, &cx, &inp) }, 0);
+    assert_eq!(complex_save_rest(&mut m, &cx, &inp), 0);
     let o = ops(&m.log[base..]);
     let sections: Vec<u32> = o.iter().filter(|e| e.0 == EE_UNITS_UNIT_SAVE_SECTION).map(|e| e.1).collect();
     assert_eq!(sections, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
@@ -157,21 +151,18 @@ fn a_failed_write_goes_on_at_the_original_labels() {
     let inp = EeUnitsUnitSaveIn { major: 0, minor: 0x118, live_state: 1, running_state: 1 };
     // the waypoints' section fails (the 4th write): straight to the goal queues
     let mut m = Mock { fail_at: Some(4), ..Default::default() };
-    // SAFETY: a live record
-    let r = unsafe { complex_save_rest(&mut m, &cx, &inp) };
+    let r = complex_save_rest(&mut m, &cx, &inp);
     assert_eq!(r, 0);
     let o = ops(&m.log);
     assert_eq!(o[3], (EE_UNITS_UNIT_SAVE_SECTION, 3));
     assert_eq!(o[4], (EE_UNITS_UNIT_SAVE_SECTION, 5));
     // the build queue's failure is not tested: the citizen queue's write starts a new result
     let mut m = Mock { fail_at: Some(1), ..Default::default() };
-    // SAFETY: a live record
-    unsafe { complex_save_rest(&mut m, &cx, &inp) };
+    complex_save_rest(&mut m, &cx, &inp);
     assert_eq!(ops(&m.log)[4], (EE_UNITS_UNIT_SAVE_PART, 0));
     // the held units fail: the growth .. foundation part is skipped, the unit variables still written
     let mut full = Mock::default();
-    // SAFETY: a live record
-    unsafe { complex_save_rest(&mut full, &cx, &inp) };
+    complex_save_rest(&mut full, &cx, &inp);
     let held = full.log.iter().position(|e| (e.0, e.1) == (EE_UNITS_UNIT_SAVE_SECTION, 6)).unwrap();
     let nth = full.log[..=held]
         .iter()
@@ -183,8 +174,7 @@ fn a_failed_write_goes_on_at_the_original_labels() {
         })
         .count();
     let mut m = Mock { fail_at: Some(nth), ..Default::default() };
-    // SAFETY: a live record
-    unsafe { complex_save_rest(&mut m, &cx, &inp) };
+    complex_save_rest(&mut m, &cx, &inp);
     let o = ops(&m.log);
     let at = o.iter().position(|e| *e == (EE_UNITS_UNIT_SAVE_SECTION, 6)).unwrap();
     assert_eq!(o[at + 1], (EE_UNITS_UNIT_SAVE_SECTION, 7));
@@ -200,8 +190,7 @@ fn a_failed_write_goes_on_at_the_original_labels() {
         })
         .count();
     let mut m = Mock { fail_at: Some(nth), ..Default::default() };
-    // SAFETY: a live record
-    assert_eq!(unsafe { complex_save_rest(&mut m, &cx, &inp) }, 1);
+    assert_eq!(complex_save_rest(&mut m, &cx, &inp), 1);
     assert_eq!(ops(&m.log).last(), Some(&(EE_UNITS_UNIT_SAVE_SECTION, 7)));
 }
 
@@ -210,8 +199,7 @@ fn ignored_results_do_not_stop_the_save() {
     let (_, _, cx) = records();
     let inp = EeUnitsUnitSaveIn { major: 0, minor: 0x118, ..Default::default() };
     let mut full = Mock::default();
-    // SAFETY: a live record
-    unsafe { complex_save_rest(&mut full, &cx, &inp) };
+    complex_save_rest(&mut full, &cx, &inp);
     // the collision tile's x: its failure is not tested
     let x = full.log.iter().position(|e| e.0 == EE_UNITS_UNIT_SAVE_COLLISION_TILE).unwrap() + 1;
     let nth = full.log[..=x]
@@ -224,8 +212,7 @@ fn ignored_results_do_not_stop_the_save() {
         })
         .count();
     let mut m = Mock { fail_at: Some(nth), ..Default::default() };
-    // SAFETY: a live record
-    unsafe { complex_save_rest(&mut m, &cx, &inp) };
+    complex_save_rest(&mut m, &cx, &inp);
     assert_eq!(ops(&m.log), ops(&full.log));
     // without the live state the save ends after the unsigned long mU32C
     assert_eq!(full.log.last().map(|e| (e.0, e.2)), Some((EE_UNITS_UNIT_SAVE_WRITE_ULONG, 77)));

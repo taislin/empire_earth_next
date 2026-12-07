@@ -84,7 +84,7 @@ pub fn ee_gamecpp_tile_dump(tile: *const c_void, file: *mut c_void, players: u32
 }
 
 /// EETile::RemoveDoppelganger: the image removed from the tile, if it is there.
-pub extern "C" fn ee_gamecpp_tile_remove_image(tile: *mut c_void, image: *mut c_void) {
+pub fn ee_gamecpp_tile_remove_image(tile: *mut c_void, image: *mut c_void) {
     let t = tile as P;
     if let Some(i) = images(t).iter().position(|&d| d == image as P) {
         h(O::TlEraseImage, t, &[i as i64]);
@@ -110,8 +110,15 @@ pub fn ee_gamecpp_tile_save(tile: *mut c_void, file: *mut c_void, players: u32) 
             while j < kept.len() && result == 0 {
                 // SAFETY: a live doppelganger and the open file
                 let dop = kept[j] as *mut c_void;
-                result =
-                    unsafe { ee_units_dop_call(EE_UNITS_DC_SAVE, dop, file_addr as usize as *mut c_void, 0, 0) } as i32;
+                result = {
+                    ee_units_dop_call(
+                        EE_UNITS_DC_SAVE,
+                        dop,
+                        core::ptr::with_exposed_provenance_mut::<c_void>(file_addr as usize),
+                        0,
+                        0,
+                    )
+                } as i32;
                 j += 1;
             }
         }

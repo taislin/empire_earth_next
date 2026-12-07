@@ -21,15 +21,14 @@ use crate::units::player_units::{
     EE_UNITS_PLAYER_CONTAINER_CATEGORY, EE_UNITS_PLAYER_ID, EE_UNITS_PLAYER_NEXT_UNIT, EE_UNITS_PLAYER_NUM_PLAYERS,
     EE_UNITS_PLAYER_PENDING_COUNT, EE_UNITS_PLAYER_PENDING_POPULATION, EE_UNITS_PLAYER_UNIT_INFO,
 };
-use crate::world::tech_view::NodeView;
-use crate::world::{ClassView, PlayerView, UnitView, WorldRead, WorldView};
+use crate::world::{ClassView, UnitView, WorldView};
 
 /// `kCivPowerExploration`
 const POWER_EXPLORATION: i32 = 0x2c;
 
 /// `GetPopulationCost()`: every class kind's body is `mWeight`
 fn population(c: &ClassView<'_>) -> i32 {
-    crate::world_field!(c.fields(), mWeight)
+    c.unit_class().fields.mWeight
 }
 
 /// `IsLandBuilding()`: the class body table's answer for its category (1 or 3)
@@ -50,8 +49,8 @@ fn unit_info(u: &UnitView<'_>) -> EeUnitsPlayerUnit {
         r.population = population(&c);
         r.category = c.category() as u32;
         r.ai_kind = c.ai_kind() as u32;
-        r.wonder_bonus = crate::world_field!(c.fields(), mWonderBonus);
-        r.wonder_unit_set = crate::world_field!(c.fields(), mWonderUnitSet);
+        r.wonder_bonus = c.unit_class().fields.mWonderBonus;
+        r.wonder_unit_set = c.unit_class().fields.mWonderUnitSet;
         r.land_building = land_building(&c);
         r.vital = c.vital();
         r.inactive = c.inactive();
@@ -76,116 +75,116 @@ fn unit_info(u: &UnitView<'_>) -> EeUnitsPlayerUnit {
 /// # Safety
 /// `player` is a live `EEPlayer` and the operation's handles are the live objects the C++ host would have read; the
 /// caller holds the world (a call from the simulation into the player's Rust).
-pub unsafe fn answer(player: u64, op: i32, io: &mut EeUnitsPlayerIo) -> Option<i64> {
-    // no layout yet (a unit test's host never gets here: its hosts answer every operation)
-    crate::world::layout::get()?;
-    // SAFETY: the caller's contract
-    let t = unsafe { WorldRead::begin() };
-    // `&gWorld` (registered with the layout)
-    let w = WorldView::global(&t)?;
-    // SAFETY: the caller's contract
-    let me = unsafe { PlayerView::of(&t, player) }?;
-    let (a0, a1) = (io.i[0], io.i[1]);
-    // the diplomacy's operand: 0 this player
-    let other = if a0 != 0 { a0 as u64 } else { player };
-    // SAFETY: the operation's unit (the C++ host's `a[0]` read as an RTSUnit*)
-    let unit = |h: i64| unsafe { UnitView::of(&t, h as u64) };
-    let current = w.current_player().map_or(0, |p| p.handle());
-    let a = &mut io.i;
-    Some(match op {
-        EE_UNITS_PLAYER_CONTAINER_CATEGORY => unit(a0)?.class()?.category() as i64,
-        EE_UNITS_PLAYER_NEXT_UNIT => {
-            let next = if a0 == 0 { me.first_unit() } else { unit(a0)?.next() };
-            next.map_or(0, |u| u.handle() as i64)
-        }
-        EE_UNITS_PLAYER_BUILD_QUEUE_TECH => unit(a0)?.build_queue_technology(a1 as usize).unwrap_or(0),
-        EE_UNITS_PLAYER_PENDING_COUNT => me.pending_units_len() as i64,
-        EE_UNITS_PLAYER_PENDING_POPULATION => {
-            let pending = me.pending_unit_handle(a0 as usize) as i64;
-            population(&unit(pending)?.class()?) as i64
-        }
-        EE_UNITS_PLAYER_COMPLEX_VALUES => {
-            let x = unit(a0)?;
-            let flight: i32 = crate::world_field!(x.complex(), mFlightTime);
-            a[0] = flight as i64;
-            a[1] = x.power();
-            0
-        }
-        EE_UNITS_PLAYER_UNIT_INFO => {
-            let r = unit_info(&unit(a0)?);
-            // SAFETY: the record the caller passed at `i[1]`
-            unsafe { (a1 as *mut EeUnitsPlayerUnit).write(r) };
-            0
-        }
-        EE_UNITS_PLAYER_IS_LOCAL => i64::from(player == current),
-        EE_UNITS_PLAYER_IS_CURRENT => i64::from(other == current),
-        EE_UNITS_PLAYER_NUM_PLAYERS => w.num_players() as i64,
-        EE_UNITS_PLAYER_ID => i64::from(me.id()),
-        EE_UNITS_PLAYER_AT => {
-            if (a0 as u64) < w.num_players() {
-                w.player(a0 as usize).map_or(0, |p| p.handle() as i64)
-            } else {
+pub fn answer(player: u64, op: i32, io: &mut EeUnitsPlayerIo) -> Option<i64> {
+    // no game hooks yet (a unit test's host never gets here: its hosts answer every operation)
+    if !crate::world::game_hooks::is_installed() {
+        return None;
+    }
+    crate::units::rec::with_read(|t| {
+        // `&gWorld` (registered with the layout)
+        let w = WorldView::global(t)?;
+        let me = crate::units::rec::player_view(t, player)?;
+        let (a0, a1) = (io.i[0], io.i[1]);
+        // the diplomacy's operand: 0 this player
+        let other = if a0 != 0 { a0 as u64 } else { player };
+        let unit = |h: i64| crate::units::rec::unit_view(t, h as u64);
+        let current = w.current_player().map_or(0, |p| p.handle());
+        let a = &mut io.i;
+        Some(match op {
+            EE_UNITS_PLAYER_CONTAINER_CATEGORY => unit(a0)?.class()?.category() as i64,
+            EE_UNITS_PLAYER_NEXT_UNIT => {
+                let next = if a0 == 0 { me.first_unit() } else { unit(a0)?.next() };
+                next.map_or(0, |u| u.handle() as i64)
+            }
+            EE_UNITS_PLAYER_BUILD_QUEUE_TECH => unit(a0)?.build_queue_technology(a1 as usize).unwrap_or(0),
+            EE_UNITS_PLAYER_PENDING_COUNT => me.pending_units_len() as i64,
+            EE_UNITS_PLAYER_PENDING_POPULATION => {
+                let pending = me.pending_unit_handle(a0 as usize) as i64;
+                population(&unit(pending)?.class()?) as i64
+            }
+            EE_UNITS_PLAYER_COMPLEX_VALUES => {
+                let x = unit(a0)?;
+                let flight: i32 = x.complex_fields().mFlightTime;
+                a[0] = flight as i64;
+                a[1] = x.power();
                 0
             }
-        }
-        EE_UNITS_PLAYER_VIEW => {
-            // SAFETY: a live player (the diplomacy's operand)
-            let p = unsafe { PlayerView::of(&t, other) }?;
-            a[2] = p.enemy(a1 as usize) as i64;
-            a[0] = i64::from(p.id());
-            a[1] = i64::from(p.save_vis_map());
-            0
-        }
-        EE_UNITS_PLAYER_VIEWED_OF => {
-            let viewed = me.viewed_unit_handle();
-            let owner = if viewed != 0 { unit(viewed as i64)?.player().map_or(0, |p| p.handle()) } else { 0 };
-            i64::from(viewed != 0 && owner == other)
-        }
-        EE_UNITS_PLAYER_AREA_COUNT => (if a0 == 0 { me.towns_len() } else { me.herds_len() }) as i64,
-        EE_UNITS_PLAYER_NODE_INFO => {
-            // the node's data (EEPlayerHost read mData without a test: none answers zeros)
-            // SAFETY: the operation's live node
-            let node = unsafe { NodeView::of(&t, a0 as u64) };
-            *a = [0; 8];
-            if let Some((n, d)) = node.and_then(|n| n.data().map(|d| (n, d))) {
-                *a = [
-                    i64::from(crate::world_field!(d, mMakesUnit)),
-                    crate::world_field!(d, mUnitClass) as i64,
-                    crate::world_field!(d, mCostResource) as i64,
-                    crate::world_field!(d, mRequiredStatistic) as i64,
-                    crate::world_field!(d, mRequiredStatisticValue) as i64,
-                    crate::world_field!(d, mKind) as i64,
-                    n.unit_classes_len() as i64,
-                    i64::from(n.researched()),
-                ];
+            EE_UNITS_PLAYER_UNIT_INFO => {
+                let r = unit_info(&unit(a0)?);
+                // SAFETY: the record the caller passed at `i[1]`
+                unsafe { (a1 as *mut EeUnitsPlayerUnit).write(r) };
+                0
             }
-            0
-        }
-        EE_UNITS_PLAYER_X_EXPLORATION_AMOUNT => {
-            io.f[0] = crate::tech::civ::tables().power(POWER_EXPLORATION).map_or(0.0, |p| p.mAmount);
-            0
-        }
-        // the patrol groups (patrol_group.rs)
-        #[cfg(not(test))]
-        EE_UNITS_PLAYER_X_PG_LAST => game_last(a0 as u64) as i64,
-        #[cfg(not(test))]
-        EE_UNITS_PLAYER_X_PG_REMOVE => {
-            game_remove(a0 as u64, a1 as u64);
-            0
-        }
-        #[cfg(not(test))]
-        EE_UNITS_PLAYER_X_PG_REFERENCE => {
-            reference(a0 as u64);
-            0
-        }
-        #[cfg(not(test))]
-        EE_UNITS_PLAYER_X_PG_DEREFERENCE => {
-            game_dereference(a0 as u64);
-            0
-        }
-        EE_UNITS_PLAYER_AREA_AT => {
-            (if a0 == 0 { me.town_handle(a1 as usize) } else { me.herd_handle(a1 as usize) }) as i64
-        }
-        _ => return None,
+            EE_UNITS_PLAYER_IS_LOCAL => i64::from(player == current),
+            EE_UNITS_PLAYER_IS_CURRENT => i64::from(other == current),
+            EE_UNITS_PLAYER_NUM_PLAYERS => w.num_players() as i64,
+            EE_UNITS_PLAYER_ID => i64::from(me.id()),
+            EE_UNITS_PLAYER_AT => {
+                if (a0 as u64) < w.num_players() {
+                    w.player(a0 as usize).map_or(0, |p| p.handle() as i64)
+                } else {
+                    0
+                }
+            }
+            EE_UNITS_PLAYER_VIEW => {
+                let p = crate::units::rec::player_view(t, other)?;
+                a[2] = p.enemy(a1 as usize) as i64;
+                a[0] = i64::from(p.id());
+                a[1] = i64::from(p.save_vis_map());
+                0
+            }
+            EE_UNITS_PLAYER_VIEWED_OF => {
+                let viewed = me.viewed_unit_handle();
+                let owner = if viewed != 0 { unit(viewed as i64)?.player().map_or(0, |p| p.handle()) } else { 0 };
+                i64::from(viewed != 0 && owner == other)
+            }
+            EE_UNITS_PLAYER_AREA_COUNT => (if a0 == 0 { me.towns_len() } else { me.herds_len() }) as i64,
+            EE_UNITS_PLAYER_NODE_INFO => {
+                // the node's data (EEPlayerHost read mData without a test: none answers zeros)
+                // SAFETY: the operation's live node
+                let node = crate::units::rec::node_view(t, a0 as u64);
+                *a = [0; 8];
+                if let Some((n, d)) = node.and_then(|n| n.data().map(|d| (n, d))) {
+                    let d = d.get();
+                    *a = [
+                        i64::from(d.mMakesUnit),
+                        d.mUnitClass as i64,
+                        d.mCostResource as i64,
+                        d.mRequiredStatistic as i64,
+                        d.mRequiredStatisticValue as i64,
+                        d.mKind as i64,
+                        n.unit_classes_len() as i64,
+                        i64::from(n.researched()),
+                    ];
+                }
+                0
+            }
+            EE_UNITS_PLAYER_X_EXPLORATION_AMOUNT => {
+                io.f[0] = crate::tech::civ::tables().power(POWER_EXPLORATION).map_or(0.0, |p| p.mAmount);
+                0
+            }
+            // the patrol groups (patrol_group.rs)
+            #[cfg(not(test))]
+            EE_UNITS_PLAYER_X_PG_LAST => game_last(a0 as u64) as i64,
+            #[cfg(not(test))]
+            EE_UNITS_PLAYER_X_PG_REMOVE => {
+                game_remove(a0 as u64, a1 as u64);
+                0
+            }
+            #[cfg(not(test))]
+            EE_UNITS_PLAYER_X_PG_REFERENCE => {
+                reference(a0 as u64);
+                0
+            }
+            #[cfg(not(test))]
+            EE_UNITS_PLAYER_X_PG_DEREFERENCE => {
+                game_dereference(a0 as u64);
+                0
+            }
+            EE_UNITS_PLAYER_AREA_AT => {
+                (if a0 == 0 { me.town_handle(a1 as usize) } else { me.herd_handle(a1 as usize) }) as i64
+            }
+            _ => return None,
+        })
     })
 }

@@ -83,9 +83,9 @@ impl Effect3DHost for Host {
 /// A storm of `kind` over tiles (2..5, 3) as the tiles' constructor makes it.
 fn storm(kind: i32, h: &mut Host) -> *mut EeGfxEffectRecord {
     let r = ee_gfx_effect_record_new(kind);
-    let tiles = [2, 3, 3, 3, 4, 3, 5, 3];
+    let tiles = [[2, 3], [3, 3], [4, 3], [5, 3]];
     // SAFETY: a live record and four tiles
-    unsafe { ee_gfx_storm_new(r, tiles.as_ptr(), 4) };
+    ee_gfx_storm_new(unsafe { &mut *r }, &tiles);
     call(EeGfxEffect3DOp::Create, r, &facts(), h, &mut LogRaster::default());
     r
 }
@@ -346,5 +346,5 @@ impl EffectFile for Mem {
 /// `r` is a live record.
 unsafe fn ee_gfx_storm_tile_count_of(r: *mut EeGfxEffectRecord) -> u32 {
     // SAFETY: the function's contract
-    unsafe { crate::gfx::ffi_effect::ee_gfx_storm_tile_count(r) }
+    crate::gfx::ffi_effect::ee_gfx_storm_tile_count(unsafe { &*r })
 }

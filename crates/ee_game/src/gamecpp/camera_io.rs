@@ -45,12 +45,9 @@ pub unsafe fn ee_gamecpp_camera_new(camera: *mut c_void, rec: *mut EeAppCameraFi
 
 /// Copies the world's camera record in, runs `body` with [`CameraIoHost`], and copies it back.
 pub(crate) fn with_camera<R>(body: impl FnOnce(&mut EeAppCameraFields, &mut CameraIoHost) -> R) -> R {
-    let rec = fields();
-    // SAFETY: the world's camera record; CameraIoHost does not alias it
-    let mut c = unsafe { *rec };
+    let mut c = *fields_mut();
     let r = body(&mut c, &mut CameraIoHost);
-    // SAFETY: as above
-    unsafe { *rec = c };
+    *fields_mut() = c;
     r
 }
 
@@ -61,48 +58,61 @@ fn scenario_camera(op: u32, a: i64) -> i64 {
         EE_SCENARIO_CAMERA_RESET_PATH => reset_path(),
         EE_SCENARIO_CAMERA_CLEAR_A => clear_unit_a(),
         EE_SCENARIO_CAMERA_CLEAR_B => clear_unit_b(),
-        // SAFETY: the world's camera's record
-        EE_SCENARIO_CAMERA_TURN_RESET => unsafe { (*fields()).mTurnYaw = 0.0 },
+        EE_SCENARIO_CAMERA_TURN_RESET => fields_mut().mTurnYaw = 0.0,
         EE_SCENARIO_CAMERA_SET_MODE => set_mode(a as i32),
         EE_SCENARIO_CAMERA_SET_CHANGED => set_changed(),
         // SAFETY (the eight): `a` the caller's live point or transformation; the world's camera's record
         EE_SCENARIO_CAMERA_SET_OFFSET => {
-            let pt = unsafe { *(a as usize as *const Ge3DPoint) };
+            let pt = unsafe { *(core::ptr::with_exposed_provenance::<Ge3DPoint>(a as usize)) };
             with_camera(|c, h| camera::set_offset(c, h, pt, true));
         }
-        EE_SCENARIO_CAMERA_SET_LOCATION => set_location(a as usize as *const Ge3DPoint, true, false),
+        EE_SCENARIO_CAMERA_SET_LOCATION => {
+            set_location(core::ptr::with_exposed_provenance::<Ge3DPoint>(a as usize), true, false)
+        }
         EE_SCENARIO_CAMERA_SET_VIEW_TURN => {
-            let t = unsafe { *(a as usize as *const GeTransformation) };
+            let t = unsafe { *(core::ptr::with_exposed_provenance::<GeTransformation>(a as usize)) };
             set_view_turn(&t, true);
         }
         EE_SCENARIO_CAMERA_SET_OFFSET_TURN => {
-            let t = unsafe { *(a as usize as *const GeTransformation) };
+            let t = unsafe { *(core::ptr::with_exposed_provenance::<GeTransformation>(a as usize)) };
             set_offset_turn(&t, true);
         }
-        EE_SCENARIO_CAMERA_GET_OFFSET => unsafe {
-            let f = &*fields();
-            *(a as usize as *mut Ge3DPoint) = camera::offset(f, f.mFraction);
-        },
-        EE_SCENARIO_CAMERA_GET_LOCATION => unsafe {
-            let f = &*fields();
-            *(a as usize as *mut Ge3DPoint) = camera::location(f, f.mFraction);
-        },
-        EE_SCENARIO_CAMERA_GET_VIEW_TURN => unsafe {
-            let f = &*fields();
-            *(a as usize as *mut GeTransformation) = camera::view_turn(f, f.mFraction);
-        },
-        EE_SCENARIO_CAMERA_GET_OFFSET_TURN => unsafe {
-            let f = &*fields();
-            *(a as usize as *mut GeTransformation) = camera::offset_turn(f, f.mFraction);
-        },
+        EE_SCENARIO_CAMERA_GET_OFFSET => {
+            let f = fields_mut();
+            // SAFETY: caller's output point
+            unsafe {
+                *(core::ptr::with_exposed_provenance_mut::<Ge3DPoint>(a as usize)) = camera::offset(f, f.mFraction);
+            }
+        }
+        EE_SCENARIO_CAMERA_GET_LOCATION => {
+            let f = fields_mut();
+            // SAFETY: caller's output point
+            unsafe {
+                *(core::ptr::with_exposed_provenance_mut::<Ge3DPoint>(a as usize)) = camera::location(f, f.mFraction);
+            }
+        }
+        EE_SCENARIO_CAMERA_GET_VIEW_TURN => {
+            let f = fields_mut();
+            // SAFETY: caller's output transformation
+            unsafe {
+                *(core::ptr::with_exposed_provenance_mut::<GeTransformation>(a as usize)) =
+                    camera::view_turn(f, f.mFraction);
+            }
+        }
+        EE_SCENARIO_CAMERA_GET_OFFSET_TURN => {
+            let f = fields_mut();
+            // SAFETY: caller's output transformation
+            unsafe {
+                *(core::ptr::with_exposed_provenance_mut::<GeTransformation>(a as usize)) =
+                    camera::offset_turn(f, f.mFraction);
+            }
+        }
         EE_SCENARIO_CAMERA_UPDATE => update(0.0),
-        // SAFETY: as above
-        EE_SCENARIO_CAMERA_MODE => return unsafe { (*fields()).mMode } as i64,
+        EE_SCENARIO_CAMERA_MODE => return fields_mut().mMode as i64,
         EE_SCENARIO_CAMERA_ZOOM => return zoom().to_bits() as i64,
         EE_SCENARIO_CAMERA_SET_ZOOM => set_zoom(f32::from_bits(a as u32)),
         EE_SCENARIO_CAMERA_KEYS => return keys().len() as i64,
-        // SAFETY: as above
-        EE_SCENARIO_CAMERA_PATH_INDEX => return unsafe { (*fields()).mPathIndex } as i64,
+        EE_SCENARIO_CAMERA_PATH_INDEX => return fields_mut().mPathIndex as i64,
         _ => {}
     }
     0
@@ -111,6 +121,11 @@ fn scenario_camera(op: u32, a: i64) -> i64 {
 /// The world's camera's record.
 pub(crate) fn fields() -> *mut EeAppCameraFields {
     FIELDS.load(Ordering::Relaxed) as *mut EeAppCameraFields
+}
+
+fn fields_mut<'a>() -> &'a mut EeAppCameraFields {
+    // SAFETY: the world's live camera record
+    unsafe { &mut *fields() }
 }
 
 fn cam() -> *mut c_void {
@@ -177,14 +192,12 @@ pub fn unit_turn(id: u32, out: *mut GeTransformation) {
 
 /// `SetChanged`.
 pub fn set_changed() {
-    // SAFETY: the world's camera's record
-    camera::set_changed(unsafe { &mut *fields() });
+    camera::set_changed(fields_mut());
 }
 
 /// `GetZoom`.
 pub fn zoom() -> f32 {
-    // SAFETY: the world's camera's record
-    unsafe { (*fields()).mZoom }
+    fields_mut().mZoom
 }
 
 /// `SetZoom` (`ResetZoom` is `set_zoom(1.0)`).
@@ -219,8 +232,7 @@ pub fn update(elapsed: f32) {
 
 /// `GetLocation(mFraction, out)`.
 pub fn location() -> Ge3DPoint {
-    // SAFETY: the world's camera's record
-    let f = unsafe { &*fields() };
+    let f = fields_mut();
     camera::location(f, f.mFraction)
 }
 
@@ -248,8 +260,7 @@ pub fn follow(unit: P, flag: bool, duration: f32, yaw: f32, pitch: f32) {
 
 /// `Follow(unit, mIsFollowingUnitB, 1, mTurnYaw, mTurnPitch)`: the swapped unit's successor (an EEUnit, or none).
 pub fn follow_swapped(unit: P) {
-    // SAFETY: the world's camera's record
-    let c = unsafe { *fields() };
+    let c = *fields_mut();
     follow(unit, c.mIsFollowingUnitB, 1.0, c.mTurnYaw, c.mTurnPitch);
 }
 
@@ -271,12 +282,12 @@ pub fn ee_screenscpp_camera_follow(unit: usize, flag: bool) {
 }
 
 /// `ClearUnitA`.
-pub extern "C" fn ee_screenscpp_camera_clear_unit_a() {
+pub fn ee_screenscpp_camera_clear_unit_a() {
     clear_unit_a();
 }
 
 /// `ClearUnitB`.
-pub extern "C" fn ee_screenscpp_camera_clear_unit_b() {
+pub fn ee_screenscpp_camera_clear_unit_b() {
     clear_unit_b();
 }
 
@@ -343,15 +354,15 @@ impl CameraHost for CameraIoHost {
     }
     fn container(&mut self, id: u32) -> u32 {
         let unit = crate::rts::units::ee_rts_unit_resolve(id) as P;
-        let complex =
-            if unit != 0 { crate::gamecpp::records::with_unit(unit, |u| u.unit.mComplexUnit as P) } else { 0 };
-        let cont =
-            if complex != 0 { crate::gamecpp::records::with_unit(complex, |u| u.complex.mContainer as P) } else { 0 };
-        if cont != 0 {
-            crate::gamecpp::records::with_unit(cont, |u| u.rts.mUnitID as u32)
-        } else {
-            id
+        if unit == 0 {
+            return id;
         }
+        crate::gamecpp::records::with_units(|units| {
+            let cx_id = units.get_by_handle(unit as u64)?.unit.mComplexUnit?;
+            let cont_id = units.get(cx_id)?.complex.mContainer?;
+            Some(units.get(cont_id)?.rts.mUnitID)
+        })
+        .unwrap_or(id)
     }
     fn unit_point(&mut self, id: u32) -> Ge3DPoint {
         let unit = crate::rts::units::ee_rts_unit_resolve(id) as P;
@@ -362,7 +373,14 @@ impl CameraHost for CameraIoHost {
     fn unit_location(&mut self, id: u32) -> Option<GeTransformation> {
         let unit = crate::rts::units::ee_rts_unit_resolve(id) as P;
         let (complex, cls) = if unit != 0 {
-            crate::gamecpp::records::with_unit(unit, |u| (u.unit.mComplexUnit as P, u.unit.mUnitClass as usize))
+            crate::gamecpp::records::with_units(|units| {
+                units.get_by_handle(unit as u64).map_or((0, 0), |u| {
+                    (
+                        units.handle_of_opt(u.unit.mComplexUnit) as P,
+                        crate::gamecpp::records::class_handle(u.unit.mUnitClass),
+                    )
+                })
+            })
         } else {
             (0, 0)
         };
@@ -377,8 +395,7 @@ impl CameraHost for CameraIoHost {
     }
     fn follow_rate(&mut self, id: u32) -> Option<f32> {
         let unit = crate::rts::units::ee_rts_unit_resolve(id) as P;
-        let complex =
-            if unit != 0 { crate::gamecpp::records::with_unit(unit, |u| u.unit.mComplexUnit as P) } else { 0 };
+        let complex = crate::gamecpp::records::complex_of(unit);
         if complex != 0 && !super::records::g_fields().mInCinematic {
             let vel = crate::gamecpp::records::with_unit(complex, |u| u.complex.mVelocity);
             Some(vel * super::records::g_rts().mGameSpeed)
@@ -392,7 +409,7 @@ impl CameraHost for CameraIoHost {
             && crate::gamecpp::gameops_direct::un_player(unit, &[], &[]) as usize
                 != crate::gamecpp::gameops_direct::world_current_player(0, &[], &[]) as usize
             // SAFETY: EECombatIsSeenBy(unit, the current player, true) over the live unit
-            && !unsafe {
+            && !{
                 ee_sim::combat::cg_query::ee_units_cgq_is_seen_by(
                     unit as u64,
                     crate::gamecpp::gameops_direct::world_current_player(0, &[], &[]) as u64,
@@ -480,8 +497,8 @@ impl CameraHost for CameraIoHost {
         let viewport = super::rast::game_viewport();
         // SAFETY: the game's viewport (Rust's storage, for the program's life)
         unsafe {
-            ee_render::geval::viewport_ffi::ee_ge_viewport_set_front(viewport, front);
-            ee_render::geval::viewport_ffi::ee_ge_viewport_set_rear(viewport, rear);
+            ee_render::geval::viewport_ffi::ee_ge_viewport_set_front(&mut *viewport, front);
+            ee_render::geval::viewport_ffi::ee_ge_viewport_set_rear(&mut *viewport, rear);
         }
     }
 }

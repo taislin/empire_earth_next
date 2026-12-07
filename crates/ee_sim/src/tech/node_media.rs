@@ -61,8 +61,7 @@ pub fn effect_media(kind: i32, area_effect: bool) -> Option<i32> {
 
 /// `EETechTreeNode::LoadMedia(player)` (`load`) or `UnloadMedia(player)`.
 pub fn node_media<H: TechHost + ?Sized>(h: &mut H, n: EeTechNodeRef, player: *mut c_void, load: bool) {
-    // SAFETY: a node of a loaded tree has its data; copied out
-    let d = unsafe { *n.data };
+    let d = crate::tech::nodes::data(n);
     if d.mMakesUnit {
         media(h, player, EE_TECH_MEDIA_CLASS, d.mUnitClass as i32, load);
         media(h, player, EE_TECH_MEDIA_CLASS_BUTTONS, d.mUnitClass as i32, load);
@@ -92,8 +91,7 @@ pub fn epoch_media_of_kind<H: TechHost + ?Sized>(
     player: *mut c_void,
 ) {
     for n in h.epoch_nodes(e) {
-        // SAFETY: as node_media
-        if unsafe { (*n.data).mKind } as i32 == kind {
+        if crate::tech::nodes::data(n).mKind as i32 == kind {
             node_media(h, n, player, load);
         }
     }
@@ -129,7 +127,7 @@ pub fn cost_string(cost: &mut dyn FnMut(i32, f32) -> i32, scale: f32, carbon: bo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tech::nodes::{EeTechNodeDataFields, EE_TECH_HOST_EPOCH_NODES};
+    use crate::tech::nodes::EeTechNodeDataFields;
 
     #[test]
     fn cost_text() {
@@ -149,6 +147,9 @@ mod tests {
     }
 
     impl TechHost for Host {
+        fn epoch_nodes(&mut self, _epoch: EeTechNodeRef) -> Vec<EeTechNodeRef> {
+            self.nodes.clone()
+        }
         fn call(&mut self, op: i32, io: &mut EeTechHostIo) -> i32 {
             match op {
                 EE_TECH_HOST_EFFECT_COUNT => return self.effects.len() as i32,
@@ -157,13 +158,6 @@ mod tests {
                     io.v[..3].copy_from_slice(&e);
                 }
                 EE_TECH_HOST_MEDIA => self.log.push([io.v[0], io.v[1], io.v[2]]),
-                EE_TECH_HOST_EPOCH_NODES => {
-                    for (i, n) in self.nodes.iter().enumerate().take(io.count as usize) {
-                        // SAFETY: the walk's buffer of `count`
-                        unsafe { *io.nodes.add(i) = *n };
-                    }
-                    return self.nodes.len() as i32;
-                }
                 _ => {}
             }
             0

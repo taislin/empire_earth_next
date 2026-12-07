@@ -157,11 +157,11 @@ pub fn fill(row: &EEUnitClassRecord, input: &EeUnitsUnitClassFillIn) -> EeUnitsU
         mIsComplex: input.is_complex,
         mCategory: row.category as u32,
         mUnitType: row.unit_type as u32,
-        mResourceType: row.resource_type as i32,
+        mResourceType: row.resource_type,
         mFamily: row.family as u32,
-        mL208: raw_i32(row.unused_unit_group) as i32,
-        mL294: raw_i32(row.unused_selection_value) as i32,
-        mTechnology: row.technology as i32,
+        mL208: raw_i32(row.unused_unit_group),
+        mL294: raw_i32(row.unused_selection_value),
+        mTechnology: row.technology,
         mMinRange: row.min_range,
         mRange: row.range,
         mLineOfSight: row.line_of_sight,
@@ -193,32 +193,25 @@ pub fn fill(row: &EEUnitClassRecord, input: &EeUnitsUnitClassFillIn) -> EeUnitsU
     f.mReloadTime = trunc(row.reload_time * 1000.0);
     f.mFacingOffset = row.facing_offset;
     f.mFiringArc = if row.firing_arc == 0.0 { DEFAULT_FIRING_ARC } else { row.firing_arc };
-    f.mWeapon = row.weapon as i32;
-    f.mAttack = row.attack as i32;
-    f.mArmor = [
-        row.shock_armor as i32,
-        row.arrow_armor as i32,
-        row.pierce_armor as i32,
-        row.gun_armor as i32,
-        row.laser_armor as i32,
-        row.missile_armor as i32,
-    ];
+    f.mWeapon = row.weapon;
+    f.mAttack = row.attack;
+    f.mArmor = [row.shock_armor, row.arrow_armor, row.pierce_armor, row.gun_armor, row.laser_armor, row.missile_armor];
     // an int32 product (the original's `int` multiply), then widened
-    f.mFlightTime = row.flight_time.wrapping_mul(1000) as i32;
-    f.mLeadership = row.leadership as i32;
-    f.mMaxObjectCarry = row.max_object_carry as i32;
+    f.mFlightTime = row.flight_time.wrapping_mul(1000);
+    f.mLeadership = row.leadership;
+    f.mMaxObjectCarry = row.max_object_carry;
     f.mRottingTime = trunc(row.rotting_time * 1000.0);
     f.mBuildTimeScale = 1.0;
     f.mCostScale = 1.0;
     f.mAreaEffectScale = 1.0;
-    f.mAmmoType = row.ammo_type as i32;
-    f.mRepairRate = row.repair_rate as i32;
-    f.mHitPoints = row.hit_points as i32;
+    f.mAmmoType = row.ammo_type;
+    f.mRepairRate = row.repair_rate;
+    f.mHitPoints = row.hit_points;
     f.mCombatReaction = 0;
     f.mIsPlayerPlaceable = flag(row.is_player_placeable);
     f.mIsVital = flag(row.is_vital);
-    f.mTileSize = row.tile_size as i32;
-    f.mWaterKind = row.water_kind as i32;
+    f.mTileSize = row.tile_size;
+    f.mWaterKind = row.water_kind;
     f.mLoadRange = row.load_range;
     f.mUnloadRange = row.unload_range;
     f.mCanCrossForest = flag(row.can_cross_forest);
@@ -250,8 +243,8 @@ pub fn fill(row: &EEUnitClassRecord, input: &EeUnitsUnitClassFillIn) -> EeUnitsU
     f.mCanFly = flag(row.can_fly);
     f.mB2FA = flag(row.unused_flag_6[0]);
     f.mBuildsOnElevation = flag(row.builds_on_elevation);
-    f.mTransportCapacity = row.transport_capacity as i32;
-    f.mWeight = row.transport_size as i32;
+    f.mTransportCapacity = row.transport_capacity;
+    f.mWeight = row.transport_size;
     f.mPitchesWithTerrain = flag(row.pitches_with_terrain);
     f.mRollsWithTerrain = flag(row.rolls_with_terrain);
     f.mUpgradesAreaEffect = flag(row.can_upgrade_area_effect);
@@ -269,10 +262,10 @@ pub fn fill(row: &EEUnitClassRecord, input: &EeUnitsUnitClassFillIn) -> EeUnitsU
     }
     f.mMaxRoll = row.max_roll;
     f.mCruiseAltitude = row.cruise_altitude;
-    f.mTargetSearchInterval = row.target_search_interval as i32;
-    f.mNameStringID = row.name_string_id as i32;
-    f.mHealingPoints = row.healing_points as i32;
-    f.mRegeneration = row.regeneration as i32;
+    f.mTargetSearchInterval = row.target_search_interval;
+    f.mNameStringID = row.name_string_id;
+    f.mHealingPoints = row.healing_points;
+    f.mRegeneration = row.regeneration;
     f.mCanEnterAirTransports = flag(row.can_enter_air_transports);
     f.mCanEnterLandTransports = flag(row.can_enter_land_transports);
     f.mCanEnterSeaTransports = flag(row.can_enter_sea_transports);
@@ -284,12 +277,12 @@ pub fn fill(row: &EEUnitClassRecord, input: &EeUnitsUnitClassFillIn) -> EeUnitsU
     f.mOuterCollisionSphere = row.outer_collision_sphere;
     f.mInnerCollisionSphere = row.inner_collision_sphere;
     f.mIsCollidable = flag(row.is_collidable);
-    f.mAmmunition = row.ammunition as i32;
+    f.mAmmunition = row.ammunition;
     f.mUsesAmmunition = flag(row.uses_ammunition);
     f.mIsAffectedByGravity = flag(row.is_affected_by_gravity);
     f.mShootsHigh = flag(row.shoots_high);
-    f.mL284 = raw_i32(row.unused_reference) as i32;
-    f.mL180 = raw_i32(row.unused_value) as i32;
+    f.mL284 = raw_i32(row.unused_reference);
+    f.mL180 = raw_i32(row.unused_value);
     f.mMissileDelayTime = trunc(row.missile_delay_time * 1000.0);
     f.mLaunchPitch = row.launch_pitch * DEGREES_TO_RADIANS;
     f.mCanSetRallyPoint = flag(row.can_set_rally_point);
@@ -309,25 +302,25 @@ pub fn fill(row: &EEUnitClassRecord, input: &EeUnitsUnitClassFillIn) -> EeUnitsU
     f.mBobHeight = row.bob_height;
     f.mBobPitch = row.bob_pitch * DEGREES_TO_RADIANS;
     f.mIsCloakable = flag(row.is_cloakable);
-    f.mCloakRadius = row.cloak_radius as i32;
+    f.mCloakRadius = row.cloak_radius;
     f.mIsExpansionUnit = flag(row.is_expansion_unit);
     f.mCanEnterCarriers = flag(row.can_enter_carriers);
     f.mCanEnterAirports = flag(row.can_enter_airports);
     f.mCanEnterNavyYards = f.mUnitType == UNIT_TYPE_CATALINA;
-    f.mMiniMapColor = row.mini_map_color as i32;
-    f.mAirTrafficType = row.air_traffic_type as i32;
+    f.mMiniMapColor = row.mini_map_color;
+    f.mAirTrafficType = row.air_traffic_type;
     f.mIsDeletable = flag(row.is_deletable);
-    f.mWonderBonus = row.wonder_bonus as i32;
-    f.mWonderUnitSet = row.wonder_unit_set as i32;
+    f.mWonderBonus = row.wonder_bonus;
+    f.mWonderUnitSet = row.wonder_unit_set;
     f.mIsInactive = flag(row.is_inactive);
     f.mIsDefenseUnit = flag(row.is_defense_unit);
     f.mIsAttackUnit = flag(row.is_attack_unit);
-    f.mPowerRegeneration = row.power_regeneration as i32;
-    f.mPower = row.power as i32;
+    f.mPowerRegeneration = row.power_regeneration;
+    f.mPower = row.power;
     f.mHealThreshold = row.heal_threshold;
     f.mHealRange = row.heal_range;
     f.mHealDelay = row.heal_delay;
-    f.mMinConversionTime = row.min_conversion_time as i32;
+    f.mMinConversionTime = row.min_conversion_time;
     f.mSkipsLineOfFireCheck = false;
     f.mHasSpecialAttack = flag(row.has_special_attack);
     let ty = f.mUnitType;
@@ -343,27 +336,27 @@ pub fn fill(row: &EEUnitClassRecord, input: &EeUnitsUnitClassFillIn) -> EeUnitsU
         f.mIsCollidable = false;
     }
     f.mAnimalID = if input.has_animal { input.animal_id } else { 1000 };
-    f.mInfluence = row.influence as i32;
+    f.mInfluence = row.influence;
     if f.mInfluence == 0 && row.attack > 0 {
         f.mInfluence = 1;
     }
     f.mCanGarrison = flag(row.can_garrison);
-    f.mGarrisonCapacity = row.garrison_capacity as i32;
-    f.mInitialGarrisonCount = row.initial_garrison_count as i32;
-    f.mGarrisonTechnology = row.garrison_technology as i32;
+    f.mGarrisonCapacity = row.garrison_capacity;
+    f.mInitialGarrisonCount = row.initial_garrison_count;
+    f.mGarrisonTechnology = row.garrison_technology;
     f.mGarrisonBonus = row.garrison_bonus;
-    f.mEpoch = if input.has_tech_node { input.tech_epoch } else { row.epoch as i32 };
+    f.mEpoch = if input.has_tech_node { input.tech_epoch } else { row.epoch };
     f.mHasCalamityPowers = input.has_calamity_powers;
     let cat = f.mCategory;
     f.mIsProjectile =
         cat == CATEGORY_PROJECTILE || cat == CATEGORY_BOMB || cat == CATEGORY_MISSILE || cat == CATEGORY_TORPEDO;
     f.mAreaEffectTemplates = [
-        row.area_effect_template_0 as i32,
-        row.area_effect_template_1 as i32,
-        row.area_effect_template_2 as i32,
-        row.area_effect_template_3 as i32,
+        row.area_effect_template_0,
+        row.area_effect_template_1,
+        row.area_effect_template_2,
+        row.area_effect_template_3,
     ];
-    f.mOverlapUnitSet = row.overlap_unit_set as i32;
+    f.mOverlapUnitSet = row.overlap_unit_set;
     f.mKindFlags = kind_flags(&f);
     f.mFriendlyDamageFactor = row.friendly_damage_factor;
     f.mB2D1 = true;

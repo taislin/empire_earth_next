@@ -9,30 +9,14 @@
 // an arm's constant that is not in scope would bind everything: refuse it
 #![deny(non_snake_case, unreachable_patterns)]
 
-use crate::world::layout::layout;
+use crate::units::rec::{with_unit, with_unit_mut};
 use crate::world::stats_fields::EeUnitsUnitClassUpgradeFields;
 use crate::world::unit_class_fields::EeUnitsUnitClassFields;
-use crate::world::unit_fields::{EeUnitsComplexUnitFields, EeUnitsRtsUnitFields, EeUnitsUnitFields};
 
 /// The record at `object + offset`.
 fn rec<'a, T>(object: usize, offset: u64) -> &'a mut T {
     // SAFETY: a live object's record (the C++ statement dereferenced the object; the handles are its pointers)
-    unsafe { &mut *((object + offset as usize) as *mut T) }
-}
-
-/// A unit's `EEUnit` record (`u` an `EEUnit*` or `EEComplexUnit*`).
-pub fn uf<'a>(u: usize) -> &'a mut EeUnitsUnitFields {
-    rec(u, crate::world::heads::UNIT_FIELDS as u64)
-}
-
-/// A unit's `RTSUnit` record.
-pub fn rf<'a>(u: usize) -> &'a mut EeUnitsRtsUnitFields {
-    rec(u, crate::world::heads::RTS_UNIT_FIELDS as u64)
-}
-
-/// A complex unit's record.
-fn cf<'a>(cx: usize) -> &'a mut EeUnitsComplexUnitFields {
-    rec(cx, crate::world::heads::COMPLEX_UNIT_FIELDS as u64)
+    unsafe { &mut *std::ptr::with_exposed_provenance_mut::<T>(object + offset as usize) }
 }
 
 /// A unit class's record (`c` a `UnitClass` handle).
@@ -46,13 +30,13 @@ fn sf<'a>(s: usize) -> &'a mut EeUnitsUnitClassUpgradeFields {
 }
 
 /// `unit->mUnitClass`'s record.
-pub fn class<'a>(u: usize) -> &'a mut EeUnitsUnitClassFields {
-    kf(uf(u).mUnitClass as usize)
+pub fn class<'a>(u: u64) -> &'a mut EeUnitsUnitClassFields {
+    kf(crate::units::rec::unit_class_handle(u) as usize)
 }
 
 /// `unit->mStats`'s record.
-pub fn stats<'a>(u: usize) -> &'a mut EeUnitsUnitClassUpgradeFields {
-    sf(uf(u).mStats as usize)
+pub fn stats<'a>(u: u64) -> &'a mut EeUnitsUnitClassUpgradeFields {
+    sf(with_unit(u, |unit| crate::ids::StatsHandle::opt_raw(unit.unit.mStats)).unwrap_or(0))
 }
 
 /// Unit class handle at table index `i` (0 if empty or out of bounds).
@@ -61,14 +45,13 @@ fn class_table(i: i64) -> usize {
 }
 
 /// `unit->mPlayer`.
-fn player(u: usize) -> usize {
-    // SAFETY: a live unit's pointer member
-    unsafe { *((u + layout().unit_player() as usize) as *const usize) }
+fn player(u: u64) -> usize {
+    crate::units::rec::unit_player_handle(u) as usize
 }
 
 /// `unit->mComplexUnit`.
-fn complex(u: usize) -> usize {
-    uf(u).mComplexUnit as usize
+fn complex(u: u64) -> u64 {
+    crate::units::rec::complex_handle(u)
 }
 
 /// `ee_units_sr_host`'s record cases (`unit` the searching complex unit, `a` the other object).
@@ -78,25 +61,26 @@ pub(crate) fn sr(op: i32, unit: u64, a: u64, f: &mut [f32; 4]) -> Option<i64> {
         EE_UNITS_SR_LAUNCHER, EE_UNITS_SR_MELEE, EE_UNITS_SR_MIN_RANGE, EE_UNITS_SR_OVER_WALLS,
         EE_UNITS_SR_SAME_PLAYER, EE_UNITS_SR_SHOOTS_HIGH, EE_UNITS_SR_TILE_X, EE_UNITS_SR_TILE_Y, EE_UNITS_SR_UNIT_ID,
     };
-    let (u, a) = (unit as usize, a as usize);
     Some(match op {
-        EE_UNITS_SR_SAME_PLAYER => i64::from(player(a) == player(u)),
-        EE_UNITS_SR_HIT_POINTS => uf(a).mHitPoints as i64,
-        EE_UNITS_SR_DISABLED => i64::from(cf(a).mIsDisabled),
-        EE_UNITS_SR_CLASS => uf(a).mUnitClass as usize as i64,
-        EE_UNITS_SR_LAUNCHER => i64::from(!cf(a).mLauncherClass.is_null()),
-        EE_UNITS_SR_GOAL_STATE => cf(a).mGoalState as usize as i64,
+        EE_UNITS_SR_SAME_PLAYER => i64::from(player(a) == player(unit)),
+        EE_UNITS_SR_HIT_POINTS => with_unit(a, |u| u.unit.mHitPoints as i64).unwrap_or(0),
+        EE_UNITS_SR_DISABLED => with_unit(a, |u| i64::from(u.complex.mIsDisabled)).unwrap_or(0),
+        EE_UNITS_SR_CLASS => crate::units::rec::unit_class_handle(a) as usize as i64,
+        EE_UNITS_SR_LAUNCHER => with_unit(a, |u| i64::from(u.complex.mLauncherClass.is_some())).unwrap_or(0),
+        EE_UNITS_SR_GOAL_STATE => {
+            with_unit(a, |u| u.complex.mGoalState.map_or(0, crate::ids::GoalId::to_raw) as i64).unwrap_or(0)
+        }
         EE_UNITS_SR_COMPLEX => complex(a) as i64,
-        EE_UNITS_SR_UNIT_ID => rf(a).mUnitID as i64,
+        EE_UNITS_SR_UNIT_ID => with_unit(a, |u| u.rts.mUnitID as i64).unwrap_or(0),
         EE_UNITS_SR_MIN_RANGE => {
-            f[0] = class(u).mMinRange;
+            f[0] = class(unit).mMinRange;
             0
         }
-        EE_UNITS_SR_MELEE => i64::from(class(u).mIsMelee),
-        EE_UNITS_SR_SHOOTS_HIGH => i64::from(class(u).mShootsHigh),
-        EE_UNITS_SR_OVER_WALLS => i64::from(stats(u).mCanFireOverWalls),
-        EE_UNITS_SR_TILE_X => rf(u).mTileX as i64,
-        EE_UNITS_SR_TILE_Y => rf(u).mTileY as i64,
+        EE_UNITS_SR_MELEE => i64::from(class(unit).mIsMelee),
+        EE_UNITS_SR_SHOOTS_HIGH => i64::from(class(unit).mShootsHigh),
+        EE_UNITS_SR_OVER_WALLS => i64::from(stats(unit).mCanFireOverWalls),
+        EE_UNITS_SR_TILE_X => with_unit(unit, |u| u.rts.mTileX as i64).unwrap_or(0),
+        EE_UNITS_SR_TILE_Y => with_unit(unit, |u| u.rts.mTileY as i64).unwrap_or(0),
         _ => return None,
     })
 }
@@ -111,26 +95,25 @@ pub(crate) fn lf(op: i32, a: u64, f: &mut [f32; 4]) -> Option<i64> {
         EE_UNITS_LF_BUILT, EE_UNITS_LF_COMPLEX, EE_UNITS_LF_HIT_POINTS, EE_UNITS_LF_MAX_HIT_POINTS, EE_UNITS_LF_MELEE,
         EE_UNITS_LF_SKIPS_CHECK, EE_UNITS_LF_TILE_X, EE_UNITS_LF_TILE_Y, EE_UNITS_LF_UNIT_ID, EE_UNITS_LF_WEAPON_INDEX,
     };
-    let a = a as usize;
     Some(match op {
-        EE_UNITS_LF_TILE_X => rf(a).mTileX as i64,
-        EE_UNITS_LF_TILE_Y => rf(a).mTileY as i64,
+        EE_UNITS_LF_TILE_X => with_unit(a, |u| u.rts.mTileX as i64).unwrap_or(0),
+        EE_UNITS_LF_TILE_Y => with_unit(a, |u| u.rts.mTileY as i64).unwrap_or(0),
         EE_UNITS_LF_SKIPS_CHECK => i64::from(class(a).mSkipsLineOfFireCheck),
-        EE_UNITS_LF_HIT_POINTS => uf(a).mHitPoints as i64,
+        EE_UNITS_LF_HIT_POINTS => with_unit(a, |u| u.unit.mHitPoints as i64).unwrap_or(0),
         EE_UNITS_LF_MELEE => i64::from(class(a).mIsMelee),
-        EE_UNITS_LF_UNIT_ID => rf(a).mUnitID as i64,
+        EE_UNITS_LF_UNIT_ID => with_unit(a, |u| u.rts.mUnitID as i64).unwrap_or(0),
         EE_UNITS_LF_COMPLEX => complex(a) as i64,
-        EE_UNITS_LF_WEAPON_INDEX => cf(a).mWeaponTagPoint as i64,
-        EE_UNITS_LF_BUILT => i64::from(cf(a).mIsBuilt),
+        EE_UNITS_LF_WEAPON_INDEX => with_unit(a, |u| u.complex.mWeaponTagPoint as i64).unwrap_or(0),
+        EE_UNITS_LF_BUILT => with_unit(a, |u| i64::from(u.complex.mIsBuilt)).unwrap_or(0),
         EE_UNITS_LF_MAX_HIT_POINTS => stats(a).mMaxHitPoints as i64,
         EE_UNITS_LF_LAUNCH_SPEED => {
-            f[0] = sf(a).mLaunchSpeed;
+            f[0] = sf(a as usize).mLaunchSpeed;
             0
         }
         EE_UNITS_LF_SHOOTS_HIGH => i64::from(class(a).mShootsHigh),
-        EE_UNITS_LF_STATS_OVER_WALLS => i64::from(sf(a).mCanFireOverWalls),
-        EE_UNITS_LF_FIRING_HIGH => i64::from(cf(a).mIsFiringHigh),
-        EE_UNITS_LF_ANIMATION => cf(a).mAnimation as i64,
+        EE_UNITS_LF_STATS_OVER_WALLS => i64::from(sf(a as usize).mCanFireOverWalls),
+        EE_UNITS_LF_FIRING_HIGH => with_unit(a, |u| i64::from(u.complex.mIsFiringHigh)).unwrap_or(0),
+        EE_UNITS_LF_ANIMATION => with_unit(a, |u| u.complex.mAnimation as i64).unwrap_or(0),
         EE_UNITS_LF_WONDER_SET => stats(a).mWonderUnitSet as i64,
         EE_UNITS_LF_PLAYER => player(a) as i64,
         _ => return None,
@@ -151,75 +134,83 @@ pub(crate) fn ub(op: i32, a: u64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
         EE_UNITS_UB_SET_UPGRADE_MAX_HIT_POINTS, EE_UNITS_UB_SHOOTS_HIGH, EE_UNITS_UB_SHUTDOWN, EE_UNITS_UB_TILE_SIZE,
         EE_UNITS_UB_TILE_X, EE_UNITS_UB_TILE_Y, EE_UNITS_UB_UNIT_CLASS,
     };
-    let a = a as usize;
     Some(match op {
-        EE_UNITS_UB_UNIT_CLASS => uf(a).mUnitClass as usize as i64,
-        EE_UNITS_UB_CLASS_TYPE => kf(a).mUnitType as i64,
-        EE_UNITS_UB_IS_BUILT => i64::from(cf(complex(a)).mIsBuilt),
-        EE_UNITS_UB_HIT_FRACTION => (uf(a).mHitPoints as f32 / stats(a).mMaxHitPoints as f32).to_bits() as i64,
+        EE_UNITS_UB_UNIT_CLASS => crate::units::rec::unit_class_handle(a) as usize as i64,
+        EE_UNITS_UB_CLASS_TYPE => kf(a as usize).mUnitType as i64,
+        EE_UNITS_UB_IS_BUILT => {
+            let cx = complex(a);
+            with_unit(cx, |u| i64::from(u.complex.mIsBuilt)).unwrap_or(0)
+        }
+        EE_UNITS_UB_HIT_FRACTION => {
+            let (hp, st) = with_unit(a, |u| (u.unit.mHitPoints, crate::ids::StatsHandle::opt_raw(u.unit.mStats)))
+                .unwrap_or((0, 0));
+            (hp as f32 / sf(st).mMaxHitPoints as f32).to_bits() as i64
+        }
         EE_UNITS_UB_COMPLEX_OF => complex(a) as i64,
-        EE_UNITS_UB_IS_WALL => i64::from(kf(a).mIsWall),
-        EE_UNITS_UB_IS_TOWER => i64::from(kf(a).mIsTower),
-        EE_UNITS_UB_CATEGORY => kf(a).mCategory as i64,
-        EE_UNITS_UB_PREVIOUS_PART => cf(a).mPreviousPart as usize as i64,
-        EE_UNITS_UB_PRODUCTION_TIME => cf(a).mProductionTime as i64,
+        EE_UNITS_UB_IS_WALL => i64::from(kf(a as usize).mIsWall),
+        EE_UNITS_UB_IS_TOWER => i64::from(kf(a as usize).mIsTower),
+        EE_UNITS_UB_CATEGORY => kf(a as usize).mCategory as i64,
+        EE_UNITS_UB_PREVIOUS_PART => crate::units::rec::with_units(|units| {
+            units.get_by_handle(a).map_or(0, |u| units.handle_of_opt(u.complex.mPreviousPart))
+        }) as i64,
+        EE_UNITS_UB_PRODUCTION_TIME => with_unit(a, |u| u.complex.mProductionTime as i64).unwrap_or(0),
         EE_UNITS_UB_CLEAR_PRODUCTION_TIME => {
-            cf(a).mProductionTime = 0;
+            with_unit_mut(a, |u| u.complex.mProductionTime = 0);
             0
         }
-        EE_UNITS_UB_TILE_X => rf(a).mTileX as i64,
-        EE_UNITS_UB_TILE_Y => rf(a).mTileY as i64,
+        EE_UNITS_UB_TILE_X => with_unit(a, |u| u.rts.mTileX as i64).unwrap_or(0),
+        EE_UNITS_UB_TILE_Y => with_unit(a, |u| u.rts.mTileY as i64).unwrap_or(0),
         EE_UNITS_UB_MAX_HIT_POINTS => stats(a).mMaxHitPoints as i64,
         EE_UNITS_UB_PLAYER_OF => player(a) as i64,
-        EE_UNITS_UB_NEXT_PART => cf(a).mNextPart as usize as i64,
-        EE_UNITS_UB_HIT_POINTS => uf(a).mHitPoints as i64,
-        EE_UNITS_UB_IS_PAID_FOR => i64::from(cf(a).mIsPaidFor),
+        EE_UNITS_UB_NEXT_PART => crate::units::rec::with_units(|units| {
+            units.get_by_handle(a).map_or(0, |u| units.handle_of_opt(u.complex.mNextPart))
+        }) as i64,
+        EE_UNITS_UB_HIT_POINTS => with_unit(a, |u| u.unit.mHitPoints as i64).unwrap_or(0),
+        EE_UNITS_UB_IS_PAID_FOR => with_unit(a, |u| i64::from(u.complex.mIsPaidFor)).unwrap_or(0),
         EE_UNITS_UB_SET_PAID_FOR => {
-            cf(a).mIsPaidFor = true;
+            with_unit_mut(a, |u| u.complex.mIsPaidFor = true);
             0
         }
-        EE_UNITS_UB_CLASS_TECHNOLOGY => kf(a).mTechnology as i64,
+        EE_UNITS_UB_CLASS_TECHNOLOGY => kf(a as usize).mTechnology as i64,
         EE_UNITS_UB_CLEAR_COLLISION_COUNT => {
-            cf(a).mCollisionResolutionCount = 0.0;
+            with_unit_mut(a, |u| u.complex.mCollisionResolutionCount = 0.0);
             0
         }
-        EE_UNITS_UB_COLLISION_STATE => cf(a).mCollisionState as i64,
+        EE_UNITS_UB_COLLISION_STATE => with_unit(a, |u| u.complex.mCollisionState as i64).unwrap_or(0),
         EE_UNITS_UB_CLEAR_COLLISION_STATE => {
-            cf(a).mCollisionState = 0;
+            with_unit_mut(a, |u| u.complex.mCollisionState = 0);
             0
         }
         EE_UNITS_UB_SET_LONG => {
-            // SAFETY: the body's own long (the C++ statement's pointer)
-            unsafe { *(a as *mut i32) = c as i32 };
+            *rec::<i32>(a as usize, 0) = c as i32;
             0
         }
-        // SAFETY: as above
-        EE_UNITS_UB_READ_LONG => (unsafe { *(a as *const i32) }) as i64,
+        EE_UNITS_UB_READ_LONG => *rec::<i32>(a as usize, 0) as i64,
         EE_UNITS_UB_SET_POINT => {
-            // SAFETY: a live GE3DPoint (three floats)
-            unsafe { *(a as *mut [f32; 3]) = [f[0], f[1], f[2]] };
+            *rec::<[f32; 3]>(a as usize, 0) = [f[0], f[1], f[2]];
             0
         }
         EE_UNITS_UB_POINT => {
-            // SAFETY: as above
-            let p = unsafe { *(a as *const [f32; 3]) };
+            let p = *rec::<[f32; 3]>(a as usize, 0);
             f[..3].copy_from_slice(&p);
             0
         }
-        EE_UNITS_UB_DOMAINS => kf(a).mDomains as i64,
-        EE_UNITS_UB_HEIGHT => cf(a).mHeight.to_bits() as i64,
+        EE_UNITS_UB_DOMAINS => kf(a as usize).mDomains as i64,
+        EE_UNITS_UB_HEIGHT => with_unit(a, |u| u.complex.mHeight.to_bits() as i64).unwrap_or(0),
         EE_UNITS_UB_SET_HEIGHT => {
-            cf(a).mHeight = f32::from_bits(c as u32);
+            with_unit_mut(a, |u| u.complex.mHeight = f32::from_bits(c as u32));
             0
         }
-        EE_UNITS_UB_GOAL_STATE => cf(a).mGoalState as usize as i64,
+        EE_UNITS_UB_GOAL_STATE => {
+            with_unit(a, |u| u.complex.mGoalState.map_or(0, crate::ids::GoalId::to_raw) as i64).unwrap_or(0)
+        }
         EE_UNITS_UB_SET_UPGRADE_MAX_HIT_POINTS => {
-            sf(a).mMaxHitPoints = c as i32;
+            sf(a as usize).mMaxHitPoints = c as i32;
             0
         }
-        EE_UNITS_UB_TILE_SIZE => kf(a).mTileSize as i64,
-        EE_UNITS_UB_AMMO_TYPE => kf(a).mAmmoType as i64,
-        EE_UNITS_UB_SHOOTS_HIGH => i64::from(kf(a).mShootsHigh),
+        EE_UNITS_UB_TILE_SIZE => kf(a as usize).mTileSize as i64,
+        EE_UNITS_UB_AMMO_TYPE => kf(a as usize).mAmmoType as i64,
+        EE_UNITS_UB_SHOOTS_HIGH => i64::from(kf(a as usize).mShootsHigh),
         EE_UNITS_UB_FIRES_OVER_WALLS => i64::from(stats(a).mCanFireOverWalls),
         EE_UNITS_UB_CLASS_OF_TYPE => class_table(c) as i64,
         EE_UNITS_UB_SHUTDOWN => i64::from(ee_base::util::system::ee_util_shutdown_in_progress()),
@@ -229,46 +220,55 @@ pub(crate) fn ub(op: i32, a: u64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
 
 /// `ee_units_uu_host_world`'s record cases (the C++ switch's numbers).
 pub(crate) fn world(which: i32, a: u64, x: i32) -> Option<u64> {
-    let a = a as usize;
     Some(match which {
         41 => kf(class_table(i64::from(x))).mWeight as i64 as u64,
-        12 => cf(a).mLastResource as usize as u64,
+        12 => crate::units::rec::with_units(|units| {
+            units.get_by_handle(a).map_or(0, |u| units.handle_of_opt(u.complex.mLastResource))
+        }),
         20 => {
             if a == 0 {
                 -2i64 as u64
             } else {
-                rf(a).mUnitID as i32 as i64 as u64
+                with_unit(a, |u| u.rts.mUnitID as i32 as i64 as u64).unwrap_or(0)
             }
         }
         28 => class(a).mUnitType as i64 as u64,
         29 => u64::from(class(a).mIsDeletable),
-        30 => uf(a).mResourceAmount as i64 as u64,
+        30 => with_unit(a, |u| u.unit.mResourceAmount as i64 as u64).unwrap_or(0),
         31 => {
-            uf(a).mResourceAmount = 0;
+            with_unit_mut(a, |u| u.unit.mResourceAmount = 0);
             0
         }
-        37 => complex(a) as u64,
+        37 => complex(a),
         38 => player(a) as u64,
         39 => class(a).mTransportCapacity as i64 as u64,
-        40 => cf(a).mCargoRoom as i64 as u64,
-        49 => u64::from(class(a).mIsWall && !class(a).mIsTower),
+        40 => with_unit(a, |u| u.complex.mCargoRoom as i64 as u64).unwrap_or(0),
+        49 => {
+            let k = class(a);
+            u64::from(k.mIsWall && !k.mIsTower)
+        }
         51 => stats(a).mMaxHitPoints as i64 as u64,
-        55 => u64::from(cf(a).mIsPaidFor),
+        55 => with_unit(a, |u| u64::from(u.complex.mIsPaidFor)).unwrap_or(0),
         56 => {
-            cf(a).mIsPaidFor = true;
+            with_unit_mut(a, |u| u.complex.mIsPaidFor = true);
             0
         }
         57 => class(a).mCategory as i64 as u64,
-        58 => u64::from(cf(complex(a)).mIsBuilt),
+        58 => {
+            let cx = complex(a);
+            with_unit(cx, |u| u64::from(u.complex.mIsBuilt)).unwrap_or(0)
+        }
         _ => return None,
     })
 }
 
 /// `ee_units_uu_host_world_f`'s record cases.
 pub(crate) fn world_f(which: i32, a: u64) -> Option<f32> {
-    let a = a as usize;
     Some(match which {
-        7 => uf(complex(a)).mHitPoints as f32,
+        7 => {
+            let cx = complex(a);
+            with_unit(cx, |u| u.unit.mHitPoints as f32).unwrap_or(0.0)
+        }
         8 => stats(complex(a)).mMaxHitPoints as f32,
         _ => return None,
     })
@@ -276,10 +276,9 @@ pub(crate) fn world_f(which: i32, a: u64) -> Option<f32> {
 
 /// `ee_units_uu_host_spot`'s record cases.
 pub(crate) fn spot(which: i32, unit: u64) -> Option<i32> {
-    let u = unit as usize;
     Some(match which {
-        4 => uf(u).mHitPoints as i32,
-        5 => i32::from(complex(u) != 0),
+        4 => with_unit(unit, |u| u.unit.mHitPoints as i32).unwrap_or(0),
+        5 => i32::from(complex(unit) != 0),
         _ => return None,
     })
 }
@@ -291,7 +290,7 @@ pub(crate) fn spot(which: i32, unit: u64) -> Option<i32> {
 pub(crate) mod calls {
     use std::os::raw::c_void;
 
-    use super::{cf, uf};
+    use super::{with_unit, with_unit_mut};
     use crate::units::cu_body::game::ee_units_cu_body;
     use crate::units::cu_small::game::ee_units_cu_small;
     use crate::units::dm_body::game::ee_units_dm_body;
@@ -304,7 +303,15 @@ pub(crate) mod calls {
     use crate::units::uu_search::game::ee_units_sr_search_along_list;
 
     fn p(handle: u64) -> *mut c_void {
-        handle as usize as *mut c_void
+        std::ptr::with_exposed_provenance_mut(handle as usize)
+    }
+
+    fn ptr_ref<T>(addr: u64) -> *const T {
+        std::ptr::with_exposed_provenance(addr as usize)
+    }
+
+    fn ptr_mut<T>(addr: u64) -> *mut T {
+        std::ptr::with_exposed_provenance_mut(addr as usize)
     }
 
     /// `ee_units_sr_host`'s.
@@ -322,11 +329,11 @@ pub(crate) mod calls {
                     i64::from(ee_units_ub_body(EE_UNITS_UB_DO_CAN_PRIEST_CONVERT, unit, a, 0, 0, 0) != 0)
                 }
                 EE_UNITS_SR_LINE_BLOCKED => {
-                    let line = &mut *(c as usize as *mut EeUnitsSrLine);
+                    let line = &mut *ptr_mut::<EeUnitsSrLine>(c as u64);
                     i64::from(ee_units_lf_line_blocked(unit, a, &mut line.blocker, &mut line.x, &mut line.y) != 0)
                 }
                 EE_UNITS_SR_REACHABLE => {
-                    let tile = c as usize as *mut i32;
+                    let tile = ptr_mut::<i32>(c as u64);
                     i64::from(crate::combat::cg_query::cgq_is_attack_reachable(unit, a, &mut *tile, &mut *tile.add(1)))
                 }
                 EE_UNITS_SR_IGNORE => {
@@ -334,8 +341,8 @@ pub(crate) mod calls {
                     0
                 }
                 EE_UNITS_SR_FOOTPRINT_TILE => {
-                    let tile = c as usize as *mut i32;
-                    ee_units_eu_nearest_footprint_tile(p(unit), p(a), tile, tile.add(1));
+                    let tile = ptr_mut::<i32>(c as u64);
+                    ee_units_eu_nearest_footprint_tile(unit, a, &mut *tile, &mut *tile.add(1));
                     0
                 }
                 _ => return None,
@@ -359,7 +366,7 @@ pub(crate) mod calls {
         unsafe {
             Some(match op {
                 EE_UNITS_UB_CLEAR_GARRISON => {
-                    crate::units::u12a_small::clear_garrison(&mut *cf(a as usize));
+                    with_unit_mut(a, |u| crate::units::u12a_small::clear_garrison(&mut u.complex));
                     0
                 }
                 EE_UNITS_UB_CLEAR_ALL_GOAL_QUEUES => {
@@ -405,35 +412,40 @@ pub(crate) mod calls {
                     0
                 }
                 EE_UNITS_UB_OUTERMOST_CARRIER => {
-                    crate::units::cu_inline::ee_units_cu_outermost_carrier(a as usize as *mut _) as usize as i64
+                    crate::units::cu_inline::ee_units_cu_outermost_carrier(ptr_mut(a)) as usize as i64
                 }
                 EE_UNITS_UB_APPROACH_ATTACH_POINT => {
-                    i64::from(ee_units_lf_attach_point(a, b as usize as *mut [f32; 3]) != 0)
+                    i64::from(ee_units_lf_attach_point(a, &mut *ptr_mut::<[f32; 3]>(b)) != 0)
                 }
-                EE_UNITS_UB_BALLISTIC_PITCH => i64::from(
-                    ee_units_lf_ballistic_pitch(
-                        a,
-                        uf(a as usize).mStats as usize as u64,
-                        b as usize as *const [f32; 3],
-                        c as usize as *const [f32; 3],
-                        d as usize as *mut f32,
-                    ) != 0,
-                ),
+                EE_UNITS_UB_BALLISTIC_PITCH => {
+                    let st = with_unit(a, |u| crate::ids::StatsHandle::opt_u64(u.unit.mStats)).unwrap_or(0);
+                    i64::from(
+                        ee_units_lf_ballistic_pitch(
+                            a,
+                            st,
+                            *ptr_ref::<[f32; 3]>(b),
+                            *ptr_ref::<[f32; 3]>(c as u64),
+                            &mut *ptr_mut::<f32>(d as u64),
+                        ) != 0,
+                    )
+                }
                 EE_UNITS_UB_LINE_TO_UNIT_BLOCKED => i64::from(
                     ee_units_lf_line_blocked(
                         a,
                         b,
-                        c as usize as *mut u64,
-                        d as usize as *mut i32,
-                        e as usize as *mut i32,
+                        &mut *ptr_mut::<u64>(c as u64),
+                        &mut *ptr_mut::<i32>(d as u64),
+                        &mut *ptr_mut::<i32>(e as u64),
                     ) != 0,
                 ),
-                EE_UNITS_UB_CAN_CONVERT => i64::from(ee_units_ucp_can_convert(p(a), p(b), c as usize as *mut bool)),
+                EE_UNITS_UB_CAN_CONVERT => {
+                    i64::from(ee_units_ucp_can_convert(p(a), p(b), &mut *ptr_mut::<bool>(c as u64)))
+                }
                 EE_UNITS_UB_SEARCH_ALONG_LIST => {
                     ee_units_sr_search_along_list(a, c as i32 as i32, d as i32 as i32, f32::from_bits(e as u32)) as i64
                 }
                 EE_UNITS_UB_DROP_TILES => {
-                    crate::units::uu_ffi::ee_units_uu_drop_tiles(c as i32, p(a));
+                    crate::units::uu_ffi::drop_tiles_handle(c as i32, a);
                     0
                 }
                 EE_UNITS_UB_NUM_POWERS => crate::tech::civ::ee_tech_civ_power_count() as i64,
@@ -446,7 +458,7 @@ pub(crate) mod calls {
     pub(crate) fn world(which: i32, a: u64, b: u64) -> Option<u64> {
         use crate::units::dm_body::EE_UNITS_DM_DO_ADD_FOR_UNSEEN;
         // SAFETY: the objects are live ones the C++ gave
-        unsafe {
+        {
             match which {
                 21 => ee_units_cu_body(
                     crate::units::cu_cargo::EE_UNITS_CU_DO_ADD_BUILD_TARGET,
@@ -474,50 +486,29 @@ pub(crate) mod calls {
 #[cfg(not(test))]
 pub(crate) mod views {
 
-    use super::{cf, player, rec};
-    use crate::world::layout::layout;
-    use crate::world::{PlayerView, WorldRead, WorldView};
-
-    fn token() -> WorldRead {
-        // SAFETY: the hosts' reads of the live world, inside the C++ calls that handed over its objects
-        unsafe { WorldRead::begin() }
-    }
+    use super::player;
+    use crate::units::rec::unit_view;
+    use crate::units::uu_host::{player_read, read};
+    use crate::world::WorldView;
 
     /// `pl->mEnemies[of->GetPlayerID()]` for the players `pl` and `of` (handles).
     fn enemy(pl: usize, of: usize) -> u64 {
-        let t = token();
-        // SAFETY: live players (the C++ statement dereferenced them)
-        let (pl, of) = unsafe { (PlayerView::of(&t, pl as u64), PlayerView::of(&t, of as u64)) };
-        match (pl, of) {
-            (Some(pl), Some(of)) => pl.enemy(of.id() as usize),
-            _ => 0,
-        }
-    }
-
-    /// The pointer member at `object + offset`.
-    fn ptr(object: usize, offset: u64) -> i64 {
-        *rec::<usize>(object, offset) as i64
+        player_read(pl as u64, |pl| player_read(of as u64, |of| pl.enemy(of.id() as usize)))
     }
 
     /// `gPhysics->mNumTicksDone` (0 before the physics exists): the UUTL record's tick.
     pub(crate) fn ticks() -> u32 {
-        let t = token();
-        WorldView::global(&t).and_then(|w| w.physics()).map_or(0, |p| {
-            let v: u32 = crate::world_field!(p, mNumTicksDone);
-            v as u32
-        })
+        read(|t| WorldView::global(t).and_then(|w| crate::units::rec::physics_saved(&w)).map_or(0, |p| p.mNumTicksDone))
     }
 
     /// `ee_units_sr_host`'s.
     pub(crate) fn sr(op: i32, unit: u64, a: u64) -> Option<i64> {
         use crate::units::uu_search::{EE_UNITS_SR_ENEMY, EE_UNITS_SR_TICK_RANDOM};
         Some(match op {
-            EE_UNITS_SR_ENEMY => i64::from(enemy(player(unit as usize), player(a as usize)) != 0),
+            EE_UNITS_SR_ENEMY => i64::from(enemy(player(unit), player(a)) != 0),
             EE_UNITS_SR_TICK_RANDOM => {
-                let t = token();
-                let p = WorldView::global(&t)?.physics()?;
-                let v: i32 = crate::world_field!(p, mTickRandom);
-                v as i32 as i64
+                let p = read(|t| crate::units::rec::physics_saved(&WorldView::global(t)?))?;
+                i64::from(p.mTickRandom)
             }
             _ => return None,
         })
@@ -525,8 +516,7 @@ pub(crate) mod views {
 
     /// `ee_units_lf_host`'s.
     pub(crate) fn lf(op: i32, a: u64, b: u64) -> Option<i64> {
-        (op == crate::units::uu_fill::EE_UNITS_LF_ALLIED)
-            .then(|| i64::from(enemy(player(a as usize), player(b as usize)) == 0))
+        (op == crate::units::uu_fill::EE_UNITS_LF_ALLIED).then(|| i64::from(enemy(player(a), player(b)) == 0))
     }
 
     /// `ee_units_ub_host`'s.
@@ -537,35 +527,29 @@ pub(crate) mod views {
             EE_UNITS_UB_PLAYER_ID, EE_UNITS_UB_TILE_NODE,
         };
         let a = a as usize;
-        let l = layout();
-        let t = token();
-        Some(match op {
-            EE_UNITS_UB_PLAYER_AT => WorldView::global(&t)?.player(c as usize).map_or(0, |p| p.handle() as i64),
-            EE_UNITS_UB_CURRENT_PLAYER => WorldView::global(&t)?.current_player().map_or(0, |p| p.handle() as i64),
-            EE_UNITS_UB_NUM_PLAYERS => WorldView::global(&t)?.num_players() as i64,
-            EE_UNITS_UB_LOADING_SAVED_GAME => i64::from(WorldView::global(&t)?.loading_saved_game()),
-            // SAFETY: a live player (the C++ statement dereferenced it)
-            EE_UNITS_UB_PLAYER_ID => i64::from(unsafe { PlayerView::of(&t, a as u64) }?.id()),
-            // SAFETY: a live player
-            EE_UNITS_UB_FIRST_UNIT => unsafe { (*crate::world::player_fields::objects_of(a as u64)).mFirstUnit as i64 },
-            EE_UNITS_UB_NEXT_UNIT => ptr(a, l.unit_next()),
-            EE_UNITS_UB_TILE_NODE => ptr(a, l.unit_tile_node()),
-            EE_UNITS_UB_GOAL_KIND => i64::from(crate::units::goal_obj::goal_kind_at(a as usize)),
-            EE_UNITS_UB_COMMAND => {
-                let command = cf(a).mCommand as usize;
-                if command == 0 {
-                    0
-                } else {
-                    *rec::<u32>(command, l.action_type) as i64
-                }
-            }
-            _ => return None,
+        read(|t| {
+            Some(match op {
+                EE_UNITS_UB_PLAYER_AT => WorldView::global(t)?.player(c as usize).map_or(0, |p| p.handle() as i64),
+                EE_UNITS_UB_CURRENT_PLAYER => WorldView::global(t)?.current_player().map_or(0, |p| p.handle() as i64),
+                EE_UNITS_UB_NUM_PLAYERS => WorldView::global(t)?.num_players() as i64,
+                EE_UNITS_UB_LOADING_SAVED_GAME => i64::from(WorldView::global(t)?.loading_saved_game()),
+                EE_UNITS_UB_PLAYER_ID => player_read(a as u64, |p| Some(i64::from(p.id())))?,
+                EE_UNITS_UB_FIRST_UNIT => player_read(a as u64, |p| Some(p.player().objects.mFirstUnit.raw() as i64))?,
+                EE_UNITS_UB_NEXT_UNIT => crate::units::rec::with_units(|units| {
+                    units.get_by_handle(a as u64).map(|u| units.handle_of_opt(u.rts.mNext) as i64)
+                })?,
+                EE_UNITS_UB_TILE_NODE => crate::units::rec::with_unit(a as u64, |u| {
+                    crate::ids::TileNodeHandle::opt_raw(u.rts.mTileNode) as i64
+                })?,
+                EE_UNITS_UB_GOAL_KIND => i64::from(crate::units::goal_obj::goal_kind_at(a as usize)),
+                EE_UNITS_UB_COMMAND => i64::from(unit_view(t, a as u64)?.command_type()),
+                _ => return None,
+            })
         })
     }
 
     /// `ee_units_uu_host_world`'s.
     pub(crate) fn world(which: i32) -> Option<u64> {
-        let t = token();
-        (which == 9).then(|| u64::from(WorldView::global(&t).is_some_and(|w| w.loading_saved_game())))
+        (which == 9).then(|| read(|t| u64::from(WorldView::global(t).is_some_and(|w| w.loading_saved_game()))))
     }
 }

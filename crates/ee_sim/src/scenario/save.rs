@@ -496,8 +496,8 @@ pub fn area_load<S: Stream>(s: &mut S, a: &mut EeScenarioAreaSave) -> i32 {
             q.r = q.s.read_float(&mut y);
         }
         if q.ok() {
-            a.anchor_x = ftol(x) as i32;
-            a.anchor_y = ftol(y) as i32;
+            a.anchor_x = ftol(x);
+            a.anchor_y = ftol(y);
         }
     }
     if q.ok() {

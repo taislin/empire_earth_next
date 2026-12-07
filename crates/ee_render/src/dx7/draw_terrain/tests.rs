@@ -85,13 +85,14 @@ impl Mesh {
         }
     }
 
-    fn view(&mut self) -> TerrainMeshView {
+    fn view(&mut self) -> TerrainMeshView<'_> {
+        let mesh = self as *mut Mesh as Handle;
         TerrainMeshView {
-            mesh: self as *mut Mesh as Handle,
+            mesh,
             terrain_vertices: self.tv.as_mut_ptr(),
             water_vertices: self.wv.as_mut_ptr(),
-            terrain_visible: self.tvis.as_ptr(),
-            water_visible: self.wvis.as_ptr(),
+            terrain_visible: &self.tvis,
+            water_visible: &self.wvis,
             visible_tile_rows: if self.rows { 1 } else { 0 },
             start_x: self.start.0,
             start_y: self.start.1,
@@ -99,17 +100,15 @@ impl Mesh {
             height: self.size.1,
             water_percentage: 0.5,
             is_space: self.space,
-            edge_world: core::ptr::null(),
-            edge_vertices: core::ptr::null(),
-            edge_count: 0,
-            cliff_world: core::ptr::null(),
-            cliff_vertices: core::ptr::null(),
-            cliff_count: 0,
+            edge_world: &[],
+            edge_vertices: &[],
+            cliff_world: &[],
+            cliff_vertices: &[],
         }
     }
 
     fn t_at(&mut self, cx: usize, cy: usize) -> *mut RenderVertex {
-        unsafe { self.tv.as_mut_ptr().add(cx * N + cy) }
+        &mut self.tv[cx * N + cy]
     }
 }
 
@@ -284,15 +283,12 @@ impl MaterialData {
         self.strips[n - 1] = strip.len() as *mut TerrainPolygon;
     }
 
-    fn view(&mut self) -> MaterialView {
+    fn view(&mut self) -> MaterialView<'_> {
         MaterialView {
             texture: self.texture,
-            polygons: self.polygons.as_ptr(),
-            polygon_count: self.polygons.len() as u32,
-            indices: self.indices.as_mut_ptr(),
-            indices_length: self.indices.len() as u32,
-            strips: self.strips.as_mut_ptr(),
-            strips_length: self.strips.len() as u32,
+            polygons: &self.polygons,
+            indices: &mut self.indices,
+            strips: &mut self.strips,
         }
     }
 }
@@ -612,20 +608,29 @@ fn run_to_camera(name: &str, ortho: bool, water_only: bool, mut time: f32) {
         polys[poly].vertices[j] = pts(slot);
         unsafe { (*pts(slot)).clip_flags = value };
     }
-    let terrain_views: Vec<_> = terrain.iter_mut().map(MaterialData::view).collect();
-    let water_views: Vec<_> = water.iter_mut().map(MaterialData::view).collect();
+    let mut terrain_views: Vec<_> = terrain.iter_mut().map(MaterialData::view).collect();
+    let mut water_views: Vec<_> = water.iter_mut().map(MaterialData::view).collect();
     let vp = camera_viewport();
     let mut view = mesh.view();
-    view.edge_world = edge_world.as_ptr();
-    view.edge_vertices = edge_vertices.as_ptr();
-    view.edge_count = 1;
-    view.cliff_world = cliff_world.as_ptr();
-    view.cliff_vertices = cliff_vertices.as_ptr();
-    view.cliff_count = 1;
+    view.edge_world = &edge_world;
+    view.edge_vertices = &edge_vertices;
+    view.cliff_world = &cliff_world;
+    view.cliff_vertices = &cliff_vertices;
     let mut h = Host::new();
     h.um = parse_um(&golden);
     let ripple = WaterRipple { time_rate: 0.125, water_height: 0.5, terrain_height: 0.25 };
-    transform_to_camera(&mut h, &view, &terrain_views, &water_views, &vp, 2.0, water_only, ortho, ripple, &mut time);
+    transform_to_camera(
+        &mut h,
+        &view,
+        &mut terrain_views,
+        &mut water_views,
+        &vp,
+        2.0,
+        water_only,
+        ortho,
+        ripple,
+        &mut time,
+    );
     let mut log = core::mem::take(&mut h.rec.log);
     dump_grid(&mesh, 2, 2, 2, 2, &mut log);
     let e = unsafe { *mesh.t_at(0, 0) };
@@ -667,7 +672,7 @@ fn transform_to_camera_returns_early_with_no_ripple_in_water_mode() {
     h.um = parse_um(&golden);
     let mut time = 7.0;
     let ripple = WaterRipple { time_rate: 0.0, water_height: 0.5, terrain_height: 0.25 };
-    transform_to_camera(&mut h, &view, &[], &[], &camera_viewport(), 2.0, true, false, ripple, &mut time);
+    transform_to_camera(&mut h, &view, &mut [], &mut [], &camera_viewport(), 2.0, true, false, ripple, &mut time);
     assert_eq!(time, 7.0);
     let e = unsafe { *mesh.t_at(0, 0) };
     h.rec.log.push(format!("  flag {:x}", e.clip_flags));

@@ -19,7 +19,6 @@ pub(crate) const STORM_BLIZZARD: i32 = 4;
 const MAXIMUM_STAY: f32 = 45000.0;
 
 /// The storm's plain members (names and order the C++ class's).
-#[repr(C)]
 #[allow(non_snake_case)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeAppStormFields {

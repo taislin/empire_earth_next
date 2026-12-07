@@ -1,6 +1,5 @@
 use super::*;
 
-#[repr(C)]
 #[derive(Default)]
 struct FakeMouse {
     position: Ge2DPoint,

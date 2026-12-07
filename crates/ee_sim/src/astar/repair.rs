@@ -20,7 +20,6 @@ use crate::astar::path_area_kind::{PATH_LAND_MASS, PATH_NON_SPACE, PATH_SPACE_RE
 pub const NEIGHBOURS: [(i32, i32); 8] = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)];
 
 /// One tile as the repair reads it: the map tile, then its path area (`GetPathAreaAt`; none without a map tile).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAreaTile {
     pub tile: bool,
@@ -88,7 +87,6 @@ pub fn adjacent_area_id(kind: i32, area_kind: i32, centre: &EeAreaTile, n: &[EeA
 }
 
 /// What `RepairPathArea` does with the tile, as indices into `NEIGHBOURS`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeRepairPlan {
     /// `REPAIR_*`

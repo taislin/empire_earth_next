@@ -501,7 +501,7 @@ pub(crate) fn firewall_flag(behind: bool) -> isize {
 }
 
 /// A member's value (without a lobby: `WS_None` for the version status, else 0).
-pub fn ee_won_lobbyprv_get(f: EeWonLobbyPrvField) -> i64 {
+pub(crate) fn ee_won_lobbyprv_get(f: EeWonLobbyPrvField) -> i64 {
     use EeWonLobbyPrvField as F;
     let g = vals();
     let Some(v) = g.as_ref() else {
@@ -524,7 +524,7 @@ pub fn ee_won_lobbyprv_get(f: EeWonLobbyPrvField) -> i64 {
 }
 
 /// A member set (nothing without a lobby).
-pub fn ee_won_lobbyprv_set(f: EeWonLobbyPrvField, x: i64) {
+pub(crate) fn ee_won_lobbyprv_set(f: EeWonLobbyPrvField, x: i64) {
     use EeWonLobbyPrvField as F;
     let mut g = vals();
     let Some(v) = g.as_mut() else { return };

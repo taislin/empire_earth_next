@@ -224,12 +224,18 @@ mod round13 {
 }
 
 /// The mini map's bounds (`EEUIMiniMap::sBounds` of old: the last update's, read by the next).
-static mut BOUNDS: GeRectangle = GeRectangle { bottom: 0.0, left: 0.0, right: 0.0, top: 0.0 };
-/// `&EEUIMiniMap::sBounds`.
-pub(crate) fn mm_bounds() -> usize {
-    core::ptr::addr_of!(BOUNDS) as usize
+static BOUNDS: std::sync::Mutex<GeRectangle> =
+    std::sync::Mutex::new(GeRectangle { bottom: 0.0, left: 0.0, right: 0.0, top: 0.0 });
+/// `EEUIMiniMap::sBounds` edge (0=left, 1=top, 2=right, 3=bottom).
+pub(crate) fn mm_bounds_edge(edge: u32) -> f32 {
+    let b = *BOUNDS.lock().unwrap_or_else(|e| e.into_inner());
+    match edge {
+        0 => b.left,
+        1 => b.top,
+        2 => b.right,
+        _ => b.bottom,
+    }
 }
 pub(crate) fn mm_set_bounds(left: f32, top: f32, right: f32, bottom: f32) {
-    // SAFETY: the UI thread's (the mini map's update)
-    unsafe { core::ptr::addr_of_mut!(BOUNDS).write(GeRectangle { left, top, right, bottom }) }
+    *BOUNDS.lock().unwrap_or_else(|e| e.into_inner()) = GeRectangle { left, top, right, bottom };
 }

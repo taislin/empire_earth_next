@@ -15,11 +15,9 @@ use crate::astar::machine::{self, Host, MachineState};
 use crate::astar::path_search::capture_storage;
 use crate::astar::search_note::*;
 use crate::astar::storage::{AStarRect, GridKind, List, Storage, StorageKind};
-use std::ffi::c_void;
 use std::ptr;
 
 /// Which goal a fill has.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeAStarFloodKind {
     /// `EEAIAStarContinentGoal` (machine type 6)
@@ -36,7 +34,6 @@ pub enum EeAStarFloodKind {
 
 /// The goal's members the pass reads and writes between fills: the next ids, and each kind's fill state (the one of
 /// the fill's kind is used).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeAStarFloodState {
     /// `mNextID` (continent, hill, sub sector), `mNextPathAreaID`, `mNextIndex` (choke point): 1 at the start
@@ -420,27 +417,29 @@ impl EeAStarFlood {
 // ---- the continental chains (`EEAIContinentManager::NumberContinentChains` with
 // `EEAIAStarGraphMachine<EEAIAStarGraphTerrainStorage, EEAIAStarGraphContinentalChainGoal, EEAIContinent>`)
 
-/// The continents as the chain search reads and numbers them (the C++ objects, by their graph handle:
-/// `AStarGraphableObjectBase*`).
-#[repr(C)]
-pub struct EeAStarChainCallbacks {
-    pub ctx: *mut c_void,
+/// The continents as the chain search reads and numbers them (each continent identified by its `Obj` handle,
+/// 0 for none).
+pub trait ChainGraph {
     /// `GetContinents().size()`
-    pub count: extern "C" fn(ctx: *mut c_void) -> i32,
-    /// `GetContinents()[i]`'s handle, null for none
-    pub continent: extern "C" fn(ctx: *mut c_void, i: i32) -> *mut c_void,
-    /// `GetCategory()`, `GetID()`, `GetCount(kind)`, `SetCount(kind, id)`
-    pub category: extern "C" fn(ctx: *mut c_void, object: *mut c_void) -> u8,
-    pub id: extern "C" fn(ctx: *mut c_void, object: *mut c_void) -> i32,
-    pub chain_id: extern "C" fn(ctx: *mut c_void, object: *mut c_void, kind: u32) -> u16,
-    pub set_chain_id: extern "C" fn(ctx: *mut c_void, object: *mut c_void, kind: u32, id: u16),
+    fn count(&self) -> i32;
+    /// `GetContinents()[i]`'s handle, 0 for none
+    fn continent(&self, i: i32) -> Obj;
+    /// `GetCategory()`
+    fn category(&self, object: Obj) -> u8;
+    /// `GetID()`
+    fn id(&self, object: Obj) -> i32;
+    /// `GetCount(chain_kind)`
+    fn chain_id(&self, object: Obj, chain_kind: u32) -> u16;
+    /// `SetCount(chain_kind, id)`
+    fn set_chain_id(&mut self, object: Obj, chain_kind: u32, id: u16);
     /// `GetHullCenter()` (the graph location)
-    pub center: extern "C" fn(ctx: *mut c_void, object: *mut c_void, out: *mut EePoint),
-    /// `GetNumNeighbors()`, `GetNeighbors()[i]`
-    pub num_neighbors: extern "C" fn(ctx: *mut c_void, object: *mut c_void) -> u32,
-    pub neighbor: extern "C" fn(ctx: *mut c_void, object: *mut c_void, i: u32) -> *mut c_void,
-    /// the manager's `NextChainID(kind)`
-    pub next_chain_id: extern "C" fn(ctx: *mut c_void, kind: u32) -> u16,
+    fn center(&self, object: Obj) -> EePoint;
+    /// `GetNumNeighbors()`
+    fn num_neighbors(&self, object: Obj) -> u32;
+    /// `GetNeighbors()[i]`
+    fn neighbor(&self, object: Obj, i: u32) -> Obj;
+    /// the manager's `NextChainID(chain_kind)`
+    fn next_chain_id(&mut self, chain_kind: u32) -> u16;
 }
 
 const CHAIN_MACHINE_TYPE: i32 = 7;
@@ -464,25 +463,16 @@ struct ChainGoal {
     count: i32,
 }
 
-struct ChainHost<'a> {
+struct ChainHost<'a, G: ChainGraph> {
     goal: &'a mut ChainGoal,
     m: &'a mut GraphMachineState,
-    cb: &'a EeAStarChainCallbacks,
+    graph: &'a G,
 }
 
-impl ChainHost<'_> {
-    fn obj(o: Obj) -> *mut c_void {
-        o as *mut c_void
-    }
-    fn id(&self, o: Obj) -> i32 {
-        (self.cb.id)(self.cb.ctx, Self::obj(o))
-    }
-}
-
-impl GraphHost for ChainHost<'_> {
+impl<G: ChainGraph> GraphHost for ChainHost<'_, G> {
     fn start_object(&mut self) -> Obj {
         let start = self.goal.start;
-        let id = if start != 0 { self.id(start) } else { -1 };
+        let id = if start != 0 { self.graph.id(start) } else { -1 };
         note(EV_GRAPH_START, 0, 0, 0, 0, 0, id);
         start
     }
@@ -496,34 +486,33 @@ impl GraphHost for ChainHost<'_> {
         note_bool(EV_GRAPH_GOAL_NODE, node.map_or(-1, |n| n.index), 0, 0, 0, 0, node.is_none())
     }
     fn object_id(&mut self, object: Obj) -> i32 {
-        self.id(object)
+        self.graph.id(object)
     }
     fn num_neighbors(&mut self, object: Obj) -> u32 {
-        (self.cb.num_neighbors)(self.cb.ctx, Self::obj(object))
+        self.graph.num_neighbors(object)
     }
     fn neighbor(&mut self, object: Obj, i: u32) -> Obj {
-        (self.cb.neighbor)(self.cb.ctx, Self::obj(object), i) as Obj
+        self.graph.neighbor(object, i)
     }
     fn graph_location(&mut self, object: Obj) -> (i32, i32) {
-        let mut p = EePoint::default();
-        (self.cb.center)(self.cb.ctx, Self::obj(object), &mut p);
+        let p = self.graph.center(object);
         (p.x, p.y)
     }
     fn can_enter(&mut self, neighbor: Obj, from: Obj) -> bool {
         // AcceptNeighbor: the same continent, or one of an allowed category; each accepted step counted
         let mut result = neighbor == from;
         if !result {
-            let category = (self.cb.category)(self.cb.ctx, Self::obj(neighbor));
+            let category = self.graph.category(neighbor);
             result = self.goal.kinds[category as usize];
         }
         if result {
             self.goal.count = self.goal.count.wrapping_add(1);
         }
-        let (n, f) = (self.id(neighbor), self.id(from));
+        let (n, f) = (self.graph.id(neighbor), self.graph.id(from));
         note_bool(EV_GRAPH_ENTER, n, f, 0, 0, 0, result)
     }
     fn step_cost(&mut self, parent: &GraphNodeView, object: Obj) -> i32 {
-        let id = self.id(object);
+        let id = self.graph.id(object);
         note(EV_GRAPH_COST, parent.index, id, 0, 0, 0, 1)
     }
     fn search_done(&mut self, _current: Option<&GraphNodeView>, _has_open: bool) {
@@ -554,8 +543,8 @@ impl GraphHost for ChainHost<'_> {
 
 /// `NumberContinentChains(kind)`: one search from every land continent (the last first) without a chain id of that
 /// kind yet; the continents it reaches (closed, then open) get the kind's next id.
-pub fn number_chains(kind: u32, cb: &EeAStarChainCallbacks) {
-    let node_count = (cb.count)(cb.ctx);
+pub fn number_chains<G: ChainGraph>(kind: u32, graph: &mut G) {
+    let node_count = graph.count();
     let mut st = GraphStorage::new(GraphKind::Terrain);
     st.init(node_count);
     let mut m = GraphMachineState::default();
@@ -571,26 +560,25 @@ pub fn number_chains(kind: u32, cb: &EeAStarChainCallbacks) {
     }
     goal.kinds[1] = true;
     for i in (0..node_count).rev() {
-        let continent = (cb.continent)(cb.ctx, i);
-        if continent.is_null() || (cb.category)(cb.ctx, continent) != CATEGORY_LAND {
+        let continent = graph.continent(i);
+        if continent == 0 || graph.category(continent) != CATEGORY_LAND {
             continue;
         }
-        let chained = if kind < CHAIN_KINDS { (cb.chain_id)(cb.ctx, continent, kind) } else { 0 };
+        let chained = if kind < CHAIN_KINDS { graph.chain_id(continent, kind) } else { 0 };
         if chained != 0 {
             continue;
         }
-        let id = (cb.id)(cb.ctx, continent);
-        let mut center = EePoint::default();
-        (cb.center)(cb.ctx, continent, &mut center);
+        let id = graph.id(continent);
+        let center = graph.center(continent);
         goal.start_tile = (center.x, center.y);
-        goal.start = continent as Obj;
-        chain_run(&mut st, &mut m, &mut goal, id, node_count, cb);
+        goal.start = continent;
+        chain_run(&mut st, &mut m, &mut goal, id, node_count, graph);
         // NumberChain
-        let chain = if kind < CHAIN_KINDS { (cb.next_chain_id)(cb.ctx, kind) } else { 0 };
+        let chain = if kind < CHAIN_KINDS { graph.next_chain_id(kind) } else { 0 };
         for list in [GraphList::Closed, GraphList::FastOpen] {
             for node in st.list(list) {
                 if kind < CHAIN_KINDS {
-                    (cb.set_chain_id)(cb.ctx, st.node(node).object as *mut c_void, kind, chain);
+                    graph.set_chain_id(st.node(node).object, kind, chain);
                 }
             }
         }
@@ -598,13 +586,13 @@ pub fn number_chains(kind: u32, cb: &EeAStarChainCallbacks) {
 }
 
 /// The graph machine's `Run()` with the capture's record (ASGR).
-fn chain_run(
+fn chain_run<G: ChainGraph>(
     st: &mut GraphStorage,
     m: &mut GraphMachineState,
     goal: &mut ChainGoal,
     goal_sector: i32,
     node_count: i32,
-    cb: &EeAStarChainCallbacks,
+    graph: &G,
 ) {
     let mut cap = CaptureRun::begin();
     if cap.on() {
@@ -629,7 +617,7 @@ fn chain_run(
         st.init(node_count);
     }
     {
-        let mut host = ChainHost { goal, m, cb };
+        let mut host = ChainHost { goal, m, graph };
         if fresh {
             graph::start(st, &mut host);
         }
@@ -673,87 +661,78 @@ pub(crate) mod test_view {
     use crate::astar::area_goals::{EeAStarBlocker, EeAStarContinentInfo, EeAStarPathAreaInfo};
     use crate::astar::ffi::EeAStarViewCallbacks;
     use crate::astar::modifiers::{Skip, Unit};
+    use crate::astar::world_view::EeAStarWorldView;
     use std::ffi::c_void;
-    use std::ptr;
 
-    pub(crate) extern "C" fn no_i(_: *mut c_void, _: i32, _: i32) -> i32 {
+    pub(crate) fn no_i(_: &EeAStarWorldView, _: i32, _: i32) -> i32 {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_b(_: *mut c_void, _: i32, _: i32) -> bool {
+    pub(crate) fn no_b(_: &EeAStarWorldView, _: i32, _: i32) -> bool {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_u16(_: *mut c_void, _: i32, _: i32) -> u16 {
+    pub(crate) fn no_u16(_: &EeAStarWorldView, _: i32, _: i32) -> u16 {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_choke(_: *mut c_void, _: i32, _: *mut u32) -> bool {
+    pub(crate) fn no_choke(_: &EeAStarWorldView, _: i32) -> Option<u32> {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_ui(_: *mut c_void, _: Unit) -> i32 {
+    pub(crate) fn no_ui(_: &EeAStarWorldView, _: Unit) -> i32 {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_ub(_: *mut c_void, _: Unit) -> bool {
+    pub(crate) fn no_ub(_: &EeAStarWorldView, _: Unit) -> bool {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_ut(_: *mut c_void, _: Unit, _: i32) -> bool {
+    pub(crate) fn no_ut(_: &EeAStarWorldView, _: Unit, _: i32) -> bool {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_uxy(_: *mut c_void, _: Unit, _: i32, _: i32) -> i32 {
+    pub(crate) fn no_uxy(_: &EeAStarWorldView, _: Unit, _: i32, _: i32) -> i32 {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_pass(_: *mut c_void, _: Unit, _: i32, _: i32, _: Skip) -> bool {
+    pub(crate) fn no_pass(_: &EeAStarWorldView, _: Unit, _: i32, _: i32, _: Skip) -> bool {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_step(_: *mut c_void, _: Unit, _: bool, _: i32, _: i32) -> bool {
+    pub(crate) fn no_step(_: &EeAStarWorldView, _: Unit, _: bool, _: i32, _: i32) -> bool {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_rand(_: *mut c_void, _: f32) -> bool {
+    pub(crate) fn no_rand(_: &EeAStarWorldView, _: f32) -> bool {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_probe(_: *mut c_void, _: Unit, _: u16, _: i32, _: i32) -> bool {
+    pub(crate) fn no_probe(_: &EeAStarWorldView, _: Unit, _: u16, _: i32, _: i32) -> bool {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_enter(_: *mut c_void, _: *mut c_void, _: i32, _: i32, _: bool) -> bool {
+    pub(crate) fn no_enter(_: &EeAStarWorldView, _: *mut c_void, _: i32, _: i32, _: bool) -> bool {
         unreachable!()
     }
     #[allow(clippy::too_many_arguments)]
-    pub(crate) extern "C" fn no_cost(
-        _: *mut c_void,
-        _: *mut c_void,
-        _: i32,
-        _: i32,
-        _: i32,
-        _: i32,
-        _: i32,
-        _: i32,
-    ) -> i32 {
+    pub(crate) fn no_cost(_: &EeAStarWorldView, _: *mut c_void, _: i32, _: i32, _: i32, _: i32, _: i32, _: i32) -> i32 {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_cont(_: *mut c_void, _: i32, _: i32, _: *mut EeAStarContinentInfo) {
+    pub(crate) fn no_cont(_: &EeAStarWorldView, _: i32, _: i32) -> EeAStarContinentInfo {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_area_at(_: *mut c_void, _: i32, _: i32, _: *mut EeAStarPathAreaInfo) {
+    pub(crate) fn no_area_at(_: &EeAStarWorldView, _: i32, _: i32) -> EeAStarPathAreaInfo {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_area(_: *mut c_void, _: u16, _: *mut EeAStarPathAreaInfo) {
+    pub(crate) fn no_area(_: &EeAStarWorldView, _: u16) -> EeAStarPathAreaInfo {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_stored(_: *mut c_void, _: *const c_void, _: i32, _: i32) -> u16 {
+    pub(crate) fn no_stored(_: &EeAStarWorldView, _: *const c_void, _: i32, _: i32) -> u16 {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_blocker(_: *mut c_void, _: i32, _: i32, _: *mut EeAStarBlocker) {
+    pub(crate) fn no_blocker(_: &EeAStarWorldView, _: i32, _: i32) -> EeAStarBlocker {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_owner(_: *mut c_void, _: i32, _: i32, _: i32) -> i32 {
+    pub(crate) fn no_owner(_: &EeAStarWorldView, _: i32, _: i32, _: i32) -> i32 {
         unreachable!()
     }
-    pub(crate) extern "C" fn no_wall(_: *mut c_void, _: i32, _: i32, _: i32) -> bool {
+    pub(crate) fn no_wall(_: &EeAStarWorldView, _: i32, _: i32, _: i32) -> bool {
         unreachable!()
     }
 
     /// A view whose every query panics; the tests set the ones their search asks.
     pub(crate) fn callbacks() -> EeAStarViewCallbacks {
         EeAStarViewCallbacks {
-            ctx: ptr::null_mut(),
+            view: EeAStarWorldView::default(),
             has_tile: no_b,
             terrain: no_i,
             is_edge: no_b,
@@ -803,6 +782,7 @@ pub(crate) mod test_view {
 mod tests {
     use super::*;
     use crate::astar::goals::View;
+    use crate::astar::world_view::EeAStarWorldView;
     use std::cell::RefCell;
 
     /// A square map of rows of terrain digits ('0' land, '1' deep water, '9' cliff).
@@ -844,13 +824,13 @@ mod tests {
         static MAP: RefCell<Option<Map>> = const { RefCell::new(None) };
     }
 
-    extern "C" fn has_tile(_: *mut c_void, x: i32, y: i32) -> bool {
+    fn has_tile(_: &EeAStarWorldView, x: i32, y: i32) -> bool {
         MAP.with(|m| m.borrow_mut().as_mut().unwrap().has_tile(x, y))
     }
-    extern "C" fn terrain(_: *mut c_void, x: i32, y: i32) -> i32 {
+    fn terrain(_: &EeAStarWorldView, x: i32, y: i32) -> i32 {
         MAP.with(|m| m.borrow().as_ref().unwrap().terrain_at(x, y))
     }
-    extern "C" fn is_edge(_: *mut c_void, _x: i32, _y: i32) -> bool {
+    fn is_edge(_: &EeAStarWorldView, _x: i32, _y: i32) -> bool {
         false
     }
 
@@ -960,79 +940,60 @@ mod tests {
         // per continent: category, neighbours, chain id
         cats: Vec<u8>,
         neighbors: Vec<Vec<usize>>,
-        ids: RefCell<Vec<u16>>,
-        next: RefCell<u16>,
+        ids: Vec<u16>,
+        next: u16,
     }
 
-    fn ch(ctx: *mut c_void) -> &'static Chains {
-        unsafe { &*(ctx as *const Chains) }
-    }
-    /// a continent's handle is its id (1..): the table's entry 0 is null, as the manager's
-    fn ix(o: *mut c_void) -> usize {
-        o as usize - 1
-    }
-    extern "C" fn c_count(ctx: *mut c_void) -> i32 {
-        ch(ctx).cats.len() as i32 + 1
-    }
-    extern "C" fn c_continent(_: *mut c_void, i: i32) -> *mut c_void {
-        i as usize as *mut c_void
-    }
-    extern "C" fn c_category(ctx: *mut c_void, o: *mut c_void) -> u8 {
-        ch(ctx).cats[ix(o)]
-    }
-    extern "C" fn c_id(_: *mut c_void, o: *mut c_void) -> i32 {
-        o as usize as i32
-    }
-    extern "C" fn c_chain_id(ctx: *mut c_void, o: *mut c_void, _kind: u32) -> u16 {
-        ch(ctx).ids.borrow()[ix(o)]
-    }
-    extern "C" fn c_set_chain_id(ctx: *mut c_void, o: *mut c_void, _kind: u32, id: u16) {
-        ch(ctx).ids.borrow_mut()[ix(o)] = id;
-    }
-    extern "C" fn c_center(_: *mut c_void, o: *mut c_void, out: *mut EePoint) {
-        unsafe { *out = EePoint { x: ix(o) as i32 * 10, y: 0 } };
-    }
-    extern "C" fn c_num(ctx: *mut c_void, o: *mut c_void) -> u32 {
-        ch(ctx).neighbors[ix(o)].len() as u32
-    }
-    extern "C" fn c_neighbor(ctx: *mut c_void, o: *mut c_void, i: u32) -> *mut c_void {
-        (ch(ctx).neighbors[ix(o)][i as usize] + 1) as *mut c_void
-    }
-    extern "C" fn c_next(ctx: *mut c_void, _kind: u32) -> u16 {
-        let mut n = ch(ctx).next.borrow_mut();
-        *n += 1;
-        *n
+    impl ChainGraph for Chains {
+        fn count(&self) -> i32 {
+            self.cats.len() as i32 + 1
+        }
+        fn continent(&self, i: i32) -> Obj {
+            i as Obj
+        }
+        fn category(&self, o: Obj) -> u8 {
+            self.cats[o - 1]
+        }
+        fn id(&self, o: Obj) -> i32 {
+            o as i32
+        }
+        fn chain_id(&self, o: Obj, _chain_kind: u32) -> u16 {
+            self.ids[o - 1]
+        }
+        fn set_chain_id(&mut self, o: Obj, _chain_kind: u32, id: u16) {
+            self.ids[o - 1] = id;
+        }
+        fn center(&self, o: Obj) -> EePoint {
+            EePoint { x: (o - 1) as i32 * 10, y: 0 }
+        }
+        fn num_neighbors(&self, o: Obj) -> u32 {
+            self.neighbors[o - 1].len() as u32
+        }
+        fn neighbor(&self, o: Obj, i: u32) -> Obj {
+            self.neighbors[o - 1][i as usize] + 1
+        }
+        fn next_chain_id(&mut self, _chain_kind: u32) -> u16 {
+            self.next += 1;
+            self.next
+        }
     }
 
     #[test]
     fn chains_cross_only_the_kinds_allowed() {
         // 1 land - 2 water - 3 land, 4 land alone (no neighbour)
-        let chains = Chains {
+        let mut chains = Chains {
             cats: vec![1, 2, 1, 1],
             neighbors: vec![vec![1], vec![0, 2], vec![1], vec![]],
-            ids: RefCell::new(vec![0; 4]),
-            next: RefCell::new(0),
+            ids: vec![0; 4],
+            next: 0,
         };
-        let cb = EeAStarChainCallbacks {
-            ctx: &chains as *const Chains as *mut c_void,
-            count: c_count,
-            continent: c_continent,
-            category: c_category,
-            id: c_id,
-            chain_id: c_chain_id,
-            set_chain_id: c_set_chain_id,
-            center: c_center,
-            num_neighbors: c_num,
-            neighbor: c_neighbor,
-            next_chain_id: c_next,
-        };
-        number_chains(CHAIN_LAND_CLIFF, &cb);
+        number_chains(CHAIN_LAND_CLIFF, &mut chains);
         // the last land continent first: 4 alone gets 1, then 3 (water not allowed) 2, then 1 gets 3
-        assert_eq!(*chains.ids.borrow(), vec![3, 0, 2, 1]);
-        chains.ids.borrow_mut().fill(0);
-        *chains.next.borrow_mut() = 0;
-        number_chains(CHAIN_LAND_WATER, &cb);
+        assert_eq!(chains.ids, vec![3, 0, 2, 1]);
+        chains.ids.fill(0);
+        chains.next = 0;
+        number_chains(CHAIN_LAND_WATER, &mut chains);
         // across the water: 3, 2 and 1 share a chain
-        assert_eq!(*chains.ids.borrow(), vec![2, 2, 2, 1]);
+        assert_eq!(chains.ids, vec![2, 2, 2, 1]);
     }
 }

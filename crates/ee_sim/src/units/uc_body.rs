@@ -389,6 +389,27 @@ pub(crate) mod game {
     use super::*;
     use std::os::raw::c_void;
 
+    /// Safe handle-based class host statement for Rust callers.
+    pub(crate) fn uc_host(stmt: i32, objs: [u64; 3], args: [i64; 2], f: &mut [f32; 4]) -> i64 {
+        let [class, unit, a] = objs;
+        let [b, c] = args;
+        match crate::units::uc_host_fwd::uc(stmt, class, unit, a, b, c, f) {
+            Some(v) => v,
+            // SAFETY: live class and unit handles on the simulation thread; `f` is a valid 4-float buffer
+            None => unsafe {
+                (crate::host::game().ee_units_uc_host)(
+                    stmt,
+                    std::ptr::with_exposed_provenance_mut(class as usize),
+                    std::ptr::with_exposed_provenance_mut(unit as usize),
+                    a,
+                    b,
+                    c,
+                    f,
+                )
+            },
+        }
+    }
+
     /// The class host's statement `op` (uc_class.rs's and the kinds' too): the statements whose callee is Rust
     /// answered here (uc_host_fwd.rs), the others by the C++ host (EEUnitClass.cpp).
     ///
@@ -405,12 +426,7 @@ pub(crate) mod game {
         f: *mut [f32; 4],
     ) -> i64 {
         // SAFETY: the caller's contract
-        unsafe {
-            match crate::units::uc_host_fwd::uc(op, class as usize as u64, unit as usize as u64, a, b, c, &mut *f) {
-                Some(v) => v,
-                None => (crate::host::game().ee_units_uc_host)(op, class, unit, a, b, c, f),
-            }
-        }
+        uc_host(op, [class as usize as u64, unit as usize as u64, a], [b, c], unsafe { &mut *f })
     }
 
     /// The game's host (`ee_units_uc_host`).
@@ -427,16 +443,12 @@ pub(crate) mod game {
             {
                 return v;
             }
-            // SAFETY: the body runs inside the C++ member that handed over its live class and unit
-            unsafe { ee_units_uc_host(op, class as usize as *mut c_void, unit as usize as *mut c_void, a, b, c, f) }
+            uc_host(op, [class, unit, a], [b, c], f)
         }
     }
 
     /// `EEUnitClass`'s body `what` (`EE_UNITS_UC_DO_*`) of `class` on `unit`.
-    ///
-    /// # Safety
-    /// `class` is a live `EEUnitClass`, `unit` a live `EEComplexUnit`, on the simulation thread.
-    pub unsafe fn ee_units_uc_body(what: i32, class: *mut c_void, unit: *mut c_void) {
+    pub fn ee_units_uc_body(what: i32, class: *mut c_void, unit: *mut c_void) {
         run(&mut Game, what, class as usize as u64, unit as usize as u64)
     }
 }

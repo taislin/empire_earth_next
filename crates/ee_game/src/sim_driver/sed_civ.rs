@@ -209,7 +209,7 @@ fn civ_digest(label: &str, civ: usize) -> String {
     let f = &*crate::civilization::fields(civ);
     format!(
         "  {label} name={} points={} max={} unchanged={} nopoints={} bought={} deferred={}",
-        quoted(&String::from_utf8_lossy(f.mName.bytes())),
+        quoted(&String::from_utf8_lossy(&f.mName.bytes_vec())),
         f.mAvailablePoints,
         f.mMaxPoints,
         f.mUnchanged as i64,
@@ -229,11 +229,10 @@ fn query_list(count: u32, item: u32) -> String {
     format!("[{}]", items.join(","))
 }
 
-fn rust_text(get: unsafe fn(*mut u8, usize) -> usize) -> String {
-    // SAFETY: the Rust getter's size query, then the copy into a buffer of that size
-    let n = unsafe { get(std::ptr::null_mut(), 0) };
+fn rust_text(get: fn(&mut [u8]) -> usize) -> String {
+    let n = get(&mut []);
     let mut buffer = vec![0u8; n];
-    unsafe { get(buffer.as_mut_ptr(), n) };
+    get(&mut buffer);
     format!("'{}'", String::from_utf8_lossy(&buffer))
 }
 
@@ -465,7 +464,7 @@ pub fn step(w: &[String], out: &mut Vec<String>) -> bool {
             out.push(format!("  save -> {}", result as i32));
         }
         "load" => {
-            let mut name_obj = ee_base::ustring::EeUWideStringObj { rec: ee_base::ustring::ee_uwstring_new() };
+            let mut name_obj = ee_base::ustring::EeUWideStringObj::new();
             let name = &mut name_obj as *mut ee_base::ustring::EeUWideStringObj as usize;
             // `EELoadCivilization(UString(name), EEGetCivilizationDirectory(true), name, list)`
             let mut list = Vec::new();
@@ -484,21 +483,17 @@ pub fn step(w: &[String], out: &mut Vec<String>) -> bool {
         }
         "flag" => {
             // cb flag freecam|custom|scenario 0|1: the game's flags the builder reads
-            let on = (number(arg(3)) != 0) as i64;
+            let on = number(arg(3)) != 0;
             match arg(2) {
-                "freecam" => {
-                    crate::gamecpp::globals::set!(gFreeCamera, on != 0);
-                    0
-                }
-                "custom" => {
-                    super::sed_digest::world_options().mAllowCustomCivs = on != 0;
-                    0
-                }
-                _ => {
-                    super::sed_digest::world_options().mIsScenarioGame = on != 0;
-                    0
-                }
-            };
+                "freecam" => crate::gamecpp::globals::set!(gFreeCamera, on),
+                kind => super::sed_digest::with_game_options(|o| {
+                    if kind == "custom" {
+                        o.mAllowCustomCivs = on;
+                    } else {
+                        o.mIsScenarioGame = on;
+                    }
+                }),
+            }
         }
         "close" => {
             h(O::UiPop, 0, &[]);

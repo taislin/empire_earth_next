@@ -483,7 +483,7 @@ pub enum EeWonLobbyDlgOp {
 
 /// The resource row of a dialog string (LobbyDialogHost.cpp's `AdminString` as it was), `None` for the EE game's
 /// two (`EELobbyResource_Named`) and the empty one.
-pub fn string_row(s: isize) -> Option<crate::resource::EeWonLobbyRes> {
+pub(crate) fn string_row(s: isize) -> Option<crate::resource::EeWonLobbyRes> {
     use crate::resource::EeWonLobbyRes as R;
     use EeWonLobbyDlgString as S;
     Some(match s {
@@ -500,14 +500,10 @@ pub fn string_row(s: isize) -> Option<crate::resource::EeWonLobbyRes> {
     })
 }
 
-/// `string_row` for the drivers: the row, or -1.
-pub fn ee_won_lobbydlg_string_row(s: isize) -> i32 {
-    string_row(s).map_or(-1, |r| r as i32)
-}
-
 /// The inward calls (the shells' methods).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum EeWonLobbyDlgCall {
     /// `InitComponent` of a config init (`a` the `ComponentConfig*`).
     Init = 1,
@@ -725,6 +721,7 @@ pub fn slots(kind: EeWonLobbyDlgKind) -> &'static [EeWonLobbyDlgSlot] {
 }
 
 /// A slot's name (for the tests' traces).
+#[cfg(test)]
 pub fn slot_name(slot: &EeWonLobbyDlgSlot) -> &'static str {
     // SAFETY: the table's names are static C string literals
     unsafe { CStr::from_ptr(slot.name) }.to_str().unwrap_or("")
@@ -864,6 +861,7 @@ impl LobbyDlgRef {
     }
 
     /// Creates a new dialog object for `dialog` of `kind`.
+    #[cfg(test)]
     pub fn new(dialog: *mut c_void, kind: EeWonLobbyDlgKind, host: EeWonLobbyDlgHostFn) -> Self {
         Self::insert(EeWonLobbyDlg::new(dialog, kind, host))
     }
@@ -1833,7 +1831,7 @@ impl EeWonLobbyDlg {
 }
 
 /// `OkCancelDialog::SetText`: the message's width: its text's width up to 250, 250 up to 800, else 400.
-pub fn ok_cancel_body_width(text_width: i32) -> i32 {
+pub(crate) fn ok_cancel_body_width(text_width: i32) -> i32 {
     if text_width < 250 {
         text_width
     } else if text_width < 800 {
@@ -1841,11 +1839,6 @@ pub fn ok_cancel_body_width(text_width: i32) -> i32 {
     } else {
         400
     }
-}
-
-/// The control `index` of a kind's table (member order; its name, file, line and type), NULL past its end.
-pub fn ee_won_lobbydlg_slot(kind: EeWonLobbyDlgKind, index: u32) -> *const EeWonLobbyDlgSlot {
-    slots(kind).get(index as usize).map_or(std::ptr::null(), |s| s as *const _)
 }
 
 /// The game's `Find` of the config `config`'s slot (an `EeWonLobbyDlgSlot`; LobbyDialogHost's until R6 WON round
@@ -1921,7 +1914,7 @@ fn dlg_sub_free(c: isize, dlg: Arc<EeWonLobbyDlg>) {
 }
 
 /// `new LobbyRustDialog(kind)`: a Rust-made Dialog with the kind's Rust object over `host`.
-pub fn ee_won_lobbydlg_make(kind: EeWonLobbyDlgKind, host: EeWonLobbyDlgHostFn) -> *mut c_void {
+pub(crate) fn ee_won_lobbydlg_make(kind: EeWonLobbyDlgKind, host: EeWonLobbyDlgHostFn) -> *mut c_void {
     let c = ee_won_gui::compmade::ee_won_comp_made_new(ee_won_gui::compmade::EeWonMadeClass::Dialog, 0);
     let d = LobbyDlgRef::new_model(c, kind, host);
     ee_won_gui::compmade::set_sub_arc(c as isize, Arc::clone(&d.0), dlg_sub_free);
@@ -1930,7 +1923,7 @@ pub fn ee_won_lobbydlg_make(kind: EeWonLobbyDlgKind, host: EeWonLobbyDlgHostFn) 
 }
 
 /// The lobby dialog's Rust object of the component `c`, `None` for any other component.
-pub fn ee_won_lobbydlg_of(c: *const c_void) -> Option<LobbyDlgRef> {
+pub(crate) fn ee_won_lobbydlg_of(c: *const c_void) -> Option<LobbyDlgRef> {
     ee_won_gui::compmade::sub_of_arc::<EeWonLobbyDlg>(c as isize).map(LobbyDlgRef)
 }
 

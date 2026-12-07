@@ -26,7 +26,6 @@ const AMBIENT: [f32; 3] = [0.102745101, 0.132549018, 0.188235298];
 const R5G6B5: u32 = 7;
 
 /// A building's dot (`MMPlayerUnit`: compared by player and colour).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAppMiniMapDot {
     pub player: u16,
@@ -36,7 +35,6 @@ pub struct EeAppMiniMapDot {
 }
 
 /// A unit's dot (`MMMapUnit`: compared by player, colour and tile).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAppMiniMapUnitDot {
     pub player: u16,
@@ -49,7 +47,6 @@ pub struct EeAppMiniMapUnitDot {
 /// What the C++ says of a doppelganger or unit: its dot (colour packed, flag), its class's tile size, a wall's
 /// facing, and whether it gets a dot at all (a class with a mini map colour; for a unit also not another player's
 /// foundation).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAppMiniMapItem {
     pub player: u16,

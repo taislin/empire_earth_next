@@ -12,8 +12,7 @@ impl UckRust for Mock {
 }
 
 fn run(h: &mut Mock, row: usize, a: u64, b: i64, c: i64) -> i64 {
-    // SAFETY: no point read
-    unsafe { dispatch(h, row, 1, 2, a, b, c, std::ptr::null_mut()) }
+    dispatch(h, row, 1, 2, a, b, c, None)
 }
 
 #[test]
@@ -78,12 +77,10 @@ fn the_plain_answers() {
 fn the_ground_location_lifts_or_drops_the_point() {
     let mut p = [1.0f32, 2.0, -3.0];
     let mut h = Mock::default().answer(EE_UNITS_UCK_BODY, 2);
-    // SAFETY: a local point
-    unsafe { dispatch(&mut h, EE_UNITS_BODY_GROUND_LOCATION, 1, 0, 0, 0, 0, p.as_mut_ptr()) };
+    dispatch(&mut h, EE_UNITS_BODY_GROUND_LOCATION, 1, 0, 0, 0, 0, Some(&mut p));
     assert_eq!(p[2], 0.0);
     let mut h = Mock::default().answer(EE_UNITS_UCK_BODY, 3).float(EE_UNITS_UC_R_CRUISE_ALTITUDE, [9.0, 0.0, 0.0, 0.0]);
-    // SAFETY: a local point
-    unsafe { dispatch(&mut h, EE_UNITS_BODY_GROUND_LOCATION, 1, 0, 0, 0, 0, p.as_mut_ptr()) };
+    dispatch(&mut h, EE_UNITS_BODY_GROUND_LOCATION, 1, 0, 0, 0, 0, Some(&mut p));
     assert_eq!(p[2], 9.0);
 }
 
@@ -104,9 +101,8 @@ fn unit_creation_runs_the_kind_body_or_the_base() {
 fn the_air_sound_hands_its_out_pointers() {
     let mut h = Mock::default().answer(EE_UNITS_UCK_BODY, 6);
     let (mut v, mut p, mut q) = (1.0f32, 2.0f32, 3.0f32);
-    let outs = SoundOuts { volume: &mut v, pan: &mut p, pitch: &mut q };
-    // SAFETY: local outs
-    unsafe { sound(&mut h, 1, 2, 3, outs) };
+    let mut outs = SoundOuts { volume: &mut v, pan: &mut p, pitch: &mut q };
+    sound(&mut h, 1, 2, 3, &mut outs);
     assert_eq!(h.args(EE_UNITS_UCK_D_AIR_SOUND).len(), 1);
     assert_eq!(h.args(EE_UNITS_UCK_D_AIR_SOUND)[0].0, 2);
 }

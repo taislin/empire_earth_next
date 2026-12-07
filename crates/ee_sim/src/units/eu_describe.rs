@@ -77,54 +77,54 @@ pub(crate) mod game {
     ///
     /// # Safety
     /// `text` is a live `UWideString`.
-    pub(crate) unsafe fn append(text: u64, s: &str) {
-        let s = std::ffi::CString::new(s).unwrap_or_default();
-        // SAFETY: the caller's contract
-        unsafe {
-            let state = *(text as usize as *const *mut ee_base::ustring::EeUWideString);
-            ee_base::ustring::ee_uwstring_append(state, s.as_ptr());
-        }
-    }
-
-    /// The fields of the live `EEUnit` `unit` (its class name only for `long`'s simple unit).
-    unsafe fn fields(unit: u64, long: bool) -> DescribeFields {
-        // SAFETY: the caller's contract: a live unit with a class and stats
-        unsafe {
-            let (r, u) = (&*rec::rts(unit), &*rec::unit(unit));
-            let complex = !u.mComplexUnit.is_null();
-            let has_resource = Game.eum(EE_UNITS_EUM_HAS_RESOURCE, unit, 0, 0, 0) != 0;
-            let class_name = if long && !complex {
-                let name = Game.eum(EE_UNITS_EUM_CLASS_NAME, unit, 0, 0, 0) as usize as *const std::ffi::c_char;
-                std::ffi::CStr::from_ptr(name).to_string_lossy().into_owned()
-            } else {
-                String::new()
-            };
-            DescribeFields {
-                id: r.mUnitID,
-                tile: (r.mTileX, r.mTileY),
-                resource_type: u.mResourceType,
-                resource_amount: u.mResourceAmount,
-                unit_type: (*rec::class(unit)).mUnitType,
-                hit_points: u.mHitPoints,
-                max_hit_points: (*rec::stats(unit)).mMaxHitPoints,
-                complex,
-                has_resource,
-                class_name,
-            }
-        }
+    pub(crate) fn append(text: u64, s: &str) {
+        // SAFETY: the caller's contract: `text` is a live `EeUWideStringObj`.
+        unsafe { (*(text as usize as *mut ee_base::ustring::EeUWideStringObj)).append_str(s) };
     }
 
     /// `EEUnit::Describe(text)` (`long` false) or `DescribeLong(text)` on `unit`.
-    ///
-    /// # Safety
-    /// `unit` is a live `EEUnit`, `text` a live `UWideString`.
-    pub unsafe fn ee_units_eu_describe(unit: *mut c_void, text: *mut c_void, long: bool) {
-        let (u, t) = (unit as usize as u64, text as usize as u64);
-        // SAFETY: the caller's contract
-        unsafe {
-            let f = fields(u, long);
-            append(t, &if long { describe_long_text(&f) } else { describe_text(&f) });
-        }
+    pub fn ee_units_eu_describe(unit: *mut c_void, text: *mut c_void, long: bool) {
+        let (unit, t) = (unit as usize as u64, text as usize as u64);
+        let Some((id, tile, resource_type, resource_amount, hit_points, complex, unit_type, max_hit_points)) =
+            rec::with_read(|tok| {
+                let uv = rec::unit_view(tok, unit)?;
+                let r = uv.rts_fields();
+                let u = uv.unit_fields();
+                Some((
+                    r.mUnitID,
+                    (r.mTileX, r.mTileY),
+                    u.mResourceType,
+                    u.mResourceAmount,
+                    u.mHitPoints,
+                    u.mComplexUnit.is_some(),
+                    uv.class().map_or(0, |c| c.unit_class().fields.mUnitType),
+                    uv.stats().map_or(0, |s| s.upgrade().fields.mMaxHitPoints),
+                ))
+            })
+        else {
+            return;
+        };
+        let has_resource = Game.eum(EE_UNITS_EUM_HAS_RESOURCE, unit, 0, 0, 0) != 0;
+        let class_name = if long && !complex {
+            let name = Game.eum(EE_UNITS_EUM_CLASS_NAME, unit, 0, 0, 0) as usize as *const std::ffi::c_char;
+            // SAFETY: `EE_UNITS_EUM_CLASS_NAME` returns a live NUL-terminated class name string.
+            unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy().into_owned()
+        } else {
+            String::new()
+        };
+        let f = DescribeFields {
+            id,
+            tile,
+            resource_type,
+            resource_amount,
+            unit_type,
+            hit_points,
+            max_hit_points,
+            complex,
+            has_resource,
+            class_name,
+        };
+        append(t, &if long { describe_long_text(&f) } else { describe_text(&f) });
     }
 }
 

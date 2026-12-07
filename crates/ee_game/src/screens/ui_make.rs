@@ -289,7 +289,7 @@ pub(crate) fn rec_offset(kind: Rec) -> isize {
         Rec::ShellSlots => offset_of!(RustShellControl, slots) as isize,
         Rec::SelectUnits => offset_of!(RustSelectUnits, objects) as isize,
         Rec::ClassName => ee_sim::world::UnitClass::NAME_REC_OFFSET as isize,
-        Rec::UpgradeName => offset_of!(ee_sim::world::UnitClassUpgrade, name) as isize,
+        Rec::UpgradeName => ee_sim::world::UnitClassUpgrade::NAME_REC_OFFSET as isize,
     }
 }
 
@@ -1060,7 +1060,7 @@ pub(crate) unsafe fn make_shell(
                 (*ctl).rust = ee_ui_combo_construct(
                     ctl.cast(),
                     m.style as u32,
-                    (&vec as *const CppWideVec).cast(),
+                    core::ptr::from_ref(&vec).cast(),
                     font,
                     &rect,
                     m.list_height as u32,
@@ -1077,7 +1077,7 @@ pub(crate) unsafe fn make_shell(
                 init_lbstring_in_place::<RustShellList>(
                     addr_of_mut!((*ctl).base),
                     m.id,
-                    (&vec as *const CppWideVec).cast(),
+                    core::ptr::from_ref(&vec).cast(),
                     font,
                     m.flag_a,
                     rect,
@@ -1158,8 +1158,7 @@ pub(crate) unsafe fn make_shell(
             }
             EE_SCREENS_SHELL_TRISTATE => {
                 let text = CppUWideString { rec: ee_uwstring_new_text(text_cstr) };
-                let ctl =
-                    make_tristate(m.id, (&text as *const CppUWideString).cast(), font, rect, form, m.index, m.border);
+                let ctl = make_tristate(m.id, core::ptr::from_ref(&text).cast(), font, rect, form, m.index, m.border);
                 ee_uwstring_delete(text.rec);
                 ctl
             }
@@ -1363,7 +1362,7 @@ pub(crate) fn uh_post_screen_shot(size: i32, plain: bool) {
         post_game: false,
     })) as usize;
     // SAFETY: `gUserInterface` is the live UI thread
-    let ui = unsafe { crate::gamecpp::globals::gUserInterface as usize };
+    let ui = crate::gamecpp::globals::get!(gUserInterface) as usize;
     crate::screens::editor_selt_direct::post(ui, 0x41b, cap, usize::from(plain));
 }
 
@@ -1407,8 +1406,9 @@ pub(crate) unsafe fn drop_form(form: *mut c_void) {
             }
             EeUiFormKind::ScenarioEditor => {
                 let mut boxed = Box::from_raw(form as *mut RustScenarioEditorForm);
-                ee_sim::units::player_civ::ee_civ_free(addr_of_mut!(boxed.civ));
-                boxed.civ.mName.free();
+                ee_sim::units::player_civ::ee_civ_free(&mut boxed.civ);
+                boxed.civ.mName.as_obj().free();
+                boxed.civ.mName = ee_sim::units::player_objects::UWideStringHandle::NONE;
             }
         }
     }
@@ -1499,13 +1499,14 @@ pub(crate) fn um_new_main_game(manager: usize, data: usize) -> usize {
 
 /// Allocates an `EEUIFScenarioEditor` and stores it in `manager->mScenarioEditorForm`.
 pub(crate) fn um_new_editor(manager: usize) {
-    // SAFETY: zeroed civ fields are initialized by `ee_gamecpp_civ_init`
-    let form = Box::into_raw(Box::new(unsafe {
-        RustScenarioEditorForm { rust: None, civ: core::mem::zeroed(), se_rust: ptr::null_mut() }
+    let form = Box::into_raw(Box::new(RustScenarioEditorForm {
+        rust: None,
+        civ: ee_sim::units::player_civ::EeGameCivFields::default(),
+        se_rust: ptr::null_mut(),
     }));
     // SAFETY: `form` and `manager` are live
     unsafe {
-        (*form).civ.mName = EeUWideStringObj { rec: ee_uwstring_new() };
+        (*form).civ.mName = ee_sim::units::player_objects::UWideStringHandle::from_ptr(ee_uwstring_new());
         let rust = ee_ui_form_new(
             form.cast(),
             Some(ee_ui_form_host),
@@ -1540,9 +1541,9 @@ pub(crate) unsafe fn ui_manager_new(rast: *mut c_void, surfaces: u32, screen: u3
     let mgr = Box::into_raw(Box::new(unsafe { RustUiManager { fields: core::mem::zeroed(), rust: None } }));
     // SAFETY: globals (`gSoundManager`, `gTexturePixelDepth`, `gResource`) and `rast` are live
     unsafe {
-        let sound = *ptr::addr_of!(crate::gamecpp::globals::gSoundManager);
+        let sound = crate::gamecpp::globals::get!(gSoundManager);
         let depth = *(crate::gamecpp::global_objects::gTexturePixelDepth.0 as *const u32);
-        let res = *ptr::addr_of!(crate::gamecpp::globals::gResource);
+        let res = crate::gamecpp::globals::get!(gResource);
         let rust = ee_ui_manager_new(mgr.cast(), Some(ee_ui_manager_host), rast, sound, surfaces, depth, res, screen);
         (*mgr).rust = Some(rust.clone());
         ee_ui_manager_start(&rust);

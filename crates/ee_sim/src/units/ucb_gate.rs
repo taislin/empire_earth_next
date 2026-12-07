@@ -591,8 +591,7 @@ pub fn run<H: UcHost + ?Sized>(h: &mut H, what: i32, class: u64, unit: u64, a: u
 #[cfg(not(test))]
 pub mod game {
     use super::*;
-    use crate::units::uc_body::game::ee_units_uc_host;
-    use std::os::raw::c_void;
+    use crate::units::uc_body::game::uc_host;
 
     struct GameG;
 
@@ -608,34 +607,36 @@ pub mod game {
                 return v;
             }
             // SAFETY: the body runs inside the C++ function that handed over its live objects
-            unsafe { ee_units_uc_host(op, class as usize as *mut c_void, unit as usize as *mut c_void, a, b, c, f) }
+            uc_host(op, [class, unit, a], [b, c], f)
         }
     }
 
+    /// Safe handle-based entry point for Rust callers (excluding `EE_UNITS_UCB_DO_FIND_GATE_WALL`).
+    pub(crate) fn call(stmt: i32, objs: [u64; 3], args: [i64; 2], f: f32) -> i64 {
+        debug_assert_ne!(stmt, EE_UNITS_UCB_DO_FIND_GATE_WALL);
+        run(&mut GameG, stmt, objs[0], objs[1], objs[2], args[0], args[1], f)
+    }
+
     /// The gates' and buildings' body `what` (`EE_UNITS_UCB_DO_*`): `class` and `unit` the member's, `a` an object
-    /// (a unit, a player, a vector), `b` a tile pair (low, high 32 bits) or a value, `c` a value pair, `f` a value;
-    /// the answer, or 0 (`EE_UNITS_UCB_DO_FIND_GATE_WALL`: whether found, the direction written to the `long` at `a`).
-    ///
-    /// # Safety
-    /// The objects are live, on the simulation thread.
-    pub unsafe fn ee_units_ucb_gate(
+    /// `objs = (class, unit)`, `args = (a, b, c)`; the answer, or 0 (`EE_UNITS_UCB_DO_FIND_GATE_WALL`: whether found,
+    /// the direction written to `out_dir`).
+    pub fn ee_units_ucb_gate(
         what: i32,
-        class: *mut c_void,
-        unit: *mut c_void,
-        a: u64,
-        b: i64,
-        c: i64,
+        objs: (u64, u64),
+        args: (u64, i64, i64),
         f: f32,
+        out_dir: Option<&mut i32>,
     ) -> i64 {
-        let r = run(&mut GameG, what, class as usize as u64, unit as usize as u64, a, b, c, f);
+        let r = run(&mut GameG, what, objs.0, objs.1, args.0, args.1, args.2, f);
         if what != EE_UNITS_UCB_DO_FIND_GATE_WALL {
             return r;
         }
         if r < 0 {
             return 0;
         }
-        // SAFETY: the caller's direction (a `long`)
-        unsafe { *(a as usize as *mut i32) = r as i32 };
+        if let Some(out) = out_dir {
+            *out = r as i32;
+        }
         1
     }
 

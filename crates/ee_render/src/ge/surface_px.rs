@@ -22,155 +22,111 @@ pub enum EeGeSurfRow {
 }
 
 /// Pixel `x` of a row (32 or 16 bits), zero-extended.
-///
-/// # Safety
-/// The row holds pixel `x`.
-unsafe fn read(row: *const u8, depth32: bool, x: usize) -> u32 {
-    // SAFETY: the caller's contract
-    unsafe {
-        if depth32 {
-            u32::from(row.cast::<u32>().add(x).read_unaligned())
-        } else {
-            u32::from(row.cast::<u16>().add(x).read_unaligned())
-        }
+fn read(row: &[u8], depth32: bool, x: usize) -> u32 {
+    if depth32 {
+        let i = x * 4;
+        u32::from_ne_bytes([row[i], row[i + 1], row[i + 2], row[i + 3]])
+    } else {
+        let i = x * 2;
+        u32::from(u16::from_ne_bytes([row[i], row[i + 1]]))
     }
 }
 
 /// Writes pixel `x` of a row.
-///
-/// # Safety
-/// The row holds pixel `x`.
-#[allow(clippy::unnecessary_cast)] // `c_ulong` is `u32` on Windows, `u64` on Linux and macOS
-unsafe fn write(row: *mut u8, depth32: bool, x: usize, value: u32) {
-    // SAFETY: the caller's contract
-    unsafe {
-        if depth32 {
-            row.cast::<u32>().add(x).write_unaligned(value as u32);
-        } else {
-            row.cast::<u16>().add(x).write_unaligned(value as u16);
-        }
+fn write(row: &mut [u8], depth32: bool, x: usize, value: u32) {
+    if depth32 {
+        let i = x * 4;
+        row[i..i + 4].copy_from_slice(&value.to_ne_bytes());
+    } else {
+        let i = x * 2;
+        row[i..i + 2].copy_from_slice(&(value as u16).to_ne_bytes());
     }
 }
 
 /// `SaveAsBMP`'s, `SaveAsJPG`'s and `SaveAsJPG2`'s row: `width` pixels of `row` (`depth` 32, else 16 bits) as 3
 /// bytes each into `out`.
-///
-/// # Safety
-/// `row` holds `width` pixels; `out` has room for `width * 3` bytes.
-pub unsafe fn ee_ge_surf_row_out(
-    format: u32,
-    depth: u32,
-    row: *const u8,
-    width: u32,
-    order: EeGeSurfRow,
-    out: *mut u8,
-) {
+pub fn ee_ge_surf_row_out(format: u32, depth: u32, row: &[u8], width: u32, order: EeGeSurfRow, out: &mut [u8]) {
     let depth32 = depth == 32;
     for x in 0..width as usize {
-        // SAFETY: the function's contract
-        unsafe {
-            let p = read(row, depth32, x);
-            let o = out.add(x * 3);
-            match order {
-                EeGeSurfRow::Bgr => {
-                    *o.add(2) = unpack_red(format, p);
-                    *o.add(1) = unpack_green(format, p);
-                    *o = unpack_blue(format, p);
-                }
-                EeGeSurfRow::Rgb => {
-                    *o = unpack_red(format, p);
-                    *o.add(1) = unpack_green(format, p);
-                    *o.add(2) = unpack_blue(format, p);
-                }
-                EeGeSurfRow::Alpha => {
-                    let a = unpack_alpha(format, p);
-                    *o = a;
-                    *o.add(1) = a;
-                    *o.add(2) = a;
-                }
+        let p = read(row, depth32, x);
+        let o = &mut out[x * 3..x * 3 + 3];
+        match order {
+            EeGeSurfRow::Bgr => {
+                o[2] = unpack_red(format, p);
+                o[1] = unpack_green(format, p);
+                o[0] = unpack_blue(format, p);
+            }
+            EeGeSurfRow::Rgb => {
+                o[0] = unpack_red(format, p);
+                o[1] = unpack_green(format, p);
+                o[2] = unpack_blue(format, p);
+            }
+            EeGeSurfRow::Alpha => {
+                let a = unpack_alpha(format, p);
+                o[0] = a;
+                o[1] = a;
+                o[2] = a;
             }
         }
     }
 }
 
-/// `LoadJPG`'s and `LoadJPG2`'s scanline: `stride` bytes of `src`, 3 a pixel, into the surface from `dst` (`depth`
-/// 32, else 16 bits): opaque colour, or (`alpha`) the first byte of each as the alpha of the pixel already there.
-/// Returns the next row's start: `skip` pixels after the row's last.
-///
-/// # Safety
-/// `src` holds `stride` bytes; the surface holds the row's pixels and the skip from `dst`.
-pub unsafe fn ee_ge_surf_row_in(
-    format: u32,
-    depth: u32,
-    src: *const u8,
-    stride: u32,
-    alpha: bool,
-    dst: *mut u8,
-    skip: u32,
-) -> *mut u8 {
+/// `LoadJPG`'s and `LoadJPG2`'s scanline: `src`, 3 bytes a pixel, into the surface row `dst` (`depth` 32, else 16
+/// bits): opaque colour, or (`alpha`) the first byte of each as the alpha of the pixel already there. Returns the byte
+/// advance to the next row (`(pixels + skip) * pixel_size`).
+pub fn ee_ge_surf_row_in(format: u32, depth: u32, src: &[u8], alpha: bool, dst: &mut [u8], skip: u32) -> usize {
     let depth32 = depth == 32;
     let size = if depth32 { 4 } else { 2 };
-    let stride = stride as usize;
+    let stride = src.len();
     // a byte past the scanline (a one-component JPEG's last pixels) reads 0 (the original read past the buffer)
-    // SAFETY: the function's contract
-    let byte = |i: usize| if i < stride { u32::from(unsafe { *src.add(i) }) } else { 0 };
+    let byte = |i: usize| src.get(i).copied().map_or(0, u32::from);
     let mut x = 0usize;
     let mut index = 0usize;
     while index < stride {
-        // SAFETY: the function's contract
-        unsafe {
-            if !alpha {
-                let (r, g, b) = (byte(index), byte(index + 1), byte(index + 2));
-                let v = if depth32 { 0xff00_0000 | (r << 16) | (g << 8) | b } else { pack(format, r, g, b, 0xff) };
-                write(dst, depth32, x, v);
-            } else {
-                let a = byte(index);
-                let p = read(dst, depth32, x);
-                let (r, g, b) = (
-                    u32::from(unpack_red(format, p)),
-                    u32::from(unpack_green(format, p)),
-                    u32::from(unpack_blue(format, p)),
-                );
-                let v = if depth32 { (a << 24) | (r << 16) | (g << 8) | b } else { pack(format, r, g, b, a) };
-                write(dst, depth32, x, v);
-            }
+        if !alpha {
+            let (r, g, b) = (byte(index), byte(index + 1), byte(index + 2));
+            let v = if depth32 { 0xff00_0000 | (r << 16) | (g << 8) | b } else { pack(format, r, g, b, 0xff) };
+            write(dst, depth32, x, v);
+        } else {
+            let a = byte(index);
+            let p = read(dst, depth32, x);
+            let (r, g, b) = (
+                u32::from(unpack_red(format, p)),
+                u32::from(unpack_green(format, p)),
+                u32::from(unpack_blue(format, p)),
+            );
+            let v = if depth32 { (a << 24) | (r << 16) | (g << 8) | b } else { pack(format, r, g, b, a) };
+            write(dst, depth32, x, v);
         }
         x += 1;
         index += 3;
     }
-    // SAFETY: the function's contract
-    unsafe { dst.add((x + skip as usize) * size) }
+    (x + skip as usize) * size
 }
 
 /// `LoadPNG`'s store: the decoded picture (`width` x `height`, blue, green, red, alpha a pixel, top row first) into
 /// the locked surface's top left (`depth` 32, else 16 bits; `no_alpha`: opaque).
-///
-/// # Safety
-/// `src` holds the picture; the surface (`bytes_per_row` a row) holds its rows.
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn ee_ge_surf_png_store(
+pub fn ee_ge_surf_png_store(
     format: u32,
     depth: u32,
     no_alpha: bool,
-    src: *const u8,
+    src: &[u8],
     width: u32,
     height: u32,
-    memory: *mut u8,
+    memory: &mut [u8],
     bytes_per_row: u32,
 ) {
     let depth32 = depth == 32;
-    let mut s = src;
+    let mut s = 0usize;
     for y in 0..height as usize {
-        // SAFETY: the function's contract
-        unsafe {
-            let row = memory.add(y * bytes_per_row as usize);
-            for x in 0..width as usize {
-                let (b, g, r) = (u32::from(*s), u32::from(*s.add(1)), u32::from(*s.add(2)));
-                let a = if no_alpha { 0xff } else { u32::from(*s.add(3)) };
-                let v = if depth32 { (a << 24) | (r << 16) | (g << 8) | b } else { pack(format, r, g, b, a) };
-                write(row, depth32, x, v);
-                s = s.add(4);
-            }
+        let row = &mut memory[y * bytes_per_row as usize..];
+        for x in 0..width as usize {
+            let (b, g, r) = (u32::from(src[s]), u32::from(src[s + 1]), u32::from(src[s + 2]));
+            let a = if no_alpha { 0xff } else { u32::from(src[s + 3]) };
+            let v = if depth32 { (a << 24) | (r << 16) | (g << 8) | b } else { pack(format, r, g, b, a) };
+            write(row, depth32, x, v);
+            s += 4;
         }
     }
 }

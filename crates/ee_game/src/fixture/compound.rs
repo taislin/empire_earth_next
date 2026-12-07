@@ -18,7 +18,7 @@ use ee_ui::direct as ui;
 
 /// `dynamic_cast<T*>(control)` for `class`'s `T` (each a primary base chain: the same address), by the kind.
 fn as_kind(control: u64, class: K) -> u64 {
-    if ui::control_is(control as usize as *mut c_void, class) {
+    if ui::control_is(core::ptr::with_exposed_provenance_mut::<c_void>(control as usize), class) {
         control
     } else {
         0
@@ -72,7 +72,7 @@ fn lines(list: u64, sink: &mut EeFixtureSink) {
 fn selection(op: S, h: u64) -> i64 {
     let mut line: u32 = 0xffff_ffff;
     sim_go(op, h, &[&mut line as *mut u32 as i64]);
-    line as u32 as i32 as i64
+    line as i32 as i64
 }
 
 /// EE-SIM's operation `op` on handle `h` (sim_driver sim_ops.rs: the same call; its C++ host, EETestFixture.cpp, is in both exes).
@@ -120,18 +120,12 @@ pub(super) fn run(call: &mut EeFixtureCall, sink: &mut EeFixtureSink) -> Option<
                 super::boxsel::LASSO_ON.store(true, std::sync::atomic::Ordering::SeqCst); // each box selection's ids
                                                                                           // each executed input's view (gEEMessageExecutedTestHook, gamecpp globals.rs)
                 let hook: unsafe extern "C" fn(*mut std::ffi::c_void, i32) = message_hook;
-                // SAFETY: the physics' hook pointer, set before a game runs
-                unsafe {
-                    *std::ptr::addr_of_mut!(crate::gamecpp::globals::gEEMessageExecutedTestHook) =
-                        hook as *mut std::ffi::c_void
-                };
+                crate::gamecpp::globals::set!(gEEMessageExecutedTestHook, hook as *mut std::ffi::c_void);
             }
             0
         }
         Op::Clock => {
-            let (mut num, mut den) = (1u32, 1u32);
-            // SAFETY: two out values
-            unsafe { PlatSimGetTimeFactor(&mut num, &mut den) };
+            let (num, den) = PlatSimGetTimeFactor();
             c.i[0] = num as i64;
             c.i[1] = den as i64;
             c.i[2] = PlatTimeMilliseconds() as i64;
@@ -460,8 +454,12 @@ pub(super) fn run(call: &mut EeFixtureCall, sink: &mut EeFixtureSink) -> Option<
                     (crate::gamecpp::records::rts(c.h as usize).mTileY as i64),
                 );
                 // SAFETY: a live patrol group (the world's lock is the caller's)
-                let p = unsafe {
-                    ee_sim::units::patrol_group::ee_units_pg_nearest(route as usize as *mut _, x as i32, y as i32)
+                let p = {
+                    ee_sim::units::patrol_group::ee_units_pg_nearest(
+                        core::ptr::with_exposed_provenance_mut(route as usize),
+                        x as i32,
+                        y as i32,
+                    )
                 };
                 p as u64
             } else {
@@ -540,7 +538,13 @@ pub(super) fn run(call: &mut EeFixtureCall, sink: &mut EeFixtureSink) -> Option<
         Op::ScreenEvent => {
             // as a dialog's answer posts it (the editor exercise's "exit without saving")
             // SAFETY: a live form (or NULL), as the C++'s call
-            unsafe { crate::screens::menus_ffi::ee_screens_event(i[0] as u32, c.h as usize as *mut c_void, null()) };
+            unsafe {
+                crate::screens::menus_ffi::ee_screens_event(
+                    i[0] as u32,
+                    core::ptr::with_exposed_provenance_mut::<c_void>(c.h as usize),
+                    null(),
+                )
+            };
             0
         }
         Op::UiUpdate => {
@@ -549,21 +553,39 @@ pub(super) fn run(call: &mut EeFixtureCall, sink: &mut EeFixtureSink) -> Option<
         }
         Op::FxCurrentForm => ui::manager_call(ui::manager_of(null()), M::CurrentForm, 0, 0, 0) as i64,
         Op::FxUiScreen => ui::manager_call(ui::manager_of(null()), M::Screen, 0, 0, 0) as u32 as i64,
-        Op::FxFormMouseOver => {
-            ui::form_call(c.h as usize as *mut c_void, ee_ui::formobj::EeUiFormCall::MouseOverControl, 0, 0) as i64
+        Op::FxFormMouseOver => ui::form_call(
+            core::ptr::with_exposed_provenance_mut::<c_void>(c.h as usize),
+            ee_ui::formobj::EeUiFormCall::MouseOverControl,
+            0,
+            0,
+        ) as i64,
+        Op::FxControlIndex => {
+            ui::with_fields(core::ptr::with_exposed_provenance_mut::<c_void>(c.h as usize), |r| r.mIndex as i32 as i64)
+                .unwrap_or(0)
         }
-        Op::FxControlIndex => ui::with_fields(c.h as usize as *mut c_void, |r| r.mIndex as i32 as i64).unwrap_or(0),
-        Op::FxAsRadio => (if ui::is_radio(c.h as usize as *mut c_void) { c.h } else { 0 }) as i64,
-        Op::FxAsEdit => (if ui::is(ui::Kind::Edit, c.h as usize as *mut c_void) { c.h } else { 0 }) as i64,
+        Op::FxAsRadio => {
+            (if ui::is_radio(core::ptr::with_exposed_provenance_mut::<c_void>(c.h as usize)) { c.h } else { 0 }) as i64
+        }
+        Op::FxAsEdit => {
+            (if ui::is(ui::Kind::Edit, core::ptr::with_exposed_provenance_mut::<c_void>(c.h as usize)) {
+                c.h
+            } else {
+                0
+            }) as i64
+        }
         Op::FxListLine => {
-            if let Some(line) = ui::list_line(c.h as usize as *mut c_void, i[0] as u32 as isize) {
+            if let Some(line) =
+                ui::list_line(core::ptr::with_exposed_provenance_mut::<c_void>(c.h as usize), i[0] as u32 as isize)
+            {
                 sink.texts.push(line);
             }
             0
         }
         Op::FxMousePresent => i64::from(!gc::globals::get!(gMouse).is_null()),
         Op::FxCommsPresent => i64::from(!gc::globals::get!(gCommunications).is_null()),
-        Op::FxUnitPatrolGroup => gc::records::cx(c.h as usize).mPatrolGroup as i64,
+        Op::FxUnitPatrolGroup => {
+            gc::records::cx(c.h as usize).mPatrolGroup.map_or(0, ee_sim::ids::PatrolGroupId::to_raw) as i64
+        }
         Op::FxTownPatrolGroup => gc::records::town(c.h as usize).mPatrolGroup as i64,
         Op::FxPhysicsValue => {
             let physics = gc::globals::get!(gPhysics) as usize;

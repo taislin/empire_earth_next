@@ -120,7 +120,7 @@ impl crate::screens::hud_ctl::HudHost for ChatCpp {
                         let mut cut = CppWide { rec: ee_base::ustring::ee_uwstring_new() };
                         let m = a as *const CppWide;
                         ee_base::ustring::ee_uwstring_copy_text(cut.rec, (*(*m).rec).string, b as u32);
-                        ee_ge_text_set_text(p.texts[1], &cut as *const CppWide as *const c_void);
+                        ee_ge_text_set_text(p.texts[1], core::ptr::from_ref(&cut).cast());
                         cut.free();
                     } else {
                         ee_ge_text_set_text(p.texts[1], a as *const c_void);

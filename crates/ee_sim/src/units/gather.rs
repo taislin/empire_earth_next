@@ -14,9 +14,10 @@
 use ee_base::math::types::Ge3DPoint;
 
 use crate::units::build::BuildHost;
+use crate::units::goal_obj::{with_goals, with_goals_mut};
 use crate::units::load::um_floor;
 use crate::units::rust_goal::{base_condition, hex8, EeUnitsGoalIo, Held};
-use crate::world::goal::{with_goals, GoalKind};
+use crate::world::goal::GoalKind;
 
 /// `kGoalGather`
 pub const GOAL_GATHER: u8 = 6;
@@ -112,12 +113,12 @@ fn get(goal: u64) -> Gather {
 }
 
 fn put(goal: u64, state: Gather) {
-    with_goals(|goals| goals.set_kind_state(goal, GoalKind::Gather(state)));
+    with_goals_mut(|goals| goals.set_kind_state(goal, GoalKind::Gather(state)));
 }
 
 /// One field changed in the record (the record read and written at once).
 fn change(goal: u64, f: impl FnOnce(&mut Gather)) {
-    with_goals(|goals| {
+    with_goals_mut(|goals| {
         let mut g = match goals.kind_state(goal) {
             Some(GoalKind::Gather(g)) => *g,
             _ => Gather::empty(),
@@ -128,25 +129,24 @@ fn change(goal: u64, f: impl FnOnce(&mut Gather)) {
 }
 
 fn forget(goal: u64) -> Gather {
-    with_goals(|goals| match goals.take_kind_state(goal) {
+    with_goals_mut(|goals| match goals.take_kind_state(goal) {
         Some(GoalKind::Gather(g)) => g,
         _ => Gather::empty(),
     })
 }
 
-/// `GetGatherResource()`, `GetGatherStorage()`, `IsGathering()` of a gather goal (zeros for another goal)
-#[cfg_attr(test, allow(dead_code))]
-pub(crate) fn fields_of(goal: u64) -> (u64, u64, bool) {
-    let g = get(goal);
-    (g.resource.object(), g.storage.object(), g.gathering)
-}
-
-fn resource(goal: u64) -> u64 {
+/// `GetGatherResource()`, `GetGatherStorage()`, `IsGathering()` of a gather goal (zeros for another goal).
+pub(crate) fn resource(goal: u64) -> u64 {
     get(goal).resource.object()
 }
 
-fn storage(goal: u64) -> u64 {
+pub(crate) fn storage(goal: u64) -> u64 {
     get(goal).storage.object()
+}
+
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn is_gathering(goal: u64) -> bool {
+    get(goal).gathering
 }
 
 /// What the gatherer's search results and world calls are (the FFI adapter; the tests' mock).

@@ -6,13 +6,12 @@
 
 #![allow(clippy::unnecessary_cast)] // c_long is i32 on Windows, i64 on LP64
 
-use std::ffi::c_void;
+use std::ffi::CStr;
 
-use super::*;
+use crate::ai::CpHandle;
 use crate::astar::cm::EeAStarCmTable;
 use crate::cp::lists::EeCpDangerZone;
 use crate::cp::place_game::{self as pg, EeCpPlaceIo};
-use crate::cp::place_host::EeCpUnitInfo;
 use crate::cp::player_game::{self as pl, ctx_of};
 
 /// unit `a`'s `SetGoal(NewAttackUnit(a, b, false, false), 0, 0)`; `SetGoal(NewLocation(GE2DPoint(b, c), true, true,
@@ -29,16 +28,34 @@ pub const EE_AI_NEXT_HOST_SIM_INPUTS: i32 = 74;
 /// player `a`'s `GetNearestArea(EETileCoordinate(b, c), true)` (an `EEAIArea*`)
 pub const EE_AI_NEXT_HOST_NEAREST_AREA: i32 = 75;
 
-fn cpp(op: i32, me: *mut c_void, a: i64, b: i64, c: i64, out: *mut c_void) -> i64 {
-    // SAFETY: the C++ switch over the live game
-    unsafe {
-        crate::ai::units_bind::tech_ops::next(op, a, b)
-            .unwrap_or_else(|| (crate::host::game().ee_ai_next_host)(op, me, a, b, c, out))
-    }
+/// `kActionPrepareToMove`
+const ACTION_PREPARE_TO_MOVE: i64 = 8000;
+
+/// Population / drop-off queries on a computer player.
+#[derive(Clone, Copy)]
+pub(super) enum PopQuery {
+    TotalNoPending,
+    Limit,
+    TotalWithPending,
+    BaseLimit,
+    Cap,
+    DropOffDistance,
+}
+
+/// Which unit handle to read from a goal.
+#[derive(Clone, Copy)]
+pub(super) enum GoalTargetKind {
+    Gather,
+    Attack,
+    Build,
+}
+
+fn cpp(op: i32, me: CpHandle, args: [i64; 3]) -> i64 {
+    super::host(op, me, args[0], args[1], args[2])
 }
 
 /// One of the computer player's host operations (ee_sim::cp's EE_CP_PLAYER_*, EE_CP_CENTER_*).
-fn player_op(me: *mut c_void, op: i32, a: u64, v: &[i64]) -> i64 {
+fn player_op(me: CpHandle, op: i32, a: u64, v: &[i64]) -> i64 {
     // the reflexes' orders have no player (`me` null): their unit operations read none
     let ctx = if me.is_null() {
         crate::cp::place_game::EeCpPlaceCtx {
@@ -50,311 +67,223 @@ fn player_op(me: *mut c_void, op: i32, a: u64, v: &[i64]) -> i64 {
             capture: 0,
         }
     } else {
-        // SAFETY: the live computer player
-        unsafe { ctx_of(me as u64) }
+        ctx_of(me.0)
     };
-    let mut io = EeCpPlaceIo {
-        v: [0; 6],
-        f: [0.0; 3],
-        unit: EeCpUnitInfo::default(),
-        input: std::ptr::null(),
-        input_len: 0,
-        list: std::ptr::null_mut(),
-        order: std::ptr::null_mut(),
-    };
+    let mut io = EeCpPlaceIo::default();
     io.v[..v.len()].copy_from_slice(v);
-    // SAFETY: as above
-    unsafe { pg::host_call(&ctx, op, a, 0, &mut io) }
+    pg::host_call(&ctx, op, a, 0, &mut io)
 }
 
-/// The operations whose bodies are Rust (None: the C++ host's).
-///
-/// # Safety
-/// As `ee_ai_next_host`: the operation's objects are live; `out` its record.
-pub(super) unsafe fn op(op: i32, me: *mut c_void, a: i64, b: i64, c: i64, out: *mut c_void) -> Option<i64> {
-    let out64 = out as *mut i64;
-    Some(match op {
-        EE_AI_NEXT_HOST_STDERR => {
-            // EE-SIM's stderr line (C's stderr is unbuffered, as Rust's)
-            use std::io::Write;
-            let mut e = std::io::stderr();
-            let _ = e.write_all(std::ffi::CStr::from_ptr(a as usize as *const std::ffi::c_char).to_bytes());
-            let _ = e.flush();
-            0
-        }
-        EE_AI_NEXT_HOST_AREA_HULL => {
-            // the hull point of player `a`'s nearest area closest to (b, c)
-            let area = cpp(EE_AI_NEXT_HOST_NEAREST_AREA, me, a, b, c, std::ptr::null_mut());
-            if area == 0 {
-                return Some(0);
-            }
-            let p = crate::astar::hull::EeHullPoint { x: b as i32, y: c as i32 };
-            let q = crate::astar::area_ops::closest_hull_point(crate::astar::cm_io::area(area as u64), p);
-            *out64 = q.x as i64;
-            *out64.add(1) = q.y as i64;
-            1
-        }
-        EE_AI_NEXT_HOST_SIM_HASH => {
-            // the units' count and checksum sum, the tick, the shared seed, the inputs
-            let null = std::ptr::null_mut();
-            let (mut units, mut count): (u32, u32) = (0, 0);
-            let mut u = cpp(EE_AI_NEXT_HOST_SIM_FIRST_UNIT, me, 0, 0, 0, null);
-            while u != 0 {
-                units = units.wrapping_add(cpp(EE_AI_NEXT_HOST_SIM_CHECKSUM, me, u, 0, 0, null) as u32);
-                count = count.wrapping_add(1);
-                u = cpp(EE_AI_NEXT_HOST_SIM_NEXT_UNIT, me, u, 0, 0, null);
-            }
-            // gPhysics->mCurrentTick
-            *out64 = {
-                let t = crate::world::WorldRead::begin();
-                crate::world::WorldView::global(&t)
-                    .and_then(|w| w.physics())
-                    .map_or(0, |r| crate::world_field!(r, mCurrentTick) as i64)
-            };
-            *out64.add(1) = count as i64;
-            *out64.add(2) = units as i64;
-            *out64.add(3) = cpp(EE_AI_NEXT_HOST_SIM_SEED, me, 0, 0, 0, null);
-            *out64.add(4) = cpp(EE_AI_NEXT_HOST_SIM_INPUTS, me, 0, 0, 0, null);
-            0
-        }
-        EE_AI_NEXT_HOST_CLASS_NAME => {
-            // SAFETY: the byte ops' record is a `Vec<u8>`
-            (*(out as *mut Vec<u8>)).extend_from_slice(&crate::ai::names_db::class_name(i64::from(a as i32)));
-            0
-        }
-        EE_AI_NEXT_HOST_FORESTS => cm_table(EeAStarCmTable::Forests).len() as i64,
-        EE_AI_NEXT_HOST_FOREST => {
-            let h = cm_table(EeAStarCmTable::Forests).get(a as u16 as usize).copied().unwrap_or(0);
-            // SAFETY: the table's live forest
-            if h != 0 {
-                unsafe { crate::astar::cm_io::forest(h) }.id as i64
-            } else {
-                -1
-            }
-        }
-        EE_AI_NEXT_HOST_FOREST_POINT => {
-            let h = cm_table(EeAStarCmTable::Forests).get(a as u16 as usize).copied().unwrap_or(0);
-            if h == 0 {
-                return Some(0);
-            }
-            // SAFETY: the caller's three i64; the table's live forest
-            let p = unsafe {
-                if *out64.add(2) != 0 {
-                    let q = crate::astar::area_ops::closest_hull_point(
-                        crate::astar::cm_io::area(h),
-                        crate::astar::hull::EeHullPoint { x: b as i32, y: c as i32 },
-                    );
-                    (q.x as i64, q.y as i64)
-                } else {
-                    let q = ee_base::sparse::ee_sparse_closest_point(
-                        crate::astar::cm_io::area_tiles(h),
-                        b as i32 as i32,
-                        c as i32 as i32,
-                    );
-                    (q.x as i64, q.y as i64)
-                }
-            };
-            // SAFETY: as above
-            unsafe {
-                *out64 = p.0;
-                *out64.add(1) = p.1;
-            }
-            0
-        }
-        EE_AI_NEXT_HOST_READ => {
-            // SAFETY: the caller's C string path and Vec<u8>
-            match unsafe { read_file(a as usize as *const std::ffi::c_char) } {
-                Some(bytes) => {
-                    // SAFETY: as above
-                    unsafe { (*(out as *mut Vec<u8>)).extend_from_slice(&bytes) };
-                    1
-                }
-                None => 0,
-            }
-        }
-        EE_AI_NEXT_HOST_EXISTS => {
-            // SAFETY: the caller's C string path
-            let f: *mut std::ffi::c_void =
-                unsafe { sys::PlatFOpen(a as usize as *const std::ffi::c_char, c"rb".as_ptr()) }.cast();
-            if f.is_null() {
-                return Some(0);
-            }
-            // SAFETY: the open stream
-            unsafe { sys::fclose(f) };
-            1
-        }
-        EE_AI_NEXT_HOST_AREAS => {
-            // SAFETY: the caller's Vec<u8>
-            unsafe { (*(out as *mut Vec<u8>)).extend_from_slice(&areas_line()) };
-            0
-        }
-        EE_AI_NEXT_HOST_TOWN => {
-            // SAFETY: the live computer player
-            let ctx = unsafe { ctx_of(me as u64) };
-            if ctx.town.is_null() {
-                return Some(0);
-            }
-            // SAFETY: the placement's tile; the caller's record
-            unsafe {
-                *out64 = *ctx.town as i64;
-                *out64.add(1) = *ctx.town.add(1) as i64;
-            }
-            1
-        }
-        EE_AI_NEXT_HOST_POPULATION => {
-            // SAFETY: as above
-            let ctx = unsafe { ctx_of(me as u64) };
-            match a {
-                0 => player_op(me, pl::EE_CP_PLAYER_TOTAL_POPULATION, 0, &[1, 0]),
-                1 => pl::ee_cp_pl_population_limit(me as u64, 0) as i64,
-                2 => player_op(me, pl::EE_CP_PLAYER_TOTAL_POPULATION, 0, &[1, 1]),
-                3 => player_op(me, pg::EE_CP_PLAYER_BASE_POP_LIMIT, 0, &[]),
-                // SAFETY: the player's record
-                4 => unsafe { (*ctx.fields).mPopulationCap as i64 },
-                // SAFETY: as above
-                _ => unsafe { (*ctx.fields).mDropOffDistance as i64 },
-            }
-        }
-        EE_AI_NEXT_HOST_RC => {
-            // SAFETY: as above; the caller's record
-            let ctx = unsafe { ctx_of(me as u64) };
-            let info = pg::center_info(&ctx, a as usize);
-            // SAFETY: the caller's 3-word out buffer
-            unsafe { std::slice::from_raw_parts_mut(out64, 3).copy_from_slice(&info) };
-            0
-        }
-        EE_AI_NEXT_HOST_RC_UNIT => {
-            // SAFETY: as above
-            let ctx = unsafe { ctx_of(me as u64) };
-            pg::center_unit(&ctx, a as usize, b as usize) as i64
-        }
-        EE_AI_NEXT_HOST_RC_CENTER => {
-            // SAFETY: as above
-            let ctx = unsafe { ctx_of(me as u64) };
-            let mut tile = [0i32; 2];
-            pg::center_get_center_at(&ctx, a as usize, &mut tile);
-            unsafe {
-                *out64 = tile[0] as i64;
-                *out64.add(1) = tile[1] as i64;
-            }
-            0
-        }
-        EE_AI_NEXT_HOST_GOAL_UNIT => {
-            let g = a as u64;
-            if b == 1 {
-                crate::combat::goal_attack::attack_of(g).target as i64
-            } else {
-                let what = if b == 0 {
-                    crate::units::rust_goal::EE_UNITS_GOAL_GATHER_FIELDS
-                } else {
-                    crate::units::rust_goal::EE_UNITS_GOAL_BUILD_FIELDS
-                };
-                let mut io = crate::units::rust_goal::EeUnitsGoalIo::default();
-                // SAFETY: the live goal (GetGatherResource, GetBuildTarget)
-                unsafe {
-                    crate::units::goal_obj::ee_units_goal_call(
-                        what,
-                        g as usize as *const crate::units::goal_obj::EeUnitsGoalBase,
-                        0,
-                        0,
-                        &mut io,
-                    )
-                }
-            }
-        }
-        EE_AI_NEXT_HOST_DANGER_COUNT => {
-            // SAFETY: the player's record
-            unsafe { ctx_of(me as u64) }.record().lists().zones.len() as i64
-        }
-        EE_AI_NEXT_HOST_DANGER => {
-            // SAFETY: as above; the caller's record
-            unsafe {
-                let z = ctx_of(me as u64).record().lists().zones[a as usize];
-                *out64 = z.x as i64;
-                *out64.add(1) = z.y as i64;
-                *out64.add(2) = z.time as i64;
-            }
-            0
-        }
-        EE_AI_NEXT_HOST_DANGER_ADD => {
-            let z = EeCpDangerZone { x: a as i32, y: b as i32, time: c as _ };
-            // SAFETY: the player's record
-            unsafe { ctx_of(me as u64) }.record().lists_mut().zones.push(z);
-            0
-        }
-        EE_AI_NEXT_HOST_DANGER_ERASE => {
-            // SAFETY: as above
-            unsafe { ctx_of(me as u64) }.record().lists_mut().zones.remove(a as usize);
-            0
-        }
-        EE_AI_NEXT_HOST_ORDER => {
-            // the reflexes' orders (next_reflex.rs): attack a unit, or go to a tile
-            // SAFETY: the caller's record: out[0] the kind, [1] the target, [2], [3] the place, [4] the reference
-            let o = unsafe { [*out64, *out64.add(1), *out64.add(2), *out64.add(3), *out64.add(4)] };
-            let unit = a as u64;
-            if o[4] != 0 {
-                player_op(me, pg::EE_CP_CENTER_UNIT_REFERENCE, unit, &[]);
-            }
-            player_op(me, pl::EE_CP_PLAYER_CLEAR_GOALS, unit, &[]);
-            if o[0] == 0 {
-                cpp(EE_AI_NEXT_HOST_SET_ATTACK, me, a, o[1], 0, std::ptr::null_mut());
-            } else {
-                cpp(EE_AI_NEXT_HOST_SET_LOCATION, me, a, o[2], o[3], std::ptr::null_mut());
-            }
-            player_op(me, pl::EE_CP_PLAYER_START_ACTION, unit, &[ACTION_PREPARE_TO_MOVE]);
-            player_op(me, pl::EE_CP_PLAYER_ACTION_CHANGED, unit, &[]);
-            if o[4] != 0 {
-                player_op(me, pg::EE_CP_CENTER_UNIT_DEREFERENCE, unit, &[]);
-            }
-            0
-        }
-        EE_AI_NEXT_HOST_UNITS_OF_TYPE => {
-            let mut units = Vec::new();
-            crate::units::uu_ffi::player_units_of_type(a as i32, b as i32, &mut units);
-            for u in units {
-                // SAFETY: the caller's list
-                unsafe { ee_ai_next_push_handle(out, u) };
-            }
-            0
-        }
-        EE_AI_NEXT_HOST_DISTANCE2 => {
-            // SAFETY: the live units
-            let d = unsafe { crate::cp::place_world::ee_cp_distance_squared_to_unit(a as u64, b as u64) };
-            d.to_bits() as i64
-        }
-        EE_AI_NEXT_HOST_MICRO_PLAYER => {
-            // SAFETY: the world's players
-            let cp = unsafe { crate::cp::player_game::computer_at(a as u32) };
-            if cp == 0 {
-                return Some(0);
-            }
-            // SAFETY: the live computer player's records
-            let (active, o) =
-                unsafe { ((*crate::cp::fields::fields_of(cp)).mActive, *crate::cp::objects::objects_of(cp)) };
-            if o.mUnitsState.is_null() || o.mNextState.is_null() || !active {
-                return Some(0);
-            }
-            cp as i64
-        }
-        EE_AI_NEXT_HOST_FORMAT_F2 => {
-            let text = format!("{:.2}", f64::from_bits(a as u64));
-            // SAFETY: the caller's byte list
-            unsafe { ee_ai_next_append(out, text.as_ptr(), text.len()) };
-            0
-        }
-        _ => return None,
+pub(super) fn stderr_write(text: &str) {
+    use std::io::Write;
+    let mut e = std::io::stderr();
+    let _ = e.write_all(text.as_bytes());
+    let _ = e.flush();
+}
+
+pub(super) fn area_hull(player: u64, tile: [i32; 2]) -> Option<(i32, i32)> {
+    let area = cpp(EE_AI_NEXT_HOST_NEAREST_AREA, CpHandle::NULL, [player as i64, tile[0] as i64, tile[1] as i64]);
+    if area == 0 {
+        return None;
+    }
+    let p = crate::astar::hull::EeHullPoint { x: tile[0], y: tile[1] };
+    crate::astar::objects::with_area(area as u64, |a, _| {
+        let q = crate::astar::area_ops::closest_hull_point(a, p);
+        (q.x, q.y)
     })
 }
 
-/// `kActionPrepareToMove`
-const ACTION_PREPARE_TO_MOVE: i64 = 8000;
+pub(super) fn sim_hash() -> [i64; 5] {
+    let (mut units, mut count): (u32, u32) = (0, 0);
+    let mut u = cpp(EE_AI_NEXT_HOST_SIM_FIRST_UNIT, CpHandle::NULL, [0, 0, 0]);
+    while u != 0 {
+        units = units.wrapping_add(cpp(EE_AI_NEXT_HOST_SIM_CHECKSUM, CpHandle::NULL, [u, 0, 0]) as u32);
+        count = count.wrapping_add(1);
+        u = cpp(EE_AI_NEXT_HOST_SIM_NEXT_UNIT, CpHandle::NULL, [u, 0, 0]);
+    }
+    let tick = crate::ai::ai_world_read(|t| {
+        crate::world::WorldView::global(t).and_then(|w| w.physics()).map_or(0, |r| r.get().mCurrentTick as i64)
+    });
+    let seed = cpp(EE_AI_NEXT_HOST_SIM_SEED, CpHandle::NULL, [0, 0, 0]);
+    let inputs = cpp(EE_AI_NEXT_HOST_SIM_INPUTS, CpHandle::NULL, [0, 0, 0]);
+    [tick, count as i64, units as i64, seed, inputs]
+}
+
+pub(super) fn forests_len() -> usize {
+    cm_table(EeAStarCmTable::Forests).len()
+}
+
+pub(super) fn forest_id(index: usize) -> i32 {
+    let h = cm_table(EeAStarCmTable::Forests).get(index).copied().unwrap_or(0);
+    if h != 0 {
+        crate::astar::objects::with_forest(h, |f| f.id as i32).unwrap_or(-1)
+    } else {
+        -1
+    }
+}
+
+pub(super) fn forest_point(index: usize, tile: [i32; 2], hull: bool) -> (i32, i32) {
+    let h = cm_table(EeAStarCmTable::Forests).get(index).copied().unwrap_or(0);
+    if h == 0 {
+        return (0, 0);
+    }
+    crate::astar::objects::with_area(h, |a, tiles| {
+        if hull {
+            let q = crate::astar::area_ops::closest_hull_point(
+                a,
+                crate::astar::hull::EeHullPoint { x: tile[0], y: tile[1] },
+            );
+            (q.x, q.y)
+        } else {
+            let q = tiles.set.closest_point(crate::astar::continent_grid::EePoint { x: tile[0], y: tile[1] });
+            (q.x, q.y)
+        }
+    })
+    .unwrap_or((0, 0))
+}
+
+fn plat_open(path: &CStr, read: bool) -> Option<Vec<u8>> {
+    // SAFETY: `path` is a valid NUL-terminated path passed to `PlatFOpen`
+    unsafe {
+        let f = ee_base::plat_sys::file::imp::PlatFOpen(path.as_ptr(), c"rb".as_ptr()).cast::<libc::FILE>();
+        if f.is_null() {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        let mut ok = true;
+        if read {
+            let mut buffer = [0u8; 4096];
+            loop {
+                let n = libc::fread(buffer.as_mut_ptr().cast(), 1, buffer.len(), f);
+                if n == 0 {
+                    break;
+                }
+                bytes.extend_from_slice(&buffer[..n]);
+            }
+            ok = libc::ferror(f) == 0;
+        }
+        libc::fclose(f);
+        ok.then_some(bytes)
+    }
+}
+
+pub(super) fn read_file(path: &CStr) -> Option<Vec<u8>> {
+    plat_open(path, true)
+}
+
+pub(super) fn file_exists(path: &CStr) -> bool {
+    plat_open(path, false).is_some()
+}
+
+pub(super) fn town_tile_raw(me: CpHandle) -> Option<(i32, i32)> {
+    ctx_of(me.0).town_tile().map(|t| (t[0], t[1]))
+}
+
+pub(super) fn population(me: CpHandle, query: PopQuery) -> i64 {
+    let ctx = ctx_of(me.0);
+    match query {
+        PopQuery::TotalNoPending => player_op(me, pl::EE_CP_PLAYER_TOTAL_POPULATION, 0, &[1, 0]),
+        PopQuery::Limit => pl::ee_cp_pl_population_limit(me.0, 0) as i64,
+        PopQuery::TotalWithPending => player_op(me, pl::EE_CP_PLAYER_TOTAL_POPULATION, 0, &[1, 1]),
+        PopQuery::BaseLimit => player_op(me, pg::EE_CP_PLAYER_BASE_POP_LIMIT, 0, &[]),
+        PopQuery::Cap => ctx.record().mPopulationCap as i64,
+        PopQuery::DropOffDistance => ctx.record().mDropOffDistance as i64,
+    }
+}
+
+pub(super) fn rc_count(me: CpHandle) -> usize {
+    ctx_of(me.0).record().lists().centers.len()
+}
+
+pub(super) fn rc_info(me: CpHandle, k: usize) -> [i64; 3] {
+    pg::center_info(&ctx_of(me.0), k)
+}
+
+pub(super) fn rc_unit(me: CpHandle, k: usize, u: usize) -> u64 {
+    pg::center_unit(&ctx_of(me.0), k, u)
+}
+
+pub(super) fn rc_center(me: CpHandle, k: usize) -> [i32; 2] {
+    let mut tile = [0i32; 2];
+    pg::center_get_center_at(&ctx_of(me.0), k, &mut tile);
+    tile
+}
+
+pub(super) fn goal_unit(goal: u64, target: GoalTargetKind) -> u64 {
+    if matches!(target, GoalTargetKind::Attack) {
+        return crate::combat::goal_attack::attack_of(goal).target;
+    }
+    let what = match target {
+        GoalTargetKind::Gather => crate::units::rust_goal::EE_UNITS_GOAL_GATHER_FIELDS,
+        GoalTargetKind::Build => crate::units::rust_goal::EE_UNITS_GOAL_BUILD_FIELDS,
+        GoalTargetKind::Attack => unreachable!(),
+    };
+    let mut io = crate::units::rust_goal::EeUnitsGoalIo::default();
+    crate::units::goal_obj::ee_units_goal_call(what, std::ptr::with_exposed_provenance(goal as usize), 0, 0, &mut io)
+        as u64
+}
+
+pub(super) fn danger_count(me: CpHandle) -> usize {
+    ctx_of(me.0).record().lists().zones.len()
+}
+
+pub(super) fn danger_at(me: CpHandle, i: usize) -> EeCpDangerZone {
+    ctx_of(me.0).record().lists().zones[i]
+}
+
+pub(super) fn danger_add(me: CpHandle, zone: EeCpDangerZone) {
+    ctx_of(me.0).record().lists_mut().zones.push(zone);
+}
+
+pub(super) fn danger_erase(me: CpHandle, i: usize) {
+    ctx_of(me.0).record().lists_mut().zones.remove(i);
+}
+
+fn order_common(unit: u64, reference: bool, set_goal: impl FnOnce()) {
+    let me = CpHandle::NULL;
+    if reference {
+        player_op(me, pg::EE_CP_CENTER_UNIT_REFERENCE, unit, &[]);
+    }
+    player_op(me, pl::EE_CP_PLAYER_CLEAR_GOALS, unit, &[]);
+    set_goal();
+    player_op(me, pl::EE_CP_PLAYER_START_ACTION, unit, &[ACTION_PREPARE_TO_MOVE]);
+    player_op(me, pl::EE_CP_PLAYER_ACTION_CHANGED, unit, &[]);
+    if reference {
+        player_op(me, pg::EE_CP_CENTER_UNIT_DEREFERENCE, unit, &[]);
+    }
+}
+
+pub(super) fn order_attack(unit: u64, target: u64, reference: bool) {
+    order_common(unit, reference, || {
+        cpp(EE_AI_NEXT_HOST_SET_ATTACK, CpHandle::NULL, [unit as i64, target as i64, 0]);
+    });
+}
+
+pub(super) fn order_move(unit: u64, tile: [i32; 2]) {
+    order_common(unit, true, || {
+        cpp(EE_AI_NEXT_HOST_SET_LOCATION, CpHandle::NULL, [unit as i64, tile[0] as i64, tile[1] as i64]);
+    });
+}
+
+pub(super) fn micro_player(slot: u8) -> CpHandle {
+    let cp = crate::ai::ai_world(|w| {
+        let pid = crate::ids::PlayerId::new(slot)?;
+        let p = w.player(pid)?;
+        let cp = p.computer()?;
+        if cp.objects.mUnitsState.is_null() || cp.objects.mNextState.is_null() || !cp.fields.mActive {
+            return None;
+        }
+        Some(CpHandle(std::ptr::from_ref(p) as usize as u64))
+    });
+    cp.unwrap_or(CpHandle::NULL)
+}
 
 fn cm_table(t: crate::astar::cm::EeAStarCmTable) -> &'static [u64] {
     crate::astar::world_view::cm().map_or(&[], |r| &r.tables().tables[t as usize][..])
 }
 
 /// EE-SIM's AREAS line: the continent manager's areas (serial/kind), its serial counter and its lists' sizes.
-fn areas_line() -> Vec<u8> {
+pub(super) fn areas_line() -> Vec<u8> {
     let Some(r) = crate::astar::world_view::cm() else { return b"\n".to_vec() };
     let n = |t| cm_table(t).len();
     let areas = &r.tables().areas;
@@ -372,48 +301,13 @@ fn areas_line() -> Vec<u8> {
         areas.len(),
     );
     for a in areas.iter() {
-        // SAFETY: the serial table's live areas
-        let kind = if a.area != 0 { unsafe { crate::astar::cm_io::area(a.area) }.area_type as i64 } else { -1 };
+        let kind = if a.area != 0 {
+            crate::astar::objects::with_area(a.area, |r, _| r.area_type as i64).unwrap_or(-1)
+        } else {
+            -1
+        };
         l.push_str(&format!(" {}/{}", a.serial as u32, kind));
     }
     l.push('\n');
     l.into_bytes()
-}
-
-/// cbindgen:ignore
-mod sys {
-    pub(crate) use ee_base::plat_sys::file::imp::PlatFOpen;
-    use std::ffi::c_void;
-    extern "C" {
-        pub(super) fn fread(buffer: *mut c_void, size: usize, count: usize, stream: *mut c_void) -> usize;
-        pub(super) fn ferror(stream: *mut c_void) -> i32;
-        pub(super) fn fclose(stream: *mut c_void) -> i32;
-    }
-}
-
-/// The whole file in binary mode (None: it does not open or a read fails; the bytes read before a failure are
-/// dropped with it).
-///
-/// # Safety
-/// `path` is a C string.
-unsafe fn read_file(path: *const std::ffi::c_char) -> Option<Vec<u8>> {
-    // SAFETY: the caller's path; the mode
-    let f: *mut c_void = unsafe { sys::PlatFOpen(path, c"rb".as_ptr()) }.cast();
-    if f.is_null() {
-        return None;
-    }
-    let mut out = Vec::new();
-    let mut buffer = [0u8; 4096];
-    loop {
-        // SAFETY: the open stream, the buffer's room
-        let n = unsafe { sys::fread(buffer.as_mut_ptr().cast(), 1, buffer.len(), f) };
-        if n == 0 {
-            break;
-        }
-        out.extend_from_slice(&buffer[..n]);
-    }
-    // SAFETY: the open stream, closed once
-    let ok = unsafe { sys::ferror(f) } == 0;
-    unsafe { sys::fclose(f) };
-    ok.then_some(out)
 }

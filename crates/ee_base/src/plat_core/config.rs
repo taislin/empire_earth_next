@@ -408,19 +408,9 @@ fn getenv(name: &str) -> Option<Vec<u8>> {
 
 /// The data root's config.yaml, as a native path.
 fn primary_path() -> Vec<u8> {
-    const SIZE: usize = 1024;
-    let (mut root, mut native) = ([0u8; SIZE], [0u8; SIZE]);
-    // SAFETY: both buffers hold SIZE bytes.
-    let got = unsafe {
-        crate::plat_core::path::PlatPathGetDataRoot(root.as_mut_ptr().cast(), SIZE as u32) != 0
-            && crate::plat_core::path::PlatPathToNative(root.as_ptr().cast(), native.as_mut_ptr().cast(), SIZE as u32)
-                != 0
-    };
-    if !got {
+    let Some(mut path) = crate::plat_core::path::data_root_native() else {
         return b"config.yaml".to_vec();
-    }
-    let length = native.iter().position(|&c| c == 0).unwrap_or(SIZE);
-    let mut path = native[..length].to_vec();
+    };
     if !path.is_empty() && path.last() != Some(&b'/') && path.last() != Some(&b'\\') {
         path.push(SEPARATOR);
     }
@@ -589,12 +579,12 @@ fn with_store<T>(work: impl FnOnce(&mut Store) -> T) -> T {
 }
 
 /// Copies a value into the caller's buffer: 0 when it does not fit, 1 otherwise.
-unsafe fn copy_value(value: &[u8], out: *mut c_char, size: u32) -> c_int {
-    if value.len() + 1 > size as usize {
+fn copy_value(value: &[u8], out: &mut [u8]) -> c_int {
+    if value.len() + 1 > out.len() {
         return 0;
     }
-    std::ptr::copy_nonoverlapping(value.as_ptr(), out.cast::<u8>(), value.len());
-    *out.add(value.len()) = 0;
+    out[..value.len()].copy_from_slice(value);
+    out[value.len()] = 0;
     1
 }
 
@@ -608,7 +598,10 @@ pub unsafe fn PlatConfigGetString(block: *const c_char, key: *const c_char, out:
         return 0;
     }
     match with_store(|store| store.get(bytes(block), bytes(key))) {
-        Some(value) => copy_value(&value, out, size),
+        Some(value) => {
+            let buf = std::slice::from_raw_parts_mut(out.cast::<u8>(), size as usize);
+            copy_value(&value, buf)
+        }
         None => 0,
     }
 }

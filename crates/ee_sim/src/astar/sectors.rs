@@ -8,7 +8,6 @@
 //! and rounded as `lrintf` does.
 
 /// The sector and region sizes of a map (`CreatePathSectors`: `theSectorSize`, `gEEAIRegionSize`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeSectorSizes {
     pub sector_size: i32,
@@ -16,7 +15,6 @@ pub struct EeSectorSizes {
 }
 
 /// A sector's tile rectangle and its grid position (`EEAIPathSector::mBounds`, `mCenter`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeSectorRect {
     pub top: i32,

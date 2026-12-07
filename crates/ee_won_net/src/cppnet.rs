@@ -185,7 +185,7 @@ pub fn servconn_set_auth(conn: *mut c_void, context: *mut c_void, auth_type: i32
     let c = cppcore::object_of(conn, EeWonCoreObject::ServerConn) as *const crate::servconn::EeWonServerConn;
     if !c.is_null() {
         // SAFETY: the connection's live Rust object
-        unsafe { crate::servconn::ee_won_servconn_set_auth(c, context, auth_type) };
+        unsafe { (*c).set_auth(context, auth_type) };
     }
 }
 /// `((ServerConnection*)conn)->ConnectAsync(*address, timeout)` (`address` the C++ `IPAddr*`).
@@ -194,7 +194,7 @@ pub fn servconn_connect_async(conn: *mut c_void, address: *const c_void, timeout
     let c = cppcore::object_of(conn, EeWonCoreObject::ServerConn) as *const crate::servconn::EeWonServerConn;
     if !c.is_null() {
         // SAFETY: the connection's live Rust object
-        unsafe { crate::servconn::ee_won_servconn_connect_async(c, address, timeout) };
+        unsafe { (*c).connect_async(address, timeout) };
     }
 }
 /// A `SmartRoutingConnection*`'s model and its lock (`mModel`, `GetDataLock()`; none for another object).
@@ -423,7 +423,7 @@ pub fn servconn_set_connect_completion(conn: *mut c_void, completion: *mut c_voi
     let c = cppcore::object_of(conn, EeWonCoreObject::ServerConn) as *const crate::servconn::EeWonServerConn;
     if !c.is_null() {
         // SAFETY: the connection's live Rust object
-        unsafe { crate::servconn::ee_won_servconn_set_connect_completion(c, completion) };
+        unsafe { (*c).set_connect_completion(completion) };
     }
 }
 /// A `RoutingOp*`'s Rust object (its `mRust`; null for none or another op).
@@ -442,7 +442,7 @@ pub fn socket_dest_addr(socket: *mut c_void) -> EeWonIpAddr {
 }
 /// `socket->Fn2B0D90(port, false)`: bound to the local host; the status.
 pub fn socket_bind_local(socket: *mut c_void, port: u16) -> i32 {
-    cppcore::bind_local(socket, port) as i32
+    cppcore::bind_local(socket, port)
 }
 /// `((RoutingConnection*)conn)->SetOpCompletion(type, completion)`.
 pub fn routeconn_set_completion(conn: *mut c_void, ty: i32, completion: *mut c_void) {

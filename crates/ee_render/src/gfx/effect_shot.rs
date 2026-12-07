@@ -24,7 +24,6 @@ pub const EE_GFX_EFFECT_KIND_PULSE_CANNON_BALL: i32 = 0x43;
 const OK: i32 = 0;
 
 /// A shot's state.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxEffectShot {
     /// `mPath`: from the weapon point to the end (saved)

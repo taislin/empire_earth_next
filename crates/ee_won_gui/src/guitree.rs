@@ -32,17 +32,17 @@ pub trait TreeNodes {
 
 /// `IsLastChild`'s test (and `GetNextNonChild`'s): the index, as the `size_t` it is compared as, at or past the
 /// last of `count` (so a negative index is past it, and with no children everything but -1 is before it).
-pub fn is_last(index: i32, count: usize) -> bool {
+pub(crate) fn is_last(index: i32, count: usize) -> bool {
     (index as isize as usize) >= count.wrapping_sub(1)
 }
 
 /// `GetChild`'s range test.
-pub fn child_in_range(pos: i32, count: usize) -> bool {
+pub(crate) fn child_in_range(pos: i32, count: usize) -> bool {
     !(pos < 0 || pos as usize >= count)
 }
 
 /// `GetNextNonChild`: the next sibling, else the parent's next, else none (at the root).
-pub fn next_non_child<T: TreeNodes>(t: &T, n: T::Node) -> Option<T::Node> {
+pub(crate) fn next_non_child<T: TreeNodes>(t: &T, n: T::Node) -> Option<T::Node> {
     let mut n = n;
     loop {
         let p = t.parent(n)?;
@@ -57,7 +57,7 @@ pub fn next_non_child<T: TreeNodes>(t: &T, n: T::Node) -> Option<T::Node> {
 
 /// `InsertChildren`: each child's row at `pos`, last child first; an open child's children at `pos + 1` right
 /// after its own row.
-pub fn insert_children<T: TreeNodes>(t: &T, n: T::Node, pos: i32, insert: &mut impl FnMut(T::Node, i32)) {
+pub(crate) fn insert_children<T: TreeNodes>(t: &T, n: T::Node, pos: i32, insert: &mut impl FnMut(T::Node, i32)) {
     let mut i = (t.count(n) as i32).wrapping_sub(1);
     while i >= 0 {
         let c = t.child(n, i as usize);
@@ -79,7 +79,7 @@ pub fn close_all<T: TreeNodes>(t: &T, n: T::Node, close: &mut impl FnMut(T::Node
 
 /// `SetOpen`'s work: 0 nothing (already so), 1 only the flag (no children: no rows and no event), 2 close (the
 /// children's rows deleted), 3 open (their rows inserted, then the scroll).
-pub fn set_open_action(open: bool, want: bool, no_children: bool) -> u8 {
+pub(crate) fn set_open_action(open: bool, want: bool, no_children: bool) -> u8 {
     if open == want {
         0
     } else if no_children {
@@ -93,7 +93,7 @@ pub fn set_open_action(open: bool, want: bool, no_children: bool) -> u8 {
 
 /// `SetOpen`'s scroll after an open: when the next item's top (the total height when none) is below the view, the
 /// offset that shows it, no further than the opened item's top.
-pub fn open_scroll(
+pub(crate) fn open_scroll(
     total_height: i32,
     sibling_top: Option<i32>,
     vert_offset: i32,
@@ -111,7 +111,7 @@ pub fn open_scroll(
 
 /// `InsertChild`'s row for the new child: 0 none (the parent is closed), 1 before the row after the parent's
 /// subtree (it went last), 2 before the next child's row.
-pub fn insert_row(parent_open: bool, on_end: bool) -> u8 {
+pub(crate) fn insert_row(parent_open: bool, on_end: bool) -> u8 {
     if !parent_open {
         0
     } else if on_end {
@@ -122,7 +122,7 @@ pub fn insert_row(parent_open: bool, on_end: bool) -> u8 {
 }
 
 /// `RemoveChild`'s steps: 1 close the child, 2 remove its rows (the parent is open), 4 repaint (no child left).
-pub fn remove_plan(child_open: bool, parent_open: bool, count_before: usize) -> u8 {
+pub(crate) fn remove_plan(child_open: bool, parent_open: bool, count_before: usize) -> u8 {
     let mut s = 0;
     if child_open {
         s |= 1;
@@ -138,7 +138,7 @@ pub fn remove_plan(child_open: bool, parent_open: bool, count_before: usize) -> 
 
 /// `TreeArea::Sort`: 0 nothing (an unsorted tree), 1 the root (every row again), 2 an item's children without
 /// rows to touch, 3 an open, shown item (closed, sorted, opened).
-pub fn sort_plan(sort_none: bool, is_root: bool, open: bool, row: i32) -> u8 {
+pub(crate) fn sort_plan(sort_none: bool, is_root: bool, open: bool, row: i32) -> u8 {
     if sort_none {
         0
     } else if is_root {
@@ -154,7 +154,7 @@ pub fn sort_plan(sort_none: bool, is_root: bool, open: bool, row: i32) -> u8 {
 /// gets the enter (none was remembered and the mouse is on it; never in the same call as an exit). `contains`
 /// is asked about the remembered item (0) only when it is the new one, about the new item (1) only when none was
 /// remembered.
-pub fn mouse_item(has_col: bool, same: bool, has_new: bool, contains: &mut impl FnMut(i32) -> bool) -> u8 {
+pub(crate) fn mouse_item(has_col: bool, same: bool, has_new: bool, contains: &mut impl FnMut(i32) -> bool) -> u8 {
     let mut r = 0;
     if has_col && (!same || !contains(0)) {
         r |= 1;
@@ -166,12 +166,12 @@ pub fn mouse_item(has_col: bool, same: bool, has_new: bool, contains: &mut impl 
 }
 
 /// `CanSelect`: selectable and right of the indent.
-pub fn can_select(selectable: bool, x: i32, indent: i32) -> bool {
+pub(crate) fn can_select(selectable: bool, x: i32, indent: i32) -> bool {
     selectable && x >= indent
 }
 
 /// `ContainsPoint`'s x in the wrapped item, none left of the indent.
-pub fn local_x(x: i32, indent: i32) -> Option<i32> {
+pub(crate) fn local_x(x: i32, indent: i32) -> Option<i32> {
     if x < indent {
         None
     } else {
@@ -180,17 +180,17 @@ pub fn local_x(x: i32, indent: i32) -> Option<i32> {
 }
 
 /// `CalcDimensions`' width: the indent and the wrapped item's.
-pub fn row_width(indent: i32, item_width: i32) -> i32 {
+pub(crate) fn row_width(indent: i32, item_width: i32) -> i32 {
     indent.wrapping_add(item_width)
 }
 
 /// `TreeArea::HandleComponentEvent`: a press of a row's expand button toggles its row.
-pub fn is_expand_press(event_type: i32, control_id: i32) -> bool {
+pub(crate) fn is_expand_press(event_type: i32, control_id: i32) -> bool {
     event_type == EVENT_BUTTON_PRESSED && control_id == EXPAND_BUTTON_ID
 }
 
 /// `SetTreeFlags`.
-pub fn tree_flags(flags: i32, which: i32, on: bool) -> i32 {
+pub(crate) fn tree_flags(flags: i32, which: i32, on: bool) -> i32 {
     if on {
         flags | which
     } else {

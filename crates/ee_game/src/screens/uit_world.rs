@@ -22,7 +22,7 @@ fn selected_group() -> *mut EeUnitsGroup {
 }
 pub(crate) fn selected_count() -> u32 {
     // SAFETY: the local player's live selected group
-    unsafe { ee_sim::units::group_host::ee_units_group_len(selected_group()) as u32 }
+    ee_sim::units::group_host::ee_units_group_len(selected_group()) as u32
 }
 pub(crate) fn mf_selected_count() -> i64 {
     selected_count() as i64
@@ -30,7 +30,7 @@ pub(crate) fn mf_selected_count() -> i64 {
 /// The selected group's unit `i` (its `EEComplexUnit*`).
 pub(crate) fn sbt_unit(i: i64) -> usize {
     // SAFETY: as selected_count
-    unsafe { ee_sim::units::group_host::ee_units_group_unit(selected_group(), i as i32) as usize }
+    ee_sim::units::group_host::ee_units_group_unit(selected_group(), i as i32) as usize
 }
 pub(crate) fn selected_first_unit() -> usize {
     sbt_unit(0)
@@ -45,7 +45,7 @@ pub(crate) fn uh_player_skipped(player: i32) -> bool {
 }
 pub(crate) fn player_refresh_town_groups(player: u32) {
     // SAFETY: the world's live player
-    unsafe {
+    {
         ee_sim::units::player_kind::ee_units_player_refresh_town_groups(
             records::g_player(player as usize) as *mut c_void
         )
@@ -71,10 +71,10 @@ pub(crate) fn ug_can_buy_civ() -> bool {
 /// `ee_units_group_len((EEGroup*)group)` (an `EEGroup`'s only base is its record).
 pub(crate) fn group_count(group: usize) -> u32 {
     // SAFETY: a live group
-    unsafe { ee_sim::units::group_host::ee_units_group_len(group as *mut EeUnitsGroup) as u32 }
+    ee_sim::units::group_host::ee_units_group_len(group as *mut EeUnitsGroup) as u32
 }
 /// The group's first unit (its `EEComplexUnit*`).
 pub(crate) fn group_first_unit(group: usize) -> usize {
     // SAFETY: a live group
-    unsafe { ee_sim::units::group_host::ee_units_group_unit(group as *mut EeUnitsGroup, 0) as usize }
+    ee_sim::units::group_host::ee_units_group_unit(group as *mut EeUnitsGroup, 0) as usize
 }

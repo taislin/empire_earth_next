@@ -51,7 +51,7 @@ pub fn parts(window: isize) -> Option<Parts> {
 }
 
 /// The game window `window`'s parts (`plat` None: freed).
-pub fn ee_won_win_bind(
+pub(crate) fn ee_won_win_bind(
     window: *mut c_void,
     win: WinRef,
     plat: Option<PlatWinRef>,
@@ -711,7 +711,7 @@ static IMAGE_HOST: std::sync::RwLock<Option<crate::imgobj::EeWonImageHostFn>> = 
 ///
 /// # Safety
 /// The parts are the manager's live objects until it binds them again.
-pub unsafe fn ee_won_wm_bind(
+pub(crate) unsafe fn ee_won_wm_bind(
     manager: *mut c_void,
     wm: Option<WmRef>,
     plat: Option<PlatWmRef>,
@@ -737,7 +737,7 @@ static BLANK_IMAGE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIs
 
 /// `Window::SetSkipDecodeImages(skip)`: image decoding off or on for every window (WindowManager.cpp until R6 WON
 /// round 52).
-pub fn ee_won_win_set_skip_decode(skip: bool) {
+pub(crate) fn ee_won_win_set_skip_decode(skip: bool) {
     SKIP_DECODE.store(skip, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -783,7 +783,7 @@ pub unsafe fn ee_won_win_decode_image(window: *mut c_void, path: *const c_char) 
 ///
 /// # Safety
 /// `path` is a C string.
-pub unsafe fn ee_won_win_decode_raw(path: *const c_char) -> *mut c_void {
+pub(crate) unsafe fn ee_won_win_decode_raw(path: *const c_char) -> *mut c_void {
     if SKIP_DECODE.load(std::sync::atomic::Ordering::Relaxed) {
         let Some(host) = image_host() else { return std::ptr::null_mut() };
         let h = crate::imgobj::ee_won_image_handle(crate::imgobj::ee_won_image_new_raw8(host, 10, 10));
@@ -2259,7 +2259,7 @@ static SEL_TEXT: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 ///
 /// # Safety
 /// `at` points at the offsets.
-pub unsafe fn ee_won_text_seg_register(at: *const EeWonSegAt) {
+pub(crate) unsafe fn ee_won_text_seg_register(at: *const EeWonSegAt) {
     if let Ok(mut s) = SEG_AT.lock() {
         // SAFETY: the contract
         *s = Some(unsafe { *at });

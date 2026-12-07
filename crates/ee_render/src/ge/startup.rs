@@ -45,30 +45,26 @@ mod direct {
     }
 
     pub fn fonts_missing() {
-        // SAFETY: static strings
-        unsafe {
-            ee_base::error::ee_error_verify(
-                c"Graphics Engine.cpp".as_ptr(),
-                0,
-                c"PlatFontRegisterBuiltIn() (the fonts built into the program: PlatFontData.c)".as_ptr(),
-            )
-        }
+        ee_base::error::verify(
+            "Graphics Engine.cpp",
+            0,
+            "PlatFontRegisterBuiltIn() (the fonts built into the program: PlatFontData.c)",
+        );
     }
 
     pub fn tnl_rasterizer() -> *mut c_void {
         static TNL: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
         *TNL.get_or_init(|| {
+            let mut name = ee_base::ustring::EeUStringObj::from_str_bytes("Direct3D Hardware TnL");
+            let p = Box::into_raw(Box::new(CppRasterizer { rust: core::ptr::null_mut(), dx7: core::ptr::null_mut() }));
             // SAFETY: UString is one pointer to EeUString; ee_ge_game_rast_new copies the name via str_new_copy.
             unsafe {
-                let name = ee_base::ustring::ee_ustring_new_text(c"Direct3D Hardware TnL".as_ptr());
-                let p =
-                    Box::into_raw(Box::new(CppRasterizer { rust: core::ptr::null_mut(), dx7: core::ptr::null_mut() }));
-                let rust = crate::ge::game_hosts::ee_ge_game_rast_new(p.cast(), core::ptr::addr_of!(name).cast());
+                let rust = crate::ge::game_hosts::ee_ge_game_rast_new(p.cast(), core::ptr::from_ref(&name).cast());
                 (*p).rust = rust;
                 (*p).dx7 = crate::ge::game_hosts::ee_ge_game_dx7r_new(p.cast(), rust, true);
-                ee_base::ustring::ee_ustring_delete(name);
-                p as usize
+                name.free();
             }
+            p as usize
         }) as *mut c_void
     }
 

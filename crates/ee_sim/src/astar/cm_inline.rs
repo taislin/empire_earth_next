@@ -81,7 +81,7 @@ impl EeAStarCmRecord {
 pub fn can_get_to_unit(unit: u64, target: u64) -> bool {
     let (x, y) = unit_tile(target);
     // SAFETY: live unit handle
-    unsafe { crate::astar::cm_unit::ee_astar_cm_can_get_to(unit, x, y) }
+    crate::astar::cm_unit::can_get_to_unit_safe(unit, (x, y))
 }
 
 /// `EEAIContinentManager::Clear(map)` of the registered manager: with the world's influence region size (0 without
@@ -90,7 +90,7 @@ pub fn can_get_to_unit(unit: u64, target: u64) -> bool {
 /// # Safety
 /// As [`cm_passes::clear`](crate::astar::cm_passes::clear).
 #[cfg(not(test))]
-pub unsafe fn clear_world(map: u64) {
+pub fn clear_world(map: u64) {
     crate::astar::cm_passes::clear(map, crate::astar::modifier_obj::influence_region_size() as i32);
 }
 
@@ -101,14 +101,13 @@ pub unsafe fn clear_world(map: u64) {
 /// # Safety
 /// As [`cm_passes::build_regions`](crate::astar::cm_passes::build_regions); `map` is the live `EEMap*`.
 #[cfg(not(test))]
-pub unsafe fn build_regions_world(map: u64) {
+pub fn build_regions_world(map: u64) {
     let small = {
-        // SAFETY: a read of the world and the caller's map
-        let t = unsafe { crate::world::WorldRead::begin() };
-        let side: i32 =
-            unsafe { crate::world::MapView::of(&t, map) }.map_or(0, |m| crate::world_field!(m.rts(), mL195610));
-        crate::world::WorldView::global(&t)
-            .is_some_and(|w| side < 0x4b && w.num_players() < 5 && w.population_limit() < 1000)
+        let t = crate::astar::world_view::token();
+        crate::world::WorldView::global(&t).is_some_and(|w| {
+            let side: i32 = if map != 0 { w.map().map_or(0, |m| m.as_map().rts.mL195610) } else { 0 };
+            side < 0x4b && w.num_players() < 5 && w.population_limit() < 1000
+        })
     };
     let (inputs, ids) = crate::scenario::entry::region_inputs();
     crate::astar::cm_passes::build_regions(

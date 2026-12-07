@@ -36,7 +36,6 @@ const PINK: EeGfxColor = EeGfxColor { red: 1.0, green: 0.5, blue: 1.0 };
 const WHITE: EeGfxColor = EeGfxColor { red: 1.0, green: 1.0, blue: 1.0 };
 
 /// The command confirmation's state.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxEffectConfirm {
     /// `mColor`
@@ -78,7 +77,6 @@ pub enum EeGfxConfirmGoal {
 
 /// Where the unit stands for the confirmation: its position; a tree's id, class tile size and tile; else whether it
 /// has no hit points, a complex unit and a model (`dead_top`) and then the model's top point and the scale.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxConfirmUnit {
     pub position: Ge3DPoint,

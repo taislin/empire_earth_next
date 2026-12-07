@@ -140,39 +140,6 @@ pub fn set_player_attribute<H: Host>(h: &mut H, player: i32, attribute: u32, mod
     }
 }
 
-/// The writes of a plan made on the player's records in place (`Player(player)`: `gWorld.mPlayers[player]`): the
-/// resource caps, share bonus, scenario variables, tributes and mining limit. False for the C++'s writes; an empty
-/// slot writes nothing (the plan writes a player it found).
-pub fn write_in_place(op: u32, player: i32, b: i64, c: i64) -> bool {
-    use crate::world::player_fields::{fields_of, saved_of};
-    if !matches!(
-        op,
-        EE_SCENARIO_WRITE_RESOURCE
-            | EE_SCENARIO_WRITE_SHARE_BONUS
-            | EE_SCENARIO_WRITE_VARIABLE
-            | EE_SCENARIO_WRITE_TRIBUTE
-            | EE_SCENARIO_WRITE_MINING_LIMIT
-    ) {
-        return false;
-    }
-    let p = crate::tech::tree_objects::world_player(player as i32 as i64) as u64;
-    if p == 0 {
-        return true;
-    }
-    let (saved, fields) = (saved_of(p), fields_of(p));
-    // SAFETY: the world's live player, on the simulation thread inside the effect's call
-    unsafe {
-        match op {
-            EE_SCENARIO_WRITE_RESOURCE => (*saved).mResourceCaps[b as usize] = c as i32,
-            EE_SCENARIO_WRITE_SHARE_BONUS => (*fields).mShareBonus = b as i32,
-            EE_SCENARIO_WRITE_VARIABLE => (*saved).mScenarioVariables[b as usize] = c as u32,
-            EE_SCENARIO_WRITE_TRIBUTE => (*saved).mTributes[b as usize] = c as u32,
-            _ => (*fields).mMiningLimit = b as i32,
-        }
-    }
-    true
-}
-
 #[cfg(test)]
 #[allow(clippy::field_reassign_with_default)]
 mod tests {

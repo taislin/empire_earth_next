@@ -561,7 +561,7 @@ fn act(line: &str) {
         }
         "Lock" => {
             emit(line.to_string());
-            let (mut m, mut bpr) = (0usize, 0 as u32);
+            let (mut m, mut bpr) = (0usize, 0_u32);
             // SAFETY: a live texture
             let r = unsafe { EeGeTexture::lock(tex(t), &mut m, &mut bpr) };
             let surface = get(t, EeGeTexVal::Surface) as usize;

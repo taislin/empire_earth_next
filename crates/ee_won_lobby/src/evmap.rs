@@ -102,7 +102,8 @@ pub fn popup_event_of(t: i32) -> Pv {
 }
 
 /// The map `map` (0 the controls', 1 the dialogs', 2 the popups') of the type `t`, as its enum's number (the drivers').
-pub fn ee_won_lobby_event_of(map: i32, t: i32) -> u32 {
+#[cfg(test)]
+pub(crate) fn ee_won_lobby_event_of(map: i32, t: i32) -> u32 {
     match map {
         0 => ctl_event_of(t) as u32,
         1 => dlg_event_of(t) as u32,

@@ -86,14 +86,39 @@ const _: () = assert!(std::mem::size_of::<EeAreaEffectData>() == 188);
 
 impl Default for EeAreaEffectData {
     fn default() -> Self {
-        // SAFETY: plain numbers, flags and bytes: all zero is the record `EEAEManager::Load` zeroes first
-        unsafe { std::mem::zeroed() }
+        Self {
+            mName: [0; 104],
+            mID: 0,
+            mKind: 0,
+            mShape: 0,
+            mGraphicEffect: 0,
+            mUnitSet: 0,
+            mMode: 0,
+            mGraphicEffect18: 0,
+            mMedia: 0,
+            mMaxLevel: 0,
+            mLevel: 0,
+            mUnusedValue1: 0,
+            mUnusedValue2: 0,
+            mUnusedValue3: 0,
+            mRadius: 0.0,
+            mRed: 0.0,
+            mGreen: 0.0,
+            mBlue: 0.0,
+            mAlpha: 0.0,
+            mUnusedFloat: 0.0,
+            mUnusedFlag1: false,
+            mUnusedFlag2: false,
+            mUnusedFlag3: false,
+            mUnusedFlag4: false,
+            mUnusedFlag5: false,
+            mPad: [0; 3],
+        }
     }
 }
 
 /// A template's numbers (`EEAreaEffectTemplate`'s members under their C++ names; its graphic effects and media are
 /// C++ members). The color (the original's `GEColor mColor`) is `mColorRed`, `mColorGreen`, `mColorBlue`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeAreaEffectTemplateFields {
     /// The kind (`EE_AREA_EFFECT_*`): which effect `CreateAreaEffect` makes.
@@ -131,7 +156,6 @@ pub struct EeAreaEffectTemplateFields {
 }
 
 /// An area effect's members (`EEAreaEffect` and its kinds' members, by their C++ names).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeAreaEffectFields {
     /// The template's kind when the effect was made: the original's class.
@@ -185,7 +209,6 @@ pub struct EeCxxMedia {
 
 /// The reference count of an area effect or a template, their first base (player/tech round 8: both are
 /// Rust-owned objects, made and freed by ee_game's area_effect_store.rs; no vtable).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAreaEffectCount {
     pub mReferenceCount: u32,
@@ -194,7 +217,6 @@ pub struct EeAreaEffectCount {
 /// A list of referenced area effects (a unit's own and affecting lists, the manager's active list; the original's
 /// `UReferenceContainer<EEAreaEffect*>`): a Rust `Vec`'s parts, owned by ee_game's area_effect_store.rs. C++ reads
 /// `mItems[i]` and `mCount`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EeAreaEffectList {
     pub mItems: *mut *mut EeCxxAreaEffect,
@@ -204,7 +226,6 @@ pub struct EeAreaEffectList {
 
 /// The manager's templates by index (referenced; an empty slot is null): a Rust `Vec`'s parts, as
 /// [`EeAreaEffectList`].
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EeAreaEffectTemplateList {
     pub mItems: *mut *mut EeCxxAreaEffectTemplate,
@@ -248,14 +269,11 @@ macro_rules! pointer_array {
                 };
                 *self = Self::default();
                 let r = f(&mut v);
-                let mut v = core::mem::ManuallyDrop::new(v);
                 if v.capacity() != 0 {
+                    let mut v = core::mem::ManuallyDrop::new(v);
                     self.mItems = v.as_mut_ptr();
                     self.mCount = v.len();
                     self.mCapacity = v.capacity();
-                } else {
-                    // SAFETY: an empty Vec owns nothing
-                    unsafe { core::mem::ManuallyDrop::drop(&mut v) };
                 }
                 r
             }
@@ -268,14 +286,12 @@ macro_rules! pointer_array {
 
         // SAFETY: the C++ objects' lists, used on the thread that owns them (as the C++ vectors were)
         unsafe impl Send for $t {}
-        unsafe impl Sync for $t {}
     };
 }
 pointer_array!(EeAreaEffectList, EeCxxAreaEffect);
 pointer_array!(EeAreaEffectTemplateList, EeCxxAreaEffectTemplate);
 
 /// A template's graphic effects (referenced) and sound media (`EEMedia::Get`; not referenced): were C++ members.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EeAreaEffectTemplateLinks {
     /// +0x14 (`EEComplexUnit::GetEffect` hands it out, `ShowOn` plays it on a unit)
@@ -297,7 +313,6 @@ impl Default for EeAreaEffectTemplateLinks {
 }
 
 /// `EEAEManager`'s members (the game's `gAEManager`): the templates by index and the active effects.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAreaEffectManagerFields {
     pub mTemplates: EeAreaEffectTemplateList,
@@ -306,7 +321,6 @@ pub struct EeAreaEffectManagerFields {
 
 /// The host calls. "Target" is the unit the slot was given (the covered, ticked, cloaked unit), "owner" the
 /// effect's own unit.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeAreaEffectOp {
     /// Whether the target's unit type is in unit set `a` (`gUnitSetManager.Contains`).
@@ -352,7 +366,6 @@ pub enum EeAreaEffectOp {
 }
 
 /// One host call.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeAreaEffectCall {
     pub op: EeAreaEffectOp,
@@ -376,7 +389,6 @@ impl EeAreaEffectCall {
 }
 
 /// The host's answer.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeAreaEffectReply {
     pub ok: bool,
@@ -829,12 +841,8 @@ pub fn checksum(e: &EeAreaEffectFields, location: Ge2DPoint, unit_id: i32) -> i3
 }
 
 /// [`mark_dirty`].
-///
-/// # Safety
-/// `e` must be valid.
-pub unsafe fn ee_area_effect_mark_dirty(e: *mut EeAreaEffectFields) {
-    // SAFETY: the caller's contract
-    mark_dirty(unsafe { &mut *e });
+pub fn ee_area_effect_mark_dirty(e: &mut EeAreaEffectFields) {
+    mark_dirty(e);
 }
 
 #[cfg(test)]

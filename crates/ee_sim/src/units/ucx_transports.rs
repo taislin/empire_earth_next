@@ -328,7 +328,7 @@ pub(crate) mod game {
     use crate::units::uc_produce::FindPlacement;
     use std::os::raw::c_void;
 
-    use crate::units::uc_body::game::ee_units_uc_host;
+    use crate::units::uc_body::game::uc_host;
 
     /// The transports' host (`ee_units_uc_host`, EEUnitClass.cpp's since units round 14; the plain statements are the views').
     struct GameX;
@@ -345,30 +345,13 @@ pub(crate) mod game {
                 return v;
             }
             // SAFETY: the body runs inside the C++ member that handed over its live class and unit
-            unsafe { ee_units_uc_host(op, class as usize as *mut c_void, unit as usize as *mut c_void, a, b, c, f) }
+            uc_host(op, [class, unit, a], [b, c], f)
         }
     }
 
     impl UcRust for GameX {
         fn find_placement(&mut self, p: &FindPlacement, m: &mut [[f32; 4]; 4]) -> bool {
-            // SAFETY: the buffers are live for the call; the units are the body's, live
-            unsafe {
-                crate::units::uu_ffi::ee_units_uu_find_placement(
-                    &p.point,
-                    p.unit,
-                    p.class,
-                    p.x,
-                    p.y,
-                    p.size,
-                    p.rings,
-                    u8::from(p.flags[0]),
-                    u8::from(p.flags[1]),
-                    u8::from(p.flags[2]),
-                    u8::from(p.flags[3]),
-                    m,
-                    p.target,
-                ) != 0
-            }
+            crate::units::uu_ffi::find_placement_of(p, m)
         }
         fn dock_ship_placement(
             &mut self,
@@ -404,41 +387,19 @@ pub(crate) mod game {
     impl UcxRust for GameX {
         fn landing_point(&mut self, unit: u64, target: &mut [f32; 3]) {
             // SAFETY: the target is live for the call; the unit is the body's, live
-            unsafe { crate::units::landing::ee_units_find_landing_point(unit, target) }
+            crate::units::landing::ee_units_find_landing_point(unit, target)
         }
     }
 
     /// The transports' body `what` (`EE_UNITS_UCX_DO_*`) of `class` on `unit`: `a` an object, `b`, `c` values; the
     /// choice, or 0.
-    ///
-    /// # Safety
-    /// `class` is a live `EEUnitClass`, `unit` a live `EEComplexUnit` (or NULL), `a` a live unit (or 0), on the
-    /// simulation thread.
-    pub unsafe fn ee_units_ucx_call(what: i32, class: *mut c_void, unit: *mut c_void, a: u64, b: i64, c: i64) -> i64 {
+    pub fn ee_units_ucx_call(what: i32, class: *mut c_void, unit: *mut c_void, a: u64, b: i64, c: i64) -> i64 {
         run(&mut GameX, what, class as usize as u64, unit as usize as u64, a, b, c)
     }
 
     /// `TransportFindBoardingLocation(transport, cargo, location, out)` of `class`.
-    ///
-    /// # Safety
-    /// `class` a live `EEUnitClass`, the units live `EEComplexUnit`s, `location` and `out` three floats each.
-    pub unsafe fn ee_units_ucx_boarding(
-        class: *mut c_void,
-        transport: *mut c_void,
-        cargo: *mut c_void,
-        location: *const [f32; 3],
-        out: *mut [f32; 3],
-    ) -> bool {
-        // SAFETY: the caller's point
-        let at = unsafe { *location };
-        boarding_location(
-            &mut GameX,
-            class as usize as u64,
-            transport as usize as u64,
-            cargo as usize as u64,
-            at,
-            out as usize as u64,
-        )
+    pub fn ee_units_ucx_boarding(objs: [u64; 3], at: [f32; 3], out: u64) -> bool {
+        boarding_location(&mut GameX, objs[0], objs[1], objs[2], at, out)
     }
 }
 

@@ -49,10 +49,10 @@ fn post(g: P, message: u32) -> i32 {
 
 /// EEGraphics::FrameStarting: the whole UI redrawn when needed, then the frame's data copied under the world lock
 /// (the read lock and the UI's for modes 0 and 1, the write lock for 2 and 3; 1 and 3 keep it until FrameDone).
-pub extern "C" fn ee_gamecpp_gfx_frame_starting(g: *mut c_void) {
+pub fn ee_gamecpp_gfx_frame_starting(g: *mut c_void) {
     let g = g as P;
     if crate::gamecpp::globals::have!(gUIManager) && h(O::UiCurrentFormPresent, 0, &[]) != 0 {
-        if super::global_objects::pref().mAntiAliasing {
+        if super::global_objects::with_pref(|p| p.mAntiAliasing) {
             h(O::UiRedrawAll, 0, &[]);
         } else if !rast().dirty_rectangle_support() {
             h(O::UiRedrawAll, 0, &[]);
@@ -79,7 +79,7 @@ pub extern "C" fn ee_gamecpp_gfx_frame_starting(g: *mut c_void) {
 }
 
 /// EEGraphics::FrameDone: the frame finished and the lock kept since FrameStarting released (modes 1 and 3).
-pub extern "C" fn ee_gamecpp_gfx_frame_done(g: *mut c_void) {
+pub fn ee_gamecpp_gfx_frame_done(g: *mut c_void) {
     let g = g as P;
     engine_pass(g, 3);
     let mode = lock_mode(g);
@@ -93,7 +93,7 @@ pub extern "C" fn ee_gamecpp_gfx_frame_done(g: *mut c_void) {
 
 /// EEGraphics::HandleMessage: the game's graphics messages (the fades, the letterbox, the scene's start and
 /// release, the UI's redraw, a screenshot, the lock mode, the queue-done signal); the others RTSGraphics'.
-pub extern "C" fn ee_gamecpp_gfx_handle_message(g: *mut c_void, message: u32, p1: *mut c_void, p2: *mut c_void) {
+pub fn ee_gamecpp_gfx_handle_message(g: *mut c_void, message: u32, p1: *mut c_void, p2: *mut c_void) {
     let (g, p1, p2) = (g as P, p1 as P, p2 as P);
     match message {
         0x506 => {
@@ -173,7 +173,7 @@ fn mouse_frame(begin: bool) {
 
 /// EEGraphics::RestoreSurfaces: the lost surfaces restored, then the mouse pointer hidden, the UI redrawn (two more
 /// redraws posted), the cursor reloaded and the pointer shown again if it was; the restore's result.
-pub extern "C" fn ee_gamecpp_gfx_restore_surfaces(g: *mut c_void) -> i32 {
+pub fn ee_gamecpp_gfx_restore_surfaces(g: *mut c_void) -> i32 {
     let g = g as P;
     let was_drawing = crate::rts::mouse_pointer::shown();
     #[cfg(not(test))]
@@ -207,14 +207,14 @@ pub extern "C" fn ee_gamecpp_gfx_restore_surfaces(g: *mut c_void) -> i32 {
 
 /// EEGraphics::SaveScreenShot: the capture rendered into the first free file EE###.bmp (or .jpg), or
 /// EEPostGame-M-D-Y-###.jpg for the post-game map, then the capture signalled done.
-pub extern "C" fn ee_gamecpp_gfx_screenshot(g: *mut c_void, capture: *mut c_void) {
+pub fn ee_gamecpp_gfx_screenshot(g: *mut c_void, capture: *mut c_void) {
     let (g, capture) = (g as P, capture as P);
     let file = Owned::new(O::FileSpecNew, O::FxFileSpecDelete);
     let mut now = [0 as u32; 6];
     // SAFETY: a TMTime is six unsigned longs
     unsafe { ee_base::time::ee_time_of_day(now.as_mut_ptr().cast()) };
     let post_game = super::render_to::capture_of(capture).post_game;
-    let jpg = super::global_objects::pref().mTakeJPGScreenshots || post_game;
+    let jpg = super::global_objects::with_pref(|p| p.mTakeJPGScreenshots) || post_game;
     let extension = if jpg { "jpg" } else { "bmp" };
     let mut index: i32 = 0;
     loop {
@@ -233,7 +233,7 @@ pub extern "C" fn ee_gamecpp_gfx_screenshot(g: *mut c_void, capture: *mut c_void
     }
     super::render_to::ee_gamecpp_gfx_render_to(g as *mut c_void, capture as *mut c_void);
     let capture = super::render_to::capture_of(capture);
-    let jpg = super::global_objects::pref().mTakeJPGScreenshots || capture.post_game;
+    let jpg = super::global_objects::with_pref(|p| p.mTakeJPGScreenshots) || capture.post_game;
     // kImageFileJPG, kImageFileBMP; the event the requester waits on (a TSEvent* is its Rust event)
     // SAFETY: the capture's surface and event, the live spec
     unsafe {

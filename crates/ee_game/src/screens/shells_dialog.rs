@@ -82,7 +82,7 @@ impl CppDialog {
                 0
             }
             EE_SCREENS_DLG_SHOW => {
-                direct::control_virtual(slot(a), EeUiOp::SetDisplayMode, b as u32 as isize, 0, &mut [0.0; 4]);
+                direct::control_virtual(slot(a), EeUiOp::SetDisplayMode, b as isize, 0, &mut [0.0; 4]);
                 0
             }
             EE_SCREENS_DLG_TABBING => {
@@ -102,7 +102,7 @@ impl CppDialog {
                 0
             }
             EE_SCREENS_DLG_ALIGN => {
-                direct::label_call(label, EeUiLabelCall::SetAlignment, a as u32 as isize, 0)?;
+                direct::label_call(label, EeUiLabelCall::SetAlignment, a as isize, 0)?;
                 0
             }
             EE_SCREENS_DLG_TEXT_COLOR => {

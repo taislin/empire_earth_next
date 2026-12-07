@@ -152,7 +152,7 @@ static RASTER: EeGfxRaster = EeGfxRaster {
 };
 
 /// The raster table (the C++ hands it to ee_gfx's plane models and ground shadows).
-pub fn ee_gamecpp_ro_raster() -> *const EeGfxRaster {
+pub fn ee_gamecpp_ro_raster() -> &'static EeGfxRaster {
     &RASTER
 }
 
@@ -211,6 +211,6 @@ mod tests {
 
     #[test]
     fn the_table_is_one_static() {
-        assert_eq!(ee_gamecpp_ro_raster(), &RASTER as *const EeGfxRaster);
+        assert!(std::ptr::eq(ee_gamecpp_ro_raster(), &RASTER));
     }
 }

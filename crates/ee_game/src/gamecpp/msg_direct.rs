@@ -135,7 +135,7 @@ pub(crate) fn mouse_set_position(position: Ge2DPoint) {
     let m = records::g_mouse_rts();
     m.mPosition = position;
     // SAFETY: the mouse's own members
-    unsafe { ee_render::gfx::ffi::ee_gfx_mouse_clamp(&mut m.mPosition, &m.mBounds) };
+    ee_render::gfx::ffi::ee_gfx_mouse_clamp(&mut m.mPosition, &m.mBounds);
 }
 
 /// `gMouse->Update()`.
@@ -221,7 +221,7 @@ pub(crate) fn physics_set_slow_playback(slow: bool) {
     {
         let physics = get!(gPhysics) as *mut c_void;
         // SAFETY: the live physics
-        unsafe { crate::rts::physics::ee_rts_physics_set_speed(physics, speed) };
+        crate::rts::physics::physics_set_speed(physics as usize, speed);
     }
     #[cfg(test)]
     let _ = speed;
@@ -248,22 +248,29 @@ pub(crate) fn preload_post_class(load: bool, player: u32, class: u32) {
 
 /// `gWorld.mVoting.Propose(edict, 15)` (ee_sim app voting.rs).
 pub(crate) fn voting_propose(edict: u16) {
-    let voting = records::g_world() + ee_sim::world::layout::layout().world_voting as usize;
+    let voting = records::g_world() + core::mem::offset_of!(super::global_objects::WorldM, mVoting);
     // SAFETY: the world's live vote (its record at the member's address)
-    unsafe { ee_sim::app::voting::ee_app_voting_propose(voting as *mut ee_sim::app::voting::EeAppVoting, edict, 15) };
+    unsafe { ee_sim::app::voting::propose(&mut *(voting as *mut ee_sim::app::voting::EeAppVoting), edict, 15) };
 }
 
 /// `gWorld.mScenarioManager->mLastChatText = text` (a live UWideString).
 pub(crate) fn scenario_set_last_chat(text: P) {
-    let manager = records::g_fields().mScenarioManager as P;
-    super::wstr::assign_from(manager + ee_sim::world::layout::layout().scenario_last_chat as usize, text);
+    #[cfg(not(test))]
+    {
+        let manager = records::g_fields().mScenarioManager as P;
+        let offset = core::mem::offset_of!(super::scenario_host::EeScenarioManagerLayout, mData)
+            + core::mem::offset_of!(ee_sim::scenario::elements::EeScenarioManagerData, mLastChatText);
+        super::wstr::assign_from(manager + offset, text);
+    }
+    #[cfg(test)]
+    let _ = text;
 }
 
 // ---- the players (their records; the economy's Rust: ee_sim units player_econ.rs)
 
 /// `pl->mGroups[i]` (a hot-key group).
 pub(crate) fn saved_group(pl: P, i: i64) -> P {
-    super::pobj(pl).mGroups[i as usize] as P
+    super::pobj(pl).mGroups[i as usize].raw()
 }
 
 /// `pl->mSavedGroups.Record(op, series, value)` (EEPlayerStatistics::Record, EEPlayer.cpp: op 0 Set, 1 raised, 2
@@ -284,7 +291,7 @@ pub(crate) fn statistics_record(pl: P, op: u32, series: i32, value: i32) {
     };
     // SAFETY: the live player's statistics series
     unsafe {
-        let stats = (*ee_sim::units::player_objects::statistics_of(pl as u64)).mStats;
+        let stats = &mut *(*ee_sim::units::player_objects::statistics_of(pl as u64)).mStats.as_ptr();
         ee_sim::units::player_stats::ee_units_stats_set(stats, op, series, value, time, flags)
     }
 }
@@ -304,21 +311,18 @@ pub(crate) fn player_econ(pl: P, kind: u32, object: P, a: i64, b: i64, c: i64, f
     #[cfg(not(test))]
     {
         let Some(refs) = ee_sim::units::player::refs_of(pl as u64) else { return 0 };
-        // SAFETY: a live player's refs; the object and text the caller's live C++ objects
-        unsafe {
-            ee_sim::units::player_econ::game::ee_units_player_econ(
-                &refs,
-                kind,
-                object as *mut c_void,
-                a,
-                b,
-                c,
-                0,
-                0,
-                f,
-                text as *mut c_void,
-            )
-        }
+        ee_sim::units::player_econ::game::ee_units_player_econ(
+            &refs,
+            kind,
+            object as *mut c_void,
+            a,
+            b,
+            c,
+            0,
+            0,
+            f,
+            text as *mut c_void,
+        )
     }
     #[cfg(test)]
     {
@@ -335,22 +339,19 @@ pub(crate) fn refund_technology(pl: P, technology: P, unit_type: i32, fraction: 
 
 /// `gWorld.mGameOptions` allows buying civilizations.
 pub(crate) fn can_buy_civilization() -> bool {
-    let options = records::g_world() + ee_sim::world::layout::layout().world_game_options as usize;
+    let options = records::g_world() + core::mem::offset_of!(super::global_objects::WorldM, mGameOptions);
     super::options::ee_gamecpp_options_can_buy_civilization(options as *mut c_void)
 }
 
 /// `group->GetFormation()->mType` (the group's formation: its record EeFormationFields).
 pub(crate) fn group_formation_type(group: P) -> i32 {
-    // SAFETY: a live group's record (at its address)
     let formation = ee_sim::units::group_obj::formation_of(group as u64);
-    // SAFETY: the group's live formation
-    unsafe { ee_sim::formations::units::formation_fields(formation).mType }
+    ee_sim::formations::units::with_formation_fields(formation, |f| f.mType)
 }
 
 /// `formation->mB5C = flag`.
 pub(crate) fn formation_set_b5c(formation: P, flag: bool) {
-    // SAFETY: a live formation
-    unsafe { ee_sim::formations::units::formation_fields(formation as u64).mB5C = flag };
+    ee_sim::formations::units::with_formation_fields(formation as u64, |f| f.mB5C = flag);
 }
 
 // ---- the goals (stored in ee_sim::world::goal::Goals)

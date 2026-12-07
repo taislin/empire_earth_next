@@ -1335,7 +1335,7 @@ pub fn ee_ui_list_free(list: &EeUiList) {
 /// # Safety
 /// `font` is a live font (or NULL).
 #[cfg(not(test))]
-pub unsafe fn ee_ui_list_new_text(list: &EeUiList, font: *mut c_void) -> *mut c_void {
+pub(crate) unsafe fn ee_ui_list_new_text(list: &EeUiList, font: *mut c_void) -> *mut c_void {
     // SAFETY: the contract
     let t = unsafe { crate::lle_hosts::ge::text_new(font) };
     list.texts.borrow_mut().push(t);
@@ -1355,7 +1355,7 @@ pub unsafe fn ee_ui_list_call(list: &EeUiList, call: EeUiListCall, a: isize, b: 
 ///
 /// # Safety
 /// Both are NUL-terminated bytes.
-pub unsafe fn ee_ui_text_less_no_case(left: *const c_char, right: *const c_char) -> bool {
+pub(crate) unsafe fn ee_ui_text_less_no_case(left: *const c_char, right: *const c_char) -> bool {
     // SAFETY: the contract
     let (l, r) = unsafe { (CStr::from_ptr(left), CStr::from_ptr(right)) };
     less_no_case(&Platform, l.to_bytes_with_nul(), r.to_bytes_with_nul())

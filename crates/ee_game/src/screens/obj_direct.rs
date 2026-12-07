@@ -180,7 +180,7 @@ fn text_set(t: usize, s: EeScreensShimText) {
     };
     let c = direct::c_text(bytes);
     // SAFETY: a live text; `c` NUL-terminated
-    unsafe { text_set_c_string(p, c.as_ptr() as *const core::ffi::c_char) };
+    unsafe { text_set_c_string(p, c.as_ptr().cast::<core::ffi::c_char>()) };
 }
 
 // ---- GEBitmap (reference-counted: the vtable, the count, then its Rust object)
@@ -203,7 +203,7 @@ fn bitmap_at(b: usize, x: f32, y: f32) {
 
 fn window() -> *mut EeGeWin {
     // SAFETY: the global is the game window or NULL
-    unsafe { cppobj::plain::<EeGeWin>(crate::gamecpp::globals::gGameWindow as usize) }
+    unsafe { cppobj::plain::<EeGeWin>(crate::gamecpp::globals::get!(gGameWindow) as usize) }
 }
 
 /// `gGameWindow->GetWidth()` (`height` false) / `GetHeight()`, 0 before the window.
@@ -242,8 +242,7 @@ pub(crate) fn game_window_height() -> u32 {
 }
 /// `gGameWindow`.
 pub(crate) fn game_window() -> usize {
-    // SAFETY: a plain read of the global
-    unsafe { crate::gamecpp::globals::gGameWindow as usize }
+    crate::gamecpp::globals::get!(gGameWindow) as usize
 }
 /// `gGameWindow != NULL`.
 pub(crate) fn ui_has_window() -> bool {
@@ -2087,20 +2086,20 @@ mod round13 {
     // descriptions the command units' arrow and the mini map load with (LLE/UI round 13)
 
     /// The mouse modes' point (a `GE3DPoint`).
-    fn md_point() -> &'static mut [f32; 3] {
-        scratch_mut::<[f32; 3]>(EeScreensScratch::kScratchMFPoint)
+    fn with_md_point<R>(f: impl FnOnce(&mut [f32; 3]) -> R) -> R {
+        f(scratch_mut::<[f32; 3]>(EeScreensScratch::kScratchMFPoint))
     }
     pub(crate) fn md_point_reset() {
-        *md_point() = [0.0; 3];
+        with_md_point(|p| *p = [0.0; 3]);
     }
     pub(crate) fn md_point_x() -> f32 {
-        md_point()[0]
+        with_md_point(|p| p[0])
     }
     pub(crate) fn md_point_y() -> f32 {
-        md_point()[1]
+        with_md_point(|p| p[1])
     }
     pub(crate) fn md_point_z() -> f32 {
-        md_point()[2]
+        with_md_point(|p| p[2])
     }
     pub(crate) fn md_in_range_set(value: bool) {
         *scratch_mut::<bool>(EeScreensScratch::kScratchMFInRange) = value;
@@ -2130,20 +2129,23 @@ mod round13 {
             ..Default::default()
         }
     }
-    fn texture_description_slot(slot: EeScreensScratch) -> &'static mut ee_render::ge::texobj::EeGeTextureDescription {
-        scratch_mut(slot)
+    fn with_texture_description_slot<R>(
+        slot: EeScreensScratch,
+        f: impl FnOnce(&mut ee_render::ge::texobj::EeGeTextureDescription) -> R,
+    ) -> R {
+        f(scratch_mut(slot))
     }
     pub(crate) fn cu_set_description() {
-        *texture_description_slot(EeScreensScratch::kScratchCUDescription) = plain_texture_description();
+        with_texture_description_slot(EeScreensScratch::kScratchCUDescription, |d| *d = plain_texture_description());
     }
     pub(crate) fn cu_description() -> usize {
-        texture_description_slot(EeScreensScratch::kScratchCUDescription) as *mut _ as usize
+        with_texture_description_slot(EeScreensScratch::kScratchCUDescription, |d| d as *mut _ as usize)
     }
     pub(crate) fn mm_set_description() {
-        *texture_description_slot(EeScreensScratch::kScratchMMDescription) = plain_texture_description();
+        with_texture_description_slot(EeScreensScratch::kScratchMMDescription, |d| *d = plain_texture_description());
     }
     pub(crate) fn mm_description() -> usize {
-        texture_description_slot(EeScreensScratch::kScratchMMDescription) as *mut _ as usize
+        with_texture_description_slot(EeScreensScratch::kScratchMMDescription, |d| d as *mut _ as usize)
     }
 
     // ---- the keys, the settings, the window and the tables' plain reads (LLE/UI round 13)

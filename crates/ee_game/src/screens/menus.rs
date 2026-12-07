@@ -424,19 +424,18 @@ pub fn dispatch<H: MenuHost>(host: &mut H, state: &Mutex<Menus>, event: u32) -> 
     true
 }
 
+/// A recording host (the menus' tests, and the iced screens' that read through the host).
 #[cfg(test)]
-mod golden;
-#[cfg(test)]
-mod tests {
+pub(crate) mod fake {
     use super::*;
 
     /// A host that records its calls.
     #[derive(Default)]
-    struct Rec {
-        calls: Vec<String>,
-        box_text: Vec<u8>,
-        entity: u32,
-        missing: bool,
+    pub(crate) struct Rec {
+        pub(crate) calls: Vec<String>,
+        pub(crate) box_text: Vec<u8>,
+        pub(crate) entity: u32,
+        pub(crate) missing: bool,
     }
     impl MenuHost for Rec {
         fn push(&mut self, form: u32) {
@@ -514,6 +513,15 @@ mod tests {
             self.calls.push(format!("server {}", String::from_utf8_lossy(human)));
         }
     }
+}
+
+#[cfg(test)]
+mod golden;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use super::fake::Rec;
 
     fn run(event: u32, typed: &str) -> Vec<String> {
         let mut h = Rec { box_text: typed.as_bytes().to_vec(), ..Default::default() };

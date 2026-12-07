@@ -18,7 +18,6 @@ use ee_sim::tech::area_effect::{
 use ee_sim::world::heads::{AreaEffectHead, AreaEffectTemplateHead};
 use ee_sim::world::unit_class_fields::EeCxxGraphicEffect;
 use ee_sim::world::{UnitView, WorldRead, WorldView};
-use ee_sim::world_field;
 
 use crate::gamecpp::{h, O};
 use crate::screens::area_effect_obj;
@@ -181,21 +180,12 @@ pub(crate) fn ael_list_free(l: usize) {
 
 // ---- the units' lists and the manager
 
-/// The unit's two lists (its complex record's members).
-fn unit_lists<'a>(unit: usize) -> &'a mut ee_sim::world::unit_fields::EeUnitsComplexUnitFields {
-    // SAFETY: a live EEComplexUnit (its complex record, at its head's offset)
-    unsafe {
-        &mut *((unit + ee_sim::world::heads::COMPLEX_UNIT_FIELDS)
-            as *mut ee_sim::world::unit_fields::EeUnitsComplexUnitFields)
-    }
-}
-
 fn own(unit: usize) -> usize {
-    core::ptr::addr_of_mut!(unit_lists(unit).mAreaEffects) as usize
+    crate::gamecpp::records::with_unit_mut(unit, |u| core::ptr::addr_of_mut!(u.complex.mAreaEffects) as usize)
 }
 
 fn affecting(unit: usize) -> usize {
-    core::ptr::addr_of_mut!(unit_lists(unit).mAffectingAreaEffects) as usize
+    crate::gamecpp::records::with_unit_mut(unit, |u| core::ptr::addr_of_mut!(u.complex.mAffectingAreaEffects) as usize)
 }
 
 pub(crate) fn aes_own_count(unit: usize) -> usize {
@@ -236,7 +226,7 @@ pub(crate) fn aem_list_at(l: usize, index: usize) -> usize {
 
 /// `&gAEManager` (its storage is Rust's: gamecpp global_objects.rs).
 pub(crate) fn aem_manager() -> usize {
-    core::ptr::addr_of_mut!(crate::gamecpp::global_objects::gAEManager) as usize
+    crate::gamecpp::global_objects::gAEManager.as_mut_ptr() as usize
 }
 
 fn manager<'a>(m: usize) -> &'a mut EeAreaEffectManagerFields {
@@ -290,7 +280,7 @@ pub(crate) fn aes_templates_push(m: usize, t: usize) {
 
 fn token() -> WorldRead {
     // SAFETY: these calls come from the area effects' passes and hosts, on the thread that holds the world
-    unsafe { WorldRead::begin() }
+    crate::gamecpp::records::world_read()
 }
 
 fn with_unit<R>(handle: usize, default: R, f: impl FnOnce(&UnitView<'_>) -> R) -> R {
@@ -323,21 +313,19 @@ pub(crate) fn aeh_cloak(t: usize) {
 
 /// `t->SetCloakableChain(t->mUnitClass->mIsCloakable)`.
 pub(crate) fn aeh_set_cloakable_own(t: usize) {
-    let cloakable = with_unit(t, false, |u| u.class().is_some_and(|c| world_field!(c.fields(), mIsCloakable)));
+    let cloakable = with_unit(t, false, |u| u.class().is_some_and(|c| c.unit_class().fields.mIsCloakable));
     ee_sim::units::player_rest::game::ee_units_cloak_chain(t as u64, 0, cloakable);
 }
 
 /// The minimap's dot of `t` off the map (`MoveUnit(t, -10000, -10000, its tile)`).
 pub(crate) fn aeh_minimap_hide(t: usize) {
     let (x, y) = with_unit(t, (0, 0), |u| u.tile_xy());
-    // SAFETY: the global's value (the minimap the game made)
-    let mm = unsafe { crate::gamecpp::globals::gMiniMap };
+    let mm = crate::gamecpp::globals::get!(gMiniMap);
     crate::gamecpp::minimap::ee_gamecpp_minimap_move_unit(mm, t as *mut c_void, -10000, -10000, x as i32, y as i32);
 }
 
 pub(crate) fn aeh_allied(player: usize, other: usize) -> bool {
-    // SAFETY: the area effects' live players
-    unsafe { ee_sim::world::player_fields::allied_with(player as u64, other as u64) }
+    ee_sim::world::player_fields::allied_with(player as u64, other as u64)
 }
 
 pub(crate) fn aeh_set_hit_points(t: usize, v: i32) {
@@ -407,17 +395,13 @@ pub(crate) fn aem_for_each(pass: u32, arg: usize, player: u64, elapsed: f32, x: 
 pub(crate) fn aem_apply_area_effects(unit: usize) {
     use ee_sim::units::cu_world::EE_UNITS_CU_DO_APPLY_AREA_EFFECTS;
     // SAFETY: a live complex unit, on the simulation thread
-    unsafe {
-        ee_sim::units::cu_body::game::ee_units_cu_body(EE_UNITS_CU_DO_APPLY_AREA_EFFECTS, unit as *mut c_void, 0, 0, 0)
-    };
+    ee_sim::units::cu_body::game::ee_units_cu_body(EE_UNITS_CU_DO_APPLY_AREA_EFFECTS, unit as *mut c_void, 0, 0, 0);
 }
 
 pub(crate) fn aem_remove_affecting(unit: usize) {
     use ee_sim::units::cu_world::EE_UNITS_CU_DO_REMOVE_AFFECTING;
     // SAFETY: as above
-    unsafe {
-        ee_sim::units::cu_body::game::ee_units_cu_body(EE_UNITS_CU_DO_REMOVE_AFFECTING, unit as *mut c_void, 0, 0, 0)
-    };
+    ee_sim::units::cu_body::game::ee_units_cu_body(EE_UNITS_CU_DO_REMOVE_AFFECTING, unit as *mut c_void, 0, 0, 0);
 }
 
 /// `unit->UpdateAreaEffects((unsigned long)elapsed)`: its own effects moved to its 2D location and recounted.
@@ -703,7 +687,7 @@ pub(crate) fn aec_media_at(index: u64) -> usize {
 /// `EEMedia::Get(index)` for the scenario events' media effect (ee_sim scenario event_native.rs: was EEAEManager.cpp's
 /// shim)
 #[cfg(not(test))]
-pub extern "C" fn ee_screenscpp_aec_media_at(index: u64) -> usize {
+pub fn ee_screenscpp_aec_media_at(index: u64) -> usize {
     aec_media_at(index)
 }
 

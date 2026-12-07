@@ -215,7 +215,7 @@ pub fn dispatch<H: OptionsHost + ?Sized>(h: &mut H, s: &Mutex<MainGameOptions>, 
     };
     let mut result: i32 = 0;
     match event {
-        EE_SCREENS_GO_RETURN_TO_GAME => result = op(h, EE_SCREENS_OP_CLOSE_FORM, 0) as i32 as i32,
+        EE_SCREENS_GO_RETURN_TO_GAME => result = op(h, EE_SCREENS_OP_CLOSE_FORM, 0) as i32,
         EE_SCREENS_GO_RESIGN => ask(h, GO_IDS_RESIGN, EE_SCREENS_GO_RESIGN_YES),
         EE_SCREENS_GO_RESIGN_YES => {
             op(h, EE_SCREENS_GAME_GO_RESIGN, 0);
@@ -247,7 +247,7 @@ pub fn dispatch<H: OptionsHost + ?Sized>(h: &mut H, s: &Mutex<MainGameOptions>, 
                     op(h, EE_SCREENS_GAME_GO_REQUEST_PAUSE, 0);
                 }
             }
-            result = op(h, EE_SCREENS_OP_CLOSE_FORM, 0) as i32 as i32;
+            result = op(h, EE_SCREENS_OP_CLOSE_FORM, 0) as i32;
         }
         EE_SCREENS_GO_PREVIOUS_MESSAGES => {
             op(h, EE_SCREENS_OP_OPEN_FORM, GO_FORM_CHAT_LOG);
@@ -267,7 +267,7 @@ pub fn dispatch<H: OptionsHost + ?Sized>(h: &mut H, s: &Mutex<MainGameOptions>, 
         }
         EE_SCREENS_GO_SETTINGS => {
             h.call(EE_SCREENS_OP_OPEN_EVENT, GO_FORM_SETTINGS, EE_SCREENS_GS_IN_GAME_OPEN, 0);
-            result = op(h, EE_SCREENS_OP_OPEN_FORM, GO_FORM_SETTINGS) as i32 as i32;
+            result = op(h, EE_SCREENS_OP_OPEN_FORM, GO_FORM_SETTINGS) as i32;
         }
         EE_SCREENS_GO_EXIT => ask(h, GO_IDS_QUIT, EE_SCREENS_GO_EXIT_YES),
         EE_SCREENS_GO_EXIT_YES => {

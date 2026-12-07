@@ -102,7 +102,7 @@ def split(text):
 # ------------------------------------------------------------------------------------------------ the cache
 
 CACHE_FORMAT = 2   # 2: the tree hashed without its own Data/ai, Data/db (tree_hash)
-NOT_INPUTS = {"EE_ORIG_SRC_ROOT", "EE_LLVM", "EE_XBUILD_OUT", "EE_SIM_CACHE", "EE_BENCH_QUEUE_PORT", "EE_BENCH_QUEUE_DIR"}   # tool settings
+NOT_INPUTS = {"EE_LLVM", "EE_XBUILD_OUT", "EE_SIM_CACHE", "EE_BENCH_QUEUE_PORT", "EE_BENCH_QUEUE_DIR"}   # tool settings
 _memo = {}
 _memo_lock = threading.Lock()
 

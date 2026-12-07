@@ -1715,7 +1715,7 @@ pub struct EeCpPlacementObj {
     /// `mTownCenterTile` (-10000, -10000: none)
     pub town: [i32; 2],
     /// `mPlayer` (the `EEComputerPlayer*`)
-    pub player: *mut std::ffi::c_void,
+    pub player: u64,
     /// `mRust`: the site tiles and the classes seen (place_game.rs)
-    pub rust: *mut EeCpPlacement,
+    pub rust: Box<EeCpPlacement>,
 }

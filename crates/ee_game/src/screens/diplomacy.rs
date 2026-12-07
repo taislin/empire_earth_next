@@ -55,7 +55,6 @@ pub const EE_SCREENS_TEXT_DS_CIVILIZATION: u32 = 0x7c; // (player) its civilizat
 pub const EE_SCREENS_TEXT_DS_BUTTON: u32 = 0x7d; // put (button): SetText(text, its own font)
 
 /// A player as the diplomacy form reads it (`ee_screenscpp_diplomacy_player`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensDiplomacyPlayer {
     pub player_id: u32,

@@ -13,22 +13,21 @@
 use crate::combat::damage::EeCombatDamageCall;
 use std::cell::Cell;
 
-/// The query context's plain members (cg_context.rs's `QueryContext`, the record first; until units round 21
-/// EECombatGoals.cpp's `EEQueryContext`): the call's unit, goal and class, Attacked's goal
-/// and its helper's clone, ApplyHit's unit effect, Attacked's reach tile and FireShot's drop point. The query and
-/// world hosts' `ctx` is this record (cg_view.rs answers its statements).
-#[repr(C)]
-#[allow(non_snake_case)]
-#[derive(Clone, Copy, Debug)]
-pub struct EeUnitsQueryFields {
-    pub mUnit: *mut crate::world::unit_fields::EeCxxComplexUnit,
-    pub mGoal: *mut crate::world::unit_fields::EeCxxUnitGoal,
-    pub mClass: *mut crate::world::unit_fields::EeCxxUnitClass,
-    pub mAttackedGoal: *mut crate::world::unit_fields::EeCxxUnitGoal,
-    pub mHelpGoal: *mut crate::world::unit_fields::EeCxxUnitGoal,
-    pub mEffect: *mut crate::world::unit_class_fields::EeCxxGraphicEffect,
-    pub mTile: [i32; 2],
-    pub mPoint: ee_base::math::types::Ge3DPoint,
+/// A query call's context: the call's unit, goal and class, Attacked's goal and its helper's clone,
+/// ApplyHit's unit effect, Attacked's reach tile, FireShot's drop point, Attacked's units near, and
+/// EEIsSeenBy's footprint tiles.
+#[derive(Clone, Debug, Default)]
+pub struct QueryContext {
+    pub unit: u64,
+    pub goal: u64,
+    pub class: u64,
+    pub attacked_goal: u64,
+    pub help_goal: u64,
+    pub effect: u64,
+    pub tile: [i32; 2],
+    pub point: ee_base::math::types::Ge3DPoint,
+    pub near: Vec<u64>,
+    pub footprint: Vec<[i32; 2]>,
 }
 
 /// `EECombatHostReadScope`'s slots
@@ -459,21 +458,15 @@ mod facing {
 
     impl Facing for Game {
         fn class_arc(&mut self, class: u64) -> (f32, f32, bool) {
-            // SAFETY: the C++ caller holds the world; its class is live
-            let t = unsafe { crate::world::WorldRead::begin() };
-            // SAFETY: as above
-            let c = unsafe { crate::world::view::ClassView::of(&t, class) }.expect("a live class");
-            let cf = c.fields();
-            (
-                crate::world_field!(cf, mFiringArc),
-                crate::world_field!(cf, mFacingOffset),
-                crate::world_field!(cf, mFiresBroadside),
-            )
+            crate::combat::world_views::read_class(class, |c| {
+                (c.fields.mFiringArc, c.fields.mFacingOffset, c.fields.mFiresBroadside)
+            })
+            .expect("a live class")
         }
         fn unit_facts(&mut self, unit: u64) -> ([[f32; 4]; 4], i32, bool) {
             crate::units::unit_geom::with_unit(unit, |u| {
                 let class = u.class().expect("a unit's class");
-                (u.transform(), class.unit_type() as i32, crate::world_field!(u.complex(), mIsSpecialAttack))
+                (u.transform(), class.unit_type() as i32, u.complex_fields().mIsSpecialAttack)
             })
             .expect("a live unit")
         }
@@ -481,7 +474,8 @@ mod facing {
             // SAFETY: the caller's live unit
             unsafe {
                 let model = crate::units::host_fwd::unit_model(unit);
-                (crate::host::game().ee_units_gobj_vec_len)(model as usize as *const std::ffi::c_void, 0) as i32
+                (crate::host::game().ee_units_gobj_vec_len)(core::ptr::with_exposed_provenance(model as usize), 0)
+                    as i32
             }
         }
         fn stats_scale(&mut self, unit: u64) -> f32 {
@@ -496,7 +490,7 @@ mod facing {
             unsafe {
                 let model = crate::units::host_fwd::unit_model(unit);
                 (crate::host::game().ee_units_gobj_turret_part)(
-                    model as usize as *const std::ffi::c_void,
+                    core::ptr::with_exposed_provenance(model as usize),
                     index as usize,
                     &mut out.position,
                     out.transformation.as_mut_ptr().cast(),
@@ -512,33 +506,22 @@ mod facing {
 // Rust entry points of other modules called by their C names (their modules are private).
 /// cbindgen:ignore
 #[cfg(not(test))]
-pub(crate) mod rust_calls {
-    pub use crate::units::eu_body::game::ee_units_eu_nearest_footprint_tile;
-    pub use crate::units::uc_rest::game::ee_units_uc_rest;
-}
+pub(crate) mod rust_calls {}
 
 /// The query host's footprint read (`EeCombatQueryHost::footprint_tile`, cg_context.rs's host): the tile
 /// of `object`'s footprint nearest to the context's unit, `mUnit->GetNearestFootprintTile(object, &x, &y)`.
-/// # Safety
-/// `context` is a query context (cg_context.rs), whose first member is the call's unit; `object` a live unit;
-/// `out` two ints.
 #[cfg(not(test))]
-pub unsafe extern "C" fn ee_units_cgq_footprint_tile(context: *mut std::ffi::c_void, object: u64, out: *mut [i32; 2]) {
-    use rust_calls::ee_units_eu_nearest_footprint_tile;
-    let (mut x, mut y): (i32, i32) = (0, 0);
-    // SAFETY: the caller's contract (the context's first word is its unit's address)
-    unsafe {
-        let unit = *(context as *const *mut std::ffi::c_void);
-        ee_units_eu_nearest_footprint_tile(unit, object as usize as *mut std::ffi::c_void, &mut x, &mut y);
-        *out = [x as i32, y as i32];
-    }
+pub fn footprint_tile(ctx: Option<&std::cell::RefCell<QueryContext>>, object: u64) -> [i32; 2] {
+    let unit = ctx.map_or(0, |c| c.borrow().unit);
+    let (x, y) = crate::units::eu_body::game::run_nearest_footprint_tile(unit, object);
+    [x, y]
 }
 
 /// `EECombatFacesPoint(class, unit, location, useTolerance)` (the point's x, y)
 /// # Safety
 /// Inside the game's call; the class and unit live.
 #[cfg(not(test))]
-pub unsafe fn ee_units_cgq_faces_point(class: u64, unit: u64, x: f32, y: f32, use_tolerance: bool) -> bool {
+pub fn ee_units_cgq_faces_point(class: u64, unit: u64, x: f32, y: f32, use_tolerance: bool) -> bool {
     faces_point(&mut facing::Game, class, unit, x, y, use_tolerance)
 }
 
@@ -549,10 +532,10 @@ mod game {
     use crate::combat::world::EeCombatWorldHost;
 
     /// `f` over a query context and host of `unit`, `goal` and `class` (cg_context.rs: one per call).
-    fn with<R>(unit: u64, goal: u64, class: u64, f: impl FnOnce(&EeCombatWorldHost) -> R) -> R {
+    fn with<R>(unit: u64, goal: u64, class: u64, f: impl FnOnce(&EeCombatWorldHost<'_>) -> R) -> R {
         let mut f = Some(f);
         let mut r = None;
-        let body = &mut |h: &EeCombatWorldHost| r = Some((f.take().expect("called once"))(h));
+        let body = &mut |h: &EeCombatWorldHost<'_>| r = Some((f.take().expect("called once"))(h));
         crate::combat::cg_context::with_context(unit, goal, class, body);
         r.expect("the trampoline called the body")
     }
@@ -564,7 +547,7 @@ mod game {
             with(unit, 0, class, |h| crate::combat::world::combat_world(function, unit, target, h, tile))
         }
         fn compute_damage(&mut self, unit: u64, target: u64, class: u64, call: &mut EeCombatDamageCall) -> bool {
-            with(unit, 0, class, |h| unsafe { crate::combat::damage::ee_combat_compute_damage(call, unit, target, h) })
+            with(unit, 0, class, |h| crate::combat::damage::ee_combat_compute_damage(call, unit, target, h))
         }
         fn attack_position(&mut self, firing: bool, attacker: u64, target: u64, point: &mut [f32; 3]) {
             with(attacker, 0, 0, |h| crate::combat::leaves::host_attack_position(firing, attacker, target, h, point))
@@ -630,9 +613,7 @@ mod game {
             crate::units::goal_obj::goal_path_attempts(goal) as u32
         }
         fn search_timer(&mut self, unit: u64) -> u32 {
-            crate::world::unit::with_units(|units| {
-                units.get_by_handle(unit).expect("a live unit").complex.mTargetSearchTimer as u32
-            })
+            crate::combat::world_views::read_unit(unit, |u| u.complex.mTargetSearchTimer as u32).expect("a live unit")
         }
         fn hit_points(&mut self, unit: u64) -> i32 {
             crate::units::unit_geom::with_unit(unit, |u| u.hit_points() as i32).expect("a live unit")
@@ -647,13 +628,13 @@ mod game {
         fn class_facts(&mut self, unit: u64) -> ClassFacts {
             crate::units::unit_geom::with_unit(unit, |u| {
                 let class = u.class().expect("a unit's class");
-                let cf = class.fields();
+                let cf = &class.unit_class().fields;
                 ClassFacts {
-                    inner_sphere: crate::world_field!(cf, mInnerCollisionSphere),
-                    is_wall: crate::world_field!(cf, mIsWall),
-                    is_tree: crate::world_field!(cf, mIsTree),
-                    unit_type: crate::world_field!(cf, mUnitType) as u32,
-                    category: crate::world_field!(cf, mCategory) as u32,
+                    inner_sphere: cf.mInnerCollisionSphere,
+                    is_wall: cf.mIsWall,
+                    is_tree: cf.mIsTree,
+                    unit_type: cf.mUnitType as u32,
+                    category: cf.mCategory as u32,
                 }
             })
             .expect("a live unit")
@@ -734,12 +715,10 @@ pub fn cgq_attack_position(firing: bool, attacker: u64, target: u64, point: &mut
 }
 
 /// `EECombatFindDropLocation(unit, target, outLocation)`
-/// # Safety
-/// Every handle a live object of its kind or 0; `point` writable.
 #[cfg(not(test))]
-pub unsafe fn ee_units_cgq_find_drop_location(unit: u64, target: u64, point: *mut [f32; 3]) -> u64 {
+pub fn ee_units_cgq_find_drop_location(unit: u64, target: u64, point: &mut [f32; 3]) -> u64 {
     let q = &mut game::Game;
-    q.find_drop_location(unit, target, unsafe { &mut *point })
+    q.find_drop_location(unit, target, point)
 }
 
 /// `EECombatHitDistanceSquared(unit, target, x, y)`
@@ -752,7 +731,7 @@ pub fn cgq_hit_distance_squared(unit: u64, target: u64, x: f32, y: f32) -> f32 {
 /// # Safety
 /// Every handle a live object of its kind or 0.
 #[cfg(not(test))]
-pub unsafe fn ee_units_cgq_is_seen_by(unit: u64, player: u64, explored: bool) -> bool {
+pub fn ee_units_cgq_is_seen_by(unit: u64, player: u64, explored: bool) -> bool {
     let q = &mut game::Game;
     q.is_seen_by(unit, player, explored)
 }

@@ -1,14 +1,10 @@
-//! `EEComplexUnit`'s containers as Rust-owned arrays (units round 18; were `std::vector`s and `std::deque`s): the
-//! record's `Ee*Array` members (unit_fields.rs), each a pointer, a count and a capacity. Rust grows, erases and frees
-//! them through a `Vec` made of their parts; C++ reads `mData[i]` and `mCount` in place. The constructor zeroes them
-//! (`init`), the destructor frees them (`ee_units_cu_arrays_free`). A `std::vector`'s `clear()` kept its storage, so
-//! does [`RawArray::clear`].
+//! Rust-owned raw-pointer array trait ([`RawArray`]) still used by scenario record arrays (`scenario/elements.rs`),
+//! plus safe helpers for `EEComplexUnit`'s owned `Vec` containers.
 
 use std::mem::ManuallyDrop;
 use std::ptr::null_mut;
 
-use super::unit_fields::*;
-use crate::tech::calamity_record::{EeCalamityArray, EeCalamityClassArray, EeCxxCalamity, EeCxxCalamityClass};
+use super::unit_fields::EeUnitsComplexUnitFields;
 
 /// An array member's parts.
 pub trait RawArray {
@@ -90,120 +86,47 @@ pub trait RawArray {
     }
 }
 
-macro_rules! raw_array {
-    ($name:ident, $t:ty) => {
-        impl RawArray for $name {
-            type T = $t;
-            fn parts(&mut self) -> (&mut *mut $t, &mut usize, &mut usize) {
-                (&mut self.mData, &mut self.mCount, &mut self.mCapacity)
-            }
-            fn data(&self) -> (*mut $t, usize) {
-                (self.mData, self.mCount)
-            }
-        }
-    };
+/// Clears all owned `Vec` containers on `EEComplexUnit`.
+pub fn clear(f: &mut EeUnitsComplexUnitFields) {
+    f.mCargo.clear();
+    f.mBuildQueue.clear();
+    f.mHeldUnits.clear();
+    f.mUnitVariables.clear();
+    f.mBoundedPathTiles.clear();
+    f.mCitizenBuildQueue.clear();
+    f.mIgnoredTargets.clear();
 }
 
-raw_array!(EeUnitsComplexUnitArray, *mut EeCxxComplexUnit);
-raw_array!(EeUnitsProductionArray, EeUnitsProductionEntry);
-raw_array!(EeUnitsLongArray, i32);
-raw_array!(EeUnitsTileArray, EeUnitsTilePoint);
-raw_array!(EeUnitsUnitArray, *mut EeCxxUnit);
-raw_array!(EeUnitsIgnoredArray, EeUnitsIgnoredTarget);
-raw_array!(EeCalamityArray, *mut EeCxxCalamity);
-raw_array!(EeCalamityClassArray, *mut EeCxxCalamityClass);
-
-/// The constructor's: every array zeroed.
-pub fn init(f: &mut EeUnitsComplexUnitFields) {
-    f.mCargo.init();
-    f.mBuildQueue.init();
-    f.mHeldUnits.init();
-    f.mUnitVariables.init();
-    f.mBoundedPathTiles.init();
-    f.mCitizenBuildQueue.init();
-    f.mIgnoredTargets.init();
-}
-
-/// The destructor's: every array freed.
+/// Frees the backing storage of all owned `Vec` containers on `EEComplexUnit`.
 pub fn free(f: &mut EeUnitsComplexUnitFields) {
-    f.mCargo.free();
-    f.mBuildQueue.free();
-    f.mHeldUnits.free();
-    f.mUnitVariables.free();
-    f.mBoundedPathTiles.free();
-    f.mCitizenBuildQueue.free();
-    f.mIgnoredTargets.free();
-}
-
-/// `EEComplexUnit::~EEComplexUnit`'s (after its FreeNode): the containers' storage freed.
-///
-/// # Safety
-/// `unit` is a live `EEComplexUnit` (as `RTSUnit*`).
-pub unsafe fn ee_units_cu_arrays_free(unit: *mut std::ffi::c_void) {
-    // SAFETY: the caller's contract; the record at the complex head's offset
-    free(unsafe { &mut *((unit as usize + super::heads::COMPLEX_UNIT_FIELDS) as *mut EeUnitsComplexUnitFields) });
-}
-
-/// A unit's turret angles (`mTurretAngles`; units round 22: were the C++'s `new float[n]` and `delete[]`): `n`
-/// zeroed floats after a word that holds `n`, so that [`turret_angles_free`] knows the size. Never null (C++'s
-/// `new float[0]` was not either).
-pub fn turret_angles_new(n: usize) -> *mut f32 {
-    let mut words = vec![0u64; 1 + n.div_ceil(2)].into_boxed_slice();
-    words[0] = n as u64;
-    let base = Box::into_raw(words) as *mut u64;
-    // SAFETY: the data follow the header word inside the allocation
-    unsafe { base.add(1) as *mut f32 }
-}
-
-/// Frees angles of [`turret_angles_new`] (null: nothing, as `delete[] NULL`).
-///
-/// # Safety
-/// `angles` is null or [`turret_angles_new`]'s, not freed yet.
-pub unsafe fn turret_angles_free(angles: *mut f32) {
-    if angles.is_null() {
-        return;
-    }
-    // SAFETY: the caller's contract: the header word precedes the data
-    unsafe {
-        let base = (angles as *mut u64).sub(1);
-        let words = 1 + (*base as usize).div_ceil(2);
-        drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(base, words)));
-    }
+    f.mCargo = Vec::new();
+    f.mBuildQueue = Vec::new();
+    f.mHeldUnits = Vec::new();
+    f.mUnitVariables = Vec::new();
+    f.mBoundedPathTiles = Vec::new();
+    f.mCitizenBuildQueue = Vec::new();
+    f.mIgnoredTargets = Vec::new();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn turret_angles_are_zeroed_and_freed() {
-        for n in [0usize, 1, 2, 5] {
-            let a = turret_angles_new(n);
-            assert!(!a.is_null());
-            // SAFETY: n floats
-            assert!((0..n).all(|i| unsafe { *a.add(i) } == 0.0));
-            // SAFETY: the angles just made
-            unsafe { turret_angles_free(a) };
-        }
-        // SAFETY: null is nothing
-        unsafe { turret_angles_free(std::ptr::null_mut()) };
-    }
+    use crate::ids::UnitId;
 
     #[test]
     fn grows_erases_and_frees() {
         let mut f = EeUnitsComplexUnitFields::default();
-        init(&mut f);
         assert!(f.mCargo.is_empty());
-        for i in 1..=5usize {
-            f.mCargo.push(i as *mut EeCxxComplexUnit);
+        for i in 1..=5u32 {
+            f.mCargo.push(Some(UnitId::from_parts(i, 1)));
         }
         f.mCargo.remove(1);
-        f.mCargo.insert(0, 9 as *mut _);
-        let cargo: Vec<usize> = f.mCargo.as_slice().iter().map(|&c| c as usize).collect();
+        f.mCargo.insert(0, Some(UnitId::from_parts(9, 1)));
+        let cargo: Vec<u32> = f.mCargo.iter().map(|c| c.unwrap().index()).collect();
         assert_eq!(cargo, [9, 1, 3, 4, 5]);
         f.mCargo.clear();
-        assert!(f.mCargo.is_empty() && f.mCargo.mCapacity > 0);
+        assert!(f.mCargo.is_empty() && f.mCargo.capacity() > 0);
         free(&mut f);
-        assert!(f.mCargo.mData.is_null() && f.mCargo.mCapacity == 0);
+        assert!(f.mCargo.is_empty() && f.mCargo.capacity() == 0);
     }
 }

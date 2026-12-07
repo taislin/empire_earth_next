@@ -1,6 +1,6 @@
 //! EEScreens.cpp's member shims Rust answers itself (LLE/UI lane, round 4, the data records pass): the calls of
 //! [`Cpp`](crate::screens::game_cpp::Cpp) marked `= scr_rec::name` in game_cpp.rs. Each was a one-statement C++
-//! shim that read or wrote one member of a Rust `#[repr(C)]` record a C++ class derives from: the game options'
+//! shim that read or wrote one member of a Rust C-layout record a C++ class derives from: the game options'
 //! and their players' (`EeAppOptionsFields`, `EeAppOptionsPlayerFields`, each its class's first base), the
 //! settings', the camera's, the mouse's, the units', the scenario intro manager's and the main game form's. The
 //! reaches are uit_direct.rs' helpers.
@@ -13,7 +13,6 @@
 #![cfg_attr(test, allow(dead_code))]
 
 use ee_sim::world::unit_fields::EeUnitsUnitFields;
-use ee_sim::world_field;
 
 use crate::app::game_options::{EeAppOptionsFields, EeAppOptionsPlayerFields};
 use crate::screens::form_managers::sci_fields;
@@ -281,7 +280,7 @@ pub(crate) fn unit_class_command(unit: usize, index: u32) -> u32 {
     crate::screens::uit_direct::mg_class_command(unit, index) as u32
 }
 pub(crate) fn sc_complex_can_be_hidden(complex: usize) -> bool {
-    with_unit(complex, false, |c| world_field!(c.complex(), mCanBeHidden))
+    with_unit(complex, false, |c| c.complex_fields().mCanBeHidden)
 }
 /// `mHiddenFlags |= kHiddenFlagMoved` (the complex unit's EEUnit record).
 pub(crate) fn sc_complex_mark_moved(complex: usize) {

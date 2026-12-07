@@ -34,7 +34,6 @@ pub fn is_cell_set(grid: &Grid<u8>, x: u32, y: u32) -> bool {
 }
 
 /// `EERMRing`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Ring {
     pub center: Point,
@@ -43,7 +42,6 @@ pub struct Ring {
 }
 
 /// `GERectangle`, as the generator reads it.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Rect {
     pub left: f32,
@@ -53,7 +51,6 @@ pub struct Rect {
 }
 
 /// `EERMCircle`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Circle {
     pub center: Point,
@@ -71,7 +68,6 @@ impl Circle {
 }
 
 /// `EERMObject`. `object_type` is meaningful for trees only (the C++ leaves it unset on the other kinds).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Object {
     pub location: Point,
@@ -80,7 +76,6 @@ pub struct Object {
 }
 
 /// `EERMFeature`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Feature {
     pub angle: f32,
@@ -93,7 +88,6 @@ pub struct Feature {
 }
 
 /// `EERMResourceKind`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ResourceKind {
     pub minimum: i32,
@@ -104,7 +98,6 @@ pub struct ResourceKind {
 }
 
 /// `EERMResourceSlot`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ResourceSlot {
     pub id: i32,
@@ -113,7 +106,6 @@ pub struct ResourceSlot {
 }
 
 /// `EERMSpacingRule`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SpacingRule {
     pub kind: i32,
@@ -158,8 +150,7 @@ pub const TEAM_INNER_NEUTRAL: i32 = -16;
 pub const TEAM_OUTER_NEUTRAL: i32 = -15;
 pub const TEAM_MOON: i32 = -14;
 
-/// Every scalar the generator reads or writes (`EERandomMap`'s members), `#[repr(C)]`: the C++ adapter fills it.
-#[repr(C)]
+/// Every scalar the generator reads or writes (`EERandomMap`'s members).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Settings {
     pub random_seed: u32,

@@ -35,7 +35,7 @@ pub struct EeWonLanRecv {
     pub new_socket: bool,
 }
 
-pub fn recv(op_ok: bool, is_captain: bool, socket_has_client: bool) -> EeWonLanRecv {
+pub(crate) fn recv(op_ok: bool, is_captain: bool, socket_has_client: bool) -> EeWonLanRecv {
     if !op_ok {
         return EeWonLanRecv::default();
     }
@@ -43,7 +43,7 @@ pub fn recv(op_ok: bool, is_captain: bool, socket_has_client: bool) -> EeWonLanR
 }
 
 /// `HandleMessage`: the host's messages to itself still carry the two-byte length prefix.
-pub fn message_offset(is_captain: bool, from_me: bool) -> usize {
+pub(crate) fn message_offset(is_captain: bool, from_me: bool) -> usize {
     if is_captain && from_me {
         2
     } else {
@@ -52,7 +52,7 @@ pub fn message_offset(is_captain: bool, from_me: bool) -> usize {
 }
 
 /// `SendMessageToClient` (host only): to itself, to the player's socket, or nowhere (not hosting, no socket).
-pub fn send_to_client(is_captain: bool, connected: bool, to_me: bool, has_socket: bool) -> EeWonLanRoute {
+pub(crate) fn send_to_client(is_captain: bool, connected: bool, to_me: bool, has_socket: bool) -> EeWonLanRoute {
     if !is_captain || !connected {
         EeWonLanRoute::Drop
     } else if to_me {
@@ -65,7 +65,7 @@ pub fn send_to_client(is_captain: bool, connected: bool, to_me: bool, has_socket
 }
 
 /// `SendMessageToCaptain`: the host handles its own, a joiner sends on the host socket (and stamps its ping time).
-pub fn send_to_captain(connected: bool, is_captain: bool, has_server_socket: bool) -> EeWonLanRoute {
+pub(crate) fn send_to_captain(connected: bool, is_captain: bool, has_server_socket: bool) -> EeWonLanRoute {
     if !connected {
         EeWonLanRoute::Drop
     } else if is_captain {
@@ -96,7 +96,12 @@ pub struct EeWonLanClosed {
     pub lost_host: bool,
 }
 
-pub fn socket_closed(have_socket: bool, is_captain: bool, has_client: bool, is_server_socket: bool) -> EeWonLanClosed {
+pub(crate) fn socket_closed(
+    have_socket: bool,
+    is_captain: bool,
+    has_client: bool,
+    is_server_socket: bool,
+) -> EeWonLanClosed {
     if !have_socket {
         return EeWonLanClosed::default();
     }
@@ -117,7 +122,7 @@ pub struct EeWonLanSummary {
     pub event: i32,
 }
 
-pub fn summary_outcome(read_ok: bool, existed: bool) -> EeWonLanSummary {
+pub(crate) fn summary_outcome(read_ok: bool, existed: bool) -> EeWonLanSummary {
     if read_ok {
         EeWonLanSummary { keep: true, event: if existed { 2 } else { 0 } }
     } else {
@@ -126,17 +131,17 @@ pub fn summary_outcome(read_ok: bool, existed: bool) -> EeWonLanSummary {
 }
 
 /// `CanBroadcastGame`: this lobby hosts a LAN game and discovery runs.
-pub fn can_broadcast(is_captain: bool, discovery: bool, have_game: bool, game_type: i32) -> bool {
+pub(crate) fn can_broadcast(is_captain: bool, discovery: bool, have_game: bool, game_type: i32) -> bool {
     is_captain && discovery && have_game && game_type == crate::staging::GAME_LAN
 }
 
 /// `AdvertiseGame` / `RemoveGameAdvertisement`: only LAN games are advertised.
-pub fn advertises(game_type: i32) -> bool {
+pub(crate) fn advertises(game_type: i32) -> bool {
     game_type == crate::staging::GAME_LAN
 }
 
 /// `HostGame` / `JoinGame`: a direct-connect game with the CD-key check authenticates its peers.
-pub fn needs_peer_auth(game_type: i32, cd_key_check: bool) -> bool {
+pub(crate) fn needs_peer_auth(game_type: i32, cd_key_check: bool) -> bool {
     game_type == crate::staging::GAME_DIRECT && cd_key_check
 }
 
@@ -152,7 +157,7 @@ pub enum EeWonLanJoinStep {
     Again = 4,
 }
 
-pub fn join_step(status: i32) -> EeWonLanJoinStep {
+pub(crate) fn join_step(status: i32) -> EeWonLanJoinStep {
     match status {
         0 => EeWonLanJoinStep::Joined,
         1 => EeWonLanJoinStep::Fail,
@@ -164,7 +169,7 @@ pub fn join_step(status: i32) -> EeWonLanJoinStep {
 
 /// `ReadJoinReply`: a listed player is the joiner itself (1), the host (2: linked to the host socket and made
 /// captain) or another player (0). The joiner's own id wins over the captain's.
-pub fn reply_role(id: u16, my_id: u16, captain_id: u16) -> i32 {
+pub(crate) fn reply_role(id: u16, my_id: u16, captain_id: u16) -> i32 {
     if id == my_id {
         1
     } else if id == captain_id {
@@ -176,7 +181,7 @@ pub fn reply_role(id: u16, my_id: u16, captain_id: u16) -> i32 {
 
 /// `HandleClientAction`'s actions in the LAN room (room spec bit 8, connected, a client): the options popup (18),
 /// ignore (5), unignore (12), whisper (16), kick (7); 0 for anything else.
-pub fn client_action(connected: bool, room_spec: i32, has_client: bool, action: i32) -> i32 {
+pub(crate) fn client_action(connected: bool, room_spec: i32, has_client: bool, action: i32) -> i32 {
     if !connected || room_spec & 8 == 0 || !has_client {
         return 0;
     }
@@ -197,7 +202,7 @@ pub struct EeWonLanChatCommand {
     pub whisper: bool,
 }
 
-pub fn chat_command(connected: bool, room_flags: i32, command: i32, has_target: bool) -> EeWonLanChatCommand {
+pub(crate) fn chat_command(connected: bool, room_flags: i32, command: i32, has_target: bool) -> EeWonLanChatCommand {
     let none = EeWonLanChatCommand::default();
     if !connected || room_flags & 8 == 0 {
         return none;
@@ -221,7 +226,7 @@ pub fn chat_command(connected: bool, room_flags: i32, command: i32, has_target: 
 
 /// `HandleChatMessage`: a whisper from someone else plays the whisper sound (if chat sounds are on) and sets the
 /// reply name.
-pub fn whisper_received(whisper: bool, from_me: bool) -> bool {
+pub(crate) fn whisper_received(whisper: bool, from_me: bool) -> bool {
     whisper && !from_me
 }
 
@@ -238,18 +243,18 @@ pub fn refresh(screen: i32) -> i32 {
 pub(crate) const DIALOG_OK: i32 = 0x186a1;
 
 /// `ChangeLanName`: saved when the dialog was confirmed with a name.
-pub fn lan_name_accepted(result: i32, name_length: usize) -> bool {
+pub(crate) fn lan_name_accepted(result: i32, name_length: usize) -> bool {
     result == DIALOG_OK && name_length != 0
 }
 
 /// `ChangeLanPort`: saved (and discovery restarted) when the dialog was confirmed with another port.
-pub fn lan_port_accepted(result: i32, old_port: i32, new_port: i32) -> bool {
+pub(crate) fn lan_port_accepted(result: i32, old_port: i32, new_port: i32) -> bool {
     result == DIALOG_OK && new_port != old_port
 }
 
 /// `HandleChangeDirectConnect`: the default port (the config's when there is one, else the lobby's), the game's
 /// name (the address when none was typed) and the event (2 a known game changed, 0 a new one).
-pub fn direct_default_port(have_config: bool, config_port: i32, lobby_port: i32) -> i32 {
+pub(crate) fn direct_default_port(have_config: bool, config_port: i32, lobby_port: i32) -> i32 {
     if have_config {
         config_port
     } else {
@@ -257,113 +262,16 @@ pub fn direct_default_port(have_config: bool, config_port: i32, lobby_port: i32)
     }
 }
 
-pub fn direct_name_is_address(name_length: usize) -> bool {
+pub(crate) fn direct_name_is_address(name_length: usize) -> bool {
     name_length == 0
 }
 
-pub fn direct_event(existed: bool) -> i32 {
+pub(crate) fn direct_event(existed: bool) -> i32 {
     if existed {
         2
     } else {
         0
     }
-}
-
-// ---- the C ABI
-
-pub fn ee_won_lanlogic_recv(op_ok: bool, is_captain: bool, socket_has_client: bool) -> EeWonLanRecv {
-    recv(op_ok, is_captain, socket_has_client)
-}
-
-pub fn ee_won_lanlogic_message_offset(is_captain: bool, from_me: bool) -> usize {
-    message_offset(is_captain, from_me)
-}
-
-pub fn ee_won_lanlogic_send_to_client(
-    is_captain: bool,
-    connected: bool,
-    to_me: bool,
-    has_socket: bool,
-) -> EeWonLanRoute {
-    send_to_client(is_captain, connected, to_me, has_socket)
-}
-
-pub fn ee_won_lanlogic_send_to_captain(connected: bool, is_captain: bool, has_server_socket: bool) -> EeWonLanRoute {
-    send_to_captain(connected, is_captain, has_server_socket)
-}
-
-pub fn ee_won_lanlogic_socket_closed(
-    have_socket: bool,
-    is_captain: bool,
-    has_client: bool,
-    is_server_socket: bool,
-) -> EeWonLanClosed {
-    socket_closed(have_socket, is_captain, has_client, is_server_socket)
-}
-
-pub fn ee_won_lanlogic_summary(read_ok: bool, existed: bool) -> EeWonLanSummary {
-    summary_outcome(read_ok, existed)
-}
-
-pub fn ee_won_lanlogic_can_broadcast(is_captain: bool, discovery: bool, have_game: bool, game_type: i32) -> bool {
-    can_broadcast(is_captain, discovery, have_game, game_type)
-}
-
-pub fn ee_won_lanlogic_advertises(game_type: i32) -> bool {
-    advertises(game_type)
-}
-
-pub fn ee_won_lanlogic_needs_peer_auth(game_type: i32, cd_key_check: bool) -> bool {
-    needs_peer_auth(game_type, cd_key_check)
-}
-
-pub fn ee_won_lanlogic_join_step(status: i32) -> EeWonLanJoinStep {
-    join_step(status)
-}
-
-pub fn ee_won_lanlogic_reply_role(id: u16, my_id: u16, captain_id: u16) -> i32 {
-    reply_role(id, my_id, captain_id)
-}
-
-pub fn ee_won_lanlogic_client_action(connected: bool, room_spec: i32, has_client: bool, action: i32) -> i32 {
-    client_action(connected, room_spec, has_client, action)
-}
-
-pub fn ee_won_lanlogic_chat_command(
-    connected: bool,
-    room_flags: i32,
-    command: i32,
-    has_target: bool,
-) -> EeWonLanChatCommand {
-    chat_command(connected, room_flags, command, has_target)
-}
-
-pub fn ee_won_lanlogic_whisper_received(whisper: bool, from_me: bool) -> bool {
-    whisper_received(whisper, from_me)
-}
-
-pub fn ee_won_lanlogic_refresh(screen: i32) -> i32 {
-    refresh(screen)
-}
-
-pub fn ee_won_lanlogic_name_accepted(result: i32, name_length: usize) -> bool {
-    lan_name_accepted(result, name_length)
-}
-
-pub fn ee_won_lanlogic_port_accepted(result: i32, old_port: i32, new_port: i32) -> bool {
-    lan_port_accepted(result, old_port, new_port)
-}
-
-pub fn ee_won_lanlogic_direct_default_port(have_config: bool, config_port: i32, lobby_port: i32) -> i32 {
-    direct_default_port(have_config, config_port, lobby_port)
-}
-
-pub fn ee_won_lanlogic_direct_name_is_address(name_length: usize) -> bool {
-    direct_name_is_address(name_length)
-}
-
-pub fn ee_won_lanlogic_direct_event(existed: bool) -> i32 {
-    direct_event(existed)
 }
 
 #[cfg(test)]

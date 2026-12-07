@@ -929,28 +929,15 @@ pub fn run<H: UcHost + UcbRust + ?Sized>(
 #[cfg(not(test))]
 pub(crate) mod game {
     use super::*;
-    use std::os::raw::c_void;
 
-    use crate::units::uc_body::game::ee_units_uc_host;
+    use crate::units::uc_body::game::uc_host;
 
     /// The buildings' host (`ee_units_uc_host`, EEUnitClass.cpp's since units round 14; the plain statements are the views').
     struct GameB;
 
     impl UcbRust for GameB {
         fn block_ring(&mut self, corners: i32, ring: [i32; 4], tiles: u64, append: bool) {
-            // SAFETY: the list is the caller's live tile vector
-            unsafe {
-                crate::units::uu_ffi::ee_units_uu_block_ring(
-                    corners,
-                    ring[0],
-                    ring[1],
-                    ring[2],
-                    ring[3],
-                    tiles as usize as *mut c_void,
-                    u8::from(append),
-                    0,
-                )
-            }
+            crate::units::uu_ffi::block_ring_handle(corners, ring, tiles, append, false);
         }
     }
 
@@ -966,38 +953,20 @@ pub(crate) mod game {
                 return v;
             }
             // SAFETY: the body runs inside the C++ member that handed over its live class and unit
-            unsafe { ee_units_uc_host(op, class as usize as *mut c_void, unit as usize as *mut c_void, a, b, c, f) }
+            uc_host(op, [class, unit, a], [b, c], f)
         }
     }
 
-    /// The buildings' body `what` (`EE_UNITS_UCB_DO_*`) of `class` on `unit`: `a` an object, `b`, `c` values, `m`
-    /// a transformation (or NULL); the created unit, the choice, or 0.
-    ///
-    /// # Safety
-    /// `class` is a live `EEUnitClass`, `unit` a live `EEComplexUnit` (or NULL), `m` NULL or live, on the
-    /// simulation thread.
-    pub unsafe fn ee_units_ucb_call(
-        what: i32,
-        class: *mut c_void,
-        unit: *mut c_void,
-        a: u64,
-        b: i64,
-        c: i64,
-        m: *const [[f32; 4]; 4],
-    ) -> i64 {
-        // SAFETY: the caller's transformation
-        let matrix = if m.is_null() { None } else { Some(unsafe { *m }) };
-        run(&mut GameB, what, class as usize as u64, unit as usize as u64, a, b, c, matrix)
+    /// The buildings' body `stmt` (`EE_UNITS_UCB_DO_*`) of `objs = [class, unit, a]` with `args = [b, c]` and
+    /// optional transformation `matrix`; returns the created unit, the choice, or 0.
+    pub fn ee_units_ucb_call(stmt: i32, objs: [u64; 3], args: [i64; 2], matrix: Option<[[f32; 4]; 4]>) -> i64 {
+        run(&mut GameB, stmt, objs[0], objs[1], objs[2], args[0], args[1], matrix)
     }
 
     /// `EEGetWallPiecePart(index, flag)`.
-    ///
-    /// # Safety
-    /// `flag` is a live bool.
-    pub unsafe fn ee_units_ucb_wall_piece_part(index: i32, flag: *mut bool) -> i32 {
+    pub fn ee_units_ucb_wall_piece_part(index: i32, flag: &mut bool) -> i32 {
         let (part, corner) = wall_piece_part(i64::from(index));
-        // SAFETY: the caller's flag
-        unsafe { *flag = corner };
+        *flag = corner;
         part as i32
     }
 }

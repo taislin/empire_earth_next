@@ -409,7 +409,7 @@ pub struct EeWonCompExtraData {
 ///
 /// # Safety
 /// `x` is NULL or a component's extra data, not freed before; the game's host is registered.
-pub unsafe fn ee_won_comp_extra_free(x: *mut EeWonCompExtraData) {
+pub(crate) unsafe fn ee_won_comp_extra_free(x: *mut EeWonCompExtraData) {
     if x.is_null() {
         return;
     }
@@ -578,7 +578,8 @@ pub fn ee_won_comp_host_register(host: EeWonGuiHostFn) {
 }
 
 /// A world's component host on this thread (drivers and tests; NULL removes it).
-pub fn ee_won_comp_host_world(host: EeWonGuiHostFn) {
+#[cfg(test)]
+pub(crate) fn ee_won_comp_host_world(host: EeWonGuiHostFn) {
     WORLD_HOST.with(|h| h.set(host));
 }
 

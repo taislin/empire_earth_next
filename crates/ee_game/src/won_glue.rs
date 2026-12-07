@@ -464,7 +464,7 @@ unsafe extern "C" fn forward_event(event: *const c_void) {
         crate::screens::ui_thread_ffi::ee_screens_ui_event(
             e.event_type,
             key,
-            text.text.as_ptr() as *const std::ffi::c_char,
+            text.text.as_ptr().cast::<std::ffi::c_char>(),
             text.cursor,
             text.length,
         )
@@ -571,185 +571,189 @@ fn clear_player(p: usize) -> isize {
 /// lobby's surfaces; the UI thread's quit post and action queue.
 #[cfg(not(test))]
 fn game_host(op: Op, a: isize, b: isize, _out: Out) -> Option<isize> {
-    use crate::gamecpp::global_objects as gobj;
-    use crate::gamecpp::globals::get;
-    use crate::gamecpp::records::{g_rts, lobby_options_ptr, server_fields};
-    use ee_net::net::ffi_server::EeNetSvSet;
-    let lobby_lock = || lobby_options_ptr() + gobj::OPT_LOCK;
-    let defaults = || gobj::prefs() + gobj::PREFS_SETTINGS + gobj::SET_OPTIONS;
-    let net = crate::gamecpp::net::global;
-    let comm = || get!(gCommunications) as usize;
-    let p = |x: isize| x as usize;
-    Some(match op {
-        // the options' and the world's locks
-        Op::OptionsReadLock => rw_lock(lobby_lock(), 0),
-        Op::OptionsReadUnlock => rw_lock(lobby_lock(), 1),
-        Op::OptionsWriteLock => rw_lock(lobby_lock(), 2),
-        Op::OptionsEnd => rw_lock(lobby_lock(), 3),
-        Op::WorldWriteLock => rw_lock(&g_rts().mLock as *const _ as usize, 2),
-        Op::WorldWriteUnlock => rw_lock(&g_rts().mLock as *const _ as usize, 3),
-        // the options and their slots
-        Op::DefaultOptions => defaults() as isize,
-        Op::OptionsPlayerAt => gobj::opt_slot(p(a), b as u32) as isize,
-        Op::OptionsCopyLobby => {
-            crate::gamecpp::options::ee_gamecpp_options_assign(
-                lobby_options_ptr() as *mut c_void,
-                defaults() as *const c_void,
-            );
-            0
-        }
-        Op::SetLastGameOptions => {
-            crate::gamecpp::preferences::ee_gamecpp_prefs_set_last_options(
-                gobj::prefs() as *mut c_void,
-                lobby_options_ptr() as *const c_void,
-            );
-            0
-        }
-        Op::PlayerGetNameEmpty => {
-            let name = p(a) + gobj::opt_slot_name(0, 0) - gobj::opt_slot(0, 0);
-            crate::gamecpp::preferences::get_text(name, true).is_empty() as isize
-        }
-        Op::PlayerNew => clear_player(lobby_player_record() as usize),
-        Op::HostMeNew => clear_player(lobby_host_me() as usize),
-        Op::PlayerCommit => copy_player(gobj::opt_slot(lobby_options_ptr(), a as u32), lobby_player_record() as usize),
-        Op::PlayerCopyTo => copy_player(p(a), lobby_player_record() as usize),
-        Op::PlayerRecord => lobby_player_record(),
-        Op::HostMe => lobby_host_me(),
-        Op::ServerNew => {
-            let f = SERVER_NEW.load(Ordering::Acquire);
-            if f != 0 {
-                // SAFETY: callback registered by `ee_app_won_glue_init`
-                unsafe { std::mem::transmute::<usize, unsafe extern "C" fn()>(f)() };
-            } else {
-                #[cfg(not(test))]
-                // SAFETY: pure-Rust replacement for `EEWonFrontHost.inl`'s `WonLobbyServerNew`
-                unsafe {
-                    let adapter = crate::gamecpp::global_objects::pref().mNetworkAdapter as u32;
-                    *core::ptr::addr_of_mut!(crate::gamecpp::globals::gCommunications) =
-                        crate::gamecpp::session_objs::server_new(c"TestGame".as_ptr(), adapter, 0, 0, false, false);
-                }
-            }
-            0
-        }
-        Op::ProtocolLocalAddress => {
-            static PROTO_ADDR: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-            let addr = static_wide_string(&PROTO_ADDR);
-            let local = ee_net::net::ffi_protocol::ee_net_pr_local_address(a as usize, b as u32);
-            crate::gamecpp::wstr::assign(addr, &local);
-            addr as isize
-        }
-        Op::GameAddressSet | Op::GameAddressRef => {
-            static LOCAL_ADDR: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-            let addr = static_wide_string(&LOCAL_ADDR);
-            if op == Op::GameAddressSet {
-                let host = ee_won_lobby::gluesplit::game::game_address_host(a);
-                crate::gamecpp::wstr::assign(addr, &host);
+    unsafe {
+        use crate::gamecpp::global_objects as gobj;
+        use crate::gamecpp::globals::get;
+        use crate::gamecpp::records::{g_rts, lobby_options_ptr, server_fields};
+        use ee_net::net::ffi_server::EeNetSvSet;
+        let lobby_lock = || lobby_options_ptr() + gobj::OPT_LOCK;
+        let defaults = || gobj::prefs() + gobj::PREFS_SETTINGS + gobj::SET_OPTIONS;
+        let net = crate::gamecpp::net::global;
+        let comm = || get!(gCommunications) as usize;
+        let p = |x: isize| x as usize;
+        Some(match op {
+            // the options' and the world's locks
+            Op::OptionsReadLock => rw_lock(lobby_lock(), 0),
+            Op::OptionsReadUnlock => rw_lock(lobby_lock(), 1),
+            Op::OptionsWriteLock => rw_lock(lobby_lock(), 2),
+            Op::OptionsEnd => rw_lock(lobby_lock(), 3),
+            Op::WorldWriteLock => rw_lock(&g_rts().mLock as *const _ as usize, 2),
+            Op::WorldWriteUnlock => rw_lock(&g_rts().mLock as *const _ as usize, 3),
+            // the options and their slots
+            Op::DefaultOptions => defaults() as isize,
+            Op::OptionsPlayerAt => gobj::opt_slot(p(a), b as u32) as isize,
+            Op::OptionsCopyLobby => {
+                crate::gamecpp::options::ee_gamecpp_options_assign(
+                    lobby_options_ptr() as *mut c_void,
+                    defaults() as *const c_void,
+                );
                 0
-            } else {
+            }
+            Op::SetLastGameOptions => {
+                crate::gamecpp::preferences::ee_gamecpp_prefs_set_last_options(
+                    gobj::prefs() as *mut c_void,
+                    lobby_options_ptr() as *const c_void,
+                );
+                0
+            }
+            Op::PlayerGetNameEmpty => {
+                let name = p(a) + gobj::opt_slot_name(0, 0) - gobj::opt_slot(0, 0);
+                crate::gamecpp::preferences::get_text(name, true).is_empty() as isize
+            }
+            Op::PlayerNew => clear_player(lobby_player_record() as usize),
+            Op::HostMeNew => clear_player(lobby_host_me() as usize),
+            Op::PlayerCommit => {
+                copy_player(gobj::opt_slot(lobby_options_ptr(), a as u32), lobby_player_record() as usize)
+            }
+            Op::PlayerCopyTo => copy_player(p(a), lobby_player_record() as usize),
+            Op::PlayerRecord => lobby_player_record(),
+            Op::HostMe => lobby_host_me(),
+            Op::ServerNew => {
+                let f = SERVER_NEW.load(Ordering::Acquire);
+                if f != 0 {
+                    // SAFETY: callback registered by `ee_app_won_glue_init`
+                    std::mem::transmute::<usize, unsafe extern "C" fn()>(f)();
+                } else {
+                    #[cfg(not(test))]
+                    // SAFETY: pure-Rust replacement for `EEWonFrontHost.inl`'s `WonLobbyServerNew`
+                    {
+                        let adapter = crate::gamecpp::global_objects::with_pref(|p| p.mNetworkAdapter as u32);
+                        crate::gamecpp::globals::set!(
+                            gCommunications,
+                            crate::gamecpp::session_objs::server_new(c"TestGame".as_ptr(), adapter, 0, 0, false, false)
+                        );
+                    }
+                }
+                0
+            }
+            Op::ProtocolLocalAddress => {
+                static PROTO_ADDR: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+                let addr = static_wide_string(&PROTO_ADDR);
+                let local = ee_net::net::ffi_protocol::ee_net_pr_local_address(a as usize, b as u32);
+                crate::gamecpp::wstr::assign(addr, &local);
                 addr as isize
             }
-        }
-        Op::ActionNew => new_rust_simple_action(1, a as usize) as isize,
-        Op::ActionDereference => {
-            crate::screens::obj_direct::ref_release(a as usize);
-            0
-        }
-        // the map type: a generator's name, a name's generator
-        Op::OptionMapTypeGenerator => {
-            let name = ee_sim::rmap::object::ee_rmap_generator_text(a as u32, false);
-            // SAFETY: the generator's NUL-ended name ("" past the table)
-            let name = unsafe { std::ffi::CStr::from_ptr(name) }.to_bytes();
-            crate::gamecpp::preferences::set_text(lobby_options_ptr() + gobj::OPT_MAP_TYPE, true, name);
-            0
-        }
-        Op::MapIndexClear => {
-            MAP_INDEX.store(0, Ordering::Relaxed);
-            0
-        }
-        Op::OptGetMapTypeIndex => {
-            let mut index = MAP_INDEX.load(Ordering::Relaxed) as u32;
-            let name =
-                std::ffi::CString::new(crate::gamecpp::wstr::bytes(p(a) + gobj::OPT_MAP_TYPE)).unwrap_or_default();
-            // SAFETY: a C string, our out value (EERMFindGenerator: the index set only when found)
-            unsafe { ee_sim::rmap::object::ee_rmap_find_generator(name.as_ptr(), &mut index) };
-            MAP_INDEX.store(index as usize, Ordering::Relaxed);
-            index as i32 as isize
-        }
-        // the communications (their Rust objects)
-        Op::CommIsServer => (net().server != 0) as isize,
-        Op::ServerStartThreads => {
-            ee_net::net::ffi_server::ee_net_sv_start_threads(net().server);
-            0
-        }
-        Op::ServerPublished => {
-            (ee_net::net::ffi_server::ee_net_sv_get(
-                net().server,
-                ee_net::net::ffi_server::EeNetSvGet::GameWasPublished,
-            ) != 0) as isize
-        }
-        Op::ServerAllowNewPlayersOff => {
-            ee_net::net::ffi_server::ee_net_sv_allow_new_players(net().server, false);
-            0
-        }
-        Op::ServerSetLoadingState => {
-            net().sv_set(EeNetSvSet::GameState, 2);
-            0
-        }
-        Op::ServerStopPing => {
-            net().sv_set(EeNetSvSet::Ping, 0);
-            0
-        }
-        Op::ServerResetXfer => {
-            let server = net().server;
-            ee_net::net::ffi_protocol::ee_net_pr_reset(
-                ee_net::net::ffi_server::ee_net_sv_protocol(server),
-                ee_net::net::ffi_server::ee_net_sv_server(server),
-                true,
-                0,
-            );
-            0
-        }
-        // SAFETY (the two): gCommunications is the live EEServer
-        Op::ServerClearLoadResponses => {
-            unsafe { (*server_fields(comm())).mNumLoadResponses = 0 };
-            0
-        }
-        Op::ServerSetLoadState => {
-            unsafe { (*server_fields(comm())).mLoadState = 1 };
-            0
-        }
-        Op::ClientStartThreads | Op::ClientStartThreadsDynamic => {
-            ee_net::net::ffi_client::ee_net_cl_start_threads(net().client);
-            0
-        }
-        // the user interface thread: the quit post, the action queue
-        Op::PostQuit => {
-            let thread = crate::gamecpp::records::user_interface().mThread;
-            // SAFETY: the UI object's live thread
-            unsafe {
-                ee_base::ts::ee_ts_thread_post(thread.cast(), 0x12, std::ptr::null_mut(), std::ptr::null_mut(), false)
-            };
-            0
-        }
-        Op::UiPostAction => {
-            crate::screens::actions_ffi::ee_screens_actions_post(a as *mut c_void);
-            0
-        }
-        // the lobby's surfaces and the game window
-        Op::SecondarySurface => crate::gamecpp::rast::rast().secondary_surface() as isize,
-        // SAFETY (the two): the caller's live GESurface
-        Op::SurfaceWidth => (unsafe { ee_render::ge::cppobj::surface_logical_size(p(a), false) }) as i32 as isize,
-        Op::SurfaceHeight => (unsafe { ee_render::ge::cppobj::surface_logical_size(p(a), true) }) as i32 as isize,
-        Op::GameOsWindow => {
-            let window = get!(gGameWindow) as usize;
-            // SAFETY: gGameWindow is the live game window (a GEWindow: its only member is its Rust object)
-            unsafe {
-                let w = ee_render::ge::cppobj::plain::<ee_render::ge::smallobj::EeGeWin>(window);
-                ee_render::ge::smallobj::ee_ge_win_os(w) as isize
+            Op::GameAddressSet | Op::GameAddressRef => {
+                static LOCAL_ADDR: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+                let addr = static_wide_string(&LOCAL_ADDR);
+                if op == Op::GameAddressSet {
+                    let host = ee_won_lobby::gluesplit::game::game_address_host(a);
+                    crate::gamecpp::wstr::assign(addr, &host);
+                    0
+                } else {
+                    addr as isize
+                }
             }
-        }
-        _ => return None,
-    })
+            Op::ActionNew => new_rust_simple_action(1, a as usize) as isize,
+            Op::ActionDereference => {
+                crate::screens::obj_direct::ref_release(a as usize);
+                0
+            }
+            // the map type: a generator's name, a name's generator
+            Op::OptionMapTypeGenerator => {
+                let name = ee_sim::rmap::object::ee_rmap_generator_text(a as u32, false);
+                // SAFETY: the generator's NUL-ended name ("" past the table)
+                let name = { std::ffi::CStr::from_ptr(name) }.to_bytes();
+                crate::gamecpp::preferences::set_text(lobby_options_ptr() + gobj::OPT_MAP_TYPE, true, name);
+                0
+            }
+            Op::MapIndexClear => {
+                MAP_INDEX.store(0, Ordering::Relaxed);
+                0
+            }
+            Op::OptGetMapTypeIndex => {
+                let mut index = MAP_INDEX.load(Ordering::Relaxed) as u32;
+                let name = crate::gamecpp::wstr::bytes(p(a) + gobj::OPT_MAP_TYPE);
+                if let Some(found) = ee_sim::rmap::object::find_generator_index(&name) {
+                    index = found;
+                }
+                MAP_INDEX.store(index as usize, Ordering::Relaxed);
+                index as i32 as isize
+            }
+            // the communications (their Rust objects)
+            Op::CommIsServer => (net().server != 0) as isize,
+            Op::ServerStartThreads => {
+                ee_net::net::ffi_server::ee_net_sv_start_threads(net().server);
+                0
+            }
+            Op::ServerPublished => {
+                (ee_net::net::ffi_server::ee_net_sv_get(
+                    net().server,
+                    ee_net::net::ffi_server::EeNetSvGet::GameWasPublished,
+                ) != 0) as isize
+            }
+            Op::ServerAllowNewPlayersOff => {
+                ee_net::net::ffi_server::ee_net_sv_allow_new_players(net().server, false);
+                0
+            }
+            Op::ServerSetLoadingState => {
+                net().sv_set(EeNetSvSet::GameState, 2);
+                0
+            }
+            Op::ServerStopPing => {
+                net().sv_set(EeNetSvSet::Ping, 0);
+                0
+            }
+            Op::ServerResetXfer => {
+                let server = net().server;
+                ee_net::net::ffi_protocol::ee_net_pr_reset(
+                    ee_net::net::ffi_server::ee_net_sv_protocol(server),
+                    ee_net::net::ffi_server::ee_net_sv_server(server),
+                    true,
+                    0,
+                );
+                0
+            }
+            // SAFETY (the two): gCommunications is the live EEServer
+            Op::ServerClearLoadResponses => {
+                (*server_fields(comm())).mNumLoadResponses = 0;
+                0
+            }
+            Op::ServerSetLoadState => {
+                (*server_fields(comm())).mLoadState = 1;
+                0
+            }
+            Op::ClientStartThreads | Op::ClientStartThreadsDynamic => {
+                ee_net::net::ffi_client::ee_net_cl_start_threads(net().client);
+                0
+            }
+            // the user interface thread: the quit post, the action queue
+            Op::PostQuit => {
+                let thread = crate::gamecpp::records::user_interface().mThread;
+                // SAFETY: the UI object's live thread
+                ee_base::ts::ee_ts_thread_post(thread.cast(), 0x12, std::ptr::null_mut(), std::ptr::null_mut(), false);
+                0
+            }
+            Op::UiPostAction => {
+                crate::screens::actions_ffi::ee_screens_actions_post(a as *mut c_void);
+                0
+            }
+            // the lobby's surfaces and the game window
+            Op::SecondarySurface => crate::gamecpp::rast::rast().secondary_surface() as isize,
+            // SAFETY (the two): the caller's live GESurface
+            Op::SurfaceWidth => ({ ee_render::ge::cppobj::surface_logical_size(p(a), false) }) as i32 as isize,
+            Op::SurfaceHeight => ({ ee_render::ge::cppobj::surface_logical_size(p(a), true) }) as i32 as isize,
+            Op::GameOsWindow => {
+                let window = get!(gGameWindow) as usize;
+                // SAFETY: gGameWindow is the live game window (a GEWindow: its only member is its Rust object)
+                {
+                    let w = ee_render::ge::cppobj::plain::<ee_render::ge::smallobj::EeGeWin>(window);
+                    ee_render::ge::smallobj::ee_ge_win_os(w) as isize
+                }
+            }
+            _ => return None,
+        })
+    }
 }
 
 /// `ShellExecuteA(GetDesktopWindow(), "open", path, NULL, directory, SW_SHOWNORMAL) > 32` (Sierra Update is a Windows
@@ -875,228 +879,232 @@ fn lobby_window(op: Op, a: isize) -> isize {
 /// Box holds), a WONFile's name and size, the player and map type names, the network object's delete and the client.
 #[cfg(not(test))]
 fn lobby_host(op: Op, a: isize, b: isize) -> Option<isize> {
-    use crate::gamecpp::global_objects as gobj;
-    use crate::gamecpp::server_direct as files;
-    use crate::screens::game_cpp::{Cpp, EeScreensShimText as Text, Ffi};
-    use ee_base::fs::spec::EeFsSpec;
-    use ee_won_lobby::gluesplit::game as lobby_game;
-    let spec = |f: isize| f as usize as *mut EeFsSpec;
-    let message = |m: isize| m as *mut Vec<u8>;
-    Some(match op {
-        // EELobbyRunSierraUpdate's file and message
-        Op::SierraFileNew => crate::gamecpp::hp(crate::gamecpp::O::FileSpecNew, 0, &[]) as isize,
-        Op::SierraFileFree => {
-            files::file_free(a as usize);
-            0
-        }
-        Op::SierraSetVolume => {
-            files::file_set_volume_startup(a as usize);
-            0
-        }
-        Op::SierraSetDirectory => {
-            use ee_base::ustring::{ee_ustring_append_text, ee_ustring_assign, ee_ustring_startup_path};
-            // SAFETY: a live spec; the startup directory Rust's; a C string
-            unsafe {
-                let dir = (*spec(a)).directory.us();
-                ee_ustring_assign(dir, (*ee_ustring_startup_path(true)).usc());
-                ee_ustring_append_text(dir, c"Sierra Update\\".as_ptr());
+    unsafe {
+        use crate::gamecpp::global_objects as gobj;
+        use crate::gamecpp::server_direct as files;
+        use crate::screens::game_cpp::{Cpp, EeScreensShimText as Text, Ffi};
+        use ee_base::fs::spec::EeFsSpec;
+        use ee_won_lobby::gluesplit::game as lobby_game;
+        let spec = |f: isize| core::ptr::with_exposed_provenance_mut::<EeFsSpec>(f as usize);
+        let message = |m: isize| m as *mut Vec<u8>;
+        Some(match op {
+            // EELobbyRunSierraUpdate's file and message
+            Op::SierraFileNew => crate::gamecpp::hp(crate::gamecpp::O::FileSpecNew, 0, &[]) as isize,
+            Op::SierraFileFree => {
+                files::file_free(a as usize);
+                0
             }
-            0
-        }
-        Op::SierraSetFile => {
-            files::file_set_file(a as usize, b"SierraUp.exe");
-            0
-        }
-        #[cfg(windows)]
-        Op::SierraOpen => files::file_open(a as usize, 1) as isize,
-        #[cfg(windows)]
-        Op::SierraClose => {
-            files::file_close(a as usize);
-            0
-        }
-        #[cfg(windows)]
-        Op::SierraLaunch => {
-            // SAFETY: a live spec
-            let s = unsafe { &*spec(a) };
-            let directory = [s.volume.bytes(), s.directory.bytes()].concat();
-            shell_open(&[directory.as_slice(), s.file.bytes()].concat(), &directory) as isize
-        }
-        #[cfg(not(windows))]
-        Op::SierraOpen | Op::SierraClose | Op::SierraLaunch => 0,
-        Op::MessageNew => Box::into_raw(Box::new(Vec::<u8>::new())) as isize,
-        Op::SierraFailMessage => {
-            let id = 32817; // IDS_UNABLE_TO_LAUNCH_UPDATE_UTILITY
-                            // SAFETY: a message MessageNew made
-            unsafe { *message(a) = crate::screens::game_calls::string(id) };
-            0
-        }
-        Op::MessageShow => {
-            // SAFETY: a message MessageNew made
-            Ffi.display_message(Text::of(unsafe { &*message(a) }), true);
-            0
-        }
-        Op::MessageFree => {
-            // SAFETY: a message MessageNew made, not used again
-            drop(unsafe { Box::from_raw(message(a)) });
-            0
-        }
-        // a saved game file's name and size (`WONFile(a)`)
-        Op::FileName | Op::FileSize => {
-            // SAFETY: the glue's NUL-ended path
-            let path = unsafe { std::ffi::CStr::from_ptr(a as *const std::ffi::c_char) }.to_bytes();
-            let mut f = ee_won_net::wonfile::EeWonFile::new(path);
-            if op == Op::FileSize {
-                f.size() as isize
-            } else {
-                lobby_game::held_utf8(f.file_name())
+            Op::SierraSetVolume => {
+                files::file_set_volume_startup(a as usize);
+                0
             }
-        }
-        // the names: a saved game's player (`EELobbyToGUIString`), the lobby's map type and the player being made
-        // (`EELobbyToWideString`), the game's player name from the staging client
-        Op::OptionsPlayerName => {
-            lobby_game::held_utf8(&crate::gamecpp::wstr::bytes(gobj::opt_slot_name(a as usize, b as u32)))
-        }
-        Op::OptionMapTypeName => {
-            let to = crate::gamecpp::records::lobby_options_ptr() + gobj::OPT_MAP_TYPE;
-            crate::gamecpp::wstr::assign(to, &lobby_game::utf8_of(a));
-            0
-        }
-        Op::PlayerSetName => {
-            let p = lobby_player_record() as usize;
-            crate::gamecpp::wstr::assign(p + gobj::opt_slot_name(0, 0) - gobj::opt_slot(0, 0), &lobby_game::utf8_of(a));
-            0
-        }
-        Op::SetPlayerNameFromClient => {
-            let to = gobj::prefs() + gobj::PREFS_SETTINGS + gobj::SET_PLAYER_NAME;
-            crate::gamecpp::wstr::assign(to, &lobby_game::my_client_name());
-            0
-        }
-        // a saved game's header and file (EELobbyGetSavedGameInfo's and EELobbyLoadSavedGame's locals)
-        Op::SaveAlloc => {
-            let header = crate::gamecpp::persist_parts::ee_gamecpp_hdr_new() as usize;
-            let spec = crate::gamecpp::hp(crate::gamecpp::O::FileSpecNew, 0, &[]);
-            Box::into_raw(Box::new(SavedGame { header, spec })) as isize
-        }
-        Op::SaveFree => {
-            // SAFETY: a saved game SaveAlloc made, not used again
-            let s = unsafe { Box::from_raw(a as *mut SavedGame) };
-            files::file_free(s.spec);
-            // SAFETY: the header ee_gamecpp_hdr_new made, not used after
-            unsafe { crate::gamecpp::persist_parts::ee_gamecpp_hdr_delete(s.header as *mut core::ffi::c_void) };
-            0
-        }
-        Op::SaveSetFile => {
-            // SAFETY: the glue's NUL-ended path
-            let path = unsafe { std::ffi::CStr::from_ptr(b as *const std::ffi::c_char) }.to_bytes();
-            files::file_set_file(save(a).spec, path);
-            0
-        }
-        Op::SaveOpen => files::file_open(save(a).spec, 1) as isize,
-        Op::SaveClose => {
-            files::file_close(save(a).spec);
-            0
-        }
-        Op::SaveLengthClear => {
-            SAVE_LENGTH.store(0, Ordering::Relaxed);
-            0
-        }
-        Op::SaveGetLength => {
-            let mut length: u32 = 0;
-            // SAFETY: the saved game's live spec
-            unsafe { ee_base::fs::cppfile::ee_fs_file_get_length(spec(save(a).spec as isize), &mut length) };
-            SAVE_LENGTH.store(length as usize, Ordering::Relaxed);
-            0
-        }
-        Op::SaveLengthValue => SAVE_LENGTH.load(Ordering::Relaxed) as u32 as isize,
-        Op::SaveSetMajor | Op::SaveSetMinor => {
-            let h = crate::gamecpp::persist_parts::hdr(save(a).header);
-            // SAFETY: the saved game's live header
-            unsafe {
-                if op == Op::SaveSetMajor {
-                    (*h).mMajorVersion = gobj::kSaveGameMajorVersion;
+            Op::SierraSetDirectory => {
+                use ee_base::ustring::ee_ustring_startup_path;
+                // SAFETY: a live spec; the startup directory Rust's
+                {
+                    let dir = &mut (*spec(a)).directory;
+                    dir.assign(&*ee_ustring_startup_path(true));
+                    dir.append_str("Sierra Update\\");
+                }
+                0
+            }
+            Op::SierraSetFile => {
+                files::file_set_file(a as usize, b"SierraUp.exe");
+                0
+            }
+            #[cfg(windows)]
+            Op::SierraOpen => files::file_open(a as usize, 1) as isize,
+            #[cfg(windows)]
+            Op::SierraClose => {
+                files::file_close(a as usize);
+                0
+            }
+            #[cfg(windows)]
+            Op::SierraLaunch => {
+                // SAFETY: a live spec
+                let s = { &*spec(a) };
+                let directory = [s.volume.bytes(), s.directory.bytes()].concat();
+                shell_open(&[directory.as_slice(), s.file.bytes()].concat(), &directory) as isize
+            }
+            #[cfg(not(windows))]
+            Op::SierraOpen | Op::SierraClose | Op::SierraLaunch => 0,
+            Op::MessageNew => Box::into_raw(Box::new(Vec::<u8>::new())) as isize,
+            Op::SierraFailMessage => {
+                let id = 32817; // IDS_UNABLE_TO_LAUNCH_UPDATE_UTILITY
+                                // SAFETY: a message MessageNew made
+                *message(a) = crate::screens::game_calls::string(id);
+                0
+            }
+            Op::MessageShow => {
+                // SAFETY: a message MessageNew made
+                Ffi.display_message(Text::of(&*message(a)), true);
+                0
+            }
+            Op::MessageFree => {
+                // SAFETY: a message MessageNew made, not used again
+                drop(Box::from_raw(message(a)));
+                0
+            }
+            // a saved game file's name and size (`WONFile(a)`)
+            Op::FileName | Op::FileSize => {
+                // SAFETY: the glue's NUL-ended path
+                let path = { std::ffi::CStr::from_ptr(a as *const std::ffi::c_char) }.to_bytes();
+                let mut f = ee_won_net::wonfile::EeWonFile::new(path);
+                if op == Op::FileSize {
+                    f.size() as isize
                 } else {
-                    (*h).mMinorVersion = gobj::kSaveGameMinorVersion;
+                    lobby_game::held_utf8(f.file_name())
                 }
             }
-            0
-        }
-        Op::SaveLoadFile => {
-            let s = save(a);
-            let r = crate::gamecpp::persist_parts::ee_gamecpp_hdr_load_from_file(s.header as _, s.spec as _);
-            (r == 0) as isize
-        }
-        // SAFETY: the saved game's live header
-        Op::SaveChecksum => (unsafe { (*crate::gamecpp::persist_parts::hdr(save(a).header)).mChecksum }) as isize,
-        // the original copied the header's options into the saved game's own; the glue reads them before the free
-        Op::SaveOptions => (save(a).header + SAVE_HEADER_OPTIONS_AT) as isize,
-        // the lobby's window (its statements in ee_won_lobby eewindow.rs)
-        Op::WindowNew | Op::WindowClear => {
-            let new =
-                if op == Op::WindowNew { ee_won_gui::gamewin::ee_won_win_made_new() } else { std::ptr::null_mut() };
-            // SAFETY: the new window (or none) and the old one's reference
-            unsafe { ee_won_net::rc::add(new) };
-            let old = LOBBY_WINDOW.swap(new as usize, Ordering::AcqRel);
-            // SAFETY: the reference LOBBY_WINDOW held
-            unsafe { ee_won_net::rc::release(old as *mut c_void) };
-            0
-        }
-        Op::WindowExists => (LOBBY_WINDOW.load(Ordering::Acquire) != 0) as isize,
-        Op::WindowForwardKeys
-        | Op::WindowSetStyle
-        | Op::WindowCreate
-        | Op::WindowShow
-        | Op::WindowInvalidateRoot
-        | Op::RootLayoutScreen
-        | Op::RootAddScreen => lobby_window(op, a),
-        // the host's and the joiner's connection requests (EELobbyHostGame's, EELobbyJoinGame's)
-        Op::HostRequest => {
-            let me = gobj::opt_player_name(lobby_host_me() as usize);
-            let m = connection_request(a != 0, &crate::gamecpp::wstr::bytes(me));
-            crate::gamecpp::net::global().local_input(m as *mut c_void, 0xff);
-            0
-        }
-        Op::JoinSetService | Op::JoinSetGameName | Op::JoinSetAddress | Op::JoinSetName => {
-            let mut j = JOIN.lock().unwrap_or_else(|e| e.into_inner());
-            match op {
-                Op::JoinSetService => j.service = b"EEService".to_vec(),
-                Op::JoinSetGameName => j.game_name.clear(),
-                Op::JoinSetAddress => j.address = lobby_game::my_game_host(),
-                _ => j.name = lobby_game::my_client_name(),
+            // the names: a saved game's player (`EELobbyToGUIString`), the lobby's map type and the player being made
+            // (`EELobbyToWideString`), the game's player name from the staging client
+            Op::OptionsPlayerName => {
+                lobby_game::held_utf8(&crate::gamecpp::wstr::bytes(gobj::opt_slot_name(a as usize, b as u32)))
             }
-            0
-        }
-        Op::JoinConnect => {
-            let j = JOIN.lock().unwrap_or_else(|e| e.into_inner());
-            let client = crate::gamecpp::net::global().client;
-            let r = ee_net::net::ffi_client::ee_net_cl_connect_text(client, &j.address, &j.service, &j.game_name);
-            (r == 0) as isize
-        }
-        Op::JoinRequestNew => {
-            let name = JOIN.lock().unwrap_or_else(|e| e.into_inner()).name.clone();
-            JOIN_REQUEST.store(connection_request(a != 0, &name), Ordering::Release);
-            0
-        }
-        Op::JoinSendStart => {
-            let m = JOIN_REQUEST.load(Ordering::Acquire);
-            ee_net::net::ffi_client::ee_net_cl_send_start_connect_message(crate::gamecpp::net::global().client, m);
-            0
-        }
-        Op::JoinProcessRequest => {
-            let m = JOIN_REQUEST.load(Ordering::Acquire) as *mut c_void;
-            crate::gamecpp::net::global().local_input(m, 0xff);
-            0
-        }
-        // the network objects
-        Op::CommDelete => {
-            Ffi.delete_communications();
-            0
-        }
-        Op::ClientNew => {
-            Ffi.new_client();
-            0
-        }
-        _ => return None,
-    })
+            Op::OptionMapTypeName => {
+                let to = crate::gamecpp::records::lobby_options_ptr() + gobj::OPT_MAP_TYPE;
+                crate::gamecpp::wstr::assign(to, &lobby_game::utf8_of(a));
+                0
+            }
+            Op::PlayerSetName => {
+                let p = lobby_player_record() as usize;
+                crate::gamecpp::wstr::assign(
+                    p + gobj::opt_slot_name(0, 0) - gobj::opt_slot(0, 0),
+                    &lobby_game::utf8_of(a),
+                );
+                0
+            }
+            Op::SetPlayerNameFromClient => {
+                let to = gobj::prefs() + gobj::PREFS_SETTINGS + gobj::SET_PLAYER_NAME;
+                crate::gamecpp::wstr::assign(to, &lobby_game::my_client_name());
+                0
+            }
+            // a saved game's header and file (EELobbyGetSavedGameInfo's and EELobbyLoadSavedGame's locals)
+            Op::SaveAlloc => {
+                let header = crate::gamecpp::persist_parts::ee_gamecpp_hdr_new() as usize;
+                let spec = crate::gamecpp::hp(crate::gamecpp::O::FileSpecNew, 0, &[]);
+                Box::into_raw(Box::new(SavedGame { header, spec })) as isize
+            }
+            Op::SaveFree => {
+                // SAFETY: a saved game SaveAlloc made, not used again
+                let s = { Box::from_raw(a as *mut SavedGame) };
+                files::file_free(s.spec);
+                // SAFETY: the header ee_gamecpp_hdr_new made, not used after
+                crate::gamecpp::persist_parts::ee_gamecpp_hdr_delete(s.header as *mut core::ffi::c_void);
+                0
+            }
+            Op::SaveSetFile => {
+                // SAFETY: the glue's NUL-ended path
+                let path = { std::ffi::CStr::from_ptr(b as *const std::ffi::c_char) }.to_bytes();
+                files::file_set_file(save(a).spec, path);
+                0
+            }
+            Op::SaveOpen => files::file_open(save(a).spec, 1) as isize,
+            Op::SaveClose => {
+                files::file_close(save(a).spec);
+                0
+            }
+            Op::SaveLengthClear => {
+                SAVE_LENGTH.store(0, Ordering::Relaxed);
+                0
+            }
+            Op::SaveGetLength => {
+                let mut length: u32 = 0;
+                ee_base::fs::CppFile(save(a).spec as *mut _).length(&mut length);
+                SAVE_LENGTH.store(length as usize, Ordering::Relaxed);
+                0
+            }
+            Op::SaveLengthValue => SAVE_LENGTH.load(Ordering::Relaxed) as u32 as isize,
+            Op::SaveSetMajor | Op::SaveSetMinor => {
+                let h = crate::gamecpp::persist_parts::hdr(save(a).header);
+                // SAFETY: the saved game's live header
+                {
+                    if op == Op::SaveSetMajor {
+                        (*h).mMajorVersion = gobj::kSaveGameMajorVersion;
+                    } else {
+                        (*h).mMinorVersion = gobj::kSaveGameMinorVersion;
+                    }
+                }
+                0
+            }
+            Op::SaveLoadFile => {
+                let s = save(a);
+                let r = crate::gamecpp::persist_parts::ee_gamecpp_hdr_load_from_file(s.header as _, s.spec as _);
+                (r == 0) as isize
+            }
+            // SAFETY: the saved game's live header
+            Op::SaveChecksum => ({ (*crate::gamecpp::persist_parts::hdr(save(a).header)).mChecksum }) as isize,
+            // the original copied the header's options into the saved game's own; the glue reads them before the free
+            Op::SaveOptions => (save(a).header + SAVE_HEADER_OPTIONS_AT) as isize,
+            // the lobby's window (its statements in ee_won_lobby eewindow.rs)
+            Op::WindowNew | Op::WindowClear => {
+                let new =
+                    if op == Op::WindowNew { ee_won_gui::gamewin::ee_won_win_made_new() } else { std::ptr::null_mut() };
+                // SAFETY: the new window (or none) and the old one's reference
+                ee_won_net::rc::add(new);
+                let old = LOBBY_WINDOW.swap(new as usize, Ordering::AcqRel);
+                // SAFETY: the reference LOBBY_WINDOW held
+                ee_won_net::rc::release(old as *mut c_void);
+                0
+            }
+            Op::WindowExists => (LOBBY_WINDOW.load(Ordering::Acquire) != 0) as isize,
+            Op::WindowForwardKeys
+            | Op::WindowSetStyle
+            | Op::WindowCreate
+            | Op::WindowShow
+            | Op::WindowInvalidateRoot
+            | Op::RootLayoutScreen
+            | Op::RootAddScreen => lobby_window(op, a),
+            // the host's and the joiner's connection requests (EELobbyHostGame's, EELobbyJoinGame's)
+            Op::HostRequest => {
+                let me = gobj::opt_player_name(lobby_host_me() as usize);
+                let m = connection_request(a != 0, &crate::gamecpp::wstr::bytes(me));
+                crate::gamecpp::net::global().local_input(m as *mut c_void, 0xff);
+                0
+            }
+            Op::JoinSetService | Op::JoinSetGameName | Op::JoinSetAddress | Op::JoinSetName => {
+                let mut j = JOIN.lock().unwrap_or_else(|e| e.into_inner());
+                match op {
+                    Op::JoinSetService => j.service = b"EEService".to_vec(),
+                    Op::JoinSetGameName => j.game_name.clear(),
+                    Op::JoinSetAddress => j.address = lobby_game::my_game_host(),
+                    _ => j.name = lobby_game::my_client_name(),
+                }
+                0
+            }
+            Op::JoinConnect => {
+                let j = JOIN.lock().unwrap_or_else(|e| e.into_inner());
+                let client = crate::gamecpp::net::global().client;
+                let r = ee_net::net::ffi_client::ee_net_cl_connect_text(client, &j.address, &j.service, &j.game_name);
+                (r == 0) as isize
+            }
+            Op::JoinRequestNew => {
+                let name = JOIN.lock().unwrap_or_else(|e| e.into_inner()).name.clone();
+                JOIN_REQUEST.store(connection_request(a != 0, &name), Ordering::Release);
+                0
+            }
+            Op::JoinSendStart => {
+                let m = JOIN_REQUEST.load(Ordering::Acquire);
+                ee_net::net::ffi_client::ee_net_cl_send_start_connect_message(crate::gamecpp::net::global().client, m);
+                0
+            }
+            Op::JoinProcessRequest => {
+                let m = JOIN_REQUEST.load(Ordering::Acquire) as *mut c_void;
+                crate::gamecpp::net::global().local_input(m, 0xff);
+                0
+            }
+            // the network objects
+            Op::CommDelete => {
+                Ffi.delete_communications();
+                0
+            }
+            Op::ClientNew => {
+                Ffi.new_client();
+                0
+            }
+            _ => return None,
+        })
+    }
 }
 
 /// EELobbyGlueHost.cpp's cases on the game's Rust objects (`None`: the C++ host's): the UI manager's forms and music
@@ -1104,379 +1112,382 @@ fn lobby_host(op: Op, a: isize, b: isize) -> Option<isize> {
 /// record, the random map types, the preferences, the lobby's state and the glue's own entry points.
 #[cfg(not(test))]
 fn host(op: Op, a: isize, b: isize, c: isize) -> Option<isize> {
-    if let Some(r) = game_host(op, a, b, &cpp_out) {
-        return Some(r);
-    }
-    if let Some(r) = lobby_host(op, a, b) {
-        return Some(r);
-    }
-    use crate::gamecpp::globals::{get, have, set};
-    use crate::rts::mouse::MouseCpp;
-    use ee_base::input::system as input;
-    use ee_base::plat_sdl::exports::PlatCursorSet;
-    use ee_base::plat_sdl::exports::PlatCursorShow;
-    use ee_base::plat_sdl::exports::PlatMouseGetState;
-    use ee_base::plat_sdl::exports::PlatMouseWarp;
-    use ee_base::plat_sdl::exports::PlatTextInputStart;
-    use ee_base::plat_sdl::exports::PlatWindowGetClientSize;
-    use ee_base::shim::ShimFfi;
-    use ee_ui::direct;
-    use ee_ui::managerobj::EeUiManagerCall as M;
-    use ee_won_lobby::eeglue::EeWonEeGlueCall as GL;
-    use ee_won_lobby::gluesplit::game as lobby_game;
-    let ui = || get!(gUIManager);
-    let manager = |call: M, x: isize| {
-        direct::manager_call(ui(), call, x, 0, 0);
-        0
-    };
-    let game_form = || direct::form_by_id(ui(), 30) as isize;
-    let mouse = || get!(gMouse) as usize;
-    let map_name = |i: isize| {
-        let p = ee_sim::rmap::object::ee_rmap_generator_text(i as u32, true);
-        // SAFETY: the generator's live NUL-ended name (NULL past the table)
-        lobby_game::held_utf8(if p.is_null() { &[] } else { unsafe { std::ffi::CStr::from_ptr(p) }.to_bytes() })
-    };
-    let w = |x: isize| x as *mut c_void;
-    Some(match op {
-        // the server list's columns, the lobby's resources and the glue's entry points
-        Op::SetColumnHandlers => {
-            ee_won_lobby::srvlistctl::ee_won_lobbyctl_ee_column(a as i32);
-            0
+    unsafe {
+        if let Some(r) = game_host(op, a, b, &cpp_out) {
+            return Some(r);
         }
-        Op::ResourceDestroy => {
-            ee_won_lobby::eeresource::ee_won_eeresource_destroy();
-            0
+        if let Some(r) = lobby_host(op, a, b) {
+            return Some(r);
         }
-        Op::LobbyClose => glue(GL::Close, 0),
-        Op::ShowGameScreen => glue(GL::ShowGameScreen, 0),
-        Op::Hide => glue(GL::Hide, 0),
-        Op::JoinGame => glue(GL::JoinGame, 0),
-        Op::SierraUpdate => glue(GL::RunSierraUpdate, 0),
-        Op::Show => glue(GL::Show, 1),
-        Op::GlueInit => glue(GL::Init, 0),
-        Op::PostReturnFromGame => glue(GL::PostAction, return_from_game as *const () as isize),
-        Op::PostStartHostedGame => glue(GL::PostAction, start_hosted_game as *const () as isize),
-        // the random map types
-        Op::NumMapTypes => ee_sim::rmap::object::ee_rmap_generator_count() as isize,
-        Op::MapTypeTextHeld => map_name(a),
-        Op::ComboAddMapType => {
-            let t = map_name(b);
-            let r = lobby_game::combo_add(a, t);
-            lobby_game::release(t);
-            r?;
+        use crate::gamecpp::globals::{get, have, set};
+        use crate::rts::mouse::MouseCpp;
+        use ee_base::input::system as input;
+        use ee_base::plat_sdl::exports::PlatCursorSet;
+        use ee_base::plat_sdl::exports::PlatCursorShow;
+        use ee_base::plat_sdl::exports::PlatMouseGetState;
+        use ee_base::plat_sdl::exports::PlatMouseWarp;
+        use ee_base::plat_sdl::exports::PlatTextInputStart;
+        use ee_base::plat_sdl::exports::PlatWindowGetClientSize;
+        use ee_base::shim::ShimFfi;
+        use ee_ui::direct;
+        use ee_ui::managerobj::EeUiManagerCall as M;
+        use ee_won_lobby::eeglue::EeWonEeGlueCall as GL;
+        use ee_won_lobby::gluesplit::game as lobby_game;
+        let ui = || get!(gUIManager);
+        let manager = |call: M, x: isize| {
+            direct::manager_call(ui(), call, x, 0, 0);
             0
-        }
-        Op::GfxTextWidthHeld => lobby_game::text_width(a, b),
-        // the lobby's run functions (lobbyrun.rs over WONLobbyPrv.cpp's host)
-        Op::LobbyRun => ee_won_lobby::lobbyrun::game_run(ee_won_lobby::lobbyrun::EeWonRunCall::Run) as i32 as isize,
-        Op::LobbySuspend => {
-            ee_won_lobby::lobbyrun::game_run(ee_won_lobby::lobbyrun::EeWonRunCall::Suspend);
-            0
-        }
-        Op::LobbyResume => {
-            ee_won_lobby::lobbyrun::game_run(ee_won_lobby::lobbyrun::EeWonRunCall::Resume);
-            0
-        }
-        Op::LobbyStart => {
-            ee_won_lobby::lobbyrun::game_run(ee_won_lobby::lobbyrun::EeWonRunCall::Start);
-            0
-        }
-        // the local addresses (LobbyGetNetAddresses' hosts: the glue reads only their handles) and the local host
-        Op::LocalHost => ee_won_net::ipobj::ee_won_ipaddr_local_host() as isize,
-        Op::AddressListFill => {
-            unsafe extern "C" fn sink(list: *mut c_void, _: *const u8, _: usize, host: u32) {
-                // SAFETY: the list below, for the call
-                unsafe { (*(list as *mut Vec<isize>)).push(host as i32 as isize) };
+        };
+        let game_form = || direct::form_by_id(ui(), 30) as isize;
+        let mouse = || get!(gMouse) as usize;
+        let map_name = |i: isize| {
+            let p = ee_sim::rmap::object::ee_rmap_generator_text(i as u32, true);
+            // SAFETY: the generator's live NUL-ended name (NULL past the table)
+            lobby_game::held_utf8(if p.is_null() { &[] } else { { std::ffi::CStr::from_ptr(p) }.to_bytes() })
+        };
+        let w = |x: isize| x as *mut c_void;
+        Some(match op {
+            // the server list's columns, the lobby's resources and the glue's entry points
+            Op::SetColumnHandlers => {
+                ee_won_lobby::srvlistctl::ee_won_lobbyctl_ee_column(a as i32);
+                0
             }
-            let mut list = ADDRESSES.lock().unwrap_or_else(|e| e.into_inner());
-            list.clear();
-            // SAFETY: the sink and its list, for the call
-            unsafe {
+            Op::ResourceDestroy => {
+                ee_won_lobby::eeresource::ee_won_eeresource_destroy();
+                0
+            }
+            Op::LobbyClose => glue(GL::Close, 0),
+            Op::ShowGameScreen => glue(GL::ShowGameScreen, 0),
+            Op::Hide => glue(GL::Hide, 0),
+            Op::JoinGame => glue(GL::JoinGame, 0),
+            Op::SierraUpdate => glue(GL::RunSierraUpdate, 0),
+            Op::Show => glue(GL::Show, 1),
+            Op::GlueInit => glue(GL::Init, 0),
+            Op::PostReturnFromGame => glue(GL::PostAction, return_from_game as *const () as isize),
+            Op::PostStartHostedGame => glue(GL::PostAction, start_hosted_game as *const () as isize),
+            // the random map types
+            Op::NumMapTypes => ee_sim::rmap::object::ee_rmap_generator_count() as isize,
+            Op::MapTypeTextHeld => map_name(a),
+            Op::ComboAddMapType => {
+                let t = map_name(b);
+                let r = lobby_game::combo_add(a, t);
+                lobby_game::release(t);
+                r?;
+                0
+            }
+            Op::GfxTextWidthHeld => lobby_game::text_width(a, b),
+            // the lobby's run functions (lobbyrun.rs over WONLobbyPrv.cpp's host)
+            Op::LobbyRun => ee_won_lobby::lobbyrun::game_run(ee_won_lobby::lobbyrun::EeWonRunCall::Run) as i32 as isize,
+            Op::LobbySuspend => {
+                ee_won_lobby::lobbyrun::game_run(ee_won_lobby::lobbyrun::EeWonRunCall::Suspend);
+                0
+            }
+            Op::LobbyResume => {
+                ee_won_lobby::lobbyrun::game_run(ee_won_lobby::lobbyrun::EeWonRunCall::Resume);
+                0
+            }
+            Op::LobbyStart => {
+                ee_won_lobby::lobbyrun::game_run(ee_won_lobby::lobbyrun::EeWonRunCall::Start);
+                0
+            }
+            // the local addresses (LobbyGetNetAddresses' hosts: the glue reads only their handles) and the local host
+            Op::LocalHost => ee_won_net::ipobj::ee_won_ipaddr_local_host() as isize,
+            Op::AddressListFill => {
+                unsafe extern "C" fn sink(list: *mut c_void, _: *const u8, _: usize, host: u32) {
+                    // SAFETY: the list below, for the call
+                    (*(list as *mut Vec<isize>)).push(host as i32 as isize);
+                }
+                let mut list = ADDRESSES.lock().unwrap_or_else(|e| e.into_inner());
+                list.clear();
+                // SAFETY: the sink and its list, for the call
                 ee_won_net::ffi_net::ee_won_ipaddr_local_addresses(
                     false,
                     sink,
                     &mut *list as *mut Vec<isize> as *mut c_void,
-                )
-            };
-            0
-        }
-        Op::AddressVectorNew => {
-            Box::into_raw(Box::new(ADDRESSES.lock().unwrap_or_else(|e| e.into_inner()).clone())) as isize
-        }
-        Op::AddressListClear => {
-            ADDRESSES.lock().unwrap_or_else(|e| e.into_inner()).clear();
-            0
-        }
-        // SAFETY (the three): a vector AddressVectorNew made, not yet freed
-        Op::AddressesCount => unsafe { (*(a as *const Vec<isize>)).len() as isize },
-        Op::AddressHandle => unsafe { (&*(a as *const Vec<isize>))[b as usize] },
-        Op::AddressesFree => {
-            drop(unsafe { Box::from_raw(a as *mut Vec<isize>) });
-            0
-        }
-        // `sEELobbyColor = EEGetPlayerColor(a)` and its channels (EEColorTable's main colour: ee_data's table)
-        Op::PlayerColorGet => {
-            let mut rgb = PLAYER_COLOR.lock().unwrap_or_else(|e| e.into_inner());
-            ee_data::tables::ee_data_player_color(a as u32 as usize, 0, &mut rgb);
-            0
-        }
-        Op::PlayerColorRed | Op::PlayerColorGreen | Op::PlayerColorBlue => {
-            let k = [Op::PlayerColorRed, Op::PlayerColorGreen, Op::PlayerColorBlue].iter().position(|&x| x == op);
-            // SAFETY: the caller's float
-            unsafe { *(a as *mut f32) = PLAYER_COLOR.lock().unwrap_or_else(|e| e.into_inner())[k.unwrap_or(0)] };
-            0
-        }
-        // the lobby's state, the preferences, the options
-        Op::SetOpenTrue | Op::SetOpenFalse => {
-            LOBBY_OPEN.store(op == Op::SetOpenTrue, Ordering::Release);
-            0
-        }
-        Op::SetShown => {
-            LOBBY_SHOWN.store(a != 0, Ordering::Release);
-            0
-        }
-        Op::IsLobbyOpen => LOBBY_OPEN.load(Ordering::Acquire) as isize,
-        Op::IsShown => LOBBY_SHOWN.load(Ordering::Acquire) as isize,
-        // the game form's open event once a game is done (wonfront.rs's event, EELobbyGameDoneEvent's call)
-        Op::GameDoneEventNew => ee_won_lobby::wonfront::lobby_game_done_event(),
-        Op::EventDereference => {
-            ee_won_lobby::wonfront::event_deref(a);
-            0
-        }
-        // the lobby's boxes
-        Op::BoxReadError | Op::BoxNotInGame | Op::BoxDissolved => {
-            use ee_won_lobby::resource::EeWonLobbyRes as R;
-            let named = |n: &std::ffi::CStr| lobby_game::ee_string(n);
-            if op == Op::BoxDissolved {
-                let r = |row| lobby_game::lobby_string(row);
-                lobby_game::message_box(
-                    r(R::RoutingLogic_GameDissolvedTitle_String),
-                    r(R::RoutingLogic_GameDissolvedDetails_String),
                 );
-            } else if op == Op::BoxReadError {
-                lobby_game::message_box(
-                    named(c"gEELobbyInterface_LoadGameError"),
-                    named(c"gEELobbyInterface_ErrorReadingFile"),
-                );
-            } else {
-                let text = lobby_game::format_held(named(c"gEELobbyInterface_PlayerNotInGame"), a);
-                lobby_game::message_box(named(c"gEELobbyInterface_LoadGameError"), &text as *const isize as isize);
-                lobby_game::release(text);
+                0
             }
-            0
-        }
-        // the lobby's WONAPI core (apicore.rs; the C++ hands its table)
-        Op::CoreNew => {
-            let table = ee_won_net::cppcore::core()
-                .map_or(std::ptr::null(), |c| c as *const ee_won_net::cppcore::EeWonCoreHooks);
-            // SAFETY: the library's static table and the socket thread's
-            let core = unsafe {
-                ee_won_net::apicore::ee_won_api_new(
-                    std::ptr::null_mut(),
-                    table,
-                    ee_won_net::sockthread::ee_won_api_socket_hooks(),
-                )
-            };
-            CORE.store(core as usize, Ordering::Release);
-            0
-        }
-        Op::CoreSetPumpThread | Op::CoreStartup | Op::CoreShutdown | Op::CoreDelete => {
-            use ee_won_net::apicore as api;
-            let core = CORE.load(Ordering::Acquire) as *mut api::EeWonApiCore;
-            // SAFETY: the core CoreNew made (freed once, by CoreDelete)
-            unsafe {
-                match op {
-                    Op::CoreSetPumpThread => api::ee_won_api_set(core, 0, true),
-                    Op::CoreStartup => api::ee_won_api_startup(core),
-                    Op::CoreShutdown => api::ee_won_api_shutdown(core),
-                    _ => api::ee_won_api_free(core),
+            Op::AddressVectorNew => {
+                Box::into_raw(Box::new(ADDRESSES.lock().unwrap_or_else(|e| e.into_inner()).clone())) as isize
+            }
+            Op::AddressListClear => {
+                ADDRESSES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                0
+            }
+            // SAFETY (the three): a vector AddressVectorNew made, not yet freed
+            Op::AddressesCount => (*(a as *const Vec<isize>)).len() as isize,
+            Op::AddressHandle => (&*(a as *const Vec<isize>))[b as usize],
+            Op::AddressesFree => {
+                drop(Box::from_raw(a as *mut Vec<isize>));
+                0
+            }
+            // `sEELobbyColor = EEGetPlayerColor(a)` and its channels (EEColorTable's main colour: ee_data's table)
+            Op::PlayerColorGet => {
+                let mut rgb = PLAYER_COLOR.lock().unwrap_or_else(|e| e.into_inner());
+                ee_data::tables::ee_data_player_color(a as u32 as usize, 0, &mut rgb);
+                0
+            }
+            Op::PlayerColorRed | Op::PlayerColorGreen | Op::PlayerColorBlue => {
+                let k = [Op::PlayerColorRed, Op::PlayerColorGreen, Op::PlayerColorBlue].iter().position(|&x| x == op);
+                // SAFETY: the caller's float
+                *(a as *mut f32) = PLAYER_COLOR.lock().unwrap_or_else(|e| e.into_inner())[k.unwrap_or(0)];
+                0
+            }
+            // the lobby's state, the preferences, the options
+            Op::SetOpenTrue | Op::SetOpenFalse => {
+                LOBBY_OPEN.store(op == Op::SetOpenTrue, Ordering::Release);
+                0
+            }
+            Op::SetShown => {
+                LOBBY_SHOWN.store(a != 0, Ordering::Release);
+                0
+            }
+            Op::IsLobbyOpen => LOBBY_OPEN.load(Ordering::Acquire) as isize,
+            Op::IsShown => LOBBY_SHOWN.load(Ordering::Acquire) as isize,
+            // the game form's open event once a game is done (wonfront.rs's event, EELobbyGameDoneEvent's call)
+            Op::GameDoneEventNew => ee_won_lobby::wonfront::lobby_game_done_event(),
+            Op::EventDereference => {
+                ee_won_lobby::wonfront::event_deref(a);
+                0
+            }
+            // the lobby's boxes
+            Op::BoxReadError | Op::BoxNotInGame | Op::BoxDissolved => {
+                use ee_won_lobby::resource::EeWonLobbyRes as R;
+                let named = |n: &std::ffi::CStr| lobby_game::ee_string(n);
+                if op == Op::BoxDissolved {
+                    let r = |row| lobby_game::lobby_string(row);
+                    lobby_game::message_box(
+                        r(R::RoutingLogic_GameDissolvedTitle_String),
+                        r(R::RoutingLogic_GameDissolvedDetails_String),
+                    );
+                } else if op == Op::BoxReadError {
+                    lobby_game::message_box(
+                        named(c"gEELobbyInterface_LoadGameError"),
+                        named(c"gEELobbyInterface_ErrorReadingFile"),
+                    );
+                } else {
+                    let text = lobby_game::format_held(named(c"gEELobbyInterface_PlayerNotInGame"), a);
+                    lobby_game::message_box(named(c"gEELobbyInterface_LoadGameError"), &text as *const isize as isize);
+                    lobby_game::release(text);
                 }
+                0
             }
-            0
-        }
-        Op::CoreClear => {
-            CORE.store(0, Ordering::Release);
-            0
-        }
-        // the lobby lock and the root window's manager (the C++ makes and frees the root)
-        Op::LobbyLock => {
-            entry::lobby_lock();
-            0
-        }
-        Op::LobbyUnlock => {
-            entry::lobby_unlock();
-            0
-        }
-        // `a->PostEvent(NewUserEvent(EELobbySendConnectStatus, b), true)` (the one manager's; EELobbyGlueHost.cpp's
-        // until R6 WON round 54)
-        Op::PostSendConnectStatus => {
-            ee_won_gui::gamewin::post_event(
-                ee_won_gui::wmobj::ee_won_wm_user_event(Some(send_connect_status), b as i32) as isize,
-            );
-            0
-        }
-        // `ProcessGuaranteedLocalUserInput(new EEMRecord(kMessageStartLoading, {(unsigned char)a, rand()}), 0xff)`
-        Op::StartLoading => {
-            // SAFETY: the CRT's generator, as the C++ called it
-            let values = [i64::from(a as u8), i64::from(unsafe { crt::rand() })]
-                .map(crate::gamecpp::mrecord::EeGamecppMrValue::integer);
-            let id = ee_sim::message_ids::EEMessageID::kMessageStartLoading as u8;
-            crate::screens::es_direct::guaranteed_local(crate::gamecpp::mrecord::new_record(id, &values) as *mut c_void);
-            0
-        }
-        // the lobby's root window manager (`gEELobbyRootWindow`, a Rust-made WindowManager held here; its ops
-        // EELobbyGlueHost.cpp's until R6 WON round 54)
-        Op::RootNew => {
-            let m = ee_won_gui::gamewin::new_manager();
-            // SAFETY: the new manager, held until RootClear
-            unsafe { ee_won_net::rc::add(m as *mut c_void) };
-            ROOT.store(m as usize, Ordering::Release);
-            if let Ok(mut g) = ROOT_PLAT.lock() {
-                *g = ee_won_gui::gamewin::made::plat(m);
+            // the lobby's WONAPI core (apicore.rs; the C++ hands its table)
+            Op::CoreNew => {
+                let table = ee_won_net::cppcore::core()
+                    .map_or(std::ptr::null(), |c| c as *const ee_won_net::cppcore::EeWonCoreHooks);
+                // SAFETY: the library's static table and the socket thread's
+                let core = {
+                    ee_won_net::apicore::ee_won_api_new(
+                        std::ptr::null_mut(),
+                        table,
+                        ee_won_net::sockthread::ee_won_api_socket_hooks(),
+                    )
+                };
+                CORE.store(core as usize, Ordering::Release);
+                0
             }
-            0
-        }
-        Op::RootClear => {
-            if let Ok(mut g) = ROOT_PLAT.lock() {
-                *g = None;
+            Op::CoreSetPumpThread | Op::CoreStartup | Op::CoreShutdown | Op::CoreDelete => {
+                use ee_won_net::apicore as api;
+                let core = CORE.load(Ordering::Acquire) as *mut api::EeWonApiCore;
+                // SAFETY: the core CoreNew made (freed once, by CoreDelete)
+                {
+                    match op {
+                        Op::CoreSetPumpThread => api::ee_won_api_set(core, 0, true),
+                        Op::CoreStartup => api::ee_won_api_startup(core),
+                        Op::CoreShutdown => api::ee_won_api_shutdown(core),
+                        _ => api::ee_won_api_free(core),
+                    }
+                }
+                0
             }
-            let m = ROOT.swap(0, Ordering::AcqRel);
-            if m != 0 {
-                // SAFETY: RootNew's reference
-                unsafe { ee_won_net::rc::release(m as *mut c_void) };
+            Op::CoreClear => {
+                CORE.store(0, Ordering::Release);
+                0
             }
-            0
-        }
-        Op::RootNoPopupWindows | Op::RootAddJpg | Op::RootAddPng | Op::RootSetEventForward | Op::RootCloseAll => {
-            use ee_won_gui::gamewin::made;
-            let m = ROOT.load(Ordering::Acquire) as isize;
-            match op {
-                Op::RootNoPopupWindows => made::set_popups_in_own_window(m, false),
-                Op::RootAddJpg | Op::RootAddPng => made::add_decoder(m, op == Op::RootAddJpg),
-                Op::RootSetEventForward => made::set_event_forward(m, Some(forward_event)),
-                _ => made::close_all(m),
+            // the lobby lock and the root window's manager (the C++ makes and frees the root)
+            Op::LobbyLock => {
+                entry::lobby_lock();
+                0
             }
-            0
-        }
-        // `GetLobbyWindow()`: the default window manager
-        Op::LobbyWindow => ee_won_gui::gamewin::ee_won_wm_default() as isize,
-        Op::RootSetSurfaceSize => {
-            if let Some(m) = ROOT_PLAT.lock().ok().and_then(|g| g.clone()) {
-                m.call(ee_won_gui::platwm::EeWonPlatWmCall::SetSurfaceSize, 1024, 768);
+            Op::LobbyUnlock => {
+                entry::lobby_unlock();
+                0
             }
-            0
-        }
-        Op::SetNetworkAdapter => {
-            crate::gamecpp::global_objects::pref().mNetworkAdapter = a as i32;
-            0
-        }
-        Op::IsMultiplayerGame => lobby().mIsMultiplayer as isize,
-        // `sEELobbyStartTime = TMGetTime()`: the time had no reader
-        Op::StartTimeSet => 0,
-        Op::SeedRandom => {
-            // SAFETY: the C library's generator (the start's rand() reads it)
-            unsafe { libc::srand(ee_base::time::ee_time_get()) };
-            0
-        }
-        // the UI manager (its Rust object: ee_ui direct.rs)
-        Op::HasUiManager => have!(gUIManager) as isize,
-        Op::GameForm => game_form(),
-        Op::CurrentForm => direct::manager_call(ui(), M::CurrentForm, 0, 0, 0),
-        Op::PopForm => manager(M::Pop, 0),
-        Op::PushGameForm => manager(M::Push, game_form()),
-        Op::RedrawAll => manager(M::RedrawAll, 0),
-        Op::UiLockCopy => manager(M::LockForCopy, 0),
-        Op::UiUnlockCopy => manager(M::LockForCopy, 1),
-        Op::MusicVolumeRestore => music_volume(crate::gamecpp::global_objects::pref().mMusicVolume),
-        Op::GameFormSetOpenEvent => {
-            direct::form_call(game_form() as direct::Cpp, ee_ui::formobj::EeUiFormCall::SetEvent, 0, a);
-            0
-        }
-        Op::FormHide => {
-            let control = direct::control(w(a), b as u32);
-            direct::control_call(control, ee_ui::controlobj::EeUiControlCall::SetDisplayMode, 0, 0);
-            0
-        }
-        // the communications and the user interface (their pointers)
-        Op::CommExists => have!(gCommunications) as isize,
-        Op::CommClear => {
-            set!(gCommunications, core::ptr::null_mut());
-            0
-        }
-        Op::HasUserInterface => have!(gUserInterface) as isize,
-        // the input devices (ee_base input)
-        Op::KeyboardExists => !input::system_keyboard().is_null() as isize,
-        Op::KeyboardSuspend => {
-            ee_base::input::ffi::ee_input_keyboard_suspend(input::system_keyboard());
-            0
-        }
-        Op::KeyboardResume => {
-            input::ee_input_keyboard_resume_now(input::system_keyboard());
-            0
-        }
-        Op::MouseInputExists => !input::system_mouse().is_null() as isize,
-        Op::MouseInputSuspend => {
-            input::ee_input_mouse_suspend_window(input::system_mouse());
-            0
-        }
-        Op::MouseInputResume => {
-            input::ee_input_mouse_resume_window(input::system_mouse());
-            0
-        }
-        // the game's mouse (its record)
-        Op::MouseExists => have!(gMouse) as isize,
-        Op::MousePosition => {
-            // SAFETY: the live mouse's position into the caller's GE2DPoint
-            unsafe { *(a as *mut ee_base::math::types::Ge2DPoint) = *ShimFfi.position(mouse()) };
-            0
-        }
-        Op::MouseSetPosition => {
-            let m = mouse();
-            // SAFETY: the live mouse's position and bounds; `a` two floats (SetPosition's statements)
-            unsafe {
-                let at = ShimFfi.position(m);
-                let xy = a as *const f32;
-                (*at).x = *xy;
-                (*at).y = *xy.add(1);
-                ee_render::gfx::ffi::ee_gfx_mouse_clamp(at, ShimFfi.bounds(m));
+            // `a->PostEvent(NewUserEvent(EELobbySendConnectStatus, b), true)` (the one manager's; EELobbyGlueHost.cpp's
+            // until R6 WON round 54)
+            Op::PostSendConnectStatus => {
+                ee_won_gui::gamewin::post_event(ee_won_gui::wmobj::ee_won_wm_user_event(
+                    Some(send_connect_status),
+                    b as i32,
+                ) as isize);
+                0
             }
-            0
-        }
-        // the platform's window, pointer and text input (each the caller's window and outputs, as the C++ passed them)
-        Op::TextInputStart => {
-            // SAFETY: as above
-            unsafe { PlatTextInputStart(w(a).cast(), 0, 0, 0, 0) };
-            0
-        }
-        Op::CursorShow => {
-            // SAFETY: as above
-            unsafe { PlatCursorShow(a as i32) };
-            0
-        }
-        Op::CursorSetDefault => {
-            // SAFETY: as above
-            unsafe { PlatCursorSet(core::ptr::null_mut()) };
-            0
-        }
-        Op::ClientSize => {
-            let out = b as *mut i32;
-            // SAFETY: as above
-            unsafe { PlatWindowGetClientSize(w(a).cast(), out, out.add(1)) };
-            0
-        }
-        Op::MouseWarp => {
-            // SAFETY: as above
-            unsafe { PlatMouseWarp(w(a).cast(), b as i32, c as i32) };
-            0
-        }
-        Op::MouseGetState => {
-            let out = b as *mut i32;
-            // SAFETY: as above
-            unsafe { PlatMouseGetState(w(a).cast(), out, out.add(1)) };
-            0
-        }
-        _ => return None,
-    })
+            // `ProcessGuaranteedLocalUserInput(new EEMRecord(kMessageStartLoading, {(unsigned char)a, rand()}), 0xff)`
+            Op::StartLoading => {
+                // SAFETY: the CRT's generator, as the C++ called it
+                let values = [i64::from(a as u8), i64::from(crt::rand())]
+                    .map(crate::gamecpp::mrecord::EeGamecppMrValue::integer);
+                let id = ee_sim::message_ids::EEMessageID::kMessageStartLoading as u8;
+                crate::screens::es_direct::guaranteed_local(
+                    crate::gamecpp::mrecord::new_record(id, &values) as *mut c_void
+                );
+                0
+            }
+            // the lobby's root window manager (`gEELobbyRootWindow`, a Rust-made WindowManager held here; its ops
+            // EELobbyGlueHost.cpp's until R6 WON round 54)
+            Op::RootNew => {
+                let m = ee_won_gui::gamewin::new_manager();
+                // SAFETY: the new manager, held until RootClear
+                ee_won_net::rc::add(m as *mut c_void);
+                ROOT.store(m as usize, Ordering::Release);
+                if let Ok(mut g) = ROOT_PLAT.lock() {
+                    *g = ee_won_gui::gamewin::made::plat(m);
+                }
+                0
+            }
+            Op::RootClear => {
+                if let Ok(mut g) = ROOT_PLAT.lock() {
+                    *g = None;
+                }
+                let m = ROOT.swap(0, Ordering::AcqRel);
+                if m != 0 {
+                    // SAFETY: RootNew's reference
+                    ee_won_net::rc::release(m as *mut c_void);
+                }
+                0
+            }
+            Op::RootNoPopupWindows | Op::RootAddJpg | Op::RootAddPng | Op::RootSetEventForward | Op::RootCloseAll => {
+                use ee_won_gui::gamewin::made;
+                let m = ROOT.load(Ordering::Acquire) as isize;
+                match op {
+                    Op::RootNoPopupWindows => made::set_popups_in_own_window(m, false),
+                    Op::RootAddJpg | Op::RootAddPng => made::add_decoder(m, op == Op::RootAddJpg),
+                    Op::RootSetEventForward => made::set_event_forward(m, Some(forward_event)),
+                    _ => made::close_all(m),
+                }
+                0
+            }
+            // `GetLobbyWindow()`: the default window manager
+            Op::LobbyWindow => ee_won_gui::gamewin::ee_won_wm_default() as isize,
+            Op::RootSetSurfaceSize => {
+                if let Some(m) = ROOT_PLAT.lock().ok().and_then(|g| g.clone()) {
+                    m.call(ee_won_gui::platwm::EeWonPlatWmCall::SetSurfaceSize, 1024, 768);
+                }
+                0
+            }
+            Op::SetNetworkAdapter => {
+                crate::gamecpp::global_objects::with_pref(|p| p.mNetworkAdapter = a as i32);
+                0
+            }
+            Op::IsMultiplayerGame => lobby().mIsMultiplayer as isize,
+            // `sEELobbyStartTime = TMGetTime()`: the time had no reader
+            Op::StartTimeSet => 0,
+            Op::SeedRandom => {
+                // SAFETY: the C library's generator (the start's rand() reads it)
+                libc::srand(ee_base::time::ee_time_get());
+                0
+            }
+            // the UI manager (its Rust object: ee_ui direct.rs)
+            Op::HasUiManager => have!(gUIManager) as isize,
+            Op::GameForm => game_form(),
+            Op::CurrentForm => direct::manager_call(ui(), M::CurrentForm, 0, 0, 0),
+            Op::PopForm => manager(M::Pop, 0),
+            Op::PushGameForm => manager(M::Push, game_form()),
+            Op::RedrawAll => manager(M::RedrawAll, 0),
+            Op::UiLockCopy => manager(M::LockForCopy, 0),
+            Op::UiUnlockCopy => manager(M::LockForCopy, 1),
+            Op::MusicVolumeRestore => music_volume(crate::gamecpp::global_objects::with_pref(|p| p.mMusicVolume)),
+            Op::GameFormSetOpenEvent => {
+                direct::form_call(game_form() as direct::Cpp, ee_ui::formobj::EeUiFormCall::SetEvent, 0, a);
+                0
+            }
+            Op::FormHide => {
+                let control = direct::control(w(a), b as u32);
+                direct::control_call(control, ee_ui::controlobj::EeUiControlCall::SetDisplayMode, 0, 0);
+                0
+            }
+            // the communications and the user interface (their pointers)
+            Op::CommExists => have!(gCommunications) as isize,
+            Op::CommClear => {
+                set!(gCommunications, core::ptr::null_mut());
+                0
+            }
+            Op::HasUserInterface => have!(gUserInterface) as isize,
+            // the input devices (ee_base input)
+            Op::KeyboardExists => !input::system_keyboard().is_null() as isize,
+            Op::KeyboardSuspend => {
+                ee_base::input::ffi::ee_input_keyboard_suspend(input::system_keyboard());
+                0
+            }
+            Op::KeyboardResume => {
+                input::ee_input_keyboard_resume_now(input::system_keyboard());
+                0
+            }
+            Op::MouseInputExists => !input::system_mouse().is_null() as isize,
+            Op::MouseInputSuspend => {
+                input::ee_input_mouse_suspend_window(input::system_mouse());
+                0
+            }
+            Op::MouseInputResume => {
+                input::ee_input_mouse_resume_window(input::system_mouse());
+                0
+            }
+            // the game's mouse (its record)
+            Op::MouseExists => have!(gMouse) as isize,
+            Op::MousePosition => {
+                // SAFETY: the live mouse's position into the caller's GE2DPoint
+                *(a as *mut ee_base::math::types::Ge2DPoint) = *ShimFfi.position(mouse());
+                0
+            }
+            Op::MouseSetPosition => {
+                let m = mouse();
+                // SAFETY: the live mouse's position and bounds; `a` two floats (SetPosition's statements)
+                {
+                    let at = ShimFfi.position(m);
+                    let xy = a as *const f32;
+                    (*at).x = *xy;
+                    (*at).y = *xy.add(1);
+                    ee_render::gfx::ffi::ee_gfx_mouse_clamp(&mut *at, &*ShimFfi.bounds(m));
+                }
+                0
+            }
+            // the platform's window, pointer and text input (each the caller's window and outputs, as the C++ passed them)
+            Op::TextInputStart => {
+                // SAFETY: as above
+                PlatTextInputStart(w(a).cast(), 0, 0, 0, 0);
+                0
+            }
+            Op::CursorShow => {
+                // SAFETY: as above
+                PlatCursorShow(a as i32);
+                0
+            }
+            Op::CursorSetDefault => {
+                // SAFETY: as above
+                PlatCursorSet(core::ptr::null_mut());
+                0
+            }
+            Op::ClientSize => {
+                let out = b as *mut i32;
+                // SAFETY: as above
+                PlatWindowGetClientSize(w(a).cast(), out, out.add(1));
+                0
+            }
+            Op::MouseWarp => {
+                // SAFETY: as above
+                PlatMouseWarp(w(a).cast(), b as i32, c as i32);
+                0
+            }
+            Op::MouseGetState => {
+                let out = b as *mut i32;
+                // SAFETY: as above
+                PlatMouseGetState(w(a).cast(), out, out.add(1));
+                0
+            }
+            _ => return None,
+        })
+    }
 }
 
 /// `gUIManager->SetMusicVolume(v)` (the UI manager's Rust object); 0.
@@ -1504,7 +1515,7 @@ unsafe extern "C" fn sound_host(_: *mut c_void, op: ee_won_lobby::eesound::EeWon
     let m = || get!(gSoundManager) as usize;
     match op {
         S::HasUiManager => have!(gUIManager) as isize,
-        S::MusicVolumeOn => music_volume(crate::gamecpp::global_objects::pref().mMusicVolume),
+        S::MusicVolumeOn => music_volume(crate::gamecpp::global_objects::with_pref(|p| p.mMusicVolume)),
         S::MusicVolumeOff => music_volume(0.0),
         S::HasSoundManager => have!(gSoundManager) as isize,
         S::Unload => {

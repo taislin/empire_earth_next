@@ -354,69 +354,6 @@ pub unsafe fn ee_won_servconn_free(c: *mut EeWonServerConn) {
     }
 }
 
-macro_rules! c {
-    ($c:expr) => {
-        // SAFETY: the callers pass a live connection object
-        unsafe { &*$c }
-    };
-}
-
-/// `SetAuth(context, type)`.
-///
-/// # Safety
-/// `c` is a live connection object (so for every `ee_won_servconn_` call); the objects passed are live C++ objects
-/// of the kinds named, or null where the C++ allowed it.
-pub unsafe fn ee_won_servconn_set_auth(c: *const EeWonServerConn, context: *mut c_void, auth_type: i32) {
-    c!(c).set_auth(context, auth_type)
-}
-/// `ConnectCallback(op)`.
-///
-/// # Safety
-/// As `ee_won_servconn_set_auth`.
-pub unsafe fn ee_won_servconn_connect_callback(c: *const EeWonServerConn, op: *mut c_void) {
-    c!(c).connect_callback(WonObj::of(op))
-}
-/// `KeepAliveCallback(op)`.
-///
-/// # Safety
-/// As `ee_won_servconn_set_auth`.
-pub unsafe fn ee_won_servconn_keep_alive_callback(c: *const EeWonServerConn, op: *mut c_void) {
-    c!(c).keep_alive_callback(WonObj::of(op))
-}
-/// `SetConnectCompletion(c)`.
-///
-/// # Safety
-/// As `ee_won_servconn_set_auth`.
-pub unsafe fn ee_won_servconn_set_connect_completion(c: *const EeWonServerConn, completion: *mut c_void) {
-    c!(c).set_connect_completion(completion)
-}
-/// `CloseHook`.
-///
-/// # Safety
-/// As `ee_won_servconn_set_auth`.
-pub unsafe fn ee_won_servconn_close_hook(c: *const EeWonServerConn) {
-    c!(c).close_hook()
-}
-/// `KillHook`.
-///
-/// # Safety
-/// As `ee_won_servconn_set_auth`.
-pub unsafe fn ee_won_servconn_kill_hook(c: *const EeWonServerConn) {
-    c!(c).kill_hook()
-}
-/// `ConnectAsync(address, timeout)`: the peer authentication op (borrowed). `address` is the C++ `IPAddr*`, handed
-/// to `new_peer_auth` unread.
-///
-/// # Safety
-/// As `ee_won_servconn_set_auth`.
-pub unsafe fn ee_won_servconn_connect_async(
-    c: *const EeWonServerConn,
-    address: *const c_void,
-    timeout: i32,
-) -> *mut c_void {
-    c!(c).connect_async(address, timeout)
-}
-
 #[cfg(test)]
 #[path = "servconn_tests.rs"]
 mod tests;

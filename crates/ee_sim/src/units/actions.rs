@@ -1266,14 +1266,13 @@ pub fn action_changed(kind: i32, host: &mut impl ActionHost, record: &mut dyn Fn
 ///
 /// # Safety
 /// `host` points to a valid table for the call.
-pub unsafe fn ee_units_action_changed(
+pub fn ee_units_action_changed(
     kind: i32,
     id: u32,
     object: u64,
-    host: *const crate::units::update::EeUnitsUpdateHost,
+    host: &crate::units::update::EeUnitsUpdateHost,
 ) -> bool {
-    // SAFETY: the caller's contract
-    let mut h = crate::units::update_views::ViewUpdateHost { host: unsafe { &*host }, unit: object };
+    let mut h = crate::units::update_views::ViewUpdateHost { host, unit: object };
     let mut record = || with_store(|s| crate::units::step::record_of(s, id, object).copied());
     action_changed(kind, &mut h, &mut record)
 }
@@ -1591,7 +1590,7 @@ mod tests {
 
     #[test]
     fn the_stats_reads_come_from_the_record() {
-        let mut stats = crate::world::UnitClassUpgrade::new(core::ptr::null_mut());
+        let mut stats = crate::world::UnitClassUpgrade::new(None);
         stats.fields.mCanFireOverWalls = true;
         stats.fields.mGatherTimes[2] = 1234;
         let object = std::ptr::from_ref(&*stats) as u64;

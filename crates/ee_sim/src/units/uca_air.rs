@@ -873,9 +873,8 @@ pub fn run<H: UcHost + UcaRust + ?Sized>(h: &mut H, what: i32, class: u64, unit:
 #[cfg(not(test))]
 pub(crate) mod game {
     use super::*;
-    use std::os::raw::c_void;
 
-    use crate::units::uc_body::game::ee_units_uc_host;
+    use crate::units::uc_body::game::uc_host;
 
     /// The air classes' host (`ee_units_uc_host`, EEUnitClass.cpp's since units round 14; the plain statements are the views').
     struct GameA;
@@ -892,7 +891,7 @@ pub(crate) mod game {
                 return v;
             }
             // SAFETY: the body runs inside the C++ member that handed over its live class and unit
-            unsafe { ee_units_uc_host(op, class as usize as *mut c_void, unit as usize as *mut c_void, a, b, c, f) }
+            uc_host(op, [class, unit, a], [b, c], f)
         }
     }
 
@@ -925,34 +924,20 @@ pub(crate) mod game {
     /// # Safety
     /// `class` is a live `EEUnitClass` (or NULL where the body takes none), `unit` a live `EEComplexUnit` (or NULL),
     /// `p` three floats (one for the opacity chain) or NULL, on the simulation thread.
-    pub unsafe fn ee_units_uca_call(
-        what: i32,
-        class: *mut c_void,
-        unit: *mut c_void,
-        a: u64,
-        b: i64,
-        c: i64,
-        p: *mut f32,
-    ) -> i64 {
+    /// Safe handle-based entry point for Rust callers passing no float buffer.
+    pub(crate) fn call(stmt: i32, objs: [u64; 2], b: i64) -> i64 {
         let mut f = [0.0f32; 3];
-        if !p.is_null() {
-            // the opacity chain hands one float, the others a point
-            let n = if what == EE_UNITS_UCA_DO_OPACITY_CHAIN { 1 } else { 3 };
-            // SAFETY: the caller's floats
-            unsafe { f[..n].copy_from_slice(std::slice::from_raw_parts(p, n)) };
-        }
-        let (class, unit) = (class as usize as u64, unit as usize as u64);
-        if what == EE_UNITS_UCA_DO_LANDABLE_OP {
-            // SAFETY: the caller's airport slot (an `EEComplexUnit*`)
-            let slot = unsafe { &mut *(a as usize as *mut u64) };
-            return landable_op(&mut GameA, b as i32, class, unit, c, slot);
-        }
-        let r = run(&mut GameA, what, class, unit, b, &mut f);
-        if what == EE_UNITS_UCA_DO_GROUND_HEIGHT {
-            // SAFETY: the caller's output float
-            unsafe { *(a as usize as *mut f32) = f[0] };
-        }
-        r
+        run(&mut GameA, stmt, objs[0], objs[1], b, &mut f)
+    }
+
+    /// Safe internal entry for `EE_UNITS_UCA_DO_*` bodies with a 3-float inout buffer.
+    pub(crate) fn run_uca(action: i32, objs: (u64, u64), f: &mut [f32; 3]) -> i64 {
+        run(&mut GameA, action, objs.0, objs.1, 0, f)
+    }
+
+    /// Safe internal entry for `EELandableActionOperation`.
+    pub(crate) fn landable_op_call(objs: (u64, u64), mode: i32, c: i64, slot: &mut u64) -> i64 {
+        landable_op(&mut GameA, mode, objs.0, objs.1, c, slot)
     }
 }
 

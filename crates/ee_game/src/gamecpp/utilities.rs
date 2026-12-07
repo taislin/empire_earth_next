@@ -49,7 +49,7 @@ fn c_string(bytes: &[u8]) -> CString {
 }
 
 /// `EEPlayForLocalPlayer`: the sound played when the player is the local one; the instance, or -1.
-pub extern "C" fn ee_gamecpp_play_for_local(player: *mut c_void, sound: *mut c_void) -> u32 {
+pub fn ee_gamecpp_play_for_local(player: *mut c_void, sound: *mut c_void) -> u32 {
     if player as P == super::records::world_current_player(super::records::g_world()) && !sound.is_null() {
         return h(O::DuPlaySound, sound as P, &[]) as u32;
     }
@@ -319,10 +319,10 @@ pub fn ee_gamecpp_order_at_cursor(screen: *const c_void, unit: *mut c_void) {
     ee_gamecpp_point_unit_or_tile(
         screen,
         &mut tile as *mut P as *mut *mut c_void,
-        &mut point as *mut _ as *mut c_void,
+        core::ptr::from_mut(&mut point).cast::<c_void>(),
         true,
     );
-    ee_gamecpp_make_click_effect(&point as *const _ as *const c_void, unit);
+    ee_gamecpp_make_click_effect(core::ptr::from_ref(&point).cast::<c_void>(), unit);
 }
 
 /// `EEMakeCalamityEffect`: the local-only click confirmation on a unit or on the ground.
@@ -337,11 +337,7 @@ pub fn ee_gamecpp_make_click_effect(location: *const c_void, unit: *mut c_void) 
     } else {
         let graphic = crate::gamecpp::gameops_direct::gfx_effect_get(0, &[EFFECT_CLICK_UNIT], &[]) as usize;
         if crate::gamecpp::gameops_direct::un_tile_node(u, &[], &[]) as usize != 0 {
-            crate::gamecpp::gameops_direct::un_position(
-                crate::gamecpp::records::un(u).mComplexUnit as P,
-                &[ptr(&mut at)],
-                &[],
-            );
+            crate::gamecpp::gameops_direct::un_position(crate::gamecpp::records::complex_of(u), &[ptr(&mut at)], &[]);
         } else {
             crate::gamecpp::gameops_direct::un_position(u, &[ptr(&mut at)], &[]);
         }
@@ -366,7 +362,8 @@ fn world_map() -> *mut c_void {
 /// `EEGetFirstSelectedUnit`: the local player's first selected unit; false when nothing is selected.
 pub fn ee_gamecpp_first_selected_unit(out: *mut *mut c_void) -> bool {
     let group = crate::gamecpp::pobj(crate::gamecpp::records::world_current_player(crate::gamecpp::records::g_world()))
-        .mSelectedGroup as P;
+        .mSelectedGroup
+        .raw();
     if crate::gamecpp::sim_calls::group_len(group) == 0 {
         return false;
     }
@@ -427,7 +424,7 @@ pub fn ee_gamecpp_point_unit_or_tile(
 pub fn ee_gamecpp_exit_game() {
     if h(O::DuIsClient, 0, &[]) != 0 {
         if h(O::DuClientConnected, 0, &[]) != 0 {
-            if super::session_objs::client_tail(super::globals::get!(gCommunications) as P).mIsServerLost {
+            if super::session_objs::with_client_tail(super::globals::get!(gCommunications) as P, |t| t.mIsServerLost) {
                 let me = crate::gamecpp::records::world(crate::gamecpp::records::g_world()).mCurrentPlayer;
                 super::session_objs::remove_player(me as u8, false, false, true);
             } else {

@@ -2,7 +2,7 @@ use super::*;
 use crate::units::uc_mock::Mock;
 
 /// A mock whose unit vector `v` lists `units`
-fn with_units(mut h: Mock, v: i64, units: &[i64]) -> Mock {
+fn with_wall_units(mut h: Mock, v: i64, units: &[i64]) -> Mock {
     h.by_op_a.insert((EE_UNITS_UCB_UNITS_SIZE, v as u64), units.len() as i64);
     h.sequences.insert(EE_UNITS_UCB_UNITS_AT, units.to_vec());
     h
@@ -14,14 +14,14 @@ fn a_gate_fits_on_five_built_walls_on_level_tiles() {
         .answer(EE_UNITS_UCB_TILES_VEC, 90)
         .answer(EE_UNITS_UCB_BUILT_ALIVE, 1)
         .answer(EE_UNITS_UCB_TILES_LEVEL, 1);
-    let mut h = with_units(h, 70, &[1, 2, 3, 4, 5]);
+    let mut h = with_wall_units(h, 70, &[1, 2, 3, 4, 5]);
     assert!(wall_gate_fit(&mut h, [3, 4], 2, 0x30, 70));
     assert_eq!(h.args(EE_UNITS_UCB_WALL_GATE_TILES), [(90, pair(3, 4), 2)]);
     assert_eq!(h.args(EE_UNITS_UCB_UNITS_OF_TYPE_ON_TILES), [(90, 0x30, 70)]);
     assert!(!h.has(EE_UNITS_UCB_UNITS_CLEAR));
     // four walls: no gate, the list emptied
     let h = Mock::default().answer(EE_UNITS_UCB_BUILT_ALIVE, 1);
-    let mut h = with_units(h, 70, &[1, 2, 3, 4]);
+    let mut h = with_wall_units(h, 70, &[1, 2, 3, 4]);
     assert!(!wall_gate_fit(&mut h, [3, 4], 2, 0x30, 70));
     assert_eq!(h.args(EE_UNITS_UCB_UNITS_CLEAR), [(70, 0, 0)]);
     assert!(!h.has(EE_UNITS_UCB_TILES_LEVEL));
@@ -30,7 +30,7 @@ fn a_gate_fits_on_five_built_walls_on_level_tiles() {
 #[test]
 fn a_dead_wall_stops_the_check() {
     let h = Mock::default().sequence(EE_UNITS_UCB_BUILT_ALIVE, &[1, 0, 1]);
-    let mut h = with_units(h, 70, &[1, 2, 3, 4, 5]);
+    let mut h = with_wall_units(h, 70, &[1, 2, 3, 4, 5]);
     assert!(!wall_gate_fit(&mut h, [0, 0], 1, 1, 70));
     assert_eq!(h.count(EE_UNITS_UCB_BUILT_ALIVE), 2);
 }

@@ -14,11 +14,12 @@
 
 use crate::astar::objects::{Area, AreaTable};
 use crate::ids::{AreaId, ClassId, GoalId, GroupId, PlayerId, SavedUnitId, UnitId};
-use crate::world::goal::{with_goals, Goals};
-use crate::world::group::{with_groups, Groups};
+use crate::units::patrol_group::PatrolGroups;
+use crate::world::goal::Goals;
+use crate::world::group::Groups;
 use crate::world::map::Map;
 use crate::world::player::{ComputerPlayer, Player};
-use crate::world::unit::{with_units, UnitLife, Units};
+use crate::world::unit::{UnitLife, Units};
 use crate::world::unit_class::{UnitClass, UnitClassTable};
 /// The simulation world owned by `ee_game` and passed `&mut World` into simulation entry points.
 #[derive(Debug)]
@@ -28,6 +29,9 @@ pub struct World {
 
     // ---- WP-B: Players and computer players (PlayerId -> Option<Player>) ----
     players: [Option<Box<Player>>; PlayerId::MAX_SLOTS],
+    /// Non-owning addresses of players staged in `EEGameState` during map generation or save loading,
+    /// before `set_player` transfers ownership into `players`.
+    staging_players: [usize; PlayerId::MAX_SLOTS],
     /// Computer-player experiment timers and resource-claim state (moved from `cp::timers::STATE`).
     pub cp_timers: crate::cp::timers::State,
 
@@ -35,11 +39,13 @@ pub struct World {
     map: Option<Box<Map>>,
     areas: AreaTable,
 
-    // ---- WP-D: Goals and groups (Arena<GoalId, _>, Arena<GroupId, _>) ----
-    // (populated by WP-D)
+    // ---- WP-D: Goals and groups (Arena<GoalId, _>, Arena<GroupId, _>, Arena<PatrolGroupId, _>) ----
+    goals: Goals,
+    groups: Groups,
+    patrol_groups: PatrolGroups,
 
     // ---- WP-E: Units and effects (Arena<UnitId, _>, BTreeMap<SavedUnitId, UnitId>, Arena<EffectId, _>) ----
-    // (populated by WP-E)
+    units: Units,
     /// Number of simulation ticks processed through this `World` (WP0 placeholder state).
     tick_count: u64,
 }
@@ -49,18 +55,23 @@ impl Default for World {
         Self {
             unit_classes: UnitClassTable::default(),
             players: std::array::from_fn(|_| None),
+            staging_players: [0; PlayerId::MAX_SLOTS],
             cp_timers: crate::cp::timers::State::new(),
             map: None,
             areas: AreaTable::default(),
+            goals: Goals::new(),
+            groups: Groups::new(),
+            patrol_groups: PatrolGroups::new(),
+            units: Units::new(),
             tick_count: 0,
         }
     }
 }
 
-// SAFETY: `World` is owned behind a single lock in `ee_game::sim_world` and accessed under the simulation's
-// synchronization contract (the raw pointers inside `Player` point to other simulation families still being migrated
-// in WP-A/C/D/E).
-unsafe impl Send for World {}
+const _: fn() = || {
+    fn assert_send<T: Send>() {}
+    assert_send::<World>();
+};
 
 impl World {
     /// Creates a fresh empty simulation world.
@@ -73,7 +84,12 @@ impl World {
         for slot in &mut self.players {
             *slot = None;
         }
+        self.staging_players = [0; PlayerId::MAX_SLOTS];
         self.cp_timers = crate::cp::timers::State::new();
+        self.goals.clear();
+        self.groups.clear();
+        self.patrol_groups.clear();
+        let _ = self.units.drain_all();
         self.tick_count = 0;
     }
 
@@ -101,29 +117,52 @@ impl World {
 
     /// Installs an owned [`Player`] into slot `id`, returning any previously stored player in that slot.
     pub fn set_player(&mut self, id: PlayerId, player: Box<Player>) -> Option<Box<Player>> {
+        self.staging_players[id.index()] = 0;
         self.players[id.index()].replace(player)
+    }
+
+    /// Records the transitional address of a player staged in `EEGameState` before ownership moves to [`World`].
+    pub fn stage_player(&mut self, id: PlayerId, addr: usize) {
+        if self.players[id.index()].is_none() {
+            self.staging_players[id.index()] = addr;
+        }
+    }
+
+    /// Returns the transitional `u64` handle for player slot `id` (`0` if neither owned nor staged).
+    pub fn player_handle(&self, id: PlayerId) -> u64 {
+        let idx = id.index();
+        self.players[idx].as_deref().map_or(self.staging_players[idx] as u64, Player::as_handle)
     }
 
     /// Removes and returns the [`Player`] in slot `id`, if present.
     pub fn take_player(&mut self, id: PlayerId) -> Option<Box<Player>> {
+        self.staging_players[id.index()] = 0;
         self.players[id.index()].take()
     }
 
     /// Removes and returns the [`Player`] whose heap address matches `addr`, if stored in this `World`.
     pub fn take_player_by_addr(&mut self, addr: usize) -> Option<Box<Player>> {
-        for slot in &mut self.players {
+        for (i, slot) in self.players.iter_mut().enumerate() {
             if slot.as_deref().is_some_and(|p| (std::ptr::from_ref(p) as usize) == addr) {
+                self.staging_players[i] = 0;
                 return slot.take();
             }
         }
         None
     }
 
-    /// Returns the [`PlayerId`] of the stored player whose heap address matches `addr`, if any.
+    /// Returns the [`PlayerId`] of the stored or staged player whose heap address matches `addr`, if any.
     pub fn player_id_of_addr(&self, addr: usize) -> Option<PlayerId> {
         for (i, slot) in self.players.iter().enumerate() {
             if slot.as_deref().is_some_and(|p| (std::ptr::from_ref(p) as usize) == addr) {
                 return PlayerId::from_index(i);
+            }
+        }
+        if addr != 0 {
+            for (i, &staged) in self.staging_players.iter().enumerate() {
+                if staged == addr {
+                    return PlayerId::from_index(i);
+                }
             }
         }
         None
@@ -148,7 +187,7 @@ impl World {
     }
 
     /// Advances the world's tick counter (called by the simulation tick entry point).
-    pub(crate) fn note_tick(&mut self) {
+    pub fn note_tick(&mut self) {
         self.tick_count = self.tick_count.wrapping_add(1);
     }
 
@@ -230,86 +269,106 @@ impl World {
 
     // ---- WP-D: Goals and groups ----
 
-    /// Runs `f` with exclusive access to the simulation's [`Goals`] arena.
-    pub fn with_goals<R>(&self, f: impl FnOnce(&mut Goals) -> R) -> R {
-        with_goals(f)
+    /// Shared access to the owned [`Goals`] arena.
+    pub fn goals(&self) -> &Goals {
+        &self.goals
+    }
+
+    /// Mutable access to the owned [`Goals`] arena.
+    pub fn goals_mut(&mut self) -> &mut Goals {
+        &mut self.goals
     }
 
     /// Returns the kind tag of a live goal, if present.
     pub fn goal_kind(&self, id: GoalId) -> Option<u8> {
-        with_goals(|g| g.get(id).map(|goal| goal.kind))
+        self.goals.get(id).map(|goal| goal.kind)
     }
 
     /// Returns the monotonic `sGoalCounter` value.
     pub fn goal_counter(&self) -> u32 {
-        with_goals(|g| g.counter())
+        self.goals.counter()
     }
 
-    /// Runs `f` with exclusive access to the simulation's [`Groups`] arena.
-    pub fn with_groups<R>(&self, f: impl FnOnce(&mut Groups) -> R) -> R {
-        with_groups(f)
+    /// Shared access to the owned [`Groups`] arena.
+    pub fn groups(&self) -> &Groups {
+        &self.groups
+    }
+
+    /// Mutable access to the owned [`Groups`] arena.
+    pub fn groups_mut(&mut self) -> &mut Groups {
+        &mut self.groups
     }
 
     /// Returns the number of units in a live group, if present.
     pub fn group_len(&self, id: GroupId) -> Option<usize> {
-        with_groups(|g| g.get(id).map(|gr| gr.units.len()))
+        self.groups.get(id).map(|gr| gr.units.len())
     }
 
-    /// Runs `f` with exclusive access to the simulation's [`PatrolGroups`](crate::units::patrol_group::PatrolGroups) arena.
-    pub fn with_patrol_groups<R>(&self, f: impl FnOnce(&mut crate::units::patrol_group::PatrolGroups) -> R) -> R {
-        crate::units::patrol_group::with_patrol_groups(f)
+    /// Shared access to the owned [`PatrolGroups`] arena.
+    pub fn patrol_groups(&self) -> &PatrolGroups {
+        &self.patrol_groups
+    }
+
+    /// Mutable access to the owned [`PatrolGroups`] arena.
+    pub fn patrol_groups_mut(&mut self) -> &mut PatrolGroups {
+        &mut self.patrol_groups
     }
 
     // ---- WP-E: Units ----
 
-    /// Runs `f` with exclusive access to the simulation's [`Units`] arena.
-    pub fn with_units<R>(&self, f: impl FnOnce(&mut Units) -> R) -> R {
-        with_units(f)
+    /// Shared access to the owned [`Units`] arena.
+    pub fn units(&self) -> &Units {
+        &self.units
+    }
+
+    /// Mutable access to the owned [`Units`] arena.
+    pub fn units_mut(&mut self) -> &mut Units {
+        &mut self.units
     }
 
     /// Number of unit entries currently in the units arena (both `Live` and `Dying`).
     pub fn unit_count(&self) -> usize {
-        with_units(|u| u.len())
+        self.units.len()
     }
 
     /// Looks up the in-memory [`UnitId`] for a serialized/network [`SavedUnitId`].
     pub fn unit_id_by_saved(&self, saved: SavedUnitId) -> Option<UnitId> {
-        with_units(|u| u.id_by_saved(saved))
+        self.units.id_by_saved(saved)
     }
 
     /// Looks up the [`UnitId`] for a transitional `u64` unit handle.
     pub fn unit_id_of_handle(&self, handle: u64) -> Option<UnitId> {
-        with_units(|u| u.id_of_handle(handle))
+        self.units.id_of_handle(handle)
     }
 
     /// Returns the transitional `u64` handle for a live or dying [`UnitId`].
     pub fn unit_handle(&self, id: UnitId) -> Option<u64> {
-        with_units(|u| u.handle_of(id))
+        self.units.handle_of(id)
     }
 
     /// Returns the H6 lifecycle state (`Live` or `Dying`) of a unit, if present.
     pub fn unit_life(&self, id: UnitId) -> Option<UnitLife> {
-        with_units(|u| u.life(id))
+        self.units.life(id)
     }
 
     /// Returns the current holder count of a unit, if present.
     pub fn unit_holders(&self, id: UnitId) -> Option<u32> {
-        with_units(|u| u.holders(id))
+        self.units.holders(id)
     }
 
     /// Marks `id` as [`UnitLife::Dying`] (H6: stays readable while `holders > 0`).
-    pub fn unit_mark_dying(&self, id: UnitId) -> bool {
-        with_units(|u| u.mark_dying(id))
+    pub fn unit_mark_dying(&mut self, id: UnitId) -> bool {
+        self.units.mark_dying(id)
     }
 
     /// Registers `saved -> id` in the deterministic `BTreeMap<SavedUnitId, UnitId>` index.
-    pub fn register_unit_saved_id(&self, saved: SavedUnitId, id: UnitId) {
-        with_units(|u| u.register_saved_id(saved, id));
+    pub fn register_unit_saved_id(&mut self, saved: SavedUnitId, id: UnitId) {
+        self.units.register_saved_id(saved, id);
     }
 
     /// Unregisters `saved` from `BTreeMap<SavedUnitId, UnitId>` if it still maps to `id`.
-    pub fn unregister_unit_saved_id(&self, saved: SavedUnitId, id: UnitId) {
-        with_units(|u| u.unregister_saved_id(saved, id));
+    pub fn unregister_unit_saved_id(&mut self, saved: SavedUnitId, id: UnitId) {
+        self.units.unregister_saved_id(saved, id);
     }
 }
 
@@ -352,5 +411,26 @@ mod tests {
         assert!(w.player(p2).is_none());
         w.clear();
         assert!(w.player(p0).is_none());
+    }
+
+    #[test]
+    fn world_owns_goals_groups_and_patrol_groups() {
+        let mut w = World::new();
+        let gid = w.goals_mut().alloc(4, true, 123);
+        assert_eq!(w.goal_kind(gid), Some(4));
+        assert_eq!(w.goal_counter(), 1);
+
+        let group_id = w.groups_mut().alloc(crate::world::Group { units: vec![1, 2, 3], ..Default::default() });
+        assert_eq!(w.group_len(group_id), Some(3));
+
+        let pg_id = w.patrol_groups_mut().alloc(crate::units::patrol_group::EeUnitsPatrolGroup::default());
+        assert_eq!(w.patrol_groups().len(), 1);
+        assert!(w.patrol_groups().get(pg_id).is_some());
+
+        w.clear();
+        assert!(w.goals().is_empty());
+        assert_eq!(w.goal_counter(), 0);
+        assert!(w.groups().is_empty());
+        assert!(w.patrol_groups().is_empty());
     }
 }

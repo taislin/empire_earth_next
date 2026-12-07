@@ -103,7 +103,7 @@ fn on_stack(h: &impl StackHost, form: Form) -> bool {
 
 /// `AddClippedForms(index)`: every stacked form below the visible form `index` that only that form covers (no
 /// form between them covers it) is made visible again, in stack order.
-pub fn add_clipped_forms(h: &mut impl StackHost, index: usize) {
+pub(crate) fn add_clipped_forms(h: &mut impl StackHost, index: usize) {
     let target = h.visible(index);
     let mut forms = Vec::new();
     let mut i = 0;
@@ -131,7 +131,7 @@ pub fn add_clipped_forms(h: &mut impl StackHost, index: usize) {
 
 /// `AddToVisibleForms(form)`: a stacked form is inserted into the visible list at its stack position (and opened)
 /// unless already there; returns the index. A form not on the stack is not added (the index reached is returned).
-pub fn add_to_visible_forms(h: &mut impl StackHost, form: Form) -> usize {
+pub(crate) fn add_to_visible_forms(h: &mut impl StackHost, form: Form) -> usize {
     let mut index = 0;
     // the C++ compared the empty list's back() here (a read before its start); an empty list never holds the form
     if !(h.visible_len() == 0 && stack_top(h) == Some(form)) {
@@ -167,7 +167,7 @@ pub fn add_to_visible_forms(h: &mut impl StackHost, form: Form) -> usize {
 
 /// `AddDirtyRectangle(rect, form)`: on the top form directly; on any other visible form, the overlap of the
 /// rectangle with it and with every visible form above it (those redraw the controls it cuts).
-pub fn add_dirty_rectangle(h: &mut impl StackHost, rect: UiRect, form: Form) {
+pub(crate) fn add_dirty_rectangle(h: &mut impl StackHost, rect: UiRect, form: Form) {
     if h.stack_len() == 0 {
         return;
     }
@@ -194,7 +194,7 @@ pub fn add_dirty_rectangle(h: &mut impl StackHost, rect: UiRect, form: Form) {
 
 /// `RemoveClippedForms(index)`: closes the first visible form above `index` that covers it (else marks the form's
 /// rectangle dirty), then every visible form below it that it covers.
-pub fn remove_clipped_forms(h: &mut impl StackHost, index: usize) {
+pub(crate) fn remove_clipped_forms(h: &mut impl StackHost, index: usize) {
     let own = h.visible(index);
     let rect = h.rect(own);
     let mut removed = false;
@@ -224,7 +224,7 @@ pub fn remove_clipped_forms(h: &mut impl StackHost, index: usize) {
 }
 
 /// `ResetClippedForms`: each visible form's clip rectangles are the rectangles of the visible forms above it.
-pub fn reset_clipped_forms(h: &mut impl StackHost) {
+pub(crate) fn reset_clipped_forms(h: &mut impl StackHost) {
     let mut i = 0;
     while i < h.visible_len() {
         let form = h.visible(i);
@@ -264,7 +264,7 @@ pub fn pop(h: &mut impl StackHost) {
 }
 
 /// `PopTo(form)`: pops until the form is on top, when it is on the stack.
-pub fn pop_to(h: &mut impl StackHost, form: Form) {
+pub(crate) fn pop_to(h: &mut impl StackHost, form: Form) {
     if on_stack(h, form) {
         while stack_top(h) != Some(form) {
             pop(h);
@@ -341,7 +341,7 @@ pub fn redraw_all(h: &mut impl StackHost) {
 
 /// `RelayoutAllForms`: every stacked form laid out to the window (one pixel short on the right and bottom), then
 /// the clip rectangles rebuilt.
-pub fn relayout_all_forms(h: &mut impl StackHost, window_width: u32, window_height: u32) {
+pub(crate) fn relayout_all_forms(h: &mut impl StackHost, window_width: u32, window_height: u32) {
     let rect = UiRect::new(0.0, 0.0, window_width as f32 - 1.0, window_height as f32 - 1.0);
     let mut i = 0;
     while i < h.stack_len() {
@@ -358,7 +358,7 @@ pub fn form_by_id(h: &impl StackHost, id: u32) -> Option<Form> {
 }
 
 /// `GetMouseWheelScrollAmount`: -1 rolled forward, 1 rolled back, 0 still.
-pub fn wheel_scroll_amount(value: i32) -> i32 {
+pub(crate) fn wheel_scroll_amount(value: i32) -> i32 {
     match value {
         0 => 0,
         v if v > 0 => -1,
@@ -385,7 +385,7 @@ pub trait EventHost {
 }
 
 /// `UpdateUI`'s event loop: every queued event processed in order, those queued meanwhile included.
-pub fn process_all_events(h: &mut impl EventHost) {
+pub(crate) fn process_all_events(h: &mut impl EventHost) {
     while let Some(t) = h.take_front() {
         h.process(t);
     }
@@ -393,7 +393,7 @@ pub fn process_all_events(h: &mut impl EventHost) {
 
 /// `ProcessAllEventsForForm(form)`: the form's queued events processed in order (those queued meanwhile
 /// included); the other forms' stay queued, in order, after them.
-pub fn process_all_events_for_form(h: &mut impl EventHost, form: *mut c_void) {
+pub(crate) fn process_all_events_for_form(h: &mut impl EventHost, form: *mut c_void) {
     let mut others = Vec::new();
     while let Some(t) = h.take_front() {
         if t.form != form {

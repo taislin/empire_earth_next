@@ -37,7 +37,7 @@ pub(crate) fn selection<C: Cpp + ?Sized>(c: &mut C, form: usize, control: u32, l
     } else if ctl != 0 {
         result = c.sel_combo(ctl, ULongOut::of(&mut selection));
     }
-    (result, selection as u32)
+    (result, selection)
 }
 
 #[cfg(test)]

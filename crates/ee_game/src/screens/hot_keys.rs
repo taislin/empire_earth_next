@@ -66,7 +66,6 @@ pub const EE_SCREENS_GAME_HK_ALARM: u32 = 0x269; // the hot key alarm sound, if 
 /// `command`, `max_velocity`, `complex_id`, [`EE_SCREENS_HK_F_SELECTED`]) are filled for a complex, living unit on a tile; the
 /// complex unit's (`c_*`, `distance`) for any unit with a complex unit, and `distance` only for the aircraft's
 /// snapshot (the squared distance from the point under the view's centre, z 0; a carried unit's its container's).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensHotKeyUnit {
     pub unit_id: u32,

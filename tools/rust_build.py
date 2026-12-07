@@ -1,11 +1,8 @@
-"""The Rust static library (rust/, docs/RUST_PLAN.md section 4): build it for a target, and its gates.
+"""The Rust workspace gates and cargo helpers.
 
-  python -I tools/rust_build.py build [--target T]     ee_game for a target (default: the host) -> build/rust/<triple>/release
-  python -I tools/rust_build.py gate                   cargo test, clippy -D warnings, rustfmt --check, the header check
-  python -I tools/rust_build.py header                 regenerate include/rust/*.h (cbindgen: a header per crate, ee_rust.h all)
+  python -I tools/rust_build.py gate                   cargo test, clippy -D warnings, rustfmt --check
 
-Targets are tools/xbuild.py's names. Needs rustup (rust/rust-toolchain.toml pins the version). Outputs stay under
-this checkout's build/, so worktrees do not share them.
+Outputs stay under this checkout's build/rust, so worktrees do not share them.
 """
 import argparse
 import os
@@ -74,10 +71,7 @@ def run_cargo(args, target=None):
 
 
 def ensure(target=None, features=()):
-    """Builds ee_game for the target if it is out of date; returns the static library's path. features: ee_game's
-    cargo features (tools/build.py --test-profile: test_profile); such a build's library is also linked as
-    ee_game-<features>.lib beside the default one (cargo copies each build's library to the same name: a later
-    default build must not change what a test-profile link reads)."""
+    """Builds ee_game for the target if it is out of date."""
     target = target or host_target()
     args = ["build", "--release", "-p", "ee_game", "--target", TRIPLES[target]]
     if features:

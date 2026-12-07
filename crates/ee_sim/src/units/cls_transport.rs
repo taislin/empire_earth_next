@@ -21,7 +21,6 @@
 
 use crate::units::kinds::*;
 use crate::units::unit_class_fields::EeUnitsUnitClassFields;
-use crate::units::unit_fields::bool_byte;
 use crate::units::uu::EeUnitsUuUnit;
 use crate::units::uu_tiles::Tile;
 use ee_base::math::types::Ge3DPoint;
@@ -56,12 +55,21 @@ pub mod k {
 }
 use k::*;
 
+/// Safe unit snapshot for transport queries.
+#[derive(Clone, Default)]
+pub struct TrUnit {
+    pub uu: EeUnitsUuUnit,
+    pub tile: Tile,
+    pub class: EeUnitsUnitClassFields,
+    pub cx: crate::units::unit_fields::EeUnitsComplexUnitFields,
+}
+
 /// The world the transports' bodies ask (the game's: cls_host.rs).
 pub trait TrHost {
-    /// a unit's records and pointer members (`obj` an `EEUnit*`; the unit utilities' read)
-    fn unit(&mut self, obj: u64) -> EeUnitsUuUnit;
+    /// a unit's snapshot (`obj` an `EEUnit*`)
+    fn unit(&mut self, obj: u64) -> TrUnit;
     /// a class object's record
-    fn class(&mut self, class: u64) -> *const EeUnitsUnitClassFields;
+    fn class(&mut self, class: u64) -> EeUnitsUnitClassFields;
     /// `gWorld.mMap->GetTile(x, y)` (0: off the map), its `mTerrainType`, `IsEdgeTile`, `IsVisibleTo(player)`
     fn map_tile(&mut self, x: i32, y: i32) -> u64;
     fn tile_terrain(&mut self, tile: u64) -> i32;
@@ -110,14 +118,13 @@ pub trait TrHost {
     fn goal_kind(&mut self, unit: u64) -> i32;
 }
 
-/// A class record's members, read in place.
+/// A class record's members.
 #[derive(Clone, Copy)]
-pub struct Cls(pub *const EeUnitsUnitClassFields);
+pub struct Cls(pub EeUnitsUnitClassFields);
 
 impl Cls {
     fn f(&self) -> &EeUnitsUnitClassFields {
-        // SAFETY: a live class's record (the class objects live as long as the game)
-        unsafe { &*self.0 }
+        &self.0
     }
     pub fn category(&self) -> u32 {
         self.f().mCategory as u32
@@ -134,8 +141,7 @@ impl Cls {
         }
     }
     fn flag(&self, field: &bool) -> bool {
-        // SAFETY: a field of the record
-        unsafe { bool_byte(field) != 0 }
+        *field
     }
     /// the siege towers path as walls (`EEGetPathLengthTo`'s last argument)
     fn is_tower(&self) -> bool {
@@ -143,26 +149,25 @@ impl Cls {
     }
 }
 
-/// A unit's reads: its view (the records' addresses), in place.
-#[derive(Clone, Copy)]
-pub struct Un(pub EeUnitsUuUnit);
+/// A unit's reads: its safe snapshot.
+#[derive(Clone)]
+pub struct Un(pub TrUnit);
 
 impl Un {
     pub fn obj(&self) -> u64 {
-        self.0.obj
+        self.0.uu.obj
     }
     pub fn tile(&self) -> Tile {
-        // SAFETY: a live unit's record
-        unsafe { [(*self.0.rts).mTileX as i32, (*self.0.rts).mTileY as i32] }
+        self.0.tile
     }
     pub fn class(&self) -> Cls {
-        Cls(self.0.class_fields)
+        Cls(self.0.class)
     }
     pub fn player(&self) -> u64 {
-        self.0.player
+        self.0.uu.player
     }
     fn loc(&self) -> [f32; 3] {
-        self.0.location
+        self.0.uu.location
     }
     /// `DistanceSquaredToTile(tile)`
     fn distance_squared_to_tile(&self, t: Tile) -> f32 {
@@ -190,8 +195,7 @@ impl Un {
         (l[0] - x) * (l[0] - x) + (l[1] - y) * (l[1] - y)
     }
     fn cx(&self) -> &crate::units::unit_fields::EeUnitsComplexUnitFields {
-        // SAFETY: a live complex unit's record
-        unsafe { &*self.0.cx }
+        &self.0.cx
     }
 }
 
@@ -808,7 +812,7 @@ pub fn filter_loadable<H: TrHost + ?Sized>(
         let tile = h.map_tile(t[0], t[1]);
         let cx = u.cx();
         // SAFETY: a field of the record
-        let commandable = unsafe { bool_byte(&cx.mIsCommandable) } != 0;
+        let commandable = cls.flag(&cx.mIsCommandable);
         let flags = cx.mCalamityFlags as u32;
         let keep = commandable
             && flags & 0x10 == 0

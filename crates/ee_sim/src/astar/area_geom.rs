@@ -6,7 +6,6 @@
 use crate::astar::hull::{self, EeHullPoint};
 
 /// A hull's bounds (`U2DRectangle<long>`, its members in their order).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeHullRect {
     pub bottom: i32,

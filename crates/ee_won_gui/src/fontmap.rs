@@ -111,7 +111,8 @@ impl EeWonFontMap {
 
 /// `FontDescriptor::operator==`: the same size, the same style and the same face without case (`operator!=` is its
 /// negation; `operator<` is the map's `order`).
-pub fn font_desc_same(a: &[u8], style_a: i32, size_a: i32, b: &[u8], style_b: i32, size_b: i32) -> bool {
+#[cfg(test)]
+pub(crate) fn font_desc_same(a: &[u8], style_a: i32, size_a: i32, b: &[u8], style_b: i32, size_b: i32) -> bool {
     size_a == size_b && style_a == style_b && compare_no_case(a, b) == 0
 }
 

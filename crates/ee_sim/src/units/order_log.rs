@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use crate::netmsg::records::{record_member, EE_NETMSG_RECORD_BYTES};
+use crate::netmsg::records::record_member;
 use crate::world::{GroupView, PlayerView, UnitView, WorldRead};
 
 /// The member reads the log makes: a record's bytes by wire index.
@@ -323,8 +323,7 @@ struct Game<'t> {
 
 fn name(tech: u8, key: i64) -> String {
     let mut b = [0u8; 256];
-    // SAFETY: a live buffer of its capacity
-    let n = unsafe { (crate::host::game().ee_units_order_log_host)(tech, key, b.as_mut_ptr(), b.len()) }.min(b.len());
+    let n = (crate::host::game().ee_units_order_log_host)(tech, key, &mut b).min(b.len());
     String::from_utf8_lossy(&b[..n]).into_owned()
 }
 
@@ -344,16 +343,15 @@ impl OrderWorld for Game<'_> {
     fn makes_unit(&mut self, tech: i64) -> Option<i64> {
         let node = self.player.tech_tree()?.node(tech)?;
         let d = node.data()?;
-        let makes: bool = crate::world_field!(d, mMakesUnit);
-        let class: i32 = crate::world_field!(d, mUnitClass);
-        makes.then_some(i64::from(class))
+        let data = d.get();
+        data.mMakesUnit.then_some(i64::from(data.mUnitClass))
     }
     fn group_units(&mut self) -> Vec<Option<(i64, u64)>> {
         let Some(g) = self.group else { return Vec::new() };
         (0..g.len())
             .map(|i| {
                 // SAFETY: a live group's unit
-                let u = unsafe { UnitView::of(self.t, g.unit_handle(i)) }?;
+                let u = crate::units::rec::unit_view(self.t, g.unit_handle(i))?;
                 Some((u.class()?.unit_type() as i64, u64::from(u.id())))
             })
             .collect()
@@ -364,42 +362,36 @@ static LAST: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// `EEPhysicsLogOrder` (`select` 0) and `EEPhysicsLogSelection` (1), while a game log is open (the C++ asks): the line
 /// for a human `player`'s message of type
-/// `ty` (its `EEMRecord::mRecord` at `record`, or NULL for a message that is not a record) at game time `time`;
+/// `ty` (its `EEMRecord::mRecord` bytes, or empty for a message that is not a record) at game time `time`;
 /// `group` is the player's `mActiveGroup`.
-///
-/// # Safety
-/// `player` and `group` are 0 or live; `record` is NULL or `EE_NETMSG_RECORD_BYTES` readable bytes.
-pub unsafe fn ee_units_order_log(player: u64, group: u64, ty: u8, record: *const u8, time: u32, select: u8) {
+pub fn ee_units_order_log(player: u64, group: u64, ty: u8, bytes: &[u8], time: u32, select: u8) {
     if player == 0 {
         return;
     }
-    // SAFETY: the physics thread reads the world it steps
-    let t = unsafe { WorldRead::begin() };
-    // SAFETY: the contract
-    let Some(p) = (unsafe { PlayerView::of(&t, player) }) else { return };
-    if !crate::units::uu_direct::with_game(|g| g.is_human(player)) {
-        return;
-    }
-    // SAFETY: the contract
-    let group = unsafe { GroupView::of(&t, group) };
-    let mut w = Game { t: &t, player: p, group };
-    let id = u64::from(p.id());
-    let line = if select != 0 {
-        select_line(&mut LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner), id, &mut w, u64::from(time))
-    } else {
-        let bytes: &[u8] = if record.is_null() {
-            &[]
+    let line = crate::units::rec::with_read(|t| {
+        let w = crate::world::WorldView::global(t)?;
+        let p = (0..w.num_players() as usize).find_map(|i| w.player(i).filter(|p| p.handle() == player))?;
+        if !crate::units::uu_direct::with_game(|g| g.is_human(player)) {
+            return None;
+        }
+        let group = crate::units::rec::group_view(t, group);
+        let mut w = Game { t, player: p, group };
+        let id = u64::from(p.id());
+        if select != 0 {
+            select_line(
+                &mut LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+                id,
+                &mut w,
+                u64::from(time),
+            )
         } else {
-            // SAFETY: the contract
-            unsafe { std::slice::from_raw_parts(record, EE_NETMSG_RECORD_BYTES) }
-        };
-        order_line(ty, &Wire { ty, record: bytes }, &mut w, u64::from(time), id)
-    };
+            order_line(ty, &Wire { ty, record: bytes }, &mut w, u64::from(time), id)
+        }
+    });
     if let Some(line) = line {
         let mut text = line.into_bytes();
         text.push(0);
-        // SAFETY: a NUL-ended line
-        unsafe { (crate::host::game().ee_units_order_log_host)(2, 0, text.as_mut_ptr(), text.len()) };
+        (crate::host::game().ee_units_order_log_host)(2, 0, &mut text);
     }
 }
 

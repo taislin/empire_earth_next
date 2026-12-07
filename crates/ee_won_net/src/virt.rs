@@ -26,15 +26,15 @@ fn of(o: *mut c_void, kind: K) -> Option<*mut c_void> {
 ///
 /// # Safety
 /// `o` is a live C++ op (its `RefCount*`).
-pub unsafe extern "C" fn ee_won_virt_op_run(o: *mut c_void) {
+pub unsafe fn ee_won_virt_op_run(o: *mut c_void) {
     // SAFETY (each arm): the op's live Rust object of the class; the op is live
     unsafe {
         if let Some(x) = of(o, K::SocketOp) {
             crate::sockop::ee_won_socketop_run_hook(x.cast());
         } else if let Some(x) = of(o, K::UdpRecv) {
-            crate::udpops::ee_won_udprecvop_run(x.cast());
+            (*x.cast::<crate::udpops::EeWonUdpRecvOp>()).run();
         } else if let Some(x) = of(o, K::UdpSendRecv) {
-            crate::udpops::ee_won_udpsendrecvop_run(x.cast());
+            (*x.cast::<crate::udpops::EeWonUdpSendRecvOp>()).run();
         } else if let Some(x) = of(o, K::RouteOp) {
             crate::routecpp::ee_won_routeop_run(x.cast(), o);
         } else if let Some(x) = of(o, K::HostOp) {
@@ -47,16 +47,16 @@ pub unsafe extern "C" fn ee_won_virt_op_run(o: *mut c_void) {
 ///
 /// # Safety
 /// As [`ee_won_virt_op_run`].
-pub unsafe extern "C" fn ee_won_virt_op_cleanup(o: *mut c_void) {
+pub unsafe fn ee_won_virt_op_cleanup(o: *mut c_void) {
     // SAFETY (each arm): as above
     unsafe {
         if let Some(x) = of(o, K::SocketOp) {
             let status = crate::cppcore::op(o).map_or(WS_NONE, |a| a.status());
             crate::sockops::ee_won_socketop_cleanup(x.cast(), o, status as i32);
         } else if let Some(x) = of(o, K::UdpRecv) {
-            crate::udpops::ee_won_udprecvop_cleanup(x.cast());
+            (*x.cast::<crate::udpops::EeWonUdpRecvOp>()).cleanup();
         } else if let Some(x) = of(o, K::UdpSendRecv) {
-            crate::udpops::ee_won_udpsendrecvop_cleanup(x.cast());
+            (*x.cast::<crate::udpops::EeWonUdpSendRecvOp>()).cleanup();
         } else if let Some(x) = of(o, K::RouteOp) {
             crate::routecpp::ee_won_routeop_cleanup(x.cast());
         } else if let Some(x) = of(o, K::HostOp) {
@@ -70,7 +70,7 @@ pub unsafe extern "C" fn ee_won_virt_op_cleanup(o: *mut c_void) {
 ///
 /// # Safety
 /// As [`ee_won_virt_op_run`]; `child` is the live sub-op.
-pub unsafe extern "C" fn ee_won_virt_op_callback(o: *mut c_void, child: *mut c_void, param: i32) -> bool {
+pub unsafe fn ee_won_virt_op_callback(o: *mut c_void, child: *mut c_void, param: i32) -> bool {
     // SAFETY: as above
     of(o, K::HostOp).is_some_and(|x| unsafe { crate::hostop::ee_won_hostop_callback(x.cast(), param, child) })
 }
@@ -138,17 +138,18 @@ pub unsafe extern "C" fn ee_won_virt_socket_hook(s: *mut c_void, which: i32) {
             }
             if let Some(x) = of(s, K::ServerConn) {
                 return if which == 1 {
-                    crate::servconn::ee_won_servconn_close_hook(x.cast())
+                    (*x.cast::<crate::servconn::EeWonServerConn>()).close_hook()
                 } else {
-                    crate::servconn::ee_won_servconn_kill_hook(x.cast())
+                    (*x.cast::<crate::servconn::EeWonServerConn>()).kill_hook()
                 };
             }
         }
         if let Some(x) = of(s, K::Queue) {
+            let q = &*x.cast::<crate::qsock::EeWonQueueSocket>();
             match which {
-                0 => crate::qsock::ee_won_queuesocket_open_hook(x.cast()),
-                1 => crate::qsock::ee_won_queuesocket_close_hook(x.cast()),
-                _ => crate::qsock::ee_won_queuesocket_kill_hook(x.cast()),
+                0 => q.open_hook(),
+                1 => q.close_hook(),
+                _ => q.kill_hook(),
             }
         }
     }

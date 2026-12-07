@@ -7,8 +7,7 @@ use std::ffi::c_void;
 use crate::cfgobject::EeWonCfgStringParser;
 use crate::ffi::EeWonByteSink;
 use crate::ffi_parse::{
-    ee_won_parser_check_next_char, ee_won_parser_read_bool, ee_won_parser_read_int, ee_won_parser_read_string,
-    ee_won_parser_read_wstring,
+    ee_won_parser_check_next_char, ee_won_parser_read_bool, ee_won_parser_read_int, read_string, read_wstring,
 };
 use crate::parser;
 
@@ -16,6 +15,15 @@ use crate::parser;
 type WChar = u16;
 #[cfg(not(windows))]
 type WChar = u32;
+
+#[cfg(windows)]
+fn to_wchar(u: u32) -> WChar {
+    u as u16
+}
+#[cfg(not(windows))]
+fn to_wchar(u: u32) -> WChar {
+    u
+}
 
 /// Receives a wide string's `wchar_t` units; valid only during the call.
 pub type EeWonCfgValUnits = unsafe extern "C" fn(context: *mut c_void, units: *const c_void, count: usize);
@@ -91,33 +99,11 @@ fn unit(sp: &EeWonCfgStringParser) -> u32 {
     }
 }
 
-unsafe extern "C" fn sink_vec(context: *mut c_void, bytes: *const u8, length: usize) {
-    // SAFETY: the context is the caller's Vec<u8>; the bytes hold `length` bytes
-    let out = unsafe { &mut *(context as *mut Vec<u8>) };
-    if !bytes.is_null() && length > 0 {
-        out.extend_from_slice(unsafe { std::slice::from_raw_parts(bytes, length) });
-    }
-}
-
-unsafe extern "C" fn sink_wide(context: *mut c_void, units: *const u32, count: usize) {
-    // SAFETY: the context is the caller's Vec<WChar>; `(wchar_t)unit` as StringParser's AppendUnits
-    let out = unsafe { &mut *(context as *mut Vec<WChar>) };
-    if !units.is_null() {
-        out.extend(unsafe { std::slice::from_raw_parts(units, count) }.iter().map(|&u| u as WChar));
-    }
-}
-
-fn ctx<T>(v: &mut T) -> isize {
-    v as *mut T as isize
-}
-
 /// `ReadString(s, false)`: the token's bytes (always read).
 fn read_text(sp: &mut EeWonCfgStringParser) -> Vec<u8> {
-    let mut out = Vec::new();
     let u = unit(sp);
     // SAFETY: the parser's text holds its units to a NUL
-    unsafe { ee_won_parser_read_string(sp.text, u, &mut sp.pos, false, sink_vec, ctx(&mut out) as *mut c_void) };
-    out
+    unsafe { read_string(sp.text, u, &mut sp.pos, false) }
 }
 
 fn next_char(sp: &mut EeWonCfgStringParser, ch: u8) -> bool {
@@ -198,12 +184,10 @@ impl EeWonCfgVal {
                 true
             }
             Kind::RWStr(t, _) => {
-                let mut text: Vec<WChar> = Vec::new();
                 let u = unit(sp);
                 // SAFETY: as `read_text`
-                unsafe {
-                    ee_won_parser_read_wstring(sp.text, u, &mut sp.pos, false, sink_wide, ctx(&mut text) as *mut c_void)
-                };
+                let text: Vec<WChar> =
+                    unsafe { read_wstring(sp.text, u, &mut sp.pos, false) }.into_iter().map(to_wchar).collect();
                 unsafe { *t = text };
                 true
             }

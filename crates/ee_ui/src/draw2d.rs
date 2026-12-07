@@ -28,7 +28,7 @@ pub fn target() -> Option<Target> {
 }
 
 /// `cmd` on the draw list in the game -> its draw's result; else `op()` (the replays' op).
-pub fn or_op(cmd: Cmd, op: impl FnOnce() -> isize) -> isize {
+pub(crate) fn or_op(cmd: Cmd, op: impl FnOnce() -> isize) -> isize {
     if list2d::ready() {
         if let Some(t) = target() {
             return list2d::draw(t, &cmd) as isize;
@@ -71,7 +71,7 @@ fn direct(handle: isize) -> bool {
 }
 
 /// `RhombusSetRect`: `SetRectangle(r)`.
-pub fn rhombus_set_rect(rhombus: isize, r: UiRect, op: impl FnOnce() -> isize) {
+pub(crate) fn rhombus_set_rect(rhombus: isize, r: UiRect, op: impl FnOnce() -> isize) {
     if direct(rhombus) {
         // SAFETY: a live GERhombus (the caller's object)
         unsafe { list2d::rhombus_set_rectangle(rhombus as usize, ge(r)) }
@@ -81,7 +81,7 @@ pub fn rhombus_set_rect(rhombus: isize, r: UiRect, op: impl FnOnce() -> isize) {
 }
 
 /// `RhombusSetColor`: `SetColor(GEColor(c))`.
-pub fn rhombus_set_color(rhombus: isize, c: [f32; 3], op: impl FnOnce() -> isize) {
+pub(crate) fn rhombus_set_color(rhombus: isize, c: [f32; 3], op: impl FnOnce() -> isize) {
     if direct(rhombus) {
         // SAFETY: as rhombus_set_rect
         unsafe { list2d::prim_set_color(rhombus as usize, 4, c) }
@@ -91,7 +91,7 @@ pub fn rhombus_set_color(rhombus: isize, c: [f32; 3], op: impl FnOnce() -> isize
 }
 
 /// `RhombusSetOpacity`: `SetOpacity(o)`.
-pub fn rhombus_set_opacity(rhombus: isize, o: f32, op: impl FnOnce() -> isize) {
+pub(crate) fn rhombus_set_opacity(rhombus: isize, o: f32, op: impl FnOnce() -> isize) {
     if direct(rhombus) {
         // SAFETY: as rhombus_set_rect
         unsafe { list2d::prim_set_opacity(rhombus as usize, 4, o) }
@@ -101,7 +101,7 @@ pub fn rhombus_set_opacity(rhombus: isize, o: f32, op: impl FnOnce() -> isize) {
 }
 
 /// `RhombusRect`: `GetRectangle()`.
-pub fn rhombus_rect(rhombus: isize, op: impl FnOnce() -> UiRect) -> UiRect {
+pub(crate) fn rhombus_rect(rhombus: isize, op: impl FnOnce() -> UiRect) -> UiRect {
     if direct(rhombus) {
         // SAFETY: as rhombus_set_rect
         let r = unsafe { list2d::rhombus_rectangle(rhombus as usize) };
@@ -112,7 +112,7 @@ pub fn rhombus_rect(rhombus: isize, op: impl FnOnce() -> UiRect) -> UiRect {
 }
 
 /// `RhombusAssign` / `RhombusCopy`: `*target = *source`.
-pub fn rhombus_assign(target: isize, source: isize, op: impl FnOnce() -> isize) {
+pub(crate) fn rhombus_assign(target: isize, source: isize, op: impl FnOnce() -> isize) {
     if direct(target) && source != 0 {
         // SAFETY: two live GERhombus
         unsafe { list2d::rhombus_assign(target as usize, source as usize) }
@@ -122,7 +122,7 @@ pub fn rhombus_assign(target: isize, source: isize, op: impl FnOnce() -> isize) 
 }
 
 /// `LineSetPoints`: `SetStartPoint(p[0], p[1])`, `SetEndPoint(p[2], p[3])`.
-pub fn line_set_points(line: isize, p: [f32; 4], op: impl FnOnce() -> isize) {
+pub(crate) fn line_set_points(line: isize, p: [f32; 4], op: impl FnOnce() -> isize) {
     if direct(line) {
         // SAFETY: a live GELine
         unsafe {
@@ -135,7 +135,7 @@ pub fn line_set_points(line: isize, p: [f32; 4], op: impl FnOnce() -> isize) {
 }
 
 /// `LineSetColor`: `SetColor(GEColor(c))`.
-pub fn line_set_color(line: isize, c: [f32; 3], op: impl FnOnce() -> isize) {
+pub(crate) fn line_set_color(line: isize, c: [f32; 3], op: impl FnOnce() -> isize) {
     if direct(line) {
         // SAFETY: a live GELine
         unsafe { list2d::prim_set_color(line as usize, 2, c) }
@@ -145,7 +145,7 @@ pub fn line_set_color(line: isize, c: [f32; 3], op: impl FnOnce() -> isize) {
 }
 
 /// `LineSetOpacity`: `SetOpacity(o)`.
-pub fn line_set_opacity(line: isize, o: f32, op: impl FnOnce() -> isize) {
+pub(crate) fn line_set_opacity(line: isize, o: f32, op: impl FnOnce() -> isize) {
     if direct(line) {
         // SAFETY: a live GELine
         unsafe { list2d::prim_set_opacity(line as usize, 2, o) }
@@ -155,7 +155,7 @@ pub fn line_set_opacity(line: isize, o: f32, op: impl FnOnce() -> isize) {
 }
 
 /// `BitmapSetLocation`: `SetLocation(GE2DPoint(x, y))`.
-pub fn bitmap_set_location(bitmap: isize, x: f32, y: f32, op: impl FnOnce() -> isize) {
+pub(crate) fn bitmap_set_location(bitmap: isize, x: f32, y: f32, op: impl FnOnce() -> isize) {
     if direct(bitmap) {
         // SAFETY: a live GEBitmap
         unsafe { list2d::bitmap_set_location(bitmap as usize, Ge2DPoint { x, y }) }
@@ -165,7 +165,7 @@ pub fn bitmap_set_location(bitmap: isize, x: f32, y: f32, op: impl FnOnce() -> i
 }
 
 /// `BitmapSetScale`: `SetXYScale(x, y)`.
-pub fn bitmap_set_scale(bitmap: isize, x: f32, y: f32, op: impl FnOnce() -> isize) {
+pub(crate) fn bitmap_set_scale(bitmap: isize, x: f32, y: f32, op: impl FnOnce() -> isize) {
     if direct(bitmap) {
         // SAFETY: a live GEBitmap
         unsafe { list2d::bitmap_set_scale(bitmap as usize, x, y) }
@@ -175,7 +175,7 @@ pub fn bitmap_set_scale(bitmap: isize, x: f32, y: f32, op: impl FnOnce() -> isiz
 }
 
 /// `BitmapScale`: `GetXScale()`, `GetYScale()`.
-pub fn bitmap_scale(bitmap: isize, op: impl FnOnce() -> crate::rect::UiPoint) -> crate::rect::UiPoint {
+pub(crate) fn bitmap_scale(bitmap: isize, op: impl FnOnce() -> crate::rect::UiPoint) -> crate::rect::UiPoint {
     if direct(bitmap) {
         // SAFETY: a live GEBitmap
         let (x, y) = unsafe { list2d::bitmap_scale(bitmap as usize) };
@@ -199,7 +199,7 @@ pub fn bitmap_stretch(bitmap: isize, a: UiRect, b: UiRect, c: UiRect, op: impl F
 }
 
 /// `BitmapSetOpacity`: `SetOpacity(o)`.
-pub fn bitmap_set_opacity(bitmap: isize, o: f32, op: impl FnOnce() -> isize) {
+pub(crate) fn bitmap_set_opacity(bitmap: isize, o: f32, op: impl FnOnce() -> isize) {
     if direct(bitmap) {
         // SAFETY: a live GEBitmap
         unsafe { list2d::bitmap_set_opacity(bitmap as usize, o) }
@@ -215,7 +215,7 @@ pub fn bitmap_set_opacity(bitmap: isize, o: f32, op: impl FnOnce() -> isize) {
 /// # Safety
 /// `light` and `dark` are `GEColor`s (three floats); `rasterizer` is the control's.
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn ee_ui_draw_border(
+pub(crate) unsafe fn ee_ui_draw_border(
     rasterizer: *mut c_void,
     screen: u32,
     rect: UiRect,

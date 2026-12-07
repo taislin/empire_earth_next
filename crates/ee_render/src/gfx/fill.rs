@@ -10,7 +10,6 @@ use ee_base::math::transform::RotationOrder;
 use ee_base::math::types::GeTransformation;
 use ee_base::math::um;
 use ee_sim::world::{ClassView, MapView, PlayerView, StatsView, TileView, UnitView, WorldRead};
-use ee_sim::world_field;
 
 use crate::gfx::capture::{object_place, object_scale, sway_fraction};
 use crate::gfx::effects::EeGfxColor;
@@ -30,7 +29,6 @@ const EE_GFX_FILL_TYPE_PATH_POINT: u64 = 0xdf;
 const EE_GFX_FILL_ACTION_DEAD: u32 = 6003;
 
 /// `EERenderShadow` (ee/EERenderLists.h), field for field (the C++ static_asserts every offset).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeGfxFillObject {
     pub location: [f32; 3],
@@ -52,8 +50,7 @@ pub struct EeGfxFillObject {
 
 /// `EERenderUnit`'s head (ee/EERenderLists.h): every member but the vectors and the name, which follow it (the C++
 /// static_asserts every offset).
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct EeGfxFillUnit {
     pub transformation: GeTransformation,
     pub player_color: [f32; 3],
@@ -358,7 +355,7 @@ pub fn fill_object_fields<H: FillHost>(
     let size = tile_size(class);
     let stats = unit.stats().expect("a unit's stats");
     let (tile_x, tile_y) = unit.tile_xy();
-    let (x, y) = object_place(id as i32, size as i32, tile_x as i32, tile_y as i32);
+    let (x, y) = object_place(id as i32, size, tile_x as i32, tile_y as i32);
     out.location[0] = x;
     out.location[1] = y;
     out.location[2] = host.mesh_z(out.location[0], out.location[1]);
@@ -372,15 +369,15 @@ pub fn fill_object_fields<H: FillHost>(
     out.model_scale = stats.scale();
     out.model_scale *= object_scale(id as i32);
     if !tile_has_tree(map.tile(tile_x - 1, tile_y - 1)) || !tile_has_tree(map.tile(tile_x + 1, tile_y + 1)) {
-        out.scale = world_field!(class.fields(), mShadowScale);
-        out.f1c = world_field!(class.fields(), mL170);
+        out.scale = class.unit_class().fields.mShadowScale;
+        out.f1c = class.unit_class().fields.mL170;
     } else {
         out.scale = 0.0;
         out.f1c = 0.0;
     }
-    let editor_selected: bool = world_field!(unit.rts(), mIsEditorSelected);
+    let editor_selected = unit.rts_fields().mIsEditorSelected;
     if unit.handle() == player.viewed_unit_handle() || frame.free_camera && (editor_selected || picked(frame, id)) {
-        out.selection_size = world_field!(class.fields(), mSelectionSize);
+        out.selection_size = class.unit_class().fields.mSelectionSize;
         selected = true;
     }
     out.model_index = 0;
@@ -455,12 +452,13 @@ pub unsafe fn fill_unit_fields<H: FillHost>(
     head.unit_class_index = class.unit_type() as u32;
     head.l118 = class.family() as i32;
     let alive = unit.hit_points() > 0;
-    head.shadow_scale = if alive { world_field!(class.fields(), mShadowScale) } else { 0.0 };
-    head.ff4 = if alive { world_field!(class.fields(), mL170) } else { 0.0 };
-    head.selection_size = world_field!(class.fields(), mSelectionSize);
+    let class_fields = &class.unit_class().fields;
+    head.shadow_scale = if alive { class_fields.mShadowScale } else { 0.0 };
+    head.ff4 = if alive { class_fields.mL170 } else { 0.0 };
+    head.selection_size = class_fields.mSelectionSize;
     head.player_id = owner.id() as i32;
     head.current_research = EE_GFX_FILL_TECH_NONE;
-    head.unit_id = unit.id() as u32;
+    head.unit_id = unit.id();
     head.source2 = 0;
     head.is_tinted = false;
     head.has_sub_model_offset = false;
@@ -472,19 +470,20 @@ pub unsafe fn fill_unit_fields<H: FillHost>(
     } else {
         head.is_fogged = false;
     }
-    let editor_selected: bool = world_field!(unit.rts(), mIsEditorSelected);
+    let editor_selected = unit.rts_fields().mIsEditorSelected;
     if let Some(c) = complex {
         let ch = c.handle();
         let c_class = c.class().expect("a unit's class");
+        let cf = c.complex_fields();
         head.scale = host.physical_scale(ch);
-        head.is_tinted = world_field!(c.complex(), mIsTinted);
+        head.is_tinted = cf.mIsTinted;
         if head.is_tinted {
             let tint = host.tint(ch);
             head.tint_color = [tint.red, tint.green, tint.blue];
             head.fog_scale = 0.6;
         }
         if c_class.category() == EE_GFX_FILL_CATEGORY_GATE && c.hit_points() > 0 && host.side_part(ch) {
-            head.sub_model_offset_scale = world_field!(c.complex(), mOpenFraction);
+            head.sub_model_offset_scale = cf.mOpenFraction;
             head.has_sub_model_offset = true;
         }
         if frame.music_follows_battle
@@ -503,7 +502,7 @@ pub unsafe fn fill_unit_fields<H: FillHost>(
         {
             result.circle = true;
         }
-        let foundation: bool = world_field!(c.complex(), mIsFoundation);
+        let foundation = cf.mIsFoundation;
         if !foundation {
             host.parts(out, ch);
         }
@@ -513,7 +512,7 @@ pub unsafe fn fill_unit_fields<H: FillHost>(
             || picked(frame, unit.id());
         if selected {
             if !host.land_building(class.handle()) || unit.hit_points() != 0 {
-                head.selection_size = world_field!(class.fields(), mSelectionSize);
+                head.selection_size = class_fields.mSelectionSize;
                 bars(unit, c, current, out, head, host);
                 host.select(out);
             }
@@ -528,24 +527,22 @@ pub unsafe fn fill_unit_fields<H: FillHost>(
         } else if frame.collision_spheres {
             host.name_from_stats(out, ch);
         }
-        let research: i32 = world_field!(c.complex(), mCurrentResearch);
-        let production: i32 = world_field!(c.complex(), mProductionTime);
+        let research = cf.mCurrentResearch;
+        let production = cf.mProductionTime;
         if research != EE_GFX_FILL_TECH_NONE && production > 0 {
             head.current_research = research;
         }
         if !foundation {
             head.current_frame = host.physical_frame(ch);
-            let next: i32 = world_field!(c.complex(), mNextFrame);
-            head.next_frame = next as u32;
-            head.fraction = world_field!(c.complex(), mAnimationFraction);
+            head.next_frame = cf.mNextFrame as u32;
+            head.fraction = cf.mAnimationFraction;
         } else {
             head.current_frame = 0;
             head.next_frame = 0;
             head.fraction = 0.0;
         }
         head.transformation = GeTransformation { m: c.transform() };
-        let faces: bool = world_field!(c_class.fields(), mFacesCamera);
-        if faces {
+        if c_class.unit_class().fields.mFacesCamera {
             // Apply(up (0, 1, 0)): the vector's z, as GETransformation::Apply sums it
             let m = &head.transformation.m;
             let forward_z = 0.0 * m[2][0] + 0.0 * m[2][2] + 1.0 * m[2][1];
@@ -557,8 +554,7 @@ pub unsafe fn fill_unit_fields<H: FillHost>(
             );
         }
         head.command_type = c.command_type() as i32;
-        let animation: u32 = world_field!(c.complex(), mAnimation);
-        head.animation = animation as i32;
+        head.animation = cf.mAnimation as i32;
         if unit.hit_points() > 0 {
             let morale = host.morale(ch);
             if morale.found {
@@ -616,7 +612,7 @@ pub unsafe fn fill_unit_fields<H: FillHost>(
         if path_marker && tile.expect("a unit's tile").height() < frame.sea_level {
             point[2] = frame.sea_level;
         }
-        let faces: bool = world_field!(class.fields(), mFacesCamera);
+        let faces = class_fields.mFacesCamera;
         head.transformation.set_orientation(RotationOrder::Ypr, if faces { frame.yaw } else { 0.0 }, 0.0, 0.0);
         head.transformation.m[0][3] = point[0];
         head.transformation.m[1][3] = point[1];
@@ -671,7 +667,7 @@ pub fn unit_drawn_facts(
         unit_type: class.unit_type() as u32 as i32,
         unit_count,
         object_count,
-        tile_size: tile_size(class) as i32,
+        tile_size: tile_size(class),
         mine: owner.handle() == current.handle(),
         // EEUnit::Fn27C0B4: the original's ICF-folded `return false`
         marker_shown: false,
@@ -686,8 +682,8 @@ pub fn unit_drawn_facts(
         f.dead = c.command_handle() != 0 && c.command_type() == EE_GFX_FILL_ACTION_DEAD;
         f.complex_gate = c_class.category() == EE_GFX_FILL_CATEGORY_GATE;
         f.complex_path_point = c_class.unit_type() == EE_GFX_FILL_TYPE_PATH_POINT;
-        f.complex_flare = world_field!(c_class.fields(), mIsFlare);
-        f.foundation = world_field!(c.complex(), mIsFoundation);
+        f.complex_flare = c_class.unit_class().fields.mIsFlare;
+        f.foundation = c.complex_fields().mIsFoundation;
     }
     f
 }
@@ -763,14 +759,14 @@ pub fn unit_opacity(
     let ctx = host.context;
     let complex = unit.complex_unit();
     let class = unit.class().expect("a unit's class");
-    let obstacle: bool = world_field!(class.fields(), mIsObstacle);
+    let obstacle = class.unit_class().fields.mIsObstacle;
     let mut result = false;
     *opacity = 1.0;
     if show_hidden == 1 {
         if (obstacle || unit.hidden_flags() & EE_GFX_FILL_HIDDEN_MOVED == EE_GFX_FILL_HIDDEN_MOVED)
             // the unit's `UpdateHidden()` (ee_sim units hidden.rs; it may write the hidden flags)
             // SAFETY: a viewed unit is live and the renderer holds the world for its read
-            && unsafe { ee_sim::units::hidden::ee_units_update_hidden(unit.handle()) }
+            && { ee_sim::units::hidden::ee_units_update_hidden(unit.handle()) }
         {
             result = true;
             *opacity = EE_GFX_FILL_SEE_THROUGH;
@@ -785,8 +781,7 @@ pub fn unit_opacity(
     if (host.land_building)(ctx, class.handle()) && !in_cinematic && !orthographic {
         let (center, scale, frame, index);
         if let Some(c) = complex {
-            let animation: u32 = world_field!(c.complex(), mAnimation);
-            index = animation;
+            index = c.complex_fields().mAnimation;
             scale = (host.physical_scale)(ctx, c.handle());
             frame = (host.physical_frame)(ctx, c.handle());
             center = apply_point(&c.transform(), point3((host.model_center)(ctx, unit.handle(), index)));

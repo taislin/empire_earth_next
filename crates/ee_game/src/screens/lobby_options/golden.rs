@@ -384,7 +384,7 @@ fn run_case(lines: &[&str]) -> Option<Vec<String>> {
             ..Default::default()
         };
         {
-            let mut c = [0 as i32; EE_SCREENS_OPTION_COUNT];
+            let mut c = [0_i32; EE_SCREENS_OPTION_COUNT];
             c[1] = o.size as i32;
             c[3] = o.res as i32;
             c[4] = o.start as i32;

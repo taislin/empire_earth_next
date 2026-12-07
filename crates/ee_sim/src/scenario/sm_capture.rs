@@ -219,16 +219,9 @@ const fn tag(name: &[u8; 4]) -> u32 {
     u32::from_le_bytes(*name)
 }
 
-/// The FNV-1a of a C string (0 bytes for null).
-///
-/// # Safety
-/// `text` is null or a C string.
-unsafe fn text_hash_of(text: *const c_char) -> u64 {
-    if text.is_null() {
-        return fnv(FNV_BASIS, &[]);
-    }
-    // SAFETY: the caller's contract
-    fnv(FNV_BASIS, unsafe { CStr::from_ptr(text) }.to_bytes())
+fn read_copy<T: Copy>(addr: u64) -> T {
+    // SAFETY: the capture world answered the address of a live record of type `T`.
+    unsafe { std::ptr::read(core::ptr::with_exposed_provenance::<T>(addr as usize)) }
 }
 
 fn b(v: bool) -> u32 {
@@ -253,8 +246,11 @@ impl<'w, W: CaptureWorld> R<'w, W> {
     }
     fn text(&mut self, op: u32, p: u64, a: i64) -> u64 {
         let t = core::ptr::with_exposed_provenance::<c_char>(self.ptr(op, p, a) as usize);
+        if t.is_null() {
+            return fnv(FNV_BASIS, &[]);
+        }
         // SAFETY: a text read answers a C string's address (or null)
-        unsafe { text_hash_of(t) }
+        fnv(FNV_BASIS, unsafe { CStr::from_ptr(t) }.to_bytes())
     }
     fn seed(&mut self) -> u32 {
         self.rd(EE_SCENARIO_CAP_SEED, 0, 0) as u32
@@ -281,12 +277,7 @@ impl<'w, W: CaptureWorld> R<'w, W> {
         self.ptr(EE_SCENARIO_CAP_MANAGER, 0, 0)
     }
     fn manager_fields(&mut self, m: u64) -> EeScenarioManagerFields {
-        let p =
-            core::ptr::with_exposed_provenance::<EeScenarioManagerFields>(
-                self.ptr(EE_SCENARIO_CAP_MANAGER_FIELDS, m, 0) as usize,
-            );
-        // SAFETY: the read answers the live manager's record
-        unsafe { std::ptr::read(p) }
+        read_copy(self.ptr(EE_SCENARIO_CAP_MANAGER_FIELDS, m, 0))
     }
     /// `TimedEffects`: the count, then each entry's index, time and flags.
     fn timed(&mut self, m: u64) {
@@ -318,12 +309,10 @@ impl<'w, W: CaptureWorld> R<'w, W> {
     /// The FNV-1a of a memory file's bytes after `save(file)` (its result returned too).
     fn saved(&mut self, save: impl FnOnce(&mut Self, u64) -> i64) -> (i64, u64) {
         // `FSMemoryFile()`'s defaults: 1000-byte blocks, growing by doubling, one block
-        let state = Box::into_raw(Box::new(EeFsMemFile::new(1000, true, 1)));
-        let file = self.ptr(EE_SCENARIO_CAP_FILE_NEW, state as usize as u64, 0);
+        let mut state = Box::new(EeFsMemFile::new(1000, true, 1));
+        let file = self.ptr(EE_SCENARIO_CAP_FILE_NEW, core::ptr::from_mut(&mut *state) as usize as u64, 0);
         let result = save(self, file);
         self.rd(EE_SCENARIO_CAP_FILE_FREE, file, 0);
-        // SAFETY: the box made above, which the C++ file only borrowed
-        let state = unsafe { Box::from_raw(state) };
         (result, fnv(FNV_BASIS, state.contents()))
     }
     /// `SavedList`: a list's count, the first error and the hash of its elements' Saves.
@@ -351,13 +340,7 @@ impl<'w, W: CaptureWorld> R<'w, W> {
 /// SMCE: a condition's Evaluate.
 pub fn condition<W: CaptureWorld>(w: &mut W, condition: u64, result: bool, seed: u32) {
     let mut r = R::new(w, b"SMCE");
-    let p = core::ptr::with_exposed_provenance::<EeScenarioConditionFields>(r.ptr(
-        EE_SCENARIO_CAP_CONDITION_FIELDS,
-        condition,
-        0,
-    ) as usize);
-    // SAFETY: the live condition's record
-    let c = unsafe { std::ptr::read(p) };
+    let c: EeScenarioConditionFields = read_copy(r.ptr(EE_SCENARIO_CAP_CONDITION_FIELDS, condition, 0));
     for v in [c.mID, c.mType, c.mOperator, c.mDifficulty, c.mDiplomacy, c.mAttribute, c.mOtherAttribute] {
         r.u32(v as u32);
     }
@@ -394,14 +377,7 @@ pub fn trigger_before<W: CaptureWorld>(w: &mut W, trigger: u64) -> EeScenarioCap
 }
 
 fn trigger_fields<W: CaptureWorld>(w: &mut W, trigger: u64) -> EeScenarioTriggerFields {
-    let p = core::ptr::with_exposed_provenance::<EeScenarioTriggerFields>(w.read(
-        EE_SCENARIO_CAP_TRIGGER_FIELDS,
-        trigger,
-        0,
-        0,
-    ) as usize);
-    // SAFETY: the live trigger's record
-    unsafe { std::ptr::read(p) }
+    read_copy(w.read(EE_SCENARIO_CAP_TRIGGER_FIELDS, trigger, 0, 0) as u64)
 }
 
 /// SMTE: a trigger's Evaluate.
@@ -462,11 +438,7 @@ pub fn object_end<W: CaptureWorld>(
     let mut r = R::new(w, b"SMOB");
     let index = r.index_of(EE_SCENARIO_CAP_OBJECTS, EE_SCENARIO_CAP_OBJECT_AT, object);
     r.i32(index);
-    let p = core::ptr::with_exposed_provenance::<EeScenarioObjectFields>(
-        r.ptr(EE_SCENARIO_CAP_OBJECT_FIELDS, object, 0) as usize,
-    );
-    // SAFETY: the live object's record
-    let o = unsafe { std::ptr::read(p) };
+    let o: EeScenarioObjectFields = read_copy(r.ptr(EE_SCENARIO_CAP_OBJECT_FIELDS, object, 0));
     for v in [
         o.mL64,
         o.mOwner,
@@ -570,12 +542,7 @@ pub fn area<W: CaptureWorld>(w: &mut W, area: u64, kind: i32, a: i32, b_: i32, x
 }
 
 fn effect_fields<W: CaptureWorld>(w: &mut W, effect: u64) -> EeScenarioEffectFields {
-    let p =
-        core::ptr::with_exposed_provenance::<EeScenarioEffectFields>(
-            w.read(EE_SCENARIO_CAP_EFFECT_FIELDS, effect, 0, 0) as usize,
-        );
-    // SAFETY: the live effect's record
-    unsafe { std::ptr::read(p) }
+    read_copy(w.read(EE_SCENARIO_CAP_EFFECT_FIELDS, effect, 0, 0) as u64)
 }
 
 /// SMEX: an effect's run, then SMEW (its world after).
@@ -920,17 +887,11 @@ pub fn player_attribute<W: CaptureWorld>(
     r.commit();
 }
 
-/// SMTK: a message's tokens expanded (the texts as C strings).
-///
-/// # Safety
-/// `text` and `result` are null or C strings.
-pub unsafe fn tokens<W: CaptureWorld>(w: &mut W, text: *const c_char, result: *const c_char, seed: u32) {
+/// SMTK: a message's tokens expanded.
+pub fn tokens<W: CaptureWorld>(w: &mut W, text: &[u8], result: &[u8], seed: u32) {
     let mut r = R::new(w, b"SMTK");
-    // SAFETY: the caller's contract
-    unsafe {
-        r.u64(text_hash_of(text));
-        r.u64(text_hash_of(result));
-    }
+    r.u64(fnv(FNV_BASIS, text));
+    r.u64(fnv(FNV_BASIS, result));
     r.u32(seed);
     let now = r.seed();
     r.u32(now);
@@ -1034,13 +995,7 @@ pub fn unit_change<W: CaptureWorld>(
         r.i32(pid);
         r.u32((upgrade != 0) as u32);
         if upgrade != 0 {
-            let p = core::ptr::with_exposed_provenance::<EeUnitsUnitClassUpgradeFields>(r.ptr(
-                EE_SCENARIO_CAP_UPGRADE_FIELDS,
-                upgrade,
-                0,
-            ) as usize);
-            // SAFETY: the live upgrade's record
-            let u = unsafe { std::ptr::read(p) };
+            let u: EeUnitsUnitClassUpgradeFields = read_copy(r.ptr(EE_SCENARIO_CAP_UPGRADE_FIELDS, upgrade, 0));
             for a in u.mArmor {
                 r.f32(a);
             }

@@ -147,9 +147,9 @@ const UNIT_CREATED_HELICOPTER_PRIEST: i64 = 4;
 /// point; the answer (a bool, a unit, a text id), or 0.
 ///
 /// # Safety
-/// `f` is three writable floats for `GroundLocation` (or NULL).
+/// Dispatches virtual class body `row` (`EE_UNITS_BODY_*`) of `class` on `unit` over `h`.
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn dispatch<H: UcHost + UckRust + ?Sized>(
+pub fn dispatch<H: UcHost + UckRust + ?Sized>(
     h: &mut H,
     row: usize,
     class: u64,
@@ -157,7 +157,7 @@ pub unsafe fn dispatch<H: UcHost + UckRust + ?Sized>(
     a: u64,
     b: i64,
     c: i64,
-    f: *mut f32,
+    f: Option<&mut [f32; 3]>,
 ) -> i64 {
     let mut s = S { h: &mut *h, class, unit };
     let chosen = body(&mut s, row);
@@ -254,8 +254,7 @@ pub unsafe fn dispatch<H: UcHost + UckRust + ?Sized>(
             }
         }
         EE_UNITS_BODY_GROUND_LOCATION => {
-            // SAFETY: the caller's point
-            let p = unsafe { &mut *f.cast::<[f32; 3]>() };
+            let Some(p) = f else { return 0 };
             match chosen {
                 1 => p[2] = 0.0,
                 2 => {
@@ -383,13 +382,12 @@ fn not_flare_or_volcano<H: UcHost + ?Sized>(s: &mut S<'_, H>) -> bool {
 /// `GetSoundParameters(unit, sound, outs)`: the class's body (the air animal's and the landable's are the C++
 /// `AirGetSoundParameters`; the priests' and the spaceships' and the base body are uc_rest.rs's).
 ///
-/// # Safety
-/// `outs` are live floats
-pub unsafe fn sound<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64, sound: u64, outs: SoundOuts) {
+pub fn sound<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64, sound: u64, outs: &mut SoundOuts<'_>) {
     let chosen = body(&mut S { h: &mut *h, class, unit: 0 }, EE_UNITS_BODY_GET_SOUND_PARAMETERS);
     let what = match chosen {
         1 | 6 => {
-            let mut pointers = [outs.volume, outs.pan, outs.pitch];
+            let mut pointers =
+                [std::ptr::from_mut(outs.volume), std::ptr::from_mut(outs.pan), std::ptr::from_mut(outs.pitch)];
             S { h, class, unit: 0 }.abc(EE_UNITS_UCK_D_AIR_SOUND, unit, sound as i64, pointers.as_mut_ptr() as i64);
             return;
         }
@@ -398,8 +396,7 @@ pub unsafe fn sound<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64, sound:
         4 => uc_rest::EE_UNITS_UC_SOUND_LAND_PRIEST,
         _ => uc_rest::EE_UNITS_UC_SOUND_BASE,
     };
-    // SAFETY: the caller's contract
-    unsafe { uc_rest::sound(h, what, class, unit, sound, outs) };
+    uc_rest::sound(h, what, class, unit, sound, outs);
 }
 
 #[cfg(not(test))]
@@ -426,6 +423,16 @@ pub mod game {
         }
     }
 
+    /// Safe handle-based entry point for [`dispatch`].
+    pub(crate) fn call(row: usize, objs: [u64; 3], args: [i64; 2], f: Option<&mut [f32; 3]>) -> i64 {
+        dispatch(&mut GameD, row, objs[0], objs[1], objs[2], args[0], args[1], f)
+    }
+
+    /// Safe handle-based entry point for `GetSoundParameters`.
+    pub(crate) fn sound_params(objs: [u64; 3], outs: &mut SoundOuts<'_>) {
+        super::sound(&mut GameD, objs[0], objs[1], objs[2], outs);
+    }
+
     /// The kind dispatcher `row` (`EE_UNITS_BODY_*`) of `class` on `unit` (see [`dispatch`]).
     ///
     /// # Safety
@@ -441,24 +448,26 @@ pub mod game {
         f: *mut f32,
     ) -> i64 {
         // SAFETY: the caller's contract
-        unsafe { dispatch(&mut GameD, row, class as usize as u64, unit as usize as u64, a, b, c, f) }
+        let f = if f.is_null() { None } else { Some(unsafe { &mut *f.cast::<[f32; 3]>() }) };
+        dispatch(&mut GameD, row, class as usize as u64, unit as usize as u64, a, b, c, f)
+    }
+
+    /// Safe internal dispatch for unit-class body `row`.
+    pub(crate) fn run_dispatch(row: usize, objs: (u64, u64), args: (u64, i64, i64), f: Option<&mut [f32; 3]>) -> i64 {
+        dispatch(&mut GameD, row, objs.0, objs.1, args.0, args.1, args.2, f)
     }
 
     /// `GetSoundParameters(unit, sound, outs)` of `class`.
-    ///
-    /// # Safety
-    /// `class`, `unit` live; `sound` a live `EESoundObject` or NULL; the outs live floats.
-    pub unsafe fn ee_units_uck_sound(
+    pub fn ee_units_uck_sound(
         class: *mut c_void,
         unit: *mut c_void,
         sound: *mut c_void,
-        volume: *mut f32,
-        pan: *mut f32,
-        pitch: *mut f32,
+        volume: &mut f32,
+        pan: &mut f32,
+        pitch: &mut f32,
     ) {
-        let outs = SoundOuts { volume, pan, pitch };
-        // SAFETY: the caller's contract
-        unsafe { super::sound(&mut GameD, class as usize as u64, unit as usize as u64, sound as usize as u64, outs) }
+        let mut outs = SoundOuts { volume, pan, pitch };
+        super::sound(&mut GameD, class as usize as u64, unit as usize as u64, sound as usize as u64, &mut outs);
     }
 }
 

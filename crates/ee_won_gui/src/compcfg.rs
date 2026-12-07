@@ -413,7 +413,7 @@ pub fn game_kind(config: isize) -> isize {
 ///
 /// # Safety
 /// `config` a live game config, `component` a live component or NULL.
-pub unsafe fn ee_won_cfg_set_component(config: *mut c_void, component: *mut c_void) {
+pub(crate) unsafe fn ee_won_cfg_set_component(config: *mut c_void, component: *mut c_void) {
     let Some(at) = cfg_at() else { return };
     let (c, p) = (config as usize, component as isize);
     if p != 0 {
@@ -699,7 +699,7 @@ fn registered(m: &Mutex<Vec<(usize, usize)>>, this_: *mut c_void) -> usize {
 ///
 /// # Safety
 /// `v` is a `Vec<u8>` handed out by this module; `bytes` holds `length` bytes.
-pub unsafe extern "C" fn ee_won_cc_append(v: *mut c_void, bytes: *const u8, length: usize) {
+pub(crate) unsafe extern "C" fn ee_won_cc_append(v: *mut c_void, bytes: *const u8, length: usize) {
     if length != 0 {
         // SAFETY: the contract
         unsafe { (*(v as *mut Vec<u8>)).extend_from_slice(std::slice::from_raw_parts(bytes, length)) };
@@ -947,7 +947,7 @@ pub struct EeWonResCfg {
 }
 
 /// `Background()`: the default colour 0x8000000d, no border, tiled with offsets.
-pub fn default_background() -> EeWonCcBackground {
+pub(crate) fn default_background() -> EeWonCcBackground {
     EeWonCcBackground { color: 0x8000_000d_u32 as i32, ..color_background(-1) }
 }
 fn color_background(color: i32) -> EeWonCcBackground {
@@ -1167,7 +1167,7 @@ const STD_COLORS: [&[u8]; 17] = [
 /// `SafeReadColor`: (STD,<name>), (DEC,r,g,b) or six hex digits; an unknown standard colour names "STD" (the
 /// original's message), another type in parentheses is 0. A DEC component that does not read is 0 (the original's
 /// was unset).
-pub fn safe_read_color(sp: Sp) -> R<i32> {
+pub(crate) fn safe_read_color(sp: Sp) -> R<i32> {
     sp.skip_ws();
     if sp.get_char(0) == b'(' {
         sp.advance(1);
@@ -1206,7 +1206,7 @@ pub fn safe_read_color(sp: Sp) -> R<i32> {
 }
 
 /// `SafeReadFontStyle`: Bold 1, Italic 2, Underline 4, Plain 0, to an empty word.
-pub fn safe_read_font_style(sp: Sp) -> R<i32> {
+pub(crate) fn safe_read_font_style(sp: Sp) -> R<i32> {
     let mut style = 0;
     loop {
         let name = sp.read_string(true);
@@ -1227,7 +1227,7 @@ pub fn safe_read_font_style(sp: Sp) -> R<i32> {
 }
 
 /// `SafeReadFont`: face, style, size (> 0) -> the window's font (a reference).
-pub fn safe_read_font(cx: &Cx, sp: Sp) -> R<*mut c_void> {
+pub(crate) fn safe_read_font(cx: &Cx, sp: Sp) -> R<*mut c_void> {
     let face = sp.read_string(false);
     ensure(sp, b',')?;
     let style = safe_read_font_style(sp)?;
@@ -1247,7 +1247,7 @@ pub fn safe_read_font(cx: &Cx, sp: Sp) -> R<*mut c_void> {
 }
 
 /// `SafeReadSound`: a path or (path, flags) with Preload 1, Music 2, Muted 4, decoded (a reference).
-pub fn safe_read_sound(cx: &Cx, sp: Sp) -> R<*mut c_void> {
+pub(crate) fn safe_read_sound(cx: &Cx, sp: Sp) -> R<*mut c_void> {
     sp.skip_ws();
     let path;
     let (mut flags, mut has_flags) = (0, false);
@@ -1307,7 +1307,7 @@ fn decode(cx: &Cx, file: &[u8], raw: bool) -> R<*mut c_void> {
 }
 
 /// `SafeReadImage`: a path decoded as a delay-loaded image (a reference).
-pub fn safe_read_image(cx: &Cx, sp: Sp) -> R<*mut c_void> {
+pub(crate) fn safe_read_image(cx: &Cx, sp: Sp) -> R<*mut c_void> {
     let path = sp.read_string(false);
     let img = decode(cx, &resource_file(&path), false)?;
     if img.is_null() {
@@ -1317,7 +1317,7 @@ pub fn safe_read_image(cx: &Cx, sp: Sp) -> R<*mut c_void> {
 }
 
 /// `SafeReadBackground`: COLOR, IMAGE, STRETCHIMAGE, WATERMARK (no offsets) or NONE (its image held).
-pub fn safe_read_background(cx: &Cx, sp: Sp) -> R<EeWonCcBackground> {
+pub(crate) fn safe_read_background(cx: &Cx, sp: Sp) -> R<EeWonCcBackground> {
     let ty = sp.read_string(false);
     let image = |cx: &Cx| -> R<EeWonCcBackground> {
         ensure(sp, b',')?;
@@ -2281,7 +2281,7 @@ impl EeWonCompCfg {
 }
 
 /// `CallNamedFunction`'s own functions: MAX and MIN over the parameters, both from 0 (MIN is never above 0).
-pub fn call_named_function(key: &[u8], params: &[i32]) -> Option<i32> {
+pub(crate) fn call_named_function(key: &[u8], params: &[i32]) -> Option<i32> {
     match key_index(EE_WON_CFG_KEYS_COMPONENTCONFIG_CALLNAMEDFUNCTION_INNAME, key) {
         0 => Some(params.iter().fold(0, |v, &p| if p > v { p } else { v })),
         1 => Some(params.iter().fold(0, |v, &p| if p < v { p } else { v })),
@@ -2557,7 +2557,7 @@ pub(crate) fn this_of(o: *const EeWonCompCfg) -> isize {
 }
 
 /// A new config's Rust object over the C++ config `this_` (its `ConfigObject*`).
-pub fn ee_won_cc_new(this_: *mut c_void, host: EeWonCcHost) -> *mut EeWonCompCfg {
+pub(crate) fn ee_won_cc_new(this_: *mut c_void, host: EeWonCcHost) -> *mut EeWonCompCfg {
     let o = Box::into_raw(Box::new(EeWonCompCfg {
         this_,
         host,
@@ -2726,7 +2726,7 @@ unsafe fn free_res_made(o: *mut c_void) {
 
 /// `new ResourceConfig` in the game (no reference yet): a Rust-made ConfigObject over its group object, the C++
 /// class a view (R6 WON round 55).
-pub fn ee_won_cc_res_made() -> *mut c_void {
+pub(crate) fn ee_won_cc_res_made() -> *mut c_void {
     ee_won_net::cfgobject::made_new_ext(|this_, _| ee_won_cc_res_new(this_).cast(), free_res_made)
 }
 
@@ -2951,7 +2951,7 @@ pub unsafe fn ee_won_cc_slots(o: *mut EeWonCompCfg) -> *mut isize {
 ///
 /// # Safety
 /// `o` came from `ee_won_cc_new` (or is NULL); nothing uses it after.
-pub unsafe fn ee_won_cc_free(o: *mut EeWonCompCfg) {
+pub(crate) unsafe fn ee_won_cc_free(o: *mut EeWonCompCfg) {
     if o.is_null() {
         return;
     }
@@ -2967,7 +2967,7 @@ pub unsafe fn ee_won_cc_free(o: *mut EeWonCompCfg) {
 }
 
 /// A new resource group's Rust object over the C++ group `this_`.
-pub fn ee_won_cc_res_new(this_: *mut c_void) -> *mut EeWonResCfg {
+pub(crate) fn ee_won_cc_res_new(this_: *mut c_void) -> *mut EeWonResCfg {
     let o = Box::into_raw(Box::new(EeWonResCfg::new(this_)));
     register(&GROUPS, this_, o as usize);
     o
@@ -2977,7 +2977,7 @@ pub fn ee_won_cc_res_new(this_: *mut c_void) -> *mut EeWonResCfg {
 ///
 /// # Safety
 /// As `ee_won_cc_free`.
-pub unsafe fn ee_won_cc_res_free(o: *mut EeWonResCfg, host: EeWonCcHost) {
+pub(crate) unsafe fn ee_won_cc_res_free(o: *mut EeWonResCfg, host: EeWonCcHost) {
     if o.is_null() {
         return;
     }
@@ -2988,7 +2988,7 @@ pub unsafe fn ee_won_cc_res_free(o: *mut EeWonResCfg, host: EeWonCcHost) {
 }
 
 /// A new table's Rust object over the C++ table `this_`.
-pub fn ee_won_cc_table_new(this_: *mut c_void) -> *mut EeWonResTable {
+pub(crate) fn ee_won_cc_table_new(this_: *mut c_void) -> *mut EeWonResTable {
     Box::into_raw(Box::new(EeWonResTable { this_, groups: RefCell::default(), glue: RefCell::default() }))
 }
 
@@ -2996,7 +2996,7 @@ pub fn ee_won_cc_table_new(this_: *mut c_void) -> *mut EeWonResTable {
 ///
 /// # Safety
 /// As `ee_won_cc_free`.
-pub unsafe fn ee_won_cc_table_free(o: *mut EeWonResTable, host: EeWonCcHost) {
+pub(crate) unsafe fn ee_won_cc_table_free(o: *mut EeWonResTable, host: EeWonCcHost) {
     if o.is_null() {
         return;
     }
@@ -3020,7 +3020,7 @@ pub struct EeWonCcPtrOut {
 /// `o` is the object the call names (NULL for the statics), alive; the pointers in `a`..`d` are what the call says;
 /// `host` and `frame` are the C++ end's.
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn ee_won_cc_call(
+pub(crate) unsafe fn ee_won_cc_call(
     o: *mut c_void,
     host: EeWonCcHost,
     frame: *mut c_void,

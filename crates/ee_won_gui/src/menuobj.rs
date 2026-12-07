@@ -35,6 +35,7 @@ struct MenuState {
 }
 
 /// The inward calls (`PopupMenu`'s virtuals and methods).
+#[allow(dead_code)]
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeWonMenuCall {

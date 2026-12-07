@@ -8,11 +8,9 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
-# wgpu's shader translator at the wgpu crate's tag (ee_gx's shader tests)
+# wgpu's shader translator at the wgpu crate's version (ee_gx's shader tests)
 [workspace.dependencies.naga]
-package = "naga"
-git = "https://github.com/gfx-rs/wgpu"
-tag = "v24.0.3"
+version = "27.0.0"
 
 [profile.release]
 panic = "abort"

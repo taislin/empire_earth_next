@@ -131,7 +131,7 @@ mod win {
                 hCursor: LoadCursorA(instance, 0x68 as *const u8),
                 hbrBackground: GetStockObject(NULL_BRUSH) as HBRUSH,
                 lpszMenuName: std::ptr::null(),
-                lpszClassName: CLASS_NAME.as_ptr() as *const u8,
+                lpszClassName: CLASS_NAME.as_ptr().cast::<u8>(),
                 hIconSm: std::ptr::null_mut(),
             };
             RegisterClassExA(&class);
@@ -146,8 +146,8 @@ mod win {
             // the title: the original's never-written 4-byte buffer
             let window = CreateWindowExA(
                 WS_EX_TOOLWINDOW,
-                CLASS_NAME.as_ptr() as *const u8,
-                c"".as_ptr() as *const u8,
+                CLASS_NAME.as_ptr().cast::<u8>(),
+                c"".as_ptr().cast::<u8>(),
                 WS_POPUP | WS_VISIBLE,
                 x,
                 y,

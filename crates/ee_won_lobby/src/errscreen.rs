@@ -154,7 +154,7 @@ static GAME_DIALOG: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIs
 
 /// The dialog the game's build made, for the host's `FailureSet` (`gLobbyFailureDialog = sErrDialog`; no reference
 /// added).
-pub fn ee_won_lobby_error_dialog() -> *mut std::ffi::c_void {
+pub(crate) fn ee_won_lobby_error_dialog() -> *mut std::ffi::c_void {
     GAME_DIALOG.load(std::sync::atomic::Ordering::Acquire) as *mut std::ffi::c_void
 }
 
@@ -230,7 +230,7 @@ fn game_build(out: &dyn Fn(EeWonErrScreenOp) -> isize) {
 }
 
 /// `LobbyGetContainer()`: the lobby's container, the error dialog after a failed start, or NULL (0).
-pub fn ee_won_lobby_error_container(host: EeWonErrScreenHostFn) -> isize {
+pub(crate) fn ee_won_lobby_error_container(host: EeWonErrScreenHostFn) -> isize {
     container(&|op| {
         if let Some(r) = crate::gameprv::errscreen_op(op) {
             return r;

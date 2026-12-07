@@ -113,31 +113,19 @@ impl PlayerSaveHost for FfiHost {
 }
 
 /// `EEAirTrafficControl::Load` into `p` over the file in `f`.
-///
-/// # Safety
-/// `p` is a live state; `f` is valid with `ctx` for the call.
-pub unsafe fn ee_units_atc_load(p: *mut EeUnitsAtc, ctx: *mut c_void, f: EeUnitsPlayerSaveFn) -> i32 {
-    // SAFETY: the contract; the file's primitives never call back into the control
-    load(unsafe { &mut *p }, &mut FfiHost { ctx, f })
+pub fn ee_units_atc_load(p: &mut EeUnitsAtc, ctx: *mut c_void, f: EeUnitsPlayerSaveFn) -> i32 {
+    load(p, &mut FfiHost { ctx, f })
 }
 
-/// A unit's id (`GetUnitID()`).
-pub type EeUnitsAtcUnitIdFn = unsafe extern "C" fn(*mut c_void) -> u32;
-
 /// `EEAirTrafficControl::Save` of `p` over the file in `f`; `unit_id` gives each unit's id.
-///
-/// # Safety
-/// As [`ee_units_atc_load`]; `unit_id` is valid for every unit listed.
-pub unsafe fn ee_units_atc_save(
-    p: *const EeUnitsAtc,
+pub fn ee_units_atc_save(
+    p: &EeUnitsAtc,
     ctx: *mut c_void,
     f: EeUnitsPlayerSaveFn,
-    unit_id: EeUnitsAtcUnitIdFn,
+    unit_id: fn(*mut c_void) -> u32,
 ) -> i32 {
-    // SAFETY: the contract (a copy, so no borrow of the state lives across the C++ calls)
-    let a = unsafe { (*p).clone() };
-    // SAFETY: the contract
-    save(&a, &mut FfiHost { ctx, f }, &mut |u| unsafe { unit_id(u) })
+    let a = p.clone();
+    save(&a, &mut FfiHost { ctx, f }, &mut |u| unit_id(u))
 }
 
 #[cfg(test)]

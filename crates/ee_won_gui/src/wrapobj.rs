@@ -199,7 +199,7 @@ static WRAP_AT: std::sync::Mutex<Option<EeWonWrapAt>> = std::sync::Mutex::new(No
 ///
 /// # Safety
 /// `at` points at the offsets.
-pub unsafe fn ee_won_wrap_register(at: *const EeWonWrapAt) {
+pub(crate) unsafe fn ee_won_wrap_register(at: *const EeWonWrapAt) {
     if let Ok(mut s) = WRAP_AT.lock() {
         // SAFETY: the contract
         *s = Some(unsafe { *at });
@@ -223,7 +223,7 @@ unsafe fn word(p: isize, off: usize) -> isize {
 }
 
 /// `new WrappedText` (no reference yet): the empty text, no font, wrapping, not centred.
-pub fn ee_won_wrapt_new() -> *mut c_void {
+pub(crate) fn ee_won_wrapt_new() -> *mut c_void {
     let text = crate::guistrobj::ee_won_gstr_empty();
     // SAFETY: the shared empty text; the object's reference
     unsafe { crate::guistrobj::gstr_ref(text) };

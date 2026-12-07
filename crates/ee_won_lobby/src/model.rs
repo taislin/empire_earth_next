@@ -56,7 +56,7 @@ pub enum SyncStep {
 /// `LobbyClientList::SyncClients` / `LobbyServer::SyncGroups`: the sorted merge of both id lists (each strictly
 /// ascending, as a `std::map`'s keys). While both have entries: a server id above the lobby's drops the lobby's,
 /// below it creates one, equal refreshes; then the lobby's rest is dropped and the server's rest created.
-pub fn sync_plan(existing: &[u16], incoming: &[u16]) -> Vec<SyncStep> {
+pub(crate) fn sync_plan(existing: &[u16], incoming: &[u16]) -> Vec<SyncStep> {
     let mut out = Vec::with_capacity(existing.len() + incoming.len());
     let (mut e, mut i) = (0usize, 0usize);
     while e < existing.len() && i < incoming.len() {
@@ -121,7 +121,7 @@ impl EeWonPopulation {
 }
 
 /// `LobbyServer::GetNumClients`: the live client count while connected, else the directory's.
-pub fn server_num_clients(connected: bool, live: u32, listed: i32) -> i32 {
+pub(crate) fn server_num_clients(connected: bool, live: u32, listed: i32) -> i32 {
     if connected {
         live as i32
     } else {
@@ -142,7 +142,7 @@ pub struct EeWonClientStatus {
     pub muted_game: bool,
 }
 
-pub fn client_status(flags: u32, chat_member: u8, game_member: u8) -> EeWonClientStatus {
+pub(crate) fn client_status(flags: u32, chat_member: u8, game_member: u8) -> EeWonClientStatus {
     let server_muted = flags & CLIENT_MUTED != 0;
     EeWonClientStatus {
         anonymous: flags & CLIENT_ANONYMOUS != 0,
@@ -167,7 +167,7 @@ pub struct EeWonGroupKind {
     pub public_chat: bool,
 }
 
-pub fn group_kind(flags: u32) -> EeWonGroupKind {
+pub(crate) fn group_kind(flags: u32) -> EeWonGroupKind {
     let password = flags & GROUP_PASSWORD != 0;
     let invite_only = flags & GROUP_INVITE_ONLY != 0;
     let ask_to_join = flags & GROUP_ASK_TO_JOIN != 0;
@@ -182,7 +182,7 @@ pub fn group_kind(flags: u32) -> EeWonGroupKind {
 }
 
 /// `LobbyFriend::SetStatusFromClient`'s flags.
-pub fn friend_status(in_chat: bool, in_game: bool) -> u8 {
+pub(crate) fn friend_status(in_chat: bool, in_game: bool) -> u8 {
     let mut f = 0;
     if in_chat {
         f = FRIEND_IN_CHAT;
@@ -194,36 +194,36 @@ pub fn friend_status(in_chat: bool, in_game: bool) -> u8 {
 }
 
 /// `StartLocate` replaces the flags with the locating mark; `EndLocate` clears only the mark.
-pub fn friend_start_locate() -> u8 {
+pub(crate) fn friend_start_locate() -> u8 {
     FRIEND_LOCATING
 }
 
-pub fn friend_end_locate(flags: u8) -> u8 {
+pub(crate) fn friend_end_locate(flags: u8) -> u8 {
     flags & !FRIEND_LOCATING
 }
 
 /// `IsPinging` / `IsQueryingDetails`.
-pub fn game_pinging(ping: u16) -> bool {
+pub(crate) fn game_pinging(ping: u16) -> bool {
     ping == PING_PINGING || ping == PING_QUERYING
 }
 
-pub fn game_querying(ping: u16) -> bool {
+pub(crate) fn game_querying(ping: u16) -> bool {
     ping == PING_QUERYING
 }
 
 /// `LobbyGameList::RemoveStaleGames`'s rule: unseen for longer than the age (seconds; `time_t` minus the game's
 /// `long`, compared with the `long`).
-pub fn game_stale(now: i64, last_seen: i32, max_age: i32) -> bool {
+pub(crate) fn game_stale(now: i64, last_seen: i32, max_age: i32) -> bool {
     now.wrapping_sub(last_seen as i64) > max_age as i64
 }
 
 /// Whether a game list keys its games by room id (Internet games) rather than by address.
-pub fn game_list_by_id(game_type: i32) -> bool {
+pub(crate) fn game_list_by_id(game_type: i32) -> bool {
     game_type == crate::staging::GAME_INTERNET
 }
 
 /// `LobbyGame::IsSameGame`: the same type and the same room (Internet) or the same address.
-pub fn same_game(type_a: i32, type_b: i32, group_a: u16, group_b: u16, same_address: bool) -> bool {
+pub(crate) fn same_game(type_a: i32, type_b: i32, group_a: u16, group_b: u16, same_address: bool) -> bool {
     if type_a != type_b {
         return false;
     }
@@ -260,7 +260,7 @@ pub struct EeWonMemberReady {
 }
 
 /// `LobbyGame::AreAllReady`: every player but the captain clicked ready.
-pub fn all_ready(members: &[EeWonMemberReady]) -> bool {
+pub(crate) fn all_ready(members: &[EeWonMemberReady]) -> bool {
     members.iter().all(|m| !m.has_player || m.game_captain || m.ready)
 }
 
@@ -275,7 +275,7 @@ pub enum DirObject {
     Other,
 }
 
-pub fn dir_object(kind: &[u8], data: Option<&[u8]>) -> DirObject {
+pub(crate) fn dir_object(kind: &[u8], data: Option<&[u8]>) -> DirObject {
     match kind {
         b"_C" => match data {
             Some(&[lo, hi]) => DirObject::Population(u16::from_le_bytes([lo, hi])),
@@ -287,75 +287,6 @@ pub fn dir_object(kind: &[u8], data: Option<&[u8]>) -> DirObject {
 }
 
 // ---- the C ABI
-
-/// A `SyncStep` for the C++: `kind` 0 erase, 1 insert, 2 update, 3 erase the rest.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct EeWonSyncStep {
-    pub kind: u8,
-    pub existing: u32,
-    pub incoming: u32,
-}
-
-impl From<SyncStep> for EeWonSyncStep {
-    fn from(s: SyncStep) -> Self {
-        match s {
-            SyncStep::Erase(e) => EeWonSyncStep { kind: 0, existing: e, incoming: 0 },
-            SyncStep::Insert(i) => EeWonSyncStep { kind: 1, existing: 0, incoming: i },
-            SyncStep::Update(e, i) => EeWonSyncStep { kind: 2, existing: e, incoming: i },
-            SyncStep::EraseRest(e) => EeWonSyncStep { kind: 3, existing: e, incoming: 0 },
-        }
-    }
-}
-
-pub fn ee_won_model_server_num_clients(connected: bool, live: u32, listed: i32) -> i32 {
-    server_num_clients(connected, live, listed)
-}
-
-pub fn ee_won_model_client_status(flags: u32, chat_member: u8, game_member: u8) -> EeWonClientStatus {
-    client_status(flags, chat_member, game_member)
-}
-
-pub fn ee_won_model_group_kind(flags: u32) -> EeWonGroupKind {
-    group_kind(flags)
-}
-
-pub fn ee_won_model_friend_status(in_chat: bool, in_game: bool) -> u8 {
-    friend_status(in_chat, in_game)
-}
-
-pub fn ee_won_model_friend_start_locate() -> u8 {
-    friend_start_locate()
-}
-
-pub fn ee_won_model_friend_end_locate(flags: u8) -> u8 {
-    friend_end_locate(flags)
-}
-
-pub fn ee_won_model_game_pinging(ping: u16) -> bool {
-    game_pinging(ping)
-}
-
-pub fn ee_won_model_game_querying(ping: u16) -> bool {
-    game_querying(ping)
-}
-
-pub fn ee_won_model_game_stale(now: i64, last_seen: i32, max_age: i32) -> bool {
-    game_stale(now, last_seen, max_age)
-}
-
-pub fn ee_won_model_game_list_by_id(game_type: i32) -> bool {
-    game_list_by_id(game_type)
-}
-
-pub fn ee_won_model_same_game(type_a: i32, type_b: i32, group_a: u16, group_b: u16, same_address: bool) -> bool {
-    same_game(type_a, type_b, group_a, group_b, same_address)
-}
-
-/// `status_text`: the text's index, or -1.
-pub fn ee_won_model_status_text(status: i16) -> i32 {
-    status_text(status).map_or(-1, i32::from)
-}
 
 #[cfg(test)]
 mod tests {

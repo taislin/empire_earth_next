@@ -55,7 +55,7 @@ fn the_tables_and_the_loads() {
         addr(&*kind5b) as *mut c_void,
     ];
     // SAFETY: four entries, each NULL or a fake graphic object
-    unsafe { ee_gfx_geffect_sort_media(media.as_ptr(), media.len()) };
+    unsafe { ee_gfx_geffect_sort_media(&media) };
     assert_eq!(ee_gfx_geffect_kind_count(5), 2);
     assert_eq!(ee_gfx_geffect_kind_at(5, 1) as usize, addr(&*kind5b));
     assert_eq!(ee_gfx_geffect_kind_at(5, 2), std::ptr::null_mut());
@@ -68,9 +68,8 @@ fn the_tables_and_the_loads() {
     let unloaded = Box::new(FGobj::default());
     let first = effect(1, 20, addr(&*unloaded), [addr(&*follow), 0, 0]);
     let second = effect(1, 21, addr(&*loaded), [0; 3]);
-    let table = [addr(&*first) as *mut c_void, std::ptr::null_mut(), addr(&*second) as *mut c_void];
-    // SAFETY: three entries
-    unsafe { ee_gfx_geffect_table_set(table.as_ptr(), table.len()) };
+    let table = [addr(&*first), 0, addr(&*second)];
+    ee_gfx_geffect_table_set(&table);
     assert_eq!(ee_gfx_geffect_count(), 3);
     assert_eq!(ee_gfx_geffect_get(2) as usize, addr(&*second));
     assert_eq!(ee_gfx_geffect_get(3), std::ptr::null_mut());
@@ -98,11 +97,8 @@ fn the_tables_and_the_loads() {
     );
     assert_eq!((first.num_loads, follow.num_loads, second.num_loads), (0, 0, 1));
     // only the first effect's graphic was not loaded when used on demand
-    let mut ids = [0 as u32; 4];
-    // SAFETY: room for four
-    let n = unsafe { ee_gfx_geffect_ids(ids.as_mut_ptr(), ids.len()) };
-    assert_eq!((n, ids[0]), (1, 20));
-    // SAFETY: the clear
-    unsafe { ee_gfx_geffect_table_set(std::ptr::null(), 0) };
+    let ids = ee_gfx_geffect_ids();
+    assert_eq!(ids, vec![20]);
+    ee_gfx_geffect_table_set(&[]);
     assert_eq!(ee_gfx_geffect_count(), 0);
 }

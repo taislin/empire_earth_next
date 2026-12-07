@@ -28,7 +28,6 @@ const OK: i32 = 0;
 const HEIGHT_EPSILON: f32 = 0.01;
 
 /// The crack's state.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeGfxEffectQuake {
     /// `mModel` ("earthquake model"), referenced

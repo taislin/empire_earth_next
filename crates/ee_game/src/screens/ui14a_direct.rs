@@ -62,11 +62,11 @@ fn bc<'a>(call: usize) -> &'a mut BoxCallHead {
 }
 /// `unit->mUnitClass` (`GetUnitClass()`, `GetClass()`).
 fn class_of(unit: usize) -> usize {
-    r::un(unit).mUnitClass as usize
+    r::unit_class(unit)
 }
 /// `unit->mComplexUnit` (`GetComplexUnit()`).
 fn complex_of(unit: usize) -> usize {
-    r::un(unit).mComplexUnit as usize
+    r::complex_of(unit)
 }
 /// `unit->mUnitID` as a message value (an `unsigned long`).
 fn id_of(unit: usize) -> V {
@@ -76,7 +76,7 @@ fn id_of(unit: usize) -> V {
 fn selected(ctx: usize, i: u32) -> usize {
     let group = rec::<EeUnitsGroup>(cur(ctx).group as usize, Rec::SelectedGroup);
     // SAFETY: the local player's live selected group
-    unsafe { ee_sim::units::group_host::ee_units_group_unit(group, i as i32) as usize }
+    ee_sim::units::group_host::ee_units_group_unit(group, i as i32) as usize
 }
 /// `ee_units_uc_is(EEUnitClass::H(unit->GetUnitClass()), which)`.
 fn unit_is(unit: usize, which: i32) -> bool {
@@ -107,7 +107,7 @@ pub(crate) fn cur_t_has_complex(ctx: usize) -> bool {
 }
 /// `mTarget->mStats->GetScale()`.
 pub(crate) fn cur_t_scale(ctx: usize) -> f32 {
-    r::stats(r::un(cur(ctx).target as usize).mStats as usize).mScale
+    r::stats(ee_sim::ids::StatsHandle::opt_raw(r::un(cur(ctx).target as usize).mStats)).mScale
 }
 pub(crate) fn cur_t_tile_x(ctx: usize) -> i32 {
     r::rts(cur(ctx).target as usize).mTileX as i32
@@ -133,7 +133,7 @@ pub(crate) fn mf_set_ui_state(rec: usize, state: i32) {
 }
 /// `gWorld.GetCurrentPlayer() == mPicked->mPlayer`.
 pub(crate) fn picked_owned_by_current(rec: usize) -> bool {
-    es_direct::current_player() == r::rts(fc(rec).o.mPicked as usize).mPlayer as usize
+    es_direct::current_player() == r::unit_player(fc(rec).o.mPicked as usize)
 }
 /// `mFirst->GetUnitClass()->mMinRange`.
 pub(crate) fn first_min_range(rec: usize) -> f32 {
@@ -218,7 +218,7 @@ pub(crate) fn md_can_be_attacked(rec: usize) -> bool {
 pub(crate) fn md_in_wonder_set(rec: usize) -> bool {
     let o = &fc(rec).o;
     let unit_type = r::uc(class_of(complex_of(o.mPicked as usize))).mUnitType;
-    let set = r::stats(r::un(o.mFirst as usize).mStats as usize).mWonderUnitSet;
+    let set = r::stats(ee_sim::ids::StatsHandle::opt_raw(r::un(o.mFirst as usize).mStats)).mWonderUnitSet;
     ee_sim::app::unit_sets::ee_unit_sets_contains(set as u32 as usize, unit_type as u32)
 }
 pub(crate) fn md_send_load_garrison(rec: usize) {
@@ -262,7 +262,7 @@ pub(crate) fn uh_local_player() -> i32 {
 }
 pub(crate) fn unit_class_count() -> u32 {
     // SAFETY: a read of the class table
-    let t = unsafe { ee_sim::world::view::WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     ee_sim::world::view::ClassView::count(&t) as u32
 }
 /// `gUnitClassTable[kind] != NULL`.
@@ -440,7 +440,7 @@ use crate::screens::hud_fields::{EeScreensMiniMapFields as MmF, EeScreensStatusB
 
 fn action_new(kind: u32) -> *mut c_void {
     // SAFETY: allocates Rust-owned `EEARust(kind)`
-    unsafe { crate::gamecpp::game_actions_cpp_host::ga_new(kind) }
+    crate::gamecpp::game_actions_cpp_host::ga_new(kind)
 }
 /// The action's record (`EeScreensGaFields`).
 fn ga<'a>(action: *mut c_void) -> &'a mut GaF {
@@ -499,25 +499,22 @@ pub(crate) fn mf_population() -> i64 {
 /// `ee_units_player_econ(EEPlayerRefs(player), kind, NULL, a, b, 0, 0, 0, 0.0f, NULL)`.
 fn econ(player: usize, kind: u32, a: i64, b: i64) -> i64 {
     let refs = ee_sim::units::player::ee_units_player_refs(player as *const c_void);
-    // SAFETY: the live player's references
-    unsafe {
-        ee_sim::units::player_econ::game::ee_units_player_econ(
-            &refs,
-            kind,
-            core::ptr::null_mut(),
-            a,
-            b,
-            0,
-            0,
-            0,
-            0.0,
-            core::ptr::null_mut(),
-        )
-    }
+    ee_sim::units::player_econ::game::ee_units_player_econ(
+        &refs,
+        kind,
+        core::ptr::null_mut(),
+        a,
+        b,
+        0,
+        0,
+        0,
+        0.0,
+        core::ptr::null_mut(),
+    )
 }
 /// `mComplex->GetPlayer()`'s count of queued improvements.
 pub(crate) fn sb_count_queued(call: usize, improvement: i64, kind: i64) -> i64 {
-    let player = r::rts(bc(call).o.mComplex as usize).mPlayer as usize;
+    let player = r::unit_player(bc(call).o.mComplex as usize);
     let a = improvement as u32 as i32 as i64;
     econ(player, ee_sim::units::player_econ::EE_UNITS_ECON_COUNT_QUEUED, a, kind as i32 as i64) as i32 as i64
 }
@@ -577,7 +574,7 @@ fn player_register(player: u32, herds: i64) {
     use ee_sim::units::player_rest as pr;
     let p = r::g_player(player as usize) as *mut c_void;
     // SAFETY: the world's live player
-    unsafe { pr::game::ee_units_player_rest(p, pr::EE_UNITS_PLAYER_REST_REGISTER, 0, herds, 0) };
+    pr::game::ee_units_player_rest(p, pr::EE_UNITS_PLAYER_REST_REGISTER, 0, herds, 0);
 }
 /// `ee_units_player_areas(EEPlayerRefs(gWorld.mPlayers[player]), what, NULL)`.
 fn player_areas(player: u32, what: u32) {
@@ -602,7 +599,7 @@ pub(crate) fn player_refresh_resource_centres(player: u32) {
     // SAFETY: the world's live player and its computer player
     unsafe {
         let cp = (*ee_sim::units::player_objects::objects_of(p)).mComputerPlayer;
-        ee_sim::cp::player_game::ee_cp_pl_refresh_resource_centers(cp as usize as u64)
+        ee_sim::cp::player_game::ee_cp_pl_refresh_resource_centers(cp.raw() as u64)
     }
 }
 /// `gMiniMap`'s record.
@@ -690,19 +687,18 @@ pub(crate) fn ev_load_unit(form: usize) {
 /// `static_cast<EEServer*>(gCommunications)->mNumLoadResponses = 0`.
 pub(crate) fn server_clear_load_responses() {
     let comms = crate::gamecpp::globals::get!(gCommunications) as usize;
-    crate::gamecpp::session_objs::server_tail(comms).mNumLoadResponses = 0
+    crate::gamecpp::session_objs::with_server_tail(comms, |t| t.mNumLoadResponses = 0);
 }
 /// `static_cast<EEClient*>(gCommunications)->mServerLostAfterLoading`.
 pub(crate) fn ug_server_lost_after_loading() -> bool {
     let comms = crate::gamecpp::globals::get!(gCommunications) as usize;
-    crate::gamecpp::session_objs::client_tail(comms).mServerLostAfterLoading
+    crate::gamecpp::session_objs::with_client_tail(comms, |t| t.mServerLostAfterLoading)
 }
 /// `gWorld.GetCurrentPlayer()->mGroups[group]`.
 pub(crate) fn player_group(group: u32) -> usize {
     // SAFETY: the world's live current player
     unsafe {
-        (*ee_sim::units::player_objects::objects_of(es_direct::current_player() as u64)).mGroups[group as usize]
-            as usize
+        (*ee_sim::units::player_objects::objects_of(es_direct::current_player() as u64)).mGroups[group as usize].raw()
     }
 }
 
@@ -721,18 +717,7 @@ pub(crate) fn pl_main_cancel() {
 /// `ee_units_ucb_gate(what, NULL, NULL, gWorld.GetPlayer(player), wall_type, 0, 0.0f)`.
 fn gate_walls(what: i32, player: i32, wall_type: i32) {
     let p = r::g_player(player as usize) as u64;
-    // SAFETY: the world's live player
-    unsafe {
-        ee_sim::units::ucb_gate::game::ee_units_ucb_gate(
-            what,
-            core::ptr::null_mut(),
-            core::ptr::null_mut(),
-            p,
-            wall_type as i64,
-            0,
-            0.0,
-        )
-    };
+    ee_sim::units::ucb_gate::game::ee_units_ucb_gate(what, (0, 0), (p, wall_type as i64, 0), 0.0, None);
 }
 pub(crate) fn pl_gate_highlight(player: i32, wall_type: i32) {
     gate_walls(ee_sim::units::ucb_gate::EE_UNITS_UCB_DO_HIGHLIGHT_GATE_WALLS, player, wall_type)
@@ -832,7 +817,7 @@ fn with_form_call<R>(form: *mut c_void, f: impl FnOnce(*mut c_void) -> R) -> R {
     let mut o: EeScreensFormCallObjects = unsafe { core::mem::zeroed() };
     o.mForm = form;
     let mut call = FormCallHead { o, text: wide(), name: wide(), chat: wide() };
-    let result = f(&mut call as *mut FormCallHead as *mut c_void);
+    let result = f(core::ptr::from_mut(&mut call).cast());
     // SAFETY: the three records made above, not used again
     unsafe {
         ee_uwstring_delete(call.text.rec);
@@ -892,23 +877,22 @@ fn up_attribute(call: usize) -> i64 {
 }
 /// `ee_units_player_econ(EEPlayerRefs(unit->mPlayer), kind, NULL, unit type, attribute, 0, 0, 0, 0.0f, text)`.
 fn up_econ(call: usize, unit: i64, kind: u32, unit_type: i64, text: *mut c_void) -> i64 {
-    let refs = ee_sim::units::player::ee_units_player_refs(r::rts(unit as usize).mPlayer as *const c_void);
+    let refs = ee_sim::units::player::ee_units_player_refs(core::ptr::with_exposed_provenance::<c_void>(
+        r::unit_player(unit as usize),
+    ));
     let none = core::ptr::null_mut();
-    // SAFETY: the live player's references; the call's live text (or NULL)
-    unsafe {
-        ee_sim::units::player_econ::game::ee_units_player_econ(
-            &refs,
-            kind,
-            none,
-            unit_type,
-            up_attribute(call),
-            0,
-            0,
-            0,
-            0.0,
-            text,
-        )
-    }
+    ee_sim::units::player_econ::game::ee_units_player_econ(
+        &refs,
+        kind,
+        none,
+        unit_type,
+        up_attribute(call),
+        0,
+        0,
+        0,
+        0.0,
+        text,
+    )
 }
 pub(crate) fn upx_can_buy(call: usize, a: i64, _b: i64) -> i64 {
     let unit_type = r::uc(class_of(a as usize)).mUnitType as i32 as i64;
@@ -916,14 +900,12 @@ pub(crate) fn upx_can_buy(call: usize, a: i64, _b: i64) -> i64 {
 }
 pub(crate) fn upx_can_raise(call: usize, a: i64, _b: i64) -> i64 {
     // SAFETY: a read of the unit's stats
-    let t = unsafe { ee_sim::world::view::WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     // SAFETY: the unit's live stats
-    let class = unsafe { ee_sim::world::view::StatsView::of(&t, r::un(a as usize).mStats as u64) }
-        .map_or(0, |s| s.class_handle() as usize);
-    // SAFETY: the stats' live class
-    unsafe {
-        ee_sim::units::improve::ee_units_improve_can_upgrade_class(r::uc(class), up_attribute(call) as i32) as i64
-    }
+    let class =
+        unsafe { ee_sim::world::view::StatsView::of(&t, ee_sim::ids::StatsHandle::opt_u64(r::un(a as usize).mStats)) }
+            .map_or(0, |s| s.class_handle() as usize);
+    ee_sim::units::improve::ee_units_improve_can_upgrade_class(r::uc(class), up_attribute(call) as i32) as i64
 }
 pub(crate) fn upx_maxed(call: usize, a: i64, _b: i64) -> i64 {
     let unit_type = r::uc(class_of(a as usize)).mUnitType as i32 as i64;
@@ -945,7 +927,7 @@ pub(crate) fn upx_text_string(call: usize, a: i64, _b: i64) {
 fn can_produce(technology: i32, class: i32, count: i32, reason: *mut c_void) -> bool {
     let player = es_direct::current_player() as *mut c_void;
     // SAFETY: the world's live current player; the call's live text (or NULL)
-    unsafe {
+    {
         ee_sim::units::player_kind::ee_units_player_can_produce(player, technology, class, count, true, 3, reason)
     }
 }
@@ -1134,21 +1116,20 @@ pub(crate) fn mg_player_jit(player: usize) -> bool {
     let power = EECivPowerID::kCivPowerJustInTimeManufacturing as i32;
     crate::screens::civ_manager_ffi::ee_screens_civm_has_power(player, power)
 }
-/// `unit->GetComplexUnit()->mCitizenBuildQueue.mCount`.
+/// `unit->GetComplexUnit()->mCitizenBuildQueue.len()`.
 pub(crate) fn mg_queue_size(unit: usize) -> i64 {
-    r::cx(complex_of(unit)).mCitizenBuildQueue.mCount as i64
+    r::cx(complex_of(unit)).mCitizenBuildQueue.len() as i64
 }
 /// `unit->GetComplexUnit()->GetCitizenBuildTarget(index)->GetClass()->GetTechnology()`.
 pub(crate) fn mg_queue_key(unit: usize, index: u32) -> i64 {
-    // SAFETY: an element of the unit's live queue
-    let target = unsafe { *r::cx(complex_of(unit)).mCitizenBuildQueue.mData.add(index as usize) } as usize;
+    let target = r::unit_handle_opt(r::cx(complex_of(unit)).mCitizenBuildQueue[index as usize]);
     r::uc(class_of(target)).mTechnology as i64
 }
 fn cloak(what: i32, unit: usize) {
     // cbindgen:ignore
     use ee_sim::units::uu_cloak::game::ee_units_ck_body;
     // SAFETY: the live unit
-    unsafe { ee_units_ck_body(what, unit as u64, 0, 0, 0) };
+    ee_units_ck_body(what, unit as u64, 0, 0, 0);
 }
 pub(crate) fn mg_remove_cloak(unit: usize) {
     cloak(ee_sim::units::uu_cloak::EE_UNITS_CK_DO_REMOVE_CLOAK_EFFECT, unit)
@@ -1164,25 +1145,22 @@ fn portrait_unit(p: usize) -> usize {
 pub(crate) fn pt_unit_complex(p: usize) -> usize {
     complex_of(portrait_unit(p))
 }
-/// `unit->GetPlayer()->mQueued`.
-fn queued_of(unit: usize) -> *mut ee_sim::units::player::EeUnitsQueued {
-    // SAFETY: the unit's live player
-    unsafe { (*ee_sim::world::player_fields::fields_of(r::rts(unit).mPlayer as u64)).mQueued }
-}
 pub(crate) fn pt_researched(unit: usize) -> i64 {
     let unit_type = r::uc(class_of(unit)).mUnitType;
-    // SAFETY: the player's live queue
-    unsafe { ee_sim::units::player::ee_units_queued_op(queued_of(unit), 2, unit_type, 0) as i32 as i64 }
+    // SAFETY: the unit's live player and its queued improvements
+    let queued = unsafe { &mut (*r::pl_fields(r::unit_player(unit))).mQueued };
+    ee_sim::units::player::ee_units_queued_op(queued, 2, unit_type, 0) as i32 as i64
 }
 pub(crate) fn pt_progress(unit: usize) -> f32 {
-    // SAFETY: the player's live queue
-    unsafe { ee_sim::units::player::ee_units_queued_timer(queued_of(unit), r::uc(class_of(unit)).mUnitType) }
+    // SAFETY: the unit's live player and its queued improvements
+    let queued = unsafe { &(*r::pl_fields(r::unit_player(unit))).mQueued };
+    ee_sim::units::player::ee_units_queued_timer(queued, r::uc(class_of(unit)).mUnitType)
 }
 /// `PT_UNIT(p)->GetPlayer()->mUnitClassUpgrades[node->mData->mUnitClass]`.
 pub(crate) fn pt_node_upgrade(p: usize, node: usize) -> usize {
     // SAFETY: the live node's data
     let class = unsafe { (*tt::node_data(node)).mUnitClass } as u32;
-    r::player_upgrade(r::rts(portrait_unit(p)).mPlayer as usize, class)
+    r::player_upgrade(r::unit_player(portrait_unit(p)), class)
 }
 
 // ---- the map's tiles
@@ -1190,7 +1168,7 @@ pub(crate) fn pt_node_upgrade(p: usize, node: usize) -> usize {
 /// `gWorld.mMap->GetTile(x, y) != NULL` (the unsigned compare: none off the map).
 fn tile_exists(x: i32, y: i32) -> bool {
     // SAFETY: a read of the world's map
-    let t = unsafe { ee_sim::world::view::WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     ee_sim::world::view::WorldView::global(&t).and_then(|w| w.map()).and_then(|m| m.tile(x as i64, y as i64)).is_some()
 }
 /// `(long)f` as the x86 conversion makes it (the indefinite integer past a `long`).
@@ -1258,12 +1236,12 @@ pub(crate) fn su_click(ctl: usize, mode: u32) {
 pub(crate) fn su_lasso_in_rect(ctl: usize, left: f32, top: f32, right: f32, bottom: f32, _mode: i64) {
     let rect = GeRectangle { bottom, left, right, top };
     // SAFETY: the control's live lasso action; the rectangle lives for the call
-    unsafe { gaf::ee_screens_ga_select_in_rectangle(ga(su(ctl).mLasso), &rect as *const GeRectangle as *const c_void) }
+    unsafe { gaf::ee_screens_ga_select_in_rectangle(ga(su(ctl).mLasso), core::ptr::from_ref(&rect).cast()) }
 }
 /// The lasso's `SelectUnits` of every type in the rectangle.
 pub(crate) fn su_lasso_box(ctl: usize, left: f32, top: f32, right: f32, bottom: f32, mode: i64) {
     let rect = GeRectangle { bottom, left, right, top };
-    let (rect, mode) = (&rect as *const GeRectangle as *const c_void, mode as i32 as i32);
+    let (rect, mode) = (core::ptr::from_ref(&rect).cast(), mode as i32 as i32);
     // SAFETY: the control's live lasso action; the rectangle lives for the call (`kAnyUnitType`, no patrol group)
     unsafe { gaf::ee_screens_ga_select_units(ga(su(ctl).mLasso), rect, mode, 0xffff_ffff, 0) }
 }
@@ -1280,7 +1258,7 @@ fn gate_ghost(gate: &crate::screens::mouse_modes::EeScreensBuildGateFields) {
     // cbindgen:ignore
     use ee_sim::units::ghost_make::game::ee_units_ghost_create_gate;
     // SAFETY: the placement's live class; the world's live player
-    unsafe { ee_units_ghost_create_gate(0.0, gate.unit_class, r::g_player(gate.player as usize) as *mut c_void) }
+    ee_units_ghost_create_gate(0.0, gate.unit_class, r::g_player(gate.player as usize) as *mut c_void)
 }
 pub(crate) fn mf_gate_create_ghost(rec: usize) {
     // SAFETY: the call's live gate placement
@@ -1291,10 +1269,8 @@ pub(crate) fn mf_form_gate_create_ghost(rec: usize) {
 }
 /// `unit->mGoalQueues[queue].mGoals` (the complex unit's Rust queue; NULL past the queues).
 fn goal_queue(complex: usize, queue: usize) -> *mut ee_sim::units::goals::EeUnitsGoalQueue {
-    ee_sim::world::unit::with_units(|units| {
-        units.get_by_handle(complex as u64).and_then(|u| u.goal_queues().get(queue).copied())
-    })
-    .unwrap_or(0) as *mut _
+    crate::gamecpp::records::try_with_unit(complex, |u| u.goal_queues().get(queue).copied()).flatten().unwrap_or(0)
+        as *mut _
 }
 pub(crate) fn mg_time_left(unit: usize, queue: i64) -> i64 {
     // SAFETY: the unit's live queue
@@ -1311,7 +1287,7 @@ pub(crate) fn ib_goal_front_none(unit: usize) -> bool {
 /// `mTarget->mTile->GetHeight()`.
 pub(crate) fn cur_t_tile_height(ctx: usize) -> f32 {
     // SAFETY: a read of the live target's tile
-    let t = unsafe { ee_sim::world::view::WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     crate::gamecpp::records::arena_unit_view(&t, cur(ctx).target as u64)
         .and_then(|u| u.tile())
         .map_or(0.0, |tile| tile.height())
@@ -1328,7 +1304,7 @@ fn with_up_call<R>(button: usize, out: *mut c_void, f: impl FnOnce(*mut c_void) 
         mLocation: core::ptr::null(),
     };
     let mut call = UpCall { o, text: wide(), reason: wide() };
-    let result = f(&mut call as *mut UpCall as *mut c_void);
+    let result = f(core::ptr::from_mut(&mut call).cast());
     // SAFETY: the two records made above, not used again
     unsafe {
         ee_uwstring_delete(call.text.rec);

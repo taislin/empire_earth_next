@@ -4,7 +4,7 @@
 pub mod compression;
 mod dcl;
 mod dcl_tables;
-mod encryption;
+pub mod encryption;
 pub mod ffi;
 
 #[cfg(test)]

@@ -59,7 +59,7 @@ OPTIONS=28                # in-game options (EE_SCREENS_MG_DISPLAY_OPTIONS on ma
 
 
 def parse_state(text):
-    out=dict(form=None,command=None,pid=None,stack=[],controls={},screens={},combos={},checks={})
+    out=dict(form=None,command=None,pid=None,stack=[],controls={},screens={},combos={},checks={},iced={})
     for line in text.splitlines():
         part=line.split(' ')
         try:
@@ -71,6 +71,7 @@ def parse_state(text):
                 out['controls'][int(part[1])]=part[3]
                 if len(part)>=6 and part[4]=='screen':out['screens'][int(part[1])]=int(part[5],16)   # EEScreenEvent's code
             elif part[0]=='check':out['checks'][int(part[1])]=int(part[2])
+            elif part[0]=='iced':out['iced'][int(part[1])]=dict(key=part[2],rect=[float(v) for v in part[3:7]])   # an iced screen's widget
             elif part[0]=='combo':
                 head,_,tail=line.partition(' lines ')
                 count,_,names=tail.partition(' ')

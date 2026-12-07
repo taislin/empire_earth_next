@@ -122,7 +122,7 @@ impl<H: GoalHost + ?Sized> TextHost<'_, H> {
             return String::new();
         }
         // SAFETY: the host answers the class's name, a C string that lives as long as the class
-        unsafe { CStr::from_ptr(p as *const std::ffi::c_char) }.to_string_lossy().into_owned()
+        unsafe { CStr::from_ptr(core::ptr::with_exposed_provenance(p)) }.to_string_lossy().into_owned()
     }
     fn tile(&mut self, unit: u64) -> (i32, i32) {
         let mut a = [0i64; 8];
@@ -543,7 +543,7 @@ pub fn body<H: GoalHost>(
 /// `io` and `host` point to valid ee_units blocks for the call.
 pub unsafe fn rust_goal(op: i32, kind: u8, goal: u64, a: u64, b: u64, io: *mut c_void, host: *const c_void) -> i64 {
     // SAFETY: the caller's contract (the same layouts)
-    let (io, table) = unsafe { (&mut *io.cast::<EeCombatGoalIo>(), &*host.cast::<EeCombatGoalTable>()) };
+    let (io, table) = (&mut *io.cast::<EeCombatGoalIo>(), &*host.cast::<EeCombatGoalTable>());
     let mut h = TableHost(table);
     let mut ints = io.i;
     let mut point = [io.f[0], io.f[1], io.f[2]];

@@ -312,7 +312,6 @@ fn other_ops_are_not_rows() {
     let _w = world_on();
     assert_eq!(ctl_op(LOp::Find, 0, 0, 0), None);
     assert_eq!(ctl_op(LOp::ItemFriend, 0x1234, 0, 0), None);
-    assert_eq!(ee_won_lobby_rows_ctl_op(LOp::Find, 0, 0, 0), isize::MIN);
 }
 
 #[test]

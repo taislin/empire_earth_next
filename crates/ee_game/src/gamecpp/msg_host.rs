@@ -12,11 +12,11 @@ use super::message::*;
 use super::{h, pobj, O, P};
 use crate::app::game_options::EeAppOptionsFields;
 use ee_sim::world::unit_class_fields::EeUnitsUnitClassLinks;
-use ee_sim::world::view::{UnitView, WorldRead, WorldView};
+use ee_sim::world::view::{UnitView, WorldView};
 
 /// A unit's fact (`EE_NETMSG_UNIT_*`) its class or the engine answers (`set` the unit set's index); None for another.
 fn unit_call_fact(which: i64, u: P, set: i64) -> Option<i64> {
-    let class = uf(u).mUnitClass as P;
+    let class = crate::gamecpp::records::unit_class(u);
     Some(match which {
         EE_NETMSG_UNIT_LAND_BUILDING => crate::gamecpp::gameops_direct::uc_is_land_building(class, &[], &[]),
         EE_NETMSG_UNIT_AS_COMPLEX => crate::gamecpp::gameops_direct::un_cast_complex(u, &[], &[]),
@@ -53,8 +53,9 @@ fn net_fact(which: i64) -> Option<i64> {
     let playing = 3; // kRecordModePlaying
     Some(match which {
         EE_NETMSG_WORLD_EXECUTING_SELECTION => {
-            ((comms.is_client() && super::session_objs::client_tail(object).mIsExecutingSelection)
-                || (server && super::session_objs::server_tail(object).mIsExecutingSelection)) as i64
+            ((comms.is_client() && super::session_objs::with_client_tail(object, |t| t.mIsExecutingSelection))
+                || (server && super::session_objs::with_server_tail(object, |t| t.mIsExecutingSelection)))
+                as i64
         }
         EE_NETMSG_WORLD_IS_SERVER => server as i64,
         EE_NETMSG_WORLD_HAS_COMMUNICATIONS => super::net::present() as i64,
@@ -70,9 +71,9 @@ fn net_fact(which: i64) -> Option<i64> {
                 || (server && sv::ee_net_sv_record_playback_mode(comms.server) == playing)) as i64
         }
         EE_NETMSG_WORLD_LOADED_HUMANS => {
-            humans(comms) - super::session_objs::server_tail(object).mNumDroppedLoaders as i64
+            humans(comms) - super::session_objs::with_server_tail(object, |t| t.mNumDroppedLoaders) as i64
         }
-        EE_NETMSG_WORLD_LOAD_RESPONSES => super::session_objs::server_tail(object).mNumLoadResponses as i64,
+        EE_NETMSG_WORLD_LOAD_RESPONSES => super::session_objs::with_server_tail(object, |t| t.mNumLoadResponses) as i64,
         EE_NETMSG_WORLD_HUMANS => humans(comms),
         _ => return None,
     })
@@ -91,33 +92,38 @@ fn class_links<'a>(uc: P) -> &'a EeUnitsUnitClassLinks {
 /// A unit's facts its records hold (the unit, its complex unit's and its class's plain members); None for the
 /// others.
 fn unit_record_fact(which: i64, u: P) -> Option<i64> {
-    let class = || ucf(uf(u).mUnitClass as P);
+    let class = || ucf(crate::gamecpp::records::unit_class(u));
     Some(match which {
         EE_NETMSG_UNIT_HIT_POINTS => uf(u).mHitPoints as i64,
         EE_NETMSG_UNIT_TYPE => class().mUnitType as i64,
         EE_NETMSG_UNIT_CATEGORY => class().mCategory as i64,
         EE_NETMSG_UNIT_MAX_HIT_POINTS => {
             // the unit's upgrade's record (mStats)
-            let stats = super::records::stats(uf(u).mStats as P);
+            let stats = super::records::stats(ee_sim::ids::StatsHandle::opt_raw(uf(u).mStats));
             stats.mMaxHitPoints as i64
         }
         EE_NETMSG_UNIT_CAN_DISBAND => class().mCanDisband as i64,
         EE_NETMSG_UNIT_IS_PACKED => cf(u).mIsPacked as i64,
         EE_NETMSG_UNIT_FLIGHT_TIME => cf(u).mFlightTime as i64,
         EE_NETMSG_UNIT_CAN_CHANGE_BEHAVIOR => class().mCanChangeBehavior as i64,
-        EE_NETMSG_UNIT_COMPLEX => uf(u).mComplexUnit as P as i64,
+        EE_NETMSG_UNIT_COMPLEX => crate::gamecpp::records::complex_of(u) as i64,
         EE_NETMSG_UNIT_PAID_FOR => cf(u).mIsPaidFor as i64,
         EE_NETMSG_UNIT_BUILT => cf(u).mIsBuilt as i64,
         EE_NETMSG_UNIT_DOMAINS => class().mDomains as i64,
         EE_NETMSG_UNIT_CAN_DELETE => (cu(ee_sim::units::cu_world::EE_UNITS_CU_DO_CAN_DELETE, u, 0) != 0) as i64,
-        EE_NETMSG_UNIT_PACKED_CLASS => class_links(uf(u).mUnitClass as P).mPackedClass as P as i64,
-        EE_NETMSG_UNIT_DEATH_SPAWN => !class_links(uf(u).mUnitClass as P).mDeathSpawnClass.is_null() as i64,
+        EE_NETMSG_UNIT_PACKED_CLASS => {
+            crate::gamecpp::records::class_handle(class_links(crate::gamecpp::records::unit_class(u)).mPackedClass)
+                as i64
+        }
+        EE_NETMSG_UNIT_DEATH_SPAWN => {
+            class_links(crate::gamecpp::records::unit_class(u)).mDeathSpawnClass.is_some() as i64
+        }
         EE_NETMSG_UNIT_TILE_X => rts(u).mTileX as i64,
         EE_NETMSG_UNIT_TILE_Y => rts(u).mTileY as i64,
         EE_NETMSG_UNIT_TILE_NODE | EE_NETMSG_UNIT_OWNER | EE_NETMSG_UNIT_NEXT => {
             // the RTSUnit's pointer members (the world layout's: the view's reads)
             // SAFETY: the host's call holds the world; `u` a live unit
-            let token = unsafe { WorldRead::begin() };
+            let token = crate::gamecpp::records::world_read();
             // SAFETY: as above
             let v = unsafe { UnitView::of(&token, u as u64) }?;
             match which {
@@ -139,7 +145,7 @@ fn player_record_fact(which: i64, pl: P, index: i64) -> Option<i64> {
         EE_NETMSG_PLAYER_SLOT => prts(pl).mSlot as i64,
         EE_NETMSG_PLAYER_CHAT_TYPE => psaved(pl).mChatType as i64,
         EE_NETMSG_PLAYER_ENEMY => psaved(pl).mEnemies[i] as i64,
-        EE_NETMSG_PLAYER_FIRST_UNIT => pobj(pl).mFirstUnit as i64,
+        EE_NETMSG_PLAYER_FIRST_UNIT => pobj(pl).mFirstUnit.raw() as i64,
         EE_NETMSG_PLAYER_SENDS_CHAT => psaved(pl).mSendChatMessage[i] as i64,
         EE_NETMSG_PLAYER_ID => prts(pl).mPlayerID as i64,
         EE_NETMSG_PLAYER_RESOURCE => psaved(pl).mResourceCaps[i] as i64,
@@ -150,7 +156,7 @@ fn player_record_fact(which: i64, pl: P, index: i64) -> Option<i64> {
 /// The world's facts its members hold (the world view's reads); None for the others.
 fn world_record_fact(which: i64, message: P) -> Option<i64> {
     // SAFETY: the host's call holds the world
-    let token = unsafe { WorldRead::begin() };
+    let token = crate::gamecpp::records::world_read();
     let w = WorldView::global(&token)?;
     Some(match which {
         EE_NETMSG_WORLD_NUM_PLAYERS => w.num_players() as u32 as i64,
@@ -206,7 +212,7 @@ pub unsafe extern "C" fn ee_gamecpp_netmsg_host(op: u32, c: *mut c_void) -> i64 
         EE_NETMSG_OP_PLAYER => crate::gamecpp::records::g_player(i[0] as usize) as i64,
         EE_NETMSG_OP_CURRENT => crate::gamecpp::gameops_direct::world_current_player(0, &[], &[]),
         // `static_cast<EEGroup*>(mActiveGroup)`: the group base at offset 0 (EEWorldLayout.cpp checks it)
-        EE_NETMSG_OP_GROUP => pobj(a as P).mActiveGroup as i64,
+        EE_NETMSG_OP_GROUP => pobj(a as P).mActiveGroup.raw() as i64,
         EE_NETMSG_OP_SAVED_GROUP => super::msg_direct::saved_group(a as P, i[0]) as i64,
         EE_NETMSG_OP_GROUP_COUNT => group_len(a as P) as i64,
         EE_NETMSG_OP_GROUP_UNIT => group_unit(a as P, i[0] as i32) as i64,
@@ -243,7 +249,8 @@ pub unsafe extern "C" fn ee_gamecpp_netmsg_host(op: u32, c: *mut c_void) -> i64 
             world_record_fact(i[0], m as P).or_else(|| net_fact(i[0])).unwrap_or_else(|| fact(world_fact(i[0]), call))
         }
         EE_NETMSG_OP_DECISION => {
-            ee_netmsg_capture_decision(i[0] as u32, c.i.as_ptr().add(2), i[1] as u32);
+            let count = (i[1] as usize).min(c.i.len().saturating_sub(2));
+            ee_netmsg_capture_decision(i[0] as u32, &c.i[2..2 + count]);
             0
         }
         EE_NETMSG_OP_CHAT_TEXT => {

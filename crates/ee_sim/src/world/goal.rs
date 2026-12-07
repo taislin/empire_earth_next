@@ -7,8 +7,6 @@
 
 #![allow(clippy::unnecessary_cast)]
 
-use std::sync::{LazyLock, Mutex};
-
 use crate::arena::Arena;
 use crate::combat::goal_attack::EeCombatAttackGoal;
 use crate::combat::goal_heal::EeCombatHealGoal;
@@ -226,16 +224,6 @@ impl Goals {
     pub fn clear_kind_state(&mut self, raw: u64) {
         let _ = self.take_kind_state(raw);
     }
-}
-
-/// Process-wide goal arena backing store during the Phase 3 transition while unit/tick callers do not yet thread
-/// `&mut World` through every goal operation. Never locked across any host call.
-static GOALS: LazyLock<Mutex<Goals>> = LazyLock::new(|| Mutex::new(Goals::new()));
-
-/// Runs `f` with exclusive access to the live [`Goals`] arena (never held across a host call).
-pub fn with_goals<R>(f: impl FnOnce(&mut Goals) -> R) -> R {
-    let mut guard = GOALS.lock().unwrap_or_else(|e| e.into_inner());
-    f(&mut guard)
 }
 
 #[cfg(test)]

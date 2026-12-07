@@ -573,13 +573,11 @@ pub(crate) fn status_box_two_bars(call: *mut core::ffi::c_void) -> bool {
 use crate::rts::graphics::EeRtsGraphicsFields;
 use crate::rts::mouse::EeRtsMouseFields;
 
-use crate::rts::physics::fields_of as ee_rtsphyscpp_fields;
-
 /// `gGraphics->mIsPaused`, read afresh (the graphics thread writes it; ResumeGraphics polls it).
 fn graphics_paused() -> bool {
     // SAFETY: the game's graphics object (the UI thread's calls run while it lives); the member is its record's
     unsafe {
-        let f = *core::ptr::addr_of!(crate::gamecpp::globals::gGraphics) as *const EeRtsGraphicsFields;
+        let f = crate::gamecpp::globals::get!(gGraphics) as *const EeRtsGraphicsFields;
         core::ptr::read_volatile(core::ptr::addr_of!((*f).mIsPaused) as *const u8) != 0
     }
 }
@@ -587,7 +585,7 @@ fn graphics_paused() -> bool {
 /// `gMouse`'s record `f` over `e`.
 pub(crate) fn with_mouse<R>(e: impl FnOnce(&mut EeRtsMouseFields) -> R) -> R {
     // SAFETY: the game's mouse (alive while the UI runs): its record alone
-    unsafe { e(&mut *(*core::ptr::addr_of!(crate::gamecpp::globals::gMouse) as *mut EeRtsMouseFields)) }
+    unsafe { e(&mut *(crate::gamecpp::globals::get!(gMouse) as *mut EeRtsMouseFields)) }
 }
 
 pub(crate) fn ug_graphics_paused() -> bool {
@@ -621,23 +619,19 @@ pub(crate) fn mm_pointer() -> i64 {
 }
 /// `gPhysics->mTimerRunning` (volatile: the simulation thread writes it).
 pub(crate) fn ug_timer_running() -> bool {
+    let f = crate::gamecpp::records::g_physics_rts();
     // SAFETY: the game's physics object; its record's member
-    unsafe {
-        let p = *core::ptr::addr_of!(crate::gamecpp::globals::gPhysics) as usize;
-        let f = ee_rtsphyscpp_fields(p);
-        core::ptr::read_volatile(core::ptr::addr_of!((*f).mTimerRunning) as *const u8) != 0
-    }
+    unsafe { core::ptr::read_volatile(core::ptr::addr_of!(f.mTimerRunning) as *const u8) != 0 }
 }
 
 // ---- the world's objects: the units, their classes and upgrades, the tech nodes, the players, the options (the
 // ee_sim views of their Rust records; a NULL object answers 0)
 
 use ee_sim::world::{ClassView, NodeView, PlayerView, StatsView, UnitView, WorldRead, WorldView};
-use ee_sim::world_field;
 
 pub(crate) fn token() -> WorldRead {
     // SAFETY: the UI thread's calls run where the C++ shims read the same objects
-    unsafe { WorldRead::begin() }
+    crate::gamecpp::records::world_read()
 }
 
 /// The unit `unit`'s view handed to `f` (`default` for 0).
@@ -681,7 +675,8 @@ fn with_node<R>(node: usize, default: R, f: impl FnOnce(&NodeView<'_>) -> R) -> 
 /// The tech node's data (`node->mData`) member `$f`.
 macro_rules! node_data {
     ($node:expr, $default:expr, $f:ident) => {
-        with_node($node, $default, |n| n.data().map_or($default, |d| world_field!(d, $f)))
+        // SAFETY: live tech node data under WorldRead
+        with_node($node, $default, |n| n.data().map_or($default, |d| unsafe { (*d.ptr()).$f }))
     };
 }
 
@@ -714,11 +709,11 @@ pub(crate) fn mg_unit_class_type(unit: usize) -> u32 {
 /// `mUnitClass->mCommands[index]` (0 past the nine).
 pub(crate) fn mg_class_command(unit: usize, index: u32) -> u64 {
     with_unit(unit, 0, |u| {
-        u.class().map_or(0, |c| world_field!(c.fields(), mCommands).get(index as usize).map_or(0, |&v| v as u64))
+        u.class().map_or(0, |c| c.unit_class().fields.mCommands.get(index as usize).map_or(0, |&v| v as u64))
     })
 }
 pub(crate) fn sh_unit_name_id(unit: usize) -> i64 {
-    with_unit(unit, 0, |u| u.class().map_or(0, |c| world_field!(c.fields(), mNameStringID) as i64))
+    with_unit(unit, 0, |u| u.class().map_or(0, |c| c.unit_class().fields.mNameStringID as i64))
 }
 pub(crate) fn mf_picked_is_wall(rec: usize) -> bool {
     with_unit(call_picked(rec), false, |u| u.class().is_some_and(|c| c.wall()))
@@ -740,13 +735,13 @@ pub(crate) fn sbt_unit_power(unit: usize) -> i64 {
     with_unit(unit, 0, |u| u.power())
 }
 pub(crate) fn sb_gate_locked(call: usize) -> bool {
-    with_complex(box_unit(call), false, |c| world_field!(c.complex(), mIsLocked))
+    with_complex(box_unit(call), false, |c| c.complex_fields().mIsLocked)
 }
 /// `mStats->mUnitClass->mArmor[index]` of the status box call's unit (0 past the six).
 pub(crate) fn sb_stats_class_armor(call: usize, index: i64) -> i64 {
     with_unit(box_unit(call), 0, |u| {
         u.stats().and_then(|s| s.class()).map_or(0, |c| {
-            let armor = world_field!(c.fields(), mArmor);
+            let armor = c.unit_class().fields.mArmor;
             usize::try_from(index).ok().and_then(|i| armor.get(i).copied()).map_or(0, |v| v as i64)
         })
     })
@@ -755,13 +750,13 @@ pub(crate) fn sb_stats_class_armor(call: usize, index: i64) -> i64 {
 pub(crate) fn sb_stats_armor(call: usize, index: i64) -> f32 {
     with_unit(box_unit(call), 0.0, |u| {
         u.stats().map_or(0.0, |s| {
-            let armor = world_field!(s.fields(), mArmor);
+            let armor = s.upgrade().fields.mArmor;
             usize::try_from(index).ok().and_then(|i| armor.get(i).copied()).unwrap_or(0.0)
         })
     })
 }
 pub(crate) fn pt_upgrade_build_scale(up: usize) -> f32 {
-    with_stats(up, 0.0, |s| world_field!(s.fields(), mBuildTimeScale))
+    with_stats(up, 0.0, |s| s.upgrade().fields.mBuildTimeScale)
 }
 /// The complex unit's `mStats->mButton`.
 pub(crate) fn unit_stats_button(unit: usize) -> usize {
@@ -793,10 +788,12 @@ pub(crate) fn sbt_node_name_id(node: usize) -> i64 {
     node_data!(node, 0, mNameID) as i64
 }
 pub(crate) fn mg_node_object(node: usize) -> usize {
-    with_node(node, 0, |n| world_field!(n.fields(), mButton) as usize)
+    // SAFETY: live tech node fields under WorldRead
+    with_node(node, 0, |n| unsafe { (*n.fields().ptr()).mButton } as usize)
 }
 pub(crate) fn mg_node_allowed(node: usize) -> bool {
-    with_node(node, false, |n| world_field!(n.fields(), mIsAllowed))
+    // SAFETY: live tech node fields under WorldRead
+    with_node(node, false, |n| unsafe { (*n.fields().ptr()).mIsAllowed })
 }
 
 pub(crate) fn mg_player_observer(player: usize) -> bool {
@@ -807,7 +804,7 @@ pub(crate) fn mg_player_observer(player: usize) -> bool {
 pub(crate) fn mg_player_jit_on(player: usize) -> bool {
     let t = token();
     // SAFETY: as above
-    unsafe { PlayerView::of(&t, player as u64) }.is_some_and(|p| world_field!(p.fields(), mJITManufacturing))
+    unsafe { PlayerView::of(&t, player as u64) }.is_some_and(|p| p.player().fields.mJITManufacturing)
 }
 
 /// `gWorld.mPlayers[gWorld.mCurrentPlayer]`'s saved numbers (NULL for none).
@@ -899,7 +896,7 @@ pub(crate) fn cur_flags(ctx: usize) -> i32 {
 pub(crate) fn cur_t_disabled(ctx: usize) -> bool {
     // SAFETY: as above
     let target = unsafe { (*(ctx as *const CursorRead)).target as usize };
-    with_complex(target, false, |c| world_field!(c.complex(), mIsDisabled))
+    with_complex(target, false, |c| c.complex_fields().mIsDisabled)
 }
 
 /// `gWorld.GetGhostUnit(ghost)`'s record over `f` (`default` past the end: the C++ would have crashed).
@@ -934,40 +931,46 @@ pub(crate) fn um_form_data_id(data: usize) -> u32 {
 // ---- gWorld's flags and counts, a unit's player and tile node, the form's mouse mode (the world's members the
 // layout places; the form's record)
 
-/// `gWorld`'s view over `f` (`default` without a world).
-pub(crate) fn with_world<R>(default: R, f: impl FnOnce(&WorldView<'_>) -> R) -> R {
-    let t = token();
-    WorldView::global(&t).map_or(default, |w| f(&w))
+/// Reads a field from `gWorld`'s `WorldView` (`default` without a world).
+macro_rules! world_query {
+    ($($(#[$meta:meta])* $vis:vis fn $name:ident() -> $ret:ty = $default:expr, |$w:ident| $body:expr;)*) => {
+        $(
+            $(#[$meta])*
+            $vis fn $name() -> $ret {
+                let t = token();
+                WorldView::global(&t).map_or($default, |$w| $body)
+            }
+        )*
+    };
 }
 
 /// `gWorld.mGameScreenActive = active` (the world's record).
 fn set_game_screen_active(active: bool) {
-    if ee_sim::world::layout::layout().world_address != 0 {
-        crate::gamecpp::records::g_fields().mGameScreenActive = active;
-    }
+    crate::gamecpp::records::g_fields().mGameScreenActive = active;
 }
 
-pub(crate) fn loading_saved_game() -> bool {
-    with_world(false, |w| w.loading_saved_game())
-}
-pub(crate) fn game_screen_active() -> bool {
-    with_world(false, |w| w.game_screen_active())
-}
 pub(crate) fn ug_screen_active(active: bool) {
     set_game_screen_active(active)
 }
 pub(crate) fn uim_screen_active() {
     set_game_screen_active(true)
 }
-pub(crate) fn mf_user_paused() -> bool {
-    with_world(false, |w| w.user_paused())
-}
-pub(crate) fn mf_using_carbon() -> bool {
-    with_world(false, |w| w.using_carbon())
-}
-/// `(int32_t)gWorld.mNumberOfWondersToWin` (the panel groups' value, panel_groups_ffi.rs).
-pub(crate) fn group_wonders_to_win() -> i32 {
-    with_world(0, |w| w.wonders_to_win() as i32)
+
+world_query! {
+    pub(crate) fn loading_saved_game() -> bool = false, |w| w.loading_saved_game();
+    pub(crate) fn game_screen_active() -> bool = false, |w| w.game_screen_active();
+    pub(crate) fn mf_user_paused() -> bool = false, |w| w.user_paused();
+    pub(crate) fn mf_using_carbon() -> bool = false, |w| w.using_carbon();
+    /// `(int32_t)gWorld.mNumberOfWondersToWin` (the panel groups' value, panel_groups_ffi.rs).
+    pub(crate) fn group_wonders_to_win() -> i32 = 0, |w| w.wonders_to_win() as i32;
+    /// `gWorld.mMap`'s RTS record's width (0 without a map).
+    pub(crate) fn mm_map_width() -> i32 = 0, |w| w.map().map_or(0, |m| m.as_map().rts.mL195614);
+    /// `gWorld.mMap`'s RTS record's height (0 without a map).
+    pub(crate) fn mm_map_height() -> i32 = 0, |w| w.map().map_or(0, |m| m.as_map().rts.mL195610);
+    /// `gWorld.mMap`'s RTS record's size (0 without a map).
+    pub(crate) fn mm_map_size() -> i32 = 0, |w| w.map().map_or(0, |m| m.as_map().rts.mSize);
+    /// `(int32_t)gWorld.GetCurrentPlayer()->mPlayerID` (0 without a world or a current player).
+    fn current_player_id() -> i32 = 0, |w| w.current_player().map_or(0, |p| p.id() as i32);
 }
 /// The unit's `mPlayer`.
 pub(crate) fn mg_unit_player(unit: usize) -> usize {
@@ -1127,10 +1130,10 @@ pub(crate) fn uh_class_exists(index: i32) -> bool {
     with_class_at(index as i64, false, |_| true)
 }
 pub(crate) fn uh_class_enabled(index: i32) -> bool {
-    with_class_at(index as i64, false, |c| world_field!(c.fields(), mIsEnabled))
+    with_class_at(index as i64, false, |c| c.unit_class().fields.mIsEnabled)
 }
 pub(crate) fn uh_class_placeable(index: i32) -> bool {
-    with_class_at(index as i64, false, |c| world_field!(c.fields(), mIsPlayerPlaceable))
+    with_class_at(index as i64, false, |c| c.unit_class().fields.mIsPlayerPlaceable)
 }
 pub(crate) fn uh_class_category(index: i32) -> i32 {
     with_class_at(index as i64, 0, |c| c.category() as i32)
@@ -1140,10 +1143,10 @@ pub(crate) fn uh_class_type(index: i32) -> i32 {
 }
 /// `(int64_t)gUnitClassTable[(long)class]->mNameStringID`.
 pub(crate) fn sh_class_name_id(unit_class: i64) -> i64 {
-    with_class_at(unit_class as i32 as i64, 0, |c| world_field!(c.fields(), mNameStringID) as i64)
+    with_class_at(unit_class as i32 as i64, 0, |c| c.unit_class().fields.mNameStringID as i64)
 }
 pub(crate) fn sh_class_epoch(unit_class: i64) -> i64 {
-    with_class_at(unit_class as i32 as i64, 0, |c| world_field!(c.fields(), mEpoch) as i64)
+    with_class_at(unit_class as i32 as i64, 0, |c| c.unit_class().fields.mEpoch as i64)
 }
 /// `(int64_t)mFamily` (an `unsigned long`).
 pub(crate) fn sh_class_family(unit_class: i64) -> i64 {
@@ -1151,7 +1154,7 @@ pub(crate) fn sh_class_family(unit_class: i64) -> i64 {
 }
 /// The unit's class turns (`mAngularAcceleration > 0`).
 pub(crate) fn sh_unit_turns(unit: usize) -> bool {
-    with_unit_class(unit, false, |c| world_field!(c.fields(), mAngularAcceleration) > 0.0)
+    with_unit_class(unit, false, |c| c.unit_class().fields.mAngularAcceleration > 0.0)
 }
 pub(crate) fn mg_complex_airport(complex: usize) -> bool {
     with_unit_class(complex, false, |c| c.unit_type() == EEUnitTypeID::kUnitTypeAirport as u64)
@@ -1175,7 +1178,7 @@ fn up_factor(call: usize, unit: usize) -> Option<ee_data::tables::EeDataUpgradeF
             return None;
         }
         // SAFETY: the class's improvements record, live with the class
-        unsafe { (*improvements).mFactors.get(attribute).copied() }
+        unsafe { (*improvements.as_ptr()).mFactors.get(attribute).copied() }
     })
 }
 /// `mUnitClass->mImprovements->mFactors[UPB(call)->mAttribute].mOffset`.
@@ -1190,22 +1193,6 @@ pub(crate) fn mf_node_class_exists(rec: usize) -> bool {
     let node = with_call(rec, |c| c.mNode as usize);
     let class = node_data!(node, -1, mUnitClass) as i64;
     with_class_at(class, false, |_| true)
-}
-
-/// `gWorld.mMap`'s RTS record's member `$f` (0 without a map).
-macro_rules! map_field {
-    ($f:ident) => {
-        with_world(0, |w| w.map().map_or(0, |m| world_field!(m.rts(), $f) as i32))
-    };
-}
-pub(crate) fn mm_map_width() -> i32 {
-    map_field!(mL195614)
-}
-pub(crate) fn mm_map_height() -> i32 {
-    map_field!(mL195610)
-}
-pub(crate) fn mm_map_size() -> i32 {
-    map_field!(mSize)
 }
 
 // ---- the call record's wall and gate placements (`R(rec)->mWall`, `R(rec)->mGate`: the Rust records), handed to
@@ -1252,10 +1239,6 @@ fn with_wall<R>(rec: usize, f: impl FnOnce(&mut WallF) -> R) -> R {
 /// The call record's form's gate placement over `f`.
 fn with_gate<R>(rec: usize, f: impl FnOnce(&mut GateF) -> R) -> R {
     with_rec!(call_form(rec), MainFormObjects, MfO, |r| f(&mut r.mBuildGate))
-}
-/// `(int32_t)gWorld.GetCurrentPlayer()->mPlayerID` (0 without a world or a current player).
-fn current_player_id() -> i32 {
-    with_world(0, |w| w.current_player().map_or(0, |p| p.id() as i32))
 }
 
 pub(crate) fn mf_wall_start_x(rec: usize) -> f32 {

@@ -3,7 +3,7 @@
 //!
 //! The state stays the C++'s (`EERandomMapData`, the generator PIMs' struct): the grids are reached through their row
 //! pointers (`std::vector<std::vector<T>>` rows, [`EeRmapGameState`]), the lists through flat copies made for the call.
-//! The map, the terrain mesh and the unit classes are the host's ([`GameHost`], over [`EeRmapGameHost`]'s callbacks).
+//! The map, the terrain mesh and the unit classes are the host's ([`GameHost`]).
 //! The two random streams (`mRandom`, `mRandomIntegers`) are drawn here from their seeds, which go back into the state.
 //!
 //! Simulation input: every float operation is the C++'s, in its order (RUST_PLAN 2.1); unsigned arithmetic wraps as
@@ -14,7 +14,6 @@ use crate::rmap::map::{Feature, Object, Rect};
 use crate::rmap::math::{floor, floor_unsigned, lrintf, um_cos, um_sin, Point};
 use ee_base::random::URandom;
 use ee_base::util::EeUtilFractal;
-use std::ffi::c_void;
 
 /// `kRMMinimumPlayerDistance`: the least distance between two players' starts.
 const MINIMUM_PLAYER_DISTANCE: f32 = 6.0;
@@ -45,52 +44,49 @@ const TILE_LAND: u32 = 0x400;
 /// A cell at or above this is a cliff.
 const TILE_CLIFF: u32 = 0x8000;
 
-/// One of the state's grids, `[x][y]`, through the C++ rows: `n` rows of `n` cells.
+/// One of the state's grids, `[x][y]`, `n` rows of `n` cells.
 pub struct Rows<'a, T> {
-    rows: &'a [*mut T],
+    cells: &'a [std::cell::Cell<T>],
+    n: usize,
 }
 
 impl<'a, T: Copy> Rows<'a, T> {
-    /// # Safety
-    /// `rows` holds `n` pointers to `n` cells each, valid and not otherwise accessed while the `Rows` lives.
-    pub unsafe fn new(rows: *const *mut T, n: u32) -> Self {
-        if rows.is_null() || n == 0 {
-            Rows { rows: &[] }
-        } else {
-            // SAFETY: the caller's guarantee
-            Rows { rows: unsafe { std::slice::from_raw_parts(rows, n as usize) } }
+    pub fn from_grid(grid: &'a mut crate::rmap::map::Grid<T>) -> Self {
+        let n = grid.size as usize;
+        if grid.data.len() < n * n {
+            return Rows { cells: &[], n: 0 };
         }
+        Self::from_flat(&mut grid.data, grid.size)
+    }
+
+    pub fn from_flat(slice: &'a mut [T], n: u32) -> Self {
+        let cells = std::cell::Cell::from_mut(slice).as_slice_of_cells();
+        Rows { cells, n: n as usize }
     }
 
     /// The rows (and cells per row): the C++'s `grid.size()`.
     pub fn len(&self) -> u32 {
-        self.rows.len() as u32
+        self.n as u32
     }
 
     pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
-    }
-
-    fn ptr(&self, x: u32, y: u32) -> *mut T {
-        let n = self.rows.len();
-        assert!((x as usize) < n && (y as usize) < n, "random map grid cell ({x}, {y}) past {n}");
-        // SAFETY: in bounds (checked); the rows are `n` cells long (`new`)
-        unsafe { self.rows[x as usize].add(y as usize) }
+        self.n == 0
     }
 
     pub fn get(&self, x: u32, y: u32) -> T {
-        // SAFETY: `ptr` checked the cell
-        unsafe { *self.ptr(x, y) }
+        let n = self.n;
+        assert!((x as usize) < n && (y as usize) < n, "random map grid cell ({x}, {y}) past {n}");
+        self.cells[x as usize * n + y as usize].get()
     }
 
     pub fn set(&self, x: u32, y: u32, value: T) {
-        // SAFETY: `ptr` checked the cell; the grid is ours for the call (`new`)
-        unsafe { *self.ptr(x, y) = value }
+        let n = self.n;
+        assert!((x as usize) < n && (y as usize) < n, "random map grid cell ({x}, {y}) past {n}");
+        self.cells[x as usize * n + y as usize].set(value);
     }
 }
 
 /// One of the generator's players as the game passes read it (`EERMPlayer`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EeRmapGamePlayer {
     pub position: Point,
@@ -100,7 +96,6 @@ pub struct EeRmapGamePlayer {
 }
 
 /// `EERMWall`: a start wall, relative to the player's tile.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EeRmapGameWall {
     pub start_x: i32,
@@ -111,7 +106,6 @@ pub struct EeRmapGameWall {
 }
 
 /// `EERMNamedEntry`'s numbers: the unit class a script unit name stands for, and its tile size.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EeRmapGameUnitName {
     pub unit_class: i32,
@@ -119,14 +113,12 @@ pub struct EeRmapGameUnitName {
 }
 
 /// `EERMTerrain`'s textures: one per elevation, -10 to 20 tile units.
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeRmapGameTerrain {
     pub textures: [i32; 31],
 }
 
 /// `EERMTerrainRegion`: fractal values `from..=to` (plus the cliff, Mars or band hundreds) paint terrain `terrain`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EeRmapGameRegion {
     pub from: i32,
@@ -135,7 +127,6 @@ pub struct EeRmapGameRegion {
 }
 
 /// `EERMForest`; its tree types are `forest_tree_types[tree_types_start..][..tree_types_len]`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EeRmapGameForest {
     pub tree_types_start: u32,
@@ -143,17 +134,8 @@ pub struct EeRmapGameForest {
     pub terrain_texture: i32,
 }
 
-/// What the game passes read and write of `EERandomMapData`. The grids are the C++ rows (`*_rows[x]` points at row
-/// `x`, `grid_n` rows of `grid_n` cells); the lists are copies (a pointer may be null when its length is 0). The two
-/// seeds come back advanced.
-#[repr(C)]
+/// Scalar configuration that the game passes read of `EERandomMapData`.
 pub struct EeRmapGameState {
-    pub grid_n: u32,
-    pub heights: *const *mut f32,
-    /// `mTiles`: 32-bit cells (the generator writes `uint32_t`s).
-    pub tiles: *const *mut u32,
-    pub claimed_tiles: *const *mut u8,
-    pub valid_tiles: *const *mut u8,
     /// `mGridSize` (the grids hold one more row and column).
     pub grid_size: u32,
     pub maximum_y: u32,
@@ -178,32 +160,25 @@ pub struct EeRmapGameState {
     pub random_seed: u32,
     pub random_integers_seed: u32,
     pub resource_terrain_texture: [i32; 7],
-    pub players: *const EeRmapGamePlayer,
-    pub players_len: u32,
-    pub features: *const Feature,
-    pub features_len: u32,
-    pub walls: *const EeRmapGameWall,
-    pub walls_len: u32,
-    pub unit_names: *const EeRmapGameUnitName,
-    pub unit_names_len: u32,
-    pub terrains: *const EeRmapGameTerrain,
-    pub terrains_len: u32,
-    pub terrain_regions: *const EeRmapGameRegion,
-    pub terrain_regions_len: u32,
-    pub objects: *const Object,
-    pub objects_len: u32,
-    pub forests: *const EeRmapGameForest,
-    pub forests_len: u32,
-    pub forest_tree_types: *const u32,
-    pub forest_tree_types_len: u32,
-    pub available_animals: *const u32,
-    pub available_animals_len: u32,
     /// Port: the "Age of AI" map type: no ambient units and no inherited script walls from the generator it borrows.
     pub aoi: u8,
 }
 
+/// Borrowed slices for one game pass.
+pub struct EeRmapGameLists<'a> {
+    pub players: &'a [EeRmapGamePlayer],
+    pub features: &'a [Feature],
+    pub walls: &'a [EeRmapGameWall],
+    pub unit_names: &'a [EeRmapGameUnitName],
+    pub terrains: &'a [EeRmapGameTerrain],
+    pub terrain_regions: &'a [EeRmapGameRegion],
+    pub objects: &'a [Object],
+    pub forests: &'a [EeRmapGameForest],
+    pub forest_tree_types: &'a [u32],
+    pub available_animals: &'a [u32],
+}
+
 /// A map tile as the passes read it (`EETile`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeRmapGameTile {
     pub terrain_type: i32,
@@ -211,7 +186,6 @@ pub struct EeRmapGameTile {
 }
 
 /// A terrain table entry's ambient units (`EETerrainTable`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EeRmapGameTerrainInfo {
     pub unit_count: u32,
@@ -220,7 +194,6 @@ pub struct EeRmapGameTerrainInfo {
 }
 
 /// A unit class as the passes read it (`EEUnitClass`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EeRmapGameClass {
     pub tile_size: i32,
@@ -269,141 +242,6 @@ pub trait GameHost {
     fn push_water_point(&mut self, point: Point);
 }
 
-/// The sink `EeRmapGameHost::wall_tiles` fills.
-pub struct EeRmapGameTiles(Vec<(i32, i32)>);
-
-/// The host's callbacks (C++: `EERandomMap.cpp`'s host over the `EEMap`, the tables and the game's players).
-#[repr(C)]
-pub struct EeRmapGameHost {
-    pub context: *mut c_void,
-    pub tile: unsafe extern "C" fn(context: *mut c_void, x: u32, y: u32, out: *mut EeRmapGameTile) -> u8,
-    pub is_edge_tile: unsafe extern "C" fn(context: *mut c_void, x: i32, y: i32) -> u8,
-    pub paint_terrain: unsafe extern "C" fn(context: *mut c_void, x: i32, y: i32, texture: i32),
-    pub terrain: unsafe extern "C" fn(context: *mut c_void, texture: i32, out: *mut EeRmapGameTerrainInfo) -> u8,
-    pub terrain_unit_class: unsafe extern "C" fn(context: *mut c_void, texture: i32, index: u32) -> i32,
-    pub mesh_z: unsafe extern "C" fn(context: *mut c_void, x: u32, y: u32) -> f32,
-    pub mesh_set_z: unsafe extern "C" fn(context: *mut c_void, x: u32, y: u32, z: f32),
-    pub mesh_valid_point: unsafe extern "C" fn(context: *mut c_void, x: u32, y: u32) -> u8,
-    pub mesh_valid_tile: unsafe extern "C" fn(context: *mut c_void, x: u32, y: u32) -> u8,
-    pub mesh_set_water_color_set: unsafe extern "C" fn(context: *mut c_void, x: u32, y: u32),
-    pub mesh_vertex_normal: unsafe extern "C" fn(context: *mut c_void, x: u32, y: u32),
-    pub mesh_set_is_water: unsafe extern "C" fn(context: *mut c_void, x: u32, y: u32, is_water: u8),
-    pub mesh_shorelines: unsafe extern "C" fn(context: *mut c_void, x: u32, y: u32),
-    pub set_tile_height: unsafe extern "C" fn(context: *mut c_void, x: u32, y: u32, height: f32),
-    pub unit_class_count: unsafe extern "C" fn(context: *mut c_void) -> u32,
-    pub unit_class: unsafe extern "C" fn(context: *mut c_void, unit_class: u32, out: *mut EeRmapGameClass) -> u8,
-    pub class_allows_terrain: unsafe extern "C" fn(context: *mut c_void, unit_class: u32, terrain_type: i32) -> u8,
-    pub max_starting_citizens: unsafe extern "C" fn(context: *mut c_void, player: u32) -> i32,
-    pub create_unit_at_point:
-        unsafe extern "C" fn(context: *mut c_void, owner: u32, unit_class: u32, x: f32, y: f32, heading: f32) -> i32,
-    pub create_unit_at_tile:
-        unsafe extern "C" fn(context: *mut c_void, owner: u32, unit_class: u32, x: i32, y: i32, heading: f32),
-    pub place_wall: unsafe extern "C" fn(context: *mut c_void, unit_class: u32, start: Point, end: Point, player: u32),
-    pub wall_tiles: unsafe extern "C" fn(context: *mut c_void, start: Point, end: Point, sink: *mut EeRmapGameTiles),
-    pub push_water_point: unsafe extern "C" fn(context: *mut c_void, x: f32, y: f32),
-}
-
-impl GameHost for EeRmapGameHost {
-    fn tile(&mut self, x: u32, y: u32) -> Option<EeRmapGameTile> {
-        let mut out = EeRmapGameTile::default();
-        // SAFETY: the C++ host's callbacks take its context and an out record
-        (unsafe { (self.tile)(self.context, x, y, &mut out) } != 0).then_some(out)
-    }
-    fn is_edge_tile(&mut self, x: i32, y: i32) -> bool {
-        // SAFETY: as `tile`
-        unsafe { (self.is_edge_tile)(self.context, x, y) != 0 }
-    }
-    fn paint_terrain(&mut self, x: i32, y: i32, texture: i32) {
-        // SAFETY: as `tile`
-        unsafe { (self.paint_terrain)(self.context, x, y, texture) }
-    }
-    fn terrain(&mut self, texture: i32) -> Option<EeRmapGameTerrainInfo> {
-        let mut out = EeRmapGameTerrainInfo::default();
-        // SAFETY: as `tile`
-        (unsafe { (self.terrain)(self.context, texture, &mut out) } != 0).then_some(out)
-    }
-    fn terrain_unit_class(&mut self, texture: i32, index: u32) -> i32 {
-        // SAFETY: as `tile`
-        unsafe { (self.terrain_unit_class)(self.context, texture, index) }
-    }
-    fn mesh_z(&mut self, x: u32, y: u32) -> f32 {
-        // SAFETY: as `tile`
-        unsafe { (self.mesh_z)(self.context, x, y) }
-    }
-    fn mesh_set_z(&mut self, x: u32, y: u32, z: f32) {
-        // SAFETY: as `tile`
-        unsafe { (self.mesh_set_z)(self.context, x, y, z) }
-    }
-    fn mesh_valid_point(&mut self, x: u32, y: u32) -> bool {
-        // SAFETY: as `tile`
-        unsafe { (self.mesh_valid_point)(self.context, x, y) != 0 }
-    }
-    fn mesh_valid_tile(&mut self, x: u32, y: u32) -> bool {
-        // SAFETY: as `tile`
-        unsafe { (self.mesh_valid_tile)(self.context, x, y) != 0 }
-    }
-    fn mesh_set_water_color_set(&mut self, x: u32, y: u32) {
-        // SAFETY: as `tile`
-        unsafe { (self.mesh_set_water_color_set)(self.context, x, y) }
-    }
-    fn mesh_vertex_normal(&mut self, x: u32, y: u32) {
-        // SAFETY: as `tile`
-        unsafe { (self.mesh_vertex_normal)(self.context, x, y) }
-    }
-    fn mesh_set_is_water(&mut self, x: u32, y: u32, is_water: bool) {
-        // SAFETY: as `tile`
-        unsafe { (self.mesh_set_is_water)(self.context, x, y, is_water as u8) }
-    }
-    fn mesh_shorelines(&mut self, x: u32, y: u32) {
-        // SAFETY: as `tile`
-        unsafe { (self.mesh_shorelines)(self.context, x, y) }
-    }
-    fn set_tile_height(&mut self, x: u32, y: u32, height: f32) {
-        // SAFETY: as `tile`
-        unsafe { (self.set_tile_height)(self.context, x, y, height) }
-    }
-    fn unit_class_count(&mut self) -> u32 {
-        // SAFETY: as `tile`
-        unsafe { (self.unit_class_count)(self.context) }
-    }
-    fn unit_class(&mut self, class: u32) -> Option<EeRmapGameClass> {
-        let mut out = EeRmapGameClass::default();
-        // SAFETY: as `tile`
-        (unsafe { (self.unit_class)(self.context, class, &mut out) } != 0).then_some(out)
-    }
-    fn class_allows_terrain(&mut self, class: u32, terrain_type: i32) -> bool {
-        // SAFETY: as `tile`
-        unsafe { (self.class_allows_terrain)(self.context, class, terrain_type) != 0 }
-    }
-    fn max_starting_citizens(&mut self, player: u32) -> i32 {
-        // SAFETY: as `tile`
-        unsafe { (self.max_starting_citizens)(self.context, player) }
-    }
-    fn create_unit_at_point(&mut self, owner: u32, class: u32, x: f32, y: f32, heading: f32) -> i32 {
-        // SAFETY: as `tile`
-        unsafe { (self.create_unit_at_point)(self.context, owner, class, x, y, heading) }
-    }
-    fn create_unit_at_tile(&mut self, owner: u32, class: u32, x: i32, y: i32, heading: f32) {
-        // SAFETY: as `tile`
-        unsafe { (self.create_unit_at_tile)(self.context, owner, class, x, y, heading) }
-    }
-    fn place_wall(&mut self, class: u32, start: Point, end: Point, player: u32) {
-        // SAFETY: as `tile`
-        unsafe { (self.place_wall)(self.context, class, start, end, player) }
-    }
-    fn wall_tiles(&mut self, start: Point, end: Point, out: &mut Vec<(i32, i32)>) {
-        let mut sink = EeRmapGameTiles(std::mem::take(out));
-        sink.0.clear();
-        // SAFETY: as `tile`; the callback fills the sink through ee_rmap_game_tiles_push only
-        unsafe { (self.wall_tiles)(self.context, start, end, &mut sink) };
-        *out = sink.0;
-    }
-    fn push_water_point(&mut self, point: Point) {
-        // SAFETY: as `tile`
-        unsafe { (self.push_water_point)(self.context, point.x, point.y) }
-    }
-}
-
 /// The state for one pass: the grids, the lists and the two random streams.
 pub struct Game<'a> {
     pub heights: Rows<'a, f32>,
@@ -429,42 +267,34 @@ pub struct Game<'a> {
     pub random_integers: URandom,
 }
 
-unsafe fn slice<'a, T>(data: *const T, len: u32) -> &'a [T] {
-    if len == 0 || data.is_null() {
-        &[]
-    } else {
-        // SAFETY: the caller passes `len` valid elements
-        unsafe { std::slice::from_raw_parts(data, len as usize) }
-    }
-}
-
 impl<'a> Game<'a> {
-    /// # Safety
-    /// The state's pointers are valid for their lengths (the grids `grid_n` rows of `grid_n` cells) while the `Game`
-    /// lives, and the four grids are distinct.
-    pub unsafe fn new(s: &'a EeRmapGameState) -> Self {
-        // SAFETY: the caller's guarantee
-        unsafe {
-            Game {
-                heights: Rows::new(s.heights, s.grid_n),
-                tiles: Rows::new(s.tiles, s.grid_n),
-                claimed_tiles: Rows::new(s.claimed_tiles, s.grid_n),
-                valid_tiles: Rows::new(s.valid_tiles, s.grid_n),
-                s,
-                players: slice(s.players, s.players_len),
-                features: slice(s.features, s.features_len),
-                walls: slice(s.walls, s.walls_len),
-                unit_names: slice(s.unit_names, s.unit_names_len),
-                terrains: slice(s.terrains, s.terrains_len),
-                terrain_regions: slice(s.terrain_regions, s.terrain_regions_len),
-                objects: slice(s.objects, s.objects_len),
-                forests: slice(s.forests, s.forests_len),
-                forest_tree_types: slice(s.forest_tree_types, s.forest_tree_types_len),
-                available_animals: slice(s.available_animals, s.available_animals_len),
-                aoi: s.aoi != 0,
-                random: URandom { seed: s.random_seed },
-                random_integers: URandom { seed: s.random_integers_seed },
-            }
+    pub fn new(
+        s: &'a EeRmapGameState,
+        heights: Rows<'a, f32>,
+        tiles: Rows<'a, u32>,
+        claimed_tiles: Rows<'a, u8>,
+        valid_tiles: Rows<'a, u8>,
+        lists: EeRmapGameLists<'a>,
+    ) -> Self {
+        Game {
+            heights,
+            tiles,
+            claimed_tiles,
+            valid_tiles,
+            s,
+            players: lists.players,
+            features: lists.features,
+            walls: lists.walls,
+            unit_names: lists.unit_names,
+            terrains: lists.terrains,
+            terrain_regions: lists.terrain_regions,
+            objects: lists.objects,
+            forests: lists.forests,
+            forest_tree_types: lists.forest_tree_types,
+            available_animals: lists.available_animals,
+            aoi: s.aoi != 0,
+            random: URandom { seed: s.random_seed },
+            random_integers: URandom { seed: s.random_integers_seed },
         }
     }
 
@@ -1308,7 +1138,6 @@ pub fn grid_size(height: u32, width: u32, current: u32) -> u32 {
 }
 
 /// The rings `CreateGrids` sets up, and the half map size.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeRmapGameRings {
     pub half_map_size: f32,
@@ -1318,7 +1147,6 @@ pub struct EeRmapGameRings {
 }
 
 /// The radii factors of `CreateGrids`' rings (`mPlayerInnerRadius` ...).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EeRmapGameRadii {
     pub player_inner: f32,

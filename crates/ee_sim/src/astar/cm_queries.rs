@@ -12,19 +12,26 @@ use crate::astar::cm_query;
 use crate::astar::continent_grid::EePoint;
 use crate::astar::hull::EeHullPoint;
 use crate::astar::manager;
-use crate::world::unit::with_units;
+use crate::astar::objects;
 use crate::world::WorldRead;
 
 fn token() -> WorldRead {
     // SAFETY: the simulation thread's reads of the live world
-    unsafe { WorldRead::begin() }
+    crate::astar::world_view::token()
 }
 
-/// A unit's id (-1 for none) and tile (`mTileX`, `mTileY`).
+/// A unit's id (-1 for none) and tile (`mTileX`, `mTileY`) read from `w` by typed [`crate::ids::UnitId`].
+fn unit_facts_id_in(w: &crate::World, id: crate::ids::UnitId) -> (i64, i32, i32) {
+    w.units().get(id).map_or((-1, 0, 0), |u| (i64::from(u.rts.mUnitID), u.rts.mTileX, u.rts.mTileY))
+}
+
+/// A unit's id (-1 for none) and tile (`mTileX`, `mTileY`) read from `w`.
+fn unit_facts_in(w: &crate::World, unit: u64) -> (i64, i32, i32) {
+    crate::astar::world_view::unit_id_in(w, unit).map_or((-1, 0, 0), |id| unit_facts_id_in(w, id))
+}
+
 fn unit_facts(unit: u64) -> (i64, i32, i32) {
-    with_units(|units| {
-        units.get_by_handle(unit).map_or((-1, 0, 0), |u| (i64::from(u.rts.mUnitID), u.rts.mTileX, u.rts.mTileY))
-    })
+    crate::astar::world_view::read_world(|w| unit_facts_in(w, unit))
 }
 
 /// A unit's tile (`mTileX`, `mTileY`), for the manager's lookups by a unit.
@@ -71,8 +78,8 @@ pub fn has_shore_tile(r: &EeAStarCmRecord, tiles: &[EeHullPoint]) -> bool {
 /// `InSameContinent(first, second)`: the two units' tiles have one continent id.
 pub fn in_same_continent(r: &EeAStarCmRecord, first: u64, second: u64) -> bool {
     let q = Query::new(cap::Q_IN_SAME_CONTINENT);
-    let (a, ax, ay) = unit_facts(first);
-    let (b, bx, by) = unit_facts(second);
+    let ((a, ax, ay), (b, bx, by)) =
+        crate::astar::world_view::read_world(|w| (unit_facts_in(w, first), unit_facts_in(w, second)));
     q.i(a);
     q.i(b);
     let result = r.continent_id_at(ax, ay) == r.continent_id_at(bx, by);
@@ -127,8 +134,7 @@ pub fn sub_sector_at(r: &EeAStarCmRecord, unit: u64) -> u64 {
     } else {
         r.tables().tables[EeAStarCmTable::PathSubSectors as usize].get(sid as usize).copied().unwrap_or(0)
     };
-    // SAFETY: live sub-sector handle in table
-    q.i(if h == 0 { -1 } else { unsafe { cm_io::sub(h).id as i64 } });
+    q.i(if h == 0 { -1 } else { objects::with_sub(h, |s, _| s.id as i64).unwrap_or(-1) });
     h
 }
 
@@ -189,12 +195,9 @@ pub fn remove_forest_tile(r: &mut EeAStarCmRecord, unit: u64) {
     let mut empty = true;
     if let Some(tl) = tile {
         // SAFETY: live tile handle
-        if unsafe { crate::astar::world_view::ee_astar_tile_resource_kind(tl.handle()) } != 0 {
+        if crate::astar::world_view::tile_resource_kind(Some(tl)) != 0 {
             for u in tl.units().flatten() {
-                let wood = u.class().is_some_and(|c| {
-                    let v: i32 = crate::world_field!(c.fields(), mResourceType);
-                    v as i64 == RESOURCE_WOOD
-                });
+                let wood = u.class().is_some_and(|c| c.unit_class().fields.mResourceType as i64 == RESOURCE_WOOD);
                 if wood && u.resource_amount() > 0 {
                     empty = false;
                     break;
@@ -221,9 +224,9 @@ pub fn cntq_state(r: &EeAStarCmRecord) {
 
 /// `RemoveSectorTiles(sector)`: its pending tiles dropped.
 pub fn remove_sector_tiles_of(r: &mut EeAStarCmRecord, sector: u64) {
-    // SAFETY: live sector handle
-    let id = unsafe { cm_io::sector(sector).id };
-    r.tables_mut().remove_sector_tiles(id);
+    if let Some(id) = objects::with_sector(sector, |s| s.id) {
+        r.tables_mut().remove_sector_tiles(id);
+    }
 }
 
 impl EeAStarCmRecord {
@@ -253,8 +256,7 @@ impl EeAStarCmRecord {
         q.i(id as i64);
         let p = match self.table_at(EeAStarCmTable::Continents, id as usize) {
             0 => EeHullPoint::default(),
-            // SAFETY: a listed continent is a live object
-            c => unsafe { cm_io::area(c).hull_center },
+            c => objects::with_area(c, |a, _| a.hull_center).unwrap_or_default(),
         };
         q.tile(p.x as i64, p.y as i64);
         p
@@ -272,8 +274,7 @@ impl EeAStarCmRecord {
             return None;
         }
         let mut points = Vec::new();
-        // SAFETY: a listed continent is a live object
-        unsafe { cm_io::area_tiles(c) }.set.points(crate::astar::sparse::PointList::All(1), &mut points);
+        objects::with_area(c, |_, tiles| tiles.set.points(crate::astar::sparse::PointList::All(1), &mut points));
         q.points(&points.iter().map(|p| (p.x as i32, p.y as i32)).collect::<Vec<_>>());
         Some(points)
     }
@@ -317,20 +318,19 @@ impl EeAStarCmRecord {
     }
 
     /// `AddArea(area)`: the serial table gets the area under its serial.
-    ///
-    /// # Safety
-    /// `area` a live area.
-    pub unsafe fn add_object_area(&mut self, area: u64) {
-        let serial = cm_io::area(area).serial;
-        self.tables_mut().add_area(serial, area);
+    pub fn add_area_handle(&mut self, area: u64) {
+        if let Some(serial) = objects::with_area(area, |a, _| a.serial) {
+            self.tables_mut().add_area(serial, area);
+        }
+    }
+
+    /// `AddArea(area)`: the serial table gets the area under its serial.
+    pub fn add_object_area(&mut self, area: u64) {
+        self.add_area_handle(area);
     }
 
     /// `RemoveArea(area)`: its serial leaves the table; whether it was there.
-    ///
-    /// # Safety
-    /// `area` a live area.
-    pub unsafe fn remove_object_area(&mut self, area: u64) -> bool {
-        let serial = cm_io::area(area).serial;
-        self.tables_mut().remove_area(serial)
+    pub fn remove_object_area(&mut self, area: u64) -> bool {
+        objects::with_area(area, |a, _| a.serial).is_some_and(|serial| self.tables_mut().remove_area(serial))
     }
 }

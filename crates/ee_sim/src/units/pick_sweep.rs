@@ -88,57 +88,24 @@ pub mod game {
         index
     }
 
-    fn slice<'a>(p: *const u32, n: usize) -> &'a [u32] {
-        if n == 0 || p.is_null() {
-            &[]
-        } else {
-            // SAFETY: the callers' contracts: `p` points to `n` words
-            unsafe { std::slice::from_raw_parts(p, n) }
-        }
-    }
-
     /// TEST ONLY: the USPK record of a pick (`EESelectPickCapture`; `player` an `EEPlayer*`).
-    ///
-    /// # Safety
-    /// `ids` points to `count` ids and `picked` to `picked_count`.
-    pub unsafe fn ee_units_select_pick_capture(
-        case: u32,
-        player: u64,
-        ids: *const u32,
-        count: usize,
-        picked: *const u32,
-        picked_count: usize,
-    ) {
+    pub fn ee_units_select_pick_capture(case: u32, player: u64, ids: &[u32], picked: &[u32]) {
         if !ee_app_capture_active() {
             return;
         }
-        // SAFETY: the simulation thread's call
-        let t = unsafe { WorldRead::begin() };
-        commit(PICK_TAG, &pick_record(case, player_index(&t, player), slice(ids, count), slice(picked, picked_count)));
+        crate::units::rec::with_read(|t| {
+            commit(PICK_TAG, &pick_record(case, player_index(t, player), ids, picked));
+        });
     }
 
     /// TEST ONLY: the USFL record of a fill (`EEFillCapture`; the units as their ids).
-    ///
-    /// # Safety
-    /// `ids` points to `count` ids and `taken` to `taken_count`.
-    pub unsafe fn ee_units_fill_capture(
-        case: u32,
-        player: u64,
-        ids: *const u32,
-        count: usize,
-        slot: i64,
-        taken: *const u32,
-        taken_count: usize,
-    ) {
+    pub fn ee_units_fill_capture(case: u32, player: u64, ids: &[u32], slot: i64, taken: &[u32]) {
         if !ee_app_capture_active() {
             return;
         }
-        // SAFETY: as above
-        let t = unsafe { WorldRead::begin() };
-        commit(
-            FILL_TAG,
-            &fill_record(case, player_index(&t, player), slot, slice(ids, count), slice(taken, taken_count)),
-        );
+        crate::units::rec::with_read(|t| {
+            commit(FILL_TAG, &fill_record(case, player_index(t, player), slot, ids, taken));
+        });
     }
 
     /// The ids of the units of the player at `index` (its list's order; complex units only when `complex`).
@@ -152,19 +119,19 @@ pub mod game {
         if !ee_app_capture_active() {
             return;
         }
-        // SAFETY: EE-SIM's sweep between ticks
-        let t = unsafe { WorldRead::begin() };
-        let Some(w) = WorldView::global(&t) else { return };
-        let n = w.num_players() as usize;
-        for p in 0..n {
-            let Some(own) = list_ids(&w, p, false) else { continue };
-            let player = w.player(p).map_or(0, |v| v.handle());
-            let next = list_ids(&w, (p + 1) % n, false).unwrap_or_default();
-            for (case, ids) in pick_cases(&own, &next) {
-                let picked = select_pick(player, &ids);
-                commit(PICK_TAG, &pick_record(case, player_index(&t, player), &ids, &picked));
+        crate::units::rec::with_read(|t| {
+            let Some(w) = WorldView::global(t) else { return };
+            let n = w.num_players() as usize;
+            for p in 0..n {
+                let Some(own) = list_ids(&w, p, false) else { continue };
+                let player = w.player(p).map_or(0, |v| v.handle());
+                let next = list_ids(&w, (p + 1) % n, false).unwrap_or_default();
+                for (case, ids) in pick_cases(&own, &next) {
+                    let picked = select_pick(player, &ids);
+                    commit(PICK_TAG, &pick_record(case, player_index(t, player), &ids, &picked));
+                }
             }
-        }
+        });
     }
 
     /// TEST ONLY: the fill sweep (`EEFillSweep`).
@@ -172,17 +139,17 @@ pub mod game {
         if !ee_app_capture_active() {
             return;
         }
-        // SAFETY: as above
-        let t = unsafe { WorldRead::begin() };
-        let Some(w) = WorldView::global(&t) else { return };
-        for p in 0..w.num_players() as usize {
-            let Some(own) = list_ids(&w, p, true) else { continue };
-            let player = w.player(p).map_or(0, |v| v.handle());
-            for (case, slot, ids) in fill_cases(&own) {
-                let taken = fill_members(&ids, slot);
-                commit(FILL_TAG, &fill_record(case, player_index(&t, player), slot, &ids, &taken));
+        crate::units::rec::with_read(|t| {
+            let Some(w) = WorldView::global(t) else { return };
+            for p in 0..w.num_players() as usize {
+                let Some(own) = list_ids(&w, p, true) else { continue };
+                let player = w.player(p).map_or(0, |v| v.handle());
+                for (case, slot, ids) in fill_cases(&own) {
+                    let taken = fill_members(&ids, slot);
+                    commit(FILL_TAG, &fill_record(case, player_index(t, player), slot, &ids, &taken));
+                }
             }
-        }
+        });
     }
 }
 

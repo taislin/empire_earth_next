@@ -51,16 +51,13 @@ pub const EE_SCREENS_CIVM_LOAD_PREMADE: u32 = 1;
 /// `kErrorFailed` (1) when the file does not read.
 pub(crate) fn load<C: Cpp + ?Sized>(c: &mut C, file: usize, which: u32) -> i32 {
     let Some(bytes) = read_all(c, file) else { return 1 };
-    // SAFETY: the bytes live for the call
-    unsafe {
-        (match which {
-            EE_SCREENS_CIVM_LOAD_TABLES => {
-                let cost = c.civm_powers_cost() as i32;
-                ee_sim::tech::civ::ee_tech_civ_load(bytes.as_ptr(), bytes.len(), cost)
-            }
-            EE_SCREENS_CIVM_LOAD_PREMADE => ee_sim::tech::civ::ee_tech_civ_load_premade(bytes.as_ptr(), bytes.len()),
-            _ => ee_sim::tech::civ::ee_tech_civ_load_powers(bytes.as_ptr(), bytes.len()),
-        }) as i32
+    match which {
+        EE_SCREENS_CIVM_LOAD_TABLES => {
+            let cost = c.civm_powers_cost() as i32;
+            ee_sim::tech::civ::ee_tech_civ_load(&bytes, cost)
+        }
+        EE_SCREENS_CIVM_LOAD_PREMADE => ee_sim::tech::civ::ee_tech_civ_load_premade(&bytes),
+        _ => ee_sim::tech::civ::ee_tech_civ_load_powers(&bytes),
     }
 }
 
@@ -81,7 +78,9 @@ pub(crate) fn has_power<C: Cpp + ?Sized>(c: &mut C, player: usize, id: i32) -> b
     let data = c.civm_purchased_data(player) as *const u32;
     let count = c.civm_purchased_count(player);
     // SAFETY: the player's purchased upgrades, unchanged across the call
-    unsafe { ee_sim::tech::civ::ee_tech_civ_has_power(data, count, id as i32) }
+    let purchased =
+        if data.is_null() || count == 0 { &[] } else { unsafe { core::slice::from_raw_parts(data, count) } };
+    ee_sim::tech::civ::ee_tech_civ_has_power(purchased, id)
 }
 
 /// `SplitAttribute(upgrade)` -> (category, level index).

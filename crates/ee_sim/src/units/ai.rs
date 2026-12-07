@@ -383,7 +383,8 @@ pub mod game {
                     EE_UNITS_AI_H_GOAL_ACTION => return self.1 as i64,
                     // `theUnit->mGoalState->IsActive(&action)` (goal_calls.rs)
                     EE_UNITS_AI_H_GOAL_ACTIVE => {
-                        let goal = (*crate::units::rec::complex(unit)).mGoalState as usize as *const _;
+                        let goal = (*crate::units::rec::complex(unit)).mGoalState.map_or(0, crate::ids::GoalId::to_raw)
+                            as usize as *const _;
                         return i64::from(crate::units::goal_calls::ee_units_goal_is_active(goal, &mut self.1));
                     }
                     // `(long)theUnit->mUnitClass->EvaluateCondition(theUnit, (unsigned long)trigger)`
@@ -399,7 +400,7 @@ pub mod game {
                 if let Some(v) = crate::units::cu_view::ai_view(op, unit, a, b) {
                     return v;
                 }
-                ee_units_cls_cond_host(op, unit, a, b, 0, std::ptr::null_mut())
+                ee_units_cls_cond_host(op, unit, a, b, 0, None)
             }
         }
     }
@@ -408,7 +409,7 @@ pub mod game {
     ///
     /// # Safety
     /// `unit` is a live `EEComplexUnit`, on the simulation thread.
-    pub unsafe fn ee_units_cu_ai_step(unit: *mut c_void) {
+    pub fn ee_units_cu_ai_step(unit: *mut c_void) {
         ai_step_noted(&mut Game(unit, 0), unit as usize as u64);
     }
 }

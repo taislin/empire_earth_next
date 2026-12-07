@@ -11,7 +11,6 @@ use crate::units::cls_host::{ClsGame, EeUnitsClsIo, EE_UNITS_CLS_COMMAND_TYPE};
 use crate::units::cls_host::{EE_UNITS_CLS_HOME_BASE, EE_UNITS_CLS_IS_SPACE_MAP, EE_UNITS_CLS_NEXT_WAYPOINT};
 use crate::units::uu_host::Game;
 use crate::world::stats_fields::EeUnitsUnitClassUpgradeFields;
-use crate::world::{UnitView, WorldRead};
 
 /// tag list `d`'s point `c` at plane `b`'s frame in the transformation `io.list` into `io.p`
 pub const EE_UNITS_CLS_CR_TAG: i32 = 73;
@@ -62,17 +61,16 @@ impl ClsGame {
     }
 }
 
+fn read_unit<R>(unit: u64, f: impl FnOnce(&crate::world::unit::Unit) -> R) -> Option<R> {
+    crate::units::rec::with_unit(unit, f)
+}
+
 /// Unit `unit`'s `mPhysicalModel.GetLocation()`; `scaled`: `EETagPointList::Scale`d by its stats' scale (the
 /// rotation rows, not the translation).
 fn carrier_location(unit: u64, scaled: bool) -> GeTransformation {
-    let mut m =
-        crate::world::unit::with_units(|units| units.get_by_handle(unit).expect("a live unit").physical_model.location);
+    let mut m = read_unit(unit, |u| u.physical_model.location).expect("a live unit");
     if scaled {
-        // SAFETY: the bodies' caller holds the world; a live unit
-        let t = unsafe { WorldRead::begin() };
-        // SAFETY: as above
-        let u = unsafe { UnitView::of(&t, unit) }.expect("a live unit");
-        let s = u.stats().expect("a unit's stats").scale();
+        let s = crate::units::host_fwd::unit_stats_fields(unit).mScale;
         for row in m.m.iter_mut().take(3) {
             for v in row.iter_mut().take(3) {
                 *v *= s;
@@ -87,15 +85,8 @@ fn point(p: [f32; 3]) -> Ge3DPoint {
 }
 
 impl CarrierHost for ClsGame {
-    fn stats(&mut self, unit: u64) -> *const EeUnitsUnitClassUpgradeFields {
-        let ptr = crate::world::unit::with_units(|units| {
-            units.get_by_handle(unit).map_or(std::ptr::null_mut(), |u| u.unit.mStats)
-        });
-        if ptr.is_null() {
-            std::ptr::null()
-        } else {
-            ptr.cast::<u8>().wrapping_add(std::mem::offset_of!(crate::world::UnitClassUpgrade, fields)).cast()
-        }
+    fn stats(&mut self, unit: u64) -> EeUnitsUnitClassUpgradeFields {
+        crate::units::host_fwd::unit_stats_fields(unit)
     }
     fn home_base(&mut self, unit: u64) -> u64 {
         self.cr0(EE_UNITS_CLS_HOME_BASE, unit, 0).0 as u64
@@ -124,18 +115,16 @@ impl CarrierHost for ClsGame {
         scratch.m[1][3] = p.y;
         scratch.m[2][3] = p.z;
         // SAFETY: the member's entry point on the live unit, with the transformation and its x and y
-        unsafe {
-            crate::units::u12a_small::game::ee_units_cu_tiny(
-                crate::units::u12a_small::EE_UNITS_CU_T_DO_SET_TRANSFORMATION,
-                unit as usize as *mut std::os::raw::c_void,
-                (&scratch as *const GeTransformation).cast(),
-                1,
-                0,
-                scratch.m[0][3],
-                scratch.m[1][3],
-                0.0,
-            )
-        };
+        crate::units::u12a_small::game::ee_units_cu_tiny(
+            crate::units::u12a_small::EE_UNITS_CU_T_DO_SET_TRANSFORMATION,
+            unit as usize as *mut std::os::raw::c_void,
+            (&scratch as *const GeTransformation).cast(),
+            1,
+            0,
+            scratch.m[0][3],
+            scratch.m[1][3],
+            0.0,
+        );
     }
     fn set_scale(&mut self, unit: u64, s: f32) {
         self.cr(EE_UNITS_CLS_CR_SET_SCALE, unit, 0, 0, 0, Ge3DPoint::default(), s);

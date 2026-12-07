@@ -45,7 +45,6 @@ pub fn sort_unique(points: &mut Vec<EePoint>) {
 }
 
 /// A continent's neighbour (`mNeighbors.push_back`): continent `id` gets `neighbor`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeContinentNeighbor {
     pub id: u16,
@@ -53,7 +52,6 @@ pub struct EeContinentNeighbor {
 }
 
 /// A continent's shore tile.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeContinentShore {
     pub id: u16,

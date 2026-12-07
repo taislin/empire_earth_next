@@ -356,43 +356,31 @@ pub unsafe fn ee_ge_va_destroy(a: *mut EeGeVertexArray) {
 }
 
 /// The vertex memory (GX and the draws read it in place).
-///
-/// # Safety
-/// `a` is live.
-pub unsafe fn ee_ge_va_vertices(a: *mut EeGeVertexArray) -> *mut c_void {
-    // SAFETY: the caller's contract
-    match unsafe { &mut *a } {
+pub fn ee_ge_va_vertices(a: &mut EeGeVertexArray) -> *mut c_void {
+    match a {
         EeGeVertexArray::Standard(v) => v.as_mut_ptr() as *mut c_void,
         EeGeVertexArray::Color(v) => v.as_mut_ptr() as *mut c_void,
     }
 }
 
 /// `GetType()`.
-///
-/// # Safety
-/// `a` is live.
-pub unsafe fn ee_ge_va_type(a: *const EeGeVertexArray) -> u32 {
-    if let Some(kind) = capture::on().then(|| capture::with_va(a as usize, |s| s.kind)).flatten() {
-        return kind as u32;
+pub fn ee_ge_va_type(a: &EeGeVertexArray) -> u32 {
+    if let Some(kind) = capture::on().then(|| capture::with_va(addr(a), |s| s.kind)).flatten() {
+        return kind;
     }
-    // SAFETY: the caller's contract
-    match unsafe { &*a } {
+    match a {
         EeGeVertexArray::Standard(_) => 0,
         EeGeVertexArray::Color(_) => 1,
     }
 }
 
 /// `GetSize()`, or with `size_of` `SizeOf()`.
-///
-/// # Safety
-/// `a` is live.
-pub unsafe fn ee_ge_va_size(a: *const EeGeVertexArray, size_of: bool) -> u32 {
+pub fn ee_ge_va_size(a: &EeGeVertexArray, size_of: bool) -> u32 {
     // the gate's arrays: GetSize the point floats' count, SizeOf 48 bytes each
-    if let Some(n) = capture::on().then(|| capture::with_va(a as usize, |s| s.points.len())).flatten() {
+    if let Some(n) = capture::on().then(|| capture::with_va(addr(a), |s| s.points.len())).flatten() {
         return (if size_of { n * 48 } else { n }) as u32;
     }
-    // SAFETY: the caller's contract
-    let n = match unsafe { &*a } {
+    match a {
         EeGeVertexArray::Standard(v) => {
             if size_of {
                 v.size_of()
@@ -407,21 +395,16 @@ pub unsafe fn ee_ge_va_size(a: *const EeGeVertexArray, size_of: bool) -> u32 {
                 v.len()
             }
         }
-    };
-    n as u32
+    }
 }
 
 /// `CopyFrom(b)`: as many vertices as both hold (the original cast `b` to its own class: arrays of two types
 /// copy nothing here, where the original misread the other's vertices).
-///
-/// # Safety
-/// Both are live.
-pub unsafe fn ee_ge_va_copy_from(a: *mut EeGeVertexArray, b: *const EeGeVertexArray) {
+pub fn ee_ge_va_copy_from(a: &mut EeGeVertexArray, b: &EeGeVertexArray) {
     if capture::on() {
-        capture::va_copy(a as usize, b as usize);
+        capture::va_copy(addr(a), addr(b));
     }
-    // SAFETY: the caller's contract
-    match unsafe { (&mut *a, &*b) } {
+    match (a, b) {
         (EeGeVertexArray::Standard(x), EeGeVertexArray::Standard(y)) => x.copy_from(y),
         (EeGeVertexArray::Color(x), EeGeVertexArray::Color(y)) => x.copy_from(y),
         _ => {}
@@ -429,111 +412,87 @@ pub unsafe fn ee_ge_va_copy_from(a: *mut EeGeVertexArray, b: *const EeGeVertexAr
 }
 
 /// `Get<field>(out, index)` into `out` (its floats).
-///
-/// # Safety
-/// `a` is live, `index` one of its vertices; `out` holds the field's floats.
-pub unsafe fn ee_ge_va_get(a: *const EeGeVertexArray, field: EeGeVaField, index: u32, out: *mut f32) {
+pub fn ee_ge_va_get(a: &EeGeVertexArray, field: EeGeVaField, index: u32, out: &mut [f32]) {
+    let n = field_len(field);
     if capture::on() {
-        let n = field_len(field);
-        let got = capture::with_va(a as usize, |s| {
+        let got = capture::with_va(addr(a), |s| {
             let values = s.field(field as u32, index).map_or(vec![0.0; n], |v| v.to_vec());
-            // SAFETY: `out` holds the field's floats
-            unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), out, n) };
+            out[..n].copy_from_slice(&values);
         });
         if got.is_some() {
             return;
         }
     }
-    // SAFETY: the caller's contract
-    let a = unsafe { &*a };
-    let values: Vec<f32> = match (a, field) {
-        (EeGeVertexArray::Standard(v), EeGeVaField::Color) => v.color(index).to_vec(),
-        (EeGeVertexArray::Color(v), EeGeVaField::Color) => v.color(index).to_vec(),
-        (EeGeVertexArray::Standard(v), EeGeVaField::Normal) => v.normal(index).to_vec(),
-        (EeGeVertexArray::Color(v), EeGeVaField::Normal) => v.normal(index).to_vec(),
-        (EeGeVertexArray::Standard(v), EeGeVaField::Opacity) => vec![v.opacity(index)],
-        (EeGeVertexArray::Color(v), EeGeVaField::Opacity) => vec![v.opacity(index)],
-        (EeGeVertexArray::Standard(v), EeGeVaField::Point) => v.point(index).to_vec(),
-        (EeGeVertexArray::Color(v), EeGeVaField::Point) => v.point(index).to_vec(),
-        (EeGeVertexArray::Standard(v), EeGeVaField::Uv) => v.texture_coordinate(index).to_vec(),
-        (EeGeVertexArray::Color(v), EeGeVaField::Uv) => v.texture_coordinate(index).to_vec(),
-    };
-    // SAFETY: `out` holds the field's floats
-    unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), out, values.len()) };
+    match (a, field) {
+        (EeGeVertexArray::Standard(v), EeGeVaField::Color) => out[..3].copy_from_slice(&v.color(index)),
+        (EeGeVertexArray::Color(v), EeGeVaField::Color) => out[..3].copy_from_slice(&v.color(index)),
+        (EeGeVertexArray::Standard(v), EeGeVaField::Normal) => out[..3].copy_from_slice(&v.normal(index)),
+        (EeGeVertexArray::Color(v), EeGeVaField::Normal) => out[..3].copy_from_slice(&v.normal(index)),
+        (EeGeVertexArray::Standard(v), EeGeVaField::Opacity) => out[0] = v.opacity(index),
+        (EeGeVertexArray::Color(v), EeGeVaField::Opacity) => out[0] = v.opacity(index),
+        (EeGeVertexArray::Standard(v), EeGeVaField::Point) => out[..3].copy_from_slice(&v.point(index)),
+        (EeGeVertexArray::Color(v), EeGeVaField::Point) => out[..3].copy_from_slice(&v.point(index)),
+        (EeGeVertexArray::Standard(v), EeGeVaField::Uv) => out[..2].copy_from_slice(&v.texture_coordinate(index)),
+        (EeGeVertexArray::Color(v), EeGeVaField::Uv) => out[..2].copy_from_slice(&v.texture_coordinate(index)),
+    }
 }
 
 /// `Set<field>(value, index)` from `value` (its floats); a standard array ignores colour and opacity.
-///
-/// # Safety
-/// `a` is live, `index` one of its vertices; `value` holds the field's floats.
-pub unsafe fn ee_ge_va_set(a: *mut EeGeVertexArray, field: EeGeVaField, index: u32, value: *const f32) {
+pub fn ee_ge_va_set(a: &mut EeGeVertexArray, field: EeGeVaField, index: u32, value: &[f32]) {
     if capture::on() {
         let n = field_len(field);
-        let stored = capture::with_va(a as usize, |s| match s.field(field as u32, index) {
-            // SAFETY: `value` holds the field's floats
-            Some(v) => v.copy_from_slice(unsafe { std::slice::from_raw_parts(value, n) }),
+        let stored = capture::with_va(addr(a), |s| match s.field(field as u32, index) {
+            Some(v) => v.copy_from_slice(&value[..n]),
             None => s.out_of_range += 1,
         });
-        // SAFETY: the caller's contract
-        if stored.is_some() && index >= unsafe { len(&*a) } {
+        if stored.is_some() && index >= len(a) {
             return;
         }
     }
-    // SAFETY: the caller's contract
-    unsafe {
-        let v3 = || [*value, *value.add(1), *value.add(2)];
-        let v2 = || [*value, *value.add(1)];
-        match (&mut *a, field) {
-            (EeGeVertexArray::Standard(_), EeGeVaField::Color | EeGeVaField::Opacity) => {}
-            (EeGeVertexArray::Color(v), EeGeVaField::Color) => v.set_color(v3(), index),
-            (EeGeVertexArray::Color(v), EeGeVaField::Opacity) => v.set_opacity(*value, index),
-            (EeGeVertexArray::Standard(v), EeGeVaField::Normal) => v.set_normal(v3(), index),
-            (EeGeVertexArray::Color(v), EeGeVaField::Normal) => v.set_normal(v3(), index),
-            (EeGeVertexArray::Standard(v), EeGeVaField::Point) => v.set_point(v3(), index),
-            (EeGeVertexArray::Color(v), EeGeVaField::Point) => v.set_point(v3(), index),
-            (EeGeVertexArray::Standard(v), EeGeVaField::Uv) => v.set_texture_coordinate(v2(), index),
-            (EeGeVertexArray::Color(v), EeGeVaField::Uv) => v.set_texture_coordinate(v2(), index),
-        }
+    let v3 = || [value[0], value[1], value[2]];
+    let v2 = || [value[0], value[1]];
+    match (a, field) {
+        (EeGeVertexArray::Standard(_), EeGeVaField::Color | EeGeVaField::Opacity) => {}
+        (EeGeVertexArray::Color(v), EeGeVaField::Color) => v.set_color(v3(), index),
+        (EeGeVertexArray::Color(v), EeGeVaField::Opacity) => v.set_opacity(value[0], index),
+        (EeGeVertexArray::Standard(v), EeGeVaField::Normal) => v.set_normal(v3(), index),
+        (EeGeVertexArray::Color(v), EeGeVaField::Normal) => v.set_normal(v3(), index),
+        (EeGeVertexArray::Standard(v), EeGeVaField::Point) => v.set_point(v3(), index),
+        (EeGeVertexArray::Color(v), EeGeVaField::Point) => v.set_point(v3(), index),
+        (EeGeVertexArray::Standard(v), EeGeVaField::Uv) => v.set_texture_coordinate(v2(), index),
+        (EeGeVertexArray::Color(v), EeGeVaField::Uv) => v.set_texture_coordinate(v2(), index),
     }
 }
 
 /// `SetVertex(colour, point, normal, uv, opacity, index)` (three, three, three and two floats).
-///
-/// # Safety
-/// `a` is live, `index` one of its vertices; the pointers hold their floats.
-pub unsafe fn ee_ge_va_set_vertex(
-    a: *mut EeGeVertexArray,
-    c: *const f32,
-    p: *const f32,
-    n: *const f32,
-    uv: *const f32,
+pub fn ee_ge_va_set_vertex(
+    a: &mut EeGeVertexArray,
+    c: [f32; 3],
+    p: [f32; 3],
+    n: [f32; 3],
+    uv: [f32; 2],
     opacity: f32,
     index: u32,
 ) {
     if capture::on() {
-        let stored = capture::with_va(a as usize, |s| {
+        let stored = capture::with_va(addr(a), |s| {
             if s.field(4, index).is_none() {
                 s.out_of_range += 1;
                 return;
             }
-            for (field, from, count) in [(1, c, 3), (4, p, 3), (2, n, 3), (5, uv, 2), (3, &opacity as *const f32, 1)] {
-                // SAFETY: the caller's contract: each pointer holds its floats
-                let from = unsafe { std::slice::from_raw_parts(from, count) };
-                s.field(field, index).unwrap().copy_from_slice(from);
-            }
+            s.field(1, index).unwrap().copy_from_slice(&c);
+            s.field(4, index).unwrap().copy_from_slice(&p);
+            s.field(2, index).unwrap().copy_from_slice(&n);
+            s.field(5, index).unwrap().copy_from_slice(&uv);
+            s.field(3, index).unwrap().copy_from_slice(&[opacity]);
         });
-        // SAFETY: the caller's contract
-        if stored.is_some() && index >= unsafe { len(&*a) } {
+        if stored.is_some() && index >= len(a) {
             return;
         }
     }
-    // SAFETY: the caller's contract
-    unsafe {
-        let v3 = |q: *const f32| [*q, *q.add(1), *q.add(2)];
-        match &mut *a {
-            EeGeVertexArray::Standard(v) => v.set_vertex(v3(p), v3(n), [*uv, *uv.add(1)], index),
-            EeGeVertexArray::Color(v) => v.set_vertex(v3(c), v3(p), v3(n), [*uv, *uv.add(1)], opacity, index),
-        }
+    match a {
+        EeGeVertexArray::Standard(v) => v.set_vertex(p, n, uv, index),
+        EeGeVertexArray::Color(v) => v.set_vertex(c, p, n, uv, opacity, index),
     }
 }
 
@@ -557,77 +516,57 @@ pub unsafe fn ee_ge_pa_destroy(p: *mut EeGePolygonArray) {
 }
 
 /// The 16-bit index memory (GX and the draws read it in place).
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_pa_indices(p: *mut EeGePolygonArray) -> *mut u16 {
-    // SAFETY: the caller's contract
-    unsafe { (*p).0.as_mut_ptr() }
+pub fn ee_ge_pa_indices(p: &mut EeGePolygonArray) -> *mut u16 {
+    p.0.as_mut_ptr()
 }
 
 /// `GetSize()`, or with `size_of` `SizeOf()`.
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_pa_size(p: *const EeGePolygonArray, size_of: bool) -> u32 {
+pub fn ee_ge_pa_size(p: &EeGePolygonArray, size_of: bool) -> u32 {
     // the gate's arrays: GetSize the triangles, SizeOf 4 bytes an index
-    if let Some(n) = capture::on().then(|| capture::with_pa(p as usize, |s| s.indices.len())).flatten() {
+    if let Some(n) = capture::on().then(|| capture::with_pa(addr(p), |s| s.indices.len())).flatten() {
         return (if size_of { n * 4 } else { n / 3 }) as u32;
     }
-    // SAFETY: the caller's contract
-    let p = unsafe { &(*p).0 };
-    (if size_of { p.size_of() } else { p.size() }) as u32
+    if size_of {
+        p.0.size_of()
+    } else {
+        p.0.size()
+    }
 }
 
 /// `GetVertexIndex{corner + 1}(polygon)`.
-///
-/// # Safety
-/// `p` is live; `polygon` one of its triangles.
-pub unsafe fn ee_ge_pa_index(p: *const EeGePolygonArray, polygon: u32, corner: u32) -> u32 {
+pub fn ee_ge_pa_index(p: &EeGePolygonArray, polygon: u32, corner: u32) -> u32 {
     let i = polygon as usize * 3 + corner as usize;
-    if let Some(v) = capture::on().then(|| capture::with_pa(p as usize, |s| s.indices.get(i).copied())).flatten() {
-        return v.unwrap_or(0) as u32;
+    if let Some(v) = capture::on().then(|| capture::with_pa(addr(p), |s| s.indices.get(i).copied())).flatten() {
+        return v.unwrap_or(0);
     }
-    // SAFETY: the caller's contract
-    unsafe { (*p).0.vertex_index(polygon, corner) as u32 }
+    p.0.vertex_index(polygon, corner)
 }
 
 /// `GEPolygonArray::SetVertexIndices(polygon, first, second, third)`: the three corners in turn
 /// (`ee_ge_pa_set_index`'s).
-///
-/// # Safety
-/// As `ee_ge_pa_set_index`.
-pub unsafe fn ee_ge_pa_set_indices(p: *mut EeGePolygonArray, polygon: u32, first: u32, second: u32, third: u32) {
-    // SAFETY: the caller's contract
-    unsafe {
-        ee_ge_pa_set_index(p, polygon, 0, first);
-        ee_ge_pa_set_index(p, polygon, 1, second);
-        ee_ge_pa_set_index(p, polygon, 2, third);
-    }
+pub fn ee_ge_pa_set_indices(p: &mut EeGePolygonArray, polygon: u32, first: u32, second: u32, third: u32) {
+    ee_ge_pa_set_index(p, polygon, 0, first);
+    ee_ge_pa_set_index(p, polygon, 1, second);
+    ee_ge_pa_set_index(p, polygon, 2, third);
 }
 
 /// `SetVertexIndex{corner + 1}(polygon, index)` (16 bits kept).
-///
-/// # Safety
-/// `p` is live; `polygon` one of its triangles.
-pub unsafe fn ee_ge_pa_set_index(p: *mut EeGePolygonArray, polygon: u32, corner: u32, index: u32) {
-    #[allow(clippy::unnecessary_cast)] // c_ulong is u64 on LP64
+pub fn ee_ge_pa_set_index(p: &mut EeGePolygonArray, polygon: u32, corner: u32, index: u32) {
     if capture::on() {
         let i = polygon as usize * 3 + corner as usize;
-        let stored = capture::with_pa(p as usize, |s| match s.indices.get_mut(i) {
-            Some(v) => *v = index as u32,
+        let stored = capture::with_pa(addr(p), |s| match s.indices.get_mut(i) {
+            Some(v) => *v = index,
             None => s.out_of_range += 1,
         });
-        // SAFETY: the caller's contract
-        if stored.is_some() && i >= unsafe { (*p).0.indices().len() } {
+        if stored.is_some() && i >= p.0.indices().len() {
             return;
         }
     }
-    // SAFETY: the caller's contract
-    #[allow(clippy::unnecessary_cast)] // c_ulong is u64 on LP64
-    unsafe {
-        (*p).0.set_vertex_index(polygon, corner, index as u32)
-    }
+    p.0.set_vertex_index(polygon, corner, index)
+}
+
+fn addr<T>(r: &T) -> usize {
+    std::ptr::from_ref(r).addr()
 }
 
 /// A field's float count.
@@ -761,18 +700,20 @@ mod tests {
         let p = ee_ge_pa_new(1);
         // SAFETY: the arrays live until destroyed below
         unsafe {
-            ee_ge_va_set(a, EeGeVaField::Color, 1, [0.5f32, 0.25, 0.125].as_ptr());
+            let va = &mut *a;
+            let pa = &mut *p;
+            ee_ge_va_set(va, EeGeVaField::Color, 1, &[0.5f32, 0.25, 0.125]);
             let mut c = [0.0f32; 3];
-            ee_ge_va_get(a, EeGeVaField::Color, 1, c.as_mut_ptr());
+            ee_ge_va_get(va, EeGeVaField::Color, 1, &mut c);
             assert_eq!(c, [0.5, 0.25, 0.125], "a standard array keeps no colour; its shadow does");
-            ee_ge_va_set(a, EeGeVaField::Point, 5, [1.0f32, 2.0, 3.0].as_ptr());
+            ee_ge_va_set(va, EeGeVaField::Point, 5, &[1.0f32, 2.0, 3.0]);
             assert_eq!(capture::with_va(a as usize, |s| s.out_of_range), Some(1), "a set past the end is counted");
-            assert_eq!((ee_ge_va_size(a, false), ee_ge_va_size(a, true)), (6, 288), "the gate's sizes");
-            ee_ge_pa_set_index(p, 0, 2, 70000);
-            assert_eq!(ee_ge_pa_index(p, 0, 2), 70000, "32 bits in the shadow");
-            ee_ge_pa_set_index(p, 1, 0, 1);
+            assert_eq!((ee_ge_va_size(va, false), ee_ge_va_size(va, true)), (6, 288), "the gate's sizes");
+            ee_ge_pa_set_index(pa, 0, 2, 70000);
+            assert_eq!(ee_ge_pa_index(pa, 0, 2), 70000, "32 bits in the shadow");
+            ee_ge_pa_set_index(pa, 1, 0, 1);
             assert_eq!(capture::with_pa(p as usize, |s| s.out_of_range), Some(1));
-            assert_eq!((ee_ge_pa_size(p, false), ee_ge_pa_size(p, true)), (1, 12));
+            assert_eq!((ee_ge_pa_size(pa, false), ee_ge_pa_size(pa, true)), (1, 12));
             ee_ge_va_destroy(a);
             ee_ge_pa_destroy(p);
         }

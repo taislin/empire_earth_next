@@ -100,63 +100,7 @@ pub const LobbyEvent_EELobbySyncOption: i32 = 100062;
 /// T1 RTTI EELobbySyncPlayerEvent: its ctor passes 100063 to LobbyEvent
 pub const LobbyEvent_EELobbySyncPlayer: i32 = 100063;
 
-// ---- the chat parser's commands (LobbyChatCommand)
-/// T3 PROVISIONAL: ParseCommand stores 0 for an unknown command (mError 1)
-pub const LobbyChatCommand_None: i32 = 0;
-/// T3 PROVISIONAL: HandleInput stores 1 for text that is not a /command (plain chat)
-pub const LobbyChatCommand_Broadcast: i32 = 1;
-/// T1 resource string ChatCommandLogic_Whisper_String (ChatCommandParser ctor AddCommands)
-pub const LobbyChatCommand_Whisper: i32 = 2;
-/// T1 resource string ChatCommandLogic_Emote_String (ChatCommandParser ctor AddCommands)
-pub const LobbyChatCommand_Emote: i32 = 3;
-/// T1 resource string ChatCommandLogic_Block_String (ChatCommandParser ctor AddCommands)
-pub const LobbyChatCommand_Block: i32 = 4;
-/// T1 resource string ChatCommandLogic_Ignore_String (ChatCommandParser ctor AddCommands)
-pub const LobbyChatCommand_Ignore: i32 = 5;
-/// T1 resource string ChatCommandLogic_Away_String (ChatCommandParser ctor AddCommands)
-pub const LobbyChatCommand_Away: i32 = 6;
-/// T1 resource string ChatCommandLogic_Moderator_String (ChatCommandParser ctor AddCommands)
-pub const LobbyChatCommand_Moderator: i32 = 7;
-/// T1 resource string ChatCommandLogic_ServerMute_String (ChatCommandParser ctor AddCommands)
-pub const LobbyChatCommand_ServerMute: i32 = 8;
-/// T1 resource string ChatCommandLogic_ServerBan_String (ChatCommandParser ctor AddCommands)
-pub const LobbyChatCommand_ServerBan: i32 = 9;
-/// T1 resource string ChatCommandLogic_Mute_String (ChatCommandParser ctor AddCommands)
-pub const LobbyChatCommand_Mute: i32 = 10;
-/// T1 resource string ChatCommandLogic_Ban_String (ChatCommandParser ctor AddCommands)
-pub const LobbyChatCommand_Ban: i32 = 11;
-/// T1 resource string ChatCommandLogic_Unmute_String (ChatCommandParser ctor AddCommands)
-pub const LobbyChatCommand_Unmute: i32 = 12;
-/// T1 resource string ChatCommandLogic_ServerUnmute_String (ChatCommandParser ctor AddCommands)
-pub const LobbyChatCommand_ServerUnmute: i32 = 13;
-/// T1 resource string ChatCommandLogic_Unban_String (ChatCommandParser ctor AddCommands)
-pub const LobbyChatCommand_Unban: i32 = 14;
-/// T1 resource string ChatCommandLogic_ServerUnban_String (ChatCommandParser ctor AddCommands)
-pub const LobbyChatCommand_ServerUnban: i32 = 15;
-/// T1 resource string ChatCommandLogic_Invite_String (ChatCommandParser ctor AddCommands)
-pub const LobbyChatCommand_Invite: i32 = 16;
-/// T1 resource string ChatCommandLogic_Uninvite_String (ChatCommandParser ctor AddCommands)
-pub const LobbyChatCommand_Uninvite: i32 = 17;
-/// T1 resource string ChatCommandLogic_Reply_String (ChatCommandParser ctor AddCommands)
-pub const LobbyChatCommand_Reply: i32 = 18;
-/// T1 resource string ChatCommandLogic_Clear_String (ChatCommandParser ctor AddCommands)
-pub const LobbyChatCommand_Clear: i32 = 19;
-/// T1 resource string ChatCommandLogic_Help_String (ChatCommandParser ctor AddCommands)
-pub const LobbyChatCommand_Help: i32 = 20;
-/// T1 resource string ChatCommandLogic_ShowTeam_String (ChatCommandParser ctor AddCommands)
-pub const LobbyChatCommand_ShowTeam: i32 = 21;
-/// T1 resource string ChatCommandLogic_Alert_String (ChatCommandParser ctor AddCommands)
-pub const LobbyChatCommand_Alert: i32 = 22;
-/// T1 GetCommandName 23 -> "startshutdown"
-pub const LobbyChatCommand_StartShutdown: i32 = 23;
-/// T1 GetCommandName 24 -> "abortshutdown"
-pub const LobbyChatCommand_AbortShutdown: i32 = 24;
-/// T1 resource string ChatCommandLogic_Warn_String (ChatCommandParser ctor AddCommands)
-pub const LobbyChatCommand_Warn: i32 = 25;
-
-// ---- the lobby's control numbers (LobbyResourceCtrlId; LobbyResourceCtrlId_Min is ControlId_UserMin)
-/// ControlId_UserMin; the first control ID is 200001
-pub const LobbyResourceCtrlId_Min: i32 = 200000;
+// ---- the lobby's control numbers (LobbyResourceCtrlId)
 pub const ID_ShowCreateAccount: i32 = 200001;
 pub const ID_ShowLostPassword: i32 = 200002;
 pub const ID_ShowLostUserName: i32 = 200003;
@@ -221,12 +165,6 @@ mod tests {
         assert_eq!(LobbyEvent_FriendAction, 100015);
         assert_eq!(LobbyEvent_Login, 100035);
         assert_eq!(LobbyEvent_EELobbySyncPlayer, 100063);
-        // the commands count from 0 without gaps
-        assert_eq!(LobbyChatCommand_None, 0);
-        assert_eq!(LobbyChatCommand_Help, 20);
-        assert_eq!(LobbyChatCommand_Warn, 25);
-        // the controls follow ControlId_UserMin
-        assert_eq!(LobbyResourceCtrlId_Min, 200000);
         assert_eq!(ID_ShowCreateAccount, 200001);
         assert_eq!(ID_ChooseNetworkAdapter, 200023);
     }

@@ -2,10 +2,8 @@
 //! statistics.rs reads them, its scores, top-ups, order and play times, then the records filled. The C++ calls and
 //! members are EEWorld.cpp's EECore10OpE3 cases (p: the world); the history and its records are stats_history.rs's.
 
-use std::ffi::c_void;
-
 use ee_sim::app::statistics_ffi::{
-    ee_app_record_statistics, EeAppStatsHost, EeAppStatsPlayer, EeAppStatsRecord, EeAppStatsWorld,
+    record_world_statistics, EeAppStatsHost, EeAppStatsPlayer, EeAppStatsRecord, EeAppStatsWorld,
 };
 
 use ee_sim::units::player_stats::{
@@ -25,21 +23,21 @@ pub fn world_stats_suffix(suffix: i32) -> String {
     }
 }
 
-// the statistics' C++ calls (statistics.rs's host): the physics random draw, a player's statistics Set and resources
-unsafe extern "C" fn random(_: *mut c_void, low: f32, high: f32) -> f32 {
+// the statistics' host calls (statistics.rs's host): the physics random draw, a player's statistics Set and resources
+fn random(low: f32, high: f32) -> f32 {
     crate::gamecpp::gameops_direct::phys_random_range_f(0, &[], &[low, high]) as f32
 }
 
-unsafe extern "C" fn set(_: *mut c_void, slot: u32, series: i32, value: i32) {
+fn set(slot: u32, series: i32, value: i32) {
     h(O::WsStatsSet, 0, &[slot as i64, series as i64, value as i64]);
 }
 
-unsafe extern "C" fn cap(_: *mut c_void, slot: u32, resource: u32) -> i32 {
+fn cap(slot: u32, resource: u32) -> i32 {
     // SAFETY: the world's player `slot`'s record
     unsafe { (*super::records::pl_saved(super::records::g_player(slot as usize))).mResourceCaps[resource as usize] }
 }
 
-unsafe extern "C" fn set_cap(_: *mut c_void, slot: u32, resource: u32, value: i32) {
+fn set_cap(slot: u32, resource: u32, value: i32) {
     // SAFETY: as cap
     unsafe {
         (*super::records::pl_saved(super::records::g_player(slot as usize))).mResourceCaps[resource as usize] = value
@@ -67,8 +65,9 @@ fn record_of(w: P, o: &EeAppStatsRecord, history_end_time: i32) -> StatsRecord {
     let pl = crate::gamecpp::records::world_player(w, o.slot as usize);
     let statistics = ee_sim::units::player_objects::statistics_of(pl as u64);
     // SAFETY: the player's saved numbers and colour, copied; its live series
-    let (saved, color, series) =
-        unsafe { (*crate::gamecpp::records::pl_saved(pl), super::pcolor(pl), (*(*statistics).mStats).clone()) };
+    let (saved, color, series) = unsafe {
+        (*crate::gamecpp::records::pl_saved(pl), super::pcolor(pl), (*(*statistics).mStats.as_ptr()).clone())
+    };
     // SAFETY: the player's live statistics (its record at its address)
     let statistics_end_time = unsafe { (*statistics).mEndTime };
     let id = h(O::RoPlayerId, pl, &[]) as u32;
@@ -162,24 +161,12 @@ pub fn ee_gamecpp_world_record_statistics(world: P) {
         stats_world.base[r] = super::app_direct::resource_level_amount(level, r) as i32;
         stats_world.level[r] = stats_world.base[r];
     }
-    let host = EeAppStatsHost { ctx: std::ptr::null_mut(), random, set, cap, set_cap };
-    let mut order = vec![EeAppStatsRecord::default(); players.len()];
-    let mut current: i32 = -1;
-    let mut scenario_after = scenario;
-    // SAFETY: the players, the host and the order live through the call; the order holds `order.len()` records
-    let n = unsafe {
-        ee_app_record_statistics(
-            &stats_world,
-            players.as_ptr(),
-            players.len(),
-            &host,
-            order.as_mut_ptr(),
-            order.len(),
-            &mut current,
-            &mut scenario_after,
-        )
-    };
-    let mut records: Vec<StatsRecord> = order.iter().take(n).map(|o| record_of(w, o, end_time)).collect();
+    let host = EeAppStatsHost { random, set, cap, set_cap };
+    // SAFETY: each player's statistics pointer is distinct and live through the call
+    let mut stats: Vec<&mut ee_sim::units::player_stats::EeUnitsPlayerStats> =
+        players.iter().map(|p| unsafe { &mut *p.stats }).collect();
+    let (order, current, scenario_after) = record_world_statistics(&stats_world, &players, &mut stats, &host);
+    let mut records: Vec<StatsRecord> = order.iter().map(|o| record_of(w, o, end_time)).collect();
     let (time, flags) = ((crate::gamecpp::records::g_physics_saved().mGameTime as i64) as u32, record_flags(w));
     for (record, o) in records.iter_mut().zip(&order) {
         if o.has_play_time {

@@ -21,7 +21,6 @@ pub const EE_SCENARIO_AREA_NONE: i32 = -10000;
 pub const EE_SCENARIO_AREA_TILES_TICKS: u32 = 3000;
 
 /// `U2DPoint<long>`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScenarioAreaPoint {
     pub mX: i32,
@@ -29,7 +28,6 @@ pub struct EeScenarioAreaPoint {
 }
 
 /// `GERectangle` (its members' order).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScenarioAreaRect {
     pub mBottom: f32,
@@ -39,7 +37,6 @@ pub struct EeScenarioAreaRect {
 }
 
 /// `EESMArea`'s numbers.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScenarioAreaFields {
     pub mAnchor: EeScenarioAreaPoint,

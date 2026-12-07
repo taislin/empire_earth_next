@@ -109,6 +109,28 @@ pub fn update_ordered_units(world: &mut World, host: &mut impl TickHost, num_pla
     )
 }
 
+/// `EEPhysics::UpdateUnits` over `order::ORDER` without holding a `&mut World` lock across transitional host
+/// callbacks that re-enter `sim_world` (e.g. `player_update`, `unit_step`).
+pub fn run_ordered_units(
+    set_period: &mut dyn FnMut(u32),
+    update_player: &mut dyn FnMut(u32),
+    step: &mut dyn FnMut(u32, u32),
+    num_players: u32,
+    detection_unit: u32,
+) -> u32 {
+    let count = crate::units::order::with_order(|o| o.len()) as u32;
+    set_period(collision_period(count, detection_unit));
+    for i in 0..num_players {
+        update_player(i);
+    }
+    let n = crate::units::order::with_order(|o| o.len());
+    for j in (0..n).rev() {
+        let id = crate::units::order::with_order(|o| o.ids().get(j).copied()).unwrap_or(u32::MAX);
+        step(j as u32, id);
+    }
+    count
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

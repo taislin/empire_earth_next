@@ -43,18 +43,12 @@ STAGES = ROOT / "build" / "sim" / "stage"
 
 
 def default_exe():
-    """EE-SIM.exe (build.py --sim) on Windows; elsewhere ee-sim beside the game (tools/xbuild.py sim; EE_XBUILD_OUT
-    moves it as it moves the build)"""
-    import platform
-    if sys.platform == "win32":
-        return ROOT / "build" / "clang" / "exe" / "EE-SIM.exe"
-    arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64"
-    host = f"{'macos' if sys.platform == 'darwin' else 'linux'}-{arch}"
-    return pathlib.Path(os.environ.get("EE_XBUILD_OUT", ROOT / "build" / "xbuild")) / host / "game" / "ee-sim"
+    """EE-SIM.exe on Windows, ee-sim on POSIX (staged by tools/build_game.py into build/game/)."""
+    return ROOT / "build" / "game" / ("EE-SIM.exe" if sys.platform == "win32" else "ee-sim")
 
 
 DEFAULT_EXE = default_exe()
-BUILD_HINT = "python -I build.py --sim" if sys.platform == "win32" else "python3 -I tools/xbuild.py sim"
+BUILD_HINT = "python -I tools/build_game.py" if sys.platform == "win32" else "python3 -I tools/build_game.py"
 WRITABLE = {"saved games", "scenarios"}   # Data folders the game writes into: copied, not linked (exe_boot.py)
 
 

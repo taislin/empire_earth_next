@@ -66,18 +66,18 @@ pub fn ee_screens_aem_collect(radius: f32, x: f32, y: f32, player: u32, list: *m
 
 /// `gAEManager.HasAreaEffect(kind, x, y, player)`: an effect of the kind covers the tile and affects the player (the
 /// computer player's centres, ee_sim cp player_world.rs).
-pub extern "C" fn ee_screens_aem_has_area_effect(kind: i32, x: i32, y: i32, player: i32) -> bool {
+pub fn ee_screens_aem_has_area_effect(kind: i32, x: i32, y: i32, player: i32) -> bool {
     let m = crate::screens::ae_direct::aem_manager() as *mut c_void;
     !ee_screens_aem_find(m, kind, x as f32, y as f32, player as u32, false, core::ptr::null_mut()).is_null()
 }
 
 /// `gAEManager.mTemplates.mItems[index]->mRadius` (ee_sim cp player_world.rs).
-pub extern "C" fn ee_screens_aem_template_radius(index: u32) -> f32 {
+pub fn ee_screens_aem_template_radius(index: u32) -> f32 {
     crate::screens::civ_direct::aem_template_radius(index as usize)
 }
 
 /// `EEAEManager::FindEffect(kind, x, y, player, mode, exclude)` on the manager -> the `EEAreaEffect*` or NULL.
-pub extern "C" fn ee_screens_aem_find(
+pub fn ee_screens_aem_find(
     manager: *mut c_void,
     kind: i32,
     x: f32,
@@ -116,7 +116,7 @@ unsafe extern "C" fn aes_io_call(ctx: *mut c_void, op: u32, value: *mut c_void) 
 /// `EEAEManager::Load(file)` on the manager -> its result (`area_effect_running.rs`).
 pub fn ee_screens_aes_load_templates(manager: *mut c_void, file: *mut c_void) -> i32 {
     let ffi = &mut crate::screens::game_cpp::Ffi;
-    crate::screens::area_effect_running::load_templates(ffi, manager as usize, file as usize) as i32
+    crate::screens::area_effect_running::load_templates(ffi, manager as usize, file as usize)
 }
 
 /// `EEAESaveRunningState`: written to the `FSFile` `file`.
@@ -132,7 +132,7 @@ pub fn ee_screens_aes_load(file: *mut c_void) -> i32 {
 }
 
 /// `EEUnitAreaEffectList::ApplyModifiers(kind, value, out, unit)` on the list (`value` and `out` the caller's longs).
-pub extern "C" fn ee_screens_ael_apply_modifiers(
+pub fn ee_screens_ael_apply_modifiers(
     list: *mut c_void,
     kind: i32,
     value: *const i32,
@@ -145,17 +145,17 @@ pub extern "C" fn ee_screens_ael_apply_modifiers(
 }
 
 /// `EEUnitAreaEffectList::Remove(kind)` on the list -> whether one was removed.
-pub extern "C" fn ee_screens_ael_remove(list: *mut c_void, kind: i32) -> bool {
+pub fn ee_screens_ael_remove(list: *mut c_void, kind: i32) -> bool {
     crate::screens::area_effect_lists::remove(&mut crate::screens::game_cpp::Ffi, list as usize, kind as i64)
 }
 
 /// `EEUnitAreaEffectList::MarkDirty` on the list.
-pub extern "C" fn ee_screens_ael_mark_dirty(list: *mut c_void) {
+pub fn ee_screens_ael_mark_dirty(list: *mut c_void) {
     crate::screens::area_effect_lists::mark_dirty(&mut crate::screens::game_cpp::Ffi, list as usize)
 }
 
 /// `EECivilizationManager::FillCivilizationList(list)` (`list` the `EECBUIListBox*`).
-pub extern "C" fn ee_screens_civ_fill_list(list: *mut c_void) {
+pub fn ee_screens_civ_fill_list(list: *mut c_void) {
     crate::screens::civ_manager_calls::fill_civilization_list(
         &mut crate::screens::game_cpp::Ffi,
         &mut Host,
@@ -189,7 +189,7 @@ pub fn ee_screens_cb_timer_expired() -> i32 {
 }
 
 /// `EESetCivBuilderButtonBlinking`.
-pub extern "C" fn ee_screens_cb_set_blinking(blinking: bool) -> i32 {
+pub fn ee_screens_cb_set_blinking(blinking: bool) -> i32 {
     civ_whole::set_blinking(&mut Host, blinking)
 }
 
@@ -263,26 +263,26 @@ pub unsafe fn ee_screens_cb_last_file(out: *mut u8, capacity: usize) -> usize {
 // ---- the list box's overrides (`list` the `EECBUIListBox*`)
 
 /// `AddLine`.
-pub unsafe extern "C" fn ee_screens_cbl_add_line(list: *mut c_void, text: *const u8, length: usize) {
+pub unsafe fn ee_screens_cbl_add_line(list: *mut c_void, text: *const u8, length: usize) {
     civ_list::add_line(&mut Host, list as usize, unsafe { bytes(text, length) })
 }
 
 /// `ChangeSelectionIndex`.
-pub extern "C" fn ee_screens_cbl_change_selection(list: *mut c_void, index: u32, fire: bool, scroll: bool) {
+pub fn ee_screens_cbl_change_selection(list: *mut c_void, index: u32, fire: bool, scroll: bool) {
     civ_list::change_selection(&mut Host, list as usize, index, fire, scroll)
 }
 
 /// `DeleteLine`.
-pub extern "C" fn ee_screens_cbl_delete_line(list: *mut c_void, index: u32) {
+pub fn ee_screens_cbl_delete_line(list: *mut c_void, index: u32) {
     civ_list::delete_line(&mut Host, list as usize, index)
 }
 
 /// `DrawTextA` -> its result.
-pub extern "C" fn ee_screens_cbl_draw_text(list: *mut c_void) -> i32 {
+pub fn ee_screens_cbl_draw_text(list: *mut c_void) -> i32 {
     civ_list::draw_text(&mut Host, list as usize) as i32
 }
 
 /// `TabbedTo`.
-pub extern "C" fn ee_screens_cbl_tabbed_to(list: *mut c_void) {
+pub fn ee_screens_cbl_tabbed_to(list: *mut c_void) {
     civ_list::tabbed_to(&mut Host, list as usize)
 }

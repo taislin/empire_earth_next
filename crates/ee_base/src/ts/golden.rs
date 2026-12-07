@@ -151,7 +151,7 @@ impl Host for Recorded<'_> {
     fn sleep(&self, ms: u32) {
         self.void(format!("sleep {ms}"))
     }
-    fn pump(&self, _pump: unsafe extern "C" fn() -> bool) -> bool {
+    fn pump(&self, _pump: fn() -> bool) -> bool {
         let k = self.pos.get();
         match self.lines.get(k) {
             Some(&"pump -> 1") => {
@@ -170,7 +170,7 @@ impl Host for Recorded<'_> {
     }
 }
 
-unsafe extern "C" fn pump() -> bool {
+fn pump() -> bool {
     unreachable!("the recorded host answers the pump")
 }
 unsafe extern "C" fn thread_function(param: *mut c_void) -> u32 {
@@ -182,7 +182,7 @@ struct Objects {
     sections: [Option<EeTsSection>; 4],
     events: [Option<Box<EeTsEvent>>; 4],
     locks: [Option<Box<EeTsLock>>; 4],
-    threads: [*mut EeTsThread; 4],
+    threads: [Option<std::sync::Arc<EeTsThread>>; 4],
     sch: Scheduler,
 }
 
@@ -213,12 +213,9 @@ impl Objects {
         })
     }
     fn dump_thread(&self, r: &Recorded, i: usize) {
-        let t = self.threads[i];
-        if t.is_null() {
+        let Some(t) = self.threads[i].as_deref() else {
             return r.line(format!("TH {i} -"));
-        }
-        // SAFETY: a live slot
-        let t = unsafe { &*t };
+        };
         let (handle, id, susp, post, lock, ids, posted) = t.state();
         let ids: Vec<String> = ids.iter().map(|v| v.to_string()).collect();
         let posted: Vec<String> =
@@ -236,9 +233,8 @@ impl Objects {
         ))
     }
     fn dump_scheduler(&self, r: &Recorded) {
-        // SAFETY: registered threads are live
         let list: String =
-            self.sch.list().iter().map(|&t| unsafe { format!(" {}/{}", h((*t).handle()), (*t).thread_id()) }).collect();
+            self.sch.list_arcs().iter().map(|t| format!(" {}/{}", h(t.handle()), t.thread_id())).collect();
         r.line(format!("S{list}"));
     }
 
@@ -300,21 +296,23 @@ impl Objects {
             "th.new" => {
                 let (t, result) =
                     self.sch.create_thread(r, Some(thread_function), p(16 * (i as i64 + 1)), n(2) as u32, n(3) != 0);
-                self.threads[i] = t;
+                self.threads[i] = self.sch.lookup(t);
                 r.line(format!("= {result}"));
                 self.dump_thread(r, i);
                 self.dump_scheduler(r);
                 return;
             }
             "th.del" => {
-                let result = unsafe { self.sch.destroy_thread(r, self.threads[i]) };
+                let ptr =
+                    self.threads[i].as_ref().map_or(std::ptr::null_mut(), |t| std::sync::Arc::as_ptr(t) as *mut _);
+                let result = self.sch.destroy_thread(r, ptr);
                 r.line(format!("= {result}"));
-                self.threads[i] = std::ptr::null_mut();
+                self.threads[i] = None;
                 self.dump_scheduler(r);
                 return;
             }
             "th.del0" => {
-                r.line(format!("= {}", unsafe { self.sch.destroy_thread(r, std::ptr::null_mut()) }));
+                r.line(format!("= {}", self.sch.destroy_thread(r, std::ptr::null_mut())));
                 self.dump_thread(r, i);
                 return;
             }
@@ -323,8 +321,11 @@ impl Objects {
                 self.dump_scheduler(r);
                 let live = self.sch.list();
                 for t in self.threads.iter_mut() {
-                    if !t.is_null() && !live.contains(t) {
-                        *t = std::ptr::null_mut();
+                    if let Some(arc) = t.as_ref() {
+                        let ptr = std::sync::Arc::as_ptr(arc) as *mut EeTsThread;
+                        if !live.contains(&ptr) {
+                            *t = None;
+                        }
                     }
                 }
                 return;
@@ -337,8 +338,8 @@ impl Objects {
                 return;
             }
             "sch.cur" => {
-                let t = self.sch.current(r);
-                r.line(format!("= {}", if t.is_null() { 0 } else { unsafe { h((*t).handle()) } }));
+                let t = self.sch.current_arc(r);
+                r.line(format!("= {}", t.map_or(0, |t| h(t.handle()))));
                 return;
             }
             "sch.idx" => {
@@ -364,18 +365,17 @@ impl Objects {
                     if let Some(l) = self.locks[k].take() {
                         l.destroy(r);
                     }
-                    self.threads[k] = std::ptr::null_mut();
+                    self.threads[k] = None;
                 }
                 while let Some(&t) = self.sch.list().first() {
-                    unsafe { self.sch.destroy_thread(r, t) };
+                    self.sch.destroy_thread(r, t);
                 }
                 self.sch.set_pump(None, 0);
                 return;
             }
             other => {
                 // the thread calls
-                // SAFETY: a live slot
-                let t = unsafe { &*self.threads[i] };
+                let t = self.threads[i].as_deref().unwrap();
                 let line = match other {
                     "th.post" => Some(format!("= {}", t.post(r, n(2) as u32, p(n(3)), p(n(4)), n(5) != 0))),
                     "th.recv" => {
@@ -442,7 +442,7 @@ fn replay(text: &str) -> (usize, usize, Option<String>) {
             sections: Default::default(),
             events: Default::default(),
             locks: Default::default(),
-            threads: [std::ptr::null_mut(); 4],
+            threads: Default::default(),
             sch: Scheduler::new(),
         };
         // SAFETY: the pointer is cleared before `r` goes away

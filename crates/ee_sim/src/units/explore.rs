@@ -13,9 +13,10 @@
 use crate::astar::continent_grid::EePoint;
 use crate::astar::sparse::{PointList, SparseArray};
 
+use crate::units::goal_obj::{with_goals, with_goals_mut};
 use crate::units::physics::lrintf;
 use crate::units::rust_goal::{base_condition, EeUnitsGoalIo, GoalHost};
-use crate::world::goal::{with_goals, GoalKind};
+use crate::world::goal::GoalKind;
 
 /// `kActionFindUnexploredArea`; the triggers the goal answers
 const ACTION_FIND_UNEXPLORED_AREA: i64 = 11002;
@@ -41,14 +42,14 @@ pub struct Explore {
 
 /// A copy of the goal's state (no lock held across a host call).
 fn get(goal: u64) -> Explore {
-    with_goals(|goals| match goals.kind_state(goal) {
+    with_goals(|g| match g.kind_state(goal) {
         Some(GoalKind::Explore(e)) => e.clone(),
         _ => Explore::default(),
     })
 }
 
 fn put(goal: u64, state: Explore) {
-    with_goals(|goals| goals.set_kind_state(goal, GoalKind::Explore(state)));
+    with_goals_mut(|g| g.set_kind_state(goal, GoalKind::Explore(state)));
 }
 
 /// The map's, the paths' and the players' calls (the FFI adapter; the tests' mock).
@@ -98,7 +99,7 @@ pub fn create(goal: u64) {
 }
 
 pub fn destroy(goal: u64) {
-    with_goals(|goals| goals.clear_kind_state(goal));
+    with_goals_mut(|g| g.clear_kind_state(goal));
 }
 
 /// The tile being explored.

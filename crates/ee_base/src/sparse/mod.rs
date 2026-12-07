@@ -25,22 +25,6 @@ pub struct EeSparseArray {
     scratch: Vec<EePoint>,
 }
 
-/// A new, empty set.
-pub fn ee_sparse_new() -> *mut EeSparseArray {
-    Box::into_raw(Box::default())
-}
-
-/// Releases a set.
-///
-/// # Safety
-/// `s` from `ee_sparse_new`/`ee_sparse_clone`, not freed yet (NULL is ignored).
-pub unsafe fn ee_sparse_free(s: *mut EeSparseArray) {
-    if !s.is_null() {
-        // SAFETY: the caller's contract
-        drop(unsafe { Box::from_raw(s) });
-    }
-}
-
 /// `Size()`.
 ///
 /// # Safety
@@ -68,26 +52,6 @@ pub unsafe fn ee_sparse_insert(s: *mut EeSparseArray, x: i32, y: i32) {
     unsafe { &mut *s }.set.insert(EePoint { x, y });
 }
 
-/// `Insert(list)` (`create` false) or `Create(list)` (`create` true) over `count` points.
-///
-/// # Safety
-/// `s` a live set, `points` valid for `count` (any pointer when `count` is 0).
-pub unsafe fn ee_sparse_insert_list(s: *mut EeSparseArray, points: *const EePoint, count: usize, create: bool) {
-    let points = if count == 0 || points.is_null() {
-        &[][..]
-    } else {
-        // SAFETY: the caller's contract
-        unsafe { std::slice::from_raw_parts(points, count) }
-    };
-    // SAFETY: the caller's contract
-    let set = &mut unsafe { &mut *s }.set;
-    if create {
-        set.create(points);
-    } else {
-        set.insert_all(points);
-    }
-}
-
 /// `Remove(point)`.
 ///
 /// # Safety
@@ -104,12 +68,13 @@ pub unsafe fn ee_sparse_remove(s: *mut EeSparseArray, x: i32, y: i32) -> bool {
 /// `s` a live set, `count` valid; the pointer lives until the next call on `s`.
 pub unsafe fn ee_sparse_points(s: *mut EeSparseArray, extremes: bool, step: i32, count: *mut usize) -> *const EePoint {
     // SAFETY: the caller's contract
-    let s = unsafe { &mut *s };
-    let list = if extremes { PointList::Extremes } else { PointList::All(step) };
-    s.set.points(list, &mut s.scratch);
-    // SAFETY: the caller's contract
-    unsafe { *count = s.scratch.len() };
-    s.scratch.as_ptr()
+    unsafe {
+        let s = &mut *s;
+        let list = if extremes { PointList::Extremes } else { PointList::All(step) };
+        s.set.points(list, &mut s.scratch);
+        *count = s.scratch.len();
+        s.scratch.as_ptr()
+    }
 }
 
 /// `GetClosestPoint(point)`.

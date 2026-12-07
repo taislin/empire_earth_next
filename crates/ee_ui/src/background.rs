@@ -23,7 +23,7 @@ pub trait TileHost {
 }
 
 /// `UIBitmapBackground::DrawBackground`: the overlap with the background, stretched from the whole background.
-pub fn bitmap_draw(h: &mut impl TileHost, rect: UiRect, redraw: UiRect) -> i32 {
+pub(crate) fn bitmap_draw(h: &mut impl TileHost, rect: UiRect, redraw: UiRect) -> i32 {
     match and(&redraw, &rect) {
         Some(clip) => h.draw(rect, clip),
         None => 0,
@@ -33,7 +33,7 @@ pub fn bitmap_draw(h: &mut impl TileHost, rect: UiRect, redraw: UiRect) -> i32 {
 /// `UITiledBackground::DrawTiledBackground`: each tile of the rows and columns (`w` x `h` plus one pixel apart from
 /// the background's top left), rounded, clipped to `clip` and rounded again.
 #[allow(clippy::too_many_arguments)]
-pub fn draw_tiled(
+pub(crate) fn draw_tiled(
     host: &mut impl TileHost,
     rect: UiRect,
     clip: UiRect,
@@ -99,7 +99,7 @@ pub struct TilePlan {
 
 /// The `DrawBackground` of a tiling class up to its `DrawTiledBackground` call; `None` when the redraw rectangle
 /// misses the background (the C++ returns 0).
-pub fn tiled_plan(kind: Tiling, rect: UiRect, texture: UiRect, redraw: UiRect) -> Option<TilePlan> {
+pub(crate) fn tiled_plan(kind: Tiling, rect: UiRect, texture: UiRect, redraw: UiRect) -> Option<TilePlan> {
     let clip = and(&redraw, &rect)?;
     let rows = |h: f32| (um_floor((clip.top - rect.top) / h), um_floor((clip.bottom - rect.top) / h));
     let columns = |w: f32| (um_floor((clip.left - rect.left) / w), um_floor((clip.right - rect.left) / w));
@@ -139,7 +139,7 @@ pub trait FullHost {
 
 /// `UIFullBackground::DrawBackground`: the grid of `columns` x `rows` textures, designed for a screen of
 /// `designed`, scaled to the window; each tile under the redraw rectangle stretched onto its overlap.
-pub fn full_draw(
+pub(crate) fn full_draw(
     h: &mut impl FullHost,
     redraw: UiRect,
     texture: (u32, u32),
@@ -192,7 +192,7 @@ pub fn full_draw(
 /// rectangle's overlap with the form (the whole form when they do not overlap: `And` in place leaves it) drawn
 /// onto their overlap with it, rows then columns, in tiles `GERectangle(top left, width, height)` lays out (right
 /// and bottom one pixel in). The last draw's result (`kErrorOK` without one).
-pub fn bfull_draw(
+pub(crate) fn bfull_draw(
     h: &mut impl FullHost,
     form: UiRect,
     redraw: UiRect,
@@ -246,7 +246,7 @@ pub fn bfull_draw(
 /// without one takes the suffix before it), or after the whole name without a `.`. The C++ built the first form in a
 /// 256-byte buffer and the numbers of the second in 3 bytes; past those (names over 240 bytes, grids over 99) it
 /// wrote past them, here the name is whole. `NUL`-terminated, as `name` is.
-pub fn full_tile_name(name: &[u8], row: u32, column: u32) -> Vec<u8> {
+pub(crate) fn full_tile_name(name: &[u8], row: u32, column: u32) -> Vec<u8> {
     let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())];
     // `%ld` of an unsigned long, as `sprintf` and `PlatIToA` printed it
     let (row, column) = (row.wrapping_add(1) as i32, column.wrapping_add(1) as i32);
@@ -268,7 +268,7 @@ pub fn full_tile_name(name: &[u8], row: u32, column: u32) -> Vec<u8> {
 
 /// The rectangle a background is laid out in: the window, inclusive coordinates unless `exclusive`
 /// (`UIBackground::Open`; `RelayoutBackground` always inclusive).
-pub fn screen_rect(width: u32, height: u32, exclusive: bool) -> UiRect {
+pub(crate) fn screen_rect(width: u32, height: u32, exclusive: bool) -> UiRect {
     let offset = if exclusive { 0.0 } else { 1.0 };
     UiRect::new(0.0, 0.0, width as f32 - offset, height as f32 - offset)
 }
@@ -311,7 +311,7 @@ pub fn set_rectangle(h: &mut impl MoveHost, r: UiRect) {
 }
 
 /// `UIBackground::SetVisibility`: a change shown or hidden under the form's lock, its area redrawn.
-pub fn set_visibility(h: &mut impl MoveHost, visible: bool) {
+pub(crate) fn set_visibility(h: &mut impl MoveHost, visible: bool) {
     if visible == h.visible() {
         return;
     }
@@ -332,7 +332,7 @@ pub trait FormTileHost {
 }
 
 /// See [`FormTileHost`].
-pub fn form_tiles(h: &mut impl FormTileHost, rect: UiRect, draw: UiRect, tiles: UiRect) {
+pub(crate) fn form_tiles(h: &mut impl FormTileHost, rect: UiRect, draw: UiRect, tiles: UiRect) {
     let Some(clipped) = and(&rect, &tiles) else {
         return;
     };

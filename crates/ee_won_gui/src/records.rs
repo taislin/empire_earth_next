@@ -229,7 +229,7 @@ pub struct EeWonCompListItemRec {
 }
 
 /// The record of the game's component list item `item` (a `ComponentListItem*`).
-pub fn comp_list_item(item: isize) -> *mut EeWonCompListItemRec {
+pub(crate) fn comp_list_item(item: isize) -> *mut EeWonCompListItemRec {
     (item as usize).wrapping_add(EE_WON_COMP_LIST_ITEM_AT) as *mut EeWonCompListItemRec
 }
 

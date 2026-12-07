@@ -34,8 +34,11 @@ const SIGHT_SNAPSHOT: u32 = 19;
 /// `EESimCaptureRecord::Only(tag)` (0 clears it).
 fn capture_only(tag: i64) {
     let tag = tag as u32;
-    // SAFETY: one tag
-    unsafe { cap::ee_app_capture_only(&tag, (tag != 0) as u32) };
+    if tag != 0 {
+        cap::ee_app_capture_only(&[tag]);
+    } else {
+        cap::ee_app_capture_only(&[]);
+    }
 }
 
 /// `EECombatCaptureFlush`.
@@ -321,14 +324,12 @@ pub(super) const WORLD_TRADE_RATE_FOOD_WOOD: u32 = 92;
 
 /// The unit's Rust record (`static_cast<EeUnitsUnitFields*>`; the live unit's, read on the thread that owns it).
 fn unit_fields(u: usize) -> *const ee_sim::world::unit_fields::EeUnitsUnitFields {
-    // SAFETY: a live unit of the world (the record's address only)
-    unsafe { gc::records::un_fields(u) }
+    gc::records::un_fields(u)
 }
 
 /// The complex unit's Rust record (`static_cast<EeUnitsComplexUnitFields*>`).
 fn cx_fields(c: usize) -> *const ee_sim::world::unit_fields::EeUnitsComplexUnitFields {
-    // SAFETY: as unit_fields
-    unsafe { gc::records::cx_fields(c) }
+    gc::records::cx_fields(c)
 }
 
 /// gPhysics' saved block (EE-SIM's reads while the physics lives).
@@ -341,7 +342,7 @@ pub(super) fn physics_record() -> ee_sim::units::physics_save::EeUnitsPhysicsSav
 /// The complex unit's class category (`mUnitClass->mCategory`).
 fn category_of(c: usize) -> i64 {
     // SAFETY: the live unit's record
-    let class = unsafe { (*unit_fields(c)).mUnitClass } as usize;
+    let class = crate::gamecpp::records::unit_class(c);
     crate::gamecpp::records::uc(class).mCategory as i64
 }
 
@@ -353,9 +354,9 @@ fn world(id: u32) -> ee_data::tables::EeDataWorldEntry {
 /// The player's first living building (0: none).
 fn first_building(player: u32) -> usize {
     let p = crate::tech_tree::objects::world_player(player as i64);
-    let mut u = if p != 0 { gc::pobj(p).mFirstUnit as usize } else { 0 };
+    let mut u = if p != 0 { gc::pobj(p).mFirstUnit.raw() } else { 0 };
     while u != 0 {
-        if !crate::gamecpp::records::un(u).mComplexUnit.is_null()
+        if crate::gamecpp::records::un(u).mComplexUnit.is_some()
             && (crate::gamecpp::records::un(u).mHitPoints as i64) as i32 > 0
             && h(O::UnitIsBuilding, u, &[]) != 0
         {
@@ -385,14 +386,12 @@ pub fn flare(player: u32) -> EeSimDriverSpot {
             .collect();
     for &a in &allies {
         // SAFETY: two live players
-        unsafe {
-            ee_sim::units::player_kind::ee_units_player_flare_received(
-                a as *mut std::ffi::c_void,
-                human as *mut std::ffi::c_void,
-                x as i32,
-                y as i32,
-            )
-        };
+        ee_sim::units::player_kind::ee_units_player_flare_received(
+            a as *mut std::ffi::c_void,
+            human as *mut std::ffi::c_void,
+            x as i32,
+            y as i32,
+        );
     }
     EeSimDriverSpot { found: true, x, y, count: allies.len() as u32 }
 }
@@ -417,7 +416,7 @@ pub fn volcano_boulders() -> Vec<u32> {
     let mut out = Vec::new();
     for i in 0..h(O::NumPlayers, 0, &[]) {
         let p = crate::tech_tree::objects::world_player(i);
-        let mut u = if p != 0 { gc::pobj(p).mFirstUnit as usize } else { 0 };
+        let mut u = if p != 0 { gc::pobj(p).mFirstUnit.raw() } else { 0 };
         while u != 0 {
             if h(O::UnitType, u, &[]) == boulder {
                 out.push(gc::h(gc::O::RoUnitId, u, &[]) as u32);
@@ -444,7 +443,7 @@ pub fn world_map_and_lock() -> (usize, *const ee_base::ts::EeTsLock) {
     #[cfg(not(test))]
     {
         use crate::rts::world::WorldCpp;
-        let world = core::ptr::addr_of_mut!(crate::gamecpp::global_objects::gWorld) as usize;
+        let world = crate::gamecpp::global_objects::gWorld.as_mut_ptr() as usize;
         // SAFETY: the game's world object's record (RTSWorld.cpp's cast)
         let r = unsafe { &*ee_base::shim::ShimFfi.fields(world) };
         (r.mMap as usize, r.mLock as *const ee_base::ts::EeTsLock)
@@ -543,12 +542,11 @@ fn tag(name: &[u8; 4]) -> i64 {
 
 fn capture_only_list(tags: &[i64]) {
     let list: Vec<u32> = tags.iter().map(|&t| t as u32).collect();
-    // SAFETY: the list's tags
-    unsafe { cap::ee_app_capture_only(list.as_ptr(), list.len() as u32) };
+    cap::ee_app_capture_only(&list);
 }
 
 /// The combat formulas' sweep's host: EECanHeal, a unit's position, a class's projectile's acceleration.
-unsafe extern "C" fn combat_host(_ctx: *mut c_void, op: u32, a: u64, b: u64, out: *mut f32) -> i32 {
+fn combat_host(op: u32, a: u64, b: u64, out: &mut [f32; 3]) -> i32 {
     use super::combat_sweep::*;
     match op {
         EE_SIM_DRIVER_COMBAT_CAN_HEAL => {
@@ -556,7 +554,7 @@ unsafe extern "C" fn combat_host(_ctx: *mut c_void, op: u32, a: u64, b: u64, out
             0
         }
         EE_SIM_DRIVER_COMBAT_POSITION => {
-            h(O::ComplexPosition, a as usize, &[out as i64]);
+            h(O::ComplexPosition, a as usize, &[out.as_mut_ptr() as i64]);
             0
         }
         EE_SIM_DRIVER_COMBAT_PROJECTILE => {
@@ -564,8 +562,7 @@ unsafe extern "C" fn combat_host(_ctx: *mut c_void, op: u32, a: u64, b: u64, out
             if projectile == 0 {
                 return 0;
             }
-            // SAFETY: the sweep's out values (three floats)
-            unsafe { *out = hd(O::ClassAcceleration, projectile, &[], &[]) };
+            out[0] = hd(O::ClassAcceleration, projectile, &[], &[]);
             1
         }
         _ => 0,
@@ -596,11 +593,9 @@ fn combat_capture_sweep() {
         tick_seconds: physics_record().mTickSeconds,
         regeneration_interval: rules().combat.regeneration_interval,
         conversion_faith_cost: world(WORLD_CONVERSION_FAITH_COST).mLongValue,
-        ctx: std::ptr::null_mut(),
         host: combat_host,
     };
-    // SAFETY: the sweep's input, alive through the call
-    unsafe { super::combat_sweep::ee_sim_driver_combat_sweep(&sweep) };
+    super::combat_sweep::ee_sim_driver_combat_sweep(&sweep);
 }
 
 /// A player's living, armed units on the map in its list order (`priests`: priests kept; `missiles`: missiles and
@@ -608,12 +603,12 @@ fn combat_capture_sweep() {
 fn armed_units(player: usize, priests: bool, missiles: bool) -> Vec<usize> {
     let (missile, torpedo) = (EEUnitCategory::kUnitCategoryMissile as i64, EEUnitCategory::kUnitCategoryTorpedo as i64);
     let mut all = Vec::new();
-    let mut u = if player != 0 { gc::pobj(player).mFirstUnit as usize } else { 0 };
+    let mut u = if player != 0 { gc::pobj(player).mFirstUnit.raw() } else { 0 };
     while u != 0 {
-        let c = crate::gamecpp::records::un(u).mComplexUnit as usize;
+        let c = crate::gamecpp::records::complex_of(u);
         if c != 0
             && (crate::gamecpp::records::un(u).mHitPoints as i64) as i32 > 0
-            && !unsafe { (*unit_fields(u)).mStats }.is_null()
+            && unsafe { (*unit_fields(u)).mStats }.is_some()
             && h(O::ComplexOnMap, c, &[]) != 0
             && (crate::gamecpp::records::rts(c).mTileX as i64) as i32 != -10000
             && hd(O::ComplexAttack, c, &[], &[]) > 0.0
@@ -644,20 +639,19 @@ fn list_search_sweep() {
         let all = armed_units(player, false, true);
         let first = all.len().saturating_sub(64);
         for &a in &all[first..] {
-            use ee_sim::world::unit_arrays::RawArray;
             let ignored = || cx_fields(a).cast_mut();
-            // SAFETY: the live complex unit's record (its ignored targets, a Rust-owned array)
-            let saved = unsafe { (*ignored()).mIgnoredTargets.as_slice().to_vec() };
+            // SAFETY: the live complex unit's record (its ignored targets, owned Vec)
+            let saved = unsafe { (*ignored()).mIgnoredTargets.clone() };
             let (x, y) =
                 ((crate::gamecpp::records::rts(a).mTileX as i64), (crate::gamecpp::records::rts(a).mTileY as i64));
             hf(O::SearchAlongList, a, &[x, y], &[1.0]);
             // SAFETY: as above
-            unsafe { (*ignored()).mIgnoredTargets.assign(&saved) };
+            unsafe { (*ignored()).mIgnoredTargets.clone_from(&saved) };
             let (x, y) =
                 ((crate::gamecpp::records::rts(a).mTileX as i64), (crate::gamecpp::records::rts(a).mTileY as i64));
             hf(O::SearchAlongList, a, &[x + 2, y - 2], &[1.5]);
             // SAFETY: as above
-            unsafe { (*ignored()).mIgnoredTargets.assign(&saved) };
+            unsafe { (*ignored()).mIgnoredTargets = saved };
         }
     }
     capture_only(0);
@@ -738,13 +732,7 @@ fn missile_sweep() {
                 h(O::ComplexSetLocation, m, &[&start as *const GeTransformation as i64]);
                 crate::gamecpp::gameops_direct::cx_set_launcher_class(
                     m,
-                    &[
-                        if launchers[k] != 0 {
-                            launchers[k]
-                        } else {
-                            (unsafe { (*unit_fields(a)).mUnitClass }) as usize
-                        } as i64,
-                    ],
+                    &[if launchers[k] != 0 { launchers[k] } else { crate::gamecpp::records::unit_class(a) } as i64],
                     &[],
                 );
                 crate::gamecpp::gameops_direct::cx_set_owner(m, &[a as i64], &[]);
@@ -763,14 +751,14 @@ fn missile_sweep() {
                     crate::gamecpp::gameops_direct::cx_set_flight_time(m, &[300], &[]);
                 }
                 // onto the map, as the next tick's EEPhysics::FlushWorld puts a launched shot
-                let world = core::ptr::addr_of_mut!(crate::gamecpp::global_objects::gWorld);
+                let world = crate::gamecpp::global_objects::gWorld.as_mut_ptr();
                 // SAFETY: the live world, under the world lock
-                unsafe { super::sed_host::ee_rts_world_flush_queued_placements(world.cast()) };
+                super::sed_host::ee_rts_world_flush_queued_placements(world as usize);
                 h(O::PlayerAddPendingUnits, owner, &[]);
                 let mut t = 0;
                 while t < 120
                     && (crate::gamecpp::records::rts(m).mTileX as i64) as i32 != -10000
-                    && !unsafe { (*cx_fields(m)).mGoalState }.is_null()
+                    && unsafe { (*cx_fields(m)).mGoalState }.is_some()
                 {
                     h(O::ClassStep, class, &[m as i64]);
                     let tick = physics_record().mTickTimeMs;
@@ -839,7 +827,7 @@ pub fn sweep(kind: i32, arg: i32) {
         EE_SIM_DRIVER_SWEEP_FIVE_MINUTES => {
             // every five game minutes of a captured game
             // SAFETY: the simulation thread holds the world
-            unsafe { ee_sim::formations::units::capture_sweep() };
+            ee_sim::formations::units::capture_sweep();
             combat_capture_sweep();
             tech_capture::ee_gamecpp_tech_capture_sweep(); // the tech trees' sweep (ee/EETechCapture.h)
             calamity_capture::ee_gamecpp_capture_calamity_sweep(); // CanCastAt over every calamity class (ee/EETechCapture.h)
@@ -855,7 +843,7 @@ pub fn sweep(kind: i32, arg: i32) {
             ];
             // SAFETY: the seven rates; the sweeps over the world views
             unsafe {
-                sys::ee_netmsg_capture_decision_sweep(rates.as_ptr());
+                sys::ee_netmsg_capture_decision_sweep(&rates);
                 sys::ee_units_select_pick_sweep(); // the box selection's pick over every player's units
                 sys::ee_units_fill_sweep(); // the active groups' Fill test over every player's units
             }

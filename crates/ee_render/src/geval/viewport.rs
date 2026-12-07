@@ -1,6 +1,6 @@
 //! `GEViewport` (`GEViewport.cpp`): the camera-space clipping planes, the orthographic and perspective projections
 //! with their screen-to-world matrices, and the world-space corners and planes of the frustum under a screen
-//! rectangle. The C++ class stays the type callers use; `GeViewport` is its `#[repr(C)]` mirror (the layout is pinned
+//! rectangle. The C++ class stays the type callers use; `GeViewport` is its C-layout mirror (the layout is pinned
 //! by `Graphics Engine/GERustViewport.h`), and the C++ members forward here.
 //!
 //! The graphics thread, the camera control and the UI call this (not the simulation), but the C++'s `f32` order is

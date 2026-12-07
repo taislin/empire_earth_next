@@ -80,6 +80,12 @@ impl Player {
         PlayerId::new(self.rts.mPlayerID as u8)
     }
 
+    /// Stable address of this `Box<Player>` for transitional handle callers.
+    #[inline]
+    pub fn as_handle(&self) -> u64 {
+        std::ptr::from_ref(self) as usize as u64
+    }
+
     /// Raw `mPlayerID` value.
     #[allow(clippy::unnecessary_cast)]
     pub fn raw_id(&self) -> u32 {

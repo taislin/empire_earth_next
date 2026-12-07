@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::herd::{ee_cp_herd_push, EeHerdIo};
+use super::herd::EeHerdIo;
 use super::town::*;
 
 const PLAYER: u64 = 0x7000;
@@ -32,15 +32,15 @@ impl World {
         };
         self.units.insert(p, u);
     }
-    fn push(io: &TownIo, points: &[(i64, i64)]) {
+    fn push(io: &mut TownIo, points: &[(i64, i64)]) {
         for &(x, y) in points {
-            ee_cp_herd_push(io.list, x, y, 0, 0);
+            io.list.push([x, y, 0, 0]);
         }
     }
 }
 
 impl TownHost for World {
-    fn call(&mut self, op: i32, a: u64, _b: u64, io: &mut TownIo) -> i64 {
+    fn call(&mut self, _f: &mut EeTownFields, op: i32, a: u64, _b: u64, io: &mut TownIo) -> i64 {
         let t = (io.v[0], io.v[1]);
         match op {
             EE_CP_TOWN_UNIT => {
@@ -105,7 +105,7 @@ impl TownHost for World {
                 0
             }
             EE_CP_TOWN_SET_PATROL => {
-                self.patrol_points = io.input_len;
+                self.patrol_points = io.input.len();
                 0
             }
             EE_CP_TOWN_DROP_PATROL => {
@@ -127,8 +127,7 @@ fn buildings_count_and_walls_count_a_tenth() {
     w.building(0x200, 11, 10, 25, 0x30, true);
     w.building(0x300, 40, 40, 10, 0x30, false);
     let mut f = EeTownFields::default();
-    // SAFETY: f outlives the town value
-    let mut t = unsafe { Town::new(&mut w, &mut f) };
+    let mut t = Town::new(&mut w, &mut f);
     t.reset();
     assert!(t.add_unit(0x100));
     assert!(t.add_unit(0x200));
@@ -146,13 +145,11 @@ fn a_removal_counts_down_to_zero_at_least() {
     let mut w = World::default();
     w.building(0x100, 10, 10, 50, 0x42, false);
     let mut f = EeTownFields::default();
-    // SAFETY: f outlives the town value
-    let mut t = unsafe { Town::new(&mut w, &mut f) };
+    let mut t = Town::new(&mut w, &mut f);
     t.reset();
     t.add_unit(0x100);
     assert_eq!(f.mNumAirports, 1);
-    // SAFETY: as above
-    let mut t = unsafe { Town::new(&mut w, &mut f) };
+    let mut t = Town::new(&mut w, &mut f);
     assert!(t.remove_unit(0x100));
     // an empty town takes any building: its tile is not there, the counters stay at 0
     assert!(!t.remove_unit(0x100));
@@ -166,8 +163,7 @@ fn a_merge_adds_the_counters_and_tiles() {
     let mut f = EeTownFields { mNumUnits: 2, mValue: 10, ..Default::default() };
     let o = EeTownFields { mNumUnits: 3, mValue: 5, mNumDocks: 1, ..Default::default() };
     w.tiles = vec![(1, 1), (2, 2)];
-    // SAFETY: f outlives the town value
-    unsafe { Town::new(&mut w, &mut f) }.merge(0x900, &o);
+    Town::new(&mut w, &mut f).merge(0x900, &o);
     assert_eq!((f.mNumUnits, f.mValue, f.mNumDocks), (5, 15, 1));
 }
 
@@ -176,7 +172,6 @@ fn near_water_asks_the_water_and_space_continents_only() {
     // from the last: a cliff (3: not asked), a space continent 9 tiles off, a water continent 11 tiles off
     let mut w = World { tiles: vec![(1, 1)], continents: vec![(2, 2, 11), (3, 4, 9), (4, 3, 1)], ..Default::default() };
     let mut f = EeTownFields { mContinent: 1, ..Default::default() };
-    // SAFETY: f outlives the town value
-    assert!(!unsafe { Town::new(&mut w, &mut f) }.update_near_water());
+    assert!(!Town::new(&mut w, &mut f).update_near_water());
     assert_eq!((f.mNearWater, f.mNearMapEdge, w.closest_asked), (false, true, 2));
 }

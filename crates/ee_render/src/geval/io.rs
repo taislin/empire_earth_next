@@ -56,40 +56,40 @@ impl CppFileIo {
 
 impl FieldIo for CppFileIo {
     fn read_u8(&mut self, out: &mut u8) -> i32 {
-        i32::from(self.0.read_u8(out))
+        self.0.read_u8(out)
     }
     fn read_u16(&mut self, out: &mut u16) -> i32 {
-        i32::from(self.0.read_u16(out))
+        self.0.read_u16(out)
     }
     fn read_u32(&mut self, out: &mut u32) -> i32 {
-        i32::from(FsFile::read_u32(&mut self.0, out))
+        FsFile::read_u32(&mut self.0, out)
     }
     fn read_f32(&mut self, out: &mut f32) -> i32 {
-        i32::from(self.0.read_f32(out))
+        self.0.read_f32(out)
     }
     fn write_u8(&mut self, value: u8) -> i32 {
-        i32::from(self.0.write_u8(value))
+        self.0.write_u8(value)
     }
     fn write_u16(&mut self, value: u16) -> i32 {
-        i32::from(self.0.write_u16(value))
+        self.0.write_u16(value)
     }
     fn write_u32(&mut self, value: u32) -> i32 {
-        i32::from(FsWrite::write_u32(&mut self.0, value))
+        FsWrite::write_u32(&mut self.0, value)
     }
     fn write_f32(&mut self, value: f32) -> i32 {
-        i32::from(self.0.write_f32(value))
+        self.0.write_f32(value)
     }
     #[allow(clippy::unnecessary_cast)]
     fn read_bytes(&mut self, out: &mut [u8], read: &mut u32) -> i32 {
         let (status, n) = self.0.read_text(out);
         *read = n as u32;
-        i32::from(status)
+        status
     }
     #[allow(clippy::unnecessary_cast)]
     fn write_bytes(&mut self, data: &[u8], written: &mut u32) -> i32 {
         let (status, n) = self.0.write_text(data);
         *written = n as u32;
-        i32::from(status)
+        status
     }
     fn get_position(&mut self, _out: &mut i32) -> i32 {
         9

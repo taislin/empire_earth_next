@@ -12,19 +12,163 @@
 #![allow(non_upper_case_globals)]
 
 use core::ffi::{c_char, c_void};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, Ordering::Relaxed};
 
-/// A pointer global's storage (`*mut c_void` is not Sync; written on subsystem threads).
+type RawPtr = *mut c_void;
+type PtrSlot = AtomicPtr<c_void>;
+type EmptyBuf = [c_char; 4];
+
+/// Atomic `f32` backed by `AtomicU32` bit-patterns.
+pub struct AtomicF32(AtomicU32);
+
+impl AtomicF32 {
+    pub const fn new(v: f32) -> Self {
+        Self(AtomicU32::new(v.to_bits()))
+    }
+    pub fn load(&self) -> f32 {
+        f32::from_bits(self.0.load(Relaxed))
+    }
+    pub fn store(&self, v: f32) {
+        self.0.store(v.to_bits(), Relaxed);
+    }
+}
+
+pub trait GlobalLoad {
+    type Value;
+    fn load(&self) -> Self::Value;
+}
+
+pub trait GlobalStore: GlobalLoad {
+    fn store(&self, v: Self::Value);
+}
+
+impl GlobalLoad for PtrSlot {
+    type Value = RawPtr;
+    fn load(&self) -> RawPtr {
+        self.load(Relaxed)
+    }
+}
+impl GlobalStore for PtrSlot {
+    fn store(&self, v: RawPtr) {
+        self.store(v, Relaxed);
+    }
+}
+
+impl GlobalLoad for AtomicI32 {
+    type Value = i32;
+    fn load(&self) -> i32 {
+        self.load(Relaxed)
+    }
+}
+impl GlobalStore for AtomicI32 {
+    fn store(&self, v: i32) {
+        self.store(v, Relaxed);
+    }
+}
+
+impl GlobalLoad for AtomicU32 {
+    type Value = u32;
+    fn load(&self) -> u32 {
+        self.load(Relaxed)
+    }
+}
+impl GlobalStore for AtomicU32 {
+    fn store(&self, v: u32) {
+        self.store(v, Relaxed);
+    }
+}
+
+impl GlobalLoad for AtomicBool {
+    type Value = bool;
+    fn load(&self) -> bool {
+        self.load(Relaxed)
+    }
+}
+impl GlobalStore for AtomicBool {
+    fn store(&self, v: bool) {
+        self.store(v, Relaxed);
+    }
+}
+
+impl GlobalLoad for AtomicF32 {
+    type Value = f32;
+    fn load(&self) -> f32 {
+        AtomicF32::load(self)
+    }
+}
+impl GlobalStore for AtomicF32 {
+    fn store(&self, v: f32) {
+        AtomicF32::store(self, v);
+    }
+}
+
+impl GlobalLoad for EmptyBuf {
+    type Value = EmptyBuf;
+    fn load(&self) -> EmptyBuf {
+        *self
+    }
+}
+
+impl GlobalLoad for [i32; 16] {
+    type Value = [i32; 16];
+    fn load(&self) -> [i32; 16] {
+        *self
+    }
+}
+
+macro_rules! atomic_val {
+    (i32, $init:expr) => {
+        AtomicI32::new($init)
+    };
+    (u32, $init:expr) => {
+        AtomicU32::new($init)
+    };
+    (bool, $init:expr) => {
+        AtomicBool::new($init)
+    };
+    (f32, $init:expr) => {
+        AtomicF32::new($init)
+    };
+}
+
+macro_rules! atomic_ty {
+    (i32) => {
+        AtomicI32
+    };
+    (u32) => {
+        AtomicU32
+    };
+    (bool) => {
+        AtomicBool
+    };
+    (f32) => {
+        AtomicF32
+    };
+}
+
+/// Atomic global storage for subsystem pointers and scalars.
 macro_rules! ee_globals {
-    ($(ptr $name:ident = $msvc:literal;)* $(val $vname:ident: $ty:ty = $init:expr => $vmsvc:literal;)*) => {
+    (
+        $(ptr $name:ident = $msvc:literal;)*
+        $(val $vname:ident: $ty:ident = $init:expr => $vmsvc:literal;)*
+        $(ro $rname:ident: $rty:ty = $rinit:expr => $rmsvc:literal;)*
+    ) => {
         $(
-            pub static mut $name: *mut c_void = core::ptr::null_mut();
+            pub static $name: PtrSlot = AtomicPtr::new(core::ptr::null_mut());
         )*
         $(
-            pub static mut $vname: $ty = $init;
+            pub static $vname: atomic_ty!($ty) = atomic_val!($ty, $init);
+        )*
+        $(
+            pub static $rname: $rty = $rinit;
         )*
         /// The globals' names and their Windows symbols, for the tests.
         #[cfg(test)]
-        pub(crate) const NAMES: &[(&str, &str)] = &[$((stringify!($name), $msvc),)* $((stringify!($vname), $vmsvc),)*];
+        pub(crate) const NAMES: &[(&str, &str)] = &[
+            $((stringify!($name), $msvc),)*
+            $((stringify!($vname), $vmsvc),)*
+            $((stringify!($rname), $rmsvc),)*
+        ];
     };
 }
 
@@ -109,7 +253,6 @@ ee_globals! {
     val gFreeCamera: bool = false => "?gFreeCamera@@3_NA";
     val gGhostUnitsChanged: bool = false => "?gGhostUnitsChanged@@3_NA";
     val sIconsLoaded: bool = false => "?sIconsLoaded@@3_NA";
-    val gEmptyString: [c_char; 4] = [0; 4] => "?gEmptyString@@3PADA";
     // port: the farthest zoom (1.0 in the original; the camera's distance grows linearly past it, its pitch stays at
     // the farthest), from config.yaml's camera: maximum_zoom_out (EEPreferences; was EECameraControl.cpp's)
     val gCameraMaxZoom: f32 = 2.0 => "?gCameraMaxZoom@@3MA";
@@ -135,7 +278,8 @@ ee_globals! {
     // the default and first cliff terrains (were EETerrainTable.cpp's; the terrain table's load sets them)
     val gDefaultTerrain: i32 = 0 => "?gDefaultTerrain@@3JA";
     val gFirstCliffTerrain: i32 = 0 => "?gFirstCliffTerrain@@3JA";
-    val gDefaultPlayerColors: [i32; 16] = [0, 1, 4, 9, 2, 15, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15]
+    ro gEmptyString: [c_char; 4] = [0; 4] => "?gEmptyString@@3PADA";
+    ro gDefaultPlayerColors: [i32; 16] = [0, 1, 4, 9, 2, 15, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15]
         => "?gDefaultPlayerColors@@3PAJA";
 }
 
@@ -144,7 +288,7 @@ pub(crate) fn graphics_post_resume() {
     // SAFETY: the game's graphics thread object
     #[cfg(not(test))]
     unsafe {
-        crate::rts::graphics::ee_rts_graphics_post_resume(*core::ptr::addr_of!(gGraphics))
+        crate::rts::graphics::ee_rts_graphics_post_resume(get!(gGraphics))
     };
 }
 
@@ -153,15 +297,14 @@ pub(crate) fn graphics_post_pause() {
     // SAFETY: the game's graphics thread object
     #[cfg(not(test))]
     unsafe {
-        crate::rts::graphics::ee_rts_graphics_post_pause(*core::ptr::addr_of!(gGraphics))
+        crate::rts::graphics::ee_rts_graphics_post_pause(get!(gGraphics))
     };
 }
 
-/// A global's value, read at once (as the C++ statement `gX` read it: on the thread that owns the subsystem).
+/// A global's value, read atomically.
 macro_rules! get {
     ($g:ident) => {
-        // SAFETY: a plain load of the global's storage; C++ writes it on the same threads as before
-        unsafe { *core::ptr::addr_of!($crate::gamecpp::globals::$g) }
+        $crate::gamecpp::globals::GlobalLoad::load(&$crate::gamecpp::globals::$g)
     };
 }
 pub(crate) use get;
@@ -177,11 +320,20 @@ pub(crate) use have;
 /// `gX = value`.
 macro_rules! set {
     ($g:ident, $value:expr) => {
-        // SAFETY: a plain store to the global's storage, on the thread the C++ statement ran on
-        unsafe { *core::ptr::addr_of_mut!($crate::gamecpp::globals::$g) = $value }
+        $crate::gamecpp::globals::GlobalStore::store(&$crate::gamecpp::globals::$g, $value)
     };
 }
 pub(crate) use set;
+
+/// Atomically swap a pointer global with `value`, returning the previous pointer.
+#[allow(unused_macros)]
+macro_rules! swap {
+    ($g:ident, $value:expr) => {
+        $crate::gamecpp::globals::$g.swap($value, core::sync::atomic::Ordering::Relaxed)
+    };
+}
+#[allow(unused_imports)]
+pub(crate) use swap;
 
 #[cfg(test)]
 mod tests {
@@ -200,24 +352,20 @@ mod tests {
     #[test]
     fn initial_values() {
         // the original's .data values (EELoadNetworkSettings' defaults, the space heights); the rest zero
-        // SAFETY: reads of the statics (no writer in the tests)
-        unsafe {
-            use core::ptr::addr_of;
-            assert_eq!(*addr_of!(gAOCRomanChecksum), 1);
-            assert_eq!(*addr_of!(gEELearningChecksum), 1);
-            assert_eq!(*addr_of!(gBinaryChecksum), 0);
-            assert_eq!(*addr_of!(gSpaceTurretHeight), 0.7f32);
-            assert_eq!(*addr_of!(gSpaceStationHeight), 1.5f32);
-            assert!(!*addr_of!(gFreeCamera));
-            assert_eq!(*addr_of!(gEmptyString), [0; 4]);
-            assert_eq!(*addr_of!(gF4BE374), 1.0f32);
-            let colors = *addr_of!(gDefaultPlayerColors);
-            assert_eq!(colors[..6], [0, 1, 4, 9, 2, 15]);
-            assert!(!*addr_of!(gCameraFollowing) && !*addr_of!(gLocalPlayerOut));
-            assert!(*addr_of!(gB4C3220));
-            assert!((*addr_of!(gPhysics)).is_null());
-            assert!((*addr_of!(gFontTahoma72)).is_null());
-        }
+        assert_eq!(get!(gAOCRomanChecksum), 1);
+        assert_eq!(get!(gEELearningChecksum), 1);
+        assert_eq!(get!(gBinaryChecksum), 0);
+        assert_eq!(get!(gSpaceTurretHeight), 0.7f32);
+        assert_eq!(get!(gSpaceStationHeight), 1.5f32);
+        assert!(!get!(gFreeCamera));
+        assert_eq!(get!(gEmptyString), [0; 4]);
+        assert_eq!(get!(gF4BE374), 1.0f32);
+        let colors = get!(gDefaultPlayerColors);
+        assert_eq!(colors[..6], [0, 1, 4, 9, 2, 15]);
+        assert!(!get!(gCameraFollowing) && !get!(gLocalPlayerOut));
+        assert!(get!(gB4C3220));
+        assert!(get!(gPhysics).is_null());
+        assert!(get!(gFontTahoma72).is_null());
     }
 
     #[test]

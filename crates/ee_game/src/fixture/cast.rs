@@ -5,7 +5,7 @@
 //! "TEST UI cast <enum> <result> at <x> <y>", then every second while a calamity of that class lives "TEST UI
 //! calamity <enum> alive <ms>", and "TEST UI calamity <enum> ended" (or "... timeout" after 90 s).
 
-use ee_sim::world::{PlayerView, UnitView, WorldRead, WorldView};
+use ee_sim::world::{PlayerView, UnitView, WorldView};
 
 use super::host::{self, Call, EeFixtureOp as Op};
 
@@ -52,7 +52,7 @@ pub fn run(class_enum: i64, offset: i64) {
                 continue;
             }
             // SAFETY: the world's write lock is held
-            let t = unsafe { WorldRead::begin() };
+            let t = crate::gamecpp::records::world_read();
             let Some(world) = WorldView::global(&t) else { break };
             let Some(caster) = caster(&world).filter(|_| world.map().is_some()) else {
                 result = "no-caster";

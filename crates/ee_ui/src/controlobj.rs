@@ -361,15 +361,6 @@ pub unsafe fn ee_ui_control_set_rectangle(fields: *mut EeUiControlFields, contro
     unsafe { ee_ui_control_call(fields, EeUiControlCall::SetRectangle, 0, 0, f) };
 }
 
-/// Whether the control (its record) is a `class` (`dynamic_cast`'s answer, by the kind).
-///
-/// # Safety
-/// `fields` a live control's record or NULL (false).
-pub unsafe fn ee_ui_control_is(fields: *const EeUiControlFields, class: EeUiControlKind) -> bool {
-    // SAFETY: the contract
-    !fields.is_null() && unsafe { (*fields).mControlKind }.is_a(class)
-}
-
 /// The inward calls (the C++ class's methods that forward here).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -866,7 +857,7 @@ impl Ctl {
 /// # Safety
 /// `rec` is the live base of `cpp`; `rect` four live floats.
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn ee_ui_control_init(
+pub(crate) unsafe fn ee_ui_control_init(
     rec: *mut EeUiControlFields,
     cpp: *mut c_void,
     host: EeUiHostFn,
@@ -888,7 +879,7 @@ pub unsafe fn ee_ui_control_init(
 ///
 /// # Safety
 /// `rec` is a live record [`ee_ui_control_init`] set up.
-pub unsafe fn ee_ui_control_release(rec: *mut EeUiControlFields) {
+pub(crate) unsafe fn ee_ui_control_release(rec: *mut EeUiControlFields) {
     // SAFETY: the contract
     let cpp = unsafe { (*rec).mCpp };
     crate::direct::forget_control(cpp);

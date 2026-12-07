@@ -46,6 +46,7 @@ pub struct ComboFields {
 pub struct ComboState {
     pub f: ComboFields,
     /// `mRectangle`.
+    #[allow(dead_code)]
     pub rect: UiRect,
     /// `mIndex`.
     pub index: u32,
@@ -236,13 +237,13 @@ impl<'a, H: ComboHost> Combo<'a, H> {
 }
 
 /// The constructor's drop button: as wide as the control is high, at its right end.
-pub fn drop_rect(control: &UiRect, given: &UiRect) -> UiRect {
+pub(crate) fn drop_rect(control: &UiRect, given: &UiRect) -> UiRect {
     UiRect { top: given.top, left: control.right - given.height(), right: given.right, bottom: given.bottom }
 }
 
 /// The constructor's text box: from the top-left, as wide as the control less the drop button plus one pixel, as
 /// high as the given rectangle (`GERectangle(point, width, height)`: inclusive edges).
-pub fn text_rect(control: &UiRect, given: &UiRect, drop_width: u32) -> UiRect {
+pub(crate) fn text_rect(control: &UiRect, given: &UiRect, drop_width: u32) -> UiRect {
     let width = control.width() - drop_width as f32 + 1.0;
     let left = given.left;
     let top = given.top;
@@ -250,13 +251,13 @@ pub fn text_rect(control: &UiRect, given: &UiRect, drop_width: u32) -> UiRect {
 }
 
 /// The constructor's list: below the text box, as high as the most the list may be.
-pub fn list_rect(control: &UiRect, text_bottom: f32, max_height: u32) -> UiRect {
+pub(crate) fn list_rect(control: &UiRect, text_bottom: f32, max_height: u32) -> UiRect {
     UiRect::new(control.left, text_bottom, control.right, text_bottom + max_height as f32)
 }
 
 /// `UIComboBox::AddString`: selects the edit box's text in the list (OK), or adds it at the top and selects it (not
 /// found); empty text fails.
-pub fn add_string(m: &impl Mbcs, h: &mut impl ComboHost) -> i32 {
+pub(crate) fn add_string(m: &impl Mbcs, h: &mut impl ComboHost) -> i32 {
     let text = h.edit_text();
     let mut i = h.line_count() as i32;
     if crate::text::is_empty(&text) {
@@ -285,7 +286,7 @@ pub fn add_string(m: &impl Mbcs, h: &mut impl ComboHost) -> i32 {
 }
 
 /// `UIComboBox::InsertLine`: a list line at an index; an open list reopens to resize.
-pub fn insert_line(h: &mut impl ComboHost, text: &[u8], i: u32) {
+pub(crate) fn insert_line(h: &mut impl ComboHost, text: &[u8], i: u32) {
     h.set_dirty();
     h.list_insert_line(text, i);
     Combo::new(h).reopen();
@@ -293,7 +294,7 @@ pub fn insert_line(h: &mut impl ComboHost, text: &[u8], i: u32) {
 
 /// After `AppendLine` / `AppendStringArray` changed the list (the C++ dirtied the box and appended): an open list
 /// reopens to resize.
-pub fn reopen(h: &mut impl ComboHost) {
+pub(crate) fn reopen(h: &mut impl ComboHost) {
     Combo::new(h).reopen();
 }
 
@@ -305,7 +306,7 @@ pub fn change_selection(h: &mut impl ComboHost) {
 }
 
 /// `UIComboBox::ChangeWidth`: the text box less the scroll bar's width, the list, then the control.
-pub fn change_width(h: &mut impl ComboHost, width: u32) {
+pub(crate) fn change_width(h: &mut impl ComboHost, width: u32) {
     let mut r = h.rect_of(ComboPart::TextBox);
     let w = width as f32;
     r.right = r.left + w - SCROLL_BAR_WIDTH;
@@ -316,7 +317,7 @@ pub fn change_width(h: &mut impl ComboHost, width: u32) {
 }
 
 /// `UIComboBox::CloseListBox`: the control shrinks back to the text box and the drop button.
-pub fn close_list_box(h: &mut impl ComboHost) {
+pub(crate) fn close_list_box(h: &mut impl ComboHost) {
     let mut c = Combo::new(h);
     // only without an edit box (`mEditBox == NULL`): an edit box keeps the keyboard
     if c.h.has_label() {
@@ -368,7 +369,7 @@ pub fn copy_data(h: &mut impl ComboHost) -> i32 {
 }
 
 /// `UIComboBox::DeleteAllEntries`: no lines, no text, no selection.
-pub fn delete_all_entries(h: &mut impl ComboHost) {
+pub(crate) fn delete_all_entries(h: &mut impl ComboHost) {
     h.list_delete_all();
     h.clear_text();
     h.set_dirty();
@@ -395,7 +396,7 @@ pub fn delete_line(h: &mut impl ComboHost, line: u32) {
 }
 
 /// `UIComboBox::HideControl`: an open list closes and gives up the mouse and the keyboard.
-pub fn hide_control(h: &mut impl ComboHost) {
+pub(crate) fn hide_control(h: &mut impl ComboHost) {
     if !h.load().f.is_list_box_open {
         return;
     }
@@ -406,7 +407,7 @@ pub fn hide_control(h: &mut impl ComboHost) {
 
 /// `UIComboBox::MouseLButtonDown`: opens the list (or, on an edit box's text, starts editing), or picks in / closes
 /// the open list.
-pub fn mouse_l_button_down(h: &mut impl ComboHost) -> i32 {
+pub(crate) fn mouse_l_button_down(h: &mut impl ComboHost) -> i32 {
     let mut c = Combo::new(h);
     let mut r = OK;
     if !c.s.f.is_list_box_open && !c.h.has_mouse_capture() {
@@ -440,7 +441,7 @@ pub fn mouse_l_button_down(h: &mut impl ComboHost) -> i32 {
 
 /// `UIComboBox::MouseLButtonUp`: a release on a line (or the second release anywhere) commits the line and closes the
 /// list; the first release after opening keeps it open.
-pub fn mouse_l_button_up(h: &mut impl ComboHost) -> i32 {
+pub(crate) fn mouse_l_button_up(h: &mut impl ComboHost) -> i32 {
     let mut c = Combo::new(h);
     let mut list = c.h.rect_of(ComboPart::List);
     if c.s.f.is_list_box_open {
@@ -491,7 +492,7 @@ pub fn mouse_move(h: &mut impl ComboHost, at: UiPoint) -> i32 {
 }
 
 /// `UIComboBox::MouseWheelTurned`: scrolls the open list; fails while it is closed.
-pub fn mouse_wheel_turned(h: &mut impl ComboHost, delta: i32) -> i32 {
+pub(crate) fn mouse_wheel_turned(h: &mut impl ComboHost, delta: i32) -> i32 {
     if h.load().f.is_list_box_open {
         h.list_wheel(delta)
     } else {
@@ -501,7 +502,7 @@ pub fn mouse_wheel_turned(h: &mut impl ComboHost, delta: i32) -> i32 {
 
 /// `UIComboBox::OpenListBox`'s rectangles: the list's and the control's. Below the text box when the list fits there
 /// or there is more room below, else above it; never taller than the room on that side.
-pub fn open_rects(
+pub(crate) fn open_rects(
     tb: &UiRect,
     drop: &UiRect,
     lines: u32,
@@ -544,7 +545,7 @@ pub fn open_rects(
 
 /// `UIComboBox::OpenListBox`: lays the list out ([`open_rects`]), becomes the form's popup, captures the mouse and
 /// the keyboard and fires the list-opened trigger.
-pub fn open_list_box(h: &mut impl ComboHost) {
+pub(crate) fn open_list_box(h: &mut impl ComboHost) {
     let mut c = Combo::new(h);
     let window = c.h.window_height();
     let (list, rect) = open_rects(
@@ -574,7 +575,7 @@ pub fn open_list_box(h: &mut impl ComboHost) {
 }
 
 /// `UIComboBox::ProcessDown` / `ProcessUp`: the list's selection in the text box after an arrow key, or no text.
-pub fn process_arrow(h: &mut impl ComboHost) {
+pub(crate) fn process_arrow(h: &mut impl ComboHost) {
     let mut c = Combo::new(h);
     if c.take_list_selection() == OK {
         let sel = c.s.f.current_selection;
@@ -586,7 +587,7 @@ pub fn process_arrow(h: &mut impl ComboHost) {
 }
 
 /// `UIComboBox::SetCurrentSelection`: selects and shows a line; an index past the lines is ignored.
-pub fn set_current_selection(h: &mut impl ComboHost, i: u32) {
+pub(crate) fn set_current_selection(h: &mut impl ComboHost, i: u32) {
     let mut sel: u32 = 0;
     h.list_selection(&mut sel);
     if i >= h.line_count() {
@@ -632,7 +633,7 @@ pub fn tabbed_to(h: &mut impl ComboHost) {
 }
 
 /// `UIComboBox::TabbedFrom`: closes the list and gives up the mouse and the keyboard.
-pub fn tabbed_from(h: &mut impl ComboHost) {
+pub(crate) fn tabbed_from(h: &mut impl ComboHost) {
     if h.load().f.is_list_box_open {
         h.close_list();
     } else {
@@ -694,7 +695,7 @@ pub fn update_keyboard(h: &mut impl ComboHost) -> i32 {
 }
 
 /// `UIComboBox::UpdateTranslatedKey`: a typed character goes to the open list, else to the text box.
-pub fn update_translated_key(h: &mut impl ComboHost) -> i32 {
+pub(crate) fn update_translated_key(h: &mut impl ComboHost) -> i32 {
     let part = if h.load().f.is_list_box_open { ComboPart::List } else { ComboPart::TextBox };
     h.part_translated_key(part)
 }

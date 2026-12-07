@@ -122,7 +122,7 @@ pub fn SPIMGetOutputDevices() -> Vec<String> {
 
 pub fn activate_mixer() -> i32 {
     if mixer().is_active() {
-        return plugin::SPIM_OK as i32;
+        return plugin::SPIM_OK;
     }
     let name = OUTPUT_DEVICE.lock().unwrap_or_else(|e| e.into_inner()).clone();
     // the headless simulation mixes on the game's clock, so its sounds end at the same game time in every run
@@ -133,21 +133,21 @@ pub fn activate_mixer() -> i32 {
     };
     let rate = crate::mixer::device::open(&name, output, |buf| mixer().mix(buf));
     mixer().activated(rate);
-    plugin::SPIM_OK as i32
+    plugin::SPIM_OK
 }
 
 pub fn deactivate_mixer() -> i32 {
     if !mixer().is_active() {
-        return plugin::SPIM_OK as i32;
+        return plugin::SPIM_OK;
     }
     mixer().destroy_channels();
     crate::mixer::device::close();
     mixer().deactivated();
-    plugin::SPIM_OK as i32
+    plugin::SPIM_OK
 }
 
 pub fn plugin_is_valid() -> bool {
-    if activate_mixer() != plugin::SPIM_OK as i32 {
+    if activate_mixer() != plugin::SPIM_OK {
         return false;
     }
     deactivate_mixer();
@@ -256,23 +256,23 @@ pub fn duplicate_sample(sample: usize, out: &mut usize) -> i32 {
     }
     mixer_host::set_data(copy, data);
     *out = copy;
-    plugin::SPIM_OK as i32
+    plugin::SPIM_OK
 }
 
 pub fn load_wave_data(spec: usize, sample: usize) -> i32 {
     let Some((name, bytes)) = ee_base::fs::spec::read_spec_bytes(spec) else {
-        return plugin::SPIM_NATIVE_ERROR as i32;
+        return plugin::SPIM_NATIVE_ERROR;
     };
     let Some(d) = crate::mixer::device::decode(&bytes) else {
-        return plugin::SPIM_FAILED as i32;
+        return plugin::SPIM_FAILED;
     };
     let Some(data) = SampleData::new(&bytes, &d.pcm, d.channels, d.rate) else {
-        return plugin::SPIM_FAILED as i32;
+        return plugin::SPIM_FAILED;
     };
     let (frames, rate, frame_bytes) = (data.frames, data.rate, data.frame_bytes);
     let handle = sample_data_alloc(data);
     mixer_host::set_wave_meta(sample, &name, handle, bytes.len() as u32, frame_bytes, frames, rate);
-    plugin::SPIM_OK as i32
+    plugin::SPIM_OK
 }
 
 /// The real mixer's safe function table.

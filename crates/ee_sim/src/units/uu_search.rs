@@ -648,24 +648,27 @@ pub mod game {
             }
             use crate::units::rec;
             use std::ptr::addr_of;
-            // SAFETY (both): the search runs inside the C++ call that handed over its live objects (the record
+            // SAFETY: the search runs inside the C++ call that handed over its live objects (the record
             // members first: units round 15)
-            if op == EE_UNITS_SR_ENEMY {
-                // the searching unit's player at war with unit `a`'s
-                return i64::from(unsafe { crate::units::cu_view::units_enemy_state(unit, a) } != 0);
-            }
             unsafe {
+                if op == EE_UNITS_SR_ENEMY {
+                    // the searching unit's player at war with unit `a`'s
+                    return i64::from(crate::units::cu_view::units_enemy_state(unit, a) != 0);
+                }
                 match op {
                     EE_UNITS_SR_HIT_POINTS => (*rec::unit(a)).mHitPoints as i64,
                     // units round 16 (fork B): `EEIsLineToUnitBlocked(unit, a, &line->blocker, &line->x, &line->y)`
                     EE_UNITS_SR_LINE_BLOCKED => {
-                        let line = c as usize as *mut EeUnitsSrLine;
-                        let (blocker, x, y) = (
-                            std::ptr::addr_of_mut!((*line).blocker),
-                            std::ptr::addr_of_mut!((*line).x),
-                            std::ptr::addr_of_mut!((*line).y),
-                        );
-                        i64::from(crate::units::uu_line::game::ee_units_lf_line_blocked(unit, a, blocker, x, y) != 0)
+                        let line = &mut *(c as usize as *mut EeUnitsSrLine);
+                        i64::from(
+                            crate::units::uu_line::game::ee_units_lf_line_blocked(
+                                unit,
+                                a,
+                                &mut line.blocker,
+                                &mut line.x,
+                                &mut line.y,
+                            ) != 0,
+                        )
                     }
                     // `EEIsAttackReachable(unit, a, (U2DPoint<long>*)c)`
                     EE_UNITS_SR_REACHABLE => {
@@ -677,11 +680,19 @@ pub mod game {
                             &mut *tile.add(1),
                         ))
                     }
-                    EE_UNITS_SR_DISABLED => rec::flag(addr_of!((*rec::complex(a)).mIsDisabled)),
-                    EE_UNITS_SR_LAUNCHER => i64::from(!(*rec::complex(a)).mLauncherClass.is_null()),
-                    EE_UNITS_SR_MELEE => rec::flag(addr_of!((*rec::class(unit)).mIsMelee)),
-                    EE_UNITS_SR_SHOOTS_HIGH => rec::flag(addr_of!((*rec::class(unit)).mShootsHigh)),
-                    EE_UNITS_SR_OVER_WALLS => rec::flag(addr_of!((*rec::stats(unit)).mCanFireOverWalls)),
+                    EE_UNITS_SR_DISABLED => {
+                        i64::from(crate::world::unit_fields::bool_byte(addr_of!((*rec::complex(a)).mIsDisabled)))
+                    }
+                    EE_UNITS_SR_LAUNCHER => i64::from((*rec::complex(a)).mLauncherClass.is_some()),
+                    EE_UNITS_SR_MELEE => {
+                        i64::from(crate::world::unit_fields::bool_byte(addr_of!((*rec::class(unit)).mIsMelee)))
+                    }
+                    EE_UNITS_SR_SHOOTS_HIGH => {
+                        i64::from(crate::world::unit_fields::bool_byte(addr_of!((*rec::class(unit)).mShootsHigh)))
+                    }
+                    EE_UNITS_SR_OVER_WALLS => {
+                        i64::from(crate::world::unit_fields::bool_byte(addr_of!((*rec::stats(unit)).mCanFireOverWalls)))
+                    }
                     EE_UNITS_SR_TILE_X => (*rec::rts(unit)).mTileX as i64,
                     EE_UNITS_SR_TILE_Y => (*rec::rts(unit)).mTileY as i64,
                     EE_UNITS_SR_TICK_RANDOM => rec::tick_random(),
@@ -697,11 +708,8 @@ pub mod game {
                             range,
                         ),
                     }),
-                    // units round 18: a Rust-owned array of the unit's record
-                    EE_UNITS_SR_IGNORED_COUNT => {
-                        use crate::world::unit_arrays::RawArray;
-                        (*rec::complex(unit)).mIgnoredTargets.len() as i64
-                    }
+                    // units round 18: owned Vec on the unit's record
+                    EE_UNITS_SR_IGNORED_COUNT => (*rec::complex(unit)).mIgnoredTargets.len() as i64,
                     _ => {
                         if let Some(v) = crate::units::uu_cases::sr(op, unit, a, f) {
                             return v;
@@ -728,9 +736,8 @@ pub mod game {
             ee_data::tables::ee_data_ai_targeting_table(&mut t);
             t
         }
-        fn regions_size(&mut self, regions: u64) -> i32 {
-            // SAFETY: the map's live unit regions
-            unsafe { &*(regions as usize as *const crate::combat::regions::EeCombatUnitRegions) }.size()
+        fn regions_size(&mut self, _regions: u64) -> i32 {
+            crate::units::uu_host::with_regions(|r| r.size()).unwrap_or(0)
         }
         fn capture(&mut self) -> bool {
             crate::app::capture_record::active()

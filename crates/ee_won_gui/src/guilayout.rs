@@ -35,7 +35,7 @@ impl EeWonRect {
 }
 
 /// `DoIntersect`: the overlap, an empty size (0) on an axis where they do not overlap.
-pub fn intersect(a: EeWonRect, b: EeWonRect) -> EeWonRect {
+pub(crate) fn intersect(a: EeWonRect, b: EeWonRect) -> EeWonRect {
     let mut right = a.right();
     let mut bottom = a.bottom();
     let mut r = a;
@@ -87,7 +87,7 @@ pub fn intersects(a: EeWonRect, b: EeWonRect) -> bool {
 }
 
 /// `Component::SetSize`: the size it takes (negative sizes 0), or `None` when it is the current one.
-pub fn set_size(cur_width: i32, cur_height: i32, width: i32, height: i32) -> Option<(i32, i32)> {
+pub(crate) fn set_size(cur_width: i32, cur_height: i32, width: i32, height: i32) -> Option<(i32, i32)> {
     let (w, h) = (width.max(0), height.max(0));
     if w == cur_width && h == cur_height {
         None
@@ -97,7 +97,7 @@ pub fn set_size(cur_width: i32, cur_height: i32, width: i32, height: i32) -> Opt
 }
 
 /// `Component::SetSizeAtLeast`: the size to set (`SetSize`), or `None` when it already is at least that big.
-pub fn size_at_least(cur_width: i32, cur_height: i32, width: i32, height: i32) -> Option<(i32, i32)> {
+pub(crate) fn size_at_least(cur_width: i32, cur_height: i32, width: i32, height: i32) -> Option<(i32, i32)> {
     let w = width.max(cur_width);
     let h = height.max(cur_height);
     if w > cur_width || h > cur_height {
@@ -120,7 +120,12 @@ pub struct EeWonChildLayout {
 /// `ChildLayoutInstruction::Execute`: the child's new rectangle. `reference` is the reference's bounds; when the
 /// reference is the child's parent its position counts as (0, 0). The flags apply from the lowest bit up, each
 /// seeing the earlier ones' results.
-pub fn child_layout(child: EeWonRect, reference: EeWonRect, ref_is_parent: bool, l: EeWonChildLayout) -> EeWonRect {
+pub(crate) fn child_layout(
+    child: EeWonRect,
+    reference: EeWonRect,
+    ref_is_parent: bool,
+    l: EeWonChildLayout,
+) -> EeWonRect {
     let (left, top) = if ref_is_parent { (0, 0) } else { (reference.x, reference.y) };
     let right = left.wrapping_add(reference.width);
     let bottom = top.wrapping_add(reference.height);
@@ -154,7 +159,7 @@ pub fn child_layout(child: EeWonRect, reference: EeWonRect, ref_is_parent: bool,
 /// `CenterLayout::Execute`'s shift (dx, dy) of the components (their bounds in `bounds`) to centre their union in
 /// the centre rectangle: the parent's size (`center_is_box` false: the parent, or no centre box) or the centre
 /// box's bounds. `None`: no components, or no shift.
-pub fn center_shift(
+pub(crate) fn center_shift(
     bounds: &[EeWonRect],
     center: EeWonRect,
     center_is_box: bool,
@@ -206,14 +211,14 @@ pub fn same_size(sizes: &[(i32, i32)], horz: bool, vert: bool) -> (i32, i32) {
 }
 
 /// `ClearRightLayout::Execute`'s x: the largest right edge (at least 0) plus the padding.
-pub fn clear_right(rights: &[i32], pad: i32) -> i32 {
+pub(crate) fn clear_right(rights: &[i32], pad: i32) -> i32 {
     rights.iter().fold(0, |m, &r| if r > m { r } else { m }).wrapping_add(pad)
 }
 
 /// `SpaceEvenlyLayout::Execute`'s positions on its axis for the components of `extents` (their widths or
 /// heights) across the space box (`box_pos`, `box_extent`; position 0 when the box is the parent): equal gaps,
 /// the leftover pixels one each to the first gaps. Empty for no components.
-pub fn space_evenly(
+pub(crate) fn space_evenly(
     extents: &[i32],
     box_pos: i32,
     box_extent: i32,
@@ -249,7 +254,7 @@ pub fn space_evenly(
 /// `NoOverlapLayout::Execute`'s shift (dx, dy) of the target (and the components that move with it): clear of
 /// a sibling reference, or back inside the parent (`ref_is_parent`: only the reference's size counts), along the
 /// sides of `kind` (0x800 left, else 0x400 right; 0x100 top, else 0x200 bottom). `None`: no shift.
-pub fn no_overlap(
+pub(crate) fn no_overlap(
     target: EeWonRect,
     reference: EeWonRect,
     ref_is_parent: bool,
@@ -292,7 +297,7 @@ pub fn no_overlap(
 
 /// `SizeAtLeastLayout::Execute`'s size for `SetSizeAtLeast`: the largest width and height (at least 0) plus the
 /// padding.
-pub fn size_at_least_layout(sizes: &[(i32, i32)], horz_pad: i32, vert_pad: i32) -> (i32, i32) {
+pub(crate) fn size_at_least_layout(sizes: &[(i32, i32)], horz_pad: i32, vert_pad: i32) -> (i32, i32) {
     let (w, h) =
         sizes.iter().fold((0, 0), |(w, h), &(cw, ch)| (if cw > w { cw } else { w }, if ch > h { ch } else { h }));
     (w.wrapping_add(horz_pad), h.wrapping_add(vert_pad))
@@ -300,7 +305,7 @@ pub fn size_at_least_layout(sizes: &[(i32, i32)], horz_pad: i32, vert_pad: i32) 
 
 /// `PercentLayoutParam::SetBorders`' anchors as indices 0-3 (left, top, right, bottom; -1 none) of the four
 /// given ones: a missing edge takes the opposite edge on its axis, then the last anchor given.
-pub fn percent_borders(given: [bool; 4]) -> [i32; 4] {
+pub(crate) fn percent_borders(given: [bool; 4]) -> [i32; 4] {
     // the original's statements over the slots' identities: each slot holds the index of the anchor it took
     let id = |i: usize| if given[i] { i as i32 } else { -1 };
     let (mut l, mut t, mut r, mut b) = (id(0), id(1), id(2), id(3));
@@ -357,7 +362,7 @@ pub struct EeWonPercent {
 /// `PercentLayoutParam::DoCalc`: the target's rectangle between its anchors' edges. `edges` are the left
 /// anchor's left, the right anchor's right, the top anchor's top and the bottom anchor's bottom, each already
 /// 0 or the parent's width / height where that anchor is the parent.
-pub fn percent_layout(target: EeWonRect, edges: [i32; 4], p: EeWonPercent) -> EeWonRect {
+pub(crate) fn percent_layout(target: EeWonRect, edges: [i32; 4], p: EeWonPercent) -> EeWonRect {
     let EeWonRect { mut x, mut y, mut width, mut height } = target;
     if p.px >= 0 || p.pw >= 0 {
         let l = edges[0].wrapping_add(p.lp);
@@ -384,32 +389,6 @@ pub fn percent_layout(target: EeWonRect, edges: [i32; 4], p: EeWonPercent) -> Ee
     EeWonRect { x, y, width, height }
 }
 
-/// One component of a vertical flow layout: its paddings, its x and its height.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub struct EeWonFlowItem {
-    pub top_pad: i32,
-    pub left_pad: i32,
-    pub left: i32,
-    pub height: i32,
-}
-
-/// `VerticalFlowLayout::Execute`'s positions: stacked from (`left`, `top`) (the top component's left and bottom,
-/// or (0, 0) when it is the first item's parent), each item below the one before plus its top padding, at the
-/// left plus its left padding (a negative padding keeps its x).
-pub fn vertical_flow(items: &[EeWonFlowItem], left: i32, top: i32) -> Vec<(i32, i32)> {
-    let mut y = top;
-    items
-        .iter()
-        .map(|it| {
-            y = y.wrapping_add(it.top_pad);
-            let x = if it.left_pad >= 0 { left.wrapping_add(it.left_pad) } else { it.left };
-            let p = (x, y);
-            y = y.wrapping_add(it.height);
-            p
-        })
-        .collect()
-}
-
 /// The LAYOUT rule's instruction names and their flags, in the order the original tested them.
 pub const LAYOUT_KEYWORDS: [(&str, i32); 15] = [
     ("SameWidth", 0x1),
@@ -431,44 +410,8 @@ pub const LAYOUT_KEYWORDS: [(&str, i32); 15] = [
 
 /// The LAYOUT rule's offsets: whether the ones it did not give (from `read`, of 4) are zeroed. A chained or
 /// repeated rule that gave none keeps the previous rule's.
-pub fn layout_zero_rest(chain: bool, repeat: bool, read: i32) -> bool {
+pub(crate) fn layout_zero_rest(chain: bool, repeat: bool, read: i32) -> bool {
     (!chain && !repeat) || read != 0
-}
-
-// ---- the C ABI
-
-/// The LAYOUT keyword `index` (0-14) as a NUL-terminated ASCII name and its flag; false past the table.
-///
-/// # Safety
-/// Both outs are writable.
-pub unsafe fn ee_won_gui_layout_keyword(index: i32, out_name: *mut *const u8, out_flag: *mut i32) -> bool {
-    const NAMES: [&[u8]; 15] = [
-        b"SameWidth\0",
-        b"SameHeight\0",
-        b"Above\0",
-        b"Below\0",
-        b"Right\0",
-        b"Left\0",
-        b"SameLeft\0",
-        b"SameRight\0",
-        b"SameTop\0",
-        b"SameBottom\0",
-        b"GrowToRight\0",
-        b"GrowToLeft\0",
-        b"GrowToTop\0",
-        b"GrowToBottom\0",
-        b"SameSize\0",
-    ];
-    if index < 0 || index as usize >= LAYOUT_KEYWORDS.len() {
-        return false;
-    }
-    let i = index as usize;
-    // SAFETY: writable (the contract)
-    unsafe {
-        *out_name = NAMES[i].as_ptr();
-        *out_flag = LAYOUT_KEYWORDS[i].1;
-    }
-    true
 }
 
 #[cfg(test)]
@@ -530,23 +473,8 @@ mod tests {
         assert_eq!(percent_borders([false, false, false, true]), [3, 3, 3, 3]);
         let p = EeWonPercent { px: 50, py: -1, pw: 25, ph: -1, lp: 10, tp: 0, rp: 10, bp: 0 };
         assert_eq!(percent_layout(r(1, 2, 3, 4), [0, 220, 0, 0], p), r(110, 2, 50, 4));
-        let it = |top_pad, left_pad, left, height| EeWonFlowItem { top_pad, left_pad, left, height };
-        assert_eq!(vertical_flow(&[it(2, 3, 9, 10), it(1, -1, 9, 5)], 4, 20), vec![(7, 22), (9, 33)]);
         assert!(
             layout_zero_rest(false, false, 0) && !layout_zero_rest(true, false, 0) && layout_zero_rest(false, true, 2)
         );
-    }
-
-    #[test]
-    fn keywords() {
-        let mut name = std::ptr::null();
-        let mut flag = 0;
-        // SAFETY: writable outs
-        assert!(unsafe { ee_won_gui_layout_keyword(14, &mut name, &mut flag) });
-        assert_eq!(flag, 3);
-        // SAFETY: a NUL-terminated name from the table
-        assert_eq!(unsafe { std::ffi::CStr::from_ptr(name.cast()) }.to_str().unwrap(), "SameSize");
-        // SAFETY: writable outs
-        assert!(!unsafe { ee_won_gui_layout_keyword(15, &mut name, &mut flag) });
     }
 }

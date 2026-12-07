@@ -386,7 +386,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
     r.add_argument("name")
-    r.add_argument("--exe", default=str(ROOT / "build" / "clang" / "exe" / "EE-SIM.exe"))
+    r.add_argument("--exe", default=str(ROOT / "build" / "game" / ("EE-SIM.exe" if sys.platform == "win32" else "ee-sim")))
     r.add_argument("--jobs", type=int, default=2)
     r.add_argument("--data", default="open")
     for cmd in ("digest", "check", "replay"):

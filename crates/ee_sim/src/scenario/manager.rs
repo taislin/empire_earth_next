@@ -20,14 +20,12 @@ pub const EE_SCENARIO_MANAGER_LAST_CHAT: u32 = 1;
 /// `EEScenarioManager`'s numbers, in the class's order.
 /// One unit class whose media the scenario loaded (`EESMUnitClassMedia`, ee/EEScenarioManager.h's typedef of this
 /// record; the manager's `mUnitClassMedia`): the player and the unit class type.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScenarioUnitClassMedia {
     pub mPlayer: i32,
     pub mUnitClass: i32,
 }
 
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeScenarioManagerFields {
     /// The element lists (`mTriggers` .. `mPendingEffects`), Rust-owned ([`EeScenarioLists`]; the constructor makes
@@ -123,7 +121,6 @@ pub unsafe fn ee_scenario_lists_free(lists: *mut EeScenarioLists) {
 
 /// One timed effect (`EESMTimedEffect`): an `mEffects` index, the scenario time it is due, the cinematic flag, and
 /// whether it has run (the round erases those).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScenarioTimedEntry {
     pub mEffectIndex: u32,

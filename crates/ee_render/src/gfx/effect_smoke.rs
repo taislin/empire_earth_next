@@ -20,7 +20,6 @@ use crate::gfx::effect_state::{
 const OK: i32 = 0;
 
 /// What a smoke generator's tick reads of its unit (`smoke_unit`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxSmokeUnit {
     pub has_unit: bool,

@@ -195,7 +195,7 @@ pub fn dispatch<H: ChatHost + ?Sized>(h: &mut H, event: u32) -> Option<i32> {
         return None;
     }
     let mut result: i32 = 0;
-    let signed = |v: u32| v as i32 as i32;
+    let signed = |v: u32| v as i32;
     match event {
         EE_SCREENS_CH_OPEN => open(h),
         EE_SCREENS_CH_CLOSE => {

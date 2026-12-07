@@ -118,11 +118,11 @@ pub mod game {
         // SAFETY: plain repr(C) records read as their bytes (the C++ folded them so)
         unsafe {
             data.extend_from_slice(std::slice::from_raw_parts(
-                (input as *const crate::combat::goals::EeCombatConditionIn).cast::<u8>(),
+                core::ptr::from_ref(input).cast::<u8>(),
                 std::mem::size_of_val(input),
             ));
             data.extend_from_slice(std::slice::from_raw_parts(
-                (output as *const crate::combat::goals::EeCombatConditionOut).cast::<u8>(),
+                core::ptr::from_ref(output).cast::<u8>(),
                 std::mem::size_of_val(output),
             ));
         }

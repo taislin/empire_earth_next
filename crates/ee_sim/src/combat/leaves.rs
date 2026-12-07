@@ -111,9 +111,9 @@ fn flag<H: WorldHost>(h: &mut H, code: i32, object: EeCombatHandle) -> bool {
 fn capture<H: WorldHost, I, O>(h: &mut H, tag: u32, input: &I, output: &O) {
     let mut a = [0i64; 12];
     a[0] = i64::from(tag);
-    a[1] = input as *const I as i64;
+    a[1] = core::ptr::from_ref(input) as usize as i64;
     a[2] = std::mem::size_of::<I>() as i64;
-    a[3] = output as *const O as i64;
+    a[3] = core::ptr::from_ref(output) as usize as i64;
     a[4] = std::mem::size_of::<O>() as i64;
     h.op(EE_COMBAT_W_CAPTURE, 0, 0, &mut a);
 }
@@ -534,7 +534,6 @@ pub fn host_hit_distance_squared(
 
 /// A class's fields the targetable tests read (`EEUUGetIsUnitClassTargetable`, `EECanTargetClass`), filled by the
 /// C++ from the attacker and the class.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeCombatTargetableIn {
     /// an attacker is given; its class's `mAmmoType`, `IsLandBuilding()`, its player's `mComputerPlayer != NULL`

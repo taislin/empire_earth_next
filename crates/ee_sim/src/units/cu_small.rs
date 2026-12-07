@@ -287,11 +287,16 @@ pub mod game {
     use crate::units::cu_body::game::Game;
     use std::os::raw::c_void;
 
+    /// Safe internal entry for `EE_UNITS_CU_S_DO_*` bodies on `unit`.
+    pub(crate) fn run_small(action: i32, unit: u64, args: (u64, i64)) -> i64 {
+        run(&mut Game, action, unit, args.0, args.1)
+    }
+
     /// `EEComplexUnit`'s body `what` (`EE_UNITS_CU_S_DO_*`) on `unit`.
     ///
     /// # Safety
     /// `unit` is a live `EEComplexUnit` (`LastDereference` returns it to its pool), `a` live as the body needs it.
-    pub unsafe fn ee_units_cu_small(what: i32, unit: *mut c_void, a: *mut c_void, b: i64) -> i64 {
+    pub fn ee_units_cu_small(what: i32, unit: *mut c_void, a: *mut c_void, b: i64) -> i64 {
         run(&mut Game, what, unit as usize as u64, a as usize as u64, b)
     }
 }

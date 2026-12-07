@@ -11,7 +11,6 @@ use crate::dx7::api::*;
 use crate::dx7::filter::Rect;
 
 /// `GESurface`'s logical-size members and the surface's pixel size (`GetLogicalShift`, `SetLogicalSize`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LogicalMetrics {
     pub logical_width: u32,

@@ -58,14 +58,14 @@ fn room(kind: u8) -> Writer {
 }
 
 /// Joiner: the join request's head (type 1, the local ping); the game code's request follows (`GetJoinRequest`).
-pub fn join_request_head(ping: u16) -> Vec<u8> {
+pub(crate) fn join_request_head(ping: u16) -> Vec<u8> {
     let mut w = room(JOIN_REQUEST);
     w.append_short(ping as i16);
     w.to_message()
 }
 
 /// A player as `LobbyPlayer::WriteToBuffer` begins it: the ping and the ready flag; the game code's data follows.
-pub fn player_head(ping: u16, ready: bool) -> Vec<u8> {
+pub(crate) fn player_head(ping: u16, ready: bool) -> Vec<u8> {
     let mut w = Writer::new(0, true);
     w.append_short(ping as i16);
     w.append_bool(ready);
@@ -74,21 +74,21 @@ pub fn player_head(ping: u16, ready: bool) -> Vec<u8> {
 
 /// Host: a new player's announcement's head (type 3, the client id); the player (`player_head` and the game
 /// code's data) follows.
-pub fn player_joined_head(id: u16) -> Vec<u8> {
+pub(crate) fn player_joined_head(id: u16) -> Vec<u8> {
     let mut w = room(PLAYER_JOINED);
     w.append_short(id as i16);
     w.to_message()
 }
 
 /// Player: asks the host to set its ready flag (type 4).
-pub fn ready_request(ready: bool) -> Vec<u8> {
+pub(crate) fn ready_request(ready: bool) -> Vec<u8> {
     let mut w = room(READY_REQUEST);
     w.append_bool(ready);
     w.to_message()
 }
 
 /// Host: a player's new ready flag (type 5).
-pub fn ready_changed(id: u16, ready: bool) -> Vec<u8> {
+pub(crate) fn ready_changed(id: u16, ready: bool) -> Vec<u8> {
     let mut w = room(READY_CHANGED);
     w.append_short(id as i16);
     w.append_bool(ready);
@@ -96,24 +96,26 @@ pub fn ready_changed(id: u16, ready: bool) -> Vec<u8> {
 }
 
 /// Host: the game is dissolved (type 6).
-pub fn game_dissolved() -> Vec<u8> {
+#[cfg(test)]
+pub(crate) fn game_dissolved() -> Vec<u8> {
     room(GAME_DISSOLVED).to_message()
 }
 
 /// Host: start the game (type 7).
+#[cfg(test)]
 pub fn start_game() -> Vec<u8> {
     room(START_GAME).to_message()
 }
 
 /// Player: its ping to the host (type 8).
-pub fn ping_report(ping: u16) -> Vec<u8> {
+pub(crate) fn ping_report(ping: u16) -> Vec<u8> {
     let mut w = room(PING_REPORT);
     w.append_short(ping as i16);
     w.to_message()
 }
 
 /// Host: a player's ping (type 9).
-pub fn ping_changed(id: u16, ping: u16) -> Vec<u8> {
+pub(crate) fn ping_changed(id: u16, ping: u16) -> Vec<u8> {
     let mut w = room(PING_CHANGED);
     w.append_short(id as i16);
     w.append_short(ping as i16);
@@ -121,7 +123,7 @@ pub fn ping_changed(id: u16, ping: u16) -> Vec<u8> {
 }
 
 /// Host: a client kicked (`ban` false) or banned (type 10).
-pub fn client_kicked(id: u16, ban: bool) -> Vec<u8> {
+pub(crate) fn client_kicked(id: u16, ban: bool) -> Vec<u8> {
     let mut w = room(CLIENT_KICKED);
     w.append_short(id as i16);
     w.append_bool(ban);
@@ -142,7 +144,7 @@ pub struct RoomMsg {
 
 /// `HandleMessage`'s read: `Ok(None)` for a message dropped while a join waits for its reply, `Err` for a message
 /// too short for its fields (the handler's read threw and nothing was done: no handler acts before its reads).
-pub fn read_room(bytes: &[u8], joining: bool) -> Result<Option<RoomMsg>, PastEnd> {
+pub(crate) fn read_room(bytes: &[u8], joining: bool) -> Result<Option<RoomMsg>, PastEnd> {
     let mut r = Reader::new(bytes);
     let kind = r.read_byte()?;
     if joining && kind != JOIN_REPLY {
@@ -181,7 +183,7 @@ pub struct Roles {
 
 /// Whether the receiver acts on the message at all (each handler's guards before the objects are looked up); the
 /// game code's own types always reach the game.
-pub fn room_accepts(m: &RoomMsg, roles: &Roles) -> bool {
+pub(crate) fn room_accepts(m: &RoomMsg, roles: &Roles) -> bool {
     match m.kind {
         JOIN_REQUEST => !roles.sender_has_player,
         JOIN_REPLY | PLAYER_JOINED | READY_CHANGED | START_GAME | PING_CHANGED | CLIENT_KICKED => {
@@ -195,7 +197,7 @@ pub fn room_accepts(m: &RoomMsg, roles: &Roles) -> bool {
 }
 
 /// `HandleStartGame`'s `LobbyExit` code: 2 for the host (which also marks the game in progress), 1 for a player.
-pub fn start_exit_code(i_am_captain: bool) -> i32 {
+pub(crate) fn start_exit_code(i_am_captain: bool) -> i32 {
     if i_am_captain {
         2
     } else {
@@ -236,7 +238,7 @@ pub struct ReadyOutput {
 
 /// `UpdateReadyState`: the all-ready sound when the game becomes all ready, at most every 15 s; a player (not the
 /// host) whose own flag went off hears the not-ready sound.
-pub fn ready_state(i: &ReadyInput) -> ReadyOutput {
+pub(crate) fn ready_state(i: &ReadyInput) -> ReadyOutput {
     let mut o = ReadyOutput {
         sound: EeWonReadySound::Silent,
         last_all_ready: i.all_ready,
@@ -258,13 +260,19 @@ pub fn ready_state(i: &ReadyInput) -> ReadyOutput {
 }
 
 /// `IsFull`: every open slot taken (never full without slots).
-pub fn is_full(players: i32, open_slots: i32) -> bool {
+pub(crate) fn is_full(players: i32, open_slots: i32) -> bool {
     open_slots > 0 && players >= open_slots
 }
 
 /// `GetJoinStatus` before the game code's hook: full, invite-only for someone neither invited nor the host, in
 /// progress; `None` asks the hook.
-pub fn join_status(full: bool, invite_only: bool, invited: bool, is_host: bool, in_progress: bool) -> Option<i16> {
+pub(crate) fn join_status(
+    full: bool,
+    invite_only: bool,
+    invited: bool,
+    is_host: bool,
+    in_progress: bool,
+) -> Option<i16> {
     if full {
         Some(JOIN_FULL)
     } else if invite_only && !invited && !is_host {
@@ -277,7 +285,7 @@ pub fn join_status(full: bool, invite_only: bool, invited: bool, is_host: bool, 
 }
 
 /// Host, `HandleJoinRequest`'s first checks: full, then in progress (the name check and the game's follow).
-pub fn host_join_check(full: bool, in_progress: bool) -> i16 {
+pub(crate) fn host_join_check(full: bool, in_progress: bool) -> i16 {
     if full {
         JOIN_FULL
     } else if in_progress {
@@ -288,7 +296,7 @@ pub fn host_join_check(full: bool, in_progress: bool) -> i16 {
 }
 
 /// `MatchesRoomSpec`: room flag 4 lists Internet games, flag 8 (without 4) LAN and direct-connect games.
-pub fn matches_room_spec(flags: i32, game_type: i32) -> bool {
+pub(crate) fn matches_room_spec(flags: i32, game_type: i32) -> bool {
     if flags & 4 != 0 {
         game_type == GAME_INTERNET
     } else if flags & 8 != 0 {
@@ -316,7 +324,7 @@ pub struct Summary {
 }
 
 /// `WriteSummary`'s fields (the game code's summary follows): the skill's low byte, the counts' low 16 bits.
-pub fn write_summary(s: &Summary) -> Vec<u8> {
+pub(crate) fn write_summary(s: &Summary) -> Vec<u8> {
     let mut w = Writer::new(0, true);
     if s.game_type == GAME_INTERNET {
         w.append_bytes(&s.address);
@@ -365,7 +373,7 @@ pub struct SummaryRead {
 
 /// `ReadSummary` for a game of `game_type` whose product id must be `product_id`: a skill outside 0..5 is 0, the
 /// counts are sign-extended shorts.
-pub fn read_summary(bytes: &[u8], game_type: i32, product_id: u16) -> SummaryRead {
+pub(crate) fn read_summary(bytes: &[u8], game_type: i32, product_id: u16) -> SummaryRead {
     let mut out = SummaryRead { summary: Summary { game_type, ..Summary::default() }, ..SummaryRead::default() };
     let mut r = Reader::new(bytes);
     let s = &mut out.summary;
@@ -410,7 +418,7 @@ pub fn read_summary(bytes: &[u8], game_type: i32, product_id: u16) -> SummaryRea
 
 /// Any of the room messages from its fields (`RoomMsg`; `rest` unused): the head for types 1 and 3, the whole
 /// message for the others; an unknown type is the type byte alone.
-pub fn room_message(m: &RoomMsg) -> Vec<u8> {
+pub(crate) fn room_message(m: &RoomMsg) -> Vec<u8> {
     match m.kind {
         JOIN_REQUEST => join_request_head(m.ping),
         PLAYER_JOINED => player_joined_head(m.id),
@@ -446,37 +454,6 @@ impl From<&EeWonRoomMsg> for RoomMsg {
     fn from(m: &EeWonRoomMsg) -> Self {
         RoomMsg { kind: m.kind, id: m.id, flag: m.flag, ping: m.ping, rest: m.rest }
     }
-}
-
-/// `Roles` for the C++.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct EeWonRoomRoles {
-    pub sender_is_captain: bool,
-    pub i_am_captain: bool,
-    pub sender_has_player: bool,
-    pub sender_ready: bool,
-}
-
-pub fn ee_won_room_start_exit_code(i_am_captain: bool) -> i32 {
-    start_exit_code(i_am_captain)
-}
-
-pub fn ee_won_game_is_full(players: i32, open_slots: i32) -> bool {
-    is_full(players, open_slots)
-}
-
-/// `join_status`: the status, or -1 to ask the game code's hook.
-pub fn ee_won_game_join_status(full: bool, invite_only: bool, invited: bool, is_host: bool, in_progress: bool) -> i16 {
-    join_status(full, invite_only, invited, is_host, in_progress).unwrap_or(-1)
-}
-
-pub fn ee_won_game_host_join_check(full: bool, in_progress: bool) -> i16 {
-    host_join_check(full, in_progress)
-}
-
-pub fn ee_won_game_matches_room_spec(flags: i32, game_type: i32) -> bool {
-    matches_room_spec(flags, game_type)
 }
 
 /// A summary's fields but the name (`Summary`), and a read's answer (`SummaryRead`).

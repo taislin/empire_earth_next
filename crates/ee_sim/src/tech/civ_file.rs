@@ -134,7 +134,6 @@ pub const EE_TECH_CIVF_OP_GRANT: u32 = 11;
 pub const EE_TECH_CIVF_OP_REFUSE: u32 = 12;
 
 /// A host call.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeTechCivFileCall {
     pub op: u32,
@@ -143,7 +142,6 @@ pub struct EeTechCivFileCall {
 
 /// The host's answer: a value, and for [`EE_TECH_CIVF_OP_STATE`] the name and the upgrades (the host's, live until
 /// its next step).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeTechCivFileReply {
     pub value: i64,
@@ -169,7 +167,11 @@ fn state<H: CivFileHost>(h: &mut H) -> (Vec<c_char>, Vec<EeTechCivUpgrade>) {
     let r = h.call(EE_TECH_CIVF_OP_STATE, 0);
     // SAFETY: the host's name and upgrades, live until its next step
     unsafe {
-        let name = civ::character_bytes(r.text, r.characters);
+        let name = if r.text.is_null() {
+            Vec::new()
+        } else {
+            civ::character_bytes(std::ffi::CStr::from_ptr(r.text).to_bytes(), r.characters)
+        };
         let upgrades =
             if r.upgrades.is_null() { Vec::new() } else { std::slice::from_raw_parts(r.upgrades, r.count).to_vec() };
         (name, upgrades)

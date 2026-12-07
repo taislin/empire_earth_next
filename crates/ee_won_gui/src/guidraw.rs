@@ -199,6 +199,7 @@ impl Plan {
 
 /// Copies a plan into the caller's buffer (as much as fits) and returns its whole length: a caller whose buffer
 /// was too small asks again with one of that length (the plans are pure).
+#[cfg(test)]
 fn deliver(ops: &[EeWonDrawOp], out: *mut EeWonDrawOp, cap: usize) -> usize {
     if !out.is_null() {
         let n = ops.len().min(cap);
@@ -280,7 +281,7 @@ fn tile_horz_vert(p: &mut Plan, x1: i32, x2: i32, y1: i32, y2: i32, tl: i32, tt:
 
 /// `DoFilter`: the new image's size and the pixel operations in the original's order (the centre, the four sides,
 /// the four corners).
-pub fn stretch_filter(f: &EeWonStretchFilter) -> (i32, i32, Vec<EeWonDrawOp>) {
+pub(crate) fn stretch_filter(f: &EeWonStretchFilter) -> (i32, i32, Vec<EeWonDrawOp>) {
     let mut p = Plan::default();
     let (lw, rw, th, bh) = (f.left, f.right, f.top, f.bottom);
     let mut width = f.width;
@@ -366,7 +367,7 @@ pub fn stretch_filter(f: &EeWonStretchFilter) -> (i32, i32, Vec<EeWonDrawOp>) {
 
 /// `StretchImage::Paint` after the cached image is current: the whole image (slot 0), or with skip-centre only the
 /// four border strips, each through its clip.
-pub fn stretch_paint(
+pub(crate) fn stretch_paint(
     skip_center: bool,
     left: i32,
     right: i32,
@@ -403,8 +404,9 @@ pub fn stretch_paint(
     p.ops
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-pub fn ee_won_gui_draw_stretch_paint(
+pub(crate) fn ee_won_gui_draw_stretch_paint(
     skip_center: bool,
     left: i32,
     right: i32,
@@ -419,7 +421,7 @@ pub fn ee_won_gui_draw_stretch_paint(
 }
 
 /// `StretchCenterImage::Paint`: the stretch image (slot 0), then the centre image (slot 1) centred when it fits.
-pub fn stretch_center_paint(width: i32, height: i32, center_width: i32, center_height: i32) -> Vec<EeWonDrawOp> {
+pub(crate) fn stretch_center_paint(width: i32, height: i32, center_width: i32, center_height: i32) -> Vec<EeWonDrawOp> {
     let mut p = Plan::default();
     p.image(0, 0, 0);
     if center_width <= width && center_height <= height {
@@ -457,7 +459,7 @@ fn frame_into(p: &mut Plan, slot: i32, f: &EeWonFrame) {
 
 /// `WONFrame::Paint` (both: the full size is the one with no paddings): the image (slot 0) sized to the component
 /// less the paddings, drawn inside them.
-pub fn frame_paint(f: &EeWonFrame) -> Vec<EeWonDrawOp> {
+pub(crate) fn frame_paint(f: &EeWonFrame) -> Vec<EeWonDrawOp> {
     let mut p = Plan::default();
     frame_into(&mut p, 0, f);
     p.ops
@@ -465,7 +467,7 @@ pub fn frame_paint(f: &EeWonFrame) -> Vec<EeWonDrawOp> {
 
 /// `WONComboBox::Paint` after `ComboBox::Paint`: no frame unless drawn; the whole frame when the button sits in it
 /// or is hidden, else the frame less the button's width on the right. The frame's paddings are set here.
-pub fn combo_frame(
+pub(crate) fn combo_frame(
     draw_frame: bool,
     button_in_frame: bool,
     button_visible: bool,
@@ -488,7 +490,7 @@ pub fn combo_frame(
 /// `WONScrollContainer::Paint` after `Container::Paint`: the corner image (slot 1) under the vertical bar when both
 /// bars show, the container is opaque and has one, then the frame (slot 0, full size).
 #[allow(clippy::too_many_arguments)]
-pub fn scroll_container(
+pub(crate) fn scroll_container(
     vert_visible: bool,
     horz_visible: bool,
     transparent: bool,
@@ -697,7 +699,7 @@ pub fn button(b: &EeWonButtonPaint) -> Vec<EeWonDrawOp> {
 }
 
 /// `WONButton::DrawButtonText` alone (the text, slot 0, of `b`).
-pub fn button_text_paint(b: &EeWonButtonPaint) -> Vec<EeWonDrawOp> {
+pub(crate) fn button_text_paint(b: &EeWonButtonPaint) -> Vec<EeWonDrawOp> {
     let mut p = Plan::default();
     button_text(&mut p, b);
     p.ops
@@ -705,7 +707,7 @@ pub fn button_text_paint(b: &EeWonButtonPaint) -> Vec<EeWonDrawOp> {
 
 /// `WONSimpleButton::Paint`'s image: disabled (2), pressed (1, by the mouse-down state when the button checks it),
 /// mouse-over (3), the normal one (0) when that state has none.
-pub fn simple_button_image(
+pub(crate) fn simple_button_image(
     disabled: bool,
     check_mouse_down: bool,
     mouse_down_state: u8,
@@ -744,7 +746,7 @@ pub struct EeWonSimpleButtonPaint {
 }
 
 /// `WONSimpleButton::Paint` after `Button::Paint`: the state's image, sized to the button when scaled.
-pub fn simple_button(b: &EeWonSimpleButtonPaint) -> Vec<EeWonDrawOp> {
+pub(crate) fn simple_button(b: &EeWonSimpleButtonPaint) -> Vec<EeWonDrawOp> {
     let mut p = Plan::default();
     let s =
         simple_button_image(b.disabled, b.check_mouse_down, b.mouse_down_state, b.pressed, b.mouse_over, b.has_image);
@@ -759,7 +761,7 @@ pub fn simple_button(b: &EeWonSimpleButtonPaint) -> Vec<EeWonDrawOp> {
 /// `WONHeaderButton::Paint` after `WONButton::Paint`: the sort arrow (`sort`: ListSortType, 0 ascending,
 /// 1 descending, else none) after the state's text, one pixel down and right while pressed.
 #[allow(clippy::too_many_arguments)]
-pub fn header_arrow(
+pub(crate) fn header_arrow(
     sort: i32,
     color: i32,
     has_text: bool,
@@ -841,7 +843,7 @@ pub struct EeWonLineBreak {
 /// `WrappedText::Paint`: the font (slot 0), each broken line (string 0) from the top, centred when set, then the
 /// rest after the last break (centred by its measured width when there were breaks).
 #[allow(clippy::too_many_arguments)]
-pub fn wrapped_text(
+pub(crate) fn wrapped_text(
     has_font: bool,
     length: i32,
     centered: bool,
@@ -927,7 +929,7 @@ fn rows_paint(
 /// the total and the view), then each visible row from the top line down, translated to its top (call 0: paint
 /// row b). The C++ sets the paint width back to -1 after the list.
 #[allow(clippy::too_many_arguments)]
-pub fn list_paint(
+pub(crate) fn list_paint(
     total_width: i32,
     view_width: i32,
     paint_width: i32,
@@ -950,7 +952,7 @@ pub fn list_paint(
 
 /// `TextArea::ScrollPaint`: each visible line from the top line down, translated to its place (call 0: paint the
 /// segments of line b).
-pub fn text_lines(
+pub(crate) fn text_lines(
     first: usize,
     count: usize,
     offset: i32,
@@ -966,7 +968,13 @@ pub fn text_lines(
 /// `MultiListArea::ScrollPaint`: the rows once over all columns (call 0: column -1, paint width the total; call 1:
 /// the list's pass), then once per column, clipped to it and translated to its x (call 0: column b, paint width
 /// its width less the border).
-pub fn multi_list(columns: &[i32], border: i32, total_width: i32, offset: i32, view_height: i32) -> Vec<EeWonDrawOp> {
+pub(crate) fn multi_list(
+    columns: &[i32],
+    border: i32,
+    total_width: i32,
+    offset: i32,
+    view_height: i32,
+) -> Vec<EeWonDrawOp> {
     let mut p = Plan::default();
     let mut x = 0i32;
     p.call(&[0, -1, total_width]);
@@ -1003,7 +1011,7 @@ pub struct EeWonMultiRowPaint {
 
 /// `MultiListItem::Paint`: the selection bar in the all-columns pass (only with full-row selection), else the
 /// column's cell (call 0: the cell's height b and selection c; call 1: paint the cell) at its alignment's offset.
-pub fn multi_row(r: &EeWonMultiRowPaint) -> Vec<EeWonDrawOp> {
+pub(crate) fn multi_row(r: &EeWonMultiRowPaint) -> Vec<EeWonDrawOp> {
     let mut p = Plan::default();
     if r.column < 0 && r.selected {
         if r.full_row_select {
@@ -1051,7 +1059,7 @@ pub struct EeWonTextRowPaint {
 
 /// `TextListItem::Paint`: the selection behind a selected row (right of the image unless flag 0x20), the image
 /// centred, the text after it centred on the row.
-pub fn text_row(r: &EeWonTextRowPaint) -> Vec<EeWonDrawOp> {
+pub(crate) fn text_row(r: &EeWonTextRowPaint) -> Vec<EeWonDrawOp> {
     let mut p = Plan::default();
     let mut color = r.color;
     if r.selected {
@@ -1088,7 +1096,7 @@ pub fn text_row(r: &EeWonTextRowPaint) -> Vec<EeWonDrawOp> {
 /// `TextListItem::CalcDimensions`' sizes (the font and colour taken from the list stay the C++'s): the text and 2,
 /// the icon and 2 beside it, the taller of the font and the icon; a menu item (`MenuItem::CalcDimensions`) is
 /// then grown for the icon box and the submenu arrow (`guiwin::menu_item_size`).
-pub fn text_item_size(
+pub(crate) fn text_item_size(
     text_width: i32,
     font_height: i32,
     has_image: bool,
@@ -1326,7 +1334,8 @@ pub fn segment(s: &EeWonSegmentPaint, m: &EeWonTextMeasure) -> Vec<EeWonDrawOp> 
 
 /// `TextImage::Paint`: the selection background when the selection covers the image, then the image (slot 0).
 #[allow(clippy::too_many_arguments)]
-pub fn text_image(
+#[cfg(test)]
+pub(crate) fn text_image(
     area_sel_start: i32,
     area_sel_end: i32,
     abs_start: i32,
@@ -1351,7 +1360,7 @@ pub fn text_image(
 /// component inside a clip. The original never left the tiling of an image 0 pixels wide (or high) over a component
 /// with room for it; this tiles nothing then.
 #[allow(clippy::too_many_arguments)]
-pub fn image_component_paint(
+pub(crate) fn image_component_paint(
     has: bool,
     stretch: bool,
     tile: bool,
@@ -1397,7 +1406,7 @@ pub fn image_component_paint(
 
 /// RectangleComponent::Paint (after Component::Paint): the fill and the outline over the component, each only when
 /// its colour is set (not -1).
-pub fn rectangle_paint(solid: i32, outline: i32, w: i32, h: i32) -> Vec<EeWonDrawOp> {
+pub(crate) fn rectangle_paint(solid: i32, outline: i32, w: i32, h: i32) -> Vec<EeWonDrawOp> {
     let mut p = Plan::default();
     if solid != -1 {
         p.color(solid as u32);
@@ -1413,7 +1422,7 @@ pub fn rectangle_paint(solid: i32, outline: i32, w: i32, h: i32) -> Vec<EeWonDra
 /// RectangleComponent3D::Paint: the fill when set (not COLOR_INVALID), then `thickness` frames from the outside in,
 /// the top and left light when up (dark when down), the right and bottom the other colour.
 #[allow(clippy::too_many_arguments)]
-pub fn rectangle_3d_paint(
+pub(crate) fn rectangle_3d_paint(
     up: bool,
     thickness: i32,
     solid: i32,

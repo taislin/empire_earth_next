@@ -24,7 +24,7 @@ pub struct EditSelection {
 /// below it or an end above it hides the selection; an end below it ends at the last copied line's end,
 /// `display_len` giving the copied lines' lengths).
 #[allow(clippy::too_many_arguments)]
-pub fn copied_selection(
+pub(crate) fn copied_selection(
     caret_line: u32,
     caret_index: i32,
     anchor_line: u32,
@@ -83,7 +83,7 @@ pub struct EditIme {
 
 /// `UIEditBox::CopyData`'s composition in a single-line box: from its start (relative to the drawing index, or the
 /// box's start when it began before it) for its length, on line 0.
-pub fn copied_ime_single(start_index: u32, length: u32, drawing_index: i32) -> EditIme {
+pub(crate) fn copied_ime_single(start_index: u32, length: u32, drawing_index: i32) -> EditIme {
     let start = if start_index < drawing_index as u32 { 0 } else { start_index.wrapping_sub(drawing_index as u32) };
     EditIme { start_line: 0, start_index: start, end_line: 0, end_index: length.wrapping_add(start), active: true }
 }
@@ -92,7 +92,7 @@ pub fn copied_ime_single(start_index: u32, length: u32, drawing_index: i32) -> E
 /// (above it: the copy's start; below it: hidden) and its end found by walking the composition's length over the
 /// lines after the start (`after_start`: the characters of the start line from the start; `line_len`: a line's
 /// characters), not clipped (the box scrolls to it).
-pub fn copied_ime_lines(
+pub(crate) fn copied_ime_lines(
     start_line: u32,
     start_index: u32,
     length: u32,
@@ -128,7 +128,7 @@ pub fn copied_ime_lines(
 
 /// `UIEditBox::DrawPolygons`' selection on copied line `i` (`start_line ..= end_line`): the characters `from .. to`
 /// highlighted, the whole line (`line_len` characters) between the first and the last.
-pub fn selection_span(s: &EditSelection, i: u32, line_len: u32) -> (u32, u32) {
+pub(crate) fn selection_span(s: &EditSelection, i: u32, line_len: u32) -> (u32, u32) {
     if i == s.start_line {
         if i == s.end_line {
             (s.start_index as u32, s.end_index as u32)
@@ -144,7 +144,7 @@ pub fn selection_span(s: &EditSelection, i: u32, line_len: u32) -> (u32, u32) {
 
 /// `UIEditBox::GetSelectedTextRectangle`: the row of line `line` (`height` pixels a row) from the end of the
 /// `before`-wide text to `span` further, clipped to the text rectangle `tr` (left as it is when outside it).
-pub fn selection_rect(line: u32, height: i32, tr: &UiRect, before: f32, span: f32) -> UiRect {
+pub(crate) fn selection_rect(line: u32, height: i32, tr: &UiRect, before: f32, span: f32) -> UiRect {
     let top = line.wrapping_mul(height as u32) as f32 + tr.top;
     let bottom = height as f32 + top;
     let left = before + tr.left;
@@ -154,7 +154,7 @@ pub fn selection_rect(line: u32, height: i32, tr: &UiRect, before: f32, span: f3
 }
 
 /// `UIEditBox::DrawTextA`'s row of copied line `i`: its y.
-pub fn text_row_y(i: u32, height: i32, top: f32) -> f32 {
+pub(crate) fn text_row_y(i: u32, height: i32, top: f32) -> f32 {
     i.wrapping_mul(height as u32) as f32 + top
 }
 
@@ -177,7 +177,7 @@ pub trait ImeHost {
 /// `UIEditBox::DrawPolygons`' IME underlines: under each composed character whose attribute is 1 or 3 (the target
 /// clauses) and that starts left of the text rectangle's right edge, one pixel above the row's bottom, cut at the
 /// right edge; `result` is returned unchanged when nothing is drawn.
-pub fn ime_underlines(h: &mut impl ImeHost, m: &EditIme, tr: &UiRect, font_height: u32, mut result: i32) -> i32 {
+pub(crate) fn ime_underlines(h: &mut impl ImeHost, m: &EditIme, tr: &UiRect, font_height: u32, mut result: i32) -> i32 {
     let mut offset: i32 = 0;
     let mut i = m.start_line;
     while i <= m.end_line {

@@ -131,7 +131,7 @@ def main():
     sub = ap.add_subparsers(dest="command", required=True)
     r = sub.add_parser("run")
     r.add_argument("name")
-    r.add_argument("--exe", type=pathlib.Path, default=ROOT / "build" / "clang" / "exe" / "EE-SIM.exe")
+    r.add_argument("--exe", type=pathlib.Path, default=ROOT / "build" / "game" / ("EE-SIM.exe" if sys.platform == "win32" else "ee-sim"))
     r.add_argument("--games", default=",".join(GAMES))
     r.add_argument("--jobs", type=int, default=2)
     r.add_argument("--data", default="C:/Users/max/Desktop/empire_earth_next/build/open_data/tree")

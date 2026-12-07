@@ -70,6 +70,10 @@ pub fn players_resize(n: usize) {
 /// `mPlayers[i] = pl`.
 pub fn player_set(i: usize, pl: P) {
     lists(|l| l.players[i] = pl);
+    #[cfg(not(test))]
+    if let Some(id) = ee_sim::ids::PlayerId::from_index(i) {
+        crate::sim_world::with_world_mut(|w| w.stage_player(id, pl));
+    }
 }
 
 /// `mLoadedPlayers.push_back(pl)`.
@@ -103,7 +107,7 @@ pub fn restorable_push_calamities(helper: P) {
 }
 
 /// `mRestorables.push_back(d)` for a loaded doppelganger (`d` an `EEDoppelganger*`).
-pub extern "C" fn ee_gamecpp_state_doppelganger_push(doppelganger: *mut c_void) {
+pub fn ee_gamecpp_state_doppelganger_push(doppelganger: *mut c_void) {
     lists(|l| l.restorables.push(Restorable::Doppelganger(doppelganger as P)));
 }
 
@@ -291,15 +295,13 @@ pub fn ee_gamecpp_state_repair_restorables(st: *mut c_void) {
             }
             Restorable::Doppelganger(r) => {
                 // SAFETY: a loaded doppelganger (its RepairPointers by kind)
-                unsafe {
-                    ee_sim::units::dop_calls::ee_units_dop_call(
-                        ee_sim::units::dop_calls::EE_UNITS_DC_REPAIR_POINTERS,
-                        r as *mut c_void,
-                        std::ptr::null_mut(),
-                        major as i64,
-                        minor as i64,
-                    )
-                };
+                ee_sim::units::dop_calls::ee_units_dop_call(
+                    ee_sim::units::dop_calls::EE_UNITS_DC_REPAIR_POINTERS,
+                    r as *mut c_void,
+                    std::ptr::null_mut(),
+                    major as i64,
+                    minor as i64,
+                );
             }
         }
         i += 1;
@@ -381,7 +383,7 @@ fn create_loaded(st: P, opt: P, err: P, file: &mut P, l: &Locals) -> bool {
     if error == 0 {
         if h(O::ValidateSaveGameFile, *file, &[pa(err)]) != 0 {
             // (EEGameStateLoader(&gGameState).Load(*file))
-            let game_state = std::ptr::addr_of_mut!(super::global_objects::gGameState) as *mut c_void;
+            let game_state = super::global_objects::gGameState.as_mut_ptr().cast::<c_void>();
             if super::persist_save::ee_gamecpp_loader_load(game_state, *file as *mut c_void) {
                 result = true;
             } else {
@@ -441,7 +443,7 @@ fn create_loaded(st: P, opt: P, err: P, file: &mut P, l: &Locals) -> bool {
                 h(O::PlSetNameFromSlot, pl, &[pa(l.slot.0)]);
             } else {
                 h(O::PlSetNameFromSlot, pl, &[pa(l.slot.0)]);
-                cpf(pobj(pl).mComputerPlayer as P).mReplaceOnLoad = true;
+                cpf(pobj(pl).mComputerPlayer.raw()).mReplaceOnLoad = true;
             }
             copy_slot(l.other.0, opt_slot(mine, i));
             slot_fields(l.other.0).mType = slot_fields(l.slot.0).mType;
@@ -496,7 +498,10 @@ fn create_new(st: P, opt: P, l: &Locals) {
             let [engine, seed, slot, id] =
                 [slot_fields(l.slot.0).mEngine as i64, seed, i as i64, player_id as i64].map(|v| v as u32 as u64);
             let choice = crate::cp_engine::ee_cp_engine_resolve(engine, seed, slot, id) as u32 as i64;
-            crate::ai_host::engine_set(computer as usize as *mut std::ffi::c_void, choice as u64);
+            crate::ai_host::engine_set(
+                core::ptr::with_exposed_provenance_mut::<std::ffi::c_void>(computer as usize),
+                choice as u64,
+            );
             engines[i as usize] = choice as u32 as i32;
             pl = computer;
         } else {
@@ -620,9 +625,7 @@ fn create_new(st: P, opt: P, l: &Locals) {
         tail(st).mRandomSeed = super::records::user_interface().mRandomSeed as i64 as i32;
         let mut place = [0.0f32; 3];
         let (seed, map) = (tail(st).mRandomSeed, tail(st).mMap as P);
-        let gen = unsafe {
-            ee_base::ustring::ee_uwstring_text(super::wstr::state(opt + super::global_objects::OPT_MAP_TYPE))
-        };
+        let gen = super::wstr::obj(opt + super::global_objects::OPT_MAP_TYPE).string();
         super::rmap_host::create_random_map(opt, &rmap_players, local_index as u32, gen, seed as u32, map, &mut place);
         *center(st) = Ge3DPoint { x: place[0], y: place[1], z: place[2] };
     }

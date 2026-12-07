@@ -88,24 +88,43 @@ pub struct EeUnitsComplexDopFields {
 
 impl Default for EeUnitsGhostFields {
     fn default() -> Self {
-        // SAFETY: every field is a number, a bool, an array of them or a raw pointer: all zero is each one's default
-        unsafe { std::mem::zeroed() }
+        Self {
+            mHeights: [0.0; 144],
+            mTileX: 0,
+            mTileY: 0,
+            mFrame: 0,
+            mAnimation: 0,
+            mPlayer: std::ptr::null_mut(),
+            mUnitClass: std::ptr::null_mut(),
+            mUnitSet: 0,
+            mFootprint: [[false; 12]; 12],
+            mCanPlace: false,
+            mNoMedia: false,
+            mU332: 0,
+        }
     }
 }
 
 impl Default for EeUnitsComplexDopFields {
     fn default() -> Self {
-        // SAFETY: as above
-        unsafe { std::mem::zeroed() }
+        Self {
+            mModel: std::ptr::null_mut(),
+            mAnimation: 0,
+            mScale: 0.0,
+            mPackedHitPoints: 0,
+            mTileX: 0,
+            mTileY: 0,
+            mFrame: 0,
+            mIsFoundation: false,
+            mTransformation: ee_base::math::types::GeTransformation { m: [[0.0; 4]; 4] },
+        }
     }
 }
 
 /// The C++ classes these records point to (opaque; `class EEPlayer`, `class EEGraphicObject` in the generated header).
-#[repr(C)]
 pub struct EeCxxPlayer {
     _opaque: [u8; 0],
 }
-#[repr(C)]
 pub struct EeCxxGraphicObject {
     _opaque: [u8; 0],
 }

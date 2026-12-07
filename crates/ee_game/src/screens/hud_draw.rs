@@ -46,7 +46,7 @@ pub fn put(control: *mut c_void, draws: Draws) {
 }
 
 /// `EEUIRustControl`'s destructor: the control's draw objects freed (nothing for a control with none).
-pub extern "C" fn ee_screens_hud_draw_free(control: *mut c_void) {
+pub fn ee_screens_hud_draw_free(control: *mut c_void) {
     let draws = REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).0.remove(&(control as usize));
     drop(draws);
 }
@@ -170,7 +170,7 @@ pub fn portrait(control: *mut c_void, op: u32, a: i64, f: &mut [f32]) -> Option<
 ///
 /// # Safety
 /// `bitmap` is the portrait's live `GEBitmap*`; `rect` four floats (left, top, right, bottom).
-pub unsafe extern "C" fn ee_screens_portrait_draw_init(portrait: *mut c_void, bitmap: *mut c_void, rect: *const f32) {
+pub unsafe fn ee_screens_portrait_draw_init(portrait: *mut c_void, bitmap: *mut c_void, rect: *const f32) {
     // SAFETY: the caller's contract
     let r = unsafe { core::slice::from_raw_parts(rect, 4) };
     let mut shapes = Vec::new();

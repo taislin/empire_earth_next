@@ -98,7 +98,6 @@ pub struct EeAppCameraFields {
 
 /// `EECameraKey`'s layout (ee/EECameraKey.h, 0xa4 bytes): the view and offset turns, the offset, the focus, the hold
 /// time, the speed (1 / duration) and the jump flag.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeAppCameraKey {
     pub mT00: GeTransformation,
@@ -474,7 +473,6 @@ fn on_map<H: CameraHost + ?Sized>(h: &mut H, id: u32) -> bool {
 }
 
 /// `MoveTo`'s arguments.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeAppCameraMove {
     pub unit_a: u32,

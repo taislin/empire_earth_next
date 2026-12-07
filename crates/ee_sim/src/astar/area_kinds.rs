@@ -18,11 +18,10 @@ pub struct EeAStarIdList(pub Vec<u16>);
 pub struct EeAStarSerialList(pub Vec<u32>);
 
 /// `EEAIPathArea`'s members.
-#[repr(C)]
 #[derive(Debug)]
 pub struct EeAStarPathAreaRecord {
     /// `mSectorIDs`: the path sectors it is in (sorted, unique)
-    pub sector_ids: *mut EeAStarIdList,
+    pub sector_ids: Vec<u16>,
     /// `mContinentID`
     pub continent_id: u16,
     /// `mID`: the index in the manager's path areas
@@ -39,11 +38,10 @@ pub struct EeAStarPathAreaRecord {
 }
 
 /// `EEAIChokePoint`'s members.
-#[repr(C)]
 #[derive(Debug)]
 pub struct EeAStarChokeRecord {
     /// `mAreaSerials`: the areas it joins
-    pub area_serials: *mut EeAStarSerialList,
+    pub area_serials: Vec<u32>,
     /// `mIndex`: its index in the manager's choke points
     pub index: i32,
     /// `mContinentID`
@@ -51,7 +49,6 @@ pub struct EeAStarChokeRecord {
 }
 
 /// `EEAIForest`'s members.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAStarForestRecord {
     /// `mResourceKind`: the highest kind (1..3) with trees
@@ -70,7 +67,6 @@ pub struct EeAStarForestRecord {
 }
 
 /// `EEAIHill`'s members.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAStarHillRecord {
     pub continent_id: u16,
@@ -78,7 +74,6 @@ pub struct EeAStarHillRecord {
 }
 
 /// `EEAIRectangleArea`'s members.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAStarRectRecord {
     /// `mRect`: the scenario area's tiles
@@ -97,22 +92,21 @@ pub struct EeAStarRectRecord {
 
 impl EeAStarPathAreaRecord {
     pub fn sector_ids(&self) -> &[u16] {
-        if self.sector_ids.is_null() {
-            &[]
-        } else {
-            // SAFETY: made by init, freed by free
-            unsafe { &(*self.sector_ids).0 }
-        }
+        &self.sector_ids
     }
 
     /// `AddSectorID`: unless present (`binary_search`), `push_back` + `std::sort`.
     pub fn add_sector_id(&mut self, id: u16) {
-        // SAFETY: made by init
-        let list = unsafe { &mut (*self.sector_ids).0 };
-        if crate::order::search(list, &id).is_err() {
-            list.push(id);
-            list.sort();
+        if crate::order::search(&self.sector_ids, &id).is_err() {
+            self.sector_ids.push(id);
+            self.sector_ids.sort();
         }
+    }
+}
+
+impl EeAStarChokeRecord {
+    pub fn area_serials_mut(&mut self) -> Option<&mut Vec<u32>> {
+        Some(&mut self.area_serials)
     }
 }
 
@@ -140,7 +134,7 @@ impl EeAStarForestRecord {
 impl EeAStarPathAreaRecord {
     pub fn new() -> Self {
         Self {
-            sector_ids: Box::into_raw(Box::default()),
+            sector_ids: Vec::new(),
             continent_id: 0,
             id: 0,
             kind: 0,
@@ -153,18 +147,12 @@ impl EeAStarPathAreaRecord {
     }
 
     pub fn free(&mut self) {
-        if !self.sector_ids.is_null() {
-            // SAFETY: allocated by `new`
-            drop(unsafe { Box::from_raw(self.sector_ids) });
-            self.sector_ids = std::ptr::null_mut();
-        }
+        self.sector_ids.clear();
     }
 
     pub fn set_sector_ids(&mut self, ids: &[u16]) {
-        // SAFETY: allocated by `new`
-        let list = &mut unsafe { &mut *self.sector_ids }.0;
-        list.clear();
-        list.extend_from_slice(ids);
+        self.sector_ids.clear();
+        self.sector_ids.extend_from_slice(ids);
     }
 }
 
@@ -176,29 +164,22 @@ impl Default for EeAStarPathAreaRecord {
 
 impl EeAStarChokeRecord {
     pub fn new() -> Self {
-        Self { area_serials: Box::into_raw(Box::default()), index: 0, continent_id: 0 }
+        Self { area_serials: Vec::new(), index: 0, continent_id: 0 }
     }
 
     pub fn free(&mut self) {
-        if !self.area_serials.is_null() {
-            // SAFETY: allocated by `new`
-            drop(unsafe { Box::from_raw(self.area_serials) });
-            self.area_serials = std::ptr::null_mut();
-        }
+        self.area_serials.clear();
     }
 
     pub fn area_serials(&self) -> &[u32] {
-        // SAFETY: allocated by `new`
-        &unsafe { &*self.area_serials }.0
+        &self.area_serials
     }
 
     pub fn add_area_serials(&mut self, serials: &[u32], clear: bool) {
-        // SAFETY: allocated by `new`
-        let list = &mut unsafe { &mut *self.area_serials }.0;
         if clear {
-            list.clear();
+            self.area_serials.clear();
         }
-        list.extend_from_slice(serials);
+        self.area_serials.extend_from_slice(serials);
     }
 }
 
@@ -228,8 +209,8 @@ mod tests {
     #[test]
     fn choke_serials_append() {
         let mut r = EeAStarChokeRecord::new();
-        r.add_area_serials(&[4 as u32, 3], false);
-        r.add_area_serials(&[4 as u32], false);
+        r.add_area_serials(&[4_u32, 3], false);
+        r.add_area_serials(&[4_u32], false);
         assert_eq!(r.area_serials(), &[4, 3, 4]);
         r.add_area_serials(&[], true);
         assert!(r.area_serials().is_empty());

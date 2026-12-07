@@ -3,7 +3,7 @@
   python -I tools/make_play_dir.py OUT [--exe PATH | --posix-exe PATH] [--data TREE|BUNDLE.zip|DIR ...] [--force]
 
 OUT gets:
-  - EE-AOC.exe (default: build/clang/exe/EE-AOC.exe; --exe for another);
+  - EE-AOC.exe (default: build/game/EE-AOC.exe; --exe for another);
   - the game data: Data (one loose tree: db tables as text, models as glTF, textures as PNG, the rest as shipped),
     Users, WONLobby.cfg and zzWONVersion.cfg, from --data: a tree made by `tools/open_data.py build` or the bundle
     made by `tools/open_data.py pack` (default: build/open_data/tree, built from the two installs when missing);
@@ -98,9 +98,9 @@ def main():
     ap.add_argument("--posix-exe", type=pathlib.Path,
                     help="the Linux/macOS game (tools/xbuild.py game) in place of EE-AOC.exe")
     a = ap.parse_args()
-    exe = a.posix_exe or a.exe or ROOT / "build" / "clang" / "exe" / "EE-AOC.exe"
+    exe = a.posix_exe or a.exe or ROOT / "build" / "game" / ("EE-AOC.exe" if sys.platform == "win32" else "ee-aoc")
     if not exe.exists():
-        sys.exit(f"{exe} does not exist: build it first (python -I build.py)")
+        sys.exit(f"{exe} does not exist: build it first (python -I tools/build_game.py)")
     sys.path.insert(0, str(ROOT / "tools"))
     import open_data   # noqa: E402
     fetched = open_data.fetched_root()

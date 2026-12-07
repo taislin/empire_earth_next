@@ -644,22 +644,20 @@ mod game {
     use crate::combat::regions::EeCombatUnitRegions;
     use crate::units::uc_body::game::Game;
 
-    fn table_of(table: u64) -> *mut EeCombatUnitRegions {
-        table as usize as *mut EeCombatUnitRegions
+    fn with_table<R>(table: u64, f: impl FnOnce(&mut EeCombatUnitRegions) -> R) -> R {
+        // SAFETY: the map's live region table
+        f(unsafe { &mut *(table as usize as *mut EeCombatUnitRegions) })
     }
 
     impl UcRegions for Game {
         fn regions_size(&mut self, table: u64) -> i64 {
-            // SAFETY: the map's live region table
-            i64::from(unsafe { &*table_of(table) }.size())
+            i64::from(with_table(table, |t| t.size()))
         }
         fn regions_add(&mut self, table: u64, x: u32, y: u32, unit: u64) {
-            // SAFETY: as regions_size
-            unsafe { &mut *table_of(table) }.add(x, y, unit)
+            with_table(table, |t| t.add(x, y, unit))
         }
         fn regions_remove(&mut self, table: u64, x: u32, y: u32, unit: u64) {
-            // SAFETY: as regions_size
-            unsafe { &mut *table_of(table) }.remove(x, y, unit)
+            with_table(table, |t| t.remove(x, y, unit))
         }
     }
 }

@@ -811,7 +811,7 @@ fn free_made_game(data: *mut c_void, extra: *mut c_void) {
 }
 
 /// A new Rust-made model shell (`LobbyModelObject`, 0 references).
-pub fn made_new(kind: EeWonModelKind) -> *mut c_void {
+pub(crate) fn made_new(kind: EeWonModelKind) -> *mut c_void {
     let empty = ee_won_gui::guistrobj::ee_won_gstr_empty() as *mut c_void;
     ee_won_net::rckind::boxed_new_extra(
         |shell| {
@@ -828,14 +828,14 @@ pub fn made_new(kind: EeWonModelKind) -> *mut c_void {
 }
 
 /// A new Rust-made model shell with 1 reference (`Held`).
-pub fn made_new_held(kind: EeWonModelKind) -> isize {
+pub(crate) fn made_new_held(kind: EeWonModelKind) -> isize {
     let p = made_new(kind) as isize;
     crate::hostops::rc(true, p);
     p
 }
 
 /// A new Rust-made `LobbyGame` of `game_type` (0 references), with its `EeWonEeGame`.
-pub fn made_new_game(game_type: isize) -> *mut c_void {
+pub(crate) fn made_new_game(game_type: isize) -> *mut c_void {
     let empty = ee_won_gui::guistrobj::ee_won_gstr_empty() as *mut c_void;
     let shell = ee_won_net::rckind::boxed_new_extra(
         |shell| {
@@ -860,21 +860,21 @@ pub fn made_new_game(game_type: isize) -> *mut c_void {
 }
 
 /// A new Rust-made `LobbyGame` of `game_type` with 1 reference (`Held`).
-pub fn made_new_game_held(game_type: isize) -> isize {
+pub(crate) fn made_new_game_held(game_type: isize) -> isize {
     let p = made_new_game(game_type) as isize;
     crate::hostops::rc(true, p);
     p
 }
 
 /// A new Rust-made `LobbyGameList` of `list_type` (0 references).
-pub fn made_new_game_list(list_type: isize) -> *mut c_void {
+pub(crate) fn made_new_game_list(list_type: isize) -> *mut c_void {
     let shell = made_new(EeWonModelKind::GameList);
     shell_set(shell as isize, EeWonModelField::GameListType, list_type);
     shell
 }
 
 /// A new Rust-made `LobbyFriend` with `units` and `user_id` (1 reference, `Held`).
-pub fn made_new_friend_held(units: &[u32], user_id: usize) -> isize {
+pub(crate) fn made_new_friend_held(units: &[u32], user_id: usize) -> isize {
     let shell = made_new_held(EeWonModelKind::Friend);
     let text = ee_won_gui::guistrobj::gstr_from_units(units);
     shell_set(shell, EeWonModelField::FriendName, text as isize);
@@ -935,7 +935,7 @@ pub fn shell_get(shell: isize, f: EeWonModelField) -> isize {
 }
 
 /// Sets a shell's member `f` (`MSet(f, v)`; nothing for NULL).
-pub fn shell_set(shell: isize, f: EeWonModelField, v: isize) {
+pub(crate) fn shell_set(shell: isize, f: EeWonModelField, v: isize) {
     if let Some(m) = of(shell) {
         // SAFETY: `v` as `EeWonModelField` documents
         unsafe { m.set(f, v) }

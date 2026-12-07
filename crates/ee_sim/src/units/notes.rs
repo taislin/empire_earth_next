@@ -171,19 +171,6 @@ pub fn host_op(code: i32, first_action: i32, a: i64, b: i64) {
     }
 }
 
-/// `EEUnitStepNote(kind, id, words, count)`
-///
-/// # Safety
-/// `words` points to `count` words (or `count` is 0).
-pub unsafe fn ee_units_note_step(kind: u32, id: u32, words: *const u32, count: u32) {
-    if !noting() {
-        return;
-    }
-    // SAFETY: the caller's contract
-    let w = if count == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(words, count as usize) } };
-    step(kind, id, w);
-}
-
 /// `EEUnitUpdateCommit(id)`: after a unit's step
 pub fn ee_units_note_update_commit(id: u32) {
     with(|n| n.update_commit(id));

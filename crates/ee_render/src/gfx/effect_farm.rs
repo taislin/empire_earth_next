@@ -40,7 +40,6 @@ const CROP_KIND: [u32; 5] = [0, 10, 6, 3, 1];
 const CROP_FRAME: [u32; 5] = [13, 7, 8, 11, 9];
 
 /// The farm's state.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeGfxEffectFarm {
     /// `mArea` (the farm's tiles) and `mCenter` (saved)
@@ -94,7 +93,6 @@ impl Default for EeGfxEffectFarm {
 }
 
 /// What the farm reads of its unit.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeGfxFarmUnit {
     /// `GetTileX()`, `GetTileY()`
@@ -126,13 +124,13 @@ fn build_circle(size: f32, radius: f32) {
 }
 
 /// A flat terrain for hosts that answer no farm (the tests').
-pub(crate) unsafe extern "C" fn flat_z(_: *mut c_void, _: u32, _: u32) -> f32 {
+pub(crate) fn flat_z(_: *mut c_void, _: u32, _: u32) -> f32 {
     0.0
 }
-pub(crate) unsafe extern "C" fn flat_normal(_: *mut c_void, _: u32, _: u32) -> GeVector {
+pub(crate) fn flat_normal(_: *mut c_void, _: u32, _: u32) -> GeVector {
     GeVector { x: 0.0, y: 0.0, z: 1.0 }
 }
-pub(crate) unsafe extern "C" fn flat_mesh_z(_: *mut c_void, _: f32, _: f32) -> f32 {
+pub(crate) fn flat_mesh_z(_: *mut c_void, _: f32, _: f32) -> f32 {
     0.0
 }
 

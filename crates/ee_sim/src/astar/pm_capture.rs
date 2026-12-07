@@ -11,13 +11,12 @@
 //! searches open theirs through `capture_open` / `capture_close`; only the outermost records.
 
 use std::cell::RefCell;
-use std::ffi::c_void;
 
 use crate::app::capture_record::Record;
 use crate::astar::path_splice::EePathPoint;
 use crate::astar::pm::*;
 use crate::astar::pm_bounded::EE_PATH_UNIT_WAYPOINT_POINTS;
-use crate::world::{UnitView, WorldRead};
+use crate::world::WorldRead;
 
 /// "PMRQ"
 const TAG: u32 = 0x5152_4d50;
@@ -68,7 +67,7 @@ thread_local! {
 
 fn token() -> WorldRead {
     // SAFETY: the manager's calls run on the thread that holds the world
-    unsafe { WorldRead::begin() }
+    crate::astar::world_view::token()
 }
 
 fn with_top(f: impl FnOnce(&mut Record)) {
@@ -89,7 +88,7 @@ fn request_record(host: &mut dyn PathHost, request: u64) -> RequestRecord {
     let mut r = RequestRecord::default();
     let mut io = EePathIo::default();
     io.h[0] = request;
-    io.h[1] = &mut r as *mut RequestRecord as u64;
+    io.h[1] = core::ptr::from_mut(&mut r) as usize as u64;
     host.call(EE_PATH_REQUEST_SAVE, &mut io);
     r
 }
@@ -105,12 +104,10 @@ fn entries(m: &PathManager, host: &mut dyn PathHost) -> Vec<Entry> {
         w[4] = q.passes;
         w[5] = if q.request != 0 { request_record(host, q.request).r.id } else { -1 };
         if q.queue == 0 && q.machine != 0 {
-            let i = crate::astar::path_search::path_search_info(q.machine as *const c_void, false);
+            let i = crate::astar::path_search::path_search_info(q.machine, false);
             w[6..12].copy_from_slice(&[i.machine_type, i.revs, i.steps, i32::from(i.found), i.max_revs, i.rev_limit]);
         } else if q.queue == 1 && q.machine != 0 {
-            let mut i = crate::astar::graph_search::EeAStarGraphSearchInfo::default();
-            // SAFETY: a queued graph search's machine
-            unsafe { crate::astar::graph_search::ee_astar_graph_search_info(q.machine as *const c_void, &mut i) };
+            let i = crate::astar::graph_search::graph_search_info(q.machine);
             w[6..12].copy_from_slice(&[i.machine_type, i.revs, i.steps, i32::from(i.found), i.max_revs, i.rev_limit]);
         }
         out.push(Entry { words: w, request: q.request });
@@ -120,7 +117,7 @@ fn entries(m: &PathManager, host: &mut dyn PathHost) -> Vec<Entry> {
 
 /// `EEPathCaptureUnitID`: the unit's `mUnitID`, all ones for none.
 fn unit_id(unit: u64) -> u32 {
-    crate::world::unit::with_units(|units| units.get_by_handle(unit).map_or(u32::MAX, |u| u.rts.mUnitID))
+    crate::astar::world_view::read_unit(unit, |u| u.rts.mUnitID).unwrap_or(u32::MAX)
 }
 
 /// `Unit(id)`: the unit's path state as it is now.
@@ -139,7 +136,7 @@ fn write_unit(rec: &mut Record, host: &mut dyn PathHost, id: u32) {
     let mut points: Vec<EePathPoint> = Vec::new();
     let mut io = EePathIo::default();
     io.h[0] = unit;
-    io.h[1] = &mut points as *mut Vec<EePathPoint> as u64;
+    io.h[1] = core::ptr::from_mut(&mut points) as usize as u64;
     host.call(EE_PATH_UNIT_WAYPOINT_POINTS, &mut io);
     rec.u32(points.len() as u32);
     for p in &points {
@@ -147,13 +144,11 @@ fn write_unit(rec: &mut Record, host: &mut dyn PathHost, id: u32) {
         rec.f32(p.y);
         rec.f32(p.z);
     }
-    let Some(id) = crate::world::unit::with_units(|units| units.id_of_handle(unit)) else { return };
     let t = token();
-    let Some(u) = UnitView::of_id(&t, id) else { return };
-    let c = u.complex();
-    rec.u32(u32::from(crate::world_field!(c, mIsPathDone)));
-    let requests: i32 = crate::world_field!(c, mNumPathRequests);
-    rec.i32(requests as i32);
+    let Some(u) = crate::astar::world_view::unit_view(&t, unit) else { return };
+    let c = u.complex_fields();
+    rec.u32(u32::from(c.mIsPathDone));
+    rec.i32(c.mNumPathRequests);
     rec.u32(u.bounded_path_tiles().len() as u32);
     let mut g = EePathIo::default();
     g.h[0] = unit;
@@ -306,7 +301,7 @@ pub(crate) fn open_call(m: &PathManager, host: &mut dyn PathHost, c: &PathCall) 
             tile(&mut rec, from);
             tile(&mut rec, to);
             // SAFETY: the call's flags (an `EECPASGFlags*`)
-            let f = unsafe { &*(flags as *const Flags) };
+            let f = unsafe { &*core::ptr::with_exposed_provenance::<Flags>(flags as usize) };
             rec.i32(i64::from(f.player) as i32);
             for b in f.flags {
                 rec.u32(u32::from(b));

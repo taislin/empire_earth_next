@@ -102,7 +102,7 @@ fn z(_: isize) -> isize {
 static VIEW_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Registers the view's offset (GuiHost.cpp at static initialisation).
-pub fn ee_won_browser_view_register(offset: usize) {
+pub(crate) fn ee_won_browser_view_register(offset: usize) {
     VIEW_AT.store(offset, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -228,7 +228,7 @@ fn read_file(path: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// `ReadPage`: a page file's text (an HTML page converted) as `wchar_t` units; None when it cannot be read.
-pub fn read_page(path: &[u8], skip_first_if_text: bool) -> Option<Vec<u32>> {
+pub(crate) fn read_page(path: &[u8], skip_first_if_text: bool) -> Option<Vec<u32>> {
     let bytes = read_file(path)?;
     let page = ee_won_net::plaintext::page_text(&bytes, skip_first_if_text);
     Some(page.chars().map(|c| c as u32).collect())
@@ -236,7 +236,7 @@ pub fn read_page(path: &[u8], skip_first_if_text: bool) -> Option<Vec<u32>> {
 
 /// `Go`'s text for a location (narrow, UTF-8): a web address as text, a file's text, or the no-page line, as
 /// `wchar_t` units (UTF-16 ones for 2-byte `wchar_t`).
-pub fn go_text(location: &[u8], wchar_size: u32) -> Vec<u32> {
+pub(crate) fn go_text(location: &[u8], wchar_size: u32) -> Vec<u32> {
     let url = Url::parse(location, KINDS);
     if url.kind == EE_WON_URL_HTTP || url.kind == EE_WON_URL_FTP {
         let mut s = location.to_vec();

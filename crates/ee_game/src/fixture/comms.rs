@@ -4,8 +4,9 @@
 //! (tools/harness/presentation_bridge.c) refreshes it before each present through [`EETestCommsRefresh`].
 #![allow(non_snake_case, non_upper_case_globals)]
 
-/// The mirror (the probe's layout).
-#[repr(C)]
+use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU8, Ordering};
+
+/// Snapshot of the communications mirror (for unit tests).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EETestComms {
     pub mLastTickReceived: i32,
@@ -16,10 +17,50 @@ pub struct EETestComms {
     pub mValid: u8,
 }
 
+/// Atomic-backed mirror with the exact ABI layout of [`EETestComms`] so `game_state_probe.py` reads the same bytes.
+#[repr(C)]
+pub struct EETestCommsMirror {
+    pub mLastTickReceived: AtomicI32,
+    pub mCTsProcessed: AtomicU32,
+    pub mPaused: AtomicU8,
+    pub mMultiplayer: AtomicU8,
+    pub mValid: AtomicU8,
+}
+
+impl EETestCommsMirror {
+    pub const fn new() -> Self {
+        Self {
+            mLastTickReceived: AtomicI32::new(0),
+            mCTsProcessed: AtomicU32::new(0),
+            mPaused: AtomicU8::new(0),
+            mMultiplayer: AtomicU8::new(0),
+            mValid: AtomicU8::new(0),
+        }
+    }
+
+    pub fn store(&self, fields: Option<[u32; 4]>) {
+        match fields {
+            None => self.mValid.store(0, Ordering::Relaxed),
+            Some([last_tick, cts, paused, multiplayer]) => {
+                self.mLastTickReceived.store(last_tick as i32, Ordering::Relaxed);
+                self.mCTsProcessed.store(cts, Ordering::Relaxed);
+                self.mPaused.store(u8::from(paused != 0), Ordering::Relaxed);
+                self.mMultiplayer.store(u8::from(multiplayer != 0), Ordering::Relaxed);
+                self.mValid.store(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+impl Default for EETestCommsMirror {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// The mirror the probe reads.
 #[no_mangle]
-pub static mut gEETestComms: EETestComms =
-    EETestComms { mLastTickReceived: 0, mCTsProcessed: 0, mPaused: 0, mMultiplayer: 0, mValid: 0 };
+pub static gEETestComms: EETestCommsMirror = EETestCommsMirror::new();
 
 /// The communications' numbers into the mirror: `None` (no communications object) leaves only `mValid` 0.
 pub fn fill(m: &mut EETestComms, fields: Option<[u32; 4]>) {
@@ -65,8 +106,7 @@ pub extern "C" fn EETestCommsRefresh() {
             let get = |f| ee_net_comms_get(comms, f);
             [get(F::LastTickReceived), get(F::CtsProcessed), get(F::IsGamePaused), get(F::IsMultiplayerSession)]
         });
-        // SAFETY: the mirror, written by the render thread only
-        fill(unsafe { &mut *core::ptr::addr_of_mut!(gEETestComms) }, fields);
+        gEETestComms.store(fields);
         // SAFETY: the section entered above
         unsafe { ee_ts_section_leave(lock) };
     }
@@ -83,5 +123,16 @@ mod tests {
         assert_eq!(m, EETestComms { mLastTickReceived: -2, mCTsProcessed: 7, mPaused: 1, mMultiplayer: 0, mValid: 1 });
         fill(&mut m, None);
         assert_eq!((m.mValid, m.mCTsProcessed), (0, 7));
+    }
+
+    #[test]
+    fn mirror_matches_c_layout() {
+        assert_eq!(core::mem::size_of::<EETestCommsMirror>(), 12);
+        assert_eq!(core::mem::align_of::<EETestCommsMirror>(), 4);
+        assert_eq!(core::mem::offset_of!(EETestCommsMirror, mLastTickReceived), 0);
+        assert_eq!(core::mem::offset_of!(EETestCommsMirror, mCTsProcessed), 4);
+        assert_eq!(core::mem::offset_of!(EETestCommsMirror, mPaused), 8);
+        assert_eq!(core::mem::offset_of!(EETestCommsMirror, mMultiplayer), 9);
+        assert_eq!(core::mem::offset_of!(EETestCommsMirror, mValid), 10);
     }
 }

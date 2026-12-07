@@ -37,7 +37,6 @@ pub const EE_GFX_EFFECT_KIND_DISEASE: i32 = 0x23;
 pub const EE_GFX_EFFECT_KIND_VIRUS: i32 = 0x42;
 
 /// The graphic object's animation 13 (`mStartFrames[13]`, `mFrameTimes[13]` in ms, `mFrameCounts[13]`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeGfxAnimation {
     pub start: u32,
@@ -52,7 +51,6 @@ const PI: f32 = 3.1415927;
 const TWO_PI: f32 = 6.2831855;
 
 /// One orbiting part (`EEOrbital`): its model, its speed (radians a second) and its angle.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeGfxOrbital {
     pub model: EeGfxModel,
@@ -82,7 +80,6 @@ pub struct EeGfxOrbitals {
 }
 
 /// The orbiting effects' state beyond the shot's and the aged record's.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeGfxEffectOrbit {
     /// owned: made on first use, freed with the record
@@ -667,16 +664,10 @@ pub unsafe fn ee_gfx_orbital_speed(name: *const c_char) -> f32 {
 }
 
 /// `EEOrbital::Update` (0x208e28): `*angle` advanced by `speed` over the tick, wrapped to -pi..pi.
-///
-/// # Safety
-/// `angle` is valid.
-pub unsafe extern "C" fn ee_gfx_orbital_update(angle: *mut f32, speed: f32, tick_seconds: f32) {
-    // SAFETY: the caller's contract
-    unsafe {
-        let mut o = EeGfxOrbital { model: std::ptr::null_mut(), speed, angle: *angle };
-        o.update(tick_seconds);
-        *angle = o.angle;
-    }
+pub fn ee_gfx_orbital_update(angle: &mut f32, speed: f32, tick_seconds: f32) {
+    let mut o = EeGfxOrbital { model: std::ptr::null_mut(), speed, angle: *angle };
+    o.update(tick_seconds);
+    *angle = o.angle;
 }
 
 #[cfg(test)]

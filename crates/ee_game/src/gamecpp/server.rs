@@ -86,7 +86,7 @@ fn server_member(which: i64, frame_server: impl FnOnce() -> bool) -> bool {
 /// object's, the others the server's or the client's.
 fn member(f: P, which: i64, index: i64, set: bool, v: i64) -> i64 {
     let comms = session_objs::frame_server(f);
-    if server_member(which, || session_objs::frame(f).server) {
+    if server_member(which, || session_objs::with_frame(f, |fr| fr.server)) {
         // SAFETY: the server's plain tail, no C++ call while used
         let t = unsafe { &mut *crate::gamecpp::records::server_fields(comms) };
         match which {
@@ -233,7 +233,7 @@ fn lock(f: P, v: &[i64; 8]) -> i64 {
         EE_NETMSG_SESS_LOCK_SEARCH => session_objs::server_search_lock(comms_of(f)),
         EE_NETMSG_SESS_LOCK_ATTEMPT => session_objs::server_attempt_lock(comms_of(f)),
         EE_NETMSG_SESS_LOCK_FAST => {
-            if session_objs::frame(f).server {
+            if session_objs::with_frame(f, |fr| fr.server) {
                 session_objs::server_fast_lock(comms_of(f))
             } else {
                 session_objs::client_fast_lock(comms_of(f))
@@ -262,7 +262,7 @@ fn fact(f: P, v: &[i64; 8]) -> i64 {
         EE_NETMSG_SESS_FACT_GAME_STATE => n(f).sv_get(EeNetSvGet::GameState) as u8 as i64,
         EE_NETMSG_SESS_FACT_DEFAULT_COLOR => super::globals::get!(gDefaultPlayerColors)[v[1] as usize] as i64,
         EE_NETMSG_SESS_FACT_CITIZENS_DEFAULT => session_objs::citizens_default(),
-        EE_NETMSG_SESS_FACT_VERSION_MATCH => sd::version_matches(session_objs::frame(f).version) as i64,
+        EE_NETMSG_SESS_FACT_VERSION_MATCH => sd::version_matches(session_objs::with_frame(f, |fr| fr.version)) as i64,
         EE_NETMSG_SESS_FACT_BINARY_CHECKSUM => super::globals::get!(gBinaryChecksum) as i64,
         EE_NETMSG_SESS_FACT_CURRENT_CT => n(f).current_ct() as i64,
         EE_NETMSG_SESS_FACT_CTS_IN_PHYSICS => net::global().get(EeNetCommsField::CtsProcessed) as i64,
@@ -376,7 +376,11 @@ fn send(f: P, v: &[i64; 8]) -> i64 {
             // player v1 at send-to slot v2: the host's address, none, a client's
             let (index, slot) = (v[1] as u8 as i64, v[2] as u8 as i64);
             let message = if slot == SS_SLOT_SERVER {
-                sd::new_slot_info(index as u8, slot as u8, sd::local_address(session_objs::frame(f).protocol))
+                sd::new_slot_info(
+                    index as u8,
+                    slot as u8,
+                    sd::local_address(session_objs::with_frame(f, |fr| fr.protocol)),
+                )
             } else {
                 let address = WStr::new();
                 if slot != SS_SLOT_NONE {
@@ -420,7 +424,7 @@ fn message(f: P, v: &[i64; 8]) -> i64 {
             unsafe {
                 core::ptr::copy_nonoverlapping(
                     super::mrecord::record(m as P),
-                    v[2] as usize as *mut u8,
+                    core::ptr::with_exposed_provenance_mut::<u8>(v[2] as usize),
                     super::mrecord::MR_RECORD_BYTES,
                 )
             };
@@ -655,9 +659,7 @@ fn world(v: &[i64; 8]) -> i64 {
             use ee_sim::units::player_body::{game::ee_units_player_body, EE_UNITS_PLAYER_DO_EXECUTE_SELECTION};
             let pl = super::records::world_current_player(super::records::g_world());
             // SAFETY: the current player; the selection message
-            unsafe {
-                ee_units_player_body(pl as *mut c_void, EE_UNITS_PLAYER_DO_EXECUTE_SELECTION, v[1] as u64, 0, 0, 0.0)
-            };
+            ee_units_player_body(pl as *mut c_void, EE_UNITS_PLAYER_DO_EXECUTE_SELECTION, v[1] as u64, 0, 0, 0.0);
             0
         }
     }
@@ -742,7 +744,7 @@ fn comms(f: P, v: &[i64; 8]) {
         EE_NETMSG_SESS_COMMS_SLEEP => ee_base::plat_core::time::PlatSleep(v[1] as u32),
         _ => {
             // protocol 0 into the frame (the slot info's local address)
-            protocol_0(&mut session_objs::frame(f).protocol);
+            session_objs::with_frame(f, |fr| protocol_0(&mut fr.protocol));
         }
     }
 }
@@ -767,7 +769,7 @@ fn start(v: &[i64; 8]) {
         {
             let physics = super::globals::get!(gPhysics);
             // SAFETY: the live physics
-            unsafe { crate::rts::physics::ee_rts_physics_random_range(physics, 0, 0x7fff_ffff) };
+            crate::rts::physics::physics_random_range(physics as usize, (0, 0x7fff_ffff));
         }
         protocol_0(&mut protocol);
         ee_net::net::ffi_protocol::ee_net_pr_status(protocol);

@@ -13,8 +13,8 @@ use ee_base::math::types::{Ge3DPoint, GeTransformation, GeVector};
 use crate::gfx::mesh::{EeGfxMeshTriangle, EeGfxMeshVertex, Mesh};
 
 /// `GEColor`'s storage: red, green, blue.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
 pub struct EeGfxColor {
     pub red: f32,
     pub green: f32,
@@ -28,7 +28,6 @@ impl EeGfxColor {
 }
 
 /// `GETextureCoordinate`'s storage.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxTexCoord {
     pub u: f32,
@@ -37,7 +36,6 @@ pub struct EeGfxTexCoord {
 
 /// One quad of an effect batch: its colour and normal (the same at every corner) and its four corners in the order
 /// they are set (the batch's indices `count` .. `count + 3`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxEffectQuad {
     pub color: EeGfxColor,
@@ -48,7 +46,6 @@ pub struct EeGfxEffectQuad {
 }
 
 /// The rasterizer's fog for `GetEffectFogFactor`: its state (1 linear) and its range.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxEffectFog {
     pub state: u32,

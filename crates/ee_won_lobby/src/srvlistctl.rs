@@ -58,7 +58,7 @@ fn defined() -> std::sync::MutexGuard<'static, [Option<u8>; 8]> {
 }
 
 /// `ServerListCtrl::InitColumnMap`: Icon, Skill, GameName, Address (direct connect only), NumPlayers, Ping (not LAN).
-pub fn init_column_map() {
+pub(crate) fn init_column_map() {
     let mut d = defined();
     for i in 0..6 {
         d[i] = Some(d[i].unwrap_or(0xff));
@@ -68,19 +68,14 @@ pub fn init_column_map() {
 }
 
 /// The EE game's column `which` (0 Epoch, 1 MapType): `GetColumnInfo` and its three handlers.
-pub fn define_ee_column(which: bool) {
+pub(crate) fn define_ee_column(which: bool) {
     let i = if which { 7 } else { 6 };
     let mut d = defined();
     d[i] = Some(d[i].unwrap_or(0xff));
 }
 
-/// Forgets every definition (the drivers' fresh process).
-pub fn reset_column_map() {
-    *defined() = [None; 8];
-}
-
 /// The definition of a column name (ASCII case ignored), with its flags.
-pub fn column_by_name(name: &[u8]) -> Option<(usize, u8)> {
+pub(crate) fn column_by_name(name: &[u8]) -> Option<(usize, u8)> {
     let i = NAMES.iter().position(|(n, _)| n.as_bytes().eq_ignore_ascii_case(name))?;
     defined()[i].map(|f| (i, f))
 }
@@ -171,7 +166,7 @@ pub(crate) fn cfg_call_of(v: isize) -> Option<EeWonLobbyCtlCfg> {
 }
 
 /// `ServerListCtrl::InitColumnMap` (WONLobbyPrv.cpp's start-up).
-pub fn ee_won_lobbyctl_init_columns() {
+pub(crate) fn ee_won_lobbyctl_init_columns() {
     init_column_map();
 }
 
@@ -191,7 +186,7 @@ fn hi(v: isize) -> i32 {
 // ---- the numeric filter (ServerDetailsItem::IsStartOfNumber, ParseIntFilter)
 
 /// `IsStartOfNumber`: a digit (of a non-negative `char`) or a sign.
-pub fn is_start_of_number(c: u8) -> bool {
+pub(crate) fn is_start_of_number(c: u8) -> bool {
     (c < 0x80 && c.is_ascii_digit()) || c == b'-' || c == b'+'
 }
 
@@ -220,7 +215,7 @@ pub fn atoi(s: &[u8]) -> i32 {
 
 /// `ParseIntFilter`: the bounds of the filter's tokens (`<n`, `<=n`, `>n`, `>=n`, `=n`, `n`; split at spaces, the
 /// first 510 bytes), whether any parsed.
-pub fn parse_int_filter(text: &[u8], lower: &mut i32, upper: &mut i32) -> bool {
+pub(crate) fn parse_int_filter(text: &[u8], lower: &mut i32, upper: &mut i32) -> bool {
     let mut buffer = text;
     if let Some(nul) = buffer.iter().position(|&b| b == 0) {
         buffer = &buffer[..nul];

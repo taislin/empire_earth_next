@@ -176,7 +176,7 @@ pub fn armor_icons(start: i32, upgrades: [bool; 6]) -> EeScreensHudIcons {
         (16, MISSILE_ARMOR),
         (18, LASER_ARMOR),
     ];
-    let mut entries = [(0u32, false, 0u32, 0 as i32); 6];
+    let mut entries = [(0u32, false, 0u32, 0_i32); 6];
     for (k, &(bitmap, improvement)) in kinds.iter().enumerate() {
         entries[k] = (4 + k as u32, upgrades[k], bitmap, improvement);
     }

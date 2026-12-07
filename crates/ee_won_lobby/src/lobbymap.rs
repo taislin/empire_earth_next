@@ -29,6 +29,7 @@ use ee_won_net::strcase;
 /// A container's key kind (its comparator).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum EeWonLobbyKeyKind {
     /// `unsigned short` / `unsigned long` ids
     Unsigned = 0,
@@ -116,9 +117,6 @@ impl EeWonLobbyMap {
 
     pub fn len(&self) -> usize {
         self.entries.len()
-    }
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
     }
 
     /// The entry's position (`Ok`) or where it would go (`Err`); in insertion order, the end.

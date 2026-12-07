@@ -341,7 +341,7 @@ fn trunc_i32(v: f64) -> i32 {
 }
 
 /// The game options' `GetStatusStringHook` table: 0 the empty string, 1..3 the refusal texts.
-pub fn status_string(status: i16) -> i32 {
+pub(crate) fn status_string(status: i16) -> i32 {
     match status {
         10000 => 1,
         10001 => 2,
@@ -353,17 +353,17 @@ pub fn status_string(status: i16) -> i32 {
 /// One inward call on the Rust game `handle` (an `EELobbyGame`'s `mRust`; 0 answers 0) from another Rust object:
 /// the direct path that replaced the C++ forwarders (R6 WONLobby round 6; `EELobbyGame::GetOption` and the others
 /// were `ee_won_eegame_call`). The reference lives for this call only: the game's calls out may re-enter.
-pub fn game_call(handle: isize, call: EeWonEeGameCall, a: isize, b: isize, c: isize) -> isize {
+pub(crate) fn game_call(handle: isize, call: EeWonEeGameCall, a: isize, b: isize, c: isize) -> isize {
     game_call4(handle, call, a, b, c, 0)
 }
 
 /// `game_call` with the fourth argument (SetGameFile's flag).
-pub fn game_call4(handle: isize, call: EeWonEeGameCall, a: isize, b: isize, c: isize, d: isize) -> isize {
+pub(crate) fn game_call4(handle: isize, call: EeWonEeGameCall, a: isize, b: isize, c: isize, d: isize) -> isize {
     lookup(handle).map_or(0, |g| g.call(call, a, b, c, d))
 }
 
 /// EELobbyPlayer::IsTeammate: team 0 (no team) has no teammates.
-pub fn is_teammate(mine: u8, theirs: u8) -> bool {
+pub(crate) fn is_teammate(mine: u8, theirs: u8) -> bool {
     mine != 0 && mine == theirs
 }
 
@@ -1845,11 +1845,6 @@ impl EeWonEeGame {
 }
 
 use EeWonEeGameOp as Op;
-
-/// EELobbyPlayer::IsTeammate's rule: team 0 (no team) has no teammates.
-pub fn ee_won_eegame_is_teammate(mine: u8, theirs: u8) -> bool {
-    is_teammate(mine, theirs)
-}
 
 /// For tests: forget the option types read once (the next game reads the map types again).
 #[cfg(test)]

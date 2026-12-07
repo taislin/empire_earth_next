@@ -45,7 +45,7 @@ fn fx(h: &mut Host, me: *const EeScreensSeEffects, controls: *mut c_void) -> Fx<
 ///
 /// # Safety
 /// `types` are an effect screen's types (`ee_screens_sefx_new`; or NULL); `controls` are its controls.
-pub unsafe extern "C" fn ee_screens_seet_event(
+pub unsafe fn ee_screens_seet_event(
     types: *const EeScreensSeEffects,
     controls: *mut c_void,
     what: u32,

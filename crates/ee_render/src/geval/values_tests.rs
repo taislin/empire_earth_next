@@ -93,8 +93,7 @@ fn a_failed_texture_coordinate_sets_the_position_back() {
 fn a_viewport_copy_is_every_field() {
     let v = GeViewport { half_width: 3.0, far_depth: -0.0, ..GeViewport::default() };
     let mut out = GeViewport::default();
-    // SAFETY: valid viewports
-    unsafe { ee_ge_viewport_copy(&mut out, &v) };
+    ee_ge_viewport_copy(&mut out, &v);
     assert_eq!(out, v);
     assert_eq!(out.far_depth.to_bits(), 0x8000_0000);
 }

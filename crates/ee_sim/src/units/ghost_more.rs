@@ -219,12 +219,16 @@ pub mod game {
     use crate::units::ghost_body::game::Game;
     use std::os::raw::c_void;
 
+    /// Safe internal entry for `EE_UNITS_GHOST_M_DO_*` bodies on `ghost`.
+    pub(crate) fn run_ghost_more(action: i32, ghost: u64, args: (u64, i64, i64)) -> i64 {
+        run(&mut Game, action, ghost, args.0, args.1, args.2)
+    }
+
     /// `EEGhostUnit`'s body `what` (`EE_UNITS_GHOST_M_DO_*`) on `ghost`.
     ///
     /// # Safety
-    /// `ghost` is a live `EEGhostUnit` (being made or destroyed for the constructor's and destructor's), `a` live as
-    /// the body needs it.
-    pub unsafe fn ee_units_ghost_more(what: i32, ghost: *mut c_void, a: *mut c_void, b: i64, c: i64) -> i64 {
+    /// `ghost` is a live `EEGhostUnit`.
+    pub fn ee_units_ghost_more(what: i32, ghost: *mut c_void, a: *mut c_void, b: i64, c: i64) -> i64 {
         run(&mut Game, what, ghost as usize as u64, a as usize as u64, b, c)
     }
 }

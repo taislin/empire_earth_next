@@ -240,8 +240,7 @@ pub(crate) fn op<C: Cpp + ?Sized>(
         EE_SCREENS_CBW_C_COMPUTE => (a as i32).wrapping_add((b as i32).wrapping_mul(cc as i32)) as i64,
         EE_SCREENS_CBW_C_COUNT => {
             let list: Vec<u32> = (0..c.cbh_civ_purchased_count(p)).map(|i| c.cbh_civ_purchased(p, i)).collect();
-            // SAFETY: the copied list
-            unsafe { civ::ee_tech_civ_count_in_category(a as u32, list.as_ptr(), list.len()) as i64 }
+            civ::ee_tech_civ_count_in_category(a as u32, &list) as i64
         }
         EE_SCREENS_CBW_C_AVAILABLE => c.cbh_civ_available(p) as i64,
         EE_SCREENS_CBW_C_UNCHANGED => c.cbh_civ_unchanged(p) as i64,
@@ -407,7 +406,7 @@ pub(crate) fn op<C: Cpp + ?Sized>(
             }
             c.cbh_string_out(EeScreensShimOut::of(&mut out.text));
             out.values.extend(upgrades.iter().map(|&u| u as i64));
-            result as i32 as i64
+            result as i64
         }
         _ => 0,
     }

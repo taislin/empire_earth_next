@@ -63,7 +63,7 @@ pub(crate) fn shim_point_z() -> f32 {
 pub(crate) fn pick_unit_or_tile(x: f32, y: f32) {
     let at = Ge2DPoint { x, y };
     crate::gamecpp::utilities::ee_gamecpp_point_unit_or_tile(
-        &at as *const _ as *const c_void,
+        core::ptr::from_ref(&at).cast::<c_void>(),
         tile(),
         point().cast(),
         false,
@@ -73,10 +73,10 @@ pub(crate) fn pick_unit_or_tile(x: f32, y: f32) {
 pub(crate) fn pick_tile_xy(x: f32, y: f32, tile_x: EeScreensShimLongOut, tile_y: EeScreensShimLongOut) -> bool {
     let at = Ge2DPoint { x, y };
     crate::gamecpp::utilities::ee_gamecpp_point_tile_xy(
-        &at as *const _ as *const c_void,
+        core::ptr::from_ref(&at).cast::<c_void>(),
         tile(),
-        tile_x.0 as *mut i32,
-        tile_y.0 as *mut i32,
+        tile_x.0,
+        tile_y.0,
         false,
     )
 }
@@ -91,5 +91,5 @@ pub(crate) fn pick_map_location(x: f32, y: f32) {
 /// `((EESoundObject*)sound)->GetSampleID()` (its member at the world layout's offset).
 pub(crate) fn sound_sample_id(sound: usize) -> u32 {
     // SAFETY: a live sound object's member
-    unsafe { *((sound + ee_sim::world::layout::layout().sound_sample_id as usize) as *const u32) as u32 }
+    crate::preload_media::sound_sample_id(sound)
 }

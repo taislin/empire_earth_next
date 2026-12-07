@@ -57,7 +57,7 @@ pub trait MusicHost {
 }
 
 /// `RemoveSoundInstance`: drops the manager's reference to the playing instance.
-pub fn remove_sound_instance(h: &mut impl MusicHost) {
+pub(crate) fn remove_sound_instance(h: &mut impl MusicHost) {
     let i = h.instance();
     if !i.is_null() {
         h.dereference(i);
@@ -66,7 +66,7 @@ pub fn remove_sound_instance(h: &mut impl MusicHost) {
 }
 
 /// `RemoveAndStopSoundInstance`: stops the playing instance and drops it.
-pub fn remove_and_stop_sound_instance(h: &mut impl MusicHost) {
+pub(crate) fn remove_and_stop_sound_instance(h: &mut impl MusicHost) {
     let i = h.instance();
     if !i.is_null() {
         h.stop(i);
@@ -75,7 +75,7 @@ pub fn remove_and_stop_sound_instance(h: &mut impl MusicHost) {
 }
 
 /// `SetSoundInstance`: the reference moves to the new instance (nothing for the current one).
-pub fn set_sound_instance(h: &mut impl MusicHost, i: Instance) {
+pub(crate) fn set_sound_instance(h: &mut impl MusicHost, i: Instance) {
     if i == h.instance() {
         return;
     }
@@ -101,7 +101,7 @@ fn play_if_silent(h: &mut impl MusicHost) {
 
 /// `StartMusic`: loads and starts a track unless it is the current one (the names compared lower-cased; the lower-
 /// cased name is kept, the file is loaded by the name as given).
-pub fn start_music(h: &mut impl MusicHost, name: &[u8]) {
+pub(crate) fn start_music(h: &mut impl MusicHost, name: &[u8]) {
     if !h.has_sound_manager() {
         return;
     }
@@ -127,7 +127,7 @@ pub fn start_music(h: &mut impl MusicHost, name: &[u8]) {
 }
 
 /// `StopMusic`: stops the music and unloads the track.
-pub fn stop_music(h: &mut impl MusicHost) {
+pub(crate) fn stop_music(h: &mut impl MusicHost) {
     remove_and_stop_sound_instance(h);
     if h.music_id() == -1 {
         return;
@@ -161,7 +161,7 @@ pub fn set_music_volume(h: &mut impl MusicHost, v: f32) {
 }
 
 /// `UpdateUI`'s music step (inside the lock): a pending stop, then a pending start.
-pub fn update_music(h: &mut impl MusicHost) {
+pub(crate) fn update_music(h: &mut impl MusicHost) {
     if h.stop_flag() {
         remove_and_stop_sound_instance(h);
         h.set_stop_flag(false);
@@ -210,7 +210,7 @@ pub trait ImeHost {
 
 /// `AddIMEResultString`, `ChangeIMECompositionString`, `CloseIMECompositionString`, `OpenIMECompositionString`: the
 /// call on the top form under the UI lock -> its result (`kErrorOK` without a form).
-pub fn ime_form_call(h: &mut impl ImeHost, call: ImeCall) -> i32 {
+pub(crate) fn ime_form_call(h: &mut impl ImeHost, call: ImeCall) -> i32 {
     let mut result = 0;
     h.lock();
     if h.has_form() {
@@ -222,7 +222,7 @@ pub fn ime_form_call(h: &mut impl ImeHost, call: ImeCall) -> i32 {
 
 /// `ChangeIMECandidateWindow`: for the IME-enabled keyboard control of the current form, a style-2 list of at most
 /// one candidate closes the window, any other list opens it at the control's left.
-pub fn change_candidate_window(h: &mut impl ImeHost, style: u32, count: u32) -> i32 {
+pub(crate) fn change_candidate_window(h: &mut impl ImeHost, style: u32, count: u32) -> i32 {
     h.lock();
     if h.captured_ime(true) {
         if style & 2 != 0 && count <= 1 {
@@ -238,7 +238,7 @@ pub fn change_candidate_window(h: &mut impl ImeHost, style: u32, count: u32) -> 
 }
 
 /// `OpenIMECandidateWindow`: over the window's client area, for the top form's IME-enabled keyboard control.
-pub fn open_candidate_window(h: &mut impl ImeHost) -> i32 {
+pub(crate) fn open_candidate_window(h: &mut impl ImeHost) -> i32 {
     h.lock();
     if h.has_form() && h.captured_ime(false) {
         if let Some((x, y, w, ht)) = h.window() {
@@ -256,14 +256,14 @@ pub fn open_candidate_window(h: &mut impl ImeHost) -> i32 {
 }
 
 /// `CloseIMECandidateWindow`.
-pub fn close_candidate_window(h: &mut impl ImeHost) -> i32 {
+pub(crate) fn close_candidate_window(h: &mut impl ImeHost) -> i32 {
     h.candidate_close();
     h.set_candidate_open(false);
     0
 }
 
 /// `CopyData`'s candidate window: drawn this frame when open -> its copy's result, or `result` unchanged.
-pub fn copy_candidate_window(h: &mut impl ImeHost, result: i32) -> i32 {
+pub(crate) fn copy_candidate_window(h: &mut impl ImeHost, result: i32) -> i32 {
     let open = h.candidate_open();
     h.set_draw_candidate(open);
     if open {

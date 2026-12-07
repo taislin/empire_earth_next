@@ -293,7 +293,7 @@ pub fn dispatch(h: &mut dyn SeHost, event: u32) -> Option<i32> {
             h.call(EE_SCREENS_SE_OP_HOME_ROTATION, 0, 0);
         }
         EE_SCREENS_SE_OPEN_CIV_BUILDER => {
-            return Some(h.call(EE_SCREENS_SE_OP_OPEN_CIV_BUILDER, 0, 0) as i32 as i32);
+            return Some(h.call(EE_SCREENS_SE_OP_OPEN_CIV_BUILDER, 0, 0) as i32);
         }
         EE_SCREENS_SE_LOAD_TRIGGERS_ONLY => {
             h.call(EE_SCREENS_SE_OP_LOAD_TRIGGERS, 0, 0);

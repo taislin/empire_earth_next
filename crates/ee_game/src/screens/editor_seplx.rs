@@ -446,7 +446,6 @@ pub fn ee_screens_sepl_diplomacy_show(button: *mut core::ffi::c_void, state: u32
 /// `EEUIFSEBrushGroup`'s members (ee/EEUIFSEBrushGroup.h, the layout asserted by EEUIEOpenCivBuilder.cpp): the
 /// highlight square (`mRectangle`'s bottom, left, right, top), the five radios, the title, the brush size, the
 /// highlight's and the centring's flags.
-#[repr(C)]
 pub struct EeScreensSeBrushGroup {
     pub bottom: f32,
     pub left: f32,
@@ -746,7 +745,7 @@ pub(crate) fn lists(op: u32, p: [usize; 3], i: &[i32; 4]) -> Option<i32> {
     // player i0's game options slot (`gWorld.mGameOptions.mPlayers[i0 - 1]`)
     let slot = || {
         // SAFETY: a read of the world's member address (the world lives while it is registered)
-        let t = unsafe { ee_sim::world::view::WorldRead::begin() };
+        let t = crate::gamecpp::records::world_read();
         let options = ee_sim::world::view::WorldView::global(&t).map_or(0, |w| w.game_options_handle()) as usize;
         let slot = crate::gamecpp::hp(crate::gamecpp::O::OptPlayer, options, &[i[0] as i64 - 1]);
         // SAFETY: the world's live slot

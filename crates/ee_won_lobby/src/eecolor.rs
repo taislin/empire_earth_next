@@ -109,6 +109,7 @@ pub enum EeWonEeColorOp {
 /// The inward calls (the classes' methods and virtuals).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum EeWonEeColorCall {
     /// Button: `SetColor(a)` (0 or 1: whether it changed).
     SetColor = 1,
@@ -175,14 +176,14 @@ pub fn palette(i: usize) -> u32 {
 }
 
 /// Sets the palette's first `n` colours (the lobby's set-up, `EELobbyGetPlayerColors(gEELobbyColors, 16)`).
-pub fn set_palette(colors: &[u32]) {
+pub(crate) fn set_palette(colors: &[u32]) {
     for (slot, &c) in PALETTE.iter().zip(colors) {
         slot.store(c, Ordering::Relaxed);
     }
 }
 
 /// The swatch under a point of the chooser, -1 in the gaps or outside (MouseMove's rule).
-pub fn swatch_at(x: i32, y: i32) -> i32 {
+pub(crate) fn swatch_at(x: i32, y: i32) -> i32 {
     let mut outside = false;
     let mut x = x.wrapping_sub(MARGIN);
     if x < 0 || x % PITCH >= SWATCH {
@@ -528,7 +529,7 @@ fn color_sub_free(c: isize, col: Arc<EeWonEeColor>) {
 }
 
 /// `new EELobbyColorButton` or `new EELobbyColorChooser` with its Rust object over `host` and its layer.
-pub fn ee_won_eecolor_make(kind: EeWonEeColorKind, host: EeWonEeColorHostFn) -> *mut c_void {
+pub(crate) fn ee_won_eecolor_make(kind: EeWonEeColorKind, host: EeWonEeColorHostFn) -> *mut c_void {
     use ee_won_gui::compmade::{ee_won_comp_made_new, EeWonMadeClass as M};
     let c = ee_won_comp_made_new(if kind == EeWonEeColorKind::Button { M::Button } else { M::Component }, 0);
     if kind == EeWonEeColorKind::Button {
@@ -542,19 +543,14 @@ pub fn ee_won_eecolor_make(kind: EeWonEeColorKind, host: EeWonEeColorHostFn) -> 
 }
 
 /// `new EELobbyColorButton` for the resource table's allocator.
-pub fn ee_won_eecolor_new_button() -> *mut c_void {
+pub(crate) fn ee_won_eecolor_new_button() -> *mut c_void {
     ee_won_eecolor_make(EeWonEeColorKind::Button, None)
 }
 
 /// The colour button's or chooser's Rust object of the component `c` when it is one of `kind`, `None` otherwise.
-pub fn ee_won_eecolor_of(c: *const c_void, kind: EeWonEeColorKind) -> Option<EeColorRef> {
+pub(crate) fn ee_won_eecolor_of(c: *const c_void, kind: EeWonEeColorKind) -> Option<EeColorRef> {
     let col = ee_won_gui::compmade::sub_of_arc::<EeWonEeColor>(c as isize)?;
     (col.kind == kind).then_some(EeColorRef(col))
-}
-
-/// The palette's colour `i` (0..15).
-pub fn ee_won_eecolor_palette(i: u32) -> u32 {
-    palette(i as usize)
 }
 
 /// The calls out of the compositions below: the host's op with `a`..`d`.

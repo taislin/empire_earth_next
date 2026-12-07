@@ -13,7 +13,7 @@ use ee_ui::direct;
 use ee_ui::obj::EeUiOp;
 use ee_ui::statusobj::EeUiStatusBarCall;
 
-use ee_sim::world::{PlayerView, WorldRead, WorldView};
+use ee_sim::world::{PlayerView, WorldView};
 
 use crate::screens::game_view::{
     EeScreensGameView, Sound, ViewHost, EE_SCREENS_VIEW_CURRENT, EE_SCREENS_VIEW_PLAYER, EE_SCREENS_VIEW_WORLD,
@@ -30,7 +30,7 @@ impl ViewHost for Form {
         if group == EE_SCREENS_VIEW_WORLD || group == EE_SCREENS_VIEW_PLAYER {
             // SAFETY: the screens read the world on the UI thread with the world's lock held or no game running
             // (the token takes none: docs/progress/obj-lane-s.md "Threads")
-            let t = unsafe { WorldRead::begin() };
+            let t = crate::gamecpp::records::world_read();
             if let Some(w) = WorldView::global(&t) {
                 world_view(&w, group, arg, &mut v);
             }
@@ -116,7 +116,7 @@ fn world_view(w: &WorldView<'_>, group: u32, arg: u32, v: &mut EeScreensGameView
     } else if let Some(p) = view_player(w, arg) {
         v.present = true;
         v.observer = p.observer();
-        v.chat_type = ee_sim::world_field!(p.saved(), mChatType) as u32;
+        v.chat_type = p.player().saved.mChatType;
         v.colour = p.color();
     }
 }

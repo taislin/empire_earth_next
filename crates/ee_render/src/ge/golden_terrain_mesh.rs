@@ -96,10 +96,8 @@ impl Section {
 /// A mesh as `CreateFlatMesh` leaves it: the diamond's rows, every height 0, every tile empty; plus the members the
 /// functions read and write.
 struct Mesh {
-    points: Vec<Vec<GeTmPoint>>,
-    tiles: Vec<Vec<GeTmTile>>,
-    point_rows: Vec<GeTmRow>,
-    tile_rows: Vec<GeTmRow>,
+    point_rows: Vec<GeTmRow<GeTmPoint>>,
+    tile_rows: Vec<GeTmRow<GeTmTile>>,
     planes: [Ge3DPlane; 4],
     normals: Vec<Vec<GeVector>>,
     width: i32,
@@ -146,28 +144,20 @@ impl Mesh {
         let (w, h) = (width as u32, height as u32);
         let tile_spans = spans(w + h, h - 1, h, 1);
         let point_spans = spans(w + h + 1, h - 1, h + 1, 2);
-        let tiles: Vec<Vec<GeTmTile>> =
-            tile_spans.iter().map(|&(_, n)| vec![GeTmTile::default(); n as usize]).collect();
-        let points: Vec<Vec<GeTmPoint>> = point_spans
+        let tile_rows: Vec<GeTmRow<GeTmTile>> =
+            tile_spans.iter().map(|&(start, n)| GeTmRow::new(start, vec![GeTmTile::default(); n as usize])).collect();
+        let point_rows: Vec<GeTmRow<GeTmPoint>> = point_spans
             .iter()
-            .map(|&(_, n)| vec![GeTmPoint { z: 0.0, normal: std::ptr::null(), color_table_index: 0 }; n as usize])
+            .map(|&(start, n)| {
+                GeTmRow::new(
+                    start,
+                    vec![GeTmPoint { z: 0.0, normal: std::ptr::null(), color_table_index: 0 }; n as usize],
+                )
+            })
             .collect();
-        let tile_rows: Vec<GeTmRow> = tile_spans
-            .iter()
-            .zip(&tiles)
-            .map(|(&(start, count), t)| GeTmRow { start, count, items: t.as_ptr() as *const u8 })
-            .collect();
-        let point_rows = point_spans
-            .iter()
-            .zip(&points)
-            .map(|(&(start, count), p)| GeTmRow { start, count, items: p.as_ptr() as *const u8 })
-            .collect();
-        // SAFETY: at least one tile row
-        let planes = unsafe { edge_planes(tile_rows.as_ptr(), tile_rows.len() as u32) };
+        let planes = edge_planes(&tile_rows);
         let normals = point_spans.iter().map(|&(_, n)| vec![GeVector::new(0.0, 0.0, 1.0); n as usize]).collect();
         Mesh {
-            points,
-            tiles,
             point_rows,
             tile_rows,
             planes,
@@ -181,27 +171,19 @@ impl Mesh {
         }
     }
 
-    fn view(&self) -> GeTerrainView {
-        GeTerrainView {
-            point_rows: self.point_rows.as_ptr(),
-            tile_rows: self.tile_rows.as_ptr(),
-            tile_row_count: self.tile_rows.len() as u32,
-            planes: self.planes.as_ptr(),
-        }
+    fn view(&self) -> GeTerrainView<'_> {
+        GeTerrainView { point_rows: &self.point_rows, tile_rows: &self.tile_rows, planes: &self.planes }
     }
 
     /// `ComputeVertexNormal` (the driver's copy in place of the quantization).
     fn compute_normal(&mut self, j: usize, i: usize) {
         let x = self.point_rows[j].start + i as u32;
-        // SAFETY: a point of the mesh
-        self.normals[j][i] =
-            unsafe { vertex_normal(self.point_rows.as_ptr(), self.point_rows.len() as u32, x, j as u32) };
+        self.normals[j][i] = vertex_normal(&self.point_rows, x, j as u32);
     }
 
-    /// A tile, through its row pointer as the Rust under test writes it.
+    /// A tile.
     fn tile(&mut self, j: usize, i: usize) -> &mut GeTmTile {
-        // SAFETY: a tile of the mesh
-        unsafe { &mut *(self.tile_rows[j].items as *mut GeTmTile).add(i) }
+        &mut self.tile_rows[j].items[i]
     }
 
     fn out(&self, s: &mut Section) {
@@ -212,16 +194,12 @@ impl Mesh {
         s.o(self.maximum_z);
         s.ou(self.fractal_seed as u32);
         for r in &self.tile_rows {
-            for i in 0..r.count as usize {
-                // SAFETY: a tile of the row
-                let t = unsafe { *(r.items as *const GeTmTile).add(i) };
+            for t in &r.items {
                 s.ou(u32::from(t.texture_set_id) | u32::from(t.water_info) << 8);
             }
         }
         for (j, r) in self.point_rows.iter().enumerate() {
-            for i in 0..r.count as usize {
-                // SAFETY: a point of the row
-                let p = unsafe { *(r.items as *const GeTmPoint).add(i) };
+            for (i, p) in r.items.iter().enumerate() {
                 s.o(p.z);
                 s.ou(u32::from(p.color_table_index));
                 let n = self.normals[j][i];
@@ -236,19 +214,17 @@ impl Mesh {
 /// The driver's `Fill`: heights and colours by point row, then the tiles.
 fn fill(r: &mut Rng, width: i32, height: i32, space: bool) -> Mesh {
     let mut m = Mesh::flat(width, height);
-    for j in 0..m.points.len() {
-        for i in 0..m.points[j].len() {
+    for row in &mut m.point_rows {
+        for p in &mut row.items {
             let k = r.next();
             let z = if k & 3 == 0 { 0.0 } else { r.r(-5.0, 30.0) };
             let c = r.next() as u8;
-            // SAFETY: a point of the row
-            let p = unsafe { &mut *(m.point_rows[j].items as *mut GeTmPoint).add(i) };
             p.z = z;
             p.color_table_index = c;
         }
     }
-    for j in 0..m.tiles.len() {
-        for i in 0..m.tiles[j].len() {
+    for j in 0..m.tile_rows.len() {
+        for i in 0..m.tile_rows[j].items.len() {
             let k = r.next();
             let w = (k >> 9) & 7;
             let water = match w {
@@ -285,14 +261,13 @@ fn load(io: &mut BufferIo) -> (i32, Option<Mesh>, i32, i32) {
         fractal_seed: m.fractal_seed,
         compute_fractal: false,
     };
-    // SAFETY: the mesh's rows, writable
-    let result = unsafe { load_body(io, &m.view(), m.point_rows.len() as u32, &valid, &mut state) };
+    let result = load_body(io, &mut m.tile_rows, &mut m.point_rows, &valid, &mut state);
     m.space_tile_count = state.space_tile_count;
     m.minimum_z = state.minimum_z;
     m.maximum_z = state.maximum_z;
     m.fractal_seed = state.fractal_seed;
-    for j in 0..m.points.len() {
-        for i in 0..m.points[j].len() {
+    for j in 0..m.point_rows.len() {
+        for i in 0..m.point_rows[j].items.len() {
             m.compute_normal(j, i);
         }
     }
@@ -313,8 +288,8 @@ fn run_all() -> Vec<Section> {
     let mut water_vis = vec![0.0f32; SIDE * SIDE];
     for (s, &(w, h)) in sizes.iter().enumerate() {
         let mut m = fill(&mut r, w, h, s & 1 == 0);
-        for j in 0..m.points.len() {
-            for i in 0..m.points[j].len() {
+        for j in 0..m.point_rows.len() {
+            for i in 0..m.point_rows[j].items.len() {
                 normal.iu((m.point_rows[j].start + i as u32) as u32);
                 normal.iu(j as u32);
                 m.compute_normal(j, i);
@@ -326,13 +301,12 @@ fn run_all() -> Vec<Section> {
             }
         }
         let space_map = m.space_tile_count > 0;
-        for j in 0..m.tiles.len() {
-            for i in 0..m.tiles[j].len() {
+        for j in 0..m.tile_rows.len() {
+            for i in 0..m.tile_rows[j].items.len() {
                 let x = m.tile_rows[j].start + i as u32;
                 shore.iu(x as u32);
                 shore.iu(j as u32);
-                // SAFETY: a tile of the mesh
-                let v = unsafe { m.view().shoreline(space_map, x, j as u32) };
+                let v = m.view().shoreline(space_map, x, j as u32);
                 let t = m.tile(j, i);
                 if let Some(v) = v {
                     t.water_info = (t.water_info & 0x80) | v; // SetWaterInfo
@@ -367,16 +341,17 @@ fn run_all() -> Vec<Section> {
                 tile_width: tw as u32,
                 tile_height: th as u32,
                 num_visible_tiles: tiles as u32,
-                side: SIDE,
-                terrain_point_visible: terrain_visible.as_ptr(),
-                water_point_visible: water_visible.as_ptr(),
-                terrain_visibility: terrain_vis.as_mut_ptr(),
-                water_visibility: water_vis.as_mut_ptr(),
-                vertex_stride: 4,
                 all_visible: trial == 4,
             };
-            // SAFETY: the arrays cover the window
-            let shares = unsafe { fog_of_war(&m.view(), &f) }.unwrap_or((SENTINEL, SENTINEL));
+            let shares = fog_of_war(
+                &m.view(),
+                &f,
+                |i, j| terrain_visible[i * SIDE + j] != 0,
+                |i, j| water_visible[i * SIDE + j] != 0,
+                |i, j, v| terrain_vis[i * SIDE + j] = v,
+                |i, j, v| water_vis[i * SIDE + j] = v,
+            )
+            .unwrap_or((SENTINEL, SENTINEL));
             for i in 0..(tw + 2) as usize {
                 for j in 0..(th + 2) as usize {
                     fog.o(terrain_vis[i * SIDE + j]);
@@ -390,8 +365,7 @@ fn run_all() -> Vec<Section> {
         m.fractal_seed = r.next() as u32;
         let mut whole = BufferIo::writer();
         saves.iu(0xffff_ffff);
-        // SAFETY: the mesh's rows
-        let result = unsafe { save(&mut whole, &m.view(), m.point_rows.len() as u32, w, h, m.fractal_seed) };
+        let result = save(&mut whole, &m.view(), w, h, m.fractal_seed);
         saves.ou(result as u32);
         saves.ou(whole.bytes.len() as u32);
         for &b in &whole.bytes {
@@ -402,8 +376,7 @@ fn run_all() -> Vec<Section> {
         for limit in [0, 3, 7, 9, length / 2, length - 5, length - 1] {
             let mut f = BufferIo { write_limit: limit, ..BufferIo::writer() };
             saves.iu(limit as u32);
-            // SAFETY: as above
-            let result = unsafe { save(&mut f, &m.view(), m.point_rows.len() as u32, w, h, m.fractal_seed) };
+            let result = save(&mut f, &m.view(), w, h, m.fractal_seed);
             saves.ou(result as u32);
             saves.ou(f.bytes.len() as u32);
             saves.end();

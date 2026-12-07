@@ -45,7 +45,6 @@ pub(crate) const ADDRESSING_CLAMP: u32 = 0;
 /// A texture's load (`GETextureDescription`: not 3D-renderable, no transparency) and the stage settings made on it
 /// after (`SetStageAlphaMode`, `SetStageColorMode`, `SetStageMinFilterMode`, `SetStageMagFilterMode`,
 /// `SetStageMipFilterMode`, `SetStageMipMapBias`, `SetStageTextureAddressingMode`, each on every stage: -1).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxTextureLoad {
     /// `mPixelDepth` (16 or 32)
@@ -94,7 +93,6 @@ impl EeGfxTextureLoad {
 }
 
 /// The C++'s rasterizer calls, each on the current screen.
-#[repr(C)]
 pub struct EeGfxRaster {
     /// one of the capture's lighting set-ups (`SetWhiteLighting` ...)
     pub lighting: fn(kind: EeGfxLighting),
@@ -182,7 +180,7 @@ impl EeGfxRaster {
     fn rast(&self) -> raster_direct::Rast {
         let mut ge = std::ptr::null_mut();
         let dx7 = (self.rasterizer)(&mut ge);
-        raster_direct::Rast { dx7: dx7 as _, ge: ge as _, screen: (self.screen)() as u32 }
+        raster_direct::Rast { dx7: dx7 as _, ge: ge as _, screen: (self.screen)() }
     }
 }
 

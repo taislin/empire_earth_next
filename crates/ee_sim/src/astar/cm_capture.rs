@@ -76,11 +76,9 @@ impl Query {
         if h == 0 {
             self.i(-1);
             self.i(-1);
-        } else {
-            // SAFETY: a live area (an object of the manager's or a town or herd)
-            let a = unsafe { cm_io::area(h) };
-            self.i(a.serial as i64);
-            self.i(a.area_type as i64);
+        } else if let Some((serial, area_type)) = crate::astar::objects::with_area(h, |a, _| (a.serial, a.area_type)) {
+            self.i(serial as i64);
+            self.i(area_type as i64);
         }
     }
     pub fn shorts(&self, v: &[u16]) {

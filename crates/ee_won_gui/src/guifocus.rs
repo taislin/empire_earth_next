@@ -21,18 +21,18 @@ pub(crate) const FLAG_WANT_TAB_FOCUS: u32 = 0x4000;
 pub(crate) const FLAG_MODAL_OK: u32 = 0x8000;
 
 /// `Component::WantFocus`: it asks for focus, is visible and enabled, and no modal state of its parent blocks it.
-pub fn want_focus(flags: u32, visible: bool, disabled: bool, parent_modal: bool) -> bool {
+pub(crate) fn want_focus(flags: u32, visible: bool, disabled: bool, parent_modal: bool) -> bool {
     flags & FLAG_WANT_FOCUS != 0 && visible && !disabled && !(parent_modal && flags & FLAG_MODAL_OK == 0)
 }
 
 /// `FindChildAt`'s answer for the topmost child under the point: it, unless it is disabled or a modal state
 /// blocks it (then no child at all).
-pub fn hit_child(disabled: bool, modal: bool, flags: u32) -> bool {
+pub(crate) fn hit_child(disabled: bool, modal: bool, flags: u32) -> bool {
     !disabled && !(modal && flags & FLAG_MODAL_OK == 0)
 }
 
 /// `GetNextFocusId`: the byte after `id`, skipping 0.
-pub fn next_focus_id(id: u8) -> u8 {
+pub(crate) fn next_focus_id(id: u8) -> u8 {
     let n = id.wrapping_add(1);
     if n == 0 {
         1
@@ -45,7 +45,7 @@ pub fn next_focus_id(id: u8) -> u8 {
 /// `current` (the smallest byte difference), skipping id 0 and, when `skip_current`, `current` itself. The
 /// difference is compared as an `int` and kept as a byte, as the original did, so an id above `current` (a
 /// negative difference) wins over every kept one until a smaller byte replaces it.
-pub fn last_focus_child(current: u8, skip_current: bool, ids: &[u8]) -> Option<usize> {
+pub(crate) fn last_focus_child(current: u8, skip_current: bool, ids: &[u8]) -> Option<usize> {
     let mut minimum: u8 = 0;
     let mut last = None;
     for (i, &id) in ids.iter().enumerate() {
@@ -61,7 +61,7 @@ pub fn last_focus_child(current: u8, skip_current: bool, ids: &[u8]) -> Option<u
 }
 
 /// `Container::TabFocus`'s start: 0 refuse (false), 1 take the focus itself (true), 2 walk the children.
-pub fn tab_focus_start(want_focus: bool, init: bool, isolate: bool, flags: u32, has_children: bool) -> i32 {
+pub(crate) fn tab_focus_start(want_focus: bool, init: bool, isolate: bool, flags: u32, has_children: bool) -> i32 {
     if !want_focus {
         return 0;
     }
@@ -81,7 +81,7 @@ pub fn tab_focus_start(want_focus: bool, init: bool, isolate: bool, flags: u32, 
 }
 
 /// `TabFocus`'s loop: whether to stop after the `count`-th child tried (the original's `++count >= size`).
-pub fn tab_focus_done(count: u64, children: usize) -> bool {
+pub(crate) fn tab_focus_done(count: u64, children: usize) -> bool {
     count.wrapping_add(1) >= children as u64
 }
 
@@ -116,7 +116,7 @@ pub fn button_up(flags: u32, mouse_down_state: i32, key_down: bool, activate: bo
 
 /// `Button::MouseDrag`: -1 nothing (no press), 0 inside (state 2; press it again if released, then the repeat
 /// delay is 500), 1 outside (state 1; release without activating).
-pub fn button_drag(mouse_down_state: i32, x: i32, y: i32, width: i32, height: i32) -> i32 {
+pub(crate) fn button_drag(mouse_down_state: i32, x: i32, y: i32, width: i32, height: i32) -> i32 {
     if mouse_down_state == 0 {
         -1
     } else if x >= 0 && y >= 0 && x < width && y < height {
@@ -141,7 +141,7 @@ pub enum EeWonButtonKey {
     RadioForward = 4,
 }
 
-pub fn button_key(key: i32, is_default: bool, key_down: bool, radio: bool) -> EeWonButtonKey {
+pub(crate) fn button_key(key: i32, is_default: bool, key_down: bool, radio: bool) -> EeWonButtonKey {
     if key == 13 {
         if is_default {
             return EeWonButtonKey::Activate;
@@ -161,7 +161,7 @@ pub fn button_key(key: i32, is_default: bool, key_down: bool, radio: bool) -> Ee
 }
 
 /// `Button::TimerEvent`: (the delay, fire): after 500 ms held, every 100 ms.
-pub fn button_repeat(delay: i32, delta: i32) -> (i32, bool) {
+pub(crate) fn button_repeat(delay: i32, delta: i32) -> (i32, bool) {
     let d = delay.wrapping_add(delta);
     if d > 500 {
         (d - 100, true)
@@ -172,7 +172,7 @@ pub fn button_repeat(delay: i32, delta: i32) -> (i32, bool) {
 
 /// `WONButton::GetButtonState`'s state: 2 disabled, 1 pressed, 3 the mouse over a highlighting button, 4 the
 /// default button, 0 normal; and the checked column (1 for a checked button that shows its check).
-pub fn button_state(disabled: bool, flags: u32, is_default: bool, has_check: bool) -> (usize, usize) {
+pub(crate) fn button_state(disabled: bool, flags: u32, is_default: bool, has_check: bool) -> (usize, usize) {
     let state = if disabled {
         2
     } else if flags & 0x20 != 0 {
@@ -190,7 +190,7 @@ pub fn button_state(disabled: bool, flags: u32, is_default: bool, has_check: boo
 /// The cells of `GetButtonState`'s fallback, in the order it tries them: the state's own, the normal state's in
 /// the same column, and for the checked column the normal unchecked one. A missing image, colour (-1) or text
 /// each takes the first cell that has it; a colour still missing is the button's default text colour.
-pub fn button_state_cells(state: usize, checked: usize) -> Vec<(usize, usize)> {
+pub(crate) fn button_state_cells(state: usize, checked: usize) -> Vec<(usize, usize)> {
     let mut v = vec![(state, checked), (0, checked)];
     if checked == 1 {
         v.push((0, 0));

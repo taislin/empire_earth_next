@@ -14,11 +14,13 @@
 #![allow(clippy::too_many_arguments)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{c_char, c_void, CStr, CString};
+use std::ffi::{c_void, CStr, CString};
 use std::sync::Mutex;
 
-use crate::ai::lua_host::{self, Config, Host, JobValueRef};
-use crate::ai::lua_value::{self, EeAiLuaKey, EeAiLuaNode, EeAiLuaTreeOps, OwnedKey, Value};
+use crate::ai::CpHandle;
+
+use crate::ai::lua_host::{self, Config, LuaHost};
+use crate::ai::lua_value::{self, OwnedKey, Value};
 use crate::ai::names;
 use crate::ai::next_save;
 use crate::ai::next_state::*;
@@ -127,36 +129,31 @@ pub const EE_AI_NEXT_HOST_AREAS: i32 = 60;
 pub const EE_AI_NEXT_HOST_SIM_HASH: i32 = 62;
 
 /// Computer player `me`'s per-unit state (`mUnitsState`, null: none), read in place.
-pub(crate) fn units_state_of(me: *mut c_void) -> *mut c_void {
-    // SAFETY: a live computer player (the engine's callers hold it)
-    unsafe { (*crate::cp::objects::objects_of(me as u64)).mUnitsState }
+pub(crate) fn units_state_of(me: CpHandle) -> *mut c_void {
+    crate::cp::objects::with_objects(me.0, |o| o.mUnitsState.as_ptr())
 }
 
 /// `EECPNextGetState`: computer player `me`'s next state, made when missing.
 pub fn next_state_get(me: *mut c_void) -> *mut c_void {
-    let o = crate::cp::objects::objects_of(me as u64);
-    // SAFETY: the live computer player's record (the engine's callers hold it)
-    unsafe {
-        if (*o).mNextState.is_null() {
-            (*o).mNextState = ee_ai_next_state_new().cast();
+    crate::cp::objects::with_objects(me as u64, |o| {
+        if o.mNextState.is_null() {
+            o.mNextState = crate::cp::objects::CpNextStateHandle::from_ptr(ee_ai_next_state_new().cast());
         }
-        (*o).mNextState.cast()
-    }
+        o.mNextState.cast()
+    })
 }
 
 /// `EECPEngineAI`: computer player `me`'s AI id (empty: not the next engine, or no state).
 pub fn engine_ai(me: *mut c_void) -> Vec<u8> {
+    let me = CpHandle::from_ptr(me);
     if me.is_null() {
         return Vec::new();
     }
-    let o = crate::cp::objects::objects_of(me as u64);
-    // SAFETY: as above; the state's id bytes
-    unsafe {
-        if (*o).mEngine != ENGINE_NEXT || (*o).mNextState.is_null() {
-            return Vec::new();
-        }
-        (&*((*o).mNextState as *const NextState)).ai.clone()
+    let has_next = crate::cp::objects::with_objects(me.0, |o| o.mEngine == ENGINE_NEXT && !o.mNextState.is_null());
+    if !has_next {
+        return Vec::new();
     }
+    with_next_mut(me, |s| s.ai.clone())
 }
 
 /// `EECPEngineName`: what computer player `me` plays (its AI's id; "none" for a seat without one).
@@ -173,28 +170,24 @@ pub fn engine_name(me: *mut c_void) -> Vec<u8> {
 const ENGINE_NEXT: u8 = 1;
 
 /// Computer player `me`'s next state (`mNextState`, null: none), read in place.
-pub(crate) fn next_state_of(me: *mut c_void) -> *mut NextState {
-    // SAFETY: as above
-    unsafe { (*crate::cp::objects::objects_of(me as u64)).mNextState as *mut NextState }
+pub(crate) fn next_state_of(me: CpHandle) -> *mut NextState {
+    crate::cp::objects::with_objects(me.0, |o| o.mNextState.cast::<NextState>())
 }
 
-fn host(op: i32, me: *mut c_void, a: i64, b: i64, c: i64) -> i64 {
-    // SAFETY: the C++ switch over the live game (the simulation thread, inside a call from it); the Rust bodies first
+fn host_raw(op: i32, me: CpHandle, args: [i64; 3], out: *mut c_void) -> i64 {
+    // SAFETY: the C++ switch over the live game (the simulation thread, inside a call from it)
     unsafe {
-        crate::ai::units_bind::tech_ops::next(op, a, b)
-            .or_else(|| next_host::op(op, me, a, b, c, std::ptr::null_mut()))
-            .unwrap_or_else(|| (crate::host::game().ee_ai_next_host)(op, me, a, b, c, std::ptr::null_mut()))
+        crate::ai::units_bind::tech_ops::next(op, args[0], args[1])
+            .unwrap_or_else(|| (crate::host::game().ee_ai_next_host)(op, me.as_ptr(), args[0], args[1], args[2], out))
     }
 }
 
-fn host_out<T>(op: i32, me: *mut c_void, a: i64, b: i64, c: i64, out: &mut T) -> i64 {
-    let out = out as *mut T as *mut c_void;
-    // SAFETY: as above; `out` is the op's record
-    unsafe {
-        crate::ai::units_bind::tech_ops::next(op, a, b)
-            .or_else(|| next_host::op(op, me, a, b, c, out))
-            .unwrap_or_else(|| (crate::host::game().ee_ai_next_host)(op, me, a, b, c, out))
-    }
+fn host(op: i32, me: CpHandle, a: i64, b: i64, c: i64) -> i64 {
+    host_raw(op, me, [a, b, c], std::ptr::null_mut())
+}
+
+fn host_out<T>(op: i32, me: CpHandle, a: i64, b: i64, c: i64, out: &mut T) -> i64 {
+    host_raw(op, me, [a, b, c], std::ptr::from_mut(out).cast())
 }
 
 // the host's operations whose bodies are Rust (AI Thread cluster round 7; were EECPNext.cpp's)
@@ -207,19 +200,11 @@ pub mod next_host;
 /// `out` is a live `Vec<u8>`, `data` holds `len` bytes.
 pub unsafe fn ee_ai_next_append(out: *mut c_void, data: *const u8, len: usize) {
     if len > 0 {
-        (*(out as *mut Vec<u8>)).extend_from_slice(std::slice::from_raw_parts(data, len));
+        (*out.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(data, len));
     }
 }
 
-/// Pushes a handle onto a `Vec<u64>` the host was given (`out` of the list ops).
-///
-/// # Safety
-/// `out` is a live `Vec<u64>`.
-pub unsafe fn ee_ai_next_push_handle(out: *mut c_void, handle: u64) {
-    (*(out as *mut Vec<u64>)).push(handle);
-}
-
-fn host_bytes(op: i32, me: *mut c_void, a: i64) -> (i64, Vec<u8>) {
+fn host_bytes(op: i32, me: CpHandle, a: i64) -> (i64, Vec<u8>) {
     let mut v: Vec<u8> = Vec::new();
     let r = host_out(op, me, a, 0, 0, &mut v);
     (r, v)
@@ -233,8 +218,7 @@ fn cstr(b: &[u8]) -> CString {
 
 fn now() -> u32 {
     // gPhysics->mGameTime
-    let t = unsafe { crate::world::WorldRead::begin() };
-    crate::world::WorldView::global(&t).map_or(0, |w| w.game_time()) as u32
+    crate::ai::ai_world_read(|t| crate::world::WorldView::global(t).map_or(0, |w| w.game_time()) as u32)
 }
 
 fn trace_on() -> bool {
@@ -242,8 +226,8 @@ fn trace_on() -> bool {
 }
 
 /// `EE_CP_TRACE(player, event, "%s", text)` under `manager` (None: the current one); the caller tests the trace.
-fn trace_line(me: *mut c_void, manager: Option<&CStr>, event: &str, text: &[u8]) {
-    let saved = manager.map(|m| super::trace_line::scope(m.as_ptr()));
+fn trace_line(me: CpHandle, manager: Option<&'static str>, event: &str, text: &[u8]) {
+    let saved = manager.map(super::trace_line::scope);
     super::trace_line::trace_out(me, cstr(event.as_bytes()).as_bytes(), cstr(text).as_bytes());
     if let Some(saved) = saved {
         super::trace_line::scope_end(saved);
@@ -251,64 +235,75 @@ fn trace_line(me: *mut c_void, manager: Option<&CStr>, event: &str, text: &[u8])
 }
 
 /// A trace line to the debug output and, when a game log is open, the log (EECPTraceOut's end).
-pub(crate) fn debug_and_log(me: *mut c_void, line: &CStr) {
-    host(EE_AI_NEXT_HOST_DEBUG_OUT, std::ptr::null_mut(), line.as_ptr() as i64, 0, 0);
+pub(crate) fn debug_and_log(me: CpHandle, line: &CStr) {
+    host(EE_AI_NEXT_HOST_DEBUG_OUT, CpHandle::NULL, line.as_ptr() as i64, 0, 0);
     if host(EE_AI_NEXT_HOST_GAME_LOG_ON, me, 0, 0, 0) != 0 {
         host(EE_AI_NEXT_HOST_GAME_LOG, me, line.as_ptr() as i64, 0, 0);
     }
 }
 
 /// The binding trace's output (`ESDebugOut("%s", text)`).
-///
-/// # Safety
-/// `text` is a C string.
-pub(crate) unsafe extern "C" fn debug_out(text: *const c_char) {
-    host(EE_AI_NEXT_HOST_DEBUG_OUT, std::ptr::null_mut(), text as i64, 0, 0);
+pub(crate) fn debug_out(text: &CStr) {
+    host(EE_AI_NEXT_HOST_DEBUG_OUT, CpHandle::NULL, text.as_ptr() as i64, 0, 0);
 }
 
-fn trace(me: *mut c_void, manager: Option<&CStr>, event: &str, text: &str) {
+fn trace(me: CpHandle, manager: Option<&'static str>, event: &str, text: &str) {
     if trace_on() {
         trace_line(me, manager, event, text.as_bytes());
     }
 }
 
-const NEXT: Option<&CStr> = Some(c"next");
+const NEXT: Option<&'static str> = Some("next");
 
 /// `gCPTraceManager = name` -> the previous manager (for `scope_end`)
-fn scope(name: &'static CStr) -> *const c_char {
-    super::trace_line::scope(name.as_ptr())
+fn scope(name: &'static str) -> &'static str {
+    super::trace_line::scope(name)
 }
 
-fn scope_end(saved: *const c_char) {
+fn scope_end(saved: &'static str) {
     super::trace_line::scope_end(saved);
 }
 
-fn player_id(me: *mut c_void) -> u32 {
-    let t = unsafe { WorldRead::begin() };
-    // SAFETY: the host's live computer player (its EEPlayer base at 0)
-    unsafe { PlayerView::of(&t, me as u64) }.map_or(0, |p| crate::world_field!(p.rts(), mPlayerID))
+fn world_read<R>(f: impl FnOnce(&WorldRead) -> R) -> R {
+    crate::ai::ai_world_read(f)
+}
+
+fn with_next_mut<R>(me: CpHandle, f: impl FnOnce(&mut NextState) -> R) -> R {
+    // SAFETY: live computer player state on simulation thread; short borrow not held across Lua calls
+    f(unsafe { &mut *state_of(me) })
+}
+
+fn with_g<R>(me: CpHandle, f: impl FnOnce(&G<'_>) -> R) -> Option<R> {
+    world_read(|t| G::new(t, me).map(|g| f(&g)))
+}
+
+fn with_state_g<R>(me: CpHandle, f: impl FnOnce(&G<'_>, &NextState) -> R) -> Option<R> {
+    world_read(|t| with_next_mut(me, |s| G::new(t, me).map(|g| f(&g, s))))
+}
+
+fn player_id(me: CpHandle) -> u32 {
+    world_read(|t| crate::ai::player_view(t, me).map_or(0, |p| p.id()))
 }
 
 fn class_name(t: i32) -> Vec<u8> {
-    host_bytes(EE_AI_NEXT_HOST_CLASS_NAME, std::ptr::null_mut(), t as i64).1
+    crate::ai::names_db::class_name(i64::from(t))
 }
 
-fn experiment(me: *mut c_void, name: &CStr) -> bool {
+fn experiment(me: CpHandle, name: &CStr) -> bool {
     crate::ai::personality::experiment(player_id(me) as u64, name.to_str().unwrap_or(""))
 }
 
-fn in_danger(me: *mut c_void, x: i32, y: i32) -> bool {
+fn in_danger(me: CpHandle, x: i32, y: i32) -> bool {
     reflex::in_danger(me, x, y)
 }
 
 /// The placement's town centre tile (None: no placement; x -10000: no town centre)
-fn town(me: *mut c_void) -> Option<(i32, i32)> {
-    let mut xy = [0i64; 2];
-    (host_out(EE_AI_NEXT_HOST_TOWN, me, 0, 0, 0, &mut xy) != 0).then_some((xy[0] as i32, xy[1] as i32))
+fn town(me: CpHandle) -> Option<(i32, i32)> {
+    next_host::town_tile_raw(me)
 }
 
 /// The town centre tile when there is one
-fn town_tile(me: *mut c_void) -> Option<(i32, i32)> {
+fn town_tile(me: CpHandle) -> Option<(i32, i32)> {
     town(me).filter(|t| t.0 != NO_TILE)
 }
 
@@ -380,29 +375,33 @@ fn is_land_building(c: &ClassView<'_>) -> bool {
 /// `EEUnitClass::IsDropSite`
 fn is_drop_site(c: &ClassView<'_>) -> bool {
     let t = c.unit_type();
-    let r: i32 = crate::world_field!(c.fields(), mResourceType);
+    let r: i32 = c.unit_class().fields.mResourceType;
     t == TYPE_MECH_ZEUS
         || (is_land_building(c) && t != TYPE_FARM && t != TYPE_DOCK && t != TYPE_NAVY_YARD && r > 0 && r < 7)
 }
 
 fn is_tower(c: &ClassView<'_>) -> bool {
-    crate::world_field!(c.fields(), mIsTower)
+    c.unit_class().fields.mIsTower
 }
 
 fn domains(c: &ClassView<'_>) -> u8 {
-    crate::world_field!(c.fields(), mDomains)
+    c.domains()
 }
 
 fn tile_size(c: &ClassView<'_>) -> i32 {
-    crate::world_field!(c.fields(), mTileSize)
+    c.tile_size() as i32
 }
 
 fn class_resource(c: &ClassView<'_>) -> i32 {
-    crate::world_field!(c.fields(), mResourceType)
+    c.unit_class().fields.mResourceType
 }
 
 fn attack(u: &UnitView<'_>) -> Option<f32> {
-    u.stats().map(|s| crate::world_field!(s.fields(), mAttack))
+    u.stats().map(|s| s.upgrade().fields.mAttack)
+}
+
+fn node_data<'t>(n: &NodeView<'t>) -> Option<&'t crate::tech::nodes::EeTechNodeDataFields> {
+    Some(n.data()?.get())
 }
 
 fn armed(u: &UnitView<'_>) -> bool {
@@ -441,7 +440,7 @@ fn resource_left(u: &UnitView<'_>) -> bool {
 fn shoot_range(u: Option<&UnitView<'_>>) -> i32 {
     let Some(u) = u else { return 0 };
     let Some(st) = u.stats() else { return 0 };
-    let a: f32 = crate::world_field!(st.fields(), mAttack);
+    let a: f32 = st.upgrade().fields.mAttack;
     if hp(u) <= 0 || a == 0.0 {
         return 0;
     }
@@ -457,22 +456,24 @@ struct G<'t> {
     t: &'t WorldRead,
     world: WorldView<'t>,
     me: PlayerView<'t>,
-    me_ptr: *mut c_void,
+    me_ptr: CpHandle,
 }
 
 impl<'t> G<'t> {
-    fn new(t: &'t WorldRead, me_ptr: *mut c_void) -> Option<G<'t>> {
+    fn new(t: &'t WorldRead, me_ptr: CpHandle) -> Option<G<'t>> {
         let world = WorldView::global(t)?;
-        // SAFETY: the C++'s EEComputerPlayer*, whose EEPlayer and RTSPlayer start at it
-        let me = unsafe { PlayerView::of(t, me_ptr as u64) }?;
+        let me = crate::ai::player_view(t, me_ptr)?;
         Some(G { t, world, me, me_ptr })
     }
-    fn unit(&self, handle: u64) -> Option<UnitView<'t>> {
-        let id = crate::world::unit::with_units(|units| units.id_of_handle(handle))?;
+    fn unit_by_id(&self, id: crate::ids::UnitId) -> Option<UnitView<'t>> {
         UnitView::of_id(self.t, id)
     }
+    fn unit(&self, handle: u64) -> Option<UnitView<'t>> {
+        let id = crate::ai::unit_id_of(handle)?;
+        self.unit_by_id(id)
+    }
     fn by_id(&self, id: i32) -> Option<UnitView<'t>> {
-        self.unit(host(EE_AI_NEXT_HOST_UNIT, std::ptr::null_mut(), id as i64, 0, 0) as u64)
+        self.unit(host(EE_AI_NEXT_HOST_UNIT, CpHandle::NULL, id as i64, 0, 0) as u64)
     }
     fn id(&self) -> u32 {
         self.me.id() as u32
@@ -517,7 +518,7 @@ impl<'t> G<'t> {
         self.me.tech_tree()
     }
     fn mining_limit(&self) -> i32 {
-        let m: i32 = crate::world_field!(self.me.fields(), mMiningLimit);
+        let m: i32 = self.me.player().fields.mMiningLimit;
         if m > 0 {
             m
         } else {
@@ -526,12 +527,12 @@ impl<'t> G<'t> {
     }
     /// The active goal's (`GetLoadGoal`) kind and its target (`which`: 0 the gathered resource, 1 the attacked unit,
     /// 2 the built one) when the kind is `kind`
-    fn goal_target(&self, c: &UnitView<'_>, kind: u8, which: i64) -> Option<UnitView<'t>> {
+    fn goal_target(&self, c: &UnitView<'_>, kind: u8, target: next_host::GoalTargetKind) -> Option<UnitView<'t>> {
         let (k, _) = c.active_goal()?;
         if k != kind {
             return None;
         }
-        self.unit(host(EE_AI_NEXT_HOST_GOAL_UNIT, std::ptr::null_mut(), c.active_goal_handle() as i64, which, 0) as u64)
+        self.unit(next_host::goal_unit(c.active_goal_handle(), target))
     }
     fn tile_seen_or_none(&self, x: i32, y: i32) -> bool {
         match self.world.map().and_then(|m| m.tile(x as i64, y as i64)) {
@@ -541,15 +542,14 @@ impl<'t> G<'t> {
     }
 }
 
-fn rc_count(me: *mut c_void) -> usize {
-    host(EE_AI_NEXT_HOST_RC_COUNT, me, 0, 0, 0).max(0) as usize
+fn rc_count(me: CpHandle) -> usize {
+    next_host::rc_count(me)
 }
 
 /// The centre `k`: its unit (handle), whether it is active, its resource units (handles)
-fn rc(me: *mut c_void, k: usize) -> (u64, bool, Vec<u64>) {
-    let mut v = [0i64; 3];
-    host_out(EE_AI_NEXT_HOST_RC, me, k as i64, 0, 0, &mut v);
-    let units = (0..v[2].max(0)).map(|u| host(EE_AI_NEXT_HOST_RC_UNIT, me, k as i64, u, 0) as u64).collect();
+fn rc(me: CpHandle, k: usize) -> (u64, bool, Vec<u64>) {
+    let v = next_host::rc_info(me, k);
+    let units = (0..v[2].max(0) as usize).map(|u| next_host::rc_unit(me, k, u)).collect();
     (v[0] as u64, v[1] != 0, units)
 }
 
@@ -557,44 +557,43 @@ fn rc(me: *mut c_void, k: usize) -> (u64, bool, Vec<u64>) {
 // The state of a player
 
 /// The player's next state (`EECPNextGetState`: made when missing).
-fn state_of(me: *mut c_void) -> *mut NextState {
-    host(EE_AI_NEXT_HOST_STATE, me, 0, 0, 0) as usize as *mut NextState
+fn state_of(me: CpHandle) -> *mut NextState {
+    next_state_get(me.as_ptr()).cast()
 }
 
 /// A new state (`new EECPNextState`).
 pub fn ee_ai_next_state_new() -> *mut c_void {
-    Box::into_raw(Box::new(NextState::default())) as *mut c_void
+    Box::into_raw(Box::new(NextState::default())).cast()
 }
 
-/// Frees a state (its Lua states with it).
-///
-/// # Safety
-/// `s` came from `ee_ai_next_state_new` (or is null) and is not used again.
-pub unsafe fn ee_ai_next_state_free(s: *mut c_void) {
+/// Frees `me`'s next state if present (its Lua states with it).
+pub(crate) fn free_next_state(me: CpHandle) {
+    let s = crate::cp::objects::with_objects(me.0, |o| {
+        std::mem::replace(&mut o.mNextState, crate::cp::objects::CpNextStateHandle::NONE)
+    });
     if !s.is_null() {
-        drop(Box::from_raw(s as *mut NextState));
+        // SAFETY: `s` was allocated by `ee_ai_next_state_new` and nulled above before drop.
+        unsafe { drop(Box::from_raw(s.cast::<NextState>())) };
     }
 }
 
-/// Sets the state's AI id.
-///
-/// # Safety
-/// `s` is a live state; `data` holds `len` bytes.
-pub unsafe fn ee_ai_next_state_set_ai(s: *mut c_void, data: *const u8, len: usize) {
-    let s = &mut *(s as *mut NextState);
-    s.ai = if len == 0 { Vec::new() } else { std::slice::from_raw_parts(data, len).to_vec() };
+/// Sets the computer player's AI id (making its next state when missing).
+pub fn next_state_set_ai(me: CpHandle, ai: &[u8]) {
+    with_next_mut(me, |s| s.ai = ai.to_vec());
 }
 
 /// `EECPNextIncome`: a resource index 0..4 got `amount`.
-pub fn next_income(s: *mut c_void, index: i32, amount: i32) {
-    // SAFETY: live state
-    unsafe { (*(s as *mut NextState)).income(index, amount) };
+pub(crate) fn next_income(me: CpHandle, index: i32, amount: i32) {
+    if !next_state_of(me).is_null() {
+        with_next_mut(me, |s| s.income(index, amount));
+    }
 }
 
 /// `EECPNextEventAdd`.
-pub fn next_event_add(s: *mut c_void, kind: i32, unit_type: i32, count: i32) {
-    // SAFETY: live state
-    unsafe { (*(s as *mut NextState)).event_add(kind, unit_type, count) };
+pub(crate) fn next_event_add(me: CpHandle, ev_kind: i32, unit_type: i32, count: i32) {
+    if !next_state_of(me).is_null() {
+        with_next_mut(me, |s| s.event_add(ev_kind, unit_type, count));
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -688,13 +687,11 @@ fn site_blocked(g: &G<'_>, s: &NextState, u: &UnitView<'_>) -> (i32, i32) {
         if g.is_me(&o) || o.enemy(g.me.id() as usize) != 0 {
             continue;
         }
-        let mut p = [0i64; 2];
-        if host_out(EE_AI_NEXT_HOST_AREA_HULL, std::ptr::null_mut(), o.handle() as i64, x as i64, y as i64, &mut p) == 0
-        {
+        let Some((px, py)) = next_host::area_hull(o.handle(), [x, y]) else {
             continue;
-        }
-        let dx = (p[0] as i32).wrapping_sub(x) as i64;
-        let dy = (p[1] as i32).wrapping_sub(y) as i64;
+        };
+        let dx = px.wrapping_sub(x) as i64;
+        let dy = py.wrapping_sub(y) as i64;
         if dx * dx + dy * dy <= 100 {
             return (BLOCKED_AREA, 0);
         }
@@ -710,7 +707,7 @@ fn assigned(g: &G<'_>, resource: u64) -> i32 {
         if u.class().map(|k| k.category()) != Some(CAT_LAND_CITIZEN) || hp(&u) <= 0 {
             continue;
         }
-        if g.goal_target(&c, GOAL_GATHER, 0).is_some_and(|r| r.handle() == resource) {
+        if g.goal_target(&c, GOAL_GATHER, next_host::GoalTargetKind::Gather).is_some_and(|r| r.handle() == resource) {
             n += 1;
         }
     }
@@ -720,7 +717,7 @@ fn assigned(g: &G<'_>, resource: u64) -> i32 {
 /// `EECPNextHasRoom`
 fn has_room(g: &G<'_>, resource: &UnitView<'_>) -> bool {
     let limit = g.mining_limit();
-    let users = host(EE_AI_NEXT_HOST_RESOURCE_USERS, std::ptr::null_mut(), resource.handle() as i64, 0, 0) as i32;
+    let users = host(EE_AI_NEXT_HOST_RESOURCE_USERS, CpHandle::NULL, resource.handle() as i64, 0, 0) as i32;
     if users >= limit || assigned(g, resource.handle()) >= limit {
         return false;
     }
@@ -816,9 +813,7 @@ fn update_home(g: &G<'_>, s: &mut NextState) {
 // The forests by the town
 
 fn forest_point(i: u16, x: i32, y: i32, hull: bool) -> (i32, i32) {
-    let mut p = [0i64, 0, hull as i64];
-    host_out(EE_AI_NEXT_HOST_FOREST_POINT, std::ptr::null_mut(), i as i64, x as i64, y as i64, &mut p);
-    (p[0] as i32, p[1] as i32)
+    next_host::forest_point(i as usize, [x, y], hull)
 }
 
 /// `EECPNextSortForests`
@@ -837,10 +832,10 @@ fn sort_forests(g: &G<'_>, s: &mut NextState) {
     s.forests_x = town.0;
     s.forests_y = town.1;
     s.forests_time = now;
-    let n = host(EE_AI_NEXT_HOST_FORESTS, std::ptr::null_mut(), 0, 0, 0).max(0);
+    let n = next_host::forests_len();
     let mut order: Vec<(i64, u16)> = Vec::new();
     for i in 0..n {
-        let id = host(EE_AI_NEXT_HOST_FOREST, std::ptr::null_mut(), (i as u16) as i64, 0, 0);
+        let id = next_host::forest_id(i);
         if id < 0 {
             continue;
         }
@@ -875,7 +870,7 @@ fn forest_target<'t>(g: &G<'t>, s: &mut NextState) -> Option<UnitView<'t>> {
     }
     sort_forests(g, s);
     for &id in &s.forests {
-        if host(EE_AI_NEXT_HOST_FOREST, std::ptr::null_mut(), id as i64, 0, 0) < 0 {
+        if next_host::forest_id(id as usize) < 0 {
             continue;
         }
         let (px, py) = forest_point(id, center.0, center.1, false);
@@ -908,7 +903,7 @@ fn wood_target<'t>(g: &G<'t>, s: &mut NextState) -> Option<UnitView<'t>> {
         let mut best: Option<UnitView<'t>> = None;
         let mut best_d = 0i64;
         for &id in &s.forests {
-            if host(EE_AI_NEXT_HOST_FOREST, std::ptr::null_mut(), id as i64, 0, 0) < 0 {
+            if next_host::forest_id(id as usize) < 0 {
                 continue;
             }
             let (px, py) = forest_point(id, dx, dy, false);
@@ -976,7 +971,7 @@ fn scan(g: &G<'_>, s: &mut NextState, now: i32) {
                 hit_points: hp(&u),
                 strength: if matches!(kind, SEEN_SOLDIER | SEEN_TOWER | SEEN_SHIP) { strength(&u) } else { 0 },
                 continent: if matches!(kind, SEEN_SOLDIER | SEEN_CITIZEN) {
-                    host(EE_AI_NEXT_HOST_CONTINENT_OF, std::ptr::null_mut(), u.handle() as i64, 0, 0) as u16
+                    host(EE_AI_NEXT_HOST_CONTINENT_OF, CpHandle::NULL, u.handle() as i64, 0, 0) as u16
                 } else {
                     0
                 },
@@ -1026,18 +1021,8 @@ fn army_view(g: &G<'_>, s: &NextState, v: &mut View) {
 }
 
 /// The ids the script holds (`EECPUnitsHeld`)
-fn held_ids(me: *mut c_void) -> Vec<i32> {
-    let units = units_state_of(me);
-    if units.is_null() {
-        return Vec::new();
-    }
-    // SAFETY: the player's live per-unit state
-    unsafe {
-        let n = crate::ai::units_bind::ee_ai_units_held(units, std::ptr::null_mut(), 0);
-        let mut ids = vec![0 as i32; n];
-        crate::ai::units_bind::ee_ai_units_held(units, ids.as_mut_ptr(), n);
-        ids
-    }
+fn held_ids(me: CpHandle) -> Vec<i32> {
+    crate::ai::units_bind::held_ids(me)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1050,12 +1035,12 @@ struct Place {
     strength: i32,
 }
 
-fn node_cost(me: *mut c_void, node: &NodeView<'_>, resource: i32, class: i32) -> i32 {
+fn node_cost(me: CpHandle, node: &NodeView<'_>, resource: i32, class: i32) -> i32 {
     host(EE_AI_NEXT_HOST_NODE_COST, me, node.handle() as i64, resource as i64, class as i64) as i32
 }
 
 fn node_test(node: &NodeView<'_>, obsolete: bool) -> bool {
-    host(EE_AI_NEXT_HOST_NODE_TEST, std::ptr::null_mut(), node.handle() as i64, obsolete as i64, 0) != 0
+    host(EE_AI_NEXT_HOST_NODE_TEST, CpHandle::NULL, node.handle() as i64, obsolete as i64, 0) != 0
 }
 
 fn build_view(g: &G<'_>, s: &mut NextState) -> View {
@@ -1074,14 +1059,14 @@ fn build_view(g: &G<'_>, s: &mut NextState) -> View {
     v.epoch_start = s.epoch_start as i32;
     v.last_epoch = if epoch_end < epochs - 1 { epoch_end } else { epochs - 1 };
     v.advancing = (host(EE_AI_NEXT_HOST_PENDING_EPOCH, me, 0, 0, 0) != TECH_NONE) as i32;
-    let caps: [i32; 7] = crate::world_field!(g.me.saved(), mResourceCaps);
+    let caps: [i32; 7] = g.me.player().saved.mResourceCaps;
     for i in 0..5 {
         v.stock[i] = caps[RESOURCE_FOOD as usize + i];
         v.income[i] = s.income_last(i);
         v.income_total[i] = s.income_total[i];
     }
-    v.population = host(EE_AI_NEXT_HOST_POPULATION, me, 0, 0, 0) as i32;
-    v.population_cap = host(EE_AI_NEXT_HOST_POPULATION, me, 1, 0, 0) as i32;
+    v.population = next_host::population(me, next_host::PopQuery::TotalNoPending) as i32;
+    v.population_cap = next_host::population(me, next_host::PopQuery::Limit) as i32;
     let town = town_tile(me);
     let (town_x, town_y) = town.unwrap_or((-1, -1));
     v.town_x = town_x;
@@ -1105,8 +1090,8 @@ fn build_view(g: &G<'_>, s: &mut NextState) -> View {
         if category == CAT_LAND_CITIZEN {
             v.citizens += 1;
             let goal = c.active_goal();
-            let resource = g.goal_target(&c, GOAL_GATHER, 0);
-            let prey = g.goal_target(&c, GOAL_ATTACK_UNIT, 1);
+            let resource = g.goal_target(&c, GOAL_GATHER, next_host::GoalTargetKind::Gather);
+            let prey = g.goal_target(&c, GOAL_ATTACK_UNIT, next_host::GoalTargetKind::Attack);
             let hunting = resource.as_ref().and_then(|r| r.class()).is_some_and(|rc| rc.family() == FAMILY_ANIMAL)
                 || prey.as_ref().and_then(|p| p.class()).is_some_and(|pc| pc.family() == FAMILY_ANIMAL);
             let r = match &resource {
@@ -1140,11 +1125,9 @@ fn build_view(g: &G<'_>, s: &mut NextState) -> View {
                     let id = c.build_queue_technology(q).unwrap_or(0);
                     let made =
                         if id >= 0 && id < epochs as i64 { None } else { tree.as_ref().and_then(|tr| tr.node(id)) };
-                    if let Some(d) = made.as_ref().and_then(|m| m.data()) {
-                        let makes: bool = crate::world_field!(d, mMakesUnit);
-                        if makes {
-                            let class: i32 = crate::world_field!(d, mUnitClass);
-                            *in_production.entry(class).or_default() += 1;
+                    if let Some(d) = made.as_ref().and_then(node_data) {
+                        if d.mMakesUnit {
+                            *in_production.entry(d.mUnitClass).or_default() += 1;
                         }
                     }
                 }
@@ -1296,10 +1279,9 @@ fn build_view(g: &G<'_>, s: &mut NextState) -> View {
             }
             site.room = (site.capacity - site.workers).max(0);
         } else {
-            let mut t = [0i64; 2];
-            host_out(EE_AI_NEXT_HOST_RC_CENTER, me, k as i64, 0, 0, &mut t);
-            site.x = t[0] as i32;
-            site.y = t[1] as i32;
+            let t = next_host::rc_center(me, k);
+            site.x = t[0];
+            site.y = t[1];
         }
         if site.x >= 0 && site.y >= 0 {
             if let Some(map) = g.world.map() {
@@ -1380,10 +1362,8 @@ fn build_view(g: &G<'_>, s: &mut NextState) -> View {
         for c in 0..ClassView::count(g.t) {
             let Some(class) = ClassView::by_index(g.t, c) else { continue };
             let Some(node) = tr.node(class.technology()) else { continue };
-            let Some(data) = node.data() else { continue };
-            let makes: bool = crate::world_field!(data, mMakesUnit);
-            let made: i32 = crate::world_field!(data, mUnitClass);
-            if !makes || made != c as i32 || !node_test(&node, false) || node_test(&node, true) {
+            let Some(data) = node_data(&node) else { continue };
+            if !data.mMakesUnit || data.mUnitClass != c as i32 || !node_test(&node, false) || node_test(&node, true) {
                 continue;
             }
             let mut cost = ClassCost { unit_type: c as i32, ..Default::default() };
@@ -1391,9 +1371,13 @@ fn build_view(g: &G<'_>, s: &mut NextState) -> View {
                 cost.cost[i] = node_cost(me, &node, RESOURCE_FOOD + i as i32, c as i32);
             }
             cost.building = is_building(&class) as i32;
-            // (the combat manager's IsMilitaryClass: the player always had one, from Init on)
-            // SAFETY: a live class of the table
-            cost.military = unsafe { crate::ai::military::ee_ai_military_class(class.handle()) } as i32;
+            let cf = &class.unit_class().fields;
+            cost.military = crate::ai::military::military_class(
+                class.category(),
+                class.unit_type(),
+                cf.mMaxVelocity,
+                cf.mIsProjectile,
+            ) as i32;
             let n = node.unit_classes_len();
             cost.producer = if n > 0 { node.unit_class(0) as i32 } else { -1 };
             for i in 0..n {
@@ -1402,8 +1386,7 @@ fn build_view(g: &G<'_>, s: &mut NextState) -> View {
                 }
             }
             cost.in_production = in_production.get(&(c as i32)).copied().unwrap_or(0);
-            let counts: bool = crate::world_field!(data, mCountsTowardEpoch);
-            cost.counts_toward_epoch = counts as i32;
+            cost.counts_toward_epoch = data.mCountsTowardEpoch as i32;
             v.costs.push(cost);
         }
     }
@@ -1574,7 +1557,7 @@ fn doing(g: &G<'_>, c: &UnitView<'_>) -> i32 {
     let Some((kind, _)) = c.active_goal() else { return 0 };
     match kind {
         GOAL_GATHER => {
-            let Some(r) = g.goal_target(c, GOAL_GATHER, 0) else { return 13 };
+            let Some(r) = g.goal_target(c, GOAL_GATHER, next_host::GoalTargetKind::Gather) else { return 13 };
             match r.resource_type() as i32 {
                 2 => {
                     let k = r.class();
@@ -1601,7 +1584,7 @@ fn doing(g: &G<'_>, c: &UnitView<'_>) -> i32 {
         }
         GOAL_ATTACK_UNIT => {
             let animal = g
-                .goal_target(c, GOAL_ATTACK_UNIT, 1)
+                .goal_target(c, GOAL_ATTACK_UNIT, next_host::GoalTargetKind::Attack)
                 .and_then(|t| t.class())
                 .is_some_and(|k| k.family() == FAMILY_ANIMAL);
             if animal {
@@ -1673,164 +1656,160 @@ fn around(g: &G<'_>, x: i32, y: i32, range: i32) -> (i32, i32, i32, i32, i32, i3
     (foes, st, animals, own, tower, drop)
 }
 
-fn town_distance(me: *mut c_void, x: i32, y: i32) -> i32 {
+fn town_distance(me: CpHandle, x: i32, y: i32) -> i32 {
     match town_tile(me) {
         Some((tx, ty)) => isqrt(d2(x, y, tx, ty)),
         None => -1,
     }
 }
 
-fn has_state(me: *mut c_void) -> bool {
+fn has_state(me: CpHandle) -> bool {
     !next_state_of(me).is_null()
 }
 
 /// `EECPNextTraceHit`: a hit on a land citizen (`attacker` the attacker's player id).
-///
-/// # Safety
-/// `me` is a live computer player, `unit` a live unit or 0.
-pub unsafe fn ee_ai_next_trace_hit(me: *mut c_void, attacker: i32, unit: u64) {
-    let t = WorldRead::begin();
-    let Some(g) = G::new(&t, me) else { return };
-    let id = g.id();
-    if !trace_on() || !has_state(me) || id >= 64 {
-        return;
-    }
-    let Some(u) = g.unit(unit) else { return };
-    let Some(c) = u.complex_unit() else { return };
-    if u.class().map(|k| k.category()) != Some(CAT_LAND_CITIZEN) || xy(&u).0 == NO_TILE {
-        return;
-    }
-    let now = now() as i32;
-    let (x, y) = xy(&u);
-    let unit_id = u.id() as i32;
-    // (the reset first, then the scan of the world, as the C++)
-    with_losses(id as usize, now, |_| ());
-    let (foes, st, _, own, tower, _) = around(&g, x, y, 10);
-    let what = doing(&g, &c);
-    let distance = town_distance(me, x, y);
-    with_losses(id as usize, now, |l| {
-        let k = match l.incidents.iter().position(|i| now - i.last <= 30000 && near(i.x, i.y, x, y, 20)) {
-            Some(k) => k,
-            None => {
-                l.next_id += 1;
-                l.incidents.push(Incident {
-                    id: l.next_id,
-                    x,
-                    y,
-                    distance,
-                    start: now,
-                    attacker,
-                    guard0: -1,
-                    own0: own,
-                    tower0: tower,
-                    guard_at: -1,
-                    ..Default::default()
-                });
-                l.incidents.len() - 1
-            }
-        };
-        let inc = &mut l.incidents[k];
-        inc.last = now;
-        inc.hits += 1;
-        inc.foes = inc.foes.max(foes);
-        inc.foe_strength = inc.foe_strength.max(st);
-        let inc_id = inc.id;
-        let hit = l.hits.entry(unit_id).or_default();
-        if hit.last == 0 || now - hit.last > 30000 {
-            hit.first = now;
-            hit.what = what;
+pub(crate) fn ee_ai_next_trace_hit(me: CpHandle, attacker: i32, unit: u64) {
+    world_read(|t| {
+        let Some(g) = G::new(t, me) else { return };
+        let id = g.id();
+        if !trace_on() || !has_state(me) || id >= 64 {
+            return;
         }
-        hit.last = now;
-        hit.incident = inc_id;
+        let Some(u) = g.unit(unit) else { return };
+        let Some(c) = u.complex_unit() else { return };
+        if u.class().map(|k| k.category()) != Some(CAT_LAND_CITIZEN) || xy(&u).0 == NO_TILE {
+            return;
+        }
+        let now = now() as i32;
+        let (x, y) = xy(&u);
+        let unit_id = u.id() as i32;
+        // (the reset first, then the scan of the world, as the C++)
+        with_losses(id as usize, now, |_| ());
+        let (foes, st, _, own, tower, _) = around(&g, x, y, 10);
+        let what = doing(&g, &c);
+        let distance = town_distance(me, x, y);
+        with_losses(id as usize, now, |l| {
+            let k = match l.incidents.iter().position(|i| now - i.last <= 30000 && near(i.x, i.y, x, y, 20)) {
+                Some(k) => k,
+                None => {
+                    l.next_id += 1;
+                    l.incidents.push(Incident {
+                        id: l.next_id,
+                        x,
+                        y,
+                        distance,
+                        start: now,
+                        attacker,
+                        guard0: -1,
+                        own0: own,
+                        tower0: tower,
+                        guard_at: -1,
+                        ..Default::default()
+                    });
+                    l.incidents.len() - 1
+                }
+            };
+            let inc = &mut l.incidents[k];
+            inc.last = now;
+            inc.hits += 1;
+            inc.foes = inc.foes.max(foes);
+            inc.foe_strength = inc.foe_strength.max(st);
+            let inc_id = inc.id;
+            let hit = l.hits.entry(unit_id).or_default();
+            if hit.last == 0 || now - hit.last > 30000 {
+                hit.first = now;
+                hit.what = what;
+            }
+            hit.last = now;
+            hit.incident = inc_id;
+        });
     });
 }
 
 /// `EECPNextTraceDeath`: a citizen or fishing boat lost.
-///
-/// # Safety
-/// `me` is a live computer player, `unit` a live unit or 0.
-pub unsafe fn ee_ai_next_trace_death(me: *mut c_void, unit: u64) {
-    let t = WorldRead::begin();
-    let Some(g) = G::new(&t, me) else { return };
-    let id = g.id();
-    if !trace_on() || !has_state(me) || id >= 64 {
-        return;
-    }
-    let Some(u) = g.unit(unit) else { return };
-    let Some(c) = u.complex_unit() else { return };
-    let category = u.class().map_or(u64::MAX, |k| k.category());
-    if category != CAT_LAND_CITIZEN && category != CAT_NAVAL_CITIZEN {
-        return;
-    }
-    let boat = category == CAT_NAVAL_CITIZEN;
-    let now = now() as i32;
-    with_losses(id as usize, now, |_| ());
-    let (x, y) = xy(&u);
-    let killer = g.unit(c.last_attacker_handle());
-    let (mut kp, mut kc, mut kd, mut kind) = (-1 as i32, -1 as i32, -1 as i32, '-');
-    if let Some((k, kclass)) = killer.as_ref().and_then(|k| Some((k, k.class()?))) {
-        kp = k.player().map_or(-1, |p| p.id() as i32);
-        kc = kclass.unit_type() as i32;
-        let (kx, ky) = xy(k);
-        if kx != NO_TILE {
-            kd = isqrt(d2(kx, ky, x, y));
+pub(crate) fn ee_ai_next_trace_death(me: CpHandle, unit: u64) {
+    world_read(|t| {
+        let Some(g) = G::new(t, me) else { return };
+        let id = g.id();
+        if !trace_on() || !has_state(me) || id >= 64 {
+            return;
         }
-        kind = if kp == 0 {
-            'a'
-        } else if is_building(&kclass) {
-            if is_tower(&kclass) {
-                't'
+        let Some(u) = g.unit(unit) else { return };
+        let Some(c) = u.complex_unit() else { return };
+        let category = u.class().map_or(u64::MAX, |k| k.category());
+        if category != CAT_LAND_CITIZEN && category != CAT_NAVAL_CITIZEN {
+            return;
+        }
+        let boat = category == CAT_NAVAL_CITIZEN;
+        let now = now() as i32;
+        with_losses(id as usize, now, |_| ());
+        let (x, y) = xy(&u);
+        let killer = g.unit(c.last_attacker_handle());
+        let (mut kp, mut kc, mut kd, mut kind) = (-1 as i32, -1 as i32, -1 as i32, '-');
+        if let Some((k, kclass)) = killer.as_ref().and_then(|k| Some((k, k.class()?))) {
+            kp = k.player().map_or(-1, |p| p.id() as i32);
+            kc = kclass.unit_type() as i32;
+            let (kx, ky) = xy(k);
+            if kx != NO_TILE {
+                kd = isqrt(d2(kx, ky, x, y));
+            }
+            kind = if kp == 0 {
+                'a'
+            } else if is_building(&kclass) {
+                if is_tower(&kclass) {
+                    't'
+                } else {
+                    'b'
+                }
+            } else if kclass.category() == CAT_LAND_CITIZEN {
+                'c'
+            } else if is_soldier(k) {
+                's'
+            } else if domains(&kclass) & MOVEMENT_SEA != 0 {
+                'n'
             } else {
-                'b'
-            }
-        } else if kclass.category() == CAT_LAND_CITIZEN {
-            'c'
-        } else if is_soldier(k) {
-            's'
-        } else if domains(&kclass) & MOVEMENT_SEA != 0 {
-            'n'
-        } else {
-            'o'
-        };
-    }
-    let (foes, st, animals, own, tower, drop) = around(&g, x, y, 10);
-    let now_doing = doing(&g, &c);
-    let distance = town_distance(me, x, y);
-    let epoch = g.tree().map_or(-1, |t| t.current_epoch() as i32);
-    let unit_id = u.id() as i32;
-    let (what, hit_ms, inc_id, inc_ms) = with_losses(id as usize, now, |l| {
-        let (mut what, mut hit_ms, mut inc_id, mut inc_ms) = (now_doing, -1 as i32, 0 as i32, -1 as i32);
-        if let Some(h) = l.hits.remove(&unit_id) {
-            what = h.what;
-            hit_ms = now - h.first;
-            inc_id = h.incident;
+                'o'
+            };
         }
-        for i in l.incidents.iter_mut() {
-            if i.id == inc_id {
-                i.lost += 1;
-                inc_ms = now - i.start;
+        let (foes, st, animals, own, tower, drop) = around(&g, x, y, 10);
+        let now_doing = doing(&g, &c);
+        let distance = town_distance(me, x, y);
+        let epoch = g.tree().map_or(-1, |t| t.current_epoch() as i32);
+        let unit_id = u.id() as i32;
+        let (what, hit_ms, inc_id, inc_ms) = with_losses(id as usize, now, |l| {
+            let (mut what, mut hit_ms, mut inc_id, mut inc_ms) = (now_doing, -1 as i32, 0 as i32, -1 as i32);
+            if let Some(h) = l.hits.remove(&unit_id) {
+                what = h.what;
+                hit_ms = now - h.first;
+                inc_id = h.incident;
             }
-        }
-        (what, hit_ms, inc_id, inc_ms)
-    });
-    let kname = if kc >= 0 { String::from_utf8_lossy(&class_name(kc)).into_owned() } else { "-".to_string() };
-    trace(
-        me,
-        NEXT,
-        "next.death",
-        &format!(
-            "unit={} x={x} y={y} d={distance} epoch={epoch} killer={kp}:{kname}:{kind} kd={kd} doing={} now={} \
+            for i in l.incidents.iter_mut() {
+                if i.id == inc_id {
+                    i.lost += 1;
+                    inc_ms = now - i.start;
+                }
+            }
+            (what, hit_ms, inc_id, inc_ms)
+        });
+        let kname = if kc >= 0 { String::from_utf8_lossy(&class_name(kc)).into_owned() } else { "-".to_string() };
+        trace(
+            me,
+            NEXT,
+            "next.death",
+            &format!(
+                "unit={} x={x} y={y} d={distance} epoch={epoch} killer={kp}:{kname}:{kind} kd={kd} doing={} now={} \
              hit={hit_ms} inc={inc_id} inc_ms={inc_ms} foes={foes}/{st} animals={animals} own={own} guard=-1:-:0 \
              tower={tower} drop={drop}",
-            if boat { "boat" } else { "citizen" },
-            DOING.get(what as usize).unwrap_or(&"?"),
-            DOING.get(now_doing as usize).unwrap_or(&"?"),
-        ),
-    );
+                if boat { "boat" } else { "citizen" },
+                DOING.get(what as usize).unwrap_or(&"?"),
+                DOING.get(now_doing as usize).unwrap_or(&"?"),
+            ),
+        );
+    });
 }
 
 /// `EECPNextTraceIncidents`: each step (trace on), an incident with no hit for 30 s is closed
-fn trace_incidents(me: *mut c_void, id: u32, now: i32) {
+fn trace_incidents(me: CpHandle, id: u32, now: i32) {
     if !trace_on() || id >= 64 {
         return;
     }
@@ -1878,11 +1857,6 @@ fn trace_incidents(me: *mut c_void, id: u32, now: i32) {
 const STATUS_NO_FILE: u32 = 3;
 const STATUS_BAD_VALUE: u32 = 8;
 
-/// The script reader's text while it compiles (the Lua host's `owner`)
-struct Reader {
-    text: Vec<u8>,
-}
-
 /// TEST ONLY: EE_AI_SCRIPTS=<dir> is read before Data\ai (dir stands for Data\ai)
 fn scripts_override() -> &'static Option<String> {
     static DIR: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
@@ -1899,8 +1873,7 @@ fn scripts_override() -> &'static Option<String> {
 
 fn read_file(path: &str) -> Option<Vec<u8>> {
     let p = cstr(path.as_bytes());
-    let (r, v) = host_bytes(EE_AI_NEXT_HOST_READ, std::ptr::null_mut(), p.as_ptr() as i64);
-    (r != 0).then_some(v)
+    next_host::read_file(&p)
 }
 
 /// `EECPNextReadScript`: `path` is "ai\<module path>.lua"
@@ -1911,76 +1884,19 @@ fn read_script(path: &str) -> Option<Vec<u8>> {
             p = p.replace('\\', "/");
         }
         let c = cstr(p.as_bytes());
-        if host(EE_AI_NEXT_HOST_EXISTS, std::ptr::null_mut(), c.as_ptr() as i64, 0, 0) != 0 {
+        if next_host::file_exists(&c) {
             return read_file(&p);
         }
     }
     read_file(&format!("Data\\{path}"))
 }
 
-unsafe extern "C" fn tree_node(_: *const c_void, out: *mut EeAiLuaNode) {
-    // (never called: the views and the memory are Rust values)
-    std::ptr::write_bytes(out, 0, 1);
-}
-unsafe extern "C" fn tree_key(_: *const c_void, out: *mut EeAiLuaKey) {
-    *out = EeAiLuaKey::of(lua_value::Key::Int(0));
-}
-unsafe extern "C" fn tree_set(_: *mut c_void, _: u8, _: u8, _: i64, _: *const u8, _: usize) {}
-unsafe extern "C" fn tree_push(_: *mut c_void) -> *mut c_void {
-    std::ptr::null_mut()
-}
-unsafe extern "C" fn tree_field(_: *mut c_void, _: *const EeAiLuaKey) -> *mut c_void {
-    std::ptr::null_mut()
-}
-unsafe extern "C" fn tree_append(_: *mut c_void, _: *const u8, _: usize) {}
-unsafe extern "C" fn tree_read(owner: *mut c_void, path: *const c_char, text: *mut *const u8, len: *mut usize) -> bool {
-    let r = &mut *(owner as *mut Reader);
-    r.text.clear();
-    let path = CStr::from_ptr(path).to_string_lossy();
-    match read_script(&path) {
-        Some(t) => {
-            r.text = t;
-            *text = r.text.as_ptr();
-            *len = r.text.len();
-            true
-        }
-        None => false,
-    }
-}
-unsafe extern "C" fn tree_read_done(owner: *mut c_void) {
-    (*(owner as *mut Reader)).text = Vec::new();
-}
-
-static OPS: EeAiLuaTreeOps = EeAiLuaTreeOps {
-    node: tree_node,
-    key: tree_key,
-    set: tree_set,
-    push: tree_push,
-    field: tree_field,
-    append: tree_append,
-    read: tree_read,
-    read_done: tree_read_done,
-};
-
-/// The reader shared by the states (one at a time compiles: the simulation thread)
-fn reader() -> *mut c_void {
-    static READER: std::sync::atomic::AtomicPtr<Reader> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
-    let p = READER.load(std::sync::atomic::Ordering::Relaxed);
-    if !p.is_null() {
-        return p as *mut c_void;
-    }
-    let p = Box::into_raw(Box::new(Reader { text: Vec::new() }));
-    READER.store(p, std::sync::atomic::Ordering::Relaxed);
-    p as *mut c_void
-}
-
 /// print(...) from a script: a next.print trace line
-unsafe extern "C" fn print(context: *mut c_void, text: *const c_char) {
+fn print(context: *mut c_void, text: &CStr) {
     if !trace_on() {
         return;
     }
-    let t = if text.is_null() { &[][..] } else { CStr::from_ptr(text).to_bytes() };
-    trace_line(context, None, "next.print", &next_value::one_line(t));
+    trace_line(CpHandle::from_ptr(context), None, "next.print", &next_value::one_line(text.to_bytes()));
 }
 
 fn status_text(status: u32) -> String {
@@ -1989,7 +1905,7 @@ fn status_text(status: u32) -> String {
 
 /// `EECPNextError`: a failed call: a next.error line in the AI trace and the game log; EE-SIM also writes it to
 /// stderr. The seat issues no orders this step; the reflexes go on.
-fn error(me: *mut c_void, s: Option<&mut NextState>, what: &str, status: u32, message: &[u8]) {
+fn error(me: CpHandle, s: Option<&mut NextState>, what: &str, status: u32, message: &[u8]) {
     let status = status_text(status);
     let message = next_value::one_line(message);
     let message =
@@ -2008,8 +1924,7 @@ fn error(me: *mut c_void, s: Option<&mut NextState>, what: &str, status: u32, me
         host(EE_AI_NEXT_HOST_GAME_LOG, me, c.as_ptr() as i64, 0, 0);
     }
     if host(EE_AI_NEXT_HOST_SIM_MODE, me, 0, 0, 0) != 0 {
-        let c = cstr(format!("SIM next.error p{id} t={t} in={what} status={status} msg={message}\n").as_bytes());
-        host(EE_AI_NEXT_HOST_STDERR, me, c.as_ptr() as i64, 0, 0);
+        next_host::stderr_write(&format!("SIM next.error p{id} t={t} in={what} status={status} msg={message}\n"));
     }
 }
 
@@ -2024,7 +1939,7 @@ fn truncate(s: &mut String, n: usize) {
 
 fn engine_log(text: &str) {
     let c = cstr(text.as_bytes());
-    host(EE_AI_NEXT_HOST_ENGINE_LOG, std::ptr::null_mut(), c.as_ptr() as i64, 0, 0);
+    host(EE_AI_NEXT_HOST_ENGINE_LOG, CpHandle::NULL, c.as_ptr() as i64, 0, 0);
 }
 
 /// TEST ONLY: EE_AI_NEXT_SCRIPT, the script per player (a comma or / list by player id from player 1)
@@ -2050,11 +1965,11 @@ fn choose_script(id: u32, s: &mut NextState) -> Vec<u8> {
     let mut script = script_override(id);
     if script.is_empty() {
         if s.ai.is_empty() {
-            let (found, classic) = host_bytes(EE_AI_NEXT_HOST_CLASSIC_AI, std::ptr::null_mut(), 0);
+            let (found, classic) = host_bytes(EE_AI_NEXT_HOST_CLASSIC_AI, CpHandle::NULL, 0);
             s.ai = if found != 0 { classic } else { b"none".to_vec() };
         }
         let c = cstr(&s.ai);
-        let (found, v) = host_bytes(EE_AI_NEXT_HOST_AI_SCRIPT, std::ptr::null_mut(), c.as_ptr() as i64);
+        let (found, v) = host_bytes(EE_AI_NEXT_HOST_AI_SCRIPT, CpHandle::NULL, c.as_ptr() as i64);
         if found != 0 {
             script = v;
         }
@@ -2062,91 +1977,109 @@ fn choose_script(id: u32, s: &mut NextState) -> Vec<u8> {
     script
 }
 
-unsafe fn new_host(seed: u64, me: *mut c_void, play: bool) -> *mut Host {
+fn new_host(seed: u64, me: CpHandle, play: bool) -> LuaHost {
     let config = Config {
         seed,
         memory_limit: 32 << 20,
         budget: 2_000_000,
-        has_read: true,
+        read: Some(Box::new(|path: &str| read_script(path))),
         write: if play { Some(print) } else { None },
-        write_context: if play { me } else { std::ptr::null_mut() },
+        write_context: if play { me.as_ptr() } else { std::ptr::null_mut() },
         check_memory: true,
         open: if play { Some(crate::ai::units_bind::ee_ai_units_open) } else { None },
-        open_context: if play { me } else { std::ptr::null_mut() },
+        open_context: if play { me.as_ptr() } else { std::ptr::null_mut() },
     };
-    lua_host::new(config, &OPS, reader())
+    LuaHost::new(config)
 }
 
-fn last_error(h: *mut Host) -> (u32, Vec<u8>) {
-    // SAFETY: a live host
-    unsafe { (lua_host::status(h) as u32, lua_host::error(h).to_vec()) }
+fn last_error(h: &LuaHost) -> (u32, Vec<u8>) {
+    (h.status() as u32, h.error().to_vec())
 }
 
 /// `EECPNextOpen`: the Lua state, made and loaded at the first step (a loaded game gets its memory back here)
 ///
-/// The state is a raw pointer here and below: the script's top level and its steps call the bindings, which reach
-/// the state again (the gather safety's tests); no reference to it lives across a Lua call.
-unsafe fn open(me: *mut c_void, p: *mut NextState, id: u32) -> bool {
+/// No `&mut NextState` reference lives across a Lua call: the script's top level and its steps call the bindings,
+/// which reach the state again (the gather safety's tests).
+fn open(me: CpHandle, id: u32) -> bool {
     let seed = host(EE_AI_NEXT_HOST_GAME_SEED, me, 0, 0, 0) as u32;
-    let lua = new_host(lua_value::seed(seed, id as u32), me, true);
-    (*p).lua = lua;
-    let module = cstr(&(*p).script);
-    if !lua_host::load(lua, module.as_ptr(), false) {
-        let (st, e) = last_error(lua);
-        error(me, Some(&mut *p), "load", st, &e);
+    let mut lua = new_host(lua_value::seed(seed, id as u32), me, true);
+    let (module, name) = with_next_mut(me, |s| (cstr(&s.script), String::from_utf8_lossy(&s.script).into_owned()));
+    if !lua.load(Some(&module), false) {
+        let (st, e) = last_error(&lua);
+        with_next_mut(me, |s| {
+            s.lua = Some(lua);
+            error(me, Some(s), "load", st, &e);
+        });
         return false;
     }
-    let name = String::from_utf8_lossy(&(*p).script).into_owned();
-    if (*p).restore {
-        (*p).restore = false;
-        let bytes = std::mem::take(&mut (*p).restore_bytes);
-        if !lua_host::restore_memory(lua, &bytes) {
-            let (st, e) = last_error(lua);
-            error(me, Some(&mut *p), "restore", st, &e);
+    let restore = with_next_mut(me, |s| {
+        if s.restore {
+            s.restore = false;
+            Some(std::mem::take(&mut s.restore_bytes))
+        } else {
+            None
+        }
+    });
+    if let Some(bytes) = restore {
+        if !lua.restore_memory(&bytes) {
+            let (st, e) = last_error(&lua);
+            with_next_mut(me, |s| {
+                s.lua = Some(lua);
+                error(me, Some(s), "restore", st, &e);
+            });
             return false;
         }
-        (*p).started = true;
+        with_next_mut(me, |s| {
+            s.lua = Some(lua);
+            s.started = true;
+        });
         trace(me, NEXT, "next.script", &format!("name={name} restored=1"));
     } else {
+        with_next_mut(me, |s| s.lua = Some(lua));
         trace(me, NEXT, "next.script", &format!("name={name}"));
     }
     true
 }
 
 /// `EECPNextPrepare`: the next engine's start: resolves the script and loads it -> false when it cannot (logged).
-///
-/// # Safety
-/// `me` is a live computer player.
-pub unsafe fn ee_ai_next_prepare(me: *mut c_void) -> bool {
-    let saved = scope(c"next");
-    let ok = prepare(me, state_of(me));
+pub(crate) fn ee_ai_next_prepare(me: CpHandle) -> bool {
+    let saved = scope("next");
+    let ok = prepare(me);
     scope_end(saved);
     ok
 }
 
-unsafe fn prepare(me: *mut c_void, p: *mut NextState) -> bool {
+fn prepare(me: CpHandle) -> bool {
     let id = player_id(me);
-    if (*p).script.is_empty() {
-        (*p).script = choose_script(id, &mut *p);
-        if (*p).script.is_empty() {
-            engine_log(&format!(
-                "p{id}: the AI '{}' is not in Data/ai/ais.json: the seat stands idle",
-                String::from_utf8_lossy(&(*p).ai)
-            ));
-            (*p).failed = true;
-            return false;
+    let (need_open, ok_early) = with_next_mut(me, |s| {
+        if s.script.is_empty() {
+            s.script = choose_script(id, s);
+            if s.script.is_empty() {
+                engine_log(&format!(
+                    "p{id}: the AI '{}' is not in Data/ai/ais.json: the seat stands idle",
+                    String::from_utf8_lossy(&s.ai)
+                ));
+                s.failed = true;
+                return (false, false);
+            }
         }
+        if s.lua.is_some() || s.failed {
+            return (false, true);
+        }
+        (true, true)
+    });
+    if !need_open {
+        return ok_early;
     }
-    if !(*p).lua.is_null() || (*p).failed {
-        return true;
-    }
-    if !open(me, p, id) {
-        engine_log(&format!(
-            "p{id}: the AI '{}' (script {}) did not load: the seat stands idle",
-            String::from_utf8_lossy(&(*p).ai),
-            String::from_utf8_lossy(&(*p).script)
-        ));
-        (*p).failed = true;
+    if !open(me, id) {
+        with_next_mut(me, |s| {
+            engine_log(&format!(
+                "p{id}: the AI '{}' (script {}) did not load: the seat stands idle",
+                String::from_utf8_lossy(&s.ai),
+                String::from_utf8_lossy(&s.script)
+            ));
+            s.failed = true;
+        });
         return false;
     }
     true
@@ -2159,25 +2092,15 @@ fn value_text(v: &Value) -> Vec<u8> {
 }
 
 /// TEST ONLY (EE_AI_BINDING_TRACE): the step's view and orders
-fn trace_step(id: u32, what: &CStr, view: &Value, orders: &Value) {
+fn trace_step(id: u32, what: &str, view: &Value, orders: &Value) {
     if !crate::ai::binding_trace::ee_ai_binding_trace_on() {
         return;
     }
     let (v, o) = (value_text(view), value_text(orders));
-    // SAFETY: the texts live for the call
-    unsafe {
-        crate::ai::binding_trace::ee_ai_binding_trace_step(
-            id as i64,
-            what.as_ptr(),
-            v.as_ptr(),
-            v.len(),
-            o.as_ptr(),
-            o.len(),
-        )
-    };
+    crate::ai::binding_trace::trace_step(id as i64, what, &v, &o);
 }
 
-fn run_orders(me: *mut c_void, s: &mut NextState, orders: &Value, what: &str) {
+fn run_orders(me: CpHandle, s: &mut NextState, orders: &Value, what: &str) {
     match next_value::run_orders(orders) {
         Err(m) => error(me, Some(s), what, STATUS_BAD_VALUE, m.as_bytes()),
         Ok((lines, results)) => {
@@ -2190,71 +2113,85 @@ fn run_orders(me: *mut c_void, s: &mut NextState, orders: &Value, what: &str) {
 }
 
 /// `EECPNextStrategyStep`
-unsafe fn strategy_step(me: *mut c_void, p: *mut NextState, id: u32, view: &View) {
-    if (*p).script.is_empty() {
-        (*p).script = choose_script(id, &mut *p);
-        if (*p).script.is_empty() {
-            (*p).failed = true;
-            let m = format!("the AI '{}' is not in Data/ai/ais.json", String::from_utf8_lossy(&(*p).ai));
-            error(me, Some(&mut *p), "load", STATUS_NO_FILE, m.as_bytes());
-            return;
+fn strategy_step(me: CpHandle, id: u32, view: &View) {
+    let (failed, need_open) = with_next_mut(me, |s| {
+        if s.script.is_empty() {
+            s.script = choose_script(id, s);
+            if s.script.is_empty() {
+                s.failed = true;
+                let m = format!("the AI '{}' is not in Data/ai/ais.json", String::from_utf8_lossy(&s.ai));
+                error(me, Some(s), "load", STATUS_NO_FILE, m.as_bytes());
+                return (true, false);
+            }
         }
-    }
-    if (*p).failed {
+        (s.failed, s.lua.is_none())
+    });
+    if failed {
         return;
     }
-    if (*p).lua.is_null() && !open(me, p, id) {
-        (*p).failed = true;
+    if need_open && !open(me, id) {
+        with_next_mut(me, |s| s.failed = true);
         return;
     }
-    let value = next_value::to_value(view, &(*p).results, &mut class_name);
-    (*p).results.clear();
-    let lua = (*p).lua;
+    let (value, lua, started) = with_next_mut(me, |s| {
+        let value = next_value::to_value(view, &s.results, &mut class_name);
+        s.results.clear();
+        let started = s.started;
+        if !started {
+            s.started = true;
+        }
+        (value, s.lua.take(), started)
+    });
+    let Some(mut lua) = lua else { return };
     let mut orders = Value::Nil;
     let mut found = false;
-    if !(*p).started {
-        (*p).started = true;
-        if !lua_host::entry(lua, c"init".as_ptr(), true, JobValueRef::rust(&value), 0, &mut orders, &mut found) {
-            let (st, e) = last_error(lua);
-            error(me, Some(&mut *p), "init", st, &e);
+    if !started {
+        if !lua.entry(c"init", true, &value, 0, &mut orders, &mut found) {
+            let (st, e) = last_error(&lua);
+            with_next_mut(me, |s| error(me, Some(s), "init", st, &e));
         } else {
-            trace_step(id, c"init", &value, &orders);
-            run_orders(me, &mut *p, &orders, "init");
+            trace_step(id, "init", &value, &orders);
+            with_next_mut(me, |s| run_orders(me, s, &orders, "init"));
         }
     }
-    if !lua_host::entry(lua, c"step".as_ptr(), false, JobValueRef::rust(&value), 0, &mut orders, &mut found) {
-        let (st, e) = last_error(lua);
-        error(me, Some(&mut *p), "step", st, &e);
+    let ok = lua.entry(c"step", false, &value, 0, &mut orders, &mut found);
+    if !ok {
+        let (st, e) = last_error(&lua);
+        with_next_mut(me, |s| {
+            s.lua = Some(lua);
+            error(me, Some(s), "step", st, &e);
+        });
         return;
     }
-    trace_step(id, c"step", &value, &orders);
-    if !(*p).shadow.is_null() {
-        shadow_step(me, p, &value, &orders);
+    let has_shadow = with_next_mut(me, |s| {
+        s.lua = Some(lua);
+        s.shadow.is_some()
+    });
+    trace_step(id, "step", &value, &orders);
+    if has_shadow {
+        shadow_step(me, &value, &orders);
     }
-    run_orders(me, &mut *p, &orders, "step");
+    with_next_mut(me, |s| run_orders(me, s, &orders, "step"));
 }
 
 /// The per-unit interface was used (`EECPUnitsUsed`)
-fn units_used(me: *mut c_void) -> bool {
-    let u = units_state_of(me);
-    // SAFETY: the player's live per-unit state
-    !u.is_null() && unsafe { crate::ai::units_bind::ee_ai_units_used(u) }
+fn units_used(me: CpHandle) -> bool {
+    crate::ai::units_bind::units_used(me)
 }
 
 /// TEST ONLY: the shadow's step on the live step's view: the orders and the memory after it must equal the live ones
-unsafe fn shadow_step(me: *mut c_void, p: *mut NextState, view: &Value, orders: &Value) {
-    let shadow = std::mem::replace(&mut (*p).shadow, std::ptr::null_mut());
+fn shadow_step(me: CpHandle, view: &Value, orders: &Value) {
+    let Some(mut shadow) = with_next_mut(me, |s| s.shadow.take()) else { return };
     if units_used(me) {
         trace(me, None, "next.savecheck", "step skipped=units_api");
-        lua_host::free(shadow);
         return;
     }
     let mut theirs = Value::Nil;
     let mut found = false;
     let (mut live, mut restored) = (Vec::new(), Vec::new());
-    let ok = lua_host::entry(shadow, c"step".as_ptr(), false, JobValueRef::rust(view), 0, &mut theirs, &mut found)
-        && lua_host::save_memory(shadow, &mut restored)
-        && lua_host::save_memory((*p).lua, &mut live);
+    let ok = shadow.entry(c"step", false, view, 0, &mut theirs, &mut found)
+        && shadow.save_memory(&mut restored)
+        && with_next_mut(me, |s| s.lua.as_mut().is_some_and(|l| l.save_memory(&mut live)));
     let same = |b: bool| if b { "same" } else { "DIFFERENT" };
     trace(
         me,
@@ -2268,7 +2205,6 @@ unsafe fn shadow_step(me: *mut c_void, p: *mut NextState, view: &Value, orders: 
             fnv32(&restored)
         ),
     );
-    lua_host::free(shadow);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -2276,27 +2212,32 @@ unsafe fn shadow_step(me: *mut c_void, p: *mut NextState, view: &Value, orders: 
 
 /// `EECPNextUpdate`'s body after the classic tick's bookkeeping (EEComputerPlayer's, in EECPNext.cpp): the epoch,
 /// the reflexes' danger zones, the army's scan, one strategy step on a fresh view, the stats line.
-///
-/// # Safety
-/// `me` is a live computer player with a placement and a tech tree; the simulation thread.
-pub unsafe fn ee_ai_next_update(me: *mut c_void, time: u32) {
-    let p = state_of(me);
-    let t = WorldRead::begin();
-    let Some(g) = G::new(&t, me) else { return };
-    let id = g.id();
-    (*p).note_epoch(g.tree().map_or(0, |t| t.current_epoch() as i32), time);
-    // SAFETY: the live computer player's record
-    if unsafe { (*crate::cp::fields::fields_of(me as u64)).mCanGather } {
-        reflex::flee_raids(me);
-    }
-    let saved = scope(c"next");
-    let s = &mut *p;
-    // the army's step: the scouting memory, the losses' incidents (under "next")
-    let now = now() as i32;
-    scan(&g, s, now);
-    trace_incidents(me, id, now);
-    // one strategy step on a fresh view
-    let view = build_view(&g, s);
+pub(crate) fn ee_ai_next_update(me: CpHandle, time: u32) {
+    let Some((saved, id, view)) = world_read(|t| {
+        let g = G::new(t, me)?;
+        let id = g.id();
+        with_next_mut(me, |s| s.note_epoch(g.tree().map_or(0, |t| t.current_epoch() as i32), time));
+        let can_gather = crate::ai::ai_world(|w| {
+            w.player_id_of_addr(me.0 as usize)
+                .and_then(|pid| w.computer_player(pid))
+                .is_some_and(|cp| cp.fields.mCanGather)
+        });
+        if can_gather {
+            reflex::flee_raids(me);
+        }
+        let saved = scope("next");
+        let view = with_next_mut(me, |s| {
+            // the army's step: the scouting memory, the losses' incidents (under "next")
+            let now = now() as i32;
+            scan(&g, s, now);
+            trace_incidents(me, id, now);
+            // one strategy step on a fresh view
+            build_view(&g, s)
+        });
+        Some((saved, id, view))
+    }) else {
+        return;
+    };
     if trace_on() {
         for e in &view.events {
             trace_line(
@@ -2313,8 +2254,10 @@ pub unsafe fn ee_ai_next_update(me: *mut c_void, time: u32) {
             );
         }
     }
-    s.events.clear();
-    s.ring_step();
+    with_next_mut(me, |s| {
+        s.events.clear();
+        s.ring_step();
+    });
     if time % 30000 < 1000 && trace_on() {
         let v = &view;
         let r = |a: &[i32; 5]| format!("{}/{}/{}/{}/{}", a[0], a[1], a[2], a[3], a[4]);
@@ -2372,8 +2315,7 @@ pub unsafe fn ee_ai_next_update(me: *mut c_void, time: u32) {
         truncate(&mut sites, 199);
         trace_line(me, None, "next.sites", format!("claimed={count}{sites}").as_bytes());
     }
-    drop(t);
-    strategy_step(me, p, id, &view);
+    strategy_step(me, id, &view);
     trace::stats(me, time);
     scope_end(saved);
 }
@@ -2387,7 +2329,7 @@ fn save_check_on() -> bool {
 }
 
 /// TEST ONLY (EE_AI_SAVE_CHECK=1): what a load of these bytes would resume with; the shadow the next step runs
-unsafe fn save_check(me: *mut c_void, p: *mut NextState, bytes: &[u8]) {
+fn save_check(me: CpHandle, s: &mut NextState, bytes: &[u8]) {
     if !save_check_on() {
         return;
     }
@@ -2400,21 +2342,16 @@ unsafe fn save_check(me: *mut c_void, p: *mut NextState, bytes: &[u8]) {
         again = next_save::encode(&copy.to_save(&copy.restore_bytes));
     }
     let mut restored = false;
-    if !(*p).shadow.is_null() {
-        lua_host::free((*p).shadow);
-        (*p).shadow = std::ptr::null_mut();
-    }
+    s.shadow = None;
     if ok && copy.restore {
-        let shadow = new_host(0, me, false);
-        (*p).shadow = shadow;
+        let mut shadow = new_host(0, me, false);
         let module = cstr(&copy.script);
-        restored =
-            lua_host::load(shadow, module.as_ptr(), false) && lua_host::restore_memory(shadow, &copy.restore_bytes);
-        if !restored {
-            let (st, e) = last_error(shadow);
-            error(me, Some(&mut *p), "savecheck", st, &e);
-            lua_host::free(shadow);
-            (*p).shadow = std::ptr::null_mut();
+        restored = shadow.load(Some(&module), false) && shadow.restore_memory(&copy.restore_bytes);
+        if restored {
+            s.shadow = Some(shadow);
+        } else {
+            let (st, e) = last_error(&shadow);
+            error(me, Some(s), "savecheck", st, &e);
         }
     }
     trace(
@@ -2427,62 +2364,63 @@ unsafe fn save_check(me: *mut c_void, p: *mut NextState, bytes: &[u8]) {
 
 /// `EECPNextSaveState`: the state's bytes appended to `out` (nothing without a state) -> false when the script's
 /// memory could not be saved (logged; the rest of the block is written).
-///
-/// # Safety
-/// `me` is a live computer player.
-pub unsafe fn next_save(me: *mut c_void, out: &mut Vec<u8>) -> bool {
-    let p = next_state_of(me);
-    if p.is_null() {
+pub fn next_save(me: CpHandle, out: &mut Vec<u8>) -> bool {
+    if next_state_of(me).is_null() {
         return true;
     }
-    let mut ok = true;
-    let memory = if (*p).restore {
-        (*p).restore_bytes.clone()
-    } else {
-        let mut m = Vec::new();
-        let lua = (*p).lua;
-        if !lua.is_null() && (*p).started && !(*p).failed && !lua_host::save_memory(lua, &mut m) {
-            let (st, e) = last_error(lua);
-            error(me, Some(&mut *p), "save", st, &e);
-            m.clear();
-            ok = false;
-        }
-        m
-    };
-    let bytes = next_save::encode(&(*p).to_save(&memory));
-    out.extend_from_slice(&bytes);
-    trace(me, NEXT, "next.save", &format!("bytes={} memory={} hash={:08x}", bytes.len(), memory.len(), fnv32(&memory)));
-    save_check(me, p, &bytes);
-    ok
+    with_next_mut(me, |s| {
+        let mut ok = true;
+        let memory = if s.restore {
+            s.restore_bytes.clone()
+        } else {
+            let mut m = Vec::new();
+            if s.started && !s.failed {
+                if let Some(lua) = s.lua.as_mut() {
+                    if !lua.save_memory(&mut m) {
+                        let (st, e) = last_error(lua);
+                        error(me, Some(s), "save", st, &e);
+                        m.clear();
+                        ok = false;
+                    }
+                }
+            }
+            m
+        };
+        let bytes = next_save::encode(&s.to_save(&memory));
+        out.extend_from_slice(&bytes);
+        trace(
+            me,
+            NEXT,
+            "next.save",
+            &format!("bytes={} memory={} hash={:08x}", bytes.len(), memory.len(), fnv32(&memory)),
+        );
+        save_check(me, s, &bytes);
+        ok
+    })
 }
 
 /// `EECPNextLoadState`: the state from its bytes (made when missing) -> false when they are not a block.
-///
-/// # Safety
-/// `me` is a live computer player; `data` holds `len` bytes.
-pub unsafe fn ee_ai_next_load(me: *mut c_void, data: *const u8, len: usize) -> bool {
-    if len == 0 {
+pub fn next_load(me: CpHandle, bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
         return true;
     }
-    let bytes = std::slice::from_raw_parts(data, len);
-    let s = &mut *state_of(me);
     let Some(d) = next_save::decode(bytes, next_value::MAX_ORDERS) else { return false };
-    if !s.lua.is_null() {
-        lua_host::free(s.lua);
-        s.lua = std::ptr::null_mut();
-    }
-    s.from_save(d);
-    trace(
-        me,
-        NEXT,
-        "next.load",
-        &format!(
-            "bytes={len} memory={} hash={:08x} script={}",
-            s.restore_bytes.len(),
-            fnv32(&s.restore_bytes),
-            String::from_utf8_lossy(&s.script)
-        ),
-    );
+    with_next_mut(me, |s| {
+        s.lua = None;
+        s.from_save(d);
+        trace(
+            me,
+            NEXT,
+            "next.load",
+            &format!(
+                "bytes={} memory={} hash={:08x} script={}",
+                bytes.len(),
+                s.restore_bytes.len(),
+                fnv32(&s.restore_bytes),
+                String::from_utf8_lossy(&s.script)
+            ),
+        );
+    });
     true
 }
 
@@ -2495,51 +2433,38 @@ const MICRO_NONE: i32 = 0x7fffffff;
 
 /// Every physics tick (EEArtificialIntelligence::Update): the enemy memory once a game second and the scripts'
 /// `micro` every 250 game ms.
-///
-/// # Safety
-/// The simulation thread, with the world.
-pub unsafe fn ee_ai_next_micro_tick(time: u32) {
-    let players = {
-        let t = WorldRead::begin();
-        WorldView::global(&t).map_or(0, |w| w.num_players())
-    };
+pub fn ee_ai_next_micro_tick(time: u32) {
+    let players = world_read(|t| WorldView::global(t).map_or(0, |w| w.num_players()));
     for p in 1..players.min(64) {
-        let cp = host(EE_AI_NEXT_HOST_MICRO_PLAYER, std::ptr::null_mut(), p as i64, 0, 0) as usize as *mut c_void;
+        let cp = next_host::micro_player(p as u8);
         if cp.is_null() {
             continue;
         }
-        let units = units_state_of(cp);
-        crate::ai::units_bind::ee_ai_units_second(units, cp, time as i32);
-        let p = next_state_of(cp);
-        let mut micro = crate::ai::units_bind::ee_ai_units_micro_next(units);
-        let lua = (*p).lua;
-        if lua.is_null() || !(*p).started || (*p).failed || micro == MICRO_NONE {
+        crate::ai::units_bind::second(cp, time as i32);
+        let mut micro = crate::ai::units_bind::micro_next(cp);
+        let ready = with_next_mut(cp, |s| s.lua.is_some() && s.started && !s.failed);
+        if !ready || micro == MICRO_NONE {
             continue;
         }
         if micro < 0 {
             micro = (time as i32).wrapping_add(MICRO_MS);
         }
         if (time as i32) < micro {
-            crate::ai::units_bind::ee_ai_units_set_micro_next(units, micro);
+            crate::ai::units_bind::set_micro_next(cp, micro);
             continue;
         }
         while micro <= time as i32 {
             micro += MICRO_MS;
         }
-        crate::ai::units_bind::ee_ai_units_set_micro_next(units, micro);
+        crate::ai::units_bind::set_micro_next(cp, micro);
         let arg = Value::Map(vec![(OwnedKey::Str(b"time".to_vec()), Value::Int(time as i64))]);
         let mut result = Value::Nil;
         let mut found = false;
-        if !lua_host::entry(
-            lua,
-            c"micro".as_ptr(),
-            true,
-            JobValueRef::rust(&arg),
-            MICRO_BUDGET,
-            &mut result,
-            &mut found,
-        ) {
-            let (st, e) = last_error(lua);
+        let Some(mut lua) = with_next_mut(cp, |s| s.lua.take()) else { continue };
+        let ok = lua.entry(c"micro", true, &arg, MICRO_BUDGET, &mut result, &mut found);
+        let err = if ok { None } else { Some(last_error(&lua)) };
+        with_next_mut(cp, |s| s.lua = Some(lua));
+        if let Some((st, e)) = err {
             let status = status_text(st);
             let msg =
                 String::from_utf8_lossy(&e[..e.iter().position(|&c| c == 0).unwrap_or(e.len())]).replace('\n', "|");
@@ -2548,12 +2473,13 @@ pub unsafe fn ee_ai_next_micro_tick(time: u32) {
             }
             if host(EE_AI_NEXT_HOST_SIM_MODE, cp, 0, 0, 0) != 0 {
                 let id = player_id(cp);
-                let line = format!("SIM next.error p{id} t={} in=micro status={status} msg={msg}\n", now());
-                let c = cstr(line.as_bytes());
-                host(EE_AI_NEXT_HOST_STDERR, cp, c.as_ptr() as i64, 0, 0);
+                next_host::stderr_write(&format!(
+                    "SIM next.error p{id} t={} in=micro status={status} msg={msg}\n",
+                    now()
+                ));
             }
         } else if !found {
-            crate::ai::units_bind::ee_ai_units_set_micro_next(units, MICRO_NONE);
+            crate::ai::units_bind::set_micro_next(cp, MICRO_NONE);
         }
     }
 }
@@ -2563,44 +2489,28 @@ pub unsafe fn ee_ai_next_micro_tick(time: u32) {
 
 /// `EECPNextSiteThreat`: the unit id of the threat at a tile (0: none) and its kind.
 pub fn next_site_threat(me: *mut c_void, x: i32, y: i32, now_only: bool) -> (i32, i32) {
-    // SAFETY: live computer player on simulation thread
-    let (s, t) = unsafe { (&*state_of(me), WorldRead::begin()) };
-    let Some(g) = G::new(&t, me) else { return (0, 0) };
-    site_threat(&g, s, x, y, now_only)
+    with_state_g(CpHandle::from_ptr(me), |g, s| site_threat(g, s, x, y, now_only)).unwrap_or((0, 0))
 }
 
 /// `EECPNextSiteBlocked`: why the gatherer finders pass a resource unit over.
 pub fn next_site_blocked(me: *mut c_void, unit: u64) -> (i32, i32) {
-    // SAFETY: live computer player and unit on simulation thread
-    let (s, t) = unsafe { (&*state_of(me), WorldRead::begin()) };
-    let Some(g) = G::new(&t, me) else { return (0, 0) };
-    let Some(u) = g.unit(unit) else { return (0, 0) };
-    site_blocked(&g, s, &u)
+    with_state_g(CpHandle::from_ptr(me), |g, s| g.unit(unit).map_or((0, 0), |u| site_blocked(g, s, &u)))
+        .unwrap_or((0, 0))
 }
 
 /// `EECPNextBuildUnsafe`.
 pub fn next_build_unsafe(me: *mut c_void, x: i32, y: i32) -> i32 {
-    // SAFETY: live computer player on simulation thread
-    let (s, t) = unsafe { (&*state_of(me), WorldRead::begin()) };
-    let Some(g) = G::new(&t, me) else { return 0 };
-    build_unsafe(&g, s, x, y)
+    with_state_g(CpHandle::from_ptr(me), |g, s| build_unsafe(g, s, x, y)).unwrap_or(0)
 }
 
 /// `EECPNextAssigned`.
 pub fn next_assigned(me: *mut c_void, unit: u64) -> i32 {
-    // SAFETY: live computer player on simulation thread
-    let t = unsafe { WorldRead::begin() };
-    let Some(g) = G::new(&t, me) else { return 0 };
-    assigned(&g, unit)
+    with_g(CpHandle::from_ptr(me), |g| assigned(g, unit)).unwrap_or(0)
 }
 
 /// `EECPNextHasRoom`.
 pub fn next_has_room(me: *mut c_void, unit: u64) -> bool {
-    // SAFETY: live computer player on simulation thread
-    let t = unsafe { WorldRead::begin() };
-    let Some(g) = G::new(&t, me) else { return false };
-    let Some(u) = g.unit(unit) else { return false };
-    has_room(&g, &u)
+    with_g(CpHandle::from_ptr(me), |g| g.unit(unit).is_some_and(|u| has_room(g, &u))).unwrap_or(false)
 }
 
 // the reflexes (EECPReflexes.cpp before)

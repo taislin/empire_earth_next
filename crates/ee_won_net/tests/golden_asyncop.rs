@@ -200,7 +200,7 @@ fn tracked(t: *const EeWonOpTracker) -> usize {
 
 // ---- the op table's hooks (the drivers' C++ virtuals and references)
 
-unsafe extern "C" fn run_hook(p: *mut c_void) {
+fn run_hook(p: *mut c_void) {
     let o = obj(p);
     match o.kind {
         Kind::Script => {
@@ -239,7 +239,7 @@ unsafe extern "C" fn run_hook(p: *mut c_void) {
         }
     }
 }
-unsafe extern "C" fn cleanup_hook(p: *mut c_void) {
+fn cleanup_hook(p: *mut c_void) {
     let o = obj(p);
     match o.kind {
         Kind::Script => {
@@ -256,7 +256,7 @@ unsafe extern "C" fn cleanup_hook(p: *mut c_void) {
         _ => log(format!("{} CleanupHook", o.name)),
     }
 }
-unsafe extern "C" fn callback_hook(p: *mut c_void, child: *mut c_void, param: i32) -> bool {
+fn callback_hook(p: *mut c_void, child: *mut c_void, param: i32) -> bool {
     let o = obj(p);
     if o.kind != Kind::Tracking {
         return false;
@@ -293,11 +293,23 @@ unsafe extern "C" fn completion_call(c: *mut c_void, p: *mut c_void) {
     // SAFETY: as above
     unsafe { release(p) };
 }
-unsafe extern "C" fn op_kill(p: *mut c_void) {
+fn op_add_hook(p: *mut c_void) {
+    // SAFETY: test stand-in
+    unsafe { add(p) }
+}
+fn op_release_hook(p: *mut c_void) {
+    // SAFETY: test stand-in
+    unsafe { release(p) }
+}
+fn op_completion_call(c: *mut c_void, p: *mut c_void) {
+    // SAFETY: test stand-in
+    unsafe { completion_call(c, p) }
+}
+fn op_kill(p: *mut c_void) {
     // SAFETY: a live op
     obj(p).op_ref().kill(true)
 }
-unsafe extern "C" fn timer_add(p: *mut c_void, _timeout: u32) {
+fn timer_add(p: *mut c_void, _timeout: u32) {
     // WONAPICore::AddTimerOp with no core: killed
     op_kill_no_core(p)
 }
@@ -310,7 +322,7 @@ unsafe extern "C" fn new_completion(body: *mut EeWonCompletion) -> *mut c_void {
     obj(p).body = body;
     p
 }
-unsafe extern "C" fn nothing(_p: *mut c_void) {}
+fn nothing(_p: *mut c_void) {}
 
 unsafe extern "C" fn object_of(p: *mut c_void, kind: EeWonCoreObject) -> *mut c_void {
     let o = obj(p);
@@ -355,14 +367,14 @@ fn tables() -> &'static Tables {
             core_queue: Some(nothing),
             timer_add: Some(timer_add),
             timer_remove: Some(nothing),
-            completion_add_ref: Some(add),
-            completion_release: Some(release),
-            completion_call: Some(completion_call),
-            op_add_ref: Some(add),
-            op_release: Some(release),
+            completion_add_ref: Some(op_add_hook),
+            completion_release: Some(op_release_hook),
+            completion_call: Some(op_completion_call),
+            op_add_ref: Some(op_add_hook),
+            op_release: Some(op_release_hook),
             op_kill: Some(op_kill),
-            ref_add: Some(add),
-            ref_release: Some(release),
+            ref_add: Some(op_add_hook),
+            ref_release: Some(op_release_hook),
             new_completion: Some(new_completion),
             callback_hook: Some(callback_hook),
         };
@@ -643,7 +655,7 @@ struct TestThread {
 }
 static DESTROYED: AtomicBool = AtomicBool::new(false);
 
-unsafe extern "C" fn thread_run(p: *mut c_void) {
+unsafe fn thread_run(p: *mut c_void) {
     // SAFETY: the TestThread the body was made with
     let t = unsafe { &*(p as *const TestThread) };
     let th = t.thread.as_deref().unwrap();
@@ -652,7 +664,7 @@ unsafe extern "C" fn thread_run(p: *mut c_void) {
         th.wait_signal(1000);
     }
 }
-unsafe extern "C" fn thread_delete(p: *mut c_void) {
+unsafe fn thread_delete(p: *mut c_void) {
     // SAFETY: the TestThread's `delete`: its destructor, then ThreadBase's
     let t = unsafe { Box::from_raw(p as *mut TestThread) };
     log(format!("{} thread destroyed", t.name));
@@ -941,7 +953,7 @@ struct Simple {
 // SAFETY: the Rust objects are shared with the thread as in the C++ class
 unsafe impl Send for Simple {}
 unsafe impl Sync for Simple {}
-unsafe extern "C" fn simple_run(p: *mut c_void) {
+unsafe fn simple_run(p: *mut c_void) {
     // SAFETY: the Simple the body was made with
     let s = unsafe { &*(p as *const Simple) };
     let th = s.thread.as_deref().unwrap();
@@ -949,7 +961,7 @@ unsafe extern "C" fn simple_run(p: *mut c_void) {
         ee_won_socket_thread_pump_wait(s.ops(), th, 20);
     }
 }
-unsafe extern "C" fn simple_delete(_p: *mut c_void) {}
+fn simple_delete(_p: *mut c_void) {}
 impl Simple {
     fn new() -> Box<Simple> {
         let mut s = Box::new(Simple { ops: Some(ee_won_socket_thread_new(core())), thread: None });
@@ -998,45 +1010,42 @@ impl SocketThread for Simple {
 
 struct Game {
     hooks: &'static ee_won_net::apicore::EeWonApiHooks,
-    thread: *mut c_void,
+    thread: usize,
 }
 impl Game {
     fn new() -> Box<Game> {
         // SAFETY: the library's static table
         let hooks = unsafe { &*ee_won_api_socket_hooks() };
-        // SAFETY: the table's maker
-        let thread = unsafe { (hooks.socket_new.unwrap())() };
+        let thread = hooks.host.new_socket();
         Box::new(Game { hooks, thread })
     }
 }
 impl Drop for Game {
     fn drop(&mut self) {
-        // SAFETY: the table's delete of its own thread
-        unsafe { (self.hooks.socket_delete.unwrap())(self.thread) }
+        self.hooks.host.delete(self.thread)
     }
 }
 impl SocketThread for Game {
     fn need_thread(&self) -> bool {
-        // SAFETY: the table's calls on its own thread (here and below)
-        unsafe { (self.hooks.socket_need_thread.unwrap())(self.thread) }
+        self.hooks.host.need_thread(self.thread)
     }
     fn add(&self, p: &P) {
-        unsafe { (self.hooks.socket_add.unwrap())(self.thread, p.0) }
+        self.hooks.host.add(self.thread, p.0 as usize)
     }
     fn remove(&self, p: &P) {
-        unsafe { (self.hooks.socket_remove.unwrap())(self.thread, p.0) }
+        self.hooks.host.remove(self.thread, p.0 as usize)
     }
     fn pump(&self, wait: u32) {
-        unsafe { (self.hooks.socket_pump.unwrap())(self.thread, wait) }
+        self.hooks.host.pump(self.thread, wait)
     }
     fn purge(&self) {
-        unsafe { (self.hooks.socket_purge.unwrap())(self.thread) }
+        self.hooks.host.purge(self.thread)
     }
     fn start(&self) {
-        unsafe { (self.hooks.socket_start.unwrap())(self.thread) }
+        self.hooks.host.start(self.thread)
     }
     fn stop(&self, wait: bool) {
-        unsafe { (self.hooks.socket_stop.unwrap())(self.thread, wait) }
+        self.hooks.host.stop(self.thread, wait)
     }
 }
 

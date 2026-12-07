@@ -417,58 +417,29 @@ pub fn render_scene<R: Raster>(x: &mut R, s: &EeGfxTerrainScene) {
 }
 
 /// `EEROTerrain::CreateSkyModel`.
-///
-/// # Safety
-/// `raster` and `media` are readable and the raster's functions valid.
-pub unsafe fn ee_gfx_ro_terrain_create(
-    raster: *const crate::gfx::raster::EeGfxRaster,
-    media: *const EeGfxTerrainMedia,
+pub fn ee_gfx_ro_terrain_create(
+    mut raster: &crate::gfx::raster::EeGfxRaster,
+    media: &EeGfxTerrainMedia,
 ) -> EeGfxTerrainTextures {
-    // SAFETY: the function's contract
-    unsafe {
-        let mut x = &*raster;
-        create_sky_model(&mut x, &*media)
-    }
+    create_sky_model(&mut raster, media)
 }
 
 /// `EEROTerrain::ReleaseSkyModels`.
-///
-/// # Safety
-/// `raster` is readable and its functions valid.
-pub unsafe fn ee_gfx_ro_terrain_release(raster: *const crate::gfx::raster::EeGfxRaster) {
-    // SAFETY: the function's contract
-    let mut x = unsafe { &*raster };
-    release_sky_models(&mut x);
+pub fn ee_gfx_ro_terrain_release(mut raster: &crate::gfx::raster::EeGfxRaster) {
+    release_sky_models(&mut raster);
 }
 
 /// `EEROTerrain::FrameStarting`'s sky and clouds.
-///
-/// # Safety
-/// `raster` and `frame` are readable and the raster's functions valid; the sky model was made.
-pub unsafe fn ee_gfx_ro_terrain_frame(
-    raster: *const crate::gfx::raster::EeGfxRaster,
-    frame_facts: *const EeGfxTerrainFrame,
+pub fn ee_gfx_ro_terrain_frame(
+    mut raster: &crate::gfx::raster::EeGfxRaster,
+    frame_facts: &EeGfxTerrainFrame,
 ) -> EeGfxTerrainFrameOut {
-    // SAFETY: the function's contract
-    unsafe {
-        let mut x = &*raster;
-        frame(&mut x, &*frame_facts)
-    }
+    frame(&mut raster, frame_facts)
 }
 
 /// `EEROTerrain::RenderScene`.
-///
-/// # Safety
-/// `raster` and `scene` are readable and their functions valid.
-pub unsafe fn ee_gfx_ro_terrain_render(
-    raster: *const crate::gfx::raster::EeGfxRaster,
-    scene: *const EeGfxTerrainScene,
-) {
-    // SAFETY: the function's contract
-    unsafe {
-        let mut x = &*raster;
-        render_scene(&mut x, &*scene);
-    }
+pub fn ee_gfx_ro_terrain_render(mut raster: &crate::gfx::raster::EeGfxRaster, scene: &EeGfxTerrainScene) {
+    render_scene(&mut raster, scene);
 }
 
 #[cfg(test)]

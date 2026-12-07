@@ -38,12 +38,6 @@ pub struct EeUnitStatsRecord {
     pub can_fire_over_walls: u8,
 }
 
-/// The record of a stats object (a `UnitClassUpgrade` address).
-pub fn fields_of(object: u64) -> *const EeUnitsUnitClassUpgradeFields {
-    (object as usize + std::mem::offset_of!(crate::world::UnitClassUpgrade, fields))
-        as *const EeUnitsUnitClassUpgradeFields
-}
-
 /// Reads the compact [`EeUnitStatsRecord`] from a live stats record.
 pub fn stats_from_fields(f: &EeUnitsUnitClassUpgradeFields) -> EeUnitStatsRecord {
     EeUnitStatsRecord {
@@ -67,12 +61,7 @@ pub fn stats_from_fields(f: &EeUnitsUnitClassUpgradeFields) -> EeUnitStatsRecord
 ///
 /// The object is live while a live unit points to it (its player's upgrades outlive the player's units).
 pub fn stats_of(object: u64) -> Option<EeUnitStatsRecord> {
-    if object == 0 {
-        return None;
-    }
-    let p = fields_of(object);
-    // SAFETY: `object` is a live `UnitClassUpgrade` (or test stats record) while the unit holds it.
-    Some(stats_from_fields(unsafe { &*p }))
+    crate::units::rec::with_stats(object, |s| stats_from_fields(&s.upgrade().fields))
 }
 
 /// `EEUnitClassUpgrade::Init`'s copies from the class before `Reapply` (the original's statements in order; the
@@ -160,16 +149,12 @@ pub fn set_max_velocity(u: &mut EeUnitsUnitClassUpgradeFields, c: &EeUnitsUnitCl
 }
 
 /// `SetMaxVelocity` ([`set_max_velocity`]).
-///
-/// # Safety
-/// `upgrade` and `class` point to live records; no other reference to them is held during the call.
-pub unsafe fn ee_units_upgrade_set_max_velocity(
-    upgrade: *mut EeUnitsUnitClassUpgradeFields,
-    class: *const EeUnitsUnitClassFields,
+pub fn ee_units_upgrade_set_max_velocity(
+    upgrade: &mut EeUnitsUnitClassUpgradeFields,
+    class: &EeUnitsUnitClassFields,
     value: f32,
 ) {
-    // SAFETY: the caller's contract
-    unsafe { set_max_velocity(&mut *upgrade, &*class, value) }
+    set_max_velocity(upgrade, class, value);
 }
 
 #[cfg(test)]
@@ -259,7 +244,7 @@ mod tests {
     #[test]
     fn stats_are_read_in_place() {
         let c = class();
-        let mut u = crate::world::UnitClassUpgrade::new(std::ptr::null_mut());
+        let mut u = crate::world::UnitClassUpgrade::new(None);
         init(&mut u.fields, &c);
         u.fields.mRange = 4.5;
         let object = &*u as *const crate::world::UnitClassUpgrade as u64;

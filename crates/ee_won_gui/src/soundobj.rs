@@ -165,7 +165,8 @@ pub unsafe fn ee_won_sound_call(s: *const EeWonSound, call: EeWonSoundCall, a: i
 ///
 /// # Safety
 /// `p` is a live RefCount object.
-pub unsafe fn is_sound(p: *const c_void) -> bool {
+#[cfg(test)]
+pub(crate) unsafe fn is_sound(p: *const c_void) -> bool {
     // SAFETY: the contract: its vtable slot, then (for one without a vtable) its kind
     !p.is_null() && unsafe { *(p as *const usize) == 0 && (*(p as *const EeWonSound)).kind == EE_WON_RC_SOUND }
 }

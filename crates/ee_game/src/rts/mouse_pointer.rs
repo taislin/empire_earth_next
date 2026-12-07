@@ -332,16 +332,7 @@ mod ffi {
         }
         fn verify(&mut self, ok: bool, line: u32, expression: &'static [u8]) {
             if !ok {
-                let mut e = expression.to_vec();
-                e.push(0);
-                // SAFETY: C strings
-                unsafe {
-                    ee_base::error::ee_error_verify(
-                        c"C:\\EEX\\RTS Engine\\Graphics\\RTSMousePointer.cpp".as_ptr(),
-                        line,
-                        e.as_ptr().cast(),
-                    )
-                };
+                ee_base::error::verify_bytes(b"C:\\EEX\\RTS Engine\\Graphics\\RTSMousePointer.cpp", line, expression);
             }
         }
     }

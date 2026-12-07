@@ -17,9 +17,9 @@ const NAMES: [&[u8]; 4] = [b"data\\back.png\0", b"map\0", b"a.b\\cell\0", b"\0"]
 
 const fn desc(v: [u32; 4], f: [bool; 5]) -> EeUiTextureDescription {
     EeUiTextureDescription {
-        mSurfaceVolatility: v[0] as u32,
-        mFrameFormat: v[1] as u32,
-        mPixelDepth: v[2] as u32,
+        mSurfaceVolatility: v[0],
+        mFrameFormat: v[1],
+        mPixelDepth: v[2],
         mNumMipLevelsToDrop: v[3] as i32,
         mIs3DRenderable: f[0],
         mIsTransparencyEnabled: f[1],

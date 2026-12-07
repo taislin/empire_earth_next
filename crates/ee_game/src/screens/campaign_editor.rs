@@ -363,7 +363,7 @@ fn unsaved<H: CampaignEditorHost + ?Sized>(h: &mut H) -> bool {
 
 /// `NewCampaign`: the model reset to a new campaign, the file selection cleared and the form refreshed.
 fn new_campaign<H: CampaignEditorHost + ?Sized>(h: &mut H) -> i32 {
-    let mut r = h.call(EE_SCREENS_GAME_CE_NEW, 0, 0, 0) as i32 as i32;
+    let mut r = h.call(EE_SCREENS_GAME_CE_NEW, 0, 0, 0) as i32;
     if r == 0 {
         if is(h, FILE_LIST, EE_SCREENS_CE_IS_LIST) {
             h.call(EE_SCREENS_OP_CE_CLEAR_SELECTION, FILE_LIST, 0, 0);

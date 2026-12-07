@@ -62,7 +62,7 @@ pub(crate) fn text<C: Cpp + ?Sized>(c: &mut C, form: usize, which: u32, arg: u32
             if c.pdcs_selection(OutUL::of(&mut selection)) != 0 {
                 return Some(None);
             }
-            Some(out_text(|o| c.pdcs_line(selection as u32, o)))
+            Some(out_text(|o| c.pdcs_line(selection, o)))
         }
         // the settings' (settings_form.rs): the display devices' and the rasterizers' names ("" past the lists)
         EE_SCREENS_TEXT_DISPLAY_RASTERIZER => Some(if arg < c.display_rasterizer_count() {
@@ -219,8 +219,8 @@ pub(crate) fn put<C: Cpp + ?Sized>(c: &mut C, form: usize, which: u32, arg: u32,
             c.file_list_create(list);
             let mut index: u32 = 0;
             if c.file_list_find(list, Text::of(p[2]), OutUL::of(&mut index)) {
-                c.list_select(list, index as u32);
-                c.list_scroll_to(list, index as u32);
+                c.list_select(list, index);
+                c.list_scroll_to(list, index);
             }
             c.path_dereference(path);
             c.spec_delete(directory);

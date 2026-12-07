@@ -115,7 +115,7 @@ pub trait CivBuilderHost {
 }
 
 fn result(value: u32) -> i32 {
-    value as i32 as i32
+    value as i32
 }
 fn op<H: CivBuilderHost + ?Sized>(h: &mut H, op: u32) -> i32 {
     result(h.call(op, 0))

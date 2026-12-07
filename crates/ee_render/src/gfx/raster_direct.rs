@@ -38,7 +38,7 @@ use crate::ge::vertarr::{ee_ge_va_get, ee_ge_va_set, ee_ge_va_size, EeGeVaField,
 use crate::gfx::beam::{self, EeGfxBeamVertex};
 use crate::gfx::effects::{EeGfxColor, EeGfxTexCoord};
 use crate::gfx::raster::{EeGfxFogAttributes, EeGfxModel};
-use crate::gfx::tags::{ee_gfx_tags_set_color, EeGfxGraphicTags};
+use crate::gfx::tags::{CppModels, EeGfxGraphicTags};
 
 fn model(m: EeGfxModel) -> *mut EeGeModel {
     // SAFETY: a live GEModel (the drawers')
@@ -58,19 +58,19 @@ fn val(m: EeGfxModel, field: EeGeModVal) -> usize {
 /// `GetMaterial(i)`'s Rust object.
 fn material(m: EeGfxModel, i: usize) -> *mut EeGeMat {
     // SAFETY: the model's materials (the C++ indexed them alike)
-    unsafe { cppobj::counted::<EeGeMat>(*(ptr(m, EeGeModPtr::Materials) as *const usize).add(i)) }
+    unsafe { cppobj::counted::<EeGeMat>(*ptr(m, EeGeModPtr::Materials).cast::<usize>().add(i)) }
 }
 
 /// `GetSubModel(i)`.
 pub(crate) fn sub_model(m: EeGfxModel, i: u32) -> EeGfxModel {
     // SAFETY: the model's sub-models
-    unsafe { *(ptr(m, EeGeModPtr::SubModels) as *const EeGfxModel).add(i as usize) }
+    unsafe { *ptr(m, EeGeModPtr::SubModels).cast::<EeGfxModel>().add(i as usize) }
 }
 
 /// `GetVertexArray(0)`'s Rust object (the game's arrays are the base class: cppobj.rs `CppArray`).
 fn vertices(m: EeGfxModel) -> *mut EeGeVertexArray {
     // SAFETY: the model's vertex arrays; a live array
-    unsafe { (*(*(ptr(m, EeGeModPtr::VertexArrays) as *const *const cppobj::CppArray))).rust as *mut EeGeVertexArray }
+    unsafe { (*(*ptr(m, EeGeModPtr::VertexArrays).cast::<*const cppobj::CppArray>())).rust.cast::<EeGeVertexArray>() }
 }
 
 fn texture(t: EeGfxModel) -> *mut EeGeTexture {
@@ -80,7 +80,7 @@ fn texture(t: EeGfxModel) -> *mut EeGeTexture {
 
 fn internal0(m: EeGfxModel) -> GeTransformation {
     // SAFETY: the model's per-frame transformations
-    unsafe { *(ptr(m, EeGeModPtr::InternalTransforms) as *const GeTransformation) }
+    unsafe { *ptr(m, EeGeModPtr::InternalTransforms).cast::<GeTransformation>() }
 }
 
 fn set_transform(m: EeGfxModel, which: EeGeModXf, frame: u32, t: &GeTransformation) {
@@ -91,19 +91,19 @@ fn set_transform(m: EeGfxModel, which: EeGeModXf, frame: u32, t: &GeTransformati
 /// The vertex array's size (`GetSize()`).
 pub(crate) fn vertex_count(m: EeGfxModel) -> u32 {
     // SAFETY: a live array
-    unsafe { ee_ge_va_size(vertices(m), false) as u32 }
+    ee_ge_va_size(unsafe { &*vertices(m) }, false)
 }
 
 fn get<const N: usize>(a: *mut EeGeVertexArray, field: EeGeVaField, i: u32) -> [f32; N] {
     let mut out = [0.0; N];
     // SAFETY: a live array; room for the field's floats
-    unsafe { ee_ge_va_get(a, field, i, out.as_mut_ptr()) };
+    ee_ge_va_get(unsafe { &*a }, field, i, &mut out);
     out
 }
 
 fn set<const N: usize>(a: *mut EeGeVertexArray, field: EeGeVaField, i: u32, value: [f32; N]) {
     // SAFETY: a live array
-    unsafe { ee_ge_va_set(a, field, i, value.as_ptr()) }
+    ee_ge_va_set(unsafe { &mut *a }, field, i, &value)
 }
 
 /// `GetVertexArray(0)->GetPoint(point, index)`.
@@ -119,7 +119,7 @@ pub(crate) fn set_vertex_point(m: EeGfxModel, index: u32, p: &Ge3DPoint) {
 
 pub(crate) fn opacity(m: EeGfxModel, opacity: f32) {
     // SAFETY: a live model
-    unsafe { crate::ge::modobj::EeGeModel::set_opacity(model(m), opacity) }
+    unsafe { (*model(m)).set_opacity(opacity) }
 }
 
 pub(crate) fn transform(m: EeGfxModel, t: &GeTransformation) {
@@ -156,8 +156,9 @@ pub(crate) fn frame(m: EeGfxModel, frame: u32) {
 pub(crate) fn tween(m: EeGfxModel, next: u32, fraction: f32) {
     // SAFETY: a live model
     unsafe {
-        crate::ge::modobj::EeGeModel::set_next_frame(model(m), next as u32);
-        crate::ge::modobj::EeGeModel::set_fractional(model(m), fraction);
+        let model = &mut *model(m);
+        model.set_next_frame(next);
+        model.set_fractional(fraction);
     }
 }
 
@@ -184,7 +185,7 @@ pub(crate) fn dereference(m: EeGfxModel) {
 /// `GetBoundingRadius(0)`.
 pub(crate) fn bounding_radius(m: EeGfxModel) -> f32 {
     // SAFETY: the model's per-frame radii
-    unsafe { *(ptr(m, EeGeModPtr::BoundingRadii) as *const f32) }
+    unsafe { *ptr(m, EeGeModPtr::BoundingRadii).cast::<f32>() }
 }
 
 /// `GetMaterial(0)->SetTexture(texture, screen)`.
@@ -202,7 +203,7 @@ pub(crate) fn own_texture(m: EeGfxModel, t: EeGfxModel, screen: u32) {
 /// `GetMaterial(0)->SetColor(color)`.
 pub(crate) fn color(m: EeGfxModel, c: EeGfxColor) {
     // SAFETY: the material's colour (three floats)
-    unsafe { *(ee_ge_mat_color(material(m, 0)) as *mut [f32; 3]) = [c.red, c.green, c.blue] }
+    unsafe { *ee_ge_mat_color(material(m, 0)).cast::<[f32; 3]>() = [c.red, c.green, c.blue] }
 }
 
 /// `GetMaterial(0)->SetOpacity(opacity)`.
@@ -227,7 +228,7 @@ pub(crate) fn material_ranges(m: EeGfxModel, polygons: u32, vertices: u32) {
 pub(crate) fn copy_vertices(from: EeGfxModel, to: EeGfxModel, with_normals: bool) {
     let (a, b) = (vertices(from), vertices(to));
     // SAFETY: a live array
-    let n = unsafe { ee_ge_va_size(a, false) } as u32;
+    let n = ee_ge_va_size(unsafe { &*a }, false);
     for i in 0..n {
         set::<3>(b, EeGeVaField::Point, i, get(a, EeGeVaField::Point, i));
         if with_normals {
@@ -252,7 +253,7 @@ fn scroll_array(a: *mut EeGeVertexArray, which: usize, delta: f32, kept: Option<
         k.clear();
     }
     // SAFETY: a live array
-    let n = unsafe { ee_ge_va_size(a, false) } as u32;
+    let n = ee_ge_va_size(unsafe { &*a }, false);
     for i in 0..n {
         let mut uv: [f32; 2] = get(a, EeGeVaField::Uv, i);
         if let Some(k) = kept.as_mut() {
@@ -270,7 +271,7 @@ fn restore(m: EeGfxModel, which: usize, kept: &Mutex<Vec<f32>>) {
 fn restore_array(a: *mut EeGeVertexArray, which: usize, kept: &Mutex<Vec<f32>>) {
     let kept = kept.lock().unwrap();
     // SAFETY: a live array
-    let n = unsafe { ee_ge_va_size(a, false) } as u32;
+    let n = ee_ge_va_size(unsafe { &*a }, false);
     for i in 0..n {
         let mut uv: [f32; 2] = get(a, EeGeVaField::Uv, i);
         uv[which] = kept[i as usize];
@@ -315,7 +316,7 @@ pub(crate) fn stretch(m: EeGfxModel, length: f32, width: f32, scroll: f32) {
     let a = vertices(m);
     let mut kept = KEPT_BEAM.lock().unwrap();
     // SAFETY: a live array
-    let n = unsafe { ee_ge_va_size(a, false) } as u32;
+    let n = ee_ge_va_size(unsafe { &*a }, false);
     kept.0 = (0..n)
         .map(|i| {
             let [x, y, z] = get(a, EeGeVaField::Point, i);
@@ -355,7 +356,7 @@ pub(crate) fn unstretch(m: EeGfxModel) {
 pub(crate) fn sub_model_offset(m: EeGfxModel, scale: f32) -> GeTransformation {
     let sub = sub_model(m, 0);
     // SAFETY: the sub-model's post transformation
-    let mut t = unsafe { *(ptr(sub, EeGeModPtr::PostTransform) as *const GeTransformation) };
+    let mut t = unsafe { *ptr(sub, EeGeModPtr::PostTransform).cast::<GeTransformation>() };
     let i = internal0(sub);
     // (the C++'s `* -1.0f`: a negation, bit for bit)
     t.m[0][3] = -(i.x() * scale);
@@ -428,10 +429,12 @@ pub(crate) fn group_color(object: EeGfxModel, c: EeGfxColor, part: u32) {
     }
     // SAFETY: a live graphic object's `mTags` (the registered layout's)
     unsafe {
-        let tags = std::ptr::read_unaligned(
-            (object as usize + crate::gfx::effect_reads::layout().gobj_tags as usize) as *const *const EeGfxGraphicTags,
-        );
-        ee_gfx_tags_set_color(tags, part as u32, [c.red, c.green, c.blue].as_ptr());
+        let tags = std::ptr::read_unaligned(std::ptr::with_exposed_provenance::<*const EeGfxGraphicTags>(
+            object as usize + crate::gfx::effect_reads::layout().gobj_tags as usize,
+        ));
+        if let Some(tags) = tags.as_ref() {
+            tags.set_color(&CppModels, part as usize, [c.red, c.green, c.blue]);
+        }
     }
 }
 

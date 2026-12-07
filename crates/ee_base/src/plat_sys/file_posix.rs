@@ -11,7 +11,9 @@ use crate::plat_sys::last_error::{self, fail, fail_errno, set as set_last_error,
 use crate::plat_sys::native_path::{to_game_form, to_native};
 use crate::plat_sys::text_mode::{translate_mode, CrLfFilter};
 use crate::plat_sys::wildcard::{compare_no_case, wildcard_match};
-use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::ffi::{c_char, c_int, c_void, CStr, CString, OsStr};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 use std::ptr::null_mut;
 
 pub struct PlatFile {
@@ -51,9 +53,7 @@ fn base_name(path: &[u8]) -> &[u8] {
 }
 
 fn exists_as_dir(native: &[u8]) -> bool {
-    let Ok(path) = CString::new(native) else { return false };
-    let mut stat = unsafe { std::mem::zeroed::<libc::stat>() };
-    unsafe { libc::stat(path.as_ptr(), &mut stat) == 0 && is_directory(&stat) }
+    Path::new(OsStr::from_bytes(native)).is_dir()
 }
 
 fn parent_exists(native: &[u8]) -> bool {
@@ -231,23 +231,28 @@ pub unsafe fn PlatRemoveDirectory(path: *const c_char) -> i32 {
 
 /// Copies `text` and its terminator to `out` when it fits (GetCurrentDirectory's rule): -> the length without the
 /// terminator; when the buffer is too small, the size it needs.
-unsafe fn copy_or_needed(text: &[u8], out: *mut c_char, size: u32) -> u32 {
-    if text.len() + 1 > size as usize {
+fn copy_or_needed(text: &[u8], out: &mut [u8]) -> u32 {
+    if text.len() + 1 > out.len() {
         return text.len() as u32 + 1;
     }
-    std::ptr::copy_nonoverlapping(text.as_ptr().cast(), out, text.len());
-    *out.add(text.len()) = 0;
+    out[..text.len()].copy_from_slice(text);
+    out[text.len()] = 0;
     text.len() as u32
 }
 
 pub unsafe fn PlatGetCurrentDirectory(path: *mut c_char, size: u32) -> u32 {
-    let mut buffer = vec![0 as c_char; 4096];
-    if libc::getcwd(buffer.as_mut_ptr(), buffer.len()).is_null() {
+    let Ok(dir) = std::env::current_dir() else {
         fail_errno();
         return 0;
-    }
-    let Some(game) = to_game_form(CStr::from_ptr(buffer.as_ptr())) else { return 0 };
-    copy_or_needed(&game, path, size)
+    };
+    let Ok(native) = CString::new(dir.as_os_str().as_bytes()) else { return 0 };
+    let Some(game) = to_game_form(&native) else { return 0 };
+    let out = if size == 0 || path.is_null() {
+        &mut []
+    } else {
+        std::slice::from_raw_parts_mut(path.cast::<u8>(), size as usize)
+    };
+    copy_or_needed(&game, out)
 }
 
 pub unsafe fn PlatGetTempDirectory(path: *mut c_char, size: u32) -> u32 {
@@ -258,18 +263,20 @@ pub unsafe fn PlatGetTempDirectory(path: *mut c_char, size: u32) -> u32 {
     while native.len() > 1 && native.last() == Some(&b'/') {
         native.pop();
     }
-    let Ok(wanted) = CString::new(native) else { return 0 };
-    let mut real = vec![0 as c_char; 4096];
-    let canonical: CString = if libc::realpath(wanted.as_ptr(), real.as_mut_ptr()).is_null() {
-        wanted
-    } else {
-        CStr::from_ptr(real.as_ptr()).to_owned()
-    };
+    let canonical_bytes = std::fs::canonicalize(Path::new(OsStr::from_bytes(&native)))
+        .map(|p| p.into_os_string().into_encoded_bytes())
+        .unwrap_or(native);
+    let Ok(canonical) = CString::new(canonical_bytes) else { return 0 };
     let Some(mut game) = to_game_form(&canonical) else { return 0 };
     if game.last() != Some(&b'\\') {
         game.push(b'\\');
     }
-    copy_or_needed(&game, path, size)
+    let out = if size == 0 || path.is_null() {
+        &mut []
+    } else {
+        std::slice::from_raw_parts_mut(path.cast::<u8>(), size as usize)
+    };
+    copy_or_needed(&game, out)
 }
 
 pub unsafe fn PlatCreateTempFile(directory: *const c_char, prefix: *const c_char, path: *mut c_char) -> i32 {
@@ -346,29 +353,19 @@ pub unsafe fn PlatFileOpen(path: *const c_char, access: u32) -> *mut PlatFile {
     handle
 }
 
-// ---- PlatFOpen's text mode: CR LF -> LF through a FILE* wrapper (see text_mode.rs). Writing is unchanged (LF lines,
-// which the game reads back alike).
+// ---- PlatFOpen's text mode: CR LF -> LF through an anonymous tmpfile FILE* (see text_mode.rs). Writing is unchanged
+// (LF lines, which the game reads back alike).
 //
-// The whole file is filtered once. stdio then seeks this buffer the way the Windows CRT seeks a text file:
-// rewind, ftell, SEEK_END for the length, and the relative backup macOS uses to drop its readahead. A streaming
-// filter cannot answer those, and the lobby's config reader aborts when the backup fails.
+// The whole file is filtered once into an unlinked tmpfile so stdio seeks it natively (rewind, ftell, SEEK_END,
+// relative readahead backup) with zero custom cookie callbacks.
 
-struct TextReader {
-    base: *mut libc::FILE,
-    data: Vec<u8>,
-    position: i64, // next filtered byte to hand to stdio
-}
-
-/// Reads `base` to EOF and collapses CR LF to LF. `base` stays open for `close_text`.
-unsafe fn load_text(base: *mut libc::FILE) -> Vec<u8> {
+fn filter_crlf(raw: &[u8]) -> Vec<u8> {
+    let mut iter = raw.iter().copied();
     let mut filter = CrLfFilter::default();
-    let mut data = Vec::new();
+    let mut data = Vec::with_capacity(raw.len());
     let mut buf = [0u8; 4096];
     loop {
-        let n = filter.read(&mut buf, || {
-            let c = libc::fgetc(base);
-            (c != libc::EOF).then_some(c as u8)
-        });
+        let n = filter.read(&mut buf, || iter.next());
         if n == 0 {
             break;
         }
@@ -377,130 +374,45 @@ unsafe fn load_text(base: *mut libc::FILE) -> Vec<u8> {
     data
 }
 
-unsafe fn read_text(reader: *mut TextReader, data: *mut c_char, size: usize) -> isize {
-    let start = (*reader).position.max(0) as usize;
-    let available = (*reader).data.len().saturating_sub(start);
-    let n = available.min(size);
-    if n > 0 {
-        std::ptr::copy_nonoverlapping((*reader).data.as_ptr().add(start), data.cast(), n);
-        (*reader).position += n as i64;
-    }
-    n as isize
-}
-
-/// A position in the filtered bytes, or -1. `SEEK_CUR` includes the negative backup stdio uses to discard
-/// readahead; the new position is what `fseek` and `ftell` treat as the cookie's offset.
-unsafe fn seek_text(reader: *mut TextReader, offset: i64, whence: c_int) -> i64 {
-    let len = (*reader).data.len() as i64;
-    let next = match whence {
-        libc::SEEK_SET => offset,
-        libc::SEEK_CUR => (*reader).position.saturating_add(offset),
-        libc::SEEK_END => len.saturating_add(offset),
-        _ => return -1,
-    };
-    if next < 0 || next > len {
-        return -1;
-    }
-    (*reader).position = next;
-    next
-}
-
-unsafe fn close_text(reader: *mut TextReader) -> c_int {
-    let result = libc::fclose((*reader).base);
-    drop(Box::from_raw(reader));
-    result
-}
-
-#[cfg(target_vendor = "apple")]
-mod text_stream {
-    use super::*;
-
-    extern "C" {
-        fn funopen(
-            cookie: *const c_void,
-            read: Option<unsafe extern "C" fn(*mut c_void, *mut c_char, c_int) -> c_int>,
-            write: Option<unsafe extern "C" fn(*mut c_void, *const c_char, c_int) -> c_int>,
-            seek: Option<unsafe extern "C" fn(*mut c_void, i64, c_int) -> i64>,
-            close: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
-        ) -> *mut libc::FILE;
-    }
-
-    unsafe extern "C" fn read_fn(cookie: *mut c_void, data: *mut c_char, size: c_int) -> c_int {
-        read_text(cookie.cast(), data, size as usize) as c_int
-    }
-    unsafe extern "C" fn seek_fn(cookie: *mut c_void, offset: i64, whence: c_int) -> i64 {
-        seek_text(cookie.cast(), offset, whence)
-    }
-    unsafe extern "C" fn close_fn(cookie: *mut c_void) -> c_int {
-        close_text(cookie.cast())
-    }
-
-    pub unsafe fn wrap(reader: *mut TextReader) -> *mut libc::FILE {
-        funopen(reader.cast(), Some(read_fn), None, Some(seek_fn), Some(close_fn))
-    }
-}
-
-#[cfg(not(target_vendor = "apple"))]
-mod text_stream {
-    use super::*;
-
-    #[repr(C)]
-    struct CookieFunctions {
-        read: Option<unsafe extern "C" fn(*mut c_void, *mut c_char, usize) -> isize>,
-        write: Option<unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> isize>,
-        seek: Option<unsafe extern "C" fn(*mut c_void, *mut i64, c_int) -> c_int>,
-        close: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
-    }
-
-    extern "C" {
-        fn fopencookie(cookie: *mut c_void, mode: *const c_char, functions: CookieFunctions) -> *mut libc::FILE;
-    }
-
-    unsafe extern "C" fn read_fn(cookie: *mut c_void, data: *mut c_char, size: usize) -> isize {
-        read_text(cookie.cast(), data, size)
-    }
-    unsafe extern "C" fn seek_fn(cookie: *mut c_void, offset: *mut i64, whence: c_int) -> c_int {
-        let result = seek_text(cookie.cast(), *offset, whence);
-        if result < 0 {
-            return -1;
-        }
-        *offset = result;
-        0
-    }
-    unsafe extern "C" fn close_fn(cookie: *mut c_void) -> c_int {
-        close_text(cookie.cast())
-    }
-
-    pub unsafe fn wrap(reader: *mut TextReader) -> *mut libc::FILE {
-        let functions =
-            CookieFunctions { read: Some(read_fn), write: None, seek: Some(seek_fn), close: Some(close_fn) };
-        fopencookie(reader.cast(), c"r".as_ptr(), functions)
-    }
-}
-
 pub unsafe fn PlatFOpen(path: *const c_char, mode: *const c_char) -> *mut libc::c_void {
     if mode.is_null() {
         return null_mut();
     }
     let Some(native) = to_native(path) else { return null_mut() };
     let (translated, text_read) = translate_mode(CStr::from_ptr(mode).to_bytes());
-    let Ok(translated) = CString::new(translated) else { return null_mut() };
-    let stream = libc::fopen(native.as_ptr(), translated.as_ptr());
-    if stream.is_null() {
+    if !text_read {
+        let Ok(translated) = CString::new(translated) else { return null_mut() };
+        let stream = libc::fopen(native.as_ptr(), translated.as_ptr());
+        if stream.is_null() {
+            fail_errno();
+            return null_mut();
+        }
+        return stream.cast();
+    }
+    let raw = match std::fs::read(Path::new(OsStr::from_bytes(native.as_bytes()))) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            if let Some(code) = error.raw_os_error() {
+                set_last_error(last_error::from_errno(code));
+            } else {
+                set_last_error(ERROR_FILE_NOT_FOUND);
+            }
+            return null_mut();
+        }
+    };
+    let data = filter_crlf(&raw);
+    let tmp = libc::tmpfile();
+    if tmp.is_null() {
         fail_errno();
         return null_mut();
     }
-    if !text_read {
-        return stream.cast();
+    if !data.is_empty() && libc::fwrite(data.as_ptr().cast(), 1, data.len(), tmp) != data.len() {
+        fail_errno();
+        libc::fclose(tmp);
+        return null_mut();
     }
-    let data = load_text(stream);
-    let reader = Box::into_raw(Box::new(TextReader { base: stream, data, position: 0 }));
-    let wrapped = text_stream::wrap(reader);
-    if wrapped.is_null() {
-        libc::fclose(stream);
-        drop(Box::from_raw(reader));
-    }
-    wrapped.cast()
+    libc::rewind(tmp);
+    tmp.cast()
 }
 
 pub unsafe fn PlatFileCreateNew(path: *const c_char) -> PlatFileResult {

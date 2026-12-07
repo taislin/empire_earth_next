@@ -83,7 +83,10 @@ fn hides_units(category: u32, unit_type: u32, resource: i32) -> bool {
 /// the units' dots after it (a wall's facing for its next three segments).
 fn building_item(d: P, wall: bool) -> EeAppMiniMapItem {
     let unit = crate::gamecpp::records::dop::unit(d);
-    let (class, cx) = crate::gamecpp::records::with_unit(unit, |u| (u.unit.mUnitClass as P, u.unit.mComplexUnit as P));
+    let (class, cx) = crate::gamecpp::records::with_units(|units| {
+        let u = units.get_by_handle(unit as u64).expect("live unit");
+        (crate::gamecpp::records::class_handle(u.unit.mUnitClass), units.handle_of_opt(u.unit.mComplexUnit) as P)
+    });
     let c = *class_fields(class);
     let mut item = EeAppMiniMapItem { shown: c.mMiniMapColor != MM_NO_COLOR, ..Default::default() };
     if item.shown {
@@ -105,11 +108,12 @@ fn building_item(d: P, wall: bool) -> EeAppMiniMapItem {
 /// A unit's dot (none for a class without a mini map colour or another player's foundation): gaia's in its class
 /// colour, others' in the owner's.
 fn unit_item(u: P) -> EeAppMiniMapItem {
-    let (cls, resource, cx, tile_x, tile_y) = crate::gamecpp::records::with_unit(u, |unit| {
+    let (cls, resource, cx, tile_x, tile_y) = crate::gamecpp::records::with_units(|units| {
+        let unit = units.get_by_handle(u as u64).expect("live unit");
         (
-            unit.unit.mUnitClass as P,
+            crate::gamecpp::records::class_handle(unit.unit.mUnitClass),
             unit.unit.mResourceType as i32,
-            unit.unit.mComplexUnit as P,
+            units.handle_of_opt(unit.unit.mComplexUnit) as P,
             unit.rts.mTileX,
             unit.rts.mTileY,
         )
@@ -184,7 +188,7 @@ impl MiniMapHost for MiniMapIoHost {
                 && (!crate::gamecpp::records::dop::is_complex(d) || crate::gamecpp::records::dop::tile(d) == tile)
             {
                 let unit = crate::gamecpp::records::dop::unit(d);
-                let cls = crate::gamecpp::records::with_unit(unit, |u| u.unit.mUnitClass as P);
+                let cls = crate::gamecpp::records::unit_class(unit);
                 let airport = class_fields(cls).mUnitType == MM_TYPE_AIRPORT;
                 out.push(building_item(d, airport));
             }
@@ -270,32 +274,24 @@ pub fn ee_gamecpp_minimap_construct(mm: *mut c_void, map: *mut c_void) {
         ee_gamecpp_minimap_set_map(mm as *mut c_void, map);
     }
     let mut light = GeVector { x: 0.0, y: 1.5, z: 1.0 };
-    // SAFETY: a local vector
-    unsafe { ee_base::math::ffi::ee_ge_vector_normalize(&mut light) };
+    light.normalize();
     *LIGHT.lock().unwrap() = [light.x, light.y, light.z];
 }
 
 /// AddDoppelganger (4) and RemoveDoppelganger (5): a building image's dot (a wall's next three segments too).
-pub extern "C" fn ee_gamecpp_minimap_doppelganger(
-    mm: *mut c_void,
-    d: *mut c_void,
-    x: i32,
-    y: i32,
-    wall: bool,
-    add: bool,
-) {
+pub fn ee_gamecpp_minimap_doppelganger(mm: *mut c_void, d: *mut c_void, x: i32, y: i32, wall: bool, add: bool) {
     let item = building_item(d as P, wall);
     call(mm as P, if add { 4 } else { 5 }, Some(&item), x, y, 0, 0);
 }
 
 /// MoveUnit: a unit's dot between cells (-10000: off the map).
-pub extern "C" fn ee_gamecpp_minimap_move_unit(mm: *mut c_void, unit: *mut c_void, ox: i32, oy: i32, x: i32, y: i32) {
+pub fn ee_gamecpp_minimap_move_unit(mm: *mut c_void, unit: *mut c_void, ox: i32, oy: i32, x: i32, y: i32) {
     let item = unit_item(unit as P);
     call(mm as P, 6, Some(&item), ox, oy, x, y);
 }
 
 /// CountCellOff (0) and CountCellOn (1).
-pub extern "C" fn ee_gamecpp_minimap_count_cell(mm: *mut c_void, x: i32, y: i32, on: bool) {
+pub fn ee_gamecpp_minimap_count_cell(mm: *mut c_void, x: i32, y: i32, on: bool) {
     call(mm as P, on as u32, None, x, y, 0, 0);
 }
 
@@ -388,7 +384,7 @@ pub fn ee_gamecpp_minimap_refresh(mm: *mut c_void) {
     let orthographic = h(O::MpOrthographic, 0, &[]) != 0;
     let mm_ = mini(m);
     // SAFETY: the viewport and the mini map's map/pixel transformation
-    let view = unsafe { ee_gfx_minimap_view(viewport, orthographic, &mm_.mMapToPixel) };
+    let view = ee_gfx_minimap_view(unsafe { &*viewport }, orthographic, &mm_.mMapToPixel);
     [mm_.mCorner0, mm_.mCorner1, mm_.mCorner2, mm_.mCorner3] = view.corners;
 }
 

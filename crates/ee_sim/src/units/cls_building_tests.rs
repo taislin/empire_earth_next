@@ -79,6 +79,10 @@ impl BuildingHost for Mock {
             ..Default::default()
         }
     }
+    fn gate_unit_info(&mut self, obj: u64) -> (i32, u8, u32, f32) {
+        let u = self.u(obj);
+        (u.unit.mHitPoints, u.class.mDomains, u.class.mUnitType, u.class.mInnerCollisionSphere)
+    }
     fn map_tile(&mut self, x: i32, y: i32) -> u64 {
         if (0..self.size).contains(&x) && (0..self.size).contains(&y) {
             0x10000 + (x as u64) * 0x100 + y as u64

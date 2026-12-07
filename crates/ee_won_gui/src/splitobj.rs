@@ -25,6 +25,7 @@ const UP_DOWN: i32 = 10;
 const PARENT_DRAG: i32 = 0x20;
 
 /// The inward calls (the C++ shell's virtuals and methods).
+#[allow(dead_code)]
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeWonSplitCall {

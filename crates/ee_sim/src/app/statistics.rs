@@ -160,7 +160,7 @@ fn score(h: &mut dyn StatsHost, w: &StatsWorld, slot: usize) -> (u32, i32, i32, 
     }
     h.compact(slot);
     let add = |a: i32, b: u32| (a as u32).wrapping_add(b) as i32;
-    for s in 0..31 as u32 {
+    for s in 0..31_u32 {
         let value = h.value(slot, 0, s);
         let points = h.points(slot, s);
         let resource = |r: usize,

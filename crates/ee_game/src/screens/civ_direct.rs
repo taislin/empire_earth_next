@@ -32,7 +32,6 @@ use ee_sim::units::player_lists;
 use ee_sim::world::player_fields::EeUnitsPlayerSaved;
 use ee_sim::world::unit_fields::EeCxxComplexUnit;
 use ee_sim::world::{ClassView, NodeView, PlayerView, StatsView, UnitView, WorldRead, WorldView};
-use ee_sim::world_field;
 
 use crate::app::game_options::EeAppOptionsFields;
 use crate::civilization::EeGameCivFields;
@@ -305,7 +304,7 @@ pub(crate) fn cbb_copied_no_selection(list: usize) {
 
 fn token() -> WorldRead {
     // SAFETY: these calls come from C++ hosts that hold the world (the module's threads)
-    unsafe { WorldRead::begin() }
+    crate::gamecpp::records::world_read()
 }
 
 /// `gWorld.mPlayers[index]` (0: an empty slot or no world).
@@ -419,7 +418,7 @@ pub(crate) fn civc_player_fields(player: usize) -> usize {
     if player == 0 {
         0
     } else {
-        ee_sim::world::player_fields::fields_of(player as u64) as usize
+        player + core::mem::offset_of!(ee_sim::world::player::Player, fields)
     }
 }
 
@@ -466,7 +465,7 @@ pub(crate) fn civh_recompute_area_effects(player: i32) {
     use ee_sim::units::uu_body::game::ee_units_ub_body;
     use ee_sim::units::uu_body::EE_UNITS_UB_DO_RECOMPUTE_AREA_EFFECTS;
     // SAFETY: the world's live player, on the simulation thread
-    unsafe { ee_units_ub_body(EE_UNITS_UB_DO_RECOMPUTE_AREA_EFFECTS, player_handle(player as i64) as u64, 0, 0, 0, 0) };
+    ee_units_ub_body(EE_UNITS_UB_DO_RECOMPUTE_AREA_EFFECTS, player_handle(player as i64) as u64, 0, 0, 0, 0);
 }
 
 /// `ee_units_lists_add(gWorld.mPlayers[player]->mLists, EE_UNITS_LISTS_MEDIA, sound)` (an `EESoundObject*` is its
@@ -474,7 +473,7 @@ pub(crate) fn civh_recompute_area_effects(player: i32) {
 pub(crate) fn civh_add_sound(player: i32, sound: usize) {
     let lists = player_lists::player_lists(player_handle(player as i64) as u64);
     // SAFETY: the live player's lists
-    unsafe { player_lists::ee_units_lists_add(lists, player_lists::EE_UNITS_LISTS_MEDIA, sound as u64) };
+    player_lists::ee_units_lists_add(unsafe { &mut *lists }, player_lists::EE_UNITS_LISTS_MEDIA, sound as u64);
 }
 
 /// `unit->mNext`.
@@ -543,7 +542,7 @@ pub(crate) fn aeh_unit_type(t: usize) -> u64 {
 
 /// `t->mPlanetID`.
 pub(crate) fn aeh_planet(carrier: usize) -> i32 {
-    with_unit(carrier, 0, |u| world_field!(u.complex(), mPlanetID) as i32)
+    with_unit(carrier, 0, |u| u.complex_fields().mPlanetID as i32)
 }
 
 /// `t->mHitPoints`.
@@ -558,27 +557,27 @@ pub(crate) fn aeh_max_hit_points(t: usize) -> i32 {
 
 /// `t->mCamouflageTimer`.
 pub(crate) fn aeh_camouflage_timer(t: usize) -> u64 {
-    with_unit(t, 0, |u| world_field!(u.complex(), mCamouflageTimer) as u64)
+    with_unit(t, 0, |u| u.complex_fields().mCamouflageTimer as u64)
 }
 
 /// `t->mU32C`.
 pub(crate) fn aeh_u32c(t: usize) -> i64 {
-    with_unit(t, 0, |u| world_field!(u.complex(), mU32C) as i64)
+    with_unit(t, 0, |u| u.complex_fields().mU32C as i64)
 }
 
 /// `owner->mStats->mAreaEffectScale`.
 pub(crate) fn aeh_owner_scale(owner: usize) -> f32 {
-    with_unit(owner, 0.0, |u| u.stats().map_or(0.0, |s| world_field!(s.fields(), mAreaEffectScale)))
+    with_unit(owner, 0.0, |u| u.stats().map_or(0.0, |s| s.upgrade().fields.mAreaEffectScale))
 }
 
 /// `owner->mStats->mLeadership`.
 pub(crate) fn aeh_leadership(owner: usize) -> f32 {
-    with_unit(owner, 0.0, |u| u.stats().map_or(0.0, |s| world_field!(s.fields(), mLeadership)))
+    with_unit(owner, 0.0, |u| u.stats().map_or(0.0, |s| s.upgrade().fields.mLeadership))
 }
 
 /// `owner->mUnitClass->mGarrisonBonus`.
 pub(crate) fn aeh_garrison_bonus(owner: usize) -> f32 {
-    with_unit(owner, 0.0, |u| u.class().map_or(0.0, |c| world_field!(c.fields(), mGarrisonBonus)))
+    with_unit(owner, 0.0, |u| u.class().map_or(0.0, |c| c.unit_class().fields.mGarrisonBonus))
 }
 
 /// `((EEUnit*)unit)->mComplexUnit` (the running state's).
@@ -970,7 +969,8 @@ pub(crate) fn civc_type_at(index: usize) -> i64 {
 pub(crate) fn aeh_node_kind(node: usize) -> i64 {
     let t = token();
     // SAFETY: a live tech node
-    unsafe { NodeView::of(&t, node as u64) }.and_then(|n| n.data()).map_or(0, |d| world_field!(d, mKind) as i64)
+    // SAFETY: live tech node data under WorldRead
+    unsafe { NodeView::of(&t, node as u64) }.and_then(|n| n.data()).map_or(0, |d| unsafe { (*d.ptr()).mKind } as i64)
 }
 
 // ---- the builder list box's own members (civ_list_state.rs)
@@ -1146,16 +1146,14 @@ pub(crate) fn civc_class_upgrade(player: usize, kind: i64) -> usize {
 /// `gWorld.mPlayers[player]->GetTechTree()`.
 fn player_tree(player: i32) -> usize {
     // SAFETY: a live player of the world's table
-    unsafe { ee_sim::tech::tree_objects::player_tree(player_handle(player as i64)) }
+    ee_sim::tech::tree_objects::player_tree(player_handle(player as i64))
 }
 
 /// `gWorld.mPlayers[player]->GetTechTree()->Research(kind, NULL)`.
 pub(crate) fn civh_research(player: i32, kind: i64) {
     use ee_sim::tech::nodes::EeTechTreeOp;
     // SAFETY: the player's live tree
-    unsafe {
-        ee_sim::tech::tree_objects::walk_tree(player_tree(player), EeTechTreeOp::Research, kind as i32 as i32, 0, 0)
-    };
+    ee_sim::tech::tree_objects::walk_tree(player_tree(player), EeTechTreeOp::Research, kind as i32 as i32, 0, 0);
 }
 
 /// `tree->Get(id)`.
@@ -1192,16 +1190,14 @@ pub(crate) fn aeh_tech_node(player: i32, t: usize) -> usize {
 /// `gWorld.mPlayers[player]->...` through the player body (ee_sim player_body.rs `EE_UNITS_PLAYER_DO_*`).
 fn player_do(player: i32, what: u32, a: u64, b: i64, f: f32) {
     // SAFETY: a live player of the world's table
-    unsafe {
-        ee_sim::units::player_body::game::ee_units_player_body(
-            player_handle(player as i64) as *mut c_void,
-            what,
-            a,
-            b,
-            0,
-            f,
-        )
-    };
+    ee_sim::units::player_body::game::ee_units_player_body(
+        player_handle(player as i64) as *mut c_void,
+        what,
+        a,
+        b,
+        0,
+        f,
+    );
 }
 
 /// `gWorld.mPlayers[player]->PulseSight(false, radius, kind)`.

@@ -77,7 +77,6 @@ pub fn smooth(
 /// tile (outside the playable rhombus it has none), its continent's category
 /// and serial, whether it carries a wood resource (`EEAIHasResourceUnit`), and the forest the manager lists at it
 /// (`GetForestAt`, then the manager's entry at that id: `found` when that entry exists) with its serial and tile count.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeChokeTileInfo {
     pub tile: bool,
@@ -173,13 +172,8 @@ pub(crate) fn grid_choke_tile(index: i32) -> Option<u32> {
 
 /// `EEAIBuildChokePoints` up to its flood fills: classifies the tiles (`infos` by `x * size + y`) and smooths
 /// `passes - 1` times into the pass's grids, which stay until `ee_astar_choke_grids_free`.
-///
-/// # Safety
-/// `infos` valid for `size * size` records.
-pub unsafe fn ee_astar_choke_grids_build(size: i32, passes: i32, infos: *const EeChokeTileInfo) {
+pub fn ee_astar_choke_grids_build(size: i32, passes: i32, infos: &[EeChokeTileInfo]) {
     let n = (size.max(0) as usize) * (size.max(0) as usize);
-    // SAFETY: the caller's contract
-    let infos = if n == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(infos, n) } };
     let mut g = Grids { kinds: vec![0; n], serials: vec![0; n], flags: vec![0; n] };
     build_grids(size, passes, infos, &mut g.kinds, &mut g.serials, &mut g.flags);
     *GRIDS.lock().unwrap_or_else(|e| e.into_inner()) = Some(g);
@@ -187,13 +181,9 @@ pub unsafe fn ee_astar_choke_grids_build(size: i32, passes: i32, infos: *const E
 
 /// `IsChokeTile(index)` of the pass's grids: a flagged tile that is not an area's own; `*serial` its area serial
 /// (0 when it is not one).
-///
-/// # Safety
-/// `serial` a valid pointer.
-pub unsafe fn ee_astar_choke_grids_tile(index: i32, serial: *mut u32) -> bool {
+pub fn ee_astar_choke_grids_tile(index: i32, serial: &mut u32) -> bool {
     let s = grid_choke_tile(index);
-    // SAFETY: the caller's contract
-    unsafe { *serial = s.unwrap_or(0) };
+    *serial = s.unwrap_or(0);
     s.is_some()
 }
 
@@ -418,13 +408,13 @@ mod tests {
         let mut infos = [land; 9];
         infos[0] = EeChokeTileInfo { tile: true, category: 2, continent_serial: 4, ..Default::default() };
         infos[8] = EeChokeTileInfo { tile: true, category: 2, continent_serial: 6, ..Default::default() };
-        unsafe { ee_astar_choke_grids_build(3, 1, infos.as_ptr()) };
+        ee_astar_choke_grids_build(3, 1, &infos);
         // one pass: nothing smoothed, nothing flagged
         for i in 0..9 {
             assert_eq!(grid_choke_tile(i), None);
         }
         let mut serial = 7u32;
-        assert!(!unsafe { ee_astar_choke_grids_tile(0, &mut serial) });
+        assert!(!ee_astar_choke_grids_tile(0, &mut serial));
         assert_eq!(serial, 0);
         assert_eq!(grid_choke_tile(-1), None);
         assert_eq!(grid_choke_tile(9), None);

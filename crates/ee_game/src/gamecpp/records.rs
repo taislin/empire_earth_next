@@ -10,13 +10,13 @@ use ee_sim::app::options_fields::{EeAppOptionsFields, EeAppOptionsPlayerFields};
 use ee_sim::cp::town::EeTownFields;
 use ee_sim::units::obj_fields::EeUnitsGhostFields;
 use ee_sim::units::physics_save::EeUnitsPhysicsSaved;
-use ee_sim::world::heads;
 use ee_sim::world::heads::{
     CalamityHead, ClientHead, EnvironmentManagerHead, GameOptionsHead, GameOptionsPlayerHead, GameStateHead, ServerHead,
 };
-use ee_sim::world::layout::{layout, EeWorldLayout};
-use ee_sim::world::player_fields::{self, EeUnitsPlayerFields, EeUnitsPlayerSaved, EeUnitsRtsPlayerFields};
+use ee_sim::world::player::Player;
+use ee_sim::world::player_fields::{EeUnitsPlayerFields, EeUnitsPlayerSaved, EeUnitsRtsPlayerFields};
 use ee_sim::world::stats_fields::{EeUnitsUnitClassUpgradeFields, EeUnitsUnitClassUpgradeLinks};
+use ee_sim::world::unit::Unit;
 use ee_sim::world::unit_class_fields::{EeUnitsUnitClassFields, EeUnitsUnitClassLinks};
 use ee_sim::world::unit_fields::{EeUnitsComplexUnitFields, EeUnitsRtsUnitFields, EeUnitsUnitFields};
 
@@ -24,14 +24,17 @@ use super::P;
 
 /// The record at a head's `offset` in `object` (ee_sim world heads.rs: an `offset_of!`, checked at start-up).
 fn at_head<T>(object: P, offset: usize) -> *mut T {
-    (object + offset) as *mut T
+    core::ptr::with_exposed_provenance_mut(object + offset)
+}
+
+/// Acquires a `WorldRead` token on a thread that already holds the world lock (or on the simulation thread).
+pub(crate) fn world_read() -> ee_sim::world::WorldRead {
+    // SAFETY: `ee_game` callers run on the simulation thread or on the UI thread under the world read/write lock.
+    unsafe { ee_sim::world::WorldRead::begin() }
 }
 
 /// A calamity's plain members (`EeCalamityFields`, its first base).
-///
-/// # Safety
-/// `c` is a live `EECalamity`.
-pub unsafe fn cal_fields(c: P) -> *mut ee_sim::tech::calamity_record::EeCalamityFields {
+pub fn cal_fields(c: P) -> *mut ee_sim::tech::calamity_record::EeCalamityFields {
     at_head(c, core::mem::offset_of!(CalamityHead, fields))
 }
 
@@ -54,65 +57,43 @@ pub fn kl_fields(kl: P) -> *mut ee_sim::tech::calamity_class::EeCalamityClassFie
 }
 
 /// The environment manager's numbers (`EeEnvironmentFields`, after `FSPersistent`).
-///
-/// # Safety
-/// `m` is a live `EEEnvironmentManager`.
-pub unsafe fn env_fields(m: P) -> *mut ee_sim::records::EeEnvironmentFields {
+pub fn env_fields(m: P) -> *mut ee_sim::records::EeEnvironmentFields {
     at_head(m, core::mem::offset_of!(EnvironmentManagerHead, fields))
 }
 
 /// The game state's plain members (`EeGameStateFields`, after `TSLockable`).
-///
-/// # Safety
-/// `st` is a live `EEGameState`.
-pub unsafe fn state_fields(st: P) -> *mut ee_sim::records::EeGameStateFields {
+pub fn state_fields(st: P) -> *mut ee_sim::records::EeGameStateFields {
     at_head(st, core::mem::offset_of!(GameStateHead, fields))
 }
 
 /// An `EEServer`'s plain tail (`EeServerFields`, after `NESynchronousServer`).
-///
-/// # Safety
-/// `server` is a live `EEServer`.
-pub unsafe fn server_fields(server: P) -> *mut ee_sim::records::EeServerFields {
+pub fn server_fields(server: P) -> *mut ee_sim::records::EeServerFields {
     at_head(server, core::mem::offset_of!(ServerHead, fields))
 }
 
 /// An `EEClient`'s plain tail (`EeClientFields`, after `NESynchronousClient`).
-///
-/// # Safety
-/// `client` is a live `EEClient`.
-pub unsafe fn client_fields(client: P) -> *mut ee_sim::records::EeClientFields {
+pub fn client_fields(client: P) -> *mut ee_sim::records::EeClientFields {
     at_head(client, core::mem::offset_of!(ClientHead, fields))
 }
 
 /// Game options' plain members (`EeAppOptionsFields`, the first base of `EEGameOptions`).
-///
-/// # Safety
-/// `opt` is a live `EEGameOptions`.
-pub unsafe fn opt_fields(opt: P) -> *mut EeAppOptionsFields {
+pub fn opt_fields(opt: P) -> *mut EeAppOptionsFields {
     at_head(opt, core::mem::offset_of!(GameOptionsHead, fields))
 }
 
 /// A game options slot's plain members (`EeAppOptionsPlayerFields`, the first base of `EEGameOptionsPlayer`).
-///
-/// # Safety
-/// `slot` is a live `EEGameOptionsPlayer`.
-pub unsafe fn opt_player_fields(slot: P) -> *mut EeAppOptionsPlayerFields {
+pub fn opt_player_fields(slot: P) -> *mut EeAppOptionsPlayerFields {
     at_head(slot, core::mem::offset_of!(GameOptionsPlayerHead, fields))
 }
 
-/// The world's game options (`&w->mGameOptions`, an `EEGameOptions*`: the world layout's `world_game_options`).
+/// The world's game options (`&w->mGameOptions`, an `EEGameOptions*`).
 pub fn world_options_ptr(w: P) -> P {
-    w + layout().world_game_options as usize
+    w + core::mem::offset_of!(super::global_objects::WorldM, mGameOptions)
 }
 
 /// The world's game options' plain members.
-///
-/// # Safety
-/// `w` is the live world.
-pub unsafe fn world_options_at(w: P) -> *mut EeAppOptionsFields {
-    // SAFETY: the caller's contract
-    unsafe { opt_fields(world_options_ptr(w)) }
+pub fn world_options_at(w: P) -> *mut EeAppOptionsFields {
+    opt_fields(world_options_ptr(w))
 }
 
 /// `&st->mGameOptions` (a game state's `EEGameOptions`; every `EEGameState` has gGameState's layout, global_objects.rs).
@@ -131,47 +112,30 @@ pub fn g_state_options<'a>() -> &'a mut EeAppOptionsFields {
     state_options(super::global_objects::state())
 }
 
-/// The record `pick` names in `object` (the object's address plus the record's offset).
-fn at<T>(object: P, pick: fn(&EeWorldLayout) -> u64) -> *mut T {
-    (object + pick(layout()) as usize) as *mut T
-}
-
 /// A unit's `RTSUnit` record.
-///
-/// # Safety
-/// `u` is a live unit (an `RTSUnit*`, `EEUnit*` or `EEComplexUnit*`: the same address).
-pub unsafe fn un_rts(u: P) -> *mut EeUnitsRtsUnitFields {
-    (u + heads::RTS_UNIT_FIELDS) as *mut _
+pub fn un_rts(u: P) -> *mut EeUnitsRtsUnitFields {
+    at_head(u, core::mem::offset_of!(Unit, rts))
 }
 
 /// An `EEUnit`'s record.
-///
-/// # Safety
-/// `u` is a live `EEUnit` (or `EEComplexUnit`).
-pub unsafe fn un_fields(u: P) -> *mut EeUnitsUnitFields {
-    (u + heads::UNIT_FIELDS) as *mut _
+pub fn un_fields(u: P) -> *mut EeUnitsUnitFields {
+    at_head(u, core::mem::offset_of!(Unit, unit))
 }
 
 /// An `EEComplexUnit`'s record.
-///
-/// # Safety
-/// `cx` is a live `EEComplexUnit`.
-pub unsafe fn cx_fields(cx: P) -> *mut EeUnitsComplexUnitFields {
-    (cx + heads::COMPLEX_UNIT_FIELDS) as *mut _
+pub fn cx_fields(cx: P) -> *mut EeUnitsComplexUnitFields {
+    at_head(cx, core::mem::offset_of!(Unit, complex))
 }
 
 /// `gUnitClassTable[k]` (0 for an empty slot or past the table).
 pub fn uc_at(k: usize) -> P {
     // SAFETY: a read of the table (a listed class is live while the world is)
-    let t = unsafe { ee_sim::world::view::WorldRead::begin() };
+    let t = world_read();
     ee_sim::world::view::ClassView::by_index(&t, k).map_or(0, |c| c.handle() as P)
 }
 
 /// An `EEUnitClass`'s record.
-///
-/// # Safety
-/// `uc` is a live unit class.
-pub unsafe fn uc_fields(uc: P) -> *mut EeUnitsUnitClassFields {
+pub fn uc_fields(uc: P) -> *mut EeUnitsUnitClassFields {
     at_head(uc, core::mem::offset_of!(ee_sim::world::UnitClass, fields))
 }
 
@@ -186,63 +150,60 @@ pub fn upgrade_ptr(up: P) -> *const ee_sim::world::UnitClassUpgrade {
 }
 
 /// A player's `RTSPlayer` record.
-///
-/// # Safety
-/// `pl` is a live `EEPlayer`.
-pub unsafe fn pl_rts(pl: P) -> *mut EeUnitsRtsPlayerFields {
-    player_fields::rts_of(pl as u64)
+pub fn pl_rts(pl: P) -> *mut EeUnitsRtsPlayerFields {
+    at_head(pl, core::mem::offset_of!(Player, rts))
 }
 
 /// A player's saved numbers.
-///
-/// # Safety
-/// As [`pl_rts`].
-pub unsafe fn pl_saved(pl: P) -> *mut EeUnitsPlayerSaved {
-    player_fields::saved_of(pl as u64)
+pub fn pl_saved(pl: P) -> *mut EeUnitsPlayerSaved {
+    at_head(pl, core::mem::offset_of!(Player, saved))
 }
 
 /// A player's other plain members.
-///
-/// # Safety
-/// As [`pl_rts`].
-pub unsafe fn pl_fields(pl: P) -> *mut EeUnitsPlayerFields {
-    player_fields::fields_of(pl as u64)
+pub fn pl_fields(pl: P) -> *mut EeUnitsPlayerFields {
+    at_head(pl, core::mem::offset_of!(Player, fields))
 }
 
 /// An `EEGhostUnit`'s record (its first base, at offset 0 since units round 19 took its vtable: EEComplexUnit.cpp
 /// checks the offset).
-///
-/// # Safety
-/// `g` is a live ghost.
-pub unsafe fn ghost_fields(g: P) -> *mut EeUnitsGhostFields {
+pub fn ghost_fields(g: P) -> *mut EeUnitsGhostFields {
     g as *mut EeUnitsGhostFields
 }
 
-/// A computer player's record (`EeCpFields`, at the layout's offset in `EEComputerPlayer`).
+/// A computer player's record (`EeCpFields`).
 ///
 /// # Safety
-/// `c` is a live computer player.
+/// `c` is a live computer `Player`.
 pub unsafe fn cp_fields(c: P) -> *mut ee_sim::cp::fields::EeCpFields {
-    ee_sim::cp::fields::fields_of(c as u64)
+    // SAFETY: `c` is a live computer `Player` allocated with `computer: Some(...)`
+    unsafe {
+        let player = &mut *at_head::<Player>(c, 0);
+        &mut player.computer.as_deref_mut().expect("cp_fields: player is not a computer player").fields
+    }
+}
+
+/// The record of a live `UIEvent*` (`ee_ui::eventobj::EeUiEventFields`).
+pub fn ui_event<'a>(event: P) -> &'a mut ee_ui::eventobj::EeUiEventFields {
+    // SAFETY: the caller's live `UIEvent*`
+    unsafe { &mut *ee_ui::eventobj::fields_of(event as *mut core::ffi::c_void) }
 }
 
 /// Player `index`'s computer player (`gWorld.mPlayers[index]->mComputerPlayer`; 0 for none).
 pub fn world_computer(index: usize) -> P {
     // SAFETY: a read of the world's player and its pointer member (the C++'s read of them)
-    let t = unsafe { ee_sim::world::view::WorldRead::begin() };
+    let t = world_read();
     ee_sim::world::view::WorldView::global(&t).and_then(|w| w.player(index)).map_or(0, |pl| {
         // SAFETY: the live player's pointer member
-        unsafe { (*ee_sim::world::player_fields::objects_of(pl.handle())).mComputerPlayer as P }
+        unsafe { (*ee_sim::world::player_fields::objects_of(pl.handle())).mComputerPlayer.raw() }
     })
 }
 
 /// `gWorld.mGameOptions` (an `EEGameOptions`: the record at its address).
 pub fn world_options() -> *mut crate::app::game_options::EeAppOptionsFields {
     // SAFETY: a read of the world's member address (the world lives while it is registered)
-    let t = unsafe { ee_sim::world::view::WorldRead::begin() };
+    let t = world_read();
     let options = ee_sim::world::view::WorldView::global(&t).map_or(0, |w| w.game_options_handle()) as P;
-    // SAFETY: the record's address only
-    unsafe { opt_fields(options) }
+    opt_fields(options)
 }
 
 // ---- round 18, fork B: the records as references, for readers that hold the object live across the read (no C++
@@ -254,30 +215,183 @@ pub fn rts<'a>(u: P) -> &'a EeUnitsRtsUnitFields {
     unsafe { &*un_rts(u) }
 }
 
+/// Runs `f` with read access to the `Units` arena (never hold across host callbacks or `UnitView::of_id`).
+pub fn with_units<R>(f: impl FnOnce(&ee_sim::world::unit::Units) -> R) -> R {
+    crate::sim_world::with_world(|w| f(w.units()))
+}
+
+/// Resolves a unit handle to its arena [`ee_sim::ids::UnitId`] inside an already-held `Units` borrow.
+pub fn unit_id_in(units: &ee_sim::world::unit::Units, handle: u64) -> Option<ee_sim::ids::UnitId> {
+    (handle != 0).then(|| units.id_of_handle(handle)).flatten()
+}
+
+/// Resolves a unit handle to its arena [`ee_sim::ids::UnitId`], if registered.
+pub fn arena_unit_id(handle: u64) -> Option<ee_sim::ids::UnitId> {
+    (handle != 0).then(|| with_units(|units| unit_id_in(units, handle))).flatten()
+}
+
 /// Safe `UnitView` lookup for any unit registered in the `Units` arena.
 pub fn arena_unit_view<'t>(t: &'t ee_sim::world::WorldRead, handle: u64) -> Option<ee_sim::world::UnitView<'t>> {
-    let id = (handle != 0).then(|| ee_sim::world::unit::with_units(|u| u.id_of_handle(handle))).flatten()?;
+    let id = arena_unit_id(handle)?;
     ee_sim::world::UnitView::of_id(t, id)
+}
+
+/// Runs `f` on the `Unit` in the `Units` arena for `u` if present (never hold across host or `with_store` calls).
+pub fn try_with_unit<R>(u: P, f: impl FnOnce(&ee_sim::world::unit::Unit) -> R) -> Option<R> {
+    with_units(|units| unit_id_in(units, u as u64).and_then(|id| units.get(id)).map(f))
 }
 
 /// Runs `f` on the live `Unit` in the `Units` arena for `u` (never hold across host or `with_store` calls).
 pub fn with_unit<R>(u: P, f: impl FnOnce(&ee_sim::world::unit::Unit) -> R) -> R {
-    ee_sim::world::unit::with_units(|units| f(units.get_by_handle(u as u64).expect("live unit")))
+    try_with_unit(u, f).expect("live unit")
+}
+
+/// Runs `f` with mutable access to the `Units` arena (never hold across host callbacks or `UnitView::of_id`).
+pub fn with_units_mut<R>(f: impl FnOnce(&mut ee_sim::world::unit::Units) -> R) -> R {
+    crate::sim_world::with_world_mut(|w| f(w.units_mut()))
 }
 
 /// Runs `f` mutably on the live `Unit` in the `Units` arena for `u` (never hold across host or `with_store` calls).
 pub fn with_unit_mut<R>(u: P, f: impl FnOnce(&mut ee_sim::world::unit::Unit) -> R) -> R {
-    ee_sim::world::unit::with_units(|units| f(units.get_by_handle_mut(u as u64).expect("live unit")))
+    with_units_mut(|units| {
+        let id = unit_id_in(units, u as u64).expect("live unit");
+        f(units.get_mut(id).expect("live unit"))
+    })
+}
+
+/// Walks a complex unit's `mPreviousPart` chain to its outermost carrier and its [`ee_sim::ids::UnitId`].
+pub fn outer_part_with_id_in(
+    units: &ee_sim::world::unit::Units,
+    id: ee_sim::ids::UnitId,
+    unit: P,
+) -> (P, ee_sim::ids::UnitId) {
+    let Some(mut cur_id) = units.get(id).and_then(|u| u.unit.mComplexUnit) else {
+        return (unit, id);
+    };
+    while let Some(prev_id) = units.get(cur_id).expect("live carrier").complex.mPreviousPart {
+        cur_id = prev_id;
+    }
+    let cur = units.handle_of(cur_id).expect("live carrier") as P;
+    (cur, cur_id)
+}
+
+/// Resolves an `Option<UnitId>` to its transitional handle (`0` when `None` or absent).
+pub fn unit_handle_opt(id: Option<ee_sim::ids::UnitId>) -> P {
+    let Some(id) = id else {
+        return 0;
+    };
+    with_units(|units| units.handle_of(id).unwrap_or(0) as P)
+}
+
+/// `u->mComplexUnit` as a transitional handle (`0` when `u == 0` or not a complex unit).
+pub fn complex_of(u: P) -> P {
+    if u == 0 {
+        return 0;
+    }
+    with_units(|units| units.get_by_handle(u as u64).map_or(0, |unit| units.handle_of_opt(unit.unit.mComplexUnit) as P))
+}
+
+/// `u->mComplexUnit` as an opaque pointer (`null` when `u == 0` or not a complex unit).
+pub fn complex_ptr(u: P) -> *mut core::ffi::c_void {
+    core::ptr::with_exposed_provenance_mut(complex_of(u))
+}
+
+/// Walks a complex unit's `mPreviousPart` chain to its outermost carrier inside an already-held `Units` borrow.
+pub fn outer_part_in(units: &ee_sim::world::unit::Units, unit: P) -> P {
+    let Some(id) = unit_id_in(units, unit as u64) else {
+        return unit;
+    };
+    outer_part_with_id_in(units, id, unit).0
+}
+
+/// Resolves an `Option<PlayerId>` to its player handle (`0` when `None` or absent).
+pub fn player_handle(pid: Option<ee_sim::ids::PlayerId>) -> P {
+    let Some(pid) = pid else {
+        return 0;
+    };
+    crate::sim_world::with_world(|w| w.player_handle(pid) as P)
+}
+
+/// `u->mPlayer` as a transitional handle (`0` when `None` or absent).
+pub fn unit_player(u: P) -> P {
+    if u == 0 {
+        return 0;
+    }
+    crate::sim_world::with_world(|w| {
+        let pid = w.units().get_by_handle(u as u64)?.rts.mPlayer?;
+        Some(w.player_handle(pid) as P)
+    })
+    .unwrap_or(0)
+}
+
+/// Resolves an `Option<ClassId>` to its class handle (`0` when `None` or absent) without locking `World`.
+pub fn class_handle(cid: Option<ee_sim::ids::ClassId>) -> P {
+    cid.and_then(|c| ee_sim::world::unit_class::class_handle_at(c.index())).unwrap_or(0) as P
+}
+
+/// `u->mUnitClass` as a transitional handle (`0` when `None` or absent).
+pub fn unit_class(u: P) -> P {
+    if u == 0 {
+        return 0;
+    }
+    crate::sim_world::with_world(|w| {
+        let cid = w.units().get_by_handle(u as u64)?.unit.mUnitClass?;
+        w.class(cid).map(|c| c.as_handle() as P)
+    })
+    .unwrap_or(0)
+}
+
+/// `u->mLauncherClass` as a transitional handle (`0` when `None` or absent).
+pub fn unit_launcher_class(u: P) -> P {
+    if u == 0 {
+        return 0;
+    }
+    crate::sim_world::with_world(|w| {
+        let cid = w.units().get_by_handle(u as u64)?.complex.mLauncherClass?;
+        w.class(cid).map(|c| c.as_handle() as P)
+    })
+    .unwrap_or(0)
+}
+
+/// Resolves an `Option<TilePos>` to its tile handle (`0` when `None` or absent).
+pub fn tile_handle(pos: Option<ee_sim::ids::TilePos>) -> P {
+    let Some(pos) = pos else {
+        return 0;
+    };
+    crate::sim_world::with_world(|w| w.map()?.tile_at_pos(pos).map(|t| t.as_handle() as P)).unwrap_or(0)
+}
+
+/// `u->mTile` as a transitional handle (`0` when `None` or absent).
+pub fn unit_tile(u: P) -> P {
+    if u == 0 {
+        return 0;
+    }
+    crate::sim_world::with_world(|w| {
+        let pos = w.units().get_by_handle(u as u64)?.rts.mTile?;
+        w.map()?.tile_at_pos(pos).map(|t| t.as_handle() as P)
+    })
+    .unwrap_or(0)
+}
+
+/// `unit->mComplexUnit->mUnitClass` resolved via the `Units` arena.
+pub fn unit_complex_class(unit: P) -> P {
+    crate::sim_world::with_world(|w| {
+        let units = w.units();
+        let uid = unit_id_in(units, unit as u64).expect("live unit");
+        let cid = units.get(uid).expect("live unit").unit.mComplexUnit.expect("live complex unit");
+        let cls_id = units.get(cid).expect("live complex unit").unit.mUnitClass;
+        cls_id.and_then(|c| w.class(c)).map_or(0, |c| c.as_handle() as P)
+    })
 }
 
 /// `static_cast<EEUnit*>(unit->mNext)`: the owner's next unit (0 at the end).
 pub fn unit_next(u: P) -> P {
-    with_unit(u, |unit| unit.rts.mNext as P)
+    with_units(|units| units.get_by_handle(u as u64).map_or(0, |unit| units.handle_of_opt(unit.rts.mNext) as P))
 }
 
 /// `unit->mTileNode->mNext` (`which` 0) or `->mPrev` (1): the unit's neighbours in the world's chain.
 fn tile_link(u: P, which: usize) -> P {
-    let node = rts(u).mTileNode as *const P;
+    let node = ee_sim::ids::TileNodeHandle::opt_raw(rts(u).mTileNode) as *const P;
     // SAFETY: a chained unit's live node (RTSUnitLink: mNext, mPrev)
     unsafe { *node.add(which) }
 }
@@ -306,10 +420,15 @@ pub fn un<'a>(u: P) -> &'a mut EeUnitsUnitFields {
 /// `EEUnitClass::IsSidePart(gate)`: the gate's last part with one before it, or its middle part (second to last
 /// with one before it).
 pub fn gate_is_side_part(gate: P) -> bool {
-    ee_sim::world::unit::with_units(|units| {
-        let g = units.get_by_handle(gate as u64).expect("live gate");
-        let (next, previous) = (g.complex.mNextPart as u64, g.complex.mPreviousPart as u64);
-        previous != 0 && (next == 0 || units.get_by_handle(next).expect("live gate next").complex.mNextPart.is_null())
+    with_units(|units| {
+        let gid = unit_id_in(units, gate as u64).expect("live gate");
+        let g = units.get(gid).expect("live gate");
+        let (next, previous) = (g.complex.mNextPart, g.complex.mPreviousPart);
+        previous.is_some()
+            && match next {
+                None => true,
+                Some(nid) => units.get(nid).expect("live gate next").complex.mNextPart.is_none(),
+            }
     })
 }
 
@@ -339,10 +458,7 @@ pub fn stats<'a>(s: P) -> &'a EeUnitsUnitClassUpgradeFields {
 
 /// `player->GetUpgrade(unit_type)` (`mUnitClassUpgrades[unit_type]`).
 pub fn player_upgrade(player: P, unit_type: u32) -> P {
-    // SAFETY: a live player's upgrade array (one entry a unit class)
-    unsafe {
-        *(*ee_sim::units::player_objects::objects_of(player as u64)).mUnitClassUpgrades.add(unit_type as usize) as P
-    }
+    ee_sim::units::player_upgrades::at(player as u64, unit_type as usize) as P
 }
 
 /// An `EEUnitClassUpgrade`'s pointer members.
@@ -365,14 +481,19 @@ pub fn ghost<'a>(g: P) -> &'a EeUnitsGhostFields {
 
 /// An `EETown`'s record (`EeTownFields`).
 pub fn town<'a>(t: P) -> &'a EeTownFields {
-    // SAFETY: the caller's live town
-    unsafe { &*at(t, |l| l.town_fields) }
+    // SAFETY: the caller's live town (`EeCpTownObj`)
+    unsafe { &(*at_head::<ee_sim::cp::town::EeCpTownObj>(t, 0)).town }
+}
+
+/// A live `EePhysicsObject` by address.
+pub fn physics_obj<'a>(physics: P) -> &'a mut crate::physics::EePhysicsObject {
+    // SAFETY: the caller's live physics (`EePhysicsObject`)
+    unsafe { &mut *at_head::<crate::physics::EePhysicsObject>(physics, 0) }
 }
 
 /// The physics' saved block (`static_cast<EeUnitsPhysicsSaved*>(physics)`).
 pub fn physics_saved<'a>(physics: P) -> &'a mut EeUnitsPhysicsSaved {
-    // SAFETY: the caller's live physics
-    unsafe { &mut *at(physics, |l| l.physics_saved) }
+    &mut physics_obj(physics).saved
 }
 
 /// `gPhysics`' saved block.
@@ -387,8 +508,7 @@ pub fn g_physics_rts<'a>() -> &'a mut EeRtsPhysicsFields {
 
 /// A physics' `RTSPhysics` record.
 pub fn physics_rts<'a>(physics: P) -> &'a mut EeRtsPhysicsFields {
-    // SAFETY: the caller's live physics' record
-    unsafe { &mut *crate::rts::physics::fields_of(physics) }
+    &mut physics_obj(physics).rts
 }
 
 /// `gGraphics`' record (the object is its record since LLE/UI round 8's fold).
@@ -418,10 +538,9 @@ pub fn lobby_options<'a>() -> &'a mut crate::app::game_options::EeAppOptionsFiel
     unsafe { &mut *opt_fields(lobby_options_ptr()) }
 }
 
-/// `&gWorld.mLobbyOptions` (the `EEGameOptions` whose record [`lobby_options`] is: the world layout's
-/// `world_lobby_options`).
+/// `&gWorld.mLobbyOptions` (the `EEGameOptions` whose record [`lobby_options`] is).
 pub fn lobby_options_ptr() -> P {
-    g_world() + layout().world_lobby_options as usize
+    g_world() + core::mem::offset_of!(super::global_objects::WorldM, mLobbyOptions)
 }
 
 /// A terrain type's record (`EETerrainTypeTable`'s only base, no vtable: the same address).
@@ -444,7 +563,7 @@ pub fn terrain<'a>(t: P) -> &'a mut ee_data::tables::EeDataTerrainFields {
 /// A unit class's upgrade table (`mImprovements`: its Rust record).
 pub fn improvements<'a>(c: P) -> &'a ee_data::tables::EeDataUpgradeFields {
     // SAFETY: the caller's live class's table
-    unsafe { &*uc_links(c).mImprovements }
+    unsafe { &*uc_links(c).mImprovements.as_ptr() }
 }
 
 /// `gUIManager`'s record (the manager is live: the C++ read it through the global).
@@ -470,16 +589,16 @@ pub fn default_settings() -> *mut crate::app::settings::EeAppSettingsFields {
     super::preferences::default_settings_object() as *mut crate::app::settings::EeAppSettingsFields
 }
 
-/// The world's `RTSWorld` record (`w`: `&gWorld`; ee_sim records.rs, at the layout's offset).
+/// The world's `RTSWorld` record (`w`: `&gWorld`; ee_sim records.rs).
 pub fn world_rts<'a>(w: P) -> &'a mut ee_sim::records::EeRtsWorldFields {
     // SAFETY: the live world's record, used before the next C++ call
-    unsafe { &mut *at(w, |l| l.rts_world_fields) }
+    unsafe { &mut (*at_head::<super::global_objects::WorldM>(w, 0)).rts }
 }
 
 /// The world's `EEWorld` record.
 pub fn world<'a>(w: P) -> &'a mut ee_sim::records::EeWorldFields {
     // SAFETY: as world_rts
-    unsafe { &mut *at(w, |l| l.world_fields) }
+    unsafe { &mut (*at_head::<super::global_objects::WorldM>(w, 0)).fields }
 }
 
 /// `w->mPlayers[i]` (0 for an empty slot).
@@ -498,18 +617,17 @@ pub fn cal_links<'a>(c: P) -> &'a mut ee_sim::tech::calamity_record::EeCalamityL
     unsafe { &mut *at_head(c, core::mem::offset_of!(CalamityHead, links)) }
 }
 
-// ---- round 18, fork C: `gWorld`'s records (the layout's registered world)
+// ---- round 18, fork C: `gWorld`'s records (direct `WorldM` access)
 
 /// `gWorld.mUnits.mFirst`: the world's unit chain's first unit (0 for none).
 pub fn world_units_first() -> P {
-    let l = layout();
-    // SAFETY: the registered world's live chain head
-    unsafe { *((l.world_address + l.world_units_first) as usize as *const P) }
+    // SAFETY: gWorld's live chain head
+    unsafe { (*at_head::<super::global_objects::WorldM>(g_world(), 0)).mUnits as P }
 }
 
-/// `&gWorld` (the world the layout registered).
+/// `&gWorld`.
 pub fn g_world() -> P {
-    layout().world_address as P
+    super::global_objects::gWorld.as_mut_ptr() as P
 }
 
 /// `gWorld.mPlayers[i]` (0 for an empty slot).
@@ -530,22 +648,21 @@ pub fn g_fields<'a>() -> &'a mut ee_sim::records::EeWorldFields {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ee_sim::world::layout::with_test_layout;
 
     #[test]
-    fn the_records_are_the_object_plus_the_layouts_offsets() {
+    fn the_records_are_the_object_plus_the_struct_offsets() {
         let o: P = 0x1000;
         // SAFETY: only the addresses are computed, nothing is read
         unsafe {
-            // a unit's records are at its heads' offsets (ee_sim world heads.rs)
-            assert_eq!(un_rts(o) as P, 0x1000 + heads::RTS_UNIT_FIELDS);
-            assert_eq!(un_fields(o) as P, 0x1000 + heads::UNIT_FIELDS);
-            assert_eq!(cx_fields(o) as P, 0x1000 + heads::COMPLEX_UNIT_FIELDS);
+            // a unit's records are at `Unit`'s field offsets
+            assert_eq!(un_rts(o) as P, 0x1000 + core::mem::offset_of!(Unit, rts));
+            assert_eq!(un_fields(o) as P, 0x1000 + core::mem::offset_of!(Unit, unit));
+            assert_eq!(cx_fields(o) as P, 0x1000 + core::mem::offset_of!(Unit, complex));
             assert_eq!(uc_fields(o) as P, 0x1000 + std::mem::offset_of!(ee_sim::world::UnitClass, fields));
-            assert_eq!(pl_rts(o) as P, 0x1000 + std::mem::offset_of!(player_fields::EePlayerHead, rts));
-            assert_eq!(pl_fields(o) as P, 0x1000 + std::mem::offset_of!(player_fields::EePlayerHead, fields));
-            let mut cp_player = ee_sim::world::player::Player::new_computer();
-            let cp_addr = &mut cp_player as *mut ee_sim::world::player::Player as P;
+            assert_eq!(pl_rts(o) as P, 0x1000 + std::mem::offset_of!(Player, rts));
+            assert_eq!(pl_fields(o) as P, 0x1000 + std::mem::offset_of!(Player, fields));
+            let mut cp_player = Player::new_computer();
+            let cp_addr = &mut cp_player as *mut Player as P;
             let expected_cp = &mut cp_player.computer_mut().unwrap().fields as *mut _ as P;
             assert_eq!(cp_fields(cp_addr) as P, expected_cp);
             assert_eq!(ghost_fields(o) as P, 0x1000);
@@ -553,14 +670,13 @@ mod tests {
     }
 
     #[test]
-    fn g_world_is_the_registered_world() {
-        // SAFETY: a plain record (pointers, numbers): all zeroes is valid
-        let mut rts: ee_sim::records::EeRtsWorldFields = unsafe { core::mem::zeroed() };
-        let base = &mut rts as *mut _ as u64;
-        let _l = with_test_layout(EeWorldLayout { world_address: base, ..Default::default() });
-        assert_eq!(g_world(), base as P);
-        g_rts().mNumPlayers = 5;
-        assert_eq!(rts.mNumPlayers, 5);
+    fn g_world_is_the_global_world_storage() {
+        assert_eq!(g_world(), super::super::global_objects::gWorld.as_mut_ptr() as P);
+        // SAFETY: a plain WorldM (pointers, numbers): all zeroes is valid
+        let mut fake: super::super::global_objects::WorldM = unsafe { core::mem::zeroed() };
+        let base = &mut fake as *mut _ as P;
+        world_rts(base).mNumPlayers = 5;
+        assert_eq!(fake.rts.mNumPlayers, 5);
     }
 }
 
@@ -642,22 +758,22 @@ pub mod dop {
 
     /// `GetPlayer()`: the unit's owner
     pub fn player(d: P) -> P {
-        super::with_unit(unit(d), |u| u.rts.mPlayer as P)
+        super::unit_player(unit(d))
     }
 
     /// The owner's upgrade of the unit's class (`GetPlayer()->GetUpgrade(type)`)
     pub fn upgrade(d: P) -> P {
-        let cls = super::with_unit(unit(d), |u| u.unit.mUnitClass as P);
+        let cls = super::unit_class(unit(d));
         super::player_upgrade(player(d), super::uc(cls).mUnitType)
     }
 
     /// `GetModel()`: a complex one's, else the owner's model of the unit's class
     pub fn model(d: P) -> P {
-        complex(d).map_or_else(|| super::stats_links(upgrade(d)).mModel as P, |c| c.mModel as P)
+        complex(d).map_or_else(|| super::stats_links(upgrade(d)).mModel.raw(), |c| c.mModel as P)
     }
 
     /// `GetScale()`: a complex one's, else the unit class's
     pub fn scale(d: P) -> f32 {
-        complex(d).map_or_else(|| super::uc(super::with_unit(unit(d), |u| u.unit.mUnitClass as P)).mScale, |c| c.mScale)
+        complex(d).map_or_else(|| super::uc(super::unit_class(unit(d))).mScale, |c| c.mScale)
     }
 }

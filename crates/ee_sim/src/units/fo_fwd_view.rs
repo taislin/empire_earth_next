@@ -37,18 +37,14 @@ pub(crate) fn sr_fwd(op: i32, a: u64) -> Option<i64> {
 ///
 /// # Safety
 /// As the host's: `a` and `b` live units, classes or a transformation, as each statement names them.
-pub(crate) unsafe fn ub_fwd(op: i32, a: u64, b: u64, c: i64, d: i64, e: i64) -> Option<i64> {
+pub(crate) fn ub_fwd(op: i32, a: u64, b: u64, c: i64, d: i64, e: i64) -> Option<i64> {
     use crate::units::cu_body::game::ee_units_cu_body;
     use crate::units::eu_body::game::ee_units_eu_body;
     // SAFETY: the host's contract: each statement calls the member's Rust body on live objects, as its C++ did
     unsafe {
         Some(match op {
             EE_UNITS_UB_BUILD_QUEUE_CLEAR => {
-                use crate::world::unit_arrays::RawArray;
-                (*((a as usize + crate::world::heads::COMPLEX_UNIT_FIELDS)
-                    as *mut crate::world::unit_fields::EeUnitsComplexUnitFields))
-                    .mBuildQueue
-                    .clear();
+                crate::units::rec::with_unit_mut(a, |u| u.complex.mBuildQueue.clear());
                 0
             }
             EE_UNITS_UB_IS_CRUSADER => i64::from(ee_units_uc_is(a, EE_UNITS_UC_IS_CRUSADER)),
@@ -85,7 +81,7 @@ pub(crate) unsafe fn ub_fwd(op: i32, a: u64, b: u64, c: i64, d: i64, e: i64) -> 
             // `gate class a->GetLastLinked(b)`
             EE_UNITS_UB_LAST_LINKED => {
                 let w = crate::units::uc_rest::EE_UNITS_UC_DO_R_LAST_LINKED;
-                crate::units::uc_rest::game::ee_units_uc_rest(w, p(a), null_mut(), b, 0, 0, null_mut())
+                crate::units::uc_rest::game::call(w, (a, 0), (b, 0, 0))
             }
             // `a->SetTransformation(*b, true)`
             EE_UNITS_UB_SET_TRANSFORMATION => {

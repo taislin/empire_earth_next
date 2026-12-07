@@ -460,7 +460,7 @@ impl EeUiForm {
         s.form_id = d.form_id as u32;
         s.use_tool_tips = d.use_tool_tips;
         s.draw_shadow = d.use_tool_tips;
-        s.help_delay = d.help_text_time_delay as u32;
+        s.help_delay = d.help_text_time_delay;
         s.music = music.to_vec();
         if s.music.last() != Some(&0) {
             s.music.push(0);
@@ -468,16 +468,16 @@ impl EeUiForm {
         let f = EeUiForm { host, s: Mutex::new(s), kind: Mutex::new(EeUiFormKind::Plain) };
         f.init();
         f.with(|s| {
-            s.layout.left_type = d.left_offset_type as u32;
+            s.layout.left_type = d.left_offset_type;
             s.layout.left_offset = d.left_offset;
-            s.layout.top_type = d.top_offset_type as u32;
+            s.layout.top_type = d.top_offset_type;
             s.layout.top_offset = d.top_offset;
-            s.layout.right_type = d.right_offset_type as u32;
+            s.layout.right_type = d.right_offset_type;
             s.layout.right_offset = d.right_offset;
-            s.layout.bottom_type = d.bottom_offset_type as u32;
+            s.layout.bottom_type = d.bottom_offset_type;
             s.layout.bottom_offset = d.bottom_offset;
-            s.designed_height = d.designed_height as u32;
-            s.designed_width = d.designed_width as u32;
+            s.designed_height = d.designed_height;
+            s.designed_width = d.designed_width;
             s.use_gdi = gdi;
             s.exclusive = d.use_exclusive_coords;
         });
@@ -757,6 +757,14 @@ impl EeUiForm {
     }
 
     pub fn draw_polygons(&self) -> isize {
+        if crate::iced_forms::drawn_by_iced(self.with(|s| s.form_id)) {
+            // iced draws this form (docs/progress/iced-migration-plan.md): its copies go unused
+            let lock = self.with(|s| s.lock);
+            self.op(Op::FormLockEnter, lock, 0);
+            self.with(|s| s.copies.clear());
+            self.op(Op::FormLockLeave, lock, 0);
+            return 0;
+        }
         let mut result = 0;
         let lock = self.with(|s| s.lock);
         self.op(Op::FormLockEnter, lock, 0);
@@ -802,6 +810,17 @@ impl EeUiForm {
     }
 
     pub fn draw_text(&self) -> isize {
+        if crate::iced_forms::drawn_by_iced(self.with(|s| s.form_id)) {
+            // iced draws this form: what the frame copied is spent as if drawn
+            self.with(|s| {
+                s.draws.iter_mut().for_each(|d| *d = 0);
+                if s.copied_popup != 0 {
+                    s.popup_draw_count = s.popup_draw_count.wrapping_sub(1);
+                    s.copied_popup = 0;
+                }
+            });
+            return 0;
+        }
         let mut result = 0;
         let count = self.with(|s| s.control_count);
         let draw_all = |result: &mut isize| {
@@ -1397,7 +1416,7 @@ impl EeUiForm {
                 s.pending_events[2] = a;
                 s.pending_events[3] = b;
             }),
-            C::AddHotKeyBuild => self.add_hot_key_build(a, b as u32 as u32, (b as u64 >> 32) != 0),
+            C::AddHotKeyBuild => self.add_hot_key_build(a, b as u32, (b as u64 >> 32) != 0),
             C::ClearAllClipRectangles => self.with(|s| s.clips.clear()),
             C::DrawBitmap => {
                 let p = UiPoint { x: f32::from_bits(b as u64 as u32), y: f32::from_bits((b as u64 >> 32) as u32) };

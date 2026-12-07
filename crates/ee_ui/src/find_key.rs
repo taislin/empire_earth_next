@@ -8,7 +8,7 @@
 use ee_base::plat_core::utf8;
 
 /// The key's lower- and upper-case first bytes (`UWideString(inKey)` after `ToLower`/`ToUpper`, then `[0]`).
-pub fn key_bytes(key: &[u8]) -> (u8, u8) {
+pub(crate) fn key_bytes(key: &[u8]) -> (u8, u8) {
     let n = key.iter().position(|&b| b == 0).unwrap_or(key.len());
     let mut lower = key[..n].to_vec();
     let mut upper = lower.clone();

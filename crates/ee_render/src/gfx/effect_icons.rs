@@ -36,7 +36,6 @@ pub struct EeGfxMarchingLists {
 }
 
 /// The marching icons' state.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeGfxEffectMarching {
     /// the offsets (made on first use; owned by the record)
@@ -69,7 +68,6 @@ impl Default for EeGfxEffectMarching {
 }
 
 /// What `IsIconShown` reads of the effect's unit.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxIconUnit {
     /// the effect has a unit

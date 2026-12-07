@@ -1,24 +1,19 @@
 //! `UWideString`'s storage and members (LLE lane round 4): the record the class holds by value (`EeUWideString`:
 //! the buffer, its byte length, its character length and its capacity, the original's four members in their
-//! order) and every member's work on it, on the platform's UTF-8 multibyte functions (`PlatMbs*`, decision D6) as
-//! the original called them.
+//! order) and every member's work on it, on UTF-8 multibyte operations (`plat_core::utf8`, decision D6).
 //!
-//! As for `UString` (`record.rs`), each function is the original's steps in order on raw pointers, the buffer is
-//! zero-filled and sized by the capacity, and a replaced buffer is freed after the copy that may read it. The
-//! original's quirks stay: `operator=` and `CopyString` shrink a much larger buffer to whole default-sized blocks,
-//! `operator+=` tests against the free space plus 2, `GetIndexedSubstring` truncates its result without measuring
-//! it again (its lengths are the whole tail's), `Import` measures the input's characters.
-//!
-//! Changed: `Tokenize` holds a character in 5 bytes (the original's 3 overflowed on a 4-byte UTF-8 character);
-//! `sprintf` that does not fit grows the buffer (the original formatted past it).
+//! The buffer is zero-filled and sized by the capacity, and a replaced buffer is freed after any copy that may
+//! read it. The original's quirks stay: `operator=` and `CopyString` shrink a much larger buffer to whole
+//! default-sized blocks, `operator+=` tests against the free space plus 2, `GetIndexedSubstring` truncates its
+//! result without measuring it again (its lengths are the whole tail's), `Import` measures the input's characters.
 
-use std::ffi::c_char;
+use std::borrow::Cow;
+use std::ffi::{c_char, CStr};
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::plat_core::string::{PlatMbsInc, PlatMbsLen, PlatMbsNBCnt, PlatMbsNCmp, PlatMbsNCpy, PlatMbsNInc};
-
-use crate::ustring::record::{allocate, convert_loaded, copy, release, strlen};
+use crate::plat_core::utf8;
+use crate::ustring::record::{allocate, allocate_bytes, c_len, convert_loaded, release, text};
 
 /// A `UWideString`'s state, Rust-owned behind the C++ class's pointer ([`crate::ustring::EeUWideStringObj`]);
 /// opaque to C++.
@@ -41,149 +36,461 @@ fn default_allocation() -> u32 {
     DEFAULT_ALLOCATION.load(Ordering::Relaxed) as u32
 }
 
-unsafe fn mbslen(p: *const c_char) -> u32 {
-    PlatMbsLen(p.cast()) as u32
+fn mbslen(bytes: &[u8]) -> u32 {
+    utf8::char_len(bytes) as u32
 }
 
-unsafe fn nbcnt(p: *const c_char, characters: u32) -> u32 {
-    PlatMbsNBCnt(p.cast(), characters as usize) as u32
+fn nbcnt(bytes: &[u8], characters: u32) -> u32 {
+    utf8::bytes_of_chars(bytes, characters as usize) as u32
 }
 
-unsafe fn ninc(p: *const c_char, characters: u32) -> *mut c_char {
-    PlatMbsNInc(p.cast(), characters as usize).cast()
-}
-
-/// `strcpy` (overlap allowed).
-unsafe fn strcpy(to: *mut c_char, from: *const c_char) {
-    copy(from, to, strlen(from) + 1);
-}
-
-/// `strcat` (the source measured before the copy).
-unsafe fn strcat(to: *mut c_char, from: *const c_char) {
-    strcpy(to.add(strlen(to) as usize), from);
-}
-
-/// The lengths of what the buffer holds now.
-unsafe fn measure(s: *mut EeUWideString) {
-    (*s).length = mbslen((*s).string);
-    (*s).byte_length = nbcnt((*s).string, (*s).length);
-}
-
-/// The buffer for `size` bytes, as `operator=` and `CopyString` size it: a larger size takes a buffer of exactly
-/// that; a smaller one shrinks the buffer to whole default-sized blocks when it is a block or more too big. Returns
-/// the replaced buffer (to free after the copy) when there is one.
-unsafe fn fit(s: *mut EeUWideString, size: u32) -> Option<(*mut c_char, u32)> {
-    if size == (*s).capacity {
-        return None;
+/// `_mbsncpy`: copies the first `characters` characters of `src` into `dst`, padding with NULs up to `characters` bytes.
+fn mbsncpy(dst: &mut [u8], src: &[u8], characters: usize) {
+    let n = utf8::bytes_of_chars(src, characters);
+    dst[..n].copy_from_slice(&src[..n]);
+    if n < characters {
+        dst[n..characters].fill(0);
     }
-    let old = ((*s).string, (*s).capacity);
-    if size > (*s).capacity {
-        (*s).capacity = size;
-    } else {
-        let d = default_allocation();
-        let blocks = (size.wrapping_sub(1)) / d + 1;
-        if (((*s).capacity.wrapping_sub(1) / d).wrapping_sub(blocks).wrapping_add(1) as i32) <= 0 {
-            return None;
+}
+
+impl Default for EeUWideString {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EeUWideString {
+    /// `UWideString()`: empty, the default capacity.
+    pub fn new() -> Self {
+        let capacity = default_allocation();
+        Self { string: allocate(capacity), byte_length: 0, length: 0, capacity }
+    }
+
+    /// `UWideString(unsigned long)`: empty, room for `characters` characters of two bytes and the terminator.
+    pub fn with_characters(characters: u32) -> Self {
+        let capacity = characters.wrapping_mul(2).wrapping_add(2);
+        Self { string: allocate(capacity), byte_length: 0, length: 0, capacity }
+    }
+
+    /// `UWideString(const char*)`: room for two bytes a character and the terminator, or the bytes and the terminator
+    /// when they need more (port, decision D6).
+    pub fn from_bytes(source: &[u8]) -> Self {
+        let src = &source[..c_len(source)];
+        let length = mbslen(src);
+        let byte_length = nbcnt(src, length);
+        let mut capacity = length.wrapping_mul(2).wrapping_add(2);
+        if capacity < byte_length + 1 {
+            capacity = byte_length + 1;
         }
-        (*s).capacity = d.wrapping_mul(blocks);
+        let mut s = Self { string: allocate(capacity), byte_length, length, capacity };
+        let buf = s.buf_mut();
+        buf[..src.len()].copy_from_slice(src);
+        buf[src.len()] = 0;
+        s
     }
-    (*s).string = allocate((*s).capacity);
-    Some(old)
-}
 
-unsafe fn free_old(old: Option<(*mut c_char, u32)>) {
-    if let Some((p, capacity)) = old {
-        release(p, capacity);
+    /// `UWideString` from a Rust `&str`.
+    pub fn from_str_bytes(source: &str) -> Self {
+        Self::from_bytes(source.as_bytes())
     }
-}
 
-// ------------------------------------------------------------------------------------------- the constructors
-
-/// `UWideString()`: empty, the default capacity.
-///
-/// # Safety
-/// `s` points at a record to initialise.
-pub unsafe fn ee_uwstring_init(s: *mut EeUWideString) {
-    (*s).capacity = default_allocation();
-    (*s).string = allocate((*s).capacity);
-    (*s).length = 0;
-    (*s).byte_length = 0;
-}
-
-/// `UWideString(const UWideString&)`: the source's lengths and capacity, its text.
-///
-/// # Safety
-/// As [`ee_uwstring_init`]; `source` is a live record.
-pub unsafe fn ee_uwstring_init_copy(s: *mut EeUWideString, source: *const EeUWideString) {
-    (*s).length = (*source).length;
-    (*s).byte_length = (*source).byte_length;
-    (*s).capacity = (*source).capacity;
-    (*s).string = allocate((*s).capacity);
-    // strcpy, kept inside the buffer
-    copy((*source).string, (*s).string, (strlen((*source).string) + 1).min((*s).capacity.max(1)));
-}
-
-/// `UWideString(const char*)`: room for two bytes a character and the terminator, or the bytes and the terminator
-/// when they need more (port, decision D6).
-///
-/// # Safety
-/// As [`ee_uwstring_init`]; `source` is a C string.
-pub unsafe fn ee_uwstring_init_text(s: *mut EeUWideString, source: *const c_char) {
-    (*s).length = mbslen(source);
-    (*s).byte_length = nbcnt(source, (*s).length);
-    (*s).capacity = (*s).length.wrapping_mul(2).wrapping_add(2);
-    if (*s).capacity < (*s).byte_length + 1 {
-        (*s).capacity = (*s).byte_length + 1;
+    /// `UWideString(const UWideString&)`: the source's lengths and capacity, its text.
+    pub fn clone_record(&self) -> Self {
+        let mut s = Self {
+            string: allocate(self.capacity),
+            byte_length: self.byte_length,
+            length: self.length,
+            capacity: self.capacity,
+        };
+        let src = self.as_bytes();
+        let n = (src.len() + 1).min((self.capacity as usize).max(1));
+        s.buf_mut()[..n].copy_from_slice(&self.buf()[..n]);
+        s
     }
-    (*s).string = allocate((*s).capacity);
-    strcpy((*s).string, source);
-}
 
-/// `UWideString(unsigned long)`: empty, room for `characters` characters of two bytes and the terminator.
-///
-/// # Safety
-/// As [`ee_uwstring_init`].
-pub unsafe fn ee_uwstring_init_characters(s: *mut EeUWideString, characters: u32) {
-    (*s).capacity = characters.wrapping_mul(2).wrapping_add(2);
-    (*s).string = allocate((*s).capacity);
-    (*s).length = 0;
-    (*s).byte_length = 0;
-}
+    /// The full allocated buffer (`capacity.max(1)` bytes, or empty if null).
+    pub(crate) fn buf(&self) -> &[u8] {
+        if self.string.is_null() {
+            &[]
+        } else {
+            // SAFETY: a live EeUWideString's buffer has `capacity.max(1)` bytes.
+            unsafe { std::slice::from_raw_parts(self.string.cast::<u8>(), (self.capacity as usize).max(1)) }
+        }
+    }
 
-/// `~UWideString()`.
-///
-/// # Safety
-/// `s` is a live record; it is dead afterwards.
-pub unsafe fn ee_uwstring_free(s: *mut EeUWideString) {
-    release((*s).string, (*s).capacity);
-    (*s).string = ptr::null_mut();
+    /// Mutable view of the full allocated buffer (`capacity.max(1)` bytes, or empty if null).
+    pub(crate) fn buf_mut(&mut self) -> &mut [u8] {
+        if self.string.is_null() {
+            &mut []
+        } else {
+            // SAFETY: a live EeUWideString's buffer has `capacity.max(1)` exclusively owned bytes.
+            unsafe { std::slice::from_raw_parts_mut(self.string.cast::<u8>(), (self.capacity as usize).max(1)) }
+        }
+    }
+
+    /// Replaces the buffer with `(fresh, new_capacity)` and frees the previous buffer.
+    fn replace_buf(&mut self, fresh: *mut c_char, new_capacity: u32) {
+        let (old_ptr, old_cap) = (self.string, self.capacity);
+        self.string = fresh;
+        self.capacity = new_capacity;
+        // SAFETY: `old_ptr` was allocated by `allocate`/`allocate_bytes` with `old_cap`.
+        unsafe { release(old_ptr, old_cap) };
+    }
+
+    /// Frees the buffer and nulls `self.string`.
+    pub fn free_buffer(&mut self) {
+        self.replace_buf(ptr::null_mut(), self.capacity);
+    }
+
+    /// The bytes up to the first NUL terminator.
+    pub fn as_bytes(&self) -> &[u8] {
+        let b = self.buf();
+        &b[..c_len(b)]
+    }
+
+    /// CStr view of the text up to the first NUL terminator (empty if null).
+    pub fn as_cstr(&self) -> &CStr {
+        CStr::from_bytes_until_nul(self.buf()).unwrap_or(c"")
+    }
+
+    /// Lossy UTF-8 view of the text up to the first NUL terminator.
+    pub fn as_str_lossy(&self) -> Cow<'_, str> {
+        String::from_utf8_lossy(self.as_bytes())
+    }
+
+    /// The lengths of what the buffer holds now.
+    fn measure(&mut self) {
+        let b = self.as_bytes();
+        let len = mbslen(b);
+        let byte_len = nbcnt(b, len);
+        self.length = len;
+        self.byte_length = byte_len;
+    }
+
+    /// `Clear`: empty, the buffer kept.
+    pub fn clear(&mut self) {
+        if !self.string.is_null() {
+            self.buf_mut()[0] = 0;
+        }
+        self.length = 0;
+        self.byte_length = 0;
+    }
+
+    /// `Reallocate`: an empty buffer of `size + 1` bytes.
+    pub fn reallocate(&mut self, size: u32) {
+        let new_cap = size.wrapping_add(1);
+        self.replace_buf(allocate(new_cap), new_cap);
+        self.length = 0;
+        self.byte_length = 0;
+    }
+
+    /// Fits the buffer for `size` bytes, as `operator=` and `CopyString` size it.
+    fn fit(&mut self, size: u32) {
+        if size == self.capacity {
+            return;
+        }
+        let new_cap = if size > self.capacity {
+            size
+        } else {
+            let d = default_allocation();
+            let blocks = (size.wrapping_sub(1)) / d + 1;
+            if (((self.capacity.wrapping_sub(1) / d).wrapping_sub(blocks).wrapping_add(1)) as i32) <= 0 {
+                return;
+            }
+            d.wrapping_mul(blocks)
+        };
+        self.replace_buf(allocate(new_cap), new_cap);
+    }
+
+    /// `operator=(const UWideString&)`.
+    pub fn assign_from(&mut self, source: &EeUWideString) {
+        if source.length == 0 {
+            self.clear();
+            return;
+        }
+        self.fit(source.capacity);
+        if !source.string.is_null() {
+            let src = source.as_bytes();
+            let buf = self.buf_mut();
+            buf[..src.len()].copy_from_slice(src);
+            buf[src.len()] = 0;
+        }
+        self.measure();
+    }
+
+    /// `operator=(const char*)` from a byte slice (up to its first NUL).
+    pub fn assign_bytes(&mut self, source: &[u8]) {
+        let src = &source[..c_len(source)];
+        self.fit(nbcnt(src, mbslen(src)) + 2);
+        let buf = self.buf_mut();
+        buf[..src.len()].copy_from_slice(src);
+        buf[src.len()] = 0;
+        self.measure();
+    }
+
+    /// `operator=(const char*)` from a Rust `&str`.
+    pub fn assign_str(&mut self, source: &str) {
+        self.assign_bytes(source.as_bytes());
+    }
+
+    fn copy_characters(&mut self, src: &[u8], count: u32) {
+        let buf = self.buf_mut();
+        mbsncpy(buf, src, count as usize);
+        let cut = utf8::bytes_of_chars(&buf[..c_len(buf)], count as usize);
+        buf[cut] = 0;
+        self.measure();
+    }
+
+    /// `CopyString(const UWideString&, count)`.
+    pub fn copy_from(&mut self, source: &EeUWideString, count: u32) {
+        if source.length == 0 {
+            self.clear();
+            return;
+        }
+        self.fit(source.capacity);
+        self.copy_characters(source.as_bytes(), count);
+    }
+
+    /// `CopyString(const char*, count)`.
+    pub fn copy_bytes(&mut self, source: &[u8], count: u32) {
+        let src = &source[..c_len(source)];
+        self.fit(nbcnt(src, count) + 1);
+        self.copy_characters(src, count);
+    }
+
+    /// `operator+=`: appends `source` bytes.
+    pub fn append_bytes(&mut self, source: &[u8]) {
+        let src = &source[..c_len(source)];
+        let cur_bytes = self.as_bytes();
+        let cur_len = cur_bytes.len();
+        let cur_nb = nbcnt(cur_bytes, mbslen(cur_bytes));
+        let added = nbcnt(src, mbslen(src));
+        let size = cur_nb + added + 2;
+        if size < self.capacity.wrapping_sub(cur_nb).wrapping_add(2) {
+            let buf = self.buf_mut();
+            buf[cur_len..cur_len + src.len()].copy_from_slice(src);
+            buf[cur_len + src.len()] = 0;
+        } else {
+            let mut v = vec![0u8; (size as usize).max(1)];
+            v[..cur_len].copy_from_slice(cur_bytes);
+            v[cur_len..cur_len + src.len()].copy_from_slice(src);
+            v[cur_len + src.len()] = 0;
+            let fresh = Box::into_raw(v.into_boxed_slice()).cast();
+            self.replace_buf(fresh, size);
+        }
+        self.measure();
+    }
+
+    /// `operator+=` from a Rust `&str`.
+    pub fn append_str(&mut self, source: &str) {
+        self.append_bytes(source.as_bytes());
+    }
+
+    /// `InsertString`: inserts `source` at character `position`, keeping the old tail unless `replace`.
+    pub fn insert_bytes(&mut self, source: &[u8], position: u32, replace: bool) {
+        let src = &source[..c_len(source)];
+        let this = self.as_bytes();
+        let added = nbcnt(src, mbslen(src));
+        let cur_nb = nbcnt(this, mbslen(this));
+        let size = if replace { nbcnt(this, position) + added + 2 } else { cur_nb + added + 2 };
+        let available = self.capacity.wrapping_sub(cur_nb).wrapping_add(2);
+        let new_cap = if size > available || size > self.capacity { size } else { self.capacity };
+        let mut fresh = vec![0u8; (new_cap as usize).max(1)];
+        mbsncpy(&mut fresh, this, position as usize);
+        let insert_at = utf8::bytes_of_chars(&fresh[..c_len(&fresh)], position as usize);
+        fresh[insert_at..insert_at + src.len()].copy_from_slice(src);
+        let after_src = insert_at + src.len();
+        fresh[after_src] = 0;
+        if !replace {
+            let tail_off = utf8::bytes_of_chars(this, position as usize);
+            let tail = &this[tail_off..];
+            fresh[after_src..after_src + tail.len()].copy_from_slice(tail);
+            fresh[after_src + tail.len()] = 0;
+        }
+        let fresh_ptr = Box::into_raw(fresh.into_boxed_slice()).cast();
+        self.replace_buf(fresh_ptr, new_cap);
+        self.measure();
+    }
+
+    /// `operator[]`: the first byte of character `index`, 0 outside the length.
+    pub fn at(&self, index: i32) -> i8 {
+        if index >= 0 && index < self.length as i32 {
+            let b = self.as_bytes();
+            let off = utf8::bytes_of_chars(b, index as usize);
+            b.get(off).copied().unwrap_or(0) as i8
+        } else {
+            0
+        }
+    }
+
+    fn find_impl(&self, needle: &[u8], needle_length: Option<u32>, start: u32) -> u32 {
+        let needle = &needle[..c_len(needle)];
+        let characters = mbslen(needle);
+        let compared = needle_length.unwrap_or(characters);
+        let mut index = start;
+        let last = self.length.wrapping_sub(compared) as i32;
+        let last = if last > 0 { last } else { 0 } as u32;
+        let mut result = self.length;
+        if self.length >= characters {
+            let hay = self.as_bytes();
+            let mut off = utf8::bytes_of_chars(hay, start as usize);
+            while index <= last {
+                let tail = if off <= hay.len() { &hay[off..] } else { &[] };
+                if utf8::compare_chars(tail, needle, compared as usize) == 0 {
+                    result = index;
+                    break;
+                }
+                index += 1;
+                off = if off < hay.len() { utf8::next(hay, off) } else { off + 1 };
+            }
+        }
+        result
+    }
+
+    /// `Find(const UWideString&, start)`.
+    pub fn find_wide(&self, needle: &EeUWideString, start: u32) -> u32 {
+        self.find_impl(needle.as_bytes(), Some(needle.length), start)
+    }
+
+    /// `Find(const char*, start)`.
+    pub fn find_bytes(&self, needle: &[u8], start: u32) -> u32 {
+        self.find_impl(needle, None, start)
+    }
+
+    /// `GetBytesUsedToSave`: a 4-byte size, the bytes of the characters and the terminator.
+    pub fn bytes_to_save(&self) -> u32 {
+        nbcnt(self.as_bytes(), self.length) + 5
+    }
+
+    /// `GetExportSize`: a 4-byte size, the bytes and a 2-byte terminator.
+    pub fn export_size(&self) -> u32 {
+        self.as_bytes().len() as u32 + 6
+    }
+
+    /// `Export`: writes the size (bytes + 2, 4 bytes little-endian), the bytes, and a 2-byte zero into `out`.
+    pub fn export(&self, out: &mut [u8]) {
+        let bytes = self.as_bytes();
+        let size = (bytes.len() as u32).wrapping_add(2);
+        out[..4].copy_from_slice(&size.to_le_bytes());
+        out[4..4 + bytes.len()].copy_from_slice(bytes);
+        out[4 + bytes.len()..6 + bytes.len()].fill(0);
+    }
+
+    /// `Import`: reads a size and that many bytes (`Export`'s form). Returns bytes consumed.
+    pub fn import_bytes(&mut self, data: &[u8]) -> u32 {
+        let size = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+        let payload = &data[4..4 + size as usize];
+        let text_bytes = &payload[..c_len(payload)];
+        let length = mbslen(text_bytes);
+        if self.capacity < size {
+            self.reallocate(size);
+        }
+        self.buf_mut()[..size as usize].copy_from_slice(payload);
+        self.length = length;
+        self.byte_length = nbcnt(self.as_bytes(), length);
+        size + 4
+    }
+
+    /// `GetChecksum`'s value: the bytes (signed) weighted by position plus 2 over the character length, times it.
+    pub fn checksum(&self) -> u32 {
+        let buf = self.buf();
+        let mut sum: u32 = 0;
+        for i in 0..self.length {
+            let byte = buf[i as usize] as i8 as i64 as u32;
+            sum = sum.wrapping_add(byte.wrapping_mul(i.wrapping_add(2)));
+        }
+        self.length.wrapping_mul(sum)
+    }
+
+    /// `GetIndexedSubstring(first, last)`: characters `first` through `last`, keeping the tail's lengths.
+    pub fn indexed_substring(&self, first: u32, last: u32) -> Self {
+        let mut out = Self::new();
+        let src = self.as_bytes();
+        let start = utf8::bytes_of_chars(src, first as usize);
+        out.assign_bytes(&src[start..]);
+        let cut = utf8::bytes_of_chars(out.as_bytes(), last.wrapping_sub(first).wrapping_add(1) as usize);
+        out.buf_mut()[cut] = 0;
+        out
+    }
+
+    /// `Tokenize`: the tokens between separator characters as `(first, last)` character pairs (empty ones skipped).
+    pub fn tokenize(&self, separators: &EeUWideString) -> Vec<(u32, u32)> {
+        let not_found = separators.length;
+        let hay = self.as_bytes();
+        let (mut start, mut between) = (0u32, true);
+        let mut pairs = Vec::new();
+        let mut character = [0u8; 5];
+        let mut off = 0usize;
+        for i in 0..=self.length {
+            let tail = if off < hay.len() { &hay[off..] } else { &[] };
+            mbsncpy(&mut character, tail, 1);
+            let cut = utf8::bytes_of_chars(&character[..c_len(&character)], 1);
+            character[cut] = 0;
+            let found = separators.find_bytes(&character, 0) != not_found;
+            if between {
+                if !found {
+                    between = false;
+                    start = i;
+                }
+            } else if found || i == self.length {
+                pairs.push((start, i.wrapping_sub(1)));
+                between = true;
+            }
+            if off < hay.len() {
+                off = utf8::next(hay, off);
+            }
+        }
+        pairs
+    }
+
+    /// `Load`'s buffer for a stored size: grown to `size + 1` when smaller, `size + 1` bytes zeroed.
+    pub fn load_buffer(&mut self, size: u32) -> &mut [u8] {
+        let needed = size.wrapping_add(1);
+        if self.capacity < needed {
+            self.replace_buf(allocate(needed), needed);
+        }
+        let buf = self.buf_mut();
+        buf[..size as usize + 1].fill(0);
+        &mut buf[..size as usize]
+    }
+
+    /// `Load`'s end after the bytes were read: terminated at `size`, converted from Windows-1252 when needed, measured.
+    pub fn load_end(&mut self, size: u32) {
+        self.buf_mut()[size as usize] = 0;
+        if let Some((fresh, new_cap)) = convert_loaded(self.as_bytes()) {
+            self.replace_buf(fresh, new_cap);
+        }
+        self.measure();
+    }
+
+    /// `sprintf(UWideString&, ...)` equivalent: adopts `formatted` bytes, growing the buffer if needed.
+    pub fn format_bytes(&mut self, formatted: &[u8]) {
+        let size = formatted.len() as u32 + 1;
+        if size <= self.capacity {
+            let buf = self.buf_mut();
+            buf[..formatted.len()].copy_from_slice(formatted);
+            buf[formatted.len()] = 0;
+        } else {
+            self.replace_buf(allocate_bytes(formatted), size);
+        }
+        self.measure();
+    }
 }
 
 /// `UWideString::SetDefaultAllocationLength`.
-pub fn ee_uwstring_set_default_allocation(length: u32) {
+#[cfg(test)]
+pub(crate) fn set_wide_default_allocation(length: u32) {
     DEFAULT_ALLOCATION.store(length as usize, Ordering::Relaxed);
 }
+
+// ------------------------------------------------------------------------------------------- the C interface
 
 /// `Clear`: empty, the buffer kept.
 ///
 /// # Safety
 /// `s` is a live record.
 pub unsafe fn ee_uwstring_clear(s: *mut EeUWideString) {
-    *(*s).string = 0;
-    (*s).length = 0;
-    (*s).byte_length = 0;
-}
-
-/// `Reallocate`: an empty buffer of `size + 1` bytes.
-///
-/// # Safety
-/// `s` is a live record.
-pub unsafe fn ee_uwstring_reallocate(s: *mut EeUWideString, size: u32) {
-    release((*s).string, (*s).capacity);
-    (*s).length = 0;
-    (*s).byte_length = 0;
-    (*s).capacity = size.wrapping_add(1);
-    (*s).string = allocate((*s).capacity);
+    (*s).clear();
 }
 
 // ------------------------------------------------------------------------------------------- assignment
@@ -198,16 +505,7 @@ pub unsafe fn ee_uwstring_assign(s: *mut EeUWideString, source: *const EeUWideSt
     if ptr::eq(s, source) {
         return;
     }
-    if (*source).length == 0 {
-        ee_uwstring_clear(s);
-        return;
-    }
-    let old = fit(s, (*source).capacity);
-    if !(*source).string.is_null() {
-        strcpy((*s).string, (*source).string);
-    }
-    free_old(old);
-    measure(s);
+    (*s).assign_from(&*source);
 }
 
 /// `operator=(const char*)`: the buffer fitted to the text's bytes plus 2, the text copied.
@@ -215,10 +513,8 @@ pub unsafe fn ee_uwstring_assign(s: *mut EeUWideString, source: *const EeUWideSt
 /// # Safety
 /// `s` is a live record, `source` a C string.
 pub unsafe fn ee_uwstring_assign_text(s: *mut EeUWideString, source: *const c_char) {
-    let old = fit(s, nbcnt(source, mbslen(source)) + 2);
-    strcpy((*s).string, source);
-    free_old(old);
-    measure(s);
+    let src = text(source).to_vec();
+    (*s).assign_bytes(&src);
 }
 
 /// `CopyString(const UWideString&, count)`: the first `count` characters of the source (an empty source empties
@@ -228,11 +524,13 @@ pub unsafe fn ee_uwstring_assign_text(s: *mut EeUWideString, source: *const c_ch
 /// Both are live records; `count` is at most the source's characters.
 pub unsafe fn ee_uwstring_copy(s: *mut EeUWideString, source: *const EeUWideString, count: u32) {
     if (*source).length == 0 {
-        ee_uwstring_clear(s);
+        (*s).clear();
         return;
     }
-    let old = fit(s, (*source).capacity);
-    copy_characters(s, (*source).string, count, old);
+    let cap = (*source).capacity;
+    let src = (*source).as_bytes().to_vec();
+    (*s).fit(cap);
+    (*s).copy_characters(&src, count);
 }
 
 /// `CopyString(const char*, count)`: the first `count` characters of the text, the buffer fitted to their bytes
@@ -241,18 +539,8 @@ pub unsafe fn ee_uwstring_copy(s: *mut EeUWideString, source: *const EeUWideStri
 /// # Safety
 /// `s` is a live record, `source` a C string of at least `count` characters.
 pub unsafe fn ee_uwstring_copy_text(s: *mut EeUWideString, source: *const c_char, count: u32) {
-    let old = fit(s, nbcnt(source, count) + 1);
-    copy_characters(s, source, count, old);
-}
-
-unsafe fn copy_characters(s: *mut EeUWideString, source: *const c_char, count: u32, old: Option<(*mut c_char, u32)>) {
-    // the source may be the string's own buffer (`CopyString` of itself): copied out first
-    let mut text = crate::ustring::record::text(source).to_vec();
-    text.push(0);
-    PlatMbsNCpy((*s).string.cast(), text.as_ptr(), count as usize);
-    *ninc((*s).string, count) = 0;
-    free_old(old);
-    measure(s);
+    let src = text(source).to_vec();
+    (*s).copy_bytes(&src, count);
 }
 
 /// The two `operator+=`s: appends the text when it fits the free space plus 2 (the original's test), else moves to
@@ -261,21 +549,8 @@ unsafe fn copy_characters(s: *mut EeUWideString, source: *const c_char, count: u
 /// # Safety
 /// `s` is a live record, `source` a C string.
 pub unsafe fn ee_uwstring_append(s: *mut EeUWideString, source: *const c_char) {
-    let length = mbslen((*s).string);
-    let added = nbcnt(source, mbslen(source));
-    let size = nbcnt((*s).string, length) + added + 2;
-    if size < (*s).capacity.wrapping_sub(nbcnt((*s).string, mbslen((*s).string))).wrapping_add(2) {
-        strcat((*s).string, source);
-    } else {
-        let old = ((*s).string, (*s).capacity);
-        (*s).capacity = size;
-        let fresh = allocate(size);
-        strcpy(fresh, old.0);
-        strcat(fresh, source);
-        (*s).string = fresh;
-        release(old.0, old.1);
-    }
-    measure(s);
+    let src = text(source).to_vec();
+    (*s).append_bytes(&src);
 }
 
 /// `InsertString`: the text at character `position`, the old tail after it unless `replace`; always into a new
@@ -284,24 +559,8 @@ pub unsafe fn ee_uwstring_append(s: *mut EeUWideString, source: *const c_char) {
 /// # Safety
 /// `s` is a live record, `source` a C string (it may lie in the string's own buffer).
 pub unsafe fn ee_uwstring_insert(s: *mut EeUWideString, source: *const c_char, position: u32, replace: bool) {
-    let this = (*s).string;
-    let added = nbcnt(source, mbslen(source));
-    let size = if replace { nbcnt(this, position) + added + 2 } else { nbcnt(this, mbslen(this)) + added + 2 };
-    let available = (*s).capacity.wrapping_sub(nbcnt(this, mbslen(this))).wrapping_add(2);
-    let old_capacity = (*s).capacity;
-    if size > available || size > (*s).capacity {
-        (*s).capacity = size;
-    }
-    let fresh = allocate((*s).capacity);
-    PlatMbsNCpy(fresh.cast(), this.cast(), position as usize);
-    let insert = ninc(fresh, position);
-    strcpy(insert, source);
-    if !replace {
-        strcat(insert, ninc(this, position));
-    }
-    release(this, old_capacity);
-    (*s).string = fresh;
-    measure(s);
+    let src = text(source).to_vec();
+    (*s).insert_bytes(&src, position, replace);
 }
 
 // ------------------------------------------------------------------------------------------- reads
@@ -311,78 +570,7 @@ pub unsafe fn ee_uwstring_insert(s: *mut EeUWideString, source: *const c_char, p
 /// # Safety
 /// `s` is a live record.
 pub unsafe fn ee_uwstring_at(s: *const EeUWideString, index: i32) -> c_char {
-    if index >= 0 && index < (*s).length as i32 {
-        return *ninc((*s).string, index as u32);
-    }
-    0
-}
-
-/// `Find`: the first character position at or after `start` where `needle` occurs, the length when none.
-/// `needle_length` is the needle's `mLength` (`UWideString` overload), or `None` for its measured characters
-/// (`const char*`).
-unsafe fn find(s: *const EeUWideString, needle: *const c_char, needle_length: Option<u32>, start: u32) -> u32 {
-    let characters = mbslen(needle);
-    let compared = needle_length.unwrap_or(characters);
-    let mut index = start;
-    let last = (*s).length.wrapping_sub(compared) as i32;
-    let last = if last > 0 { last } else { 0 } as u32;
-    let mut result = (*s).length;
-    if (*s).length >= characters {
-        let mut position = ninc((*s).string, start).cast::<u8>();
-        while index <= last {
-            if PlatMbsNCmp(position, needle.cast(), compared as usize) == 0 {
-                result = index;
-                break;
-            }
-            index += 1;
-            position = PlatMbsInc(position);
-        }
-    }
-    result
-}
-
-/// `Find(const UWideString&, start)`.
-///
-/// # Safety
-/// Both are live records whose lengths are their texts' (not a `GetIndexedSubstring` result).
-pub unsafe fn ee_uwstring_find(s: *const EeUWideString, needle: *const EeUWideString, start: u32) -> u32 {
-    find(s, (*needle).string, Some((*needle).length), start)
-}
-
-/// `Find(const char*, start)`.
-///
-/// # Safety
-/// As [`ee_uwstring_find`]; `needle` is a C string.
-pub unsafe fn ee_uwstring_find_text(s: *const EeUWideString, needle: *const c_char, start: u32) -> u32 {
-    find(s, needle, None, start)
-}
-
-/// `GetBytesUsedToSave`: a 4-byte size, the bytes of the characters and the terminator.
-///
-/// # Safety
-/// `s` is a live record.
-pub unsafe fn ee_uwstring_bytes_to_save(s: *const EeUWideString) -> u32 {
-    nbcnt((*s).string, (*s).length) + 5
-}
-
-/// `GetExportSize`: a 4-byte size, the bytes and a 2-byte terminator.
-///
-/// # Safety
-/// `s` is a live record.
-pub unsafe fn ee_uwstring_export_size(s: *const EeUWideString) -> u32 {
-    strlen((*s).string) + 6
-}
-
-/// `Export`: the size (bytes + 2, 4 bytes little-endian), the bytes, a 2-byte zero.
-///
-/// # Safety
-/// `s` is a live record, `out` has room for [`ee_uwstring_export_size`] bytes.
-pub unsafe fn ee_uwstring_export(s: *const EeUWideString, out: *mut u8) {
-    let length = strlen((*s).string);
-    let size = (length as u32).wrapping_add(2);
-    ptr::copy_nonoverlapping(size.to_le_bytes().as_ptr(), out, 4);
-    copy((*s).string, out.add(4).cast(), length);
-    ptr::write_bytes(out.add(4 + length as usize), 0, 2);
+    (*s).at(index) as c_char
 }
 
 /// `Import`: a size and that many bytes (`Export`'s form); the buffer grows (emptied) when the size is more than
@@ -391,44 +579,11 @@ pub unsafe fn ee_uwstring_export(s: *const EeUWideString, out: *mut u8) {
 /// # Safety
 /// `s` is a live record; `data` holds a size and that many bytes, with a terminator among them.
 pub unsafe fn ee_uwstring_import(s: *mut EeUWideString, data: *const u8) -> u32 {
-    let mut size = [0u8; 4];
-    ptr::copy_nonoverlapping(data, size.as_mut_ptr(), 4);
-    let size = u32::from_le_bytes(size) as u32;
-    let text = data.add(4).cast::<c_char>();
-    let length = mbslen(text);
-    if (*s).capacity < size {
-        ee_uwstring_reallocate(s, size);
-    }
-    copy(text, (*s).string, size);
-    (*s).length = length;
-    (*s).byte_length = nbcnt((*s).string, length);
-    size + 4
-}
-
-/// `GetChecksum`'s value: the bytes (signed) weighted by position plus 2 over the character length, times it.
-///
-/// # Safety
-/// `s` is a live record.
-pub unsafe fn ee_uwstring_checksum(s: *const EeUWideString) -> u32 {
-    let mut sum: u32 = 0;
-    for i in 0..(*s).length {
-        let byte = *(*s).string.add(i as usize) as i8 as i64 as u32;
-        sum = sum.wrapping_add(byte.wrapping_mul(i.wrapping_add(2)));
-    }
-    (*s).length.wrapping_mul(sum)
-}
-
-// ------------------------------------------------------------------------------------------- new strings
-
-/// `GetIndexedSubstring(first, last)`: `out` (uninitialised) becomes characters `first` through `last`; its
-/// lengths stay the whole tail's from `first` (the original did not measure the cut).
-///
-/// # Safety
-/// `out` is a record to initialise, `s` a live record.
-pub unsafe fn ee_uwstring_indexed_substring(out: *mut EeUWideString, s: *const EeUWideString, first: u32, last: u32) {
-    ee_uwstring_init(out);
-    ee_uwstring_assign_text(out, ninc((*s).string, first));
-    *ninc((*out).string, last.wrapping_sub(first).wrapping_add(1)) = 0;
+    let mut size_bytes = [0u8; 4];
+    ptr::copy_nonoverlapping(data, size_bytes.as_mut_ptr(), 4);
+    let size = u32::from_le_bytes(size_bytes) as usize;
+    let slice = std::slice::from_raw_parts(data, 4 + size);
+    (*s).import_bytes(slice)
 }
 
 /// `operator+`: `out` (uninitialised) is made with room for `characters` characters (the left's length plus the
@@ -442,113 +597,15 @@ pub unsafe fn ee_uwstring_concat(
     left: *const EeUWideString,
     right: *const c_char,
 ) {
-    ee_uwstring_init_characters(out, characters);
-    ee_uwstring_assign(out, left);
-    ee_uwstring_append(out, right);
-}
-
-/// `Tokenize`: the tokens between separator characters as (first, last) character pairs (empty ones skipped), each
-/// character looked up in `separators` with `Find` as the original did. Returns the count (at most `length + 1`).
-///
-/// # Safety
-/// Both are live records whose lengths are their texts'; `out` has room for `2 * (length + 1)` values.
-pub unsafe fn ee_uwstring_tokenize(s: *const EeUWideString, separators: *const EeUWideString, out: *mut u32) -> u32 {
-    let not_found = (*separators).length;
-    let (mut start, mut between, mut count) = (0, true, 0usize);
-    // one character and a terminator (the original's 3 bytes overflowed on a 4-byte character)
-    let mut character = [0 as c_char; 5];
-    let mut position = (*s).string.cast::<u8>();
-    for i in 0..=(*s).length {
-        PlatMbsNCpy(character.as_mut_ptr().cast(), position, 1);
-        *ninc(character.as_ptr(), 1) = 0;
-        let found = ee_uwstring_find_text(separators, character.as_ptr(), 0) != not_found;
-        if between {
-            if !found {
-                between = false;
-                start = i;
-            }
-        } else if found || i == (*s).length {
-            *out.add(2 * count) = start as u32;
-            *out.add(2 * count + 1) = i.wrapping_sub(1) as u32;
-            count += 1;
-            between = true;
-        }
-        position = PlatMbsInc(position);
-    }
-    count as u32
-}
-
-// ------------------------------------------------------------------------------------------- Load and sprintf
-
-/// `Load`'s buffer for a stored size: grown to `size + 1` when smaller, `size + 1` bytes zeroed.
-///
-/// # Safety
-/// `s` is a live record.
-pub unsafe fn ee_uwstring_load_buffer(s: *mut EeUWideString, size: u32) -> *mut c_char {
-    if (*s).capacity < size.wrapping_add(1) {
-        release((*s).string, (*s).capacity);
-        (*s).capacity = size.wrapping_add(1);
-        (*s).string = allocate((*s).capacity);
-    }
-    ptr::write_bytes((*s).string, 0, size as usize + 1);
-    (*s).string
-}
-
-/// `Load`'s end after the bytes were read: terminated at `size`, converted from Windows-1252 when they are not
-/// UTF-8 or a legacy load runs, measured.
-///
-/// # Safety
-/// `s` is a live record after [`ee_uwstring_load_buffer`] with `size`.
-pub unsafe fn ee_uwstring_load_end(s: *mut EeUWideString, size: u32) {
-    *(*s).string.add(size as usize) = 0;
-    convert_loaded(&mut (*s).string, &mut (*s).capacity);
-    measure(s);
-}
-
-/// `sprintf(UWideString&, ...)`'s buffer for `size` bytes: the string's own when it fits, else a larger one with
-/// the old bytes (the arguments may point into the old buffer).
-///
-/// # Safety
-/// `s` is a live record.
-pub unsafe fn ee_uwstring_format_buffer(s: *mut EeUWideString, size: u32) -> *mut c_char {
-    if size <= (*s).capacity {
-        return (*s).string;
-    }
-    let fresh = allocate(size);
-    copy((*s).string, fresh, (*s).capacity);
-    fresh
-}
-
-/// `sprintf(UWideString&, ...)`'s end: adopts `buffer` (of `size` bytes) if it is not the string's own, measures.
-///
-/// # Safety
-/// `s` is a live record, `buffer` what [`ee_uwstring_format_buffer`] gave for `size`, now terminated.
-pub unsafe fn ee_uwstring_format_end(s: *mut EeUWideString, buffer: *mut c_char, size: u32) {
-    if buffer != (*s).string {
-        release((*s).string, (*s).capacity);
-        (*s).string = buffer;
-        (*s).capacity = size;
-    }
-    measure(s);
+    let mut res = EeUWideString::with_characters(characters);
+    res.assign_from(&*left);
+    res.append_bytes(text(right));
+    out.write(res);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::mem::MaybeUninit;
-
-    fn new_text(t: &[u8]) -> EeUWideString {
-        let c = std::ffi::CString::new(t).unwrap();
-        let mut s = MaybeUninit::<EeUWideString>::uninit();
-        unsafe {
-            ee_uwstring_init_text(s.as_mut_ptr(), c.as_ptr());
-            s.assume_init()
-        }
-    }
-
-    fn text(s: &EeUWideString) -> &[u8] {
-        unsafe { crate::ustring::record::text(s.string) }
-    }
 
     #[test]
     fn layout_is_the_originals() {
@@ -559,60 +616,47 @@ mod tests {
 
     #[test]
     fn lengths_are_characters_and_bytes() {
-        let mut s = new_text("a\u{e9}\u{20ac}".as_bytes());
+        let mut s = EeUWideString::from_bytes("a\u{e9}\u{20ac}".as_bytes());
         assert_eq!((s.length, s.byte_length, s.capacity), (3, 6, 8));
-        unsafe {
-            ee_uwstring_append(&mut s, c"xy".as_ptr());
-            assert_eq!((s.length, s.byte_length), (5, 8));
-            assert_eq!(ee_uwstring_find_text(&s, c"x".as_ptr(), 0), 3);
-            assert_eq!(ee_uwstring_at(&s, 2), 0xe2u8 as c_char);
-            ee_uwstring_free(&mut s);
-        }
+        s.append_bytes(b"xy");
+        assert_eq!((s.length, s.byte_length), (5, 8));
+        assert_eq!(s.find_bytes(b"x", 0), 3);
+        assert_eq!(s.at(2), 0xe2u8 as i8);
+        s.free_buffer();
     }
 
     #[test]
     fn tokenize_takes_four_byte_characters() {
         // U+1F600 is 4 bytes: the original's 3-byte character buffer overflowed on it
-        let mut s = new_text("a\u{1F600}b c".as_bytes());
-        let mut sep = new_text(b" ");
-        let mut pairs = [0u32; 10];
-        unsafe {
-            assert_eq!(ee_uwstring_tokenize(&s, &sep, pairs.as_mut_ptr()), 2);
-            assert_eq!(&pairs[..4], &[0, 2, 4, 4]);
-            let mut sep4 = new_text("\u{1F600}".as_bytes());
-            assert_eq!(ee_uwstring_tokenize(&s, &sep4, pairs.as_mut_ptr()), 2);
-            assert_eq!(&pairs[..4], &[0, 0, 2, 4]);
-            ee_uwstring_free(&mut sep4);
-            ee_uwstring_free(&mut s);
-            ee_uwstring_free(&mut sep);
-        }
+        let mut s = EeUWideString::from_bytes("a\u{1F600}b c".as_bytes());
+        let mut sep = EeUWideString::from_bytes(b" ");
+        assert_eq!(s.tokenize(&sep), [(0, 2), (4, 4)]);
+        let mut sep4 = EeUWideString::from_bytes("\u{1F600}".as_bytes());
+        assert_eq!(s.tokenize(&sep4), [(0, 0), (2, 4)]);
+        sep4.free_buffer();
+        s.free_buffer();
+        sep.free_buffer();
     }
 
     #[test]
     fn indexed_substring_keeps_the_tails_lengths() {
-        let mut s = new_text(b"abcdef");
-        let mut out = MaybeUninit::<EeUWideString>::uninit();
-        unsafe {
-            ee_uwstring_indexed_substring(out.as_mut_ptr(), &s, 1, 2);
-            let mut out = out.assume_init();
-            assert_eq!((text(&out), out.length), (&b"bc"[..], 5));
-            ee_uwstring_free(&mut out);
-            ee_uwstring_free(&mut s);
-        }
+        let mut s = EeUWideString::from_bytes(b"abcdef");
+        let mut out = s.indexed_substring(1, 2);
+        assert_eq!((out.as_bytes(), out.length), (&b"bc"[..], 5));
+        out.free_buffer();
+        s.free_buffer();
     }
 
     #[test]
     fn export_import_round_trip() {
-        let mut s = new_text("x\u{e9}".as_bytes());
-        let mut data = vec![0u8; unsafe { ee_uwstring_export_size(&s) } as usize];
-        unsafe {
-            ee_uwstring_export(&s, data.as_mut_ptr());
-            assert_eq!(data, [5, 0, 0, 0, b'x', 0xc3, 0xa9, 0, 0]);
-            let mut t = new_text(b"");
-            assert_eq!(ee_uwstring_import(&mut t, data.as_ptr()), 9);
-            assert_eq!((text(&t), t.length, t.capacity), ("x\u{e9}".as_bytes(), 2, 6));
-            ee_uwstring_free(&mut t);
-            ee_uwstring_free(&mut s);
-        }
+        let mut s = EeUWideString::from_bytes("x\u{e9}".as_bytes());
+        let mut data = vec![0u8; s.export_size() as usize];
+        s.export(&mut data);
+        assert_eq!(data, [5, 0, 0, 0, b'x', 0xc3, 0xa9, 0, 0]);
+        let mut t = EeUWideString::from_bytes(b"");
+        assert_eq!(t.import_bytes(&data), 9);
+        assert_eq!((t.as_bytes(), t.length, t.capacity), ("x\u{e9}".as_bytes(), 2, 6));
+        t.free_buffer();
+        s.free_buffer();
     }
 }

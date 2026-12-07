@@ -78,66 +78,282 @@ pub fn records(data: &[u8]) -> Result<Vec<Record<'_>>, String> {
     Ok(out)
 }
 
-/// The records here are 4-byte integer and float fields only.
-///
-/// # Safety
-/// Every bit pattern of `size_of::<T>()` bytes must be a valid `T`.
-pub unsafe trait Plain: Copy {}
-unsafe impl Plain for f32 {}
-unsafe impl Plain for i32 {}
-unsafe impl Plain for [f32; 2] {}
-unsafe impl Plain for EeCombatAttackFactorIn {}
-unsafe impl Plain for EeCombatDamageIn {}
-unsafe impl Plain for EeCombatDamageOut {}
-unsafe impl Plain for EeCombatElevationIn {}
-unsafe impl Plain for EeCombatMoraleIn {}
-unsafe impl Plain for EeCombatHitPointsIn {}
-unsafe impl Plain for EeCombatHitPointsOut {}
-unsafe impl Plain for EeCombatDamageEffectIn {}
-unsafe impl Plain for EeCombatRegenerateIn {}
-unsafe impl Plain for EeCombatRegenerateOut {}
-unsafe impl Plain for EeCombatTimerIn {}
-unsafe impl Plain for EeCombatTimerOut {}
-unsafe impl Plain for EeCombatHealIn {}
-unsafe impl Plain for EeCombatHealOut {}
-unsafe impl Plain for EeCombatHealStepIn {}
-unsafe impl Plain for EeCombatHealStepOut {}
-unsafe impl Plain for EeCombatConversionCostIn {}
-unsafe impl Plain for EeCombatConversionIn {}
-unsafe impl Plain for EeCombatConversionOut {}
-unsafe impl Plain for EeCombatBallisticIn {}
-unsafe impl Plain for EeCombatBallisticOut {}
-unsafe impl Plain for EeCombatArcIn {}
-unsafe impl Plain for EeCombatArcOut {}
-unsafe impl Plain for EeCombatRangeIn {}
-unsafe impl Plain for EeCombatReachIn {}
-unsafe impl Plain for EeCombatDamageRowIn {}
-unsafe impl Plain for EeCombatDamageRowOut {}
-unsafe impl Plain for EeCombatCanConvertIn {}
-unsafe impl Plain for EeCombatCanConvertOut {}
-unsafe impl Plain for EeCombatCanHealIn {}
-unsafe impl Plain for EeCombatDropIn {}
-unsafe impl Plain for EeCombatDropOut {}
-unsafe impl Plain for crate::combat::geometry::EeCombatWeaponIn {}
-unsafe impl Plain for [f32; 16] {}
-unsafe impl Plain for crate::combat::launch::EeCombatLaunchIn {}
-unsafe impl Plain for crate::combat::launch::EeCombatLaunchOut {}
-unsafe impl Plain for crate::combat::flight::EeCombatFlightIn {}
-unsafe impl Plain for crate::combat::flight::EeCombatFlightOut {}
-unsafe impl Plain for crate::combat::screen::EeCombatScreenIn {}
-unsafe impl Plain for crate::combat::screen::EeCombatHitDistanceIn {}
-unsafe impl Plain for crate::combat::impact::EeCombatImpactIn {}
-unsafe impl Plain for crate::combat::impact::EeCombatImpactOut {}
-
-fn bytes_of<T: Plain>(value: &T) -> &[u8] {
-    // SAFETY: a Plain value is size_of::<T>() initialized bytes (4-byte fields, no padding)
-    unsafe { std::slice::from_raw_parts((value as *const T).cast::<u8>(), std::mem::size_of::<T>()) }
+/// The records here are 4-byte integer and float fields only, serialized in little-endian layout order.
+pub trait Plain: Copy {
+    fn read_le(r: &mut &[u8]) -> Self;
+    fn write_le(&self, out: &mut Vec<u8>);
 }
 
-fn from_bytes<T: Plain>(bytes: &[u8]) -> T {
+impl Plain for f32 {
+    fn read_le(r: &mut &[u8]) -> Self {
+        let (head, rest) = r.split_at(4);
+        *r = rest;
+        f32::from_le_bytes(head.try_into().unwrap())
+    }
+    fn write_le(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.to_bits().to_le_bytes());
+    }
+}
+
+impl Plain for i32 {
+    fn read_le(r: &mut &[u8]) -> Self {
+        let (head, rest) = r.split_at(4);
+        *r = rest;
+        i32::from_le_bytes(head.try_into().unwrap())
+    }
+    fn write_le(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.to_le_bytes());
+    }
+}
+
+impl Plain for u32 {
+    fn read_le(r: &mut &[u8]) -> Self {
+        let (head, rest) = r.split_at(4);
+        *r = rest;
+        u32::from_le_bytes(head.try_into().unwrap())
+    }
+    fn write_le(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.to_le_bytes());
+    }
+}
+
+impl<T: Plain, const N: usize> Plain for [T; N] {
+    fn read_le(r: &mut &[u8]) -> Self {
+        std::array::from_fn(|_| T::read_le(r))
+    }
+    fn write_le(&self, out: &mut Vec<u8>) {
+        for item in self {
+            item.write_le(out);
+        }
+    }
+}
+
+macro_rules! impl_plain {
+    ($ty:path { $($field:ident),+ $(,)? }) => {
+        impl Plain for $ty {
+            fn read_le(r: &mut &[u8]) -> Self {
+                Self { $($field: Plain::read_le(r)),+ }
+            }
+            fn write_le(&self, out: &mut Vec<u8>) {
+                $(self.$field.write_le(out);)+
+            }
+        }
+    };
+}
+
+impl_plain!(EeCombatAttackFactorIn {
+    factor,
+    attackable,
+    players_present,
+    attacker_human,
+    target_human,
+    has_rule,
+    scale_human_target,
+    scale_human_attacker
+});
+impl_plain!(EeCombatDamageIn {
+    form,
+    attack,
+    attack_factor,
+    weapon_factor,
+    armor,
+    elevation,
+    fanatic,
+    same_player,
+    allied,
+    herd,
+    friendly_factor,
+    minimum_damage,
+    fanatic_factor,
+    elevation_step,
+    ally_factor,
+    herd_ally_factor,
+    trample_damage,
+    trample_threshold
+});
+impl_plain!(EeCombatDamageOut { hit, amount });
+impl_plain!(EeCombatElevationIn {
+    applies,
+    own_z,
+    target_z,
+    high_height,
+    low_height,
+    high_bonus,
+    high_factor,
+    low_factor
+});
+impl_plain!(EeCombatMoraleIn { value, positive, negative, positive_share, negative_share });
+impl_plain!(EeCombatHitPointsIn { hit_points, damage, max_hit_points });
+impl_plain!(EeCombatHitPointsOut { hit_points, badly_hurt });
+impl_plain!(EeCombatDamageEffectIn { old_hit_points, hit_points, max_hit_points, threshold });
+impl_plain!(EeCombatRegenerateIn { timer, tick_ms, hit_points, regeneration, max_hit_points, interval });
+impl_plain!(EeCombatRegenerateOut { timer, hit_points, set });
+impl_plain!(EeCombatTimerIn { timer, tick_ms, interval });
+impl_plain!(EeCombatTimerOut { timer, due });
+impl_plain!(EeCombatHealIn { hit_points, healing, max_hit_points });
+impl_plain!(EeCombatHealOut { hit_points, set });
+impl_plain!(EeCombatHealStepIn { elapsed, tick_ms });
+impl_plain!(EeCombatHealStepOut { elapsed, due });
+impl_plain!(EeCombatConversionCostIn { cost, power });
+impl_plain!(EeCombatConversionIn { work_timer, tick_seconds, resistance, adaptation, rate, factor });
+impl_plain!(EeCombatConversionOut { timer, due, threshold, miss_timer });
+impl_plain!(EeCombatBallisticIn { from_x, from_y, from_z, to_x, to_y, to_z, speed, acceleration, high });
+impl_plain!(EeCombatBallisticOut { reached, angle });
+impl_plain!(EeCombatArcIn { flight_time_ms, gravity, pitch, meteor, max_velocity, launcher_speed, own_speed });
+impl_plain!(EeCombatArcOut { move_y, move_z, pitch });
+impl_plain!(EeCombatRangeIn { range, heal_range, crusader, distance_squared, building, inner_sphere });
+impl_plain!(EeCombatReachIn { distance_squared, radius, other_radius, scale, flag_a, flag_b });
+impl_plain!(EeCombatDamageRowIn { percent, scale, twin1, twin2 });
+impl_plain!(EeCombatDamageRowOut { base, scaled1, scaled2 });
+impl_plain!(EeCombatCanConvertIn {
+    crusader,
+    building_priest,
+    adaptation,
+    same_player,
+    enemy,
+    conversion_rate,
+    target_disabled,
+    target_protected,
+    resistance,
+    target_town_center,
+    target_settlement,
+    target_hit_points,
+    attackable,
+    damage,
+    same_category,
+    converts_priests,
+    power,
+    cost,
+    target_land_priest,
+    converts_buildings,
+    target_land_building,
+    at_copper,
+    priest_x,
+    priest_y,
+    priest_z,
+    target_x,
+    target_y,
+    target_z,
+    range,
+    priest_cyber,
+    target_cyber,
+    shielded
+});
+impl_plain!(EeCombatCanConvertOut { result, flag_written, flag });
+impl_plain!(EeCombatCanHealIn {
+    has_set,
+    repairable,
+    hit_points,
+    maximum,
+    threshold,
+    same_unit,
+    same_player,
+    allied,
+    in_set
+});
+impl_plain!(EeCombatDropIn {
+    kind,
+    offset,
+    scale,
+    built,
+    hit_points,
+    max_hit_points,
+    transformation,
+    tile_x,
+    tile_y,
+    tile_height
+});
+impl_plain!(EeCombatDropOut { x, y, z });
+impl_plain!(crate::combat::geometry::EeCombatWeaponIn {
+    kind,
+    list_present,
+    location,
+    scale,
+    turret,
+    yaw,
+    point,
+    top,
+    chain
+});
+impl_plain!(crate::combat::launch::EeCombatLaunchIn {
+    kind,
+    special,
+    has_special,
+    capital,
+    legionnaire,
+    point_count,
+    weapon_index,
+    building,
+    turn,
+    location,
+    scale,
+    yaw,
+    point,
+    target,
+    chain
+});
+impl_plain!(crate::combat::launch::EeCombatLaunchOut { index, flaming, result, launch, point, tile });
+impl_plain!(crate::combat::flight::EeCombatFlightIn {
+    location,
+    start,
+    target,
+    yaw,
+    move_y,
+    move_z,
+    pitch,
+    gravity,
+    step,
+    speed,
+    max_speed,
+    accel,
+    max_angular,
+    ground_read,
+    ground_z
+});
+impl_plain!(crate::combat::flight::EeCombatFlightOut { moved, speed, matrix });
+impl_plain!(crate::combat::screen::EeCombatScreenIn { kind, hit_points, range, read, distance });
+impl_plain!(crate::combat::screen::EeCombatHitDistanceIn { from, to, x, y });
+impl_plain!(crate::combat::impact::EeCombatImpactIn {
+    kind,
+    bomb,
+    flight_time,
+    start_z,
+    position,
+    tile_present,
+    tile_height,
+    has_goal,
+    goal_kind,
+    goal_location,
+    target_building,
+    target_tile,
+    target_size,
+    unit_tile,
+    shell_hole,
+    launcher_cp_base,
+    launcher_missile_base,
+    ground_read,
+    ground_z,
+    on_target_read,
+    on_target,
+    same_tile_read,
+    same_tile,
+    move_read,
+    can_move
+});
+impl_plain!(crate::combat::impact::EeCombatImpactOut { result, stage, goal, goal_point, decal, place, offset });
+
+fn bytes_of<T: Plain>(value: &T) -> Vec<u8> {
+    let mut out = Vec::with_capacity(std::mem::size_of::<T>());
+    value.write_le(&mut out);
+    debug_assert_eq!(out.len(), std::mem::size_of::<T>());
+    out
+}
+
+fn from_bytes<T: Plain>(mut bytes: &[u8]) -> T {
     assert_eq!(bytes.len(), std::mem::size_of::<T>());
-    // SAFETY: the length is checked and every bit pattern is a valid T (Plain)
-    unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast::<T>()) }
+    let value = T::read_le(&mut bytes);
+    debug_assert!(bytes.is_empty());
+    value
 }
 
 /// Recomputes one record's output: `None` for a tag that is not a combat formula's, `Err` for a payload of the
@@ -148,7 +364,7 @@ fn check<I: Plain, O: Plain>(payload: &[u8], formula: impl Fn(&I) -> O) -> Resul
         return Err(format!("payload of {} bytes, not {}", payload.len(), input_size + output_size));
     }
     let input: I = from_bytes(&payload[..input_size]);
-    Ok(bytes_of(&formula(&input)) == &payload[input_size..])
+    Ok(bytes_of(&formula(&input)) == payload[input_size..])
 }
 
 /// Recomputes a record (see `check`).
@@ -209,7 +425,7 @@ pub fn replay(record: &Record) -> Option<Result<bool, String>> {
         if input.kind != DROP_KIND_MODEL && input.kind != DROP_KIND_TILE {
             return None;
         }
-        Ok(bytes_of(&drop_point(&input)) == &p[size..size + 12])
+        Ok(bytes_of(&drop_point(&input)) == p[size..size + 12])
     } else if t == tag(b"CBTL") {
         // the ends and flags, the count, the tiles
         if p.len() < 28 || p.len() != 28 + 8 * i32_at(p, 24) as usize {
@@ -273,7 +489,7 @@ pub fn replay(record: &Record) -> Option<Result<bool, String>> {
         }
         let input: crate::combat::impact::EeCombatImpactIn = from_bytes(&p[..size]);
         let (record, outcome) = crate::combat::impact::replay(&input);
-        Ok(bytes_of(&record) == &p[..size] && bytes_of(&outcome) == &p[size..])
+        Ok(bytes_of(&record) == p[..size] && bytes_of(&outcome) == p[size..])
     } else if t == tag(b"CBLS") || t == tag(b"CBLT") || t == tag(b"CBAP") {
         // the input, its chain's matrices, the output
         let size = std::mem::size_of::<crate::combat::launch::EeCombatLaunchIn>();
@@ -287,7 +503,7 @@ pub fn replay(record: &Record) -> Option<Result<bool, String>> {
             return Some(Err(format!("payload of {} bytes, not {}", p.len(), size + 64 * chain + out)));
         }
         let links: Vec<[f32; 16]> = (0..chain).map(|n| from_bytes(&p[size + 64 * n..size + 64 * n + 64])).collect();
-        Ok(bytes_of(&crate::combat::launch::launch(&input, &links)) == &p[size + 64 * chain..])
+        Ok(bytes_of(&crate::combat::launch::launch(&input, &links)) == p[size + 64 * chain..])
     } else {
         return None;
     })
@@ -329,7 +545,7 @@ pub fn encode<I: Plain, O: Plain>(name: &[u8; 4], input: &I, output: &O) -> Vec<
     let mut out = Vec::with_capacity(8 + input.len() + output.len());
     out.extend_from_slice(&tag(name).to_le_bytes());
     out.extend_from_slice(&((input.len() + output.len()) as u32).to_le_bytes());
-    out.extend_from_slice(input);
-    out.extend_from_slice(output);
+    out.extend_from_slice(&input);
+    out.extend_from_slice(&output);
     out
 }

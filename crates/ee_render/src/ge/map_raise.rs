@@ -16,9 +16,7 @@ use ee_base::math::types::{Ge3DLine, Ge3DPoint};
 use ee_base::math::um;
 use ee_sim::world::map_fields::EeUnitsRtsMapFields;
 
-use crate::ge::tmobj::{
-    ee_ge_tm_intersects, ee_ge_tm_is_valid, ee_ge_tm_point, ee_ge_tm_point_edit, ee_ge_tm_tile_edit, EeGeTerrainMesh,
-};
+use crate::ge::tmobj::{ee_ge_tm_is_valid, ee_ge_tm_point, ee_ge_tm_point_edit, ee_ge_tm_tile_edit, EeGeTerrainMesh};
 
 /// `kNegativeHeightEpsilon` (0x441dbc) and `kHeightEpsilon` (EEGlobalConstants): a smoothed height this close to 0
 /// is 0.
@@ -583,49 +581,22 @@ impl Terrain for Cpp<'_> {
     }
 }
 
-/// `RTSMap::Raise`; `bounds` is left, right, top, bottom (read and written), `fields` the map's record.
+/// `RTSMap::Raise` with its four in/out bounds (left, right, top, bottom).
 ///
 /// # Safety
-/// The host's map and mesh are live; the pointers valid.
-#[allow(clippy::too_many_arguments)]
-pub unsafe fn ee_ge_map_raise(
-    host: *const EeGeMapHost,
-    fields: *mut EeUnitsRtsMapFields,
-    bounds: *mut [i32; 4],
-    height: f32,
-    slope: f32,
-    edge_height: f32,
-    edge_slope: f32,
-    raise_first: bool,
-) {
-    // SAFETY: the caller's contract
-    unsafe { raise(&mut Cpp(&*host), &mut *fields, &mut *bounds, height, slope, edge_height, edge_slope, raise_first) }
-}
-
-/// `RTSMap::Raise` with its four in/out bounds (left, right, top, bottom) as the C++ hands them ([`ee_ge_map_raise`]).
-///
-/// # Safety
-/// As [`ee_ge_map_raise`]; the four bounds are valid.
+/// The host's map and mesh are live.
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn ee_ge_map_raise_bounds(
-    host: *const EeGeMapHost,
-    fields: *mut EeUnitsRtsMapFields,
-    left: *mut i32,
-    right: *mut i32,
-    top: *mut i32,
-    bottom: *mut i32,
+    host: &EeGeMapHost,
+    fields: &mut EeUnitsRtsMapFields,
+    bounds: &mut [i32; 4],
     height: f32,
     slope: f32,
     edge_height: f32,
     edge_slope: f32,
     raise_first: bool,
 ) {
-    // SAFETY: the caller's contract
-    unsafe {
-        let mut bounds = [*left, *right, *top, *bottom];
-        ee_ge_map_raise(host, fields, &mut bounds, height, slope, edge_height, edge_slope, raise_first);
-        (*left, *right, *top, *bottom) = (bounds[0], bounds[1], bounds[2], bounds[3]);
-    }
+    raise(&mut Cpp(host), fields, bounds, height, slope, edge_height, edge_slope, raise_first);
 }
 
 /// `EEMap::IsAreaOnMap`: the radius's diagonal (`sqrt(r * r * 2.0)` as a float, floored after + 0.5) reaches a tile
@@ -639,45 +610,46 @@ pub fn area_on_map(t: &impl Terrain, x: u32, y: u32, radius: u32) -> bool {
         && t.has_tile(x, y.wrapping_add(r))
 }
 
+struct ReadMesh<'a, F> {
+    mesh: &'a EeGeTerrainMesh,
+    has_tile: F,
+}
+
+impl<F: Fn(u32, u32) -> bool> Terrain for ReadMesh<'_, F> {
+    fn valid_point(&self, x: u32, y: u32) -> bool {
+        self.mesh.is_valid_point(x, y)
+    }
+    fn valid_tile(&self, x: u32, y: u32) -> bool {
+        self.mesh.is_valid_tile(x, y)
+    }
+    fn z(&self, x: u32, y: u32) -> f32 {
+        self.mesh.point_ref(x, y).z
+    }
+    fn set_z(&mut self, _: u32, _: u32, _: f32) {}
+    fn set_water(&mut self, _: u32, _: u32, _: bool) {}
+    fn vertex_normal(&mut self, _: u32, _: u32) {}
+    fn shorelines(&mut self, _: u32, _: u32) {}
+    fn has_tile(&self, x: u32, y: u32) -> bool {
+        (self.has_tile)(x, y)
+    }
+    fn settle_tile(&mut self, _: u32, _: u32, _: f32) {}
+    fn update_water(&mut self, _: i32, _: i32) {}
+}
+
 /// `RTSMap::GetNumRaisedCorners`.
-///
-/// # Safety
-/// As [`ee_ge_map_raise`].
-pub unsafe fn ee_ge_map_raised_corners(host: *const EeGeMapHost, x: u32, y: u32) -> i32 {
-    // SAFETY: the caller's contract
-    raised_corners(&Cpp(unsafe { &*host }), x, y)
+pub fn ee_ge_map_raised_corners(mesh: &EeGeTerrainMesh, has_tile: impl Fn(u32, u32) -> bool, x: u32, y: u32) -> i32 {
+    raised_corners(&ReadMesh { mesh, has_tile }, x, y)
 }
 
 /// `RTSMap::IsTileFlat` (`tile_size` is `mF1955F4`).
-///
-/// # Safety
-/// As [`ee_ge_map_raise`].
-pub unsafe fn ee_ge_map_tile_flat(host: *const EeGeMapHost, tile_size: f32, x: u32, y: u32) -> bool {
-    // SAFETY: the caller's contract
-    tile_flat(&Cpp(unsafe { &*host }), tile_size, x, y)
-}
-
-/// `BuildAreaOutlines`: `count` areas and their continents; `space` is `GetIsSpaceMap()`; each run (start x, y, end
-/// x, y) handed to `run`, a tile's continent asked of `continent` (`gContinentManager.GetContinent`, non-space).
-///
-/// # Safety
-/// The arrays hold `count` entries.
-pub unsafe fn ee_ge_map_area_outlines(
-    context: *mut c_void,
-    areas: *const EeGeAreaRect,
-    continents: *const u16,
-    count: usize,
-    space: bool,
-    continent: fn(context: *mut c_void, x: i32, y: i32) -> u16,
-    run: fn(context: *mut c_void, run: *const i32),
-) {
-    if count == 0 {
-        return;
-    }
-    // SAFETY: the caller's contract
-    let (areas, continents) =
-        unsafe { (std::slice::from_raw_parts(areas, count), std::slice::from_raw_parts(continents, count)) };
-    area_outlines(areas, continents, space, &mut |x, y| continent(context, x, y), &mut |r| run(context, r.as_ptr()));
+pub fn ee_ge_map_tile_flat(
+    mesh: &EeGeTerrainMesh,
+    has_tile: impl Fn(u32, u32) -> bool,
+    tile_size: f32,
+    x: u32,
+    y: u32,
+) -> bool {
+    tile_flat(&ReadMesh { mesh, has_tile }, tile_size, x, y)
 }
 
 // ---- the line picks (GetTileOnLine 0x122ee8, GetLocationOnLine)
@@ -733,57 +705,40 @@ pub fn location_on_line(map: &impl LinePicks, line: &Ge3DLine, hit_water: bool) 
     (tile, at)
 }
 
-impl LinePicks for Cpp<'_> {
+struct ReadLinePicks<'a, F> {
+    mesh: &'a EeGeTerrainMesh,
+    tile: F,
+}
+
+impl<F: Fn(i32, i32) -> usize> LinePicks for ReadLinePicks<'_, F> {
     fn tile(&self, x: i32, y: i32) -> usize {
-        (self.0.tile)(self.0.map, x as u32, y as u32) as usize
+        (self.tile)(x, y)
     }
     fn terrain_hit(&self, line: &Ge3DLine) -> Option<f32> {
-        let mut distance = 0.0;
-        // SAFETY: the map's live mesh
-        unsafe { ee_ge_tm_intersects(self.0.mesh, line, &mut distance) }.then_some(distance)
+        self.mesh.intersects_line(line)
     }
 }
 
-/// `RTSMap::GetTileOnLine`: the tile (NULL: none); `x` and `y` written as the C++ wrote them.
-///
-/// # Safety
-/// The host's map and mesh are live; the pointers valid.
-pub unsafe fn ee_ge_map_tile_on_line(
-    host: *const EeGeMapHost,
-    line: *const Ge3DLine,
-    x: *mut i32,
-    y: *mut i32,
+/// `RTSMap::GetTileOnLine`: the tile (null: none) and coordinates when hit.
+pub fn ee_ge_map_tile_on_line(
+    mesh: &EeGeTerrainMesh,
+    tile: impl Fn(i32, i32) -> usize,
+    line: &Ge3DLine,
     hit_water: bool,
-) -> *mut c_void {
-    // SAFETY: the caller's contract
-    let (tile, at) = unsafe { tile_on_line(&Cpp(&*host), &*line, hit_water) };
-    if let Some((ax, ay)) = at {
-        // SAFETY: the caller's pointers
-        unsafe {
-            *x = ax;
-            *y = ay;
-        }
-    }
-    tile as *mut c_void
+) -> (*mut c_void, Option<(i32, i32)>) {
+    let (t, at) = tile_on_line(&ReadLinePicks { mesh, tile }, line, hit_water);
+    (std::ptr::with_exposed_provenance_mut(t), at)
 }
 
-/// `RTSMap::GetLocationOnLine`: the tile (NULL: none); `location` written as the C++ wrote it.
-///
-/// # Safety
-/// As [`ee_ge_map_tile_on_line`].
-pub unsafe fn ee_ge_map_location_on_line(
-    host: *const EeGeMapHost,
-    line: *const Ge3DLine,
-    location: *mut Ge3DPoint,
+/// `RTSMap::GetLocationOnLine`: the tile (null: none) and hit point when hit.
+pub fn ee_ge_map_location_on_line(
+    mesh: &EeGeTerrainMesh,
+    tile: impl Fn(i32, i32) -> usize,
+    line: &Ge3DLine,
     hit_water: bool,
-) -> *mut c_void {
-    // SAFETY: the caller's contract
-    let (tile, at) = unsafe { location_on_line(&Cpp(&*host), &*line, hit_water) };
-    if let Some(point) = at {
-        // SAFETY: the caller's pointer
-        unsafe { *location = point };
-    }
-    tile as *mut c_void
+) -> (*mut c_void, Option<Ge3DPoint>) {
+    let (t, at) = location_on_line(&ReadLinePicks { mesh, tile }, line, hit_water);
+    (std::ptr::with_exposed_provenance_mut(t), at)
 }
 
 #[cfg(test)]

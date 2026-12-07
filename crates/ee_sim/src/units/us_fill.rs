@@ -183,16 +183,10 @@ pub mod game {
     use crate::units::us_check::game::Game;
 
     /// `Fill(unit, owner, player, *record)`: the record of a unit as its object is now.
-    ///
-    /// # Safety
-    /// `record` is writable, `unit` a live `RTSUnit`, `player` the list's player object (or 0).
-    pub unsafe fn ee_units_store_fill(record: *mut EeUnitRecord, unit: u64, owner: u32, player: u64) {
-        // SAFETY: the caller's contract (the C++ memset: padding too)
-        unsafe { std::ptr::write_bytes(record, 0, 1) };
-        // SAFETY: as above
-        let r = unsafe { &mut *record };
-        let [rts, u, c] = fill(&mut Game, r, unit, owner, player);
-        crate::units::ffi::store_set_fields(r, rts, u, c);
+    pub fn ee_units_store_fill(record: &mut EeUnitRecord, unit: u64, owner: u32, player: u64) {
+        *record = EeUnitRecord::default();
+        let [rts, u, c] = fill(&mut Game, record, unit, owner, player);
+        crate::units::ffi::store_set_fields(record, rts, u, c);
     }
 
     /// The game's store (ee_units ffi.rs, players.rs).
@@ -249,26 +243,16 @@ pub mod game {
     }
 
     /// The combat reads' fill of a unit out of every list ([`object_record`]).
-    ///
-    /// # Safety
-    /// `out` is writable, `object` a live unit.
-    pub unsafe fn ee_combat_host_unit_record(object: u64, out: *mut EeUnitRecord) {
-        let record = object_record(&mut Game, &mut Store, object);
-        // SAFETY: the caller's contract
-        unsafe { *out = record };
+    pub fn ee_combat_host_unit_record(object: u64, out: &mut EeUnitRecord) {
+        *out = object_record(&mut Game, &mut Store, object);
     }
 
     /// The combat reads' table of a player without one: its id and enemy words.
-    ///
-    /// # Safety
-    /// `id` and `enemies` (the player count) are writable, `object` a live `EEPlayer`.
-    pub unsafe fn ee_combat_host_player_table(object: u64, id: *mut u32, enemies: *mut u32) {
+    pub fn ee_combat_host_player_table(object: u64, id: &mut u32, enemies: &mut [u32]) {
         let words = enemy_words(&mut Game, object);
-        // SAFETY: the caller's contract
-        unsafe {
-            *id = q(&mut Game, EE_UNITS_US_PLAYER_ID, object, 0) as u32;
-            std::ptr::copy_nonoverlapping(words.as_ptr(), enemies, words.len());
-        }
+        *id = q(&mut Game, EE_UNITS_US_PLAYER_ID, object, 0) as u32;
+        let n = words.len().min(enemies.len());
+        enemies[..n].copy_from_slice(&words[..n]);
     }
 
     /// `EEUnitOrderReset()`: the update order from the world's list.
@@ -279,10 +263,7 @@ pub mod game {
     }
 
     /// `EEUnitStorePlayerTable(player)`: the player's table in the store.
-    ///
-    /// # Safety
-    /// `player` is a live `EEPlayer`.
-    pub unsafe fn ee_units_store_player_table(player: u64) {
+    pub fn ee_units_store_player_table(player: u64) {
         let (rts, id, enemies) = player_table(&mut Game, player);
         crate::units::players::set_player_diplomacy(rts, id, &enemies);
     }

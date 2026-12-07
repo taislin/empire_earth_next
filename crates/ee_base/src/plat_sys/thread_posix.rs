@@ -5,7 +5,7 @@
 //! event wins, an automatic-reset event is cleared by the one wait it releases) at the cost of waking every waiter
 //! on every set, which is cheap for the game's dozen threads. Timed waits run on the monotonic clock.
 //!
-//! Threads: a PlatThread is a reference-counted record (the thread holds one reference, each handle one), so a handle
+//! Threads: a PlatThread is an `Arc`-counted record (the thread holds one reference, each handle one), so a handle
 //! stays valid after the thread ends and PlatThreadClose never touches a running thread. A thread created suspended
 //! waits at a start gate until PlatThreadResume; suspending a running thread is not possible with pthreads, so
 //! PlatThreadSuspend fails there (ERROR_NOT_SUPPORTED), and so does PlatThreadTerminate. PlatThreadWait waits on a
@@ -17,10 +17,11 @@ use crate::plat_sys::last_error::{
     self, set as set_last_error, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY,
     ERROR_NOT_SUPPORTED,
 };
-use std::cell::{Cell, UnsafeCell};
+use std::cell::Cell;
 use std::ffi::c_void;
-use std::ptr::{addr_of_mut, null, null_mut};
-use std::sync::Once;
+use std::ptr::{addr_of_mut, null_mut, with_exposed_provenance_mut};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 pub struct PlatMutex {
     mutex: libc::pthread_mutex_t,
@@ -95,79 +96,10 @@ pub struct PlatEvent {
     set: bool,
 }
 
-struct EventSync {
-    lock: UnsafeCell<libc::pthread_mutex_t>,
-    condition: UnsafeCell<libc::pthread_cond_t>,
-}
-// SAFETY: only used through pthread calls.
-unsafe impl Sync for EventSync {}
-
-static EVENTS: EventSync = EventSync {
-    lock: UnsafeCell::new(libc::PTHREAD_MUTEX_INITIALIZER),
-    condition: UnsafeCell::new(libc::PTHREAD_COND_INITIALIZER),
-};
-static EVENT_ONCE: Once = Once::new();
-
-fn init_event_condition() {
-    EVENT_ONCE.call_once(|| unsafe {
-        let mut attributes: libc::pthread_condattr_t = std::mem::zeroed();
-        libc::pthread_condattr_init(&mut attributes);
-        #[cfg(not(target_vendor = "apple"))]
-        libc::pthread_condattr_setclock(&mut attributes, libc::CLOCK_MONOTONIC);
-        libc::pthread_cond_init(EVENTS.condition.get(), &attributes);
-        libc::pthread_condattr_destroy(&mut attributes);
-    });
-}
-
-unsafe fn monotonic_now() -> libc::timespec {
-    let mut now: libc::timespec = std::mem::zeroed();
-    libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now);
-    now
-}
-
-/// `time` plus a timeout of `ms` milliseconds: of the harness clock when its factor is set (platform/PlatSim.h
-/// PlatSimSetTimeFactor: 1/F of the real time), else real ones.
-fn add_milliseconds(mut time: libc::timespec, ms: u32) -> libc::timespec {
-    let ns = crate::plat_core::sim_clock::real_timeout_nanoseconds(ms).unwrap_or(u64::from(ms) * 1_000_000);
-    time.tv_sec += (ns / 1_000_000_000) as libc::time_t;
-    time.tv_nsec += (ns % 1_000_000_000) as libc::c_long;
-    if time.tv_nsec >= 1_000_000_000 {
-        time.tv_sec += 1;
-        time.tv_nsec -= 1_000_000_000;
-    }
-    time
-}
-
-/// Sleeps on the event condition (the event lock held) until `deadline` -> false once the deadline has passed.
-unsafe fn wait_until(deadline: &libc::timespec) -> bool {
-    #[cfg(target_vendor = "apple")]
-    {
-        // macOS has no monotonic condition clock: wait relative to what is left
-        let now = monotonic_now();
-        if now.tv_sec > deadline.tv_sec || (now.tv_sec == deadline.tv_sec && now.tv_nsec >= deadline.tv_nsec) {
-            return false;
-        }
-        let mut left = libc::timespec { tv_sec: deadline.tv_sec - now.tv_sec, tv_nsec: deadline.tv_nsec - now.tv_nsec };
-        if left.tv_nsec < 0 {
-            left.tv_sec -= 1;
-            left.tv_nsec += 1_000_000_000;
-        }
-        libc::pthread_cond_timedwait_relative_np(EVENTS.condition.get(), EVENTS.lock.get(), &left);
-        true
-    }
-    #[cfg(not(target_vendor = "apple"))]
-    {
-        libc::pthread_cond_timedwait(EVENTS.condition.get(), EVENTS.lock.get(), deadline) != libc::ETIMEDOUT
-    }
-}
+static EVENTS: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
 
 pub unsafe fn PlatEventCreate(manual_reset: i32, initially_set: i32) -> *mut PlatEvent {
-    init_event_condition();
-    let event = try_box(PlatEvent { manual_reset: manual_reset != 0, set: initially_set != 0 });
-    if event.is_null() {
-        set_last_error(ERROR_NOT_ENOUGH_MEMORY);
-    }
-    event
+    try_box(PlatEvent { manual_reset: manual_reset != 0, set: initially_set != 0 })
 }
 
 pub unsafe fn PlatEventDestroy(event: *mut PlatEvent) {
@@ -180,10 +112,9 @@ pub unsafe fn PlatEventSet(event: *mut PlatEvent) -> i32 {
     if event.is_null() {
         return last_error::fail(ERROR_INVALID_HANDLE);
     }
-    libc::pthread_mutex_lock(EVENTS.lock.get());
+    let _guard = EVENTS.0.lock().unwrap_or_else(|e| e.into_inner());
     (*event).set = true;
-    libc::pthread_cond_broadcast(EVENTS.condition.get());
-    libc::pthread_mutex_unlock(EVENTS.lock.get());
+    EVENTS.1.notify_all();
     1
 }
 
@@ -191,25 +122,9 @@ pub unsafe fn PlatEventReset(event: *mut PlatEvent) -> i32 {
     if event.is_null() {
         return last_error::fail(ERROR_INVALID_HANDLE);
     }
-    libc::pthread_mutex_lock(EVENTS.lock.get());
+    let _guard = EVENTS.0.lock().unwrap_or_else(|e| e.into_inner());
     (*event).set = false;
-    libc::pthread_mutex_unlock(EVENTS.lock.get());
     1
-}
-
-/// Finds the lowest set event (clearing an automatic-reset one) -> its index, -1 when none is set. The event lock is
-/// held.
-unsafe fn take_first_set(events: *const *mut PlatEvent, count: u32) -> i32 {
-    for i in 0..count as usize {
-        let event = *events.add(i);
-        if (*event).set {
-            if !(*event).manual_reset {
-                (*event).set = false;
-            }
-            return i as i32;
-        }
-    }
-    -1
 }
 
 pub unsafe fn PlatEventWaitAny(events: *const *mut PlatEvent, count: u32, timeout_ms: u32) -> i32 {
@@ -217,38 +132,51 @@ pub unsafe fn PlatEventWaitAny(events: *const *mut PlatEvent, count: u32, timeou
         set_last_error(ERROR_INVALID_PARAMETER);
         return PLAT_WAIT_FAILED;
     }
-    for i in 0..count as usize {
-        if (*events.add(i)).is_null() {
-            set_last_error(ERROR_INVALID_HANDLE);
-            return PLAT_WAIT_FAILED;
-        }
+    let slice = std::slice::from_raw_parts(events, count as usize);
+    if slice.iter().any(|e| e.is_null()) {
+        set_last_error(ERROR_INVALID_HANDLE);
+        return PLAT_WAIT_FAILED;
     }
-    init_event_condition();
-    let deadline = add_milliseconds(monotonic_now(), if timeout_ms == PLAT_WAIT_INFINITE { 0 } else { timeout_ms });
-    libc::pthread_mutex_lock(EVENTS.lock.get());
-    let mut result = PLAT_WAIT_TIMEOUT;
+    let deadline = if timeout_ms != 0 && timeout_ms != PLAT_WAIT_INFINITE {
+        let ns = crate::plat_core::sim_clock::real_timeout_nanoseconds(timeout_ms)
+            .unwrap_or(u64::from(timeout_ms) * 1_000_000);
+        Some(Instant::now() + Duration::from_nanos(ns))
+    } else {
+        None
+    };
+    let take_first_set = || -> Option<i32> {
+        for (i, &event) in slice.iter().enumerate() {
+            if (*event).set {
+                if !(*event).manual_reset {
+                    (*event).set = false;
+                }
+                return Some(i as i32);
+            }
+        }
+        None
+    };
+    let mut guard = EVENTS.0.lock().unwrap_or_else(|e| e.into_inner());
     loop {
-        let index = take_first_set(events, count);
-        if index >= 0 {
-            result = index;
-            break;
+        if let Some(index) = take_first_set() {
+            return index;
         }
         if timeout_ms == 0 {
-            break;
+            return PLAT_WAIT_TIMEOUT;
         }
-        if timeout_ms == PLAT_WAIT_INFINITE {
-            libc::pthread_cond_wait(EVENTS.condition.get(), EVENTS.lock.get());
-        } else if !wait_until(&deadline) {
-            // one last look: a set that raced with the deadline still counts
-            let index = take_first_set(events, count);
-            if index >= 0 {
-                result = index;
+        if let Some(deadline) = deadline {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return take_first_set().unwrap_or(PLAT_WAIT_TIMEOUT);
+            };
+            let (g, wait_res) = EVENTS.1.wait_timeout(guard, left).unwrap_or_else(|e| e.into_inner());
+            guard = g;
+            if wait_res.timed_out() {
+                // one last look: a set that raced with the deadline still counts
+                return take_first_set().unwrap_or(PLAT_WAIT_TIMEOUT);
             }
-            break;
+        } else {
+            guard = EVENTS.1.wait(guard).unwrap_or_else(|e| e.into_inner());
         }
     }
-    libc::pthread_mutex_unlock(EVENTS.lock.get());
-    result
 }
 
 pub unsafe fn PlatEventWait(event: *mut PlatEvent, timeout_ms: u32) -> i32 {
@@ -258,70 +186,29 @@ pub unsafe fn PlatEventWait(event: *mut PlatEvent, timeout_ms: u32) -> i32 {
 
 // ---- threads
 
-pub struct PlatThread {
-    lock: libc::pthread_mutex_t,
-    start_condition: libc::pthread_cond_t,
-    references: i32,
+struct ThreadState {
     start_gate: u32, // suspend count before the thread's first instruction
     running: bool,
     exit_code: u32,
     priority: i32,
     thread_id: u32,
-    main: Option<PlatThreadMain>,
-    parameter: *mut c_void,
-    done: *mut PlatEvent, // manual reset, set when inMain has returned (PlatThreadWait)
+}
+
+pub struct PlatThread {
+    state: Mutex<ThreadState>,
+    start_cond: Condvar,
+    done: usize, // *mut PlatEvent, manual reset, set when inMain has returned (PlatThreadWait)
+}
+
+impl Drop for PlatThread {
+    fn drop(&mut self) {
+        // SAFETY: `done` is exclusively owned by this PlatThread record.
+        unsafe { PlatEventDestroy(with_exposed_provenance_mut(self.done)) };
+    }
 }
 
 thread_local! {
     static CURRENT_THREAD: Cell<*mut PlatThread> = const { Cell::new(null_mut()) };
-}
-
-unsafe fn new_thread_record() -> *mut PlatThread {
-    let done = PlatEventCreate(1, 0);
-    if done.is_null() {
-        return null_mut();
-    }
-    let thread = try_box(PlatThread {
-        lock: libc::PTHREAD_MUTEX_INITIALIZER,
-        start_condition: libc::PTHREAD_COND_INITIALIZER,
-        references: 1,
-        start_gate: 0,
-        running: true,
-        exit_code: PLAT_THREAD_STILL_ACTIVE,
-        priority: PLAT_PRIORITY_NORMAL,
-        thread_id: 0,
-        main: None,
-        parameter: null_mut(),
-        done,
-    });
-    if thread.is_null() {
-        PlatEventDestroy(done);
-        return null_mut();
-    }
-    libc::pthread_mutex_init(addr_of_mut!((*thread).lock), null());
-    libc::pthread_cond_init(addr_of_mut!((*thread).start_condition), null());
-    thread
-}
-
-unsafe fn release(thread: *mut PlatThread) {
-    let lock = addr_of_mut!((*thread).lock);
-    libc::pthread_mutex_lock(lock);
-    (*thread).references -= 1;
-    let left = (*thread).references;
-    libc::pthread_mutex_unlock(lock);
-    if left == 0 {
-        PlatEventDestroy((*thread).done);
-        libc::pthread_cond_destroy(addr_of_mut!((*thread).start_condition));
-        libc::pthread_mutex_destroy(lock);
-        drop(Box::from_raw(thread));
-    }
-}
-
-unsafe fn retain(thread: *mut PlatThread) {
-    let lock = addr_of_mut!((*thread).lock);
-    libc::pthread_mutex_lock(lock);
-    (*thread).references += 1;
-    libc::pthread_mutex_unlock(lock);
 }
 
 /// The nice value for a PLAT_PRIORITY_* value (Linux).
@@ -337,7 +224,7 @@ pub fn nice_of(priority: i32) -> i32 {
 }
 
 /// Applies a PLAT_PRIORITY_* value to the calling thread, as far as the system lets an unprivileged process.
-unsafe fn apply_priority(priority: i32) {
+fn apply_priority(priority: i32) {
     #[cfg(target_vendor = "apple")]
     {
         use libc::qos_class_t::*;
@@ -350,48 +237,19 @@ unsafe fn apply_priority(priority: i32) {
         } else {
             QOS_CLASS_BACKGROUND
         };
-        libc::pthread_set_qos_class_self_np(class, 0);
+        // SAFETY: setting the calling thread's QoS class has no pointer invariants.
+        unsafe { libc::pthread_set_qos_class_self_np(class, 0) };
     }
     #[cfg(target_os = "linux")]
     {
         // a per-thread nice value: lowering always works, raising above the start value needs privileges (ignored)
-        libc::setpriority(libc::PRIO_PROCESS, libc::syscall(libc::SYS_gettid) as libc::id_t, nice_of(priority));
+        // SAFETY: `SYS_gettid` and `setpriority` on the calling thread's tid have no pointer invariants.
+        unsafe {
+            libc::setpriority(libc::PRIO_PROCESS, libc::syscall(libc::SYS_gettid) as libc::id_t, nice_of(priority));
+        }
     }
     #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
     let _ = priority;
-}
-
-extern "C" fn thread_entry(argument: *mut c_void) -> *mut c_void {
-    unsafe {
-        let thread = argument.cast::<PlatThread>();
-        CURRENT_THREAD.with(|c| c.set(thread));
-        let lock = addr_of_mut!((*thread).lock);
-        let condition = addr_of_mut!((*thread).start_condition);
-        libc::pthread_mutex_lock(lock);
-        (*thread).thread_id = PlatCurrentThreadId();
-        libc::pthread_cond_broadcast(condition);
-        // start_gate changes under the lock, through the condition wait's opaque call
-        #[allow(clippy::while_immutable_condition)]
-        while (*thread).start_gate > 0 {
-            libc::pthread_cond_wait(condition, lock);
-        }
-        let priority = (*thread).priority;
-        let main = (*thread).main.expect("a created thread has its main");
-        let parameter = (*thread).parameter;
-        libc::pthread_mutex_unlock(lock);
-        if priority != PLAT_PRIORITY_NORMAL {
-            apply_priority(priority);
-        }
-        let exit_code = main(parameter);
-        libc::pthread_mutex_lock(lock);
-        (*thread).exit_code = exit_code;
-        (*thread).running = false;
-        libc::pthread_mutex_unlock(lock);
-        PlatEventSet((*thread).done);
-        CURRENT_THREAD.with(|c| c.set(null_mut()));
-        release(thread);
-    }
-    null_mut()
 }
 
 pub unsafe fn PlatThreadCreate(
@@ -401,65 +259,91 @@ pub unsafe fn PlatThreadCreate(
     suspended: i32,
     thread_id: *mut u32,
 ) -> *mut PlatThread {
-    let thread = new_thread_record();
-    if thread.is_null() {
-        set_last_error(ERROR_NOT_ENOUGH_MEMORY);
-        return null_mut();
-    }
-    (*thread).references = 2; // the thread's and the caller's handle
-    (*thread).start_gate = u32::from(suspended != 0);
-    (*thread).main = Some(main);
-    (*thread).parameter = parameter;
-    let mut attributes: libc::pthread_attr_t = std::mem::zeroed();
-    libc::pthread_attr_init(&mut attributes);
-    libc::pthread_attr_setdetachstate(&mut attributes, libc::PTHREAD_CREATE_DETACHED);
+    let done = PlatEventCreate(1, 0);
+    let thread = Arc::new(PlatThread {
+        state: Mutex::new(ThreadState {
+            start_gate: u32::from(suspended != 0),
+            running: true,
+            exit_code: PLAT_THREAD_STILL_ACTIVE,
+            priority: PLAT_PRIORITY_NORMAL,
+            thread_id: 0,
+        }),
+        start_cond: Condvar::new(),
+        done: done as usize,
+    });
+    let child = Arc::clone(&thread);
+    let param_addr = parameter as usize;
+    let mut builder = std::thread::Builder::new();
     if stack_size != 0 {
         // Win32 rounds a stack size up to its granularity; pthreads refuses one below PTHREAD_STACK_MIN
         let size = (stack_size.max(65536) as usize + 65535) & !65535usize;
-        libc::pthread_attr_setstacksize(&mut attributes, size);
+        builder = builder.stack_size(size);
     }
-    let lock = addr_of_mut!((*thread).lock);
-    libc::pthread_mutex_lock(lock);
-    let mut handle: libc::pthread_t = std::mem::zeroed();
-    let error = libc::pthread_create(&mut handle, &attributes, thread_entry, thread.cast());
-    libc::pthread_attr_destroy(&mut attributes);
-    if error != 0 {
-        libc::pthread_mutex_unlock(lock);
-        (*thread).references = 1;
-        release(thread);
-        set_last_error(last_error::from_errno(error));
+    let spawned = builder.spawn(move || unsafe {
+        CURRENT_THREAD.with(|c| c.set(Arc::as_ptr(&child).cast_mut()));
+        let priority = {
+            let mut st = child.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.thread_id = PlatCurrentThreadId();
+            child.start_cond.notify_all();
+            while st.start_gate > 0 {
+                st = child.start_cond.wait(st).unwrap_or_else(|e| e.into_inner());
+            }
+            st.priority
+        };
+        if priority != PLAT_PRIORITY_NORMAL {
+            apply_priority(priority);
+        }
+        let exit_code = main(with_exposed_provenance_mut(param_addr));
+        {
+            let mut st = child.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.exit_code = exit_code;
+            st.running = false;
+        }
+        PlatEventSet(with_exposed_provenance_mut(child.done));
+        CURRENT_THREAD.with(|c| c.set(null_mut()));
+    });
+    if let Err(error) = spawned {
+        let code = error.raw_os_error().unwrap_or(libc::EAGAIN);
+        set_last_error(last_error::from_errno(code));
         return null_mut();
     }
     // the id is the system's thread id, known once the thread runs: wait for it (the start gate holds it after)
-    #[allow(clippy::while_immutable_condition)]
-    while (*thread).thread_id == 0 {
-        libc::pthread_cond_wait(addr_of_mut!((*thread).start_condition), lock);
+    let mut st = thread.state.lock().unwrap_or_else(|e| e.into_inner());
+    while st.thread_id == 0 {
+        st = thread.start_cond.wait(st).unwrap_or_else(|e| e.into_inner());
     }
-    *thread_id = (*thread).thread_id;
-    libc::pthread_mutex_unlock(lock);
-    thread
+    *thread_id = st.thread_id;
+    drop(st);
+    Arc::into_raw(thread).cast_mut()
 }
 
 pub unsafe fn PlatThreadOpenCurrent() -> *mut PlatThread {
     let mut current = CURRENT_THREAD.with(Cell::get);
     if current.is_null() {
         // a thread not started here (the main thread): a record that lives as long as the thread
-        let thread = new_thread_record();
-        if thread.is_null() {
-            set_last_error(ERROR_NOT_ENOUGH_MEMORY);
-            return null_mut();
-        }
-        (*thread).thread_id = PlatCurrentThreadId();
-        CURRENT_THREAD.with(|c| c.set(thread)); // the thread's own reference (never released: such threads do not end here)
-        current = thread;
+        let done = PlatEventCreate(1, 0);
+        let thread = Arc::new(PlatThread {
+            state: Mutex::new(ThreadState {
+                start_gate: 0,
+                running: true,
+                exit_code: PLAT_THREAD_STILL_ACTIVE,
+                priority: PLAT_PRIORITY_NORMAL,
+                thread_id: PlatCurrentThreadId(),
+            }),
+            start_cond: Condvar::new(),
+            done: done as usize,
+        });
+        let raw = Arc::into_raw(thread).cast_mut();
+        CURRENT_THREAD.with(|c| c.set(raw)); // the thread's own reference (never released: such threads do not end here)
+        current = raw;
     }
-    retain(current);
+    Arc::increment_strong_count(current);
     current
 }
 
 pub unsafe fn PlatThreadClose(thread: *mut PlatThread) {
     if !thread.is_null() {
-        release(thread);
+        drop(Arc::from_raw(thread));
     }
 }
 
@@ -467,10 +351,8 @@ pub unsafe fn PlatThreadGetExitCode(thread: *mut PlatThread, exit_code: *mut u32
     if thread.is_null() {
         return last_error::fail(ERROR_INVALID_HANDLE);
     }
-    let lock = addr_of_mut!((*thread).lock);
-    libc::pthread_mutex_lock(lock);
-    *exit_code = if (*thread).running { PLAT_THREAD_STILL_ACTIVE } else { (*thread).exit_code };
-    libc::pthread_mutex_unlock(lock);
+    let st = (*thread).state.lock().unwrap_or_else(|e| e.into_inner());
+    *exit_code = if st.running { PLAT_THREAD_STILL_ACTIVE } else { st.exit_code };
     1
 }
 
@@ -480,7 +362,7 @@ pub unsafe fn PlatThreadWait(thread: *mut PlatThread, timeout_ms: u32) -> i32 {
         return PLAT_WAIT_FAILED;
     }
     // a thread not started here (PlatThreadOpenCurrent) never sets it: as Win32, a thread waiting on itself waits
-    PlatEventWait((*thread).done, timeout_ms)
+    PlatEventWait(with_exposed_provenance_mut((*thread).done), timeout_ms)
 }
 
 pub unsafe fn PlatThreadGetPriority(thread: *mut PlatThread) -> i32 {
@@ -488,11 +370,7 @@ pub unsafe fn PlatThreadGetPriority(thread: *mut PlatThread) -> i32 {
         set_last_error(ERROR_INVALID_HANDLE);
         return PLAT_PRIORITY_ERROR;
     }
-    let lock = addr_of_mut!((*thread).lock);
-    libc::pthread_mutex_lock(lock);
-    let priority = (*thread).priority;
-    libc::pthread_mutex_unlock(lock);
-    priority
+    (*thread).state.lock().unwrap_or_else(|e| e.into_inner()).priority
 }
 
 pub unsafe fn PlatThreadSetPriority(thread: *mut PlatThread, priority: i32) -> i32 {
@@ -502,13 +380,11 @@ pub unsafe fn PlatThreadSetPriority(thread: *mut PlatThread, priority: i32) -> i
     if !(PLAT_PRIORITY_IDLE..=PLAT_PRIORITY_TIME_CRITICAL).contains(&priority) {
         return last_error::fail(ERROR_INVALID_PARAMETER);
     }
-    let lock = addr_of_mut!((*thread).lock);
-    libc::pthread_mutex_lock(lock);
-    (*thread).priority = priority;
-    let started = (*thread).start_gate == 0;
-    let running = (*thread).running;
-    let thread_id = (*thread).thread_id;
-    libc::pthread_mutex_unlock(lock);
+    let (started, running, thread_id) = {
+        let mut st = (*thread).state.lock().unwrap_or_else(|e| e.into_inner());
+        st.priority = priority;
+        (st.start_gate == 0, st.running, st.thread_id)
+    };
     // the calling thread applies its own priority now; another thread's goes through the start gate (not yet
     // running) or, on Linux, through its thread id
     if thread == CURRENT_THREAD.with(Cell::get) {
@@ -529,18 +405,15 @@ pub unsafe fn PlatThreadSuspend(thread: *mut PlatThread) -> u32 {
         set_last_error(ERROR_INVALID_HANDLE);
         return 0xFFFF_FFFF;
     }
-    let lock = addr_of_mut!((*thread).lock);
-    libc::pthread_mutex_lock(lock);
-    let mut result = 0xFFFF_FFFF;
-    if (*thread).start_gate > 0 {
-        result = (*thread).start_gate; // not started yet: one more resume needed
-        (*thread).start_gate += 1;
+    let mut st = (*thread).state.lock().unwrap_or_else(|e| e.into_inner());
+    if st.start_gate > 0 {
+        let result = st.start_gate; // not started yet: one more resume needed
+        st.start_gate += 1;
+        return result;
     }
-    libc::pthread_mutex_unlock(lock);
-    if result == 0xFFFF_FFFF {
-        set_last_error(ERROR_NOT_SUPPORTED);
-    }
-    result
+    drop(st);
+    set_last_error(ERROR_NOT_SUPPORTED);
+    0xFFFF_FFFF
 }
 
 pub unsafe fn PlatThreadResume(thread: *mut PlatThread) -> u32 {
@@ -548,16 +421,14 @@ pub unsafe fn PlatThreadResume(thread: *mut PlatThread) -> u32 {
         set_last_error(ERROR_INVALID_HANDLE);
         return 0xFFFF_FFFF;
     }
-    let lock = addr_of_mut!((*thread).lock);
-    libc::pthread_mutex_lock(lock);
-    let count = (*thread).start_gate;
+    let mut st = (*thread).state.lock().unwrap_or_else(|e| e.into_inner());
+    let count = st.start_gate;
     if count > 0 {
-        (*thread).start_gate -= 1;
-        if (*thread).start_gate == 0 {
-            libc::pthread_cond_broadcast(addr_of_mut!((*thread).start_condition));
+        st.start_gate -= 1;
+        if st.start_gate == 0 {
+            (*thread).start_cond.notify_all();
         }
     }
-    libc::pthread_mutex_unlock(lock);
     count
 }
 

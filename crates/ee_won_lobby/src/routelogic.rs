@@ -484,6 +484,7 @@ use EeWonRouteLogicOp as Op;
 /// The calls into the object (`ee_won_routelogic_call`).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum EeWonRouteLogicCall {
     /// `HostGame((LobbyGame*)a)`: 0 or 1.
     HostGame = 1,
@@ -710,6 +711,7 @@ impl Deref for RouteLogicRef {
 
 impl RouteLogicRef {
     /// Creates a new logic for the shell `obj`.
+    #[cfg(test)]
     pub fn new(obj: *mut c_void, host: EeWonRouteLogicHostFn) -> Self {
         Self(Arc::new(EeWonRouteLogic::new(obj, host)))
     }
@@ -3216,7 +3218,7 @@ pub(crate) fn utf16le(units: &[u32]) -> Vec<u8> {
 ///
 /// # Safety
 /// `sink` is the pointer the op was given.
-pub unsafe fn ee_won_routelogic_push(sink: *mut c_void, value: u64) {
+pub(crate) unsafe fn ee_won_routelogic_push(sink: *mut c_void, value: u64) {
     // SAFETY: the caller's: the sink is a `Vec<u64>` of the op's caller.
     unsafe { (*(sink as *mut Vec<u64>)).push(value) };
 }

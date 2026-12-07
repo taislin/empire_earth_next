@@ -13,141 +13,89 @@ use crate::gfx::farm::FarmTerrain;
 use crate::gfx::mesh::{EeGfxMeshTriangle, EeGfxMeshVertex, Mesh};
 use crate::gfx::volcano::{self, EeGfxVolcanoArea, EeGfxVolcanoBuilt, VolcanoTerrain};
 
-/// A slice over `count` elements at `p` (empty for a null pointer or a zero count).
-///
-/// # Safety
-/// A non-null `p` points at `count` writable elements.
-unsafe fn slice_mut<'a, T>(p: *mut T, count: usize) -> &'a mut [T] {
-    if p.is_null() || count == 0 {
-        &mut []
-    } else {
-        // SAFETY: the function's contract
-        unsafe { std::slice::from_raw_parts_mut(p, count) }
-    }
-}
-
-/// The terrain under a farm field, as C++ callbacks over `context` (the `GETerrainMesh`).
-#[repr(C)]
+/// The terrain under a farm field, as callbacks over `context` (the `GETerrainMesh`).
 #[derive(Clone, Copy)]
 pub struct EeGfxFarmTerrain {
     pub context: *mut c_void,
     /// `GetZ(x, y)`
-    pub z: unsafe extern "C" fn(context: *mut c_void, x: u32, y: u32) -> f32,
+    pub z: fn(context: *mut c_void, x: u32, y: u32) -> f32,
     /// `*GetVertexNormal(x, y)`
-    pub normal: unsafe extern "C" fn(context: *mut c_void, x: u32, y: u32) -> GeVector,
+    pub normal: fn(context: *mut c_void, x: u32, y: u32) -> GeVector,
     /// `GetMeshZ(x, y)`
-    pub mesh_z: unsafe extern "C" fn(context: *mut c_void, x: f32, y: f32) -> f32,
+    pub mesh_z: fn(context: *mut c_void, x: f32, y: f32) -> f32,
 }
 
 pub(crate) struct CppFarmTerrain(pub(crate) EeGfxFarmTerrain);
 
 impl FarmTerrain for CppFarmTerrain {
     fn z(&mut self, x: u32, y: u32) -> f32 {
-        // SAFETY: the callback's contract (the C++ mesh outlives the call)
-        unsafe { (self.0.z)(self.0.context, x, y) }
+        (self.0.z)(self.0.context, x, y)
     }
     fn normal(&mut self, x: u32, y: u32) -> GeVector {
-        // SAFETY: as above
-        unsafe { (self.0.normal)(self.0.context, x, y) }
+        (self.0.normal)(self.0.context, x, y)
     }
     fn mesh_z(&mut self, x: f32, y: f32) -> f32 {
-        // SAFETY: as above
-        unsafe { (self.0.mesh_z)(self.0.context, x, y) }
+        (self.0.mesh_z)(self.0.context, x, y)
     }
 }
 
-/// The terrain under a volcano, as C++ callbacks over `context` (the `EEMap`).
+/// The terrain under a volcano, as callbacks over `context` (the `EEMap`).
 #[derive(Clone, Copy)]
 pub struct EeGfxVolcanoTerrain {
     pub context: *mut c_void,
     /// `mTerrainMesh.GetZ(x, y)`
-    pub z: unsafe extern "C" fn(context: *mut c_void, x: u32, y: u32) -> f32,
+    pub z: fn(context: *mut c_void, x: u32, y: u32) -> f32,
     /// `EETerrainTable::Get(mTerrainMesh.GetTextureSetID(x, y))->mColor`
-    pub color: unsafe extern "C" fn(context: *mut c_void, x: u32, y: u32) -> EeGfxColor,
+    pub color: fn(context: *mut c_void, x: u32, y: u32) -> EeGfxColor,
     /// `mTerrainMesh.GetIsValidTile(x, y)`
-    pub valid_tile: unsafe extern "C" fn(context: *mut c_void, x: u32, y: u32) -> bool,
+    pub valid_tile: fn(context: *mut c_void, x: u32, y: u32) -> bool,
     /// `GetVertexColor(x, y, corner)`
-    pub light: unsafe extern "C" fn(context: *mut c_void, x: i32, y: i32, corner: i32) -> EeGfxColor,
+    pub light: fn(context: *mut c_void, x: i32, y: i32, corner: i32) -> EeGfxColor,
 }
 
 struct CppVolcanoTerrain(EeGfxVolcanoTerrain);
 
 impl VolcanoTerrain for CppVolcanoTerrain {
     fn z(&mut self, x: u32, y: u32) -> f32 {
-        // SAFETY: the callback's contract (the C++ map outlives the call)
-        unsafe { (self.0.z)(self.0.context, x, y) }
+        (self.0.z)(self.0.context, x, y)
     }
     fn color(&mut self, x: u32, y: u32) -> EeGfxColor {
-        // SAFETY: as above
-        unsafe { (self.0.color)(self.0.context, x, y) }
+        (self.0.color)(self.0.context, x, y)
     }
     fn valid_tile(&mut self, x: u32, y: u32) -> bool {
-        // SAFETY: as above
-        unsafe { (self.0.valid_tile)(self.0.context, x, y) }
+        (self.0.valid_tile)(self.0.context, x, y)
     }
     fn light(&mut self, x: i32, y: i32, corner: i32) -> EeGfxColor {
-        // SAFETY: as above
-        unsafe { (self.0.light)(self.0.context, x, y, corner) }
+        (self.0.light)(self.0.context, x, y, corner)
     }
 }
 
 /// `EEE3DVolcano::BuildModel`'s image: `pixels` is the locked image, `row` pixels a row (19 rows of at least 19),
-/// into `colors` and `heights` (`mHeights`; `count` each) of a mesh `side` vertices a side; returns the writes
-/// dropped.
-///
-/// # Safety
-/// `pixels` holds `18 row + 19` pixels (or is null); the arrays hold `count` each (or are null).
-pub unsafe fn ee_gfx_volcano_image(
+/// into `colors` and `heights` (`mHeights`) of a mesh `side` vertices a side; returns the writes dropped.
+pub fn ee_gfx_volcano_image(
     height_scale: f32,
     side: i32,
-    pixels: *const u32,
+    image: &[u32],
     row: usize,
-    colors: *mut EeGfxColor,
-    heights: *mut f32,
-    count: usize,
+    colors: &mut [EeGfxColor],
+    heights: &mut [f32],
 ) -> u32 {
-    let n = volcano::EE_GFX_VOLCANO_IMAGE_SIDE;
-    // SAFETY: the function's contract
-    unsafe {
-        let image =
-            if pixels.is_null() || row < n { &[][..] } else { std::slice::from_raw_parts(pixels, row * (n - 1) + n) };
-        volcano::image(height_scale, side, image, row, slice_mut(colors, count), slice_mut(heights, count))
-    }
+    volcano::image(height_scale, side, image, row, colors, heights)
 }
 
 /// `EEE3DVolcano::BuildModel`'s mesh over the image's `colors` and `heights`; `points` and `heights` are `mPoints`
-/// and `mHeights` (`count` each).
-///
-/// # Safety
-/// `area` is valid; the arrays hold their counts (or are null).
-#[allow(clippy::too_many_arguments)]
-pub unsafe fn ee_gfx_volcano_build(
-    area: *const EeGfxVolcanoArea,
-    colors: *const EeGfxColor,
+/// and `mHeights`.
+pub fn ee_gfx_volcano_build(
+    area: &EeGfxVolcanoArea,
+    colors: &[EeGfxColor],
     terrain: EeGfxVolcanoTerrain,
-    points: *mut Ge3DPoint,
-    heights: *mut f32,
-    count: usize,
-    vertices: *mut EeGfxMeshVertex,
-    vertex_count: usize,
-    triangles: *mut EeGfxMeshTriangle,
-    triangle_count: usize,
+    points: &mut [Ge3DPoint],
+    heights: &mut [f32],
+    vertices: &mut [EeGfxMeshVertex],
+    triangles: &mut [EeGfxMeshTriangle],
 ) -> EeGfxVolcanoBuilt {
-    // SAFETY: the function's contract (the area copied first)
-    unsafe {
-        let a = *area;
-        let colors: &[EeGfxColor] =
-            if colors.is_null() || count == 0 { &[] } else { std::slice::from_raw_parts(colors, count) };
-        let mut mesh = Mesh::new(slice_mut(vertices, vertex_count), slice_mut(triangles, triangle_count));
-        volcano::build(
-            &a,
-            colors,
-            &mut CppVolcanoTerrain(terrain),
-            slice_mut(points, count),
-            slice_mut(heights, count),
-            &mut mesh,
-        )
-    }
+    let mut mesh = Mesh::new(vertices, triangles);
+    volcano::build(area, colors, &mut CppVolcanoTerrain(terrain), points, heights, &mut mesh)
 }
 
 // ---- the effect manager's capture (effect_store.rs, ffi_manager.rs)

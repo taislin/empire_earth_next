@@ -86,7 +86,6 @@ fn op1<H: WorldHost>(h: &mut H, code: i32, object: EeCombatHandle, other: EeComb
 }
 
 /// One hit's damage arguments (`ComputeDamage`'s after the units).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeCombatDamageCall {
     /// `DAMAGE_DIRECT`, `DAMAGE_SPLASH` or `DAMAGE_TRAMPLE`
@@ -112,7 +111,7 @@ pub fn compute_damage<H: WorldHost>(
 ) -> Option<i32> {
     let mut i = EeCombatDamageIn { form: call.form, attack: call.attack, ..Default::default() };
     let mut args = [0; 12];
-    args[0] = &mut i as *mut EeCombatDamageIn as i64;
+    args[0] = core::ptr::from_mut(&mut i) as usize as i64;
     args[1] = i64::from(call.ammo);
     args[2] = i64::from(call.weapon);
     h.op(EE_COMBAT_W_DAMAGE_IN, unit, target, &mut args);
@@ -135,8 +134,8 @@ pub fn compute_damage<H: WorldHost>(
     }
     let mut out: EeCombatDamageOut = damage(&i);
     let mut args = [0; 12];
-    args[0] = &mut i as *mut EeCombatDamageIn as i64;
-    args[1] = &mut out as *mut EeCombatDamageOut as i64;
+    args[0] = core::ptr::from_mut(&mut i) as usize as i64;
+    args[1] = core::ptr::from_mut(&mut out) as usize as i64;
     h.op(EE_COMBAT_W_DAMAGE_CAPTURE, unit, target, &mut args);
     (out.hit != 0).then_some(out.amount)
 }
@@ -330,17 +329,13 @@ fn hit<H: WorldHost>(h: &mut H, unit: EeCombatHandle, target: EeCombatHandle) {
 // ---- the C ABI
 
 /// `ComputeDamage` of `unit` on `target` over `host` (the trample's): true with `call.amount` set when it does damage.
-///
-/// # Safety
-/// `call` must point to a writable record, `host` to a valid table whose callbacks may be called with its context.
-pub unsafe fn ee_combat_compute_damage(
-    call: *mut EeCombatDamageCall,
+pub fn ee_combat_compute_damage(
+    call: &mut EeCombatDamageCall,
     unit: u64,
     target: u64,
-    host: *const EeCombatWorldHost,
+    host: &EeCombatWorldHost,
 ) -> bool {
-    let mut world = unsafe { *host };
-    let call = unsafe { &mut *call };
+    let mut world = *host;
     match compute_damage(&mut Stored::new(&mut world), unit, target, call) {
         Some(amount) => {
             call.amount = amount;

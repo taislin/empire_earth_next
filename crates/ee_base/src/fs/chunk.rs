@@ -10,9 +10,7 @@ use crate::fs::status;
 const SAVE_COMPRESS_LEVEL: u32 = 0x1000;
 const MAX_CHUNK_SIZE: u32 = 0x8000_0000;
 
-/// `FSChunk`'s state, embedded in the C++ object (`mState`) so that a C++ copy copies it as before.
-/// `data` is the payload; the C++ destructor frees it through `ee_fs_chunk_free`.
-#[repr(C)]
+/// `FSChunk`'s state. `data` is the payload; freed through `free` / `ee_fs_chunk_free`.
 pub struct EeFsChunk {
     pub data: *mut EeFsMemFile,
     pub tag: i32,
@@ -40,8 +38,19 @@ impl EeFsChunk {
     }
 
     fn data(&mut self) -> Option<&mut EeFsMemFile> {
-        // SAFETY: `data` is null or a live `EeFsMemFile` owned by this chunk (the C++ facade's contract)
+        // SAFETY: `data` is null or a live `EeFsMemFile` owned by this chunk
         unsafe { self.data.as_mut() }
+    }
+
+    /// Shared reference to the chunk's payload, if loaded or allocated.
+    pub fn payload(&self) -> Option<&EeFsMemFile> {
+        // SAFETY: `data` is null or a live `EeFsMemFile` owned by this chunk
+        unsafe { self.data.as_ref() }
+    }
+
+    /// Mutable reference to the chunk's payload, if loaded or allocated.
+    pub fn payload_mut(&mut self) -> Option<&mut EeFsMemFile> {
+        self.data()
     }
 
     /// `GetChunkSize`.
@@ -134,6 +143,12 @@ impl EeFsChunk {
         Some(self.data)
     }
 
+    /// Safe variant of [`Self::begin_save`], returning a mutable reference to the fresh payload.
+    pub fn begin_save_mut(&mut self) -> Option<&mut EeFsMemFile> {
+        self.begin_save()?;
+        self.data()
+    }
+
     /// `SavePersistentToChunk`, part two, after a successful `Save`: compresses the payload (its result is
     /// not checked, as in C++) and fills in the header.
     pub fn finish_save(&mut self, major: u32, minor: u32, tag: i32) {
@@ -217,8 +232,7 @@ mod tests {
     fn save_and_file_bytes_equal_the_cpp() {
         for (name, major, minor) in [("small", 0, 250), ("long", 1, 252), ("incompress", 2, 1)] {
             let mut chunk = EeFsChunk::new();
-            let ptr = chunk.begin_save().unwrap();
-            unsafe { (*ptr).write(&payload(name)) };
+            chunk.begin_save_mut().unwrap().write(&payload(name));
             chunk.finish_save(major, minor, 7);
             assert_eq!(chunk.size(), None); // the C++ GetChunkSize before a load
             let mut out = EeFsMemFile::new(64, true, 1);
@@ -230,7 +244,7 @@ mod tests {
             out.set_position(0, 0);
             assert_eq!(loaded.load_from_file(&mut out).to_string(), g[2]);
             assert_eq!(format!("{}:{}", loaded.size().is_some() as i32, loaded.size().unwrap_or(0)), g[4]);
-            let persisted = unsafe { (*loaded.data).contents().to_vec() };
+            let persisted = loaded.payload().unwrap().contents().to_vec();
             // strip the persistent's own length prefix to compare with the driver's `mBody`
             assert_eq!(hex(&g[5]), persisted[4..].to_vec());
             assert_eq!(out.position().to_string(), golden("chunk-pos", name)[0][2]);

@@ -66,6 +66,7 @@ pub(crate) struct Loop {
 }
 
 /// Which set `ee_won_wm_set_at` reads.
+#[allow(dead_code)]
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeWonWmSet {

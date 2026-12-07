@@ -142,17 +142,18 @@ impl EeUiEntityGroup {
 // ---- the C ABI
 
 /// A new Rust group for the C++ `group`.
-pub fn ee_ui_entity_group_new(group: *mut c_void, host: EeUiHostFn) -> GroupRef {
+pub(crate) fn ee_ui_entity_group_new(group: *mut c_void, host: EeUiHostFn) -> GroupRef {
     crate::direct::made_ref(crate::direct::Kind::Group, group, Arc::new(EeUiEntityGroup::new(Host::new(group, host))))
 }
 
 /// The destructor.
-pub fn ee_ui_entity_group_free(group: &EeUiEntityGroup) {
+pub(crate) fn ee_ui_entity_group_free(group: &EeUiEntityGroup) {
     crate::direct::forget_cpp(crate::direct::Kind::Group, group.host.obj_ptr());
 }
 
 /// One of UIEntityGroup's methods ([`EeUiEntityGroupCall`]).
-pub fn ee_ui_entity_group_call(group: &EeUiEntityGroup, call: EeUiEntityGroupCall, a: isize) -> isize {
+#[cfg(test)]
+pub(crate) fn ee_ui_entity_group_call(group: &EeUiEntityGroup, call: EeUiEntityGroupCall, a: isize) -> isize {
     group.call(call, a)
 }
 

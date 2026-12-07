@@ -132,7 +132,7 @@ mod tests {
     }
 
     #[test]
-    fn an_object_with_units_copies_the_living_ones_for_the_first_units_player() {
+    fn an_object_containing_units_copies_the_living_ones_for_the_first_units_player() {
         let mut w = world();
         // unit 0 is gone, unit 2 dead: the player is unit 1's (2); units 1 and 3 copied
         w.list = vec![0, 1, 2, 3];

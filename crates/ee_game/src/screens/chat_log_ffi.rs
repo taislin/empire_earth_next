@@ -22,12 +22,12 @@ pub struct EeScreensChatLogHead {
 static CHAT_LOG: Mutex<ChatLog> = Mutex::new(ChatLog::new());
 
 /// `EEUIECLEFormManager::Clear`.
-pub extern "C" fn ee_screens_chat_log_clear() {
+pub fn ee_screens_chat_log_clear() {
     CHAT_LOG.lock().unwrap().entries.clear();
 }
 
 /// `EEUIECLEFormManager::GetEntryCount`.
-pub extern "C" fn ee_screens_chat_log_count() -> u32 {
+pub fn ee_screens_chat_log_count() -> u32 {
     CHAT_LOG.lock().unwrap().entries.len() as u32
 }
 
@@ -49,45 +49,44 @@ impl ChatLogFile for HostFile {
     fn read_u32(&mut self) -> (i32, u32) {
         let mut value: u32 = 0;
         let result = Ffi.cl_read_ulong(self.0 as usize, ULongOut::of(&mut value));
-        (result as i32, value as u32)
+        (result, value)
     }
     fn read_string(&mut self) -> (i32, Vec<u8>) {
         let result = Ffi.cl_read_string(self.0 as usize);
         let mut text = Vec::new();
         Ffi.cl_string(Out::of(&mut text));
-        (result as i32, text)
+        (result, text)
     }
     fn read_colour(&mut self) -> (i32, [f32; 3]) {
         let result = Ffi.cl_read_colour(self.0 as usize);
-        (result as i32, [Ffi.cl_red(), Ffi.cl_green(), Ffi.cl_blue()])
+        (result, [Ffi.cl_red(), Ffi.cl_green(), Ffi.cl_blue()])
     }
     fn write_u32(&mut self, value: u32) -> i32 {
-        Ffi.cl_write_ulong(self.0 as usize, value) as i32
+        Ffi.cl_write_ulong(self.0 as usize, value)
     }
     fn write_string(&mut self, text: &[u8]) -> i32 {
-        Ffi.cl_write_string(self.0 as usize, Text::of(text)) as i32
+        Ffi.cl_write_string(self.0 as usize, Text::of(text))
     }
     fn write_colour(&mut self, colour: [f32; 3]) -> i32 {
         Ffi.cl_set_red(colour[0]);
         Ffi.cl_set_green(colour[1]);
         Ffi.cl_set_blue(colour[2]);
-        Ffi.cl_write_colour(self.0 as usize) as i32
+        Ffi.cl_write_colour(self.0 as usize)
     }
 }
 
 /// `EEUIECLEFormManager::Load` from the saved game `file` (an `FSFile*`).
-pub unsafe extern "C" fn ee_screens_chat_log_load(file: *mut c_void) -> i32 {
+pub unsafe fn ee_screens_chat_log_load(file: *mut c_void) -> i32 {
     crate::screens::chat_log::load(&CHAT_LOG, &mut HostFile(file))
 }
 
 /// `EEUIECLEFormManager::Save` to the saved game `file` (an `FSFile*`).
-pub unsafe extern "C" fn ee_screens_chat_log_save(file: *mut c_void) -> i32 {
+pub unsafe fn ee_screens_chat_log_save(file: *mut c_void) -> i32 {
     crate::screens::chat_log::save(&CHAT_LOG, &mut HostFile(file))
 }
 
 /// A chat line posted to the UI thread (message 0x418; the dialog log's line): the original's `EEChatLogEntry`
 /// (UI round 16), its name and text NUL-terminated (`UWideString`'s bytes).
-#[repr(C)]
 pub struct EeScreensChatEntry {
     pub head: EeScreensChatLogHead,
     pub name: *mut core::ffi::c_char,

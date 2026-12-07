@@ -39,7 +39,12 @@ pub struct EeWonTextLineM {
 /// `AddSeg`'s metrics: the line grows to the segment's ascent, descent and height (the area's total height
 /// following its height); true when the line's segments must be placed again on the new baseline. The segment's
 /// y is then `baseline - ascent`.
-pub fn add_seg_metrics(line: &mut EeWonTextLineM, seg_height: i32, seg_ascent: i32, total_height: &mut i32) -> bool {
+pub(crate) fn add_seg_metrics(
+    line: &mut EeWonTextLineM,
+    seg_height: i32,
+    seg_ascent: i32,
+    total_height: &mut i32,
+) -> bool {
     let mut adjust = false;
     if seg_ascent > line.baseline {
         line.baseline = seg_ascent;
@@ -65,7 +70,7 @@ pub fn add_seg_metrics(line: &mut EeWonTextLineM, seg_height: i32, seg_ascent: i
 }
 
 /// `AlignLine`: the line's x for `align` (0 left, 1 centre, 2 right; anything else left), never negative.
-pub fn align_x(view_width: i32, line_width: i32, align: i32) -> i32 {
+pub(crate) fn align_x(view_width: i32, line_width: i32, align: i32) -> i32 {
     let x = match align {
         1 => view_width.wrapping_sub(line_width) / 2,
         2 => view_width.wrapping_sub(line_width),
@@ -75,7 +80,7 @@ pub fn align_x(view_width: i32, line_width: i32, align: i32) -> i32 {
 }
 
 /// `AddSegmentPrv`'s test: the segment goes on its line as it is (else it wraps).
-pub fn seg_fits(
+pub(crate) fn seg_fits(
     area_width: i32,
     line_width: i32,
     seg_width: i32,
@@ -96,7 +101,7 @@ pub struct EeWonTextLineY {
 /// `ShouldScrollOnBottom`: the flag is set and the user has not scrolled, or the last line (the one before
 /// when the last is empty and not alone) is still in view. `last` and `prev` are read only when there are that
 /// many lines.
-pub fn should_scroll_on_bottom(
+pub(crate) fn should_scroll_on_bottom(
     flags: i32,
     user_scrolled: bool,
     count: usize,
@@ -121,17 +126,17 @@ pub fn should_scroll_on_bottom(
 }
 
 /// `Virtual08`: a width change waits for the timer (delayed wrap over more than 5000 characters).
-pub fn delay_wrap(flags: i32, chars: i32) -> bool {
+pub(crate) fn delay_wrap(flags: i32, chars: i32) -> bool {
     flags & DELAY_WORD_WRAP != 0 && chars > 5000
 }
 
 /// `TimerEvent`: the waiting wrap is due at this tick count (already counted up).
-pub fn delayed_wrap_due(ticks: i32, chars: i32) -> bool {
+pub(crate) fn delayed_wrap_due(ticks: i32, chars: i32) -> bool {
     ticks > 1 && (ticks >= 10 || ticks >= chars / 16000)
 }
 
 /// `EnforceMaxChars`: how many characters to trim (none when no limit or within it).
-pub fn max_chars_excess(max_chars: i32, last_end: i32) -> Option<i32> {
+pub(crate) fn max_chars_excess(max_chars: i32, last_end: i32) -> Option<i32> {
     if max_chars <= 0 {
         return None;
     }
@@ -140,12 +145,12 @@ pub fn max_chars_excess(max_chars: i32, last_end: i32) -> Option<i32> {
 }
 
 /// `EnforceMaxChars`' walk: the first segment ending at or past `excess - 1` (the last one when none does).
-pub fn max_chars_cut(ends: &[i32], excess: i32) -> usize {
+pub(crate) fn max_chars_cut(ends: &[i32], excess: i32) -> usize {
     ends.iter().position(|&e| e.wrapping_add(1) >= excess).unwrap_or(ends.len().saturating_sub(1))
 }
 
 /// `EnforceMaxLines`: how many line breaks to trim.
-pub fn max_lines_excess(max_lines: i32, num_lines: i32) -> Option<i32> {
+pub(crate) fn max_lines_excess(max_lines: i32, num_lines: i32) -> Option<i32> {
     if max_lines <= 0 {
         return None;
     }
@@ -154,7 +159,7 @@ pub fn max_lines_excess(max_lines: i32, num_lines: i32) -> Option<i32> {
 }
 
 /// `EnforceMaxLines`' walk: the segment holding the `excess`th line break (the last one when there are fewer).
-pub fn max_lines_cut(breaks: &[bool], excess: i32) -> usize {
+pub(crate) fn max_lines_cut(breaks: &[bool], excess: i32) -> usize {
     let mut count = 0i32;
     for (i, &b) in breaks.iter().enumerate() {
         if b {
@@ -177,7 +182,7 @@ pub type EeWonLineFlagsOf = fn(ctx: *const c_void, i: usize) -> u32;
 
 /// `RemoveSegmentsUpTo`'s search: the first line from the trimmed segment's on whose last segment is another
 /// one; the lines before it go (all of them when there is none).
-pub fn remove_lines_stop(count: usize, flags: impl Fn(usize) -> u32) -> usize {
+pub(crate) fn remove_lines_stop(count: usize, flags: impl Fn(usize) -> u32) -> usize {
     let mut found = false;
     for i in 0..count {
         let f = flags(i);
@@ -206,7 +211,7 @@ pub struct Renumber<'a> {
     pub offset: &'a mut i32,
 }
 
-pub fn renumber(r: Renumber<'_>) -> (i32, i32, i32) {
+pub(crate) fn renumber(r: Renumber<'_>) -> (i32, i32, i32) {
     let (mut tw, mut th, mut lines) = (0i32, 0i32, 0i32);
     if r.line_ys.is_empty() || r.seg_starts.is_empty() {
         return (0, 0, 0);
@@ -234,7 +239,7 @@ pub fn renumber(r: Renumber<'_>) -> (i32, i32, i32) {
 }
 
 /// `FindSegment`'s lenient clamp of a point into the text.
-pub fn find_clamp(x: i32, y: i32, total_width: i32, total_height: i32) -> (i32, i32) {
+pub(crate) fn find_clamp(x: i32, y: i32, total_width: i32, total_height: i32) -> (i32, i32) {
     let mut x = x;
     let mut y = y;
     if x >= total_width && total_width != 0 {
@@ -253,7 +258,15 @@ pub fn find_clamp(x: i32, y: i32, total_width: i32, total_height: i32) -> (i32, 
 }
 
 /// `FindSegment`'s cache test: the last segment found is still under the point.
-pub fn find_cached(x: i32, y: i32, line_x: i32, line_y: i32, line_height: i32, seg_x: i32, seg_width: i32) -> bool {
+pub(crate) fn find_cached(
+    x: i32,
+    y: i32,
+    line_x: i32,
+    line_y: i32,
+    line_height: i32,
+    seg_x: i32,
+    seg_width: i32,
+) -> bool {
     let xp = x.wrapping_sub(line_x);
     line_y <= y && line_y.wrapping_add(line_height) >= y && xp >= seg_x && xp <= seg_x.wrapping_add(seg_width)
 }
@@ -261,7 +274,7 @@ pub fn find_cached(x: i32, y: i32, line_x: i32, line_y: i32, line_height: i32, s
 /// `FindSegment`'s pick on the line found: the first segment whose right edge is not left of `x` (relative to
 /// the line), the last when none; strictly, none left of the segment picked. `None`: strictly, the point is
 /// below the line (the original returned there, keeping its cached segment); `Some(None)`: no segment (cached).
-pub fn find_pick(
+pub(crate) fn find_pick(
     x: i32,
     y: i32,
     line_y: i32,
@@ -301,7 +314,7 @@ pub fn char_at(width: i32, start: i32, end: i32, abs_start: i32, mut char_width:
 }
 
 /// `TextSegmentBase::CharAt`: its start left of its middle, else its end.
-pub fn base_char_at(x: i32, seg_x: i32, seg_width: i32, abs_start: i32, abs_end: i32) -> i32 {
+pub(crate) fn base_char_at(x: i32, seg_x: i32, seg_width: i32, abs_start: i32, abs_end: i32) -> i32 {
     if x < seg_x.wrapping_add(seg_width / 2) {
         abs_start
     } else {
@@ -310,7 +323,7 @@ pub fn base_char_at(x: i32, seg_x: i32, seg_width: i32, abs_start: i32, abs_end:
 }
 
 /// `CheckSel`: the selection (start, end, backwards) after the character `at` starts it or extends it.
-pub fn check_sel(start: i32, end: i32, backwards: bool, at: i32, new_start: bool) -> (i32, i32, bool) {
+pub(crate) fn check_sel(start: i32, end: i32, backwards: bool, at: i32, new_start: bool) -> (i32, i32, bool) {
     if new_start {
         return (at, at, false);
     }
@@ -330,7 +343,7 @@ pub fn check_sel(start: i32, end: i32, backwards: bool, at: i32, new_start: bool
 /// `TimerEvent`'s drag scroll: `None` while the mouse is inside the area, else the new (vertical, horizontal)
 /// offsets.
 #[allow(clippy::too_many_arguments)]
-pub fn drag_scroll(
+pub(crate) fn drag_scroll(
     x: i32,
     y: i32,
     width: i32,
@@ -368,7 +381,7 @@ pub fn drag_scroll(
 
 /// `KeyDown`'s scroll keys (the Win32 virtual keys: Right, Left, Down, Up, Page Down, Page Up): the new
 /// (vertical, horizontal) offsets, `None` for any other key.
-pub fn key_scroll(key: i32, vert: i32, horz: i32, down: i32, up: i32, view_height: i32) -> Option<(i32, i32)> {
+pub(crate) fn key_scroll(key: i32, vert: i32, horz: i32, down: i32, up: i32, view_height: i32) -> Option<(i32, i32)> {
     Some(match key {
         0x27 => (vert, horz.wrapping_add(10)),
         0x25 => (vert, horz.wrapping_sub(10)),
@@ -381,7 +394,7 @@ pub fn key_scroll(key: i32, vert: i32, horz: i32, down: i32, up: i32, view_heigh
 }
 
 /// `TextSegment::GetSelText`: the part of the segment's text the selection covers (offset, length).
-pub fn sel_part(sel_start: i32, sel_end: i32, abs_start: i32, abs_end: i32) -> Option<(i32, i32)> {
+pub(crate) fn sel_part(sel_start: i32, sel_end: i32, abs_start: i32, abs_end: i32) -> Option<(i32, i32)> {
     let s = sel_start.max(abs_start);
     let e = sel_end.min(abs_end);
     if s >= e {
@@ -392,7 +405,14 @@ pub fn sel_part(sel_start: i32, sel_end: i32, abs_start: i32, abs_end: i32) -> O
 
 /// Whether the copied text gets the segment's line break: a text segment's when the selection runs past its
 /// end (and covers some of it), a plain segment's when the selection covers it whole and runs past it.
-pub fn sel_break(text: bool, line_break: bool, sel_start: i32, sel_end: i32, abs_start: i32, abs_end: i32) -> bool {
+pub(crate) fn sel_break(
+    text: bool,
+    line_break: bool,
+    sel_start: i32,
+    sel_end: i32,
+    abs_start: i32,
+    abs_end: i32,
+) -> bool {
     if text {
         sel_part(sel_start, sel_end, abs_start, abs_end).is_some() && line_break && sel_end > abs_end
     } else {
@@ -401,7 +421,8 @@ pub fn sel_break(text: bool, line_break: bool, sel_start: i32, sel_end: i32, abs
 }
 
 /// `GotoAnchor`'s line: the anchor's line clamped to the lines there are.
-pub fn anchor_line(line: i32, count: usize) -> i32 {
+#[cfg(test)]
+pub(crate) fn anchor_line(line: i32, count: usize) -> i32 {
     // the original compared the int with the deque's size as unsigned: a negative line counts as past the end
     let mut l = line;
     if l as isize as usize >= count {
@@ -427,7 +448,7 @@ pub struct EeWonTextWrapOp {
 /// least one unit), else the whole text again on a new line. After each break the rest goes whole on the new
 /// line when it fits (`rest_width(start)`, the font's width of the units from `start` to the end).
 #[allow(clippy::too_many_arguments)]
-pub fn wrap_segment(
+pub(crate) fn wrap_segment(
     text: &[u32],
     widths: &[i32],
     box_width: i32,
@@ -550,7 +571,7 @@ pub struct EeWonFormatOp {
 
 /// `LobbyAppendFormattedText`'s parse of `format` (indices 1-based in the text, checked against the counts:
 /// strings, colours, fonts, segments); the C++ checks the NULL entries.
-pub fn format_ops(format: &[u32], counts: [i32; 4], line_break: bool) -> Vec<EeWonFormatOp> {
+pub(crate) fn format_ops(format: &[u32], counts: [i32; 4], line_break: bool) -> Vec<EeWonFormatOp> {
     let len = format.len() as i32;
     // the original read the terminator past the end
     let at = |i: i32| if i >= 0 && i < len { format[i as usize] } else { 0 };
@@ -630,7 +651,7 @@ pub type EeWonRestWidthOf = fn(ctx: *const c_void, start: i32) -> i32;
 ///
 /// # Safety
 /// `units` holds `len` units of `wchar_size` bytes (or is NULL with 0); `host` is the text area's.
-pub unsafe fn ee_won_gui_add_formatted(
+pub(crate) unsafe fn ee_won_gui_add_formatted(
     component: *mut c_void,
     host: crate::guihost::EeWonGuiHostFn,
     text: *const c_void,

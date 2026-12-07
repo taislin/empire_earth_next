@@ -11,40 +11,39 @@
 #![allow(non_snake_case)]
 
 use super::lua_api::*;
-use std::ffi::c_int;
 
 type Idx = u32;
 const RANDOMIZE_PIVOT: u32 = !0;
 /// arrays larger than this may use "randomized" pivots
 const RANLIMIT: Idx = 100;
 
-unsafe fn geti(l: *mut lua_State, i: Idx) {
-    lua_geti(l, 1, i as lua_Integer);
+fn geti(l: LuaCtx<'_>, i: Idx) {
+    l.geti(1, i as i64);
 }
 
-unsafe fn set2(l: *mut lua_State, i: Idx, j: Idx) {
-    lua_seti(l, 1, i as lua_Integer);
-    lua_seti(l, 1, j as lua_Integer);
+fn set2(l: LuaCtx<'_>, i: Idx, j: Idx) {
+    l.seti(1, i as i64);
+    l.seti(1, j as i64);
 }
 
 /// Whether the value at `a` is less than the one at `b` in the sort's order.
-unsafe fn sort_comp(l: *mut lua_State, a: c_int, b: c_int) -> bool {
-    if lua_isnil(l, 2) {
-        lua_compare(l, a, b, LUA_OPLT) != 0
+fn sort_comp(l: LuaCtx<'_>, a: i32, b: i32) -> bool {
+    if l.is_nil(2) {
+        l.compare_lt(a, b)
     } else {
-        lua_pushvalue(l, 2);
-        lua_pushvalue(l, a - 1); // -1 to compensate the function
-        lua_pushvalue(l, b - 2); // -2 to compensate the function and a
-        lua_call(l, 2, 1);
-        let res = lua_toboolean(l, -1) != 0;
-        lua_pop(l, 1);
+        l.push_value(2);
+        l.push_value(a - 1); // -1 to compensate the function
+        l.push_value(b - 2); // -2 to compensate the function and a
+        l.call(2, 1);
+        let res = l.to_boolean(-1);
+        l.pop(1);
         res
     }
 }
 
 /// The pivot P is at the top of the stack; a[lo] <= P == a[up-1] <= a[up] -> i with a[lo..i-1] <= a[i] == P <=
 /// a[i+1..up].
-unsafe fn partition(l: *mut lua_State, lo: Idx, up: Idx) -> Idx {
+fn partition(l: LuaCtx<'_>, lo: Idx, up: Idx) -> Idx {
     let mut i = lo;
     let mut j = up - 1;
     loop {
@@ -55,9 +54,9 @@ unsafe fn partition(l: *mut lua_State, lo: Idx, up: Idx) -> Idx {
                 break;
             }
             if i == up - 1 {
-                luaL_error(l, c"invalid order function for sorting".as_ptr());
+                l.error_msg(c"invalid order function for sorting");
             }
-            lua_pop(l, 1);
+            l.pop(1);
         }
         loop {
             j = j.wrapping_sub(1);
@@ -66,12 +65,12 @@ unsafe fn partition(l: *mut lua_State, lo: Idx, up: Idx) -> Idx {
                 break;
             }
             if j < i {
-                luaL_error(l, c"invalid order function for sorting".as_ptr());
+                l.error_msg(c"invalid order function for sorting");
             }
-            lua_pop(l, 1);
+            l.pop(1);
         }
         if j < i {
-            lua_pop(l, 1);
+            l.pop(1);
             set2(l, up - 1, i);
             return i;
         }
@@ -84,14 +83,14 @@ fn choose_pivot(lo: Idx, up: Idx, rnd: u32) -> Idx {
     (rnd ^ lo ^ up) % (r4 * 2) + (lo + r4)
 }
 
-unsafe fn auxsort(l: *mut lua_State, mut lo: Idx, mut up: Idx, mut rnd: u32) {
+fn auxsort(l: LuaCtx<'_>, mut lo: Idx, mut up: Idx, mut rnd: u32) {
     while lo < up {
         geti(l, lo);
         geti(l, up);
         if sort_comp(l, -1, -2) {
             set2(l, lo, up);
         } else {
-            lua_pop(l, 2);
+            l.pop(2);
         }
         if up - lo == 1 {
             return;
@@ -102,19 +101,19 @@ unsafe fn auxsort(l: *mut lua_State, mut lo: Idx, mut up: Idx, mut rnd: u32) {
         if sort_comp(l, -2, -1) {
             set2(l, p, lo);
         } else {
-            lua_pop(l, 1);
+            l.pop(1);
             geti(l, up);
             if sort_comp(l, -1, -2) {
                 set2(l, p, up);
             } else {
-                lua_pop(l, 2);
+                l.pop(2);
             }
         }
         if up - lo == 2 {
             return;
         }
         geti(l, p);
-        lua_pushvalue(l, -1);
+        l.push_value(-1);
         geti(l, up - 1);
         set2(l, p, up - 1);
         p = partition(l, lo, up);
@@ -136,40 +135,40 @@ unsafe fn auxsort(l: *mut lua_State, mut lo: Idx, mut up: Idx, mut rnd: u32) {
 }
 
 /// ltablib.c's `checktab(L, 1, TAB_RW | TAB_L)`.
-unsafe fn check_tab(l: *mut lua_State) {
-    if lua_type(l, 1) == LUA_TTABLE {
+fn check_tab(l: LuaCtx<'_>) {
+    if l.is_table(1) {
         return;
     }
     let mut n = 1;
-    let mut ok = lua_getmetatable(l, 1) != 0;
+    let mut ok = l.get_metatable(1);
     for key in [c"__index", c"__newindex", c"__len"] {
         if !ok {
             break;
         }
-        lua_pushstring(l, key.as_ptr());
+        l.push_cstr(key);
         n += 1;
-        ok = lua_rawget(l, -n) != LUA_TNIL;
+        ok = l.raw_get(-n) != LUA_TNIL;
     }
     if ok {
-        lua_pop(l, n);
+        l.pop(n);
     } else {
-        luaL_checktype(l, 1, LUA_TTABLE);
+        l.check_type(1, LUA_TTABLE);
     }
 }
 
-/// `table.sort(t [, less])`. Safety: Lua calls it.
-pub(crate) unsafe extern "C-unwind" fn lua_table_sort(l: *mut lua_State) -> c_int {
-    check_tab(l);
-    let n = luaL_len(l, 1);
+/// `table.sort(t [, less])`.
+pub(crate) fn table_sort(ctx: LuaCtx<'_>) -> i32 {
+    check_tab(ctx);
+    let n = ctx.len_aux(1);
     if n > 1 {
-        if n >= c_int::MAX as lua_Integer {
-            return luaL_argerror(l, 1, c"array too big".as_ptr());
+        if n >= i32::MAX as i64 {
+            return ctx.arg_error(1, c"array too big");
         }
-        if lua_type(l, 2) > LUA_TNIL {
-            luaL_checktype(l, 2, LUA_TFUNCTION);
+        if ctx.type_of(2) > LUA_TNIL {
+            ctx.check_type(2, LUA_TFUNCTION);
         }
-        lua_settop(l, 2);
-        auxsort(l, 1, n as Idx, 0);
+        ctx.set_top(2);
+        auxsort(ctx, 1, n as Idx, 0);
     }
     0
 }
@@ -177,7 +176,11 @@ pub(crate) unsafe extern "C-unwind" fn lua_table_sort(l: *mut lua_State) -> c_in
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::{c_char, c_void, CStr};
+    use std::ffi::c_void;
+
+    unsafe extern "C-unwind" fn test_table_sort(l: *mut lua_State) -> i32 {
+        table_sort(LuaCtx::from_raw(l))
+    }
 
     unsafe extern "C" fn alloc(_: *mut c_void, block: *mut c_void, _: usize, new: usize) -> *mut c_void {
         if new == 0 {
@@ -188,22 +191,25 @@ mod tests {
     }
 
     /// Runs a chunk with `sort` (this module's) and `table.sort` (the library's) -> its result's text.
-    unsafe fn run(chunk: &str) -> String {
-        let l = lua_newstate(alloc, std::ptr::null_mut(), 0x5eed_5eed);
-        luaL_requiref(l, c"_G".as_ptr(), luaopen_base, 1);
-        luaL_requiref(l, c"table".as_ptr(), luaopen_table, 1);
-        luaL_requiref(l, c"string".as_ptr(), luaopen_string, 1);
-        lua_settop(l, 0);
-        lua_pushglobaltable(l);
-        lua_pushcfunction(l, lua_table_sort);
-        lua_setfield(l, 1, c"sort".as_ptr());
-        lua_settop(l, 0);
-        let st = luaL_loadbufferx(l, chunk.as_ptr() as *const c_char, chunk.len(), c"=t".as_ptr(), c"t".as_ptr());
-        assert_eq!(st, LUA_OK, "{}", CStr::from_ptr(lua_tostring(l, -1)).to_string_lossy());
-        lua_pcall(l, 0, 1, 0);
-        let text = CStr::from_ptr(luaL_tolstring(l, -1, std::ptr::null_mut())).to_string_lossy().into_owned();
-        lua_close(l);
-        text
+    fn run(chunk: &str) -> String {
+        unsafe {
+            let raw = lua_newstate(alloc, std::ptr::null_mut(), 0x5eed_5eed);
+            let l = LuaCtx::from_raw(raw);
+            l.requiref(c"_G", luaopen_base, true);
+            l.requiref(c"table", luaopen_table, true);
+            l.requiref(c"string", luaopen_string, true);
+            l.set_top(0);
+            l.push_global_table();
+            l.push_cfunction(test_table_sort);
+            l.set_field(1, c"sort");
+            l.set_top(0);
+            let st = l.load_buffer_text(chunk.as_bytes(), c"=t");
+            assert_eq!(st, LUA_OK, "{}", l.to_cstr(-1).unwrap().to_string_lossy());
+            l.pcall(0, 1, 0);
+            let text = l.tolstring_aux(-1).unwrap().to_string_lossy().into_owned();
+            lua_close(raw);
+            text
+        }
     }
 
     /// Distinct elements have one sorted order, whatever the pivots: the port must give the library's arrays, for
@@ -240,7 +246,7 @@ mod tests {
             end
             return "ok " .. checked
         "#;
-        assert_eq!(unsafe { run(chunk) }, "ok 168");
+        assert_eq!(run(chunk), "ok 168");
     }
 
     /// Equal elements: the same array in every run (a fixed pivot), and the errors of the library's function.
@@ -258,8 +264,8 @@ mod tests {
             local e4 = select(2, pcall(sort, {5, 4, 3, 2, 1, 6, 7, 8}, function() return true end))
             return h .. "|" .. e1 .. "|" .. e2 .. "|" .. e3 .. "|" .. e4
         "#;
-        let first = unsafe { run(chunk) };
-        assert_eq!(first, unsafe { run(chunk) });
+        let first = run(chunk);
+        assert_eq!(first, run(chunk));
         let parts: Vec<&str> = first.split('|').collect();
         assert_eq!(parts[0], "544556980");
         assert!(parts[1].contains("table expected, got number"), "{first}");

@@ -20,7 +20,6 @@ use crate::gfx::raster::{Raster, BLEND_ONE, ZBUFFER_TEST_ONLY};
 pub const EE_GFX_EFFECT_KIND_ADDITIVE_PASS: i32 = 0x27;
 
 /// The unit's physical model's frame and its complex unit's animation (`mAnimation`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeGfxUnitFrame {
     pub frame: u32,
@@ -28,7 +27,6 @@ pub struct EeGfxUnitFrame {
 }
 
 /// The additive pass's state (none of it saved).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeGfxEffectPass {
     /// `mDrawTransformation`: `Queue` copies the effect's transformation

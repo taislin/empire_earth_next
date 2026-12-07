@@ -18,6 +18,7 @@ use ee_won_net::strcase;
 /// A number of the parser.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum EeWonChatParserNumber {
     Error = 0,
     Command = 1,
@@ -142,6 +143,7 @@ impl EeWonChatParser {
             N::AllowColonEmote => i64::from(self.allow_colon),
         }
     }
+    #[cfg(test)]
     pub fn set_number(&mut self, n: EeWonChatParserNumber, v: i64) {
         use EeWonChatParserNumber as N;
         match n {
@@ -265,7 +267,7 @@ fn free_made_chatparser(data: *mut c_void) {
 }
 
 /// A new Rust-made `ChatCommandParser` (`EeWonRcKind::Boxed`, 0 references).
-pub fn made_new() -> *mut c_void {
+pub(crate) fn made_new() -> *mut c_void {
     ee_won_net::rckind::boxed_new(|_| parser_alloc(EeWonChatParser::new()) as *mut c_void, free_made_chatparser)
 }
 
@@ -329,6 +331,7 @@ impl EeWonChatParser {
     }
 
     /// `FindClient`: by full name, else a unique prefix; the client (0 none) and the match kind.
+    #[cfg(test)]
     pub fn find_client(&self, name: &[u32]) -> (isize, i32) {
         let (shells, names) = self.clients();
         let (matched, found) = chat::find_client(name, &names, &CrtChat);
@@ -460,12 +463,13 @@ const INIT_COMMANDS: [(i32, i32); 24] = [
 ];
 
 /// InitCommands' `i`th call: `Some((row, command))` or `None` past the end.
-pub fn init_command(i: usize) -> Option<(i32, i32)> {
+#[cfg(test)]
+pub(crate) fn init_command(i: usize) -> Option<(i32, i32)> {
     INIT_COMMANDS.get(i).copied()
 }
 
 /// A command's help line's resource row (`ChatHelpString`: the warning's for any other command).
-pub fn ee_won_chat_help_row(command: i32) -> i32 {
+pub(crate) fn ee_won_chat_help_row(command: i32) -> i32 {
     (match command {
         chat::HELP => R::ChatCommandLogic_HelpHelp_String,
         chat::WHISPER => R::ChatCommandLogic_WhisperHelp_String,

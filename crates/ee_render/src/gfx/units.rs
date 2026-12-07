@@ -53,7 +53,6 @@ pub fn object_bar_point(location: Ge3DPoint, bar: Ge3DPoint, scale: f32) -> Ge3D
 }
 
 /// The bars' size for a frame (`sBarWidth`, `sBarHeight`, `sBarStep`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeGfxBarSizes {
     pub width: u32,
@@ -79,7 +78,6 @@ pub fn bar_sizes(window_width: u32, window_height: u32) -> EeGfxBarSizes {
 
 /// A bar's rectangles, in the C++'s order of use. `kind` 0: full (fill, back), 1: partial (fill, its back, the
 /// rest, the rest's back), 2: empty (the rest, its back); `count` rectangles are set.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxBarRects {
     pub kind: u32,
@@ -169,7 +167,6 @@ pub(crate) const SELECTION_SIZES: [f32; 3] = [0.75, 1.5, 100.0];
 pub(crate) const SELECTION_GROW: f32 = 0.3;
 
 /// A ground unit's selection ring: which of the three models (`sSelectionModels`) and its scale.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxSelectionRing {
     pub model: u32,
@@ -193,7 +190,6 @@ pub fn selection_ring(size: f32) -> EeGfxSelectionRing {
 
 /// The area-effect ring's segments: `ring` in the ring colour (one per strength point), then `highlight` in the
 /// highlight colour up to seven in all; three vertices each.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxRingSegments {
     pub ring: u32,
@@ -211,7 +207,6 @@ pub(crate) const PLACEMENT_GRID: usize = 12;
 
 /// One edge of a placed building's footprint, in window coordinates: the outline is `gBarColor` (`back` 0), the
 /// edges between usable and unusable cells `gBarBackColor` (`back` 1).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxPlacementLine {
     pub back: u32,
@@ -306,7 +301,6 @@ pub(crate) const LABEL_MARGIN: f32 = 0.18066406;
 
 /// `DrawLabels`' clip rectangles: above the bottom strip (`view`) and the strip's part beside the panels
 /// (`strip`), the strip's top (`bottom`) and the font (0: the default, 1: Tahoma 12, 2: Tahoma 16).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxLabelClip {
     pub view: GeRectangle,

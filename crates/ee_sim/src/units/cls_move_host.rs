@@ -116,14 +116,16 @@ impl ClsGame {
 
 /// A unit's tile (`GetTileX()`, `GetTileY()`).
 fn tile_of(unit: u64) -> (i32, i32) {
-    crate::world::unit::with_units(|units| units.get_by_handle(unit).map_or((0, 0), |u| (u.rts.mTileX, u.rts.mTileY)))
+    crate::units::rec::with_unit(unit, |u| (u.rts.mTileX, u.rts.mTileY)).unwrap_or((0, 0))
 }
 
 /// A unit's player's id (`mPlayer->GetPlayerID()`).
 fn player_of(unit: u64) -> i64 {
-    // SAFETY: as above
-    let t = unsafe { crate::world::WorldRead::begin() };
-    unsafe { crate::world::UnitView::of(&t, unit) }.and_then(|u| u.player()).map_or(0, |p| i64::from(p.id()))
+    crate::units::host_fwd::with_unit_and_class(unit, |w, u, _| {
+        u.rts.mPlayer.and_then(|id| w.player(id)).map(|pl| i64::from(pl.raw_id()))
+    })
+    .flatten()
+    .unwrap_or(0)
 }
 
 fn point(p: [f32; 3]) -> Ge3DPoint {
@@ -134,8 +136,22 @@ impl MoveHost for ClsGame {
     fn unit(&mut self, obj: u64) -> EeUnitsUuUnit {
         self.0.unit(obj)
     }
-    fn class(&mut self, class: u64) -> *const EeUnitsUnitClassFields {
-        self.0.class(class).fields
+    fn class(&mut self, class: u64) -> EeUnitsUnitClassFields {
+        crate::units::host_fwd::class_fields_opt(class).unwrap_or_default()
+    }
+    fn cx(&mut self, obj: u64) -> crate::world::unit_fields::EeUnitsComplexUnitFields {
+        crate::units::rec::with_unit(obj, |u| u.complex.clone()).unwrap_or_default()
+    }
+    fn edit_cx(&mut self, obj: u64, f: &mut dyn FnMut(&mut crate::world::unit_fields::EeUnitsComplexUnitFields)) {
+        crate::units::rec::with_unit_mut(obj, |u| f(&mut u.complex));
+    }
+    fn unit_class_fields(&mut self, obj: u64) -> EeUnitsUnitClassFields {
+        crate::units::host_fwd::with_unit_and_class(obj, |_, _, cls| cls.map(|c| c.fields))
+            .flatten()
+            .unwrap_or_default()
+    }
+    fn unit_tile(&mut self, obj: u64) -> Tile {
+        crate::units::rec::with_unit(obj, |u| [u.rts.mTileX, u.rts.mTileY]).unwrap_or([0, 0])
     }
     fn position(&mut self, obj: u64) -> Ge3DPoint {
         point(self.0.position(obj))
@@ -281,8 +297,9 @@ impl MoveHost for ClsGame {
         use crate::units::uu_search::{game::find_new_target_screened, TargetScreen};
         let range = crate::combat::cg_query::cgq_hit_distance_squared(unit, target, -10000.0, -10000.0);
         let (x, y) = tile_of(unit);
-        // SAFETY: as above; a live target has a class
-        let wall = target != 0 && unsafe { (*crate::units::rec::class(target)).mIsWall };
+        let wall = target != 0
+            && crate::units::host_fwd::with_unit_and_class(target, |_, _, cls| cls.is_some_and(|c| c.fields.mIsWall))
+                .unwrap_or(false);
         find_new_target_screened(&TargetScreen::Melee { unit, range }, attack, unit, x, y, 1, u8::from(wall), 1) != 0
     }
     fn set_blocking_unit(&mut self, unit: u64, blocker: u64) {
@@ -326,13 +343,9 @@ impl MoveHost for ClsGame {
     fn find_bounded_path(&mut self, unit: u64, kind: i32, to: Tile) -> Vec<Ge3DPoint> {
         // FindBoundedPath(unit, the map, kind, its tile, to, path, 50) (pm_entry.rs, its PMRQ record)
         let from = tile_of(unit);
-        let map = {
-            // SAFETY: the simulation thread holds the world
-            let t = unsafe { crate::world::WorldRead::begin() };
-            crate::world::WorldView::global(&t).and_then(|w| w.map()).map_or(0, |m| m.handle())
-        };
+        let map = crate::units::host_fwd::world_map();
         // SAFETY: as above
-        let (_, path) = unsafe {
+        let (_, path) = {
             crate::astar::pm_entry::find_bounded_path(
                 unit,
                 map,
@@ -347,8 +360,9 @@ impl MoveHost for ClsGame {
     fn merge_waypoints(&mut self, unit: u64, path: &mut Vec<Ge3DPoint>) {
         // EEPathManager::MergeWaypoints(path, the unit's waypoints) (waypoints.rs)
         let mut p: Vec<[f32; 3]> = path.iter().map(|q| [q.x, q.y, q.z]).collect();
-        // SAFETY: a live complex unit
-        crate::units::waypoints::merge(&mut p, &unsafe { crate::units::waypoints::list(unit) }.locations());
+        if let Some(locs) = crate::units::waypoints::with_list(unit, |l| l.locations()) {
+            crate::units::waypoints::merge(&mut p, &locs);
+        }
         *path = p.iter().map(|q| Ge3DPoint { x: q[0], y: q[1], z: q[2] }).collect();
     }
     fn set_velocity(&mut self, unit: u64, v: f32) {
@@ -422,9 +436,8 @@ pub fn ee_units_mv_add_waypoint_at(unit: u64, x: f32, y: f32, z: f32, snap: u8) 
 }
 
 /// `EEUnitClass::PathToward(unit, from, to, snap)` (the points' x, y, z).
-#[no_mangle]
 #[allow(clippy::too_many_arguments)] // the two points' coordinates
-pub extern "C" fn ee_units_mv_path_toward(unit: u64, fx: f32, fy: f32, fz: f32, tx: f32, ty: f32, tz: f32, snap: u8) {
+pub fn ee_units_mv_path_toward(unit: u64, fx: f32, fy: f32, fz: f32, tx: f32, ty: f32, tz: f32, snap: u8) {
     let (from, to) = (Ge3DPoint { x: fx, y: fy, z: fz }, Ge3DPoint { x: tx, y: ty, z: tz });
     mv::path_toward(&mut game(), unit, from, to, snap != 0);
 }

@@ -2,8 +2,6 @@
 //! the next engine's view ask of a unit class. Pure over the class's category, type and speed; the C ABI reads the
 //! class through `ee_sim::world`'s view.
 
-use crate::world::{ClassView, WorldRead};
-
 /// The categories of a military class (`EEUnitCategory`): air, naval and land fighters, priests, transports, the
 /// naval building, the hero, the animals that fight, the space units
 const MILITARY: [u64; 21] = [
@@ -27,18 +25,6 @@ pub fn military_class(category: u64, unit_type: u64, max_velocity: f32, projecti
         && !projectile
         && military_category(category)
         && unit_type != TYPE_NAVAL_MINE
-}
-
-/// `EECPCombatManager::IsMilitaryClass(class)` (an `EEUnitClass*`; false for NULL).
-///
-/// # Safety
-/// `class` is 0 or a live unit class.
-pub unsafe fn ee_ai_military_class(class: u64) -> bool {
-    let t = WorldRead::begin();
-    let Some(c) = ClassView::of(&t, class) else { return false };
-    let v: f32 = crate::world_field!(c.fields(), mMaxVelocity);
-    let projectile: bool = crate::world_field!(c.fields(), mIsProjectile);
-    military_class(c.category(), c.unit_type(), v, projectile)
 }
 
 #[cfg(test)]

@@ -142,7 +142,11 @@ pub fn file_digest(name: &str, out: &mut Vec<String>) {
         h(O::MemFree, memory, &[]);
         gc::h(gc::O::FxFileSpecDelete, spec, &[]);
     };
-    if result != 0 || gc::persist_parts::ee_gamecpp_hdr_load(header as *mut c_void, memory as usize as *mut c_void) != 0
+    if result != 0
+        || gc::persist_parts::ee_gamecpp_hdr_load(
+            header as *mut c_void,
+            core::ptr::with_exposed_provenance_mut::<c_void>(memory as usize),
+        ) != 0
     {
         done(out, "  unreadable");
         return;
@@ -173,7 +177,7 @@ pub fn digest(label: &str, out: &mut Vec<String>) {
     let e = x::editor();
     let ids: String = (0..x::selected_count(e)).map(|i| format!(" {}", h(O::SelectedUnitId, e, &[i]) as u32)).collect();
     out.push(format!("  selection{ids}"));
-    out.push(format!("  paint area {}", rect_text(x::rect(h(O::BrushRect, x::brush_group(), &[]) as usize))));
+    out.push(format!("  paint area {}", rect_text(x::brush_rect(x::brush_group()))));
     save_digest(out);
 }
 
@@ -186,29 +190,29 @@ pub fn sm_list(list: u32) -> Vec<usize> {
 }
 
 /// The scenario element `element`'s record (its base class; `op` an `EE_SCENARIO_EN_*_FIELDS`).
-fn record<T>(op: u32, element: usize) -> &'static mut T {
+fn with_record<T, R>(op: u32, element: usize, f: impl FnOnce(&mut T) -> R) -> R {
     // SAFETY: the element's numbers (its base class) under the world's write lock (a step)
-    unsafe { &mut *(element_record(op, element as u64) as usize as *mut T) }
+    f(unsafe { &mut *(element_record(op, element as u64) as usize as *mut T) })
 }
 
-fn effect_fields(e: usize) -> &'static mut EeScenarioEffectFields {
-    record(EE_SCENARIO_EN_EFFECT_FIELDS, e)
+fn with_effect_fields<R>(e: usize, f: impl FnOnce(&mut EeScenarioEffectFields) -> R) -> R {
+    with_record(EE_SCENARIO_EN_EFFECT_FIELDS, e, f)
 }
 
-fn condition_fields(c: usize) -> &'static mut EeScenarioConditionFields {
-    record(EE_SCENARIO_EN_CONDITION_FIELDS, c)
+fn with_condition_fields<R>(c: usize, f: impl FnOnce(&mut EeScenarioConditionFields) -> R) -> R {
+    with_record(EE_SCENARIO_EN_CONDITION_FIELDS, c, f)
 }
 
-fn object_fields(o: usize) -> &'static mut ee_sim::scenario::fields::EeScenarioObjectFields {
-    record(EE_SCENARIO_EN_OBJECT_FIELDS, o)
+fn with_object_fields<R>(o: usize, f: impl FnOnce(&mut ee_sim::scenario::fields::EeScenarioObjectFields) -> R) -> R {
+    with_record(EE_SCENARIO_EN_OBJECT_FIELDS, o, f)
 }
 
-fn trigger_fields(t: usize) -> &'static mut ee_sim::scenario::fields::EeScenarioTriggerFields {
-    record(EE_SCENARIO_EN_TRIGGER_FIELDS, t)
+fn with_trigger_fields<R>(t: usize, f: impl FnOnce(&mut ee_sim::scenario::fields::EeScenarioTriggerFields) -> R) -> R {
+    with_record(EE_SCENARIO_EN_TRIGGER_FIELDS, t, f)
 }
 
-fn manager_fields(m: usize) -> &'static mut ee_sim::scenario::manager::EeScenarioManagerFields {
-    record(EE_SCENARIO_EN_MANAGER_FIELDS, m)
+fn with_manager_fields<R>(m: usize, f: impl FnOnce(&mut ee_sim::scenario::manager::EeScenarioManagerFields) -> R) -> R {
+    with_record(EE_SCENARIO_EN_MANAGER_FIELDS, m, f)
 }
 
 /// A trigger's condition entry (`EESMTConditionWrapper`, the record itself).
@@ -224,9 +228,9 @@ fn effect_entry(e: usize) -> EeScenarioTEffectWrapper {
 }
 
 /// `gWorld.mGameOptions`.
-pub fn world_options() -> &'static mut crate::app::game_options::EeAppOptionsFields {
+pub fn with_game_options<R>(f: impl FnOnce(&mut crate::app::game_options::EeAppOptionsFields) -> R) -> R {
     // SAFETY: the world's options under the world's write lock (a step)
-    unsafe { &mut *gc::records::world_options() }
+    f(unsafe { &mut *gc::records::world_options() })
 }
 
 fn effect_objects(e: usize) -> Vec<u32> {
@@ -238,7 +242,8 @@ fn effect_objects(e: usize) -> Vec<u32> {
 pub fn scenario_list_state(out: &mut Vec<String>) {
     let m = x::sm();
     for (i, &t) in sm_list(L_TRIGGERS).iter().enumerate() {
-        let mut s = format!("  trigger {i} {} id {} c", ht(O::TriggerName, t, 0), num(trigger_fields(t).mID));
+        let mut s =
+            format!("  trigger {i} {} id {} c", ht(O::TriggerName, t, 0), num(with_trigger_fields(t, |f| f.mID)));
         for k in 0..h(O::TriggerConditionCount, t, &[]) {
             s += &format!(" {}", num(condition_entry(h(O::TriggerConditionAt, t, &[k]) as usize).mValue));
         }
@@ -249,55 +254,61 @@ pub fn scenario_list_state(out: &mut Vec<String>) {
         out.push(s);
     }
     for (i, &c) in sm_list(L_CONDITIONS).iter().enumerate() {
-        let f = condition_fields(c);
-        out.push(format!(
-            "  condition {i} {} id {} type {} object {} trigger {}",
-            ht(O::ConditionName, c, 0),
-            num(f.mID),
-            num(f.mType),
-            num(f.mObjectIndex),
-            num(f.mTrigger)
-        ));
+        with_condition_fields(c, |f| {
+            out.push(format!(
+                "  condition {i} {} id {} type {} object {} trigger {}",
+                ht(O::ConditionName, c, 0),
+                num(f.mID),
+                num(f.mType),
+                num(f.mObjectIndex),
+                num(f.mTrigger)
+            ));
+        });
     }
     let effects = sm_list(L_EFFECTS);
     let mut all = effects.clone();
     all.extend(sm_list(L_PENDING));
     for (i, &e) in all.iter().enumerate() {
-        let f = effect_fields(e);
-        let mut s = format!(
-            "{}{i} {} id {} areas {} {} {} {} objects {} {} {} {} {} trigger {} list",
-            if i < effects.len() { "  effect " } else { "  pending " },
-            ht(O::EffectName, e, 0),
-            num(f.mID),
-            num(f.mTaskArea),
-            num(f.mTargetArea),
-            num(f.mPlaceArea),
-            num(f.mLocationArea),
-            num(f.mObject),
-            num(f.mLocationObject),
-            num(f.mTaskObject),
-            num(f.mPlaceObject),
-            num(f.mTargetObject),
-            num(f.mTrigger)
-        );
+        let mut s = with_effect_fields(e, |f| {
+            format!(
+                "{}{i} {} id {} areas {} {} {} {} objects {} {} {} {} {} trigger {} list",
+                if i < effects.len() { "  effect " } else { "  pending " },
+                ht(O::EffectName, e, 0),
+                num(f.mID),
+                num(f.mTaskArea),
+                num(f.mTargetArea),
+                num(f.mPlaceArea),
+                num(f.mLocationArea),
+                num(f.mObject),
+                num(f.mLocationObject),
+                num(f.mTaskObject),
+                num(f.mPlaceObject),
+                num(f.mTargetObject),
+                num(f.mTrigger)
+            )
+        });
         for o in effect_objects(e) {
             s += &format!(" {}", num(o));
         }
         out.push(s);
     }
     for (i, &o) in sm_list(L_OBJECTS).iter().enumerate() {
-        let f = object_fields(o);
-        out.push(format!(
-            "  object {i} {} id {} area {} parent {} near {}",
-            ht(O::ObjectName, o, 0),
-            num(f.mL64),
-            num(f.mArea),
-            num(f.mParent),
-            num(f.mNearObject)
-        ));
+        with_object_fields(o, |f| {
+            out.push(format!(
+                "  object {i} {} id {} area {} parent {} near {}",
+                ht(O::ObjectName, o, 0),
+                num(f.mL64),
+                num(f.mArea),
+                num(f.mParent),
+                num(f.mNearObject)
+            ));
+        });
     }
     for (i, &a) in sm_list(L_AREAS).iter().enumerate() {
-        let id = record::<ee_sim::scenario::area_fields::EeScenarioAreaFields>(EE_SCENARIO_EN_AREA_FIELDS, a).mID;
+        let id =
+            with_record::<ee_sim::scenario::area_fields::EeScenarioAreaFields, _>(EE_SCENARIO_EN_AREA_FIELDS, a, |f| {
+                f.mID
+            });
         out.push(format!("  area {i} {} id {}", ht(O::AreaName, a, 0), num(id)));
     }
     let mut s = "  timed".to_string();
@@ -305,15 +316,16 @@ pub fn scenario_list_state(out: &mut Vec<String>) {
         s += &format!(" {}@{}", num(h(O::SmTimedEffect, m, &[i]) as u32), num(h(O::SmTimedTime, m, &[i]) as u32));
     }
     out.push(s);
-    let mf = manager_fields(m);
-    out.push(format!(
-        "  next {} {} {} {} {}",
-        num(mf.mNextTriggerID),
-        num(mf.mNextConditionID),
-        num(mf.mNextEffectID),
-        num(mf.mNextObjectID),
-        num(mf.mNextAreaID)
-    ));
+    with_manager_fields(m, |mf| {
+        out.push(format!(
+            "  next {} {} {} {} {}",
+            num(mf.mNextTriggerID),
+            num(mf.mNextConditionID),
+            num(mf.mNextEffectID),
+            num(mf.mNextObjectID),
+            num(mf.mNextAreaID)
+        ));
+    });
     const LABELS: [&str; 9] = [
         "triggers",
         "conditions",
@@ -326,11 +338,14 @@ pub fn scenario_list_state(out: &mut Vec<String>) {
         "user areas",
     ];
     for debug in 0..2 {
-        let old = manager_fields(m).mShowDebugIDs;
-        manager_fields(m).mShowDebugIDs = debug != 0;
+        let old = with_manager_fields(m, |mf| {
+            let old = mf.mShowDebugIDs;
+            mf.mShowDebugIDs = debug != 0;
+            old
+        });
         // EE_SCENARIO_NAMES_TRIGGERS .. EE_SCENARIO_NAMES_USER_AREAS
         let names: Vec<Vec<String>> = (0..9).map(x::sm_names).collect();
-        manager_fields(m).mShowDebugIDs = old;
+        with_manager_fields(m, |mf| mf.mShowDebugIDs = old);
         for (k, list) in names.iter().enumerate() {
             let mut s = format!("  {}", LABELS[k]);
             for n in list {
@@ -361,7 +376,7 @@ pub fn text_elements(out: &mut Vec<String>) {
     for e in sm_list(L_EFFECTS) {
         out.push(format!(
             "  effect {} {} |{}|{}|{}|",
-            num(effect_fields(e).mID),
+            num(with_effect_fields(e, |f| f.mID)),
             ht(O::EffectName, e, 0),
             ht(O::EffectDescription, e, 0),
             ht(O::EffectMessage, e, 0),
@@ -371,7 +386,7 @@ pub fn text_elements(out: &mut Vec<String>) {
     for c in sm_list(L_CONDITIONS) {
         out.push(format!(
             "  condition {} {} |{}|",
-            num(condition_fields(c).mID),
+            num(with_condition_fields(c, |f| f.mID)),
             ht(O::ConditionName, c, 0),
             ht(O::ConditionChatText, c, 0)
         ));
@@ -430,18 +445,19 @@ pub fn scenario_text_step(w: &[String], out: &mut Vec<String>) {
         let list = sm_list(L_EFFECTS);
         for i in 1..list.len().min(5) {
             let e = list[i];
-            let f = effect_fields(e);
             let (kind, action, text) = effects[i - 1];
-            f.mType = kind;
-            if f.mType == MEDIA {
-                f.mMediaAction = action;
-            } else {
-                f.mObjectAction = action;
-            }
+            with_effect_fields(e, |f| {
+                f.mType = kind;
+                if f.mType == MEDIA {
+                    f.mMediaAction = action;
+                } else {
+                    f.mObjectAction = action;
+                }
+            });
             x::hs(O::EffectSetDescription, e, "desc only");
             x::hs(O::EffectSetMessage, e, "message only");
             x::hs(O::EffectSetNewName, e, "new name only");
-            if f.mType == OBJECT {
+            if kind == OBJECT {
                 x::hs(O::EffectSetNewName, e, text);
             } else if action == CHANGE_TEXT {
                 x::hs(O::EffectSetDescription, e, text);
@@ -453,7 +469,7 @@ pub fn scenario_text_step(w: &[String], out: &mut Vec<String>) {
         let list = sm_list(L_CONDITIONS);
         for i in 1..list.len().min(5) {
             let c = list[i];
-            condition_fields(c).mType = if i == 3 { 2 } else { 7 }; // kSMConditionChatMessageContains
+            with_condition_fields(c, |f| f.mType = if i == 3 { 2 } else { 7 }); // kSMConditionChatMessageContains
             x::hs(O::ConditionSetChatText, c, chats[i - 1]);
         }
         text_elements(out);
@@ -534,26 +550,28 @@ pub fn scenario_list_step(w: &[String], out: &mut Vec<String>) {
         }
         for (j, &c) in conditions.iter().enumerate() {
             let j = j as u32;
-            let f = condition_fields(c);
-            if f.mType != 1 {
-                // kSMConditionObject
-                f.mObjectIndex = (j + 1) % no;
-            }
-            f.mTrigger = if nt != 0 { (j + 1) % nt } else { 0 };
+            with_condition_fields(c, |f| {
+                if f.mType != 1 {
+                    // kSMConditionObject
+                    f.mObjectIndex = (j + 1) % no;
+                }
+                f.mTrigger = if nt != 0 { (j + 1) % nt } else { 0 };
+            });
         }
         for (j, &e) in effects.iter().enumerate() {
             let j = j as u32;
-            let f = effect_fields(e);
-            f.mTaskArea = j % na;
-            f.mTargetArea = (j + 1) % na;
-            f.mPlaceArea = (j + 2) % na;
-            f.mLocationArea = (j + 3) % na;
-            f.mObject = j % no;
-            f.mLocationObject = (j + 1) % no;
-            f.mTaskObject = (j + 2) % no;
-            f.mPlaceObject = (j + 3) % no;
-            f.mTargetObject = (j + 4) % no;
-            f.mTrigger = if nt != 0 { (j + 1) % nt } else { 0 };
+            with_effect_fields(e, |f| {
+                f.mTaskArea = j % na;
+                f.mTargetArea = (j + 1) % na;
+                f.mPlaceArea = (j + 2) % na;
+                f.mLocationArea = (j + 3) % na;
+                f.mObject = j % no;
+                f.mLocationObject = (j + 1) % no;
+                f.mTaskObject = (j + 2) % no;
+                f.mPlaceObject = (j + 3) % no;
+                f.mTargetObject = (j + 4) % no;
+                f.mTrigger = if nt != 0 { (j + 1) % nt } else { 0 };
+            });
             h(O::EffectClearObjects, e, &[]);
             let mut o = 0;
             while o < no {
@@ -564,10 +582,11 @@ pub fn scenario_list_step(w: &[String], out: &mut Vec<String>) {
         }
         for (j, &o) in objects.iter().enumerate() {
             let j = j as u32;
-            let f = object_fields(o);
-            f.mArea = (j + 2) % na;
-            f.mParent = (j + 1) % no;
-            f.mNearObject = (j + 2) % no;
+            with_object_fields(o, |f| {
+                f.mArea = (j + 2) % na;
+                f.mParent = (j + 1) % no;
+                f.mNearObject = (j + 2) % no;
+            });
         }
         if ne > 1 {
             h(O::SmAddPendingCopy, m, &[effects[1] as i64]);
@@ -603,9 +622,8 @@ pub fn area_digest(out: &mut Vec<String>) {
     let mut r = [0f32; 4];
     let mut p = [0f32; 2];
     let mut middle = [0f32; 2];
-    // SAFETY: the area screen's Rust object (or null)
-    let flags = unsafe { x::ee_screens_sear_state(s, r.as_mut_ptr(), p.as_mut_ptr()) };
-    let center = unsafe { x::ee_screens_sear_center(s, middle.as_mut_ptr()) };
+    let flags = x::ee_screens_sear_state(s, &mut r, &mut p);
+    let center = x::ee_screens_sear_center(s, &mut middle);
     let b = x::brush_group();
     let c = if center { format!("{},{}", f6(middle[0]), f6(middle[1])) } else { "none".into() };
     out.push(format!(
@@ -614,7 +632,7 @@ pub fn area_digest(out: &mut Vec<String>) {
         g(p[0]),
         g(p[1]),
         h(O::BrushHighlight, b, &[]),
-        rect_text(x::rect(h(O::BrushRect, b, &[]) as usize))
+        rect_text(x::brush_rect(b))
     ));
     for (i, &a) in sm_list(L_AREAS).iter().enumerate() {
         out.push(format!(
@@ -718,8 +736,7 @@ pub fn control_class(control: usize) -> String {
 
 /// The event `e`'s class name (its kind's: LLE/UI round 11, ee_ui eventobj.rs).
 pub fn event_class(e: usize) -> String {
-    // SAFETY: a live event (a control's trigger)
-    unsafe { (*ee_ui::eventobj::fields_of(e as *mut core::ffi::c_void)).mEventKind }.class_name().into()
+    crate::gamecpp::records::ui_event(e).mEventKind.class_name().into()
 }
 
 /// `typeid(...).name()` without Microsoft's "class " prefix.
@@ -909,7 +926,7 @@ pub fn players_digest(out: &mut Vec<String>) {
                 h(O::OptionsPlayerB36, 0, &[p as i64 - 1])
             );
         }
-        let c = gc::pobj(q).mComputerPlayer as usize;
+        let c = gc::pobj(q).mComputerPlayer.raw();
         if c != 0 {
             let f = gc::cpf(c);
             let flags: String = [
@@ -931,24 +948,25 @@ pub fn players_digest(out: &mut Vec<String>) {
     }
     let w = gc::records::g_fields();
     let rts = gc::records::g_rts();
-    let o = world_options();
-    out.push(format!(
-        "  world max={} population={} wonders={} victory={} teams={} cheats={} improvements={} carbon={} \
-         options={},{},{},{},{}",
-        w.mMaxPlayers,
-        rts.mPopulationLimit,
-        w.mNumberOfWondersToWin as i32,
-        w.mVictoryEnabled as i64,
-        w.mTeamsLocked as i64,
-        w.mCheatsEnabled as i64,
-        w.mUnitImprovementsAllowed as i64,
-        w.mUsingCarbon as i64,
-        o.mUnitLimit as i32,
-        o.mWondersForVictory as i32,
-        o.mVictory as i64,
-        o.mLockTeams as i64,
-        o.mCheatCodes as i64
-    ));
+    with_game_options(|o| {
+        out.push(format!(
+            "  world max={} population={} wonders={} victory={} teams={} cheats={} improvements={} carbon={} \
+             options={},{},{},{},{}",
+            w.mMaxPlayers,
+            rts.mPopulationLimit,
+            w.mNumberOfWondersToWin as i32,
+            w.mVictoryEnabled as i64,
+            w.mTeamsLocked as i64,
+            w.mCheatsEnabled as i64,
+            w.mUnitImprovementsAllowed as i64,
+            w.mUsingCarbon as i64,
+            o.mUnitLimit as i32,
+            o.mWondersForVictory as i32,
+            o.mVictory as i64,
+            o.mLockTeams as i64,
+            o.mCheatCodes as i64
+        ));
+    });
 }
 
 /// The editor's load thread drained: every message posted to it so far handled, as
@@ -1031,7 +1049,7 @@ pub fn terrain_digest(out: &mut Vec<String>) {
         h(O::BrushSize, b, &[]) as u32,
         h(O::BrushHighlight, b, &[]),
         h(O::BrushCentered, b, &[]),
-        rect_text(x::rect(h(O::BrushRect, b, &[]) as usize))
+        rect_text(x::brush_rect(b))
     ));
 }
 
@@ -1142,26 +1160,37 @@ pub fn trigger_report(setup: bool, out: &mut Vec<String>) {
         trigger_set(t, 1, [0, 4, 1]);
         trigger_set_operator(t, 1, [0, 1]); // kSMTriggerOperatorAnd
         trigger_set(t, 1, [1, 0, effects.len() as i64 + 2]);
-        effect_fields(effects[1]).mType = 1; // kSMEffectObject
-        effect_fields(effects[1]).mObjectAction = 10; // kSMObjectActionClassName
-        effect_fields(effects[2]).mType = 0; // kSMEffectNone
+        with_effect_fields(effects[1], |f| {
+            f.mType = 1; // kSMEffectObject
+            f.mObjectAction = 10; // kSMObjectActionClassName
+        });
+        with_effect_fields(effects[2], |f| f.mType = 0); // kSMEffectNone
         let u = triggers[1];
         h(O::TriggerSetIsLooping, u, &[1]);
         trigger_set(u, 1, [0, 0, 2]);
         let objects = sm_list(L_OBJECTS);
         if objects.len() >= 4 && sm_list(L_AREAS).len() >= 4 {
             h(O::EffectPushObject, effects[1], &[1]);
-            object_fields(objects[3]).mParent = 2;
-            object_fields(objects[1]).mArea = 2;
-            effect_fields(effects[2]).mTaskArea = 3;
+            with_object_fields(objects[3], |f| f.mParent = 2);
+            with_object_fields(objects[1], |f| f.mArea = 2);
+            with_effect_fields(effects[2], |f| f.mTaskArea = 3);
         }
     }
     out.push(format!(
         "  result {}",
         x::form_call(x::editor(), crate::screens::editor_form::EE_SCREENS_SEFM_SAVE_TRIGGERS, 0, 0, None)
     ));
-    let path = ht(O::StartupPath, 0, 0) + "ScenarioTriggers.txt";
-    let Ok(bytes) = std::fs::read(&path) else {
+    let game_path = ht(O::StartupPath, 0, 0) + "ScenarioTriggers.txt";
+    #[cfg(unix)]
+    let native_path = {
+        use std::os::unix::ffi::OsStringExt;
+        ee_base::plat_core::path::resolve_path(game_path.as_bytes())
+            .map(|bytes| std::path::PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+            .unwrap_or_else(|| std::path::PathBuf::from(&game_path))
+    };
+    #[cfg(not(unix))]
+    let native_path = std::path::PathBuf::from(&game_path);
+    let Ok(bytes) = std::fs::read(&native_path) else {
         out.push("  no report".into());
         return;
     };
@@ -1186,7 +1215,7 @@ fn sub_selection(k: u32) -> (i32, bool) {
     let mut selection = 0i32;
     let mut has = false;
     // SAFETY: the trigger tab's Rust object
-    unsafe { x::ee_screens_sets_sub(x::trigger_tab(), k, &mut selection, &mut has) };
+    x::ee_screens_sets_sub(x::trigger_tab(), k, Some(&mut selection), Some(&mut has));
     (selection, has)
 }
 
@@ -1216,16 +1245,17 @@ pub fn trigger_digest(out: &mut Vec<String>) {
         let e = effect_entry(h(O::TriggerGetEffectAt, t, &[i]) as usize);
         effects += &format!("{}{}:{}/{}", if i == 0 { "" } else { "," }, e.mDelay, e.mEffectIndex, e.mOperator);
     }
-    let f = trigger_fields(t);
-    out.push(format!(
-        "  trigger '{}' text='{}' on={} duration={} looping={} cinematic={} conditions={conditions} effects={effects}",
-        ht(O::TriggerName, t, 0),
-        ht(O::TriggerText, t, 0),
-        f.mIsOn as i32,
-        f.mConditionDuration,
-        f.mIsLooping as i32,
-        f.mIsInCinematic as i32
-    ));
+    with_trigger_fields(t, |f| {
+        out.push(format!(
+            "  trigger '{}' text='{}' on={} duration={} looping={} cinematic={} conditions={conditions} effects={effects}",
+            ht(O::TriggerName, t, 0),
+            ht(O::TriggerText, t, 0),
+            f.mIsOn as i32,
+            f.mConditionDuration,
+            f.mIsLooping as i32,
+            f.mIsInCinematic as i32
+        ));
+    });
 }
 
 /// The trigger tab's open object: the sub-screen's selection, then the scenario object's fields.
@@ -1239,47 +1269,51 @@ pub fn object_digest(out: &mut Vec<String>) {
     }
     let units: Vec<String> =
         (0..h(O::ObjectUnitCount, o, &[])).map(|i| (h(O::ObjectUnitAt, o, &[i]) as u32).to_string()).collect();
-    let f = object_fields(o);
-    out.push(format!(
-        "  object '{}' map={} units={} count={},{} dynamic={} owner={} family={} class={} parent={} \
-         checks={},{},{},{},{},{} area={} near={},{} attribute={},{},{},{} visible={} state={} selected={}",
-        ht(O::ObjectName, o, 0),
-        f.mIsSelectOnMap as i32,
-        units.join(","),
-        f.mMinCount,
-        f.mMaxCount,
-        f.mIsDynamic as i32,
-        f.mOwner,
-        f.mFamily,
-        f.mClass,
-        f.mParent,
-        f.mInAreaCheck,
-        f.mNearCheck,
-        f.mHasAttributeCheck,
-        f.mVisibleByCheck,
-        f.mHasStateCheck,
-        f.mSelectedByCheck,
-        f.mArea,
-        f.mNearMode,
-        f.mNearObject,
-        f.mAttribute,
-        f.mAttributeMin,
-        f.mAttributeMax,
-        f.mIsAttributePercent as i32,
-        f.mVisibleByPlayer,
-        f.mState,
-        f.mSelectedByPlayer
-    ));
+    with_object_fields(o, |f| {
+        out.push(format!(
+            "  object '{}' map={} units={} count={},{} dynamic={} owner={} family={} class={} parent={} \
+             checks={},{},{},{},{},{} area={} near={},{} attribute={},{},{},{} visible={} state={} selected={}",
+            ht(O::ObjectName, o, 0),
+            f.mIsSelectOnMap as i32,
+            units.join(","),
+            f.mMinCount,
+            f.mMaxCount,
+            f.mIsDynamic as i32,
+            f.mOwner,
+            f.mFamily,
+            f.mClass,
+            f.mParent,
+            f.mInAreaCheck,
+            f.mNearCheck,
+            f.mHasAttributeCheck,
+            f.mVisibleByCheck,
+            f.mHasStateCheck,
+            f.mSelectedByCheck,
+            f.mArea,
+            f.mNearMode,
+            f.mNearObject,
+            f.mAttribute,
+            f.mAttributeMin,
+            f.mAttributeMax,
+            f.mIsAttributePercent as i32,
+            f.mVisibleByPlayer,
+            f.mState,
+            f.mSelectedByPlayer
+        ));
+    });
 }
 
 /// Every condition: its numbers (EeScenarioConditionFields' words, then its six flags) and texts.
 pub fn condition_state(out: &mut Vec<String>) {
     for (i, &c) in sm_list(L_CONDITIONS).iter().enumerate() {
-        let f = *condition_fields(c);
+        let f = with_condition_fields(c, |f| *f);
         let words = std::mem::offset_of!(EeScenarioConditionFields, mIsTriggerOn);
         // SAFETY: the fields' bytes (a plain repr(C) struct)
         let bytes = unsafe {
-            std::slice::from_raw_parts(&f as *const _ as *const u8, std::mem::size_of::<EeScenarioConditionFields>())
+            std::slice::from_raw_parts(
+                core::ptr::from_ref(&f).cast::<u8>(),
+                std::mem::size_of::<EeScenarioConditionFields>(),
+            )
         };
         let mut s = format!("  condition {} '{}' n", num(i as u32), ht(O::ConditionName, c, 0));
         s += &word_list(&bytes[..words]);
@@ -1295,10 +1329,13 @@ pub fn condition_state(out: &mut Vec<String>) {
 /// Every effect: its numbers (EeScenarioEffectFields' words), texts and objects.
 pub fn effect_state(out: &mut Vec<String>) {
     for (i, &e) in sm_list(L_EFFECTS).iter().enumerate() {
-        let f = *effect_fields(e);
+        let f = with_effect_fields(e, |f| *f);
         // SAFETY: as condition_state
         let bytes = unsafe {
-            std::slice::from_raw_parts(&f as *const _ as *const u8, std::mem::size_of::<EeScenarioEffectFields>())
+            std::slice::from_raw_parts(
+                core::ptr::from_ref(&f).cast::<u8>(),
+                std::mem::size_of::<EeScenarioEffectFields>(),
+            )
         };
         let mut s = format!("  effect {} '{}' n", num(i as u32), ht(O::EffectName, e, 0));
         s += &word_list(bytes);

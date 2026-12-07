@@ -107,24 +107,19 @@ pub(crate) mod game {
     use crate::combat::capture_fold::{
         fold, EE_COMBAT_FOLD_HOST_READS, EE_COMBAT_FOLD_SHOTS, EE_COMBAT_FOLD_X_ACTIONS, EE_COMBAT_FOLD_X_READS,
     };
-    use crate::world::unit::with_units;
-    use crate::world::{UnitView, WorldRead};
+    use crate::combat::world_views::{read_world, unit_id_in};
+    use crate::world::UnitView;
 
     fn active() -> bool {
         crate::app::capture_record::active()
     }
 
-    fn unit_view<'t>(t: &'t WorldRead, unit: u64) -> Option<UnitView<'t>> {
-        let id = with_units(|units| units.id_of_handle(unit))?;
-        UnitView::of_id(t, id)
+    /// A unit's id through the units arena (0 for no unit), resolved against `w`.
+    fn id_in(w: &crate::World, unit: u64) -> u32 {
+        unit_id_in(w, unit).and_then(|id| w.units().get(id)).map_or(0, |u| u.rts.mUnitID)
     }
 
-    /// A unit's id through the units arena (0 for no unit).
-    fn id_of(unit: u64) -> u32 {
-        with_units(|units| units.get_by_handle(unit).map_or(0, |u| u.rts.mUnitID))
-    }
-
-    fn facts(u: &UnitView<'_>) -> UnitFacts {
+    fn facts_in(w: &crate::World, u: &UnitView<'_>) -> UnitFacts {
         let mut f = UnitFacts {
             id: u.id(),
             hit_points: u.hit_points() as u32,
@@ -135,70 +130,89 @@ pub(crate) mod game {
         if !u.is_complex() {
             return f;
         }
-        let c = u.complex();
+        let c = u.complex_fields();
         f.command = u.command_type();
-        f.animation = crate::world_field!(c, mAnimation) as u32;
-        f.physics_action = crate::world_field!(c, mCurrentPhysicsAction) as u32;
-        f.goal = u.goal().map(|(kind, _)| kind);
-        let goal = u.goal_handle();
+        f.animation = c.mAnimation as u32;
+        f.physics_action = c.mCurrentPhysicsAction as u32;
+        let goal_id = c.mActiveGoal;
+        f.goal = goal_id.and_then(|gid| w.goals().get(gid).map(|x| x.kind));
         match f.goal {
-            Some(GOAL_ATTACK_UNIT) => f.attack_target = id_of(crate::combat::goal_attack::attack_of(goal).target),
-            Some(GOAL_ATTACK_GROUND) => f.ground = crate::combat::goal_objects::ground_target_bits(goal),
+            Some(GOAL_ATTACK_UNIT) => {
+                let target = match goal_id.and_then(|gid| w.goals().get(gid).map(|x| &x.state)) {
+                    Some(crate::world::GoalKind::AttackUnit(a)) => a.target,
+                    _ => 0,
+                };
+                f.attack_target = id_in(w, target);
+            }
+            Some(GOAL_ATTACK_GROUND) => {
+                f.ground = match goal_id.and_then(|gid| w.goals().get(gid).map(|x| &x.state)) {
+                    Some(crate::world::GoalKind::AttackGround(g)) => g.target,
+                    _ => [0; 3],
+                };
+            }
             _ => {}
         }
-        f.location = u.location();
-        f.rotting = crate::world_field!(c, mRottingAwayTime) as u32;
-        f.flight_time = crate::world_field!(c, mFlightTime) as u32;
-        f.cloaked = crate::world_field!(c, mCloaked) as u32;
-        f.opacity = crate::world_field!(c, mOpacity);
-        f.velocity = crate::world_field!(c, mVelocity);
-        f.population = u.player().map_or(0, |p| crate::world_field!(p.saved(), mPopulationCount) as u32);
-        f.reload_timer = crate::world_field!(c, mReloadTimer) as u32;
-        f.weapon_tag_point = crate::world_field!(c, mWeaponTagPoint) as u32;
-        f.ammunition = crate::world_field!(c, mAmmunition) as u32;
-        f.special_attack = crate::world_field!(c, mIsSpecialAttack);
-        f.firing_high = crate::world_field!(c, mIsFiringHigh);
-        f.experience = u32::from(crate::world_field!(c, mExperience));
-        f.last_attacker = id_of(u.last_attacker_handle());
-        f.target_search_timer = crate::world_field!(c, mTargetSearchTimer) as u32;
+        f.location = u.location_in(w);
+        f.rotting = c.mRottingAwayTime as u32;
+        f.flight_time = c.mFlightTime as u32;
+        f.cloaked = c.mCloaked as u32;
+        f.opacity = c.mOpacity;
+        f.velocity = c.mVelocity;
+        f.population = u.player_id().and_then(|pid| w.player(pid)).map_or(0, |p| p.saved.mPopulationCount as u32);
+        f.reload_timer = c.mReloadTimer as u32;
+        f.weapon_tag_point = c.mWeaponTagPoint as u32;
+        f.ammunition = c.mAmmunition as u32;
+        f.special_attack = c.mIsSpecialAttack;
+        f.firing_high = c.mIsFiringHigh;
+        f.experience = u32::from(c.mExperience);
+        f.last_attacker = c.mLastAttacker.and_then(|id| w.units().get(id)).map_or(0, |v| v.rts.mUnitID);
+        f.target_search_timer = c.mTargetSearchTimer as u32;
         f
-    }
-
-    fn with_facts(unit: u64, f: impl FnOnce(&WorldRead, UnitFacts)) {
-        // SAFETY: the C++ caller holds the world; its unit is live
-        let t = unsafe { WorldRead::begin() };
-        if let Some(u) = unit_view(&t, unit) {
-            let facts = facts(&u);
-            f(&t, facts);
-        }
     }
 
     /// `EECombatCaptureShot(func, unit, before)` (CBSO).
     pub fn ee_combat_capture_shot(func: u32, unit: u64, before: u32) {
-        if active() {
-            with_facts(unit, |_, u| fold(EE_COMBAT_FOLD_SHOTS, &bytes(&shot_words(func, &u, before))));
+        if !active() {
+            return;
+        }
+        let u = read_world(|w| {
+            let t = crate::combat::world_views::token();
+            let id = unit_id_in(w, unit)?;
+            let view = UnitView::of_id_in(&t, w, id)?;
+            Some(facts_in(w, &view))
+        });
+        if let Some(u) = u {
+            fold(EE_COMBAT_FOLD_SHOTS, &bytes(&shot_words(func, &u, before)));
         }
     }
 
     /// `EECombatCaptureXAction(func, unit, target, before)` (CBXA; `target` 0: none).
     pub fn ee_combat_capture_x_action(func: u32, unit: u64, target: u64, before: u32) {
-        if active() {
-            with_facts(unit, |t, u| {
-                let target = unit_view(t, target).map(|v| facts(&v));
-                fold(EE_COMBAT_FOLD_X_ACTIONS, &bytes(&action_words(func, &u, target.as_ref(), before)));
-            });
+        if !active() {
+            return;
+        }
+        let pair = read_world(|w| {
+            let t = crate::combat::world_views::token();
+            let uid = unit_id_in(w, unit)?;
+            let uview = UnitView::of_id_in(&t, w, uid)?;
+            let u = facts_in(w, &uview);
+            let target = unit_id_in(w, target).and_then(|tid| UnitView::of_id_in(&t, w, tid)).map(|v| facts_in(w, &v));
+            Some((u, target))
+        });
+        if let Some((u, target)) = pair {
+            fold(EE_COMBAT_FOLD_X_ACTIONS, &bytes(&action_words(func, &u, target.as_ref(), before)));
         }
     }
 
     /// `EECombatCaptureHostRead(func, unit, target, result, extras)` (CBQR; `which` 0) and `EECombatCaptureXRead`
     /// (CBXR; 1, the first two extras).
-    pub fn ee_combat_capture_read(which: u32, func: u32, unit: u64, target: u64, result: i32, extra: *const [u32; 3]) {
+    pub fn ee_combat_capture_read(which: u32, func: u32, unit: u64, target: u64, result: i32, extra: &[u32; 3]) {
         if !active() {
             return;
         }
-        // SAFETY: three extras
-        let e = unsafe { *extra };
-        let head = [func, id_of(unit), id_of(target), result as u32];
+        let e = *extra;
+        let (unit_id, target_id) = read_world(|w| (id_in(w, unit), id_in(w, target)));
+        let head = [func, unit_id, target_id, result as u32];
         if which == 0 {
             fold(EE_COMBAT_FOLD_HOST_READS, &bytes(&[head[0], head[1], head[2], head[3], e[0], e[1], e[2]]));
         } else {

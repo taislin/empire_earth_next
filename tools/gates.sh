@@ -2,7 +2,7 @@
 # The game gates (Windows, x86_64): a tour (main menu, settings tabs, a random map, 120 s of play, input check) and a
 # seeded 2-AI Hard game to the time cap (the lobby's Classic for both computers: classic_lua, the Lua AI the manifest
 # marks "classic"; the C++ classic is gone since the merge of main's stages 5 and 6), on the open data tree (text db, glTF, PNG: the only forms the game reads,
-# RUST_PLAN D9). Build the test profile first: python -I build.py --test-profile windowed-software
+# RUST_PLAN D9). Build the test profile first: python -I tools/build_game.py --test-profile
 #
 # Default: the fixture driver (tools/harness/fixture_game.py): the game's own UI fixture and telemetry, its game log,
 # the harness clock through PlatSim. It reads no memory by offset and hooks no symbol or import.

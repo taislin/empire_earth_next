@@ -124,6 +124,7 @@ impl BarRef {
     }
 
     /// Explicitly unregisters this scrollbar from the widget registry and component layers.
+    #[cfg(test)]
     pub fn unregister(&self) {
         crate::registry::unregister_widget(self.0.comp, &self.0);
     }

@@ -321,7 +321,7 @@ fn saved(major: u32, minor: u32, record: &EeUnitsPlayerSaved) -> (Vec<Tok>, Mock
     let mut rec = *record;
     let mut h = save_host();
     // SAFETY: a local record
-    let r = save(&mut h, unsafe { Rec::new(&mut rec) }, major, minor);
+    let r = save(&mut h, Rec::new(&mut rec), major, minor);
     assert_eq!(r, 0);
     assert_eq!(rec, *record, "a save leaves the record");
     (h.out.clone(), h)
@@ -331,7 +331,7 @@ fn loaded(major: u32, minor: u32, file: &[Tok], start: EeUnitsPlayerSaved) -> (i
     let mut rec = start;
     let mut h = Mock { input: file.iter().cloned().collect(), ..Default::default() };
     // SAFETY: a local record
-    let r = load(&mut h, unsafe { Rec::new(&mut rec) }, major, minor);
+    let r = load(&mut h, Rec::new(&mut rec), major, minor);
     (r, rec, h)
 }
 

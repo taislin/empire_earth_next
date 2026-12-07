@@ -167,31 +167,28 @@ pub(crate) mod game {
                 return v;
             }
             // SAFETY: the gathering's live units (goal_fwd_view.rs: the members' Rust bodies)
-            if let Some(v) = unsafe { crate::units::goal_fwd_view::gt_fwd(op, a, b, c, d, f) } {
+            if let Some(v) = crate::units::goal_fwd_view::gt_fwd(op, a, b, c, d, f) {
                 return v;
             }
-            // SAFETY: live continent manager and forest records
-            unsafe {
-                match op {
-                    EE_UNITS_GT_FOREST_ID => {
-                        let Some(r) = crate::astar::world_view::cm() else { return 0 };
-                        let forest = r.area_at(crate::astar::cm_queries::CmArea::Forest, c as i32, d as i32);
-                        if forest != 0 {
-                            i64::from(crate::astar::cm_io::forest(forest).id)
-                        } else {
-                            0
-                        }
+            match op {
+                EE_UNITS_GT_FOREST_ID => {
+                    let Some(r) = crate::astar::world_view::cm() else { return 0 };
+                    let forest = r.area_at(crate::astar::cm_queries::CmArea::Forest, c as i32, d as i32);
+                    if forest != 0 {
+                        crate::astar::objects::with_forest(forest, |f| i64::from(f.id)).unwrap_or(0)
+                    } else {
+                        0
                     }
-                    EE_UNITS_GT_FOREST => {
-                        let Some(r) = crate::astar::world_view::cm() else { return 0 };
-                        r.tables().tables[crate::astar::cm::EeAStarCmTable::Forests as usize]
-                            .get(c as u16 as usize)
-                            .copied()
-                            .unwrap_or(0) as i64
-                    }
-                    EE_UNITS_GT_FOREST_TILES => i64::from(crate::astar::cm_io::area_tile_count(a)),
-                    _ => 0,
                 }
+                EE_UNITS_GT_FOREST => {
+                    let Some(r) = crate::astar::world_view::cm() else { return 0 };
+                    r.tables().tables[crate::astar::cm::EeAStarCmTable::Forests as usize]
+                        .get(c as u16 as usize)
+                        .copied()
+                        .unwrap_or(0) as i64
+                }
+                EE_UNITS_GT_FOREST_TILES => i64::from(crate::astar::cm_io::area_tile_count(a)),
+                _ => 0,
             }
         }
     }
@@ -200,7 +197,7 @@ pub(crate) mod game {
     ///
     /// # Safety
     /// Both are live units, on the simulation thread.
-    pub unsafe fn ee_units_gather_next_tree(unit: u64, resource: u64) -> u64 {
+    pub fn ee_units_gather_next_tree(unit: u64, resource: u64) -> u64 {
         gather_next_tree(&mut Game, unit, resource)
     }
 }

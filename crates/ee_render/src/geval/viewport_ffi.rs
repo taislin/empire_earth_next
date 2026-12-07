@@ -6,102 +6,52 @@ use ee_base::math::types::{Ge3DPlane, GeRectangle, GeTransformation};
 // ---- GEViewport ----
 
 /// `GEViewport()`.
-///
-/// # Safety
-/// `out` is valid for a write.
-pub unsafe fn ee_ge_viewport_default(out: *mut GeViewport) {
-    // SAFETY: the function's contract
-    unsafe { *out = GeViewport::default() };
+pub fn ee_ge_viewport_default(out: &mut GeViewport) {
+    *out = GeViewport::default();
 }
 
 /// `GEViewport::GetFrustrumWorldPlanes(rectangle, planes, orthographic)`: the six planes into `out`.
-///
-/// # Safety
-/// `v` and `rectangle` are valid; `out` holds six planes.
-pub unsafe fn ee_ge_viewport_frustum_planes(
-    v: *const GeViewport,
-    rectangle: *const GeRectangle,
+pub fn ee_ge_viewport_frustum_planes(
+    v: &GeViewport,
+    rectangle: &GeRectangle,
     orthographic: bool,
-    out: *mut Ge3DPlane,
+    out: &mut [Ge3DPlane; 6],
 ) {
-    // SAFETY: the function's contract
-    unsafe {
-        let planes = (*v).frustum_world_planes(&*rectangle, orthographic);
-        std::ptr::copy_nonoverlapping(planes.as_ptr(), out, 6);
-    }
+    *out = v.frustum_world_planes(rectangle, orthographic);
 }
 
 /// `GEViewport::SetFieldOfView`.
-///
-/// # Safety
-/// `v` is a live viewport.
-pub unsafe fn ee_ge_viewport_set_field_of_view(v: *mut GeViewport, field_of_view: f32) {
-    // SAFETY: the function's contract
-    unsafe { (*v).set_field_of_view(field_of_view) };
+pub fn ee_ge_viewport_set_field_of_view(v: &mut GeViewport, field_of_view: f32) {
+    v.set_field_of_view(field_of_view);
 }
 
 /// `GEViewport::SetFrontClippingDistance`.
-///
-/// # Safety
-/// `v` is a live viewport.
-pub unsafe fn ee_ge_viewport_set_front(v: *mut GeViewport, distance: f32) {
-    // SAFETY: the function's contract
-    unsafe { (*v).set_front_clipping_distance(distance) };
+pub fn ee_ge_viewport_set_front(v: &mut GeViewport, distance: f32) {
+    v.set_front_clipping_distance(distance);
 }
 
 /// `GEViewport::SetRearClippingDistance`.
-///
-/// # Safety
-/// `v` is a live viewport.
-pub unsafe fn ee_ge_viewport_set_rear(v: *mut GeViewport, distance: f32) {
-    // SAFETY: the function's contract
-    unsafe { (*v).set_rear_clipping_distance(distance) };
+pub fn ee_ge_viewport_set_rear(v: &mut GeViewport, distance: f32) {
+    v.set_rear_clipping_distance(distance);
 }
 
 /// `GEViewport::SetViewRectangle`.
-///
-/// # Safety
-/// `v` is a live viewport; `rectangle` is valid.
-pub unsafe fn ee_ge_viewport_set_view_rectangle(v: *mut GeViewport, rectangle: *const GeRectangle) {
-    // SAFETY: the function's contract (the rectangle is copied first)
-    unsafe {
-        let r = *rectangle;
-        (*v).set_view_rectangle(&r);
-    }
+pub fn ee_ge_viewport_set_view_rectangle(v: &mut GeViewport, rectangle: &GeRectangle) {
+    v.set_view_rectangle(rectangle);
 }
 
 /// `GEViewport::SetCamera`.
-///
-/// # Safety
-/// `v` is a live viewport; `camera` is valid.
-pub unsafe fn ee_ge_viewport_set_camera(v: *mut GeViewport, camera: *const GeTransformation) {
-    // SAFETY: the function's contract (the camera is copied first)
-    unsafe {
-        let c = *camera;
-        (*v).set_camera(&c);
-    }
+pub fn ee_ge_viewport_set_camera(v: &mut GeViewport, camera: &GeTransformation) {
+    v.set_camera(camera);
 }
 
 /// `GEViewport::SetOrthographicRectangle`.
-///
-/// # Safety
-/// `v` is a live viewport; `rectangle` is valid.
-pub unsafe fn ee_ge_viewport_set_orthographic_rectangle(v: *mut GeViewport, rectangle: *const GeRectangle) {
-    // SAFETY: the function's contract (the rectangle is copied first)
-    unsafe {
-        let r = *rectangle;
-        (*v).set_orthographic_rectangle(&r);
-    }
+pub fn ee_ge_viewport_set_orthographic_rectangle(v: &mut GeViewport, rectangle: &GeRectangle) {
+    v.set_orthographic_rectangle(rectangle);
 }
 
 /// `GEViewport::SetDepthRange`.
-///
-/// # Safety
-/// `v` is a live viewport.
-pub unsafe fn ee_ge_viewport_set_depth_range(v: *mut GeViewport, near: f32, far: f32) {
-    // SAFETY: the function's contract
-    unsafe {
-        (*v).near_depth = near;
-        (*v).far_depth = far;
-    }
+pub fn ee_ge_viewport_set_depth_range(v: &mut GeViewport, near: f32, far: f32) {
+    v.near_depth = near;
+    v.far_depth = far;
 }

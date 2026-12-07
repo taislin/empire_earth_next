@@ -71,6 +71,7 @@ pub enum EeWonNetDispOp {
 /// The calls in (`a`, `b` as each says).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum EeWonNetDispCall {
     /// `LobbyGetNetLogic(a)`.
     NetLogic = 1,
@@ -244,7 +245,7 @@ fn shell(a: isize, f: crate::modelobj::EeWonModelField) -> Option<isize> {
 }
 
 /// One of the network entry points over the host `host`.
-pub fn ee_won_netdisp_call(host: EeWonNetDispHostFn, call: EeWonNetDispCall, a: isize, b: isize) -> isize {
+pub(crate) fn ee_won_netdisp_call(host: EeWonNetDispHostFn, call: EeWonNetDispCall, a: isize, b: isize) -> isize {
     let op = |o: Op, a: isize, b: isize, c: isize| {
         let game = game_op(o, a).or_else(|| crate::gameprv::netdisp_op(o, a, b, c));
         match (game, host) {
@@ -256,27 +257,12 @@ pub fn ee_won_netdisp_call(host: EeWonNetDispHostFn, call: EeWonNetDispCall, a: 
     Disp { op: &op }.call(call, a, b)
 }
 
-/// The game's host (LobbyStagingSupport.cpp's NetHost, given once): the logics' net ops are answered here in the
-/// game (R6 WON lobby and network round 41: lobbyops.rs `game_lobby_op`).
-static GAME_HOST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// Gives the game's host.
-pub fn ee_won_netdisp_set_host(host: EeWonNetDispHostFn) {
-    GAME_HOST.store(host.map_or(0, |f| f as usize), std::sync::atomic::Ordering::Relaxed);
-}
-
-/// One entry point over the game's host (`None` before the game gave it: the drivers').
+/// One entry point over the game's host (`None` outside the real game).
 pub(crate) fn game_call(call: EeWonNetDispCall, a: isize, b: isize) -> Option<isize> {
     if ee_won_gui::compobj::is_real_game() {
         return Some(ee_won_netdisp_call(None, call, a, b));
     }
-    let h = GAME_HOST.load(std::sync::atomic::Ordering::Relaxed);
-    if h == 0 {
-        return None;
-    }
-    // SAFETY: the value stored by ee_won_netdisp_set_host (a function of the host type)
-    let f: EeWonNetDispHostFn = unsafe { std::mem::transmute::<usize, EeWonNetDispHostFn>(h) };
-    Some(ee_won_netdisp_call(f, call, a, b))
+    None
 }
 
 #[cfg(test)]

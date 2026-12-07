@@ -120,9 +120,7 @@ pub fn ee_gamecpp_gfx_construct(g: *mut c_void) {
     crate::gamecpp::gameops_direct::verify(0, &[created as i64, 78], &[]);
     // SAFETY: gViewport lives as long as the program
     unsafe {
-        ee_render::gfx::input_views::ee_gfx_main_viewport_set(
-            core::ptr::addr_of_mut!(super::global_objects::gViewport) as *mut _
-        )
+        ee_render::gfx::input_views::ee_gfx_main_viewport_set(super::global_objects::gViewport.as_mut_ptr().cast())
     };
 }
 
@@ -169,12 +167,12 @@ fn render_frame(g: P) {
 
 /// EEGraphics::RenderTo (its member forwards here).
 #[cfg_attr(test, allow(unused_assignments))]
-pub extern "C" fn ee_gamecpp_gfx_render_to(g: *mut c_void, capture: *mut c_void) {
+pub fn ee_gamecpp_gfx_render_to(g: *mut c_void, capture: *mut c_void) {
     let (g, capture) = (g as P, capture as P);
     let width_slot: *mut i32 = &mut capture_of(capture).width;
     let surface_slot = &mut capture_of(capture).surface as *mut *mut c_void as P;
     let the_zoom = zoom();
-    let screen = super::global_objects::pref().mScreenID as i64;
+    let screen = super::global_objects::with_pref(|p| p.mScreenID) as i64;
     let saved_orthographic_view = h(O::RoOrthographic, 0, &[]) != 0;
     let mut row: i32 = 0;
     let mut column: i32 = 0;
@@ -206,7 +204,7 @@ pub extern "C" fn ee_gamecpp_gfx_render_to(g: *mut c_void, capture: *mut c_void)
             source.bottom = RT_CAPTURE_SCALE * RT_CAPTURE_BOTTOM;
             h(O::ViewportSetViewRectangle, 0, &[cptr(&source)]);
         }
-        super::global_objects::pref().mB5D6 = true;
+        super::global_objects::with_pref(|p| p.mB5D6 = true);
         rast().set_projection_mode(0);
         set_zoom(1.0);
         camera_changed();
@@ -373,7 +371,7 @@ pub extern "C" fn ee_gamecpp_gfx_render_to(g: *mut c_void, capture: *mut c_void)
 
         h(O::ViewportSetViewRectangle, 0, &[cptr(&saved_view)]);
         h(O::RtSetViewportOrthoRectangle, 0, &[cptr(&saved_orthographic)]);
-        super::global_objects::pref().mB5D6 = saved_orthographic_view;
+        super::global_objects::with_pref(|p| p.mB5D6 = saved_orthographic_view);
         rast().set_projection_mode(1);
         set_zoom(the_zoom);
         super::camera_io::set_location(&saved_location, false, true);

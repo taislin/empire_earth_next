@@ -20,7 +20,9 @@
 use crate::units::ag_fields::EeUnitsActiveGroupFields;
 use crate::units::msvc_sort;
 use crate::units::player_save::PlayerSaveHost;
-use crate::world::group::{with_groups, Group, GroupKind};
+use crate::world::group::Groups;
+use crate::world::group::{Group, GroupKind};
+use crate::world::state::World;
 use std::collections::BTreeMap;
 
 /// A group's kind (`mGroupKind`): the class the original made.
@@ -69,16 +71,34 @@ fn raw_of(g: G) -> u64 {
     g as usize as u64
 }
 
+fn with_groups<R>(f: impl FnOnce(&Groups) -> R) -> R {
+    crate::world::game_hooks::with_world(|w| f(w.groups()))
+}
+
+fn with_groups_mut<R>(f: impl FnOnce(&mut Groups) -> R) -> R {
+    crate::world::game_hooks::with_world_mut(|w| f(w.groups_mut()))
+}
+
 fn with_group<R>(g: G, f: impl FnOnce(&mut Group) -> R) -> R {
-    with_groups(|gs| f(gs.get_raw_mut(raw_of(g)).expect("live group handle")))
+    with_groups_mut(|groups| f(groups.get_raw_mut(raw_of(g)).expect("live group handle")))
 }
 
 fn try_group<R>(g: u64, f: impl FnOnce(&Group) -> R) -> Option<R> {
-    with_groups(|gs| gs.get_raw(g).map(f))
+    with_groups(|groups| groups.get_raw(g).map(f))
 }
 
 fn try_group_mut<R>(g: u64, f: impl FnOnce(&mut Group) -> R) -> Option<R> {
-    with_groups(|gs| gs.get_raw_mut(g).map(f))
+    with_groups_mut(|groups| groups.get_raw_mut(g).map(f))
+}
+
+/// Returns the owning player handle of group `g` in `w` (0 if none/stale).
+pub fn player_of_in(w: &World, g: u64) -> u64 {
+    w.groups().get_raw(g).map_or(0, |gr| gr.player)
+}
+
+/// Returns the formation handle of group `g` in `w` (0 if none/stale).
+pub fn formation_of_in(w: &World, g: u64) -> u64 {
+    w.groups().get_raw(g).map_or(0, |gr| gr.formation)
 }
 
 /// Returns the owning player handle of group `g` (0 if none/stale).
@@ -132,7 +152,7 @@ pub fn needs_sort_of(g: u64) -> bool {
 }
 
 /// Returns a copy of an active group's plain fields (`EeUnitsActiveGroupFields`).
-pub fn fields_of(g: u64) -> EeUnitsActiveGroupFields {
+pub fn active_group_fields(g: u64) -> EeUnitsActiveGroupFields {
     try_group(g, |gr| gr.fields).unwrap_or_default()
 }
 
@@ -306,7 +326,7 @@ pub fn new<H: GroupHost>(h: &mut H, kind: u8, player: u64, index: i32) -> G {
         group.fields.mMovesTogether = false;
         group.fields.mIsSpecialAttack = false;
     }
-    let g = with_groups(|gs| gs.alloc(group).to_raw()) as usize as G;
+    let g = with_groups_mut(|groups| groups.alloc(group).to_raw()) as usize as G;
     let formation = h.formation_new(0);
     with_group(g, |gr| gr.formation = formation);
     if kind == EE_UNITS_GROUP_KIND_ACTIVE {
@@ -360,7 +380,7 @@ fn destroy<H: GroupHost>(h: &mut H, g: G) {
     if formation != 0 {
         h.formation_dereference(formation);
     }
-    with_groups(|gs| gs.remove_raw(raw_of(g)));
+    with_groups_mut(|groups| groups.remove_raw(raw_of(g)));
 }
 
 /// `delete` a path request: its path released.
@@ -2046,30 +2066,18 @@ pub unsafe fn ee_units_player_groups_free(p: *mut EeUnitsPlayerGroups) {
 }
 
 /// List `list`'s length.
-///
-/// # Safety
-/// `p` a player's live lists.
-pub unsafe fn ee_units_player_groups_len(p: *const EeUnitsPlayerGroups, list: u32) -> u32 {
-    // SAFETY: the caller's contract
-    unsafe { (*p).get(list).len() as u32 }
+pub fn ee_units_player_groups_len(p: &EeUnitsPlayerGroups, list: u32) -> u32 {
+    p.get(list).len() as u32
 }
 
 /// List `list`'s group `i` (null past the end).
-///
-/// # Safety
-/// As [`ee_units_player_groups_len`].
-pub unsafe fn ee_units_player_groups_at(p: *const EeUnitsPlayerGroups, list: u32, i: u32) -> *mut EeUnitsGroup {
-    // SAFETY: the caller's contract
-    unsafe { (*p).get(list).get(i as usize).map_or(std::ptr::null_mut(), |&g| g as usize as *mut EeUnitsGroup) }
+pub fn ee_units_player_groups_at(p: &EeUnitsPlayerGroups, list: u32, i: u32) -> *mut EeUnitsGroup {
+    p.get(list).get(i as usize).map_or(std::ptr::null_mut(), |&g| g as usize as *mut EeUnitsGroup)
 }
 
 /// `push_back(group)` onto list `list`.
-///
-/// # Safety
-/// As [`ee_units_player_groups_len`].
-pub unsafe fn ee_units_player_groups_push(p: *mut EeUnitsPlayerGroups, list: u32, group: *mut EeUnitsGroup) {
-    // SAFETY: the caller's contract
-    unsafe { (*p).push(list, group as usize as u64) }
+pub fn ee_units_player_groups_push(p: &mut EeUnitsPlayerGroups, list: u32, group: *mut EeUnitsGroup) {
+    p.push(list, group as usize as u64);
 }
 
 /// `op` 0: [`EeUnitsPlayerGroups::start_pending`] (`AddPendingUnits`), 1: the pending list cleared
@@ -2077,9 +2085,7 @@ pub unsafe fn ee_units_player_groups_push(p: *mut EeUnitsPlayerGroups, list: u32
 ///
 /// # Safety
 /// As [`ee_units_player_groups_len`].
-pub unsafe fn ee_units_player_groups_do(p: *mut EeUnitsPlayerGroups, op: u32) {
-    // SAFETY: the caller's contract
-    let l = unsafe { &mut *p };
+pub fn ee_units_player_groups_do(l: &mut EeUnitsPlayerGroups, op: u32) {
     match op {
         0 => l.start_pending(),
         1 => l.clear(EE_UNITS_PLAYER_GROUPS_PENDING),
@@ -2089,12 +2095,14 @@ pub unsafe fn ee_units_player_groups_do(p: *mut EeUnitsPlayerGroups, op: u32) {
 
 /// The test groups the other crates' tests read (`GroupView`): a plain group of `units`, owning no references.
 pub fn detached(units: &[u64]) -> G {
-    with_groups(|gs| {
-        gs.alloc(Group { kind: GroupKind::Saved, references: 1, units: units.to_vec(), ..Group::default() }).to_raw()
+    with_groups_mut(|groups| {
+        groups
+            .alloc(Group { kind: GroupKind::Saved, references: 1, units: units.to_vec(), ..Group::default() })
+            .to_raw()
     }) as usize as G
 }
 
 /// Frees a [`detached`] group.
 pub fn free_detached(g: G) {
-    with_groups(|gs| gs.remove_raw(raw_of(g)));
+    with_groups_mut(|groups| groups.remove_raw(raw_of(g)));
 }

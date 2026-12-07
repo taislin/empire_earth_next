@@ -12,7 +12,6 @@
 use crate::world::view::{MapView, PlayerView, UnitView, WorldRead, WorldView, EE_WORLD_PLAYER_SLOTS};
 
 /// The check's counts and digest.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeWorldViewDigest {
     pub players: u32,
@@ -118,14 +117,13 @@ fn unit(f: &mut Fold, u: &UnitView) {
 }
 
 fn player(f: &mut Fold, p: &PlayerView) -> u32 {
+    let pl = p.player();
     f.word(p.id());
-    let next: u32 = crate::world_field!(p.rts(), mNextUniqueID);
-    let count: u32 = crate::world_field!(p.rts(), mUnitCount);
-    f.word(next as u32);
-    f.word(count as u32);
+    f.word(pl.rts.mNextUniqueID as u32);
+    f.word(pl.rts.mUnitCount as u32);
     f.word(u32::from(p.slot()));
     f.flag(p.sees_all());
-    f.flag(crate::world_field!(p.rts(), mSaveVisMap));
+    f.flag(p.save_vis_map());
     f.flag(p.observer());
     for v in p.color() {
         f.float(v);
@@ -134,22 +132,16 @@ fn player(f: &mut Fold, p: &PlayerView) -> u32 {
     for i in 0..17 {
         f.word(p.enemy(i) as u32);
     }
-    let caps: [i32; 7] = crate::world_field!(p.saved(), mResourceCaps);
-    for v in caps {
+    for v in pl.saved.mResourceCaps {
         f.word(v as u32);
     }
-    let pop_limit: i32 = crate::world_field!(p.saved(), mPopLimit);
-    let population: i32 = crate::world_field!(p.saved(), mPopulationCount);
-    let result: u32 = crate::world_field!(p.saved(), mGameResult);
-    f.word(pop_limit as u32);
-    f.word(population as u32);
-    f.word(result as u32);
-    f.flag(crate::world_field!(p.saved(), mSharedLOS));
-    f.float(crate::world_field!(p.fields(), mTributeFee));
-    let hero_limit: i32 = crate::world_field!(p.fields(), mHeroLimit);
-    let heroes: i32 = crate::world_field!(p.fields(), mNumHeroes);
-    f.word(hero_limit as u32);
-    f.word(heroes as u32);
+    f.word(pl.saved.mPopLimit as u32);
+    f.word(pl.saved.mPopulationCount as u32);
+    f.word(pl.saved.mGameResult as u32);
+    f.flag(p.shared_los());
+    f.float(pl.fields.mTributeFee);
+    f.word(pl.fields.mHeroLimit as u32);
+    f.word(pl.fields.mNumHeroes as u32);
     let mut units = 0u32;
     for u in p.units() {
         unit(f, &u);
@@ -161,14 +153,12 @@ fn player(f: &mut Fold, p: &PlayerView) -> u32 {
 
 fn map(f: &mut Fold, m: &MapView) -> u32 {
     let size = m.size();
+    let mp = m.as_map();
     f.word(size as u32);
     f.word(m.player_count() as u32);
-    let height: i32 = crate::world_field!(m.rts(), mL195610);
-    let width: i32 = crate::world_field!(m.rts(), mL195614);
-    let characteristics: u32 = crate::world_field!(m.fields(), mMapCharacteristics);
-    f.word(height as u32);
-    f.word(width as u32);
-    f.word(characteristics as u32);
+    f.word(mp.rts.mL195610 as u32);
+    f.word(mp.rts.mL195614 as u32);
+    f.word(mp.fields.mMapCharacteristics as u32);
     let words = m.visibility_words();
     let mut tiles = 0u32;
     for y in 0..size {
@@ -229,14 +219,15 @@ const EE_WORLD_VIEW_CHECK_TAG: u32 = 0x4b43_5756;
 ///
 /// # Safety
 /// `world` is the live world (`&gWorld`); the caller holds it (the physics thread at its tick).
-pub unsafe fn ee_world_view_check(world: u64, ticks: u32) {
+pub fn ee_world_view_check(world: u64, ticks: u32) {
     if !crate::app::capture_record::active() || !crate::app::capture_record::keeps(EE_WORLD_VIEW_CHECK_TAG) {
         return;
     }
-    // SAFETY: the caller holds the world
-    let token = unsafe { WorldRead::begin() };
-    // SAFETY: the caller's contract
-    let d = unsafe { WorldView::of(&token, world) }.map_or_else(EeWorldViewDigest::default, |w| digest(&w));
+    // SAFETY: called on the simulation thread with live world handle
+    let d = unsafe {
+        let token = WorldRead::begin();
+        WorldView::of(&token, world).map_or_else(EeWorldViewDigest::default, |w| digest(&w))
+    };
     let mut rec = crate::app::capture_record::Record::new(EE_WORLD_VIEW_CHECK_TAG);
     for v in [ticks, d.players, d.units, d.tiles, d.digest as u32, (d.digest >> 32) as u32] {
         rec.u32(v);

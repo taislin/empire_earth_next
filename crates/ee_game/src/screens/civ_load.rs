@@ -45,7 +45,7 @@ pub(crate) fn load_civilization<C: Cpp + ?Sized>(
         c.civl_global_file(EeScreensShimText::of(&file_name));
         c.civl_spec_assign_global(file);
     }
-    let mut result = c.civl_open(file) as i32;
+    let mut result = c.civl_open(file);
     if result == 0 {
         let mut size: u32 = 0;
         let mut bytes = Vec::new();

@@ -5,7 +5,6 @@
 
 use ee_base::math::types::GeTransformation;
 use ee_sim::world::{PlayerView, UnitView};
-use ee_sim::world_field;
 
 use crate::gfx::effect_farm::EeGfxFarmUnit;
 use crate::gfx::effect_nuclear::EeGfxUnitTile;
@@ -66,7 +65,7 @@ pub fn player_color(unit: Option<UnitView<'_>>) -> EeGfxColor {
 /// The nuclear explosion's place off the map: whether the unit is on it, its class's tile size, its tile.
 pub fn unit_tile(unit: Option<UnitView<'_>>) -> EeGfxUnitTile {
     let u = the(unit);
-    let size: i32 = world_field!(u.class().expect("a unit's class").fields(), mTileSize);
+    let size = u.class().expect("a unit's class").unit_class().fields.mTileSize;
     let (x, y) = u.tile_xy();
     EeGfxUnitTile { on_map: u.has_tile_node(), size: size as f32, x: x as i32 as f32, y: y as i32 as f32 }
 }
@@ -79,14 +78,14 @@ pub fn vent_unit(unit: Option<UnitView<'_>>) -> EeGfxVentUnit {
 
 /// `mUnit->GetClass()->GetScale()`
 pub fn unit_class_scale(unit: Option<UnitView<'_>>) -> f32 {
-    world_field!(the(unit).class().expect("a unit's class").fields(), mScale)
+    the(unit).class().expect("a unit's class").unit_class().fields.mScale
 }
 
 /// The icon is not shown over an unbuilt market: the unit is a complex unit of the market type, neither built nor a
 /// foundation.
 pub fn market_unbuilt(unit: Option<UnitView<'_>>) -> bool {
     let Some(u) = unit.filter(|u| u.is_complex()) else { return false };
-    let foundation: bool = world_field!(u.complex(), mIsFoundation);
+    let foundation = u.complex_fields().mIsFoundation;
     u.class().expect("a unit's class").unit_type() == EE_GFX_FILL_TYPE_MARKET_CP && !u.is_built() && !foundation
 }
 
@@ -95,14 +94,14 @@ pub fn farm_unit(unit: Option<UnitView<'_>>) -> EeGfxFarmUnit {
     let unit = the(unit);
     let c = complex(Some(unit));
     let (x, y) = unit.tile_xy();
-    let size: i32 = world_field!(unit.class().expect("a unit's class").fields(), mTileSize);
-    let variant: u32 = world_field!(c.complex(), mCloaked);
+    let size = unit.class().expect("a unit's class").unit_class().fields.mTileSize;
+    let variant = c.complex_fields().mCloaked;
     EeGfxFarmUnit { tile_x: x as i32, tile_y: y as i32, tile_size: size, built: c.is_built(), cloaked: variant as i32 }
 }
 
 /// `mUnit->mUnitClass->mSelectionSize`
 pub fn selection_size(unit: Option<UnitView<'_>>) -> f32 {
-    world_field!(the(unit).class().expect("a unit's class").fields(), mSelectionSize)
+    the(unit).class().expect("a unit's class").unit_class().fields.mSelectionSize
 }
 
 /// An attack's target belongs to another player, not player 0, the current player's enemy.

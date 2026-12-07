@@ -147,11 +147,6 @@ pub enum EeWonCfgBodyOp {
     ImagePtr,
 }
 
-/// The host: `ok` cleared by an op that threw (its exception kept in the frame).
-pub type EeWonCfgBodyHost = Option<
-    fn(frame: *mut c_void, op: EeWonCfgBodyOp, k: *mut c_void, x: isize, y: isize, z: isize, ok: &mut bool) -> isize,
->;
-
 struct Thrown;
 type R<T> = Result<T, Thrown>;
 

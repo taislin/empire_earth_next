@@ -27,7 +27,6 @@ const REFUSED: i32 = 10;
 const MULTI_EFFECT: i32 = 0x3b;
 
 /// The manager's creation entry points (the effects' constructors differ by entry; the C++ keeps them).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeGfxEffectEntry {
     /// `CreateUnitEffect`: on a unit
@@ -49,7 +48,6 @@ pub enum EeGfxEffectEntry {
 }
 
 /// What an entry point does for a kind: create the effect (saved or not), or return `result`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EeGfxEffectPlan {
     pub create: bool,

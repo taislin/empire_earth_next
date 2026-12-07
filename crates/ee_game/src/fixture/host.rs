@@ -272,7 +272,6 @@ pub enum EeFixtureOp {
 }
 
 /// One call's arguments and answers (see [`EeFixtureOp`]).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeFixtureCall {
     pub op: EeFixtureOp,

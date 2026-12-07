@@ -155,7 +155,7 @@ pub unsafe fn ee_ui_event_process(rec: *mut EeUiEventFields, form: *mut c_void, 
 }
 
 /// `UIEvent`'s destructor part by the kind (the subclasses' members freed).
-pub fn ee_ui_event_drop(rec: &mut EeUiEventFields) {
+pub(crate) fn ee_ui_event_drop(rec: &mut EeUiEventFields) {
     if rec.mEventKind == EeUiEventKind::ScenarioEditor {
         if let Some(f) = EVENT_KINDS.get() {
             f(rec, core::ptr::null_mut(), core::ptr::null_mut(), true);
@@ -210,7 +210,7 @@ impl EventsHost for Events {
     fn read_count(&mut self, count: &mut u32) -> i32 {
         let mut f = [0.0f32; 4];
         let r = self.host.op_f(Op::BgtFileCount, 0, 0, 0, 0, &mut f);
-        *count = f[0].to_bits() as u32;
+        *count = f[0].to_bits();
         r as i32
     }
     fn read_record(&mut self, record: &mut DbEvent) -> i32 {
@@ -232,7 +232,7 @@ impl EventsHost for Events {
 ///
 /// # Safety
 /// `rec` is a live record (a C++ event's base) for the call; the host's object is live.
-pub unsafe fn ee_ui_event_call(rec: *mut EeUiEventFields, host: EeUiHostFn, call: EeUiEventCall) -> i32 {
+pub(crate) unsafe fn ee_ui_event_call(rec: *mut EeUiEventFields, host: EeUiHostFn, call: EeUiEventCall) -> i32 {
     let mut c = Count { rec, host: Host::new(rec.cast(), host) };
     match call {
         EeUiEventCall::Initialize => event::initialize(&mut c),
@@ -245,7 +245,7 @@ pub unsafe fn ee_ui_event_call(rec: *mut EeUiEventFields, host: EeUiHostFn, call
 ///
 /// # Safety
 /// `file` is the C++ caller's live file; the host answers the file's and owners' ops.
-pub unsafe fn ee_ui_event_create(file: *mut c_void, host: EeUiHostFn, kind: c_int, manager: *mut c_void) -> i32 {
+pub(crate) unsafe fn ee_ui_event_create(file: *mut c_void, host: EeUiHostFn, kind: c_int, manager: *mut c_void) -> i32 {
     event::create_events(&mut Events { host: Host::new(file, host), kind, manager })
 }
 

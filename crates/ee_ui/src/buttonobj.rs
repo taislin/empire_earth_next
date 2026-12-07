@@ -713,7 +713,7 @@ pub fn ee_ui_button_new(
 }
 
 /// The destructor: releases the texts, bitmaps and sounds and unregisters the object.
-pub fn ee_ui_button_free(button: &EeUiButton) {
+pub(crate) fn ee_ui_button_free(button: &EeUiButton) {
     button.release();
     crate::direct::forget_cpp(crate::direct::Kind::Button, button.host.obj_ptr());
 }

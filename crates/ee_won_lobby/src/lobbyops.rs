@@ -370,7 +370,7 @@ pub(crate) fn lobby_op(op: Op, a: *mut c_void, b: *mut c_void, c: isize, d: isiz
         }
         Op::LanDirectSave => {
             let length = out(Op::LanDirectInputLength, null_mut(), null_mut(), 0, 0);
-            let field = crate::lanlogic::ee_won_lanlogic_direct_name_is_address(length as usize) as isize;
+            let field = crate::lanlogic::direct_name_is_address(length as usize) as isize;
             out(Op::GameSetDirectName, a, null_mut(), field, 0);
             out(Op::AddDirectConnectNamed, null_mut(), b, field, 0);
             0

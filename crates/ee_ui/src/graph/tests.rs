@@ -314,8 +314,7 @@ fn replay(golden: &str) -> usize {
                 let mut g =
                     Graph { title: unhex(t[3]), x_label: unhex(t[5]), y_label: unhex(t[7]), ..Graph::default() };
                 // UGraph::ClearAllSeries' empty range, then each AddSeries widening it
-                g.range =
-                    GraphRange { min_x: 0x7fffffff, max_x: i32::MIN as i32, min_y: 0x7fffffff, max_y: i32::MIN as i32 };
+                g.range = GraphRange { min_x: 0x7fffffff, max_x: i32::MIN, min_y: 0x7fffffff, max_y: i32::MIN };
                 let n: usize = t[9].parse().unwrap();
                 for _ in 0..n {
                     let s: Vec<&str> = lines[i].split(' ').collect();
@@ -331,12 +330,7 @@ fn replay(golden: &str) -> usize {
                     one.color = [fx(s[k + 1]), fx(s[k + 2]), fx(s[k + 3])];
                     one.enabled = s[k + 5] == "1";
                     let r = one.points.iter().fold(
-                        GraphRange {
-                            min_x: 0x7fffffff,
-                            max_x: i32::MIN as i32,
-                            min_y: 0x7fffffff,
-                            max_y: i32::MIN as i32,
-                        },
+                        GraphRange { min_x: 0x7fffffff, max_x: i32::MIN, min_y: 0x7fffffff, max_y: i32::MIN },
                         |r, &(x, y)| GraphRange {
                             min_x: r.min_x.min(x),
                             max_x: r.max_x.max(x),

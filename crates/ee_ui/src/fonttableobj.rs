@@ -103,7 +103,7 @@ fn find_or_create(h: Host, name: isize, style: u32, quality: u32, size: u32) -> 
 fn create(h: Host, file: isize, manager: isize) -> i32 {
     h.op(Op::TblFileOpen, file, 0, 0, 0);
     let packed = h.op(Op::TblFileReadCount, file, 0, 0, 0) as u64;
-    let mut result = packed as u32 as i32 as i32;
+    let mut result = packed as u32 as i32;
     if result == ERROR_OK {
         let count = (packed >> 32) as usize;
         // a shorter table drops the slots past the count (their names were leaked by the original too)

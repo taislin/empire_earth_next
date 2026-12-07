@@ -11,12 +11,10 @@
 use crate::netmsg::execute::ffi as decide;
 use crate::netmsg::records::{record_member, EE_NETMSG_RECORD_FIELD_NONE};
 use crate::netmsg::units;
-use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
 
 /// One world call: the message (`EEMRecord*`), two objects (a player, a group, a unit: their addresses), integers
 /// and floats; the operation's answer is the host's return value (an object's address, a fact).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeNetMsgCall {
     pub message: u64,
@@ -26,8 +24,8 @@ pub struct EeNetMsgCall {
     pub f: [f32; 2],
 }
 
-/// The C++ host (EEMessage.cpp's `EENetMsgHost`).
-pub type EeNetMsgHostFn = unsafe extern "C" fn(op: u32, call: *mut EeNetMsgCall) -> i64;
+/// The host callback (was EEMessage.cpp's `EENetMsgHost`).
+pub type EeNetMsgHostFn = fn(op: u32, call: &mut EeNetMsgCall) -> i64;
 
 // ---- the host operations (a: the first object, b: the second, i/f: the values) ----
 /// the sender (`gWorld.GetPlayerBySlot` of the message's originating slot)
@@ -730,7 +728,6 @@ static START_LOADING: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 /// always; on a client Migration Slot Info too), else the sender's selection is undone. Each decision recorded.
 #[allow(clippy::too_many_arguments)]
 pub fn execute_framed<H: MsgHost + ?Sized>(
-    world: &mut crate::World,
     h: &mut H,
     message: u64,
     message_type: u8,
@@ -762,7 +759,7 @@ pub fn execute_framed<H: MsgHost + ?Sized>(
             sel(&mut b, EE_NETMSG_SEL_MARK_LOCAL, &[1]);
         }
         let Body { h, m, list, .. } = &mut b;
-        execute(world, *h, message, message_type, slot, m.bytes, list);
+        execute(*h, message, message_type, slot, m.bytes, list);
         if marks != 0 {
             sel(&mut b, EE_NETMSG_SEL_MARK_LOCAL, &[0]);
         }
@@ -784,7 +781,7 @@ pub fn execute_framed<H: MsgHost + ?Sized>(
             sel(&mut b, EE_NETMSG_SEL_RESET, &[]);
         } else {
             let Body { h, m, list, .. } = &mut b;
-            execute(world, *h, message, message_type, slot, m.bytes, list);
+            execute(*h, message, message_type, slot, m.bytes, list);
         }
         sel(&mut b, EE_NETMSG_SEL_LOCK, &[0]);
     }
@@ -792,7 +789,6 @@ pub fn execute_framed<H: MsgHost + ?Sized>(
 
 /// Runs the type's body (a type with none does nothing): `EEMRecord::Execute`.
 pub fn execute<H: MsgHost + ?Sized>(
-    _world: &mut crate::World,
     h: &mut H,
     message: u64,
     message_type: u8,
@@ -1714,8 +1710,7 @@ struct GameHost(EeNetMsgHostFn);
 
 impl MsgHost for GameHost {
     fn call(&mut self, op: u32, call: &mut EeNetMsgCall) -> i64 {
-        // SAFETY: the C++ host reads and writes the call for its duration
-        unsafe { (self.0)(op, call) }
+        (self.0)(op, call)
     }
 
     fn order(&mut self, player: u64, group: u64, order: Order) -> OrderResult {
@@ -1724,34 +1719,29 @@ impl MsgHost for GameHost {
 }
 
 /// `EEMRecord::Execute` (`framing` 0), `EEMessage::ExecuteSelectionMessage` (1) or `ExecuteMessage` (2): the type's
-/// body over a copy of the message's record (64 bytes, written back when the body changed it: no Rust reference lives
-/// across the host's calls) and of its list (`list_len` bytes), with the C++ host.
-///
-/// # Safety
-/// `record` points to the record's bytes, `list` to `list_len` bytes (any pointer when 0); the host is EEMessage.cpp's.
+/// body over the message's record (64 bytes, copied while running so no reference lives across host calls) and its
+/// list, with the host callback.
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn ee_netmsg_execute(
-    world: &mut crate::World,
+pub fn ee_netmsg_execute(
     host: EeNetMsgHostFn,
-    message: *mut c_void,
+    message: u64,
     message_type: u8,
     slot: u8,
     fast_id: u8,
-    record: *mut u8,
-    list: *const u8,
-    list_len: usize,
+    record: &mut [u8; crate::netmsg::records::EE_NETMSG_RECORD_BYTES],
+    list: &[u8],
     framing: u8,
 ) {
-    let before = std::ptr::read(record as *const [u8; crate::netmsg::records::EE_NETMSG_RECORD_BYTES]);
+    let before = *record;
     let mut copy = before;
-    let list = if list_len == 0 { Vec::new() } else { std::slice::from_raw_parts(list, list_len).to_vec() };
+    let list_copy = list.to_vec();
     let mut h = GameHost(host);
     match framing {
-        0 => execute(world, &mut h, message as u64, message_type, slot, &mut copy, &list),
-        f => execute_framed(world, &mut h, message as u64, message_type, slot, fast_id, &mut copy, &list, f == 1),
+        0 => execute(&mut h, message, message_type, slot, &mut copy, &list_copy),
+        f => execute_framed(&mut h, message, message_type, slot, fast_id, &mut copy, &list_copy, f == 1),
     }
     if copy != before {
-        std::ptr::write(record as *mut [u8; crate::netmsg::records::EE_NETMSG_RECORD_BYTES], copy);
+        *record = copy;
     }
 }
 
@@ -1808,8 +1798,7 @@ mod tests {
     }
 
     fn run(h: &mut Script, message_type: u8, r: &mut [u8; EE_NETMSG_RECORD_BYTES], list: &[u8]) {
-        let mut world = crate::World::new();
-        execute(&mut world, h, 0x1000, message_type, 3, r, list);
+        execute(h, 0x1000, message_type, 3, r, list);
     }
 
     #[test]
@@ -1977,8 +1966,7 @@ mod tests {
         let n = units::compress(&[0x0102_0304, 0x0102_0305], 9, &mut buffer);
         let mut h = Script::default().on(EE_NETMSG_OP_SENDER, -1, 0x50);
         let mut r = record(t::SELECT_UNITS, &[(1, &[n])]);
-        let mut world = crate::World::new();
-        execute(&mut world, &mut h, 1, t::SELECT_UNITS, 0, &mut r, &buffer[..n as usize]);
+        execute(&mut h, 1, t::SELECT_UNITS, 0, &mut r, &buffer[..n as usize]);
         let c = h.of(EE_NETMSG_OP_SELECT_LIST)[0];
         assert_eq!((c.a, c.i[0], c.i[1]), (0x50, 2, 2));
         assert_eq!(box_ids(&buffer[..n as usize]), [0x0902_0304, 0x0902_0305]);
@@ -2037,14 +2025,13 @@ mod tests {
         };
         let sels = |h: &Script| h.of(EE_NETMSG_OP_SELECTION).iter().map(|c| c.i[0]).collect::<Vec<i64>>();
         let mut r = record(t::SELECT_UNIT, &[(1, &7u32.to_le_bytes())]);
-        let mut world = crate::World::new();
         let mut h = script(4);
-        execute_framed(&mut world, &mut h, 1, t::SELECT_UNIT, 0, 4, &mut r, &[], false);
+        execute_framed(&mut h, 1, t::SELECT_UNIT, 0, 4, &mut r, &[], false);
         assert_eq!(sels(&h), [EE_NETMSG_SEL_LOCK, EE_NETMSG_SEL_LAST_ID, EE_NETMSG_SEL_LOCK]);
         assert_eq!(h.of(EE_NETMSG_OP_SELECT).len(), 1);
         assert_eq!(&h.of(EE_NETMSG_OP_DECISION)[0].i[..7], &[KIND_COMMAND_RUNS, 5, 0, 0x48, 4, 4, 1]);
         let mut h = script(5);
-        execute_framed(&mut world, &mut h, 1, t::SELECT_UNIT, 0, 4, &mut r, &[], false);
+        execute_framed(&mut h, 1, t::SELECT_UNIT, 0, 4, &mut r, &[], false);
         assert_eq!(sels(&h), [EE_NETMSG_SEL_LOCK, EE_NETMSG_SEL_LAST_ID, EE_NETMSG_SEL_RESET, EE_NETMSG_SEL_LOCK]);
         assert!(h.of(EE_NETMSG_OP_SELECT).is_empty());
     }
@@ -2057,8 +2044,7 @@ mod tests {
             9,
         );
         let mut r = [0u8; EE_NETMSG_RECORD_BYTES];
-        let mut world = crate::World::new();
-        execute_framed(&mut world, &mut h, 1, t::UNSELECT_ALL_UNITS, 0, 9, &mut r, &[], true);
+        execute_framed(&mut h, 1, t::UNSELECT_ALL_UNITS, 0, 9, &mut r, &[], true);
         let sels: Vec<(i64, i64)> = h.of(EE_NETMSG_OP_SELECTION).iter().map(|c| (c.i[0], c.i[1])).collect();
         assert_eq!(
             sels,
@@ -2077,7 +2063,7 @@ mod tests {
         assert_eq!(h.of(EE_NETMSG_OP_SELECT)[0].i[0], 3);
         // no sender: nothing
         let mut h = Script::default();
-        execute_framed(&mut world, &mut h, 1, t::UNSELECT_ALL_UNITS, 0, 9, &mut r, &[], true);
+        execute_framed(&mut h, 1, t::UNSELECT_ALL_UNITS, 0, 9, &mut r, &[], true);
         assert_eq!(h.ops(), [EE_NETMSG_OP_SENDER]);
     }
 }

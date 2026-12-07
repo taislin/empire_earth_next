@@ -117,6 +117,38 @@ pub struct EeAppSettingsFields {
     pub mGameLog: i32,
     /// port: the audio device's name (empty: the system's default)
     pub mAudioDevice: [c_char; 128],
+    /// port: the main menu drawn by iced (config.yaml `ui_iced: main_menu`; docs/progress/iced-migration-plan.md)
+    pub mIcedMainMenu: bool,
+    /// port: the single player menu drawn by iced (config.yaml `ui_iced: single_player`)
+    pub mIcedSinglePlayer: bool,
+    /// port: the game settings screen drawn by iced (config.yaml `ui_iced: settings`)
+    pub mIcedSettings: bool,
+    /// port: the random map setup screen drawn by iced (config.yaml `ui_iced: random_map`)
+    pub mIcedRandomMap: bool,
+    /// port: the campaign picker screen drawn by iced (config.yaml `ui_iced: campaign`)
+    pub mIcedCampaign: bool,
+    /// port: the single-player load game screen drawn by iced (config.yaml `ui_iced: load_save`)
+    pub mIcedLoadSave: bool,
+    /// port: the scenario picker screen drawn by iced (config.yaml `ui_iced: scenario_picker`)
+    pub mIcedScenarioPicker: bool,
+    /// port: the in-game pause/options menu drawn by iced (config.yaml `ui_iced: pause_menu`)
+    pub mIcedPauseMenu: bool,
+    /// port: the in-game chat log dialog drawn by iced (config.yaml `ui_iced: chat_log`)
+    pub mIcedChatLog: bool,
+    /// port: the post-game summary screen drawn by iced (config.yaml `ui_iced: post_game`)
+    pub mIcedPostGame: bool,
+    /// port: the civilization builder screen drawn by iced (config.yaml `ui_iced: civ_builder`)
+    pub mIcedCivBuilder: bool,
+    /// port: the in-game HUD drawn by iced (config.yaml `ui_iced: hud`)
+    pub mIcedHud: bool,
+    /// port: the in-game save game dialog drawn by iced (config.yaml `ui_iced: save_game`)
+    pub mIcedSaveGame: bool,
+    /// port: the game tools menu drawn by iced (config.yaml `ui_iced: game_tools`)
+    pub mIcedGameTools: bool,
+    /// port: the scenario intro/briefing dialog drawn by iced (config.yaml `ui_iced: scenario_intro`)
+    pub mIcedScenarioIntro: bool,
+    /// port: the in-game diplomacy & tribute dialog drawn by iced (config.yaml `ui_iced: diplomacy`)
+    pub mIcedDiplomacy: bool,
 }
 
 impl Default for EeAppSettingsFields {
@@ -210,6 +242,22 @@ impl Default for EeAppSettingsFields {
             mMaximumZoomOut: 200,
             mGameLog: 1,
             mAudioDevice: [0; 128],
+            mIcedMainMenu: false,
+            mIcedSinglePlayer: false,
+            mIcedSettings: false,
+            mIcedRandomMap: false,
+            mIcedCampaign: false,
+            mIcedLoadSave: false,
+            mIcedScenarioPicker: false,
+            mIcedPauseMenu: false,
+            mIcedChatLog: false,
+            mIcedPostGame: false,
+            mIcedCivBuilder: false,
+            mIcedHud: false,
+            mIcedSaveGame: false,
+            mIcedGameTools: false,
+            mIcedScenarioIntro: false,
+            mIcedDiplomacy: false,
         }
     }
 }
@@ -378,6 +426,22 @@ fn setting_rows() -> Vec<Row> {
         flag("audio", "ambient_sounds", s!(mAmbientSounds)),
         row("audio", "max_sounds", Percent, s!(mMaxNumberOfSounds), 0, ANY_MAXIMUM, true),
         flag("audio", "mute_in_background", s!(mMuteInBackground)),
+        flag("ui_iced", "main_menu", s!(mIcedMainMenu)),
+        flag("ui_iced", "single_player", s!(mIcedSinglePlayer)),
+        flag("ui_iced", "settings", s!(mIcedSettings)),
+        flag("ui_iced", "random_map", s!(mIcedRandomMap)),
+        flag("ui_iced", "campaign", s!(mIcedCampaign)),
+        flag("ui_iced", "load_save", s!(mIcedLoadSave)),
+        flag("ui_iced", "scenario_picker", s!(mIcedScenarioPicker)),
+        flag("ui_iced", "pause_menu", s!(mIcedPauseMenu)),
+        flag("ui_iced", "chat_log", s!(mIcedChatLog)),
+        flag("ui_iced", "post_game", s!(mIcedPostGame)),
+        flag("ui_iced", "civ_builder", s!(mIcedCivBuilder)),
+        flag("ui_iced", "hud", s!(mIcedHud)),
+        flag("ui_iced", "save_game", s!(mIcedSaveGame)),
+        flag("ui_iced", "game_tools", s!(mIcedGameTools)),
+        flag("ui_iced", "scenario_intro", s!(mIcedScenarioIntro)),
+        flag("ui_iced", "diplomacy", s!(mIcedDiplomacy)),
         row("input", "mouse_sensitivity", Percent, s!(mMouseSensitivity), 1, ANY_MAXIMUM, true),
         flag("input", "right_hand_mouse", s!(mRightHandMouseOrientation)),
         row("input.scroll", "side_speed", Percent, s!(mSideScrollSpeed), 1, ANY_MAXIMUM, true),
@@ -443,8 +507,8 @@ impl Records {
     fn set_flag(self, f: Field, v: bool) {
         unsafe { *self.at(f) = u8::from(v) }
     }
-    fn chars(self) -> &'static mut [c_char; 128] {
-        unsafe { &mut (*self.settings).mAudioDevice }
+    fn with_chars<R>(self, f: impl FnOnce(&mut [c_char; 128]) -> R) -> R {
+        f(unsafe { &mut (*self.settings).mAudioDevice })
     }
 }
 
@@ -506,7 +570,7 @@ fn write_row(cfg: &mut dyn Config, strings: &mut dyn Strings, rec: Records, r: &
             cfg.set_string(r.block, r.key, &v)
         }
         Kind::Chars => {
-            let v = chars_text(rec.chars());
+            let v = rec.with_chars(|c| chars_text(c));
             cfg.set_string(r.block, r.key, &v)
         }
     }
@@ -519,7 +583,7 @@ fn read_row(cfg: &mut dyn Config, strings: &mut dyn Strings, rec: Records, defau
         Kind::Long | Kind::Percent => {
             let mut read = false;
             if let Some(v) = cfg.get_int(r.block, r.key) {
-                let mut v = v as i32;
+                let mut v = v;
                 if r.clamp {
                     v = clamp(v, r);
                 }
@@ -570,9 +634,9 @@ fn read_row(cfg: &mut dyn Config, strings: &mut dyn Strings, rec: Records, defau
             let v = cfg.get_string(r.block, r.key);
             let text = match &v {
                 Some(t) => t.clone(),
-                None => chars_text(defaults.chars()),
+                None => defaults.with_chars(|c| chars_text(c)),
             };
-            set_chars(rec.chars(), &text);
+            rec.with_chars(|c| set_chars(c, &text));
             v.is_some()
         }
     };

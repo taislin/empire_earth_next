@@ -10,7 +10,7 @@ use ee_render::ge::texobj::EeGeTextureDescription;
 use ee_ui::direct::{self, Cpp};
 
 use crate::gamecpp::globals::get;
-use crate::gamecpp::records::{cx, g_player, g_world, settings, uc_fields, un, world_current_player};
+use crate::gamecpp::records::{cx, g_player, g_world, settings, uc_fields, world_current_player};
 use crate::gamecpp::{h, O};
 use crate::screens::game_cpp::{Cpp as _, Ffi};
 
@@ -33,8 +33,7 @@ fn sea_new(kind: u32, a: [i32; 4]) -> usize {
 
 /// `static_cast<EEAction*>(new EEARust(kind))` (the editor's click and lasso classes are its constructors).
 pub(crate) fn ga_new(kind: u32) -> usize {
-    // SAFETY: a new action
-    unsafe { crate::gamecpp::game_actions_cpp_host::ga_new(kind) as usize }
+    crate::gamecpp::game_actions_cpp_host::ga_new(kind) as usize
 }
 
 /// `gUnitPicker.PickUnit(point, 0)` (referenced).
@@ -106,21 +105,19 @@ pub(crate) fn seunx(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) 
                 let what = EE_UNITS_UCB_DO_CLEAR_GATE_HIGHLIGHTS;
                 ee_sim::units::ucb_gate::game::ee_units_ucb_gate(
                     what,
-                    core::ptr::null_mut(),
-                    core::ptr::null_mut(),
-                    player,
-                    g.wall_type as i32 as i64,
-                    0,
+                    (0, 0),
+                    (player, g.wall_type as i32 as i64, 0),
                     0.0,
+                    None,
                 );
             }
             EE_SCREENS_SEUN_OP_CARGO_ADD => {
-                let complex = un(selected_unit(i[0]) as _).mComplexUnit as usize;
-                let unit = *cx(complex as _).mCargo.mData.add(i[1] as u32 as usize);
+                let complex = crate::gamecpp::records::complex_of(selected_unit(i[0]) as usize);
+                let unit = crate::gamecpp::records::unit_handle_opt(cx(complex as _).mCargo[i[1] as u32 as usize]);
                 crate::screens::shells_ffi::ee_screens_shell_op_at(
                     p[0] as *const c_void,
                     crate::screens::shells_unit::EE_SCREENS_SKOP_CARGO_ADD,
-                    unit as usize as i64,
+                    unit as i64,
                     0,
                     core::ptr::null_mut(),
                 );
@@ -219,20 +216,27 @@ pub(crate) fn seunx(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) 
             EE_SCREENS_SEUNX_PREVIEW_PLACEMENT => {
                 let m = mouse();
                 let what = EE_UNITS_GHOST_DO_PREVIEW_PLACEMENT;
-                let a = &m as *const _ as *const c_void;
-                sys::ee_units_ghost_body(what, core::ptr::null_mut(), a, core::ptr::null_mut());
+                sys::ee_units_ghost_body(what, (0, core::ptr::from_ref(&m) as usize as u64), None);
             }
             EE_SCREENS_SEUNX_PREVIEW_GATE => {
                 let m = mouse();
                 let what = EE_UNITS_GHOST_DO_PREVIEW_GATE;
-                let a = &m as *const _ as *const c_void;
-                sys::ee_units_ghost_body(what, core::ptr::null_mut(), a, p[2] as *mut i32);
+                sys::ee_units_ghost_body(
+                    what,
+                    (0, core::ptr::from_ref(&m) as usize as u64),
+                    Some(&mut *(p[2] as *mut i32)),
+                );
             }
             EE_SCREENS_SEUNX_FIND_GATE_WALL => {
                 let tile = (i[0] as i32 as u32 as i64) | ((i[1] as i32 as u32 as i64) << 32);
                 let what = EE_UNITS_UCB_DO_FIND_GATE_WALL;
-                let n = core::ptr::null_mut();
-                let r = ee_sim::units::ucb_gate::game::ee_units_ucb_gate(what, n, n, p[2] as u64, tile, 0, 0.0);
+                let r = ee_sim::units::ucb_gate::game::ee_units_ucb_gate(
+                    what,
+                    (0, 0),
+                    (0, tile, 0),
+                    0.0,
+                    Some(&mut *(p[2] as *mut i32)),
+                );
                 return Some((r != 0) as i32);
             }
             EE_SCREENS_SEUNX_CREATE_GATE => {
@@ -240,8 +244,10 @@ pub(crate) fn seunx(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) 
                 let player = g_player(g.player as u32 as usize) as *mut c_void;
                 sys::ee_units_ghost_create_gate(0.0, g.unit_class, player);
             }
-            EE_SCREENS_SEUNX_SELECTED_COMPLEX => slot(un(selected_unit(i[0]) as _).mComplexUnit as usize),
-            EE_SCREENS_SEUNX_CARGO_UNITS => return Some(cx(p[1] as _).mCargo.mCount as u32 as i32),
+            EE_SCREENS_SEUNX_SELECTED_COMPLEX => {
+                slot(crate::gamecpp::records::complex_of(selected_unit(i[0]) as usize))
+            }
+            EE_SCREENS_SEUNX_CARGO_UNITS => return Some(cx(p[1] as _).mCargo.len() as u32 as i32),
             EE_SCREENS_SEUNX_PICK_UNIT => slot(pick_unit(f[0], f[1])),
             EE_SCREENS_SEUNX_UNIT_DEREFERENCE => crate::gamecpp::unit_dereference(p[1] as _),
             EE_SCREENS_SEUNX_UNIT_KILL => {
@@ -300,7 +306,7 @@ pub(crate) fn seobx(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) 
         EE_SCREENS_SEOBX_SELECTED_NAME_ID => {
             let unit = selected_unit(i[0]);
             // SAFETY: the selected unit and its class are live
-            return Some(unsafe { (*uc_fields(un(unit as _).mUnitClass as usize as _)).mNameStringID } as i32);
+            return Some(unsafe { (*uc_fields(crate::gamecpp::records::unit_class(unit as _))).mNameStringID } as i32);
         }
         _ => return crate::screens::editor_sorted::seobx(op, i),
     }
@@ -370,11 +376,11 @@ pub(crate) fn sepx(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -
                 crate::gamecpp::world::ee_gamecpp_world_set_count(g_world() as *mut c_void, true, i[0] as u32);
             }
             EE_SCREENS_SEPX_SET_CITIZENS => {
-                let ai = crate::gamecpp::pobj(player()).mComputerPlayer as usize as u64;
+                let ai = crate::gamecpp::pobj(player()).mComputerPlayer.raw() as u64;
                 ee_sim::cp::player_game::ee_cp_pl_set_citizen_percentage(ai, i[3] as f32 * 0.01f32);
             }
             EE_SCREENS_SEPX_AI_SET => {
-                let ai = crate::gamecpp::pobj(player()).mComputerPlayer as usize as u64;
+                let ai = crate::gamecpp::pobj(player()).mComputerPlayer.raw() as u64;
                 ee_sim::cp::player_game::ee_cp_pl_set_active(ai, i[3] != 0);
             }
             // the branch's AI choice (the player tab's engine box): the options slot is the id less one
@@ -398,7 +404,7 @@ pub(crate) fn sepx(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -
                     if pl != 0 {
                         let cp = crate::gamecpp::pobj(pl).mComputerPlayer;
                         if !cp.is_null() {
-                            crate::ai_host::engine_set(cp as *mut c_void, i[3] as u64);
+                            crate::ai_host::engine_set(cp.cast::<c_void>(), i[3] as u64);
                         }
                     }
                 }
@@ -467,7 +473,7 @@ pub(crate) fn sepx(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -
             // player i0's civilization
             EE_SCREENS_SEPX_PLAYER_CIV => {
                 let names = ee_sim::units::player_objects::names_of(player() as u64);
-                return Some(write(p, i, (*names).mCivilizationFile.bytes()));
+                return Some(write(p, i, &(*names).mCivilizationFile.bytes_vec()));
             }
             EE_SCREENS_SEPX_PLAYER_CIV_CLEAR => {
                 let civ = ee_sim::units::player_objects::civilization_of(player() as u64);
@@ -481,7 +487,7 @@ pub(crate) fn sepx(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -
                 let names = ee_sim::units::player_objects::names_of(player() as u64);
                 let bytes = core::slice::from_raw_parts(p[1] as *const u8, i[2].max(0) as usize);
                 let text = direct::c_text(bytes);
-                ee_base::ustring::ee_ustring_assign_text((*names).mCivilizationFile.us(), text.as_ptr().cast());
+                ee_base::ustring::ee_ustring_assign_text((*names).mCivilizationFile.as_ptr(), text.as_ptr().cast());
             }
             _ => return None,
         }

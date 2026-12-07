@@ -10,7 +10,7 @@
 //! Windows, 64 on the others), truncated where the C++ cast them, so a comparison sees what the C++ saw.
 #![allow(clippy::missing_safety_doc)] // each function's contract is its doc's "Safety:"
 
-use std::ffi::{c_char, c_int, c_void, CStr};
+use std::ffi::CStr;
 
 use crate::ai::lua_api::*;
 
@@ -34,9 +34,6 @@ const REASON_NAMES: [&CStr; 11] = [
     c"not_in_epoch",
 ];
 
-/// The C++'s class lookup by name (`EECPNextClassByName`) -> the class, or negative.
-pub type EeAiUnitsClassByName = unsafe extern "C" fn(name: *const c_char) -> i32;
-
 /// An `(sort key, id)` pair of the C++'s `std::vector<std::pair<long long, long>>` (the same layout).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct EeAiUnitsSortEntry {
@@ -44,249 +41,226 @@ pub struct EeAiUnitsSortEntry {
     pub id: i32,
 }
 
-/// `EECPUnitsFilter` (ai.units' and ai.seen's filter) as the C++ copies it in and out.
+/// `EECPUnitsFilter` (ai.units' and ai.seen's filter).
 #[derive(Clone, Copy, Debug)]
-pub struct EeAiUnitsFilter {
+pub struct EeAiUnitsFilter<'a> {
     pub kind_type: i32,
     pub types: [i32; 16], // MAX_TYPES
     pub type_count: i32,
-    pub category: *const c_char,
+    pub category: Option<&'a CStr>,
     pub has_near: bool,
     pub x: i32,
     pub y: i32,
     pub r: i32,
-    pub idle: c_int,
-    pub built: c_int,
-    pub armed: c_int,
-    pub held: *const c_char,
-    pub action: *const c_char,
+    pub idle: i32,
+    pub built: i32,
+    pub armed: i32,
+    pub held: Option<&'a CStr>,
+    pub action: Option<&'a CStr>,
     pub player: i32,
-    pub enemy: c_int,
+    pub enemy: i32,
     pub kind: i32,
     pub limit: i32,
 }
 
-unsafe fn is_integer(l: *mut lua_State, i: c_int) -> bool {
-    lua_isinteger(l, i) != 0
+impl Default for EeAiUnitsFilter<'_> {
+    fn default() -> Self {
+        Self {
+            kind_type: -1,
+            types: [0; MAX_TYPES],
+            type_count: 0,
+            category: None,
+            has_near: false,
+            x: 0,
+            y: 0,
+            r: 0,
+            idle: -1,
+            built: -1,
+            armed: -1,
+            held: None,
+            action: None,
+            player: -1,
+            enemy: -1,
+            kind: -1,
+            limit: -1,
+        }
+    }
 }
 
 /// `EECPUnitsClassArg`: an integer (a class id) or a class name at `index` -> the class (negative: none).
-pub unsafe extern "C-unwind" fn ee_ai_units_class_arg(
-    state: *mut c_void,
-    index: c_int,
-    by_name: EeAiUnitsClassByName,
-) -> i32 {
-    let l = state as *mut lua_State;
-    if lua_type(l, index) == LUA_TNUMBER && is_integer(l, index) {
-        return lua_tointeger(l, index) as i32;
+pub(crate) fn class_arg(l: LuaCtx<'_>, index: i32, by_name: fn(&CStr) -> i32) -> i32 {
+    if l.type_of(index) == LUA_TNUMBER && l.is_integer(index) {
+        return l.to_integer(index) as i32;
     }
-    if lua_type(l, index) != LUA_TSTRING {
+    if l.type_of(index) != LUA_TSTRING {
         return -1;
     }
-    by_name(lua_tostring(l, index))
+    l.to_cstr(index).map_or(-1, by_name)
 }
 
-/// `EECPUnitsReadIds`: the ids at `index` (an integer, or an array of integers, at most [`MAX_IDS`]) into `out`
-/// (room for `MAX_IDS`), their count in `*count` -> the count of bad entries. No error.
-pub unsafe extern "C-unwind" fn ee_ai_units_read_ids(
-    state: *mut c_void,
-    index: c_int,
-    out: *mut i32,
-    count: *mut usize,
-) -> i32 {
-    let l = state as *mut lua_State;
-    *count = 0;
+/// `EECPUnitsReadIds`: the ids at `index` (an integer, or an array of integers, at most `out.len()`) into `out` ->
+/// `(count, bad)`. No error.
+pub(crate) fn read_ids(l: LuaCtx<'_>, index: i32, out: &mut [i32]) -> (usize, i32) {
+    let cap = out.len().min(MAX_IDS);
+    let mut count = 0usize;
     let mut bad: i32 = 0;
-    if lua_type(l, index) == LUA_TNUMBER {
-        if is_integer(l, index) {
-            *out = lua_tointeger(l, index) as i32;
-            *count = 1;
+    if l.type_of(index) == LUA_TNUMBER {
+        if l.is_integer(index) {
+            if cap > 0 {
+                out[0] = l.to_integer(index) as i32;
+                count = 1;
+            }
         } else {
             bad += 1;
         }
-        return bad;
+        return (count, bad);
     }
-    if lua_type(l, index) != LUA_TTABLE {
-        return 1;
+    if l.type_of(index) != LUA_TTABLE {
+        return (0, 1);
     }
-    let n = lua_rawlen(l, index) as lua_Integer;
-    let mut i: lua_Integer = 1;
-    while i <= n && *count < MAX_IDS {
-        lua_rawgeti(l, index, i);
-        if is_integer(l, -1) {
-            *out.add(*count) = lua_tointeger(l, -1) as i32;
-            *count += 1;
+    let n = l.raw_len(index) as i64;
+    let mut i: i64 = 1;
+    while i <= n && count < cap {
+        l.raw_geti(index, i);
+        if l.is_integer(-1) {
+            out[count] = l.to_integer(-1) as i32;
+            count += 1;
         } else {
             bad += 1;
         }
-        lua_pop(l, 1);
+        l.pop(1);
         i += 1;
     }
-    bad
+    (count, bad)
 }
 
 /// `EECPUnitsOptInt`: an integer field of the table at `table` -> found, the value in `*out`.
-pub unsafe extern "C-unwind" fn ee_ai_units_opt_int(
-    state: *mut c_void,
-    table: c_int,
-    key: *const c_char,
-    out: *mut i32,
-) -> bool {
-    let l = state as *mut lua_State;
-    if lua_type(l, table) != LUA_TTABLE {
+pub(crate) fn opt_int(l: LuaCtx<'_>, table: i32, key: &CStr, out: &mut i32) -> bool {
+    if l.type_of(table) != LUA_TTABLE {
         return false;
     }
-    lua_getfield(l, table, key);
-    let found = is_integer(l, -1);
+    l.get_field(table, key);
+    let found = l.is_integer(-1);
     if found {
-        *out = lua_tointeger(l, -1) as i32;
+        *out = l.to_integer(-1) as i32;
     }
-    lua_pop(l, 1);
+    l.pop(1);
     found
 }
 
 /// `EECPUnitsOptBool`: a field's truth (nil, or no table: `default`).
-pub unsafe extern "C-unwind" fn ee_ai_units_opt_bool(
-    state: *mut c_void,
-    table: c_int,
-    key: *const c_char,
-    default: bool,
-) -> bool {
-    let l = state as *mut lua_State;
-    if lua_type(l, table) != LUA_TTABLE {
+pub(crate) fn opt_bool(l: LuaCtx<'_>, table: i32, key: &CStr, default: bool) -> bool {
+    if l.type_of(table) != LUA_TTABLE {
         return default;
     }
-    lua_getfield(l, table, key);
-    let v = if lua_isnil(l, -1) { default } else { lua_toboolean(l, -1) != 0 };
-    lua_pop(l, 1);
+    l.get_field(table, key);
+    let v = if l.is_nil(-1) { default } else { l.to_boolean(-1) };
+    l.pop(1);
     v
 }
 
-/// `EECPUnitsOptString`: a string field -> a pointer into the Lua string (valid while the table holds it), or NULL.
-pub unsafe extern "C-unwind" fn ee_ai_units_opt_string(
-    state: *mut c_void,
-    table: c_int,
-    key: *const c_char,
-) -> *const c_char {
-    let l = state as *mut lua_State;
-    if lua_type(l, table) != LUA_TTABLE {
-        return std::ptr::null();
+/// `EECPUnitsOptString`: a string field -> a borrowed Lua string (valid while the table holds it), or `None`.
+pub(crate) fn opt_string<'a>(l: LuaCtx<'a>, table: i32, key: &CStr) -> Option<&'a CStr> {
+    if l.type_of(table) != LUA_TTABLE {
+        return None;
     }
-    lua_getfield(l, table, key);
-    let v = if lua_type(l, -1) == LUA_TSTRING { lua_tostring(l, -1) } else { std::ptr::null() };
-    lua_pop(l, 1);
+    l.get_field(table, key);
+    let v = if l.type_of(-1) == LUA_TSTRING { l.to_cstr(-1) } else { None };
+    l.pop(1);
     v
 }
 
-/// `EECPUnitsOptNear`: `near = {x, y[, r]}` -> found, the values (r 1,000,000 when it is not an integer).
-pub unsafe extern "C-unwind" fn ee_ai_units_opt_near(
-    state: *mut c_void,
-    table: c_int,
-    x: *mut i32,
-    y: *mut i32,
-    r: *mut i32,
-) -> bool {
-    let l = state as *mut lua_State;
-    if lua_type(l, table) != LUA_TTABLE {
-        return false;
+/// `EECPUnitsOptNear`: `near = {x, y[, r]}` -> `Some((x, y, r))` (r 1,000,000 when it is not an integer).
+pub(crate) fn opt_near(l: LuaCtx<'_>, table: i32) -> Option<(i32, i32, i32)> {
+    if l.type_of(table) != LUA_TTABLE {
+        return None;
     }
-    lua_getfield(l, table, c"near".as_ptr());
-    let mut ok = false;
-    if lua_type(l, -1) == LUA_TTABLE {
-        let t = lua_gettop(l);
-        lua_rawgeti(l, t, 1);
-        lua_rawgeti(l, t, 2);
-        lua_rawgeti(l, t, 3);
-        if is_integer(l, -3) && is_integer(l, -2) {
-            *x = lua_tointeger(l, -3) as i32;
-            *y = lua_tointeger(l, -2) as i32;
-            *r = if is_integer(l, -1) { lua_tointeger(l, -1) as i32 } else { 1_000_000 };
-            ok = true;
+    l.get_field(table, c"near");
+    let mut out = None;
+    if l.type_of(-1) == LUA_TTABLE {
+        let t = l.get_top();
+        l.raw_geti(t, 1);
+        l.raw_geti(t, 2);
+        l.raw_geti(t, 3);
+        if l.is_integer(-3) && l.is_integer(-2) {
+            let x = l.to_integer(-3) as i32;
+            let y = l.to_integer(-2) as i32;
+            let r = if l.is_integer(-1) { l.to_integer(-1) as i32 } else { 1_000_000 };
+            out = Some((x, y, r));
         }
-        lua_pop(l, 3);
+        l.pop(3);
     }
-    lua_pop(l, 1);
-    ok
+    l.pop(1);
+    out
 }
 
 /// `EECPUnitsOptAmount`: an integer field, 0 when missing or negative (as a `long`).
-pub unsafe extern "C-unwind" fn ee_ai_units_opt_amount(state: *mut c_void, table: c_int, key: *const c_char) -> i32 {
-    let l = state as *mut lua_State;
-    if lua_type(l, table) != LUA_TTABLE {
+pub(crate) fn opt_amount(l: LuaCtx<'_>, table: i32, key: &CStr) -> i32 {
+    if l.type_of(table) != LUA_TTABLE {
         return 0;
     }
-    lua_getfield(l, table, key);
-    let v = if is_integer(l, -1) { lua_tointeger(l, -1) as i32 } else { 0 };
-    lua_pop(l, 1);
+    l.get_field(table, key);
+    let v = if l.is_integer(-1) { l.to_integer(-1) as i32 } else { 0 };
+    l.pop(1);
     v.max(0)
 }
 
 /// `EECPUnitsSetInt`: `t[key] = value` on the table on top.
-pub unsafe extern "C-unwind" fn ee_ai_units_set_int(state: *mut c_void, key: *const c_char, value: i32) {
-    let l = state as *mut lua_State;
-    lua_pushinteger(l, value as lua_Integer);
-    lua_setfield(l, -2, key);
+pub(crate) fn set_int(l: LuaCtx<'_>, key: &CStr, value: i32) {
+    l.push_integer(value as i64);
+    l.set_field(-2, key);
 }
 
 /// `EECPUnitsSetStr`.
-pub unsafe extern "C-unwind" fn ee_ai_units_set_str(state: *mut c_void, key: *const c_char, value: *const c_char) {
-    let l = state as *mut lua_State;
-    lua_pushstring(l, value);
-    lua_setfield(l, -2, key);
+pub(crate) fn set_str(l: LuaCtx<'_>, key: &CStr, value: &CStr) {
+    l.push_cstr(value);
+    l.set_field(-2, key);
 }
 
 /// `EECPUnitsSetBool`.
-pub unsafe extern "C-unwind" fn ee_ai_units_set_bool(state: *mut c_void, key: *const c_char, value: bool) {
-    let l = state as *mut lua_State;
-    lua_pushboolean(l, value as c_int);
-    lua_setfield(l, -2, key);
+pub(crate) fn set_bool(l: LuaCtx<'_>, key: &CStr, value: bool) {
+    l.push_boolean(value);
+    l.set_field(-2, key);
 }
 
 /// `EECPUnitsPushSorted`: sorts the pairs in place (by key, then id) and pushes the first `limit` ids (negative:
 /// all) as a Lua array.
-pub unsafe extern "C-unwind" fn ee_ai_units_push_sorted(
-    state: *mut c_void,
-    entries: *mut EeAiUnitsSortEntry,
-    count: usize,
-    limit: i32,
-) {
-    let l = state as *mut lua_State;
-    if count > 0 {
-        std::slice::from_raw_parts_mut(entries, count).sort();
+pub(crate) fn push_sorted(l: LuaCtx<'_>, entries: &mut [EeAiUnitsSortEntry], limit: i32) {
+    if !entries.is_empty() {
+        entries.sort();
     }
-    let mut n = count as i32;
+    let mut n = entries.len() as i32;
     if limit >= 0 && n > limit {
         n = limit;
     }
-    lua_createtable(l, n as c_int, 0);
-    for k in 0..n.max(0) as usize {
-        lua_pushinteger(l, (*entries.add(k)).id as lua_Integer);
-        lua_rawseti(l, -2, k as lua_Integer + 1);
+    l.create_table(n, 0);
+    for (k, e) in entries.iter().take(n.max(0) as usize).enumerate() {
+        l.push_integer(e.id as i64);
+        l.raw_seti(-2, k as i64 + 1);
     }
 }
 
 /// `EECPUnitsResult`: a command's result: "ok"/"refused", the reason's name, the count, the id (nil for 0) -> 4.
-pub unsafe extern "C-unwind" fn ee_ai_units_result(state: *mut c_void, reason: i32, count: i32, id: i32) -> c_int {
-    let l = state as *mut lua_State;
-    lua_pushstring(l, if reason == 0 { c"ok".as_ptr() } else { c"refused".as_ptr() });
-    lua_pushstring(l, REASON_NAMES[reason as usize].as_ptr());
-    lua_pushinteger(l, count as lua_Integer);
+pub(crate) fn push_result(l: LuaCtx<'_>, reason: i32, count_id: (i32, i32)) -> i32 {
+    let (count, id) = count_id;
+    l.push_cstr(if reason == 0 { c"ok" } else { c"refused" });
+    l.push_cstr(REASON_NAMES[reason as usize]);
+    l.push_integer(count as i64);
     if id != 0 {
-        lua_pushinteger(l, id as lua_Integer);
+        l.push_integer(id as i64);
     } else {
-        lua_pushnil(l);
+        l.push_nil();
     }
     4
 }
 
 /// `EECPUnitsLayerArg`: the layer an optional string argument names -> 0 threat (also the default: not a string),
 /// 1 lost, 2 influence, -1 unknown.
-pub unsafe extern "C-unwind" fn ee_ai_units_layer_arg(state: *mut c_void, index: c_int) -> c_int {
-    let l = state as *mut lua_State;
-    if lua_type(l, index) != LUA_TSTRING {
+pub(crate) fn layer_arg(l: LuaCtx<'_>, index: i32) -> i32 {
+    if l.type_of(index) != LUA_TSTRING {
         return 0;
     }
-    match CStr::from_ptr(lua_tostring(l, index)).to_bytes() {
+    match l.to_cstr(index).map_or(&b""[..], CStr::to_bytes) {
         b"threat" => 0,
         b"lost" => 1,
         b"influence" => 2,
@@ -294,36 +268,29 @@ pub unsafe extern "C-unwind" fn ee_ai_units_layer_arg(state: *mut c_void, index:
     }
 }
 
-unsafe fn opt_flag(l: *mut lua_State, table: c_int, key: &CStr, out: &mut c_int) {
-    lua_getfield(l, table, key.as_ptr());
-    if !lua_isnil(l, -1) {
-        *out = (lua_toboolean(l, -1) != 0) as c_int;
+fn opt_flag(l: LuaCtx<'_>, table: i32, key: &CStr, out: &mut i32) {
+    l.get_field(table, key);
+    if !l.is_nil(-1) {
+        *out = i32::from(l.to_boolean(-1));
     }
-    lua_pop(l, 1);
+    l.pop(1);
 }
 
 /// `EECPUnitsReadFilter`: the filter table at `table` into `f` (the fields it names; the rest as they were).
-pub unsafe extern "C-unwind" fn ee_ai_units_read_filter(
-    state: *mut c_void,
-    table: c_int,
-    f: *mut EeAiUnitsFilter,
-    by_name: EeAiUnitsClassByName,
-) {
-    let l = state as *mut lua_State;
-    if lua_type(l, table) != LUA_TTABLE {
+pub(crate) fn read_filter<'a>(l: LuaCtx<'a>, table: i32, f: &mut EeAiUnitsFilter<'a>, by_name: fn(&CStr) -> i32) {
+    if l.type_of(table) != LUA_TTABLE {
         return;
     }
-    let f = &mut *f;
-    lua_getfield(l, table, c"type".as_ptr());
-    if lua_type(l, -1) == LUA_TTABLE {
+    l.get_field(table, c"type");
+    if l.type_of(-1) == LUA_TTABLE {
         // a list of class names (or ids): any of them; the unknown ones are left out (none known: nothing)
-        let list = lua_gettop(l);
-        let length = lua_rawlen(l, list) as lua_Integer;
-        let mut k: lua_Integer = 1;
+        let list = l.get_top();
+        let length = l.raw_len(list) as i64;
+        let mut k: i64 = 1;
         while k <= length && (f.type_count as usize) < MAX_TYPES {
-            lua_rawgeti(l, list, k);
-            let t = ee_ai_units_class_arg(l as *mut c_void, lua_gettop(l), by_name);
-            lua_pop(l, 1);
+            l.raw_geti(list, k);
+            let t = class_arg(l, l.get_top(), by_name);
+            l.pop(1);
             if t >= 0 {
                 f.types[f.type_count as usize] = t;
                 f.type_count += 1;
@@ -332,27 +299,31 @@ pub unsafe extern "C-unwind" fn ee_ai_units_read_filter(
         }
         f.kind_type = -3;
     } else {
-        if !lua_isnil(l, -1) {
-            f.kind_type = ee_ai_units_class_arg(l as *mut c_void, lua_gettop(l), by_name);
+        if !l.is_nil(-1) {
+            f.kind_type = class_arg(l, l.get_top(), by_name);
         }
-        if !lua_isnil(l, -1) && f.kind_type < 0 {
+        if !l.is_nil(-1) && f.kind_type < 0 {
             f.kind_type = -2; // an unknown name: matches nothing
         }
     }
-    lua_pop(l, 1);
-    f.category = ee_ai_units_opt_string(l as *mut c_void, table, c"category".as_ptr());
-    f.has_near = ee_ai_units_opt_near(l as *mut c_void, table, &mut f.x, &mut f.y, &mut f.r);
+    l.pop(1);
+    f.category = opt_string(l, table, c"category");
+    if let Some((x, y, r)) = opt_near(l, table) {
+        f.has_near = true;
+        f.x = x;
+        f.y = y;
+        f.r = r;
+    }
     opt_flag(l, table, c"idle", &mut f.idle);
     opt_flag(l, table, c"built", &mut f.built);
     opt_flag(l, table, c"armed", &mut f.armed);
     opt_flag(l, table, c"enemy", &mut f.enemy);
-    f.held = ee_ai_units_opt_string(l as *mut c_void, table, c"held".as_ptr());
-    f.action = ee_ai_units_opt_string(l as *mut c_void, table, c"action".as_ptr());
-    ee_ai_units_opt_int(l as *mut c_void, table, c"player".as_ptr(), &mut f.player);
-    ee_ai_units_opt_int(l as *mut c_void, table, c"limit".as_ptr(), &mut f.limit);
-    let kind = ee_ai_units_opt_string(l as *mut c_void, table, c"kind".as_ptr());
-    if !kind.is_null() {
-        let name = CStr::from_ptr(kind).to_bytes();
+    f.held = opt_string(l, table, c"held");
+    f.action = opt_string(l, table, c"action");
+    opt_int(l, table, c"player", &mut f.player);
+    opt_int(l, table, c"limit", &mut f.limit);
+    if let Some(kind) = opt_string(l, table, c"kind") {
+        let name = kind.to_bytes();
         for (k, known) in [&b"food"[..], b"wood", b"stone", b"gold", b"iron"].iter().enumerate() {
             if name == *known {
                 f.kind = k as i32;
@@ -403,8 +374,10 @@ mod tests {
         p
     }
 
-    unsafe extern "C" fn class_by_name(name: *const c_char) -> i32 {
-        match CStr::from_ptr(name).to_bytes() {
+    use std::ffi::{c_char, c_int, c_void};
+
+    fn class_by_name(name: &CStr) -> i32 {
+        match name.to_bytes() {
             b"clubman" => 3,
             b"citizen" => 1,
             b"zero" => 0,
@@ -412,11 +385,10 @@ mod tests {
         }
     }
 
-    fn text(p: *const c_char) -> String {
-        if p.is_null() {
-            "(null)".into()
-        } else {
-            unsafe { CStr::from_ptr(p).to_string_lossy().into_owned() }
+    fn opt_text(s: Option<&CStr>) -> String {
+        match s {
+            Some(c) => c.to_string_lossy().into_owned(),
+            None => "(null)".into(),
         }
     }
 
@@ -428,41 +400,43 @@ mod tests {
         }
     }
 
-    unsafe fn value(l: *mut lua_State, i: c_int) -> String {
-        match lua_type(l, i) {
+    fn value(l: LuaCtx<'_>, i: i32) -> String {
+        match l.type_of(i) {
             LUA_TNIL => "nil".into(),
-            LUA_TBOOLEAN => (if lua_toboolean(l, i) != 0 { "true" } else { "false" }).into(),
-            LUA_TNUMBER if lua_isinteger(l, i) != 0 => lua_tointeger(l, i).to_string(),
-            LUA_TNUMBER => number(lua_tonumber(l, i)),
-            LUA_TSTRING => format!("\"{}\"", text(lua_tostring(l, i))),
+            LUA_TBOOLEAN => (if l.to_boolean(i) { "true" } else { "false" }).into(),
+            LUA_TNUMBER if l.is_integer(i) => l.to_integer(i).to_string(),
+            LUA_TNUMBER => number(l.to_number(i)),
+            LUA_TSTRING => format!("\"{}\"", opt_text(l.to_cstr(i))),
             LUA_TTABLE => {
                 let mut s = String::from("{");
-                let n = lua_rawlen(l, i) as lua_Integer;
+                let n = l.raw_len(i) as i64;
                 for k in 1..=n {
-                    lua_rawgeti(l, i, k);
-                    s += &value(l, lua_gettop(l));
+                    l.raw_geti(i, k);
+                    s += &value(l, l.get_top());
                     s += ",";
-                    lua_pop(l, 1);
+                    l.pop(1);
                 }
                 let mut keys = Vec::new();
-                lua_pushnil(l);
-                while lua_next(l, i) != 0 {
-                    lua_pop(l, 1);
-                    if lua_type(l, -1) == LUA_TSTRING {
-                        keys.push(CStr::from_ptr(lua_tostring(l, -1)).to_owned());
+                l.push_nil();
+                while l.next(i) {
+                    l.pop(1);
+                    if l.type_of(-1) == LUA_TSTRING {
+                        if let Some(cs) = l.to_cstr(-1) {
+                            keys.push(cs.to_owned());
+                        }
                     }
                 }
                 keys.sort();
                 for k in keys {
-                    lua_getfield(l, i, k.as_ptr());
+                    l.get_field(i, &k);
                     s += &format!("{}=", k.to_string_lossy());
-                    s += &value(l, lua_gettop(l));
+                    s += &value(l, l.get_top());
                     s += ",";
-                    lua_pop(l, 1);
+                    l.pop(1);
                 }
                 s + "}"
             }
-            t => text(lua_typename(l, t)),
+            t => l.type_name(t).to_string_lossy().into_owned(),
         }
     }
 
@@ -476,13 +450,12 @@ mod tests {
     }
 
     unsafe extern "C-unwind" fn run_helper(l: *mut lua_State) -> c_int {
-        let h = lua_tointeger(l, lua_upvalueindex(1));
+        let ctx = LuaCtx::from_raw(l);
+        let h = ctx.to_integer(lua_upvalueindex(1));
         let mut s = String::new();
         match h {
             0 => {
-                let mut n = 0usize;
-                let bad =
-                    IDS.with(|ids| ee_ai_units_read_ids(l as *mut c_void, 1, ids.borrow_mut().as_mut_ptr(), &mut n));
+                let (n, bad) = IDS.with(|ids| read_ids(ctx, 1, &mut ids.borrow_mut()));
                 let ids: Vec<i32> = IDS.with(|ids| ids.borrow()[..n].to_vec());
                 write!(s, "ids bad={bad} n={n}").unwrap();
                 for x in ids.iter().take(6) {
@@ -495,57 +468,41 @@ mod tests {
                 out("optint");
                 for k in [c"x", c"limit", c"near", c"player", c"food"] {
                     let mut v: i32 = -77;
-                    let f = ee_ai_units_opt_int(l as *mut c_void, 1, k.as_ptr(), &mut v);
+                    let f = opt_int(ctx, 1, k, &mut v);
                     out(&format!(" {}={}/{v}", k.to_str().unwrap(), f as i32));
                 }
             }
             2 => {
                 // the driver's printf arguments, evaluated right to left (clang-cl)
-                let d = ee_ai_units_opt_bool(l as *mut c_void, 1, c"idle".as_ptr(), false) as i32;
-                let c = ee_ai_units_opt_bool(l as *mut c_void, 1, c"idle".as_ptr(), true) as i32;
-                let b = ee_ai_units_opt_bool(l as *mut c_void, 1, c"flag".as_ptr(), false) as i32;
-                let a = ee_ai_units_opt_bool(l as *mut c_void, 1, c"flag".as_ptr(), true) as i32;
+                let d = opt_bool(ctx, 1, c"idle", false) as i32;
+                let c = opt_bool(ctx, 1, c"idle", true) as i32;
+                let b = opt_bool(ctx, 1, c"flag", false) as i32;
+                let a = opt_bool(ctx, 1, c"flag", true) as i32;
                 write!(s, "optbool flag={a}/{b} idle={c}/{d}").unwrap();
             }
             3 => {
-                let a = text(ee_ai_units_opt_string(l as *mut c_void, 1, c"name".as_ptr()));
-                let b = text(ee_ai_units_opt_string(l as *mut c_void, 1, c"category".as_ptr()));
+                let a = opt_text(opt_string(ctx, 1, c"name"));
+                let b = opt_text(opt_string(ctx, 1, c"category"));
                 write!(s, "optstring name={a} category={b}").unwrap();
             }
             4 => {
-                let (mut x, mut y, mut r) = (-1, -1, -1);
-                let ok = ee_ai_units_opt_near(l as *mut c_void, 1, &mut x, &mut y, &mut r) as i32;
+                let (ok, (x, y, r)) = match opt_near(ctx, 1) {
+                    Some(v) => (1, v),
+                    None => (0, (-1, -1, -1)),
+                };
                 write!(s, "optnear {ok} {x} {y} {r}").unwrap();
             }
             5 => {
-                let c = ee_ai_units_opt_amount(l as *mut c_void, 1, c"x".as_ptr());
-                let b = ee_ai_units_opt_amount(l as *mut c_void, 1, c"gold".as_ptr());
-                let a = ee_ai_units_opt_amount(l as *mut c_void, 1, c"food".as_ptr());
+                let c = opt_amount(ctx, 1, c"x");
+                let b = opt_amount(ctx, 1, c"gold");
+                let a = opt_amount(ctx, 1, c"food");
                 write!(s, "optamount food={a} gold={b} x={c}").unwrap();
             }
-            6 => write!(s, "classarg {}", ee_ai_units_class_arg(l as *mut c_void, 1, class_by_name)).unwrap(),
-            7 => write!(s, "layer {}", ee_ai_units_layer_arg(l as *mut c_void, 1)).unwrap(),
+            6 => write!(s, "classarg {}", class_arg(ctx, 1, class_by_name)).unwrap(),
+            7 => write!(s, "layer {}", layer_arg(ctx, 1)).unwrap(),
             _ => {
-                let mut f = EeAiUnitsFilter {
-                    kind_type: -1,
-                    types: [0; MAX_TYPES],
-                    type_count: 0,
-                    category: std::ptr::null(),
-                    has_near: false,
-                    x: 0,
-                    y: 0,
-                    r: 0,
-                    idle: -1,
-                    built: -1,
-                    armed: -1,
-                    held: std::ptr::null(),
-                    action: std::ptr::null(),
-                    player: -1,
-                    enemy: -1,
-                    kind: -1,
-                    limit: -1,
-                };
-                ee_ai_units_read_filter(l as *mut c_void, 1, &mut f, class_by_name);
+                let mut f = EeAiUnitsFilter::default();
+                read_filter(ctx, 1, &mut f, class_by_name);
                 write!(s, "filter type={} types={}:", f.kind_type, f.type_count).unwrap();
                 for t in &f.types[..f.type_count as usize] {
                     write!(s, "{t},").unwrap();
@@ -554,7 +511,7 @@ mod tests {
                     s,
                     " category={} near={} {} {} {} idle={} built={} armed={} held={} action={} player={} enemy={} \
                      kind={} limit={}",
-                    text(f.category),
+                    opt_text(f.category),
                     f.has_near as i32,
                     f.x,
                     f.y,
@@ -562,8 +519,8 @@ mod tests {
                     f.idle,
                     f.built,
                     f.armed,
-                    text(f.held),
-                    text(f.action),
+                    opt_text(f.held),
+                    opt_text(f.action),
                     f.player,
                     f.enemy,
                     f.kind,
@@ -576,31 +533,31 @@ mod tests {
         0
     }
 
-    unsafe fn others(l: *mut lua_State) {
-        let top = lua_gettop(l);
+    fn others(ctx: LuaCtx<'_>) {
+        let top = ctx.get_top();
         for reason in 0..=10 {
             for id in [0, 5, -2] {
-                let n = ee_ai_units_result(l as *mut c_void, reason, reason * 3 - 4, id);
+                let n = push_result(ctx, reason, (reason * 3 - 4, id));
                 let mut s = format!("result {reason} {id} n={n}:");
-                for k in top + 1..=lua_gettop(l) {
+                for k in top + 1..=ctx.get_top() {
                     s += " ";
-                    s += &value(l, k);
+                    s += &value(ctx, k);
                 }
-                out(&format!("{s} top={} bytes={}\n", lua_gettop(l), bytes()));
-                lua_settop(l, top);
+                out(&format!("{s} top={} bytes={}\n", ctx.get_top(), bytes()));
+                ctx.set_top(top);
             }
         }
-        lua_createtable(l, 0, 0);
-        ee_ai_units_set_int(l as *mut c_void, c"a".as_ptr(), 5);
-        ee_ai_units_set_int(l as *mut c_void, c"b".as_ptr(), -2147483648);
-        ee_ai_units_set_str(l as *mut c_void, c"s".as_ptr(), c"text".as_ptr());
-        ee_ai_units_set_str(l as *mut c_void, c"e".as_ptr(), c"".as_ptr());
-        ee_ai_units_set_bool(l as *mut c_void, c"t".as_ptr(), true);
-        ee_ai_units_set_bool(l as *mut c_void, c"f".as_ptr(), false);
-        ee_ai_units_set_int(l as *mut c_void, c"a".as_ptr(), 6);
-        let v = value(l, lua_gettop(l));
-        out(&format!("set {v} top={} bytes={}\n", lua_gettop(l), bytes()));
-        lua_settop(l, top);
+        ctx.new_table();
+        set_int(ctx, c"a", 5);
+        set_int(ctx, c"b", -2147483648);
+        set_str(ctx, c"s", c"text");
+        set_str(ctx, c"e", c"");
+        set_bool(ctx, c"t", true);
+        set_bool(ctx, c"f", false);
+        set_int(ctx, c"a", 6);
+        let v = value(ctx, ctx.get_top());
+        out(&format!("set {v} top={} bytes={}\n", ctx.get_top(), bytes()));
+        ctx.set_top(top);
         let mut g: u64 = 12345;
         for size in [0, 1, 2, 5, 40, 1000] {
             for limit in [-1, 0, 3, 100000] {
@@ -612,22 +569,22 @@ mod tests {
                     let id = ((g >> 33) % 50000) as i32 - 100;
                     sorted.push(EeAiUnitsSortEntry { key, id });
                 }
-                ee_ai_units_push_sorted(l as *mut c_void, sorted.as_mut_ptr(), sorted.len(), limit);
-                let n = lua_rawlen(l, -1) as lua_Integer;
+                push_sorted(ctx, &mut sorted, limit);
+                let n = ctx.raw_len(-1) as i64;
                 let mut v = Vec::new();
                 for k in 1..=n {
-                    lua_rawgeti(l, -1, k);
-                    v.push(lua_tointeger(l, -1) as i32);
-                    lua_pop(l, 1);
+                    ctx.raw_geti(-1, k);
+                    v.push(ctx.to_integer(-1) as i32);
+                    ctx.pop(1);
                 }
                 out(&format!(
                     "sorted {size} {limit}: n={n} hash={} first={} top={} bytes={}\n",
                     hash(&v),
                     v.first().copied().unwrap_or(0),
-                    lua_gettop(l),
+                    ctx.get_top(),
                     bytes()
                 ));
-                lua_settop(l, top);
+                ctx.set_top(top);
             }
         }
     }
@@ -637,38 +594,39 @@ mod tests {
         let cases = include_str!("golden_units_lua_cases.lua");
         unsafe {
             let l = lua_newstate(alloc, std::ptr::null_mut(), 0x5eed_5eed);
+            let ctx = LuaCtx::from_raw(l);
             luaL_requiref(l, c"_G".as_ptr(), luaopen_base, 1);
             luaL_requiref(l, c"table".as_ptr(), luaopen_table, 1);
             luaL_requiref(l, c"string".as_ptr(), luaopen_string, 1);
             luaL_requiref(l, c"math".as_ptr(), luaopen_math, 1);
-            lua_settop(l, 0);
+            ctx.set_top(0);
             let st =
-                luaL_loadbufferx(l, cases.as_ptr() as *const c_char, cases.len(), c"=cases".as_ptr(), c"t".as_ptr());
+                luaL_loadbufferx(l, cases.as_ptr().cast::<c_char>(), cases.len(), c"=cases".as_ptr(), c"t".as_ptr());
             assert_eq!(st, LUA_OK);
-            assert_eq!(lua_pcall(l, 0, 1, 0), LUA_OK);
-            let all = lua_gettop(l);
-            let n = lua_rawlen(l, all) as lua_Integer;
+            assert_eq!(ctx.pcall(0, 1, 0), LUA_OK);
+            let all = ctx.get_top();
+            let n = ctx.raw_len(all) as i64;
             for c in 1..=n {
-                lua_rawgeti(l, all, c);
-                let v = value(l, lua_gettop(l));
+                ctx.raw_geti(all, c);
+                let v = value(ctx, ctx.get_top());
                 out(&format!("case {c}: {v}\n"));
-                let at = lua_gettop(l);
+                let at = ctx.get_top();
                 for h in 0..=8 {
-                    lua_pushinteger(l, h);
-                    lua_pushcclosure(l, run_helper, 1);
-                    lua_pushvalue(l, at);
+                    ctx.push_integer(h);
+                    ctx.push_cclosure(run_helper, 1);
+                    ctx.push_value(at);
                     out("  ");
-                    let st = lua_pcall(l, 1, 0, 0);
+                    let st = ctx.pcall(1, 0, 0);
                     if st != LUA_OK {
-                        out(&format!("ERROR {st} {}", text(lua_tostring(l, -1))));
-                        lua_pop(l, 1);
+                        out(&format!("ERROR {st} {}", opt_text(ctx.to_cstr(-1))));
+                        ctx.pop(1);
                     }
-                    out(&format!(" top={} bytes={}\n", lua_gettop(l), bytes()));
+                    out(&format!(" top={} bytes={}\n", ctx.get_top(), bytes()));
                 }
-                lua_settop(l, all);
+                ctx.set_top(all);
             }
-            lua_settop(l, 0);
-            others(l);
+            ctx.set_top(0);
+            others(ctx);
             out(&format!("end bytes={}\n", bytes()));
             lua_close(l);
         }

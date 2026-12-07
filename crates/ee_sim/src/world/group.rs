@@ -4,7 +4,6 @@
 //! `Arena<GroupId, Group>` addressed by generational [`GroupId`] keys.
 
 use std::collections::BTreeMap;
-use std::sync::{LazyLock, Mutex};
 
 use crate::arena::Arena;
 use crate::ids::GroupId;
@@ -140,16 +139,6 @@ impl Groups {
     pub fn clear(&mut self) {
         self.arena.clear();
     }
-}
-
-/// Process-wide group arena backing store during the Phase 3 transition while callers do not yet thread
-/// `&mut World` through every group operation. Never locked across any host call.
-static GROUPS: LazyLock<Mutex<Groups>> = LazyLock::new(|| Mutex::new(Groups::new()));
-
-/// Runs `f` with exclusive access to the live [`Groups`] arena (never held across a host call).
-pub fn with_groups<R>(f: impl FnOnce(&mut Groups) -> R) -> R {
-    let mut guard = GROUPS.lock().unwrap_or_else(|e| e.into_inner());
-    f(&mut guard)
 }
 
 #[cfg(test)]

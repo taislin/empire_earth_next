@@ -130,6 +130,8 @@ pub trait UuWorld: UuHost {
     /// the complex units of unit region (x, y) (`EEUnitRegion(gWorld.mMap->mUnitRegions, x, y)`, its entries in
     /// order; NULL entries as 0)
     fn region_units(&mut self, x: i32, y: i32) -> Vec<u64>;
+    /// clears `mResourceAmount` on `unit` when non-zero
+    fn clear_resource_amount(&mut self, _unit: u64) {}
 }
 
 fn view<H: UuHost + ?Sized>(h: &mut H, obj: u64) -> UuView {
@@ -593,8 +595,7 @@ pub fn step_aside_from_site<H: UuWorld + ?Sized>(h: &mut H, unit: u64, class: u6
                 continue;
             }
             let c = h.unit(o.complex);
-            // SAFETY: the host's record of a live unit
-            let valid = unsafe { (*o.rts).mIsValid };
+            let valid = UuView(o).is_valid();
             if !valid || o.tile == 0 || c.has_stats == 0 || c.class_fields.is_null() {
                 continue;
             }
@@ -1094,17 +1095,14 @@ pub fn doppler_pitch(volume: f32, velocity: f32, location: &GeTransformation, ca
 /// with the effect), its statistic series, and the unit's load emptied.
 pub fn deposit_load<H: UuWorld + ?Sized>(h: &mut H, unit: u64, container: u64) {
     let u = h.unit(unit);
-    // SAFETY: the host's records of a live unit
-    let kind = unsafe { (*u.unit).mResourceType as u32 };
+    let kind = UuView(u).resource_type();
     h.can_take(container, unit, kind);
-    // SAFETY: as above, read after the C++'s CanTake
-    let carried = unsafe { (*u.unit).mResourceAmount as i32 };
+    let carried = UuView(u).resource_amount();
     let mut amount = lrintf(h.deposit_factor() * carried as f32);
     let mut near = false;
     let mut bonus = 0.0f32;
     let c = h.unit(container);
-    // SAFETY: the container's complex record (a container is a complex unit)
-    let level = if c.cx.is_null() { 0 } else { unsafe { (*c.cx).mGarrisonCount as i32 } };
+    let level = UuView(c).garrison_count();
     let class = |h: &mut H, unit_type: i32| {
         let c = h.class_of_type(unit_type);
         UuClassView(c.fields, c.obj)
@@ -1170,11 +1168,5 @@ pub fn deposit_load<H: UuWorld + ?Sized>(h: &mut H, unit: u64, container: u64) {
     if series != 0 {
         h.statistic(container, series, amount);
     }
-    // SAFETY: the unit's own record (the C++'s `if (mResourceAmount != 0) mResourceAmount = 0`)
-    unsafe {
-        let amount = std::ptr::addr_of!((*u.unit).mResourceAmount) as *mut _;
-        if *amount != 0 {
-            *amount = 0;
-        }
-    }
+    h.clear_resource_amount(unit);
 }

@@ -116,11 +116,11 @@ pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) 
             0
         }
         EE_SCENARIO_WORLD_PLAY_SOUND => {
-            let (mut sample, mut instance): (u32, u32) = (0, 0);
-            let at = |v: &mut u32| core::ptr::from_mut(v) as usize as i64;
-            w(EE_SCENARIO_WY_SOUND_LOAD, &[at(&mut sample), at(&mut instance)]);
+            let packed = w(EE_SCENARIO_WY_SOUND_LOAD, &[]) as u64;
+            let sample = packed as u32;
+            let instance = (packed >> 32) as u32;
             // UIsNone32: the low 32 bits all set
-            if instance as u32 != u32::MAX {
+            if instance != u32::MAX {
                 w(EE_SCENARIO_WY_SOUND_REGISTER, &[sample as i64, instance as i64]);
             }
             0

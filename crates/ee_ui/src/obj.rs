@@ -1277,12 +1277,12 @@ impl Host {
 }
 
 /// A rectangle in the float buffer.
-pub fn rect_buf(r: UiRect) -> [f32; 4] {
+pub(crate) fn rect_buf(r: UiRect) -> [f32; 4] {
     [r.bottom, r.left, r.right, r.top]
 }
 
 /// The float buffer as a rectangle.
-pub fn buf_rect(f: &[f32; 4]) -> UiRect {
+pub(crate) fn buf_rect(f: &[f32; 4]) -> UiRect {
     UiRect { bottom: f[0], left: f[1], right: f[2], top: f[3] }
 }
 
@@ -1290,7 +1290,7 @@ pub fn buf_rect(f: &[f32; 4]) -> UiRect {
 ///
 /// # Safety
 /// `f` is NULL or points at four live floats.
-pub unsafe fn read_buf(f: *const f32) -> [f32; 4] {
+pub(crate) unsafe fn read_buf(f: *const f32) -> [f32; 4] {
     if f.is_null() {
         return [0.0; 4];
     }
@@ -1302,7 +1302,7 @@ pub unsafe fn read_buf(f: *const f32) -> [f32; 4] {
 ///
 /// # Safety
 /// `f` is NULL or points at four live floats.
-pub unsafe fn write_buf(f: *mut f32, v: [f32; 4]) {
+pub(crate) unsafe fn write_buf(f: *mut f32, v: [f32; 4]) {
     if f.is_null() {
         return;
     }

@@ -13,7 +13,6 @@
 //! messages (the language's formats) are the host's ([`Text`]). Version 0 files name effects "<id>_<name>".
 
 use std::ffi::{c_void, CStr};
-use std::os::raw::c_char;
 
 use crate::scenario::lists::EeScenarioListHost;
 use crate::scenario::lists::{self, Element, HostLists, Lists, EE_SCENARIO_LIST_CONDITIONS, EE_SCENARIO_LIST_EFFECTS};
@@ -473,147 +472,139 @@ pub fn import<L: Lists + ?Sized, T: Text + ?Sized>(l: &mut L, t: &mut T, kind: u
 
 // ------------------------------------------------------------------------------------------- the C interface
 
-/// The C++ host of the text file (`EESMTextOp` in EEScenarioManager.cpp): the lists' host and one operation
-/// callback (`EE_SCENARIO_TEXT_OP_*`: `slot` a text slot or an error kind, `value` a player, an id or the file's
-/// version, `text` and `text2` NUL-terminated strings).
-pub struct EeScenarioTextHost {
-    pub lists: *const EeScenarioListHost,
-    pub ctx: *mut c_void,
-    pub op: unsafe extern "C" fn(
-        ctx: *mut c_void,
+/// Operation callback type for [`EeScenarioTextHost`].
+pub type TextOpFn<'a> = dyn FnMut(u32, u32, i32, *mut c_void, &CStr, &CStr, &mut Vec<u8>) -> i64 + 'a;
+
+/// The host of the text file (`EESMTextOp` in EEScenarioManager.cpp): one operation callback
+/// (`EE_SCENARIO_TEXT_OP_*`: `slot` a text slot or an error kind, `value` a player, an id or the file's version,
+/// `text` and `text2` NUL-terminated strings, `out` for returned string bytes).
+pub struct EeScenarioTextHost<'a> {
+    pub op: &'a mut TextOpFn<'a>,
+}
+
+struct HostText<'a, 'b>(&'a mut EeScenarioTextHost<'b>);
+
+impl HostText<'_, '_> {
+    #[allow(clippy::too_many_arguments)]
+    fn call(
+        &mut self,
         op: u32,
         slot: u32,
         value: i32,
-        element: *mut c_void,
-        text: *const c_char,
-        text2: *const c_char,
-    ) -> *mut c_void,
-}
-
-struct HostText<'a>(&'a EeScenarioTextHost);
-
-impl HostText<'_> {
-    fn call(&mut self, op: u32, slot: u32, value: i32, element: Element, text: &[u8], text2: &[u8]) -> *mut c_void {
+        element: Element,
+        text: &[u8],
+        text2: &[u8],
+        out: &mut Vec<u8>,
+    ) -> i64 {
         let (mut a, mut b) = (text.to_vec(), text2.to_vec());
         a.push(0);
         b.push(0);
-        // SAFETY: the host's contract; both strings are NUL-terminated and outlive the call
-        unsafe { (self.0.op)(self.0.ctx, op, slot, value, element, a.as_ptr().cast(), b.as_ptr().cast()) }
-    }
-    fn c_text(p: *mut c_void) -> Vec<u8> {
-        // SAFETY: the host answers a NUL-terminated string valid until its next operation
-        unsafe { CStr::from_ptr(p.cast()) }.to_bytes().to_vec()
+        let a = CStr::from_bytes_until_nul(&a).unwrap_or(c"");
+        let b = CStr::from_bytes_until_nul(&b).unwrap_or(c"");
+        out.clear();
+        (self.0.op)(op, slot, value, element, a, b, out)
     }
 }
 
-impl Text for HostText<'_> {
+impl Text for HostText<'_, '_> {
     fn text(&mut self, slot: u32, element: Element) -> Vec<u8> {
-        Self::c_text(self.call(EE_SCENARIO_TEXT_OP_GET, slot, 0, element, b"", b""))
+        let mut out = Vec::new();
+        self.call(EE_SCENARIO_TEXT_OP_GET, slot, 0, element, b"", b"", &mut out);
+        out
     }
     fn set_text(&mut self, slot: u32, element: Element, text: &[u8]) {
-        self.call(EE_SCENARIO_TEXT_OP_SET, slot, 0, element, text, b"");
+        let mut out = Vec::new();
+        self.call(EE_SCENARIO_TEXT_OP_SET, slot, 0, element, text, b"", &mut out);
     }
     fn players(&mut self) -> u32 {
-        self.call(EE_SCENARIO_TEXT_OP_PLAYERS, 0, 0, std::ptr::null_mut(), b"", b"") as usize as u32
+        let mut out = Vec::new();
+        self.call(EE_SCENARIO_TEXT_OP_PLAYERS, 0, 0, std::ptr::null_mut(), b"", b"", &mut out) as u32
     }
     fn player_name(&mut self, player: u32) -> Option<Vec<u8>> {
-        let p = self.call(EE_SCENARIO_TEXT_OP_PLAYER_NAME, 0, player as i32, std::ptr::null_mut(), b"", b"");
-        (!p.is_null()).then(|| Self::c_text(p))
+        let mut out = Vec::new();
+        let ok = self.call(EE_SCENARIO_TEXT_OP_PLAYER_NAME, 0, player as i32, std::ptr::null_mut(), b"", b"", &mut out);
+        (ok != 0).then_some(out)
     }
     fn set_player_name(&mut self, player: u32, name: &[u8]) {
-        self.call(EE_SCENARIO_TEXT_OP_SET_PLAYER_NAME, 0, player as i32, std::ptr::null_mut(), name, b"");
+        let mut out = Vec::new();
+        self.call(EE_SCENARIO_TEXT_OP_SET_PLAYER_NAME, 0, player as i32, std::ptr::null_mut(), name, b"", &mut out);
     }
     fn write(&mut self, text: &[u8]) -> bool {
-        !self.call(EE_SCENARIO_TEXT_OP_WRITE, 0, 0, std::ptr::null_mut(), text, b"").is_null()
+        let mut out = Vec::new();
+        self.call(EE_SCENARIO_TEXT_OP_WRITE, 0, 0, std::ptr::null_mut(), text, b"", &mut out) != 0
     }
     fn eof(&mut self) -> bool {
-        !self.call(EE_SCENARIO_TEXT_OP_EOF, 0, 0, std::ptr::null_mut(), b"", b"").is_null()
+        let mut out = Vec::new();
+        self.call(EE_SCENARIO_TEXT_OP_EOF, 0, 0, std::ptr::null_mut(), b"", b"", &mut out) != 0
     }
     fn read_line(&mut self) -> Option<Vec<u8>> {
-        let p = self.call(EE_SCENARIO_TEXT_OP_READ, 0, 0, std::ptr::null_mut(), b"", b"");
-        (!p.is_null()).then(|| Self::c_text(p))
+        let mut out = Vec::new();
+        let ok = self.call(EE_SCENARIO_TEXT_OP_READ, 0, 0, std::ptr::null_mut(), b"", b"", &mut out);
+        (ok != 0).then_some(out)
     }
     fn clear_errors(&mut self) {
-        self.call(EE_SCENARIO_TEXT_OP_CLEAR_ERRORS, 0, 0, std::ptr::null_mut(), b"", b"");
+        let mut out = Vec::new();
+        self.call(EE_SCENARIO_TEXT_OP_CLEAR_ERRORS, 0, 0, std::ptr::null_mut(), b"", b"", &mut out);
     }
     fn error(&mut self, kind: u32, id: i32, line: &[u8], name: &[u8]) {
         // the format, then the id and the line or the line and the name, the message kept
         let none = std::ptr::null_mut();
-        self.call(EE_SCENARIO_TEXT_OP_ERROR_FORMAT, 0, ERROR_FORMATS[kind as usize], none, b"", b"");
+        let mut out = Vec::new();
+        self.call(EE_SCENARIO_TEXT_OP_ERROR_FORMAT, 0, ERROR_FORMATS[kind as usize], none, b"", b"", &mut out);
         if matches!(
             kind,
             EE_SCENARIO_TEXT_ERROR_EFFECT_ID | EE_SCENARIO_TEXT_ERROR_CONDITION_ID | EE_SCENARIO_TEXT_ERROR_PLAYER
         ) {
-            self.call(EE_SCENARIO_TEXT_OP_ERROR_PRINT_ID, 0, id, none, line, b"");
+            self.call(EE_SCENARIO_TEXT_OP_ERROR_PRINT_ID, 0, id, none, line, b"", &mut out);
         } else {
-            self.call(EE_SCENARIO_TEXT_OP_ERROR_PRINT_TEXTS, 0, 0, none, line, name);
+            self.call(EE_SCENARIO_TEXT_OP_ERROR_PRINT_TEXTS, 0, 0, none, line, name, &mut out);
         }
-        self.call(EE_SCENARIO_TEXT_OP_ERROR_PUSH, 0, 0, none, b"", b"");
+        self.call(EE_SCENARIO_TEXT_OP_ERROR_PUSH, 0, 0, none, b"", b"", &mut out);
     }
     fn media(&mut self, slot: u32) -> Vec<u8> {
-        Self::c_text(self.call(EE_SCENARIO_TEXT_OP_MEDIA, slot, 0, std::ptr::null_mut(), b"", b""))
+        let mut out = Vec::new();
+        self.call(EE_SCENARIO_TEXT_OP_MEDIA, slot, 0, std::ptr::null_mut(), b"", b"", &mut out);
+        out
     }
     fn set_media(&mut self, slot: u32, text: &[u8]) {
-        self.call(EE_SCENARIO_TEXT_OP_SET_MEDIA, slot, 0, std::ptr::null_mut(), text, b"");
+        let mut out = Vec::new();
+        self.call(EE_SCENARIO_TEXT_OP_SET_MEDIA, slot, 0, std::ptr::null_mut(), text, b"", &mut out);
     }
 }
 
 /// `ExportText` ([`export`]).
-///
-/// # Safety
-/// `host` must be a valid host table over the live manager and an open file.
-pub unsafe fn ee_scenario_text_export(host: *const EeScenarioTextHost) -> i32 {
-    // SAFETY: the caller's contract
-    let h = unsafe { &*host };
-    // SAFETY: the caller's contract (the lists' host is valid with it)
-    export(&mut HostLists(unsafe { &*h.lists }), &mut HostText(h))
+pub fn ee_scenario_text_export(lists: &EeScenarioListHost, host: &mut EeScenarioTextHost<'_>) -> i32 {
+    export(&mut HostLists(lists), &mut HostText(host))
 }
 
 /// `ImportTriggerText` ([`import`]): `kind` the file's version, `validate` the editor's first pass.
-///
-/// # Safety
-/// As [`ee_scenario_text_export`].
-pub unsafe fn ee_scenario_text_import(host: *const EeScenarioTextHost, kind: u32, validate: bool) -> i32 {
-    // SAFETY: the caller's contract
-    let h = unsafe { &*host };
-    // SAFETY: the caller's contract
-    import(&mut HostLists(unsafe { &*h.lists }), &mut HostText(h), kind, validate)
+pub fn ee_scenario_text_import(
+    lists: &EeScenarioListHost,
+    host: &mut EeScenarioTextHost<'_>,
+    kind: u32,
+    validate: bool,
+) -> i32 {
+    import(&mut HostLists(lists), &mut HostText(host), kind, validate)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The C ABI host's statements of an import error, recorded (op, value, text, text2).
+    /// The host's statements of an import error, recorded (op, value, text, text2).
     #[test]
     fn a_host_error_is_formatted_printed_and_kept() {
-        use std::cell::RefCell;
-        type Op = (u32, i32, Vec<u8>, Vec<u8>);
-        thread_local! {
-            static OPS: RefCell<Vec<Op>> = const { RefCell::new(Vec::new()) };
-        }
-        unsafe extern "C" fn op(
-            _: *mut c_void,
-            op: u32,
-            _: u32,
-            value: i32,
-            _: *mut c_void,
-            text: *const c_char,
-            text2: *const c_char,
-        ) -> *mut c_void {
-            // SAFETY: the host passes NUL-terminated strings
-            let (a, b) =
-                unsafe { (CStr::from_ptr(text).to_bytes().to_vec(), CStr::from_ptr(text2).to_bytes().to_vec()) };
-            OPS.with(|o| o.borrow_mut().push((op, value, a, b)));
-            std::ptr::null_mut()
-        }
-        let host = EeScenarioTextHost { lists: std::ptr::null(), ctx: std::ptr::null_mut(), op };
-        let mut t = HostText(&host);
+        let mut ops = Vec::new();
+        let mut op = |op: u32, _: u32, value: i32, _: *mut c_void, text: &CStr, text2: &CStr, _: &mut Vec<u8>| {
+            ops.push((op, value, text.to_bytes().to_vec(), text2.to_bytes().to_vec()));
+            0
+        };
+        let mut host = EeScenarioTextHost { op: &mut op };
+        let mut t = HostText(&mut host);
         t.error(EE_SCENARIO_TEXT_ERROR_PLAYER, 9, b"line", b"");
         t.error(EE_SCENARIO_TEXT_ERROR_EFFECT_NAME, 0, b"line", b"name");
-        let got = OPS.with(|o| o.borrow().clone());
         assert_eq!(
-            got,
+            ops,
             vec![
                 (EE_SCENARIO_TEXT_OP_ERROR_FORMAT, 10056, vec![], vec![]),
                 (EE_SCENARIO_TEXT_OP_ERROR_PRINT_ID, 9, b"line".to_vec(), vec![]),

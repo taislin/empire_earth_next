@@ -159,7 +159,7 @@ pub(crate) fn pass_to_keyboard<C: Cpp + ?Sized>(
 /// # Safety
 /// `file` (an `FSFileSpec*`) and `manager` are the C++ caller's live objects.
 #[cfg(not(test))]
-pub unsafe fn ee_ui_form_create(file: *mut core::ffi::c_void, manager: *mut core::ffi::c_void) -> i32 {
+pub(crate) unsafe fn ee_ui_form_create(file: *mut core::ffi::c_void, manager: *mut core::ffi::c_void) -> i32 {
     create_forms(&mut crate::lle_cpp::Ffi, file as usize, manager as usize)
 }
 
@@ -168,7 +168,7 @@ pub unsafe fn ee_ui_form_create(file: *mut core::ffi::c_void, manager: *mut core
 /// # Safety
 /// `form` is a live `UIForm*`, `a` and `b` the live strings (or the key's characters) the call names.
 #[cfg(not(test))]
-pub unsafe fn ee_ui_form_pass_to_keyboard(
+pub(crate) unsafe fn ee_ui_form_pass_to_keyboard(
     form: *mut core::ffi::c_void,
     which: u32,
     a: *const core::ffi::c_void,
@@ -194,7 +194,8 @@ pub fn ee_ui_form_pack_types(left: u32, right: u32, top: u32, bottom: u32) -> is
 }
 
 /// Two floats' bits in one number (`x` low, `y` high: `UIForm::DrawBackground`'s location).
-pub fn ee_ui_float_pair_bits(x: f32, y: f32) -> isize {
+#[cfg(test)]
+pub(crate) fn ee_ui_float_pair_bits(x: f32, y: f32) -> isize {
     (x.to_bits() as u64 | (y.to_bits() as u64) << 32) as isize
 }
 

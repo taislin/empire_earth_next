@@ -17,7 +17,7 @@ use crate::units::cls_building::{self as bld, BuildingHost};
 use crate::units::cls_transport::{self as tr, Cls, TrHost};
 use crate::units::unit_class_fields::EeUnitsUnitClassFields;
 use crate::units::uu::{EeUnitsUuUnit, UuHost};
-use crate::units::uu_host::{units_of, Game};
+use crate::units::uu_host::Game;
 use crate::units::uu_tiles::Tile;
 
 /// One host operation's values.
@@ -44,29 +44,34 @@ fn waypoint_op(op: i32, a: u64, c: i64, io: &mut EeUnitsClsIo) -> Option<i64> {
     use crate::units::waypoints;
     // SAFETY (each arm): the operation's unit `a` is a live complex unit
     Some(match op {
-        EE_UNITS_CLS_WAYPOINTS => unsafe { waypoints::list(a) }.len() as i64,
+        EE_UNITS_CLS_WAYPOINTS => waypoints::with_list(a, |l| l.len()).unwrap_or(0) as i64,
         EE_UNITS_CLS_NEXT_WAYPOINT => {
             // GetNextWaypointPoint into a zero point
-            io.p = unsafe { waypoints::list(a) }.front().map_or([0.0; 3], |w| w.location);
-            if unsafe { waypoints::list(a) }.is_empty() {
-                waypoints::EE_UNITS_WAYPOINTS_NONE as i64
-            } else {
-                0
-            }
+            waypoints::with_list(a, |l| {
+                io.p = l.front().map_or([0.0; 3], |w| w.location);
+                if l.is_empty() {
+                    waypoints::EE_UNITS_WAYPOINTS_NONE as i64
+                } else {
+                    0
+                }
+            })
+            .unwrap_or(waypoints::EE_UNITS_WAYPOINTS_NONE as i64)
         }
         EE_UNITS_CLS_DROP_PATH => {
-            unsafe { waypoints::drop_path(a) };
+            waypoints::drop_path_safe(a);
             0
         }
         EE_UNITS_CLS_MV_ADD_WAYPOINT => {
-            unsafe { waypoints::add(a, io.p, c != 0) };
+            waypoints::add(a, io.p, c != 0);
             0
         }
         EE_UNITS_CLS_MV_WAYPOINT => {
-            io.p = unsafe { waypoints::list(a) }.get(c as usize).expect("a waypoint index").location;
+            waypoints::with_list(a, |l| {
+                io.p = l.get(c as usize).expect("a waypoint index").location;
+            });
             0
         }
-        EE_UNITS_CLS_MV_SECOND_WAYPOINT => match unsafe { waypoints::list(a) }.second() {
+        EE_UNITS_CLS_MV_SECOND_WAYPOINT => match waypoints::with_list(a, |l| l.second()).flatten() {
             Some(p) => {
                 io.p = p;
                 0
@@ -74,7 +79,7 @@ fn waypoint_op(op: i32, a: u64, c: i64, io: &mut EeUnitsClsIo) -> Option<i64> {
             None => waypoints::EE_UNITS_WAYPOINTS_NONE as i64,
         },
         EE_UNITS_CLS_MV_NEXT_WAYPOINT => {
-            unsafe { waypoints::next(a) };
+            waypoints::next_safe(a);
             0
         }
         _ => return None,
@@ -129,57 +134,57 @@ pub const EE_UNITS_CLS_GOAL_HAS_LOCATION: i32 = 37;
 /// EEUnitClassTransports.cpp `ee_units_cls_host`'s cases): the unit `a`'s cargo, container, command, home base and
 /// stats' turn speeds, the class `b`'s projectile's category, the map's size; None for the C++ host's.
 fn cls_view(op: i32, a: u64, b: u64, c: i64, d: i64, io: &mut EeUnitsClsIo) -> Option<i64> {
-    use crate::world::view::{ClassView, UnitView, WorldRead, WorldView};
     if let Some(v) = waypoint_op(op, a, c, io) {
         return Some(v);
     }
     if let Some(v) = crate::units::cls_mv_view::cls_mv_view(op, a, b, c, d, io) {
         return Some(v);
     }
-    if !matches!(
-        op,
-        EE_UNITS_CLS_CARGO
-            | EE_UNITS_CLS_CONTAINER
-            | EE_UNITS_CLS_COMMAND_TYPE
-            | EE_UNITS_CLS_HOME_BASE
-            | EE_UNITS_CLS_TURN_SPEEDS
-            | EE_UNITS_CLS_PROJECTILE_CATEGORY
-            | EE_UNITS_CLS_MAP_SIZE
-    ) {
-        return None;
+    match op {
+        EE_UNITS_CLS_MAP_SIZE | EE_UNITS_CLS_PROJECTILE_CATEGORY => {
+            return crate::world::game_hooks::with_world(|w| match op {
+                EE_UNITS_CLS_MAP_SIZE => Some(w.map()?.rts.mSize as i64),
+                _ => {
+                    let class = w.unit_classes().by_handle(b)?;
+                    let proj = class.projectile_class_handle();
+                    Some(w.unit_classes().by_handle(proj).map_or(-1, |p| p.fields.mCategory as i64))
+                }
+            });
+        }
+        EE_UNITS_CLS_CARGO | EE_UNITS_CLS_CONTAINER | EE_UNITS_CLS_HOME_BASE => {
+            return crate::units::rec::with_units(|units| {
+                let u = units.get_by_handle(a)?;
+                if u.rts.mObjectKind.mValue != crate::units::kinds::EE_OBJECT_COMPLEX_UNIT {
+                    return None;
+                }
+                Some(match op {
+                    EE_UNITS_CLS_CARGO => {
+                        let idx = usize::try_from(c).ok()?;
+                        units.handle_of_opt(*u.complex.mCargo.get(idx)?) as i64
+                    }
+                    EE_UNITS_CLS_CONTAINER => units.handle_of_opt(u.complex.mContainer) as i64,
+                    _ => units.handle_of_opt(u.complex.mHomeBase) as i64,
+                })
+            });
+        }
+        EE_UNITS_CLS_COMMAND_TYPE | EE_UNITS_CLS_TURN_SPEEDS => {}
+        _ => return None,
     }
     // SAFETY: the class bodies run inside the C++ caller's hold of the world; their handles are live
-    let t = unsafe { WorldRead::begin() };
-    if op == EE_UNITS_CLS_MAP_SIZE {
-        return Some(WorldView::global(&t)?.map()?.size());
-    }
-    if op == EE_UNITS_CLS_PROJECTILE_CATEGORY {
-        // SAFETY: as above (`b` a class)
-        let class = unsafe { ClassView::of(&t, b) }?;
-        // SAFETY: the class's projectile class (0: none)
-        return Some(unsafe { ClassView::of(&t, class.projectile_class_handle()) }.map_or(-1, |p| p.category() as i64));
-    }
-    // SAFETY: as above (`a` a complex unit)
-    let u = unsafe { UnitView::of(&t, a) }?;
-    if !u.is_complex() {
-        return None;
-    }
-    Some(match op {
-        EE_UNITS_CLS_CARGO => {
-            if c < 0 || c as usize >= u.cargo_len() {
-                return None;
+    crate::units::host_fwd::with_world_read(|t| {
+        let u = crate::units::rec::unit_view(t, a)?;
+        if !u.is_complex() {
+            return None;
+        }
+        Some(match op {
+            EE_UNITS_CLS_COMMAND_TYPE => i64::from(u.command_type()),
+            _ => {
+                let s = &u.stats()?.upgrade().fields;
+                io.p[0] = s.mMaxVelocity;
+                io.p[1] = s.mMaxAngularVelocity;
+                0
             }
-            u.cargo_handle(c as usize) as i64
-        }
-        EE_UNITS_CLS_CONTAINER => u.container_handle() as i64,
-        EE_UNITS_CLS_COMMAND_TYPE => i64::from(u.command_type()),
-        EE_UNITS_CLS_HOME_BASE => u.home_base_handle() as i64,
-        _ => {
-            let s = u.stats()?.fields();
-            io.p[0] = crate::world_field!(s, mMaxVelocity);
-            io.p[1] = crate::world_field!(s, mMaxAngularVelocity);
-            0
-        }
+        })
     })
 }
 
@@ -221,32 +226,24 @@ const GOAL_ATTACK_GROUND: i64 = 3;
 const GOAL_PATROL: i64 = 9;
 const GOAL_EXPLORE: i64 = 10;
 
-/// One of the air classes' bodies (uca_air.rs's `ee_units_uca_call`, as the C++ member called it).
-pub(crate) fn uca_call(what: i32, class: u64, unit: u64, a: u64, p: &mut [f32; 4]) {
+/// One of the air classes' bodies (uca_air.rs's `run_uca`, as the C++ member called it).
+pub(crate) fn uca_call(what: i32, class: u64, unit: u64, _a: u64, p: &mut [f32; 4]) {
     #[cfg(not(test))]
-    // SAFETY: the live class and unit the caller handed over; `p` a local point
-    unsafe {
-        crate::units::uca_air::game::ee_units_uca_call(
-            what,
-            class as usize as *mut c_void,
-            unit as usize as *mut c_void,
-            a,
-            0,
-            0,
-            p.as_mut_ptr(),
-        );
+    {
+        let mut f = [p[0], p[1], p[2]];
+        crate::units::uca_air::game::run_uca(what, (class, unit), &mut f);
+        p[..3].copy_from_slice(&f);
     }
     #[cfg(test)]
-    let _ = (what, class, unit, a, p);
+    let _ = (what, class, unit, p);
 }
 
 /// Pushes a pair onto a host operation's list.
 ///
 /// # Safety
 /// `list` is the `EeUnitsClsIo::list` of a running operation.
-pub unsafe fn ee_units_cls_push(list: *mut EeUnitsClsListHandle, x: i32, y: i32) {
-    // SAFETY: the caller's contract
-    unsafe { (*list).tiles.push([x, y]) }
+pub fn ee_units_cls_push(list: &mut EeUnitsClsListHandle, x: i32, y: i32) {
+    list.tiles.push([x, y]);
 }
 
 /// The game's world for the class bodies.
@@ -260,7 +257,7 @@ pub(crate) fn has_sunk(unit: u64) -> bool {
 impl ClsGame {
     pub(crate) fn call(&mut self, op: i32, a: u64, b: u64, c: i64, d: i64, io: &mut EeUnitsClsIo) -> i64 {
         // SAFETY: the class bodies hand over live objects (cls_fwd_view.rs: the members' Rust bodies)
-        if let Some(v) = unsafe { crate::units::cls_fwd_view::cls_fwd(op, a, b, c, d, io) } {
+        if let Some(v) = crate::units::cls_fwd_view::cls_fwd(op, a, b, c, d, io) {
             return v;
         }
         if let Some(v) = cls_view(op, a, b, c, d, io) {
@@ -268,7 +265,7 @@ impl ClsGame {
         }
         #[cfg(not(test))]
         // SAFETY: the statements whose callee is Rust (uc_host_fwd.rs), on the live objects the bodies hand over
-        if let Some(v) = unsafe { crate::units::uc_host_fwd::cls(op, a, b, c, d, io) } {
+        if let Some(v) = crate::units::uc_host_fwd::cls(op, a, b, c, d, io) {
             return v;
         }
         0
@@ -287,11 +284,16 @@ impl ClsGame {
 }
 
 impl TrHost for ClsGame {
-    fn unit(&mut self, obj: u64) -> EeUnitsUuUnit {
-        self.0.unit(obj)
+    fn unit(&mut self, obj: u64) -> tr::TrUnit {
+        let uu = self.0.unit(obj);
+        let (tile, class, cx) = crate::units::host_fwd::with_unit_and_class(obj, |_, u, cls| {
+            ([u.rts.mTileX, u.rts.mTileY], cls.map(|c| c.fields).unwrap_or_default(), u.complex.clone())
+        })
+        .unwrap_or_default();
+        tr::TrUnit { uu, tile, class, cx }
     }
-    fn class(&mut self, class: u64) -> *const EeUnitsUnitClassFields {
-        self.0.class(class).fields
+    fn class(&mut self, class: u64) -> EeUnitsUnitClassFields {
+        class_fields(class)
     }
     fn map_tile(&mut self, x: i32, y: i32) -> u64 {
         let map = self.0.map();
@@ -378,8 +380,7 @@ impl TrHost for ClsGame {
     }
     fn surrounding_tiles(&mut self, unit: u64) -> Vec<Tile> {
         // `unit->mUnitClass->GetSurroundingTiles(unit, tiles, 0, false)` (units round 21: was the host's)
-        let class =
-            crate::world::unit::with_units(|units| units.get_by_handle(unit).map_or(0, |u| u.unit.mUnitClass as u64));
+        let class = crate::units::rec::unit_class_handle(unit);
         crate::units::uu_host::surrounding_tiles_of(class, unit, 0)
     }
     fn load_goal_tile(&mut self, unit: u64) -> Option<Tile> {
@@ -418,8 +419,34 @@ impl TrHost for ClsGame {
 }
 
 impl AirHost for ClsGame {
-    fn unit(&mut self, obj: u64) -> EeUnitsUuUnit {
-        self.0.unit(obj)
+    fn plain(&mut self, obj: u64) -> air::Plain {
+        crate::units::host_fwd::with_unit_and_class(obj, |w, u, cls| {
+            let mut p = air::Plain {
+                tile: crate::units::rec::tile_handle_in(w, u.rts.mTile),
+                velocity: u.complex.mVelocity,
+                arrived: u.complex.mHasArrived,
+                ammunition: u.complex.mAmmunition as u32,
+                flight_time: u.complex.mFlightTime,
+                clearance: u.complex.mIsClearanceGranted,
+                hit_points: u.unit.mHitPoints,
+                ..Default::default()
+            };
+            if let Some(c) = cls {
+                p.domains = c.fields.mDomains;
+                p.traffic = c.fields.mAirTrafficType as i32;
+                p.category = c.fields.mCategory;
+            }
+            p
+        })
+        .unwrap_or_default()
+    }
+    fn physics_order(&mut self, unit: u64) -> u32 {
+        crate::units::rec::with_unit(unit, |u| u.complex.mCurrentPhysicsOrder).unwrap_or(0)
+    }
+    fn unit_type(&mut self, unit: u64) -> u32 {
+        crate::units::host_fwd::with_unit_and_class(unit, |_, _, cls| cls.map(|c| c.fields.mUnitType))
+            .flatten()
+            .unwrap_or(0)
     }
     fn location(&mut self, unit: u64) -> GeTransformation {
         self.0.location(unit)
@@ -554,6 +581,14 @@ impl BuildingHost for ClsGame {
     fn unit(&mut self, obj: u64) -> EeUnitsUuUnit {
         self.0.unit(obj)
     }
+    fn gate_unit_info(&mut self, obj: u64) -> (i32, u8, u32, f32) {
+        crate::units::host_fwd::with_unit_and_class(obj, |_, u, cls| {
+            let c = cls?;
+            Some((u.unit.mHitPoints, c.fields.mDomains, c.fields.mUnitType, c.fields.mInnerCollisionSphere))
+        })
+        .flatten()
+        .unwrap_or((0, 0, 0, 0.0))
+    }
     fn map_tile(&mut self, x: i32, y: i32) -> u64 {
         let map = self.0.map();
         self.0.map_tile(map, x, y)
@@ -628,16 +663,9 @@ impl ConditionHost for ClsGame {
     }
     fn ground_height(&mut self, point: Ge3DPoint) -> f32 {
         // GetGroundHeight's one call (uca_air.rs; the C++ handed its class, which the body does not read)
-        let mut height = 0.0f32;
         let mut p = [point.x, point.y, point.z, 0.0];
-        uca_call(
-            crate::units::uca_air::EE_UNITS_UCA_DO_GROUND_HEIGHT,
-            0,
-            0,
-            std::ptr::addr_of_mut!(height) as u64,
-            &mut p,
-        );
-        height
+        uca_call(crate::units::uca_air::EE_UNITS_UCA_DO_GROUND_HEIGHT, 0, 0, 0, &mut p);
+        p[0]
     }
     fn bomb_on_target(&mut self, class: u64, unit: u64) -> bool {
         crate::units::ucn_noted::ee_units_ucn_bomb_on_target(class, unit)
@@ -676,22 +704,6 @@ fn game(class: u64) -> (ClsGame, Cls) {
 
 /// A `U2DPoint<long>`.
 ///
-/// # Safety
-/// `p` points to two `long`s.
-unsafe fn tile(p: *const [i32; 2]) -> Tile {
-    // SAFETY: the caller's contract
-    unsafe { [(*p)[0] as i32, (*p)[1] as i32] }
-}
-
-/// Writes a `U2DPoint<long>`.
-///
-/// # Safety
-/// `p` points to two writable `long`s.
-unsafe fn set_tile(p: *mut [i32; 2], t: Tile) {
-    // SAFETY: the caller's contract
-    unsafe { *p = [t[0] as i32, t[1] as i32] }
-}
-
 /// `EEUnitClass::CanUnloadAt`.
 pub fn ee_units_tr_can_unload_at(class: u64, transport: u64, x: i32, y: i32) -> bool {
     let (mut h, cls) = game(class);
@@ -705,65 +717,45 @@ pub fn ee_units_tr_can_load(class: u64, transport: u64, unit: u64) -> bool {
 }
 
 /// `EEUnitClass::CanUnloadNear` (`tiles`: the unload, first cargo and destination tiles).
-///
-/// # Safety
-/// `tiles` points to three `U2DPoint<long>`s.
-pub unsafe fn ee_units_tr_can_unload_near(
+pub fn ee_units_tr_can_unload_near(
     class: u64,
     transport: u64,
     cargo: u64,
-    unload: *const [i32; 2],
-    first: *const [i32; 2],
-    destination: *const [i32; 2],
+    unload: [i32; 2],
+    first: [i32; 2],
+    destination: [i32; 2],
 ) -> bool {
     let (mut h, cls) = game(class);
-    // SAFETY: the caller's contract
-    let (u, f, d) = unsafe { (tile(unload), tile(first), tile(destination)) };
-    tr::can_unload_near(&mut h, cls, transport, cargo, u, f, d)
+    tr::can_unload_near(&mut h, cls, transport, cargo, unload, first, destination)
 }
 
 /// `EEUnitClass::FindRendezvousTiles`.
-///
-/// # Safety
-/// `units` is a live vector; two out tiles.
-pub unsafe fn ee_units_tr_rendezvous_tiles(
+pub fn ee_units_tr_rendezvous_tiles(
     class: u64,
-    units: *const c_void,
+    units: &[u64],
     transport: u64,
-    out_transport: *mut [i32; 2],
-    out_unit: *mut [i32; 2],
+    out_transport: &mut [i32; 2],
+    out_unit: &mut [i32; 2],
 ) {
     let (mut h, cls) = game(class);
-    // SAFETY: the caller's contract
-    unsafe {
-        let (mut a, mut b) = (tile(out_transport), tile(out_unit));
-        tr::rendezvous_tiles(&mut h, cls, &units_of(units), transport, &mut a, &mut b);
-        set_tile(out_transport, a);
-        set_tile(out_unit, b);
-    }
+    tr::rendezvous_tiles(&mut h, cls, units, transport, out_transport, out_unit);
 }
 
 /// `EEUnitClass::FindUnloadTiles`.
-///
-/// # Safety
-/// The destination and three writable out tiles.
-pub unsafe fn ee_units_tr_unload_tiles(
+pub fn ee_units_tr_unload_tiles(
     class: u64,
     transport: u64,
-    destination: *const [i32; 2],
-    out_unload: *mut [i32; 2],
-    out_first: *mut [i32; 2],
-    out_tile: *mut [i32; 2],
+    destination: [i32; 2],
+    out_unload: &mut [i32; 2],
+    out_first: &mut [i32; 2],
+    out_tile: &mut [i32; 2],
 ) {
     let (mut h, cls) = game(class);
-    // SAFETY: the caller's contract
-    unsafe {
-        let mut out = [tile(out_unload), tile(out_first), tile(out_tile)];
-        if tr::unload_tiles(&mut h, cls, transport, tile(destination), &mut out) {
-            set_tile(out_unload, out[0]);
-            set_tile(out_first, out[1]);
-            set_tile(out_tile, out[2]);
-        }
+    let mut out = [*out_unload, *out_first, *out_tile];
+    if tr::unload_tiles(&mut h, cls, transport, destination, &mut out) {
+        *out_unload = out[0];
+        *out_first = out[1];
+        *out_tile = out[2];
     }
 }
 
@@ -779,11 +771,15 @@ pub fn ee_units_tr_naval_has_arrived(unit: u64, value: f32) -> bool {
     tr::naval_has_arrived(&mut h, unit, value)
 }
 
+fn class_fields(class: u64) -> EeUnitsUnitClassFields {
+    crate::units::host_fwd::class_fields_opt(class).unwrap_or_default()
+}
+
 /// `EEUnitClass::GetHeightAt` (`class` the unit's class object).
 pub fn ee_units_cls_height_at(class: u64, unit: u64, x: f32, y: f32, z: f32) -> f32 {
     let mut h = ClsGame(Game);
-    let fields = TrHost::class(&mut h, class);
-    air::height_at(&mut h, fields, unit, Ge3DPoint { x, y, z })
+    let fields = class_fields(class);
+    air::height_at(&mut h, &fields, unit, Ge3DPoint { x, y, z })
 }
 
 /// `EEUnitClass::GetNextFlightState`.
@@ -793,14 +789,16 @@ pub fn ee_units_cls_next_flight_state(unit: u64) -> u32 {
 
 /// `EEUnitClass::ApproachRunway` (`class` the plane's class object).
 pub fn ee_units_cls_approach_runway(class: u64, unit: u64, dx: i32, dy: i32) {
-    let (mut h, cls) = game(class);
-    air::approach_runway(&mut h, class, cls.0, unit, dx, dy);
+    let mut h = ClsGame(Game);
+    let fields = class_fields(class);
+    air::approach_runway(&mut h, class, &fields, unit, dx, dy);
 }
 
 /// `EEUnitClass::TakeOffFromRunway`.
 pub fn ee_units_cls_take_off_from_runway(class: u64, unit: u64, dx: i32, dy: i32) {
-    let (mut h, cls) = game(class);
-    air::take_off_from_runway(&mut h, class, cls.0, unit, dx, dy);
+    let mut h = ClsGame(Game);
+    let fields = class_fields(class);
+    air::take_off_from_runway(&mut h, class, &fields, unit, dx, dy);
 }
 
 /// `EEGetFacingQuarter`.
@@ -835,8 +833,9 @@ pub fn ee_units_cls_gate_near(unit: u64, passers: bool) -> bool {
 
 /// `EEUnitClass::HasArrived` of the landing kinds (`animal`: the air animal's).
 pub fn ee_units_cls_landing_has_arrived(class: u64, unit: u64, value: f32, animal: bool) -> bool {
-    let (mut h, cls) = game(class);
-    air::landing_has_arrived(&mut h, cls.0, unit, value, animal)
+    let mut h = ClsGame(Game);
+    let fields = class_fields(class);
+    air::landing_has_arrived(&mut h, &fields, unit, value, animal)
 }
 
 // ---- the trigger answers (cls_condition.rs) over `ee_units_cls_cond_host` (EEUnitAI.cpp)
@@ -844,15 +843,9 @@ use crate::units::cls_condition::{self as cond, Answer, CombatKind, CondHost, Ee
 
 /// The trigger host (`ee_units_cls_cond_host`, EEUnitAI.cpp) after the statements that are one Rust call
 /// (uai_fwd_view.rs).
-///
-/// # Safety
-/// The C++ host's: live objects, `io` null or the operation's values.
-pub(crate) unsafe fn cond_host(op: i32, a: u64, b: u64, c: i64, d: i64, io: *mut EeUnitsCondIo) -> i64 {
-    // SAFETY: the caller's contract
-    unsafe {
-        crate::units::uai_fwd_view::cond_fwd(op, a, b, c, d, io)
-            .unwrap_or_else(|| (crate::host::game().ee_units_cls_cond_host)(op, a, b, c, d, io.cast()))
-    }
+pub(crate) fn cond_host(op: i32, a: u64, b: u64, c: i64, d: i64, io: Option<&mut EeUnitsCondIo>) -> i64 {
+    crate::units::uai_fwd_view::cond_fwd(op, a, b, c, d, io)
+        .unwrap_or_else(|| (crate::host::game().ee_units_cls_cond_host)(op, a, b, c, d))
 }
 
 /// The trigger host's plain reads of the unit `a` over the world views (the units' behaviour lane, round 2; they
@@ -940,27 +933,18 @@ fn cond_goal(op: i32, a: u64, b: u64, c: i64) -> Option<i64> {
         }
         EE_UNITS_COND_GOAL_CONDITION => {
             let event = c as u32 as u64;
-            // SAFETY: as above
-            i64::from(
-                unsafe {
-                    goal_obj::call(crate::units::rust_goal::EE_UNITS_GOAL_EVALUATE, b, a, event, std::ptr::null_mut())
-                } != 0,
-            )
+            i64::from(goal_obj::invoke(b, crate::units::rust_goal::EE_UNITS_GOAL_EVALUATE, (a, event)) != 0)
         }
         EE_UNITS_COND_GOAL_ELAPSED => {
             // (unsigned long)(gPhysics->mGameTime - GetStartTime()) >= (unsigned long)inMs
             let start = goal_obj::goal_start_time(b);
-            // SAFETY: the caller holds the world
-            let t = unsafe { crate::world::WorldRead::begin() };
-            let now = crate::world::WorldView::global(&t).map_or(0, |w| w.game_time()) as i32;
-            i64::from((now as u32).wrapping_sub(start) >= c as u32)
+            let now = goal_obj::game_time();
+            i64::from(now.wrapping_sub(start) >= c as u32)
         }
         EE_UNITS_COND_GOAL_TARGET => crate::combat::goal_attack::attack_of(b).target as i64,
         EE_UNITS_COND_LOCATION_QUEUED => {
             // EEIsLocationGoalQueued: a move goal on the first queue that is no forced move
-            let queues = crate::units::goals::unit_queues(a);
-            // SAFETY: the unit's live main queue (the C++ read it unchecked)
-            let goals = queues.first().map(|q| unsafe { (**q).goals.clone() }).unwrap_or_default();
+            let goals = crate::units::goals::with_queue(a, 0, |q| q.goals.clone()).unwrap_or_default();
             i64::from(
                 goals.iter().any(|g| *g != 0 && goal_obj::goal_kind_at(*g as usize) == GOAL_LOCATION && !forced(*g)),
             )
@@ -984,14 +968,10 @@ impl crate::units::uai_cond::UaiHost for ClsGame {
         if op == crate::units::uai_cond::EE_UNITS_UAI_WAIT_SCALE {
             return crate::units::uai_cond::UNIT_AI_WAIT_SCALE;
         }
-        // SAFETY: the C++ statement reads live objects the bodies hand it (the plain record reads and stores
-        // first: cu_view.rs)
-        unsafe {
-            if let Some(v) = crate::units::cu_view::cond_host_view(op, a, b, c, io) {
-                return v;
-            }
-            cond_host(op, a, b, c, d, io)
+        if let Some(v) = crate::units::cu_view::cond_host_view(op, a, b, c, io) {
+            return v;
         }
+        cond_host(op, a, b, c, d, Some(io))
     }
     fn uai_location(&mut self, unit: u64) -> [f32; 3] {
         CondHost::location(self, unit)
@@ -999,11 +979,16 @@ impl crate::units::uai_cond::UaiHost for ClsGame {
 }
 
 impl CondHost for ClsGame {
-    fn unit(&mut self, obj: u64) -> EeUnitsUuUnit {
-        self.0.unit(obj)
+    fn unit_snap(&mut self, obj: u64) -> cond::CondUnit {
+        let uu = self.0.unit(obj);
+        let (cx, unit, class) = crate::units::host_fwd::with_unit_and_class(obj, |_, u, cls| {
+            (u.complex.clone(), u.unit, cls.map(|c| c.fields).unwrap_or_default())
+        })
+        .unwrap_or_default();
+        cond::CondUnit { uu, cx, unit, class }
     }
-    fn class(&mut self, class: u64) -> *const EeUnitsUnitClassFields {
-        self.0.class(class).fields
+    fn class(&mut self, class: u64) -> EeUnitsUnitClassFields {
+        class_fields(class)
     }
     fn location(&mut self, unit: u64) -> [f32; 3] {
         let m = self.0.location(unit);
@@ -1016,9 +1001,11 @@ impl CondHost for ClsGame {
         // the unit's path (the paths lane's round 1: waypoints.rs)
         // SAFETY (each): the trigger's live complex unit `a`
         match op {
-            cond::EE_UNITS_COND_AUTO_WAYPOINT => return i64::from(unsafe { crate::units::waypoints::next_auto(a) }),
-            cond::EE_UNITS_COND_WAYPOINT_STEP => return unsafe { crate::units::waypoints::waypoint_step(a, c) },
-            cond::EE_UNITS_COND_WAYPOINTS => return unsafe { crate::units::waypoints::list(a) }.len() as i64,
+            cond::EE_UNITS_COND_AUTO_WAYPOINT => return i64::from(crate::units::waypoints::next_auto(a)),
+            cond::EE_UNITS_COND_WAYPOINT_STEP => return crate::units::waypoints::waypoint_step(a, c),
+            cond::EE_UNITS_COND_WAYPOINTS => {
+                return crate::units::waypoints::with_list(a, |l| l.len()).unwrap_or(0) as i64;
+            }
             _ => {}
         }
         if let Some(v) = cond_goal(op, a, b, c) {
@@ -1028,21 +1015,17 @@ impl CondHost for ClsGame {
         if let Some(v) = crate::units::uai_cond::compound(self, op, a, b, c, io) {
             return v;
         }
-        // SAFETY: the C++ switch reads live objects the bodies hand it (the plain record reads and stores first:
-        // cu_view.rs)
-        unsafe {
-            if let Some(v) = crate::units::cu_view::cond_host_view(op, a, b, c, io) {
-                return v;
-            }
-            cond_host(op, a, b, c, d, io)
+        if let Some(v) = crate::units::cu_view::cond_host_view(op, a, b, c, io) {
+            return v;
         }
+        cond_host(op, a, b, c, d, Some(io))
     }
     fn landing(&mut self, class: u64, unit: u64, event: u32, animal: bool) -> Option<i32> {
         if animal {
             air::air_animal_condition(self, unit, event)
         } else {
-            let fields = TrHost::class(self, class);
-            air::landable_condition(self, class, fields, unit, event)
+            let fields = class_fields(class);
+            air::landable_condition(self, class, &fields, unit, event)
         }
     }
 }
@@ -1062,5 +1045,5 @@ pub fn ee_units_cls_condition(class: u64, unit: u64, event: u32) -> i32 {
 pub fn ee_units_cls_base_condition(class: u64, unit: u64, event: u32) -> i32 {
     let mut h = ClsGame(Game);
     let fields = CondHost::class(&mut h, class);
-    cond::base(&mut h, class, fields, unit, event)
+    cond::base(&mut h, class, &fields, unit, event)
 }

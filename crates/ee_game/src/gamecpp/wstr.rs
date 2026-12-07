@@ -5,37 +5,38 @@
 
 use std::ffi::{c_char, c_void};
 
-use ee_base::ustring::{
-    ee_uwstring_append, ee_uwstring_assign, ee_uwstring_assign_text, ee_uwstring_delete, ee_uwstring_length,
-    ee_uwstring_new, ee_uwstring_new_characters, ee_uwstring_new_text, ee_uwstring_text, EeUWideString,
-    EeUWideStringObj,
-};
+use ee_base::ustring::{EeUWideString, EeUWideStringObj};
 
 use super::P;
 
+/// The handle of a live C++ `UWideString` at `s`.
+pub(crate) fn obj<'a>(s: P) -> &'a EeUWideStringObj {
+    // SAFETY: a live UWideString handle
+    unsafe { &*(s as *const EeUWideStringObj) }
+}
+
+/// The mutable handle of a live C++ `UWideString` at `s`.
+pub(crate) fn obj_mut<'a>(s: P) -> &'a mut EeUWideStringObj {
+    // SAFETY: a live UWideString handle
+    unsafe { &mut *(s as *mut EeUWideStringObj) }
+}
+
 /// The record of a live C++ `UWideString` at `s` (its one member).
 pub(crate) fn state(s: P) -> *mut EeUWideString {
-    // SAFETY: a live UWideString's member
-    unsafe { *(s as *const *mut EeUWideString) }
+    obj(s).rec
 }
 
 /// `s.GetLength()` (characters).
 pub(crate) fn len(s: P) -> i64 {
-    // SAFETY: a live string's record
-    unsafe { ee_uwstring_length(state(s)) as i64 }
+    obj(s).length() as i64
 }
 
 /// `(const char*)s`'s bytes up to the terminator.
 pub(crate) fn bytes(s: P) -> Vec<u8> {
-    // SAFETY: a live string's record; its buffer NUL-terminated (or NULL)
-    let t = unsafe { ee_uwstring_text(state(s)) };
-    if t.is_null() {
-        return Vec::new();
-    }
-    // SAFETY: as above
-    unsafe { std::ffi::CStr::from_ptr(t) }.to_bytes().to_vec()
+    obj(s).bytes().to_vec()
 }
 
+#[cfg(not(test))]
 fn c_text(text: &[u8]) -> Vec<u8> {
     let mut z: Vec<u8> = text.iter().copied().take_while(|&b| b != 0).collect();
     z.push(0);
@@ -44,27 +45,23 @@ fn c_text(text: &[u8]) -> Vec<u8> {
 
 /// `s = text` (the text cut at its first NUL).
 pub(crate) fn assign(s: P, text: &[u8]) {
-    let z = c_text(text);
-    // SAFETY: a live string's record, a NUL-terminated text
-    unsafe { ee_uwstring_assign_text(state(s), z.as_ptr() as *const c_char) }
+    obj_mut(s).assign_bytes(text)
 }
 
 /// `s = other` (two live strings).
 pub(crate) fn assign_from(s: P, other: P) {
-    // SAFETY: two live strings' records
-    unsafe { ee_uwstring_assign(state(s), state(other)) }
+    obj_mut(s).assign(obj(other))
 }
 
 /// `s += text`.
 pub(crate) fn append(s: P, text: &[u8]) {
-    let z = c_text(text);
-    // SAFETY: a live string's record, a NUL-terminated text
-    unsafe { ee_uwstring_append(state(s), z.as_ptr() as *const c_char) }
+    obj_mut(s).append_bytes(text)
 }
 
 unsafe extern "C" fn assign_resource(target: *mut c_void, text: *const c_char) {
     // SAFETY: `target` a live UWideString (resource's contract), `text` a C string
-    unsafe { ee_uwstring_assign_text(state(target as P), text) }
+    let bytes = if text.is_null() { &[][..] } else { unsafe { std::ffi::CStr::from_ptr(text).to_bytes() } };
+    obj_mut(target as P).assign_bytes(bytes);
 }
 
 /// `gResource->GetString(id, s)` (lle/UResourceFile.h): the string, or `s` left as it was and a native error.
@@ -78,22 +75,20 @@ pub(crate) fn resource(s: P, id: i64) -> i64 {
 pub(crate) struct WStr(pub P);
 
 impl WStr {
-    fn of(rec: *mut EeUWideString) -> WStr {
-        WStr(Box::into_raw(Box::new(EeUWideStringObj { rec })) as P)
+    fn of(obj: EeUWideStringObj) -> WStr {
+        WStr(Box::into_raw(Box::new(obj)) as P)
     }
     /// `UWideString()`.
     pub(crate) fn new() -> WStr {
-        WStr::of(ee_uwstring_new())
+        WStr::of(EeUWideStringObj::new())
     }
     /// `UWideString(text)` (the text cut at its first NUL).
     pub(crate) fn from_text(text: &[u8]) -> WStr {
-        let z = c_text(text);
-        // SAFETY: a NUL-terminated text
-        WStr::of(unsafe { ee_uwstring_new_text(z.as_ptr() as *const c_char) })
+        WStr::of(EeUWideStringObj::from_bytes(text))
     }
     /// `UWideString(characters)` (capacity for that many characters).
     pub(crate) fn with_characters(characters: u32) -> WStr {
-        WStr::of(ee_uwstring_new_characters(characters as u32))
+        WStr::of(EeUWideStringObj::with_characters(characters))
     }
 }
 
@@ -101,8 +96,8 @@ impl Drop for WStr {
     fn drop(&mut self) {
         // SAFETY: the handle and record this made, not used again
         unsafe {
-            let handle = Box::from_raw(self.0 as *mut EeUWideStringObj);
-            ee_uwstring_delete(handle.rec);
+            let mut handle = Box::from_raw(self.0 as *mut EeUWideStringObj);
+            handle.free();
         }
     }
 }
@@ -110,43 +105,40 @@ impl Drop for WStr {
 /// The narrow C++ `UString`s (lle/UString.h: one pointer to the Rust record, ee_base ustring), as the wide ones
 /// above (game core 24, fork E: were EEGameLog.cpp's `EpNarrow*` cases).
 pub(crate) mod narrow {
-    use std::ffi::c_char;
-
-    use ee_base::ustring::{
-        ee_ustring_assign, ee_ustring_assign_text, ee_ustring_change_case, ee_ustring_delete, ee_ustring_new,
-        ee_ustring_text, EeUString, EeUStringObj,
-    };
+    use ee_base::ustring::{EeUString, EeUStringObj};
 
     use super::P;
 
+    /// The handle of a live C++ `UString` at `s`.
+    pub(crate) fn obj<'a>(s: P) -> &'a EeUStringObj {
+        // SAFETY: a live UString handle
+        unsafe { &*(s as *const EeUStringObj) }
+    }
+
+    /// The mutable handle of a live C++ `UString` at `s`.
+    pub(crate) fn obj_mut<'a>(s: P) -> &'a mut EeUStringObj {
+        // SAFETY: a live UString handle
+        unsafe { &mut *(s as *mut EeUStringObj) }
+    }
+
     /// The record of a live C++ `UString` at `s` (its one member).
     pub(crate) fn state(s: P) -> *mut EeUString {
-        // SAFETY: a live UString's member
-        unsafe { *(s as *const *mut EeUString) }
+        obj(s).rec
     }
 
     /// `(const char*)s`'s bytes up to the terminator.
     pub(crate) fn bytes(s: P) -> Vec<u8> {
-        // SAFETY: a live string's record; its buffer NUL-terminated (or NULL)
-        let t = unsafe { ee_ustring_text(state(s)) };
-        if t.is_null() {
-            return Vec::new();
-        }
-        // SAFETY: as above
-        unsafe { std::ffi::CStr::from_ptr(t) }.to_bytes().to_vec()
+        obj(s).bytes().to_vec()
     }
 
     /// `s = text` (the text cut at its first NUL).
     pub(crate) fn assign(s: P, text: &[u8]) {
-        let z = super::c_text(text);
-        // SAFETY: a live string's record, a NUL-terminated text
-        unsafe { ee_ustring_assign_text(state(s), z.as_ptr() as *const c_char) }
+        obj_mut(s).assign_bytes(text)
     }
 
     /// `s = other` (two live strings: the other's capacity too).
     pub(crate) fn assign_from(s: P, other: P) {
-        // SAFETY: two live strings' records
-        unsafe { ee_ustring_assign(state(s), state(other)) }
+        obj_mut(s).assign(obj(other))
     }
 
     /// A `UString` Rust made (`UString()`: empty, the default capacity), deleted when it goes; `.0` is the C++
@@ -155,7 +147,7 @@ pub(crate) mod narrow {
 
     impl NStr {
         pub(crate) fn new() -> NStr {
-            NStr(Box::into_raw(Box::new(EeUStringObj { rec: ee_ustring_new() })) as P)
+            NStr(Box::into_raw(Box::new(EeUStringObj::new())) as P)
         }
     }
 
@@ -163,16 +155,15 @@ pub(crate) mod narrow {
         fn drop(&mut self) {
             // SAFETY: the handle and record this made, not used again
             unsafe {
-                let handle = Box::from_raw(self.0 as *mut EeUStringObj);
-                ee_ustring_delete(handle.rec);
+                let mut handle = Box::from_raw(self.0 as *mut EeUStringObj);
+                handle.free();
             }
         }
     }
 
-    /// `ee_ustring_change_case(s, true)`: the string in upper case.
+    /// `ToUpper`: the string in upper case.
     pub(crate) fn upper(s: P) {
-        // SAFETY: a live string's record
-        unsafe { ee_ustring_change_case(state(s), true) }
+        obj_mut(s).change_case(true)
     }
 }
 
@@ -195,8 +186,8 @@ pub(crate) fn add_chat_line(colour: [f32; 3], name: &[u8], text: &[u8], time: u3
     crate::screens::ui_objects::ui_post_with(0x418, || {
         crate::screens::chat_log_ffi::ee_screens_chat_entry_new(
             head,
-            name.as_ptr() as *const c_char,
-            text.as_ptr() as *const c_char,
+            name.as_ptr().cast::<c_char>(),
+            text.as_ptr().cast::<c_char>(),
         ) as *mut c_void
     });
 }
@@ -228,10 +219,13 @@ pub(crate) fn with_ustrings(
     b: *const c_char,
     f: impl FnOnce(*const c_void, *const c_void) -> i32,
 ) -> i32 {
-    use ee_base::ustring::{ee_ustring_new_text, EeUStringObj};
+    use ee_base::ustring::EeUStringObj;
     // SAFETY: NUL-terminated texts (or NULL: an empty string)
-    let (mut a, mut b) =
-        unsafe { (EeUStringObj { rec: ee_ustring_new_text(a) }, EeUStringObj { rec: ee_ustring_new_text(b) }) };
+    let (mut a, mut b) = unsafe {
+        let ab = if a.is_null() { &[][..] } else { std::ffi::CStr::from_ptr(a).to_bytes() };
+        let bb = if b.is_null() { &[][..] } else { std::ffi::CStr::from_ptr(b).to_bytes() };
+        (EeUStringObj::from_bytes(ab), EeUStringObj::from_bytes(bb))
+    };
     let r = f(std::ptr::addr_of!(a) as *const c_void, std::ptr::addr_of!(b) as *const c_void);
     // SAFETY: the handles made above, used by no one after
     unsafe {

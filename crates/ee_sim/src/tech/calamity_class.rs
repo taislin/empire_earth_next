@@ -121,14 +121,52 @@ const _: () = assert!(core::mem::size_of::<EeCalamityData>() == 236);
 
 impl Default for EeCalamityData {
     fn default() -> Self {
-        // SAFETY: every field is an integer, float, bool (0 is false) or byte array: all zeros is valid
-        unsafe { std::mem::zeroed() }
+        Self {
+            mLabel: [0; 100],
+            mFloatParam1: 0.0,
+            mFloatParam2: 0.0,
+            mQuakeMinimumStrength: 0.0,
+            mQuakeStrength: 0.0,
+            mUnused1: 0.0,
+            mRange: 0.0,
+            mUnusedDatabaseID: 0,
+            mID: 0,
+            mClassEnum: 0,
+            mUnusedTargetKind: 0,
+            mLifeTime: 0,
+            mUnused2: 0,
+            mGraphicEffectID1: 0,
+            mGraphicEffectID2: 0,
+            mGraphicEffectID3: 0,
+            mGraphicEffectID4: 0,
+            mUnused3: 0,
+            mUnused4: 0,
+            mUnused5: 0,
+            mUnitClassIndex: 0,
+            mIntParam1: 0,
+            mIntParam2: 0,
+            mIntParam3: 0,
+            mIntParam4: 0,
+            mIntParam5: 0,
+            mIntParam6: 0,
+            mUnused6: false,
+            mBoolParam1: false,
+            mUnused7: false,
+            mUnused8: false,
+            mIsCastByAllSelected: false,
+            mIsBlockedByImmunity: false,
+            mSoundID: 0,
+            mSecondarySoundID: 0,
+            mCost: 0,
+            mUnitSet: 0,
+            mNameID: 0,
+            mUnusedClassFlag: false,
+        }
     }
 }
 
 /// A calamity class's numbers (`EECalamityClass` derives from it). The base members first, in their order; then
 /// (units round 15) its effects, sounds and contagion functor (owned), each set as its class's Initialize set it.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeCalamityClassFields {
     pub mLifeTime: f32,
@@ -211,17 +249,75 @@ pub struct EeCalamityClassFields {
 
 impl Default for EeCalamityClassFields {
     fn default() -> Self {
-        // SAFETY: every field is a number, a bool or a raw pointer: all zero is each one's default
-        unsafe { std::mem::zeroed() }
+        Self {
+            mLifeTime: 0.0,
+            mClassEnum: 0,
+            mClassFlags: 0,
+            mUnitSet: 0,
+            mNameID: 0,
+            mID: 0,
+            mRange: 0,
+            mCost: 0,
+            mB24: false,
+            mIsBlockedByImmunity: false,
+            mIsCastByAllSelected: false,
+            mOverWater: false,
+            mPositive: false,
+            mFunctorFlag: false,
+            mDamage: 0,
+            mTickTime: 0,
+            mShake: 0,
+            mCrackCount: 0,
+            mArea: 0,
+            mUnitClassIndex: 0,
+            mPlacementRange: 0,
+            mDepartTime: 0,
+            mAwayTime: 0,
+            mHoldTime: 0,
+            mEffectDuration: 0,
+            mEffect1Duration: 0,
+            mEffect2Time: 0,
+            mEffectTime2: 0,
+            mEffectTime3: 0,
+            mRadiusTiles: 0,
+            mDamageFactor: 0,
+            mBurn: 0,
+            mSpreadTime: 0,
+            mL3C: 0,
+            mL40: 0,
+            mL48: 0,
+            mDamageShare: 0.0,
+            mDuration: 0.0,
+            mRadius: 0.0,
+            mShakeInterval: 0.0,
+            mVolume: 0.0,
+            mQuakeVolume: 0.0,
+            mMinimumFactor: 0.0,
+            mQuakeMinimumFactor: 0.0,
+            mSpeed: 0.0,
+            mSourceSpeed: 0.0,
+            mFalloff: 0.0,
+            mChance: 0.0,
+            mMaximumRadius: 0.0,
+            mMinimumRadius: 0.0,
+            mMinimumInterval: 0.0,
+            mMaximumInterval: 0.0,
+            mSightBonus: 0.0,
+            mGraphicEffect1: std::ptr::null_mut(),
+            mGraphicEffect2: std::ptr::null_mut(),
+            mGraphicEffect3: std::ptr::null_mut(),
+            mGraphicEffect4: std::ptr::null_mut(),
+            mSound: std::ptr::null_mut(),
+            mSecondarySound: std::ptr::null_mut(),
+            mFunctor: std::ptr::null_mut(),
+        }
     }
 }
 
 // SAFETY: the pointers are the C++ class's members, read and written only on the simulation thread
 unsafe impl Send for EeCalamityClassFields {}
-unsafe impl Sync for EeCalamityClassFields {}
 
 /// `EEContagionFunctor` (opaque; rust/cbindgen.toml's rename)
-#[repr(C)]
 pub struct EeCxxContagionFunctor {
     _opaque: [u8; 0],
 }
@@ -229,7 +325,6 @@ pub struct EeCxxContagionFunctor {
 /// What the C++ knows of the class's effects and sounds when it asks: which are set
 /// (`EE_CALAMITY_MEDIA_EFFECT1 << i`, `EE_CALAMITY_MEDIA_SOUND`, `EE_CALAMITY_MEDIA_SECONDARY_SOUND`), each
 /// effect's `mDuration`, `GetSize()` and `mTime1`, and the game variant's earthquake damage factor.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeCalamityClassMedia {
     pub present: u32,
@@ -611,7 +706,6 @@ pub const EE_CALAMITY_RUN_SECONDARY_SOUND: u32 = 2;
 
 /// What one of the class's `Start`, `Stop` or `Update` hands its Rust body: the parameters, which of the class's
 /// sounds (`EE_CALAMITY_RUN_*`), and whether it runs at all (the classes whose `Stop` was empty).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeCalamityClassRun {
     pub params: EeCalamityParams,
@@ -739,7 +833,6 @@ pub fn run(fields: &EeCalamityClassFields, media: &EeCalamityClassMedia, which: 
 }
 
 /// The calamity's members a class's `Reset(calamity)` reads and sets, in and out, and the target unit's view.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeCalamityReset {
     /// In: the calamity has a target unit; its tile (x -10000 off the map) and hit points.
@@ -835,34 +928,6 @@ pub fn ee_calamity_class_fetches(mode: u32, id: i32) -> bool {
     fetches(mode, id)
 }
 
-/// [`initialize_base`] into `*fields`.
-///
-/// # Safety
-/// `fields` valid for reads and writes, `data` for reads.
-pub unsafe fn ee_calamity_class_initialize_base(fields: *mut EeCalamityClassFields, data: *const EeCalamityData) {
-    // SAFETY: the caller's contract
-    let (mut f, d) = unsafe { (*fields, *data) };
-    initialize_base(&mut f, &d);
-    // SAFETY: as above
-    unsafe { *fields = f };
-}
-
-/// [`fill`] into `*fields`.
-///
-/// # Safety
-/// `fields` valid for reads and writes, `data` and `media` for reads.
-pub unsafe fn ee_calamity_class_fill(
-    fields: *mut EeCalamityClassFields,
-    data: *const EeCalamityData,
-    media: *const EeCalamityClassMedia,
-) {
-    // SAFETY: the caller's contract
-    let (mut f, d, m) = unsafe { (*fields, *data, *media) };
-    fill(&mut f, &d, &m);
-    // SAFETY: as above
-    unsafe { *fields = f };
-}
-
 /// [`functor_kind`].
 pub fn ee_calamity_class_functor_kind(class_enum: i32) -> u32 {
     functor_kind(class_enum)
@@ -883,52 +948,9 @@ pub fn ee_calamity_class_sound_mode(class_enum: i32) -> u32 {
     sound_mode(class_enum)
 }
 
-/// [`run`].
-///
-/// # Safety
-/// `fields` and `media` valid for reads.
-pub unsafe fn ee_calamity_class_run(
-    fields: *const EeCalamityClassFields,
-    media: *const EeCalamityClassMedia,
-    which: u32,
-) -> EeCalamityClassRun {
-    // SAFETY: the caller's contract
-    let (f, m) = unsafe { (*fields, *media) };
-    run(&f, &m, which)
-}
-
-/// [`reset`] over `*state`.
-///
-/// # Safety
-/// `state` valid for reads and writes.
-pub unsafe fn ee_calamity_class_reset(class_enum: i32, state: *mut EeCalamityReset) {
-    // SAFETY: the caller's contract
-    let mut r = unsafe { *state };
-    reset(class_enum, &mut r);
-    // SAFETY: as above
-    unsafe { *state = r };
-}
-
 /// [`targets_by_functor`].
 pub fn ee_calamity_class_targets_by_functor(class_enum: i32) -> bool {
     targets_by_functor(class_enum)
-}
-
-/// [`cast_fields`] into `*cast`; the unit class it places.
-///
-/// # Safety
-/// `fields` valid for reads, `cast` for reads and writes.
-pub unsafe fn ee_calamity_class_cast_fields(
-    fields: *const EeCalamityClassFields,
-    cast: *mut crate::tech::calamity_cast::EeCalamityCast,
-    space_terrain: i32,
-) -> i32 {
-    // SAFETY: the caller's contract
-    let (f, mut c) = unsafe { (*fields, *cast) };
-    let unit_class = cast_fields(&f, &mut c, space_terrain);
-    // SAFETY: as above
-    unsafe { *cast = c };
-    unit_class
 }
 
 #[cfg(test)]

@@ -60,7 +60,7 @@ mod sys {
     pub unsafe fn PlatPathGetDataRoot(_: *mut c_char, _: u32) -> u32 {
         0
     }
-    pub unsafe fn PlatPathEnterDataRoot() -> c_int {
+    pub fn PlatPathEnterDataRoot() -> c_int {
         0
     }
     pub unsafe fn PlatMessageShow(_: *const c_char, _: *const c_char, _: u32) {}
@@ -143,8 +143,7 @@ pub unsafe fn ee_gamecpp_posix_start(argc: c_int, argv: *const *const c_char, ou
         message(&missing_data_text(&root));
         return 3;
     }
-    // SAFETY: the platform's data root
-    if unsafe { sys::PlatPathEnterDataRoot() } == 0 {
+    if sys::PlatPathEnterDataRoot() == 0 {
         message("The game's data directory could not be entered (EE_DATA_ROOT).");
         return 1;
     }

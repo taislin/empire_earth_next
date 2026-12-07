@@ -86,49 +86,47 @@ const FONTS: [(u8, bool, i64, i64); 38] = [
 ];
 
 /// The font globals in [`FONTS`] order (were Empire Earth.cpp's `kFonts`).
-fn font_slot(k: usize) -> *mut *mut c_void {
+fn font_slot(k: usize) -> &'static core::sync::atomic::AtomicPtr<c_void> {
     use super::globals as g;
-    use core::ptr::addr_of_mut;
-    // (the addresses of the globals' storage: nothing is read or written here)
     [
-        addr_of_mut!(g::gFontArial8),
-        addr_of_mut!(g::gFontArial9),
-        addr_of_mut!(g::gU531930),
-        addr_of_mut!(g::gU531934),
-        addr_of_mut!(g::gU531938),
-        addr_of_mut!(g::gFontArial16),
-        addr_of_mut!(g::gFontArial18),
-        addr_of_mut!(g::gFontArial20),
-        addr_of_mut!(g::gFontArial24),
-        addr_of_mut!(g::gFontArial36),
-        addr_of_mut!(g::gFontArial48),
-        addr_of_mut!(g::gFontArial72),
-        addr_of_mut!(g::gFontArialBold8),
-        addr_of_mut!(g::gFontArialBold9),
-        addr_of_mut!(g::gFontArialBold10),
-        addr_of_mut!(g::gFontArialBold12),
-        addr_of_mut!(g::gFontArialBold14),
-        addr_of_mut!(g::gFontArialBold16),
-        addr_of_mut!(g::gFontTimesNewRoman9),
-        addr_of_mut!(g::gFontTimesNewRoman10),
-        addr_of_mut!(g::gFontTimesNewRoman12),
-        addr_of_mut!(g::gFontTimesNewRoman14),
-        addr_of_mut!(g::gFontCourier8),
-        addr_of_mut!(g::gFontCourier10),
-        addr_of_mut!(g::gFontCourier12),
-        addr_of_mut!(g::gFontCourier14),
-        addr_of_mut!(g::gFontTahoma8),
-        addr_of_mut!(g::gU531994),
-        addr_of_mut!(g::gFontTahoma10),
-        addr_of_mut!(g::gFontTahoma12),
-        addr_of_mut!(g::gFontTahoma14),
-        addr_of_mut!(g::gFontTahoma16),
-        addr_of_mut!(g::gFontTahoma18),
-        addr_of_mut!(g::gFontTahoma20),
-        addr_of_mut!(g::gFontTahoma24),
-        addr_of_mut!(g::gFontTahoma36),
-        addr_of_mut!(g::gFontTahoma48),
-        addr_of_mut!(g::gFontTahoma72),
+        &g::gFontArial8,
+        &g::gFontArial9,
+        &g::gU531930,
+        &g::gU531934,
+        &g::gU531938,
+        &g::gFontArial16,
+        &g::gFontArial18,
+        &g::gFontArial20,
+        &g::gFontArial24,
+        &g::gFontArial36,
+        &g::gFontArial48,
+        &g::gFontArial72,
+        &g::gFontArialBold8,
+        &g::gFontArialBold9,
+        &g::gFontArialBold10,
+        &g::gFontArialBold12,
+        &g::gFontArialBold14,
+        &g::gFontArialBold16,
+        &g::gFontTimesNewRoman9,
+        &g::gFontTimesNewRoman10,
+        &g::gFontTimesNewRoman12,
+        &g::gFontTimesNewRoman14,
+        &g::gFontCourier8,
+        &g::gFontCourier10,
+        &g::gFontCourier12,
+        &g::gFontCourier14,
+        &g::gFontTahoma8,
+        &g::gU531994,
+        &g::gFontTahoma10,
+        &g::gFontTahoma12,
+        &g::gFontTahoma14,
+        &g::gFontTahoma16,
+        &g::gFontTahoma18,
+        &g::gFontTahoma20,
+        &g::gFontTahoma24,
+        &g::gFontTahoma36,
+        &g::gFontTahoma48,
+        &g::gFontTahoma72,
     ][k]
 }
 
@@ -322,7 +320,7 @@ pub fn ee_gamecpp_startup_attack_players(player: i32, flag: u8) {
         if other == 0 {
             continue;
         }
-        let computer = pobj(other).mComputerPlayer as P;
+        let computer = pobj(other).mComputerPlayer.raw();
         // SAFETY: as pid
         let observer = unsafe { (*crate::gamecpp::records::pl_rts(other)).mObserverMode };
         if computer != 0 && !observer {
@@ -389,7 +387,7 @@ pub fn ee_gamecpp_startup_part1() -> bool {
         let r = i64::from(unsafe {
             ee_base::input::system::initialize_globals(
                 window as *mut c_void,
-                !super::globals::gResource.is_null(),
+                super::globals::have!(gResource),
                 100,
                 250,
             )
@@ -446,7 +444,7 @@ pub fn ee_gamecpp_startup_graphics() {
         }
         let font = hp(O::FontCreate, font_name.0, &[bold as i64, size]) as *mut c_void;
         // SAFETY: the font global's storage, written on the start-up thread as the C++ did
-        unsafe { *font_slot(k) = font };
+        font_slot(k).store(font, core::sync::atomic::Ordering::Relaxed);
         verify(!font.is_null(), line);
     }
     let r = register_shutdown(graphics_shutdown);
@@ -483,7 +481,7 @@ pub fn ee_gamecpp_startup_persistents() {
 /// CreatePlaneModels: the effects' plane models, made with the render objects' rasterizer.
 pub(super) fn create_plane_models() {
     // SAFETY: the render objects' rasterizer
-    unsafe { ee_render::gfx::ffi::ee_gfx_effect_planes_create(super::ro_raster::ee_gamecpp_ro_raster()) };
+    ee_render::gfx::ffi::ee_gfx_effect_planes_create(super::ro_raster::ee_gamecpp_ro_raster());
 }
 
 /// EELoadGameMedia: the status box's icons, the mini map's, the effects', the units', the sky's and the ground
@@ -495,7 +493,7 @@ pub fn ee_gamecpp_startup_load_media() {
     super::ro_units::ee_gamecpp_ru_load_media();
     super::ro_views::ee_gamecpp_te_create_sky_model();
     // SAFETY: the render objects' rasterizer
-    unsafe { ee_render::gfx::shadows::ee_gfx_ground_shadows_create(super::ro_raster::ee_gamecpp_ro_raster()) };
+    ee_render::gfx::shadows::ee_gfx_ground_shadows_create(super::ro_raster::ee_gamecpp_ro_raster());
 }
 
 /// EEUnloadGameMedia: the same released.
@@ -503,11 +501,11 @@ pub fn ee_gamecpp_startup_unload_media() {
     game_ui(UI_UNLOAD_ICONS);
     game_ui(UI_MINIMAP_UNLOAD_MEDIA);
     // SAFETY: the render objects' rasterizer
-    unsafe { ee_render::gfx::ffi::ee_gfx_effect_planes_release(super::ro_raster::ee_gamecpp_ro_raster()) };
+    ee_render::gfx::ffi::ee_gfx_effect_planes_release(super::ro_raster::ee_gamecpp_ro_raster());
     super::ro_units::ee_gamecpp_ru_release_media();
     super::ro_views::ee_gamecpp_te_release_sky_models();
     // SAFETY: the same
-    unsafe { ee_render::gfx::shadows::ee_gfx_ground_shadows_release(super::ro_raster::ee_gamecpp_ro_raster()) };
+    ee_render::gfx::shadows::ee_gfx_ground_shadows_release(super::ro_raster::ee_gamecpp_ro_raster());
 }
 
 /// EESetDataPaths: the texture, model and sound managers pointed at the data search path.
@@ -717,7 +715,7 @@ pub fn ee_gamecpp_startup_graphics_shutdown() {
     h(O::ScreenReleaseWindow, 0, &[]);
     for k in font_release_order() {
         // SAFETY: the font global's storage
-        h(O::FontDereference, unsafe { *font_slot(k) } as P, &[]);
+        h(O::FontDereference, font_slot(k).load(core::sync::atomic::Ordering::Relaxed) as P, &[]);
     }
     super::utilities::display_clear();
     h(O::DeleteGameWindow, 0, &[]);
@@ -767,9 +765,9 @@ pub fn ee_gamecpp_startup_shutdown_threads() {
     pause_graphics();
     // the physics: its thread quit, then the object freed (gPhysics NULL first)
     let physics = crate::gamecpp::globals::get!(gPhysics);
-    let rts = crate::rts::physics::fields_of(physics as P);
+    let rts = crate::gamecpp::records::physics_rts(physics as P);
     // SAFETY: the live physics' thread and event
-    unsafe { ee_gamecpp_startup_quit_thread((*rts).mThread.cast(), (*rts).mThreadDone.cast()) };
+    unsafe { ee_gamecpp_startup_quit_thread(rts.mThread.cast(), rts.mThreadDone.cast()) };
     crate::gamecpp::globals::set!(gPhysics, core::ptr::null_mut());
     // SAFETY: gPhysics' object, no longer reachable
     unsafe { crate::physics::ee_physics_delete(physics) };
@@ -981,8 +979,7 @@ pub fn ee_gamecpp_startup_sounds() -> bool {
     }
     let mut conductor = 0usize;
     let r = i64::from(ee_audio::sound::mixerobj::ee_sound_mixer_get(0, &mut conductor));
-    // SAFETY: store the 1-based mixer handle into gConductor
-    unsafe { *core::ptr::addr_of_mut!(super::globals::gConductor) = conductor as *mut c_void };
+    super::globals::set!(gConductor, conductor as *mut c_void);
     verify(r == KESE_OK, 0x770);
     let r = i64::from(ee_audio::sound::mixerobj::ee_sound_mixer_use(conductor));
     verify(r == KESE_OK, 0x772);
@@ -1035,8 +1032,9 @@ fn load_table(k: usize, load: Load, line: i64) {
     verify(file != 0, line + 1);
     let r = match load {
         Load::Host(op) => h(op, file, &[]),
+        Load::Rust(load) => i64::from(load(file as *mut c_void)),
         // SAFETY: the table's open file
-        Load::Rust(load) => i64::from(unsafe { load(file as *mut c_void) }),
+        Load::UnsafeRust(load) => i64::from(unsafe { load(file as *mut c_void) }),
     };
     verify(r == KESE_OK, line + 3);
     h(O::FxFileSpecDelete, file, &[]);
@@ -1046,21 +1044,13 @@ fn load_table(k: usize, load: Load, line: i64) {
 #[derive(Clone, Copy)]
 enum Load {
     Host(O),
-    Rust(unsafe extern "C" fn(*mut c_void) -> i32),
+    Rust(fn(*mut c_void) -> i32),
+    UnsafeRust(unsafe fn(*mut c_void) -> i32),
 }
 use Load::Host;
 
-/// `EEButtonObject::Load` (db_media.rs).
-unsafe extern "C" fn load_buttons(file: *mut c_void) -> i32 {
-    super::db_media::ee_gamecpp_db_button_load(file)
-}
-/// `EEAnimal::Load` (db_media.rs).
-unsafe extern "C" fn load_animals(file: *mut c_void) -> i32 {
-    super::db_media::ee_gamecpp_db_animal_load(file)
-}
-
 /// `gCivPowersManager.Load` (the powers' records).
-unsafe extern "C" fn load_civ_powers(file: *mut c_void) -> i32 {
+fn load_civ_powers(file: *mut c_void) -> i32 {
     // (the screens' civilization FFI is out of the test build)
     #[cfg(not(test))]
     return crate::screens::civ_manager_ffi::ee_screens_civm_load(file as usize, 2);
@@ -1072,7 +1062,7 @@ unsafe extern "C" fn load_civ_powers(file: *mut c_void) -> i32 {
 }
 
 /// `gCivilizationManager.Load` (the categories, then the powers' category).
-unsafe extern "C" fn load_civilizations(file: *mut c_void) -> i32 {
+fn load_civilizations(file: *mut c_void) -> i32 {
     // (the screens' civilization FFI is out of the test build)
     #[cfg(not(test))]
     return crate::screens::civ_manager_ffi::ee_screens_civm_load(file as usize, 0);
@@ -1088,17 +1078,17 @@ unsafe extern "C" fn load_civilizations(file: *mut c_void) -> i32 {
 const TABLES_1: [(Load, i64); 10] = [
     (Host(O::DbLoadStartingResources), 909),
     (Host(O::DbLoadUnitBehavior), 917),
-    (Load::Rust(crate::preload_media::ee_preload_load_sounds), 925),
-    (Load::Rust(crate::preload_media::ee_preload_load_graphic_objects), 933),
+    (Load::UnsafeRust(crate::preload_media::ee_preload_load_sounds), 925),
+    (Load::UnsafeRust(crate::preload_media::ee_preload_load_graphic_objects), 933),
     (Host(O::DbLoadGfxEffects), 941),
-    (Load::Rust(crate::preload_media::ee_preload_load_music), 949),
+    (Load::UnsafeRust(crate::preload_media::ee_preload_load_music), 949),
     (Host(O::DbLoadWorld), 962),
     (Host(O::DbLoadFamily), 970),
-    (Load::Rust(load_buttons), 978),
+    (Load::Rust(super::db_media::ee_gamecpp_db_button_load), 978),
     (Host(O::DbLoadTechTree), 986),
 ];
 const TABLES_2: [(Load, i64); 4] = [
-    (Load::Rust(load_animals), 1006),
+    (Load::Rust(super::db_media::ee_gamecpp_db_animal_load), 1006),
     (Host(O::DbLoadColorTable), 1014),
     (Host(O::DbLoadAIUnitTargeting), 1022),
     (Load::Rust(super::db_media::ee_gamecpp_db_terrain_load), 1030),
@@ -1238,8 +1228,8 @@ pub fn ee_gamecpp_startup_game_objects() {
     verify(crate::gamecpp::globals::have!(gArtificialIntelligence), 0x514);
     h(O::NewCheatCodes, 0, &[]);
     verify(crate::gamecpp::globals::have!(gCheatCodes), 0x518);
-    let timer = ee_base::time::ee_time_timer_new(0, 0, true) as usize as i64;
-    GAME_TIMER.store(timer as usize, Ordering::Relaxed);
+    let timer = ee_base::time::timer_new(0, 0, true);
+    GAME_TIMER.store(timer, Ordering::Relaxed);
     verify(timer != 0, 1876);
     let r = register_shutdown(delete_game_objects);
     verify(r == KESE_OK, 0x51f);
@@ -1248,10 +1238,7 @@ pub fn ee_gamecpp_startup_game_objects() {
 /// EEDeleteGameObjects: the game timer, the AI, the cheat codes, the UI manager, the mouse and the mini map deleted
 /// and the world and the game state cleared.
 pub fn ee_gamecpp_startup_delete_game_objects() {
-    // SAFETY: the game timer made at start-up (or null)
-    unsafe {
-        ee_base::time::ee_time_timer_free(GAME_TIMER.swap(0, Ordering::Relaxed) as *mut ee_base::time::EeTimeTimer)
-    };
+    ee_base::time::timer_free(GAME_TIMER.swap(0, Ordering::Relaxed));
     super::app_direct::continents_shutdown();
     h(O::DeleteCheatCodes, 0, &[]);
     h(O::DeleteArtificialIntelligence, 0, &[]);
@@ -1276,18 +1263,16 @@ pub extern "C" fn ee_gamecpp_startup_delete_database(_shutdown: bool) {
     super::app_direct::doppelgangers_release();
     // EEReportLeakingUnits() (ee_sim u12a_small.rs; units round 21: was EEComplexUnit.cpp's)
     // SAFETY: no unit (the pool's own walk)
-    unsafe {
-        ee_sim::units::u12a_small::game::ee_units_cu_tiny(
-            ee_sim::units::u12a_small::EE_UNITS_CU_T_DO_REPORT_LEAKING,
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            0,
-            0,
-            0.0,
-            0.0,
-            0.0,
-        )
-    };
+    ee_sim::units::u12a_small::game::ee_units_cu_tiny(
+        ee_sim::units::u12a_small::EE_UNITS_CU_T_DO_REPORT_LEAKING,
+        std::ptr::null_mut(),
+        std::ptr::null(),
+        0,
+        0,
+        0.0,
+        0.0,
+        0.0,
+    );
     ee_sim::units::script::ee_units_script_delete_all();
     crate::gamecpp::sim_calls::release_unit_classes();
     let alarm = crate::gamecpp::gameops_direct::sound_object_get(0, &[962], &[]) as usize;
@@ -1339,7 +1324,7 @@ pub extern "C" fn ee_gamecpp_startup_delete_database(_shutdown: bool) {
 /// cbindgen:ignore
 #[cfg_attr(windows, export_name = "?EELoadSound@@YAXAEBVUString@@KAEAK1K@Z")]
 #[cfg_attr(not(windows), export_name = "_Z11EELoadSoundRK7UStringmRmS2_m")]
-pub unsafe extern "C" fn ee_gamecpp_startup_load_sound(
+pub unsafe fn ee_gamecpp_startup_load_sound(
     name: *const c_void,
     kind: u32,
     sample: *mut u32,
@@ -1395,12 +1380,12 @@ mod tests {
 
     #[test]
     fn font_slots_and_folders() {
-        let mut slots: Vec<usize> = (0..FONTS.len()).map(|k| font_slot(k) as usize).collect();
+        let mut slots: Vec<usize> = (0..FONTS.len()).map(|k| font_slot(k) as *const _ as usize).collect();
         slots.sort_unstable();
         slots.dedup();
         assert_eq!(slots.len(), 38);
-        assert_eq!(font_slot(0), core::ptr::addr_of_mut!(super::super::globals::gFontArial8));
-        assert_eq!(font_slot(37), core::ptr::addr_of_mut!(super::super::globals::gFontTahoma72));
+        assert!(core::ptr::eq(font_slot(0), &super::super::globals::gFontArial8));
+        assert!(core::ptr::eq(font_slot(37), &super::super::globals::gFontTahoma72));
         assert_eq!(STARTUP_FOLDERS[0].to_bytes(), b"data\\");
         assert_eq!(STARTUP_FOLDERS[5].to_bytes(), b"Users\\default\\");
     }

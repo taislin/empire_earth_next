@@ -37,7 +37,7 @@ use k::*;
 /// The world the flight plans ask (the game's: cls_carrier_host.rs).
 pub trait CarrierHost: MoveHost {
     /// the unit's `mStats` record
-    fn stats(&mut self, unit: u64) -> *const EeUnitsUnitClassUpgradeFields;
+    fn stats(&mut self, unit: u64) -> EeUnitsUnitClassUpgradeFields;
     /// `mHomeBase`
     fn home_base(&mut self, unit: u64) -> u64;
     /// the carrier's tag point `index` of its animation at the plane's frame in the carrier's location scaled by its
@@ -73,14 +73,12 @@ pub trait CarrierHost: MoveHost {
     fn can_get_to(&mut self, unit: u64, x: i32, y: i32) -> bool;
 }
 
-fn class<H: CarrierHost + ?Sized>(h: &mut H, class: u64) -> &'static EeUnitsUnitClassFields {
-    // SAFETY: a live class's record (classes live for the game)
-    unsafe { &*h.class(class) }
+fn class<H: CarrierHost + ?Sized>(h: &mut H, class: u64) -> EeUnitsUnitClassFields {
+    h.class(class)
 }
 
 fn stats<H: CarrierHost + ?Sized>(h: &mut H, unit: u64) -> EeUnitsUnitClassUpgradeFields {
-    // SAFETY: the unit's live stats record (copied at once)
-    unsafe { *h.stats(unit) }
+    h.stats(unit)
 }
 
 fn at(x: f32, y: f32, z: f32) -> Ge3DPoint {
@@ -213,8 +211,7 @@ pub fn take_off_from_carrier<H: CarrierHost + ?Sized>(h: &mut H, cls: u64, unit:
     } else {
         let mut t = h.location(carrier);
         set_position(&mut t, end);
-        // SAFETY: the unit's live class record
-        let unit_type = unsafe { (*h.unit(unit).class_fields).mUnitType as u64 };
+        let unit_type = h.unit_class_fields(unit).mUnitType as u64;
         let ahead = if unit_type == TYPE_SP15_SPACE_FIGHTER { 3.0 } else { 10.0 };
         let target = t.apply_point(at(0.0, ahead, 0.0));
         add_waypoint_at(h, unit, target.x, target.y, cruise * 0.7, true);
@@ -231,15 +228,22 @@ pub fn is_away_from_goal<H: CarrierHost + ?Sized>(h: &mut H, unit: u64) -> bool 
     !(deck.distance_to_squared(goal) <= 1.0)
 }
 
+/// Runs `f` mutably on `unit`'s `EeUnitsComplexUnitFields`.
+fn with_cx_mut<H: CarrierHost + ?Sized>(
+    h: &mut H,
+    unit: u64,
+    mut f: impl FnMut(&mut crate::units::unit_fields::EeUnitsComplexUnitFields),
+) {
+    h.edit_cx(unit, &mut f);
+}
+
 /// Sets the physics order (`SetCurrentPhysicsOrder`: stored when it differs).
 fn set_order<H: CarrierHost + ?Sized>(h: &mut H, unit: u64, order: u64) {
-    let cx = h.unit(unit).cx as *mut crate::units::unit_fields::EeUnitsComplexUnitFields;
-    // SAFETY: the unit's live record, written at once as the C++'s inline setter writes it
-    unsafe {
-        if (*cx).mCurrentPhysicsOrder as u64 != order {
-            (*cx).mCurrentPhysicsOrder = order as _;
+    with_cx_mut(h, unit, |cx| {
+        if cx.mCurrentPhysicsOrder as u64 != order {
+            cx.mCurrentPhysicsOrder = order as _;
         }
-    }
+    });
 }
 
 fn random_side<H: CarrierHost + ?Sized>(h: &mut H, unit: u64) {
@@ -294,29 +298,22 @@ pub fn holding_pattern<H: CarrierHost + ?Sized>(h: &mut H, cls: u64, unit: u64) 
     }
     h.drop_path(unit);
     let home = h.home_base(unit);
-    let tile = {
-        let r = h.unit(home);
-        // SAFETY: the home base's live record
-        unsafe { [(*r.rts).mTileX as i32, (*r.rts).mTileY as i32] }
-    };
+    let tile = h.unit_tile(home);
     let target = at(tile[0] as f32 + 1.5, tile[1] as f32 + 1.5, class(h, cls).mCruiseAltitude);
     path_toward(h, unit, position, target, true);
     random_side(h, unit);
-    let cx = h.unit(unit).cx as *mut crate::units::unit_fields::EeUnitsComplexUnitFields;
-    // SAFETY: as set_order (`SetIsCommandable(false)`)
-    unsafe {
-        if (*cx).mIsCommandable {
-            (*cx).mIsCommandable = false;
+    with_cx_mut(h, unit, |cx| {
+        if cx.mIsCommandable {
+            cx.mIsCommandable = false;
         }
-    }
+    });
     if let Some(next) = h.next_waypoint_at(unit) {
         let height = h.height_at(cls, unit, next);
-        // SAFETY: as set_order (`SetHeight`)
-        unsafe {
-            if (*cx).mHeight != height {
-                (*cx).mHeight = height;
+        with_cx_mut(h, unit, |cx| {
+            if cx.mHeight != height {
+                cx.mHeight = height;
             }
-        }
+        });
     }
 }
 

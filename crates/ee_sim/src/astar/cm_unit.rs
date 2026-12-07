@@ -89,18 +89,12 @@ mod game {
     use super::*;
     use crate::astar::cm_capture::Query;
     use crate::astar::cm_queries::are_connected;
-    use crate::astar::world_view::cm;
-    use crate::world::unit::with_units;
+    use crate::astar::world_view::{cm, unit_view};
     use crate::world::{UnitView, WorldRead};
-
-    fn unit_view<'t>(t: &'t WorldRead, unit: u64) -> Option<UnitView<'t>> {
-        let id = with_units(|units| units.id_of_handle(unit))?;
-        UnitView::of_id(t, id)
-    }
 
     fn token() -> WorldRead {
         // SAFETY: the simulation thread's reads of the live world
-        unsafe { WorldRead::begin() }
+        crate::astar::world_view::token()
     }
 
     fn region(x: i32, y: i32, kind: i32) -> u16 {
@@ -135,6 +129,7 @@ mod game {
     struct World {
         unit: u64,
         complex: u64,
+        complex_tile: (i32, i32),
         tile: (i32, i32),
     }
 
@@ -151,16 +146,13 @@ mod game {
             continent_at(x, y)
         }
         fn space_map(&mut self) -> bool {
-            // SAFETY: the C++ host's read of the live map
-            unsafe { (crate::host::game().ee_astar_cm_unit_host)(0, 0) != 0 }
+            (crate::host::game().ee_astar_cm_unit_host)(0, 0) != 0
         }
         fn planet(&mut self) -> u16 {
-            // SAFETY: a live complex unit
-            unsafe { (crate::host::game().ee_astar_cm_unit_host)(1, self.complex) as u16 }
+            (crate::host::game().ee_astar_cm_unit_host)(1, self.complex) as u16
         }
         fn region_of_complex(&mut self, kind: i32) -> u16 {
-            let (x, y) =
-                with_units(|units| units.get_by_handle(self.complex).map_or((0, 0), |u| (u.rts.mTileX, u.rts.mTileY)));
+            let (x, y) = self.complex_tile;
             region(x, y, kind)
         }
         fn region_at(&mut self, x: i32, y: i32, kind: i32) -> u16 {
@@ -172,11 +164,8 @@ mod game {
         }
     }
 
-    /// `CanGetTo(unit, x, y)` with its CNTQ record.
-    ///
-    /// # Safety
-    /// `unit` a live unit.
-    pub unsafe fn can_get_to_unit(unit: u64, x: i32, y: i32) -> bool {
+    /// Safe internal entry for `CanGetTo(unit, x, y)` with its CNTQ record.
+    pub(crate) fn can_get_to_unit_safe(unit: u64, (x, y): (i32, i32)) -> bool {
         let t = token();
         let u = unit_view(&t, unit).expect("a live unit");
         let q = Query::new(6);
@@ -185,30 +174,39 @@ mod game {
         q.i(y as i64);
         let can_space = |v: &UnitView<'_>| {
             let Some(c) = v.class() else { return false };
-            let stats = v.stats().map(|s| s.fields());
-            // SAFETY: live records of the unit's class and stats
-            unsafe {
-                crate::units::cls_answers::can_move_on_terrain(
-                    &*c.fields().ptr(),
-                    stats.map(|s| &*s.ptr()),
-                    TERRAIN_SPACE,
-                )
-            }
+            let stats = v.stats();
+            crate::units::cls_answers::can_move_on_terrain(
+                &c.unit_class().fields,
+                stats.as_ref().map(|s| &s.upgrade().fields),
+                TERRAIN_SPACE,
+            )
         };
-        let domains = u.class().map_or(0, |c| crate::world_field!(c.fields(), mDomains));
+        let domains = u.class().map_or(0, |c| c.unit_class().fields.mDomains);
         let complex = u.complex_unit();
         let r = Reach {
             domains,
             can_space: can_space(&u),
             complex: complex
                 .and_then(|c| c.class())
-                .map(|c| (c.category(), crate::world_field!(c.fields(), mDomains), c.unit_type())),
+                .map(|c| (c.category(), c.unit_class().fields.mDomains, c.unit_type())),
         };
         let (tx, ty) = u.tile_xy();
-        let mut w = World { unit, complex: u.complex_unit_handle(), tile: (tx as i32, ty as i32) };
+        let complex_tile = complex.map_or((0, 0), |c| {
+            let (cx, cy) = c.tile_xy();
+            (cx as i32, cy as i32)
+        });
+        let mut w = World { unit, complex: u.complex_unit_handle(), complex_tile, tile: (tx as i32, ty as i32) };
         let result = can_get_to(&mut w, r, (tx as i32, ty as i32), x, y);
         q.i(result as i64);
         result
+    }
+
+    /// `CanGetTo(unit, x, y)` with its CNTQ record.
+    ///
+    /// # Safety
+    /// `unit` a live unit.
+    pub fn can_get_to_unit(unit: u64, x: i32, y: i32) -> bool {
+        can_get_to_unit_safe(unit, (x, y))
     }
 
     /// `EEAIContinentManager::UpdateWallUnit(unit, now)` with its CNTQ record (kind 24, the unit's id, `now`, the
@@ -218,28 +216,34 @@ mod game {
     ///
     /// # Safety
     /// `unit` a live complex unit.
-    pub unsafe fn update_wall_unit(unit: u64, now: bool) {
+    pub fn update_wall_unit(unit: u64, now: bool) {
         let q = Query::new(24);
-        let id = with_units(|units| units.get_by_handle(unit).map_or(-1, |u| i64::from(u.rts.mUnitID)));
+        let (id, wall_info) = {
+            let t = token();
+            let u = unit_view(&t, unit);
+            let id = u.as_ref().map_or(-1, |u| i64::from(u.id()));
+            let info = u.map(|u| {
+                let map = crate::world::WorldView::global(&t).and_then(|w| w.map()).is_some();
+                let foundation = u.is_complex() && u.complex_fields().mIsFoundation;
+                let c = u.class();
+                (map, foundation, c.is_some_and(|c| c.blocks_tile()), c.map_or(0, |c| c.category()))
+            });
+            (id, info)
+        };
         q.i(id);
         q.i(now as i64);
-        update_wall(unit, now);
+        if let Some(info) = wall_info {
+            update_wall(unit, info, now);
+        }
         if q.on() {
-            // SAFETY: the registered live record
-            crate::astar::cm_queries::cntq_state(unsafe { &*crate::astar::world_view::cm_ptr() });
+            if let Some(r) = cm() {
+                crate::astar::cm_queries::cntq_state(r);
+            }
         }
     }
 
-    fn update_wall(unit: u64, now: bool) {
+    fn update_wall(unit: u64, (has_map, foundation, blocks, category): (bool, bool, bool, u64), now: bool) {
         let Some(r) = cm() else { return };
-        let (has_map, foundation, blocks, category) = {
-            let t = token();
-            let map = crate::world::WorldView::global(&t).and_then(|w| w.map()).is_some();
-            let u = unit_view(&t, unit).expect("a live unit");
-            let foundation = u.is_complex() && crate::world_field!(u.complex(), mIsFoundation);
-            let c = u.class();
-            (map, foundation, c.is_some_and(|c| c.blocks_tile()), c.map_or(0, |c| c.category()))
-        };
         if r.tables().areas.is_empty() || r.clearing || !has_map {
             return;
         }
@@ -256,11 +260,8 @@ mod game {
         crate::astar::pm::call(crate::astar::pm::PathCall::SetRegionUpdates { on: true, now });
     }
 
-    /// `AreConnectedForUnit(unit, first, second)` with its CNTQ record (the unit's passable flags; 0 without one).
-    ///
-    /// # Safety
-    /// `unit` 0 or a live unit; the continents live areas (or 0).
-    pub unsafe fn connected_for_unit(unit: u64, first: u64, second: u64) -> bool {
+    /// Safe internal entry for `AreConnectedForUnit(unit, first, second)`.
+    pub(crate) fn connected_for_unit_safe(unit: u64, (first, second): (u64, u64)) -> bool {
         let t = token();
         let u = unit_view(&t, unit);
         let q = Query::new(13);
@@ -268,15 +269,23 @@ mod game {
         q.area(first);
         q.area(second);
         let flags = match u.and_then(|u| u.class().map(|c| (c, u.stats()))) {
-            // SAFETY: live records of the unit's class and stats
-            Some((c, s)) => unsafe {
-                crate::units::cls_answers::passable_flags(&*c.fields().ptr(), s.map(|s| &*s.fields().ptr()))
-            },
+            Some((c, s)) => crate::units::cls_answers::passable_flags(
+                &c.unit_class().fields,
+                s.as_ref().map(|s| &s.upgrade().fields),
+            ),
             None => 0,
         };
         let result = are_connected(first, second, flags as i32);
         q.i(result as i64);
         result
+    }
+
+    /// `AreConnectedForUnit(unit, first, second)` with its CNTQ record (the unit's passable flags; 0 without one).
+    ///
+    /// # Safety
+    /// `unit` 0 or a live unit; the continents live areas (or 0).
+    pub fn connected_for_unit(unit: u64, first: u64, second: u64) -> bool {
+        connected_for_unit_safe(unit, (first, second))
     }
 }
 
@@ -288,9 +297,8 @@ pub use game::*;
 /// # Safety
 /// `unit` a live unit.
 #[cfg(not(test))]
-pub unsafe fn ee_astar_cm_can_get_to(unit: u64, x: i32, y: i32) -> bool {
-    // SAFETY: the caller's contract
-    unsafe { can_get_to_unit(unit, x, y) }
+pub fn ee_astar_cm_can_get_to(unit: u64, x: i32, y: i32) -> bool {
+    can_get_to_unit_safe(unit, (x, y))
 }
 
 #[cfg(test)]

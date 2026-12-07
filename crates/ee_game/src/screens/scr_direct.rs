@@ -761,7 +761,7 @@ pub(crate) fn sc_hk_group_button(form: usize, control: u32) {
     // SAFETY: a live player's objects record and its selected group
     let unit = unsafe {
         let g = (*ee_sim::units::player_objects::objects_of(player as u64)).mSelectedGroup;
-        ee_sim::units::group_host::ee_units_group_unit(g as *mut _, 0)
+        ee_sim::units::group_host::ee_units_group_unit(g.cast(), 0)
     };
     let op = crate::screens::shells_saved::EE_SCREENS_SKOP_SG_SET_UNIT;
     crate::screens::shells_ffi::op_of(ctl(ui(form), control), op, unit as i64, 0);
@@ -805,7 +805,7 @@ pub(crate) fn tp_ce_bg_equals(form: usize, index: u32, t: EeScreensShimText) -> 
 
 /// `((UIEvent*)event)->ProcessEvent(NULL, entity)`.
 pub(crate) fn event_process(event: usize, entity: usize) {
-    let rec = ee_ui::eventobj::fields_of(event as *mut c_void);
+    let rec = crate::gamecpp::records::ui_event(event);
     // SAFETY: a live event (the caller's)
     unsafe { ee_ui::eventobj::ee_ui_event_process(rec, core::ptr::null_mut(), entity as *mut c_void) };
 }

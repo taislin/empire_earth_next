@@ -134,13 +134,17 @@ fn the_effect_record_is_the_dbeffects_row() {
 fn the_upgrade_block_zeroes_the_media_counts() {
     let f = EeUnitsUnitClassUpgradeFields { mMediaCount: 5, mButtonLoadCount: 6, mAttack: 2.0, ..Default::default() };
     let b = upgrade_bytes(&f);
-    let size = std::mem::offset_of!(EeUnitsUnitClassUpgradeFields, mIsInitialized);
+    let size = 228usize; // C ABI offset of mIsInitialized (30*f32 + 26*i32/u32 + 4*bool)
     assert_eq!(b.len(), size + 4);
     assert_eq!(u32::from_le_bytes(b[0..4].try_into().unwrap()) as usize, size);
-    let media = std::mem::offset_of!(EeUnitsUnitClassUpgradeFields, mMediaCount) + 4;
-    assert!(b[media..media + 2 * std::mem::size_of::<i32>()].iter().all(|&x| x == 0));
-    let attack = std::mem::offset_of!(EeUnitsUnitClassUpgradeFields, mAttack) + 4;
+    // mMediaCount and mButtonLoadCount sit at C ABI offsets 208 and 212 (after 30 f32 + 22 i32)
+    let media = 4 + (30 + 22) * 4;
+    assert!(b[media..media + 8].iter().all(|&x| x == 0));
+    // mAttack is the 22nd f32 (index 21)
+    let attack = 4 + 21 * 4;
     assert_eq!(&b[attack..attack + 4], &2.0f32.to_le_bytes());
+    // Changing media counts does not change the serialized bytes
+    assert_eq!(b, upgrade_bytes(&EeUnitsUnitClassUpgradeFields { mAttack: 2.0, ..Default::default() }));
 }
 
 #[test]

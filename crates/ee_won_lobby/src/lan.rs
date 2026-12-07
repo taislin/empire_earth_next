@@ -57,7 +57,7 @@ fn game_message(kind: u8) -> Writer {
 }
 
 /// Joiner: the join request (type 1).
-pub fn join_request(name: &[u16], password: &[u16]) -> Vec<u8> {
+pub(crate) fn join_request(name: &[u16], password: &[u16]) -> Vec<u8> {
     let mut w = game_message(JOIN_REQUEST);
     w.append_wstring(name, 2);
     w.append_wstring(password, 2);
@@ -65,14 +65,14 @@ pub fn join_request(name: &[u16], password: &[u16]) -> Vec<u8> {
 }
 
 /// Host: a refused join (type 2 with a status only).
-pub fn join_refused(status: i16) -> Vec<u8> {
+pub(crate) fn join_refused(status: i16) -> Vec<u8> {
     let mut w = game_message(JOIN_REPLY);
     w.append_short(status);
     w.to_message()
 }
 
 /// Host: the accepted join: the captain's and the new player's ids, then every player (the new one included).
-pub fn join_accepted(captain: u16, you: u16, clients: &[(u16, Vec<u16>)]) -> Vec<u8> {
+pub(crate) fn join_accepted(captain: u16, you: u16, clients: &[(u16, Vec<u16>)]) -> Vec<u8> {
     let mut w = game_message(JOIN_REPLY);
     w.append_short(JOIN_OK);
     w.append_short(captain as i16);
@@ -85,20 +85,20 @@ pub fn join_accepted(captain: u16, you: u16, clients: &[(u16, Vec<u16>)]) -> Vec
     w.to_message()
 }
 
-pub fn client_joined(id: u16, name: &[u16]) -> Vec<u8> {
+pub(crate) fn client_joined(id: u16, name: &[u16]) -> Vec<u8> {
     let mut w = game_message(CLIENT_JOINED);
     w.append_short(id as i16);
     w.append_wstring(name, 2);
     w.to_message()
 }
 
-pub fn client_left(id: u16) -> Vec<u8> {
+pub(crate) fn client_left(id: u16) -> Vec<u8> {
     let mut w = game_message(CLIENT_LEFT);
     w.append_short(id as i16);
     w.to_message()
 }
 
-pub fn chat_request(flags: u16, text: &[u16], target: u16) -> Vec<u8> {
+pub(crate) fn chat_request(flags: u16, text: &[u16], target: u16) -> Vec<u8> {
     let mut w = game_message(CHAT_REQUEST);
     w.append_short(flags as i16);
     w.append_wstring(text, 2);
@@ -127,7 +127,7 @@ pub fn staging(payload: &[u8]) -> Vec<u8> {
 }
 
 /// A discovery packet's head: the type and, but for the query, the game's port (a summary goes on in C++).
-pub fn discovery(kind: u8, port: u16) -> Vec<u8> {
+pub(crate) fn discovery(kind: u8, port: u16) -> Vec<u8> {
     let mut w = Writer::new(0, true);
     w.append_byte(kind);
     if kind != DISCOVERY_QUERY {
@@ -169,7 +169,7 @@ pub enum GameMsg {
 
 /// Reads a game-channel message (`skip`: the prefix bytes to pass over, 2 for the host's own messages, else 0, as
 /// `HandleMessage`). `Err` where the original's read threw (the handler then did nothing).
-pub fn read_game(bytes: &[u8], skip: usize) -> Result<GameMsg, PastEnd> {
+pub(crate) fn read_game(bytes: &[u8], skip: usize) -> Result<GameMsg, PastEnd> {
     let mut r = Reader::new(bytes.get(skip..).ok_or(PastEnd)?);
     Ok(match r.read_byte()? {
         JOIN_REQUEST => {
@@ -209,7 +209,7 @@ pub struct JoinReply {
     pub clients: Vec<(u16, Vec<u16>)>,
 }
 
-pub fn read_join_reply(bytes: &[u8]) -> JoinReply {
+pub(crate) fn read_join_reply(bytes: &[u8]) -> JoinReply {
     let mut out = JoinReply { status: JOIN_BAD_REPLY, ..JoinReply::default() };
     let mut r = Reader::new(bytes);
     let mut body = || -> Result<i32, PastEnd> {
@@ -236,7 +236,7 @@ pub fn read_join_reply(bytes: &[u8]) -> JoinReply {
 }
 
 /// A discovery packet's head: its type and the port (0 for the query and unknown types); `Err` when short.
-pub fn read_discovery(bytes: &[u8]) -> Result<(u8, u16), PastEnd> {
+pub(crate) fn read_discovery(bytes: &[u8]) -> Result<(u8, u16), PastEnd> {
     let mut r = Reader::new(bytes);
     let kind = r.read_byte()?;
     let port = match kind {
@@ -248,7 +248,7 @@ pub fn read_discovery(bytes: &[u8]) -> Result<(u8, u16), PastEnd> {
 
 /// Host: the status for a join request. A LAN game (type 1) refuses a peer whose address's first two bytes differ
 /// from the host's (`GetSixByte()[2..4]`); then the password must match.
-pub fn join_status(game_type: i32, peer_net: [u8; 2], local_net: [u8; 2], password_matches: bool) -> i16 {
+pub(crate) fn join_status(game_type: i32, peer_net: [u8; 2], local_net: [u8; 2], password_matches: bool) -> i16 {
     if game_type == 1 && peer_net != local_net {
         JOIN_OTHER_SUBNET
     } else if !password_matches {
@@ -260,7 +260,7 @@ pub fn join_status(game_type: i32, peer_net: [u8; 2], local_net: [u8; 2], passwo
 
 /// Host: the next player id (`GetNextClientId`): 0 and 0xffff are stepped over before the id is taken, so after
 /// 0xffff the counter wraps and hands out 0 once, as the original did.
-pub fn next_client_id(next: &mut u16) -> u16 {
+pub(crate) fn next_client_id(next: &mut u16) -> u16 {
     if *next == 0xffff || *next == 0 {
         *next = next.wrapping_add(1);
     }
@@ -277,7 +277,7 @@ pub enum ChatRoute {
     Team = 2,
 }
 
-pub fn chat_route(flags: u16) -> ChatRoute {
+pub(crate) fn chat_route(flags: u16) -> ChatRoute {
     if flags & CHAT_WHISPER != 0 {
         ChatRoute::Whisper
     } else if flags & CHAT_TEAM != 0 {
@@ -288,7 +288,7 @@ pub fn chat_route(flags: u16) -> ChatRoute {
 }
 
 /// The flags a received chat line is shown with: a whisper's are 4 alone.
-pub fn chat_line_flags(flags: u16) -> u16 {
+pub(crate) fn chat_line_flags(flags: u16) -> u16 {
     if flags & CHAT_WHISPER != 0 {
         CHAT_WHISPER
     } else {
@@ -297,17 +297,17 @@ pub fn chat_line_flags(flags: u16) -> u16 {
 }
 
 /// Host, each network timer: whether a socket silent since `last_message` is dropped.
-pub fn host_socket_stale(now: i64, last_message: i64) -> bool {
+pub(crate) fn host_socket_stale(now: i64, last_message: i64) -> bool {
     now.wrapping_sub(last_message) > HOST_SOCKET_SILENCE
 }
 
 /// Joiner, each network timer: whether to ping the host.
-pub fn joiner_ping_due(now: i64, last_ping: i64) -> bool {
+pub(crate) fn joiner_ping_due(now: i64, last_ping: i64) -> bool {
     now.wrapping_sub(last_ping) >= JOINER_PING_IDLE
 }
 
 /// Host, each discovery timer: whether the full summary goes out instead of a keep-alive.
-pub fn summary_due(now: i64, last_broadcast: i64) -> bool {
+pub(crate) fn summary_due(now: i64, last_broadcast: i64) -> bool {
     last_broadcast > 0 && now.wrapping_sub(last_broadcast) >= SUMMARY_REPEAT
 }
 

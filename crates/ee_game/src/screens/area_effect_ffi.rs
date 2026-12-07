@@ -18,34 +18,34 @@ use crate::screens::game_cpp::{Cpp, Ffi};
 // their own)
 
 /// An effect's `Dereference()` (freed at the last one).
-pub extern "C" fn ee_screens_ae_dereference(effect: *mut EeCxxAreaEffect) {
+pub fn ee_screens_ae_dereference(effect: *mut EeCxxAreaEffect) {
     if !effect.is_null() {
         ae_direct::effect_dereference(effect as usize)
     }
 }
 
 /// A list's `Add(effect)` (referenced).
-pub extern "C" fn ee_screens_ael_add(list: *mut EeAreaEffectList, effect: *mut EeCxxAreaEffect) {
+pub fn ee_screens_ael_add(list: *mut EeAreaEffectList, effect: *mut EeCxxAreaEffect) {
     ae_direct::ael_add(list as usize, effect as usize)
 }
 
 /// A list's `Clear()` (every effect dereferenced).
-pub extern "C" fn ee_screens_ael_clear(list: *mut EeAreaEffectList) {
+pub fn ee_screens_ael_clear(list: *mut EeAreaEffectList) {
     ae_direct::clear(list as usize)
 }
 
 /// A list's `operator=(other)` (a list assigned to itself ends empty).
-pub extern "C" fn ee_screens_ael_assign(list: *mut EeAreaEffectList, other: *const EeAreaEffectList) {
+pub fn ee_screens_ael_assign(list: *mut EeAreaEffectList, other: *const EeAreaEffectList) {
     ae_direct::ael_list_assign(list as usize, other as usize)
 }
 
 /// `Checksum()`: the location's bits, the player and the owner's id (0 without one).
-pub extern "C" fn ee_screens_ae_checksum(effect: *mut EeCxxAreaEffect) -> i32 {
+pub fn ee_screens_ae_checksum(effect: *mut EeCxxAreaEffect) -> i32 {
     crate::screens::civ_direct::aec_checksum(effect as usize) as i32
 }
 
 /// `Dump(file)`: the out-of-synch dump's four lines (the location, the owner's id, the player) on the C stream.
-pub unsafe extern "C" fn ee_screens_ae_dump(effect: *mut EeCxxAreaEffect, file: *mut core::ffi::c_void) {
+pub unsafe fn ee_screens_ae_dump(effect: *mut EeCxxAreaEffect, file: *mut core::ffi::c_void) {
     extern "C" {
         fn fputs(text: *const core::ffi::c_char, file: *mut core::ffi::c_void) -> core::ffi::c_int;
     }
@@ -88,7 +88,7 @@ pub fn ee_screens_ae_applied_to(effect: usize, unit: usize) {
     obj::applied(&mut Ffi, effect, unit, false)
 }
 
-pub extern "C" fn ee_screens_ae_removed_from(effect: usize, unit: usize) {
+pub fn ee_screens_ae_removed_from(effect: usize, unit: usize) {
     obj::applied(&mut Ffi, effect, unit, true)
 }
 
@@ -102,11 +102,11 @@ pub fn ee_screens_ae_strength(effect: usize) -> i64 {
     obj::strength(&mut Ffi, effect) as i64
 }
 
-pub extern "C" fn ee_screens_ae_level(effect: usize) -> i64 {
+pub fn ee_screens_ae_level(effect: usize) -> i64 {
     obj::level(&mut Ffi, effect) as i64
 }
 
-pub extern "C" fn ee_screens_ae_radius(effect: usize) -> f32 {
+pub fn ee_screens_ae_radius(effect: usize) -> f32 {
     obj::radius(&mut Ffi, effect)
 }
 
@@ -137,7 +137,7 @@ pub fn ee_screens_ae_mark_dirty(effect: usize) {
 }
 
 /// `Recount(arg)` (`ael_recount`; the argument unread).
-pub extern "C" fn ee_screens_ae_recount(effect: usize, _value: f32) {
+pub fn ee_screens_ae_recount(effect: usize, _value: f32) {
     obj::recount(&mut Ffi, effect)
 }
 
@@ -180,22 +180,22 @@ pub fn ee_screens_aem_clear_effects(manager: usize) {
     obj::clear_effects(&mut Ffi, manager)
 }
 
-pub extern "C" fn ee_screens_aem_create(manager: usize, index: u64, unit: usize) -> usize {
+pub fn ee_screens_aem_create(manager: usize, index: u64, unit: usize) -> usize {
     obj::create(&mut Ffi, manager, index, unit)
 }
 
 /// `LoadTemplateMedia(index)` / `UnloadTemplateMedia(index)` (`load` false).
-pub extern "C" fn ee_screens_aem_template_media(manager: usize, index: u64, load: bool) {
+pub fn ee_screens_aem_template_media(manager: usize, index: u64, load: bool) {
     obj::template_media(&mut Ffi, manager, index, load)
 }
 
 /// `EEUnitAreaEffectList::KeepStrongest`.
-pub extern "C" fn ee_screens_ael_keep_strongest(list: usize) {
+pub fn ee_screens_ael_keep_strongest(list: usize) {
     crate::screens::area_effect_lists::keep_strongest(&mut Ffi, list)
 }
 
 /// TEST ONLY: the capture's record after a tick (`EEAECaptureTick`'s target).
-pub extern "C" fn ee_screens_ae_capture_tick(elapsed: f32) {
+pub fn ee_screens_ae_capture_tick(elapsed: f32) {
     static TEMPLATES: AtomicBool = AtomicBool::new(false);
     crate::screens::area_effect_capture::tick(&mut Ffi, elapsed, &TEMPLATES, &mut ee_sim::app::capture::commit)
 }

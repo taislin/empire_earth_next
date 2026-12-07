@@ -62,7 +62,7 @@ pub fn gv_not_korean() -> bool {
 
 /// The texture resolution preference set.
 pub fn rc_texture_resolution(value: i32) {
-    crate::gamecpp::preferences::ee_gamecpp_prefs_texture_resolution(value as i32);
+    crate::gamecpp::preferences::ee_gamecpp_prefs_texture_resolution(value);
 }
 
 /// `delete gWonNet`'s object `won` (its Rust object freed).
@@ -78,7 +78,7 @@ pub fn mfb_release_grab_scroll() {
 
 /// `&gWorld` (gamecpp global_objects.rs' storage).
 fn world() -> *mut core::ffi::c_void {
-    core::ptr::addr_of_mut!(crate::gamecpp::global_objects::gWorld).cast()
+    crate::gamecpp::global_objects::gWorld.as_mut_ptr().cast()
 }
 
 /// `gWorld.ClearGhostUnits()`.
@@ -104,9 +104,7 @@ pub fn ug_apply_engines() {
 
 /// `gGameState.Clear()`.
 pub fn ug_state_clear() {
-    crate::gamecpp::state::ee_gamecpp_state_clear(
-        core::ptr::addr_of_mut!(crate::gamecpp::global_objects::gGameState).cast(),
-    );
+    crate::gamecpp::state::ee_gamecpp_state_clear(crate::gamecpp::global_objects::gGameState.as_mut_ptr().cast());
 }
 
 /// `gWorld.UnpauseGame()` (game core 24: was EEScreens.cpp's shim).
@@ -132,7 +130,7 @@ pub fn preferences_save() -> bool {
 
 /// `(int32_t)gGamePreferences.Save()` (game core 24: was EEScreens.cpp's shim).
 pub fn sc_preferences_save() -> i32 {
-    crate::gamecpp::preferences::save_g_prefs() as i32
+    crate::gamecpp::preferences::save_g_prefs()
 }
 
 /// `EESetGameViewRectangle(GERectangle(left, top, right, bottom))` (game core 24: was EEScreens.cpp's shim).

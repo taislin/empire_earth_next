@@ -79,7 +79,7 @@ pub fn push_arc<T: Send + Sync + 'static>(
 }
 
 /// Pushes a typed `Arc`-backed layer on component `me` only in the real game.
-pub fn push_arc_game<T: Send + Sync + 'static>(
+pub(crate) fn push_arc_game<T: Send + Sync + 'static>(
     me: isize,
     obj: &Arc<T>,
     f: fn(isize, &T, EeWonCompCall, [isize; 3], &mut bool) -> isize,
@@ -121,7 +121,7 @@ pub fn pop_arc<T: 'static>(me: isize) {
 }
 
 /// Pops the most derived typed layer holding `obj` on component `me`.
-pub fn pop_arc_obj<T: Send + Sync + 'static>(me: isize, obj: &Arc<T>) {
+pub(crate) fn pop_arc_obj<T: Send + Sync + 'static>(me: isize, obj: &Arc<T>) {
     let w = Arc::downgrade(obj);
     let target: Weak<dyn Any + Send + Sync> = w;
     with_map(|m| {
@@ -138,7 +138,7 @@ pub fn pop_arc_obj<T: Send + Sync + 'static>(me: isize, obj: &Arc<T>) {
 }
 
 /// Pops the most derived layer of `me` that holds the object `obj`.
-pub fn pop_obj(me: isize, obj: isize) {
+pub(crate) fn pop_obj(me: isize, obj: isize) {
     with_map(|m| {
         if let Some(v) = m.get_mut(&(me as usize)) {
             if let Some(i) = v.iter().rposition(|l| matches!(l, Layer::Raw { obj: o, .. } if *o == obj as usize)) {
@@ -151,31 +151,8 @@ pub fn pop_obj(me: isize, obj: isize) {
     });
 }
 
-/// Pops the layer that holds the Rust object `obj`, whichever component it is on (a family's free, which has only
-/// its object).
-pub fn pop_any(obj: isize) {
-    if obj == 0 {
-        return;
-    }
-    with_map(|m| {
-        let key = m
-            .iter()
-            .find(|(_, v)| v.iter().any(|l| matches!(l, Layer::Raw { obj: o, .. } if *o == obj as usize)))
-            .map(|(k, _)| *k);
-        if let Some(k) = key {
-            let v = m.get_mut(&k).expect("compkind: the key just found");
-            if let Some(i) = v.iter().rposition(|l| matches!(l, Layer::Raw { obj: o, .. } if *o == obj as usize)) {
-                v.remove(i);
-            }
-            if v.is_empty() {
-                m.remove(&k);
-            }
-        }
-    });
-}
-
 /// Pushes the layer of a Rust widget object in the game (its maker; the drivers' worlds dispatch in C++).
-pub fn push_game(me: *mut c_void, f: EeWonLayerFn, obj: *const c_void) {
+pub(crate) fn push_game(me: *mut c_void, f: EeWonLayerFn, obj: *const c_void) {
     if crate::compobj::is_real_game() {
         push(me as isize, f, obj as isize);
     }
@@ -334,12 +311,6 @@ pub(crate) fn layer_of(kind: crate::registry::EeWonGuiKind) -> EeWonLayerFn {
     })
 }
 
-/// The Rust object of `kind` that the widget `comp` has, NULL when it has none: the kind test that replaced the C++
-/// `dynamic_cast`s on components (R6 WON GUI round 46: a widget's Rust objects are its classes, registry.rs).
-pub fn ee_won_comp_kind_obj(comp: *const c_void, kind: crate::registry::EeWonGuiKind) -> *const c_void {
-    crate::registry::find(comp as isize, kind)
-}
-
 /// The plain components whose overrides are Rust layers (R6 WON GUI round 47: their C++ hook layers went).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -361,7 +332,7 @@ pub enum EeWonPaintLayer {
 }
 
 /// Pushes the layer of the plain component `comp` (its class's constructor; `~Component` drops it).
-pub fn ee_won_paint_layer_push(comp: *mut c_void, kind: EeWonPaintLayer) {
+pub(crate) fn ee_won_paint_layer_push(comp: *mut c_void, kind: EeWonPaintLayer) {
     let f: EeWonLayerFn = Some(match kind {
         EeWonPaintLayer::Image => crate::gamehost::image_layer,
         EeWonPaintLayer::Rectangle => crate::gamehost::rect_layer,
@@ -375,7 +346,7 @@ pub fn ee_won_paint_layer_push(comp: *mut c_void, kind: EeWonPaintLayer) {
 }
 
 /// Drops every layer left on a component (`~Component`).
-pub fn ee_won_comp_layers_drop(me: *mut c_void) {
+pub(crate) fn ee_won_comp_layers_drop(me: *mut c_void) {
     with_map(|m| m.remove(&(me as usize)));
 }
 
@@ -419,7 +390,8 @@ pub fn below(me: isize, k: EeWonCompCall, a: isize, b: isize, c: isize) -> Optio
 }
 
 /// Whether `me` has a layer.
-pub fn has_layers(me: isize) -> bool {
+#[cfg(test)]
+pub(crate) fn has_layers(me: isize) -> bool {
     with_map(|m| m.contains_key(&(me as usize)))
 }
 

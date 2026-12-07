@@ -211,7 +211,7 @@ pub mod game {
     ///
     /// # Safety
     /// `player` is a live player, on the thread that owns the ghosts.
-    pub unsafe fn ee_units_ghost_create(kind: i64, player: *mut c_void, rotation: f32, is_move: u8) {
+    pub fn ee_units_ghost_create(kind: i64, player: *mut c_void, rotation: f32, is_move: u8) {
         create(&mut Game, kind, player as usize as u64, rotation, is_move != 0);
     }
 
@@ -219,24 +219,19 @@ pub mod game {
     ///
     /// # Safety
     /// `class` and `player` are live, on the thread that owns the ghosts.
-    pub unsafe fn ee_units_ghost_create_gate(rotation: f32, class: *mut c_void, player: *mut c_void) {
+    pub fn ee_units_ghost_create_gate(rotation: f32, class: *mut c_void, player: *mut c_void) {
         create_gate(&mut Game, rotation, class as usize as u64, player as usize as u64);
     }
 
     /// `EEBuildWallGhosts` over its arguments.
-    ///
-    /// # Safety
-    /// The arguments' vectors and player are live, on the thread that owns the ghosts.
-    pub unsafe fn ee_units_ghost_build_walls(args: *const EeUnitsGhostWalls) {
-        // SAFETY: the caller's arguments
-        let a = unsafe { *args };
+    pub fn ee_units_ghost_build_walls(args: &EeUnitsGhostWalls) {
         build_wall_ghosts(
             &mut Game,
-            a.tiles as usize as u64,
-            a.corners as usize as u64,
-            a.technology,
-            a.player as usize as u64,
-            a.rotation,
+            args.tiles as usize as u64,
+            args.corners as usize as u64,
+            args.technology,
+            args.player as usize as u64,
+            args.rotation,
         );
     }
 }

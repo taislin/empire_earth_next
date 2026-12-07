@@ -226,14 +226,14 @@ fn with_upgrade_call<R>(
     let o = EeScreensUpgradeCallObjects {
         mButton: button,
         mOut: out,
-        mLocation: if location.is_some() { loc.as_ptr() as *const c_void } else { core::ptr::null() },
+        mLocation: if location.is_some() { loc.as_ptr().cast::<c_void>() } else { core::ptr::null() },
     };
     let mut call =
         UpgradeCall { o, text: CppWide { rec: ee_uwstring_new() }, reason: CppWide { rec: ee_uwstring_new() } };
     if reason {
-        call.o.mOut = &mut call.reason as *mut CppWide as *mut c_void;
+        call.o.mOut = core::ptr::from_mut(&mut call.reason).cast();
     }
-    let r = f(&mut call as *mut UpgradeCall as *mut c_void);
+    let r = f(core::ptr::from_mut(&mut call).cast());
     // SAFETY: the two strings were made here and nothing holds them
     unsafe {
         call.text.free();
@@ -292,13 +292,13 @@ pub(crate) fn upgrade_own(ctl: *mut c_void, s: S, a: isize, x: f32, y: f32) -> O
             up::ee_screens_upgrade_button_up(c);
             0
         }),
-        S::MouseMove => call(core::ptr::null_mut(), false, Some([x, y]), |c| up::ee_screens_upgrade_mouse_move(c)),
+        S::MouseMove => call(core::ptr::null_mut(), false, Some([x, y]), up::ee_screens_upgrade_mouse_move),
         S::MouseOver => {
             upb::ee_screens_upb_mouse_over(btn);
             0
         }
         S::MouseRButtonDown => upb::ee_screens_upb_right_down(btn) as i32 as isize,
-        S::MouseRButtonUp => call(core::ptr::null_mut(), false, None, |c| up::ee_screens_upgrade_mouse_r_up(c)),
+        S::MouseRButtonUp => call(core::ptr::null_mut(), false, None, up::ee_screens_upgrade_mouse_r_up),
         _ => return None,
     })
 }
@@ -315,7 +315,7 @@ fn status_member(form: *mut c_void, button: *mut c_void, which: u32, out: *mut c
     let wide = || CppWide { rec: ee_uwstring_new() };
     let mut call = FormCallHead { o: objects, text: wide(), name: wide(), chat: wide() };
     let r = crate::screens::status_button_ffi::ee_screens_status_button_member(
-        &mut call as *mut FormCallHead as *mut c_void,
+        core::ptr::from_mut(&mut call).cast(),
         which,
     );
     // SAFETY: the three strings were made here and nothing holds them

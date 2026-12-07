@@ -145,24 +145,18 @@ const CONTINENT_SPACE: i64 = 4;
 /// The world the town asks: its own operations, and the area ones the herd's random point shares
 /// ([`random_area_point`]'s codes, through `area`).
 pub trait TownHost {
-    fn call(&mut self, op: i32, a: u64, b: u64, io: &mut TownIo) -> i64;
+    fn call(&mut self, f: &mut EeTownFields, op: i32, a: u64, b: u64, io: &mut TownIo) -> i64;
     fn area(&mut self, op: i32, v: &[i64]) -> (i64, EeHerdIo);
 }
 
 /// One host operation's values.
+#[derive(Default)]
 pub struct TownIo {
     pub v: [i64; 8],
     /// the points an operation reads (x, y pairs)
-    pub input: *const i64,
-    pub input_len: usize,
-    /// the list an operation pushes onto (`ee_cp_herd_push`: four values a row)
-    pub list: *mut std::ffi::c_void,
-}
-
-impl Default for TownIo {
-    fn default() -> Self {
-        TownIo { v: [0; 8], input: std::ptr::null(), input_len: 0, list: std::ptr::null_mut() }
-    }
+    pub input: Vec<(i32, i32)>,
+    /// the list an operation pushes onto (four values a row)
+    pub list: Vec<[i64; 4]>,
 }
 
 type Point = (i32, i32);
@@ -170,42 +164,38 @@ type Point = (i32, i32);
 /// The town over its record and its host.
 pub struct Town<'h, H: TownHost + ?Sized> {
     h: &'h mut H,
-    f: *mut EeTownFields,
+    f: &'h mut EeTownFields,
 }
 
 impl<'h, H: TownHost + ?Sized> Town<'h, H> {
-    /// # Safety
-    /// `f` is a live record for as long as the value lives.
-    pub unsafe fn new(h: &'h mut H, f: *mut EeTownFields) -> Self {
+    pub fn new(h: &'h mut H, f: &'h mut EeTownFields) -> Self {
         Town { h, f }
     }
 
-    #[allow(clippy::mut_from_ref)]
-    fn f(&self) -> &mut EeTownFields {
-        // SAFETY: the contract of `new`; never borrowed across a host call
-        unsafe { &mut *self.f }
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) fn set_town_id(&mut self, id: i32) {
+        self.f.mTownID = id;
+    }
+
+    fn f(&mut self) -> &mut EeTownFields {
+        self.f
     }
     fn q(&mut self, op: i32, a: u64, v: &[i64]) -> (i64, TownIo) {
         let mut io = TownIo::default();
         io.v[..v.len()].copy_from_slice(v);
-        let r = self.h.call(op, a, 0, &mut io);
+        let r = self.h.call(self.f, op, a, 0, &mut io);
         (r, io)
     }
     fn points(&mut self, op: i32, a: u64, v: &[i64]) -> Vec<Point> {
-        let mut rows: Vec<[i64; 4]> = Vec::new();
-        let mut io = TownIo { list: &mut rows as *mut Vec<[i64; 4]> as *mut std::ffi::c_void, ..Default::default() };
+        let mut io = TownIo::default();
         io.v[..v.len()].copy_from_slice(v);
-        self.h.call(op, a, 0, &mut io);
-        rows.iter().map(|r| (r[0] as i32, r[1] as i32)).collect()
+        self.h.call(self.f, op, a, 0, &mut io);
+        io.list.iter().map(|r| (r[0] as i32, r[1] as i32)).collect()
     }
-    /// The points as (x, y) pairs in `input`, and as `U2DPoint<long>`s (two `c_long`s each) at `v0`, `v1` of them.
+    /// The points as (x, y) pairs in `input`.
     fn with_points(&mut self, op: i32, points: &[Point]) {
-        let flat: Vec<i64> = points.iter().flat_map(|p| [i64::from(p.0), i64::from(p.1)]).collect();
-        let longs: Vec<[i32; 2]> = points.iter().map(|p| [p.0, p.1]).collect();
-        let mut io = TownIo { input: flat.as_ptr(), input_len: points.len(), ..Default::default() };
-        io.v[0] = longs.as_ptr() as usize as i64;
-        io.v[1] = longs.len() as i64;
-        self.h.call(op, 0, 0, &mut io);
+        let mut io = TownIo { input: points.to_vec(), ..Default::default() };
+        self.h.call(self.f, op, 0, 0, &mut io);
     }
     fn unit(&mut self, u: u64) -> EeTownUnit {
         let (_, io) = self.q(EE_CP_TOWN_UNIT, u, &[]);

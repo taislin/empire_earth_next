@@ -14,7 +14,7 @@
 
 use core::ffi::{c_char, c_void};
 
-use ee_base::plat_core::string::{PlatMbsCmp, PlatMbsInc, PlatMbsNBCmp, PlatMbsNInc};
+use ee_base::plat_core::string::{PlatMbsCmp, PlatMbsInc, PlatMbsNInc};
 use ee_base::ustring::ee_uwstring_assign_text;
 use ee_ui::bgobj::EeUiBgCall;
 use ee_ui::direct::{self, Cpp};
@@ -51,7 +51,7 @@ pub(crate) unsafe fn wide_bytes(w: *const CppWide) -> Vec<u8> {
 pub(crate) unsafe fn wide_assign(w: *mut CppWide, text: &[u8]) {
     let t = direct::c_text(text);
     // SAFETY: the contract; the text is NUL-terminated
-    unsafe { ee_uwstring_assign_text((*w).rec, t.as_ptr() as *const c_char) }
+    unsafe { ee_uwstring_assign_text((*w).rec, t.as_ptr().cast::<c_char>()) }
 }
 
 /// `UWCompare(a, b) != 0` (`PlatMbsCmp` of the two strings).
@@ -232,7 +232,7 @@ pub(crate) unsafe fn main_form(
             // SAFETY: the chat's NUL-terminated buffer; the rest is copied before the chat is assigned
             let rest = unsafe {
                 let mut next = PlatMbsNInc((*(*call).chat.rec).string as *const u8, a as usize) as *const u8;
-                if PlatMbsNBCmp(next, c"\n".as_ptr().cast(), 1) == 0 {
+                if *next == b'\n' {
                     next = PlatMbsInc(next);
                 }
                 direct::c_bytes(next as *const c_void)
@@ -519,7 +519,7 @@ pub(crate) unsafe fn status_box(call: *mut BoxCallHead, op: u32, a: i64, b: i64,
     }
     if op == EE_SCREENS_BOX_OP_IN_CINEMATIC {
         // SAFETY: the UI thread holds the world's lock over the box's update
-        let t = unsafe { ee_sim::world::WorldRead::begin() };
+        let t = crate::gamecpp::records::world_read();
         return Some(ee_sim::world::WorldView::global(&t).is_some_and(|w| w.in_cinematic()) as i64);
     }
     if rec.is_null() {
@@ -593,7 +593,7 @@ pub(crate) fn main_game(form: Cpp, op: u32, a: u32) -> Option<u32> {
         EE_SCREENS_GAME_MG_DIALOG_SHOWN => {
             let shown = direct::with_fields(ctl(form, MF_CTL_DIALOG_MESSAGE), |r| r.mDisplayMode == 1).unwrap_or(false);
             // SAFETY: the UI thread holds the world over its events
-            let t = unsafe { ee_sim::world::WorldRead::begin() };
+            let t = crate::gamecpp::records::world_read();
             Some((shown || ee_sim::world::WorldView::global(&t).is_some_and(|w| w.in_cinematic())) as u32)
         }
         _ => None,
@@ -698,7 +698,6 @@ pub(crate) fn control(ctl: Cpp, op: u32, a: i64, f: &mut [f32]) -> Option<i64> {
 /// it): the form, the local player, its selected group, the group's first unit and the picked target.
 ///
 /// cbindgen:field-names=[mForm, mPlayer, mGroup, mFirst, mTarget]
-#[repr(C)]
 pub struct EeScreensCursorRead {
     pub(crate) form: *mut c_void,
     pub(crate) player: *mut c_void,
@@ -730,15 +729,14 @@ pub(crate) unsafe fn cursor(
     f: &mut [f32; 3],
 ) -> Option<i32> {
     use crate::screens::cursor::*;
-    use ee_sim::world::{GroupView, PlayerView, UnitView, WorldRead};
-    use ee_sim::world_field;
+    use ee_sim::world::{GroupView, PlayerView, UnitView};
     // SAFETY: the UI thread holds the world's read or write lock over the cursor's update
-    let t = unsafe { WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     // SAFETY: the contract
     let (player, group, first, target) = unsafe { ((*read).player, (*read).group, (*read).first, (*read).target) };
     let unit = |h: *mut c_void| crate::gamecpp::records::arena_unit_view(&t, h as u64);
     let selected = || {
-        let g = unsafe { GroupView::of(&t, group as u64) }?;
+        let g = GroupView::of(&t, group as u64)?;
         unit(g.unit_handle(a as usize) as *mut c_void)
     };
     let cargo = || selected()?.complex_unit()?.cargo(b as usize);
@@ -746,17 +744,16 @@ pub(crate) unsafe fn cursor(
     let class_flag = |u: Option<UnitView<'_>>, k: fn(&ee_sim::world::ClassView<'_>) -> bool| {
         u.and_then(|u| u.class()).is_some_and(|c| k(&c)) as i32
     };
-    let attack = |u: Option<UnitView<'_>>| {
-        u.and_then(|u| u.stats()).is_some_and(|s| world_field!(s.fields(), mAttack) > 0.0) as i32
-    };
+    let attack =
+        |u: Option<UnitView<'_>>| u.and_then(|u| u.stats()).is_some_and(|s| s.upgrade().fields.mAttack > 0.0) as i32;
     let kind_flags =
-        |u: Option<UnitView<'_>>| u.and_then(|u| u.class()).map_or(0, |c| world_field!(c.fields(), mKindFlags) as i32);
+        |u: Option<UnitView<'_>>| u.and_then(|u| u.class()).map_or(0, |c| c.unit_class().fields.mKindFlags);
     let position = |u: Option<UnitView<'_>>, f: &mut [f32; 3]| {
         *f = u.map_or([0.0; 3], |u| u.location());
         0
     };
     let min_range = |u: Option<UnitView<'_>>, f: &mut [f32; 3]| {
-        f[0] = u.and_then(|u| u.class()).map_or(0.0, |c| world_field!(c.fields(), mMinRange));
+        f[0] = u.and_then(|u| u.class()).map_or(0.0, |c| c.unit_class().fields.mMinRange);
         0
     };
     Some(match op {
@@ -765,7 +762,7 @@ pub(crate) unsafe fn cursor(
             Some(u) if u.hit_points() > 0 => 1,
             Some(_) => 2,
         },
-        EE_SCREENS_CURSOR_OP_FIRST_MEDIC => class_flag(unit(first), |c| world_field!(c.fields(), mIsMedic)),
+        EE_SCREENS_CURSOR_OP_FIRST_MEDIC => class_flag(unit(first), |c| c.unit_class().fields.mIsMedic),
         EE_SCREENS_CURSOR_OP_T_KIND => kind_flags(target()),
         EE_SCREENS_CURSOR_OP_T_OWNER => {
             let owner = target().and_then(|u| u.player());
@@ -787,13 +784,13 @@ pub(crate) unsafe fn cursor(
         }
         EE_SCREENS_CURSOR_OP_T_ATTACK => attack(target()),
         EE_SCREENS_CURSOR_OP_T_TYPE => target().and_then(|u| u.class()).map_or(0, |c| c.unit_type() as i32),
-        EE_SCREENS_CURSOR_OP_T_TOWER => class_flag(target(), |c| world_field!(c.fields(), mIsTower)),
+        EE_SCREENS_CURSOR_OP_T_TOWER => class_flag(target(), |c| c.unit_class().fields.mIsTower),
         EE_SCREENS_CURSOR_OP_T_CATEGORY => target().and_then(|u| u.class()).map_or(0, |c| c.category() as i32),
         EE_SCREENS_CURSOR_OP_T_ENTERABLE => {
             target().is_some_and(|u| u.has_tile_node() && u.complex_unit().is_some_and(|c| c.is_built())) as i32
         }
         EE_SCREENS_CURSOR_OP_T_COMPLEX => target().is_some_and(|u| u.complex_unit_handle() != 0) as i32,
-        EE_SCREENS_CURSOR_OP_SEL_COUNT => unsafe { GroupView::of(&t, group as u64) }.map_or(0, |g| g.len() as i32),
+        EE_SCREENS_CURSOR_OP_SEL_COUNT => GroupView::of(&t, group as u64).map_or(0, |g| g.len() as i32),
         EE_SCREENS_CURSOR_OP_SEL_KIND => kind_flags(selected()),
         EE_SCREENS_CURSOR_OP_SEL_ATTACK => attack(selected()),
         EE_SCREENS_CURSOR_OP_SEL_BUILT => {

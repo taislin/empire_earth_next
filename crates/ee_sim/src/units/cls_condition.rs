@@ -170,12 +170,21 @@ pub struct EeUnitsCondIo {
     pub p: [f32; 3],
 }
 
+/// Safe unit snapshot for condition evaluation.
+#[derive(Clone, Default)]
+pub struct CondUnit {
+    pub uu: EeUnitsUuUnit,
+    pub cx: crate::units::unit_fields::EeUnitsComplexUnitFields,
+    pub unit: crate::units::unit_fields::EeUnitsUnitFields,
+    pub class: EeUnitsUnitClassFields,
+}
+
 /// The world the trigger answers ask.
 pub trait CondHost {
-    /// a unit's records (the unit utilities' read)
-    fn unit(&mut self, obj: u64) -> EeUnitsUuUnit;
+    /// a unit's snapshot
+    fn unit_snap(&mut self, obj: u64) -> CondUnit;
     /// a class object's record
-    fn class(&mut self, class: u64) -> *const EeUnitsUnitClassFields;
+    fn class(&mut self, class: u64) -> EeUnitsUnitClassFields;
     /// unit `a`'s location (`mPhysicalModel.GetLocation()`'s x, y, z)
     fn location(&mut self, unit: u64) -> [f32; 3];
     /// one of the operations above
@@ -350,15 +359,14 @@ struct Goal {
 /// The unit, its class (the `this` the body ran on) and the event.
 struct Ctx {
     class: u64,
-    cls: *const EeUnitsUnitClassFields,
+    cls: EeUnitsUnitClassFields,
     unit: u64,
     event: u32,
 }
 
 impl Ctx {
     fn cls(&self) -> &EeUnitsUnitClassFields {
-        // SAFETY: a live class's record, read in place
-        unsafe { &*self.cls }
+        &self.cls
     }
 }
 
@@ -381,34 +389,38 @@ fn goal<H: CondHost + ?Sized>(h: &mut H, unit: u64, state: bool) -> Option<Goal>
     Some(Goal { obj, kind: (info & 0xff) as u32, b1c: info & 0x100 != 0, forced: info & 0x200 != 0 })
 }
 
-/// A unit's records (the complex unit's, the unit's and its class's), read in place.
-struct Rec(EeUnitsUuUnit);
+/// A unit's records (the complex unit's, the unit's and its class's).
+struct Rec(
+    EeUnitsUuUnit,
+    crate::units::unit_fields::EeUnitsComplexUnitFields,
+    crate::units::unit_fields::EeUnitsUnitFields,
+    EeUnitsUnitClassFields,
+);
 
 impl Rec {
     fn cx(&self) -> &crate::units::unit_fields::EeUnitsComplexUnitFields {
-        // SAFETY: a live complex unit's record, read in place
-        unsafe { &*self.0.cx }
+        &self.1
+    }
+    fn unit(&self) -> &crate::units::unit_fields::EeUnitsUnitFields {
+        &self.2
     }
     fn hit_points(&self) -> i32 {
-        // SAFETY: a live unit's record
-        unsafe { (*self.0.unit).mHitPoints as i32 }
+        self.unit().mHitPoints as i32
     }
     fn resource_amount(&self) -> i32 {
-        // SAFETY: a live unit's record
-        unsafe { (*self.0.unit).mResourceAmount as i32 }
+        self.unit().mResourceAmount as i32
     }
     fn class(&self) -> &EeUnitsUnitClassFields {
-        // SAFETY: a live class's record
-        unsafe { &*self.0.class_fields }
+        &self.3
     }
     fn flag(&self, field: &bool) -> bool {
-        // SAFETY: a bool member of a live record (read as its byte)
-        unsafe { crate::units::unit_fields::bool_byte(field) != 0 }
+        *field
     }
 }
 
 fn rec<H: CondHost + ?Sized>(h: &mut H, unit: u64) -> Rec {
-    Rec(h.unit(unit))
+    let s = h.unit_snap(unit);
+    Rec(s.uu, s.cx, s.unit, s.class)
 }
 
 /// The class's kinds (its category's entry).
@@ -494,7 +506,7 @@ fn landing<H: CondHost + ?Sized>(h: &mut H, x: &Ctx, animal: bool) -> i32 {
 }
 
 fn base_of<H: CondHost + ?Sized>(h: &mut H, x: &Ctx) -> i32 {
-    base(h, x.class, x.cls, x.unit, x.event)
+    base(h, x.class, &x.cls, x.unit, x.event)
 }
 
 /// `FortressEvaluateCondition`: sunk below -2 when dying.
@@ -745,15 +757,7 @@ const RETURNS: i64 = 8;
 
 /// `EEUnitClass::BaseEvaluateCondition` (`class`, `cls`: the class it ran on): the active goal answers first (2
 /// when it is not the current goal), then the unit's triggers.
-pub fn base<H: CondHost + ?Sized>(
-    h: &mut H,
-    class: u64,
-    cls: *const EeUnitsUnitClassFields,
-    unit: u64,
-    event: u32,
-) -> i32 {
-    // SAFETY: a live class's record, read in place
-    let this = unsafe { &*cls };
+pub fn base<H: CondHost + ?Sized>(h: &mut H, class: u64, this: &EeUnitsUnitClassFields, unit: u64, event: u32) -> i32 {
     let u = unit;
     let g = goal(h, u, false);
     if let Some(g) = g {

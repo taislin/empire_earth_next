@@ -236,8 +236,7 @@ pub fn see_from_ui_event(ui_event: *mut c_void) -> Option<SeeEventRef> {
     if ui_event.is_null() {
         return None;
     }
-    // SAFETY: live UIEvent* allocated by `ee_ui::eventobj::event_new_payload`
-    unsafe { (*ee_ui::eventobj::fields_of(ui_event)).payload::<Mutex<Option<SeeKind>>>() }
+    crate::gamecpp::records::ui_event(ui_event as usize).payload::<Mutex<Option<SeeKind>>>()
 }
 
 /// The event of `kind` (`EE_SCREENS_SEE_*`; `object` the quick save/load action); `None` for an unknown kind.
@@ -254,7 +253,7 @@ pub fn ee_screens_see_process(event: &SeeEventRef, form: *mut c_void, entity: *m
         return crate::screens::editor_form_ffi::save_triggers();
     }
     if let SeeKind::Text { import } = e {
-        return crate::screens::editor_selt_ffi::ee_screens_seia_event(form, import) as i32;
+        return crate::screens::editor_selt_ffi::ee_screens_seia_event(form, import);
     }
     e.process_in(&mut Host, form as usize, entity as usize)
 }

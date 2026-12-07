@@ -25,7 +25,6 @@
 #![allow(clippy::unnecessary_cast)]
 
 use std::collections::BTreeMap;
-use std::ffi::{c_char, c_void};
 
 // value types of an attribute (InitializeDefines)
 const LONG: i32 = 100;
@@ -327,7 +326,6 @@ const PI: f32 = 3.1415927;
 
 /// `EERandomMap`'s scalar block from `mMapSize` (+0x260) to `mIsSpaceMap` (+0x3f8), field for field (`long` is the
 /// build's: `c_long`). `Default.cpp` checks the layout against the C++ struct.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeRmapScriptScalars {
     pub map_size: i32,
@@ -421,7 +419,6 @@ pub struct EeRmapScriptScalars {
 }
 
 /// `EERMFeature`'s twin.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeRmapScriptFeature {
     pub angle: f32,
@@ -435,7 +432,6 @@ pub struct EeRmapScriptFeature {
 }
 
 /// `EERMWall`'s twin.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeRmapScriptWall {
     pub start_x: i32,
@@ -446,7 +442,6 @@ pub struct EeRmapScriptWall {
 }
 
 /// `EERMTerrain`'s twin: a terrain id and its texture per elevation -10..20.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeRmapScriptTerrain {
     pub id: i32,
@@ -454,7 +449,6 @@ pub struct EeRmapScriptTerrain {
 }
 
 /// `EERMTerrainRegion`'s twin.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeRmapScriptRegion {
     pub from: i32,
@@ -463,7 +457,6 @@ pub struct EeRmapScriptRegion {
 }
 
 /// `EERMResourceKind`'s twin.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeRmapScriptKind {
     pub minimum: i32,
@@ -474,7 +467,6 @@ pub struct EeRmapScriptKind {
 }
 
 /// `EERMResourceSlot`'s twin.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeRmapScriptSlot {
     pub id: i32,
@@ -483,7 +475,6 @@ pub struct EeRmapScriptSlot {
 }
 
 /// `EERMSpacingRule`'s twin.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeRmapScriptRule {
     pub kind: i32,
@@ -492,7 +483,6 @@ pub struct EeRmapScriptRule {
 }
 
 /// One `EERMForest`: its tree types are `count` values of the output's `forest_trees` from `first`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeRmapScriptForest {
     pub id: i32,
@@ -1372,66 +1362,13 @@ pub fn read_script<H: ScriptHost>(
 
 // ---------------------------------------------------------------------------------------------- the C interface
 
-/// One named table entry: a unit (`value` its `mSize`), a terrain or a cliff (`value` its `mValue`).
-#[repr(C)]
-pub struct EeRmapScriptName {
-    pub text: *const c_char,
-    pub length: u32,
-    pub value: i32,
-}
-
-/// The bytes of one script file, filled by the host's `read` through `ee_rmap_script_bytes_push`.
+/// The bytes of one script file, filled by the host's `read`.
 pub struct EeRmapScriptBytes(pub(crate) Vec<u8>);
 
-/// The game's side of a read.
-#[repr(C)]
-pub struct EeRmapScriptHost {
-    pub context: *mut c_void,
-    /// Reads `<script directory>/<name>.rmv` (`name` a C string) into `sink` -> false when the file is missing.
-    pub read: unsafe extern "C" fn(context: *mut c_void, name: *const c_char, sink: *mut EeRmapScriptBytes) -> bool,
-    pub draw_long: unsafe extern "C" fn(context: *mut c_void, minimum: i32, maximum: i32) -> i32,
-    pub draw_float: unsafe extern "C" fn(context: *mut c_void, minimum: f32, maximum: f32) -> f32,
-}
-
-/// A read's lists, as pointers into the returned handle (valid until `ee_rmap_script_free`).
-#[repr(C)]
-pub struct EeRmapScriptOutput {
-    pub flat_area_top: f32,
-    pub flat_area_left: f32,
-    pub flat_area_bottom: f32,
-    pub flat_area_right: f32,
-    pub features: *const EeRmapScriptFeature,
-    pub feature_count: u32,
-    pub walls: *const EeRmapScriptWall,
-    pub wall_count: u32,
-    pub terrains: *const EeRmapScriptTerrain,
-    pub terrain_count: u32,
-    pub regions: *const EeRmapScriptRegion,
-    pub region_count: u32,
-    pub animals: *const u32,
-    pub animal_count: u32,
-    pub forests: *const EeRmapScriptForest,
-    pub forest_count: u32,
-    pub forest_trees: *const u32,
-    pub tree_types: *const i32,
-    pub tree_type_count: u32,
-    pub kinds: *const EeRmapScriptKind,
-    pub kind_count: u32,
-    pub kind_ids: *const i32,
-    pub kind_id_count: u32,
-    pub slots: *const EeRmapScriptSlot,
-    pub slot_count: u32,
-    pub rules: *const EeRmapScriptRule,
-    pub rule_count: u32,
-}
-
-/// Appends `length` bytes to a read's file text.
-///
-/// # Safety
-/// `sink` is the sink the host's `read` received; `bytes` holds `length` readable bytes.
-pub unsafe fn ee_rmap_script_bytes_push(sink: *mut EeRmapScriptBytes, bytes: *const u8, length: usize) {
-    if length != 0 {
-        (*sink).0.extend_from_slice(std::slice::from_raw_parts(bytes, length));
+impl EeRmapScriptBytes {
+    /// Appends `bytes` to a read's file text.
+    pub fn push(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
     }
 }
 

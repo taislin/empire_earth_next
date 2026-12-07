@@ -108,7 +108,7 @@ fn check(c: &mut impl Cpp, quiet: u32, t: EeScreensShimText) -> bool {
                 let mut sum: u32 = 0;
                 for _ in 0..length {
                     c.cem_file_read();
-                    sum = sum.wrapping_add(c.cem_file_byte() as u32);
+                    sum = sum.wrapping_add(c.cem_file_byte());
                 }
                 if quiet == 0 && sum as u64 != c.cem_file_checksum(t) {
                     c.cem_differs_format();

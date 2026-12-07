@@ -66,7 +66,7 @@ impl Drop for EeWonPlatCursor {
 }
 
 /// A system cursor (`PlatSystemCursor`).
-pub fn new_system(fns: &EeWonPlatCursorFns, cursor: u32) -> Box<EeWonPlatCursor> {
+pub(crate) fn new_system(fns: &EeWonPlatCursorFns, cursor: u32) -> Box<EeWonPlatCursor> {
     Box::new(EeWonPlatCursor {
         fns: *fns,
         system: Some(cursor),
@@ -78,7 +78,7 @@ pub fn new_system(fns: &EeWonPlatCursorFns, cursor: u32) -> Box<EeWonPlatCursor>
 }
 
 /// A cursor of `width` x `height` pixels (copied) with its hot spot.
-pub fn new_pixels(
+pub(crate) fn new_pixels(
     fns: &EeWonPlatCursorFns,
     pixels: &[u32],
     width: i32,

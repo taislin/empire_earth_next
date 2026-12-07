@@ -61,34 +61,24 @@ struct Zones {
     partial: [i64; 2],
 }
 
-unsafe extern "C" fn host(ctx: *mut std::ffi::c_void, op: i32, index: u32, io: *mut EeUnitsPlayerSaveIo) -> i32 {
-    // SAFETY: the tests' live Zones and io
-    let (h, io) = unsafe { (&mut *(ctx as *mut Zones), &mut *io) };
-    let p = index as usize;
-    match op {
-        EE_CP_STATE_ZONES => io.i = h.zones.get(p).map_or(0, |z| z.len() as i64),
-        EE_CP_STATE_ZONE => {
-            let z = h.zones[p][io.i as usize];
-            io.i = [z.0, z.1, z.2][io.b as usize];
-        }
-        EE_CP_STATE_PUSH_PLAYER => h.pushed.push(Vec::new()),
-        EE_CP_STATE_PUSH_ZONE => match io.b {
-            0 | 1 => h.partial[io.b as usize] = io.i,
-            _ => h.pushed[p].push((h.partial[0], h.partial[1], io.i)),
-        },
-        // SAFETY: the file's primitives over the Bytes
-        _ => {
-            return unsafe {
-                crate::cp::file::test_file::host(&mut h.file as *mut Bytes as *mut std::ffi::c_void, op, 0, io)
+fn state_file(h: &mut Zones) -> SaveFile<'_> {
+    SaveFile::from_fn(move |op, index, io| {
+        let p = index as usize;
+        match op {
+            EE_CP_STATE_ZONES => io.i = h.zones.get(p).map_or(0, |z| z.len() as i64),
+            EE_CP_STATE_ZONE => {
+                let z = h.zones[p][io.i as usize];
+                io.i = [z.0, z.1, z.2][io.b as usize];
             }
+            EE_CP_STATE_PUSH_PLAYER => h.pushed.push(Vec::new()),
+            EE_CP_STATE_PUSH_ZONE => match io.b {
+                0 | 1 => h.partial[io.b as usize] = io.i,
+                _ => h.pushed[p].push((h.partial[0], h.partial[1], io.i)),
+            },
+            _ => return crate::cp::file::test_file::call(&mut h.file, op, io),
         }
-    }
-    OK
-}
-
-fn state_file(h: &mut Zones) -> SaveFile {
-    // SAFETY: h outlives the file in each test
-    unsafe { SaveFile::new(h as *mut Zones as *mut std::ffi::c_void, host) }
+        OK
+    })
 }
 
 #[test]

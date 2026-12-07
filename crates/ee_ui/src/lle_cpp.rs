@@ -610,12 +610,12 @@ pub(crate) mod own {
     /// `gISKeyboard->GetEntity(code, UIControl::Key(slot))` (a slot of [`EeUiKey`]'s order).
     pub(super) fn control_key_fetch(slot: u32, code: u32) {
         // SAFETY: the key slot lives for the process
-        unsafe { crate::lle_hosts::input::keyboard_entity(code as u32, key_slot_at(slot)) };
+        unsafe { crate::lle_hosts::input::keyboard_entity(code, key_slot_at(slot)) };
     }
     /// `gISMouse->GetEntity(button, UIControl::Key(LeftMouse + which))`.
     pub(super) fn mouse_button_fetch(which: u32, button: u32) {
         // SAFETY: as control_key_fetch's
-        unsafe { crate::lle_hosts::input::mouse_entity(button as u32, key_slot_at(EeUiKey::LeftMouse as u32 + which)) };
+        unsafe { crate::lle_hosts::input::mouse_entity(button, key_slot_at(EeUiKey::LeftMouse as u32 + which)) };
     }
     /// `gISKeyboard->GetEntity(kKeyTab, UIControl::Key(Tab))`.
     pub(super) fn form_fetch_tab_key() {
@@ -631,7 +631,7 @@ pub(crate) mod own {
     /// `out` a live pointer.
     pub(super) unsafe fn keyboard_entity(key: u32, out: super::EeUiShimPtrOut) {
         // SAFETY: the contract
-        unsafe { crate::lle_hosts::input::keyboard_entity(key as u32, out.0.cast()) };
+        unsafe { crate::lle_hosts::input::keyboard_entity(key, out.0.cast()) };
     }
 
     /// `TSScheduler::CreateCriticalSection(*lock)`: a new section (always made).

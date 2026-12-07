@@ -1,7 +1,4 @@
-//! C string helpers shared by the implementations.
-
-use std::alloc::{alloc, Layout};
-use std::ffi::c_char;
+//! Heap-allocation helper shared by the implementations.
 
 #[cfg(test)]
 /// `strncpy` of a string without its terminator: at most `dst.len()` bytes copied, the rest of `dst` zero-filled. The
@@ -12,26 +9,9 @@ pub fn strncpy(dst: &mut [u8], src: &[u8]) {
     dst[n..].fill(0);
 }
 
-/// The bytes of a NUL-terminated string (without the terminator).
-///
-/// # Safety
-/// `text` must be a valid NUL-terminated string that outlives the result.
-pub unsafe fn cstr_bytes<'a>(text: *const c_char) -> &'a [u8] {
-    std::ffi::CStr::from_ptr(text).to_bytes()
-}
-
-/// A `Box::new` that returns NULL when out of memory instead of aborting (the C++ `new (std::nothrow)`). The result
-/// is freed with `Box::from_raw`.
+/// Allocates `value` on the heap and returns a raw pointer to be freed with `Box::from_raw`.
 pub fn try_box<T>(value: T) -> *mut T {
-    let layout = Layout::new::<T>();
-    assert!(layout.size() != 0, "try_box is for records and handles");
-    // SAFETY: the layout has a non-zero size.
-    let p = unsafe { alloc(layout) }.cast::<T>();
-    if !p.is_null() {
-        // SAFETY: p is valid for writes of T and unaliased.
-        unsafe { p.write(value) };
-    }
-    p
+    Box::into_raw(Box::new(value))
 }
 
 #[cfg(test)]
@@ -53,12 +33,6 @@ mod tests {
         let mut empty = [1u8; 2];
         strncpy(&mut empty, b"");
         assert_eq!(empty, [0, 0]);
-    }
-
-    #[test]
-    fn cstr_bytes_stops_at_terminator() {
-        let text = b"hi\0there\0";
-        assert_eq!(unsafe { cstr_bytes(text.as_ptr().cast()) }, b"hi");
     }
 
     #[test]

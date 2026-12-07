@@ -128,10 +128,7 @@ pub mod game {
     use std::os::raw::c_void;
 
     /// The complex doppelganger's or complex unit's body `what` (`EE_UNITS_DOPX_DO_*`) on `object`.
-    ///
-    /// # Safety
-    /// `object` is the live object the body names, on the thread that holds the world.
-    pub unsafe fn ee_units_dop_more(what: i32, object: *mut c_void, b: i64, c: i64) -> i64 {
+    pub fn ee_units_dop_more(what: i32, object: *mut c_void, b: i64, c: i64) -> i64 {
         run(&mut Game, what, object as usize as u64, b, c)
     }
 }

@@ -25,45 +25,30 @@ use crate::units::upd_entry::EeUnitsUpdateContext;
 use crate::units::upd_split::*;
 use crate::units::update::*;
 use std::ffi::c_void;
-use std::ptr::{null, null_mut};
+use std::ptr::null_mut;
 
 /// The operation `code` of the context's class and unit when it is one Rust call (None: the C++ host's).
-///
-/// # Safety
-/// `ctx` is a sequence's live `EEUpdateContext`.
-pub(crate) unsafe fn upd_call(ctx: *mut c_void, code: i32, a: i64, b: i64) -> Option<i64> {
-    use crate::units::uc_create::game::ee_units_uc_call as uc;
-    use crate::units::uca_air::game::ee_units_uca_call as uca;
+pub(crate) fn upd_call(x: &mut EeUnitsUpdateContext, code: i32, a: i64, b: i64) -> Option<i64> {
+    use crate::units::uc_create::game::call as uc;
+    use crate::units::uca_air::game::{call as uca, landable_op_call};
     use crate::units::ucb_release::game::ee_units_ucb_call as ucb;
     use crate::units::ucp_people::game::ee_units_ucp_call as ucp;
-    let x = ctx as *mut EeUnitsUpdateContext;
-    // SAFETY: the caller's contract; each call is the C++ case's, on the same live objects
+    let (class, unit) = (x.mClass as *mut c_void, x.mUnit as *mut c_void);
+    let (ch, uh) = (x.mClass as usize as u64, x.mUnit as usize as u64);
+    // SAFETY: live class and unit handles on the simulation thread
     unsafe {
-        let (class, unit) = ((*x).mClass as *mut c_void, (*x).mUnit as *mut c_void);
-        let (ch, uh) = (class as usize as u64, unit as usize as u64);
         Some(match code {
             EE_UNITS_UPD_WHEELS => {
-                crate::units::ucg_sea::game::ee_units_ucg_sea(
+                crate::units::ucg_sea::game::call(
                     EE_UNITS_UCG_DO_UPDATE_WHEELS,
-                    null_mut(),
-                    unit,
-                    0,
-                    0,
-                    0,
-                    null_mut(),
+                    [0, uh, 0],
+                    [0, 0],
+                    crate::units::ucg_sea::SeaArg::None,
                 );
                 0
             }
             EE_UNITS_UPD_ORBITALS => {
-                crate::units::uc_rest::game::ee_units_uc_rest(
-                    EE_UNITS_UC_DO_R_UPDATE_ORBITALS,
-                    null_mut(),
-                    unit,
-                    0,
-                    0,
-                    0,
-                    null_mut(),
-                );
+                crate::units::uc_rest::game::call(EE_UNITS_UC_DO_R_UPDATE_ORBITALS, (0, uh), (0, 0, 0));
                 0
             }
             EE_UNITS_UPD_EFFECTS => {
@@ -106,34 +91,25 @@ pub(crate) unsafe fn upd_call(ctx: *mut c_void, code: i32, a: i64, b: i64) -> Op
                 crate::units::cls_status_host::ee_units_st_camouflage(ch, uh);
                 0
             }
-            EE_UNITS_UPD_ANIMATE => uc(EE_UNITS_UC_DO_ANIMATE, class, unit, 0, 0, 0, null(), null()) as i32 as i64,
+            EE_UNITS_UPD_ANIMATE => uc(EE_UNITS_UC_DO_ANIMATE, [ch, uh, 0], [0, 0], None, None) as i32 as i64,
             EE_UNITS_UPD_FANATICISM_COLOR => {
                 crate::units::cu_body::game::ee_units_cu_body(EE_UNITS_CU_DO_UPDATE_FANATICISM_COLOR, unit, 0, 0, 0);
                 0
             }
             EE_UNITS_UPD_FIRE_ON_ATTACK_FRAME => {
-                uc(
-                    EE_UNITS_UC_DO_FIRE_ON_ATTACK_FRAME,
-                    class,
-                    unit,
-                    0,
-                    a as i32 as i64,
-                    b as i32 as i64,
-                    null(),
-                    null(),
-                );
+                uc(EE_UNITS_UC_DO_FIRE_ON_ATTACK_FRAME, [ch, uh, 0], [a as i32 as i64, b as i32 as i64], None, None);
                 0
             }
             EE_UNITS_UPD_REGENERATE => {
-                uc(EE_UNITS_UC_DO_REGENERATE, class, unit, 0, 0, 0, null(), null());
+                uc(EE_UNITS_UC_DO_REGENERATE, [ch, uh, 0], [0, 0], None, None);
                 0
             }
             EE_UNITS_ACT_UNIT_DIED => {
-                uc(EE_UNITS_UC_DO_UNIT_DIED, class, unit, 0, 0, 0, null(), null());
+                uc(EE_UNITS_UC_DO_UNIT_DIED, [ch, uh, 0], [0, 0], None, None);
                 0
             }
             EE_UNITS_ACT_FIND_SAFE_LOCATION => {
-                uc(EE_UNITS_UC_DO_FIND_SAFE_LOCATION, class, unit, 0, 0, 0, null(), null());
+                uc(EE_UNITS_UC_DO_FIND_SAFE_LOCATION, [ch, uh, 0], [0, 0], None, None);
                 0
             }
             EE_UNITS_UPD_ANIMAL => {
@@ -158,18 +134,19 @@ pub(crate) unsafe fn upd_call(ctx: *mut c_void, code: i32, a: i64, b: i64) -> Op
                 crate::units::ucn_noted::ee_units_ucn_next_flight_state(ch, uh) as u32 as i64
             }
             EE_UNITS_UPD_UPDATE_ARMED => {
-                ucb(EE_UNITS_UCB_DO_UPDATE_ARMED, class, unit, 0, 0, 0, null());
+                ucb(EE_UNITS_UCB_DO_UPDATE_ARMED, [ch, uh, 0], [0, 0], None);
                 0
             }
             EE_UNITS_ACT_RELEASE_UNIT => {
-                ucb(EE_UNITS_UCB_DO_RELEASE_UNIT, class, unit, 0, 0, 0, null());
+                ucb(EE_UNITS_UCB_DO_RELEASE_UNIT, [ch, uh, 0], [0, 0], None);
                 0
             }
             EE_UNITS_UPD_DEPLETE_MINE => {
-                let mine = (*crate::units::rec::complex(uh)).mMine;
+                let mine =
+                    crate::units::rec::with_unit(uh, |u| crate::units::rec::unit_handle(u.complex.mMine)).unwrap_or(0);
                 crate::units::eu_body::game::ee_units_eu_body(
                     EE_UNITS_EU_DO_DEPLETE_RESOURCE,
-                    mine as *mut c_void,
+                    std::ptr::with_exposed_provenance_mut(mine as usize),
                     1,
                     0,
                     0,
@@ -204,31 +181,33 @@ pub(crate) unsafe fn upd_call(ctx: *mut c_void, code: i32, a: i64, b: i64) -> Op
                 crate::units::ucn_noted::ee_units_ucn_nearest_target_building(ch, a as u64) as i64
             }
             EE_UNITS_ACT_RETURN_TO_AIRPORT => {
-                uca(EE_UNITS_UCA_DO_AIR_ANIMAL_RETURN, class, unit, 0, 0, 0, null_mut());
+                uca(EE_UNITS_UCA_DO_AIR_ANIMAL_RETURN, [ch, uh], 0);
                 0
             }
             EE_UNITS_UPD_X_AIR_ANIMAL_DEATH_ROLL => {
-                uca(EE_UNITS_UCA_DO_AIR_ANIMAL_DEATH_ROLL, class, unit, 0, 0, 0, null_mut());
+                uca(EE_UNITS_UCA_DO_AIR_ANIMAL_DEATH_ROLL, [ch, uh], 0);
                 0
             }
             EE_UNITS_UPD_X_LANDABLE => {
-                let airport = std::ptr::addr_of_mut!((*x).mAirport) as usize as u64;
-                uca(EE_UNITS_UCA_DO_LANDABLE_OP, class, unit, airport, a as i32 as i64, b, null_mut())
+                let mut slot = x.mAirport as usize as u64;
+                let r = landable_op_call((ch, uh), a as i32, b, &mut slot);
+                x.mAirport = std::ptr::with_exposed_provenance_mut(slot as usize);
+                r
             }
             EE_UNITS_UPD_X_HELICOPTER_PATH => {
-                uca(EE_UNITS_UCA_DO_HELICOPTER_PATH, class, unit, 0, 0, 0, null_mut());
+                uca(EE_UNITS_UCA_DO_HELICOPTER_PATH, [ch, uh], 0);
                 0
             }
             EE_UNITS_ACT_AIR_ANIMAL_PATH => {
-                uca(EE_UNITS_UCA_DO_AIR_ANIMAL_PATH, class, unit, 0, 0, 0, null_mut());
+                uca(EE_UNITS_UCA_DO_AIR_ANIMAL_PATH, [ch, uh], 0);
                 0
             }
             EE_UNITS_UPD_X_SPACESHIP_HOLDING => {
-                uca(EE_UNITS_UCA_DO_SPACESHIP_HOLDING, class, unit, 0, 0, 0, null_mut());
+                uca(EE_UNITS_UCA_DO_SPACESHIP_HOLDING, [ch, uh], 0);
                 0
             }
             EE_UNITS_ACT_FLY_OFF_MAP => {
-                uca(EE_UNITS_UCA_DO_FLY_OFF_MAP, class, unit, 0, 0, 0, null_mut());
+                uca(EE_UNITS_UCA_DO_FLY_OFF_MAP, [ch, uh], 0);
                 0
             }
             EE_UNITS_UPD_X_HELICOPTER_TRANSPORT_PATH => {
@@ -243,15 +222,7 @@ pub(crate) unsafe fn upd_call(ctx: *mut c_void, code: i32, a: i64, b: i64) -> Op
                 0
             }
             EE_UNITS_UPD_X_HELICOPTER_PRIEST_PATH => {
-                crate::units::uc_rest::game::ee_units_uc_rest(
-                    EE_UNITS_UC_DO_R_HELICOPTER_PRIEST_PATH,
-                    class,
-                    unit,
-                    0,
-                    0,
-                    0,
-                    null_mut(),
-                );
+                crate::units::uc_rest::game::call(EE_UNITS_UC_DO_R_HELICOPTER_PRIEST_PATH, (ch, uh), (0, 0, 0));
                 0
             }
             EE_UNITS_ACT_CIRCLE_SIDE => {
@@ -273,8 +244,13 @@ pub(crate) unsafe fn upd_call(ctx: *mut c_void, code: i32, a: i64, b: i64) -> Op
                 0
             }
             EE_UNITS_ACT_DESELECT => {
-                let owner = crate::units::cu_fwd_view::owner(uh) as usize as *mut c_void;
-                crate::units::group_host::ee_units_selection(owner, 7, unit, 0, null(), 0, false, false);
+                crate::units::group_host::selection_call(
+                    crate::units::cu_fwd_view::owner(uh),
+                    7,
+                    (uh, 0),
+                    &[],
+                    (false, false),
+                );
                 0
             }
             EE_UNITS_ACT_KILL => {

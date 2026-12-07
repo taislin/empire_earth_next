@@ -12,7 +12,6 @@ use crate::astar::area_geom::EeHullRect;
 use crate::astar::hull::EeHullPoint;
 
 /// One sub sector of a sector (`mSubSectors`' entry).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAStarSectorSub {
     pub id: u16,
@@ -21,7 +20,6 @@ pub struct EeAStarSectorSub {
 }
 
 /// One link of a sub sector (`mLinks`' entry: the other's id, then the two corner sub sectors or 0).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAStarSubSectorLink {
     pub id: u16,
@@ -45,11 +43,10 @@ pub struct EeAStarSubSectorLists {
 }
 
 /// `EEAIPathSector`'s members.
-#[repr(C)]
 #[derive(Debug)]
 pub struct EeAStarSectorRecord {
     /// the lists (`ee_astar_sector_*`)
-    pub lists: *mut EeAStarSectorLists,
+    pub lists: EeAStarSectorLists,
     /// `mBounds` (`U2DRectangle<long>`'s layout)
     pub bounds: EeHullRect,
     /// `mCenter` (`U2DPoint<long>`'s layout)
@@ -59,11 +56,10 @@ pub struct EeAStarSectorRecord {
 }
 
 /// `EEAIPathSubSector`'s members but the tiles.
-#[repr(C)]
 #[derive(Debug)]
 pub struct EeAStarSubSectorRecord {
     /// the lists (`ee_astar_sub_sector_*`)
-    pub lists: *mut EeAStarSubSectorLists,
+    pub lists: EeAStarSubSectorLists,
     /// `mLocation`: the tiles' center
     pub location: EeHullPoint,
     /// `mSector`: the `EEAIPathSector*`
@@ -80,6 +76,26 @@ pub struct EeAStarSubSectorRecord {
     pub player_id: i32,
     /// `mIsStale`: its path area is being repaired
     pub is_stale: bool,
+}
+
+impl EeAStarSectorRecord {
+    pub fn lists(&self) -> Option<&EeAStarSectorLists> {
+        Some(&self.lists)
+    }
+
+    pub fn lists_mut(&mut self) -> Option<&mut EeAStarSectorLists> {
+        Some(&mut self.lists)
+    }
+}
+
+impl EeAStarSubSectorRecord {
+    pub fn lists(&self) -> Option<&EeAStarSubSectorLists> {
+        Some(&self.lists)
+    }
+
+    pub fn lists_mut(&mut self) -> Option<&mut EeAStarSubSectorLists> {
+        Some(&mut self.lists)
+    }
 }
 
 impl EeAStarSectorLists {
@@ -150,7 +166,7 @@ impl EeAStarSubSectorLists {
 impl EeAStarSectorRecord {
     pub fn new() -> Self {
         Self {
-            lists: Box::into_raw(Box::default()),
+            lists: EeAStarSectorLists::default(),
             bounds: EeHullRect::default(),
             center: EeHullPoint::default(),
             id: 0,
@@ -158,31 +174,23 @@ impl EeAStarSectorRecord {
     }
 
     pub fn free(&mut self) {
-        if !self.lists.is_null() {
-            // SAFETY: allocated by `new`
-            drop(unsafe { Box::from_raw(self.lists) });
-            self.lists = std::ptr::null_mut();
-        }
+        self.lists = EeAStarSectorLists::default();
     }
 
     pub fn insert_sub(&mut self, id: u16, sub: u64) {
-        // SAFETY: allocated by `new`
-        unsafe { &mut *self.lists }.insert_sub(id, sub);
+        self.lists.insert_sub(id, sub);
     }
 
     pub fn add_neighbor(&mut self, continent: u64, unique: bool) {
-        // SAFETY: allocated by `new`
-        let lists = unsafe { &mut *self.lists };
         if unique {
-            lists.add_neighbor(continent);
+            self.lists.add_neighbor(continent);
         } else {
-            lists.neighbors.push(continent);
+            self.lists.neighbors.push(continent);
         }
     }
 
     pub fn add_path_area_id(&mut self, id: u16) {
-        // SAFETY: allocated by `new`
-        unsafe { &mut *self.lists }.add_path_area_id(id);
+        self.lists.add_path_area_id(id);
     }
 }
 
@@ -195,7 +203,7 @@ impl Default for EeAStarSectorRecord {
 impl EeAStarSubSectorRecord {
     pub fn new() -> Self {
         Self {
-            lists: Box::into_raw(Box::default()),
+            lists: EeAStarSubSectorLists::default(),
             location: EeHullPoint::default(),
             sector: 0,
             num_tiles: 0,
@@ -209,16 +217,11 @@ impl EeAStarSubSectorRecord {
     }
 
     pub fn free(&mut self) {
-        if !self.lists.is_null() {
-            // SAFETY: allocated by `new`
-            drop(unsafe { Box::from_raw(self.lists) });
-            self.lists = std::ptr::null_mut();
-        }
+        self.lists = EeAStarSubSectorLists::default();
     }
 
     pub fn neighbors(&self) -> &[u64] {
-        // SAFETY: allocated by `new`
-        &unsafe { &*self.lists }.neighbors
+        &self.lists.neighbors
     }
 }
 

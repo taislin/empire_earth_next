@@ -16,7 +16,6 @@ use crate::tech::calamity_record::{
 };
 
 /// An effect as its owner unit's id (`-1`: none) and its index in the owner's own list (`-1`: not there).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EeAreaEffectSavedRef {
     pub mOwner: u32,
@@ -30,7 +29,6 @@ impl Default for EeAreaEffectSavedRef {
 }
 
 /// One of a unit's own effects: its location and, for a morale from buildings, its recount flag and count.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeAreaEffectSavedOwn {
     pub mX: f32,
@@ -172,14 +170,14 @@ impl EeAreaEffectRunning {
     ///
     /// # Safety
     /// `io`'s callback is valid with its context.
-    pub unsafe fn save_to(&self, io: EeCalamityIoFfi) {
+    pub fn save_to(&self, io: EeCalamityIoFfi) {
         save(&mut FfiIo(io), self);
     }
     /// [`load`] over the game's file: the state read, or the read's error.
     ///
     /// # Safety
     /// As [`Self::save_to`].
-    pub unsafe fn load_from(io: EeCalamityIoFfi) -> Result<Self, i32> {
+    pub fn load_from(io: EeCalamityIoFfi) -> Result<Self, i32> {
         match load(&mut FfiIo(io)) {
             (0, r) => Ok(r),
             (code, _) => Err(code),

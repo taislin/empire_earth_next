@@ -26,7 +26,7 @@ fn host(op: i32, h: u64, i: [i64; 4]) -> i64 {
 ///
 /// # Safety
 /// `forest` is a live forest.
-pub unsafe fn ee_astar_forest_regrow(forest: u64, x: i32, y: i32, radius: i32, count: i32) -> bool {
+pub fn ee_astar_forest_regrow(forest: u64, x: i32, y: i32, radius: i32, count: i32) -> bool {
     if !cm_io::contains(forest, x, y) {
         return false;
     }
@@ -55,38 +55,38 @@ pub unsafe fn ee_astar_forest_regrow(forest: u64, x: i32, y: i32, radius: i32, c
 
 /// `EEAIArea::AreaRandomPoint`: a random tile of the area from the physics' stream (`URandom::Generate` draws, as
 /// the tile set's `GetRandomPoint(gPhysics->mRandom)`), (0, 0) when it is empty.
-///
-/// # Safety
-/// `area` a live area.
-pub(crate) unsafe fn ee_astar_area_random_point(area: u64) -> crate::astar::hull::EeHullPoint {
-    let tiles = cm_io::area_tiles(area) as *const ee_base::sparse::EeSparseArray;
-    if ee_base::sparse::ee_sparse_size(tiles) <= 0 {
-        return crate::astar::hull::EeHullPoint::new(0, 0);
-    }
-    let random = host(EE_ASTAR_CM_PHYSICS_RANDOM, 0, [0; 4]) as usize as *mut ee_base::random::EeURandom;
-    let p = (*tiles).set.random_point(&mut || ee_base::random::ee_urandom_generate(random));
-    crate::astar::hull::EeHullPoint::new(p.x as i32, p.y as i32)
+pub(crate) fn ee_astar_area_random_point(area: u64) -> crate::astar::hull::EeHullPoint {
+    crate::astar::objects::with_area(area, |_, tiles| {
+        if tiles.set.size() <= 0 {
+            return crate::astar::hull::EeHullPoint::new(0, 0);
+        }
+        let random = core::ptr::with_exposed_provenance_mut::<ee_base::random::EeURandom>(host(
+            EE_ASTAR_CM_PHYSICS_RANDOM,
+            0,
+            [0; 4],
+        ) as usize);
+        // SAFETY: `gPhysics->mRandom` is the live physics RNG on the simulation thread.
+        let p = tiles.set.random_point(&mut || unsafe { ee_base::random::ee_urandom_generate(random) });
+        crate::astar::hull::EeHullPoint::new(p.x, p.y)
+    })
+    .unwrap_or_else(|| crate::astar::hull::EeHullPoint::new(0, 0))
 }
 
 /// `EEAIRectangleArea::GetRandomPoint`: the area's random tile; when the map has no tile there, a random on-map tile
 /// of the area instead (`cm_inline::rect_on_map_point`; unchanged when there is none).
-///
-/// # Safety
-/// `area` a live rectangle area.
-pub(crate) unsafe fn ee_astar_rect_random_point(area: u64) -> crate::astar::hull::EeHullPoint {
+pub(crate) fn ee_astar_rect_random_point(area: u64) -> crate::astar::hull::EeHullPoint {
     let result = ee_astar_area_random_point(area);
-    let t = crate::world::WorldRead::begin();
-    let Some(map) = crate::world::WorldView::global(&t).and_then(|w| w.map()) else { return result };
-    if map.tile(result.x as i64, result.y as i64).is_some() {
+    let on_map = crate::world::game_hooks::with_world(|w| {
+        w.map().is_none_or(|m| m.tile(result.x as i64, result.y as i64).is_some())
+    });
+    if on_map {
         return result;
     }
-    let mut n = 0usize;
-    let points = ee_base::sparse::ee_sparse_points(cm_io::area_tiles(area), false, 1, &mut n);
-    let points = if n == 0 { &[][..] } else { std::slice::from_raw_parts(points, n) };
+    let points = cm_io::area_tile_points(area);
     let pick = crate::astar::cm_inline::rect_on_map_point(
-        points,
-        |p| map.tile(p.x as i64, p.y as i64).is_some(),
+        &points,
+        |p| crate::world::game_hooks::with_world(|w| w.map().is_some_and(|m| m.tile(p.x as i64, p.y as i64).is_some())),
         |a, b| host(EE_ASTAR_CM_RANDOM_RANGE, 0, [a as i64, b as i64, 0, 0]) as i32,
     );
-    pick.map_or(result, |p| crate::astar::hull::EeHullPoint::new(p.x as i32, p.y as i32))
+    pick.map_or(result, |p| crate::astar::hull::EeHullPoint::new(p.x, p.y))
 }

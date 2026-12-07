@@ -7,7 +7,8 @@
 //! other thread's records dropped), closed (no record after the game's end) and held (no record while on).
 
 use std::cell::{Cell, RefCell};
-use std::ffi::{c_void, CString};
+use std::fs::File;
+use std::io::{BufWriter, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -52,40 +53,19 @@ pub fn only_tags(tags: &[u32]) -> Vec<u32> {
     tags.iter().copied().take(4).collect()
 }
 
-/// The C library's stream (kept out of the generated headers).
-/// cbindgen:ignore
-mod crt {
-    use std::ffi::{c_char, c_void};
-    extern "C" {
-        pub fn fopen(path: *const c_char, mode: *const c_char) -> *mut c_void;
-        pub fn fwrite(data: *const c_void, size: usize, count: usize, file: *mut c_void) -> usize;
-        pub fn fflush(file: *mut c_void) -> i32;
-    }
-}
-use crt::{fflush, fopen, fwrite};
-
-struct Stream(*mut c_void);
-// SAFETY: the C library's stream is used only under `LOCK`
-unsafe impl Send for Stream {}
-unsafe impl Sync for Stream {}
-
 static FILTERS: Filters =
     Filters { exclusive: AtomicBool::new(false), closed: AtomicBool::new(false), held: AtomicBool::new(false) };
-static LOCK: Mutex<()> = Mutex::new(());
 
 /// The capture file, opened once at the first call (the game changes into its data root first: the path is
 /// absolute); None when `EE_SIM_CAPTURE` is unset or empty, or the open failed.
-fn stream() -> Option<&'static Stream> {
-    static FILE: OnceLock<Option<Stream>> = OnceLock::new();
+fn stream() -> Option<&'static Mutex<BufWriter<File>>> {
+    static FILE: OnceLock<Option<Mutex<BufWriter<File>>>> = OnceLock::new();
     FILE.get_or_init(|| {
         let path = std::env::var_os("EE_SIM_CAPTURE")?;
-        let path = CString::new(path.to_string_lossy().into_owned()).ok()?;
-        if path.as_bytes().is_empty() {
+        if path.is_empty() {
             return None;
         }
-        // SAFETY: two C strings
-        let f = unsafe { fopen(path.as_ptr(), c"wb".as_ptr()) };
-        (!f.is_null()).then_some(Stream(f))
+        File::create(path).ok().map(|f| Mutex::new(BufWriter::new(f)))
     })
     .as_ref()
 }
@@ -99,17 +79,9 @@ pub fn ee_app_capture_active() -> bool {
     stream().is_some()
 }
 
-/// `Only(tags, count)`: this thread's records of other tags are dropped (count 0 clears it; at most four).
-///
-/// # Safety
-/// `tags` points to `count` tags (or `count` is 0).
-pub unsafe fn ee_app_capture_only(tags: *const u32, count: u32) {
-    let tags = if count == 0 || tags.is_null() {
-        Vec::new()
-    } else {
-        // SAFETY: the caller's contract
-        only_tags(unsafe { std::slice::from_raw_parts(tags, count as usize) })
-    };
+/// `Only(tags)`: this thread's records of other tags are dropped (empty slice clears it; at most four).
+pub fn ee_app_capture_only(tags: &[u32]) {
+    let tags = if tags.is_empty() { Vec::new() } else { only_tags(tags) };
     ONLY.with(|o| *o.borrow_mut() = tags);
 }
 
@@ -141,31 +113,15 @@ pub fn commit(tag: u32, payload: &[u8]) {
         return;
     }
     let bytes = record_bytes(tag, payload);
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    // SAFETY: the open stream, under the lock
-    unsafe { fwrite(bytes.as_ptr().cast(), 1, bytes.len(), f.0) };
-}
-
-/// `Commit()`: the record of `tag` with `size` payload bytes.
-///
-/// # Safety
-/// `data` points to `size` bytes (or `size` is 0).
-pub unsafe fn ee_app_capture_commit(tag: u32, data: *const u8, size: usize) {
-    let payload = if size == 0 || data.is_null() {
-        &[][..]
-    } else {
-        // SAFETY: the caller's contract
-        unsafe { std::slice::from_raw_parts(data, size) }
-    };
-    commit(tag, payload);
+    let mut writer = f.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = writer.write_all(&bytes);
 }
 
 /// `Flush()`: the stream's buffer written out (EE-SIM's Quit, before the process ends).
 pub fn ee_app_capture_flush() {
     let Some(f) = stream() else { return };
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    // SAFETY: the open stream, under the lock
-    unsafe { fflush(f.0) };
+    let mut writer = f.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = writer.flush();
 }
 
 #[cfg(test)]

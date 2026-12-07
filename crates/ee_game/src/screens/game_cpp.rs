@@ -12,7 +12,6 @@ use core::ffi::c_void;
 use core::fmt;
 
 /// Bytes handed to a shim (valid for the call): `ee/EEScreensShims.h`'s `EeScreensShimText`.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeScreensShimText {
     pub ptr: *const u8,
@@ -1364,7 +1363,7 @@ shims! {
     fn mm_mouse_y(map: usize) -> f32 = obj_direct::mm_mouse_y;
     fn mm_form_mouse_x(map: usize) -> f32 = uit_direct::mm_form_mouse_x;
     fn mm_form_mouse_y(map: usize) -> f32 = uit_direct::mm_form_mouse_y;
-    fn mm_bounds() -> usize = mm_direct::mm_bounds;
+    fn mm_bounds_edge(edge: u32) -> f32 = mm_direct::mm_bounds_edge;
     fn mm_modifiers() -> u32 = input_direct::mm_modifiers;
     fn mm_action_mode(map: usize, mode: i64) = uit_direct::mm_action_mode;
     fn mm_action_point(map: usize, x: f32, y: f32) = ui15a_direct::mm_action_point;

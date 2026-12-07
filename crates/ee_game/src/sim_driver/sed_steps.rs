@@ -224,9 +224,7 @@ fn ghost_text() -> String {
 fn clear_ghosts() {
     gc::h(gc::O::RoGhostLock, 0, &[]);
     #[cfg(not(test))]
-    crate::gamecpp::world::ee_gamecpp_world_clear_ghosts(
-        core::ptr::addr_of_mut!(crate::gamecpp::global_objects::gWorld).cast(),
-    );
+    crate::gamecpp::world::ee_gamecpp_world_clear_ghosts(crate::gamecpp::global_objects::gWorld.as_mut_ptr().cast());
     gc::h(gc::O::RoGhostUnlock, 0, &[]);
 }
 
@@ -330,16 +328,7 @@ pub fn step(w: &[String]) -> Step {
             let a = x::sea_new(SEA_PLACE_UNIT, 0, &[]);
             let t = placed(f(5), f(3), f(4), tile_height(f(3) as i32, f(4) as i32));
             let animation = if w.len() > 6 { l(6) } else { 7 };
-            // SAFETY: the action's Rust record, sixteen floats
-            unsafe {
-                x::ee_screens_sew_place_push(
-                    x::sea_action(a),
-                    l(1) as i32,
-                    l(2) as i32,
-                    t.m.as_ptr() as *const f32,
-                    animation as i32,
-                )
-            };
+            x::ee_screens_sew_place_push(x::sea_action(a), l(1) as i32, l(2) as i32, &t.m, animation as i32);
             x::post_action(a);
             x::deref(a);
         }),
@@ -389,7 +378,7 @@ pub fn step(w: &[String]) -> Step {
                 if p == 0 {
                     continue;
                 }
-                let mut u = gc::pobj(p).mFirstUnit as usize;
+                let mut u = gc::pobj(p).mFirstUnit.raw();
                 while u != 0 {
                     out.push(format!(
                         "  unit {} type={} player={i} tile={},{}",
@@ -443,11 +432,8 @@ pub fn step(w: &[String]) -> Step {
                 ghost_at(ghost).mCanPlace = true;
             }
             gc::h(gc::O::RoGhostUnlock, 0, &[]);
-            // SAFETY: the unit tab's and the action's Rust objects
-            unsafe {
-                x::ee_screens_seun_set_under_mouse(x::unit_tab(), -1);
-                x::ee_screens_sew_put_down(x::sea_action(a));
-            }
+            x::ee_screens_seun_set_under_mouse(x::unit_tab(), -1);
+            x::ee_screens_sew_put_down(x::sea_action(a));
         }),
         "wall" => Box::new(|_: &mut Vec<String>| {
             // wall PLAYER TECHNOLOGY X0 Y0 X1 Y1
@@ -509,8 +495,7 @@ pub fn step(w: &[String]) -> Step {
             let screen = x::unit_tab();
             let word = if c == "drop" { 1 } else { 2 };
             let under = if w.len() > word { unit_ref(&w[word]) as i32 } else { -1 };
-            // SAFETY: the unit tab's and the actions' Rust objects
-            unsafe { x::ee_screens_seun_set_under_mouse(screen, under) };
+            x::ee_screens_seun_set_under_mouse(screen, under);
             let mut placed = true;
             if c == "drop" {
                 let a = MOVE.load(Ordering::Relaxed);
@@ -521,7 +506,7 @@ pub fn step(w: &[String]) -> Step {
                 let a = kept(&PLACE, SEA_PLACE_UNIT);
                 placed = x::ee_screens_sew_place_unit(x::sea_action(a), l(1) as i32) != 0;
             }
-            unsafe { x::ee_screens_seun_set_under_mouse(screen, -1) };
+            x::ee_screens_seun_set_under_mouse(screen, -1);
             clear_ghosts();
             out.push(format!("  placed {}", if placed { "1" } else { "0" }));
         }),
@@ -557,15 +542,13 @@ pub fn step(w: &[String]) -> Step {
         "newentry" => Box::new(|_: &mut Vec<String>| x::trigger_call(SETS_NEW_ENTRY, 0)),
         "ctype" => Box::new(|_: &mut Vec<String>| {
             // ctype TYPE: the condition's type combo box (types from 2), as a person picks it
-            // SAFETY: the condition screen's Rust object
-            let combo = unsafe { x::ee_screens_secd_handle(x::trigger_sub(1), 1) };
+            let combo = x::ee_screens_secd_handle(x::trigger_sub(1), 1);
             h(O::ComboSetSelection, combo, &[(l(1) - 2) as u32 as i64]);
             x::trigger_sub_op(1, SESC_CHANGE_TYPE);
         }),
         "etype" => Box::new(|_: &mut Vec<String>| {
             // etype TYPE ACTION: the effect's type combo box (types from 1), then its action combo
-            // SAFETY: the effect screen's Rust object
-            let combo = unsafe { x::ee_screens_sefx_handle(x::trigger_sub(2), 1) };
+            let combo = x::ee_screens_sefx_handle(x::trigger_sub(2), 1);
             h(O::ComboSetSelection, combo, &[(l(1) - 1) as u32 as i64]);
             x::trigger_sub_op(2, SESC_CHANGE_TYPE);
             h(O::ComboSetSelection, x::effect_controls().combos[0], &[l(2) as u32 as i64]);
@@ -760,9 +743,8 @@ pub fn step(w: &[String]) -> Step {
         "unittab" => Box::new(|out: &mut Vec<String>| {
             // the unit tab's placement state, its list state, rotation, cargo and ghosts
             let s = x::unit_tab();
-            // SAFETY: the unit tab's Rust object
-            let get = |what: u32| unsafe { x::ee_screens_seun_get(s, what) } as i32;
-            let angle = unsafe { x::ee_screens_seun_angle(s) };
+            let get = |what: u32| x::ee_screens_seun_get(s, what);
+            let angle = x::ee_screens_seun_angle(s);
             let mut line = format!(
                 "  unit tab flags={} under={} list={}/{}/{} angle={:.4} ghosts={}",
                 get(SEUN_GET_FLAGS),
@@ -804,43 +786,48 @@ pub fn step(w: &[String]) -> Step {
         }),
         "unitbuild" => Box::new(|_: &mut Vec<String>| {
             // unitbuild wall X0 Y0 X1 Y1 | gate X Y DIRECTION | cancel: the tab's build tools
-            // SAFETY: the unit tab group's parts (the EESEUnit)
             let s = x::ee_screens_segr_parts(x::tab_group(3));
-            let flags = unsafe { x::ee_screens_seun_get(x::unit_tab(), SEUN_GET_FLAGS) };
+            let flags = x::ee_screens_seun_get(x::unit_tab(), SEUN_GET_FLAGS);
             match w1 {
-                // SAFETY (these): the EESEUnit's wall and gate placements, live while the tab is
-                "wall" => unsafe {
-                    let wall = h(O::UnitBuildWall, s, &[]) as usize as *mut EeScreensBuildWallFields;
-                    (*wall).start = EeScreensPoint { x: f(2), y: f(3) };
-                    (*wall).end = EeScreensPoint { x: f(4), y: f(5) };
+                "wall" => {
+                    let wall = h(O::UnitBuildWall, s, &[]) as usize;
+                    // SAFETY: the EESEUnit's wall placement, live while the tab is
+                    unsafe {
+                        let w = wall as *mut EeScreensBuildWallFields;
+                        (*w).start = EeScreensPoint { x: f(2), y: f(3) };
+                        (*w).end = EeScreensPoint { x: f(4), y: f(5) };
+                    }
                     x::ee_screens_wall_build(wall); // PlaceWall
-                },
-                "gate" => unsafe {
-                    let gate = h(O::UnitBuildGate, s, &[]) as usize as *mut EeScreensBuildGateFields;
-                    (*gate).tile_x = l(2) as i32;
-                    (*gate).tile_y = l(3) as i32;
-                    (*gate).direction = l(4) as i32;
+                }
+                "gate" => {
+                    let gate = h(O::UnitBuildGate, s, &[]) as usize;
+                    // SAFETY: the EESEUnit's gate placement, live while the tab is
+                    unsafe {
+                        let g = gate as *mut EeScreensBuildGateFields;
+                        (*g).tile_x = l(2) as i32;
+                        (*g).tile_y = l(3) as i32;
+                        (*g).direction = l(4) as i32;
+                    }
                     x::ee_screens_gate_build(gate, f(2), f(3), l(4) as i32); // PlaceGate
-                },
-                _ => unsafe {
+                }
+                _ => {
                     if flags & 2 != 0 {
-                        x::ee_screens_wall_cancel(h(O::UnitBuildWall, s, &[]) as usize as *mut _);
+                        x::ee_screens_wall_cancel(h(O::UnitBuildWall, s, &[]) as usize);
                         // EndWall
                     }
                     if x::ee_screens_seun_get(x::unit_tab(), SEUN_GET_FLAGS) & 4 != 0 {
-                        x::ee_screens_gate_cancel(h(O::UnitBuildGate, s, &[]) as usize as *mut _);
+                        x::ee_screens_gate_cancel(h(O::UnitBuildGate, s, &[]) as usize);
                         // EndGate
                     }
-                },
+                }
             }
         }),
         "epoch" => Box::new(|out: &mut Vec<String>| {
             // epoch ROW START END: a player row's end epoch set, then its start epoch picked
             use crate::screens::editor_players::{EE_SCREENS_SEPL_ROW_END_EPOCH, EE_SCREENS_SEPL_ROW_START_EPOCH};
             let screen = x::player_tab();
-            // SAFETY: the player tab's Rust object
-            let start = unsafe { x::ee_screens_sepl_control(screen, l(1) as u32, EE_SCREENS_SEPL_ROW_START_EPOCH) };
-            let end = unsafe { x::ee_screens_sepl_control(screen, l(1) as u32, EE_SCREENS_SEPL_ROW_END_EPOCH) };
+            let start = x::ee_screens_sepl_control(screen, l(1) as u32, EE_SCREENS_SEPL_ROW_START_EPOCH);
+            let end = x::ee_screens_sepl_control(screen, l(1) as u32, EE_SCREENS_SEPL_ROW_END_EPOCH);
             h(O::ComboSetSelection, end, &[l(3) as u32 as i64]);
             h(O::ComboSetSelection, start, &[l(2) as u32 as i64]);
             fire(start, x::TRIGGER_SELECTION_CHANGED);
@@ -877,8 +864,7 @@ pub fn step(w: &[String]) -> Step {
             // tscreen select N|new|dup|delete|up|down|sort|name: the trigger tab's list buttons
             match w1 {
                 "select" => {
-                    // SAFETY: the trigger tab's Rust object
-                    let list = unsafe { x::ee_screens_sets_control(x::trigger_tab(), SETS_LIST, 0) };
+                    let list = x::ee_screens_sets_control(x::trigger_tab(), SETS_LIST, 0);
                     h(O::ListChangeSelection, list, &[l(2) as u32 as i64, 0, 0]);
                     x::trigger_call(SETS_SELECT_ENTRY, 0);
                 }
@@ -904,9 +890,8 @@ pub fn step(w: &[String]) -> Step {
         "tscreenstate" => Box::new(|out: &mut Vec<String>| {
             // the trigger tab's list, open sub-screen and the sub-screens' selections
             let s = x::trigger_tab();
-            // SAFETY: the trigger tab's Rust object
-            let list = unsafe { x::ee_screens_sets_control(s, SETS_LIST, 0) };
-            let screen = unsafe { x::ee_screens_sets_control(s, SETS_CURRENT_SCREEN, 0) } as isize as i32;
+            let list = x::ee_screens_sets_control(s, SETS_LIST, 0);
+            let screen = x::ee_screens_sets_control(s, SETS_CURRENT_SCREEN, 0) as isize as i32;
             let n = x::line_count(list);
             let mut line = format!("  tscreen screen={screen} storing={} list {n}:", h(O::TriggerStoring, 0, &[]));
             for k in 0..n.min(6) {
@@ -919,7 +904,7 @@ pub fn step(w: &[String]) -> Step {
             for k in 0..5u32 {
                 let mut selection = 0i32;
                 let mut has = false;
-                unsafe { x::ee_screens_sets_sub(s, k, &mut selection, &mut has) };
+                x::ee_screens_sets_sub(s, k, Some(&mut selection), Some(&mut has));
                 line += &format!(" s{k}={selection}{}", if has { "+" } else { "-" });
             }
             out.push(line);

@@ -11,7 +11,6 @@ use core::ffi::c_void;
 use ee_base::math::types::GeRectangle;
 
 /// `EEUIBUpgrade`'s members (ee/EEUIBUpgrade.h).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeScreensUpgradeFields {
     /// the improvement (0x10: help string only, 0xc: no cost)
@@ -31,7 +30,6 @@ pub struct EeScreensUpgradeFields {
 
 /// `EEUIFMGStatusBar`'s members (ee/EEUIFMGStatusBar.h): its parts (a `UIBitmap*` icon, two `UITextLabel*` value
 /// labels, a `UIStatusBar*`, two `GEBitmap*`s the destructor dereferences, the queued count's `GEText*`) and flags.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeScreensStatusBarFields {
     pub mIcon: *mut c_void,
@@ -51,7 +49,6 @@ pub struct EeScreensStatusBarFields {
 
 /// `EEUIMiniMap`'s members (ee/EEUIMiniMap.h): the `EEAMiniMap*` action, the view edges drawn, the flare, the four
 /// view edges (`GELine` GE shells the constructor makes and the kind's destructor frees) and the map's origin.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeScreensMiniMapFields {
     pub mAction: *mut c_void,
@@ -70,14 +67,12 @@ pub struct EeScreensMiniMapFields {
 
 /// `EEUIShellControl`'s slots (ee/EEUIShell.h): the C++ objects a kind's host cases need (the icon bar's bitmaps
 /// and sounds), untyped; NULL until set.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeScreensShellSlots {
     pub mSlots: [*mut c_void; 4],
 }
 
 /// `EEUISCIFormManager`'s flags and its open files (ee/EEUISCIFormManager.h).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeScreensSciFormFields {
     /// (Clear)
@@ -99,7 +94,6 @@ pub struct EeScreensSciFormFields {
 
 /// `EEUICPortrait`'s members (ee/EEUICPortrait.h): the level's `GEText*`, the face's `GEBitmap*`,
 /// the unit class's `EEButtonObject*` (loaded while shown), the level, the bars, the level shown and the unit's id.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeScreensPortraitFields {
     pub mText: *mut c_void,
@@ -114,7 +108,6 @@ pub struct EeScreensPortraitFields {
 }
 
 /// `EEUIFMGAttribute`'s members (ee/EEUIFMGAttribute.h): the level's `GEText*`, the level shown.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeScreensAttributeFields {
     pub mLevelText: *mut c_void,
@@ -124,7 +117,6 @@ pub struct EeScreensAttributeFields {
 
 /// `EEUIFMGStatusButton`'s C++ objects (ee/EEUIFMGStatusButton.h): the `EEButtonObject*`, the dither and icon
 /// `GEBitmap*`s, the queue count's `GEText*`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeScreensStatusButtonObjects {
     pub mButtonObject: *mut c_void,
@@ -136,7 +128,6 @@ pub struct EeScreensStatusButtonObjects {
 
 /// `EEUIBGenericBackground`'s numbers (ee/EEUIBGenericBackground.h): the opacity, the scale, the frame flags, the
 /// tint.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensBackgroundFields {
     pub mOpacity: f32,
@@ -152,7 +143,6 @@ pub struct EeScreensBackgroundFields {
 /// The box selection's and the right-drag command's C++ objects (ee/EEUICSelectUnits.h, EEUICCommandUnits.h):
 /// the `EEAMouseClick*` (the click; the command's listener), the `EEALasso*`, the arrow's `GEModel*` and
 /// `GETexture*`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeScreensSelectUnitsObjects {
     pub mClick: *mut c_void,
@@ -160,7 +150,6 @@ pub struct EeScreensSelectUnitsObjects {
 }
 
 /// The right-drag command's: its listener, the arrow's model and texture.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeScreensCommandUnitsObjects {
     pub mListener: *mut c_void,
@@ -172,7 +161,6 @@ pub struct EeScreensCommandUnitsObjects {
 
 /// One loaded icon of the status box (the original's `EEUIFMGStatusBox::sIconBitmaps[50]`, 0x14 bytes each): its
 /// cell in the icon textures and its `GEBitmap*`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeScreensIconBitmap {
     pub mRectangle: GeRectangle,
@@ -199,7 +187,6 @@ pub fn ee_screens_icon_bitmap(icon: i64) -> *mut EeScreensIconBitmap {
 /// The improvement button's call record's pointers (the C++ `EEUIBUpgradeCall` derives from it; its held text and
 /// reason follow): the `EEUIBUpgrade*`, the out text (a `UWideString*`: the tooltip, the refusal's reason, the new
 /// cost), the mouse location (a `const GE2DPoint*`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeScreensUpgradeCallObjects {
     pub mButton: *mut c_void,
@@ -209,7 +196,6 @@ pub struct EeScreensUpgradeCallObjects {
 
 /// The UI manager's call record's pointers (the C++ `EEUIManagerCall` derives from it; StartScenarioEditor's two
 /// names follow): the `EEUIManager*`, UpdateMouse's location (a `const GE2DPoint*`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeScreensManagerCallObjects {
     pub mManager: *mut c_void,
@@ -219,7 +205,6 @@ pub struct EeScreensManagerCallObjects {
 /// The status box's call record's pointers (the C++ `EEUIFMGStatusBoxCall` derives from it; the held text and
 /// LoadIcons' description follow, hud_direct.rs `BoxCallHead`): the box (an `EEUIFMGStatusBox*`, its record
 /// first), the unit (Fill, Refresh), the complex unit (UpdateQueuedCounts), LoadIcons' four `GETexture*`s.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeScreensStatusBoxCallObjects {
     pub mBox: *mut c_void,

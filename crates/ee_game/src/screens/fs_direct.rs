@@ -46,7 +46,7 @@ impl Str {
         let z: Vec<u8> = text.iter().copied().take_while(|&b| b != 0).chain([0]).collect();
         let mut s = EeFsString::blank();
         // SAFETY: a record to initialise, a C string
-        unsafe { ee_ustring_init_text(s.us(), z.as_ptr() as *const c_char) };
+        unsafe { ee_ustring_init_text(s.us(), z.as_ptr().cast::<c_char>()) };
         Str(s)
     }
 }
@@ -65,7 +65,7 @@ impl Drop for Str {
 ///
 /// # Safety
 /// `at` is writable for an `EeFsSpec`.
-unsafe extern "C" fn make_spec(at: *mut c_void) {
+unsafe fn make_spec(at: *mut c_void) {
     let s = at as *mut EeFsSpec;
     // SAFETY: the contract; a fresh record (the slot's zeroed memory) written whole, then initialised
     unsafe {
@@ -109,14 +109,14 @@ pub(crate) fn set_directory_startup(s: *mut EeFsSpec, tail: &[u8]) {
     d.extend(tail.iter().copied().take_while(|&b| b != 0));
     d.push(0);
     // SAFETY: a live spec; a C string
-    unsafe { ee_ustring_assign_text((*s).directory.us(), d.as_ptr() as *const c_char) }
+    unsafe { ee_ustring_assign_text((*s).directory.us(), d.as_ptr().cast::<c_char>()) }
 }
 
 /// `spec->SetFile(text)`.
 fn set_file(s: *mut EeFsSpec, t: EeScreensShimText) {
     let z = c_text(t);
     // SAFETY: a live spec; a C string
-    unsafe { ee_ustring_assign_text((*s).file.us(), z.as_ptr() as *const c_char) }
+    unsafe { ee_ustring_assign_text((*s).file.us(), z.as_ptr().cast::<c_char>()) }
 }
 
 /// `EEShimOut(out, spec->GetFile())`.
@@ -185,7 +185,7 @@ pub(crate) fn spec_first_file(search: usize, pattern: EeScreensShimText, found: 
     unsafe {
         cppfile::ee_fs_file_first_file(
             spec_of(search),
-            p.as_ptr() as *const c_char,
+            p.as_ptr().cast::<c_char>(),
             spec_of(found),
             startup(false),
             startup(true),
@@ -429,7 +429,7 @@ pub(crate) fn cem_delete_file(t: EeScreensShimText) {
 /// `EEScratch<FSFileSpec>(kScratchCEMDelete).Delete() == kErrorOK`.
 pub(crate) fn cem_delete() -> bool {
     // SAFETY: the live scratch spec
-    unsafe { cppfile::file_delete(spec_slot(S::kScratchCEMDelete).cast()) == 0 as i32 }
+    unsafe { cppfile::file_delete(spec_slot(S::kScratchCEMDelete).cast()) == 0_i32 }
 }
 
 pub(crate) fn cem_directory_volume() {
@@ -499,7 +499,7 @@ pub(crate) fn cem_file_checksum(t: EeScreensShimText) -> u64 {
     unsafe {
         crate::gamecpp::entry::ee_gamecpp_entry_file_checksum(
             directory.cast(),
-            &pattern.0 as *const EeFsString as *const c_void,
+            core::ptr::from_ref(&pattern.0).cast(),
             0,
         ) as u64
     }

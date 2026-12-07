@@ -12,14 +12,13 @@ impl UcgSeaRust for Mock {
 fn only_cattails_find_their_water_tile() {
     let mut h = Mock::default().answer(EE_UNITS_UC_THIS_UNIT_TYPE, 7);
     let mut out: [i32; 2] = [-1, -1];
-    let tile = OutTile { x: &mut out[0], y: &mut out[1] };
-    // SAFETY: a local out tile
-    unsafe { ambient_location_to_tile(&mut h, 1, [2.5, 3.5, 4.0], tile) };
+    let (x, y) = out.split_at_mut(1);
+    ambient_location_to_tile(&mut h, 1, [2.5, 3.5, 4.0], OutTile { x: &mut x[0], y: &mut y[0] });
     assert_eq!(out, [-1, -1]);
     assert!(!h.has(EE_UNITS_UCG_WORLD_LINE));
     let mut h = Mock::default().answer(EE_UNITS_UC_THIS_UNIT_TYPE, UNIT_TYPE_AMB_CATTAILS_1);
-    // SAFETY: a local out tile (the mock's line has no direction: the point stays at the origin)
-    unsafe { ambient_location_to_tile(&mut h, 1, [2.5, 3.5, 4.0], tile) };
+    let (x, y) = out.split_at_mut(1);
+    ambient_location_to_tile(&mut h, 1, [2.5, 3.5, 4.0], OutTile { x: &mut x[0], y: &mut y[0] });
     assert_eq!(out, [0, 0]);
     assert!(h.has(EE_UNITS_UCG_WORLD_LINE));
 }
@@ -42,9 +41,8 @@ fn a_submarine_tile_asks_the_ground_under_the_cruise_depth() {
         .float(EE_UNITS_UCG_CRUISE_ALTITUDE_OF, [1.0, 0.0, 0.0, 0.0])
         .float(EE_UNITS_UCG_GROUND_POINT, [0.0, 0.0, 0.5, 0.0]);
     let mut out: [i32; 2] = [-1, -1];
-    let tile = OutTile { x: &mut out[0], y: &mut out[1] };
-    // SAFETY: a local out tile
-    unsafe { submerged_location_to_tile(&mut h, 1, [6.5, 7.5, 3.0], tile) };
+    let (x, y) = out.split_at_mut(1);
+    submerged_location_to_tile(&mut h, 1, [6.5, 7.5, 3.0], OutTile { x: &mut x[0], y: &mut y[0] });
     assert_eq!(out, [0, 0]);
     assert_eq!(h.ops(), [EE_UNITS_UCG_CRUISE_ALTITUDE_OF, EE_UNITS_UCG_WORLD_LINE, EE_UNITS_UCG_GROUND_POINT]);
 }
@@ -138,13 +136,12 @@ fn each_wheel_updates() {
 fn the_water_and_cruise_tiles() {
     let mut h = Mock::default().float(EE_UNITS_UCG_CRUISE_ALTITUDE_OF, [3.0, 0.0, 0.0, 0.0]);
     let mut out: [i32; 2] = [-1, -1];
-    let tile = OutTile { x: &mut out[0], y: &mut out[1] };
-    // SAFETY: a local out tile
-    unsafe { location_to_tile_at(&mut h, 1, [6.5, 7.5, 3.0], tile, true) };
+    let (x, y) = out.split_at_mut(1);
+    location_to_tile_at(&mut h, 1, [6.5, 7.5, 3.0], OutTile { x: &mut x[0], y: &mut y[0] }, true);
     assert!(h.has(EE_UNITS_UCG_CRUISE_ALTITUDE_OF));
     let mut h = Mock::default();
-    // SAFETY: a local out tile
-    unsafe { location_to_tile_at(&mut h, 1, [6.5, 7.5, 3.0], tile, false) };
+    let (x, y) = out.split_at_mut(1);
+    location_to_tile_at(&mut h, 1, [6.5, 7.5, 3.0], OutTile { x: &mut x[0], y: &mut y[0] }, false);
     assert!(!h.has(EE_UNITS_UCG_CRUISE_ALTITUDE_OF));
     assert_eq!(out, [0, 0]);
 }

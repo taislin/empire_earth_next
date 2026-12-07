@@ -8,7 +8,7 @@
 #![allow(clippy::unnecessary_cast)] // c_long is i32 on Windows, i64 on LP64
 #![allow(clippy::needless_range_loop)] // the C++'s loops over parallel arrays
 
-use crate::ai::lua_host::Host;
+use crate::ai::lua_host::LuaHost;
 use crate::ai::next_save::{EeAiNextEvent, EeAiNextSpot, NextSave, OrderResult, PLAYERS, RESOURCES, RING};
 
 /// `kNextThreatRange`: tiles: seen enemy soldiers this near a resource keep gatherers off it
@@ -97,8 +97,8 @@ pub struct NextState {
     pub forests_x: i32,
     pub forests_y: i32,
     pub forests_time: u32,
-    /// the script's Lua state (null until the first step)
-    pub lua: *mut Host,
+    /// the script's Lua state (`None` until the first step)
+    pub lua: Option<LuaHost>,
     pub ai: Vec<u8>,
     pub script: Vec<u8>,
     pub started: bool,
@@ -108,7 +108,7 @@ pub struct NextState {
     pub results: Vec<OrderResult>,
     pub errors: i32,
     /// TEST ONLY (EE_AI_SAVE_CHECK): a Lua state restored from the last save's bytes
-    pub shadow: *mut Host,
+    pub shadow: Option<LuaHost>,
 }
 
 impl Default for NextState {
@@ -138,7 +138,7 @@ impl Default for NextState {
             forests_x: -1,
             forests_y: -1,
             forests_time: 0,
-            lua: std::ptr::null_mut(),
+            lua: None,
             ai: Vec::new(),
             script: Vec::new(),
             started: false,
@@ -147,18 +147,7 @@ impl Default for NextState {
             restore_bytes: Vec::new(),
             results: Vec::new(),
             errors: 0,
-            shadow: std::ptr::null_mut(),
-        }
-    }
-}
-
-impl Drop for NextState {
-    fn drop(&mut self) {
-        for h in [self.lua, self.shadow] {
-            if !h.is_null() {
-                // SAFETY: the record owns its Lua states
-                unsafe { crate::ai::lua_host::free(h) };
-            }
+            shadow: None,
         }
     }
 }
@@ -714,8 +703,7 @@ mod tests {
 
     #[test]
     fn save_round_trip() {
-        let mut s = NextState::default();
-        s.epoch = 2;
+        let mut s = NextState { epoch: 2, ..NextState::default() };
         s.event_add(1, 3, 4);
         s.spots.push(Spot { player: 2, x: 1, y: 2, time: 3, unit: 0 });
         s.threats.push(Spot { player: 2, x: 5, y: 6, time: 7, unit: 8 });

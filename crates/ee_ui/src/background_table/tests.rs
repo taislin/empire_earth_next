@@ -67,7 +67,7 @@ impl FakeFile {
         let mut b = [0u8; 4];
         let r = self.read(&mut b);
         if r == 0 {
-            *count = u32::from_le_bytes(b) as u32;
+            *count = u32::from_le_bytes(b);
         }
         r
     }

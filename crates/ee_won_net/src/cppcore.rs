@@ -24,25 +24,18 @@ use std::sync::{Arc, Mutex};
 use crate::buffer::ee_won_bytes_copy;
 use crate::buffer::{ee_won_bytes_data, ee_won_bytes_length, EeWonByteBuffer};
 use crate::ipobj::{ee_won_ipaddr_free, EeWonIpAddr};
-use crate::opobj::{EeWonAsyncOp, EeWonCompletion, HeldRef};
+use crate::opobj::{EeWonAsyncOp, EeWonCompletion};
 use crate::qsock::{EeWonQueueSocket, QueueSocketHost};
 use crate::rc::WonObj;
-use crate::servconn::{
-    ee_won_servconn_connect_callback, ee_won_servconn_keep_alive_callback, EeWonServerConn, ServerConnHost,
-};
+use crate::servconn::{EeWonServerConn, ServerConnHost};
 use crate::sockobj::{EeWonAsyncSocket, EeWonAsyncSocketHooks};
 use crate::sockop::{EeWonSocketOp, EeWonSocketOpBaseHooks};
 use crate::sockops::{ee_won_socketop_address, ee_won_socketop_received};
 use crate::sockthread::SocketOpHost;
 use crate::status::*;
 use crate::thread::{ContainerHost, TimerHost};
-use crate::udpmgr::{
-    ee_won_udpmanager_queue_op, ee_won_udpmanager_recv, ee_won_udpmanager_send, EeWonUdpManager, UdpHost,
-};
-use crate::udpops::{
-    ee_won_udprecvop_address, ee_won_udprecvop_recv, ee_won_udprecvop_set_address, ee_won_udprecvop_set_msg,
-    ee_won_udprecvop_set_verifier, ee_won_udpsendrecvop_recv_done, EeWonUdpRecvOp, EeWonUdpSendRecvOp, UdpOpHost,
-};
+use crate::udpmgr::{EeWonUdpManager, UdpHost};
+use crate::udpops::{EeWonUdpRecvOp, EeWonUdpSendRecvOp, UdpOpHost};
 
 /// A C++ call on one object.
 pub type EeWonCoreFn = Option<unsafe extern "C" fn(object: *mut c_void)>;
@@ -184,7 +177,7 @@ pub struct EeWonCoreHooks {
 
 /// `new RustServerOp(op)`: the C++ op of a Rust op on the op base (it takes `op`; no reference yet). ServerOp.cpp
 /// sets it at start-up ([`ee_won_core_set_new_host_op`]): a program without the class has none.
-pub type EeWonNewHostOp = Option<unsafe extern "C" fn(op: *mut crate::hostop::EeWonHostOp) -> *mut c_void>;
+pub type EeWonNewHostOp = Option<unsafe fn(op: *mut crate::hostop::EeWonHostOp) -> *mut c_void>;
 static NEW_HOST_OP: Mutex<EeWonNewHostOp> = Mutex::new(None);
 
 /// Sets the maker of a Rust op's C++ op.
@@ -315,17 +308,19 @@ pub(crate) fn ref_release(o: *mut c_void) {
 }
 
 /// A reference held for a scope (a by-value `SmartPtr`); none for null.
-pub(crate) struct Hold(Option<HeldRef>);
+pub(crate) struct Hold(WonObj);
 pub(crate) fn hold(o: *mut c_void) -> Hold {
-    if o.is_null() {
-        return Hold(None);
-    }
-    let c = core();
-    Hold(Some(HeldRef::new(o, c.and_then(|c| c.ref_add), c.and_then(|c| c.ref_release))))
+    ref_add(o);
+    Hold(WonObj::of(o))
 }
 impl Hold {
     pub(crate) fn get(&self) -> *mut c_void {
-        self.0.as_ref().map_or(null_mut(), HeldRef::get)
+        self.0.ptr()
+    }
+}
+impl Drop for Hold {
+    fn drop(&mut self) {
+        ref_release(self.0.ptr());
     }
 }
 
@@ -377,10 +372,7 @@ pub(crate) fn bind_local(s: *mut c_void, port: u16) -> i32 {
 // ---- an op's, a completion's and a socket's calls
 
 /// `op->Kill(true)` for the op table (AsyncOp.cpp's HookOpKill until R6 WON lobby and network round 44).
-///
-/// # Safety
-/// `o` is a live C++ op.
-pub unsafe extern "C" fn ee_won_cpp_op_kill(o: *mut c_void) {
+pub fn ee_won_cpp_op_kill(o: *mut c_void) {
     crate::cppnet::op_kill(o, true)
 }
 
@@ -390,17 +382,16 @@ pub unsafe extern "C" fn ee_won_cpp_op_kill(o: *mut c_void) {
 /// # Safety
 /// `o` is a live C++ socket op.
 pub unsafe extern "C" fn ee_won_cpp_socket_thread_add(o: *mut c_void) {
-    // SAFETY: the contract
-    unsafe { crate::apicore::ee_won_api_socket_op(o, true) }
+    crate::apicore::ee_won_api_socket_op(o, true)
 }
 
-pub(crate) unsafe extern "C" fn n_ref_add(o: *mut c_void) {
+pub(crate) fn n_ref_add(o: *mut c_void) {
     ref_add(o)
 }
-pub(crate) unsafe extern "C" fn n_ref_release(o: *mut c_void) {
+pub(crate) fn n_ref_release(o: *mut c_void) {
     ref_release(o)
 }
-pub(crate) unsafe extern "C" fn n_completion_call(c: *mut c_void, o: *mut c_void) {
+pub(crate) unsafe fn n_completion_call(c: *mut c_void, o: *mut c_void) {
     // SAFETY: the caller's live completion and op
     if unsafe { crate::opobj::run_rust_completion(c, o) } {
         return;
@@ -410,41 +401,41 @@ pub(crate) unsafe extern "C" fn n_completion_call(c: *mut c_void, o: *mut c_void
         unsafe { h(c, o) };
     }
 }
-pub(crate) unsafe extern "C" fn n_op_status(o: *mut c_void) -> i32 {
+pub(crate) fn n_op_status(o: *mut c_void) -> i32 {
     op(o).map_or(WS_NONE, EeWonAsyncOp::status) as i32
 }
-pub(crate) unsafe extern "C" fn n_op_killed(o: *mut c_void) -> bool {
+pub(crate) fn n_op_killed(o: *mut c_void) -> bool {
     op(o).is_some_and(EeWonAsyncOp::killed)
 }
-pub(crate) unsafe extern "C" fn n_op_mode(o: *mut c_void) -> i32 {
+pub(crate) fn n_op_mode(o: *mut c_void) -> i32 {
     op(o).map_or(0, EeWonAsyncOp::run_mode)
 }
-pub(crate) unsafe extern "C" fn n_op_completion(o: *mut c_void) -> *mut c_void {
+pub(crate) fn n_op_completion(o: *mut c_void) -> *mut c_void {
     op(o).map_or(null_mut(), EeWonAsyncOp::completion)
 }
-pub(crate) unsafe extern "C" fn n_op_set_completion(o: *mut c_void, c: *mut c_void) {
+pub(crate) unsafe fn n_op_set_completion(o: *mut c_void, c: *mut c_void) {
     if let Some(x) = op(o) {
         // SAFETY: a live completion or null; the op takes its own reference
         unsafe { x.set_completion(c) };
     }
 }
 /// `RunAsync(t)`: `Run(OP_MODE_ASYNC, t)` with the `long` taken as the unsigned timeout
-pub(crate) unsafe extern "C" fn n_op_run_async(o: *mut c_void, t: i32) {
+pub(crate) fn n_op_run_async(o: *mut c_void, t: i32) {
     if let Some(x) = op(o) {
         x.run(1, t as u32);
     }
 }
-pub(crate) unsafe extern "C" fn n_op_kill(o: *mut c_void) {
+pub(crate) fn n_op_kill(o: *mut c_void) {
     if let Some(x) = op(o) {
         x.kill(true);
     }
 }
-pub(crate) unsafe extern "C" fn n_op_finish(o: *mut c_void, s: i32) {
+pub(crate) fn n_op_finish(o: *mut c_void, s: i32) {
     if let Some(x) = op(o) {
         x.finish(s as Status);
     }
 }
-pub(crate) unsafe extern "C" fn n_op_force_finish(o: *mut c_void, s: i32) {
+pub(crate) fn n_op_force_finish(o: *mut c_void, s: i32) {
     if let Some(x) = op(o) {
         x.force_finish(s as Status);
     }
@@ -629,7 +620,7 @@ impl Datagram {
     fn of(o: *mut c_void) -> Datagram {
         let so = socket_op(o);
         if so.is_null() {
-            return Datagram { bytes: Hold(None), from: null_mut() };
+            return Datagram { bytes: Hold(WonObj::NULL), from: null_mut() };
         }
         // SAFETY: the op's live Rust object
         let bytes = hold(unsafe { ee_won_socketop_received(so) });
@@ -682,7 +673,8 @@ fn manager_completion(m: *mut c_void) -> *mut c_void {
         let mo = object_of(manager.get(), EeWonCoreObject::UdpManager) as *const EeWonUdpManager;
         if !mo.is_null() {
             // SAFETY: the manager's live Rust object; the datagram's bytes and sender live for the call
-            unsafe { ee_won_udpmanager_recv(mo, d.bytes.get(), data, length, d.from) };
+            let slice = unsafe { crate::ffi::bytes(data, length) };
+            unsafe { (*mo).recv(d.bytes.get() as usize, slice, &*d.from) };
         }
     })
 }
@@ -700,7 +692,8 @@ fn recv_op_completion(r: *mut c_void) -> *mut c_void {
         let ro = object_of(recv.get(), EeWonCoreObject::UdpRecv) as *const EeWonUdpRecvOp;
         if !ro.is_null() {
             // SAFETY: the op's live Rust object; the datagram lives for the call
-            unsafe { ee_won_udprecvop_recv(ro, data, length, d.from) };
+            let slice = unsafe { crate::ffi::bytes(data, length) };
+            unsafe { (*ro).recv(slice, &*d.from) };
         }
     })
 }
@@ -713,7 +706,7 @@ fn wait_completion(r: *mut c_void) -> *mut c_void {
         let so = object_of(request.get(), EeWonCoreObject::UdpSendRecv) as *const EeWonUdpSendRecvOp;
         if !so.is_null() {
             // SAFETY: the request's live Rust object
-            unsafe { ee_won_udpsendrecvop_recv_done(so, o) };
+            unsafe { (*so).recv_done(WonObj::of(o)) };
         }
     })
 }
@@ -771,28 +764,22 @@ impl UdpHost for NativeUdpHost {
         if r.is_null() {
             EeWonIpAddr::default()
         } else {
-            // SAFETY: the op's live Rust object; ee_won_udprecvop_address returns a boxed copy
-            let a = unsafe { ee_won_udprecvop_address(r) };
-            if a.is_null() {
-                EeWonIpAddr::default()
-            } else {
-                // SAFETY: owned box
-                *unsafe { Box::from_raw(a) }
-            }
+            // SAFETY: the op's live Rust object
+            unsafe { (*r).address() }
         }
     }
     fn recv_set_address(&self, o: WonObj, a: &EeWonIpAddr) {
         let r = udp_recv(o.ptr());
         if !r.is_null() {
             // SAFETY: the op's live Rust object; the value is copied
-            unsafe { ee_won_udprecvop_set_address(r, a) };
+            unsafe { (*r).set_address(a) };
         }
     }
     fn recv_set_msg(&self, o: WonObj, b: WonObj) {
         let r = udp_recv(o.ptr());
         if !r.is_null() {
             // SAFETY: the op's live Rust object; the buffer live or null
-            unsafe { ee_won_udprecvop_set_msg(r, b.ptr()) };
+            unsafe { (*r).set_msg(b) };
         }
     }
     fn recv_check(&self, o: WonObj, data: &[u8]) -> Option<Status> {
@@ -916,14 +903,14 @@ impl UdpOpHost for NativeUdpOpHost {
         let mo = object_of(m.ptr(), EeWonCoreObject::UdpManager) as *const EeWonUdpManager;
         if !mo.is_null() {
             // SAFETY: the manager's live Rust object
-            unsafe { ee_won_udpmanager_queue_op(mo, o.ptr(), t) };
+            unsafe { (*mo).queue_op(o.addr(), t) };
         }
     }
     fn manager_send(&self, m: WonObj, b: WonObj, a: &EeWonIpAddr) {
         let mo = object_of(m.ptr(), EeWonCoreObject::UdpManager) as *const EeWonUdpManager;
         if !mo.is_null() {
             // SAFETY: the manager's live Rust object; the value is copied
-            unsafe { ee_won_udpmanager_send(mo, b.ptr(), a) };
+            unsafe { (*mo).send(b.addr(), a) };
         }
     }
     fn new_wait(&self, r: WonObj, a: &EeWonIpAddr) -> WonObj {
@@ -936,7 +923,7 @@ impl UdpOpHost for NativeUdpOpHost {
         if !wo.is_null() {
             let check = core().map_or(null_mut(), |c| c.udp_response_check);
             // SAFETY: the new op's Rust object
-            unsafe { ee_won_udprecvop_set_verifier(wo, check, r) };
+            unsafe { (*wo).set_verifier(check as usize, r as usize) };
             // a request with a Rust body: its reply check is called here, not through the C++ virtuals
             let so = object_of(r, EeWonCoreObject::UdpSendRecv) as *const EeWonUdpSendRecvOp;
             // SAFETY: the request's live Rust object; the new op's
@@ -1016,7 +1003,7 @@ pub fn native_container() -> Box<dyn ContainerHost> {
     Box::new(NativeContainerHost)
 }
 
-unsafe extern "C" fn n_t_continue(o: *mut c_void) -> i32 {
+unsafe fn n_t_continue(o: *mut c_void) -> i32 {
     // SAFETY: the table's contract: a live socket op
     core().and_then(|c| c.socketop_continue).map_or(WS_NONE as i32, |h| unsafe { h(o) })
 }
@@ -1064,13 +1051,13 @@ pub static NATIVE_SOCKET_THREAD: NativeSocketThreadHost = NativeSocketThreadHost
 /// A call passed to the core table (the default without one).
 macro_rules! pass {
     ($name:ident, $field:ident, ($($a:ident: $t:ty),*) -> $r:ty, $default:expr) => {
-        pub(crate) unsafe extern "C" fn $name($($a: $t),*) -> $r {
+        pub(crate) unsafe fn $name($($a: $t),*) -> $r {
             // SAFETY: the table's contract
             core().and_then(|c| c.$field).map_or($default, |h| unsafe { h($($a),*) })
         }
     };
     ($name:ident, $field:ident, ($($a:ident: $t:ty),*)) => {
-        pub(crate) unsafe extern "C" fn $name($($a: $t),*) {
+        pub(crate) unsafe fn $name($($a: $t),*) {
             if let Some(h) = core().and_then(|c| c.$field) {
                 // SAFETY: the table's contract
                 unsafe { h($($a),*) };
@@ -1082,7 +1069,7 @@ pass!(n_so_start, socketop_start, (o: *mut c_void) -> i32, WS_NONE as i32);
 pass!(n_so_thread_add, socket_thread_add, (o: *mut c_void));
 pass!(n_bytes_of, bytes_of, (b: *mut c_void) -> *const EeWonByteBuffer, std::ptr::null());
 /// A new `ByteBuffer` adopting the bytes, with one reference (the C++ makes it, the reference is taken here).
-pub(crate) unsafe extern "C" fn n_bytes_adopt(b: *mut EeWonByteBuffer) -> *mut c_void {
+pub(crate) unsafe fn n_bytes_adopt(b: *mut EeWonByteBuffer) -> *mut c_void {
     // SAFETY: the table's contract: a new buffer the C++ takes
     let o = core().and_then(|c| c.bytes_adopt).map_or(null_mut(), |h| unsafe { h(b) });
     ref_add(o);
@@ -1092,7 +1079,7 @@ pub(crate) unsafe extern "C" fn n_bytes_adopt(b: *mut EeWonByteBuffer) -> *mut c
 /// chain's `ByteBufferPtr*` as it is: one pointer holding one reference (AsyncOp.cpp's CoreTransform made a second
 /// smart pointer of it and gave its reference back, until R6 WON lobby and network round 37). A table that still
 /// has the C++ call (the drivers') is asked instead.
-pub(crate) unsafe extern "C" fn n_transform(s: *mut c_void, m: *mut *mut c_void, send: bool) -> i32 {
+pub(crate) unsafe fn n_transform(s: *mut c_void, m: *mut *mut c_void, send: bool) -> i32 {
     if let Some(h) = core().and_then(|c| c.transform) {
         // SAFETY: the table's contract
         return unsafe { h(s, m, send) };
@@ -1106,7 +1093,7 @@ pub(crate) unsafe extern "C" fn n_transform(s: *mut c_void, m: *mut *mut c_void,
     }
 }
 // a receive op's target file (the deleted CoreFileOpen / Write / Close / SetTime of AsyncOp.cpp)
-unsafe extern "C" fn n_file_open(p: *const u8, n: usize, binary: bool, append: bool) -> *mut c_void {
+unsafe fn n_file_open(p: *const u8, n: usize, binary: bool, append: bool) -> *mut c_void {
     let mode = match (binary, append) {
         (true, true) => c"a+b",
         (true, false) => c"wb",
@@ -1117,7 +1104,7 @@ unsafe extern "C" fn n_file_open(p: *const u8, n: usize, binary: bool, append: b
     let path = unsafe { crate::ffi::bytes(p, n) };
     crate::cfile::CFile::open_bytes(path, mode).map_or(null_mut(), crate::cfile::CFile::into_raw)
 }
-unsafe extern "C" fn n_file_write(f: *mut c_void, d: *const u8, n: usize) -> usize {
+unsafe fn n_file_write(f: *mut c_void, d: *const u8, n: usize) -> usize {
     // SAFETY: the caller's open file (n_file_open's) and bytes; the file stays the caller's
     let (file, data) = unsafe { (crate::cfile::CFile::from_raw(f), crate::ffi::bytes(d, n)) };
     file.map_or(0, |mut file| {
@@ -1126,18 +1113,18 @@ unsafe extern "C" fn n_file_write(f: *mut c_void, d: *const u8, n: usize) -> usi
         wrote
     })
 }
-unsafe extern "C" fn n_file_close(f: *mut c_void) -> i32 {
+unsafe fn n_file_close(f: *mut c_void) -> i32 {
     // SAFETY: the caller's open file (n_file_open's), closed once
     unsafe { crate::cfile::CFile::from_raw(f) }.map_or(-1, crate::cfile::CFile::close)
 }
-unsafe extern "C" fn n_file_set_time(p: *const u8, n: usize, t: i64) {
+unsafe fn n_file_set_time(p: *const u8, n: usize, t: i64) {
     // SAFETY: the caller's bytes
     crate::hostnative::set_file_time(unsafe { crate::ffi::bytes(p, n) }, t);
 }
 /// A progress chunk (the deleted `CoreProgress` and `RecvChunkOp`, R6 WON lobby and network round 36): a new plain
 /// op whose subject is the receiving op `o`, with the completion `c`, run in the receiving op's mode with no
 /// timeout; it finishes at once.
-unsafe extern "C" fn n_progress(o: *mut c_void, c: *mut c_void) {
+unsafe fn n_progress(o: *mut c_void, c: *mut c_void) {
     let chunk = hold(new_plain_op());
     let Some(x) = op(chunk.get()) else { return };
     // SAFETY: the live receiving op and its completion
@@ -1145,14 +1132,13 @@ unsafe extern "C" fn n_progress(o: *mut c_void, c: *mut c_void) {
         x.set_subject(o);
         x.set_completion(c);
     }
-    // SAFETY: the live receiving op
-    x.run(unsafe { n_op_mode(o) }, 0);
+    x.run(n_op_mode(o), 0);
 }
 /// `AsyncSocket::Accept` (R6 WON lobby and network round 36: the C++ body and AsyncOp.cpp's CoreAccept are gone):
 /// under the socket's lock the system accept, then a new socket of the same class (the virtual `Duplicate`) that
 /// adopts the handle and takes the peer as its destination. On success `*out` is the new socket with one
 /// reference; a failure leaves `*out`.
-pub(crate) unsafe extern "C" fn n_accept(s: *mut c_void, out: *mut *mut c_void) -> i32 {
+pub(crate) unsafe fn n_accept(s: *mut c_void, out: *mut *mut c_void) -> i32 {
     let Some(x) = socket(s) else { return WS_NONE as i32 };
     x.with_lock(|| match x.accept() {
         Err(e) => e as i32,
@@ -1170,16 +1156,15 @@ pub(crate) unsafe extern "C" fn n_accept(s: *mut c_void, out: *mut *mut c_void) 
     })
 }
 /// `delete transform`: a crypt transform's session reference given back (`~CryptTransform`), a C++ one deleted
-unsafe extern "C" fn n_transform_free(t: *mut c_void) {
+unsafe fn n_transform_free(t: *mut c_void) {
     if t.is_null() {
         return;
     }
     // SAFETY: a transform `add_crypt` made, freed once
     let CoreTransform(session) = *unsafe { Box::from_raw(t as *mut CoreTransform) };
-    // SAFETY: the session's reference the transform held
-    unsafe { crate::hostauth::ee_won_session_release(session) };
+    crate::hostauth::ee_won_session_release(session);
 }
-unsafe extern "C" fn n_socket_object(s: *mut c_void) -> *mut EeWonAsyncSocket {
+fn n_socket_object(s: *mut c_void) -> *mut EeWonAsyncSocket {
     object_of(s, EeWonCoreObject::Socket).cast()
 }
 fn socket_hook(s: *mut c_void, which: i32) {
@@ -1188,13 +1173,13 @@ fn socket_hook(s: *mut c_void, which: i32) {
         unsafe { h(s, which) };
     }
 }
-unsafe extern "C" fn n_open_hook(s: *mut c_void) {
+fn n_open_hook(s: *mut c_void) {
     socket_hook(s, 0)
 }
-unsafe extern "C" fn n_close_hook(s: *mut c_void) {
+fn n_close_hook(s: *mut c_void) {
     socket_hook(s, 1)
 }
-unsafe extern "C" fn n_kill_hook(s: *mut c_void) {
+fn n_kill_hook(s: *mut c_void) {
     socket_hook(s, 2)
 }
 /// A socket's message transform: `CryptTransform` (a session handle it holds a reference to; its `Send` encrypts,
@@ -1204,8 +1189,7 @@ struct CoreTransform(*mut c_void);
 /// `socket->AddMsgTransform(new CryptTransform(session))`: the socket owns the transform.
 pub(crate) fn add_crypt(socket_obj: *mut c_void, session: *mut c_void) {
     let Some(s) = socket(socket_obj) else { return };
-    // SAFETY: a live session handle (the caller's)
-    unsafe { crate::hostauth::ee_won_session_hold(session) };
+    crate::hostauth::ee_won_session_hold(session);
     s.add_transform(Box::into_raw(Box::new(CoreTransform(session))) as *mut c_void);
 }
 
@@ -1218,41 +1202,24 @@ fn transform_call(t: *mut c_void, m: *mut c_void, send: bool) -> i32 {
     let slot = unsafe { &mut *(m as *mut *mut c_void) };
     // SAFETY: the message's live buffer
     let b = unsafe { n_bytes_of(*slot) };
-    let (data, len) = if b.is_null() {
-        (std::ptr::null(), 0)
+    let msg = if b.is_null() {
+        &[][..]
     } else {
         // SAFETY: the buffer's bytes, alive while the message is held
-        unsafe { (ee_won_bytes_data(b), ee_won_bytes_length(b) as usize) }
+        unsafe { crate::ffi::bytes(ee_won_bytes_data(b), ee_won_bytes_length(b) as usize) }
     };
-    let mut out: Option<Vec<u8>> = None;
-    let mut replaced = false;
-    // SAFETY: the bytes above; the sink below takes `out`
-    let st = unsafe {
-        crate::hostauth::ee_won_session_crypt(
-            session,
-            !send,
-            data.cast(),
-            len,
-            collect_bytes,
-            &mut out as *mut Option<Vec<u8>> as *mut c_void,
-            &mut replaced,
-        )
-    };
-    if let (true, Some(o)) = (replaced, out) {
+    let (st, out) = crate::hostauth::session_crypt(session, !send, msg);
+    if let Some(o) = out {
         // SAFETY: a new buffer with one reference replaces the old one, whose reference goes back
         let new = unsafe { n_bytes_adopt(ee_won_bytes_copy(o.as_ptr(), o.len() as _)) };
         ref_release(std::mem::replace(slot, new));
     }
-    st as i32
+    st
 }
-unsafe extern "C" fn collect_bytes(context: *mut c_void, data: *const u8, length: usize) {
-    // SAFETY: `transform_call`'s `Option<Vec<u8>>`; the session's bytes
-    unsafe { *(context as *mut Option<Vec<u8>>) = Some(crate::ffi::bytes(data, length).to_vec()) };
-}
-unsafe extern "C" fn n_transform_send(t: *mut c_void, m: *mut c_void) -> i32 {
+unsafe fn n_transform_send(t: *mut c_void, m: *mut c_void) -> i32 {
     transform_call(t, m, true)
 }
-unsafe extern "C" fn n_transform_recv(t: *mut c_void, m: *mut c_void) -> i32 {
+unsafe fn n_transform_recv(t: *mut c_void, m: *mut c_void) -> i32 {
     transform_call(t, m, false)
 }
 
@@ -1318,14 +1285,14 @@ fn servconn(conn: *mut c_void) -> *const EeWonServerConn {
     object_of(conn, EeWonCoreObject::ServerConn).cast()
 }
 
-unsafe extern "C" fn n_op_run_block(o: *mut c_void, t: u32) {
+fn n_op_run_block(o: *mut c_void, t: u32) {
     if let Some(x) = op(o) {
         x.run(2, t);
     }
 }
 /// `new PeerAuthOp(*address, context, type, conn, true)` (ServerConnection.cpp's maker until R6 WONLobby round 12):
 /// the Rust peer op and its C++ op (hostcore.rs), or a bound C++ table's (the drivers' stand-ins).
-unsafe extern "C" fn n_new_peer_auth(conn: *mut c_void, a: *const c_void, ctx: *mut c_void, auth: i32) -> *mut c_void {
+unsafe fn n_new_peer_auth(conn: *mut c_void, a: *const c_void, ctx: *mut c_void, auth: i32) -> *mut c_void {
     if let Some(h) = servconn_cpp().and_then(|c| c.new_peer_auth) {
         // SAFETY: the table's contract
         return unsafe { h(conn, a, ctx, auth) };
@@ -1349,13 +1316,12 @@ fn conn_completion(conn: *mut c_void, keep_alive: bool) -> *mut c_void {
         let c = servconn(held.get());
         if !c.is_null() {
             // SAFETY: the connection's live Rust object
-            unsafe {
-                if keep_alive {
-                    ee_won_servconn_keep_alive_callback(c, o)
-                } else {
-                    ee_won_servconn_connect_callback(c, o)
-                }
-            };
+            let c = unsafe { &*c };
+            if keep_alive {
+                c.keep_alive_callback(WonObj::of(o));
+            } else {
+                c.connect_callback(WonObj::of(o));
+            }
         }
     })
 }
@@ -1383,7 +1349,7 @@ pub unsafe fn ee_won_servconn_connect_op_run(conn: *mut c_void, op: *mut c_void,
     // SAFETY: the connection's live Rust object; it takes the completion's reference
     unsafe {
         (*c).set_connect_completion(done);
-        (*c).connect_async(address, timeout as i32 as i32);
+        (*c).connect_async(address, timeout as i32);
     }
 }
 
@@ -1476,8 +1442,7 @@ impl ServerConnHost for NativeServerConnHost {
         }
     }
     fn op_run_block(&self, o: WonObj, timeout: u32) {
-        // SAFETY: the op
-        unsafe { n_op_run_block(o.ptr(), timeout) };
+        n_op_run_block(o.ptr(), timeout);
     }
     fn complete(&self, c: WonObj, o: WonObj) {
         // SAFETY: the completion and op

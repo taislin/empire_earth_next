@@ -11,7 +11,7 @@ use std::ffi::c_void;
 
 use crate::astar::pm::{FileIn, FileOut, Item, RequestRecord};
 use crate::astar::request;
-use crate::formations::units::{formation_fields, formation_place};
+use crate::formations::units::{formation_place, with_formation_fields};
 use crate::units::group_obj::{
     self as go, EeUnitsGroup, EeUnitsPlayerGroups, FormationState, GroupHost, GroupUnit, PathWaits, SavedPaths, G,
 };
@@ -21,7 +21,6 @@ use crate::units::player_save::{
     EE_UNITS_PLAYER_SAVE_WRITE_LONG, EE_UNITS_PLAYER_SAVE_WRITE_ULONG,
 };
 use crate::world::{UnitView, WorldRead, WorldView};
-use crate::world_field;
 
 /// One host operation's values.
 #[repr(C)]
@@ -114,19 +113,13 @@ impl GameGroups {
         }
         if op == EE_UNITS_GROUP_OP_SELECTABLE {
             // the class's selectable body (units round 15, fork D; b the unit)
-            // SAFETY: the selection's live unit
             return i64::from(
-                unsafe {
-                    crate::units::uck_dispatch::game::ee_units_uck_dispatch(
-                        crate::units::cls_dispatch::EE_UNITS_BODY_IS_SELECTABLE,
-                        (*crate::units::rec::unit(b)).mUnitClass as *mut _,
-                        std::ptr::null_mut(),
-                        b,
-                        0,
-                        0,
-                        std::ptr::null_mut(),
-                    )
-                } != 0,
+                crate::units::uck_dispatch::game::run_dispatch(
+                    crate::units::cls_dispatch::EE_UNITS_BODY_IS_SELECTABLE,
+                    (crate::units::rec::unit_class_handle(b), 0),
+                    (b, 0, 0),
+                    None,
+                ) != 0,
             );
         }
         if let Some(v) = crate::units::grp_fwd_view::group_fwd(op, a) {
@@ -136,7 +129,7 @@ impl GameGroups {
         unsafe {
             match op {
                 EE_UNITS_GROUP_OP_POST_SELECTION => {
-                    (crate::host::game().ee_screens_ui_post_icon_bar_once)(crate::units::host_fwd::user_interface());
+                    (crate::host::game().ee_screens_ui_post_icon_bar_once)();
                     return 0;
                 }
                 EE_UNITS_GROUP_OP_PLAYER_UNIT => {
@@ -144,7 +137,7 @@ impl GameGroups {
                         as i64;
                 }
                 EE_UNITS_GROUP_OP_PLAY_SOUND => {
-                    let stats = (*crate::units::rec::unit(b)).mStats as usize;
+                    let stats = crate::ids::StatsHandle::opt_raw((*crate::units::rec::unit(b)).mStats);
                     let slots = std::ptr::addr_of!(
                         (*(stats as *const crate::world::stats_fields::EeUnitsUnitClassUpgradeLinks)).mButton
                     ) as *const *mut c_void;
@@ -156,7 +149,7 @@ impl GameGroups {
                     let civ = crate::units::player_objects::civilization_of(a);
                     (crate::host::game().ee_gamecpp_civ_add_upgrades)(
                         civ.cast(),
-                        (*civ).mPurchasedUpgrades.mItems.cast(),
+                        (*civ).mPurchasedUpgrades.as_slice().as_ptr().cast(),
                         (*civ).mPurchasedUpgrades.mCount,
                         crate::units::host_fwd::player_id_of(a) as i32,
                         false,
@@ -165,7 +158,7 @@ impl GameGroups {
                 }
                 _ => {}
             }
-            (crate::host::game().ee_units_group_host)(op, a, b, c, d, io)
+            (crate::host::game().ee_units_group_host)(op, a, b, c, d, Some(io))
         }
     }
     fn op(&mut self, op: i32, a: u64, b: u64, c: i64, d: i64) -> i64 {
@@ -175,9 +168,7 @@ impl GameGroups {
 }
 
 fn read<R>(f: impl FnOnce(&WorldRead) -> R) -> R {
-    // SAFETY: the groups' bodies run inside the C++ call that holds the world
-    let t = unsafe { WorldRead::begin() };
-    f(&t)
+    crate::units::host_fwd::with_world_read(f)
 }
 
 /// A unit's fields the bodies read, over the views (zeros for 0).
@@ -197,128 +188,147 @@ fn unit_of(v: &UnitView) -> GroupUnit {
         ..GroupUnit::default()
     };
     if v.is_complex() {
-        let c = v.complex();
+        let c = v.complex_fields();
         u.location = v.location();
-        u.disabled = world_field!(c, mIsDisabled);
+        u.disabled = c.mIsDisabled;
         u.built = v.is_built();
         u.container = v.container_handle();
         u.active_group = v.active_group_handle();
     }
     if let Some(c) = v.class() {
-        let f = c.fields();
+        let f = &c.unit_class().fields;
         u.class = c.handle();
         u.unit_type = c.unit_type() as u32 as i32 as i64;
-        u.kind_flags = world_field!(f, mKindFlags) as i64;
+        u.kind_flags = f.mKindFlags as i64;
         u.category = c.category() as u32 as i32 as i64;
         u.land_building = c.land_building();
-        u.domains = world_field!(f, mDomains);
-        u.melee = world_field!(f, mIsMelee);
+        u.domains = f.mDomains;
+        u.melee = f.mIsMelee;
     }
     if let Some(s) = v.stats() {
-        let f = s.fields();
+        let f = &s.upgrade().fields;
         u.stats = s.handle();
         u.max_hit_points = s.max_hit_points();
         u.range = s.range();
         u.scale = s.scale();
-        u.attack = world_field!(f, mAttack);
-        u.max_velocity = world_field!(f, mMaxVelocity);
-        let t = world_field!(f, mAreaEffectTemplates);
+        u.attack = f.mAttack;
+        u.max_velocity = f.mMaxVelocity;
+        let t = f.mAreaEffectTemplates;
         u.ae_templates = [t[0] as i64, t[1] as i64, t[2] as i64, t[3] as i64];
-        u.ae_scale = world_field!(f, mAreaEffectScale);
+        u.ae_scale = f.mAreaEffectScale;
     }
     u
 }
 
-/// A player's group lists (its `mGroupLists`).
-///
-/// # Safety
-/// `player` a live player; the borrow ends before any host call.
-unsafe fn lists<'a>(player: u64) -> &'a mut EeUnitsPlayerGroups {
-    // SAFETY: the caller's contract: the player's constructor made the lists
-    unsafe { &mut *(*crate::world::player_fields::objects_of(player)).mGroupLists }
+/// Runs `f` on a live player's group lists (`mGroupLists`).
+fn with_lists<R>(player: u64, f: impl FnOnce(&mut EeUnitsPlayerGroups) -> R) -> R {
+    // SAFETY: live player on the simulation thread; borrow ends before any host call
+    f(unsafe { &mut *(*crate::world::player_fields::objects_of(player)).mGroupLists.as_ptr() })
+}
+
+/// Runs `f` on a live `PlayerView` for `player`.
+fn with_player<R>(player: u64, f: impl FnOnce(crate::world::PlayerView<'_>) -> R) -> Option<R> {
+    read(|t| crate::units::host_fwd::player_view(t, player).map(f))
+}
+
+/// Runs `f` on a live formation's fields record.
+fn with_formation<R>(formation: u64, f: impl FnOnce(&mut crate::formations::units::EeFormationFields) -> R) -> R {
+    with_formation_fields(formation, f)
+}
+
+/// Runs `f` on a live path request.
+fn with_request<R>(path: u64, f: impl FnOnce(&request::PathRequest) -> R) -> R {
+    // SAFETY: live path request on the simulation thread
+    f(unsafe { request::get(path) })
+}
+
+/// Runs `f` on a live [`crate::world::Player`] mutably.
+fn with_player_mut<R: Default>(player: u64, f: impl FnOnce(&mut crate::world::Player) -> R) -> R {
+    crate::world::game_hooks::with_world_mut(|w| {
+        w.player_id_of_addr(player as usize).and_then(|id| w.player_mut(id)).map(f)
+    })
+    .unwrap_or_default()
+}
+
+/// Runs `f` on a live player's `EeUnitsPlayerFields`.
+fn with_player_fields<R: Default>(
+    player: u64,
+    f: impl FnOnce(&mut crate::world::player_fields::EeUnitsPlayerFields) -> R,
+) -> R {
+    with_player_mut(player, |p| f(&mut p.fields))
+}
+
+fn read_unit<R>(unit: u64, f: impl FnOnce(&crate::world::unit::Unit) -> R) -> Option<R> {
+    crate::units::rec::with_unit(unit, f)
+}
+
+fn edit_unit(unit: u64, f: impl FnOnce(&mut crate::world::unit::Unit)) {
+    crate::units::rec::with_unit_mut(unit, f);
 }
 
 impl GroupHost for GameGroups {
     fn unit(&mut self, unit: u64) -> GroupUnit {
-        // SAFETY: a live unit the bodies hold
-        read(|t| unsafe { UnitView::of(t, unit) }.map_or_else(GroupUnit::default, |v| unit_of(&v)))
+        read(|t| crate::units::rec::unit_view(t, unit).map_or_else(GroupUnit::default, |v| unit_of(&v)))
     }
     fn reference_unit(&mut self, unit: u64) {
-        // SAFETY: a live unit the bodies hold (its count at offset 0)
-        unsafe { crate::units::cu_fwd_view::unit_reference(unit) }
+        crate::units::cu_fwd_view::add_unit_ref(unit);
     }
     fn dereference_unit(&mut self, unit: u64) {
-        // SAFETY: as above (the last reference's `LastDereference`)
-        unsafe { crate::units::cu_fwd_view::unit_dereference(unit) }
+        crate::units::cu_fwd_view::release_unit_ref(unit);
     }
     fn set_active_group_member(&mut self, unit: u64, group: u64) {
-        crate::world::unit::with_units(|units| {
-            if let Some(u) = units.get_by_handle_mut(unit) {
-                u.complex.mActiveGroup = std::ptr::without_provenance_mut(group as usize);
-            }
-        });
+        edit_unit(unit, |u| u.complex.mActiveGroup = crate::ids::GroupId::from_raw(group));
     }
     fn world_unit(&mut self, id: i64) -> u64 {
         crate::world::game_hooks::world_unit(id as i32 as u32)
     }
     fn is_complex(&mut self, unit: u64) -> bool {
-        crate::world::unit::with_units(|units| {
-            units
-                .get_by_handle(unit)
-                .is_some_and(|u| u.rts.mObjectKind.mValue == crate::units::kinds::EE_OBJECT_COMPLEX_UNIT)
-        })
+        read_unit(unit, |u| u.rts.mObjectKind.mValue == crate::units::kinds::EE_OBJECT_COMPLEX_UNIT).unwrap_or(false)
     }
     fn formation_new(&mut self, kind: i64) -> u64 {
         crate::formations::units::formation_new(kind as i32)
     }
     fn formation_reference(&mut self, formation: u64) {
-        // SAFETY: a live formation
-        unsafe { crate::formations::units::formation_reference(formation) };
+        crate::formations::units::formation_reference(formation);
     }
     fn formation_dereference(&mut self, formation: u64) {
-        // SAFETY: a live formation
-        unsafe { crate::formations::units::formation_dereference(formation) };
+        crate::formations::units::formation_dereference(formation);
     }
     // the formation's members: its Rust record (formations/units.rs; units round 14)
     fn formation_kind(&mut self, formation: u64) -> i64 {
-        // SAFETY: a live formation
-        unsafe { formation_fields(formation) }.mType as i64
+        with_formation(formation, |f| f.mType as i64)
     }
     fn formation_center(&mut self, formation: u64) -> [f32; 3] {
-        // SAFETY: as above
-        unsafe { formation_fields(formation) }.mCenter
+        with_formation(formation, |f| f.mCenter)
     }
     fn set_formation_center(&mut self, formation: u64, center: [f32; 3]) {
-        // SAFETY: as above
-        unsafe { formation_fields(formation) }.mCenter = center;
+        with_formation(formation, |f| f.mCenter = center)
     }
     fn formation_place(&mut self, formation: u64, units: &[u64]) -> Vec<[f32; 3]> {
-        // SAFETY: a live formation and the group's live units
         formation_place(formation, units).into_iter().map(|s| s.position).collect()
     }
     fn formation_state(&mut self, formation: u64) -> FormationState {
-        // SAFETY: as above
-        let f = unsafe { formation_fields(formation) };
-        let mut orientation = [0.0f32; 16];
-        for (k, v) in f.mOrientation.iter().flatten().enumerate() {
-            orientation[k] = *v;
-        }
-        FormationState { orientation, center: f.mCenter, heading: f.mHeading, b5c: f.mB5C }
+        with_formation(formation, |f| {
+            let mut orientation = [0.0f32; 16];
+            for (k, v) in f.mOrientation.iter().flatten().enumerate() {
+                orientation[k] = *v;
+            }
+            FormationState { orientation, center: f.mCenter, heading: f.mHeading, b5c: f.mB5C }
+        })
     }
     fn set_formation_state(&mut self, formation: u64, s: &FormationState) {
-        // SAFETY: as above
-        let f = unsafe { formation_fields(formation) };
-        for (k, v) in f.mOrientation.iter_mut().flatten().enumerate() {
-            *v = s.orientation[k];
-        }
-        f.mCenter = s.center;
-        f.mHeading = s.heading;
-        f.mB5C = s.b5c;
+        with_formation(formation, |f| {
+            for (k, v) in f.mOrientation.iter_mut().flatten().enumerate() {
+                *v = s.orientation[k];
+            }
+            f.mCenter = s.center;
+            f.mHeading = s.heading;
+            f.mB5C = s.b5c;
+        })
     }
     fn terrain_flags(&mut self, unit: u64) -> [u8; 17] {
         // the unit's class's GetTerrainFlags (gather_spot.rs)
-        let class =
-            crate::world::unit::with_units(|units| units.get_by_handle(unit).map_or(0, |u| u.unit.mUnitClass as u64));
+        let class = crate::units::rec::unit_class_handle(unit);
         crate::units::gather_spot::class_terrain_flags(class, unit).map(u8::from)
     }
     fn continent_of(&mut self, unit: u64) -> u16 {
@@ -359,39 +369,31 @@ impl GroupHost for GameGroups {
     }
     fn path_reference(&mut self, path: u64) {
         // SAFETY: the group's live request
-        unsafe { request::reference(path) };
+        request::reference(path);
     }
     fn path_dereference(&mut self, path: u64) {
         // SAFETY: the group's reference
-        unsafe { request::dereference(path) };
+        request::dereference(path);
     }
     fn path_done(&mut self, path: u64) -> bool {
-        // SAFETY: the group's live request
-        unsafe { request::get(path) }.r.done
+        with_request(path, |r| r.r.done)
     }
     fn path_id(&mut self, path: u64) -> i64 {
-        // SAFETY: the group's live request
-        i64::from(unsafe { request::get(path) }.r.id)
+        with_request(path, |r| i64::from(r.r.id))
     }
     fn path_tiles(&mut self, path: u64) -> Vec<(i64, i64)> {
-        // SAFETY: the group's live request
-        unsafe { request::get(path) }.path.iter().map(|t| (i64::from(t[0]), i64::from(t[1]))).collect()
+        with_request(path, |r| r.path.iter().map(|t| (i64::from(t[0]), i64::from(t[1]))).collect())
     }
     fn set_group_path(&mut self, unit: u64, points: &[[f32; 3]]) {
         // `unit->SetGroupPathGoals(points)` (waypoints.rs)
         crate::units::waypoints::ee_units_waypoints_group_path_goals(unit, points);
     }
     fn clear_build_targets(&mut self, unit: u64) {
-        // SAFETY: a live complex unit
-        unsafe {
-            crate::units::cu_body::game::ee_units_cu_body(
-                crate::units::cu_world::EE_UNITS_CU_DO_CLEAR_BUILD_TARGETS,
-                unit as usize as *mut c_void,
-                0,
-                0,
-                0,
-            )
-        };
+        crate::units::cu_body::game::run_body(
+            crate::units::cu_world::EE_UNITS_CU_DO_CLEAR_BUILD_TARGETS,
+            unit,
+            (0, 0, 0),
+        );
     }
     fn time(&mut self) -> i32 {
         // `(long)TMGetTime()`
@@ -408,34 +410,28 @@ impl GroupHost for GameGroups {
         read(|t| WorldView::global(t).and_then(|w| w.current_player()).map_or(0, |p| p.handle()))
     }
     fn selected_group_of(&mut self, player: u64) -> u64 {
-        // SAFETY: a live player
-        read(|t| unsafe { crate::world::PlayerView::of(t, player) }.map_or(0, |p| p.selected_group_handle()))
+        with_player(player, |p| p.selected_group_handle()).unwrap_or(0)
     }
     fn player_group(&mut self, player: u64, index: i64) -> u64 {
         self.op(EE_UNITS_GROUP_OP_PLAYER_GROUP, player, 0, index, 0) as u64
     }
     fn player_id(&mut self, player: u64) -> i64 {
-        // SAFETY: a live player
-        read(|t| unsafe { crate::world::PlayerView::of(t, player) }.map_or(0, |p| p.id() as i64))
+        with_player(player, |p| p.id() as i64).unwrap_or(0)
     }
     fn player_groups(&mut self, player: u64, list: u32) -> Vec<u64> {
-        // SAFETY: a live player's lists
-        unsafe { lists(player) }.get(list).to_vec()
+        with_lists(player, |l| l.get(list).to_vec())
     }
     fn player_groups_clear(&mut self, player: u64, list: u32) {
-        // SAFETY: as above
-        unsafe { lists(player) }.clear(list)
+        with_lists(player, |l| l.clear(list))
     }
     fn player_groups_erase(&mut self, player: u64, list: u32, group: u64) {
-        // SAFETY: as above
-        unsafe { lists(player) }.erase_first(list, group)
+        with_lists(player, |l| l.erase_first(list, group))
     }
     fn player_selection(&mut self, player: u64, which: u32) -> u64 {
         self.op(EE_UNITS_GROUP_OP_PLAYER_SELECTION, player, 0, which as i64, 0) as u64
     }
     fn player_groups_push(&mut self, player: u64, list: u32, group: u64) {
-        // SAFETY: as above
-        unsafe { lists(player) }.push(list, group)
+        with_lists(player, |l| l.push(list, group))
     }
     fn compute_values(&mut self, group: u64) {
         crate::units::ag::compute_values(&mut crate::units::ag_host::AgGame, group)
@@ -444,8 +440,7 @@ impl GroupHost for GameGroups {
         crate::units::ag::AgHost::goal_location(&mut crate::units::ag_host::AgGame, goal)
     }
     fn delete_goal(&mut self, goal: u64) {
-        // SAFETY: the group's own goal, used by no one after
-        unsafe { crate::units::goal_obj::goal_delete(goal) }
+        crate::units::goal_obj::delete_goal(goal);
     }
     fn goal_moves_together(&mut self, goal: u64) -> bool {
         // SAFETY: a live goal's kind byte
@@ -462,8 +457,7 @@ impl GroupHost for GameGroups {
     fn fill_members(&mut self, player: u64, ids: &[u32], slot: i64) -> Vec<u32> {
         let mut taken = Vec::with_capacity(ids.len());
         crate::units::store::with_store(|s| crate::units::group::fill_members(s, ids, slot, &mut taken));
-        // SAFETY: the slices' lengths (TEST ONLY: off by default)
-        unsafe { ee_units_fill_capture(100, player, ids.as_ptr(), ids.len(), slot, taken.as_ptr(), taken.len()) };
+        ee_units_fill_capture(100, player, ids, slot, &taken);
         taken
     }
     fn clear_area_outlines(&mut self) {
@@ -472,15 +466,7 @@ impl GroupHost for GameGroups {
     fn area_outlines(&mut self, areas: &[[i64; 4]], continents: &[u16]) {
         // (left, right, top, bottom) as `U2DRectangle<long>` holds them: bottom, left, right, top
         let areas: Vec<[i32; 4]> = areas.iter().map(|a| [a[3] as i32, a[0] as i32, a[1] as i32, a[2] as i32]).collect();
-        // SAFETY: the world's live map, the two lists' common length
-        unsafe {
-            (crate::host::game().ee_gamecpp_map_area_outlines)(
-                crate::units::host_fwd::world_map() as usize as *mut _,
-                areas.as_ptr().cast(),
-                continents.as_ptr(),
-                areas.len(),
-            )
-        };
+        (crate::host::game().ee_gamecpp_map_area_outlines)(&areas, continents);
     }
     fn area_effect_radius(&mut self, template: i64) -> f32 {
         let mut io = EeUnitsGroupIo::default();
@@ -488,11 +474,7 @@ impl GroupHost for GameGroups {
         io.f
     }
     fn player_units(&mut self, player: u64) -> Vec<u64> {
-        // SAFETY: a live player
-        read(|t| {
-            unsafe { crate::world::PlayerView::of(t, player) }
-                .map_or_else(Vec::new, |p| p.units().map(|u| u.handle()).collect())
-        })
+        with_player(player, |p| p.units().map(|u| u.handle()).collect()).unwrap_or_default()
     }
     fn world_players(&mut self) -> Vec<u64> {
         read(|t| {
@@ -512,21 +494,16 @@ impl crate::units::selection::SelectionHost for GameGroups {
     }
     fn has_doppelganger(&mut self, player: u64, unit: u64) -> bool {
         // `gDoppelgangerManager.HasDoppelganger(unit's tile, unit, player's id)` (dm_body.rs)
-        let tile = crate::world::unit::with_units(|units| units.get_by_handle(unit).map_or(0, |u| u.rts.mTile as u64));
+        let tile = crate::units::rec::unit_tile_handle(unit);
         let id = self.player_id(player);
-        // SAFETY: the unit's live tile
-        unsafe {
-            crate::units::dm_body::game::ee_units_dm_body(
-                crate::units::dm_body::EE_UNITS_DM_DO_HAS_OF_PLAYER,
-                tile as usize as *mut c_void,
-                unit as i64,
-                id,
-                0,
-            ) != 0
-        }
+        crate::units::dm_body::game::run_dm(
+            crate::units::dm_body::EE_UNITS_DM_DO_HAS_OF_PLAYER,
+            tile,
+            (unit as i64, id, 0),
+        ) != 0
     }
     fn executing_local_selection(&mut self) -> bool {
-        read(|t| WorldView::global(t).is_some_and(|w| world_field!(w.fields(), mExecutingLocalSelection)))
+        read(|t| WorldView::global(t).is_some_and(|w| w.fields().get().mExecutingLocalSelection))
     }
     fn play_sound(&mut self, player: u64, unit: u64, which: u32) {
         self.op(EE_UNITS_GROUP_OP_PLAY_SOUND, player, unit, which as i64, 0);
@@ -539,41 +516,28 @@ impl crate::units::selection::SelectionHost for GameGroups {
         .mLongValue as u32
     }
     fn viewed_unit(&mut self, player: u64) -> u64 {
-        // SAFETY: a live player
-        read(|t| unsafe { crate::world::PlayerView::of(t, player) }.map_or(0, |p| p.viewed_unit_handle()))
+        with_player(player, |p| p.viewed_unit_handle()).unwrap_or(0)
     }
     fn set_viewed_unit(&mut self, player: u64, unit: u64) {
-        // SAFETY: a live player's record, written in place
-        unsafe { (*crate::world::player_fields::objects_of(player)).mViewedUnit = unit as usize as *mut _ };
+        with_player_mut(player, |p| {
+            p.objects.mViewedUnit = crate::units::player_objects::RtsUnitHandle::from_raw(unit as usize);
+        });
     }
     fn sees_all(&mut self, player: u64) -> bool {
-        // SAFETY: a live player
-        read(|t| unsafe { crate::world::PlayerView::of(t, player) }.is_some_and(|p| p.sees_all()))
+        with_player(player, |p| p.sees_all()).unwrap_or(false)
     }
     fn acknowledged(&mut self, player: u64) -> (i32, i32) {
-        // SAFETY: a live player's record (the layout's offset)
-        let f = unsafe { player_fields(player) };
-        (f.mLastAcknowledgedGroup, f.mLastAcknowledgementTime)
+        with_player_fields(player, |f| (f.mLastAcknowledgedGroup, f.mLastAcknowledgementTime))
     }
     fn set_acknowledged(&mut self, player: u64, group: i32, time: i32) {
-        // SAFETY: as above
-        let f = unsafe { player_fields(player) };
-        f.mLastAcknowledgedGroup = group;
-        f.mLastAcknowledgementTime = time;
+        with_player_fields(player, |f| {
+            f.mLastAcknowledgedGroup = group;
+            f.mLastAcknowledgementTime = time;
+        })
     }
     fn select_pick(&mut self, player: u64, ids: &[u32]) -> Vec<u32> {
         let picked = crate::units::ffi::select_pick(player, ids);
-        // SAFETY: the slices' lengths (TEST ONLY: off by default)
-        unsafe {
-            crate::units::pick_sweep::game::ee_units_select_pick_capture(
-                100,
-                player,
-                ids.as_ptr(),
-                ids.len(),
-                picked.as_ptr(),
-                picked.len(),
-            )
-        };
+        crate::units::pick_sweep::game::ee_units_select_pick_capture(100, player, ids, &picked);
         picked
     }
 }
@@ -588,16 +552,11 @@ impl crate::units::selection::UpgradesHost for GameGroups {
     }
     fn upgrade_values(&mut self, upgrade: u64) -> (i32, i32, i32, i64) {
         // SAFETY: a live upgrade
-        read(|t| match unsafe { crate::world::StatsView::of(t, upgrade) } {
+        read(|t| match crate::units::rec::stats_view(t, upgrade) {
             Some(s) => {
-                let f = s.fields();
+                let f = &s.upgrade().fields;
                 let unit_type = s.class().map_or(0, |c| c.unit_type() as u32 as i32 as i64);
-                (
-                    world_field!(f, mFlightTime),
-                    world_field!(f, mMaxHitPoints),
-                    world_field!(f, mAreaEffectTemplates)[0],
-                    unit_type,
-                )
+                (f.mFlightTime, f.mMaxHitPoints, f.mAreaEffectTemplates[0], unit_type)
             }
             None => (0, 0, 0, 0),
         })
@@ -606,7 +565,7 @@ impl crate::units::selection::UpgradesHost for GameGroups {
         self.op(EE_UNITS_GROUP_OP_UPGRADE_INIT, upgrade, 0, 0, 0);
     }
     fn flight_time(&mut self, complex: u64) -> i32 {
-        crate::world::unit::with_units(|units| units.get_by_handle(complex).map_or(0, |u| u.complex.mFlightTime))
+        read_unit(complex, |u| u.complex.mFlightTime).unwrap_or(0)
     }
     fn set_hit_points(&mut self, unit: u64, value: i32) {
         self.op(EE_UNITS_GROUP_OP_SET_HIT_POINTS, unit, 0, value as i64, 0);
@@ -615,60 +574,27 @@ impl crate::units::selection::UpgradesHost for GameGroups {
         self.op(EE_UNITS_GROUP_OP_SET_FLIGHT_TIME, complex, 0, value as i64, 0);
     }
     fn make_area_effects(&mut self, complex: u64) {
-        // SAFETY: a live complex unit
-        unsafe {
-            crate::units::cu_body::game::ee_units_cu_body(
-                crate::units::cu_world::EE_UNITS_CU_DO_MAKE_AREA_EFFECTS,
-                complex as usize as *mut c_void,
-                0,
-                0,
-                0,
-            )
-        };
+        crate::units::cu_body::game::run_body(
+            crate::units::cu_world::EE_UNITS_CU_DO_MAKE_AREA_EFFECTS,
+            complex,
+            (0, 0, 0),
+        );
     }
     fn add_civilization_upgrades(&mut self, player: u64) {
         self.op(EE_UNITS_GROUP_OP_CIVILIZATION_UPGRADES, player, 0, 0, 0);
     }
 }
 
-/// A player's record (`EeUnitsPlayerFields` at the layout's offset), for one access.
-///
-/// # Safety
-/// `player` is a live player; the borrow ends before any host call.
-unsafe fn player_fields<'a>(player: u64) -> &'a mut crate::world::player_fields::EeUnitsPlayerFields {
-    // SAFETY: the caller's contract
-    unsafe { &mut *crate::world::player_fields::fields_of(player) }
-}
-
-/// The player's selection members (`op`, ee_units selection.rs): 0 `UpdateSelection(unit, flag)`, 1
-/// `TrySelectUnit(unit, flag)`, 2 `SelectUnit(id, flag, flag2)`, 3 `AddUnitToSelectedGroup(id, flag)`, 4
-/// `AddUnitsToSelectedGroup(ids)`, 5 `AddAndRemoveUnitsFromSelectedGroup(ids)`, 6 `SelectUnits(ids)`, 7
-/// `DeselectUnit(unit)`, 8 `RemoveUnitFromSelectedGroup(id)`, 9 `PlayAcknowledgement(unit)`, 10 `RefreshUpgrades()`;
-/// TrySelectUnit's answer.
-///
-/// # Safety
-/// `player` a live player; `unit` 0 or a live unit; `ids` `n` ids.
-#[allow(clippy::too_many_arguments)]
-pub unsafe fn ee_units_selection(
-    player: *mut c_void,
-    op: i32,
-    unit: *mut c_void,
-    id: i64,
-    ids: *const i32,
-    n: usize,
-    flag: bool,
-    flag2: bool,
-) -> bool {
+/// Safe internal entry for player selection actions (`ee_units_selection`).
+pub(crate) fn selection_call(player: u64, what: i32, target: (u64, i64), list: &[i32], flags: (bool, bool)) -> bool {
     use crate::units::selection as sel;
-    let (h, p, u) = (&mut GameGroups, player as u64, unit as u64);
-    // SAFETY: the caller's contract
-    let list: &[i32] = if n == 0 || ids.is_null() { &[] } else { unsafe { std::slice::from_raw_parts(ids, n) } };
-    match op {
+    let (h, p, (u, id), (flag, flag2)) = (&mut GameGroups, player, target, flags);
+    match what {
         0 => sel::update_selection(h, p, u, flag),
         1 => return sel::try_select_unit(h, p, u, flag),
         2 => sel::select_unit(h, p, id, flag, flag2),
         3 => sel::add_unit_to_selected(h, p, id, flag),
-        4 | 5 => sel::add_units(h, p, list, op == 5),
+        4 | 5 => sel::add_units(h, p, list, what == 5),
         6 => sel::select_units(h, p, list),
         7 => sel::deselect_unit(h, p, u),
         8 => sel::remove_unit_from_selected(h, p, id),
@@ -677,6 +603,24 @@ pub unsafe fn ee_units_selection(
         _ => {}
     }
     false
+}
+
+/// The player's selection members (`op`, ee_units selection.rs): 0 `UpdateSelection(unit, flag)`, 1
+/// `TrySelectUnit(unit, flag)`, 2 `SelectUnit(id, flag, flag2)`, 3 `AddUnitToSelectedGroup(id, flag)`, 4
+/// `AddUnitsToSelectedGroup(ids)`, 5 `AddAndRemoveUnitsFromSelectedGroup(ids)`, 6 `SelectUnits(ids)`, 7
+/// `DeselectUnit(unit)`, 8 `RemoveUnitFromSelectedGroup(id)`, 9 `PlayAcknowledgement(unit)`, 10 `RefreshUpgrades()`;
+/// TrySelectUnit's answer.
+#[allow(clippy::too_many_arguments)]
+pub fn ee_units_selection(
+    player: *mut c_void,
+    op: i32,
+    unit: *mut c_void,
+    id: i64,
+    list: &[i32],
+    flag: bool,
+    flag2: bool,
+) -> bool {
+    selection_call(player as u64, op, (unit as u64, id), list, (flag, flag2))
 }
 
 impl PathWaits for GameGroups {
@@ -769,7 +713,7 @@ impl SavedPaths for SaveFile {
     fn save_path(&mut self, path: u64) {
         // `EESaveAutoPathRequest`: every field (save 0.277)
         // SAFETY: the group's live request
-        let rr = unsafe { request::record(path) };
+        let rr = { request::record(path) };
         rr.write(self);
     }
     fn load_path(&mut self) -> (i32, u64) {
@@ -792,7 +736,7 @@ pub fn ee_units_group_new(kind: u8, player: *mut c_void, index: i32) -> *mut EeU
 ///
 /// # Safety
 /// `g` is a live group (as for every entry point below).
-pub unsafe fn ee_units_group_len(g: *mut EeUnitsGroup) -> u32 {
+pub fn ee_units_group_len(g: *mut EeUnitsGroup) -> u32 {
     go::len(g) as u32
 }
 
@@ -800,7 +744,7 @@ pub unsafe fn ee_units_group_len(g: *mut EeUnitsGroup) -> u32 {
 ///
 /// # Safety
 /// As [`ee_units_group_reference`].
-pub unsafe fn ee_units_group_unit(g: *mut EeUnitsGroup, i: i32) -> *mut c_void {
+pub fn ee_units_group_unit(g: *mut EeUnitsGroup, i: i32) -> *mut c_void {
     go::unit_at(g, i as usize) as usize as *mut c_void
 }
 
@@ -808,7 +752,7 @@ pub unsafe fn ee_units_group_unit(g: *mut EeUnitsGroup, i: i32) -> *mut c_void {
 ///
 /// # Safety
 /// As [`ee_units_group_reference`].
-pub unsafe fn ee_units_group_contains(g: *mut EeUnitsGroup, unit: *mut c_void) -> bool {
+pub fn ee_units_group_contains(g: *mut EeUnitsGroup, unit: *mut c_void) -> bool {
     go::contains(g, unit as u64)
 }
 
@@ -821,7 +765,7 @@ pub unsafe fn ee_units_group_contains(g: *mut EeUnitsGroup, unit: *mut c_void) -
 ///
 /// # Safety
 /// As [`ee_units_group_reference`]; `unit` a live complex unit where one is named.
-pub unsafe fn ee_units_group_do(g: *mut EeUnitsGroup, op: i32, unit: *mut c_void) {
+pub fn ee_units_group_do(g: *mut EeUnitsGroup, op: i32, unit: *mut c_void) {
     let h = &mut GameGroups;
     let u = unit as u64;
     match op {
@@ -853,7 +797,7 @@ pub unsafe fn ee_units_group_do(g: *mut EeUnitsGroup, op: i32, unit: *mut c_void
 ///
 /// # Safety
 /// `g` and `other` are live groups.
-pub unsafe fn ee_units_group_with(g: *mut EeUnitsGroup, op: i32, other: *mut EeUnitsGroup) {
+pub fn ee_units_group_with(g: *mut EeUnitsGroup, op: i32, other: *mut EeUnitsGroup) {
     let h = &mut GameGroups;
     match op {
         0 => go::copy_units(h, g, other),
@@ -871,7 +815,7 @@ pub unsafe fn ee_units_group_with(g: *mut EeUnitsGroup, op: i32, other: *mut EeU
 ///
 /// # Safety
 /// As [`ee_units_group_reference`].
-pub unsafe fn ee_units_group_get(g: *mut EeUnitsGroup, op: i32, a: i64) -> i64 {
+pub fn ee_units_group_get(g: *mut EeUnitsGroup, op: i32, a: i64) -> i64 {
     let h = &mut GameGroups;
     match op {
         0 => go::count_units_of_kind(h, g, a) as i64,
@@ -891,33 +835,22 @@ pub unsafe fn ee_units_group_get(g: *mut EeUnitsGroup, op: i32, a: i64) -> i64 {
 ///
 /// # Safety
 /// As [`ee_units_group_reference`]; `formation` 0 or a live formation.
-pub unsafe fn ee_units_group_set_formation(g: *mut EeUnitsGroup, formation: *mut c_void) {
+pub fn ee_units_group_set_formation(g: *mut EeUnitsGroup, formation: *mut c_void) {
     go::set_formation(&mut GameGroups, g, formation as u64)
 }
 
 /// `GetBounds(out)`: `out` the rectangle's bottom, left, right, top.
-///
-/// # Safety
-/// As [`ee_units_group_reference`]; `out` four floats.
-pub unsafe fn ee_units_group_bounds(g: *mut EeUnitsGroup, out: *mut [f32; 4]) {
-    // SAFETY: the caller's contract
-    unsafe { go::bounds(&mut GameGroups, g, &mut *out) }
+pub fn ee_units_group_bounds(g: *mut EeUnitsGroup, out: &mut [f32; 4]) {
+    go::bounds(&mut GameGroups, g, out)
 }
 
-/// `GetFlags()`'s 17 flags into `out`.
-///
-/// # Safety
-/// As [`ee_units_group_reference`]; `out` 17 bytes.
-pub unsafe fn ee_units_group_flags(g: *mut EeUnitsGroup, out: *mut [u8; 17]) {
-    // SAFETY: the caller's contract
-    unsafe { *out = go::flags(&mut GameGroups, g) }
+/// `GetFlags()`'s 17 flags.
+pub fn ee_units_group_flags(g: *mut EeUnitsGroup) -> [u8; 17] {
+    go::flags(&mut GameGroups, g)
 }
 
 /// `Load(major, minor, file)` / `Save(major, minor, file)` (`save`) over the player save's file primitive `f`.
-///
-/// # Safety
-/// As [`ee_units_group_reference`]; `file` the primitive's open file.
-pub unsafe fn ee_units_group_file(g: *mut EeUnitsGroup, save: bool, file: *mut c_void, f: EeUnitsPlayerSaveFn) -> i32 {
+pub fn ee_units_group_file(g: *mut EeUnitsGroup, save: bool, file: *mut c_void, f: EeUnitsPlayerSaveFn) -> i32 {
     let mut s = SaveFile { file, f };
     if save {
         go::save(&mut GameGroups, g, &mut s)
@@ -927,20 +860,13 @@ pub unsafe fn ee_units_group_file(g: *mut EeUnitsGroup, save: bool, file: *mut c
 }
 
 /// `SetGoal(goal, queued)`.
-///
-/// # Safety
-/// `g` a live active group, `goal` a live goal.
-pub unsafe fn ee_units_group_set_goal(g: *mut EeUnitsGroup, goal: *mut c_void, queued: bool) {
+pub fn ee_units_group_set_goal(g: *mut EeUnitsGroup, goal: *mut c_void, queued: bool) {
     go::set_goal(&mut GameGroups, g, goal as u64, queued)
 }
 
 /// `TellGroup(unit, location)`.
-///
-/// # Safety
-/// `g` a live active group; `location` three floats.
-pub unsafe fn ee_units_group_tell(g: *mut EeUnitsGroup, unit: *mut c_void, location: *const [f32; 3]) {
-    // SAFETY: the caller's contract
-    unsafe { go::tell_group(&mut GameGroups, g, unit as u64, *location) }
+pub fn ee_units_group_tell(g: *mut EeUnitsGroup, unit: *mut c_void, location: [f32; 3]) {
+    go::tell_group(&mut GameGroups, g, unit as u64, location)
 }
 
 /// The player's groups (`op`): 0 the running groups emptied, released and cleared (`~EEPlayer`, `Reset`, `Clear`), 1
@@ -949,7 +875,7 @@ pub unsafe fn ee_units_group_tell(g: *mut EeUnitsGroup, unit: *mut c_void, locat
 ///
 /// # Safety
 /// `player` a live player whose groups are live.
-pub unsafe fn ee_units_groups_player(player: *mut c_void, op: i32) {
+pub fn ee_units_groups_player(player: *mut c_void, op: i32) {
     let (h, p) = (&mut GameGroups, player as u64);
     match op {
         0 => go::release_running(h, p),
@@ -965,7 +891,7 @@ pub unsafe fn ee_units_groups_player(player: *mut c_void, op: i32) {
 ///
 /// # Safety
 /// `file` the primitive's open file.
-pub unsafe fn ee_units_groups_save_active(file: *mut c_void, f: EeUnitsPlayerSaveFn) {
+pub fn ee_units_groups_save_active(file: *mut c_void, f: EeUnitsPlayerSaveFn) {
     go::save_all(&mut GameGroups, &mut SaveFile { file, f })
 }
 
@@ -973,7 +899,7 @@ pub unsafe fn ee_units_groups_save_active(file: *mut c_void, f: EeUnitsPlayerSav
 ///
 /// # Safety
 /// As [`ee_units_groups_save_active`].
-pub unsafe fn ee_units_groups_load_active(file: *mut c_void, f: EeUnitsPlayerSaveFn) -> i32 {
+pub fn ee_units_groups_load_active(file: *mut c_void, f: EeUnitsPlayerSaveFn) -> i32 {
     match go::load_all(&mut GameGroups, &mut SaveFile { file, f }) {
         Err(e) => e as i32,
         Ok(lists) => {

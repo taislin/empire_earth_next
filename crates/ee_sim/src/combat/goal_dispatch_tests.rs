@@ -92,5 +92,5 @@ fn the_attack_goal_through_the_dispatch() {
     h.answers.insert(HOST_UNIT_ID, 0x0300_0042);
     h.answers.insert(HOST_HIT_POINTS, 25);
     assert_eq!(run(OP_DEBUG_LINE, GOAL_ATTACK_UNIT, goal, 0, 0, &mut h, &mut p).1, "attack unit (uid 66, hp 25):");
-    crate::world::goal::with_goals(|g| g.clear_kind_state(goal));
+    crate::combat::goal_objects::goal_drop(goal);
 }

@@ -31,13 +31,10 @@ fn category(index: i32, set: i32, cost: i32, levels: &[(f32, f32)]) -> EeTechCiv
     c
 }
 
-fn bytes_of<T>(records: &[T]) -> Vec<u8> {
+fn bytes_of<T: CivRecord>(records: &[T]) -> Vec<u8> {
     let mut out = (records.len() as u32).to_le_bytes().to_vec();
     for r in records {
-        // SAFETY: plain records
-        out.extend_from_slice(unsafe {
-            std::slice::from_raw_parts(r as *const T as *const u8, std::mem::size_of::<T>())
-        });
+        r.write_le_bytes(&mut out);
     }
     out
 }
@@ -200,12 +197,10 @@ fn premade_civilizations_sort_by_index_and_match_their_checksums() {
 #[test]
 fn character_bytes_read_each_characters_first_byte() {
     let text = "a\u{e9}b\0";
-    // SAFETY: a NUL-terminated string
-    let got = unsafe { character_bytes(text.as_ptr() as *const c_char, 3) };
+    let got = character_bytes(text.as_bytes(), 3);
     assert_eq!(got, vec![b'a' as c_char, 0xc3u8 as c_char, b'b' as c_char]);
     // past the end: the terminator
-    // SAFETY: as above
-    assert_eq!(unsafe { character_bytes(text.as_ptr() as *const c_char, 4) }[3], 0);
+    assert_eq!(character_bytes(text.as_bytes(), 4)[3], 0);
 }
 
 #[test]

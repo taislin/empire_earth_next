@@ -155,7 +155,12 @@ type P = usize;
 /// `PlatMbsICmp` of two C strings (their addresses).
 fn mbs_icmp(a: i64, b: i64) -> i32 {
     // SAFETY: two live NUL-terminated strings
-    unsafe { ee_base::plat_core::string::PlatMbsICmp(a as usize as *const u8, b as usize as *const u8) }
+    unsafe {
+        ee_base::plat_core::string::PlatMbsICmp(
+            core::ptr::with_exposed_provenance::<u8>(a as usize),
+            core::ptr::with_exposed_provenance::<u8>(b as usize),
+        )
+    }
 }
 
 fn h(op: O, p: P, a: &[i64]) -> i64 {
@@ -235,7 +240,11 @@ pub fn atoi(text: &[u8]) -> i32 {
         value = value.wrapping_mul(10).wrapping_add((c - b'0') as i32);
         i += 1;
     }
-    (if negative { value.wrapping_neg() } else { value }) as i32
+    if negative {
+        value.wrapping_neg()
+    } else {
+        value
+    }
 }
 
 /// `MakeKey`: a saved civilization's key "<campaign>.<scenario>.<checksum>".
@@ -723,16 +732,6 @@ fn resource_text(id: i64) -> Vec<u8> {
     value
 }
 
-/// The codec's output into a `Vec<u8>` (the context).
-unsafe extern "C" fn codec_sink(context: *mut c_void, bytes: *const u8, length: usize) {
-    // SAFETY: the context is the caller's vector; the codec hands `length` bytes
-    let out = unsafe { &mut *(context as *mut Vec<u8>) };
-    out.clear();
-    if length != 0 {
-        out.extend_from_slice(unsafe { std::slice::from_raw_parts(bytes, length) });
-    }
-}
-
 /// The codec's text as the C++'s `UString` kept it: up to its first NUL.
 fn up_to_nul(mut text: Vec<u8>) -> Vec<u8> {
     if let Some(end) = text.iter().position(|&c| c == 0) {
@@ -744,34 +743,13 @@ fn up_to_nul(mut text: Vec<u8>) -> Vec<u8> {
 /// `EECampaign::EncryptPassword` (`UEEncryptUString` of a `UString` made from the text: capacity length + 1).
 pub fn encrypt_password(password: &[u8]) -> Vec<u8> {
     let password = up_to_nul(password.to_vec());
-    let mut out = Vec::new();
-    // SAFETY: the bytes and the sink's vector live through the call
-    unsafe {
-        ee_base::codec::ffi::ee_ue_encrypt_ustring(
-            password.as_ptr(),
-            password.len(),
-            password.len() + 1,
-            codec_sink,
-            &mut out as *mut Vec<u8> as *mut c_void,
-        )
-    };
-    up_to_nul(out)
+    up_to_nul(ee_base::codec::encryption::encrypt_ustring(&password, password.len() + 1))
 }
 
 /// `EECampaign::DecryptPassword` (`UEDecryptUString`; a failed checksum still gives its text).
 pub fn decrypt_password(password: &[u8]) -> Vec<u8> {
     let password = up_to_nul(password.to_vec());
-    let mut out = Vec::new();
-    // SAFETY: as encrypt_password
-    unsafe {
-        ee_base::codec::ffi::ee_ue_decrypt_ustring(
-            password.as_ptr(),
-            password.len(),
-            codec_sink,
-            &mut out as *mut Vec<u8> as *mut c_void,
-        )
-    };
-    up_to_nul(out)
+    up_to_nul(ee_base::codec::encryption::decrypt_ustring(&password).0)
 }
 
 /// `GetScenarioListFile`: "Campaigns\<prefix>ScenarioList.txt".
@@ -862,7 +840,7 @@ fn list_effect_sounds(file: &[u8], files: P, error: P, prefixed: bool) -> bool {
             result = true;
             let mut missing = Vec::new();
             let effects = ee_sim::scenario::entry::manager_list(
-                manager as usize as *mut std::ffi::c_void,
+                core::ptr::with_exposed_provenance_mut::<std::ffi::c_void>(manager as usize),
                 ee_sim::scenario::lists::EE_SCENARIO_LIST_EFFECTS,
             );
             for effect in effects {

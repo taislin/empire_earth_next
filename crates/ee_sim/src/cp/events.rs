@@ -57,7 +57,7 @@ pub const EE_CP_FAVORITE_SPACE: i32 = 3;
 /// The player's world beyond the placement's.
 pub trait PlayerHost: PlaceHost {
     /// the computer player's record
-    fn fields(&mut self) -> *mut EeCpFields;
+    fn fields(&mut self) -> &mut EeCpFields;
     /// `gCPBehaviors[i].mFloatValue`
     fn behavior_float(&mut self, i: i32) -> f32;
     /// `EEPlayer::GetPopulationLimit(0)`, `IsDeathmatch()`, `EECPCheatOn(player, cheat)`
@@ -112,13 +112,11 @@ pub trait PlayerHost: PlaceHost {
 }
 
 fn rec<H: PlayerHost + ?Sized, R>(h: &mut H, f: impl FnOnce(&EeCpFields) -> R) -> R {
-    // SAFETY: the host's record is live; read for the closure, never held across a call
-    unsafe { f(&*h.fields()) }
+    f(h.fields())
 }
 
 fn rec_mut<H: PlayerHost + ?Sized>(h: &mut H, f: impl FnOnce(&mut EeCpFields)) {
-    // SAFETY: as above
-    unsafe { f(&mut *h.fields()) }
+    f(h.fields())
 }
 
 /// `WorkOutPopulation`: the cap is the own limit when another team wins by wonders or in a deathmatch, else the

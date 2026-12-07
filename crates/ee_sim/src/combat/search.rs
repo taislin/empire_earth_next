@@ -75,7 +75,6 @@ type Region = (i32, i32);
 
 /// A search's inputs: the searching unit's stats and tile, the search's tile, area and scale, and the targeting
 /// table (`EEAIUnitTargetingTable::sTable`, three rows of ten).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeCombatSearchIn {
     /// its stats' `GetAttack`, `GetMaxVelocity`, `GetRange`; its `GetLineOfSight`
@@ -110,7 +109,6 @@ pub struct EeCombatSearchIn {
 }
 
 /// A candidate's own values as a search reads them (`SearchHost::target`; pure reads).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeCombatSearchTarget {
     /// its class's `mTileSize > 1`
@@ -160,7 +158,6 @@ pub trait SearchHost {
 }
 
 /// A search's result: the best target (0 for none), its score, and whether the search ended early.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeCombatSearchOut {
     pub best: u64,

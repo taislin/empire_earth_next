@@ -26,7 +26,6 @@ pub const FORM_EDITORS: u32 = 9;
 
 /// The screen events the driver clicks (EE_SCREENS_*, rust/game/screens.h), passed in by the C++ (the codes are
 /// ee_screens' own).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EeSimDriverEvents {
     pub sp_load_game: u32,
@@ -426,7 +425,7 @@ impl Driver {
         let wall = lock(&self.times).game.map_or(0.0, |g| g.elapsed().as_secs_f64());
         let mut s = Sample { game_ms: p.game_ms, pt: p.pt, wall, players: Vec::new() };
         // SAFETY: the caller holds the world (the physics thread inside its after-tick, or the read lock)
-        let t = unsafe { ee_sim::world::WorldRead::begin() };
+        let t = crate::gamecpp::records::world_read();
         let Some(w) = ee_sim::world::WorldView::global(&t) else { return s };
         let count = w.num_players() as usize;
         let current = w.current_player_index();
@@ -490,8 +489,18 @@ impl Driver {
         format!("EE-SIM save {k}")
     }
 
+    fn game_path_to_native(path: &str) -> String {
+        #[cfg(unix)]
+        {
+            if let Some(bytes) = ee_base::plat_core::path::resolve_path(path.as_bytes()) {
+                return String::from_utf8_lossy(&bytes).into_owned();
+            }
+        }
+        path.to_owned()
+    }
+
     fn save_path(&self, name: &str) -> String {
-        format!("data\\Saved Games\\{name}{}", self.game.extension(0))
+        Self::game_path_to_native(&format!("data\\Saved Games\\{name}{}", self.game.extension(0)))
     }
 
     /// --assert-finite, or a debug build (MODERNIZATION_PLAN G3).
@@ -564,7 +573,7 @@ impl Driver {
             self.game.dump_state(&path);
         }
         // SAFETY: the physics thread holds the world for write during its after-tick
-        let t = unsafe { ee_sim::world::WorldRead::begin() };
+        let t = crate::gamecpp::records::world_read();
         let world = ee_sim::world::WorldView::global(&t);
         let count = world.as_ref().map_or(0, |w| w.num_players() as usize);
         let current = world.as_ref().map_or(-1, |w| w.current_player_index());
@@ -577,7 +586,7 @@ impl Driver {
             }
             for i in 1..count {
                 let p = player(i);
-                let result: u32 = p.as_ref().map_or(0, |p| ee_sim::world_field!(p.saved(), mGameResult));
+                let result: u32 = p.as_ref().map_or(0, |p| p.player().saved.mGameResult);
                 let epoch = p.as_ref().and_then(|p| p.tech_tree()).map_or(-1, |t| t.current_epoch());
                 if epoch >= 0 {
                     if run.epoch_ms.len() < count {
@@ -751,8 +760,8 @@ impl Driver {
                 if i as i64 == current {
                     continue;
                 }
-                let end_count: i32 = ee_sim::world_field!(p.saved(), mEndOfGameCount);
-                let result: u32 = ee_sim::world_field!(p.saved(), mGameResult);
+                let end_count: i32 = p.player().saved.mEndOfGameCount;
+                let result: u32 = p.player().saved.mGameResult;
                 if end_count > 0 {
                     alive += 1;
                 } else if result == 0 {
@@ -776,7 +785,7 @@ impl Driver {
             let mut all = count > 1;
             for i in 1..count {
                 if let Some(p) = player(i) {
-                    let result: u32 = ee_sim::world_field!(p.saved(), mGameResult);
+                    let result: u32 = p.player().saved.mGameResult;
                     if result == 0 {
                         all = false;
                     }
@@ -920,6 +929,11 @@ impl Driver {
     }
 
     fn copy_file(from: &str, to: &str) -> bool {
+        if let Some(parent) = std::path::Path::new(to).parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+        }
         std::fs::copy(from, to).is_ok()
     }
 
@@ -957,7 +971,7 @@ impl Driver {
     /// selected on the Play Scenario screen, Load, Start.
     fn scenario_from_lobby(&self) {
         let scenario = self.opt().scenario.clone();
-        let staged = format!("data\\Scenarios\\{SCENARIO_NAME}{}", self.game.extension(1));
+        let staged = Self::game_path_to_native(&format!("data\\Scenarios\\{SCENARIO_NAME}{}", self.game.extension(1)));
         let _ = std::fs::remove_file(&staged);
         if !Self::copy_file(&scenario, &staged) {
             self.fail(&format!("--scenario: cannot copy {scenario} to {staged}"));
@@ -1214,7 +1228,7 @@ impl Driver {
     /// The world's player count and map (the views; no lock: the driver polls).
     fn world_ready(&self, loaded: bool, expected: usize) -> bool {
         // SAFETY: a poll of two members between frames (the C++ driver read them unlocked as well)
-        let t = unsafe { ee_sim::world::WorldRead::begin() };
+        let t = crate::gamecpp::records::world_read();
         let Some(w) = ee_sim::world::WorldView::global(&t) else { return false };
         let n = w.num_players() as usize;
         (if loaded { n > 1 } else { n == expected }) && w.map().is_some()
@@ -1270,7 +1284,7 @@ impl Driver {
         self.game.lock(EE_SIM_DRIVER_WRITE_LOCK);
         let (count, current) = {
             // SAFETY: the driver holds the world's write lock
-            let t = unsafe { ee_sim::world::WorldRead::begin() };
+            let t = crate::gamecpp::records::world_read();
             let w = ee_sim::world::WorldView::global(&t);
             let count = w.as_ref().map_or(0, |w| w.num_players() as usize);
             let current = w.as_ref().map_or(-1, |w| w.current_player_index());
@@ -1279,7 +1293,7 @@ impl Driver {
                 let mut results = vec![0; count];
                 for (i, r) in results.iter_mut().enumerate().skip(1) {
                     if let Some(p) = w.as_ref().and_then(|w| w.player(i)) {
-                        *r = ee_sim::world_field!(p.saved(), mGameResult);
+                        *r = p.player().saved.mGameResult;
                     }
                 }
                 lock(&self.run).results = results;
@@ -1598,16 +1612,16 @@ pub fn count_unit(p: &mut PlayerSample, u: &SampleUnit, value: i32) -> bool {
 }
 
 fn sample_player(game: &dyn Game, player: &ee_sim::world::PlayerView, i: usize, current: i64) -> PlayerSample {
-    let saved = player.saved();
+    let saved = &player.player().saved;
     let tree = player.tech_tree();
-    let caps: [i32; 7] = ee_sim::world_field!(saved, mResourceCaps);
+    let caps: [i32; 7] = saved.mResourceCaps;
     let mut p = PlayerSample {
         index: i as u32,
         human: i as i64 == current,
         epoch: tree.as_ref().map_or(-1, |t| t.current_epoch() as i32),
-        population: ee_sim::world_field!(player.saved(), mPopulationCount),
-        victory_units: ee_sim::world_field!(player.saved(), mEndOfGameCount),
-        result: ee_sim::world_field!(player.saved(), mGameResult),
+        population: saved.mPopulationCount,
+        victory_units: saved.mEndOfGameCount,
+        result: saved.mGameResult,
         wonders: game.wonders(player.handle()),
         resources: [caps[2], caps[3], caps[4], caps[5], caps[6]],
         ..PlayerSample::default()
@@ -1617,14 +1631,14 @@ fn sample_player(game: &dyn Game, player: &ee_sim::world::PlayerView, i: usize, 
             continue;
         }
         let Some(class) = unit.class() else { continue };
-        let fields = class.fields();
+        let fields = &class.unit_class().fields;
         let u = SampleUnit {
             category: class.category(),
             family: class.family(),
-            wall: ee_sim::world_field!(fields, mIsWall),
-            tower: ee_sim::world_field!(class.fields(), mIsTower),
+            wall: fields.mIsWall,
+            tower: fields.mIsTower,
             hit_points: unit.hit_points() as i32,
-            attack: unit.stats().map(|s| ee_sim::world_field!(s.fields(), mAttack)),
+            attack: unit.stats().map(|s| s.upgrade().fields.mAttack),
         };
         let value = if tree.is_some() {
             game.unit_value(player.handle(), class.technology() as i32, class.unit_type() as u32)

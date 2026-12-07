@@ -652,15 +652,6 @@ pub(crate) fn route_control_of(id: isize) -> isize {
     }
 }
 
-/// The logics' control maps for the drivers (won_lobbyops_test): `which` 0 account, 1 init, 2 routing.
-pub fn ee_won_lobby_netlogic_control_of(which: i32, id: isize) -> isize {
-    match which {
-        0 => account_control_of(id),
-        1 => init_control_of(id),
-        _ => route_control_of(id),
-    }
-}
-
 // ---- RoutingLogic's (RoutingLogic.cpp), in its model mode (the game's)
 
 /// The routing connection's notices: the op type and `RoutingOpCompletion`'s code (routelogic.rs N_*), in the
@@ -909,7 +900,7 @@ mod tests {
         assert_eq!(init_control_of(200023), 3);
         assert_eq!(route_control_of(200016), 6);
         assert_eq!(route_control_of(200013), 0);
-        assert_eq!(ee_won_lobby_netlogic_control_of(1, 200006), 1);
+        assert_eq!(init_control_of(200006), 1);
     }
 
     #[test]

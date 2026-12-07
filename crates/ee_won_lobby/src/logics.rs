@@ -472,6 +472,7 @@ pub enum EeWonLogicOp {
 /// The inward calls (each a method of the logic, `a`..`c` its arguments).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum EeWonLogicCall {
     // ---- PingLogic
     /// `InitComponent`.
@@ -1435,6 +1436,7 @@ pub struct EeWonPingOp {
 /// `PingGameOp`'s virtuals.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum EeWonPingOpCall {
     /// `RunHook()` (`a` the game).
     RunHook = 1,
@@ -1505,7 +1507,13 @@ impl EeWonPingOp {
 // ---- ping op C ABI
 
 /// A new ping op's members for `obj`.
-pub fn ee_won_pingop_new(obj: *mut c_void, host: EeWonLogicHostFn, request_id: u16, flags: u8) -> *mut EeWonPingOp {
+#[cfg(test)]
+pub(crate) fn ee_won_pingop_new(
+    obj: *mut c_void,
+    host: EeWonLogicHostFn,
+    request_id: u16,
+    flags: u8,
+) -> *mut EeWonPingOp {
     Box::into_raw(Box::new(EeWonPingOp {
         obj: Cell::new(obj),
         host,
@@ -1544,7 +1552,7 @@ unsafe extern "C" fn ping_body_free(ctx: *mut c_void) {
 }
 
 /// `PingGameOp(game, request id, flags)`'s body.
-pub fn ee_won_pingop_body(
+pub(crate) fn ee_won_pingop_body(
     game: isize,
     host: EeWonLogicHostFn,
     request_id: u16,
@@ -1576,7 +1584,8 @@ pub fn ee_won_pingop_body(
 ///
 /// # Safety
 /// `p` came from [`ee_won_pingop_new`] (or is null), not used after.
-pub unsafe fn ee_won_pingop_free(p: *mut EeWonPingOp) {
+#[cfg(test)]
+pub(crate) unsafe fn ee_won_pingop_free(p: *mut EeWonPingOp) {
     if !p.is_null() {
         // SAFETY: the contract
         drop(unsafe { Box::from_raw(p) });
@@ -1587,7 +1596,7 @@ pub unsafe fn ee_won_pingop_free(p: *mut EeWonPingOp) {
 ///
 /// # Safety
 /// `p` is a live ping op; for `CheckResponse`, `a` is a live reader.
-pub unsafe fn ee_won_pingop_call(p: *const EeWonPingOp, call: EeWonPingOpCall, a: isize) -> i64 {
+pub(crate) unsafe fn ee_won_pingop_call(p: *const EeWonPingOp, call: EeWonPingOpCall, a: isize) -> i64 {
     // SAFETY: the contract
     let Some(x) = (unsafe { p.as_ref() }) else { return 0 };
     match call {
