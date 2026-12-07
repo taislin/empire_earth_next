@@ -271,21 +271,23 @@ pub fn draw_model(h: &mut impl ModelHost, model: Handle, detail: f32, orthograph
 }
 
 /// `DrawModelHierarchy`: composes the transforms, culls, picks the root's level of detail from its on-screen size and
-/// draws each material's triangles; stops at the first sub-model error. `parent` replaces the C++ transform stack.
+/// draws each material's triangles; stops at the first sub-model error. `parent` replaces the C++ transform stack and
+/// carries the root's chosen LOD, so a submodel uses the same distance-appropriate level (clamped to its own count).
 pub fn draw_model_hierarchy(
     h: &mut impl ModelHost,
     model: Handle,
     detail: f32,
     orthographic: bool,
-    parent: Option<(&Transform, f32)>,
+    parent: Option<(&Transform, f32, u32)>,
 ) -> LongResult {
     let mut result: LongResult = 0;
     let info = h.model_info(model);
-    let (transform, scale, has_parent) = match parent {
-        None => (info.transform, info.scale, false),
-        Some((p, parent_scale)) => (compose(p, &info.transform), info.scale * parent_scale, true),
+    let (transform, scale, has_parent, root_lod) = match parent {
+        None => (info.transform, info.scale, false, 0),
+        Some((p, parent_scale, root_lod)) => (compose(p, &info.transform), info.scale * parent_scale, true, root_lod),
     };
     let (visible, clipped) = h.model_visible(model, scale, &transform, orthographic);
+    let mut child_lod = root_lod;
     if visible {
         let lod = if !has_parent {
             let width = h.view_width();
@@ -301,8 +303,9 @@ pub fn draw_model_hierarchy(
                 lod
             }
         } else {
-            0
+            root_lod.min(info.lod_count.saturating_sub(1))
         };
+        child_lod = if has_parent { root_lod } else { lod };
         h.set_transform(TS_WORLD, &to_d3d(&transform));
         result = h.set_render_state(RS_CLIPPING, clipped as u32);
         let indices = h.polygon_indices(model, lod);
@@ -352,7 +355,7 @@ pub fn draw_model_hierarchy(
     let mut j = 0;
     while j < info.sub_model_count && result == 0 {
         let sub = h.sub_model(model, j);
-        result = draw_model_hierarchy(h, sub, detail, orthographic, Some((&transform, scale)));
+        result = draw_model_hierarchy(h, sub, detail, orthographic, Some((&transform, scale, child_lod)));
         j += 1;
     }
     result
