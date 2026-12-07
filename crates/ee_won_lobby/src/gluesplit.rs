@@ -47,7 +47,7 @@ fn is_game() -> bool {
 fn game_one(op: Op, a: isize, b: isize) -> Option<isize> {
     use ee_won_gui::gfxobj::EeWonGfxCall as G;
     Some(match op {
-        Op::GameRust => crate::modelobj::shell_ee(a) as isize,
+        Op::GameRust => crate::modelobj::shell_ee(a),
         Op::GameIsHost => crate::modelobj::game_is_host(a) as isize,
         Op::ItemGame => crate::rows::ctl_op(crate::lobbyctl::EeWonLobbyCtlOp::RowGame, a, 0, 0).unwrap_or(isize::MIN),
         Op::SetColor => {
@@ -141,7 +141,7 @@ fn text_held(kind: isize, value: isize, out: Out) -> isize {
         }
         // `sprintf("%ld", (long)value)`
         k if k == T::Number as isize => {
-            let s = (value as std::ffi::c_long).to_string();
+            let s = (value as i32).to_string();
             lt::held(lt::narrow_new(s.as_ptr() as isize, s.len()))
         }
         k if k == T::MapType as isize => out(Op::MapTypeTextHeld, value, 0, 0, 0, 0, 0),
@@ -521,9 +521,7 @@ pub mod game {
     /// `GetMyLobbyClient()->GetName()`'s UTF-8 bytes (empty without a staging client).
     pub fn my_client_name() -> Vec<u8> {
         let Some(c) = crate::lobbyprv::my_client() else { return Vec::new() };
-        let m = crate::modelobj::shell_model(c) as *const crate::modelobj::EeWonModel;
-        // SAFETY: the live client's model; its name is borrowed for the read
-        utf8_of(crate::modelobj::ee_won_model_get(m, crate::modelobj::EeWonModelField::ClientName))
+        utf8_of(crate::modelobj::shell_get(c, crate::modelobj::EeWonModelField::ClientName))
     }
 }
 

@@ -2,7 +2,7 @@
 //! `formobj.rs`): the control is a C++ object, asked through the toolkit's shims (`lle_control.rs`) on each step, never cached.
 #![allow(clippy::missing_safety_doc)]
 
-use core::ffi::{c_long, c_void};
+use core::ffi::c_void;
 
 use crate::lle_control;
 use crate::lle_cpp::{Cpp, Ffi};
@@ -34,12 +34,12 @@ impl ControlMouseHost for ControlRef {
             Ffi.control_set_left_down(control, down)
         }
     }
-    fn call(&mut self, c: ControlMouseCall) -> c_long {
+    fn call(&mut self, c: ControlMouseCall) -> i32 {
         lle_control::handler(&mut Ffi, self.control as usize, self.location as usize, c)
     }
 }
 
 /// `UIControl::UpdateMouse(*location)` (`location` a `GE2DPoint*`, handed back to `MouseMove`) -> its result.
-pub unsafe fn ee_ui_control_update_mouse(control: *mut c_void, location: *const c_void) -> c_long {
+pub unsafe fn ee_ui_control_update_mouse(control: *mut c_void, location: *const c_void) -> i32 {
     mouse::control_update_mouse(&mut ControlRef { control, location })
 }

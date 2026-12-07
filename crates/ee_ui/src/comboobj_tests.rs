@@ -33,7 +33,10 @@ unsafe fn dispatch(target: *const c_void, call: u32, a: isize, b: isize, f: *mut
     let c = unsafe { core::mem::transmute::<u32, EeUiComboCall>(call) };
     let a = if matches!(c, EeUiComboCall::InsertLine | EeUiComboCall::UpdateTranslatedKey) { text(a) } else { a };
     // SAFETY: the target is the live combo box; `f` is four live floats; the texts are NUL-terminated
-    unsafe { ee_ui_combo_call(target as *const EeUiCombo, c, a, b, f) }
+    unsafe {
+        let cb = &*(target as *const Option<ComboRef>);
+        cb.as_ref().map_or(0, |cb| ee_ui_combo_call(cb, c, a, b, f))
+    }
 }
 
 /// The world's line and edit box texts are handles: their bytes for the object.
@@ -49,27 +52,42 @@ fn texts(_: &Replay, op: Op, a: isize, r: isize) -> isize {
 /// 0x70002, the focus highlight's colour (0, 0.5, 1)).
 fn replay(golden: &str) -> usize {
     let r = Replay::new(golden, dispatch).with_pure_hook(texts);
-    let mut obj: *mut EeUiCombo = core::ptr::null_mut();
+    let slot: *mut Option<ComboRef> = Box::into_raw(Box::new(None));
+    r.target.set(slot as *const c_void);
     r.run(|r, w| match w[0] {
         "new" => {
             let (o, h) = r.host();
             let label: isize = w[1].parse().unwrap();
             let edit: isize = w[2].parse().unwrap();
-            let max: c_ulong = w[3].parse().unwrap();
-            let sel: c_ulong = w[4].parse().unwrap();
+            let max: u32 = w[3].parse().unwrap();
+            let sel: u32 = w[4].parse().unwrap();
             let host = Host::new(o, h);
             let kind = if label != 0 { 1 } else { 0 };
-            obj = COMBOS.insert(EeUiCombo::new(host, label, 0x70001, 0x70002, edit, kind, max, sel, [0.0, 0.5, 1.0]));
-            r.target.set(obj as *const c_void);
+            unsafe {
+                *slot = Some(std::sync::Arc::new(EeUiCombo::new(
+                    host,
+                    label,
+                    0x70001,
+                    0x70002,
+                    edit,
+                    kind,
+                    max,
+                    sel,
+                    [0.0, 0.5, 1.0],
+                )));
+            }
             true
         }
         "free" => {
-            ee_ui_combo_free(obj);
-            obj = core::ptr::null_mut();
+            if let Some(c) = unsafe { (*slot).take() } {
+                ee_ui_combo_free(&c);
+            }
             true
         }
         _ => false,
     });
+    // SAFETY: made above
+    drop(unsafe { Box::from_raw(slot) });
     r.checked.get()
 }
 

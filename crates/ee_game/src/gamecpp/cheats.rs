@@ -8,7 +8,7 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
 
 use crate::gamecpp::pobj;
-use std::ffi::{c_char, c_long, c_ulong, c_void, CStr, CString};
+use std::ffi::{c_char, c_void, CStr, CString};
 
 use ee_base::math::types::Ge3DPoint;
 use ee_sim::app::cheats::{CheatAction, CheatHost, EeAppCheats};
@@ -23,8 +23,8 @@ use super::{h, Owned, O, P};
 use ee_sim::units::player_econ::{EE_UNITS_ECON_APPLY_IMPROVEMENT, EE_UNITS_ECON_CAN_IMPROVE};
 
 /// `kUnitCategoryResource`, `kTechEpochPrehistoric`.
-const CATEGORY_RESOURCE: c_ulong = 1;
-const EPOCH_PREHISTORIC: c_long = 0;
+const CATEGORY_RESOURCE: u32 = 1;
+const EPOCH_PREHISTORIC: i32 = 0;
 
 fn uf<'a>(u: P) -> &'a mut EeUnitsUnitFields {
     // SAFETY: a live unit's record, used before the next C++ call
@@ -37,17 +37,17 @@ fn cf<'a>(cx: P) -> &'a mut EeUnitsComplexUnitFields {
 }
 
 fn stats<'a>(u: P) -> &'a EeUnitsUnitClassUpgradeFields {
-    crate::gamecpp::records::stats(crate::gamecpp::records::un(u).mStats as P)
+    crate::gamecpp::records::stats(ee_sim::ids::StatsHandle::opt_raw(crate::gamecpp::records::un(u).mStats))
 }
 
 fn class_of<'a>(u: P) -> &'a EeUnitsUnitClassFields {
     // SAFETY: the unit's class record, as uf
-    unsafe { &*crate::gamecpp::records::uc_fields(crate::gamecpp::records::un(u).mUnitClass as P) }
+    unsafe { &*crate::gamecpp::records::uc_fields(crate::gamecpp::records::unit_class(u)) }
 }
 
 /// The units of a player's list, each one's next read after the body ran.
 fn each_unit(pl: P, mut body: impl FnMut(P)) {
-    let mut u = pobj(pl).mFirstUnit as P;
+    let mut u = pobj(pl).mFirstUnit.raw();
     while u != 0 {
         body(u);
         u = crate::gamecpp::records::unit_next(u);
@@ -88,11 +88,10 @@ pub(crate) fn multiplayer_session() -> bool {
         && super::net::global().get(ee_net::net::ffi_comms::EeNetCommsField::IsMultiplayerSession) != 0
 }
 
-/// `upgrade->mImprovement.GetLevel(j)` (the levels at the world layout's offset).
+/// `upgrade->mImprovement.GetLevel(j)`.
 pub(crate) fn upgrade_level(upgrade: P, j: usize) -> i32 {
-    let at = upgrade + ee_sim::world::layout::layout().upgrade_levels as usize;
     // SAFETY: a live upgrade's sixteen levels
-    unsafe { *(at as *const i32).add(j) }
+    unsafe { (*(upgrade as *const ee_sim::world::UnitClassUpgrade)).levels()[j] }
 }
 
 /// A C string of the bytes up to the first NUL (what the C++'s `std::string(...).c_str()` passed on).
@@ -106,12 +105,12 @@ fn c_line(line: &[u8]) -> CString {
 fn kill(pl: P, all: bool) {
     let current = crate::gamecpp::gameops_direct::world_current_player(0, &[], &[]) as usize;
     each_unit(pl, |u| {
-        let cx = crate::gamecpp::records::un(u).mComplexUnit as P;
-        if !all && pobj(current).mViewedUnit as P == u {
+        let cx = crate::gamecpp::records::complex_of(u);
+        if !all && pobj(current).mViewedUnit.raw() == u {
             return;
         }
         if cx != 0 {
-            if all || !super::message::group_contains(pobj(current).mActiveGroup as P, cx) {
+            if all || !super::message::group_contains(pobj(current).mActiveGroup.raw(), cx) {
                 crate::gamecpp::gameops_direct::un_kill(cx, &[0, 0, 0], &[]);
             }
         } else {
@@ -128,7 +127,7 @@ fn kill(pl: P, all: bool) {
 
 /// `ResearchAll`: every improvement the player can still get, to the class's highest level; the queued ones dropped.
 fn research_all(pl: P) {
-    let classes = crate::tech_tree::objects::class_count() as c_long;
+    let classes = crate::tech_tree::objects::class_count() as i32;
     for i in 0..classes {
         let class = crate::tech_tree::objects::class_at(i as i64);
         if class == 0 {
@@ -140,8 +139,8 @@ fn research_all(pl: P) {
                 if super::msg_direct::player_econ(pl, EE_UNITS_ECON_CAN_IMPROVE, 0, i as i64, j, 0, 0.0, 0) == 0 {
                     continue;
                 }
-                let max = (crate::gamecpp::records::improvements(class).mMaxLevel as i64) as c_long;
-                let mut n = max.wrapping_sub(upgrade_level(upgrade, j as usize) as c_long).wrapping_add(1);
+                let max = (crate::gamecpp::records::improvements(class).mMaxLevel as i64) as i32;
+                let mut n = max.wrapping_sub(upgrade_level(upgrade, j as usize) as i32).wrapping_add(1);
                 while n != 0 {
                     super::msg_direct::player_econ(pl, EE_UNITS_ECON_APPLY_IMPROVEMENT, 0, i as i64, j, 0, 0.0, 0);
                     n = n.wrapping_sub(1);
@@ -149,14 +148,13 @@ fn research_all(pl: P) {
             }
         }
         // SAFETY: the player's live queued improvements
-        unsafe {
-            ee_sim::units::player::ee_units_queued_op((*super::records::pl_fields(pl)).mQueued, 0, i as c_ulong, 0)
-        };
+        let queued = unsafe { &mut (*super::records::pl_fields(pl)).mQueued };
+        ee_sim::units::player::ee_units_queued_op(queued, 0, i as u32, 0);
     }
 }
 
 /// One cheat's work for a player (below the player count).
-fn action(action: CheatAction, player: c_ulong) {
+fn action(action: CheatAction, player: u32) {
     let pl = crate::gamecpp::records::g_player(player as usize);
     match action {
         CheatAction::Kill { all } => kill(pl, all),
@@ -173,10 +171,9 @@ fn action(action: CheatAction, player: c_ulong) {
         }
         CheatAction::ResearchAll => research_all(pl),
         CheatAction::AdvanceEpoch(epoch) => {
-            if epoch < ee_sim::tech::tech_ids::ee_tech_epoch_count() as c_long
+            if epoch < ee_sim::tech::tech_ids::ee_tech_epoch_count() as i32
                 && epoch > EPOCH_PREHISTORIC
-                && epoch
-                    > crate::tech_tree::objects::current_epoch(crate::tech_tree::objects::player_tree(pl)) as c_long
+                && epoch > crate::tech_tree::objects::current_epoch(crate::tech_tree::objects::player_tree(pl)) as i32
             {
                 crate::tech_tree::objects::tree_walk(
                     crate::tech_tree::objects::player_tree(pl),
@@ -187,7 +184,7 @@ fn action(action: CheatAction, player: c_ulong) {
             }
         }
         CheatAction::RestorePower => each_unit(pl, |u| {
-            let cx = crate::gamecpp::records::un(u).mComplexUnit as P;
+            let cx = crate::gamecpp::records::complex_of(u);
             if uf(u).mHitPoints > 0 && cx != 0 && cf(cx).mPowerRegenTimer > 0 && cf(cx).mPower != stats(u).mPower {
                 cf(cx).mPower = stats(u).mPower;
             }
@@ -195,20 +192,18 @@ fn action(action: CheatAction, player: c_ulong) {
         CheatAction::Heal => each_unit(pl, |u| {
             if uf(u).mHitPoints > 0 {
                 // SAFETY: a live unit
-                unsafe {
-                    ee_sim::units::eu_body::game::ee_units_eu_body(
-                        ee_sim::units::eu_body::EE_UNITS_EU_DO_SET_HIT_POINTS,
-                        u as *mut c_void,
-                        stats(u).mMaxHitPoints as i64,
-                        0,
-                        0,
-                    )
-                };
+                ee_sim::units::eu_body::game::ee_units_eu_body(
+                    ee_sim::units::eu_body::EE_UNITS_EU_DO_SET_HIT_POINTS,
+                    u as *mut c_void,
+                    stats(u).mMaxHitPoints as i64,
+                    0,
+                    0,
+                );
             }
         }),
         CheatAction::Refuel => each_unit(pl, |u| {
             // living aircraft refuelled; grounded ones commandable again
-            let cx = crate::gamecpp::records::un(u).mComplexUnit as P;
+            let cx = crate::gamecpp::records::complex_of(u);
             if !(uf(u).mHitPoints > 0) || cx == 0 || !(stats(u).mFlightTime > 0) {
                 return;
             }
@@ -232,21 +227,15 @@ fn action(action: CheatAction, player: c_ulong) {
         }
         CheatAction::EndGame { win } => {
             let local = pl == crate::gamecpp::gameops_direct::world_current_player(0, &[], &[]) as usize;
-            // SAFETY: the physics global, set while a game runs
-            crate::physics::ee_physics_end_game(
-                unsafe { *std::ptr::addr_of!(super::globals::gPhysics) },
-                if win { local } else { !local },
-            );
+            crate::physics::ee_physics_end_game(super::globals::get!(gPhysics), if win { local } else { !local });
         }
         CheatAction::AddResource(resource, amount) => {
             // SAFETY: a live player
-            unsafe {
-                ee_sim::units::player_kind::ee_units_player_add_resource(
-                    pl as *mut std::ffi::c_void,
-                    resource as std::ffi::c_long,
-                    amount as std::ffi::c_long,
-                )
-            };
+            ee_sim::units::player_kind::ee_units_player_add_resource(
+                pl as *mut std::ffi::c_void,
+                resource as i32,
+                amount as i32,
+            );
         }
         CheatAction::ClearResource(resource) => {
             // SAFETY: the player's record
@@ -279,7 +268,7 @@ impl CheatHost for Host {
     fn cheats_enabled(&mut self) -> bool {
         super::records::g_fields().mCheatsEnabled
     }
-    fn players(&mut self) -> c_ulong {
+    fn players(&mut self) -> u32 {
         super::records::g_rts().mNumPlayers
     }
     fn chat(&mut self, line: &[u8]) {
@@ -291,7 +280,7 @@ impl CheatHost for Host {
     fn goto(&mut self, x: f32, y: f32) {
         // the camera to the map's closest tile of the point
         let point = Ge3DPoint::new(x, y, 0.0);
-        let (mut tx, mut ty): (c_long, c_long) = (0, 0);
+        let (mut tx, mut ty): (i32, i32) = (0, 0);
         let map = super::map::world_map();
         if map != 0 && {
             // SAFETY: the live map's mesh; our outputs
@@ -303,7 +292,7 @@ impl CheatHost for Host {
             camera_to(tx as f32, ty as f32);
         }
     }
-    fn find(&mut self, id: c_ulong) {
+    fn find(&mut self, id: u32) {
         // the camera to the unit's tile
         let u = crate::rts::world::g_world_unit(id);
         if u != 0 {
@@ -312,7 +301,7 @@ impl CheatHost for Host {
             camera_to(r.mTileX as f32, r.mTileY as f32);
         }
     }
-    fn action(&mut self, action: CheatAction, player: c_ulong) {
+    fn action(&mut self, action: CheatAction, player: u32) {
         self::action(action, player);
     }
 }
@@ -326,7 +315,7 @@ pub fn ee_gamecpp_cheats_new() -> *mut EeAppCheats {
 ///
 /// # Safety
 /// `cheats` came from [`ee_gamecpp_cheats_new`] and is live.
-pub unsafe fn ee_gamecpp_cheats_apply(cheats: *const EeAppCheats, code: c_long, player: c_long, parameter: c_long) {
+pub unsafe fn ee_gamecpp_cheats_apply(cheats: *const EeAppCheats, code: i32, player: i32, parameter: i32) {
     // SAFETY: the function's contract
     unsafe { (*cheats).apply(&mut Host, code, player, parameter) };
 }
@@ -338,8 +327,8 @@ pub unsafe fn ee_gamecpp_cheats_apply(cheats: *const EeAppCheats, code: c_long, 
 pub unsafe fn ee_gamecpp_cheats_parse(
     cheats: *const EeAppCheats,
     text: *const c_char,
-    code: *mut c_long,
-    parameter: *mut c_long,
+    code: *mut i32,
+    parameter: *mut i32,
 ) {
     // SAFETY: the function's contract
     unsafe {
@@ -353,15 +342,15 @@ pub unsafe fn ee_gamecpp_cheats_parse(
 /// `gCheatCodes->mRust` (EECheatCodes has no vtable: its first member).
 pub(crate) fn game_cheats() -> *const EeAppCheats {
     // SAFETY: the cheat codes global (made at start-up) and its first member
-    unsafe { *(*std::ptr::addr_of!(super::globals::gCheatCodes) as *const *const EeAppCheats) }
+    unsafe { *(super::globals::get!(gCheatCodes) as *const *const EeAppCheats) }
 }
 
-unsafe extern "C" fn sweep_parse(_: *mut c_void, line: *const c_char, code: *mut c_long, parameter: *mut c_long) {
+unsafe extern "C" fn sweep_parse(_: *mut c_void, line: *const c_char, code: *mut i32, parameter: *mut i32) {
     // SAFETY: the sweep's text and outputs
     unsafe { ee_gamecpp_cheats_parse(game_cheats(), line, code, parameter) };
 }
 
-unsafe extern "C" fn sweep_apply(_: *mut c_void, code: c_long, player: c_long, parameter: c_long) {
+unsafe extern "C" fn sweep_apply(_: *mut c_void, code: i32, player: i32, parameter: i32) {
     // SAFETY: the game's cheats
     unsafe { ee_gamecpp_cheats_apply(game_cheats(), code, player, parameter) };
 }

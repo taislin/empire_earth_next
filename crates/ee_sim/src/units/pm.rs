@@ -102,7 +102,6 @@ impl Kind {
 }
 
 /// A complex unit: the object and its three records (the C++ object's bases; `static_cast`s of one pointer).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeUnitsPmUnit {
     /// the `EEComplexUnit*` (its `EEUnit` and `RTSUnit` bases at the same address)
@@ -113,7 +112,6 @@ pub struct EeUnitsPmUnit {
 }
 
 /// The tick's values (`gPhysics`'s, `gWorld`'s and the unit's globals), read once per call from the C++.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsPmTick {
     /// `mTickSeconds`, `mTicksPerGameSecond`, `GetTickTime()` (the tick in game ms, a float)
@@ -131,7 +129,6 @@ pub struct EeUnitsPmTick {
 }
 
 /// A unit class's values the models read (`EEUnitClass`'s getters and members; the three effects: set or not).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsPmClass {
     pub category: u32,
@@ -162,7 +159,6 @@ pub struct EeUnitsPmClass {
 }
 
 /// A unit's statistics (`mStats`: `EEUnitClassUpgrade`'s getters).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsPmStats {
     pub max_velocity: f32,
@@ -173,7 +169,6 @@ pub struct EeUnitsPmStats {
 }
 
 /// A tile's values (`RTSTile`'s; zeros for no tile).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsPmTile {
     pub terrain_type: i32,
@@ -352,24 +347,26 @@ macro_rules! rb {
 }
 pub(crate) use {rb, rd, wr};
 
+fn rts(u: EeUnitsPmUnit) -> &'static crate::world::unit_fields::EeUnitsRtsUnitFields {
+    // SAFETY: as rd!
+    unsafe { &*u.rts }
+}
+
 pub(crate) fn hit_points(u: EeUnitsPmUnit) -> i64 {
     // SAFETY: as rd!
     unsafe { (*u.unit).mHitPoints as i64 }
 }
 
 pub(crate) fn tile_x(u: EeUnitsPmUnit) -> i32 {
-    // SAFETY: as rd!
-    unsafe { (*u.rts).mTileX as i32 }
+    rts(u).mTileX as i32
 }
 
 pub(crate) fn tile_y(u: EeUnitsPmUnit) -> i32 {
-    // SAFETY: as rd!
-    unsafe { (*u.rts).mTileY as i32 }
+    rts(u).mTileY as i32
 }
 
 pub(crate) fn unit_id(u: EeUnitsPmUnit) -> u32 {
-    // SAFETY: as rd!
-    unsafe { (*u.rts).mUnitID as u32 }
+    rts(u).mUnitID as u32
 }
 
 /// `SetVelocity` (written only when it differs: the same value either way)
@@ -1121,7 +1118,7 @@ pub(crate) fn move_by_push(c: &mut Ctx, u: EeUnitsPmUnit, on_ground: bool) {
                         }
                         let frame = c.h.frame_time(u.obj, 13);
                         if rd!(u, mAnimationTime) as u32 != frame {
-                            wr!(u, mAnimationTime, frame as std::os::raw::c_ulong);
+                            wr!(u, mAnimationTime, frame as u32);
                         }
                     } else if rd!(u, mAnimation) == 0xd && rb!(u, mIsAnimationPaused) {
                         wr!(u, mIsAnimationPaused, false);
@@ -1573,13 +1570,12 @@ fn with_game_host<R>(f: impl FnOnce(&mut dyn PmHost) -> R) -> R {
 /// # Safety
 /// `obj` is a live complex unit; the call runs on the physics thread under the world lock.
 #[cfg(not(test))]
-pub unsafe fn ee_units_pm_step(kind: i32, obj: *mut std::ffi::c_void) {
+pub fn ee_units_pm_step(kind: i32, obj: *mut std::ffi::c_void) {
     let obj = obj as u64;
     let Some(k) = Kind::from_index(kind) else { return };
     let action = with_game_host(|h| {
         let unit = h.view(obj);
-        // SAFETY: the live unit's record (the caller's contract)
-        let action = unsafe { (*unit.cx).mCurrentPhysicsAction };
+        let action = rd!(unit, mCurrentPhysicsAction);
         let t = h.tick();
         step(&mut Ctx { h, t }, k, unit);
         action
@@ -1594,7 +1590,7 @@ pub unsafe fn ee_units_pm_step(kind: i32, obj: *mut std::ffi::c_void) {
 /// # Safety
 /// As [`ee_units_pm_step`].
 #[cfg(not(test))]
-pub unsafe fn ee_units_pm_step0(kind: i32, obj: *mut std::ffi::c_void) {
+pub fn ee_units_pm_step0(kind: i32, obj: *mut std::ffi::c_void) {
     let Some(k) = Kind::from_index(kind) else { return };
     with_game_host(|h| {
         let unit = h.view(obj as u64);
@@ -1604,11 +1600,8 @@ pub unsafe fn ee_units_pm_step0(kind: i32, obj: *mut std::ffi::c_void) {
 }
 
 /// The kind's `ComputeRoll(unit, value)` (the airplane classes' death roll).
-///
-/// # Safety
-/// As [`ee_units_pm_step`].
 #[cfg(not(test))]
-pub unsafe fn ee_units_pm_compute_roll(kind: i32, obj: *mut std::ffi::c_void, value: f32) -> f32 {
+pub fn ee_units_pm_compute_roll(kind: i32, obj: *mut std::ffi::c_void, value: f32) -> f32 {
     let Some(k) = Kind::from_index(kind) else { return 0.0 };
     with_game_host(|h| {
         let unit = h.view(obj as u64);
@@ -1619,12 +1612,12 @@ pub unsafe fn ee_units_pm_compute_roll(kind: i32, obj: *mut std::ffi::c_void, va
 
 /// The twelve physics model singletons (the original's `gPhysicsModels[12]` of `new EEPM*`; game core round 27:
 /// Rust's): an `EEPhysicsModel` is its kind, its only member (a `long`), so each is that kind's index here.
-static MODELS: [std::ffi::c_long; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+static MODELS: [i32; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
 
 /// `gPhysicsModels[kind]`: the kind's singleton (an `EEPhysicsModel*`, never written; `EEUnitClass::mPhysicsModel`
 /// points at one), NULL past the twelve.
-pub fn ee_units_pm_model(kind: std::ffi::c_long) -> *mut std::ffi::c_void {
-    MODELS.get(kind as usize).map_or(std::ptr::null_mut(), |m| m as *const std::ffi::c_long as *mut std::ffi::c_void)
+pub fn ee_units_pm_model(kind: i32) -> *mut std::ffi::c_void {
+    MODELS.get(kind as usize).map_or(std::ptr::null_mut(), |m| m as *const i32 as *mut std::ffi::c_void)
 }
 
 /// `class->mPhysicsModel->Step(unit)`: the step of the class's model (its kind, the singleton's member).
@@ -1632,12 +1625,11 @@ pub fn ee_units_pm_model(kind: std::ffi::c_long) -> *mut std::ffi::c_void {
 /// # Safety
 /// `class` is a live unit class with a model, `unit` a live complex unit; as [`ee_units_pm_step`].
 #[cfg(not(test))]
-pub unsafe fn step_of_class(class: u64, unit: u64) {
+pub fn step_of_class(class: u64, unit: u64) {
     // SAFETY: the caller's contract: the class's record and its model's kind
     unsafe {
-        let links = (class as usize + crate::world::layout::layout().class_links as usize)
-            as *const crate::world::unit_class_fields::EeUnitsUnitClassLinks;
-        let kind = *((*links).mPhysicsModel as *const std::ffi::c_long);
+        let kind =
+            *((*((class as usize) as *const crate::world::UnitClass)).links.mPhysicsModel.as_ptr().cast::<i32>());
         ee_units_pm_step(kind as i32, unit as usize as *mut std::ffi::c_void)
     }
 }

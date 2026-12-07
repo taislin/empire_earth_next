@@ -33,16 +33,16 @@ struct Mesh {
     color_index: Vec<usize>,
     table: Vec<[f32; 3]>,
     water_color: [f32; 3],
-    start: (c_ulong, c_ulong),
-    size: (c_ulong, c_ulong),
+    start: (u32, u32),
+    size: (u32, u32),
     rows: bool,
     space: bool,
-    tile_rows: c_ulong,
-    tile_row_count: c_ulong,
+    tile_rows: u32,
+    tile_row_count: u32,
 }
 
 impl Mesh {
-    fn new(startx: c_ulong, starty: c_ulong, w: c_ulong, h: c_ulong, rows: bool) -> Mesh {
+    fn new(startx: u32, starty: u32, w: u32, h: u32, rows: bool) -> Mesh {
         let mut z = vec![0.0f32; 12 * 12];
         let mut normals = vec![[0.0f32; 3]; 12 * 12];
         let mut color_index = vec![0usize; 12 * 12];
@@ -85,13 +85,14 @@ impl Mesh {
         }
     }
 
-    fn view(&mut self) -> TerrainMeshView {
+    fn view(&mut self) -> TerrainMeshView<'_> {
+        let mesh = self as *mut Mesh as Handle;
         TerrainMeshView {
-            mesh: self as *mut Mesh as Handle,
+            mesh,
             terrain_vertices: self.tv.as_mut_ptr(),
             water_vertices: self.wv.as_mut_ptr(),
-            terrain_visible: self.tvis.as_ptr(),
-            water_visible: self.wvis.as_ptr(),
+            terrain_visible: &self.tvis,
+            water_visible: &self.wvis,
             visible_tile_rows: if self.rows { 1 } else { 0 },
             start_x: self.start.0,
             start_y: self.start.1,
@@ -99,17 +100,15 @@ impl Mesh {
             height: self.size.1,
             water_percentage: 0.5,
             is_space: self.space,
-            edge_world: core::ptr::null(),
-            edge_vertices: core::ptr::null(),
-            edge_count: 0,
-            cliff_world: core::ptr::null(),
-            cliff_vertices: core::ptr::null(),
-            cliff_count: 0,
+            edge_world: &[],
+            edge_vertices: &[],
+            cliff_world: &[],
+            cliff_vertices: &[],
         }
     }
 
     fn t_at(&mut self, cx: usize, cy: usize) -> *mut RenderVertex {
-        unsafe { self.tv.as_mut_ptr().add(cx * N + cy) }
+        &mut self.tv[cx * N + cy]
     }
 }
 
@@ -145,23 +144,23 @@ impl Host {
 }
 
 impl TerrainHost for Host {
-    fn mesh_z(&mut self, mesh: Handle, x: c_ulong, y: c_ulong) -> f32 {
+    fn mesh_z(&mut self, mesh: Handle, x: u32, y: u32) -> f32 {
         let m = unsafe { &*(mesh as *mut Mesh) };
         m.z[(y as usize) * 12 + x as usize]
     }
-    fn mesh_normal(&mut self, mesh: Handle, x: c_ulong, y: c_ulong) -> [f32; 3] {
+    fn mesh_normal(&mut self, mesh: Handle, x: u32, y: u32) -> [f32; 3] {
         let m = unsafe { &*(mesh as *mut Mesh) };
         m.normals[(y as usize) * 12 + x as usize]
     }
-    fn mesh_vertex_color(&mut self, mesh: Handle, x: c_ulong, y: c_ulong) -> [f32; 3] {
+    fn mesh_vertex_color(&mut self, mesh: Handle, x: u32, y: u32) -> [f32; 3] {
         let m = unsafe { &*(mesh as *mut Mesh) };
         m.table[m.color_index[(y as usize) * 12 + x as usize]]
     }
-    fn mesh_water_color(&mut self, mesh: Handle, _x: c_ulong, _y: c_ulong) -> [f32; 3] {
+    fn mesh_water_color(&mut self, mesh: Handle, _x: u32, _y: u32) -> [f32; 3] {
         let m = unsafe { &*(mesh as *mut Mesh) };
         m.water_color
     }
-    fn mesh_valid_tile(&mut self, mesh: Handle, x: c_ulong, y: c_ulong) -> bool {
+    fn mesh_valid_tile(&mut self, mesh: Handle, x: u32, y: u32) -> bool {
         let m = unsafe { &*(mesh as *mut Mesh) };
         y < m.tile_row_count && x < m.tile_rows
     }
@@ -284,15 +283,12 @@ impl MaterialData {
         self.strips[n - 1] = strip.len() as *mut TerrainPolygon;
     }
 
-    fn view(&mut self) -> MaterialView {
+    fn view(&mut self) -> MaterialView<'_> {
         MaterialView {
             texture: self.texture,
-            polygons: self.polygons.as_ptr(),
-            polygon_count: self.polygons.len() as c_ulong,
-            indices: self.indices.as_mut_ptr(),
-            indices_length: self.indices.len() as c_ulong,
-            strips: self.strips.as_mut_ptr(),
-            strips_length: self.strips.len() as c_ulong,
+            polygons: &self.polygons,
+            indices: &mut self.indices,
+            strips: &mut self.strips,
         }
     }
 }
@@ -368,7 +364,7 @@ fn no_visible_rows_draws_two_black_quads() {
 fn grid_lines_skip_lines_outside_the_visible_window() {
     let mut mesh = Mesh::new(1, 1, 4, 4, true);
     mesh.tvis[N + 1] = false; // [1][1]
-    let lines: [[c_long; 4]; 4] = [[1, 1, 2, 1], [2, 2, 3, 2], [0, 2, 3, 2], [3, 3, 4, 4]];
+    let lines: [[i32; 4]; 4] = [[1, 1, 2, 1], [2, 2, 3, 2], [0, 2, 3, 2], [3, 3, 4, 4]];
     let mut h = Host::new();
     let r = draw_grid_lines(&mut h, &mesh.view(), &lines, 0x1000usize as Handle, 0.5, &viewport(), false);
     check(h, "gridlines", Some(r));
@@ -389,7 +385,7 @@ fn terrain_grid_draws_a_cell_per_visible_tile() {
     check(h, "terraingrid", Some(r));
 }
 
-fn highlight_mesh(w: c_ulong, h: c_ulong, points: usize) -> Mesh {
+fn highlight_mesh(w: u32, h: u32, points: usize) -> Mesh {
     let mut mesh = Mesh::new(0, 0, w, h, true);
     for cx in 0..points {
         for cy in 0..points {
@@ -592,7 +588,7 @@ fn run_to_camera(name: &str, ortho: bool, water_only: bool, mut time: f32) {
     let mut rv = vec![blank_vertex(); 12];
     let rvb = rv.as_mut_ptr();
     let pts = |i: usize| unsafe { rvb.add(i) };
-    let flags: [(usize, usize, c_ulong); 12] = [
+    let flags: [(usize, usize, u32); 12] = [
         (1, 0, 1),
         (1, 1, 0),
         (1, 2, 0),
@@ -612,20 +608,29 @@ fn run_to_camera(name: &str, ortho: bool, water_only: bool, mut time: f32) {
         polys[poly].vertices[j] = pts(slot);
         unsafe { (*pts(slot)).clip_flags = value };
     }
-    let terrain_views: Vec<_> = terrain.iter_mut().map(MaterialData::view).collect();
-    let water_views: Vec<_> = water.iter_mut().map(MaterialData::view).collect();
+    let mut terrain_views: Vec<_> = terrain.iter_mut().map(MaterialData::view).collect();
+    let mut water_views: Vec<_> = water.iter_mut().map(MaterialData::view).collect();
     let vp = camera_viewport();
     let mut view = mesh.view();
-    view.edge_world = edge_world.as_ptr();
-    view.edge_vertices = edge_vertices.as_ptr();
-    view.edge_count = 1;
-    view.cliff_world = cliff_world.as_ptr();
-    view.cliff_vertices = cliff_vertices.as_ptr();
-    view.cliff_count = 1;
+    view.edge_world = &edge_world;
+    view.edge_vertices = &edge_vertices;
+    view.cliff_world = &cliff_world;
+    view.cliff_vertices = &cliff_vertices;
     let mut h = Host::new();
     h.um = parse_um(&golden);
     let ripple = WaterRipple { time_rate: 0.125, water_height: 0.5, terrain_height: 0.25 };
-    transform_to_camera(&mut h, &view, &terrain_views, &water_views, &vp, 2.0, water_only, ortho, ripple, &mut time);
+    transform_to_camera(
+        &mut h,
+        &view,
+        &mut terrain_views,
+        &mut water_views,
+        &vp,
+        2.0,
+        water_only,
+        ortho,
+        ripple,
+        &mut time,
+    );
     let mut log = core::mem::take(&mut h.rec.log);
     dump_grid(&mesh, 2, 2, 2, 2, &mut log);
     let e = unsafe { *mesh.t_at(0, 0) };
@@ -667,7 +672,7 @@ fn transform_to_camera_returns_early_with_no_ripple_in_water_mode() {
     h.um = parse_um(&golden);
     let mut time = 7.0;
     let ripple = WaterRipple { time_rate: 0.0, water_height: 0.5, terrain_height: 0.25 };
-    transform_to_camera(&mut h, &view, &[], &[], &camera_viewport(), 2.0, true, false, ripple, &mut time);
+    transform_to_camera(&mut h, &view, &mut [], &mut [], &camera_viewport(), 2.0, true, false, ripple, &mut time);
     assert_eq!(time, 7.0);
     let e = unsafe { *mesh.t_at(0, 0) };
     h.rec.log.push(format!("  flag {:x}", e.clip_flags));

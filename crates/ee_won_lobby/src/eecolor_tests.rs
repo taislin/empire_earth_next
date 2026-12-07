@@ -1,5 +1,5 @@
 use super::*;
-use crate::eegame::{testgame, EeWonEeGame, EeWonEeGameOp};
+use crate::eegame::{testgame, EeGameRef, EeWonEeGameOp};
 use std::cell::RefCell;
 
 // ---- the golden replay: golden_eecolor.txt, recorded by tests/won/won_eecolor_test.cpp over the original
@@ -12,9 +12,9 @@ struct Replay {
     lines: Vec<&'static str>,
     at: usize,
     failed: Option<String>,
-    button: *const EeWonEeColor,
-    chooser: *const EeWonEeColor,
-    game: *mut EeWonEeGame,
+    button: EeColorRef,
+    chooser: EeColorRef,
+    game: EeGameRef,
 }
 
 thread_local! {
@@ -66,12 +66,12 @@ fn expect(made: String) -> isize {
     if let Some(next) = peek_line() {
         if let Some(rest) = next.strip_prefix("reenter ") {
             next_line();
-            let (button, chooser) = with(|r| (r.button, r.chooser));
+            let (button, chooser) = with(|r| (r.button.clone(), r.chooser.clone()));
             let t: Vec<&str> = rest.split(' ').collect();
             let got = match t[0] {
-                "end" => ee_won_eecolor_call(button, EeWonEeColorCall::Event, 0xE1, 1, 0),
-                "added" => ee_won_eecolor_call(chooser, EeWonEeColorCall::AddedToParent, 0, 0, 0),
-                _ => ee_won_eecolor_call(button, EeWonEeColorCall::SetColor, t[1].parse().unwrap(), 0, 0),
+                "end" => button.call(EeWonEeColorCall::Event, 0xE1, 1, 0),
+                "added" => chooser.call(EeWonEeColorCall::AddedToParent, 0, 0, 0),
+                _ => button.call(EeWonEeColorCall::SetColor, t[1].parse().unwrap(), 0, 0),
             };
             let back = next_line().unwrap_or("-");
             if back != format!("back {got}") {
@@ -94,8 +94,8 @@ fn replay_host(
     f: isize,
 ) -> isize {
     match op {
-        EeWonEeColorOp::ChooserRust => return with(|r| r.chooser) as isize,
-        EeWonEeColorOp::GameRust => return with(|r| r.game) as isize,
+        EeWonEeColorOp::ChooserRust => return 0xC00,
+        EeWonEeColorOp::GameRust => return with(|r| r.game.id()),
         EeWonEeColorOp::LocalToRoot => {
             // SAFETY: the Rust's two coordinates (the op's contract)
             let (x, y) = unsafe { (&mut *(b as *mut i32), &mut *(c as *mut i32)) };
@@ -131,34 +131,39 @@ fn replay(golden: &'static str) -> Result<usize, String> {
     starts.push(lines.len());
     for w in starts.windows(2) {
         let game = testgame::new(replay_game_ops);
-        let button = ee_won_eecolor_new(0xB00 as *mut c_void, EeWonEeColorKind::Button, Some(replay_host));
-        let chooser = ee_won_eecolor_new(0xC00 as *mut c_void, EeWonEeColorKind::Chooser, Some(replay_host));
+        let button = EeColorRef::new(0xB00 as *mut c_void, EeWonEeColorKind::Button, Some(replay_host));
+        let chooser = EeColorRef::new(0xC00 as *mut c_void, EeWonEeColorKind::Chooser, Some(replay_host));
         REPLAY.with(|r| {
-            *r.borrow_mut() =
-                Some(Replay { lines: lines[w[0] + 1..w[1]].to_vec(), at: 0, failed: None, button, chooser, game })
+            *r.borrow_mut() = Some(Replay {
+                lines: lines[w[0] + 1..w[1]].to_vec(),
+                at: 0,
+                failed: None,
+                button: button.clone(),
+                chooser: chooser.clone(),
+                game: game.clone(),
+            })
         });
         while let Some(line) = next_line() {
             let t: Vec<&str> = line.split(' ').collect();
             match t[0] {
                 "gslot" => {
                     let n: Vec<isize> = t[1..].iter().map(|x| x.parse().unwrap()).collect();
-                    testgame::setup(game, &[], &[(n[0], n[1], n[2])]);
+                    testgame::setup(&game, &[], &[(n[0], n[1], n[2])]);
                 }
                 "call" => {
                     let n: Vec<isize> = t[1..].iter().map(|x| x.parse().unwrap()).collect();
-                    let p = if n[0] != 0 { chooser } else { button };
-                    // SAFETY: the live object
-                    let r = ee_won_eecolor_call(p, call_of(n[1]), n[2], n[3], 0);
+                    let p = if n[0] != 0 { &chooser } else { &button };
+                    let r = p.call(call_of(n[1]), n[2], n[3], 0);
                     let ret = next_line().unwrap_or("-");
                     if ret != format!("ret {r}") {
                         fail(format!("{line}: expected '{ret}', the Rust returned {r}"));
                     }
                 }
                 "free" => {
-                    ee_won_eecolor_free(button);
-                    ee_won_eecolor_free(chooser);
+                    button.free();
+                    chooser.free();
                 }
-                "gfree" => crate::eegame::ee_won_eegame_free(game),
+                "gfree" => game.free(),
                 _ => fail(format!("unexpected line '{line}'")),
             }
             if let Some(f) = with(|r| r.failed.clone()) {
@@ -266,7 +271,7 @@ fn a_taken_colour_cannot_be_chosen() {
     }
     let g = testgame::new(none);
     // slot 1 plays colour 2; slot 3 observes with colour 5 (not taken)
-    testgame::setup(g, &[], &[(1, 0, 3), (1, 2, 2), (3, 0, 3), (3, 2, 5), (3, 4, 1)]);
+    testgame::setup(&g, &[], &[(1, 0, 3), (1, 2, 2), (3, 0, 3), (3, 2, 5), (3, 4, 1)]);
     #[allow(clippy::too_many_arguments)]
     fn game_host(
         _o: *mut c_void,
@@ -287,7 +292,7 @@ fn a_taken_colour_cannot_be_chosen() {
     thread_local! {
         static GAME: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
     }
-    GAME.with(|x| x.set(g as isize));
+    GAME.with(|x| x.set(g.id()));
     let c = EeWonEeColor::new(0xC00 as *mut c_void, EeWonEeColorKind::Chooser, Some(game_host));
     c.call(EeWonEeColorCall::AddedToParent, 0, 0, 0);
     assert_eq!(c.call(EeWonEeColorCall::Field, 2 + 2, 0, 0), 1);
@@ -301,6 +306,5 @@ fn a_taken_colour_cannot_be_chosen() {
     c.call(EeWonEeColorCall::MouseMove, 8 + 28 + 1, 8 + 28 + 1, 0);
     c.call(EeWonEeColorCall::MouseDown, 0, 0, 0);
     assert_eq!(c.call(EeWonEeColorCall::Field, 1, 0, 0), 5);
-    // SAFETY: the test's game, freed once
-    crate::eegame::ee_won_eegame_free(g);
+    g.free();
 }

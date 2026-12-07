@@ -18,7 +18,6 @@ use std::ffi::c_void;
 use crate::guihost::{EeWonCtVirt as V, EeWonGuiOp as Op};
 use crate::leafpaint::EeWonLeaf;
 use crate::records::{self, EeWonListItemKind as Kind};
-use crate::registry::{find, EeWonGuiKind as Reg};
 
 fn text_leaf(item: isize) -> EeWonLeaf {
     EeWonLeaf::new(item as *mut c_void, None)
@@ -55,29 +54,26 @@ pub fn adapter_order(host: i32, other: i32) -> Option<i32> {
 // ---- the rows' Rust objects
 
 fn row_call(item: isize, call: crate::rowobj::EeWonRowCall, list: isize, a: isize, b: isize, c: isize) -> isize {
-    let row = crate::rowobj::ee_won_row_of(item as *mut c_void);
-    if row.is_null() {
+    let Some(row) = crate::rowobj::row_of(item as *mut c_void) else {
         return 0;
-    }
-    crate::rowobj::ee_won_row_call(row, call, item as *mut c_void, list as *mut c_void, a, b, c)
+    };
+    row.call(call, item, list, a, b, c)
 }
 
 fn node_call(item: isize, list: isize, call: crate::treeobj::EeWonTNodeCall, a: isize, b: isize, c: isize) -> isize {
-    let node = find(item, Reg::TreeNode) as *const crate::treeobj::EeWonTNode;
-    if node.is_null() {
+    let Some(node) = crate::registry::lookup_arc::<crate::treeobj::EeWonTNode>(item) else {
         return 0;
-    }
-    let tree = if list != 0 { find(list, Reg::Tree) as *const crate::treeobj::EeWonTree } else { std::ptr::null() };
-    crate::treeobj::ee_won_tnode_call(node, tree, call, a, b, c)
+    };
+    let tree = if list != 0 { crate::registry::lookup_arc::<crate::treeobj::EeWonTree>(list) } else { None };
+    node.call(tree.as_deref(), call, a, b, c)
 }
 
 fn mrow_call(item: isize, list: isize, call: crate::multiobj::EeWonMRowCall, a: isize, b: isize, c: isize) -> isize {
-    let row = find(item, Reg::MRow) as *const crate::multiobj::EeWonMRow;
-    if row.is_null() {
+    let Some(row) = crate::registry::lookup_arc::<crate::multiobj::EeWonMRow>(item) else {
         return 0;
-    }
-    let multi = if list != 0 { find(list, Reg::Multi) as *const crate::multiobj::EeWonMulti } else { std::ptr::null() };
-    crate::multiobj::ee_won_mrow_call(row, multi, call, a, b, c)
+    };
+    let multi = if list != 0 { crate::registry::lookup_arc::<crate::multiobj::EeWonMulti>(list) } else { None };
+    row.call(multi.as_deref(), call, a, b, c)
 }
 
 /// A component item's component (`mComponent`, at the registered offset; 0 before the registration).
@@ -90,14 +86,14 @@ fn component(item: isize) -> isize {
 /// A virtual of the component item's component, through the list's container host.
 fn comp_virt(item: isize, list: isize, v: V, x: isize, y: isize) {
     let c = component(item);
-    if let (true, Some(ct)) = (c != 0, crate::registry::lookup::<crate::ctobj::EeWonContainer>(list)) {
+    if let (true, Some(ct)) = (c != 0, crate::registry::lookup_arc::<crate::ctobj::EeWonContainer>(list)) {
         ct.child_virt(c, v, x, y);
     }
 }
 
 fn comp_button(item: isize, list: isize, down: bool, x: isize, y: isize, b: isize) {
     let c = component(item);
-    if let (true, Some(ct)) = (c != 0, crate::registry::lookup::<crate::ctobj::EeWonContainer>(list)) {
+    if let (true, Some(ct)) = (c != 0, crate::registry::lookup_arc::<crate::ctobj::EeWonContainer>(list)) {
         ct.child_button(c, down, x, y, b);
     }
 }
@@ -127,7 +123,7 @@ pub fn paint(item: isize, g: isize, list: isize) {
 }
 
 /// `item->CalcDimensions(list)`.
-pub fn calc_dimensions(item: isize, list: isize) {
+pub(crate) fn calc_dimensions(item: isize, list: isize) {
     use crate::multiobj::EeWonMRowCall as M;
     use crate::rowobj::EeWonRowCall as R;
     use crate::treeobj::EeWonTNodeCall as N;
@@ -189,12 +185,12 @@ pub fn compare(item: isize, other: isize, list: isize) -> i32 {
         Kind::Text | Kind::Menu => text_compare(item, other),
         // the other item's row and, for the plain row, `this-other` in ListItems
         Kind::RustRow => {
-            let o = crate::rowobj::ee_won_row_of(other as *mut c_void) as isize;
+            let o = crate::rowobj::row_of(other as *mut c_void).map_or(0, |r| r.id() as isize);
             let d = item.wrapping_sub(other) / records::EE_WON_LIST_ITEM_SIZE as isize;
             row_call(item, R::Compare, list, o, other, d) as i32
         }
         Kind::RustTextRow => {
-            let o = crate::rowobj::ee_won_row_of(other as *mut c_void) as isize;
+            let o = crate::rowobj::row_of(other as *mut c_void).map_or(0, |r| r.id() as isize);
             row_call(item, R::Compare, list, o, other, 0) as i32
         }
         Kind::Tree => node_call(item, list, crate::treeobj::EeWonTNodeCall::Compare, other, 0, 0) as i32,
@@ -211,7 +207,7 @@ pub fn compare(item: isize, other: isize, list: isize) -> i32 {
 }
 
 /// `item->CanSelect(list, x, y)`.
-pub fn can_select(item: isize, list: isize, x: isize, y: isize) -> bool {
+pub(crate) fn can_select(item: isize, list: isize, x: isize, y: isize) -> bool {
     match kind(item) {
         Kind::RustRow => row_call(item, crate::rowobj::EeWonRowCall::CanSelect, list, x, y, 0) != 0,
         Kind::Tree => node_call(item, list, crate::treeobj::EeWonTNodeCall::CanSelect, x, y, 0) != 0,
@@ -223,7 +219,7 @@ pub fn can_select(item: isize, list: isize, x: isize, y: isize) -> bool {
 }
 
 /// `item->SetPos(x, y)`.
-pub fn set_pos(item: isize, x: isize, y: isize) {
+pub(crate) fn set_pos(item: isize, x: isize, y: isize) {
     match kind(item) {
         Kind::Component => comp_leaf(item).component_item_set_pos(x, y),
         Kind::Tree => {

@@ -1,5 +1,7 @@
 //! The window layer's decisions, without the SDL calls (those are in `ee_plat_sdl`).
 
+#![deny(unsafe_op_in_unsafe_fn)]
+
 /// `PlatNativeWindow`
 #[repr(C)]
 #[derive(Clone, Copy)]

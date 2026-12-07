@@ -38,7 +38,6 @@ pub trait Host {
 }
 
 /// `EEAIAStarMachineBase`'s search members and `EEAIAStarMachine`'s map size.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MachineState {
     pub tile_x: i32,

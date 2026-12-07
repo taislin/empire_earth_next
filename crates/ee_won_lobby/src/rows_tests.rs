@@ -114,7 +114,9 @@ fn world(_: *mut c_void, op: Op, a: isize, b: isize, c: isize) -> isize {
     }
 }
 
-struct World;
+static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct World(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
 impl Drop for World {
     fn drop(&mut self) {
         ee_won_lobby_rows_host_world(None);
@@ -122,9 +124,13 @@ impl Drop for World {
 }
 
 fn world_on() -> World {
+    let guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    NEXT.with(|n| n.set(0x5000));
+    ITEMS.with(|m| m.borrow_mut().clear());
+    MODEL.with(|m| m.borrow_mut().clear());
     ee_won_lobby_rows_host_world(Some(world));
     take();
-    World
+    World(guard)
 }
 
 fn model(obj: isize, f: u32, v: isize) {
@@ -132,13 +138,12 @@ fn model(obj: isize, f: u32, v: isize) {
 }
 
 fn call(item: isize, c: EeWonRowCall, list: isize, a: isize, b: isize) -> isize {
-    let row = rowobj::ee_won_row_of(item as *mut c_void);
-    assert!(!row.is_null());
-    rowobj::ee_won_row_call(row, c, item as *mut c_void, list as *mut c_void, a, b, 0)
+    let row = rowobj::row_of(item as *mut c_void).expect("bound row");
+    row.call(c, item, list, a, b, 0)
 }
 
 fn free(item: isize) {
-    rowobj::ee_won_row_free(rowobj::ee_won_row_of(item as *mut c_void));
+    rowobj::free_item(item as *mut c_void);
 }
 
 #[test]
@@ -237,12 +242,12 @@ fn friend_and_user_rows_are_separators_until_set() {
         ]
     );
     // the other's group first, then the text
-    let fr = rowobj::ee_won_row_of(f as *mut c_void) as isize;
+    let fr = rowobj::row_of(f as *mut c_void).expect("bound").id() as isize;
     assert_eq!(call(g, EeWonRowCall::Compare, 0x6000, fr, f), -2);
     ctl_op(LOp::ItemSetFriend, f, 0x3300, 0);
     assert_eq!(take(), vec!["AddRef 0x3300 0x0 0x0 0".to_string()]);
     assert_eq!(ctl_op(LOp::ItemFriend, f, 0, 0), Some(0x3300));
-    let gr = rowobj::ee_won_row_of(g as *mut c_void) as isize;
+    let gr = rowobj::row_of(g as *mut c_void).expect("bound").id() as isize;
     assert_eq!(call(f, EeWonRowCall::Compare, 0x6000, gr, g), 2);
     call(f, EeWonRowCall::Paint, 0x6000, 0x4000, 0);
     assert_eq!(take(), vec![format!("RowTextPaint {f:#x} 0x4000 0x6000 0")]);
@@ -284,7 +289,7 @@ fn a_player_row_paints_its_columns() {
     );
     model(0x3200, MC::ClientIsCaptain as u32, 1);
     let q = ctl_op(LOp::ItemNew, 0x3210, 0, 0).unwrap();
-    let pr = rowobj::ee_won_row_of(p as *mut c_void) as isize;
+    let pr = rowobj::row_of(p as *mut c_void).expect("bound").id() as isize;
     assert_eq!(call(q, EeWonRowCall::Compare, 0x6000, pr, p), 1, "the captain first");
     assert_eq!(ctl_op(LOp::ItemClient, q, 0, 0), Some(0x3210));
     assert_eq!(ctl_op(LOp::ItemClientIs, p, Test::IsCaptain as isize, 0), Some(1));
@@ -307,7 +312,6 @@ fn other_ops_are_not_rows() {
     let _w = world_on();
     assert_eq!(ctl_op(LOp::Find, 0, 0, 0), None);
     assert_eq!(ctl_op(LOp::ItemFriend, 0x1234, 0, 0), None);
-    assert_eq!(ee_won_lobby_rows_ctl_op(LOp::Find, 0, 0, 0), isize::MIN);
 }
 
 #[test]

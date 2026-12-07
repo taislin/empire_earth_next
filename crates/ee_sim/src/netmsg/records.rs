@@ -200,7 +200,6 @@ pub fn record_type(message_type: u8) -> Option<&'static RecordType> {
 
 /// A record member: its kind (`EE_NETMSG_RECORD_FIELD_*`, NONE past the last member), its offset in the record and
 /// its size.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EeNetMsgRecordField {
     pub kind: u8,
@@ -299,7 +298,7 @@ pub fn ee_netmsg_record_flags(message_type: u8) -> u8 {
 
 /// A record type's debug label (`GetMessageLabel`), a static C string; "" for any other type.
 pub fn ee_netmsg_record_label(message_type: u8) -> *const c_char {
-    record_type(message_type).map_or("\0", |r| r.label).as_ptr() as *const c_char
+    record_type(message_type).map_or("\0", |r| r.label).as_ptr().cast::<c_char>()
 }
 
 /// Member `index` of a record class (1 = the first after the selection id; NONE past the last).
@@ -314,7 +313,6 @@ pub fn ee_netmsg_record_member(message_type: u8, index: u32) -> EeNetMsgRecordFi
 
 /// A record type's rules: its send-to-all-and-wait member (0: none) and `IsResponse`'s (the response's type, 0
 /// for none; this message's member and the response's, equal as 32-bit integers).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EeNetMsgRecordRules {
     pub wait_field: u8,
@@ -343,7 +341,6 @@ pub const EE_NETMSG_SWEEP_SELECT_UNITS: u8 = 4;
 
 /// A game message type's shape for the capture's sweep: its kind (`EE_NETMSG_SWEEP_*`), the bytes before its variable
 /// member with the 4-byte header (a fixed type's whole size), the fixed bytes after a string.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EeNetMsgSweepShape {
     pub kind: u8,
@@ -373,7 +370,6 @@ pub fn ee_netmsg_sweep_shape(message_type: u8) -> EeNetMsgSweepShape {
 
 /// An engine message type's shape for the capture's sweep (NMNE): the fixed bytes after the header before its strings
 /// or its players' inputs, its strings, whether it carries the inputs (all 0 for no engine type).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EeNetMsgEngineSweepShape {
     pub fixed: u32,
@@ -493,7 +489,7 @@ mod tests {
         // no type
         assert_eq!(ee_netmsg_record_class(0x40), u32::MAX);
         assert_eq!(ee_netmsg_record_flags(0x40), 0);
-        let label = |t| unsafe { std::ffi::CStr::from_ptr(ee_netmsg_record_label(t)) }.to_str().unwrap().to_string();
+        let label = |t| record_type(t).map_or("", |r| r.label.trim_end_matches('\0'));
         assert_eq!(label(0x44), "Pay Tribute");
         assert_eq!(label(0x4d), "Path To");
         assert_eq!(label(0x5c), "Delete Unit");

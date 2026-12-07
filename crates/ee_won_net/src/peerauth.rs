@@ -102,7 +102,6 @@ pub trait PeerEnv {
 
 /// The members of a `PeerAuthClient` or `PeerAuthServer` the handshake reads and writes (the server has no
 /// `use_client_secret` and `client_key_size`).
-#[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct EeWonPeerState {
     pub state: i32,

@@ -8,8 +8,6 @@
 //! (`EE_SCREENS_BOX_FIELD_*`) or the host's one held text (the original's `theText`), asked where and as often as
 //! the original asked it.
 
-use core::ffi::c_long;
-
 use crate::screens::hud::{self, EeScreensHudIcon, EeScreensHudUnit};
 
 /// The host: one op with up to three arguments and its answer.
@@ -209,7 +207,7 @@ impl<T: BoxHost + ?Sized> H<'_, T> {
     fn ab(&mut self, op: u32, a: i64, b: i64) -> i64 {
         self.op(op, a, b, 0)
     }
-    fn format(&mut self, fmt: i64, a: c_long, b: c_long) {
+    fn format(&mut self, fmt: i64, a: i32, b: i32) {
         self.op(EE_SCREENS_BOX_OP_FORMAT, fmt, a as i64, b as i64);
     }
     fn cost(&mut self, ctl: i64) {
@@ -237,7 +235,7 @@ impl<T: BoxHost + ?Sized> H<'_, T> {
     }
     /// One bar's two value labels as `Refresh` updates them: "%ld/%ld" (`first`) and the second text (`second`),
     /// each set with the bar's value (and range) only when changed, then the second text as the bar's cost.
-    fn bar_texts(&mut self, bar: i64, first: [c_long; 2], second: Option<c_long>, max: c_long, current: c_long) {
+    fn bar_texts(&mut self, bar: i64, first: [i32; 2], second: Option<i32>, max: i32, current: i32) {
         self.format(EE_SCREENS_BOX_FMT_PAIR, first[0], first[1]);
         if self.ab(EE_SCREENS_BOX_OP_VALUE_DIFFERS, bar, 0) != 0 {
             self.ab(EE_SCREENS_BOX_OP_SET_VALUE, bar, 0);
@@ -255,7 +253,7 @@ impl<T: BoxHost + ?Sized> H<'_, T> {
         self.cost(bar);
     }
     /// A bar's icon, colour, range and value as `Fill` sets them up.
-    fn bar_setup(&mut self, bar: i64, bitmap: i64, color: Option<i64>, max: c_long, current: c_long) {
+    fn bar_setup(&mut self, bar: i64, bitmap: i64, color: Option<i64>, max: i32, current: i32) {
         self.ab(EE_SCREENS_BOX_OP_BAR_ICON, bar, bitmap);
         if let Some(c) = color {
             self.ab(EE_SCREENS_BOX_OP_BAR_COLOR, bar, c);
@@ -291,7 +289,7 @@ pub fn fill_armor_attributes<T: BoxHost + ?Sized>(host: &mut T, unit: bool) {
     h.set(EE_SCREENS_BOX_FIELD_ARMOR_COUNT, count);
     if unit {
         let view = h.0.view(false);
-        let icons = hud::armor_icons(count as c_long, view.upgrades_armor);
+        let icons = hud::armor_icons(count as i32, view.upgrades_armor);
         for i in &icons.icons[..icons.count as usize] {
             show_icon(&mut h, i);
         }
@@ -299,7 +297,7 @@ pub fn fill_armor_attributes<T: BoxHost + ?Sized>(host: &mut T, unit: bool) {
     }
     let armor = h.get(EE_SCREENS_BOX_FIELD_ARMOR_COUNT);
     h.set(EE_SCREENS_BOX_FIELD_COUNT, armor);
-    if armor as c_long as u32 > 9 {
+    if armor as i32 as u32 > 9 {
         h.a(EE_SCREENS_BOX_OP_VERIFY, 367);
     }
 }
@@ -347,7 +345,7 @@ pub fn fill<T: BoxHost + ?Sized>(host: &mut T, unit: bool) {
         h.set(EE_SCREENS_BOX_FIELD_ATTRIBUTES + 11, -1);
         fill_armor_attributes(h.0, true);
         let count = h.get(EE_SCREENS_BOX_FIELD_COUNT);
-        let icons = hud::transport_icon(count as c_long, &view);
+        let icons = hud::transport_icon(count as i32, &view);
         show_icon(&mut h, &icons.icons[0]);
         h.set(EE_SCREENS_BOX_FIELD_COUNT, icons.next as i64);
         h.mode(PORTRAIT, BOX_SHOWN);
@@ -372,7 +370,7 @@ pub fn fill<T: BoxHost + ?Sized>(host: &mut T, unit: bool) {
             h.ab(EE_SCREENS_BOX_OP_BAR_ENABLED, MIDDLE, 0);
             h.ab(EE_SCREENS_BOX_OP_STRING_ID, MIDDLE, EE_SCREENS_BOX_IDS_GARRISON);
         }
-        let count = h.get(EE_SCREENS_BOX_FIELD_COUNT) as c_long as u32;
+        let count = h.get(EE_SCREENS_BOX_FIELD_COUNT) as i32 as u32;
         if count > 9 {
             h.a(EE_SCREENS_BOX_OP_VERIFY, 708);
         }
@@ -410,8 +408,8 @@ pub fn update_armor_texts<T: BoxHost + ?Sized>(host: &mut T) {
         }
         let kind = hud::ARMOR_KINDS[i] as i64;
         let stat = f32::from_bits(h.ab(EE_SCREENS_BOX_OP_ARMOR, kind, 0) as u32);
-        let class = h.ab(EE_SCREENS_BOX_OP_ARMOR, kind, 1) as c_long;
-        let stats_class = h.ab(EE_SCREENS_BOX_OP_ARMOR, kind, 2) as c_long;
+        let class = h.ab(EE_SCREENS_BOX_OP_ARMOR, kind, 1) as i32;
+        let stats_class = h.ab(EE_SCREENS_BOX_OP_ARMOR, kind, 2) as i32;
         let (base, bonus) = hud::armor_attribute(stat, class, stats_class);
         let (base, bonus) = hud::attribute_text(base, bonus);
         h.format(EE_SCREENS_BOX_FMT_SUM, base, bonus);
@@ -500,14 +498,14 @@ pub fn update_queued_counts<T: BoxHost + ?Sized>(host: &mut T) {
         }
     }
     let mut i: u32 = 0;
-    while i < h.get(EE_SCREENS_BOX_FIELD_COUNT) as c_long as u32 {
+    while i < h.get(EE_SCREENS_BOX_FIELD_COUNT) as i32 as u32 {
         if !h.hidden(icon(i as i64)) {
             one(&mut h, icon(i as i64));
         }
         i += 1;
     }
     let mut i: u32 = 5;
-    while i < h.get(EE_SCREENS_BOX_FIELD_ARMOR_COUNT) as c_long as u32 {
+    while i < h.get(EE_SCREENS_BOX_FIELD_ARMOR_COUNT) as i32 as u32 {
         if !h.hidden(icon(i as i64)) {
             one(&mut h, icon(i as i64));
         }

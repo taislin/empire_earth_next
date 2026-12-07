@@ -160,7 +160,6 @@ impl ServerList {
 // ---- the C ABI
 
 /// An address crossing to and from the C++ (`host` points into the C++'s or Rust's string for the call).
-#[repr(C)]
 pub struct EeWonAddr {
     pub sockaddr: [u8; 16],
     pub valid: bool,

@@ -20,7 +20,6 @@ use ee_base::math::um::{um_arccos, um_arctan2};
 use ee_render::gfx::camera::{
     self as math, EeGfxCameraPose, EeGfxCameraRays, EeGfxCameraStep, EeGfxEdgePlanes, Ground,
 };
-use std::os::raw::c_long;
 
 /// No followed unit (`EEUnitHandle::kNone`).
 pub const EE_APP_CAMERA_NO_UNIT: u32 = 0xffff_ffff;
@@ -88,8 +87,8 @@ pub struct EeAppCameraFields {
     pub mTurnYaw: f32,
     pub mTurnPitch: f32,
     /// 3: the free camera mode
-    pub mMode: c_long,
-    pub mPathIndex: c_long,
+    pub mMode: i32,
+    pub mPathIndex: i32,
     pub mChanged: bool,
     pub mIsFollowingUnitB: bool,
     /// a path plays
@@ -99,7 +98,6 @@ pub struct EeAppCameraFields {
 
 /// `EECameraKey`'s layout (ee/EECameraKey.h, 0xa4 bytes): the view and offset turns, the offset, the focus, the hold
 /// time, the speed (1 / duration) and the jump flag.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeAppCameraKey {
     pub mT00: GeTransformation,
@@ -225,7 +223,7 @@ impl<H: CameraHost + ?Sized> Ground for HostGround<'_, H> {
 
 /// The mode as ee_gfx camera.rs takes it (`long` is 64 bits on LP64).
 #[allow(clippy::unnecessary_cast)]
-fn mode_of(mode: c_long) -> i32 {
+fn mode_of(mode: i32) -> i32 {
     mode as i32
 }
 
@@ -241,7 +239,7 @@ fn ypr(yaw: f32, pitch: f32, roll: f32) -> GeTransformation {
 }
 
 /// `GetPitch(zoom, mode)` (the world's transformation for mode 2).
-pub fn pitch<H: CameraHost + ?Sized>(h: &mut H, zoom: f32, mode: c_long) -> f32 {
+pub fn pitch<H: CameraHost + ?Sized>(h: &mut H, zoom: f32, mode: i32) -> f32 {
     let world = h.world_transformation();
     math::pitch(zoom, mode_of(mode), &world)
 }
@@ -475,7 +473,6 @@ fn on_map<H: CameraHost + ?Sized>(h: &mut H, id: u32) -> bool {
 }
 
 /// `MoveTo`'s arguments.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeAppCameraMove {
     pub unit_a: u32,
@@ -652,7 +649,7 @@ pub fn set_zoom<H: CameraHost + ?Sized>(c: &mut EeAppCameraFields, h: &mut H, zo
 }
 
 /// `SetMode`: the mode, then the zoom again.
-pub fn set_mode<H: CameraHost + ?Sized>(c: &mut EeAppCameraFields, h: &mut H, mode: c_long) {
+pub fn set_mode<H: CameraHost + ?Sized>(c: &mut EeAppCameraFields, h: &mut H, mode: i32) {
     c.mMode = mode;
     set_zoom(c, h, c.mZoom);
 }

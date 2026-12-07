@@ -13,10 +13,10 @@
 //! the game (it wrote outside it); `ReadRawWString`'s byte count no longer wraps at 32 bits on Windows (it read
 //! outside the buffer).
 
-// (c_ulong and c_long are 32 bits on Windows, 64 elsewhere: the casts are needed off Windows)
+// (u32 and i32 are 32 bits on Windows, 64 elsewhere: the casts are needed off Windows)
 #![allow(clippy::unnecessary_cast)]
 
-use std::ffi::{c_long, c_ulong, CStr};
+use std::ffi::CStr;
 
 use crate::wire;
 
@@ -64,8 +64,8 @@ impl EeWonByteBuffer {
 pub struct EeWonWriteBuffer {
     field_size: u8,
     includes_field: bool,
-    capacity: c_ulong,
-    length: c_ulong,
+    capacity: u32,
+    length: u32,
     /// `capacity + PREFIX_ROOM` bytes, the data after the room; none before the first growth
     allocation: Option<Vec<u8>>,
 }
@@ -76,11 +76,11 @@ impl EeWonWriteBuffer {
         EeWonWriteBuffer { field_size, includes_field, capacity: 0, length: 0, allocation: None }
     }
 
-    pub fn capacity(&self) -> c_ulong {
+    pub fn capacity(&self) -> u32 {
         self.capacity
     }
 
-    pub fn length(&self) -> c_ulong {
+    pub fn length(&self) -> u32 {
         self.length
     }
 
@@ -105,7 +105,7 @@ impl EeWonWriteBuffer {
     }
 
     /// `Reserve`: a new allocation of at least `capacity` bytes keeping the written ones.
-    pub fn reserve(&mut self, capacity: c_ulong) {
+    pub fn reserve(&mut self, capacity: u32) {
         if self.capacity >= capacity {
             return;
         }
@@ -119,61 +119,61 @@ impl EeWonWriteBuffer {
     }
 
     /// `CheckWrite`: grows (from 32, doubling) so `add` more bytes fit.
-    pub fn check_write(&mut self, add: c_ulong) {
+    pub fn check_write(&mut self, add: u32) {
         if let Some(c) = wire::grown_capacity(u64::from(self.capacity), u64::from(self.length), u64::from(add)) {
-            self.reserve(c as c_ulong);
+            self.reserve(c as u32);
         }
     }
 
     /// `ReserveChunk`: room for `total` bytes, capped at `max` when that suffices.
-    pub fn reserve_chunk(&mut self, total: c_ulong, max: c_ulong) {
+    pub fn reserve_chunk(&mut self, total: u32, max: u32) {
         if let Some(c) = wire::chunk_capacity(u64::from(self.capacity), u64::from(total), u64::from(max)) {
-            self.reserve(c as c_ulong);
+            self.reserve(c as u32);
         }
     }
 
     /// `SetSize`: the written length, growing as needed.
-    pub fn set_size(&mut self, size: c_ulong) {
+    pub fn set_size(&mut self, size: u32) {
         self.reserve(size);
         self.length = size;
     }
 
     /// `SkipBytes`: `n` bytes at the end, to be set later.
-    pub fn skip_bytes(&mut self, n: c_ulong) {
+    pub fn skip_bytes(&mut self, n: u32) {
         self.check_write(n);
         self.length = self.length.wrapping_add(n);
     }
 
     /// `AppendBytes`.
     pub fn append_bytes(&mut self, bytes: &[u8]) {
-        self.check_write(bytes.len() as c_ulong);
+        self.check_write(bytes.len() as u32);
         if !bytes.is_empty() {
             let at = PREFIX_ROOM + self.length as usize;
             let a = self.allocation.as_mut().expect("grown");
             a[at..at + bytes.len()].copy_from_slice(bytes);
         }
-        self.length = self.length.wrapping_add(bytes.len() as c_ulong);
+        self.length = self.length.wrapping_add(bytes.len() as u32);
     }
 
     /// `AppendLength`: a 1, 2 or 4-byte field (nothing for another size).
-    pub fn append_length(&mut self, length: c_ulong, size: u8) {
+    pub fn append_length(&mut self, length: u32, size: u8) {
         self.append_bytes(&wire::encode_length(length as u32, size));
     }
 
     /// `AppendString` / `AppendBuffer`: a length field, then the bytes.
     pub fn append_field(&mut self, bytes: &[u8], size: u8) {
-        self.append_length(bytes.len() as c_ulong, size);
+        self.append_length(bytes.len() as u32, size);
         self.append_bytes(bytes);
     }
 
     /// `AppendWString` of UTF-16 little-endian bytes: a length in units, then the bytes.
     pub fn append_utf16le(&mut self, bytes: &[u8], size: u8) {
-        self.append_length((bytes.len() / 2) as c_ulong, size);
+        self.append_length((bytes.len() / 2) as u32, size);
         self.append_bytes(bytes);
     }
 
     /// `SetBytes`: overwrites at `at` (within the capacity; the C++ did not check; past the allocation stops).
-    pub fn set_bytes(&mut self, at: c_ulong, bytes: &[u8]) {
+    pub fn set_bytes(&mut self, at: u32, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
         }
@@ -205,24 +205,23 @@ impl EeWonWriteBuffer {
 }
 
 /// `ReadBuffer`'s state, embedded by value in the C++ object (a reader over bytes someone else owns).
-#[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct EeWonReadBuffer {
     /// the read position
-    pub pos: c_long,
+    pub pos: i32,
     pub data: *const u8,
-    pub length: c_long,
+    pub length: i32,
 }
 
 impl EeWonReadBuffer {
     /// `ReadBuffer(data, length)` / `SetData`: rewound.
-    pub fn new(data: *const u8, length: c_ulong) -> EeWonReadBuffer {
-        EeWonReadBuffer { pos: 0, data, length: length as c_long }
+    pub fn new(data: *const u8, length: u32) -> EeWonReadBuffer {
+        EeWonReadBuffer { pos: 0, data, length: length as i32 }
     }
 
     /// `length()`.
-    pub fn len(&self) -> c_ulong {
-        self.length as c_ulong
+    pub fn len(&self) -> u32 {
+        self.length as u32
     }
 
     pub fn is_empty(&self) -> bool {
@@ -237,7 +236,7 @@ impl EeWonReadBuffer {
             return None;
         }
         let at = self.pos as usize;
-        self.pos = (self.pos as i64).wrapping_add(amount as i64) as c_long;
+        self.pos = (self.pos as i64).wrapping_add(amount as i64) as i32;
         Some(at)
     }
 
@@ -292,7 +291,7 @@ impl EeWonReadBuffer {
 ///
 /// # Safety
 /// `data` holds `length` bytes (or `length` is 0).
-pub unsafe fn ee_won_bytes_copy(data: *const u8, length: c_ulong) -> *mut EeWonByteBuffer {
+pub unsafe fn ee_won_bytes_copy(data: *const u8, length: u32) -> *mut EeWonByteBuffer {
     // SAFETY: the caller's contract
     let b = unsafe { crate::ffi::bytes(data, length as usize) };
     Box::into_raw(Box::new(EeWonByteBuffer::copy(b)))
@@ -325,9 +324,9 @@ pub unsafe fn ee_won_bytes_data(b: *const EeWonByteBuffer) -> *const u8 {
 ///
 /// # Safety
 /// `b` is valid.
-pub unsafe fn ee_won_bytes_length(b: *const EeWonByteBuffer) -> c_ulong {
+pub unsafe fn ee_won_bytes_length(b: *const EeWonByteBuffer) -> u32 {
     // SAFETY: the caller's contract
-    unsafe { (*b).length as c_ulong }
+    unsafe { (*b).length as u32 }
 }
 
 unsafe fn free_made_bytes(data: *mut std::ffi::c_void) {
@@ -375,7 +374,7 @@ pub unsafe fn ee_won_writer_data(w: *mut EeWonWriteBuffer) -> *mut u8 {
 
 /// # Safety
 /// `w` is valid.
-pub unsafe fn ee_won_writer_length(w: *const EeWonWriteBuffer) -> c_ulong {
+pub unsafe fn ee_won_writer_length(w: *const EeWonWriteBuffer) -> u32 {
     // SAFETY: the caller's contract
     unsafe { (*w).length }
 }
@@ -384,7 +383,7 @@ pub unsafe fn ee_won_writer_length(w: *const EeWonWriteBuffer) -> c_ulong {
 ///
 /// # Safety
 /// `w` is valid; `data` holds `length` bytes and is not the writer's own.
-pub unsafe fn ee_won_writer_append(w: *mut EeWonWriteBuffer, data: *const u8, length: c_ulong) {
+pub unsafe fn ee_won_writer_append(w: *mut EeWonWriteBuffer, data: *const u8, length: u32) {
     // SAFETY: the caller's contract
     unsafe { (*w).append_bytes(crate::ffi::bytes(data, length as usize)) }
 }
@@ -410,7 +409,7 @@ pub unsafe fn ee_won_writer_append_wide(
 ///
 /// # Safety
 /// `w` is valid; `data` holds `length` bytes.
-pub unsafe fn ee_won_writer_set(w: *mut EeWonWriteBuffer, at: c_ulong, data: *const u8, length: c_ulong) {
+pub unsafe fn ee_won_writer_set(w: *mut EeWonWriteBuffer, at: u32, data: *const u8, length: u32) {
     // SAFETY: the caller's contract
     unsafe { (*w).set_bytes(at, crate::ffi::bytes(data, length as usize)) }
 }
@@ -428,7 +427,7 @@ pub unsafe fn ee_won_writer_to_bytes(w: *mut EeWonWriteBuffer, release: bool) ->
 ///
 /// # Safety
 /// `r` is valid.
-pub unsafe fn ee_won_reader_set(r: *mut EeWonReadBuffer, data: *const u8, length: c_ulong) {
+pub unsafe fn ee_won_reader_set(r: *mut EeWonReadBuffer, data: *const u8, length: u32) {
     // SAFETY: the caller's contract
     unsafe { *r = EeWonReadBuffer::new(data, length) }
 }

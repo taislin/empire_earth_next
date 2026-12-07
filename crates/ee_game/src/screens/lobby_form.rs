@@ -14,7 +14,6 @@
 // `c_ulong` is `u32` on Windows and `u64` on LP64: the casts between it and the host's `u32` stay
 #![allow(clippy::unnecessary_cast)]
 
-use core::ffi::{c_long, c_ulong};
 use std::sync::Mutex;
 
 use crate::screens::lobby::{
@@ -237,7 +236,7 @@ pub(crate) fn le_rule(which: u32, arg: u32) -> u32 {
         }
         EE_SCREENS_LE_RULE_RESOURCE_LEVELS => ee_data_list_count(EeDataList::StartingResources) as u32,
         EE_SCREENS_LE_RULE_RESOURCE_LEVEL_NAME => {
-            let p = ee_data_list_get(EeDataList::StartingResources, arg as c_long as usize)
+            let p = ee_data_list_get(EeDataList::StartingResources, arg as i32 as usize)
                 as *const EeDataStartingResourcesFields;
             // SAFETY: live entry of `StartingResources`
             unsafe { (*p).mNameID as u32 }
@@ -384,45 +383,43 @@ const LE_INFO_ENGINE: u32 = 6;
 const LE_SHOW_ALL: u32 = 8;
 const LE_OPTION_LOAD_TYPE: u32 = 0;
 const LE_OPTION_VICTORY: u32 = 17;
-const LE_COMPUTER: c_ulong = 0;
-const LE_HUMAN: c_ulong = 1;
-const LE_OBSERVER: c_ulong = 2;
-const LE_OPEN: c_ulong = 3;
-const LE_CLOSED: c_ulong = 4;
-const LE_LOAD_ERROR: c_long = 9;
+const LE_COMPUTER: u32 = 0;
+const LE_HUMAN: u32 = 1;
+const LE_OBSERVER: u32 = 2;
+const LE_OPEN: u32 = 3;
+const LE_CLOSED: u32 = 4;
+const LE_LOAD_ERROR: i32 = 9;
 
 /// A lobby slot (`EEGameOptionsPlayer`) but its name.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensLobbyPlayerRecord {
-    pub kind: c_ulong,
-    pub loaded_type: c_long,
+    pub kind: u32,
+    pub loaded_type: i32,
     pub ping: f32,
-    pub slot: c_ulong,
-    pub color: c_ulong,
-    pub team: c_ulong,
-    pub citizens: c_ulong,
-    pub transfer: c_ulong,
+    pub slot: u32,
+    pub color: u32,
+    pub team: u32,
+    pub citizens: u32,
+    pub transfer: u32,
     pub is_local: bool,
     pub is_ready: bool,
     pub b36: bool,
-    pub engine: c_ulong,
+    pub engine: u32,
 }
 
 /// The lobby options' (`EEGameOptions`) values the lobby reads, but the map type.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensLobbyOptionsRecord {
-    pub load_type: c_ulong,
-    pub map_size: c_ulong,
-    pub resources: c_ulong,
-    pub epoch_start: c_long,
-    pub epoch_end: c_long,
-    pub unit_limit: c_ulong,
-    pub wonders: c_ulong,
-    pub variant: c_ulong,
-    pub difficulty: c_ulong,
-    pub speed: c_ulong,
+    pub load_type: u32,
+    pub map_size: u32,
+    pub resources: u32,
+    pub epoch_start: i32,
+    pub epoch_end: i32,
+    pub unit_limit: u32,
+    pub wonders: u32,
+    pub variant: u32,
+    pub difficulty: u32,
+    pub speed: u32,
     pub multiplayer: bool,
     pub record_games: bool,
     pub custom_civs: bool,
@@ -443,9 +440,9 @@ pub struct LobbyPlayer {
 /// The lobby's state (see the module).
 #[derive(Debug)]
 pub struct LobbyForm {
-    pub menus: [c_long; 16],
-    pub colours: [c_ulong; 16],
-    pub cancel_load_type: c_ulong,
+    pub menus: [i32; 16],
+    pub colours: [u32; 16],
+    pub cancel_load_type: u32,
     pub chat_prefix: Vec<u8>,
 }
 
@@ -517,20 +514,20 @@ fn is_server<H: LobbyHost + ?Sized>(h: &mut H) -> bool {
 fn message<H: LobbyHost + ?Sized>(h: &mut H, text: &[u8]) {
     h.put_text(LE_FORM_LOBBY, EE_SCREENS_TEXT_MESSAGE, 1, text);
 }
-fn player_info<H: LobbyHost + ?Sized>(h: &mut H, field: u32, slot: c_ulong, value: u32) {
+fn player_info<H: LobbyHost + ?Sized>(h: &mut H, field: u32, slot: u32, value: u32) {
     h.call(LE_FORM_LOBBY, EE_SCREENS_GAME_LE_PLAYER_INFO, field, slot as u32, value, 0);
 }
-fn lobby_player<H: LobbyHost + ?Sized>(h: &mut H, index: c_ulong) -> LobbyPlayer {
+fn lobby_player<H: LobbyHost + ?Sized>(h: &mut H, index: u32) -> LobbyPlayer {
     h.player(EE_SCREENS_LE_SOURCE_LOBBY, index as u32)
 }
-fn put_lobby_player<H: LobbyHost + ?Sized>(h: &mut H, index: c_ulong, p: &LobbyPlayer) {
+fn put_lobby_player<H: LobbyHost + ?Sized>(h: &mut H, index: u32, p: &LobbyPlayer) {
     h.put_player(EE_SCREENS_LE_SOURCE_LOBBY, index as u32, p);
 }
 fn number(value: i64) -> Vec<u8> {
     value.to_string().into_bytes()
 }
 /// `sprintf("%ld", x)` of an `unsigned long` (a Windows `long`: 32 bits, signed).
-fn number_u(value: c_ulong) -> Vec<u8> {
+fn number_u(value: u32) -> Vec<u8> {
     number(value as u32 as i32 as i64)
 }
 /// An epoch's title string.
@@ -539,23 +536,23 @@ fn epoch_title<H: LobbyHost + ?Sized>(h: &mut H, epoch: u32) -> Vec<u8> {
     h.string(id)
 }
 /// The options' value for each EEMGameOptions option number.
-fn current_options(o: &EeScreensLobbyOptionsRecord) -> [c_long; EE_SCREENS_OPTION_COUNT] {
-    let mut c = [0 as c_long; EE_SCREENS_OPTION_COUNT];
-    c[EE_SCREENS_OPTION_MAP_SIZE as usize] = o.map_size as c_long;
-    c[EE_SCREENS_OPTION_RESOURCES as usize] = o.resources as c_long;
+fn current_options(o: &EeScreensLobbyOptionsRecord) -> [i32; EE_SCREENS_OPTION_COUNT] {
+    let mut c = [0 as i32; EE_SCREENS_OPTION_COUNT];
+    c[EE_SCREENS_OPTION_MAP_SIZE as usize] = o.map_size as i32;
+    c[EE_SCREENS_OPTION_RESOURCES as usize] = o.resources as i32;
     c[EE_SCREENS_OPTION_EPOCH_START as usize] = o.epoch_start;
     c[EE_SCREENS_OPTION_EPOCH_END as usize] = o.epoch_end;
-    c[EE_SCREENS_OPTION_UNIT_LIMIT as usize] = o.unit_limit as c_long;
-    c[EE_SCREENS_OPTION_WONDERS as usize] = o.wonders as c_long;
-    c[EE_SCREENS_OPTION_VARIANT as usize] = o.variant as c_long;
-    c[EE_SCREENS_OPTION_DIFFICULTY as usize] = o.difficulty as c_long;
-    c[EE_SCREENS_OPTION_SPEED as usize] = o.speed as c_long;
-    c[EE_SCREENS_OPTION_RECORD_GAMES as usize] = o.record_games as c_long;
-    c[EE_SCREENS_OPTION_CUSTOM_CIVS as usize] = o.custom_civs as c_long;
-    c[EE_SCREENS_OPTION_REVEAL_MAP as usize] = o.reveal_map as c_long;
-    c[EE_SCREENS_OPTION_LOCK_TEAMS as usize] = o.lock_teams as c_long;
-    c[EE_SCREENS_OPTION_LOCK_SPEED as usize] = o.lock_speed as c_long;
-    c[EE_SCREENS_OPTION_CHEAT_CODES as usize] = o.cheat_codes as c_long;
+    c[EE_SCREENS_OPTION_UNIT_LIMIT as usize] = o.unit_limit as i32;
+    c[EE_SCREENS_OPTION_WONDERS as usize] = o.wonders as i32;
+    c[EE_SCREENS_OPTION_VARIANT as usize] = o.variant as i32;
+    c[EE_SCREENS_OPTION_DIFFICULTY as usize] = o.difficulty as i32;
+    c[EE_SCREENS_OPTION_SPEED as usize] = o.speed as i32;
+    c[EE_SCREENS_OPTION_RECORD_GAMES as usize] = o.record_games as i32;
+    c[EE_SCREENS_OPTION_CUSTOM_CIVS as usize] = o.custom_civs as i32;
+    c[EE_SCREENS_OPTION_REVEAL_MAP as usize] = o.reveal_map as i32;
+    c[EE_SCREENS_OPTION_LOCK_TEAMS as usize] = o.lock_teams as i32;
+    c[EE_SCREENS_OPTION_LOCK_SPEED as usize] = o.lock_speed as i32;
+    c[EE_SCREENS_OPTION_CHEAT_CODES as usize] = o.cheat_codes as i32;
     c
 }
 /// The game variants' selectable flags (the variant box's lines).
@@ -688,7 +685,7 @@ fn show_row<H: LobbyHost + ?Sized>(
 }
 
 /// `LobbyFillPlayerTypes`: the type box's lines of a menu, then the slot's type selected.
-fn fill_player_types<H: LobbyHost + ?Sized>(h: &mut H, menu: c_long, p: &LobbyPlayer, control: u32) {
+fn fill_player_types<H: LobbyHost + ?Sized>(h: &mut H, menu: i32, p: &LobbyPlayer, control: u32) {
     const F: u32 = LE_FORM_LOBBY;
     op(h, F, EE_SCREENS_OP_COMBO_CLEAR, control, 0);
     for &line in lobby::player_type_lines(menu) {
@@ -708,7 +705,7 @@ fn fill_player_types<H: LobbyHost + ?Sized>(h: &mut H, menu: c_long, p: &LobbyPl
 
 /// `LobbyShowRowControls`: the ready, team, colour and bonus pairs (label, control); an editable team box gets its
 /// change event.
-fn show_row_controls<H: LobbyHost + ?Sized>(h: &mut H, slot: u32, controls: [c_ulong; 4]) {
+fn show_row_controls<H: LobbyHost + ?Sized>(h: &mut H, slot: u32, controls: [u32; 4]) {
     const F: u32 = LE_FORM_LOBBY;
     let pairs = [
         (LE_READY_BITMAP, LE_READY),
@@ -765,7 +762,7 @@ fn show_engine<H: LobbyHost + ?Sized>(h: &mut H, p: &LobbyPlayer, host: &LobbyPl
     }
     let slot = p.r.slot as u32;
     let count = rule(h, EE_SCREENS_LE_RULE_ENGINES, 0);
-    let engine = lobby::engine_choice(p.r.engine, count as c_ulong) as u32;
+    let engine = lobby::engine_choice(p.r.engine, count as u32) as u32;
     fill_engine_box(h, slot + LE_ENGINE);
     let c = context_view(h, host);
     let plan = lobby::player_plan(&slot_view(p), &c);
@@ -780,9 +777,9 @@ fn show_engine<H: LobbyHost + ?Sized>(h: &mut H, p: &LobbyPlayer, host: &LobbyPl
 }
 
 /// `LobbyUpdatePlayer`: the given parts of one slot's row from the lobby options.
-pub fn update_player<H: LobbyHost + ?Sized>(h: &mut H, s: &Mutex<LobbyForm>, slot: c_long, flags: c_long) {
+pub fn update_player<H: LobbyHost + ?Sized>(h: &mut H, s: &Mutex<LobbyForm>, slot: i32, flags: i32) {
     lock(h, EE_SCREENS_LE_READ_LOCK);
-    let p = lobby_player(h, slot as c_ulong);
+    let p = lobby_player(h, slot as u32);
     let host = lobby_player(h, 0);
     show_player(h, s, &p, &host, flags as u32);
     lock(h, EE_SCREENS_LE_READ_UNLOCK);
@@ -831,20 +828,20 @@ pub fn show_game_options<H: LobbyHost + ?Sized>(h: &mut H, source: u32, host: &L
     let found = op(h, F, EE_SCREENS_GAME_LE_FIND_GENERATOR, source, 0);
     let (epoch_selected, _) = h.selection(F, LE_EPOCH_START);
     let mut v = EeScreensLobbyOptionsView {
-        load_type: o.load_type as c_long,
-        lobby_load_type: g.load_type as c_long,
+        load_type: o.load_type as i32,
+        lobby_load_type: g.load_type as i32,
         server,
         host_ready: ready,
         lobby_multiplayer: g.multiplayer,
         options_multiplayer: o.multiplayer,
         type_selected,
-        type_selection: type_selection as c_ulong,
+        type_selection: type_selection as u32,
         map_found: found & 0x8000_0000 == 0,
-        map_line: (found & 0x7fff_ffff) as c_ulong,
+        map_line: (found & 0x7fff_ffff) as u32,
         epoch_selected,
-        unit_limit: o.unit_limit as c_long,
-        unit_minimum: rule(h, EE_SCREENS_LE_RULE_UNIT_MINIMUM, 0) as c_ulong,
-        unit_step: rule(h, EE_SCREENS_LE_RULE_UNIT_STEP, 0) as i32 as c_long,
+        unit_limit: o.unit_limit as i32,
+        unit_minimum: rule(h, EE_SCREENS_LE_RULE_UNIT_MINIMUM, 0) as u32,
+        unit_step: rule(h, EE_SCREENS_LE_RULE_UNIT_STEP, 0) as i32 as i32,
         wonders: o.wonders,
         flags,
         checked: [false; EE_SCREENS_LOBBY_FLAGS],
@@ -1016,7 +1013,7 @@ pub fn update_form<H: LobbyHost + ?Sized>(h: &mut H, s: &Mutex<LobbyForm>) {
     update_epoch_end(h);
     let o = h.options(EE_SCREENS_LE_SOURCE_LOBBY);
     let mut end = o.epoch_end;
-    if o.epoch_start != rule(h, EE_SCREENS_LE_RULE_EPOCHS, 0) as c_long {
+    if o.epoch_start != rule(h, EE_SCREENS_LE_RULE_EPOCHS, 0) as i32 {
         end = end.wrapping_sub(o.epoch_start);
     }
     select(h, F, LE_EPOCH_END, end as u32);
@@ -1038,7 +1035,7 @@ fn set_player_events<H: LobbyHost + ?Sized>(h: &mut H, s: &Mutex<LobbyForm>, slo
     const F: u32 = LE_FORM_LOBBY;
     trigger(h, F, slot + LE_TYPE, LE_TRIGGER_SELECTION, EE_SCREENS_LE_PLAYER_TYPE);
     let colour = rule(h, EE_SCREENS_LE_RULE_DEFAULT_COLOUR, slot);
-    s.lock().unwrap().colours[slot as usize] = colour as c_ulong;
+    s.lock().unwrap().colours[slot as usize] = colour as u32;
     trigger(h, F, slot + LE_COLOUR, LE_TRIGGER_BUTTON_UP, EE_SCREENS_LE_COLOR_UP);
     trigger(h, F, slot + LE_COLOUR, LE_TRIGGER_RIGHT_UP, EE_SCREENS_LE_COLOR_DOWN);
     trigger(h, F, slot + LE_TEAM, LE_TRIGGER_SELECTION, EE_SCREENS_LE_TEAM);
@@ -1111,9 +1108,9 @@ pub fn show_transfer_progress<H: LobbyHost + ?Sized>(h: &mut H, slot: u8, progre
         show(h, F, control, LE_HIDDEN);
         if progress == 100 && is_server(h) {
             lock(h, EE_SCREENS_LE_WRITE_LOCK);
-            let mut p = lobby_player(h, slot as c_ulong);
+            let mut p = lobby_player(h, slot as u32);
             p.r.transfer = 0;
-            put_lobby_player(h, slot as c_ulong, &p);
+            put_lobby_player(h, slot as u32, &p);
             lock(h, EE_SCREENS_LE_WRITE_UNLOCK);
         }
     }
@@ -1273,7 +1270,7 @@ fn check_start<H: LobbyHost + ?Sized>(h: &mut H) -> bool {
     }
     let mut slots = [EeScreensLobbyStartSlot::default(); 16];
     for (i, slot) in slots.iter_mut().enumerate() {
-        let p = lobby_player(h, i as c_ulong);
+        let p = lobby_player(h, i as u32);
         *slot = EeScreensLobbyStartSlot {
             kind: p.r.kind,
             color: p.r.color,
@@ -1316,7 +1313,7 @@ fn find_file<H: LobbyHost + ?Sized>(
     load_type: u32,
 ) -> Option<Vec<u8>> {
     let mut done = false;
-    let mut result: c_long = 1;
+    let mut result: i32 = 1;
     let mut name = Vec::new();
     lock(h, EE_SCREENS_LE_WRITE_LOCK);
     let selection = op(h, LE_FORM_LOAD, EE_SCREENS_OP_FORM_LIST_SELECTED, LE_FORM_LOAD + 1, LE_LOAD_LIST);
@@ -1338,7 +1335,7 @@ fn find_file<H: LobbyHost + ?Sized>(
                         continue;
                     }
                     p.r.transfer =
-                        h.call(LE_FORM_LOBBY, EE_SCREENS_GAME_LE_XFER, i as u32, p.r.transfer as u32, 0, 0) as c_ulong;
+                        h.call(LE_FORM_LOBBY, EE_SCREENS_GAME_LE_XFER, i as u32, p.r.transfer as u32, 0, 0) as u32;
                     put_lobby_player(h, i, &p);
                 }
                 op(h, LE_FORM_LOBBY, EE_SCREENS_GAME_LE_SET_OPTION, LE_OPTION_LOAD_TYPE, load_type);
@@ -1370,11 +1367,11 @@ fn apply_saved_game_options<H: LobbyHost + ?Sized>(h: &mut H) {
 }
 
 /// One saved slot's fields into a slot taking it.
-fn take_saved(p: &mut LobbyPlayer, saved: &LobbyPlayer, kind: c_ulong, with_engine: bool) {
+fn take_saved(p: &mut LobbyPlayer, saved: &LobbyPlayer, kind: u32, with_engine: bool) {
     p.r.kind = kind;
     p.name = saved.name.clone();
     p.r.citizens = saved.r.citizens;
-    p.r.loaded_type = saved.r.kind as c_long;
+    p.r.loaded_type = saved.r.kind as i32;
     p.r.color = saved.r.color;
     p.r.team = saved.r.team;
     p.r.b36 = saved.r.b36;
@@ -1393,7 +1390,7 @@ fn keep_human(p: &mut LobbyPlayer, saved: &LobbyPlayer) {
 /// `LobbyRebuildPlayers`: the slots rebuilt from the loaded header and sent: joined humans keep their slots (matched
 /// by name in saved games), the others become computer, open or closed; 9 when the humans don't fit. (The fix of
 /// the original's: running out of free slots stops the rebuild, which then fails.)
-fn rebuild_players<H: LobbyHost + ?Sized>(h: &mut H, s: &Mutex<LobbyForm>) -> c_long {
+fn rebuild_players<H: LobbyHost + ?Sized>(h: &mut H, s: &Mutex<LobbyForm>) -> i32 {
     let mut others: Vec<LobbyPlayer> = Vec::new();
     let mut humans: Vec<LobbyPlayer> = Vec::new();
     for i in 0..16 {
@@ -1470,7 +1467,7 @@ fn rebuild_players<H: LobbyHost + ?Sized>(h: &mut H, s: &Mutex<LobbyForm>) -> c_
                         break;
                     };
                     p.r.kind = LE_CLOSED;
-                    p.r.loaded_type = LE_CLOSED as c_long;
+                    p.r.loaded_type = LE_CLOSED as i32;
                     p.r.b36 = false;
                     put_lobby_player(h, p.r.slot, &p);
                 }
@@ -1481,7 +1478,7 @@ fn rebuild_players<H: LobbyHost + ?Sized>(h: &mut H, s: &Mutex<LobbyForm>) -> c_
     if result == 0 {
         for j in 0..16 {
             op(h, LE_FORM_LOBBY, EE_SCREENS_GAME_LE_FULL_PLAYER, j, 0);
-            let p = lobby_player(h, j as c_ulong);
+            let p = lobby_player(h, j as u32);
             let host = lobby_player(h, 0);
             show_player(h, s, &p, &host, LE_SHOW_ALL);
         }
@@ -1496,7 +1493,7 @@ fn name_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// `LobbyIsColorUnique`: at most one human uses the colour (always for a loaded game).
-fn is_color_unique<H: LobbyHost + ?Sized>(h: &mut H, colour: c_ulong) -> bool {
+fn is_color_unique<H: LobbyHost + ?Sized>(h: &mut H, colour: u32) -> bool {
     let mut count = 0;
     if h.options(EE_SCREENS_LE_SOURCE_LOBBY).load_type == 0 {
         for i in 0..16 {
@@ -1513,16 +1510,16 @@ fn is_color_unique<H: LobbyHost + ?Sized>(h: &mut H, colour: c_ulong) -> bool {
 
 /// An option event's change (ee_screens lobby_options.rs option_change): each message sent and its value stored,
 /// under the options' write lock (the caller's).
-fn change_option<H: LobbyHost + ?Sized>(h: &mut H, option: c_long, selection: u32) {
+fn change_option<H: LobbyHost + ?Sized>(h: &mut H, option: i32, selection: u32) {
     let o = h.options(EE_SCREENS_LE_SOURCE_LOBBY);
     let state = EeScreensLobbyOptionState {
         current: current_options(&o),
-        epoch_count: rule(h, EE_SCREENS_LE_RULE_EPOCHS, 0) as c_long,
-        unit_minimum: rule(h, EE_SCREENS_LE_RULE_UNIT_MINIMUM, 0) as c_ulong,
-        unit_step: rule(h, EE_SCREENS_LE_RULE_UNIT_STEP, 0) as i32 as c_long,
+        epoch_count: rule(h, EE_SCREENS_LE_RULE_EPOCHS, 0) as i32,
+        unit_minimum: rule(h, EE_SCREENS_LE_RULE_UNIT_MINIMUM, 0) as u32,
+        unit_step: rule(h, EE_SCREENS_LE_RULE_UNIT_STEP, 0) as i32 as i32,
     };
     let selectable = if option == EE_SCREENS_OPTION_VARIANT { selectable_variants(h) } else { Vec::new() };
-    let change = lobby_options::option_change(option, selection as c_ulong, &state, &selectable);
+    let change = lobby_options::option_change(option, selection as u32, &state, &selectable);
     for (i, m) in change.messages[..change.count as usize].iter().enumerate() {
         if i == 0 && change.update_epoch_end {
             update_epoch_end(h);
@@ -1535,14 +1532,14 @@ fn change_option<H: LobbyHost + ?Sized>(h: &mut H, option: c_long, selection: u3
     }
 }
 /// A check box option's event: its state, under the write lock.
-fn change_flag<H: LobbyHost + ?Sized>(h: &mut H, option: c_long, control: u32) {
+fn change_flag<H: LobbyHost + ?Sized>(h: &mut H, option: i32, control: u32) {
     lock(h, EE_SCREENS_LE_WRITE_LOCK);
     let checked = op(h, LE_FORM_EVENT, EE_SCREENS_OP_CHECKBOX, control, 0);
     change_option(h, option, checked);
     lock(h, EE_SCREENS_LE_WRITE_UNLOCK);
 }
 /// A combo box option's event: its selection (none: nothing, not even the lock), under the write lock.
-fn change_selection<H: LobbyHost + ?Sized>(h: &mut H, option: c_long, control: u32) {
+fn change_selection<H: LobbyHost + ?Sized>(h: &mut H, option: i32, control: u32) {
     let (ok, selection) = h.selection(LE_FORM_EVENT, control);
     if !ok {
         return;
@@ -1555,7 +1552,7 @@ fn change_selection<H: LobbyHost + ?Sized>(h: &mut H, option: c_long, control: u
 /// A colour button's step (up or down, wrapping in 16): shown on the button, sent.
 fn change_colour<H: LobbyHost + ?Sized>(h: &mut H, s: &Mutex<LobbyForm>, control: u32, up: bool) {
     lock(h, EE_SCREENS_LE_WRITE_LOCK);
-    let mut p = lobby_player(h, control.wrapping_sub(LE_COLOUR) as c_ulong);
+    let mut p = lobby_player(h, control.wrapping_sub(LE_COLOUR) as u32);
     let colour = {
         let mut st = s.lock().unwrap();
         let c = &mut st.colours[control.wrapping_sub(LE_COLOUR) as usize];
@@ -1583,15 +1580,15 @@ fn change_colour<H: LobbyHost + ?Sized>(h: &mut H, s: &Mutex<LobbyForm>, control
 /// once; a client can only switch its own slot between player and observer.
 fn change_player_type<H: LobbyHost + ?Sized>(h: &mut H, s: &Mutex<LobbyForm>, control: u32) {
     lock(h, EE_SCREENS_LE_WRITE_LOCK);
-    let mut p = lobby_player(h, control.wrapping_sub(LE_TYPE) as c_ulong);
+    let mut p = lobby_player(h, control.wrapping_sub(LE_TYPE) as u32);
     let (ok, selection) = h.selection(LE_FORM_EVENT, control);
     if ok {
-        let mut selection = selection as c_ulong;
+        let mut selection = selection as u32;
         let mut ask = false;
         let mut changed = false;
         if is_server(h) && !p.r.is_local {
             let mut menu = s.lock().unwrap().menus[p.r.slot as usize];
-            changed = p.r.kind != lobby::player_type_from_menu(selection, menu) as c_ulong;
+            changed = p.r.kind != lobby::player_type_from_menu(selection, menu) as u32;
             if changed {
                 if p.r.kind == LE_HUMAN || p.r.kind == LE_OBSERVER {
                     ask = true;
@@ -1606,7 +1603,7 @@ fn change_player_type<H: LobbyHost + ?Sized>(h: &mut H, s: &Mutex<LobbyForm>, co
                     }
                 }
                 if changed {
-                    p.r.kind = lobby::player_type_from_menu(selection, menu) as c_ulong;
+                    p.r.kind = lobby::player_type_from_menu(selection, menu) as u32;
                 }
             }
         } else {
@@ -1643,7 +1640,7 @@ fn change_player_type<H: LobbyHost + ?Sized>(h: &mut H, s: &Mutex<LobbyForm>, co
 /// sent, the rows redrawn, Cancel hidden while ready.
 fn change_ready<H: LobbyHost + ?Sized>(h: &mut H, control: u32, s: &Mutex<LobbyForm>) {
     lock(h, EE_SCREENS_LE_WRITE_LOCK);
-    let mut p = lobby_player(h, control.wrapping_sub(LE_READY) as c_ulong);
+    let mut p = lobby_player(h, control.wrapping_sub(LE_READY) as u32);
     let checked = |h: &mut H| op(h, LE_FORM_EVENT, EE_SCREENS_OP_CHECKBOX, control, 0) != 0;
     if checked(h) != p.r.is_ready {
         if checked(h) && !is_color_unique(h, p.r.color) {
@@ -1694,7 +1691,7 @@ fn boot_yes<H: LobbyHost + ?Sized>(h: &mut H) {
     let mut p = h.player(EE_SCREENS_LE_SOURCE_BOOT, 0);
     lock(h, EE_SCREENS_LE_WRITE_LOCK);
     p.r.is_ready = false;
-    p.r.citizens = rule(h, EE_SCREENS_LE_RULE_STARTING_CITIZENS, 0) as c_ulong;
+    p.r.citizens = rule(h, EE_SCREENS_LE_RULE_STARTING_CITIZENS, 0) as u32;
     p.name.clear();
     p.r.ping = 0.0;
     p.r.team = 0;
@@ -1805,9 +1802,9 @@ pub fn dispatch<H: LobbyHost + ?Sized>(h: &mut H, s: &Mutex<LobbyForm>, event: u
             let control = entity(h);
             let (ok, selection) = h.selection(LE_FORM_EVENT, control);
             if ok {
-                let mut p = lobby_player(h, control.wrapping_sub(LE_CITIZENS) as c_ulong);
+                let mut p = lobby_player(h, control.wrapping_sub(LE_CITIZENS) as u32);
                 if (p.r.citizens as u32).wrapping_sub(1) != selection {
-                    p.r.citizens = selection.wrapping_add(1) as c_ulong;
+                    p.r.citizens = selection.wrapping_add(1) as u32;
                     player_info(h, LE_INFO_CITIZENS, p.r.slot, p.r.citizens as u32);
                     put_lobby_player(h, p.r.slot, &p);
                 }
@@ -1820,9 +1817,9 @@ pub fn dispatch<H: LobbyHost + ?Sized>(h: &mut H, s: &Mutex<LobbyForm>, event: u
             if is_server(h) {
                 let (ok, selection) = h.selection(LE_FORM_EVENT, control);
                 if ok && selection < rule(h, EE_SCREENS_LE_RULE_ENGINES, 0) {
-                    let mut p = lobby_player(h, control.wrapping_sub(LE_ENGINE) as c_ulong);
-                    if p.r.kind == LE_COMPUTER && p.r.engine != selection as c_ulong {
-                        p.r.engine = selection as c_ulong;
+                    let mut p = lobby_player(h, control.wrapping_sub(LE_ENGINE) as u32);
+                    if p.r.kind == LE_COMPUTER && p.r.engine != selection as u32 {
+                        p.r.engine = selection as u32;
                         player_info(h, LE_INFO_ENGINE, p.r.slot, p.r.engine as u32);
                         put_lobby_player(h, p.r.slot, &p);
                     }
@@ -1859,10 +1856,10 @@ pub fn dispatch<H: LobbyHost + ?Sized>(h: &mut H, s: &Mutex<LobbyForm>, event: u
         EE_SCREENS_LE_TEAM => {
             lock(h, EE_SCREENS_LE_WRITE_LOCK);
             let control = entity(h);
-            let mut p = lobby_player(h, control.wrapping_sub(LE_TEAM) as c_ulong);
+            let mut p = lobby_player(h, control.wrapping_sub(LE_TEAM) as u32);
             let (ok, selection) = h.selection(LE_FORM_EVENT, control);
             if ok {
-                p.r.team = selection as c_ulong;
+                p.r.team = selection as u32;
                 player_info(h, LE_INFO_TEAM, p.r.slot, p.r.team as u32);
                 put_lobby_player(h, p.r.slot, &p);
             }
@@ -1892,7 +1889,7 @@ pub fn dispatch<H: LobbyHost + ?Sized>(h: &mut H, s: &Mutex<LobbyForm>, event: u
             if ok {
                 lock(h, EE_SCREENS_LE_WRITE_LOCK);
                 let load_type = h.options(EE_SCREENS_LE_SOURCE_LOBBY).load_type;
-                match lobby_options::game_type_action(selection as c_ulong, load_type) {
+                match lobby_options::game_type_action(selection as u32, load_type) {
                     a @ (EE_SCREENS_GAME_TYPE_SCENARIO | EE_SCREENS_GAME_TYPE_SAVED_GAME) => {
                         let open = if a == EE_SCREENS_GAME_TYPE_SCENARIO {
                             EE_SCREENS_LE_OPEN_LOAD_SCENARIO
@@ -1999,6 +1996,6 @@ mod tests {
     #[test]
     fn numbers() {
         assert_eq!(number_u(20), b"20");
-        assert_eq!(number_u(u32::MAX as c_ulong), b"-1");
+        assert_eq!(number_u(u32::MAX as u32), b"-1");
     }
 }

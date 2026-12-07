@@ -28,8 +28,7 @@ pub struct ManagerHooks {
     pub form_manager_delete: unsafe fn(m: usize),
     /// `EEDbFindFile(path, name, out)`: the db table's text form served as a memory file (ee_game gamecpp
     /// db_text.rs; `name` NUL-terminated, `out` the file pointer written).
-    pub db_find_file:
-        unsafe fn(path: *mut c_void, name: *const core::ffi::c_char, out: *mut *mut c_void) -> core::ffi::c_long,
+    pub db_find_file: unsafe fn(path: *mut c_void, name: *const core::ffi::c_char, out: *mut *mut c_void) -> i32,
 }
 
 static MANAGER_HOOKS: OnceLock<ManagerHooks> = OnceLock::new();
@@ -353,6 +352,7 @@ fn mgr_form_ime(_o: *mut c_void, a: isize, b: isize, c: isize, _d: isize, _f: &m
                 crate::lle_form::ee_ui_form_pass_to_keyboard(form, 0, c as *const c_void, none, 0);
                 0
             }
+            #[allow(clippy::unnecessary_cast)]
             1 => {
                 let k = &*(c as *const crate::managerobj::EeUiImeComposition);
                 crate::lle_form::ee_ui_form_pass_to_keyboard(form, 1, k.string, k.attributes, k.cursor as u32) as isize
@@ -366,8 +366,7 @@ fn mgr_form_ime(_o: *mut c_void, a: isize, b: isize, c: isize, _d: isize, _f: &m
 /// The form's temporary hot key (AddHotKey's): made, on the form, its key `a` -> the hot key.
 #[cfg(not(test))]
 fn form_hot_key_temp(o: *mut c_void, a: isize, _b: isize, _c: isize, _d: isize, f: &mut [f32]) -> isize {
-    // SAFETY: allocates a Rust UIHotKey
-    let k = unsafe { crate::lle_make::hot_key_new() } as isize;
+    let k = crate::lle_make::hot_key_new() as isize;
     chains::form_hot_key_set_form(o, k, 0, 0, 0, f);
     chains::form_hot_key_set_key(o, k, a, 0, 0, f);
     k
@@ -378,7 +377,7 @@ fn form_hot_key_temp(o: *mut c_void, a: isize, _b: isize, _c: isize, _d: isize, 
 fn form_key_entity(_o: *mut c_void, a: isize, _b: isize, _c: isize, _d: isize, _f: &mut [f32]) -> isize {
     let mut e: *mut c_void = core::ptr::null_mut();
     // SAFETY: the slot is live for the call
-    unsafe { input::keyboard_entity(a as core::ffi::c_ulong, &mut e) };
+    unsafe { input::keyboard_entity(a as u32, &mut e) };
     e as isize
 }
 
@@ -387,7 +386,7 @@ fn form_key_entity(_o: *mut c_void, a: isize, _b: isize, _c: isize, _d: isize, _
 fn form_mouse_entity(_o: *mut c_void, a: isize, _b: isize, _c: isize, _d: isize, _f: &mut [f32]) -> isize {
     let mut e: *mut c_void = core::ptr::null_mut();
     // SAFETY: the slot is live for the call
-    unsafe { input::mouse_entity(a as core::ffi::c_ulong, &mut e) };
+    unsafe { input::mouse_entity(a as u32, &mut e) };
     e as isize
 }
 
@@ -458,7 +457,12 @@ fn media_text_extent(_o: *mut c_void, a: isize, _b: isize, _c: isize, _d: isize,
 #[cfg(not(test))]
 fn button_radio_of(o: *mut c_void, a: isize, _: isize, _: isize, _: isize, _: &mut [f32]) -> isize {
     let form = crate::direct::with_fields(o, |r| r.mForm).unwrap_or(core::ptr::null_mut());
-    crate::direct::radio(crate::direct::control(form, a as core::ffi::c_ulong)) as isize
+    let ctl = crate::direct::control(form, a as u32);
+    if crate::direct::is_radio(ctl) {
+        ctl as isize
+    } else {
+        0
+    }
 }
 
 macro_rules! hosts {
@@ -466,7 +470,7 @@ macro_rules! hosts {
         $(#[$m])*
         #[cfg(not(test))]
         #[allow(clippy::missing_safety_doc)]
-        pub unsafe extern "C" fn $name(
+        pub unsafe fn $name(
             o: *mut c_void,
             op: EeUiOp,
             a: isize,
@@ -521,7 +525,7 @@ pub unsafe fn ee_ui_control_virt(control: *mut c_void, which: u32, f: *const f32
 /// # Safety
 /// The host contract: `o` the class's live object, `f` the live floats its op reads and writes.
 #[cfg(not(test))]
-pub unsafe extern "C" fn ee_ui_background_full_host(
+pub(crate) unsafe fn ee_ui_background_full_host(
     o: *mut c_void,
     op: EeUiOp,
     a: isize,
@@ -599,7 +603,7 @@ fn hotkey_event_call(_o: *mut c_void, a: isize, b: isize, _c: isize, _d: isize, 
 #[cfg(not(test))]
 unsafe fn hotkey_get_entity(key: isize, entity: *mut *mut c_void) -> isize {
     // SAFETY: the contract
-    unsafe { input::keyboard_entity(key as core::ffi::c_ulong, entity) as isize }
+    unsafe { input::keyboard_entity(key as u32, entity) as isize }
 }
 
 /// The GE objects a toolkit object owns by address (`GERhombus`, `GELine`, `GEText`), made and freed here (LLE/UI
@@ -734,7 +738,7 @@ pub mod ge_game {
 /// C++ shims called (LLE/UI round 3).
 #[cfg(not(test))]
 pub(crate) mod input {
-    use core::ffi::{c_long, c_ulong, c_void};
+    use core::ffi::c_void;
 
     use ee_base::input::ffi::{self as i, EeInputEntity};
     use ee_base::input::system::{system_keyboard, system_mouse};
@@ -743,7 +747,7 @@ pub(crate) mod input {
     ///
     /// # Safety
     /// `out` a live pointer.
-    pub(crate) unsafe fn keyboard_entity(key: c_ulong, out: *mut *mut c_void) -> c_long {
+    pub(crate) unsafe fn keyboard_entity(key: u32, out: *mut *mut c_void) -> i32 {
         // SAFETY: the contract
         unsafe { i::ee_input_keyboard_entity(system_keyboard(), key, out.cast()) }
     }
@@ -751,7 +755,7 @@ pub(crate) mod input {
     ///
     /// # Safety
     /// `out` a live pointer.
-    pub(crate) unsafe fn mouse_entity(button: c_ulong, out: *mut *mut c_void) -> c_long {
+    pub(crate) unsafe fn mouse_entity(button: u32, out: *mut *mut c_void) -> i32 {
         // SAFETY: the contract
         unsafe { i::ee_input_mouse_entity(system_mouse(), button, out.cast()) }
     }
@@ -782,7 +786,7 @@ pub(crate) mod input {
         /// `gISKeyboard->GetModifierState()`.
         keyboard_modifiers => |a| i::ee_input_keyboard_modifiers(system_keyboard()) as isize;
         /// `ISKeyboard::ComputeModifierState(a)`.
-        modifier_of => |a| i::ee_input_modifier_state(a as c_ulong) as isize;
+        modifier_of => |a| i::ee_input_modifier_state(a as u32) as isize;
         /// `gISKeyboard->GetShouldUpdate()`.
         keyboard_should_update => |a| i::ee_input_keyboard_should_update(system_keyboard()) as isize;
         /// `gISMouse->GetShouldUpdate()`.
@@ -794,7 +798,7 @@ pub(crate) mod input {
 #[cfg(not(test))]
 fn font_file_read_count(_o: *mut c_void, a: isize, _b: isize, _c: isize, _d: isize, _f: &mut [f32]) -> isize {
     use crate::lle_cpp::{Cpp, EeUiShimULongOut};
-    let mut count: core::ffi::c_ulong = 0;
+    let mut count: u32 = 0;
     let result = crate::lle_cpp::Ffi.file_read_count(a as usize, EeUiShimULongOut::of(&mut count));
     ((count as u64) << 32 | result as u32 as u64) as isize
 }
@@ -803,16 +807,16 @@ fn font_file_read_count(_o: *mut c_void, a: isize, _b: isize, _c: isize, _d: isi
 #[cfg(not(test))]
 fn font_file_read(_o: *mut c_void, a: isize, b: isize, c: isize, _d: isize, _f: &mut [f32]) -> isize {
     use crate::lle_cpp::{Cpp, EeUiShimU8Out};
-    crate::lle_cpp::Ffi.file_read(a as usize, EeUiShimU8Out(b as *mut u8), c as core::ffi::c_ulong) as isize
+    crate::lle_cpp::Ffi.file_read(a as usize, EeUiShimU8Out(b as *mut u8), c as u32) as isize
 }
 
 /// The background table's `BgtFileCount`: the file's (the object's) next count in `f[0]`'s bits, the read's result.
 #[cfg(not(test))]
 fn bg_table_file_count(o: *mut c_void, _a: isize, _b: isize, _c: isize, _d: isize, f: &mut [f32]) -> isize {
     use crate::lle_cpp::{Cpp, EeUiShimULongOut};
-    let mut count: core::ffi::c_ulong = 0;
+    let mut count: u32 = 0;
     let result = crate::lle_cpp::Ffi.file_read_count(o as usize, EeUiShimULongOut::of(&mut count));
-    f[0] = f32::from_bits(count as u32);
+    f[0] = f32::from_bits(count);
     result as isize
 }
 
@@ -903,10 +907,12 @@ pub(crate) fn table_make(_o: *mut c_void, a: isize, _b: isize, _c: isize, _d: is
     let control = unsafe { crate::lle_make::make_control(m) } as isize;
     let button = |call: B, i: isize, r: &crate::rect::UiRect| {
         let mut buf = [r.bottom, r.left, r.right, r.top];
-        let o = crate::direct::find(crate::direct::Kind::Button, control as *const c_void);
-        if !o.is_null() {
+        if let Some(o) = crate::direct::get_ref::<crate::buttonobj::EeUiButton>(
+            crate::direct::Kind::Button,
+            control as *const c_void,
+        ) {
             // SAFETY: a live button; buf four floats
-            unsafe { crate::buttonobj::ee_ui_button_call(o as *const _, call, i, 0, buf.as_mut_ptr()) };
+            unsafe { crate::buttonobj::ee_ui_button_call(&o, call, i, 0, buf.as_mut_ptr()) };
         }
     };
     if m.kind == K::ScalableButton {
@@ -1152,7 +1158,7 @@ mod own {
 /// the C++ control, so Rust reads them in place (as the one-statement shims did through the C++ object).
 #[cfg(not(test))]
 mod fields {
-    use core::ffi::{c_ulong, c_void};
+    use core::ffi::c_void;
 
     use crate::controlobj::EeUiControlFields;
     use crate::direct;
@@ -1191,7 +1197,7 @@ mod fields {
         border_thickness => |o, a, f| get(o, |r| r.mBorderThickness as isize);
         index => |o, a, f| get(o, |r| r.mIndex as isize);
         border_type => |o, a, f| get(o, |r| r.mBorderType as isize);
-        set_border_type => |o, a, f| { set(o, |r| r.mBorderType = a as c_ulong); 0 };
+        set_border_type => |o, a, f| { set(o, |r| r.mBorderType = a as u32); 0 };
         always_dirty => |o, a, f| get(o, |r| r.mAlwaysDirty as isize);
         set_always_dirty => |o, a, f| { set(o, |r| r.mAlwaysDirty = a != 0); 0 };
         /// `f[0] = GetBorderOpacity()`.
@@ -1215,7 +1221,7 @@ mod fields {
     /// `get` of the record of the control in the slot `a` of `o`'s form.
     fn slot(o: *const c_void, a: isize, g: impl FnOnce(&EeUiControlFields) -> isize) -> isize {
         let form = get(o, |r| r.mForm as isize) as *mut c_void;
-        get(direct::control(form, a as c_ulong), g)
+        get(direct::control(form, a as u32), g)
     }
 
     /// The control's left button down (`mLeftButtonDown`: the mouse dispatch's).
@@ -1244,21 +1250,21 @@ pub(crate) use fields::{
 /// maker of the class ([`crate::direct::make`]) over the same arguments.
 #[cfg(not(test))]
 pub(crate) mod makers {
-    use core::ffi::{c_ulong, c_void};
+    use core::ffi::c_void;
 
     use crate::direct::{self, Cpp};
     use crate::rect::UiRect;
     use crate::tableobj::{EeUiTableKind as K, EeUiTableMake as Make};
 
     /// The arguments for a part of `owner` (its id, form and index; `border`), of `kind` in `rect`.
-    fn part(owner: *mut c_void, kind: K, rect: UiRect, border: c_ulong) -> Make {
+    fn part(owner: *mut c_void, kind: K, rect: UiRect, border: u32) -> Make {
         let (id, form, index) =
             direct::with_fields(owner, |r| (r.mId, r.mForm, r.mIndex)).unwrap_or((0, core::ptr::null_mut(), 0));
         Make::of(kind, id, form, index, border, rect)
     }
 
     /// `owner`'s border thickness.
-    fn border(owner: *mut c_void) -> c_ulong {
+    fn border(owner: *mut c_void) -> u32 {
         direct::with_fields(owner, |r| r.mBorderThickness).unwrap_or(0)
     }
 
@@ -1270,14 +1276,12 @@ pub(crate) mod makers {
 
     /// `delete key` (a `UIHotKey*`).
     pub(crate) fn hot_key_delete(key: *mut c_void) {
-        // SAFETY: live Rust-allocated UIHotKey
-        unsafe { crate::lle_make::hot_key_delete(key) }
+        crate::lle_make::hot_key_delete(key)
     }
 
     /// `new UIHotKey` (a form's hot key, made empty).
     pub(crate) fn hot_key_new() -> *mut c_void {
-        // SAFETY: allocates a Rust UIHotKey
-        unsafe { crate::lle_make::hot_key_new() }
+        crate::lle_make::hot_key_new()
     }
 
     /// `new UIScrollBar(owner's id, GE2DPoint(x, y), length, 1, owner's form, index, border)`.
@@ -1301,7 +1305,7 @@ pub(crate) mod makers {
     }
 
     /// `new UITextLabel(UWideString(""), font, combo's id, rect, form, 0, index, border)`: the combo box's text.
-    pub(crate) fn combo_new_label(combo: usize, font: usize, l: f32, t: f32, r: f32, b: f32, border: c_ulong) -> usize {
+    pub(crate) fn combo_new_label(combo: usize, font: usize, l: f32, t: f32, r: f32, b: f32, border: u32) -> usize {
         let mut m = part(combo as *mut c_void, K::TextLabel, UiRect::new(l, t, r, b), border);
         m.font = font as isize;
         m.chars = c"".as_ptr();
@@ -1313,16 +1317,16 @@ pub(crate) mod makers {
     pub(crate) fn combo_new_edit(
         combo: usize,
         font: usize,
-        max_chars: c_ulong,
+        max_chars: u32,
         l: f32,
         t: f32,
         r: f32,
         b: f32,
-        border: c_ulong,
+        border: u32,
     ) -> usize {
         let mut m = part(combo as *mut c_void, K::EditBox, UiRect::new(l, t, r, b), border);
         m.font = font as isize;
-        m.max_chars = max_chars as core::ffi::c_long;
+        m.max_chars = max_chars as i32;
         direct::make(&m) as usize
     }
 
@@ -1336,7 +1340,7 @@ pub(crate) mod makers {
         t: f32,
         r: f32,
         b: f32,
-        border: c_ulong,
+        border: u32,
     ) -> usize {
         let mut m = part(combo as *mut c_void, K::ListBox, UiRect::new(l, t, r, b), border);
         (m.strings, m.font, m.flag_a) = (data as isize, font as isize, true);
@@ -1362,8 +1366,8 @@ pub(crate) mod makers {
 
     /// The scroll bar `o`'s slider: `new UISlider(id, UIObjHost::Rect(f), style a, form, index, border b)`.
     pub(crate) fn bar_create_slider(o: *mut c_void, a: isize, b: isize, _: isize, _: isize, f: &mut [f32]) -> isize {
-        let mut m = part(o, K::Slider, host_rect(f), b as c_ulong);
-        m.style = a as core::ffi::c_long;
+        let mut m = part(o, K::Slider, host_rect(f), b as u32);
+        m.style = a as i32;
         direct::make(&m) as isize
     }
 

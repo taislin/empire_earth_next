@@ -9,6 +9,8 @@
 //! difference (a C++ base or member before the record that the head lacks, or an ABI that places a base otherwise),
 //! and a head the C++ did not check.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+
 use std::ffi::{c_char, CStr};
 
 /// A record base's place in its class: the C++ class and record names and the record's offset in the class.
@@ -40,7 +42,7 @@ pub struct VTablePointer(pub *const core::ffi::c_void);
 #[derive(Clone, Copy, Debug)]
 pub struct UReferenceCounterHead {
     pub kind: usize,
-    pub reference_count: core::ffi::c_ulong,
+    pub reference_count: u32,
 }
 
 /// `NESynchronousCommunications` in a head (`include/lle/NESynchronousCommunications.h`; no vtable since game core

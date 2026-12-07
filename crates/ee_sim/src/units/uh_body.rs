@@ -9,8 +9,6 @@
 // `c_long` is 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use std::os::raw::c_long;
-
 use crate::units::host::{
     EE_UNITS_LOAD_CAN_GARRISON, EE_UNITS_LOAD_MOVES, EE_UNITS_LOAD_TRANSPORT, EE_UNITS_RESEARCH_BUNDESWEHR,
     EE_UNITS_RESEARCH_EPOCH, EE_UNITS_RESEARCH_FOUND, EE_UNITS_RESEARCH_HERO, EE_UNITS_RESEARCH_MAKES_UNIT,
@@ -222,12 +220,12 @@ pub trait UhHost {
 pub struct FarmKey {
     pub built: bool,
     pub paid: bool,
-    pub tile_x: c_long,
-    pub tile_y: c_long,
+    pub tile_x: i32,
+    pub tile_y: i32,
 }
 
 /// EETileDistanceLess::DistanceSquared: the tile's squared distance from the center (the C++'s `long`s).
-pub fn distance_squared(cx: c_long, cy: c_long, k: &FarmKey) -> c_long {
+pub fn distance_squared(cx: i32, cy: i32, k: &FarmKey) -> i32 {
     let dy = cy.wrapping_sub(k.tile_y);
     let dx = cx.wrapping_sub(k.tile_x);
     dx.wrapping_mul(dx).wrapping_add(dy.wrapping_mul(dy))
@@ -236,7 +234,7 @@ pub fn distance_squared(cx: c_long, cy: c_long, k: &FarmKey) -> c_long {
 /// The farms' order: built before paid-for before the rest, the nearer first in a tier (EEMBuildUnit's sort,
 /// EETileDistanceLess); `greater` the smart farmers' (EEFarmDistanceGreater): unpaid before paid-for before built, the
 /// farther first in a tier.
-pub fn farm_order(cx: c_long, cy: c_long, a: &FarmKey, b: &FarmKey, greater: bool) -> bool {
+pub fn farm_order(cx: i32, cy: i32, a: &FarmKey, b: &FarmKey, greater: bool) -> bool {
     let (da, db) = (distance_squared(cx, cy, a), distance_squared(cx, cy, b));
     let near = if greater { da > db } else { da < db };
     if a.built {
@@ -349,14 +347,14 @@ pub fn goal_patrol_add_point<H: UhHost + ?Sized>(h: &mut H, goal: u64, x: f32, y
 /// least 0). Returns (x, y, z).
 pub fn path_to_point<H: UhHost + ?Sized>(h: &mut H, first: u32, x: f32, y: f32) -> (f32, f32, f32) {
     let (mut px, mut py) = (x, y);
-    let mut tx = px as c_long;
-    let mut ty = py as c_long;
+    let mut tx = px as i32;
+    let mut ty = py as i32;
     let mut tile = q(h, EE_UNITS_UH_MAP_TILE, 0, 0, i64::from(tx), i64::from(ty)) as u64;
     if tile == 0 {
         let mut f = [tx as f32 + 0.5, ty as f32 + 0.5, 0.0, 0.0];
         tile = h.uh(EE_UNITS_UH_CLOSEST_TILE, 0, 0, i64::from(tx), i64::from(ty), &mut f) as u64;
-        tx = q(h, EE_UNITS_UH_X, 0, 0, 0, 0) as c_long;
-        ty = q(h, EE_UNITS_UH_Y, 0, 0, 0, 0) as c_long;
+        tx = q(h, EE_UNITS_UH_X, 0, 0, 0, 0) as i32;
+        ty = q(h, EE_UNITS_UH_Y, 0, 0, 0, 0) as i32;
         px = tx as f32 + 0.5;
         py = ty as f32 + 0.5;
     }
@@ -364,16 +362,16 @@ pub fn path_to_point<H: UhHost + ?Sized>(h: &mut H, first: u32, x: f32, y: f32) 
     while node != 0 {
         if q(h, EE_UNITS_UH_NODE_BLOCKS, id(first), node, 0, 0) != 0 {
             q(h, EE_UNITS_UH_NEAREST_FOOTPRINT, id(first), node, i64::from(tx), i64::from(ty));
-            tx = q(h, EE_UNITS_UH_X, 0, 0, 0, 0) as c_long;
-            ty = q(h, EE_UNITS_UH_Y, 0, 0, 0, 0) as c_long;
+            tx = q(h, EE_UNITS_UH_X, 0, 0, 0, 0) as i32;
+            ty = q(h, EE_UNITS_UH_Y, 0, 0, 0, 0) as i32;
             tile = q(h, EE_UNITS_UH_MAP_TILE, 0, 0, i64::from(tx), i64::from(ty)) as u64;
             if tile != 0 {
                 px = tx as f32 + 0.5;
                 py = ty as f32 + 0.5;
                 break;
             }
-            tx = px as c_long;
-            ty = py as c_long;
+            tx = px as i32;
+            ty = py as i32;
             tile = q(h, EE_UNITS_UH_MAP_TILE, 0, 0, i64::from(tx), i64::from(ty)) as u64;
         }
         node = qb(h, EE_UNITS_UH_NODE_NEXT, node) as u64;
@@ -435,7 +433,7 @@ pub fn sort_farms<H: UhHost + ?Sized>(h: &mut H, farms: &mut [u32], x: i64, y: i
         }
         keyed.push((unit, h.farm_key(unit)));
     }
-    let (cx, cy) = (x as c_long, y as c_long);
+    let (cx, cy) = (x as i32, y as i32);
     crate::units::msvc_sort::sort_by(&mut keyed, |a, b| farm_order(cx, cy, &a.1, &b.1, greater));
     for (farm, (unit, _)) in farms.iter_mut().zip(keyed) {
         *farm = qb(h, EE_UNITS_UH_OBJECT_ID, unit) as u32;
@@ -657,7 +655,6 @@ pub fn hack_create_building<H: UhHost + ?Sized>(h: &mut H, unit_type: i32, x: i6
 #[cfg(not(test))]
 pub(crate) mod game {
     use super::*;
-    use std::ffi::c_void;
 
     /// The game's: `ee_units_uh_host` and the Rust patrol groups and unit utilities.
     pub(crate) struct UhGame;
@@ -669,7 +666,7 @@ pub(crate) mod game {
             }
             // SAFETY: one statement over the world's live objects (the decision runs on the simulation thread; the
             // plain record reads and stores first: cu_view.rs)
-            unsafe {
+            {
                 if let Some(v) = crate::units::cu_view::uh_view(op, a, b, c, d, f) {
                     return v;
                 }
@@ -679,12 +676,12 @@ pub(crate) mod game {
                 if let Some(v) = crate::units::host_fwd::uh_map(op, a, b, c, d, f) {
                     return v;
                 }
-                (crate::host::game().ee_units_uh_host)(op, a, b, c, d, f.as_mut_ptr())
+                (crate::host::game().ee_units_uh_host)(op, a, b, c, d)
             }
         }
         fn pg_nearest(&mut self, group: u64, x: i32, y: i32) -> u64 {
             // SAFETY: a town's live patrol group
-            unsafe { crate::units::patrol_group::ee_units_pg_nearest(group as usize as *mut _, x, y) as usize as u64 }
+            crate::units::patrol_group::ee_units_pg_nearest(group as usize as *mut _, x, y) as usize as u64
         }
         fn pg_new(&mut self) -> u64 {
             crate::units::patrol_group::ee_units_pg_new() as usize as u64
@@ -696,76 +693,50 @@ pub(crate) mod game {
             crate::units::patrol_group::game_dereference(group)
         }
         fn plan_wall(&mut self, start: (f32, f32), end: (f32, f32), class: u64, player: u64, pieces: u64) {
-            // SAFETY: a live class and player, the host's new list
-            unsafe {
-                crate::units::uu_ffi::ee_units_uu_plan_wall(
-                    start.0,
-                    start.1,
-                    end.0,
-                    end.1,
-                    class,
-                    player,
-                    1,
-                    0,
-                    pieces as usize as *mut c_void,
-                )
-            }
+            crate::units::uu_ffi::plan_wall_handle(
+                [start.0, start.1],
+                [end.0, end.1],
+                [class, player, pieces],
+                true,
+                false,
+            );
         }
         fn farm_drop_sites(&mut self, farm: u64, sites: u64) -> bool {
-            // SAFETY: a live farm, the host's new list
-            unsafe { crate::units::uu_ffi::ee_units_uu_farm_drop_sites(farm, sites as usize as *mut c_void) != 0 }
+            crate::units::uu_ffi::farm_drop_sites_handle(farm, sites)
         }
         fn farm_key(&mut self, unit: u64) -> FarmKey {
-            use crate::units::rec;
-            use crate::world::unit_fields::bool_byte;
-            // SAFETY: a live complex unit's records
-            unsafe {
-                let (cx, rts) = (&*rec::complex(unit), &*rec::rts(unit));
-                FarmKey {
-                    built: bool_byte(&cx.mIsBuilt) != 0,
-                    paid: bool_byte(&cx.mIsPaidFor) != 0,
-                    tile_x: rts.mTileX,
-                    tile_y: rts.mTileY,
-                }
-            }
+            crate::units::rec::with_unit(unit, |u| FarmKey {
+                built: u.complex.mIsBuilt,
+                paid: u.complex.mIsPaidFor,
+                tile_x: u.rts.mTileX,
+                tile_y: u.rts.mTileY,
+            })
+            .unwrap_or_default()
         }
         fn new_load(&mut self, kind: u8, container: u64, units: &mut Vec<u64>, arg: bool) -> u64 {
-            // SAFETY: live units (goal_calls.rs)
-            unsafe {
-                crate::units::goal_calls::sort_load_units(units);
-                crate::units::goal_calls::new_load(kind, arg, container, units) as usize as u64
-            }
+            crate::units::goal_calls::sort_load_units(units);
+            let goal = crate::units::goal_obj::goal_new(kind, arg);
+            crate::units::goal_obj::invoke_list(
+                goal,
+                crate::units::rust_goal::EE_UNITS_GOAL_NEW_LOAD,
+                (container, 0),
+                units,
+            );
+            goal
         }
         fn add_load_units(&mut self, goal: u64, units: &[u64]) {
-            use crate::units::goal_obj::{ee_units_goal_call, EeUnitsGoalBase};
             for &unit in units {
-                // SAFETY: a live load goal, live units
-                unsafe {
-                    ee_units_goal_call(
-                        crate::units::rust_goal::EE_UNITS_GOAL_LOAD_ADD_UNIT,
-                        goal as usize as *const EeUnitsGoalBase,
-                        unit,
-                        0,
-                        std::ptr::null_mut(),
-                    )
-                };
+                crate::units::goal_obj::invoke(goal, crate::units::rust_goal::EE_UNITS_GOAL_LOAD_ADD_UNIT, (unit, 0));
             }
         }
         fn filter_loadable(&mut self, transport: u64, units: &mut Vec<u64>, rejected: &mut Vec<u64>) {
-            use crate::units::cls_transport::Cls;
             // EEUnitClassOfKind<EE_CLASS_KIND_TRANSPORT>(ComplexOf(a)->mUnitClass)
-            // SAFETY: a live complex unit and its class
-            let class = unsafe {
-                let class = (*crate::units::rec::unit(transport)).mUnitClass as usize as u64;
-                let transporting = class != 0
-                    && Cls(crate::units::rec::class(transport)).kinds() & crate::units::kinds::EE_CLASS_KIND_TRANSPORT
-                        != 0;
-                if transporting {
-                    class
-                } else {
-                    0
-                }
-            };
+            let class = crate::units::uu_host::read(|t| {
+                let c = crate::units::rec::unit_view(t, transport)?.class()?;
+                let kinds = crate::units::kinds::class_kinds_of(c.category() as u32);
+                (kinds & crate::units::kinds::EE_CLASS_KIND_TRANSPORT != 0).then(|| c.handle())
+            })
+            .unwrap_or(0);
             crate::units::ucn_noted::filter_loadable_list(class, units, transport, rejected);
         }
     }

@@ -9,8 +9,6 @@
 // the records keep the C++ member names; c_long/c_ulong are 32 bits on Windows
 #![allow(non_snake_case, clippy::unnecessary_cast)]
 
-use std::os::raw::c_long;
-
 use crate::scenario::attribute::*;
 
 /// The body of [`unit_field`] over the records of one source: `$get!(record, member)` reads a member, `$unit` is the
@@ -32,7 +30,7 @@ macro_rules! unit_field_body {
             return Some(bits(armor[(f - EE_SCENARIO_STATS_ARMOR) as usize]));
         }
         if (EE_SCENARIO_CLASS_ARMOR..EE_SCENARIO_CLASS_ARMOR + 6).contains(&f) {
-            let armor: [c_long; 6] = $get!(k?, mArmor);
+            let armor: [i32; 6] = $get!(k?, mArmor);
             return Some(armor[(f - EE_SCENARIO_CLASS_ARMOR) as usize] as i64);
         }
         Some(match f {
@@ -43,9 +41,9 @@ macro_rules! unit_field_body {
             EE_SCENARIO_UNIT_RESOURCE_TYPE => $get!($unit, mResourceType) as i64,
             EE_SCENARIO_UNIT_RESOURCE_AMOUNT => $get!($unit, mResourceAmount) as i64,
             EE_SCENARIO_UNIT_FLIGHT_TIME => $get!(c?, mFlightTime) as i64,
-            EE_SCENARIO_UNIT_CARGO => $cargo as c_long as i64,
+            EE_SCENARIO_UNIT_CARGO => $cargo as i32 as i64,
             EE_SCENARIO_UNIT_GARRISON => $get!(c?, mGarrisonCount) as i64,
-            EE_SCENARIO_UNIT_AMMUNITION => $get!(c?, mAmmunition) as c_long as i64,
+            EE_SCENARIO_UNIT_AMMUNITION => $get!(c?, mAmmunition) as i32 as i64,
             EE_SCENARIO_UNIT_PAUSED => $get!(c?, mIsAnimationPaused) as i64,
             EE_SCENARIO_UNIT_RELOAD_TIMER => $get!(c?, mReloadTimer) as i64,
             EE_SCENARIO_UNIT_POWER => $get!(c?, mPower) as i64,
@@ -99,100 +97,113 @@ macro_rules! unit_field_body {
     }};
 }
 
-/// `EESMUnitField(unit, field)` from the world views (None for the unit variables and the model's scale, the C++'s).
-///
-/// # Safety
-/// `unit` is a live unit of the running game, read on the simulation thread inside a call from C++.
+/// `EESMUnitField(unit, field)` resolved against `world` by typed [`crate::ids::UnitId`] without acquiring the global
+/// world lock.
 #[cfg(not(test))]
-pub unsafe fn unit_field(unit: u64, field: i32) -> Option<i64> {
-    use crate::world::{UnitView, WorldRead};
+pub fn unit_field_id_in(world: &crate::World, id: crate::ids::UnitId, field: i32) -> Option<i64> {
+    use crate::world::UnitView;
     macro_rules! get {
         ($record:expr, $member:ident) => {
-            crate::world_field!($record, $member)
+            $record.$member
         };
     }
-    // SAFETY: the caller's contract
-    let t = unsafe { WorldRead::begin() };
-    let u = unsafe { UnitView::of(&t, unit) }?;
-    let stats = u.stats();
-    let class = if field >= EE_SCENARIO_OF_STATS { stats.and_then(|s| s.class()) } else { u.class() };
-    let complex = u.complex_unit();
-    unit_field_body!(
-        field,
-        u.fields(),
-        complex.map(|c| c.complex()),
-        stats.map(|s| s.fields()),
-        class.map(|k| k.fields()),
-        complex.map_or(0, |c| c.cargo_len()),
-        get
-    )
+    let unit_fields = world.units().get(id)?.unit;
+    crate::scenario::world_views::with_read(|t| {
+        let u = UnitView::of_id_in(t, world, id)?;
+        let stats = u.stats();
+        let class = if field >= EE_SCENARIO_OF_STATS { stats.and_then(|s| s.class()) } else { u.class() };
+        let complex = u.complex_unit_in(world);
+        unit_field_body!(
+            field,
+            &unit_fields,
+            complex.map(|c| c.complex_fields()),
+            stats.map(|s| &s.upgrade().fields),
+            class.map(|k| &k.unit_class().fields),
+            complex.map_or(0, |c| c.cargo_len()),
+            get
+        )
+    })
 }
 
-/// The read ops the world views answer (the rest are the C++ host's): `cpp(op)` asks the C++ for the context's unit
-/// (`EE_SCENARIO_READ_CONTEXT_UNIT`) and the world (`EE_SCENARIO_READ_WORLD`); None when the C++ must answer (a
-/// member no record holds, an index the arrays do not have: the C++ reads what it read).
-///
-/// # Safety
-/// As [`unit_field`]: inside a call from C++ on the simulation thread, the context's unit live.
+/// `EESMUnitField(unit, field)` resolved against `world` without acquiring the global world lock.
 #[cfg(not(test))]
-pub unsafe fn read(cpp: &mut dyn FnMut(u32) -> i64, op: u32, a: i32, b: i32) -> Option<i64> {
+pub fn unit_field_in(world: &crate::World, unit: u64, field: i32) -> Option<i64> {
+    let id = crate::scenario::world_views::unit_id_in(world, unit)?;
+    unit_field_id_in(world, id, field)
+}
+
+/// `EESMUnitField(unit, field)` from the world views (None for the unit variables and the model's scale, the host's).
+#[cfg(not(test))]
+pub fn unit_field(unit: u64, field: i32) -> Option<i64> {
+    crate::scenario::world_views::read_world(|w| unit_field_in(w, unit, field))
+}
+
+/// The read ops the world views answer (the rest are the host's): `cpp(op)` asks the host for the context's unit
+/// (`EE_SCENARIO_READ_CONTEXT_UNIT`); None when the host must answer (a member no record holds, an index the arrays
+/// do not have).
+#[cfg(not(test))]
+pub fn read(cpp: &mut dyn FnMut(u32) -> i64, op: u32, a: i32, b: i32) -> Option<i64> {
     use crate::scenario::host::*;
-    use crate::world::{ClassView, UnitView, WorldRead, WorldView};
+    use crate::world::{ClassView, WorldView};
     let pack = |x: i64, y: i64| (x as u32 as i64) | (((y as u32) as u64) << 32) as i64;
     match op {
-        // SAFETY: the caller's contract
-        EE_SCENARIO_READ_UNIT_FIELD => return unsafe { unit_field(cpp(EE_SCENARIO_READ_CONTEXT_UNIT) as u64, a) },
-        EE_SCENARIO_READ_UNIT_TILE | EE_SCENARIO_READ_UNIT_HAS_COMPLEX => {
-            // SAFETY: as above
-            let t = unsafe { WorldRead::begin() };
-            let u = unsafe { UnitView::of(&t, cpp(EE_SCENARIO_READ_CONTEXT_UNIT) as u64) }?;
-            return Some(if op == EE_SCENARIO_READ_UNIT_TILE {
-                let (x, y) = u.tile_xy();
-                pack(x, y)
-            } else {
-                (u.complex_unit_handle() != 0) as i64
+        EE_SCENARIO_READ_UNIT_FIELD | EE_SCENARIO_READ_UNIT_TILE | EE_SCENARIO_READ_UNIT_HAS_COMPLEX => {
+            let h = cpp(EE_SCENARIO_READ_CONTEXT_UNIT) as u64;
+            return crate::scenario::world_views::read_world(|w| {
+                let id = crate::scenario::world_views::unit_id_in(w, h)?;
+                match op {
+                    EE_SCENARIO_READ_UNIT_FIELD => unit_field_id_in(w, id, a),
+                    _ => {
+                        let u = w.units().get(id)?;
+                        Some(if op == EE_SCENARIO_READ_UNIT_TILE {
+                            pack(u.rts.mTileX as i64, u.rts.mTileY as i64)
+                        } else {
+                            u.unit.mComplexUnit.is_some() as i64
+                        })
+                    }
+                }
             });
         }
         _ => {}
     }
-    // SAFETY: as above; `&gWorld`'s players and classes are live
-    let t = unsafe { WorldRead::begin() };
-    let class = || if a < 0 { None } else { ClassView::by_index(&t, a as usize) };
-    match op {
-        EE_SCENARIO_READ_CLASS_COUNT => return Some(ClassView::count(&t) as i64),
-        EE_SCENARIO_READ_CLASS_EXISTS => return Some(class().is_some() as i64),
-        EE_SCENARIO_READ_CLASS_SELECTABLE => {
-            return Some(class().is_some_and(|k| crate::world_field!(k.fields(), mIsScenarioSelectable)) as i64)
+    crate::scenario::world_views::with_read(|t| {
+        let class = || if a < 0 { None } else { ClassView::by_index(t, a as usize) };
+        match op {
+            EE_SCENARIO_READ_CLASS_COUNT => return Some(ClassView::count(t) as i64),
+            EE_SCENARIO_READ_CLASS_EXISTS => return Some(class().is_some() as i64),
+            EE_SCENARIO_READ_CLASS_SELECTABLE => {
+                return Some(class().is_some_and(|k| k.unit_class().fields.mIsScenarioSelectable) as i64)
+            }
+            EE_SCENARIO_READ_CLASS_CATEGORY => return Some(class()?.category() as i64),
+            EE_SCENARIO_READ_CLASS_EPOCH => return Some(class()?.unit_class().fields.mEpoch as i64),
+            EE_SCENARIO_READ_CLASS_FAMILY => return Some(class()?.family() as i64),
+            EE_SCENARIO_READ_CLASS_AI_KIND => return Some(class()?.ai_kind() as i64),
+            EE_SCENARIO_READ_CLASS_TYPE => return Some(class()?.unit_type() as i32 as i64),
+            _ => {}
         }
-        EE_SCENARIO_READ_CLASS_CATEGORY => return Some(class()?.category() as i64),
-        EE_SCENARIO_READ_CLASS_EPOCH => return Some(crate::world_field!(class()?.fields(), mEpoch) as i64),
-        EE_SCENARIO_READ_CLASS_FAMILY => return Some(class()?.family() as i64),
-        EE_SCENARIO_READ_CLASS_AI_KIND => return Some(class()?.ai_kind() as i64),
-        EE_SCENARIO_READ_CLASS_TYPE => return Some(class()?.unit_type() as c_long as i64),
-        _ => {}
-    }
-    // SAFETY: as above
-    let w = unsafe { WorldView::of(&t, cpp(EE_SCENARIO_READ_WORLD) as u64) }?;
-    if op == EE_SCENARIO_READ_NUM_PLAYERS {
-        return Some(w.num_players() as i64);
-    }
-    // the world's player slot a (none outside the array, as no original index reached)
-    let player = if a < 0 { None } else { w.player(a as usize) };
-    if op == EE_SCENARIO_READ_PLAYER_EXISTS {
-        return Some(player.is_some() as i64);
-    }
-    let p = player?;
-    let at = |len: usize| (b >= 0 && (b as usize) < len).then_some(b as usize);
-    Some(match op {
-        EE_SCENARIO_READ_ENEMY => p.enemy(at(17)?) as i64,
-        EE_SCENARIO_READ_RESOURCE => crate::world_field!(p.saved(), mResourceCaps)[at(7)?] as i64,
-        EE_SCENARIO_READ_UNIT_COUNT => crate::world_field!(p.rts(), mUnitCount) as i64,
-        EE_SCENARIO_READ_VARIABLE => crate::world_field!(p.saved(), mScenarioVariables)[at(10)?] as i64,
-        EE_SCENARIO_READ_TRIBUTE => crate::world_field!(p.saved(), mTributes)[at(10)?] as i64,
-        EE_SCENARIO_READ_MINING_LIMIT => crate::world_field!(p.fields(), mMiningLimit) as i64,
-        EE_SCENARIO_READ_SHARE_BONUS => crate::world_field!(p.fields(), mShareBonus) as i64,
-        EE_SCENARIO_READ_PLAYER_ID => crate::world_field!(p.rts(), mPlayerID) as i64,
-        _ => return None,
+        let w = WorldView::global(t)?;
+        if op == EE_SCENARIO_READ_NUM_PLAYERS {
+            return Some(w.num_players() as i64);
+        }
+        // the world's player slot a (none outside the array, as no original index reached)
+        let player = if a < 0 { None } else { w.player(a as usize) };
+        if op == EE_SCENARIO_READ_PLAYER_EXISTS {
+            return Some(player.is_some() as i64);
+        }
+        let p = player?;
+        let pl = p.player();
+        let at = |len: usize| (b >= 0 && (b as usize) < len).then_some(b as usize);
+        Some(match op {
+            EE_SCENARIO_READ_ENEMY => p.enemy(at(17)?) as i64,
+            EE_SCENARIO_READ_RESOURCE => pl.saved.mResourceCaps[at(7)?] as i64,
+            EE_SCENARIO_READ_UNIT_COUNT => pl.rts.mUnitCount as i64,
+            EE_SCENARIO_READ_VARIABLE => pl.saved.mScenarioVariables[at(10)?] as i64,
+            EE_SCENARIO_READ_TRIBUTE => pl.saved.mTributes[at(10)?] as i64,
+            EE_SCENARIO_READ_MINING_LIMIT => pl.fields.mMiningLimit as i64,
+            EE_SCENARIO_READ_SHARE_BONUS => pl.fields.mShareBonus as i64,
+            EE_SCENARIO_READ_PLAYER_ID => pl.rts.mPlayerID as i64,
+            _ => return None,
+        })
     })
 }
 
@@ -230,7 +241,7 @@ mod tests {
         let all = |f| field(f, &u, Some(&c), Some(&s), Some(&k));
         assert_eq!(all(EE_SCENARIO_UNIT_HIT_POINTS), Some(-5));
         assert_eq!(all(EE_SCENARIO_UNIT_RESOURCE_TYPE), Some(0xffff_fff0));
-        assert_eq!(all(EE_SCENARIO_UNIT_AMMUNITION), Some(0xffff_ffffu32 as c_long as i64));
+        assert_eq!(all(EE_SCENARIO_UNIT_AMMUNITION), Some(0xffff_ffffu32 as i32 as i64));
         assert_eq!(all(EE_SCENARIO_UNIT_BUILT), Some(1));
         assert_eq!(all(EE_SCENARIO_UNIT_CARGO), Some(3));
         assert_eq!(all(EE_SCENARIO_STATS_RANGE), Some(2.5f32.to_bits() as i64));

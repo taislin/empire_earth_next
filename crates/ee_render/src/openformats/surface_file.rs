@@ -3,10 +3,9 @@
 //! original's statements. The rows are `ee_ge`'s (`surface_px.rs`), the PNG decoder this crate's (`png.rs`).
 //!
 //! `GESurface` stays the C++ abstract class the renderer implements (`DX7Surface`); its image members are one-line
-//! forwarders. Every call the original made on another object is one host operation (`EeOfSurfOp`,
-//! `GETexture.cpp`'s `GESurfaceHost`): the surface's virtuals and the file's (an `FSFileSpec`, whose virtuals a memory
-//! file overrides). The C stream's own calls (`fseek`, `ftell`, `fread`, `fwrite`, `_getw`/`_putw`) are made here, on
-//! the `FILE*` the file's `FOpen` opened.
+//! forwarders. File operations go through `ee_base::fs::CppFile` (`SurfFile`), and surface queries go through
+//! `SurfTarget` (`dx7::surfobj`). The C stream's own calls (`fseek`, `ftell`, `fread`, `fwrite`, `_getw`/`_putw`) are
+//! made here, on the `FILE*` the file's `FOpen` opened.
 //!
 //! The JPEGs were libjpeg 6b's until libjpeg left the tree (2026-11-17): they are decoded by ee_base's `jpeg` (libjpeg
 //! 6b's decode in Rust, read through the stream as libjpeg's stdio source read it) and written by the `jpeg-encoder`
@@ -15,74 +14,20 @@
 
 #![allow(clippy::unnecessary_cast)] // `c_ulong` is `u32` on Windows, `u64` on Linux and macOS
 
-use std::ffi::{c_int, c_long, c_ulong, c_void};
+use std::ffi::{c_int, c_void, CStr};
 
 use crate::ge::surface_px::{ee_ge_surf_png_store, ee_ge_surf_row_in, ee_ge_surf_row_out, EeGeSurfRow};
 
 use ee_base::jpeg;
 use ee_base::png::png_to_picture;
 
-/// The calls `GESurface`'s image members make on other objects. `obj` is the object called (the surface or the
-/// file); `a`, `b`, `c` as each says. Results are `long`s unless said otherwise.
-#[repr(u32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EeOfSurfOp {
-    /// `surface->GetPixelFormat()`.
-    Format = 1,
-    /// `surface->GetPixelDepth()`.
-    Depth,
-    /// `surface->GetBytesPerRow()`.
-    BytesPerRow,
-    /// `surface->GetMemoryAddress()`.
-    Memory,
-    /// `surface->GetPixelWidth()`.
-    PixelWidth,
-    /// `surface->GetPixelHeight()`.
-    PixelHeight,
-    /// `surface->GetSurfaceDescription().mNoAlpha`.
-    NoAlpha,
-    /// `surface->Lock()`.
-    Lock,
-    /// `surface->Unlock()`.
-    Unlock,
-    /// `file->GetIsOpen()`.
-    FileIsOpen,
-    /// `file->GetFileAccess()`.
-    FileAccess,
-    /// `file->Open(a)`.
-    FileOpen,
-    /// `file->Close()`.
-    FileClose,
-    /// `file->FOpen((char*)a)`.
-    FileFOpen,
-    /// `(FILE*)*file`.
-    FileStream,
-    /// `file->GetPosition(*(long*)a)`.
-    FilePosition,
-    /// `file->SetPosition(a, b, c != 0)`.
-    FileSetPosition,
-    /// `file->Write((const unsigned char*)a, b, written)` (the count written is not read).
-    FileWrite,
-    /// `file->Write((unsigned short)a)`.
-    FileWriteU16,
-    /// `file->Write((long)a)`.
-    FileWriteLong,
-    /// `file->Read((unsigned char*)a, b, *(unsigned long*)c)`.
-    FileRead,
-    /// `file->GetLength(*(unsigned long*)a)`.
-    FileLength,
-}
-
-/// The host. `obj` as `EeOfSurfOp` says.
-pub type EeOfSurfHostFn = unsafe extern "C" fn(op: EeOfSurfOp, obj: *mut c_void, a: isize, b: isize, c: isize) -> isize;
-
-const K_ERROR_OK: c_long = 0;
-const K_ERROR_FAILED: c_long = 9;
-const K_FILE_ACCESS_READ: isize = 1;
-const K_FILE_ACCESS_WRITE: isize = 2;
-const K_FILE_ACCESS_READ_WRITE: isize = 3;
-const K_FILE_ACCESS_APPEND: isize = 4;
-const K_FILE_ORIGIN_BEGIN: isize = 0;
+const K_ERROR_OK: i32 = 0;
+const K_ERROR_FAILED: i32 = 9;
+const K_FILE_ACCESS_READ: u32 = 1;
+const K_FILE_ACCESS_WRITE: u32 = 2;
+const K_FILE_ACCESS_READ_WRITE: u32 = 3;
+const K_FILE_ACCESS_APPEND: u32 = 4;
+const K_FILE_ORIGIN_BEGIN: u32 = 0;
 
 /// `GEImageFileType`.
 const K_IMAGE_FILE_BMP: u8 = 1;
@@ -96,11 +41,11 @@ const EOF: c_int = -1;
 /// The C runtime's stream calls on the file's `FILE*`.
 /// cbindgen:ignore
 mod crt {
-    use std::ffi::{c_int, c_long, c_void};
+    use std::ffi::{c_int, c_void};
 
     extern "C" {
-        pub fn fseek(stream: *mut c_void, offset: c_long, origin: c_int) -> c_int;
-        pub fn ftell(stream: *mut c_void) -> c_long;
+        pub fn fseek(stream: *mut c_void, offset: i32, origin: c_int) -> c_int;
+        pub fn ftell(stream: *mut c_void) -> i32;
         pub fn fread(buffer: *mut c_void, size: usize, count: usize, stream: *mut c_void) -> usize;
         pub fn fwrite(buffer: *const c_void, size: usize, count: usize, stream: *mut c_void) -> usize;
     }
@@ -131,128 +76,249 @@ unsafe fn put_word(word: c_int, stream: *mut c_void) {
     unsafe { fwrite(bytes.as_ptr().cast(), 4, 1, stream) };
 }
 
-/// The surface's calls, on its Rust object (`dx7::surfobj`: a `GESurface` is a reference-counted object over its
-/// `EeDx7Surface`). None: the host's (every one under `cargo test`, whose fake host answers them).
-///
-/// # Safety
-/// `surface` is a live C++ `GESurface`.
+/// Surface queries and locking needed by image file load/save.
+pub(crate) trait SurfTarget {
+    fn format(&self) -> u32;
+    fn pixel_depth(&self) -> u32;
+    fn bytes_per_row(&self) -> u32;
+    fn memory(&self) -> *mut u8;
+    fn pixel_width(&self) -> u32;
+    fn pixel_height(&self) -> u32;
+    fn no_alpha(&self) -> bool;
+    fn lock(&self) -> i32;
+    fn unlock(&self) -> i32;
+}
+
+/// File operations needed by image file load/save/attributes (implemented over `ee_base::fs::CppFile`).
+pub(crate) trait SurfFile {
+    fn is_open(&self) -> bool;
+    fn access(&self) -> u32;
+    fn open(&mut self, access: u32) -> i32;
+    fn close(&mut self) -> i32;
+    fn fopen(&mut self, mode: &CStr) -> i32;
+    fn stream(&self) -> *mut c_void;
+    fn position(&self, out: &mut i32) -> i32;
+    fn set_position(&mut self, offset: i32, origin: u32, extend: bool) -> i32;
+    fn write(&mut self, data: &[u8]) -> i32;
+    fn write_u16(&mut self, value: u16) -> i32;
+    fn write_i32(&mut self, value: i32) -> i32;
+    fn read(&mut self, out: &mut [u8], read: &mut u32) -> i32;
+    fn length(&self, out: &mut u32) -> i32;
+}
+
 #[cfg(not(test))]
-unsafe fn surface_op(op: EeOfSurfOp, surface: *mut c_void) -> Option<isize> {
-    use crate::dx7::surfobj::*;
-    // SAFETY (each call): the caller's contract
-    unsafe {
-        let s = crate::ge::cppobj::counted::<EeDx7Surface>(surface as usize);
-        let desc = || *ee_dx7sf_description(s);
-        Some(match op {
-            EeOfSurfOp::Format => desc().mPixelFormat as isize,
-            EeOfSurfOp::Depth => desc().mPixelDepth as isize,
-            EeOfSurfOp::BytesPerRow => ee_dx7sf_bytes_per_row(s) as isize,
-            EeOfSurfOp::Memory => ee_dx7sf_memory(s) as isize,
-            EeOfSurfOp::PixelWidth => desc().mWidth as isize,
-            EeOfSurfOp::PixelHeight => desc().mHeight as isize,
-            EeOfSurfOp::NoAlpha => desc().mNoAlpha as isize,
-            EeOfSurfOp::Lock => ee_dx7sf_lock(s) as isize,
-            EeOfSurfOp::Unlock => ee_dx7sf_unlock(s) as isize,
-            _ => return None,
-        })
-    }
+#[derive(Clone, Copy)]
+enum SurfQuery {
+    Format,
+    Depth,
+    BytesPerRow,
+    Memory,
+    PixelWidth,
+    PixelHeight,
+    NoAlpha,
+    Lock,
+    Unlock,
 }
 
-#[cfg(test)]
-unsafe fn surface_op(_op: EeOfSurfOp, _surface: *mut c_void) -> Option<isize> {
-    None
-}
+/// The surface's calls, on its Rust object (`dx7::surfobj`: a `GESurface` is a reference-counted object over its
+/// `EeDx7Surface`).
+#[cfg(not(test))]
+struct Dx7SurfTarget(*mut c_void);
 
-/// One image operation's surface and file, with the host.
-struct Io {
-    host: EeOfSurfHostFn,
-    surface: *mut c_void,
-    file: *mut c_void,
-}
-
-impl Io {
-    fn call(&self, op: EeOfSurfOp, obj: *mut c_void, a: isize, b: isize, c: isize) -> isize {
-        // SAFETY: the host's contract (the pointers are the caller's live objects)
-        unsafe { (self.host)(op, obj, a, b, c) }
-    }
-    fn s(&self, op: EeOfSurfOp) -> isize {
-        // SAFETY: the surface is the caller's live GESurface
-        if let Some(r) = unsafe { surface_op(op, self.surface) } {
-            return r;
+#[cfg(not(test))]
+impl Dx7SurfTarget {
+    fn query(&self, op: SurfQuery) -> isize {
+        use crate::dx7::surfobj::*;
+        // SAFETY: `self.0` is a live `GESurface` validated by `surf_load`/`surf_save`.
+        unsafe {
+            let s = crate::ge::cppobj::counted::<EeDx7Surface>(self.0 as usize);
+            let desc = || *ee_dx7sf_description(s);
+            match op {
+                SurfQuery::Format => desc().mPixelFormat as isize,
+                SurfQuery::Depth => desc().mPixelDepth as isize,
+                SurfQuery::BytesPerRow => ee_dx7sf_bytes_per_row(s) as isize,
+                SurfQuery::Memory => ee_dx7sf_memory(s) as isize,
+                SurfQuery::PixelWidth => desc().mWidth as isize,
+                SurfQuery::PixelHeight => desc().mHeight as isize,
+                SurfQuery::NoAlpha => desc().mNoAlpha as isize,
+                SurfQuery::Lock => ee_dx7sf_lock(s) as isize,
+                SurfQuery::Unlock => ee_dx7sf_unlock(s) as isize,
+            }
         }
-        self.call(op, self.surface, 0, 0, 0)
     }
-    fn f(&self, op: EeOfSurfOp, a: isize, b: isize, c: isize) -> c_long {
-        self.call(op, self.file, a, b, c) as c_long
+}
+
+#[cfg(not(test))]
+impl SurfTarget for Dx7SurfTarget {
+    fn format(&self) -> u32 {
+        self.query(SurfQuery::Format) as u32
     }
-    fn format(&self) -> c_ulong {
-        self.s(EeOfSurfOp::Format) as c_ulong
+    fn pixel_depth(&self) -> u32 {
+        self.query(SurfQuery::Depth) as u32
+    }
+    fn bytes_per_row(&self) -> u32 {
+        self.query(SurfQuery::BytesPerRow) as u32
+    }
+    fn memory(&self) -> *mut u8 {
+        self.query(SurfQuery::Memory) as *mut u8
+    }
+    fn pixel_width(&self) -> u32 {
+        self.query(SurfQuery::PixelWidth) as u32
+    }
+    fn pixel_height(&self) -> u32 {
+        self.query(SurfQuery::PixelHeight) as u32
+    }
+    fn no_alpha(&self) -> bool {
+        self.query(SurfQuery::NoAlpha) != 0
+    }
+    fn lock(&self) -> i32 {
+        self.query(SurfQuery::Lock) as i32
+    }
+    fn unlock(&self) -> i32 {
+        self.query(SurfQuery::Unlock) as i32
+    }
+}
+
+#[cfg(not(test))]
+impl SurfFile for ee_base::fs::CppFile {
+    fn is_open(&self) -> bool {
+        ee_base::fs::CppFile::is_open(self)
+    }
+    fn access(&self) -> u32 {
+        self.as_file().as_spec().file_access
+    }
+    fn open(&mut self, access: u32) -> i32 {
+        ee_base::fs::CppFile::open(self, access)
+    }
+    fn close(&mut self) -> i32 {
+        ee_base::fs::CppFile::close(self)
+    }
+    fn fopen(&mut self, mode: &CStr) -> i32 {
+        self.as_file_mut().fopen(mode)
+    }
+    fn stream(&self) -> *mut c_void {
+        self.as_file().as_spec().stream
+    }
+    fn position(&self, out: &mut i32) -> i32 {
+        ee_base::fs::CppFile::position(self, out)
+    }
+    fn set_position(&mut self, offset: i32, origin: u32, extend: bool) -> i32 {
+        ee_base::fs::CppFile::set_position(self, offset, origin, extend)
+    }
+    fn write(&mut self, data: &[u8]) -> i32 {
+        self.write_text(data).0
+    }
+    fn write_u16(&mut self, value: u16) -> i32 {
+        self.as_file_mut().write_bytes(&value.to_ne_bytes()).0
+    }
+    fn write_i32(&mut self, value: i32) -> i32 {
+        self.as_file_mut().write_bytes(&value.to_ne_bytes()).0
+    }
+    fn read(&mut self, out: &mut [u8], read: &mut u32) -> i32 {
+        let (status, got) = self.as_file_mut().read_bytes(out);
+        if let Some(g) = got {
+            *read = g;
+        }
+        status
+    }
+    fn length(&self, out: &mut u32) -> i32 {
+        ee_base::fs::CppFile::length(self, out)
+    }
+}
+
+/// One image operation's surface and file.
+struct Io<'a> {
+    surface: Option<&'a dyn SurfTarget>,
+    file: &'a mut dyn SurfFile,
+}
+
+impl<'a> Io<'a> {
+    fn surf(&self) -> &dyn SurfTarget {
+        self.surface.expect("surface target required for load/save")
+    }
+    fn format(&self) -> u32 {
+        self.surf().format()
     }
     /// `GetPixelDepth() == 32 ? 32 : 16`.
-    fn depth(&self) -> c_ulong {
-        if self.s(EeOfSurfOp::Depth) as c_ulong == 32 {
+    fn depth(&self) -> u32 {
+        if self.surf().pixel_depth() == 32 {
             32
         } else {
             16
         }
     }
+    fn bytes_per_row(&self) -> u32 {
+        self.surf().bytes_per_row()
+    }
     fn memory(&self) -> *mut u8 {
-        self.s(EeOfSurfOp::Memory) as *mut u8
+        self.surf().memory()
     }
-    fn lock(&self) -> c_long {
-        self.s(EeOfSurfOp::Lock) as c_long
+    fn pixel_width(&self) -> u32 {
+        self.surf().pixel_width()
     }
-    fn unlock(&self) -> c_long {
-        self.s(EeOfSurfOp::Unlock) as c_long
+    fn pixel_height(&self) -> u32 {
+        self.surf().pixel_height()
+    }
+    fn no_alpha(&self) -> bool {
+        self.surf().no_alpha()
+    }
+    fn lock(&self) -> i32 {
+        self.surf().lock()
+    }
+    fn unlock(&self) -> i32 {
+        self.surf().unlock()
     }
     fn is_open(&self) -> bool {
-        self.f(EeOfSurfOp::FileIsOpen, 0, 0, 0) != 0
+        self.file.is_open()
     }
-    fn open(&self, access: isize) -> c_long {
-        self.f(EeOfSurfOp::FileOpen, access, 0, 0)
+    fn access(&self) -> u32 {
+        self.file.access()
     }
-    fn close(&self) -> c_long {
-        self.f(EeOfSurfOp::FileClose, 0, 0, 0)
+    fn open(&mut self, access: u32) -> i32 {
+        self.file.open(access)
     }
-    fn fopen(&self, mode: &'static [u8]) -> c_long {
-        self.f(EeOfSurfOp::FileFOpen, mode.as_ptr() as isize, 0, 0)
+    fn close(&mut self) -> i32 {
+        self.file.close()
+    }
+    fn fopen(&mut self, mode: &CStr) -> i32 {
+        self.file.fopen(mode)
     }
     fn stream(&self) -> *mut c_void {
-        self.call(EeOfSurfOp::FileStream, self.file, 0, 0, 0) as *mut c_void
+        self.file.stream()
     }
-    fn position(&self, out: &mut c_long) -> c_long {
-        self.f(EeOfSurfOp::FilePosition, out as *mut c_long as isize, 0, 0)
+    fn position(&self, out: &mut i32) -> i32 {
+        self.file.position(out)
     }
-    fn set_position(&self, position: c_long, extend: bool) -> c_long {
-        self.f(EeOfSurfOp::FileSetPosition, position as isize, K_FILE_ORIGIN_BEGIN, extend as isize)
+    fn set_position(&mut self, position: i32, extend: bool) -> i32 {
+        self.file.set_position(position, K_FILE_ORIGIN_BEGIN, extend)
     }
-    fn write(&self, data: &[u8]) -> c_long {
-        self.f(EeOfSurfOp::FileWrite, data.as_ptr() as isize, data.len() as isize, 0)
+    fn write(&mut self, data: &[u8]) -> i32 {
+        self.file.write(data)
     }
     /// The skip after each row: the row's pixels past the width (`(GetBytesPerRow() - GetPixelWidth() * bytes) /
     /// bytes`, its operands left to right).
-    fn skip(&self, depth: c_ulong) -> c_ulong {
+    fn skip(&self, depth: u32) -> u32 {
         let bytes = depth / 8;
-        let bytes_per_row = self.s(EeOfSurfOp::BytesPerRow) as c_ulong;
-        let width = self.s(EeOfSurfOp::PixelWidth) as c_ulong;
+        let bytes_per_row = self.bytes_per_row();
+        let width = self.pixel_width();
         bytes_per_row.wrapping_sub(width.wrapping_mul(bytes)) / bytes
     }
 }
 
 /// The BMP and JPEG rows' size: `width * 3 + width % 4` (the original's padding).
-fn row_size(width: c_ulong) -> c_ulong {
+fn row_size(width: u32) -> u32 {
     width.wrapping_mul(3).wrapping_add(width % 4)
 }
 
 /// `SaveAsBMP`: a bottom-up 24-bit BMP (the file must be open for writing, or is opened and closed), the two
 /// trailing bytes after the pixels.
-fn save_bmp(io: &Io) -> c_long {
+fn save_bmp(io: &mut Io<'_>) -> i32 {
     let format = io.format();
-    let width = io.s(EeOfSurfOp::PixelWidth) as c_ulong;
-    let height = io.s(EeOfSurfOp::PixelHeight) as c_ulong;
+    let width = io.pixel_width();
+    let height = io.pixel_height();
     let was_open = io.is_open();
     let mut result = if was_open {
-        if io.f(EeOfSurfOp::FileAccess, 0, 0, 0) as isize != K_FILE_ACCESS_WRITE {
+        if io.access() != K_FILE_ACCESS_WRITE {
             K_ERROR_FAILED
         } else {
             K_ERROR_OK
@@ -265,13 +331,13 @@ fn save_bmp(io: &Io) -> c_long {
         let mut buffer = vec![0u8; size as usize];
         let mut header = Vec::with_capacity(14);
         header.extend_from_slice(&0x4d42u16.to_le_bytes());
-        header.extend_from_slice(&(size.wrapping_mul(height).wrapping_add(14 + 40 + 2) as u32).to_le_bytes());
+        header.extend_from_slice(&size.wrapping_mul(height).wrapping_add(14 + 40 + 2).to_le_bytes());
         header.extend_from_slice(&[0, 0, 0, 0]);
         header.extend_from_slice(&54u32.to_le_bytes());
         result = io.write(&header);
         if result == K_ERROR_OK {
             let mut info = Vec::with_capacity(40);
-            for v in [40u32, width as u32, height as u32] {
+            for v in [40u32, width, height] {
                 info.extend_from_slice(&v.to_le_bytes());
             }
             info.extend_from_slice(&1u16.to_le_bytes());
@@ -284,19 +350,21 @@ fn save_bmp(io: &Io) -> c_long {
                 result = io.lock();
                 if result == K_ERROR_OK {
                     // bottom row first, each as blue, green, red
-                    let bytes_per_row = io.s(EeOfSurfOp::BytesPerRow) as c_ulong;
+                    let bytes_per_row = io.bytes_per_row();
                     let depth = io.depth();
                     let pitch = bytes_per_row / (depth / 8) * (depth / 8);
-                    let last = height.wrapping_sub(1).wrapping_mul(pitch) as u32 as usize;
+                    let last = height.wrapping_sub(1).wrapping_mul(pitch) as usize;
                     let mut row = io.memory().wrapping_add(last);
+                    let row_bytes = width as usize * (if depth == 32 { 4 } else { 2 });
                     for _ in 0..height {
                         // SAFETY: the locked surface holds `height` rows of `pitch` bytes
-                        unsafe { ee_ge_surf_row_out(format, depth, row, width, EeGeSurfRow::Bgr, buffer.as_mut_ptr()) };
+                        let src = unsafe { std::slice::from_raw_parts(row, row_bytes) };
+                        ee_ge_surf_row_out(format, depth, src, width, EeGeSurfRow::Bgr, &mut buffer);
                         io.write(&buffer);
                         row = row.wrapping_sub(pitch as usize);
                     }
                     io.unlock();
-                    result = io.f(EeOfSurfOp::FileWriteU16, 0, 0, 0);
+                    result = io.file.write_u16(0);
                 }
             }
         }
@@ -309,7 +377,7 @@ fn save_bmp(io: &Io) -> c_long {
 }
 
 /// The readers' open: a file that was open has its position taken and is closed (the C stream reopens it).
-fn close_at(io: &Io, position: &mut c_long) -> bool {
+fn close_at(io: &mut Io<'_>, position: &mut i32) -> bool {
     let was_open = io.is_open();
     if was_open && io.position(position) == K_ERROR_OK {
         io.close();
@@ -345,22 +413,19 @@ impl jpeg::Input for StreamInput {
 /// (`alpha`) the first sample of each pixel as the alpha of the pixel there. A grey JPEG's sample is all three
 /// (libjpeg's rows of one sample were read three to a pixel). False when it does not decode or is larger than the
 /// surface (libjpeg's error manager ended the process; libjpeg's rows ran past a smaller surface).
-fn read_jpeg(io: &Io, format: c_ulong, stream: *mut c_void, alpha: bool) -> bool {
+fn read_jpeg(io: &Io<'_>, format: u32, stream: *mut c_void, alpha: bool) -> bool {
     let Ok(p) = jpeg::decode(&mut StreamInput(stream)) else {
         return false;
     };
     let width = p.width as usize;
-    if width == 0
-        || p.height == 0
-        || p.width as c_ulong > io.s(EeOfSurfOp::PixelWidth) as c_ulong
-        || p.height as c_ulong > io.s(EeOfSurfOp::PixelHeight) as c_ulong
-    {
+    if width == 0 || p.height == 0 || p.width as u32 > io.pixel_width() || p.height as u32 > io.pixel_height() {
         return false;
     }
     let mut row = vec![0u8; width * 3];
     let depth = io.depth();
     let skip = io.skip(depth);
     let mut pixel = io.memory();
+    let px_size = if depth == 32 { 4 } else { 2 };
     for source in p.rows.chunks_exact(width * p.comps) {
         for (x, rgb) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
             if p.comps < 3 {
@@ -369,16 +434,18 @@ fn read_jpeg(io: &Io, format: c_ulong, stream: *mut c_void, alpha: bool) -> bool
                 rgb.copy_from_slice(&source[x * p.comps..x * p.comps + 3]);
             }
         }
-        // SAFETY: the locked surface holds the image's rows (checked above); `row` holds `width * 3` bytes
-        pixel = unsafe { ee_ge_surf_row_in(format, depth, row.as_ptr(), row.len() as c_ulong, alpha, pixel, skip) };
+        // SAFETY: the locked surface holds the image's rows (checked above)
+        let dst = unsafe { std::slice::from_raw_parts_mut(pixel, width * px_size) };
+        let adv = ee_ge_surf_row_in(format, depth, &row, alpha, dst, skip);
+        pixel = pixel.wrapping_add(adv);
     }
     true
 }
 
 /// `GetJPGFileAttributes`: the width, height and components times 8 of a JPEG (the file opened and closed); of a
 /// JPG2 (`jpg2`), its colour JPEG's after the two-word header.
-fn jpg_attributes(io: &Io, out: &mut [c_ulong; 3], jpg2: bool) -> c_long {
-    let result = io.fopen(b"rb\0");
+fn jpg_attributes(io: &mut Io<'_>, out: &mut [u32; 3], jpg2: bool) -> i32 {
+    let result = io.fopen(c"rb");
     if result != K_ERROR_OK {
         return result;
     }
@@ -390,7 +457,7 @@ fn jpg_attributes(io: &Io, out: &mut [c_ulong; 3], jpg2: bool) -> c_long {
             unsafe { fseek(stream, 8, SEEK_SET) };
         }
         match jpeg::info(&mut StreamInput(stream)) {
-            Ok((width, height, comps)) => *out = [width as c_ulong, height as c_ulong, (comps * 8) as c_ulong],
+            Ok((width, height, comps)) => *out = [width as u32, height as u32, (comps * 8) as u32],
             Err(_) => ok = false,
         }
     }
@@ -403,7 +470,7 @@ fn jpg_attributes(io: &Io, out: &mut [c_ulong; 3], jpg2: bool) -> c_long {
 }
 
 /// After a read through the C stream: a file that was open is reopened for reading at `position`, else closed.
-fn reopen_read(io: &Io, was_open: bool, position: c_long) -> c_long {
+fn reopen_read(io: &mut Io<'_>, was_open: bool, position: i32) -> i32 {
     if !was_open {
         return io.close();
     }
@@ -419,11 +486,11 @@ fn reopen_read(io: &Io, was_open: bool, position: c_long) -> c_long {
 
 /// `LoadJPG`: a JPEG from the file's position (a file that was open is read from its position and reopened after the
 /// image), opaque.
-fn load_jpg(io: &Io) -> c_long {
+fn load_jpg(io: &mut Io<'_>) -> i32 {
     let format = io.format();
-    let mut position: c_long = 0;
+    let mut position: i32 = 0;
     let was_open = close_at(io, &mut position);
-    let result = io.fopen(b"rb\0");
+    let result = io.fopen(c"rb");
     if result != K_ERROR_OK {
         return result;
     }
@@ -451,12 +518,12 @@ fn load_jpg(io: &Io) -> c_long {
 
 /// `LoadJPG2`: the colour JPEG, then the alpha JPEG at the offset of the two-word header, merged into the pixels'
 /// alpha; a file that was open is reopened at the end offset.
-fn load_jpg2(io: &Io) -> c_long {
+fn load_jpg2(io: &mut Io<'_>) -> i32 {
     let format = io.format();
-    let mut position: c_long = 0;
-    let mut end: c_long = 0;
+    let mut position: i32 = 0;
+    let mut end: i32 = 0;
     let was_open = close_at(io, &mut position);
-    let result = io.fopen(b"rb\0");
+    let result = io.fopen(c"rb");
     if result != K_ERROR_OK {
         return result;
     }
@@ -467,14 +534,14 @@ fn load_jpg2(io: &Io) -> c_long {
         let alpha_position = unsafe {
             fseek(stream, position, SEEK_SET);
             let alpha = get_word(stream);
-            end = c_long::from(get_word(stream));
+            end = get_word(stream);
             alpha
         };
         if io.lock() == K_ERROR_OK {
             ok = read_jpeg(io, format, stream, false);
             if ok {
                 // SAFETY: as above
-                unsafe { fseek(stream, c_long::from(alpha_position), SEEK_SET) };
+                unsafe { fseek(stream, alpha_position, SEEK_SET) };
                 ok = read_jpeg(io, format, stream, true);
             }
             io.unlock();
@@ -489,35 +556,37 @@ fn load_jpg2(io: &Io) -> c_long {
 }
 
 /// The JPEG writers' open: a file that was open appended to (its position taken first), else created.
-fn open_for_jpeg(io: &Io, position: &mut c_long) -> (bool, c_long) {
+fn open_for_jpeg(io: &mut Io<'_>, position: &mut i32) -> (bool, i32) {
     let was_open = io.is_open();
     if !was_open {
-        return (false, io.fopen(b"wb\0"));
+        return (false, io.fopen(c"wb"));
     }
     let mut result = io.position(position);
     if result == K_ERROR_OK {
         result = io.close();
     }
     if result == K_ERROR_OK {
-        result = io.fopen(b"ab\0");
+        result = io.fopen(c"ab");
     }
     (true, result)
 }
 
 /// One JPEG's pixels, three bytes each: the locked surface's rows (`kind`: colour, or the alpha in all three), or
 /// black rows when the lock failed.
-fn jpeg_pixels(io: &Io, format: c_ulong, width: c_ulong, height: c_ulong, locked: bool, kind: EeGeSurfRow) -> Vec<u8> {
+fn jpeg_pixels(io: &Io<'_>, format: u32, width: u32, height: u32, locked: bool, kind: EeGeSurfRow) -> Vec<u8> {
     let w3 = width as usize * 3;
     let mut data = vec![0u8; w3 * height as usize];
     if locked && w3 != 0 {
-        let bytes_per_row = io.s(EeOfSurfOp::BytesPerRow) as c_ulong;
+        let bytes_per_row = io.bytes_per_row();
         let depth = io.depth();
+        let row_bytes = width as usize * (if depth == 32 { 4 } else { 2 });
         let mut buffer = vec![0u8; row_size(width) as usize];
         for (y, out) in data.chunks_exact_mut(w3).enumerate() {
-            let offset = (y as c_ulong).wrapping_mul(bytes_per_row / (depth / 8)).wrapping_mul(depth / 8);
+            let offset = (y as u32).wrapping_mul(bytes_per_row / (depth / 8)).wrapping_mul(depth / 8);
             let row = io.memory().wrapping_add(offset as usize);
-            // SAFETY: the locked surface holds the row; the buffer holds `row_size(width)` bytes
-            unsafe { ee_ge_surf_row_out(format, depth, row, width, kind, buffer.as_mut_ptr()) };
+            // SAFETY: the locked surface holds the row
+            let src = unsafe { std::slice::from_raw_parts(row, row_bytes) };
+            ee_ge_surf_row_out(format, depth, src, width, kind, &mut buffer);
             out.copy_from_slice(&buffer[..w3]);
         }
     }
@@ -527,7 +596,7 @@ fn jpeg_pixels(io: &Io, format: c_ulong, width: c_ulong, height: c_ulong, locked
 /// The pixels as a quality-80 JPEG (the `jpeg-encoder` crate) written to the stream, of their first samples alone
 /// (`grey`: the alpha, a greyscale JPEG where libjpeg wrote it three times as colour). False when they cannot be (an
 /// empty image or a side over 65,535: libjpeg's error manager ended the process) or the write falls short.
-fn write_jpeg(stream: *mut c_void, data: &[u8], width: c_ulong, height: c_ulong, grey: bool) -> bool {
+fn write_jpeg(stream: *mut c_void, data: &[u8], width: u32, height: u32, grey: bool) -> bool {
     let (Ok(w), Ok(h)) = (u16::try_from(width), u16::try_from(height)) else {
         return false;
     };
@@ -545,11 +614,11 @@ fn write_jpeg(stream: *mut c_void, data: &[u8], width: c_ulong, height: c_ulong,
 }
 
 /// `SaveAsJPG`: a quality-80 JPEG, written at the position of a file that was open (reopened for appending after).
-fn save_jpg(io: &Io) -> c_long {
+fn save_jpg(io: &mut Io<'_>) -> i32 {
     let format = io.format();
-    let width = io.s(EeOfSurfOp::PixelWidth) as c_ulong;
-    let height = io.s(EeOfSurfOp::PixelHeight) as c_ulong;
-    let mut position: c_long = 0;
+    let width = io.pixel_width();
+    let height = io.pixel_height();
+    let mut position: i32 = 0;
     let (was_open, result) = open_for_jpeg(io, &mut position);
     if result != K_ERROR_OK {
         return result;
@@ -589,13 +658,13 @@ fn save_jpg(io: &Io) -> c_long {
 
 /// `SaveAsJPG2`: placeholder offsets, the colour JPEG and the alpha JPEG (the surface locked over both), then the
 /// two offsets patched in through the file reopened for reading and writing.
-fn save_jpg2(io: &Io) -> c_long {
+fn save_jpg2(io: &mut Io<'_>) -> i32 {
     let format = io.format();
-    let width = io.s(EeOfSurfOp::PixelWidth) as c_ulong;
-    let height = io.s(EeOfSurfOp::PixelHeight) as c_ulong;
-    let mut position: c_long = 0;
-    let mut alpha: c_long = 0;
-    let mut end: c_long = 0;
+    let width = io.pixel_width();
+    let height = io.pixel_height();
+    let mut position: i32 = 0;
+    let mut alpha: i32 = 0;
+    let mut end: i32 = 0;
     let (was_open, result) = open_for_jpeg(io, &mut position);
     if result != K_ERROR_OK {
         return result;
@@ -628,9 +697,9 @@ fn save_jpg2(io: &Io) -> c_long {
         if result == K_ERROR_OK {
             result = io.set_position(position, false);
             if result == K_ERROR_OK {
-                result = io.f(EeOfSurfOp::FileWriteLong, alpha as isize, 0, 0);
+                result = io.file.write_i32(alpha);
                 if result == K_ERROR_OK {
-                    result = io.f(EeOfSurfOp::FileWriteLong, end as isize, 0, 0);
+                    result = io.file.write_i32(end);
                     if was_open && result == K_ERROR_OK {
                         result = io.set_position(end, false);
                     }
@@ -650,10 +719,10 @@ fn save_jpg2(io: &Io) -> c_long {
 
 /// A PNG file's bytes, read whole from its start (an open file must be open for reading and stays open; a closed one
 /// is opened and closed again).
-fn read_png_file(io: &Io, out: &mut Vec<u8>) -> c_long {
+fn read_png_file(io: &mut Io<'_>, out: &mut Vec<u8>) -> i32 {
     let was_open = io.is_open();
     let mut result = if was_open {
-        if io.f(EeOfSurfOp::FileAccess, 0, 0, 0) as isize != K_FILE_ACCESS_READ {
+        if io.access() != K_FILE_ACCESS_READ {
             K_ERROR_FAILED
         } else {
             io.set_position(0, true)
@@ -664,18 +733,13 @@ fn read_png_file(io: &Io, out: &mut Vec<u8>) -> c_long {
     if result != K_ERROR_OK {
         return result;
     }
-    let mut length: c_ulong = 0;
-    result = io.f(EeOfSurfOp::FileLength, &mut length as *mut c_ulong as isize, 0, 0);
+    let mut length: u32 = 0;
+    result = io.file.length(&mut length);
     if result == K_ERROR_OK {
         out.resize(length as usize, 0);
-        let mut read: c_ulong = 0;
+        let mut read: u32 = 0;
         if length != 0 {
-            result = io.f(
-                EeOfSurfOp::FileRead,
-                out.as_mut_ptr() as isize,
-                length as isize,
-                &mut read as *mut c_ulong as isize,
-            );
+            result = io.file.read(out, &mut read);
             if result == K_ERROR_OK && read != length {
                 result = K_ERROR_FAILED;
             }
@@ -692,28 +756,28 @@ fn read_png_file(io: &Io, out: &mut Vec<u8>) -> c_long {
 
 /// A PNG file decoded (`png.rs`: B, G, R, A per pixel, top row first): the width, height, depth (32 with alpha, else
 /// 24) and the pixels.
-fn decode_png(io: &Io) -> Result<(c_ulong, c_ulong, c_ulong, Vec<u8>), c_long> {
+fn decode_png(io: &mut Io<'_>) -> Result<(u32, u32, u32, Vec<u8>), i32> {
     let mut data = Vec::new();
     let result = read_png_file(io, &mut data);
     if result != K_ERROR_OK {
         return Err(result);
     }
     match png_to_picture(&data) {
-        Ok(p) => Ok((p.width as c_ulong, p.height as c_ulong, p.depth as c_ulong, p.bgra)),
+        Ok(p) => Ok((p.width as u32, p.height as u32, p.depth as u32, p.bgra)),
         Err(_) => Err(K_ERROR_FAILED),
     }
 }
 
 /// `LoadPNG`: the picture into the surface's top left corner (its alpha, or 0xff without one or when the surface has
 /// no alpha), packed to the surface's format; a picture larger than the surface is refused.
-fn load_png(io: &Io) -> c_long {
+fn load_png(io: &mut Io<'_>) -> i32 {
     let format = io.format();
-    let no_alpha = io.s(EeOfSurfOp::NoAlpha) != 0;
+    let no_alpha = io.no_alpha();
     let (width, height, _, pixels) = match decode_png(io) {
         Ok(p) => p,
         Err(result) => return result,
     };
-    if width > io.s(EeOfSurfOp::PixelWidth) as c_ulong || height > io.s(EeOfSurfOp::PixelHeight) as c_ulong {
+    if width > io.pixel_width() || height > io.pixel_height() {
         return K_ERROR_FAILED;
     }
     let result = io.lock();
@@ -721,69 +785,54 @@ fn load_png(io: &Io) -> c_long {
         return result;
     }
     // the store's arguments right to left, as clang-cl's MSVC ABI evaluates them
-    let bytes_per_row = io.s(EeOfSurfOp::BytesPerRow) as c_ulong;
+    let bytes_per_row = io.bytes_per_row();
     let memory = io.memory();
     let depth = io.depth();
-    let data = if pixels.is_empty() { std::ptr::null() } else { pixels.as_ptr() };
-    // SAFETY: the locked surface holds the picture (checked above); `data` holds its pixels
-    unsafe { ee_ge_surf_png_store(format, depth, no_alpha, data, width, height, memory, bytes_per_row) };
+    let total = height as usize * bytes_per_row as usize;
+    if total > 0 {
+        // SAFETY: the locked surface holds `height` rows of `bytes_per_row` bytes
+        let mem = unsafe { std::slice::from_raw_parts_mut(memory, total) };
+        ee_ge_surf_png_store(format, depth, no_alpha, &pixels, width, height, mem, bytes_per_row);
+    }
     io.unlock()
 }
 
-/// `GESurface::Load(file, type)` (`surface` the `GESurface*`, `file` the `FSFileSpec*`): BMP fails (never read),
-/// JPG, JPG2, PNG; any other type fails (TGA: no longer read, D9).
-///
-/// # Safety
-/// `host` serves the surface and the file; both are live.
-pub unsafe fn ee_of_surf_load(host: EeOfSurfHostFn, surface: *mut c_void, file: *mut c_void, kind: u8) -> c_long {
-    let io = Io { host, surface, file };
+/// `GESurface::Load(file, type)`: BMP fails (never read), JPG, JPG2, PNG; any other type fails (TGA: no longer read,
+/// D9).
+pub(crate) fn load_surface(surface: &dyn SurfTarget, file: &mut dyn SurfFile, kind: u8) -> i32 {
+    let mut io = Io { surface: Some(surface), file };
     match kind {
-        K_IMAGE_FILE_JPG => load_jpg(&io),
-        K_IMAGE_FILE_JPG2 => load_jpg2(&io),
-        K_IMAGE_FILE_PNG => load_png(&io),
+        K_IMAGE_FILE_JPG => load_jpg(&mut io),
+        K_IMAGE_FILE_JPG2 => load_jpg2(&mut io),
+        K_IMAGE_FILE_PNG => load_png(&mut io),
         _ => K_ERROR_FAILED,
     }
 }
 
 /// `GESurface::Save(file, type)`: BMP, JPG, JPG2; any other type fails.
-///
-/// # Safety
-/// As `ee_of_surf_load`.
-pub unsafe fn ee_of_surf_save(host: EeOfSurfHostFn, surface: *mut c_void, file: *mut c_void, kind: u8) -> c_long {
-    let io = Io { host, surface, file };
+pub(crate) fn save_surface(surface: &dyn SurfTarget, file: &mut dyn SurfFile, kind: u8) -> i32 {
+    let mut io = Io { surface: Some(surface), file };
     match kind {
-        K_IMAGE_FILE_BMP => save_bmp(&io),
-        K_IMAGE_FILE_JPG => save_jpg(&io),
-        K_IMAGE_FILE_JPG2 => save_jpg2(&io),
+        K_IMAGE_FILE_BMP => save_bmp(&mut io),
+        K_IMAGE_FILE_JPG => save_jpg(&mut io),
+        K_IMAGE_FILE_JPG2 => save_jpg2(&mut io),
         _ => K_ERROR_FAILED,
     }
 }
 
 /// `GESurface::GetImageFileAttributes(file, type, ...)`: `out` the width, height and depth (written only as the
-/// original wrote them). BMP fails, JPG, JPG2 (its colour image's size, after the header; 32 bits), PNG; any other type fails.
-///
-/// # Safety
-/// `host` serves the file; `out` holds three values.
-pub unsafe fn ee_of_surf_attributes(
-    host: EeOfSurfHostFn,
-    file: *mut c_void,
-    kind: u8,
-    out_width: *mut c_ulong,
-    out_height: *mut c_ulong,
-    out_depth: *mut c_ulong,
-) -> c_long {
-    let io = Io { host, surface: std::ptr::null_mut(), file };
-    // SAFETY: the caller's contract (the outputs start as the caller's values, as the C++'s array did)
-    let mut values = unsafe { [*out_width, *out_height, *out_depth] };
-    let out = &mut values;
-    let result = match kind {
-        K_IMAGE_FILE_JPG => jpg_attributes(&io, out, false),
+/// original wrote them). BMP fails, JPG, JPG2 (its colour image's size, after the header; 32 bits), PNG; any other
+/// type fails.
+pub(crate) fn image_file_attributes(file: &mut dyn SurfFile, kind: u8, out: &mut [u32; 3]) -> i32 {
+    let mut io = Io { surface: None, file };
+    match kind {
+        K_IMAGE_FILE_JPG => jpg_attributes(&mut io, out, false),
         K_IMAGE_FILE_JPG2 => {
-            let result = jpg_attributes(&io, out, true);
+            let result = jpg_attributes(&mut io, out, true);
             out[2] = 32;
             result
         }
-        K_IMAGE_FILE_PNG => match decode_png(&io) {
+        K_IMAGE_FILE_PNG => match decode_png(&mut io) {
             Ok((width, height, depth, _)) => {
                 *out = [width, height, depth];
                 K_ERROR_OK
@@ -791,58 +840,16 @@ pub unsafe fn ee_of_surf_attributes(
             Err(result) => result,
         },
         _ => K_ERROR_FAILED,
-    };
-    // SAFETY: as above
-    unsafe { (*out_width, *out_height, *out_depth) = (values[0], values[1], values[2]) };
-    result
-}
-
-/// The file's calls on an `FSFileSpec` (`obj`), each its `ee_base` fs cppfile.rs member (the host the C++'s
-/// `GESurfaceHost` is, for the Rust callers of [`surf_load`], [`surf_save`] and [`surf_attributes`]).
-///
-/// # Safety
-/// `obj` is a live C++ `FSFile`; `a`, `b`, `c` as [`EeOfSurfOp`] says.
-#[cfg(not(test))]
-unsafe extern "C" fn file_host(op: EeOfSurfOp, obj: *mut c_void, a: isize, b: isize, c: isize) -> isize {
-    use ee_base::fs::cppfile::*;
-    use ee_base::fs::spec::EeFsSpec;
-    let s = obj as *mut EeFsSpec;
-    // SAFETY (each call): the caller's contract
-    unsafe {
-        match op {
-            EeOfSurfOp::FileIsOpen => isize::from(ee_fs_file_is_open(s)),
-            EeOfSurfOp::FileAccess => (*s).file_access as isize,
-            EeOfSurfOp::FileOpen => ee_fs_file_open(s, a as c_ulong) as isize,
-            EeOfSurfOp::FileClose => ee_fs_file_close(s) as isize,
-            EeOfSurfOp::FileFOpen => ee_fs_file_fopen(s, a as *const std::ffi::c_char) as isize,
-            EeOfSurfOp::FileStream => (*s).stream as isize,
-            EeOfSurfOp::FilePosition => ee_fs_file_get_position(s, a as *mut c_long) as isize,
-            EeOfSurfOp::FileSetPosition => ee_fs_file_set_position(s, a as c_long, b as c_ulong, c != 0) as isize,
-            EeOfSurfOp::FileWrite => {
-                let mut written: c_ulong = 0;
-                ee_fs_file_write(s, a as *const u8, b as c_ulong, &mut written) as isize
-            }
-            EeOfSurfOp::FileWriteU16 => {
-                ee_fs_file_write(s, (a as u16).to_ne_bytes().as_ptr(), 2, std::ptr::null_mut()) as isize
-            }
-            EeOfSurfOp::FileWriteLong => {
-                ee_fs_file_write(s, (a as i32).to_ne_bytes().as_ptr(), 4, std::ptr::null_mut()) as isize
-            }
-            EeOfSurfOp::FileRead => ee_fs_file_read(s, a as *mut u8, b as c_ulong, c as *mut c_ulong) as isize,
-            EeOfSurfOp::FileLength => ee_fs_file_get_length(s, a as *mut c_ulong) as isize,
-            _ => 0,
-        }
     }
 }
 
-/// `surface->Load(*file, kind)` (`GESurface::Load`, the files through [`file_host`]).
+/// `surface->Load(*file, kind)` (`GESurface::Load`).
 ///
 /// # Safety
 /// `surface` is a live `GESurface`, `file` a live `FSFileSpec`.
 #[cfg(not(test))]
-pub unsafe fn surf_load(surface: *mut c_void, file: *mut c_void, kind: u8) -> c_long {
-    // SAFETY: the caller's contract
-    unsafe { ee_of_surf_load(file_host, surface, file, kind) }
+pub unsafe fn surf_load(surface: *mut c_void, file: *mut c_void, kind: u8) -> i32 {
+    load_surface(&Dx7SurfTarget(surface), &mut ee_base::fs::CppFile(file), kind)
 }
 
 /// `surface->Save(*file, kind)` (`GESurface::Save`).
@@ -850,9 +857,8 @@ pub unsafe fn surf_load(surface: *mut c_void, file: *mut c_void, kind: u8) -> c_
 /// # Safety
 /// As [`surf_load`].
 #[cfg(not(test))]
-pub unsafe fn surf_save(surface: *mut c_void, file: *mut c_void, kind: u8) -> c_long {
-    // SAFETY: the caller's contract
-    unsafe { ee_of_surf_save(file_host, surface, file, kind) }
+pub unsafe fn surf_save(surface: *mut c_void, file: *mut c_void, kind: u8) -> i32 {
+    save_surface(&Dx7SurfTarget(surface), &mut ee_base::fs::CppFile(file), kind)
 }
 
 /// `GESurface::GetImageFileAttributes(*file, kind, width, height, depth)`.
@@ -860,15 +866,13 @@ pub unsafe fn surf_save(surface: *mut c_void, file: *mut c_void, kind: u8) -> c_
 /// # Safety
 /// `file` is a live `FSFileSpec`; the outputs are writable.
 #[cfg(not(test))]
-pub unsafe fn surf_attributes(
-    file: *mut c_void,
-    kind: u8,
-    width: *mut c_ulong,
-    height: *mut c_ulong,
-    depth: *mut c_ulong,
-) -> c_long {
-    // SAFETY: the caller's contract
-    unsafe { ee_of_surf_attributes(file_host, file, kind, width, height, depth) }
+pub unsafe fn surf_attributes(file: *mut c_void, kind: u8, width: *mut u32, height: *mut u32, depth: *mut u32) -> i32 {
+    // SAFETY: the caller's contract (the outputs start as the caller's values, as the C++'s array did)
+    let mut values = unsafe { [*width, *height, *depth] };
+    let result = image_file_attributes(&mut ee_base::fs::CppFile(file), kind, &mut values);
+    // SAFETY: as above
+    unsafe { (*width, *height, *depth) = (values[0], values[1], values[2]) };
+    result
 }
 
 #[cfg(test)]

@@ -1,22 +1,20 @@
 //! EE-SIM's options (TEST ONLY): the command line, a `--games` line's words and the game options they share, with
 //! the C library's number parsing the C++ driver used (`atol`, `atof`, `strtoul(.., 0)`).
 
-use std::os::raw::{c_long, c_ulong};
-
 /// One game's options (the C++ driver's `Options`; the defaults are the oracle's game).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Options {
-    pub seed: c_ulong,
-    pub computers: c_long,
+    pub seed: u32,
+    pub computers: i32,
     pub map_size: String,
     pub map_type: String,
     pub difficulty: String,
     /// `--lobby CONTROL=VALUE`
-    pub lobby: Vec<(c_long, String)>,
+    pub lobby: Vec<(i32, String)>,
     pub game_seconds: f64,
     pub sample_seconds: f64,
     pub wall_timeout: f64,
-    pub pt_rate: c_long,
+    pub pt_rate: i32,
     pub no_human_defeat: bool,
     /// `--keep-human`: off
     pub human_out: bool,
@@ -35,7 +33,7 @@ pub struct Options {
     /// `--engine`: the computer seats' engines ("" the lobby's Classic)
     pub engine: String,
     /// -1: no fixed ports
-    pub port_offset: c_long,
+    pub port_offset: i32,
     pub calamities: bool,
     pub missile_sweep: bool,
     pub effect_sweep: bool,
@@ -43,24 +41,24 @@ pub struct Options {
     pub app_sweep: bool,
     pub group_sweep: bool,
     /// the game's autosave period (0: none)
-    pub autosave_ms: c_long,
+    pub autosave_ms: i32,
     /// `--save-at MS=FILE`, in game-ms order
-    pub saves: Vec<(c_long, String)>,
+    pub saves: Vec<(i32, String)>,
     pub load_save: String,
     pub scenario: String,
     /// learning, roman, pacific, asian ("" none)
     pub campaign: String,
     /// with `--campaign`; -1 the preselection
-    pub scenario_index: c_long,
+    pub scenario_index: i32,
     pub editor_script: String,
     pub editor_out: String,
     pub quiet: bool,
     /// `--flare SECONDS:PLAYER`: -1 none
-    pub flare_ms: c_long,
-    pub flare_player: c_ulong,
+    pub flare_ms: i32,
+    pub flare_player: u32,
     /// `--volcano SECONDS:PLAYER`: -1 none
-    pub volcano_ms: c_long,
-    pub volcano_player: c_ulong,
+    pub volcano_ms: i32,
+    pub volcano_player: u32,
     /// `--games`: the game's stderr ("" the process's)
     pub err: String,
     /// `--games`: the game's name in the batch's markers
@@ -121,7 +119,7 @@ fn skip_space(b: &[u8]) -> usize {
 }
 
 /// The C library's `atol`: leading blanks, a sign, decimal digits; 0 for none (saturated at the type's range).
-pub fn c_atol(text: &str) -> c_long {
+pub fn c_atol(text: &str) -> i32 {
     let b = text.as_bytes();
     let mut i = skip_space(b);
     let negative = i < b.len() && b[i] == b'-';
@@ -130,16 +128,16 @@ pub fn c_atol(text: &str) -> c_long {
     }
     let mut v: i128 = 0;
     while i < b.len() && b[i].is_ascii_digit() {
-        v = (v * 10 + i128::from(b[i] - b'0')).min(i128::from(c_long::MAX) + 1);
+        v = (v * 10 + i128::from(b[i] - b'0')).min(i128::from(i32::MAX) + 1);
         i += 1;
     }
     let v = if negative { -v } else { v };
-    v.clamp(i128::from(c_long::MIN), i128::from(c_long::MAX)) as c_long
+    v.clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32
 }
 
 /// The C library's `strtoul(text, NULL, 0)`: blanks, a sign (a minus negates, wrapping), then `0x` hex, a leading
 /// `0` octal, else decimal; `ULONG_MAX` on overflow.
-pub fn c_strtoul0(text: &str) -> c_ulong {
+pub fn c_strtoul0(text: &str) -> u32 {
     let b = text.as_bytes();
     let mut i = skip_space(b);
     let negative = i < b.len() && b[i] == b'-';
@@ -162,16 +160,16 @@ pub fn c_strtoul0(text: &str) -> c_ulong {
     while i < b.len() {
         let Some(d) = (b[i] as char).to_digit(base) else { break };
         v = v * u128::from(base) + u128::from(d);
-        if v > u128::from(c_ulong::MAX) {
+        if v > u128::from(u32::MAX) {
             overflow = true;
-            v = u128::from(c_ulong::MAX);
+            v = u128::from(u32::MAX);
         }
         i += 1;
     }
     if overflow {
-        return c_ulong::MAX;
+        return u32::MAX;
     }
-    let v = v as c_ulong;
+    let v = v as u32;
     if negative {
         v.wrapping_neg()
     } else {
@@ -284,9 +282,9 @@ const WITH_VALUE: [&str; 18] = [
     "--id",
 ];
 
-fn seconds_player(a: &str, v: &str) -> Result<(c_long, c_ulong), String> {
+fn seconds_player(a: &str, v: &str) -> Result<(i32, u32), String> {
     let Some(c) = v.find(':') else { return Err(format!("{a} SECONDS:PLAYER")) };
-    Ok(((c_atof(&v[..c]) * 1000.0) as c_long, c_atol(&v[c + 1..]) as c_ulong))
+    Ok(((c_atof(&v[..c]) * 1000.0) as i32, c_atol(&v[c + 1..]) as u32))
 }
 
 /// A game's own option (the command line's, or a `--games` line's) at `args[*index]`; `make_dir` makes `--out`'s
@@ -424,13 +422,13 @@ pub struct Process {
     pub games: String,
     pub ai_trace: bool,
     /// `--dump-at MS=FILE`
-    pub dumps: Vec<(c_long, String)>,
+    pub dumps: Vec<(i32, String)>,
     /// `--dump-load FILE`
     pub dump_load: String,
     /// `--dump-tick MS=FILE`
-    pub tick_dumps: Vec<(c_long, String)>,
+    pub tick_dumps: Vec<(i32, String)>,
     /// `--rng-trace MS=FILE`
-    pub rng_trace: Option<(c_long, String)>,
+    pub rng_trace: Option<(i32, String)>,
     /// `--assert-finite` (G3): stop at the first physics tick that leaves a non-finite float in the sim state
     pub assert_finite: bool,
 }
@@ -446,7 +444,7 @@ pub enum Command {
     Bad(String, i32),
 }
 
-fn ms_file(v: &str, form: &str) -> Result<(c_long, String), String> {
+fn ms_file(v: &str, form: &str) -> Result<(i32, String), String> {
     match v.find('=') {
         Some(eq) => Ok((c_atol(&v[..eq]), absolute(&v[eq + 1..]))),
         None => Err(form.to_string()),

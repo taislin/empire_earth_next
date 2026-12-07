@@ -12,7 +12,6 @@
 
 use crate::units::stats::EeUnitsUnitClassUpgradeFields;
 use crate::units::unit_class_fields::EeUnitsUnitClassFields;
-use std::os::raw::c_long;
 
 pub const EE_UNITS_IMPROVEMENT_REPAIR: i32 = 12;
 
@@ -23,7 +22,6 @@ const ARMOR_INDEX: [usize; 6] = [1, 3, 4, 5, 2, 0];
 const ROUND_UP: f32 = 0.5001;
 
 /// A unit class's fields the improvements read.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsImproveClass {
     pub area_effect: f32,
@@ -49,7 +47,6 @@ pub struct EeUnitsImproveClass {
 }
 
 /// An upgrade's stats a level change moves.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsImproveStats {
     pub area_effect: f32,
@@ -275,10 +272,10 @@ pub fn ee_units_improve_cost(improvement: i32) -> i32 {
 const CATEGORY_BOMB: u64 = 0xb;
 const UNIT_TYPE_X04_ROMAN_LEGIONNAIRE: u64 = 0x2dc;
 
-/// A `bool` member's value read as its byte.
+/// A `bool` member's value.
 fn flag(b: &bool) -> bool {
-    // SAFETY: a member of a live record
-    unsafe { crate::units::unit_fields::bool_byte(b) != 0 }
+    let _ = crate::units::unit_fields::bool_byte;
+    *b
 }
 
 /// The class's fields the improvements read ([`EeUnitsImproveClass`], the C++'s old `ClassRecord`): its record and
@@ -384,68 +381,43 @@ pub fn change_level_records(
         2..=7 => u.mArmor = s.armor,
         8 => {
             if s.upgrade_has_flight_time {
-                u.mFlightTime = s.flight_time as c_long;
+                u.mFlightTime = s.flight_time;
             } else {
-                u.mPower = s.power as c_long;
+                u.mPower = s.power;
             }
         }
-        9 => u.mMaxHitPoints = s.max_hit_points as c_long,
+        9 => u.mMaxHitPoints = s.max_hit_points,
         10 => u.mLeadership = s.leadership,
         11 => {
             set_range(u, own, projectile, s.range);
             u.mLineOfSight = s.line_of_sight;
         }
-        12 => u.mRepairRate = s.repair_rate as c_long,
+        12 => u.mRepairRate = s.repair_rate,
         14 => crate::units::stats::set_max_velocity(u, own, s.max_velocity),
-        15 => u.mCarryAmount = s.carry_amount as c_long,
+        15 => u.mCarryAmount = s.carry_amount,
         _ => {}
     }
 }
 
 /// `CanUpgrade` over the class's record.
-///
-/// # Safety
-/// `class` points to a live record.
-pub unsafe fn ee_units_improve_can_upgrade_class(class: *const EeUnitsUnitClassFields, improvement: i32) -> bool {
-    // SAFETY: the caller's contract
-    can_upgrade(&improve_class(unsafe { &*class }, None), improvement)
+pub fn ee_units_improve_can_upgrade_class(class: &EeUnitsUnitClassFields, improvement: i32) -> bool {
+    can_upgrade(&improve_class(class, None), improvement)
 }
 
 /// `SetRange` ([`set_range`]).
-///
-/// # Safety
-/// `upgrade` and `own` point to live records, `projectile` to one or null; no other reference to them is held.
-pub unsafe fn ee_units_upgrade_set_range(
-    upgrade: *mut EeUnitsUnitClassUpgradeFields,
-    own: *const EeUnitsUnitClassFields,
-    projectile: *const EeUnitsUnitClassFields,
+pub fn ee_units_upgrade_set_range(
+    upgrade: &mut EeUnitsUnitClassUpgradeFields,
+    own: &EeUnitsUnitClassFields,
+    projectile: Option<&EeUnitsUnitClassFields>,
     value: f32,
 ) {
-    // SAFETY: the caller's contract
-    unsafe { set_range(&mut *upgrade, &*own, projectile.as_ref(), value) }
-}
-
-/// The 16 step factors of a class's improvement table (`mEntries[i].mStepFactor`: each factor's offset).
-///
-/// # Safety
-/// `table` is null or a live table.
-unsafe fn step_factors(table: *const ee_data::tables::EeDataUpgradeFields) -> Option<[f32; 16]> {
-    // SAFETY: the caller's contract
-    unsafe { table.as_ref() }.map(|t| t.mFactors.map(|f| f.mOffset))
+    set_range(upgrade, own, projectile, value);
 }
 
 /// `EEUnitClassImprovement::GetName(class, improvement, name)` (units round 22: was EEUnitClass.cpp's): the
-/// improvement's language string handed to `assign` (`UResourceFile::Assign` on the C++ `UWideString` `name`, as
-/// `gResource->GetString` did); flight time or power by the class's flight time; an empty name for unknown kinds.
-///
-/// # Safety
-/// `class` is a live class record; `assign` takes `name` and a NUL-terminated text.
-pub unsafe fn ee_units_improvement_name(
-    class: *const EeUnitsUnitClassFields,
-    improvement: std::ffi::c_long,
-    assign: unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char),
-    name: *mut std::ffi::c_void,
-) {
+/// improvement's NUL-terminated language string bytes (flight time or power by the class's flight time; an empty
+/// NUL-terminated buffer for unknown kinds; `None` if the resource string is missing).
+pub fn ee_units_improvement_name(class: &EeUnitsUnitClassFields, improvement: i32) -> Option<Vec<u8>> {
     use ee_base::string_ids::*;
     const NAMES: [u32; 16] = [
         IDS_AREA_EFFECT,
@@ -466,8 +438,7 @@ pub unsafe fn ee_units_improvement_name(
         IDS_TRANSPORT,
     ];
     let id = if improvement == 8 {
-        // SAFETY: the caller's contract
-        if unsafe { (*class).mFlightTime } > 0 {
+        if class.mFlightTime > 0 {
             IDS_IMPROVEMENT_FLIGHT_TIME
         } else {
             IDS_IMPROVEMENT_POWER
@@ -475,72 +446,44 @@ pub unsafe fn ee_units_improvement_name(
     } else {
         NAMES.get(improvement as u32 as usize).copied().unwrap_or(0)
     };
-    // SAFETY: the caller's contract
-    unsafe {
-        if id == 0 {
-            assign(name, c"".as_ptr());
-        } else {
-            ee_base::util::strings::ee_util_resource_string_get(id as u16, assign, name);
-        }
+    if id == 0 {
+        Some(vec![0])
+    } else {
+        ee_base::util::strings::resource_string_for_get(id as u16)
     }
 }
 
-/// `ChangeLevel` over the records ([`change_level_records`]); `table` the class's improvement table (null: none; its
+/// `ChangeLevel` over the records ([`change_level_records`]); `table` the class's improvement table (`None`: none; its
 /// factors' offsets are the 16 step factors).
-///
-/// # Safety
-/// The pointers name live records (`projectile`, `table` may be null); `levels` points to 16 words.
-#[no_mangle]
-#[allow(clippy::too_many_arguments, clippy::unnecessary_cast)] // `long` is i32 on Windows, i64 elsewhere
-pub unsafe extern "C" fn ee_units_improve_change_level_records(
-    class: *const EeUnitsUnitClassFields,
-    table: *const ee_data::tables::EeDataUpgradeFields,
-    upgrade: *mut EeUnitsUnitClassUpgradeFields,
-    own: *const EeUnitsUnitClassFields,
-    projectile: *const EeUnitsUnitClassFields,
-    levels: *mut i32,
-    total_cost: *mut std::ffi::c_long,
+#[allow(clippy::too_many_arguments)]
+pub fn ee_units_improve_change_level_records(
+    class: &EeUnitsUnitClassFields,
+    table: Option<&ee_data::tables::EeDataUpgradeFields>,
+    upgrade: &mut EeUnitsUnitClassUpgradeFields,
+    own: &EeUnitsUnitClassFields,
+    projectile: Option<&EeUnitsUnitClassFields>,
+    levels: &mut [i32; 16],
+    total_cost: &mut i32,
     improvement: i32,
     delta: i32,
 ) {
-    // SAFETY: the caller's contract
-    unsafe {
-        // the points spent are a C++ `long` (`mTotalCost`): 32 bits of it, as the C++ passed them
-        let mut total = *total_cost as i32;
-        change_level_records(
-            &*class,
-            step_factors(table).as_ref(),
-            &mut *upgrade,
-            &*own,
-            projectile.as_ref(),
-            &mut *levels.cast::<[i32; 16]>(),
-            &mut total,
-            improvement,
-            delta,
-        );
-        *total_cost = total as std::ffi::c_long;
-    }
+    let factors = table.map(|t| t.mFactors.map(|f| f.mOffset));
+    change_level_records(class, factors.as_ref(), upgrade, own, projectile, levels, total_cost, improvement, delta);
 }
 
 /// `GetGainText`'s number over the records (the class is the upgrade's own).
-///
-/// # Safety
-/// As [`ee_units_improve_change_level_records`].
-pub unsafe fn ee_units_improve_gain_records(
-    class: *const EeUnitsUnitClassFields,
-    table: *const ee_data::tables::EeDataUpgradeFields,
-    upgrade: *const EeUnitsUnitClassUpgradeFields,
-    levels: *const i32,
+pub fn ee_units_improve_gain_records(
+    class: &EeUnitsUnitClassFields,
+    table: Option<&ee_data::tables::EeDataUpgradeFields>,
+    upgrade: &EeUnitsUnitClassUpgradeFields,
+    levels: &[i32; 16],
     level: i32,
     improvement: i32,
 ) -> i32 {
-    // SAFETY: the caller's contract
-    unsafe {
-        let class = &*class;
-        let c = improve_class(class, step_factors(table).as_ref());
-        let s = improve_stats(&*upgrade, class);
-        gain(&c, &s, &*levels.cast::<[i32; 16]>(), level, improvement)
-    }
+    let factors = table.map(|t| t.mFactors.map(|f| f.mOffset));
+    let c = improve_class(class, factors.as_ref());
+    let s = improve_stats(upgrade, class);
+    gain(&c, &s, levels, level, improvement)
 }
 
 #[cfg(test)]

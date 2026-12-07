@@ -5,8 +5,6 @@
 //! ops before the C++ host). The form keeps no state of its own; the original's `dynamic_cast` checks are the
 //! host's [`EE_SCREENS_OP_CE_IS`], asked before each control's read or write, as the original asked them.
 
-use core::ffi::c_long;
-
 use crate::screens::custom_campaign::{
     EE_SCREENS_OP_FORM_LIST_COUNT, EE_SCREENS_TEXT_CAMPAIGN_EXTENSION, EE_SCREENS_TEXT_MESSAGE_NONE_FOUND,
 };
@@ -56,7 +54,7 @@ pub fn is_campaign_editor_event(event: u32) -> bool {
 }
 
 /// The control event ids (`dbuicontrolevents` 190..202, `EECreateCampaignEditorEvent`) to their codes; 0 for another.
-pub fn event_for_control(id: core::ffi::c_ulong) -> u32 {
+pub fn event_for_control(id: u32) -> u32 {
     match id {
         190 => EE_SCREENS_CE_ADD_SCENARIO,
         191 => EE_SCREENS_CE_DELETE,
@@ -364,8 +362,8 @@ fn unsaved<H: CampaignEditorHost + ?Sized>(h: &mut H) -> bool {
 }
 
 /// `NewCampaign`: the model reset to a new campaign, the file selection cleared and the form refreshed.
-fn new_campaign<H: CampaignEditorHost + ?Sized>(h: &mut H) -> c_long {
-    let mut r = h.call(EE_SCREENS_GAME_CE_NEW, 0, 0, 0) as i32 as c_long;
+fn new_campaign<H: CampaignEditorHost + ?Sized>(h: &mut H) -> i32 {
+    let mut r = h.call(EE_SCREENS_GAME_CE_NEW, 0, 0, 0) as i32;
     if r == 0 {
         if is(h, FILE_LIST, EE_SCREENS_CE_IS_LIST) {
             h.call(EE_SCREENS_OP_CE_CLEAR_SELECTION, FILE_LIST, 0, 0);
@@ -405,7 +403,7 @@ fn selected_scenario<H: CampaignEditorHost + ?Sized>(h: &mut H, control: u32) ->
 
 /// `OpenCampaign`: the selected campaign loaded and shown; a load error shown and a new campaign started. 3 when
 /// none is selected.
-fn open_campaign<H: CampaignEditorHost + ?Sized>(h: &mut H) -> c_long {
+fn open_campaign<H: CampaignEditorHost + ?Sized>(h: &mut H) -> i32 {
     let Some(name) = selected_campaign(h) else {
         return 3;
     };
@@ -422,7 +420,7 @@ fn open_campaign<H: CampaignEditorHost + ?Sized>(h: &mut H) -> c_long {
 }
 
 /// `SaveCampaignNow`: the form read and the campaign saved at once (the questions' saves); 0 when saved.
-fn save_now<H: CampaignEditorHost + ?Sized>(h: &mut H) -> c_long {
+fn save_now<H: CampaignEditorHost + ?Sized>(h: &mut H) -> i32 {
     if !read_form(h) {
         refresh(h);
         return 1;
@@ -468,7 +466,7 @@ fn close_form<H: CampaignEditorHost + ?Sized>(h: &mut H) {
 }
 
 /// One of the editor's events; `None` for another form's, else its `ProcessEvent` result (a callback's is 0).
-pub fn dispatch<H: CampaignEditorHost + ?Sized>(h: &mut H, event: u32) -> Option<c_long> {
+pub fn dispatch<H: CampaignEditorHost + ?Sized>(h: &mut H, event: u32) -> Option<i32> {
     if !is_campaign_editor_event(event) {
         return None;
     }

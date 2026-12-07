@@ -95,7 +95,7 @@ struct Fake {
     bbox: GeBoundingBox,
     internal: [GeTransformation; 4],
     model: usize,
-    frame: c_ulong,
+    frame: u32,
     scale: f32,
     location: GeTransformation,
 }
@@ -159,7 +159,7 @@ fn color(c: *const EeGeRastColor) -> String {
     format!("{:08x} {:08x} {:08x}", bits(c.red), bits(c.green), bits(c.blue))
 }
 
-unsafe extern "C" fn host(owner: *mut c_void, op: EeGeRastOp, obj: *mut c_void, a: isize, b: isize) -> isize {
+unsafe fn host(owner: *mut c_void, op: EeGeRastOp, obj: *mut c_void, a: isize, b: isize) -> isize {
     let obj = obj as usize;
     let fbits = |v: f32| bits(v) as isize;
     match op {
@@ -333,9 +333,9 @@ fn dump() {
                 "R{} act {} cull {} prof {} id {} screens {} name {} lock {} int {:08x} ripple {:08x} {:08x} {:08x}",
                 x.serial,
                 get(EeGeRastVal::IsActivated),
-                get(EeGeRastVal::Culling) as c_ulong,
+                get(EeGeRastVal::Culling) as u32,
                 get(EeGeRastVal::IsPolyAreaProfiling),
-                get(EeGeRastVal::ScreenId) as c_ulong,
+                get(EeGeRastVal::ScreenId) as u32,
                 get(EeGeRastVal::ScreenCount),
                 name,
                 serial(get(EeGeRastVal::DrawingAccess) as usize),
@@ -346,7 +346,7 @@ fn dump() {
             ));
             trace(format!(" ambient {}", color(ee_ge_rast_color(p, false))));
             trace(format!(" computed {}", color(ee_ge_rast_color(p, true))));
-            for s in 0..get(EeGeRastVal::ScreenCount) as c_ulong {
+            for s in 0..get(EeGeRastVal::ScreenCount) as u32 {
                 let t = &*ee_ge_rast_screen(p, s);
                 trace(format!(
                     " s{} scr {} prim {} sec {} rt {} tex {} win {} mgr {} act {} vsync {}",
@@ -497,8 +497,8 @@ fn sequence(index: u32, verbose: bool) -> (u64, Vec<String>) {
         let pick = if rasts.is_empty() { None } else { Some(rasts[(r() % rasts.len() as u32) as usize]) };
         // SAFETY: every rasterizer in the list is live; the pointers handed over are the fakes'
         unsafe {
-            let n = pick.map_or(0, |x| ee_ge_rast_get((*x).rust, EeGeRastVal::ScreenCount) as c_ulong);
-            let s: c_ulong = if n == 0 { 0 } else { r() as c_ulong % n };
+            let n = pick.map_or(0, |x| ee_ge_rast_get((*x).rust, EeGeRastVal::ScreenCount) as u32);
+            let s: u32 = if n == 0 { 0 } else { r() % n };
             if k == 0 || pick.is_none() {
                 let serial = w(|w| {
                     w.next_serial += 1;
@@ -536,7 +536,7 @@ fn sequence(index: u32, verbose: bool) -> (u64, Vec<String>) {
                 trace("deactivate 0".into());
             } else if k == 6 && n > 0 {
                 let which = r() % 22;
-                let v: c_ulong = if r() % 4 == 0 { r() as c_ulong } else { (r() % 5) as c_ulong };
+                let v: u32 = if r() % 4 == 0 { r() } else { r() % 5 };
                 let fl = f();
                 trace(format!("do set R{rs} s{s} {which} {v} {:08x}", bits(fl)));
                 let set = |state, value: isize| ee_ge_rast_screen_set(p, s, state, value);
@@ -594,8 +594,8 @@ fn sequence(index: u32, verbose: bool) -> (u64, Vec<String>) {
                     }
                     _ => {
                         let i = (r() % 4) as usize;
-                        t.counters[i] += (r() % 100) as c_ulong;
-                        t.drawn_poly_count += (r() % 50) as c_ulong;
+                        t.counters[i] += r() % 100;
+                        t.drawn_poly_count += r() % 50;
                         t.drawn_poly_area += range(0, 10);
                         t.frames_per_second = range(0, 100);
                     }
@@ -619,7 +619,7 @@ fn sequence(index: u32, verbose: bool) -> (u64, Vec<String>) {
             } else if k == 12 {
                 let placed = fake("placed") as usize;
                 fk(placed).model = model();
-                fk(placed).frame = (r() % 4) as c_ulong;
+                fk(placed).frame = r() % 4;
                 fk(placed).scale = if r() % 2 != 0 {
                     1.0
                 } else if r() % 8 == 0 {
@@ -726,7 +726,7 @@ thread_local! {
     static LOG: RefCell<Vec<(EeGeRastOp, isize, isize)>> = const { RefCell::new(Vec::new()) };
 }
 
-unsafe extern "C" fn log_host(_owner: *mut c_void, op: EeGeRastOp, _obj: *mut c_void, a: isize, b: isize) -> isize {
+unsafe fn log_host(_owner: *mut c_void, op: EeGeRastOp, _obj: *mut c_void, a: isize, b: isize) -> isize {
     LOG.with(|l| l.borrow_mut().push((op, a, b)));
     match op {
         EeGeRastOp::FontNew => 0x100,
@@ -860,7 +860,7 @@ fn the_setters_record_each_state_and_the_fog_range_its_scale() {
 #[test]
 fn a_failed_activation_clears_the_active_rasterizer() {
     let _lock = STATICS.lock().unwrap_or_else(|e| e.into_inner());
-    unsafe extern "C" fn failing(_o: *mut c_void, op: EeGeRastOp, _x: *mut c_void, _a: isize, _b: isize) -> isize {
+    unsafe fn failing(_o: *mut c_void, op: EeGeRastOp, _x: *mut c_void, _a: isize, _b: isize) -> isize {
         if op == EeGeRastOp::ActivateRasterizer {
             9
         } else {

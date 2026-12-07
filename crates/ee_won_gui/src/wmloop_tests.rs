@@ -1,5 +1,5 @@
 use super::*;
-use crate::wmobj::{ee_won_wm_free, ee_won_wm_new, EeWonWmCall};
+use crate::wmobj::{EeWonWmCall, WmRef};
 use std::cell::RefCell as Cell;
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -259,16 +259,14 @@ fn a_window_close_removes_the_window_and_delivers_its_close_event() {
 
 #[test]
 fn the_destructor_gives_every_container_back() {
-    let wm = ee_won_wm_new(std::ptr::dangling_mut::<c_void>(), Some(rec_host));
-    {
-        let w = crate::handles::lookup::<EeWonWm>(wm as usize).unwrap();
-        w.add_window(1);
-        w.post_event(2, false);
-        w.add_timer_event(3);
-        w.subscribe_to_broadcast(4, true);
-    }
+    let w = WmRef::new(std::ptr::dangling_mut::<c_void>(), Some(rec_host));
+    w.add_window(1);
+    w.post_event(2, false);
+    w.add_timer_event(3);
+    w.subscribe_to_broadcast(4, true);
     take();
-    ee_won_wm_free(wm);
+    w.release_all();
+    drop(w);
     let log = take();
     let order: Vec<(Op, isize)> = log
         .iter()
@@ -356,12 +354,11 @@ fn post_event_from_four_threads_while_the_gui_thread_delivers() {
     const THREADS: isize = 4;
     const EACH: isize = 500;
     MT_GUI.store(thread_key(), Ordering::SeqCst);
-    let wm = ee_won_wm_new(std::ptr::dangling_mut::<c_void>(), Some(mt_host));
-    let w = crate::handles::lookup::<EeWonWm>(wm as usize).unwrap();
+    let w = WmRef::new(std::ptr::dangling_mut::<c_void>(), Some(mt_host));
     let start = Arc::new(Barrier::new(THREADS as usize + 1));
     let mut joins = Vec::new();
     for t in 0..THREADS {
-        let s = Arc::clone(&w);
+        let s = w.clone();
         let b = Arc::clone(&start);
         joins.push(std::thread::spawn(move || {
             b.wait();
@@ -395,6 +392,5 @@ fn post_event_from_four_threads_while_the_gui_thread_delivers() {
     // no message loop runs (depth 0): every post signals
     assert_eq!(MT_SIGNALS.load(Ordering::SeqCst), (THREADS * EACH) as usize);
     assert_eq!(w.field(F::EventCount as i32), 0);
-    drop(w);
-    ee_won_wm_free(wm);
+    w.release_all();
 }

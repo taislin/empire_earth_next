@@ -3,7 +3,7 @@
 //! the whole class with the original's unit; these pin each method's own rules.
 
 use std::cell::RefCell;
-use std::ffi::{c_long, c_ulong, c_void};
+use std::ffi::c_void;
 use std::sync::Mutex;
 
 use super::*;
@@ -15,7 +15,7 @@ pub(super) static WATER_CLOCK: Mutex<()> = Mutex::new(());
 
 thread_local! {
     static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-    static CLOCK: RefCell<c_ulong> = const { RefCell::new(5000) };
+    static CLOCK: RefCell<u32> = const { RefCell::new(5000) };
 }
 
 fn log(s: String) {
@@ -27,7 +27,7 @@ fn take_log() -> Vec<String> {
 }
 
 /// Texture sets in the mock are `0x1000 + 0x100 * w + 0x10 * h + coverage`; textures are small integers.
-unsafe extern "C" fn host(_owner: *mut c_void, op: EeGeTmOp, obj: *mut c_void, a: isize, b: isize) -> isize {
+unsafe fn host(_owner: *mut c_void, op: EeGeTmOp, obj: *mut c_void, a: isize, b: isize) -> isize {
     let o = obj as usize;
     match op {
         EeGeTmOp::Time => CLOCK.with(|c| *c.borrow()) as isize,
@@ -94,7 +94,7 @@ fn obj<'a>(p: *mut EeGeTerrainMesh) -> &'a mut EeGeTerrainMesh {
     unsafe { &mut *p }
 }
 
-fn mesh(w: c_long, h: c_long) -> *mut EeGeTerrainMesh {
+fn mesh(w: i32, h: i32) -> *mut EeGeTerrainMesh {
     // SAFETY: the mock serves every operation
     unsafe {
         let p = ee_ge_tm_new(host, std::ptr::null_mut());
@@ -104,7 +104,7 @@ fn mesh(w: c_long, h: c_long) -> *mut EeGeTerrainMesh {
     }
 }
 
-fn valid_points(p: *mut EeGeTerrainMesh, side: c_ulong) -> Vec<(c_ulong, c_ulong)> {
+fn valid_points(p: *mut EeGeTerrainMesh, side: u32) -> Vec<(u32, u32)> {
     let mut out = Vec::new();
     for y in 0..side {
         for x in 0..side {
@@ -147,8 +147,8 @@ fn the_flat_mesh_is_a_diamond_of_up_normals_at_height_zero() {
     unsafe {
         assert_eq!(ee_ge_tm_get(p, EeGeTmVal::TileRowCount), 5);
         let points = valid_points(p, 8);
-        let expected: c_ulong = terrain_mesh::flat_mesh(3, 2).point_rows.iter().map(|&(s, e)| e - s + 1).sum();
-        assert_eq!(points.len() as c_ulong, expected);
+        let expected: u32 = terrain_mesh::flat_mesh(3, 2).point_rows.iter().map(|&(s, e)| e - s + 1).sum();
+        assert_eq!(points.len() as u32, expected);
         for &(x, y) in &points {
             let pt = &*ee_ge_tm_point(p, x, y);
             assert_eq!(pt.z, 0.0);
@@ -208,8 +208,7 @@ fn set_is_space_on_row_zero_recomputes_no_shoreline() {
     let p = mesh(3, 3);
     // SAFETY: `p` is live
     unsafe {
-        let row0 = obj(p).tile_rows[0];
-        let x = row0.start;
+        let x = obj(p).tile_rows[0].start;
         // a neighbour's water info that a shoreline pass would rewrite
         ee_ge_tm_tile_edit(p, x, 1, 4, 0x1e);
         ee_ge_tm_tile_edit(p, x, 0, 6, 1);
@@ -223,7 +222,7 @@ fn colour_sets_pick_by_the_fractal_and_the_water_by_depth() {
     let p = mesh(2, 2);
     // SAFETY: `p` is live
     unsafe {
-        let colors: [c_ulong; 5] = [10, 11, 12, 13, 14];
+        let colors: [u32; 5] = [10, 11, 12, 13, 14];
         assert_eq!(ee_ge_tm_register_color_set(p, colors.as_ptr(), 5), 0);
         let (x, y) = valid_points(p, 6)[2];
         ee_ge_tm_point_edit(p, x, y, 2, 0, 0.0);
@@ -243,7 +242,7 @@ fn colour_sets_pick_by_the_fractal_and_the_water_by_depth() {
         ee_ge_tm_point_edit(p, x, y, 0, 0, -1.4);
         ee_ge_tm_point_edit(p, x, y, 3, 0, 0.0);
         let index = terrain_mesh::water_color_index(-0.71428573, -1.4, 5);
-        assert_eq!((*ee_ge_tm_point(p, x, y)).color_table_index as c_ulong, colors[index as usize]);
+        assert_eq!((*ee_ge_tm_point(p, x, y)).color_table_index as u32, colors[index as usize]);
         crate::ge::tmobj::EeGeTerrainMesh::destroy(p);
     }
 }
@@ -253,7 +252,7 @@ fn the_water_state_reads_the_set_and_recolours_underwater_points() {
     let p = mesh(3, 3);
     // SAFETY: `p` is live
     unsafe {
-        let colors: [c_ulong; 3] = [7, 8, 9];
+        let colors: [u32; 3] = [7, 8, 9];
         ee_ge_tm_register_color_set(p, colors.as_ptr(), 3);
         ee_ge_tm_register_texture_set(p, 0x1231 as *mut c_void);
         let (x, y) = valid_points(p, 8)[4];
@@ -262,7 +261,7 @@ fn the_water_state_reads_the_set_and_recolours_underwater_points() {
         assert_eq!(obj(p).water_animation, vec![100, 101, 102, 110, 111, 112]);
         assert_eq!(obj(p).water_texture_scale, 0.5);
         let index = terrain_mesh::water_color_index(0.5, -0.5, 3);
-        assert_eq!((*ee_ge_tm_point(p, x, y)).color_table_index as c_ulong, colors[index as usize]);
+        assert_eq!((*ee_ge_tm_point(p, x, y)).color_table_index as u32, colors[index as usize]);
         let grid = terrain_mesh::water_texture_indices(6);
         assert_eq!(obj(p).a.water_texture_indices[5][7], grid[5][7]);
         crate::ge::tmobj::EeGeTerrainMesh::destroy(p);
@@ -297,10 +296,7 @@ fn a_frame_references_its_textures_and_the_next_releases_them() {
         let refs: Vec<String> = take_log().into_iter().filter(|l| l.starts_with("ref")).collect();
         let materials = ee_ge_tm_get(p, EeGeTmVal::TerrainMaterialCount);
         assert!(materials > 0 && ee_ge_tm_get(p, EeGeTmVal::NumVisibleTiles) > 0);
-        assert_eq!(
-            refs.len() as c_ulong,
-            obj(p).terrain_materials.iter().filter(|m| m.texture != 0).count() as c_ulong
-        );
+        assert_eq!(refs.len() as u32, obj(p).terrain_materials.iter().filter(|m| m.texture != 0).count() as u32);
         // every material's two index lists hold its polygon count plus two NULLs
         for k in 0..materials {
             let mut view = std::mem::zeroed::<EeGeTmMaterialView>();
@@ -367,7 +363,7 @@ fn a_saved_mesh_loads_back_with_its_heights_tiles_and_normals() {
         let points = valid_points(p, 10);
         for (k, &(x, y)) in points.iter().enumerate() {
             ee_ge_tm_point_edit(p, x, y, 0, 0, k as f32 * 0.25 - 1.0);
-            ee_ge_tm_point_edit(p, x, y, 1, k as c_ulong, 0.0);
+            ee_ge_tm_point_edit(p, x, y, 1, k as u32, 0.0);
         }
         let (tx, ty) = *points.iter().find(|&&(x, y)| ee_ge_tm_is_valid(p, x, y, true)).unwrap();
         ee_ge_tm_tile_edit(p, tx, ty, 4, 0x1e);
@@ -404,7 +400,7 @@ fn a_loaded_tile_naming_an_unregistered_set_reads_zero() {
         ee_ge_tm_register_texture_set(p, 0x1111 as *mut c_void);
         ee_ge_tm_register_texture_set(p, std::ptr::null_mut());
         ee_ge_tm_register_texture_set(p, 0x1221 as *mut c_void);
-        let tiles: Vec<(c_ulong, c_ulong)> =
+        let tiles: Vec<(u32, u32)> =
             valid_points(p, 8).into_iter().filter(|&(x, y)| ee_ge_tm_is_valid(p, x, y, true)).collect();
         ee_ge_tm_tile_edit(p, tiles[0].0, tiles[0].1, 3, 1);
         ee_ge_tm_tile_edit(p, tiles[1].0, tiles[1].1, 3, 2);
@@ -429,20 +425,20 @@ fn the_out_forms_write_what_the_plain_ones_return() {
     // SAFETY: a live mesh and valid outs
     unsafe {
         let p = ee_ge_tm_new(host, std::ptr::null_mut());
-        let mut id: c_ulong = 99;
+        let mut id: u32 = 99;
         assert_eq!(ee_ge_tm_register_texture_set_out(p, 0x1221 as *mut c_void, &mut id), 0);
         assert_eq!(id, 0);
-        let colors: [c_ulong; 2] = [1, 2];
+        let colors: [u32; 2] = [1, 2];
         assert_eq!(ee_ge_tm_register_color_set_out(p, colors.as_ptr(), 2, &mut id), 0);
         assert_eq!(id, 0);
         assert_eq!(ee_ge_tm_register_color_set_out(p, colors.as_ptr(), 2, &mut id), 0);
         assert_eq!(id, 1);
-        let (mut x, mut y): (c_ulong, c_ulong) = (7, 7);
+        let (mut x, mut y): (u32, u32) = (7, 7);
         ee_ge_tm_get_pair(p, EeGeTmVal::BottomLeftX, EeGeTmVal::BottomLeftY, &mut x, &mut y);
         assert_eq!((x, y), (ee_ge_tm_get(p, EeGeTmVal::BottomLeftX), ee_ge_tm_get(p, EeGeTmVal::BottomLeftY)));
         let mesh = &mut *p;
         mesh.visible_rows.push([3, -4, 5]);
-        let (mut r0, mut r1, mut r2): (c_long, c_long, c_long) = (0, 0, 0);
+        let (mut r0, mut r1, mut r2): (i32, i32, i32) = (0, 0, 0);
         ee_ge_tm_visible_row_parts(p, 0, &mut r0, &mut r1, &mut r2);
         assert_eq!((r0, r1, r2), (3, -4, 5));
         crate::ge::tmobj::EeGeTerrainMesh::destroy(p);

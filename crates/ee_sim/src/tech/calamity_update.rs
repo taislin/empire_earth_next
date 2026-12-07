@@ -221,7 +221,6 @@ pub enum EeCalamityOp {
 }
 
 /// The calamity's members an update reads and writes (`EECalamity`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeCalamityState {
     pub time_alive: f32,
@@ -238,7 +237,6 @@ pub struct EeCalamityState {
 }
 
 /// The class's members its update reads (`EECalamityClass` and the subclass's), read before the update.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeCalamityParams {
     pub class_enum: i32,
@@ -306,7 +304,6 @@ pub const EE_CALAMITY_EFFECT1: u32 = 8;
 pub const EE_CALAMITY_EFFECT2: u32 = 16;
 
 /// One host call.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeCalamityCall {
     pub op: EeCalamityOp,
@@ -328,7 +325,6 @@ impl EeCalamityCall {
 }
 
 /// The host's answer.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeCalamityReply {
     pub ok: bool,

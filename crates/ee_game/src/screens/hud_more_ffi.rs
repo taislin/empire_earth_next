@@ -8,19 +8,19 @@ pub fn ee_screens_att_construct(attr: usize, font: usize, color: usize) {
     b::attribute_construct(&mut Ffi, attr, font, color)
 }
 
-pub extern "C" fn ee_screens_att_copy_data(attr: usize) -> i64 {
+pub fn ee_screens_att_copy_data(attr: usize) -> i64 {
     b::attribute_copy_data(&mut Ffi, attr)
 }
 
-pub extern "C" fn ee_screens_att_draw_text(attr: usize) -> i64 {
+pub fn ee_screens_att_draw_text(attr: usize) -> i64 {
     b::attribute_draw_text(&mut Ffi, attr)
 }
 
-pub extern "C" fn ee_screens_sbm_right_down(button: usize) -> i64 {
+pub fn ee_screens_sbm_right_down(button: usize) -> i64 {
     b::status_right_down(&mut Ffi, button)
 }
 
-pub extern "C" fn ee_screens_sbm_tabbed_from(button: usize) {
+pub fn ee_screens_sbm_tabbed_from(button: usize) {
     b::status_tabbed_from(&mut Ffi, button)
 }
 

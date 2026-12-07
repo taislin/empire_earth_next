@@ -12,8 +12,58 @@
 //! The ops marked *pure* only read; the goldens answer them from the world's state, the rest are traced call by call.
 
 use core::ffi::c_void;
+use std::sync::{Mutex, MutexGuard};
 
 use crate::rect::{UiPoint, UiRect};
+
+/// A `Send + Sync` cell backed by a `Mutex`, drop-in replacement for `Cell`/`RefCell` inside
+/// shared `Arc`-referenced UI objects.
+pub(crate) struct SyncCell<T>(Mutex<T>);
+
+#[allow(dead_code)]
+impl<T> SyncCell<T> {
+    pub(crate) const fn new(v: T) -> Self {
+        Self(Mutex::new(v))
+    }
+
+    pub(crate) fn get(&self) -> T
+    where
+        T: Copy,
+    {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn set(&self, v: T) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = v;
+    }
+
+    pub(crate) fn replace(&self, v: T) -> T {
+        core::mem::replace(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()), v)
+    }
+
+    pub(crate) fn borrow(&self) -> MutexGuard<'_, T> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn borrow_mut(&self) -> MutexGuard<'_, T> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn get_mut(&mut self) -> &mut T {
+        self.0.get_mut().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn take(&self) -> T
+    where
+        T: Default,
+    {
+        core::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    pub(crate) fn as_ptr(&self) -> *const T {
+        &*self.0.lock().unwrap_or_else(|e| e.into_inner()) as *const T
+    }
+}
 
 /// `kControlTriggerRangeChanged` (`UISlider::ChangeRange` fires it).
 pub(crate) const TRIGGER_RANGE_CHANGED: isize = 0x3e8;
@@ -1143,9 +1193,8 @@ impl EeUiOp {
 }
 
 /// A whole object's host: `(the C++ object, op, a, b, c, d, f)` -> the op's result.
-pub type EeUiHostFn = Option<
-    unsafe extern "C" fn(obj: *mut c_void, op: EeUiOp, a: isize, b: isize, c: isize, d: isize, f: *mut f32) -> isize,
->;
+pub type EeUiHostFn =
+    Option<unsafe fn(obj: *mut c_void, op: EeUiOp, a: isize, b: isize, c: isize, d: isize, f: *mut f32) -> isize>;
 
 /// A Rust object's way back into its C++ object.
 #[derive(Clone, Copy, Debug)]
@@ -1228,12 +1277,12 @@ impl Host {
 }
 
 /// A rectangle in the float buffer.
-pub fn rect_buf(r: UiRect) -> [f32; 4] {
+pub(crate) fn rect_buf(r: UiRect) -> [f32; 4] {
     [r.bottom, r.left, r.right, r.top]
 }
 
 /// The float buffer as a rectangle.
-pub fn buf_rect(f: &[f32; 4]) -> UiRect {
+pub(crate) fn buf_rect(f: &[f32; 4]) -> UiRect {
     UiRect { bottom: f[0], left: f[1], right: f[2], top: f[3] }
 }
 
@@ -1241,7 +1290,7 @@ pub fn buf_rect(f: &[f32; 4]) -> UiRect {
 ///
 /// # Safety
 /// `f` is NULL or points at four live floats.
-pub unsafe fn read_buf(f: *const f32) -> [f32; 4] {
+pub(crate) unsafe fn read_buf(f: *const f32) -> [f32; 4] {
     if f.is_null() {
         return [0.0; 4];
     }
@@ -1253,7 +1302,7 @@ pub unsafe fn read_buf(f: *const f32) -> [f32; 4] {
 ///
 /// # Safety
 /// `f` is NULL or points at four live floats.
-pub unsafe fn write_buf(f: *mut f32, v: [f32; 4]) {
+pub(crate) unsafe fn write_buf(f: *mut f32, v: [f32; 4]) {
     if f.is_null() {
         return;
     }

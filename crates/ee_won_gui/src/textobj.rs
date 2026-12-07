@@ -1457,13 +1457,13 @@ struct MeasureCtx<'a> {
     cpp: isize,
 }
 
-unsafe extern "C" fn measure_string(ctx: *mut c_void, offset: i32, length: i32) -> i32 {
+unsafe fn measure_string(ctx: *mut c_void, offset: i32, length: i32) -> i32 {
     // SAFETY: the ctx is the MeasureCtx of the paint running
     let m = unsafe { &*(ctx as *const MeasureCtx) };
     m.text.op(Op::SegStringWidth, m.cpp, offset as isize, length as isize, 0) as i32
 }
 
-unsafe extern "C" fn measure_char(ctx: *mut c_void, index: i32) -> i32 {
+unsafe fn measure_char(ctx: *mut c_void, index: i32) -> i32 {
     // SAFETY: as above
     let m = unsafe { &*(ctx as *const MeasureCtx) };
     m.text.op(Op::SegCharWidth, m.cpp, index as isize, 0, 0) as i32
@@ -1472,14 +1472,14 @@ unsafe extern "C" fn measure_char(ctx: *mut c_void, index: i32) -> i32 {
 // ---- the C ABI
 
 /// A new Rust TextArea for the C++ `component`, its calls out through `host`.
-pub fn ee_won_text_new(component: *mut c_void, host: EeWonGuiHostFn) -> Handle<EeWonText> {
+pub(crate) fn ee_won_text_new(component: *mut c_void, host: EeWonGuiHostFn) -> Handle<EeWonText> {
     let made = crate::handles::insert_handle(EeWonText::new(component, host));
     crate::registry::register(component, crate::registry::EeWonGuiKind::Text, made.raw() as *const c_void);
     made
 }
 
 /// Frees a Rust TextArea (its handle is not used again).
-pub fn ee_won_text_free(text: Handle<EeWonText>) {
+pub(crate) fn ee_won_text_free(text: Handle<EeWonText>) {
     if !text.is_none() {
         crate::registry::unregister(text.raw() as *const c_void);
         drop(crate::handles::remove::<EeWonText>(text.raw()));
@@ -1487,7 +1487,7 @@ pub fn ee_won_text_free(text: Handle<EeWonText>) {
 }
 
 /// One of TextArea's methods (`EeWonTextCall`); 0 for a text area that is gone.
-pub fn ee_won_text_call(text: Handle<EeWonText>, call: EeWonTextCall, a: isize, b: isize, c: isize) -> isize {
+pub(crate) fn ee_won_text_call(text: Handle<EeWonText>, call: EeWonTextCall, a: isize, b: isize, c: isize) -> isize {
     // the calls out re-enter through this function: the table's lock is not held across the call
     text.get().map_or(0, |t| t.call(call, a, b, c))
 }

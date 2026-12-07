@@ -74,11 +74,12 @@ unsafe fn place<H: Effect3DHost>(r: *mut EeGfxEffectRecord, h: &mut H, p: Ge3DPo
     t.m[0][3] = p.x;
     t.m[1][3] = p.y;
     t.m[2][3] = p.z;
-    // SAFETY: the function's contract
-    unsafe { (*r).transformation = t };
-    h.move_to(unsafe {
+    // SAFETY: the function's contract; no reference is kept across `h.move_to`
+    let pos = unsafe {
+        (*r).transformation = t;
         Ge3DPoint { x: (*r).transformation.x(), y: (*r).transformation.y(), z: (*r).transformation.z() }
-    });
+    };
+    h.move_to(pos);
 }
 
 /// `Virtual64`: the graphic effect's fall speed, spawn height, density and duration; the rain's sound ids and their
@@ -89,20 +90,26 @@ unsafe fn place<H: Effect3DHost>(r: *mut EeGfxEffectRecord, h: &mut H, p: Ge3DPo
 unsafe fn settings<H: Effect3DHost, R: Raster>(r: *mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut H, x: &mut R) {
     // SAFETY (every access below): the function's contract; no reference is kept across a host call
     let rain = unsafe {
-        let s = &mut (*r).storm;
+        let rec = &mut *r;
+        let s = &mut rec.storm;
         s.fall_speed = g.param1;
         s.spawn_height = g.param2;
         s.density = g.param3;
         s.duration = g.duration;
-        (*r).kind == EE_GFX_EFFECT_KIND_RAIN
+        let rain = rec.kind == EE_GFX_EFFECT_KIND_RAIN;
+        if rain {
+            s.sounds = [g.int_param1 as u32, g.int_param2 as u32, g.int_param3 as u32];
+        }
+        rain
     };
     if rain {
-        unsafe { (*r).storm.sounds = [g.int_param1 as u32, g.int_param2 as u32, g.int_param3 as u32] };
         h.rain_media();
     }
-    if unsafe { (*r).storm.model.is_null() } {
-        let model = if rain { rain_model(x) } else { snow_model(x) };
-        unsafe { (*r).storm.model = model };
+    // SAFETY: as above; `rain_model`/`snow_model` do not touch `r`
+    unsafe {
+        if (*r).storm.model.is_null() {
+            (*r).storm.model = if rain { rain_model(x) } else { snow_model(x) };
+        }
     }
 }
 
@@ -250,43 +257,45 @@ pub unsafe fn weather<H: Effect3DHost, R: Raster>(
 ) -> i32 {
     // SAFETY (every access below): the function's contract; no reference to the record is kept across a host call
     // (the storm host's calls read nothing of it)
-    match op {
-        // 0x4fb0c8 after `ee_gfx_storm_new` took the tiles: centred on them; the rain's first thunder (0xf7394)
-        EeGfxEffect3DOp::Create => {
-            if let Some(p) = unsafe { on_storm(r, |r, l| effect_storm::storm_center(r, l, &mut Weather(h))) } {
-                unsafe { place(r, h, p) };
+    unsafe {
+        match op {
+            // 0x4fb0c8 after `ee_gfx_storm_new` took the tiles: centred on them; the rain's first thunder (0xf7394)
+            EeGfxEffect3DOp::Create => {
+                if let Some(p) = on_storm(r, |r, l| effect_storm::storm_center(r, l, &mut Weather(h))) {
+                    place(r, h, p);
+                }
+                if (*r).kind == EE_GFX_EFFECT_KIND_RAIN {
+                    crate::gfx::ffi_effect::ee_gfx_rain_new(&mut *r);
+                }
+                OK
             }
-            if unsafe { (*r).kind } == EE_GFX_EFFECT_KIND_RAIN {
-                unsafe { crate::gfx::ffi_effect::ee_gfx_rain_new(r) };
+            // 0x4fa291: the settings, then the storm at its tiles' mean with its radius
+            EeGfxEffect3DOp::SetUp => {
+                settings(r, g, h, x);
+                let p = on_storm(r, |r, l| effect_storm::storm_set_up(r, l, &mut Weather(h)));
+                place(r, h, p);
+                OK
             }
-            OK
-        }
-        // 0x4fa291: the settings, then the storm at its tiles' mean with its radius
-        EeGfxEffect3DOp::SetUp => {
-            unsafe { settings(r, g, h, x) };
-            let p = unsafe { on_storm(r, |r, l| effect_storm::storm_set_up(r, l, &mut Weather(h))) };
-            unsafe { place(r, h, p) };
-            OK
-        }
-        // 0x4f7d0f / 0x4fa5f3 after the base's: the settings again, the saved drops respawned
-        EeGfxEffect3DOp::Repair => {
-            unsafe { settings(r, g, h, x) };
-            unsafe { on_storm(r, |r, l| effect_storm::storm_repair(r, l, &mut Weather(h))) };
-            OK
-        }
-        EeGfxEffect3DOp::Queue => unsafe { queue(r, h) },
-        EeGfxEffect3DOp::DrawPass6 => unsafe { draw(r, g, x) },
-        // the rain's 0xf7e3f: its sounds (the loop at the start or after a load, the thunder when its timer runs
-        // out, both levels); then the storm's 0xfa70d: the drops and the age
-        EeGfxEffect3DOp::Step => {
-            if unsafe { (*r).kind } == EE_GFX_EFFECT_KIND_RAIN {
-                let start = unsafe { (*r).storm.elapsed == 0.0 || (*r).storm.restored };
-                let rumble = unsafe { crate::gfx::ffi_effect::ee_gfx_rain_rumble(r, g.tick_time) };
-                h.rain_sounds(start, rumble);
+            // 0x4f7d0f / 0x4fa5f3 after the base's: the settings again, the saved drops respawned
+            EeGfxEffect3DOp::Repair => {
+                settings(r, g, h, x);
+                on_storm(r, |r, l| effect_storm::storm_repair(r, l, &mut Weather(h)));
+                OK
             }
-            unsafe { on_storm(r, |r, l| effect_storm::storm_step(r, l, g.tick_time, g.world_speed, &mut Weather(h))) }
+            EeGfxEffect3DOp::Queue => queue(r, h),
+            EeGfxEffect3DOp::DrawPass6 => draw(r, g, x),
+            // the rain's 0xf7e3f: its sounds (the loop at the start or after a load, the thunder when its timer runs
+            // out, both levels); then the storm's 0xfa70d: the drops and the age
+            EeGfxEffect3DOp::Step => {
+                if (*r).kind == EE_GFX_EFFECT_KIND_RAIN {
+                    let start = (*r).storm.elapsed == 0.0 || (*r).storm.restored;
+                    let rumble = crate::gfx::ffi_effect::ee_gfx_rain_rumble(&mut *r, g.tick_time);
+                    h.rain_sounds(start, rumble);
+                }
+                on_storm(r, |r, l| effect_storm::storm_step(r, l, g.tick_time, g.world_speed, &mut Weather(h)))
+            }
+            _ => OK,
         }
-        _ => OK,
     }
 }
 

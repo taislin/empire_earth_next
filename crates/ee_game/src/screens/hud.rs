@@ -6,13 +6,11 @@
 //! The C++ keeps the unit, its class and stats (read under the world's read lock, as the UI thread updates the
 //! forms), the icons and the labels; it hands the numbers over and formats and shows the result.
 
-use core::ffi::{c_long, c_ulong};
-
 use crate::screens::settings::float_to_long;
 
 /// `GetAttributeText`: the base and the bonus shown as "base+bonus", each rounded half up (`(long)(x + 0.5f)`, the
 /// Windows build's conversion); a negative bonus is taken off the base and shows as 0.
-pub fn attribute_text(base: f32, bonus: f32) -> (c_long, c_long) {
+pub fn attribute_text(base: f32, bonus: f32) -> (i32, i32) {
     let shown_bonus = if bonus >= 0.0 { float_to_long(bonus + 0.5) } else { 0 };
     let shown_base = if bonus < 0.0 { float_to_long(base + bonus + 0.5) } else { float_to_long(base + 0.5) };
     (shown_base, shown_bonus)
@@ -25,7 +23,7 @@ pub const ARMOR_KINDS: [u32; 6] = [0, 2, 1, 3, 5, 4];
 /// One armor attribute's `GetAttributeText` arguments: the unit class's base armor (a `long`, through a `double`
 /// as the original) and the stats' bonus over their own class's base (`stat - class + ±0.0001`, in `float`, the
 /// nudge negative when the stat is below the unit class's base).
-pub fn armor_attribute(stat: f32, class_base: c_long, stats_class_base: c_long) -> (f32, f32) {
+pub fn armor_attribute(stat: f32, class_base: i32, stats_class_base: i32) -> (f32, f32) {
     let base = class_base as f64;
     let nudge = if (stat as f64) < base { -0.0001f32 } else { 0.0001f32 };
     (base as f32, stat - stats_class_base as f32 + nudge)
@@ -37,17 +35,17 @@ pub fn armor_attribute(stat: f32, class_base: c_long, stats_class_base: c_long) 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensHudUnit {
-    pub category: c_ulong,
-    pub unit_type: c_ulong,
+    pub category: u32,
+    pub unit_type: u32,
     /// Hit points: the class's, the unit's, the stats' maximum, the stats' class's.
-    pub class_hit_points: c_long,
-    pub hit_points: c_long,
-    pub max_hit_points: c_long,
-    pub stats_class_hit_points: c_long,
+    pub class_hit_points: i32,
+    pub hit_points: i32,
+    pub max_hit_points: i32,
+    pub stats_class_hit_points: i32,
     /// Attack: the class's (a `long`), the stats' (a `float`), the stats' class's.
-    pub class_attack: c_long,
+    pub class_attack: i32,
     pub stats_attack: f32,
-    pub stats_class_attack: c_long,
+    pub stats_class_attack: i32,
     pub class_range: f32,
     pub stats_range: f32,
     pub stats_class_range: f32,
@@ -57,37 +55,37 @@ pub struct EeScreensHudUnit {
     pub class_area_effect: f32,
     pub stats_area_effect: f32,
     pub stats_class_area_effect: f32,
-    pub class_repair: c_long,
-    pub stats_repair: c_long,
-    pub stats_class_repair: c_long,
+    pub class_repair: i32,
+    pub stats_repair: i32,
+    pub stats_class_repair: i32,
     /// The class's upgrade flags: range, area effect, repair, then the armor kinds in `mAttributes[4..9]`' order
     /// (shock, pierce, arrow, gun, missile, laser).
     pub upgrades_range: bool,
     pub upgrades_area_effect: bool,
     pub upgrades_repair: bool,
     pub upgrades_armor: [bool; 6],
-    pub class_transport: c_long,
-    pub class_flight_time: c_long,
-    pub class_garrison: c_long,
+    pub class_transport: i32,
+    pub class_flight_time: i32,
+    pub class_garrison: i32,
     /// The unit's owner is the local player or not at war with it (read only when the class carries or garrisons).
     pub friendly: bool,
     /// The unit is a complex unit: the rest is its (zero otherwise).
     pub complex: bool,
-    pub complex_class_transport: c_long,
-    pub complex_class_garrison: c_long,
-    pub cargo_room: c_long,
-    pub flight_time: c_long,
-    pub stats_flight_time: c_long,
-    pub stats_class_flight_time: c_long,
-    pub power: c_long,
-    pub stats_power: c_long,
-    pub stats_class_power: c_long,
-    pub garrison_count: c_long,
+    pub complex_class_transport: i32,
+    pub complex_class_garrison: i32,
+    pub cargo_room: i32,
+    pub flight_time: i32,
+    pub stats_flight_time: i32,
+    pub stats_class_flight_time: i32,
+    pub power: i32,
+    pub stats_power: i32,
+    pub stats_class_power: i32,
+    pub garrison_count: i32,
     /// The box has its third and fourth bars (controls 0x33 and 0x32).
     pub two_bars: bool,
-    pub resource_type: c_ulong,
-    pub resource_amount: c_long,
-    pub carry_amount: c_long,
+    pub resource_type: u32,
+    pub resource_amount: i32,
+    pub carry_amount: i32,
     /// `gUsingCarbon`: the wood icon's variant.
     pub using_carbon: bool,
 }
@@ -99,10 +97,10 @@ pub struct EeScreensHudUnit {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensHudIcon {
     pub slot: u32,
-    pub icon: c_long,
-    pub rect_icon: c_long,
+    pub icon: i32,
+    pub rect_icon: i32,
     pub bitmap: u32,
-    pub improvement: c_long,
+    pub improvement: i32,
 }
 
 /// A group of attribute icons in the order the C++ shows them; `next` the next free icon after them.
@@ -110,33 +108,33 @@ pub struct EeScreensHudIcon {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensHudIcons {
     pub count: u32,
-    pub next: c_long,
+    pub next: i32,
     pub icons: [EeScreensHudIcon; 6],
 }
 
 // The improvements (`ee/EEImprovementIDs.h`).
-const AREA_EFFECT: c_long = 0;
-const ATTACK: c_long = 1;
-const ARROW_ARMOR: c_long = 2;
-const GUN_ARMOR: c_long = 3;
-const LASER_ARMOR: c_long = 4;
-const MISSILE_ARMOR: c_long = 5;
-const PIERCE_ARMOR: c_long = 6;
-const SHOCK_ARMOR: c_long = 7;
-const RANGE: c_long = 11;
-const REPAIR: c_long = 12;
-const SPEED: c_long = 14;
-const TRANSPORT: c_long = 15;
+const AREA_EFFECT: i32 = 0;
+const ATTACK: i32 = 1;
+const ARROW_ARMOR: i32 = 2;
+const GUN_ARMOR: i32 = 3;
+const LASER_ARMOR: i32 = 4;
+const MISSILE_ARMOR: i32 = 5;
+const PIERCE_ARMOR: i32 = 6;
+const SHOCK_ARMOR: i32 = 7;
+const RANGE: i32 = 11;
+const REPAIR: i32 = 12;
+const SPEED: i32 = 14;
+const TRANSPORT: i32 = 15;
 
 // The unit categories and types the box tests (`ee/EEUnitClassIDs.h`).
-const CATEGORY_RESOURCE: c_ulong = 1;
-const CATEGORY_LAND_CITIZEN: c_ulong = 6;
-const CATEGORY_NAVAL_CITIZEN: c_ulong = 0x16;
-const CATEGORY_AIR_ANIMAL: c_ulong = 0x1c;
+const CATEGORY_RESOURCE: u32 = 1;
+const CATEGORY_LAND_CITIZEN: u32 = 6;
+const CATEGORY_NAVAL_CITIZEN: u32 = 0x16;
+const CATEGORY_AIR_ANIMAL: u32 = 0x1c;
 /// The flaming archers and the royal cuirassier (their power on the fourth bar).
-const FLAMING_TYPES: [c_ulong; 4] = [0x2d6, 0x2d9, 0x2dd, 0xec];
+const FLAMING_TYPES: [u32; 4] = [0x2d6, 0x2d9, 0x2dd, 0xec];
 
-fn group(start: c_long, entries: &[(u32, bool, u32, c_long)], armor: bool) -> EeScreensHudIcons {
+fn group(start: i32, entries: &[(u32, bool, u32, i32)], armor: bool) -> EeScreensHudIcons {
     let mut out = EeScreensHudIcons::default();
     let mut next = start;
     for (k, &(slot, shown, bitmap, improvement)) in entries.iter().enumerate() {
@@ -169,7 +167,7 @@ pub fn fill_icons(unit: &EeScreensHudUnit) -> EeScreensHudIcons {
 }
 
 /// `FillArmorAttributes`' icons from icon `start`: the armor kinds the class upgrades.
-pub fn armor_icons(start: c_long, upgrades: [bool; 6]) -> EeScreensHudIcons {
+pub fn armor_icons(start: i32, upgrades: [bool; 6]) -> EeScreensHudIcons {
     let kinds = [
         (8, SHOCK_ARMOR),
         (10, PIERCE_ARMOR),
@@ -178,7 +176,7 @@ pub fn armor_icons(start: c_long, upgrades: [bool; 6]) -> EeScreensHudIcons {
         (16, MISSILE_ARMOR),
         (18, LASER_ARMOR),
     ];
-    let mut entries = [(0u32, false, 0u32, 0 as c_long); 6];
+    let mut entries = [(0u32, false, 0u32, 0_i32); 6];
     for (k, &(bitmap, improvement)) in kinds.iter().enumerate() {
         entries[k] = (4 + k as u32, upgrades[k], bitmap, improvement);
     }
@@ -186,7 +184,7 @@ pub fn armor_icons(start: c_long, upgrades: [bool; 6]) -> EeScreensHudIcons {
 }
 
 /// `Fill`'s transport icon at icon `start`: a carrying class whose owner is friendly.
-pub fn transport_icon(start: c_long, unit: &EeScreensHudUnit) -> EeScreensHudIcons {
+pub fn transport_icon(start: i32, unit: &EeScreensHudUnit) -> EeScreensHudIcons {
     group(start, &[(12, unit.class_transport > 0 && unit.friendly, 46, TRANSPORT)], false)
 }
 
@@ -200,11 +198,11 @@ pub struct EeScreensHudFillBars {
     pub kind: u32,
     /// 0 the second bar (control 0x1f), 1 the third (0x33), 2 the fourth (0x32).
     pub bar: u32,
-    pub max: c_long,
-    pub current: c_long,
+    pub max: i32,
+    pub current: i32,
     pub garrison: bool,
-    pub garrison_max: c_long,
-    pub garrison_current: c_long,
+    pub garrison_max: i32,
+    pub garrison_current: i32,
 }
 
 /// The power bar: with the box's two extra bars, the flaming archers' and the royal cuirassier's on the fourth, a
@@ -255,37 +253,37 @@ pub fn fill_bars(unit: &EeScreensHudUnit) -> EeScreensHudFillBars {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensHudRefresh {
     pub hit_points: bool,
-    pub hit_points_text: [c_long; 2],
-    pub hit_points_bonus: c_long,
+    pub hit_points_text: [i32; 2],
+    pub hit_points_bonus: i32,
     /// The attack, range, speed, area effect and repair icons' "base+bonus".
-    pub attributes: [[c_long; 2]; 5],
-    pub cargo: [c_long; 2],
+    pub attributes: [[i32; 2]; 5],
+    pub cargo: [i32; 2],
     /// 0 none, 1 flight time (the second bar), 2 power (on `bar`, as [`power_bar`]).
     pub kind: u32,
     pub bar: u32,
-    pub bar_text: [c_long; 2],
-    pub bar_bonus: c_long,
-    pub bar_max: c_long,
-    pub bar_current: c_long,
+    pub bar_text: [i32; 2],
+    pub bar_bonus: i32,
+    pub bar_max: i32,
+    pub bar_current: i32,
     pub garrison: bool,
-    pub garrison_text: [c_long; 2],
-    pub garrison_max: c_long,
-    pub garrison_current: c_long,
+    pub garrison_text: [i32; 2],
+    pub garrison_max: i32,
+    pub garrison_current: i32,
     /// The carried resource: shown, its icon's bitmap (-1: the icon left as it is), "%ld/%ld" of the amount and
     /// the capacity (a citizen) or "%ld" of the amount.
     pub resource: bool,
-    pub resource_bitmap: c_long,
+    pub resource_bitmap: i32,
     pub resource_pair: bool,
-    pub resource_text: [c_long; 2],
+    pub resource_text: [i32; 2],
 }
 
 /// `(long)((float)v + 0.5f)`.
-fn rounded(v: c_long) -> c_long {
+fn rounded(v: i32) -> i32 {
     float_to_long(v as f32 + 0.5)
 }
 
 /// "+ %ld" of a bonus: `theBonus >= 0.0f ? (long)(theBonus + 0.5f) : 0`.
-fn bonus(v: f32) -> c_long {
+fn bonus(v: f32) -> i32 {
     if v >= 0.0 {
         float_to_long(v + 0.5)
     } else {
@@ -293,7 +291,7 @@ fn bonus(v: f32) -> c_long {
     }
 }
 
-fn pair(base: f32, bonus: f32) -> [c_long; 2] {
+fn pair(base: f32, bonus: f32) -> [i32; 2] {
     let (a, b) = attribute_text(base, bonus);
     [a, b]
 }
@@ -327,7 +325,7 @@ pub fn refresh(unit: &EeScreensHudUnit) -> EeScreensHudRefresh {
     out.attributes[4] = pair(u.class_repair as f32, u.stats_repair.wrapping_sub(u.stats_class_repair) as f32);
     if u.complex {
         // the cargo: an `unsigned long` amount
-        let amount = u.complex_class_transport.wrapping_sub(u.cargo_room) as c_ulong;
+        let amount = u.complex_class_transport.wrapping_sub(u.cargo_room) as u32;
         out.cargo = [float_to_long(amount as f32 + 0.5), rounded(u.class_transport)];
         if u.class_flight_time > 0 {
             out.kind = 1;
@@ -387,7 +385,7 @@ mod tests {
         assert_eq!(attribute_text(12.0, 3.4), (12, 3));
         assert_eq!(attribute_text(12.0, 2.5), (12, 3));
         assert_eq!(attribute_text(12.0, -2.6), (9, 0));
-        assert_eq!(attribute_text(f32::NAN, 1.0), (c_long::MIN, 1));
+        assert_eq!(attribute_text(f32::NAN, 1.0), (i32::MIN, 1));
         assert_eq!(attribute_text(1.0, f32::NAN), (1, 0));
     }
 
@@ -469,7 +467,7 @@ mod tests {
         let plan = refresh(&unit);
         assert_eq!((plan.hit_points_text, plan.hit_points_bonus), ([37, 120], 20));
         // the cargo is an unsigned long: a negative amount wraps
-        assert_eq!(plan.cargo[0], float_to_long((-2i64 as c_ulong) as f32 + 0.5));
+        assert_eq!(plan.cargo[0], float_to_long((-2i64 as u32) as f32 + 0.5));
         assert_eq!((plan.resource_bitmap, plan.resource_pair, plan.resource_text), (48, true, [9, 10]));
         let none = refresh(&EeScreensHudUnit { resource_type: 1, resource_amount: 9, ..unit });
         assert!(!none.resource);

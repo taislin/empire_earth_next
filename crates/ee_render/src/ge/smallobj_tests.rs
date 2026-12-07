@@ -52,7 +52,7 @@ fn counted(rust: *mut c_void) -> usize {
     testing::new_counted(rust)
 }
 
-fn refcount(o: usize) -> c_ulong {
+fn refcount(o: usize) -> u32 {
     // SAFETY: a live object of the tests
     unsafe { cppobj::reference_count(o) }
 }
@@ -94,7 +94,7 @@ unsafe extern "C" fn measure(_font: *const c_void, _text: *const c_char, length:
 
 static OPS: GeTextOps = GeTextOps { decode, next_chars, cp1252_byte_of: cp1252, measure };
 
-unsafe extern "C" fn host(_owner: *mut c_void, op: EeGeObjOp, obj: *mut c_void, a: isize, b: isize) -> isize {
+unsafe fn host(_owner: *mut c_void, op: EeGeObjOp, obj: *mut c_void, a: isize, b: isize) -> isize {
     let o = obj as usize;
     match op {
         EeGeObjOp::StrNew => {
@@ -103,7 +103,7 @@ unsafe extern "C" fn host(_owner: *mut c_void, op: EeGeObjOp, obj: *mut c_void, 
         }
         EeGeObjOp::WStrNew => {
             log(format!("{op:?} {a}"));
-            testing::new_uwstring(a as c_ulong) as isize
+            testing::new_uwstring(a as u32) as isize
         }
         EeGeObjOp::StrCopy => {
             let bytes = text_of(a as usize);

@@ -15,7 +15,7 @@
 //! The behaviour is `golden_getcert.txt` (whole-op sequences over the original's statements, recorded first) and
 //! `golden_cert.txt` (the reads). Reached by nothing in the game: the WON servers are gone.
 
-// c_long is 32 bits on Windows: its casts from and to i32 are needed elsewhere
+// i32 is 32 bits on Windows: its casts from and to i32 are needed elsewhere
 #![allow(clippy::unnecessary_cast)]
 
 use std::ffi::c_void;

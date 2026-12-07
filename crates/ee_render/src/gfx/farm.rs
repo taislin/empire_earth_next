@@ -27,7 +27,6 @@ pub trait FarmTerrain {
 }
 
 /// A field: its tile area (`mArea`), vertex row length (`mRowLength`) and the farm's tile size (as a float).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxFarmField {
     pub left: f32,

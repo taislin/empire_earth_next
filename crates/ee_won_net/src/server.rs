@@ -345,7 +345,6 @@ pub fn run_hook<E: RequestEnv + ?Sized>(e: &mut E) {
 }
 
 /// A completed op the exchange tracks (`CallbackHook`'s argument): track id 2 the peer auth, 1 a socket op.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeWonServerReqDone {
     pub killed: bool,

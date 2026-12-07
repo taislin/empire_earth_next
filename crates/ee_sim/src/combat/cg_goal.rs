@@ -9,8 +9,6 @@
 // `c_long` is 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use std::os::raw::c_long;
-
 use crate::combat::goals::*;
 use ee_base::math::types::GeTransformation;
 
@@ -158,7 +156,7 @@ pub fn heal_location_condition<H: CgHost + ?Sized>(h: &mut H, unit: u64, event: 
     op(h, EE_UNITS_CG_LOCATION, unit, 0, m.as_mut_ptr() as i64);
     let t = crate::combat::geometry::matrix(&m);
     face_yaw_with(0.0, t, |turned| {
-        op(h, EE_UNITS_CG_SET_TRANSFORMATION, unit, 0, turned as *const GeTransformation as i64);
+        op(h, EE_UNITS_CG_SET_TRANSFORMATION, unit, 0, core::ptr::from_ref(turned) as usize as i64);
     })
 }
 
@@ -238,14 +236,7 @@ impl<H: CgHost + ?Sized> Reads<'_, H> {
                 let mut p = [0.0f32; 3];
                 self.op(EE_UNITS_CG_GROUND_TARGET, self.goal, p.as_mut_ptr() as i64);
                 let (x, y) = (ee_base::math::um::floor(p[0]), ee_base::math::um::floor(p[1]));
-                b(self.h.cg(
-                    EE_UNITS_CG_CAN_REACH_TILE,
-                    self.unit,
-                    0,
-                    x as c_long as i64,
-                    y as c_long as i64,
-                    &mut [0.0; 4],
-                ))
+                b(self.h.cg(EE_UNITS_CG_CAN_REACH_TILE, self.unit, 0, x as i32 as i64, y as i32 as i64, &mut [0.0; 4]))
             }
             EE_COMBAT_READ_FACES_POINT => b(self.op(EE_UNITS_CG_FACES_POINT, self.goal, 0)),
             EE_COMBAT_READ_HEAL_IN_RANGE => {
@@ -294,8 +285,8 @@ pub fn condition<H: CgHost + ?Sized>(
     let mut i = h.fill_condition(kind, unit, event, target, complex);
     i.human = i32::from(op(h, EE_UNITS_CG_HUMAN, unit, 0, 0) != 0);
     if kind == EE_COMBAT_GOAL_ATTACK_UNIT {
-        i.goal_tile[0] = op(h, EE_UNITS_CG_ATTACK_TILE_X, unit, goal, 0) as c_long as i32;
-        i.goal_tile[1] = op(h, EE_UNITS_CG_ATTACK_TILE_Y, unit, goal, 0) as c_long as i32;
+        i.goal_tile[0] = op(h, EE_UNITS_CG_ATTACK_TILE_X, unit, goal, 0) as i32 as i32;
+        i.goal_tile[1] = op(h, EE_UNITS_CG_ATTACK_TILE_Y, unit, goal, 0) as i32 as i32;
         i.convert = i32::from(op(h, EE_UNITS_CG_CONVERT, unit, goal, 0) != 0);
     }
     let mut reads = Reads { kind: i.kind, event: i.event, unit, goal, class, impact: 0, h };
@@ -428,10 +419,7 @@ pub(crate) mod game {
             }
             // SAFETY: a repr(C) record of 4-byte fields (no padding) read as its bytes, as the C++ wrote it
             let bytes = unsafe {
-                std::slice::from_raw_parts(
-                    (i as *const EeCombatStepIn).cast::<u8>(),
-                    std::mem::size_of::<EeCombatStepIn>(),
-                )
+                std::slice::from_raw_parts(core::ptr::from_ref(i).cast::<u8>(), std::mem::size_of::<EeCombatStepIn>())
             };
             crate::app::capture_record::commit(TAG_CBGS, bytes);
         }

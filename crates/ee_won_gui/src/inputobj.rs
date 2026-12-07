@@ -18,10 +18,12 @@
 //! One deliberate difference: with an input history limit of 0 the original's trim popped an empty deque (UB);
 //! here the trim stops when the history is empty.
 
-use crate::handles::{self, HandleTable, Handled, StateCell as RefCell};
+use crate::handles::StateCell as RefCell;
 use std::collections::VecDeque;
 use std::ffi::c_void;
+use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use std::sync::Arc;
 
 use crate::guidraw::{self, EeWonDrawOp, EeWonInputPaint, EeWonTextMeasure};
 use crate::guiedit::{self, EeWonSel};
@@ -195,11 +197,27 @@ pub struct EeWonInput {
     real_gstr: AtomicPtr<crate::guistrobj::EeWonGstr>,
 }
 
-static INPUT_TABLE: HandleTable<EeWonInput> = HandleTable::new(18);
+/// Typed `Arc` handle to a live `EeWonInput`.
+#[derive(Clone)]
+pub struct InputRef(Arc<EeWonInput>);
 
-impl Handled for EeWonInput {
-    fn handle_table() -> &'static HandleTable<Self> {
-        &INPUT_TABLE
+impl Deref for InputRef {
+    type Target = EeWonInput;
+    fn deref(&self) -> &EeWonInput {
+        &self.0
+    }
+}
+
+impl InputRef {
+    /// A new Rust InputBox for `component`, registered for `component`.
+    pub fn new(component: *mut c_void, host: EeWonGuiHostFn) -> Self {
+        let arc = Arc::new(EeWonInput::new(component, host));
+        crate::registry::register_widget(component as usize, &arc, Some(crate::compkind::input_layer));
+        Self(arc)
+    }
+
+    pub(crate) fn into_arc(self) -> Arc<EeWonInput> {
+        self.0
     }
 }
 
@@ -210,6 +228,7 @@ impl Drop for EeWonInput {
             // SAFETY: the box's reference to its held text (the member's destructor)
             unsafe { crate::guistrobj::gstr_release(p) };
         }
+        crate::registry::cleanup_dead::<EeWonInput>(self.comp);
     }
 }
 
@@ -842,13 +861,13 @@ impl EeWonInput {
     }
 }
 
-unsafe extern "C" fn measure_string(ctx: *mut c_void, offset: i32, length: i32) -> i32 {
+unsafe fn measure_string(ctx: *mut c_void, offset: i32, length: i32) -> i32 {
     // SAFETY: the ctx is the box whose paint runs
     let b = unsafe { &*(ctx as *const EeWonInput) };
     b.text_width(offset, length)
 }
 
-unsafe extern "C" fn measure_char(ctx: *mut c_void, index: i32) -> i32 {
+unsafe fn measure_char(ctx: *mut c_void, index: i32) -> i32 {
     // SAFETY: as above
     let b = unsafe { &*(ctx as *const EeWonInput) };
     if index < 0 {
@@ -858,37 +877,7 @@ unsafe extern "C" fn measure_char(ctx: *mut c_void, index: i32) -> i32 {
     }
 }
 
-// ---- the C ABI
-
-/// A new Rust InputBox for the C++ `component`, its calls out through `host`.
-pub fn ee_won_input_new(component: *mut c_void, host: EeWonGuiHostFn) -> *mut EeWonInput {
-    let made = handles::insert(EeWonInput::new(component, host));
-    crate::registry::register(component, crate::registry::EeWonGuiKind::Input, made as *const std::ffi::c_void);
-    made
-}
-
-/// Safe internal free for a Rust InputBox handle.
-pub(crate) fn input_free(input: *mut EeWonInput) {
-    if !input.is_null() {
-        crate::registry::unregister(input as *const std::ffi::c_void);
-        // the held text's reference goes with the last `Arc` (`Drop`)
-        drop(handles::remove::<EeWonInput>(input as usize));
-    }
-}
-
-/// Safe internal call for a Rust InputBox handle.
-pub(crate) fn input_call(input: *const EeWonInput, call: EeWonInputCall, a: isize, b: isize, c: isize) -> isize {
-    handles::lookup::<EeWonInput>(input as usize).map_or(0, |i| i.call(call, a, b, c))
-}
-
-pub fn ee_won_input_free(input: *mut EeWonInput) {
-    input_free(input);
-}
-
-/// One of InputBox's methods (`EeWonInputCall`).
-pub fn ee_won_input_call(input: *const EeWonInput, call: EeWonInputCall, a: isize, b: isize, c: isize) -> isize {
-    input_call(input, call, a, b, c)
-}
+// ---- game helpers
 
 /// `InputBox::NumericFilter`'s verdict: digits only, with a leading minus sign allowed while the box's selection
 /// starts at 0 (the original read `theStr[0]`, the terminator of an empty text, and the UCRT's `isdigit`, which
@@ -907,7 +896,7 @@ pub(crate) fn numeric_filter(text: &[u32], sel_start: i32) -> bool {
 /// The game's input box `widget` filters its typed text with `InputBox::NumericFilter` (the original's
 /// `mInputFilter = InputBox::NumericFilter`; lobbydlg.rs's LAN port box). Nothing for a widget with no Rust box.
 pub fn set_numeric(widget: isize) {
-    if let Some(b) = crate::registry::lookup::<EeWonInput>(widget) {
+    if let Some(b) = crate::registry::lookup_arc::<EeWonInput>(widget) {
         b.numeric.store(true, Ordering::Relaxed);
     }
 }
@@ -915,18 +904,19 @@ pub fn set_numeric(widget: isize) {
 /// The game's input box `widget`'s `GetText()`: its Rust box's real text (a `GUIString`'s text pointer, the box's
 /// reference). None for a widget with no Rust box.
 pub fn game_real_text(widget: isize) -> Option<isize> {
-    let b = crate::registry::lookup::<EeWonInput>(widget)?;
+    let b = crate::registry::lookup_arc::<EeWonInput>(widget)?;
     Some(b.real_gstr.load(Ordering::Acquire) as isize)
 }
 
-/// `InputBox::GetText()`: the box's real text as a `const GUIString&` (the box's one text pointer).
-pub fn ee_won_input_real_text(input: *const EeWonInput) -> *const c_void {
-    handles::lookup::<EeWonInput>(input as usize).map_or(std::ptr::null(), |i| i.real_gstr.as_ptr() as *const c_void)
+impl EeWonInput {
+    /// `InputBox::GetText()`: the box's real text as a `const GUIString&` (the box's one text pointer).
+    pub fn real_text_ptr(&self) -> *const c_void {
+        self.real_gstr.as_ptr() as *const c_void
+    }
 }
 
 /// Where the game's InputBox keeps the members its host reads and writes (offsets in an `InputBox`, and `Font::mRust`;
 /// GuiHost.cpp registers them at static initialisation; R6 WON GUI round 41).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EeWonInputAt {
     /// `mText` (a GUIString: its text's pointer; the real text is the Rust box's)
@@ -972,7 +962,6 @@ pub(crate) fn game_set_font(me: isize, font: isize) -> Option<isize> {
 /// for the other ops.
 pub(crate) fn game_host_op(me: isize, op: Op, a: isize, b: isize) -> Option<isize> {
     use crate::guistrobj::{EeWonGstr, EeWonGuiStrBuf, EE_WON_GSTR_DATA_AT, EE_WON_GSTR_WCHAR};
-    use crate::platfont::{ee_won_plat_font_width, font_char_width, font_metric};
     if !crate::compobj::is_game() || me == 0 {
         return None;
     }
@@ -981,18 +970,17 @@ pub(crate) fn game_host_op(me: isize, op: Op, a: isize, b: isize) -> Option<isiz
     // SAFETY (the reads and writes below): the game's live input box `me` (the host's), each member at its
     // registered offset; its font and icon are live (its SmartPtrs hold them)
     let word = |off: usize| unsafe { *(m(off) as *const isize) };
-    // SAFETY: as above
-    let font = || unsafe { *((word(at.font) as usize + at.font_rust) as *const *const crate::platfont::EeWonPlatFont) };
+    let font = || crate::platfont::made_plat_font(word(at.font));
     // SAFETY: as above: the shown text's block
     let shown = || unsafe { &*((word(at.text) as usize + EE_WON_GSTR_DATA_AT) as *const EeWonGuiStrBuf) };
     // SAFETY: as above: the icon a live image handle or NULL
     let icon = || unsafe { crate::imgobj::image_of(word(at.icon)) };
     // SAFETY: as above: the box's record (no reference outlives its statement)
     let rec = || unsafe { &mut *crate::records::input_box(me) };
-    let rust = || crate::registry::lookup::<EeWonInput>(me);
+    let rust = || crate::registry::lookup_arc::<EeWonInput>(me);
     Some(match op {
-        Op::FontHeight => font_metric(font(), 0) as isize,
-        Op::FontCharWidth => font_char_width(font(), a as i32) as isize,
+        Op::FontHeight => font().map_or(0, |f| f.metric(0) as isize),
+        Op::FontCharWidth => font().map_or(0, |f| f.char_width(a as i32) as isize),
         Op::TextWidth | Op::TextWidthAll => {
             let t = shown();
             let (o, n) = if op == Op::TextWidth { (a as u16 as usize, b as u16) } else { (0, t.length) };
@@ -1000,12 +988,15 @@ pub(crate) fn game_host_op(me: isize, op: Op, a: isize, b: isize) -> Option<isiz
                 0
             } else {
                 // SAFETY: as above: units `o .. o + n` of the shown text (the caller's range)
-                (unsafe { ee_won_plat_font_width(font(), (t.text as *const u8).add(o * EE_WON_GSTR_WCHAR).cast(), n) })
-                    as isize
+                font().map_or(0, |f| unsafe {
+                    f.width_raw((t.text as *const u8).add(o * EE_WON_GSTR_WCHAR).cast(), n) as isize
+                })
             }
         }
-        Op::TextCharWidth => font_char_width(font(), shown().unit(a as usize, EE_WON_GSTR_WCHAR) as i32) as isize,
-        Op::FontStringM => font_char_width(font(), i32::from(b'M')) as isize,
+        Op::TextCharWidth => {
+            font().map_or(0, |f| f.char_width(shown().unit(a as usize, EE_WON_GSTR_WCHAR) as i32) as isize)
+        }
+        Op::FontStringM => font().map_or(0, |f| f.char_width(i32::from(b'M')) as isize),
         Op::TextStoreText => {
             // `(a == 0 ? mText : mRealText) = *(const GUIString*)b`: the new text held, the old given back (the real
             // text the Rust box's)

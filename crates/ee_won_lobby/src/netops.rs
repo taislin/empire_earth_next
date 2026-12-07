@@ -62,7 +62,7 @@ fn held(o: *mut c_void) -> isize {
 }
 
 /// The op's answer, or none for an op the host keeps (or an unbound table).
-pub fn lobby_op(op: Op, a: *mut c_void, b: *mut c_void, c: isize, d: isize) -> Option<isize> {
+pub(crate) fn lobby_op(op: Op, a: *mut c_void, b: *mut c_void, c: isize, d: isize) -> Option<isize> {
     if !net::bound() {
         return None;
     }
@@ -90,7 +90,7 @@ pub fn lobby_op(op: Op, a: *mut c_void, b: *mut c_void, c: isize, d: isize) -> O
             }
             0
         }
-        Op::LanSocketLastTime => net::lan_socket(a).map_or(0, |l| l.last_message_time() as std::ffi::c_long as isize),
+        Op::LanSocketLastTime => net::lan_socket(a).map_or(0, |l| l.last_message_time() as i32 as isize),
         Op::LanSocketStamp => {
             if let Some(l) = net::lan_socket(a) {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
@@ -187,7 +187,7 @@ pub fn lobby_op(op: Op, a: *mut c_void, b: *mut c_void, c: isize, d: isize) -> O
 }
 
 /// The saved game transfer's host ops on the network objects (EELobbyGameHost.cpp's), or none for the host's.
-pub fn xfer_op(op: crate::eexfer::EeWonEeXferOp, a: isize) -> Option<isize> {
+pub(crate) fn xfer_op(op: crate::eexfer::EeWonEeXferOp, a: isize) -> Option<isize> {
     use crate::eexfer::EeWonEeXferOp as X;
     if !net::bound() {
         return None;
@@ -217,7 +217,7 @@ pub fn xfer_op(op: crate::eexfer::EeWonEeXferOp, a: isize) -> Option<isize> {
 
 /// RoutingLogic's host ops on the network objects, the clock and the time (RoutingLogic.cpp's), or none for the
 /// host's.
-pub fn route_op(op: crate::routelogic::EeWonRouteLogicOp, a: isize, b: isize, c: isize) -> Option<isize> {
+pub(crate) fn route_op(op: crate::routelogic::EeWonRouteLogicOp, a: isize, b: isize, c: isize) -> Option<isize> {
     use crate::routelogic::EeWonRouteLogicOp as R;
     if !net::bound() {
         return None;

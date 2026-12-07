@@ -18,7 +18,10 @@ unsafe fn dispatch(target: *const c_void, call: u32, a: isize, b: isize, f: *mut
     // SAFETY: the call numbers are EeUiListCall's (the golden's)
     let c = unsafe { core::mem::transmute::<u32, EeUiListCall>(call) };
     // SAFETY: the target is the live list box; `f` is four live floats
-    let r = unsafe { ee_ui_list_call(target as *const EeUiList, c, a, b, f) };
+    let r = unsafe {
+        let l = &*(target as *const Option<ListRef>);
+        l.as_ref().map_or(0, |l| ee_ui_list_call(l, c, a, b, f))
+    };
     if c == EeUiListCall::CopyTextRectangle {
         // the driver traced the rectangle at the answered address
         // SAFETY: the answer is the object's own rectangle; `f` is four live floats
@@ -32,28 +35,31 @@ unsafe fn dispatch(target: *const c_void, call: u32, a: isize, b: isize, f: *mut
 /// constructor's `CheckScrollBar`).
 fn replay(golden: &str) -> usize {
     let r = Replay::new(golden, dispatch);
-    let mut obj: *mut EeUiList = core::ptr::null_mut();
+    let slot: *mut Option<ListRef> = Box::into_raw(Box::new(None));
+    r.target.set(slot as *const c_void);
     r.run(|r, w| match w[0] {
         "new" => {
             let (o, h) = r.host();
-            let line_height: c_ulong = w[1].parse().unwrap();
+            let line_height: u32 = w[1].parse().unwrap();
             let auto = w[2] == "1";
-            let border: c_ulong = w[3].parse().unwrap();
-            obj = LISTS.insert(EeUiList::new(Host::new(o, h), line_height, auto, border));
-            r.target.set(obj as *const c_void);
+            let border: u32 = w[3].parse().unwrap();
+            let l = std::sync::Arc::new(EeUiList::new(Host::new(o, h), line_height, auto, border));
             let mut f = [0.0f32; 4];
             // SAFETY: made above
-            unsafe { ee_ui_list_call(obj, EeUiListCall::CheckScrollBar, 0, 0, f.as_mut_ptr()) };
+            unsafe { ee_ui_list_call(&l, EeUiListCall::CheckScrollBar, 0, 0, f.as_mut_ptr()) };
+            unsafe { *slot = Some(l) };
             true
         }
         "free" => {
-            // SAFETY: made by "new"
-            unsafe { ee_ui_list_free(obj) };
-            obj = core::ptr::null_mut();
+            if let Some(l) = unsafe { (*slot).take() } {
+                ee_ui_list_free(&l);
+            }
             true
         }
         _ => false,
     });
+    // SAFETY: made above
+    drop(unsafe { Box::from_raw(slot) });
     r.checked.get()
 }
 
@@ -124,7 +130,7 @@ unsafe extern "C" fn eq(a: *const c_void, b: *const c_void) -> bool {
 }
 
 /// A host answering every op 0 but the line count (the virtual `GetNumLines`), read from the object.
-unsafe extern "C" fn host(o: *mut c_void, op: Op, _: isize, _: isize, _: isize, _: isize, _: *mut f32) -> isize {
+unsafe fn host(o: *mut c_void, op: Op, _: isize, _: isize, _: isize, _: isize, _: *mut f32) -> isize {
     if op == Op::ListNumLines && !o.is_null() {
         // SAFETY: the test's list (set below)
         return unsafe { (*(o as *const EeUiList)).line_count(0) as isize };
@@ -166,7 +172,5 @@ fn the_lines_are_owned_inserted_found_and_freed() {
     assert!(o.line(0, 99).is_null());
     o.delete_all();
     assert_eq!(o.line_count(0), 0);
-    let p = LISTS.insert(*o);
-    // SAFETY: made above
-    unsafe { ee_ui_list_free(p) };
+    ee_ui_list_free(&o);
 }

@@ -12,26 +12,24 @@
 #![allow(clippy::unnecessary_cast, clippy::missing_safety_doc, clippy::absurd_extreme_comparisons)]
 
 use crate::gamecpp::pobj;
-use std::ffi::{c_long, c_ulong, c_void};
-use std::ptr::addr_of_mut;
+use std::ffi::c_void;
 
 use ee_base::fs::CppFile;
 use ee_base::math::types::GeTransformation;
 use ee_sim::ai::next_game::schedule;
-use ee_sim::app::active_ffi::{ee_app_active_list, ee_app_active_set, ee_app_active_set_list};
+use ee_sim::app::active_ffi::{active_list, active_set_list, ee_app_active_set};
 use ee_sim::astar::cm_file::ee_astar_cm_load_regions;
 use ee_sim::astar::cm_io;
 use ee_sim::astar::pm::{load_part, save_part, SavedPart};
-use ee_sim::combat::regions::{ee_combat_regions_order, ee_combat_regions_restore, EeCombatUnitRegions};
-use ee_sim::cp::player_game::ee_cp_pl_state_block;
+use ee_sim::combat::regions::{regions_order, regions_restore, EeCombatUnitRegions};
+use ee_sim::cp::player_game::{apply_loaded_zones, cp_state_block, LoadedCpBlock};
 use ee_sim::save_versions::*;
 use ee_sim::units::group_host::{ee_units_groups_load_active, ee_units_groups_save_active};
 use ee_sim::units::player_save::EeUnitsPlayerSaveIo;
 use ee_sim::units::save_prim::game::ee_units_save_primitive;
 use ee_sim::units::world_save::*;
-use ee_sim::world::layout::EeWorldLayout;
 use ee_sim::world::unit_fields::{EeUnitsComplexUnitFields, EeUnitsRtsUnitFields, EeUnitsUnitFields};
-use ee_sim::world::view::{ClassView, MapView, WorldRead};
+use ee_sim::world::view::{ClassView, MapView};
 
 use super::persistent::{after_load, Pf, PF_BEYOND_END, PF_OK};
 use super::{h, hp, O, P};
@@ -43,9 +41,9 @@ pub struct EePWorldHelperFields {
     pub mTimeOfDay: f32,
     pub mZoom: f32,
     pub mGameSpeed: f32,
-    pub mPopulationLimit: c_ulong,
-    pub mNumberOfWondersToWin: c_ulong,
-    pub mTownIDCounter: c_long,
+    pub mPopulationLimit: u32,
+    pub mNumberOfWondersToWin: u32,
+    pub mTownIDCounter: i32,
     pub mHerdIDCounter: u16,
     pub mC36: i8,
     pub mVictoryEnabled: bool,
@@ -56,11 +54,10 @@ pub struct EePWorldHelperFields {
 }
 
 /// The host's context: the file and its version (null at the first tick's restore).
-#[repr(C)]
 struct PwCtx {
     file: P,
-    major: c_ulong,
-    minor: c_ulong,
+    major: u32,
+    minor: u32,
 }
 
 /// `EEPWorldHelper::mScenarioManager` (after the tag; EESaveLoad.cpp's static_assert).
@@ -77,8 +74,7 @@ fn fields(helper: P) -> *mut EePWorldHelperFields {
 
 /// `&gWorld.mUnits` (the chain's head: its one member, `mFirst`, is what a unit link's pointer reaches).
 fn chain_head() -> P {
-    let l = ee_sim::world::layout::layout();
-    (l.world_address + l.world_units_first) as P
+    super::records::g_world() + core::mem::offset_of!(super::global_objects::WorldM, mUnits)
 }
 
 fn rts<'a>(u: P) -> &'a mut EeUnitsRtsUnitFields {
@@ -87,37 +83,15 @@ fn rts<'a>(u: P) -> &'a mut EeUnitsRtsUnitFields {
 }
 
 fn unf<'a>(u: P) -> &'a mut EeUnitsUnitFields {
-    // SAFETY: as rts
-    unsafe { &mut *crate::gamecpp::records::un_fields(u) }
+    crate::gamecpp::records::un(u)
 }
 
 fn cxf<'a>(cx: P) -> &'a mut EeUnitsComplexUnitFields {
-    // SAFETY: a live complex unit's record
-    unsafe { &mut *crate::gamecpp::records::cx_fields(cx) }
+    crate::gamecpp::records::cx(cx)
 }
 
-fn num_players() -> c_ulong {
+fn num_players() -> u32 {
     super::message::num_players()
-}
-
-// ---- the members the world layout places (ee_sim world layout.rs, the views' offsets): the map, its tiles' array
-// and unit-region table, a tile's terrain type and first node, a node's unit and next, a player's first unit, a
-// unit's next (were EEPWorldHelper.cpp's one-statement cases)
-
-fn lay() -> &'static EeWorldLayout {
-    ee_sim::world::layout::layout()
-}
-
-/// The member of type T at `object + offset`.
-fn at<T: Copy>(object: P, offset: u64) -> T {
-    // SAFETY: a live object of the world whose member of type T the layout places there
-    unsafe { *((object + offset as usize) as *const T) }
-}
-
-/// The member of type T at `object + offset` set to `value`.
-fn put<T>(object: P, offset: u64, value: T) {
-    // SAFETY: as at
-    unsafe { *((object + offset as usize) as *mut T) = value }
 }
 
 /// `gWorld.mMap` (0: none).
@@ -128,14 +102,17 @@ fn map() -> P {
 /// The map's `mSize` (tiles per side).
 fn map_size(map: P) -> i64 {
     // SAFETY: the world's map, read on the thread that holds the world
-    let token = unsafe { WorldRead::begin() };
+    let token = crate::gamecpp::records::world_read();
     // SAFETY: as above
     unsafe { MapView::of(&token, map as u64) }.map_or(0, |m| m.size())
 }
 
 /// The map's `mTiles[i]`.
 fn map_tile_at(map: P, i: i64) -> P {
-    at(at::<P>(map, lay().map_tiles), i as u64 * std::mem::size_of::<P>() as u64)
+    if map == 0 {
+        return 0;
+    }
+    super::map::map_rts_tile(map, i)
 }
 
 fn player(i: u64) -> P {
@@ -144,19 +121,19 @@ fn player(i: u64) -> P {
 
 /// `EEPlayer::GetUnit(id)` (rts units.rs, through the shims' FFI).
 #[cfg(not(test))]
-fn player_unit(pl: P, id: c_ulong) -> P {
+fn player_unit(pl: P, id: u32) -> P {
     crate::rts::units::player_unit(&mut ee_base::shim::ShimFfi, pl, id)
 }
 #[cfg(test)]
-fn player_unit(_: P, _: c_ulong) -> P {
+fn player_unit(_: P, _: u32) -> P {
     0
 }
 
-fn unit_id(u: P) -> c_ulong {
+fn unit_id(u: P) -> u32 {
     rts(u).mUnitID
 }
 
-fn world_unit(id: c_ulong) -> P {
+fn world_unit(id: u32) -> P {
     crate::gamecpp::gameops_direct::world_unit(0, &[id as i64], &[]) as usize
 }
 
@@ -187,7 +164,7 @@ pub(super) fn ee_gamecpp_pwh_from_world(helper: *mut c_void, world: *mut c_void)
         (*f).mTimeOfDay = crate::gamecpp::records::world(w).mTimeOfDay;
         (*f).mZoom = super::camera_io::zoom();
         (*f).mGameSpeed = crate::gamecpp::records::world_rts(w).mGameSpeed;
-        (*f).mPopulationLimit = crate::gamecpp::records::world_rts(w).mPopulationLimit as c_ulong;
+        (*f).mPopulationLimit = crate::gamecpp::records::world_rts(w).mPopulationLimit as u32;
         (*f).mNumberOfWondersToWin = crate::gamecpp::records::world(w).mNumberOfWondersToWin;
         (*f).mC36 = 0;
     }
@@ -206,34 +183,32 @@ pub(super) fn ee_gamecpp_pwh_from_world(helper: *mut c_void, world: *mut c_void)
 
 /// `EEPWorldHelper::Load`: the teams, world settings and id counters (the Carbon flag from 0.239 on), the running
 /// state (from 0.254: world_save.rs), then the chat log and the main game form; only the form's error.
-pub fn ee_gamecpp_pwh_load(helper: *mut c_void, major: c_ulong, minor: c_ulong, file: *mut c_void) -> c_long {
+pub fn ee_gamecpp_pwh_load(helper: *mut c_void, major: u32, minor: u32, file: *mut c_void) -> i32 {
     let (helper, file) = (helper as P, Pf(file as P));
     super::teams::helper_load(helper, major, minor, file);
-    let f = fields(helper);
-    // SAFETY: the helper's members, each address taken for one read
-    unsafe {
-        file.read_ulong(addr_of_mut!((*f).mNumberOfWondersToWin));
-        file.read_f32(addr_of_mut!((*f).mTimeOfDay));
-        file.read_i8(addr_of_mut!((*f).mC36));
-        file.read_f32(addr_of_mut!((*f).mZoom));
-        file.read_ulong(addr_of_mut!((*f).mPopulationLimit));
-        file.read_f32(addr_of_mut!((*f).mGameSpeed));
-        file.read_bool(addr_of_mut!((*f).mVictoryEnabled));
-        file.read_bool(addr_of_mut!((*f).mUnitImprovementsAllowed));
-        file.read_bool(addr_of_mut!((*f).mTeamsLocked));
-        file.read_bool(addr_of_mut!((*f).mCheatsEnabled));
-        file.read_long(addr_of_mut!((*f).mTownIDCounter));
-        file.read_u16(addr_of_mut!((*f).mHerdIDCounter));
-        if major <= 0 && minor < 0xef {
-            (*f).mUsingCarbon = false;
-        } else {
-            file.read_bool(addr_of_mut!((*f).mUsingCarbon));
-        }
+    // SAFETY: the helper's live record
+    let f = unsafe { &mut *fields(helper) };
+    file.read_ulong(&mut f.mNumberOfWondersToWin);
+    file.read_f32(&mut f.mTimeOfDay);
+    file.read_i8(&mut f.mC36);
+    file.read_f32(&mut f.mZoom);
+    file.read_ulong(&mut f.mPopulationLimit);
+    file.read_f32(&mut f.mGameSpeed);
+    file.read_bool(&mut f.mVictoryEnabled);
+    file.read_bool(&mut f.mUnitImprovementsAllowed);
+    file.read_bool(&mut f.mTeamsLocked);
+    file.read_bool(&mut f.mCheatsEnabled);
+    file.read_long(&mut f.mTownIDCounter);
+    file.read_u16(&mut f.mHerdIDCounter);
+    if major <= 0 && minor < 0xef {
+        f.mUsingCarbon = false;
+    } else {
+        file.read_bool(&mut f.mUsingCarbon);
     }
     if EESaveHasLiveState(major, minor) {
         let mut ctx = PwCtx { file: file.0, major, minor };
         // SAFETY: the context lives for the call; the host answers its operations
-        unsafe { ee_units_world_load_live(&mut ctx as *mut PwCtx as *mut c_void, ee_gamecpp_pworld_host) };
+        ee_units_world_load_live(core::ptr::from_mut(&mut ctx).cast(), ee_gamecpp_pworld_host);
     }
     // SAFETY: the live file (the chat log's; the tests have no screens)
     #[cfg(not(test))]
@@ -244,19 +219,18 @@ pub fn ee_gamecpp_pwh_load(helper: *mut c_void, major: c_ulong, minor: c_ulong, 
 }
 
 /// `gUIManager->GetMainGameForm()->Load` / `Save`: its two blinking flags (screens hud_more_ffi.rs).
-fn main_form_io(file: Pf, major: c_ulong, minor: c_ulong, save: bool) -> c_long {
+fn main_form_io(file: Pf, major: u32, minor: u32, save: bool) -> i32 {
     #[cfg(not(test))]
     {
         let f = crate::gamecpp::records::main_form().expect("the main game form");
-        let (info, button) = (addr_of_mut!(f.mInfoBlinking), addr_of_mut!(f.mIsButtonBlinking));
         if save {
-            // SAFETY: the live form's flags
-            let (info, button) = unsafe { (*info, *button) };
-            crate::screens::hud_more_ffi::ee_screens_mff_save(info, button, file.0) as c_long
+            crate::screens::hud_more_ffi::ee_screens_mff_save(f.mInfoBlinking, f.mIsButtonBlinking, file.0) as i32
         } else {
-            let (info, button) = (info as usize, button as usize);
-            crate::screens::hud_more_ffi::ee_screens_mff_load(info, button, major as u32, minor as u32, file.0)
-                as c_long
+            let (info, button) = (
+                std::ptr::from_mut(&mut f.mInfoBlinking) as usize,
+                std::ptr::from_mut(&mut f.mIsButtonBlinking) as usize,
+            );
+            crate::screens::hud_more_ffi::ee_screens_mff_load(info, button, major as u32, minor as u32, file.0) as i32
         }
     }
     #[cfg(test)]
@@ -268,7 +242,7 @@ fn main_form_io(file: Pf, major: c_ulong, minor: c_ulong, save: bool) -> c_long 
 
 /// `EEPWorldHelper::Save`: as Load's order (the Carbon flag always), the running state, the chat log and the main game
 /// form; only the form's error.
-pub fn ee_gamecpp_pwh_save(helper: *mut c_void, major: c_ulong, minor: c_ulong, file: *mut c_void) -> c_long {
+pub fn ee_gamecpp_pwh_save(helper: *mut c_void, major: u32, minor: u32, file: *mut c_void) -> i32 {
     let (helper, file) = (helper as P, Pf(file as P));
     super::teams::helper_save(helper, file);
     // SAFETY: the helper's members (no C++ call changes them while they are written)
@@ -289,7 +263,7 @@ pub fn ee_gamecpp_pwh_save(helper: *mut c_void, major: c_ulong, minor: c_ulong, 
     if EESaveHasLiveState(major, minor) {
         let mut ctx = PwCtx { file: file.0, major, minor };
         // SAFETY: as Load's
-        unsafe { ee_units_world_save_live(&mut ctx as *mut PwCtx as *mut c_void, ee_gamecpp_pworld_host) };
+        ee_units_world_save_live(core::ptr::from_mut(&mut ctx).cast(), ee_gamecpp_pworld_host);
     }
     // SAFETY: the live file (the chat log's; the tests have no screens)
     #[cfg(not(test))]
@@ -352,7 +326,7 @@ fn is_primitive(op: i32) -> bool {
 }
 
 /// The save's part predicates (`EE_UNITS_WORLD_HAS`'s `a`).
-fn has_op(which: i64) -> Option<fn(c_ulong, c_ulong) -> bool> {
+fn has_op(which: i64) -> Option<fn(u32, u32) -> bool> {
     Some(match which {
         EE_UNITS_WORLD_HAS_RUNNING_STATE => EESaveHasRunningState,
         EE_UNITS_WORLD_HAS_REGION_ORDER => EESaveHasRegionOrder,
@@ -396,7 +370,7 @@ fn area_effects_part(file: *mut c_void, load: bool, which: i64) -> Option<i64> {
 ///
 /// # Safety
 /// `file` a live `FSFile`; `io` a live record.
-unsafe extern "C" fn file_primitive(file: *mut c_void, op: i32, _index: u32, io: *mut EeUnitsPlayerSaveIo) -> i32 {
+unsafe fn file_primitive(file: *mut c_void, op: i32, _index: u32, io: *mut EeUnitsPlayerSaveIo) -> i32 {
     // SAFETY: the caller's contract
     unsafe { ee_units_save_primitive(file, op, io) }
 }
@@ -416,9 +390,20 @@ fn rust_part(file: *mut c_void, load: bool, which: i64) -> Option<i64> {
     };
     let state = |what: u32| {
         // SAFETY: the saved game's file and its primitives
-        let r = unsafe { ee_cp_pl_state_block(file as u64, what + load as u32, file_primitive) } as i64;
+        let (r, loaded) = crate::sim_world::with_world_mut(|world| {
+            cp_state_block(world, file as u64, what + load as u32, file_primitive)
+        });
+        if let Some(block) = loaded {
+            ee_sim::world::game_hooks::after_load_world(Box::new(move |w| match block {
+                LoadedCpBlock::Timers => w.cp_timers.apply_loaded_timers(),
+                LoadedCpBlock::Claims(zones) => {
+                    w.cp_timers.apply_loaded_claims();
+                    apply_loaded_zones(w, zones);
+                }
+            }));
+        }
         if load {
-            r
+            i64::from(r)
         } else {
             0
         }
@@ -430,16 +415,14 @@ fn rust_part(file: *mut c_void, load: bool, which: i64) -> Option<i64> {
         EE_UNITS_WORLD_PART_GRAPH_SEARCHES => path(SavedPart::GraphSearches),
         EE_UNITS_WORLD_PART_EXPERIMENT_TIMERS => state(0),
         EE_UNITS_WORLD_PART_RESOURCE_STATE => state(2),
-        EE_UNITS_WORLD_PART_CONTINENT_REGIONS if load => (unsafe { ee_astar_cm_load_regions(file) }) as i64,
+        EE_UNITS_WORLD_PART_CONTINENT_REGIONS if load => ({ ee_astar_cm_load_regions(file) }) as i64,
         EE_UNITS_WORLD_PART_CONTINENT_REGIONS => {
-            unsafe { ee_sim::astar::world_view::registered().save_regions(file) };
+            ee_sim::astar::world_view::registered().save_regions(file);
             0
         }
-        EE_UNITS_WORLD_PART_ACTIVE_GROUPS if load => {
-            (unsafe { ee_units_groups_load_active(file, file_primitive) }) as i64
-        }
+        EE_UNITS_WORLD_PART_ACTIVE_GROUPS if load => ({ ee_units_groups_load_active(file, file_primitive) }) as i64,
         EE_UNITS_WORLD_PART_ACTIVE_GROUPS => {
-            unsafe { ee_units_groups_save_active(file, file_primitive) };
+            ee_units_groups_save_active(file, file_primitive);
             0
         }
         _ => return None,
@@ -545,11 +528,11 @@ pub unsafe extern "C" fn ee_gamecpp_pworld_host(ctx: *mut c_void, op: i32, io: *
                 fill(io, n, c as u64);
                 n += 1;
                 // SAFETY: a chained unit's live tile node (`RTSUnitLink`: mNext first)
-                c = unsafe { *(rts(c).mTileNode as *const P) };
+                c = unsafe { *(ee_sim::ids::TileNodeHandle::opt_raw(rts(c).mTileNode) as *const P) };
             }
             n as i64
         }
-        EE_UNITS_WORLD_UNIT => world_unit(io.a as c_ulong) as i64,
+        EE_UNITS_WORLD_UNIT => world_unit(io.a as u32) as i64,
         EE_UNITS_WORLD_IN_CHAIN => {
             let node = crate::gamecpp::gameops_direct::un_tile_node(u, &[], &[]) as usize;
             // SAFETY: the unit's live tile node (`RTSUnitLink`: mNext, mPrev)
@@ -567,7 +550,7 @@ pub unsafe extern "C" fn ee_gamecpp_pworld_host(ctx: *mut c_void, op: i32, io: *
             step(op, io)
         }
         EE_UNITS_WORLD_COMPLEX => {
-            let u = world_unit(io.a as c_ulong);
+            let u = world_unit(io.a as u32);
             (if u != 0 && rts(u).mObjectKind.mValue == ee_sim::units::kinds::EE_OBJECT_COMPLEX_UNIT { u } else { 0 })
                 as i64
         }
@@ -580,24 +563,24 @@ pub unsafe extern "C" fn ee_gamecpp_pworld_host(ctx: *mut c_void, op: i32, io: *
         EE_UNITS_WORLD_FOREST_TILES => {
             let points = cm_io::area_tile_points(u as u64);
             for (t, p) in points.iter().enumerate() {
-                fill(io, t, (p.x as c_long as u32 as u64) | ((p.y as c_long as u32 as u64) << 32));
+                fill(io, t, (p.x as i32 as u32 as u64) | ((p.y as i32 as u32 as u64) << 32));
             }
             points.len() as i64
         }
         EE_UNITS_WORLD_FOREST_AT => ee_sim::astar::world_view::registered().area_at(
             ee_sim::astar::cm_queries::CmArea::Forest,
-            io.a as c_long,
-            io.b as c_long,
+            io.a as i32,
+            io.b as i32,
         ) as i64,
         EE_UNITS_WORLD_FOREST_SET_RENEWAL => {
-            cm_io::set_forest_next_renewal(u as u64, io.b as c_ulong);
+            cm_io::set_forest_next_renewal(u as u64, io.b as u32);
             0
         }
         EE_UNITS_WORLD_FOREST_SIZE => cm_io::area_tile_count(u as u64) as i64,
         // the computer players' schedule is ee_sim's (AI round 8: ee_sim::ai next_schedule.rs)
         EE_UNITS_WORLD_AI_SCHEDULE => {
             // SAFETY: io's two members are writable
-            unsafe { schedule::ee_ai_schedule_get(&mut io.a, &mut io.b) }
+            schedule::ee_ai_schedule_get(&mut io.a, &mut io.b)
         }
         EE_UNITS_WORLD_AI_SET_SCHEDULE => schedule::ee_ai_schedule_set(io.a, io.b),
         EE_UNITS_WORLD_TILE_COUNT => {
@@ -610,36 +593,38 @@ pub unsafe extern "C" fn ee_gamecpp_pworld_host(ctx: *mut c_void, op: i32, io: *
             }
         }
         EE_UNITS_WORLD_TILE_UNITS | EE_UNITS_WORLD_TILE_SET => {
-            let tile = map_tile_at(map(), io.a);
-            let mut n: usize = 0;
-            let mut node =
-                if tile != 0 { crate::gamecpp::gameops_direct::tile_units(tile, &[], &[]) as usize } else { 0 };
-            while node != 0 {
-                if op == EE_UNITS_WORLD_TILE_UNITS {
-                    fill(io, n, at::<P>(node, lay().unit_node_unit) as u64);
-                } else if n as i64 == io.b {
-                    // SAFETY: the list holds the unit
-                    put(node, lay().unit_node_unit, unsafe { *io.list } as P);
-                }
-                node = at(node, lay().unit_node_next);
-                n += 1;
+            let tile = map_tile_at(map(), io.a) as *mut ee_sim::world::Tile;
+            if tile.is_null() {
+                return 0;
             }
-            n as i64
+            // SAFETY: live `Tile` owned by `map()`
+            let tile = unsafe { &mut *tile };
+            if op == EE_UNITS_WORLD_TILE_UNITS {
+                for (n, &u) in tile.units().iter().enumerate() {
+                    fill(io, n, u);
+                }
+            } else {
+                // SAFETY: the list holds the unit
+                tile.set_unit_at(io.b as usize, unsafe { *io.list });
+            }
+            tile.units().len() as i64
         }
         EE_UNITS_WORLD_REGION_ORDER | EE_UNITS_WORLD_REGION_RESTORE => {
             let map = map();
-            let table = if map != 0 { at::<P>(map, lay().map_unit_regions) } else { 0 } as *mut EeCombatUnitRegions;
+            let table = if map != 0 {
+                // SAFETY: live `Map`
+                unsafe { crate::rts::map::map_ref(map).unit_regions_handle() }
+            } else {
+                0
+            } as *mut EeCombatUnitRegions;
             if op == EE_UNITS_WORLD_REGION_RESTORE {
                 // SAFETY: the list holds `cap` ids
                 let ids: Vec<u32> = (0..io.cap).map(|i| unsafe { *io.list.add(i) } as u32).collect();
                 // SAFETY: the map's table (or null)
-                return unsafe { ee_combat_regions_restore(table, io.a as u32, ids.as_ptr(), ids.len()) } as i64;
+                return regions_restore(unsafe { table.as_mut() }, io.a as u32, &ids) as i64;
             }
             // SAFETY: as above
-            let n = unsafe { ee_combat_regions_order(table, std::ptr::null_mut(), 0) };
-            let mut order = vec![0u32; n];
-            // SAFETY: as above
-            unsafe { ee_combat_regions_order(table, order.as_mut_ptr(), order.len()) };
+            let order = regions_order(unsafe { table.as_ref() });
             for (k, &v) in order.iter().enumerate() {
                 fill(io, k, v as u64);
             }
@@ -673,11 +658,7 @@ fn step(op: i32, io: &mut EeUnitsWorldIo) -> i64 {
     let which = io.a as u32;
     let cx = io.b as P;
     if op == EE_UNITS_WORLD_STEP_LIST {
-        // SAFETY: the lists' copies out
-        let n = unsafe { ee_app_active_list(which, std::ptr::null_mut(), 0) };
-        let mut ids = vec![0u32; n];
-        // SAFETY: as above
-        unsafe { ee_app_active_list(which, ids.as_mut_ptr(), ids.len()) };
+        let ids = active_list(which);
         for (i, &id) in ids.iter().enumerate() {
             let unit = crate::rts::units::ee_rts_unit_resolve(id) as P;
             fill(io, i, unit as u64);
@@ -692,8 +673,7 @@ fn step(op: i32, io: &mut EeUnitsWorldIo) -> i64 {
                 crate::rts::units::ee_rts_unit_handle_id(crate::gamecpp::records::un_rts(*io.list.add(i) as P))
             })
             .collect();
-        // SAFETY: the ids' copy in
-        unsafe { ee_app_active_set_list(which, ids.as_ptr(), ids.len()) };
+        active_set_list(which, &ids);
     } else if op == EE_UNITS_WORLD_STEP_DROP {
         crate::gamecpp::unit_dereference(cx);
         if which == 0 {
@@ -713,7 +693,7 @@ fn step(op: i32, io: &mut EeUnitsWorldIo) -> i64 {
 fn player_op(op: i32, io: &mut EeUnitsWorldIo) -> i64 {
     let pl = player(io.a as u64);
     if op == EE_UNITS_WORLD_PLAYER_UNIT {
-        return if pl != 0 { player_unit(pl, io.b as c_ulong) as i64 } else { 0 };
+        return if pl != 0 { player_unit(pl, io.b as u32) as i64 } else { 0 };
     }
     if op == EE_UNITS_WORLD_PLAYER_SET_BUCKET {
         // SAFETY: the list holds the unit
@@ -724,21 +704,28 @@ fn player_op(op: i32, io: &mut EeUnitsWorldIo) -> i64 {
         // SAFETY: the list holds `cap` units
         let order: Vec<P> = (0..io.cap).map(|i| unsafe { *io.list.add(i) } as P).collect();
         let n = order.len();
-        for i in 0..n {
-            rts(order[i]).mPrevious = if i > 0 { order[i - 1] } else { 0 } as *mut _;
-            rts(order[i]).mNext = if i + 1 < n { order[i + 1] } else { 0 } as *mut _;
-        }
+        crate::gamecpp::records::with_units_mut(|units| {
+            let ids: Vec<Option<ee_sim::ids::UnitId>> = order.iter().map(|&h| units.id_of_handle(h as u64)).collect();
+            for i in 0..n {
+                if let Some(id) = ids[i] {
+                    if let Some(u) = units.get_mut(id) {
+                        u.rts.mPrevious = if i > 0 { ids[i - 1] } else { None };
+                        u.rts.mNext = if i + 1 < n { ids[i + 1] } else { None };
+                    }
+                }
+            }
+        });
         let ends = pobj(pl);
-        ends.mFirstUnit = if n == 0 { 0 } else { order[0] } as *mut _;
-        ends.mLastUnit = if n == 0 { 0 } else { order[n - 1] } as *mut _;
+        ends.mFirstUnit = ee_sim::units::player_objects::UnitPtrHandle::from_raw(if n == 0 { 0 } else { order[0] });
+        ends.mLastUnit = ee_sim::units::player_objects::UnitPtrHandle::from_raw(if n == 0 { 0 } else { order[n - 1] });
         return 0;
     }
     let mut n = 0;
-    let mut owned = if pl != 0 { pobj(pl).mFirstUnit as P } else { 0 };
+    let mut owned = if pl != 0 { pobj(pl).mFirstUnit.raw() } else { 0 };
     while owned != 0 {
         fill(io, n, owned as u64);
         n += 1;
-        owned = at(owned, lay().unit_next());
+        owned = crate::gamecpp::records::unit_next(owned);
     }
     n as i64
 }
@@ -766,21 +753,21 @@ fn gather_ghosts() -> (Vec<P>, Vec<P>) {
     let players = num_players();
     for p in 0..players as u64 {
         let pl = player(p);
-        let mut u = if pl != 0 { pobj(pl).mFirstUnit as P } else { 0 };
+        let mut u = if pl != 0 { pobj(pl).mFirstUnit.raw() } else { 0 };
         while u != 0 {
-            let cx = crate::gamecpp::records::un(u).mComplexUnit as P;
-            let attacker = if cx != 0 { cxf(cx).mLastAttacker as P } else { 0 };
+            let cx = crate::gamecpp::records::complex_of(u);
+            let attacker = if cx != 0 { crate::gamecpp::records::unit_handle_opt(cxf(cx).mLastAttacker) } else { 0 };
             if !(attacker == 0 || world_unit(unit_id(attacker)) == attacker || dead.contains(&attacker)) {
                 dead.push(attacker);
             }
-            u = at(u, lay().unit_next());
+            u = crate::gamecpp::records::unit_next(u);
         }
     }
     for p in 0..players as u64 {
         let pl = player(p);
-        let mut u = if pl != 0 { pobj(pl).mFirstUnit as P } else { 0 };
+        let mut u = if pl != 0 { pobj(pl).mFirstUnit.raw() } else { 0 };
         while u != 0 {
-            let cx = crate::gamecpp::records::un(u).mComplexUnit as P;
+            let cx = crate::gamecpp::records::complex_of(u);
             let queues = if cx != 0 { crate::gamecpp::gameops_direct::cx_num_goal_queues(cx, &[], &[]) } else { 0 };
             for q in 0..queues {
                 let goals = h(O::FxQueueGoalCount, cx, &[q]);
@@ -799,7 +786,7 @@ fn gather_ghosts() -> (Vec<P>, Vec<P>) {
                     }
                 }
             }
-            u = at(u, lay().unit_next());
+            u = crate::gamecpp::records::unit_next(u);
         }
     }
     (dead, simple)
@@ -808,9 +795,8 @@ fn gather_ghosts() -> (Vec<P>, Vec<P>) {
 fn ghost_fields(u: P, io: &mut EeUnitsWorldIo) {
     let r = *rts(u);
     io.v[0] = r.mUnitID as i64;
-    let class = crate::gamecpp::records::un(u).mUnitClass as P;
-    // SAFETY: the class's record
-    io.v[1] = if class != 0 { unsafe { (*crate::gamecpp::records::uc_fields(class)).mUnitType as i64 } } else { -1 };
+    let class = crate::gamecpp::records::unit_class(u);
+    io.v[1] = if class != 0 { crate::gamecpp::records::uc(class).mUnitType as i64 } else { -1 };
     let pl = crate::gamecpp::gameops_direct::un_player(u, &[], &[]) as usize;
     // SAFETY: the player's record
     io.v[2] = if pl != 0 { unsafe { (*crate::gamecpp::records::pl_rts(pl)).mPlayerID as i64 } } else { -1 };
@@ -827,26 +813,23 @@ fn ghost_fields(u: P, io: &mut EeUnitsWorldIo) {
     }
 }
 
-extern "C" fn ghost_unit_id(unit: *mut c_void) -> c_ulong {
+fn ghost_unit_id(unit: *mut c_void) -> u32 {
     unit_id(unit as P)
 }
 
 /// `EEFindLoadedGhostUnit` (save 0.262 on): the unit made for the ghost of id `id` (made at the first ask, held by
 /// world_save.rs until the first tick), or null.
-pub extern "C" fn ee_gamecpp_find_loaded_ghost_unit(id: c_ulong) -> *mut c_void {
-    // SAFETY: world_save.rs's made units, asked by their id
-    let made = unsafe { ee_units_world_ghost_made_find(id, ghost_unit_id) };
+pub fn ee_gamecpp_find_loaded_ghost_unit(id: u32) -> *mut c_void {
+    let made = ee_units_world_ghost_made_find(id, ghost_unit_id);
     if !made.is_null() {
         return made;
     }
-    let mut g = EeUnitsWorldGhost::default();
-    // SAFETY: the record is written whole
-    if !unsafe { ee_units_world_ghost_find(id, &mut g) } {
+    let Some(g) = ee_units_world_ghost_find(id) else {
         return std::ptr::null_mut();
-    }
+    };
     let class = {
         // SAFETY: the loading thread holds the world
-        let token = unsafe { WorldRead::begin() };
+        let token = crate::gamecpp::records::world_read();
         ClassView::by_index(&token, g.unit_type as usize).map_or(0, |c| c.handle() as P)
     };
     let pl = if g.player < num_players() { player(g.player as u64) } else { 0 };
@@ -872,9 +855,9 @@ pub extern "C" fn ee_gamecpp_find_loaded_ghost_unit(id: c_ulong) -> *mut c_void 
     // reads its terrain), as MoveTo sets it without adding the unit to the tile
     if !g.is_complex && map() != 0 {
         let tile = crate::gamecpp::gameops_direct::map_tile(0, &[g.tile_x as i64, g.tile_y as i64], &[]) as usize;
-        rts(unit).mTile = tile as *mut _;
+        rts(unit).mTile = (tile != 0).then(|| ee_sim::ids::TilePos::new(g.tile_x as u16, g.tile_y as u16));
     }
-    if g.resource_type != c_ulong::MAX {
+    if g.resource_type != u32::MAX {
         // 0.272
         unf(unit).mResourceType = g.resource_type;
         unf(unit).mResourceAmount = g.resource_amount;
@@ -882,13 +865,13 @@ pub extern "C" fn ee_gamecpp_find_loaded_ghost_unit(id: c_ulong) -> *mut c_void 
     rts(unit).mIsValid = false; // out of the world, as the dead unit was (FreeNode asserts it)
                                 // the running game's handles still resolve a dead unit's id until its last reference
                                 // SAFETY: the new unit's record
-    unsafe { crate::rts::units::ee_rts_unit_registry(rts(unit) as *const _, unit as *mut c_void, true) };
+    crate::rts::units::ee_rts_unit_registry(rts(unit), unit as *mut c_void, true);
     ee_units_world_ghost_made(unit as *mut c_void);
     unit as *mut c_void
 }
 
 /// The ids of a player's tech tree nodes (`GetNodeIDs`), with the tree (0 for none).
-fn tree_ids(pl: P) -> (P, Vec<c_long>) {
+fn tree_ids(pl: P) -> (P, Vec<i32>) {
     let tree = if pl != 0 { crate::tech_tree::objects::player_tree(pl) } else { 0 };
     let ids = if tree != 0 { crate::tech_tree::host::node_ids(tree) } else { Vec::new() };
     (tree, ids)
@@ -902,15 +885,15 @@ fn save_tech_allowed(file: Pf) -> i64 {
     let mut p = 0;
     while p < players && r == PF_OK {
         let (tree, ids) = tree_ids(player(p as u64));
-        let mut off: Vec<c_long> = Vec::new();
+        let mut off: Vec<i32> = Vec::new();
         for &id in &ids {
-            let node = crate::tech_tree::objects::get(tree, id as std::ffi::c_long);
+            let node = crate::tech_tree::objects::get(tree, id as i32);
             if node != 0 && !crate::tech_tree::objects::allowed(node) {
                 off.push(id);
             }
         }
         off.sort();
-        r = file.write_ulong(off.len() as c_ulong);
+        r = file.write_ulong(off.len() as u32);
         let mut k = 0;
         while k < off.len() && r == PF_OK {
             r = file.write_long(off[k]);
@@ -923,7 +906,7 @@ fn save_tech_allowed(file: Pf) -> i64 {
 
 extern "C" fn apply_tech_allowed(data: usize) {
     // SAFETY: the box load_tech_allowed handed over, run once
-    let lists = unsafe { Box::from_raw(data as *mut Vec<Vec<c_long>>) };
+    let lists = unsafe { Box::from_raw(data as *mut Vec<Vec<i32>>) };
     let players = num_players() as usize;
     for (p, off) in lists.iter().enumerate().take(players) {
         let (tree, ids) = tree_ids(player(p as u64));
@@ -931,7 +914,7 @@ extern "C" fn apply_tech_allowed(data: usize) {
             continue;
         }
         for &id in &ids {
-            let node = crate::tech_tree::objects::get(tree, id as std::ffi::c_long);
+            let node = crate::tech_tree::objects::get(tree, id as i32);
             if node != 0 {
                 crate::tech_tree::objects::set_allowed(node, off.binary_search(&id).is_err());
             }
@@ -940,17 +923,17 @@ extern "C" fn apply_tech_allowed(data: usize) {
 }
 
 fn load_tech_allowed(file: Pf) -> i64 {
-    let mut lists: Vec<Vec<c_long>> = Vec::new();
-    let mut players: c_ulong = 0;
+    let mut lists: Vec<Vec<i32>> = Vec::new();
+    let mut players: u32 = 0;
     let mut r = file.read_ulong(&mut players);
     let mut p = 0;
     while p < players && r == PF_OK {
-        let mut count: c_ulong = 0;
+        let mut count: u32 = 0;
         r = file.read_ulong(&mut count);
         let mut list = Vec::new();
         let mut k = 0;
         while k < count && r == PF_OK {
-            let mut id: c_long = 0;
+            let mut id: i32 = 0;
             r = file.read_long(&mut id);
             list.push(id);
             k += 1;
@@ -967,13 +950,13 @@ fn load_tech_allowed(file: Pf) -> i64 {
 }
 
 /// 0.283 (EESaveHasTileTypes): the saved terrain types back on the map's tiles (row by row; -1 leaves a tile).
-fn apply_tile_types(types: &[c_long]) {
+fn apply_tile_types(types: &[i32]) {
     let map = map();
     if map == 0 {
         return;
     }
-    let size = map_size(map) as c_long;
-    if types.len() as c_long != size.wrapping_mul(size) {
+    let size = map_size(map) as i32;
+    if types.len() as i32 != size.wrapping_mul(size) {
         return;
     }
     for y in 0..size {
@@ -981,7 +964,7 @@ fn apply_tile_types(types: &[c_long]) {
             let tile = crate::gamecpp::gameops_direct::map_tile(0, &[x as i64, y as i64], &[]) as usize;
             let t = types[(y * size + x) as usize];
             if tile != 0 && t >= 0 {
-                put::<c_long>(tile, lay().tile_terrain_type, t);
+                super::map::tile_set_terrain_type(tile, t);
             }
         }
     }
@@ -990,14 +973,14 @@ fn apply_tile_types(types: &[c_long]) {
 /// 0.283: every map tile's terrain type, row by row (y outer, x inner), as runs of a count and a type (-1: no tile).
 fn save_tile_types(file: Pf) -> i64 {
     let map = map();
-    let size: c_long = if map != 0 { map_size(map) as c_long } else { 0 };
+    let size: i32 = if map != 0 { map_size(map) as i32 } else { 0 };
     let mut r = file.write_long(size);
-    let mut run: c_ulong = 0;
-    let mut run_type: c_long = -1;
-    let mut i: c_long = 0;
+    let mut run: u32 = 0;
+    let mut run_type: i32 = -1;
+    let mut i: i32 = 0;
     while i < size * size && r == PF_OK {
         let tile = crate::gamecpp::gameops_direct::map_tile(0, &[(i % size) as i64, (i / size) as i64], &[]) as usize;
-        let t: c_long = if tile != 0 { h(O::FxTileTerrainType, tile, &[]) as c_long } else { -1 };
+        let t: i32 = if tile != 0 { h(O::FxTileTerrainType, tile, &[]) as i32 } else { -1 };
         if run != 0 && t != run_type {
             r = file.write_ulong(run);
             if r == PF_OK {
@@ -1020,12 +1003,12 @@ fn save_tile_types(file: Pf) -> i64 {
 
 extern "C" fn apply_tile_types_at_first_tick(data: usize) {
     // SAFETY: the box load_tile_types handed over, run once
-    let types = unsafe { Box::from_raw(data as *mut Vec<c_long>) };
+    let types = unsafe { Box::from_raw(data as *mut Vec<i32>) };
     apply_tile_types(&types);
 }
 
 fn load_tile_types(file: Pf) -> i64 {
-    let mut size: c_long = 0;
+    let mut size: i32 = 0;
     let mut r = file.read_long(&mut size);
     if r != PF_OK {
         return r;
@@ -1034,10 +1017,10 @@ fn load_tile_types(file: Pf) -> i64 {
         return PF_BEYOND_END;
     }
     let total = (size * size) as usize;
-    let mut types: Vec<c_long> = Vec::with_capacity(total);
+    let mut types: Vec<i32> = Vec::with_capacity(total);
     while types.len() < total && r == PF_OK {
-        let mut run: c_ulong = 0;
-        let mut t: c_long = -1;
+        let mut run: u32 = 0;
+        let mut t: i32 = -1;
         r = file.read_ulong(&mut run);
         if r == PF_OK {
             r = file.read_long(&mut t);
@@ -1064,7 +1047,7 @@ mod tests {
     #[test]
     fn the_helper_fields_mirror_the_class() {
         // +0x1c..+0x3b on the 32-bit original: 0x20 bytes from mTimeOfDay
-        let l = std::mem::size_of::<c_ulong>();
+        let l = std::mem::size_of::<u32>();
         let f = EePWorldHelperFields::default();
         let base = &f as *const _ as usize;
         assert_eq!(&f.mUsingCarbon as *const _ as usize - base, if l == 4 { 0x1f } else { 0x2f });

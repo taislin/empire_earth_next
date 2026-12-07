@@ -17,7 +17,9 @@
 //! answers what the function answered without it.
 
 use std::cmp::Ordering;
-use std::ffi::{c_long, c_void, CString};
+use std::collections::HashMap;
+use std::ffi::{c_void, CString};
+use std::sync::{Arc, Mutex};
 
 use ee_won_gui::guistring;
 use ee_won_net::blowfish::Blowfish;
@@ -56,20 +58,10 @@ pub enum EeWonPersistOp {
 pub type EeWonPersistHostFn = fn(*mut c_void, EeWonPersistOp, isize, isize, isize) -> isize;
 
 /// The object's host: `op(ctx, op, a, b, c)`.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeWonPersistHost {
-    pub ctx: *mut c_void,
+    pub ctx: usize,
     pub op: Option<EeWonPersistHostFn>,
-}
-
-/// A text handed over: `count` units of `unit_size` bytes at `text` (NULL with a count of 0: none).
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct EeWonPersistText {
-    pub text: *const c_void,
-    pub count: usize,
-    pub unit_size: u32,
 }
 
 /// A saved login user (`LobbyUserInfo`): the record the user functions hand out (it lives while it is saved).
@@ -274,7 +266,7 @@ impl EeWonPersist {
             }
         }
         match self.host.op {
-            Some(f) => f(self.host.ctx, op, a, b, c),
+            Some(f) => f(self.host.ctx as *mut c_void, op, a, b, c),
             None => 0,
         }
     }
@@ -299,7 +291,7 @@ impl EeWonPersist {
         self.op_units(EeWonPersistOp::ResText, r as isize)
     }
     fn now(&self) -> i64 {
-        self.op(EeWonPersistOp::Now, 0, 0, 0) as c_long as i64
+        self.op(EeWonPersistOp::Now, 0, 0, 0) as i32 as i64
     }
     fn friend_release(&self, shell: isize) {
         if shell != 0 {
@@ -859,7 +851,7 @@ impl EeWonPersist {
                 self.prefs.change_number(EeWonPrefsNumber::LanBroadcastPort, a as u16);
                 0
             }
-            C::NetworkAdapter => self.prefs.network_adapter() as c_long as isize,
+            C::NetworkAdapter => self.prefs.network_adapter() as i32 as isize,
             C::SaveNetworkAdapter => {
                 self.prefs.save_network_adapter(i64::from(ipobj::local_host()));
                 0
@@ -897,7 +889,7 @@ impl EeWonPersist {
             C::CurrentUser => self.current_user() as isize,
             C::UserCount => self.users.len() as isize,
             C::UserNameAt => return self.give(self.users.units_at(a as usize).to_vec(), out),
-            C::UserLastUseAt => self.users.at(a as usize).last_use as c_long as isize,
+            C::UserLastUseAt => self.users.at(a as usize).last_use as i32 as isize,
             C::FindUser => match self.users.find(&Key::Units(t1)) {
                 Some(i) => self.users.at_mut(i) as *mut EeWonPersistUser as isize,
                 None => 0,
@@ -1213,49 +1205,26 @@ fn no_data(call: EeWonPersistCall, out: &mut usize) -> isize {
     }
 }
 
-// ---- Safe 1-based handle table for EeWonPersist
+// ---- Typed Arc reference for EeWonPersist
 
-static PERSISTS: ee_won_net::shared::SharedTable<std::cell::RefCell<EeWonPersist>> =
-    ee_won_net::shared::SharedTable::new();
+/// Typed thread-safe shared reference to `EeWonPersist`.
+#[derive(Clone)]
+pub struct PersistRef(Arc<Mutex<EeWonPersist>>);
 
-fn persist_insert(p: EeWonPersist) -> *mut EeWonPersist {
-    let x = std::rc::Rc::new(std::cell::RefCell::new(p));
-    let idx = PERSISTS.with(|cell| {
-        let mut v = cell.borrow_mut();
-        if let Some(pos) = v.iter().position(|slot| slot.is_none()) {
-            v[pos] = Some(x);
-            pos + 1
-        } else {
-            v.push(Some(x));
-            v.len()
-        }
-    });
-    idx as *mut EeWonPersist
+impl PersistRef {
+    pub fn new(p: EeWonPersist) -> Self {
+        Self(Arc::new(Mutex::new(p)))
+    }
 }
 
-fn persist_get(p: *mut EeWonPersist) -> Option<std::rc::Rc<std::cell::RefCell<EeWonPersist>>> {
-    let id = p as usize;
-    PERSISTS.with(|cell| {
-        let v = cell.borrow();
-        id.checked_sub(1).and_then(|i| v.get(i).and_then(|s| s.clone()))
-    })
-}
-
-/// Frees the object (its friends' references given back).
-pub fn ee_won_persist_free(p: *mut EeWonPersist) {
-    let id = p as usize;
-    let x = PERSISTS.with(|cell| {
-        let mut v = cell.borrow_mut();
-        id.checked_sub(1).and_then(|i| v.get_mut(i).and_then(Option::take))
-    });
-    drop(x);
-}
+/// Live `RcBoxed` shells mapped to their `PersistRef` (freed when the shell's last RefCount drops).
+static BY_RC: Mutex<Option<HashMap<usize, PersistRef>>> = Mutex::new(None);
 
 /// A saved user's field: 0 the id, 1 and 2 the two longs (the terms of use's times), 3 the last use.
 ///
 /// # Safety
 /// `u` is a live record.
-pub unsafe fn ee_won_persist_user_number(u: *const EeWonPersistUser, field: i32) -> i64 {
+pub(crate) unsafe fn ee_won_persist_user_number(u: *const EeWonPersistUser, field: i32) -> i64 {
     // SAFETY: the caller's contract
     let u = unsafe { &*u };
     match field {
@@ -1270,7 +1239,7 @@ pub unsafe fn ee_won_persist_user_number(u: *const EeWonPersistUser, field: i32)
 ///
 /// # Safety
 /// `u` is a live record.
-pub unsafe fn ee_won_persist_user_set_tou(u: *mut EeWonPersistUser, value04: i64, value08: i64) {
+pub(crate) unsafe fn ee_won_persist_user_set_tou(u: *mut EeWonPersistUser, value04: i64, value08: i64) {
     // SAFETY: the caller's contract
     let u = unsafe { &mut *u };
     u.value04 = value04;
@@ -1282,17 +1251,16 @@ pub unsafe fn ee_won_persist_user_set_tou(u: *mut EeWonPersistUser, value04: i64
 /// Whether the game has created its `LobbyPersistentData` (the drivers' hosts answer these ops themselves).
 static IN_GAME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Returns the lobby's `EeWonPersist*` (NULL without lobby data).
-pub fn ee_won_persist_lobby() -> *mut EeWonPersist {
-    lobby()
-}
-
 fn free_made_persist(data: *mut c_void) {
-    ee_won_persist_free(data as *mut EeWonPersist);
+    let removed = {
+        let mut g = BY_RC.lock().unwrap_or_else(|e| e.into_inner());
+        g.as_mut().and_then(|m| m.remove(&(data as usize)))
+    };
+    drop(removed);
 }
 
-/// A new Rust-made `LobbyPersistentData` (`EeWonRcKind::Boxed`, 0 references; `EeWonPersist*` at +16).
-pub fn made_new() -> *mut c_void {
+/// A new Rust-made `LobbyPersistentData` (`EeWonRcKind::Boxed`, 0 references).
+pub(crate) fn made_new() -> *mut c_void {
     IN_GAME.store(true, std::sync::atomic::Ordering::Release);
     // SAFETY: machine id read (null out flag)
     let id = unsafe { ee_won_net::cdkeystore::ee_won_cdkey_machine_id(std::ptr::null_mut()) } as i32;
@@ -1307,27 +1275,31 @@ pub fn made_new() -> *mut c_void {
         key[1].to_ne_bytes()[2],
         key[1].to_ne_bytes()[3],
     ];
-    let host = EeWonPersistHost { ctx: std::ptr::null_mut(), op: None };
+    let host = EeWonPersistHost { ctx: 0, op: None };
     let ws = if cfg!(windows) { 2 } else { 4 };
     ee_won_net::rckind::boxed_new(
-        |_| persist_insert(*EeWonPersist::new(host, ws, &key_bytes)).cast(),
+        |rc| {
+            let pref = PersistRef::new(*EeWonPersist::new(host, ws, &key_bytes));
+            let mut g = BY_RC.lock().unwrap_or_else(|e| e.into_inner());
+            g.get_or_insert_with(HashMap::new).insert(rc as usize, pref);
+            rc
+        },
         free_made_persist,
     )
 }
 
-/// The `EeWonPersist*` inside a Rust-made `LobbyPersistentData*`.
-#[allow(clippy::not_unsafe_ptr_arg_deref)]
-pub fn made_persist(p: *const c_void) -> *mut EeWonPersist {
+/// The `PersistRef` inside a Rust-made `LobbyPersistentData*`.
+pub(crate) fn made_persist(p: *const c_void) -> Option<PersistRef> {
     if p.is_null() {
-        return std::ptr::null_mut();
+        return None;
     }
-    // SAFETY: `p` is a live Rust-made `LobbyPersistentData` (`RcBoxed`)
-    unsafe { ee_won_net::rckind::boxed_data(p) as *mut EeWonPersist }
+    let g = BY_RC.lock().unwrap_or_else(|e| e.into_inner());
+    g.as_ref()?.get(&(p as usize)).cloned()
 }
 
 /// `time(NULL)` as a `long` (the C++ `long`: 32 bits on Windows).
-fn time_now() -> c_long {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as c_long)
+fn time_now() -> i32 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i32)
 }
 
 /// Whether the game gave its function (the drivers' hosts answer these ops themselves).
@@ -1335,89 +1307,101 @@ fn in_game() -> bool {
     IN_GAME.load(std::sync::atomic::Ordering::Acquire)
 }
 
-/// The lobby's object (NULL without lobby data, or before the game initialized it).
-fn lobby() -> *mut EeWonPersist {
+/// The lobby's object (`None` without lobby data, or before the game initialized it).
+fn lobby() -> Option<PersistRef> {
     if !in_game() {
-        return std::ptr::null_mut();
+        return None;
     }
     crate::lobbyprv::game_persist()
 }
 
-/// Invokes a persist call on `p` (or returns `no_data` if null) with owned `Vec<u32>` texts.
-fn call_on(p: *mut EeWonPersist, call: EeWonPersistCall, t1: Vec<u32>, t2: Vec<u32>, a: i64, b: i64) -> (isize, usize) {
+/// Invokes a persist call on `p` (or returns `no_data` if `None`) with owned `Vec<u32>` texts.
+fn call_on(
+    p: Option<&PersistRef>,
+    call: EeWonPersistCall,
+    t1: Vec<u32>,
+    t2: Vec<u32>,
+    a: i64,
+    b: i64,
+) -> (isize, usize) {
     let mut n = 0usize;
-    let r = match persist_get(p) {
-        Some(x) => x.borrow_mut().call(call, t1, t2, a, b, &mut n),
+    let r = match p {
+        Some(x) => x.0.lock().unwrap_or_else(|e| e.into_inner()).call(call, t1, t2, a, b, &mut n),
         None => no_data(call, &mut n),
     };
     (r, n)
 }
 
-/// Safe lobby persist call with numbers only (`LobbyPC`).
-pub(crate) fn lobby_call_num(call: EeWonPersistCall, a: i64, b: i64) -> isize {
-    call_on(lobby(), call, Vec::new(), Vec::new(), a, b).0
-}
-
-/// Safe lobby persist call with one `u32` unit slice and one number.
-pub(crate) fn lobby_call_text1(call: EeWonPersistCall, t1: &[u32], a: i64) -> isize {
-    call_on(lobby(), call, t1.to_vec(), Vec::new(), a, 0).0
-}
-
-/// Safe lobby persist call with two `u32` unit slices.
-pub(crate) fn lobby_call_text2(call: EeWonPersistCall, t1: &[u32], t2: &[u32]) -> isize {
-    call_on(lobby(), call, t1.to_vec(), t2.to_vec(), 0, 0).0
-}
-
-/// Safe lobby persist call returning a `Vec<u32>` text.
-pub(crate) fn lobby_call_text_out(call: EeWonPersistCall, a: i64) -> Vec<u32> {
-    let Some(x) = persist_get(lobby()) else { return Vec::new() };
+/// Invokes a persist call returning a `Vec<u32>` text safely under the object lock.
+fn call_text_vec(p: Option<&PersistRef>, call: EeWonPersistCall, t1: Vec<u32>, a: i64) -> Vec<u32> {
+    let Some(x) = p else { return Vec::new() };
     let mut n = 0usize;
-    let mut g = x.borrow_mut();
-    let ptr = g.call(call, Vec::new(), Vec::new(), a, 0, &mut n) as *const u32;
+    let mut g = x.0.lock().unwrap_or_else(|e| e.into_inner());
+    let ptr = g.call(call, t1, Vec::new(), a, 0, &mut n) as *const u32;
     if ptr.is_null() || n == 0 {
         Vec::new()
     } else if ptr == g.out_text.as_ptr() {
         g.out_text[..n.min(g.out_text.len())].to_vec()
     } else {
-        // SAFETY: `ptr` points to `n` valid `u32` units inside `g` while `g` is borrowed
+        // SAFETY: `ptr` points to `n` valid `u32` units inside `g` while `g` is locked
         unsafe { std::slice::from_raw_parts(ptr, n) }.to_vec()
     }
 }
 
-/// A call with numbers only (as `LobbyPC`) on `p`, the lobby's object or NULL.
+/// Safe lobby persist call with numbers only (`LobbyPC`).
+pub(crate) fn lobby_call_num(call: EeWonPersistCall, a: i64, b: i64) -> isize {
+    call_on(lobby().as_ref(), call, Vec::new(), Vec::new(), a, b).0
+}
+
+/// Safe lobby persist call with one `u32` unit slice and one number.
+pub(crate) fn lobby_call_text1(call: EeWonPersistCall, t1: &[u32], a: i64) -> isize {
+    call_on(lobby().as_ref(), call, t1.to_vec(), Vec::new(), a, 0).0
+}
+
+/// Safe lobby persist call with two `u32` unit slices.
+pub(crate) fn lobby_call_text2(call: EeWonPersistCall, t1: &[u32], t2: &[u32]) -> isize {
+    call_on(lobby().as_ref(), call, t1.to_vec(), t2.to_vec(), 0, 0).0
+}
+
+/// Safe lobby persist call returning a `Vec<u32>` text.
+pub(crate) fn lobby_call_text_out(call: EeWonPersistCall, a: i64) -> Vec<u32> {
+    call_text_vec(lobby().as_ref(), call, Vec::new(), a)
+}
+
+/// A call with numbers only (as `LobbyPC`) on `p`, the lobby's object or `None`.
 /// `LobbyGetLanBroadcastPort()`: the stored port moved by the harness slot's offset (`LobbyTestPortOffset`: TEST
 /// ONLY, 0 outside 1..4095).
-fn lan_broadcast_port(p: *mut EeWonPersist) -> isize {
+fn lan_broadcast_port(p: Option<&PersistRef>) -> isize {
     let offset = ee_base::plat_core::sim::gPlatSimPortOffset.get();
     let offset = if offset > 0 && offset < 4096 { offset as u16 } else { 0 };
     (num_call(p, EeWonPersistCall::LanBroadcastPort, 0, 0) as u16).wrapping_add(offset) as isize
 }
-fn num_call(p: *mut EeWonPersist, call: EeWonPersistCall, a: i64, b: i64) -> isize {
+fn num_call(p: Option<&PersistRef>, call: EeWonPersistCall, a: i64, b: i64) -> isize {
     call_on(p, call, Vec::new(), Vec::new(), a, b).0
 }
 
-/// `LobbyPC(call, a, b)` on the lobby's object (NULL without lobby data).
+/// `LobbyPC(call, a, b)` on the lobby's object (`None` without lobby data).
 pub(crate) fn game_num(call: EeWonPersistCall, a: i64, b: i64) -> isize {
-    num_call(lobby(), call, a, b)
+    num_call(lobby().as_ref(), call, a, b)
 }
 
 /// The model's reads of the saved settings (modelobj.rs's game ops; LobbyModelHost.cpp's until WON lobby/net 43):
-/// `LobbyIsNameIgnored(GUIString(a))`, `LobbyIsCDKeyBlocked(a)`, `LobbyFindFriend(a)` on the lobby's object or NULL.
+/// `LobbyIsNameIgnored(GUIString(a))`, `LobbyIsCDKeyBlocked(a)`, `LobbyFindFriend(a)` on the lobby's object or `None`.
 pub(crate) fn game_model_op(op: crate::modelobj::EeWonModelOp, a: isize) -> isize {
     use crate::modelobj::EeWonModelOp as O;
     use EeWonPersistCall as C;
     let p = lobby();
     match op {
-        O::NameIgnored => isize::from(text_call(p, C::IsIgnored, a, 0, 0) != 0),
-        O::CdKeyBlocked => isize::from(num_call(p, C::IsCDKeyBlocked, a as std::ffi::c_ulong as i64, 0) != 0),
-        _ => num_call(p, C::FindFriend, a as std::ffi::c_ulong as i64, 0),
+        O::NameIgnored => isize::from(text_call(p.as_ref(), C::IsIgnored, a, 0, 0) != 0),
+        O::CdKeyBlocked => isize::from(num_call(p.as_ref(), C::IsCDKeyBlocked, a as u32 as i64, 0) != 0),
+        _ => num_call(p.as_ref(), C::FindFriend, a as u32 as i64, 0),
     }
 }
 
 /// [`ctl_op`] on the lobby's object, in the game only.
 pub(crate) fn game_ctl_op(op: crate::lobbyctl::EeWonLobbyCtlOp, a: isize, b: isize) -> Option<isize> {
     if in_game() {
-        ctl_op(lobby(), op, a, b)
+        ctl_op(lobby().as_ref(), op, a, b)
     } else {
         None
     }
@@ -1425,14 +1409,14 @@ pub(crate) fn game_ctl_op(op: crate::lobbyctl::EeWonLobbyCtlOp, a: isize, b: isi
 /// [`route_op`] on the lobby's object, in the game only.
 pub(crate) fn game_route_op(op: crate::routelogic::EeWonRouteLogicOp, a: isize, b: isize) -> Option<isize> {
     if in_game() {
-        route_op(lobby(), op, a, b)
+        route_op(lobby().as_ref(), op, a, b)
     } else {
         None
     }
 }
 /// `LobbyGetConnectionSpeed()` on the lobby's object (50 without lobby data).
 pub(crate) fn game_connection_speed() -> isize {
-    num_call(lobby(), EeWonPersistCall::ConnectionSpeed, 0, 0) as u16 as isize
+    num_call(lobby().as_ref(), EeWonPersistCall::ConnectionSpeed, 0, 0) as u16 as isize
 }
 /// [`lobby_op`] on the lobby's object, in the game only.
 pub(crate) fn game_lobby_op(op: crate::lobbyhost::EeWonLobbyOp) -> Option<isize> {
@@ -1440,14 +1424,15 @@ pub(crate) fn game_lobby_op(op: crate::lobbyhost::EeWonLobbyOp) -> Option<isize>
     if !in_game() {
         return None;
     }
+    let p = lobby();
     match op {
         // `LobbySaveGlobalPrefs(false)`, `LobbySaveUserPrefs(false)` (WONLobbyPrv.cpp's cases until R6 WON round 55)
         O::SaveGlobalPrefs | O::SaveUserPrefs => {
             let call = if op == O::SaveGlobalPrefs { EeWonPersistCall::SaveGlobal } else { EeWonPersistCall::SaveUser };
-            num_call(lobby(), call, 0, 0);
+            num_call(p.as_ref(), call, 0, 0);
             Some(0)
         }
-        _ => lobby_op(lobby(), op),
+        _ => lobby_op(p.as_ref(), op),
     }
 }
 
@@ -1489,7 +1474,12 @@ fn pref_flag(p: isize) -> Option<F> {
 
 /// The lobby controls' ops over the saved settings (LobbyCtrlHost.cpp's and LobbyNetCtrlHost.cpp's cases), for the
 /// controls made by `ee_won_lobbyctl_new_model` in the game (once `ee_won_persist_set_lobby` ran): the answer, or `None` for an op that is not one of them.
-pub(crate) fn ctl_op(p: *mut EeWonPersist, op: crate::lobbyctl::EeWonLobbyCtlOp, a: isize, b: isize) -> Option<isize> {
+pub(crate) fn ctl_op(
+    p: Option<&PersistRef>,
+    op: crate::lobbyctl::EeWonLobbyCtlOp,
+    a: isize,
+    b: isize,
+) -> Option<isize> {
     let lobby_call = |c, a, b| num_call(p, c, a, b);
     let flag = |f: F| num_call(p, EeWonPersistCall::Flag, f as i64, 0);
     use crate::lobbyctl::EeWonLobbyCtlOp as O;
@@ -1554,7 +1544,7 @@ pub(crate) fn game_text_call(call: EeWonPersistCall, t1: &[u8], t2: &[u8], a: i6
             b.as_chunks::<4>().0.iter().map(|c| u32::from_ne_bytes(*c)).collect()
         }
     };
-    Some(call_on(lobby(), call, to_units(t1), to_units(t2), a, 0).0)
+    Some(call_on(lobby().as_ref(), call, to_units(t1), to_units(t2), a, 0).0)
 }
 
 /// `LobbyPC1(call, Txt(t), a)` on the lobby's object, in the game only.
@@ -1566,7 +1556,7 @@ pub(crate) fn game_call_texts(call: EeWonPersistCall, t1: isize, t2: isize, a: i
     if !in_game() {
         return None;
     }
-    Some(text_call(lobby(), call, t1, t2, a))
+    Some(text_call(lobby().as_ref(), call, t1, t2, a))
 }
 
 /// `LobbyPCText(call, a, t ? &Txt(t) : NULL)` on the lobby's object: a held text (R6 WON lobby/net 45: the controls'
@@ -1575,14 +1565,8 @@ pub(crate) fn game_text_out(call: EeWonPersistCall, a: i64, t: isize) -> Option<
     if !in_game() {
         return None;
     }
-    let (u, n) = call_on(lobby(), call, crate::lobbytext::units(t), Vec::new(), a, 0);
-    let u = u as *const u32;
-    // SAFETY: the answer's `n` units
-    Some(crate::lobbytext::held_units(if n != 0 && !u.is_null() {
-        unsafe { std::slice::from_raw_parts(u, n) }
-    } else {
-        &[]
-    }))
+    let units = call_text_vec(lobby().as_ref(), call, crate::lobbytext::units(t), a);
+    Some(crate::lobbytext::held_units(&units))
 }
 
 /// `LobbyUserText(user, which)`: a held text.
@@ -1596,21 +1580,19 @@ pub(crate) fn user_text(user: isize, which: i32) -> isize {
 }
 
 /// `LobbyPC2(c, Txt(t1), Txt(t2), a)`.
-fn text_call(p: *mut EeWonPersist, call: EeWonPersistCall, t1: isize, t2: isize, a: i64) -> isize {
+fn text_call(p: Option<&PersistRef>, call: EeWonPersistCall, t1: isize, t2: isize, a: i64) -> isize {
     call_on(p, call, crate::lobbytext::units(t1), crate::lobbytext::units(t2), a, 0).0
 }
 
 /// `LobbyPCText(c, a)` as a held text.
-fn text_out(p: *mut EeWonPersist, call: EeWonPersistCall, a: i64) -> isize {
-    let (u, n) = call_on(p, call, Vec::new(), Vec::new(), a, 0);
-    let u = u as *const u32;
-    // SAFETY: the answer's `n` units
-    crate::lobbytext::held_units(if n != 0 && !u.is_null() { unsafe { std::slice::from_raw_parts(u, n) } } else { &[] })
+fn text_out(p: Option<&PersistRef>, call: EeWonPersistCall, a: i64) -> isize {
+    let units = call_text_vec(p, call, Vec::new(), a);
+    crate::lobbytext::held_units(&units)
 }
 
 /// RoutingLogic's ops over the saved settings (RoutingLogic.cpp's cases), for the game's logic.
 pub(crate) fn route_op(
-    p: *mut EeWonPersist,
+    p: Option<&PersistRef>,
     op: crate::routelogic::EeWonRouteLogicOp,
     a: isize,
     b: isize,
@@ -1632,8 +1614,8 @@ pub(crate) fn route_op(
                 F::FilterDirtyWords,
             ][a as usize - 1],
         ),
-        O::FindFriend => lobby_call(C::FindFriend, a as std::ffi::c_ulong as i64, 0),
-        O::RemoveFriend => lobby_call(C::RemoveFriend, a as std::ffi::c_ulong as i64, 0),
+        O::FindFriend => lobby_call(C::FindFriend, a as u32 as i64, 0),
+        O::RemoveFriend => lobby_call(C::RemoveFriend, a as u32 as i64, 0),
         O::FriendCount => lobby_call(C::FriendCount, 0, 0),
         O::FriendAt => lobby_call(C::FriendAt, a as i64, 0),
         // `LobbyGetReconnectId(S(a)->GetAddress())`, `LobbySetReconnectId(S(a)->GetAddress(), (unsigned long)b)`
@@ -1644,7 +1626,7 @@ pub(crate) fn route_op(
             if op == O::ReconnectId {
                 lobby_call(C::ReconnectId, at, 0)
             } else {
-                lobby_call(C::SetReconnectId, at, i64::from(b as std::ffi::c_ulong as i32));
+                lobby_call(C::SetReconnectId, at, i64::from(b as u32 as i32));
                 0
             }
         }
@@ -1653,7 +1635,7 @@ pub(crate) fn route_op(
 }
 
 /// The lobby logics' ops over the saved settings (LobbyLogicHost.cpp's and LanLogicHost.cpp's cases).
-pub(crate) fn lobby_op(p: *mut EeWonPersist, op: crate::lobbyhost::EeWonLobbyOp) -> Option<isize> {
+pub(crate) fn lobby_op(p: Option<&PersistRef>, op: crate::lobbyhost::EeWonLobbyOp) -> Option<isize> {
     let lobby_call = |c, a, b| num_call(p, c, a, b);
     let flag = |f: F| num_call(p, EeWonPersistCall::Flag, f as i64, 0);
     use crate::lobbyhost::EeWonLobbyOp as O;

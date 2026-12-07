@@ -6,7 +6,7 @@
 //! of the original C++ bodies.
 #![allow(clippy::unnecessary_cast)]
 
-use core::ffi::{c_char, c_long, c_ulong, c_void};
+use core::ffi::{c_char, c_void};
 
 use crate::dx7::draw::*;
 use crate::dx7::vertex::Dx7StdColorVertex;
@@ -127,7 +127,6 @@ pub const ALIGN_CENTER: u32 = 1;
 pub const ALIGN_RIGHT: u32 = 2;
 
 /// `RECT`: Win32 `LONG`s, 32 bits on every system (`wintypes.h`), pinned by the C++.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TextRect {
     pub left: i32,
@@ -137,7 +136,6 @@ pub struct TextRect {
 }
 
 /// One `GEText` and its font as plain data (`DX7DrawText`). `font` is a `PlatFont*`, null when the font has none.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct TextInfo {
     pub font: *const c_void,
@@ -145,7 +143,7 @@ pub struct TextInfo {
     pub length: u32,
     pub x: f32,
     pub y: f32,
-    pub alignment: c_ulong,
+    pub alignment: u32,
     pub transparent: bool,
     pub shadow_font: bool,
     pub foreground: [f32; 3],
@@ -194,19 +192,19 @@ fn aligned_x(info: &TextInfo, width: i32) -> f32 {
 
 /// `DX7TextBounds`: the pixels a text draw can touch.
 pub fn text_bounds(h: &mut impl TextHost, info: &TextInfo, clip: Option<&TextRect>) -> TextRect {
-    let mut width: c_long = 0;
-    let mut height: c_long = 0;
+    let mut width: i32 = 0;
+    let mut height: i32 = 0;
     if !info.font.is_null() {
-        height = h.font_height(info.font) as c_long;
-        width = h.measure(info.font, info.text, info.length) as c_long;
+        height = h.font_height(info.font) as i32;
+        width = h.measure(info.font, info.text, info.length) as i32;
     }
     let x = aligned_x(info, width as i32);
     let margin = height / 2 + 2;
     let mut bounds = TextRect {
-        left: ((x as c_long) - margin) as i32,
-        top: ((info.y as c_long) - 2) as i32,
-        right: ((x as c_long) + width + margin) as i32,
-        bottom: ((info.y as c_long) + height + 3) as i32,
+        left: ((x as i32) - margin) as i32,
+        top: ((info.y as i32) - 2) as i32,
+        right: ((x as i32) + width + margin) as i32,
+        bottom: ((info.y as i32) + height + 3) as i32,
     };
     if let Some(c) = clip {
         bounds.left = bounds.left.max(c.left);
@@ -223,8 +221,8 @@ pub fn text_draw(
     h: &mut impl TextHost,
     info: &TextInfo,
     clip: Option<&TextRect>,
-    origin_x: c_long,
-    origin_y: c_long,
+    origin_x: i32,
+    origin_y: i32,
     target_width: i32,
     target_height: i32,
     target_scale: f32,
@@ -236,23 +234,23 @@ pub fn text_draw(
     let draw_font = h.scaled(info.font, scale);
     let draw_clip: TextClip = match clip {
         Some(c) => [
-            (((c.left as c_long - origin_x) as f32 * scale).floor()) as i32,
-            (((c.top as c_long - origin_y) as f32 * scale).floor()) as i32,
-            (((c.right as c_long - origin_x) as f32 * scale).ceil()) as i32,
-            (((c.bottom as c_long - origin_y) as f32 * scale).ceil()) as i32,
+            (((c.left as i32 - origin_x) as f32 * scale).floor()) as i32,
+            (((c.top as i32 - origin_y) as f32 * scale).floor()) as i32,
+            (((c.right as i32 - origin_x) as f32 * scale).ceil()) as i32,
+            (((c.bottom as i32 - origin_y) as f32 * scale).ceil()) as i32,
         ],
         None => [0, 0, target_width, target_height],
     };
     let width = h.measure(info.font, info.text, info.length);
     let x = aligned_x(info, width);
-    let mut draw_x = (((x as c_long) - origin_x) as f32) * scale;
+    let mut draw_x = (((x as i32) - origin_x) as f32) * scale;
     if scale > 1.0 && info.alignment as u32 != ALIGN_LEFT {
         let scaled_width = h.measure(draw_font, info.text, info.length) as f32;
         draw_x +=
             (width as f32 * scale - scaled_width) * (if info.alignment as u32 == ALIGN_CENTER { 0.5 } else { 1.0 });
     }
     let draw_x = draw_x.round() as i32;
-    let draw_y = (((info.y as c_long) - origin_y) as f32 * scale).round() as i32;
+    let draw_y = (((info.y as i32) - origin_y) as f32 * scale).round() as i32;
     let shadow = if scale.round() as i32 > 0 { scale.round() as i32 } else { 1 };
     let opaque = !info.transparent;
     let background = text_color(info.background);
@@ -516,7 +514,7 @@ mod tests {
             length: text.len() as u32,
             x,
             y,
-            alignment: alignment as c_ulong,
+            alignment: alignment as u32,
             transparent,
             shadow_font: style_shadow,
             foreground: fg,

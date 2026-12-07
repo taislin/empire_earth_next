@@ -38,7 +38,7 @@ fn grab(order: i32, image: isize) {
 
 #[test]
 fn the_constructor_state_and_the_background_references() {
-    let r = EeWonRoot::new(std::ptr::dangling_mut::<c_void>(), Some(counting_host), std::ptr::null());
+    let r = EeWonRoot::new(std::ptr::dangling_mut::<c_void>(), Some(counting_host), 0);
     type F = EeWonRootField;
     let f = |k: F| r.field(k as i32);
     assert_eq!([F::InvalidX, F::InvalidWidth, F::CursorComponent, F::Dragging, F::BgCount].map(f), [0; 5]);
@@ -74,7 +74,7 @@ fn the_constructor_state_and_the_background_references() {
 
 #[test]
 fn the_invalid_rectangle_is_a_union() {
-    let r = EeWonRoot::new(std::ptr::dangling_mut::<c_void>(), None, std::ptr::null());
+    let r = EeWonRoot::new(std::ptr::dangling_mut::<c_void>(), None, 0);
     let q = EeWonRect4 { x: 5, y: 6, w: 10, h: 10 };
     r.call(EeWonRootCall::InvalidateRect, &q as *const EeWonRect4 as isize, 0, 0);
     let q = EeWonRect4 { x: 0, y: 20, w: 3, h: 4 };
@@ -87,12 +87,11 @@ fn the_invalid_rectangle_is_a_union() {
 // ---- the golden's replay: component 1 the root over container 1
 
 thread_local! {
-    static ROOT: Cell<usize> = const { Cell::new(0) };
+    static ROOT: std::cell::RefCell<Option<RootRef>> = const { std::cell::RefCell::new(None) };
 }
 
-fn root_of() -> Option<std::sync::Arc<EeWonRoot>> {
-    let p = ROOT.with(|t| t.get());
-    crate::handles::lookup::<EeWonRoot>(p)
+fn root_of() -> Option<RootRef> {
+    ROOT.with(|t| t.borrow().clone())
 }
 
 /// The root's overrides of the container's calls (the C++ test's `RootOverride`).
@@ -166,7 +165,7 @@ fn read(_me: isize, op: Op, a: isize, b: isize, c: isize, _d: isize) -> Option<i
         }
         Op::RootMouseChildOf => {
             let p = if (1..=4).contains(&a) { ct_ptr(a as usize) } else { 0 };
-            Some(handles::lookup::<EeWonContainer>(p).map_or(0, |ct| ct.field(EeWonCtField::MouseChild as i32)))
+            Some(crate::ctobj::by_id(p).map_or(0, |ct| ct.field(EeWonCtField::MouseChild as i32)))
         }
         Op::RootScheme => Some(0xA100),
         Op::RootImageSize => {
@@ -223,10 +222,9 @@ fn word(w: &str, n: &[i64]) -> bool {
     match w {
         "grab" => {} // the driver's change of a grabber: its reads are traced
         "root-new" => {
-            let ct = ct_ptr(1) as *const EeWonContainer;
-            // SAFETY: container 1 is live
-            let r = ee_won_root_new(std::ptr::dangling_mut::<c_void>(), Some(replay_host), ct);
-            ROOT.with(|t| t.set(r as usize));
+            let ct = ct_ptr(1);
+            let r = RootRef::new(std::ptr::dangling_mut::<c_void>(), Some(replay_host), ct);
+            ROOT.with(|t| *t.borrow_mut() = Some(r));
         }
         "root" => {
             let r = root_of().expect("a root").call(root_call_of(n[0]), n[1] as isize, n[2] as isize, n[3] as isize);
@@ -239,8 +237,9 @@ fn word(w: &str, n: &[i64]) -> bool {
             check_result(r);
         }
         "free-root" => {
-            let p = ROOT.with(|t| t.replace(0));
-            ee_won_root_free(p as *mut EeWonRoot);
+            if let Some(r) = ROOT.with(|t| t.borrow_mut().take()) {
+                r.unlink_and_destroy();
+            }
         }
         _ => return false,
     }
@@ -248,10 +247,7 @@ fn word(w: &str, n: &[i64]) -> bool {
 }
 
 fn cleanup() {
-    let p = ROOT.with(|t| t.replace(0));
-    if p != 0 {
-        drop(crate::handles::remove::<EeWonRoot>(p));
-    }
+    let _ = ROOT.with(|t| t.borrow_mut().take());
 }
 
 const EXT: Ext = Ext { side, read, line, word, cleanup };

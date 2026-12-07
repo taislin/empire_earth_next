@@ -7,7 +7,6 @@
 //!
 //! Windows only: the native error numbers and the search order are the system's.
 
-use std::ffi::{c_long, c_ulong};
 use std::fmt::Write as _;
 use std::sync::Mutex;
 
@@ -194,7 +193,7 @@ impl Replay {
         let k: usize = w[1].parse().unwrap();
         let n = |i: usize| -> i64 { w[i].parse().unwrap() };
         let x = if op.starts_with("new") { std::ptr::null_mut() } else { self.spec(k) };
-        let ok = |r: c_long| r.to_string();
+        let ok = |r: i32| r.to_string();
         match op {
             "newd" | "newp" | "newc" => {
                 let fresh = match op {
@@ -202,8 +201,8 @@ impl Replay {
                     "newp" => {
                         let mut s = TempSpec::new();
                         let p = mk(&self.decode(w[2]));
-                        ee_fs_basic_init(&mut s.0);
-                        ee_fs_spec_init_path(&mut s.0, &p, &self.volume, &self.directory);
+                        s.0.basic_init();
+                        s.0.init_path(&p, &self.volume, &self.directory);
                         free(p);
                         s
                     }
@@ -236,39 +235,42 @@ impl Replay {
             }
             "create" | "mkdir" | "del" | "rmdir" | "lock" | "unlock" | "close" => {
                 let r = match op {
-                    "create" => ee_fs_spec_create(x),
-                    "mkdir" => ee_fs_spec_create_directory(x),
-                    "del" => ee_fs_basic_delete(x),
-                    "rmdir" => ee_fs_spec_delete_directory(x),
-                    "lock" => ee_fs_spec_lock(x),
-                    "unlock" => ee_fs_spec_unlock(x),
-                    _ => ee_fs_spec_close(x),
+                    "create" => (*x).create(),
+                    "mkdir" => (*x).create_directory(),
+                    "del" => (*x).basic_delete(),
+                    "rmdir" => (*x).delete_directory(),
+                    "lock" => (*x).lock(),
+                    "unlock" => (*x).unlock(),
+                    _ => (*x).close(),
                 };
                 format!("{op} {k} = {} {}", ok(r), self.state(k))
             }
             "isdir" => format!("isdir {k} = {} {}", ee_fs_spec_is_directory(x) as i32, self.state(k)),
             "copy" => {
-                let mut d = self.decode(w[2]);
-                d.push(0);
-                let r = ee_fs_spec_copy(x, d.as_ptr().cast(), n(3) != 0, n(4) != 0);
+                let d = std::ffi::CString::new(self.decode(w[2])).unwrap();
+                let r = (*x).copy_to(&d, n(3) != 0, n(4) != 0);
                 format!("copy {k} {} {} {} = {} {}", w[2], w[3], w[4], ok(r), self.state(k))
             }
             "open" => {
                 if !(*x).handle.is_null() {
-                    ee_fs_spec_close_search(x);
+                    (*x).close_search();
                 }
-                let r = ee_fs_spec_open(x, n(2) as c_ulong);
+                let r = (*x).open(n(2) as u32);
                 format!("open {k} {} = {} {}", w[2], ok(r), self.state(k))
             }
             "fopen" => {
-                let r = ee_fs_spec_fopen(x, MODES[n(2) as usize].as_ptr());
+                let r = (*x).fopen(MODES[n(2) as usize]);
                 format!("fopen {k} {} = {} {}", w[2], ok(r), self.state(k))
             }
             "read" => {
                 let len = n(2) as usize;
                 let mut data = vec![0xccu8; len + 1];
-                let mut read: c_ulong = 0xdead;
-                let r = ee_fs_spec_read(x, data.as_mut_ptr(), len as c_ulong, &mut read);
+                let (r, got) = (*x).read_bytes(&mut data[..len]);
+                let read = if (*x).is_open && !(*x).handle.is_null() && (*x).file_access & FS_ACCESS_READ != 0 {
+                    got
+                } else {
+                    0xdead
+                };
                 let shown = if read as usize <= len { self.hex(&data[..(read as usize).min(64)]) } else { "?".into() };
                 format!("read {k} {len} = {} {read} {shown} {}", ok(r), self.state(k))
             }
@@ -278,46 +280,46 @@ impl Replay {
                 let data: Vec<u8> = (0..=len)
                     .map(|i| (seed.wrapping_add((i as u32).wrapping_mul(2_654_435_761)) >> 13) as u8)
                     .collect();
-                let mut written: c_ulong = 0xdead;
-                let r = ee_fs_spec_write(x, data.as_ptr(), len as c_ulong, &mut written);
+                let mut written: u32 = 0xdead;
+                let r = ee_fs_spec_write(x, data.as_ptr(), len as u32, &mut written);
                 format!("write {k} {len} {seed} = {} {written} {}", ok(r), self.state(k))
             }
             "rds" => {
                 let t = n(2) as usize;
                 let size = [4, 4, 2, 2, 1, 1, 4, 8, 1][t];
                 let mut v = [0xccu8; 8];
-                let r = ee_fs_spec_read_value(x, v.as_mut_ptr(), size);
+                let r = (*x).read_value_bytes(&mut v[..size]);
                 format!("rds {k} {t} = {} {} {}", ok(r), self.hex(&v), self.state(k))
             }
             "wrs" => {
                 let t = n(2) as usize;
                 let size = [4, 4, 2, 2, 1, 1, 4, 8, 1][t];
                 let v = unhex(w[3]);
-                let r = ee_fs_spec_write_value(x, v.as_ptr(), size);
+                let r = (*x).write_value_bytes(&v[..size]);
                 format!("wrs {k} {t} {} = {} {}", w[3], ok(r), self.state(k))
             }
             "len" => {
-                let mut l: c_ulong = 0xdead;
-                let r = ee_fs_spec_get_length(x, &mut l);
+                let mut l: u32 = 0xdead;
+                let r = (*x).get_length(&mut l);
                 format!("len {k} = {} {l} {}", ok(r), self.state(k))
             }
             "pos" => {
-                let mut p: c_long = 0xdead;
-                let r = ee_fs_spec_get_position(x, &mut p);
+                let mut p: i32 = 0xdead;
+                let r = (*x).get_position(&mut p);
                 format!("pos {k} = {} {p} {}", ok(r), self.state(k))
             }
             "setlen" => {
-                let r = ee_fs_spec_set_length(x, n(2) as c_ulong);
+                let r = (*x).set_length(n(2) as u32);
                 format!("setlen {k} {} = {} {}", w[2], ok(r), self.state(k))
             }
             "setpos" => {
-                let r = ee_fs_spec_set_position(x, n(2) as c_long, n(3) as c_ulong, n(4) != 0);
+                let r = (*x).set_position(n(2) as i32, n(3) as u32, n(4) != 0);
                 format!("setpos {k} {} {} {} = {} {}", w[2], w[3], w[4], ok(r), self.state(k))
             }
             "first" => {
                 let (pi, j) = (n(2) as usize, n(3) as usize);
                 if !(*x).handle.is_null() {
-                    ee_fs_spec_close_search(x);
+                    (*x).close_search();
                 }
                 let mut pattern = if pi == 0 { "*.*" } else { PATTERNS[pi - 1] }.as_bytes().to_vec();
                 pattern.push(0);
@@ -331,7 +333,7 @@ impl Replay {
             }
             "parent" => {
                 let j = n(2) as usize;
-                ee_fs_spec_parent(x, self.spec(j));
+                (*x).parent(&mut *self.spec(j));
                 let line = format!("parent {k} {j} {} {}", self.state(k), self.state(j));
                 if !(*self.spec(j)).directory.bytes().starts_with(self.root_dir.as_bytes()) {
                     let fresh = self.fresh();
@@ -342,16 +344,16 @@ impl Replay {
             }
             "lenc" => {
                 // GetLengthFromClosedFile (C++: the virtuals Open, GetLength, Close)
-                let l: c_ulong;
-                let r = if ee_fs_spec_open(x, FS_ACCESS_READ) != status::OK as c_long {
+                let l: u32;
+                let r = if ee_fs_spec_open(x, FS_ACCESS_READ) != status::OK {
                     l = 0;
-                    status::OK as c_long
+                    status::OK
                 } else {
-                    let mut length: c_ulong = 0;
-                    ee_fs_spec_get_length(x, &mut length);
-                    ee_fs_spec_close(x);
+                    let mut length: u32 = 0;
+                    (*x).get_length(&mut length);
+                    (*x).close();
                     l = length;
-                    status::OK as c_long
+                    status::OK
                 };
                 format!("lenc {k} = {} {l} {}", ok(r), self.state(k))
             }
@@ -359,10 +361,10 @@ impl Replay {
                 // operator< on one spec (C++: the virtuals Open and Close)
                 let mut opened_this = false;
                 let mut opened_other = false;
-                if (*x).handle.is_null() && ee_fs_spec_open(x, 1) == status::OK as c_long {
+                if (*x).handle.is_null() && ee_fs_spec_open(x, 1) == status::OK {
                     opened_this = true;
                 }
-                if (*x).handle.is_null() && ee_fs_spec_open(x, 1) == status::OK as c_long {
+                if (*x).handle.is_null() && ee_fs_spec_open(x, 1) == status::OK {
                     opened_other = true;
                 }
                 let result = (*x).handle.is_null(); // both handles set: the same time, not less
@@ -375,7 +377,7 @@ impl Replay {
                 format!("less {k} = {} {}", result as i32, self.state(k))
             }
             "csh" => {
-                ee_fs_spec_close_search(x);
+                (*x).close_search();
                 format!("csh {k} {}", self.state(k))
             }
             _ => panic!("unknown line {op}"),

@@ -12,14 +12,14 @@ use super::*;
 
 const GOLDEN: &str = include_str!("../golden_draw.txt");
 
-const FONT_HEIGHTS: [c_ulong; 4] = [8, 12, 16, 23];
+const FONT_HEIGHTS: [u32; 4] = [8, 12, 16, 23];
 
 fn h(v: f32) -> String {
     format!("{:08x}", v.to_bits())
 }
 
 /// The fake measure: 3 + (c * 7) % 9 per code point (a stray byte is one), times height / 8 + 1.
-fn width(text: &[u8], height: c_ulong) -> f32 {
+fn width(text: &[u8], height: u32) -> f32 {
     let mut w = 0.0f32;
     let mut at = 0usize;
     let mut z = text.to_vec();
@@ -77,10 +77,10 @@ impl<'a> Cursor<'a> {
     fn f(&mut self) -> f32 {
         f32::from_bits(u32::from_str_radix(self.next(), 16).unwrap())
     }
-    fn u(&mut self) -> c_ulong {
+    fn u(&mut self) -> u32 {
         self.next().parse().unwrap()
     }
-    fn i(&mut self) -> c_long {
+    fn i(&mut self) -> i32 {
         self.next().parse().unwrap()
     }
     fn b(&mut self) -> bool {
@@ -99,7 +99,7 @@ impl<'a> Cursor<'a> {
         self.key(k);
         self.f()
     }
-    fn uk(&mut self, k: &str) -> c_ulong {
+    fn uk(&mut self, k: &str) -> u32 {
         self.key(k);
         self.u()
     }
@@ -120,8 +120,8 @@ const WHITE: [f32; 3] = [1.0, 1.0, 1.0];
 /// A control's base (`UIControl`): its rectangle, border and background.
 struct Base {
     rect: UiRect,
-    thickness: c_ulong,
-    border_type: c_ulong,
+    thickness: u32,
+    border_type: u32,
     border_opacity: f32,
     bg: bool,
     bg_color: [f32; 3],
@@ -142,11 +142,11 @@ fn base(c: &mut Cursor) -> Base {
 
 /// The form's clipping, as `random_clipping` printed it.
 struct Clip {
-    mode: c_ulong,
+    mode: u32,
     rects: Vec<UiRect>,
     popup: (UiRect, UiRect),
     ime: UiRect,
-    dr: c_long,
+    dr: i32,
 }
 
 fn clip(c: &mut Cursor) -> Clip {
@@ -186,16 +186,16 @@ impl Clip {
 /// The replayed log.
 struct Log {
     lines: Vec<String>,
-    dr: c_long,
+    dr: i32,
 }
 
 impl Log {
-    fn rhombus(&mut self, r: &UiRect, c: &[f32; 3], o: f32) -> c_long {
+    fn rhombus(&mut self, r: &UiRect, c: &[f32; 3], o: f32) -> i32 {
         let o = h(o);
         self.lines.push(format!("  rhombus {} col {} op {o} {o} {o} {o} scr 0", rect_hex(r), col(c)));
         self.dr
     }
-    fn line(&mut self, s: UiPoint, e: UiPoint, c: &[f32; 3], o: f32) -> c_long {
+    fn line(&mut self, s: UiPoint, e: UiPoint, c: &[f32; 3], o: f32) -> i32 {
         self.lines.push(format!(
             "  line {} {} {} {} col {} op {} n 1 scr 0",
             h(s.x),
@@ -207,12 +207,12 @@ impl Log {
         ));
         self.dr
     }
-    fn bitmap(&mut self, id: u32, at: UiPoint, xs: f32, ys: f32) -> c_long {
+    fn bitmap(&mut self, id: u32, at: UiPoint, xs: f32, ys: f32) -> i32 {
         self.lines.push(format!("  bitmap {id} {} {} scale {} {} scr 0", h(at.x), h(at.y), h(xs), h(ys)));
         self.dr
     }
     /// `UIControl::DrawPolygons`: the copied background, then the border's lines in Rust's plan.
-    fn control(&mut self, b: &Base) -> c_long {
+    fn control(&mut self, b: &Base) -> i32 {
         if b.bg {
             self.rhombus(&b.rect, &b.bg_color, b.bg_opacity);
         }
@@ -229,13 +229,13 @@ impl Log {
         result
     }
     /// `UIForm::DrawClippedText` of a text at `at` in colour `fg`.
-    fn text(&mut self, text: &[u8], at: UiPoint, fg: &[f32; 3], r: UiRect, clipping: &Clipping) -> c_long {
+    fn text(&mut self, text: &[u8], at: UiPoint, fg: &[f32; 3], r: UiRect, clipping: &Clipping) -> i32 {
         struct T<'a> {
             log: &'a mut Log,
             prefix: String,
         }
         impl TextDraw for T<'_> {
-            fn draw(&mut self, r: UiRect) -> c_long {
+            fn draw(&mut self, r: UiRect) -> i32 {
                 self.log.lines.push(format!("{} rect {}", self.prefix, rect_hex(&r)));
                 self.log.dr
             }
@@ -248,7 +248,7 @@ impl Log {
 /// A one-line label (the check box's and radio button's, `small_label`): rectangle, alignment, font, text.
 struct SmallLabel {
     rect: UiRect,
-    alignment: c_ulong,
+    alignment: u32,
     font: usize,
     text: Vec<u8>,
 }
@@ -308,7 +308,7 @@ fn replay(kind: &str, c: &mut Cursor, log: &mut Log) {
             let sb = match c.next() {
                 "-" => None,
                 v => {
-                    let value: c_long = v.parse().unwrap();
+                    let value: i32 = v.parse().unwrap();
                     Some((value, c.rect("sbr"), c.rect("thumb")))
                 }
             };
@@ -334,8 +334,8 @@ fn replay(kind: &str, c: &mut Cursor, log: &mut Log) {
                 }
                 log.lines.push(format!("  polygons {p}"));
                 let mut res = 0;
-                let mut offset: c_ulong = 0;
-                let mut i: c_long = 0;
+                let mut offset: u32 = 0;
+                let mut i: i32 = 0;
                 while i <= range.last {
                     let text = &shown_lines[i as usize];
                     let (at, r) = label_line(
@@ -380,7 +380,7 @@ fn replay(kind: &str, c: &mut Cursor, log: &mut Log) {
             let sb = match c.next() {
                 "-" => None,
                 v => {
-                    let value: c_long = v.parse().unwrap();
+                    let value: i32 = v.parse().unwrap();
                     Some((value, c.rect("thumb")))
                 }
             };
@@ -519,9 +519,9 @@ fn border_lines_bevel() {
 
 #[test]
 fn clipped_text_pieces() {
-    struct D(Vec<UiRect>, c_long);
+    struct D(Vec<UiRect>, i32);
     impl TextDraw for D {
-        fn draw(&mut self, r: UiRect) -> c_long {
+        fn draw(&mut self, r: UiRect) -> i32 {
             self.0.push(r);
             self.1
         }
@@ -551,7 +551,7 @@ fn clipped_text_pieces() {
 #[test]
 fn rows_wrap_as_unsigned_32_bit_products() {
     let ctr = UiRect::new(0.0, 5.0, 10.0, 100.0);
-    let big: c_ulong = 0x1000_0000;
-    assert_eq!(string_list_row(&ctr, 16, big).top, (16 as c_ulong).wrapping_mul(big) as f32 + 5.0);
+    let big: u32 = 0x1000_0000;
+    assert_eq!(string_list_row(&ctr, 16, big).top, 16_u32.wrapping_mul(big) as f32 + 5.0);
     assert_eq!(string_list_row(&ctr, 1, 12).right, 11.0);
 }

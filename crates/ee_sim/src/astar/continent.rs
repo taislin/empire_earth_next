@@ -8,15 +8,12 @@
 //! RUST_PLAN 2.1: the sorts are the C++'s `std::sort` over `unsigned short`s and `long`s (a total order: any sort
 //! gives the same list), `binary_search`/`lower_bound` over the sorted lists, `std::find` from the front.
 
-use std::ffi::c_long;
-
 use crate::astar::hull::EeHullPoint;
 
 /// The id lists, by `EeAStarContinentList`'s numbers.
 pub const EE_ASTAR_CONTINENT_LISTS: usize = 7;
 
 /// Which id list (`EEAIContinent`'s members in their order).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeAStarContinentList {
     /// `mForestIDs` (sorted, duplicates kept)
@@ -36,18 +33,17 @@ pub enum EeAStarContinentList {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EeAStarContinentLists {
     shore: Vec<EeHullPoint>,
-    choke_points: Vec<c_long>,
+    choke_points: Vec<i32>,
     ids: [Vec<u16>; EE_ASTAR_CONTINENT_LISTS],
     /// `mNeighbors`: the adjacent continents (the `EEAIContinent*`s, the chain machine's graph edges)
     neighbors: Vec<u64>,
 }
 
 /// `EEAIContinent`'s own members (`ee_astar_continent_init` / `ee_astar_continent_free` in its ctor and dtor).
-#[repr(C)]
 #[derive(Debug)]
 pub struct EeAStarContinentRecord {
     /// the lists (`ee_astar_continent_*`)
-    pub lists: *mut EeAStarContinentLists,
+    pub lists: Option<Box<EeAStarContinentLists>>,
     /// `mCounts`: the continental chain numbers by chain kind (`NumberContinentChains`)
     pub counts: [u16; 7],
     /// `mCategory`: land, water, space, cliff, map edge (`kContinentCategory*`)
@@ -78,7 +74,7 @@ impl EeAStarContinentLists {
     }
 
     /// The choke point indices.
-    pub fn choke_points(&self) -> &[c_long] {
+    pub fn choke_points(&self) -> &[i32] {
         &self.choke_points
     }
 
@@ -98,7 +94,7 @@ impl EeAStarContinentLists {
     }
 
     /// `AddChokePoint(index)`: `push_back`, then `std::sort`.
-    pub fn add_choke_point(&mut self, index: c_long) {
+    pub fn add_choke_point(&mut self, index: i32) {
         Self::push_sorted(&mut self.choke_points, index);
     }
 
@@ -131,7 +127,7 @@ impl EeAStarContinentLists {
     }
 
     /// A saved game's lists, as they were.
-    pub fn set(&mut self, shore: &[EeHullPoint], choke_points: &[c_long], ids: [&[u16]; EE_ASTAR_CONTINENT_LISTS]) {
+    pub fn set(&mut self, shore: &[EeHullPoint], choke_points: &[i32], ids: [&[u16]; EE_ASTAR_CONTINENT_LISTS]) {
         self.shore = shore.to_vec();
         self.choke_points = choke_points.to_vec();
         for (list, values) in self.ids.iter_mut().zip(ids) {
@@ -143,26 +139,17 @@ impl EeAStarContinentLists {
 impl EeAStarContinentRecord {
     /// The lists (made on first use).
     pub fn lists_mut(&mut self) -> &mut EeAStarContinentLists {
-        if self.lists.is_null() {
-            self.lists = Box::into_raw(Box::default());
-        }
-        // SAFETY: `lists` is this record's own box, alive until `free`
-        unsafe { &mut *self.lists }
+        self.lists.get_or_insert_with(Box::default)
     }
 
     /// The lists, read only (`None` before any was written).
     pub fn lists(&self) -> Option<&EeAStarContinentLists> {
-        // SAFETY: as in `lists_mut`
-        unsafe { self.lists.as_ref() }
+        self.lists.as_deref()
     }
 
     /// The lists freed (the dtor's).
     pub fn free(&mut self) {
-        if !self.lists.is_null() {
-            // SAFETY: from `Box::into_raw` in `lists_mut`, freed once (set NULL here)
-            drop(unsafe { Box::from_raw(self.lists) });
-            self.lists = std::ptr::null_mut();
-        }
+        self.lists = None;
     }
 }
 
@@ -171,7 +158,7 @@ impl EeAStarContinentRecord {
 impl EeAStarContinentRecord {
     /// The record of a new continent: no lists, counts zero, category 0, id 0 (the ctor 0x41d846).
     pub fn new() -> Self {
-        Self { lists: std::ptr::null_mut(), counts: [0; 7], category: 0, id: 0 }
+        Self { lists: None, counts: [0; 7], category: 0, id: 0 }
     }
 }
 
@@ -193,7 +180,7 @@ mod tests {
     #[test]
     fn a_new_continent_has_no_lists() {
         let mut r = EeAStarContinentRecord::new();
-        assert!(r.lists.is_null() && r.counts == [0; 7] && r.category == 0 && r.id == 0);
+        assert!(r.lists.is_none() && r.counts == [0; 7] && r.category == 0 && r.id == 0);
         assert!(r.lists().is_none());
         assert!(ids(&r, L::Hills).is_empty());
         r.free();
@@ -242,7 +229,7 @@ mod tests {
         let lists: [Vec<u16>; 7] = [vec![1], vec![2, 3], vec![], vec![4], vec![], vec![5, 6], vec![7]];
         let refs: [&[u16]; 7] = std::array::from_fn(|i| lists[i].as_slice());
         let shore = [EeHullPoint::new(9, 9)];
-        r.lists_mut().set(&shore, &[8 as c_long], refs);
+        r.lists_mut().set(&shore, &[8_i32], refs);
         assert_eq!(r.lists().unwrap().shore(), &shore);
         assert_eq!(r.lists().unwrap().choke_points(), &[8]);
         for (i, list) in

@@ -100,7 +100,6 @@ pub const EE_WON_CERT_COMMUNITY: u8 = 9;
 pub const EE_WON_CERT_REST: u8 = 10;
 
 /// One step of a reply's read.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeWonCertEvent {
     pub tag: u8,

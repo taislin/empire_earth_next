@@ -264,22 +264,22 @@ impl PlayerSaveHost for Mock {
 fn sample() -> EeUnitsPlayerSaved {
     let mut s = EeUnitsPlayerSaved::default();
     for (i, v) in s.mScenarioVariables.iter_mut().enumerate() {
-        *v = 100 + i as c_ulong;
+        *v = 100 + i as u32;
     }
     for (i, v) in s.mEnemies.iter_mut().enumerate() {
-        *v = (i % 2) as c_ulong;
+        *v = (i % 2) as u32;
     }
     for (i, v) in s.mTributes.iter_mut().enumerate() {
-        *v = 200 + i as c_ulong;
+        *v = 200 + i as u32;
     }
     for (i, v) in s.mResourceCaps.iter_mut().enumerate() {
-        *v = -300 - i as c_long;
+        *v = -300 - i as i32;
     }
     for (i, v) in s.mResourceTrade.iter_mut().enumerate() {
-        *v = 400 + i as c_long;
+        *v = 400 + i as i32;
     }
     for (i, v) in s.mInsuranceRefunds.iter_mut().enumerate() {
-        *v = 500 + i as c_long;
+        *v = 500 + i as i32;
     }
     for (i, v) in s.mSendChatMessage.iter_mut().enumerate() {
         *v = i % 3 == 0;
@@ -321,7 +321,7 @@ fn saved(major: u32, minor: u32, record: &EeUnitsPlayerSaved) -> (Vec<Tok>, Mock
     let mut rec = *record;
     let mut h = save_host();
     // SAFETY: a local record
-    let r = save(&mut h, unsafe { Rec::new(&mut rec) }, major, minor);
+    let r = save(&mut h, Rec::new(&mut rec), major, minor);
     assert_eq!(r, 0);
     assert_eq!(rec, *record, "a save leaves the record");
     (h.out.clone(), h)
@@ -331,7 +331,7 @@ fn loaded(major: u32, minor: u32, file: &[Tok], start: EeUnitsPlayerSaved) -> (i
     let mut rec = start;
     let mut h = Mock { input: file.iter().cloned().collect(), ..Default::default() };
     // SAFETY: a local record
-    let r = load(&mut h, unsafe { Rec::new(&mut rec) }, major, minor);
+    let r = load(&mut h, Rec::new(&mut rec), major, minor);
     (r, rec, h)
 }
 

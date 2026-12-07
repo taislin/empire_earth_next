@@ -219,7 +219,7 @@ pub(crate) fn prv_op(op: Op, a: isize, b: isize, c: isize) -> Option<isize> {
         Op::SetVersionStatus => prv::ee_won_lobbyprv_set(F::VersionStatus, a as i32 as i64),
         Op::ResetFirewallTest => prv::ee_won_lobbyprv_reset_firewall(),
         Op::SetBehindFirewall => prv::ee_won_lobbyprv_set(F::BehindFirewall, (a != 0) as i64),
-        Op::SetTOUTimes => prv::ee_won_lobbyprv_set_tou(a as std::ffi::c_long, b as std::ffi::c_long),
+        Op::SetTOUTimes => prv::ee_won_lobbyprv_set_tou(a as i32, b as i32),
         Op::TOUTimes => {
             let (system, game) = prv::tou_times().unwrap_or((0, 0));
             // SAFETY: the op's two int32 outputs (the caller's locals); `as _`: a C long is i32 on Windows, i64 on LP64
@@ -652,15 +652,6 @@ pub(crate) fn route_control_of(id: isize) -> isize {
     }
 }
 
-/// The logics' control maps for the drivers (won_lobbyops_test): `which` 0 account, 1 init, 2 routing.
-pub fn ee_won_lobby_netlogic_control_of(which: i32, id: isize) -> isize {
-    match which {
-        0 => account_control_of(id),
-        1 => init_control_of(id),
-        _ => route_control_of(id),
-    }
-}
-
 // ---- RoutingLogic's (RoutingLogic.cpp), in its model mode (the game's)
 
 /// The routing connection's notices: the op type and `RoutingOpCompletion`'s code (routelogic.rs N_*), in the
@@ -791,13 +782,10 @@ pub(crate) fn route_op(op: ROp, g: [isize; 5], out: ROut) -> Option<isize> {
         ROp::StatusOpMap => {
             // the map's copy (std::map: sorted, the last status of an id kept), each id then its status pushed
             let status = out(ROp::StatusOpRust, &[a]) as *const ee_won_net::userstatus::EeWonUserStatus;
-            let mut map: std::collections::BTreeMap<std::ffi::c_ulong, u8> = Default::default();
+            let mut map: std::collections::BTreeMap<u32, u8> = Default::default();
             unsafe extern "C" fn take(ctx: *mut std::ffi::c_void, id: u64, status: u8) {
                 // SAFETY: the map below, for the call
-                unsafe {
-                    (*(ctx as *mut std::collections::BTreeMap<std::ffi::c_ulong, u8>))
-                        .insert(id as std::ffi::c_ulong, status)
-                };
+                unsafe { (*(ctx as *mut std::collections::BTreeMap<u32, u8>)).insert(id as u32, status) };
             }
             // SAFETY: the op's own Rust object; the sink writes the local map
             unsafe {
@@ -912,7 +900,7 @@ mod tests {
         assert_eq!(init_control_of(200023), 3);
         assert_eq!(route_control_of(200016), 6);
         assert_eq!(route_control_of(200013), 0);
-        assert_eq!(ee_won_lobby_netlogic_control_of(1, 200006), 1);
+        assert_eq!(init_control_of(200006), 1);
     }
 
     #[test]

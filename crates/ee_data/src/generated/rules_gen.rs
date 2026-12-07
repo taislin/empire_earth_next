@@ -6,7 +6,6 @@
 #![allow(non_snake_case, non_camel_case_types, non_upper_case_globals)]
 
 use crate::rules::{Json, MirrorStore, RuleListC, RuleNumber, RuleNumberC, RuleTextC};
-use std::os::raw::c_long;
 
 pub const UNIT_CATEGORY_NAMES: &[&str] = &["ambient", "resource", "building", "airplane", "naval", "land", "land_citizen", "helicopter", "land8", "projectile", "submerged_naval", "bomb", "missile", "land_priest", "naval_priest", "land15", "land_transport", "helicopter_transport", "naval_transport", "building19", "torpedo", "naval_building", "naval_citizen", "land_military_hero", "mining_building", "gate", "helicopter_priest", "sea_animal", "air_animal", "fortress", "building_priest", "spaceship", "space_building", "space_transport", "planet_spaceship"];
 pub const STAT_NAMES: &[&str] = &["attack", "hit_points", "reload_time", "armor", "range", "line_of_sight", "speed", "flight_time", "area_effect", "gather_time", "build_time", "conversion", "repair_rate", "area_effect_scale", "high_ground", "population", "cost", "power"];
@@ -187,7 +186,7 @@ impl Default for CombatRules {
 #[repr(C)]
 pub struct EECombatRules {
     /// the least damage of a direct or splash hit that gets through
-    pub mMinimumDamage: c_long,
+    pub mMinimumDamage: i32,
     /// attack factor of a fanatic attacker (direct hits)
     pub mFanaticFactor: RuleNumberC,
     /// the elevation factor moves damage by at least this much
@@ -199,44 +198,44 @@ pub struct EECombatRules {
     /// a land food source a non-citizen kills keeps this share of its food
     pub mDeadFoodShare: f32,
     /// the trample's damage, when hit x (attack - armour) > mTrampleThreshold
-    pub mTrampleDamage: c_long,
+    pub mTrampleDamage: i32,
     pub mTrampleThreshold: f32,
     /// attackers the height difference scales (EEUnitClass::GetElevationFactor: unit categories)
-    pub mElevationAttackers: RuleListC<c_long>,
+    pub mElevationAttackers: RuleListC<i32>,
     /// projectiles that count as their launcher's category
-    pub mElevationLaunchers: RuleListC<c_long>,
+    pub mElevationLaunchers: RuleListC<i32>,
     /// targets it applies to
-    pub mElevationTargets: RuleListC<c_long>,
+    pub mElevationTargets: RuleListC<i32>,
     /// positive morale takes this share off a time (EEComplexUnit::ApplyMorale)
     pub mPositiveMorale: f32,
     /// negative morale adds this share
     pub mNegativeMorale: f32,
     /// the unit types morale from buildings counts (dbobjects rows)
-    pub mMoraleBuildings: RuleListC<c_long>,
+    pub mMoraleBuildings: RuleListC<i32>,
     /// hit point regeneration and garrison heals (ms)
-    pub mRegenerationInterval: c_long,
+    pub mRegenerationInterval: i32,
     /// power regeneration (ms)
-    pub mPowerRegenerationInterval: c_long,
+    pub mPowerRegenerationInterval: i32,
 }
 impl CombatRules {
     pub fn mirror(&self, s: &mut MirrorStore) -> EECombatRules {
         EECombatRules {
-            mMinimumDamage: self.minimum_damage as c_long,
+            mMinimumDamage: self.minimum_damage as i32,
             mFanaticFactor: RuleNumberC::of(&self.fanatic_factor),
             mElevationStep: self.elevation_step,
             mAllyFactor: self.ally_factor,
             mHerdAllyFactor: self.herd_ally_factor,
             mDeadFoodShare: self.dead_food_share,
-            mTrampleDamage: self.trample_damage as c_long,
+            mTrampleDamage: self.trample_damage as i32,
             mTrampleThreshold: self.trample_threshold,
-            mElevationAttackers: s.list(self.elevation_attackers.iter().map(|x| *x as c_long).collect()),
-            mElevationLaunchers: s.list(self.elevation_launchers.iter().map(|x| *x as c_long).collect()),
-            mElevationTargets: s.list(self.elevation_targets.iter().map(|x| *x as c_long).collect()),
+            mElevationAttackers: s.list(self.elevation_attackers.iter().map(|x| *x as i32).collect()),
+            mElevationLaunchers: s.list(self.elevation_launchers.iter().map(|x| *x as i32).collect()),
+            mElevationTargets: s.list(self.elevation_targets.iter().map(|x| *x as i32).collect()),
             mPositiveMorale: self.positive_morale,
             mNegativeMorale: self.negative_morale,
-            mMoraleBuildings: s.list(self.morale_buildings.iter().map(|x| *x as c_long).collect()),
-            mRegenerationInterval: self.regeneration_interval as c_long,
-            mPowerRegenerationInterval: self.power_regeneration_interval as c_long,
+            mMoraleBuildings: s.list(self.morale_buildings.iter().map(|x| *x as i32).collect()),
+            mRegenerationInterval: self.regeneration_interval as i32,
+            mPowerRegenerationInterval: self.power_regeneration_interval as i32,
         }
     }
     pub fn dump(&self, j: &mut Json<'_>) {
@@ -281,19 +280,19 @@ impl Default for MapSizeRule {
 pub struct EEMapSizeRule {
     pub mID: RuleTextC,
     /// the lobby's text (Language.rc string)
-    pub mNameID: c_long,
+    pub mNameID: i32,
     /// width and height in tiles
-    pub mTiles: c_long,
+    pub mTiles: i32,
     /// the random map scripts' size class (0 tiny .. 5 gigantic)
-    pub mScriptSize: c_long,
+    pub mScriptSize: i32,
 }
 impl MapSizeRule {
     pub fn mirror(&self, s: &mut MirrorStore) -> EEMapSizeRule {
         EEMapSizeRule {
             mID: s.text(&self.id),
-            mNameID: self.name_id as c_long,
-            mTiles: self.tiles as c_long,
-            mScriptSize: self.script_size as c_long,
+            mNameID: self.name_id as i32,
+            mTiles: self.tiles as i32,
+            mScriptSize: self.script_size as i32,
         }
     }
     pub fn dump(&self, j: &mut Json<'_>) {
@@ -323,7 +322,7 @@ impl Default for SpeedRule {
 #[repr(C)]
 pub struct EESpeedRule {
     pub mID: RuleTextC,
-    pub mNameID: c_long,
+    pub mNameID: i32,
     /// the game speed
     pub mFactor: RuleNumberC,
 }
@@ -331,7 +330,7 @@ impl SpeedRule {
     pub fn mirror(&self, s: &mut MirrorStore) -> EESpeedRule {
         EESpeedRule {
             mID: s.text(&self.id),
-            mNameID: self.name_id as c_long,
+            mNameID: self.name_id as i32,
             mFactor: RuleNumberC::of(&self.factor),
         }
     }
@@ -367,25 +366,25 @@ impl Default for DifficultyRule {
 #[repr(C)]
 pub struct EEDifficultyRule {
     pub mID: RuleTextC,
-    pub mNameID: c_long,
+    pub mNameID: i32,
     /// the computer players' level: 0 easy, 1 medium, 2 hard (their records)
-    pub mAILevel: c_long,
+    pub mAILevel: i32,
     /// the damage table scale when exactly one side is "human" (EEPlayer::IsHuman, not player 0; provisional name): the target
     pub mScaleHumanTarget: RuleNumberC,
     /// ... the attacker
     pub mScaleHumanAttacker: RuleNumberC,
     /// the computer players' cheats (EEAICheat bits); none by default (the original: all)
-    pub mAICheats: c_long,
+    pub mAICheats: i32,
 }
 impl DifficultyRule {
     pub fn mirror(&self, s: &mut MirrorStore) -> EEDifficultyRule {
         EEDifficultyRule {
             mID: s.text(&self.id),
-            mNameID: self.name_id as c_long,
-            mAILevel: self.ai_level as c_long,
+            mNameID: self.name_id as i32,
+            mAILevel: self.ai_level as i32,
             mScaleHumanTarget: RuleNumberC::of(&self.scale_human_target),
             mScaleHumanAttacker: RuleNumberC::of(&self.scale_human_attacker),
-            mAICheats: self.ai_cheats as c_long,
+            mAICheats: self.ai_cheats as i32,
         }
     }
     pub fn dump(&self, j: &mut Json<'_>) {
@@ -418,7 +417,7 @@ impl Default for GameOptionRules {
         Self {
             map_sizes: vec![MapSizeRule { id: b"tiny".to_vec(), name_id: 29700, tiles: 42, script_size: 0, ..Default::default() }, MapSizeRule { id: b"small".to_vec(), name_id: 29701, tiles: 58, script_size: 1, ..Default::default() }, MapSizeRule { id: b"medium".to_vec(), name_id: 29702, tiles: 75, script_size: 2, ..Default::default() }, MapSizeRule { id: b"large".to_vec(), name_id: 29703, tiles: 105, script_size: 3, ..Default::default() }, MapSizeRule { id: b"huge".to_vec(), name_id: 29704, tiles: 160, script_size: 4, ..Default::default() }, MapSizeRule { id: b"gigantic".to_vec(), name_id: 29705, tiles: 220, script_size: 5, ..Default::default() }],
             map_size_default: 1,
-            speeds: vec![SpeedRule { id: b"slow".to_vec(), name_id: 30656, factor: RuleNumber::world(81, 0), ..Default::default() }, SpeedRule { id: b"normal".to_vec(), name_id: 31254, factor: RuleNumber::world(81, 1), ..Default::default() }, SpeedRule { id: b"fast".to_vec(), name_id: 30657, factor: RuleNumber::world(82, 0), ..Default::default() }, SpeedRule { id: b"very_fast".to_vec(), name_id: 31713, factor: RuleNumber::world(82, 1), ..Default::default() }, SpeedRule { id: b"fastest".to_vec(), name_id: 31713, factor: RuleNumber::constant(4.0_f32), ..Default::default() }],
+            speeds: vec![SpeedRule { id: b"slow".to_vec(), name_id: 30656, factor: RuleNumber::world(81, 0), ..Default::default() }, SpeedRule { id: b"normal".to_vec(), name_id: 31254, factor: RuleNumber::world(81, 1), ..Default::default() }, SpeedRule { id: b"fast".to_vec(), name_id: 30657, factor: RuleNumber::world(82, 0), ..Default::default() }, SpeedRule { id: b"very_fast".to_vec(), name_id: 31713, factor: RuleNumber::world(82, 1), ..Default::default() }],
             speed_default: 1,
             difficulties: vec![DifficultyRule { id: b"easy".to_vec(), name_id: 30269, ai_level: 0, scale_human_target: RuleNumber::world(89, 0), scale_human_attacker: RuleNumber::world(89, 1), ..Default::default() }, DifficultyRule { id: b"medium".to_vec(), name_id: 30248, ai_level: 1, scale_human_target: RuleNumber::constant(1.0_f32), scale_human_attacker: RuleNumber::constant(1.0_f32), ..Default::default() }, DifficultyRule { id: b"hard".to_vec(), name_id: 30270, ai_level: 2, scale_human_target: RuleNumber::world(89, 1), scale_human_attacker: RuleNumber::world(89, 0), ..Default::default() }],
             unit_limit_minimum: RuleNumber::world(26, 2),
@@ -436,18 +435,18 @@ impl Default for GameOptionRules {
 pub struct EEGameOptionRules {
     /// the option is the position
     pub mMapSizes: RuleListC<EEMapSizeRule>,
-    pub mMapSizeDefault: c_long,
-    /// the five speeds: dbworld's game_speed_slow_normal F / F2, game_speed_fast_fastest F / F2, and the added 4.0x fastest (EEGameState::Create)
+    pub mMapSizeDefault: i32,
+    /// the four speeds: dbworld's game_speed_slow_normal F / F2, game_speed_fast_fastest F / F2 (EEGameState::Create)
     pub mSpeeds: RuleListC<EESpeedRule>,
-    pub mSpeedDefault: c_long,
+    pub mSpeedDefault: i32,
     /// the damage tables (EEToHitTable::GetAttackFactor): dbworld's difficulty_damage_scale F / F2, none on medium
     pub mDifficulties: RuleListC<EEDifficultyRule>,
     pub mUnitLimitMinimum: RuleNumberC,
     pub mUnitLimitMaximum: RuleNumberC,
-    pub mUnitLimitStep: c_long,
+    pub mUnitLimitStep: i32,
     pub mUnitLimitDefault: RuleNumberC,
     pub mWondersMaximum: RuleNumberC,
-    pub mWondersDefault: c_long,
+    pub mWondersDefault: i32,
     /// new: a player with no citizens, no other units, and no built town centre or capitol with a citizen's cost in
     /// stock is defeated (it cannot come back; random maps); false: the original rule, every vital unit and building
     /// gone (EEWorld::CheckGameOver)
@@ -457,16 +456,16 @@ impl GameOptionRules {
     pub fn mirror(&self, s: &mut MirrorStore) -> EEGameOptionRules {
         EEGameOptionRules {
             mMapSizes: { let l = self.map_sizes.iter().map(|x| x.mirror(s)).collect(); s.list(l) },
-            mMapSizeDefault: self.map_size_default as c_long,
+            mMapSizeDefault: self.map_size_default as i32,
             mSpeeds: { let l = self.speeds.iter().map(|x| x.mirror(s)).collect(); s.list(l) },
-            mSpeedDefault: self.speed_default as c_long,
+            mSpeedDefault: self.speed_default as i32,
             mDifficulties: { let l = self.difficulties.iter().map(|x| x.mirror(s)).collect(); s.list(l) },
             mUnitLimitMinimum: RuleNumberC::of(&self.unit_limit_minimum),
             mUnitLimitMaximum: RuleNumberC::of(&self.unit_limit_maximum),
-            mUnitLimitStep: self.unit_limit_step as c_long,
+            mUnitLimitStep: self.unit_limit_step as i32,
             mUnitLimitDefault: RuleNumberC::of(&self.unit_limit_default),
             mWondersMaximum: RuleNumberC::of(&self.wonders_maximum),
-            mWondersDefault: self.wonders_default as c_long,
+            mWondersDefault: self.wonders_default as i32,
             mDefeatWithoutRecovery: self.defeat_without_recovery,
         }
     }
@@ -511,27 +510,27 @@ impl Default for CivApply {
 #[repr(C)]
 pub struct EECivApply {
     /// EECivStat
-    pub mStat: c_long,
+    pub mStat: i32,
     /// EECivMode
-    pub mMode: c_long,
+    pub mMode: i32,
     /// gather_time: the gather time slot
-    pub mSlot: c_long,
+    pub mSlot: i32,
     /// apply only to classes of this unit category ...
-    pub mOnlyCategory: c_long,
+    pub mOnlyCategory: i32,
     /// ... or to every class but this one
-    pub mExceptCategory: c_long,
+    pub mExceptCategory: i32,
     /// power: the civ power (dbcivpowers row)
-    pub mPower: c_long,
+    pub mPower: i32,
 }
 impl CivApply {
     pub fn mirror(&self, _s: &mut MirrorStore) -> EECivApply {
         EECivApply {
-            mStat: self.stat as c_long,
-            mMode: self.mode as c_long,
-            mSlot: self.slot as c_long,
-            mOnlyCategory: self.only_category as c_long,
-            mExceptCategory: self.except_category as c_long,
-            mPower: self.power as c_long,
+            mStat: self.stat as i32,
+            mMode: self.mode as i32,
+            mSlot: self.slot as i32,
+            mOnlyCategory: self.only_category as i32,
+            mExceptCategory: self.except_category as i32,
+            mPower: self.power as i32,
         }
     }
     pub fn dump(&self, j: &mut Json<'_>) {
@@ -566,17 +565,17 @@ impl Default for CivAttribute {
 pub struct EECivAttribute {
     pub mID: RuleTextC,
     /// its level in every category (dbcivilization levels; the upgrade id's low 16 bits)
-    pub mLevel: c_long,
+    pub mLevel: i32,
     /// its name in the builder (Language.rc; the original: IDS_CIV_BONUS_BASE + level, a power IDS_CIV_POWER_BASE + level)
-    pub mNameID: c_long,
+    pub mNameID: i32,
     pub mApplies: RuleListC<EECivApply>,
 }
 impl CivAttribute {
     pub fn mirror(&self, s: &mut MirrorStore) -> EECivAttribute {
         EECivAttribute {
             mID: s.text(&self.id),
-            mLevel: self.level as c_long,
-            mNameID: self.name_id as c_long,
+            mLevel: self.level as i32,
+            mNameID: self.name_id as i32,
             mApplies: { let l = self.applies.iter().map(|x| x.mirror(s)).collect(); s.list(l) },
         }
     }
@@ -610,7 +609,7 @@ impl Default for CivCategoryText {
 #[repr(C)]
 pub struct EECivCategoryText {
     /// its dbcivilization row
-    pub mRow: c_long,
+    pub mRow: i32,
     pub mID: RuleTextC,
     /// by level - 1
     pub mValues: RuleListC<f32>,
@@ -619,7 +618,7 @@ pub struct EECivCategoryText {
 impl CivCategoryText {
     pub fn mirror(&self, s: &mut MirrorStore) -> EECivCategoryText {
         EECivCategoryText {
-            mRow: self.row as c_long,
+            mRow: self.row as i32,
             mID: s.text(&self.id),
             mValues: s.list(self.values.clone()),
             mBonuses: s.list(self.bonuses.clone()),
@@ -657,9 +656,9 @@ pub struct EECivBuilderRules {
     /// the special powers category EECivilizationManager::Load appends (one level per civ power): its id (the keyed .civ files name its upgrades by it)
     pub mPowersID: RuleTextC,
     /// IDS_SPECIAL_POWERS
-    pub mPowersNameID: c_long,
+    pub mPowersNameID: i32,
     /// dbunitset row
-    pub mPowersUnitSet: c_long,
+    pub mPowersUnitSet: i32,
     pub mPowersCost: RuleNumberC,
     pub mPowersLevelValue: f32,
     /// dbcivilization.yaml's categories (ids and levels by attribute); empty without the text (the binary records)
@@ -670,8 +669,8 @@ impl CivBuilderRules {
         EECivBuilderRules {
             mAttributes: { let l = self.attributes.iter().map(|x| x.mirror(s)).collect(); s.list(l) },
             mPowersID: s.text(&self.powers_id),
-            mPowersNameID: self.powers_name_id as c_long,
-            mPowersUnitSet: self.powers_unit_set as c_long,
+            mPowersNameID: self.powers_name_id as i32,
+            mPowersUnitSet: self.powers_unit_set as i32,
             mPowersCost: RuleNumberC::of(&self.powers_cost),
             mPowersLevelValue: self.powers_level_value,
             mCategories: { let l = self.categories.iter().map(|x| x.mirror(s)).collect(); s.list(l) },
@@ -712,26 +711,26 @@ impl Default for CivPowerEffect {
 #[repr(C)]
 pub struct EECivPowerEffect {
     /// EECivPowerAction
-    pub mAction: c_long,
+    pub mAction: i32,
     /// dbtechtree ids (mTech, mIfTech)
-    pub mTech: c_long,
-    pub mIfTech: c_long,
+    pub mTech: i32,
+    pub mIfTech: i32,
     /// dbsounds row
-    pub mSound: c_long,
+    pub mSound: i32,
     /// dbgfxeffects row
-    pub mEffect: c_long,
+    pub mEffect: i32,
     /// dbobjects row
-    pub mUnitType: c_long,
+    pub mUnitType: i32,
 }
 impl CivPowerEffect {
     pub fn mirror(&self, _s: &mut MirrorStore) -> EECivPowerEffect {
         EECivPowerEffect {
-            mAction: self.action as c_long,
-            mTech: self.tech as c_long,
-            mIfTech: self.if_tech as c_long,
-            mSound: self.sound as c_long,
-            mEffect: self.effect as c_long,
-            mUnitType: self.unit_type as c_long,
+            mAction: self.action as i32,
+            mTech: self.tech as i32,
+            mIfTech: self.if_tech as i32,
+            mSound: self.sound as i32,
+            mEffect: self.effect as i32,
+            mUnitType: self.unit_type as i32,
         }
     }
     pub fn dump(&self, j: &mut Json<'_>) {
@@ -761,13 +760,13 @@ impl Default for CivPowerRule {
 #[repr(C)]
 pub struct EECivPowerRule {
     /// dbcivpowers row
-    pub mPower: c_long,
+    pub mPower: i32,
     pub mEffects: RuleListC<EECivPowerEffect>,
 }
 impl CivPowerRule {
     pub fn mirror(&self, s: &mut MirrorStore) -> EECivPowerRule {
         EECivPowerRule {
-            mPower: self.power as c_long,
+            mPower: self.power as i32,
             mEffects: { let l = self.effects.iter().map(|x| x.mirror(s)).collect(); s.list(l) },
         }
     }
@@ -832,30 +831,30 @@ impl Default for EpochMedia {
 pub struct EEEpochMedia {
     /// music: the songs of the epoch (dbmusic rows). Without epochs.yaml the songs come from dbmusic's per-epoch
     /// flags (EEMusicObject::LoadTable fills this; the space age plays the nano age's songs, as the original did)
-    pub mMusic: RuleListC<c_long>,
+    pub mMusic: RuleListC<i32>,
     /// the citizen of the epoch: beams: the mining beam, the shot effect (EEUGGather, EEUnitClass)
     pub mHighTechTools: bool,
     /// a unit removed by a research (EEPlayUnitEffect): effects and a sound at its place, a thunder every n-th unit: dbgfxeffects rows
-    pub mRemovalEffects: RuleListC<c_long>,
+    pub mRemovalEffects: RuleListC<i32>,
     /// dbsounds row (Lightning)
-    pub mRemovalSound: c_long,
+    pub mRemovalSound: i32,
     /// added to the sound's pitch (not below -1)
     pub mRemovalPitchOffset: f32,
     /// dbsounds row (Thunder 2)
-    pub mRemovalThunder: c_long,
+    pub mRemovalThunder: i32,
     /// a thunder when the unit id is a multiple of this (0: never)
-    pub mRemovalThunderEvery: c_long,
+    pub mRemovalThunderEvery: i32,
 }
 impl EpochMedia {
     pub fn mirror(&self, s: &mut MirrorStore) -> EEEpochMedia {
         EEEpochMedia {
-            mMusic: s.list(self.music.iter().map(|x| *x as c_long).collect()),
+            mMusic: s.list(self.music.iter().map(|x| *x as i32).collect()),
             mHighTechTools: self.high_tech_tools,
-            mRemovalEffects: s.list(self.removal_effects.iter().map(|x| *x as c_long).collect()),
-            mRemovalSound: self.removal_sound as c_long,
+            mRemovalEffects: s.list(self.removal_effects.iter().map(|x| *x as i32).collect()),
+            mRemovalSound: self.removal_sound as i32,
             mRemovalPitchOffset: self.removal_pitch_offset,
-            mRemovalThunder: self.removal_thunder as c_long,
-            mRemovalThunderEvery: self.removal_thunder_every as c_long,
+            mRemovalThunder: self.removal_thunder as i32,
+            mRemovalThunderEvery: self.removal_thunder_every as i32,
         }
     }
     pub fn dump(&self, j: &mut Json<'_>) {
@@ -950,19 +949,19 @@ pub struct EEAIPersonalityRule {
     pub mSafeBonus: f32,
     /// the economy (EECPResourceManager): the gatherer split's stock correction, the citizen target, rebalancing:
     /// a resource with more in stock ...
-    pub mSurplus: c_long,
+    pub mSurplus: i32,
     /// ... gets this share of its gatherers
     pub mSurplusCut: f32,
     /// a resource with less in stock ...
-    pub mLowStock: c_long,
+    pub mLowStock: i32,
     /// ... at least this share (food, wood, stone, gold, iron)
     pub mFloor: [f32; 5],
     /// the citizen target is at most this share of the pop cap
     pub mMaxCitizenShare: f32,
     /// wood's gatherer capacity (trees are not resource-center units)
-    pub mWoodSlots: c_long,
+    pub mWoodSlots: i32,
     /// busy gatherers moved to a short resource per 10 s
-    pub mMovesPerCycle: c_long,
+    pub mMovesPerCycle: i32,
     /// the gatherer split: by the tiered demand less the stock (EECPResourceManager.cpp EECPRMSplitByDemand; docs/AI_RESEARCH.md
     /// §8.21), or false: the original's needs ledger with the stock correction above
     pub mDemandSplit: bool,
@@ -979,10 +978,10 @@ pub struct EEAIPersonalityRule {
     /// before the Bronze Age a settlement becomes a town centre only while the player has fewer than this many, and no
     /// town centre becomes a capitol (the owner: "upgrading a settlement to a capitol early game is mostly a waste of
     /// food"; docs/AI_RESEARCH.md §8.29); 0: the original's timers
-    pub mEarlyTownCenters: c_long,
+    pub mEarlyTownCenters: i32,
     /// before the Copper Age at most this many barracks and this many archery ranges (dbcpbehavior asks for 7 and 6;
     /// the owner: "no more than 2 barracks and 2 archery ranges pre-copper"); 0: no cap
-    pub mEarlyTrainers: c_long,
+    pub mEarlyTrainers: i32,
     /// before the Copper Age (no farms yet) the claim range grows when no forage patch is left in it (a playtest AI had
     /// no food gatherer for 45 minutes and 1399 of the Copper Age's 1584 food; docs/AI_RESEARCH.md §8.29)
     pub mPatchExpand: bool,
@@ -1000,7 +999,7 @@ pub struct EEAIPersonalityRule {
     pub mMilitiaTowers: bool,
     /// the Prehistoric army is a mobile defence force of at most this many soldiers, unless enemy soldiers near the town
     /// are stronger than it (EEComputerPlayer.cpp CanAfford; docs/AI_RESEARCH.md §8.26); 0: no cap (the rush)
-    pub mPrehistoricArmy: c_long,
+    pub mPrehistoricArmy: i32,
     /// attack groups against an enemy in the Prehistoric (false: none, the defence still forms; docs/AI_RESEARCH.md §8.27)
     pub mPrehistoricAttacks: bool,
     /// attack groups against an enemy in the Stone Age (false: none, the defence still forms; docs/AI_RESEARCH.md §8.29)
@@ -1016,25 +1015,25 @@ impl AIPersonalityRule {
             mEpochPressureFull: self.epoch_pressure_full,
             mStoneSpan: self.stone_span,
             mSafeBonus: self.safe_bonus,
-            mSurplus: self.surplus as c_long,
+            mSurplus: self.surplus as i32,
             mSurplusCut: self.surplus_cut,
-            mLowStock: self.low_stock as c_long,
+            mLowStock: self.low_stock as i32,
             mFloor: self.floor,
             mMaxCitizenShare: self.max_citizen_share,
-            mWoodSlots: self.wood_slots as c_long,
-            mMovesPerCycle: self.moves_per_cycle as c_long,
+            mWoodSlots: self.wood_slots as i32,
+            mMovesPerCycle: self.moves_per_cycle as i32,
             mDemandSplit: self.demand_split,
             mCoastFishing: self.coast_fishing,
             mForagePatches: self.forage_patches,
             mClaimNeeded: self.claim_needed,
-            mEarlyTownCenters: self.early_town_centers as c_long,
-            mEarlyTrainers: self.early_trainers as c_long,
+            mEarlyTownCenters: self.early_town_centers as i32,
+            mEarlyTrainers: self.early_trainers as i32,
             mPatchExpand: self.patch_expand,
             mStandingArmy: self.standing_army,
             mArmyFloor: self.army_floor,
             mMilitia: self.militia,
             mMilitiaTowers: self.militia_towers,
-            mPrehistoricArmy: self.prehistoric_army as c_long,
+            mPrehistoricArmy: self.prehistoric_army as i32,
             mPrehistoricAttacks: self.prehistoric_attacks,
             mStoneAttacks: self.stone_attacks,
             mNavalFlee: self.naval_flee,
@@ -1089,13 +1088,13 @@ impl Default for AIPersonalityRules {
 pub struct EEAIPersonalityRules {
     pub mPersonalities: RuleListC<EEAIPersonalityRule>,
     /// positions in mPersonalities; computer player n takes mAssign[(n - 1) % size]
-    pub mAssign: RuleListC<c_long>,
+    pub mAssign: RuleListC<i32>,
 }
 impl AIPersonalityRules {
     pub fn mirror(&self, s: &mut MirrorStore) -> EEAIPersonalityRules {
         EEAIPersonalityRules {
             mPersonalities: { let l = self.personalities.iter().map(|x| x.mirror(s)).collect(); s.list(l) },
-            mAssign: s.list(self.assign.iter().map(|x| *x as c_long).collect()),
+            mAssign: s.list(self.assign.iter().map(|x| *x as i32).collect()),
         }
     }
     pub fn dump(&self, j: &mut Json<'_>) {

@@ -482,7 +482,6 @@ pub const EE_WON_RT_ACT_USER_STATUS: u8 = 7;
 pub const EE_WON_RT_ACT_INVALID_HEADER: u8 = 8;
 
 /// One assignment a reply makes.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeWonRouteEvent {
     pub tag: u8,
@@ -495,7 +494,6 @@ pub struct EeWonRouteEvent {
 }
 
 /// The op state a reply's read depends on.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeWonRouteState {
     /// `mGroupId` (join, members)
@@ -1179,7 +1177,6 @@ pub fn dispatch(status: i32) -> i32 {
 // ---- the C ABI
 
 /// A request's fields from the C++ (strings as UTF-16 LE bytes).
-#[repr(C)]
 pub struct EeWonRouteRequest {
     pub kind: i32,
     pub derived: bool,
@@ -1209,7 +1206,6 @@ pub struct EeWonRouteRequest {
 }
 
 /// How a reply's read ended, for the C++.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EeWonRouteResult {
     /// the status the op returns (when not cut)

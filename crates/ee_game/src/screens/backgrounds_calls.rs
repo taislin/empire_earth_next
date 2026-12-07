@@ -3,8 +3,6 @@
 //! background's constructor body, its frame host (`frame.rs`' fill and pieces) and `Open`; the campaign map
 //! background's `LoadBackground` (the image cut into 256 x 256 textures). `bg` is the background.
 
-use core::ffi::c_long;
-
 use crate::screens::frame::{EeScreensFramePiece, EE_SCREENS_FRAME_KEEP};
 use crate::screens::game_cpp::Cpp;
 
@@ -18,7 +16,7 @@ pub(crate) fn construct(c: &mut impl Cpp, bg: usize, opacity: f32, flags: u32, c
 }
 
 /// The frame host's fill: the tinted panel over `inner` (left, top, right, bottom); the draw's result.
-pub(crate) fn fill(c: &mut impl Cpp, bg: usize, inner: [f32; 4]) -> c_long {
+pub(crate) fn fill(c: &mut impl Cpp, bg: usize, inner: [f32; 4]) -> i32 {
     let (rasterizer, screen) = (c.gb_rasterizer(bg), c.gb_screen(bg));
     let rect = ee_base::math::types::GeRectangle { left: inner[0], top: inner[1], right: inner[2], bottom: inner[3] };
     let (color, opacity) = (c.gb_color(bg), c.gb_opacity(bg));
@@ -167,15 +165,15 @@ pub(crate) mod ffi {
         super::construct(&mut Ffi, bg, opacity, flags, color, sx, sy)
     }
     /// `EEUIBGenericBackground::Open`.
-    pub extern "C" fn ee_screens_gb_open(bg: usize) {
+    pub fn ee_screens_gb_open(bg: usize) {
         super::open(&mut Ffi, bg)
     }
     /// `EEUIBMapBackground::LoadBackground`.
-    pub extern "C" fn ee_screens_mb_load(bg: usize) -> i64 {
+    pub fn ee_screens_mb_load(bg: usize) -> i64 {
         super::load_map(&mut Ffi, bg)
     }
     /// The frame host's fill (frame_ffi.rs).
-    pub(crate) fn fill(bg: usize, inner: [f32; 4]) -> core::ffi::c_long {
+    pub(crate) fn fill(bg: usize, inner: [f32; 4]) -> i32 {
         super::fill(&mut Ffi, bg, inner)
     }
     /// The frame host's piece (frame_ffi.rs).

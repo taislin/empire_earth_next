@@ -134,23 +134,23 @@ pub(crate) mod ffi {
         super::get(&mut Ffi)
     }
     /// `EEUISCIFormManager::OpenMap`.
-    pub extern "C" fn ee_screens_sci_open_map(m: usize) -> bool {
+    pub fn ee_screens_sci_open_map(m: usize) -> bool {
         super::open_map(&mut Ffi, m)
     }
     /// `EEUISCIFormManager::GetMap` (`spec` the `FSFileSpec*` out).
-    pub extern "C" fn ee_screens_sci_get_map(m: usize, spec: usize) -> bool {
+    pub fn ee_screens_sci_get_map(m: usize, spec: usize) -> bool {
         super::get_map(&mut Ffi, m, spec)
     }
     /// `EEUISCIFormManager::GetScenario`.
-    pub extern "C" fn ee_screens_sci_get_scenario(m: usize, spec: usize) -> bool {
+    pub fn ee_screens_sci_get_scenario(m: usize, spec: usize) -> bool {
         super::get_scenario(&mut Ffi, m, spec)
     }
     /// `EEUISCIFormManager::GetSound`.
-    pub extern "C" fn ee_screens_sci_get_sound(m: usize, spec: usize) -> bool {
+    pub fn ee_screens_sci_get_sound(m: usize, spec: usize) -> bool {
         super::get_sound(&mut Ffi, m, spec)
     }
     /// `EEUISCIFormManager::HasMedia`.
-    pub extern "C" fn ee_screens_sci_has_media(m: usize) -> bool {
+    pub fn ee_screens_sci_has_media(m: usize) -> bool {
         super::has_media(&mut Ffi, m)
     }
     /// `EEUISCIFormManager::SetBlinking`.

@@ -13,7 +13,6 @@ use crate::units::player_save::{
     EE_UNITS_PLAYER_SAVE_WRITE_FLOAT, EE_UNITS_PLAYER_SAVE_WRITE_LONG, EE_UNITS_PLAYER_SAVE_WRITE_ULONG,
 };
 use std::collections::{BTreeMap, VecDeque};
-use std::os::raw::c_long;
 
 const PLAYER: u64 = 0x5000;
 const OTHER_PLAYER: u64 = 0x5100;
@@ -37,7 +36,7 @@ struct World {
     next_path: u64,
     group_paths: Vec<(u64, Vec<[f32; 3]>)>,
     log: Vec<String>,
-    time: c_long,
+    time: i32,
     current: u64,
     selected: u64,
     hot_keys: Vec<u64>,
@@ -46,8 +45,8 @@ struct World {
     keeps: BTreeMap<u32, bool>,
     selections: [u64; 2],
     viewed: u64,
-    acks: (c_long, c_long),
-    upgrade_values: (c_long, c_long, c_long, i64),
+    acks: (i32, i32),
+    upgrade_values: (i32, i32, i32, i64),
     // the player's bodies (player_body.rs)
     body_answers: BTreeMap<i32, VecDeque<i64>>,
     selected_viewed: u64,
@@ -197,14 +196,14 @@ impl GroupHost for World {
     fn clear_build_targets(&mut self, unit: u64) {
         self.log.push(format!("clear targets {unit:#x}"));
     }
-    fn time(&mut self) -> c_long {
+    fn time(&mut self) -> i32 {
         self.time += 1;
         self.time
     }
     fn post_selection(&mut self) {
         self.log.push("post selection".into());
     }
-    fn post_saved_group(&mut self, index: c_long) {
+    fn post_saved_group(&mut self, index: i32) {
         self.log.push(format!("post saved {index}"));
     }
     fn current_player(&mut self) -> u64 {
@@ -285,14 +284,14 @@ fn a_hot_key_group_counts_types_and_kind_flags_and_tells_the_interface() {
     let b = w.unit(0x20, 2, 7, 0b10);
     let c = w.unit(0x30, 3, 9, 0b100);
     let g = new(&mut w, EE_UNITS_GROUP_KIND_SAVED, PLAYER, 4);
-    unsafe {
-        assert_eq!((*g).mFormation as u64, 0x9001);
+    {
+        assert_eq!(formation_of(g as usize as u64), 0x9001);
         add(&mut w, g, a);
         add(&mut w, g, b);
         add(&mut w, g, c);
         // only the first add posts (the group's first unit)
         assert_eq!(w.log, vec!["post saved 4"]);
-        assert_eq!((*g).mKindFlags, 0b111);
+        assert_eq!(kind_flags_of(g as usize as u64), 0b111);
         assert_eq!(type_counts(g), vec![(7, 2), (9, 1)]);
         assert_eq!((w.refs(a), w.refs(b), w.refs(c)), (1, 1, 1));
         // a dead unit is not taken
@@ -302,11 +301,11 @@ fn a_hot_key_group_counts_types_and_kind_flags_and_tells_the_interface() {
         assert_eq!(len(g), 3);
         // removing the last of a type recomputes the flags; the first unit's removal posts first
         remove_unit(&mut w, g, c);
-        assert_eq!((*g).mKindFlags, 0b011);
+        assert_eq!(kind_flags_of(g as usize as u64), 0b011);
         assert_eq!(type_counts(g), vec![(7, 2)]);
         remove_unit(&mut w, g, a);
         assert_eq!(w.log.last().unwrap(), "post saved 4");
-        assert_eq!((*g).mKindFlags, 0b011, "a type still counted keeps the flags");
+        assert_eq!(kind_flags_of(g as usize as u64), 0b011, "a type still counted keeps the flags");
         assert_eq!(units(g), vec![b]);
         // validate drops a unit given away and posts again when the first went
         w.u(b).player = OTHER_PLAYER;
@@ -331,19 +330,19 @@ fn a_selection_adds_once_sorts_and_stamps_its_changes() {
     let g = new(&mut w, EE_UNITS_GROUP_KIND_SELECTED, PLAYER, 0);
     w.current = PLAYER;
     w.selected = g as u64;
-    unsafe {
+    {
         add(&mut w, g, a);
         add(&mut w, g, a);
         add(&mut w, g, b);
         add(&mut w, g, c);
         assert_eq!(len(g), 3);
-        assert!((*g).mNeedsSort);
+        assert!(needs_sort_of(g as usize as u64));
         assert_eq!(w.log.iter().filter(|l| *l == "post selection").count(), 3);
-        assert_eq!((*g).mChangeTime, 3);
+        assert_eq!(change_time_of(g as usize as u64), 3);
         sort_units(&mut w, g);
         // range 0 before range 4; in class 7 the healthy unit 5 before the wounded unit 2
         assert_eq!(units(g), vec![a, b, c]);
-        assert!(!(*g).mNeedsSort);
+        assert!(!needs_sort_of(g as usize as u64));
         // a copy moves the references and keeps the counts
         let copy = new(&mut w, EE_UNITS_GROUP_KIND_SELECTED, PLAYER, 0);
         copy_selection(&mut w, copy, g);
@@ -440,10 +439,10 @@ fn a_selection_saves_and_repairs_as_the_original() {
     w.hot_keys = vec![hot as u64, hot2 as u64];
     let g = new(&mut w, EE_UNITS_GROUP_KIND_SELECTED, PLAYER, 0);
     let mut f = File::default();
-    unsafe {
+    {
         add(&mut w, g, a);
         add(&mut w, g, b);
-        (*g).mSavedGroup = hot2;
+        set_saved_group(g as usize as u64, hot2 as usize as u64);
         assert_eq!(save(&mut w, g, &mut f), 0);
         let v: Vec<i64> = f.values.iter().map(|x| x.1).collect();
         // the formation kind 0, two ids, the saved group's slot
@@ -451,20 +450,20 @@ fn a_selection_saves_and_repairs_as_the_original() {
         let l = new(&mut w, EE_UNITS_GROUP_KIND_SELECTED, PLAYER, 0);
         assert_eq!(load(&mut w, l, &mut f), 0);
         assert_eq!(units(l), vec![11, 12], "ids until RepairPointers");
-        assert_eq!((*l).mSavedGroup as usize, 1);
+        assert_eq!(saved_group_of(l as usize as u64) as usize, 1);
         repair_pointers(&mut w, l);
         assert_eq!(units(l), vec![a, b]);
         // the adds forgot the saved group (AddIfAbsent): the repair reads index 0, as the original did
-        assert_eq!((*l).mSavedGroup, hot);
+        assert_eq!(saved_group_of(l as usize as u64), hot as usize as u64);
         // none saved: -1; an empty selection keeps it
         let e = new(&mut w, EE_UNITS_GROUP_KIND_SELECTED, PLAYER, 0);
         let mut f2 = File::default();
         save(&mut w, e, &mut f2);
-        assert_eq!(f2.values.back().unwrap().1, std::os::raw::c_ulong::MAX as i64);
+        assert_eq!(f2.values.back().unwrap().1, u32::MAX as i64);
         let e2 = new(&mut w, EE_UNITS_GROUP_KIND_SELECTED, PLAYER, 0);
         load(&mut w, e2, &mut f2);
         repair_pointers(&mut w, e2);
-        assert!((*e2).mSavedGroup.is_null());
+        assert_eq!(saved_group_of(e2 as usize as u64), 0);
         for x in [g, l, e, e2, hot, hot2] {
             dereference(&mut w, x);
         }
@@ -480,8 +479,8 @@ fn an_active_group_fills_moves_members_and_finishes() {
     let c = w.unit(0x30, 3, 9, 0);
     let sel = new(&mut w, EE_UNITS_GROUP_KIND_SELECTED, PLAYER, 0);
     let g = new(&mut w, EE_UNITS_GROUP_KIND_ACTIVE, PLAYER, 0);
-    unsafe {
-        assert_eq!((*g).mFields.mAction, 5000);
+    {
+        assert_eq!(active_group_fields(g as usize as u64).mAction, 5000);
         for u in [c, b, a] {
             add(&mut w, sel, u);
         }
@@ -500,14 +499,16 @@ fn an_active_group_fills_moves_members_and_finishes() {
         assert_eq!(active_group_of(&mut w, PLAYER, c), g as u64);
         // the goal, the destinations, the finish
         set_goal(&mut w, g, 0xaa, true);
-        assert!((*g).mFields.mIsQueued && (*g).mFields.mMovesTogether);
+        assert!(
+            active_group_fields(g as usize as u64).mIsQueued && active_group_fields(g as usize as u64).mMovesTogether
+        );
         tell_group(&mut w, g, c, [1.0, 2.0, 3.0]);
         assert_eq!(destinations(g), vec![(3, [1.0, 2.0, 3.0])]);
         w.u(c).hit_points = 0;
         validate(&mut w, g);
         assert_eq!(len(g), 0);
         assert!(destinations(g).is_empty());
-        assert!((*g).mFields.mIsFinished);
+        assert!(active_group_fields(g as usize as u64).mIsFinished);
         assert!(w.log.contains(&"delete goal 0xaa".to_string()));
         assert_eq!(w.lists[&(PLAYER, 2)], vec![g as u64]);
         assert_eq!(references(g), 2, "its own and the finished list's");
@@ -557,10 +558,10 @@ fn path_requests_wait_follow_and_cancel() {
     let a = w.unit(0x10, 1, 7, 0);
     let b = w.unit(0x20, 2, 7, 0);
     let g = new(&mut w, EE_UNITS_GROUP_KIND_ACTIVE, PLAYER, 0);
-    unsafe {
+    {
         add(&mut w, g, a);
         add(&mut w, g, b);
-        (*g).mGoal = 0x77 as *mut std::ffi::c_void;
+        set_goal_raw(g as usize as u64, 0x77);
         assert!(request_paths(&mut w, g, &units(g)));
         assert_eq!(w.log[0], "request 80 (2, 2) (9, 3)");
         let r = requests(g);
@@ -599,14 +600,16 @@ fn active_groups_save_load_and_restore() {
     let a = w.unit(0x10, 1, 7, 0b1);
     let b = w.unit(0x20, 2, 9, 0b10);
     let g = new(&mut w, EE_UNITS_GROUP_KIND_ACTIVE, PLAYER, 0);
-    unsafe {
+    {
         add_member(&mut w, g, a, false);
         base_add(&mut w, g, b);
-        (*g).mFields.mAction = 77;
-        (*g).mFields.mSpeed = 2.5;
-        (*g).mFields.mIsQueued = true;
+        with_fields_mut(g as usize as u64, |f| {
+            f.mAction = 77;
+            f.mSpeed = 2.5;
+            f.mIsQueued = true;
+        });
         tell_group(&mut w, g, b, [4.0, 5.0, 6.0]);
-        (*g).mGoal = 0x77 as *mut std::ffi::c_void;
+        set_goal_raw(g as usize as u64, 0x77);
         request_all_paths(&mut w, g);
         w.lists.insert((PLAYER, 0), vec![g as u64]);
         let mut f = File::default();
@@ -635,8 +638,8 @@ fn active_groups_save_load_and_restore() {
         assert_eq!(units(r), vec![a, b]);
         assert_eq!(w.u(a).active_group, r as u64);
         assert_eq!(type_counts(r), vec![(7, 1), (9, 1)]);
-        assert_eq!((*r).mFields.mAction, 77);
-        assert!((*r).mFields.mIsQueued);
+        assert_eq!(active_group_fields(r as usize as u64).mAction, 77);
+        assert!(active_group_fields(r as usize as u64).mIsQueued);
         assert_eq!(destinations(r), vec![(2, [4.0, 5.0, 6.0])]);
         assert_eq!(requests(r)[0].1.path, 0x7777);
         assert_eq!(w.paths[&0x7777].refs, 1, "the group request's reference");
@@ -657,7 +660,7 @@ fn the_players_groups_finish_release_and_validate() {
     let a = w.unit(0x10, 1, 7, 0);
     let empty = new(&mut w, EE_UNITS_GROUP_KIND_ACTIVE, PLAYER, 0);
     let busy = new(&mut w, EE_UNITS_GROUP_KIND_ACTIVE, PLAYER, 0);
-    unsafe {
+    {
         add_member(&mut w, busy, a, false);
         w.lists.insert((PLAYER, 0), vec![empty as u64, busy as u64]);
         // the empty running group finishes (referenced by the finished list), then is released twice and dropped
@@ -700,7 +703,7 @@ impl crate::units::selection::SelectionHost for World {
     fn play_sound(&mut self, _player: u64, unit: u64, which: u32) {
         self.log.push(format!("sound {which} {unit:#x}"));
     }
-    fn acknowledgement_delay(&mut self) -> std::os::raw::c_ulong {
+    fn acknowledgement_delay(&mut self) -> u32 {
         5
     }
     fn viewed_unit(&mut self, _player: u64) -> u64 {
@@ -712,10 +715,10 @@ impl crate::units::selection::SelectionHost for World {
     fn sees_all(&mut self, _player: u64) -> bool {
         false
     }
-    fn acknowledged(&mut self, _player: u64) -> (c_long, c_long) {
+    fn acknowledged(&mut self, _player: u64) -> (i32, i32) {
         self.acks
     }
-    fn set_acknowledged(&mut self, _player: u64, group: c_long, time: c_long) {
+    fn set_acknowledged(&mut self, _player: u64, group: i32, time: i32) {
         self.acks = (group, time);
     }
     fn select_pick(&mut self, _player: u64, ids: &[u32]) -> Vec<u32> {
@@ -741,7 +744,7 @@ fn the_selection_members_select_view_toggle_and_acknowledge() {
         new(&mut w, EE_UNITS_GROUP_KIND_SELECTED, PLAYER, 0) as u64,
     ];
     let g = w.selections[0] as G;
-    unsafe {
+    {
         // the pick keeps the odd ids; the last plays its sound
         sel::select_units(&mut w, PLAYER, &[1, 2, 3]);
         assert_eq!(units(g), vec![a, c]);
@@ -768,7 +771,7 @@ fn the_selection_members_select_view_toggle_and_acknowledge() {
         assert_eq!(w.viewed, 0);
         // the acknowledgement: once per delay for the same selection
         w.log.clear();
-        let change = (*g).mChangeTime;
+        let change = change_time_of(g as usize as u64);
         w.acks = (change, w.time + 1);
         sel::play_acknowledgement(&mut w, PLAYER, a);
         assert!(w.log.is_empty(), "within the delay");
@@ -789,19 +792,19 @@ impl crate::units::selection::UpgradesHost for World {
     fn upgrade(&mut self, _player: u64, _class: u64) -> u64 {
         0x900
     }
-    fn upgrade_values(&mut self, _upgrade: u64) -> (c_long, c_long, c_long, i64) {
+    fn upgrade_values(&mut self, _upgrade: u64) -> (i32, i32, i32, i64) {
         self.upgrade_values
     }
     fn init_upgrade(&mut self, _upgrade: u64) {
         self.upgrade_values = (20, 30, 0, 7);
     }
-    fn flight_time(&mut self, _complex: u64) -> c_long {
+    fn flight_time(&mut self, _complex: u64) -> i32 {
         5
     }
-    fn set_hit_points(&mut self, unit: u64, value: c_long) {
+    fn set_hit_points(&mut self, unit: u64, value: i32) {
         self.log.push(format!("hp {unit:#x} {value}"));
     }
-    fn set_flight_time(&mut self, complex: u64, value: c_long) {
+    fn set_flight_time(&mut self, complex: u64, value: i32) {
         self.log.push(format!("flight {complex:#x} {value}"));
     }
     fn make_area_effects(&mut self, complex: u64) {
@@ -854,15 +857,15 @@ fn the_player_group_lists_keep_the_vectors_order() {
     // the C ABI over a box
     let p = crate::units::group_obj::ee_units_player_groups_new();
     unsafe {
-        crate::units::group_obj::ee_units_player_groups_push(p, 2, 0x40 as *mut _);
-        assert_eq!(crate::units::group_obj::ee_units_player_groups_len(p, 2), 1);
-        assert_eq!(crate::units::group_obj::ee_units_player_groups_at(p, 2, 0) as usize, 0x40);
-        assert!(crate::units::group_obj::ee_units_player_groups_at(p, 2, 1).is_null());
-        crate::units::group_obj::ee_units_player_groups_push(p, 1, 0x50 as *mut _);
-        crate::units::group_obj::ee_units_player_groups_do(p, 0);
-        assert_eq!(crate::units::group_obj::ee_units_player_groups_len(p, 0), 1);
-        crate::units::group_obj::ee_units_player_groups_do(p, 1);
-        assert_eq!(crate::units::group_obj::ee_units_player_groups_len(p, 1), 0);
+        crate::units::group_obj::ee_units_player_groups_push(&mut *p, 2, 0x40 as *mut _);
+        assert_eq!(crate::units::group_obj::ee_units_player_groups_len(&*p, 2), 1);
+        assert_eq!(crate::units::group_obj::ee_units_player_groups_at(&*p, 2, 0) as usize, 0x40);
+        assert!(crate::units::group_obj::ee_units_player_groups_at(&*p, 2, 1).is_null());
+        crate::units::group_obj::ee_units_player_groups_push(&mut *p, 1, 0x50 as *mut _);
+        crate::units::group_obj::ee_units_player_groups_do(&mut *p, 0);
+        assert_eq!(crate::units::group_obj::ee_units_player_groups_len(&*p, 0), 1);
+        crate::units::group_obj::ee_units_player_groups_do(&mut *p, 1);
+        assert_eq!(crate::units::group_obj::ee_units_player_groups_len(&*p, 1), 0);
         crate::units::group_obj::ee_units_player_groups_free(p);
     }
 }
@@ -905,7 +908,7 @@ impl crate::units::player_body::PlayerBodyHost for World {
     fn reset_record(&mut self, _player: u64, part: u32) {
         self.log.push(format!("record {part}"));
     }
-    fn reset_fields(&mut self, _player: u64, starting_citizens: c_long, mining_limit: c_long) {
+    fn reset_fields(&mut self, _player: u64, starting_citizens: i32, mining_limit: i32) {
         self.log.push(format!("fields {starting_citizens} {mining_limit}"));
     }
     fn list_op(&mut self, _player: u64, list: u32, op: ListOp) -> u64 {
@@ -990,7 +993,7 @@ fn swapped_units_move_through_the_selection_and_hot_keys() {
     w.selections = [active as u64, selected as u64];
     w.hot_keys = (0..20).map(|i| new(&mut w, EE_UNITS_GROUP_KIND_SAVED, PLAYER, i + 1) as u64).collect();
     let (h3, h4, h5) = (w.hot_keys[3] as G, w.hot_keys[4] as G, w.hot_keys[5] as G);
-    unsafe {
+    {
         add(&mut w, active, old);
         add(&mut w, h3, old);
         add(&mut w, h5, old);
@@ -999,7 +1002,7 @@ fn swapped_units_move_through_the_selection_and_hot_keys() {
     w.current = PLAYER;
     w.log.clear();
     units_swapped(&mut w, PLAYER, &[(0, new_unit), (old, new_unit)], 0x999);
-    unsafe {
+    {
         assert!(!contains(active, old) && contains(active, new_unit));
         assert!(contains(selected, new_unit));
         assert!(contains(h3, new_unit) && contains(h5, new_unit));
@@ -1038,7 +1041,7 @@ fn swapped_units_move_through_the_selection_and_hot_keys() {
     w.body_answers.insert(EE_UNITS_PLAYER_BODY_UNBUILT_WALL, [1].into());
     w.log.clear();
     units_swapped(&mut w, PLAYER, &[(new_unit, foreign)], 0x999);
-    unsafe {
+    {
         assert!(!contains(active, new_unit) && !contains(active, foreign));
         assert!(!contains(h3, foreign));
     }

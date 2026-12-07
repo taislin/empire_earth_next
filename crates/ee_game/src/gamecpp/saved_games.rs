@@ -2,7 +2,7 @@
 //! saved game and scenario loaded and saved again as "UPDATED <name>", a log written beside the exe, each original
 //! deleted once its conversion succeeded. The C++ calls are EECommandLine.cpp's EECommandLineOp cases.
 
-use std::ffi::{c_char, c_ulong, CStr, CString};
+use std::ffi::{c_char, CStr, CString};
 
 use ee_base::time::{ee_time_get, ee_time_of_day, EeTimeOfDay};
 
@@ -61,7 +61,7 @@ fn convert(directory: &CStr, file: &CStr, new_file: &CStr) -> i64 {
     super::camera_io::update(1.0);
     // SaveGame(new_file, TMGetTime(), false, directory)
     super::wstr::with_ustrings(new_file.as_ptr(), directory.as_ptr(), |file, directory| {
-        super::persist_save::ee_gamecpp_ps_save_game(file, ee_time_get() as c_ulong, false, directory)
+        super::persist_save::ee_gamecpp_ps_save_game(file, ee_time_get() as u32, false, directory)
     }) as i64
 }
 

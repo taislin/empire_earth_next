@@ -9,17 +9,17 @@
 //! `PlatUtf8Decode`, `PlatCp1252ByteOf`, `ee_plat_core`), reached through `TextOps` so this crate keeps no platform
 //! dependency (the random map gate links it with its own platform stubs).
 
-use std::ffi::{c_int, c_ulong};
+use std::ffi::c_int;
 
 use crate::ge::pixel;
 use ee_base::math::types::{Ge2DPoint, GeRectangle};
 
 /// The glyph atlas textures' pixel format (`kPixelFormatA4R4G4B4`).
-pub const GE_FONT_ATLAS_FORMAT: c_ulong = 2;
+pub const GE_FONT_ATLAS_FORMAT: u32 = 2;
 /// The glyph atlas textures' side in pixels (`CreateNewFontTexture`).
 pub const GE_FONT_ATLAS_SIZE: f32 = 256.0;
 /// `ComputeTextExtent` measures a long text in chunks of this many characters (GDI's limit once).
-pub const GE_TEXT_MEASURE_CHUNK: c_ulong = 256;
+pub const GE_TEXT_MEASURE_CHUNK: u32 = 256;
 
 /// The platform's text stepping, over NUL-terminated byte slices (each slice ends at or after its terminator).
 pub trait TextOps {
@@ -41,7 +41,7 @@ fn strlen(text: &[u8]) -> usize {
 /// cell (`height`, `tmHeight`). `measure` is `PlatFontMeasure` on the font.
 pub fn text_extent(
     text: &[u8],
-    characters: c_ulong,
+    characters: u32,
     height: i32,
     ops: &impl TextOps,
     mut measure: impl FnMut(&[u8]) -> i32,
@@ -60,13 +60,12 @@ pub fn text_extent(
 
 /// The glyph atlas layout of `GEFontBitmap`'s constructor: the pen in the current texture and the row's height so far.
 /// Starts zeroed (no texture yet).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GeFontPacker {
     pub x: f32,
     pub y: f32,
     /// the tallest cell of the row (`unsigned long`: the cell heights are truncated into it)
-    pub row_height: c_ulong,
+    pub row_height: u32,
     pub has_texture: bool,
 }
 
@@ -77,7 +76,7 @@ impl GeFontPacker {
     /// and moves the pen past it.
     pub fn place(&mut self, width: f32, height: f32) -> (GeRectangle, bool) {
         if height > self.row_height as f32 {
-            self.row_height = height as c_ulong;
+            self.row_height = height as u32;
         }
         if width + self.x >= GE_FONT_ATLAS_SIZE {
             self.y = self.y + self.row_height as f32;
@@ -100,16 +99,16 @@ impl GeFontPacker {
 /// `GEFontBitmap::CreateSurfaceAlpha` over a locked surface's pixels (A4R4G4B4, `bytes_per_row` apart): a pixel whose
 /// green is 0 becomes transparent black, any other white with that green as its alpha. `pixels` covers the rows
 /// (the last one without its padding).
-pub fn surface_alpha(pixels: &mut [u16], width: c_ulong, height: c_ulong, bytes_per_row: c_ulong) {
+pub fn surface_alpha(pixels: &mut [u16], width: u32, height: u32, bytes_per_row: u32) {
     let skip = bytes_per_row.wrapping_sub(width.wrapping_mul(2)) / 2;
     let mut at = 0usize;
     for _ in 0..height {
         for _ in 0..width {
-            let green = pixel::unpack_green(GE_FONT_ATLAS_FORMAT, c_ulong::from(pixels[at]));
+            let green = pixel::unpack_green(GE_FONT_ATLAS_FORMAT, u32::from(pixels[at]));
             pixels[at] = if green == 0 {
                 pixel::pack(GE_FONT_ATLAS_FORMAT, 0, 0, 0, 0)
             } else {
-                pixel::pack(GE_FONT_ATLAS_FORMAT, 255, 255, 255, c_ulong::from(green))
+                pixel::pack(GE_FONT_ATLAS_FORMAT, 255, 255, 255, u32::from(green))
             } as u16;
             at += 1;
         }
@@ -118,7 +117,7 @@ pub fn surface_alpha(pixels: &mut [u16], width: c_ulong, height: c_ulong, bytes_
 }
 
 /// The pixels `surface_alpha` touches: the rows' units, without the last row's padding.
-pub fn surface_alpha_len(width: c_ulong, height: c_ulong, bytes_per_row: c_ulong) -> usize {
+pub fn surface_alpha_len(width: u32, height: u32, bytes_per_row: u32) -> usize {
     if height == 0 || width == 0 {
         return 0;
     }
@@ -135,7 +134,6 @@ pub const GE_GLYPH_SKIPPED: u32 = 2;
 /// One glyph of `GEFontBitmap::Draw`: the cell (an index into `mCharacters`), where the bitmap goes (`location`, the
 /// destination's top left), and for a clipped glyph the destination and source rectangles of
 /// `ComputeStretchedCoordsAndScale(destination, destination, source)`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GeGlyphDraw {
     pub kind: u32,
@@ -152,7 +150,7 @@ pub struct GeGlyphDraw {
 /// The pen advances by the cell's width either way. `cells` gives each cell's rectangle in its texture.
 pub fn draw_plan(
     text: &[u8],
-    first_character: c_ulong,
+    first_character: u32,
     cells: &[GeRectangle],
     location: Ge2DPoint,
     clip: Option<&GeRectangle>,

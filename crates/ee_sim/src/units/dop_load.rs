@@ -398,29 +398,11 @@ pub fn live_apply<H: DopHost + ?Sized>(h: &mut H, unit: u64, id: i64, s: &EeUnit
 pub(crate) mod game {
     use super::*;
     use crate::units::dop_repair::game::Game;
-    use std::os::raw::c_void;
 
-    /// The live state `live` (from `EE_UNITS_UNIT_LOAD_SET_LIVE_REGISTER`) put back on `unit` if it is still the
+    /// The live state `s` (from `EE_UNITS_UNIT_LOAD_SET_LIVE_REGISTER`) put back on `unit` if it is still the
     /// world's unit of `id`.
-    ///
-    /// # Safety
-    /// `live` is the registered state, alive (its shared pointer held); `unit` may be stale (the first statement
-    /// compares it with the world's unit of `id` before any other use).
-    pub unsafe fn ee_units_unit_live_apply(unit: *mut c_void, id: u32, live: *const c_void) {
-        // SAFETY: the caller's live state
-        let s = unsafe { &*(live as *const EeUnitsLiveState) };
-        live_apply(&mut Game, unit as usize as u64, i64::from(id), s);
-    }
-}
-
-/// Frees a live state (the deleter of the fix-up's shared pointer).
-///
-/// # Safety
-/// `live` came from `EE_UNITS_UNIT_LOAD_SET_LIVE_REGISTER` and is freed once.
-pub unsafe fn ee_units_unit_live_free(live: *mut std::ffi::c_void) {
-    if !live.is_null() {
-        // SAFETY: the caller's contract (a Box this module made)
-        drop(unsafe { Box::from_raw(live as *mut EeUnitsLiveState) });
+    pub(crate) fn apply(unit: u64, id: u32, s: &EeUnitsLiveState) {
+        live_apply(&mut Game, unit, i64::from(id), s);
     }
 }
 

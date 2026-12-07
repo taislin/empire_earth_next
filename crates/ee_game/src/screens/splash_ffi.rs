@@ -1,12 +1,10 @@
 //! The loading screen's host over the C++ calls (`splash.rs`; `UI Events/EEScreens.cpp`).
 
-use core::ffi::c_long;
-
 use crate::screens::menus_ffi::Form;
 use crate::screens::splash::SplashHost;
 
 /// The loading screen's event and its result; `None` for another form's.
-pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<c_long> {
+pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<i32> {
     crate::screens::splash::dispatch(host, event)
 }
 

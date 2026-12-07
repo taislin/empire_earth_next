@@ -13,6 +13,46 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
+/// An opaque handle to a WON RefCount object (preserving pointer provenance without exposing raw `*mut c_void`
+/// in internal Rust APIs).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct WonObj(pub *mut c_void);
+
+// SAFETY: WON RefCount objects use atomic refcounts and are shared across lobby/network threads.
+unsafe impl Send for WonObj {}
+// SAFETY: as Send.
+unsafe impl Sync for WonObj {}
+
+impl Default for WonObj {
+    fn default() -> Self {
+        Self::NULL
+    }
+}
+
+impl WonObj {
+    pub const NULL: Self = Self(std::ptr::null_mut());
+
+    pub fn of(p: *mut c_void) -> Self {
+        Self(p)
+    }
+
+    pub fn from_addr(a: usize) -> Self {
+        Self(a as *mut c_void)
+    }
+
+    pub fn ptr(self) -> *mut c_void {
+        self.0
+    }
+
+    pub fn addr(self) -> usize {
+        self.0 as usize
+    }
+
+    pub fn is_null(self) -> bool {
+        self.0.is_null()
+    }
+}
+
 /// The C++ free of an object whose last reference went (`RefCount::Release`'s tail).
 pub type EeWonRcFree = Option<unsafe extern "C" fn(object: *mut c_void)>;
 

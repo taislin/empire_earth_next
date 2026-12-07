@@ -4,7 +4,7 @@
 //! fixed-size appends as their little-endian bytes, a string read erased before its bytes are taken, the wide text's
 //! UTF-16 bytes) are modelled here as the shims do them.
 
-// (c_ulong and c_long are 32 bits on Windows, 64 elsewhere: the casts are needed off Windows)
+// (u32 and i32 are 32 bits on Windows, 64 elsewhere: the casts are needed off Windows)
 #![allow(clippy::unnecessary_cast)]
 
 use crate::buffer::{EeWonByteBuffer, EeWonReadBuffer, EeWonWriteBuffer};
@@ -101,7 +101,7 @@ impl Run {
     fn point_reader(&mut self, data: Vec<u8>, null: bool) -> String {
         self.read_bytes = data;
         let p = if null { std::ptr::null() } else { self.read_bytes.as_ptr() };
-        self.reader = EeWonReadBuffer::new(p, self.read_bytes.len() as std::ffi::c_ulong);
+        self.reader = EeWonReadBuffer::new(p, self.read_bytes.len() as u32);
         self.reader.len().to_string()
     }
 
@@ -128,7 +128,7 @@ impl Run {
                 "w.bool" => w.append_bytes(&[u8::from(number(a) != 0)]),
                 "w.short" => w.append_bytes(&(number(a) as i16).to_le_bytes()),
                 "w.long" => w.append_bytes(&(number(a) as i32).to_le_bytes()),
-                "w.length" => w.append_length(number(a) as std::ffi::c_ulong, number(b) as u8),
+                "w.length" => w.append_length(number(a) as u32, number(b) as u8),
                 "w.string" => w.append_field(&bytes_arg(a), number(b) as u8),
                 "w.rawstring" => w.append_field(&bytes_arg(a), 0),
                 "w.wstring" => w.append_utf16le(&text::utf16_to_le_bytes(&units_arg(a)), number(b) as u8),
@@ -137,13 +137,13 @@ impl Run {
                     w.append_field(&d, number(b) as u8)
                 }
                 "w.bytes" => w.append_bytes(&bytes_arg(a)),
-                "w.skip" => w.skip_bytes(number(a) as std::ffi::c_ulong),
-                "w.setsize" => w.set_size(number(a) as std::ffi::c_ulong),
-                "w.reserve" => w.reserve(number(a) as std::ffi::c_ulong),
-                "w.chunk" => w.reserve_chunk(number(a) as std::ffi::c_ulong, number(b) as std::ffi::c_ulong),
-                "w.setbyte" => w.set_bytes(number(a) as std::ffi::c_ulong, &[number(b) as u8]),
-                "w.setshort" => w.set_bytes(number(a) as std::ffi::c_ulong, &(number(b) as i16).to_le_bytes()),
-                "w.setbytes" => w.set_bytes(number(a) as std::ffi::c_ulong, &bytes_arg(b)),
+                "w.skip" => w.skip_bytes(number(a) as u32),
+                "w.setsize" => w.set_size(number(a) as u32),
+                "w.reserve" => w.reserve(number(a) as u32),
+                "w.chunk" => w.reserve_chunk(number(a) as u32, number(b) as u32),
+                "w.setbyte" => w.set_bytes(number(a) as u32, &[number(b) as u8]),
+                "w.setshort" => w.set_bytes(number(a) as u32, &(number(b) as i16).to_le_bytes()),
+                "w.setbytes" => w.set_bytes(number(a) as u32, &bytes_arg(b)),
                 "w.reset" => w.reset(),
                 "w.tobuf" => {
                     self.buffer = w.to_byte_buffer(number(a) != 0);
@@ -193,7 +193,7 @@ impl Run {
                 if number(a) > i64::from(self.reader.len() as u32) {
                     return Ok("past".into());
                 }
-                self.reader.pos = number(a) as std::ffi::c_long;
+                self.reader.pos = number(a) as i32;
                 return Ok(self.reader.pos.to_string());
             }
             "r.byte" => return Ok(self.take(1)?[0].to_string()),

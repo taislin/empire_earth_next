@@ -5,8 +5,6 @@
 //! which one is next, which aircraft is closest) are here. The events have no state: the original's objects held
 //! only their constructor's arguments, which are the event's code here.
 
-use core::ffi::c_long;
-
 // ---- the events (EEScreenEvent::mEvent)
 
 /// `EEUIEHKSelectGroup(group, false)` / `(group, true)`: the number keys (with Alt: the true one).
@@ -68,7 +66,6 @@ pub const EE_SCREENS_GAME_HK_ALARM: u32 = 0x269; // the hot key alarm sound, if 
 /// `command`, `max_velocity`, `complex_id`, [`EE_SCREENS_HK_F_SELECTED`]) are filled for a complex, living unit on a tile; the
 /// complex unit's (`c_*`, `distance`) for any unit with a complex unit, and `distance` only for the aircraft's
 /// snapshot (the squared distance from the point under the view's centre, z 0; a carried unit's its container's).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensHotKeyUnit {
     pub unit_id: u32,
@@ -263,7 +260,7 @@ fn select_aircraft<H: HotKeyHost + ?Sized>(h: &mut H, kind: u32) {
 }
 
 /// One of the hot key events; `None` for another form's, else its `ProcessEvent` result (always `kErrorOK`).
-pub fn dispatch<H: HotKeyHost + ?Sized>(h: &mut H, event: u32) -> Option<c_long> {
+pub fn dispatch<H: HotKeyHost + ?Sized>(h: &mut H, event: u32) -> Option<i32> {
     if !is_hot_key_event(event) {
         return None;
     }

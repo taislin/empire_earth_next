@@ -4,8 +4,6 @@
 //! clamps and which value changes are here; the unit's reads and writes are the world's calls on the C++ context's
 //! unit (`EE_SCENARIO_WORLD_CU_*`, answered in `Scenario Manager/EESMEffect.cpp`).
 
-use std::os::raw::{c_long, c_ulong};
-
 use crate::scenario::aivar::lrintf;
 use crate::scenario::class_attribute::unit_amount;
 use crate::scenario::ftol;
@@ -77,8 +75,8 @@ pub const EE_SCENARIO_CU_GARRISON_WAIT: i64 = 28;
 pub const EE_SCENARIO_CU_KILL: i64 = 29;
 
 const CATEGORY_RESOURCE: i64 = 1;
-const MODE_INCREASE: c_long = 0;
-const MODE_DECREASE: c_long = 1;
+const MODE_INCREASE: i32 = 0;
+const MODE_DECREASE: i32 = 1;
 
 fn value<H: Host>(h: &mut H, field: i64) -> i64 {
     h.world(EE_SCENARIO_WORLD_CU_VALUE, [field, 0, 0, 0, 0, 0])
@@ -88,8 +86,8 @@ fn set<H: Host>(h: &mut H, field: i64, v: i64) {
     h.world(EE_SCENARIO_WORLD_CU_SET, [field, v, 0, 0, 0, 0]);
 }
 
-fn random<H: Host>(h: &mut H, low: c_long, high: c_long) -> c_long {
-    h.world(EE_SCENARIO_WORLD_CU_RANDOM, [low as i64, high as i64, 0, 0, 0, 0]) as c_long
+fn random<H: Host>(h: &mut H, low: i32, high: i32) -> i32 {
+    h.world(EE_SCENARIO_WORLD_CU_RANDOM, [low as i64, high as i64, 0, 0, 0, 0]) as i32
 }
 
 fn float(bits: i64) -> f32 {
@@ -98,18 +96,18 @@ fn float(bits: i64) -> f32 {
 
 /// The amount `EEChangeUnit` starts from: a draw in `[minimum, maximum]` when `maximum` is set, else `minimum`;
 /// `random` draws again, from `[0, minimum]`, or (a percent) from a range that skips `minimum..=maximum`.
-fn amount<H: Host>(h: &mut H, percent: bool, minimum: c_long, maximum: c_ulong, random_amount: bool) -> c_long {
-    let mut a = if maximum != 0 { random(h, minimum, maximum as c_long) } else { minimum };
+fn amount<H: Host>(h: &mut H, percent: bool, minimum: i32, maximum: u32, random_amount: bool) -> i32 {
+    let mut a = if maximum != 0 { random(h, minimum, maximum as i32) } else { minimum };
     if random_amount {
         if !percent {
             a = random(h, 0, minimum);
         } else {
-            let rest = (if maximum > 100 { 0 } else { (100 as c_ulong).wrapping_sub(maximum) }) as c_long;
+            let rest = (if maximum > 100 { 0 } else { 100_u32.wrapping_sub(maximum) }) as i32;
             a = random(h, 0, minimum.wrapping_add(rest));
             if a >= minimum {
                 // `theAmount += 1 + (inMaximum - inMinimum)` in unsigned long
-                let step = (1 as c_ulong).wrapping_add(maximum.wrapping_sub(minimum as c_ulong));
-                a = (a as c_ulong).wrapping_add(step) as c_long;
+                let step = 1_u32.wrapping_add(maximum.wrapping_sub(minimum as u32));
+                a = (a as u32).wrapping_add(step) as i32;
             }
         }
     }
@@ -120,12 +118,12 @@ fn amount<H: Host>(h: &mut H, percent: bool, minimum: c_long, maximum: c_ulong, 
 #[allow(clippy::too_many_arguments)]
 pub fn change_unit<H: Host>(
     h: &mut H,
-    attribute: c_ulong,
+    attribute: u32,
     percent: bool,
-    minimum: c_long,
-    maximum: c_ulong,
+    minimum: i32,
+    maximum: u32,
     random_amount: bool,
-    mode: c_long,
+    mode: i32,
 ) {
     let mut a = amount(h, percent, minimum, maximum, random_amount);
     if value(h, EE_SCENARIO_CU_EXISTS) == 0 {
@@ -136,9 +134,9 @@ pub fn change_unit<H: Host>(
     let mut counter: Option<(i64, i64)> = None;
     match attribute {
         0 => {
-            let hp = value(h, EE_SCENARIO_CU_HIT_POINTS) as c_long;
+            let hp = value(h, EE_SCENARIO_CU_HIT_POINTS) as i32;
             if hp > 0 {
-                let max = value(h, EE_SCENARIO_CU_MAX_HIT_POINTS) as c_long;
+                let max = value(h, EE_SCENARIO_CU_MAX_HIT_POINTS) as i32;
                 a = unit_amount(percent, mode, a, max as f32, hp, false);
                 if a < 1 {
                     let resource = value(h, EE_SCENARIO_CU_CATEGORY) == CATEGORY_RESOURCE;
@@ -149,8 +147,8 @@ pub fn change_unit<H: Host>(
             }
         }
         1..=6 => {
-            let carry = value(h, EE_SCENARIO_CU_CARRY) as c_long;
-            let current = value(h, EE_SCENARIO_CU_RESOURCE_AMOUNT) as c_long;
+            let carry = value(h, EE_SCENARIO_CU_CARRY) as i32;
+            let current = value(h, EE_SCENARIO_CU_RESOURCE_AMOUNT) as i32;
             a = unit_amount(percent, mode, a, carry as f32, current, true);
             if attribute == 1 {
                 // any resource: a random type unless the unit is gathering, which keeps the type it gathers
@@ -176,35 +174,35 @@ pub fn change_unit<H: Host>(
         }
         7 if complex => {
             let time = if percent {
-                let stats = value(h, EE_SCENARIO_CU_STATS_FLIGHT_TIME) as c_long;
-                lrintf(stats as f32 * a as f32 * 0.01f32) as c_long
+                let stats = value(h, EE_SCENARIO_CU_STATS_FLIGHT_TIME) as i32;
+                lrintf(stats as f32 * a as f32 * 0.01f32)
             } else {
-                ftol(a as f32 / 0.001f32 + 0.5f32) as c_long
+                ftol(a as f32 / 0.001f32 + 0.5f32)
             };
-            let current = value(h, EE_SCENARIO_CU_FLIGHT_TIME) as c_long;
+            let current = value(h, EE_SCENARIO_CU_FLIGHT_TIME) as i32;
             set(h, EE_SCENARIO_CU_FLIGHT_TIME, unit_amount(false, mode, time, 0.0, current, true) as i64);
         }
         9 if complex => {
-            let capacity = value(h, EE_SCENARIO_CU_GARRISON_CAPACITY) as c_long;
+            let capacity = value(h, EE_SCENARIO_CU_GARRISON_CAPACITY) as i32;
             if capacity > 0 {
-                let count = value(h, EE_SCENARIO_CU_GARRISON) as c_long;
+                let count = value(h, EE_SCENARIO_CU_GARRISON) as i32;
                 a = unit_amount(percent, mode, a, capacity as f32, count, true);
                 let mut delta = a.wrapping_sub(count);
                 if capacity < count.wrapping_add(delta) {
                     delta = capacity.wrapping_sub(count);
                 }
                 set(h, EE_SCENARIO_CU_GARRISON, delta as i64);
-                if value(h, EE_SCENARIO_CU_GARRISON) as c_long == capacity {
+                if value(h, EE_SCENARIO_CU_GARRISON) as i32 == capacity {
                     set(h, EE_SCENARIO_CU_GARRISON_WAIT, 0);
                 }
             }
         }
         10 if complex => {
             // the class's ammunition as `(float)(unsigned long)`, the unit's as `(long)`
-            let class = value(h, EE_SCENARIO_CU_CLASS_AMMUNITION) as c_long as c_ulong;
-            let current = value(h, EE_SCENARIO_CU_AMMUNITION) as c_ulong;
-            a = unit_amount(percent, mode, a, class as f32, current as c_long, true);
-            if current != a as c_ulong {
+            let class = value(h, EE_SCENARIO_CU_CLASS_AMMUNITION) as i32 as u32;
+            let current = value(h, EE_SCENARIO_CU_AMMUNITION) as u32;
+            a = unit_amount(percent, mode, a, class as f32, current as i32, true);
+            if current != a as u32 {
                 set(h, EE_SCENARIO_CU_AMMUNITION, a as i64);
             }
         }
@@ -234,14 +232,14 @@ pub fn change_unit<H: Host>(
         16 if complex => set(h, EE_SCENARIO_CU_BUILT, (a != 0) as i64),
         17..=19 if complex => {
             let field = EE_SCENARIO_CU_VARIABLE + (attribute - 17) as i64;
-            let current = value(h, field) as c_long;
+            let current = value(h, field) as i32;
             set(h, field, unit_amount(false, mode, a, 0.0, current, true) as i64);
         }
         _ => {}
     }
     if let Some((base, field)) = counter {
-        let base = value(h, base) as c_long;
-        let current = value(h, field) as c_long;
+        let base = value(h, base) as i32;
+        let current = value(h, field) as i32;
         a = unit_amount(percent, mode, a, base as f32, current, true);
         if current != a {
             set(h, field, a as i64);

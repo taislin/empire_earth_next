@@ -10,7 +10,7 @@
 //! stays in C++ (the test profile's windowed overlay patches it: tools/build.py).
 #![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
 
-use std::ffi::{c_long, c_void, CStr};
+use std::ffi::{c_void, CStr};
 
 use crate::app::game_options::EeAppOptionsFields;
 use crate::app::settings::{
@@ -71,17 +71,17 @@ pub fn get_text(m: P, wide: bool) -> Vec<u8> {
 /// A string member set to a text (no NUL inside: the text ends at the first; a `UString` through a `UWideString`
 /// of the text, the same bytes).
 pub fn set_text(m: P, wide: bool, text: &[u8]) {
-    use ee_base::ustring::{ee_ustring_new, ee_uwstring_new, EeUString, EeUWideString};
+    use ee_base::ustring::{EeUStringObj, EeUWideStringObj};
     if wide {
         if wstr::state(m).is_null() {
             // SAFETY: the member's record slot, written by its owner
-            unsafe { *(m as *mut *mut EeUWideString) = ee_uwstring_new() };
+            unsafe { *(m as *mut EeUWideStringObj) = EeUWideStringObj::new() };
         }
         wstr::assign(m, text)
     } else {
         if narrow::state(m).is_null() {
             // SAFETY: the member's record slot, written by its owner
-            unsafe { *(m as *mut *mut EeUString) = ee_ustring_new() };
+            unsafe { *(m as *mut EeUStringObj) = EeUStringObj::new() };
         }
         narrow::assign(m, text)
     }
@@ -90,17 +90,17 @@ pub fn set_text(m: P, wide: bool, text: &[u8]) {
 /// A string member copied from another of the same kind (a member the fixed globals left unconstructed gets its
 /// record first: the simplified `EEGameSettings` has no string members for C++ to construct).
 fn copy(m: P, wide: bool, from: P) {
-    use ee_base::ustring::{ee_ustring_new, ee_uwstring_new, EeUString, EeUWideString};
+    use ee_base::ustring::{EeUStringObj, EeUWideStringObj};
     if wide {
         if wstr::state(m).is_null() {
             // SAFETY: the member's record slot, written by its owner
-            unsafe { *(m as *mut *mut EeUWideString) = ee_uwstring_new() };
+            unsafe { *(m as *mut EeUWideStringObj) = EeUWideStringObj::new() };
         }
         wstr::assign_from(m, from)
     } else {
         if narrow::state(m).is_null() {
             // SAFETY: the member's record slot, written by its owner
-            unsafe { *(m as *mut *mut EeUString) = ee_ustring_new() };
+            unsafe { *(m as *mut EeUStringObj) = EeUStringObj::new() };
         }
         narrow::assign_from(m, from)
     }
@@ -141,7 +141,7 @@ impl Strings for Members<'_> {
 /// `&EEGamePreferences::sDefaultSettings` (global_objects.rs).
 #[cfg(not(test))]
 pub(crate) fn default_settings_object() -> P {
-    core::ptr::addr_of_mut!(super::global_objects::sDefaultSettings) as P
+    super::global_objects::default_settings()
 }
 
 /// The tests have no C++ objects: a call is a bug of the test.
@@ -202,7 +202,7 @@ fn default_settings() -> Defaults {
     let defaults = default_settings_object();
     copy(d.player_name.0, true, defaults + gobj::SET_PLAYER_NAME);
     copy(d.host_game_name.0, true, defaults + gobj::SET_HOST_GAME_NAME);
-    settings::last_options_default(&mut d.options, ee_sim::tech::tech_ids::ee_tech_epoch_count() as c_long);
+    settings::last_options_default(&mut d.options, ee_sim::tech::tech_ids::ee_tech_epoch_count() as i32);
     set_text(d.map_type.0, true, b"Continental");
     d
 }
@@ -215,8 +215,8 @@ fn read_settings(s: P, game_options: bool) {
 }
 
 /// `EEWriteSettings`: one part's rows written -> the first failure, else 0.
-fn write_settings(s: P, game_options: bool) -> c_long {
-    settings::write(&mut PlatConfig, &mut Members { s, d: None }, records(s), game_options) as c_long
+fn write_settings(s: P, game_options: bool) -> i32 {
+    settings::write(&mut PlatConfig, &mut Members { s, d: None }, records(s), game_options) as i32
 }
 
 /// `IsNotKorean`: neither the game resources' language nor the system's is Korean.
@@ -230,7 +230,7 @@ pub fn ee_gamecpp_prefs_is_not_korean() -> bool {
 
 /// The texture packs (`EESetTextureResolution`; docs/DATA_FORMATS.md "Texture packs"): resolution 2 draws
 /// Data/Textures-4x at half size (one more MIP level dropped), 4 at full size, anything else the original textures.
-pub fn texture_pack(resolution: c_long) -> (Option<&'static CStr>, c_long, c_long) {
+pub fn texture_pack(resolution: i32) -> (Option<&'static CStr>, i32, i32) {
     match resolution {
         2 => (Some(c"textures-4x"), 2, 1),
         4 => (Some(c"textures-4x"), 2, 0),
@@ -239,7 +239,7 @@ pub fn texture_pack(resolution: c_long) -> (Option<&'static CStr>, c_long, c_lon
 }
 
 /// `EESetTextureResolution`.
-pub fn ee_gamecpp_prefs_texture_resolution(resolution: c_long) {
+pub fn ee_gamecpp_prefs_texture_resolution(resolution: i32) {
     let (directory, shift, drop) = texture_pack(resolution);
     let directory = directory.map_or(std::ptr::null(), |d| d.as_ptr());
     // SAFETY: NULL or a NUL-ended name
@@ -261,7 +261,7 @@ pub fn ee_gamecpp_prefs_apply_port(settings: *mut c_void) {
 /// `EEGamePreferences::Load` but its full-screen line: every setting read from config.yaml (the default written
 /// for each missing value; no blood in Korean), the settings that are not stored, the port's switches, then the
 /// game options -> their result.
-pub fn ee_gamecpp_prefs_load(prefs: *mut c_void) -> c_long {
+pub fn ee_gamecpp_prefs_load(prefs: *mut c_void) -> i32 {
     let s = prefs as P + gobj::PREFS_SETTINGS;
     let defaults = default_settings_object();
     read_settings(s, false);
@@ -299,18 +299,18 @@ pub fn ee_gamecpp_prefs_load(prefs: *mut c_void) -> c_long {
 }
 
 /// `LoadGameOptions`: the last game options from config.yaml's game_options block -> 0.
-pub fn ee_gamecpp_prefs_load_options(prefs: *mut c_void) -> c_long {
+pub fn ee_gamecpp_prefs_load_options(prefs: *mut c_void) -> i32 {
     read_settings(prefs as P + gobj::PREFS_SETTINGS, true);
     0
 }
 
 /// `&gGamePreferences`.
 fn g_prefs() -> *mut c_void {
-    core::ptr::addr_of_mut!(gobj::gGamePreferences).cast()
+    gobj::gGamePreferences.as_mut_ptr().cast()
 }
 
 /// `gGamePreferences.Save()` (game core 24: was the hosts' `PrefSave` case and the screens' shims).
-pub fn save_g_prefs() -> c_long {
+pub fn save_g_prefs() -> i32 {
     ee_gamecpp_prefs_save(g_prefs())
 }
 
@@ -325,7 +325,7 @@ pub fn set_last_lobby_options() {
 }
 
 /// `Save`: every setting, then the game options -> the first failure (0 when every value was written).
-pub fn ee_gamecpp_prefs_save(prefs: *mut c_void) -> c_long {
+pub fn ee_gamecpp_prefs_save(prefs: *mut c_void) -> i32 {
     let result = write_settings(prefs as P + gobj::PREFS_SETTINGS, false);
     let options = ee_gamecpp_prefs_save_options(prefs);
     if result != 0 {
@@ -336,7 +336,7 @@ pub fn ee_gamecpp_prefs_save(prefs: *mut c_void) -> c_long {
 }
 
 /// `SaveGameOptions` -> the first failure, else 0.
-pub fn ee_gamecpp_prefs_save_options(prefs: *mut c_void) -> c_long {
+pub fn ee_gamecpp_prefs_save_options(prefs: *mut c_void) -> i32 {
     write_settings(prefs as P + gobj::PREFS_SETTINGS, true)
 }
 
@@ -364,19 +364,19 @@ pub fn ee_gamecpp_prefs_init_defaults() {
 /// cbindgen:ignore
 #[cfg(not(test))]
 mod sys {
-    use std::ffi::{c_char, c_long, c_ulong};
+    use std::ffi::c_char;
 
     use ee_render::gx::ffi::gx_set_brightness;
     use ee_render::gx::ffi::gx_set_frame_limit;
     use ee_render::gx::ffi::gx_set_render_percent;
     use ee_render::gx::ffi::gx_set_texture_filtering;
-    pub fn render_percent(percent: c_ulong) {
+    pub fn render_percent(percent: u32) {
         gx_set_render_percent(percent)
     }
-    pub fn frame_limit(frames_per_second: c_long) {
+    pub fn frame_limit(frames_per_second: i32) {
         gx_set_frame_limit(frames_per_second)
     }
-    pub fn texture_filtering(mode: c_ulong) {
+    pub fn texture_filtering(mode: u32) {
         gx_set_texture_filtering(mode)
     }
     pub fn brightness(gamma: f32) {
@@ -399,15 +399,15 @@ mod sys {
 /// The tests set nothing outside Rust: a call is a bug of the test.
 #[cfg(test)]
 mod sys {
-    use std::ffi::{c_char, c_long, c_ulong};
+    use std::ffi::c_char;
 
-    pub fn render_percent(_: c_ulong) {
+    pub fn render_percent(_: u32) {
         panic!("no renderer in the tests")
     }
-    pub fn frame_limit(_: c_long) {
+    pub fn frame_limit(_: i32) {
         panic!("no renderer in the tests")
     }
-    pub fn texture_filtering(_: c_ulong) {
+    pub fn texture_filtering(_: u32) {
         panic!("no renderer in the tests")
     }
     pub fn brightness(_: f32) {

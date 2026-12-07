@@ -13,7 +13,7 @@ use ee_base::plat_core::string::WChar;
 
 use crate::guidraw::{wrapped_text, EeWonDrawOp, EeWonLineBreak, EeWonTextMeasure};
 use crate::guiwrap::{max_width_change, wrap};
-use crate::platfont::{ee_won_plat_font_width, font_metric, EeWonPlatFont};
+use crate::platfont::PlatFontRef;
 
 /// The Rust WrappedText (the original's members but the text and font).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -92,49 +92,52 @@ impl EeWonWrapText {
 /// A text in a font: what the measure of `CalcWrap` and `Paint` reads (the C++ WONDrawMeasure until R6 WON GUI
 /// round 36: `Font::GetStringWidth` over the text's units, the offset and the length as the original's unsigned
 /// shorts and 0 for no units; `GetCharacterWidth` of one unit, or of 'M' for a negative index).
-struct FontText {
-    font: *const EeWonPlatFont,
+struct FontText<'a> {
+    font: Option<&'a PlatFontRef>,
     text: *const WChar,
 }
 
-unsafe extern "C" fn font_string_width(ctx: *mut c_void, offset: i32, length: i32) -> i32 {
+unsafe fn font_string_width(ctx: *mut c_void, offset: i32, length: i32) -> i32 {
     // SAFETY: `measure_of`'s record, live for the call
-    let ft = unsafe { &*(ctx as *const FontText) };
+    let ft = unsafe { &*(ctx as *const FontText<'_>) };
     let (o, n) = (offset as u16, length as u16);
-    if n == 0 || ft.font.is_null() {
+    let Some(f) = ft.font else {
+        return 0;
+    };
+    if n == 0 {
         return 0;
     }
     // SAFETY: a live font; the caller's text holds the units asked for
-    unsafe { ee_won_plat_font_width(ft.font, ft.text.add(o as usize) as *const c_void, n) }
+    unsafe { f.width_raw(ft.text.add(o as usize) as *const c_void, n) }
 }
 
-unsafe extern "C" fn font_char_width(ctx: *mut c_void, index: i32) -> i32 {
+unsafe fn font_char_width(ctx: *mut c_void, index: i32) -> i32 {
     // SAFETY: `measure_of`'s record, live for the call
-    let ft = unsafe { &*(ctx as *const FontText) };
-    if ft.font.is_null() {
+    let ft = unsafe { &*(ctx as *const FontText<'_>) };
+    let Some(f) = ft.font else {
         return 0;
-    }
+    };
     // SAFETY: the caller's text holds the unit asked for
     let ch = if index < 0 { 'M' as i32 } else { (unsafe { *ft.text.add(index as usize) }) as i32 };
-    crate::platfont::font_char_width(ft.font, ch)
+    f.char_width(ch)
 }
 
-fn measure_of(ft: &FontText) -> EeWonTextMeasure {
+fn measure_of(ft: &FontText<'_>) -> EeWonTextMeasure {
     EeWonTextMeasure {
-        ctx: ft as *const FontText as *mut c_void,
+        ctx: ft as *const FontText<'_> as *mut c_void,
         string_width: Some(font_string_width),
         char_width: Some(font_char_width),
     }
 }
 
-/// `WrappedText::CalcWrap()` whole: the `len` units at `text` wrapped for the font `font` (null: none) by its
+/// `WrappedText::CalcWrap()` whole: the `len` units at `text` wrapped for the font `font` (None: none) by its
 /// widths and height.
 ///
 /// # Safety
-/// `font` null or a live font; `text` holds `len` units (or is NULL with 0).
-pub(crate) unsafe fn wrap_calc_font(o: &mut EeWonWrapText, font: *const EeWonPlatFont, text: *const c_void, len: i32) {
+/// `text` holds `len` units (or is NULL with 0).
+pub(crate) unsafe fn wrap_calc_font(o: &mut EeWonWrapText, font: Option<&PlatFontRef>, text: *const c_void, len: i32) {
     let ft = FontText { font, text: text as *const WChar };
-    let height = if font.is_null() { 0 } else { font_metric(font, 0) };
+    let height = font.map_or(0, |f| f.metric(0));
     let n = len.max(0) as usize;
     let units: Vec<u32> = if n == 0 || text.is_null() {
         Vec::new()
@@ -145,20 +148,20 @@ pub(crate) unsafe fn wrap_calc_font(o: &mut EeWonWrapText, font: *const EeWonPla
         // SAFETY: `len` units (the contract)
         unsafe { std::slice::from_raw_parts(text.cast::<u32>(), n) }.to_vec()
     };
-    o.calc(!font.is_null(), &units, &measure_of(&ft), height);
+    o.calc(font.is_some(), &units, &measure_of(&ft), height);
 }
 
 /// `WrappedText::Paint`'s plan for the `length` units at `text` in the font `font` at (`x`, `y`).
 pub(crate) fn wrap_paint_font(
     o: &EeWonWrapText,
-    font: *const EeWonPlatFont,
+    font: Option<&PlatFontRef>,
     text: *const c_void,
     length: i32,
     x: i32,
     y: i32,
 ) -> Vec<EeWonDrawOp> {
     let ft = FontText { font, text: text as *const WChar };
-    let height = font_metric(font, 0);
+    let height = font.map_or(0, |f| f.metric(0));
     o.paint(length, height, x, y, &measure_of(&ft))
 }
 
@@ -182,7 +185,6 @@ pub struct EeWonWrapRc {
 
 /// Where the classes that hold one keep their wrapped text, and `Font::mRust` (offsets in a `Label`, an
 /// `MSButtonBase` and a `Font`; GuiHost.cpp registers them; R6 WON GUI rounds 40-41).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EeWonWrapAt {
     /// `Label::mWrappedText`, `MSButtonBase::mText` (SmartPtrs)
@@ -197,7 +199,7 @@ static WRAP_AT: std::sync::Mutex<Option<EeWonWrapAt>> = std::sync::Mutex::new(No
 ///
 /// # Safety
 /// `at` points at the offsets.
-pub unsafe fn ee_won_wrap_register(at: *const EeWonWrapAt) {
+pub(crate) unsafe fn ee_won_wrap_register(at: *const EeWonWrapAt) {
     if let Ok(mut s) = WRAP_AT.lock() {
         // SAFETY: the contract
         *s = Some(unsafe { *at });
@@ -221,7 +223,7 @@ unsafe fn word(p: isize, off: usize) -> isize {
 }
 
 /// `new WrappedText` (no reference yet): the empty text, no font, wrapping, not centred.
-pub fn ee_won_wrapt_new() -> *mut c_void {
+pub(crate) fn ee_won_wrapt_new() -> *mut c_void {
     let text = crate::guistrobj::ee_won_gstr_empty();
     // SAFETY: the shared empty text; the object's reference
     unsafe { crate::guistrobj::gstr_ref(text) };
@@ -260,15 +262,9 @@ pub unsafe fn ee_won_wrapt_call(w: *mut c_void, which: crate::guihost::EeWonWbTe
     unsafe { wrap_call(w as *mut EeWonWrapRc, which, c) }.unwrap_or(0)
 }
 
-/// The text's font's platform font (NULL without one).
-fn plat_font(w: &EeWonWrapRc) -> *const EeWonPlatFont {
-    let at = WRAP_AT.lock().ok().and_then(|a| *a).unwrap_or_default();
-    if w.font == 0 {
-        std::ptr::null()
-    } else {
-        // SAFETY: the text's live font (its reference holds it): its Rust font at the registered offset
-        unsafe { word(w.font, at.font_rust) as *const EeWonPlatFont }
-    }
+/// The text's font's platform font (None without one).
+fn plat_font(w: &EeWonWrapRc) -> Option<PlatFontRef> {
+    crate::platfont::made_plat_font(w.font)
 }
 
 /// The text's units' pointer and length.
@@ -284,8 +280,8 @@ fn units_of(w: &EeWonWrapRc) -> (*const c_void, i32) {
 fn calc(w: &mut EeWonWrapRc) {
     let font = plat_font(w);
     let (p, n) = units_of(w);
-    // SAFETY: the live Rust object, font (or NULL) and text
-    unsafe { wrap_calc_font(&mut w.obj, font, p, n) };
+    // SAFETY: the live Rust object, font (or None) and text
+    unsafe { wrap_calc_font(&mut w.obj, font.as_ref(), p, n) };
 }
 
 /// The methods (`ee_won_wrapt_call`). None for `New`, `Hold` and `Release`.
@@ -340,7 +336,7 @@ unsafe fn wrap_call(w: *mut EeWonWrapRc, which: crate::guihost::EeWonWbText, c: 
             if w.obj.height != 0 {
                 w.obj.height as isize
             } else {
-                font_metric(plat_font(w), 0) as isize
+                plat_font(w).map_or(0, |f| f.metric(0) as isize)
             }
         }
         T::GetFont => w.font,
@@ -415,7 +411,7 @@ pub(crate) unsafe fn game_paint(g: *mut crate::gfxrun::EeWonGraphics, w: isize, 
     }
     let font = plat_font(w);
     let (p, n) = units_of(w);
-    let ops = wrap_paint_font(&w.obj, font, p, n, x, y);
+    let ops = wrap_paint_font(&w.obj, font.as_ref(), p, n, x, y);
     let slots = crate::gfxrun::EeWonDrawSlots {
         font: w.font as *mut c_void,
         string: &w.text as *const _ as *const c_void,

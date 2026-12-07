@@ -138,7 +138,7 @@ fn host_or_join_waits_five_seconds_and_an_in_progress_game_lifts_the_wait() {
             Op::Time => t as isize,
             Op::GamesSelection => {
                 // SAFETY: the op's out argument
-                unsafe { *(b as *mut c_ulong) = 1 };
+                unsafe { *(b as *mut u32) = 1 };
                 0
             }
             Op::GamesInProgress => 1,
@@ -177,9 +177,9 @@ fn the_join_room_wait() {
 fn the_stat_numbers() {
     assert_eq!(percent(324, 464), b"69".to_vec());
     assert_eq!(percent(500, 464), b"100".to_vec());
-    assert_eq!(ld(-6isize as c_ulong as isize), b"-6".to_vec());
+    assert_eq!(ld(-6isize as u32 as isize), b"-6".to_vec());
     // no games: NaN, the integer indefinite
-    assert_eq!(percent(0, 0), c_long::MIN.to_string().into_bytes());
+    assert_eq!(percent(0, 0), i32::MIN.to_string().into_bytes());
     assert_eq!(to_long(150.9), 150);
     assert_eq!(to_long(-0.5), 0);
     assert_eq!(long_f(221.75), 221.0);

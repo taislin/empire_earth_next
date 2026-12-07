@@ -5,8 +5,6 @@
 //! composed here of single C++ statements (`EE_SCREENS_SETNX_*`, `ee_screenscpp_setnx`) in the C++'s order.
 //! [`compose`] answers an `EE_SCREENS_SETN_OP_*` op or `None` for the C++'s.
 
-use std::os::raw::c_ulong;
-
 use ee_base::math::types::GeRectangle;
 
 use crate::screens::editor_brush::EE_SCREENS_SETN_OP_BRUSH;
@@ -317,7 +315,7 @@ pub unsafe fn ge_op(op: u32, p: [usize; 3], i: &[i32; 4]) -> Option<i32> {
     match op {
         EE_SCREENS_SETNX_GE_STRETCH => {
             let r = p[1] as *const GeRectangle;
-            unsafe { ee_ge_bmp_stretch(bitmap, r, r.add(1), r.add(2), i[0] as u32 as c_ulong) };
+            unsafe { ee_ge_bmp_stretch(bitmap, r, r.add(1), r.add(2), i[0] as u32) };
         }
         EE_SCREENS_SETNX_GE_COLORS => {
             // a GEColor is three floats
@@ -339,10 +337,10 @@ pub unsafe fn compose(x: &mut Setnx, op: u32, p: [usize; 3], i: &mut [i32; 4], f
     Some(match op {
         EE_SCREENS_SETN_OP_TABLES => {
             let out = p[0];
-            let cap = i[1] as c_ulong;
+            let cap = i[1] as u32;
             if i[0] == 0 {
-                let mut count: c_ulong = 0;
-                let n = on(x, EE_SCREENS_SETNX_TT_COUNT, 0, 0, 0) as u32 as c_ulong;
+                let mut count: u32 = 0;
+                let n = on(x, EE_SCREENS_SETNX_TT_COUNT, 0, 0, 0) as u32;
                 for k in 0..n {
                     if on(x, EE_SCREENS_SETNX_TT_IN_EDITOR, 0, 0, k as i32) == 0 {
                         continue;
@@ -357,7 +355,7 @@ pub unsafe fn compose(x: &mut Setnx, op: u32, p: [usize; 3], i: &mut [i32; 4], f
                 return Some(count as i32);
             }
             on(x, EE_SCREENS_SETNX_T_CLEAR, 0, 0, 0);
-            let n = on(x, EE_SCREENS_SETNX_T_COUNT, 0, 0, 0) as u32 as c_ulong;
+            let n = on(x, EE_SCREENS_SETNX_T_COUNT, 0, 0, 0) as u32;
             for k in 0..n {
                 if on(x, EE_SCREENS_SETNX_T_IN_EDITOR, 0, 0, k as i32) != 0 {
                     on(x, EE_SCREENS_SETNX_T_PUSH, 0, 0, k as i32);
@@ -368,8 +366,8 @@ pub unsafe fn compose(x: &mut Setnx, op: u32, p: [usize; 3], i: &mut [i32; 4], f
             }
             on(x, EE_SCREENS_SETNX_T_SORT, 0, 0, 0);
             let size = on(x, EE_SCREENS_SETNX_T_SIZE, 0, 0, 0);
-            let mut k: c_ulong = 0;
-            while k < size as u32 as c_ulong && k < cap {
+            let mut k: u32 = 0;
+            while k < size as u32 && k < cap {
                 let t = mk(x, EE_SCREENS_SETNX_T_AT, 0, 0, [k as i32, 0, 0, 0], z);
                 // SAFETY: p0 the caller's array of i1 entries
                 unsafe { put(out, k as usize, t) };
@@ -488,9 +486,9 @@ pub unsafe fn compose(x: &mut Setnx, op: u32, p: [usize; 3], i: &mut [i32; 4], f
             0
         }
         EE_SCREENS_SETN_OP_SELECTION => {
-            let mut s: c_ulong = 0;
+            let mut s: u32 = 0;
             let which = if i[0] != 0 { EE_SCREENS_SETNX_COLORS_SELECTION } else { EE_SCREENS_SETNX_TYPES_SELECTION };
-            if on(x, which, p[0], &mut s as *mut c_ulong as usize, 0) != ERROR_OK {
+            if on(x, which, p[0], &mut s as *mut u32 as usize, 0) != ERROR_OK {
                 return Some(-1);
             }
             s as i32
@@ -583,15 +581,15 @@ fn color_draw(x: &mut Setnx, list: usize) -> i32 {
     let z = [0.0f32; 4];
     let rhombus = mk(x, EE_SCREENS_SETNX_RHOMBUS_NEW, 0, 0, [0; 4], z);
     let mut line = GeRectangle::default();
-    let lines = on(x, EE_SCREENS_SETNX_C_COPY_COUNT, list, 0, 0) as u32 as c_ulong;
+    let lines = on(x, EE_SCREENS_SETNX_C_COPY_COUNT, list, 0, 0) as u32;
     for i in 0..lines {
         let copy = rect_of(x, EE_SCREENS_SETNX_C_COPY_RECT, list);
-        let height = on(x, EE_SCREENS_SETNX_C_LINE_HEIGHT, list, 0, 0) as u32 as c_ulong;
+        let height = on(x, EE_SCREENS_SETNX_C_LINE_HEIGHT, list, 0, 0) as u32;
         line.top = copy.top + height.wrapping_mul(i) as f32;
         line.bottom = line.top + height as f32 - 1.0;
-        let colors = on(x, EE_SCREENS_SETNX_C_LINE_SIZE, list, 0, i as i32) as u32 as c_ulong;
-        let width = ((copy.right - copy.left) / colors as f32) as c_ulong;
-        let mut offset: c_ulong = 0;
+        let colors = on(x, EE_SCREENS_SETNX_C_LINE_SIZE, list, 0, i as i32) as u32;
+        let width = ((copy.right - copy.left) / colors as f32) as u32;
+        let mut offset: u32 = 0;
         for j in 0..colors {
             line.left = copy.left + offset as f32;
             line.right = line.left + width as f32 - 1.0;
@@ -646,7 +644,7 @@ fn type_draw(x: &mut Setnx, list: usize) -> i32 {
     let line = mk(x, EE_SCREENS_SETNX_LINE_NEW, list, 0, [0; 4], z);
     let mut r = on(x, EE_SCREENS_SETNX_T_BASE_DRAW, list, 0, 0);
     let mut dest = GeRectangle::default();
-    let n = on(x, EE_SCREENS_SETNX_T_COPY_COUNT, list, 0, 0) as u32 as c_ulong;
+    let n = on(x, EE_SCREENS_SETNX_T_COPY_COUNT, list, 0, 0) as u32;
     for i in 0..n {
         let texture = mk(x, EE_SCREENS_SETNX_T_COPY_TEXTURE, list, 0, [i as i32, 0, 0, 0], z);
         if texture == 0 {
@@ -657,7 +655,7 @@ fn type_draw(x: &mut Setnx, list: usize) -> i32 {
         let h = on(x, EE_SCREENS_SETNX_TEXTURE_HEIGHT, texture, 0, 0) as u32 as f32;
         let copy = rect_of(x, EE_SCREENS_SETNX_T_COPY_RECT, list);
         dest.left = copy.left;
-        let height = on(x, EE_SCREENS_SETNX_T_LINE_HEIGHT, list, 0, 0) as u32 as c_ulong;
+        let height = on(x, EE_SCREENS_SETNX_T_LINE_HEIGHT, list, 0, 0) as u32;
         dest.top = copy.top + height.wrapping_mul(i) as f32;
         dest.right = dest.left + 16.0 - 1.0;
         dest.bottom = dest.top + 16.0 - 1.0;
@@ -696,16 +694,16 @@ fn type_draw(x: &mut Setnx, list: usize) -> i32 {
 
 /// `EESEUITerrainTypeLB::DrawTextA`: the visible names right of their previews; the last draw's result.
 fn type_text(x: &mut Setnx, list: usize) -> i32 {
-    let height = on(x, EE_SCREENS_SETNX_T_LINE_HEIGHT, list, 0, 0) as u32 as c_ulong;
+    let height = on(x, EE_SCREENS_SETNX_T_LINE_HEIGHT, list, 0, 0) as u32;
     on(x, EE_SCREENS_SETNX_T_SCROLL_TEXT, list, 0, 0);
     on(x, EE_SCREENS_SETNX_T_CONTROL_TEXT, list, 0, 0);
     let mut rect = rect_of(x, EE_SCREENS_SETNX_T_COPY_RECT, list);
     rect.right += 1.0;
     rect.left += 16.0;
     let mut r = 0;
-    let mut offset: c_ulong = 0;
-    let mut i: c_ulong = 0;
-    while i < on(x, EE_SCREENS_SETNX_T_DRAW_COUNT, list, 0, 0) as u32 as c_ulong {
+    let mut offset: u32 = 0;
+    let mut i: u32 = 0;
+    while i < on(x, EE_SCREENS_SETNX_T_DRAW_COUNT, list, 0, 0) as u32 {
         let copy = rect_of(x, EE_SCREENS_SETNX_T_COPY_RECT, list);
         rect.top = copy.top + offset as f32;
         rect.bottom = rect.top + height as f32;

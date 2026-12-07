@@ -7,8 +7,6 @@
 // `c_ulong` is `u32` on Windows and `u64` on LP64: the casts to the shims' `u32` stay
 #![allow(clippy::unnecessary_cast)]
 
-use core::ffi::c_ulong;
-
 use crate::screens::command_panel::*;
 use crate::screens::game_cpp::{Cpp, EeScreensShimText, EeScreensShimULongOut};
 use crate::screens::main_group::*;
@@ -80,7 +78,7 @@ pub(crate) fn call(c: &mut impl Cpp, group: usize, op: u32, a: i64, b: i64, cc: 
         }
         EE_SCREENS_MGR_OP_TIME_LEFT => return c.mg_time_left(a as usize, b),
         EE_SCREENS_MGR_OP_TIMER_TEXT => {
-            let (mut minutes, mut seconds): (c_ulong, c_ulong) = (0, 0);
+            let (mut minutes, mut seconds): (u32, u32) = (0, 0);
             c.mg_minutes_seconds(
                 b as u32,
                 EeScreensShimULongOut::of(&mut minutes),

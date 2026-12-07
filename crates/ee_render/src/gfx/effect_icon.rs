@@ -29,7 +29,6 @@ const GOAL_LABEL_HEIGHT: f32 = 1.2;
 const OK: i32 = 0;
 
 /// `EEE3DIcon`'s state (and `EEE3DGoal`'s time left).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeGfxEffectIcon {
     /// `mLocation`: where a fixed icon stands (saved when it does not follow its unit)
@@ -87,7 +86,6 @@ impl Default for EeGfxEffectIcon {
 
 /// What the icon's tick reads: the tick, the physics' speed and the graphic effect's duration, size, start size,
 /// `mParam7` (the scale's rate), `mIntParam2` (it scrolls when positive) and `mParam11` (the scroll's rate).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxIconTick {
     pub tick_time: f32,

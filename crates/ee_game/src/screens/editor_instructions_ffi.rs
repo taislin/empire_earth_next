@@ -43,7 +43,7 @@ pub struct EeScreensSeInstructions(InstructionsTab);
 ///
 /// # Safety
 /// `index` points at the form's next control index.
-pub unsafe extern "C" fn ee_screens_sein_new(form: *mut c_void, index: *mut u32) -> *mut EeScreensSeInstructions {
+pub unsafe fn ee_screens_sein_new(form: *mut c_void, index: *mut u32) -> *mut EeScreensSeInstructions {
     let mut next = unsafe { *index };
     let t = InstructionsTab::new(&mut Host, form as usize, &mut next);
     unsafe { *index = next };
@@ -54,7 +54,7 @@ pub unsafe extern "C" fn ee_screens_sein_new(form: *mut c_void, index: *mut u32)
 ///
 /// # Safety
 /// `tab` comes from `ee_screens_sein_new` (or is NULL) and is not used again.
-pub unsafe extern "C" fn ee_screens_sein_free(tab: *mut EeScreensSeInstructions) {
+pub unsafe fn ee_screens_sein_free(tab: *mut EeScreensSeInstructions) {
     if tab.is_null() {
         return;
     }
@@ -66,7 +66,7 @@ pub unsafe extern "C" fn ee_screens_sein_free(tab: *mut EeScreensSeInstructions)
 ///
 /// # Safety
 /// `tab` comes from `ee_screens_sein_new` (or is NULL).
-pub unsafe extern "C" fn ee_screens_sein_call(tab: *const EeScreensSeInstructions, what: u32) {
+pub unsafe fn ee_screens_sein_call(tab: *const EeScreensSeInstructions, what: u32) {
     if !tab.is_null() {
         unsafe { &(*tab).0 }.call(&mut Host, what);
     }
@@ -205,7 +205,7 @@ fn sein_file_name(name: &[u8]) {
     SEIN_FILE.with(|f| {
         if let Some(f) = f.borrow_mut().as_mut() {
             // SAFETY: the live spec's string; a NUL-terminated text
-            unsafe { ee_base::ustring::ee_ustring_assign_text(f.0.file.us(), z.as_ptr() as *const c_char) };
+            unsafe { ee_base::ustring::ee_ustring_assign_text(f.0.file.us(), z.as_ptr().cast::<c_char>()) };
         }
     });
 }
@@ -248,7 +248,7 @@ pub(crate) fn sein_directories(op: u32, p: [usize; 3], i: &[i32; 4]) -> Option<i
             EE_SCREENS_SEINX_DIR_DIRECTORY => dir(&mut |spec| {
                 let mut d = (*startup(true)).bytes().to_vec();
                 d.extend_from_slice(DIRECTORIES[k]);
-                ee_ustring_assign_text(spec.directory.us(), d.as_ptr() as *const c_char);
+                ee_ustring_assign_text(spec.directory.us(), d.as_ptr().cast::<c_char>());
                 0
             }),
             EE_SCREENS_SEINX_NEW_PATH => {
@@ -262,17 +262,16 @@ pub(crate) fn sein_directories(op: u32, p: [usize; 3], i: &[i32; 4]) -> Option<i
             EE_SCREENS_SEINX_IS_DIRECTORY => dir(&mut |spec| ee_fs_spec_is_directory(spec) as i32),
             EE_SCREENS_SEINX_CREATE_DIRECTORY => dir(&mut |spec| {
                 if ee_fs_spec_create_directory(spec) != 0 {
-                    ee_base::error::ee_error_verify(
-                        c"C:\\EEX\\Empire Earth\\Scenario Editor\\EEUIFScenarioEditor.cpp".as_ptr(),
-                        (536 + 3 * k) as _,
-                        c"sSeinDirectories[i[0]].CreateDirectory() == keseOK".as_ptr(),
+                    ee_base::error::verify(
+                        "C:\\EEX\\Empire Earth\\Scenario Editor\\EEUIFScenarioEditor.cpp",
+                        (536 + 3 * k) as u32,
+                        "sSeinDirectories[i[0]].CreateDirectory() == keseOK",
                     );
                 }
                 0
             }),
             EE_SCREENS_SEINX_COMBO_GETEXT => {
-                let o = direct::find(direct::Kind::Combo, p[0] as Cpp) as *const ee_ui::comboobj::EeUiCombo;
-                out(ee_ui::comboobj::ee_ui_combo_ge_text(o) as usize);
+                out(direct::combo_ge_text(p[0] as Cpp) as usize);
                 0
             }
             EE_SCREENS_SEINX_YELLOW => {
@@ -339,7 +338,7 @@ fn sein_file(op: u32) -> Option<i32> {
                 EE_SCREENS_SEINX_FILE_DIRECTORY => {
                     let mut d = (*startup(true)).bytes().to_vec();
                     d.extend_from_slice(b"data\\Scenarios\\\0");
-                    ee_ustring_assign_text(spec.directory.us(), d.as_ptr() as *const c_char);
+                    ee_ustring_assign_text(spec.directory.us(), d.as_ptr().cast::<c_char>());
                     0
                 }
                 EE_SCREENS_SEINX_FILE_OPEN => (ee_fs_spec_fopen(spec, c"r".as_ptr()) == 0) as i32,

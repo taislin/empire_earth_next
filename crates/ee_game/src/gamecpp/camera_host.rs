@@ -8,7 +8,7 @@
 //! The camera runs on the UI thread (the tour exercises it; the app capture profile compares CAMU).
 #![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
 
-use std::ffi::{c_long, c_void};
+use std::ffi::c_void;
 
 use ee_base::math::types::Ge3DPoint;
 use ee_sim::app::capture_record::{self, Record};
@@ -29,7 +29,7 @@ fn fields(_: P) -> *mut EeAppCameraFields {
 /// centre just above the terrain.
 pub fn ee_gamecpp_camera_unit_point(unit: *mut c_void, out: *mut c_void) {
     let u = unit as P;
-    let cx = crate::gamecpp::records::un(u).mComplexUnit as P;
+    let cx = crate::gamecpp::records::complex_of(u);
     if cx != 0 {
         let scale = hd(O::RrPhysicalScale, cx, &[], &[]);
         let mut offset = Ge3DPoint::default();
@@ -37,15 +37,16 @@ pub fn ee_gamecpp_camera_unit_point(unit: *mut c_void, out: *mut c_void) {
         offset.x = offset.x * scale;
         offset.y = offset.y * scale;
         offset.z = hd(O::DkModelHeight, cx, &[], &[])
-            * crate::gamecpp::records::stats(crate::gamecpp::records::un(u).mStats as P).mCameraFocus
+            * crate::gamecpp::records::stats(ee_sim::ids::StatsHandle::opt_raw(crate::gamecpp::records::un(u).mStats))
+                .mCameraFocus
             * scale;
         let mut t = ee_base::math::types::GeTransformation::IDENTITY;
         crate::gamecpp::gameops_direct::cx_location(cx, &[ptr(&mut t)], &[]);
         // SAFETY: the caller's GE3DPoint
         unsafe { *(out as *mut Ge3DPoint) = t.apply_point(offset) };
     } else {
-        let x = (crate::gamecpp::records::rts(u).mTileX as i64) as c_long as f32 + 0.5;
-        let y = 0.5 + (crate::gamecpp::records::rts(u).mTileY as i64) as c_long as f32;
+        let x = (crate::gamecpp::records::rts(u).mTileX as i64) as i32 as f32 + 0.5;
+        let y = 0.5 + (crate::gamecpp::records::rts(u).mTileY as i64) as i32 as f32;
         let z = crate::gamecpp::gameops_direct::mesh_z_f(0, &[], &[x, y]) as f32 + 0.3;
         // SAFETY: the caller's GE3DPoint
         unsafe { *(out as *mut Ge3DPoint) = Ge3DPoint::new(x, y, z) };
@@ -76,7 +77,7 @@ fn set_world_camera(view: &ee_base::math::types::GeTransformation) {
     w.mCameraYaw = ee_base::math::um::um_arctan2(-direction.x, direction.y);
     w.mCameraPitch = ee_base::math::um::um_arccos(-direction.z) - 1.570_796_4_f32;
     // SAFETY: the game's viewport (Rust's storage, for the program's life)
-    unsafe { ee_render::geval::viewport_ffi::ee_ge_viewport_set_camera(super::rast::game_viewport(), view) };
+    ee_render::geval::viewport_ffi::ee_ge_viewport_set_camera(unsafe { &mut *super::rast::game_viewport() }, view);
 }
 
 /// `Update`: the camera's frame (ee_game app camera.rs over the host, camera_io.rs); when it moved, the view to the
@@ -95,21 +96,17 @@ pub unsafe fn ee_gamecpp_camera_update(camera: *mut c_void, elapsed: f32) {
             // GERectangle(-size, -size, size, size): left, top, right, bottom
             let r = ee_base::math::types::GeRectangle { bottom: size, left: -size, right: size, top: -size };
             // SAFETY: the game's viewport (Rust's storage, for the program's life); a rectangle of this call
-            unsafe {
-                ee_render::geval::viewport_ffi::ee_ge_viewport_set_orthographic_rectangle(
-                    super::rast::game_viewport(),
-                    &r,
-                )
-            };
+            ee_render::geval::viewport_ffi::ee_ge_viewport_set_orthographic_rectangle(
+                unsafe { &mut *super::rast::game_viewport() },
+                &r,
+            );
         }
         set_world_camera(unsafe { &(*fields(c)).mView });
         // SAFETY: the game's viewport (Rust's storage, for the program's life)
-        unsafe {
-            ee_render::geval::viewport_ffi::ee_ge_viewport_set_field_of_view(
-                super::rast::game_viewport(),
-                CAMERA_FIELD_OF_VIEW,
-            )
-        };
+        ee_render::geval::viewport_ffi::ee_ge_viewport_set_field_of_view(
+            unsafe { &mut *super::rast::game_viewport() },
+            CAMERA_FIELD_OF_VIEW,
+        );
         super::camera_io::with_camera(|f, h| camera::set_clipping_distances(f, h));
         if crate::gamecpp::globals::have!(gMiniMap) {
             super::minimap::refresh_view(crate::gamecpp::globals::get!(gMiniMap) as *mut c_void);

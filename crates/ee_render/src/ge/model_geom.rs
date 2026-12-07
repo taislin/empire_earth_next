@@ -103,7 +103,6 @@ pub fn graphics_transform(
 
 /// `RemoveModelScale`'s matrices for one frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-#[repr(C)]
 pub struct EeGeScaleRemoval {
     /// The scale baked into the frame's points, normals, tag points, box and (frame 0) centre.
     pub scale: GeTransformation,

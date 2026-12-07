@@ -11,7 +11,6 @@
 pub const EE_GFX_QUAKE_ROW_U: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 
 /// One of `Queue`'s rows: the row's distance along the crack (its local y) and the texture's v there.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxQuakeRow {
     pub y: f32,

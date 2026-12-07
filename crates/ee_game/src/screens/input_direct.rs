@@ -7,8 +7,6 @@
 // (`c_ulong` is `u32` on Windows and `u64` on LP64: the casts between it and the calls' numbers stay)
 #![allow(clippy::unnecessary_cast)]
 
-use core::ffi::c_ulong;
-
 use ee_base::input::ffi::{
     ee_input_entity_just_double_pressed, ee_input_entity_just_pressed, ee_input_entity_just_unpressed,
     ee_input_entity_value, ee_input_keyboard_entity, ee_input_keyboard_modifiers, ee_input_keyboard_suspend,
@@ -26,8 +24,8 @@ use crate::gamecpp::globals::{get, have};
 use crate::gamecpp::msg_direct;
 
 /// `kKeyControl`, `kKeyShift` (the either-side keys' scan codes).
-const KEY_CONTROL: c_ulong = 0xe0;
-const KEY_SHIFT: c_ulong = 0xe1;
+const KEY_CONTROL: u32 = 0xe0;
+const KEY_SHIFT: u32 = 0xe1;
 
 /// The toolkit's looked-up key (`*ee_ui_key_slot(key)`; NULL reads as released).
 fn ui_key(key: EeUiKey) -> *const EeInputEntity {
@@ -36,7 +34,7 @@ fn ui_key(key: EeUiKey) -> *const EeInputEntity {
 }
 
 /// `EEKey(key)`: the keyboard's entity (NULL when the keyboard has none).
-pub(crate) fn key(code: c_ulong) -> *const EeInputEntity {
+pub(crate) fn key(code: u32) -> *const EeInputEntity {
     let mut e: *const EeInputEntity = core::ptr::null();
     // SAFETY: the system keyboard (NULL before ISInitialize: no entity)
     if unsafe { ee_input_keyboard_entity(system_keyboard(), code, &mut e) } != 0 {
@@ -76,13 +74,13 @@ pub(crate) fn uh_control_value() -> i32 {
     ee_input_entity_value(key(KEY_CONTROL)) as i32
 }
 pub(crate) fn key_exists(code: u32) -> bool {
-    !key(code as c_ulong).is_null()
+    !key(code as u32).is_null()
 }
 pub(crate) fn key_value(code: u32) -> bool {
-    ee_input_entity_value(key(code as c_ulong)) != 0
+    ee_input_entity_value(key(code as u32)) != 0
 }
 pub(crate) fn key_just_pressed(code: u32) -> bool {
-    ee_input_entity_just_pressed(key(code as c_ulong))
+    ee_input_entity_just_pressed(key(code as u32))
 }
 /// `gISKeyboard->GetModifierState()`.
 pub(crate) fn mm_modifiers() -> u32 {

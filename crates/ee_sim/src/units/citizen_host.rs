@@ -3,8 +3,6 @@
 
 #![cfg(not(test))]
 
-use std::ffi::c_void;
-
 use crate::units::citizen::{self, CzHost, CzTile, EeUnitsCzUnit};
 
 use crate::units::{unit_geom, uu_direct};
@@ -19,14 +17,17 @@ struct Game;
 
 impl CzHost for Game {
     fn unit(&mut self, u: u64) -> EeUnitsCzUnit {
-        // SAFETY: the host's unit is live
-        let t = unsafe { crate::world::WorldRead::begin() };
-        unsafe { crate::world::UnitView::of(&t, u) }.map_or_else(EeUnitsCzUnit::default, |v| cz_unit_fields(&v))
+        crate::units::goal_obj::with_world_read(|t| {
+            crate::units::rec::unit_view(t, u).map_or_else(EeUnitsCzUnit::default, |v| cz_unit_fields(&v))
+        })
     }
     fn class_tile_size(&mut self, unit_type: i32) -> i32 {
-        // SAFETY: as above (`gUnitClassTable[type]`, a listed class)
-        let t = unsafe { crate::world::WorldRead::begin() };
-        crate::world::view::ClassView::by_index(&t, unit_type as usize).map_or(0, |c| c.tile_size() as i32)
+        crate::world::game_hooks::with_world(|w| {
+            u16::try_from(unit_type)
+                .ok()
+                .and_then(|id| w.class(crate::ids::ClassId::new(id)))
+                .map_or(0, |c| c.fields.mTileSize)
+        })
     }
     fn map_size(&mut self) -> (u32, u32) {
         // `gMapWidth`, `gMapHeight` (units round 20: the C++ cases of the continent manager went)
@@ -60,34 +61,26 @@ impl CzHost for Game {
         crate::units::uu_ffi::ee_units_uu_unit_block_takes(u, unit_type, x, y, size, size, 0) != 0
     }
     fn tile(&mut self, x: i32, y: i32) -> u64 {
-        // SAFETY: as above
-        let t = unsafe { crate::world::WorldRead::begin() };
-        crate::world::WorldView::global(&t)
-            .and_then(|w| w.map())
-            .and_then(|m| m.tile(i64::from(x), i64::from(y)))
-            .map_or(0, |v| v.handle())
+        crate::units::cu_view::map_tile(i64::from(x), i64::from(y)) as u64
     }
     fn tile_units(&mut self, tile: u64) -> Vec<u64> {
-        // SAFETY: as above; the tile handle is a live tile
-        let t = unsafe { crate::world::WorldRead::begin() };
-        unsafe { crate::world::TileView::of(&t, tile) }
-            .map_or_else(Vec::new, |v| v.units().map(|u| u.map_or(0, |u| u.handle())).collect())
+        let mut cur = crate::units::host_fwd::with_tile(tile, crate::world::map::tile_cursor::first).unwrap_or(0);
+        let mut out = Vec::new();
+        while cur != 0 {
+            out.push(crate::world::map::tile_cursor::unit(cur));
+            cur = crate::world::map::tile_cursor::next(cur);
+        }
+        out
     }
     fn tile_terrain(&mut self, tile: u64) -> i32 {
-        // SAFETY: as above
-        let t = unsafe { crate::world::WorldRead::begin() };
-        unsafe { crate::world::TileView::of(&t, tile) }.map_or(0, |v| v.terrain_type() as i32)
+        crate::units::host_fwd::with_tile(tile, |v| v.terrain_type()).unwrap_or(0)
     }
     fn tile_height(&mut self, tile: u64) -> f32 {
-        // SAFETY: as above
-        let t = unsafe { crate::world::WorldRead::begin() };
-        unsafe { crate::world::TileView::of(&t, tile) }.map_or(0.0, |v| v.height())
+        crate::units::host_fwd::with_tile(tile, |v| v.height()).unwrap_or(0.0)
     }
     fn can_gather(&mut self, u: u64, target: u64, x: i32, y: i32) -> bool {
         // `((EEComplexUnit*)u)->CanGather(target, x, y, false, false)` (eu_body.rs)
-        let (u, target) = (u as usize as *mut c_void, target as usize as *mut c_void);
-        // SAFETY: two live units
-        unsafe { crate::units::eu_body::game::ee_units_eu_can_gather(u, target, x as i64, y as i64, 0, 0) != 0 }
+        crate::units::eu_body::game::run_can_gather((u, target), (x as i64, y as i64), (false, false))
     }
     fn can_get_to_unit(&mut self, a: u64, b: u64) -> bool {
         // SAFETY: two live units
@@ -113,19 +106,17 @@ impl CzHost for Game {
     }
     // the goals' fields: their Rust records (the C++ accessors' answers)
     fn gather_storage(&mut self, goal: u64) -> u64 {
-        crate::units::gather::fields_of(goal).1
+        crate::units::gather::storage(goal)
     }
     fn gather_resource(&mut self, goal: u64) -> u64 {
-        crate::units::gather::fields_of(goal).0
+        crate::units::gather::resource(goal)
     }
     fn is_gathering(&mut self, goal: u64) -> bool {
-        crate::units::gather::fields_of(goal).2
+        crate::units::gather::is_gathering(goal)
     }
     fn build_target_is_wall(&mut self, goal: u64) -> bool {
         let class = crate::units::build::target_type_and_class(goal).1;
-        // SAFETY: the goal's live class (GetBuildTargetClass()->mIsWall)
-        let t = unsafe { crate::world::WorldRead::begin() };
-        unsafe { crate::world::ClassView::of(&t, class) }.expect("a build target's class").wall()
+        crate::units::host_fwd::class_fields_opt(class).expect("a build target's class").mIsWall
     }
     fn build_target_type(&mut self, goal: u64) -> u32 {
         crate::units::build::target_type_and_class(goal).0 as u32
@@ -136,19 +127,14 @@ impl CzHost for Game {
     fn can_take(&mut self, storage: u64, u: u64, resource_type: u32) -> bool {
         // `storage->CanTake(u, type)` (ee/EEUnit.h): a storage of any resource, or of this one
         let _ = u;
-        // SAFETY: the live storage's unit record
-        let held = unsafe { (*crate::units::host_fwd::uf(storage)).mResourceType };
-        held == 1 || held as std::os::raw::c_ulong == resource_type as std::os::raw::c_ulong
+        let held = crate::units::rec::with_unit(storage, |u| u.unit.mResourceType).unwrap_or(0);
+        held == 1 || held == resource_type
     }
     fn empty_load(&mut self, u: u64, resource_type: u32) {
         // SetResourceAmount(0), SetResourceType(type): the unit record's member stores
-        unit_geom::with_unit(u, |v| {
-            let r = v.fields().ptr() as *mut crate::world::unit_fields::EeUnitsUnitFields;
-            // SAFETY: a live unit's record, no other reference held
-            unsafe {
-                (*r).mResourceAmount = 0;
-                (*r).mResourceType = resource_type as _;
-            }
+        crate::units::rec::with_unit_mut(u, |unit| {
+            unit.unit.mResourceAmount = 0;
+            unit.unit.mResourceType = resource_type as _;
         });
     }
     fn distance_to_unit(&mut self, a: u64, b: u64) -> f32 {
@@ -160,39 +146,27 @@ impl CzHost for Game {
             .expect("live units")
     }
     fn player_units(&mut self, player: u64) -> Vec<u64> {
-        // SAFETY: as above; the player handle is a live player
-        let t = unsafe { crate::world::WorldRead::begin() };
-        unsafe { crate::world::PlayerView::of(&t, player) }
-            .map_or_else(Vec::new, |p| p.units().map(|u| u.handle()).collect())
+        crate::units::host_fwd::with_world_read(|t| {
+            crate::units::host_fwd::player_view(t, player)
+                .map_or_else(Vec::new, |p| p.units().map(|u| u.handle()).collect())
+        })
     }
 }
 
 // ---- the entry points (the `EEUnitClass` members; units and goals as their addresses)
 
-/// `EEUnitClass::FindResourceOfKind` of a class of `category` (its `mCategory`); `taken` the `count` units of
-/// `ioUnits`.
-///
-/// # Safety
-/// `taken` is `count` units (or null for none).
-#[no_mangle]
+/// `EEUnitClass::FindResourceOfKind` of a class of `category` (its `mCategory`); `taken` the units of `ioUnits`.
 #[allow(clippy::too_many_arguments)] // the member's arguments
-pub unsafe extern "C" fn ee_units_cz_find_resource_of_kind(
+pub fn ee_units_cz_find_resource_of_kind(
     category: u32,
     unit: u64,
     center: u64,
     wanted: u64,
     range: i32,
     kind: u32,
-    taken: *const u64,
-    count: usize,
+    taken: &[u64],
     farms: u8,
 ) -> u64 {
-    let taken: &[u64] = if taken.is_null() || count == 0 {
-        &[]
-    } else {
-        // SAFETY: the caller's contract
-        unsafe { std::slice::from_raw_parts(taken, count) }
-    };
     citizen::find_resource_of_kind(&mut Game, category, unit, center, wanted, range, kind, taken, farms != 0)
 }
 
@@ -226,9 +200,9 @@ fn cz_unit_fields(u: &crate::world::UnitView) -> EeUnitsCzUnit {
         hit_points: u.hit_points() as i32,
         resource_type: u.resource_type() as u32,
         on_map: u8::from(u.has_tile_node()),
-        disabled: u8::from(x.is_some_and(|x| crate::world_field!(x.complex(), mIsDisabled))),
+        disabled: u8::from(x.is_some_and(|x| x.complex_fields().mIsDisabled)),
         built: u8::from(x.is_some_and(|x| x.is_built())),
-        foundation: u8::from(x.is_some_and(|x| crate::world_field!(x.complex(), mIsFoundation))),
+        foundation: u8::from(x.is_some_and(|x| x.complex_fields().mIsFoundation)),
         ..EeUnitsCzUnit::default()
     };
     if let Some(c) = class {

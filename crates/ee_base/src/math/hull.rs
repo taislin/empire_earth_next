@@ -12,7 +12,6 @@
 //! there the C++'s survivors depended on the STL (renderer only).
 
 use std::collections::BTreeMap;
-use std::ffi::c_long;
 
 use crate::math::types::{Ge3DLine, Ge3DPoint, GeVector};
 
@@ -44,15 +43,15 @@ impl HullCoord for f32 {
     }
 }
 
-impl HullCoord for c_long {
-    const ZERO: c_long = 0;
-    fn minus(self, other: c_long) -> c_long {
+impl HullCoord for i32 {
+    const ZERO: i32 = 0;
+    fn minus(self, other: i32) -> i32 {
         self.wrapping_sub(other)
     }
     fn wide(self) -> f64 {
         self as f64
     }
-    fn magnitude(self) -> c_long {
+    fn magnitude(self) -> i32 {
         if self < 0 {
             self.wrapping_neg()
         } else {
@@ -71,7 +70,7 @@ pub fn point_less<T: HullCoord>(a: &HullPoint<T>, b: &HullPoint<T>) -> bool {
 
 /// `U2DPoint::GetSide(start, end)`: 1 left of start -> end, -1 right, 0 on the line (the cross product in `double` of
 /// the `T` differences, each converted on its own).
-pub fn side<T: HullCoord>(p: &HullPoint<T>, start: &HullPoint<T>, end: &HullPoint<T>) -> c_long {
+pub fn side<T: HullCoord>(p: &HullPoint<T>, start: &HullPoint<T>, end: &HullPoint<T>) -> i32 {
     let cross = end.0.minus(start.0).wide() * p.1.minus(start.1).wide()
         - p.0.minus(start.0).wide() * end.1.minus(start.1).wide();
     if cross > 0.0 {
@@ -206,17 +205,17 @@ pub fn convex_hull<T: HullCoord>(points: &[HullPoint<T>], is_sorted: bool) -> Ve
 
 /// `(long)` of a `float`: truncation toward zero (the x86-64 conversion's "indefinite" value, `LONG_MIN`, out of
 /// range).
-pub fn trunc_long(v: f32) -> c_long {
-    let limit = -(c_long::MIN as f32);
+pub fn trunc_long(v: f32) -> i32 {
+    let limit = -(i32::MIN as f32);
     if v.is_nan() || v >= limit || v < -limit {
-        c_long::MIN
+        i32::MIN
     } else {
-        v as c_long
+        v as i32
     }
 }
 
 /// The tile column or row of a coordinate (`AddScanLine`): truncated, and one less at or below 0.
-pub fn tile_of(v: f32) -> c_long {
+pub fn tile_of(v: f32) -> i32 {
     if v > 0.0 {
         trunc_long(v)
     } else {
@@ -225,7 +224,7 @@ pub fn tile_of(v: f32) -> c_long {
 }
 
 /// `U2DConvexHull<T>::AddScanLine`: walks the tiles under one edge, widening each row it crosses.
-pub fn add_scan_line(edge: &Ge3DLine, rows: &mut BTreeMap<c_long, (c_long, c_long)>) {
+pub fn add_scan_line(edge: &Ge3DLine, rows: &mut BTreeMap<i32, (i32, i32)>) {
     let crossing_direction = GeVector::new(0.0, 1.0, 0.0);
     let start_x = tile_of(edge.start.x);
     let start_y = tile_of(edge.start.y);
@@ -268,7 +267,7 @@ pub fn add_scan_line(edge: &Ge3DLine, rows: &mut BTreeMap<c_long, (c_long, c_lon
 
 /// `U2DConvexHull<T>::GetScanLines` over an outline of `count` points whose edge `i` (point `i` to point
 /// `(i + 1) % count`) is `edge(i)`: the rows under it, row -> (first x, last x).
-pub fn scan_lines_by(count: usize, edge: impl Fn(usize) -> Ge3DLine) -> BTreeMap<c_long, (c_long, c_long)> {
+pub fn scan_lines_by(count: usize, edge: impl Fn(usize) -> Ge3DLine) -> BTreeMap<i32, (i32, i32)> {
     let mut rows = BTreeMap::new();
     for i in 0..count {
         add_scan_line(&edge(i), &mut rows);

@@ -9,9 +9,12 @@
 //! (the text view and the scroller, `SmartPtr`s) and the Container base; its methods are one-line forwarders and each
 //! of its host's ops (`EeWonBrowserOp`, WONGUI/BrowserComponent.cpp) one of the original's statements.
 
-use crate::handles::{self, HandleTable, Handled, StateCell as RefCell};
+use crate::handles::StateCell as RefCell;
+use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
+use std::ops::Deref;
 use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 use crate::guistring::{narrow, widen};
 use ee_won_net::http::{Url, EE_WON_URL_FILE, EE_WON_URL_FTP, EE_WON_URL_HTTP, EE_WON_URL_NONE};
@@ -99,7 +102,7 @@ fn z(_: isize) -> isize {
 static VIEW_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Registers the view's offset (GuiHost.cpp at static initialisation).
-pub fn ee_won_browser_view_register(offset: usize) {
+pub(crate) fn ee_won_browser_view_register(offset: usize) {
     VIEW_AT.store(offset, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -137,12 +140,42 @@ pub struct EeWonBrowser {
     scroller: AtomicIsize,
 }
 
-static BROWSER_TABLE: HandleTable<EeWonBrowser> = HandleTable::new(22);
+/// Typed `Arc` handle to a live `EeWonBrowser`.
+#[derive(Clone)]
+pub struct BrowserRef(Arc<EeWonBrowser>);
 
-impl Handled for EeWonBrowser {
-    fn handle_table() -> &'static HandleTable<Self> {
-        &BROWSER_TABLE
+impl Deref for BrowserRef {
+    type Target = EeWonBrowser;
+    fn deref(&self) -> &EeWonBrowser {
+        &self.0
     }
+}
+
+static BY_COMP: Mutex<Option<HashMap<usize, Weak<EeWonBrowser>>>> = Mutex::new(None);
+
+impl BrowserRef {
+    /// The constructor (`BrowserComponent::BrowserComponent`): the record and the view the host makes.
+    pub fn new(me: *mut c_void, host: EeWonBrowserHostFn, wchar_size: u32) -> Self {
+        let arc = Arc::new(EeWonBrowser::new(me, host, wchar_size));
+        if !me.is_null() {
+            let mut g = BY_COMP.lock().unwrap_or_else(|e| e.into_inner());
+            g.get_or_insert_with(HashMap::new).insert(me as usize, Arc::downgrade(&arc));
+        }
+        Self(arc)
+    }
+
+    pub(crate) fn into_arc(self) -> Arc<EeWonBrowser> {
+        self.0
+    }
+}
+
+/// Looks up the live `EeWonBrowser` attached to component `comp`.
+pub fn lookup(comp: isize) -> Option<Arc<EeWonBrowser>> {
+    if comp == 0 {
+        return None;
+    }
+    let g = BY_COMP.lock().unwrap_or_else(|e| e.into_inner());
+    g.as_ref()?.get(&(comp as usize))?.upgrade()
 }
 
 impl EeWonBrowser {
@@ -157,6 +190,14 @@ impl EeWonBrowser {
 impl Drop for EeWonBrowser {
     fn drop(&mut self) {
         self.destroy();
+        if self.me != 0 {
+            let mut g = BY_COMP.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(m) = g.as_mut() {
+                if m.get(&self.me).is_some_and(|w| w.strong_count() == 0) {
+                    m.remove(&self.me);
+                }
+            }
+        }
     }
 }
 
@@ -187,7 +228,7 @@ fn read_file(path: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// `ReadPage`: a page file's text (an HTML page converted) as `wchar_t` units; None when it cannot be read.
-pub fn read_page(path: &[u8], skip_first_if_text: bool) -> Option<Vec<u32>> {
+pub(crate) fn read_page(path: &[u8], skip_first_if_text: bool) -> Option<Vec<u32>> {
     let bytes = read_file(path)?;
     let page = ee_won_net::plaintext::page_text(&bytes, skip_first_if_text);
     Some(page.chars().map(|c| c as u32).collect())
@@ -195,7 +236,7 @@ pub fn read_page(path: &[u8], skip_first_if_text: bool) -> Option<Vec<u32>> {
 
 /// `Go`'s text for a location (narrow, UTF-8): a web address as text, a file's text, or the no-page line, as
 /// `wchar_t` units (UTF-16 ones for 2-byte `wchar_t`).
-pub fn go_text(location: &[u8], wchar_size: u32) -> Vec<u32> {
+pub(crate) fn go_text(location: &[u8], wchar_size: u32) -> Vec<u32> {
     let url = Url::parse(location, KINDS);
     if url.kind == EE_WON_URL_HTTP || url.kind == EE_WON_URL_FTP {
         let mut s = location.to_vec();
@@ -318,11 +359,11 @@ impl EeWonBrowser {
                 let init =
                     crate::layoutobj::ee_won_layout_init_child(3, a as *mut c_void, self.me as *mut c_void, 0, 0, 0, 0);
                 let l = crate::layoutobj::rc_layout(&init);
-                let ct = crate::compmem::get(self.me as isize).ct as *const crate::ctobj::EeWonContainer;
+                let ct = crate::compmem::get(self.me as isize).ct;
                 // SAFETY: the new layout instruction's own
-                let lay = unsafe { crate::layoutobj::rc_lay(l as isize) };
+                let lay = unsafe { crate::layoutobj::rc_lay_id(l as isize) };
                 let call = crate::layoutobj::EeWonLayoutMgrCall::AddChildLayout;
-                crate::ctobj::ee_won_ct_layout_call(ct, call, l as isize, lay as isize, 0);
+                crate::ctobj::ct_layout_call(ct, call, l as isize, lay, 0);
                 0
             }
             B::NewScrollContainer => {
@@ -348,7 +389,7 @@ impl EeWonBrowser {
         let view = unsafe { *((self.me + off) as *const isize) };
         // SAFETY (the look-ups): the game's live widgets hold their Rust objects
         let text = || crate::registry::lookup::<EeWonText>(view);
-        let scroller = || crate::registry::lookup::<EeWonScroller>(a);
+        let scroller = || crate::registry::lookup_arc::<EeWonScroller>(a);
         Some(match o {
             B::ViewNoScrollOnBottom => z(text()?.call(T::SetTextFlags, 4, 0, 0)),
             B::ViewClear => z(text()?.call(T::Reset, 0, 0, 0)),
@@ -357,7 +398,7 @@ impl EeWonBrowser {
             // `ScrollbarCondition_Conditional` both ways
             B::ScrollbarsConditional => z(scroller()?.call(S::SetScrollbarConditions, 2, 2, 0)),
             B::AddChild => {
-                let ct = crate::registry::lookup::<crate::ctobj::EeWonContainer>(self.me as isize)?;
+                let ct = crate::registry::lookup_arc::<crate::ctobj::EeWonContainer>(self.me as isize)?;
                 z(ct.call(crate::ctobj::EeWonCtCall::AddChild, a, 0, 0))
             }
             B::ViewGrabBg => {
@@ -371,7 +412,7 @@ impl EeWonBrowser {
             }
             // `Container::AddedToParent()`: the browser's Rust container (R6 WON GUI round 43)
             B::BaseAddedToParent => {
-                let ct = crate::registry::lookup::<crate::ctobj::EeWonContainer>(self.me as isize)?;
+                let ct = crate::registry::lookup_arc::<crate::ctobj::EeWonContainer>(self.me as isize)?;
                 z(ct.call(crate::ctobj::EeWonCtCall::AddedToParent, 0, 0, 0))
             }
             // `mHTMLView->SetBackground(Background(-1, -1))`: the view's background member assigned in place
@@ -382,7 +423,7 @@ impl EeWonBrowser {
             // `ScrollArea::SetOffsets(0, 0)`: the view's scroll pane
             B::ViewTop => {
                 // SAFETY: as above
-                let p = crate::registry::lookup::<crate::paneobj::EeWonScrollPane>(view)?;
+                let p = crate::registry::lookup_arc::<crate::paneobj::EeWonScrollPane>(view)?;
                 z(p.call(crate::paneobj::EeWonPaneCall::SetOffsets, 0, 0, 0))
             }
             // `AddFormatedText(GUIString(units), false)` (the original's local GUIString, Rust's)
@@ -497,7 +538,7 @@ impl EeWonBrowser {
         }
     }
 
-    fn call(&self, c: EeWonBrowserCall, a: isize, b: isize, cc: isize, d: isize, e: isize) -> isize {
+    pub fn call(&self, c: EeWonBrowserCall, a: isize, b: isize, cc: isize, d: isize, e: isize) -> isize {
         match c {
             EeWonBrowserCall::AddedToParent => self.added_to_parent(),
             EeWonBrowserCall::SetTransparent => self.set_transparent(a != 0),
@@ -542,46 +583,6 @@ unsafe fn bytes(p: isize, n: isize) -> Vec<u8> {
     }
     // SAFETY: `n` bytes at `p` (the caller's contract)
     unsafe { std::slice::from_raw_parts(p as *const u8, n as usize) }.to_vec()
-}
-
-/// The constructor (`BrowserComponent::BrowserComponent`): the record and the view the host makes.
-pub fn ee_won_browser_new(me: *mut c_void, host: EeWonBrowserHostFn, wchar_size: u32) -> *mut EeWonBrowser {
-    handles::insert(EeWonBrowser::new(me, host, wchar_size))
-}
-
-/// Frees a Rust BrowserComponent handle (`b` came from `ee_won_browser_new`, or is NULL).
-pub fn ee_won_browser_free(b: *mut EeWonBrowser) {
-    if !b.is_null() {
-        if let Some(br) = handles::remove::<EeWonBrowser>(b as usize) {
-            br.destroy();
-        }
-    }
-}
-
-/// Safe internal call for a Rust BrowserComponent handle.
-pub(crate) fn browser_call(
-    b: *const EeWonBrowser,
-    c: EeWonBrowserCall,
-    a: isize,
-    bb: isize,
-    cc: isize,
-    d: isize,
-    e: isize,
-) -> isize {
-    handles::lookup::<EeWonBrowser>(b as usize).map_or(0, |br| br.call(c, a, bb, cc, d, e))
-}
-
-/// One of the class's methods (`EeWonBrowserCall`).
-pub fn ee_won_browser_call(
-    b: *const EeWonBrowser,
-    c: EeWonBrowserCall,
-    a: isize,
-    bb: isize,
-    cc: isize,
-    d: isize,
-    e: isize,
-) -> isize {
-    browser_call(b, c, a, bb, cc, d, e)
 }
 
 #[cfg(test)]

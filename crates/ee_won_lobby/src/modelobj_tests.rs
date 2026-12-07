@@ -2,12 +2,10 @@ use super::*;
 use std::cell::RefCell as TestCell;
 
 /// A stand-in C++ shell: the vtable slot, the count, the model at `SHELL_MODEL`.
-#[repr(C)]
 struct Shell {
     vt: usize,
     rc: i32,
-    pad: i32,
-    model: *mut EeWonModel,
+    model: Option<ModelRef>,
 }
 
 thread_local! {
@@ -20,10 +18,10 @@ fn log(s: String) {
 }
 
 fn shell(kind: Option<EeWonModelKind>) -> isize {
-    let s = Box::into_raw(Box::new(Shell { vt: 0, rc: 0, pad: 0, model: std::ptr::null_mut() }));
+    let s = Box::into_raw(Box::new(Shell { vt: 0, rc: 0, model: None }));
     if let Some(k) = kind {
         // SAFETY: a new shell
-        unsafe { (*s).model = ee_won_model_new(s as *mut c_void, k, host, empty() as *mut c_void) };
+        unsafe { (*s).model = Some(ModelRef::new(s as *mut c_void, k, host, empty() as *mut c_void)) };
     }
     s as isize
 }
@@ -63,7 +61,9 @@ fn host(op: EeWonModelOp, a: isize, b: isize, _c: isize) -> isize {
                 (*s).rc -= 1;
                 if (*s).rc <= 0 {
                     log(format!("delete {}", (*s).vt));
-                    ee_won_model_free((*s).model);
+                    if let Some(m) = (*s).model.take() {
+                        m.free();
+                    }
                     drop(Box::from_raw(s));
                 }
             }
@@ -75,7 +75,7 @@ fn host(op: EeWonModelOp, a: isize, b: isize, _c: isize) -> isize {
         O::NewGame => {
             let g = held(EeWonModelKind::Game);
             // SAFETY: a live model
-            unsafe { ee_won_model_set(model(g), EeWonModelField::GameType, a) };
+            unsafe { model(g).set(EeWonModelField::GameType, a) };
             return g;
         }
         O::NewPlayer => return held(EeWonModelKind::Player),
@@ -83,9 +83,7 @@ fn host(op: EeWonModelOp, a: isize, b: isize, _c: isize) -> isize {
             // the stand-in record is the id
             let v = [0isize, b, b * 10, b * 100];
             // SAFETY: a live model
-            unsafe {
-                ee_won_model_call(model(a), EeWonModelCall::ClientSetRouting, empty(), v.as_ptr() as isize, 0, 0)
-            };
+            unsafe { model(a).call_with_empty(EeWonModelCall::ClientSetRouting, empty(), v.as_ptr() as isize, 0, 0) };
         }
         O::PlayerIsTeammate => return 1,
         O::GameJoinStatusHook => return 9,
@@ -95,21 +93,20 @@ fn host(op: EeWonModelOp, a: isize, b: isize, _c: isize) -> isize {
     0
 }
 
-fn model(s: isize) -> *const EeWonModel {
+fn model(s: isize) -> ModelRef {
     // SAFETY: a live shell
-    unsafe { (*(s as *mut Shell)).model }
+    unsafe { (*(s as *mut Shell)).model.clone().unwrap() }
 }
 fn call(s: isize, c: EeWonModelCall, a: isize, b: isize, cc: isize) -> isize {
     // SAFETY: a live model, the call's arguments
-    unsafe { ee_won_model_call(model(s), c, a, b, cc, empty()) }
+    unsafe { model(s).call_with_empty(c, a, b, cc, empty()) }
 }
 fn get(s: isize, f: EeWonModelField) -> isize {
-    // SAFETY: a live model
-    ee_won_model_get(model(s), f)
+    model(s).get(f)
 }
 fn set(s: isize, f: EeWonModelField, v: isize) {
     // SAFETY: a live model
-    unsafe { ee_won_model_set(model(s), f, v) }
+    unsafe { model(s).set(f, v) }
 }
 fn held(kind: EeWonModelKind) -> isize {
     let s = shell(Some(kind));
@@ -268,11 +265,8 @@ fn the_game_player_keeps_its_slot_and_has_no_teammate_without_a_slot_game() {
     // a plain player still asks its virtual (the host answers 1)
     assert_eq!(call(plain, EeWonModelCall::PlayerIsSameTeam, b, 0, 0), 1);
     // the buffers' slot: only a game player's
-    // SAFETY: live shells
-    unsafe {
-        let m = |s: isize| (*(s as *const Shell)).model as isize;
-        assert_eq!(get_ee_player_slot(m(a)), Some(5));
-        assert!(get_ee_player_slot(m(plain)).is_none());
-        assert!(get_ee_player_slot(0).is_none());
-    }
+    let m = |s: isize| shell_model(s);
+    assert_eq!(get_ee_player_slot(m(a)), Some(5));
+    assert!(get_ee_player_slot(m(plain)).is_none());
+    assert!(get_ee_player_slot(0).is_none());
 }

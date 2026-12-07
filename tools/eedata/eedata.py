@@ -179,9 +179,6 @@ def main():
     p.add_argument('gamedir')
     p = sub.add_parser('holes')
     src(p)
-    p = sub.add_parser('census')
-    p.add_argument('-j', type=int, default=2)
-    p.add_argument('--out', help='write the use sites here (TSV)')
     p = sub.add_parser('check')
     src(p)
     p.add_argument('--text', help='also write the exported text here (outside the repo)')
@@ -226,9 +223,6 @@ def main():
     if a.cmd == 'rulesgen':
         import rulesgen
         sys.exit(rulesgen.run(a))
-    if a.cmd == 'census':
-        import census
-        sys.exit(census.run(a, spec))
     if a.cmd == 'doc':
         import docgen
         if a.out:

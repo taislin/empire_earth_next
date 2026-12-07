@@ -9,8 +9,6 @@
 //! player_stats.rs's.
 #![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
 
-use std::ffi::c_ulong;
-
 use ee_sim::app::capture_record::{self, Record};
 use ee_sim::units::player_stats::{EeUnitsPlayerStatistics, EeUnitsPlayerStats, EeUnitsStatsHistoryTail};
 
@@ -32,7 +30,7 @@ fn text(r: &mut Record, t: &[u8]) {
 }
 
 /// A player's statistics: each series' largest and last value, its count of increases and of points, the end time.
-fn statistics(r: &mut Record, s: &EeUnitsPlayerStats, end_time: c_ulong) {
+fn statistics(r: &mut Record, s: &EeUnitsPlayerStats, end_time: u32) {
     for k in 0..SERIES {
         r.u32(s.max(k) as u32);
         r.u32(s.last(k) as u32);
@@ -94,7 +92,7 @@ pub fn ee_gamecpp_capture_statistics_sweep() {
         }
         let s = ee_sim::units::player_objects::statistics_of(p as u64) as *const EeUnitsPlayerStatistics;
         // SAFETY: the player's live statistics (its record at its address) and series
-        let (series, end_time) = unsafe { (&*(*s).mStats, (*s).mEndTime) };
+        let (series, end_time) = unsafe { (&*(*s).mStats.as_ptr(), (*s).mEndTime) };
         statistics(&mut r, series, end_time);
     }
     r.u32(physics_seed());
@@ -104,12 +102,9 @@ pub fn ee_gamecpp_capture_statistics_sweep() {
 /// `gPhysics->mRandom.GetSeed()` (the physics' generator at the world layout's offset; game core 24: was the hosts'
 /// `EwPhysicsSeed` case).
 pub(crate) fn physics_seed() -> u32 {
-    let l = ee_sim::world::layout::layout();
-    // SAFETY: the registered address of the gPhysics pointer, and the live physics' generator
-    unsafe {
-        let physics = *(l.physics_pointer as usize as *const usize);
-        (*((physics + l.physics_random as usize) as *const ee_base::random::EeURandom)).seed
-    }
+    let physics = super::globals::get!(gPhysics) as *const crate::physics::EePhysicsObject;
+    // SAFETY: the live physics' generator
+    unsafe { (*(core::ptr::addr_of!((*physics).random) as *const ee_base::random::EeURandom)).seed }
 }
 
 #[cfg(test)]

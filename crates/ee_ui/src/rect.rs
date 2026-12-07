@@ -1,8 +1,6 @@
 //! `GERectangle` (`include/lle/GERectangle.h`) as the UI code uses it: a pinned record (bottom, left, right, top;
 //! sizeof 0x10) and the float helpers of `LowLevelEngineCore.h` the UI arithmetic goes through.
 
-use core::ffi::{c_long, c_ulong};
-
 /// `GERectangle`: the C++ member order, `mBottom` first.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -16,7 +14,6 @@ pub struct UiRect {
 const _: () = assert!(core::mem::size_of::<UiRect>() == 0x10);
 
 /// `GE2DPoint`: x, y.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct UiPoint {
     pub x: f32,
@@ -65,39 +62,22 @@ impl UiRect {
 /// - x86-64 glibc: `cvtss2si` on 64 bits, the "integer indefinite" `LONG_MIN` out of range and for NaN;
 /// - arm64: `fcvtns`, saturating, NaN 0.
 #[inline]
-pub fn float_to_long(value: f32) -> c_long {
-    #[cfg(windows)]
-    {
-        if (-2_147_483_648.0..=2_147_483_648.0).contains(&value) {
-            let rounded = value.round_ties_even();
-            if rounded < 2_147_483_648.0 {
-                rounded as c_long
-            } else {
-                c_long::MIN
-            }
-        } else {
-            0
-        }
-    }
-    #[cfg(all(not(windows), target_arch = "x86_64"))]
-    {
+pub fn float_to_long(value: f32) -> i32 {
+    if (-2_147_483_648.0..=2_147_483_648.0).contains(&value) {
         let rounded = value.round_ties_even();
-        let min = c_long::MIN as f32;
-        if rounded >= min && rounded < -min {
-            rounded as c_long
+        if rounded < 2_147_483_648.0 {
+            rounded as i32
         } else {
-            c_long::MIN
+            i32::MIN
         }
-    }
-    #[cfg(all(not(windows), not(target_arch = "x86_64")))]
-    {
-        value.round_ties_even() as c_long
+    } else {
+        0
     }
 }
 
 /// `UMFloor`: round to nearest, then one less when that is above the input (compared as a float).
 #[inline]
-pub fn um_floor(value: f32) -> c_long {
+pub fn um_floor(value: f32) -> i32 {
     let r = float_to_long(value);
     if (r as f32) > value {
         r.wrapping_sub(1) // -fwrapv
@@ -108,8 +88,8 @@ pub fn um_floor(value: f32) -> c_long {
 
 /// `UMFloorUnsigned`: as [`um_floor`], on the `unsigned long` the rounding gives.
 #[inline]
-pub fn um_floor_unsigned(value: f32) -> c_ulong {
-    let r = float_to_long(value) as c_ulong;
+pub(crate) fn um_floor_unsigned(value: f32) -> u32 {
+    let r = float_to_long(value) as u32;
     if (r as f32) > value {
         r.wrapping_sub(1)
     } else {
@@ -161,7 +141,7 @@ mod tests {
     fn um_floor_unsigned_wraps_like_the_unsigned_cast() {
         assert_eq!(um_floor_unsigned(2.5), 2);
         assert_eq!(um_floor_unsigned(0.4), 0);
-        assert_eq!(um_floor_unsigned(-0.4), c_ulong::MAX);
+        assert_eq!(um_floor_unsigned(-0.4), u32::MAX);
     }
 
     #[test]

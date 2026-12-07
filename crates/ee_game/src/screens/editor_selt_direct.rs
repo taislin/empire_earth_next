@@ -6,7 +6,7 @@
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong are 32 bits on Windows, 64 on LP64
 #![allow(non_snake_case)]
 
-use core::ffi::{c_ulong, c_void};
+use core::ffi::c_void;
 
 use ee_base::ts::{self, EeTsEvent, EeTsThread};
 
@@ -28,16 +28,13 @@ pub struct EeScreensSeLoadThread {
 }
 
 /// `ESVERIFY_AT(ok, line)` with the C++ statement's text.
-fn verify(ok: bool, line: c_ulong, expression: &core::ffi::CStr) {
+fn verify(ok: bool, line: u32, expression: &core::ffi::CStr) {
     if !ok {
-        // SAFETY: NUL-terminated strings
-        unsafe {
-            ee_base::error::ee_error_verify(
-                c"C:\\EEX\\Empire Earth\\Scenario Editor\\EEUIFScenarioEditor.cpp".as_ptr(),
-                line,
-                expression.as_ptr(),
-            )
-        };
+        ee_base::error::verify_bytes(
+            b"C:\\EEX\\Empire Earth\\Scenario Editor\\EEUIFScenarioEditor.cpp",
+            line,
+            expression.to_bytes(),
+        );
     }
 }
 
@@ -50,14 +47,14 @@ pub(crate) fn new(editor: usize) -> usize {
 }
 
 /// The editor's load thread's `mThread->Post(message, p1, p2, true)`.
-pub(crate) fn post_editor(message: c_ulong, p1: usize, p2: usize) {
+pub(crate) fn post_editor(message: u32, p1: usize, p2: usize) {
     use crate::screens::editor_form::EE_SCREENS_SEFM_LOAD_THREAD;
     let editor = crate::screens::editor_form_ffi::editor_rust() as usize;
     post(crate::screens::editor_calls::sefm_get(editor, EE_SCREENS_SEFM_LOAD_THREAD), message, p1, p2);
 }
 
 /// The load thread `thread`'s `mThread->Post(message, p1, p2, true)`.
-pub(crate) fn post(thread: usize, message: c_ulong, p1: usize, p2: usize) {
+pub(crate) fn post(thread: usize, message: u32, p1: usize, p2: usize) {
     // SAFETY: the live load thread and its thread
     unsafe {
         let t = &*(thread as *const EeScreensSeLoadThread);
@@ -92,7 +89,7 @@ pub(crate) fn answer(op: u32, p: [usize; 3], a: [i64; 4]) -> Option<i64> {
                 c"TSScheduler::CreateEvent(T(p)->mMessageQueueDone) == keseOK",
             ),
             EE_SCREENS_SELTX_CREATE_THREAD => {
-                unsafe extern "C" fn main(thread: *mut c_void) -> c_ulong {
+                unsafe extern "C" fn main(thread: *mut c_void) -> u32 {
                     crate::screens::editor_selt_ffi::ee_screens_selt_main(thread)
                 }
                 let this = t as *mut EeScreensSeLoadThread as *mut c_void;
@@ -103,7 +100,7 @@ pub(crate) fn answer(op: u32, p: [usize; 3], a: [i64; 4]) -> Option<i64> {
                 )
             }
             EE_SCREENS_SELTX_SET_PRIORITY => verify(
-                ts::ee_ts_thread_set_priority(t.mThread, a[0] as core::ffi::c_long as i32) == 0,
+                ts::ee_ts_thread_set_priority(t.mThread, a[0] as i32 as i32) == 0,
                 86,
                 c"T(p)->mThread->SetPriority((long)a[0]) == keseOK",
             ),
@@ -132,7 +129,7 @@ pub(crate) fn answer(op: u32, p: [usize; 3], a: [i64; 4]) -> Option<i64> {
             EE_SCREENS_SELTX_IS_DONE => return Some(t.mIsDone as i64),
             EE_SCREENS_SELTX_RECEIVE => {
                 let q = p[2] as *mut *mut c_void;
-                return Some(ts::ee_ts_thread_receive(t.mThread, p[1] as *mut c_ulong, q, q.add(1)) as i64);
+                return Some(ts::ee_ts_thread_receive(t.mThread, p[1] as *mut u32, q, q.add(1)) as i64);
             }
             EE_SCREENS_SELTX_DELETE => {
                 // `delete thread`: the destructor's statements, then the record

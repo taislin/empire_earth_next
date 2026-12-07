@@ -268,7 +268,7 @@ fn the_checksum_sums_the_selected_parts_as_longs() {
         .answer(EE_UNITS_CU_HAS_ACTIVE_GROUP, 0, 0, 1)
         .answer(EE_UNITS_CU_UNIT_CHECKSUM, 0, 3, 100);
     let x = i64::from((-1.0f32).to_bits() as i32);
-    assert_eq!(get_checksum(&mut h, 1, 3), (100 + 17 + 1 + x) as c_long as i64);
+    assert_eq!(get_checksum(&mut h, 1, 3), (100 + 17 + 1 + x) as i32 as i64);
     // the goals and effects only with their flags
     assert_eq!(h.count(EE_UNITS_CU_GOAL_QUEUE_COUNT), 0);
     let mut h = Mock::default()

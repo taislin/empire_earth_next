@@ -23,7 +23,7 @@ fn counting_host(_c: *mut c_void, op: Op, a: isize, _b: isize, _cc: isize, _d: i
 
 #[test]
 fn the_constructor_state_and_the_default_button_reference() {
-    let d = EeWonDialog::new(std::ptr::dangling_mut::<c_void>(), Some(counting_host), std::ptr::null());
+    let d = EeWonDialog::new(std::ptr::dangling_mut::<c_void>(), Some(counting_host), 0);
     type F = EeWonDlgField;
     assert_eq!(d.field(F::AllowDrag as i32), 1);
     assert_eq!(d.field(F::KeepInRoot as i32), 1);

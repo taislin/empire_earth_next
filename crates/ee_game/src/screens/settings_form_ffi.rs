@@ -4,7 +4,6 @@
 // `c_ulong` is `u32` on Windows and `u64` on LP64: the casts between it and the host's `u32` stay
 #![allow(clippy::unnecessary_cast)]
 
-use core::ffi::{c_long, c_ulong};
 use std::sync::Mutex;
 
 use crate::screens::menus::*;
@@ -40,8 +39,13 @@ macro_rules! settings_fields {
 /// The form's state (the UI thread's; locked only around its own reads and writes).
 static SETTINGS: Mutex<SettingsForm> = Mutex::new(SettingsForm::new());
 
+/// Whether the settings form was opened from an active game (`SettingsForm::in_game`).
+pub(crate) fn is_in_game() -> bool {
+    SETTINGS.lock().unwrap_or_else(|e| e.into_inner()).in_game
+}
+
 /// One of the settings form's events (`EEScreenEvent::ProcessEvent`): its result; none for another form's.
-pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<c_long> {
+pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<i32> {
     if !is_settings_event(event) {
         return None;
     }
@@ -49,14 +53,14 @@ pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<c_long> {
 }
 
 impl Form {
-    fn selection(&mut self, control: u32, list: bool) -> (c_long, c_ulong) {
+    fn selection(&mut self, control: u32, list: bool) -> (i32, u32) {
         let (result, out) = crate::screens::screens_more_calls::selection(
             &mut crate::screens::game_cpp::Ffi,
             self.0 as usize,
             control,
             list,
         );
-        (result as c_long, out as c_ulong)
+        (result as i32, out as u32)
     }
 }
 
@@ -79,25 +83,25 @@ impl SettingsHost for Form {
     fn check_radio(&mut self, control: u32) {
         self.op(EE_SCREENS_OP_CHECK_RADIO, control, 0, 0, 0);
     }
-    fn range(&mut self, control: u32) -> c_long {
-        self.op(EE_SCREENS_OP_RANGE, control, 0, 0, 0) as c_long
+    fn range(&mut self, control: u32) -> i32 {
+        self.op(EE_SCREENS_OP_RANGE, control, 0, 0, 0) as i32
     }
-    fn set_range(&mut self, control: u32, value: c_long) {
+    fn set_range(&mut self, control: u32, value: i32) {
         self.op(EE_SCREENS_OP_SET_RANGE, control, value as u32, 0, 0);
     }
-    fn entity_range(&mut self) -> c_long {
-        self.op(EE_SCREENS_OP_ENTITY_RANGE, 0, 0, 0, 0) as c_long
+    fn entity_range(&mut self) -> i32 {
+        self.op(EE_SCREENS_OP_ENTITY_RANGE, 0, 0, 0, 0) as i32
     }
-    fn combo_selection(&mut self, control: u32) -> (c_long, c_ulong) {
+    fn combo_selection(&mut self, control: u32) -> (i32, u32) {
         self.selection(control, false)
     }
-    fn list_selection(&mut self, control: u32) -> (c_long, c_ulong) {
+    fn list_selection(&mut self, control: u32) -> (i32, u32) {
         self.selection(control, true)
     }
-    fn combo_select(&mut self, control: u32, line: c_ulong) {
+    fn combo_select(&mut self, control: u32, line: u32) {
         self.op(EE_SCREENS_OP_COMBO_SELECT, control, line as u32, 0, 0);
     }
-    fn list_select(&mut self, control: u32, line: c_ulong) {
+    fn list_select(&mut self, control: u32, line: u32) {
         self.op(EE_SCREENS_OP_LIST_SELECT, control, line as u32, 0, 0);
     }
     fn combo_clear(&mut self, control: u32) {
@@ -115,10 +119,10 @@ impl SettingsHost for Form {
     fn list_append(&mut self, control: u32, text: &[u8]) {
         self.put(EE_SCREENS_TEXT_LIST_APPEND, control, text);
     }
-    fn combo_data(&mut self, control: u32, line: c_ulong) -> Vec<u8> {
+    fn combo_data(&mut self, control: u32, line: u32) -> Vec<u8> {
         self.get(EE_SCREENS_TEXT_COMBO_DATA, control << 16 | (line as u32 & 0xffff))
     }
-    fn list_data(&mut self, control: u32, line: c_ulong) -> Vec<u8> {
+    fn list_data(&mut self, control: u32, line: u32) -> Vec<u8> {
         self.get(EE_SCREENS_TEXT_LIST_DATA, control << 16 | (line as u32 & 0xffff))
     }
     fn release_mouse(&mut self, control: u32) {
@@ -127,17 +131,17 @@ impl SettingsHost for Form {
     fn show(&mut self, control: u32, mode: u32) {
         self.op(EE_SCREENS_OP_SHOW, control, mode, 0, 0);
     }
-    fn label_number(&mut self, control: u32, value: c_long) {
+    fn label_number(&mut self, control: u32, value: i32) {
         self.op(EE_SCREENS_OP_LABEL_NUMBER, control, value as u32, 0, 0);
     }
-    fn entity_id(&mut self) -> Option<c_ulong> {
+    fn entity_id(&mut self) -> Option<u32> {
         if self.1.is_null() {
             return None;
         }
-        Some(self.op(EE_SCREENS_OP_ENTITY_ID, 0, 0, 0, 0) as c_ulong)
+        Some(self.op(EE_SCREENS_OP_ENTITY_ID, 0, 0, 0, 0) as u32)
     }
-    fn control_id(&mut self, control: u32) -> c_ulong {
-        self.op(EE_SCREENS_OP_CONTROL_ID, control, 0, 0, 0) as c_ulong
+    fn control_id(&mut self, control: u32) -> u32 {
+        self.op(EE_SCREENS_OP_CONTROL_ID, control, 0, 0, 0) as u32
     }
     fn trigger(&mut self, control: u32, trigger: u32, event: u32) {
         self.op(EE_SCREENS_OP_TRIGGER_HERE, control, trigger, event, 0);
@@ -193,13 +197,13 @@ impl SettingsHost for Form {
     fn put_text(&mut self, which: u32, arg: u32, text: &[u8]) {
         self.put(which, arg, text);
     }
-    fn modes(&mut self, rasterizer: c_ulong, screen: c_ulong) -> Vec<EeScreensVideoMode> {
+    fn modes(&mut self, rasterizer: u32, screen: u32) -> Vec<EeScreensVideoMode> {
         crate::screens::display_modes::modes(&mut crate::screens::game_cpp::Ffi, rasterizer, screen)
     }
-    fn current_mode(&mut self, screen: c_ulong) -> EeScreensVideoMode {
+    fn current_mode(&mut self, screen: u32) -> EeScreensVideoMode {
         crate::screens::display_modes::current_mode(&mut crate::screens::game_cpp::Ffi, screen)
     }
-    fn game_size(&mut self, percent: c_ulong, windowed: bool) -> (c_ulong, c_ulong) {
+    fn game_size(&mut self, percent: u32, windowed: bool) -> (u32, u32) {
         crate::screens::display_modes::game_size(&mut crate::screens::game_cpp::Ffi, percent, windowed)
     }
 }

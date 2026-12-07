@@ -28,7 +28,7 @@ fn bits(values: &[f32]) -> Vec<String> {
 }
 
 impl FrameHost for Replay<'_> {
-    fn fill(&mut self, inner: [f32; 4]) -> c_long {
+    fn fill(&mut self, inner: [f32; 4]) -> i32 {
         let want = self.calls.next().unwrap_or_else(|| panic!("{}: an extra fill", self.case));
         assert_eq!(want[0], "fill", "{}", self.case);
         assert_eq!(bits(&inner), want[1..5], "{}", self.case);
@@ -86,7 +86,7 @@ fn replays_the_golden() {
 struct Record(Vec<EeScreensFramePiece>);
 
 impl FrameHost for Record {
-    fn fill(&mut self, _inner: [f32; 4]) -> c_long {
+    fn fill(&mut self, _inner: [f32; 4]) -> i32 {
         7
     }
     fn piece(&mut self, piece: &EeScreensFramePiece) {

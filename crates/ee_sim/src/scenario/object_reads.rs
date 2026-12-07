@@ -8,8 +8,6 @@
 // c_long/c_ulong are 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use std::os::raw::c_long;
-
 use crate::scenario::attribute::{EE_SCENARIO_OF_STATS, EE_SCENARIO_READ_UNIT_FIELD, EE_SCENARIO_UNIT_VARIABLE};
 use crate::scenario::host::*;
 use crate::scenario::objeval::{
@@ -82,7 +80,7 @@ pub(crate) const TERRAIN_DEEP_WATER: i64 = 1;
 pub(crate) const TERRAIN_SHALLOW_WATER: i64 = 10;
 
 /// Two longs as one read: x low, y high (`SMPack`).
-fn pack(x: c_long, y: c_long) -> i64 {
+fn pack(x: i32, y: i32) -> i64 {
     (x as u32 as i64) | ((y as u32 as u64) << 32) as i64
 }
 
@@ -100,7 +98,7 @@ pub fn compose(w: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: i32, b: i32,
             if unit == 0 {
                 return Some(0);
             }
-            let alive = x(EE_SCENARIO_WZ_UNIT_HIT_POINTS, &[unit]) as c_long > 0;
+            let alive = x(EE_SCENARIO_WZ_UNIT_HIT_POINTS, &[unit]) as i32 > 0;
             let tree = x(EE_SCENARIO_WZ_UNIT_IS_TREE, &[unit]) != 0;
             let complex = x(EE_SCENARIO_WZ_UNIT_COMPLEX, &[unit]) != 0;
             let carried = complex && x(EE_SCENARIO_WZ_UNIT_CARRIED, &[unit]) != 0;
@@ -145,16 +143,14 @@ pub fn compose(w: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: i32, b: i32,
             }) as i64
         }
         EE_SCENARIO_READ_FOOTPRINT_DISTANCE => {
-            let (mut tx, mut ty): (c_long, c_long) = (0, 0);
             let unit = x(EE_SCENARIO_WZ_UNIT, &[a]);
-            let (px, py) = (&mut tx as *mut c_long as usize as i64, &mut ty as *mut c_long as usize as i64);
-            x(EE_SCENARIO_WZ_FOOTPRINT_DISTANCE, &[unit, b, c, px, py])
+            x(EE_SCENARIO_WZ_FOOTPRINT_DISTANCE, &[unit, b, c])
         }
         EE_SCENARIO_READ_UNIT_NEAREST_TILE => {
-            let (mut tx, mut ty): (c_long, c_long) = (0, 0);
+            let (mut tx, mut ty): (i32, i32) = (0, 0);
             let unit = x(EE_SCENARIO_WZ_UNIT, &[a]);
             let other = x(EE_SCENARIO_WZ_UNIT, &[b]);
-            let (px, py) = (&mut tx as *mut c_long as usize as i64, &mut ty as *mut c_long as usize as i64);
+            let (px, py) = (core::ptr::from_mut(&mut tx) as usize as i64, core::ptr::from_mut(&mut ty) as usize as i64);
             x(EE_SCENARIO_WZ_NEAREST_TILE, &[unit, other, px, py]);
             pack(tx, ty)
         }
@@ -171,7 +167,7 @@ pub fn compose(w: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: i32, b: i32,
             } else {
                 x(EE_SCENARIO_WZ_TOWN_CENTER, &[a, b]);
             }
-            pack(x(EE_SCENARIO_WZ_POINT_X, &[]) as c_long, x(EE_SCENARIO_WZ_POINT_Y, &[]) as c_long)
+            pack(x(EE_SCENARIO_WZ_POINT_X, &[]) as i32, x(EE_SCENARIO_WZ_POINT_Y, &[]) as i32)
         }
         EE_SCENARIO_READ_UNIT_FIELD => {
             // the members no record holds (unit_views.rs answers the rest): the unit variables, else the scale
@@ -184,7 +180,7 @@ pub fn compose(w: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: i32, b: i32,
             }
         }
         EE_SCENARIO_READ_UNIT_PREVIOUS_TILE => {
-            pack(x(EE_SCENARIO_WZ_PREVIOUS_X, &[]) as c_long, x(EE_SCENARIO_WZ_PREVIOUS_Y, &[]) as c_long)
+            pack(x(EE_SCENARIO_WZ_PREVIOUS_X, &[]) as i32, x(EE_SCENARIO_WZ_PREVIOUS_Y, &[]) as i32)
         }
         _ => return None,
     })
@@ -206,19 +202,16 @@ pub fn tiles(w: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: i32, b: i32, c
 /// The lists the C++ fills: cleared, filled, read back.
 fn cpp_tiles(w: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: i32, b: i32, c: i32) -> Option<Vec<(i32, i32)>> {
     use crate::scenario::placement::*;
-    let point = [a as f32, b as f32, 0.0f32];
     let (a, b) = (a as i64, b as i64);
     let fill = match op {
-        EE_SCENARIO_TILES_AREA => [EE_SCENARIO_WZ_TILES_AREA as i64, a, 0],
-        EE_SCENARIO_TILES_CONTINENT => [EE_SCENARIO_WZ_TILES_CONTINENT as i64, a, 0],
-        EE_SCENARIO_TILES_TOWN => [EE_SCENARIO_WZ_TILES_TOWN as i64, a, b],
-        EE_SCENARIO_TILES_NEAR_POINT => {
-            [EE_SCENARIO_WZ_TILES_NEAR_POINT as i64, point.as_ptr() as usize as i64, c as u32 as i64]
-        }
+        EE_SCENARIO_TILES_AREA => [EE_SCENARIO_WZ_TILES_AREA as i64, a, 0, 0],
+        EE_SCENARIO_TILES_CONTINENT => [EE_SCENARIO_WZ_TILES_CONTINENT as i64, a, 0, 0],
+        EE_SCENARIO_TILES_TOWN => [EE_SCENARIO_WZ_TILES_TOWN as i64, a, b, 0],
+        EE_SCENARIO_TILES_NEAR_POINT => [EE_SCENARIO_WZ_TILES_NEAR_POINT as i64, a, b, c as u32 as i64],
         _ => return None,
     };
     w(EE_SCENARIO_WZ_TILES_CLEAR, [0; 6]);
-    w(fill[0] as u32, [fill[1], fill[2], 0, 0, 0, 0]);
+    w(fill[0] as u32, [fill[1], fill[2], fill[3], 0, 0, 0]);
     let n = w(EE_SCENARIO_WZ_TILES_COUNT, [0; 6]);
     Some(
         (0..n)
@@ -244,17 +237,9 @@ pub fn tiles_hash(tiles: impl IntoIterator<Item = (i32, i32)>) -> u64 {
     h
 }
 
-/// [`tiles_hash`] of `count` tiles (`U2DPoint<long>`s: x, y) at `xy`.
-///
-/// # Safety
-/// `xy` must point to `2 * count` longs (or be anything when `count` is 0).
-pub unsafe fn ee_scenario_tiles_hash(xy: *const c_long, count: usize) -> u64 {
-    if count == 0 {
-        return tiles_hash(std::iter::empty());
-    }
-    // SAFETY: the caller's contract
-    let s = unsafe { std::slice::from_raw_parts(xy, 2 * count) };
-    tiles_hash(s.chunks(2).map(|p| (p[0] as i32, p[1] as i32)))
+/// [`tiles_hash`] of `tiles`.
+pub fn ee_scenario_tiles_hash(tiles: &[(i32, i32)]) -> u64 {
+    tiles_hash(tiles.iter().copied())
 }
 
 #[cfg(test)]
@@ -273,9 +258,10 @@ mod tests {
                     EE_SCENARIO_WZ_TILE_X => 10 + v[0],
                     EE_SCENARIO_WZ_TILE_Y => -v[0],
                     EE_SCENARIO_WZ_TILES_NEAR_POINT => {
-                        // SAFETY: the composer's point, alive through the call
-                        let p = unsafe { *(v[0] as usize as *const [f32; 3]) };
-                        assert_eq!((p, f32::from_bits(v[1] as u32)), ([3.0, 4.0, 0.0], 2.5));
+                        assert_eq!(
+                            ([v[0] as f32, v[1] as f32, 0.0], f32::from_bits(v[2] as u32)),
+                            ([3.0, 4.0, 0.0], 2.5)
+                        );
                         0
                     }
                     _ => 0,
@@ -294,9 +280,8 @@ mod tests {
     #[test]
     fn the_tiles_hash_is_fnv_over_the_ints() {
         assert_eq!(tiles_hash(std::iter::empty()), 0xcbf2_9ce4_8422_2325);
-        let xy: [c_long; 4] = [1, -2, 300, 4];
-        // SAFETY: two tiles
-        let h = unsafe { ee_scenario_tiles_hash(xy.as_ptr(), 2) };
+        let xy = [(1, -2), (300, 4)];
+        let h = ee_scenario_tiles_hash(&xy);
         let mut want: u64 = 0xcbf2_9ce4_8422_2325;
         for v in [1i32, -2, 300, 4] {
             for byte in v.to_le_bytes() {
@@ -409,8 +394,8 @@ mod tests {
             EE_SCENARIO_WZ_NEAREST_TILE => {
                 // SAFETY: the composer's two longs, alive through the call
                 unsafe {
-                    *(v[2] as usize as *mut c_long) = 6;
-                    *(v[3] as usize as *mut c_long) = 7;
+                    *core::ptr::with_exposed_provenance_mut::<i32>(v[2] as usize) = 6;
+                    *core::ptr::with_exposed_provenance_mut::<i32>(v[3] as usize) = 7;
                 }
                 Some(0)
             }

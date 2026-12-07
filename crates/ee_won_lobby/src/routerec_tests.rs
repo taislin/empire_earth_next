@@ -8,12 +8,10 @@ use ee_won_net::routeop::RouteOp;
 use std::cell::RefCell as TestCell;
 use std::collections::BTreeMap;
 
-#[repr(C)]
 struct Shell {
     handle: usize,
     rc: i32,
-    pad: i32,
-    model: *mut EeWonModel,
+    model: Option<ModelRef>,
 }
 
 #[derive(Default)]
@@ -47,7 +45,7 @@ fn new_shell(kind: Option<EeWonModelKind>, text: Option<String>) -> isize {
         w.next += 1;
         h
     });
-    let s = Box::into_raw(Box::new(Shell { handle, rc: 0, pad: 0, model: std::ptr::null_mut() })) as isize;
+    let s = Box::into_raw(Box::new(Shell { handle, rc: 0, model: None })) as isize;
     W.with(|w| {
         let mut w = w.borrow_mut();
         w.live.insert(handle, s);
@@ -56,8 +54,7 @@ fn new_shell(kind: Option<EeWonModelKind>, text: Option<String>) -> isize {
         }
     });
     if let Some(k) = kind {
-        // SAFETY: a new shell
-        sh(s).model = ee_won_model_new(s as *mut c_void, k, host, empty() as *mut c_void);
+        sh(s).model = Some(ModelRef::new(s as *mut c_void, k, host, empty() as *mut c_void));
     }
     s
 }
@@ -83,15 +80,14 @@ fn rel(p: isize) {
         return;
     }
     line(format!("delete h{}", s.handle));
-    let (handle, model) = (s.handle, s.model);
+    let (handle, model) = (s.handle, s.model.take());
     W.with(|w| {
         let mut w = w.borrow_mut();
         w.live.remove(&handle);
         w.texts.remove(&handle);
     });
-    if !model.is_null() {
-        // SAFETY: the shell's model, freed once
-        ee_won_model_free(model);
+    if let Some(model) = model {
+        model.free();
     }
     // SAFETY: the shell's box
     drop(unsafe { Box::from_raw(p as *mut Shell) });
@@ -150,7 +146,7 @@ fn host(op: EeWonModelOp, a: isize, b: isize, c: isize) -> isize {
             return answer;
         }
         O::CdKeyBlocked => {
-            let k = a as c_ulong;
+            let k = a as u32;
             let answer = k.is_multiple_of(3) as isize;
             line(format!("blocked? {k} -> {answer}"));
             return answer;
@@ -171,12 +167,11 @@ fn host(op: EeWonModelOp, a: isize, b: isize, c: isize) -> isize {
 }
 
 fn get(s: isize, f: EeWonModelField) -> isize {
-    // SAFETY: a live model
-    ee_won_model_get(sh(s).model, f)
+    sh(s).model.as_ref().unwrap().get(f)
 }
 fn call(s: isize, k: EeWonModelCall, a: isize) -> isize {
     // SAFETY: a live model, the call's argument
-    unsafe { ee_won_model_call(sh(s).model, k, a, 0, 0, empty()) }
+    unsafe { sh(s).model.as_ref().unwrap().call_with_empty(k, a, 0, 0, empty()) }
 }
 
 fn dump(server: isize) {
@@ -186,7 +181,7 @@ fn dump(server: isize) {
     line(format!("D clients {n}"));
     for i in 0..n {
         let c = call(clients, EeWonModelCall::ListAt, i);
-        let u = |f| get(c, f) as c_ulong;
+        let u = |f| get(c, f) as u32;
         line(format!(
             "D c {} {} id={} name={} flags={} won={} cd={} ign={} blk={} chat={} game={} cm={} gm={} cc={} gc={}",
             get(c, F::ClientId),
@@ -218,10 +213,10 @@ fn dump(server: isize) {
             h(r),
             get(r, F::GroupId),
             text_of(get(r, F::GroupName)),
-            get(r, F::GroupNumClients) as c_ulong,
-            get(r, F::GroupFlags) as c_ulong,
+            get(r, F::GroupNumClients) as u32,
+            get(r, F::GroupFlags) as u32,
             get(r, F::GroupCaptainId),
-            get(r, F::GroupMaxClients) as c_ulong
+            get(r, F::GroupMaxClients) as u32
         ));
     }
     line(format!("D pop chat={} total={}", get(server, F::ServerNumChat), get(server, F::ServerNumClients)));

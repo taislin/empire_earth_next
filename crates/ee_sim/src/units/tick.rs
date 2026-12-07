@@ -10,6 +10,8 @@
 
 use std::ffi::c_void;
 
+use crate::World;
+
 /// `lrintf` as the x86-64 build computes it: round half to even, the conversion's "indefinite" value for NaN or out
 /// of range.
 fn lrintf(value: f32) -> i32 {
@@ -36,7 +38,6 @@ pub fn collision_period(count: u32, unit: u32) -> u32 {
 }
 
 /// The C++ calls of the unit loop (EEPhysics.cpp). `ctx` is the host's.
-#[repr(C)]
 pub struct EeUnitsTickHost {
     pub ctx: *mut c_void,
     /// `gWorld.mNumPlayers`
@@ -53,19 +54,19 @@ pub struct EeUnitsTickHost {
 
 /// The loop's calls as a trait (the FFI table, the tests' mock).
 pub trait TickHost {
-    fn set_collision_period(&mut self, value: u32);
-    fn update_player(&mut self, index: u32);
-    fn step(&mut self, index: u32, id: u32);
+    fn set_collision_period(&mut self, world: &mut World, value: u32);
+    fn update_player(&mut self, world: &mut World, index: u32);
+    fn step(&mut self, world: &mut World, index: u32, id: u32);
 }
 
 impl TickHost for &EeUnitsTickHost {
-    fn set_collision_period(&mut self, value: u32) {
+    fn set_collision_period(&mut self, _world: &mut World, value: u32) {
         (self.set_collision_period)(self.ctx, value)
     }
-    fn update_player(&mut self, index: u32) {
+    fn update_player(&mut self, _world: &mut World, index: u32) {
         (self.update_player)(self.ctx, index)
     }
-    fn step(&mut self, index: u32, id: u32) {
+    fn step(&mut self, _world: &mut World, index: u32, id: u32) {
         (self.step)(self.ctx, index, id)
     }
 }
@@ -73,32 +74,61 @@ impl TickHost for &EeUnitsTickHost {
 /// `EEPhysics::UpdateUnits` over a list read through `ids` (the count, or the id at an index; the lock is not held
 /// across a host call): returns the stepped units' count at the start, as the C++ does.
 pub fn update_units(
+    world: &mut World,
     host: &mut impl TickHost,
     num_players: u32,
     detection_unit: u32,
     len: &mut dyn FnMut() -> usize,
     id_at: &mut dyn FnMut(usize) -> Option<u32>,
 ) -> u32 {
+    world.note_tick();
     let count = len() as u32;
-    host.set_collision_period(collision_period(count, detection_unit));
+    host.set_collision_period(world, collision_period(count, detection_unit));
     for i in 0..num_players {
-        host.update_player(i);
+        host.update_player(world, i);
     }
     let n = len();
     for j in (0..n).rev() {
         // the C++ indexes its deque: an index past the list's end is a bug there too (none: the list does not change
         // inside a step); the id is the host's check
         let id = id_at(j).unwrap_or(u32::MAX);
-        host.step(j as u32, id);
+        host.step(world, j as u32, id);
     }
     count
 }
 
 /// `EEPhysics::UpdateUnits` over the stepped units' list (`order::ORDER`), for a Rust host.
-pub fn update_ordered_units(host: &mut impl TickHost, num_players: u32, detection_unit: u32) -> u32 {
-    update_units(host, num_players, detection_unit, &mut || crate::units::order::with_order(|o| o.len()), &mut |j| {
-        crate::units::order::with_order(|o| o.ids().get(j).copied())
-    })
+pub fn update_ordered_units(world: &mut World, host: &mut impl TickHost, num_players: u32, detection_unit: u32) -> u32 {
+    update_units(
+        world,
+        host,
+        num_players,
+        detection_unit,
+        &mut || crate::units::order::with_order(|o| o.len()),
+        &mut |j| crate::units::order::with_order(|o| o.ids().get(j).copied()),
+    )
+}
+
+/// `EEPhysics::UpdateUnits` over `order::ORDER` without holding a `&mut World` lock across transitional host
+/// callbacks that re-enter `sim_world` (e.g. `player_update`, `unit_step`).
+pub fn run_ordered_units(
+    set_period: &mut dyn FnMut(u32),
+    update_player: &mut dyn FnMut(u32),
+    step: &mut dyn FnMut(u32, u32),
+    num_players: u32,
+    detection_unit: u32,
+) -> u32 {
+    let count = crate::units::order::with_order(|o| o.len()) as u32;
+    set_period(collision_period(count, detection_unit));
+    for i in 0..num_players {
+        update_player(i);
+    }
+    let n = crate::units::order::with_order(|o| o.len());
+    for j in (0..n).rev() {
+        let id = crate::units::order::with_order(|o| o.ids().get(j).copied()).unwrap_or(u32::MAX);
+        step(j as u32, id);
+    }
+    count
 }
 
 #[cfg(test)]
@@ -111,13 +141,13 @@ mod tests {
     }
 
     impl TickHost for Mock {
-        fn set_collision_period(&mut self, value: u32) {
+        fn set_collision_period(&mut self, _world: &mut World, value: u32) {
             self.log.push(format!("period {value}"));
         }
-        fn update_player(&mut self, index: u32) {
+        fn update_player(&mut self, _world: &mut World, index: u32) {
             self.log.push(format!("player {index}"));
         }
-        fn step(&mut self, index: u32, id: u32) {
+        fn step(&mut self, _world: &mut World, index: u32, id: u32) {
             self.log.push(format!("step {index} {id}"));
         }
     }
@@ -138,9 +168,11 @@ mod tests {
     #[test]
     fn players_then_the_units_last_first() {
         let ids = [11u32, 12, 13];
+        let mut w = World::new();
         let mut m = Mock::default();
-        let n = update_units(&mut m, 2, 2000, &mut || ids.len(), &mut |j| ids.get(j).copied());
+        let n = update_units(&mut w, &mut m, 2, 2000, &mut || ids.len(), &mut |j| ids.get(j).copied());
         assert_eq!(n, 3);
+        assert_eq!(w.tick_count(), 1);
         assert_eq!(m.log, ["period 1", "player 0", "player 1", "step 2 13", "step 1 12", "step 0 11"]);
     }
 }

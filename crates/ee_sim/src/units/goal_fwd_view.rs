@@ -9,7 +9,6 @@
 #![allow(clippy::unnecessary_cast)]
 
 use std::ffi::c_void;
-use std::os::raw::{c_long, c_ulong};
 use std::ptr::null_mut;
 
 use crate::tech::calamity_class::EeCalamityClassFields;
@@ -24,40 +23,24 @@ use crate::units::rust_goal::{
     EeUnitsGoalIo, EE_UNITS_GOAL_HOST_FACES_POINT, EE_UNITS_GOAL_HOST_FACES_TARGET, EE_UNITS_GOAL_HOST_FIND_STORAGE,
 };
 use crate::units::uai_fwd_view::class_of;
-use crate::world::layout::layout;
-use crate::world::unit_class_fields::EeUnitsUnitClassLinks;
 
 /// `class->FindAction(key)`
-///
-/// # Safety
-/// A live class.
-pub(crate) unsafe fn find_action(class: u64, key: i64) -> u64 {
-    // SAFETY: the caller's contract
-    let script =
-        unsafe { (*((class as usize + layout().class_links as usize) as *const EeUnitsUnitClassLinks)).mAIScript };
-    crate::units::script::ee_units_script_find(script as u64, key as c_long as i32)
+pub(crate) fn find_action(class: u64, key: i64) -> u64 {
+    let script = crate::units::host_fwd::with_class(class, |c| c.links.mAIScript.raw() as u64).unwrap_or(0);
+    crate::units::script::ee_units_script_find(script, key as i32 as i32)
 }
 
 fn p(h: u64) -> *mut c_void {
     h as usize as *mut c_void
 }
 
-/// The unit's waypoint list (its member's first word, never null).
-///
-/// # Safety
-/// A live complex unit.
-unsafe fn waypoint_list(unit: u64) -> *const crate::units::waypoints::EeUnitsWaypoints {
-    // SAFETY: the caller's contract
-    (unsafe { crate::units::uc_view::word(unit, layout().complex_waypoints) }) as usize as *const _
+fn read_unit<R>(unit: u64, f: impl FnOnce(&crate::world::unit::Unit) -> R) -> Option<R> {
+    crate::units::rec::with_unit(unit, f)
 }
 
 /// `unit->mWaypoints.size()`
-///
-/// # Safety
-/// A live complex unit.
-unsafe fn waypoint_count(unit: u64) -> usize {
-    // SAFETY: the caller's contract
-    unsafe { (*waypoint_list(unit)).len() }
+fn waypoint_count(unit: u64) -> usize {
+    read_unit(unit, |u| u.waypoints.as_deref().map_or(0, |w| w.len())).unwrap_or(0)
 }
 
 /// The answer of the goals' host's statement `op` when its member's body is Rust (None: the C++ host's).
@@ -65,7 +48,7 @@ unsafe fn waypoint_count(unit: u64) -> usize {
 /// # Safety
 /// As the host's: `a` the goal's live complex unit, `b` its target, `io` the operation's values (`text` the four
 /// tiles of the unload tiles' statements).
-pub(crate) unsafe fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> Option<i64> {
+pub(crate) fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> Option<i64> {
     // SAFETY: the host's contract: each statement calls the member's Rust body on live objects, as its C++ did
     unsafe {
         Some(match op {
@@ -76,46 +59,41 @@ pub(crate) unsafe fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -
                 0
             }
             crate::units::rust_goal::EE_UNITS_GOAL_HOST_CALAMITY_PLACE => {
-                (crate::host::game().ee_gamecpp_calamity_class_place)(
-                    p(a),
-                    p(b),
-                    io.i[0] as c_ulong,
-                    io.i[1] as c_ulong,
-                );
+                (crate::host::game().ee_gamecpp_calamity_class_place)(p(a), p(b), io.i[0] as u32, io.i[1] as u32);
                 0
             }
             crate::units::goal_split::EE_UNITS_GOAL_HOST_X_CREATE_UNIT_CALAMITY => i64::from((crate::host::game()
                 .ee_units_g_calamity_create)(
                 2,
-                io.i[0] as c_ulong,
-                io.i[1] as c_ulong,
-                io.i[2] as c_ulong,
+                io.i[0] as u32,
+                io.i[1] as u32,
+                io.i[2] as u32,
                 0,
                 0,
-                io.i[3] as c_ulong,
+                io.i[3] as u32,
             )),
             crate::units::goal_split::EE_UNITS_GOAL_HOST_X_CREATE_LOCATION_CALAMITY => i64::from((crate::host::game()
                 .ee_units_g_calamity_create)(
                 1,
-                io.i[0] as c_ulong,
-                io.i[1] as c_ulong,
+                io.i[0] as u32,
+                io.i[1] as u32,
                 0,
-                io.i[2] as c_long,
-                io.i[3] as c_long,
-                io.i[4] as c_ulong,
+                io.i[2] as i32,
+                io.i[3] as i32,
+                io.i[4] as u32,
             )),
             crate::units::goal_split::EE_UNITS_GOAL_HOST_X_CREATE_GLOBAL_CALAMITY => i64::from((crate::host::game()
                 .ee_units_g_calamity_create)(
                 0,
-                io.i[0] as c_ulong,
-                io.i[1] as c_ulong,
+                io.i[0] as u32,
+                io.i[1] as u32,
                 0,
                 0,
                 0,
-                io.i[3] as c_ulong,
+                io.i[3] as u32,
             )),
             crate::units::rust_goal::EE_UNITS_GOAL_HOST_RESET_SAVED_GROUP => {
-                crate::units::player_stats::player_record((*rec::rts(a)).mPlayer as u64, 1, 6, 1);
+                crate::units::player_stats::player_record(rec::unit_player_handle(a), 1, 6, 1);
                 0
             }
             crate::units::rust_goal::EE_UNITS_GOAL_HOST_CAN_CAST_AT => i64::from(
@@ -123,8 +101,8 @@ pub(crate) unsafe fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -
                     p(a),
                     p(b),
                     io.i[7] as usize as *const [f32; 3],
-                    io.i[0] as c_ulong,
-                    io.i[1] as c_ulong,
+                    io.i[0] as u32,
+                    io.i[1] as u32,
                     true,
                     null_mut(),
                 ) == 0,
@@ -153,36 +131,34 @@ pub(crate) unsafe fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -
                 0
             }
             crate::units::goal_split::EE_UNITS_GOAL_HOST_X_SCALED_COST => {
-                let player = (*rec::rts(a)).mPlayer as u64;
-                let cost =
-                    (crate::host::game().ee_gamecpp_tech_obj_cost)(p(b), io.i[0] as c_ulong as c_long, 0x20, 1.0);
-                if !(*crate::units::player_objects::objects_of(player)).mComputerPlayer.is_null() {
-                    (*crate::cp::fields::fields_of(player)).scale_cost(cost) as i64
-                } else {
-                    cost as i64
-                }
+                let player = rec::unit_player_handle(a);
+                let cost = (crate::host::game().ee_gamecpp_tech_obj_cost)(p(b), io.i[0] as u32 as i32, 0x20, 1.0);
+                crate::units::host_fwd::with_player(player, |pl| {
+                    pl.computer.as_deref().map_or(cost, |cp| cp.fields.scale_cost(cost))
+                })
+                .unwrap_or(cost) as i64
             }
             crate::units::goal_split::EE_UNITS_GOAL_HOST_X_CP_ACTIVE_GROUP => {
-                (*crate::units::player_objects::objects_of(a)).mActiveGroup as usize as i64
+                (*crate::units::player_objects::objects_of(a)).mActiveGroup.raw() as i64
             }
             crate::units::goal_split::EE_UNITS_GOAL_HOST_X_WORK_TIME_FACTOR => {
                 io.f[0] = crate::units::host_fwd::game_variant_fields().mWorkTimeFactor;
                 0
             }
             crate::units::rust_goal::EE_UNITS_GOAL_HOST_HIGH_TECH_TOOLS => {
-                let epoch = crate::units::host_fwd::player_epoch((*rec::rts(a)).mPlayer as u64);
+                let epoch = crate::units::host_fwd::player_epoch(rec::unit_player_handle(a));
                 crate::units::host_fwd::epoch_high_tech_tools(epoch)
             }
             crate::units::goal_split::EE_UNITS_GOAL_HOST_X_POST_UNLOAD_CLASS => {
                 crate::units::host_fwd::preload_post(
                     0x409,
-                    (*rec::rts(a)).mPlayer as u64,
-                    (*rec::class(a)).mUnitType as c_long,
+                    rec::unit_player_handle(a),
+                    (*rec::class(a)).mUnitType as i32,
                 );
                 0
             }
             crate::units::goal_split::EE_UNITS_GOAL_HOST_X_SOUND_GET => {
-                (crate::host::game().ee_units_snd_get)(io.i[0] as c_long as c_ulong) as usize as i64
+                (crate::host::game().ee_units_snd_get)(io.i[0] as i32 as u32) as usize as i64
             }
             crate::units::goal_split::EE_UNITS_GOAL_HOST_X_SOUND_PLAY => {
                 (crate::host::game().ee_units_snd_play)(p(a), io.f[0], io.f[1], io.f[2]);
@@ -197,10 +173,13 @@ pub(crate) unsafe fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -
                 0
             }
             crate::units::goal_split::EE_UNITS_GOAL_HOST_X_TELL_GROUP => {
-                let unit = (a as usize + crate::world::heads::COMPLEX_UNIT_FIELDS)
-                    as *const crate::world::unit_fields::EeUnitsComplexUnitFields;
+                let active_group = read_unit(a, |u| u.complex.mActiveGroup).flatten();
                 let at = [io.f[0], io.f[1], io.f[2]];
-                crate::units::group_host::ee_units_group_tell((*unit).mActiveGroup.cast(), a as usize as *mut _, &at);
+                crate::units::group_host::ee_units_group_tell(
+                    p(active_group.map_or(0, crate::ids::GroupId::to_raw)).cast(),
+                    a as usize as *mut _,
+                    at,
+                );
                 0
             }
             crate::units::rust_goal::EE_UNITS_GOAL_HOST_DEREFERENCE => {
@@ -211,7 +190,7 @@ pub(crate) unsafe fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -
                 crate::units::player_body::game::ee_units_player_body(
                     crate::units::cu_fwd_view::owner(a) as usize as *mut std::ffi::c_void,
                     crate::units::player_body::EE_UNITS_PLAYER_DO_PATROL_GROUP,
-                    b as std::os::raw::c_ulong as u64,
+                    b as u32 as u64,
                     0,
                     0,
                     0.0,
@@ -230,8 +209,16 @@ pub(crate) unsafe fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -
             }
             // `FindUnloadTiles(unit, &tiles[0], &tiles[1], &tiles[2], &tiles[3])` (the tiles at `text`)
             EE_UNITS_GOAL_HOST_X_TRANSPORT_UNLOAD_TILES | EE_UNITS_GOAL_HOST_X_AIRPLANE_UNLOAD_TILES => {
-                let t = io.text as *mut [c_long; 2];
-                crate::units::ucn_noted::ee_units_ucn_unload_tiles(class_of(a), a, t, t.add(1), t.add(2), t.add(3));
+                let t = &mut *(io.text as *mut [[i32; 2]; 4]);
+                let [dest, ref mut out_unload, ref mut out_first, ref mut out_tile] = *t;
+                crate::units::ucn_noted::ee_units_ucn_unload_tiles(
+                    class_of(a),
+                    a,
+                    dest,
+                    out_unload,
+                    out_first,
+                    out_tile,
+                );
                 0
             }
             EE_UNITS_GOAL_HOST_FIND_STORAGE => {
@@ -240,12 +227,12 @@ pub(crate) unsafe fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -
             EE_UNITS_GOAL_HOST_X_FIND_ACTION => find_action(class_of(a), io.i[0]) as i64,
             // units round 21 (fork B): GoalOp's one-call statements and record reads
             goal_split::EE_UNITS_GOAL_HOST_X_FIND_COMPLEX => {
-                game_hooks::world_unit_of_kind(a as c_ulong as u32, kinds::EE_OBJECT_KIND_COMPLEX_UNIT) as i64
+                game_hooks::world_unit_of_kind(a as u32 as u32, kinds::EE_OBJECT_KIND_COMPLEX_UNIT) as i64
             }
-            goal_split::EE_UNITS_GOAL_HOST_X_FIND_PLAIN => game_hooks::world_unit(a as c_ulong as u32) as i64,
+            goal_split::EE_UNITS_GOAL_HOST_X_FIND_PLAIN => game_hooks::world_unit(a as u32 as u32) as i64,
             goal_split::EE_UNITS_GOAL_HOST_X_CALAMITY_TARGET_KIND => {
                 let class_enum = (*(a as usize as *const EeCalamityClassFields)).mClassEnum as i32;
-                crate::tech::calamity_class::ee_calamity_class_target_kind(class_enum) as c_long as i64
+                crate::tech::calamity_class::ee_calamity_class_target_kind(class_enum) as i32 as i64
             }
             goal_split::EE_UNITS_GOAL_HOST_X_CALAMITY_COST => {
                 (*(a as usize as *const EeCalamityClassFields)).mCost as i64
@@ -257,10 +244,14 @@ pub(crate) unsafe fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -
                 i64::from(crate::combat::cg_query::cgq_in_contact_range(a, b, io.f[0]))
             }
             goal_split::EE_UNITS_GOAL_HOST_X_CAN_MOVE_ON_TERRAIN => {
-                let stats = if a != 0 { (*rec::unit(a)).mStats as usize as *const _ } else { std::ptr::null() };
-                let class = (*rec::unit(a)).mUnitClass as usize as *const _;
-                let ok =
-                    crate::units::cls_answers::ee_units_cls_can_move_on_terrain(class, stats, io.i[0] as c_long as i32);
+                let t = rec::read_token();
+                let stats = rec::unit_view(&t, a).and_then(|u| u.stats());
+                let Some(class) = rec::class_view(&t, rec::unit_class_handle(a)) else { return Some(0) };
+                let ok = crate::units::cls_answers::ee_units_cls_can_move_on_terrain(
+                    class.fields().get(),
+                    stats.map(|s| s.fields().get()),
+                    io.i[0] as i32,
+                );
                 i64::from(ok != 0)
             }
             goal_split::EE_UNITS_GOAL_HOST_X_FIND_NEARBY_TARGET => {
@@ -272,26 +263,25 @@ pub(crate) unsafe fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -
                 crate::units::uc_is::EE_UNITS_UC_IS_TRANSPORT,
             )),
             goal_split::EE_UNITS_GOAL_HOST_X_TRANSPORT_CAN_UNLOAD_AT => {
-                let (x, y) = (io.i[0] as c_long as i32, io.i[1] as c_long as i32);
+                let (x, y) = (io.i[0] as i32 as i32, io.i[1] as i32 as i32);
                 i64::from(crate::units::ucn_noted::ee_units_ucn_can_unload_at(class_of(a), a, x, y))
             }
             goal_split::EE_UNITS_GOAL_HOST_X_TILE_FREE => {
                 let w = crate::units::uc_rest::EE_UNITS_UC_DO_R_TILE_FREE;
-                let (x, y) = (io.i[0] as c_long as c_ulong as i64, io.i[1] as c_long as c_ulong as i64);
-                let r = crate::units::uc_rest::game::ee_units_uc_rest(w, null_mut(), p(a), 0, x, y, null_mut());
+                let (x, y) = (io.i[0] as i32 as u32 as i64, io.i[1] as i32 as u32 as i64);
+                let r = crate::units::uc_rest::game::call(w, (0, a), (0, x, y));
                 i64::from(r != 0)
             }
             // `FindUnloadNear(unit, unit->GetCargo(0), &tiles[0], &tiles[1], &tiles[2])` (the tiles at `text`)
             goal_split::EE_UNITS_GOAL_HOST_X_CAN_UNLOAD_NEAR => {
-                let t = io.text as *const [c_long; 2];
-                let cargo = *(*rec::complex(a)).mCargo.mData as usize as u64;
-                let ok =
-                    crate::units::ucn_noted::ee_units_ucn_can_unload_near(class_of(a), a, cargo, t, t.add(1), t.add(2));
+                let t = &*(io.text as *const [[i32; 2]; 3]);
+                let cargo = rec::unit_handle((&(*rec::complex(a)).mCargo)[0]);
+                let ok = crate::units::ucn_noted::ee_units_ucn_can_unload_near(class_of(a), a, cargo, t[0], t[1], t[2]);
                 i64::from(ok)
             }
             rust_goal::EE_UNITS_GOAL_HOST_UNLOAD_AT => {
                 let row = crate::units::cls_dispatch::EE_UNITS_BODY_UNLOAD_AT;
-                let (x, y) = (io.i[0] as c_long as i64, io.i[1] as c_long as i64);
+                let (x, y) = (io.i[0] as i32 as i64, io.i[1] as i32 as i64);
                 crate::units::uck_dispatch::game::ee_units_uck_dispatch(row, p(class_of(a)), p(a), 0, x, y, null_mut());
                 0
             }
@@ -319,13 +309,15 @@ pub(crate) unsafe fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -
             }
             // `mWaypoints.back().mLocation` into `f[0..3]`
             rust_goal::EE_UNITS_GOAL_HOST_LAST_WAYPOINT => {
-                let w = (*waypoint_list(a)).back().expect("the unit's path has a last waypoint");
-                io.f[..3].copy_from_slice(&w.location);
+                let loc = read_unit(a, |u| u.waypoints.as_deref().and_then(|w| w.back().map(|wp| wp.location)))
+                    .flatten()
+                    .expect("the unit's path has a last waypoint");
+                io.f[..3].copy_from_slice(&loc);
                 0
             }
             goal_split::EE_UNITS_GOAL_HOST_X_CHECK_BUTTONS => {
                 let w = crate::units::player_rest::EE_UNITS_PLAYER_REST_MEDIA_CHECK;
-                crate::units::player_rest::game::ee_units_player_rest(p(a), w, io.i[0] as c_long as u64, 1, 0);
+                crate::units::player_rest::game::ee_units_player_rest(p(a), w, io.i[0] as i32 as u64, 1, 0);
                 0
             }
             goal_split::EE_UNITS_GOAL_HOST_X_LOAD_CLASS_MEDIA => {
@@ -354,7 +346,7 @@ pub(crate) unsafe fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -
             rust_goal::EE_UNITS_GOAL_HOST_CAN_AFFORD_REPAIR => {
                 let Some(refs) = crate::units::player::refs_of(cu_fwd_view::owner(a)) else { return Some(0) };
                 let k = crate::units::player_econ::EE_UNITS_ECON_CAN_AFFORD_REPAIR;
-                let i = io.i[0] as c_ulong as i64;
+                let i = io.i[0] as u32 as i64;
                 let r = crate::units::player_econ::game::ee_units_player_econ(
                     &refs,
                     k,
@@ -374,20 +366,20 @@ pub(crate) unsafe fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -
                 0
             }
             goal_split::EE_UNITS_GOAL_HOST_X_ADD_RESOURCE => {
-                let (i, n) = (io.i[0] as c_ulong as c_long, io.i[1] as c_long);
+                let (i, n) = (io.i[0] as u32 as i32, io.i[1] as i32);
                 crate::units::player_kind::ee_units_player_add_resource(p(cu_fwd_view::owner(a)), i, n);
                 0
             }
             // `ee_units_eu_take_hit(a, b, UMFloatToLong(b->mStats->mAttack), 0, 1)`
             rust_goal::EE_UNITS_GOAL_HOST_TAKE_HIT => {
-                let damage = ee_base::math::um::lrintf((*rec::stats(b)).mAttack) as c_long as i64;
+                let damage = ee_base::math::um::lrintf((*rec::stats(b)).mAttack) as i32 as i64;
                 crate::units::eu_hit::game::ee_units_eu_take_hit(p(a), p(b), damage, 0, 1);
                 0
             }
             rust_goal::EE_UNITS_GOAL_HOST_IN_WORK_REACH => i64::from(crate::combat::cg_query::cgq_in_work_reach(a, b)),
             crate::combat::goal_objects::EE_COMBAT_G_CAN_REACH_TILE => {
                 let w = crate::units::cu_world::EE_UNITS_CU_DO_CAN_REACH_TILE;
-                let (x, y) = (io.i[0] as c_long as i64, io.i[1] as c_long as i64);
+                let (x, y) = (io.i[0] as i32 as i64, io.i[1] as i32 as i64);
                 i64::from(crate::units::cu_body::game::ee_units_cu_body(w, p(a), x, y, 0) != 0)
             }
             crate::combat::goal_dispatch::EE_COMBAT_G_STEP => {
@@ -414,27 +406,30 @@ pub(crate) unsafe fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -
             goal_split::EE_UNITS_GOAL_HOST_X_IS_HUMAN => cu_fwd_view::human(cu_fwd_view::owner(a)),
             goal_split::EE_UNITS_GOAL_HOST_X_AREA_RANDOM_POINT => {
                 let at = crate::cp::town_game::ee_cp_area_random_point(p(a));
-                io.i[0] = at.mX as c_long as i64;
-                io.i[1] = at.mY as c_long as i64;
+                io.i[0] = at.mX as i32 as i64;
+                io.i[1] = at.mY as i32 as i64;
                 0
             }
             // `gSpaceUnloadSoundID` (0x4c8fa8, the teleporter's unload sound: never written)
             goal_split::EE_UNITS_GOAL_HOST_X_SPACE_UNLOAD_SOUND => 498,
             goal_split::EE_UNITS_GOAL_HOST_X_SOUND_PARAMETERS => {
                 let f = io.f.as_mut_ptr();
-                crate::units::uck_dispatch::game::ee_units_uck_sound(p(class_of(a)), p(a), p(b), f, f.add(1), f.add(2));
+                crate::units::uck_dispatch::game::ee_units_uck_sound(
+                    p(class_of(a)),
+                    p(a),
+                    p(b),
+                    &mut *f,
+                    &mut *f.add(1),
+                    &mut *f.add(2),
+                );
                 0
             }
             // container `b`'s transport class's `FindBoardingLocation(a, b, f[0..3], &f[3..6])`
             crate::units::goal_more::EE_UNITS_GOAL_HOST_X_BOARDING_FIND => {
                 let at = [io.f[0], io.f[1], io.f[2]];
-                crate::units::ucn_noted::ee_units_ucn_boarding_location(
-                    class_of(b),
-                    a,
-                    b,
-                    at.as_ptr(),
-                    io.f.as_mut_ptr().add(3),
-                );
+                let mut out = [io.f[3], io.f[4], io.f[5]];
+                crate::units::ucn_noted::ee_units_ucn_boarding_location(class_of(b), a, b, &at, &mut out);
+                io.f[3..6].copy_from_slice(&out);
                 0
             }
             crate::combat::goal_heal::EE_COMBAT_G_CAN_HEAL => {
@@ -461,16 +456,14 @@ pub(crate) unsafe fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -
             gm::EE_UNITS_GOAL_HOST_X_NEXT_RESOURCE => {
                 let w = crate::units::uc_rest::EE_UNITS_UC_DO_R_FIND_NEXT_RESOURCE;
                 let units = GOAL_UNITS.with_borrow(Vec::clone);
-                let (class, i0) = (p(class_of(a)), io.i[0] as c_long as i64);
-                with_units_vector(&units, |v| {
-                    crate::units::uc_rest::game::ee_units_uc_rest(w, class, p(a), b, i0, v as i64, null_mut())
-                })
+                let (class, i0) = (class_of(a), io.i[0] as i32 as i64);
+                with_units_vector(&units, |v| crate::units::uc_rest::game::call(w, (class, a), (b, i0, v as i64)))
             }
             gm::EE_UNITS_GOAL_HOST_X_RESOURCE_OF_KIND => {
                 let units = GOAL_UNITS.with_borrow(Vec::clone);
                 let category = (*rec::class(a)).mCategory as u32;
                 let (wanted, range, kind, farms) =
-                    (io.i[3] as u64, io.i[0] as c_long as i32, io.i[1] as u32, io.i[2] != 0);
+                    (io.i[3] as u64, io.i[0] as i32 as i32, io.i[1] as u32, io.i[2] != 0);
                 with_units_vector(&units, |v| {
                     crate::units::ucn_noted::ee_units_ucn_resource_of_kind(
                         class_of(a),
@@ -498,7 +491,7 @@ pub(crate) unsafe fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -
             gm::EE_UNITS_GOAL_HOST_X_TILE_Y => GOAL_TILES.with_borrow(|t| t[io.i[0] as usize][1]) as i64,
             goal_split::EE_UNITS_GOAL_HOST_X_FIND_RENDEZVOUS => {
                 let units = GOAL_COMPLEXES.with_borrow(Vec::clone);
-                let tiles = io.text as *mut [c_long; 2];
+                let [ref mut out_transport, ref mut out_unit] = *(io.text as *mut [[i32; 2]; 2]);
                 let class = class_of(a);
                 let class =
                     if kinds::class_kinds_of((*rec::class(a)).mCategory as u32) & kinds::EE_CLASS_KIND_TRANSPORT != 0 {
@@ -506,18 +499,16 @@ pub(crate) unsafe fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -
                     } else {
                         0
                     };
-                with_units_vector(&units, |v| {
-                    crate::units::ucn_noted::ee_units_ucn_rendezvous_tiles(class, v, a, tiles, tiles.add(1))
-                });
+                crate::units::ucn_noted::ee_units_ucn_rendezvous_tiles(class, &units, a, out_transport, out_unit);
                 0
             }
             // `gWorld.mMap`'s `GetTile(i[0], i[1])`, `IsEdgeTile(i[0], i[1])`, `mL195614`, `mL195610`
             goal_split::EE_UNITS_GOAL_HOST_X_MAP_TILE => {
-                let (x, y) = (io.i[0] as c_long as i64, io.i[1] as c_long as i64);
+                let (x, y) = (io.i[0] as i32 as i64, io.i[1] as i32 as i64);
                 world_map(|m| m.tile(x, y).map_or(0, |t| t.handle()) as i64)
             }
             goal_split::EE_UNITS_GOAL_HOST_X_EDGE_TILE => {
-                let (x, y) = (io.i[0] as c_long, io.i[1] as c_long);
+                let (x, y) = (io.i[0] as i32, io.i[1] as i32);
                 map_rts().map_or(0, |m| {
                     let h = m.mL195610;
                     i64::from(x + y == m.mL195608 || y - x == h || x + y == m.mL19560C || x - y == h)
@@ -531,13 +522,21 @@ pub(crate) unsafe fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -
                 0
             }
             // area `a`'s `GetHullBounds()`' sides (its record is its first base); `GetContinentAt(a)` as an area
-            goal_split::EE_UNITS_GOAL_HOST_X_AREA_TOP => area_bounds(a).top as i64,
-            goal_split::EE_UNITS_GOAL_HOST_X_AREA_BOTTOM => area_bounds(a).bottom as i64,
-            goal_split::EE_UNITS_GOAL_HOST_X_AREA_LEFT => area_bounds(a).left as i64,
-            goal_split::EE_UNITS_GOAL_HOST_X_AREA_RIGHT => area_bounds(a).right as i64,
+            goal_split::EE_UNITS_GOAL_HOST_X_AREA_TOP => {
+                (*(a as usize as *const crate::astar::area::EeAStarAreaRecord)).hull_bounds.top as i64
+            }
+            goal_split::EE_UNITS_GOAL_HOST_X_AREA_BOTTOM => {
+                (*(a as usize as *const crate::astar::area::EeAStarAreaRecord)).hull_bounds.bottom as i64
+            }
+            goal_split::EE_UNITS_GOAL_HOST_X_AREA_LEFT => {
+                (*(a as usize as *const crate::astar::area::EeAStarAreaRecord)).hull_bounds.left as i64
+            }
+            goal_split::EE_UNITS_GOAL_HOST_X_AREA_RIGHT => {
+                (*(a as usize as *const crate::astar::area::EeAStarAreaRecord)).hull_bounds.right as i64
+            }
             goal_split::EE_UNITS_GOAL_HOST_X_CONTINENT_AT => crate::units::host_fwd::cm().unit_continent_at(a) as i64,
             goal_split::EE_UNITS_GOAL_HOST_X_TILE_VISIBLE => {
-                i64::from(tile_visible_to(b, (*crate::units::rec::rts(a)).mPlayer as usize as u64))
+                i64::from(tile_visible_to(b, crate::units::rec::unit_player_handle(a)))
             }
             goal_split::EE_UNITS_GOAL_HOST_X_SPACE_MAP => crate::units::host_fwd::is_space_map(),
             // player a's event at unit b's tile, text i[0]
@@ -549,20 +548,20 @@ pub(crate) unsafe fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -
                     r.mTileY,
                     crate::units::host_fwd::NO_SOURCE,
                     2,
-                    io.i[0] as std::os::raw::c_long,
+                    io.i[0] as i32,
                 )
             }
             // the calamity manager's class of the enum i[0]
             goal_split::EE_UNITS_GOAL_HOST_X_CALAMITY_CLASS_OF => {
-                (crate::host::game().ee_units_g_calamity_class)(io.i[0] as std::os::raw::c_ulong) as usize as i64
+                (crate::host::game().ee_units_g_calamity_class)(io.i[0] as u32) as usize as i64
             }
             goal_split::EE_UNITS_GOAL_HOST_X_MAP_WIDTH => crate::units::host_fwd::map_size(0),
             goal_split::EE_UNITS_GOAL_HOST_X_MAP_HEIGHT => crate::units::host_fwd::map_size(1),
             goal_split::EE_UNITS_GOAL_HOST_X_FIND_LOADED_GHOST => {
-                crate::units::host_fwd::find_loaded_ghost(a as c_ulong) as i64
+                crate::units::host_fwd::find_loaded_ghost(a as u32) as i64
             }
             goal_split::EE_UNITS_GOAL_HOST_X_FIND_LOADED_GHOST_UNIT => {
-                (crate::host::game().ee_gamecpp_find_loaded_ghost_unit)(a as c_ulong) as usize as i64
+                (crate::host::game().ee_gamecpp_find_loaded_ghost_unit)(a as u32) as usize as i64
             }
             _ => return None,
         })
@@ -571,41 +570,20 @@ pub(crate) unsafe fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -
 
 use crate::units::goal_more as gm;
 
-/// An area's hull bounds (`EEAIArea::GetHullBounds`: its record `EeAStarAreaRecord` is the area's first base)
-///
-/// # Safety
-/// `area` a live `EEAIArea`.
-unsafe fn area_bounds(area: u64) -> crate::astar::area_geom::EeHullRect {
-    // SAFETY: the caller's contract
-    unsafe { (*(area as usize as *const crate::astar::area::EeAStarAreaRecord)).hull_bounds }
-}
-
 /// `tile->IsVisibleTo(player)` (EEARust.cpp's body): the player's visibility count of the tile above 0, or the player
 /// sees everything.
 pub(crate) fn tile_visible_to(tile: u64, player: u64) -> bool {
-    // SAFETY: the simulation thread's read of a live tile and player
-    let t = unsafe { crate::world::WorldRead::begin() };
-    // SAFETY: as above
-    let (tile, player) = unsafe { (crate::world::TileView::of(&t, tile), crate::world::PlayerView::of(&t, player)) };
-    let (Some(tile), Some(player)) = (tile, player) else { return false };
-    let id = player.id();
-    let word = tile.visibility_word((id >> 1) as usize).unwrap_or(0);
-    (word >> ((id & 1) << 4)) & 0xff > 0 || player.sees_all()
+    crate::units::cu_view::tile_seen(tile, player, 0)
 }
 
 /// `gWorld.mMap`'s engine record, copied (None: no map)
 fn map_rts() -> Option<crate::world::map_fields::EeUnitsRtsMapFields> {
-    // SAFETY: the simulation thread's read of the live world
-    let t = unsafe { crate::world::WorldRead::begin() };
-    // SAFETY: the live map's record (plain members)
-    crate::world::WorldView::global(&t).and_then(|w| w.map()).map(|m| unsafe { *m.rts().ptr() })
+    crate::units::host_fwd::with_map(|m| m.rts)
 }
 
 /// `f` on `gWorld.mMap` (the world's live map: a goal body runs with the world held)
 pub(crate) fn world_map(f: impl FnOnce(crate::world::MapView<'_>) -> i64) -> i64 {
-    // SAFETY: the simulation thread's read of the live world
-    let t = unsafe { crate::world::WorldRead::begin() };
-    crate::world::WorldView::global(&t).and_then(|w| w.map()).map_or(0, f)
+    crate::units::goal_obj::with_world_read(|t| crate::world::WorldView::global(t).and_then(|w| w.map()).map_or(0, f))
 }
 use crate::units::uu_host::with_units_vector;
 
@@ -621,64 +599,62 @@ thread_local! {
     /// the radius, the tile line and its target.
     static GT_SPOT: std::cell::Cell<[f32; 3]> = const { std::cell::Cell::new([0.0; 3]) };
     static GT_UNITS: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
-    static GT_TILES: std::cell::RefCell<Vec<[c_long; 2]>> = const { std::cell::RefCell::new(Vec::new()) };
-    static GT_TARGET: std::cell::Cell<[c_long; 2]> = const { std::cell::Cell::new([0; 2]) };
+    static GT_TILES: std::cell::RefCell<Vec<[i32; 2]>> = const { std::cell::RefCell::new(Vec::new()) };
+    static GT_TARGET: std::cell::Cell<[i32; 2]> = const { std::cell::Cell::new([0; 2]) };
 }
 
 /// The answer of the tree gathering's host's statement `op` when its member's body is Rust (None: the C++ host's).
 ///
 /// # Safety
 /// As the host's: `a` a live unit, `b` a resource.
-pub(crate) unsafe fn gt_fwd(op: i32, a: u64, b: u64, c: i64, d: i64, f: &[f32; 4]) -> Option<i64> {
+pub(crate) fn gt_fwd(op: i32, a: u64, b: u64, c: i64, d: i64, f: &[f32; 4]) -> Option<i64> {
     use crate::units::uu_gather_tree::*;
-    // SAFETY: the host's contract
-    unsafe {
-        Some(match op {
-            // units round 21 (fork B): the free spot, the units in the radius and the tile line (EEUnitAI.cpp's
-            // sGtSpot, sGtUnits, sGtTiles and sGtTarget)
-            EE_UNITS_GT_FREE_SPOT => {
-                let mut spot = GT_SPOT.get();
-                let r = crate::units::uu_ffi::spot(1, a, b, &mut spot);
-                GT_SPOT.set(spot);
-                i64::from(r)
-            }
-            EE_UNITS_GT_UNITS_IN_RADIUS => {
-                let units = crate::units::uu_ffi::units_in_radius(f[0], f[1], f[2]);
-                let n = units.len() as i32 as i64;
-                GT_UNITS.set(units);
-                n
-            }
-            EE_UNITS_GT_LIST_UNIT => GT_UNITS.with_borrow(|u| u[c as usize]) as i64,
-            EE_UNITS_GT_LINE_CLEAR => {
-                GT_TILES.with_borrow_mut(Vec::clear);
-                0
-            }
-            EE_UNITS_GT_LINE_TARGET => {
-                GT_TARGET.set([c as c_long, d as c_long]);
-                0
-            }
-            EE_UNITS_GT_LINE_TILES => {
-                let tiles = ee_base::math::u2d::line_tiles([c as c_long, d as c_long], GT_TARGET.get(), 1.0);
-                let n = tiles.len() as i64;
-                GT_TILES.set(tiles);
-                n
-            }
-            EE_UNITS_GT_LINE_TILE => {
-                let [x, y] = GT_TILES.with_borrow(|t| t[c as usize]);
-                ((u64::from(y as u32) << 32) | u64::from(x as u32)) as i64
-            }
-            EE_UNITS_GT_CAN_GATHER => {
-                let w = crate::units::eu_body::game::ee_units_eu_can_gather;
-                i64::from(w(p(a), p(b), c as c_long as i64, d as c_long as i64, 0, 0) != 0)
-            }
-            EE_UNITS_GT_IS_DROP_SITE => {
-                let w = crate::units::uc_is::EE_UNITS_UC_IS_DROP_SITE;
-                i64::from(crate::units::uc_is::ee_units_uc_is(class_of(a), w))
-            }
-            EE_UNITS_GT_HAS_GATHER_POINT => {
-                i64::from(crate::units::ucn_noted::ee_units_ucn_has_gather_point(class_of(a), a, b))
-            }
-            _ => return None,
-        })
-    }
+    Some(match op {
+        // units round 21 (fork B): the free spot, the units in the radius and the tile line (EEUnitAI.cpp's
+        // sGtSpot, sGtUnits, sGtTiles and sGtTarget)
+        EE_UNITS_GT_FREE_SPOT => {
+            let mut spot = GT_SPOT.get();
+            let r = crate::units::uu_ffi::spot(1, a, b, &mut spot);
+            GT_SPOT.set(spot);
+            i64::from(r)
+        }
+        EE_UNITS_GT_UNITS_IN_RADIUS => {
+            let units = crate::units::uu_ffi::units_in_radius(f[0], f[1], f[2]);
+            let n = units.len() as i32 as i64;
+            GT_UNITS.set(units);
+            n
+        }
+        EE_UNITS_GT_LIST_UNIT => GT_UNITS.with_borrow(|u| u[c as usize]) as i64,
+        EE_UNITS_GT_LINE_CLEAR => {
+            GT_TILES.with_borrow_mut(Vec::clear);
+            0
+        }
+        EE_UNITS_GT_LINE_TARGET => {
+            GT_TARGET.set([c as i32, d as i32]);
+            0
+        }
+        EE_UNITS_GT_LINE_TILES => {
+            let tiles = ee_base::math::u2d::line_tiles([c as i32, d as i32], GT_TARGET.get(), 1.0);
+            let n = tiles.len() as i64;
+            GT_TILES.set(tiles);
+            n
+        }
+        EE_UNITS_GT_LINE_TILE => {
+            let [x, y] = GT_TILES.with_borrow(|t| t[c as usize]);
+            ((u64::from(y as u32) << 32) | u64::from(x as u32)) as i64
+        }
+        EE_UNITS_GT_CAN_GATHER => i64::from(crate::units::eu_body::game::run_can_gather(
+            (a, b),
+            (c as i32 as i64, d as i32 as i64),
+            (false, false),
+        )),
+        EE_UNITS_GT_IS_DROP_SITE => {
+            let w = crate::units::uc_is::EE_UNITS_UC_IS_DROP_SITE;
+            i64::from(crate::units::uc_is::ee_units_uc_is(class_of(a), w))
+        }
+        EE_UNITS_GT_HAS_GATHER_POINT => {
+            i64::from(crate::units::ucn_noted::ee_units_ucn_has_gather_point(class_of(a), a, b))
+        }
+        _ => return None,
+    })
 }

@@ -94,8 +94,8 @@ fn dump_mouse(m: &Mouse) -> String {
 fn replay(text: &str) -> (usize, usize, Option<String>) {
     let names = Keyboard::new(None, None, 0, 250);
     let mut devices = [Device::new(), Device::new()];
-    let mut window: c_ulong = 250;
-    let mut time: c_ulong = 0;
+    let mut window: u32 = 250;
+    let mut time: u32 = 0;
     let mut k = Keyboard::new(None, None, 0, 250);
     let mut m = Mouse::new(None);
     let (mut checked, mut failed, mut skipping, mut first) = (0, 0, false, None);
@@ -132,7 +132,7 @@ fn replay(text: &str) -> (usize, usize, Option<String>) {
             "kb" => Some(dump_keyboard(&k)),
             "ms" => Some(dump_mouse(&m)),
             "time" => {
-                time = num::<u32>(f[1]) as c_ulong;
+                time = num::<u32>(f[1]);
                 None
             }
             "ev" => {

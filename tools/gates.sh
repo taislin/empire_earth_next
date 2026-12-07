@@ -2,7 +2,7 @@
 # The game gates (Windows, x86_64): a tour (main menu, settings tabs, a random map, 120 s of play, input check) and a
 # seeded 2-AI Hard game to the time cap (the lobby's Classic for both computers: classic_lua, the Lua AI the manifest
 # marks "classic"; the C++ classic is gone since the merge of main's stages 5 and 6), on the open data tree (text db, glTF, PNG: the only forms the game reads,
-# RUST_PLAN D9). Build the test profile first: python -I build.py --test-profile windowed-software
+# RUST_PLAN D9). Build the test profile first: python -I tools/build_game.py --test-profile
 #
 # Default: the fixture driver (tools/harness/fixture_game.py): the game's own UI fixture and telemetry, its game log,
 # the harness clock through PlatSim. It reads no memory by offset and hooks no symbol or import.
@@ -21,13 +21,30 @@
 # slots' sessions). Without EE_HARNESS_SLOT the script takes the first free slot itself (waiting for one) and holds it
 # for all three sessions; EE_HARNESS_SLOT=K runs in slot K (taken by the caller).
 cd "$(dirname "$0")/.." || exit 1
-P="${PYTHON:-python}"
+if [ -n "${PYTHON:-}" ]; then
+  P="$PYTHON"
+elif command -v python >/dev/null 2>&1; then
+  P=python
+else
+  P=python3
+fi
+if [ "$(uname -s)" = "Linux" ] && [ -z "${DISPLAY:-}" ] && command -v xvfb-run >/dev/null 2>&1; then
+  exec xvfb-run -a -s "-screen 0 1280x1024x24" bash tools/gates.sh "$@"
+fi
 if [ -z "$EE_HARNESS_SLOT" ]; then
   exec "$P" -I tools/harness/slot.py run --owner "gates:$(git rev-parse --abbrev-ref HEAD 2>/dev/null)" -- bash tools/gates.sh "$@"
 fi
 echo "== harness slot $EE_HARNESS_SLOT"
 mkdir -p build/gates
 TREE="${EE_GATES_TREE:-$EE_GATES_TREE_OPEN}"
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) ;;
+  *)
+    if [ -z "$TREE" ] && [ ! -d build/open_data/tree ] && [ -d build/data-root/Data ]; then
+      TREE="build/data-root"
+    fi
+    ;;
+esac
 DATA=""
 if [ -n "$TREE" ]; then DATA="--data $TREE"; fi
 

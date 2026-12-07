@@ -262,7 +262,7 @@ fn an_upload_after_use_in_the_open_encoder_submits_first() {
 fn a_mip_level_write_uploads_only_dirty_levels() {
     let mut g = gx();
     let mut d = description(8, 8, GXSCAPS_TEXTURE | GXSCAPS_MIPMAP, RGB565);
-    d.dwFlags |= GXSD_MIPMAPCOUNT as std::ffi::c_ulong;
+    d.dwFlags |= GXSD_MIPMAPCOUNT as u32;
     d.dwMipMapCount = 3;
     let top = directdraw::create_surface(&mut g, &dd(), &d).unwrap();
     let level1 = g.s(top).attached[0];
@@ -1131,7 +1131,7 @@ fn a_texture_stage_samples_the_top_of_the_chain_and_the_mip_filter_needs_levels(
     let mut g = gx();
     let (_, mut dev, vb) = draw_setup(&mut g);
     let mut d = description(8, 8, GXSCAPS_TEXTURE | GXSCAPS_MIPMAP, RGB565);
-    d.dwFlags |= GXSD_MIPMAPCOUNT as std::ffi::c_ulong;
+    d.dwFlags |= GXSD_MIPMAPCOUNT as u32;
     d.dwMipMapCount = 2;
     let top = directdraw::create_surface(&mut g, &dd(), &d).unwrap();
     let level1 = g.s(top).attached[0];

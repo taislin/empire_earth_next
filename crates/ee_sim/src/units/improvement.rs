@@ -13,7 +13,6 @@ use crate::units::player_save::{
     EE_UNITS_PLAYER_SAVE_WRITE_LEVELS, EE_UNITS_PLAYER_SAVE_WRITE_LONG,
 };
 use std::ffi::c_void;
-use std::os::raw::c_long;
 
 /// The callback's `ChangeLevel(improvement index, delta io.i)` on the record the context names.
 pub const EE_UNITS_IMPROVEMENT_CHANGE_LEVEL: i32 = 200;
@@ -36,7 +35,7 @@ pub trait ImprovementHost {
 #[derive(Clone, Copy)]
 pub struct Record {
     pub levels: *mut i32,
-    pub total: *mut c_long,
+    pub total: *mut i32,
 }
 
 impl Record {
@@ -48,7 +47,11 @@ impl Record {
         // SAFETY: as above
         unsafe { self.levels.add(i).write(v) }
     }
-    fn set_total(self, v: c_long) {
+    fn get_total(self) -> i32 {
+        // SAFETY: the record's points
+        unsafe { self.total.read() }
+    }
+    fn set_total(self, v: i32) {
         // SAFETY: the record's points
         unsafe { self.total.write(v) }
     }
@@ -70,8 +73,8 @@ pub fn reset(r: Record) {
 /// levels above 1.
 pub fn copy_levels_to<H: ImprovementHost>(h: &mut H, r: Record) {
     for i in 0..LEVELS {
-        let mut j: c_long = 0;
-        while j < r.level(i) as c_long - 1 {
+        let mut j: i32 = 0;
+        while j < r.level(i) - 1 {
             change_level(h, i, 1);
             j += 1;
         }
@@ -107,10 +110,9 @@ pub fn load<H: ImprovementHost>(h: &mut H, r: Record, major: u32, minor: u32) ->
     } else {
         let mut first = bytes(h, EE_UNITS_PLAYER_SAVE_READ_LEVELS, r.levels);
         if !(old_save && minor <= 0xa0) && first == 0 {
-            // SAFETY: the record's points
-            let mut io = EeUnitsPlayerSaveIo { i: unsafe { r.total.read() } as i64, ..Default::default() };
+            let mut io = EeUnitsPlayerSaveIo { i: r.get_total() as i64, ..Default::default() };
             first = h.call(EE_UNITS_PLAYER_SAVE_READ_LONG, 0, &mut io);
-            r.set_total(io.i as c_long);
+            r.set_total(io.i as i32);
             r.set_total(0);
         }
         first
@@ -133,8 +135,7 @@ pub fn load<H: ImprovementHost>(h: &mut H, r: Record, major: u32, minor: u32) ->
 pub fn save<H: ImprovementHost>(h: &mut H, r: Record) -> i32 {
     let mut result = bytes(h, EE_UNITS_PLAYER_SAVE_WRITE_LEVELS, r.levels);
     if result == 0 {
-        // SAFETY: the record's points
-        let mut io = EeUnitsPlayerSaveIo { i: unsafe { r.total.read() } as i64, ..Default::default() };
+        let mut io = EeUnitsPlayerSaveIo { i: r.get_total() as i64, ..Default::default() };
         result = h.call(EE_UNITS_PLAYER_SAVE_WRITE_LONG, 0, &mut io);
     }
     result
@@ -185,10 +186,10 @@ impl ImprovementHost for FnHost {
 ///
 /// # Safety
 /// `levels` 16 live words, `total` the record's points; `f` handles every operation the member makes.
-pub unsafe fn ee_units_improvement(
+pub fn ee_units_improvement(
     what: u32,
     levels: *mut i32,
-    total: *mut c_long,
+    total: *mut i32,
     ctx: *mut c_void,
     f: EeUnitsPlayerSaveFn,
     major: u32,

@@ -12,7 +12,7 @@
 //! - The character classes are the C runtime's (`isspace` of any value below 256, the define names' `toupper` of
 //!   each signed `char`), so the game's locale keeps its say (`ffi_parse::CrtCtype`).
 
-use std::ffi::{c_long, c_void, CStr};
+use std::ffi::{c_void, CStr};
 use std::sync::atomic::{AtomicI32, Ordering};
 
 use crate::file::{EeWonFileReader, WON_FILE_OK};
@@ -51,7 +51,7 @@ pub struct Io<'a, S: Source> {
 /// A saved parser position (`ConfigParserState`): the file position, the file, the line and the pushback.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SavedState {
-    pub pos: c_long,
+    pub pos: i32,
     pub path: Vec<u8>,
     pub line: i32,
     pub back: Vec<u16>,
@@ -510,9 +510,8 @@ pub fn ee_won_config_reset_line_count() {
 }
 
 /// A saved state across the C ABI: the file position, name and line, and the pushback's units.
-#[repr(C)]
 pub struct EeWonConfigState {
-    pub pos: c_long,
+    pub pos: i32,
     pub path: *const u8,
     pub path_len: usize,
     pub line: i32,

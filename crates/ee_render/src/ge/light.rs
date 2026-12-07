@@ -2,13 +2,10 @@
 //! `EeGeLight*`) and every member forwards here; the DX7 rasterizer reads the record directly
 //! (`dx7::rastobj` `light_params`).
 
-use std::ffi::c_ulong;
-
 use crate::dx7::raster::LightParams;
 use ee_base::math::types::GeVector;
 
-/// `GELight`'s members in the C++'s order (sizeof 0x74).
-#[repr(C)]
+/// `GELight`'s members.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeGeLight {
     pub color: [f32; 3],
@@ -27,7 +24,7 @@ pub struct EeGeLight {
     pub model_space_range: f32,
     pub model_space_range_inverse: f32,
     pub model_space_range_squared: f32,
-    pub style: c_ulong,
+    pub style: u32,
 }
 
 /// `GEColor::Normalize`: each channel clamped to 0..1 (a NaN stays).
@@ -114,30 +111,18 @@ impl Default for EeGeLight {
 }
 
 /// `SetColor(inColor)`.
-///
-/// # Safety
-/// `l` is live; `color` points at three floats.
-pub unsafe fn ee_ge_light_set_color(l: *mut EeGeLight, color: *const [f32; 3]) {
-    // SAFETY: the caller's contract
-    unsafe { (*l).set_color(*color) };
+pub fn ee_ge_light_set_color(l: &mut EeGeLight, color: [f32; 3]) {
+    l.set_color(color);
 }
 
 /// `SetDirection(inDirection)`.
-///
-/// # Safety
-/// `l` is live; `direction` points at three floats.
-pub unsafe fn ee_ge_light_set_direction(l: *mut EeGeLight, direction: *const [f32; 3]) {
-    // SAFETY: the caller's contract
-    unsafe { (*l).set_direction(*direction) };
+pub fn ee_ge_light_set_direction(l: &mut EeGeLight, direction: [f32; 3]) {
+    l.set_direction(direction);
 }
 
 /// `SetIntensity(inIntensity)`.
-///
-/// # Safety
-/// `l` is live.
-pub unsafe fn ee_ge_light_set_intensity(l: *mut EeGeLight, intensity: f32) {
-    // SAFETY: the caller's contract
-    unsafe { (*l).set_intensity(intensity) };
+pub fn ee_ge_light_set_intensity(l: &mut EeGeLight, intensity: f32) {
+    l.set_intensity(intensity);
 }
 
 #[cfg(test)]
@@ -151,7 +136,7 @@ mod tests {
             (l.color, l.computed_color, l.intensity, l.attenuation0, l.style),
             ([1.0; 3], [1.0; 3], 1.0, 1.0, 0)
         );
-        assert_eq!(std::mem::size_of::<EeGeLight>(), 0x70 + std::mem::size_of::<c_ulong>());
+        assert_eq!(std::mem::size_of::<EeGeLight>(), 0x70 + std::mem::size_of::<u32>());
     }
 
     #[test]

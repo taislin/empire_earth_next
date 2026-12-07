@@ -36,7 +36,7 @@ pub(crate) fn cat(parts: &[&[u8]]) -> Vec<u8> {
 }
 
 /// The seven numbers of a replayed `create` / `create_sub` as the forwarders' record.
-fn create_args(n: &[c_ulong]) -> EeGeModelCreate {
+fn create_args(n: &[u32]) -> EeGeModelCreate {
     EeGeModelCreate { counts: [n[0], n[1], n[2], n[3], n[4], n[5]], flags: n[6] }
 }
 
@@ -207,7 +207,7 @@ impl Replay {
             O::LockVerify => 0,
             O::ModelNew | O::ModelNewSub => {
                 // SAFETY: the replay's calls pass seven counts
-                let n = unsafe { std::slice::from_raw_parts(a as *const c_ulong, 7) };
+                let n = unsafe { std::slice::from_raw_parts(a as *const u32, 7) };
                 let name = if op == O::ModelNew { cstr(b) } else { self.world.names[&(b as usize)].clone() };
                 let line = self.peek().to_vec();
                 let (before, got_name, after) = split_named(&line);
@@ -226,7 +226,7 @@ impl Replay {
             // the parent's name: the fake's own token, which ModelNewSub looks up
             O::ModelName => obj as isize,
             O::ModelSetSub => {
-                let index = (b as c_ulong).to_string();
+                let index = (b as u32).to_string();
                 self.expect(&cat(&[b"SetSubModel ", &o, b" ", &tok(a as usize), b" ", index.as_bytes()]));
                 0
             }
@@ -293,37 +293,37 @@ impl Replay {
                 }
                 b"create" => {
                     let (before, name, _) = split_named(&line);
-                    let n: Vec<c_ulong> = before[2..].iter().map(|v| num(v) as c_ulong).collect();
+                    let n: Vec<u32> = before[2..].iter().map(|v| num(v) as u32).collect();
                     let cname = c_string(&name);
-                    tok(EeGeModelManager::create_model(p, &create_args(&n), cname.as_ptr().cast()))
+                    tok((*p).create_model(&create_args(&n), cname.as_ptr().cast()))
                 }
                 b"create_sub" => {
-                    let n: Vec<c_ulong> = t[2..9].iter().map(|v| num(v) as c_ulong).collect();
-                    let index = num(t[9]) as c_ulong;
-                    tok(EeGeModelManager::create_sub_model(p, &create_args(&n), index, id(t[10])))
+                    let n: Vec<u32> = t[2..9].iter().map(|v| num(v) as u32).collect();
+                    let index = num(t[9]) as u32;
+                    tok((*p).create_sub_model(&create_args(&n), index, id(t[10])))
                 }
                 b"load" => {
                     let (_, name, after) = split_named(&line);
                     let cname = c_string(&name);
-                    tok(EeGeModelManager::load(p, cname.as_ptr().cast(), id(after[0]) as *mut c_void))
+                    tok((*p).load(cname.as_ptr().cast(), id(after[0]) as *mut c_void))
                 }
-                b"remove" => EeGeModelManager::remove(p, id(t[2])).to_string().into_bytes(),
-                b"remove_all" => EeGeModelManager::remove_all(p).to_string().into_bytes(),
+                b"remove" => (*p).remove(id(t[2])).to_string().into_bytes(),
+                b"remove_all" => (*p).remove_all().to_string().into_bytes(),
                 b"set_path" => {
-                    EeGeModelManager::set_path(p, id(t[2]));
+                    (*p).set_path(id(t[2]));
                     Vec::new()
                 }
                 b"verify" => {
-                    EeGeModelManager::verify(p);
+                    (*p).verify();
                     Vec::new()
                 }
                 b"dump" => {
                     self.last_dump = id(t[2]);
-                    EeGeModelManager::dump(p, id(t[2]));
+                    (*p).dump(id(t[2]));
                     Vec::new()
                 }
-                b"footprint" => mm(p).footprint.to_string().into_bytes(),
-                b"count" => mm(p).models.len().to_string().into_bytes(),
+                b"footprint" => (*p).footprint.to_string().into_bytes(),
+                b"count" => (&*p).models.len().to_string().into_bytes(),
                 _ => self.fail("an unknown call"),
             }
         };
@@ -372,7 +372,7 @@ impl Replay {
     }
 }
 
-unsafe extern "C" fn host(owner: *mut c_void, op: EeGeManOp, obj: *mut c_void, a: isize, b: isize, c: isize) -> isize {
+unsafe fn host(owner: *mut c_void, op: EeGeManOp, obj: *mut c_void, a: isize, b: isize, c: isize) -> isize {
     // SAFETY: the owner is the replay running the sequence
     let r = unsafe { &mut *(owner as *mut Replay) };
     if r.failed.is_some() {

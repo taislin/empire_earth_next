@@ -1,6 +1,5 @@
 use super::*;
 use std::collections::HashMap;
-use std::os::raw::c_ulong;
 
 /// A player (0x100) whose towns are objects with fields; the calls made.
 #[derive(Default)]
@@ -16,41 +15,41 @@ struct World {
 struct NoFile;
 
 impl FilePrims for NoFile {
-    fn read_u32(&mut self, _: &mut u32) -> c_long {
+    fn read_u32(&mut self, _: &mut u32) -> i32 {
         7
     }
-    fn read_i32(&mut self, _: &mut i32) -> c_long {
+    fn read_i32(&mut self, _: &mut i32) -> i32 {
         7
     }
-    fn read_f32(&mut self, _: &mut f32) -> c_long {
+    fn read_f32(&mut self, _: &mut f32) -> i32 {
         7
     }
-    fn read_bool(&mut self, _: &mut u8) -> c_long {
+    fn read_bool(&mut self, _: &mut u8) -> i32 {
         7
     }
-    fn read_u16(&mut self, _: &mut u16) -> c_long {
+    fn read_u16(&mut self, _: &mut u16) -> i32 {
         7
     }
-    fn read_bytes(&mut self, _: *mut u8, len: c_ulong, read: &mut c_ulong) -> c_long {
+    fn read_bytes(&mut self, _: *mut u8, len: u32, read: &mut u32) -> i32 {
         *read = len;
         0
     }
-    fn write_u32(&mut self, _: u32) -> c_long {
+    fn write_u32(&mut self, _: u32) -> i32 {
         0
     }
-    fn write_i32(&mut self, _: i32) -> c_long {
+    fn write_i32(&mut self, _: i32) -> i32 {
         0
     }
-    fn write_f32(&mut self, _: f32) -> c_long {
+    fn write_f32(&mut self, _: f32) -> i32 {
         0
     }
-    fn write_bool(&mut self, _: bool) -> c_long {
+    fn write_bool(&mut self, _: bool) -> i32 {
         0
     }
-    fn write_u16(&mut self, _: u16) -> c_long {
+    fn write_u16(&mut self, _: u16) -> i32 {
         0
     }
-    fn write_bytes(&mut self, _: *const u8, _: c_ulong, _: &mut c_ulong) -> c_long {
+    fn write_bytes(&mut self, _: *const u8, _: u32, _: &mut u32) -> i32 {
         0
     }
 }

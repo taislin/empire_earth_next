@@ -42,7 +42,7 @@ fn replays_the_cpp_golden() {
         if t[0] != "list" {
             continue;
         }
-        let selection = t[3].parse::<i64>().unwrap() as c_ulong;
+        let selection = t[3].parse::<i64>().unwrap() as u32;
         let scroll = t[5] == "1";
         let key = unhex(t[7]);
         let n: usize = t[9].parse().unwrap();
@@ -58,7 +58,7 @@ fn replays_the_cpp_golden() {
             None => 3,
         };
         assert_eq!(format!("trace {}", l.trace), lines[at + 1], "{}", lines[at]);
-        assert_eq!(format!("out {result} sel {}", selection as c_long), lines[at + 2], "{}", lines[at]);
+        assert_eq!(format!("out {result} sel {}", selection as i32), lines[at + 2], "{}", lines[at]);
         cases += 1;
     }
     assert_eq!(cases, 400);
@@ -78,7 +78,7 @@ impl FindHost for Plain {
 #[test]
 fn the_search_starts_after_the_selection_and_wraps_once() {
     let mut l = Plain(vec![b"apple", b"Banana", b"avocado", b"", b"cherry"]);
-    assert_eq!(find(b"a", c_ulong::MAX, &mut l), Some(0));
+    assert_eq!(find(b"a", u32::MAX, &mut l), Some(0));
     assert_eq!(find(b"A", 0, &mut l), Some(2));
     assert_eq!(find(b"a", 2, &mut l), Some(0));
     assert_eq!(find(b"b", 1, &mut l), Some(1));
@@ -88,6 +88,6 @@ fn the_search_starts_after_the_selection_and_wraps_once() {
     // UTF-8: the first byte of the key's case forms; "é" and "É" share their lead byte 0xc3
     let mut l = Plain(vec!["\u{c9}cole".as_bytes(), "\u{e9}t\u{e9}".as_bytes()]);
     assert_eq!(key_bytes("\u{e9}".as_bytes()), (0xc3, 0xc3));
-    assert_eq!(find("\u{e9}".as_bytes(), c_ulong::MAX, &mut l), Some(0));
-    assert_eq!(find(b"", c_ulong::MAX, &mut l), None);
+    assert_eq!(find("\u{e9}".as_bytes(), u32::MAX, &mut l), Some(0));
+    assert_eq!(find(b"", u32::MAX, &mut l), None);
 }

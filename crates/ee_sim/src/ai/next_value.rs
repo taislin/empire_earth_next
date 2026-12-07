@@ -4,8 +4,6 @@
 //! flags as booleans, classes by name. Also the orders' check (every order is refused now: the verbs are
 //! data/ai/lib/verbs.lua's).
 
-use std::os::raw::c_long;
-
 use crate::ai::lua_value::{OwnedKey, Value};
 use crate::ai::names;
 use crate::ai::next_save::OrderResult;
@@ -14,9 +12,9 @@ use crate::ai::next_save::OrderResult;
 pub const RESOURCES: usize = 5;
 const RESOURCE_NAMES: [&str; RESOURCES] = ["food", "wood", "stone", "gold", "iron"];
 /// `kEECPClaimRange`, `kEECPClaimRangeStep`, `kEECPClaimRangeMax` (ee/EECPTrace.h)
-pub const CLAIM_RANGE: c_long = 25;
-pub const CLAIM_RANGE_STEP: c_long = 5;
-pub const CLAIM_RANGE_MAX: c_long = 45;
+pub const CLAIM_RANGE: i32 = 25;
+pub const CLAIM_RANGE_STEP: i32 = 5;
+pub const CLAIM_RANGE_MAX: i32 = 45;
 /// `kNextMaxOrders`: orders past this many in one step are dropped (traced)
 pub const MAX_ORDERS: usize = 200;
 /// `kNextRefused`, `kNextReasonBadArgument`
@@ -26,147 +24,147 @@ pub const REASON_BAD_ARGUMENT: i32 = 6;
 /// A resource centre (`EECPNextSite`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Site {
-    pub index: c_long,
-    pub id: c_long,
-    pub resource: c_long,
-    pub units: c_long,
-    pub amount: c_long,
-    pub room: c_long,
-    pub workers: c_long,
-    pub capacity: c_long,
-    pub x: c_long,
-    pub y: c_long,
-    pub distance: c_long,
-    pub claimed: c_long,
-    pub has_drop: c_long,
-    pub ready: [c_long; RESOURCES],
-    pub drop: [c_long; RESOURCES],
-    pub has_tower: c_long,
-    pub danger: c_long,
-    pub patch: c_long,
-    pub explored: c_long,
-    pub blocked: c_long,
-    pub holds: [c_long; RESOURCES],
-    pub home: c_long,
-    pub cause: c_long,
+    pub index: i32,
+    pub id: i32,
+    pub resource: i32,
+    pub units: i32,
+    pub amount: i32,
+    pub room: i32,
+    pub workers: i32,
+    pub capacity: i32,
+    pub x: i32,
+    pub y: i32,
+    pub distance: i32,
+    pub claimed: i32,
+    pub has_drop: i32,
+    pub ready: [i32; RESOURCES],
+    pub drop: [i32; RESOURCES],
+    pub has_tower: i32,
+    pub danger: i32,
+    pub patch: i32,
+    pub explored: i32,
+    pub blocked: i32,
+    pub holds: [i32; RESOURCES],
+    pub home: i32,
+    pub cause: i32,
 }
 
 /// The player's buildings of one type (`EECPNextBuildings`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Buildings {
-    pub unit_type: c_long,
-    pub finished: c_long,
-    pub unfinished: c_long,
-    pub queued: c_long,
-    pub busy: c_long,
-    pub queue: c_long,
+    pub unit_type: i32,
+    pub finished: i32,
+    pub unfinished: i32,
+    pub queued: i32,
+    pub busy: i32,
+    pub queue: i32,
 }
 
 /// The player's living land soldiers of one class (`EECPNextSoldiers`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Soldiers {
-    pub unit_type: c_long,
-    pub count: c_long,
-    pub strength: c_long,
+    pub unit_type: i32,
+    pub count: i32,
+    pub strength: i32,
 }
 
 /// Seen enemy soldiers near the town, by player (`EECPNextThreat`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Threat {
-    pub player: c_long,
-    pub count: c_long,
-    pub strength: c_long,
-    pub x: c_long,
-    pub y: c_long,
-    pub distance: c_long,
+    pub player: i32,
+    pub count: i32,
+    pub strength: i32,
+    pub x: i32,
+    pub y: i32,
+    pub distance: i32,
 }
 
 /// What the player has seen of an enemy (`EECPNextEnemy`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Enemy {
-    pub player: c_long,
-    pub epoch: c_long,
-    pub seen_army: c_long,
-    pub seen_strength: c_long,
-    pub last_seen: c_long,
-    pub town_x: c_long,
-    pub town_y: c_long,
-    pub towers: c_long,
-    pub citizens_seen: c_long,
-    pub citizen_x: c_long,
-    pub citizen_y: c_long,
-    pub army_x: c_long,
-    pub army_y: c_long,
+    pub player: i32,
+    pub epoch: i32,
+    pub seen_army: i32,
+    pub seen_strength: i32,
+    pub last_seen: i32,
+    pub town_x: i32,
+    pub town_y: i32,
+    pub towers: i32,
+    pub citizens_seen: i32,
+    pub citizen_x: i32,
+    pub citizen_y: i32,
+    pub army_x: i32,
+    pub army_y: i32,
 }
 
 /// A class the player can make now (`EECPNextClassCost`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ClassCost {
-    pub unit_type: c_long,
-    pub cost: [c_long; RESOURCES],
-    pub building: c_long,
-    pub military: c_long,
-    pub producer: c_long,
-    pub producers: c_long,
-    pub requested: c_long,
-    pub in_production: c_long,
-    pub counts_toward_epoch: c_long,
+    pub unit_type: i32,
+    pub cost: [i32; RESOURCES],
+    pub building: i32,
+    pub military: i32,
+    pub producer: i32,
+    pub producers: i32,
+    pub requested: i32,
+    pub in_production: i32,
+    pub counts_toward_epoch: i32,
 }
 
 /// An event since the last step (`EECPNextEvent`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ViewEvent {
-    pub kind: c_long,
-    pub unit_type: c_long,
-    pub count: c_long,
+    pub kind: i32,
+    pub unit_type: i32,
+    pub count: i32,
 }
 
 /// The view (`EECPNextView`; value-initialized: every count starts at 0).
 #[derive(Clone, Debug, Default)]
 pub struct View {
-    pub player: c_long,
-    pub time: c_long,
-    pub epoch: c_long,
-    pub epoch_start: c_long,
-    pub last_epoch: c_long,
-    pub advancing: c_long,
-    pub stock: [c_long; RESOURCES],
-    pub income: [c_long; RESOURCES],
-    pub income_total: [c_long; RESOURCES],
-    pub reserve: [c_long; RESOURCES],
-    pub gatherers: [c_long; RESOURCES],
-    pub wanted: [c_long; RESOURCES],
-    pub idle: c_long,
-    pub citizens: c_long,
-    pub boats: c_long,
-    pub population: c_long,
-    pub population_cap: c_long,
-    pub town_x: c_long,
-    pub town_y: c_long,
-    pub claim_range: c_long,
+    pub player: i32,
+    pub time: i32,
+    pub epoch: i32,
+    pub epoch_start: i32,
+    pub last_epoch: i32,
+    pub advancing: i32,
+    pub stock: [i32; RESOURCES],
+    pub income: [i32; RESOURCES],
+    pub income_total: [i32; RESOURCES],
+    pub reserve: [i32; RESOURCES],
+    pub gatherers: [i32; RESOURCES],
+    pub wanted: [i32; RESOURCES],
+    pub idle: i32,
+    pub citizens: i32,
+    pub boats: i32,
+    pub population: i32,
+    pub population_cap: i32,
+    pub town_x: i32,
+    pub town_y: i32,
+    pub claim_range: i32,
     pub sites: Vec<Site>,
-    pub site_units: Vec<Vec<c_long>>,
+    pub site_units: Vec<Vec<i32>>,
     pub buildings: Vec<Buildings>,
     pub soldiers: Vec<Soldiers>,
-    pub army_count: c_long,
-    pub army_strength: c_long,
+    pub army_count: i32,
+    pub army_strength: i32,
     pub threats: Vec<Threat>,
-    pub threat_strength: c_long,
+    pub threat_strength: i32,
     pub enemies: Vec<Enemy>,
-    pub next_epoch_cost: [c_long; RESOURCES],
-    pub epoch2_cost: [c_long; RESOURCES],
-    pub sol_missing: c_long,
+    pub next_epoch_cost: [i32; RESOURCES],
+    pub epoch2_cost: [i32; RESOURCES],
+    pub sol_missing: i32,
     pub costs: Vec<ClassCost>,
     pub events: Vec<ViewEvent>,
-    pub free_soldiers: c_long,
-    pub free_strength: c_long,
-    pub hunt: c_long,
-    pub hunters: c_long,
-    pub wood_x: c_long,
-    pub wood_y: c_long,
-    pub wood_distance: c_long,
-    pub wood_drop: c_long,
-    pub wood_ready: c_long,
+    pub free_soldiers: i32,
+    pub free_strength: i32,
+    pub hunt: i32,
+    pub hunters: i32,
+    pub wood_x: i32,
+    pub wood_y: i32,
+    pub wood_distance: i32,
+    pub wood_drop: i32,
+    pub wood_ready: i32,
 }
 
 /// A map built field by field, its keys kept in the tree's order (`EECPLuaValue::Set`: a key set twice keeps its
@@ -191,10 +189,10 @@ impl MapBuilder {
         }
         self
     }
-    pub fn int(&mut self, key: &str, v: c_long) -> &mut Self {
+    pub fn int(&mut self, key: &str, v: i32) -> &mut Self {
         self.set(key, Value::Int(v as i64))
     }
-    pub fn flag(&mut self, key: &str, v: c_long) -> &mut Self {
+    pub fn flag(&mut self, key: &str, v: i32) -> &mut Self {
         self.set(key, Value::Bool(v != 0))
     }
     pub fn text(&mut self, key: &str, v: &[u8]) -> &mut Self {
@@ -205,7 +203,7 @@ impl MapBuilder {
     }
 }
 
-fn resources(v: &[c_long; RESOURCES]) -> Value {
+fn resources(v: &[i32; RESOURCES]) -> Value {
     let mut m = MapBuilder::new();
     for (i, name) in RESOURCE_NAMES.iter().enumerate() {
         m.int(name, v[i]);
@@ -217,7 +215,7 @@ const BLOCKED: [&str; 6] = ["", "unexplored", "enemy_near", "danger", "area", "t
 
 /// `EECPNextViewValue`: the view as the script sees it, with the last step's results. `class_name(type)` is
 /// `EECPNextClassName`.
-pub fn to_value(view: &View, results: &[OrderResult], class_name: &mut dyn FnMut(c_long) -> Vec<u8>) -> Value {
+pub fn to_value(view: &View, results: &[OrderResult], class_name: &mut dyn FnMut(i32) -> Vec<u8>) -> Value {
     let mut v = MapBuilder::new();
     v.int("player", view.player)
         .int("time", view.time)
@@ -246,7 +244,7 @@ pub fn to_value(view: &View, results: &[OrderResult], class_name: &mut dyn FnMut
     for (k, s) in view.sites.iter().enumerate() {
         let mut e = MapBuilder::new();
         e.int("index", s.index.wrapping_add(1)).int("id", s.id);
-        if (0..RESOURCES as c_long).contains(&s.resource) {
+        if (0..RESOURCES as i32).contains(&s.resource) {
             e.text("resource", RESOURCE_NAMES[s.resource as usize].as_bytes());
         }
         e.int("units", s.units)
@@ -387,7 +385,7 @@ pub fn to_value(view: &View, results: &[OrderResult], class_name: &mut dyn FnMut
         e.set("verb", Value::Str(r.verb.clone()))
             .text("code", names::code_name(r.code as i64).to_bytes())
             .text("reason", reason.to_bytes())
-            .int("count", r.count as c_long);
+            .int("count", r.count);
         out.push(e.done());
     }
     v.set("results", Value::Array(out));
@@ -459,7 +457,7 @@ mod tests {
     #[test]
     fn a_tribute_event_carries_the_sender_and_amount() {
         let mut view = View::default();
-        view.events.push(ViewEvent { kind: names::EVENT_TRIBUTE as c_long, unit_type: 3, count: 200 });
+        view.events.push(ViewEvent { kind: names::EVENT_TRIBUTE as i32, unit_type: 3, count: 200 });
         let v = to_value(&view, &[], &mut |t| format!("c{t}").into_bytes());
         let t = text(&v);
         assert!(t.contains("events=[{amount=200,kind=\"tribute\",player=3}]"), "{t}");
@@ -468,7 +466,7 @@ mod tests {
     #[test]
     fn a_help_request_carries_the_sender_and_count() {
         let mut view = View::default();
-        view.events.push(ViewEvent { kind: names::EVENT_HELP_REQUEST as c_long, unit_type: 2, count: 3 });
+        view.events.push(ViewEvent { kind: names::EVENT_HELP_REQUEST as i32, unit_type: 2, count: 3 });
         let v = to_value(&view, &[], &mut |t| format!("c{t}").into_bytes());
         let t = text(&v);
         assert!(t.contains("events=[{count=3,kind=\"help_request\",player=2}]"), "{t}");

@@ -10,38 +10,36 @@
 //! skip stops at index 1 (`> 0`), and a form whose only eligible control sits inside a radio run the walk jumps over
 //! loops for ever, as the C++ did (the game's forms do not have one).
 
-use core::ffi::{c_long, c_ulong};
-
 use crate::rect::{UiPoint, UiRect};
 
 /// `kControlTypeRadioButton`.
-pub const RADIO_BUTTON: c_ulong = 6;
+pub const RADIO_BUTTON: u32 = 6;
 
 /// The form's control slots as the focus walk asks about them.
 pub trait FormHost {
     /// `mControlCount` (signed, as the C++ compares it).
-    fn count(&self) -> c_long;
+    fn count(&self) -> i32;
     /// `mControls[i] != NULL`.
-    fn exists(&self, i: c_long) -> bool;
+    fn exists(&self, i: i32) -> bool;
     /// `mControls[i]->GetType()` (virtual).
-    fn kind(&self, i: c_long) -> c_ulong;
+    fn kind(&self, i: i32) -> u32;
     /// `static_cast<UIRadioButton*>(mControls[i])->GetIsChecked()`.
-    fn checked(&self, i: c_long) -> bool;
+    fn checked(&self, i: i32) -> bool;
     /// `GetDisplayMode() == kDisplayModeShown && GetEntityGroupById(GetId())->GetIsEnabled()`.
-    fn shown_enabled(&self, i: c_long) -> bool;
+    fn shown_enabled(&self, i: i32) -> bool;
     /// `mControls[i]->GetTabable()` (virtual).
-    fn tabable(&self, i: c_long) -> bool;
+    fn tabable(&self, i: i32) -> bool;
     /// `UIForm::SetTabStop(i)`.
-    fn set_tab_stop(&mut self, i: c_ulong) -> bool;
+    fn set_tab_stop(&mut self, i: u32) -> bool;
 }
 
-fn is_radio(h: &impl FormHost, i: c_long) -> bool {
+fn is_radio(h: &impl FormHost, i: i32) -> bool {
     h.exists(i) && h.kind(i) == RADIO_BUTTON
 }
 
 /// `CheckedRadioButton`: a radio button's index moved to the checked button of its run (first looking back, then
 /// on); other controls and checked buttons stay.
-pub fn checked_radio_button(h: &impl FormHost, index: &mut c_long) {
+pub(crate) fn checked_radio_button(h: &impl FormHost, index: &mut i32) {
     let mut i = *index;
     if h.kind(i) != RADIO_BUTTON || h.checked(i) {
         return;
@@ -68,12 +66,12 @@ pub fn checked_radio_button(h: &impl FormHost, index: &mut c_long) {
 
 /// One step of the walk at an existing control: a shown control of an enabled group takes the stop when tabbable
 /// (a radio run gives it to its checked button) -> whether the walk ends.
-fn visit(h: &mut impl FormHost, index: &mut c_long) -> bool {
+fn visit(h: &mut impl FormHost, index: &mut i32) -> bool {
     let control = *index;
     if h.shown_enabled(control) {
         checked_radio_button(h, index);
         if h.tabable(control) {
-            h.set_tab_stop(*index as c_ulong);
+            h.set_tab_stop(*index as u32);
             return true;
         }
     }
@@ -81,7 +79,7 @@ fn visit(h: &mut impl FormHost, index: &mut c_long) -> bool {
 }
 
 /// Past a run of radio buttons forward (`do ++ while`).
-fn skip_forward(h: &impl FormHost, i: &mut c_long) {
+fn skip_forward(h: &impl FormHost, i: &mut i32) {
     loop {
         *i += 1;
         if !(*i < h.count() && is_radio(h, *i)) {
@@ -91,7 +89,7 @@ fn skip_forward(h: &impl FormHost, i: &mut c_long) {
 }
 
 /// Past a run of radio buttons backward, never below index 0 (the C++'s `> 0`).
-fn skip_backward(h: &impl FormHost, i: &mut c_long) {
+fn skip_backward(h: &impl FormHost, i: &mut i32) {
     *i -= 1;
     while *i > 0 && is_radio(h, *i) {
         *i -= 1;
@@ -99,11 +97,11 @@ fn skip_backward(h: &impl FormHost, i: &mut c_long) {
 }
 
 /// `Tab`: the tab stop on to the next shown, enabled, tabbable control, wrapping round; nothing when tabbing is off.
-pub fn tab(h: &mut impl FormHost, tabbing: bool, tab_stop: c_ulong) {
+pub fn tab(h: &mut impl FormHost, tabbing: bool, tab_stop: u32) {
     if !tabbing {
         return;
     }
-    let stop = tab_stop as c_long;
+    let stop = tab_stop as i32;
     let mut i = stop;
     if h.kind(i) == RADIO_BUTTON {
         skip_forward(h, &mut i);
@@ -134,11 +132,11 @@ pub fn tab(h: &mut impl FormHost, tabbing: bool, tab_stop: c_ulong) {
 }
 
 /// `ShiftTab`: the tab stop back to the previous shown, enabled, tabbable control, wrapping round.
-pub fn shift_tab(h: &mut impl FormHost, tabbing: bool, tab_stop: c_ulong) {
+pub(crate) fn shift_tab(h: &mut impl FormHost, tabbing: bool, tab_stop: u32) {
     if !tabbing {
         return;
     }
-    let mut i = tab_stop as c_long;
+    let mut i = tab_stop as i32;
     if h.kind(i) == RADIO_BUTTON {
         skip_backward(h, &mut i);
     } else {
@@ -148,7 +146,7 @@ pub fn shift_tab(h: &mut impl FormHost, tabbing: bool, tab_stop: c_ulong) {
         if i < 0 {
             i = h.count() - 1;
         }
-        if i == tab_stop as c_long {
+        if i == tab_stop as i32 {
             break;
         }
         if !h.exists(i) {
@@ -170,20 +168,20 @@ pub fn shift_tab(h: &mut impl FormHost, tabbing: bool, tab_stop: c_ulong) {
 /// The entity groups as the hit test asks about them.
 pub trait HitHost {
     /// `mControlGroupCount`.
-    fn group_count(&self) -> c_long;
+    fn group_count(&self) -> i32;
     /// `mEntityGroups[g]->GetIsEnabled()`.
-    fn group_enabled(&self, g: c_long) -> bool;
+    fn group_enabled(&self, g: i32) -> bool;
     /// `mEntityGroups[g]->GetEntityCount()`.
-    fn entity_count(&self, g: c_long) -> c_ulong;
+    fn entity_count(&self, g: i32) -> u32;
     /// The entity as a control: `GetDisplayMode() == kDisplayModeHidden`.
-    fn entity_hidden(&self, g: c_long, j: c_ulong) -> bool;
+    fn entity_hidden(&self, g: i32, j: u32) -> bool;
     /// The entity as a control: `GetRectangle()`.
-    fn entity_rect(&self, g: c_long, j: c_ulong) -> UiRect;
+    fn entity_rect(&self, g: i32, j: u32) -> UiRect;
 }
 
 /// `UpdateMouseLocation`'s search: the first control (groups from the last, each group's entities in order) not
 /// hidden whose rectangle contains the point -> (group, entity).
-pub fn hit(h: &impl HitHost, at: UiPoint) -> Option<(c_long, c_ulong)> {
+pub fn hit(h: &impl HitHost, at: UiPoint) -> Option<(i32, u32)> {
     let mut g = h.group_count() - 1;
     while g >= 0 {
         if h.group_enabled(g) {
@@ -208,9 +206,9 @@ mod tests {
 
     #[derive(Clone)]
     struct Control {
-        kind: c_ulong,
+        kind: u32,
         tab: bool,
-        mode: c_ulong,
+        mode: u32,
         checked: bool,
         shown_enabled: bool,
         rect: UiRect,
@@ -220,41 +218,41 @@ mod tests {
     struct Form {
         controls: Vec<Option<Control>>,
         groups: Vec<(bool, Vec<usize>)>,
-        stop: c_ulong,
+        stop: u32,
         log: Vec<String>,
     }
 
     impl Form {
-        fn at(&self, i: c_long) -> &Control {
+        fn at(&self, i: i32) -> &Control {
             self.controls[i as usize].as_ref().unwrap()
         }
     }
 
     impl FormHost for Form {
-        fn count(&self) -> c_long {
-            self.controls.len() as c_long
+        fn count(&self) -> i32 {
+            self.controls.len() as i32
         }
-        fn exists(&self, i: c_long) -> bool {
+        fn exists(&self, i: i32) -> bool {
             self.controls[i as usize].is_some()
         }
-        fn kind(&self, i: c_long) -> c_ulong {
+        fn kind(&self, i: i32) -> u32 {
             self.at(i).kind
         }
-        fn checked(&self, i: c_long) -> bool {
+        fn checked(&self, i: i32) -> bool {
             self.at(i).checked
         }
-        fn shown_enabled(&self, i: c_long) -> bool {
+        fn shown_enabled(&self, i: i32) -> bool {
             self.at(i).shown_enabled
         }
-        fn tabable(&self, i: c_long) -> bool {
+        fn tabable(&self, i: i32) -> bool {
             self.at(i).tab
         }
-        fn set_tab_stop(&mut self, i: c_ulong) -> bool {
-            let old = self.stop as c_long;
+        fn set_tab_stop(&mut self, i: u32) -> bool {
+            let old = self.stop as i32;
             if self.exists(old) {
                 self.log.push(format!("  from {old}"));
             }
-            if self.exists(i as c_long) && self.tabable(i as c_long) {
+            if self.exists(i as i32) && self.tabable(i as i32) {
                 self.log.push(format!("  to {i}"));
                 self.stop = i;
                 true
@@ -268,20 +266,20 @@ mod tests {
     }
 
     impl HitHost for Form {
-        fn group_count(&self) -> c_long {
-            self.groups.len() as c_long
+        fn group_count(&self) -> i32 {
+            self.groups.len() as i32
         }
-        fn group_enabled(&self, g: c_long) -> bool {
+        fn group_enabled(&self, g: i32) -> bool {
             self.groups[g as usize].0
         }
-        fn entity_count(&self, g: c_long) -> c_ulong {
-            self.groups[g as usize].1.len() as c_ulong
+        fn entity_count(&self, g: i32) -> u32 {
+            self.groups[g as usize].1.len() as u32
         }
-        fn entity_hidden(&self, g: c_long, j: c_ulong) -> bool {
-            self.at(self.groups[g as usize].1[j as usize] as c_long).mode == 0
+        fn entity_hidden(&self, g: i32, j: u32) -> bool {
+            self.at(self.groups[g as usize].1[j as usize] as i32).mode == 0
         }
-        fn entity_rect(&self, g: c_long, j: c_ulong) -> UiRect {
-            self.at(self.groups[g as usize].1[j as usize] as c_long).rect
+        fn entity_rect(&self, g: i32, j: u32) -> UiRect {
+            self.at(self.groups[g as usize].1[j as usize] as i32).rect
         }
     }
 
@@ -294,8 +292,8 @@ mod tests {
         let golden: Vec<&str> = GOLDEN.lines().collect();
         let mut out: Vec<String> = Vec::new();
         let mut form: Option<Form> = None;
-        let mut over: c_long = -1;
-        let mut captured: c_long = -1;
+        let mut over: i32 = -1;
+        let mut captured: i32 = -1;
         let mut tabbing = true;
         for line in &golden {
             let t: Vec<&str> = line.split(' ').collect();
@@ -327,7 +325,7 @@ mod tests {
                     f.groups[group].1.push(i);
                 }
                 "radio" => {
-                    let i: c_long = t[1].parse().unwrap();
+                    let i: i32 = t[1].parse().unwrap();
                     let mut j = i;
                     checked_radio_button(form.as_ref().unwrap(), &mut j);
                     out.push(format!("radio {i} -> {j}"));
@@ -372,7 +370,7 @@ mod tests {
                     let control = if captured >= 0 && f.at(captured).rect.contains(at) {
                         captured
                     } else {
-                        hit(f, at).map_or(-1, |(g, j)| f.groups[g as usize].1[j as usize] as c_long)
+                        hit(f, at).map_or(-1, |(g, j)| f.groups[g as usize].1[j as usize] as i32)
                     };
                     if control != over {
                         if over >= 0 {
@@ -394,7 +392,7 @@ mod tests {
         }
     }
 
-    fn form(spec: &[(c_ulong, bool, bool)]) -> Form {
+    fn form(spec: &[(u32, bool, bool)]) -> Form {
         // (kind, checked, tabbable), all shown in one enabled group
         let controls = spec
             .iter()

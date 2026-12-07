@@ -186,12 +186,11 @@ pub fn camera_step(m: &mut EeScenarioManagerFields, at: &mut [f32; 2], step: f32
 }
 
 /// The C ABI's round host: the manager's numbers and queue, and the operation callback.
-#[repr(C)]
 pub struct EeScenarioRoundHost {
     pub ctx: *mut c_void,
     pub fields: *mut EeScenarioManagerFields,
     pub queue: *mut EeScenarioTimedQueue,
-    pub op: unsafe extern "C" fn(ctx: *mut c_void, op: u32, a: i64, b: i64, time: f32) -> i64,
+    pub op: unsafe fn(ctx: *mut c_void, op: u32, a: i64, b: i64, time: f32) -> i64,
 }
 
 impl Round for EeScenarioRoundHost {
@@ -236,7 +235,6 @@ mod tests {
         assert!(!m.mIsMovingCamera);
     }
     use crate::scenario::manager::EeScenarioTimedEntry;
-    use std::os::raw::c_ulong;
 
     /// A world of `triggers` triggers whose effects log their runs; `on_execute` runs inside an effect.
     struct Mock {
@@ -333,7 +331,7 @@ mod tests {
         }
     }
 
-    fn entry(effect: c_ulong, time: c_ulong, cinematic: bool) -> EeScenarioTimedEntry {
+    fn entry(effect: u32, time: u32, cinematic: bool) -> EeScenarioTimedEntry {
         EeScenarioTimedEntry { mEffectIndex: effect, mTime: time, mIsInCinematic: cinematic, mHasRun: false }
     }
 

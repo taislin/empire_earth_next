@@ -9,8 +9,6 @@
 //! Reached only by the lobby's cross-promotion image (the HTTP cache served the WON patch and news pages; the
 //! servers are gone).
 
-use std::ffi::c_ulong;
-
 use crate::file::{EeWonFileReader, EeWonFileWriter, WON_FILE_OK};
 use crate::http::cache_keeps;
 
@@ -105,8 +103,8 @@ pub fn read_map(r: &mut dyn Src, version: i32, put: &mut dyn FnMut(Entry)) {
 /// The writes the index needs.
 pub trait Dst {
     fn write(&mut self, data: &[u8]) -> Result<(), i32>;
-    fn pos(&self) -> c_ulong;
-    fn set_pos(&mut self, pos: c_ulong) -> Result<(), i32>;
+    fn pos(&self) -> u32;
+    fn set_pos(&mut self, pos: u32) -> Result<(), i32>;
 }
 
 impl Dst for EeWonFileWriter {
@@ -116,10 +114,10 @@ impl Dst for EeWonFileWriter {
             s => Err(s),
         }
     }
-    fn pos(&self) -> c_ulong {
+    fn pos(&self) -> u32 {
         EeWonFileWriter::pos(self)
     }
-    fn set_pos(&mut self, pos: c_ulong) -> Result<(), i32> {
+    fn set_pos(&mut self, pos: u32) -> Result<(), i32> {
         match EeWonFileWriter::set_pos(self, pos) {
             WON_FILE_OK => Ok(()),
             s => Err(s),
@@ -180,7 +178,6 @@ pub fn write_map(w: &mut dyn Dst, version: i32, now: i64, entries: &[Out], delet
 // ---- FFI
 
 /// An entry across the C ABI: the fields, then the four strings (remote location, file name, type, entity tag).
-#[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct EeWonCacheEntry {
     pub id: i32,
@@ -235,10 +232,10 @@ mod tests {
             }
             Ok(())
         }
-        fn pos(&self) -> c_ulong {
-            self.at as c_ulong
+        fn pos(&self) -> u32 {
+            self.at as u32
         }
-        fn set_pos(&mut self, pos: c_ulong) -> Result<(), i32> {
+        fn set_pos(&mut self, pos: u32) -> Result<(), i32> {
             self.at = pos as usize;
             Ok(())
         }

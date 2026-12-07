@@ -11,7 +11,7 @@
 //! crashed.
 #![cfg_attr(test, allow(dead_code))]
 
-use core::ffi::{c_long, c_ulong, c_void};
+use core::ffi::c_void;
 
 use ee_ui::buttonobj::EeUiButtonCall as B;
 use ee_ui::comboobj::EeUiComboCall as Co;
@@ -62,7 +62,7 @@ fn combo_append(c: Cpp, text: &[u8]) {
 
 /// The control's `CopyData()` / `DrawTextA()` (its kind's slot).
 fn slot(c: usize, which: Slot) -> i64 {
-    slot_long(ui(c), which) as c_long as i64
+    slot_long(ui(c), which) as i32 as i64
 }
 pub(crate) fn upb_label_copy_data(label: usize) -> i64 {
     slot(label, Slot::CopyData)
@@ -168,7 +168,7 @@ pub(crate) fn label_append_wide(label: usize, w: usize) {
 // ---- the unit hack's object list (the main game form's kMainGameTempObjectList combo box)
 
 fn uh_objects(form: usize) -> Cpp {
-    direct::control(ui(form), crate::screens::ui_ids::EEMainGameControl::kMainGameTempObjectList as c_ulong)
+    direct::control(ui(form), crate::screens::ui_ids::EEMainGameControl::kMainGameTempObjectList as u32)
 }
 /// `kControlTriggerSelectionChanged`.
 const TRIGGER_SELECTION_CHANGED: isize = 1003;
@@ -191,7 +191,7 @@ pub(crate) fn uh_combo_clear(form: usize) {
 pub(crate) fn uh_combo_selection(form: usize, selection: EeScreensShimULongOut) {
     if let Some(s) = direct::combo_call(uh_objects(form), Co::Selection, 0, 0) {
         // SAFETY: the out number of the call
-        unsafe { *selection.0 = s as c_ulong };
+        unsafe { *selection.0 = s as u32 };
     }
 }
 
@@ -201,13 +201,7 @@ pub(crate) fn uh_combo_selection(form: usize, selection: EeScreensShimULongOut) 
 pub(crate) fn mouse_set_bounds(left: f32, top: f32, right: f32, bottom: f32) {
     let m = crate::gamecpp::records::g_mouse_rts();
     m.mBounds = ee_base::math::types::GeRectangle { left, top, right, bottom };
-    // SAFETY: the live mouse's position and bounds (two floats, a rectangle)
-    unsafe {
-        ee_render::gfx::ffi::ee_gfx_mouse_clamp(
-            core::ptr::addr_of_mut!(m.mPosition) as *mut _,
-            core::ptr::addr_of!(m.mBounds) as *const _,
-        )
-    };
+    ee_render::gfx::ffi::ee_gfx_mouse_clamp(&mut m.mPosition, &m.mBounds);
 }
 
 /// `gUnitPicker.PickUnit(GE2DPoint(x, y), flags)`: the unit under the point, referenced (0 if none).
@@ -218,7 +212,7 @@ fn pick_at(x: f32, y: f32, flags: u32) -> usize {
         crate::gamecpp::picker::ee_gamecpp_picker_pick(
             crate::gamecpp::picker::unit_picker() as *mut c_void,
             p.as_ptr(),
-            flags as c_ulong as c_long,
+            flags as i32,
             true,
         ) as usize
     }
@@ -313,7 +307,7 @@ pub(crate) fn shell_case(c: usize, op: u32, a: i64, b: i64, f: &[f32; 4]) -> Opt
     let c = ui(c);
     Some(match op {
         EE_SCREENS_SH_SET_SELECTION => {
-            direct::combo_call(c, Co::SetCurrentSelection, a as c_ulong as isize, 0);
+            direct::combo_call(c, Co::SetCurrentSelection, a as u32 as isize, 0);
             0
         }
         EE_SCREENS_SH_DELETE_ALL => {
@@ -321,12 +315,12 @@ pub(crate) fn shell_case(c: usize, op: u32, a: i64, b: i64, f: &[f32; 4]) -> Opt
             0
         }
         EE_SCREENS_SH_SLIDER_VALUE => direct::slider_call(c, Sl::CurrentRangeValue, 0, 0).unwrap_or(0) as u32 as i64,
-        EE_SCREENS_SH_SLIDER_MAX => direct::slider_call(c, Sl::MaxRange, 0, 0).unwrap_or(0) as c_long as i64,
+        EE_SCREENS_SH_SLIDER_MAX => direct::slider_call(c, Sl::MaxRange, 0, 0).unwrap_or(0) as i32 as i64,
         // the form's control by id, a label: SetText(long)
         EE_SCREENS_SH_LABEL_NUMBER => {
             let form = direct::with_fields(c, |r| r.mForm).unwrap_or(core::ptr::null_mut());
-            let label = direct::form_call(form, ee_ui::formobj::EeUiFormCall::ControlById, a as c_ulong as isize, 0);
-            crate::screens::hud_direct::label_set_long(label as Cpp, b as c_long);
+            let label = direct::form_call(form, ee_ui::formobj::EeUiFormCall::ControlById, a as u32 as isize, 0);
+            crate::screens::hud_direct::label_set_long(label as Cpp, b as i32);
             0
         }
         EE_SCREENS_SH_BUTTON_TEXT_BYTES => {
@@ -411,7 +405,7 @@ pub(crate) fn mb_path_find(path: usize, b: usize) -> i64 {
     let mut n = EeFsString::blank();
     // SAFETY: a live FSPath (the counted head, then its Rust path); a record to initialise, a C string; the slot
     unsafe {
-        ee_base::ustring::ee_ustring_init_text(n.us(), name.as_ptr() as *const core::ffi::c_char);
+        ee_base::ustring::ee_ustring_init_text(n.us(), name.as_ptr().cast::<core::ffi::c_char>());
         let r = ee_base::fs::path_obj::ee_fs_path_find_file(
             ee_render::ge::cppobj::counted::<ee_base::fs::path_obj::EeFsPath>(path),
             &n,
@@ -435,7 +429,7 @@ pub(crate) fn mb_file_delete() {
 }
 
 /// The active rasterizer's screen state on the UI manager's screen.
-fn mb_rast() -> &'static mut ee_render::ge::rastobj::EeGeRastScreen {
+fn with_mb_rast<R>(f: impl FnOnce(&mut ee_render::ge::rastobj::EeGeRastScreen) -> R) -> R {
     let screen = direct::manager_call(
         direct::manager_of(core::ptr::null_mut()),
         ee_ui::managerobj::EeUiManagerCall::Screen,
@@ -443,13 +437,13 @@ fn mb_rast() -> &'static mut ee_render::ge::rastobj::EeGeRastScreen {
         0,
         0,
     );
-    crate::rts::ge_direct::rs(ee_render::ge::rastobj::ee_ge_rast_active() as usize, screen as c_ulong)
+    f(crate::rts::ge_direct::rs(ee_render::ge::rastobj::ee_ge_rast_active() as usize, screen as u32))
 }
 pub(crate) fn mb_secondary_surface() -> usize {
-    mb_rast().secondary_surface as usize
+    with_mb_rast(|r| r.secondary_surface as usize)
 }
 pub(crate) fn mb_screen() -> usize {
-    mb_rast().screen as usize
+    with_mb_rast(|r| r.screen as usize)
 }
 /// `screen->CreateSurface(description, &surface)` from the scratch description into the scratch surface.
 fn create_surface(screen: usize, description: S, surface: S) -> i64 {
@@ -478,10 +472,10 @@ fn bg_call(b: usize, call: Bg, a: isize, c: isize, row: u32) {
     unsafe { ee_ui_bg_call(bg(b), call, a, c, f.as_mut_ptr()) };
 }
 pub(crate) fn mb_columns_rows(b: usize, columns: u32, rows: u32) {
-    bg_call(b, Bg::BFullSetGrid, columns as c_ulong as isize, rows as c_ulong as isize, 0);
+    bg_call(b, Bg::BFullSetGrid, columns as isize, rows as isize, 0);
 }
 pub(crate) fn mb_cell_texture_set(b: usize, texture: usize, column: u32, row: u32) {
-    bg_call(b, Bg::BFullSetBitmapTexture, texture as isize, column as c_ulong as isize, row);
+    bg_call(b, Bg::BFullSetBitmapTexture, texture as isize, column as isize, row);
 }
 /// `SetTextureDescription({cell's volatility, 0, the game's bit depth, 0, cell's 3D, cell's transparency, alpha,
 /// mip maps, the texture pack})`.
@@ -493,7 +487,7 @@ pub(crate) fn mb_texture_description(b: usize) {
         (*bg(b)).mTextureDescription = ee_ui::bgobj::EeUiTextureDescription {
             mSurfaceVolatility: cell.surface_volatility,
             mFrameFormat: 0,
-            mPixelDepth: depth as c_ulong,
+            mPixelDepth: depth as u32,
             mNumMipLevelsToDrop: 0,
             mIs3DRenderable: cell.is_3d_renderable,
             mIsTransparencyEnabled: cell.is_transparency_enabled,
@@ -534,7 +528,7 @@ use sys::{setlocale, PlatWindowMinimize};
 fn locale(category: i32, name: Option<&[u8]>) {
     let z = name.map(direct::c_text);
     // SAFETY: a C string or NULL (the query)
-    unsafe { setlocale(category, z.as_ref().map_or(core::ptr::null(), |z| z.as_ptr() as *const core::ffi::c_char)) };
+    unsafe { setlocale(category, z.as_ref().map_or(core::ptr::null(), |z| z.as_ptr().cast::<core::ffi::c_char>())) };
 }
 pub(crate) fn set_locale_all(name: EeScreensShimText) {
     locale(LC.0, Some(text(name)));
@@ -549,7 +543,7 @@ pub(crate) fn query_locale() {
     locale(LC.0, None);
 }
 /// `kFPPrecision53`.
-const FP_PRECISION_53: c_ulong = 0x10000;
+const FP_PRECISION_53: u32 = 0x10000;
 pub(crate) fn fpu_set_precision_53() {
     ee_base::util::fp::ee_util_fp_set_precision(FP_PRECISION_53);
 }
@@ -560,12 +554,12 @@ pub(crate) fn fpu_rounding_mode() -> u32 {
     ee_base::util::fp::ee_util_fp_rounding() as u32
 }
 pub(crate) fn fpu_set_rounding_mode(mode: u32) {
-    ee_base::util::fp::ee_util_fp_set_rounding(mode as c_ulong);
+    ee_base::util::fp::ee_util_fp_set_rounding(mode);
 }
 
 fn game_window() -> *mut ee_render::ge::smallobj::EeGeWin {
     // SAFETY: the global is the game window or NULL
-    unsafe { ee_render::ge::cppobj::plain(crate::gamecpp::globals::gGameWindow as usize) }
+    unsafe { ee_render::ge::cppobj::plain(crate::gamecpp::globals::get!(gGameWindow) as usize) }
 }
 /// `gGameWindow->GetClientOrigin()` (the origin stored in the window).
 pub(crate) fn game_window_client_origin() {
@@ -585,13 +579,7 @@ pub(crate) fn ui_center_mouse() {
     let w = |height: bool| (crate::screens::obj_direct::window_size(height) >> 1) as f32;
     let m = crate::gamecpp::records::g_mouse_rts();
     m.mPosition = ee_base::math::types::Ge2DPoint { x: w(false), y: w(true) };
-    // SAFETY: the live mouse's position and bounds
-    unsafe {
-        ee_render::gfx::ffi::ee_gfx_mouse_clamp(
-            core::ptr::addr_of_mut!(m.mPosition) as *mut _,
-            core::ptr::addr_of!(m.mBounds) as *const _,
-        )
-    };
+    ee_render::gfx::ffi::ee_gfx_mouse_clamp(&mut m.mPosition, &m.mBounds);
 }
 pub(crate) fn mouse_input_lock_enter() {
     crate::rts::ge_direct::mouse_input_enter();
@@ -624,22 +612,21 @@ pub(crate) fn ui_translated_key(t: usize) {
 /// `gUIManager->ChangeIMECompositionString(UWideString(text), UString(attributes), cursor)`.
 pub(crate) fn ime_composition(t: EeScreensShimText, attributes: EeScreensShimText, cursor: u32) {
     use ee_base::fs::spec::EeFsString;
-    let m = direct::find(direct::Kind::Manager, ui_manager()) as *const ee_ui::managerobj::EeUiManager;
-    if m.is_null() {
+    let Some(m) = direct::manager(ui_manager()) else {
         return;
-    }
+    };
     let mut w = CppWide::from_bytes(text(t));
     let a = direct::c_text(text(attributes));
     let mut s = EeFsString::blank();
     // SAFETY: a record to initialise, a C string; the live manager; the two strings live for the call
     unsafe {
-        ee_base::ustring::ee_ustring_init_text(s.us(), a.as_ptr() as *const core::ffi::c_char);
+        ee_base::ustring::ee_ustring_init_text(s.us(), a.as_ptr().cast::<core::ffi::c_char>());
         let c = ee_ui::managerobj::EeUiImeComposition {
-            string: &w as *const CppWide as *const c_void,
-            attributes: &s as *const EeFsString as *const c_void,
-            cursor: cursor as c_ulong,
+            string: core::ptr::from_ref(&w).cast(),
+            attributes: core::ptr::from_ref(&s).cast(),
+            cursor,
         };
-        ee_ui::managerobj::ee_ui_manager_change_composition(m, &c);
+        ee_ui::managerobj::ee_ui_manager_change_composition(&m, &c);
         s.free();
         w.free();
     }
@@ -694,7 +681,7 @@ pub(crate) fn bars_rhombus_rect(r: usize, left: f32, top: f32, right: f32, botto
 /// `control->GetRasterizer()->Draw(rhombus, control->GetScreenIndex())`.
 pub(crate) fn bars_draw(control: usize, r: usize) -> i64 {
     let rasterizer = crate::screens::obj_direct::sh_rasterizer(control);
-    let screen = crate::screens::obj_direct::sh_screen_index(control) as c_ulong;
+    let screen = crate::screens::obj_direct::sh_screen_index(control);
     // SAFETY: the control's live rasterizer; a live rhombus (its C++ object's layout)
     unsafe {
         ee_render::dx7::draw_ffi::ee_dx7r_draw_rhombus(
@@ -715,25 +702,16 @@ pub(crate) fn mm_draw_line(map: usize, line: u32) -> i64 {
     }
 }
 
-// ---- the main group's hot keys (a UIHotKey: its record EeUiHotKeyFields, registered by the C++ object)
+// ---- the main group's hot keys (a UIHotKey: registered in ee_ui::direct)
 
-use ee_ui::hotkeyobj::{ee_ui_hotkey_call, EeUiHotKeyCall as Hk, EeUiHotKeyFields};
+use ee_ui::hotkeyobj::EeUiHotKeyCall as Hk;
 
-fn hot_key(key: usize) -> *mut EeUiHotKeyFields {
-    direct::find(direct::Kind::HotKey, key as *const c_void) as *mut EeUiHotKeyFields
-}
 fn hot_key_call(key: usize, call: Hk, a: isize, b: isize) {
-    let k = hot_key(key);
-    if !k.is_null() {
-        // SAFETY: the live key's record
-        unsafe { ee_ui_hotkey_call(k, call, a, b) };
-    }
+    direct::hotkey_call(key as Cpp, call, a, b);
 }
 pub(crate) fn mg_hot_key_always_fire(key: usize) {
-    let k = hot_key(key);
-    if !k.is_null() {
-        // SAFETY: the live key's record
-        unsafe { (*k).mAlwaysFire = true };
+    if let Some(k) = direct::hotkey(key as Cpp) {
+        k.set_always_fire(true);
     }
 }
 /// `SetModifier(kKeyShift, 0)`.
@@ -779,7 +757,7 @@ fn rec_form(rec: usize) -> Cpp {
 }
 /// The main game form's `GetBackgroundByID(id)`.
 pub(crate) fn mf_background(rec: usize, id: u32) -> usize {
-    direct::form_call(rec_form(rec), ee_ui::formobj::EeUiFormCall::BackgroundById, id as c_ulong as isize, 0) as usize
+    direct::form_call(rec_form(rec), ee_ui::formobj::EeUiFormCall::BackgroundById, id as isize, 0) as usize
 }
 /// `mUnitInfoBackground = GetBackgroundByID(0x64)`.
 pub(crate) fn mf_unit_info_background(rec: usize) {
@@ -825,7 +803,7 @@ pub(crate) fn md_captured(rec: usize) -> bool {
 }
 /// `GetEntityGroup(group)->GetIsEnabled()`.
 pub(crate) fn md_entity_enabled(rec: usize, group: i64) -> bool {
-    let g = form_call(rec, F::EntityGroup, group as c_ulong as isize, 0) as Cpp;
+    let g = form_call(rec, F::EntityGroup, group as u32 as isize, 0) as Cpp;
     direct::group_call(g, ee_ui::groupobj::EeUiEntityGroupCall::IsEnabled, 0) != 0
 }
 /// The form's mouse event `which` set to its record's event (`SetMouseWheelMoveEvent(mWheelZoom)`, the middle
@@ -865,16 +843,15 @@ pub(crate) fn mf_add_hot_key(
     group: u32,
     always: bool,
 ) {
-    let f = direct::find(direct::Kind::Form, rec_form(rec)) as *const ee_ui::formobj::EeUiForm;
-    if f.is_null() {
+    let Some(f) = direct::form(rec_form(rec)) else {
         return;
-    }
+    };
     let e = |e: usize| e as *mut c_void;
-    let u = |v: u32| v as c_ulong;
+    let u = |v: u32| v;
     // SAFETY: the live form
     unsafe {
         ee_ui::formobj::ee_ui_form_add_hot_key(
-            f,
+            &f,
             u(key),
             u(m1),
             u(m2),
@@ -904,13 +881,13 @@ pub(crate) fn up_help_label(call: usize) -> usize {
 }
 /// `GetState() == kButtonStatePressed`.
 pub(crate) fn upx_pressed(call: usize, _a: i64, _b: i64) -> i64 {
-    (direct::button_call(up_button(call), B::State, 0, 0).unwrap_or(0) as c_ulong == 2) as i64
+    (direct::button_call(up_button(call), B::State, 0, 0).unwrap_or(0) as u32 == 2) as i64
 }
 pub(crate) fn upx_release_mouse(call: usize, _a: i64, _b: i64) {
     direct::control_call(up_button(call), C::ReleaseMouse, 0, 0);
 }
 pub(crate) fn upx_border_thickness(call: usize, a: i64, _b: i64) {
-    direct::control_call(up_button(call), C::SetBorderThickness, a as c_ulong as isize, 0);
+    direct::control_call(up_button(call), C::SetBorderThickness, a as u32 as isize, 0);
 }
 pub(crate) fn up_border_opacity(call: usize, opacity: f32) {
     direct::with_fields(up_button(call), |r| r.mBorderOpacity = opacity);
@@ -962,7 +939,7 @@ pub(crate) fn sbt_mouse_inside(rec: usize) -> bool {
 
 /// The main group's owner's (the main game form's) control `control`.
 fn mg_control_of(group: usize, control: u32) -> Cpp {
-    direct::control(crate::screens::ui15a_direct::mg_owner(group) as Cpp, control as c_ulong)
+    direct::control(crate::screens::ui15a_direct::mg_owner(group) as Cpp, control)
 }
 fn display_mode(c: Cpp, mode: i64) {
     direct::control_call(c, C::SetDisplayMode, mode as isize, 0);
@@ -987,20 +964,15 @@ pub(crate) fn mg_cancel_hidden(group: usize) -> bool {
 
 // ---- a controls table's type, the UI manager's window, a shell's mouse, a sound object's sample
 
-/// `table.GetControlType()` (a `UIControlsTable`: its Rust table's pointer alone).
+/// `table.GetControlType()` (a `UIControlsTable`).
 pub(crate) fn ct_type(table: usize) -> u32 {
-    // SAFETY: a live controls table and its Rust data
-    unsafe {
-        (*ee_ui::tableobj::ee_ui_controls_table_data(*(table as *const *const ee_ui::tableobj::EeUiControlsTable)))
-            .fields
-            .control_type as u32
-    }
+    direct::table(table as Cpp).map_or(0, |t| ee_ui::tableobj::ee_ui_controls_table_data(&t).fields.control_type as u32)
 }
 /// The manager's `GetRasterizer()->GetWindow(GetScreen())`'s width (`height` false) or height.
 fn um_window_size(manager: usize, height: bool) -> u32 {
     use ee_ui::managerobj::EeUiManagerCall as M;
     let rasterizer = direct::manager_call(manager as Cpp, M::Rasterizer, 0, 0, 0) as usize;
-    let screen = direct::manager_call(manager as Cpp, M::Screen, 0, 0, 0) as c_ulong;
+    let screen = direct::manager_call(manager as Cpp, M::Screen, 0, 0, 0) as u32;
     let window = crate::rts::ge_direct::rs(rasterizer, screen).window as usize;
     // SAFETY: the screen's live window
     unsafe { ee_render::ge::smallobj::ee_ge_win_size(ee_render::ge::cppobj::plain(window), height) as u32 }
@@ -1038,11 +1010,10 @@ fn dlg_color(first: u32) -> [f32; 4] {
     [f(first), f(first + 1), f(first + 2), 0.0]
 }
 fn edit_color(edit: usize, call: ee_ui::editobj::EeUiEditCall, first: u32) {
-    let o = direct::find(direct::Kind::Edit, ui(edit)) as *const ee_ui::editobj::EeUiEdit;
-    if !o.is_null() {
+    if let Some(o) = direct::get_ref::<ee_ui::editobj::EeUiEdit>(direct::Kind::Edit, ui(edit)) {
         let mut f = dlg_color(first);
         // SAFETY: a live edit box; four floats
-        unsafe { ee_ui::editobj::ee_ui_edit_call(o, call, 0, 0, 0, 0, f.as_mut_ptr()) };
+        unsafe { ee_ui::editobj::ee_ui_edit_call(&o, call, 0, 0, 0, 0, f.as_mut_ptr()) };
     }
 }
 pub(crate) fn dlg_edit_selected_color(edit: usize) {
@@ -1063,8 +1034,7 @@ use ee_sim::scenario::elements::EESMDialogMessage as Message;
 pub(crate) fn mf_info_set_text(rec: usize) {
     // SAFETY: the host's live call record and its message
     let m = unsafe { (*(rec as *const FormCallHead)).o.mMessage as *const Message };
-    let c =
-        direct::control(rec_form(rec), crate::screens::ui_ids::EEMainGameControl::kMainGameDialogMessage as c_ulong);
+    let c = direct::control(rec_form(rec), crate::screens::ui_ids::EEMainGameControl::kMainGameDialogMessage as u32);
     // SAFETY: the live message's text
     label_set_wide(c, unsafe { &(*m).mText });
 }

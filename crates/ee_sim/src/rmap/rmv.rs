@@ -25,7 +25,6 @@
 #![allow(clippy::unnecessary_cast)]
 
 use std::collections::BTreeMap;
-use std::ffi::{c_char, c_long, c_ulong, c_void};
 
 // value types of an attribute (InitializeDefines)
 const LONG: i32 = 100;
@@ -327,12 +326,11 @@ const PI: f32 = 3.1415927;
 
 /// `EERandomMap`'s scalar block from `mMapSize` (+0x260) to `mIsSpaceMap` (+0x3f8), field for field (`long` is the
 /// build's: `c_long`). `Default.cpp` checks the layout against the C++ struct.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeRmapScriptScalars {
-    pub map_size: c_long,
-    pub start_epoch: c_long,
-    pub player_count: c_long,
+    pub map_size: i32,
+    pub start_epoch: i32,
+    pub player_count: i32,
     pub coastal_to_deeper_water_percentage: f32,
     pub convergent_sample_size: f32,
     pub convergent_threshold: f32,
@@ -372,47 +370,47 @@ pub struct EeRmapScriptScalars {
     pub landfill_percentage: f32,
     pub resource_seperation: f32,
     pub half_map_size: f32,
-    pub max_int_elevation: c_long,
-    pub max_iterations_clump_growth: c_long,
-    pub maximum_trees_per_clump: c_long,
-    pub min_int_elevation: c_long,
-    pub water_border: c_long,
-    pub shallows_width: c_long,
-    pub max_shallow_connections_per_player: c_long,
-    pub outer_push_from_map_center: c_long,
-    pub inner_push_from_map_center: c_long,
-    pub minimum_start_position_to_map_edge: c_long,
-    pub resource_terrain_texture: [c_long; 7],
-    pub resource_per_player: [c_long; 7],
-    pub resource_per_neutral_land: [c_ulong; 7],
-    pub forests_per_player: c_ulong,
-    pub inner_neutral_flat_clumps: c_ulong,
-    pub inner_neutral_land_clumps: c_ulong,
-    pub maximum_y: c_ulong,
-    pub grid_size: c_ulong,
-    pub maximum_x: c_ulong,
-    pub max_clumps_per_forest: c_ulong,
-    pub max_loop_count: c_ulong,
-    pub max_tree_loop_count: c_ulong,
-    pub num_inner_neutrals: c_ulong,
-    pub num_outer_neutrals: c_ulong,
-    pub num_team_players: c_ulong,
-    pub outer_neutral_flat_clumps: c_ulong,
-    pub outer_neutral_land_clumps: c_ulong,
-    pub player_flat_clumps: c_ulong,
-    pub player_land_clumps: c_ulong,
-    pub seed: c_ulong,
-    pub river_width: c_ulong,
-    pub tile_count: c_ulong,
-    pub resource_to_edge_distance: c_ulong,
-    pub resource_to_water_distance: c_ulong,
-    pub map_characteristics: c_ulong,
-    pub cliff_texture: c_long,
-    pub num_moons: c_ulong,
-    pub moon_size: c_ulong,
-    pub moon_resources: c_ulong,
-    pub num_terrain_bands: c_ulong,
-    pub terrain_band_offset: c_ulong,
+    pub max_int_elevation: i32,
+    pub max_iterations_clump_growth: i32,
+    pub maximum_trees_per_clump: i32,
+    pub min_int_elevation: i32,
+    pub water_border: i32,
+    pub shallows_width: i32,
+    pub max_shallow_connections_per_player: i32,
+    pub outer_push_from_map_center: i32,
+    pub inner_push_from_map_center: i32,
+    pub minimum_start_position_to_map_edge: i32,
+    pub resource_terrain_texture: [i32; 7],
+    pub resource_per_player: [i32; 7],
+    pub resource_per_neutral_land: [u32; 7],
+    pub forests_per_player: u32,
+    pub inner_neutral_flat_clumps: u32,
+    pub inner_neutral_land_clumps: u32,
+    pub maximum_y: u32,
+    pub grid_size: u32,
+    pub maximum_x: u32,
+    pub max_clumps_per_forest: u32,
+    pub max_loop_count: u32,
+    pub max_tree_loop_count: u32,
+    pub num_inner_neutrals: u32,
+    pub num_outer_neutrals: u32,
+    pub num_team_players: u32,
+    pub outer_neutral_flat_clumps: u32,
+    pub outer_neutral_land_clumps: u32,
+    pub player_flat_clumps: u32,
+    pub player_land_clumps: u32,
+    pub seed: u32,
+    pub river_width: u32,
+    pub tile_count: u32,
+    pub resource_to_edge_distance: u32,
+    pub resource_to_water_distance: u32,
+    pub map_characteristics: u32,
+    pub cliff_texture: i32,
+    pub num_moons: u32,
+    pub moon_size: u32,
+    pub moon_resources: u32,
+    pub num_terrain_bands: u32,
+    pub terrain_band_offset: u32,
     pub team_growth: bool,
     pub filter_height_map: bool,
     pub testing_land_distribution: bool,
@@ -421,82 +419,74 @@ pub struct EeRmapScriptScalars {
 }
 
 /// `EERMFeature`'s twin.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeRmapScriptFeature {
     pub angle: f32,
     pub x: f32,
     pub y: f32,
-    pub unit_type: c_long,
-    pub index: c_long,
+    pub unit_type: i32,
+    pub index: i32,
     pub is_world_unit: bool,
     pub in_ring: bool,
     pub is_herd: bool,
 }
 
 /// `EERMWall`'s twin.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeRmapScriptWall {
-    pub start_x: c_long,
-    pub start_y: c_long,
-    pub end_x: c_long,
-    pub end_y: c_long,
-    pub unit_type: c_long,
+    pub start_x: i32,
+    pub start_y: i32,
+    pub end_x: i32,
+    pub end_y: i32,
+    pub unit_type: i32,
 }
 
 /// `EERMTerrain`'s twin: a terrain id and its texture per elevation -10..20.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeRmapScriptTerrain {
-    pub id: c_long,
-    pub textures: [c_long; 31],
+    pub id: i32,
+    pub textures: [i32; 31],
 }
 
 /// `EERMTerrainRegion`'s twin.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeRmapScriptRegion {
-    pub from: c_long,
-    pub to: c_long,
-    pub terrain: c_ulong,
+    pub from: i32,
+    pub to: i32,
+    pub terrain: u32,
 }
 
 /// `EERMResourceKind`'s twin.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeRmapScriptKind {
-    pub minimum: c_long,
-    pub maximum: c_long,
-    pub id: c_long,
-    pub unit_type: c_long,
-    pub area: c_ulong,
+    pub minimum: i32,
+    pub maximum: i32,
+    pub id: i32,
+    pub unit_type: i32,
+    pub area: u32,
 }
 
 /// `EERMResourceSlot`'s twin.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeRmapScriptSlot {
-    pub id: c_long,
+    pub id: i32,
     pub per_player: bool,
     pub random_kind: bool,
 }
 
 /// `EERMSpacingRule`'s twin.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeRmapScriptRule {
-    pub kind: c_long,
-    pub minimum: c_long,
-    pub maximum: c_long,
+    pub kind: i32,
+    pub minimum: i32,
+    pub maximum: i32,
 }
 
 /// One `EERMForest`: its tree types are `count` values of the output's `forest_trees` from `first`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeRmapScriptForest {
-    pub id: c_long,
-    pub terrain_texture: c_long,
+    pub id: i32,
+    pub terrain_texture: i32,
     pub first: u32,
     pub count: u32,
 }
@@ -508,12 +498,12 @@ pub struct ScriptLists {
     pub walls: Vec<EeRmapScriptWall>,
     pub terrains: Vec<EeRmapScriptTerrain>,
     pub regions: Vec<EeRmapScriptRegion>,
-    pub animals: Vec<c_ulong>,
+    pub animals: Vec<u32>,
     pub forests: Vec<EeRmapScriptForest>,
-    pub forest_trees: Vec<c_ulong>,
-    pub tree_types: Vec<c_long>,
+    pub forest_trees: Vec<u32>,
+    pub tree_types: Vec<i32>,
     pub kinds: Vec<EeRmapScriptKind>,
-    pub kind_ids: Vec<c_long>,
+    pub kind_ids: Vec<i32>,
     pub slots: Vec<EeRmapScriptSlot>,
     pub rules: Vec<EeRmapScriptRule>,
     /// `mFlatArea`: top, left, bottom, right
@@ -714,7 +704,7 @@ fn nested_tokens(text: &[u8], separators: &[u8]) -> Vec<Vec<u8>> {
 struct Reader<'a, H: ScriptHost> {
     host: &'a mut H,
     s: &'a mut EeRmapScriptScalars,
-    kind_spacing: &'a mut [[c_ulong; 2]; OBJECT_KINDS],
+    kind_spacing: &'a mut [[u32; 2]; OBJECT_KINDS],
     lists: ScriptLists,
     if_stack: Vec<i32>,
     defines: BTreeMap<&'static [u8], (u32, i32)>,
@@ -978,12 +968,12 @@ impl<H: ScriptHost> Reader<'_, H> {
         let long = longs.first().copied().unwrap_or(0);
         let second = longs.get(1).copied().unwrap_or(0);
         let float = floats.first().copied().unwrap_or(0.0);
-        let unsigned = long as u32 as c_ulong;
+        let unsigned = long as u32 as u32;
         let s = &mut *self.s;
         let l = &mut self.lists;
         match token {
-            tok::MAX_INT_ELEVATION => s.max_int_elevation = long as c_long,
-            tok::MIN_INT_ELEVATION => s.min_int_elevation = long as c_long,
+            tok::MAX_INT_ELEVATION => s.max_int_elevation = long as i32,
+            tok::MIN_INT_ELEVATION => s.min_int_elevation = long as i32,
             tok::INITIAL_ELEVATION => s.initial_elevation = long as f32,
             tok::FLAT_ELEVATION => s.flat_elevation = long as f32,
             tok::ELEVATION_SCALE => s.elevation_scale = float,
@@ -991,12 +981,12 @@ impl<H: ScriptHost> Reader<'_, H> {
             tok::HEIGHT_MAP_SMOOTHNESS => s.height_map_smoothness = float,
             tok::PERCENT_LAND => s.percent_land = float,
             tok::LAND_ELEVATION_THRESHOLD => s.land_elevation_threshold = long as f32,
-            tok::WATER_BORDER => s.water_border = long as c_long,
+            tok::WATER_BORDER => s.water_border = long as i32,
             tok::RIVER_WIDTH => s.river_width = unsigned,
             tok::COASTAL_TO_DEEPER_WATER_PERCENTAGE => s.coastal_to_deeper_water_percentage = float,
             tok::TEAM_GROWTH => s.team_growth = long > 0,
-            tok::SHALLOWS_WIDTH => s.shallows_width = long as c_long,
-            tok::MAX_SHALLOW_CONNECTIONS_PER_PLAYER => s.max_shallow_connections_per_player = long as c_long,
+            tok::SHALLOWS_WIDTH => s.shallows_width = long as i32,
+            tok::MAX_SHALLOW_CONNECTIONS_PER_PLAYER => s.max_shallow_connections_per_player = long as i32,
             tok::GENERATE_SHALLOWS => s.generate_shallows = long == 1,
             tok::LANDFILL_PERCENTAGE => s.landfill_percentage = float,
             tok::IS_SPACE_MAP => s.is_space_map = long == 1,
@@ -1012,9 +1002,9 @@ impl<H: ScriptHost> Reader<'_, H> {
             tok::PLAYER_LAND_CHAOS => s.player_land_chaos = float,
             tok::PLAYER_LAND_CLUMPS => s.player_land_clumps = unsigned,
             tok::MAX_ANGLE_BETWEEN_TEAM_MEMBERS => s.max_angle_between_team_members = float * DEGREES,
-            tok::OUTER_PUSH_FROM_MAP_CENTER => s.outer_push_from_map_center = long as c_long,
-            tok::INNER_PUSH_FROM_MAP_CENTER => s.inner_push_from_map_center = long as c_long,
-            tok::MINIMUM_START_POSITION_TO_MAP_EDGE => s.minimum_start_position_to_map_edge = long as c_long,
+            tok::OUTER_PUSH_FROM_MAP_CENTER => s.outer_push_from_map_center = long as i32,
+            tok::INNER_PUSH_FROM_MAP_CENTER => s.inner_push_from_map_center = long as i32,
+            tok::MINIMUM_START_POSITION_TO_MAP_EDGE => s.minimum_start_position_to_map_edge = long as i32,
             tok::NEUTRAL_INNER_RADIUS => s.neutral_inner_radius = float,
             tok::NEUTRAL_OUTER_RADIUS => s.neutral_outer_radius = float,
             tok::NUM_OUTER_NEUTRALS => s.num_outer_neutrals = unsigned,
@@ -1038,56 +1028,56 @@ impl<H: ScriptHost> Reader<'_, H> {
             tok::FOREST_CHAOS_LEVEL => s.forest_chaos_level = float,
             tok::MAX_CLUMPS_PER_FOREST => s.max_clumps_per_forest = unsigned,
             tok::MAX_TREE_LOOP_COUNT => s.max_tree_loop_count = unsigned,
-            tok::MAXIMUM_TREES_PER_CLUMP => s.maximum_trees_per_clump = long as c_long,
+            tok::MAXIMUM_TREES_PER_CLUMP => s.maximum_trees_per_clump = long as i32,
             tok::DEFINE_FOREST => {
                 if longs.len() > 2 {
                     l.forests.push(EeRmapScriptForest {
-                        id: longs[0] as c_long,
-                        terrain_texture: longs[1] as c_long,
+                        id: longs[0] as i32,
+                        terrain_texture: longs[1] as i32,
                         first: l.forest_trees.len() as u32,
                         count: (longs.len() - 2) as u32,
                     });
-                    l.forest_trees.extend(longs[2..].iter().map(|&v| v as u32 as c_ulong));
+                    l.forest_trees.extend(longs[2..].iter().map(|&v| v as u32 as u32));
                 }
             }
-            tok::AVAILABLE_FORESTS => l.tree_types = longs.iter().map(|&v| v as c_long).collect(),
+            tok::AVAILABLE_FORESTS => l.tree_types = longs.iter().map(|&v| v as i32).collect(),
             tok::RESOURCE_PER_PLAYER => {
                 if (0..OBJECT_KINDS as i32).contains(&long) && second >= 0 {
-                    s.resource_per_player[long as usize] = second as c_long;
+                    s.resource_per_player[long as usize] = second as i32;
                 }
             }
             tok::RESOURCE_PER_NEUTRAL_LAND => {
                 if (0..OBJECT_KINDS as i32).contains(&long) && second >= 0 {
-                    s.resource_per_neutral_land[long as usize] = second as u32 as c_ulong;
+                    s.resource_per_neutral_land[long as usize] = second as u32 as u32;
                 }
             }
             tok::MAX_RESOURCE_ELEVATION => s.max_resource_elevation = long as f32,
             tok::RESOURCE_TO_EDGE_DISTANCE => s.resource_to_edge_distance = unsigned,
             tok::RESOURCE_TO_WATER_DISTANCE => s.resource_to_water_distance = unsigned,
-            tok::AVAILABLE_ANIMALS => l.animals = longs.iter().map(|&v| v as u32 as c_ulong).collect(),
+            tok::AVAILABLE_ANIMALS => l.animals = longs.iter().map(|&v| v as u32 as u32).collect(),
             tok::RESOURCE_PLACEMENT_LIMIT => {
                 if longs.len() == 3 && (0..OBJECT_KINDS as i32).contains(&longs[0]) {
                     let k = longs[0] as usize;
-                    self.kind_spacing[k][0] = longs[1].wrapping_mul(longs[1]) as u32 as c_ulong;
-                    self.kind_spacing[k][1] = longs[2].wrapping_mul(longs[2]) as u32 as c_ulong;
+                    self.kind_spacing[k][0] = longs[1].wrapping_mul(longs[1]) as u32 as u32;
+                    self.kind_spacing[k][1] = longs[2].wrapping_mul(longs[2]) as u32 as u32;
                 }
             }
             tok::DEFINE_HERD => {
                 if longs.len() == 5 {
                     l.kinds.push(EeRmapScriptKind {
-                        id: longs[0] as c_long,
-                        unit_type: longs[1] as c_long,
-                        area: longs[2] as u32 as c_ulong,
-                        minimum: longs[3] as c_long,
-                        maximum: longs[4] as c_long,
+                        id: longs[0] as i32,
+                        unit_type: longs[1] as i32,
+                        area: longs[2] as u32 as u32,
+                        minimum: longs[3] as i32,
+                        maximum: longs[4] as i32,
                     });
                 }
             }
-            tok::DEFINE_RANDOM_HERD_SET => l.kind_ids = longs.iter().map(|&v| v as c_long).collect(),
+            tok::DEFINE_RANDOM_HERD_SET => l.kind_ids = longs.iter().map(|&v| v as i32).collect(),
             tok::HERD_PER_PLAYER | tok::HERD_PER_NEUTRAL => {
                 if longs.len() == 2 && longs[1] > 0 {
                     let slot = EeRmapScriptSlot {
-                        id: longs[0] as c_long,
+                        id: longs[0] as i32,
                         per_player: token == tok::HERD_PER_PLAYER,
                         random_kind: false,
                     };
@@ -1105,22 +1095,22 @@ impl<H: ScriptHost> Reader<'_, H> {
             tok::RESOURCE_SEPERATION => s.resource_seperation = float,
             tok::RESOURCE_TERRAIN_TEXTURE => {
                 if longs.len() == 2 && (0..OBJECT_KINDS as i32).contains(&longs[0]) {
-                    s.resource_terrain_texture[longs[0] as usize] = longs[1] as c_long;
+                    s.resource_terrain_texture[longs[0] as usize] = longs[1] as i32;
                 }
             }
             tok::PLACE_RESOURCE_IN_RING => {
                 if longs.len() == 3 && (longs[0] as u32 as usize) < OBJECT_KINDS {
                     l.rules.push(EeRmapScriptRule {
-                        kind: longs[0] as c_long,
-                        minimum: longs[1] as c_long,
-                        maximum: longs[2] as c_long,
+                        kind: longs[0] as i32,
+                        minimum: longs[1] as i32,
+                        maximum: longs[2] as i32,
                     });
                 }
             }
             tok::PLACE_UNIT | tok::PLACE_WORLD_UNIT | tok::PLACE_UNIT_IN_RING | tok::PLACE_WORLD_UNIT_IN_RING => {
                 if floats.len() >= 3 {
                     l.features.push(EeRmapScriptFeature {
-                        unit_type: float_to_long(floats[0]) as c_long,
+                        unit_type: float_to_long(floats[0]) as i32,
                         x: floats[1],
                         y: floats[2],
                         is_world_unit: token == tok::PLACE_WORLD_UNIT || token == tok::PLACE_WORLD_UNIT_IN_RING,
@@ -1134,11 +1124,11 @@ impl<H: ScriptHost> Reader<'_, H> {
             tok::PLACE_WALL => {
                 if longs.len() == 5 {
                     l.walls.push(EeRmapScriptWall {
-                        unit_type: longs[0] as c_long,
-                        start_x: longs[1] as c_long,
-                        start_y: longs[2] as c_long,
-                        end_x: longs[3] as c_long,
-                        end_y: longs[4] as c_long,
+                        unit_type: longs[0] as i32,
+                        start_x: longs[1] as i32,
+                        start_y: longs[2] as i32,
+                        end_x: longs[3] as i32,
+                        end_y: longs[4] as i32,
                     });
                 }
             }
@@ -1147,19 +1137,15 @@ impl<H: ScriptHost> Reader<'_, H> {
                 if longs.len() >= 3 {
                     let (from, to) = if longs.len() == 3 { (longs[0], longs[1]) } else { (0, 0) };
                     if let Some(i) = l.terrains.iter().position(|t| t.id as i32 == longs[2]) {
-                        l.regions.push(EeRmapScriptRegion {
-                            from: from as c_long,
-                            to: to as c_long,
-                            terrain: i as c_ulong,
-                        });
+                        l.regions.push(EeRmapScriptRegion { from: from as i32, to: to as i32, terrain: i as u32 });
                     }
                 }
             }
             tok::TERRAIN_CHAOS => s.terrain_chaos = float,
-            tok::CLIFF_TEXTURE => s.cliff_texture = long as c_long,
+            tok::CLIFF_TEXTURE => s.cliff_texture = long as i32,
             tok::DECLARE_RANDOM_MAP_TERRAIN => {
                 if longs.len() == 2 && !l.terrains.iter().any(|t| t.id as i32 == long) {
-                    l.terrains.push(EeRmapScriptTerrain { id: long as c_long, textures: [second as c_long; 31] });
+                    l.terrains.push(EeRmapScriptTerrain { id: long as i32, textures: [second as i32; 31] });
                 }
             }
             tok::RANDOM_MAP_TERRAIN_RANGE => {
@@ -1168,7 +1154,7 @@ impl<H: ScriptHost> Reader<'_, H> {
                         let (low, high) = (longs[1].wrapping_add(10) as u32, longs[2].wrapping_add(10) as u32);
                         if low <= 30 && high <= 30 && low <= high {
                             for j in low..=high {
-                                t.textures[j as usize] = longs[3] as c_long;
+                                t.textures[j as usize] = longs[3] as i32;
                             }
                         }
                     }
@@ -1177,9 +1163,9 @@ impl<H: ScriptHost> Reader<'_, H> {
             tok::CONVERGENT_SAMPLE_SIZE => s.convergent_sample_size = float,
             tok::CONVERGENT_THRESHOLD => s.convergent_threshold = float,
             tok::MAX_LOOP_COUNT => s.max_loop_count = unsigned,
-            tok::MAX_ITERATIONS_CLUMP_GROWTH => s.max_iterations_clump_growth = long as c_long,
+            tok::MAX_ITERATIONS_CLUMP_GROWTH => s.max_iterations_clump_growth = long as i32,
             tok::MAP_CHARACTERISTICS => {
-                s.map_characteristics = longs.iter().fold(0u32, |acc, &v| acc | v as u32) as c_ulong;
+                s.map_characteristics = longs.iter().fold(0u32, |acc, &v| acc | v as u32) as u32;
             }
             tok::FILTER_HEIGHT_MAP => s.filter_height_map = long > 0,
             tok::TESTING_LAND_DISTRIBUTION => s.testing_land_distribution = long > 0,
@@ -1189,8 +1175,8 @@ impl<H: ScriptHost> Reader<'_, H> {
 }
 
 /// SetDefaults: every setting a script can set, before the script is read.
-fn set_defaults(s: &mut EeRmapScriptScalars, kind_spacing: &mut [[c_ulong; 2]; OBJECT_KINDS]) {
-    *kind_spacing = [[0, u32::MAX as c_ulong]; OBJECT_KINDS];
+fn set_defaults(s: &mut EeRmapScriptScalars, kind_spacing: &mut [[u32; 2]; OBJECT_KINDS]) {
+    *kind_spacing = [[0, u32::MAX as u32]; OBJECT_KINDS];
     s.resource_per_player = [0; OBJECT_KINDS];
     s.resource_per_neutral_land = [0; OBJECT_KINDS];
     s.resource_terrain_texture = [-1; OBJECT_KINDS];
@@ -1275,7 +1261,7 @@ pub fn read_script<H: ScriptHost>(
     host: &mut H,
     tables: &ScriptTables,
     scalars: &mut EeRmapScriptScalars,
-    kind_spacing: &mut [[c_ulong; 2]; OBJECT_KINDS],
+    kind_spacing: &mut [[u32; 2]; OBJECT_KINDS],
     name: &[u8],
 ) -> ScriptLists {
     let mut r = Reader {
@@ -1369,73 +1355,20 @@ pub fn read_script<H: ScriptHost>(
     lists.tree_types = lists
         .tree_types
         .iter()
-        .filter_map(|&t| forests.iter().position(|f| f.id as i32 == t as i32).map(|i| i as c_long))
+        .filter_map(|&t| forests.iter().position(|f| f.id as i32 == t as i32).map(|i| i as i32))
         .collect();
     lists
 }
 
 // ---------------------------------------------------------------------------------------------- the C interface
 
-/// One named table entry: a unit (`value` its `mSize`), a terrain or a cliff (`value` its `mValue`).
-#[repr(C)]
-pub struct EeRmapScriptName {
-    pub text: *const c_char,
-    pub length: u32,
-    pub value: i32,
-}
-
-/// The bytes of one script file, filled by the host's `read` through `ee_rmap_script_bytes_push`.
+/// The bytes of one script file, filled by the host's `read`.
 pub struct EeRmapScriptBytes(pub(crate) Vec<u8>);
 
-/// The game's side of a read.
-#[repr(C)]
-pub struct EeRmapScriptHost {
-    pub context: *mut c_void,
-    /// Reads `<script directory>/<name>.rmv` (`name` a C string) into `sink` -> false when the file is missing.
-    pub read: unsafe extern "C" fn(context: *mut c_void, name: *const c_char, sink: *mut EeRmapScriptBytes) -> bool,
-    pub draw_long: unsafe extern "C" fn(context: *mut c_void, minimum: c_long, maximum: c_long) -> c_long,
-    pub draw_float: unsafe extern "C" fn(context: *mut c_void, minimum: f32, maximum: f32) -> f32,
-}
-
-/// A read's lists, as pointers into the returned handle (valid until `ee_rmap_script_free`).
-#[repr(C)]
-pub struct EeRmapScriptOutput {
-    pub flat_area_top: f32,
-    pub flat_area_left: f32,
-    pub flat_area_bottom: f32,
-    pub flat_area_right: f32,
-    pub features: *const EeRmapScriptFeature,
-    pub feature_count: u32,
-    pub walls: *const EeRmapScriptWall,
-    pub wall_count: u32,
-    pub terrains: *const EeRmapScriptTerrain,
-    pub terrain_count: u32,
-    pub regions: *const EeRmapScriptRegion,
-    pub region_count: u32,
-    pub animals: *const c_ulong,
-    pub animal_count: u32,
-    pub forests: *const EeRmapScriptForest,
-    pub forest_count: u32,
-    pub forest_trees: *const c_ulong,
-    pub tree_types: *const c_long,
-    pub tree_type_count: u32,
-    pub kinds: *const EeRmapScriptKind,
-    pub kind_count: u32,
-    pub kind_ids: *const c_long,
-    pub kind_id_count: u32,
-    pub slots: *const EeRmapScriptSlot,
-    pub slot_count: u32,
-    pub rules: *const EeRmapScriptRule,
-    pub rule_count: u32,
-}
-
-/// Appends `length` bytes to a read's file text.
-///
-/// # Safety
-/// `sink` is the sink the host's `read` received; `bytes` holds `length` readable bytes.
-pub unsafe fn ee_rmap_script_bytes_push(sink: *mut EeRmapScriptBytes, bytes: *const u8, length: usize) {
-    if length != 0 {
-        (*sink).0.extend_from_slice(std::slice::from_raw_parts(bytes, length));
+impl EeRmapScriptBytes {
+    /// Appends `bytes` to a read's file text.
+    pub fn push(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
     }
 }
 
@@ -1579,7 +1512,7 @@ mod tests {
         }
     }
 
-    fn run(host: &mut TestHost, script: &str) -> (EeRmapScriptScalars, [[c_ulong; 2]; 7], ScriptLists) {
+    fn run(host: &mut TestHost, script: &str) -> (EeRmapScriptScalars, [[u32; 2]; 7], ScriptLists) {
         host.files.insert(b"main".to_vec(), script.as_bytes().to_vec());
         let tables = ScriptTables {
             units: vec![(b"Villager".to_vec(), 1), (b"TownCenter".to_vec(), 4), (b"Wall".to_vec(), 1)],
@@ -1622,7 +1555,7 @@ mod tests {
     fn defaults_and_rescaling() {
         let mut host = TestHost::default();
         let (s, spacing, lists) = run(&mut host, "");
-        assert_eq!(spacing, [[0, u32::MAX as c_ulong]; 7]);
+        assert_eq!(spacing, [[0, u32::MAX as u32]; 7]);
         assert_eq!(s.elevation_unit, 1.0 / 30.0);
         assert_eq!(s.flat_elevation, (0.0 + 10.0) * (1.0f32 / 30.0));
         assert_eq!(s.shallows_elevation, (-1.0f32 + 10.0) * (1.0f32 / 30.0) - 0.00001);

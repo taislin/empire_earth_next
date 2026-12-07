@@ -8,19 +8,17 @@
 
 use ee_base::math::um::lrintf;
 use std::ffi::CStr;
-use std::os::raw::{c_long, c_ulong};
 
 /// `EEStormType`'s kinds.
-pub(crate) const STORM_UNKNOWN: c_long = 0;
-pub(crate) const STORM_RAIN: c_long = 1;
-pub(crate) const STORM_SNOW: c_long = 2;
-pub(crate) const STORM_HURRICANE: c_long = 3;
-pub(crate) const STORM_BLIZZARD: c_long = 4;
+pub(crate) const STORM_UNKNOWN: i32 = 0;
+pub(crate) const STORM_RAIN: i32 = 1;
+pub(crate) const STORM_SNOW: i32 = 2;
+pub(crate) const STORM_HURRICANE: i32 = 3;
+pub(crate) const STORM_BLIZZARD: i32 = 4;
 /// `kStormMaximumStay`.
 const MAXIMUM_STAY: f32 = 45000.0;
 
 /// The storm's plain members (names and order the C++ class's).
-#[repr(C)]
 #[allow(non_snake_case)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeAppStormFields {
@@ -31,12 +29,12 @@ pub struct EeAppStormFields {
     /// = 0.02: the fade's relative step
     pub mStep: f32,
     /// the kind (1..4)
-    pub mType: c_long,
+    pub mType: i32,
     /// = 1; the step's state (2 routing, 3 moving, 4 pausing, 5 dying, 6 over, 7 lingering, 8 to route again)
-    pub mState: c_long,
-    pub mNextMoveTime: c_ulong,
+    pub mState: i32,
+    pub mNextMoveTime: u32,
     /// = -1
-    pub mEndTime: c_ulong,
+    pub mEndTime: u32,
     /// a hurricane or a blizzard
     pub mIsSevere: bool,
 }
@@ -52,13 +50,13 @@ pub trait StormHost {
     /// the path's length
     fn path_len(&mut self) -> usize;
     /// the effect's centre's squared distance to the path's last point (`goal` false) or to the goal
-    fn distance_squared(&mut self, goal: bool) -> c_long;
+    fn distance_squared(&mut self, goal: bool) -> i32;
     /// `mPath.pop_back()`
     fn pop_path(&mut self);
     /// the effect moved to the path's last point (`goal` false) or to the goal, within the storm's area
     fn move_to(&mut self, goal: bool);
     /// the effect's tile count
-    fn tile_count(&mut self) -> c_ulong;
+    fn tile_count(&mut self) -> u32;
     /// the effect ended (its elapsed time its duration)
     fn end_effect(&mut self);
     /// the effect's intensity
@@ -73,7 +71,7 @@ pub trait StormHost {
 }
 
 /// `GetTypeName`.
-pub fn type_name(kind: c_long) -> &'static CStr {
+pub fn type_name(kind: i32) -> &'static CStr {
     match kind {
         STORM_UNKNOWN => c"Unknown",
         STORM_RAIN => c"Rain",
@@ -89,7 +87,7 @@ pub fn type_name(kind: c_long) -> &'static CStr {
 }
 
 /// The constructor's members for a kind (a known kind then begins).
-pub fn new_fields(kind: c_long) -> EeAppStormFields {
+pub fn new_fields(kind: i32) -> EeAppStormFields {
     EeAppStormFields {
         mTargetIntensity: 1.0,
         mIntensity: 1.0,
@@ -145,14 +143,14 @@ pub fn shrink(s: &mut EeAppStormFields, h: &mut impl StormHost) {
 }
 
 /// `lrintf(speed * f) + time`, the C++'s unsigned sum.
-fn later(h: &mut impl StormHost, f: f32, time: c_ulong) -> c_ulong {
+fn later(h: &mut impl StormHost, f: f32, time: u32) -> u32 {
     let speed = h.game_speed();
-    (lrintf(speed * f) as c_long as c_ulong).wrapping_add(time)
+    (lrintf(speed * f) as i32 as u32).wrapping_add(time)
 }
 
 /// `Step(time)`: follows the route to the goal, lingers, then dies away (also at the end time); the intensity fades
 /// toward the target (always 0.4 while alive: the hour is fixed at 10).
-pub fn step(s: &mut EeAppStormFields, h: &mut impl StormHost, time: c_ulong) {
+pub fn step(s: &mut EeAppStormFields, h: &mut impl StormHost, time: u32) {
     let hour = 10.0f32;
     let mut intensity = 0.4f32;
     let severe = s.mType == STORM_BLIZZARD || s.mType == STORM_HURRICANE;
@@ -238,22 +236,22 @@ pub fn step(s: &mut EeAppStormFields, h: &mut impl StormHost, time: c_ulong) {
 }
 
 /// The AI's tile kinds (ee/EEAIKindIDs.h) the planners price.
-const LAND: c_long = 1;
-const WATER: c_long = 2;
-const CLIFF: c_long = 3;
-const FOREST: c_long = 4;
-const MAP_EDGE: c_long = 6;
-const SHALLOWS: c_long = 7;
-const SHALLOWS_SHORE: c_long = 8;
-const SHALLOWS_NEAR_SHORE: c_long = 9;
-const SHORE: c_long = 10;
-const NEAR_SHORE: c_long = 11;
-const WALL: c_long = 0xd;
-const GATE: c_long = 0xe;
-const SPACE: c_long = 0xf;
+const LAND: i32 = 1;
+const WATER: i32 = 2;
+const CLIFF: i32 = 3;
+const FOREST: i32 = 4;
+const MAP_EDGE: i32 = 6;
+const SHALLOWS: i32 = 7;
+const SHALLOWS_SHORE: i32 = 8;
+const SHALLOWS_NEAR_SHORE: i32 = 9;
+const SHORE: i32 = 10;
+const NEAR_SHORE: i32 = 11;
+const WALL: i32 = 0xd;
+const GATE: i32 = 0xe;
+const SPACE: i32 = 0xf;
 
 /// A route step's base: 1 within a sector, else 10 straight or 14 diagonal between sector centres.
-fn base_cost(other_sector: bool, straight: bool) -> c_long {
+fn base_cost(other_sector: bool, straight: bool) -> i32 {
     if other_sector {
         if straight {
             10
@@ -267,7 +265,7 @@ fn base_cost(other_sector: bool, straight: bool) -> c_long {
 
 /// `EEAIGPGModifierStormRoutePlannerSnow::GetCost`: cheap over cliffs and hills, dear over forest, shallows and the
 /// map edge (`hill`: the step's tile is on a hill; asked only for land, walls and gates).
-pub fn snow_cost(other_sector: bool, straight: bool, kind: c_long, hill: &mut impl FnMut() -> bool) -> c_long {
+pub fn snow_cost(other_sector: bool, straight: bool, kind: i32, hill: &mut impl FnMut() -> bool) -> i32 {
     let cost = base_cost(other_sector, straight);
     match kind {
         LAND => {
@@ -292,7 +290,7 @@ pub fn snow_cost(other_sector: bool, straight: bool, kind: c_long, hill: &mut im
 }
 
 /// `EEAIGPGModifierStormRoutePlannerRain::GetCost`: cheap along shores, dear over water, cliffs and the map edge.
-pub fn rain_cost(other_sector: bool, straight: bool, kind: c_long) -> c_long {
+pub fn rain_cost(other_sector: bool, straight: bool, kind: i32) -> i32 {
     let cost = base_cost(other_sector, straight);
     match kind {
         WATER | SHALLOWS | CLIFF => cost + 20,

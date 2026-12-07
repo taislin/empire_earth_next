@@ -160,7 +160,7 @@ fn layout_host(_: *mut c_void, op: Op, a: isize, b: isize, c: isize, _: isize) -
 /// original deleted the member (after the cursor, before the timer children and the children).
 #[test]
 fn the_container_owns_its_child_layout() {
-    use crate::layoutobj::{basic_init, EeWonLayout, EeWonLayoutKind, EeWonLayoutMgrCall as M};
+    use crate::layoutobj::{basic_init, EeWonLayoutKind, EeWonLayoutMgrCall as M, LayoutRef};
     world(4);
     LAYOUT_LOG.with(|l| l.borrow_mut().clear());
     let t = ct();
@@ -168,10 +168,9 @@ fn the_container_owns_its_child_layout() {
     t.add_child(2);
     // a size-at-least instruction on child 2 (10 x 10, pads 30 and 40), group 0: run at once on the container, then held
     let init = basic_init(EeWonLayoutKind::SizeAtLeast, 2, 0, 30, 40, 0, false, false);
-    let lay_h = EeWonLayout::new_handle(std::ptr::null_mut(), Some(layout_host), &init);
-    let lay = handles::lookup::<EeWonLayout>(lay_h as usize).unwrap();
+    let lay = LayoutRef::new(std::ptr::null_mut(), Some(layout_host), &init);
     lay.add(2);
-    t.layout_call(M::AddChildLayout, 0x700, lay_h as isize, 0);
+    t.layout_call(M::AddChildLayout, 0x700, lay.id() as isize, 0);
     assert!(lay.enabled() && lay.group() == 0);
     // a layout point: its parent is the container, and the manager holds it
     t.layout_call(M::AddLayoutPoint, 3, 0, 0);
@@ -181,9 +180,8 @@ fn the_container_owns_its_child_layout() {
         ["LaySetSizeAtLeast 2 40 50", "LayHold 1792 0 0", "ChildHold 3 0 0"]
     );
     // another group starts disabled; EnableLayoutInstructions turns it on
-    let other_h = EeWonLayout::new_handle(std::ptr::null_mut(), Some(layout_host), &init);
-    let other = handles::lookup::<EeWonLayout>(other_h as usize).unwrap();
-    t.layout_call(M::AddChildLayout, 0x701, other_h as isize, 5);
+    let other = LayoutRef::new(std::ptr::null_mut(), Some(layout_host), &init);
+    t.layout_call(M::AddChildLayout, 0x701, other.id() as isize, 5);
     assert!(!other.enabled() && other.group() == 5);
     t.layout_call(M::EnableInstructions, 5, 1, 0);
     assert!(other.enabled());
@@ -210,8 +208,8 @@ fn the_container_owns_its_child_layout() {
     LAYOUT_LOG.with(|l| l.borrow_mut().clear());
     MOCK.with(|m| m.borrow_mut().log.clear());
     t.destroy();
-    crate::layoutobj::ee_won_layout_free(lay_h);
-    crate::layoutobj::ee_won_layout_free(other_h);
+    drop(lay);
+    drop(other);
     assert_eq!(
         LAYOUT_LOG.with(|l| l.borrow().clone()),
         ["ChildRelease 3 0 0", "LayRelease 1792 0 0", "LayRelease 1793 0 0"]
@@ -287,7 +285,7 @@ struct Replay {
     /// event's type, button flags and control id (the dialog golden), 13 the event's component (the tab golden)
     env: [i64; 20],
     scheme: isize,
-    cts: [usize; CTS + 1],
+    cts: [Option<ContainerRef>; CTS + 1],
     dlg: usize,
     failure: Option<String>,
 }
@@ -319,9 +317,9 @@ pub(crate) fn env_of(k: usize) -> i64 {
     with(|r| r.env[k])
 }
 
-/// The replay's container `id`'s Rust object (0 when there is none).
-pub(crate) fn ct_ptr(id: usize) -> usize {
-    with(|r| r.cts[id])
+/// The replay's container `id`'s Rust object id (0 when there is none).
+pub(crate) fn ct_ptr(id: usize) -> isize {
+    with(|r| r.cts[id].as_ref().map_or(0, |c| c.id()))
 }
 
 fn with<R>(f: impl FnOnce(&mut Replay) -> R) -> R {
@@ -348,9 +346,8 @@ pub(crate) fn nums(l: &str) -> Vec<i64> {
     l.split_whitespace().skip(1).filter_map(|w| w.trim_start_matches('@').parse().ok()).collect()
 }
 
-fn ct_of(id: isize) -> Option<std::sync::Arc<EeWonContainer>> {
-    let p = with(|r| if (1..=CTS as isize).contains(&id) { r.cts[id as usize] } else { 0 });
-    handles::lookup::<EeWonContainer>(p)
+fn ct_of(id: isize) -> Option<ContainerRef> {
+    with(|r| if (1..=CTS as isize).contains(&id) { r.cts[id as usize].clone() } else { None })
 }
 
 fn apply_set(n: &[i64]) {
@@ -492,7 +489,13 @@ pub(crate) fn replay_host(comp: *mut c_void, op: Op, a: isize, b: isize, c: isiz
             return ct_of(p).map_or(0, |t| t.next_child(a, b != 0, c != 0));
         }
         Op::CtContainerOf => {
-            return with(|r| if (1..=CTS as isize).contains(&a) { r.cts[a as usize] as isize } else { 0 })
+            return with(|r| {
+                if (1..=CTS as isize).contains(&a) {
+                    r.cts[a as usize].as_ref().map_or(0, |c| c.id())
+                } else {
+                    0
+                }
+            })
         }
         Op::GetMousePos => {
             let (x, y) = with(|r| (r.env[3], r.env[4]));
@@ -596,17 +599,17 @@ pub(crate) fn replay_with(seq: &[&'static str], ext: Option<Ext>) -> Option<Stri
             "env" => apply_env(&n),
             "set" => apply_set(&n),
             "new" => {
-                let t = handles::insert(EeWonContainer::new(n[0] as *mut c_void, Some(replay_host), false));
-                with(|r| r.cts[n[0] as usize] = t as usize);
+                let t = ContainerRef::new(n[0] as *mut c_void, Some(replay_host), false);
+                with(|r| r.cts[n[0] as usize] = Some(t));
             }
             "free" => {
-                let p = with(|r| std::mem::take(&mut r.cts[n[0] as usize]));
-                if let Some(c) = handles::remove::<EeWonContainer>(p) {
+                let c = with(|r| r.cts[n[0] as usize].take());
+                if let Some(c) = c {
                     c.destroy();
                 }
             }
             "dialog" => {
-                let ct = with(|r| r.cts[1]) as *const EeWonContainer;
+                let ct = ct_ptr(1);
                 let d = Box::into_raw(Box::new(EeWonDialog::new(
                     std::ptr::dangling_mut::<c_void>(),
                     Some(replay_host),
@@ -680,10 +683,7 @@ pub(crate) fn replay_with(seq: &[&'static str], ext: Option<Ext>) -> Option<Stri
             r.dlg = 0;
         }
         for p in r.cts.iter_mut() {
-            if *p != 0 {
-                handles::remove::<EeWonContainer>(*p);
-                *p = 0;
-            }
+            let _ = p.take();
         }
     });
     REPLAY.with(|r| r.borrow_mut().take().and_then(|r| r.failure))

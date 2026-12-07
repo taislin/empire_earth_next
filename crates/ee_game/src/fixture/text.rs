@@ -2,8 +2,6 @@
 //! the numbers of the test switches (`strtoull`, `strtol`), the ui-state file's escaped texts and id lists, the
 //! frame's BMP header and the files written in the C library's text mode.
 
-use std::os::raw::{c_long, c_ulong};
-
 fn is_space(c: u8) -> bool {
     c == b' ' || (b'\t'..=b'\r').contains(&c)
 }
@@ -55,17 +53,17 @@ impl<'a> Scan<'a> {
         Some((negative, v))
     }
     /// `%lu`: a minus negates (wrapping); saturated at `ULONG_MAX`.
-    pub fn ulong(&mut self) -> Option<c_ulong> {
+    pub fn ulong(&mut self) -> Option<u32> {
         let (negative, v) = self.number()?;
-        let v = if v > u128::from(c_ulong::MAX) { c_ulong::MAX } else { v as c_ulong };
+        let v = if v > u128::from(u32::MAX) { u32::MAX } else { v as u32 };
         Some(if negative { v.wrapping_neg() } else { v })
     }
     /// `%ld`: saturated at the type's range.
-    pub fn long(&mut self) -> Option<c_long> {
+    pub fn long(&mut self) -> Option<i32> {
         let (negative, v) = self.number()?;
-        let v = v.min(u128::from(c_long::MAX as u64) + 1) as i128;
+        let v = v.min(u128::from(i32::MAX as u64) + 1) as i128;
         let v = if negative { -v } else { v };
-        Some(v.clamp(i128::from(c_long::MIN), i128::from(c_long::MAX)) as c_long)
+        Some(v.clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32)
     }
     /// `%Ns`: up to `max` characters that are not blanks.
     pub fn word(&mut self, max: usize) -> Option<String> {
@@ -170,7 +168,7 @@ pub fn strtol10(text: &str) -> (i64, bool) {
         Some((negative, v)) => {
             let v = v.min(u128::from(u64::MAX)) as i128;
             let v = if negative { -v } else { v };
-            (v.clamp(i128::from(c_long::MIN), i128::from(c_long::MAX)) as i64, s.at == text.len())
+            (v.clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i64, s.at == text.len())
         }
         None => (0, text.is_empty()),
     }
@@ -178,10 +176,10 @@ pub fn strtol10(text: &str) -> (i64, bool) {
 
 /// EE_TEST_TIME_FACTOR's text -> (numerator, denominator); None when it is not "N", "N/D" or a decimal with up to
 /// three places counted (`"%lu/%lu"`, then `"%lu.%7[0-9]"`).
-pub fn time_factor(text: &str) -> Option<(c_ulong, c_ulong)> {
+pub fn time_factor(text: &str) -> Option<(u32, u32)> {
     let mut s = Scan::new(text.as_bytes());
     let num = s.ulong();
-    let mut den: c_ulong = 1;
+    let mut den: u32 = 1;
     if num.is_some() && s.at < s.b.len() && s.b[s.at] == b'/' {
         s.at += 1;
         if let Some(d) = s.ulong() {
@@ -205,7 +203,7 @@ pub fn time_factor(text: &str) -> Option<(c_ulong, c_ulong)> {
                 }
             }
             for &d in places.iter().take(3) {
-                num = num.wrapping_mul(10).wrapping_add(c_ulong::from(d - b'0'));
+                num = num.wrapping_mul(10).wrapping_add(u32::from(d - b'0'));
                 den = den.wrapping_mul(10);
             }
         }

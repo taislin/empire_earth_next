@@ -10,8 +10,6 @@ pub use crate::modelobj::EeWonModelCursor;
 // three list boxes' lines (ee/EEUICWonNet*Box.h); each C++ class derives from its record (its first and only base,
 // so the object's address is the record's); wonnet.rs and wonfront.rs read and write the fields
 
-use std::os::raw::{c_long, c_ulong};
-
 /// `EEWonNetGameInfo`'s numbers (the original's +0x3c..+0x4c, after the three texts).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -30,9 +28,9 @@ pub struct EeWonNetInfoFields {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeWonFrontGamesFields {
     /// EEAWonNet::Virtual4 0x564a: the action's mL84
-    pub mHumans: c_long,
+    pub mHumans: i32,
     /// likewise mL88
-    pub mPlayers: c_long,
+    pub mPlayers: i32,
     /// joining asks for the password first
     pub mHasPassword: bool,
     pub mIsPrivate: bool,
@@ -45,9 +43,9 @@ pub struct EeWonFrontGamesFields {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeWonFrontRoomsFields {
     /// the action's mL84
-    pub mNumPlayers: c_long,
+    pub mNumPlayers: i32,
     /// the action's mL8C
-    pub mNumGames: c_long,
+    pub mNumGames: i32,
 }
 
 /// A stat box line's eight dwords (`EEUICWNSBStat`, the original's +0x14..+0x30, after the text: DrawTextA prints
@@ -55,15 +53,15 @@ pub struct EeWonFrontRoomsFields {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeWonFrontStatFields {
-    pub mL14: c_ulong,
-    pub mL18: c_ulong,
+    pub mL14: u32,
+    pub mL18: u32,
     /// the divisor
-    pub mNumGames: c_ulong,
-    pub mL20: c_ulong,
-    pub mL24: c_ulong,
-    pub mL28: c_ulong,
+    pub mNumGames: u32,
+    pub mL20: u32,
+    pub mL24: u32,
+    pub mL28: u32,
     /// Refresh: -6
-    pub mL2C: c_long,
+    pub mL2C: i32,
     /// seconds times mNumGames
-    pub mTotalTime: c_ulong,
+    pub mTotalTime: u32,
 }

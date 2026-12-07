@@ -19,7 +19,7 @@ struct Surf {
     desc: EeGeSurfaceDescription,
     screen: usize,
     next: usize,
-    shift: c_ulong,
+    shift: u32,
 }
 
 struct Obj {
@@ -124,7 +124,7 @@ fn parse_desc(t: &str) -> EeGeSurfaceDescription {
 }
 
 /// The fakes' surface: a chain of halving levels, each holding the next (serials in construction order).
-fn new_surface(desc: EeGeSurfaceDescription, screen: usize, levels: c_long) -> usize {
+fn new_surface(desc: EeGeSurfaceDescription, screen: usize, levels: i32) -> usize {
     let s = with(|w| {
         w.serial += 1;
         let s = w.serial;
@@ -154,7 +154,7 @@ fn surf(s: usize) -> Surf {
     with(|w| w.objects[&s].surf.unwrap())
 }
 
-fn bytes_per_row(d: &EeGeSurfaceDescription) -> c_ulong {
+fn bytes_per_row(d: &EeGeSurfaceDescription) -> u32 {
     (d.width + 1) * if d.pixel_depth == 32 { 4 } else { 2 }
 }
 
@@ -244,7 +244,7 @@ fn rect(r: &GeRectangle) -> String {
     format!("({} {} {} {})", bits(r.left), bits(r.top), bits(r.right), bits(r.bottom))
 }
 
-unsafe extern "C" fn host(owner: *mut c_void, op: EeGeTexOp, obj: *mut c_void, a: isize, b: isize, c: isize) -> isize {
+unsafe fn host(owner: *mut c_void, op: EeGeTexOp, obj: *mut c_void, a: isize, b: isize, c: isize) -> isize {
     let o = obj as usize;
     let _ = owner;
     match op {
@@ -265,7 +265,7 @@ unsafe extern "C" fn host(owner: *mut c_void, op: EeGeTexOp, obj: *mut c_void, a
         EeGeTexOp::SurfLogicalShift => surf(o).shift as isize,
         EeGeTexOp::SurfSetLogicalShift => {
             emit(format!("SetLogicalShift {} {a}", name(o)));
-            with(|w| w.objects.get_mut(&o).unwrap().surf.as_mut().unwrap().shift = a as c_ulong);
+            with(|w| w.objects.get_mut(&o).unwrap().surf.as_mut().unwrap().shift = a as u32);
             0
         }
         EeGeTexOp::SurfLock => {
@@ -480,8 +480,8 @@ fn act(line: &str) {
             let mut d = parse_desc(&f[3..11].join(" "));
             let screen: usize = f[11][1..].parse().unwrap();
             let mips = f[13] == "1";
-            let drop: c_long = f[15].parse().unwrap();
-            let format: c_ulong = f[17].parse().unwrap();
+            let drop: i32 = f[15].parse().unwrap();
+            let format: u32 = f[17].parse().unwrap();
             // SAFETY: a live texture
             let r = unsafe { EeGeTexture::load(tex(t), FILE, &mut d, screen, mips, drop, format) };
             emit(format!("= {r} {}", desc_text(&d)));
@@ -508,7 +508,7 @@ fn act(line: &str) {
         "SetStage" => {
             emit(line.to_string());
             let which: u32 = f[3].parse().unwrap();
-            let mode: c_ulong = f[4].parse().unwrap();
+            let mode: u32 = f[4].parse().unwrap();
             let p = tex(t);
             let field = match which {
                 0 => EeGeTexStageField::AlphaMode,
@@ -550,7 +550,7 @@ fn act(line: &str) {
             } else {
                 let d = parse_desc(&f[4..12].join(" "));
                 let screen: usize = f[12][1..].parse().unwrap();
-                let levels: c_long = f[14].parse().unwrap();
+                let levels: i32 = f[14].parse().unwrap();
                 let s = new_surface(d, screen, levels);
                 emit(format!("do SetSurface {} {} {} W{screen} levels {levels}", name(t), name(s), desc_text(&d)));
                 // SAFETY: a live texture
@@ -561,7 +561,7 @@ fn act(line: &str) {
         }
         "Lock" => {
             emit(line.to_string());
-            let (mut m, mut bpr) = (0usize, 0 as c_ulong);
+            let (mut m, mut bpr) = (0usize, 0_u32);
             // SAFETY: a live texture
             let r = unsafe { EeGeTexture::lock(tex(t), &mut m, &mut bpr) };
             let surface = get(t, EeGeTexVal::Surface) as usize;

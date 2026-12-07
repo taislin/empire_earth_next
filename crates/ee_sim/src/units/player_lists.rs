@@ -17,20 +17,18 @@
 
 use crate::units::player_save::{EeUnitsPlayerSaveFn, EeUnitsPlayerSaveIo, PlayerSaveHost};
 use std::ffi::c_void;
-use std::os::raw::{c_long, c_ulong};
 
-/// `EEWUnitsOffMapInfo`: a unit taken off the map (its C++ names and types; the callers set `mReason`).
-#[repr(C)]
+/// `EEWUnitsOffMapInfo`: a unit taken off the map (the callers set `mReason`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeUnitsOffMapInfo {
     /// the tile it left (`EETileLocation`: x, y; saved)
-    pub mLocation: [c_long; 2],
+    pub mLocation: [i32; 2],
     /// the unit (`RTSUnit*`, referenced; its id while loading)
     pub mUnit: *mut c_void,
     /// the game time it left (saved)
-    pub mTime: c_ulong,
+    pub mTime: u32,
     /// why (1..7: the transports, the calamities, the scenario's effect; saved)
-    pub mReason: c_long,
+    pub mReason: i32,
 }
 
 impl Default for EeUnitsOffMapInfo {
@@ -232,7 +230,7 @@ impl EeUnitsPlayerLists {
     }
 
     /// `AddOffMapUnit`: a record of `unit` (referenced) at its tile and the game time.
-    pub fn off_map_add(&mut self, h: &mut dyn ListsHost, unit: u64, x: c_long, y: c_long, time: c_ulong) {
+    pub fn off_map_add(&mut self, h: &mut dyn ListsHost, unit: u64, x: i32, y: i32, time: u32) {
         if unit == 0 {
             return;
         }
@@ -294,9 +292,9 @@ fn release(h: &mut dyn ListsHost, r: &EeUnitsOffMapInfo) {
 /// `EEWUnitsOffMapInfo::Load`: the unit's id (stored whatever the read returned), the tile, the time, the reason;
 /// the first error.
 pub fn off_map_load(r: &mut EeUnitsOffMapInfo, f: &mut dyn PlayerSaveHost) -> i32 {
-    let mut id: c_ulong = c_ulong::MAX;
+    let mut id: u32 = u32::MAX;
     let mut result = f.read_ulong(&mut id);
-    r.mUnit = (id as u32 as usize) as *mut c_void;
+    r.mUnit = (id as usize) as *mut c_void;
     if result != 0 {
         return result;
     }
@@ -316,8 +314,7 @@ pub fn off_map_load(r: &mut EeUnitsOffMapInfo, f: &mut dyn PlayerSaveHost) -> i3
 
 /// `EEWUnitsOffMapInfo::Save`: the unit's id (-1 none), the tile, the time, the reason; the first error.
 pub fn off_map_save(r: &EeUnitsOffMapInfo, h: &mut dyn ListsHost, f: &mut dyn PlayerSaveHost) -> i32 {
-    let id =
-        if r.mUnit.is_null() { c_ulong::MAX } else { h.call(EE_UNITS_LISTS_HOST_UNIT_ID, r.mUnit as u64) as c_ulong };
+    let id = if r.mUnit.is_null() { u32::MAX } else { h.call(EE_UNITS_LISTS_HOST_UNIT_ID, r.mUnit as u64) as u32 };
     let mut result = f.write_ulong(id);
     if result != 0 {
         return result;
@@ -351,21 +348,17 @@ impl ListsHost for Ffi {
 #[cfg(not(test))]
 fn ffi_call(op: i32, value: u64) -> u64 {
     use crate::units::patrol_group::{game_dereference, reference};
-    // SAFETY: a live patrol group of the player's list; live units (the callers' contract)
-    unsafe {
-        match op {
-            EE_UNITS_LISTS_HOST_PG_REFERENCE => reference(value),
-            EE_UNITS_LISTS_HOST_PG_DEREFERENCE => game_dereference(value),
-            // the unit's `GetUnitID()` (its record's `mUnitID`)
-            EE_UNITS_LISTS_HOST_UNIT_ID => {
-                let at = value as usize + crate::world::heads::RTS_UNIT_FIELDS;
-                return (*(at as *const crate::world::unit_fields::EeUnitsRtsUnitFields)).mUnitID as u64;
-            }
-            EE_UNITS_LISTS_HOST_REFERENCE => crate::units::cu_fwd_view::unit_reference(value),
-            EE_UNITS_LISTS_HOST_DEREFERENCE => crate::units::cu_fwd_view::unit_dereference(value),
-            EE_UNITS_LISTS_HOST_UNIT_BY_ID => return crate::world::game_hooks::world_unit(value as u32),
-            _ => {}
+    match op {
+        EE_UNITS_LISTS_HOST_PG_REFERENCE => reference(value),
+        EE_UNITS_LISTS_HOST_PG_DEREFERENCE => game_dereference(value),
+        // the unit's `GetUnitID()` (its record's `mUnitID`)
+        EE_UNITS_LISTS_HOST_UNIT_ID => {
+            return crate::units::rec::with_unit(value, |u| u.rts.mUnitID as u64).unwrap_or(0);
         }
+        EE_UNITS_LISTS_HOST_REFERENCE => crate::units::cu_fwd_view::add_unit_ref(value),
+        EE_UNITS_LISTS_HOST_DEREFERENCE => crate::units::cu_fwd_view::release_unit_ref(value),
+        EE_UNITS_LISTS_HOST_UNIT_BY_ID => return crate::world::game_hooks::world_unit(value as u32),
+        _ => {}
     }
     0
 }
@@ -390,15 +383,20 @@ impl PlayerSaveHost for FileHost {
 /// Player `p`'s lists (its `mLists`).
 #[cfg(not(test))]
 pub fn player_lists(p: u64) -> *mut EeUnitsPlayerLists {
-    // SAFETY: a live player's member, made by its constructor (the callers' contract)
-    unsafe { (*crate::world::player_fields::objects_of(p)).mLists }
+    crate::units::player::with_player(p, |pl| pl.objects.mLists.as_ptr()).unwrap_or(std::ptr::null_mut())
+}
+
+/// Runs `f` mutably on player `p`'s lists (`mLists`).
+#[cfg(not(test))]
+pub(crate) fn with_lists_mut<R>(p: u64, f: impl FnOnce(&mut EeUnitsPlayerLists) -> R) -> R {
+    // SAFETY: a live player's lists, made by its constructor
+    f(unsafe { &mut *player_lists(p) })
 }
 
 /// One [`ListOp`] on player `p`'s list `list` (the game's hosts').
 #[cfg(not(test))]
 pub fn player_op(p: u64, list: u32, op: ListOp) -> u64 {
-    // SAFETY: a live player's lists; the units' and patrol groups' counts never reach them
-    unsafe { &mut *player_lists(p) }.apply(&mut Ffi, list, op)
+    with_lists_mut(p, |l| l.apply(&mut Ffi, list, op))
 }
 
 /// The player host's container operations (player.rs `EE_UNITS_PLAYER_*`: were EEPlayer.cpp's `EEPlayerHost` cases)
@@ -458,8 +456,7 @@ pub fn apply_vec(v: &mut Vec<u64>, list: u32, op: ListOp) -> u64 {
 /// Player `p`'s list `list`, copied (the game's readers outside the player).
 #[cfg(not(test))]
 pub fn player_list(p: u64, list: u32) -> Vec<u64> {
-    // SAFETY: a live player's lists
-    unsafe { &*player_lists(p) }.lists.get(list as usize).cloned().unwrap_or_default()
+    with_lists_mut(p, |l| l.lists.get(list as usize).cloned().unwrap_or_default())
 }
 
 /// The test hosts' lists: per player, with the references' calls (op, value) in order.
@@ -508,55 +505,30 @@ pub unsafe fn ee_units_lists_free(l: *mut EeUnitsPlayerLists) {
 }
 
 /// [`EeUnitsPlayerLists::add`]
-///
-/// # Safety
-/// `l` is live; a referenced list's `value` is a live unit.
-pub unsafe fn ee_units_lists_add(l: *mut EeUnitsPlayerLists, list: u32, value: u64) -> bool {
-    // SAFETY: the caller's contract; the host only touches the unit's count
-    unsafe { &mut *l }.add(&mut Ffi, list, value)
-}
-
-/// [`EeUnitsPlayerLists::has`]
-///
-/// # Safety
-/// `l` is live.
-pub unsafe fn ee_units_lists_has(l: *const EeUnitsPlayerLists, list: u32, value: u64) -> bool {
-    // SAFETY: the caller's contract
-    unsafe { &*l }.has(list, value)
+pub fn ee_units_lists_add(l: &mut EeUnitsPlayerLists, list: u32, value: u64) -> bool {
+    l.add(&mut Ffi, list, value)
 }
 
 /// The list's length.
-///
-/// # Safety
-/// `l` is live.
-pub unsafe fn ee_units_lists_len(l: *const EeUnitsPlayerLists, list: u32) -> usize {
-    // SAFETY: the caller's contract
-    unsafe { &*l }.lists.get(list as usize).map_or(0, Vec::len)
+pub fn ee_units_lists_len(l: &EeUnitsPlayerLists, list: u32) -> usize {
+    l.lists.get(list as usize).map_or(0, Vec::len)
 }
 
 /// Entry `i` (0 past the end).
-///
-/// # Safety
-/// `l` is live.
-pub unsafe fn ee_units_lists_at(l: *const EeUnitsPlayerLists, list: u32, i: usize) -> u64 {
-    // SAFETY: the caller's contract
-    unsafe { &*l }.lists.get(list as usize).and_then(|v| v.get(i)).copied().unwrap_or(0)
+pub fn ee_units_lists_at(l: &EeUnitsPlayerLists, list: u32, i: usize) -> u64 {
+    l.lists.get(list as usize).and_then(|v| v.get(i)).copied().unwrap_or(0)
 }
 
 /// `GetOffMapInfo(unit)`: the record (null none), live until the next off-map call.
-///
-/// # Safety
-/// `l` is live.
-pub unsafe fn ee_units_off_map_info(l: *mut EeUnitsPlayerLists, unit: u64) -> *mut EeUnitsOffMapInfo {
-    // SAFETY: the caller's contract (a boxed record: its address is stable)
-    unsafe { &mut *l }.off_map_find(unit).map_or(std::ptr::null_mut(), |r| r as *mut EeUnitsOffMapInfo)
+pub fn ee_units_off_map_info(l: &mut EeUnitsPlayerLists, unit: u64) -> *mut EeUnitsOffMapInfo {
+    l.off_map_find(unit).map_or(std::ptr::null_mut(), |r| r as *mut EeUnitsOffMapInfo)
 }
 
 /// An off-map records' operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OffMapOp {
     /// `AddOffMapUnit(unit)` at (`x`, `y`) and `time`
-    Add { unit: u64, x: c_long, y: c_long, time: c_ulong },
+    Add { unit: u64, x: i32, y: i32, time: u32 },
     /// `RemoveOffMapUnit(unit)`
     Remove { unit: u64 },
     /// the records deleted
@@ -594,7 +566,7 @@ impl EeUnitsPlayerLists {
     ///
     /// # Safety
     /// `f` is valid with `ctx` for the call; the primitives never reach the lists.
-    pub unsafe fn off_map_file(
+    pub fn off_map_file(
         &mut self,
         op: OffMapFile,
         ctx: *mut c_void,

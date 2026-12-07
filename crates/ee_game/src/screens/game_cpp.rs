@@ -12,7 +12,6 @@ use core::ffi::c_void;
 use core::fmt;
 
 /// Bytes handed to a shim (valid for the call): `ee/EEScreensShims.h`'s `EeScreensShimText`.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeScreensShimText {
     pub ptr: *const u8,
@@ -83,13 +82,13 @@ macro_rules! out_types {
 }
 out_types!(
     /// An `unsigned long&`.
-    EeScreensShimULongOut: core::ffi::c_ulong,
+    EeScreensShimULongOut: u32,
     /// A pointer out (`FSFileSpec*&`, as an address).
     EeScreensShimPtrOut: usize,
     /// An `int32_t*`.
     EeScreensShimI32Out: i32,
     /// A `long&`.
-    EeScreensShimLongOut: core::ffi::c_long,
+    EeScreensShimLongOut: i32,
     /// A `float*` (the C++ writes as many floats as the call says).
     EeScreensShimF32Out: f32
 );
@@ -1271,9 +1270,9 @@ shims! {
     fn mg_hot_key_pressed_event(key: usize, event: usize) = tk_direct::mg_hot_key_pressed_event;
     fn mg_hot_key_unpressed_event(key: usize, event: usize) = tk_direct::mg_hot_key_unpressed_event;
     // the screen events with arguments (cpp_events.rs)
-    fn ev_open_form(form: usize) -> core::ffi::c_long = ui14a_direct::ev_open_form;
+    fn ev_open_form(form: usize) -> i32 = ui14a_direct::ev_open_form;
     fn ev_load_unit(form: usize) = ui14a_direct::ev_load_unit;
-    fn ev_timer_expired() -> core::ffi::c_long = crate::screens::civ_whole_ffi::ee_screens_cb_timer_expired;
+    fn ev_timer_expired() -> i32 = crate::screens::civ_whole_ffi::ee_screens_cb_timer_expired;
     fn ev_end_cinematic() = ui14a_direct::ev_end_cinematic;
     fn mg_button_hot_key_down(button: usize) = ui15a_direct::mg_button_hot_key_down;
     fn mg_saved_groups_reset() = ui15a_direct::mg_saved_groups_reset;
@@ -1364,7 +1363,7 @@ shims! {
     fn mm_mouse_y(map: usize) -> f32 = obj_direct::mm_mouse_y;
     fn mm_form_mouse_x(map: usize) -> f32 = uit_direct::mm_form_mouse_x;
     fn mm_form_mouse_y(map: usize) -> f32 = uit_direct::mm_form_mouse_y;
-    fn mm_bounds() -> usize = mm_direct::mm_bounds;
+    fn mm_bounds_edge(edge: u32) -> f32 = mm_direct::mm_bounds_edge;
     fn mm_modifiers() -> u32 = input_direct::mm_modifiers;
     fn mm_action_mode(map: usize, mode: i64) = uit_direct::mm_action_mode;
     fn mm_action_point(map: usize, x: f32, y: f32) = ui15a_direct::mm_action_point;
@@ -1849,7 +1848,7 @@ shims! {
     fn sc_preferences_save() -> i32 = cpp_direct::sc_preferences_save;
     fn sc_pdcs_fill(form: usize, control: u32) = scr_direct::sc_pdcs_fill;
     // (the shim sweep: Rust called directly, by its symbol)
-    fn world_pause(pause: bool) -> core::ffi::c_long = crate::gamecpp::world::ee_gamecpp_world_pause;
+    fn world_pause(pause: bool) -> i32 = crate::gamecpp::world::ee_gamecpp_world_pause;
     fn sc_pdcs_control(index: u32) -> usize = scr_direct::sc_pdcs_control;
     fn sc_pdcs_clear_stats() = ui15a_direct::sc_pdcs_clear_stats;
     fn sc_pdcs_set_upgrades() = civ_direct2::sc_pdcs_set_upgrades;
@@ -2895,8 +2894,8 @@ shims! {
     fn ug_graphics_paused() -> bool = uit_direct::ug_graphics_paused;
     fn ug_can_buy_civ() -> bool = uit_world::ug_can_buy_civ;
     fn ug_custom_civs() -> bool = uit_direct::ug_custom_civs;
-    fn ug_civ_edit() -> core::ffi::c_long = crate::screens::civ_whole_ffi::ee_screens_cb_edit_civilization;
-    fn ug_civ_create(civ: usize, reload: bool) -> core::ffi::c_long = crate::screens::civ_whole_ffi::ee_screens_cb_create_civilization;
+    fn ug_civ_edit() -> i32 = crate::screens::civ_whole_ffi::ee_screens_cb_edit_civilization;
+    fn ug_civ_create(civ: usize, reload: bool) -> i32 = crate::screens::civ_whole_ffi::ee_screens_cb_create_civilization;
     // EEAEManager.cpp's Load and running state (area_effect_running.rs)
     fn aes_unit_complex(unit: usize) -> usize = civ_direct::aes_unit_complex;
     fn aes_own_count(unit: usize) -> usize = ae_direct::aes_own_count;

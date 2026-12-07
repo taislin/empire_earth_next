@@ -25,13 +25,30 @@ struct World {
     offscreen: isize,
 }
 
-thread_local! { static ME_PTR: std::cell::RefCell<isize> = const { std::cell::RefCell::new(0) }; }
+thread_local! {
+    static ME_PTR: std::cell::RefCell<isize> = const { std::cell::RefCell::new(0) };
+    static TEST_WINS: std::cell::RefCell<BTreeMap<usize, PlatWinRef>> = const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+fn keep(w: PlatWinRef) -> usize {
+    let id = w.id();
+    TEST_WINS.with(|m| m.borrow_mut().insert(id, w));
+    id
+}
+
+fn get_win(id: usize) -> PlatWinRef {
+    TEST_WINS.with(|m| m.borrow().get(&id).cloned().expect("live test platwin"))
+}
+
+fn drop_win(id: usize) {
+    TEST_WINS.with(|m| m.borrow_mut().remove(&id));
+}
 
 fn me_ptr() -> isize {
     ME_PTR.with(|p| *p.borrow())
 }
 
-extern "C" fn host(me: *mut c_void, op: EeWonPlatWinOp, a: isize, b: isize, c: isize, d: isize) -> isize {
+fn host(me: *mut c_void, op: EeWonPlatWinOp, a: isize, b: isize, c: isize, d: isize) -> isize {
     // SAFETY: the test's world
     let w = unsafe { &mut *(me as *mut World) };
     type O = EeWonPlatWinOp;
@@ -106,29 +123,29 @@ extern "C" fn host(me: *mut c_void, op: EeWonPlatWinOp, a: isize, b: isize, c: i
     0
 }
 
-fn win(world: &mut World) -> *mut EeWonPlatWin {
+fn win(world: &mut World) -> usize {
     let p = world as *mut World as *mut c_void;
     ME_PTR.with(|m| *m.borrow_mut() = p as isize);
-    ee_won_plat_win_new(p, host)
+    keep(PlatWinRef::new(p, host))
 }
 
-fn run(w: *mut EeWonPlatWin, c: EeWonPlatWinCall, a: isize, b: isize, cc: isize, d: isize) -> isize {
-    ee_won_plat_win(w, c, a, b, cc, d)
+fn run(w: usize, c: EeWonPlatWinCall, a: isize, b: isize, cc: isize, d: isize) -> isize {
+    get_win(w).call(c, a, b, cc, d)
 }
 
-fn create(w: *mut EeWonPlatWin, r: [i32; 4]) {
+fn create(w: usize, r: [i32; 4]) {
     run(w, EeWonPlatWinCall::Create, r.as_ptr() as isize, 0, 0, 0);
 }
 
-fn rect(w: *mut EeWonPlatWin, client: bool) -> [i32; 4] {
+fn rect(w: usize, client: bool) -> [i32; 4] {
     let mut r = [0i32; 4];
     run(w, EeWonPlatWinCall::GetRect, r.as_mut_ptr() as isize, isize::from(client), 0, 0);
     r
 }
 
-fn free(w: *mut EeWonPlatWin) {
+fn free(w: usize) {
     run(w, EeWonPlatWinCall::Destroy, 0, 0, 0, 0);
-    ee_won_plat_win_free(w);
+    drop_win(w);
 }
 
 #[test]
@@ -214,7 +231,7 @@ fn hiding_the_focus_window_moves_the_focus_to_its_visible_parent() {
     // a hidden parent takes no focus, a visible one does
     let mut pworld = World { has_wm: true, open: true, style: 0x22, ..World::default() };
     let pme = &mut pworld as *mut World as isize;
-    let pw = ee_won_plat_win_new(pme as *mut c_void, host);
+    let pw = keep(PlatWinRef::new(pme as *mut c_void, host));
     world.parent_plat = pw as isize;
     run(w, EeWonPlatWinCall::Show, 0, 0, 0, 0);
     assert_eq!(world.log, ["wm SetDirty 0", "wm SetFocus 0"]);
@@ -224,7 +241,7 @@ fn hiding_the_focus_window_moves_the_focus_to_its_visible_parent() {
     run(w, EeWonPlatWinCall::Show, 0, 0, 0, 0);
     assert_eq!(world.log, ["wm SetDirty 0", format!("wm SetFocus {pme:x}").as_str()]);
     world.parent_plat = 0;
-    ee_won_plat_win_free(pw);
+    drop_win(pw);
     // showing a popup does not take the focus; showing twice does nothing
     world.popup = true;
     world.log.clear();
@@ -394,7 +411,7 @@ fn follow_pixel_scale() {
     unsafe {
         crate::imgobj::ee_won_image_free(img);
     }
-    ee_won_plat_win_free(w);
+    drop_win(w);
 }
 
 /// The title (Window::mTitle until R6 WON GUI round 36): "Sierra App" first, then what SetTitle gave.
@@ -402,10 +419,10 @@ fn follow_pixel_scale() {
 fn the_title_is_the_windows() {
     let mut world = World::default();
     let w = win(&mut world);
-    let title = |w: *mut EeWonPlatWin| {
+    let title = |w: usize| {
         let mut n = 0;
         // SAFETY: the test's window
-        let p = unsafe { ee_won_plat_win_title(w, &mut n) };
+        let p = unsafe { get_win(w).title_raw(&mut n) };
         // SAFETY: n units
         unsafe { std::slice::from_raw_parts(p as *const WChar, n as usize) }.to_vec()
     };
@@ -413,10 +430,10 @@ fn the_title_is_the_windows() {
     assert_eq!(title(w), wide("Sierra App"));
     let t = wide("Lobby \u{e9}");
     // SAFETY: the test's window and units
-    unsafe { ee_won_plat_win_set_title(w, t.as_ptr() as *const c_void, t.len()) };
+    unsafe { get_win(w).set_title_raw(t.as_ptr() as *const c_void, t.len()) };
     assert_eq!(title(w), t);
     // SAFETY: as above
-    unsafe { ee_won_plat_win_set_title(w, std::ptr::null(), 0) };
+    unsafe { get_win(w).set_title_raw(std::ptr::null(), 0) };
     assert!(title(w).is_empty());
-    ee_won_plat_win_free(w);
+    drop_win(w);
 }

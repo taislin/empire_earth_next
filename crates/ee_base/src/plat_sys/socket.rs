@@ -1,6 +1,15 @@
 //! PlatSocket (`include/platform/PlatSocket.h`): IPv4 sockets, the subset of Winsock the TCP protocol plug-in and the
-//! WON library use, with errors in Winsock's numbering on every system. The calls that are the same everywhere
-//! (options, names, addresses, adapters) are `socket_shared.rs`, on crates; `imp` re-exports them.
+//! WON library use, with errors in Winsock's numbering on every system.
+//!
+//! # FFI containment and invariants
+//! - `imp` (`socket_win32.rs` / `socket_posix.rs`) isolates raw WinSock 2 / POSIX BSD socket syscalls.
+//! - `shared` (`socket_shared.rs`) implements cross-platform socket options, host names, DNS lookups, and adapter
+//!   enumeration through `socket2`, `gethostname`, `netdev`/`if-addrs`, and `std::net`.
+//! - `safe` provides the safe Rust facade over `imp` for upper crates (`ee_net`, `ee_won_net`): byte slices replace
+//!   `(ptr, len)` pairs, `Option<&mut PlatSockAddrIn>` replaces nullable out-pointers, and NUL-terminated copies are
+//!   managed internally.
+//! - `PlatSocket` is an OS socket handle/descriptor (`PLAT_SOCKET_INVALID` when closed); `PlatSockAddrIn` matches
+//!   `sockaddr_in`'s layout (checked by compile-time assertions in `imp`).
 
 #[path = "socket_shared.rs"]
 mod shared;
@@ -12,101 +21,108 @@ pub mod imp;
 #[path = "socket_win32.rs"]
 pub mod imp;
 
-/// Safe Rust wrappers over `PlatSocket*` so upper crates (`ee_net`, `ee_won_net`) need zero `unsafe`.
+/// Safe Rust wrappers over `PlatSocket*` so upper crates (`ee_net`, `ee_won_net`) can use slices and references.
+#[deny(unsafe_op_in_unsafe_fn)]
 pub mod safe {
     use super::imp::*;
-    use crate::plat_sys::constants::{PlatNetAdapter, PlatSockAddrIn, PlatSocket};
-    use std::ffi::{c_char, c_int, c_void};
-
-    fn with_c_str<R>(text: &[u8], f: impl FnOnce(*const c_char) -> R) -> R {
-        let mut bytes = Vec::with_capacity(text.len() + 1);
-        bytes.extend_from_slice(text);
-        bytes.push(0);
-        f(bytes.as_ptr().cast())
-    }
+    use crate::plat_sys::constants::{PlatSockAddrIn, PlatSocket};
+    use std::ffi::{c_int, c_void};
 
     pub fn startup() -> bool {
+        // SAFETY: no pointer arguments; initializes Winsock (no-op on POSIX).
         unsafe { PlatSocketStartup() != 0 }
     }
     pub fn cleanup() -> bool {
+        // SAFETY: no pointer arguments; pairs with `startup()`.
         unsafe { PlatSocketCleanup() != 0 }
     }
     pub fn last_error() -> u32 {
+        // SAFETY: reads thread-local OS socket error state.
         unsafe { PlatSocketLastError() }
     }
     pub fn open(kind: i32) -> PlatSocket {
+        // SAFETY: no pointer arguments; returns `PLAT_SOCKET_INVALID` on failure.
         unsafe { PlatSocketOpen(kind as c_int) }
     }
     pub fn close(socket: PlatSocket) -> bool {
+        // SAFETY: OS validates the descriptor/handle and reports an error if invalid.
         unsafe { PlatSocketClose(socket) != 0 }
     }
     pub fn bind(socket: PlatSocket, address: &PlatSockAddrIn) -> bool {
+        // SAFETY: `address` is a valid aligned `PlatSockAddrIn` for the duration of the call.
         unsafe { PlatSocketBind(socket, address) != 0 }
     }
     pub fn listen(socket: PlatSocket, backlog: i32) -> bool {
+        // SAFETY: no pointer arguments; OS validates `socket`.
         unsafe { PlatSocketListen(socket, backlog as c_int) != 0 }
     }
     pub fn accept(socket: PlatSocket, peer: Option<&mut PlatSockAddrIn>) -> PlatSocket {
-        let peer = peer.map_or(std::ptr::null_mut(), |p| p as *mut PlatSockAddrIn);
+        let peer = peer.map_or(std::ptr::null_mut(), std::ptr::from_mut);
+        // SAFETY: `peer` is either null or points to a live mutable `PlatSockAddrIn`.
         unsafe { PlatSocketAccept(socket, peer) }
     }
     pub fn connect(socket: PlatSocket, address: &PlatSockAddrIn) -> bool {
+        // SAFETY: `address` is a valid aligned `PlatSockAddrIn` for the duration of the call.
         unsafe { PlatSocketConnect(socket, address) != 0 }
     }
     pub fn get_name(socket: PlatSocket, address: &mut PlatSockAddrIn) -> bool {
+        // SAFETY: `address` is a valid mutable `PlatSockAddrIn` for the duration of the call.
         unsafe { PlatSocketGetName(socket, address) != 0 }
     }
     pub fn set_non_blocking(socket: PlatSocket, non_blocking: bool) -> bool {
-        unsafe { PlatSocketSetNonBlocking(socket, c_int::from(non_blocking)) != 0 }
+        super::shared::set_non_blocking(socket, non_blocking)
     }
     pub fn set_broadcast(socket: PlatSocket, broadcast: bool) -> bool {
-        unsafe { PlatSocketSetBroadcast(socket, c_int::from(broadcast)) != 0 }
+        super::shared::set_broadcast(socket, broadcast)
     }
     pub fn send(socket: PlatSocket, data: &[u8]) -> i32 {
+        // SAFETY: `data` is readable for `data.len()` bytes.
         unsafe { PlatSocketSend(socket, data.as_ptr().cast::<c_void>(), data.len() as u32) }
     }
     pub fn recv(socket: PlatSocket, data: &mut [u8]) -> i32 {
+        // SAFETY: `data` is writable for `data.len()` bytes.
         unsafe { PlatSocketRecv(socket, data.as_mut_ptr().cast::<c_void>(), data.len() as u32) }
     }
     pub fn peek(socket: PlatSocket, data: &mut [u8]) -> i32 {
-        unsafe { PlatSocketPeek(socket, data.as_mut_ptr().cast::<c_void>(), data.len() as u32) }
+        super::imp::peek(socket, data)
     }
     pub fn send_to(socket: PlatSocket, data: &[u8], to: &PlatSockAddrIn) -> i32 {
+        // SAFETY: `data` is readable for `data.len()` bytes and `to` is a valid `PlatSockAddrIn`.
         unsafe { PlatSocketSendTo(socket, data.as_ptr().cast::<c_void>(), data.len() as u32, to) }
     }
     pub fn recv_from(socket: PlatSocket, data: &mut [u8], from: &mut PlatSockAddrIn) -> i32 {
+        // SAFETY: `data` is writable for `data.len()` bytes and `from` is a valid mutable `PlatSockAddrIn`.
         unsafe { PlatSocketRecvFrom(socket, data.as_mut_ptr().cast::<c_void>(), data.len() as u32, from) }
     }
     pub fn select_event(socket: PlatSocket, event: usize, mask: u32) -> bool {
-        unsafe { PlatSocketSelectEvent(socket, (event as *mut c_void).cast(), mask) != 0 }
+        // SAFETY: `event` is a live `PlatEvent` handle (or 0 to disassociate) owned by the caller.
+        unsafe { PlatSocketSelectEvent(socket, std::ptr::with_exposed_provenance_mut(event), mask) != 0 }
     }
     pub fn get_host_name(name: &mut [u8]) -> bool {
-        unsafe { PlatSocketGetHostName(name.as_mut_ptr().cast::<c_char>(), name.len() as u32) != 0 }
+        super::shared::get_host_name(name)
     }
     pub fn resolve_ipv4(name: &[u8], addresses: &mut [u32]) -> u32 {
-        with_c_str(name, |p| unsafe { PlatSocketResolveIPv4(p, addresses.as_mut_ptr(), addresses.len() as u32) })
+        super::shared::resolve_ipv4(name, addresses)
     }
     pub fn reverse_lookup(address: u32, name: &mut [u8]) -> bool {
-        unsafe { PlatSocketReverseLookup(address, name.as_mut_ptr().cast::<c_char>(), name.len() as u32) != 0 }
+        super::shared::reverse_lookup(address, name)
     }
     pub fn parse_ipv4(text: &[u8]) -> u32 {
-        with_c_str(text, |p| unsafe { PlatSocketParseIPv4(p) })
+        super::shared::parse_ipv4(text)
     }
     pub fn format_ipv4(address: u32) -> Vec<u8> {
-        let mut text = [0u8; 16];
-        unsafe { PlatSocketFormatIPv4(address, text.as_mut_ptr().cast::<c_char>()) };
-        let end = text.iter().position(|&b| b == 0).unwrap_or(16);
-        text[..end].to_vec()
+        super::shared::format_ipv4(address)
     }
     pub fn adapters(max: u32) -> Vec<(Vec<u8>, u32, u32)> {
-        let mut raw = vec![PlatNetAdapter { mDescription: [0; 132], mAddress: 0, mNetmask: 0 }; max as usize];
-        let count = unsafe { PlatSocketGetAdapters(raw.as_mut_ptr(), max) }.min(max) as usize;
-        raw[..count]
-            .iter()
-            .map(|a| {
-                let end = a.mDescription.iter().position(|&c| c == 0).unwrap_or(132);
-                let description = a.mDescription[..end].to_vec();
-                (description, a.mAddress, a.mNetmask)
+        let Ok(list) = super::shared::adapters() else {
+            return Vec::new();
+        };
+        list.into_iter()
+            .take(max as usize)
+            .map(|(description, address, netmask)| {
+                let bytes = description.into_bytes();
+                let description = bytes[..bytes.len().min(131)].to_vec();
+                (description, u32::from_ne_bytes(address.octets()), u32::from_ne_bytes(netmask.octets()))
             })
             .collect()
     }
@@ -115,10 +131,9 @@ pub mod safe {
 #[cfg(test)]
 mod tests {
     use super::imp::*;
+    use super::safe;
     use crate::plat_sys::constants::*;
-    use crate::plat_sys::test_util::{c, c_text};
     use crate::plat_sys::thread::imp::{PlatEventCreate, PlatEventDestroy, PlatEventReset, PlatEventWait};
-    use std::ffi::c_void;
     use std::ptr::null_mut;
     use std::sync::Once;
     use std::time::{Duration, Instant};
@@ -130,8 +145,8 @@ mod tests {
     fn startup() -> std::sync::MutexGuard<'static, ()> {
         static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let guard = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        STARTUP.call_once(|| unsafe {
-            assert_eq!(PlatSocketStartup(), 1);
+        STARTUP.call_once(|| {
+            assert!(safe::startup());
         });
         guard
     }
@@ -140,14 +155,14 @@ mod tests {
         PlatSockAddrIn { mFamily: PLAT_AF_INET, mPort: 0, mAddress: 0x7F00_0001u32.to_be(), mZero: [0; 8] }
     }
 
-    unsafe fn bound_listener() -> (PlatSocket, PlatSockAddrIn) {
-        let listener = PlatSocketOpen(PLAT_SOCKET_STREAM);
+    fn bound_listener() -> (PlatSocket, PlatSockAddrIn) {
+        let listener = safe::open(PLAT_SOCKET_STREAM);
         assert_ne!(listener, PLAT_SOCKET_INVALID);
         let any = loopback();
-        assert_eq!(PlatSocketBind(listener, &any), 1);
-        assert_eq!(PlatSocketListen(listener, 4), 1);
+        assert!(safe::bind(listener, &any));
+        assert!(safe::listen(listener, 4));
         let mut bound = PlatSockAddrIn::default();
-        assert_eq!(PlatSocketGetName(listener, &mut bound), 1);
+        assert!(safe::get_name(listener, &mut bound));
         assert_ne!(bound.mPort, 0);
         assert_eq!(bound.mFamily, PLAT_AF_INET);
         (listener, bound)
@@ -159,57 +174,50 @@ mod tests {
     #[test]
     fn posix_stream_sockets_reuse_their_address() {
         let _serial = startup();
-        unsafe fn reuse(socket: PlatSocket) -> libc::c_int {
+        let stream = safe::open(PLAT_SOCKET_STREAM);
+        let datagram = safe::open(PLAT_SOCKET_DGRAM);
+        let reuse = |socket: PlatSocket| -> libc::c_int {
             let mut value: libc::c_int = 0;
             let mut length = size_of::<libc::c_int>() as libc::socklen_t;
-            let result = libc::getsockopt(
-                socket as libc::c_int,
-                libc::SOL_SOCKET,
-                libc::SO_REUSEADDR,
-                (&raw mut value).cast(),
-                &mut length,
-            );
+            // SAFETY: `socket` is a valid open descriptor; `value` and `length` are valid out-params.
+            let result = unsafe {
+                libc::getsockopt(
+                    socket as libc::c_int,
+                    libc::SOL_SOCKET,
+                    libc::SO_REUSEADDR,
+                    (&raw mut value).cast(),
+                    &mut length,
+                )
+            };
             assert_eq!(result, 0);
             value
-        }
-        unsafe {
-            let stream = PlatSocketOpen(PLAT_SOCKET_STREAM);
-            let datagram = PlatSocketOpen(PLAT_SOCKET_DGRAM);
-            assert_ne!(reuse(stream), 0);
-            assert_eq!(reuse(datagram), 0);
-            PlatSocketClose(stream);
-            PlatSocketClose(datagram);
-        }
+        };
+        assert_ne!(reuse(stream), 0);
+        assert_eq!(reuse(datagram), 0);
+        safe::close(stream);
+        safe::close(datagram);
     }
 
     #[test]
     fn parse_and_format_ipv4() {
         let _serial = startup();
-        unsafe {
-            assert_eq!(PlatSocketParseIPv4(c("127.0.0.1").as_ptr()), 0x7F00_0001u32.to_be());
-            assert_eq!(PlatSocketParseIPv4(c("not an address").as_ptr()), PLAT_INADDR_NONE);
-            let mut text = [0u8; 16];
-            PlatSocketFormatIPv4(0xC0A8_0102u32.to_be(), text.as_mut_ptr().cast());
-            assert_eq!(c_text(&text), "192.168.1.2");
-            PlatSocketFormatIPv4(0xFFFF_FFFFu32, text.as_mut_ptr().cast());
-            assert_eq!(c_text(&text), "255.255.255.255");
-        }
+        assert_eq!(safe::parse_ipv4(b"127.0.0.1"), 0x7F00_0001u32.to_be());
+        assert_eq!(safe::parse_ipv4(b"not an address"), PLAT_INADDR_NONE);
+        assert_eq!(safe::format_ipv4(0xC0A8_0102u32.to_be()), b"192.168.1.2");
+        assert_eq!(safe::format_ipv4(0xFFFF_FFFFu32), b"255.255.255.255");
     }
 
     #[test]
     fn host_name_and_resolve() {
         let _serial = startup();
-        unsafe {
-            let mut name = [0u8; 256];
-            assert_eq!(PlatSocketGetHostName(name.as_mut_ptr().cast(), 256), 1);
-            assert_ne!(name[0], 0);
-            let mut addresses = [0u32; 8];
-            assert!(PlatSocketResolveIPv4(c("127.0.0.1").as_ptr(), addresses.as_mut_ptr(), 8) >= 1);
-            assert_eq!(addresses[0], 0x7F00_0001u32.to_be());
-            let mut adapters = [PlatNetAdapter { mDescription: [0; 132], mAddress: 0, mNetmask: 0 }; 4];
-            let n = PlatSocketGetAdapters(adapters.as_mut_ptr(), 4);
-            assert!(n <= 4);
-        }
+        let mut name = [0u8; 256];
+        assert!(safe::get_host_name(&mut name));
+        assert_ne!(name[0], 0);
+        let mut addresses = [0u32; 8];
+        assert!(safe::resolve_ipv4(b"127.0.0.1", &mut addresses) >= 1);
+        assert_eq!(addresses[0], 0x7F00_0001u32.to_be());
+        let list = safe::adapters(4);
+        assert!(list.len() <= 4);
     }
 
     #[test]
@@ -268,49 +276,45 @@ mod tests {
     #[test]
     fn datagrams_and_blocking_mode() {
         let _serial = startup();
-        unsafe {
-            let receiver = PlatSocketOpen(PLAT_SOCKET_DGRAM);
-            let sender = PlatSocketOpen(PLAT_SOCKET_DGRAM);
-            assert_ne!(receiver, PLAT_SOCKET_INVALID);
-            let any = loopback();
-            assert_eq!(PlatSocketBind(receiver, &any), 1);
-            let mut bound = PlatSockAddrIn::default();
-            assert_eq!(PlatSocketGetName(receiver, &mut bound), 1);
-            assert_eq!(PlatSocketSetNonBlocking(receiver, 1), 1);
-            let mut buffer = [0u8; 64];
-            let mut from = PlatSockAddrIn::default();
-            assert_eq!(PlatSocketRecvFrom(receiver, buffer.as_mut_ptr().cast(), 64, &mut from), -1);
-            assert_eq!(PlatSocketLastError(), PLAT_SOCK_EWOULDBLOCK);
-            assert_eq!(PlatSocketSetBroadcast(sender, 1), 1);
-            assert_eq!(PlatSocketSendTo(sender, b"datagram".as_ptr().cast(), 8, &bound), 8);
-            let mut got = -1;
-            for _ in 0..400 {
-                got = PlatSocketRecvFrom(receiver, buffer.as_mut_ptr().cast(), 64, &mut from);
-                if got >= 0 {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(5));
+        let receiver = safe::open(PLAT_SOCKET_DGRAM);
+        let sender = safe::open(PLAT_SOCKET_DGRAM);
+        assert_ne!(receiver, PLAT_SOCKET_INVALID);
+        let any = loopback();
+        assert!(safe::bind(receiver, &any));
+        let mut bound = PlatSockAddrIn::default();
+        assert!(safe::get_name(receiver, &mut bound));
+        assert!(safe::set_non_blocking(receiver, true));
+        let mut buffer = [0u8; 64];
+        let mut from = PlatSockAddrIn::default();
+        assert_eq!(safe::recv_from(receiver, &mut buffer, &mut from), -1);
+        assert_eq!(safe::last_error(), PLAT_SOCK_EWOULDBLOCK);
+        assert!(safe::set_broadcast(sender, true));
+        assert_eq!(safe::send_to(sender, b"datagram", &bound), 8);
+        let mut got = -1;
+        for _ in 0..400 {
+            got = safe::recv_from(receiver, &mut buffer, &mut from);
+            if got >= 0 {
+                break;
             }
-            assert_eq!(got, 8);
-            assert_eq!(&buffer[..8], b"datagram");
-            assert_eq!(from.mAddress, bound.mAddress);
-            assert_eq!(from.mFamily, PLAT_AF_INET);
-            PlatSocketClose(receiver);
-            PlatSocketClose(sender);
+            std::thread::sleep(Duration::from_millis(5));
         }
+        assert_eq!(got, 8);
+        assert_eq!(&buffer[..8], b"datagram");
+        assert_eq!(from.mAddress, bound.mAddress);
+        assert_eq!(from.mFamily, PLAT_AF_INET);
+        safe::close(receiver);
+        safe::close(sender);
     }
 
     #[test]
     fn refused_connection_reports_econnrefused() {
         let _serial = startup();
-        unsafe {
-            let (listen, bound) = bound_listener();
-            PlatSocketClose(listen);
-            let refused = PlatSocketOpen(PLAT_SOCKET_STREAM);
-            assert_eq!(PlatSocketConnect(refused, &bound), 0);
-            assert_eq!(PlatSocketLastError(), PLAT_SOCK_ECONNREFUSED);
-            PlatSocketClose(refused);
-        }
+        let (listen, bound) = bound_listener();
+        safe::close(listen);
+        let refused = safe::open(PLAT_SOCKET_STREAM);
+        assert!(!safe::connect(refused, &bound));
+        assert_eq!(safe::last_error(), PLAT_SOCK_ECONNREFUSED);
+        safe::close(refused);
     }
 
     #[test]
@@ -344,7 +348,7 @@ mod tests {
             let both = PLAT_SOCKET_WAIT_READ | PLAT_SOCKET_WAIT_WRITE;
             assert_eq!(PlatSocketWait(server, both, 5000), both as i32);
             let mut buffer = [0u8; 16];
-            assert_eq!(PlatSocketPeek(server, buffer.as_mut_ptr().cast(), 16), 3);
+            assert_eq!(safe::peek(server, &mut buffer), 3);
             assert_eq!(PlatSocketRecv(server, buffer.as_mut_ptr().cast(), 16), 3); // the peek left it queued
             assert_eq!(PlatSocketShutdown(client, PLAT_SOCKET_SHUT_SEND), 1);
             assert_ne!(PlatSocketWait(server, PLAT_SOCKET_WAIT_READ, 5000) & PLAT_SOCKET_WAIT_READ as i32, 0);
@@ -382,44 +386,37 @@ mod tests {
     #[test]
     fn a_blocking_wait_returns_when_data_arrives() {
         let _serial = startup();
-        unsafe {
-            let (listen, bound) = bound_listener();
-            let client = PlatSocketOpen(PLAT_SOCKET_STREAM);
-            assert_eq!(PlatSocketConnect(client, &bound), 1);
-            let server = PlatSocketAccept(listen, null_mut());
-            struct Shared(PlatSocket);
-            unsafe impl Send for Shared {}
-            let s = Shared(client);
-            let sender = std::thread::spawn(move || {
-                let s = s;
-                std::thread::sleep(Duration::from_millis(40));
-                PlatSocketSend(s.0, b"x".as_ptr().cast(), 1)
-            });
-            assert_eq!(PlatSocketWait(server, PLAT_SOCKET_WAIT_READ, PLAT_WAIT_INFINITE), PLAT_SOCKET_WAIT_READ as i32);
-            assert_eq!(sender.join().unwrap(), 1);
-            PlatSocketClose(client);
-            PlatSocketClose(server);
-            PlatSocketClose(listen);
-        }
+        let (listen, bound) = bound_listener();
+        let client = safe::open(PLAT_SOCKET_STREAM);
+        assert!(safe::connect(client, &bound));
+        let server = safe::accept(listen, None);
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            safe::send(client, b"x")
+        });
+        assert_eq!(
+            unsafe { PlatSocketWait(server, PLAT_SOCKET_WAIT_READ, PLAT_WAIT_INFINITE) },
+            PLAT_SOCKET_WAIT_READ as i32
+        );
+        assert_eq!(sender.join().unwrap(), 1);
+        safe::close(client);
+        safe::close(server);
+        safe::close(listen);
     }
 
     #[test]
     fn startup_is_counted_with_cleanup() {
         let _serial = startup();
-        unsafe {
-            assert_eq!(PlatSocketStartup(), 1);
-            assert_eq!(PlatSocketCleanup(), 1);
-            let bad: *mut c_void = null_mut();
-            let _ = bad;
-            // a descriptor that is no socket fails cleanly with a Winsock code. Not a second close of `s`: POSIX hands
-            // the lowest free number to the next open, and SERIAL does not cover the file and thread tests, so a
-            // file test's descriptor opened in between would be closed under it
-            let s = PlatSocketOpen(PLAT_SOCKET_STREAM);
-            assert_eq!(PlatSocketClose(s), 1);
-            assert_eq!(PlatSocketClose(-1), 0);
-            let e = PlatSocketLastError();
-            assert!(e == PLAT_SOCK_ENOTSOCK || e == PLAT_SOCK_EBADF, "{e}");
-        }
+        assert!(safe::startup());
+        assert!(safe::cleanup());
+        // a descriptor that is no socket fails cleanly with a Winsock code. Not a second close of `s`: POSIX hands
+        // the lowest free number to the next open, and SERIAL does not cover the file and thread tests, so a
+        // file test's descriptor opened in between would be closed under it
+        let s = safe::open(PLAT_SOCKET_STREAM);
+        assert!(safe::close(s));
+        assert!(!safe::close(-1));
+        let e = safe::last_error();
+        assert!(e == PLAT_SOCK_ENOTSOCK || e == PLAT_SOCK_EBADF, "{e}");
     }
 
     // Golden results of the C++ PlatSocketWait's mapping of poll flags (src/Platform/Posix/PlatSocket.cpp).
@@ -546,24 +543,23 @@ mod tests {
     #[test]
     fn host_name_must_fit_and_lookups_give_names() {
         let _serial = startup();
-        unsafe {
-            let mut name = [0xAAu8; 256];
-            assert_eq!(PlatSocketGetHostName(name.as_mut_ptr().cast(), 256), 1);
-            let length = name.iter().position(|&b| b == 0).unwrap();
-            assert!(length > 0);
-            assert_eq!(PlatSocketGetHostName(name.as_mut_ptr().cast(), length as u32), 0); // no room for the NUL
-            assert_eq!(PlatSocketLastError(), PLAT_SOCK_EFAULT);
-            // the loopback address has a name everywhere (localhost, or the machine's own on Windows), cut to the
-            // buffer
-            let mut short = [0xAAu8; 4];
-            assert_eq!(PlatSocketReverseLookup(0x7F00_0001u32.to_be(), short.as_mut_ptr().cast(), 4), 1);
-            assert_eq!(short[3], 0);
-            assert_eq!(PlatSocketReverseLookup(0x7F00_0001u32.to_be(), short.as_mut_ptr().cast(), 0), 0);
-            assert_eq!(PlatSocketResolveIPv4(c("no-such-host.invalid").as_ptr(), [0u32; 4].as_mut_ptr(), 4), 0);
-            assert_eq!(PlatSocketLastError(), PLAT_SOCK_HOST_NOT_FOUND);
-            assert_eq!(PlatSocketResolveIPv4(c("").as_ptr(), [0u32; 4].as_mut_ptr(), 4), 0);
-            // not this machine
-        }
+        let mut name = [0xAAu8; 256];
+        assert!(safe::get_host_name(&mut name));
+        let length = name.iter().position(|&b| b == 0).unwrap();
+        assert!(length > 0);
+        assert!(!safe::get_host_name(&mut name[..length])); // no room for the NUL
+        assert_eq!(safe::last_error(), PLAT_SOCK_EFAULT);
+        // the loopback address has a name everywhere (localhost, or the machine's own on Windows), cut to the
+        // buffer
+        let mut short = [0xAAu8; 4];
+        assert!(safe::reverse_lookup(0x7F00_0001u32.to_be(), &mut short));
+        assert_eq!(short[3], 0);
+        assert!(!safe::reverse_lookup(0x7F00_0001u32.to_be(), &mut []));
+        let mut addrs = [0u32; 4];
+        assert_eq!(safe::resolve_ipv4(b"no-such-host.invalid", &mut addrs), 0);
+        assert_eq!(safe::last_error(), PLAT_SOCK_HOST_NOT_FOUND);
+        assert_eq!(safe::resolve_ipv4(b"", &mut addrs), 0);
+        // not this machine
     }
 
     /// The adapters with an IPv4 address: no loopback, each with an address.

@@ -17,7 +17,6 @@ use crate::gfx::effects::EeGfxTexCoord;
 const LENGTH_STRETCH: f32 = 1.15;
 
 /// `Aim`'s result: the beam's transformation (`SetTransformation`) and length (`mLength`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxBeamAim {
     pub transform: GeTransformation,
@@ -25,7 +24,6 @@ pub struct EeGfxBeamAim {
 }
 
 /// One vertex of the beam model as `DrawPass6` stretches it: its point and texture coordinate.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxBeamVertex {
     pub point: Ge3DPoint,

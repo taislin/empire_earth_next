@@ -15,8 +15,11 @@
 //! documented "held" returns one Rust gives back. Texts are `GUIString*`s the host makes and `TextFree` frees;
 //! the text 0 is the empty string.
 
-use std::cell::Cell;
 use std::ffi::c_void;
+use std::ops::Deref;
+use std::sync::Arc;
+
+use ee_won_gui::handles::SyncCell;
 
 use crate::resource::EeWonLobbyRes as Res;
 use crate::routing;
@@ -481,6 +484,7 @@ use EeWonRouteLogicOp as Op;
 /// The calls into the object (`ee_won_routelogic_call`).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum EeWonRouteLogicCall {
     /// `HostGame((LobbyGame*)a)`: 0 or 1.
     HostGame = 1,
@@ -676,22 +680,54 @@ fn res(r: Res) -> isize {
 
 /// The Internet lobby's logic.
 pub struct EeWonRouteLogic {
-    obj: *mut c_void,
+    obj: usize,
     host: EeWonRouteLogicHostFn,
     /// the model's ops answered by its Rust objects (modelobj.rs; the game's logic), not the host
     model: bool,
     /// the shell's server list and game list (their model shells; the game's logic)
     lists: (isize, isize),
-    last_server_refresh: Cell<i64>,
-    suppress_idle: Cell<bool>,
-    idle: Cell<bool>,
-    have_game_list: Cell<bool>,
-    want_moderator: Cell<bool>,
-    wait_op: Cell<isize>,
-    current: Cell<isize>,
-    pending: Cell<isize>,
-    chat: Cell<isize>,
-    game: Cell<isize>,
+    last_server_refresh: SyncCell<i64>,
+    suppress_idle: SyncCell<bool>,
+    idle: SyncCell<bool>,
+    have_game_list: SyncCell<bool>,
+    want_moderator: SyncCell<bool>,
+    wait_op: SyncCell<isize>,
+    current: SyncCell<isize>,
+    pending: SyncCell<isize>,
+    chat: SyncCell<isize>,
+    game: SyncCell<isize>,
+}
+
+/// Typed shared reference to a `RoutingLogic` object.
+#[derive(Clone)]
+pub struct RouteLogicRef(Arc<EeWonRouteLogic>);
+
+impl Deref for RouteLogicRef {
+    type Target = EeWonRouteLogic;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl RouteLogicRef {
+    /// Creates a new logic for the shell `obj`.
+    #[cfg(test)]
+    pub fn new(obj: *mut c_void, host: EeWonRouteLogicHostFn) -> Self {
+        Self(Arc::new(EeWonRouteLogic::new(obj, host)))
+    }
+
+    /// Creates a new logic with the model's ops answered by its Rust objects (the game's).
+    pub fn new_model(obj: *mut c_void, host: EeWonRouteLogicHostFn, servers: *mut c_void, games: *mut c_void) -> Self {
+        let mut l = EeWonRouteLogic::new(obj, host);
+        l.model = true;
+        l.lists = (servers as isize, games as isize);
+        Self(Arc::new(l))
+    }
+
+    /// Gives back the references held by the logic.
+    pub fn free(&self) {
+        self.0.release_all();
+    }
 }
 
 /// A reference or text Rust holds for a scope (a `SmartPtr` local, a `GUIString` local).
@@ -710,27 +746,22 @@ impl Drop for Held<'_> {
 }
 
 impl EeWonRouteLogic {
-    /// The C++ shell (the lobby's `RustLogic`) this object belongs to.
-    pub(crate) fn shell(&self) -> *mut c_void {
-        self.obj
-    }
-
     pub fn new(obj: *mut c_void, host: EeWonRouteLogicHostFn) -> Self {
         EeWonRouteLogic {
-            obj,
+            obj: obj as usize,
             host,
             model: false,
             lists: (0, 0),
-            last_server_refresh: Cell::new(0),
-            suppress_idle: Cell::new(false),
-            idle: Cell::new(false),
-            have_game_list: Cell::new(false),
-            want_moderator: Cell::new(false),
-            wait_op: Cell::new(0),
-            current: Cell::new(0),
-            pending: Cell::new(0),
-            chat: Cell::new(0),
-            game: Cell::new(0),
+            last_server_refresh: SyncCell::new(0),
+            suppress_idle: SyncCell::new(false),
+            idle: SyncCell::new(false),
+            have_game_list: SyncCell::new(false),
+            want_moderator: SyncCell::new(false),
+            wait_op: SyncCell::new(0),
+            current: SyncCell::new(0),
+            pending: SyncCell::new(0),
+            chat: SyncCell::new(0),
+            game: SyncCell::new(0),
         }
     }
 
@@ -740,7 +771,7 @@ impl EeWonRouteLogic {
             if let Some(r) = crate::lobbytext::route_op(op, self.obj as isize, g(0), g(1)) {
                 return r;
             }
-            if let Some(r) = crate::logicshell::route_op(self.obj, op, g(0), g(1), g(2), g(3)) {
+            if let Some(r) = crate::logicshell::route_op(self.obj as *mut c_void, op, g(0), g(1), g(2), g(3)) {
                 return r;
             }
             if let Some(r) = crate::netops::route_op(op, g(0), g(1), g(2)) {
@@ -769,7 +800,7 @@ impl EeWonRouteLogic {
                 return r;
             }
         }
-        (self.host)(self.obj, op, g(0), g(1), g(2), g(3), g(4))
+        (self.host)(self.obj as *mut c_void, op, g(0), g(1), g(2), g(3), g(4))
     }
     fn b(&self, op: Op, args: &[isize]) -> bool {
         self.h(op, args) != 0
@@ -798,7 +829,7 @@ impl EeWonRouteLogic {
         Held { lg: self, p, free: Op::TextFree }
     }
     /// `SmartPtr`'s assignment: the old one released, the new one taken.
-    fn assign(&self, cell: &Cell<isize>, p: isize) {
+    fn assign(&self, cell: &SyncCell<isize>, p: isize) {
         let old = cell.get();
         if old != p {
             if old != 0 {
@@ -2614,7 +2645,7 @@ impl EeWonRouteLogic {
     fn user_status_done(&self, op: isize) {
         let server = self.h(Op::StatusOpServer, &[op]);
         let now = self.h(Op::Now, &[]) as u32;
-        let last = Cell::new(0);
+        let last = SyncCell::new(0);
         let mut changed = 0;
         let mut statuses: Vec<u64> = Vec::new();
         self.h(Op::StatusOpMap, &[op, &mut statuses as *mut Vec<u64> as isize]);
@@ -3181,81 +3212,13 @@ pub(crate) fn utf16le(units: &[u32]) -> Vec<u8> {
     ee_won_net::text::utf16_to_le_bytes(&v)
 }
 
-// ---- the C ABI
-
-static ROUTE_LOGICS: ee_won_net::shared::SharedTable<EeWonRouteLogic> = ee_won_net::shared::SharedTable::new();
-
-fn routelogic_insert(l: EeWonRouteLogic) -> *mut EeWonRouteLogic {
-    let x = std::rc::Rc::new(l);
-    let idx = ROUTE_LOGICS.with(|cell| {
-        let mut g = cell.borrow_mut();
-        if let Some(pos) = g.iter().position(|slot| slot.is_none()) {
-            g[pos] = Some(x);
-            pos + 1
-        } else {
-            g.push(Some(x));
-            g.len()
-        }
-    });
-    idx as *mut EeWonRouteLogic
-}
-
-pub(crate) fn shell_of(p: *const EeWonRouteLogic) -> *mut c_void {
-    let id = p as usize;
-    ROUTE_LOGICS.with(|cell| {
-        let g = cell.borrow();
-        id.checked_sub(1).and_then(|i| g.get(i).and_then(|s| s.as_ref())).map_or(std::ptr::null_mut(), |lg| lg.shell())
-    })
-}
-
-/// As `ee_won_routelogic_new`, with the model's ops answered by its Rust objects (the game's).
-pub fn ee_won_routelogic_new_model(
-    obj: *mut c_void,
-    host: EeWonRouteLogicHostFn,
-    servers: *mut c_void,
-    games: *mut c_void,
-) -> *mut EeWonRouteLogic {
-    let mut l = EeWonRouteLogic::new(obj, host);
-    l.model = true;
-    l.lists = (servers as isize, games as isize);
-    routelogic_insert(l)
-}
-
-/// A new logic for the shell `obj` (the members as the constructor sets them).
-pub fn ee_won_routelogic_new(obj: *mut c_void, host: EeWonRouteLogicHostFn) -> *mut EeWonRouteLogic {
-    routelogic_insert(EeWonRouteLogic::new(obj, host))
-}
-
-/// Frees a logic, giving back the references it holds.
-pub fn ee_won_routelogic_free(p: *mut EeWonRouteLogic) {
-    let id = p as usize;
-    let lg = ROUTE_LOGICS.with(|cell| {
-        let mut g = cell.borrow_mut();
-        id.checked_sub(1).and_then(|i| g.get_mut(i).and_then(Option::take))
-    });
-    if let Some(lg) = lg {
-        lg.release_all();
-    }
-}
-
-/// One of the logic's methods (`EeWonRouteLogicCall`).
-pub fn ee_won_routelogic_call(p: *const EeWonRouteLogic, call: EeWonRouteLogicCall, a: isize, b: isize) -> isize {
-    let id = p as usize;
-    let lg = ROUTE_LOGICS.with(|cell| {
-        let g = cell.borrow();
-        id.checked_sub(1).and_then(|i| g.get(i).and_then(|s| s.clone()))
-    });
-    match lg {
-        Some(lg) => lg.call(call, a, b),
-        None => 0,
-    }
-}
+// ---- sink helper
 
 /// Pushes a number to a sink an op was given (`BadUserIds`, `StatusOpMap`).
 ///
 /// # Safety
 /// `sink` is the pointer the op was given.
-pub unsafe fn ee_won_routelogic_push(sink: *mut c_void, value: u64) {
+pub(crate) unsafe fn ee_won_routelogic_push(sink: *mut c_void, value: u64) {
     // SAFETY: the caller's: the sink is a `Vec<u64>` of the op's caller.
     unsafe { (*(sink as *mut Vec<u64>)).push(value) };
 }

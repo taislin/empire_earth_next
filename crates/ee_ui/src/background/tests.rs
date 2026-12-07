@@ -26,30 +26,30 @@ fn parse_rect(t: &[&str]) -> UiRect {
 struct Draws<'a> {
     log: &'a mut Vec<String>,
     texture: UiRect,
-    id: c_ulong,
-    size: (c_ulong, c_ulong),
+    id: u32,
+    size: (u32, u32),
 }
 
 impl Draws<'_> {
-    fn stretch(&mut self, id: c_ulong, source: UiRect, destination: UiRect, texture: UiRect) -> c_long {
+    fn stretch(&mut self, id: u32, source: UiRect, destination: UiRect, texture: UiRect) -> i32 {
         self.log.push(format!("  stretch {id} {}", rect_text(&source)));
         self.log.push(format!("   dst {}", rect_text(&destination)));
         self.log.push(format!("   tex {}", rect_text(&texture)));
         let one = h(1.0);
         self.log.push(format!("  draw {id} {} {} scale {one} {one}", h(destination.left), h(destination.top)));
-        id as c_long
+        id as i32
     }
 }
 
 impl TileHost for Draws<'_> {
-    fn draw(&mut self, source: UiRect, destination: UiRect) -> c_long {
+    fn draw(&mut self, source: UiRect, destination: UiRect) -> i32 {
         let (id, texture) = (self.id, self.texture);
         self.stretch(id, source, destination, texture)
     }
 }
 
 impl FullHost for Draws<'_> {
-    fn draw(&mut self, index: c_ulong, tile: UiRect, clipped: UiRect) -> c_long {
+    fn draw(&mut self, index: u32, tile: UiRect, clipped: UiRect) -> i32 {
         let texture = UiRect::new(0.0, 0.0, self.size.0 as f32, self.size.1 as f32);
         self.stretch(10 + index, tile, clipped, texture)
     }
@@ -105,7 +105,7 @@ impl MoveHost for Moving<'_> {
 }
 
 /// A tiling class's `DrawBackground`: the plan, then `DrawTiledBackground`.
-fn tiled(d: &mut Draws, kind: Tiling, rect: UiRect, texture: UiRect, redraw: UiRect) -> c_long {
+fn tiled(d: &mut Draws, kind: Tiling, rect: UiRect, texture: UiRect, redraw: UiRect) -> i32 {
     match tiled_plan(kind, rect, texture, redraw) {
         Some(p) => draw_tiled(d, rect, p.clip, p.first_row, p.last_row, p.first_column, p.last_column, p.w, p.h),
         None => 0,
@@ -153,7 +153,7 @@ fn replays_the_cpp_backgrounds() {
                         let g = lines.peek().unwrap().trim_start().to_string();
                         let g: Vec<&str> = g.split(' ').collect();
                         d.log.push(format!("  full {} {} designed {} {}", g[1], g[2], g[4], g[5]));
-                        let p = |s: &str| s.parse::<c_ulong>().unwrap();
+                        let p = |s: &str| s.parse::<u32>().unwrap();
                         full_draw(&mut d, redraw, size, window, (p(g[4]), p(g[5])), (p(g[1]), p(g[2])))
                     }
                     "form" => {
@@ -218,7 +218,7 @@ fn full_tile_names_replay_the_cpp_golden() {
         cases += 1;
         let mut name = crate::background_table::tests::unhex(t[3]);
         name.push(0);
-        let (columns, rows): (c_ulong, c_ulong) = (t[5].parse().unwrap(), t[7].parse().unwrap());
+        let (columns, rows): (u32, u32) = (t[5].parse().unwrap(), t[7].parse().unwrap());
         let loaded: Vec<&str> = lines[i + 1..]
             .iter()
             .take_while(|l| l.starts_with("  "))

@@ -97,7 +97,7 @@ fn op(host: &mut dyn PathHost, code: i32, h: &[u64], i: &[i64]) -> i64 {
 
 /// A point list from the host (`code`'s list in `h1`), appended to `v` (the C++ `GetPoints` push back).
 fn points_into(host: &mut dyn PathHost, code: i32, h0: u64, v: &mut Vec<EePathPoint>) {
-    op(host, code, &[h0, v as *mut Vec<EePathPoint> as u64], &[]);
+    op(host, code, &[h0, core::ptr::from_mut(v) as usize as u64], &[]);
 }
 
 fn points(host: &mut dyn PathHost, code: i32, h0: u64) -> Vec<EePathPoint> {
@@ -107,12 +107,7 @@ fn points(host: &mut dyn PathHost, code: i32, h0: u64) -> Vec<EePathPoint> {
 }
 
 fn take_path(host: &mut dyn PathHost, unit: u64, path: &[EePathPoint], flag: bool) {
-    op(
-        host,
-        EE_PATH_UNIT_TAKE_PATH,
-        &[unit, path as *const [EePathPoint] as *const EePathPoint as u64],
-        &[path.len() as i64, flag as i64],
-    );
+    op(host, EE_PATH_UNIT_TAKE_PATH, &[unit, path.as_ptr() as usize as u64], &[path.len() as i64, flag as i64]);
 }
 
 fn tile2(io: &EePathIo) -> (i32, i32) {
@@ -564,13 +559,19 @@ mod tests {
             match code {
                 EE_PATH_CAPTURE_ACTIVE => 1,
                 EE_PATH_CAPTURE_COMMIT => {
-                    let bytes = unsafe { std::slice::from_raw_parts(io.h[1] as *const u8, io.i[1] as usize) };
+                    let bytes = unsafe {
+                        std::slice::from_raw_parts(
+                            core::ptr::with_exposed_provenance(io.h[1] as usize),
+                            io.i[1] as usize,
+                        )
+                    };
                     self.records.push(bytes.to_vec());
                     0
                 }
                 EE_PATH_UNIT_WAYPOINTS => self.waypoints.len() as i64,
                 EE_PATH_UNIT_WAYPOINT_POINTS => {
-                    let v = unsafe { &mut *(io.h[1] as *mut Vec<EePathPoint>) };
+                    let v =
+                        unsafe { &mut *core::ptr::with_exposed_provenance_mut::<Vec<EePathPoint>>(io.h[1] as usize) };
                     v.extend_from_slice(&self.waypoints);
                     0
                 }

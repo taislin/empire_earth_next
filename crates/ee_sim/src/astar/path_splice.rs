@@ -12,7 +12,6 @@
 use crate::astar::sectors::lrintf;
 
 /// A path point (`GE3DPoint`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EePathPoint {
     pub x: f32,
@@ -142,7 +141,6 @@ pub fn path_revs(distance: i32, amphibious: bool, same_continent: bool) -> i32 {
 }
 
 /// A search's bounds (`EEAIAStarBounds`: top, left, bottom, right).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EePathBounds {
     pub top: i32,

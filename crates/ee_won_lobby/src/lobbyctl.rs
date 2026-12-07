@@ -16,8 +16,13 @@
 //! event delivers that event back into this object, so the state is in `Cell`s behind a shared reference and nothing
 //! is borrowed across an op.
 
-use std::cell::Cell;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{c_char, c_void};
+use std::ops::Deref;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+
+use ee_won_gui::handles::SyncCell as Cell;
 
 /// The control kinds (the original classes; LobbyOptionsCtrl's LAN and Internet tabs are two kinds).
 #[repr(u32)]
@@ -1266,7 +1271,7 @@ pub enum EeWonLobbyCtlOp {
 }
 
 /// The resource row of a control string (LobbyCtrlHost.cpp's `CtlString` as it was).
-pub fn string_row(s: isize) -> Option<crate::resource::EeWonLobbyRes> {
+pub(crate) fn string_row(s: isize) -> Option<crate::resource::EeWonLobbyRes> {
     use crate::resource::EeWonLobbyRes as R;
     use EeWonLobbyCtlString as S;
     const T: [(S, R); 9] = [
@@ -1300,14 +1305,10 @@ fn game_image_op(op: EeWonLobbyCtlOp) -> Option<EeWonLobbyCtlOp> {
     }
 }
 
-/// `string_row` for the drivers: the row, or -1.
-pub fn ee_won_lobbyctl_string_row(s: isize) -> i32 {
-    string_row(s).map_or(-1, |r| r as i32)
-}
-
 /// The inward calls.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum EeWonLobbyCtlCall {
     /// `InitComponent` of a config init: `a` the `ComponentConfig*`.
     Init = 1,
@@ -1667,7 +1668,7 @@ fn member_count(kind: Kind) -> usize {
 }
 
 /// LobbyOptionsCtrl's `GetConnectionSpeed`: the speed value (5, 15, .., 55) of a combo box entry.
-pub fn connection_speed(selection: i32) -> i32 {
+pub(crate) fn connection_speed(selection: i32) -> i32 {
     match selection {
         i32::MIN..=0 => 5,
         1 => 15,
@@ -1679,7 +1680,7 @@ pub fn connection_speed(selection: i32) -> i32 {
 }
 
 /// LobbyOptionsCtrl's `GetConnectionSpeedIndex`: the combo box entry of a saved speed.
-pub fn connection_speed_index(speed: i32) -> i32 {
+pub(crate) fn connection_speed_index(speed: i32) -> i32 {
     let mut i = 1;
     while i < 6 {
         if connection_speed(i) > speed {
@@ -1692,7 +1693,8 @@ pub fn connection_speed_index(speed: i32) -> i32 {
 
 /// One control's Rust half.
 pub struct EeWonLobbyCtl {
-    pub(crate) ctl: *mut c_void,
+    id: usize,
+    pub(crate) ctl: usize,
     host: EeWonLobbyCtlHostFn,
     /// the model's ops answered by its Rust objects (modelobj.rs; the game's), not the host
     pub(crate) model: Cell<bool>,
@@ -1717,10 +1719,84 @@ pub struct EeWonLobbyCtl {
     home: Cell<isize>,
 }
 
+/// Typed shared reference to a lobby control object.
+#[derive(Clone)]
+pub struct LobbyCtlRef(Arc<EeWonLobbyCtl>);
+
+impl Deref for LobbyCtlRef {
+    type Target = EeWonLobbyCtl;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
+/// Weak back-references by unique id (for `Op::ListOwnerCtl` bridges in `rows.rs`).
+static BY_ID: Mutex<Option<HashMap<usize, Weak<EeWonLobbyCtl>>>> = Mutex::new(None);
+
+/// Looks up a live `LobbyCtlRef` by its unique id (upgrading its `Weak` back-reference).
+pub fn lookup(id: isize) -> Option<LobbyCtlRef> {
+    if id <= 0 {
+        return None;
+    }
+    let weak = BY_ID.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&(id as usize))?.clone();
+    weak.upgrade().map(LobbyCtlRef)
+}
+
+impl LobbyCtlRef {
+    fn insert(c: EeWonLobbyCtl) -> Self {
+        let id = c.id;
+        let arc = Arc::new(c);
+        BY_ID
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(HashMap::new)
+            .insert(id, Arc::downgrade(&arc));
+        Self(arc)
+    }
+
+    /// Creates a new lobby control object.
+    #[cfg(test)]
+    pub fn new(ctl: *mut c_void, kind: EeWonLobbyCtlKind, host: EeWonLobbyCtlHostFn) -> Self {
+        Self::insert(EeWonLobbyCtl::new(ctl, kind, host))
+    }
+
+    /// Creates a new lobby control object with the model's ops answered by its Rust objects (the game's).
+    pub fn new_model(ctl: *mut c_void, kind: EeWonLobbyCtlKind, host: EeWonLobbyCtlHostFn) -> Self {
+        let c = EeWonLobbyCtl::new(ctl, kind, host);
+        c.model.set(true);
+        let r = Self::insert(c);
+        models().insert(ctl as usize, Arc::downgrade(&r.0));
+        r
+    }
+
+    /// The unique non-zero id for `isize`-typed op bridges (`Op::ListOwnerCtl`).
+    pub fn id(&self) -> isize {
+        self.0.id as isize
+    }
+
+    /// Releases the members (reverse member order) and removes the weak back-references.
+    pub fn free(&self) {
+        if let Some(m) = BY_ID.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            m.remove(&self.0.id);
+        }
+        {
+            let mut m = models();
+            let ctl = self.0.ctl;
+            let target = Arc::downgrade(&self.0);
+            if m.get(&ctl).is_some_and(|w| Weak::ptr_eq(w, &target)) {
+                m.remove(&ctl);
+            }
+        }
+        self.0.release_all();
+    }
+}
+
 impl EeWonLobbyCtl {
     pub fn new(ctl: *mut c_void, kind: Kind, host: EeWonLobbyCtlHostFn) -> Self {
         Self {
-            ctl,
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            ctl: ctl as usize,
             model: Cell::new(false),
             host,
             kind,
@@ -1835,7 +1911,7 @@ impl EeWonLobbyCtl {
             T::ListArea => M::ListArea,
             T::ColorButton => {
                 let found = child();
-                if !crate::eecolor::ee_won_eecolor_of(found, crate::eecolor::EeWonEeColorKind::Button).is_null() {
+                if crate::eecolor::ee_won_eecolor_of(found, crate::eecolor::EeWonEeColorKind::Button).is_some() {
                     return Some(found as isize);
                 }
                 self.op(Op::ReportMissing, slot, 0, 0);
@@ -1849,7 +1925,7 @@ impl EeWonLobbyCtl {
                         T::Component => true,
                         T::Container => ee_won_gui::compmem::get(found as isize).ct != 0,
                         T::ScreenContainer => ee_won_comp_made_is(found, M::ScreenContainer),
-                        _ => !ee_won_lobbyctl_of(found, Kind::ServerList as u32).is_null(),
+                        _ => ee_won_lobbyctl_of(found, Kind::ServerList as u32).is_some(),
                     };
                 if !fits {
                     self.op(Op::ReportMissing, slot, 0, 0);
@@ -1869,12 +1945,12 @@ impl EeWonLobbyCtl {
     /// The game's small ops (LobbyCtrlHost's statements until R6 WON round 55): a screen container's screen shown,
     /// the browser sent home, the colour button's colour, the default fonts.
     fn game_small(&self, op: Op, a: isize, b: isize, c: isize) -> Option<isize> {
-        use crate::eecolor::{ee_won_eecolor_call, ee_won_eecolor_of, EeWonEeColorCall as CC, EeWonEeColorKind};
+        use crate::eecolor::{ee_won_eecolor_of, EeWonEeColorCall as CC, EeWonEeColorKind};
         if !ee_won_gui::compobj::is_real_game() {
             return None;
         }
         let color = |call: CC, v: isize| {
-            ee_won_eecolor_call(ee_won_eecolor_of(a as *const c_void, EeWonEeColorKind::Button), call, v, 0, 0)
+            ee_won_eecolor_of(a as *const c_void, EeWonEeColorKind::Button).map_or(0, |col| col.call(call, v, 0, 0))
         };
         Some(match op {
             // `((ScreenContainer*)a)->ShowScreen((Component*)b, c != 0)`: its `mCurScreen` after the container
@@ -1888,17 +1964,12 @@ impl EeWonLobbyCtl {
             Op::BrowserGoHome => {
                 let home = self.call(EeWonLobbyCtlCall::Home, 0, 0, 0) as *const ee_won_gui::guistrobj::EeWonGstr;
                 // SAFETY: the control's live home text; the op's Rust-made browser
-                unsafe {
+                let (text, length) = unsafe {
                     let buf = &(*home).buf;
-                    ee_won_gui::browserobj::ee_won_browser_call(
-                        ee_won_gui::compmade::ee_won_browser_made(a as *const c_void),
-                        ee_won_gui::browserobj::EeWonBrowserCall::Go,
-                        buf.text as isize,
-                        buf.length as isize,
-                        0,
-                        0,
-                        0,
-                    );
+                    (buf.text as isize, buf.length as isize)
+                };
+                if let Some(br) = ee_won_gui::browserobj::lookup(a) {
+                    br.call(ee_won_gui::browserobj::EeWonBrowserCall::Go, text, length, 0, 0, 0);
                 }
                 0
             }
@@ -1915,7 +1986,7 @@ impl EeWonLobbyCtl {
 
     fn host_op(&self, op: Op, a: isize, b: isize, c: isize) -> isize {
         match self.host {
-            Some(f) => f(self.ctl, op, a, b, c),
+            Some(f) => f(self.ctl as *mut c_void, op, a, b, c),
             None => 0,
         }
     }
@@ -3156,85 +3227,37 @@ impl Ext {
 }
 
 /// The look-up `index` of `SLOTS` (NULL past the end).
-pub fn ee_won_lobbyctl_slot(index: u32) -> *const EeWonLobbyCtlSlot {
+#[cfg(test)]
+pub(crate) fn ee_won_lobbyctl_slot(index: u32) -> *const EeWonLobbyCtlSlot {
     SLOTS.get(index as usize).map_or(std::ptr::null(), |s| s as *const _)
 }
 
-/// The number of look-ups in `SLOTS`.
-pub fn ee_won_lobbyctl_slot_count() -> u32 {
-    SLOTS.len() as u32
-}
-
-static CTLS: ee_won_net::shared::SharedTable<EeWonLobbyCtl> = ee_won_net::shared::SharedTable::new();
-
-fn ctl_insert(c: EeWonLobbyCtl) -> *mut EeWonLobbyCtl {
-    let x = std::rc::Rc::new(c);
-    let idx = CTLS.with(|cell| {
-        let mut g = cell.borrow_mut();
-        if let Some(pos) = g.iter().position(|slot| slot.is_none()) {
-            g[pos] = Some(x);
-            pos + 1
-        } else {
-            g.push(Some(x));
-            g.len()
-        }
-    });
-    idx as *mut EeWonLobbyCtl
-}
-
-fn ctl_kind_of(p: *const EeWonLobbyCtl) -> Option<EeWonLobbyCtlKind> {
-    let id = p as usize;
-    CTLS.with(|cell| {
-        let g = cell.borrow();
-        id.checked_sub(1).and_then(|i| g.get(i).and_then(|s| s.as_ref())).map(|c| c.kind)
-    })
-}
-
-/// As `ee_won_lobbyctl_new`, with the model's ops answered by its Rust objects (the game's).
-pub fn ee_won_lobbyctl_new_model(
-    ctl: *mut c_void,
-    kind: EeWonLobbyCtlKind,
-    host: EeWonLobbyCtlHostFn,
-) -> *mut EeWonLobbyCtl {
-    let c = EeWonLobbyCtl::new(ctl, kind, host);
-    c.model.set(true);
-    let p = ctl_insert(c);
-    models().insert(ctl as usize, p as usize);
-    p
-}
-
-/// The game's controls' Rust objects by their control handle.
-fn models() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<usize, usize>> {
-    static M: std::sync::Mutex<std::collections::BTreeMap<usize, usize>> =
-        std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// Weak back-references to the game's controls' Rust objects by their control handle.
+fn models() -> std::sync::MutexGuard<'static, BTreeMap<usize, Weak<EeWonLobbyCtl>>> {
+    static M: Mutex<BTreeMap<usize, Weak<EeWonLobbyCtl>>> = Mutex::new(BTreeMap::new());
     M.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The Rust object of the game's control `ctl`, when it has one.
-pub(crate) fn of_ctl(ctl: isize) -> Option<*const EeWonLobbyCtl> {
-    models().get(&(ctl as usize)).map(|&p| p as *const EeWonLobbyCtl)
+pub(crate) fn of_ctl(ctl: isize) -> Option<LobbyCtlRef> {
+    let weak = models().get(&(ctl as usize))?.clone();
+    weak.upgrade().map(LobbyCtlRef)
 }
 
-/// A Dialog-based lobby control's layer on its Rust-made Dialog.
-///
-/// # Safety
-/// `a` as the call says.
+/// A Dialog-based lobby control's layer on its Rust-made Dialog or Container.
 fn dlg_ctl_layer(
-    _me: *mut c_void,
-    obj: *mut c_void,
+    _me: isize,
+    ctl: &EeWonLobbyCtl,
     k: ee_won_gui::compobj::EeWonCompCall,
-    a: isize,
-    _b: isize,
-    _c: isize,
+    [a, _b, _c]: [isize; 3],
     done: &mut bool,
 ) -> isize {
     use ee_won_gui::compobj::EeWonCompCall as K;
-    let ctl = obj as *const EeWonLobbyCtl;
     match k {
         // SAFETY: a live ComponentInit: its type, then (type 2) the config after it
         K::InitComponent => unsafe {
             if *(a as *const i32) == 2 {
-                ee_won_lobbyctl_call(ctl, EeWonLobbyCtlCall::Init, *((a + 8) as *const isize), 0, 0);
+                ctl.call(EeWonLobbyCtlCall::Init, *((a + 8) as *const isize), 0, 0);
             }
         },
         K::HandleEvent => {
@@ -3243,87 +3266,47 @@ fn dlg_ctl_layer(
                 *((a as usize + ee_won_gui::compobj::EE_WON_COMP_EVENT_AT)
                     as *const ee_won_gui::compobj::EeWonCompEventRec)
             };
-            ee_won_lobbyctl_call(ctl, EeWonLobbyCtlCall::RawEvent, a, r.kind as isize, r.comp);
+            ctl.call(EeWonLobbyCtlCall::RawEvent, a, r.kind as isize, r.comp);
         }
-        K::Paint if matches!(ctl_kind_of(ctl), Some(Kind::Browser | Kind::LoginHelp | Kind::Motd)) => {
-            ee_won_lobbyctl_call(ctl, EeWonLobbyCtlCall::Paint, a, 0, 0);
+        K::Paint if matches!(ctl.kind, Kind::Browser | Kind::LoginHelp | Kind::Motd) => {
+            ctl.call(EeWonLobbyCtlCall::Paint, a, 0, 0);
         }
-        K::TimerEvent if ctl_kind_of(ctl) == Some(Kind::ServerList) => {
-            return ee_won_lobbyctl_call(ctl, EeWonLobbyCtlCall::Timer, a, 0, 0);
+        K::TimerEvent if ctl.kind == Kind::ServerList => {
+            return ctl.call(EeWonLobbyCtlCall::Timer, a, 0, 0);
         }
-        // SAFETY: the dispatch's flag
         _ => *done = false,
     }
     0
 }
 
 /// The control's free at its component's end: its layer popped, then its Rust object.
-fn dlg_ctl_sub_free(c: isize, obj: isize) {
-    ee_won_gui::compkind::pop(c, Some(dlg_ctl_layer));
-    ee_won_lobbyctl_free(obj as *mut EeWonLobbyCtl);
+fn dlg_ctl_sub_free(c: isize, ctl: Arc<EeWonLobbyCtl>) {
+    ee_won_gui::compkind::pop_arc::<EeWonLobbyCtl>(c);
+    LobbyCtlRef(ctl).free();
 }
 
 /// `new LobbyRustCtrl(kind)` and its subclasses: a Rust-made Container with the kind's Rust control over `host`.
-pub fn ee_won_lobbyctl_make(kind: EeWonLobbyCtlKind, host: EeWonLobbyCtlHostFn) -> *mut c_void {
+pub(crate) fn ee_won_lobbyctl_make(kind: EeWonLobbyCtlKind, host: EeWonLobbyCtlHostFn) -> *mut c_void {
     let c = ee_won_gui::compmade::ee_won_comp_made_new(ee_won_gui::compmade::EeWonMadeClass::Container, 0);
-    let p = ee_won_lobbyctl_new_model(c, kind, host);
-    ee_won_gui::compmade::set_sub(c as isize, p as isize, dlg_ctl_sub_free);
-    ee_won_gui::compkind::push(c as isize, Some(dlg_ctl_layer), p as isize);
+    let p = LobbyCtlRef::new_model(c, kind, host);
+    ee_won_gui::compmade::set_sub_arc(c as isize, Arc::clone(&p.0), dlg_ctl_sub_free);
+    ee_won_gui::compkind::push_arc(c as isize, &p.0, dlg_ctl_layer);
     c
 }
 
-/// The Rust control of the lobby control `c` when it is of the kind numbered `kind` (`u32::MAX`: any), NULL otherwise.
-pub fn ee_won_lobbyctl_of(c: *const c_void, kind: u32) -> *mut EeWonLobbyCtl {
-    let p = ee_won_gui::compmade::sub_of(c as isize, dlg_ctl_sub_free) as *mut EeWonLobbyCtl;
-    if p.is_null() || (kind != u32::MAX && ctl_kind_of(p).is_none_or(|k| k as u32 != kind)) {
-        return std::ptr::null_mut();
-    }
-    p
+/// The Rust control of the lobby control `c` when it is of the kind numbered `kind` (`u32::MAX`: any), `None` otherwise.
+pub(crate) fn ee_won_lobbyctl_of(c: *const c_void, kind: u32) -> Option<LobbyCtlRef> {
+    let ctl = ee_won_gui::compmade::sub_of_arc::<EeWonLobbyCtl>(c as isize)?;
+    (kind == u32::MAX || ctl.kind as u32 == kind).then_some(LobbyCtlRef(ctl))
 }
 
 /// `new LobbyRustDialogCtrl(kind)`: a Rust-made Dialog with the kind's Rust control over `host`.
-pub fn ee_won_lobbyctl_make_dialog(kind: EeWonLobbyCtlKind, host: EeWonLobbyCtlHostFn) -> *mut c_void {
+pub(crate) fn ee_won_lobbyctl_make_dialog(kind: EeWonLobbyCtlKind, host: EeWonLobbyCtlHostFn) -> *mut c_void {
     let c = ee_won_gui::compmade::ee_won_comp_made_new(ee_won_gui::compmade::EeWonMadeClass::Dialog, 0);
-    let p = ee_won_lobbyctl_new_model(c, kind, host);
-    ee_won_gui::compmade::set_sub(c as isize, p as isize, dlg_ctl_sub_free);
-    ee_won_gui::compkind::push(c as isize, Some(dlg_ctl_layer), p as isize);
+    let p = LobbyCtlRef::new_model(c, kind, host);
+    ee_won_gui::compmade::set_sub_arc(c as isize, Arc::clone(&p.0), dlg_ctl_sub_free);
+    ee_won_gui::compkind::push_arc(c as isize, &p.0, dlg_ctl_layer);
     c
-}
-
-pub fn ee_won_lobbyctl_new(ctl: *mut c_void, kind: EeWonLobbyCtlKind, host: EeWonLobbyCtlHostFn) -> *mut EeWonLobbyCtl {
-    ctl_insert(EeWonLobbyCtl::new(ctl, kind, host))
-}
-
-/// Releases the members (reverse member order) and frees the object.
-pub fn ee_won_lobbyctl_free(p: *mut EeWonLobbyCtl) {
-    let id = p as usize;
-    let x = CTLS.with(|cell| {
-        let mut g = cell.borrow_mut();
-        id.checked_sub(1).and_then(|i| g.get_mut(i).and_then(Option::take))
-    });
-    if let Some(x) = x {
-        {
-            let mut m = models();
-            let ctl = x.ctl as usize;
-            if m.get(&ctl) == Some(&(p as usize)) {
-                m.remove(&ctl);
-            }
-        }
-        x.release_all();
-    }
-}
-
-/// One inward call (`EeWonLobbyCtlCall`).
-pub fn ee_won_lobbyctl_call(p: *const EeWonLobbyCtl, call: EeWonLobbyCtlCall, a: isize, b: isize, c: isize) -> isize {
-    let id = p as usize;
-    let x = CTLS.with(|cell| {
-        let g = cell.borrow();
-        id.checked_sub(1).and_then(|i| g.get(i).and_then(|s| s.clone()))
-    });
-    match x {
-        Some(x) => x.call(call, a, b, c),
-        None => 0,
-    }
 }
 
 #[cfg(test)]

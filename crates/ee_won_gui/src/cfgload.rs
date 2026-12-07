@@ -119,7 +119,7 @@ impl Host {
 }
 
 /// The parse-time report's text, as the original's `snprintf` into 512 bytes made it.
-pub fn parse_time_text(lines: i32, elapsed: f64, counted: f64, percent: f64) -> Vec<u8> {
+pub(crate) fn parse_time_text(lines: i32, elapsed: f64, counted: f64, percent: f64) -> Vec<u8> {
     // `(int)(percent * 100)`: x86's conversion, the integer indefinite for a value out of range or NaN
     let p = percent * 100.0;
     let whole = if p > -2_147_483_649.0 && p < 2_147_483_648.0 { p as i32 } else { i32::MIN };

@@ -6,7 +6,7 @@
 //! `FileWriterException` with [`status_text`]'s message). The string reads and writes stay the C++ glue's loops over
 //! these primitives (a failed read leaves the partly read string, as before).
 
-use std::ffi::{c_char, c_int, c_long, c_ulong, CStr};
+use std::ffi::{c_char, c_int, CStr};
 
 /// No error.
 pub const WON_FILE_OK: i32 = 0;
@@ -45,8 +45,8 @@ use crate::cfile::{CFile, SEEK_CUR, SEEK_END, SEEK_SET};
 pub struct EeWonFileReader {
     file: Option<CFile>,
     buffer: Option<Vec<u8>>,
-    pub length: c_ulong,
-    pub position: c_ulong,
+    pub length: u32,
+    pub position: u32,
     pub memory_mode: bool,
 }
 
@@ -99,7 +99,7 @@ impl EeWonFileReader {
     pub fn open_memory(&mut self, data: &[u8]) {
         self.close();
         self.buffer = Some(data.to_vec());
-        self.length = data.len() as c_ulong;
+        self.length = data.len() as u32;
         self.memory_mode = true;
     }
 
@@ -113,18 +113,18 @@ impl EeWonFileReader {
         self.memory_mode = false;
     }
 
-    pub fn pos(&self) -> c_ulong {
+    pub fn pos(&self) -> u32 {
         if self.buffer.is_some() {
             self.position
         } else if let Some(f) = &self.file {
-            f.tell() as c_ulong
+            f.tell() as u32
         } else {
             0
         }
     }
 
     /// The data's length; a file is measured once (seeking to its end), which sets `memory_mode`.
-    pub fn length(&mut self) -> (c_ulong, i32) {
+    pub fn length(&mut self) -> (u32, i32) {
         if self.memory_mode {
             return (self.length, WON_FILE_OK);
         }
@@ -139,14 +139,14 @@ impl EeWonFileReader {
         (self.length, status)
     }
 
-    pub fn set_pos(&mut self, pos: c_ulong) -> i32 {
+    pub fn set_pos(&mut self, pos: u32) -> i32 {
         if self.buffer.is_some() {
             if pos >= self.length {
                 return WON_FILE_SETPOS_MEM;
             }
             self.position = pos;
         } else if let Some(f) = &mut self.file {
-            if f.seek(pos as c_long, SEEK_SET) != 0 {
+            if f.seek(pos as i32, SEEK_SET) != 0 {
                 return WON_FILE_SETPOS_FILE;
             }
         }
@@ -162,7 +162,7 @@ impl EeWonFileReader {
                 let at = self.position as usize;
                 out[..count as usize].copy_from_slice(&b[at..at + count as usize]);
             }
-            self.position = self.position.wrapping_add(count as c_ulong);
+            self.position = self.position.wrapping_add(count as u32);
             return (count, WON_FILE_OK);
         }
         match &mut self.file {
@@ -186,7 +186,7 @@ impl EeWonFileReader {
 
     /// Reads exactly `out.len()` bytes.
     pub fn read_bytes(&mut self, out: &mut [u8]) -> i32 {
-        let length = out.len() as c_ulong;
+        let length = out.len() as u32;
         if let Some(b) = &self.buffer {
             if self.position.wrapping_add(length) > self.length {
                 return WON_FILE_PAST_END_MEM;
@@ -220,7 +220,7 @@ impl EeWonFileReader {
         -1
     }
 
-    pub fn skip(&mut self, length: c_ulong) -> i32 {
+    pub fn skip(&mut self, length: u32) -> i32 {
         if self.buffer.is_some() {
             if self.position.wrapping_add(length) > self.length {
                 return WON_FILE_PAST_END_MEM;
@@ -228,7 +228,7 @@ impl EeWonFileReader {
             self.position += length;
             WON_FILE_OK
         } else if let Some(f) = &mut self.file {
-            if f.seek(length as c_long, SEEK_CUR) != 0 {
+            if f.seek(length as i32, SEEK_CUR) != 0 {
                 WON_FILE_PAST_END_FILE
             } else {
                 WON_FILE_OK
@@ -345,13 +345,13 @@ impl EeWonFileWriter {
         self.file = None;
     }
 
-    pub fn pos(&self) -> c_ulong {
-        self.file.as_ref().map_or(0, |f| f.tell() as c_ulong)
+    pub fn pos(&self) -> u32 {
+        self.file.as_ref().map_or(0, |f| f.tell() as u32)
     }
 
-    pub fn set_pos(&mut self, pos: c_ulong) -> i32 {
+    pub fn set_pos(&mut self, pos: u32) -> i32 {
         if let Some(f) = &mut self.file {
-            if f.seek(pos as c_long, SEEK_SET) != 0 {
+            if f.seek(pos as i32, SEEK_SET) != 0 {
                 return WON_FILE_SETPOS_FILE;
             }
         }
@@ -369,7 +369,7 @@ impl EeWonFileWriter {
     }
 
     /// A length as a 1, 2 or 4 byte field (native order, as the original's raw writes); nothing for any other size.
-    pub fn write_length(&mut self, length: c_ulong, field_size: u8) -> i32 {
+    pub fn write_length(&mut self, length: u32, field_size: u8) -> i32 {
         match field_size {
             1 => self.write(&[length as u8]),
             2 => self.write(&(length as u16).to_ne_bytes()),
@@ -384,80 +384,6 @@ impl EeWonFileWriter {
 /// The exception text of a status.
 pub fn ee_won_file_status_text(status: i32) -> *const c_char {
     status_text(status).as_ptr()
-}
-
-pub fn ee_won_file_reader_init(reader: &mut EeWonFileReader) {
-    *reader = EeWonFileReader::new();
-}
-
-/// A memory open (the bytes copied).
-pub fn ee_won_file_reader_open_memory(reader: &mut EeWonFileReader, data: &[u8]) {
-    reader.open_memory(data);
-}
-
-pub fn ee_won_file_reader_close(reader: &mut EeWonFileReader) {
-    reader.close();
-}
-
-pub fn ee_won_file_reader_pos(reader: &EeWonFileReader) -> c_ulong {
-    reader.pos()
-}
-
-pub fn ee_won_file_reader_length(reader: &mut EeWonFileReader, status: &mut i32) -> c_ulong {
-    let (length, s) = reader.length();
-    *status = s;
-    length
-}
-
-pub fn ee_won_file_reader_set_pos(reader: &mut EeWonFileReader, pos: c_ulong) -> i32 {
-    reader.set_pos(pos)
-}
-
-pub fn ee_won_file_reader_try_read_byte(reader: &mut EeWonFileReader) -> c_int {
-    reader.try_read_byte()
-}
-
-pub fn ee_won_file_reader_skip(reader: &mut EeWonFileReader, length: c_ulong) -> i32 {
-    reader.skip(length)
-}
-
-pub fn ee_won_file_reader_read_into_memory(reader: &mut EeWonFileReader) -> i32 {
-    reader.read_into_memory()
-}
-
-/// A 1, 2 or 4 byte length field (0 for another size), into `value`.
-pub fn ee_won_file_reader_read_length(reader: &mut EeWonFileReader, field_size: c_int, value: &mut c_int) -> i32 {
-    let (v, s) = reader.read_length(field_size);
-    *value = v;
-    s
-}
-
-pub fn ee_won_file_reader_rewind(reader: &mut EeWonFileReader) {
-    reader.rewind();
-}
-
-pub fn ee_won_file_reader_end_of_file(reader: &EeWonFileReader) -> bool {
-    reader.end_of_file()
-}
-
-pub fn ee_won_file_writer_init(writer: &mut EeWonFileWriter) {
-    *writer = EeWonFileWriter::new();
-}
-
-pub fn ee_won_file_writer_close(writer: &mut EeWonFileWriter) {
-    writer.close();
-}
-
-pub fn ee_won_file_writer_pos(writer: &EeWonFileWriter) -> c_ulong {
-    writer.pos()
-}
-
-pub fn ee_won_file_writer_set_pos(writer: &mut EeWonFileWriter, pos: c_ulong) -> i32 {
-    writer.set_pos(pos)
-}
-
-pub fn ee_won_file_writer_write_length(writer: &mut EeWonFileWriter, length: c_ulong, field_size: u8) -> i32 {
-    writer.write_length(length, field_size)
 }
 
 #[cfg(test)]

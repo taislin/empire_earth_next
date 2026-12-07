@@ -80,7 +80,6 @@ pub enum EeGfxRasterOpKind {
 
 /// A call: `value` for the integer argument, `f` for the floats (a colour's red, green, blue; a direction's x, y, z;
 /// a range's near and far).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxRasterOp {
     pub kind: EeGfxRasterOpKind,
@@ -91,7 +90,6 @@ pub struct EeGfxRasterOp {
 /// The calls of one set-up, in order.
 pub const EE_GFX_RASTER_OPS: usize = 8;
 
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxRasterOps {
     pub count: u32,
@@ -119,7 +117,6 @@ impl EeGfxRasterOps {
 
 /// What the set-ups read: the light fade, the fog colour (`gU4E9220`), the view, the environment
 /// (`gRenderEnvironment`), the sun (`gU4E9210`) and whether units are lit (`gUnitLighting`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxLightingInputs {
     pub light_fade: f32,

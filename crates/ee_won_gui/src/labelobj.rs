@@ -8,8 +8,9 @@
 //! fixture and the lobby read) and the background; `SetText` and `SetFont` set the wrapped text in C++ before the
 //! Rust steps.
 
-use crate::handles::{self, HandleTable, Handled, StateCell as RefCell};
+use crate::handles::StateCell as RefCell;
 use std::ffi::c_void;
+use std::sync::Arc;
 
 use crate::guidraw::{self, EeWonDrawOp};
 use crate::guihost::{EeWonGuiField as F, EeWonGuiHostFn, EeWonGuiOp as Op};
@@ -64,11 +65,37 @@ pub struct EeWonLabel {
     st: RefCell<State>,
 }
 
-static LABEL_TABLE: HandleTable<EeWonLabel> = HandleTable::new(2);
+impl Drop for EeWonLabel {
+    fn drop(&mut self) {
+        crate::registry::cleanup_dead::<EeWonLabel>(self.comp);
+    }
+}
 
-impl Handled for EeWonLabel {
-    fn handle_table() -> &'static HandleTable<Self> {
-        &LABEL_TABLE
+/// Shared reference to a Rust Label (`Arc<EeWonLabel>`).
+#[derive(Clone)]
+pub struct LabelRef(Arc<EeWonLabel>);
+
+impl std::ops::Deref for LabelRef {
+    type Target = EeWonLabel;
+    fn deref(&self) -> &EeWonLabel {
+        &self.0
+    }
+}
+
+impl LabelRef {
+    /// Creates a new Rust Label, registers it in the widget registry, and pushes its game layer.
+    pub fn new(component: *mut c_void, host: EeWonGuiHostFn) -> Self {
+        let arc = Arc::new(EeWonLabel::new(component, host));
+        crate::registry::register_widget(component as usize, &arc, Some(crate::compkind::label_layer));
+        Self(arc)
+    }
+
+    pub(crate) fn into_arc(self) -> Arc<EeWonLabel> {
+        self.0
+    }
+
+    pub fn unregister(&self) {
+        crate::registry::unregister_widget(self.0.comp, &self.0);
     }
 }
 
@@ -238,28 +265,6 @@ impl EeWonLabel {
         }
         0
     }
-}
-
-// ---- the C ABI
-
-/// A new Rust Label for the C++ `component`, its calls out through `host`.
-pub fn ee_won_label_new(component: *mut c_void, host: EeWonGuiHostFn) -> *mut EeWonLabel {
-    let made = handles::insert(EeWonLabel::new(component, host));
-    crate::registry::register(component, crate::registry::EeWonGuiKind::Label, made as *const std::ffi::c_void);
-    made
-}
-
-/// Frees a Rust Label (`label` came from `ee_won_label_new`, or is NULL).
-pub fn ee_won_label_free(label: *mut EeWonLabel) {
-    if !label.is_null() {
-        crate::registry::unregister(label as *const std::ffi::c_void);
-        drop(handles::remove::<EeWonLabel>(label as usize));
-    }
-}
-
-/// One of Label's methods (`EeWonLabelCall`).
-pub fn ee_won_label_call(label: *const EeWonLabel, call: EeWonLabelCall, a: isize, b: isize, c: isize) -> isize {
-    handles::lookup::<EeWonLabel>(label as usize).map_or(0, |l| l.call(call, a, b, c))
 }
 
 #[cfg(test)]

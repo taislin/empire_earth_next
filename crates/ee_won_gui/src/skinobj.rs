@@ -10,17 +10,18 @@
 //! shell host's ops with no shell (`Sh` over no widget).
 
 use crate::handles::SyncCell as Cell;
+use std::collections::BTreeMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::barobj::{EeWonBarCall as Bar, EeWonScrollbar};
 use crate::btnobj::EeWonBtnCall as Bc;
 use crate::comboobj::EeWonComboCall as Co;
 use crate::compobj::EeWonCompCall as Cc;
 use crate::guistring::compare_no_case;
-use crate::handles::{self, HandleTable, Handled, StateCell};
+use crate::handles::StateCell;
 use crate::multiobj::EeWonMHeadCall as Mh;
-use crate::registry::EeWonGuiKind;
 use crate::scrollerobj::EeWonScrollerCall as Sc;
 use crate::shell::{
     EeWonShellBaseNew as N, EeWonShellComboPart as Cp, EeWonShellHostFn, EeWonShellHostOp as H, EeWonShellKind as K,
@@ -155,17 +156,100 @@ type TypeMap = StateCell<Vec<(Vec<u32>, isize)>>;
 
 /// The skin.
 pub struct EeWonSkin {
+    id: usize,
     sh: Sh,
     slots: StateCell<[isize; SLOTS]>,
     button_types: TypeMap,
     simple_types: TypeMap,
 }
 
-static SKINS: HandleTable<EeWonSkin> = HandleTable::new(29);
-impl Handled for EeWonSkin {
-    fn handle_table() -> &'static HandleTable<Self> {
-        &SKINS
+impl Drop for EeWonSkin {
+    fn drop(&mut self) {
+        if let Ok(mut g) = by_id().lock() {
+            g.remove(&self.id);
+        }
+        self.release_all();
     }
+}
+
+/// Shared reference to a WON skin (`Arc<EeWonSkin>`).
+#[derive(Clone)]
+pub struct SkinRef(Arc<EeWonSkin>);
+
+impl std::ops::Deref for SkinRef {
+    type Target = EeWonSkin;
+    fn deref(&self) -> &EeWonSkin {
+        &self.0
+    }
+}
+
+impl SkinRef {
+    /// Stable non-zero identifier for this skin.
+    pub fn id(&self) -> usize {
+        self.0.id
+    }
+
+    /// A new Windows-look skin (`new WONMSSkin`) over the shell host `host`.
+    pub fn new(host: EeWonShellHostFn) -> Self {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let s = Arc::new(EeWonSkin {
+            id,
+            sh: Sh::detached(host),
+            slots: StateCell::new([0; SLOTS]),
+            button_types: StateCell::new(Vec::new()),
+            simple_types: StateCell::new(Vec::new()),
+        });
+        if let Ok(mut g) = by_id().lock() {
+            g.insert(id, Arc::downgrade(&s));
+        }
+        s.ms_skin();
+        Self(s)
+    }
+
+    /// One of the skin's getters: a new widget (a `Component*`, not held).
+    pub fn get_widget(&self, g: EeWonSkinGet, a: isize) -> *mut c_void {
+        self.0.get(g, a) as *mut c_void
+    }
+
+    /// The template slot `slot` (an `EeWonSkinSlot`, `+ i` for the arrays) = `c` (held).
+    pub fn set_slot(&self, slot: EeWonSkinSlot, i: i32, c: *mut c_void) {
+        self.0.set(slot as usize + i.max(0) as usize, c as isize);
+    }
+
+    /// `mButtonTypeMap[*key] = c` (`simple`: `mSimpleButtonTypeMap`).
+    ///
+    /// # Safety
+    /// `key` is a live `GUIString` or NULL.
+    pub unsafe fn set_gui_type(&self, simple: bool, key: *const c_void, c: *mut c_void) {
+        // SAFETY: the contract
+        self.0.set_type(simple, unsafe { gui_units(key) }, c as isize);
+    }
+
+    /// `CopyButtonType(*key, to)` (`simple`: `CopySimpleButtonType`).
+    ///
+    /// # Safety
+    /// `key` is a live `GUIString` or NULL.
+    pub unsafe fn copy_gui_type(&self, simple: bool, key: *const c_void, to: *mut c_void) -> bool {
+        // SAFETY: the contract
+        self.0.copy_type(simple, &unsafe { gui_units(key) }, to as isize)
+    }
+
+    /// `HandleButtonClickSound` with the sound read.
+    pub fn set_click_sound(&self, sound: *mut c_void) {
+        self.0.click_sound(sound as isize);
+    }
+}
+
+static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
+
+fn by_id() -> &'static Mutex<BTreeMap<usize, Weak<EeWonSkin>>> {
+    static MAP: OnceLock<Mutex<BTreeMap<usize, Weak<EeWonSkin>>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+/// Looks up a live skin by its id (`SkinRef::id`).
+pub fn from_id(id: usize) -> Option<SkinRef> {
+    by_id().lock().ok()?.get(&id)?.upgrade().map(SkinRef)
 }
 
 impl EeWonSkin {
@@ -281,7 +365,8 @@ impl EeWonSkin {
         let sh = &self.sh;
         let bar = sh.host(H::New, K::WonScrollbar as isize, vertical as isize, 0, 0);
         let from = self.slot_at(EeWonSkinSlot::Scrollbar0, vertical as isize);
-        sh.bar_on(bar, Bar::CopyAttributes, sh.obj_of::<EeWonScrollbar>(from, EeWonGuiKind::Bar), 0);
+        let from_id = crate::registry::lookup_arc::<EeWonScrollbar>(from).map_or(0, |b| b.id() as isize);
+        sh.bar_on(bar, Bar::CopyAttributes, from_id, 0);
         sh.bar_on(bar, Bar::SetPart, 3, self.get_scroll_thumb(vertical));
         sh.bar_on(bar, Bar::SetPart, 2, self.get_scroll_gutter(vertical));
         if vertical {
@@ -335,7 +420,7 @@ impl EeWonSkin {
     pub fn get_tab_ctrl(&self) -> isize {
         let sh = &self.sh;
         let tab = sh.shell_on(self.slot(EeWonSkinSlot::TabCtrl), O::Duplicate, 0, 0);
-        sh.shell_on(tab, O::SetSkin, self as *const EeWonSkin as isize, 0);
+        sh.shell_on(tab, O::SetSkin, self.id as isize, 0);
         let left = self.get_arrow_button(DIR_LEFT);
         let right = self.get_arrow_button(DIR_RIGHT);
         sh.tab_on(tab, Tb::SetTabArrows, left, right);
@@ -346,7 +431,7 @@ impl EeWonSkin {
         let sh = &self.sh;
         let list = sh.shell_on(self.slot(EeWonSkinSlot::ListCtrl), O::Duplicate, 0, 0);
         sh.shell_on(list, O::CopyScrollAttributes, self.slot(EeWonSkinSlot::ScrollContainer), 0);
-        let header = sh.host(H::New, K::WonHeaderControl as isize, 0, self as *const EeWonSkin as isize, 0);
+        let header = sh.host(H::New, K::WonHeaderControl as isize, 0, self.id as isize, 0);
         sh.shell_on(list, O::SetHeader, header, 0);
         let area = sh.host(H::NewBase, N::MultiListArea as isize, 0, 0, 0);
         sh.scroller_on(list, Sc::SetScrollArea, area, 0);
@@ -537,82 +622,28 @@ unsafe fn gui_units(p: *const c_void) -> Vec<u32> {
     unsafe { crate::guistrobj::data_units(*(p as *const *const c_void)) }
 }
 
-/// A new Windows-look skin (`new WONMSSkin`) over the shell host `host`.
-pub fn ee_won_skin_new(host: EeWonShellHostFn) -> *mut EeWonSkin {
-    let s = EeWonSkin {
-        sh: Sh::detached(host),
-        slots: StateCell::new([0; SLOTS]),
-        button_types: StateCell::new(Vec::new()),
-        simple_types: StateCell::new(Vec::new()),
-    };
-    s.ms_skin();
-    handles::insert(s)
-}
-
-/// The skin goes (its references released): the drivers' (the game's skin is never freed).
-pub fn ee_won_skin_free(s: *mut EeWonSkin) {
-    if let Some(b) = handles::remove::<EeWonSkin>(s as usize) {
-        b.release_all();
-    }
-}
-
-static GLOBAL: AtomicPtr<EeWonSkin> = AtomicPtr::new(std::ptr::null_mut());
+static GLOBAL: Mutex<Option<SkinRef>> = Mutex::new(None);
 
 /// The game's skin, made (`gSkin = new WONMSSkin`) when there is none (`WONSkinConfig::PreParse`).
-pub fn ee_won_skin_ensure(host: EeWonShellHostFn) -> *mut EeWonSkin {
-    let p = GLOBAL.load(Ordering::Acquire);
-    if !p.is_null() {
-        return p;
+pub(crate) fn ensure(host: EeWonShellHostFn) -> SkinRef {
+    if let Ok(g) = GLOBAL.lock() {
+        if let Some(s) = g.clone() {
+            return s;
+        }
     }
-    let made = ee_won_skin_new(host);
-    GLOBAL.store(made, Ordering::Release);
+    let made = SkinRef::new(host);
+    if let Ok(mut g) = GLOBAL.lock() {
+        if let Some(existing) = g.clone() {
+            return existing;
+        }
+        *g = Some(made.clone());
+    }
     made
 }
 
-/// The game's skin (NULL before the first `WONSkin` group).
-pub fn ee_won_skin_global() -> *mut EeWonSkin {
-    GLOBAL.load(Ordering::Acquire)
-}
-
-/// One of the skin's getters: a new widget (a `Component*`, not held).
-pub fn ee_won_skin_get(s: *const EeWonSkin, g: EeWonSkinGet, a: isize) -> *mut c_void {
-    handles::lookup::<EeWonSkin>(s as usize).map_or(std::ptr::null_mut(), |sk| sk.get(g, a) as *mut c_void)
-}
-
-/// The template slot `slot` (an `EeWonSkinSlot`, `+ i` for the arrays) = `c` (held).
-pub fn ee_won_skin_set(s: *const EeWonSkin, slot: EeWonSkinSlot, i: i32, c: *mut c_void) {
-    if let Some(sk) = handles::lookup::<EeWonSkin>(s as usize) {
-        sk.set(slot as usize + i.max(0) as usize, c as isize);
-    }
-}
-
-/// `mButtonTypeMap[*key] = c` (`simple`: `mSimpleButtonTypeMap`).
-///
-/// # Safety
-/// `key` is a live `GUIString` or NULL.
-pub unsafe fn ee_won_skin_set_type(s: *const EeWonSkin, simple: bool, key: *const c_void, c: *mut c_void) {
-    if let Some(sk) = handles::lookup::<EeWonSkin>(s as usize) {
-        // SAFETY: the contract
-        sk.set_type(simple, unsafe { gui_units(key) }, c as isize);
-    }
-}
-
-/// `CopyButtonType(*key, to)` (`simple`: `CopySimpleButtonType`).
-///
-/// # Safety
-/// `key` is a live `GUIString` or NULL.
-pub unsafe fn ee_won_skin_copy_type(s: *const EeWonSkin, simple: bool, key: *const c_void, to: *mut c_void) -> bool {
-    handles::lookup::<EeWonSkin>(s as usize).is_some_and(|sk| {
-        // SAFETY: the contract
-        sk.copy_type(simple, &unsafe { gui_units(key) }, to as isize)
-    })
-}
-
-/// `HandleButtonClickSound` with the sound read.
-pub fn ee_won_skin_click_sound(s: *const EeWonSkin, sound: *mut c_void) {
-    if let Some(sk) = handles::lookup::<EeWonSkin>(s as usize) {
-        sk.click_sound(sound as isize);
-    }
+/// The game's skin (None before the first `WONSkin` group).
+pub fn global() -> Option<SkinRef> {
+    GLOBAL.lock().ok().and_then(|g| g.clone())
 }
 
 #[cfg(test)]

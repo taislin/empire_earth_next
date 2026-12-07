@@ -4,8 +4,6 @@
 //! unit and index: `ee_sim::tech::area_effect_save`'s record) and `EEAELoadRunningState`'s fix-up after the load
 //! (the same put back; the lost references counted).
 
-use core::ffi::{c_long, c_ulong};
-
 use ee_sim::tech::area_effect::EE_AREA_EFFECT_MORALE_FROM_BUILDINGS;
 use ee_sim::tech::area_effect_save::*;
 use ee_sim::tech::calamity_record::EeCalamityIoFfi;
@@ -21,7 +19,7 @@ fn fields<'a, C: Cpp + ?Sized>(c: &mut C, effect: usize) -> &'a mut ee_sim::tech
 /// `EEAEManager::Load(file)` on the manager: the record count, then each record (an empty slot for an id of 0; 3
 /// when a template fails to initialize, as the original, until the next read's result).
 pub(crate) fn load_templates<C: Cpp + ?Sized>(c: &mut C, manager: usize, file: usize) -> i32 {
-    let mut count: c_ulong = 0;
+    let mut count: u32 = 0;
     c.aes_file_open(file);
     let mut result = c.aes_file_read_count(file, EeScreensShimULongOut::of(&mut count));
     if result == 0 {
@@ -49,13 +47,13 @@ pub(crate) fn load_templates<C: Cpp + ?Sized>(c: &mut C, manager: usize, file: u
 fn reference<C: Cpp + ?Sized>(c: &mut C, effect: usize) -> EeAreaEffectSavedRef {
     let owner = c.aeh_owner(effect);
     if owner == 0 {
-        return EeAreaEffectSavedRef { mOwner: c_ulong::MAX, mIndex: -1 };
+        return EeAreaEffectSavedRef { mOwner: u32::MAX, mIndex: -1 };
     }
-    let mut r = EeAreaEffectSavedRef { mOwner: c.aes_unit_id(owner) as c_ulong, mIndex: -1 };
+    let mut r = EeAreaEffectSavedRef { mOwner: c.aes_unit_id(owner) as u32, mIndex: -1 };
     let own = c.aes_own_count(owner);
     for i in 0..own {
         if c.aes_own_at(owner, i) == effect {
-            r.mIndex = i as c_long;
+            r.mIndex = i as i32;
         }
     }
     r
@@ -95,11 +93,11 @@ pub(crate) fn save<C: Cpp + ?Sized>(c: &mut C, io: EeCalamityIoFfi) {
         while unit != 0 {
             let u = c.aes_unit_complex(unit);
             if u != 0 && !(c.aes_own_count(u) == 0 && c.aes_affecting_count(u) == 0) {
-                state.add_unit(c.aes_unit_id(u) as c_ulong);
+                state.add_unit(c.aes_unit_id(u) as u32);
                 for i in 0..c.aes_own_count(u) {
                     let e = c.aes_own_at(u, i);
                     let f = fields(c, e);
-                    let morale = f.mKind == EE_AREA_EFFECT_MORALE_FROM_BUILDINGS as c_long;
+                    let morale = f.mKind == EE_AREA_EFFECT_MORALE_FROM_BUILDINGS;
                     let (dirty, count) = (f.mDirty, f.mCount);
                     let own = EeAreaEffectSavedOwn {
                         mX: c.aes_effect_x(e),
@@ -126,15 +124,15 @@ pub(crate) fn save<C: Cpp + ?Sized>(c: &mut C, io: EeCalamityIoFfi) {
         state.add_active(r);
     }
     // SAFETY: the caller's I/O
-    unsafe { state.save_to(io) };
+    state.save_to(io);
 }
 
 #[cfg_attr(test, allow(dead_code))]
 /// `EEAELoadRunningState`: the record read through `io`; when read, its fix-up registered for the loaded game's
 /// first tick (the record, boxed, owned by it). The read's result.
-pub(crate) fn load<C: Cpp + ?Sized>(c: &mut C, io: EeCalamityIoFfi) -> c_long {
+pub(crate) fn load<C: Cpp + ?Sized>(c: &mut C, io: EeCalamityIoFfi) -> i32 {
     // SAFETY: the caller's I/O
-    match unsafe { EeAreaEffectRunning::load_from(io) } {
+    match EeAreaEffectRunning::load_from(io) {
         Ok(state) => {
             c.aes_after_load(Box::into_raw(Box::new(state)) as usize);
             0
@@ -159,7 +157,7 @@ pub(crate) fn restore<C: Cpp + ?Sized>(c: &mut C, s: &EeAreaEffectRunning) {
             c.aes_set_x(effect, saved.mX);
             c.aes_set_y(effect, saved.mY);
             let f = fields(c, effect);
-            if f.mKind == EE_AREA_EFFECT_MORALE_FROM_BUILDINGS as c_long && saved.mIsMorale {
+            if f.mKind == EE_AREA_EFFECT_MORALE_FROM_BUILDINGS && saved.mIsMorale {
                 f.mDirty = saved.mDirty;
                 f.mCount = saved.mCount;
             }
@@ -221,7 +219,7 @@ mod tests {
         assert_eq!((r.mOwner, r.mIndex), (77, 2));
         let mut fake = Fake::default();
         let r = reference(&mut fake, 40);
-        assert_eq!((r.mOwner, r.mIndex), (c_ulong::MAX, -1));
+        assert_eq!((r.mOwner, r.mIndex), (u32::MAX, -1));
     }
 
     #[test]
@@ -240,7 +238,7 @@ mod tests {
     }
 
     #[allow(clippy::unnecessary_cast)]
-    unsafe extern "C" fn buf_io(ctx: *mut core::ffi::c_void, op: u32, value: *mut core::ffi::c_void) -> c_long {
+    unsafe extern "C" fn buf_io(ctx: *mut core::ffi::c_void, op: u32, value: *mut core::ffi::c_void) -> i32 {
         use ee_sim::tech::calamity_record::*;
         // SAFETY: the test's buffer and the record's value
         let b = unsafe { &mut *(ctx as *mut Buf) };
@@ -251,20 +249,16 @@ mod tests {
         };
         unsafe {
             match op {
-                EE_CALAMITY_IO_WRITE_ULONG => {
-                    b.bytes.extend_from_slice(&(*(value as *const c_ulong) as u32).to_le_bytes())
-                }
-                EE_CALAMITY_IO_WRITE_LONG => {
-                    b.bytes.extend_from_slice(&(*(value as *const c_long) as i32).to_le_bytes())
-                }
+                EE_CALAMITY_IO_WRITE_ULONG => b.bytes.extend_from_slice(&(*(value as *const u32) as u32).to_le_bytes()),
+                EE_CALAMITY_IO_WRITE_LONG => b.bytes.extend_from_slice(&(*(value as *const i32) as i32).to_le_bytes()),
                 EE_CALAMITY_IO_WRITE_FLOAT => b.bytes.extend_from_slice(&(*(value as *const f32)).to_le_bytes()),
                 EE_CALAMITY_IO_WRITE_BOOL => b.bytes.push(*(value as *const bool) as u8),
                 EE_CALAMITY_IO_READ_ULONG => match take(4) {
-                    Some(v) => *(value as *mut c_ulong) = u32::from_le_bytes([v[0], v[1], v[2], v[3]]) as c_ulong,
+                    Some(v) => *(value as *mut u32) = u32::from_le_bytes([v[0], v[1], v[2], v[3]]) as u32,
                     None => return 1,
                 },
                 EE_CALAMITY_IO_READ_LONG => match take(4) {
-                    Some(v) => *(value as *mut c_long) = i32::from_le_bytes([v[0], v[1], v[2], v[3]]) as c_long,
+                    Some(v) => *(value as *mut i32) = i32::from_le_bytes([v[0], v[1], v[2], v[3]]) as i32,
                     None => return 1,
                 },
                 EE_CALAMITY_IO_READ_FLOAT => match take(4) {
@@ -288,7 +282,7 @@ mod tests {
         fake.answer("cbh_num_players", &[2]).answer("aeh_player", &[100]).answer("civh_first_unit", &[10]);
         fake.answer("aes_unit_complex", &[11]).answer("aes_own_count", &[1; 6]).answer("aes_own_at", &[50; 4]);
         let mut effect = ee_sim::tech::area_effect::EeAreaEffectFields {
-            mKind: EE_AREA_EFFECT_MORALE_FROM_BUILDINGS as c_long,
+            mKind: EE_AREA_EFFECT_MORALE_FROM_BUILDINGS,
             mCount: 4,
             mDirty: true,
             ..Default::default()
@@ -308,10 +302,10 @@ mod tests {
         fake.answer("aes_after_load", &[0]);
         let io = EeCalamityIoFfi { ctx: &mut buf as *mut Buf as *mut core::ffi::c_void, call: Some(buf_io) };
         // SAFETY: the buffer's I/O
-        let state = unsafe { EeAreaEffectRunning::load_from(io) }.expect("the saved state");
+        let state = { EeAreaEffectRunning::load_from(io) }.expect("the saved state");
         fake.answer("aes_world_unit", &[10; 4]).answer("aes_unit_complex", &[11; 4]).answer("aes_own_count", &[1; 3]);
         let mut loaded = ee_sim::tech::area_effect::EeAreaEffectFields {
-            mKind: EE_AREA_EFFECT_MORALE_FROM_BUILDINGS as c_long,
+            mKind: EE_AREA_EFFECT_MORALE_FROM_BUILDINGS,
             ..Default::default()
         };
         fake.answer("aes_own_at", &[50; 3]).answer("ae_fields", &[&mut loaded as *mut _ as i64]);

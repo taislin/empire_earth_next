@@ -35,24 +35,24 @@ fn index(h: Handle) -> usize {
 
 #[derive(Clone)]
 struct Ctl {
-    index: c_ulong,
+    index: u32,
     rect: UiRect,
-    mode: c_ulong,
+    mode: u32,
     dirty: bool,
-    draws: c_ulong,
-    string_id: c_ulong,
+    draws: u32,
+    string_id: u32,
 }
 
 struct Table {
-    form_index: c_long,
-    group: c_ulong,
+    form_index: i32,
+    group: u32,
     visible: bool,
-    kind: c_ulong,
-    string_id: c_ulong,
+    kind: u32,
+    string_id: u32,
 }
 
 struct Event {
-    id: c_ulong,
+    id: u32,
     refs: u32,
 }
 
@@ -64,28 +64,28 @@ struct World {
     groups: Vec<(bool, Vec<usize>)>,
     tables: Vec<Option<Table>>,
     db: Vec<(usize, usize)>, // (table index, control handle)
-    event_data: Vec<(c_ulong, c_ulong)>,
+    event_data: Vec<(u32, u32)>,
     events: Vec<Event>,
     update_event: usize,
     open_event: usize,
     close_event: usize,
-    backgrounds: Vec<c_ulong>,
+    backgrounds: Vec<u32>,
     copies: Vec<UiRect>,
     dirty: VecDeque<DirtyRect>,
     rect: UiRect,
     fade: f32,
-    open_time: c_ulong,
+    open_time: u32,
     popup: usize,
     copied: usize,
-    popup_count: c_ulong,
+    popup_count: u32,
     copied_rect: UiRect,
     help: usize,
     tab_stop: usize,
     tabbing: bool,
     shadow: bool,
-    surfaces: c_ulong,
-    window: (c_ulong, c_ulong),
-    time: std::cell::Cell<c_ulong>,
+    surfaces: u32,
+    window: (u32, u32),
+    time: std::cell::Cell<u32>,
     log: Vec<String>,
 }
 
@@ -96,7 +96,7 @@ impl World {
     fn ctl_mut(&mut self, c: Handle) -> &mut Ctl {
         &mut self.ctls[index(c) - 1]
     }
-    fn new_control(&mut self, i: c_ulong, rect: UiRect) -> usize {
+    fn new_control(&mut self, i: u32, rect: UiRect) -> usize {
         self.ctls.push(Ctl { index: i, rect, mode: 1, dirty: true, draws: 0, string_id: 0 });
         self.ctls.len()
     }
@@ -119,7 +119,7 @@ impl World {
             self.log.push(format!("  event-delete {id}"));
         }
     }
-    fn set_event_slot(&mut self, kind: c_ulong, e: usize) {
+    fn set_event_slot(&mut self, kind: u32, e: usize) {
         let old = if kind == 0 { self.open_event } else { self.close_event };
         if old != 0 {
             self.dereference(old);
@@ -134,7 +134,7 @@ impl World {
         }
     }
     fn dump(&mut self) {
-        let id = |x: usize, w: &World| if x == 0 { -1 } else { w.ctls[x - 1].index as c_long };
+        let id = |x: usize, w: &World| if x == 0 { -1 } else { w.ctls[x - 1].index as i32 };
         let line = format!(
             "  state rect {} fade {} open {} popup {} copied {} count {} help {}",
             rect_text(&self.rect),
@@ -205,7 +205,7 @@ impl Lists for World {
 }
 
 impl LifeHost for World {
-    fn surfaces(&self) -> c_ulong {
+    fn surfaces(&self) -> u32 {
         self.surfaces
     }
     fn rect(&self) -> UiRect {
@@ -215,17 +215,17 @@ impl LifeHost for World {
         self.log.push(format!("  layout {}", rect_text(&screen)));
         self.rect = UiRect::new(screen.left + 10.0, screen.top + 5.0, screen.right - 10.0, screen.bottom - 5.0);
     }
-    fn window_size(&self) -> (c_ulong, c_ulong) {
+    fn window_size(&self) -> (u32, u32) {
         self.window
     }
-    fn now(&self) -> c_ulong {
+    fn now(&self) -> u32 {
         self.time.set(self.time.get() + 7);
         self.time.get()
     }
-    fn open_time(&self) -> c_ulong {
+    fn open_time(&self) -> u32 {
         self.open_time
     }
-    fn set_open_time(&mut self, t: c_ulong) {
+    fn set_open_time(&mut self, t: u32) {
         self.open_time = t;
     }
     fn should_fade_in(&mut self) -> bool {
@@ -234,7 +234,7 @@ impl LifeHost for World {
     fn set_fade_opacity(&mut self, v: f32) {
         self.fade = v;
     }
-    fn process_event(&mut self, which: FormEvent) -> Option<c_long> {
+    fn process_event(&mut self, which: FormEvent) -> Option<i32> {
         let e = match which {
             FormEvent::Update => self.update_event,
             FormEvent::Open => self.open_event,
@@ -245,7 +245,7 @@ impl LifeHost for World {
         }
         let id = self.events[e - 1].id;
         self.log.push(format!("  event {id}"));
-        Some((id % 5) as c_long)
+        Some((id % 5) as i32)
     }
     fn manager_add_dirty(&mut self, r: UiRect) {
         self.log.push(format!("  mdirty {}", rect_text(&r)));
@@ -275,25 +275,25 @@ impl LifeHost for World {
             }
         }
     }
-    fn control_count(&self) -> c_long {
-        self.slots.len() as c_long
+    fn control_count(&self) -> i32 {
+        self.slots.len() as i32
     }
-    fn control(&self, i: c_long) -> Handle {
+    fn control(&self, i: i32) -> Handle {
         handle(self.slots[i as usize])
     }
-    fn set_draw_control(&mut self, i: c_long, c: Handle) {
+    fn set_draw_control(&mut self, i: i32, c: Handle) {
         self.draw[i as usize] = index(c);
     }
-    fn group_count(&self) -> c_long {
-        self.groups.len() as c_long
+    fn group_count(&self) -> i32 {
+        self.groups.len() as i32
     }
-    fn group_enabled(&self, g: c_long) -> bool {
+    fn group_enabled(&self, g: i32) -> bool {
         self.groups[g as usize].0
     }
-    fn entity_count(&self, g: c_long) -> c_ulong {
-        self.groups[g as usize].1.len() as c_ulong
+    fn entity_count(&self, g: i32) -> u32 {
+        self.groups[g as usize].1.len() as u32
     }
-    fn entity(&self, g: c_long, j: c_ulong) -> Handle {
+    fn entity(&self, g: i32, j: u32) -> Handle {
         handle(self.groups[g as usize].1[j as usize])
     }
     fn popup(&self) -> Handle {
@@ -308,10 +308,10 @@ impl LifeHost for World {
     fn set_copied_popup_rect(&mut self, r: UiRect) {
         self.copied_rect = r;
     }
-    fn popup_draw_count(&self) -> c_ulong {
+    fn popup_draw_count(&self) -> u32 {
         self.popup_count
     }
-    fn set_popup_draw_count(&mut self, n: c_ulong) {
+    fn set_popup_draw_count(&mut self, n: u32) {
         self.popup_count = n;
     }
     fn help_label(&self) -> Handle {
@@ -361,32 +361,32 @@ impl LifeHost for World {
             return core::ptr::null_mut();
         }
         let (fx, fy) = ((x * 10) as f32, (x * 5) as f32);
-        handle(self.new_control(x as c_ulong, UiRect::new(fx, fy, fx + 30.0, fy + 20.0)))
+        handle(self.new_control(x as u32, UiRect::new(fx, fy, fx + 30.0, fy + 20.0)))
     }
-    fn table_group(&self, t: Handle) -> c_ulong {
+    fn table_group(&self, t: Handle) -> u32 {
         self.tables[index(t) - 1].as_ref().unwrap().group
     }
     fn table_visible(&self, t: Handle) -> bool {
         self.tables[index(t) - 1].as_ref().unwrap().visible
     }
-    fn table_control_type(&self, t: Handle) -> c_ulong {
+    fn table_control_type(&self, t: Handle) -> u32 {
         self.tables[index(t) - 1].as_ref().unwrap().kind
     }
-    fn table_string_id(&self, t: Handle) -> c_ulong {
+    fn table_string_id(&self, t: Handle) -> u32 {
         self.tables[index(t) - 1].as_ref().unwrap().string_id
     }
     fn table_create_event(&mut self, t: Handle) {
         let x = self.tables[index(t) - 1].as_ref().unwrap().form_index;
         self.log.push(format!("  control-event {x}"));
     }
-    fn add_control(&mut self, c: Handle, group: c_ulong) {
+    fn add_control(&mut self, c: Handle, group: u32) {
         let i = self.ctl(c).index as usize;
         if self.slots[i] == 0 {
             self.slots[i] = index(c);
         }
         self.groups[group as usize].1.push(index(c));
     }
-    fn remove_control(&mut self, c: Handle, group: c_ulong) {
+    fn remove_control(&mut self, c: Handle, group: u32) {
         let i = self.ctl(c).index as usize;
         self.slots[i] = 0;
         let list = &mut self.groups[group as usize].1;
@@ -403,10 +403,10 @@ impl LifeHost for World {
     fn event_data_count(&self) -> usize {
         self.event_data.len()
     }
-    fn event_data(&self, i: usize) -> (c_ulong, c_ulong) {
+    fn event_data(&self, i: usize) -> (u32, u32) {
         self.event_data[i]
     }
-    fn create_form_event(&mut self, id: c_ulong) -> Handle {
+    fn create_form_event(&mut self, id: u32) -> Handle {
         self.log.push(format!("  create-event {id}"));
         if id.is_multiple_of(3) {
             return core::ptr::null_mut();
@@ -414,14 +414,14 @@ impl LifeHost for World {
         self.events.push(Event { id, refs: 1 });
         handle(self.events.len())
     }
-    fn set_form_event(&mut self, kind: c_ulong, e: Handle) {
+    fn set_form_event(&mut self, kind: u32, e: Handle) {
         self.set_event_slot(kind, index(e));
         self.dereference(index(e));
     }
-    fn ctl_entity_type(&self, _c: Handle) -> c_ulong {
+    fn ctl_entity_type(&self, _c: Handle) -> u32 {
         ENTITY_CONTROL
     }
-    fn ctl_mode(&self, c: Handle) -> c_ulong {
+    fn ctl_mode(&self, c: Handle) -> u32 {
         self.ctl(c).mode
     }
     fn ctl_dirty(&self, c: Handle) -> bool {
@@ -430,27 +430,27 @@ impl LifeHost for World {
     fn ctl_rect(&self, c: Handle) -> UiRect {
         self.ctl(c).rect
     }
-    fn ctl_draw_count(&self, c: Handle) -> c_ulong {
+    fn ctl_draw_count(&self, c: Handle) -> u32 {
         self.ctl(c).draws
     }
-    fn ctl_index(&self, c: Handle) -> c_ulong {
+    fn ctl_index(&self, c: Handle) -> u32 {
         self.ctl(c).index
     }
-    fn ctl_copy_data(&mut self, c: Handle) -> c_long {
+    fn ctl_copy_data(&mut self, c: Handle) -> i32 {
         let s = self.surfaces;
         let k = self.ctl_mut(c);
         k.dirty = false;
         k.draws = s;
         let i = k.index;
         self.log.push(format!("  copydata {i}"));
-        (i % 3) as c_long
+        (i % 3) as i32
     }
     fn ctl_set_dirty(&mut self, c: Handle, dirty: bool) {
         self.ctl_mut(c).dirty = dirty;
         let i = self.ctl(c).index;
         self.log.push(format!("  setdirty {i} {}", dirty as u8));
     }
-    fn ctl_set_display_mode(&mut self, c: Handle, mode: c_ulong) {
+    fn ctl_set_display_mode(&mut self, c: Handle, mode: u32) {
         self.ctl_mut(c).mode = mode;
         let i = self.ctl(c).index;
         self.log.push(format!("  mode {i} {mode}"));
@@ -459,7 +459,7 @@ impl LifeHost for World {
         let i = self.ctl(c).index;
         self.log.push(format!("  hide {i}"));
     }
-    fn ctl_set_string_id(&mut self, c: Handle, id: c_ulong) {
+    fn ctl_set_string_id(&mut self, c: Handle, id: u32) {
         self.ctl_mut(c).string_id = id;
     }
 }
@@ -503,7 +503,7 @@ fn replays_the_cpp_form_bookkeeping() {
                 if t[2] == "free" {
                     continue;
                 }
-                let i: c_ulong = t[1].parse().unwrap();
+                let i: u32 = t[1].parse().unwrap();
                 let c = w.new_control(i, parse_rect(&t[10..14]));
                 let k = &mut w.ctls[c - 1];
                 k.mode = t[5].parse().unwrap();
@@ -531,7 +531,7 @@ fn replays_the_cpp_form_bookkeeping() {
             "eventdata" => w.event_data.push((t[1].parse().unwrap(), t[2].parse().unwrap())),
             "background" => {
                 // UIForm::AddBackground: before the first one of an equal or higher draw priority (id % 3)
-                let id: c_ulong = t[1].parse().unwrap();
+                let id: u32 = t[1].parse().unwrap();
                 let at = w.backgrounds.iter().position(|&b| id % 3 <= b % 3).unwrap_or(w.backgrounds.len());
                 w.backgrounds.insert(at, id);
             }
@@ -554,7 +554,7 @@ fn replays_the_cpp_form_bookkeeping() {
                     "open" => open(w),
                     "close" => close(w),
                     "popup" => {
-                        let c: c_long = t[1].parse().unwrap();
+                        let c: i32 = t[1].parse().unwrap();
                         let ctl = if c < 0 { 0 } else { w.slots[c as usize] };
                         set_popup(w, handle(ctl));
                     }
@@ -572,7 +572,7 @@ fn replays_the_cpp_form_bookkeeping() {
                         }
                     }
                     "help" => {
-                        let c: c_long = t[1].parse().unwrap();
+                        let c: i32 = t[1].parse().unwrap();
                         w.help = if c < 0 { 0 } else { w.slots[c as usize] };
                     }
                     other => panic!("unknown operation {other}"),

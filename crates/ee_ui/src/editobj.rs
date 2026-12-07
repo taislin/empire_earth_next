@@ -16,12 +16,12 @@
 //! earlier rounds' algorithms with their goldens; this object is their host ([`EditHost`], [`EditKeysHost`],
 //! [`ImeHost`]).
 
-use core::ffi::{c_char, c_long, c_short, c_ulong, c_void, CStr};
+use core::ffi::{c_char, c_short, c_void, CStr};
 
 use crate::edit::{Edit, EditFields, EditHost, EditState, SCROLL_BAR_WIDTH};
 use crate::edit_draw::{self, EditIme, EditSelection, ImeHost};
 use crate::edit_keys::{EditKey, EditKeysHost, EditPoll, PollOp};
-use crate::handles::{HandleTable, SyncCell};
+use crate::obj::SyncCell;
 use crate::obj::{read_buf, write_buf, EeUiHostFn, EeUiOp as Op, Host};
 use crate::rect::{um_floor, UiPoint, UiRect};
 use crate::text::{char_len, empty, from_bytes, has_line_end, prefix, tail, Platform};
@@ -165,10 +165,11 @@ pub struct EeUiEdit {
     out: SyncCell<Vec<u8>>,
 }
 
-static EDITS: HandleTable<EeUiEdit> = HandleTable::new();
+/// Typed shared reference to a [`EeUiEdit`].
+pub type EditRef = std::sync::Arc<EeUiEdit>;
 
 /// An index or count as the C runtime's `size_t` takes it (a negative one is huge: the stepping stops at the end).
-fn idx(v: c_long) -> usize {
+fn idx(v: i32) -> usize {
     v as isize as usize
 }
 
@@ -196,7 +197,7 @@ impl EditHost for Bridge<'_> {
         let o = self.0;
         let mut s = o.st.get();
         s.rect = o.host.rect();
-        s.border = o.op(Op::BorderThickness, 0, 0) as c_ulong;
+        s.border = o.op(Op::BorderThickness, 0, 0) as u32;
         s
     }
     fn store(&mut self, s: &EditState) {
@@ -230,22 +231,22 @@ impl EditHost for Bridge<'_> {
     fn text_width(&mut self, text: &[u8]) -> f32 {
         self.0.extent_of(self.0.text, text)
     }
-    fn font_height(&self) -> c_long {
-        self.0.op(Op::TextFontHeight, self.0.text, 0) as c_long
+    fn font_height(&self) -> i32 {
+        self.0.op(Op::TextFontHeight, self.0.text, 0) as i32
     }
     fn has_scroll_bar(&self) -> bool {
         self.0.scroll_bar != 0
     }
-    fn scroll_value(&self) -> c_long {
-        self.0.op(Op::BarValue, self.0.scroll_bar, 0) as c_long
+    fn scroll_value(&self) -> i32 {
+        self.0.op(Op::BarValue, self.0.scroll_bar, 0) as i32
     }
-    fn scroll_max(&self) -> c_long {
-        self.0.op(Op::BarMax, self.0.scroll_bar, 0) as c_long
+    fn scroll_max(&self) -> i32 {
+        self.0.op(Op::BarMax, self.0.scroll_bar, 0) as i32
     }
-    fn set_scroll_value(&mut self, value: c_ulong) {
+    fn set_scroll_value(&mut self, value: u32) {
         self.0.op(Op::BarSetValue, self.0.scroll_bar, value as isize);
     }
-    fn set_scroll_range(&mut self, min: c_ulong, max: c_ulong) {
+    fn set_scroll_range(&mut self, min: u32, max: u32) {
         // the model asks only for ranges from 0 (`SetRange(0, max)`)
         debug_assert_eq!(min, 0);
         self.0.op(Op::BarSetRange, self.0.scroll_bar, max as isize);
@@ -265,7 +266,7 @@ impl EditHost for Bridge<'_> {
     fn base_set_location(&mut self, at: UiPoint) {
         self.0.host.op_point(Op::BaseSetLocation, 0, at);
     }
-    fn fire(&mut self, event: c_ulong) {
+    fn fire(&mut self, event: u32) {
         self.0.op(Op::FireTrigger, event as isize, 0);
     }
 }
@@ -274,7 +275,7 @@ impl EditKeysHost for Bridge<'_> {
     fn key(&mut self, k: EditKey) -> bool {
         self.0.op(Op::EditKey, k as isize, 0) != 0
     }
-    fn poll(&mut self, p: EditPoll, op: PollOp) -> c_ulong {
+    fn poll(&mut self, p: EditPoll, op: PollOp) -> u32 {
         self.0.poll(p, op)
     }
     fn process_enter_key(&mut self) {
@@ -312,19 +313,19 @@ struct Underlines<'a> {
 }
 
 impl ImeHost for Underlines<'_> {
-    fn display_len(&mut self, i: c_ulong) -> c_ulong {
-        char_len(&Platform, &self.o.display_line(i as usize)) as c_ulong
+    fn display_len(&mut self, i: u32) -> u32 {
+        char_len(&Platform, &self.o.display_line(i as usize)) as u32
     }
-    fn prefix_width(&mut self, i: c_ulong, j: c_ulong) -> f32 {
+    fn prefix_width(&mut self, i: u32, j: u32) -> f32 {
         self.ch = prefix(&Platform, &self.o.display_line(i as usize), j as usize);
         self.o.extent_of(self.o.copied_text, &self.ch)
     }
-    fn char_bytes(&mut self, i: c_ulong, j: c_ulong) -> usize {
+    fn char_bytes(&mut self, i: u32, j: u32) -> usize {
         let line = self.o.display_line(i as usize);
         self.ch = prefix(&Platform, tail(&Platform, &line, j as usize), 1);
         body(&self.ch).len()
     }
-    fn char_width(&mut self, _i: c_ulong, _j: c_ulong) -> f32 {
+    fn char_width(&mut self, _i: u32, _j: u32) -> f32 {
         self.o.extent_of(self.o.copied_text, &self.ch)
     }
     fn attribute(&mut self, offset: i32) -> u8 {
@@ -333,7 +334,7 @@ impl ImeHost for Underlines<'_> {
         }
         self.o.copied_ime_attrs.borrow().get(offset as usize).copied().unwrap_or(0)
     }
-    fn draw_line(&mut self, start: UiPoint, end: UiPoint) -> c_long {
+    fn draw_line(&mut self, start: UiPoint, end: UiPoint) -> i32 {
         let o = self.o;
         let mut f = [start.x, start.y, end.x, end.y];
         crate::draw2d::line_set_points(o.underline, f, || o.host.op_f(Op::LineSetPoints, o.underline, 0, 0, 0, &mut f));
@@ -341,14 +342,14 @@ impl ImeHost for Underlines<'_> {
         crate::draw2d::line_set_color(o.underline, [c[0], c[1], c[2]], || {
             o.host.op_f(Op::LineSetColor, o.underline, 0, 0, 0, &mut c)
         });
-        crate::draw2d::line(o.underline, || o.op(Op::LineDraw, o.underline, 0)) as c_long
+        crate::draw2d::line(o.underline, || o.op(Op::LineDraw, o.underline, 0)) as i32
     }
 }
 
 impl EeUiEdit {
     /// The constructor's part after `UIControl`'s: `font` the text font, `flags` bit 0 numbers only, bit 1
     /// multi-line, bit 2 a password box; `border` the thickness given.
-    pub fn new(host: Host, font: isize, max_chars: c_ulong, flags: u32, border: c_ulong) -> Self {
+    pub fn new(host: Host, font: isize, max_chars: u32, flags: u32, border: u32) -> Self {
         let numbers_only = flags & 1 != 0;
         let multi = flags & 2 != 0;
         let password = flags & 4 != 0;
@@ -390,8 +391,8 @@ impl EeUiEdit {
             tr.left = r.width() * 0.5 + r.left;
             tr.right = tr.left + 1.0;
         }
-        let font_height = op(Op::TextFontHeight, text, 0) as c_long;
-        let visible = um_floor(tr.height() / font_height as f32) as c_ulong;
+        let font_height = op(Op::TextFontHeight, text, 0) as i32;
+        let visible = um_floor(tr.height() / font_height as f32) as u32;
         let mut f = f;
         f.visible_line_count = visible;
         let (scroll_bar, display) = if multi {
@@ -465,11 +466,11 @@ impl EeUiEdit {
         f[0]
     }
 
-    fn poll(&self, p: EditPoll, op: PollOp) -> c_ulong {
+    fn poll(&self, p: EditPoll, op: PollOp) -> u32 {
         let h = self.polls[p as usize];
         match op {
-            PollOp::Running => self.op(Op::PollRunning, h, 0) as c_ulong,
-            PollOp::Poll => self.op(Op::PollPoll, h, 0) as c_ulong,
+            PollOp::Running => self.op(Op::PollRunning, h, 0) as u32,
+            PollOp::Poll => self.op(Op::PollPoll, h, 0) as u32,
             PollOp::Start => {
                 self.op(Op::PollStart, h, 0);
                 0
@@ -510,19 +511,19 @@ impl EeUiEdit {
         self.run(|e| e.check_scroll_bar());
         let mut result = self.op(Op::BaseCopyData, 0, 0);
         let cursor_poll = self.polls[EditPoll::Cursor as usize];
-        if self.op(Op::PollRunning, cursor_poll, 0) != 0 && self.op(Op::PollPoll, cursor_poll, 0) as c_ulong > 0 {
+        if self.op(Op::PollRunning, cursor_poll, 0) != 0 && self.op(Op::PollPoll, cursor_poll, 0) as u32 > 0 {
             self.update(|f| f.cursor_on = !f.cursor_on);
         }
         if self.fields().cursor_on {
             let f = self.fields();
             let hidden = self.scroll_bar != 0 && {
-                let value = self.op(Op::BarValue, self.scroll_bar, 0) as c_long as c_ulong;
+                let value = self.op(Op::BarValue, self.scroll_bar, 0) as i32 as u32;
                 f.caret_line < value || f.caret_line >= value.wrapping_add(f.visible_line_count)
             };
             self.update(|f| f.copied_cursor_on = !hidden);
             if !hidden {
-                let at = self.run(|e| e.location_from_index(e.s.f.caret_index as c_ulong, e.s.f.caret_line));
-                let height = self.op(Op::TextFontHeight, self.text, 0) as c_long;
+                let at = self.run(|e| e.location_from_index(e.s.f.caret_index as u32, e.s.f.caret_line));
+                let height = self.op(Op::TextFontHeight, self.text, 0) as i32;
                 let mut p = [at.x, at.y, at.x, at.y + height as f32];
                 crate::draw2d::line_set_points(self.cursor, p, || {
                     self.host.op_f(Op::LineSetPoints, self.cursor, 0, 0, 0, &mut p)
@@ -536,7 +537,7 @@ impl EeUiEdit {
             self.update(|f| f.copied_cursor_on = false);
         }
         let f = self.fields();
-        let (first, last): (c_ulong, c_ulong);
+        let (first, last): (u32, u32);
         if f.is_single_line {
             let line = self.line(f.caret_line as usize);
             let shown = if !f.is_password_box {
@@ -561,7 +562,7 @@ impl EeUiEdit {
             first = 0;
             last = 1;
         } else {
-            first = self.op(Op::BarValue, self.scroll_bar, 0) as c_long as c_ulong;
+            first = self.op(Op::BarValue, self.scroll_bar, 0) as i32 as u32;
             last = first.wrapping_add(f.visible_line_count);
             let mut i = first;
             while i < last {
@@ -585,9 +586,8 @@ impl EeUiEdit {
                 self.copied_ime_color.set(self.ime_color.get());
                 *self.copied_ime_attrs.borrow_mut() = self.ime_attrs.borrow().clone();
                 let start = self.line(f.ime_start_line as usize);
-                let after = char_len(&Platform, tail(&Platform, &start, f.ime_start_index as usize)) as c_long;
-                let lens: Vec<c_ulong> =
-                    self.lines.borrow().iter().map(|l| char_len(&Platform, l) as c_ulong).collect();
+                let after = char_len(&Platform, tail(&Platform, &start, f.ime_start_index as usize)) as i32;
+                let lens: Vec<u32> = self.lines.borrow().iter().map(|l| char_len(&Platform, l) as u32).collect();
                 let m = edit_draw::copied_ime_lines(
                     f.ime_start_line,
                     f.ime_start_index,
@@ -609,7 +609,7 @@ impl EeUiEdit {
             crate::draw2d::rhombus_set_color(self.rhombus, [c[0], c[1], c[2]], || {
                 self.host.op_f(Op::RhombusSetColor, self.rhombus, 0, 0, 0, &mut c)
             });
-            let lens: Vec<c_ulong> = self.display.borrow().iter().map(|l| char_len(&Platform, l) as c_ulong).collect();
+            let lens: Vec<u32> = self.display.borrow().iter().map(|l| char_len(&Platform, l) as u32).collect();
             let f = self.fields();
             let s = edit_draw::copied_selection(
                 f.caret_line,
@@ -645,8 +645,8 @@ impl EeUiEdit {
     }
 
     /// `GetSelectedTextRectangle`: the row of copied line `line` from character `from` to `to`.
-    fn selected_text_rect(&self, line: c_ulong, from: c_ulong, to: c_ulong) -> UiRect {
-        let height = self.op(Op::TextFontHeight, self.copied_text, 0) as c_long;
+    fn selected_text_rect(&self, line: u32, from: u32, to: u32) -> UiRect {
+        let height = self.op(Op::TextFontHeight, self.copied_text, 0) as i32;
         let shown = self.display_line(line as usize);
         let before = self.extent_of(self.copied_text, &prefix(&Platform, &shown, from as usize));
         let span = prefix(&Platform, tail(&Platform, &shown, from as usize), to.wrapping_sub(from) as usize);
@@ -671,7 +671,7 @@ impl EeUiEdit {
             let mut i = s.start_line;
             while i <= s.end_line {
                 let len = if (i as usize) < self.display.borrow().len() {
-                    char_len(&Platform, &self.display_line(i as usize)) as c_ulong
+                    char_len(&Platform, &self.display_line(i as usize)) as u32
                 } else {
                     0
                 };
@@ -681,7 +681,7 @@ impl EeUiEdit {
                     self.host.op_rect(Op::RhombusSetRect, self.rhombus, 0, r)
                 });
                 result = crate::draw2d::rhombus(self.rhombus, || self.op(Op::RhombusDraw, self.rhombus, 0));
-                if i == c_ulong::MAX {
+                if i == u32::MAX {
                     break;
                 }
                 i += 1;
@@ -695,10 +695,10 @@ impl EeUiEdit {
                 end_index: f.copied_ime_end_index,
                 active: true,
             };
-            let height = self.op(Op::TextFontHeight, self.copied_text, 0) as c_long as c_ulong;
+            let height = self.op(Op::TextFontHeight, self.copied_text, 0) as i32 as u32;
             let mut u = Underlines { o: self, ch: empty() };
             let tr = self.copied_text_rect.get();
-            result = edit_draw::ime_underlines(&mut u, &m, &tr, height, result as c_long) as isize;
+            result = edit_draw::ime_underlines(&mut u, &m, &tr, height, result as i32) as isize;
         }
         if f.copied_cursor_on {
             result = crate::draw2d::line(self.cursor, || self.op(Op::LineDraw, self.cursor, 0));
@@ -712,9 +712,9 @@ impl EeUiEdit {
         let rows = self.display.borrow().clone();
         let tr = self.copied_text_rect.get();
         for (i, row) in rows.iter().enumerate() {
-            let i = i as c_ulong;
+            let i = i as u32;
             self.op(Op::TextSetBytes, self.copied_text, row.as_ptr() as isize);
-            let height = self.op(Op::TextFontHeight, self.copied_text, 0) as c_long;
+            let height = self.op(Op::TextFontHeight, self.copied_text, 0) as i32;
             let y = edit_draw::text_row_y(i, height, tr.top);
             self.host.op_point(Op::TextSetLocation, self.copied_text, UiPoint { x: tr.left, y });
             result = self.host.op_rect(Op::DrawClippedText, self.copied_text, 0, tr);
@@ -770,7 +770,7 @@ impl EeUiEdit {
         } else if !self.fields().ime_active {
             if self.op(Op::Tabable, 0, 0) != 0 {
                 let index = self.op(Op::Index, 0, 0);
-                if self.op(Op::TabStop, 0, 0) as c_ulong != index as c_ulong {
+                if self.op(Op::TabStop, 0, 0) as u32 != index as u32 {
                     self.op(Op::SetTabStop, index, 0);
                 }
             }
@@ -875,7 +875,7 @@ impl EeUiEdit {
                 let (line, index) = self.run(|e| e.caret_from_mouse(point));
                 if a != 0 {
                     // SAFETY: the contract
-                    unsafe { (a as *mut c_long).write(index) };
+                    unsafe { (a as *mut i32).write(index) };
                 }
                 return line as isize;
             }
@@ -883,7 +883,7 @@ impl EeUiEdit {
                 // SAFETY: the contract
                 let (text, attrs) = unsafe { (bytes_at(a), bytes_at(c)) };
                 let active = fl.ime_active;
-                let r = self.run(|e| e.ime_change(&text, b as c_ulong));
+                let r = self.run(|e| e.ime_change(&text, b as u32));
                 if active {
                     *self.ime_attrs.borrow_mut() = body(&attrs).to_vec();
                 }
@@ -895,28 +895,28 @@ impl EeUiEdit {
                     self.op(Op::TextSetFont, self.copied_text, a);
                 }
             }
-            C::ChangeWidth => self.run(|e| e.change_width(a as c_ulong)),
+            C::ChangeWidth => self.run(|e| e.change_width(a as u32)),
             C::ImeClose => return self.run(|e| e.ime_close()) as isize,
             C::Copy => self.run(|e| e.copy()),
             C::CopyData => return self.copy_data(),
             C::Cut => self.run(|e| e.cut()),
             C::DeleteSelectedText => self.run(|e| e.delete_selected_text()),
             C::DeleteRange => {
-                self.run(|e| e.delete_range(a as c_ulong, b as c_ulong, c as c_ulong, d as c_ulong));
+                self.run(|e| e.delete_range(a as u32, b as u32, c as u32, d as u32));
             }
             C::Clear => self.run(|e| e.clear()),
             C::DrawPolygons => return self.draw_polygons(),
             C::DrawText => return self.draw_text(),
             C::AllText => {
                 let text = self.run(|e| {
-                    let last = e.h.line_count().wrapping_sub(1) as c_ulong;
+                    let last = e.h.line_count().wrapping_sub(1) as u32;
                     let end = e.len(last);
                     e.text(0, last, 0, end)
                 });
                 return self.answer(text);
             }
             C::CaretLocation => {
-                let at = self.run(|e| e.location_from_index(e.s.f.caret_index as c_ulong, e.s.f.caret_line));
+                let at = self.run(|e| e.location_from_index(e.s.f.caret_index as u32, e.s.f.caret_line));
                 // SAFETY: the contract
                 unsafe { write_buf(f, [at.x, at.y, 0.0, 0.0]) };
             }
@@ -945,9 +945,9 @@ impl EeUiEdit {
             C::ImeOpen => return self.run(|e| e.ime_open()) as isize,
             C::ReleaseKeyboard => self.release_keyboard(),
             C::SelectAll => self.run(|e| e.select_all()),
-            C::Select => self.run(|e| e.select(a as c_ulong, b as c_ulong, c as c_ulong, d as c_ulong)),
-            C::SetCaretLocation => self.run(|e| e.set_caret_location(a as c_ulong, b as c_ulong)),
-            C::SetCharScroll => self.update(|f| f.char_scroll = a as c_ulong),
+            C::Select => self.run(|e| e.select(a as u32, b as u32, c as u32, d as u32)),
+            C::SetCaretLocation => self.run(|e| e.set_caret_location(a as u32, b as u32)),
+            C::SetCharScroll => self.update(|f| f.char_scroll = a as u32),
             C::SetCursorColor => self.cursor_color.set(color),
             C::SetImeTextColor => self.ime_color.set(color),
             C::SetIsPasswordBox => self.update(|f| f.is_password_box = f.is_single_line && a != 0),
@@ -998,42 +998,33 @@ impl EeUiEdit {
 
 /// A new Rust edit box for the C++ `edit` (its `UIControl` part constructed): `flags` bit 0 numbers only, bit 1
 /// multi-line, bit 2 a password box.
-///
-/// # Safety
-/// `host` answers the ops for `edit`.
-pub extern "C" fn ee_ui_edit_new(
+pub fn ee_ui_edit_new(
     edit: *mut c_void,
     host: EeUiHostFn,
     font: *mut c_void,
-    max_chars: c_ulong,
+    max_chars: u32,
     flags: u32,
-    border: c_ulong,
-) -> *mut EeUiEdit {
-    crate::direct::made(
+    border: u32,
+) -> EditRef {
+    crate::direct::made_ref(
         crate::direct::Kind::Edit,
         edit,
-        EDITS.insert(EeUiEdit::new(Host::new(edit, host), font as isize, max_chars, flags, border)),
+        std::sync::Arc::new(EeUiEdit::new(Host::new(edit, host), font as isize, max_chars, flags, border)),
     )
 }
 
-/// The destructor: deletes the polls, lines, texts and scroll bar and frees the object.
-pub fn ee_ui_edit_free(edit: *mut EeUiEdit) {
-    if edit.is_null() {
-        return;
-    }
-    if let Some(e) = EDITS.get(edit) {
-        e.release();
-    }
-    crate::direct::forget(crate::direct::Kind::Edit, edit as *const core::ffi::c_void);
-    EDITS.remove(edit);
+/// The destructor: deletes the polls, lines, texts and scroll bar and unregisters the object.
+pub(crate) fn ee_ui_edit_free(edit: &EeUiEdit) {
+    edit.release();
+    crate::direct::forget_cpp(crate::direct::Kind::Edit, edit.host.obj_ptr());
 }
 
 /// One of UIEditBox's methods ([`EeUiEditCall`]).
 ///
 /// # Safety
 /// See [`EeUiEdit::call`].
-pub unsafe extern "C" fn ee_ui_edit_call(
-    edit: *const EeUiEdit,
+pub unsafe fn ee_ui_edit_call(
+    edit: &EeUiEdit,
     call: EeUiEditCall,
     a: isize,
     b: isize,
@@ -1042,25 +1033,20 @@ pub unsafe extern "C" fn ee_ui_edit_call(
     f: *mut f32,
 ) -> isize {
     // SAFETY: the contract
-    EDITS.get(edit).map_or(0, |e| unsafe { e.call(call, a, b, c, d, f) })
+    unsafe { edit.call(call, a, b, c, d, f) }
 }
 
 /// The constructor's flags: numbers only (1), multi-line (2), password box (4).
-pub extern "C" fn ee_ui_edit_flags(numbers_only: bool, multi_line: bool, password: bool) -> u32 {
+pub fn ee_ui_edit_flags(numbers_only: bool, multi_line: bool, password: bool) -> u32 {
     numbers_only as u32 | (multi_line as u32) << 1 | (password as u32) << 2
 }
 
 /// `SetText(value)`: `_itoa(value, 10)`'s decimal (of the value as an `int`).
-///
-/// # Safety
-/// `edit` is a handle from `ee_ui_edit_new` (or NULL).
-pub unsafe extern "C" fn ee_ui_edit_set_number(edit: *const EeUiEdit, value: core::ffi::c_ulong) {
+pub fn ee_ui_edit_set_number(edit: &EeUiEdit, value: u32) {
     let mut t = format!("{}", value as i32).into_bytes();
     t.push(0);
-    if let Some(e) = EDITS.get(edit) {
-        // SAFETY: NUL-terminated bytes
-        unsafe { e.call(EeUiEditCall::SetText, t.as_ptr() as isize, 0, 0, 0, core::ptr::null_mut()) };
-    }
+    // SAFETY: NUL-terminated bytes
+    unsafe { edit.call(EeUiEditCall::SetText, t.as_ptr() as isize, 0, 0, 0, core::ptr::null_mut()) };
 }
 
 #[cfg(test)]

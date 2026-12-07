@@ -6,10 +6,10 @@
 //! The owners (a control table by index, a form by id) and their event lists stay C++ ([`EventsHost`]); the
 //! event's `InitializeEvent`/`UninitializeEvent` are virtual and are called back.
 
-use core::ffi::{c_long, c_ulong, c_void};
+use core::ffi::c_void;
 
 /// `kErrorOK`.
-const ERROR_OK: c_long = 0;
+const ERROR_OK: i32 = 0;
 
 /// One record of the control and form events database files (`UIDbDataEvents`, 116 bytes on every target).
 #[repr(C)]
@@ -37,21 +37,21 @@ pub trait EventsHost {
     /// `inFile.Open(kFileAccessRead)`.
     fn open(&mut self);
     /// `inFile.Read(theCount)`.
-    fn read_count(&mut self, count: &mut c_ulong) -> c_long;
+    fn read_count(&mut self, count: &mut u32) -> i32;
     /// `inFile.Read(&theData, sizeof theData, theRead)`.
-    fn read_record(&mut self, record: &mut DbEvent) -> c_long;
+    fn read_record(&mut self, record: &mut DbEvent) -> i32;
     /// The record's owner: `UIControlsTable::GetUIControlsTable(owner)` or `inManager->GetFormByID(owner)` (null:
     /// none).
-    fn owner(&mut self, owner: c_ulong) -> *mut c_void;
+    fn owner(&mut self, owner: u32) -> *mut c_void;
     /// `owner->AddEvent({id, type})`.
-    fn add(&mut self, owner: *mut c_void, event_id: c_ulong, event_type: c_ulong);
+    fn add(&mut self, owner: *mut c_void, event_id: u32, event_type: u32);
     /// `inFile.Close()`.
     fn close(&mut self);
 }
 
 /// `UIEvent::CreateControlEvents` and `CreateFormEvents`.
-pub fn create_events(h: &mut impl EventsHost) -> c_long {
-    let mut count: c_ulong = 0;
+pub(crate) fn create_events(h: &mut impl EventsHost) -> i32 {
+    let mut count: u32 = 0;
     h.open();
     let mut result = h.read_count(&mut count);
     if result == ERROR_OK {
@@ -61,11 +61,11 @@ pub fn create_events(h: &mut impl EventsHost) -> c_long {
             if record.event_id < 0 {
                 continue;
             }
-            let owner = h.owner(record.owner_id as c_ulong);
+            let owner = h.owner(record.owner_id);
             if owner.is_null() {
                 continue;
             }
-            h.add(owner, record.event_id as c_ulong, record.event_type as c_ulong);
+            h.add(owner, record.event_id as u32, record.event_type);
         }
     }
     h.close();
@@ -75,14 +75,14 @@ pub fn create_events(h: &mut impl EventsHost) -> c_long {
 /// An event's initialisation count (`mInitializeCount`, read and written where the C++ read and wrote it) and its
 /// virtual `InitializeEvent`/`UninitializeEvent`.
 pub trait EventCountHost {
-    fn count(&self) -> c_ulong;
-    fn set_count(&mut self, count: c_ulong);
-    fn initialize_event(&mut self) -> c_long;
-    fn uninitialize_event(&mut self) -> c_long;
+    fn count(&self) -> u32;
+    fn set_count(&mut self, count: u32);
+    fn initialize_event(&mut self) -> i32;
+    fn uninitialize_event(&mut self) -> i32;
 }
 
 /// `UIEvent::Initialize`: the first user initialises the event; a success counts one user more.
-pub fn initialize(h: &mut impl EventCountHost) -> c_long {
+pub fn initialize(h: &mut impl EventCountHost) -> i32 {
     let mut result = ERROR_OK;
     if h.count() == 0 {
         result = h.initialize_event();
@@ -95,7 +95,7 @@ pub fn initialize(h: &mut impl EventCountHost) -> c_long {
 
 /// `UIEvent::Uninitialize`: the last user uninitialises it; a success counts one user less, kept: also from a count
 /// already at 0 (it wraps).
-pub fn uninitialize(h: &mut impl EventCountHost) -> c_long {
+pub(crate) fn uninitialize(h: &mut impl EventCountHost) -> i32 {
     let mut result = ERROR_OK;
     if h.count() == 1 {
         result = h.uninitialize_event();

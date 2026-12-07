@@ -9,7 +9,7 @@
 //! is an opaque pointer, its numbers a record borrowed for one statement).
 
 use std::ffi::{c_void, CStr};
-use std::os::raw::{c_char, c_long, c_ulong};
+use std::os::raw::c_char;
 
 use crate::scenario::condition::choose_player_recorded;
 use crate::scenario::fields::{
@@ -98,9 +98,9 @@ pub const EE_SCENARIO_STRING_PREVIOUS_LOCATION: usize = 6;
 pub(crate) const EE_SCENARIO_STRING_IDS: [usize; 7] = [13002, 13003, 13004, 13005, 13001, 13006, 13007];
 
 /// `kSMConditionObject`: an object's Exists condition (they stay at the end of the conditions).
-const CONDITION_OBJECT: c_ulong = 1;
+const CONDITION_OBJECT: u32 = 1;
 /// The "deleted" new index of a renumbering (32 bits set, as the indices read from a scenario).
-const DELETED: c_ulong = 0xffff_ffff;
+const DELETED: u32 = 0xffff_ffff;
 
 /// An element: the C++ object's address (compared, never read here).
 pub type Element = *mut c_void;
@@ -118,31 +118,31 @@ pub trait Lists {
     fn destroy(&mut self, list: u32, element: Element);
     fn name(&mut self, list: u32, element: Element) -> Vec<u8>;
     fn set_name(&mut self, list: u32, element: Element, name: &[u8]);
-    fn id(&mut self, list: u32, element: Element) -> c_ulong;
-    fn set_id(&mut self, list: u32, element: Element, id: c_ulong);
+    fn id(&mut self, list: u32, element: Element) -> u32;
+    fn set_id(&mut self, list: u32, element: Element, id: u32);
     fn condition(&mut self, element: Element) -> &mut EeScenarioConditionFields;
     fn effect(&mut self, element: Element) -> &mut EeScenarioEffectFields;
     fn object(&mut self, element: Element) -> &mut EeScenarioObjectFields;
     /// An effect's object list.
-    fn effect_objects(&mut self, element: Element) -> &mut [c_ulong];
+    fn effect_objects(&mut self, element: Element) -> &mut [u32];
     /// A trigger's condition (`effects` false) or effect entries' count.
     fn entry_count(&mut self, trigger: Element, effects: bool) -> usize;
     /// The index in a trigger's entry.
-    fn entry(&mut self, trigger: Element, effects: bool, index: usize) -> &mut c_ulong;
+    fn entry(&mut self, trigger: Element, effects: bool, index: usize) -> &mut u32;
     /// The language's string `which` (`EE_SCENARIO_STRING_*`).
     fn resource(&mut self, which: usize) -> Vec<u8>;
     /// An area's `SetAnchor` (x, y).
-    fn set_anchor(&mut self, area: Element, x: c_long, y: c_long);
+    fn set_anchor(&mut self, area: Element, x: i32, y: i32);
     /// `Prepare`'s media of unit class `class` for player `player` loaded and kept.
-    fn load_media(&mut self, player: i32, class: c_ulong);
+    fn load_media(&mut self, player: i32, class: u32);
     fn out_name(&mut self, name: &[u8]);
     fn manager(&mut self) -> &mut EeScenarioManagerFields;
     fn timed(&mut self) -> &mut EeScenarioTimedQueue;
 }
 
 /// `sprintf("%ld")` of an `unsigned long` id or counter.
-fn num(value: c_ulong) -> Vec<u8> {
-    (value as c_long).to_string().into_bytes()
+fn num(value: u32) -> Vec<u8> {
+    (value as i32).to_string().into_bytes()
 }
 
 fn cat(parts: &[&[u8]]) -> Vec<u8> {
@@ -202,13 +202,13 @@ fn snapshot<L: Lists + ?Sized>(l: &mut L, list: u32) -> Vec<Element> {
 }
 
 /// The old-to-new map of a reordered list (`EESMIDMap`: from new index `from` on, each element's old place).
-fn map_of<L: Lists + ?Sized>(l: &mut L, list: u32, old: &[Element], from: usize) -> Vec<(c_ulong, c_ulong)> {
-    let mut map: Vec<(c_ulong, c_ulong)> = Vec::new();
+fn map_of<L: Lists + ?Sized>(l: &mut L, list: u32, old: &[Element], from: usize) -> Vec<(u32, u32)> {
+    let mut map: Vec<(u32, u32)> = Vec::new();
     for new in from..l.count(list) {
         let e = l.at(list, new);
         if let Some(o) = old.iter().position(|&x| x == e) {
-            if !map.iter().any(|&(k, _)| k == o as c_ulong) {
-                map.push((o as c_ulong, new as c_ulong));
+            if !map.iter().any(|&(k, _)| k == o as u32) {
+                map.push((o as u32, new as u32));
             }
         }
     }
@@ -217,7 +217,7 @@ fn map_of<L: Lists + ?Sized>(l: &mut L, list: u32, old: &[Element], from: usize)
 }
 
 /// `EERemapID`: the index through the map, 0 when the map has no entry.
-fn remap_id(id: &mut c_ulong, map: &[(c_ulong, c_ulong)]) {
+fn remap_id(id: &mut u32, map: &[(u32, u32)]) {
     *id = map.binary_search_by_key(id, |&(k, _)| k).map_or(0, |i| map[i].1);
 }
 
@@ -240,7 +240,7 @@ fn sort_range<L: Lists + ?Sized>(l: &mut L, list: u32, from: usize, to: usize) {
 
 /// An index change of `list`'s entries passed to every element that refers to the list (`Renumber*`: `old` and
 /// `new` swapped, or `old` deleted when `new` is [`DELETED`]).
-pub fn renumber<L: Lists + ?Sized>(l: &mut L, list: u32, old: c_ulong, new: c_ulong) {
+pub fn renumber<L: Lists + ?Sized>(l: &mut L, list: u32, old: u32, new: u32) {
     match list {
         EE_SCENARIO_LIST_TRIGGERS | EE_SCENARIO_LIST_OBJECTS | EE_SCENARIO_LIST_AREAS => {
             let kind = match list {
@@ -293,7 +293,7 @@ pub fn renumber<L: Lists + ?Sized>(l: &mut L, list: u32, old: c_ulong, new: c_ul
 }
 
 /// An old-to-new map of `list`'s indices applied to every element that refers to the list (`Remap*`).
-pub fn remap<L: Lists + ?Sized>(l: &mut L, list: u32, map: &[(c_ulong, c_ulong)]) {
+pub fn remap<L: Lists + ?Sized>(l: &mut L, list: u32, map: &[(u32, u32)]) {
     match list {
         EE_SCENARIO_LIST_TRIGGERS | EE_SCENARIO_LIST_OBJECTS | EE_SCENARIO_LIST_AREAS => {
             if list != EE_SCENARIO_LIST_AREAS {
@@ -360,8 +360,8 @@ pub fn remap<L: Lists + ?Sized>(l: &mut L, list: u32, map: &[(c_ulong, c_ulong)]
                 }
             }
             if effects {
-                let olds: Vec<c_ulong> = map.iter().map(|&(k, _)| k).collect();
-                let news: Vec<c_ulong> = map.iter().map(|&(_, v)| v).collect();
+                let olds: Vec<u32> = map.iter().map(|&(k, _)| k).collect();
+                let news: Vec<u32> = map.iter().map(|&(_, v)| v).collect();
                 l.timed().remap(&olds, &news);
             }
         }
@@ -413,7 +413,7 @@ pub fn sort<L: Lists + ?Sized>(l: &mut L, list: u32) {
 }
 
 /// The counter of the list's ids (`mNextTriggerID` ...).
-fn next_id(m: &mut EeScenarioManagerFields, list: u32) -> &mut c_ulong {
+fn next_id(m: &mut EeScenarioManagerFields, list: u32) -> &mut u32 {
     match list {
         EE_SCENARIO_LIST_TRIGGERS => &mut m.mNextTriggerID,
         EE_SCENARIO_LIST_CONDITIONS => &mut m.mNextConditionID,
@@ -424,7 +424,7 @@ fn next_id(m: &mut EeScenarioManagerFields, list: u32) -> &mut c_ulong {
 }
 
 /// `++counter`.
-fn bump<L: Lists + ?Sized>(l: &mut L, list: u32) -> c_ulong {
+fn bump<L: Lists + ?Sized>(l: &mut L, list: u32) -> u32 {
     let id = next_id(l.manager(), list);
     *id = id.wrapping_add(1);
     *id
@@ -466,7 +466,7 @@ pub fn new<L: Lists + ?Sized>(l: &mut L, list: u32) -> Element {
             let n = l.count(list);
             let f = l.condition(c);
             f.mType = CONDITION_OBJECT;
-            f.mObjectIndex = (n - 1) as c_ulong;
+            f.mObjectIndex = (n - 1) as u32;
             return o;
         }
         _ => b"Area",
@@ -492,8 +492,8 @@ pub fn new<L: Lists + ?Sized>(l: &mut L, list: u32) -> Element {
 /// a built-in entry, the first user entry moved up, the last moved down, a condition moved down onto an object
 /// condition. An object's Exists condition moves with it. An index past the end does nothing (the original read
 /// and wrote past the vector).
-pub fn move_entry<L: Lists + ?Sized>(l: &mut L, list: u32, index: c_ulong, up: bool) {
-    let n = l.count(list) as c_ulong;
+pub fn move_entry<L: Lists + ?Sized>(l: &mut L, list: u32, index: u32, up: bool) {
+    let n = l.count(list) as u32;
     if index >= n {
         return;
     }
@@ -516,7 +516,7 @@ pub fn move_entry<L: Lists + ?Sized>(l: &mut L, list: u32, index: c_ulong, up: b
         if index < first || index == n - 1 {
             return;
         }
-        if list == EE_SCENARIO_LIST_CONDITIONS && index + 1 >= first_object_condition(l) as c_ulong {
+        if list == EE_SCENARIO_LIST_CONDITIONS && index + 1 >= first_object_condition(l) as u32 {
             return;
         }
         index + 1
@@ -539,7 +539,7 @@ pub fn move_entry<L: Lists + ?Sized>(l: &mut L, list: u32, index: c_ulong, up: b
             let d = l.at(EE_SCENARIO_LIST_CONDITIONS, k2);
             l.set(EE_SCENARIO_LIST_CONDITIONS, k, d);
             l.set(EE_SCENARIO_LIST_CONDITIONS, k2, c);
-            renumber(l, EE_SCENARIO_LIST_CONDITIONS, k as c_ulong, k2 as c_ulong);
+            renumber(l, EE_SCENARIO_LIST_CONDITIONS, k as u32, k2 as u32);
             break;
         }
     }
@@ -549,19 +549,19 @@ pub fn move_entry<L: Lists + ?Sized>(l: &mut L, list: u32, index: c_ulong, up: b
 /// `Delete*`: the entry erased and freed and the references renumbered (references to it become 0); an effect's
 /// timed entries go first, an object's Exists condition after it. False (nothing done) for a built-in entry (the
 /// first two areas, Always True, Do Nothing, None) or an index past the end (the original erased past the vector).
-pub fn delete<L: Lists + ?Sized>(l: &mut L, list: u32, index: c_ulong) -> bool {
+pub fn delete<L: Lists + ?Sized>(l: &mut L, list: u32, index: u32) -> bool {
     let first = match list {
         EE_SCENARIO_LIST_AREAS => 2,
         EE_SCENARIO_LIST_TRIGGERS => 0,
         _ => 1,
     };
-    if index < first || index >= l.count(list) as c_ulong {
+    if index < first || index >= l.count(list) as u32 {
         return false;
     }
     let i = index as usize;
     let e = l.at(list, i);
     if list == EE_SCENARIO_LIST_EFFECTS {
-        l.timed().remove_effect(index as c_long);
+        l.timed().remove_effect(index as i32);
     }
     l.erase(list, i);
     l.destroy(list, e);
@@ -570,7 +570,7 @@ pub fn delete<L: Lists + ?Sized>(l: &mut L, list: u32, index: c_ulong) -> bool {
             let c = l.at(EE_SCENARIO_LIST_CONDITIONS, k);
             let f = l.condition(c);
             if f.mType == CONDITION_OBJECT && f.mObjectIndex == index {
-                delete(l, EE_SCENARIO_LIST_CONDITIONS, k as c_ulong);
+                delete(l, EE_SCENARIO_LIST_CONDITIONS, k as u32);
                 break;
             }
         }
@@ -582,8 +582,8 @@ pub fn delete<L: Lists + ?Sized>(l: &mut L, list: u32, index: c_ulong) -> bool {
 /// `Duplicate*`: a copy of entry `index` named "<stem_Copy>" with the next id, appended (a condition inserted
 /// before the object conditions, the conditions remapped; an object named "stem_Copy" when its name was not
 /// bracketed, with its own "name Exists" condition). Returns the copy (NULL for an index past the end).
-pub fn duplicate<L: Lists + ?Sized>(l: &mut L, list: u32, index: c_ulong) -> Element {
-    if index >= l.count(list) as c_ulong {
+pub fn duplicate<L: Lists + ?Sized>(l: &mut L, list: u32, index: u32) -> Element {
+    if index >= l.count(list) as u32 {
         return std::ptr::null_mut();
     }
     let i = index as usize;
@@ -627,7 +627,7 @@ pub fn duplicate<L: Lists + ?Sized>(l: &mut L, list: u32, index: c_ulong) -> Ele
             let n = l.count(list);
             let f = l.condition(c);
             f.mType = CONDITION_OBJECT;
-            f.mObjectIndex = (n - 1) as c_ulong;
+            f.mObjectIndex = (n - 1) as u32;
             let id = bump(l, EE_SCENARIO_LIST_CONDITIONS);
             l.set_id(EE_SCENARIO_LIST_CONDITIONS, c, id);
         }
@@ -637,10 +637,10 @@ pub fn duplicate<L: Lists + ?Sized>(l: &mut L, list: u32, index: c_ulong) -> Ele
 }
 
 /// `Find*ByID` (conditions, effects, objects by `mL64`): the first element with the id, NULL without one.
-pub fn find<L: Lists + ?Sized>(l: &mut L, list: u32, id: c_long) -> Element {
+pub fn find<L: Lists + ?Sized>(l: &mut L, list: u32, id: i32) -> Element {
     for i in 0..l.count(list) {
         let e = l.at(list, i);
-        if l.id(list, e) == id as c_ulong {
+        if l.id(list, e) == id as u32 {
             return e;
         }
     }
@@ -651,7 +651,7 @@ pub fn find<L: Lists + ?Sized>(l: &mut L, list: u32, id: c_long) -> Element {
 /// object's index renamed "name Exists". An object not in the list has index -1, which matches a condition of index
 /// `0xffffffff` (the original's `unsigned long == long`).
 pub fn rename_object_conditions<L: Lists + ?Sized>(l: &mut L, object: Element) {
-    let index = index_of(l, EE_SCENARIO_LIST_OBJECTS, object) as c_ulong;
+    let index = index_of(l, EE_SCENARIO_LIST_OBJECTS, object) as u32;
     let name = cat(&[&l.name(EE_SCENARIO_LIST_OBJECTS, object), b" Exists"]);
     for i in 1..l.count(EE_SCENARIO_LIST_CONDITIONS) {
         let c = l.at(EE_SCENARIO_LIST_CONDITIONS, i);
@@ -664,11 +664,11 @@ pub fn rename_object_conditions<L: Lists + ?Sized>(l: &mut L, object: Element) {
 
 /// `EESMObject::SetParent`: the parent set, unless following parents from it (to None, object 0, or past the list)
 /// comes back to an object already met, the object itself included: then the parent is 0.
-pub fn set_parent<L: Lists + ?Sized>(l: &mut L, object: Element, parent: c_long) {
-    l.object(object).mParent = parent as c_ulong;
+pub fn set_parent<L: Lists + ?Sized>(l: &mut L, object: Element, parent: i32) {
+    l.object(object).mParent = parent as u32;
     let root = l.at(EE_SCENARIO_LIST_OBJECTS, 0);
     let mut visited = vec![object];
-    let mut next = parent as c_ulong;
+    let mut next = parent as u32;
     loop {
         let o = l.at(EE_SCENARIO_LIST_OBJECTS, next as usize);
         if o.is_null() || o == root {
@@ -681,12 +681,12 @@ pub fn set_parent<L: Lists + ?Sized>(l: &mut L, object: Element, parent: c_long)
         visited.push(o);
         next = l.object(o).mParent;
     }
-    l.object(object).mParent = parent as c_ulong;
+    l.object(object).mParent = parent as u32;
 }
 
 /// `GetObjectIndex`: the element's place in the list, -1 when it is not there.
-pub fn index_of<L: Lists + ?Sized>(l: &mut L, list: u32, element: Element) -> c_long {
-    (0..l.count(list)).find(|&i| l.at(list, i) == element).map_or(-1, |i| i as c_long)
+pub fn index_of<L: Lists + ?Sized>(l: &mut L, list: u32, element: Element) -> i32 {
+    (0..l.count(list)).find(|&i| l.at(list, i) == element).map_or(-1, |i| i as i32)
 }
 
 /// The `Get*Names` lists, each name "[id]"-prefixed while the manager shows debug ids. The user lists leave out the
@@ -730,12 +730,11 @@ pub fn names<L: Lists + ?Sized>(l: &mut L, which: u32) {
 
 /// The C++ host of the lists (`EESMListOp` in EEScenarioManager.cpp): the manager's numbers and timed effects, and
 /// one operation callback (`EE_SCENARIO_LIST_OP_*`; `text` a NUL-terminated name for `SET_NAME` and `OUT_NAME`).
-#[repr(C)]
 pub struct EeScenarioListHost {
     pub ctx: *mut c_void,
     pub manager: *mut EeScenarioManagerFields,
     pub timed: *mut EeScenarioTimedQueue,
-    pub op: unsafe extern "C" fn(
+    pub op: unsafe fn(
         ctx: *mut c_void,
         op: u32,
         list: u32,
@@ -757,14 +756,18 @@ impl HostLists<'_> {
         let mut z = text.to_vec();
         z.push(0);
         // SAFETY: the host's contract; `z` is NUL-terminated and outlives the call
-        unsafe { (self.0.op)(self.0.ctx, op, list, 0, element, z.as_ptr() as *const c_char) };
+        unsafe { (self.0.op)(self.0.ctx, op, list, 0, element, z.as_ptr().cast()) };
     }
     fn c_text(p: *mut c_void) -> Vec<u8> {
         if p.is_null() {
             return Vec::new();
         }
         // SAFETY: the host answers a NUL-terminated string valid until its next operation
-        unsafe { CStr::from_ptr(p as *const c_char) }.to_bytes().to_vec()
+        unsafe { CStr::from_ptr(p.cast()) }.to_bytes().to_vec()
+    }
+    fn elem<T>(&mut self, p: Element) -> &mut T {
+        // SAFETY: live record of type `T`, borrowed until the next operation (`&mut self`)
+        unsafe { &mut *p.cast::<T>() }
     }
 }
 
@@ -803,49 +806,42 @@ impl Lists for HostLists<'_> {
     fn set_name(&mut self, list: u32, element: Element, name: &[u8]) {
         self.call_text(EE_SCENARIO_LIST_OP_SET_NAME, list, element, name);
     }
-    fn id(&mut self, list: u32, element: Element) -> c_ulong {
-        self.call(EE_SCENARIO_LIST_OP_ID, list, 0, element) as usize as c_ulong
+    fn id(&mut self, list: u32, element: Element) -> u32 {
+        self.call(EE_SCENARIO_LIST_OP_ID, list, 0, element) as usize as u32
     }
-    fn set_id(&mut self, list: u32, element: Element, id: c_ulong) {
+    fn set_id(&mut self, list: u32, element: Element, id: u32) {
         self.call(EE_SCENARIO_LIST_OP_SET_ID, list, id as usize, element);
     }
     fn condition(&mut self, element: Element) -> &mut EeScenarioConditionFields {
         let p = self.call(EE_SCENARIO_LIST_OP_FIELDS, EE_SCENARIO_LIST_CONDITIONS, 0, element);
-        // SAFETY: the condition's fields record, borrowed until the next operation (`&mut self`)
-        unsafe { &mut *(p as *mut EeScenarioConditionFields) }
+        self.elem(p)
     }
     fn effect(&mut self, element: Element) -> &mut EeScenarioEffectFields {
         let p = self.call(EE_SCENARIO_LIST_OP_FIELDS, EE_SCENARIO_LIST_EFFECTS, 0, element);
-        // SAFETY: as `condition`
-        unsafe { &mut *(p as *mut EeScenarioEffectFields) }
+        self.elem(p)
     }
     fn object(&mut self, element: Element) -> &mut EeScenarioObjectFields {
         let p = self.call(EE_SCENARIO_LIST_OP_FIELDS, EE_SCENARIO_LIST_OBJECTS, 0, element);
-        // SAFETY: as `condition`
-        unsafe { &mut *(p as *mut EeScenarioObjectFields) }
+        self.elem(p)
     }
-    fn effect_objects(&mut self, element: Element) -> &mut [c_ulong] {
+    fn effect_objects(&mut self, element: Element) -> &mut [u32] {
         use crate::world::unit_arrays::RawArray;
-        // SAFETY: a live effect (a Rust record, elements.rs), borrowed until the next operation
-        unsafe { crate::scenario::elements::of::<crate::scenario::elements::EESMEffect>(element) }
-            .mObjects
-            .as_mut_slice()
+        self.elem::<crate::scenario::elements::EESMEffect>(element).mObjects.as_mut_slice()
     }
     fn entry_count(&mut self, trigger: Element, effects: bool) -> usize {
         use crate::world::unit_arrays::RawArray;
-        // SAFETY: a live trigger (a Rust record, elements.rs)
-        let t = unsafe { crate::scenario::elements::of::<crate::scenario::elements::EESMTrigger>(trigger) };
+        let t = self.elem::<crate::scenario::elements::EESMTrigger>(trigger);
         if effects {
             t.mEffects.len()
         } else {
             t.mConditions.len()
         }
     }
-    fn entry(&mut self, trigger: Element, effects: bool, index: usize) -> &mut c_ulong {
+    fn entry(&mut self, trigger: Element, effects: bool, index: usize) -> &mut u32 {
         use crate::world::unit_arrays::RawArray;
-        // SAFETY: a live trigger and its boxed entry, borrowed until the next operation
+        let t = self.elem::<crate::scenario::elements::EESMTrigger>(trigger);
+        // SAFETY: live boxed entry of the trigger, borrowed until the next operation
         unsafe {
-            let t = crate::scenario::elements::of::<crate::scenario::elements::EESMTrigger>(trigger);
             if effects {
                 &mut (*t.mEffects.as_slice()[index]).mEffectIndex
             } else {
@@ -858,10 +854,10 @@ impl Lists for HostLists<'_> {
         let p = self.call(EE_SCENARIO_LIST_OP_TEXT, 0, 0, std::ptr::null_mut());
         Self::c_text(p)
     }
-    fn set_anchor(&mut self, area: Element, x: c_long, y: c_long) {
+    fn set_anchor(&mut self, area: Element, x: i32, y: i32) {
         self.call(EE_SCENARIO_LIST_OP_ANCHOR, x as u32, y as isize as usize, area);
     }
-    fn load_media(&mut self, player: i32, class: c_ulong) {
+    fn load_media(&mut self, player: i32, class: u32) {
         self.call(EE_SCENARIO_LIST_OP_MEDIA, player as u32, class as usize, std::ptr::null_mut());
         self.call(EE_SCENARIO_LIST_OP_MEDIA_KEEP, player as u32, class as usize, std::ptr::null_mut());
     }
@@ -879,8 +875,8 @@ impl Lists for HostLists<'_> {
 }
 
 /// `kSMConditionAlwaysTrue`, `kSMEffectNone`: the built-in condition's and effect's types.
-const CONDITION_ALWAYS_TRUE: c_ulong = 0;
-const EFFECT_NONE: c_ulong = 0;
+const CONDITION_ALWAYS_TRUE: u32 = 0;
+const EFFECT_NONE: u32 = 0;
 
 /// `DeleteVectorContents(list)`: every element deleted, then the list emptied.
 fn delete_all<L: Lists + ?Sized>(l: &mut L, list: u32) {
@@ -927,8 +923,8 @@ pub fn reset<L: Lists + ?Sized>(l: &mut L) {
 }
 
 /// `kSMEffectObject`, `kSMObjectActionCreate`.
-const EFFECT_OBJECT: c_ulong = 1;
-const OBJECT_ACTION_CREATE: c_ulong = 0;
+const EFFECT_OBJECT: u32 = 1;
+const OBJECT_ACTION_CREATE: u32 = 0;
 
 /// `EEScenarioManager::Prepare`'s media: for each trigger's effect entries in order, a Create Object effect whose
 /// object is not picked on the map, whose owner choice names one player (`ChoosePlayer`, listed) and whose class
@@ -983,27 +979,27 @@ pub fn host_new(host: &EeScenarioListHost, list: u32) -> *mut c_void {
 }
 
 /// `Move*Up` (`up`) or `Move*Down` ([`move_entry`]).
-pub fn host_move(host: &EeScenarioListHost, list: u32, index: c_ulong, up: bool) {
+pub fn host_move(host: &EeScenarioListHost, list: u32, index: u32, up: bool) {
     move_entry(&mut HostLists(host), list, index, up);
 }
 
 /// `Delete*` ([`delete`]): whether it deleted.
-pub fn host_delete(host: &EeScenarioListHost, list: u32, index: c_ulong) -> bool {
+pub fn host_delete(host: &EeScenarioListHost, list: u32, index: u32) -> bool {
     delete(&mut HostLists(host), list, index)
 }
 
 /// `Duplicate*` ([`duplicate`]): the copy.
-pub fn host_duplicate(host: &EeScenarioListHost, list: u32, index: c_ulong) -> *mut c_void {
+pub fn host_duplicate(host: &EeScenarioListHost, list: u32, index: u32) -> *mut c_void {
     duplicate(&mut HostLists(host), list, index)
 }
 
 /// `Find*ByID` ([`find`]).
-pub fn host_find(host: &EeScenarioListHost, list: u32, id: c_long) -> *mut c_void {
+pub fn host_find(host: &EeScenarioListHost, list: u32, id: i32) -> *mut c_void {
     find(&mut HostLists(host), list, id)
 }
 
 /// `GetObjectIndex` ([`index_of`]).
-pub fn host_index_of(host: &EeScenarioListHost, list: u32, element: *mut c_void) -> c_long {
+pub fn host_index_of(host: &EeScenarioListHost, list: u32, element: *mut c_void) -> i32 {
     index_of(&mut HostLists(host), list, element)
 }
 
@@ -1018,7 +1014,7 @@ pub fn host_rename_object_conditions(host: &EeScenarioListHost, object: *mut c_v
 }
 
 /// `EESMObject::SetParent` ([`set_parent`]).
-pub fn host_set_parent(host: &EeScenarioListHost, object: *mut c_void, parent: c_long) {
+pub fn host_set_parent(host: &EeScenarioListHost, object: *mut c_void, parent: i32) {
     set_parent(&mut HostLists(host), object, parent);
 }
 
@@ -1031,16 +1027,16 @@ mod tests {
     struct Mock {
         lists: [Vec<usize>; 6],
         names: Vec<Vec<u8>>,
-        ids: Vec<c_ulong>,
+        ids: Vec<u32>,
         conditions: Vec<EeScenarioConditionFields>,
         effects: Vec<EeScenarioEffectFields>,
         objects: Vec<EeScenarioObjectFields>,
-        effect_objects: Vec<Vec<c_ulong>>,
-        entries: Vec<[Vec<c_ulong>; 2]>,
+        effect_objects: Vec<Vec<u32>>,
+        entries: Vec<[Vec<u32>; 2]>,
         destroyed: Vec<usize>,
         out: Vec<Vec<u8>>,
-        anchors: Vec<(usize, c_long, c_long)>,
-        media: Vec<(i32, c_ulong)>,
+        anchors: Vec<(usize, i32, i32)>,
+        media: Vec<(i32, u32)>,
         manager: EeScenarioManagerFields,
         timed: EeScenarioTimedQueue,
     }
@@ -1056,7 +1052,7 @@ mod tests {
         fn add(&mut self, list: u32, name: &str) -> usize {
             let n = self.names.len();
             self.names.push(name.as_bytes().to_vec());
-            self.ids.push(n as c_ulong + 100);
+            self.ids.push(n as u32 + 100);
             self.conditions.push(EeScenarioConditionFields::default());
             self.effects.push(EeScenarioEffectFields::default());
             self.objects.push(EeScenarioObjectFields::default());
@@ -1114,10 +1110,10 @@ mod tests {
         fn set_name(&mut self, _list: u32, element: Element, name: &[u8]) {
             self.names[un(element)] = name.to_vec();
         }
-        fn id(&mut self, _list: u32, element: Element) -> c_ulong {
+        fn id(&mut self, _list: u32, element: Element) -> u32 {
             self.ids[un(element)]
         }
-        fn set_id(&mut self, _list: u32, element: Element, id: c_ulong) {
+        fn set_id(&mut self, _list: u32, element: Element, id: u32) {
             self.ids[un(element)] = id;
         }
         fn condition(&mut self, element: Element) -> &mut EeScenarioConditionFields {
@@ -1129,19 +1125,19 @@ mod tests {
         fn object(&mut self, element: Element) -> &mut EeScenarioObjectFields {
             &mut self.objects[un(element)]
         }
-        fn effect_objects(&mut self, element: Element) -> &mut [c_ulong] {
+        fn effect_objects(&mut self, element: Element) -> &mut [u32] {
             &mut self.effect_objects[un(element)]
         }
         fn entry_count(&mut self, trigger: Element, effects: bool) -> usize {
             self.entries[un(trigger)][effects as usize].len()
         }
-        fn entry(&mut self, trigger: Element, effects: bool, index: usize) -> &mut c_ulong {
+        fn entry(&mut self, trigger: Element, effects: bool, index: usize) -> &mut u32 {
             &mut self.entries[un(trigger)][effects as usize][index]
         }
-        fn set_anchor(&mut self, area: Element, x: c_long, y: c_long) {
+        fn set_anchor(&mut self, area: Element, x: i32, y: i32) {
             self.anchors.push((un(area), x, y));
         }
-        fn load_media(&mut self, player: i32, class: c_ulong) {
+        fn load_media(&mut self, player: i32, class: u32) {
             self.media.push((player, class));
         }
         fn resource(&mut self, which: usize) -> Vec<u8> {
@@ -1444,7 +1440,7 @@ mod tests {
     #[test]
     fn remap_id_defaults_to_zero() {
         let map = [(1, 3), (2, 1), (3, 2)];
-        let mut id: c_ulong = 2;
+        let mut id: u32 = 2;
         remap_id(&mut id, &map);
         assert_eq!(id, 1);
         id = 9;

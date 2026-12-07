@@ -16,7 +16,7 @@
 //! state lines that follow from it, changed; those were re-recorded from the driver over the fixed forwarders (the
 //! other 48 boxes are the original's lines). The last two tests reproduce the hazards (they failed before the fix).
 
-use core::ffi::{c_long, c_short, c_ulong};
+use core::ffi::c_short;
 
 use super::*;
 use crate::edit::{EditFields, EditState, SCROLL_BAR_WIDTH};
@@ -25,7 +25,7 @@ use crate::text::{char_len, prefix, Platform};
 
 const GOLDEN: &str = include_str!("../golden_keys.txt");
 
-const FONT_HEIGHTS: [c_long; 3] = [8, 10, 16];
+const FONT_HEIGHTS: [i32; 3] = [8, 10, 16];
 
 // the driver's key entities, in its order
 const SHIFT: usize = 0;
@@ -110,13 +110,13 @@ struct Key {
 struct Fake {
     s: EditState,
     lines: Vec<Vec<u8>>,
-    scroll: Option<(c_long, c_long, c_long)>,
-    font_height: c_long,
+    scroll: Option<(i32, i32, i32)>,
+    font_height: i32,
     sub: bool,
     trig: bool,
     keys: [Key; 25],
     numlock: bool,
-    polls: [(bool, c_ulong); 4],
+    polls: [(bool, u32); 4],
     clipboard: Option<Vec<u8>>,
     dirty: bool,
     fired: usize,
@@ -130,14 +130,14 @@ impl Fake {
     #[allow(clippy::too_many_arguments)]
     fn new(
         multi: bool,
-        max_chars: c_ulong,
+        max_chars: u32,
         numbers: bool,
         pwd: bool,
         font: usize,
         w: f32,
         hh: f32,
-        border: c_ulong,
-        cs: c_ulong,
+        border: u32,
+        cs: u32,
         sub: bool,
         trig: bool,
     ) -> Fake {
@@ -156,7 +156,7 @@ impl Fake {
             numbers_only: numbers,
             ..Default::default()
         };
-        f.visible_line_count = um_floor(text.height() / FONT_HEIGHTS[font] as f32) as c_ulong;
+        f.visible_line_count = um_floor(text.height() / FONT_HEIGHTS[font] as f32) as u32;
         let mut scroll = None;
         if multi {
             f.scroll_bar_visible = true;
@@ -303,28 +303,28 @@ impl EditHost for Fake {
         }
         width
     }
-    fn font_height(&self) -> c_long {
+    fn font_height(&self) -> i32 {
         self.font_height
     }
     fn has_scroll_bar(&self) -> bool {
         self.scroll.is_some()
     }
-    fn scroll_value(&self) -> c_long {
+    fn scroll_value(&self) -> i32 {
         self.scroll.unwrap().0
     }
-    fn scroll_max(&self) -> c_long {
+    fn scroll_max(&self) -> i32 {
         self.scroll.unwrap().2
     }
-    fn set_scroll_value(&mut self, value: c_ulong) {
-        let v = value as c_long;
+    fn set_scroll_value(&mut self, value: u32) {
+        let v = value as i32;
         self.log.push(format!("  svalue {v}"));
         let (_, min, max) = self.scroll.unwrap();
         self.scroll = Some((v.min(max).max(min), min, max));
     }
-    fn set_scroll_range(&mut self, min: c_ulong, max: c_ulong) {
+    fn set_scroll_range(&mut self, min: u32, max: u32) {
         self.log.push(format!("  srange {min} {max}"));
         let (v, _, _) = self.scroll.unwrap();
-        let (min, max) = (min as c_long, max as c_long);
+        let (min, max) = (min as i32, max as i32);
         self.scroll = Some((v.min(max).max(min), min, max));
     }
     fn scroll_set_location(&mut self, at: UiPoint) {
@@ -349,7 +349,7 @@ impl EditHost for Fake {
         self.s.rect = UiRect::new(r.left + dx, r.top + dy, r.right + dx, r.bottom + dy);
         self.dirty = true;
     }
-    fn fire(&mut self, event: c_ulong) {
+    fn fire(&mut self, event: u32) {
         if self.trig && event == TRIGGER_ENTER_PRESSED {
             self.fired += 1;
         }
@@ -379,10 +379,10 @@ impl EditKeysHost for Fake {
             EditKey::NumEnterPressed => self.jp(NUMENTER),
         }
     }
-    fn poll(&mut self, p: EditPoll, op: PollOp) -> c_ulong {
+    fn poll(&mut self, p: EditPoll, op: PollOp) -> u32 {
         let i = p as usize;
         match op {
-            PollOp::Running => self.polls[i].0 as c_ulong,
+            PollOp::Running => self.polls[i].0 as u32,
             PollOp::Poll => {
                 self.log.push(format!("  poll {} = {}", POLL_NAMES[i], self.polls[i].1));
                 self.polls[i].1
@@ -543,7 +543,7 @@ fn replays_the_cpp_golden() {
             "imechange" => {
                 r.out.push(line.to_string());
                 let text = unhex(t[2]);
-                let cursor: c_ulong = t[3].parse().unwrap();
+                let cursor: u32 = t[3].parse().unwrap();
                 let rr = f.run(|e| e.ime_change(&text, cursor));
                 f.log.push(format!("  = {rr}"));
             }

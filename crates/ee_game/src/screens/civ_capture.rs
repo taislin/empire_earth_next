@@ -12,7 +12,7 @@
 //!   CVAF  after one `EEApplyCivilizationFile`: the name, the player's fields, the result, its civilization after
 //! The tech tree's own records (the player's, an upgrade's, a tree's) are gamecpp tech_capture.rs'.
 
-use core::ffi::{c_char, c_long};
+use core::ffi::c_char;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ee_sim::tech::civ::EeTechCivEntry;
@@ -69,11 +69,11 @@ fn player_fields<C: Cpp + ?Sized>(c: &mut C, r: &mut Record, player: usize) {
     if player == 0 {
         return;
     }
-    // SAFETY: the live player's records, copied out
+    // SAFETY: the live player's records
     let (saved, fields) = unsafe {
         (
-            *(c.civc_player_saved(player) as *const EeUnitsPlayerSaved),
-            *(c.civc_player_fields(player) as *const EeUnitsPlayerFields),
+            &*(c.civc_player_saved(player) as *const EeUnitsPlayerSaved),
+            &*(c.civc_player_fields(player) as *const EeUnitsPlayerFields),
         )
     };
     r.f32(fields.mConversionFactor);
@@ -89,7 +89,7 @@ fn class_upgrade<C: Cpp + ?Sized>(c: &mut C, r: &mut Record, player: usize, kind
 }
 
 /// The player of index `index` (0 for none: outside 0..17).
-fn player_of<C: Cpp + ?Sized>(c: &mut C, index: c_long) -> usize {
+fn player_of<C: Cpp + ?Sized>(c: &mut C, index: i32) -> usize {
     if (0..17).contains(&index) {
         c.civc_player(index as i64)
     } else {
@@ -108,17 +108,9 @@ fn loaded_name<C: Cpp + ?Sized>(c: &mut C) -> (Vec<u8>, u32) {
 /// `MatchesPremadeCivilization(file, name, upgrades, &id)` -> (whether, the name id it always writes).
 fn matches(file: *const c_char, name: &[u8], characters: u32, upgrades: &[u32]) -> (bool, i32) {
     let mut id = -7;
-    // SAFETY: the C strings live for the call
-    let m = unsafe {
-        ee_sim::tech::civ::ee_tech_civ_matches_premade(
-            file,
-            name.as_ptr() as *const c_char,
-            characters,
-            upgrades.as_ptr(),
-            upgrades.len(),
-            &mut id,
-        )
-    };
+    // SAFETY: the C string lives for the call
+    let file = if file.is_null() { &[][..] } else { unsafe { std::ffi::CStr::from_ptr(file) }.to_bytes() };
+    let m = ee_sim::tech::civ::ee_tech_civ_matches_premade(file, name, characters, upgrades, &mut id);
     (m, id)
 }
 
@@ -155,7 +147,7 @@ fn manager<C: Cpp + ?Sized>(c: &mut C, commit: &mut impl FnMut(u32, &[u8])) {
 /// CVAP's state between `ApplyUpgrade`'s two halves.
 pub(crate) struct Apply {
     upgrade: u32,
-    player: c_long,
+    player: i32,
     types: Vec<i64>,
     record: Record,
 }
@@ -164,7 +156,7 @@ pub(crate) struct Apply {
 pub(crate) fn apply_begin<C: Cpp + ?Sized>(
     c: &mut C,
     upgrade: u32,
-    player: c_long,
+    player: i32,
     manager_done: &AtomicBool,
     commit: &mut impl FnMut(u32, &[u8]),
 ) -> Option<Box<Apply>> {
@@ -214,9 +206,11 @@ pub(crate) fn apply_end<C: Cpp + ?Sized>(c: &mut C, mut a: Apply, result: bool, 
         a.record.u32(c.civc_media_count(p) as u32);
         let data = c.civm_purchased_data(p) as *const u32;
         let count = c.civm_purchased_count(p);
+        // SAFETY: the player's purchased upgrades, unchanged across the loop
+        let purchased =
+            if data.is_null() || count == 0 { &[] } else { unsafe { core::slice::from_raw_parts(data, count) } };
         for id in POWER_FIRST..=POWER_JIT + 2 {
-            // SAFETY: the player's purchased upgrades, unchanged across the loop
-            a.record.u32(unsafe { ee_sim::tech::civ::ee_tech_civ_has_power(data, count, id) } as u32);
+            a.record.u32(ee_sim::tech::civ::ee_tech_civ_has_power(purchased, id) as u32);
         }
         a.record.0.extend_from_slice(&tc::tree_nodes_record(p));
     }
@@ -228,7 +222,7 @@ pub(crate) fn load<C: Cpp + ?Sized>(
     c: &mut C,
     name: &[u8],
     user: bool,
-    result: c_long,
+    result: i32,
     civ_name: &[u8],
     upgrades: &[u32],
     commit: &mut impl FnMut(u32, &[u8]),
@@ -255,7 +249,7 @@ pub(crate) fn apply_file<C: Cpp + ?Sized>(
     c: &mut C,
     name: &[u8],
     player: usize,
-    result: c_long,
+    result: i32,
     commit: &mut impl FnMut(u32, &[u8]),
 ) {
     if !c.aec_active() {

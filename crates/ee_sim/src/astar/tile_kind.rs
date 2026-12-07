@@ -15,7 +15,6 @@ use crate::astar::goals::{
 use crate::astar::modifiers::TERRAIN_SHALLOW_WATER;
 
 /// One unit of a tile's list as the classification reads it.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeTileUnit {
     /// the class's resource type is wood

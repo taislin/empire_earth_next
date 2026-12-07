@@ -36,7 +36,10 @@ pub(crate) unsafe fn dispatch(target: *const c_void, call: u32, a: isize, b: isi
         _ => a,
     };
     // SAFETY: the target is the live label
-    let r = unsafe { ee_ui_label_call(target as *const EeUiLabel, c, a, b, f) };
+    let r = unsafe {
+        let l = &*(target as *const Option<LabelRef>);
+        l.as_ref().map_or(0, |l| ee_ui_label_call(l, c, a, b, f))
+    };
     match c {
         // the driver traced the rectangle an address answers
         EeUiLabelCall::TextRectangle | EeUiLabelCall::CopiedTextRectangle | EeUiLabelCall::ScrollBarRectangle => {
@@ -54,27 +57,30 @@ pub(crate) unsafe fn dispatch(target: *const c_void, call: u32, a: isize, b: isi
 /// Replays a label golden: `new TYPE FONT BORDER VARIANT` makes the label with the world's rectangle.
 pub(crate) fn replay(golden: &str) -> usize {
     let r = Replay::new(golden, dispatch);
-    let mut obj: *mut EeUiLabel = core::ptr::null_mut();
+    let slot: *mut Option<LabelRef> = Box::into_raw(Box::new(None));
+    r.target.set(slot as *const c_void);
     r.run(|r, w| match w[0] {
         "new" => {
             let (o, h) = r.host();
-            let t: c_ulong = w[1].parse().unwrap();
+            let t: u32 = w[1].parse().unwrap();
             let font: isize = w[2].parse().unwrap();
-            let border: c_ulong = w[3].parse().unwrap();
+            let border: u32 = w[3].parse().unwrap();
             // the constructor's rectangle is the world's (`set 6 0 ...` before the line)
             let host = Host::new(o, h);
             let ctor = host.rect();
-            obj = LABELS.insert(EeUiLabel::new(host, ctor, font, t, border));
-            r.target.set(obj as *const c_void);
+            unsafe { *slot = Some(std::sync::Arc::new(EeUiLabel::new(host, ctor, font, t, border))) };
             true
         }
         "free" => {
-            ee_ui_label_free(obj);
-            obj = core::ptr::null_mut();
+            if let Some(l) = unsafe { (*slot).take() } {
+                ee_ui_label_free(&l);
+            }
             true
         }
         _ => false,
     });
+    // SAFETY: made above
+    drop(unsafe { Box::from_raw(slot) });
     r.checked.get()
 }
 

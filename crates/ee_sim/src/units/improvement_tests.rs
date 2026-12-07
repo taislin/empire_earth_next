@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 /// ChangeLevel raises the level and the points (one point a level); the file is a list of words.
 struct Mock {
     levels: [i32; 16],
-    total: c_long,
+    total: i32,
     calls: Vec<(u32, i64)>,
     file: VecDeque<i32>,
     written: Vec<i32>,
@@ -39,7 +39,7 @@ impl ImprovementHost for Mock {
             EE_UNITS_IMPROVEMENT_CHANGE_LEVEL => {
                 self.calls.push((index, io.i));
                 self.levels[index as usize] += io.i as i32;
-                self.total += io.i as c_long;
+                self.total += io.i as i32;
                 0
             }
             EE_UNITS_IMPROVEMENT_NAME_LOAD | EE_UNITS_IMPROVEMENT_NAME_SAVE => self.name,

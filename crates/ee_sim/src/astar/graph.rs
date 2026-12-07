@@ -51,7 +51,6 @@ pub struct GraphNode {
 
 /// A node as the goals see one (`IsGoalNode`, `GetStepCost`, `SearchDone`): its tile, costs, index and object. The
 /// C++ goals read `mObject`, `mIndex` and `mTile` of the nodes the machine hands them, never the links.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GraphNodeView {
     pub x: i32,
@@ -64,7 +63,6 @@ pub struct GraphNodeView {
 }
 
 /// Which members the storage's machine calls (see the module table).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GraphKind {
     /// `EEAIAStarGraphStorage`
@@ -74,7 +72,6 @@ pub enum GraphKind {
 }
 
 /// The storage's lists, in the capture's order (`EEAIAStarGraphStorage::CaptureNodes`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GraphList {
     /// `mClosedList`
@@ -90,7 +87,6 @@ pub enum GraphList {
 }
 
 /// `EEAIAStarGraphMachineBase`'s search members.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GraphMachineState {
     pub tile_x: i32,

@@ -1,7 +1,6 @@
 //! The in-game options menu's host over the C++ calls (`main_game_options.rs`; `UI Events/EEScreens.cpp`) and its
 //! state.
 
-use core::ffi::c_long;
 use std::sync::Mutex;
 
 use crate::screens::main_game_options::*;
@@ -12,7 +11,7 @@ use crate::screens::menus_ffi::Form;
 static MAIN_GAME_OPTIONS: Mutex<MainGameOptions> = Mutex::new(MainGameOptions::new());
 
 /// One of the menu's events and its result; `None` for another form's.
-pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<c_long> {
+pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<i32> {
     crate::screens::main_game_options::dispatch(host, &MAIN_GAME_OPTIONS, event)
 }
 

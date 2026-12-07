@@ -17,7 +17,6 @@
 #![allow(clippy::unnecessary_cast)]
 
 use core::cell::{Cell, RefCell};
-use std::ffi::c_ulong;
 
 use ee_sim::scenario::fields::EeScenarioEffectFields;
 
@@ -960,10 +959,10 @@ fn trigger<H: SeplHost + ?Sized>(c: &mut Fx<H>, slot: u32) {
         }
         EE_SCREENS_SEET_STORE => {
             if let Some(s) = c.selection(SCEN, 0) {
-                c.e().mTrigger = s as c_ulong;
+                c.e().mTrigger = s as u32;
             }
             if let Some(s) = c.selection(ECOMBO, 1) {
-                c.e().mTriggerState = s as c_ulong;
+                c.e().mTriggerState = s as u32;
             }
         }
         EE_SCREENS_SEET_HIDE => {

@@ -23,7 +23,6 @@ use crate::authflow::{self, EeWonLightCert};
 use crate::authlogin::{self, EE_WON_AUTH_LOGIN_CLEAR_ONE_TIME, EE_WON_AUTH_LOGIN_NAME, EE_WON_AUTH_LOGIN_PASSWORD};
 use crate::authobj::{self, EeWonAuthCtx};
 use crate::elgamal::ElGamal;
-use crate::ffi::EeWonByteSink;
 use crate::hostop::{self, Obj, Reply};
 use crate::peerauth::EeWonAuthSession;
 use crate::peerobj::{self, unix_now, Cert, PeerData, EE_WON_AUTHOBJ_AUTH_DELTA};
@@ -154,33 +153,14 @@ fn bytes(b: Option<Vec<u8>>) -> Option<Reply> {
     Some(Reply { obj: Obj::none(), num: 0, addr: [0; 6], bytes: b })
 }
 
-unsafe extern "C" fn vec_sink(context: *mut c_void, data: *const u8, length: usize) {
-    // SAFETY: the Vec this module passed; the callee's bytes
-    let v = unsafe { &mut *(context as *mut Vec<u8>) };
-    v.extend_from_slice(unsafe { crate::ffi::bytes(data, length) });
-}
-
 fn login_text(c: &EeWonAuthCtx, which: i32) -> Vec<u8> {
-    let mut v = Vec::new();
-    // SAFETY: the context's login, a Vec sink
-    unsafe { authlogin::ee_won_auth_login_text(c.login(), which, vec_sink, &mut v as *mut Vec<u8> as *mut c_void) };
-    v
+    // SAFETY: the context's live login
+    unsafe { &*c.login() }.text(which)
 }
 
 fn login_block(c: &EeWonAuthCtx, which: i32, data: &[u8]) -> Vec<u8> {
-    let mut v = Vec::new();
-    // SAFETY: the context's login, the bytes, a Vec sink
-    unsafe {
-        authlogin::ee_won_auth_login_block(
-            c.login(),
-            which,
-            data.as_ptr(),
-            data.len(),
-            vec_sink,
-            &mut v as *mut Vec<u8> as *mut c_void,
-        )
-    };
-    v
+    // SAFETY: the context's live login
+    unsafe { &*c.login() }.block(which, data)
 }
 
 fn login_set(c: &EeWonAuthCtx, which: i32, value: &[u8]) {
@@ -395,63 +375,30 @@ pub(crate) fn answer(
 // ---- `CryptTransform` (WONRouting.h): a socket's encryption by a session handle it holds a reference to
 
 /// `CryptTransform`'s constructor: one more reference to the session handle.
-///
-/// # Safety
-/// `session` is a live session handle (or NULL).
-pub unsafe fn ee_won_session_hold(session: *mut c_void) {
+pub fn ee_won_session_hold(session: *mut c_void) {
     add_ref(Obj(session as usize))
 }
 
 /// `CryptTransform`'s destructor: its reference given back.
-///
-/// # Safety
-/// `session` is a reference the caller held (or NULL).
-pub unsafe fn ee_won_session_release(session: *mut c_void) {
+pub fn ee_won_session_release(session: *mut c_void) {
     release(Obj(session as usize))
 }
 
 /// `CryptTransform::Send` (`decrypt` false: `AuthSession::Encrypt`) or `Recv` (`Decrypt`) at the current time: the
-/// status; the replacing message handed to `sink` when there is one (`*replaced`). Anything but a session handle
-/// leaves the message as it is (the original dereferenced it).
-///
-/// # Safety
-/// `session` is a live handle or NULL; `data` holds `len` bytes; `sink` is valid with `context`; `replaced` is
-/// writable.
-pub unsafe fn ee_won_session_crypt(
-    session: *mut c_void,
-    decrypt: bool,
-    data: *const u8,
-    len: usize,
-    sink: EeWonByteSink,
-    context: *mut c_void,
-    replaced: *mut bool,
-) -> i32 {
-    // SAFETY: the caller's flag
-    unsafe { *replaced = false };
+/// status and replacing message when there is one. Anything but a session handle leaves the message as it is.
+pub fn session_crypt(session: *mut c_void, decrypt: bool, msg: &[u8]) -> (i32, Option<Vec<u8>>) {
     let Some(it) = item(Obj(session as usize)) else {
-        return 0;
+        return (0, None);
     };
     let Item::Session(s) = &*it else {
-        return 0;
+        return (0, None);
     };
-    // SAFETY: the caller's bytes
-    let msg = unsafe { crate::ffi::bytes(data, len) };
-    let (st, out) = {
-        let mut s = s.lock().unwrap_or_else(|e| e.into_inner());
-        if decrypt {
-            s.decrypt(msg, unix_now())
-        } else {
-            s.encrypt(msg, unix_now())
-        }
-    };
-    if let Some(m) = out {
-        // SAFETY: the caller's sink and flag
-        unsafe {
-            crate::ffi::give(sink, context, &m);
-            *replaced = true;
-        }
+    let mut s = s.lock().unwrap_or_else(|e| e.into_inner());
+    if decrypt {
+        s.decrypt(msg, unix_now())
+    } else {
+        s.encrypt(msg, unix_now())
     }
-    st
 }
 
 #[cfg(test)]

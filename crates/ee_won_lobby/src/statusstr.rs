@@ -10,6 +10,7 @@ use crate::resource::EeWonLobbyRes::*;
 
 /// A status's text: the resource string, and whether it is a general text formatted with the status's
 /// description.
+#[cfg(test)]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EeWonStatusLobbyText {
@@ -149,7 +150,8 @@ pub fn status_text(status: i32) -> (EeWonLobbyRes, bool) {
 }
 
 /// `GetWONStatusString`'s choice for `status`.
-pub fn ee_won_status_lobby_text(status: i32) -> EeWonStatusLobbyText {
+#[cfg(test)]
+pub(crate) fn ee_won_status_lobby_text(status: i32) -> EeWonStatusLobbyText {
     let (res, general) = status_text(status);
     EeWonStatusLobbyText { res, general }
 }

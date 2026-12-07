@@ -23,7 +23,7 @@ impl Ints {
 
 /// `StretchImageConfig` MULTIEXPORT: a count, the image and config name prefixes, an optional first number; one
 /// child config per number (setter 4: the image `prefix<n + offset>`, the config `prefix<n>`).
-pub fn stretch_multi_export(table: i32, h: &mut dyn CfgHost) -> bool {
+pub(crate) fn stretch_multi_export(table: i32, h: &mut dyn CfgHost) -> bool {
     let mut n = Ints(0);
     h.clear();
     let Some(count) = n.read(h, Rd::Int) else { return false };
@@ -50,7 +50,7 @@ pub fn stretch_multi_export(table: i32, h: &mut dyn CfgHost) -> bool {
 
 /// `StretchImageConfig` MULTICROPEXPORT: a count, the image, the config name prefix; the image cut into that many
 /// columns (setter 5: their width), one child config per column (setter 6).
-pub fn stretch_multi_crop(table: i32, h: &mut dyn CfgHost) -> bool {
+pub(crate) fn stretch_multi_crop(table: i32, h: &mut dyn CfgHost) -> bool {
     let mut n = Ints(0);
     h.clear();
     let Some(count) = n.read(h, Rd::Int) else { return false };
@@ -95,21 +95,21 @@ fn handle_filter(table: i32, h: &mut dyn CfgHost, slot: i32) -> bool {
 }
 
 /// `ImageFilterConfig` FILTER: the filtered image becomes the config's (setter 0).
-pub fn filter_key(table: i32, h: &mut dyn CfgHost) -> bool {
+pub(crate) fn filter_key(table: i32, h: &mut dyn CfgHost) -> bool {
     h.clear();
     handle_filter(table, h, 0) && h.apply(table << 8)
 }
 
 /// `ImageFilterConfig` EXPORT: a name, then a filter; a child config of the filtered image under the name
 /// (setter 5).
-pub fn filter_export(table: i32, h: &mut dyn CfgHost) -> bool {
+pub(crate) fn filter_export(table: i32, h: &mut dyn CfgHost) -> bool {
     h.clear();
     h.read(Rd::Str) && h.comma() && handle_filter(table, h, 1) && h.apply(table << 8 | 5)
 }
 
 /// `ImageFilterConfig` MULTIHORZCROP: a count and a name prefix; the config's image cut into that many columns
 /// (setter 3: their width), one child config per column (setter 4).
-pub fn filter_multi_crop(table: i32, h: &mut dyn CfgHost) -> bool {
+pub(crate) fn filter_multi_crop(table: i32, h: &mut dyn CfgHost) -> bool {
     let mut n = Ints(0);
     h.clear();
     let Some(count) = n.read(h, Rd::Int) else { return false };

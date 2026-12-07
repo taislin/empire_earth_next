@@ -18,7 +18,7 @@ fn id(w: isize) -> usize {
     (w as usize) - 1
 }
 
-unsafe extern "C" fn host(_me: *mut c_void, op: EeWonPlatWmOp, a: isize, b: isize, c: isize, d: isize) -> isize {
+unsafe fn host(_me: *mut c_void, op: EeWonPlatWmOp, a: isize, b: isize, c: isize, d: isize) -> isize {
     use EeWonPlatWmOp as O;
     match op {
         O::IsUiThread => with(|w| isize::from(w.ui)),

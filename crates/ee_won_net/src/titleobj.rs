@@ -20,8 +20,7 @@ use crate::cfgobject::{
 use crate::cfgparser::EeWonCfgParser;
 use crate::ffi::EeWonByteSink;
 use crate::ffi_parse::{
-    ee_won_parser_check_next_char, ee_won_parser_read_bool, ee_won_parser_read_int, ee_won_parser_read_string,
-    ee_won_parser_read_wstring,
+    ee_won_parser_check_next_char, ee_won_parser_read_bool, ee_won_parser_read_int, read_string, read_wstring,
 };
 use crate::titlecfg::{self, EeWonTitleFlags, EeWonTitleInstr, Title};
 
@@ -29,6 +28,15 @@ use crate::titlecfg::{self, EeWonTitleFlags, EeWonTitleInstr, Title};
 type WChar = u16;
 #[cfg(not(windows))]
 type WChar = u32;
+
+#[cfg(windows)]
+fn to_wchar(u: u32) -> WChar {
+    u as u16
+}
+#[cfg(not(windows))]
+fn to_wchar(u: u32) -> WChar {
+    u
+}
 
 /// The object's class: a plain `ConfigObject`, a `TitleConfig` or a `CommunityConfig`.
 #[repr(i32)]
@@ -119,21 +127,6 @@ struct ExcRecord {
     kind: i32,
     flag: bool,
     text: Vec<u8>,
-}
-
-unsafe extern "C" fn sink_vec(context: *mut c_void, bytes: *const u8, length: usize) {
-    let out = unsafe { &mut *(context as *mut Vec<u8>) };
-    if !bytes.is_null() && length > 0 {
-        out.extend_from_slice(unsafe { std::slice::from_raw_parts(bytes, length) });
-    }
-}
-
-unsafe extern "C" fn sink_units(context: *mut c_void, units: *const u32, count: usize) {
-    let out = unsafe { &mut *(context as *mut Vec<WChar>) };
-    if !units.is_null() {
-        // `*(std::wstring*) += (wchar_t)unit`
-        out.extend(unsafe { std::slice::from_raw_parts(units, count) }.iter().map(|&u| u as WChar));
-    }
 }
 
 fn give(sink: EeWonByteSink, context: *mut c_void, bytes: &[u8]) {
@@ -254,13 +247,11 @@ impl ValObj {
                     true
                 }
                 Val::Str(p, _) => {
-                    (**p).clear();
-                    ee_won_parser_read_string(sp.text, unit, &mut sp.pos, false, sink_vec, *p as *mut c_void);
+                    **p = read_string(sp.text, unit, &mut sp.pos, false);
                     true
                 }
                 Val::WStr(p, _) => {
-                    (**p).clear();
-                    ee_won_parser_read_wstring(sp.text, unit, &mut sp.pos, false, sink_units, *p as *mut c_void);
+                    **p = read_wstring(sp.text, unit, &mut sp.pos, false).into_iter().map(to_wchar).collect();
                     true
                 }
                 Val::IntListList(p, _, additive) => {
@@ -547,7 +538,7 @@ impl EeWonTitleObj {
 ///
 /// # Safety
 /// The group's contract: every op on live objects of this module.
-pub unsafe extern "C" fn title_host(
+pub unsafe fn title_host(
     op: EeWonCfgoOp,
     o: *mut c_void,
     a: isize,

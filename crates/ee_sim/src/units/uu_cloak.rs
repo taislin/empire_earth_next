@@ -8,8 +8,6 @@
 // the original's float literals and its clamp chain are kept as written
 #![allow(clippy::unnecessary_cast, clippy::excessive_precision, clippy::approx_constant, clippy::manual_clamp)]
 
-use std::os::raw::c_long;
-
 // ---- the statements (`op`; `a` an object, `c`, `d` values, `f` floats; the answer)
 /// the terrain type of `gWorld.mMap->GetTile(c, d)` (-1: no tile)
 pub const EE_UNITS_CK_TERRAIN: i32 = 14001;
@@ -121,8 +119,8 @@ fn flt(bits: i64) -> f32 {
     f32::from_bits(bits as u32)
 }
 /// `(long)` of a small float: a truncation
-fn trunc(v: f32) -> c_long {
-    v as c_long
+fn trunc(v: f32) -> i32 {
+    v as i32
 }
 
 /// `Fn23CEE2(unit, translucent, opacity)`: whether the unit is drawn translucent; its opacity (at the `float*`
@@ -169,7 +167,7 @@ pub fn translucent<H: CkHost + ?Sized>(h: &mut H, unit: u64, translucent: bool, 
     result
 }
 
-fn terrain<H: CkHost + ?Sized>(h: &mut H, x: c_long, y: c_long) -> Option<i64> {
+fn terrain<H: CkHost + ?Sized>(h: &mut H, x: i32, y: i32) -> Option<i64> {
     let t = scd(h, EE_UNITS_CK_TERRAIN, x as i64, y as i64);
     if t < 0 {
         None
@@ -180,7 +178,7 @@ fn terrain<H: CkHost + ?Sized>(h: &mut H, x: c_long, y: c_long) -> Option<i64> {
 
 /// `EEGetSpaceDockYaw(x, y, size)`: a space dock's yaw from which of the 2 x 2 tiles at (x, y) are space (one or
 /// two space tiles), else the dock facing's.
-pub fn space_dock_yaw<H: CkHost + ?Sized>(h: &mut H, x: c_long, y: c_long) -> f32 {
+pub fn space_dock_yaw<H: CkHost + ?Sized>(h: &mut H, x: i32, y: i32) -> f32 {
     let left = trunc(x as f32 - 1.5) + 1;
     let bottom = trunc(y as f32 - 1.5) + 1;
     let right = trunc(x as f32 + 1.5);
@@ -240,11 +238,11 @@ pub fn space_dock_yaw<H: CkHost + ?Sized>(h: &mut H, x: c_long, y: c_long) -> f3
 
 /// `EECountTilesAround(x, y, any)`: the 3 x 3 tiles around (x, y) that are land (`any`) or space; 0 when the centre
 /// is off the map.
-pub fn count_tiles_around<H: CkHost + ?Sized>(h: &mut H, x: c_long, y: c_long, any: bool) -> u16 {
+pub fn count_tiles_around<H: CkHost + ?Sized>(h: &mut H, x: i32, y: i32, any: bool) -> u16 {
     if terrain(h, x, y).is_none() {
         return 0;
     }
-    let mut count: c_long = 0;
+    let mut count: i32 = 0;
     for tx in x - 1..=x + 1 {
         for ty in y - 1..=y + 1 {
             let Some(t) = terrain(h, tx, ty) else { continue };
@@ -262,9 +260,9 @@ pub fn count_tiles_around<H: CkHost + ?Sized>(h: &mut H, x: c_long, y: c_long, a
 
 /// `EEIsSpaceDockSiteOpen(x, y, player)`: whether a space dock fits at (x, y): its inner tiles placeable, its border
 /// on the map with at least two land tiles, its inner land and space fitting a dock.
-pub fn space_dock_site_open<H: CkHost + ?Sized>(h: &mut H, x: c_long, y: c_long, player: u64) -> bool {
+pub fn space_dock_site_open<H: CkHost + ?Sized>(h: &mut H, x: i32, y: i32, player: u64) -> bool {
     let mut ok = true;
-    let mut blocking: c_long = 0;
+    let mut blocking: i32 = 0;
     let mut inner = 0u16;
     let left = trunc(x as f32 - 1.5);
     let bottom = trunc(y as f32 - 1.5);
@@ -361,14 +359,14 @@ pub fn add_cloak_effect<H: CkHost + ?Sized>(h: &mut H, unit: u64) {
 /// `EERemoveCloakEffect(unit)`: the unit's cloaking effect (when it has one) destroyed and its handle cleared.
 pub fn remove_cloak_effect<H: CkHost + ?Sized>(h: &mut H, unit: u64) {
     let handle = sa(h, EE_UNITS_CK_CLOAKED, unit);
-    if handle as c_long <= 0 {
+    if handle as i32 <= 0 {
         return;
     }
     h.ck(EE_UNITS_CK_DESTROY_EFFECT, 0, handle, 0, &mut [0.0; 4]);
     sa(h, EE_UNITS_CK_CLEAR_CLOAKED, unit);
 }
 
-fn land_at<H: CkHost + ?Sized>(h: &mut H, x: c_long, y: c_long) -> bool {
+fn land_at<H: CkHost + ?Sized>(h: &mut H, x: i32, y: i32) -> bool {
     match terrain(h, x, y) {
         Some(t) => t != TERRAIN_SPACE && !yes(scd(h, EE_UNITS_CK_IS_EDGE, x as i64, y as i64)),
         None => false,
@@ -381,8 +379,8 @@ pub fn land_continent_of<H: CkHost + ?Sized>(h: &mut H, unit: u64) -> u16 {
     if !yes(s(h, EE_UNITS_CK_SPACE_MAP)) {
         return 1;
     }
-    let ux = sa(h, EE_UNITS_CK_TILE_X, unit) as c_long;
-    let uy = sa(h, EE_UNITS_CK_TILE_Y, unit) as c_long;
+    let ux = sa(h, EE_UNITS_CK_TILE_X, unit) as i32;
+    let uy = sa(h, EE_UNITS_CK_TILE_Y, unit) as i32;
     let (mut x, mut y) = (ux, uy);
     let mut found = land_at(h, x, y);
     let mut step = 1;
@@ -436,9 +434,9 @@ pub fn update_land_continents<H: CkHost + ?Sized>(h: &mut H) {
 pub fn run<H: CkHost + ?Sized>(h: &mut H, what: i32, a: u64, b: u64, c: i64, d: i64) -> i64 {
     match what {
         EE_UNITS_CK_DO_TRANSLUCENT => i64::from(translucent(h, a, c & 0xff != 0, b)),
-        EE_UNITS_CK_DO_SPACE_DOCK_YAW => i64::from(space_dock_yaw(h, c as c_long, d as c_long).to_bits()),
-        EE_UNITS_CK_DO_SPACE_DOCK_SITE_OPEN => i64::from(space_dock_site_open(h, c as c_long, d as c_long, a)),
-        EE_UNITS_CK_DO_COUNT_TILES_AROUND => i64::from(count_tiles_around(h, c as c_long, d as c_long, a & 0xff != 0)),
+        EE_UNITS_CK_DO_SPACE_DOCK_YAW => i64::from(space_dock_yaw(h, c as i32, d as i32).to_bits()),
+        EE_UNITS_CK_DO_SPACE_DOCK_SITE_OPEN => i64::from(space_dock_site_open(h, c as i32, d as i32, a)),
+        EE_UNITS_CK_DO_COUNT_TILES_AROUND => i64::from(count_tiles_around(h, c as i32, d as i32, a & 0xff != 0)),
         EE_UNITS_CK_DO_ADD_CLOAK_EFFECT => {
             add_cloak_effect(h, a);
             0
@@ -470,7 +468,7 @@ pub mod game {
         fn ck(&mut self, op: i32, a: u64, c: i64, d: i64, f: &mut [f32; 4]) -> i64 {
             // SAFETY: the body runs inside the C++ function that handed over its live objects (the plain record
             // reads and stores first: cu_view.rs; the world calls are the sight host's, EEComplexUnit.cpp)
-            unsafe {
+            {
                 match op {
                     EE_UNITS_CK_CREATE_CLOAK => {
                         // the handle the effect manager writes is the kept one (in f[0]'s bytes)
@@ -503,13 +501,11 @@ pub mod game {
                     }
                     // `EECanPlace(player a, kUnitTypeSpaceDock, &the point f, c, d, 0, 0)` (uu_adapt.rs)
                     EE_UNITS_CK_CAN_PLACE_DOCK => {
-                        return i64::from(crate::units::uu_adapt::ee_units_uu_can_place_at(
+                        return i64::from(crate::units::uu_adapt::can_place_at(
                             crate::units::host_fwd::free_camera() != 0,
-                            a,
-                            crate::unit_ids::EEUnitTypeID::kUnitTypeSpaceDock as c_long,
-                            f.as_ptr().cast(),
-                            c as c_long,
-                            d as c_long,
+                            (a, crate::unit_ids::EEUnitTypeID::kUnitTypeSpaceDock as i32),
+                            [f[0], f[1], f[2]],
+                            [c as i32, d as i32],
                             false,
                             0,
                         ))
@@ -517,8 +513,8 @@ pub mod game {
                     EE_UNITS_CK_DOCK_FACING => {
                         return i64::from(crate::units::ucn_noted::ee_units_ucn_facing(
                             0,
-                            c as c_long as i32,
-                            d as c_long as i32,
+                            c as i32 as i32,
+                            d as i32 as i32,
                         ))
                     }
                     _ => {}
@@ -538,7 +534,7 @@ pub mod game {
     ///
     /// # Safety
     /// The objects are live game objects.
-    pub unsafe fn ee_units_ck_body(what: i32, a: u64, b: u64, c: i64, d: i64) -> i64 {
+    pub fn ee_units_ck_body(what: i32, a: u64, b: u64, c: i64, d: i64) -> i64 {
         run(&mut Game, what, a, b, c, d)
     }
 }

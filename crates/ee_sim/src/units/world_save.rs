@@ -25,12 +25,10 @@ use crate::units::player_save::{
     EE_UNITS_PLAYER_SAVE_READ_LONG, EE_UNITS_PLAYER_SAVE_READ_ULONG,
 };
 use std::ffi::{c_void, CString};
-use std::os::raw::{c_long, c_ulong};
 use std::sync::Mutex;
 
 /// One host operation's values: numbers, a placement, and a list the host fills (up to `cap`, answering the full
 /// count) or reads (`cap` entries).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeUnitsWorldIo {
     pub a: i64,
@@ -207,8 +205,8 @@ pub trait WorldHost {
         let mut io = EeUnitsWorldIo { list: c.as_ptr() as *mut u64, ..Default::default() };
         self.call(EE_UNITS_WORLD_DEBUG, &mut io);
     }
-    fn unit_id(&mut self, unit: u64) -> c_ulong {
-        self.ask(EE_UNITS_WORLD_UNIT_ID, unit as i64, 0) as c_ulong
+    fn unit_id(&mut self, unit: u64) -> u32 {
+        self.ask(EE_UNITS_WORLD_UNIT_ID, unit as i64, 0) as u32
     }
 }
 
@@ -235,19 +233,18 @@ impl<H: WorldHost + ?Sized> PlayerSaveHost for File<'_, H> {
 }
 
 /// A dead unit the living still hold, as saved (`EESavedGhost`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsWorldGhost {
-    pub id: c_ulong,
-    pub unit_type: c_ulong,
-    pub player: c_ulong,
-    pub hit_points: c_long,
-    pub tile_x: c_long,
-    pub tile_y: c_long,
+    pub id: u32,
+    pub unit_type: u32,
+    pub player: u32,
+    pub hit_points: i32,
+    pub tile_x: i32,
+    pub tile_y: i32,
     pub placement: [[f32; 4]; 4],
     /// 0.272: -1 before (the class's own)
-    pub resource_type: c_ulong,
-    pub resource_amount: c_long,
+    pub resource_type: u32,
+    pub resource_amount: i32,
     pub is_built: bool,
     /// 0.275: false for a simple unit; true before
     pub is_complex: bool,
@@ -257,19 +254,19 @@ pub struct EeUnitsWorldGhost {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pending {
     /// the chain's ids and the three stepped lists' ids
-    UnitOrder(Vec<c_ulong>, [Vec<c_ulong>; 3]),
+    UnitOrder(Vec<u32>, [Vec<u32>; 3]),
     /// each forest's renewal and tiles
-    Forests(Vec<(c_ulong, Vec<(c_long, c_long)>)>),
+    Forests(Vec<(u32, Vec<(i32, i32)>)>),
     /// the next player and its update time
-    AiSchedule(c_ulong, c_ulong),
+    AiSchedule(u32, u32),
     /// each tile's index and its units' ids
-    TileOrder(Vec<(c_ulong, Vec<c_ulong>)>),
+    TileOrder(Vec<(u32, Vec<u32>)>),
     /// each region's index and its units' ids
-    RegionOrder(Vec<(c_ulong, Vec<c_ulong>)>),
+    RegionOrder(Vec<(u32, Vec<u32>)>),
     /// the ghosts' made units dereferenced, their records dropped
     Ghosts,
     /// each player's unit ids in order
-    PlayerUnitOrder(Vec<Vec<c_ulong>>),
+    PlayerUnitOrder(Vec<Vec<u32>>),
 }
 
 /// The loaded ghosts' records and the units made from them, until the first tick.
@@ -292,12 +289,12 @@ fn after_load<H: WorldHost + ?Sized>(h: &mut H, pending: Pending) {
 // ---- the load
 
 /// `count` ids after a count: the ids read until the first failure.
-fn read_ids<F: PlayerSaveHost + ?Sized>(f: &mut F, result: &mut i32, into: &mut Vec<c_ulong>) {
-    let mut count: c_ulong = 0;
+fn read_ids<F: PlayerSaveHost + ?Sized>(f: &mut F, result: &mut i32, into: &mut Vec<u32>) {
+    let mut count: u32 = 0;
     *result = f.read_ulong(&mut count);
-    let mut i: c_ulong = 0;
+    let mut i: u32 = 0;
     while i < count && *result == OK {
-        let mut id: c_ulong = 0;
+        let mut id: u32 = 0;
         *result = f.read_ulong(&mut id);
         into.push(id);
         i += 1;
@@ -307,7 +304,7 @@ fn read_ids<F: PlayerSaveHost + ?Sized>(f: &mut F, result: &mut i32, into: &mut 
 /// `LoadUnitOrder`: the chain's ids, then the three lists'.
 fn load_unit_order<H: WorldHost + ?Sized>(h: &mut H) -> i32 {
     let mut chain = Vec::new();
-    let mut lists: [Vec<c_ulong>; 3] = Default::default();
+    let mut lists: [Vec<u32>; 3] = Default::default();
     let mut result = OK;
     read_ids(&mut File(h), &mut result, &mut chain);
     for list in lists.iter_mut() {
@@ -326,20 +323,20 @@ fn load_unit_order<H: WorldHost + ?Sized>(h: &mut H) -> i32 {
 fn load_forests<H: WorldHost + ?Sized>(h: &mut H) -> i32 {
     let mut f = File(h);
     let mut forests = Vec::new();
-    let mut count: c_ulong = 0;
+    let mut count: u32 = 0;
     let mut result = f.read_ulong(&mut count);
-    let mut i: c_ulong = 0;
+    let mut i: u32 = 0;
     while i < count && result == OK {
-        let mut renewal: c_ulong = 0;
-        let mut tiles: c_ulong = 0;
+        let mut renewal: u32 = 0;
+        let mut tiles: u32 = 0;
         result = f.read_ulong(&mut renewal);
         if result == OK {
             result = f.read_ulong(&mut tiles);
         }
         let mut list = Vec::new();
-        let mut t: c_ulong = 0;
+        let mut t: u32 = 0;
         while t < tiles && result == OK {
-            let (mut x, mut y): (c_long, c_long) = (0, 0);
+            let (mut x, mut y): (i32, i32) = (0, 0);
             result = f.read_long(&mut x);
             if result == OK {
                 result = f.read_long(&mut y);
@@ -359,7 +356,7 @@ fn load_forests<H: WorldHost + ?Sized>(h: &mut H) -> i32 {
 /// `LoadAISchedule`.
 fn load_ai_schedule<H: WorldHost + ?Sized>(h: &mut H) -> i32 {
     let mut f = File(h);
-    let (mut next, mut time): (c_ulong, c_ulong) = (0, 0);
+    let (mut next, mut time): (u32, u32) = (0, 0);
     let mut result = f.read_ulong(&mut next);
     if result == OK {
         result = f.read_ulong(&mut time);
@@ -374,20 +371,20 @@ fn load_ai_schedule<H: WorldHost + ?Sized>(h: &mut H) -> i32 {
 fn load_indexed<H: WorldHost + ?Sized>(h: &mut H, region: bool) -> i32 {
     let mut f = File(h);
     let mut entries = Vec::new();
-    let mut count: c_ulong = 0;
+    let mut count: u32 = 0;
     let mut result = f.read_ulong(&mut count);
-    let mut t: c_ulong = 0;
+    let mut t: u32 = 0;
     while t < count && result == OK {
-        let mut index: c_ulong = 0;
-        let mut units: c_ulong = 0;
+        let mut index: u32 = 0;
+        let mut units: u32 = 0;
         result = f.read_ulong(&mut index);
         if result == OK {
             result = f.read_ulong(&mut units);
         }
         let mut ids = Vec::new();
-        let mut k: c_ulong = 0;
+        let mut k: u32 = 0;
         while k < units && result == OK {
-            let mut id: c_ulong = 0;
+            let mut id: u32 = 0;
             result = f.read_ulong(&mut id);
             ids.push(id);
             k += 1;
@@ -405,9 +402,9 @@ fn load_indexed<H: WorldHost + ?Sized>(h: &mut H, region: bool) -> i32 {
 fn load_ghosts<H: WorldHost + ?Sized>(h: &mut H, has_resources: bool, has_kinds: bool) -> i32 {
     let mut f = File(h);
     let mut records = Vec::new();
-    let mut count: c_ulong = 0;
+    let mut count: u32 = 0;
     let mut result = f.read_ulong(&mut count);
-    let mut i: c_ulong = 0;
+    let mut i: u32 = 0;
     while i < count && result == OK {
         let mut g = EeUnitsWorldGhost::default();
         result = f.read_ulong(&mut g.id);
@@ -436,7 +433,7 @@ fn load_ghosts<H: WorldHost + ?Sized>(h: &mut H, has_resources: bool, has_kinds:
                 }
             }
         }
-        g.resource_type = c_ulong::MAX;
+        g.resource_type = u32::MAX;
         if has_resources && result == OK {
             result = f.read_ulong(&mut g.resource_type);
             if result == OK {
@@ -460,10 +457,10 @@ fn load_ghosts<H: WorldHost + ?Sized>(h: &mut H, has_resources: bool, has_kinds:
 /// `LoadPlayerUnitOrder`: each player's unit ids.
 fn load_player_unit_order<H: WorldHost + ?Sized>(h: &mut H) -> i32 {
     let mut f = File(h);
-    let mut players: c_ulong = 0;
-    let mut orders: Vec<Vec<c_ulong>> = Vec::new();
+    let mut players: u32 = 0;
+    let mut orders: Vec<Vec<u32>> = Vec::new();
     let mut result = f.read_ulong(&mut players);
-    let mut p: c_ulong = 0;
+    let mut p: u32 = 0;
     while p < players && result == OK {
         orders.push(Vec::new());
         read_ids(&mut f, &mut result, orders.last_mut().expect("pushed"));
@@ -544,8 +541,8 @@ pub fn load_live<H: WorldHost + ?Sized>(h: &mut H) {
 // ---- the save
 
 /// `count` ids after their count, until the first failed write.
-fn write_ids<F: PlayerSaveHost + ?Sized>(f: &mut F, ids: &[c_ulong]) -> i32 {
-    let mut result = f.write_ulong(ids.len() as c_ulong);
+fn write_ids<F: PlayerSaveHost + ?Sized>(f: &mut F, ids: &[u32]) -> i32 {
+    let mut result = f.write_ulong(ids.len() as u32);
     for &id in ids {
         if result != OK {
             break;
@@ -555,7 +552,7 @@ fn write_ids<F: PlayerSaveHost + ?Sized>(f: &mut F, ids: &[c_ulong]) -> i32 {
     result
 }
 
-fn ids_of<H: WorldHost + ?Sized>(h: &mut H, units: &[u64]) -> Vec<c_ulong> {
+fn ids_of<H: WorldHost + ?Sized>(h: &mut H, units: &[u64]) -> Vec<u32> {
     units.iter().map(|&u| h.unit_id(u)).collect()
 }
 
@@ -575,14 +572,14 @@ fn save_unit_order<H: WorldHost + ?Sized>(h: &mut H) {
 }
 
 /// The forests the host lists, with a renewal due.
-fn renewing_forests<H: WorldHost + ?Sized>(h: &mut H) -> Vec<(u64, c_ulong)> {
+fn renewing_forests<H: WorldHost + ?Sized>(h: &mut H) -> Vec<(u64, u32)> {
     let forests = h.list(EE_UNITS_WORLD_FORESTS, 0, 0);
     let mut out = Vec::new();
     for forest in forests {
         if forest == 0 {
             continue;
         }
-        let renewal = h.ask(EE_UNITS_WORLD_FOREST_RENEWAL, forest as i64, 0) as c_ulong;
+        let renewal = h.ask(EE_UNITS_WORLD_FOREST_RENEWAL, forest as i64, 0) as u32;
         if renewal != 0 {
             out.push((forest, renewal));
         }
@@ -593,7 +590,7 @@ fn renewing_forests<H: WorldHost + ?Sized>(h: &mut H) -> Vec<(u64, c_ulong)> {
 /// `SaveForests`.
 fn save_forests<H: WorldHost + ?Sized>(h: &mut H) {
     let forests = renewing_forests(h);
-    let mut result = File(h).write_ulong(forests.len() as c_ulong);
+    let mut result = File(h).write_ulong(forests.len() as u32);
     for (forest, renewal) in forests {
         if result != OK {
             break;
@@ -602,15 +599,15 @@ fn save_forests<H: WorldHost + ?Sized>(h: &mut H) {
         let mut f = File(h);
         result = f.write_ulong(renewal);
         if result == OK {
-            result = f.write_ulong(tiles.len() as c_ulong);
+            result = f.write_ulong(tiles.len() as u32);
         }
         for tile in tiles {
             if result != OK {
                 break;
             }
-            result = f.write_long(tile as u32 as i32 as c_long);
+            result = f.write_long(tile as u32 as i32 as i32);
             if result == OK {
-                result = f.write_long((tile >> 32) as u32 as i32 as c_long);
+                result = f.write_long((tile >> 32) as u32 as i32 as i32);
             }
         }
     }
@@ -621,27 +618,27 @@ fn save_ai_schedule<H: WorldHost + ?Sized>(h: &mut H) {
     let mut io = EeUnitsWorldIo::default();
     h.call(EE_UNITS_WORLD_AI_SCHEDULE, &mut io);
     let mut f = File(h);
-    f.write_ulong(io.a as c_ulong);
-    f.write_ulong(io.b as c_ulong);
+    f.write_ulong(io.a as u32);
+    f.write_ulong(io.b as u32);
 }
 
 /// `SaveTileOrder`: every tile with two units or more (a node without a unit as id -1); the writes' results ignored.
 fn save_tile_order<H: WorldHost + ?Sized>(h: &mut H) {
-    let count = h.ask(EE_UNITS_WORLD_TILE_COUNT, 0, 0).max(0) as c_ulong;
-    let mut tiles: Vec<(c_ulong, Vec<c_ulong>)> = Vec::new();
+    let count = h.ask(EE_UNITS_WORLD_TILE_COUNT, 0, 0).max(0) as u32;
+    let mut tiles: Vec<(u32, Vec<u32>)> = Vec::new();
     for i in 0..count {
         let units = h.list(EE_UNITS_WORLD_TILE_UNITS, i as i64, 0);
         if units.len() < 2 {
             continue;
         }
-        let ids = units.iter().map(|&u| if u == 0 { c_ulong::MAX } else { h.unit_id(u) }).collect();
+        let ids = units.iter().map(|&u| if u == 0 { u32::MAX } else { h.unit_id(u) }).collect();
         tiles.push((i, ids));
     }
     let mut f = File(h);
-    f.write_ulong(tiles.len() as c_ulong);
+    f.write_ulong(tiles.len() as u32);
     for (index, ids) in &tiles {
         f.write_ulong(*index);
-        f.write_ulong(ids.len() as c_ulong);
+        f.write_ulong(ids.len() as u32);
         for &id in ids {
             f.write_ulong(id);
         }
@@ -654,7 +651,7 @@ fn save_region_order<H: WorldHost + ?Sized>(h: &mut H) {
     let mut f = File(h);
     for w in words {
         let w = w as u32;
-        f.write_ulong(if w != u32::MAX { w as c_ulong } else { c_ulong::MAX });
+        f.write_ulong(if w != u32::MAX { w as u32 } else { u32::MAX });
     }
 }
 
@@ -673,33 +670,33 @@ fn save_ghosts<H: WorldHost + ?Sized>(h: &mut H) {
     }
     units.truncate(n);
     let complex = io.a.max(0) as usize;
-    File(h).write_ulong(units.len() as c_ulong);
+    File(h).write_ulong(units.len() as u32);
     for (i, &unit) in units.iter().enumerate() {
         let is_complex = i < complex;
         let mut g = EeUnitsWorldIo { a: unit as i64, b: is_complex as i64, ..Default::default() };
         h.call(EE_UNITS_WORLD_GHOST_FIELDS, &mut g);
         let mut f = File(h);
-        f.write_ulong(g.v[0] as c_ulong);
-        f.write_ulong(g.v[1] as c_ulong);
-        f.write_ulong(g.v[2] as c_ulong);
-        f.write_long(g.v[3] as c_long);
-        f.write_long(g.v[4] as c_long);
-        f.write_long(g.v[5] as c_long);
+        f.write_ulong(g.v[0] as u32);
+        f.write_ulong(g.v[1] as u32);
+        f.write_ulong(g.v[2] as u32);
+        f.write_long(g.v[3] as i32);
+        f.write_long(g.v[4] as i32);
+        f.write_long(g.v[5] as i32);
         f.write_bool(is_complex && g.v[6] != 0);
         for v in g.m {
             f.write_float(if is_complex { v } else { 0.0 });
         }
-        f.write_ulong(g.v[7] as c_ulong);
-        f.write_long(g.a as c_long);
+        f.write_ulong(g.v[7] as u32);
+        f.write_long(g.a as i32);
         f.write_bool(is_complex);
     }
 }
 
 /// `SavePlayerUnitOrder`.
 fn save_player_unit_order<H: WorldHost + ?Sized>(h: &mut H) {
-    let players = h.ask(EE_UNITS_WORLD_PLAYER_COUNT, 0, 0).max(0) as c_ulong;
+    let players = h.ask(EE_UNITS_WORLD_PLAYER_COUNT, 0, 0).max(0) as u32;
     let mut result = File(h).write_ulong(players);
-    let mut p: c_ulong = 0;
+    let mut p: u32 = 0;
     while p < players && result == OK {
         let units = h.list(EE_UNITS_WORLD_PLAYER_UNITS, p as i64, 0);
         let ids = ids_of(h, &units);
@@ -765,11 +762,11 @@ pub fn save_live<H: WorldHost + ?Sized>(h: &mut H) {
 
 /// `RestoreUnitOrder`: the chain relinked in the saved order when it holds the same units x-sorted; the stepped
 /// lists made the saved ones (a saved unit the load lacks left out), with their references.
-fn restore_unit_order<H: WorldHost + ?Sized>(h: &mut H, chain: &[c_ulong], lists: &[Vec<c_ulong>; 3]) {
+fn restore_unit_order<H: WorldHost + ?Sized>(h: &mut H, chain: &[u32], lists: &[Vec<u32>; 3]) {
     let count = h.list(EE_UNITS_WORLD_CHAIN, 0, 0).len();
     let mut same = count == chain.len();
     let mut units: Vec<u64> = Vec::new();
-    let mut last_x: Option<c_long> = None;
+    let mut last_x: Option<i32> = None;
     for &id in chain {
         if !same {
             break;
@@ -777,7 +774,7 @@ fn restore_unit_order<H: WorldHost + ?Sized>(h: &mut H, chain: &[c_ulong], lists
         let unit = h.ask(EE_UNITS_WORLD_UNIT, id as i64, 0) as u64;
         same = unit != 0 && h.ask(EE_UNITS_WORLD_IN_CHAIN, unit as i64, 0) != 0;
         if same {
-            let x = h.ask(EE_UNITS_WORLD_TILE_X, unit as i64, 0) as c_long;
+            let x = h.ask(EE_UNITS_WORLD_TILE_X, unit as i64, 0) as i32;
             same = last_x.is_none_or(|l| l <= x);
             last_x = Some(x);
         }
@@ -819,7 +816,7 @@ fn restore_unit_order<H: WorldHost + ?Sized>(h: &mut H, chain: &[c_ulong], lists
 }
 
 /// The forests' renewals to the rebuilt forest on each saved forest's tiles.
-fn restore_forests<H: WorldHost + ?Sized>(h: &mut H, forests: &[(c_ulong, Vec<(c_long, c_long)>)]) {
+fn restore_forests<H: WorldHost + ?Sized>(h: &mut H, forests: &[(u32, Vec<(i32, i32)>)]) {
     let mut same = true;
     for (renewal, tiles) in forests {
         let mut done: Vec<i64> = Vec::new();
@@ -830,7 +827,7 @@ fn restore_forests<H: WorldHost + ?Sized>(h: &mut H, forests: &[(c_ulong, Vec<(c
             }
             done.push(forest);
             h.ask(EE_UNITS_WORLD_FOREST_SET_RENEWAL, forest, *renewal as i64);
-            same = same && h.ask(EE_UNITS_WORLD_FOREST_SIZE, forest, 0) as c_ulong == tiles.len() as c_ulong;
+            same = same && h.ask(EE_UNITS_WORLD_FOREST_SIZE, forest, 0) as u32 == tiles.len() as u32;
         }
     }
     if !same {
@@ -839,8 +836,8 @@ fn restore_forests<H: WorldHost + ?Sized>(h: &mut H, forests: &[(c_ulong, Vec<(c
 }
 
 /// The schedule when the loaded game has the saved player.
-fn restore_ai_schedule<H: WorldHost + ?Sized>(h: &mut H, next: c_ulong, time: c_ulong) {
-    let players = h.call(EE_UNITS_WORLD_AI_SCHEDULE, &mut EeUnitsWorldIo::default()) as c_ulong;
+fn restore_ai_schedule<H: WorldHost + ?Sized>(h: &mut H, next: u32, time: u32) {
+    let players = h.call(EE_UNITS_WORLD_AI_SCHEDULE, &mut EeUnitsWorldIo::default()) as u32;
     if next < players {
         h.ask(EE_UNITS_WORLD_AI_SET_SCHEDULE, next as i64, time as i64);
     } else {
@@ -849,11 +846,11 @@ fn restore_ai_schedule<H: WorldHost + ?Sized>(h: &mut H, next: c_ulong, time: c_
 }
 
 /// `RestoreTileOrder`: each tile holding the saved units, its nodes given them in the saved order.
-fn restore_tile_order<H: WorldHost + ?Sized>(h: &mut H, tiles: &[(c_ulong, Vec<c_ulong>)]) {
+fn restore_tile_order<H: WorldHost + ?Sized>(h: &mut H, tiles: &[(u32, Vec<u32>)]) {
     let count = h.ask(EE_UNITS_WORLD_TILE_COUNT, 0, 0);
-    let mut other: c_ulong = 0;
+    let mut other: u32 = 0;
     for (index, ids) in tiles {
-        if count == 0 || *index >= count as c_ulong {
+        if count == 0 || *index >= count as u32 {
             break;
         }
         let nodes = h.list(EE_UNITS_WORLD_TILE_UNITS, *index as i64, 0);
@@ -891,15 +888,15 @@ fn restore_tile_order<H: WorldHost + ?Sized>(h: &mut H, tiles: &[(c_ulong, Vec<c
 }
 
 /// `RestoreRegionOrder`: the combat lane's restore of each saved region.
-fn restore_region_order<H: WorldHost + ?Sized>(h: &mut H, regions: &[(c_ulong, Vec<c_ulong>)]) {
-    let mut other: c_ulong = 0;
+fn restore_region_order<H: WorldHost + ?Sized>(h: &mut H, regions: &[(u32, Vec<u32>)]) {
+    let mut other: u32 = 0;
     for (index, ids) in regions {
         let words: Vec<u64> = ids.iter().map(|&id| id as u32 as u64).collect();
         let restored = h.give(EE_UNITS_WORLD_REGION_RESTORE, *index as u32 as i64, 0, &words) as i32;
         if restored < 0 {
             break;
         }
-        other += (restored == 0) as c_ulong;
+        other += (restored == 0) as u32;
     }
     if other != 0 {
         h.debug(&format!(
@@ -910,8 +907,8 @@ fn restore_region_order<H: WorldHost + ?Sized>(h: &mut H, regions: &[(c_ulong, V
 
 /// `RestorePlayerUnitOrder`: the player's units in the saved order, then any the save did not list after the last
 /// unit of its bucket; each bucket's first unit follows.
-fn restore_player_unit_order<H: WorldHost + ?Sized>(h: &mut H, player: c_ulong, ids: &[c_ulong]) {
-    let players = h.ask(EE_UNITS_WORLD_PLAYER_COUNT, 0, 0) as c_ulong;
+fn restore_player_unit_order<H: WorldHost + ?Sized>(h: &mut H, player: u32, ids: &[u32]) {
+    let players = h.ask(EE_UNITS_WORLD_PLAYER_COUNT, 0, 0) as u32;
     if player >= players {
         return;
     }
@@ -923,8 +920,8 @@ fn restore_player_unit_order<H: WorldHost + ?Sized>(h: &mut H, player: c_ulong, 
             order.push(unit);
         }
     }
-    let buckets: Vec<(u64, c_ulong)> = current.iter().map(|&u| (u, h.unit_id(u) & 0x7f)).collect();
-    let bucket_of = |h: &mut H, u: u64| -> c_ulong {
+    let buckets: Vec<(u64, u32)> = current.iter().map(|&u| (u, h.unit_id(u) & 0x7f)).collect();
+    let bucket_of = |h: &mut H, u: u64| -> u32 {
         buckets.iter().find(|(x, _)| *x == u).map_or_else(|| h.unit_id(u) & 0x7f, |&(_, b)| b)
     };
     for &unit in &current {
@@ -982,7 +979,7 @@ pub fn restore<H: WorldHost + ?Sized>(h: &mut H, pending: &Pending) {
         Pending::Ghosts => restore_ghosts(h),
         Pending::PlayerUnitOrder(orders) => {
             for (p, ids) in orders.iter().enumerate() {
-                restore_player_unit_order(h, p as c_ulong, ids);
+                restore_player_unit_order(h, p as u32, ids);
             }
         }
     }
@@ -1006,7 +1003,7 @@ impl WorldHost for FfiHost {
 ///
 /// # Safety
 /// `f` is valid with `ctx` for the call.
-pub unsafe fn ee_units_world_load_live(ctx: *mut c_void, f: EeUnitsWorldFn) {
+pub fn ee_units_world_load_live(ctx: *mut c_void, f: EeUnitsWorldFn) {
     load_live(&mut FfiHost { ctx, f });
 }
 
@@ -1014,7 +1011,7 @@ pub unsafe fn ee_units_world_load_live(ctx: *mut c_void, f: EeUnitsWorldFn) {
 ///
 /// # Safety
 /// As [`ee_units_world_load_live`].
-pub unsafe fn ee_units_world_save_live(ctx: *mut c_void, f: EeUnitsWorldFn) {
+pub fn ee_units_world_save_live(ctx: *mut c_void, f: EeUnitsWorldFn) {
     save_live(&mut FfiHost { ctx, f });
 }
 
@@ -1031,18 +1028,14 @@ pub unsafe fn ee_units_world_restore(pending: *mut c_void, ctx: *mut c_void, f: 
     restore(&mut FfiHost { ctx, f }, &pending);
 }
 
-/// The loaded ghost of id `id` into `out`: false when no record has the id.
-///
-/// # Safety
-/// `out` is writable.
-pub unsafe fn ee_units_world_ghost_find(id: c_ulong, out: *mut EeUnitsWorldGhost) -> bool {
-    let g = ghosts();
-    let Some(record) = g.records.iter().find(|r| r.id == id) else {
-        return false;
-    };
-    // SAFETY: the contract
-    unsafe { *out = *record };
-    true
+/// The loaded ghost of id `id`, if any.
+pub(crate) fn ghost_find(id: u32) -> Option<EeUnitsWorldGhost> {
+    ghosts().records.iter().find(|r| r.id == id).copied()
+}
+
+/// The loaded ghost of id `id`, if any.
+pub fn ee_units_world_ghost_find(id: u32) -> Option<EeUnitsWorldGhost> {
+    ghost_find(id)
 }
 
 /// A unit made from a loaded ghost (one reference, dropped at the first tick).
@@ -1051,17 +1044,10 @@ pub fn ee_units_world_ghost_made(unit: *mut c_void) {
 }
 
 /// The made ghost unit whose id `unit_id` answers `id`, or null.
-///
-/// # Safety
-/// `unit_id` is valid for every made unit.
-pub unsafe fn ee_units_world_ghost_made_find(
-    id: c_ulong,
-    unit_id: unsafe extern "C" fn(*mut c_void) -> c_ulong,
-) -> *mut c_void {
+pub fn ee_units_world_ghost_made_find(id: u32, unit_id: fn(*mut c_void) -> u32) -> *mut c_void {
     let made = ghosts().made.clone();
     for unit in made {
-        // SAFETY: the contract
-        if unsafe { unit_id(unit as *mut c_void) } == id {
+        if unit_id(unit as *mut c_void) == id {
             return unit as *mut c_void;
         }
     }

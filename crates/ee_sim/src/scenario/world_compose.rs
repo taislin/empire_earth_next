@@ -7,8 +7,6 @@
 //! The C++ keeps the objects a sequence builds (the run's group, goals, transformation, calamity, the gate part, the
 //! town and patrol target, the tile node, the sound's sample), so no Rust reference to them exists.
 
-use std::os::raw::c_long;
-
 use ee_base::math::types::GeVector;
 use ee_base::math::um::um_arctan2;
 
@@ -863,7 +861,7 @@ pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) 
         }
         EE_SCENARIO_WORLD_GFX_WEATHER => {
             w(EE_SCENARIO_WX_TILES_CLEAR, &[]);
-            let xy = a[0] as usize as *const i32;
+            let xy = core::ptr::with_exposed_provenance::<i32>(a[0] as usize);
             for i in 0..a[1].max(0) as usize {
                 // SAFETY: the caller's contract (effect.rs): `a[0]` points to `a[1]` x, y pairs for the call
                 let (x, y) = unsafe { (*xy.add(2 * i), *xy.add(2 * i + 1)) };
@@ -1001,7 +999,7 @@ fn place_in_area(w: &mut dyn FnMut(u32, &[i64]) -> i64, id: i64) {
             } else {
                 w(EE_SCENARIO_WX_UNLOAD_CARGO, &[id]);
             }
-            let size = w(EE_SCENARIO_WX_TILE_SIZE, &[id]) as c_long;
+            let size = w(EE_SCENARIO_WX_TILE_SIZE, &[id]) as i32;
             if size > 1 {
                 let offset = size as f32 * 0.5;
                 let tx = float(w(EE_SCENARIO_WX_T_X, &[]));
@@ -1028,9 +1026,9 @@ fn place_in_area(w: &mut dyn FnMut(u32, &[i64]) -> i64, id: i64) {
 /// `SMETechAdd`: Modify Tech Tree's add for player `p`: an epoch's node made available (the range raised), any other
 /// node researched past the epochs, its unit media loaded.
 fn tech_add(w: &mut dyn FnMut(u32, &[i64]) -> i64, p: i64) {
-    let tech = w(EE_SCENARIO_WX_EFFECT_TECH, &[]) as c_long;
-    if tech < w(EE_SCENARIO_WX_EPOCH_COUNT, &[]) as c_long {
-        if (w(EE_SCENARIO_WX_TREE_END_EPOCH, &[p]) as c_long) < tech {
+    let tech = w(EE_SCENARIO_WX_EFFECT_TECH, &[]) as i32;
+    if tech < w(EE_SCENARIO_WX_EPOCH_COUNT, &[]) as i32 {
+        if (w(EE_SCENARIO_WX_TREE_END_EPOCH, &[p]) as i32) < tech {
             w(EE_SCENARIO_WX_TREE_RESET_RANGE, &[p]);
         }
         w(EE_SCENARIO_WX_TECH_MAKE_AVAILABLE, &[p]);
@@ -1124,7 +1122,7 @@ pub fn create_unit(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, player: i64, unit_
         w(EE_SCENARIO_WC_T_ORIENT, &[bits(heading)]);
         w(EE_SCENARIO_WC_T_APPLY, &[unit]);
     }
-    if w(EE_SCENARIO_WC_ON_NODE, &[unit]) != 0 && w(EE_SCENARIO_WC_COMPLEX_POWER, &[unit]) as c_long > 0 {
+    if w(EE_SCENARIO_WC_ON_NODE, &[unit]) != 0 && w(EE_SCENARIO_WC_COMPLEX_POWER, &[unit]) as i32 > 0 {
         w(EE_SCENARIO_WC_SET_POWER, &[unit]);
     }
     w(EE_SCENARIO_WC_PENDING, &[player]);

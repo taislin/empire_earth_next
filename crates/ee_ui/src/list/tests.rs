@@ -62,18 +62,18 @@ fn quoted(line: &str) -> Vec<Vec<u8>> {
 struct Fake {
     s: ListState,
     data: Vec<Vec<u8>>,
-    scroll: Option<(c_long, c_long, c_long)>,
+    scroll: Option<(i32, i32, i32)>,
     mouse: UiPoint,
     log: Vec<String>,
 }
 
 impl Fake {
     /// `UIListBox::UIListBox` with the driver's arguments.
-    fn new(line_height: c_ulong, auto_select: bool, w: f32, h_: f32, border: c_ulong, data: Vec<Vec<u8>>) -> Fake {
+    fn new(line_height: u32, auto_select: bool, w: f32, h_: f32, border: u32, data: Vec<Vec<u8>>) -> Fake {
         let rect = UiRect::new(10.0, 20.0, 10.0 + w, 20.0 + h_);
         let b = border as f32;
         let text = UiRect::new(rect.left + b, rect.top + b, rect.right - b, rect.bottom - b);
-        let mut shown = (um_floor(rect.height() - (2 * border) as f32) as c_ulong) / line_height;
+        let mut shown = (um_floor(rect.height() - (2 * border) as f32) as u32) / line_height;
         if shown as f32 > rect.height() {
             shown = 1;
         }
@@ -136,10 +136,10 @@ impl ListHost for Fake {
         self.s.f = s.f;
         self.s.text = s.text;
     }
-    fn num_lines(&self) -> c_ulong {
-        self.data.len() as c_ulong
+    fn num_lines(&self) -> u32 {
+        self.data.len() as u32
     }
-    fn change_selection(&mut self, index: c_ulong, fire: bool, scroll_to: bool) {
+    fn change_selection(&mut self, index: u32, fire: bool, scroll_to: bool) {
         self.run(|l| l.change_selection_index(index, fire, scroll_to));
     }
     fn clear_selection(&mut self) {
@@ -148,28 +148,28 @@ impl ListHost for Fake {
     fn has_scroll_bar(&self) -> bool {
         self.scroll.is_some()
     }
-    fn scroll_value(&self) -> c_long {
+    fn scroll_value(&self) -> i32 {
         self.scroll.unwrap().0
     }
-    fn scroll_max(&self) -> c_long {
+    fn scroll_max(&self) -> i32 {
         self.scroll.unwrap().2
     }
-    fn set_scroll_value(&mut self, value: c_ulong) {
-        self.log.push(format!("  svalue {}", value as c_long));
+    fn set_scroll_value(&mut self, value: u32) {
+        self.log.push(format!("  svalue {}", value as i32));
         let (_, min, max) = self.scroll.unwrap();
-        self.scroll = Some(((value as c_long).min(max).max(min), min, max));
+        self.scroll = Some(((value as i32).min(max).max(min), min, max));
     }
-    fn set_scroll_range(&mut self, min: c_ulong, max: c_ulong) {
+    fn set_scroll_range(&mut self, min: u32, max: u32) {
         self.log.push(format!("  srange {min} {max}"));
         let (v, _, _) = self.scroll.unwrap();
-        let (min, max) = (min as c_long, max as c_long);
+        let (min, max) = (min as i32, max as i32);
         self.scroll = Some((v.min(max).max(min), min, max));
     }
     fn scroll_set_rectangle(&mut self, r: &UiRect) {
         self.log.push(format!("  setrect {} {} {} {}", h(r.left), h(r.top), h(r.right), h(r.bottom)));
         self.log.push(format!("  sbloc {} {}", h(r.left), h(r.top)));
     }
-    fn create_scroll_bar(&mut self, at: UiPoint, length: f32, _page: c_ulong, value: c_ulong) {
+    fn create_scroll_bar(&mut self, at: UiPoint, length: f32, _page: u32, value: u32) {
         self.log.push(format!("  scrollbar {} {} {} 1", h(at.x), h(at.y), h(length)));
         self.scroll = Some((0, 0, 0));
         self.set_scroll_value(value);
@@ -179,7 +179,7 @@ impl ListHost for Fake {
     fn set_dirty(&mut self) {
         self.log.push("  dirty 1".into());
     }
-    fn fire(&mut self, event: c_ulong) {
+    fn fire(&mut self, event: u32) {
         self.log.push(format!("  fire {event:x}"));
     }
     fn set_bg_rectangle(&mut self, r: &UiRect) {
@@ -254,12 +254,12 @@ fn replays_the_cpp_golden() {
                         lower_bound(&f.data, from, &s, |a, b| less_no_case(&SingleByte, a, b))
                     };
                     f.data.insert(at, s);
-                    f.run(|l| l.inserted(at as c_ulong));
+                    f.run(|l| l.inserted(at as u32));
                 }
                 "delete" => {
                     let at: usize = t[2].parse().unwrap();
                     f.data.remove(at);
-                    f.run(|l| l.deleted_line(at as c_ulong));
+                    f.run(|l| l.deleted_line(at as u32));
                 }
                 "deleteall" => {
                     f.data.clear();
@@ -322,7 +322,7 @@ fn replays_the_cpp_golden() {
                         f.s.f.current_selection,
                         esc(&s),
                         found.is_some() as u8,
-                        found.map(|i| i as c_ulong).unwrap_or(0xbeef)
+                        found.map(|i| i as u32).unwrap_or(0xbeef)
                     ));
                 }
                 "auto" => f.s.f.auto_select = t[2] == "1",

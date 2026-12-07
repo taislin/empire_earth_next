@@ -7,7 +7,7 @@
 //! (`EEUserInterface::HandleEvent`: ee_screens_ui_event). `EE_WINDOW_EVENT_LOG` (opt-in) writes each event as a debug
 //! string. The hook (Windows) handles the WON lobby's two messages as the original's window procedure did.
 
-#[cfg(not(test))]
+#[cfg(all(not(test), windows))]
 use std::ffi::{c_int, c_void};
 #[cfg(not(test))]
 use std::sync::OnceLock;
@@ -24,6 +24,7 @@ use super::{h, pa, O, P};
 mod sys {
 
     pub(crate) use ee_base::plat_sdl::exports::PlatWindowPollEvent;
+    #[cfg(windows)]
     pub(crate) use ee_base::plat_sdl::exports::PlatWindowSetNativeMessageHook;
 }
 
@@ -55,11 +56,9 @@ pub fn log_line(event: &PlatInputEvent, ui: bool, width: u64, height: u64) -> St
 }
 
 /// The pump: one window event handled (true), or none waiting (false).
-///
-/// # Safety
-/// Called by the thread scheduler on the window's thread.
 #[cfg(not(test))]
-pub unsafe extern "C" fn pump() -> bool {
+pub fn pump() -> bool {
+    crate::iced_ui::pump_begin();
     let mut event = PlatInputEvent::zeroed();
     // SAFETY: a zeroed event to fill
     if unsafe { sys::PlatWindowPollEvent(&mut event) } == 0 {
@@ -70,8 +69,7 @@ pub unsafe extern "C" fn pump() -> bool {
     }
     static LOG: OnceLock<bool> = OnceLock::new();
     if *LOG.get_or_init(|| std::env::var_os("EE_WINDOW_EVENT_LOG").is_some()) {
-        // SAFETY: the user interface's pointer (gamecpp globals.rs)
-        let ui = unsafe { !(*std::ptr::addr_of!(super::globals::gUserInterface)).is_null() };
+        let ui = super::globals::have!(gUserInterface);
         let width = h(O::C12GameWindowSize, 0, &[0]) as u64;
         let height = h(O::C12GameWindowSize, 0, &[1]) as u64;
         let line = std::ffi::CString::new(log_line(&event, ui, width, height).replace('\0', "")).unwrap_or_default();
@@ -79,6 +77,9 @@ pub unsafe extern "C" fn pump() -> bool {
     }
     // SAFETY: the event's fields as ISHandleEvent and EEUserInterface::HandleEvent read them
     let (key, mouse, text) = unsafe { (event.data.key, event.data.mouse, event.data.text) };
+    if crate::iced_ui::offer(event.event_type, mouse.button, mouse.wheel) {
+        return true; // an iced screen's (its buttons and wheel; the pointer's moves stay the game's)
+    }
     ee_base::input::ffi::ee_input_handle_event(
         event.event_type,
         key.scan_code,
@@ -103,8 +104,8 @@ pub unsafe extern "C" fn pump() -> bool {
 /// FnCFFF2; nonzero drops the message.
 #[cfg(all(windows, not(test)))]
 unsafe extern "C" fn native_hook(window: *mut c_void, message: u32, _: u64, _: i64) -> c_int {
-    // SAFETY: the WON front end's pointer (gamecpp globals.rs)
-    let won = unsafe { *std::ptr::addr_of!(super::globals::gWonNet) } as P;
+    // the WON front end's pointer (gamecpp globals.rs)
+    let won = super::globals::get!(gWonNet) as P;
     match message {
         0x433 => {
             // SAFETY: the game window's handle

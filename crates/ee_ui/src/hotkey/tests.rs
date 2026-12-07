@@ -25,7 +25,7 @@ const NAMES: [&str; 12] = [
 ];
 
 /// `ISKeyboard::ComputeModifierState` (`include/lle/ISKeyboard.h`).
-fn compute_modifier_state(key: c_ulong) -> c_ulong {
+fn compute_modifier_state(key: u32) -> u32 {
     let mut s = 0;
     if key == 0x2a || key == 0x36 || key == 0xe1 {
         s = 1;
@@ -41,8 +41,8 @@ fn compute_modifier_state(key: c_ulong) -> c_ulong {
 
 #[derive(Clone, Copy, Default)]
 struct Key {
-    index: c_ulong,
-    value: c_long,
+    index: u32,
+    value: i32,
     double: bool,
     pressed: bool,
     unpressed: bool,
@@ -52,10 +52,10 @@ struct Key {
 struct Hot {
     key: usize,
     mods: [Option<usize>; 3],
-    count: c_ulong,
+    count: u32,
     always: bool,
-    events: [Option<c_ulong>; 4],
-    state: c_ulong,
+    events: [Option<u32>; 4],
+    state: u32,
     enabled: bool,
 }
 
@@ -76,7 +76,7 @@ impl Hot {
 
 struct World {
     keys: [Key; 8],
-    keyboard_state: c_ulong,
+    keyboard_state: u32,
     log: Vec<String>,
 }
 
@@ -89,18 +89,18 @@ impl FireHost for Firing<'_> {
     fn enabled(&self) -> bool {
         self.k.enabled
     }
-    fn modifier_value(&mut self, i: usize) -> Option<c_long> {
+    fn modifier_value(&mut self, i: usize) -> Option<i32> {
         let m = self.k.mods[i]?;
         self.w.log.push(format!("  value {m}"));
         Some(self.w.keys[m].value)
     }
-    fn keyboard_state(&mut self) -> c_ulong {
+    fn keyboard_state(&mut self) -> u32 {
         self.w.keyboard_state
     }
-    fn own_state(&self) -> c_ulong {
+    fn own_state(&self) -> u32 {
         self.k.state
     }
-    fn key_state(&mut self) -> c_ulong {
+    fn key_state(&mut self) -> u32 {
         self.w.log.push(format!("  index {}", self.k.key));
         compute_modifier_state(self.w.keys[self.k.key].index)
     }
@@ -176,17 +176,17 @@ impl KeyboardHost for Form<'_> {
         self.w.log.push("  pressed 5".into());
         self.w.keys[5].pressed
     }
-    fn shift_value(&mut self) -> c_long {
+    fn shift_value(&mut self) -> i32 {
         self.w.log.push("  value 3".into());
         self.w.keys[3].value
     }
     fn shift_tab(&mut self) {}
     fn tab(&mut self) {}
-    fn captured_update(&mut self) -> c_long {
+    fn captured_update(&mut self) -> i32 {
         self.w.log.push("  keyboard 0".into());
         3
     }
-    fn tab_stop_update(&mut self) -> c_long {
+    fn tab_stop_update(&mut self) -> i32 {
         self.captured_update()
     }
 }
@@ -198,7 +198,7 @@ fn parse_hot(t: &[&str]) -> Hot {
     let (m2, rest) = t[3].split_once(':').unwrap();
     let rest = rest.trim_end_matches(')');
     let (count, always) = rest.split_at(rest.len() - 1);
-    let e = |s: &str| -> Option<c_ulong> { s.parse::<i64>().ok().filter(|&v| v >= 0).map(|v| v as c_ulong) };
+    let e = |s: &str| -> Option<u32> { s.parse::<i64>().ok().filter(|&v| v >= 0).map(|v| v as u32) };
     Hot {
         key,
         mods: [m(t[1]), m(t[2]), m(m2)],
@@ -235,16 +235,24 @@ fn replays_the_cpp_hot_keys() {
                     let v: usize = s.parse().unwrap();
                     (v != 99).then(|| NAMES[v].as_bytes())
                 };
-                let name = hot_key_name([n(t[1]), n(t[2]), n(t[3])], n(t[4]).unwrap());
-                // the golden's line carries the C++ result; the replay's must be the same line
-                let mine = format!("name {} {} {} {} [{}]", t[1], t[2], t[3], t[4], String::from_utf8(name).unwrap());
-                out.pop();
-                out.push(mine);
+                let mods = [n(t[1]), n(t[2]), n(t[3])];
+                let key = n(t[4]).unwrap();
+                let name = hot_key_name(mods, key);
+                if without_key_suffix(key).is_empty() {
+                    // Intentional fix over the C++ golden: an unnamed key must not emit a broken "Mod + " label.
+                    assert!(name.is_empty(), "unnamed key produced {:?}", String::from_utf8_lossy(&name));
+                } else if mods.into_iter().flatten().all(|m| !without_key_suffix(m).is_empty()) {
+                    // the golden's line carries the C++ result; the replay's must be the same line
+                    let mine =
+                        format!("name {} {} {} {} [{}]", t[1], t[2], t[3], t[4], String::from_utf8(name).unwrap());
+                    out.pop();
+                    out.push(mine);
+                }
             }
             "keys" => {
                 for (i, s) in t[1..9].iter().enumerate() {
                     let b = s.as_bytes();
-                    w.keys[i].value = (b[0] - b'0') as c_long;
+                    w.keys[i].value = (b[0] - b'0') as i32;
                     w.keys[i].double = b[1] == b'1';
                     w.keys[i].pressed = b[2] == b'1';
                     w.keys[i].unpressed = b[3] == b'1';
@@ -321,4 +329,12 @@ fn key_counts_and_names() {
     assert!(!before(true, 1, false, 3));
     assert!(before(false, 1, false, 2));
     assert!(!before(false, 2, false, 2));
+}
+
+#[test]
+fn unnamed_key_with_modifier_omits_broken_label() {
+    assert_eq!(hot_key_name([Some(b"D"), None, None], b""), b"");
+    assert_eq!(hot_key_name([Some(b"D key"), None, None], b" key"), b"");
+    assert_eq!(hot_key_name([Some(b"Ctrl"), Some(b"Shift"), None], b""), b"");
+    assert_eq!(hot_key_name([Some(b""), None, None], b"A key"), b"A");
 }

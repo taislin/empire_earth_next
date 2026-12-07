@@ -43,7 +43,7 @@ pub fn trunc_i32(d: f64) -> i32 {
 /// padding and items), no narrower than the combo box, as tall as the items and 4 more, at most the configured
 /// height.
 #[allow(clippy::too_many_arguments)]
-pub fn combo_list_size(
+pub(crate) fn combo_list_size(
     max_width: i32,
     max_height: i32,
     box_width: i32,
@@ -72,14 +72,14 @@ pub fn combo_list_size(
 
 /// `SetInputBoxToListSelection`: the cursor goes to the text's end (else the whole text is selected) when the
 /// item is wider than the input box less 10.
-pub fn combo_select_to_end(item_width: i32, edit_width: i32) -> bool {
+pub(crate) fn combo_select_to_end(item_width: i32, edit_width: i32) -> bool {
     item_width > edit_width.wrapping_sub(10)
 }
 
 /// What `ComboBox::KeyDown` does with a key (the Win32 virtual keys): 1 opens the list (Down while closed),
 /// 2 moves the open list's selection (Down, Up, Page Up, Page Down), 3 takes the selection and closes (Enter),
 /// 4 restores the earlier text and closes (Escape), 0 passes the key to the container.
-pub fn combo_key(key: i32, visible: bool) -> i32 {
+pub(crate) fn combo_key(key: i32, visible: bool) -> i32 {
     if key == 40 && !visible {
         1
     } else if visible && matches!(key, 40 | 38 | 33 | 34) {
@@ -94,14 +94,14 @@ pub fn combo_key(key: i32, visible: bool) -> i32 {
 }
 
 /// The first of `count` items `matches(i)` accepts (`ShowList`'s and `SetTextAndSel`'s searches).
-pub fn first_match(count: usize, matches: impl Fn(usize) -> bool) -> Option<usize> {
+pub(crate) fn first_match(count: usize, matches: impl Fn(usize) -> bool) -> Option<usize> {
     (0..count).find(|&i| matches(i))
 }
 
 // ---- TabBar / TabCtrl
 
 /// `PositionTab`: the tab's x, after the previous tab overlapped by `overlap` (the first tab at 0).
-pub fn tab_x(id: i32, count: usize, prev_right: i32, overlap: i32) -> i32 {
+pub(crate) fn tab_x(id: i32, count: usize, prev_right: i32, overlap: i32) -> i32 {
     if id > 0 && id as usize <= count {
         prev_right.wrapping_sub(overlap)
     } else {
@@ -110,7 +110,7 @@ pub fn tab_x(id: i32, count: usize, prev_right: i32, overlap: i32) -> i32 {
 }
 
 /// `EnableTab`: the tab selected when the selected tab `old` is disabled (left, or right for the first).
-pub fn tab_neighbour(old: i32) -> i32 {
+pub(crate) fn tab_neighbour(old: i32) -> i32 {
     if old > 0 {
         old - 1
     } else {
@@ -120,7 +120,7 @@ pub fn tab_neighbour(old: i32) -> i32 {
 
 /// `KeepTabButtonInView`: the scroll that shows the tab (left edge `left` in the bar's container, `width` wide)
 /// in a container `limit` wide, its left edge first when it does not fit; `None` when it is in view.
-pub fn tab_keep_in_view(left: i32, width: i32, limit: i32) -> Option<i32> {
+pub(crate) fn tab_keep_in_view(left: i32, width: i32, limit: i32) -> Option<i32> {
     let right = left.wrapping_add(width);
     if left >= 0 && width <= limit {
         return (right > limit).then(|| limit.wrapping_sub(right));
@@ -131,7 +131,7 @@ pub fn tab_keep_in_view(left: i32, width: i32, limit: i32) -> Option<i32> {
 /// `AdjustTabBarScroll`: the bar's new x after scrolling `amount` from `old_x` (a bar `width` wide in a
 /// container `container_width` wide, kept 5 pixels in from the right), and the arrows' enabled states (left,
 /// right) when the tabs overflow (`None`: everything fits, the bar at 0 and the arrows left as they are).
-pub fn tab_scroll(old_x: i32, amount: i32, width: i32, container_width: i32) -> (i32, Option<(bool, bool)>) {
+pub(crate) fn tab_scroll(old_x: i32, amount: i32, width: i32, container_width: i32) -> (i32, Option<(bool, bool)>) {
     let mut x = old_x.wrapping_add(amount);
     if container_width >= width {
         return (0, None);
@@ -149,7 +149,7 @@ pub fn tab_scroll(old_x: i32, amount: i32, width: i32, container_width: i32) -> 
 }
 
 /// `PositionTabContainer`: the page inside the padding of the page area (`area_top`, `area_height`).
-pub fn tab_page_rect(pads: [i32; 4], area_top: i32, area_height: i32, width: i32) -> EeWonRect4 {
+pub(crate) fn tab_page_rect(pads: [i32; 4], area_top: i32, area_height: i32, width: i32) -> EeWonRect4 {
     let [left, right, top, bottom] = pads;
     EeWonRect4 {
         x: left,
@@ -161,7 +161,7 @@ pub fn tab_page_rect(pads: [i32; 4], area_top: i32, area_height: i32, width: i32
 
 /// `CalcContainerLayout`: the page area (top, height): above the bottom tab bar or below the top one, the
 /// overlap shared.
-pub fn tab_area(on_bottom: bool, height: i32, bar_top: i32, bar_bottom: i32, overlap: i32) -> (i32, i32) {
+pub(crate) fn tab_area(on_bottom: bool, height: i32, bar_top: i32, bar_bottom: i32, overlap: i32) -> (i32, i32) {
     let (top, bottom) =
         if on_bottom { (0, bar_top.wrapping_add(overlap)) } else { (bar_bottom.wrapping_sub(overlap), height) };
     (top, bottom.wrapping_sub(top))
@@ -170,7 +170,7 @@ pub fn tab_area(on_bottom: bool, height: i32, bar_top: i32, bar_bottom: i32, ove
 /// `PositionArrows`: the left arrow's place (the right one follows it): at the left end or the right end of the
 /// row, below the page area or just above it.
 #[allow(clippy::too_many_arguments)]
-pub fn tab_arrows(
+pub(crate) fn tab_arrows(
     on_left: bool,
     on_bottom: bool,
     width: i32,
@@ -186,13 +186,13 @@ pub fn tab_arrows(
 }
 
 /// `VertPositionTabBar`: the bottom bar's height.
-pub fn tab_bottom_height(bar_height: i32, overlap: i32, top_offset: i32) -> i32 {
+pub(crate) fn tab_bottom_height(bar_height: i32, overlap: i32, top_offset: i32) -> i32 {
     bar_height.wrapping_sub(overlap).wrapping_sub(top_offset)
 }
 
 /// `VertPositionTabBar`: the top container's y and the bottom container's y, from the bottom container's height
 /// (as its `SetSize` left it).
-pub fn tab_vert(on_bottom: bool, height: i32, bottom_height: i32, top_offset: i32) -> (i32, i32) {
+pub(crate) fn tab_vert(on_bottom: bool, height: i32, bottom_height: i32, top_offset: i32) -> (i32, i32) {
     let (mut y, mut off) = (0, top_offset);
     if on_bottom {
         y = height.wrapping_sub(bottom_height);
@@ -204,7 +204,7 @@ pub fn tab_vert(on_bottom: bool, height: i32, bottom_height: i32, top_offset: i3
 /// `HorzPositionTabBar`: the containers' (left, right): room for a visible arrow pair when the tabs overflow,
 /// else the bar against the right edge when it goes there.
 #[allow(clippy::too_many_arguments)]
-pub fn tab_horz(
+pub(crate) fn tab_horz(
     need_arrows: bool,
     arrows_on_left: bool,
     right_arrow: Option<i32>,
@@ -230,7 +230,7 @@ pub fn tab_horz(
 }
 
 /// `AddTab`: the bar height (the first tab's, 20 when it has none; kept once set).
-pub fn tab_bar_height(current: i32, tab_height: i32) -> i32 {
+pub(crate) fn tab_bar_height(current: i32, tab_height: i32) -> i32 {
     if current != 0 {
         current
     } else if tab_height > 0 {
@@ -242,7 +242,7 @@ pub fn tab_bar_height(current: i32, tab_height: i32) -> i32 {
 
 /// `TabCtrl::KeyDown`: the tab Right (39) or Left (37) selects from `old`: the next one, past disabled tabs while
 /// inside (`disabled(i)` as `TabBar::Disabled`); `None` for another key.
-pub fn tab_key_target(key: i32, old: i32, count: usize, disabled: impl Fn(i32) -> bool) -> Option<i32> {
+pub(crate) fn tab_key_target(key: i32, old: i32, count: usize, disabled: impl Fn(i32) -> bool) -> Option<i32> {
     let mut step = match key {
         39 => 1,
         37 => -1,
@@ -263,7 +263,7 @@ pub fn tab_key_target(key: i32, old: i32, count: usize, disabled: impl Fn(i32) -
 }
 
 /// `RemoveTab`: the tab selected after tab `removed` goes (the selected one was `current`).
-pub fn tab_after_remove(removed: i32, current: i32) -> i32 {
+pub(crate) fn tab_after_remove(removed: i32, current: i32) -> i32 {
     if removed < current {
         current - 1
     } else if removed > current {
@@ -284,7 +284,7 @@ pub(crate) const SPLITTER_UP_DOWN: i32 = 10;
 
 /// `MaxQuadrant`: the split (x, y) that maximises quadrant `pos` (bars half off the edge) and whether each axis
 /// is maximised.
-pub fn split_max(
+pub(crate) fn split_max(
     pos: i32,
     width: i32,
     height: i32,
@@ -312,17 +312,16 @@ pub fn split_max(
 }
 
 /// The quadrant a maximise button stands for (its control id), as `MaxQuadrant` and `CheckMaxButton` read it.
-pub fn split_button_quadrant(control_id: i32) -> i32 {
+pub(crate) fn split_button_quadrant(control_id: i32) -> i32 {
     control_id.wrapping_sub(100006).wrapping_add(POSITION_LEFT)
 }
 
 /// `CheckMaxButton`'s id range.
-pub fn split_is_max_button(control_id: i32) -> bool {
+pub(crate) fn split_is_max_button(control_id: i32) -> bool {
     (100006..=100017).contains(&control_id)
 }
 
 /// The split's state (`SetSplitterPos`): the point and the bars' edges.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct EeWonSplit {
     pub x: i32,
@@ -336,7 +335,7 @@ pub struct EeWonSplit {
 /// `SetSplitterPos`: the point clamped to the minimum panes (not on a maximised axis) and the bars' edges;
 /// `None` when the split is valid and unchanged. `mins` is (left, right, top, bottom).
 #[allow(clippy::too_many_arguments)]
-pub fn split_set(
+pub(crate) fn split_set(
     x: i32,
     y: i32,
     lr_max: bool,
@@ -381,7 +380,7 @@ pub fn split_set(
 }
 
 /// `SetSplitterPos`'s remembered percentage of `v` in `size` (none when the size is not positive).
-pub fn split_percent(v: i32, size: i32) -> Option<f64> {
+pub(crate) fn split_percent(v: i32, size: i32) -> Option<f64> {
     (size > 0).then(|| f64::from(v) * 100.0 / f64::from(size))
 }
 
@@ -394,7 +393,7 @@ pub fn split_at(size: i32, percent: f64, offset: i32) -> i32 {
 /// `Virtual08`'s split: the stored percentages, or the edge of the maximised quadrant (bars half off it; the
 /// original negated the bar's size before halving it).
 #[allow(clippy::too_many_arguments)]
-pub fn split_layout(
+pub(crate) fn split_layout(
     have_max: bool,
     quadrant: i32,
     left_pct: f64,
@@ -426,7 +425,7 @@ pub fn split_layout(
 }
 
 /// `CalcQuadrants`: a pane's rectangle on its side of the split.
-pub fn split_pane(pos: i32, width: i32, height: i32, s: &EeWonSplit) -> EeWonRect4 {
+pub(crate) fn split_pane(pos: i32, width: i32, height: i32, s: &EeWonSplit) -> EeWonRect4 {
     let (mut l, mut r, mut t, mut b) = (0, width, 0, height);
     if pos & POSITION_LEFT != 0 {
         r = s.left;
@@ -444,7 +443,7 @@ pub fn split_pane(pos: i32, width: i32, height: i32, s: &EeWonSplit) -> EeWonRec
 }
 
 /// `CalcSplitterPositions`: a bar's rectangle along the split (half bars only on their side).
-pub fn split_bar(kind: i32, width: i32, height: i32, s: &EeWonSplit) -> EeWonRect4 {
+pub(crate) fn split_bar(kind: i32, width: i32, height: i32, s: &EeWonSplit) -> EeWonRect4 {
     let (mut l, mut t, mut r, mut b) = (0, 0, width, height);
     if kind & SPLITTER_LEFT_RIGHT != 0 {
         l = s.left;
@@ -466,7 +465,7 @@ pub fn split_bar(kind: i32, width: i32, height: i32, s: &EeWonSplit) -> EeWonRec
 
 /// `AddSplitterPrv`'s default cursor for a drag handle: 1 the four-way one (the centre), 2 east-west, 3
 /// north-south, 0 none.
-pub fn split_cursor(kind: i32) -> i32 {
+pub(crate) fn split_cursor(kind: i32) -> i32 {
     if kind == 0x10f {
         1
     } else if kind & SPLITTER_LEFT_RIGHT != 0 {
@@ -480,7 +479,7 @@ pub fn split_cursor(kind: i32) -> i32 {
 
 /// `MouseDrag`'s new split point from the dragged bar's (`child_x`, `child_y`) and the grab offset.
 #[allow(clippy::too_many_arguments)]
-pub fn split_drag(
+pub(crate) fn split_drag(
     x: i32,
     y: i32,
     child_x: i32,
@@ -500,10 +499,10 @@ pub fn split_drag(
 // ---- the C ABI
 
 /// Whether item `i` (below the count) matches, read from the C++ list.
-pub type EeWonMatchOf = extern "C" fn(ctx: *const std::ffi::c_void, i: usize) -> bool;
+pub type EeWonMatchOf = fn(ctx: *const std::ffi::c_void, i: usize) -> bool;
 
 /// Whether tab `i` (any int) is disabled, as `TabBar::Disabled`.
-pub type EeWonDisabledOf = extern "C" fn(ctx: *const std::ffi::c_void, i: i32) -> bool;
+pub type EeWonDisabledOf = fn(ctx: *const std::ffi::c_void, i: i32) -> bool;
 
 #[cfg(test)]
 mod tests {

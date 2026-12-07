@@ -1,8 +1,10 @@
 //! UIHotKey's golden (`golden_hotkeyobj.txt`): the first sequences the round-20 driver (`build/ui20`) printed over
 //! UIHotKey.cpp/.h at the round's base (a world of the keyboard's entities, their values and presses, the modifier
 //! states, the events and forms; two hot keys, A by the default constructor and B copied from A partway), replayed op
-//! for op against the Rust records. Calls on B are numbered 50 higher; the driver's own: 90..92 the inline setters
-//! (`SetEnabled`, `SetAlwaysFire`, `SetForm` on hot key b), 99 a digest of both records.
+//! for op against the Rust objects. Calls on B are numbered 50 higher; the driver's own: 90..92 the inline setters
+//! (`SetEnabled`, `SetAlwaysFire`, `SetForm` on hot key b), 99 a digest of both objects.
+
+use std::cell::RefCell;
 
 use super::*;
 use crate::obj::replay::{host_current, Replay};
@@ -19,39 +21,62 @@ impl Fnv {
     }
 }
 
-fn digest(keys: &[EeUiHotKeyFields; 2]) -> isize {
+fn digest(keys: &[Option<HotKeyRef>; 2]) -> isize {
     let mut h = Fnv(2166136261);
-    for k in keys {
-        h.mix(k.mKey as u64);
-        for m in k.mModifiers {
+    for slot in keys {
+        let (key, modifiers, events, form, mod_state, key_count, enabled, always_fire) =
+            slot.as_ref().map_or((0, [0; 3], [0; 4], 0, 0, 0, false, false), |k| k.snapshot());
+        h.mix(key as u64);
+        for m in modifiers {
             h.mix(m as u64);
         }
-        h.mix(k.mDoublePressedEvent as u64);
-        h.mix(k.mJustPressedEvent as u64);
-        h.mix(k.mJustUnpressedEvent as u64);
-        h.mix(k.mPressedEvent as u64);
-        h.mix(k.mForm as u64);
-        h.mix(k.mModifierState as u64);
-        h.mix(k.mKeyCount as u64);
-        h.mix(k.mEnabled as u64 | (k.mAlwaysFire as u64) << 1);
+        for e in events {
+            h.mix(e as u64);
+        }
+        h.mix(form as u64);
+        h.mix(mod_state as u64);
+        h.mix(key_count as u64);
+        h.mix(enabled as u64 | (always_fire as u64) << 1);
     }
     h.0 as isize
 }
 
-unsafe fn dispatch(target: *const c_void, call: u32, a: isize, b: isize, _f: *mut f32) -> isize {
-    let keys = target as *mut [EeUiHotKeyFields; 2];
-    // SAFETY: the test's two live records; the driver's own calls make no call out
-    let k = unsafe { &mut *keys };
+fn call_from_u32(call: u32) -> EeUiHotKeyCall {
     match call {
-        90 => k[b as usize].mEnabled = a != 0,
-        91 => k[b as usize].mAlwaysFire = a != 0,
-        92 => k[b as usize].mForm = a as *mut c_void,
-        99 => return digest(k),
+        3 => EeUiHotKeyCall::Release,
+        4 => EeUiHotKeyCall::SetEvent,
+        5 => EeUiHotKeyCall::SetModifier,
+        6 => EeUiHotKeyCall::SetKey,
+        7 => EeUiHotKeyCall::CountKeys,
+        8 => EeUiHotKeyCall::FireEvents,
+        _ => panic!("unexpected hotkey call {call}"),
+    }
+}
+
+unsafe fn dispatch(target: *const c_void, call: u32, a: isize, b: isize, _f: *mut f32) -> isize {
+    // SAFETY: the test's two live RefCell slots
+    let keys = unsafe { &*(target as *const RefCell<[Option<HotKeyRef>; 2]>) };
+    match call {
+        90 => {
+            if let Some(k) = keys.borrow()[b as usize].as_ref() {
+                k.set_enabled(a != 0);
+            }
+        }
+        91 => {
+            if let Some(k) = keys.borrow()[b as usize].as_ref() {
+                k.set_always_fire(a != 0);
+            }
+        }
+        92 => {
+            if let Some(k) = keys.borrow()[b as usize].as_ref() {
+                k.set_form(a as *mut c_void);
+            }
+        }
+        99 => return digest(&keys.borrow()),
         _ => {
             let (who, call) = if (50..90).contains(&call) { (1, call - 50) } else { (0, call) };
-            let rec: *mut EeUiHotKeyFields = &mut k[who];
-            // SAFETY: the call numbers are EeUiHotKeyCall's (the golden's); no reference is used across the call
-            return unsafe { ee_ui_hotkey_call(rec, core::mem::transmute::<u32, EeUiHotKeyCall>(call), a, b) };
+            let hk = keys.borrow()[who].clone().expect("hotkey created");
+            return hk.call(call_from_u32(call), a, b);
         }
     }
     0
@@ -59,37 +84,35 @@ unsafe fn dispatch(target: *const c_void, call: u32, a: isize, b: isize, _f: *mu
 
 fn replay(golden: &str) -> usize {
     let r = Replay::new(golden, dispatch);
-    // SAFETY: all-zero records are valid values (NULL pointers, no host, zeros)
-    let keys: *mut [EeUiHotKeyFields; 2] = Box::into_raw(Box::new(unsafe { core::mem::zeroed() }));
-    r.target.set(keys as *const c_void);
-    // SAFETY: the test's records (each access a fresh raw place, no reference across the calls)
-    let (a, b) = unsafe { (&raw mut (*keys)[0], &raw mut (*keys)[1]) };
+    let keys = Box::new(RefCell::new([None::<HotKeyRef>, None::<HotKeyRef>]));
+    r.target.set(&*keys as *const RefCell<[Option<HotKeyRef>; 2]> as *const c_void);
     r.run(|_, w| match w[0] {
         "new" => {
-            // SAFETY: the test's record
-            unsafe { ee_ui_hotkey_init(a, Some(host_current), core::ptr::null_mut()) };
+            keys.borrow_mut()[0] = Some(EeUiHotKey::new_detached(Some(host_current)));
             true
         }
         "copy" => {
             let form = w[1].parse::<isize>().unwrap() as *mut c_void;
-            // SAFETY: the test's records
-            unsafe { ee_ui_hotkey_copy(b, Some(host_current), a, form, core::ptr::null_mut()) };
+            let src = keys.borrow()[0].clone().expect("source hotkey");
+            let copied = EeUiHotKey::copy_detached(Some(host_current), &src, form);
+            keys.borrow_mut()[1] = Some(copied);
             true
         }
         "free" => {
-            // SAFETY: the test's records, made above
-            unsafe {
-                ee_ui_hotkey_call(a, EeUiHotKeyCall::Release, 0, 0);
-                if w[1] == "1" {
-                    ee_ui_hotkey_call(b, EeUiHotKeyCall::Release, 0, 0);
+            let a = keys.borrow()[0].clone();
+            if let Some(hk) = a {
+                hk.release();
+            }
+            if w[1] == "1" {
+                let b = keys.borrow()[1].clone();
+                if let Some(hk) = b {
+                    hk.release();
                 }
             }
             true
         }
         _ => false,
     });
-    // SAFETY: made above
-    drop(unsafe { Box::from_raw(keys) });
     r.checked.get()
 }
 

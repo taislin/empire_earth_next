@@ -8,7 +8,7 @@ use super::*;
 use crate::draw::{draw_clipped_text, Clipping, TextDraw};
 
 const GOLDEN: &str = include_str!("../golden_draw.txt");
-const FONT_HEIGHTS: [c_ulong; 4] = [8, 12, 16, 23];
+const FONT_HEIGHTS: [u32; 4] = [8, 12, 16, 23];
 
 fn h(v: f32) -> String {
     format!("{:08x}", v.to_bits())
@@ -39,7 +39,7 @@ fn fnv(lines: &[String]) -> u64 {
     }
     x
 }
-fn width(text: &[u8], height: c_ulong) -> f32 {
+fn width(text: &[u8], height: u32) -> f32 {
     let s = core::str::from_utf8(text).unwrap();
     let mut w = 0.0f32;
     for c in s.chars() {
@@ -47,17 +47,17 @@ fn width(text: &[u8], height: c_ulong) -> f32 {
     }
     w
 }
-fn chars(t: &[u8]) -> c_ulong {
-    core::str::from_utf8(t).unwrap().chars().count() as c_ulong
+fn chars(t: &[u8]) -> u32 {
+    core::str::from_utf8(t).unwrap().chars().count() as u32
 }
 /// `PlatMbsNInc`: past the first `n` characters.
-fn tail(t: &[u8], n: c_ulong) -> Vec<u8> {
+fn tail(t: &[u8], n: u32) -> Vec<u8> {
     let s = core::str::from_utf8(t).unwrap();
     let at = s.char_indices().nth(n as usize).map(|(i, _)| i).unwrap_or(s.len());
     t[at..].to_vec()
 }
 /// `CopyString(text, n)`: the first `n` characters.
-fn prefix(t: &[u8], n: c_ulong) -> Vec<u8> {
+fn prefix(t: &[u8], n: u32) -> Vec<u8> {
     let s = core::str::from_utf8(t).unwrap();
     let at = s.char_indices().nth(n as usize).map(|(i, _)| i).unwrap_or(s.len());
     t[..at].to_vec()
@@ -78,10 +78,10 @@ impl<'a> Cursor<'a> {
     fn f(&mut self) -> f32 {
         fx(self.next())
     }
-    fn u(&mut self) -> c_ulong {
+    fn u(&mut self) -> u32 {
         self.next().parse().unwrap()
     }
-    fn i(&mut self) -> c_long {
+    fn i(&mut self) -> i32 {
         self.next().parse().unwrap()
     }
     fn rect(&mut self, k: &str) -> UiRect {
@@ -103,10 +103,10 @@ fn rect_hex(r: &UiRect) -> String {
 
 struct Log {
     lines: Vec<String>,
-    dr: c_long,
+    dr: i32,
 }
 impl Log {
-    fn line(&mut self, s: UiPoint, e: UiPoint, c: &[f32; 3], o: f32) -> c_long {
+    fn line(&mut self, s: UiPoint, e: UiPoint, c: &[f32; 3], o: f32) -> i32 {
         self.lines.push(format!(
             "  line {} {} {} {} col {} op {} n 1 scr 0",
             h(s.x),
@@ -118,15 +118,15 @@ impl Log {
         ));
         self.dr
     }
-    fn rhombus(&mut self, r: &UiRect, c: &[f32; 3], o: f32) -> c_long {
+    fn rhombus(&mut self, r: &UiRect, c: &[f32; 3], o: f32) -> i32 {
         let o = h(o);
         self.lines.push(format!("  rhombus {} col {} op {o} {o} {o} {o} scr 0", rect_hex(r), col(c)));
         self.dr
     }
-    fn text(&mut self, text: &[u8], at: UiPoint, fg: &[f32; 3], r: UiRect, clipping: &Clipping) -> c_long {
+    fn text(&mut self, text: &[u8], at: UiPoint, fg: &[f32; 3], r: UiRect, clipping: &Clipping) -> i32 {
         struct T<'a>(&'a mut Log, String);
         impl TextDraw for T<'_> {
-            fn draw(&mut self, r: UiRect) -> c_long {
+            fn draw(&mut self, r: UiRect) -> i32 {
                 self.0.lines.push(format!("{} rect {}", self.1, rect_hex(&r)));
                 self.0.dr
             }
@@ -141,22 +141,22 @@ struct Ime<'a> {
     log: &'a mut Log,
     shown: &'a [Vec<u8>],
     attributes: &'a [u8],
-    height: c_ulong,
+    height: u32,
     color: [f32; 3],
     char: Vec<u8>,
 }
 impl ImeHost for Ime<'_> {
-    fn display_len(&mut self, i: c_ulong) -> c_ulong {
+    fn display_len(&mut self, i: u32) -> u32 {
         chars(&self.shown[i as usize])
     }
-    fn prefix_width(&mut self, i: c_ulong, j: c_ulong) -> f32 {
+    fn prefix_width(&mut self, i: u32, j: u32) -> f32 {
         width(&prefix(&self.shown[i as usize], j), self.height)
     }
-    fn char_bytes(&mut self, i: c_ulong, j: c_ulong) -> usize {
+    fn char_bytes(&mut self, i: u32, j: u32) -> usize {
         self.char = prefix(&tail(&self.shown[i as usize], j), 1);
         self.char.len()
     }
-    fn char_width(&mut self, _: c_ulong, _: c_ulong) -> f32 {
+    fn char_width(&mut self, _: u32, _: u32) -> f32 {
         width(&self.char, self.height)
     }
     fn attribute(&mut self, offset: i32) -> u8 {
@@ -166,7 +166,7 @@ impl ImeHost for Ime<'_> {
             0
         }
     }
-    fn draw_line(&mut self, start: UiPoint, end: UiPoint) -> c_long {
+    fn draw_line(&mut self, start: UiPoint, end: UiPoint) -> i32 {
         let c = self.color;
         self.log.line(start, end, &c, 1.0)
     }
@@ -254,35 +254,35 @@ fn replay(c: &mut Cursor, log: &mut Log) {
     let mut cursor = None;
     // the box's measuring text holds the last text measured (edit.rs measures through it)
     let mut measured: Vec<u8> = Vec::new();
-    if on && !(!single && (caret_line < value as c_ulong || caret_line >= value as c_ulong + visible)) {
+    if on && !(!single && (caret_line < value as u32 || caret_line >= value as u32 + visible)) {
         // edit.rs's location_from_index: the caret line's text from the drawing index, measured to the caret
         let line = &lines[caret_line as usize];
         let base = if pass { vec![b'*'; chars(line) as usize] } else { line.clone() };
-        let text = tail(&base, drawing as c_ulong);
-        let count = if caret_index < drawing { 0 } else { (caret_index - drawing) as c_ulong };
+        let text = tail(&base, drawing as u32);
+        let count = if caret_index < drawing { 0 } else { (caret_index - drawing) as u32 };
         measured = prefix(&text, count);
         let mut at = UiPoint { x: width(&measured, height) + tr.left, y: tr.top };
         if !single {
-            at.y = (caret_line.wrapping_sub(value as c_ulong).wrapping_mul(height)) as f32 + tr.top;
+            at.y = (caret_line.wrapping_sub(value as u32).wrapping_mul(height)) as f32 + tr.top;
         }
         cursor = Some(at);
     }
     // the copied lines and the composition
     let shown: Vec<Vec<u8>>;
-    let (first, last): (c_ulong, c_ulong);
+    let (first, last): (u32, u32);
     let measure: (Vec<u8>, UiPoint);
     let copied_ime: EditIme;
     if single {
         let line = &lines[caret_line as usize];
         let base = if pass { vec![b'*'; chars(line) as usize] } else { line.clone() };
-        let s = tail(&base, drawing as c_ulong);
+        let s = tail(&base, drawing as u32);
         shown = vec![s.clone()];
         measure = (s, tr.top_left());
         copied_ime = if ime { copied_ime_single(ime_in.1, ime_in.2, drawing) } else { EditIme::default() };
         first = 0;
         last = 1;
     } else {
-        first = value as c_ulong;
+        first = value as u32;
         last = first + visible;
         shown = (first..last)
             .map(|i| match lines.get(i as usize) {
@@ -293,7 +293,7 @@ fn replay(c: &mut Cursor, log: &mut Log) {
             .collect();
         measure = (measured, UiPoint::default());
         copied_ime = if ime {
-            let after = chars(&tail(&lines[ime_in.0 as usize], ime_in.1)) as c_long;
+            let after = chars(&tail(&lines[ime_in.0 as usize], ime_in.1)) as i32;
             copied_ime_lines(ime_in.0, ime_in.1, ime_in.2, first, last, after, |i| chars(&lines[i as usize]))
         } else {
             EditIme::default()
@@ -348,7 +348,7 @@ fn replay(c: &mut Cursor, log: &mut Log) {
             let (from, to) = selection_span(&sel, i, chars(&line));
             let before = width(&prefix(&line, from), height);
             let span = width(&prefix(&tail(&line, from), to.wrapping_sub(from)), height);
-            let r = selection_rect(i, height as c_long, &tr, before, span);
+            let r = selection_rect(i, height as i32, &tr, before, span);
             p = log.rhombus(&r, &selc, 1.0);
             i += 1;
         }
@@ -365,8 +365,8 @@ fn replay(c: &mut Cursor, log: &mut Log) {
     // DrawTextA
     let mut res = 0;
     for (i, line) in shown.iter().enumerate() {
-        let i = i as c_ulong;
-        let y = text_row_y(i, height as c_long, tr.top);
+        let i = i as u32;
+        let y = text_row_y(i, height as i32, tr.top);
         let mut at = UiPoint { x: tr.left, y };
         res = log.text(line, at, &fg, tr, &clipping);
         let m = &copied_ime;

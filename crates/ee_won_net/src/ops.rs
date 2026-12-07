@@ -20,7 +20,6 @@ pub fn tick() -> u32 {
 }
 
 /// An op's run timing (`AsyncOp`'s `mRunMode`, `mStartTime`, `mTimeout`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OpTiming {
     pub run_mode: i32,

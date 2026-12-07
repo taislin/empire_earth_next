@@ -9,7 +9,7 @@
 //!   slots, then the improvement button's own (upgrade.rs, over its call record);
 //! - the command button (`EEUIFMGStatusButton`): its members (status_button.rs, over the main form's call record).
 
-use core::ffi::{c_long, c_void};
+use core::ffi::c_void;
 
 use ee_ui::controlobj::{EeUiControlFields, EeUiControlKind as K, EeUiControlSlot as S};
 
@@ -186,7 +186,7 @@ fn rust_control(k: K, r: *mut EeUiControlFields, ctl: *mut c_void, s: S, a: isiz
             S::GetTabable => 0,
             S::GetHelpString => (v != 0) as isize,
             S::SetLocation => 0,
-            _ => v as c_long as isize,
+            _ => v as i32 as isize,
         });
     }
     if k != K::RustControl {
@@ -226,14 +226,14 @@ fn with_upgrade_call<R>(
     let o = EeScreensUpgradeCallObjects {
         mButton: button,
         mOut: out,
-        mLocation: if location.is_some() { loc.as_ptr() as *const c_void } else { core::ptr::null() },
+        mLocation: if location.is_some() { loc.as_ptr().cast::<c_void>() } else { core::ptr::null() },
     };
     let mut call =
         UpgradeCall { o, text: CppWide { rec: ee_uwstring_new() }, reason: CppWide { rec: ee_uwstring_new() } };
     if reason {
-        call.o.mOut = &mut call.reason as *mut CppWide as *mut c_void;
+        call.o.mOut = core::ptr::from_mut(&mut call.reason).cast();
     }
-    let r = f(&mut call as *mut UpgradeCall as *mut c_void);
+    let r = f(core::ptr::from_mut(&mut call).cast());
     // SAFETY: the two strings were made here and nothing holds them
     unsafe {
         call.text.free();
@@ -253,7 +253,7 @@ fn upgrade(k: K, ctl: *mut c_void, s: S, a: isize, x: f32, y: f32) -> Option<isi
         let bar = |which: u32, loc: Option<[f32; 2]>| {
             Some(with_upgrade_call(ctl, core::ptr::null_mut(), false, loc, |c| {
                 up::ee_screens_upk_virtual(btn, uk, EE_SCREENS_UPV_MOUSE, c, which)
-            }) as c_long as isize)
+            }) as i32 as isize)
         };
         return match s {
             S::CopyData if has(EE_SCREENS_UPV_COPY_DATA) => masked(EE_SCREENS_UPV_COPY_DATA),
@@ -278,11 +278,11 @@ pub(crate) fn upgrade_own(ctl: *mut c_void, s: S, a: isize, x: f32, y: f32) -> O
     use crate::screens::upgrade_ffi as up;
     let btn = ctl as usize;
     let call = |out: *mut c_void, reason: bool, loc: Option<[f32; 2]>, f: fn(*mut c_void) -> i64| {
-        with_upgrade_call(ctl, out, reason, loc, f) as c_long as isize
+        with_upgrade_call(ctl, out, reason, loc, f) as i32 as isize
     };
     Some(match s {
-        S::CopyData => upb::ee_screens_upb_copy_data(btn) as c_long as isize,
-        S::DrawText => upb::ee_screens_upb_draw_text(btn) as c_long as isize,
+        S::CopyData => upb::ee_screens_upb_copy_data(btn) as i32 as isize,
+        S::DrawText => upb::ee_screens_upb_draw_text(btn) as i32 as isize,
         S::GetHelpString => call(a as *mut c_void, false, None, |c| up::ee_screens_upgrade_help(c) as i64),
         S::ButtonDown => {
             upb::ee_screens_upb_button_down(btn);
@@ -292,13 +292,13 @@ pub(crate) fn upgrade_own(ctl: *mut c_void, s: S, a: isize, x: f32, y: f32) -> O
             up::ee_screens_upgrade_button_up(c);
             0
         }),
-        S::MouseMove => call(core::ptr::null_mut(), false, Some([x, y]), |c| up::ee_screens_upgrade_mouse_move(c)),
+        S::MouseMove => call(core::ptr::null_mut(), false, Some([x, y]), up::ee_screens_upgrade_mouse_move),
         S::MouseOver => {
             upb::ee_screens_upb_mouse_over(btn);
             0
         }
-        S::MouseRButtonDown => upb::ee_screens_upb_right_down(btn) as c_long as isize,
-        S::MouseRButtonUp => call(core::ptr::null_mut(), false, None, |c| up::ee_screens_upgrade_mouse_r_up(c)),
+        S::MouseRButtonDown => upb::ee_screens_upb_right_down(btn) as i32 as isize,
+        S::MouseRButtonUp => call(core::ptr::null_mut(), false, None, up::ee_screens_upgrade_mouse_r_up),
         _ => return None,
     })
 }
@@ -315,7 +315,7 @@ fn status_member(form: *mut c_void, button: *mut c_void, which: u32, out: *mut c
     let wide = || CppWide { rec: ee_uwstring_new() };
     let mut call = FormCallHead { o: objects, text: wide(), name: wide(), chat: wide() };
     let r = crate::screens::status_button_ffi::ee_screens_status_button_member(
-        &mut call as *mut FormCallHead as *mut c_void,
+        core::ptr::from_mut(&mut call).cast(),
         which,
     );
     // SAFETY: the three strings were made here and nothing holds them
@@ -335,7 +335,7 @@ fn status_button(r: *mut EeUiControlFields, ctl: *mut c_void, s: S, a: isize, x:
     let btn = ctl as usize;
     // SAFETY: the live control's record
     let form = unsafe { (*r).mForm };
-    let member = |which: u32, out: *mut c_void| status_member(form, ctl, which, out) as c_long as isize;
+    let member = |which: u32, out: *mut c_void| status_member(form, ctl, which, out) as i32 as isize;
     Some(match s {
         S::ButtonUp => {
             member(EE_SCREENS_SB_DO_UP, core::ptr::null_mut());
@@ -344,9 +344,9 @@ fn status_button(r: *mut EeUiControlFields, ctl: *mut c_void, s: S, a: isize, x:
         S::CopyData => member(EE_SCREENS_SB_DO_COPY_DATA, core::ptr::null_mut()),
         S::GetHelpString => (member(EE_SCREENS_SB_DO_HELP, a as *mut c_void) != 0) as isize,
         S::MouseRButtonUp => member(EE_SCREENS_SB_DO_RIGHT_UP, core::ptr::null_mut()),
-        S::DrawPolygons => sbt::ee_screens_sbt_draw_polygons(btn) as c_long as isize,
-        S::DrawText => sbt::ee_screens_sbt_draw_text(btn) as c_long as isize,
-        S::MouseRButtonDown => sbm::ee_screens_sbm_right_down(btn) as c_long as isize,
+        S::DrawPolygons => sbt::ee_screens_sbt_draw_polygons(btn) as i32 as isize,
+        S::DrawText => sbt::ee_screens_sbt_draw_text(btn) as i32 as isize,
+        S::MouseRButtonDown => sbm::ee_screens_sbm_right_down(btn) as i32 as isize,
         S::SetLocation => {
             sbt::ee_screens_sbt_set_location(btn, x, y);
             0
@@ -470,7 +470,7 @@ pub(crate) fn upx_base_move(call: usize, _a: i64, _b: i64) -> i64 {
     let p = unsafe { (*(call as *const UpgradeCall)).o.mLocation } as *const f32;
     // SAFETY: as above
     let f = unsafe { [*p, *p.add(1), 0.0, 0.0] };
-    ee_ui::ctlslots::base_of(up_call(call).0, K::Button, S::MouseMove, 0, 0, &f) as c_long as i64
+    ee_ui::ctlslots::base_of(up_call(call).0, K::Button, S::MouseMove, 0, 0, &f) as i32 as i64
 }
 /// `UPX_BUTTON->GetHelpString(mText)`.
 pub(crate) fn upx_help_text(call: usize, _a: i64, _b: i64) {
@@ -479,13 +479,12 @@ pub(crate) fn upx_help_text(call: usize, _a: i64, _b: i64) {
 }
 /// `UPX_BUTTON->UIButton::MouseLButtonDown()`.
 pub(crate) fn upx_bar_base_l_down(call: usize) -> i64 {
-    ee_ui::ctlslots::base_of(up_call(call).0, K::Button, S::MouseLButtonDown, 0, 0, &ee_ui::ctlslots::NO_F) as c_long
+    ee_ui::ctlslots::base_of(up_call(call).0, K::Button, S::MouseLButtonDown, 0, 0, &ee_ui::ctlslots::NO_F) as i32
         as i64
 }
 /// `UPX_BUTTON->UIButton::MouseLButtonUp()`.
 pub(crate) fn upx_bar_base_l_up(call: usize) -> i64 {
-    ee_ui::ctlslots::base_of(up_call(call).0, K::Button, S::MouseLButtonUp, 0, 0, &ee_ui::ctlslots::NO_F) as c_long
-        as i64
+    ee_ui::ctlslots::base_of(up_call(call).0, K::Button, S::MouseLButtonUp, 0, 0, &ee_ui::ctlslots::NO_F) as i32 as i64
 }
 /// `UPX_BUTTON->EEUIBUpgrade::MouseRButtonDown()`: the improvement button's own press (Fixed: the original's
 /// qualified call still asked the status bar's mask, which sent it back to the bar's handler).

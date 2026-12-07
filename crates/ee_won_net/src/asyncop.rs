@@ -14,7 +14,6 @@ pub type OpHandle = usize;
 
 /// `AsyncOp`'s run state: `mStatus`, `mRunMode`, `mStartTime`, `mTimeout`, `mCompletionPending`, `mKilled` and
 /// `mRunAsyncImmediately`, copied in and out by the C++ under the op's lock.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OpState {
     /// The `WONStatus` (a 32-bit `long` in the C++).
@@ -412,7 +411,6 @@ impl OpQueue {
 
 /// `AsyncOpContainer::Pump`'s accounting: how many ops to run and how long to go on (a value the C++ keeps on its
 /// stack across the pump).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PumpPlan {
     pub start: u32,

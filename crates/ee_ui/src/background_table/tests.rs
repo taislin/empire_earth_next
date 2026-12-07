@@ -52,7 +52,7 @@ impl FakeFile {
     pub fn close(&mut self) {
         self.log.push("  close".into());
     }
-    pub fn read(&mut self, out: &mut [u8]) -> c_long {
+    pub fn read(&mut self, out: &mut [u8]) -> i32 {
         let n = self.reads;
         self.reads += 1;
         if n == self.fail || self.at + out.len() > self.data.len() {
@@ -63,11 +63,11 @@ impl FakeFile {
         self.at += out.len();
         0
     }
-    pub fn read_count(&mut self, count: &mut c_ulong) -> c_long {
+    pub fn read_count(&mut self, count: &mut u32) -> i32 {
         let mut b = [0u8; 4];
         let r = self.read(&mut b);
         if r == 0 {
-            *count = u32::from_le_bytes(b) as c_ulong;
+            *count = u32::from_le_bytes(b);
         }
         r
     }
@@ -91,13 +91,13 @@ impl BackgroundTablesHost for Fake {
     fn open(&mut self) {
         self.file.open()
     }
-    fn read_count(&mut self, count: &mut c_ulong) -> c_long {
+    fn read_count(&mut self, count: &mut u32) -> i32 {
         self.file.read_count(count)
     }
-    fn resize(&mut self, count: c_ulong) {
+    fn resize(&mut self, count: u32) {
         self.slots.resize(count as usize, None);
     }
-    fn read_record(&mut self, record: &mut DbBackground) -> c_long {
+    fn read_record(&mut self, record: &mut DbBackground) -> i32 {
         let mut b = [0u8; 308];
         let r = self.file.read(&mut b);
         if r == 0 {
@@ -105,7 +105,7 @@ impl BackgroundTablesHost for Fake {
         }
         r
     }
-    fn set(&mut self, index: c_ulong, record: Option<&DbBackground>) {
+    fn set(&mut self, index: u32, record: Option<&DbBackground>) {
         self.slots[index as usize] = record.map(|r| {
             let name = r.texture_file.iter().take_while(|&&b| b != 0).copied().collect();
             (from_record(r), name)

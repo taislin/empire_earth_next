@@ -16,8 +16,9 @@
 //! `heal_work` (the original's `Work` already called it).
 
 use crate::combat::goal_objects::{
-    with_goals, EeCombatGoalArgs, GoalHost, EE_COMBAT_G_TELL_GROUP, EE_COMBAT_G_UNIT_LOCATION,
+    set_goal_kind, with_goal_kind, EeCombatGoalArgs, GoalHost, EE_COMBAT_G_TELL_GROUP, EE_COMBAT_G_UNIT_LOCATION,
 };
+use crate::world::goal::GoalKind;
 
 // ---- the host's operations (goal_dispatch.rs's numbering goes on)
 
@@ -40,7 +41,6 @@ pub const ACTION_TURN_TO_FACE_HEALEE: i64 = 16002;
 const NO_ID: u32 = 0xffff_ffff;
 
 /// A heal goal's own state (the original's members and the location goal's location).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeCombatHealGoal {
     /// `EEUGLocation::mLocation` (float bits): where the healee was when the goal was made
@@ -52,11 +52,19 @@ pub struct EeCombatHealGoal {
 }
 
 pub fn heal_of(goal: u64) -> EeCombatHealGoal {
-    with_goals(|g| g.heal.get(&goal).copied()).unwrap_or_default()
+    with_goal_kind(goal, |k| match k {
+        Some(GoalKind::Heal(x)) => *x,
+        _ => EeCombatHealGoal::default(),
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn has_heal_state(goal: u64) -> bool {
+    with_goal_kind(goal, |k| matches!(k, Some(GoalKind::Heal(_))))
 }
 
 fn put(goal: u64, x: EeCombatHealGoal) {
-    with_goals(|g| g.heal.insert(goal, x));
+    set_goal_kind(goal, GoalKind::Heal(x));
 }
 
 fn op<H: GoalHost>(h: &mut H, code: i32, unit: u64, a0: i64, a1: i64) -> i64 {
@@ -251,12 +259,8 @@ pub fn repair<H: GoalHost>(h: &mut H, goal: u64) -> i32 {
 // ---- the C ABI (the accessors' reads and writes; the bodies are goal_dispatch.rs's)
 
 /// The record of the goal into `out` (zeroes for none).
-///
-/// # Safety
-/// `out` must point to a writable record.
-pub unsafe fn ee_combat_heal_get(goal: u64, out: *mut EeCombatHealGoal) {
-    // SAFETY: the caller's contract
-    unsafe { *out = heal_of(goal) };
+pub fn ee_combat_heal_get(goal: u64, out: &mut EeCombatHealGoal) {
+    *out = heal_of(goal);
 }
 
 /// The heal goal's location replaced by `location` (float bits; the location goal's `SetLocation`, which the carrier

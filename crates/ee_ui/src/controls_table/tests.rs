@@ -114,7 +114,7 @@ impl TablesHost for Tables {
 }
 
 /// The driver's forms: exclusive coordinates, GDI text, the designed height.
-fn form(id: c_long) -> (bool, bool, c_ulong) {
+fn form(id: i32) -> (bool, bool, u32) {
     match id {
         1 => (false, false, 768),
         2 => (true, true, 600),
@@ -124,7 +124,7 @@ fn form(id: c_long) -> (bool, bool, c_ulong) {
 
 /// The driver's fake font table: `GetFont(i)` a font 8 + 3i tall with a bitmap when i is odd; `CreateClosestFont`
 /// one `size` tall with a bitmap when bit 1 of i is set. A font is one (height, has bitmap).
-type Font = Option<(c_long, bool)>;
+type Font = Option<(i32, bool)>;
 
 /// `SetupFont` as the C++ runs it over the fakes: the trace lines, the font kept.
 fn setup_font(
@@ -132,7 +132,7 @@ fn setup_font(
     font: &mut Font,
     r: &UiRect,
     scale_to_window: bool,
-    window_height: c_ulong,
+    window_height: u32,
     out: &mut Vec<String>,
 ) {
     let f = &t.fields;
@@ -147,7 +147,7 @@ fn setup_font(
                 control_font_size(r.height(), f.border_thickness)
             } else {
                 out.push(format!("  getfont {idx}"));
-                let fh = 8 + 3 * idx as c_long;
+                let fh = 8 + 3 * idx as i32;
                 let size = window_font_size(fh, window_height, designed);
                 out.push(format!("  font-free {fh}"));
                 size
@@ -156,7 +156,7 @@ fn setup_font(
             *font = Some((size, idx & 2 != 0));
         } else {
             out.push(format!("  getfont {idx}"));
-            *font = Some((8 + 3 * idx as c_long, idx & 1 != 0));
+            *font = Some((8 + 3 * idx as i32, idx & 1 != 0));
         }
     } else {
         *font = None;
@@ -171,7 +171,7 @@ fn setup_font(
 /// `CreateControl` as the C++ runs it over the fakes: the lines carrying the geometry (the control's rectangle, a
 /// combo box's list height, a file combo box's size, a scroll bar's length, a slider's page size); the class the
 /// driver's fakes name.
-fn create(t: &Table, font: &mut Font, window: (c_ulong, c_ulong), out: &mut Vec<String>) {
+fn create(t: &Table, font: &mut Font, window: (u32, u32), out: &mut Vec<String>) {
     let f = &t.fields;
     let (exclusive, _, _) = form(f.form_id);
     let r = t.layout.calculate(&parent_rect(window.0, window.1, exclusive), exclusive);
@@ -247,7 +247,7 @@ fn create(t: &Table, font: &mut Font, window: (c_ulong, c_ulong), out: &mut Vec<
 }
 
 /// `RelayoutControl` as the C++ runs it over the fakes.
-fn relayout(t: &Table, font: &mut Font, window: (c_ulong, c_ulong), out: &mut Vec<String>) {
+fn relayout(t: &Table, font: &mut Font, window: (u32, u32), out: &mut Vec<String>) {
     let (exclusive, _, _) = form(t.fields.form_id);
     let r = t.layout.calculate(&parent_rect(window.0, window.1, exclusive), exclusive);
     out.push(format!("  setrect {}", rect(&r)));
@@ -326,9 +326,9 @@ fn replays_the_cpp_controls_table() {
                 checked[1] += 1;
             }
             "like" => {
-                let n: Vec<c_long> = [1, 2, 3, 9, 10].iter().map(|&k| t[k].parse().unwrap()).collect();
-                let group: c_ulong = t[4].parse().unwrap();
-                let help: c_ulong = t[11].parse().unwrap();
+                let n: Vec<i32> = [1, 2, 3, 9, 10].iter().map(|&k| t[k].parse().unwrap()).collect();
+                let group: u32 = t[4].parse().unwrap();
+                let help: u32 = t[11].parse().unwrap();
                 let found = find_template(&tables, n[0], n[1], n[2]);
                 let result = if found.is_some() { 0 } else { 3 };
                 if let Some(ti) = found {
@@ -356,7 +356,7 @@ fn replays_the_cpp_controls_table() {
                 checked[2] += 1;
             }
             "move" => {
-                let n: Vec<c_long> = (1..=3).map(|k| t[k].parse().unwrap()).collect();
+                let n: Vec<i32> = (1..=3).map(|k| t[k].parse().unwrap()).collect();
                 let count = move_horizontally(&mut tables, n[0], n[1], n[2], fx(t[4]), fx(t[5]));
                 let mut want = vec![format!("  = {count}")];
                 for (i, table) in tables.0.iter().enumerate() {
@@ -390,7 +390,7 @@ fn replays_the_cpp_controls_table() {
                 let count = string_count(f.string_table_begin, f.string_table_end);
                 let mut want = format!("strings {i} = {count}");
                 for k in 0..count {
-                    want.push_str(&format!(" s{}", f.string_table_begin + k as c_long));
+                    want.push_str(&format!(" s{}", f.string_table_begin + k as i32));
                 }
                 assert_eq!(*header, want);
                 checked[5] += 1;

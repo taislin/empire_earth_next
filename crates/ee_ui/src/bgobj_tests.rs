@@ -17,10 +17,10 @@ const NAMES: [&[u8]; 4] = [b"data\\back.png\0", b"map\0", b"a.b\\cell\0", b"\0"]
 
 const fn desc(v: [u32; 4], f: [bool; 5]) -> EeUiTextureDescription {
     EeUiTextureDescription {
-        mSurfaceVolatility: v[0] as c_ulong,
-        mFrameFormat: v[1] as c_ulong,
-        mPixelDepth: v[2] as c_ulong,
-        mNumMipLevelsToDrop: v[3] as c_long,
+        mSurfaceVolatility: v[0],
+        mFrameFormat: v[1],
+        mPixelDepth: v[2],
+        mNumMipLevelsToDrop: v[3] as i32,
         mIs3DRenderable: f[0],
         mIsTransparencyEnabled: f[1],
         mHasAlpha: f[2],
@@ -92,7 +92,7 @@ fn replay(golden: &str) -> usize {
     let mut kind = 0;
     r.run(|_, w| match w[0] {
         "new" => {
-            let n = |i: usize| w[i].parse::<c_ulong>().unwrap();
+            let n = |i: usize| w[i].parse::<u32>().unwrap();
             kind = n(1);
             let (id, priority, visible, desc, name) = (n(2), n(3), n(4) != 0, n(5) as usize, n(6) as usize);
             let (columns, rows, dw, dh) = (n(7), n(8), n(9), n(10));

@@ -31,13 +31,13 @@ pub(crate) const MAX_USERS: usize = 50;
 pub(crate) const MAX_LAN_NAMES: usize = 50;
 
 /// `GetUserFileName`.
-pub fn user_file_name(id: i32) -> String {
+pub(crate) fn user_file_name(id: i32) -> String {
     format!("_wonuser{id}.dat")
 }
 
 /// `FindUnusedUserId` over the ids in ascending order (a `std::set`): the first id after the run of consecutive
 /// ids from the smallest; 1 when there are none.
-pub fn find_unused_user_id(sorted_ids: &[i32]) -> i32 {
+pub(crate) fn find_unused_user_id(sorted_ids: &[i32]) -> i32 {
     let Some(&first) = sorted_ids.first() else { return 1 };
     let mut id = first;
     for &have in sorted_ids {
@@ -58,7 +58,7 @@ pub fn header(version: i32) -> Vec<u8> {
 }
 
 /// `ReadFileHeader`: the version after the tag (0 for another tag or a short file).
-pub fn read_header(r: &mut Reader) -> i32 {
+pub(crate) fn read_header(r: &mut Reader) -> i32 {
     let mut read = || -> Result<i32, PastEnd> {
         if r.read_bytes(6)? != TAG {
             return Ok(0);
@@ -71,7 +71,7 @@ pub fn read_header(r: &mut Reader) -> i32 {
 /// `PruneUsers` over the saved users in the map's order (`(id, last use time)`): nothing while there are at most
 /// 50; else every user without an id goes, then the least recently used (equal times in map order) until 50 are
 /// left. Each answer is a user's index and whether its file is deleted (the aged ones).
-pub fn prune_users(users: &[(i32, i64)]) -> Vec<(usize, bool)> {
+pub(crate) fn prune_users(users: &[(i32, i64)]) -> Vec<(usize, bool)> {
     if users.len() <= MAX_USERS {
         return Vec::new();
     }
@@ -99,7 +99,7 @@ pub fn prune_users(users: &[(i32, i64)]) -> Vec<(usize, bool)> {
 
 /// `PruneLanNames` over the LAN names' times in the map's order: the indexes dropped (the least recently used,
 /// equal times in map order) to keep 50.
-pub fn prune_lan_names(times: &[i64]) -> Vec<usize> {
+pub(crate) fn prune_lan_names(times: &[i64]) -> Vec<usize> {
     if times.len() <= MAX_LAN_NAMES {
         return Vec::new();
     }
@@ -110,7 +110,7 @@ pub fn prune_lan_names(times: &[i64]) -> Vec<usize> {
 
 /// `SelectRecentLanName` over the times in the map's order: the index of the name made current (none: the
 /// default name). A name is taken while none is (time 0 counts as none) or when its time is later.
-pub fn recent_lan_name(times: &[i64]) -> Option<usize> {
+pub(crate) fn recent_lan_name(times: &[i64]) -> Option<usize> {
     let (mut chosen, mut last) = (None, 0i64);
     for (i, &t) in times.iter().enumerate() {
         if last == 0 || t > last {
@@ -123,7 +123,7 @@ pub fn recent_lan_name(times: &[i64]) -> Option<usize> {
 
 /// `GetDefaultLanName`'s number: the CRC-16 of the local address (`GetHost`, its four bytes little-endian) modulo
 /// 10000.
-pub fn default_lan_number(host: u32) -> u16 {
+pub(crate) fn default_lan_number(host: u32) -> u16 {
     ee_won_net::crc16::put(0, &host.to_le_bytes()) % 10000
 }
 
@@ -148,7 +148,7 @@ pub struct GlobalPrefs {
 }
 
 /// `SaveGlobalPrefs`' file (the counts' low 16 bits).
-pub fn write_global(p: &GlobalPrefs) -> Vec<u8> {
+pub(crate) fn write_global(p: &GlobalPrefs) -> Vec<u8> {
     let mut w = Writer::new(0, true);
     w.append_bytes(&header(GLOBAL_VERSION));
     w.append_short(p.users.len() as i16);
@@ -206,7 +206,7 @@ pub struct LanPrefs {
 }
 
 /// `SaveUserPrefs`' file.
-pub fn write_user(p: &UserPrefs) -> Vec<u8> {
+pub(crate) fn write_user(p: &UserPrefs) -> Vec<u8> {
     let mut w = Writer::new(0, true);
     w.append_bytes(&header(USER_VERSION));
     if let Some(lan) = &p.lan {
@@ -315,7 +315,7 @@ pub enum EeWonPrefsRead {
 }
 
 /// `LoadGlobalPrefs`' read.
-pub fn read_global(bytes: &[u8], mut event: impl FnMut(Event)) -> EeWonPrefsRead {
+pub(crate) fn read_global(bytes: &[u8], mut event: impl FnMut(Event)) -> EeWonPrefsRead {
     let mut r = Reader::new(bytes);
     if read_header(&mut r) != GLOBAL_VERSION {
         return EeWonPrefsRead::OtherVersion;
@@ -349,7 +349,7 @@ fn six(r: &mut Reader) -> Result<[u8; 6], PastEnd> {
 }
 
 /// `LoadUserPrefs`' read (`ReadLanPrefs` first for the LAN user).
-pub fn read_user(bytes: &[u8], lan_user: bool, mut event: impl FnMut(Event)) -> EeWonPrefsRead {
+pub(crate) fn read_user(bytes: &[u8], lan_user: bool, mut event: impl FnMut(Event)) -> EeWonPrefsRead {
     let mut r = Reader::new(bytes);
     if read_header(&mut r) != USER_VERSION {
         return EeWonPrefsRead::OtherVersion;

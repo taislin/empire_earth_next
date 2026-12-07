@@ -3,7 +3,6 @@
 //! (`UI Events/EEScreens.cpp`). The one state here is the Play Scenario button's posted flag: the original's event
 //! object (made anew when an opening hooks the button up) posted itself on its first press and loaded on its later runs.
 
-use core::ffi::c_long;
 use std::sync::Mutex;
 
 use crate::screens::menus::{
@@ -205,7 +204,7 @@ fn load_scenario<H: OptionsHost + ?Sized>(h: &mut H) {
 
 /// One of the menu's events; `None` for another form's, else its `ProcessEvent` result (Return to Game's and
 /// Pause's: `CloseForm`'s; Game Settings': `OpenForm`'s; the rest `kErrorOK`).
-pub fn dispatch<H: OptionsHost + ?Sized>(h: &mut H, s: &Mutex<MainGameOptions>, event: u32) -> Option<c_long> {
+pub fn dispatch<H: OptionsHost + ?Sized>(h: &mut H, s: &Mutex<MainGameOptions>, event: u32) -> Option<i32> {
     if !is_options_event(event) {
         return None;
     }
@@ -214,9 +213,9 @@ pub fn dispatch<H: OptionsHost + ?Sized>(h: &mut H, s: &Mutex<MainGameOptions>, 
             && op(h, EE_SCREENS_GAME_CTS_PROCESSED, 0) > 0
             && op(h, EE_SCREENS_GAME_MULTIPLAYER_SESSION, 0) == 0
     };
-    let mut result: c_long = 0;
+    let mut result: i32 = 0;
     match event {
-        EE_SCREENS_GO_RETURN_TO_GAME => result = op(h, EE_SCREENS_OP_CLOSE_FORM, 0) as i32 as c_long,
+        EE_SCREENS_GO_RETURN_TO_GAME => result = op(h, EE_SCREENS_OP_CLOSE_FORM, 0) as i32,
         EE_SCREENS_GO_RESIGN => ask(h, GO_IDS_RESIGN, EE_SCREENS_GO_RESIGN_YES),
         EE_SCREENS_GO_RESIGN_YES => {
             op(h, EE_SCREENS_GAME_GO_RESIGN, 0);
@@ -248,7 +247,7 @@ pub fn dispatch<H: OptionsHost + ?Sized>(h: &mut H, s: &Mutex<MainGameOptions>, 
                     op(h, EE_SCREENS_GAME_GO_REQUEST_PAUSE, 0);
                 }
             }
-            result = op(h, EE_SCREENS_OP_CLOSE_FORM, 0) as i32 as c_long;
+            result = op(h, EE_SCREENS_OP_CLOSE_FORM, 0) as i32;
         }
         EE_SCREENS_GO_PREVIOUS_MESSAGES => {
             op(h, EE_SCREENS_OP_OPEN_FORM, GO_FORM_CHAT_LOG);
@@ -268,7 +267,7 @@ pub fn dispatch<H: OptionsHost + ?Sized>(h: &mut H, s: &Mutex<MainGameOptions>, 
         }
         EE_SCREENS_GO_SETTINGS => {
             h.call(EE_SCREENS_OP_OPEN_EVENT, GO_FORM_SETTINGS, EE_SCREENS_GS_IN_GAME_OPEN, 0);
-            result = op(h, EE_SCREENS_OP_OPEN_FORM, GO_FORM_SETTINGS) as i32 as c_long;
+            result = op(h, EE_SCREENS_OP_OPEN_FORM, GO_FORM_SETTINGS) as i32;
         }
         EE_SCREENS_GO_EXIT => ask(h, GO_IDS_QUIT, EE_SCREENS_GO_EXIT_YES),
         EE_SCREENS_GO_EXIT_YES => {

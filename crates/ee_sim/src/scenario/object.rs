@@ -9,7 +9,6 @@ const EE_SCENARIO_K_SHOTS: [u32; 4] = [9, 0xb, 0xc, 0x14];
 const EE_SCENARIO_K_EXCLUDED_SET: i32 = 0x79;
 
 /// The object's filter (`EESMObject`'s plain members).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScenarioObjectFilter {
     pub class: u32,

@@ -2,8 +2,6 @@
 //! original's order, the original's version tests and fix-ups, stopping at the first error as its
 //! `if (theResult == kErrorOK)` chains did.
 
-use std::os::raw::{c_long, c_ulong};
-
 use crate::scenario::fields::*;
 use crate::scenario::ftol;
 use crate::scenario::stream::{
@@ -28,13 +26,13 @@ pub const EE_SCENARIO_OBJECT_NAME: u32 = 0;
 pub const EE_SCENARIO_LIST_IDS: u32 = 0;
 
 /// `major > 0 || minor >= version` (the saves' tests; `major <= 0` is `major == 0` unsigned).
-fn from(major: c_ulong, minor: c_ulong, version: c_ulong) -> bool {
+fn from(major: u32, minor: u32, version: u32) -> bool {
     major > 0 || minor >= version
 }
 
 /// `EESMEffect::Load`: a later player action moves down by 2 (then to Victory) whatever the read gave; files before
 /// 0.0xcd number the unit attributes after Construction Complete 3 lower; the object list is replaced.
-pub fn effect_load<S: Stream>(s: &mut S, f: &mut EeScenarioEffectFields, major: c_ulong, minor: c_ulong) -> i32 {
+pub fn effect_load<S: Stream>(s: &mut S, f: &mut EeScenarioEffectFields, major: u32, minor: u32) -> i32 {
     let mut q = Seq::new(s);
     q.string(EE_SCENARIO_EFFECT_NAME);
     q.string(EE_SCENARIO_EFFECT_TEXT);
@@ -118,7 +116,7 @@ pub fn effect_load<S: Stream>(s: &mut S, f: &mut EeScenarioEffectFields, major: 
 }
 
 /// `EESMEffect::Save`: the civ points from minor version 0x2a, the byte after Uses Place Area from 0x14.
-pub fn effect_save<S: Stream>(s: &mut S, f: &EeScenarioEffectFields, major: c_ulong, minor: c_ulong) -> i32 {
+pub fn effect_save<S: Stream>(s: &mut S, f: &EeScenarioEffectFields, major: u32, minor: u32) -> i32 {
     let mut q = Seq::new(s);
     q.put_string(EE_SCENARIO_EFFECT_NAME);
     q.put_string(EE_SCENARIO_EFFECT_TEXT);
@@ -268,14 +266,14 @@ pub fn condition_save<S: Stream>(s: &mut S, f: &EeScenarioConditionFields) -> i3
 
 /// `EESMObject::Load`: the units are appended (the list is not cleared); the parent from minor version 0x2a, the
 /// percent flag from 0x15; files before 0.0xcd number the attributes after Construction Complete 3 lower.
-pub fn object_load<S: Stream>(s: &mut S, f: &mut EeScenarioObjectFields, major: c_ulong, minor: c_ulong) -> i32 {
+pub fn object_load<S: Stream>(s: &mut S, f: &mut EeScenarioObjectFields, major: u32, minor: u32) -> i32 {
     let mut q = Seq::new(s);
     q.string(EE_SCENARIO_OBJECT_NAME);
-    let mut count: c_ulong = 0;
-    let mut unit: c_ulong = 0;
+    let mut count: u32 = 0;
+    let mut unit: u32 = 0;
     q.ulong(&mut count);
     if q.ok() {
-        let mut i: c_ulong = 0;
+        let mut i: u32 = 0;
         while i < count {
             q.r = q.s.read_ulong(&mut unit);
             if !q.ok() {
@@ -321,7 +319,7 @@ pub fn object_load<S: Stream>(s: &mut S, f: &mut EeScenarioObjectFields, major: 
 }
 
 /// `EESMObject::Save` (the parent from minor version 0x2a, the percent flag from 0x15).
-pub fn object_save<S: Stream>(s: &mut S, f: &EeScenarioObjectFields, minor: c_ulong) -> i32 {
+pub fn object_save<S: Stream>(s: &mut S, f: &EeScenarioObjectFields, minor: u32) -> i32 {
     let mut q = Seq::new(s);
     q.put_string(EE_SCENARIO_OBJECT_NAME);
     q.put_list(EE_SCENARIO_LIST_IDS);
@@ -362,10 +360,10 @@ pub fn object_save<S: Stream>(s: &mut S, f: &EeScenarioObjectFields, minor: c_ul
 /// carry over from one entry to the next, as the original's.
 pub fn trigger_load<S: Stream>(s: &mut S, f: &mut EeScenarioTriggerFields) -> i32 {
     let mut not = false;
-    let mut count: c_ulong = 0;
-    let mut op: c_ulong = 0;
-    let mut value: c_ulong = 0;
-    let mut delay: c_ulong = 0;
+    let mut count: u32 = 0;
+    let mut op: u32 = 0;
+    let mut value: u32 = 0;
+    let mut delay: u32 = 0;
     let mut q = Seq::new(s);
     q.string(0);
     q.string(1);
@@ -380,7 +378,7 @@ pub fn trigger_load<S: Stream>(s: &mut S, f: &mut EeScenarioTriggerFields) -> i3
     if !q.ok() {
         return q.r;
     }
-    let mut i: c_ulong = 0;
+    let mut i: u32 = 0;
     while i < count {
         let mut r = q.s.read_bool(&mut not);
         if r == 0 {
@@ -395,12 +393,12 @@ pub fn trigger_load<S: Stream>(s: &mut S, f: &mut EeScenarioTriggerFields) -> i3
         if r != 0 {
             return r;
         }
-        q.s.entry_set(CONDITIONS, i, EeScenarioEntry { first: not as c_ulong, op: op as c_long, value });
+        q.s.entry_set(CONDITIONS, i, EeScenarioEntry { first: not as u32, op: op as i32, value });
         i += 1;
     }
     let mut r = q.s.read_ulong(&mut count);
     if r == 0 {
-        let mut i: c_ulong = 0;
+        let mut i: u32 = 0;
         while i < count {
             r = q.s.read_ulong(&mut delay);
             if r == 0 {
@@ -415,7 +413,7 @@ pub fn trigger_load<S: Stream>(s: &mut S, f: &mut EeScenarioTriggerFields) -> i3
             if r != 0 {
                 return r;
             }
-            q.s.entry_set(EFFECTS, i, EeScenarioEntry { first: delay, op: op as c_long, value });
+            q.s.entry_set(EFFECTS, i, EeScenarioEntry { first: delay, op: op as i32, value });
             i += 1;
         }
     }
@@ -438,12 +436,12 @@ pub fn trigger_save<S: Stream>(s: &mut S, f: &EeScenarioTriggerFields) -> i32 {
     let count = q.s.entry_count(CONDITIONS);
     q.put_ulong(count);
     if q.ok() {
-        let mut i: c_ulong = 0;
+        let mut i: u32 = 0;
         while i < q.s.entry_count(CONDITIONS) {
             let e = q.s.entry_at(CONDITIONS, i);
             q.r = q.s.write_bool(e.first != 0);
             if q.r == 0 {
-                q.r = q.s.write_ulong(e.op as c_ulong);
+                q.r = q.s.write_ulong(e.op as u32);
             }
             if q.r != 0 {
                 break;
@@ -463,12 +461,12 @@ pub fn trigger_save<S: Stream>(s: &mut S, f: &EeScenarioTriggerFields) -> i32 {
     if q.r != 0 {
         return q.r;
     }
-    let mut i: c_ulong = 0;
+    let mut i: u32 = 0;
     while i < q.s.entry_count(EFFECTS) {
         let e = q.s.entry_at(EFFECTS, i);
         let mut r = q.s.write_ulong(e.first);
         if r == 0 {
-            r = q.s.write_ulong(e.op as c_ulong);
+            r = q.s.write_ulong(e.op as u32);
         }
         if r != 0 {
             return r;
@@ -498,8 +496,8 @@ pub fn area_load<S: Stream>(s: &mut S, a: &mut EeScenarioAreaSave) -> i32 {
             q.r = q.s.read_float(&mut y);
         }
         if q.ok() {
-            a.anchor_x = ftol(x) as c_long;
-            a.anchor_y = ftol(y) as c_long;
+            a.anchor_x = ftol(x);
+            a.anchor_y = ftol(y);
         }
     }
     if q.ok() {
@@ -553,19 +551,18 @@ pub fn strings<S: Stream>(s: &mut S, count: u32, save: bool) -> i32 {
 }
 
 /// A dialog message's numbers (`EESMDialogMessage`'s members, each the C++ member's address).
-#[repr(C)]
 pub struct EeScenarioMessageNumbers {
-    pub scroll_speed: *mut c_long,
-    pub unit_type: *mut c_ulong,
-    pub duration: *mut c_ulong,
-    pub unit_id: *mut c_ulong,
+    pub scroll_speed: *mut i32,
+    pub unit_type: *mut u32,
+    pub duration: *mut u32,
+    pub unit_id: *mut u32,
     pub cinematic: *mut bool,
 }
 
 /// `EESMDialogMessage::Load` (`save` false: the text (string 0), the unit type, the sound (string 1), the duration,
 /// the unit, the scroll speed, and from version 0.200 on the cinematic flag) or `::Save` (all of them): the first
 /// error.
-pub fn message_io<S: Stream>(s: &mut S, n: &mut MessageNumbers, major: c_ulong, minor: c_ulong, save: bool) -> i32 {
+pub fn message_io<S: Stream>(s: &mut S, n: &mut MessageNumbers, major: u32, minor: u32, save: bool) -> i32 {
     let mut q = Seq::new(s);
     if save {
         q.put_string(0);
@@ -592,10 +589,10 @@ pub fn message_io<S: Stream>(s: &mut S, n: &mut MessageNumbers, major: c_ulong, 
 /// A dialog message's numbers as values ([`message_io`]'s).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MessageNumbers {
-    pub scroll_speed: c_long,
-    pub unit_type: c_ulong,
-    pub duration: c_ulong,
-    pub unit_id: c_ulong,
+    pub scroll_speed: i32,
+    pub unit_type: u32,
+    pub duration: u32,
+    pub unit_id: u32,
     pub cinematic: bool,
 }
 

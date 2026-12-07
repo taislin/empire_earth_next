@@ -841,17 +841,18 @@ pub(crate) fn shell_of(staging: *const EeWonStaging) -> *mut c_void {
 }
 
 /// As `ee_won_staging_new`, with the model's ops answered by its Rust objects (the game's).
-pub fn ee_won_staging_new_model(logic: *mut c_void, host: EeWonLobbyHostFn) -> *mut EeWonStaging {
+pub(crate) fn ee_won_staging_new_model(logic: *mut c_void, host: EeWonLobbyHostFn) -> *mut EeWonStaging {
     let mut l = EeWonStaging::new(logic, host);
     l.host.model = true;
     staging_insert(l)
 }
 
-pub fn ee_won_staging_new(logic: *mut c_void, host: EeWonLobbyHostFn) -> *mut EeWonStaging {
+#[cfg(test)]
+pub(crate) fn ee_won_staging_new(logic: *mut c_void, host: EeWonLobbyHostFn) -> *mut EeWonStaging {
     staging_insert(EeWonStaging::new(logic, host))
 }
 
-pub fn ee_won_staging_free(staging: *mut EeWonStaging) {
+pub(crate) fn ee_won_staging_free(staging: *mut EeWonStaging) {
     let id = staging as usize;
     let mut g = stagings();
     if let Some(slot) = id.checked_sub(1).and_then(|i| g.get_mut(i)) {
@@ -860,7 +861,7 @@ pub fn ee_won_staging_free(staging: *mut EeWonStaging) {
 }
 
 /// One of StagingLogic's methods (`EeWonStagingCall`).
-pub fn ee_won_staging_call(
+pub(crate) fn ee_won_staging_call(
     staging: *const EeWonStaging,
     call: EeWonStagingCall,
     a: *mut c_void,

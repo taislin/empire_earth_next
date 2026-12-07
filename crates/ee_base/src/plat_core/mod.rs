@@ -1,7 +1,6 @@
-//! The platform layer's leaves in Rust (docs/RUST_PLAN.md R1.1, R1.2). Each `#[no_mangle] extern "C"` item here is a
-//! function or variable `include/platform/Plat*.h` declares: those headers stay the contract, and the C++ that
-//! implemented them (`src/Platform/{Common,Win32,Posix}`) is gone. Text and paths are the game's bytes (RUST_PLAN.md
-//! 2.3), never `String`.
+//! The platform layer's leaves in Rust (docs/RUST_PLAN.md R1.1, R1.2). Each platform function or variable here
+//! implements the contract formerly declared in `include/platform/Plat*.h` (`src/Platform/{Common,Win32,Posix}` is
+//! gone). Text and paths are the game's bytes (RUST_PLAN.md 2.3), never `String`.
 //!
 //! The rest of the platform layer is still elsewhere and this crate calls it by name: `PlatEventSet` (POSIX timers)
 //! and, on POSIX, the thread's last error (`seam`).
@@ -50,22 +49,10 @@ pub(crate) fn test_globals() -> std::sync::MutexGuard<'static, ()> {
     TEST_GLOBALS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// A process environment change for a test (the C runtime's copy too, which `getenv` reads).
+/// A process environment change for a test.
 #[cfg(test)]
 pub(crate) fn test_set_env(name: &str, value: &str) {
-    use std::ffi::CString;
-    let (n, v) = (CString::new(name).unwrap(), CString::new(value).unwrap());
-    #[cfg(windows)]
-    unsafe {
-        extern "C" {
-            fn _putenv_s(name: *const std::ffi::c_char, value: *const std::ffi::c_char) -> i32;
-        }
-        assert_eq!(_putenv_s(n.as_ptr(), v.as_ptr()), 0);
-    }
-    #[cfg(unix)]
-    unsafe {
-        assert_eq!(libc::setenv(n.as_ptr(), v.as_ptr(), 1), 0);
-    }
+    std::env::set_var(name, value);
 }
 
 /// A fresh directory for a test's files, as bytes ending in a separator.

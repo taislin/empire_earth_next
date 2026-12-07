@@ -35,7 +35,6 @@ pub struct EeWonGuiStrBuf {
 
 /// The edit `ee_won_gstr` runs (each the original's method; `a`, `b`, `c` its arguments, `other` its other string
 /// or its units).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeWonGstrOp {
     /// `GUIStringData(unsigned short a)`: room for `a` units, empty.
@@ -703,25 +702,6 @@ pub unsafe fn ee_won_gstr_free(p: *mut EeWonGstr) {
         // SAFETY: one of ee_won_net's makers made it (a completion, an HTTP reference)
         return unsafe { ee_won_net::rckind::free_net(p as *mut c_void, kind) };
     }
-    // On LP64 the C++ ListItem record starts at +12, where the other Rust objects keep their kind, so these two
-    // are found by the record's own mKind instead. Only Rust-made items reach this function (their vtable is NULL).
-    #[cfg(not(windows))]
-    {
-        // SAFETY: a Rust-made object, laid out as the C++ list item
-        let rec =
-            (p as usize).wrapping_add(crate::records::EE_WON_LIST_ITEM_AT) as *const crate::records::EeWonListItemRec;
-        match unsafe { (*rec).mKind } {
-            crate::records::EeWonListItemKind::Text => {
-                // SAFETY: one compmade.rs made
-                return unsafe { crate::compmade::free_text_item(p as *mut c_void) };
-            }
-            crate::records::EeWonListItemKind::Tree => {
-                // SAFETY: one compmade.rs made
-                return unsafe { crate::compmade::free_tree_item(p as *mut c_void) };
-            }
-            _ => {}
-        }
-    }
     // SAFETY: the contract: made by Box
     let mut b = unsafe { Box::from_raw(p) };
     b.buf.free();
@@ -774,7 +754,6 @@ pub unsafe fn ee_won_gstr_edit(
 }
 
 /// A read of a text (`GUIString`'s searches and comparisons).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeWonGstrRead {
     /// `Compare(other)` (`other` a text).

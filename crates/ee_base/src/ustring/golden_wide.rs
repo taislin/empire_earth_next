@@ -1,11 +1,9 @@
 //! Replays the original UWideString's trace (`tests/string/uws_golden.cpp`, format in its header): every call again
-//! on Rust records through the C interface the class forwards to, each line regenerated. `Load`, `Save`,
+//! on Rust records, each line regenerated. `Load`, `Save`,
 //! `GetChecksum`, `Tokenize`'s vector and `sprintf` are replayed as their C++ forwarders (`UWideString.cpp`) make
 //! the calls. `golden_wide.txt` holds the first 60 sequences; `EE_UWSTRING_GOLDEN=<file>` replays a longer run.
 
 use super::*;
-use std::ffi::{CStr, CString};
-use std::mem::MaybeUninit;
 
 fn unhex(s: &str) -> Vec<u8> {
     if s == "-" {
@@ -22,18 +20,23 @@ fn hex(b: &[u8]) -> String {
 }
 
 fn state(s: &EeUWideString) -> String {
-    let bytes = unsafe { std::slice::from_raw_parts(s.string.cast::<u8>(), s.capacity as usize) };
+    let bytes = &s.buf()[..s.capacity as usize];
     format!(" = {} {} {} {}", s.byte_length, s.length, s.capacity, hex(bytes))
 }
 
-fn c_text(s: &str) -> CString {
-    CString::new(unhex(s)).unwrap()
+fn idx(k: &str) -> usize {
+    k.parse::<usize>().unwrap()
 }
 
-unsafe fn fresh(f: impl FnOnce(*mut EeUWideString)) -> EeUWideString {
-    let mut s = MaybeUninit::<EeUWideString>::uninit();
-    f(s.as_mut_ptr());
-    s.assume_init()
+fn split_pair(slots: &mut [EeUWideString], k: usize, j: usize) -> (&mut EeUWideString, &EeUWideString) {
+    assert_ne!(k, j);
+    if k < j {
+        let (a, b) = slots.split_at_mut(j);
+        (&mut a[k], &b[0])
+    } else {
+        let (a, b) = slots.split_at_mut(k);
+        (&mut b[0], &a[j])
+    }
 }
 
 struct Replay {
@@ -41,25 +44,21 @@ struct Replay {
 }
 
 impl Replay {
-    fn slot(&mut self, k: &str) -> *mut EeUWideString {
-        &mut self.slots[k.parse::<usize>().unwrap()]
-    }
-
-    unsafe fn replace(&mut self, k: &str, s: EeUWideString) -> String {
-        let p = self.slot(k);
-        if !(*p).string.is_null() {
-            ee_uwstring_free(p);
+    fn replace(&mut self, k: &str, s: EeUWideString) -> String {
+        let i = idx(k);
+        if !self.slots[i].string.is_null() {
+            self.slots[i].free_buffer();
         }
-        *p = s;
-        state(&*p)
+        self.slots[i] = s;
+        state(&self.slots[i])
     }
 
-    unsafe fn line(&mut self, f: &[&str]) -> String {
-        let n = |i: usize| f[i].parse::<c_ulong>().unwrap();
+    fn line(&mut self, f: &[&str]) -> String {
+        let n = |i: usize| f[i].parse::<u32>().unwrap();
         let tail = match f[0] {
             "seq" | "def" | "leg" => {
                 match f[0] {
-                    "def" => ee_uwstring_set_default_allocation(n(1)),
+                    "def" => set_wide_default_allocation(n(1)),
                     "leg" => ee_ustring_set_legacy_text_load(f[1] == "1"),
                     _ => {}
                 }
@@ -67,151 +66,166 @@ impl Replay {
             }
             "new" => {
                 let s = match f[2] {
-                    "d" => fresh(|p| ee_uwstring_init(p)),
-                    "n" => fresh(|p| ee_uwstring_init_characters(p, n(3))),
-                    "s" => {
-                        let t = c_text(f[3]);
-                        fresh(|p| ee_uwstring_init_text(p, t.as_ptr()))
-                    }
-                    _ => {
-                        let j = self.slot(f[3]);
-                        fresh(|p| ee_uwstring_init_copy(p, j))
-                    }
+                    "d" => EeUWideString::new(),
+                    "n" => EeUWideString::with_characters(n(3)),
+                    "s" => EeUWideString::from_bytes(&unhex(f[3])),
+                    _ => self.slots[idx(f[3])].clone_record(),
                 };
                 self.replace(f[1], s)
             }
             "asg" | "add" | "cpy" | "insw" => {
-                let (k, j) = (self.slot(f[1]), self.slot(f[2]));
+                let (k, j) = (idx(f[1]), idx(f[2]));
                 match f[0] {
-                    "asg" => ee_uwstring_assign(k, j),
-                    "add" => ee_uwstring_append(k, (*j).string),
-                    "cpy" => ee_uwstring_copy(k, j, n(3)),
-                    _ => ee_uwstring_insert(k, (*j).string, n(3), f[4] == "1"),
+                    "asg" => {
+                        if k != j {
+                            let (dst, src) = split_pair(&mut self.slots, k, j);
+                            dst.assign_from(src);
+                        }
+                    }
+                    "add" => {
+                        let src = self.slots[j].as_bytes().to_vec();
+                        self.slots[k].append_bytes(&src);
+                    }
+                    "cpy" => {
+                        if k == j {
+                            let mut clone = self.slots[j].clone_record();
+                            self.slots[k].copy_from(&clone, n(3));
+                            clone.free_buffer();
+                        } else {
+                            let (dst, src) = split_pair(&mut self.slots, k, j);
+                            dst.copy_from(src, n(3));
+                        }
+                    }
+                    _ => {
+                        let src = self.slots[j].as_bytes().to_vec();
+                        self.slots[k].insert_bytes(&src, n(3), f[4] == "1");
+                    }
                 }
-                state(&*k)
+                state(&self.slots[k])
             }
             "asgs" | "adds" | "cpys" | "ins" => {
-                let (k, t) = (self.slot(f[1]), c_text(f[2]));
+                let (k, t) = (idx(f[1]), unhex(f[2]));
                 match f[0] {
-                    "asgs" => ee_uwstring_assign_text(k, t.as_ptr()),
-                    "adds" => ee_uwstring_append(k, t.as_ptr()),
-                    "cpys" => ee_uwstring_copy_text(k, t.as_ptr(), n(3)),
-                    _ => ee_uwstring_insert(k, t.as_ptr(), n(3), f[4] == "1"),
+                    "asgs" => self.slots[k].assign_bytes(&t),
+                    "adds" => self.slots[k].append_bytes(&t),
+                    "cpys" => self.slots[k].copy_bytes(&t, n(3)),
+                    _ => self.slots[k].insert_bytes(&t, n(3), f[4] == "1"),
                 }
-                state(&*k)
+                state(&self.slots[k])
             }
             "plus" => {
-                let (i, j) = (self.slot(f[2]), self.slot(f[3]));
-                let s = fresh(|p| ee_uwstring_concat(p, (*i).length + (*j).length + 1, i, (*j).string));
-                self.replace(f[1], s)
+                let (i, j) = (idx(f[2]), idx(f[3]));
+                let mut res = EeUWideString::with_characters(self.slots[i].length + self.slots[j].length + 1);
+                res.assign_from(&self.slots[i]);
+                res.append_bytes(self.slots[j].as_bytes());
+                self.replace(f[1], res)
             }
             "pluss" => {
-                let (i, t) = (self.slot(f[2]), c_text(f[3]));
-                let extra = t.as_bytes().len() as c_ulong;
-                let s = fresh(|p| ee_uwstring_concat(p, (*i).length + extra + 1, i, t.as_ptr()));
-                self.replace(f[1], s)
+                let (i, t) = (idx(f[2]), unhex(f[3]));
+                let extra = t.len() as u32;
+                let mut res = EeUWideString::with_characters(self.slots[i].length + extra + 1);
+                res.assign_from(&self.slots[i]);
+                res.append_bytes(&t);
+                self.replace(f[1], res)
             }
             "isub" => {
-                let i = self.slot(f[2]);
-                let s = fresh(|p| ee_uwstring_indexed_substring(p, i, n(3), n(4)));
+                let i = idx(f[2]);
+                let s = self.slots[i].indexed_substring(n(3), n(4));
                 self.replace(f[1], s)
             }
-            "at" => format!(" = {}", ee_uwstring_at(self.slot(f[1]), f[2].parse().unwrap()) as i8),
+            "at" => format!(" = {}", self.slots[idx(f[1])].at(f[2].parse().unwrap())),
             "size" => {
-                let k = self.slot(f[1]);
-                format!(" = {} {}", ee_uwstring_bytes_to_save(k), ee_uwstring_export_size(k))
+                let k = &self.slots[idx(f[1])];
+                format!(" = {} {}", k.bytes_to_save(), k.export_size())
             }
             "find" | "finds" => {
-                let k = self.slot(f[1]);
+                let k = &self.slots[idx(f[1])];
                 let r = if f[0] == "finds" {
-                    let t = c_text(f[2]);
-                    ee_uwstring_find_text(k, t.as_ptr(), n(3))
+                    k.find_bytes(&unhex(f[2]), n(3))
                 } else {
-                    ee_uwstring_find(k, self.slot(f[2]), n(3))
+                    k.find_wide(&self.slots[idx(f[2])], n(3))
                 };
                 format!(" = {r}")
             }
             "tok" => {
-                let (k, j) = (self.slot(f[1]), self.slot(f[2]));
-                let mut pairs = vec![0u32; 2 * ((*k).length as usize + 1)];
-                let count = ee_uwstring_tokenize(k, j, pairs.as_mut_ptr());
+                let (ki, ji) = (idx(f[1]), idx(f[2]));
+                let pairs = self.slots[ki].tokenize(&self.slots[ji]);
                 let mut out = format!("tok {} {} =", f[1], f[2]);
-                for t in 0..count as usize {
-                    let (first, last) = (c_ulong::from(pairs[2 * t]), c_ulong::from(pairs[2 * t + 1]));
+                for (first, last) in pairs {
                     // push_back copies the substring (the copy holds the text up to its terminator)
-                    let mut s = fresh(|p| ee_uwstring_indexed_substring(p, k, first, last));
-                    let mut c = fresh(|p| ee_uwstring_init_copy(p, &s));
+                    let mut s = self.slots[ki].indexed_substring(first, last);
+                    let mut c = s.clone_record();
                     out += &state(&c);
-                    ee_uwstring_free(&mut s);
-                    ee_uwstring_free(&mut c);
+                    s.free_buffer();
+                    c.free_buffer();
                 }
                 return out;
             }
             "imp" => {
-                let (k, data) = (self.slot(f[1]), unhex(f[2]));
-                let r = ee_uwstring_import(k, data.as_ptr());
-                format!(" = {r}{}", state(&*k))
+                let (k, data) = (idx(f[1]), unhex(f[2]));
+                let r = self.slots[k].import_bytes(&data);
+                format!(" = {r}{}", state(&self.slots[k]))
             }
             "exp" => {
-                let k = self.slot(f[1]);
-                let mut data = vec![0xeeu8; ee_uwstring_export_size(k) as usize + 3];
-                ee_uwstring_export(k, data.as_mut_ptr());
+                let k = &self.slots[idx(f[1])];
+                let mut data = vec![0xeeu8; k.export_size() as usize + 3];
+                k.export(&mut data);
                 return format!("exp {} = {}", f[1], hex(&data));
             }
             "sum" => {
                 // GetChecksum: the entry's name is "UWideString (<text>)", its value the checksum
-                let k = self.slot(f[1]);
+                let k = &self.slots[idx(f[1])];
                 let mut name = b"UWideString (".to_vec();
-                name.extend_from_slice(CStr::from_ptr((*k).string).to_bytes());
+                name.extend_from_slice(k.as_bytes());
                 name.push(b')');
-                return format!("sum {} = {} {}", f[1], hex(&name), ee_uwstring_checksum(k));
+                return format!("sum {} = {} {}", f[1], hex(&name), k.checksum());
             }
             "clr" | "real" => {
-                let k = self.slot(f[1]);
+                let k = &mut self.slots[idx(f[1])];
                 if f[0] == "clr" {
-                    ee_uwstring_clear(k)
+                    k.clear();
                 } else {
-                    ee_uwstring_reallocate(k, n(2))
+                    k.reallocate(n(2));
                 }
-                state(&*k)
+                state(k)
             }
             "load" => {
                 // UWideString::Load over the driver's scripted file
-                let k = self.slot(f[1]);
+                let k = &mut self.slots[idx(f[1])];
                 let (mode, size, data) = (f[2], n(3), unhex(f[4]));
                 let mut result: i64 = if mode == "0" { 5 } else { 0 };
                 if result == 0 {
-                    let buffer = ee_uwstring_load_buffer(k, size);
+                    let buffer = k.load_buffer(size);
                     if mode == "2" {
                         result = 5;
                     } else {
                         let read = (size as usize).min(data.len());
-                        std::ptr::copy_nonoverlapping(data.as_ptr(), buffer.cast::<u8>(), read);
-                        ee_uwstring_load_end(k, size);
-                        if read as c_ulong != size {
+                        buffer[..read].copy_from_slice(&data[..read]);
+                        k.load_end(size);
+                        if read as u32 != size {
                             result = 9;
                         }
                     }
                 }
                 if result != 0 {
-                    ee_uwstring_clear(k);
+                    k.clear();
                 }
-                format!(" = {result}{}", state(&*k))
+                format!(" = {result}{}", state(k))
             }
             "save" => {
-                let k = self.slot(f[1]);
+                let k = &self.slots[idx(f[1])];
                 let mode = f[2];
-                let size = ee_uwstring_bytes_to_save(k) - 4;
+                let size = k.bytes_to_save() - 4;
                 let mut written = Vec::new();
                 let result = if mode == "1" {
                     5
                 } else {
-                    written.extend_from_slice(&(size as u32).to_le_bytes());
+                    written.extend_from_slice(&size.to_le_bytes());
                     if mode == "2" {
                         5
                     } else {
                         let w = if mode == "3" { size - 1 } else { size };
-                        written.extend_from_slice(std::slice::from_raw_parts((*k).string.cast::<u8>(), w as usize));
+                        written.extend_from_slice(&k.buf()[..w as usize]);
                         if w < size {
                             9
                         } else {
@@ -222,16 +236,12 @@ impl Replay {
                 format!(" = {result} {}", hex(&written))
             }
             "fmt" => {
-                let k = self.slot(f[1]);
-                let t = c_text(f[2]);
-                let mut text = t.as_bytes().to_vec();
+                let k = &mut self.slots[idx(f[1])];
+                let mut text = unhex(f[2]);
                 text.extend_from_slice(format!("|{}", f[3]).as_bytes());
-                let size = text.len() as c_ulong + 1;
-                let buffer = ee_uwstring_format_buffer(k, size);
-                text.push(0);
-                std::ptr::copy(text.as_ptr(), buffer.cast::<u8>(), text.len());
-                ee_uwstring_format_end(k, buffer, size);
-                format!(" = {}{}", size - 1, state(&*k))
+                let size = text.len() as u32 + 1;
+                k.format_bytes(&text);
+                format!(" = {}{}", size - 1, state(k))
             }
             other => panic!("unknown line {other}"),
         };
@@ -263,11 +273,11 @@ fn replay(golden: &str) -> (usize, usize, Option<String>) {
         if f[0] == "seq" {
             for s in r.slots.iter_mut() {
                 if !s.string.is_null() {
-                    unsafe { ee_uwstring_free(s) };
+                    s.free_buffer();
                 }
             }
         }
-        let got = unsafe { r.line(&f) };
+        let got = r.line(&f);
         if got != line {
             failed += 1;
             if first.is_none() {
@@ -277,7 +287,7 @@ fn replay(golden: &str) -> (usize, usize, Option<String>) {
     }
     for s in r.slots.iter_mut() {
         if !s.string.is_null() {
-            unsafe { ee_uwstring_free(s) };
+            s.free_buffer();
         }
     }
     (count, failed, first)

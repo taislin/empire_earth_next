@@ -5,7 +5,7 @@
 //! batch's EEEffectHost.cpp's); the C++ that hands the table to ee_gfx asks [`ee_gamecpp_ro_raster`]. Only a game with
 //! a window draws (the tour).
 
-use std::ffi::{c_long, c_ulong, c_void};
+use std::ffi::c_void;
 
 use ee_base::math::types::{Ge3DPoint, GeRectangle, GeTransformation};
 use ee_render::ge::viewport::GeViewport;
@@ -23,38 +23,38 @@ use super::render_object::{
 use super::ro_units::{ee_gamecpp_ru_bar_set, ee_gamecpp_ru_label, ee_gamecpp_ru_screen_lines};
 use super::{h, hd, hf, hp, pa, O, P};
 
-extern "C" fn lighting(kind: EeGfxLighting) {
+fn lighting(kind: EeGfxLighting) {
     ee_gamecpp_ro_lighting(kind as u32);
 }
-extern "C" fn fog_factor(location: *const Ge3DPoint, fog: u32) -> f32 {
+fn fog_factor(location: *const Ge3DPoint, fog: u32) -> f32 {
     // SAFETY: the caller's point (three floats)
     unsafe { ee_gamecpp_ro_fog_factor(location as *const f32, fog) }
 }
-extern "C" fn model_draw(model: EeGfxModel, opacity: f32) -> i32 {
+fn model_draw(model: EeGfxModel, opacity: f32) -> i32 {
     hf(O::RrModelDraw, model as P, &[], &[opacity]) as i32
 }
-extern "C" fn camera() -> GeTransformation {
+fn camera() -> GeTransformation {
     super::ro_views::snapshot().camera
 }
-extern "C" fn camera_yaw() -> f32 {
+fn camera_yaw() -> f32 {
     super::ro_views::snapshot().camera_yaw
 }
-extern "C" fn screen_point(point: *const Ge3DPoint, x: *mut f32, y: *mut f32) {
+fn screen_point(point: *const Ge3DPoint, x: *mut f32, y: *mut f32) {
     // SAFETY: the caller's point and outputs
     unsafe { ee_gamecpp_ro_screen_point(point as *const f32, x, y) }
 }
-extern "C" fn draw_text(x: f32, y: f32, text: *const u8, color: EeGfxColor) {
+fn draw_text(x: f32, y: f32, text: *const u8, color: EeGfxColor) {
     // SAFETY: the caller's NUL-terminated text
     unsafe { ee_gamecpp_ro_draw_text(x, y, text, color.red, color.green, color.blue) }
 }
-extern "C" fn create_model(polygons: u32, vertices: u32, sub_models: u32, name: *const u8, flags: u32) -> EeGfxModel {
+fn create_model(polygons: u32, vertices: u32, sub_models: u32, name: *const u8, flags: u32) -> EeGfxModel {
     let a = [polygons as i64, vertices as i64, sub_models as i64, name as usize as i64, flags as i64];
     hp(O::RrCreateModel, 0, &a) as EeGfxModel
 }
-extern "C" fn create_sub_model(polygons: u32, vertices: u32, parent: EeGfxModel) -> EeGfxModel {
+fn create_sub_model(polygons: u32, vertices: u32, parent: EeGfxModel) -> EeGfxModel {
     hp(O::RrCreateSubModel, 0, &[polygons as i64, vertices as i64, pa(parent as P)]) as EeGfxModel
 }
-extern "C" fn store_mesh(
+fn store_mesh(
     model: EeGfxModel,
     vertices: *const EeGfxMeshVertex,
     vertex_count: usize,
@@ -64,28 +64,28 @@ extern "C" fn store_mesh(
     let a = [vertices as usize as i64, vertex_count as i64, triangles as usize as i64, triangle_count as i64];
     h(O::FxStoreMesh, model as P, &a);
 }
-extern "C" fn load_texture(name: *const u8, load: *const EeGfxTextureLoad) -> EeGfxModel {
+fn load_texture(name: *const u8, load: *const EeGfxTextureLoad) -> EeGfxModel {
     // SAFETY: the caller's name and load
     unsafe { ee_gamecpp_ro_load_texture(name, load as *const c_void) }
 }
-extern "C" fn draw_sky(model: EeGfxModel, sorted: bool) -> i32 {
+fn draw_sky(model: EeGfxModel, sorted: bool) -> i32 {
     h(O::RrDrawSky, model as P, &[sorted as i64]) as i32
 }
-extern "C" fn texture_32bit() -> bool {
+fn texture_32bit() -> bool {
     h(O::RrTexture32, 0, &[]) != 0
 }
-extern "C" fn bar_set(which: u32, rect: *const GeRectangle, colors: *const EeGfxColor) {
+fn bar_set(which: u32, rect: *const GeRectangle, colors: *const EeGfxColor) {
     ee_gamecpp_ru_bar_set(which, rect, colors);
 }
-extern "C" fn bar_draw(which: u32) -> i32 {
+fn bar_draw(which: u32) -> i32 {
     h(O::RrBarDraw, 0, &[which as i64]) as i32
 }
-extern "C" fn screen_lines(lines: *const EeGfxScreenLine, count: u32, start_u: f32, end_u: f32) -> i32 {
+fn screen_lines(lines: *const EeGfxScreenLine, count: u32, start_u: f32, end_u: f32) -> i32 {
     // SAFETY: the caller's lines
     unsafe { ee_gamecpp_ru_screen_lines(lines, count, start_u, end_u) }
 }
 #[allow(clippy::too_many_arguments)]
-extern "C" fn label(
+fn label(
     text: *const u8,
     x: f32,
     y: f32,
@@ -98,23 +98,23 @@ extern "C" fn label(
     // SAFETY: the caller's text and rectangles
     unsafe { ee_gamecpp_ru_label(text, x, y, color, font, view, strip, bottom) }
 }
-extern "C" fn camera_inverse() -> GeTransformation {
+fn camera_inverse() -> GeTransformation {
     // SAFETY: the main viewport's camera inverse
     unsafe { *(hp(O::PkMainCameraInverse, 0, &[]) as *const GeTransformation) }
 }
-extern "C" fn camera_pitch() -> f32 {
+fn camera_pitch() -> f32 {
     super::ro_views::snapshot().camera_pitch
 }
-extern "C" fn batch_quad(which: u32, quad: *const EeGfxEffectQuad, index: u32) {
+fn batch_quad(which: u32, quad: *const EeGfxEffectQuad, index: u32) {
     ee_gamecpp_fx_batch_quad(which, quad, index);
 }
-extern "C" fn batch_draw(which: u32, count: u32, texture: EeGfxModel) -> i32 {
+fn batch_draw(which: u32, count: u32, texture: EeGfxModel) -> i32 {
     super::effect_host::batch_draw(which, count, texture as *mut c_void)
 }
-extern "C" fn screen() -> u32 {
+fn screen() -> u32 {
     super::rast::screen_index() as u32
 }
-extern "C" fn rasterizer(base: *mut *mut c_void) -> *mut c_void {
+fn rasterizer(base: *mut *mut c_void) -> *mut c_void {
     let (ge, dx7) = super::rast::rasterizer_objects();
     // SAFETY: the caller's out pointer
     unsafe { *base = ge.cast() };
@@ -152,42 +152,42 @@ static RASTER: EeGfxRaster = EeGfxRaster {
 };
 
 /// The raster table (the C++ hands it to ee_gfx's plane models and ground shadows).
-pub fn ee_gamecpp_ro_raster() -> *const EeGfxRaster {
+pub fn ee_gamecpp_ro_raster() -> &'static EeGfxRaster {
     &RASTER
 }
 
 // ---- the units' opacity (ee_gfx fill.rs EeGfxOpacityHost; was EERenderObject.cpp's EEOpacity*)
 
-extern "C" fn opacity_own(_: *mut c_void, complex: u64, translucent: bool, opacity: *mut f32) -> bool {
+fn opacity_own(_: *mut c_void, complex: u64, translucent: bool, opacity: *mut f32) -> bool {
     crate::gamecpp::sim_calls::ck_translucent(complex as usize, opacity as usize as u64, translucent) != 0
 }
-extern "C" fn opacity_land_building(_: *mut c_void, class: u64) -> bool {
+fn opacity_land_building(_: *mut c_void, class: u64) -> bool {
     crate::gamecpp::gameops_direct::uc_is_land_building(class as P, &[], &[]) != 0
 }
 /// `unit->GetModel()->mModels[index]`.
-fn unit_model_part(unit: u64, index: c_ulong) -> usize {
+fn unit_model_part(unit: u64, index: u32) -> usize {
     let object = crate::gamecpp::gameops_direct::un_get_model(unit as P, &[], &[]) as usize;
     ee_render::gfx::effect_reads::Gobj(object).model(index as usize)
 }
-extern "C" fn opacity_model_center(_: *mut c_void, unit: u64, index: c_ulong) -> Ge3DPoint {
+fn opacity_model_center(_: *mut c_void, unit: u64, index: u32) -> Ge3DPoint {
     ee_render::gfx::effect_reads::model_center(unit_model_part(unit, index))
 }
-extern "C" fn opacity_model_radius(_: *mut c_void, unit: u64, index: c_ulong, frame: c_ulong) -> f32 {
+fn opacity_model_radius(_: *mut c_void, unit: u64, index: u32, frame: u32) -> f32 {
     ee_render::gfx::effect_reads::model_radius(unit_model_part(unit, index), frame as usize)
 }
-extern "C" fn opacity_physical_scale(_: *mut c_void, complex: u64) -> f32 {
+fn opacity_physical_scale(_: *mut c_void, complex: u64) -> f32 {
     hd(O::RrPhysicalScale, complex as P, &[], &[])
 }
-extern "C" fn opacity_physical_frame(_: *mut c_void, complex: u64) -> c_ulong {
-    h(O::RrPhysicalFrame, complex as P, &[]) as c_ulong
+fn opacity_physical_frame(_: *mut c_void, complex: u64) -> u32 {
+    h(O::RrPhysicalFrame, complex as P, &[]) as u32
 }
-extern "C" fn opacity_mesh_z(_: *mut c_void, x: f32, y: f32) -> f32 {
+fn opacity_mesh_z(_: *mut c_void, x: f32, y: f32) -> f32 {
     super::rast::mesh_z(super::rast::world_mesh(), x, y)
 }
 
 /// EERenderObject::GetUnitOpacity: a unit's opacity this frame (see-through modes, its own fade, buildings fading in
 /// front of the near clipping plane); whether it is drawn translucent.
-pub(super) fn unit_opacity(unit: P, show_hidden: c_long, opacity: *mut f32) -> bool {
+pub(super) fn unit_opacity(unit: P, show_hidden: i32, opacity: *mut f32) -> bool {
     let host = EeGfxOpacityHost {
         context: std::ptr::null_mut(),
         own: opacity_own,
@@ -211,6 +211,6 @@ mod tests {
 
     #[test]
     fn the_table_is_one_static() {
-        assert_eq!(ee_gamecpp_ro_raster(), &RASTER as *const EeGfxRaster);
+        assert!(std::ptr::eq(ee_gamecpp_ro_raster(), &RASTER));
     }
 }

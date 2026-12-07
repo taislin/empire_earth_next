@@ -9,81 +9,387 @@
 #![allow(clippy::unnecessary_cast)]
 
 use crate::tech::nodes::{EeTechNodeDataFields, EeTechNodeFields};
-use crate::units::goal_obj::EeUnitsGoalBase;
-use crate::world::layout::layout;
 use crate::world::stats_fields::EeUnitsUnitClassUpgradeFields;
+use crate::world::unit::Unit;
 use crate::world::unit_class_fields::EeUnitsUnitClassFields;
-use crate::world::unit_fields::{bool_byte, EeUnitsComplexUnitFields, EeUnitsRtsUnitFields, EeUnitsUnitFields};
-use crate::world::{WorldRead, WorldView};
+use crate::world::unit_fields::{EeUnitsComplexUnitFields, EeUnitsRtsUnitFields, EeUnitsUnitFields};
+use crate::world::{UnitView, WorldRead, WorldView};
 use ee_data::tables::EeDataGraphicObjectFields;
 
+/// Runs `f` on the world's [`Units`](crate::world::unit::Units) arena.
+/// Never call any host function or `with_store` inside `f` (lock ordering invariant).
+#[inline]
+pub(crate) fn with_units<R>(f: impl FnOnce(&crate::world::unit::Units) -> R) -> R {
+    crate::world::game_hooks::with_world(|w| f(w.units()))
+}
+
+/// Runs `f` mutably on the world's [`Units`](crate::world::unit::Units) arena.
+/// Never call any host function or `with_store` inside `f` (lock ordering invariant).
+#[inline]
+pub(crate) fn with_units_mut<R>(f: impl FnOnce(&mut crate::world::unit::Units) -> R) -> R {
+    crate::world::game_hooks::with_world_mut(|w| f(w.units_mut()))
+}
+
+/// Resolves `handle` to a [`UnitId`](crate::ids::UnitId) in `w`, returning `None` if `handle == 0` or not in `Units`.
+#[inline]
+pub(crate) fn unit_id_in(w: &crate::World, handle: u64) -> Option<crate::ids::UnitId> {
+    if handle == 0 {
+        return None;
+    }
+    w.units().id_of_handle(handle)
+}
+
+/// Resolves a transitional `u64` handle to a [`UnitId`](crate::ids::UnitId) via the global `Units` arena.
+#[inline]
+pub(crate) fn unit_id(handle: u64) -> Option<crate::ids::UnitId> {
+    if handle == 0 {
+        return None;
+    }
+    with_units(|units| units.id_of_handle(handle))
+}
+
+/// Resolves an `Option<UnitId>` to its transitional `u64` handle (`0` when `None` or absent) via the global `Units` arena.
+#[inline]
+pub(crate) fn unit_handle(id: Option<crate::ids::UnitId>) -> u64 {
+    let Some(id) = id else {
+        return 0;
+    };
+    with_units(|units| units.handle_of(id).unwrap_or(0))
+}
+
+/// Resolves `handle`'s `mComplexUnit` to its transitional `u64` handle (`0` when `None` or absent) in one arena lock.
+#[inline]
+pub(crate) fn complex_handle(handle: u64) -> u64 {
+    if handle == 0 {
+        return 0;
+    }
+    with_units(|units| units.get_by_handle(handle).map_or(0, |u| units.handle_of_opt(u.unit.mComplexUnit)))
+}
+
+/// Safe [`UnitView`] lookup for a live or dying unit handle via `w`'s [`Units`](crate::world::unit::Units) arena.
+#[inline]
+pub fn unit_view_in<'t>(t: &'t WorldRead, w: &crate::World, handle: u64) -> Option<UnitView<'t>> {
+    let id = unit_id_in(w, handle)?;
+    UnitView::of_id(t, id)
+}
+
+/// Safe [`UnitView`] lookup for a live or dying unit handle via the [`Units`](crate::world::unit::Units) arena.
+#[inline]
+pub(crate) fn unit_view<'t>(t: &'t WorldRead, handle: u64) -> Option<UnitView<'t>> {
+    let id = crate::world::game_hooks::with_world(|w| unit_id_in(w, handle))?;
+    UnitView::of_id(t, id)
+}
+
+/// Looks up the arena [`Unit`] for `handle` in `w`, returning `None` if `handle == 0` or not in `Units`.
+#[inline]
+pub fn unit_in(w: &crate::World, handle: u64) -> Option<&Unit> {
+    if handle == 0 {
+        return None;
+    }
+    w.units().get_by_handle(handle)
+}
+
+/// Looks up the arena [`Unit`] mutably for `handle` in `w`, returning `None` if `handle == 0` or not in `Units`.
+#[inline]
+pub fn unit_mut_in(w: &mut crate::World, handle: u64) -> Option<&mut Unit> {
+    if handle == 0 {
+        return None;
+    }
+    w.units_mut().get_by_handle_mut(handle)
+}
+
+/// Runs `f` on the arena [`Unit`] for `handle`, returning `None` if `handle == 0` or not in `Units`.
+/// Never call any host function or `with_store` inside `f` (lock ordering invariant).
+#[inline]
+pub(crate) fn with_unit<R>(handle: u64, f: impl FnOnce(&Unit) -> R) -> Option<R> {
+    if handle == 0 {
+        return None;
+    }
+    crate::world::game_hooks::with_world(|w| unit_in(w, handle).map(f))
+}
+
+/// Runs `f` mutably on the arena [`Unit`] for `handle`, returning `None` if `handle == 0` or not in `Units`.
+/// Never call any host function or `with_store` inside `f` (lock ordering invariant).
+#[inline]
+pub(crate) fn with_unit_mut<R>(handle: u64, f: impl FnOnce(&mut Unit) -> R) -> Option<R> {
+    if handle == 0 {
+        return None;
+    }
+    crate::world::game_hooks::with_world_mut(|w| unit_mut_in(w, handle).map(f))
+}
+
+/// Runs `f` on the arena [`Unit`] for `handle` and the [`UnitClass`](crate::world::UnitClass) selected by `class_of`.
+/// Never call any host function or `with_store` inside `f` (lock ordering invariant).
+#[inline]
+pub(crate) fn with_unit_class_by<R>(
+    handle: u64,
+    class_of: impl FnOnce(&Unit) -> Option<crate::ids::ClassId>,
+    f: impl FnOnce(&Unit, &crate::world::UnitClass) -> R,
+) -> Option<R> {
+    if handle == 0 {
+        return None;
+    }
+    crate::world::game_hooks::with_world(|w| {
+        let u = unit_in(w, handle)?;
+        let cls = w.class(class_of(u)?)?;
+        Some(f(u, cls))
+    })
+}
+
+/// Runs `f` on the arena [`Unit`] for `handle` and its `mUnitClass`.
+/// Never call any host function or `with_store` inside `f` (lock ordering invariant).
+#[inline]
+pub(crate) fn with_unit_class<R>(handle: u64, f: impl FnOnce(&Unit, &crate::world::UnitClass) -> R) -> Option<R> {
+    with_unit_class_by(handle, |u| u.unit.mUnitClass, f)
+}
+
+/// Resolves an `Option<PlayerId>` to its transitional `u64` handle (`0` when `None` or absent) in `w`.
+#[inline]
+pub(crate) fn player_handle_in(w: &crate::World, id: Option<crate::ids::PlayerId>) -> u64 {
+    id.map_or(0, |pid| w.player_handle(pid))
+}
+
+/// Resolves an `Option<PlayerId>` to its transitional `u64` handle (`0` when `None` or absent).
+#[inline]
+pub(crate) fn player_handle(id: Option<crate::ids::PlayerId>) -> u64 {
+    let Some(pid) = id else {
+        return 0;
+    };
+    crate::world::game_hooks::with_world(|w| w.player_handle(pid))
+}
+
+/// Resolves `handle`'s `mPlayer` to its transitional `u64` handle (`0` when `None` or absent) in one lock.
+#[inline]
+pub(crate) fn unit_player_handle(handle: u64) -> u64 {
+    if handle == 0 {
+        return 0;
+    }
+    crate::world::game_hooks::with_world(|w| {
+        let pid = unit_in(w, handle)?.rts.mPlayer?;
+        Some(w.player_handle(pid))
+    })
+    .unwrap_or(0)
+}
+
+/// Resolves an `Option<ClassId>` to its transitional `u64` handle (`0` when `None` or absent) without locking `World`.
+#[inline]
+pub(crate) fn class_handle(id: Option<crate::ids::ClassId>) -> u64 {
+    id.and_then(|cid| crate::world::unit_class::class_handle_at(cid.index())).unwrap_or(0)
+}
+
+/// Resolves `handle`'s `mUnitClass` to its transitional `u64` handle (`0` when `None` or absent) in one lock.
+#[inline]
+pub(crate) fn unit_class_handle(handle: u64) -> u64 {
+    if handle == 0 {
+        return 0;
+    }
+    crate::world::game_hooks::with_world(|w| {
+        let cid = unit_in(w, handle)?.unit.mUnitClass?;
+        w.class(cid).map(crate::world::UnitClass::as_handle)
+    })
+    .unwrap_or(0)
+}
+
+/// Resolves an `Option<TilePos>` to its transitional `u64` handle (`0` when `None` or absent) in `w`.
+#[inline]
+pub(crate) fn tile_handle_in(w: &crate::World, pos: Option<crate::ids::TilePos>) -> u64 {
+    pos.and_then(|p| w.map()?.tile_at_pos(p)).map_or(0, crate::world::map::Tile::as_handle)
+}
+
+/// Resolves `handle`'s `mTile` to its transitional `u64` handle (`0` when `None` or absent) in one lock.
+#[inline]
+pub(crate) fn unit_tile_handle(handle: u64) -> u64 {
+    if handle == 0 {
+        return 0;
+    }
+    crate::world::game_hooks::with_world(|w| {
+        let pos = unit_in(w, handle)?.rts.mTile?;
+        w.map()?.tile_at_pos(pos).map(crate::world::map::Tile::as_handle)
+    })
+    .unwrap_or(0)
+}
+
 fn at<T>(object: usize, offset: u64) -> *mut T {
-    (object + offset as usize) as *mut T
+    std::ptr::with_exposed_provenance_mut(object + offset as usize)
 }
 
 /// `RTSUnit`'s record.
 pub fn rts(unit: u64) -> *mut EeUnitsRtsUnitFields {
-    at(unit as usize, crate::world::heads::RTS_UNIT_FIELDS as u64)
+    with_unit_mut(unit, |u| std::ptr::addr_of_mut!(u.rts))
+        .unwrap_or_else(|| at(unit as usize, std::mem::offset_of!(Unit, rts) as u64))
 }
 
 /// `EEUnit`'s record.
 pub fn unit(unit: u64) -> *mut EeUnitsUnitFields {
-    at(unit as usize, crate::world::heads::UNIT_FIELDS as u64)
+    with_unit_mut(unit, |u| std::ptr::addr_of_mut!(u.unit))
+        .unwrap_or_else(|| at(unit as usize, std::mem::offset_of!(Unit, unit) as u64))
 }
 
 /// `EEComplexUnit`'s record.
 pub(crate) fn complex(unit: u64) -> *mut EeUnitsComplexUnitFields {
-    at(unit as usize, crate::world::heads::COMPLEX_UNIT_FIELDS as u64)
+    with_unit_mut(unit, |u| std::ptr::addr_of_mut!(u.complex))
+        .unwrap_or_else(|| at(unit as usize, std::mem::offset_of!(Unit, complex) as u64))
 }
 
 /// `mUnitClass`'s record.
-///
-/// # Safety
-/// A live `EEUnit` with a class.
-pub unsafe fn class(u: u64) -> *mut EeUnitsUnitClassFields {
-    // SAFETY: the caller's contract
-    at(unsafe { (*unit(u)).mUnitClass } as usize, layout().unit_class_fields)
+pub fn class(u: u64) -> *mut EeUnitsUnitClassFields {
+    let cls = unit_class_handle(u) as usize;
+    if cls == 0 {
+        return std::ptr::null_mut();
+    }
+    at(cls, std::mem::offset_of!(crate::world::UnitClass, fields) as u64)
 }
 
 /// `mStats`' record.
-///
-/// # Safety
-/// A live `EEUnit` with stats.
-pub unsafe fn stats(u: u64) -> *mut EeUnitsUnitClassUpgradeFields {
-    // SAFETY: the caller's contract
-    at(unsafe { (*unit(u)).mStats } as usize, layout().stats_fields)
+pub fn stats(u: u64) -> *mut EeUnitsUnitClassUpgradeFields {
+    let st = with_unit(u, |unit| crate::ids::StatsHandle::opt_raw(unit.unit.mStats)).unwrap_or(0);
+    if st == 0 {
+        return std::ptr::null_mut();
+    }
+    at(st, std::mem::offset_of!(crate::world::UnitClassUpgrade, fields) as u64)
 }
 
-/// `mComplexUnit`'s handle.
-///
-/// # Safety
-/// A live `EEUnit`.
-pub(crate) unsafe fn complex_unit(u: u64) -> u64 {
-    // SAFETY: the caller's contract
-    unsafe { (*unit(u)).mComplexUnit as usize as u64 }
+pub(crate) fn read_token() -> WorldRead {
+    // SAFETY: the hosts' callers run on the thread that holds the world
+    unsafe { WorldRead::begin() }
 }
 
-/// A `bool` member as the C++ `return` of it: 0 or 1 (any non-zero byte is true).
-///
-/// # Safety
-/// `field` points to a live member.
-pub unsafe fn flag(field: *const bool) -> i64 {
-    // SAFETY: the caller's contract
-    i64::from(unsafe { bool_byte(field) })
+/// Runs `f` with a [`WorldRead`] token on the simulation thread.
+#[inline]
+pub(crate) fn with_read<R>(f: impl FnOnce(&WorldRead) -> R) -> R {
+    let t = read_token();
+    f(&t)
+}
+
+/// Safe view of a live tile handle (returns `None` when `tile == 0`).
+pub(crate) fn tile_view<'t>(t: &'t WorldRead, tile: u64) -> Option<crate::world::TileView<'t>> {
+    // SAFETY: simulation thread holds the world; handle is 0 or a live tile
+    unsafe { crate::world::TileView::of(t, tile) }
+}
+
+/// Safe view of a live player handle (returns `None` when `player == 0`).
+pub(crate) fn player_view<'t>(t: &'t WorldRead, player: u64) -> Option<crate::world::PlayerView<'t>> {
+    // SAFETY: simulation thread holds the world; handle is 0 or a live player
+    unsafe { crate::world::PlayerView::of(t, player) }
+}
+
+/// Safe view of a live class handle (returns `None` when `class_obj == 0`).
+pub(crate) fn class_view<'t>(t: &'t WorldRead, class_obj: u64) -> Option<crate::world::view::ClassView<'t>> {
+    // SAFETY: simulation thread holds the world; handle is 0 or a live class
+    unsafe { crate::world::view::ClassView::of(t, class_obj) }
+}
+
+/// Safe view of a live group handle (returns `None` when `group == 0`).
+pub(crate) fn group_view<'t>(t: &'t WorldRead, group: u64) -> Option<crate::world::GroupView<'t>> {
+    crate::world::GroupView::of(t, group)
+}
+
+/// Safe view of a live stats handle (returns `None` when `stats == 0`).
+pub(crate) fn stats_view<'t>(t: &'t WorldRead, stats: u64) -> Option<crate::world::view::StatsView<'t>> {
+    // SAFETY: simulation thread holds the world; handle is 0 or a live stats object
+    unsafe { crate::world::view::StatsView::of(t, stats) }
+}
+
+/// Safe view of a live tech node handle (returns `None` when `node == 0`).
+pub(crate) fn node_view<'t>(t: &'t WorldRead, node: u64) -> Option<crate::world::tech_view::NodeView<'t>> {
+    // SAFETY: simulation thread holds the world; handle is 0 or a live tech node
+    unsafe { crate::world::tech_view::NodeView::of(t, node) }
+}
+
+/// Runs `f` on a live `TileView` (returns `None` when `tile == 0`).
+pub(crate) fn with_tile<R>(tile: u64, f: impl FnOnce(crate::world::TileView<'_>) -> R) -> Option<R> {
+    with_read(|t| tile_view(t, tile).map(f))
+}
+
+/// Runs `f` on a live `PlayerView` (returns `None` when `player == 0`).
+pub(crate) fn with_player<R>(player: u64, f: impl FnOnce(crate::world::PlayerView<'_>) -> R) -> Option<R> {
+    with_read(|t| player_view(t, player).map(f))
+}
+
+/// Runs `f` on a live `ClassView` (returns `None` when `class_obj == 0`).
+pub(crate) fn with_class<R>(class_obj: u64, f: impl FnOnce(crate::world::view::ClassView<'_>) -> R) -> Option<R> {
+    with_read(|t| class_view(t, class_obj).map(f))
+}
+
+/// Runs `f` on a live `GroupView` (returns `None` when `group == 0`).
+pub(crate) fn with_group<R>(group: u64, f: impl FnOnce(crate::world::GroupView<'_>) -> R) -> Option<R> {
+    with_read(|t| group_view(t, group).map(f))
+}
+
+/// Runs `f` on a live `StatsView` (returns `None` when `stats == 0`).
+pub(crate) fn with_stats<R>(stats: u64, f: impl FnOnce(crate::world::view::StatsView<'_>) -> R) -> Option<R> {
+    with_read(|t| stats_view(t, stats).map(f))
+}
+
+/// Runs `f` on a live `NodeView` (returns `None` when `node == 0`).
+pub(crate) fn with_node<R>(node: u64, f: impl FnOnce(crate::world::tech_view::NodeView<'_>) -> R) -> Option<R> {
+    with_read(|t| node_view(t, node).map(f))
+}
+
+/// Runs `f` on the active [`Map`](crate::world::map::Map) when `map` is 0 or matches its handle.
+/// Never call any host function or `with_world*` inside `f`.
+pub(crate) fn with_map<R>(map: u64, f: impl FnOnce(&crate::world::map::Map) -> R) -> Option<R> {
+    crate::world::game_hooks::with_world(|w| {
+        let m = w.map()?;
+        if map != 0 && m.as_handle() != map {
+            return None;
+        }
+        Some(f(m))
+    })
+}
+
+/// Runs `f` mutably on the tile for `tile` in the active map.
+/// Never call any host function or `with_world*` inside `f`.
+pub(crate) fn with_tile_mut<R>(tile: u64, f: impl FnOnce(&mut crate::world::map::Tile) -> R) -> Option<R> {
+    if tile == 0 {
+        return None;
+    }
+    crate::world::game_hooks::with_world_mut(|w| {
+        let m = w.map_mut()?;
+        let idx = m.array_index_of_handle(tile)?;
+        m.tile_by_array_index_mut(idx as usize).map(f)
+    })
+}
+
+/// Runs `f` on the player for `player` in `World`.
+/// Never call any host function or re-enter the world lock inside `f`.
+pub(crate) fn with_player_ref<R>(player: u64, f: impl FnOnce(&crate::world::Player) -> R) -> Option<R> {
+    if player == 0 {
+        return None;
+    }
+    crate::world::game_hooks::with_world(|w| {
+        let id = w.player_id_of_addr(player as usize)?;
+        w.player(id).map(f)
+    })
+}
+
+/// Runs `f` mutably on the player for `player` in `World`.
+/// Never call any host function or re-enter the world lock inside `f`.
+pub(crate) fn with_player_mut<R>(player: u64, f: impl FnOnce(&mut crate::world::Player) -> R) -> Option<R> {
+    if player == 0 {
+        return None;
+    }
+    crate::world::game_hooks::with_world_mut(|w| {
+        let id = w.player_id_of_addr(player as usize)?;
+        w.player_mut(id).map(f)
+    })
 }
 
 /// `gWorld.mLoadingSavedGame`.
 pub(crate) fn loading_saved_game() -> bool {
-    // SAFETY: the hosts' callers run on the thread that holds the world
-    let t = unsafe { WorldRead::begin() };
+    let t = read_token();
     WorldView::global(&t).is_some_and(|w| w.loading_saved_game())
+}
+
+/// Reads `gPhysics`'s saved block (`EeUnitsPhysicsSaved`), if `gPhysics` is live.
+pub(crate) fn physics_saved(w: &WorldView<'_>) -> Option<crate::units::physics_save::EeUnitsPhysicsSaved> {
+    Some(*w.physics()?.get())
 }
 
 /// `gPhysics->mTickRandom` (0 before the physics exists).
 pub(crate) fn tick_random() -> i64 {
-    // SAFETY: as `loading_saved_game`
-    let t = unsafe { WorldRead::begin() };
-    WorldView::global(&t).and_then(|w| w.physics()).map_or(0, |p| i64::from(crate::world_field!(p, mTickRandom) as i32))
+    let t = read_token();
+    WorldView::global(&t).and_then(|w| physics_saved(&w)).map_or(0, |p| i64::from(p.mTickRandom))
 }
 
 /// An `EETechTreeNode`'s record (units round 16).
@@ -102,19 +408,5 @@ pub(crate) unsafe fn node_data(n: u64) -> *mut EeTechNodeDataFields {
 
 /// An `EEGraphicObject`'s (an `EEModel`'s) record (units round 16).
 pub(crate) fn graphic(object: u64) -> *mut EeDataGraphicObjectFields {
-    at(object as usize, layout().graphic_object_fields)
-}
-
-/// A goal object's head record (a goal's address is its `EeUnitsGoalBase`: goal_obj.rs).
-pub(crate) fn goal(goal: u64) -> *mut EeUnitsGoalBase {
-    goal as usize as *mut EeUnitsGoalBase
-}
-
-/// Element `index` of a record's array member, as the C++ subscript (no bounds check: the C++ had none).
-///
-/// # Safety
-/// `index` is inside the array.
-pub(crate) unsafe fn item<T: Copy, const N: usize>(array: *const [T; N], index: i64) -> T {
-    // SAFETY: the caller's contract
-    unsafe { *(array as *const T).offset(index as isize) }
+    crate::world::game_hooks::graphic_object_fields(object)
 }

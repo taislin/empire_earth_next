@@ -28,7 +28,6 @@ const OFFSET_Y: [i32; 9] = [0, 0, -1, -1, -1, 0, -1, -1, -1];
 const SEGMENT_TIME: i32 = 500;
 
 /// `EEE3DEnergyWall`'s state.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeGfxEffectWall {
     /// `mPoints`: [0] and [9] the posts, [1..4] and [5..8] the segment ends (saved)

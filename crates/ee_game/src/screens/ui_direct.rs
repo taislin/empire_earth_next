@@ -6,7 +6,6 @@
 // (the casts of the C `unsigned long`s are no-ops on Windows and conversions on LP64)
 #![allow(clippy::unnecessary_cast)]
 
-use std::os::raw::c_ulong;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ee_audio::sound::managerobj as sound;
@@ -54,7 +53,7 @@ pub(crate) fn main_form(op: u32, a: i64, b: i64) -> Option<i64> {
             0
         }
         EE_SCREENS_MF_OP_MAIN_BACKGROUND => {
-            let bg = direct::form_call(main(), EeUiFormCall::BackgroundById, a as c_ulong as isize, 0) as direct::Cpp;
+            let bg = direct::form_call(main(), EeUiFormCall::BackgroundById, a as u32 as isize, 0) as direct::Cpp;
             direct::background_call(bg, EeUiBgCall::SetVisibility, (b != 0) as isize, 0);
             0
         }
@@ -70,7 +69,7 @@ pub(crate) fn main_form(op: u32, a: i64, b: i64) -> Option<i64> {
         EE_SCREENS_MF_OP_MUTED => i64::from(sound::ee_sound_manager_muted(sound_manager())),
         EE_SCREENS_MF_OP_PLAY_TIME => i64::from(sound::ee_sound_manager_total_play_time(sound_manager(), a as u32)),
         EE_SCREENS_MF_OP_LATENCY => {
-            sound::ee_sound_manager_set_latency(sound_manager(), a as c_ulong as u32);
+            sound::ee_sound_manager_set_latency(sound_manager(), a as u32 as u32);
             0
         }
         _ => return None,
@@ -78,9 +77,9 @@ pub(crate) fn main_form(op: u32, a: i64, b: i64) -> Option<i64> {
 }
 
 /// `kFormSplash`, its `kSplashLoadLabel`; the main game form's `kMainGameTitle` (ee/EEUIManager.h).
-const FORM_SPLASH: c_ulong = 23;
-const SPLASH_LOAD_LABEL: c_ulong = 3;
-const MAIN_GAME_TITLE: c_ulong = 25;
+const FORM_SPLASH: u32 = 23;
+const SPLASH_LOAD_LABEL: u32 = 3;
+const MAIN_GAME_TITLE: u32 = 25;
 
 /// The UI thread messages' handlers that only read the world and set a label (`ee_screenscpp_ui_message`).
 pub(crate) fn ui_message(op: u32, a: i64) -> Option<i64> {
@@ -91,10 +90,11 @@ pub(crate) fn ui_message(op: u32, a: i64) -> Option<i64> {
         EE_SCREENS_UI_OP_SHOW_EPOCH_NAME => {
             // ShowEpochName (0x2769da): the local player's epoch name in the main game form's title label
             // SAFETY: the UI thread's read of the world, as the original's (no lock)
-            let t = unsafe { ee_sim::world::WorldRead::begin() };
+            let t = crate::gamecpp::records::world_read();
             let id = ee_sim::world::WorldView::global(&t).and_then(|w| {
                 let tree = w.player(w.current_player_index() as usize)?.tech_tree()?;
-                Some(ee_sim::world_field!(tree.fields(), mEpochNameID) as i64)
+                // SAFETY: live tech tree fields under WorldRead
+                Some(unsafe { (*tree.fields().ptr()).mEpochNameID } as i64)
             });
             if let Some(id) = id {
                 let label = direct::control(ui_objects::main_game_form(), MAIN_GAME_TITLE);
@@ -118,7 +118,7 @@ pub(crate) fn ui_message(op: u32, a: i64) -> Option<i64> {
 }
 
 /// `kMainGameIngameOptions` (ee/EEUIManager.h): the main game form's options button.
-const MAIN_GAME_OPTIONS: c_ulong = 3;
+const MAIN_GAME_OPTIONS: u32 = 3;
 
 /// `((UIBlinkingButton*)gUIManager->GetMainGameForm()->GetControl(kMainGameIngameOptions))->SetIsBlinking(true)` (the
 /// physics' options blink).
@@ -150,7 +150,7 @@ pub(crate) fn screens(op: u32, a: u32, b: u32) -> Option<u32> {
         }
         EE_SCREENS_GAME_MG_COPY_BITMAPS => {
             // the button a takes the button b's normal and pressed bitmaps
-            let (to, from) = (direct::control(main(), a as c_ulong), direct::control(main(), b as c_ulong));
+            let (to, from) = (direct::control(main(), a as u32), direct::control(main(), b as u32));
             for (get, set) in [
                 (EeUiButtonCall::NormalBitmap, EeUiButtonCall::SetNormalBitmap),
                 (EeUiButtonCall::PressedBitmap, EeUiButtonCall::SetPressedBitmap),

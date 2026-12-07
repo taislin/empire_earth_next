@@ -9,8 +9,9 @@
 //! maximise buttons are held with a reference, as the original's `SmartPtr`s) and the events. `guictl` keeps the
 //! split's decisions, as before.
 
-use crate::handles::{self, HandleTable, Handled, StateCell as RefCell};
+use crate::handles::StateCell as RefCell;
 use std::ffi::c_void;
+use std::sync::Arc;
 
 use crate::compmem as mem;
 use crate::compobj::comp;
@@ -24,6 +25,7 @@ const UP_DOWN: i32 = 10;
 const PARENT_DRAG: i32 = 0x20;
 
 /// The inward calls (the C++ shell's virtuals and methods).
+#[allow(dead_code)]
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeWonSplitCall {
@@ -99,11 +101,27 @@ pub struct EeWonSplitter {
     st: RefCell<State>,
 }
 
-static SPLIT_TABLE: HandleTable<EeWonSplitter> = HandleTable::new(6);
+/// Shared reference to a Rust Splitter (`Arc<EeWonSplitter>`).
+#[derive(Clone)]
+pub struct SplitRef(Arc<EeWonSplitter>);
 
-impl Handled for EeWonSplitter {
-    fn handle_table() -> &'static HandleTable<Self> {
-        &SPLIT_TABLE
+impl std::ops::Deref for SplitRef {
+    type Target = EeWonSplitter;
+    fn deref(&self) -> &EeWonSplitter {
+        &self.0
+    }
+}
+
+impl SplitRef {
+    /// Creates a new Rust Splitter, registers it in the widget registry, and pushes its game layer.
+    pub fn new(component: *mut c_void, host: EeWonGuiHostFn) -> Self {
+        let arc = Arc::new(EeWonSplitter::new(component, host));
+        crate::registry::register_widget(component as usize, &arc, Some(crate::compkind::split_layer));
+        Self(arc)
+    }
+
+    pub(crate) fn into_arc(self) -> Arc<EeWonSplitter> {
+        self.0
     }
 }
 
@@ -473,30 +491,9 @@ impl EeWonSplitter {
 
 impl Drop for EeWonSplitter {
     fn drop(&mut self) {
+        crate::registry::cleanup_dead::<EeWonSplitter>(self.comp);
         self.release_all();
     }
-}
-
-// ---- the C ABI
-
-/// A new Rust Splitter for the C++ `component`, its calls out through `host`.
-pub fn ee_won_split_new(component: *mut c_void, host: EeWonGuiHostFn) -> *mut EeWonSplitter {
-    let made = handles::insert(EeWonSplitter::new(component, host));
-    crate::registry::register(component, crate::registry::EeWonGuiKind::Splitter, made as *const c_void);
-    made
-}
-
-/// Frees a Rust Splitter (`split` came from `ee_won_split_new`, or is NULL).
-pub fn ee_won_split_free(split: *mut EeWonSplitter) {
-    if !split.is_null() {
-        crate::registry::unregister(split as *const c_void);
-        drop(handles::remove::<EeWonSplitter>(split as usize));
-    }
-}
-
-/// One of Splitter's methods (`EeWonSplitCall`).
-pub fn ee_won_split_call(split: *const EeWonSplitter, call: EeWonSplitCall, a: isize, b: isize, c: isize) -> isize {
-    handles::lookup::<EeWonSplitter>(split as usize).map_or(0, |s| s.call(call, a, b, c))
 }
 
 #[cfg(test)]

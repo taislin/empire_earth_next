@@ -8,23 +8,19 @@
 #![allow(clippy::unnecessary_cast)]
 
 use std::cell::Cell;
-use std::os::raw::{c_long, c_ulong, c_void};
 
-use crate::units::uc_body::game::ee_units_uc_host;
-use crate::units::uc_view::{complex_mut, Ctx};
+use crate::units::rec::{unit_view, with_unit_mut};
+use crate::units::uc_body::game::uc_host;
+use crate::units::uc_view::Ctx;
 use crate::units::uca_air::*;
-use crate::world::unit_fields::EeUnitsComplexUnitFields;
-use crate::world_field;
 
 thread_local! {
     /// GetGroundHeight's closest tile's x and y (not read)
-    static TILE: Cell<[c_long; 2]> = const { Cell::new([0; 2]) };
+    static TILE: Cell<[i32; 2]> = const { Cell::new([0; 2]) };
 }
 
 fn host(x: &Ctx<'_>, op: i32, a: u64, b: i64, c: i64, f: &mut [f32; 4]) -> i64 {
-    let p = |h: u64| h as usize as *mut c_void;
-    // SAFETY: the C++ host's statement with the live class, unit and objects the body handed over
-    unsafe { ee_units_uc_host(op, p(x.class), p(x.unit), a, b, c, f) }
+    uc_host(op, [x.class, x.unit, a], [b, c], f)
 }
 
 fn set_f(f: &mut [f32; 4], v: f32) -> i64 {
@@ -32,65 +28,47 @@ fn set_f(f: &mut [f32; 4], v: f32) -> i64 {
     0
 }
 
-/// The unit's record, for a store.
-fn rec(x: &Ctx<'_>) -> Option<*mut EeUnitsComplexUnitFields> {
-    Some(complex_mut(&x.u()?))
-}
-
 /// The air kind's statement `op` when it is one of these.
 pub(crate) fn air_view(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
     let u = || x.u();
     Some(match op {
-        EE_UNITS_UCA_HAS_PROJECTILE => {
-            i64::from(!world_field!(crate::units::uc_view::links(&u()?.class()?), mProjectileClass).is_null())
-        }
+        EE_UNITS_UCA_HAS_PROJECTILE => i64::from(u()?.class()?.links().mProjectileClass.is_some()),
         EE_UNITS_UCA_LOCATION_OF => {
             let at = x.o()?.location();
             f[..3].copy_from_slice(&at);
             0
         }
-        EE_UNITS_UCA_CRUISE => set_f(f, world_field!(x.cls()?.fields(), mCruiseAltitude)),
+        EE_UNITS_UCA_CRUISE => set_f(f, x.cls()?.unit_class().fields.mCruiseAltitude),
         EE_UNITS_UCA_CLOSEST_TILE => host(x, op, TILE.with(|t| t.as_ptr() as usize as u64), b, c, f),
         EE_UNITS_UCA_SET_COMMANDABLE => {
-            let p = rec(x)?;
-            // SAFETY: the unit's member
-            unsafe { (*p).mIsCommandable = b != 0 };
+            with_unit_mut(x.unit, |u| u.complex.mIsCommandable = b != 0)?;
             0
         }
         EE_UNITS_UCA_SET_HEIGHT => {
-            let p = rec(x)?;
-            // SAFETY: the unit's member
-            unsafe { (*p).mHeight = f[0] };
+            with_unit_mut(x.unit, |u| u.complex.mHeight = f[0])?;
             0
         }
         EE_UNITS_UCA_SET_STATS_FLIGHT_TIME => {
-            let time: c_long = world_field!(u()?.stats()?.fields(), mFlightTime);
-            let p = rec(x)?;
-            // SAFETY: the unit's member
-            unsafe { (*p).mFlightTime = time };
+            let time: i32 = u()?.stats()?.upgrade().fields.mFlightTime;
+            with_unit_mut(x.unit, |u| u.complex.mFlightTime = time)?;
             0
         }
         EE_UNITS_UCA_SET_AMMUNITION => {
-            let ammunition: c_long = world_field!(x.cls()?.fields(), mAmmunition);
-            let p = rec(x)?;
-            // SAFETY: the unit's member
-            unsafe { (*p).mAmmunition = ammunition as c_ulong };
+            let ammunition: i32 = x.cls()?.unit_class().fields.mAmmunition;
+            with_unit_mut(x.unit, |u| u.complex.mAmmunition = ammunition as u32)?;
             0
         }
         EE_UNITS_UCA_RANGE => set_f(f, u()?.stats()?.range()),
-        EE_UNITS_UCA_LAUNCH_SPEED => set_f(f, world_field!(u()?.stats()?.fields(), mLaunchSpeed)),
-        EE_UNITS_UCA_AREA_EFFECT => set_f(f, world_field!(u()?.stats()?.fields(), mAreaEffect)),
+        EE_UNITS_UCA_LAUNCH_SPEED => set_f(f, u()?.stats()?.upgrade().fields.mLaunchSpeed),
+        EE_UNITS_UCA_AREA_EFFECT => set_f(f, u()?.stats()?.upgrade().fields.mAreaEffect),
         EE_UNITS_UCA_SET_FLIGHT_TIME_OF => {
-            let o = x.o()?;
-            // SAFETY: the unit a's member
-            unsafe { (*complex_mut(&o)).mFlightTime = b as c_long };
+            with_unit_mut(x.a, |u| u.complex.mFlightTime = b as i32)?;
             0
         }
         EE_UNITS_UCA_TILE_HEIGHT => set_f(f, u()?.tile()?.height()),
         EE_UNITS_UCA_HOME_FACING => {
-            // SAFETY: the unit's live home base
-            let home = unsafe { crate::world::view::UnitView::of(x.t, u()?.home_base_handle()) }?;
-            i64::from(world_field!(home.complex(), mFacing) as u32)
+            let home = unit_view(x.t, u()?.home_base_handle())?;
+            i64::from(home.complex_fields().mFacing)
         }
         EE_UNITS_UCA_TARGETS_ENEMIES => {
             let behavior = u()?.behavior_handle() as usize as *const ee_data::tables::EeDataUnitBehaviorFields;

@@ -84,7 +84,7 @@ struct Replay {
     at: usize,
     refs: BTreeMap<isize, i32>,
     depth: i32,
-    logic: usize,
+    logic: Option<RouteLogicRef>,
 }
 
 thread_local! {
@@ -118,9 +118,9 @@ fn numbers(s: &str) -> Vec<i64> {
 }
 
 fn call_logic(c: u32, a: isize, b: isize) -> isize {
-    let lg = R.with(|r| r.borrow().logic) as *const EeWonRouteLogic;
-    // SAFETY: the sequence's live logic; the call's discriminant is the recorded one
-    unsafe { ee_won_routelogic_call(lg, std::mem::transmute::<u32, Call>(c), a, b) }
+    let lg = R.with(|r| r.borrow().logic.clone().unwrap());
+    // SAFETY: the call's discriminant is the recorded one
+    unsafe { lg.call(std::mem::transmute::<u32, Call>(c), a, b) }
 }
 
 /// One recorded "call" line made and its "ret" checked.
@@ -230,8 +230,8 @@ fn host(_obj: *mut c_void, op: Op, a: isize, b: isize, c: isize, d: isize, e: is
 
 fn replay(lines: &[String]) {
     R.with(|r| *r.borrow_mut() = Replay { lines: lines.to_vec(), ..Replay::default() });
-    let lg = ee_won_routelogic_new(0x7700 as *mut c_void, host);
-    R.with(|r| r.borrow_mut().logic = lg as usize);
+    let lg = RouteLogicRef::new(0x7700 as *mut c_void, host);
+    R.with(|r| r.borrow_mut().logic = Some(lg.clone()));
     while peek().starts_with("call ") {
         replay_call();
     }
@@ -241,7 +241,7 @@ fn replay(lines: &[String]) {
     }
     expect(&fields);
     expect("free");
-    ee_won_routelogic_free(lg);
+    lg.free();
     let refs = R.with(|r| r.borrow().refs.clone());
     for (h, n) in refs {
         if n != 0 {

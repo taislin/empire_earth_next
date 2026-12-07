@@ -8,7 +8,6 @@ use ee_base::plat_core::string::{PlatUtf8ToWide, PlatWideToUtf8, WChar, PLAT_TEX
 use std::ffi::{c_char, c_void};
 
 /// The platform's clipboard calls.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeWonClipFns {
     /// `PlatClipboardGetText()`: the text (UTF-8, terminated, the caller's to free), NULL when the clipboard holds

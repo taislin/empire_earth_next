@@ -1,17 +1,15 @@
 //! The lobby's choices (TEST ONLY): which combo gets which line, in the harness's order (tools/harness/ai_game.py),
 //! and a line found by name.
 
-use std::os::raw::c_long;
-
 use super::options::{c_atol, Options};
 
 /// The player type boxes (slot k: 30 + k), the team boxes, the starting citizens' boxes, the engine boxes
 /// (ee/EEUIManager.h kLobbyEngineCombo + slot).
-pub const PLAYER_TYPE: c_long = 30;
-pub const TEAM: c_long = 62;
-pub const CITIZENS: c_long = 126;
-pub const ENGINE: c_long = 275;
-pub const VISIBLE_SLOTS: c_long = 8;
+pub const PLAYER_TYPE: i32 = 30;
+pub const TEAM: i32 = 62;
+pub const CITIZENS: i32 = 126;
+pub const ENGINE: i32 = 275;
+pub const VISIBLE_SLOTS: i32 = 8;
 
 /// The text trimmed of blanks and tabs, in lower case (ASCII).
 pub fn lower(text: &str) -> String {
@@ -56,9 +54,9 @@ pub fn engines(list: &str) -> Vec<String> {
 /// then each computer seat's engine box (`choice` gives the box's line of an engine name, `Err` the failure).
 pub fn lobby_options(
     o: &Options,
-    choice: &mut dyn FnMut(&str) -> Result<c_long, String>,
-) -> Result<Vec<(c_long, String)>, String> {
-    let mut options: Vec<(c_long, String)> = [
+    choice: &mut dyn FnMut(&str) -> Result<i32, String>,
+) -> Result<Vec<(i32, String)>, String> {
+    let mut options: Vec<(i32, String)> = [
         (175, "Random Map"),
         (177, "Small"),
         (179, "Continental"),
@@ -74,7 +72,7 @@ pub fn lobby_options(
     .iter()
     .map(|&(c, v)| (c, v.to_string()))
     .collect();
-    fn set(options: &mut Vec<(c_long, String)>, control: c_long, value: &str) {
+    fn set(options: &mut Vec<(i32, String)>, control: i32, value: &str) {
         match options.iter_mut().find(|o| o.0 == control) {
             Some(o) => o.1 = value.to_string(),
             None => options.push((control, value.to_string())),

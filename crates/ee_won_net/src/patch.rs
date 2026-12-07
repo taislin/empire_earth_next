@@ -11,7 +11,6 @@ use std::collections::BTreeSet;
 use crate::wire::{PastEnd, Reader, Writer};
 
 /// A string field's or a number's assignment.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeWonPatchField {
     /// the field (the record's order), or `EE_WON_PATCH_CUT`

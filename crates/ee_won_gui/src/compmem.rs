@@ -15,6 +15,7 @@
 //! No reference into a block lives across a call: each accessor reads or writes one field and returns, so a virtual
 //! the C++ runs between two of them may change any member.
 
+#[cfg(test)]
 use std::cell::Cell;
 
 use crate::guilayout::{intersects as rects_intersect, EeWonRect};
@@ -47,6 +48,7 @@ pub struct EeWonCompMembers {
 /// The block's offset in a C++ `Component` (RefCount's vtable pointer and its 32-bit count, padded).
 pub const EE_WON_COMP_MEMBERS_AT: usize = 16;
 
+#[cfg(test)]
 #[derive(Clone, Copy)]
 struct Table {
     base: usize,
@@ -56,8 +58,10 @@ struct Table {
 }
 
 /// A world's own lookup of a component's block (`ee_won_comp_members_resolver`).
+#[cfg(test)]
 pub type EeWonCompResolveFn = Option<fn(c: isize) -> *mut EeWonCompMembers>;
 
+#[cfg(test)]
 thread_local! {
     static TABLE: Cell<Table> = const { Cell::new(Table { base: 0, first: 0, count: 0, stride: 0 }) };
     static RESOLVE: Cell<EeWonCompResolveFn> = const { Cell::new(None) };
@@ -65,25 +69,30 @@ thread_local! {
 
 /// A world's components by id (drivers and tests): the ids `first..first + count` resolve to the blocks at
 /// `base + (id - first) * stride`. `base` NULL removes the table.
-pub fn ee_won_comp_members_table(base: *mut EeWonCompMembers, first: isize, count: isize, stride: usize) {
+#[cfg(test)]
+pub(crate) fn ee_won_comp_members_table(base: *mut EeWonCompMembers, first: isize, count: isize, stride: usize) {
     TABLE.with(|t| t.set(Table { base: base as usize, first, count, stride }));
 }
 
 /// A world whose components live in a map (drivers and tests): `f` answers a component's block, an id outside a
 /// registered table. A world whose Rust objects only read the members may answer a block filled from its own state
 /// at each call (the block is read at once, before any other call). NULL removes it.
-pub fn ee_won_comp_members_resolver(f: EeWonCompResolveFn) {
+#[cfg(test)]
+pub(crate) fn ee_won_comp_members_resolver(f: EeWonCompResolveFn) {
     RESOLVE.with(|r| r.set(f));
 }
 
 /// The block of the component `c`.
 pub fn at(c: isize) -> *mut EeWonCompMembers {
-    let t = TABLE.with(|t| t.get());
-    if t.base != 0 && c >= t.first && c < t.first + t.count {
-        return (t.base + (c - t.first) as usize * t.stride) as *mut EeWonCompMembers;
-    }
-    if let Some(f) = RESOLVE.with(|r| r.get()) {
-        return f(c);
+    #[cfg(test)]
+    {
+        let t = TABLE.with(|t| t.get());
+        if t.base != 0 && c >= t.first && c < t.first + t.count {
+            return (t.base + (c - t.first) as usize * t.stride) as *mut EeWonCompMembers;
+        }
+        if let Some(f) = RESOLVE.with(|r| r.get()) {
+            return f(c);
+        }
     }
     (c as usize).wrapping_add(EE_WON_COMP_MEMBERS_AT) as *mut EeWonCompMembers
 }
@@ -117,7 +126,7 @@ pub fn parent(c: isize) -> isize {
     get(c).parent
 }
 /// `mParent = p`.
-pub fn set_parent(c: isize, p: isize) {
+pub(crate) fn set_parent(c: isize, p: isize) {
     edit(c, |m| m.parent = p);
 }
 /// `mBounds`.
@@ -125,14 +134,14 @@ pub fn bounds(c: isize) -> EeWonRect {
     get(c).bounds
 }
 /// `mBounds.x = x; mBounds.y = y`.
-pub fn set_xy(c: isize, x: i32, y: i32) {
+pub(crate) fn set_xy(c: isize, x: i32, y: i32) {
     edit(c, |m| {
         m.bounds.x = x;
         m.bounds.y = y;
     });
 }
 /// `mBounds.height = h; mBounds.width = w`.
-pub fn set_wh(c: isize, w: i32, h: i32) {
+pub(crate) fn set_wh(c: isize, w: i32, h: i32) {
     edit(c, |m| {
         m.bounds.height = h;
         m.bounds.width = w;
@@ -163,7 +172,7 @@ pub fn set_control_id(c: isize, v: i32) {
     edit(c, |m| m.control_id = v);
 }
 /// `ComponentFlagSet(f)`.
-pub fn flag_set(c: isize, f: i32) -> bool {
+pub(crate) fn flag_set(c: isize, f: i32) -> bool {
     bits(c) & f != 0
 }
 /// `Right()`.
@@ -181,15 +190,15 @@ pub fn is_disabled(c: isize) -> bool {
     bits(c) & 0x80 != 0
 }
 /// `HasFocus()` (flag 0x10).
-pub fn has_focus(c: isize) -> bool {
+pub(crate) fn has_focus(c: isize) -> bool {
     bits(c) & 0x10 != 0
 }
 /// `mFocusId`.
-pub fn focus_id(c: isize) -> u8 {
+pub(crate) fn focus_id(c: isize) -> u8 {
     get(c).focus_id
 }
 /// `mFocusId = v`.
-pub fn set_focus_id(c: isize, v: u8) {
+pub(crate) fn set_focus_id(c: isize, v: u8) {
     edit(c, |m| m.focus_id = v);
 }
 /// `mInvalidState`.
@@ -197,7 +206,7 @@ pub fn invalid(c: isize) -> i8 {
     get(c).invalid
 }
 /// `mInvalidState = v`.
-pub fn set_invalid(c: isize, v: i8) {
+pub(crate) fn set_invalid(c: isize, v: i8) {
     edit(c, |m| m.invalid = v);
 }
 /// `mTimerFlags`.
@@ -209,7 +218,7 @@ pub fn set_timer(c: isize, v: i8) {
     edit(c, |m| m.timer = v);
 }
 /// `mExtraStuff != NULL`.
-pub fn has_extra(c: isize) -> bool {
+pub(crate) fn has_extra(c: isize) -> bool {
     get(c).extra != 0
 }
 /// `IsVisible()` (flag 0x1 clear).

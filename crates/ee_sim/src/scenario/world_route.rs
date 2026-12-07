@@ -5,8 +5,6 @@
 //! C++'s `EESMEffectRun`, made and freed by the Rust that runs an effect or a Create Units) and the float bits the
 //! scenario channels carry, and the packed points.
 
-use std::os::raw::c_long;
-
 use crate::scenario::ai_store::EE_SCENARIO_WK_AI_NEXT_ATTACK_NOW;
 use crate::scenario::ca_compose::EE_SCENARIO_WK_PLAYER;
 use crate::scenario::effect_text::{EE_SCENARIO_WY_CU_KILL_UNIT, EE_SCENARIO_WY_EFFECT_FIELDS};
@@ -81,7 +79,7 @@ pub fn ee_scenario_bits_f32(bits: i64) -> f32 {
 }
 
 /// Two longs as one value: `x` in the low 32 bits, `y` in the high (the reads' points; area.rs unpack).
-pub fn ee_scenario_pack_xy(x: c_long, y: c_long) -> i64 {
+pub fn ee_scenario_pack_xy(x: i32, y: i32) -> i64 {
     (x as u32 as i64) | (((y as u32) as u64) << 32) as i64
 }
 

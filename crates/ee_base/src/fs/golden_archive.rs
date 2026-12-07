@@ -8,7 +8,6 @@
 //! `golden_archive.txt` holds the first 40 sequences; `EE_FS_ARCHIVE_GOLDEN=<file> cargo test -p ee_fs
 //! golden_archive_replays_long_run` replays a whole file. Windows only (the native errors, the search order).
 
-use std::ffi::{c_long, c_ulong};
 use std::fmt::Write as _;
 use std::ptr;
 use std::sync::Mutex;
@@ -237,10 +236,7 @@ fn replay(golden: &str, tag: &str) -> Result<usize, String> {
                 }
                 let mut out = Vec::new();
                 let destination = unsafe { r.dir("out\\") };
-                // SAFETY: live records
-                let result = unsafe {
-                    extract_all_to(&mut *r.archives[k], &destination.0, &r.volume.0, &r.directory.0, &mut out)
-                };
+                let result = r.archives[k].extract_all_to(&destination.0, &r.volume.0, &r.directory.0, &mut out);
                 let text = String::from_utf8_lossy(&out).into_owned();
                 for mine in text.lines() {
                     let golden = lines[i];
@@ -289,17 +285,8 @@ unsafe fn line_of(r: &mut Replay, w: &[&str]) -> String {
     match w[0] {
         "create" => {
             let root = r.dir(DIRS[n(2) as usize]);
-            let mut pattern = PATTERNS[n(3) as usize].as_bytes().to_vec();
-            pattern.push(0);
-            let result = ee_fs_arch_create_walk(
-                a,
-                &root.0,
-                pattern.as_ptr().cast(),
-                n(4) as c_ulong,
-                n(5) != 0,
-                &r.volume.0,
-                &r.directory.0,
-            );
+            let pattern = std::ffi::CString::new(PATTERNS[n(3) as usize]).unwrap();
+            let result = (*a).create_walk(&root.0, &pattern, n(4) as u32, n(5) != 0, &r.volume.0, &r.directory.0);
             format!("create {k} {} {} {} {} = {result}", w[2], w[3], w[4], w[5])
         }
         "createl" => {
@@ -312,20 +299,16 @@ unsafe fn line_of(r: &mut Replay, w: &[&str]) -> String {
         "open" => format!("open {k} = {}", ee_fs_arch_open(a)),
         "close" => format!("close {k} = {}", ee_fs_arch_close(a)),
         "find" => {
-            let mut lowered = unhex(w[2]).to_ascii_lowercase();
+            let lowered = unhex(w[2]).to_ascii_lowercase();
             let lowered_text = Str::new(&lowered);
-            lowered.push(0);
-            let mut member = ptr::null_mut();
-            let result = ee_fs_arch_find(a, lowered.as_ptr().cast(), &mut member);
+            let (result, member) = (*a).find_member(&lowered);
             let mut out = format!("find {k} {} = {result}", w[2]);
-            if !member.is_null() {
+            if let Some(file) = member {
                 let mut spec = TempSpec::new();
-                ee_fs_basic_init(&mut spec.0);
-                ee_fs_spec_init(&mut spec.0, &r.volume.0, &r.directory.0);
-                ee_fs_arch_name_member(a, &mut spec.0, &lowered_text.0);
-                let file = Box::from_raw(member);
-                let _ =
-                    write!(out, " {} {} {}", file.length(), digest(file.contents()) as c_long, r.spec_text(&spec.0));
+                spec.0.basic_init();
+                spec.0.init(&r.volume.0, &r.directory.0);
+                (*a).name_member(&mut spec.0, &lowered_text.0);
+                let _ = write!(out, " {} {} {}", file.length(), digest(file.contents()) as i32, r.spec_text(&spec.0));
             }
             out
         }
@@ -362,7 +345,7 @@ unsafe fn line_of(r: &mut Replay, w: &[&str]) -> String {
             let j: usize = w[2].parse().unwrap();
             if j != k {
                 let from: *const EeFsArchiveObj = &*r.archives[j];
-                ee_fs_arch_assign(a, from);
+                (*a).assign(&*from);
             }
             format!("asg {k} {j}")
         }

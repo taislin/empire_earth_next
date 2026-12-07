@@ -3,7 +3,7 @@
 //! activate, count the screens, deactivate). The calls are Rust's (`direct`) but the rasterizer itself, a C++ static
 //! (`direct`, lle/GERasterizer.h).
 
-use std::ffi::{c_long, c_ulong, c_void};
+use std::ffi::c_void;
 
 use crate::ge::rastobj::ee_ge_rast_list;
 
@@ -12,8 +12,8 @@ ee_base::cpp_shims! {
     fn fonts_register_builtin() -> bool = direct::fonts_register_builtin;
     fn fonts_missing() = direct::fonts_missing;
     fn tnl_rasterizer() -> *mut c_void = direct::tnl_rasterizer;
-    fn activate(rasterizer: *mut c_void) -> c_long = direct::activate;
-    fn screen_count(rasterizer: *mut c_void) -> c_ulong = direct::screen_count;
+    fn activate(rasterizer: *mut c_void) -> i32 = direct::activate;
+    fn screen_count(rasterizer: *mut c_void) -> u32 = direct::screen_count;
     fn deactivate(rasterizer: *mut c_void) = direct::deactivate;
 }
 
@@ -21,7 +21,7 @@ ee_base::cpp_shims! {
 /// rasterizer, then the DX7 one.
 #[cfg(not(test))]
 mod direct {
-    use std::ffi::{c_long, c_ulong, c_void};
+    use std::ffi::c_void;
 
     use crate::dx7::rastobj::{ee_dx7r_deactivate, EeDx7Rasterizer};
     use crate::ge::rastobj::{ee_ge_rast_get, EeGeRastVal, EeGeRasterizer};
@@ -45,41 +45,37 @@ mod direct {
     }
 
     pub fn fonts_missing() {
-        // SAFETY: static strings
-        unsafe {
-            ee_base::error::ee_error_verify(
-                c"Graphics Engine.cpp".as_ptr(),
-                0,
-                c"PlatFontRegisterBuiltIn() (the fonts built into the program: PlatFontData.c)".as_ptr(),
-            )
-        }
+        ee_base::error::verify(
+            "Graphics Engine.cpp",
+            0,
+            "PlatFontRegisterBuiltIn() (the fonts built into the program: PlatFontData.c)",
+        );
     }
 
     pub fn tnl_rasterizer() -> *mut c_void {
         static TNL: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
         *TNL.get_or_init(|| {
+            let mut name = ee_base::ustring::EeUStringObj::from_str_bytes("Direct3D Hardware TnL");
+            let p = Box::into_raw(Box::new(CppRasterizer { rust: core::ptr::null_mut(), dx7: core::ptr::null_mut() }));
             // SAFETY: UString is one pointer to EeUString; ee_ge_game_rast_new copies the name via str_new_copy.
             unsafe {
-                let name = ee_base::ustring::ee_ustring_new_text(c"Direct3D Hardware TnL".as_ptr());
-                let p =
-                    Box::into_raw(Box::new(CppRasterizer { rust: core::ptr::null_mut(), dx7: core::ptr::null_mut() }));
-                let rust = crate::ge::game_hosts::ee_ge_game_rast_new(p.cast(), core::ptr::addr_of!(name).cast());
+                let rust = crate::ge::game_hosts::ee_ge_game_rast_new(p.cast(), core::ptr::from_ref(&name).cast());
                 (*p).rust = rust;
                 (*p).dx7 = crate::ge::game_hosts::ee_ge_game_dx7r_new(p.cast(), rust, true);
-                ee_base::ustring::ee_ustring_delete(name);
-                p as usize
+                name.free();
             }
+            p as usize
         }) as *mut c_void
     }
 
-    pub fn activate(rasterizer: *mut c_void) -> c_long {
+    pub fn activate(rasterizer: *mut c_void) -> i32 {
         // SAFETY: the rasterizer's Rust object
-        unsafe { crate::ge::rastobj::EeGeRasterizer::activate(of(rasterizer).rust) as c_long }
+        unsafe { crate::ge::rastobj::EeGeRasterizer::activate(of(rasterizer).rust) as i32 }
     }
 
-    pub fn screen_count(rasterizer: *mut c_void) -> c_ulong {
+    pub fn screen_count(rasterizer: *mut c_void) -> u32 {
         // SAFETY: as above
-        unsafe { ee_ge_rast_get(of(rasterizer).rust, EeGeRastVal::ScreenCount) as c_ulong }
+        unsafe { ee_ge_rast_get(of(rasterizer).rust, EeGeRastVal::ScreenCount) as u32 }
     }
 
     pub fn deactivate(rasterizer: *mut c_void) {
@@ -115,7 +111,7 @@ unsafe extern "C" fn shutdown(_forced: bool) {
 
 /// `GEInitialize`: always 0 (`kErrorOK`). A built-in font that does not register stops the game (ESVerify): its
 /// fonts would fall back to another face, or with none have no platform font and a height of 0.
-pub fn initialize<C: GeStartCpp, L: GeStartLists>(c: &mut C, lists: &mut L) -> c_long {
+pub fn initialize<C: GeStartCpp, L: GeStartLists>(c: &mut C, lists: &mut L) -> i32 {
     lists.register_shutdown(shutdown);
     if !c.fonts_register_builtin() {
         c.fonts_missing();
@@ -132,7 +128,7 @@ pub fn initialize<C: GeStartCpp, L: GeStartLists>(c: &mut C, lists: &mut L) -> c
 
 /// `GEInitialize(directory, instance)` (neither is read: the instance went to GEScreen::sInstance, which nothing read).
 #[cfg(not(test))]
-pub fn ee_ge_initialize(_instance: *mut c_void) -> c_long {
+pub fn ee_ge_initialize(_instance: *mut c_void) -> i32 {
     initialize(&mut ee_base::shim::ShimFfi, &mut Lists)
 }
 

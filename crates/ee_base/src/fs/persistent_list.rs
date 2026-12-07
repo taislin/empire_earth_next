@@ -3,6 +3,8 @@
 //! objects (`FSPersistent`, with their virtual `CreateDefault` and destructor): the registry keeps their pointers
 //! by tag and C++ makes the virtual calls.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::sync::Mutex;

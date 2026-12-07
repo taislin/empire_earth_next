@@ -29,37 +29,24 @@ impl SeplHost for Host {
 
 use std::sync::Arc;
 
-use crate::screens::handle_table::HandleTable;
-
-/// The map tab (opaque handle type).
-pub struct EeScreensSeMap;
-
-static TABS: HandleTable<Arc<MapTab>> = HandleTable::new();
-
 /// `EEUIFSEMap`'s constructor: every control made on `form` from the control index `*index` (advanced); `shell` is
 /// the C++ `EEUIFSEMap` (the create button's and the elevation file event's). Freed by `ee_screens_semp_free`.
-pub fn ee_screens_semp_new(shell: *mut c_void, form: *mut c_void, index: &mut u32) -> *mut EeScreensSeMap {
-    let t = MapTab::new(&mut Host, shell as usize, form as usize, index);
-    TABS.insert(Arc::new(t)) as *mut EeScreensSeMap
+pub fn ee_screens_semp_new(shell: *mut c_void, form: *mut c_void, index: &mut u32) -> Arc<MapTab> {
+    Arc::new(MapTab::new(&mut Host, shell as usize, form as usize, index))
 }
 
 /// The destructor: every control deleted (the original's order), the object freed.
-pub fn ee_screens_semp_free(tab: *mut EeScreensSeMap) {
-    if let Some(b) = TABS.remove(tab as usize) {
-        b.destroy(&mut Host);
-    }
+pub fn ee_screens_semp_free(tab: &MapTab) {
+    tab.destroy(&mut Host);
 }
 
 /// One of the tab's members (`EE_SCREENS_SEMP_ENTER` ...) with its argument `a`.
-pub fn ee_screens_semp_call(tab: *const EeScreensSeMap, what: u32, a: i32) {
-    let Some(t) = TABS.cloned(tab as usize) else {
-        return;
-    };
+pub fn ee_screens_semp_call(tab: &MapTab, what: u32, a: i32) {
     let h = &mut Host;
     match what {
-        EE_SCREENS_SEMP_ENTER => t.enter(h),
-        EE_SCREENS_SEMP_CREATE_MAP => t.create_map(h),
-        EE_SCREENS_SEMP_SHOW_ELEVATION => t.show_elevation(h, a != 0),
+        EE_SCREENS_SEMP_ENTER => tab.enter(h),
+        EE_SCREENS_SEMP_CREATE_MAP => tab.create_map(h),
+        EE_SCREENS_SEMP_SHOW_ELEVATION => tab.show_elevation(h, a != 0),
         _ => {}
     }
 }

@@ -23,13 +23,14 @@ use crate::platlock::PlatLock;
 use crate::status::*;
 use crate::thread::EeWonOpContainer;
 
-/// A C++ call on an op (`AsyncOp*`).
-pub type EeWonAsyncOpFn = Option<unsafe extern "C" fn(op: *mut c_void)>;
-/// A C++ call on a completion (`CompletionBase<AsyncOpPtr>*`).
-pub type EeWonAsyncOpCompletionFn = Option<unsafe extern "C" fn(completion: *mut c_void)>;
+/// A call on an op (`AsyncOp*`).
+pub type EeWonAsyncOpFn = Option<unsafe fn(op: *mut c_void)>;
+/// A safe call on an op (`AsyncOp*`).
+pub type EeWonAsyncOpSafeFn = Option<fn(op: *mut c_void)>;
+/// A call on a completion (`CompletionBase<AsyncOpPtr>*`).
+pub type EeWonAsyncOpCompletionFn = Option<unsafe fn(completion: *mut c_void)>;
 
-/// What the op object calls back in the C++. One static table serves every op.
-#[repr(C)]
+/// What the op object calls back in the host. One static table serves every op.
 #[derive(Clone, Copy)]
 pub struct EeWonAsyncOpHooks {
     /// the virtual `RunHook`
@@ -37,28 +38,28 @@ pub struct EeWonAsyncOpHooks {
     /// the virtual `CleanupHook`
     pub cleanup_hook: EeWonAsyncOpFn,
     /// `WONAPICore::QueueOp` (an op without a container)
-    pub core_queue: EeWonAsyncOpFn,
+    pub core_queue: EeWonAsyncOpSafeFn,
     /// `WONAPICore::AddTimerOp(op, timeout)`
-    pub timer_add: Option<unsafe extern "C" fn(op: *mut c_void, timeout: u32)>,
+    pub timer_add: Option<fn(op: *mut c_void, timeout: u32)>,
     /// `WONAPICore::RemoveTimerOp(op)`
-    pub timer_remove: EeWonAsyncOpFn,
+    pub timer_remove: EeWonAsyncOpSafeFn,
     /// `completion->AddRef()`, `completion->Release()`
     pub completion_add_ref: EeWonAsyncOpCompletionFn,
     pub completion_release: EeWonAsyncOpCompletionFn,
-    /// `completion->Complete(op)` (the C++ makes the `AsyncOpPtr`)
-    pub completion_call: Option<unsafe extern "C" fn(completion: *mut c_void, op: *mut c_void)>,
+    /// `completion->Complete(op)` (the host makes the `AsyncOpPtr`)
+    pub completion_call: Option<unsafe fn(completion: *mut c_void, op: *mut c_void)>,
     /// `op->AddRef()`, `op->Release()`, `op->Kill(true)` (the tracker's)
     pub op_add_ref: EeWonAsyncOpFn,
     pub op_release: EeWonAsyncOpFn,
-    pub op_kill: EeWonAsyncOpFn,
+    pub op_kill: EeWonAsyncOpSafeFn,
     /// `object->AddRef()`, `object->Release()` on any `RefCount*` (the op base's objects: sockets, contexts)
     pub ref_add: EeWonAsyncOpFn,
     pub ref_release: EeWonAsyncOpFn,
-    /// `new RustCompletion(body)`: a C++ completion (no reference taken yet, as a `new` one) whose `Complete` runs
+    /// `new RustCompletion(body)`: a completion (no reference taken yet, as a `new` one) whose `Complete` runs
     /// [`ee_won_completion_run`] and whose deletion frees the body ([`ee_won_completion_free`])
     pub new_completion: Option<unsafe extern "C" fn(body: *mut EeWonCompletion) -> *mut c_void>,
     /// the virtual `AsyncOpWithTracker::CallbackHook(child, param)` of `op`
-    pub callback_hook: Option<unsafe extern "C" fn(op: *mut c_void, child: *mut c_void, param: i32) -> bool>,
+    pub callback_hook: Option<unsafe fn(op: *mut c_void, child: *mut c_void, param: i32) -> bool>,
 }
 
 /// A completion's call in Rust (round 24): what the C++ `RustCompletion` runs when completed (with the op, an
@@ -231,6 +232,12 @@ impl EeWonAsyncOp {
         }
     }
 
+    fn call_safe(&self, hook: EeWonAsyncOpSafeFn) {
+        if let Some(h) = hook {
+            h(self.op);
+        }
+    }
+
     pub fn status(&self) -> Status {
         self.status.load(Relaxed) as Status
     }
@@ -355,7 +362,7 @@ impl EeWonAsyncOp {
             // SAFETY: the container outlives the ops queued in it (the C++ contract)
             unsafe { (*c).queue(self.op as usize) };
         } else {
-            self.call(self.hooks.core_queue);
+            self.call_safe(self.hooks.core_queue);
         }
     }
 
@@ -394,7 +401,7 @@ impl EeWonAsyncOp {
             return;
         }
         held.leave();
-        self.call(self.hooks.timer_remove);
+        self.call_safe(self.hooks.timer_remove);
         self.call(self.hooks.cleanup_hook);
         let c = self.completion.load(Relaxed);
         if c.is_null() {
@@ -422,8 +429,7 @@ impl EeWonAsyncOp {
         match self.state().after_run_hook() {
             TimerAction::Arm => {
                 if let Some(h) = self.hooks.timer_add {
-                    // SAFETY: the hooks' contract
-                    unsafe { h(self.op, self.timeout()) };
+                    h(self.op, self.timeout());
                 }
             }
             TimerAction::TimeOutNow => self.finish(WS_TIMED_OUT),
@@ -453,8 +459,7 @@ impl EeWonAsyncOp {
         let arm = self.locked(|s| s.run_as_timer(timeout, ops::tick()));
         if arm {
             if let Some(h) = self.hooks.timer_add {
-                // SAFETY: the hooks' contract
-                unsafe { h(self.op, timeout) };
+                h(self.op, timeout);
             }
         }
     }
@@ -554,7 +559,9 @@ impl EeWonOpTracker {
                 }
                 e.remove(0).1
             };
-            self.call(self.hooks.op_kill, op);
+            if let Some(h) = self.hooks.op_kill {
+                h(op);
+            }
             self.call(self.hooks.op_release, op);
         }
     }

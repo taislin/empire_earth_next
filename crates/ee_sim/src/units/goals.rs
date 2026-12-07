@@ -13,8 +13,6 @@
 // `c_long` and `c_ulong` are 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use std::os::raw::{c_long, c_ulong};
-
 use crate::units::goal_obj;
 use crate::units::rust_goal::{EE_UNITS_GOAL_CLONE, EE_UNITS_GOAL_SET_OWNER, EE_UNITS_GOAL_START, EE_UNITS_GOAL_SUITS};
 
@@ -29,18 +27,16 @@ pub struct EeUnitsGoalQueue {
 /// A queue's timer (`mStartTime`, `mTime`, `mStarted`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GoalTimer {
-    pub start: c_ulong,
-    pub time: c_ulong,
+    pub start: u32,
+    pub time: u32,
     pub started: bool,
 }
 
 /// The game time (`gPhysics->mGameTime`; 0 without a world).
-fn game_time() -> c_ulong {
+fn game_time() -> u32 {
     #[cfg(not(test))]
     {
-        // SAFETY: the queues are used by the simulation holding the world
-        let t = unsafe { crate::world::WorldRead::begin() };
-        crate::world::WorldView::global(&t).map_or(0, |w| w.game_time() as c_long as c_ulong)
+        goal_obj::game_time()
     }
     #[cfg(test)]
     {
@@ -63,19 +59,13 @@ pub struct Goals;
 
 impl GoalWorld for Goals {
     fn clone_goal(&mut self, goal: u64) -> u64 {
-        // SAFETY: a live goal of a queue
-        unsafe {
-            goal_obj::call(EE_UNITS_GOAL_CLONE, goal, 0, u64::from(goal_obj::base(goal).b1c), std::ptr::null_mut())
-                as u64
-        }
+        goal_obj::invoke(goal, EE_UNITS_GOAL_CLONE, (0, u64::from(goal_obj::goal_b1c(goal)))) as u64
     }
     fn set_owner(&mut self, goal: u64, unit: u64) {
-        // SAFETY: as above
-        unsafe { goal_obj::call(EE_UNITS_GOAL_SET_OWNER, goal, unit, 0, std::ptr::null_mut()) };
+        goal_obj::invoke(goal, EE_UNITS_GOAL_SET_OWNER, (unit, 0));
     }
     fn delete(&mut self, goal: u64) {
-        // SAFETY: a goal the queue held, no longer listed
-        unsafe { goal_obj::goal_delete(goal) };
+        goal_obj::delete_goal(goal);
     }
 }
 
@@ -85,16 +75,16 @@ impl EeUnitsGoalQueue {
     /// # Safety
     /// `q` (and `other`) are live queues.
     pub unsafe fn clear(q: *mut EeUnitsGoalQueue, w: &mut dyn GoalWorld) {
-        // SAFETY (each access): the live queue; a goal's destroy may read it (never free it)
-        let n = unsafe { (*q).goals.len() };
-        for i in 0..n {
-            let goals = unsafe { &(*q).goals };
-            let goal = goals.get(i).copied().unwrap_or(0);
-            if goal != 0 {
-                w.delete(goal);
-            }
-        }
+        // SAFETY: the live queue; no reference is held across `w.delete` (a goal's destroy may read the queue)
         unsafe {
+            let n = (*q).goals.len();
+            for i in 0..n {
+                let goals = &(*q).goals;
+                let goal = goals.get(i).copied().unwrap_or(0);
+                if goal != 0 {
+                    w.delete(goal);
+                }
+            }
             (*q).goals.clear();
             (*q).timer = GoalTimer::default();
         }
@@ -109,17 +99,21 @@ impl EeUnitsGoalQueue {
         if std::ptr::eq(q, other) {
             return;
         }
-        // SAFETY (each access): two live queues
-        unsafe { (*q).unit = (*other).unit };
-        Self::clear(q, w);
-        let n = unsafe { (*other).goals.len() };
-        unsafe { (*q).goals = vec![0; n] };
-        for i in (0..n).rev() {
-            let copy = w.clone_goal(unsafe { (&(*other).goals)[i] });
-            unsafe { (&mut (*q).goals)[i] = copy };
-            w.set_owner(copy, unsafe { (*q).unit });
+        // SAFETY: two live queues; no reference is held across `w.*` calls
+        unsafe {
+            let unit = (*other).unit;
+            (*q).unit = unit;
+            Self::clear(q, w);
+            let n = (*other).goals.len();
+            (*q).goals = vec![0; n];
+            for i in (0..n).rev() {
+                let src = (&(*other).goals)[i];
+                let copy = w.clone_goal(src);
+                (&mut (*q).goals)[i] = copy;
+                w.set_owner(copy, unit);
+            }
+            (*q).timer = (*other).timer;
         }
-        unsafe { (*q).timer = (*other).timer };
     }
 
     /// `mGoals.size()`.
@@ -138,12 +132,12 @@ impl EeUnitsGoalQueue {
     }
 
     /// `GetTimeLeft()` at the game time.
-    pub fn time_left_now(&self) -> c_ulong {
+    pub fn time_left_now(&self) -> u32 {
         self.time_left(game_time())
     }
 
     /// `AddTime(inTime)` at the game time.
-    pub fn add_time_now(&mut self, time: c_long) {
+    pub fn add_time_now(&mut self, time: i32) {
         self.add_time(time, game_time());
     }
 
@@ -158,7 +152,7 @@ impl EeUnitsGoalQueue {
     }
 
     /// `GetTimeLeft()` (0x205807): the time left on the running timer, 0 when stopped.
-    pub fn time_left(&self, now: c_ulong) -> c_ulong {
+    pub fn time_left(&self, now: u32) -> u32 {
         if self.timer.started {
             self.timer.time.wrapping_sub(now).wrapping_add(self.timer.start)
         } else {
@@ -167,12 +161,12 @@ impl EeUnitsGoalQueue {
     }
 
     /// `AddTime(inTime)` (0x205821): the timer started now the first time, then lengthened.
-    pub fn add_time(&mut self, time: c_long, now: c_ulong) {
+    pub fn add_time(&mut self, time: i32, now: u32) {
         if !self.timer.started {
             self.timer.started = true;
             self.timer.start = now;
         }
-        self.timer.time = self.timer.time.wrapping_add(time as c_ulong);
+        self.timer.time = self.timer.time.wrapping_add(time as u32);
     }
 
     /// `Insert(inIndex, inGoal)` (0x205843): at the index (appended past the end), owned by the unit.
@@ -190,19 +184,13 @@ impl EeUnitsGoalQueue {
     /// # Safety
     /// `q` (and `other`) are live queues.
     pub unsafe fn pop_delete(q: *mut EeUnitsGoalQueue, front: bool, w: &mut dyn GoalWorld) {
-        // SAFETY (each access): the live queue
-        let goal = unsafe {
-            if front {
-                (*q).goals.first().copied()
-            } else {
-                (*q).goals.last().copied()
-            }
-        };
-        let Some(goal) = goal else { return };
-        if goal != 0 {
-            w.delete(goal);
-        }
+        // SAFETY: the live queue; no reference is held across `w.delete`
         unsafe {
+            let goal = if front { (*q).goals.first().copied() } else { (*q).goals.last().copied() };
+            let Some(goal) = goal else { return };
+            if goal != 0 {
+                w.delete(goal);
+            }
             if front {
                 (*q).goals.remove(0);
             } else {
@@ -214,12 +202,51 @@ impl EeUnitsGoalQueue {
 
 /// A unit's goal queues in index order (its `mGoalQueues`' queue pointers; none for another unit).
 pub fn unit_queues(unit: u64) -> Vec<*mut EeUnitsGoalQueue> {
-    // SAFETY: the callers hold the world
-    let t = unsafe { crate::world::WorldRead::begin() };
-    // SAFETY: a live unit handle
-    unsafe { crate::world::UnitView::of(&t, unit) }
-        .map(|u| u.goal_queues().into_iter().map(|q| q as usize as *mut EeUnitsGoalQueue).collect())
-        .unwrap_or_default()
+    crate::units::rec::with_unit(unit, |u| {
+        u.goal_queues().iter().map(|&q| std::ptr::with_exposed_provenance_mut(q)).collect()
+    })
+    .unwrap_or_default()
+}
+
+pub(crate) fn with_queue<R>(unit: u64, index: usize, f: impl FnOnce(&mut EeUnitsGoalQueue) -> R) -> Option<R> {
+    // SAFETY: a live queue of the unit
+    unit_queues(unit).get(index).map(|q| f(unsafe { &mut **q }))
+}
+
+fn clear_unit_queue(unit: u64, index: usize, w: &mut dyn GoalWorld) {
+    let Some(n) = with_queue(unit, index, |q| q.goals.len()) else { return };
+    for i in 0..n {
+        let goal = with_queue(unit, index, |q| q.goals.get(i).copied().unwrap_or(0)).unwrap_or(0);
+        if goal != 0 {
+            w.delete(goal);
+        }
+    }
+    with_queue(unit, index, |q| {
+        q.goals.clear();
+        q.timer = GoalTimer::default();
+    });
+}
+
+/// Clears goal queue `index` on `unit` (`Clear()`).
+#[cfg(not(test))]
+pub(crate) fn clear_queue(unit: u64, index: usize) {
+    clear_unit_queue(unit, index, &mut Goals);
+}
+
+fn pop_delete_unit_queue(unit: u64, index: usize, front: bool, w: &mut dyn GoalWorld) {
+    let goal =
+        with_queue(unit, index, |q| if front { q.goals.first().copied() } else { q.goals.last().copied() }).flatten();
+    let Some(goal) = goal else { return };
+    if goal != 0 {
+        w.delete(goal);
+    }
+    with_queue(unit, index, |q| {
+        if front {
+            q.goals.remove(0);
+        } else {
+            q.goals.pop();
+        }
+    });
 }
 
 /// `GetQueueGoals(index).size()` of a unit, when it has the queue.
@@ -230,8 +257,7 @@ pub fn queue_len(unit: u64, index: usize) -> Option<usize> {
     }
     #[cfg(not(test))]
     {
-        // SAFETY: a live queue of the unit
-        unit_queues(unit).get(index).map(|q| unsafe { (**q).goals.len() })
+        with_queue(unit, index, |q| q.goals.len())
     }
 }
 
@@ -263,8 +289,7 @@ pub fn save(q: &EeUnitsGoalQueue, host: &mut dyn GoalQueueHost) -> i32 {
         if result != 0 {
             return result;
         }
-        // SAFETY: a live goal of the queue
-        let kind = if *goal != 0 { unsafe { goal_obj::base(*goal).kind } } else { 0 };
+        let kind = if *goal != 0 { goal_obj::goal_kind_at(*goal as usize) } else { 0 };
         result = host.write_u8(kind);
         if result == 0 {
             result = host.save_goal(*goal);
@@ -297,37 +322,38 @@ pub unsafe fn load(q: *mut EeUnitsGoalQueue, host: &mut dyn GoalQueueHost, w: &m
     if result != 0 {
         return result;
     }
-    for _ in 0..count {
-        if result != 0 {
-            return result;
-        }
-        let mut kind = 0u8;
-        result = host.read_u8(&mut kind);
-        if result != 0 {
-            continue;
-        }
-        let mut goal = 0u64;
-        result = host.load_goal(kind, &mut goal);
-        if result == 0 {
-            // SAFETY: the live queue
-            unsafe { (*q).goals.push(goal) };
-        }
-    }
-    if result == 0 {
-        // SAFETY (each access): the live queue
-        let mut timer = unsafe { (*q).timer };
-        let mut start = timer.start as u32;
-        result = host.read_u32(&mut start);
-        timer.start = start as c_ulong;
-        if result == 0 {
-            let mut time = timer.time as u32;
-            result = host.read_u32(&mut time);
-            timer.time = time as c_ulong;
+    // SAFETY: live queue; no reference is held across `host.*` calls
+    unsafe {
+        for _ in 0..count {
+            if result != 0 {
+                return result;
+            }
+            let mut kind = 0u8;
+            result = host.read_u8(&mut kind);
+            if result != 0 {
+                continue;
+            }
+            let mut goal = 0u64;
+            result = host.load_goal(kind, &mut goal);
             if result == 0 {
-                result = host.read_bool(&mut timer.started);
+                (*q).goals.push(goal);
             }
         }
-        unsafe { (*q).timer = timer };
+        if result == 0 {
+            let mut timer = (*q).timer;
+            let mut start = timer.start as u32;
+            result = host.read_u32(&mut start);
+            timer.start = start as u32;
+            if result == 0 {
+                let mut time = timer.time as u32;
+                result = host.read_u32(&mut time);
+                timer.time = time as u32;
+                if result == 0 {
+                    result = host.read_bool(&mut timer.started);
+                }
+            }
+            (*q).timer = timer;
+        }
     }
     result
 }
@@ -336,19 +362,16 @@ pub unsafe fn load(q: *mut EeUnitsGoalQueue, host: &mut dyn GoalQueueHost, w: &m
 /// 0x605780 inlined): every started, non-empty queue in index order expires (cleared, its timer stopped) when the
 /// game time reaches its start plus its time (wrapping `unsigned long`s), then the unit's goals are refreshed. The
 /// queues are read again for each index (the refresh may change them).
-pub fn update_unit(unit: u64, now: c_ulong, host: &mut dyn GoalQueueHost, w: &mut dyn GoalWorld) {
+pub fn update_unit(unit: u64, now: u32, host: &mut dyn GoalQueueHost, w: &mut dyn GoalWorld) {
     let mut index = 0usize;
-    loop {
-        let queues = unit_queues(unit);
-        let Some(q) = queues.get(index).copied() else { break };
+    while let Some((timer, len)) = with_queue(unit, index, |q| (q.timer, q.goals.len())) {
+        let current = index;
         index += 1;
-        // SAFETY: a live queue of the unit
-        let (timer, len) = unsafe { ((*q).timer, (*q).goals.len()) };
         if !timer.started || len == 0 {
             continue;
         }
         if now >= timer.start.wrapping_add(timer.time) {
-            unsafe { EeUnitsGoalQueue::clear(q, w) };
+            clear_unit_queue(unit, current, w);
         }
         host.refresh();
     }
@@ -384,28 +407,23 @@ pub fn load_goal_record(records: &mut dyn GoalRecords, kind: u8, goal: &mut u64)
     result
 }
 
-/// The C++ goal body's file context (EEUGRust.cpp's `EEGoalContext`: the file, the text, the dump; one pointer
-/// each, in that order): what the registered goal host's file cases read.
-#[repr(C)]
-struct GoalFileContext {
-    file: *mut std::ffi::c_void,
-    text: *mut std::ffi::c_void,
-    dump: *mut std::ffi::c_void,
-}
-
 /// The game's goal records over a C++ `FSFile*` and the save's version.
 struct FileRecords {
     file: *mut std::ffi::c_void,
-    major: c_ulong,
-    minor: c_ulong,
+    major: u32,
+    minor: u32,
 }
 
 impl FileRecords {
     fn body(&mut self, op: i32, goal: u64) -> i32 {
-        let mut context = GoalFileContext { file: self.file, text: std::ptr::null_mut(), dump: std::ptr::null_mut() };
+        let mut context = crate::units::rust_goal::EeUnitsGoalContext {
+            file: self.file,
+            text: std::ptr::null_mut(),
+            dump: std::ptr::null_mut(),
+        };
         // SAFETY: a live goal; the context lives across the call (EEUGRust::Load/Save's `Goal(op, this, major, minor,
         // NULL, &file)`)
-        unsafe {
+        {
             goal_obj::call_in(op, goal, self.major as u64, self.minor as u64, std::ptr::addr_of_mut!(context).cast())
                 as i32
         }
@@ -423,8 +441,7 @@ impl GoalRecords for FileRecords {
         self.body(crate::units::rust_goal::EE_UNITS_GOAL_SAVE, goal)
     }
     fn delete(&mut self, goal: u64) {
-        // SAFETY: the goal just made and failed, owned by no one
-        unsafe { goal_obj::goal_delete(goal) }
+        goal_obj::delete_goal(goal);
     }
 }
 
@@ -470,7 +487,7 @@ impl<R: GoalRecords> GoalQueueHost for FileQueueHost<R> {
     }
 }
 
-fn file_host(file: *mut std::ffi::c_void, major: c_ulong, minor: c_ulong, unit: u64) -> FileQueueHost<FileRecords> {
+fn file_host(file: *mut std::ffi::c_void, major: u32, minor: u32, unit: u64) -> FileQueueHost<FileRecords> {
     FileQueueHost { file: ee_base::fs::CppFile(file), records: FileRecords { file, major, minor }, unit }
 }
 
@@ -506,18 +523,8 @@ pub unsafe fn ee_units_gq_free(q: *mut EeUnitsGoalQueue) {
 }
 
 /// `EEGoalQueueContainer::Save(major, minor, file)` (`save` over the C++ file): the status.
-///
-/// # Safety
-/// The pointer arguments are live (the caller's contract).
-pub unsafe fn ee_units_gq_save_file(
-    q: *const EeUnitsGoalQueue,
-    file: *mut std::ffi::c_void,
-    major: c_ulong,
-    minor: c_ulong,
-) -> c_long {
-    // SAFETY: live queue and file
-    let q = unsafe { &*q };
-    save(q, &mut file_host(file, major, minor, q.unit)) as c_long
+pub fn ee_units_gq_save_file(q: &EeUnitsGoalQueue, file: *mut std::ffi::c_void, major: u32, minor: u32) -> i32 {
+    save(q, &mut file_host(file, major, minor, q.unit)) as i32
 }
 
 /// `EEGoalQueueContainer::Load(major, minor, file)` (`load` over the C++ file): the status.
@@ -527,13 +534,14 @@ pub unsafe fn ee_units_gq_save_file(
 pub unsafe fn ee_units_gq_load_file(
     q: *mut EeUnitsGoalQueue,
     file: *mut std::ffi::c_void,
-    major: c_ulong,
-    minor: c_ulong,
-) -> c_long {
+    major: u32,
+    minor: u32,
+) -> i32 {
     // SAFETY: live queue and file
-    let unit = unsafe { (*q).unit };
-    // SAFETY: live queue and file
-    unsafe { load(q, &mut file_host(file, major, minor, unit), &mut Goals) as c_long }
+    unsafe {
+        let unit = (*q).unit;
+        load(q, &mut file_host(file, major, minor, unit), &mut Goals) as i32
+    }
 }
 
 /// The unit's goal queues' per-tick update (`update_unit`, the refresh the unit's `RefreshGoals` and
@@ -545,32 +553,28 @@ pub fn ee_units_goal_queues_tick(unit: u64) {
 // ---- the unit's goal calls (EEComplexUnit's GetQueuedGoal, RefreshGoals, RefreshActiveGoal, SetGoal,
 // DropUnsuitedGoals over its queues and its mGoalState and mActiveGoal)
 
-/// A pointer member of the complex unit `unit` at `offset` set to `value`.
-fn set_unit_pointer(unit: u64, offset: u64, value: u64) {
-    // SAFETY: a live complex unit's pointer member (the layout's offset); no reference to it is held
-    unsafe { *((unit as usize + offset as usize) as *mut usize) = value as usize };
-}
-
 fn set_goal_state(unit: u64, goal: u64) {
-    set_unit_pointer(unit, crate::world::layout::layout().complex_goal_state, goal);
+    crate::units::rec::with_unit_mut(unit, |u| {
+        u.complex.mGoalState = crate::ids::GoalId::from_raw(goal);
+    });
 }
 
 fn set_active_goal(unit: u64, goal: u64) {
-    set_unit_pointer(unit, crate::world::layout::layout().complex_active_goal, goal);
+    crate::units::rec::with_unit_mut(unit, |u| {
+        u.complex.mActiveGoal = crate::ids::GoalId::from_raw(goal);
+    });
 }
 
 /// Whether a goal is an automatic waypoint (a location goal with `mIsAutoWaypoint`).
 fn is_auto_waypoint(goal: u64) -> bool {
-    // SAFETY: a live goal
     goal != 0
-        && unsafe { goal_obj::base(goal).kind } == crate::units::location::GOAL_LOCATION
+        && goal_obj::goal_kind_at(goal as usize) == crate::units::location::GOAL_LOCATION
         && crate::units::location::get(goal).auto_waypoint
 }
 
 /// `GetQueuedGoal(inIndex)`: the queue's first goal (0: no such queue or none).
 pub fn queued_goal(unit: u64, index: usize) -> u64 {
-    // SAFETY: a live queue of the unit
-    unit_queues(unit).get(index).map_or(0, |q| unsafe { (**q).goals.first().copied().unwrap_or(0) })
+    with_queue(unit, index, |q| q.goals.first().copied().unwrap_or(0)).unwrap_or(0)
 }
 
 /// `RefreshGoals()`: the current goal is the main queue's first; it.
@@ -582,9 +586,7 @@ pub fn refresh_goals(unit: u64) -> u64 {
 
 /// `RefreshActiveGoal()`: the active goal is the main queue's first goal that is no automatic waypoint.
 pub fn refresh_active_goal(unit: u64) {
-    let queues = unit_queues(unit);
-    // SAFETY: the unit's live main queue (the C++ indexed it unchecked)
-    let goals = queues.first().map(|q| unsafe { (**q).goals.clone() }).unwrap_or_default();
+    let goals = with_queue(unit, 0, |q| q.goals.clone()).unwrap_or_default();
     let active = goals.into_iter().find(|g| !is_auto_waypoint(*g)).unwrap_or(0);
     set_active_goal(unit, active);
 }
@@ -593,46 +595,37 @@ pub fn refresh_active_goal(unit: u64) {
 /// (restarted at the unit's action) or else dropped with its leading automatic waypoints; on the main queue it is
 /// the current goal and, unless an automatic waypoint, the active one.
 pub fn set_goal(unit: u64, goal: u64, keep: bool, index: usize, w: &mut dyn GoalWorld) {
-    let Some(q) = unit_queues(unit).get(index).copied() else { return };
-    // SAFETY (each access): the unit's live queue and goals
-    if unsafe { !(*q).goals.is_empty() } {
+    let Some(non_empty) = with_queue(unit, index, |q| !q.goals.is_empty()) else { return };
+    if non_empty {
         if keep {
-            let front = unsafe { (&(*q).goals)[0] };
-            // SAFETY: the world held by the caller
-            let t = unsafe { crate::world::WorldRead::begin() };
-            let action = unsafe { crate::world::UnitView::of(&t, unit) }.map_or(0, |u| u.command_type());
-            unsafe {
-                goal_obj::base(front).action = action as c_ulong;
-                goal_obj::base(front).path_attempts = 0;
-                goal_obj::call(
-                    crate::units::rust_goal::EE_UNITS_GOAL_SET_PATH_ATTEMPTS,
-                    front,
-                    0,
-                    0,
-                    std::ptr::null_mut(),
-                );
+            if let Some(front) = with_queue(unit, index, |q| q.goals.first().copied()).flatten() {
+                let action = goal_obj::with_world_read(|t| {
+                    crate::units::rec::unit_view(t, unit).map_or(0, |u| u.command_type())
+                });
+                goal_obj::goal_set_action(front, action);
+                goal_obj::goal_set_path_attempts(front, 0);
+                goal_obj::invoke(front, crate::units::rust_goal::EE_UNITS_GOAL_SET_PATH_ATTEMPTS, (0, 0));
             }
         } else {
             if index < 1 {
                 set_active_goal(unit, 0);
             }
             while is_auto_waypoint(queued_goal(unit, index)) {
-                unsafe { EeUnitsGoalQueue::pop_delete(q, true, w) };
+                pop_delete_unit_queue(unit, index, true, w);
             }
-            if unsafe { !(*q).goals.is_empty() } {
-                unsafe { EeUnitsGoalQueue::pop_delete(q, true, w) };
+            if with_queue(unit, index, |q| !q.goals.is_empty()).unwrap_or(false) {
+                pop_delete_unit_queue(unit, index, true, w);
             }
         }
     }
-    unsafe { (*q).insert_owned(0, goal, w) };
-    // SetIsFiringHigh(false)
-    // SAFETY: as above
-    let t = unsafe { crate::world::WorldRead::begin() };
-    if let Some(u) = unsafe { crate::world::UnitView::of(&t, unit) } {
-        let cx = u.complex().ptr() as *mut crate::world::unit_fields::EeUnitsComplexUnitFields;
-        // SAFETY: the live unit's record
-        unsafe { (*cx).mIsFiringHigh = false };
+    if let Some(owner) = with_queue(unit, index, |q| {
+        q.goals.insert(0, goal);
+        q.unit
+    }) {
+        w.set_owner(goal, owner);
     }
+    // SetIsFiringHigh(false)
+    crate::units::rec::with_unit_mut(unit, |u| u.complex.mIsFiringHigh = false);
     if index != 0 {
         return;
     }
@@ -645,16 +638,15 @@ pub fn set_goal(unit: u64, goal: u64, keep: bool, index: usize, w: &mut dyn Goal
 /// `DropUnsuitedGoals(inIndex)` (0x1fbf66): the queue's front goals that no longer suit the unit deleted, then the
 /// current goal and (when any went) the active one refreshed.
 pub fn drop_unsuited_goals(unit: u64, index: usize, w: &mut dyn GoalWorld) {
-    let Some(q) = unit_queues(unit).get(index).copied() else { return };
+    if with_queue(unit, index, |_| ()).is_none() {
+        return;
+    }
     let mut popped = false;
-    // SAFETY (each access): the unit's live queue and goals
-    while let Some(front) = unsafe { (*q).goals.first().copied() } {
-        if unsafe { goal_obj::call(crate::units::rust_goal::EE_UNITS_GOAL_SUITS, front, unit, 0, std::ptr::null_mut()) }
-            != 0
-        {
+    while let Some(front) = with_queue(unit, index, |q| q.goals.first().copied()).flatten() {
+        if goal_obj::invoke(front, crate::units::rust_goal::EE_UNITS_GOAL_SUITS, (unit, 0)) != 0 {
             break;
         }
-        unsafe { EeUnitsGoalQueue::pop_delete(q, true, w) };
+        pop_delete_unit_queue(unit, index, true, w);
         popped = true;
     }
     refresh_goals(unit);
@@ -682,19 +674,13 @@ pub fn ee_units_unit_refresh_active_goal(unit: u64) {
 /// the goal appended to queue `index`, its owner the queue's unit, the goals refreshed, then the active goal.
 #[cfg(not(test))]
 pub fn ee_units_unit_queue_goal(unit: u64, goal: u64, index: u32) {
-    let q = unit_queues(unit)[index as usize];
-    // SAFETY: the unit's live queue and the new goal
-    unsafe {
-        (&mut *q).goals.push(goal);
-        let owner = (*q).unit;
-        crate::units::goal_obj::ee_units_goal_call(
-            crate::units::rust_goal::EE_UNITS_GOAL_SET_OWNER,
-            goal as usize as *const crate::units::goal_obj::EeUnitsGoalBase,
-            owner,
-            0,
-            std::ptr::null_mut(),
-        );
-    }
+    let Some(owner) = with_queue(unit, index as usize, |q| {
+        q.goals.push(goal);
+        q.unit
+    }) else {
+        return;
+    };
+    goal_obj::invoke(goal, crate::units::rust_goal::EE_UNITS_GOAL_SET_OWNER, (owner, 0));
     refresh_goals(unit);
     refresh_active_goal(unit);
 }
@@ -715,29 +701,24 @@ pub fn ee_units_unit_drop_unsuited_goals(unit: u64, index: u32) {
 /// the main queue and the next goal starts when it suits the unit (every next one with `start_all`, else the first
 /// that is no automatic waypoint); then the current and active goals refreshed.
 pub fn drop_finished_goals(unit: u64, start_all: bool, w: &mut dyn GoalWorld) {
-    // SAFETY: the caller holds the world
-    let t = unsafe { crate::world::WorldRead::begin() };
-    let current = unsafe { crate::world::UnitView::of(&t, unit) }.map_or(0, |u| u.goal_handle());
-    if is_auto_waypoint(current) {
-        let queues = unit_queues(unit);
-        if let Some(q) = queues.first().copied() {
-            loop {
-                unsafe { EeUnitsGoalQueue::pop_delete(q, true, w) };
-                let next = refresh_goals(unit);
-                if next == 0 {
-                    break;
+    let current =
+        crate::units::rec::with_unit(unit, |u| u.complex.mGoalState.map_or(0, crate::ids::GoalId::to_raw)).unwrap_or(0);
+    if is_auto_waypoint(current) && with_queue(unit, 0, |_| ()).is_some() {
+        loop {
+            pop_delete_unit_queue(unit, 0, true, w);
+            let next = refresh_goals(unit);
+            if next == 0 {
+                break;
+            }
+            let auto = is_auto_waypoint(next);
+            if start_all || !auto {
+                let suits = goal_obj::invoke(next, EE_UNITS_GOAL_SUITS, (unit, 0));
+                if suits != 0 {
+                    goal_obj::invoke(next, EE_UNITS_GOAL_START, (unit, 0));
                 }
-                let auto = is_auto_waypoint(next);
-                // SAFETY (each call): the unit's live goal
-                if start_all || !auto {
-                    let suits = unsafe { goal_obj::call(EE_UNITS_GOAL_SUITS, next, unit, 0, std::ptr::null_mut()) };
-                    if suits != 0 {
-                        unsafe { goal_obj::call(EE_UNITS_GOAL_START, next, unit, 0, std::ptr::null_mut()) };
-                    }
-                }
-                if !auto {
-                    break;
-                }
+            }
+            if !auto {
+                break;
             }
         }
     }
@@ -755,7 +736,7 @@ pub(crate) mod tests {
     use super::*;
 
     thread_local! {
-        pub(crate) static NOW: std::cell::Cell<c_ulong> = const { std::cell::Cell::new(0) };
+        pub(crate) static NOW: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         /// the queue lengths `queue_len` answers in the tests, by unit
         pub(crate) static FAKE_LENS: std::cell::RefCell<std::collections::BTreeMap<u64, Vec<usize>>> =
             const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
@@ -818,11 +799,14 @@ pub(crate) mod tests {
         q.insert_owned(1, 9, &mut w);
         q.insert_owned(10, 8, &mut w);
         assert_eq!(q.goals, [1, 9, 2, 8]);
-        unsafe { EeUnitsGoalQueue::pop_delete(&mut q, true, &mut w) };
-        unsafe { EeUnitsGoalQueue::pop_delete(&mut q, false, &mut w) };
-        assert_eq!(q.goals, [9, 2]);
-        assert_eq!(w.log, ["owner 9 4", "owner 8 4", "delete 1", "delete 8"]);
-        unsafe { EeUnitsGoalQueue::clear(&mut q, &mut w) };
+        // SAFETY: local queue `q`
+        unsafe {
+            EeUnitsGoalQueue::pop_delete(&mut q, true, &mut w);
+            EeUnitsGoalQueue::pop_delete(&mut q, false, &mut w);
+            assert_eq!(q.goals, [9, 2]);
+            assert_eq!(w.log, ["owner 9 4", "owner 8 4", "delete 1", "delete 8"]);
+            EeUnitsGoalQueue::clear(&mut q, &mut w);
+        }
         assert!(q.goals.is_empty() && !q.timer.started);
     }
 
@@ -935,8 +919,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_record_round_trips() {
-        let made =
-            |kind| Box::into_raw(Box::new(goal_obj::EeUnitsGoalBase { kind, ..Default::default() })) as usize as u64;
+        let made = |kind| goal_obj::goal_new(kind, false);
         let mut goals = [made(9), made(1)];
         let mut q = queue(1, &goals);
         q.timer = GoalTimer { start: 3, time: 4, started: true };
@@ -951,7 +934,7 @@ pub(crate) mod tests {
         assert_eq!(back.timer, q.timer);
         for goal in goals.iter_mut() {
             // SAFETY: the goals made above
-            unsafe { goal_obj::dealloc(*goal) };
+            goal_obj::dealloc(*goal);
         }
     }
 }

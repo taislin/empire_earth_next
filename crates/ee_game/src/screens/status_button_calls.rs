@@ -6,8 +6,6 @@
 //! `DrawPolygons`, `DrawTextA`, `HotKeyUp`, `SetCommandButton`, `SetTechButton`, `SetLocation`, and
 //! `EEUIManager::Fn26FA55`/`Fn26FA6A` (the main group's refill).
 
-use core::ffi::c_long;
-
 use crate::screens::command_panel::{EE_SCREENS_BUTTON_ICON_NONE, EE_SCREENS_BUTTON_ICON_PRESSED};
 use crate::screens::game_cpp::{Cpp, EeScreensShimText};
 use crate::screens::status_button::*;
@@ -82,7 +80,7 @@ pub(crate) fn call(c: &mut impl Cpp, rec: usize, op: u32, a: i64, b: i64, _cc: i
         EE_SCREENS_SB_OP_BUTTON_UP => c.sbt_button_up(rec),
         EE_SCREENS_SB_OP_MOUSE_INSIDE => return c.sbt_mouse_inside(rec) as i64,
         EE_SCREENS_SB_OP_COUNT_TEXT => {
-            let text = format!("{}", a as c_long);
+            let text = format!("{}", a as i32);
             c.sbt_count_text(rec, EeScreensShimText::of(text.as_bytes()));
         }
         EE_SCREENS_SB_OP_NODE_CALAMITY => {
@@ -297,23 +295,23 @@ pub(crate) mod ffi {
         super::construct(&mut Ffi, button, manager, rectangle, table)
     }
     /// `~EEUIFMGStatusButton`'s body.
-    pub extern "C" fn ee_screens_sbt_destroy(button: usize) {
+    pub fn ee_screens_sbt_destroy(button: usize) {
         super::destroy(&mut Ffi, button)
     }
     /// `EEUIFMGStatusButton::DrawPolygons`.
-    pub extern "C" fn ee_screens_sbt_draw_polygons(button: usize) -> i64 {
+    pub fn ee_screens_sbt_draw_polygons(button: usize) -> i64 {
         super::draw_polygons(&mut Ffi, button)
     }
     /// `EEUIFMGStatusButton::DrawTextA`.
-    pub extern "C" fn ee_screens_sbt_draw_text(button: usize) -> i64 {
+    pub fn ee_screens_sbt_draw_text(button: usize) -> i64 {
         super::draw_text(&mut Ffi, button)
     }
     /// `EEUIFMGStatusButton::HotKeyUp`.
-    pub extern "C" fn ee_screens_sbt_hot_key_up(button: usize) {
+    pub fn ee_screens_sbt_hot_key_up(button: usize) {
         super::hot_key_up(&mut Ffi, button)
     }
     /// `EEUIFMGStatusButton::SetLocation`.
-    pub extern "C" fn ee_screens_sbt_set_location(button: usize, x: f32, y: f32) {
+    pub fn ee_screens_sbt_set_location(button: usize, x: f32, y: f32) {
         super::set_location(&mut Ffi, button, x, y)
     }
 }

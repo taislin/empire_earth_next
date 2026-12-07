@@ -6,8 +6,6 @@
 // `c_long` is 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use std::os::raw::c_long;
-
 use crate::units::dop_repair::DopHost;
 
 // ---- the statements (`op`; `a` an object, `b`, `c` values)
@@ -102,7 +100,7 @@ pub fn repair_pointers<H: DopHost + ?Sized>(h: &mut H, dop: u64, first: i64, sec
 
 /// `EEComplexUnit::FinishLoad(major, minor)`: the saved fractions back into amounts; an old save's (0.200 and before)
 /// unbuilt land building at 1 hit point marked a foundation, its media reloaded; then `EEUnit::FinishLoad`.
-pub fn finish_load<H: DopHost + ?Sized>(h: &mut H, unit: u64, major: c_long, minor: c_long) -> i64 {
+pub fn finish_load<H: DopHost + ?Sized>(h: &mut H, unit: u64, major: i32, minor: i32) -> i64 {
     q(h, EE_UNITS_DOPX_FINISH_FRACTIONS, unit);
     if major == 0 && minor as u32 <= 200 && q(h, EE_UNITS_DOPX_OLD_FOUNDATION, unit) != 0 {
         q(h, EE_UNITS_DOPX_UNLOAD_CLASS_MEDIA, unit);
@@ -117,7 +115,7 @@ pub fn run<H: DopHost + ?Sized>(h: &mut H, what: i32, object: u64, b: i64, c: i6
         EE_UNITS_DOPX_DO_RESET => reset(h, object),
         EE_UNITS_DOPX_DO_CLEAR => clear(h, object),
         EE_UNITS_DOPX_DO_REPAIR_POINTERS => return repair_pointers(h, object, b, c),
-        EE_UNITS_DOPX_DO_FINISH_LOAD => return finish_load(h, object, b as c_long, c as c_long),
+        EE_UNITS_DOPX_DO_FINISH_LOAD => return finish_load(h, object, b as i32, c as i32),
         _ => {}
     }
     0
@@ -130,10 +128,7 @@ pub mod game {
     use std::os::raw::c_void;
 
     /// The complex doppelganger's or complex unit's body `what` (`EE_UNITS_DOPX_DO_*`) on `object`.
-    ///
-    /// # Safety
-    /// `object` is the live object the body names, on the thread that holds the world.
-    pub unsafe fn ee_units_dop_more(what: i32, object: *mut c_void, b: i64, c: i64) -> i64 {
+    pub fn ee_units_dop_more(what: i32, object: *mut c_void, b: i64, c: i64) -> i64 {
         run(&mut Game, what, object as usize as u64, b, c)
     }
 }

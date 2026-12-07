@@ -200,7 +200,7 @@ fn the_save_writes_every_part_in_order() {
     let mut w = sample();
     save_live(&mut w);
     let words: Vec<i64> = w.file.iter().copied().collect();
-    const NONE: i64 = c_ulong::MAX as i64;
+    const NONE: i64 = u32::MAX as i64;
     let f15 = 1.5f32.to_bits() as i64;
     let mut expect = vec![
         3, 5, 2, 9, // the chain
@@ -237,19 +237,18 @@ fn a_load_reads_the_parts_and_queues_their_restores_in_order() {
     assert_eq!(*pending[0], Pending::UnitOrder(vec![5, 2, 9], [vec![2, 5], vec![9], vec![]]));
     assert_eq!(*pending[1], Pending::Forests(vec![(1200, vec![(1, 2), (1, 3)]), (3400, vec![(8, -1)])]));
     assert_eq!(*pending[2], Pending::AiSchedule(1, 4500));
-    assert_eq!(*pending[3], Pending::TileOrder(vec![(1, vec![5, 2]), (3, vec![2, c_ulong::MAX, 9])]));
-    assert_eq!(*pending[4], Pending::RegionOrder(vec![(3, vec![7, c_ulong::MAX]), (5, vec![])]));
+    assert_eq!(*pending[3], Pending::TileOrder(vec![(1, vec![5, 2]), (3, vec![2, u32::MAX, 9])]));
+    assert_eq!(*pending[4], Pending::RegionOrder(vec![(3, vec![7, u32::MAX]), (5, vec![])]));
     assert_eq!(*pending[5], Pending::Ghosts);
     assert_eq!(*pending[6], Pending::PlayerUnitOrder(vec![vec![], vec![2, 0x82, 5]]));
-    let mut found = EeUnitsWorldGhost::default();
-    assert!(unsafe { ee_units_world_ghost_find(41, &mut found) });
+    let found = ghost_find(41).expect("ghost 41");
     assert!(!found.is_complex && !found.is_built);
     assert_eq!((found.unit_type, found.hit_points, found.resource_amount), (7, 50, 125));
-    assert!(unsafe { ee_units_world_ghost_find(40, &mut found) });
+    let found = ghost_find(40).expect("ghost 40");
     assert!(found.is_complex && found.is_built && found.placement[3][3] == 1.5);
-    assert!(!unsafe { ee_units_world_ghost_find(42, &mut found) });
+    assert!(ghost_find(42).is_none());
     restore(&mut l, &Pending::Ghosts);
-    assert!(!unsafe { ee_units_world_ghost_find(40, &mut found) });
+    assert!(ghost_find(40).is_none());
 }
 
 #[test]
@@ -267,8 +266,14 @@ fn the_tech_flags_follow_the_graph_searches_from_0_282_only() {
     load_live(&mut n);
     assert_eq!(n.parts.len(), 10);
     assert_eq!(n.parts.last(), Some(&(EE_UNITS_WORLD_PART_LOAD, EE_UNITS_WORLD_PART_TECH_ALLOWED)));
-    for p in l.after.iter().chain(n.after.iter()) {
-        drop(unsafe { Box::from_raw(*p as usize as *mut Pending) });
+    drop_pending(&l.after);
+    drop_pending(&n.after);
+}
+
+fn drop_pending(list: &[i64]) {
+    for &p in list {
+        // SAFETY: pending boxes allocated by load_live in these tests
+        drop(unsafe { Box::from_raw(p as usize as *mut Pending) });
     }
 }
 
@@ -291,9 +296,8 @@ fn the_tile_types_follow_the_tech_flags_from_0_283_only() {
     load_live(&mut n);
     assert_eq!(n.parts.len(), 11);
     assert_eq!(n.parts.last(), Some(&(EE_UNITS_WORLD_PART_LOAD, EE_UNITS_WORLD_PART_TILE_TYPES)));
-    for p in l.after.iter().chain(n.after.iter()) {
-        drop(unsafe { Box::from_raw(*p as usize as *mut Pending) });
-    }
+    drop_pending(&l.after);
+    drop_pending(&n.after);
 }
 
 #[test]
@@ -313,9 +317,7 @@ fn a_failed_read_stops_the_parts_after_it() {
     let mut l = World { file: v.file.clone(), has_upto: 0, ..Default::default() };
     load_live(&mut l);
     assert_eq!(l.after.len(), 2);
-    for p in l.after {
-        drop(unsafe { Box::from_raw(p as usize as *mut Pending) });
-    }
+    drop_pending(&l.after);
 }
 
 #[test]

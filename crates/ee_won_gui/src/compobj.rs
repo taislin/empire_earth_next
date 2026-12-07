@@ -409,7 +409,7 @@ pub struct EeWonCompExtraData {
 ///
 /// # Safety
 /// `x` is NULL or a component's extra data, not freed before; the game's host is registered.
-pub unsafe fn ee_won_comp_extra_free(x: *mut EeWonCompExtraData) {
+pub(crate) unsafe fn ee_won_comp_extra_free(x: *mut EeWonCompExtraData) {
     if x.is_null() {
         return;
     }
@@ -578,7 +578,8 @@ pub fn ee_won_comp_host_register(host: EeWonGuiHostFn) {
 }
 
 /// A world's component host on this thread (drivers and tests; NULL removes it).
-pub fn ee_won_comp_host_world(host: EeWonGuiHostFn) {
+#[cfg(test)]
+pub(crate) fn ee_won_comp_host_world(host: EeWonGuiHostFn) {
     WORLD_HOST.with(|h| h.set(host));
 }
 
@@ -1480,16 +1481,15 @@ fn levels(me: *mut c_void, host: EeWonGuiHostFn, call: EeWonCompCall, a: isize, 
     // (only the game's components carry the member: a driver's world may lay out fewer)
     let ct = if is_game() { mem::get(me as isize).ct } else { 0 };
     if ct != 0 {
-        let root = crate::ctobj::ct_root(ct as *const crate::ctobj::EeWonContainer);
-        if !root.is_null() {
+        if let Some(root) = crate::ctobj::ct_root(ct) {
             if let Some(k) = root_call(call) {
-                return crate::rootobj::ee_won_root_call(root, k, a, b, c);
+                return root.call(k, a, b, c);
             }
         }
         if let Some(k) = container_call(call) {
             // (GetMouseChild is the container's field)
             let a = if call == EeWonCompCall::MouseChild { crate::ctobj::EeWonCtField::MouseChild as isize } else { a };
-            return crate::ctobj::ct_call(ct as *const crate::ctobj::EeWonContainer, k, a, b, c);
+            return crate::ctobj::ct_call(ct, k, a, b, c);
         }
     }
     Comp::new(host).call(me as isize, call, a, b, c)

@@ -1,61 +1,65 @@
-//! `EEComputerPlayer`'s own plain members after its tuning record as a Rust record ([`EeCpObjects`], player/tech
-//! round 6): the class's third base (`class EEComputerPlayer : public EEPlayer, public EeCpFields, public
-//! EeCpObjects`, ee/EEComputerPlayer.h), right after [`EeCpFields`]. The members keep their C++ names, types
-//! (cbindgen writes the opaque `EeCxx*` as `struct X`) and order; C++ reads and writes them as before.
-//!
-//! Rust reaches the record at [`EeCpFields`]'s registered offset plus its size: neither ABI reuses a plain C struct
-//! base's tail padding, and `EEWorldLayout.cpp` checks at start-up that the compiler put the base there.
+//! Computer-player runtime object references (`EeCpObjects`), owned inside [`crate::world::ComputerPlayer`].
 
 #![allow(non_snake_case)]
 
-use std::ffi::{c_char, c_void};
+use std::ffi::c_void;
 
-use super::fields::EeCpFields;
-
-/// `struct EECPPlacement` (ee/EECPPlacement.h: a view of [`super::placement::EeCpPlacementObj`])
+/// `struct EECPPlacement` (a view of [`super::placement::EeCpPlacementObj`])
 pub struct EeCxxCpPlacement {
     _opaque: [u8; 0],
 }
-/// `struct EECPNextState` (ee/EECPNext.h: the next engine's state, Rust's `NextState`)
+/// `struct EECPNextState` (the next engine's state, Rust's `NextState`)
 pub struct EeCxxCpNextState {
     _opaque: [u8; 0],
 }
 
-/// `EEComputerPlayer`'s own plain members (their C++ names, types and order).
-#[repr(C)]
+crate::units::player_objects::define_player_handle! {
+    /// Opaque handle to `EECPPlacement`.
+    CpPlacementHandle => EeCxxCpPlacement;
+    /// Opaque handle to `EECPNextState`.
+    CpNextStateHandle => EeCxxCpNextState;
+    /// Opaque handle to the per-unit Lua interface state.
+    CpUnitsStateHandle => c_void;
+}
+
+/// Computer-player runtime object handles and engine kind.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeCpObjects {
     /// the placement searches (with the town centre tile; made by `Init`, deleted by the destructor)
-    pub mPlacement: *mut EeCxxCpPlacement,
-    /// the engine (`EECPEngineKind`: always kEECPEngineNext, 1, since the C++ classic's decisions were deleted;
-    /// EEGameState::Create sets the AI from the lobby, EEPPlayerHelper saves it)
+    pub mPlacement: CpPlacementHandle,
+    /// the engine (`EECPEngineKind`: always kEECPEngineNext, 1)
     pub mEngine: u8,
-    pub _gapF57: [c_char; 1],
-    /// the next engine's state (ee/EECPNext.h; null until made)
-    pub mNextState: *mut EeCxxCpNextState,
-    /// the per-unit Lua interface's state (ee_ai units_state.rs; null until used)
-    pub mUnitsState: *mut c_void,
+    /// the next engine's state (null until made)
+    pub mNextState: CpNextStateHandle,
+    /// the per-unit Lua interface's state (null until used)
+    pub mUnitsState: CpUnitsStateHandle,
 }
 
 impl Default for EeCpObjects {
-    /// the constructors' values: null pointers, the next engine
+    /// default values: null handles, the next engine
     fn default() -> Self {
         EeCpObjects {
-            mPlacement: std::ptr::null_mut(),
+            mPlacement: CpPlacementHandle::NONE,
             mEngine: 1,
-            _gapF57: [0],
-            mNextState: std::ptr::null_mut(),
-            mUnitsState: std::ptr::null_mut(),
+            mNextState: CpNextStateHandle::NONE,
+            mUnitsState: CpUnitsStateHandle::NONE,
         }
     }
 }
 
-// the record starts where `EeCpFields` ends (no padding between the bases)
-const _: () = assert!(size_of::<EeCpFields>().is_multiple_of(align_of::<EeCpObjects>()));
-
-/// Computer player `cp`'s pointer members in place (`cp` an `EEComputerPlayer*`, which is its `EEPlayer*`).
+/// Computer player `cp`'s runtime object pointers in place (`cp` is a live computer `Player` address).
 pub fn objects_of(cp: u64) -> *mut EeCpObjects {
-    (cp as usize).wrapping_add(crate::world::heads::CP_OBJECTS) as *mut EeCpObjects
+    with_objects(cp, std::ptr::from_mut)
+}
+
+/// Runs `f` with a short-lived exclusive borrow of computer player `cp`'s runtime objects.
+pub(crate) fn with_objects<R>(cp: u64, f: impl FnOnce(&mut EeCpObjects) -> R) -> R {
+    // SAFETY: `cp` is a live computer `Player` allocated by `Player::new_computer` / `ee_cp_pl_construct`
+    let o = unsafe {
+        let player = &mut *std::ptr::with_exposed_provenance_mut::<crate::world::player::Player>(cp as usize);
+        &mut player.computer.as_deref_mut().expect("ee_sim::cp: player is not a computer player").objects
+    };
+    f(o)
 }
 
 #[cfg(test)]
@@ -63,11 +67,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_members_sit_as_the_cpp_declares_them() {
-        let w = size_of::<usize>();
-        assert_eq!(std::mem::offset_of!(EeCpObjects, mEngine), w);
-        assert_eq!(std::mem::offset_of!(EeCpObjects, mNextState), 2 * w);
-        assert_eq!(size_of::<EeCpObjects>(), 4 * w);
-        assert_eq!(EeCpObjects::default().mEngine, 1);
+    fn default_engine_is_next() {
+        let o = EeCpObjects::default();
+        assert_eq!(o.mEngine, 1);
+        assert!(o.mPlacement.is_null());
+        assert!(o.mNextState.is_null());
+        assert!(o.mUnitsState.is_null());
     }
 }

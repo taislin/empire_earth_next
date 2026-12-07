@@ -11,7 +11,6 @@
 use ee_base::math::um::lrintf;
 
 /// The unit's and its model's numbers for its current animation state (`state`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsAnimateIn {
     /// `mIsAnimationPaused`
@@ -50,7 +49,6 @@ pub struct EeUnitsAnimateIn {
 }
 
 /// What the tick does: each `set_*` flag with its value, applied in this order.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsAnimateOut {
     /// `SetIsAnimationPaused(paused)`

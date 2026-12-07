@@ -33,10 +33,10 @@ struct Replay {
     head_w: i32,
     head_h: i32,
     failure: Option<String>,
-    list: *const EeWonList,
-    multi: *const EeWonMulti,
-    head: *const EeWonMHead,
-    rows: BTreeMap<isize, *mut EeWonMRow>,
+    list: Option<crate::listobj::ListRef>,
+    multi: Option<super::MultiRef>,
+    head: Option<super::MHeadRef>,
+    rows: BTreeMap<isize, super::MRowRef>,
 }
 
 thread_local! {
@@ -86,19 +86,19 @@ fn parse_fields(line: &str) -> ([i32; 16], i32, i32) {
     (f, w.get(12).copied().unwrap_or(0), w.get(13).copied().unwrap_or(0))
 }
 
-fn list() -> std::sync::Arc<EeWonList> {
-    crate::handles::lookup::<EeWonList>(with(|r| r.list) as usize).expect("live list")
+fn list() -> crate::listobj::ListRef {
+    with(|r| r.list.clone()).expect("live list")
 }
-fn multi() -> std::sync::Arc<EeWonMulti> {
-    crate::handles::lookup::<EeWonMulti>(with(|r| r.multi) as usize).expect("live multi")
+fn multi() -> super::MultiRef {
+    with(|r| r.multi.clone()).expect("live multi")
 }
-fn head() -> std::sync::Arc<EeWonMHead> {
-    crate::handles::lookup::<EeWonMHead>(with(|r| r.head) as usize).expect("live head")
+fn head() -> super::MHeadRef {
+    with(|r| r.head.clone()).expect("live head")
 }
 fn row_call(row: isize, c: R, a: isize, b: isize, cc: isize) -> isize {
-    let p = with(|r| r.rows.get(&row).copied());
+    let (p, m) = with(|r| (r.rows.get(&row).cloned(), r.multi.clone()));
     match p {
-        Some(p) => super::ee_won_mrow_call(p, with(|r| r.multi), c, a, b, cc),
+        Some(p) => p.call(m.as_deref(), c, a, b, cc),
         None => 0,
     }
 }
@@ -116,6 +116,9 @@ fn less(x: isize, y: isize, kind: isize) -> bool {
 }
 
 fn replay_host(comp: *mut c_void, op: Op, a: isize, b: isize, c: isize, d: isize) -> isize {
+    if REPLAY.with(|r| r.borrow().is_none()) {
+        return 0;
+    }
     let n = op as u32;
     let comp = comp as isize;
     match op {
@@ -132,7 +135,7 @@ fn replay_host(comp: *mut c_void, op: Op, a: isize, b: isize, c: isize, d: isize
                 r.fields[a as usize] as isize
             }
         }),
-        Op::MultiOf => with(|r| r.multi as isize),
+        Op::MultiOf => with(|r| r.multi.as_ref().map_or(0, |m| m.id())),
         Op::BaseSizeChanged => {
             if comp == HEAD {
                 expect(&format!("{n} head-base-size"));
@@ -308,7 +311,7 @@ fn replay_host(comp: *mut c_void, op: Op, a: isize, b: isize, c: isize, d: isize
             if w.first().map(String::as_str) == Some("0") && is_row(a) {
                 // the row goes: its cells' references back (outside the replay's borrow)
                 if let Some(p) = with(|r| r.rows.remove(&a)) {
-                    super::ee_won_mrow_free(p);
+                    p.destroy();
                 }
             }
             0
@@ -364,7 +367,7 @@ fn replay_host(comp: *mut c_void, op: Op, a: isize, b: isize, c: isize, d: isize
 }
 
 fn new_row(id: isize) {
-    let p = super::ee_won_mrow_new(id as *mut c_void, Some(replay_host));
+    let p = super::MRowRef::new(id as *mut c_void, Some(replay_host));
     with(|r| r.rows.insert(id, p));
 }
 
@@ -507,21 +510,21 @@ fn replay(lines: &[String]) -> Option<String> {
             head_w: w,
             head_h: h,
             failure: None,
-            list: std::ptr::null(),
-            multi: std::ptr::null(),
-            head: std::ptr::null(),
+            list: None,
+            multi: None,
+            head: None,
             rows: BTreeMap::new(),
         })
     });
     let _world = compmem::map_world();
     let _host = host_world(Some(replay_host));
-    let lp = crate::listobj::ee_won_list_new(LIST as *mut c_void, Some(replay_host));
-    let mp = super::ee_won_multi_new(LIST as *mut c_void, Some(replay_host), lp);
-    let hp = super::ee_won_mhead_new(HEAD as *mut c_void, Some(replay_host));
+    let lp = crate::listobj::ListRef::new(LIST as *mut c_void, Some(replay_host));
+    let mp = super::MultiRef::new(LIST as *mut c_void, Some(replay_host), lp.clone());
+    let hp = super::MHeadRef::new(HEAD as *mut c_void, Some(replay_host));
     with(|r| {
-        r.list = lp;
-        r.multi = mp;
-        r.head = hp;
+        r.list = Some(lp);
+        r.multi = Some(mp);
+        r.head = Some(hp);
     });
     let (l, m, hd) = (list(), multi(), head());
     loop {
@@ -568,11 +571,13 @@ fn replay(lines: &[String]) -> Option<String> {
     }
     // the header and the list's own objects go, then the base (its rows, the rows their cells)
     drop(hd);
-    super::mhead_free(hp);
+    drop(with(|r| r.head.take()));
+    m.destroy();
     drop(m);
-    super::multi_free(mp);
+    drop(with(|r| r.multi.take()));
+    l.release_all();
     drop(l);
-    crate::listobj::list_free(lp);
+    drop(with(|r| r.list.take()));
     let f = with(|r| {
         if r.failure.is_none() && r.lines.get(r.at).map(String::as_str) != Some("refs back") {
             let l = r.lines.get(r.at).cloned().unwrap_or_default();
@@ -583,7 +588,7 @@ fn replay(lines: &[String]) -> Option<String> {
         }
         r.failure.clone()
     });
-    REPLAY.with(|r| *r.borrow_mut() = None);
+    let _old = REPLAY.with(|r| r.borrow_mut().take());
     f
 }
 

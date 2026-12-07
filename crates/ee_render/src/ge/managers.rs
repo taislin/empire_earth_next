@@ -8,21 +8,20 @@
 
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong differ per target
 
-use std::ffi::{c_long, c_ulong};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
 /// `kErrorOK`.
-pub const OK: c_long = 0;
+pub const OK: i32 = 0;
 /// The managers' "not managed here" result.
-pub const NOT_FOUND: c_long = 3;
+pub const NOT_FOUND: i32 = 3;
 /// The managers' "still in use" result.
-pub const IN_USE: c_long = 5;
+pub const IN_USE: i32 = 5;
 
 /// `GESurface`'s A8R8G8B8, A4R4G4B4 and R5G6B5 format numbers.
-pub const FORMAT_A8R8G8B8: c_ulong = 0;
-pub const FORMAT_A4R4G4B4: c_ulong = 2;
-pub const FORMAT_R5G6B5: c_ulong = 7;
+pub const FORMAT_A8R8G8B8: u32 = 0;
+pub const FORMAT_A4R4G4B4: u32 = 2;
+pub const FORMAT_R5G6B5: u32 = 7;
 
 /// `GETextureStem`: the length of a texture's cache name within its name. The name as given, or without its last
 /// extension when it holds ".sst" (the original cached "<name>.tga"/"<name>.sst" and loaded those files; the stems are
@@ -46,8 +45,8 @@ pub struct TexturePack {
     /// With its trailing separator; empty before the first `set`.
     pub directory: Vec<u8>,
     pub enabled: bool,
-    pub scale_shift: c_long,
-    pub mip_levels_to_drop: c_long,
+    pub scale_shift: i32,
+    pub mip_levels_to_drop: i32,
 }
 
 /// `sTexturePackDirectory`'s size: the directory, its separator and the NUL must fit.
@@ -58,7 +57,7 @@ const DATA_PICTURES: [&[u8]; 3] = [b"colorpalette", b"waterpalette", b"volcano"]
 
 impl TexturePack {
     /// `SetTexturePack`: NULL or "" turns the pack off; a directory too long for the original's buffer too.
-    pub fn set(&mut self, directory: &[u8], scale_shift: c_long, mip_levels_to_drop: c_long) {
+    pub fn set(&mut self, directory: &[u8], scale_shift: i32, mip_levels_to_drop: i32) {
         self.enabled = !directory.is_empty() && directory.len() + 2 <= DIRECTORY_CAPACITY;
         if self.enabled {
             self.directory = directory.to_vec();
@@ -104,14 +103,14 @@ impl TexturePack {
     }
 
     /// `GetTexturePackLogicalShift`: a pack file's logical shift after its extra drop.
-    pub fn logical_shift(&self) -> c_long {
+    pub fn logical_shift(&self) -> i32 {
         self.scale_shift - self.mip_levels_to_drop
     }
 
     /// `LoadTexture`'s MIP decisions for a texture description asking for `create_mipmaps` and `drop` levels dropped:
     /// (the pack's extra drop, the levels to drop, whether to build MIP levels). A pack file is drawn smaller by
     /// dropping more levels on top of the caller's, and gets MIP levels when it is bigger than its logical size.
-    pub fn load_plan(&self, create_mipmaps: bool, drop: c_long, from_pack: bool) -> (c_long, c_long, bool) {
+    pub fn load_plan(&self, create_mipmaps: bool, drop: i32, from_pack: bool) -> (i32, i32, bool) {
         let pack_drop = if from_pack { self.mip_levels_to_drop } else { 0 };
         (pack_drop, drop.wrapping_add(pack_drop), create_mipmaps || (from_pack && self.scale_shift > pack_drop))
     }
@@ -119,10 +118,10 @@ impl TexturePack {
     /// `SetTexturePackSizes` for a texture whose load dropped `mip_levels` more than the caller asked and whose
     /// `mNumMipLevelsToDrop` is `drop`: the caller's drop as its drop (the 2D code computes the original's size as
     /// `GetWidth() << GetNumMipLevelsToDrop()`) and its logical shift.
-    pub fn pack_sizes(&self, drop: c_ulong, mip_levels: c_long) -> (c_ulong, c_ulong) {
-        let new_drop = if drop as c_long > mip_levels { drop.wrapping_sub(mip_levels as c_ulong) } else { 0 };
+    pub fn pack_sizes(&self, drop: u32, mip_levels: i32) -> (u32, u32) {
+        let new_drop = if drop as i32 > mip_levels { drop.wrapping_sub(mip_levels as u32) } else { 0 };
         let shift = self.scale_shift - mip_levels;
-        (new_drop, if shift > 0 { shift as c_ulong } else { 0 })
+        (new_drop, if shift > 0 { shift as u32 } else { 0 })
     }
 }
 
@@ -138,7 +137,7 @@ pub fn with_pack<R>(f: impl FnOnce(&mut TexturePack) -> R) -> R {
 /// The surface description a texture description's depth and alpha ask for (`LoadTexture`, `ReloadTexture`):
 /// (pixel depth, pixel format, no alpha). 16 bits: A4R4G4B4 with alpha, else R5G6B5; otherwise 32-bit A8R8G8B8 whose
 /// `mNoAlpha` is the description's lack of alpha.
-pub fn surface_format(pixel_depth: c_ulong, has_alpha: bool) -> (c_ulong, c_ulong, bool) {
+pub fn surface_format(pixel_depth: u32, has_alpha: bool) -> (u32, u32, bool) {
     if pixel_depth == 16 {
         (16, if has_alpha { FORMAT_A4R4G4B4 } else { FORMAT_R5G6B5 }, false)
     } else {
@@ -148,7 +147,7 @@ pub fn surface_format(pixel_depth: c_ulong, has_alpha: bool) -> (c_ulong, c_ulon
 
 /// A manager's removal of a cached object at reference count `count` (`RemoveTexture`, `RemoveModel`,
 /// `RemoveAll*`): removed and released when the manager's reference is the last, else left with "in use".
-pub fn remove_decision(count: c_ulong) -> (bool, c_long) {
+pub fn remove_decision(count: u32) -> (bool, i32) {
     if count == 1 {
         (true, OK)
     } else {

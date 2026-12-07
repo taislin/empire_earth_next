@@ -30,7 +30,7 @@ fn index(f: Form) -> usize {
 }
 
 struct World {
-    forms: Vec<(c_ulong, UiRect)>,
+    forms: Vec<(u32, UiRect)>,
     stack: Vec<Form>,
     visible: Vec<Form>,
     queue: VecDeque<Trigger>,
@@ -38,7 +38,7 @@ struct World {
 }
 
 impl World {
-    fn id(&self, f: Form) -> c_ulong {
+    fn id(&self, f: Form) -> u32 {
         self.forms[index(f)].0
     }
     fn say(&mut self, what: &str, f: Form) {
@@ -99,7 +99,7 @@ impl StackHost for World {
     fn rect(&self, form: Form) -> UiRect {
         self.forms[index(form)].1
     }
-    fn form_id(&self, form: Form) -> c_ulong {
+    fn form_id(&self, form: Form) -> u32 {
         self.id(form)
     }
     fn open(&mut self, form: Form) {
@@ -162,7 +162,7 @@ fn replays_the_cpp_form_stack() {
     }
     let mut w =
         World { forms: Vec::new(), stack: Vec::new(), visible: Vec::new(), queue: VecDeque::new(), log: Vec::new() };
-    let by_id = |w: &World, id: c_ulong| handle(w.forms.iter().position(|f| f.0 == id).unwrap());
+    let by_id = |w: &World, id: u32| handle(w.forms.iter().position(|f| f.0 == id).unwrap());
     let mut ops = [0usize; 10];
     for (header, body) in &blocks {
         let t: Vec<&str> = header.split(' ').collect();
@@ -228,7 +228,7 @@ fn replays_the_cpp_form_stack() {
                 ops[7] += 1;
             }
             "byid" => {
-                let id: c_ulong = t[1].parse().unwrap();
+                let id: u32 = t[1].parse().unwrap();
                 let found = form_by_id(&w, id).map_or(-1, |f| w.id(f) as i64);
                 assert_eq!(*header, format!("byid {id} = {found}"));
                 ops[8] += 1;
@@ -259,7 +259,7 @@ fn replays_the_cpp_form_stack() {
 
 fn world(rects: &[UiRect]) -> World {
     World {
-        forms: rects.iter().enumerate().map(|(i, &r)| (i as c_ulong + 1, r)).collect(),
+        forms: rects.iter().enumerate().map(|(i, &r)| (i as u32 + 1, r)).collect(),
         stack: Vec::new(),
         visible: Vec::new(),
         queue: VecDeque::new(),

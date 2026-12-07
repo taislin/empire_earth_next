@@ -13,8 +13,6 @@
 // the forwards are the FFI module's (absent from a test binary)
 #![cfg_attr(test, allow(dead_code))]
 
-use core::ffi::c_long;
-
 use ee_base::math::types::Ge2DPoint;
 use ee_sim::tech::area_effect::{
     self as ae, AreaEffectHost, EeAreaEffectCall, EeAreaEffectData, EeAreaEffectFields, EeAreaEffectReply,
@@ -72,7 +70,7 @@ pub(crate) fn construct<C: Cpp + ?Sized>(c: &mut C, effect: usize, template: usi
     c.ae_template_reference(template);
     c.ae_set_unit(effect, 0);
     let t = tfields(c, template);
-    let bonus = if t.mKind == EE_AREA_EFFECT_MORALE_FROM_BUILDINGS { c.ae_morale_bonus() as c_long } else { 0 };
+    let bonus = if t.mKind == EE_AREA_EFFECT_MORALE_FROM_BUILDINGS { c.ae_morale_bonus() as i32 } else { 0 };
     let p = c.ae_fields(effect) as *mut EeAreaEffectFields;
     // the kind's numbers and the location (0, 0); the template and the owner as set above
     let mut e = ae::init(t.mKind, t.mMaxLevel, bonus);
@@ -120,14 +118,14 @@ pub(crate) fn covers<C: Cpp + ?Sized>(c: &mut C, effect: usize, player: u64, uni
 }
 
 /// `GetStrength`.
-pub(crate) fn strength<C: Cpp + ?Sized>(c: &mut C, effect: usize) -> c_long {
+pub(crate) fn strength<C: Cpp + ?Sized>(c: &mut C, effect: usize) -> i32 {
     let e = fields(c, effect);
     let t = template_of(c, effect);
     ae::strength(&mut Host { c, effect, target: 0 }, &e, &t)
 }
 
 /// `GetLevel`.
-pub(crate) fn level<C: Cpp + ?Sized>(c: &mut C, effect: usize) -> c_long {
+pub(crate) fn level<C: Cpp + ?Sized>(c: &mut C, effect: usize) -> i32 {
     let e = fields(c, effect);
     let t = template_of(c, effect);
     ae::level(&mut Host { c, effect, target: 0 }, &e, &t)
@@ -145,7 +143,7 @@ pub(crate) fn scale<C: Cpp + ?Sized>(c: &mut C, effect: usize) -> f32 {
 }
 
 /// `Modify(kind, value, out)`: the modified value, None when the kind leaves it.
-pub(crate) fn modify<C: Cpp + ?Sized>(c: &mut C, effect: usize, kind: c_long, value: c_long) -> Option<c_long> {
+pub(crate) fn modify<C: Cpp + ?Sized>(c: &mut C, effect: usize, kind: i32, value: i32) -> Option<i32> {
     let e = fields(c, effect);
     let t = template_of(c, effect);
     ae::modify(&mut Host { c, effect, target: 0 }, &e, &t, kind, value)
@@ -402,7 +400,7 @@ mod tests {
     use crate::screens::game_cpp::Fake;
     use ee_sim::tech::area_effect::{EE_AREA_EFFECT_HEALING, EE_AREA_EFFECT_MORALE};
 
-    fn template(kind: c_long) -> EeAreaEffectTemplateFields {
+    fn template(kind: i32) -> EeAreaEffectTemplateFields {
         EeAreaEffectTemplateFields {
             mKind: kind,
             mMaxLevel: 4,

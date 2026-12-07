@@ -24,7 +24,6 @@ const MAX_HURT: i32 = 256;
 const MAX_MARKS: i32 = 64;
 
 /// A pending event.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAiUnitsEvent {
     pub kind: i32,
@@ -36,7 +35,6 @@ pub struct EeAiUnitsEvent {
 }
 
 /// An enemy unit remembered.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAiUnitsRemembered {
     pub id: i32,
@@ -50,7 +48,6 @@ pub struct EeAiUnitsRemembered {
 }
 
 /// A script's danger mark.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAiUnitsMark {
     pub x: i32,
@@ -86,7 +83,6 @@ pub struct UnitsSave {
 }
 
 /// The limits of a decode the C++ owns.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EeAiUnitsLimits {
     pub max_events: i32,

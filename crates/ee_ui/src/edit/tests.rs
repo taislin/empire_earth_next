@@ -52,13 +52,13 @@ fn unesc(s: &str) -> Vec<u8> {
 struct Fake {
     s: EditState,
     lines: Vec<Vec<u8>>,
-    scroll: Option<(c_long, c_long, c_long)>,
+    scroll: Option<(i32, i32, i32)>,
     log: Vec<String>,
 }
 
 impl Fake {
     /// `UIEditBox::UIEditBox` with the driver's arguments.
-    fn new(multi: bool, max_chars: c_ulong, numbers: bool, pwd: bool, w: f32, h_: f32, border: c_ulong) -> Fake {
+    fn new(multi: bool, max_chars: u32, numbers: bool, pwd: bool, w: f32, h_: f32, border: u32) -> Fake {
         let rect = UiRect::new(10.0, 20.0, 10.0 + w, 20.0 + h_);
         let mut f = EditFields {
             char_scroll: 1,
@@ -78,7 +78,7 @@ impl Fake {
             text.left = rect.width() * 0.5 + rect.left;
             text.right = text.left + 1.0;
         }
-        f.visible_line_count = um_floor(text.height() / 10.0) as c_ulong;
+        f.visible_line_count = um_floor(text.height() / 10.0) as u32;
         let mut log = Vec::new();
         let mut scroll = None;
         if multi {
@@ -172,27 +172,27 @@ impl EditHost for Fake {
     fn text_width(&mut self, text: &[u8]) -> f32 {
         text.iter().take_while(|&&b| b != 0).map(|&b| 4.0 + (b % 5) as f32).sum()
     }
-    fn font_height(&self) -> c_long {
+    fn font_height(&self) -> i32 {
         10
     }
     fn has_scroll_bar(&self) -> bool {
         self.scroll.is_some()
     }
-    fn scroll_value(&self) -> c_long {
+    fn scroll_value(&self) -> i32 {
         self.scroll.unwrap().0
     }
-    fn scroll_max(&self) -> c_long {
+    fn scroll_max(&self) -> i32 {
         self.scroll.unwrap().2
     }
-    fn set_scroll_value(&mut self, value: c_ulong) {
-        self.log.push(format!("  svalue {}", value as c_long));
+    fn set_scroll_value(&mut self, value: u32) {
+        self.log.push(format!("  svalue {}", value as i32));
         let (_, min, max) = self.scroll.unwrap();
-        self.scroll = Some(((value as c_long).min(max).max(min), min, max));
+        self.scroll = Some(((value as i32).min(max).max(min), min, max));
     }
-    fn set_scroll_range(&mut self, min: c_ulong, max: c_ulong) {
+    fn set_scroll_range(&mut self, min: u32, max: u32) {
         self.log.push(format!("  srange {min} {max}"));
         let (v, _, _) = self.scroll.unwrap();
-        let (min, max) = (min as c_long, max as c_long);
+        let (min, max) = (min as i32, max as i32);
         self.scroll = Some((v.min(max).max(min), min, max));
     }
     fn scroll_set_location(&mut self, at: UiPoint) {
@@ -216,7 +216,7 @@ impl EditHost for Fake {
         let (w, hh) = (r.right - r.left, r.bottom - r.top);
         self.s.rect = UiRect::new(at.x, at.y, at.x + w, at.y + hh);
     }
-    fn fire(&mut self, event: c_ulong) {
+    fn fire(&mut self, event: u32) {
         self.log.push(format!("  fire {event:x}"));
     }
 }
@@ -252,14 +252,14 @@ fn replays_the_cpp_golden() {
                 i += 1; // the constructor's host calls, regenerated above
             }
             if golden[i].starts_with("op charscroll") {
-                let cs: c_ulong = golden[i].split(' ').nth(2).unwrap().parse().unwrap();
+                let cs: u32 = golden[i].split(' ').nth(2).unwrap().parse().unwrap();
                 fake.as_mut().unwrap().s.f.char_scroll = cs;
                 out.push(golden[i].into());
                 i += 1;
             }
         } else if t[0] == "op" {
             let f = fake.as_mut().unwrap();
-            let arg = |k: usize| -> c_ulong { t[k].parse().unwrap() };
+            let arg = |k: usize| -> u32 { t[k].parse().unwrap() };
             match t[1] {
                 "key" => {
                     out.push(line.into());
@@ -300,7 +300,7 @@ fn replays_the_cpp_golden() {
                 }
                 "right" => {
                     out.push(line.into());
-                    let n = arg(2) as c_long;
+                    let n = arg(2) as i32;
                     f.run(|e| e.increment_caret_pos(n));
                 }
                 "home" | "end" | "up" | "down" | "selall" | "delsel" | "clear" | "check" => {
@@ -342,8 +342,8 @@ fn replays_the_cpp_golden() {
                 }
                 "getsel" => {
                     let (sel, all) = f.run(|e| {
-                        let last = e.h.line_count() as c_ulong - 1;
-                        let len = char_len(&SingleByte, &e.h.line(last as usize)) as c_ulong;
+                        let last = e.h.line_count() as u32 - 1;
+                        let len = char_len(&SingleByte, &e.h.line(last as usize)) as u32;
                         (e.selected_text().unwrap_or_else(empty), e.text(0, last, 0, len))
                     });
                     out.push(format!("op getsel = {}", esc(&sel)));
@@ -364,7 +364,7 @@ fn replays_the_cpp_golden() {
                     out.push(line.into());
                     let q = line.rfind(' ').unwrap();
                     let text = unesc(&line[13..q]);
-                    let cursor: c_ulong = line[q + 1..].parse().unwrap();
+                    let cursor: u32 = line[q + 1..].parse().unwrap();
                     let r = f.run(|e| e.ime_change(&text, cursor));
                     out.append(&mut f.log);
                     out.push(format!("  = {r}"));
@@ -395,7 +395,7 @@ fn replays_the_cpp_golden() {
     assert_eq!(out.len(), golden.len(), "line count");
 }
 
-fn single(max_chars: c_ulong, numbers: bool) -> Fake {
+fn single(max_chars: u32, numbers: bool) -> Fake {
     Fake::new(false, max_chars, numbers, false, 100.0, 20.0, 1)
 }
 
@@ -491,7 +491,7 @@ fn a_multi_line_box_wraps_utf8_text_at_its_spaces() {
     }
     let joined: Vec<u8> = f.lines.iter().flat_map(|l| l[..l.len() - 1].to_vec()).collect();
     assert_eq!(joined, all.as_bytes());
-    let last = f.lines.len() as c_ulong - 1;
+    let last = f.lines.len() as u32 - 1;
     let text = f.run_utf8(|e| e.text(0, last, 0, 99));
     assert_eq!(text, format!("{all}\0").as_bytes());
 }

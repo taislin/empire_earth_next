@@ -88,7 +88,7 @@ fn replays_the_golden() {
         let open: i32 = words[3].parse().unwrap();
         let mut h = Replay { calls: expected.iter(), case: header };
         let want = if code == EE_SCREENS_SE_OPEN_CIV_BUILDER { open } else { 0 };
-        assert_eq!(dispatch(&mut h, code), Some(want as core::ffi::c_long), "{header}");
+        assert_eq!(dispatch(&mut h, code), Some(want), "{header}");
         assert!(h.calls.next().is_none(), "{header}: calls left");
         *seen.entry(code).or_insert(0) += 1;
         sets += expected.iter().filter(|c| matches!(c, Call::Put(_))).count();

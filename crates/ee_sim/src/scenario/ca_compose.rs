@@ -8,8 +8,6 @@
 // the records keep the C++ member names; c_long/c_ulong are 32 bits on Windows
 #![allow(non_snake_case, clippy::unnecessary_cast)]
 
-use std::os::raw::{c_long, c_ulong};
-
 use crate::scenario::class_attribute::*;
 use crate::scenario::fields::EeScenarioEffectFields;
 use crate::world::stats_fields::EeUnitsUnitClassUpgradeFields;
@@ -70,8 +68,8 @@ const POWER_PLUS: i64 = 39;
 const ANIMAL_AI_ACTIVE_PLUS: i64 = 40;
 const CAMERA_FOCUS_PLUS: i64 = 41;
 // kSMEffectObject, kSMObjectActionUnitAttribute
-const EFFECT_OBJECT: c_ulong = 1;
-const OBJECT_ACTION_UNIT_ATTRIBUTE: c_ulong = 8;
+const EFFECT_OBJECT: u32 = 1;
+const OBJECT_ACTION_UNIT_ATTRIBUTE: u32 = 8;
 
 fn bits(v: f32) -> i64 {
     v.to_bits() as i64
@@ -83,7 +81,7 @@ fn float(v: i64) -> f32 {
 
 /// One upgrade number by attribute (`kSMEClassFields`): a `long`, a `float`, an armor, or the animal AI flag.
 enum Field {
-    Long(fn(&mut EeUnitsUnitClassUpgradeFields) -> &mut c_long),
+    Long(fn(&mut EeUnitsUnitClassUpgradeFields) -> &mut i32),
     Float(fn(&mut EeUnitsUnitClassUpgradeFields) -> &mut f32),
     Armor(usize),
     Flag,
@@ -150,46 +148,56 @@ pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) 
     if op == EE_SCENARIO_WORLD_CA_UPGRADE {
         return Some((upgrade != 0) as i64);
     }
-    let upgrade_fields = |w: &mut dyn FnMut(u32, &[i64]) -> i64| {
-        w(EE_SCENARIO_WK_UPGRADE_FIELDS, &[upgrade]) as usize as *mut EeUnitsUnitClassUpgradeFields
+    let with_upgrade = |w: &mut dyn FnMut(u32, &[i64]) -> i64,
+                        f: &mut dyn FnMut(&mut EeUnitsUnitClassUpgradeFields)| {
+        let p = core::ptr::with_exposed_provenance_mut::<EeUnitsUnitClassUpgradeFields>(w(
+            EE_SCENARIO_WK_UPGRADE_FIELDS,
+            &[upgrade],
+        ) as usize);
+        // SAFETY: the upgrade's live record, borrowed for the closure (no host call inside)
+        f(unsafe { &mut *p });
     };
-    let class_fields = |w: &mut dyn FnMut(u32, &[i64]) -> i64, class: i64| {
-        w(EE_SCENARIO_WK_CLASS_FIELDS, &[class]) as usize as *const EeUnitsUnitClassFields
+    let with_class = |w: &mut dyn FnMut(u32, &[i64]) -> i64, class: i64, f: &mut dyn FnMut(&EeUnitsUnitClassFields)| {
+        let p = core::ptr::with_exposed_provenance::<EeUnitsUnitClassFields>(
+            w(EE_SCENARIO_WK_CLASS_FIELDS, &[class]) as usize
+        );
+        // SAFETY: the class's live record, borrowed for the closure (no host call inside)
+        f(unsafe { &*p });
     };
     if op == EE_SCENARIO_WORLD_CA_CAPTURE {
         // TEST ONLY: SMCU (ee/EEScenarioCapture.h)
-        let id = if player != 0 { w(EE_SCENARIO_WK_PLAYER_ID, &[player]) as c_long } else { -1 };
-        let unit_type = if upgrade != 0 {
+        let id = if player != 0 { w(EE_SCENARIO_WK_PLAYER_ID, &[player]) as i32 } else { -1 };
+        let mut unit_type = -1;
+        if upgrade != 0 {
             let class = w(EE_SCENARIO_WK_CLASS, &[upgrade]);
-            // SAFETY: the class's live record (the statement's answer)
-            unsafe { (*class_fields(&mut w, class)).mUnitType as c_long }
-        } else {
-            -1
-        };
-        let args: [c_long; 7] =
-            [a[2] as u32 as c_long, (a[2] >> 32) as c_long, id, unit_type, a[3] as c_long, a[4] as c_long, 0];
+            with_class(&mut w, class, &mut |c| unit_type = c.mUnitType as i32);
+        }
+        let args: [i32; 7] = [a[2] as u32 as i32, (a[2] >> 32) as i32, id, unit_type, a[3] as i32, a[4] as i32, 0];
         w(EE_SCENARIO_WK_CAPTURE, &[args.as_ptr() as usize as i64, player, upgrade, a[5] as u32 as i64]);
         return Some(0);
     }
     if op == EE_SCENARIO_WORLD_CA_PENDING {
         let class = w(EE_SCENARIO_WK_CLASS, &[upgrade]);
-        // SAFETY: the class's live record
-        let unit_type = unsafe { (*class_fields(&mut w, class)).mUnitType };
-        let id = w(EE_SCENARIO_WK_PLAYER_ID, &[player]) as c_long;
+        let mut unit_type = 0;
+        with_class(&mut w, class, &mut |c| unit_type = c.mUnitType);
+        let id = w(EE_SCENARIO_WK_PLAYER_ID, &[player]) as i32;
         let effect = w(EE_SCENARIO_WK_EFFECT_NEW, &[]);
-        let e = w(EE_SCENARIO_WK_EFFECT_FIELDS, &[effect]) as usize as *mut EeScenarioEffectFields;
-        // SAFETY: the new effect's record, written before the next C++ call
+        let e = core::ptr::with_exposed_provenance_mut::<EeScenarioEffectFields>(w(
+            EE_SCENARIO_WK_EFFECT_FIELDS,
+            &[effect],
+        ) as usize);
+        // SAFETY: the new effect's record, written before the next host call
         unsafe {
-            (*e).mAttributeUnit = c_ulong::MAX;
+            (*e).mAttributeUnit = u32::MAX;
             (*e).mType = EFFECT_OBJECT;
             (*e).mObjectAction = OBJECT_ACTION_UNIT_ATTRIBUTE;
             (*e).mAttributeUnitType = unit_type;
             (*e).mAttributePlayer = id;
             (*e).mObject = 0;
-            (*e).mAttribute = a[2] as c_ulong;
+            (*e).mAttribute = a[2] as u32;
             (*e).mUsesPercent = a[3] != 0;
-            (*e).mAttributeAmount = a[4] as c_ulong;
-            (*e).mAttributeMode = a[5] as c_ulong;
+            (*e).mAttributeAmount = a[4] as u32;
+            (*e).mAttributeMode = a[5] as u32;
         }
         w(EE_SCENARIO_WK_EFFECT_ADD, &[effect]);
         w(EE_SCENARIO_WK_EFFECT_FREE, &[effect]);
@@ -198,21 +206,21 @@ pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) 
     let class = w(EE_SCENARIO_WK_CLASS, &[upgrade]);
     let f = field(a[2]);
     if op == EE_SCENARIO_WORLD_CA_VALUE {
-        let u = upgrade_fields(&mut w);
-        // SAFETY: the upgrade's live record, read at once
-        return Some(unsafe {
-            match f {
-                Some(Field::Armor(k)) => bits((*u).mArmor[k]),
-                Some(Field::Long(get)) => *get(&mut *u) as i64,
-                Some(Field::Float(get)) => bits(*get(&mut *u)),
-                _ => (*u).mIsInitialized as i64,
-            }
+        let mut out = 0;
+        with_upgrade(&mut w, &mut |u| {
+            out = match f {
+                Some(Field::Armor(k)) => bits(u.mArmor[k]),
+                Some(Field::Long(get)) => *get(u) as i64,
+                Some(Field::Float(get)) => bits(*get(u)),
+                _ => u.mIsInitialized as i64,
+            };
         });
+        return Some(out);
     }
     if op == EE_SCENARIO_WORLD_CA_BASE {
-        let c = class_fields(&mut w, class);
-        // SAFETY: the class's live record, read at once
-        return Some(bits(base(unsafe { &*c }, a[2])));
+        let mut out = 0.0;
+        with_class(&mut w, class, &mut |c| out = base(c, a[2]));
+        return Some(bits(out));
     }
     // EE_SCENARIO_WORLD_CA_SET
     match a[2] {
@@ -233,42 +241,33 @@ pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) 
                 }
                 node = w(EE_SCENARIO_WK_NEXT_UNIT, &[node]);
             }
-            let u = upgrade_fields(&mut w);
-            // SAFETY: the upgrade's live record, written before the next C++ call
-            unsafe { (*u).mLineOfSight = float(a[3]) };
+            with_upgrade(&mut w, &mut |u| u.mLineOfSight = float(a[3]));
             for unit in units {
                 w(EE_SCENARIO_WK_SIGHT_ON, &[unit]);
             }
         }
         ANIMAL_AI_ACTIVE_PLUS => {
-            let u = upgrade_fields(&mut w);
-            // SAFETY: as above
-            unsafe { (*u).mIsInitialized = a[3] != 0 };
+            with_upgrade(&mut w, &mut |u| u.mIsInitialized = a[3] != 0);
             w(EE_SCENARIO_WK_HERDS_CLEAR, &[]);
-            let c = class_fields(&mut w, class);
-            // SAFETY: the class's live record
-            let unit_type = unsafe { (*c).mUnitType as c_long };
+            let mut unit_type = 0;
+            with_class(&mut w, class, &mut |c| unit_type = c.mUnitType as i32);
             w(EE_SCENARIO_WK_HERDS, &[player, unit_type as i64]);
-            let mut j = w(EE_SCENARIO_WK_HERD_COUNT, &[]) as c_long - 1;
+            let mut j = w(EE_SCENARIO_WK_HERD_COUNT, &[]) as i32 - 1;
             while j >= 0 {
                 let herd = w(EE_SCENARIO_WK_HERD_AT, &[j as i64]);
-                // SAFETY: the upgrade's live record
-                let active = unsafe { (*upgrade_fields(&mut w)).mIsInitialized };
+                let mut active = false;
+                with_upgrade(&mut w, &mut |u| active = u.mIsInitialized);
                 w(EE_SCENARIO_WK_HERD_ACTIVE, &[herd, active as i64]);
                 j -= 1;
             }
         }
         _ => {
-            let u = upgrade_fields(&mut w);
-            // SAFETY: the upgrade's live record, written at once
-            unsafe {
-                match f {
-                    Some(Field::Armor(k)) => (*u).mArmor[k] = float(a[3]),
-                    Some(Field::Long(get)) => *get(&mut *u) = a[3] as c_long,
-                    Some(Field::Float(get)) => *get(&mut *u) = float(a[3]),
-                    _ => {}
-                }
-            }
+            with_upgrade(&mut w, &mut |u| match f {
+                Some(Field::Armor(k)) => u.mArmor[k] = float(a[3]),
+                Some(Field::Long(get)) => *get(u) = a[3] as i32,
+                Some(Field::Float(get)) => *get(u) = float(a[3]),
+                _ => {}
+            });
         }
     }
     Some(0)

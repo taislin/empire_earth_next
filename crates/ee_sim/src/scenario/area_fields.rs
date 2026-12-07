@@ -11,27 +11,23 @@
 // `c_ulong` and `c_long` are 32 bits on Windows and 64 elsewhere: the casts to the 32-bit records are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use std::os::raw::{c_long, c_ulong};
-
 use crate::astar::manager::EeScenarioArea;
 use crate::scenario::area::EeScenarioAreaRecord;
 use crate::scenario::fields::EeScenarioAreaSave;
 
 /// The "no area" coordinate of the anchor and the centre tile.
-pub const EE_SCENARIO_AREA_NONE: c_long = -10000;
+pub const EE_SCENARIO_AREA_NONE: i32 = -10000;
 /// The ticks a cached tile list lives unread (`GetTiles` rebuilds it after them).
-pub const EE_SCENARIO_AREA_TILES_TICKS: c_ulong = 3000;
+pub const EE_SCENARIO_AREA_TILES_TICKS: u32 = 3000;
 
 /// `U2DPoint<long>`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScenarioAreaPoint {
-    pub mX: c_long,
-    pub mY: c_long,
+    pub mX: i32,
+    pub mY: i32,
 }
 
 /// `GERectangle` (its members' order).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScenarioAreaRect {
     pub mBottom: f32,
@@ -41,16 +37,15 @@ pub struct EeScenarioAreaRect {
 }
 
 /// `EESMArea`'s numbers.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScenarioAreaFields {
     pub mAnchor: EeScenarioAreaPoint,
     pub mRect: EeScenarioAreaRect,
     /// The cached centre tile (-10000 while unset).
     pub mCenterTile: EeScenarioAreaPoint,
-    pub mSelectMode: c_ulong,
-    pub mTilesTime: c_ulong,
-    pub mID: c_ulong,
+    pub mSelectMode: u32,
+    pub mTilesTime: u32,
+    pub mID: u32,
     pub mHasRectangle: bool,
     pub mHasAnchor: bool,
 }
@@ -76,7 +71,7 @@ impl EeScenarioAreaFields {
     }
 
     /// `SetAnchor`'s numbers (the C++ clears the tile list): the anchor set, the centre forgotten.
-    pub fn set_anchor(&mut self, x: c_long, y: c_long) {
+    pub fn set_anchor(&mut self, x: i32, y: i32) {
         self.mHasAnchor = true;
         self.mAnchor = EeScenarioAreaPoint { mX: x, mY: y };
         self.mCenterTile.mX = EE_SCENARIO_AREA_NONE;
@@ -144,7 +139,7 @@ impl EeScenarioAreaFields {
 
     /// `GetTiles`' test: the cached list (of `tile_count` tiles) is rebuilt when empty or unread for 3000 ticks
     /// (`(unsigned long)(tick - mTilesTime) >= 3000`).
-    pub fn tiles_stale(&self, tile_count: usize, tick: c_ulong) -> bool {
+    pub fn tiles_stale(&self, tile_count: usize, tick: u32) -> bool {
         tile_count == 0 || tick.wrapping_sub(self.mTilesTime) >= EE_SCENARIO_AREA_TILES_TICKS
     }
 }
@@ -152,7 +147,7 @@ impl EeScenarioAreaFields {
 /// An area's input to the continent manager's `BuildRegions` (`EEAIContinentManager::BuildRegions`' loop over the
 /// scenario manager's areas): set when the area exists and is not unset, then its rectangle with its height
 /// (bottom - top) and width (right - left); and its id (0 for no area).
-pub fn region_input(area: Option<&EeScenarioAreaFields>) -> (EeScenarioArea, c_long) {
+pub fn region_input(area: Option<&EeScenarioAreaFields>) -> (EeScenarioArea, i32) {
     let Some(a) = area else {
         return (EeScenarioArea::default(), 0);
     };
@@ -166,14 +161,14 @@ pub fn region_input(area: Option<&EeScenarioAreaFields>) -> (EeScenarioArea, c_l
         input.height = r.mBottom - r.mTop;
         input.width = r.mRight - r.mLeft;
     }
-    (input, a.mID as c_long)
+    (input, a.mID as i32)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn area(x: c_long, y: c_long) -> EeScenarioAreaFields {
+    fn area(x: i32, y: i32) -> EeScenarioAreaFields {
         let mut a = EeScenarioAreaFields::defaults();
         a.set_anchor(x, y);
         a

@@ -11,9 +11,9 @@ use std::sync::Mutex;
 use crate::chatobj;
 use crate::dlglogic::{ee_won_dlglogic_new, EeWonDlgLogicCall};
 use crate::hostops::rc;
-use crate::lanobj::{ee_won_lan_call, ee_won_lan_new_model, EeWonLan, EeWonLanCall};
+use crate::lanobj::{EeWonLanCall, LanRef};
 use crate::lobbyconf::{self, EeWonLobbyConfNum};
-use crate::lobbyctl::{ee_won_lobbyctl_call, ee_won_lobbyctl_of, EeWonLobbyCtlCall};
+use crate::lobbyctl::{ee_won_lobbyctl_of, EeWonLobbyCtlCall};
 use crate::lobbyevt::{self, EeWonLobbyEvtKind};
 use crate::lobbyprv::{
     self, ee_won_lobbyprv_call, ee_won_lobbyprv_drop, ee_won_lobbyprv_get, ee_won_lobbyprv_set, EeWonLobbyPrvCall,
@@ -21,13 +21,13 @@ use crate::lobbyprv::{
 };
 use crate::lobbyscreens::{ee_won_lobbyscreens_game_call, ee_won_lobbyscreens_make, EeWonLobbyScreensCall};
 use crate::logicmgr::{ee_won_logicmgr_call, ee_won_logicmgr_free, ee_won_logicmgr_new, EeWonLogicMgrCall};
-use crate::logics::{ee_won_logic_new, EeWonLogicCall, EeWonLogicKind};
+use crate::logics::{EeWonLogicCall, EeWonLogicKind, LogicRef};
 use crate::logicshell::{self, EeWonLogicShellKind, EeWonLogicShellV};
 use crate::modelobj::{self, EeWonModelField, EeWonModelKind};
-use crate::persistobj::{self, EeWonPersist, EeWonPersistCall};
+use crate::persistobj::{self, EeWonPersistCall};
 use crate::resource::{self, EeWonLobbyRes};
 use crate::rootscreen::{ee_won_rootscreen_made_call, EeWonRootScreenCall};
-use crate::routelogic::{ee_won_routelogic_new_model, EeWonRouteLogicCall};
+use crate::routelogic::{EeWonRouteLogicCall, RouteLogicRef};
 use crate::stagingobj::{ee_won_staging_call, ee_won_staging_new_model, EeWonStaging, EeWonStagingCall};
 use ee_won_gui::cfgkind::EeWonCfgKind;
 use ee_won_gui::compcfg::{ee_won_cc_table_made, ee_won_cfg_made_new, game_config_error, set_resource_folder};
@@ -165,7 +165,7 @@ pub(crate) fn has_prv() -> bool {
     lock().prv.is_some()
 }
 
-pub(crate) fn game_persist() -> *mut EeWonPersist {
+pub(crate) fn game_persist() -> Option<persistobj::PersistRef> {
     let pd = lock().prv.as_ref().map_or(0, |p| p.persistent_data);
     persistobj::made_persist(pd as *const c_void)
 }
@@ -224,15 +224,19 @@ pub(crate) fn reset_room_dir() {
 
 // ---- Makers for the 7 logics
 
-fn make_account(self_logic: *mut c_void) -> *mut c_void {
-    ee_won_logic_new(EeWonLogicKind::Account, self_logic, Some(crate::gamelogic::game_account_host)).cast()
+fn make_account(self_logic: *mut c_void) -> logicshell::LogicObj {
+    logicshell::LogicObj::Logic(LogicRef::new(
+        EeWonLogicKind::Account,
+        self_logic,
+        Some(crate::gamelogic::game_account_host),
+    ))
 }
 
-fn make_dialog(self_logic: *mut c_void) -> *mut c_void {
-    ee_won_dlglogic_new(self_logic, None).cast()
+fn make_dialog(self_logic: *mut c_void) -> logicshell::LogicObj {
+    logicshell::LogicObj::Raw(ee_won_dlglogic_new(self_logic, None).cast())
 }
 
-fn make_init(self_logic: *mut c_void) -> *mut c_void {
+fn make_init(self_logic: *mut c_void) -> logicshell::LogicObj {
     let sess = unsafe {
         ee_won_net::rustref::ee_won_rustref_make(
             ee_won_net::cppcore::EeWonCoreObject::HttpSession,
@@ -240,30 +244,30 @@ fn make_init(self_logic: *mut c_void) -> *mut c_void {
         )
     };
     logicshell::ee_won_logicshell_made_set_slot(self_logic, 0, sess);
-    ee_won_logic_new(EeWonLogicKind::Init, self_logic, Some(crate::gamelogic::game_init_host)).cast()
+    logicshell::LogicObj::Logic(LogicRef::new(EeWonLogicKind::Init, self_logic, Some(crate::gamelogic::game_init_host)))
 }
 
-fn make_routing(self_logic: *mut c_void) -> *mut c_void {
+fn make_routing(self_logic: *mut c_void) -> logicshell::LogicObj {
     let sl = modelobj::made_new(EeWonModelKind::ServerList);
     let gl = modelobj::made_new_game_list(2);
     logicshell::ee_won_logicshell_made_set_slot(self_logic, 0, sl);
     logicshell::ee_won_logicshell_made_set_slot(self_logic, 1, gl);
-    ee_won_routelogic_new_model(self_logic, crate::gamelogic::game_routing_host, sl, gl).cast()
+    logicshell::LogicObj::Routing(RouteLogicRef::new_model(self_logic, crate::gamelogic::game_routing_host, sl, gl))
 }
 
-fn make_staging(self_logic: *mut c_void) -> *mut c_void {
-    ee_won_staging_new_model(self_logic, Some(crate::gamelogic::game_lobbycpp_host)).cast()
+fn make_staging(self_logic: *mut c_void) -> logicshell::LogicObj {
+    logicshell::LogicObj::Raw(ee_won_staging_new_model(self_logic, Some(crate::gamelogic::game_lobbycpp_host)).cast())
 }
 
-fn make_lan(self_logic: *mut c_void) -> *mut c_void {
+fn make_lan(self_logic: *mut c_void) -> logicshell::LogicObj {
     let cl = modelobj::made_new(EeWonModelKind::ClientList);
     let g1 = modelobj::made_new_game_list(1);
     let g3 = modelobj::made_new_game_list(3);
-    ee_won_lan_new_model(self_logic, Some(crate::gamelogic::game_lobbycpp_host), cl, g1, g3).cast()
+    logicshell::LogicObj::Lan(LanRef::new_model(self_logic, Some(crate::gamelogic::game_lobbycpp_host), cl, g1, g3))
 }
 
-fn make_ping(self_logic: *mut c_void) -> *mut c_void {
-    ee_won_logic_new(EeWonLogicKind::Ping, self_logic, Some(crate::gamelogic::game_ping_host)).cast()
+fn make_ping(self_logic: *mut c_void) -> logicshell::LogicObj {
+    logicshell::LogicObj::Logic(LogicRef::new(EeWonLogicKind::Ping, self_logic, Some(crate::gamelogic::game_ping_host)))
 }
 
 // ---- PrvHost in Rust (replaces WONLobbyPrv.cpp's PrvHost completely)
@@ -685,7 +689,13 @@ fn game_prv_host(prv_ptr: *mut c_void, op: EeWonLobbyPrvOp, a: isize) -> isize {
             let l = logicshell::ee_won_logicshell_made_new(kind, maker) as usize;
             let old = rc_assign(&mut p.logics[idx], l);
             rc_drop_val(old);
-            logicshell::ee_won_logicshell_made_rust(l as *const c_void) as isize
+            match kind {
+                EeWonLogicShellKind::Account
+                | EeWonLogicShellKind::Init
+                | EeWonLogicShellKind::Ping
+                | EeWonLogicShellKind::Routing => l as isize,
+                _ => logicshell::ee_won_logicshell_made_rust(l as *const c_void) as isize,
+            }
         }
         O::AddAccountLogic
         | O::AddDialogLogic
@@ -740,7 +750,7 @@ unsafe extern "C" fn lobby_logic_event_hook(event: *mut c_void) {
     }
 }
 
-pub fn lobby_add_logic_listener(comp: *mut c_void) {
+pub(crate) fn lobby_add_logic_listener(comp: *mut c_void) {
     if !comp.is_null() {
         let listener = ee_won_listener_func(Some(lobby_logic_event_hook));
         crate::widgets::kcall(comp as isize, EeWonCompCall::AddListener, listener as isize, 0);
@@ -858,7 +868,7 @@ pub(crate) fn add_loader(table: *mut c_void, init_func: Option<fn(*mut c_void)>)
 }
 
 /// `LobbyShutdown()`: clears failure state, logs out, destroys the lobby, stops music and unloads resources.
-pub fn ee_won_lobby_shutdown() {
+pub(crate) fn ee_won_lobby_shutdown() {
     let (old_dlg, old_err, raw, staging_rust) = {
         let mut g = lock();
         let d = rc_assign(&mut g.failure_dialog, 0);
@@ -904,7 +914,7 @@ pub(crate) fn init_auth(community: &[u16], hash_files: Option<&std::ffi::CStr>) 
 }
 
 /// `LobbyBindUDPPort()`.
-pub fn ee_won_lobby_bind_udp_port() {
+pub(crate) fn ee_won_lobby_bind_udp_port() {
     let base = lobbyconf::current().map_or(8888, |c| c.num(EeWonLobbyConfNum::LobbyPort) as u16);
     let port = base.wrapping_add(lobbyconf::test_port_offset());
     let udp = lock().prv.as_ref().map_or(0, |p| p.udp_manager);
@@ -915,16 +925,16 @@ pub fn ee_won_lobby_bind_udp_port() {
 }
 
 /// `LobbySetNetworkAdapter(address)`.
-pub fn ee_won_lobby_set_network_adapter(address: i32) {
+pub(crate) fn ee_won_lobby_set_network_adapter(address: i32) {
     let mut changed = false;
-    if ee_won_net::ipobj::ee_won_ipaddr_local_host() != address as std::ffi::c_long {
+    if ee_won_net::ipobj::ee_won_ipaddr_local_host() != address {
         changed = true;
-        if !ee_won_net::ipobj::ee_won_ipaddr_set_local_host(address as std::ffi::c_long, true) {
+        if !ee_won_net::ipobj::ee_won_ipaddr_set_local_host(address, true) {
             return;
         }
     }
     let saved = persistobj::lobby_call_num(EeWonPersistCall::NetworkAdapter, 0, 0) as i32;
-    if ee_won_net::ipobj::ee_won_ipaddr_local_host() != saved as std::ffi::c_long {
+    if ee_won_net::ipobj::ee_won_ipaddr_local_host() != saved {
         persistobj::lobby_call_num(EeWonPersistCall::SaveNetworkAdapter, 0, 0);
     }
     if changed {
@@ -934,7 +944,7 @@ pub fn ee_won_lobby_set_network_adapter(address: i32) {
 }
 
 /// `LobbyBroadcastEvent(event, sendNow)`.
-pub fn ee_won_lobby_broadcast_event(event: *mut c_void, send_now: bool) {
+pub(crate) fn ee_won_lobby_broadcast_event(event: *mut c_void, send_now: bool) {
     let c = lobby_container();
     if c != 0 {
         crate::widgets::kcall(c as isize, EeWonCompCall::FireBroadcast, event as isize, isize::from(send_now));
@@ -942,7 +952,7 @@ pub fn ee_won_lobby_broadcast_event(event: *mut c_void, send_now: bool) {
 }
 
 /// `LobbyBroadcastLobbyEvent(type, broadcast)`.
-pub fn ee_won_lobby_broadcast_lobby_event(ty: i32, broadcast: bool) {
+pub(crate) fn ee_won_lobby_broadcast_lobby_event(ty: i32, broadcast: bool) {
     let c = lobby_container();
     if c == 0 {
         return;
@@ -954,7 +964,7 @@ pub fn ee_won_lobby_broadcast_lobby_event(ty: i32, broadcast: bool) {
 }
 
 /// `LobbySendEventTo(event, target)`.
-pub fn ee_won_lobby_send_event_to(event: *mut c_void, target: *mut c_void) {
+pub(crate) fn ee_won_lobby_send_event_to(event: *mut c_void, target: *mut c_void) {
     if event.is_null() {
         return;
     }
@@ -977,7 +987,7 @@ pub fn ee_won_lobby_send_event_to(event: *mut c_void, target: *mut c_void) {
 
 /// `LobbyDispatchEvent(event)`.
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
-pub fn ee_won_lobby_dispatch_event(event: *mut c_void) {
+pub(crate) fn ee_won_lobby_dispatch_event(event: *mut c_void) {
     if event.is_null() {
         return;
     }
@@ -1007,25 +1017,23 @@ fn screens_call(call: EeWonLobbyScreensCall, a: isize) -> isize {
 }
 
 /// Screen queries and switches (`LobbyShow*`, `LobbyOn*`, `LobbyGet*`).
-pub fn ee_won_lobby_show_lobby_tab() {
+pub(crate) fn ee_won_lobby_show_lobby_tab() {
     let inet = screens_call(EeWonLobbyScreensCall::Screen, 1);
     if inet != 0 {
         ee_won_rootscreen_made_call(inet as *mut c_void, EeWonRootScreenCall::ShowLobbyTab, 0);
     }
 }
 
-pub fn ee_won_lobby_show_login_page(page: i32) {
+pub(crate) fn ee_won_lobby_show_login_page(page: i32) {
     let login = screens_call(EeWonLobbyScreensCall::Screen, 0);
     if login != 0 {
-        let ctl = ee_won_lobbyctl_of(login as *const c_void, 0);
-        if !ctl.is_null() {
-            // SAFETY: live login control
-            ee_won_lobbyctl_call(ctl, EeWonLobbyCtlCall::Page, page as isize, 0, 0);
+        if let Some(ctl) = ee_won_lobbyctl_of(login as *const c_void, 0) {
+            ctl.call(EeWonLobbyCtlCall::Page, page as isize, 0, 0);
         }
     }
 }
 
-pub fn ee_won_lobby_on_internet_screen() -> bool {
+pub(crate) fn ee_won_lobby_on_internet_screen() -> bool {
     screens_call(EeWonLobbyScreensCall::OnInternet, 0) != 0
 }
 
@@ -1041,7 +1049,7 @@ pub fn ee_won_lobby_game_screen_type() -> i32 {
     screens_call(EeWonLobbyScreensCall::GameScreenType, 0) as i32
 }
 
-pub fn ee_won_lobby_color_scheme() -> *mut c_void {
+pub(crate) fn ee_won_lobby_color_scheme() -> *mut c_void {
     let c = lobby_container();
     if c == 0 {
         return null_mut();
@@ -1057,11 +1065,11 @@ pub fn ee_won_lobby_root_window() -> *mut c_void {
     crate::widgets::kcall(c as isize, EeWonCompCall::RootWindow, 0, 0) as *mut c_void
 }
 
-pub fn ee_won_lobby_root() -> *mut c_void {
+pub(crate) fn ee_won_lobby_root() -> *mut c_void {
     lobby_container() as *mut c_void
 }
 
-pub fn ee_won_lobby_current_screen() -> *mut c_void {
+pub(crate) fn ee_won_lobby_current_screen() -> *mut c_void {
     if ee_won_lobby_on_internet_screen() {
         return screens_call(EeWonLobbyScreensCall::Screen, 1) as *mut c_void;
     }
@@ -1086,20 +1094,20 @@ fn show_screen(call: EeWonLobbyScreensCall, idx: isize) {
     }
 }
 
-pub fn ee_won_lobby_show_internet_screen() {
+pub(crate) fn ee_won_lobby_show_internet_screen() {
     show_screen(EeWonLobbyScreensCall::ShowInternet, 1);
 }
 
-pub fn ee_won_lobby_show_lan_screen() {
+pub(crate) fn ee_won_lobby_show_lan_screen() {
     show_screen(EeWonLobbyScreensCall::ShowLan, 2);
 }
 
-pub fn ee_won_lobby_show_login_screen() {
+pub(crate) fn ee_won_lobby_show_login_screen() {
     show_screen(EeWonLobbyScreensCall::ShowLogin, 0);
 }
 
 /// `LobbyGetRoomChatParser(flags)`.
-pub fn ee_won_lobby_room_chat_parser(flags: i32) -> *mut c_void {
+pub(crate) fn ee_won_lobby_room_chat_parser(flags: i32) -> *mut c_void {
     let cp = lock().prv.as_ref().map_or(0, |p| p.chat_parser);
     if cp == 0 {
         return null_mut();
@@ -1108,10 +1116,8 @@ pub fn ee_won_lobby_room_chat_parser(flags: i32) -> *mut c_void {
         lobbyprv::route_call(EeWonRouteLogicCall::ClientList, 0, 0).unwrap_or(0)
     } else if ee_won_lobby_on_lan_screen() {
         let lan = logic_shell(5);
-        if lan != 0 {
-            let r = logicshell::ee_won_logicshell_made_rust(lan as *const c_void);
-            // SAFETY: live `EeWonLan`
-            ee_won_lan_call(r as *mut EeWonLan, EeWonLanCall::ClientList, null_mut(), null_mut(), 0, 0)
+        if let Some(r) = logicshell::made_lan(lan as *const c_void) {
+            r.call(EeWonLanCall::ClientList, null_mut(), null_mut(), 0, 0)
         } else {
             0
         }
@@ -1123,7 +1129,7 @@ pub fn ee_won_lobby_room_chat_parser(flags: i32) -> *mut c_void {
 }
 
 /// `LobbyOpenPopup(popup, flags, x, y)`.
-pub fn ee_won_lobby_open_popup(popup: *mut c_void, flags: i32, x: i32, y: i32) {
+pub(crate) fn ee_won_lobby_open_popup(popup: *mut c_void, flags: i32, x: i32, y: i32) {
     let c = lobby_container();
     if c == 0 {
         return;
@@ -1146,17 +1152,18 @@ pub fn ee_won_lobby_open_popup(popup: *mut c_void, flags: i32, x: i32, y: i32) {
 }
 
 /// `LobbyOpenRustPopup(kind, a, b, c)`.
-pub fn ee_won_lobby_open_rust_popup(k: crate::lobbypopup::EeWonLobbyPopupKind, a: isize, b: isize, c: isize) {
+pub(crate) fn ee_won_lobby_open_rust_popup(k: crate::lobbypopup::EeWonLobbyPopupKind, a: isize, b: isize, c: isize) {
     let popup = crate::lobbypopup::ee_won_lobbypopup_make(k, None);
     rc(true, popup as isize);
-    let obj = crate::lobbypopup::ee_won_lobbypopup_of(popup);
-    crate::lobbypopup::ee_won_lobbypopup_call(obj, crate::lobbypopup::EeWonLobbyPopupCall::Init, a, b, c);
+    if let Some(obj) = crate::lobbypopup::ee_won_lobbypopup_of(popup) {
+        obj.call(crate::lobbypopup::EeWonLobbyPopupCall::Init, a, b, c);
+    }
     ee_won_lobby_open_popup(popup, 0x23e7, -1, -1); // PopupFlag_StandardPopup
     rc(false, popup as isize);
 }
 
 /// `GetLobbyAuthContext()`.
-pub fn ee_won_lobby_auth_context() -> *mut c_void {
+pub(crate) fn ee_won_lobby_auth_context() -> *mut c_void {
     let (auth, comm) = {
         let g = lock();
         let Some(p) = g.prv.as_ref() else { return null_mut() };
@@ -1173,7 +1180,7 @@ pub fn ee_won_lobby_auth_context() -> *mut c_void {
 }
 
 /// `LobbyIsCDKeyValid()`.
-pub fn ee_won_lobby_is_cdkey_valid() -> bool {
+pub(crate) fn ee_won_lobby_is_cdkey_valid() -> bool {
     let key = lock().prv.as_ref().map_or(0, |p| p.cd_key);
     if key == 0 {
         return false;
@@ -1183,7 +1190,7 @@ pub fn ee_won_lobby_is_cdkey_valid() -> bool {
 }
 
 /// `LobbyPlaySound(sound)`.
-pub fn ee_won_lobby_play_sound(sound: *mut c_void) {
+pub(crate) fn ee_won_lobby_play_sound(sound: *mut c_void) {
     if has_prv() && ee_won_lobbyprv_get(EeWonLobbyPrvField::Suspended) == 0 && !sound.is_null() {
         // SAFETY: `sound` is a live `EeWonSound*`
         unsafe { ee_won_sound_call(sound as *mut EeWonSound, EeWonSoundCall::Play, 0) };
@@ -1191,12 +1198,12 @@ pub fn ee_won_lobby_play_sound(sound: *mut c_void) {
 }
 
 /// `LobbyDoDialog(dialog)`.
-pub fn ee_won_lobby_do_dialog(dialog: *mut c_void) -> i32 {
+pub(crate) fn ee_won_lobby_do_dialog(dialog: *mut c_void) -> i32 {
     lobbyprv::dlg_call(EeWonDlgLogicCall::DoDialog, dialog as isize, 0, 0).map_or(-1, |r| r as i32)
 }
 
 /// `LobbyDoErrorDialog(title, status)` (`title` is a `const GUIString*`).
-pub fn ee_won_lobby_do_error_dialog(title: *const c_void, status: i32) {
+pub(crate) fn ee_won_lobby_do_error_dialog(title: *const c_void, status: i32) {
     if !has_prv() {
         return;
     }
@@ -1207,13 +1214,13 @@ pub fn ee_won_lobby_do_error_dialog(title: *const c_void, status: i32) {
 }
 
 /// `LobbyMessageBoxYesNo(title, text, warningSound)` (`title`/`text` are `const GUIString*`).
-pub fn ee_won_lobby_message_box_yes_no(title: *const c_void, text: *const c_void, warning_sound: bool) -> i32 {
+pub(crate) fn ee_won_lobby_message_box_yes_no(title: *const c_void, text: *const c_void, warning_sound: bool) -> i32 {
     lobbyprv::dlg_call(EeWonDlgLogicCall::ShowYesNo, title as isize, text as isize, isize::from(warning_sound))
         .map_or(100002, |r| r as i32)
 }
 
 /// `gLobbyData->mDialogLogic->ShowError(title, text)` (`title`/`text` are `const GUIString*`).
-pub fn ee_won_lobby_show_error(title: *const c_void, text: *const c_void) {
+pub(crate) fn ee_won_lobby_show_error(title: *const c_void, text: *const c_void) {
     lobbyprv::dlg_call(EeWonDlgLogicCall::ShowError, title as isize, text as isize, 0);
 }
 
@@ -1228,8 +1235,7 @@ pub(crate) fn find_dialog_held(
 ) -> *mut c_void {
     let d = ee_won_gui::compcfg::game_child_component(config as isize, name.to_bytes());
     let r = crate::lobbydlg::ee_won_lobbydlg_of(d);
-    // SAFETY: `r` is null or live `EeWonLobbyDlg`
-    if r.is_null() || crate::lobbydlg::ee_won_lobbydlg_kind(r) != kind {
+    if r.is_none_or(|dlg| dlg.kind() != kind) {
         ee_won_gui::compcfg::raise_missing(name.to_bytes(), file, line);
         return null_mut();
     }
@@ -1240,12 +1246,12 @@ pub(crate) fn find_dialog_held(
 }
 
 /// `StagingHandleBytes(gLobbyData->mStagingLogic, ReadBuffer(data, len), client)`.
-pub fn ee_won_lobby_staging_bytes(data: *const c_void, len: usize, client: *mut c_void) {
+pub(crate) fn ee_won_lobby_staging_bytes(data: *const c_void, len: usize, client: *mut c_void) {
     let st = logic_shell(4);
     if st == 0 {
         return;
     }
-    let mut rb = ee_won_net::buffer::EeWonReadBuffer::new(data.cast(), len as std::ffi::c_ulong);
+    let mut rb = ee_won_net::buffer::EeWonReadBuffer::new(data.cast(), len as u32);
     let r = logicshell::ee_won_logicshell_made_rust(st as *const c_void);
     ee_won_staging_call(
         r as *mut EeWonStaging,
@@ -1258,7 +1264,7 @@ pub fn ee_won_lobby_staging_bytes(data: *const c_void, len: usize, client: *mut 
 }
 
 /// `LobbySetClientIgnored(client, ignored, roomSpec)`.
-pub fn ee_won_lobby_set_client_ignored(client: *mut c_void, ignored: bool, room_spec: u32) {
+pub(crate) fn ee_won_lobby_set_client_ignored(client: *mut c_void, ignored: bool, room_spec: u32) {
     if !has_prv() || client.is_null() {
         return;
     }
@@ -1285,30 +1291,25 @@ pub(crate) fn tou_path(which: i32) -> Vec<u8> {
     }
 }
 
-/// `LobbyAddLogicListener(comp)` C++ entry.
-pub fn ee_won_lobby_add_logic_listener(comp: *mut c_void) {
-    lobby_add_logic_listener(comp);
-}
-
 /// `LobbyResetRoomDir()` C++ entry (for `InitHost::ResetRoomDir`).
-pub fn ee_won_lobby_reset_room_dir() {
+pub(crate) fn ee_won_lobby_reset_room_dir() {
     reset_room_dir();
 }
 
 /// `LobbyExit(status)` C++ entry.
-pub fn ee_won_lobby_exit(status: i32) {
+pub(crate) fn ee_won_lobby_exit(status: i32) {
     // SAFETY: `lobbyrun.rs` answers all ops in Rust in the game
     crate::lobbyrun::ee_won_lobbyrun_call(None, crate::lobbyrun::EeWonRunCall::Exit, status as isize);
 }
 
 /// `LobbyGetContainer()` C++ entry.
-pub fn ee_won_lobby_get_container() -> *mut c_void {
+pub(crate) fn ee_won_lobby_get_container() -> *mut c_void {
     // SAFETY: `errscreen.rs` answers all ops in Rust in the game
     crate::errscreen::ee_won_lobby_error_container(None) as *mut c_void
 }
 
 /// `GetMyLobbyPlayer()` C++ entry.
-pub fn ee_won_lobby_my_player() -> *mut c_void {
+pub(crate) fn ee_won_lobby_my_player() -> *mut c_void {
     crate::netdisp::ee_won_netdisp_call(None, crate::netdisp::EeWonNetDispCall::MyPlayer, 0, 0) as *mut c_void
 }
 
@@ -1603,14 +1604,8 @@ pub(crate) fn ctl_op(op: crate::lobbyctl::EeWonLobbyCtlOp, a: isize, b: isize) -
         O::InputSetAuthName => {
             let units = auth_login_units(b, 1);
             let u16s: Vec<u16> = units.iter().map(|&u| u as u16).collect();
-            if let Some(inp) = crate::widgets::input_handle(a) {
-                ee_won_gui::inputobj::ee_won_input_call(
-                    inp as *mut _,
-                    ee_won_gui::inputobj::EeWonInputCall::SetText,
-                    u16s.as_ptr() as isize,
-                    u16s.len() as isize,
-                    1,
-                );
+            if let Some(inp) = crate::widgets::input(a) {
+                inp.call(ee_won_gui::inputobj::EeWonInputCall::SetText, u16s.as_ptr() as isize, u16s.len() as isize, 1);
             }
             0
         }
@@ -1649,10 +1644,8 @@ pub(crate) fn dlg_op(dialog: isize, op: crate::lobbydlg::EeWonLobbyDlgOp, a: isi
         O::BrowserShowTou => {
             let sys = tou_path(0);
             let game = tou_path(1);
-            let br = ee_won_gui::compmade::ee_won_browser_made(a as *mut c_void);
-            if !br.is_null() {
-                ee_won_gui::browserobj::ee_won_browser_call(
-                    br,
+            if let Some(br) = ee_won_gui::browserobj::lookup(a) {
+                br.call(
                     ee_won_gui::browserobj::EeWonBrowserCall::ShowFiles,
                     sys.as_ptr() as isize,
                     sys.len() as isize,
@@ -1702,30 +1695,16 @@ pub(crate) fn dlg_op(dialog: isize, op: crate::lobbydlg::EeWonLobbyDlgOp, a: isi
             if font == 0 || a == 0 {
                 0
             } else {
-                // `Font::mRust` is the last pointer of `EeWonMadeFont` — read via `widgets::font_of` / `font_string_width`
                 // SAFETY: `a` is `const GUIString*` (its first word is `GUIStringData*`)
                 let data = unsafe { *(a as *const isize) };
-                crate::widgets::font_string_width(
-                    ee_won_gui::platfont::ee_won_font_made_rust(font as *const c_void),
-                    data,
-                )
+                crate::widgets::font_string_width(ee_won_gui::platfont::made_plat_font(font).as_ref(), data)
             }
         }
         O::DoDialog => ee_won_lobby_do_dialog(dialog as *mut c_void) as isize,
         O::EndDialog => {
             let wm = gamewin::ee_won_wm_default() as isize;
-            if wm != 0 {
-                // SAFETY: live `WindowManager`'s `mWmObj`
-                unsafe {
-                    ee_won_gui::wmobj::ee_won_wm_call(
-                        gamewin::made::wm_obj(wm),
-                        EeWonWmCall::EndDialog,
-                        b as i32 as isize,
-                        a,
-                        dialog,
-                        0,
-                    );
-                }
+            if let Some(w) = gamewin::made::wm_obj(wm) {
+                w.call(EeWonWmCall::EndDialog, b as i32 as isize, a, dialog, 0);
             }
             0
         }
@@ -1756,8 +1735,7 @@ pub(crate) fn dlglogic_op(op: crate::dlglogic::EeWonDlgLogicOp, a: isize, b: isi
             };
             let d = ee_won_gui::compcfg::game_child_component(a, name.to_bytes());
             let r = crate::lobbydlg::ee_won_lobbydlg_of(d);
-            // SAFETY: `r` is null or live `EeWonLobbyDlg`
-            if r.is_null() || crate::lobbydlg::ee_won_lobbydlg_kind(r) != kind {
+            if r.is_none_or(|dlg| dlg.kind() != kind) {
                 ee_won_gui::compcfg::raise_missing(name.to_bytes(), c"DialogLogic.cpp", line);
                 return Some(0);
             }
@@ -1768,11 +1746,8 @@ pub(crate) fn dlglogic_op(op: crate::dlglogic::EeWonDlgLogicOp, a: isize, b: isi
         }
         O::EndDialog => {
             let wm = gamewin::ee_won_wm_default() as isize;
-            if wm != 0 {
-                // SAFETY: live `WindowManager`'s `mWmObj`
-                unsafe {
-                    ee_won_gui::wmobj::ee_won_wm_call(gamewin::made::wm_obj(wm), EeWonWmCall::EndDialog, -1, 0, a, 0);
-                }
+            if let Some(w) = gamewin::made::wm_obj(wm) {
+                w.call(EeWonWmCall::EndDialog, -1, 0, a, 0);
             }
             0
         }
@@ -1780,26 +1755,20 @@ pub(crate) fn dlglogic_op(op: crate::dlglogic::EeWonDlgLogicOp, a: isize, b: isi
         O::RootWindow => ee_won_lobby_root_window() as isize,
         O::WindowClose => {
             if let Some(p) = gamewin::parts(a) {
-                if let Some(w) = p.win.get() {
-                    w.call(EeWonWinCall::Close, 0, 0);
-                }
+                p.win.call(EeWonWinCall::Close, 0, 0);
             }
             0
         }
         O::SetClientSize => {
             if let Some(p) = gamewin::parts(a) {
-                if let Some(w) = p.win.get() {
-                    w.call(EeWonWinCall::SetClientSize, b as i32 as isize, c as i32 as isize);
-                }
+                p.win.call(EeWonWinCall::SetClientSize, b as i32 as isize, c as i32 as isize);
             }
             0
         }
         O::WindowRoot => gamewin::parts(a).map_or(0, |p| p.root),
         O::WindowCenter => {
             if let Some(p) = gamewin::parts(a) {
-                if let Some(w) = p.win.get() {
-                    w.call(EeWonWinCall::Center, 1, 0);
-                }
+                p.win.call(EeWonWinCall::Center, 1, 0);
             }
             0
         }
@@ -1809,9 +1778,7 @@ pub(crate) fn dlglogic_op(op: crate::dlglogic::EeWonDlgLogicOp, a: isize, b: isi
         }
         O::WindowShow => {
             if let Some(p) = gamewin::parts(a) {
-                if let Some(w) = p.win.get() {
-                    w.call(EeWonWinCall::Show, 1, 0);
-                }
+                p.win.call(EeWonWinCall::Show, 1, 0);
             }
             0
         }
@@ -1851,9 +1818,7 @@ pub(crate) fn dlglogic_op(op: crate::dlglogic::EeWonDlgLogicOp, a: isize, b: isi
         O::NewWindowOneComponent => {
             let w = *DLG_NEW_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(p) = gamewin::parts(w as isize) {
-                if let Some(w) = p.win.get() {
-                    w.call(EeWonWinCall::SetField, EeWonWinField::OneComponent as isize, 1);
-                }
+                p.win.call(EeWonWinCall::SetField, EeWonWinField::OneComponent as isize, 1);
             }
             0
         }
@@ -1868,31 +1833,20 @@ pub(crate) fn dlglogic_op(op: crate::dlglogic::EeWonDlgLogicOp, a: isize, b: isi
         }
         O::WindowSetParent => {
             if let Some(p) = gamewin::parts(a) {
-                if let Some(w) = p.win.get() {
-                    w.call(EeWonWinCall::SetParent, b, 0);
-                }
+                p.win.call(EeWonWinCall::SetParent, b, 0);
             }
             0
         }
         O::WindowSetPopupStyle => {
             if let Some(p) = gamewin::parts(a) {
-                if let Some(w) = p.win.get() {
-                    w.call(EeWonWinCall::SetField, EeWonWinField::Style as isize, 0x22);
-                }
+                p.win.call(EeWonWinCall::SetField, EeWonWinField::Style as isize, 0x22);
             }
             0
         }
         O::WindowCreatePopup => {
-            if let Some(p) = gamewin::parts(a) {
+            if let Some(pw) = gamewin::parts(a).and_then(|p| p.plat) {
                 let rect: [i32; 4] = [0, 0, 100, 100];
-                ee_won_gui::platwin::ee_won_plat_win(
-                    p.plat,
-                    ee_won_gui::platwin::EeWonPlatWinCall::Create,
-                    rect.as_ptr() as isize,
-                    0,
-                    0,
-                    0,
-                );
+                pw.call(ee_won_gui::platwin::EeWonPlatWinCall::Create, rect.as_ptr() as isize, 0, 0, 0);
             }
             0
         }

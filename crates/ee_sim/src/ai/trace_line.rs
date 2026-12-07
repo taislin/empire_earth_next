@@ -9,27 +9,29 @@
 
 #![allow(clippy::unnecessary_cast)] // c_long is i32 on Windows, i64 on LP64
 
-use std::ffi::{c_char, c_void, CStr};
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::Mutex;
 
-use crate::world::view::{PlayerView, WorldRead, WorldView};
+#[cfg(not(test))]
+use crate::ai::CpHandle;
+#[cfg(not(test))]
+use crate::world::view::WorldView;
 
 /// The manager running now (`gCPTraceManager`; "-" outside every scope).
-static MANAGER: AtomicPtr<c_char> = AtomicPtr::new(c"-".as_ptr() as *mut c_char);
+static MANAGER: Mutex<&'static str> = Mutex::new("-");
 
 /// Sets the manager running now -> the previous one (for [`scope_end`]).
-pub fn scope(name: *const c_char) -> *const c_char {
-    MANAGER.swap(name as *mut c_char, Ordering::AcqRel)
+pub fn scope(name: &'static str) -> &'static str {
+    let mut g = MANAGER.lock().unwrap_or_else(|e| e.into_inner());
+    std::mem::replace(&mut *g, name)
 }
 
 /// Puts back the manager [`scope`] returned.
-pub fn scope_end(saved: *const c_char) {
-    MANAGER.store(saved as *mut c_char, Ordering::Release);
+pub fn scope_end(saved: &'static str) {
+    *MANAGER.lock().unwrap_or_else(|e| e.into_inner()) = saved;
 }
 
-fn manager() -> Vec<u8> {
-    // SAFETY: every manager name is a static C string
-    unsafe { CStr::from_ptr(MANAGER.load(Ordering::Acquire)) }.to_bytes().to_vec()
+fn manager() -> &'static str {
+    *MANAGER.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The line (the C++'s `vsnprintf` into 640 bytes, then `snprintf` into 800).
@@ -47,16 +49,19 @@ pub fn line(time: u32, player: u32, manager: &[u8], event: &[u8], text: &[u8], c
 }
 
 /// `EECPTraceOut(player, event, "%s", text)`: the line of the computer player `player` (its `EEPlayer*`).
-pub fn trace_out(player: *mut c_void, event: &[u8], text: &[u8]) {
-    let t = unsafe { WorldRead::begin() };
-    let time = WorldView::global(&t).map_or(0, |w| w.game_time()) as u32;
-    // SAFETY: the caller's live computer player
-    let Some(p) = (unsafe { PlayerView::of(&t, player as u64) }) else { return };
-    let all: [std::ffi::c_long; 7] = crate::world_field!(p.saved(), mResourceCaps);
-    let caps = [all[2] as i32, all[3] as i32, all[4] as i32, all[5] as i32, all[6] as i32];
-    let id = p.id();
-    drop(t);
-    let mut l = line(time, id, &manager(), event, text, caps);
+#[cfg(not(test))]
+pub(crate) fn trace_out(player: CpHandle, event: &[u8], text: &[u8]) {
+    let Some((time, id, caps)) = crate::ai::ai_world_read(|t| {
+        let time = WorldView::global(t).map_or(0, |w| w.game_time()) as u32;
+        crate::ai::player_view(t, player).map(|p| {
+            let all: [i32; 7] = p.player().saved.mResourceCaps;
+            let caps = [all[2] as i32, all[3] as i32, all[4] as i32, all[5] as i32, all[6] as i32];
+            (time, p.id(), caps)
+        })
+    }) else {
+        return;
+    };
+    let mut l = line(time, id, manager().as_bytes(), event, text, caps);
     // the C++'s "%s" of the line stops at a NUL (the callers' texts have none)
     if let Some(end) = l.iter().position(|&c| c == 0) {
         l.truncate(end);
@@ -66,16 +71,6 @@ pub fn trace_out(player: *mut c_void, event: &[u8], text: &[u8]) {
     super::next_game::debug_and_log(player, &c);
     #[cfg(test)]
     let _ = c;
-}
-
-/// `EECPTraceOut` for the C++ (its `printf` already done into `text`).
-///
-/// # Safety
-/// `player` is a live computer player's `EEPlayer*`; `event` and `text` NUL-terminated strings.
-pub unsafe fn ee_ai_trace_out(player: *mut c_void, event: *const c_char, text: *const c_char) {
-    // SAFETY: the caller's contract
-    let (e, x) = unsafe { (CStr::from_ptr(event), CStr::from_ptr(text)) };
-    trace_out(player, e.to_bytes(), x.to_bytes());
 }
 
 #[cfg(test)]
@@ -100,9 +95,9 @@ mod tests {
 
     #[test]
     fn a_scope_puts_the_manager_back() {
-        let saved = scope(c"econ".as_ptr());
-        assert_eq!(manager(), b"econ");
+        let saved = scope("econ");
+        assert_eq!(manager(), "econ");
         scope_end(saved);
-        assert_eq!(manager(), b"-");
+        assert_eq!(manager(), "-");
     }
 }

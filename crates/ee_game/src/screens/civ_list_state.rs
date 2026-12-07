@@ -44,12 +44,12 @@ pub fn update(list: usize, f: impl FnOnce(&mut CbListState)) {
 }
 
 /// `EECBUIListBox::~EECBUIListBox`: the list's state dropped.
-pub extern "C" fn ee_screens_cbb_destroy(list: usize) {
+pub fn ee_screens_cbb_destroy(list: usize) {
     lists().remove(&list);
 }
 
 /// `EECBUIListBox::GetTabable` (`mIsTabable`).
-pub extern "C" fn ee_screens_cbl_tabable(list: usize) -> bool {
+pub fn ee_screens_cbl_tabable(list: usize) -> bool {
     get(list).tabable
 }
 

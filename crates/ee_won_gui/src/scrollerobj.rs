@@ -10,7 +10,7 @@
 //! bars). A bar's own methods are called on its Rust object (`barobj`, through the op `BarOf`), its virtuals
 //! (`SetEnabled`) through the C++. `guiscroll` keeps the conditions' and the bars' numbers, as before.
 
-use crate::handles::{self, HandleTable, Handled, StateCell as RefCell};
+use crate::handles::StateCell as RefCell;
 use std::ffi::c_void;
 use std::sync::Arc;
 
@@ -83,11 +83,27 @@ pub struct EeWonScroller {
     st: RefCell<State>,
 }
 
-static SCROLLER_TABLE: HandleTable<EeWonScroller> = HandleTable::new(5);
+/// Shared reference to a Rust Scroller (`Arc<EeWonScroller>`).
+#[derive(Clone)]
+pub struct ScrollerRef(Arc<EeWonScroller>);
 
-impl Handled for EeWonScroller {
-    fn handle_table() -> &'static HandleTable<Self> {
-        &SCROLLER_TABLE
+impl std::ops::Deref for ScrollerRef {
+    type Target = EeWonScroller;
+    fn deref(&self) -> &EeWonScroller {
+        &self.0
+    }
+}
+
+impl ScrollerRef {
+    /// Creates a new Rust Scroller, registers it in the widget registry, and pushes its game layer.
+    pub fn new(component: *mut c_void, host: EeWonGuiHostFn) -> Self {
+        let arc = Arc::new(EeWonScroller::new(component, host));
+        crate::registry::register_widget(component as usize, &arc, Some(crate::compkind::scroller_layer));
+        Self(arc)
+    }
+
+    pub(crate) fn into_arc(self) -> Arc<EeWonScroller> {
+        self.0
     }
 }
 
@@ -140,7 +156,7 @@ impl EeWonScroller {
             return None;
         }
         let p = self.op(Op::BarOf, c, 0, 0) as usize;
-        handles::lookup::<EeWonScrollbar>(p)
+        crate::barobj::from_id(p)
     }
     /// The `SmartPtr` assignment: the old object given back, then the new one held.
     fn assign(&self, slot: Slot, p: isize) {
@@ -372,6 +388,7 @@ impl Drop for EeWonScroller {
     /// The original's members go in reverse order: ScrollbarScroller's vertical then horizontal bar, then
     /// Scroller's scroll area.
     fn drop(&mut self) {
+        crate::registry::cleanup_dead::<EeWonScroller>(self.comp);
         let (vert, horz, area) = {
             let mut s = self.st.borrow_mut();
             (std::mem::take(&mut s.vert), std::mem::take(&mut s.horz), std::mem::take(&mut s.area))
@@ -382,32 +399,6 @@ impl Drop for EeWonScroller {
             }
         }
     }
-}
-
-/// A new Rust Scroller for the C++ `component`, its calls out through `host`.
-pub fn ee_won_scroller_new(component: *mut c_void, host: EeWonGuiHostFn) -> *mut EeWonScroller {
-    let made = handles::insert(EeWonScroller::new(component, host));
-    crate::registry::register(component, crate::registry::EeWonGuiKind::Scroller, made as *const c_void);
-    made
-}
-
-/// Frees a Rust Scroller (`scroller` came from `ee_won_scroller_new`, or is NULL).
-pub fn ee_won_scroller_free(scroller: *mut EeWonScroller) {
-    if !scroller.is_null() {
-        crate::registry::unregister(scroller as *const c_void);
-        drop(handles::remove::<EeWonScroller>(scroller as usize));
-    }
-}
-
-/// One of Scroller's or ScrollbarScroller's methods (`EeWonScrollerCall`).
-pub fn ee_won_scroller_call(
-    scroller: *const EeWonScroller,
-    call: EeWonScrollerCall,
-    a: isize,
-    b: isize,
-    c: isize,
-) -> isize {
-    handles::lookup::<EeWonScroller>(scroller as usize).map_or(0, |s| s.call(call, a, b, c))
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@
 //! whose virtuals answer what the driver says. The replay runs the same through [`create_events`], [`initialize`]
 //! and [`uninitialize`]; the driver relinked over the forwarders prints the same file.
 
-use core::ffi::{c_long, c_ulong, c_void};
+use core::ffi::c_void;
 
 use super::*;
 use crate::background_table::tests::{unhex, FakeFile};
@@ -18,18 +18,18 @@ struct Fake {
     file: FakeFile,
     forms: bool,
     /// (id, present) per owner: an array slot (the index is the id) or a form id
-    owners: Vec<(c_ulong, bool)>,
-    events: Vec<Vec<(c_ulong, c_ulong)>>,
+    owners: Vec<(u32, bool)>,
+    events: Vec<Vec<(u32, u32)>>,
 }
 
 impl EventsHost for Fake {
     fn open(&mut self) {
         self.file.open()
     }
-    fn read_count(&mut self, count: &mut c_ulong) -> c_long {
+    fn read_count(&mut self, count: &mut u32) -> i32 {
         self.file.read_count(count)
     }
-    fn read_record(&mut self, record: &mut DbEvent) -> c_long {
+    fn read_record(&mut self, record: &mut DbEvent) -> i32 {
         let mut b = [0u8; 116];
         let r = self.file.read(&mut b);
         if r == 0 {
@@ -38,7 +38,7 @@ impl EventsHost for Fake {
         }
         r
     }
-    fn owner(&mut self, owner: c_ulong) -> *mut c_void {
+    fn owner(&mut self, owner: u32) -> *mut c_void {
         if self.forms {
             self.file.log.push(format!("  form? {owner}"));
             match self.owners.iter().position(|&(id, _)| id == owner) {
@@ -51,7 +51,7 @@ impl EventsHost for Fake {
             core::ptr::null_mut()
         }
     }
-    fn add(&mut self, owner: *mut c_void, event_id: c_ulong, event_type: c_ulong) {
+    fn add(&mut self, owner: *mut c_void, event_id: u32, event_type: u32) {
         self.events[owner as usize - 1].push((event_id, event_type));
     }
     fn close(&mut self) {
@@ -60,23 +60,23 @@ impl EventsHost for Fake {
 }
 
 struct Count {
-    count: c_ulong,
-    answer: c_long,
+    count: u32,
+    answer: i32,
     log: Vec<String>,
 }
 
 impl EventCountHost for Count {
-    fn count(&self) -> c_ulong {
+    fn count(&self) -> u32 {
         self.count
     }
-    fn set_count(&mut self, count: c_ulong) {
+    fn set_count(&mut self, count: u32) {
         self.count = count;
     }
-    fn initialize_event(&mut self) -> c_long {
+    fn initialize_event(&mut self) -> i32 {
         self.log.push(format!("  initevent = {}", self.answer));
         self.answer
     }
-    fn uninitialize_event(&mut self) -> c_long {
+    fn uninitialize_event(&mut self) -> i32 {
         self.log.push(format!("  uninitevent = {}", self.answer));
         self.answer
     }
@@ -95,10 +95,10 @@ fn replays_the_cpp_golden() {
             events_cases += 1;
             let forms = t[0] == "formevents";
             let at = t.iter().position(|w| *w == "count").unwrap();
-            let owners: Vec<(c_ulong, bool)> = t[3..at]
+            let owners: Vec<(u32, bool)> = t[3..at]
                 .iter()
                 .enumerate()
-                .map(|(n, w)| if forms { (w[1..].parse().unwrap(), true) } else { (n as c_ulong, *w == "t") })
+                .map(|(n, w)| if forms { (w[1..].parse().unwrap(), true) } else { (n as u32, *w == "t") })
                 .collect();
             let count: u32 = t[at + 1].parse().unwrap();
             let fail: i64 = t[at + 3].parse().unwrap();
@@ -129,7 +129,7 @@ fn replays_the_cpp_golden() {
             while i < lines.len() && lines[i].starts_with("  ") {
                 let w: Vec<&str> = lines[i].split(' ').collect();
                 if w[2] == "init" || w[2] == "uninit" {
-                    ops.push((w[2] == "init", w[3].parse::<c_long>().unwrap()));
+                    ops.push((w[2] == "init", w[3].parse::<i32>().unwrap()));
                 }
                 i += 1;
             }
@@ -158,7 +158,7 @@ fn replays_the_cpp_golden() {
 fn uninitialize_wraps_a_count_already_at_zero() {
     let mut c = Count { count: 0, answer: 0, log: Vec::new() };
     assert_eq!(uninitialize(&mut c), 0);
-    assert_eq!(c.count, c_ulong::MAX);
+    assert_eq!(c.count, u32::MAX);
     assert!(c.log.is_empty(), "the count was not 1: no UninitializeEvent");
     let mut c = Count { count: 0, answer: 9, log: Vec::new() };
     assert_eq!(initialize(&mut c), 9);

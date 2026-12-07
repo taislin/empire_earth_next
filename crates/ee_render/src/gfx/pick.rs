@@ -39,7 +39,6 @@ pub const TYPE_PATH_POINT: u32 = 0xdf;
 pub const TYPE_CP_ICBM: u32 = 0x2ee;
 
 /// A screen point's ray: its world points on the near and far clipping planes.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxPickRay {
     /// on the near (front) clipping plane
@@ -67,7 +66,6 @@ pub fn screen_ray(vp: &GeViewport, orthographic: bool, point: Ge2DPoint) -> EeGf
 }
 
 /// `FindUnit`'s depth tolerance and one pixel's share of the window it picks against.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxPickTolerances {
     pub tolerance: f32,
@@ -92,7 +90,6 @@ pub fn is_large(pixel_size: f32, pixel: f32, kind: i32) -> bool {
 }
 
 /// `EEUnitPickerHit` (0x14 bytes).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxPickHit {
     /// along the ray
@@ -172,7 +169,6 @@ pub fn choose(
 
 /// What `GetUnitPickPriority` reads of a unit (its class's virtual `IsLandBuilding` and the current player's
 /// `IsAlly` are asked, in the C++'s order, through the questions).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxPickUnit {
     /// `GetComplexUnit() != NULL`
@@ -230,7 +226,6 @@ pub fn priority(u: &EeGfxPickUnit, prefer_resources: bool, mut ask: impl FnMut(E
 }
 
 /// What `AddUnit` reads of a unit and the picker.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxPickAdd {
     pub count: u32,

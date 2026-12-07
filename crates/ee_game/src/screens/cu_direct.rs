@@ -8,7 +8,7 @@
 #![allow(clippy::unnecessary_cast)]
 #![cfg_attr(test, allow(dead_code))]
 
-use core::ffi::{c_ulong, c_void};
+use core::ffi::c_void;
 use std::sync::Mutex;
 
 use ee_base::math::types::{Ge2DPoint, Ge3DLine, Ge3DPoint, GeRectangle, GeTransformation, GeVector};
@@ -59,7 +59,7 @@ fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
 }
 
 fn on(screen: u32) -> Rast {
-    rast::rast_on(screen as c_ulong)
+    rast::rast_on(screen as u32)
 }
 
 /// The frame's viewport (`gU4E8F08`).
@@ -103,7 +103,7 @@ pub(crate) fn cu_zcompare(screen: u32) -> u64 {
 }
 pub(crate) fn cu_depth_range(near: f32, far: f32) {
     // SAFETY: the frame's live viewport
-    unsafe { ee_render::geval::viewport_ffi::ee_ge_viewport_set_depth_range(view(), near, far) }
+    ee_render::geval::viewport_ffi::ee_ge_viewport_set_depth_range(&mut *view(), near, far)
 }
 pub(crate) fn cu_set_viewport_view(screen: u32) {
     on(screen).set_viewport(view())
@@ -121,13 +121,13 @@ pub(crate) fn cu_set_ambient_intensity(v: f32, screen: u32) {
     on(screen).set_ambient_intensity(v)
 }
 pub(crate) fn cu_set_lighting(v: u64, screen: u32) {
-    on(screen).set_lighting(v as c_ulong as u32)
+    on(screen).set_lighting(v as u32 as u32)
 }
 pub(crate) fn cu_set_zbuffer(v: u64, screen: u32) {
-    on(screen).set_z_buffer(v as c_ulong as u32)
+    on(screen).set_z_buffer(v as u32 as u32)
 }
 pub(crate) fn cu_set_zcompare(v: u64, screen: u32) {
-    on(screen).set_z_compare(v as c_ulong as u32)
+    on(screen).set_z_compare(v as u32 as u32)
 }
 pub(crate) fn cu_restore_viewport(screen: u32) {
     if let Some(v) = state(|s| s.viewport) {
@@ -243,9 +243,9 @@ pub(crate) fn cu_point_at(x: f32, y: f32) -> bool {
     let mut tile: *mut c_void = core::ptr::null_mut();
     let mut target = state(|s| s.target);
     let hit = crate::gamecpp::utilities::ee_gamecpp_point_unit_or_tile(
-        &screen as *const Ge2DPoint as *const c_void,
+        core::ptr::from_ref(&screen).cast(),
         &mut tile,
-        &mut target as *mut Ge3DPoint as *mut c_void,
+        core::ptr::from_mut(&mut target).cast(),
         true,
     );
     state(|s| s.target = target);
@@ -264,7 +264,7 @@ pub(crate) fn cu_group_bounds() {
     let mut out = [0f32; 4];
     state(|s| out = [s.bounds.bottom, s.bounds.left, s.bounds.right, s.bounds.top]);
     // SAFETY: the current player's live selected group
-    unsafe { ee_sim::units::group_host::ee_units_group_bounds(g, &mut out) };
+    ee_sim::units::group_host::ee_units_group_bounds(g, &mut out);
     state(|s| s.bounds = GeRectangle { bottom: out[0], left: out[1], right: out[2], top: out[3] })
 }
 pub(crate) fn cu_bounds_center() {
@@ -303,7 +303,7 @@ pub(crate) fn cu_execute(
             x,
             y,
             hit,
-            modifiers as c_ulong as u32,
+            modifiers as u32 as u32,
             facing,
             angle,
             dragged,
@@ -330,7 +330,7 @@ fn array_rust(array: usize) -> *mut c_void {
 fn vertex_set(cu: usize, field: ee_render::geval::vertarr::EeGeVaField, index: u32, value: &[f32]) {
     let va = array_rust(model_part(cu, ee_render::ge::modobj::EeGeModPtr::VertexArrays));
     // SAFETY: the model's live vertex array; the value's floats
-    unsafe { ee_render::geval::vertarr::ee_ge_va_set(va.cast(), field, index, value.as_ptr()) }
+    ee_render::geval::vertarr::ee_ge_va_set(unsafe { &mut *va.cast() }, field, index, value)
 }
 pub(crate) fn cu_point(cu: usize, index: u32, x: f32, y: f32, z: f32) {
     vertex_set(cu, ee_render::geval::vertarr::EeGeVaField::Point, index, &[x, y, z])
@@ -344,7 +344,7 @@ pub(crate) fn cu_coordinate(cu: usize, index: u32, u: f32, v: f32) {
 fn polygon_index(cu: usize, polygon: u32, corner: u32, vertex: u32) {
     let pa = array_rust(model_part(cu, ee_render::ge::modobj::EeGeModPtr::PolygonArrays));
     // SAFETY: the model's live polygon array
-    unsafe { ee_render::geval::vertarr::ee_ge_pa_set_index(pa.cast(), polygon, corner, vertex as c_ulong) }
+    ee_render::geval::vertarr::ee_ge_pa_set_index(unsafe { &mut *pa.cast() }, polygon, corner, vertex)
 }
 pub(crate) fn cu_vertex1(cu: usize, polygon: u32, vertex: u32) {
     polygon_index(cu, polygon, 0, vertex)
@@ -359,7 +359,7 @@ fn material(cu: usize) -> *mut ee_render::ge::smallobj::EeGeMat {
     // SAFETY: the model's live material
     unsafe { cppobj::counted(model_part(cu, ee_render::ge::modobj::EeGeModPtr::Materials)) }
 }
-fn material_set(cu: usize, field: ee_render::ge::smallobj::EeGeMatField, value: c_ulong) {
+fn material_set(cu: usize, field: ee_render::ge::smallobj::EeGeMatField, value: u32) {
     // SAFETY: the model's live material
     unsafe { ee_render::ge::smallobj::ee_ge_mat_set(material(cu), field, 0, value) }
 }

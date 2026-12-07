@@ -8,8 +8,7 @@
 #![allow(clippy::vec_box)]
 
 use super::*;
-use crate::buttonobj::Sub;
-use crate::buttonobj::{ee_ui_button_call, ee_ui_button_free, ee_ui_button_new};
+use crate::buttonobj::{ee_ui_button_call, ee_ui_button_free, ee_ui_button_new, ButtonRef, Sub};
 use crate::obj::replay::Replay;
 
 const GOLDEN: &str = include_str!("golden_checkobj.txt");
@@ -17,28 +16,32 @@ const GOLDEN: &str = include_str!("golden_checkobj.txt");
 unsafe fn dispatch(target: *const c_void, call: u32, a: isize, b: isize, f: *mut f32) -> isize {
     // SAFETY: the call numbers are EeUiButtonCall's (the golden's); the target is the live button
     unsafe {
-        ee_ui_button_call(target as *const EeUiButton, core::mem::transmute::<u32, EeUiButtonCall>(call), a, b, f)
+        let btn = &*(target as *const Option<ButtonRef>);
+        btn.as_ref().map_or(0, |btn| ee_ui_button_call(btn, core::mem::transmute::<u32, EeUiButtonCall>(call), a, b, f))
     }
 }
 
 /// Replays a subclass golden: `new` makes the button, the first `call` (the constructor's init) sets its record.
 pub(crate) fn replay_on(r: Replay) -> usize {
-    let mut obj: *mut EeUiButton = core::ptr::null_mut();
+    let slot: *mut Option<ButtonRef> = Box::into_raw(Box::new(None));
+    r.target.set(slot as *const c_void);
     r.run(|r, w| match w[0] {
         "new" => {
             let (o, h) = r.host();
             let p = |i: usize| w[i].parse::<isize>().unwrap() as *mut c_void;
-            obj = ee_ui_button_new(o, h, p(1), p(2), p(3));
-            r.target.set(obj as *const c_void);
+            unsafe { *slot = Some(ee_ui_button_new(o, h, p(1), p(2), p(3))) };
             true
         }
         "free" => {
-            ee_ui_button_free(obj);
-            obj = core::ptr::null_mut();
+            if let Some(b) = unsafe { (*slot).take() } {
+                ee_ui_button_free(&b);
+            }
             true
         }
         _ => false,
     });
+    // SAFETY: made above
+    drop(unsafe { Box::from_raw(slot) });
     r.checked.get()
 }
 
@@ -67,7 +70,7 @@ fn a_changed_label_fails() {
 
 const GOLDEN_RADIO: &str = include_str!("golden_radioobj.txt");
 
-thread_local!(static SIBLINGS: core::cell::RefCell<Vec<*mut EeUiButton>> = const { core::cell::RefCell::new(Vec::new()) });
+thread_local!(static SIBLINGS: core::cell::RefCell<Vec<ButtonRef>> = const { core::cell::RefCell::new(Vec::new()) });
 
 /// `RadioOf`'s answer in the replay: a sibling radio button checked as the world's flag says, or none.
 fn sibling(r: &Replay, op: crate::obj::EeUiOp, a: isize, flag: isize) -> isize {
@@ -75,12 +78,11 @@ fn sibling(r: &Replay, op: crate::obj::EeUiOp, a: isize, flag: isize) -> isize {
         return flag;
     }
     let checked = r.model_value(120, a).unwrap_or(0) != 0;
-    let p = ee_ui_button_new(null(), None, null(), null(), null());
-    if let Some(b) = crate::buttonobj::get_button(p) {
-        *b.sub.borrow_mut() = Sub::Radio(RadioFields { is_checked: checked, ..NO_RADIO });
-    }
-    SIBLINGS.with(|s| s.borrow_mut().push(p));
-    p as isize
+    let fake_cpp = (SIBLINGS.with(|s| s.borrow().len()) + 0x10_000) as *mut c_void;
+    let b = ee_ui_button_new(fake_cpp, None, null(), null(), null());
+    *b.sub.borrow_mut() = Sub::Radio(RadioFields { is_checked: checked, ..NO_RADIO });
+    SIBLINGS.with(|s| s.borrow_mut().push(b));
+    fake_cpp as isize
 }
 
 fn null() -> *mut c_void {
@@ -92,8 +94,8 @@ fn radio_golden_replays() {
     let r = Replay::new(GOLDEN_RADIO, dispatch).with_pure_hook(sibling);
     assert!(replay_on(r) > 1_000);
     SIBLINGS.with(|s| {
-        for p in s.borrow_mut().drain(..) {
-            ee_ui_button_free(p);
+        for b in s.borrow_mut().drain(..) {
+            ee_ui_button_free(&b);
         }
     });
 }

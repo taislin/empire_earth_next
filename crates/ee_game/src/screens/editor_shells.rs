@@ -6,7 +6,7 @@
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong are 32 bits on Windows, 64 on LP64
 
 use core::cell::RefCell;
-use core::ffi::{c_char, c_long, c_ulong, c_void};
+use core::ffi::{c_char, c_void};
 
 use ee_base::math::types::GeRectangle;
 use ee_base::ustring::EeUWideStringObj;
@@ -42,9 +42,9 @@ pub(crate) const SLIDER: u32 = 6;
 pub(crate) const CONTROL: u32 = 7;
 
 /// The arguments every control takes (`GERectangle(left, top, right, bottom)`), the rest zero.
-pub(crate) fn args(id: u32, form: usize, index: u32, border: c_ulong, r: [f32; 4]) -> Make {
+pub(crate) fn args(id: u32, form: usize, index: u32, border: u32, r: [f32; 4]) -> Make {
     let rect = UiRect::new(r[0], r[1], r[2], r[3]);
-    Make::of(K::Button, id as c_ulong, form as *mut c_void, index as c_ulong, border, rect)
+    Make::of(K::Button, id as u32, form as *mut c_void, index as u32, border, rect)
 }
 
 /// `GERectangle(GE2DPoint(x, y), w, h)`: the right and bottom edges inside.
@@ -57,7 +57,7 @@ pub(crate) fn sized(x: f32, y: f32, w: f32, h: f32) -> [f32; 4] {
 pub(crate) fn shell(base: u32, kind: u32, a: &[i64], m: &Make, text: &[u8], lines: &[Vec<u8>]) -> usize {
     let mut m = *m;
     let t = direct::c_text(text);
-    m.chars = t.as_ptr() as *const c_char;
+    m.chars = t.as_ptr().cast::<c_char>();
     let mut v: Vec<EeUWideStringObj> = lines.iter().map(|l| EeUWideStringObj::from_bytes(l)).collect();
     // SAFETY: a record of live arguments, `a` and `v` live for the call (the constructor copies them)
     let c = unsafe { crate::screens::ui_make::make_shell(&m, base, kind, a, v.as_ptr().cast(), v.len() as u32) };
@@ -184,7 +184,7 @@ fn set(op: u32, p: [usize; 3], i: &[i32; 4], f: &[f32; 4]) -> Option<i32> {
     let label_text = |c: Cpp| direct::label_call(c, L::Text, 0, 0).unwrap_or(0);
     match op {
         EE_SCREENS_SEPX_ALIGN => {
-            direct::label_call(h, L::SetAlignment, i[0] as c_ulong as isize, 0);
+            direct::label_call(h, L::SetAlignment, i[0] as u32 as isize, 0);
         }
         EE_SCREENS_SEPX_BG => bg(h),
         EE_SCREENS_SEPX_RADIO_LABEL_BG => bg(label()),
@@ -192,44 +192,41 @@ fn set(op: u32, p: [usize; 3], i: &[i32; 4], f: &[f32; 4]) -> Option<i32> {
         EE_SCREENS_SEPX_COLOR_EDIT => {
             sepl_color(direct::edit_call(h, ee_ui::editobj::EeUiEditCall::Text, 0, 0).unwrap_or(0), i[0])
         }
-        EE_SCREENS_SEPX_COLOR_COMBO => {
-            let o = direct::find(direct::Kind::Combo, h) as *const ee_ui::comboobj::EeUiCombo;
-            // SAFETY: the live combo box
-            sepl_color(unsafe { ee_ui::comboobj::ee_ui_combo_ge_text(o) } as isize, i[0])
-        }
+        EE_SCREENS_SEPX_COLOR_COMBO => sepl_color(direct::combo_ge_text(h) as isize, i[0]),
         EE_SCREENS_SEPX_COLOR_BUTTON => sepl_color(direct::button_call(h, B::Text, 0, 0).unwrap_or(0), i[0]),
         EE_SCREENS_SEPX_COLOR_CHECK | EE_SCREENS_SEPX_COLOR_RADIO | EE_SCREENS_SEPX_COLOR_TRISTATE => {
             sepl_color(label_text(label()), i[0])
         }
         EE_SCREENS_SEPX_COMBO_TEXT_BG => bg(direct::combo_call(h, C::Part, 0, 0).unwrap_or(0) as Cpp),
         EE_SCREENS_SEPX_COMBO_SELECT => {
-            direct::combo_call(h, C::SetCurrentSelection, i[0] as c_ulong as isize, 0);
+            direct::combo_call(h, C::SetCurrentSelection, i[0] as u32 as isize, 0);
         }
         EE_SCREENS_SEPX_COMBO_ALWAYS_DIRTY => {
             direct::combo_call(h, C::SetListBoxAlwaysDirty, 1, 0);
         }
         EE_SCREENS_SEPX_SLIDER_PAGE => {
-            direct::slider_call(h, S::SetPageSize, i[0] as c_ulong as isize, 0);
+            direct::slider_call(h, S::SetPageSize, i[0] as u32 as isize, 0);
         }
         EE_SCREENS_SEPX_SLIDER_RANGE => {
-            direct::slider_call(h, S::SetRange, i[0] as c_ulong as isize, i[1] as c_ulong as isize);
+            direct::slider_call(h, S::SetRange, i[0] as u32 as isize, i[1] as u32 as isize);
         }
         EE_SCREENS_SEPX_SLIDER_VALUE => {
-            direct::slider_call(h, S::SetCurrentRangeValue, i[0] as c_long as isize, 0);
+            direct::slider_call(h, S::SetCurrentRangeValue, i[0] as i32 as isize, 0);
         }
         EE_SCREENS_SEPX_LIST_SCROLL_BG => {
-            let l = direct::find(direct::Kind::List, h) as *const ee_ui::listobj::EeUiList;
-            let mut v = [f[0], 0.0, 0.0, 0.0];
-            let call = ee_ui::listobj::EeUiListCall::SetScrollBarBgOpacity;
-            // SAFETY: the live list box
-            unsafe { ee_ui::listobj::ee_ui_list_call(l, call, 0, 0, v.as_mut_ptr()) };
+            if let Some(l) = direct::list(h) {
+                let mut v = [f[0], 0.0, 0.0, 0.0];
+                let call = ee_ui::listobj::EeUiListCall::SetScrollBarBgOpacity;
+                // SAFETY: the live list box
+                unsafe { ee_ui::listobj::ee_ui_list_call(&l, call, 0, 0, v.as_mut_ptr()) };
+            }
         }
         EE_SCREENS_SEPX_HIDE => {
             let hidden = ee_ui::ids::UIDisplayMode::kDisplayModeHidden as isize;
             direct::control_call(h, ee_ui::controlobj::EeUiControlCall::SetDisplayMode, hidden, 0);
         }
         EE_SCREENS_SEPX_ADD_CONTROL => {
-            let group = i[0] as c_ulong as isize;
+            let group = i[0] as u32 as isize;
             direct::form_call(p[1] as Cpp, ee_ui::formobj::EeUiFormCall::AddControl, h as isize, group);
         }
         _ => return None,
@@ -257,36 +254,35 @@ fn make(op: u32, p: [usize; 3], i: &[i32; 4], f: &[f32; 4]) -> Option<usize> {
     let font = sepl_font(c.font);
     let text = TEXT.with(|t| t.borrow().clone());
     let lines = || LINES.with(|l| l.borrow().clone());
-    let m = |border: c_ulong| {
-        let mut m = args(c.id as u32, form, c.index as u32, border, *f);
+    let m = |border: u32| {
+        let mut m = args(c.id, form, c.index, border, *f);
         m.font = font as isize;
         m
     };
-    let combo = |border: c_ulong, list_height: c_long, max_chars: c_long| {
+    let combo = |border: u32, list_height: i32, max_chars: i32| {
         let mut m = m(border);
         (m.style, m.list_height, m.max_chars) = (1, list_height, max_chars);
         m
     };
-    let table = |c: &EeScreensSeplCtl| combo(c.extra[2] as c_ulong, c.list_height as c_long, c.max_chars as c_long);
+    let table = |c: &EeScreensSeplCtl| combo(c.extra[2] as u32, c.list_height as i32, c.max_chars as i32);
     let manager = || direct::manager_of(form as Cpp);
     let sb = |k: isize| direct::manager_call(manager(), EeUiManagerCall::Bitmap, k, 0, 0);
     Some(match op {
         EE_SCREENS_SEPX_MAKE_LABEL => {
-            let mut m = m(c.extra[0] as c_ulong);
+            let mut m = m(c.extra[0] as u32);
             m.style = 0;
             toolkit(K::TextLabel, &m, Some(&text))
         }
         EE_SCREENS_SEPX_MAKE_EDIT => {
             let mut m = m(2);
-            (m.max_chars, m.flag_a, m.flag_b, m.flag_c) =
-                (c.extra[0] as c_long, c.extra[1] != 0, c.extra[2] != 0, false);
+            (m.max_chars, m.flag_a, m.flag_b, m.flag_c) = (c.extra[0] as i32, c.extra[1] != 0, c.extra[2] != 0, false);
             toolkit(K::EditBox, &m, None)
         }
         EE_SCREENS_SEPX_MAKE_COMBO => shell(EE_SCREENS_SHELL_COMBO, 0, &[], &combo(2, 400, 0), b"", &[]),
         EE_SCREENS_SEPX_MAKE_COMBO_EPOCHS => shell(EE_SCREENS_SHELL_COMBO, 0, &[], &combo(2, 400, 0), b"", &lines()),
         EE_SCREENS_SEPX_MAKE_MAX_PLAYER => {
-            let h = (crate::screens::editor_hosts::font_height(font as *mut c_void) as c_ulong) << 4;
-            shell(COMBO, EE_SCREENS_SK_MAX_PLAYER, &[], &combo(2, h as c_long, 0), b"", &lines())
+            let h = (crate::screens::editor_hosts::font_height(font as *mut c_void) as u32) << 4;
+            shell(COMBO, EE_SCREENS_SK_MAX_PLAYER, &[], &combo(2, h as i32, 0), b"", &lines())
         }
         EE_SCREENS_SEPX_MAKE_CHECK => toolkit(K::CheckBox, &m(0), Some(&text)),
         EE_SCREENS_SEPX_MAKE_SLIDER => toolkit(K::Slider, &m(2), None),
@@ -316,19 +312,19 @@ fn make(op: u32, p: [usize; 3], i: &[i32; 4], f: &[f32; 4]) -> Option<usize> {
         EE_SCREENS_SEPX_MAKE_TRISTATE => shell(EE_SCREENS_SHELL_TRISTATE, 0, &[], &m(0), &text, &[]),
         EE_SCREENS_SEPX_MAKE_OBJ_EDIT => {
             let mut m = m(2);
-            (m.max_chars, m.flag_a) = (c.extra[0] as c_long, c.extra[1] != 0);
+            (m.max_chars, m.flag_a) = (c.extra[0] as i32, c.extra[1] != 0);
             shell(EDIT, EE_SCREENS_SK_OBJECT_EDIT, &[], &m, b"", &[])
         }
         EE_SCREENS_SEPX_MAKE_SHELL_COMBO => shell(COMBO, i[0] as u32, &[], &table(&c), b"", &lines()),
         EE_SCREENS_SEPX_MAKE_TRIGGER_COMBO => {
-            shell(COMBO, i[0] as u32, &[c.number as c_ulong as i64], &table(&c), b"", &lines())
+            shell(COMBO, i[0] as u32, &[c.number as u32 as i64], &table(&c), b"", &lines())
         }
         EE_SCREENS_SEPX_MAKE_SCENARIO_COMBO => {
-            let a = [c.number as i64, c.string as c_ulong as i64];
+            let a = [c.number as i64, c.string as u32 as i64];
             shell(COMBO, i[0] as u32, &a, &table(&c), b"", &lines())
         }
         EE_SCREENS_SEPX_MAKE_PLAIN_COMBO => shell(EE_SCREENS_SHELL_COMBO, 0, &[], &table(&c), b"", &lines()),
-        EE_SCREENS_SEPX_MAKE_BUTTON => toolkit(K::Button, &m(c.extra[0] as c_ulong), None),
+        EE_SCREENS_SEPX_MAKE_BUTTON => toolkit(K::Button, &m(c.extra[0] as u32), None),
         EE_SCREENS_SEPX_MAKE_ARROW => {
             // the manager's scroll bar arrows (EeUiManagerCall::Bitmap: 6, 7 right; 4, 5 left)
             let right = c.extra[0] != 0;
@@ -365,7 +361,7 @@ pub(crate) fn manager_bitmap(form: usize, k: isize) -> usize {
 
 /// `font->GetHeight()` as the float a rectangle takes.
 fn font_height(font: usize) -> f32 {
-    crate::screens::editor_hosts::font_height(font as *mut c_void) as c_ulong as f32
+    crate::screens::editor_hosts::font_height(font as *mut c_void) as u32 as f32
 }
 
 /// The form's statements answered in Rust (were `ee_screenscpp_sefmx` cases): the controls it makes on the form p1
@@ -435,7 +431,7 @@ pub(crate) fn sefmx(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) 
             shell(CONTROL, EE_SCREENS_SK_PAINT_ELEVATION, &a, &m, b"", &[])
         }
         _ if op == seelx(EE_SCREENS_SEELX_NEW_ELEVATION_SLIDER) => {
-            let r = sized(f[0], f[1], 20.0, f[2] as c_ulong as f32);
+            let r = sized(f[0], f[1], 20.0, f[2] as u32 as f32);
             let mut m = args(EE_SCREENS_SE_ELEVATION_ELEVATION_SLIDER as u32, form, i[0] as u32, 2, r);
             m.style = 1;
             shell(SLIDER, EE_SCREENS_SK_ELEVATION_SLIDER, &[], &m, b"", &[])
@@ -463,7 +459,7 @@ pub(crate) fn seunx(op: u32, p: [usize; 3], i: &[i32; 4], f: &[f32; 4]) -> Optio
             shell(RADIO, EE_SCREENS_SK_UNIT_TYPE_BUTTON, &[], &m, b"", &[])
         }
         EE_SCREENS_SEUNX_NEW_BUTTON => {
-            let m = args(i[2] as u32, p[1], i[0] as u32, i[3] as c_ulong, *f);
+            let m = args(i[2] as u32, p[1], i[0] as u32, i[3] as u32, *f);
             shell(BUTTON, i[1] as u32, &[], &m, b"", &[])
         }
         _ => return None,
@@ -495,7 +491,7 @@ pub(crate) fn sempx(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &[f32; 4]) -> O
     if op != EE_SCREENS_SEMPX_NEW_BUTTON {
         return None;
     }
-    let h = (font_height(font!(gSeplScreenFont)) + 10.0) as c_ulong as f32;
+    let h = (font_height(font!(gSeplScreenFont)) + 10.0) as u32 as f32;
     let m = args(0x65, p[1], i[2] as u32, 2, sized(f[0], f[1], 260.0, h));
     let c = shell(BUTTON, EE_SCREENS_SK_MAP_BUTTON, &[p[2] as i64], &m, b"", &[]);
     Some(out(i, c))
@@ -546,7 +542,7 @@ pub(crate) fn setsx(op: u32, p: [usize; 3], i: &[i32; 4], f: &[f32; 4]) -> Optio
         }
         EE_SCREENS_SETSX_NEW_SHOW_IDS => {
             let (w, h) = bitmap_size(manager_bitmap(form, 13));
-            let r = sized(305.0, f[0], w as c_ulong as f32, h as c_ulong as f32);
+            let r = sized(305.0, f[0], w as u32 as f32, h as u32 as f32);
             let mut m = args(0x7de, form, i[0] as u32, 0, r);
             m.font = font!(gU531930) as isize;
             shell(CHECK, EE_SCREENS_SK_SHOW_IDS, &[], &m, b"", &[])
@@ -596,7 +592,7 @@ fn setsx_set(op: u32, p: [usize; 3], i: &[i32; 4], f: &[f32; 4]) -> Option<i32> 
         }
         EE_SCREENS_SETSX_GROUP_ENABLE => {
             let by_id = ee_ui::formobj::EeUiFormCall::EntityGroupById;
-            let g = direct::form_call(t, by_id, i[0] as c_ulong as isize, 0);
+            let g = direct::form_call(t, by_id, i[0] as u32 as isize, 0);
             direct::group_call(g as Cpp, ee_ui::groupobj::EeUiEntityGroupCall::Enable, 0);
         }
         EE_SCREENS_SETSX_CLIP_PANEL => {
@@ -609,23 +605,24 @@ fn setsx_set(op: u32, p: [usize; 3], i: &[i32; 4], f: &[f32; 4]) -> Option<i32> 
         EE_SCREENS_SETSX_DRAW_PANEL => {
             use crate::screens::editor_form::EE_SCREENS_SEFM_PANEL_BACKGROUND;
             let form = crate::screens::ui_objects::editor_form();
-            let o = direct::find(direct::Kind::Form, form) as *const ee_ui::formobj::EeUiForm;
-            let bg = crate::screens::editor_calls::sefm_get(
-                crate::screens::editor_form_ffi::editor_rust() as usize,
-                EE_SCREENS_SEFM_PANEL_BACKGROUND,
-            );
-            let ui = |r: GeRectangle| UiRect::new(r.left, r.top, r.right, r.bottom);
-            let (clip, panel) = (ui(SETS_CLIP.get()), ui(sets_panel()));
-            // SAFETY: the live editor form and its panel bitmap
-            unsafe {
-                ee_ui::formobj::ee_ui_form_draw_tiles(
-                    o,
-                    bg as *mut c_void,
-                    clip,
-                    UiRect::new(0.0, 0.0, 256.0, 256.0),
-                    panel,
-                )
-            };
+            if let Some(o) = direct::form(form) {
+                let bg = crate::screens::editor_calls::sefm_get(
+                    crate::screens::editor_form_ffi::editor_rust() as usize,
+                    EE_SCREENS_SEFM_PANEL_BACKGROUND,
+                );
+                let ui = |r: GeRectangle| UiRect::new(r.left, r.top, r.right, r.bottom);
+                let (clip, panel) = (ui(SETS_CLIP.get()), ui(sets_panel()));
+                // SAFETY: the live editor form and its panel bitmap
+                unsafe {
+                    ee_ui::formobj::ee_ui_form_draw_tiles(
+                        &o,
+                        bg as *mut c_void,
+                        clip,
+                        UiRect::new(0.0, 0.0, 256.0, 256.0),
+                        panel,
+                    )
+                };
+            }
         }
         _ => return None,
     }

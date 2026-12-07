@@ -327,7 +327,6 @@ pub const EE_WON_DB_DONE: i32 = 3;
 pub const EE_WON_DB_PUBLIC_KEY: i32 = 4;
 
 /// A DBProxy-style reply read for the C++.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeWonDbReply {
     /// how many of the header's fields were read whole (header, service, message, sub-message, status, error

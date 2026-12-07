@@ -6,8 +6,6 @@
 //! The original kept the entries in a form manager it attached to the chat log form on first use; nothing else read
 //! that manager, so there is none now.
 
-use core::ffi::c_long;
-
 /// A chat log line (`EEChatLogEntry`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChatLogEntry {
@@ -49,18 +47,18 @@ impl ChatLog {
 
 /// The saved game's file: each call one read or write, with its result (0 for `kErrorOK`).
 pub trait ChatLogFile {
-    fn read_u32(&mut self) -> (c_long, u32);
+    fn read_u32(&mut self) -> (i32, u32);
     /// `UWideString::Load`: the result and the string as loaded (the original's string after a failed load).
-    fn read_string(&mut self) -> (c_long, Vec<u8>);
-    fn read_colour(&mut self) -> (c_long, [f32; 3]);
-    fn write_u32(&mut self, value: u32) -> c_long;
-    fn write_string(&mut self, text: &[u8]) -> c_long;
-    fn write_colour(&mut self, colour: [f32; 3]) -> c_long;
+    fn read_string(&mut self) -> (i32, Vec<u8>);
+    fn read_colour(&mut self) -> (i32, [f32; 3]);
+    fn write_u32(&mut self, value: u32) -> i32;
+    fn write_string(&mut self, text: &[u8]) -> i32;
+    fn write_colour(&mut self, colour: [f32; 3]) -> i32;
 }
 
 /// `Load`: the log emptied, then the saved entries (type, name, colour, text, time) added up to the first read
 /// error, which is returned.
-pub fn load<F: ChatLogFile + ?Sized>(log: &std::sync::Mutex<ChatLog>, file: &mut F) -> c_long {
+pub fn load<F: ChatLogFile + ?Sized>(log: &std::sync::Mutex<ChatLog>, file: &mut F) -> i32 {
     log.lock().unwrap().entries.clear();
     let (mut result, count) = file.read_u32();
     if result != 0 {
@@ -107,7 +105,7 @@ pub fn load<F: ChatLogFile + ?Sized>(log: &std::sync::Mutex<ChatLog>, file: &mut
 
 /// `Save`: the count, then each entry's type, name, colour, text and time, up to the first write error, which is
 /// returned.
-pub fn save<F: ChatLogFile + ?Sized>(log: &std::sync::Mutex<ChatLog>, file: &mut F) -> c_long {
+pub fn save<F: ChatLogFile + ?Sized>(log: &std::sync::Mutex<ChatLog>, file: &mut F) -> i32 {
     let entries: Vec<ChatLogEntry> = log.lock().unwrap().entries.iter().cloned().collect();
     let mut result = file.write_u32(entries.len() as u32);
     if result != 0 {

@@ -1,6 +1,6 @@
 use super::*;
 
-fn player(difficulty: c_ulong) -> EeCpFields {
+fn player(difficulty: u32) -> EeCpFields {
     EeCpFields {
         mDifficulty: difficulty,
         mAttackDelayModifierEasy: 150,
@@ -141,7 +141,7 @@ fn the_next_attack_time_draws_once_and_clamps() {
 fn restore_rebases_the_times_and_puts_the_bounds_in_order() {
     let mut p = player(EASY);
     p.mNextAttackTime = 100;
-    p.mNextExpansionTime = u32::MAX as c_ulong; // -1 relative
+    p.mNextExpansionTime = u32::MAX as u32; // -1 relative
     p.rebase_attack_time(5000);
     p.rebase_expansion_time(5000);
     assert_eq!((p.mNextAttackTime, p.mNextExpansionTime), (5100, 4999));

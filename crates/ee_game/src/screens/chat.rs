@@ -4,8 +4,6 @@
 //! form manager in C++ (`EEUIECLEFormManager`: the saved games' chat log); the log form reads them through the host.
 //! The events have no state: the original's objects held only their constructor's argument, a code each here.
 
-use core::ffi::c_long;
-
 use crate::screens::main_game::EE_SCREENS_GAME_MG_HAS_PLAYER;
 use crate::screens::main_game_options::EE_SCREENS_OP_GO_REMOVE_HOT_KEYS;
 use crate::screens::menus::{EE_SCREENS_OP_POP, EE_SCREENS_OP_SHOW, EE_SCREENS_TEXT_EDIT};
@@ -192,12 +190,12 @@ fn open_log<H: ChatHost + ?Sized>(h: &mut H) {
 }
 
 /// One of the chat forms' events; `None` for another form's, else its `ProcessEvent` result.
-pub fn dispatch<H: ChatHost + ?Sized>(h: &mut H, event: u32) -> Option<c_long> {
+pub fn dispatch<H: ChatHost + ?Sized>(h: &mut H, event: u32) -> Option<i32> {
     if !is_chat_event(event) {
         return None;
     }
-    let mut result: c_long = 0;
-    let signed = |v: u32| v as i32 as c_long;
+    let mut result: i32 = 0;
+    let signed = |v: u32| v as i32;
     match event {
         EE_SCREENS_CH_OPEN => open(h),
         EE_SCREENS_CH_CLOSE => {

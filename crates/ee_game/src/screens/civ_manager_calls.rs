@@ -3,8 +3,6 @@
 //! sight, the player's fields, the powers' research, media, sight pulse, camouflage and tech nodes, for
 //! `ee_sim::tech::civ_apply`), and `FillCivilizationList` (the premade civilizations' list, one header per era).
 
-use core::ffi::{c_long, c_ulong};
-
 use ee_sim::tech::civ;
 use ee_sim::tech::civ_apply::*;
 use ee_sim::world::player_fields::{EeUnitsPlayerFields, EeUnitsPlayerSaved};
@@ -71,7 +69,7 @@ pub(crate) fn host<C: Cpp + ?Sized>(c: &mut C, call: &EeTechCivCall, r: &mut EeT
             s.class_area_effect = cl.mAreaEffect;
             s.class_repair_rate = cl.mRepairRate as i64;
             s.class_area_effect_scale = cl.mAreaEffectScale;
-            s.class_category = cl.mCategory as c_long as i64;
+            s.class_category = cl.mCategory as i32 as i64;
             for i in 0..6 {
                 s.up_armor[i] = up.mArmor[i];
                 s.class_armor[i] = cl.mArmor[i] as i64;
@@ -95,18 +93,18 @@ pub(crate) fn host<C: Cpp + ?Sized>(c: &mut C, call: &EeTechCivCall, r: &mut EeT
             let up = unsafe { &mut *upgrade_fields(c, u) };
             match call.b {
                 EE_TECH_CIV_STAT_ATTACK => up.mAttack = s.up_attack,
-                EE_TECH_CIV_STAT_RELOAD_TIME => up.mReloadTime = s.up_reload_time as c_long,
+                EE_TECH_CIV_STAT_RELOAD_TIME => up.mReloadTime = s.up_reload_time as i32,
                 EE_TECH_CIV_STAT_ARMOR => up.mArmor = s.up_armor,
                 EE_TECH_CIV_STAT_LINE_OF_SIGHT => up.mLineOfSight = s.up_line_of_sight,
-                EE_TECH_CIV_STAT_FLIGHT_TIME => up.mFlightTime = s.up_flight_time as c_long,
+                EE_TECH_CIV_STAT_FLIGHT_TIME => up.mFlightTime = s.up_flight_time as i32,
                 EE_TECH_CIV_STAT_AREA_EFFECT => up.mAreaEffect = s.up_area_effect,
                 EE_TECH_CIV_STAT_GATHER_TIMES => {
                     for (i, &v) in s.up_gather_times.iter().enumerate() {
-                        up.mGatherTimes[i] = v as c_long;
+                        up.mGatherTimes[i] = v as i32;
                     }
                 }
                 EE_TECH_CIV_STAT_BUILD_TIME => up.mBuildTimeScale = s.up_build_time_scale,
-                EE_TECH_CIV_STAT_REPAIR_RATE => up.mRepairRate = s.up_repair_rate as c_long,
+                EE_TECH_CIV_STAT_REPAIR_RATE => up.mRepairRate = s.up_repair_rate as i32,
                 EE_TECH_CIV_STAT_AREA_EFFECT_SCALE => up.mAreaEffectScale = s.up_area_effect_scale,
                 EE_TECH_CIV_STAT_COST => up.mCostScale = s.up_cost_scale,
                 _ => {}
@@ -116,7 +114,7 @@ pub(crate) fn host<C: Cpp + ?Sized>(c: &mut C, call: &EeTechCivCall, r: &mut EeT
         EE_TECH_CIV_OP_HIT_POINTS => c.civh_hit_points(player, kind, call.real),
         EE_TECH_CIV_OP_SIGHT => {
             // the units of the class type (`(unsigned long)(long)a`)
-            let ty = kind as c_long as c_ulong as u64;
+            let ty = kind as i32 as u32 as u64;
             let mut unit = c.civh_first_unit(player);
             while unit != 0 {
                 if c.civh_unit_type(unit) == ty {
@@ -146,7 +144,7 @@ pub(crate) fn host<C: Cpp + ?Sized>(c: &mut C, call: &EeTechCivCall, r: &mut EeT
             } else if call.a == EE_TECH_CIV_FIELD_HIGH_GROUND as i64 {
                 saved.mHighGroundBonus = call.real;
             } else {
-                fields.mShareBonus = call.b as c_long;
+                fields.mShareBonus = call.b as i32;
             }
         }
         EE_TECH_CIV_OP_POPULATION_LIMIT => r.value = c.civh_population_limit(player),
@@ -186,7 +184,7 @@ pub(crate) fn host<C: Cpp + ?Sized>(c: &mut C, call: &EeTechCivCall, r: &mut EeT
             }
         }
         EE_TECH_CIV_OP_PULSE_SIGHT => c.civh_pulse_sight(player, call.real, kind),
-        EE_TECH_CIV_OP_MINING_LIMIT => player_records(c, player).1.mMiningLimit = kind as c_long,
+        EE_TECH_CIV_OP_MINING_LIMIT => player_records(c, player).1.mMiningLimit = kind as i32,
         EE_TECH_CIV_OP_CAMOUFLAGE => c.civh_camouflage(player),
         EE_TECH_CIV_OP_ALLOW_TECH => {
             let node = c.civh_node(player, kind);

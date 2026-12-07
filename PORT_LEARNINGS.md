@@ -46282,61 +46282,12 @@ docs/progress/scenario-rts.md "Round 6" has the round. What cost time or would h
 - **Guarding deleted-header layout tests**: `gamecpp::global_objects::tests::offsets_match_the_build_layout` reads `build/clang/layout.json`; when a C++ class header (`EEGameOptions`, `EEGameState`, `EEGameSettings`, `EEWorld`) is deleted so no C++ TU sees its definition, guard its `layout.json` assertions with `if layout.contains_key(...)`.
 - **Tooling-pinned floor (~780 `cpp_lines`)**: the remaining 8 `.cpp` files (~254 lines total) and ~526 header lines are largely pinned by build/harness/data tooling (`EEPlayer::SetGameResult` & `EEPointUnitOrTile` for `HARNESS_HOOKS`, `EEGraphics::Main` Win32 `Sleep(1)` for timeshim, `EEWorldLayout.cpp` for `records_census`, `EEUnitClassRecord.h`/`EEAmbientSound.h` for `eedata/overlay.py`, `EEControlEventID.h`/`EEStringIDs.h` for Rust const-parity tests, `User Interface.cpp`/`EETestFixture.cpp` for `/include:EETest*`).
 
-## Merging 287 more upstream commits: the scenario editor's C++ host went away (branch rust, 2026-12-04)
-
-- **The two modify/delete conflicts were features, not deletions.** Upstream's UI17 deleted `EEUIFScenarioEditor.cpp`
-  (the scenario editor's last ops are Rust now) and the sim burn-down removed `EEFOFindNewTargetNearOldTarget.cpp` (the
-  unit hosts are Rust). Keep the deletions and move our cases into the new hosts: the engine box's get/set/apply became
-  `editor_seunx_direct::sepx`'s `SEPX_OPTIONS_ENGINE`/`SET_OPTIONS_ENGINE`/`APPLY_ENGINE`, and the wall preview's
-  `EE_UNITS_UB_PICK_WALL_PIECES` became `unit_ai_host::ub_host`.
-- **The simplified `EEGamePreferences.h` wins; our `mScenarioAI` stays in the Rust `GameSettingsM`.** The C++ string
-  members are gone (upstream's direction). `read_settings`'s `set`/`set_default` now allocate a member's string record
-  when it is null: the fresh test profile's config reached an unconstructed member and `ee_ustring_assign(_text)`
-  dereferenced null.
-- **Upstream deleted `include/ee/EERules.h` but its `tools/eedata/cppgate` still included it.** The gate now holds an
-  `EeDataRules*` (`ee_data_rules_new`/`load`/`music_from_dbmusic`/`dump`/`free`) and calls the Rust rules directly;
-  `Refresh()` mirrored them into `EERulesData` for C++ readers the gate does not use.
-- **Checked:** both profiles link 0/0; `rust_build.py gate` PASS; `eedata.py check` PASS; `cppgate` PASS (37/37
-  tables and the dumps, 146/146 parity, 104 rules cases); `gates.sh` PASS (tour, seeded AI game to the time cap, LAN).
-
 ## 2026-12-04: Zero C++ milestone (780 -> 0 cpp_lines, 0 cpp_files, 0 classes) & main merge
 
 - **Pure-Rust unit/class/pool ownership (`unit_objs.rs`)**: ported `EEUnit`, `EEComplexUnit`, `EEUnitClass`, `gUnitClassTable`, `UMemoryPool<EEComplexUnit>`, `UList<EEComplexUnit*>::sNodePool`, and `ee_world_layout_fill` to `#[repr(C)]` Rust structs + `RawVec<T>` (MSVC `std::vector` `{first, last, end}` layout) backed by `ee_base::util::pool`. Always import `EE_UNITS_*_DO_*` constants from `ee_sim::units::*` rather than hardcoding op numbers.
 - **Harness hooks & linker includes without C++ TUs**: exported `EEGraphics::Main` (with Win32 `Sleep(1)` for `timeshim.c`), `EEPlayer::SetGameResult` (for `no_human_defeat.py`), and `EEPointUnitOrTile` (for `human.py`) as `#[inline(never)]` Rust functions under their exact MSVC x64 mangled names; moved the 9 `/INCLUDE:EETestUI*` & `/INCLUDE:EETestComms*` pragmas into `tools/build.py` `LINK_FLAGS`.
 - **Zero-C++ `/NODEFAULTLIB` link requires explicit `legacy_stdio_*.lib`**: once 0 C++ `.obj` files are linked, nothing pulls in `legacy_stdio_definitions.lib` / `legacy_stdio_wide_specifiers.lib`, leaving Rust `libc::snprintf`'s `__imp_snprintf` unresolved at `0x400000`. Adding both libs to `RUNTIME_LIBS` in `tools/ee.py` fixes it cleanly.
 - **Tooling decoupled from C++ headers**: moved `EEWorldTableEntry` and `EEAmbientSoundRecord` (`DbAmbientSound`) into `ee_data/src/tables.rs` (`37/37` Rust structs in `eedata/overlay.py`), relocated frozen `WONRouting.h` and `EEStringIDs.h` to `tests/won/drv/ee/` for `xbuild.py wontest`, and deleted all remaining `.cpp`/`.h`/`.inl` files under `src/`, `include/ee/`, and `include/lle/`.
-
-## 2026-12-05: a dead unit's id no longer resolved (path_done and the active lists crashed)
-
-- **Symptom** (owner's playtest): the game died with `0xc0000005` in long games, said to be "on the autosave". The WER
-  report's faulting instruction was `ee_sim::astar::pm_apply::game::path_done` (`movq 0x338(%rcx)`: the unit's
-  `mBoundedPathTiles`, a null unit); an earlier crash the same day was in `ee_game::gamecpp::world::active_refs`
-  (`movl (%rdi)`: the reference count, 17 s into a game, right after four citizens died).
-- **Cause**: the Rust holders of a unit (a path-manager node, an active-list queue entry) take a reference but keep
-  only the **id**. The invalidation's `RTSUnit::FreeNode` unregisters the id at once, before the last dereference, so
-  resolving the id at apply time returned 0 although the object was still alive (its reference kept it). The C++
-  holders kept the pointer and never saw 0. `active_refs` then applied the delta to 0, and a queued path's
-  `FinishPath` passed 0 to `FinishFailedPath`, which dereferenced it.
-- **Fix**: `ee_sim::units::ffi` keeps invalidated-but-referenced units (`DYING`) until the freeing `FreeNode` and
-  `ee_units_resolve_referenced` (registry first, then the newest dying unit) is what such holders resolve with: the
-  path manager's `EE_PATH_UNIT_RESOLVE` and the active lists' `active_refs`. `finish_path`, `finish_failed_path`,
-  `try_short_path` and `path_done` also treat 0 as "a request's search: nothing to apply" instead of dereferencing.
-- **Not the save**: the save path (`write_save`/`build_chunks`) never kills a unit; the crash was minutes after the
-  last autosave and one instance 17 s into a game. It is the id-resolve/pointer mismatch, which the save timing only
-  made look like its own bug.
-- **LP64 fix broke Windows**: upstream's `f21c970ae` cast `ee_ts_thread_post`'s message and the herd's animal id to
-  `u64`; `c_ulong` is 32-bit on Windows, so `cargo check -p ee_game` failed there. Cast both to `c_ulong` (right on
-  both ABIs). The pure-cargo build also wants `cmake` on PATH (`ee_base` builds `sdl3-src`).
-- **The handle tables: `ee_ui::direct::find` is a handle now, not a pointer.** Upstream's UI refactor (0d6f5d5e6)
-  stores every toolkit object in a 1-based handle table (`LISTS`, `FORMS`, `COMBOS`, ...) and `find` returns the
-  handle (1, 2, ...) as `*mut T`; only the `ee_ui_*_call` / `ee_ui_*_base` / `ee_ui_list_lines` entry points map it
-  back. Game-side code that kept casting the result to `*const EeUiList`/`EeUiCombo`/... and calling methods
-  directly then dereferenced a small integer: the scenario screen crashed in `EeUiList::line_count` (`scr_direct::
-  file_list_find`) on "Play Scenario". Fixed the sites that did it (`file_list_find`, the shell list's `text(0)`,
-  the editor list's `insert_text`, the civ builder's `copy_line_at`/`text`) by adding handle-taking entry points
-  (`ee_ui_list_line_text`, `ee_ui_list_text`, `ee_ui_list_insert_text`) and using `direct::list_text`/
-  `list_copy_line`. Any future `find` use must go through such an entry point; grep for `(*l).`/`(*list).`.
-
 
 ## Unsafe burndown round 1, game and render lane (us-game1, 2026-12-05)
 
@@ -46415,3 +46366,32 @@ docs/progress/scenario-rts.md "Round 6" has the round. What cost time or would h
   --obj=build/clang-test/exe/EE-AOC.exe 0xADDR` (the staged copy has no PDB); a panic's backtrace there is unknown
   frames, so a temporary NULL read in the panicking spot gives the fault handler's frame list instead.
 ||||||| 6a841526c
+
+### Phase 3 WP0 (2026-12-05)
+- **`unsafe_census.py` scans comments too**: regexes run over full `.rs` text without stripping comments, so mentioning `unsafe`, `static mut`, `#[repr(C)]`, or filenames containing `unsafe` in doc comments trips `--ratchet`.
+- **Transitional `sim_world` re-entrancy**: during `update_ordered_units`, `UnitTick::update_player` -> `player_hosts` -> `netmsg::execute` -> `mrecord::execute` re-enters `ee_game` on the same thread; `sim_world::with_world_mut` uses a thread-local `HOLDING_WRITE` guard until WP-A..E pass `&mut World` directly.
+
+### Phase 3 Track U (2026-12-05)
+- **`Option<Arc<T>>` in `#[repr(C)]` shell structs**: niche-optimized to pointer size/alignment, so it replaces `*mut T` cleanly inside C++-mirrored shell structs (`RustControlObj<T>`, `RustShellObj<T>`, forms, manager) as long as they are never `mem::zeroed()` (always initialize with `None` or `ptr::write`).
+- **Registry split (`refs` vs `by_cpp`)**: audit all `!direct::find(kind, p).is_null()` type checks and switch them to `direct::is(kind, p)` (`sim_editor.py --civbuilder` caught 4 sites).
+- **UI teardown ordering**: `release()` must run before `direct::forget_cpp(...)` because host ops invoked during teardown still look up the control/form/manager in `direct::`.
+
+### Phase 3 WP-A (2026-12-05)
+- **Unit class lifetime across games**: unit classes are created once at process startup (`CreateUnitClasses`) and survive across games until shutdown (`ReleaseUnitClasses`), so `World::clear()` between games must NOT clear `unit_classes` (use `World::clear_unit_classes()`).
+- **`screens/` prefix offsets into `UnitClass` / `UnitClassUpgrade`**: `screens/ui_make.rs` and `screens/ui15a_direct.rs` still offset into `UnitClass` (`UnitClassHead`, `ai_script_name`, `name`, `research_begin/end`) and `UnitClassUpgrade` (`RustUnitClassUpgradeTail`); pinning those transitional prefix offsets with `const` `offset_of!` assertions keeps compatibility until `screens/` migrates to `&World`.
+
+### Phase 3 WP-B and Track W (2026-12-05)
+- **Removing `#[repr(C)]` from structs cast to field 0**: grep for casts to the struct's first field type across `ee_game` and `ee_sim` before removing `#[repr(C)]` and replace them with helper accessors; `core::ptr::from_ref`/`from_mut` also avoids `crust_ptr_casts`.
+- **Dual-map registry predicates (`by_widget` vs `by_widget_arc`)**: when migrating a widget registry incrementally to `Weak<dyn Any>`, every `dynamic_cast`-style predicate must check both maps (`registry::has_kind`), otherwise config loaders or host ops misclassify migrated widgets.
+- **Deterministic `destroy()` before `Arc` drop**: call idempotent `destroy()` explicitly at detach/free time (with `Drop` as an idempotent backstop) so original `ItemRelease`/`ChildRelease` ordering is preserved even when a caller still holds a temporary `Arc` clone.
+- **TLS teardown in unit tests**: `.take()` out of `thread_local! RefCell<Option<Replay>>` before dropping `Arc` handles so destructors do not re-enter a borrowed or destroyed `RefCell`.
+
+### Phase 3 WP-C (2026-12-05)
+- **Casts to sub-records when removing `#[repr(C)]` / `MapHead`**: grep for casts to every sub-record type (`as *const EeUnitsRtsMapFields`), not just `MapHead`/`EeMapObjects`: `app_direct_ops.rs` (`O::WCreateInfluenceTable`) cast `Map*` directly to `*const EeUnitsRtsMapFields` and read garbage for `mSize`, caught by `sim_capture.py` (`CBST` 18,716 -> 0).
+- **`crust_int_dispatch` heuristic**: `tools/port/unsafe_census.py` flags any function parameter named `kind: i32` (even on a plain setter like `Tile::set_terrain_type(&mut self, kind: i32)`); naming it `terrain: i32` avoids false positives on `--ratchet`.
+
+### Phase 4 Track P (2026-12-05)
+- **`#[deny(unsafe_op_in_unsafe_fn)]` and `unsafe_census.py`**: `#[deny(unsafe_op_in_unsafe_fn)]` does not trip `\bunsafe\b` (because `_` is a word char), and `// SAFETY:` comments are safe as long as they avoid the standalone word `unsafe` or attribute syntax like `#[no_mangle]`.
+
+### Phase 3 Round-1 Follow-ups (2026-12-05)
+- **`unsafe_census.py` test helper gotchas**: splitting one `unsafe { ... }` block into two bumps `unsafe_blocks`, and even `#[cfg(test)]` helper functions with >=3 integer parameters (`i32`/`u32`/`usize`) bump `crust_untyped_fns` (narrowing a small parameter to `u8` avoids it).

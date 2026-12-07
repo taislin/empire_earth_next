@@ -670,12 +670,7 @@ pub fn trigger_jump(kind: u64, selection: u64, first_object: u64, count: u64) ->
 }
 
 /// `EESETriggerJump`'s decision ([`trigger_jump`]): -1 for none, else the screen << 32 | the entry.
-pub extern "C" fn ee_screens_trigger_jump(
-    kind: core::ffi::c_ulong,
-    selection: core::ffi::c_ulong,
-    first_object: core::ffi::c_ulong,
-    count: core::ffi::c_ulong,
-) -> i64 {
+pub fn ee_screens_trigger_jump(kind: u32, selection: u32, first_object: u32, count: u32) -> i64 {
     trigger_jump(kind as u64, selection as u64, first_object as u64, count as u64)
         .map_or(-1, |(screen, entry)| ((screen as i64) << 32) | (entry as u32 as i64))
 }

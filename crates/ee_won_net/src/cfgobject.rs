@@ -29,7 +29,6 @@ type WChar = u32;
 
 /// The C++ `StringParser` (ee/wonapi/WONLobbyParser.h, checked by its static_asserts): the text (narrow or
 /// `wchar_t`), the cursor and the unit flag.
-#[repr(C)]
 pub struct EeWonCfgStringParser {
     pub text: *const c_void,
     pub pos: i32,
@@ -92,15 +91,8 @@ pub enum EeWonCfgoOp {
 }
 
 /// The host: `(op, o, a, b, c, d, x)`.
-pub type EeWonCfgoHost = unsafe extern "C" fn(
-    op: EeWonCfgoOp,
-    o: *mut c_void,
-    a: isize,
-    b: isize,
-    c: isize,
-    d: isize,
-    x: *mut c_void,
-) -> isize;
+pub type EeWonCfgoHost =
+    unsafe fn(op: EeWonCfgoOp, o: *mut c_void, a: isize, b: isize, c: isize, d: isize, x: *mut c_void) -> isize;
 
 /// A class's hooks answered in Rust (R6 WON round 54: ConfigObject's dispatch by the object's class, the C++
 /// subclasses' overrides gone): `(op, owner, the owner's Rust group, a, b, c, d)` -> the hook's answer (0/1, or
@@ -569,7 +561,7 @@ fn parse_group(
                 }
                 break;
             }
-            unsafe { crate::strcase::ee_won_case_bytes(token.as_mut_ptr(), token.len(), true) };
+            crate::strcase::case_bytes(&mut token, true);
             match token_kind(&token) {
                 EeWonCfgToken::Close => {
                     if !check {
@@ -1037,15 +1029,7 @@ const _: () = assert!(std::mem::size_of::<EeWonCfgHead>() == 4 * std::mem::size_
 
 /// The game's host (ConfigObject::Host until R6 WON round 55): a new plain group, a group's Rust object, parent and
 /// names. The hooks are the classes' game hooks and the base's (`Cx::op`).
-unsafe extern "C" fn game_host(
-    op: EeWonCfgoOp,
-    o: *mut c_void,
-    a: isize,
-    b: isize,
-    c: isize,
-    _: isize,
-    _: *mut c_void,
-) -> isize {
+unsafe fn game_host(op: EeWonCfgoOp, o: *mut c_void, a: isize, b: isize, c: isize, _: isize, _: *mut c_void) -> isize {
     let head = o as *mut EeWonCfgHead;
     // SAFETY (each arm): `o` a live game ConfigObject (its head); the name's `c` bytes at `b`
     unsafe {

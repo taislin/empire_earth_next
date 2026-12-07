@@ -1,12 +1,12 @@
 //! Game-side logic hosts in Rust (R6 WON round 57): replaces `InitHost`, `AccountHost`, `PingLogicHost`,
 //! `RoutingHost`, `ee_won_lobbycpp_call` (`StagingLogic` / `LanLogic`), and `EELobbyGameHost` in `WONLobbyPrv.cpp`.
 
-use std::ffi::{c_long, c_void, CString};
+use std::ffi::{c_void, CString};
 use std::ptr::{null, null_mut};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::dirread::ee_won_lobby_dir_update;
-use crate::eegame::{ee_won_eegame_call, EeWonEeGameCall, EeWonEeGameOp};
+use crate::eegame::{EeWonEeGameCall, EeWonEeGameOp};
 use crate::flow::save_tou;
 use crate::gameprv::{
     self, ee_won_lobby_auth_context, ee_won_lobby_bind_udp_port, ee_won_lobby_broadcast_event,
@@ -20,7 +20,7 @@ use crate::gameprv::{
 };
 use crate::hostops::rc;
 use crate::lobbyconf::{self, EeWonLobbyConfNum};
-use crate::lobbydlg::{ee_won_lobbydlg_call, ee_won_lobbydlg_of, EeWonLobbyDlgCall};
+use crate::lobbydlg::{ee_won_lobbydlg_of, EeWonLobbyDlgCall};
 use crate::lobbyevt::{self, EeWonLobbyEvtField as EF, EeWonLobbyEvtKind as EK};
 use crate::lobbyhost::{ee_won_lobby_sink, EeWonLobbyOp, EeWonLobbyResult};
 use crate::lobbyids;
@@ -46,7 +46,7 @@ use ee_won_gui::compobj::{ee_won_comp_call, ee_won_comp_game_host, EeWonCompCall
 use ee_won_gui::gamewin;
 use ee_won_gui::guistrobj::{self, EE_WON_GSTR_WCHAR};
 use ee_won_gui::winobj::{EeWonWinCall, EeWonWinField};
-use ee_won_gui::wmobj::{ee_won_wm_call, EeWonWmCall, EeWonWmField};
+use ee_won_gui::wmobj::{EeWonWmCall, EeWonWmField};
 use ee_won_net::authcpp::made_auth_core;
 use ee_won_net::authlogin::{ee_won_auth_login_set_wide, EE_WON_AUTH_LOGIN_NAME, EE_WON_AUTH_LOGIN_PASSWORD};
 use ee_won_net::authobj::{
@@ -130,7 +130,7 @@ fn file_modify_time(path: &[u8]) -> isize {
         let f = ee_won_file_new(path.as_ptr(), path.len());
         let t = ee_won_file_op(f, EE_WON_FILE_MODIFY_TIME, 0, null(), 0);
         ee_won_file_free(f);
-        t as c_long as isize
+        t as i32 as isize
     }
 }
 
@@ -241,7 +241,14 @@ fn lobby_host_message(buf: *mut c_void, bytes: isize, len: isize) -> (*mut c_voi
 ///
 /// # Safety
 /// Arguments match `EeWonEeGameOp`'s FFI contract.
-pub fn game_ee_game_host(_obj: *mut c_void, op: EeWonEeGameOp, a: isize, b: isize, _c: isize, _d: isize) -> isize {
+pub(crate) fn game_ee_game_host(
+    _obj: *mut c_void,
+    op: EeWonEeGameOp,
+    a: isize,
+    b: isize,
+    _c: isize,
+    _d: isize,
+) -> isize {
     use EeWonEeGameOp as Op;
     match op {
         Op::ReadByte => modelbuf::read_le(a, 1).map_or(isize::MIN, |v| (v as u8) as isize),
@@ -273,7 +280,7 @@ pub fn game_ee_game_host(_obj: *mut c_void, op: EeWonEeGameOp, a: isize, b: isiz
 ///
 /// # Safety
 /// Arguments match `EeWonLogicOp`'s FFI contract.
-pub fn game_ping_host(_obj: *mut c_void, op: EeWonLogicOp, a: isize, b: isize, c: isize, d: isize) -> isize {
+pub(crate) fn game_ping_host(_obj: *mut c_void, op: EeWonLogicOp, a: isize, b: isize, c: isize, d: isize) -> isize {
     use EeWonLogicOp as O;
     match op {
         O::ReplyNew => modelbuf::game_writer_new_cfg(3, true),
@@ -287,10 +294,8 @@ pub fn game_ping_host(_obj: *mut c_void, op: EeWonLogicOp, a: isize, b: isize, c
             0
         }
         O::WriteDetails => {
-            let ee = modelobj::shell_ee(a);
-            if !ee.is_null() {
-                // SAFETY: `ee` is a live `EeWonEeGame`
-                ee_won_eegame_call(ee, EeWonEeGameCall::WriteDetailsHook, b, 0, 0, 0);
+            if let Some(ee) = modelobj::shell_ee_ref(a) {
+                ee.call(EeWonEeGameCall::WriteDetailsHook, b, 0, 0, 0);
             }
             0
         }
@@ -389,7 +394,7 @@ pub(crate) fn game_init_host(obj: *mut c_void, op: EeWonLogicOp, a: isize, b: is
         }
         O::LoadPrefs => {
             persist_call(EeWonPersistCall::LoadGlobal, 0, 0);
-            let adapter = persist_call(EeWonPersistCall::NetworkAdapter, 0, 0) as c_long;
+            let adapter = persist_call(EeWonPersistCall::NetworkAdapter, 0, 0) as i32;
             ee_won_ipaddr_set_local_host(adapter, true);
             0
         }
@@ -488,8 +493,8 @@ pub(crate) fn game_init_host(obj: *mut c_void, op: EeWonLogicOp, a: isize, b: is
         }
         O::SetAdapter => {
             let dlg = ee_won_logicshell_made_dialog(obj, K_INIT_ADAPTER);
-            let d = ee_won_lobbydlg_of(dlg);
-            let addr = ee_won_lobbydlg_call(d, EeWonLobbyDlgCall::SelectedAddress, 0, 0, 0) as u32 as i32;
+            let addr = ee_won_lobbydlg_of(dlg).map_or(0, |d| d.call(EeWonLobbyDlgCall::SelectedAddress, 0, 0, 0)) as u32
+                as i32;
             ee_won_lobby_set_network_adapter(addr);
             0
         }
@@ -501,7 +506,7 @@ pub(crate) fn game_init_host(obj: *mut c_void, op: EeWonLogicOp, a: isize, b: is
 ///
 /// # Safety
 /// Arguments match `EeWonLogicOp`'s FFI contract.
-pub fn game_account_host(_obj: *mut c_void, op: EeWonLogicOp, a: isize, b: isize, c: isize, _d: isize) -> isize {
+pub(crate) fn game_account_host(_obj: *mut c_void, op: EeWonLogicOp, a: isize, b: isize, c: isize, _d: isize) -> isize {
     use EeWonLogicOp as O;
     match op {
         O::BroadcastLobby => {
@@ -617,17 +622,13 @@ pub fn game_account_host(_obj: *mut c_void, op: EeWonLogicOp, a: isize, b: isize
         }
         O::RootWindow => ee_won_lobby_root_window() as isize,
         O::KeyMod => {
-            if let Some(p) = gamewin::parts(a) {
-                p.win.get().map_or(0, |w| w.call(EeWonWinCall::GetField, EeWonWinField::KeyMod as isize, 0))
-            } else {
-                0
-            }
+            gamewin::parts(a).map_or(0, |p| p.win.call(EeWonWinCall::GetField, EeWonWinField::KeyMod as isize, 0))
         }
         O::UserTOUNewer => {
             let u = a as *const crate::persistobj::EeWonPersistUser;
             // SAFETY: `u` is a live `EeWonPersistUser*`
             let (sys, game) =
-                unsafe { (ee_won_persist_user_number(u, 1) as c_long, ee_won_persist_user_number(u, 2) as c_long) };
+                unsafe { (ee_won_persist_user_number(u, 1) as i32, ee_won_persist_user_number(u, 2) as i32) };
             isize::from(ee_won_lobbyprv_tou_newer(sys, game))
         }
         O::AuthSetUserNameOf => {
@@ -679,7 +680,7 @@ pub fn game_account_host(_obj: *mut c_void, op: EeWonLogicOp, a: isize, b: isize
 ///
 /// # Safety
 /// Arguments match `EeWonRouteLogicOp`'s FFI contract.
-pub fn game_routing_host(
+pub(crate) fn game_routing_host(
     obj: *mut c_void,
     op: EeWonRouteLogicOp,
     a: isize,
@@ -838,8 +839,9 @@ pub fn game_routing_host(
             let wm = gamewin::ee_won_wm_default() as isize;
             let dlg = ee_won_logicshell_made_dialog(obj, K_ROUTING_ROOM) as isize;
             if wm != 0 {
-                // SAFETY: live `WindowManager`'s `mWmObj`
-                unsafe { ee_won_wm_call(gamewin::made::wm_obj(wm), EeWonWmCall::EndDialog, -1, 0, dlg, 0) };
+                if let Some(w) = gamewin::made::wm_obj(wm) {
+                    w.call(EeWonWmCall::EndDialog, -1, 0, dlg, 0);
+                }
             }
             0
         }
@@ -1042,8 +1044,7 @@ pub(crate) fn game_lobbycpp_host(
         }
         O::StDialogGameHeld => {
             let dlg = ee_won_logicshell_made_dialog(logic, K_STAGING_CREATE_GAME);
-            let d = ee_won_lobbydlg_of(dlg);
-            ee_won_lobbydlg_call(d, EeWonLobbyDlgCall::GetGame, 0, 0, 0)
+            ee_won_lobbydlg_of(dlg).map_or(0, |d| d.call(EeWonLobbyDlgCall::GetGame, 0, 0, 0))
         }
         O::GameSetMyAddress => {
             let addr = ee_won_lobbyprv_my_address(in_c as i32);
@@ -1075,10 +1076,8 @@ pub(crate) fn game_lobbycpp_host(
         }
         O::GameHandleJoinReply => modelbuf::game_call(a, EeWonModelBufCall::HandleJoinReply, b, 0, 0) as i16 as isize,
         O::GameHandleGameMessage => {
-            let ee = modelobj::shell_ee(a);
-            if !ee.is_null() {
-                let r =
-                    ee_won_eegame_call(ee, EeWonEeGameCall::HandleGameMessageHook, (in_c as u8) as isize, b, in_d, 0);
+            if let Some(ee) = modelobj::shell_ee_ref(a) {
+                let r = ee.call(EeWonEeGameCall::HandleGameMessageHook, (in_c as u8) as isize, b, in_d, 0);
                 if r == isize::MIN {
                     return EeWonLobbyResult::Threw as isize;
                 }
@@ -1219,7 +1218,7 @@ pub(crate) fn game_lobbycpp_host(
         }
         O::LanClientSocketSend => {
             let (msg, hold) = lobby_host_message(in_a, in_c, in_d);
-            let sock = modelobj::shell_ee(b) as *mut c_void;
+            let sock = modelobj::shell_extra(b);
             let q = ee_won_net::cppcore::object_of(sock, EeWonCoreObject::Queue) as *const EeWonQueueSocket;
             // SAFETY: `q` is a live `EeWonQueueSocket*`
             unsafe {

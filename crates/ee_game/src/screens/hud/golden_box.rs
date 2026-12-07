@@ -16,45 +16,45 @@ use super::*;
 
 const GOLDEN: &str = include_str!("../golden_box.txt");
 
-const IDS_IMPROVEMENT_GARRISON: c_ulong = 30023;
-const IDS_MSG_LOCKED: c_long = 31868;
-const IDS_MSG_UNLOCKED: c_long = 31869;
+const IDS_IMPROVEMENT_GARRISON: u32 = 30023;
+const IDS_MSG_LOCKED: i32 = 31868;
+const IDS_MSG_UNLOCKED: i32 = 31869;
 const NULL_BITMAP: u32 = 888;
 
 fn f(hex: &str) -> f32 {
     f32::from_bits(u32::from_str_radix(hex, 16).unwrap())
 }
-fn l(s: &str) -> c_long {
-    s.parse::<i64>().unwrap() as c_long
+fn l(s: &str) -> i32 {
+    s.parse::<i64>().unwrap() as i32
 }
 
 #[derive(Clone, Copy, Default)]
 struct Icon {
     normal: u32,
     pressed: u32,
-    attribute: c_long,
+    attribute: i32,
     cost_label: u32,
-    queued: c_long,
+    queued: i32,
 }
 
 #[derive(Clone, Copy, Default)]
 struct Bar {
     icon: u32,
-    attribute: c_long,
+    attribute: i32,
     enabled: bool,
-    string: c_ulong,
-    queued: c_long,
+    string: u32,
+    queued: i32,
 }
 
 struct Model {
     out: Vec<String>,
-    modes: [c_ulong; 200],
+    modes: [u32; 200],
     texts: Vec<String>,
     icons: [Icon; 9],
     bars: [Bar; 9], // by control: 1, 2, 7, 8
-    attributes: [c_long; 14],
-    count: c_long,
-    armor: c_long,
+    attributes: [i32; 14],
+    count: i32,
+    armor: i32,
     resource_shown: bool,
     two: bool,
     civ: bool,
@@ -66,10 +66,10 @@ struct Case {
     gate: bool,
     locked: bool,
     name: String,
-    name_id: c_long,
+    name_id: i32,
     civ_name: String,
     cinematic: bool,
-    armor: [(c_long, c_long, f32); 6],
+    armor: [(i32, i32, f32); 6],
 }
 
 impl Model {
@@ -100,7 +100,7 @@ impl Model {
     fn p(&mut self, s: String) {
         self.out.push(s);
     }
-    fn mode(&mut self, control: u32, mode: c_ulong) {
+    fn mode(&mut self, control: u32, mode: u32) {
         self.modes[control as usize] = mode;
         self.p(format!("  mode {control} {mode}"));
     }
@@ -119,20 +119,20 @@ impl Model {
             false
         }
     }
-    fn range(&mut self, bar: u32, max: c_long) {
-        self.p(format!("  range {} 0 {}", bar + 80, max as c_ulong));
+    fn range(&mut self, bar: u32, max: i32) {
+        self.p(format!("  range {} 0 {}", bar + 80, max as u32));
     }
-    fn current(&mut self, bar: u32, value: c_long) {
+    fn current(&mut self, bar: u32, value: i32) {
         self.p(format!("  current {} {value}", bar + 80));
     }
     fn cost(&mut self, control: u32, text: &str) {
         self.p(format!("  cost {control} {text}"));
     }
-    fn stretch(&mut self, bitmap: u32, rect: c_long, screen: u32) {
+    fn stretch(&mut self, bitmap: u32, rect: i32, screen: u32) {
         let rect = 10 + rect; // the icon control's index (the driver's rectangle)
         self.p(format!("  stretch {bitmap} {rect} {rect} {} {screen}", 100 + bitmap));
     }
-    fn queued_zero(&mut self, control: u32, queued: &mut c_long) {
+    fn queued_zero(&mut self, control: u32, queued: &mut i32) {
         if *queued != 0 {
             self.dirty(control);
         }
@@ -198,7 +198,7 @@ impl Model {
             self.armor = icons.next;
         }
         self.count = self.armor;
-        if self.count as c_ulong > 9 {
+        if self.count as u32 > 9 {
             self.p("  verify 367".into());
         }
     }
@@ -282,7 +282,7 @@ impl Model {
                 self.bars[2].enabled = false;
                 self.bars[2].string = IDS_IMPROVEMENT_GARRISON;
             }
-            if self.count as c_ulong > 9 {
+            if self.count as u32 > 9 {
                 self.p("  verify 708".into());
             }
             for j in self.count.max(0)..5 {
@@ -388,8 +388,8 @@ impl Model {
             }
             if plan.resource_bitmap != -1 {
                 let b = plan.resource_bitmap as u32;
-                self.stretch(b, n as c_long, control);
-                self.stretch(b + 1, n as c_long, control);
+                self.stretch(b, n as i32, control);
+                self.stretch(b + 1, n as i32, control);
                 if self.icons[n].normal != b {
                     self.icons[n].normal = b;
                     self.dirty(control);
@@ -591,7 +591,7 @@ fn parse(line: &str, flags: &str) -> (Case, bool, bool) {
 
 #[test]
 fn replays_the_cpp_golden() {
-    let wide = core::mem::size_of::<c_long>() == 8;
+    let wide = core::mem::size_of::<i32>() == 8;
     let lines: Vec<&str> = GOLDEN.lines().collect();
     let starts: Vec<usize> = (0..lines.len()).filter(|&i| lines[i].starts_with("case ")).collect();
     assert_eq!(starts.len(), 1000);

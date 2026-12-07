@@ -1,19 +1,18 @@
 //! `RecordStatistics`' unit tests over a fake world (the C++'s golden is the capture's WSTA, the app profile).
 
 use std::collections::HashMap;
-use std::os::raw::{c_long, c_ulong};
 
 use super::statistics::*;
 
 #[derive(Default)]
 struct Fake {
     /// (slot, series) -> (max, last, increases)
-    values: HashMap<(usize, c_ulong), (c_ulong, c_ulong, c_ulong)>,
-    points: HashMap<(usize, c_ulong), Vec<(c_ulong, c_ulong)>>,
-    caps: HashMap<(usize, usize), c_long>,
+    values: HashMap<(usize, u32), (u32, u32, u32)>,
+    points: HashMap<(usize, u32), Vec<(u32, u32)>>,
+    caps: HashMap<(usize, usize), i32>,
     draws: Vec<f32>,
     drawn: Vec<(f32, f32)>,
-    sets: Vec<(usize, c_long, c_long)>,
+    sets: Vec<(usize, i32, i32)>,
     compacted: Vec<usize>,
 }
 
@@ -23,7 +22,7 @@ impl StatsHost for Fake {
         let t = if self.draws.is_empty() { 0.5 } else { self.draws.remove(0) };
         lo + (hi - lo) * t
     }
-    fn value(&self, slot: usize, what: u32, series: c_ulong) -> c_ulong {
+    fn value(&self, slot: usize, what: u32, series: u32) -> u32 {
         let v = self.values.get(&(slot, series)).copied().unwrap_or_default();
         match what {
             0 => v.0,
@@ -31,27 +30,27 @@ impl StatsHost for Fake {
             _ => v.2,
         }
     }
-    fn points(&self, slot: usize, series: c_ulong) -> Vec<(c_ulong, c_ulong)> {
+    fn points(&self, slot: usize, series: u32) -> Vec<(u32, u32)> {
         self.points.get(&(slot, series)).cloned().unwrap_or_else(|| vec![(0, 0)])
     }
     fn compact(&mut self, slot: usize) {
         self.compacted.push(slot);
     }
-    fn set(&mut self, slot: usize, series: c_long, value: c_long) {
+    fn set(&mut self, slot: usize, series: i32, value: i32) {
         self.sets.push((slot, series, value));
-        let e = self.values.entry((slot, series as c_ulong)).or_default();
-        e.0 = e.0.max(value as c_ulong);
-        e.1 = value as c_ulong;
+        let e = self.values.entry((slot, series as u32)).or_default();
+        e.0 = e.0.max(value as u32);
+        e.1 = value as u32;
     }
-    fn cap(&self, slot: usize, r: usize) -> c_long {
+    fn cap(&self, slot: usize, r: usize) -> i32 {
         self.caps.get(&(slot, r)).copied().unwrap_or_default()
     }
-    fn set_cap(&mut self, slot: usize, r: usize, value: c_long) {
+    fn set_cap(&mut self, slot: usize, r: usize, value: i32) {
         self.caps.insert((slot, r), value);
     }
 }
 
-fn player(id: c_ulong, human: bool) -> StatsPlayer {
+fn player(id: u32, human: bool) -> StatsPlayer {
     StatsPlayer { id, human, default_name: !human, ..StatsPlayer::default() }
 }
 
@@ -160,7 +159,7 @@ fn the_epochs_score_by_time() {
     // first = 600: (6000 / 1 x 0) + (6000 / 2 x 0) + (6000 / 3 x 2400) x 100
     assert_eq!(human.epoch_score, 480_000_000);
     // a part past the type's range is the conversion's indefinite value
-    assert_eq!(trunc_long_f64(4.8e12 * 1e10), c_long::MIN);
-    assert_eq!(trunc_long_f64(f64::NAN), c_long::MIN);
+    assert_eq!(trunc_long_f64(4.8e12 * 1e10), i32::MIN);
+    assert_eq!(trunc_long_f64(f64::NAN), i32::MIN);
     assert_eq!(trunc_long_f64(-2.5), -2);
 }

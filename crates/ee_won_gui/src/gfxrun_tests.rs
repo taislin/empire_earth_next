@@ -6,7 +6,7 @@ thread_local! {
     static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
-unsafe extern "C" fn log_host(g: *mut c_void, h: H, a: *const i32, p: *const c_void) -> u32 {
+unsafe fn log_host(g: *mut c_void, h: H, a: *const i32, p: *const c_void) -> u32 {
     // SAFETY: seven ints
     let a = unsafe { std::slice::from_raw_parts(a, 7) };
     LOG.with(|l| l.borrow_mut().push(format!("{:?} {} {} {} {:x}", h, a[0], a[1], a[2], p as usize)));

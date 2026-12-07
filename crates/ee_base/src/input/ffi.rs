@@ -10,7 +10,7 @@
 use super::devices::{modifier_state, Keyboard, Mouse, ERROR_BEYOND_END, MOUSE_ENTITY_COUNT};
 use super::{handle_event, Device};
 use std::ffi::CString;
-use std::os::raw::{c_char, c_long, c_ulong};
+use std::os::raw::c_char;
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard};
@@ -24,8 +24,8 @@ static MOUSE_DEVICE: Slot = RwLock::new(None);
 /// The double-press delay in ms (`gDoublePressTimeDelta`, 250 by default; the keys add 200).
 static DOUBLE_PRESS_DELAY: AtomicU64 = AtomicU64::new(250);
 
-fn delay() -> c_ulong {
-    DOUBLE_PRESS_DELAY.load(Ordering::Relaxed) as c_ulong
+fn delay() -> u32 {
+    DOUBLE_PRESS_DELAY.load(Ordering::Relaxed) as u32
 }
 
 /// The system device of a slot (`.as_ref()`: None without one), kept alive while the guard is held. The slots were
@@ -115,12 +115,12 @@ pub fn ee_input_handle_event(kind: u32, scan_code: u32, dx: i32, dy: i32, button
 }
 
 /// `ISSetDoublePressTimeDelta` (and `ISInitialize`'s delay): the longest time between two presses of a double press.
-pub fn ee_input_set_double_press_delay(delay_ms: c_ulong) {
+pub fn ee_input_set_double_press_delay(delay_ms: u32) {
     DOUBLE_PRESS_DELAY.store(delay_ms as u64, Ordering::Relaxed);
 }
 
 /// `ISKeyboard::ComputeModifierState`: a scan code's modifier bit (1 Shift, 2 Control, 4 Alt).
-pub fn ee_input_modifier_state(key: c_ulong) -> c_ulong {
+pub fn ee_input_modifier_state(key: u32) -> u32 {
     modifier_state(key)
 }
 
@@ -128,7 +128,7 @@ pub fn ee_input_modifier_state(key: c_ulong) -> c_ulong {
 
 /// Creates the system keyboard on the system device (`ISKeyboard`'s constructor; `time` is `TMGetTime`): `names`
 /// holds one UTF-8 name per key code, or `None` for the English table. A second call replaces it.
-pub(crate) fn keyboard_create(names: Option<&[CString]>, time: c_ulong) -> *const EeInputKeyboard {
+pub(crate) fn keyboard_create(names: Option<&[CString]>, time: u32) -> *const EeInputKeyboard {
     let k = Keyboard::new(names, device(&KEYBOARD_DEVICE).as_ref(), time, delay());
     *keyboard_lock() = Some(k);
     &SYSTEM_KEYBOARD
@@ -143,11 +143,7 @@ pub fn ee_input_keyboard_destroy(_k: *const EeInputKeyboard) {
 ///
 /// # Safety
 /// `out` is valid.
-pub unsafe fn ee_input_keyboard_entity(
-    k: *const EeInputKeyboard,
-    index: c_ulong,
-    out: *mut *const EeInputEntity,
-) -> c_long {
+pub unsafe fn ee_input_keyboard_entity(k: *const EeInputKeyboard, index: u32, out: *mut *const EeInputEntity) -> i32 {
     let g = keyboard_lock();
     let (result, present) = match (k.is_null(), g.as_ref()) {
         (false, Some(kb)) => kb.entity(index),
@@ -159,12 +155,12 @@ pub unsafe fn ee_input_keyboard_entity(
 
 /// The system keyboard's modifier state (`gISKeyboard->GetModifierState()`, for the game's Rust callers): 0
 /// without a keyboard.
-pub fn keyboard_modifiers() -> c_ulong {
+pub fn keyboard_modifiers() -> u32 {
     keyboard_lock().as_ref().map_or(0, |kb| kb.modifiers())
 }
 
 /// `GetModifierState`: the modifiers held (1 Shift, 2 Control, 4 Alt).
-pub fn ee_input_keyboard_modifiers(k: *const EeInputKeyboard) -> c_ulong {
+pub fn ee_input_keyboard_modifiers(k: *const EeInputKeyboard) -> u32 {
     if k.is_null() {
         return 0;
     }
@@ -177,14 +173,14 @@ pub fn ee_input_keyboard_should_update(k: *const EeInputKeyboard) -> bool {
 }
 
 /// `Refresh` (`time` is `TMGetTime`).
-pub fn ee_input_keyboard_refresh(k: *const EeInputKeyboard, time: c_ulong) {
+pub fn ee_input_keyboard_refresh(k: *const EeInputKeyboard, time: u32) {
     if let (false, Some(kb)) = (k.is_null(), keyboard_lock().as_mut()) {
         kb.refresh(device(&KEYBOARD_DEVICE).as_ref(), time, delay());
     }
 }
 
 /// `Resume`: the device acquired and the whole state read again.
-pub fn ee_input_keyboard_resume(k: *const EeInputKeyboard, time: c_ulong) {
+pub fn ee_input_keyboard_resume(k: *const EeInputKeyboard, time: u32) {
     if let (false, Some(kb)) = (k.is_null(), keyboard_lock().as_mut()) {
         kb.resume(device(&KEYBOARD_DEVICE).as_ref(), time, delay());
     }
@@ -216,7 +212,7 @@ pub fn ee_input_mouse_destroy(_m: *const EeInputMouse) {
 ///
 /// # Safety
 /// `out` is valid.
-pub unsafe fn ee_input_mouse_entity(m: *const EeInputMouse, index: c_ulong, out: *mut *const EeInputEntity) -> c_long {
+pub unsafe fn ee_input_mouse_entity(m: *const EeInputMouse, index: u32, out: *mut *const EeInputEntity) -> i32 {
     let live = !m.is_null() && mouse_lock().is_some();
     let (result, present) = if live { Mouse::entity(index) } else { (ERROR_BEYOND_END, false) };
     *out = if present { &MOUSE_ENTITIES[index as usize] } else { ptr::null() };
@@ -229,7 +225,7 @@ pub fn ee_input_mouse_should_update(m: *const EeInputMouse) -> bool {
 }
 
 /// `Refresh` (`time` is `TMGetTime`).
-pub fn ee_input_mouse_refresh(m: *const EeInputMouse, time: c_ulong) {
+pub fn ee_input_mouse_refresh(m: *const EeInputMouse, time: u32) {
     if let (false, Some(ms)) = (m.is_null(), mouse_lock().as_mut()) {
         ms.refresh(device(&MOUSE_DEVICE).as_ref(), time, delay());
     }
@@ -282,12 +278,12 @@ fn read<T: Default>(
 }
 
 /// `GetValue`: a key or button 1 held, 0 not; an axis its motion since the last refresh.
-pub fn ee_input_entity_value(e: *const EeInputEntity) -> c_long {
+pub fn ee_input_entity_value(e: *const EeInputEntity) -> i32 {
     read(e, |k, i| k.value(i), |m, i| m.value(i))
 }
 
 /// `GetNormalizedValue`: a key or button 0x7fff held; an axis its motion over its granularity (the wheel in notches).
-pub fn ee_input_entity_normalized_value(e: *const EeInputEntity) -> c_long {
+pub fn ee_input_entity_normalized_value(e: *const EeInputEntity) -> i32 {
     read(e, |k, i| k.normalized_value(i), |m, i| m.normalized_value(i))
 }
 
@@ -310,8 +306,8 @@ pub fn ee_input_entity_just_double_pressed(e: *const EeInputEntity) -> bool {
 ///
 /// # Safety
 /// `e` is NULL or an entity from `ee_input_keyboard_entity` / `ee_input_mouse_entity`.
-pub unsafe fn ee_input_entity_index(e: *const EeInputEntity) -> c_ulong {
-    e.as_ref().map_or(0, |e| e.index as c_ulong)
+pub unsafe fn ee_input_entity_index(e: *const EeInputEntity) -> u32 {
+    e.as_ref().map_or(0, |e| e.index as u32)
 }
 
 /// `GetName`: the entity's UTF-8 name ("A key", "SHIFT key (left) and SHIFT key (right)", "Left button"), valid while
@@ -348,26 +344,26 @@ mod tests {
             assert_eq!(ee_input_keyboard_entity(k, 0, &mut none), ERROR_OK);
             assert!(none.is_null());
             assert_eq!(ee_input_keyboard_entity(k, 300, &mut none), ERROR_BEYOND_END);
-        }
-        let name = unsafe { CStr::from_ptr(ee_input_entity_name(shift)) };
-        assert_eq!(name.to_str().unwrap(), "SHIFT key (left) and SHIFT key (right)");
-        ee_input_keyboard_resume(k, 0);
-        ee_input_handle_event(super::super::event::KEY_DOWN, 0x36, 0, 0, 0, 0.0);
-        ee_input_keyboard_refresh(k, 10);
-        assert!(ee_input_entity_just_pressed(shift) && ee_input_entity_value(shift) == 1);
-        assert_eq!(ee_input_keyboard_modifiers(k), 1);
-        assert!(ee_input_keyboard_should_update(k));
-        // a NULL entity reads as released
-        assert!(!ee_input_entity_just_pressed(ptr::null()) && ee_input_entity_value(ptr::null()) == 0);
+            let name = CStr::from_ptr(ee_input_entity_name(shift));
+            assert_eq!(name.to_str().unwrap(), "SHIFT key (left) and SHIFT key (right)");
+            ee_input_keyboard_resume(k, 0);
+            ee_input_handle_event(super::super::event::KEY_DOWN, 0x36, 0, 0, 0, 0.0);
+            ee_input_keyboard_refresh(k, 10);
+            assert!(ee_input_entity_just_pressed(shift) && ee_input_entity_value(shift) == 1);
+            assert_eq!(ee_input_keyboard_modifiers(k), 1);
+            assert!(ee_input_keyboard_should_update(k));
+            // a NULL entity reads as released
+            assert!(!ee_input_entity_just_pressed(ptr::null()) && ee_input_entity_value(ptr::null()) == 0);
 
-        let mut left: *const EeInputEntity = ptr::null();
-        assert_eq!(unsafe { ee_input_mouse_entity(m, 3, &mut left) }, ERROR_OK);
-        ee_input_mouse_resume(m);
-        ee_input_handle_event(super::super::event::MOUSE_DOWN, 0, 0, 0, 1, 0.0);
-        ee_input_mouse_refresh(m, 10);
-        assert!(ee_input_entity_just_pressed(left) && unsafe { ee_input_entity_index(left) } == 3);
-        let name = unsafe { CStr::from_ptr(ee_input_entity_name(left)) };
-        assert_eq!(name.to_str().unwrap(), "Left button");
+            let mut left: *const EeInputEntity = ptr::null();
+            assert_eq!(ee_input_mouse_entity(m, 3, &mut left), ERROR_OK);
+            ee_input_mouse_resume(m);
+            ee_input_handle_event(super::super::event::MOUSE_DOWN, 0, 0, 0, 1, 0.0);
+            ee_input_mouse_refresh(m, 10);
+            assert!(ee_input_entity_just_pressed(left) && ee_input_entity_index(left) == 3);
+            let name = CStr::from_ptr(ee_input_entity_name(left));
+            assert_eq!(name.to_str().unwrap(), "Left button");
+        }
 
         ee_input_mouse_suspend(m);
         ee_input_mouse_destroy(m);

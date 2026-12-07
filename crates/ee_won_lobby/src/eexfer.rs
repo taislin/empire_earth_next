@@ -108,6 +108,7 @@ pub enum EeWonEeXferOp {
 }
 
 /// The transfer's inward calls.
+#[allow(dead_code)]
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeWonEeXferCall {
@@ -136,6 +137,8 @@ pub enum EeWonEeXferCall {
 }
 
 /// The send op's inward calls.
+#[cfg(test)]
+#[allow(dead_code)]
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeWonEeXferSendCall {
@@ -281,16 +284,8 @@ fn game_xfer_op(
         }
         Op::Time => Some(ee_base::plat_core::time::PlatTimeMilliseconds64() as u32 as isize),
         Op::GameProgress => {
-            let ee = crate::modelobj::shell_ee(a);
-            if !ee.is_null() {
-                crate::eegame::ee_won_eegame_call(
-                    ee,
-                    crate::eegame::EeWonEeGameCall::UpdateTransferProgress,
-                    b,
-                    c,
-                    0,
-                    0,
-                );
+            if let Some(ee) = crate::modelobj::shell_ee_ref(a) {
+                ee.call(crate::eegame::EeWonEeGameCall::UpdateTransferProgress, b, c, 0, 0);
             }
             Some(0)
         }
@@ -748,6 +743,7 @@ impl EeWonEeXferSend {
         }
     }
 
+    #[cfg(test)]
     pub fn call(&self, call: EeWonEeXferSendCall) -> i32 {
         (match call {
             EeWonEeXferSendCall::Start => self.start(),
@@ -791,7 +787,7 @@ pub(crate) fn with_xfer<R>(p: *const EeWonEeXfer, f: impl FnOnce(&EeWonEeXfer) -
 }
 
 /// A new transfer for the shell `obj`.
-pub fn ee_won_eexfer_new(obj: *mut c_void, host: EeWonEeXferHostFn) -> *mut EeWonEeXfer {
+pub(crate) fn ee_won_eexfer_new(obj: *mut c_void, host: EeWonEeXferHostFn) -> *mut EeWonEeXfer {
     let x = Arc::new(EeWonEeXfer::new(obj, host));
     let mut g = xfers();
     let idx = if let Some(pos) = g.iter().position(|s| s.is_none()) {
@@ -806,7 +802,7 @@ pub fn ee_won_eexfer_new(obj: *mut c_void, host: EeWonEeXferHostFn) -> *mut EeWo
 }
 
 /// The shell's destructor.
-pub fn ee_won_eexfer_free(p: *mut EeWonEeXfer) {
+pub(crate) fn ee_won_eexfer_free(p: *mut EeWonEeXfer) {
     let id = p as usize;
     let x = {
         let mut g = xfers();
@@ -818,13 +814,13 @@ pub fn ee_won_eexfer_free(p: *mut EeWonEeXfer) {
 }
 
 /// A method of the transfer.
-pub fn ee_won_eexfer_call(p: *const EeWonEeXfer, call: EeWonEeXferCall, a: isize, b: isize) -> isize {
+pub(crate) fn ee_won_eexfer_call(p: *const EeWonEeXfer, call: EeWonEeXferCall, a: isize, b: isize) -> isize {
     with_xfer(p, |x| x.call(call, a, b)).unwrap_or(0)
 }
 
 /// `new EELobbyTransferCompletion(transfer, call)`: a Rust-made completion holding the shell `obj` whose call runs
 /// the transfer `p`'s method `call` with the op on the window thread; no reference taken yet.
-pub fn ee_won_eexfer_completion(obj: *mut c_void, p: *const EeWonEeXfer, call: EeWonEeXferCall) -> *mut c_void {
+pub(crate) fn ee_won_eexfer_completion(obj: *mut c_void, p: *const EeWonEeXfer, call: EeWonEeXferCall) -> *mut c_void {
     let p = p as usize;
     crate::logicshell::lobby_completion(obj, move |_, op| {
         ee_won_eexfer_call(p as *const EeWonEeXfer, call, op as isize, 0);

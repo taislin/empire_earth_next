@@ -24,12 +24,10 @@ use crate::tech::contagion::{
     area_damage, leprosy_damage, tick_damage, EeContagionParams, EE_CONTAGION_ALLIES_ONLY,
     EE_CONTAGION_BLOCKED_BY_IMMUNITY, EE_CONTAGION_SKIPS_SPREAD,
 };
-use std::os::raw::{c_long, c_ulong};
 
 /// A functor's numbers (the six classes' members, each under its C++ name; the plague's `mDamageTime` and the area
 /// effects' `mUpdateTime` are `mSpreadTime`, the area effects' unit set `mValue` is `mUnitSet`, the extra damage's
 /// flag `mFlag`). Its effects are C++ members of `EEContagionFunctor`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeContagionFunctorFields {
     /// The functor's kind (`EE_CALAMITY_FUNCTOR_*`).
@@ -39,24 +37,23 @@ pub struct EeContagionFunctorFields {
     /// The spread chance (the fire's, the plague's).
     pub mChance: f32,
     /// The fire's burn: hundredths of the unit's maximum hit points burnt at once.
-    pub mBurn: c_long,
+    pub mBurn: i32,
     /// The damage per discrete update (the area effects': the factor of the unit's attack stat).
-    pub mDamage: c_long,
+    pub mDamage: i32,
     /// The discrete update time (the fire's and the leprosy's spread time, the plague's damage time, the area
     /// effects' update time).
-    pub mSpreadTime: c_ulong,
+    pub mSpreadTime: u32,
     /// The unit set it can infect.
-    pub mUnitSet: c_ulong,
+    pub mUnitSet: u32,
     /// `TakeHit`'s mode: 2 when the class is blocked by immunity, else 3.
-    pub mMode: c_long,
+    pub mMode: i32,
     /// The calamity's discrete updates of this helper update (`Update`).
-    pub mUpdates: c_ulong,
+    pub mUpdates: u32,
     /// The extra damage's flag: the pulse cannon effect, else the battle cry.
     pub mFlag: bool,
 }
 
 /// What `Apply` does to a unit ([`EeContagionFunctorFields::apply_damage`]): whether it hits and the damage.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeContagionFunctorHit {
     /// The unit takes a hit.
@@ -79,7 +76,7 @@ impl EeContagionFunctorFields {
         match kind {
             EE_CALAMITY_FUNCTOR_AREA => {
                 f.mDamage = class.mDamageFactor;
-                f.mSpreadTime = class.mSpreadTime as c_ulong;
+                f.mSpreadTime = class.mSpreadTime as u32;
             }
             EE_CALAMITY_FUNCTOR_EXTRA_DAMAGE => f.mFlag = class.mFunctorFlag,
             EE_CALAMITY_FUNCTOR_FIRE => {
@@ -87,17 +84,17 @@ impl EeContagionFunctorFields {
                 f.mRadius = class.mRadius;
                 f.mChance = class.mChance;
                 f.mDamage = class.mDamage;
-                f.mSpreadTime = class.mSpreadTime as c_ulong;
+                f.mSpreadTime = class.mSpreadTime as u32;
             }
             EE_CALAMITY_FUNCTOR_LEPROSY => {
                 f.mDamage = class.mDamage;
-                f.mSpreadTime = class.mSpreadTime as c_ulong;
+                f.mSpreadTime = class.mSpreadTime as u32;
             }
             EE_CALAMITY_FUNCTOR_PLAGUE => {
                 f.mRadius = class.mRadius;
                 f.mChance = class.mChance;
                 f.mDamage = class.mDamage;
-                f.mSpreadTime = class.mSpreadTime as c_ulong;
+                f.mSpreadTime = class.mSpreadTime as u32;
             }
             _ => {}
         }
@@ -135,7 +132,7 @@ impl EeContagionFunctorFields {
     pub fn discrete_time(&self) -> f32 {
         match self.mKind {
             EE_CALAMITY_FUNCTOR_AREA | EE_CALAMITY_FUNCTOR_EXTRA_DAMAGE | EE_CALAMITY_FUNCTOR_MIND_CONTROL => {
-                self.mSpreadTime as c_long as f32
+                self.mSpreadTime as i32 as f32
             }
             _ => self.mSpreadTime as f32,
         }

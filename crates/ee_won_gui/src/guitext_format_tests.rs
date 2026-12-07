@@ -14,14 +14,7 @@ fn take() -> Vec<String> {
     LOG.with(|l| std::mem::take(&mut *l.borrow_mut()))
 }
 
-unsafe extern "C" fn add_text(
-    area: *mut c_void,
-    units: *const c_void,
-    len: usize,
-    color: i32,
-    font: *mut c_void,
-    lb: bool,
-) {
+unsafe fn add_text(area: *mut c_void, units: *const c_void, len: usize, color: i32, font: *mut c_void, lb: bool) {
     // SAFETY: `len` units
     let t: String = unsafe { std::slice::from_raw_parts(units as *const WChar, len) }
         .iter()
@@ -29,13 +22,13 @@ unsafe extern "C" fn add_text(
         .collect();
     log(format!("{} text [{t}] {color:x} {} {lb}", area as usize, font as usize));
 }
-extern "C" fn line_break(area: *mut c_void) {
+fn line_break(area: *mut c_void) {
     log(format!("{} break", area as usize));
 }
-extern "C" fn add_string(area: *mut c_void, s: *const c_void, color: i32, font: *mut c_void) {
+fn add_string(area: *mut c_void, s: *const c_void, color: i32, font: *mut c_void) {
     log(format!("{} string {} {color:x} {}", area as usize, s as usize, font as usize));
 }
-extern "C" fn add_segment(area: *mut c_void, s: *mut c_void) {
+fn add_segment(area: *mut c_void, s: *mut c_void) {
     log(format!("{} segment {}", area as usize, s as usize));
 }
 const SINK: EeWonFormatSink = EeWonFormatSink { add_text, line_break, add_string, add_segment };

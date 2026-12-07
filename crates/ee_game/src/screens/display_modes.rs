@@ -3,28 +3,26 @@
 //! table, `gDisplayRasterizers`), a screen's current mode, the game's window size at a percentage.
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong are 32 bits on Windows, 64 on LP64
 
-use core::ffi::c_ulong;
-
 use crate::screens::game_cpp::{Cpp, EeScreensShimULongOut};
 use crate::screens::settings::EeScreensVideoMode;
 
 /// The video modes of screen `screen` (by its rasterizer index) of rasterizer `rasterizer` (by its index): the first
 /// matching screen's, in the table's order; none without one.
-pub(crate) fn modes<C: Cpp + ?Sized>(c: &mut C, rasterizer: c_ulong, screen: c_ulong) -> Vec<EeScreensVideoMode> {
+pub(crate) fn modes<C: Cpp + ?Sized>(c: &mut C, rasterizer: u32, screen: u32) -> Vec<EeScreensVideoMode> {
     for r in 0..c.disp_rasterizer_count() {
-        if c.disp_rasterizer_index(r) as c_ulong != rasterizer {
+        if c.disp_rasterizer_index(r) as u32 != rasterizer {
             continue;
         }
         for s in 0..c.disp_screen_count(r) {
-            if c.disp_screen_index(r, s) as c_ulong != screen {
+            if c.disp_screen_index(r, s) as u32 != screen {
                 continue;
             }
             return (0..c.disp_mode_count(r, s))
                 .map(|m| EeScreensVideoMode {
-                    width: c.disp_mode_width(r, s, m) as c_ulong,
-                    height: c.disp_mode_height(r, s, m) as c_ulong,
-                    refresh_rate: c.disp_mode_refresh(r, s, m) as c_ulong,
-                    bit_count: c.disp_mode_bits(r, s, m) as c_ulong,
+                    width: c.disp_mode_width(r, s, m) as u32,
+                    height: c.disp_mode_height(r, s, m) as u32,
+                    refresh_rate: c.disp_mode_refresh(r, s, m) as u32,
+                    bit_count: c.disp_mode_bits(r, s, m) as u32,
                 })
                 .collect();
         }
@@ -33,19 +31,19 @@ pub(crate) fn modes<C: Cpp + ?Sized>(c: &mut C, rasterizer: c_ulong, screen: c_u
 }
 
 /// The screen's current video mode.
-pub(crate) fn current_mode<C: Cpp + ?Sized>(c: &mut C, screen: c_ulong) -> EeScreensVideoMode {
+pub(crate) fn current_mode<C: Cpp + ?Sized>(c: &mut C, screen: u32) -> EeScreensVideoMode {
     let screen = screen as u32;
     EeScreensVideoMode {
-        width: c.disp_current_width(screen) as c_ulong,
-        height: c.disp_current_height(screen) as c_ulong,
-        refresh_rate: c.disp_current_refresh(screen) as c_ulong,
-        bit_count: c.disp_current_bits(screen) as c_ulong,
+        width: c.disp_current_width(screen) as u32,
+        height: c.disp_current_height(screen) as u32,
+        refresh_rate: c.disp_current_refresh(screen) as u32,
+        bit_count: c.disp_current_bits(screen) as u32,
     }
 }
 
 /// `GXGameSize(percent, windowed)` -> (width, height).
-pub(crate) fn game_size<C: Cpp + ?Sized>(c: &mut C, percent: c_ulong, windowed: bool) -> (c_ulong, c_ulong) {
-    let (mut w, mut h): (c_ulong, c_ulong) = (0, 0);
+pub(crate) fn game_size<C: Cpp + ?Sized>(c: &mut C, percent: u32, windowed: bool) -> (u32, u32) {
+    let (mut w, mut h): (u32, u32) = (0, 0);
     c.disp_game_size(percent as u32, windowed, EeScreensShimULongOut::of(&mut w), EeScreensShimULongOut::of(&mut h));
     (w, h)
 }

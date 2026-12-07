@@ -1,6 +1,6 @@
 //! The post-game summary's host over the C++ calls (`post_game.rs`; `UI Events/EEScreens.cpp`).
 
-use core::ffi::{c_int, c_long};
+use core::ffi::c_int;
 use std::sync::Mutex;
 
 use crate::screens::menus_ffi::Form;
@@ -9,7 +9,7 @@ use crate::screens::post_game::{EeScreensPgsHistory, EeScreensPgsRecord, PostGam
 static POST_GAME: Mutex<PostGame> = Mutex::new(PostGame::new());
 
 /// One of the summary's events and its result; `None` for another form's.
-pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<c_long> {
+pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<i32> {
     crate::screens::post_game::dispatch(host, &POST_GAME, event)
 }
 

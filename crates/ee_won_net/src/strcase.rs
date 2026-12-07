@@ -80,48 +80,24 @@ fn upper_wide(u: i64) -> i64 {
 
 // ---- the C ABI
 
-/// Upper-cases (`upper`) or lower-cases `length` bytes in place.
-///
-/// # Safety
-/// `bytes` holds `length` writable bytes (or is NULL with 0).
-pub unsafe fn ee_won_case_bytes(bytes: *mut u8, length: usize, upper: bool) {
-    if bytes.is_null() || length == 0 {
-        return;
-    }
-    // SAFETY: the contract
-    let s = unsafe { std::slice::from_raw_parts_mut(bytes, length) };
-    for b in s {
+/// Upper-cases (`upper`) or lower-cases `bytes` in place.
+pub fn case_bytes(bytes: &mut [u8], upper: bool) {
+    for b in bytes {
         *b = if upper { upper_byte(*b) } else { lower_byte(*b) };
     }
 }
 
 /// The same over 16-bit units (Windows' `wchar_t`).
-///
-/// # Safety
-/// `units` holds `count` writable units (or is NULL with 0).
-pub unsafe fn ee_won_case_units16(units: *mut u16, count: usize, upper: bool) {
-    if units.is_null() || count == 0 {
-        return;
-    }
-    // SAFETY: the contract
-    let s = unsafe { std::slice::from_raw_parts_mut(units, count) };
-    for u in s {
+pub fn case_units16(units: &mut [u16], upper: bool) {
+    for u in units {
         let c = u32::from(*u);
         *u = (if upper { upper_unit(c) } else { lower_unit(c) }) as u16;
     }
 }
 
 /// The same over 32-bit units (POSIX's `wchar_t`).
-///
-/// # Safety
-/// `units` holds `count` writable units (or is NULL with 0).
-pub unsafe fn ee_won_case_units32(units: *mut u32, count: usize, upper: bool) {
-    if units.is_null() || count == 0 {
-        return;
-    }
-    // SAFETY: the contract
-    let s = unsafe { std::slice::from_raw_parts_mut(units, count) };
-    for u in s {
+pub fn case_units32(units: &mut [u32], upper: bool) {
+    for u in units {
         *u = if upper { upper_unit(*u) } else { lower_unit(*u) };
     }
 }
@@ -133,15 +109,15 @@ mod tests {
     #[test]
     fn only_ascii_changes() {
         let mut s = "aZé☺".as_bytes().to_vec();
-        unsafe { ee_won_case_bytes(s.as_mut_ptr(), s.len(), true) };
+        case_bytes(&mut s, true);
         assert_eq!(s, "AZé☺".as_bytes());
-        unsafe { ee_won_case_bytes(s.as_mut_ptr(), s.len(), false) };
+        case_bytes(&mut s, false);
         assert_eq!(s, "azé☺".as_bytes());
         let mut w: Vec<u16> = "aÉé☺z".encode_utf16().collect();
-        unsafe { ee_won_case_units16(w.as_mut_ptr(), w.len(), true) };
+        case_units16(&mut w, true);
         assert_eq!(String::from_utf16(&w).unwrap(), "AÉé☺Z");
         let mut w: Vec<u32> = "QÉ".chars().map(u32::from).collect();
-        unsafe { ee_won_case_units32(w.as_mut_ptr(), w.len(), false) };
+        case_units32(&mut w, false);
         assert_eq!(w, vec![0x71, 0xc9]);
         for b in 0..=255u8 {
             if b >= 0x80 {

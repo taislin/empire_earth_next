@@ -82,29 +82,28 @@ pub enum EeWonCfgRead {
 
 /// The host: the C++ config's reads, its frame and its setters. Every callback that can throw catches and keeps
 /// the exception and answers false.
-#[repr(C)]
 pub struct EeWonCfgTabHost {
     pub ctx: *mut c_void,
     /// A read into the frame.
-    pub read: extern "C" fn(ctx: *mut c_void, kind: EeWonCfgRead) -> bool,
+    pub read: fn(ctx: *mut c_void, kind: EeWonCfgRead) -> bool,
     /// `EnsureComma()` (a host without `cc`).
-    pub comma: Option<extern "C" fn(ctx: *mut c_void) -> bool>,
+    pub comma: Option<fn(ctx: *mut c_void) -> bool>,
     /// `EndOfString()` (it skips whitespace; a host without `cc`).
-    pub end: Option<extern "C" fn(ctx: *mut c_void) -> bool>,
+    pub end: Option<fn(ctx: *mut c_void) -> bool>,
     /// The frame's string `slot`: its units (`mText`), their count and size.
-    pub text: extern "C" fn(ctx: *mut c_void, slot: i32, len: *mut u16, unit: *mut u32) -> *const c_void,
+    pub text: fn(ctx: *mut c_void, slot: i32, len: *mut u16, unit: *mut u32) -> *const c_void,
     /// A value into the frame's ints.
-    pub push: extern "C" fn(ctx: *mut c_void, value: i32),
+    pub push: fn(ctx: *mut c_void, value: i32),
     /// The setter `table << 8 | n` over the frame.
-    pub apply: extern "C" fn(ctx: *mut c_void, setter: i32) -> bool,
+    pub apply: fn(ctx: *mut c_void, setter: i32) -> bool,
     /// Keep a ConfigObjectException of `len` bytes of `msg`, then the frame's string `slot` narrowed (none if < 0).
-    pub fail: extern "C" fn(ctx: *mut c_void, msg: *const u8, len: usize, slot: i32),
+    pub fail: fn(ctx: *mut c_void, msg: *const u8, len: usize, slot: i32),
     /// Empty the frame.
-    pub clear: extern "C" fn(ctx: *mut c_void),
+    pub clear: fn(ctx: *mut c_void),
     /// The frame's int `slot` (a value a read or a setter put there).
-    pub peek: extern "C" fn(ctx: *mut c_void, slot: i32) -> i32,
+    pub peek: fn(ctx: *mut c_void, slot: i32) -> i32,
     /// A value of the frame for the setters made in Rust (cfgset.rs): an int, a count or an object's address.
-    pub arg: extern "C" fn(ctx: *mut c_void, what: crate::cfgset::EeWonCfgArg, slot: i32) -> isize,
+    pub arg: fn(ctx: *mut c_void, what: crate::cfgset::EeWonCfgArg, slot: i32) -> isize,
     /// The config's own Rust object (compcfg.rs `EeWonCompCfg`): the value reads, commas and ends are made on it here
     /// (R6 WON lobby and network round 39). NULL: the host makes every read (the drivers' worlds).
     pub cc: *mut c_void,
@@ -114,7 +113,7 @@ pub struct EeWonCfgTabHost {
     /// Where a read made here goes in the C++ frame: for a string (`Str`, `Flag`: the next slot; `Word`: the first,
     /// alone) and the selection colour the address to write; the raw image's reference and the standard cursor are
     /// handed over as `value`.
-    pub put: Option<extern "C" fn(ctx: *mut c_void, kind: EeWonCfgRead, value: isize) -> isize>,
+    pub put: Option<fn(ctx: *mut c_void, kind: EeWonCfgRead, value: isize) -> isize>,
 }
 
 /// What a name read does with a name its table does not hold.
@@ -772,8 +771,9 @@ impl CfgHost for Ffi<'_> {
     }
 }
 
-/// Whether `table` is one of the reader's handlers, for the drivers.
-pub fn ee_won_cfg_tab_has(table: i32) -> bool {
+/// Whether `table` is one of the reader's handlers, for tests.
+#[cfg(test)]
+pub(crate) fn ee_won_cfg_tab_has(table: i32) -> bool {
     PROGRAMS.iter().any(|(t, _)| *t == table)
 }
 
@@ -781,16 +781,6 @@ pub fn ee_won_cfg_tab_has(table: i32) -> bool {
 // R6 WON GUI round 35: the C++ alias enum)
 pub const EE_WON_CFG_T_BUTTON: i32 = EE_WON_CFG_KEYS_BUTTONCONFIG_VIRTUAL24_ININSTRUCTION;
 pub const EE_WON_CFG_T_MSBUTTON: i32 = EE_WON_CFG_KEYS_MSBUTTONCONFIG_VIRTUAL24_KEY;
-pub const EE_WON_CFG_T_MSARROW: i32 = EE_WON_CFG_KEYS_MSARROWBUTTONCONFIG_VIRTUAL24_KEY;
-pub const EE_WON_CFG_T_MSTABBUTTON: i32 = EE_WON_CFG_KEYS_MSTABBUTTONCONFIG_VIRTUAL24_KEY;
-pub const EE_WON_CFG_T_MS3DFRAME: i32 = EE_WON_CFG_KEYS_MS3DFRAMECONFIG_VIRTUAL24_KEY;
-pub const EE_WON_CFG_T_MSCOMBO: i32 = EE_WON_CFG_KEYS_MSCOMBOBOXCONFIG_VIRTUAL24_KEY;
-pub const EE_WON_CFG_T_MSSCROLLBAR: i32 = EE_WON_CFG_KEYS_MSSCROLLBARCONFIG_VIRTUAL24_KEY;
-pub const EE_WON_CFG_T_MSETCHED: i32 = EE_WON_CFG_KEYS_MSETCHEDFRAMEGROUPCONFIG_VIRTUAL24_KEY;
-pub const EE_WON_CFG_T_MSTABCTRL: i32 = EE_WON_CFG_KEYS_MSTABCTRLCONFIG_VIRTUAL24_KEY;
-pub const EE_WON_CFG_T_MSSCROLLCONT: i32 = EE_WON_CFG_KEYS_MSSCROLLCONTAINERCONFIG_VIRTUAL24_KEY;
-pub const EE_WON_CFG_T_MSHEADER: i32 = EE_WON_CFG_KEYS_MSHEADERCONTROLCONFIG_VIRTUAL24_KEY;
-pub const EE_WON_CFG_T_MSLISTCTRL: i32 = EE_WON_CFG_KEYS_MSLISTCTRLCONFIG_VIRTUAL24_KEY;
 pub const EE_WON_CFG_T_PERCENT: i32 = EE_WON_CFG_KEYS_PERCENTLAYOUTCONFIG_VIRTUAL24_INSTRUCTION;
 pub const EE_WON_CFG_T_SCHEME: i32 = EE_WON_CFG_KEYS_COLORSCHEMECONFIG_VIRTUAL24_INSTRUCTION;
 pub const EE_WON_CFG_T_RECT: i32 = EE_WON_CFG_KEYS_RECTANGLECOMPONENTCONFIG_VIRTUAL24_KEY;
@@ -798,9 +788,6 @@ pub const EE_WON_CFG_T_RECT3D: i32 = EE_WON_CFG_KEYS_RECTANGLECOMPONENT3DCONFIG_
 pub const EE_WON_CFG_T_IMAGECOMP: i32 = EE_WON_CFG_KEYS_IMAGECOMPONENTCONFIG_VIRTUAL24_KEY;
 pub const EE_WON_CFG_T_SCREEN: i32 = EE_WON_CFG_KEYS_SCREENCONTAINERCONFIG_VIRTUAL24_KEY;
 pub const EE_WON_CFG_T_MULTILIST: i32 = EE_WON_CFG_KEYS_MULTILISTAREACONFIG_VIRTUAL24_INSTRUCTION;
-pub const EE_WON_CFG_T_MULTIHEADER: i32 = EE_WON_CFG_KEYS_MULTILISTHEADERCONFIG_VIRTUAL24_INSTRUCTION;
-pub const EE_WON_CFG_T_SCROLLBAR: i32 = EE_WON_CFG_KEYS_SCROLLBARCONFIG_VIRTUAL24_INSTRUCTION;
-pub const EE_WON_CFG_T_TABCTRL: i32 = EE_WON_CFG_KEYS_TABCTRLCONFIG_VIRTUAL24_KEY;
 pub const EE_WON_CFG_T_BROWSER: i32 = EE_WON_CFG_KEYS_BROWSERCOMPONENTCONFIG_VIRTUAL24_INSTRUCTION;
 pub const EE_WON_CFG_T_COMBO: i32 = EE_WON_CFG_KEYS_COMBOBOXCONFIG_VIRTUAL24_KEY;
 pub const EE_WON_CFG_T_DIALOG: i32 = EE_WON_CFG_KEYS_DIALOGCONFIG_VIRTUAL24_INSTRUCTION;
@@ -809,20 +796,14 @@ pub const EE_WON_CFG_T_LABEL: i32 = EE_WON_CFG_KEYS_LABELCONFIG_VIRTUAL24_INSTRU
 pub const EE_WON_CFG_T_LISTAREA: i32 = EE_WON_CFG_KEYS_LISTAREACONFIG_VIRTUAL24_ININSTRUCTION;
 pub const EE_WON_CFG_T_INPUT: i32 = EE_WON_CFG_KEYS_INPUTBOXCONFIG_VIRTUAL24_ININSTRUCTION;
 pub const EE_WON_CFG_T_TEXTAREA: i32 = EE_WON_CFG_KEYS_TEXTAREACONFIG_VIRTUAL24_KEY;
-pub const EE_WON_CFG_T_TREE: i32 = EE_WON_CFG_KEYS_TREEAREACONFIG_VIRTUAL24_INSTRUCTION;
 pub const EE_WON_CFG_T_SIMPLE: i32 = EE_WON_CFG_KEYS_WONSIMPLEBUTTONCONFIG_VIRTUAL24_THEINSTRUCTION;
 pub const EE_WON_CFG_T_WONBUTTON: i32 = EE_WON_CFG_KEYS_WONBUTTONCONFIG_VIRTUAL24_THEINSTRUCTION;
-pub const EE_WON_CFG_T_SPLITTER: i32 = EE_WON_CFG_KEYS_SPLITTERCONFIG_VIRTUAL24_THEINSTRUCTION;
 pub const EE_WON_CFG_T_WSCROLLBAR: i32 = EE_WON_CFG_KEYS_WONSCROLLBARCONFIG_VIRTUAL24_KEY;
-pub const EE_WON_CFG_T_WHEADER: i32 = EE_WON_CFG_KEYS_WONHEADERCONTROLCONFIG_VIRTUAL24_KEY;
 pub const EE_WON_CFG_T_WLISTCTRL: i32 = EE_WON_CFG_KEYS_WONLISTCTRLCONFIG_VIRTUAL24_KEY;
-pub const EE_WON_CFG_T_WFRAME: i32 = EE_WON_CFG_KEYS_WONFRAMECOMPONENTCONFIG_VIRTUAL24_KEY;
 pub const EE_WON_CFG_T_WCOMBO: i32 = EE_WON_CFG_KEYS_WONCOMBOBOXCONFIG_VIRTUAL24_KEY;
 pub const EE_WON_CFG_T_WTABCTRL: i32 = EE_WON_CFG_KEYS_WONTABCTRLCONFIG_VIRTUAL24_KEY;
 pub const EE_WON_CFG_T_WSCROLLCONT: i32 = EE_WON_CFG_KEYS_WONSCROLLCONTAINERCONFIG_VIRTUAL24_KEY;
 pub const EE_WON_CFG_T_SCROLLAREA: i32 = EE_WON_CFG_KEYS_SCROLLAREACONFIG_VIRTUAL24_INSTRUCTION;
-pub const EE_WON_CFG_T_SCROLLER: i32 = EE_WON_CFG_KEYS_SCROLLERCONFIG_VIRTUAL24_INSTRUCTION;
-pub const EE_WON_CFG_T_SBSCROLLER: i32 = EE_WON_CFG_KEYS_SCROLLBARSCROLLERCONFIG_VIRTUAL24_INSTRUCTION;
 pub const EE_WON_CFG_T_STRETCHCENTER: i32 = EE_WON_CFG_KEYS_STRETCHCENTERIMAGECONFIG_VIRTUAL24_INSTRUCTION;
 pub const EE_WON_CFG_T_COMPONENT: i32 = EE_WON_CFG_KEYS_COMPONENTCONFIG_VIRTUAL24_KEY;
 pub const EE_WON_CFG_T_SKIN: i32 = EE_WON_CFG_KEYS_WONSKINCONFIG_VIRTUAL24_THEINSTRUCTION;

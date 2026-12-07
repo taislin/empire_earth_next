@@ -34,7 +34,6 @@ const EE_SCENARIO_K_HOURS_PER_DAY: f32 = -24.0;
 const EE_SCENARIO_K_VALUE_MINING_LIMIT: u32 = 61;
 
 /// A condition's settings (`EESMCondition`'s plain members).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScenarioCondition {
     pub kind: u32,

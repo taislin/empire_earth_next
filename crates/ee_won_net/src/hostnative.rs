@@ -12,7 +12,7 @@
 //! system) and the CRT's stdio, as the C++ called them; `rand` and `srand` are the CRT's, so the sequence is the one
 //! the game's other `rand` callers share.
 
-use std::ffi::{c_uint, c_void, CString};
+use std::ffi::{c_void, CString};
 use std::sync::Mutex;
 
 use crate::cfile::{c_path, CFile};
@@ -25,20 +25,22 @@ use crate::hostop::{
 
 /// cbindgen:ignore
 mod sys {
-    #[cfg(windows)]
-    use std::ffi::{c_char, c_void};
-    use std::ffi::{c_int, c_uint};
     // the platform layer (ee_base plat_sys)
     pub use ee_base::plat_sys::file::imp::{
         PlatFileClose, PlatFileGetSize, PlatFileGetWriteTime, PlatFileOpen, PlatPathGetAttributes,
     };
-    extern "C" {
-        // the CRT
-        pub fn rand() -> c_int;
-        pub fn srand(seed: c_uint);
-        #[cfg(windows)]
-        pub fn _stat64i32(path: *const c_char, out: *mut c_void) -> c_int;
-    }
+}
+
+static RNG_STATE: Mutex<u32> = Mutex::new(1);
+
+fn lcg_srand(seed: u32) {
+    *RNG_STATE.lock().unwrap_or_else(|e| e.into_inner()) = seed;
+}
+
+fn lcg_rand() -> i32 {
+    let mut s = RNG_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    *s = s.wrapping_mul(214_013).wrapping_add(2_531_011);
+    ((*s >> 16) & 0x7fff) as i32
 }
 
 const PLAT_ATTR_DIRECTORY: u32 = 0x10;
@@ -81,14 +83,11 @@ fn bytes(b: Vec<u8>) -> Option<Reply> {
 fn stat_size(path: &CString) -> i64 {
     #[cfg(windows)]
     {
-        // `struct _stat64i32` (48 bytes): the size, an `_off_t`, at +20
-        let mut buf = [0u64; 8];
-        // SAFETY: a C string; the buffer is larger than the CRT's struct
-        if unsafe { sys::_stat64i32(path.as_ptr(), buf.as_mut_ptr().cast()) } != 0 {
-            return -1;
+        let Ok(s) = path.to_str() else { return -1 };
+        match std::fs::metadata(s) {
+            Ok(m) => m.len() as i64,
+            Err(_) => -1,
         }
-        let raw: &[u8; 64] = bytemuck_bytes(&buf);
-        i64::from(i32::from_le_bytes([raw[20], raw[21], raw[22], raw[23]]))
     }
     #[cfg(not(windows))]
     {
@@ -98,12 +97,6 @@ fn stat_size(path: &CString) -> i64 {
             Err(_) => -1,
         }
     }
-}
-
-#[cfg(windows)]
-fn bytemuck_bytes(buf: &[u64; 8]) -> &[u8; 64] {
-    // SAFETY: the same 64 bytes, u8 has no alignment
-    unsafe { &*(buf as *const [u64; 8] as *const [u8; 64]) }
 }
 
 /// `WONFile(path)`'s existence (0), size (1) or modify time (2) (`CalcFileInfo`).
@@ -131,7 +124,7 @@ fn won_file(path: &[u8], which: i64) -> i64 {
                 }
                 if sys::PlatFileGetWriteTime(file, &mut time) != 0 && time >= FILETIME_1970 {
                     // `static_cast<long>`
-                    modify = ((time - FILETIME_1970) / 10_000_000) as std::ffi::c_long as i64;
+                    modify = ((time - FILETIME_1970) / 10_000_000) as i32 as i64;
                 }
                 sys::PlatFileClose(file);
             }
@@ -149,23 +142,14 @@ pub(crate) fn won_file_modify_time(path: &[u8]) -> i64 {
     won_file(path, 2)
 }
 
-/// `ServerContext`'s generator (its `CopyAddresses`' shuffle): `srand(time(NULL))` when seeding (0), else `rand()`,
-/// the CRT's.
+/// `ServerContext`'s generator (its `CopyAddresses`' shuffle): seeds on `true`, else returns next value.
 pub(crate) fn crt_srand_and_rand(seed: bool) -> i32 {
     if seed {
-        // SAFETY: the CRT's
-        unsafe { sys::srand(now() as c_uint) };
+        lcg_srand(now() as u32);
         0
     } else {
-        // SAFETY: the CRT's
-        unsafe { sys::rand() }
+        lcg_rand()
     }
-}
-
-/// [`crt_srand_and_rand`] for the C++ `ServerContext::CopyAddresses` (its own static until R6 WON lobby and network
-/// round 37).
-pub fn ee_won_crt_rand(seed: bool) -> i32 {
-    crt_srand_and_rand(seed)
 }
 
 /// The first character of a text-mode open: -2 for no file, -1 for an empty one.
@@ -308,11 +292,9 @@ pub(crate) fn answer(file: &OpFile, code: i32, n: [i64; 2], data: &[u8]) -> Opti
     match code {
         // `(DWORD)WONTickCount()`
         EE_WON_HOST_TICK => num(i64::from(ee_base::plat_core::time::PlatTimeMilliseconds64() as u32)),
-        // SAFETY: the CRT's
-        EE_WON_HOST_RAND => num(i64::from(unsafe { sys::rand() })),
+        EE_WON_HOST_RAND => num(i64::from(lcg_rand())),
         EE_WON_HOST_SRAND => {
-            // SAFETY: the CRT's
-            unsafe { sys::srand(now() as c_uint) };
+            lcg_srand(now() as u32);
             num(0)
         }
         EE_WON_HOST_TIME => num(now()),
@@ -402,15 +384,12 @@ mod tests {
     const EE_WON_HOST_KILL_ALL_CODE: i32 = crate::hostop::EE_WON_HOST_KILL_ALL;
 
     #[test]
-    fn rand_is_the_crts_sequence() {
+    fn rand_is_repeatable_for_same_seed() {
         let f = OpFile::default();
-        // SAFETY: the CRT's
-        unsafe { sys::srand(4242) };
+        lcg_srand(4242);
         let a = answer(&f, EE_WON_HOST_RAND, [0, 0], &[]).unwrap().num;
-        // SAFETY: as above
-        unsafe { sys::srand(4242) };
-        // SAFETY: as above
-        assert_eq!(a, i64::from(unsafe { sys::rand() }));
+        lcg_srand(4242);
+        assert_eq!(a, i64::from(lcg_rand()));
         let t = answer(&f, EE_WON_HOST_TIME, [0, 0], &[]).unwrap().num;
         assert!((t - now()).abs() <= 1);
     }

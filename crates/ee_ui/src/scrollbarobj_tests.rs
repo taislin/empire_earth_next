@@ -10,13 +10,9 @@ const GOLDEN: &str = include_str!("golden_scrollbarobj.txt");
 unsafe fn dispatch(target: *const c_void, call: u32, a: isize, b: isize, f: *mut f32) -> isize {
     // SAFETY: the call numbers are EeUiScrollBarCall's (the golden's); the target is the live bar
     unsafe {
-        ee_ui_scroll_bar_call(
-            target as *const EeUiScrollBar,
-            core::mem::transmute::<u32, EeUiScrollBarCall>(call),
-            a,
-            b,
-            f,
-        )
+        let bar = &*(target as *const Option<ScrollBarRef>);
+        bar.as_ref()
+            .map_or(0, |bar| ee_ui_scroll_bar_call(bar, core::mem::transmute::<u32, EeUiScrollBarCall>(call), a, b, f))
     }
 }
 
@@ -26,22 +22,28 @@ fn hexf(w: &str) -> f32 {
 
 fn replay(golden: &str) -> usize {
     let r = Replay::new(golden, dispatch);
-    let mut obj: *mut EeUiScrollBar = core::ptr::null_mut();
+    let slot: *mut Option<ScrollBarRef> = Box::into_raw(Box::new(None));
+    r.target.set(slot as *const c_void);
     r.run(|r, w| match w[0] {
         "new" => {
             let (o, h) = r.host();
             let f = [hexf(w[3]), hexf(w[4]), hexf(w[5]), hexf(w[6])];
             // SAFETY: four floats
-            obj = unsafe { ee_ui_scroll_bar_new(o, h, f.as_ptr(), w[1].parse().unwrap(), w[2].parse().unwrap()) };
-            r.target.set(obj as *const c_void);
+            unsafe {
+                *slot = Some(ee_ui_scroll_bar_new(o, h, f.as_ptr(), w[1].parse().unwrap(), w[2].parse().unwrap()))
+            };
             true
         }
         "free" => {
-            ee_ui_scroll_bar_free(obj);
+            if let Some(b) = unsafe { (*slot).take() } {
+                ee_ui_scroll_bar_free(&b);
+            }
             true
         }
         _ => false,
     });
+    // SAFETY: made above
+    drop(unsafe { Box::from_raw(slot) });
     r.checked.get()
 }
 

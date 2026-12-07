@@ -7,18 +7,18 @@
 
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-/// Thread-safe drop-in replacement for `RefCell` on handle-table objects.
+/// Thread-safe drop-in replacement for `RefCell` on shared GUI and lobby objects.
 #[derive(Default, Debug)]
-pub(crate) struct StateCell<T>(RwLock<T>);
+pub struct StateCell<T>(RwLock<T>);
 
 impl<T> StateCell<T> {
-    pub(crate) const fn new(value: T) -> Self {
+    pub const fn new(value: T) -> Self {
         Self(RwLock::new(value))
     }
-    pub(crate) fn borrow(&self) -> RwLockReadGuard<'_, T> {
+    pub fn borrow(&self) -> RwLockReadGuard<'_, T> {
         self.0.read().unwrap_or_else(|e| e.into_inner())
     }
-    pub(crate) fn borrow_mut(&self) -> RwLockWriteGuard<'_, T> {
+    pub fn borrow_mut(&self) -> RwLockWriteGuard<'_, T> {
         self.0.write().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -94,10 +94,6 @@ pub trait Handled: Sized + 'static {
     fn handle_table() -> &'static HandleTable<Self>;
 }
 
-pub(crate) fn insert<T: Handled>(value: T) -> *mut T {
-    T::handle_table().insert(value) as *mut T
-}
-
 pub fn lookup<T: Handled>(handle: usize) -> Option<Arc<T>> {
     T::handle_table().get(handle)
 }
@@ -157,21 +153,21 @@ pub(crate) fn insert_handle<T: Handled>(value: T) -> Handle<T> {
     Handle::from_raw(T::handle_table().insert(value))
 }
 
-/// A `Cell` for handle-table objects (they are shared across threads, so `Sync`): a `Copy` value under a lock.
+/// A `Cell` for shared GUI and lobby objects (they are shared across threads, so `Sync`): a `Copy` value under a lock.
 #[derive(Default, Debug)]
-pub(crate) struct SyncCell<T: Copy>(Mutex<T>);
+pub struct SyncCell<T: Copy>(Mutex<T>);
 
 impl<T: Copy> SyncCell<T> {
-    pub(crate) const fn new(value: T) -> Self {
+    pub const fn new(value: T) -> Self {
         Self(Mutex::new(value))
     }
-    pub(crate) fn get(&self) -> T {
+    pub fn get(&self) -> T {
         *self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
-    pub(crate) fn set(&self, value: T) {
+    pub fn set(&self, value: T) {
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = value;
     }
-    pub(crate) fn replace(&self, value: T) -> T {
+    pub fn replace(&self, value: T) -> T {
         std::mem::replace(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()), value)
     }
 }

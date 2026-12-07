@@ -15,8 +15,7 @@ pub(crate) const MIN_KEY_LEN: usize = 5;
 /// Longest key.
 pub(crate) const MAX_KEY_LEN: usize = 56;
 
-/// A cipher's key. `#[repr(C)]` plain data: the C++ `Blowfish` embeds it by value and copies it with the class.
-#[repr(C)]
+/// A cipher's key. Plain data.
 #[derive(Clone, Copy)]
 pub struct Blowfish {
     key: [u8; 56],

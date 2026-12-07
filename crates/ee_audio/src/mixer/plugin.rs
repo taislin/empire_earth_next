@@ -1,14 +1,12 @@
 //! The mixer plug-in's table (LLE round 8, from `Mixer.cpp`): its result codes and the names of its entry points,
 //! which the sound engine looks up one by one (`ee_soundcpp_module_entry`, ffi.rs).
 
-use std::ffi::c_long;
-
 /// `kSPIMOK`.
-pub const SPIM_OK: c_long = 0;
+pub const SPIM_OK: i32 = 0;
 /// `kSPIMNativeError`: the file could not be read.
-pub const SPIM_NATIVE_ERROR: c_long = 1;
+pub const SPIM_NATIVE_ERROR: i32 = 1;
 /// `kSPIMFailed`: the file could not be decoded.
-pub const SPIM_FAILED: c_long = 9;
+pub const SPIM_FAILED: i32 = 9;
 /// `kErrorNoMoreFiles` (`ee_soundcpp_next_module`).
 pub const NO_MORE_FILES: i32 = 7;
 /// The one plug-in's module (`SEMixerStart::mModule`: any non-null value; nothing reads it but the engine's walk).

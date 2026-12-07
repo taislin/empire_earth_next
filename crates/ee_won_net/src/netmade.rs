@@ -10,7 +10,7 @@
 //! (the C++ destructors' order: the most derived object first). The drivers (tests/won) keep the C++ classes as
 //! they were (tests/won/drv/won_routing_frozen.h).
 
-use std::ffi::{c_long, c_void};
+use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 
 use crate::cppcore::{EeWonCoreHooks, EeWonCoreObject as K, EeWonCoreSocketOp};
@@ -44,14 +44,14 @@ pub static GAME_OPS: EeWonAsyncOpHooks = EeWonAsyncOpHooks {
     core_queue: Some(crate::apicore::ee_won_api_queue_op),
     timer_add: Some(crate::apicore::ee_won_api_add_timer_op),
     timer_remove: Some(crate::apicore::ee_won_api_remove_timer_op),
-    completion_add_ref: Some(crate::rc::ee_won_rc_add),
-    completion_release: Some(crate::rc::ee_won_rc_release),
+    completion_add_ref: Some(crate::rc::add),
+    completion_release: Some(crate::rc::release),
     completion_call: Some(crate::cppcore::n_completion_call),
-    op_add_ref: Some(crate::rc::ee_won_rc_add),
-    op_release: Some(crate::rc::ee_won_rc_release),
+    op_add_ref: Some(crate::rc::add),
+    op_release: Some(crate::rc::release),
     op_kill: Some(crate::cppcore::ee_won_cpp_op_kill),
-    ref_add: Some(crate::rc::ee_won_rc_add),
-    ref_release: Some(crate::rc::ee_won_rc_release),
+    ref_add: Some(crate::rc::add),
+    ref_release: Some(crate::rc::release),
     new_completion: Some(crate::opobj::ee_won_completion_new_rc),
     callback_hook: Some(crate::virt::ee_won_virt_op_callback),
 };
@@ -180,7 +180,7 @@ fn make_host(op: *mut EeWonHostOp) -> *mut NetRc {
 ///
 /// # Safety
 /// `op` is a new Rust op, taken.
-pub unsafe extern "C" fn ee_won_netmade_host_op(op: *mut EeWonHostOp) -> *mut c_void {
+pub unsafe fn ee_won_netmade_host_op(op: *mut EeWonHostOp) -> *mut c_void {
     let r = make_host(op);
     // SAFETY: the new op's objects
     unsafe {
@@ -332,10 +332,10 @@ pub unsafe extern "C" fn ee_won_netmade_duplicate(s: *mut c_void) -> *mut c_void
 ///
 /// # Safety
 /// `s` is a live socket.
-pub unsafe extern "C" fn ee_won_netmade_bind_local(s: *mut c_void, port: u16, reuse: bool) -> c_long {
+pub unsafe extern "C" fn ee_won_netmade_bind_local(s: *mut c_void, port: u16, reuse: bool) -> i32 {
     let sock = crate::cppcore::object_of(s, K::Socket);
     if sock.is_null() {
-        return crate::status::WS_NONE as c_long;
+        return crate::status::WS_NONE as i32;
     }
     let a = crate::ipaddr::Addr::from_host(crate::ipobj::local_host() as u32, port);
     // SAFETY: the socket's live object

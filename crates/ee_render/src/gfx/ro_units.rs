@@ -64,9 +64,8 @@ const LINE_BATCH: usize = 0x40;
 const PLACEMENT_LINES: usize = 320;
 
 /// One render unit (`EERenderUnit`) with what its passes read from its graphic objects and class.
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
-pub struct EeGfxRenderUnit {
+pub struct EeGfxRenderUnit<'a> {
     /// `mTransformation`
     pub transformation: GeTransformation,
     /// `mPlayerColor`, `mTintColor`
@@ -88,20 +87,16 @@ pub struct EeGfxRenderUnit {
     pub texture2: EeGfxModel,
     pub drawn2: bool,
     /// `mHealthBars`
-    pub health_bars: *const f32,
-    pub health_bar_count: usize,
+    pub health_bars: &'a [f32],
     /// `mTurretAngles` with `mTurretModels`, `mOrbitalAngles` with `mOrbitalModels`, `mWheelAngles` with `mWheelModels`
-    pub turret_angles: *const f32,
-    pub turret_models: *const EeGfxModel,
-    pub turret_count: usize,
-    pub orbital_angles: *const f32,
-    pub orbital_models: *const EeGfxModel,
-    pub orbital_count: usize,
-    pub wheel_angles: *const f32,
-    pub wheel_models: *const EeGfxModel,
-    pub wheel_count: usize,
-    /// `mName` (NUL-terminated UTF-8)
-    pub name: *const u8,
+    pub turret_angles: &'a [f32],
+    pub turret_models: &'a [usize],
+    pub orbital_angles: &'a [f32],
+    pub orbital_models: &'a [usize],
+    pub wheel_angles: &'a [f32],
+    pub wheel_models: &'a [usize],
+    /// `mName` (UTF-8 bytes, without trailing NUL)
+    pub name: &'a [u8],
     pub scale: f32,
     pub selection_size: f32,
     pub opacity: f32,
@@ -128,10 +123,9 @@ pub struct EeGfxRenderUnit {
 }
 
 /// A building being placed (`EERenderUnitRecord`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
-pub struct EeGfxGhostRecord {
-    pub unit: EeGfxRenderUnit,
+pub struct EeGfxGhostRecord<'a> {
+    pub unit: EeGfxRenderUnit<'a>,
     /// `mHeights[x][y]`, `mCells[x][y]`
     pub heights: [[f32; 12]; 12],
     pub cells: [[u8; 12]; 12],
@@ -145,7 +139,6 @@ pub struct EeGfxGhostRecord {
 
 /// One placed map object (`EERenderShadow`) with its graphic object's model, texture, bar tag, alpha reference and
 /// opacity.
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeGfxRenderObject {
     pub location: Ge3DPoint,
@@ -165,8 +158,7 @@ pub struct EeGfxRenderObject {
 }
 
 /// The frame's lists (indices into `units` and `objects`) and settings.
-#[repr(C)]
-pub struct EeGfxUnitsScene {
+pub struct EeGfxUnitsScene<'a> {
     pub context: *mut c_void,
     /// the main viewport (`gU4E8F08`): read at each use, the passes change its depth range
     pub viewport: *const GeViewport,
@@ -186,34 +178,25 @@ pub struct EeGfxUnitsScene {
     pub window_width: u32,
     pub window_height: u32,
     /// `mRenderUnits[0..mRenderUnitCount]`, `mRenderShadows[0..mRenderShadowCount]`
-    pub units: *const EeGfxRenderUnit,
-    pub unit_count: usize,
-    pub objects: *const EeGfxRenderObject,
-    pub object_count: usize,
+    pub units: &'a [EeGfxRenderUnit<'a>],
+    pub objects: &'a [EeGfxRenderObject],
     /// `mUnits0`, `mUnits1`, `mSelectedUnits`, `mShadows0`, `mShadows1`, `mSelectedObjects` in their order
-    pub units0: *const u32,
-    pub units0_count: usize,
-    pub units1: *const u32,
-    pub units1_count: usize,
-    pub selected_units: *const u32,
-    pub selected_unit_count: usize,
-    pub objects0: *const u32,
-    pub objects0_count: usize,
-    pub objects1: *const u32,
-    pub objects1_count: usize,
-    pub selected_objects: *const u32,
-    pub selected_object_count: usize,
+    pub units0: &'a [u32],
+    pub units1: &'a [u32],
+    pub selected_units: &'a [u32],
+    pub objects0: &'a [u32],
+    pub objects1: &'a [u32],
+    pub selected_objects: &'a [u32],
     /// `mSelectedUnit`, `mSelectedObject` (-1: none)
     pub selected_unit: i32,
     pub selected_object: i32,
     /// `mGhostRecords`
-    pub ghosts: *const EeGfxGhostRecord,
-    pub ghost_count: usize,
-    /// the unit with the debug label (`gU529044`; -1: none) and that label (`gU529030`)
+    pub ghosts: &'a [EeGfxGhostRecord<'a>],
+    /// the unit with the debug label (`gU529044`; -1: none) and that label (`gU529030`, without NUL)
     pub debug_unit: i32,
-    pub debug_text: *const u8,
+    pub debug_text: &'a [u8],
     /// the effects of render queue 3, batched per texture (`DrawPass5`)
-    pub draw_effects: extern "C" fn(context: *mut c_void),
+    pub draw_effects: fn(context: *mut c_void),
 }
 
 /// The media (0x5294e0..0x529504).
@@ -335,7 +318,7 @@ pub fn release_media<R: Raster>(x: &mut R) {
 
 /// The scene's arrays as slices.
 struct Lists<'a> {
-    units: &'a [EeGfxRenderUnit],
+    units: &'a [EeGfxRenderUnit<'a>],
     objects: &'a [EeGfxRenderObject],
     units0: &'a [u32],
     units1: &'a [u32],
@@ -343,44 +326,26 @@ struct Lists<'a> {
     objects0: &'a [u32],
     objects1: &'a [u32],
     selected_objects: &'a [u32],
-    ghosts: &'a [EeGfxGhostRecord],
+    ghosts: &'a [EeGfxGhostRecord<'a>],
 }
 
-/// A C++ array as a slice (empty for a null pointer).
-///
-/// # Safety
-/// `p` holds `n` values while the slice lives.
-unsafe fn slice<'a, T>(p: *const T, n: usize) -> &'a [T] {
-    if p.is_null() || n == 0 {
-        &[]
-    } else {
-        // SAFETY: the function's contract
-        unsafe { std::slice::from_raw_parts(p, n) }
-    }
-}
-
-impl EeGfxUnitsScene {
-    /// # Safety
-    /// The scene's arrays hold their counts.
-    unsafe fn lists(&self) -> Lists<'_> {
-        // SAFETY: the function's contract
-        unsafe {
-            Lists {
-                units: slice(self.units, self.unit_count),
-                objects: slice(self.objects, self.object_count),
-                units0: slice(self.units0, self.units0_count),
-                units1: slice(self.units1, self.units1_count),
-                selected_units: slice(self.selected_units, self.selected_unit_count),
-                objects0: slice(self.objects0, self.objects0_count),
-                objects1: slice(self.objects1, self.objects1_count),
-                selected_objects: slice(self.selected_objects, self.selected_object_count),
-                ghosts: slice(self.ghosts, self.ghost_count),
-            }
+impl<'a> EeGfxUnitsScene<'a> {
+    fn lists(&self) -> Lists<'a> {
+        Lists {
+            units: self.units,
+            objects: self.objects,
+            units0: self.units0,
+            units1: self.units1,
+            selected_units: self.selected_units,
+            objects0: self.objects0,
+            objects1: self.objects1,
+            selected_objects: self.selected_objects,
+            ghosts: self.ghosts,
         }
     }
     /// The main viewport as it is now (a copy).
     fn viewport(&self) -> GeViewport {
-        // SAFETY: the scene's viewport is the C++'s global, readable on the renderer's thread
+        // SAFETY: the scene's viewport is the global, readable on the renderer's thread
         unsafe { *self.viewport }
     }
 }
@@ -573,18 +538,15 @@ fn draw_unit_model<R: Raster>(x: &mut R, s: &EeGfxUnitsScene, u: &EeGfxRenderUni
     x.model_opacity(model, u.opacity);
     x.model_own_texture(model, u.texture);
     x.frame_textures(model, u.texture);
-    // SAFETY: the record's arrays hold their counts for the frame
-    let parts = unsafe {
-        [
-            (slice(u.turret_angles, u.turret_count), slice(u.turret_models, u.turret_count), false),
-            (slice(u.orbital_angles, u.orbital_count), slice(u.orbital_models, u.orbital_count), false),
-            (slice(u.wheel_angles, u.wheel_count), slice(u.wheel_models, u.wheel_count), true),
-        ]
-    };
+    let parts = [
+        (u.turret_angles, u.turret_models, false),
+        (u.orbital_angles, u.orbital_models, false),
+        (u.wheel_angles, u.wheel_models, true),
+    ];
     for (angles, models, pitch) in parts {
         for (&angle, &part) in angles.iter().zip(models) {
             let r = if pitch { turned(0.0, angle) } else { turned(angle, 0.0) };
-            x.model_pre_transform(part, &r);
+            x.model_pre_transform(std::ptr::with_exposed_provenance_mut(part), &r);
         }
     }
     let mut second = GeTransformation::IDENTITY;
@@ -751,7 +713,7 @@ fn draw_unit_bars<R: Raster>(x: &mut R, s: &EeGfxUnitsScene, sizes: &EeGfxBarSiz
         draw_bar(x, s, sizes, u, HEALTH_COLOR, HEALTH_BACK_COLOR, u.health, 0);
     }
     // SAFETY: the record's arrays hold their counts for the frame
-    for &f in unsafe { slice(u.health_bars, u.health_bar_count) } {
+    for &f in u.health_bars {
         draw_bar(x, s, sizes, u, BAR_COLOR, BAR_BACK_COLOR, f, row);
         row += 1;
     }
@@ -807,9 +769,8 @@ fn draw_bars<R: Raster>(x: &mut R, s: &EeGfxUnitsScene, l: &Lists) {
 
 /// `RenderScene` (0x518203): the selections and rings (not in cinematics), the object and unit models, the buildings
 /// being placed, the air rings and the bars, then the effects' pass 5; the alpha reference put back.
-pub fn render_scene<R: Raster>(x: &mut R, s: &EeGfxUnitsScene) {
-    // SAFETY: the scene's arrays hold their counts for the call
-    let l = unsafe { s.lists() };
+pub fn render_scene<R: Raster>(x: &mut R, s: &EeGfxUnitsScene<'_>) {
+    let l = s.lists();
     let alpha_ref = x.get_alpha_ref();
     x.lighting(EeGfxLighting::SceneFog);
     if !s.cinematic {
@@ -850,41 +811,24 @@ pub fn render_scene<R: Raster>(x: &mut R, s: &EeGfxUnitsScene) {
     x.set_alpha_ref(alpha_ref);
 }
 
-/// A NUL-terminated string's bytes (empty for null).
-///
-/// # Safety
-/// `p` is null or NUL-terminated.
-unsafe fn text<'a>(p: *const u8) -> &'a [u8] {
-    if p.is_null() {
-        &[]
-    } else {
-        // SAFETY: the function's contract
-        unsafe { std::ffi::CStr::from_ptr(p.cast()).to_bytes() }
-    }
-}
-
 /// `DrawLabels` (0x516692): the units' labels (a command's name starting with a blank at the unit, the debug label
 /// above its unit's bars in its player's colour), clipped beside the main game form's bottom strip.
-pub fn draw_labels<R: Raster>(x: &mut R, s: &EeGfxUnitsScene) {
-    // SAFETY: the scene's arrays hold their counts for the call
-    let l = unsafe { s.lists() };
+pub fn draw_labels<R: Raster>(x: &mut R, s: &EeGfxUnitsScene<'_>) {
+    let l = s.lists();
     let vp = s.viewport();
     let clip = label_clip(vp.view_rectangle, s.window_width, s.window_height, s.free_camera, s.panel_active);
     let mut color = WHITE;
     for (i, u) in l.units.iter().enumerate() {
         let (label, point) = if u.command_type != 0 {
-            // SAFETY: the record's name is NUL-terminated for the frame
-            let name = unsafe { text(u.name) };
+            let name = u.name;
             if name.first() != Some(&b' ') {
                 continue;
             }
             (name, screen_point(&vp, s.orthographic, position(&u.transformation)))
         } else if s.debug_unit == i as i32 {
             color = u.player_color;
-            // SAFETY: the debug label is NUL-terminated for the frame
-            let label = unsafe { text(s.debug_text) };
-            let p = label_point(&vp, s.orthographic, &u.transformation, u.bar, u.scale, u.health_bar_count as u64);
-            (label, p)
+            let p = label_point(&vp, s.orthographic, &u.transformation, u.bar, u.scale, u.health_bars.len() as u64);
+            (s.debug_text, p)
         } else {
             continue;
         };
@@ -893,23 +837,13 @@ pub fn draw_labels<R: Raster>(x: &mut R, s: &EeGfxUnitsScene) {
 }
 
 /// `EEROUnits::LoadMedia`'s textures and models.
-///
-/// # Safety
-/// `raster` is readable and its functions valid.
-pub unsafe fn ee_gfx_ro_units_load(raster: *const crate::gfx::raster::EeGfxRaster, detail: i32) {
-    // SAFETY: the function's contract
-    let mut x = unsafe { &*raster };
-    load_media(&mut x, detail);
+pub fn ee_gfx_ro_units_load(mut raster: &crate::gfx::raster::EeGfxRaster, detail: i32) {
+    load_media(&mut raster, detail);
 }
 
 /// `EEROUnits::ReleaseMedia`'s textures and models.
-///
-/// # Safety
-/// `raster` is readable and its functions valid.
-pub unsafe fn ee_gfx_ro_units_release(raster: *const crate::gfx::raster::EeGfxRaster) {
-    // SAFETY: the function's contract
-    let mut x = unsafe { &*raster };
-    release_media(&mut x);
+pub fn ee_gfx_ro_units_release(mut raster: &crate::gfx::raster::EeGfxRaster) {
+    release_media(&mut raster);
 }
 
 #[cfg(test)]

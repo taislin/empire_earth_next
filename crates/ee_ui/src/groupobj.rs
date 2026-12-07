@@ -6,15 +6,14 @@
 //! Every call out is an [`EeUiOp`] (640..649) on an entity `a`, through the group's host (`UIEntityGroup::HostOp`,
 //! `UIForm.cpp`): the questions (pure) and calls `Disable`/`Enable` make on a button or a hot key.
 
-use core::ffi::{c_long, c_ulong, c_void};
-use std::sync::Mutex;
+use core::ffi::c_void;
+use std::sync::{Arc, Mutex};
 
 use crate::entity_group::{self, GroupHost};
-use crate::handles::HandleTable;
 use crate::obj::{EeUiHostFn, EeUiOp as Op, Host};
 
-const ERROR_OK: c_long = 0;
-const ERROR_NOT_FOUND: c_long = 3;
+const ERROR_OK: i32 = 0;
+const ERROR_NOT_FOUND: i32 = 3;
 
 /// UIEntityGroup's inward calls.
 #[repr(u32)]
@@ -38,7 +37,7 @@ pub enum EeUiEntityGroupCall {
 
 struct GroupState {
     entities: Vec<usize>,
-    disable_count: c_ulong,
+    disable_count: u32,
 }
 
 /// The Rust UIEntityGroup.
@@ -47,7 +46,8 @@ pub struct EeUiEntityGroup {
     state: Mutex<GroupState>,
 }
 
-static GROUPS: HandleTable<EeUiEntityGroup> = HandleTable::new();
+/// Typed shared reference to a [`EeUiEntityGroup`].
+pub type GroupRef = Arc<EeUiEntityGroup>;
 
 struct Loop<'a>(&'a EeUiEntityGroup);
 
@@ -142,19 +142,19 @@ impl EeUiEntityGroup {
 // ---- the C ABI
 
 /// A new Rust group for the C++ `group`.
-pub extern "C" fn ee_ui_entity_group_new(group: *mut c_void, host: EeUiHostFn) -> *mut EeUiEntityGroup {
-    crate::direct::made(crate::direct::Kind::Group, group, GROUPS.insert(EeUiEntityGroup::new(Host::new(group, host))))
+pub(crate) fn ee_ui_entity_group_new(group: *mut c_void, host: EeUiHostFn) -> GroupRef {
+    crate::direct::made_ref(crate::direct::Kind::Group, group, Arc::new(EeUiEntityGroup::new(Host::new(group, host))))
 }
 
 /// The destructor.
-pub fn ee_ui_entity_group_free(group: *mut EeUiEntityGroup) {
-    crate::direct::forget(crate::direct::Kind::Group, group as *const core::ffi::c_void);
-    GROUPS.remove(group);
+pub(crate) fn ee_ui_entity_group_free(group: &EeUiEntityGroup) {
+    crate::direct::forget_cpp(crate::direct::Kind::Group, group.host.obj_ptr());
 }
 
 /// One of UIEntityGroup's methods ([`EeUiEntityGroupCall`]).
-pub fn ee_ui_entity_group_call(group: *const EeUiEntityGroup, call: EeUiEntityGroupCall, a: isize) -> isize {
-    GROUPS.get(group).map_or(0, |g| g.call(call, a))
+#[cfg(test)]
+pub(crate) fn ee_ui_entity_group_call(group: &EeUiEntityGroup, call: EeUiEntityGroupCall, a: isize) -> isize {
+    group.call(call, a)
 }
 
 #[cfg(test)]

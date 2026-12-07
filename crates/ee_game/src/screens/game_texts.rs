@@ -3,8 +3,6 @@
 //! (`game_cpp.rs`), as `game_calls.rs` does for the calls. The dispatchers' adapter (`menus_ffi.rs` `Form`) asks
 //! [`text`] and [`put`] before the C++ host; a text that is not here goes on to it.
 
-use core::ffi::{c_long, c_ulong};
-
 use crate::screens::chat::EE_SCREENS_TEXT_CH_CHEAT;
 use crate::screens::civ_choice::{EE_SCREENS_TEXT_PDCS_LINE, EE_SCREENS_TEXT_PDCS_LOAD};
 use crate::screens::debug_sound::EE_SCREENS_TEXT_DSU_LABEL;
@@ -60,11 +58,11 @@ pub(crate) fn text<C: Cpp + ?Sized>(c: &mut C, form: usize, which: u32, arg: u32
         EE_SCREENS_TEXT_STRING_CHECKED => crate::screens::hud_direct::resource_string(arg as i64).map(|s| s.to_vec()),
         // the civilization choice form's (civ_choice.rs): its list's selected line
         EE_SCREENS_TEXT_PDCS_LINE => {
-            let mut selection: c_ulong = 0;
+            let mut selection: u32 = 0;
             if c.pdcs_selection(OutUL::of(&mut selection)) != 0 {
                 return Some(None);
             }
-            Some(out_text(|o| c.pdcs_line(selection as u32, o)))
+            Some(out_text(|o| c.pdcs_line(selection, o)))
         }
         // the settings' (settings_form.rs): the display devices' and the rasterizers' names ("" past the lists)
         EE_SCREENS_TEXT_DISPLAY_RASTERIZER => Some(if arg < c.display_rasterizer_count() {
@@ -154,7 +152,7 @@ pub(crate) fn put<C: Cpp + ?Sized>(c: &mut C, form: usize, which: u32, arg: u32,
             r
         }
         EE_SCREENS_TEXT_CH_CHEAT => {
-            let (mut code, mut parameter): (c_long, c_long) = (0, 0);
+            let (mut code, mut parameter): (i32, i32) = (0, 0);
             c.parse_cheat(t, OutL::of(&mut code), OutL::of(&mut parameter));
             if code != 0 {
                 c.send_cheat(code as i64, parameter as i64);
@@ -219,10 +217,10 @@ pub(crate) fn put<C: Cpp + ?Sized>(c: &mut C, form: usize, which: u32, arg: u32,
             c.path_add_directory(path, directory);
             c.file_list_set_paths(list, path);
             c.file_list_create(list);
-            let mut index: c_ulong = 0;
+            let mut index: u32 = 0;
             if c.file_list_find(list, Text::of(p[2]), OutUL::of(&mut index)) {
-                c.list_select(list, index as u32);
-                c.list_scroll_to(list, index as u32);
+                c.list_select(list, index);
+                c.list_scroll_to(list, index);
             }
             c.path_dereference(path);
             c.spec_delete(directory);

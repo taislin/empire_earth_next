@@ -9,7 +9,7 @@
 //! operation (`EeGeFbOp`, `GEFontBitmap::Host`), in the original's order. The cell layout, the alpha pass and the
 //! draw plan are `font.rs`'s.
 
-use std::ffi::{c_char, c_long, c_ulong, c_void};
+use std::ffi::{c_char, c_void};
 
 use crate::ge::font::{self, GeFontPacker, GeGlyphDraw, GE_GLYPH_FULL, GE_GLYPH_SKIPPED};
 use crate::ge::font_ffi::{GeFbCharacter, GeTextOps};
@@ -107,15 +107,14 @@ pub enum EeGeFbOp {
 }
 
 /// The host: `owner` is the C++ font bitmap of the object calling.
-pub type EeGeFbHostFn =
-    unsafe extern "C" fn(owner: *mut c_void, op: EeGeFbOp, obj: *mut c_void, a: isize, b: isize) -> isize;
+pub type EeGeFbHostFn = unsafe fn(owner: *mut c_void, op: EeGeFbOp, obj: *mut c_void, a: isize, b: isize) -> isize;
 
 /// `kBlendSrcAlpha`, `kBlendInvSrcAlpha` (rust/render/gestate.h).
-const BLEND_SRC_ALPHA: c_ulong = 4;
-const BLEND_INV_SRC_ALPHA: c_ulong = 5;
+const BLEND_SRC_ALPHA: u32 = 4;
+const BLEND_INV_SRC_ALPHA: u32 = 5;
 /// `kSurfaceTexture`, `kPixelFormatA4R4G4B4`.
-const SURFACE_TEXTURE: c_ulong = 5;
-const PIXEL_FORMAT_A4R4G4B4: c_ulong = 2;
+const SURFACE_TEXTURE: u32 = 5;
+const PIXEL_FORMAT_A4R4G4B4: u32 = 2;
 /// The glyph textures' stage: unfiltered, no MIP filter, clamped, alpha from the texture, colour modulated.
 const GLYPH_STAGE: [(EeGeTexStage, isize); 6] = [
     (EeGeTexStage::MinFilterMode, 0),
@@ -136,7 +135,7 @@ pub struct EeGeFontBitmap {
     /// `mBitmap` (referenced).
     bitmap: usize,
     /// `mFirstCharacter`.
-    first_character: c_ulong,
+    first_character: u32,
     /// Made by the C++ (`ee_ge_fb_new`, LLE rest round 2): its glyph textures are `GETexture`s, whose stage and
     /// reference count it reaches directly (`texobj::tex_direct`); over a recorded world (the replays) the host.
     direct: bool,
@@ -187,15 +186,11 @@ unsafe fn direct_op(op: EeGeFbOp, obj: usize, a: isize, b: isize) -> Option<isiz
                     return Some(0);
                 }
                 EeGeFbOp::VerifySurface => {
-                    ee_base::error::ee_error_verify(c"GEFontBitmap".as_ptr(), 228, c"theResult == keseOK".as_ptr());
+                    ee_base::error::verify("GEFontBitmap", 228, "theResult == keseOK");
                     return Some(0);
                 }
                 EeGeFbOp::VerifyTexture => {
-                    ee_base::error::ee_error_verify(
-                        c"GEFontBitmap".as_ptr(),
-                        235,
-                        c"((GETexture*)inObj) != NULL".as_ptr(),
-                    );
+                    ee_base::error::verify("GEFontBitmap", 235, "((GETexture*)inObj) != NULL");
                     return Some(0);
                 }
                 _ => {}
@@ -233,13 +228,13 @@ unsafe fn direct_op(op: EeGeFbOp, obj: usize, a: isize, b: isize) -> Option<isiz
                 return Some(list2d::draw(Target { rasterizer: obj, screen: 0 }, &cmd) as isize);
             }
             EeGeFbOp::RasterDrawBitmap => {
-                let t = Target { rasterizer: obj, screen: b as c_ulong };
+                let t = Target { rasterizer: obj, screen: b as u32 };
                 return Some(list2d::draw(t, &Cmd::Bitmap(a as usize)) as isize);
             }
-            EeGeFbOp::BmpSetTexture => ee_ge_bmp_set_texture(bitmap(), a as *mut c_void, b as c_ulong),
+            EeGeFbOp::BmpSetTexture => ee_ge_bmp_set_texture(bitmap(), a as *mut c_void, b as u32),
             EeGeFbOp::BmpStretch => {
                 let r = a as *const GeRectangle;
-                ee_ge_bmp_stretch(bitmap(), r, r, r.add(1), b as c_ulong);
+                ee_ge_bmp_stretch(bitmap(), r, r, r.add(1), b as u32);
             }
             EeGeFbOp::BmpUvsPerVertex => {
                 // GetTextureCoordinatesPerVertex(c[0], unused, unused, c[1])
@@ -311,8 +306,8 @@ unsafe fn object_op(op: EeGeFbOp, owner: usize, obj: usize, a: isize, b: isize) 
             // SetBlending on the rasterizer's DX7 object (its second member; `a` holds the source and destination)
             EeGeFbOp::RasterSetBlending => {
                 let dx7 = *(obj as *const *mut crate::dx7::rastobj::EeDx7Rasterizer).add(1);
-                let blend = a as *const c_ulong;
-                crate::dx7::rastobj::ee_dx7r_set_blending(dx7, *blend, *blend.add(1), b as c_ulong);
+                let blend = a as *const u32;
+                crate::dx7::rastobj::ee_dx7r_set_blending(dx7, *blend, *blend.add(1), b as u32);
                 0
             }
             _ => return None,
@@ -330,15 +325,15 @@ unsafe fn object_op(_op: EeGeFbOp, _owner: usize, _obj: usize, _a: isize, _b: is
 ///
 /// # Safety
 /// `font` is a live C++ `GEFont` with its platform font; `out` holds two.
-unsafe fn font_range(font: usize, out: *mut c_ulong) -> isize {
+unsafe fn font_range(font: usize, out: *mut u32) -> isize {
     use ee_base::plat_ui::font::{PlatFont, PlatFontGetMetrics, PlatFontMetrics};
     // SAFETY: the caller's contract; all zeroes is a valid value of the metrics (integers)
     unsafe {
         let os = crate::ge::smallobj::ee_ge_font_os(crate::ge::cppobj::counted::<crate::ge::smallobj::EeGeFont>(font));
         let mut metrics: PlatFontMetrics = std::mem::zeroed();
         PlatFontGetMetrics(os as *const PlatFont, &mut metrics);
-        *out = metrics.first_char as c_ulong;
-        *out.add(1) = metrics.last_char as c_ulong;
+        *out = metrics.first_char as u32;
+        *out.add(1) = metrics.last_char as u32;
     }
     0
 }
@@ -385,7 +380,7 @@ impl EeGeFontBitmap {
                     return 0;
                 }
                 // SAFETY: a live GEFont; a holds two unsigned longs
-                EeGeFbOp::FontRange => return unsafe { font_range(obj, a as *mut c_ulong) },
+                EeGeFbOp::FontRange => return unsafe { font_range(obj, a as *mut u32) },
                 // SAFETY: a live GEText
                 EeGeFbOp::TextSetByte => return unsafe { text_set_byte(obj, a as u8) },
                 EeGeFbOp::TextOps => return crate::ge::font_ffi::platform_text_ops() as isize,
@@ -396,7 +391,7 @@ impl EeGeFontBitmap {
                 // GetScreen(a)'s and GetBlending's screen record (a GERasterizer's first member is its Rust object)
                 EeGeFbOp::RasterScreen | EeGeFbOp::RasterGetBlending => {
                     use crate::ge::rastobj::{ee_ge_rast_screen, EeGeRasterizer};
-                    let screen = if op == EeGeFbOp::RasterScreen { a } else { b } as c_ulong;
+                    let screen = if op == EeGeFbOp::RasterScreen { a } else { b } as u32;
                     // SAFETY: a live GERasterizer and one of its screens
                     let record =
                         unsafe { &*ee_ge_rast_screen(crate::ge::cppobj::plain::<EeGeRasterizer>(obj), screen) };
@@ -404,7 +399,7 @@ impl EeGeFontBitmap {
                         return record.screen as isize;
                     }
                     // SAFETY: a holds two unsigned longs
-                    unsafe { *(a as *mut [c_ulong; 2]) = [record.blend_source, record.blend_destination] };
+                    unsafe { *(a as *mut [u32; 2]) = [record.blend_source, record.blend_destination] };
                     return 0;
                 }
                 EeGeFbOp::TexSurface => {
@@ -445,7 +440,7 @@ impl EeGeFontBitmap {
     ///
     /// # Safety
     /// `host` serves `owner` from now on; the pointers are live C++ objects.
-    pub unsafe fn create(host: EeGeFbHostFn, owner: usize, raster: usize, font: usize, screen: c_ulong) -> *mut Self {
+    pub unsafe fn create(host: EeGeFbHostFn, owner: usize, raster: usize, font: usize, screen: u32) -> *mut Self {
         // SAFETY: the caller's contract
         unsafe { Self::create_with(host, owner, raster, font, screen, false) }
     }
@@ -459,7 +454,7 @@ impl EeGeFontBitmap {
         owner: usize,
         raster: usize,
         font: usize,
-        screen: c_ulong,
+        screen: u32,
         direct: bool,
     ) -> *mut Self {
         let p = Box::into_raw(Box::new(Self {
@@ -476,14 +471,14 @@ impl EeGeFontBitmap {
             let mut packer = GeFontPacker::default();
             let screen_obj = Self::op(p, EeGeFbOp::RasterScreen, raster, screen as isize, 0) as usize;
             let mut texture = 0usize;
-            let mut saved: [c_ulong; 2] = [0; 2];
+            let mut saved: [u32; 2] = [0; 2];
             Self::op_ptr(p, EeGeFbOp::RasterGetBlending, raster, saved.as_mut_ptr(), screen as isize);
-            let blend: [c_ulong; 2] = [BLEND_SRC_ALPHA, BLEND_INV_SRC_ALPHA];
+            let blend: [u32; 2] = [BLEND_SRC_ALPHA, BLEND_INV_SRC_ALPHA];
             Self::op_ptr(p, EeGeFbOp::RasterSetBlending, raster, blend.as_ptr(), screen as isize);
             let bitmap = Self::op(p, EeGeFbOp::BmpNew, 0, 0, 0) as usize;
             fb(p).bitmap = bitmap;
             Self::op(p, EeGeFbOp::TextPrepare, text, 0, 0);
-            let mut range: [c_ulong; 2] = [0; 2];
+            let mut range: [u32; 2] = [0; 2];
             Self::op_ptr(p, EeGeFbOp::FontRange, font, range.as_mut_ptr(), 0);
             let (first, last) = (range[0], range[1]);
             fb(p).first_character = first;
@@ -529,7 +524,7 @@ impl EeGeFontBitmap {
                 cell.bottom_right = uvs[1];
                 cell.x_scale = scales[0];
                 cell.y_scale = scales[1];
-                if character == c_ulong::MAX {
+                if character == u32::MAX {
                     break;
                 }
                 character += 1;
@@ -570,8 +565,8 @@ impl EeGeFontBitmap {
             kind: SURFACE_TEXTURE,
             pixel_format: PIXEL_FORMAT_A4R4G4B4,
             surface_volatility: 1,
-            width: font::GE_FONT_ATLAS_SIZE as c_ulong,
-            height: font::GE_FONT_ATLAS_SIZE as c_ulong,
+            width: font::GE_FONT_ATLAS_SIZE as u32,
+            height: font::GE_FONT_ATLAS_SIZE as u32,
             m14: 0,
             mip_level_count: 0,
             pixel_depth: 16,
@@ -588,7 +583,7 @@ impl EeGeFontBitmap {
                 screen,
                 &description,
                 &mut surface as *mut usize as isize,
-            ) as c_long;
+            ) as i32;
             if result != 0 {
                 Self::op(p, EeGeFbOp::VerifySurface, 0, 0, 0);
             }
@@ -613,10 +608,10 @@ impl EeGeFontBitmap {
         // SAFETY: the caller's contract; the host answers the locked surface's memory and its sizes
         unsafe {
             Self::op(p, EeGeFbOp::SurfLock, surface, 0, 0);
-            let sizes: [c_ulong; 3] = [
-                Self::op(p, EeGeFbOp::SurfWidth, surface, 0, 0) as c_ulong,
-                Self::op(p, EeGeFbOp::SurfHeight, surface, 0, 0) as c_ulong,
-                Self::op(p, EeGeFbOp::SurfBytesPerRow, surface, 0, 0) as c_ulong,
+            let sizes: [u32; 3] = [
+                Self::op(p, EeGeFbOp::SurfWidth, surface, 0, 0) as u32,
+                Self::op(p, EeGeFbOp::SurfHeight, surface, 0, 0) as u32,
+                Self::op(p, EeGeFbOp::SurfBytesPerRow, surface, 0, 0) as u32,
             ];
             let pixels = Self::op(p, EeGeFbOp::SurfMemory, surface, 0, 0) as *mut u16;
             let n = font::surface_alpha_len(sizes[0], sizes[1], sizes[2]);
@@ -632,13 +627,7 @@ impl EeGeFontBitmap {
     ///
     /// # Safety
     /// `p` is live; `text` and `raster` live C++ objects.
-    pub unsafe fn draw(
-        p: *mut Self,
-        text: usize,
-        clip: Option<&GeRectangle>,
-        raster: usize,
-        screen: c_ulong,
-    ) -> c_long {
+    pub unsafe fn draw(p: *mut Self, text: usize, clip: Option<&GeRectangle>, raster: usize, screen: u32) -> i32 {
         // SAFETY: the caller's contract; the plan is made before any draw (it reads the text and its location)
         unsafe {
             let string = Self::op(p, EeGeFbOp::TextString, text, 0, 0) as *const c_char;
@@ -651,7 +640,7 @@ impl EeGeFontBitmap {
             let bitmap = fb(p).bitmap;
             let color = Self::op(p, EeGeFbOp::TextColor, text, 0, 0);
             Self::op(p, EeGeFbOp::BmpSetColor, bitmap, color, 0);
-            let mut result: c_long = 0;
+            let mut result: i32 = 0;
             for glyph in &plan {
                 let cell = &fb(p).characters[glyph.cell as usize];
                 let (texture, top_left, bottom_right, scales) =
@@ -675,7 +664,7 @@ impl EeGeFontBitmap {
                     Self::op_ptr(p, EeGeFbOp::BmpStretch, bitmap, rects.as_ptr(), screen as isize);
                 }
                 Self::op_ptr(p, EeGeFbOp::BmpSetLocation, bitmap, &glyph.location, 0);
-                result = Self::op(p, EeGeFbOp::RasterDrawBitmap, raster, bitmap as isize, screen as isize) as c_long;
+                result = Self::op(p, EeGeFbOp::RasterDrawBitmap, raster, bitmap as isize, screen as isize) as i32;
             }
             result
         }
@@ -691,7 +680,7 @@ pub unsafe fn ee_ge_fb_new(
     owner: *mut c_void,
     raster: *mut c_void,
     font: *mut c_void,
-    screen: c_ulong,
+    screen: u32,
 ) -> *mut EeGeFontBitmap {
     // SAFETY: the function's contract
     unsafe { EeGeFontBitmap::create_with(host, owner as usize, raster as usize, font as usize, screen, true) }
@@ -717,8 +706,8 @@ pub unsafe fn ee_ge_fb_draw(
     text: *mut c_void,
     clip: *const GeRectangle,
     raster: *mut c_void,
-    screen: c_ulong,
-) -> c_long {
+    screen: u32,
+) -> i32 {
     if p.is_null() {
         return 0;
     }

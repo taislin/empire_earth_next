@@ -3,8 +3,6 @@
 //! dropped messages, `ApplyPendingEffects`, `Prepare`'s and the destructor's media unload, `ReplaceUnit`; over the
 //! round host's operations (`EE_SCENARIO_ROUND_*`, each one C++ statement in `RoundOp`), in the C++'s order.
 
-use std::os::raw::{c_long, c_ulong};
-
 use crate::scenario::fields::EeScenarioTriggerFields;
 use crate::scenario::ftol;
 use crate::scenario::round::*;
@@ -89,15 +87,15 @@ pub const EE_SCENARIO_ROUND_OBJECT_COUNT: u32 = 74;
 pub const EE_SCENARIO_ROUND_OBJECT_REPLACE: u32 = 75;
 
 /// The cinematic's end delay past its length (ms).
-const CINEMATIC_DELAY: c_long = 3000;
+const CINEMATIC_DELAY: i32 = 3000;
 
 fn trigger_fields<H: Round>(h: &mut H, t: i64) -> *mut EeScenarioTriggerFields {
-    h.op(EE_SCENARIO_ROUND_TRIGGER_FIELDS, t, 0, 0.0) as usize as *mut EeScenarioTriggerFields
+    core::ptr::with_exposed_provenance_mut(h.op(EE_SCENARIO_ROUND_TRIGGER_FIELDS, t, 0, 0.0) as usize)
 }
 
 /// `EESMDropMessages`: the dialog messages of a cinematic (`cinematic`) or the others dropped, the last first.
 fn drop_messages<H: Round>(h: &mut H, cinematic: bool) {
-    let mut j = h.op(EE_SCENARIO_ROUND_MESSAGE_COUNT, 0, 0, 0.0) as c_long - 1;
+    let mut j = h.op(EE_SCENARIO_ROUND_MESSAGE_COUNT, 0, 0, 0.0) as i32 - 1;
     while j >= 0 {
         if (h.op(EE_SCENARIO_ROUND_MESSAGE_CINEMATIC, j as i64, 0, 0.0) != 0) == cinematic {
             h.op(EE_SCENARIO_ROUND_MESSAGE_ERASE, j as i64, 0, 0.0);
@@ -115,24 +113,22 @@ pub fn end_cinematic<H: Round>(h: &mut H) {
         return;
     }
     h.op(EE_SCENARIO_ROUND_LATENCY, 100, 0, 0.0);
-    let shift = (ftol(elapsed) as c_long).wrapping_add(CINEMATIC_DELAY);
+    let shift = ftol(elapsed).wrapping_add(CINEMATIC_DELAY);
     h.queue(|q| q.end_cinematic(shift));
-    let triggers = h.op(EE_SCENARIO_ROUND_TRIGGER_COUNT, 0, 0, 0.0) as c_ulong;
+    let triggers = h.op(EE_SCENARIO_ROUND_TRIGGER_COUNT, 0, 0, 0.0) as u32;
     for t in 0..triggers {
         let f = trigger_fields(h, t as i64);
         // SAFETY: the live trigger's record, no callback between the read and the write
         unsafe {
             if !(*f).mIsInCinematic && (*f).mConditionDuration > 0 {
-                (*f).mConditionStartTime = (*f)
-                    .mConditionStartTime
-                    .wrapping_add(ftol(elapsed) as c_ulong)
-                    .wrapping_add(CINEMATIC_DELAY as c_ulong);
+                (*f).mConditionStartTime =
+                    (*f).mConditionStartTime.wrapping_add(ftol(elapsed) as u32).wrapping_add(CINEMATIC_DELAY as u32);
             }
         }
     }
     h.op(EE_SCENARIO_ROUND_POST_HIDE, 0, 0, 0.0);
     drop_messages(h, true);
-    let players = h.op(EE_SCENARIO_ROUND_NUM_PLAYERS, 0, 0, 0.0) as c_ulong;
+    let players = h.op(EE_SCENARIO_ROUND_NUM_PLAYERS, 0, 0, 0.0) as u32;
     for i in 0..players {
         if h.op(EE_SCENARIO_ROUND_PLAYER_EXISTS, i as i64, 0, 0.0) != 0 {
             h.op(EE_SCENARIO_ROUND_DELAY_WONDERS, i as i64, ftol(elapsed) as i64, 0.0);
@@ -197,7 +193,7 @@ pub fn start_cinematic<H: Round>(h: &mut H) {
     ] {
         h.op(op, 0, 0, 0.0);
     }
-    let mode = h.op(EE_SCENARIO_ROUND_CAMERA_MODE, 0, 0, 0.0) as c_long;
+    let mode = h.op(EE_SCENARIO_ROUND_CAMERA_MODE, 0, 0, 0.0) as i32;
     h.fields(|f| f.mSavedCameraMode = mode);
     let zoom = f32::from_bits(h.op(EE_SCENARIO_ROUND_CAMERA_ZOOM, 0, 0, 0.0) as u32);
     h.fields(|f| f.mSavedZoom = zoom);
@@ -208,7 +204,7 @@ pub fn start_cinematic<H: Round>(h: &mut H) {
     h.op(EE_SCENARIO_ROUND_FORM_UI_STATE, 0x11, 0, 0.0);
     h.op(EE_SCENARIO_ROUND_FORM_CURSOR_LOCK, 1, 0, 0.0);
     h.op(EE_SCENARIO_ROUND_MOUSE_POINTER, 6, 0, 0.0);
-    let players = h.op(EE_SCENARIO_ROUND_NUM_PLAYERS, 0, 0, 0.0) as c_ulong;
+    let players = h.op(EE_SCENARIO_ROUND_NUM_PLAYERS, 0, 0, 0.0) as u32;
     for i in 1..players {
         h.op(EE_SCENARIO_ROUND_UNSELECT, i as i64, 0, 0.0);
         h.op(EE_SCENARIO_ROUND_COPY_SELECTION, i as i64, 0, 0.0);
@@ -222,7 +218,7 @@ pub fn start_cinematic<H: Round>(h: &mut H) {
 /// on the next tick, new pending effects recorded from now on.
 pub fn apply_pending<H: Round>(h: &mut H) {
     h.fields(|f| f.mTriggerTimer = TRIGGER_INTERVAL);
-    let count = h.op(EE_SCENARIO_ROUND_PENDING_COUNT, 0, 0, 0.0) as c_ulong;
+    let count = h.op(EE_SCENARIO_ROUND_PENDING_COUNT, 0, 0, 0.0) as u32;
     for i in 0..count {
         if h.op(EE_SCENARIO_ROUND_PENDING_EXISTS, i as i64, 0, 0.0) != 0 {
             h.op(EE_SCENARIO_ROUND_PENDING_EXECUTE, i as i64, 0, 0.0);
@@ -234,7 +230,7 @@ pub fn apply_pending<H: Round>(h: &mut H) {
 /// The media the scenario loaded unloaded (`trace`: `Prepare`'s, which traces each and clears the list; the
 /// destructor's does neither).
 pub fn unload_media<H: Round>(h: &mut H, prepare: bool) {
-    let count = h.op(EE_SCENARIO_ROUND_MEDIA_COUNT, 0, 0, 0.0) as c_ulong;
+    let count = h.op(EE_SCENARIO_ROUND_MEDIA_COUNT, 0, 0, 0.0) as u32;
     for i in 0..count {
         h.op(EE_SCENARIO_ROUND_MEDIA_UNLOAD, i as i64, 0, 0.0);
         if prepare {
@@ -247,8 +243,8 @@ pub fn unload_media<H: Round>(h: &mut H, prepare: bool) {
 }
 
 /// `EEScenarioManager::ReplaceUnit`: a unit id replaced in every object.
-pub fn replace_unit<H: Round>(h: &mut H, old: c_long, new: c_long) {
-    let count = h.op(EE_SCENARIO_ROUND_OBJECT_COUNT, 0, 0, 0.0) as c_ulong;
+pub fn replace_unit<H: Round>(h: &mut H, old: i32, new: i32) {
+    let count = h.op(EE_SCENARIO_ROUND_OBJECT_COUNT, 0, 0, 0.0) as u32;
     let pair = ((old as i64) << 32) | (new as u32 as i64);
     for i in 0..count {
         h.op(EE_SCENARIO_ROUND_OBJECT_REPLACE, i as i64, pair, 0.0);
@@ -265,7 +261,7 @@ pub fn compose<H: Round>(h: &mut H, op: u32, a: i64) -> Option<i64> {
             }
             h.op(EE_SCENARIO_ROUND_POST_DIALOG, a, 0, 0.0);
             if h.op(EE_SCENARIO_ROUND_MESSAGE_UNIT, a, 0, 0.0) != 0 {
-                let scroll = h.op(EE_SCENARIO_ROUND_MESSAGE_SCROLL, a, 0, 0.0) as c_long;
+                let scroll = h.op(EE_SCENARIO_ROUND_MESSAGE_SCROLL, a, 0, 0.0) as i32;
                 if scroll >= 0 {
                     h.op(EE_SCENARIO_ROUND_CAMERA_CLEAR_A, 0, 0, 0.0);
                     h.op(EE_SCENARIO_ROUND_CAMERA_CLEAR_B, 0, 0, 0.0);
@@ -287,7 +283,7 @@ pub fn compose<H: Round>(h: &mut H, op: u32, a: i64) -> Option<i64> {
             0
         }
         EE_SCENARIO_ROUND_HUMAN_PLAYING => {
-            let players = h.op(EE_SCENARIO_ROUND_NUM_PLAYERS, 0, 0, 0.0) as c_long;
+            let players = h.op(EE_SCENARIO_ROUND_NUM_PLAYERS, 0, 0, 0.0) as i32;
             let mut human = false;
             for i in 0..players {
                 if h.op(EE_SCENARIO_ROUND_PLAYER_EXISTS, i as i64, 0, 0.0) != 0
@@ -335,7 +331,7 @@ pub fn ee_scenario_unload_media(mut host: EeScenarioRoundHost, prepare: bool) {
 }
 
 /// `EEScenarioManager::ReplaceUnit`.
-pub fn ee_scenario_replace_unit(mut host: EeScenarioRoundHost, old: c_long, new: c_long) {
+pub fn ee_scenario_replace_unit(mut host: EeScenarioRoundHost, old: i32, new: i32) {
     replace_unit(&mut host, old, new);
 }
 

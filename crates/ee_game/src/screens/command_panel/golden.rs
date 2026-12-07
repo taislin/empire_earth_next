@@ -10,20 +10,20 @@ use super::*;
 
 const GOLDEN: &str = include_str!("../golden_buttons.txt");
 
-const IDS_TRADE_BUY: c_long = 5538;
-const IDS_TRADE_SELL: c_long = 5539;
-const IDS_TRADE_FOR: c_long = 5540;
-const IDS_RESOURCE_NAME_GOLD: c_long = 30119;
-const IDS_RESOURCE_NAME_BASE: c_long = 30114;
-const IDS_IMPROVEMENT_POWER: c_long = 30024;
-const IDS_POP_COST: c_long = 30469;
+const IDS_TRADE_BUY: i32 = 5538;
+const IDS_TRADE_SELL: i32 = 5539;
+const IDS_TRADE_FOR: i32 = 5540;
+const IDS_RESOURCE_NAME_GOLD: i32 = 30119;
+const IDS_RESOURCE_NAME_BASE: i32 = 30114;
+const IDS_IMPROVEMENT_POWER: i32 = 30024;
+const IDS_POP_COST: i32 = 30469;
 const BUTTON_SOUND: u32 = 5000 + 0x207;
 
 fn field<'a>(t: &[&'a str], key: &str) -> &'a str {
     t[t.iter().position(|&s| s == key).unwrap_or_else(|| panic!("no {key}")) + 1]
 }
-fn l(s: &str) -> c_long {
-    s.parse::<i64>().unwrap() as c_long
+fn l(s: &str) -> i32 {
+    s.parse::<i64>().unwrap() as i32
 }
 
 #[test]
@@ -40,17 +40,17 @@ fn replays_the_cpp_golden() {
         let t: Vec<&str> = head.split(' ').collect();
         let ctl = field(&t, "ctl");
         let command = field(&t, "command") == "1";
-        let button: c_ulong = field(&t, "button").parse().unwrap();
+        let button: u32 = field(&t, "button").parse().unwrap();
         let object = field(&t, "object") == "1";
         let tech = field(&t, "tech");
         let unit_type = field(&t, "type");
         let count = l(field(&t, "count"));
-        let state: c_ulong = field(&t, "state").parse().unwrap();
+        let state: u32 = field(&t, "state").parse().unwrap();
         let bitmaps: Vec<bool> = field(&t, "bitmaps").chars().map(|c| c == '1').collect();
         let has_group = field(&t, "group") == "1";
         let ui = t.iter().position(|&s| s == "units").unwrap();
         let up = t.iter().position(|&s| s == "produce").unwrap();
-        let units: Vec<Option<(c_ulong, c_long, [bool; 3])>> = t[ui + 1..up]
+        let units: Vec<Option<(u32, i32, [bool; 3])>> = t[ui + 1..up]
             .iter()
             .map(|u| {
                 if *u == "-" {
@@ -69,10 +69,10 @@ fn replays_the_cpp_golden() {
         let hotkey = field(&t, "hotkey") == "1";
         let resources = l(field(&t, "resources"));
         let clock = f32::from_bits(u32::from_str_radix(field(&t, "clock"), 16).unwrap());
-        let delay: c_ulong = field(&t, "delay").parse().unwrap();
+        let delay: u32 = field(&t, "delay").parse().unwrap();
         let node = field(&t, "node") == "1";
         let kind = l(field(&t, "kind"));
-        let calamity: c_ulong = field(&t, "calamity").parse().unwrap();
+        let calamity: u32 = field(&t, "calamity").parse().unwrap();
         let class = l(field(&t, "class"));
         let name = l(field(&t, "name"));
         let makes = field(&t, "makes") == "1";
@@ -112,7 +112,7 @@ fn replays_the_cpp_golden() {
                     facts.can_produce = produce;
                 }
                 // the driver's unit set and node answer by type: the first selected unit of that type's flags
-                let by_type = |ty: c_ulong, k: usize| units.iter().flatten().find(|u| u.0 == ty).unwrap().2[k];
+                let by_type = |ty: u32, k: usize| units.iter().flatten().find(|u| u.0 == ty).unwrap().2[k];
                 let views: Vec<EeScreensButtonUnit> = units
                     .iter()
                     .map(|u| match u {
@@ -150,8 +150,8 @@ fn replays_the_cpp_golden() {
                 if command {
                     if (0x5dc..=0x5e3).contains(&button) {
                         let sell = button > 0x5df;
-                        let resource: c_long = [2, 3, 4, 6][((button - 0x5dc) & 3) as usize];
-                        let price = 100 + resource * 10 + sell as c_long;
+                        let resource: i32 = [2, 3, 4, 6][((button - 0x5dc) & 3) as usize];
+                        let price = 100 + resource * 10 + sell as i32;
                         let verb = if sell { IDS_TRADE_SELL } else { IDS_TRADE_BUY };
                         s = format!(
                             "S{verb} 100 S{} S{IDS_TRADE_FOR} {price} S{IDS_RESOURCE_NAME_GOLD}",
@@ -195,7 +195,7 @@ fn replays_the_cpp_golden() {
                         s += &format!("C{unit_type}/1");
                     }
                     if plan.population {
-                        s += &format!(" S{IDS_POP_COST}: {}", population as c_ulong);
+                        s += &format!(" S{IDS_POP_COST}: {}", population as u32);
                     }
                     if plan.unit_name {
                         s += &format!(" S{name}");
@@ -206,7 +206,7 @@ fn replays_the_cpp_golden() {
             }
             _ => {
                 ops[2] += 1;
-                let button: c_ulong = case[1].split(' ').nth(2).unwrap().parse().unwrap();
+                let button: u32 = case[1].split(' ').nth(2).unwrap().parse().unwrap();
                 let (mut locked, mut pointer, mut refresh) = (false, 0, false);
                 if let Some(mode) = command_mode(button) {
                     if mode.lock_cursor {

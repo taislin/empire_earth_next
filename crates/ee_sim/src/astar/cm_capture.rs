@@ -8,7 +8,6 @@
 #![allow(clippy::unnecessary_cast)]
 
 use std::cell::{Cell, RefCell};
-use std::ffi::c_long;
 
 use crate::app::capture_record::{self, Record};
 use crate::astar::cm::EeAStarCmRecord;
@@ -77,11 +76,9 @@ impl Query {
         if h == 0 {
             self.i(-1);
             self.i(-1);
-        } else {
-            // SAFETY: a live area (an object of the manager's or a town or herd)
-            let a = unsafe { cm_io::area(h) };
-            self.i(a.serial as i64);
-            self.i(a.area_type as i64);
+        } else if let Some((serial, area_type)) = crate::astar::objects::with_area(h, |a, _| (a.serial, a.area_type)) {
+            self.i(serial as i64);
+            self.i(area_type as i64);
         }
     }
     pub fn shorts(&self, v: &[u16]) {
@@ -90,7 +87,7 @@ impl Query {
             self.i(s as i64);
         }
     }
-    pub fn points(&self, v: &[(c_long, c_long)]) {
+    pub fn points(&self, v: &[(i32, i32)]) {
         self.i(v.len() as i64);
         for &(x, y) in v {
             self.tile(x as i64, y as i64);
@@ -151,7 +148,7 @@ fn leave(on: bool) {
 }
 
 /// CNTN: a `GetTilesNextTo` call's inputs and outputs.
-pub fn next_to(x: c_long, y: c_long, id: u16, result: bool, tiles: &[(c_long, c_long)]) {
+pub fn next_to(x: i32, y: i32, id: u16, result: bool, tiles: &[(i32, i32)]) {
     if !capture_record::active() {
         return;
     }

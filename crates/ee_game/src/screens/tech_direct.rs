@@ -6,8 +6,6 @@
 
 #![allow(clippy::unnecessary_cast)] // c_long is i32 on Windows, i64 on LP64
 
-use core::ffi::c_long;
-
 use ee_sim::tech::nodes::EeTechTreeFields;
 
 use crate::tech_tree::objects::{class_at, get, global_tree, node_data, player_tree};
@@ -15,14 +13,14 @@ use crate::tech_tree::objects::{class_at, get, global_tree, node_data, player_tr
 /// `gWorld.GetCurrentPlayer()` (0: none).
 fn current_player() -> usize {
     // SAFETY: the interface's calls come from the game's thread inside a C++ host, which holds the world
-    let t = unsafe { ee_sim::world::WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     ee_sim::world::WorldView::global(&t).and_then(|w| w.current_player()).map_or(0, |p| p.handle() as usize)
 }
 
 /// `gWorld.mPlayers[index]` (0: an empty slot).
 fn player_at(index: i64) -> usize {
     // SAFETY: as above
-    let t = unsafe { ee_sim::world::WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     usize::try_from(index)
         .ok()
         .and_then(|i| ee_sim::world::WorldView::global(&t).and_then(|w| w.player(i)))
@@ -38,7 +36,7 @@ fn tree<'a>(tree: usize) -> &'a EeTechTreeFields {
 /// The node `id` of `tree`'s data (`tree->Get(id)->mData`).
 fn data<'a>(tree: usize, id: i64) -> &'a ee_sim::tech::nodes::EeTechNodeDataFields {
     // SAFETY: a live node's data (as above)
-    unsafe { &*node_data(get(tree, id as c_long)) }
+    unsafe { &*node_data(get(tree, id as i32)) }
 }
 
 /// `gTechTree.Get(technology)->mData->mNameID`.
@@ -50,9 +48,8 @@ pub(crate) fn sh_tech_name_id(technology: i64) -> i64 {
 pub(crate) fn sh_tech_class_name_id(technology: i64) -> i64 {
     let class = class_at(data(global_tree(), technology).mUnitClass as i64);
     // SAFETY: the interface's thread holds the world (as above); a live class (the C++ statement dereferenced it)
-    let t = unsafe { ee_sim::world::WorldRead::begin() };
-    unsafe { ee_sim::world::ClassView::of(&t, class as u64) }
-        .map_or(0, |c| ee_sim::world_field!(c.fields(), mNameStringID) as i64)
+    let t = crate::gamecpp::records::world_read();
+    unsafe { ee_sim::world::ClassView::of(&t, class as u64) }.map_or(0, |c| c.unit_class().fields.mNameStringID as i64)
 }
 
 /// `gWorld.mPlayers[selection + 1]->GetTechTree()`.
@@ -77,17 +74,17 @@ pub(crate) fn mf_player_media_id() -> i64 {
 
 /// `player->GetTechTree()->Get(technology)`.
 pub(crate) fn mg_player_node(player: usize, technology: i64) -> usize {
-    get(player_tree(player), technology as c_long)
+    get(player_tree(player), technology as i32)
 }
 
 /// `gWorld.GetCurrentPlayer()->GetTechTree()->Get(technology)` (the upgrade button's).
 pub(crate) fn up_node(technology: i64) -> usize {
-    get(player_tree(current_player()), technology as c_long)
+    get(player_tree(current_player()), technology as i32)
 }
 
 /// `gWorld.GetCurrentPlayer()->GetTechTree()->Get(id)` (the portrait's).
 pub(crate) fn pt_node(id: i64) -> usize {
-    get(player_tree(current_player()), id as c_long)
+    get(player_tree(current_player()), id as i32)
 }
 
 /// `gWorld.GetCurrentPlayer()->GetTechTree()->mStartEpoch`.
@@ -104,6 +101,6 @@ pub(crate) fn group_end_epoch() -> i32 {
 pub(crate) fn player_class_has_button(kind: u32) -> bool {
     let upgrade = ee_sim::units::player_upgrades::at(current_player() as u64, kind as usize);
     // SAFETY: as above; the player's live upgrade (the C++ statement dereferenced it)
-    let t = unsafe { ee_sim::world::WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     unsafe { ee_sim::world::StatsView::of(&t, upgrade) }.is_some_and(|s| s.button_handle() != 0)
 }

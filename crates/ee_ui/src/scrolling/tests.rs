@@ -12,7 +12,7 @@ use super::*;
 use crate::label_fit::location_rects;
 
 const GOLDEN: &str = include_str!("../golden_scroll.txt");
-const FONT_HEIGHTS: [c_ulong; 3] = [8, 12, 23];
+const FONT_HEIGHTS: [u32; 3] = [8, 12, 23];
 const NAMES: [&str; 3] = ["scroll", "start", "end"];
 
 fn h(v: f32) -> String {
@@ -34,21 +34,21 @@ fn rect_at(t: &[&str], at: usize) -> UiRect {
 #[derive(Clone, Copy, Default)]
 struct Poll {
     running: bool,
-    delay: c_ulong,
-    fires: c_ulong,
+    delay: u32,
+    fires: u32,
 }
 
 struct S {
-    font: c_ulong,
-    border: c_ulong,
+    font: u32,
+    border: u32,
     trigger: bool,
-    displayed: c_ulong,
+    displayed: u32,
     rect: UiRect,
     text: UiRect,
     drect: UiRect,
     lines: Vec<String>,
     draw: Vec<String>,
-    fields: [c_ulong; 7],
+    fields: [u32; 7],
     dirty: bool,
     polls: [Poll; 3],
     triggered: u32,
@@ -66,7 +66,7 @@ impl S {
             f[1],
             f[2],
             f[3],
-            f[4] as c_long,
+            f[4] as i32,
             f[5],
             f[6],
             self.dirty as u8,
@@ -93,29 +93,29 @@ impl S {
 }
 
 impl ScrollHost for S {
-    fn font_height(&mut self) -> c_ulong {
+    fn font_height(&mut self) -> u32 {
         self.font
     }
     fn rect(&self) -> UiRect {
         self.rect
     }
-    fn border(&self) -> c_ulong {
+    fn border(&self) -> u32 {
         self.border
     }
     fn text_rect(&self) -> UiRect {
         self.text
     }
-    fn get(&self, f: ScrollField) -> c_ulong {
+    fn get(&self, f: ScrollField) -> u32 {
         self.fields[f as usize]
     }
-    fn set(&mut self, f: ScrollField, v: c_ulong) {
-        self.fields[f as usize] = if f == ScrollField::Scrolling { (v != 0) as c_ulong } else { v };
+    fn set(&mut self, f: ScrollField, v: u32) {
+        self.fields[f as usize] = if f == ScrollField::Scrolling { (v != 0) as u32 } else { v };
     }
-    fn poll(&mut self, p: ScrollPoll, c: PollCall, arg: c_ulong) -> c_ulong {
+    fn poll(&mut self, p: ScrollPoll, c: PollCall, arg: u32) -> u32 {
         let name = NAMES[p as usize];
         let t = &mut self.polls[p as usize];
         match c {
-            PollCall::Running => return t.running as c_ulong,
+            PollCall::Running => return t.running as u32,
             PollCall::Poll => {
                 let n = t.fires;
                 self.log.push(format!("  {name} poll {n}"));
@@ -135,7 +135,7 @@ impl ScrollHost for S {
     fn line_count(&self) -> usize {
         self.lines.len()
     }
-    fn displayed(&self) -> c_ulong {
+    fn displayed(&self) -> u32 {
         self.displayed
     }
     fn resize_draw_lines(&mut self, n: usize) {
@@ -147,7 +147,7 @@ impl ScrollHost for S {
     fn copy_line(&mut self, i: usize, line: usize) {
         self.draw[i] = self.lines[line].clone();
     }
-    fn control_copy_data(&mut self) -> c_long {
+    fn control_copy_data(&mut self) -> i32 {
         self.dirty = false;
         0
     }
@@ -190,7 +190,7 @@ fn replays_the_cpp_golden() {
                 triggered: 0,
                 log: Vec::new(),
             };
-            l.fields[ScrollField::PixelStartingOffset as usize] = t[21].parse::<c_long>().unwrap() as c_ulong;
+            l.fields[ScrollField::PixelStartingOffset as usize] = t[21].parse::<i32>().unwrap() as u32;
             out.push(l.dump());
             s = Some(l);
             labels += 1;

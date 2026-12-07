@@ -4,7 +4,7 @@
 
 /// GETStage::mTextureAddressingMode (GETexture::SetStageTextureAddressingMode): DX7Rasterizer::SetTexture maps each to D3DTADDRESS_*.
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GEAddressingMode {
     /// DX7Rasterizer::SetTexture: 0 -> D3DTADDRESS_CLAMP
@@ -18,7 +18,7 @@ pub enum GEAddressingMode {
 /// GERasterizer::SetBlending source / destination factors: DX7Rasterizer::SetBlending 0x1000b4ea maps each to the
 /// Direct3D 7 D3DBLEND_* value (the SDK names).
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GEBlendFactor {
     /// DX7Rasterizer::SetBlending 0x1000b4ea: 0 -> D3DBLEND_ZERO
@@ -52,7 +52,7 @@ pub enum GEBlendFactor {
 /// GERasterizer::SetZCompare / SetAlphaTestingCompareState functions: DX7Rasterizer::SetZCompare 0x1000c910 and
 /// SetAlphaTestingCompareState 0x1000b26c map each to D3DCMP_* (the SDK names).
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GECompareFunction {
     /// DX7Rasterizer::SetZCompare 0x1000c910: 0 -> D3DCMP_NEVER
@@ -75,7 +75,7 @@ pub enum GECompareFunction {
 
 /// GERasterizer::SetCulling / mCulling: DX7Rasterizer::SetCulling 0x1000b7e7 maps 1 -> D3DCULL_CW, 2 -> D3DCULL_CCW, anything else -> D3DCULL_NONE.
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GECullMode {
     /// DX7Rasterizer::SetCulling 0x1000b7e7: default -> D3DCULL_NONE
@@ -88,7 +88,7 @@ pub enum GECullMode {
 
 /// GERasterizer::SetDrawStyle: DX7Rasterizer::SetDrawStyle 0x1000b916 maps each to D3DFILL_*.
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GEDrawStyle {
     /// DX7Rasterizer::SetDrawStyle 0x1000b916: 0 -> D3DFILL_SOLID
@@ -101,7 +101,7 @@ pub enum GEDrawStyle {
 
 /// GETStage::mMagFilterMode: DX7Rasterizer::SetTexture maps each to D3DTFG_*.
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GEMagFilter {
     /// DX7Rasterizer::SetTexture: 0 -> D3DTFG_POINT
@@ -114,7 +114,7 @@ pub enum GEMagFilter {
 
 /// GETStage::mMipFilterMode (GETexture::SetStageMipFilterMode, GETextureManager::UpdateMIPFilterMode): DX7Rasterizer::SetTexture maps each to D3DTFP_*.
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GEMipMapFilter {
     /// DX7Rasterizer::SetTexture: 0 -> D3DTFP_NONE
@@ -126,7 +126,7 @@ pub enum GEMipMapFilter {
 }
 
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GEPixelFormatID {
     /// DX7Screen gPixelFormats[0] RGB|ALPHAPIXELS 32: 00ff0000/0000ff00/000000ff/ff000000 (provisional name)
@@ -164,7 +164,7 @@ pub enum GEPixelFormatID {
 /// GETStage::mColorMode / mAlphaMode (GETexture::SetStageColorMode / SetStageAlphaMode): DX7Rasterizer::SetTexture
 /// 0x1000bec0 sets the stage-0 D3DTSS_COLOROP/ALPHAOP and arguments per mode. Names are provisional from the D3D setup.
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GEStageOperation {
     /// DX7Rasterizer::SetTexture: 0 -> D3DTOP_SELECTARG2, arg2 D3DTA_DIFFUSE (provisional name)
@@ -178,7 +178,7 @@ pub enum GEStageOperation {
 }
 
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GESurfaceType {
     /// DX7Screen::CreateSurface 0x1000d7e4: 0 -> DDSCAPS_PRIMARYSURFACE (provisional name)
@@ -201,7 +201,7 @@ pub enum GESurfaceType {
 
 /// GETStage::mMinFilterMode: DX7Rasterizer::SetTexture maps each to D3DTFN_*.
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GETextureMinFilter {
     /// DX7Rasterizer::SetTexture: 0 -> D3DTFN_POINT
@@ -215,7 +215,7 @@ pub enum GETextureMinFilter {
 /// GERasterizer::SetZBuffer state bits: DX7Rasterizer::SetZBuffer 0x1000c84a writes D3DRENDERSTATE_ZWRITEENABLE = bit 0,
 /// D3DRENDERSTATE_ZENABLE = bit 1 or bit 0. Names are provisional.
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GEZBufferMode {
     /// DX7Rasterizer::SetZBuffer 0: ZENABLE 0, ZWRITEENABLE 0 (provisional name)
@@ -230,7 +230,7 @@ pub enum GEZBufferMode {
 
 /// GEFont ctor inQuality: the CreateFont quality each case picks
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GEFontQuality {
     /// GEFont::GEFont case -> DEFAULT_QUALITY
@@ -243,7 +243,7 @@ pub enum GEFontQuality {
 
 /// GEFont's style bits: the GEFont ctor passes them to CreateFont; UIFontTable::Create builds them from the dbfonts flags
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GEFontStyle {
     /// GEFont ctor: CreateFont weight FW_BOLD
@@ -258,7 +258,7 @@ pub enum GEFontStyle {
 
 /// GEModel::SetClipToPlane plane index: GERasterizer::IsOrthographic/IsPerspectiveModelVisible test the viewport plane named here before each call
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GEClipPlane {
     /// GERasterizer::IsPerspectiveModelVisible tests GEViewport::GetFrontClippingDistance
@@ -277,7 +277,7 @@ pub enum GEClipPlane {
 
 /// GESurface::Load/Save/GetImageFileAttributes inType: the per-format exported member each case calls
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GEImageFileType {
     /// the original's Targa: no longer read or written (RUST_PLAN D9)
@@ -294,7 +294,7 @@ pub enum GEImageFileType {
 
 /// GETMTile::mWaterInfo (+0x03): bit 0 water, bits 1..4 the shoreline directions (ComputeShorelines 0x1002795f ORs sNeighbours[i].mShoreline), bit 7 space
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GETMWaterInfoFlag {
     /// SetIsWater sets it; ComputeShorelines starts a water tile at 1 (provisional name)
@@ -309,7 +309,7 @@ pub enum GETMWaterInfoFlag {
 
 /// GETerrainRenderVertex::mClipFlags (+0x20): DX7Rasterizer::TransformToCamera sets one bit per view-frustum plane the camera-space vertex is outside of
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GETerrainClipFlag {
     /// TransformToCamera: camera-space y <= the near distance (provisional name)
@@ -328,7 +328,7 @@ pub enum GETerrainClipFlag {
 
 /// GEText / UITextLabel horizontal text alignment
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GETextAlignment {
     /// UITextLabel::DrawTextA: x = left edge (provisional name)

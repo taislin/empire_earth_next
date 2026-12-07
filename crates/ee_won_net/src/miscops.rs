@@ -187,7 +187,6 @@ pub fn auth_port(query_result: i32, value: u32) -> u16 {
 // ---- FFI
 
 /// One patch as the C++ hands it over.
-#[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct EeWonPatchRef {
     pub from: *const u8,
@@ -197,7 +196,6 @@ pub struct EeWonPatchRef {
 }
 
 /// The op's version compare and set lookups, called back with byte strings.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeWonPatchHooks {
     pub context: *mut c_void,

@@ -7,7 +7,6 @@
 
 use crate::units::rust_goal::*;
 use ee_base::math::types::Ge3DPoint;
-use std::os::raw::c_long;
 
 // ---- the statements (`GoalOp`'s `EE_UNITS_GOAL_HOST_X_*` cases; `a`, `b` the handles, `io` the rest)
 /// `a->StartAction(i[0])`
@@ -277,9 +276,9 @@ fn op_ints<H: GoalSplitHost + ?Sized>(h: &mut H, op: i32, a: u64, b: u64, ints: 
 
 /// A call over tiles handed in place: `io.i[2k], io.i[2k + 1]` in and out through a `U2DPoint<long>` buffer.
 fn with_tiles<H: GoalSplitHost + ?Sized>(h: &mut H, op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo, n: usize) -> i64 {
-    let mut tiles = [[0 as c_long; 2]; 4];
+    let mut tiles = [[0_i32; 2]; 4];
     for (k, t) in tiles.iter_mut().enumerate().take(n) {
-        *t = [io.i[2 * k] as c_long, io.i[2 * k + 1] as c_long];
+        *t = [io.i[2 * k] as i32, io.i[2 * k + 1] as i32];
     }
     let saved = io.text;
     io.text = tiles.as_mut_ptr() as *const u8;
@@ -677,27 +676,23 @@ impl GoalSplitHost for FfiSplit<'_> {
         unsafe { (self.0.op)(self.0.context, op, a, b, io) }
     }
     fn read(&mut self, unit: u64, what: UnitRead) -> i64 {
-        // SAFETY: a goal body runs inside the C++ call that handed out the host, which holds the world
-        let token = unsafe { crate::world::WorldRead::begin() };
-        // SAFETY: the host's unit handles are live units (the C++ dereferenced them as such)
-        let u = unsafe { crate::world::UnitView::of(&token, unit) }.expect("a unit handle");
-        match what {
-            UnitRead::ActiveGroup => u.active_group_handle() as i64,
-            UnitRead::HitPoints => u.hit_points(),
-            UnitRead::ResourceAmount => u.resource_amount(),
-            UnitRead::ResourceType => u.resource_type() as i64,
-            UnitRead::CommandType => i64::from(u.command_type()),
-            UnitRead::GarrisonCount => i64::from(crate::world_field!(u.complex(), mGarrisonCount)),
-            UnitRead::CargoRoom => i64::from(crate::world_field!(u.complex(), mCargoRoom)),
-            UnitRead::IsDisabled => {
-                let v: bool = crate::world_field!(u.complex(), mIsDisabled);
-                i64::from(v)
+        crate::units::goal_obj::with_world_read(|token| {
+            let u = crate::units::rec::unit_view(token, unit).expect("a unit handle");
+            match what {
+                UnitRead::ActiveGroup => u.active_group_handle() as i64,
+                UnitRead::HitPoints => u.hit_points(),
+                UnitRead::ResourceAmount => u.resource_amount(),
+                UnitRead::ResourceType => u.resource_type() as i64,
+                UnitRead::CommandType => i64::from(u.command_type()),
+                UnitRead::GarrisonCount => i64::from(u.complex_fields().mGarrisonCount),
+                UnitRead::CargoRoom => i64::from(u.complex_fields().mCargoRoom),
+                UnitRead::IsDisabled => i64::from(u.complex_fields().mIsDisabled),
+                UnitRead::Animation => u.complex_fields().mAnimation as i64,
+                UnitRead::TileX => u.tile_xy().0,
+                UnitRead::TileY => u.tile_xy().1,
+                UnitRead::Id => i64::from(u.id()),
             }
-            UnitRead::Animation => crate::world_field!(u.complex(), mAnimation) as i64,
-            UnitRead::TileX => u.tile_xy().0,
-            UnitRead::TileY => u.tile_xy().1,
-            UnitRead::Id => i64::from(u.id()),
-        }
+        })
     }
     fn position(&mut self, unit: u64) -> [f32; 3] {
         crate::units::unit_geom::position_of(unit)

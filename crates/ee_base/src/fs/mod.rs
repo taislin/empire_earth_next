@@ -26,7 +26,7 @@ pub mod spec;
 pub use archive::{tokenize_star, Archive, FatEntry, ARCHIVE_IDENTIFIER, ARCHIVE_RESERVED, ARCHIVE_VERSION};
 pub use chunk::EeFsChunk;
 pub use cppfile::CppFile;
-pub use file::{EeFsFileOps, FsFile, FsWrite};
+pub use file::{FsFile, FsWrite};
 pub use memfile::EeFsMemFile;
 
 /// The `kError*` codes (`include/lle/LowLevelEngineCore.h`) that this crate returns; the C++ facades take them through

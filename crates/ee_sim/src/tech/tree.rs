@@ -19,7 +19,6 @@ pub const RESULT_ALREADY: i32 = 2;
 pub const RESULT_REFUSED: i32 = 9;
 
 /// A node's (`EETechTreeNode`, or an epoch's) state as the logic reads it.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeTechNode {
     pub id: i32,
@@ -41,7 +40,6 @@ pub struct EeTechNode {
 }
 
 /// The tree's epochs (`EETechTree`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeTechTreeState {
     pub current_epoch: i32,
@@ -92,7 +90,6 @@ pub fn initial_prerequisite_flags(prerequisites: &[i32; 4]) -> u8 {
 }
 
 /// What `SetPrerequisite` does to a node.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeTechPrerequisite {
     /// the node's new prerequisite flags
@@ -118,7 +115,6 @@ pub fn set_prerequisite(node: &EeTechNode, id: i32, epoch_count: i32) -> EeTechP
 }
 
 /// `EETechTreeNode::ResearchNode`'s decision (before its research delay counts down).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeTechResearch {
     /// 0 researched, 2 already researched, 9 not possible
@@ -166,7 +162,6 @@ pub fn research_epoch(epoch: &EeTechNode, tree: &EeTechTreeState) -> EeTechResea
 }
 
 /// An epoch's research counter (`EETechTreeEpoch`: `mCurrentSOL` toward `mRequiredSOL`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeTechEpochCounter {
     pub required: i32,
@@ -178,7 +173,6 @@ pub struct EeTechEpochCounter {
 }
 
 /// What `AddSOL` and `UpdateAvailability` do.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeTechEpochUpdate {
     /// the counter after the call
@@ -251,7 +245,6 @@ pub fn tree_research_after(
 
 /// The inputs of `EETechTreeNode::GetCost`. The C++ reads the world's factors only where the C++ read them (the
 /// unit-making fields only for a node that makes a unit).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeTechCostInput {
     /// the node's cost in the resource for the unit class (its per-class table or its own)
@@ -337,7 +330,6 @@ pub fn class_costs(costs: &[i32; 7], factor: f32) -> [i32; 7] {
 }
 
 /// One id of `EETechTree::GetChecksum`'s list (the nodes of every epoch, then the epochs).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeTechChecksumEntry {
     pub id: i32,
@@ -468,7 +460,6 @@ pub enum EeTechEpochStepKind {
 }
 
 /// One step of `ResearchToEpoch`, on the epoch at index `epoch`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EeTechEpochStep {
     pub step: EeTechEpochStepKind,
@@ -874,7 +865,6 @@ pub fn epoch_make_obsolete(epoch_id: i32, id: i32, epoch_obsolete: bool, current
 }
 
 /// `EETechTreeNode::SetObsolete(value, keep media)`'s decision.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeTechSetObsolete {
     /// The node's flag after.

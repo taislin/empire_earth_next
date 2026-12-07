@@ -44,7 +44,7 @@ impl<A: FnMut(u32, &[i32; 4]) -> i32> Fake<A> {
             self.lines.push((op, p, *i, *f));
             if op == EE_SCREENS_SETNX_TYPES_SELECTION || op == EE_SCREENS_SETNX_COLORS_SELECTION {
                 // SAFETY: p2 the composed op's selection
-                unsafe { *(p[2] as *mut c_ulong) = 4 };
+                unsafe { *(p[2] as *mut u32) = 4 };
             }
             if MAKERS.contains(&op) {
                 // SAFETY: p0 the composed op's out slot

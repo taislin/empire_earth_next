@@ -3,8 +3,6 @@
 //! toolkit or game call (`UI Events/EEScreens.cpp`). The events have no state of their own: the original's event
 //! objects held only their constructor's argument, which is the event's code here (one per value its creators pass).
 
-use core::ffi::c_long;
-
 use crate::screens::lobby_form::EE_SCREENS_GAME_LE_IS_CLIENT;
 use crate::screens::main_game_options::{EE_SCREENS_GAME_GO_USER_PAUSE, EE_SCREENS_GO_OPEN};
 use crate::screens::menus::{EE_SCREENS_OP_OPEN_EVENT, EE_SCREENS_OP_SHOW, EE_SCREENS_OP_SWITCH};
@@ -257,12 +255,12 @@ fn load_and_save<H: MainGameHost + ?Sized>(h: &mut H, mode: u32) {
 }
 
 /// One of the main game form's events; `None` for another form's, else its `ProcessEvent` result.
-pub fn dispatch<H: MainGameHost + ?Sized>(h: &mut H, event: u32) -> Option<c_long> {
+pub fn dispatch<H: MainGameHost + ?Sized>(h: &mut H, event: u32) -> Option<i32> {
     if !is_main_game_event(event) {
         return None;
     }
-    let mut result: c_long = 0;
-    let signed = |v: u32| v as i32 as c_long;
+    let mut result: i32 = 0;
+    let signed = |v: u32| v as i32;
     match event {
         EE_SCREENS_MG_CANCEL_UI_MODE => {
             if op(h, EE_SCREENS_GAME_MG_UI_STATE) != MG_UI_STATE_GATE {

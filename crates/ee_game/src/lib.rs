@@ -105,52 +105,37 @@ use ee_sim as _;
 /// imports C++): the record of the unit object (an `EEUnit*`'s address: ee_units' object index) into `out`; a unit
 /// the store has no record of (one out of every player's list) filled from the object by the store's own C++ fill.
 /// False for no object (always in a test binary, which has no store's host).
-///
-/// # Safety
-/// `out` must point to a writable record; `object` is 0 or a live unit.
-pub unsafe extern "C" fn ee_combat_store_unit_of(
-    object: u64,
-    out: *mut ee_sim::combat::store::EeCombatStoredUnit,
-) -> bool {
+pub fn ee_combat_store_unit_of(object: u64) -> Option<ee_sim::combat::store::EeCombatStoredUnit> {
     #[cfg(not(test))]
     {
         if object == 0 {
-            return false;
+            return None;
         }
         let r = match ee_sim::units::store::with_store(|s| s.by_object(object).copied()) {
             Some(r) => r,
             None => {
                 let mut r = ee_sim::units::store::EeUnitRecord::default();
-                // SAFETY: the C++ fills one record of the live unit
-                unsafe { host::ee_combat_host_unit_record(object, &mut r) };
+                host::ee_combat_host_unit_record(object, &mut r);
                 r
             }
         };
-        // SAFETY: the function's contract
-        unsafe { *out = combat_stored(&r) };
-        true
+        Some(combat_stored(&r))
     }
     #[cfg(test)]
     {
-        let _ = (object, out);
-        false
+        let _ = object;
+        None
     }
 }
 
 /// The bridge of the stats (ee_combat store.rs, ee_units stats.rs): the record of the stats object (an
-/// `EEUnitClassUpgrade*`'s address, a unit record's `stats`), read in place, into `out`. False for none (always
+/// `EEUnitClassUpgrade*`'s address, a unit record's `stats`), read in place. None for absent (always
 /// in a test binary).
-///
-/// # Safety
-/// `out` must point to a writable record.
-pub unsafe extern "C" fn ee_combat_store_stats_of(
-    object: u64,
-    out: *mut ee_sim::combat::store::EeCombatStoredStats,
-) -> bool {
+pub fn ee_combat_store_stats_of(object: u64) -> Option<ee_sim::combat::store::EeCombatStoredStats> {
     #[cfg(not(test))]
     {
-        let Some(s) = ee_sim::units::stats::stats_of(object) else { return false };
-        let stats = ee_sim::combat::store::EeCombatStoredStats {
+        let s = ee_sim::units::stats::stats_of(object)?;
+        Some(ee_sim::combat::store::EeCombatStoredStats {
             scale: s.scale,
             range: s.range,
             max_velocity: s.max_velocity,
@@ -161,49 +146,37 @@ pub unsafe extern "C" fn ee_combat_store_stats_of(
             healing_points: s.healing_points,
             armor: s.armor,
             can_fire_over_walls: s.can_fire_over_walls,
-        };
-        // SAFETY: the function's contract
-        unsafe { *out = stats };
-        true
+        })
     }
     #[cfg(test)]
     {
-        let _ = (object, out);
-        false
+        let _ = object;
+        None
     }
 }
 
-/// The bridge of the players' tables (ee_combat store.rs): the table of the player object (an `EEPlayer*`'s address)
-/// into `out`; one without a table read from the object by the C++. False for no object (always in a test binary).
-///
-/// # Safety
-/// `out` must point to a writable table; `object` is 0 or a live player.
-pub unsafe extern "C" fn ee_combat_store_player_of(
-    object: u64,
-    out: *mut ee_sim::combat::store::EeCombatStoredPlayer,
-) -> bool {
+/// The bridge of the players' tables (ee_combat store.rs): the table of the player object (an `EEPlayer*`'s address);
+/// one without a table read from the object by the C++. None for no object (always in a test binary).
+pub fn ee_combat_store_player_of(object: u64) -> Option<ee_sim::combat::store::EeCombatStoredPlayer> {
     #[cfg(not(test))]
     {
         if object == 0 {
-            return false;
+            return None;
         }
         let table = match ee_sim::units::players::with_players(|p| p.get(object).copied()) {
             Some(p) => ee_sim::combat::store::EeCombatStoredPlayer { id: p.id, enemies: p.enemies },
             None => {
                 let mut t = ee_sim::combat::store::EeCombatStoredPlayer::default();
-                // SAFETY: the C++ reads the live player's id and 17 stances
-                unsafe { host::ee_combat_host_player_table(object, &mut t.id, t.enemies.as_mut_ptr()) };
+                host::ee_combat_host_player_table(object, &mut t.id, &mut t.enemies);
                 t
             }
         };
-        // SAFETY: the function's contract
-        unsafe { *out = table };
-        true
+        Some(table)
     }
     #[cfg(test)]
     {
-        let _ = (object, out);
-        false
+        let _ = object;
+        None
     }
 }
 
@@ -305,31 +278,78 @@ pub unsafe fn ee_rust_init(log: unsafe extern "C" fn(line: *const c_char)) {
     ee_sim::world::game_hooks::register(ee_sim::world::game_hooks::GameHooks {
         world_unit: world_unit_hook,
         after_load: physics::after_load_rust,
-        rts_free_node: |unit| rts::units::ffi::ee_rts_unit_free_node(unit as usize as *mut core::ffi::c_void),
-        rts_reset: |unit| rts::units::ffi::ee_rts_unit_reset(unit as usize as *mut core::ffi::c_void),
+        after_load_world: physics::after_load_world_rust,
+        rts_free_node: |unit| {
+            rts::units::ffi::ee_rts_unit_free_node(core::ptr::with_exposed_provenance_mut::<core::ffi::c_void>(
+                unit as usize,
+            ))
+        },
+        rts_reset: |unit| {
+            rts::units::ffi::ee_rts_unit_reset(core::ptr::with_exposed_provenance_mut::<core::ffi::c_void>(
+                unit as usize,
+            ))
+        },
         rts_initialize: |unit, linked| {
             rts::units::ffi::ee_rts_unit_initialize(
-                unit as usize as *mut core::ffi::c_void,
-                linked as core::ffi::c_long,
+                core::ptr::with_exposed_provenance_mut::<core::ffi::c_void>(unit as usize),
+                linked as i32,
             )
         },
         msg_group_command: |group, target, player_id, command, queue| {
             gamecpp::message::ee_gamecpp_msg_group_command(
-                group as usize as *mut core::ffi::c_void,
-                target as usize as *mut core::ffi::c_void,
-                player_id as core::ffi::c_ulong,
-                command as core::ffi::c_long,
-                queue as core::ffi::c_long,
+                core::ptr::with_exposed_provenance_mut::<core::ffi::c_void>(group as usize),
+                core::ptr::with_exposed_provenance_mut::<core::ffi::c_void>(target as usize),
+                player_id,
+                command,
+                queue,
             )
         },
         player_kill_unit: |player, unit| {
             rts::units::ffi::ee_rts_player_kill_unit(
-                player as usize as *mut core::ffi::c_void,
-                unit as usize as *mut core::ffi::c_void,
+                core::ptr::with_exposed_provenance_mut::<core::ffi::c_void>(player as usize),
+                core::ptr::with_exposed_provenance_mut::<core::ffi::c_void>(unit as usize),
                 false,
             )
         },
         scenario_world: gamecpp::scenario_world::answer,
+        world_read: |caller, f| sim_world::with_world_at(caller, |w| f(w)),
+        world_write: |caller, f| sim_world::with_world_mut_at(caller, |w| f(w)),
+        world_address: || gamecpp::records::g_world() as u64,
+        world_rts_fields: |w| {
+            core::ptr::with_exposed_provenance(w as usize + core::mem::offset_of!(gamecpp::global_objects::WorldM, rts))
+        },
+        world_fields: |w| {
+            core::ptr::with_exposed_provenance_mut(
+                w as usize + core::mem::offset_of!(gamecpp::global_objects::WorldM, fields),
+            )
+        },
+        world_game_options: |w| w + core::mem::offset_of!(gamecpp::global_objects::WorldM, mGameOptions) as u64,
+        world_lobby_options: |w| w + core::mem::offset_of!(gamecpp::global_objects::WorldM, mLobbyOptions) as u64,
+        world_units_first: || gamecpp::records::world_units_first() as u64,
+        is_world_units_head: |link| gamecpp::app_direct::dummy_head(link as usize) != 0,
+        tech_host: tech_tree::host::ee_gamecpp_tech_host,
+        physics_ptr: || gamecpp::globals::get!(gPhysics) as usize as u64,
+        physics_saved: || {
+            let p = gamecpp::globals::get!(gPhysics) as usize;
+            if p == 0 {
+                core::ptr::null()
+            } else {
+                core::ptr::with_exposed_provenance(p + core::mem::offset_of!(physics::EePhysicsObject, saved))
+            }
+        },
+        physics_generate: physics::random_generate,
+        effect_detail: || gamecpp::global_objects::with_pref(|p| p.mEffectDetail as u32),
+        graphic_effect_fields: |fx| {
+            core::ptr::with_exposed_provenance(
+                fx as usize + core::mem::offset_of!(preload_media::EeGameGraphicEffect, fields),
+            )
+        },
+        graphic_object_fields: |obj| {
+            core::ptr::with_exposed_provenance_mut(
+                obj as usize + core::mem::offset_of!(preload_media::EeGameGraphicObject, fields),
+            )
+        },
+        sound_sample_id: |sound| preload_media::sound_sample_id(sound as usize),
     });
     // the game's list box classes' overrides (ee_ui listobj.rs EeUiListKind: screens list_kinds.rs)
     #[cfg(not(test))]
@@ -373,7 +393,7 @@ pub unsafe fn ee_rust_init(log: unsafe extern "C" fn(line: *const c_char)) {
 /// `gWorld.GetUnit(id)` for ee_sim (rts/world.rs).
 #[cfg(not(test))]
 fn world_unit_hook(id: u32) -> usize {
-    rts::world::g_world_unit(id as std::os::raw::c_ulong)
+    rts::world::g_world_unit(id)
 }
 
 /// A game message's unit order (ee_netmsg bodies.rs) by the units lane's body for it (ee_units ffi.rs): the sender (or
@@ -405,7 +425,7 @@ fn unit_order(player: u64, group: u64, order: ee_sim::netmsg::bodies::Order) -> 
         LoadTransport { transport, passenger } => ee_units_load_transport(p, g, transport, passenger),
         PathTo { mut x, mut y, facing, forced, rotating, queued, group_movement } => {
             // SAFETY: two locals for the call
-            unsafe { ee_units_path_to(p, g, &mut x, &mut y, facing, forced, rotating, queued, group_movement) };
+            ee_units_path_to(p, g, &mut x, &mut y, facing, forced, rotating, queued, group_movement);
             return (x, y);
         }
         Patrol { target } => ee_units_patrol(p, g, target),
@@ -530,6 +550,7 @@ pub mod sim_driver;
 pub mod fixture;
 // the game log (ee/EEGameLog.h): Logs/game-<time>.log's lines
 pub mod game_log;
+pub mod iced_ui;
 // the computer player's engine per seat and the AI manifest (ee/EECPEngine.h)
 pub mod cp_engine;
 // the capture's tile sight record, TSGT (TEST ONLY; ee/EESightCapture.h)
@@ -563,6 +584,8 @@ pub mod path_host;
 // the table of the game's functions the simulation calls (ee_sim host.rs), registered by ee_rust_init
 #[cfg(not(test))]
 mod sim_host;
+// game-side ownership of the simulation World (Phase 3 WP0)
+pub mod sim_world;
 // the continent manager's host (was EEAIContinentSave.cpp; player/tech round 8)
 pub mod continent_host;
 // the next engine's host and the seats' engine (was EECPNext.cpp; player/tech round 8)

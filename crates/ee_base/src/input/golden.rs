@@ -43,7 +43,7 @@ fn replay(text: &str) -> (usize, usize, Option<String>) {
             }
             "isacq" => Some(format!("isacq {} = {}", f[1], devices[d(1)].is_acquired() as i32)),
             "data" => {
-                let count: c_ulong = num(f[2]);
+                let count: u32 = num(f[2]);
                 let null = f[3] == "1";
                 let mut out = vec![EeInputRecord::default(); 400];
                 let (result, n) = devices[d(1)].get_data(if null { None } else { Some(&mut out) }, count);

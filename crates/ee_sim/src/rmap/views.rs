@@ -5,53 +5,48 @@
 // c_long/c_ulong are 32 bits on Windows
 #![allow(clippy::unnecessary_cast)]
 
-use std::os::raw::c_long;
+use crate::world::game_hooks::with_world;
 
-use crate::world::view::{ClassView, MapView, PlayerView, TileView, UnitView, WorldRead};
-use crate::world_field as get;
-
-/// `f` over a read token.
-fn read<R>(f: impl FnOnce(&WorldRead) -> R) -> R {
-    // SAFETY: the random map runs on the thread that makes the map, inside the C++ call that holds it
-    let t = unsafe { WorldRead::begin() };
-    f(&t)
+/// `f` on the map `map` (default when `map` is 0 or absent).
+fn with_map<R: Default>(map: usize, f: impl FnOnce(&crate::world::map::Map) -> R) -> R {
+    with_world(|w| w.map().filter(|m| map == 0 || m.as_handle() == map as u64).map_or_else(R::default, f))
 }
 
 /// The map `map`'s `GetTile((unsigned long)x, (unsigned long)y)` (0: off the map).
 pub fn tile(map: usize, x: i64, y: i64) -> usize {
-    // SAFETY: the map the random map makes, live through the call
-    read(|t| unsafe { MapView::of(t, map as u64) }.and_then(|m| m.tile(x, y)).map_or(0, |k| k.handle() as usize))
+    with_map(map, |m| m.tile(x, y).map_or(0, |k| k.as_handle() as usize))
 }
 
 /// The map's `mL195610`, `mL195614` (its rows and columns of tiles) and `mSize`.
 pub fn dimensions(map: usize) -> (i64, i64, i64) {
-    // SAFETY: as [`tile`]
-    read(|t| {
-        unsafe { MapView::of(t, map as u64) }
-            .map_or((0, 0, 0), |m| (get!(m.rts(), mL195610) as i64, get!(m.rts(), mL195614) as i64, m.size()))
-    })
+    with_map(map, |m| (m.rts.mL195610 as i64, m.rts.mL195614 as i64, m.size()))
 }
 
 /// The tile `tile`'s `mTerrainType`, `GetHeight()`, and its first unit (`mUnits ? mUnits->mUnit : 0`; None: no
 /// unit node).
 pub fn tile_state(tile: usize) -> (i32, f32, Option<usize>) {
-    // SAFETY: a tile of the live map
-    read(|t| {
-        unsafe { TileView::of(t, tile as u64) }.map_or((0, 0.0, None), |k| {
-            let first = k.units().next().map(|u| u.map_or(0, |u| u.handle() as usize));
-            (k.terrain_type() as i32, k.height(), first)
-        })
+    with_world(|w| {
+        w.map()
+            .and_then(|m| m.array_index_of_handle(tile as u64).and_then(|i| m.tile_by_array_index(i as usize)))
+            .map_or((0, 0.0, None), |k| {
+                let first = k.units().first().map(|&u| u as usize);
+                (k.terrain_type() as i32, k.height(), first)
+            })
     })
 }
 
 /// `EEUnitClassCount()`.
 pub fn class_count() -> u32 {
-    read(|t| ClassView::count(t) as u32)
+    crate::world::unit_class::class_table_len() as u32
 }
 
 /// `gUnitClassTable[index]` (0: none).
 pub fn class(index: i64) -> usize {
-    read(|t| if index < 0 { None } else { ClassView::by_index(t, index as usize) }.map_or(0, |k| k.handle() as usize))
+    if index < 0 {
+        0
+    } else {
+        crate::world::unit_class::class_handle_at(index as usize).unwrap_or(0) as usize
+    }
 }
 
 /// A class's members the random map reads.
@@ -67,16 +62,17 @@ pub struct RmapClassReads {
 
 /// The class `class`'s members.
 pub fn class_of(class: usize) -> RmapClassReads {
-    // SAFETY: a class of the table
-    read(|t| {
-        unsafe { ClassView::of(t, class as u64) }.map_or(RmapClassReads::default(), |k| RmapClassReads {
-            enabled: get!(k.fields(), mIsEnabled),
-            tile_size: k.tile_size() as i32,
-            is_wall: k.wall(),
-            ai_kind: k.ai_kind() as i32,
-            terrain_types: get!(k.fields(), mTerrainTypes),
-        })
+    crate::units::rec::with_class(class as u64, |k| {
+        let f = &k.unit_class().fields;
+        RmapClassReads {
+            enabled: f.mIsEnabled,
+            tile_size: f.mTileSize as i32,
+            is_wall: f.mIsWall,
+            ai_kind: f.mAIKind as i32,
+            terrain_types: f.mTerrainTypes,
+        }
     })
+    .unwrap_or_default()
 }
 
 /// A unit's members the random map reads.
@@ -94,60 +90,67 @@ pub struct RmapUnitReads {
 
 /// The unit `unit`'s members.
 pub fn unit(unit: usize) -> RmapUnitReads {
-    // SAFETY: a unit the random map placed, live
-    read(|t| {
-        unsafe { UnitView::of(t, unit as u64) }.map_or(RmapUnitReads::default(), |u| {
-            let complex = u.complex_unit();
+    with_world(|w| {
+        w.units().get_by_handle(unit as u64).map_or(RmapUnitReads::default(), |u| {
+            let complex = u.unit.mComplexUnit.and_then(|id| w.units().get(id));
             RmapUnitReads {
-                complex: complex.map_or(0, |c| c.handle() as usize),
-                player: u.player().map_or(0, |p| p.handle() as usize),
-                class: u.class().map_or(0, |k| k.handle() as usize),
-                resource_type: u.resource_type() as c_long as i32,
-                resource_amount: u.resource_amount(),
-                paid_for: complex.is_some_and(|c| get!(c.complex(), mIsPaidFor)),
+                complex: complex.map_or(0, |c| c.as_handle() as usize),
+                player: u.rts.mPlayer.map_or(0, |p| w.player_handle(p) as usize),
+                class: crate::units::rec::class_handle(u.unit.mUnitClass) as usize,
+                resource_type: u.unit.mResourceType as i32,
+                resource_amount: u.unit.mResourceAmount as i64,
+                paid_for: complex.is_some_and(|c| c.complex.mIsPaidFor),
             }
         })
     })
 }
 
+/// `f` on the player `player` (default when `player` is 0).
+fn with_player<R: Default>(player: usize, f: impl FnOnce(&crate::world::Player) -> R) -> R {
+    with_world(|w| w.player_id_of_addr(player).and_then(|id| w.player(id)).map_or_else(R::default, f))
+}
+
 /// The player `player`'s `mPlayerID` and `mEnemies[id]`.
 pub fn player_id(player: usize) -> i64 {
-    // SAFETY: a player of the game
-    read(|t| unsafe { PlayerView::of(t, player as u64) }.map_or(0, |p| p.id() as i64))
+    with_player(player, |p| p.rts.mPlayerID as i64)
 }
 
 pub fn player_enemy(player: usize, id: i64) -> i64 {
-    // SAFETY: as above
-    read(|t| unsafe { PlayerView::of(t, player as u64) }.map_or(0, |p| p.enemy(id as usize) as i64))
+    with_player(player, |p| p.saved.mEnemies.get(id as usize).copied().unwrap_or(0) as i64)
+}
+
+/// The player `player`'s `mMaxStartingCitizens`.
+pub fn player_max_starting_citizens(player: usize) -> i32 {
+    with_player(player, |p| p.fields.mMaxStartingCitizens)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::layout::with_test_layout;
-    use crate::world::view_tests::{addr, fake_layout, fixture};
+    use crate::world::view::with_test_world_offsets;
+    use crate::world::view_tests::{addr, fake_world_offsets, fixture};
 
     #[test]
     fn the_map_tiles_classes_units_and_players_from_the_views() {
         let f = fixture();
-        let _guard = with_test_layout(fake_layout());
-        let map = addr(&*f.map);
+        let _guard = with_test_world_offsets(fake_world_offsets(0));
+        let map = f.map_addr;
         assert_eq!(dimensions(map), (7, 8, 2));
         assert_eq!(tile(map, 1, 0), 0);
         assert_eq!(tile(map, -1, 0), 0);
         let t0 = tile(map, 0, 0);
         assert_eq!(t0, f.tile_array[0]);
-        assert_eq!(tile_state(t0), (1, 0.0, Some(addr(&*f.tree))));
+        assert_eq!(tile_state(t0), (1, 0.0, Some(f.tree_addr)));
         assert_eq!(tile_state(tile(map, 1, 1)), (3, 1.0, None));
         let k = addr(&*f.class);
         let c = class_of(k);
         assert_eq!((c.is_wall, c.tile_size, c.enabled), (true, 0, false));
-        let soldier = unit(addr(&*f.soldier));
-        assert_eq!((soldier.complex, soldier.class, soldier.player), (addr(&*f.soldier), k, addr(&*f.player)));
-        let tree = unit(addr(&*f.tree));
+        let soldier = unit(f.soldier_addr);
+        assert_eq!((soldier.complex, soldier.class, soldier.player), (f.soldier_addr, k, f.player_addr));
+        let tree = unit(f.tree_addr);
         assert_eq!((tree.complex, tree.resource_type, tree.resource_amount, tree.paid_for), (0, 2, 300, false));
-        let p = addr(&*f.player);
+        let p = f.player_addr;
         assert_eq!((player_id(p), player_enemy(p, 2), player_enemy(p, 3)), (1, 1, 0));
-        assert_eq!((class_count(), class(0)), (0, 0));
+        assert_eq!((class_count(), class(0)), (1, k));
     }
 }

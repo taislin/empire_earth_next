@@ -17,8 +17,6 @@
 // (the casts of the C `unsigned long`s are no-ops on Windows and conversions on LP64)
 #![allow(clippy::unnecessary_cast)]
 
-use core::ffi::{c_long, c_ulong};
-
 use ee_sim::scenario::fields::EeScenarioObjectFields;
 use ee_sim::scenario::lists::*;
 
@@ -652,7 +650,7 @@ pub fn fill_area_object(x: &mut Trgx, label: usize, combo: usize, areas: bool) {
 // -------------------------------------------------------------------------------------------- the tech names
 
 /// `SeetTechName`: a technology's name in the editor (its unit class's name when it makes one).
-pub fn tech_name(x: &mut Trgx, id: c_long) -> Vec<u8> {
+pub fn tech_name(x: &mut Trgx, id: i32) -> Vec<u8> {
     let node = find(x, EE_SCREENS_SEETX_TECH_NODE, 0, 0, [id as i32, 0, 0, 0]);
     if node == 0 {
         return Vec::new();
@@ -667,7 +665,7 @@ pub fn tech_name(x: &mut Trgx, id: c_long) -> Vec<u8> {
 }
 
 /// `SeetTechNameLess`: the names' multibyte order (`UWCompare < 0`).
-pub fn tech_less(x: &mut Trgx, a: c_long, b: c_long) -> bool {
+pub fn tech_less(x: &mut Trgx, a: i32, b: i32) -> bool {
     let (a, b) = (tech_name(x, a), tech_name(x, b));
     mbs_less(&a, &b)
 }
@@ -680,11 +678,11 @@ pub fn mbs_less(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// `EESETSOUnitTypeNameLess`: type 0 first, then the classes by name (a missing class's name empty).
-pub fn unit_type_less(x: &mut Trgx, a: c_ulong, b: c_ulong) -> bool {
+pub fn unit_type_less(x: &mut Trgx, a: u32, b: u32) -> bool {
     if a == 0 {
         return true;
     }
-    let name = |x: &mut Trgx, t: c_ulong| {
+    let name = |x: &mut Trgx, t: u32| {
         if st(x, EE_SCREENS_SEETX_CLASS_EXISTS, [0; 3], [t as i32, 0, 0, 0]) != 0 {
             let id = st(x, EE_SCREENS_SEETX_CLASS_NAME_ID, [0; 3], [t as i32, 0, 0, 0]);
             string_new(x, id)
@@ -915,7 +913,7 @@ pub fn seet(x: &mut Trgx, condition: bool, op: u32, p: [usize; 3], i: &mut [i32;
             st(x, EE_SCREENS_SEETX_TECHS_CLEAR, [0; 3], [0; 4]);
             st(x, EE_SCREENS_SEETX_TECHS_NODE_IDS, [0; 3], [0; 4]);
             let mut epoch = 0;
-            while epoch < st(x, EE_SCREENS_SEETX_EPOCH_COUNT, [0; 3], [0; 4]) as c_ulong {
+            while epoch < st(x, EE_SCREENS_SEETX_EPOCH_COUNT, [0; 3], [0; 4]) as u32 {
                 st(x, EE_SCREENS_SEETX_TECHS_PUSH, [0; 3], [epoch as i32, 0, 0, 0]);
                 epoch += 1;
             }
@@ -935,15 +933,15 @@ pub fn seet(x: &mut Trgx, condition: bool, op: u32, p: [usize; 3], i: &mut [i32;
         }
         EE_SCREENS_SEET_OP_TECH_LINE => {
             let node = find(x, EE_SCREENS_SEETX_TECH_NODE, 0, 0, [i[2], 0, 0, 0]);
-            let mut t = tech_name(x, i[2] as c_long);
+            let mut t = tech_name(x, i[2] as i32);
             if node != 0 && c_str(&t) == b"FONTS" {
-                let id = st(x, EE_SCREENS_SEETX_NODE_ID, [node, 0, 0], [0; 4]) as c_long;
+                let id = st(x, EE_SCREENS_SEETX_NODE_ID, [node, 0, 0], [0; 4]) as i32;
                 t = format!("BAD Node {id} - (name not available in release)").into_bytes();
             }
             out(&t)
         }
         EE_SCREENS_SEET_OP_TECH_NAME => {
-            let t = tech_name(x, i[2] as c_long);
+            let t = tech_name(x, i[2] as i32);
             out(&t)
         }
         EE_SCREENS_SEET_OP_TSCREEN => {
@@ -1106,7 +1104,7 @@ pub fn seob(x: &mut Trgx, op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32
             st(x, EE_SCREENS_SEOBX_TYPES_CLEAR, [0; 3], [0; 4]);
             st(x, EE_SCREENS_SEOBX_TYPES_PUSH, [0; 3], [0; 4]);
             let mut t = 1;
-            while t < st(x, EE_SCREENS_SEETX_CLASS_COUNT, [0; 3], [0; 4]) as c_ulong {
+            while t < st(x, EE_SCREENS_SEETX_CLASS_COUNT, [0; 3], [0; 4]) as u32 {
                 let n = t as i32;
                 if st(x, EE_SCREENS_SEETX_CLASS_EXISTS, [0; 3], [n, 0, 0, 0]) != 0
                     && st(x, EE_SCREENS_SEETX_CLASS_CATEGORY, [0; 3], [n, 0, 0, 0]) != CATEGORY_PROJECTILE
@@ -1182,7 +1180,7 @@ pub fn seob(x: &mut Trgx, op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32
             match seob_flag(r, i[1]) {
                 Some(b) => *b = i[2] != 0,
                 // (a none selection is all ones, as the original's unsigned long)
-                None => *seob_field(r, i[1]) = i[2] as c_long as c_ulong,
+                None => *seob_field(r, i[1]) = i[2] as i32 as u32,
             }
             0
         }
@@ -1221,7 +1219,7 @@ pub fn seob(x: &mut Trgx, op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32
             let mut name = Vec::new();
             st(x, EE_SCREENS_TRGX_R_LIST_CLEAR, [list, 0, 0], [0; 4]);
             let count = st(x, EE_SCREENS_SEOBX_SELECTED_COUNT, [editor, 0, 0], [0; 4]);
-            for k in 0..count as c_ulong {
+            for k in 0..count as u32 {
                 let id = st(x, EE_SCREENS_SEOBX_SELECTED_NAME_ID, [editor, 0, 0], [k as i32, 0, 0, 0]);
                 if let Some(t) = string(x, id) {
                     name = t;
@@ -1277,7 +1275,7 @@ fn seob_flag(o: &mut EeScenarioObjectFields, field: i32) -> Option<&mut bool> {
 }
 
 /// The object's number field `field` (`EE_SCREENS_SEOB_F_*`, a flag aside).
-fn seob_field(o: &mut EeScenarioObjectFields, field: i32) -> &mut c_ulong {
+fn seob_field(o: &mut EeScenarioObjectFields, field: i32) -> &mut u32 {
     match field {
         EE_SCREENS_SEOB_F_OWNER => &mut o.mOwner,
         EE_SCREENS_SEOB_F_FAMILY => &mut o.mFamily,
@@ -1433,10 +1431,10 @@ pub fn setr(x: &mut Trgx, op: u32, p: [usize; 3], i: &mut [i32; 4]) -> Option<i3
 
 /// `EESETriggerJump`: the trigger screen's tab of the entry right-clicked in a combo box opened (which tab and entry:
 /// `ee_screens_trigger_jump`), the tab's radio checked without its event.
-pub fn trigger_jump(x: &mut Trgx, kind: c_ulong, selection: c_ulong) {
+pub fn trigger_jump(x: &mut Trgx, kind: u32, selection: u32) {
     let tab = find(x, EE_SCREENS_SETRX_TRIGGER_TAB, 0, 0, [0; 4]);
-    let count = st(x, EE_SCREENS_SETRX_CONDITION_COUNT, [0; 3], [0; 4]) as c_ulong;
-    let mut object: c_ulong = 0;
+    let count = st(x, EE_SCREENS_SETRX_CONDITION_COUNT, [0; 3], [0; 4]) as u32;
+    let mut object: u32 = 0;
     while object < count && st(x, EE_SCREENS_SETRX_CONDITION_IS_OBJECT, [0; 3], [object as i32, 0, 0, 0]) == 0 {
         object += 1;
     }
@@ -1446,7 +1444,7 @@ pub fn trigger_jump(x: &mut Trgx, kind: c_ulong, selection: c_ulong) {
     else {
         return;
     };
-    let (screen, entry) = (screen as c_long, entry as u32 as i32);
+    let (screen, entry) = (screen as i32, entry as u32 as i32);
     let button = find(x, EE_SCREENS_TRGX_R_SETS_CONTROL, tab, 0, [SETS_TAB, screen as i32, 0, 0]);
     let event = find(x, EE_SCREENS_TRGX_R_TRIGGER_EVENT, button, 0, [TRIGGER_CHECKED, 0, 0, 0]);
     if event != 0 {
@@ -1479,7 +1477,7 @@ pub fn sets(x: &mut Trgx, op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32
     };
     Some(match op {
         EE_SCREENS_SETS_OP_TAB => {
-            let k = i[1] as c_ulong;
+            let k = i[1] as u32;
             let t = string_new(x, IDS_TRIGGER_SCREEN_TAB_FIRST + k as i32);
             let left = k as f32 * 60.0 + 4.0;
             let tab = {

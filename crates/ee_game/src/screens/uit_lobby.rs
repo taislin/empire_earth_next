@@ -6,8 +6,6 @@
 // (`c_ulong` is `u32` on Windows and `u64` on LP64: the casts between it and the calls' numbers stay)
 #![allow(clippy::unnecessary_cast)]
 
-use core::ffi::c_ulong;
-
 use ee_data::world_constants::EEWorldConstant;
 use ee_sim::app::options_fields::EeAppOptionsPlayerFields;
 use ee_ui::bgtableobj::EeUiBgTableFields;
@@ -34,16 +32,16 @@ pub(crate) fn lobby_set_variant(v: u32) {
     records::lobby_options().mVariant = v as _;
 }
 pub(crate) fn lobby_player_set_type(i: u32, v: u32) {
-    slot(i).mType = v as c_ulong;
+    slot(i).mType = v as u32;
 }
 pub(crate) fn lobby_player_set_slot(i: u32, v: u32) {
-    slot(i).mSlot = v as c_ulong;
+    slot(i).mSlot = v as u32;
 }
 pub(crate) fn lobby_player_set_color(i: u32, v: u32) {
-    slot(i).mColor = v as c_ulong;
+    slot(i).mColor = v as u32;
 }
 pub(crate) fn lobby_player_set_citizens(i: u32, v: u32) {
-    slot(i).mStartingCitizens = v as c_ulong;
+    slot(i).mStartingCitizens = v as u32;
 }
 pub(crate) fn lobby_player_set_local(i: u32, v: bool) {
     slot(i).mIsLocal = v;

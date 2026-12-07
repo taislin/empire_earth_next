@@ -40,7 +40,6 @@ const CORNER_X: [f32; 4] = [-1.0, 1.0, 1.0, -1.0];
 const CORNER_Y: [f32; 4] = [1.0, 1.0, -1.0, -1.0];
 
 /// The nuclear explosion's and the energy wave's state beyond the aged record's (the wave's age is `aged.age`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxEffectBlast {
     /// the explosion's `mFlash` (0..1 over the duration) and `mRise` (0..1 over param 1), both saved, and the draw's
@@ -61,7 +60,6 @@ pub struct EeGfxEffectBlast {
 
 /// A unit's tile facts (the nuclear explosion's place off the map): on the map (`mTileNode`), the class's tile size
 /// and the unit's tile, as floats.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxUnitTile {
     pub on_map: bool,

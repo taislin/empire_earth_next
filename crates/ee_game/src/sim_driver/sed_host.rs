@@ -6,7 +6,7 @@
 //! (ee_screens) called directly.
 
 use crate::gamecpp as gc;
-use std::ffi::{c_long, c_ulong, c_void, CStr, CString};
+use std::ffi::{c_void, CStr, CString};
 
 /// The host operations (`p` the object, `a` and `f` the integer and float arguments, `s` a text). A pointer is
 /// answered as an integer (a control as its `UIControl*`, an action as its `EEAction*`).
@@ -284,17 +284,13 @@ pub enum EeSimDriverSed {
 use EeSimDriverSed as O;
 
 /// `kControlTriggerRangeChanged`, `kControlTriggerSelectionChanged`, `kControlTriggerButtonUp` (lle/UIControl.h).
-pub(crate) const TRIGGER_RANGE_CHANGED: c_ulong = 0x3e8;
-pub(crate) const TRIGGER_SELECTION_CHANGED: c_ulong = 0x3eb;
-pub(crate) const TRIGGER_BUTTON_UP: c_ulong = 0x3f0;
+pub(crate) const TRIGGER_RANGE_CHANGED: u32 = 0x3e8;
+pub(crate) const TRIGGER_SELECTION_CHANGED: u32 = 0x3eb;
+pub(crate) const TRIGGER_BUTTON_UP: u32 = 0x3f0;
 
 /// cbindgen:ignore
 mod sys {
-
     pub(crate) use ee_sim::units::ghost_body::game::ee_units_ghost_body;
-    extern "C" {
-        // ee_sim units (an export of a private module)
-    }
 }
 
 // the editor's Rust objects (ee_screens; their declarations with plain pointers)
@@ -330,152 +326,176 @@ mod screens_sys {
         let _ = (g, slot, x, y, p);
         fwd!(crate::screens::editor_groups_ffi::ee_screens_segr_call(g as *const _, slot, x, y, p as *mut c_void))
     }
-    pub unsafe fn ee_screens_sets_call(tab: usize, what: u32, a: u32, x: f32, y: f32, p: usize) {
+    pub fn ee_screens_sets_call(tab: usize, what: u32, a: u32, x: f32, y: f32, p: usize) {
         let _ = (tab, what, a, x, y, p);
         fwd!(unsafe {
             crate::screens::editor_tscreen_ffi::ee_screens_sets_call(tab as *const _, what, a, x, y, p as *mut c_void)
         })
     }
-    pub unsafe fn ee_screens_sets_control(tab: usize, what: u32, a: u32) -> usize {
+    pub fn ee_screens_sets_control(tab: usize, what: u32, a: u32) -> usize {
         let _ = (tab, what, a);
         fwd!(unsafe { crate::screens::editor_tscreen_ffi::ee_screens_sets_control(tab as *const _, what, a) as usize })
     }
-    pub unsafe fn ee_screens_sets_sub(tab: usize, k: u32, selection: *mut i32, has: *mut bool) -> usize {
-        let _ = (tab, k, selection, has);
+    pub fn ee_screens_sets_sub(tab: usize, k: u32, selection: Option<&mut i32>, has: Option<&mut bool>) -> usize {
+        let _ = (tab, k, &selection, &has);
         fwd!(unsafe {
-            crate::screens::editor_tscreen_ffi::ee_screens_sets_sub(tab as *const _, k, selection, has) as usize
+            let sel_p = selection.map_or(std::ptr::null_mut(), core::ptr::from_mut);
+            let has_p = has.map_or(std::ptr::null_mut(), core::ptr::from_mut);
+            crate::screens::editor_tscreen_ffi::ee_screens_sets_sub(tab as *const _, k, sel_p, has_p) as usize
         })
     }
-    pub unsafe fn ee_screens_sets_sub_op(tab: usize, k: u32, what: u32, a: u32, b: u32) -> u32 {
+    pub fn ee_screens_sets_sub_op(tab: usize, k: u32, what: u32, a: u32, b: u32) -> u32 {
         let _ = (tab, k, what, a, b);
         fwd!(unsafe { crate::screens::editor_tscreen_ffi::ee_screens_sets_sub_op(tab as *const _, k, what, a, b) })
     }
-    pub unsafe fn ee_screens_sets_sub_call(tab: usize, k: u32, slot: i32, x: f32, y: f32) {
+    pub fn ee_screens_sets_sub_call(tab: usize, k: u32, slot: i32, x: f32, y: f32) {
         let _ = (tab, k, slot, x, y);
         fwd!(unsafe { crate::screens::editor_tscreen_ffi::ee_screens_sets_sub_call(tab as *const _, k, slot, x, y) })
     }
-    pub unsafe fn ee_screens_seun_call(tab: usize, what: u32, a: i32, x: f32, y: f32, p: usize) {
+    pub fn ee_screens_seun_call(tab: usize, what: u32, a: i32, x: f32, y: f32, p: usize) {
         let _ = (tab, what, a, x, y, p);
         fwd!(unsafe {
             crate::screens::editor_unit_ffi::ee_screens_seun_call(tab as *const _, what, a, x, y, p as *mut c_void)
         })
     }
-    pub unsafe fn ee_screens_seun_get(tab: usize, what: u32) -> i32 {
+    pub fn ee_screens_seun_get(tab: usize, what: u32) -> i32 {
         let _ = (tab, what);
         fwd!(unsafe { crate::screens::editor_unit_ffi::ee_screens_seun_get(tab as *const _, what) })
     }
-    pub unsafe fn ee_screens_seun_angle(tab: usize) -> f32 {
+    pub fn ee_screens_seun_angle(tab: usize) -> f32 {
         let _ = tab;
         fwd!(unsafe { crate::screens::editor_unit_ffi::ee_screens_seun_angle(tab as *const _) })
     }
-    pub unsafe fn ee_screens_seun_set_under_mouse(tab: usize, unit: i32) {
+    pub fn ee_screens_seun_set_under_mouse(tab: usize, unit: i32) {
         let _ = (tab, unit);
         fwd!(unsafe { crate::screens::editor_unit_ffi::ee_screens_seun_set_under_mouse(tab as *const _, unit) })
     }
-    pub unsafe fn ee_screens_sepl_control(screen: usize, row: u32, which: u32) -> usize {
+    pub fn ee_screens_sepl_control(screen: usize, row: u32, which: u32) -> usize {
         let _ = (screen, row, which);
         fwd!(unsafe {
             crate::screens::editor_players_ffi::ee_screens_sepl_control(screen as *const _, row, which) as usize
         })
     }
-    pub unsafe fn ee_screens_secd_handle(screen: usize, which: u32) -> usize {
+    pub fn ee_screens_secd_handle(screen: usize, which: u32) -> usize {
         let _ = (screen, which);
         fwd!(unsafe {
             crate::screens::editor_subscreens_ffi::ee_screens_secd_handle(screen as *const _, which) as usize
         })
     }
-    pub unsafe fn ee_screens_sefx_handle(screen: usize, which: u32) -> usize {
+    pub fn ee_screens_sefx_handle(screen: usize, which: u32) -> usize {
         let _ = (screen, which);
         fwd!(unsafe {
             crate::screens::editor_subscreens_ffi::ee_screens_sefx_handle(screen as *const _, which) as usize
         })
     }
-    pub unsafe fn ee_screens_sear_state(screen: usize, rect: *mut f32, point: *mut f32) -> u32 {
-        let _ = (screen, rect, point);
-        fwd!(unsafe { crate::screens::editor_area_ffi::ee_screens_sear_state(screen as *const _, rect, point) })
+    pub fn ee_screens_sear_state(screen: usize, rect: &mut [f32; 4], point: &mut [f32; 2]) -> u32 {
+        let _ = (screen, &rect, &point);
+        fwd!(unsafe {
+            crate::screens::editor_area_ffi::ee_screens_sear_state(
+                screen as *const _,
+                rect.as_mut_ptr(),
+                point.as_mut_ptr(),
+            )
+        })
     }
-    pub unsafe fn ee_screens_sear_center(screen: usize, out: *mut f32) -> bool {
-        let _ = (screen, out);
-        fwd!(unsafe { crate::screens::editor_area_ffi::ee_screens_sear_center(screen as *const _, out) })
+    pub fn ee_screens_sear_center(screen: usize, out: &mut [f32; 2]) -> bool {
+        let _ = (screen, &out);
+        fwd!(unsafe { crate::screens::editor_area_ffi::ee_screens_sear_center(screen as *const _, out.as_mut_ptr()) })
     }
     pub fn ee_screens_setn_get(tab: usize, what: u32, k: u32) -> i32 {
         let _ = (tab, what, k);
-        fwd!(crate::screens::editor_terrain_ffi::ee_screens_setn_get(tab as *const _, what, k))
+        fwd!(crate::screens::editor_groups_ffi::terrain_tab(tab)
+            .map_or(0, |t| crate::screens::editor_terrain_ffi::ee_screens_setn_get(&t, what, k)))
+    }
+    #[cfg(not(test))]
+    fn sew_ref(action: usize) -> Option<crate::screens::editor_whole::SewActionRef> {
+        if action == 0 {
+            return None;
+        }
+        // SAFETY: live EESEARust action
+        unsafe { (*crate::screens::editor_seax::ga_fields(action)).mAction.clone() }
     }
     pub fn ee_screens_sew_area_corner(action: usize, x: i32, y: i32) {
         let _ = (action, x, y);
-        fwd!(crate::screens::editor_whole_ffi::ee_screens_sew_area_corner(action as *mut _, x, y))
+        fwd!(if let Some(a) = sew_ref(action) {
+            crate::screens::editor_whole_ffi::ee_screens_sew_area_corner(&a, x, y);
+        })
     }
-    pub unsafe fn ee_screens_sew_place_push(action: usize, player: i32, unit_type: i32, t: *const f32, animation: i32) {
+    pub fn ee_screens_sew_place_push(action: usize, player: i32, unit_type: i32, t: &[[f32; 4]; 4], animation: i32) {
         let _ = (action, player, unit_type, t, animation);
-        fwd!(unsafe {
-            crate::screens::editor_whole_ffi::ee_screens_sew_place_push(
-                action as *mut _,
-                player,
-                unit_type,
-                t,
-                animation,
-            )
+        fwd!(if let Some(a) = sew_ref(action) {
+            unsafe {
+                crate::screens::editor_whole_ffi::ee_screens_sew_place_push(
+                    &a,
+                    player,
+                    unit_type,
+                    t.as_ptr().cast(),
+                    animation,
+                );
+            }
         })
     }
     pub fn ee_screens_sew_rotate(action: usize, yaw: f32) {
         let _ = (action, yaw);
-        fwd!(crate::screens::editor_whole_ffi::ee_screens_sew_rotate(action as *mut _, yaw))
+        fwd!(if let Some(a) = sew_ref(action) {
+            crate::screens::editor_whole_ffi::ee_screens_sew_rotate(&a, yaw);
+        })
     }
     pub fn ee_screens_sew_pick_up(action: usize, id: u32) {
         let _ = (action, id);
-        fwd!(crate::screens::editor_whole_ffi::ee_screens_sew_pick_up(action as *mut _, id))
+        fwd!(if let Some(a) = sew_ref(action) {
+            crate::screens::editor_whole_ffi::ee_screens_sew_pick_up(&a, id);
+        })
     }
     pub fn ee_screens_sew_put_down(action: usize) {
         let _ = action;
-        fwd!(crate::screens::editor_whole_ffi::ee_screens_sew_put_down(action as *mut _))
+        fwd!(if let Some(a) = sew_ref(action) {
+            crate::screens::editor_whole_ffi::ee_screens_sew_put_down(&a);
+        })
     }
     pub fn ee_screens_sew_wall(action: usize, x0: f32, y0: f32, x1: f32, y1: f32, player: i32, technology: i32) {
         let _ = (action, x0, y0, x1, y1, player, technology);
-        fwd!(crate::screens::editor_whole_ffi::ee_screens_sew_wall(
-            action as *mut _,
-            x0,
-            y0,
-            x1,
-            y1,
-            player,
-            technology
-        ))
+        fwd!(if let Some(a) = sew_ref(action) {
+            crate::screens::editor_whole_ffi::ee_screens_sew_wall(&a, x0, y0, x1, y1, player, technology);
+        })
     }
     pub fn ee_screens_sew_gate(action: usize, x: i32, y: i32, player: i32, technology: i32, direction: i32) -> u8 {
         let _ = (action, x, y, player, technology, direction);
-        fwd!(crate::screens::editor_whole_ffi::ee_screens_sew_gate(
-            action as *mut _,
-            x,
-            y,
-            player,
-            technology,
-            direction
-        ))
+        fwd!(sew_ref(action).map_or(0, |a| {
+            crate::screens::editor_whole_ffi::ee_screens_sew_gate(&a, x, y, player, technology, direction)
+        }))
     }
     pub fn ee_screens_sew_place_unit(action: usize, player: i32) -> u8 {
         let _ = (action, player);
-        fwd!(crate::screens::editor_whole_ffi::ee_screens_sew_place_unit(action as *mut _, player))
+        fwd!(sew_ref(action).map_or(0, |a| crate::screens::editor_whole_ffi::ee_screens_sew_place_unit(&a, player)))
     }
     pub fn ee_screens_sew_cancel(action: usize) {
         let _ = action;
-        fwd!(crate::screens::editor_whole_ffi::ee_screens_sew_cancel(action as *mut _))
+        fwd!(if let Some(a) = sew_ref(action) {
+            crate::screens::editor_whole_ffi::ee_screens_sew_cancel(&a);
+        })
     }
     pub fn ee_screens_cb_civilization_query(what: u32, index: u32) -> i64 {
         let _ = (what, index);
         fwd!(crate::screens::civ_whole_ffi::ee_screens_cb_civilization_query(what, index))
     }
-    pub unsafe fn ee_screens_cb_civilization_name(out: *mut u8, capacity: usize) -> usize {
-        let _ = (out, capacity);
-        fwd!(unsafe { crate::screens::civ_whole_ffi::ee_screens_cb_civilization_name(out, capacity) })
+    pub fn ee_screens_cb_civilization_name(out: &mut [u8]) -> usize {
+        let _ = &out;
+        fwd!(unsafe {
+            let ptr = if out.is_empty() { std::ptr::null_mut() } else { out.as_mut_ptr() };
+            crate::screens::civ_whole_ffi::ee_screens_cb_civilization_name(ptr, out.len())
+        })
     }
-    pub unsafe fn ee_screens_cb_last_file(out: *mut u8, capacity: usize) -> usize {
-        let _ = (out, capacity);
-        fwd!(unsafe { crate::screens::civ_whole_ffi::ee_screens_cb_last_file(out, capacity) })
+    pub fn ee_screens_cb_last_file(out: &mut [u8]) -> usize {
+        let _ = &out;
+        fwd!(unsafe {
+            let ptr = if out.is_empty() { std::ptr::null_mut() } else { out.as_mut_ptr() };
+            crate::screens::civ_whole_ffi::ee_screens_cb_last_file(ptr, out.len())
+        })
     }
-    pub unsafe fn ee_screens_sefm_get(form: *const c_void, slot: u32) -> usize {
+    pub fn ee_screens_sefm_get(form: usize, slot: u32) -> usize {
         let _ = (form, slot);
-        fwd!(unsafe { crate::screens::editor_form_ffi::ee_screens_sefm_get(form.cast(), slot) })
+        fwd!(unsafe { crate::screens::editor_form_ffi::ee_screens_sefm_get(form as *const _, slot) })
     }
     pub unsafe fn ee_screens_sefm_selected(form: *const c_void, index: isize) -> u32 {
         let _ = (form, index);
@@ -485,30 +505,25 @@ mod screens_sys {
         let _ = (form, what, a, p, r);
         fwd!(unsafe { crate::screens::editor_form_ffi::ee_screens_sefm_call(form.cast(), what, a, p, r) })
     }
-    pub unsafe fn ee_screens_wall_build(wall: *mut crate::screens::mouse_modes::EeScreensBuildWallFields) {
+    pub fn ee_screens_wall_build(wall: usize) {
         let _ = wall;
-        fwd!(unsafe { crate::screens::placement_ffi::ee_screens_wall_build(wall) })
+        fwd!(unsafe { crate::screens::placement_ffi::ee_screens_wall_build(wall as *mut _) })
     }
-    pub unsafe fn ee_screens_wall_cancel(wall: *mut crate::screens::mouse_modes::EeScreensBuildWallFields) {
+    pub fn ee_screens_wall_cancel(wall: usize) {
         let _ = wall;
-        fwd!(unsafe { crate::screens::placement_ffi::ee_screens_wall_cancel(wall) })
+        fwd!(unsafe { crate::screens::placement_ffi::ee_screens_wall_cancel(wall as *mut _) })
     }
-    pub unsafe fn ee_screens_gate_build(
-        gate: *mut crate::screens::mouse_modes::EeScreensBuildGateFields,
-        x: f32,
-        y: f32,
-        direction: i32,
-    ) {
+    pub fn ee_screens_gate_build(gate: usize, x: f32, y: f32, direction: i32) {
         let _ = (gate, x, y, direction);
-        fwd!(unsafe { crate::screens::placement_ffi::ee_screens_gate_build(gate, x, y, direction) })
+        fwd!(unsafe { crate::screens::placement_ffi::ee_screens_gate_build(gate as *mut _, x, y, direction) })
     }
-    pub unsafe fn ee_screens_gate_cancel(gate: *mut crate::screens::mouse_modes::EeScreensBuildGateFields) {
+    pub fn ee_screens_gate_cancel(gate: usize) {
         let _ = gate;
-        fwd!(unsafe { crate::screens::placement_ffi::ee_screens_gate_cancel(gate) })
+        fwd!(unsafe { crate::screens::placement_ffi::ee_screens_gate_cancel(gate as *mut _) })
     }
-    pub unsafe extern "C" fn ee_rts_world_flush_queued_placements(world: *mut c_void) {
+    pub fn ee_rts_world_flush_queued_placements(world: usize) {
         let _ = world;
-        fwd!(unsafe { crate::rts::world::ffi::ee_rts_world_flush_queued_placements(world) })
+        fwd!(crate::rts::world::ffi::ee_rts_world_flush_queued_placements(world as *mut c_void))
     }
 }
 
@@ -525,8 +540,7 @@ fn call(op: O, p: usize, a: &[i64], f: &[f32], s: Option<&[u8]>) -> i64 {
         return r;
     }
     let text = s.map(c_text);
-    // SAFETY: the step's live scenario manager or element (the op's object)
-    unsafe { scenario(op, p, &ai, &fi, text.as_deref()) }.unwrap_or(0)
+    scenario(op, p, &ai, &fi, text.as_deref()).unwrap_or(0)
 }
 
 /// The operations whose C++ was a forwarder to Rust or a read of a member in a Rust record: answered here with the
@@ -545,14 +559,14 @@ fn direct(op: O, p: usize, a: &[i64; 6], f: &[f32; 4], s: Option<&[u8]>) -> Opti
     let button = |call: B, x: isize| ui::button_call(cpp, call, x, 0).unwrap_or(0) as i64;
     let r = match op {
         // the editor form and its groups (ee_ui formobj.rs, groupobj.rs: the form is its UIForm base)
-        O::ControlById | O::UiFormControlById => ui::form_call(cpp, F::ControlById, a[0] as c_ulong as isize, 0) as i64,
-        O::FormControl => ui::control(cpp, a[0] as c_ulong) as i64,
-        O::FormControlCount => ui::form_call(cpp, F::ControlCount, 0, 0) as c_ulong as i64,
-        O::FormGroupCount => ui::form_call(cpp, F::ControlGroupCount, 0, 0) as c_ulong as i64,
-        O::FormGroup => ui::form_call(cpp, F::EntityGroup, a[0] as c_ulong as isize, 0) as i64,
+        O::ControlById | O::UiFormControlById => ui::form_call(cpp, F::ControlById, a[0] as u32 as isize, 0) as i64,
+        O::FormControl => ui::control(cpp, a[0] as u32) as i64,
+        O::FormControlCount => ui::form_call(cpp, F::ControlCount, 0, 0) as u32 as i64,
+        O::FormGroupCount => ui::form_call(cpp, F::ControlGroupCount, 0, 0) as u32 as i64,
+        O::FormGroup => ui::form_call(cpp, F::EntityGroup, a[0] as u32 as isize, 0) as i64,
         O::GroupIsEnabled => i64::from(ui::group_call(cpp, G::IsEnabled, 0) != 0),
-        O::GroupEntityCount => ui::group_call(cpp, G::Count, 0) as c_ulong as i64,
-        O::GroupEntity => ui::group_call(cpp, G::Entity, a[0] as c_ulong as isize) as i64,
+        O::GroupEntityCount => ui::group_call(cpp, G::Count, 0) as u32 as i64,
+        O::GroupEntity => ui::group_call(cpp, G::Entity, a[0] as u32 as isize) as i64,
         // the controls' records (UIControl's inline getters)
         O::DisplayMode => field(|r| r.mDisplayMode as i64),
         O::ControlId => field(|r| r.mId as i64),
@@ -578,30 +592,32 @@ fn direct(op: O, p: usize, a: &[i64; 6], f: &[f32; 4], s: Option<&[u8]>) -> Opti
             button(B::CheckSetChecked, (a[0] != 0) as isize);
             0
         }
-        O::TriStateCheckState => button(B::TriCheckState, 0) as c_ulong as i64,
+        O::TriStateCheckState => button(B::TriCheckState, 0) as u32 as i64,
         O::ButtonGeText => button(B::Text, 0),
         // the combo boxes, lists, edit boxes, sliders and labels
         O::ComboList => ui::combo_list(cpp) as i64,
         O::ComboSelection => {
-            let c = ui::find(ui::Kind::Combo, cpp) as *const ee_ui::comboobj::EeUiCombo;
             // SAFETY: a live combo box; the caller's out number
-            unsafe { ee_ui::comboobj::ee_ui_combo_current_selection(c, a[0] as *mut c_ulong) as i64 }
+            unsafe { ui::combo_current_selection(cpp, a[0] as *mut u32) as i64 }
         }
         O::ComboSetSelection => {
-            ui::combo_call(cpp, ee_ui::comboobj::EeUiComboCall::SetCurrentSelection, a[0] as c_ulong as isize, 0);
+            ui::combo_call(cpp, ee_ui::comboobj::EeUiComboCall::SetCurrentSelection, a[0] as u32 as isize, 0);
             0
         }
         O::ComboTextBoxType => {
-            ui::combo_call(cpp, ee_ui::comboobj::EeUiComboCall::TextBoxType, 0, 0).unwrap_or(0) as c_ulong as i64
+            ui::combo_call(cpp, ee_ui::comboobj::EeUiComboCall::TextBoxType, 0, 0).unwrap_or(0) as u32 as i64
         }
         O::ListLineCount => ui::list_op(cpp, ee_ui::obj::EeUiOp::ListLineCount, 0, 0, 0).map_or(0, |r| r.0) as i64,
         O::ListSelection => {
-            let l = ui::find(ui::Kind::List, cpp) as *const ee_ui::listobj::EeUiList;
-            // SAFETY: a live list box; the caller's out number
-            unsafe { ee_ui::listobj::ee_ui_list_current_selection(l, a[0] as *mut c_ulong) as i64 }
+            if let Some(l) = ui::list(cpp) {
+                // SAFETY: a live list box; the caller's out number
+                unsafe { ee_ui::listobj::ee_ui_list_current_selection(&l, a[0] as *mut u32) as i64 }
+            } else {
+                0xd
+            }
         }
         O::ListChangeSelection => {
-            let (i, fire, scroll) = (a[0] as c_ulong as isize, (a[1] != 0) as isize, (a[2] != 0) as isize);
+            let (i, fire, scroll) = (a[0] as u32 as isize, (a[1] != 0) as isize, (a[2] != 0) as isize);
             ui::list_op(cpp, ee_ui::obj::EeUiOp::ListChangeSelection, i, fire, scroll);
             0
         }
@@ -610,28 +626,26 @@ fn direct(op: O, p: usize, a: &[i64; 6], f: &[f32; 4], s: Option<&[u8]>) -> Opti
         }
         O::EditGeText => ui::edit_call(cpp, ee_ui::editobj::EeUiEditCall::Text, 0, 0).unwrap_or(0) as i64,
         O::EditLineCount => {
-            ui::edit_call(cpp, ee_ui::editobj::EeUiEditCall::LineCount, 0, 0).unwrap_or(0) as c_ulong as i64
+            ui::edit_call(cpp, ee_ui::editobj::EeUiEditCall::LineCount, 0, 0).unwrap_or(0) as u32 as i64
         }
         O::SliderValue | O::SliderMax => {
             use ee_ui::sliderobj::EeUiSliderCall as S;
             let call = if op == O::SliderValue { S::CurrentRangeValue } else { S::MaxRange };
-            ui::slider_call(cpp, call, 0, 0).unwrap_or(0) as c_long as i64
+            ui::slider_call(cpp, call, 0, 0).unwrap_or(0) as i32 as i64
         }
         O::SliderSetValue => {
-            let v = a[0] as c_long as isize;
+            let v = a[0] as i32 as isize;
             ui::slider_call(cpp, ee_ui::sliderobj::EeUiSliderCall::SetCurrentRangeValue, v, 0);
             0
         }
         O::LabelGeText => ui::label_call(cpp, ee_ui::labelobj::EeUiLabelCall::Text, 0, 0).unwrap_or(0) as i64,
         O::LabelLineCount => {
-            ui::label_call(cpp, ee_ui::labelobj::EeUiLabelCall::LineCount, 0, 0).unwrap_or(0) as c_ulong as i64
+            ui::label_call(cpp, ee_ui::labelobj::EeUiLabelCall::LineCount, 0, 0).unwrap_or(0) as u32 as i64
         }
         // the UI manager (the game's: gUIManager)
-        O::UiFormById => ui::form_by_id(ui::manager_of(null), a[0] as c_ulong) as i64,
-        O::UiFormCount => ui::manager_call(ui::manager_of(null), M::FormCount, 0, 0, 0) as c_ulong as i64,
-        O::UiFormStacked => {
-            ui::manager_call(ui::manager_of(null), M::StackedForm, a[0] as c_ulong as isize, 0, 0) as i64
-        }
+        O::UiFormById => ui::form_by_id(ui::manager_of(null), a[0] as u32) as i64,
+        O::UiFormCount => ui::manager_call(ui::manager_of(null), M::FormCount, 0, 0, 0) as u32 as i64,
+        O::UiFormStacked => ui::manager_call(ui::manager_of(null), M::StackedForm, a[0] as u32 as isize, 0, 0) as i64,
         O::UiPop => {
             ui::manager_call(ui::manager_of(null), M::Pop, 0, 0, 0);
             0
@@ -641,12 +655,11 @@ fn direct(op: O, p: usize, a: &[i64; 6], f: &[f32; 4], s: Option<&[u8]>) -> Opti
             let map = gc::map::world_map();
             (if map == 0 { 0 } else { gc::rast::mesh_of(map) as usize }) as i64
         }
-        O::NodeUnitPlayer => gc::records::rts(p).mPlayer as i64,
-        O::GhostCount => ee_sim::app::ghosts::ee_app_ghost_count() as c_ulong as i64,
+        O::NodeUnitPlayer => gc::records::unit_player(p) as i64,
+        O::GhostCount => ee_sim::app::ghosts::ee_app_ghost_count() as u32 as i64,
         O::GhostAt => ee_sim::app::ghosts::ee_app_ghost_at(a[0] as usize) as i64,
         O::GhostFillSquare => {
-            // SAFETY: a live ghost (EEGhostUnit's fill, its Rust body)
-            unsafe { sys::ee_units_ghost_body(GHOST_DO_FILL_SQUARE, cpp, null, std::ptr::null_mut()) };
+            sys::ee_units_ghost_body(GHOST_DO_FILL_SQUARE, (cpp as usize as u64, 0), None);
             0
         }
         #[cfg(not(test))]
@@ -662,11 +675,10 @@ fn direct(op: O, p: usize, a: &[i64; 6], f: &[f32; 4], s: Option<&[u8]>) -> Opti
         }
         O::SmObjectIndex => {
             let objects = ee_sim::scenario::lists::EE_SCENARIO_LIST_OBJECTS;
-            en::ee_scenario_en_list(cpp, en::EE_SCENARIO_LS_INDEX_OF, objects, 0, 0, a[0] as *mut c_void) as c_long
-                as i64
+            en::ee_scenario_en_list(cpp, en::EE_SCENARIO_LS_INDEX_OF, objects, 0, 0, a[0] as *mut c_void) as i32 as i64
         }
         O::SmExportText => en::ee_scenario_en_text(cpp, a[0] as *mut c_void, true, 0, false) as i64,
-        O::SmImportText => en::ee_scenario_en_text(cpp, a[0] as *mut c_void, false, a[1] as c_ulong, a[2] != 0) as i64,
+        O::SmImportText => en::ee_scenario_en_text(cpp, a[0] as *mut c_void, false, a[1] as u32, a[2] != 0) as i64,
         O::SmAddPendingCopy => {
             en::ee_scenario_en_round(cpp, en::EE_SCENARIO_MN_ADD_PENDING, a[0] as *const c_void, 0, 0);
             0
@@ -676,7 +688,7 @@ fn direct(op: O, p: usize, a: &[i64; 6], f: &[f32; 4], s: Option<&[u8]>) -> Opti
             0
         }
         O::SmMoveEntry => {
-            let (list, from, up) = (a[0] as u32, a[1] as c_ulong as i64, (a[2] != 0) as i64);
+            let (list, from, up) = (a[0] as u32, a[1] as u32 as i64, (a[2] != 0) as i64);
             en::ee_scenario_en_list(cpp, en::EE_SCENARIO_LS_MOVE, list, from, up, null);
             0
         }
@@ -697,43 +709,44 @@ fn direct(op: O, p: usize, a: &[i64; 6], f: &[f32; 4], s: Option<&[u8]>) -> Opti
 
 /// The scenario manager's and its elements' members (were EETestFixture.cpp cases; the manager's lists, data and
 /// timed queue and the elements are Rust's): read and written on the records (`None`: not one of them).
-///
-/// # Safety
-/// `p` is the live manager or element the op names; `s` the op's text where it takes one.
-unsafe fn scenario(op: O, p: usize, a: &[i64; 6], f: &[f32; 4], s: Option<&CStr>) -> Option<i64> {
-    use ee_base::ustring::{ee_uwstring_assign, ee_uwstring_assign_text, EeUWideStringObj};
-    use ee_sim::scenario::elements::{self as el, of, EESMArea, EESMCondition, EESMEffect, EESMObject, EESMTrigger};
+fn scenario(op: O, p: usize, a: &[i64; 6], f: &[f32; 4], s: Option<&CStr>) -> Option<i64> {
+    use ee_base::ustring::{EeUWideString, EeUWideStringObj};
+    use ee_sim::scenario::elements::{of, EESMArea, EESMCondition, EESMEffect, EESMObject, EESMTrigger};
     use ee_sim::scenario::entry as en;
-    use ee_sim::scenario::ffi as q;
     use ee_sim::scenario::lists::*;
+    use ee_sim::world::unit_arrays::RawArray;
     let e = p as *mut c_void;
     let null = std::ptr::null_mut::<c_void>();
     let index = a[0] as usize;
     // SAFETY: (every read and write) the live manager or element, as the C++ cases did; a text is a C string
     unsafe {
-        let text = || s.map_or(std::ptr::null(), |t| t.as_ptr());
+        let bytes = || s.map_or(&[][..], CStr::to_bytes);
         // `*string = s` (`operator=(const char*)`)
-        let set_text = |w: &mut EeUWideStringObj| ee_uwstring_assign_text(w.rec, text());
+        let set_text = |w: &mut EeUWideStringObj| w.assign_bytes(bytes());
         // `*string = UWideString(s)`
         let set_wide = |w: &mut EeUWideStringObj| {
-            let mut t = EeUWideStringObj::from_bytes(s.map_or(&[][..], |t| t.to_bytes()));
-            ee_uwstring_assign(w.rec, t.rec);
-            t.free();
+            let mut t = EeUWideString::from_bytes(bytes());
+            if let Some(r) = w.as_record_mut() {
+                r.assign_from(&t);
+            }
+            t.free_buffer();
         };
-        let timed = || en::element_record(en::EE_SCENARIO_EN_MANAGER_TIMED, p as u64) as usize as *mut _;
-        let at = |list: u32| en::manager_lists(e).list(list).get(a[0] as c_ulong as usize).copied().unwrap_or(0) as i64;
-        let find =
-            |list: u32| en::ee_scenario_en_list(e, en::EE_SCENARIO_LS_FIND, list, a[0] as c_long as i64, 0, null);
+        let timed = || {
+            &mut *(en::element_record(en::EE_SCENARIO_EN_MANAGER_TIMED, p as u64) as usize
+                as *mut ee_sim::scenario::manager::EeScenarioTimedQueue)
+        };
+        let at = |list: u32| en::manager_lists(e).list(list).get(a[0] as u32 as usize).copied().unwrap_or(0) as i64;
+        let find = |list: u32| en::ee_scenario_en_list(e, en::EE_SCENARIO_LS_FIND, list, a[0] as i32 as i64, 0, null);
         let tr = || of::<EESMTrigger>(e);
         let ef = || of::<EESMEffect>(e);
         let ar = || of::<EESMArea>(e);
         let ob = || of::<EESMObject>(e);
         Some(match op {
-            O::SmTimedCount => q::ee_scenario_timed_count(timed()) as c_ulong as i64,
-            O::SmTimedEffect => q::ee_scenario_timed_at(timed(), a[0] as c_ulong as usize).mEffectIndex as i64,
-            O::SmTimedTime => q::ee_scenario_timed_at(timed(), a[0] as c_ulong as usize).mTime as i64,
+            O::SmTimedCount => timed().entries.len() as u32 as i64,
+            O::SmTimedEffect => timed().entries[a[0] as u32 as usize].mEffectIndex as i64,
+            O::SmTimedTime => timed().entries[a[0] as u32 as usize].mTime as i64,
             O::SmAddTimedEffect => {
-                q::ee_scenario_timed_add(timed(), a[0] as c_long, a[1] as c_ulong, false);
+                timed().add(a[0] as i32, a[1] as u32, false);
                 0
             }
             O::SmFindCondition => find(EE_SCENARIO_LIST_CONDITIONS),
@@ -743,7 +756,7 @@ unsafe fn scenario(op: O, p: usize, a: &[i64; 6], f: &[f32; 4], s: Option<&CStr>
             O::SmGetObject => at(EE_SCENARIO_LIST_OBJECTS),
             O::SmGetArea => at(EE_SCENARIO_LIST_AREAS),
             O::SmClearImportErrors => {
-                el::ee_scenario_strings_clear(&mut en::data_of(e).mImportErrors);
+                en::data_of(e).mImportErrors.clear();
                 0
             }
             O::SmImportErrorCount => en::data_of(e).mImportErrors.mCount as i64,
@@ -752,11 +765,11 @@ unsafe fn scenario(op: O, p: usize, a: &[i64; 6], f: &[f32; 4], s: Option<&CStr>
                 0
             }
             O::SmDeleteEntry => {
-                let i = a[1] as c_ulong as i64;
+                let i = a[1] as u32 as i64;
                 (en::ee_scenario_en_list(e, en::EE_SCENARIO_LS_DELETE, a[0] as u32, i, 0, null) != 0) as i64
             }
             O::SmDuplicateEntry => {
-                let i = a[1] as c_ulong as i64;
+                let i = a[1] as u32 as i64;
                 en::ee_scenario_en_list(e, en::EE_SCENARIO_LS_DUPLICATE, a[0] as u32, i, 0, null);
                 0
             }
@@ -773,7 +786,7 @@ unsafe fn scenario(op: O, p: usize, a: &[i64; 6], f: &[f32; 4], s: Option<&CStr>
                 0
             }
             O::TriggerSetConditionDuration => {
-                tr().mFields.mConditionDuration = a[0] as c_ulong;
+                tr().mFields.mConditionDuration = a[0] as u32;
                 0
             }
             O::TriggerSetName => {
@@ -803,11 +816,11 @@ unsafe fn scenario(op: O, p: usize, a: &[i64; 6], f: &[f32; 4], s: Option<&CStr>
             O::EffectObjectCount => ef().mObjects.mCount as i64,
             O::EffectObjectAt => *ef().mObjects.mData.add(index) as i64,
             O::EffectClearObjects => {
-                el::ee_scenario_ids_assign(&mut ef().mObjects, std::ptr::null(), 0);
+                ef().mObjects.assign(&[]);
                 0
             }
             O::EffectPushObject => {
-                el::ee_scenario_ids_push(&mut ef().mObjects, a[0] as c_ulong);
+                ef().mObjects.push(a[0] as u32);
                 0
             }
             O::ObjectUnitCount => ob().mUnits.mCount as i64,
@@ -823,7 +836,7 @@ unsafe fn scenario(op: O, p: usize, a: &[i64; 6], f: &[f32; 4], s: Option<&CStr>
                 0
             }
             O::AreaSetAnchor => {
-                en::ee_scenario_en_area_set_anchor(e, a[0] as c_long, a[1] as c_long);
+                en::ee_scenario_en_area_set_anchor(e, a[0] as i32, a[1] as i32);
                 0
             }
             _ => return None,
@@ -832,10 +845,7 @@ unsafe fn scenario(op: O, p: usize, a: &[i64; 6], f: &[f32; 4], s: Option<&CStr>
 }
 
 /// The scenario manager's and its elements' texts (were EETestFixture.cpp text cases), read on the records.
-///
-/// # Safety
-/// `p` is the live manager or element the op names.
-unsafe fn scenario_text(op: O, p: usize, a: i64) -> Option<Vec<u8>> {
+fn scenario_text(op: O, p: usize, a: i64) -> Option<Vec<u8>> {
     use ee_sim::scenario::elements::{of, EESMArea, EESMCondition, EESMEffect, EESMObject, EESMTrigger};
     use ee_sim::scenario::entry::data_of;
     let e = p as *mut c_void;
@@ -894,8 +904,7 @@ pub fn hsb(op: O, p: usize, s: &[u8]) -> i64 {
 
 /// A text the object holds (its bytes).
 pub fn htb_s(op: O, p: usize, a: i64, s: Option<&str>) -> Vec<u8> {
-    // SAFETY: the step's live manager or element (the op's object)
-    unsafe { scenario_text(op, p, a) }.or_else(|| crate::test_fixture::sed_direct_text(op, p, a, s)).unwrap_or_default()
+    scenario_text(op, p, a).or_else(|| crate::test_fixture::sed_direct_text(op, p, a, s)).unwrap_or_default()
 }
 
 /// A text the object holds (its bytes).
@@ -931,14 +940,14 @@ pub fn hdf(op: O, p: usize, a: &[i64], f: &[f32]) -> f64 {
 }
 
 /// The C++'s `Num`: an unsigned long printed as a long.
-pub fn num(v: c_ulong) -> String {
-    (v as c_long).to_string()
+pub fn num(v: u32) -> String {
+    (v as i32).to_string()
 }
 
 /// A `GetCurrentSelection(out) == kErrorOK` query: the selection, or None.
-pub fn sel(op: O, p: usize) -> Option<c_ulong> {
-    let mut v: c_ulong = 0;
-    (h(op, p, &[&mut v as *mut c_ulong as i64]) == 0).then_some(v)
+pub fn sel(op: O, p: usize) -> Option<u32> {
+    let mut v: u32 = 0;
+    (h(op, p, &[&mut v as *mut u32 as i64]) == 0).then_some(v)
 }
 
 /// A GERectangle's sides at `addr` (left, top, right, bottom; its layout is bottom, left, right, top).
@@ -946,6 +955,13 @@ pub fn rect(addr: usize) -> [f32; 4] {
     // SAFETY: a live GERectangle (four floats)
     let r = unsafe { *(addr as *const [f32; 4]) };
     [r[1], r[3], r[2], r[0]]
+}
+
+/// The editor brush group's paint rectangle (left, top, right, bottom).
+pub fn brush_rect(brush_group: usize) -> [f32; 4] {
+    let mut out = [0.0f32; 4];
+    h(O::BrushRect, brush_group, &[&mut out as *mut [f32; 4] as i64]);
+    out
 }
 
 /// A GEColor at `addr` (red, green, blue).
@@ -968,8 +984,7 @@ fn form(e: usize) -> *const c_void {
 
 /// One of the form's slots (`GetSlot`; editor_form.rs EE_SCREENS_SEFM_*).
 pub fn slot(s: u32) -> usize {
-    // SAFETY: the editor form's record (or NULL)
-    unsafe { ee_screens_sefm_get(form(editor()), s) }
+    ee_screens_sefm_get(form(editor()) as usize, s)
 }
 
 /// The form `e`'s selected unit count (`GetSelectedUnitCount`).
@@ -1029,32 +1044,27 @@ pub fn editor_control(word: &str) -> usize {
 
 /// A trigger tab sub-screen's Rust object (`GetTriggerSub`).
 pub fn trigger_sub(k: u32) -> usize {
-    // SAFETY: the trigger tab's Rust object
-    unsafe { ee_screens_sets_sub(trigger_tab(), k, std::ptr::null_mut(), std::ptr::null_mut()) }
+    ee_screens_sets_sub(trigger_tab(), k, None, None)
 }
 
 /// `TriggerCall`.
 pub fn trigger_call(what: u32, a: u32) {
-    // SAFETY: as trigger_sub
-    unsafe { ee_screens_sets_call(trigger_tab(), what, a, 0.0, 0.0, 0) }
+    ee_screens_sets_call(trigger_tab(), what, a, 0.0, 0.0, 0)
 }
 
 /// `TriggerSubOp`.
 pub fn trigger_sub_op(k: u32, what: u32) -> u32 {
-    // SAFETY: as trigger_sub
-    unsafe { ee_screens_sets_sub_op(trigger_tab(), k, what, 0, 0) }
+    ee_screens_sets_sub_op(trigger_tab(), k, what, 0, 0)
 }
 
 /// `TriggerSubSlot`.
 pub fn trigger_sub_slot(k: u32, slot: i32) {
-    // SAFETY: as trigger_sub
-    unsafe { ee_screens_sets_sub_call(trigger_tab(), k, slot, 0.0, 0.0) }
+    ee_screens_sets_sub_call(trigger_tab(), k, slot, 0.0, 0.0)
 }
 
 /// `UnitCall`.
 pub fn unit_call(what: u32) {
-    // SAFETY: the unit tab's Rust object
-    unsafe { ee_screens_seun_call(unit_tab(), what, 0, 0.0, 0.0, 0) }
+    ee_screens_seun_call(unit_tab(), what, 0, 0.0, 0.0, 0)
 }
 
 /// `EEUIShell::Op(control, op, a, b)`.
@@ -1063,17 +1073,17 @@ pub fn shell_op(control: usize, op: u32, a: i64, b: i64) -> i64 {
 }
 
 /// A control's display mode.
-pub fn display_mode(control: usize) -> c_ulong {
-    h(O::DisplayMode, control, &[]) as c_ulong
+pub fn display_mode(control: usize) -> u32 {
+    h(O::DisplayMode, control, &[]) as u32
 }
 
 /// A string list's line count.
-pub fn line_count(list: usize) -> c_ulong {
-    h(O::ListLineCount, list, &[]) as c_ulong
+pub fn line_count(list: usize) -> u32 {
+    h(O::ListLineCount, list, &[]) as u32
 }
 
 /// A control's trigger event (0: none).
-pub fn trigger_event(control: usize, trigger: c_ulong) -> usize {
+pub fn trigger_event(control: usize, trigger: u32) -> usize {
     super::sim_ops::h(super::sim_ops::EeSimDriverSim::ControlTriggerEvent, control, &[trigger as i64]) as usize
 }
 
@@ -1129,7 +1139,7 @@ pub fn effect_controls() -> &'static EffControls {
 // ------------------------------------------------------------------------------------------------ the actions
 
 /// `new EESEARust(kind, object, a...)` (an EEAction*).
-pub fn sea_new(kind: u32, object: usize, a: &[c_long]) -> usize {
+pub fn sea_new(kind: u32, object: usize, a: &[i32]) -> usize {
     let mut v = [kind as i64, 0, 0, 0, 0];
     for (k, x) in a.iter().enumerate() {
         v[k + 1] = *x as i64;
@@ -1137,10 +1147,9 @@ pub fn sea_new(kind: u32, object: usize, a: &[c_long]) -> usize {
     h(O::SeaNew, object, &v) as usize
 }
 
-/// An EESEARust's Rust action (`mAction`).
+/// An EESEARust action handle (passed to `ee_screens_sew_*` which reads its typed `mAction`).
 pub fn sea_action(action: usize) -> usize {
-    // SAFETY: the live action's record
-    unsafe { (*crate::screens::editor_seax::ga_fields(action)).mAction as usize }
+    action
 }
 
 /// `gUserInterface->PostAction`.
@@ -1155,7 +1164,7 @@ pub fn deref(action: usize) {
 
 /// `new EEMRecord(kind, {id})` (or without a value).
 #[allow(clippy::unnecessary_cast)] // (c_ulong is 64-bit on LP64)
-pub fn record(kind: i64, id: Option<c_ulong>) -> usize {
+pub fn record(kind: i64, id: Option<u32>) -> usize {
     use crate::gamecpp::mrecord::{new_record, EeGamecppMrValue as V};
     match id {
         Some(id) => new_record(kind as u8, &[V::integer(id as u32 as i64)]),
@@ -1216,22 +1225,21 @@ pub fn spec_puts(spec: usize, text: &[u8]) {
 }
 
 /// A memory file's written length.
-pub fn mem_length(file: usize) -> c_ulong {
-    let mut n: c_ulong = 0;
-    h(O::MemLength, file, &[&mut n as *mut c_ulong as i64]);
+pub fn mem_length(file: usize) -> u32 {
+    let mut n: u32 = 0;
+    h(O::MemLength, file, &[&mut n as *mut u32 as i64]);
     n
 }
 
 /// A memory file's position.
-pub fn mem_position(file: usize) -> c_long {
-    let mut n: c_long = 0;
-    // SAFETY: the live memory file (an FSFile)
-    unsafe { ee_base::fs::cppfile::ee_fs_file_get_position(file as *const ee_base::fs::spec::EeFsSpec, &mut n) };
+pub fn mem_position(file: usize) -> i32 {
+    let mut n: i32 = 0;
+    ee_base::fs::CppFile(file as *mut _).position(&mut n);
     n
 }
 
 /// `length` bytes of a memory file's data from `start`.
-pub fn mem_bytes(file: usize, start: usize, length: c_ulong) -> Vec<u8> {
+pub fn mem_bytes(file: usize, start: usize, length: u32) -> Vec<u8> {
     let data = gc::h(gc::O::FxMemoryData, file, &[]) as usize;
     if data == 0 || length == 0 {
         return Vec::new();
@@ -1250,7 +1258,7 @@ struct StepContext<'a, 'b> {
     out: &'a mut Vec<String>,
 }
 
-extern "C" fn run_code(ctx: *mut c_void) {
+fn run_code(ctx: *mut c_void) {
     // SAFETY: the context run_step passed; the driver waits for the step
     let c = unsafe { &mut *(ctx as *mut StepContext) };
     (c.code)(c.out);
@@ -1260,7 +1268,7 @@ extern "C" fn run_code(ctx: *mut c_void) {
 pub fn run_step(mut code: StepCode<'_>, out: &mut Vec<String>) -> bool {
     let mut ctx = StepContext { code: &mut *code, out };
     // SAFETY: the host runs `run_code` on the UI thread while this thread waits for it
-    super::sed_run::run(run_code, &mut ctx as *mut StepContext as *mut c_void)
+    super::sed_run::run(run_code, core::ptr::from_mut(&mut ctx).cast())
 }
 
 #[cfg(test)]
@@ -1273,7 +1281,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<EffControls>(), 46 * std::mem::size_of::<usize>());
         let r = [4.0f32, 1.0, 3.0, 2.0]; // bottom, left, right, top
         assert_eq!(rect(r.as_ptr() as usize), [1.0, 2.0, 3.0, 4.0]);
-        assert_eq!(num(c_ulong::MAX), "-1");
+        assert_eq!(num(u32::MAX), "-1");
         assert_eq!(c_text(b"a\0b").as_bytes(), b"ab");
     }
 }

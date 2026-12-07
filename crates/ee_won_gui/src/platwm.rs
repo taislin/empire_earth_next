@@ -136,7 +136,7 @@ pub struct EeWonPlatWinInfo {
 
 /// `PlatGUIWindow::GetClientRect`: inside the frame and caption of a framed window (never negative), else the
 /// window rectangle.
-pub fn client_rect(i: &EeWonPlatWinInfo) -> [i32; 4] {
+pub(crate) fn client_rect(i: &EeWonPlatWinInfo) -> [i32; 4] {
     if i.frame {
         [
             i.x + FRAME_BORDER,
@@ -211,7 +211,7 @@ const MOUSE_TYPES: [isize; 5] = [2, 3, 4, 6, 7];
 
 /// The host: `(manager, op, a, b, c, d) -> result`.
 pub type EeWonPlatWmHost =
-    Option<unsafe extern "C" fn(me: *mut c_void, op: EeWonPlatWmOp, a: isize, b: isize, c: isize, d: isize) -> isize>;
+    Option<unsafe fn(me: *mut c_void, op: EeWonPlatWmOp, a: isize, b: isize, c: isize, d: isize) -> isize>;
 
 /// What the frame lock guards (the frame, its sizes and serial, the pending size and scale, the present rectangle).
 #[derive(Default)]
@@ -306,7 +306,7 @@ pub fn key_mod(m: u32) -> i32 {
 }
 
 /// The windows in drawing order, bottom to top: those that fill the surface, the others, the topmost ones, popups.
-pub fn drawing_order(z: &[(*mut c_void, EeWonPlatWinInfo)]) -> Vec<(*mut c_void, EeWonPlatWinInfo)> {
+pub(crate) fn drawing_order(z: &[(*mut c_void, EeWonPlatWinInfo)]) -> Vec<(*mut c_void, EeWonPlatWinInfo)> {
     let layer = |i: &EeWonPlatWinInfo| {
         if i.popup {
             3
@@ -1121,110 +1121,87 @@ pub enum EeWonPlatWmCall {
     UnregisterAll,
 }
 
-/// A new manager for the C++ `me` and its host.
-static PLAT_WM_TABLE: crate::handles::HandleTable<EeWonPlatWm> = crate::handles::HandleTable::new(37);
+/// Shared reference to a platform window manager (`Arc<EeWonPlatWm>`).
+#[derive(Clone)]
+pub struct PlatWmRef(std::sync::Arc<EeWonPlatWm>);
 
-impl crate::handles::Handled for EeWonPlatWm {
-    fn handle_table() -> &'static crate::handles::HandleTable<Self> {
-        &PLAT_WM_TABLE
+impl PlatWmRef {
+    /// A new manager for the shell `me` and its host.
+    pub fn new(me: *mut c_void, host: EeWonPlatWmHost) -> Self {
+        Self(std::sync::Arc::new(EeWonPlatWm::new(me, host)))
+    }
+
+    /// A call (`EeWonPlatWmCall`).
+    pub fn call(&self, call: EeWonPlatWmCall, a: isize, b: isize) -> isize {
+        use EeWonPlatWmCall as C;
+        if call == C::Classic {
+            return classic_color(a);
+        }
+        let m = &self.0;
+        let p = a as *mut c_void;
+        match call {
+            C::SetSurfaceSize => m.set_surface_size(a as i32, b as i32),
+            C::Signal => m.signal(),
+            C::BeginPass => return m.begin_pass() as isize,
+            C::EndWait => m.end_wait(),
+            C::Add => m.add(p),
+            C::Remove => m.remove(p),
+            C::BringToFront => m.bring_to_front(p),
+            C::SetFocus => m.set_focus(p),
+            C::SetCapture => m.set_capture(p),
+            C::Capture => return m.capture() as isize,
+            C::Focus => return m.focus() as isize,
+            C::WindowFromPoint => return m.window_from_point(a as i32, b as i32) as isize,
+            C::SetDirty => m.set_dirty(),
+            C::SurfaceWidth => return m.surface_size().0 as isize,
+            C::SurfaceHeight => return m.surface_size().1 as isize,
+            C::PlatWindow => return m.plat_window() as isize,
+            C::PaintAndComposite => m.paint_and_composite(),
+            C::UnlockFrame => m.unlock_frame(),
+            C::UnregisterAll => m.unregister_all(),
+            C::Classic => {}
+        }
+        0
+    }
+
+    /// `SetPixelScale(scale)`.
+    pub fn set_scale(&self, scale: f32) {
+        self.0.set_pixel_scale(scale);
+    }
+
+    /// `GetPixelScale()`.
+    pub fn scale(&self) -> f32 {
+        self.0.pixel_scale()
+    }
+
+    /// `SetPresentRect(l, t, w, h)`.
+    pub fn set_present(&self, l: f32, t: f32, w: f32, h: f32) {
+        self.0.set_present_rect(l, t, w, h);
+    }
+
+    /// `LockFrame(...)`: returns the pixels pointer and `[width, height, pitch, logical_w, logical_h, serial]`.
+    pub fn lock_frame(&self) -> Option<(*const u32, [u32; 6])> {
+        let mut o = (std::ptr::null(), 0, 0, 0, 0, 0, 0u32);
+        if !self.0.lock_frame(&mut o) {
+            return None;
+        }
+        Some((o.0, [o.1 as u32, o.2 as u32, o.3 as u32, o.4 as u32, o.5 as u32, o.6]))
+    }
+
+    /// HandlePlatEvent's translation: true when the event goes on to the game's forward function.
+    pub(crate) fn handle_event(&self, ev: &EeWonPlatEvent) -> bool {
+        self.0.handle(ev)
+    }
+
+    /// `GetMousePosition(x, y)`.
+    pub(crate) fn mouse(&self) -> (i32, i32, bool) {
+        self.0.mouse()
     }
 }
 
-pub fn ee_won_plat_wm_new(me: *mut c_void, host: EeWonPlatWmHost) -> *mut EeWonPlatWm {
-    crate::handles::insert(EeWonPlatWm::new(me, host))
-}
-
-/// The manager's destruction.
-pub fn ee_won_plat_wm_free(m: *mut EeWonPlatWm) {
-    crate::handles::remove::<EeWonPlatWm>(m as usize);
-}
-
-/// Safe internal dispatch for [`ee_won_plat_wm`].
-pub(crate) fn plat_wm_call(m: *const EeWonPlatWm, call: EeWonPlatWmCall, a: isize, b: isize) -> isize {
-    use EeWonPlatWmCall as C;
-    if call == C::Classic {
-        return usize::try_from(a).ok().and_then(|i| CLASSIC.get(i)).map_or(-1, |&c| c as isize);
-    }
-    let Some(m) = crate::handles::lookup::<EeWonPlatWm>(m as usize) else {
-        return 0;
-    };
-    let p = a as *mut c_void;
-    match call {
-        C::SetSurfaceSize => m.set_surface_size(a as i32, b as i32),
-        C::Signal => m.signal(),
-        C::BeginPass => return m.begin_pass() as isize,
-        C::EndWait => m.end_wait(),
-        C::Add => m.add(p),
-        C::Remove => m.remove(p),
-        C::BringToFront => m.bring_to_front(p),
-        C::SetFocus => m.set_focus(p),
-        C::SetCapture => m.set_capture(p),
-        C::Capture => return m.capture() as isize,
-        C::Focus => return m.focus() as isize,
-        C::WindowFromPoint => return m.window_from_point(a as i32, b as i32) as isize,
-        C::SetDirty => m.set_dirty(),
-        C::SurfaceWidth => return m.surface_size().0 as isize,
-        C::SurfaceHeight => return m.surface_size().1 as isize,
-        C::PlatWindow => return m.plat_window() as isize,
-        C::PaintAndComposite => m.paint_and_composite(),
-        C::UnlockFrame => m.unlock_frame(),
-        C::UnregisterAll => m.unregister_all(),
-        C::Classic => {}
-    }
-    0
-}
-
-/// A call (`EeWonPlatWmCall`).
-///
-/// # Safety
-/// `m` is a live manager; a window argument is a live window (or null where the call takes one).
-pub unsafe fn ee_won_plat_wm(m: *const EeWonPlatWm, call: EeWonPlatWmCall, a: isize, b: isize) -> isize {
-    plat_wm_call(m, call, a, b)
-}
-
-/// `SetPixelScale(scale)`.
-///
-/// # Safety
-/// `m` is a live manager.
-pub unsafe fn ee_won_plat_wm_set_scale(m: *const EeWonPlatWm, scale: f32) {
-    if let Some(m) = crate::handles::lookup::<EeWonPlatWm>(m as usize) {
-        m.set_pixel_scale(scale);
-    }
-}
-
-/// `GetPixelScale()`.
-pub fn ee_won_plat_wm_scale(m: *const EeWonPlatWm) -> f32 {
-    crate::handles::lookup::<EeWonPlatWm>(m as usize).map_or(1.0, |m| m.pixel_scale())
-}
-
-/// `SetPresentRect(l, t, w, h)`.
-///
-/// # Safety
-/// `m` is a live manager.
-pub unsafe fn ee_won_plat_wm_present(m: *const EeWonPlatWm, l: f32, t: f32, w: f32, h: f32) {
-    if let Some(m) = crate::handles::lookup::<EeWonPlatWm>(m as usize) {
-        m.set_present_rect(l, t, w, h);
-    }
-}
-
-/// `LockFrame(...)`: returns the pixels pointer and `[width, height, pitch, logical_w, logical_h, serial]`.
-pub(crate) fn plat_wm_lock_frame(m: *const EeWonPlatWm) -> Option<(*const u32, [u32; 6])> {
-    let m = crate::handles::lookup::<EeWonPlatWm>(m as usize)?;
-    let mut o = (std::ptr::null(), 0, 0, 0, 0, 0, 0u32);
-    if !m.lock_frame(&mut o) {
-        return None;
-    }
-    Some((o.0, [o.1 as u32, o.2 as u32, o.3 as u32, o.4 as u32, o.5 as u32, o.6]))
-}
-
-/// HandlePlatEvent's translation: true when the event goes on to the game's forward function.
-pub(crate) fn plat_wm_event(m: *const EeWonPlatWm, ev: &EeWonPlatEvent) -> bool {
-    crate::handles::lookup::<EeWonPlatWm>(m as usize).is_some_and(|m| m.handle(ev))
-}
-
-/// `GetMousePosition(x, y)`.
-pub(crate) fn plat_wm_mouse(m: *const EeWonPlatWm) -> (i32, i32, bool) {
-    crate::handles::lookup::<EeWonPlatWm>(m as usize).map_or((0, 0, false), |m| m.mouse())
+/// Classic Windows colour entry `a`, or -1 if out of range.
+pub(crate) fn classic_color(a: isize) -> isize {
+    usize::try_from(a).ok().and_then(|i| CLASSIC.get(i)).map_or(-1, |&c| c as isize)
 }
 
 #[cfg(test)]

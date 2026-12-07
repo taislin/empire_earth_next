@@ -5,7 +5,7 @@
 //! these return. Text is `wchar_t` units (`u32` here, any width); the character classes and case maps are the C
 //! runtime's (`towupper`, `iswspace`, `toupper`, `isalpha`, `atoi`), called as the original called them.
 
-use std::ffi::{c_char, c_void, CStr};
+use std::ffi::{c_void, CStr};
 
 /// The C runtime's functions the parser calls.
 pub trait ChatCtype {
@@ -471,7 +471,6 @@ pub fn help_commands(
 // ---- the C ABI (ChatCommandParser.cpp)
 
 /// `wchar_t` text handed in: `length` units of `wchar_size` bytes.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeWonChatText {
     pub text: *const c_void,
@@ -494,57 +493,9 @@ pub unsafe fn units(t: EeWonChatText, wchar_size: u32) -> Vec<u32> {
     }
 }
 
-/// cbindgen:ignore
-#[cfg(not(any(test, feature = "c_locale")))]
-mod crt {
-    use std::ffi::{c_char, c_int};
-    #[cfg(windows)]
-    pub type WInt = u16;
-    #[cfg(not(windows))]
-    pub type WInt = u32;
-    extern "C" {
-        pub fn towupper(c: WInt) -> WInt;
-        pub fn iswspace(c: WInt) -> c_int;
-        pub fn toupper(c: c_int) -> c_int;
-        pub fn tolower(c: c_int) -> c_int;
-        pub fn isspace(c: c_int) -> c_int;
-        pub fn isalpha(c: c_int) -> c_int;
-        pub fn atoi(s: *const c_char) -> c_int;
-    }
-}
-
-/// The C runtime's functions (cargo test: the C locale's).
+/// Pure-Rust C-locale character classification for chat commands.
 pub struct CrtChat;
 
-#[cfg(not(any(test, feature = "c_locale")))]
-impl ChatCtype for CrtChat {
-    fn towupper(&self, c: u32) -> u32 {
-        // SAFETY: the CRT's wide case map takes any wint_t (the original passed the wchar_t)
-        u32::from(unsafe { crt::towupper(c as crt::WInt) })
-    }
-    fn iswspace(&self, c: u32) -> bool {
-        unsafe { crt::iswspace(c as crt::WInt) != 0 }
-    }
-    fn toupper(&self, c: u32) -> u32 {
-        unsafe { crt::toupper(c as i32) as u32 }
-    }
-    fn tolower(&self, c: u32) -> u32 {
-        unsafe { crt::tolower(c as i32) as u32 }
-    }
-    fn isspace(&self, c: i32) -> bool {
-        unsafe { crt::isspace(c) != 0 }
-    }
-    fn isalpha(&self, c: i32) -> bool {
-        unsafe { crt::isalpha(c) != 0 }
-    }
-    fn atoi(&self, text: &[u8]) -> i32 {
-        let mut z = text.to_vec();
-        z.push(0);
-        unsafe { crt::atoi(z.as_ptr() as *const c_char) }
-    }
-}
-
-#[cfg(any(test, feature = "c_locale"))]
 impl ChatCtype for CrtChat {
     fn towupper(&self, c: u32) -> u32 {
         CChat.towupper(c)
@@ -567,9 +518,4 @@ impl ChatCtype for CrtChat {
     fn atoi(&self, text: &[u8]) -> i32 {
         CChat.atoi(text)
     }
-}
-
-/// `GetCommandName`.
-pub fn ee_won_chat_command_name(command: i32) -> *const c_char {
-    command_name(command).as_ptr()
 }

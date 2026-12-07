@@ -4,7 +4,7 @@
 
 /// ISKeyboard entity index: the DirectInput DIK_* scan code; 0xe0..0xe2 the either-side ISExtendedKeys; 0x7fff no key
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ISKeyCode {
     /// DirectInput 7 dinput.h DIK_ESCAPE = 0x01
@@ -157,7 +157,7 @@ pub enum ISKeyCode {
 
 /// ISKeyboard::mModifierState bits (ISKeyboard::ComputeModifierState)
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ISModifierState {
     /// ComputeModifierState: DIK_LSHIFT/DIK_RSHIFT/0xe1
@@ -170,7 +170,7 @@ pub enum ISModifierState {
 
 /// ISMouse entity index (GetEntity): the names are Rust's
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ISMouseEntity {
     /// "X Axis" (DIMOFS_X)
@@ -191,7 +191,7 @@ pub enum ISMouseEntity {
 
 /// FSFile::SetPosition inOrigin: FSFileSpec::SetPosition maps it to the SetFilePointer move method
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FSFileOrigin {
     /// FSFileSpec::SetPosition -> FILE_BEGIN
@@ -204,7 +204,7 @@ pub enum FSFileOrigin {
 
 /// UMSetFloatingPointPrecision / UMGetFloatingPointPrecision: the float.h _PC_* precision-control value (_controlfp(x, _MCW_PC), UMath.cpp)
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UMFloatingPointPrecision {
     /// float.h _PC_64
@@ -217,7 +217,7 @@ pub enum UMFloatingPointPrecision {
 
 /// UGetOSType (Utilities.cpp 0x100837eb) results from GetVersion. Names are provisional.
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UOSType {
     /// UGetOSType 0x100837eb returns 1 for Win32 platform, version 4.0..4.9 (95) (provisional name)
@@ -232,7 +232,7 @@ pub enum UOSType {
 
 /// SEConductor::TransitionTo inCommand: the transition pattern (DirectMusic embellishment) the conductor plays
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SETransitionCommand {
     /// DmEmbellishment_GROOVE (default)
@@ -251,7 +251,7 @@ pub enum SETransitionCommand {
 
 /// SEConductor::TransitionTo inFlags: the boundary (DirectMusic's composer flags; the engine transitions on a measure)
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SETransitionFlags {
     kTransitionFlagMeasure = 0,
@@ -263,7 +263,7 @@ pub enum SETransitionFlags {
 /// and File System units return, names provisional). One name per value: lle/LowLevelEngineCore.h adds the aliases
 /// (`keseOK`, and `kErrorAlreadyExists`, `kErrorAlreadyOpen`, `kErrorIOFailed`, whose values another name has).
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ESError {
     kErrorOK = 0,
@@ -302,7 +302,7 @@ pub enum ESError {
 
 /// FSFileSpec::Open's access (lle/FSFile.h adds the original's assert-text spellings `kfsaRead`, `kfsaWrite`).
 /// cbindgen:enum-class=false
-#[repr(C)]
+#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FSFileAccess {
     kFileAccessRead = 1,

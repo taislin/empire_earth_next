@@ -6,8 +6,6 @@
 // `c_ulong` is `u32` on Windows and `u64` on LP64: the casts between it and the shims' `u64` stay
 #![allow(clippy::unnecessary_cast)]
 
-use core::ffi::{c_long, c_ulong};
-
 use crate::screens::game_cpp::{Cpp, EeScreensShimOut, EeScreensShimText as Text};
 use crate::screens::lobby_form::{
     EeScreensLobbyOptionsRecord, EeScreensLobbyPlayerRecord, LobbyPlayer, EE_SCREENS_LE_LOAD_MISMATCH,
@@ -64,18 +62,18 @@ pub(crate) fn player<C: Cpp + ?Sized>(c: &mut C, source: u32, index: u32) -> Lob
         return LobbyPlayer::default();
     }
     let r = EeScreensLobbyPlayerRecord {
-        kind: c.lp_kind(p) as c_ulong,
-        loaded_type: c.lp_loaded_type(p) as c_long,
+        kind: c.lp_kind(p) as u32,
+        loaded_type: c.lp_loaded_type(p) as i32,
         ping: c.lp_ping(p),
-        slot: c.lp_slot(p) as c_ulong,
-        color: c.lp_color(p) as c_ulong,
-        team: c.lp_team(p) as c_ulong,
-        citizens: c.lp_citizens(p) as c_ulong,
-        transfer: c.lp_transfer(p) as c_ulong,
+        slot: c.lp_slot(p) as u32,
+        color: c.lp_color(p) as u32,
+        team: c.lp_team(p) as u32,
+        citizens: c.lp_citizens(p) as u32,
+        transfer: c.lp_transfer(p) as u32,
         is_local: c.lp_is_local(p),
         is_ready: c.lp_is_ready(p),
         b36: c.lp_b36(p),
-        engine: c.lp_engine(p) as c_ulong,
+        engine: c.lp_engine(p) as u32,
     };
     let mut name = Vec::new();
     c.lp_name(p, EeScreensShimOut::of(&mut name));
@@ -111,16 +109,16 @@ pub(crate) fn put_player<C: Cpp + ?Sized>(c: &mut C, source: u32, index: u32, pl
 pub(crate) fn options<C: Cpp + ?Sized>(c: &mut C, source: u32) -> EeScreensLobbyOptionsRecord {
     let o = options_of(c, source);
     EeScreensLobbyOptionsRecord {
-        load_type: c.lo_load_type(o) as c_ulong,
-        map_size: c.lo_map_size(o) as c_ulong,
-        resources: c.lo_resources(o) as c_ulong,
-        epoch_start: c.lo_epoch_start(o) as c_long,
-        epoch_end: c.lo_epoch_end(o) as c_long,
-        unit_limit: c.lo_unit_limit(o) as c_ulong,
-        wonders: c.lo_wonders(o) as c_ulong,
-        variant: c.lo_variant(o) as c_ulong,
-        difficulty: c.lo_difficulty(o) as c_ulong,
-        speed: c.lo_speed(o) as c_ulong,
+        load_type: c.lo_load_type(o) as u32,
+        map_size: c.lo_map_size(o) as u32,
+        resources: c.lo_resources(o) as u32,
+        epoch_start: c.lo_epoch_start(o) as i32,
+        epoch_end: c.lo_epoch_end(o) as i32,
+        unit_limit: c.lo_unit_limit(o) as u32,
+        wonders: c.lo_wonders(o) as u32,
+        variant: c.lo_variant(o) as u32,
+        difficulty: c.lo_difficulty(o) as u32,
+        speed: c.lo_speed(o) as u32,
         multiplayer: c.lo_multiplayer(o),
         record_games: c.lo_record_games(o),
         custom_civs: c.lo_custom_civs(o),
@@ -140,7 +138,7 @@ pub(crate) fn apply_saved<C: Cpp + ?Sized>(c: &mut C) {
         return;
     }
     let o = c.lobby_header_options(header);
-    let values: [(c_long, i64); 15] = [
+    let values: [(i32, i64); 15] = [
         (EE_SCREENS_OPTION_MAP_SIZE, c.lo_map_size(o)),
         (EE_SCREENS_OPTION_RESOURCES, c.lo_resources(o)),
         (EE_SCREENS_OPTION_EPOCH_START, c.lo_epoch_start(o)),

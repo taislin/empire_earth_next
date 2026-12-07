@@ -42,7 +42,7 @@ fn closest_size_truncates() {
     assert_eq!(closest_size(16), 13);
     assert_eq!(closest_size(15), 12);
     assert_eq!(closest_size(96), 73);
-    assert_eq!(closest_size(c_ulong::MAX), (c_ulong::MAX as i64 * 72 / 96) as c_long + 1);
+    assert_eq!(closest_size(u32::MAX), (u32::MAX as i64 * 72 / 96) as i32 + 1);
 }
 
 struct Fonts {
@@ -85,8 +85,8 @@ const FACES: [&str; 5] = ["Arial", "Times New Roman", "arial", "Tahoma", "MS San
 
 /// The golden's world: the shared fonts (id, face, style, quality, size, references).
 struct Shared {
-    list: Vec<(u64, String, c_ulong, c_ulong, c_ulong, u64)>,
-    query: (String, c_ulong, c_ulong, c_ulong),
+    list: Vec<(u64, String, u32, u32, u32, u64)>,
+    query: (String, u32, u32, u32),
     next_id: u64,
     log: Vec<String>,
 }
@@ -114,7 +114,7 @@ impl FontHost for Shared {
 }
 
 impl Shared {
-    fn find(&mut self, name: &str, style: c_ulong, quality: c_ulong, size: c_ulong) {
+    fn find(&mut self, name: &str, style: u32, quality: u32, size: u32) {
         self.query = (name.to_string(), style, quality, size);
         let i = find_or_create(self);
         let f = &self.list[i];
@@ -166,7 +166,7 @@ fn replays_the_cpp_font_table() {
                 let i: usize = t[1].parse().unwrap();
                 match entries[i].clone() {
                     Some((name, e)) => {
-                        let size = closest_size(t[2].parse().unwrap()) as c_ulong;
+                        let size = closest_size(t[2].parse().unwrap()) as u32;
                         fonts.find(&name, e.style, e.quality, size)
                     }
                     None => fonts.log.push("  = none".into()),

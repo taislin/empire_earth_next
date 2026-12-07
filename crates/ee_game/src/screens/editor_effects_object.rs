@@ -7,7 +7,6 @@
 #![allow(clippy::unnecessary_cast)]
 
 use core::cell::RefCell;
-use std::ffi::c_ulong;
 
 use crate::screens::editor_effects::*;
 use crate::screens::editor_players::SeplHost;
@@ -56,11 +55,11 @@ impl ObjectTypes {
             }
             EE_SCREENS_SEET_STORE => {
                 if let Some(s) = c.selection(COMBO, 0) {
-                    c.e().mObjectAction = s as c_ulong;
+                    c.e().mObjectAction = s as u32;
                     self.family.current.set(s);
                 }
                 if let Some(s) = c.selection(SCEN, 1) {
-                    c.e().mObject = s as c_ulong;
+                    c.e().mObject = s as u32;
                 }
                 self.sub(c, cur(), EE_SCREENS_SEET_HIDE);
                 self.sub(c, cur(), EE_SCREENS_SEET_STORE);
@@ -170,15 +169,15 @@ fn task<H: SeplHost + ?Sized>(c: &mut Fx<H>, actions: &RefCell<Vec<i32>>, area: 
         EE_SCREENS_SEET_STORE => {
             if let Some(s) = c.selection(SCEN, scen) {
                 if area {
-                    c.e().mTaskArea = s as c_ulong;
+                    c.e().mTaskArea = s as u32;
                 } else {
-                    c.e().mTaskObject = s as c_ulong;
+                    c.e().mTaskObject = s as u32;
                 }
             }
             // the original indexes its list with an unset selection when there is none: nothing stored then
             if let Some(s) = c.selection(ECOMBO, combo) {
                 if let Some(&a) = actions.borrow().get(s as usize) {
-                    c.e().mTaskAction = a as c_ulong;
+                    c.e().mTaskAction = a as u32;
                 }
             }
         }
@@ -243,7 +242,7 @@ fn stance<H: SeplHost + ?Sized>(c: &mut Fx<H>, slot: u32) {
     match slot {
         EE_SCREENS_SEET_STORE => {
             if let Some(s) = c.selection(ECOMBO, 1) {
-                c.e().mStance = s as c_ulong;
+                c.e().mStance = s as u32;
             }
         }
         EE_SCREENS_SEET_HIDE => {
@@ -280,13 +279,13 @@ fn attribute<H: SeplHost + ?Sized>(c: &mut Fx<H>, class: bool, slot: u32) {
             c.e().mUsesPercent = percent;
             // the original stores an unset selection when there is none: kept then
             if let Some(s) = c.selection(ECOMBO, 1) {
-                c.e().mAttributeMode = s as c_ulong;
+                c.e().mAttributeMode = s as u32;
             }
             if let Some(s) = c.selection(ECOMBO, 0) {
-                c.e().mAttribute = if class { s.wrapping_add(0x14) as c_ulong } else { s as c_ulong };
+                c.e().mAttribute = if class { s.wrapping_add(0x14) as u32 } else { s as u32 };
             }
             let amount = c.text_int(EDIT, 0);
-            c.e().mAttributeAmount = amount as c_ulong;
+            c.e().mAttributeAmount = amount as u32;
         }
         EE_SCREENS_SEET_HIDE => {
             c.hide(ECOMBO, 1);
@@ -351,7 +350,7 @@ fn owner<H: SeplHost + ?Sized>(c: &mut Fx<H>, slot: u32) {
     match slot {
         EE_SCREENS_SEET_STORE => {
             let p = c.player(0);
-            c.e().mNewOwner = p as c_ulong;
+            c.e().mNewOwner = p as u32;
         }
         EE_SCREENS_SEET_HIDE => {
             c.hide(LABEL, 3);
@@ -409,7 +408,7 @@ fn face_object<H: SeplHost + ?Sized>(c: &mut Fx<H>, slot: u32) {
     match slot {
         EE_SCREENS_SEET_STORE => {
             let degrees = c.text_int(EDIT, 0);
-            c.e().mAttributeAmount = degrees as c_ulong;
+            c.e().mAttributeAmount = degrees as u32;
             let snap = c.checked(CHECK, 0);
             c.e().mUsesPercent = snap;
         }

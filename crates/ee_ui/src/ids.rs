@@ -343,11 +343,11 @@ mod tests {
         assert_eq!(UICheckState::kCheckStateNot as u32, 2);
         // layout.rs' exported constants are the enum's values
         use crate::layout as l;
-        assert_eq!(UILayoutType::kLayoutFromStart as core::ffi::c_ulong, l::FROM_START);
-        assert_eq!(UILayoutType::kLayoutAfterCenter as core::ffi::c_ulong, l::AFTER_CENTER);
-        assert_eq!(UILayoutType::kLayoutBeforeCenter as core::ffi::c_ulong, l::BEFORE_CENTER);
-        assert_eq!(UILayoutType::kLayoutFromEnd as core::ffi::c_ulong, l::FROM_END);
-        assert_eq!(UILayoutType::kLayoutProportional as core::ffi::c_ulong, l::PROPORTIONAL);
-        assert_eq!(UILayoutType::kLayoutFromStartEdge as core::ffi::c_ulong, l::FROM_START_EDGE);
+        assert_eq!(UILayoutType::kLayoutFromStart as u32, l::FROM_START);
+        assert_eq!(UILayoutType::kLayoutAfterCenter as u32, l::AFTER_CENTER);
+        assert_eq!(UILayoutType::kLayoutBeforeCenter as u32, l::BEFORE_CENTER);
+        assert_eq!(UILayoutType::kLayoutFromEnd as u32, l::FROM_END);
+        assert_eq!(UILayoutType::kLayoutProportional as u32, l::PROPORTIONAL);
+        assert_eq!(UILayoutType::kLayoutFromStartEdge as u32, l::FROM_START_EDGE);
     }
 }

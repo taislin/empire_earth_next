@@ -13,7 +13,7 @@ fn table() -> Vec<EeCpBehavior> {
         .collect()
 }
 
-fn run(difficulty: c_long, player: c_ulong, cheat: bool) -> EeCpFields {
+fn run(difficulty: i32, player: u32, cheat: bool) -> EeCpFields {
     let t = table();
     let mut f = EeCpFields { mLCC4: 77, ..Default::default() };
     init(&mut f, &t, difficulty, player, cheat);

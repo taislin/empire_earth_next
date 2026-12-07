@@ -6,15 +6,12 @@
 //! the parts' handlers, the capture and `UIControl::SetLocation` are host calls ([`ScrollBarHost`]). The record is
 //! written before and read after every host call with side effects.
 
-use core::ffi::{c_long, c_ulong};
-
 use crate::rect::{UiPoint, UiRect};
 
 /// The arrow buttons' size (`kScrollButtonSize`).
 const BUTTON: f32 = 20.0;
 
 /// `UIScrollBar`'s members in their C++ order (from `mIncrementButton` on). The pointers are C++'s.
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct ScrollBarFields {
     pub increment_button: usize,
@@ -27,7 +24,6 @@ pub struct ScrollBarFields {
 
 /// A part of the bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(C)]
 pub enum ScrollPart {
     Increment = 0,
     Decrement = 1,
@@ -47,11 +43,11 @@ pub trait ScrollBarHost {
     /// A part's `GetRectangle()`.
     fn part_rect(&self, part: ScrollPart) -> UiRect;
     /// A part's virtual `MouseLButtonDown()`.
-    fn part_mouse_down(&mut self, part: ScrollPart) -> c_long;
+    fn part_mouse_down(&mut self, part: ScrollPart) -> i32;
     /// A part's virtual `MouseLButtonUp()`.
-    fn part_mouse_up(&mut self, part: ScrollPart) -> c_long;
+    fn part_mouse_up(&mut self, part: ScrollPart) -> i32;
     /// The slider's virtual `MouseMove(at)`.
-    fn slider_mouse_move(&mut self, at: UiPoint) -> c_long;
+    fn slider_mouse_move(&mut self, at: UiPoint) -> i32;
     /// An arrow button's virtual `ButtonDown()` (its step and repeat).
     fn button_down(&mut self, part: ScrollPart);
     /// The virtual `CaptureMouse()`.
@@ -61,20 +57,19 @@ pub trait ScrollBarHost {
     /// `UIControl::SetLocation(at)`.
     fn base_set_location(&mut self, at: UiPoint);
     /// The slider's `GetSliderStyle()`.
-    fn slider_style(&self) -> c_ulong;
+    fn slider_style(&self) -> u32;
     /// An arrow button's virtual `SetLocation(at)`.
     fn part_set_location(&mut self, part: ScrollPart, at: UiPoint);
     /// The slider's virtual `SetRectangle(rect)`.
     fn slider_set_rectangle(&mut self, rect: UiRect);
     /// The slider's `GetCurrentRangeValue()`.
-    fn slider_value(&self) -> c_long;
+    fn slider_value(&self) -> i32;
     /// The slider's `SetCurrentRangeValue(value)`.
-    fn set_slider_value(&mut self, value: c_long);
+    fn set_slider_value(&mut self, value: i32);
 }
 
 /// The constructor's geometry for a bar at `at`, `length` long: the control's rectangle, the slider's and the
 /// increment button's location (the decrement button sits at `at`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScrollBarLayout {
     pub rect: UiRect,
@@ -91,7 +86,7 @@ fn sized(at: UiPoint, width: f32, height: f32) -> UiRect {
 
 /// The constructor's layout. The original's precedence slip made both styles 19 x (length - 1); the horizontal bar is
 /// (length - 1) x 19 since the C++ fix, kept here.
-pub fn layout(at: UiPoint, length: f32, style: c_ulong) -> ScrollBarLayout {
+pub fn layout(at: UiPoint, length: f32, style: u32) -> ScrollBarLayout {
     let vertical = style == 1;
     let rect = sized(at, if vertical { 19.0 } else { length - 1.0 }, if vertical { length - 1.0 } else { 19.0 });
     let (mut slider_at, mut increment) = (at, at);
@@ -137,7 +132,7 @@ impl<'a, H: ScrollBarHost> Bar<'a, H> {
 }
 
 /// `UIScrollBar::MouseLButtonDown`: presses the arrow under the mouse, else the slider; captures the mouse.
-pub fn mouse_l_button_down(h: &mut impl ScrollBarHost) -> c_long {
+pub(crate) fn mouse_l_button_down(h: &mut impl ScrollBarHost) -> i32 {
     let mut b = Bar::new(h);
     let r;
     if b.over(ScrollPart::Decrement) {
@@ -156,7 +151,7 @@ pub fn mouse_l_button_down(h: &mut impl ScrollBarHost) -> c_long {
 }
 
 /// `UIScrollBar::MouseLButtonUp`: releases the pressed parts (slider, increment, decrement) and the capture.
-pub fn mouse_l_button_up(h: &mut impl ScrollBarHost) -> c_long {
+pub(crate) fn mouse_l_button_up(h: &mut impl ScrollBarHost) -> i32 {
     let mut b = Bar::new(h);
     let mut r = 0;
     if b.f.slider_pressed {
@@ -178,7 +173,7 @@ pub fn mouse_l_button_up(h: &mut impl ScrollBarHost) -> c_long {
 
 /// `UIScrollBar::MouseMove`: drags the slider when held or under the mouse; a held arrow repeats while the mouse is
 /// on it.
-pub fn mouse_move(h: &mut impl ScrollBarHost, at: UiPoint) -> c_long {
+pub fn mouse_move(h: &mut impl ScrollBarHost, at: UiPoint) -> i32 {
     let mut b = Bar::new(h);
     let mut r = 0;
     if b.f.slider_pressed || b.over(ScrollPart::Slider) {
@@ -212,7 +207,7 @@ pub fn set_location(h: &mut impl ScrollBarHost, at: UiPoint) {
 }
 
 /// `UIScrollBar::IncrementBy`: moves the slider's value (a bar without a slider does nothing).
-pub fn increment_by(h: &mut impl ScrollBarHost, amount: c_long) {
+pub(crate) fn increment_by(h: &mut impl ScrollBarHost, amount: i32) {
     if h.load().slider == 0 {
         return;
     }

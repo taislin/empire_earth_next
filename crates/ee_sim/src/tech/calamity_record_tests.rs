@@ -8,12 +8,12 @@ struct MockIo {
     ops: Vec<u32>,
     fail_at: Option<usize>,
     loading: bool,
-    target_id: c_ulong,
-    caster_id: c_ulong,
+    target_id: u32,
+    caster_id: u32,
 }
 
 impl CalamityIo for MockIo {
-    fn io(&mut self, op: u32, value: *mut c_void) -> c_long {
+    fn io(&mut self, op: u32, value: *mut c_void) -> i32 {
         self.ops.push(op);
         if self.fail_at == Some(self.ops.len() - 1) {
             return 9;
@@ -21,16 +21,16 @@ impl CalamityIo for MockIo {
         // SAFETY: the op's type, as load/save pass it
         unsafe {
             match op {
-                EE_CALAMITY_IO_READ_ULONG => *(value as *mut c_ulong) = self.next(op) as c_ulong,
-                EE_CALAMITY_IO_READ_LONG => *(value as *mut c_long) = self.next(op) as i32 as c_long,
+                EE_CALAMITY_IO_READ_ULONG => *(value as *mut u32) = self.next(op) as u32,
+                EE_CALAMITY_IO_READ_LONG => *(value as *mut i32) = self.next(op) as i32 as i32,
                 EE_CALAMITY_IO_READ_FLOAT => *(value as *mut f32) = f32::from_bits(self.next(op)),
                 EE_CALAMITY_IO_READ_BOOL => *(value as *mut bool) = self.next(op) != 0,
-                EE_CALAMITY_IO_WRITE_ULONG => self.words.push((op, *(value as *mut c_ulong) as u32)),
-                EE_CALAMITY_IO_WRITE_LONG => self.words.push((op, *(value as *mut c_long) as u32)),
+                EE_CALAMITY_IO_WRITE_ULONG => self.words.push((op, *(value as *mut u32) as u32)),
+                EE_CALAMITY_IO_WRITE_LONG => self.words.push((op, *(value as *mut i32) as u32)),
                 EE_CALAMITY_IO_WRITE_FLOAT => self.words.push((op, (*(value as *mut f32)).to_bits())),
                 EE_CALAMITY_IO_WRITE_BOOL => self.words.push((op, *(value as *mut bool) as u32)),
-                EE_CALAMITY_IO_TARGET_ID => *(value as *mut c_ulong) = self.target_id,
-                EE_CALAMITY_IO_CASTER_ID => *(value as *mut c_ulong) = self.caster_id,
+                EE_CALAMITY_IO_TARGET_ID => *(value as *mut u32) = self.target_id,
+                EE_CALAMITY_IO_CASTER_ID => *(value as *mut u32) = self.caster_id,
                 _ => {
                     if self.loading {
                         self.next(op);

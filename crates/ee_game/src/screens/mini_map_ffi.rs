@@ -51,7 +51,7 @@ pub fn ee_screens_mini_map_mouse_move(map: *mut c_void) -> i64 {
 ///
 /// # Safety
 /// `map` is the live mini map.
-pub unsafe fn ee_screens_mini_map_left_down(map: *mut c_void) -> core::ffi::c_long {
+pub unsafe fn ee_screens_mini_map_left_down(map: *mut c_void) -> i32 {
     crate::screens::game_cpp::Cpp::mm_capture(&mut crate::screens::game_cpp::Ffi, map as usize);
     0
 }
@@ -60,7 +60,7 @@ pub unsafe fn ee_screens_mini_map_left_down(map: *mut c_void) -> core::ffi::c_lo
 ///
 /// # Safety
 /// `map` is the live mini map.
-pub unsafe fn ee_screens_mini_map_right_up(map: *mut c_void) -> core::ffi::c_long {
+pub unsafe fn ee_screens_mini_map_right_up(map: *mut c_void) -> i32 {
     crate::screens::uit_sound::mm_release(map as usize);
     0
 }

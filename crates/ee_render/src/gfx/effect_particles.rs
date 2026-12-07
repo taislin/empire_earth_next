@@ -46,7 +46,6 @@ pub fn is_particle(kind: i32) -> bool {
 }
 
 /// What an emitter's step reads of its unit (`EEE3DParticleEmitter::Step`, 0xf6417; `emitter_unit`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxEmitterUnit {
     /// the effect has a unit, a complex one
@@ -63,7 +62,6 @@ pub struct EeGfxEmitterUnit {
 }
 
 /// A marching line's state (`EEE3DMarchingLine`'s plain members).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxEffectMarch {
     /// `mFrom`, `mTo`: the ends without units

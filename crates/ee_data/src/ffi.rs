@@ -4,7 +4,7 @@
 use crate::node::Kind;
 use crate::rules::Rules;
 use crate::text;
-use std::ffi::{c_long, c_void};
+use std::ffi::c_void;
 use std::sync::{OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 /// A keyed .civ text's upgrades: each key with its line.
@@ -34,7 +34,7 @@ pub fn civ_read(text: &[u8], w: &[u8]) -> Result<(Vec<u8>, CivKeys), Vec<u8>> {
 }
 
 /// `EEAnimal::Find`: the last animal type of a unit type, or null.
-pub fn ee_data_animal_find(unit_type: c_long) -> *mut c_void {
+pub fn ee_data_animal_find(unit_type: i32) -> *mut c_void {
     crate::db_tables::find_animal(unit_type)
 }
 

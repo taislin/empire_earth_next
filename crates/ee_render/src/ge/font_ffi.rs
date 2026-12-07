@@ -2,14 +2,13 @@
 //! them (a `GeTextOps` table, `platform_text_ops`) and a font bitmap's glyph cell (`GeFbCharacter`, `fbobj.rs`). Every
 //! input is read before the call returns and nothing calls back into C++ objects.
 
-use std::ffi::{c_char, c_int, c_ulong, c_void};
+use std::ffi::{c_char, c_int, c_void};
 
 use crate::ge::font::{self, TextOps};
 use ee_base::math::types::GeRectangle;
 
 /// The platform's text functions and the font's measure (`PlatUtf8Decode`, `PlatMbsNInc`, `PlatCp1252ByteOf`,
 /// `PlatFontMeasure`).
-#[repr(C)]
 pub struct GeTextOps {
     pub decode: unsafe extern "C" fn(text: *const c_char, out_length: *mut u32) -> u32,
     pub next_chars: unsafe extern "C" fn(text: *const u8, characters: usize) -> *mut u8,
@@ -63,7 +62,7 @@ pub unsafe fn ee_ge_text_extent(
     ops: *const GeTextOps,
     font: *const c_void,
     text: *const c_char,
-    characters: c_ulong,
+    characters: u32,
     height: i32,
     out: *mut GeRectangle,
 ) {
@@ -78,7 +77,6 @@ pub unsafe fn ee_ge_text_extent(
 }
 
 /// `GEFBCharacter`, one glyph cell of a font bitmap (`fbobj.rs`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct GeFbCharacter {
     pub top_left: [f32; 2],

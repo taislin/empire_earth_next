@@ -7,7 +7,7 @@
 //! (printed by a scratch run of the original C++ bodies).
 #![allow(clippy::unnecessary_cast)] // c_ulong/c_long differ per target
 
-use core::ffi::{c_long, c_void};
+use core::ffi::c_void;
 
 use ee_base::math::types::{Ge3DPoint, GeTransformation, GeVector};
 
@@ -17,7 +17,7 @@ use crate::dx7::vertex::{float_to_long, Dx7StdColorVertex};
 pub type Handle = *mut c_void;
 
 /// `GERasterizer::kErrorOK` style results are plain `long`s; DX7Rasterizer never inspects them beyond returning them.
-pub type LongResult = c_long;
+pub type LongResult = i32;
 
 /// The `GXERR_WASSTILLDRAWING` every draw retries on.
 pub(crate) const WAS_STILL_DRAWING: i32 = (0x8876_0000u32 | 540) as i32;
@@ -118,8 +118,8 @@ pub fn clamp_unit(c: f32) -> f32 {
 
 /// `UMFloor`: round to nearest, then down when above the input.
 #[inline]
-pub fn um_floor(v: f32) -> c_long {
-    let r = float_to_long(v) as c_long;
+pub fn um_floor(v: f32) -> i32 {
+    let r = float_to_long(v) as i32;
     if (r as f32) > v {
         r - 1
     } else {
@@ -129,8 +129,8 @@ pub fn um_floor(v: f32) -> c_long {
 
 /// `UMCeil`.
 #[inline]
-pub fn um_ceil(v: f32) -> c_long {
-    let r = float_to_long(v) as c_long;
+pub fn um_ceil(v: f32) -> i32 {
+    let r = float_to_long(v) as i32;
     if (r as f32) < v {
         r + 1
     } else {

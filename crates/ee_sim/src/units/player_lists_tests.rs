@@ -136,7 +136,7 @@ fn an_off_map_record_saves_and_loads_its_words() {
     let none = EeUnitsOffMapInfo::default();
     let mut g = File::default();
     off_map_save(&none, &mut h, &mut g);
-    assert_eq!(g.words[0], c_ulong::MAX as i64);
+    assert_eq!(g.words[0], u32::MAX as i64);
     let mut back = EeUnitsOffMapInfo::default();
     assert_eq!(off_map_load(&mut back, &mut f), 0);
     assert_eq!((back.mUnit as u64, back.mLocation, back.mTime, back.mReason), (0x45, [12, -3], 99, 4));

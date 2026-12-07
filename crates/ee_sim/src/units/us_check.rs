@@ -217,7 +217,7 @@ pub fn check<H: UsHost + ?Sized>(h: &mut H, at: u64) -> u64 {
 pub mod game {
     use super::*;
     use crate::units::ffi::*;
-    use crate::units::players::ee_units_player_check;
+    use crate::units::players::check_players;
     use std::ffi::c_void;
 
     /// the game's host (us_fill.rs's too)
@@ -245,8 +245,7 @@ pub mod game {
             (ee_units_store_checksum_flag1(), ee_units_store_checksum_flag2())
         }
         fn player_check(&mut self, objects: &[u64], ids: &[u32], enemies: &[u32]) -> u32 {
-            // SAFETY: the slices (17 stances a player)
-            unsafe { ee_units_player_check(objects.as_ptr(), ids.as_ptr(), enemies.as_ptr(), objects.len()) }
+            check_players(objects, ids, enemies)
         }
         fn order_check(&mut self, ids: &[u32]) -> (u32, u32) {
             order_check(ids)

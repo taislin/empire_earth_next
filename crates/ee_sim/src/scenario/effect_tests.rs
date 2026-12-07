@@ -96,7 +96,7 @@ impl Host for World {
         self.log.push(format!("tiles {a}"));
         self.tiles.clone()
     }
-    fn write(&mut self, op: u32, player: std::os::raw::c_long, b: i64, c: i64, d: i64) {
+    fn write(&mut self, op: u32, player: i32, b: i64, c: i64, d: i64) {
         self.log.push(format!("write {op} {player} {b} {c} {d}"));
     }
     fn object(&mut self, index: i32) -> Option<EeScenarioObjectFields> {
@@ -146,7 +146,7 @@ impl Host for World {
     }
 }
 
-fn effect(ty: c_ulong) -> EeScenarioEffectFields {
+fn effect(ty: u32) -> EeScenarioEffectFields {
     let mut e = effect_defaults();
     e.mType = ty;
     e

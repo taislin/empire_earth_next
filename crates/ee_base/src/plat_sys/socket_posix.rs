@@ -22,6 +22,7 @@ use std::io;
 use std::mem::size_of;
 use std::os::fd::BorrowedFd;
 use std::sync::Mutex;
+use std::time::Instant;
 
 #[cfg(target_os = "linux")]
 const SEND_FLAGS: c_int = libc::MSG_NOSIGNAL;
@@ -113,8 +114,7 @@ pub fn fail(error: &io::Error) -> i32 {
 /// The name of a network-order address into `host` (`getnameinfo`, a name required) -> false when there is none.
 pub fn name_of(address: u32, host: &mut [u8]) -> bool {
     let address = PlatSockAddrIn { mFamily: PLAT_AF_INET, mPort: 0, mAddress: address, mZero: [0; 8] };
-    // SAFETY: a valid PlatSockAddrIn
-    let native = unsafe { to_native(&address) };
+    let native = to_native(&address);
     // SAFETY: a sockaddr_in of its size, the host buffer of its length, no service
     unsafe {
         libc::getnameinfo(
@@ -139,30 +139,24 @@ fn fd(socket: PlatSocket) -> c_int {
 }
 
 fn sockaddr_in_zeroed() -> libc::sockaddr_in {
+    // SAFETY: `libc::sockaddr_in` is a plain C struct where all-zeroes is valid.
     unsafe { std::mem::zeroed() }
 }
 
-unsafe fn to_native(address: *const PlatSockAddrIn) -> libc::sockaddr_in {
+fn to_native(address: &PlatSockAddrIn) -> libc::sockaddr_in {
     let mut out = sockaddr_in_zeroed();
     #[cfg(target_vendor = "apple")]
     {
         out.sin_len = size_of::<libc::sockaddr_in>() as u8;
     }
     out.sin_family = libc::AF_INET as libc::sa_family_t;
-    out.sin_port = (*address).mPort;
-    out.sin_addr.s_addr = (*address).mAddress;
+    out.sin_port = address.mPort;
+    out.sin_addr.s_addr = address.mAddress;
     out
 }
 
-unsafe fn from_native(address: &libc::sockaddr_in, out: *mut PlatSockAddrIn) {
-    if !out.is_null() {
-        *out = PlatSockAddrIn {
-            mFamily: PLAT_AF_INET,
-            mPort: address.sin_port,
-            mAddress: address.sin_addr.s_addr,
-            mZero: [0; 8],
-        };
-    }
+fn from_native(address: &libc::sockaddr_in) -> PlatSockAddrIn {
+    PlatSockAddrIn { mFamily: PLAT_AF_INET, mPort: address.sin_port, mAddress: address.sin_addr.s_addr, mZero: [0; 8] }
 }
 
 const SOCKADDR_SIZE: libc::socklen_t = size_of::<libc::sockaddr_in>() as libc::socklen_t;
@@ -206,12 +200,15 @@ fn poll_thread() {
                 }
             }
         }
-        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
-            continue;
-        }
-        if fds[0].revents & libc::POLLIN != 0 {
-            let mut buffer = [0u8; 64];
-            while unsafe { libc::read(wake_read, buffer.as_mut_ptr().cast(), buffer.len()) } > 0 {}
+        // SAFETY: `fds` is a valid slice of pollfds; `wake_read` is our open pipe fd.
+        unsafe {
+            if libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) < 0 {
+                continue;
+            }
+            if fds[0].revents & libc::POLLIN != 0 {
+                let mut buffer = [0u8; 64];
+                while libc::read(wake_read, buffer.as_mut_ptr().cast(), buffer.len()) > 0 {}
+            }
         }
         let mut state = POLL.lock().unwrap();
         for entry in &fds[1..] {
@@ -234,11 +231,12 @@ fn start_poll_thread(state: &mut PollState) -> bool {
         return true;
     }
     let mut pipe = [-1 as c_int; 2];
-    if unsafe { libc::pipe(pipe.as_mut_ptr()) } != 0 {
-        return false;
-    }
-    for descriptor in pipe {
-        unsafe {
+    // SAFETY: `pipe` is a valid 2-element array; `fcntl` operates on the newly created pipe fds.
+    unsafe {
+        if libc::pipe(pipe.as_mut_ptr()) != 0 {
+            return false;
+        }
+        for descriptor in pipe {
             libc::fcntl(descriptor, libc::F_SETFL, libc::fcntl(descriptor, libc::F_GETFL) | libc::O_NONBLOCK);
             libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC);
         }
@@ -281,8 +279,7 @@ pub unsafe fn PlatSocketCleanup() -> i32 {
     1
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatSocketLastError() -> u32 {
+pub unsafe fn PlatSocketLastError() -> u32 {
     SOCKET_ERROR.with(Cell::get)
 }
 
@@ -315,7 +312,7 @@ pub unsafe fn PlatSocketClose(socket: PlatSocket) -> i32 {
 }
 
 pub unsafe fn PlatSocketBind(socket: PlatSocket, address: *const PlatSockAddrIn) -> i32 {
-    let native = to_native(address);
+    let native = to_native(&*address);
     if libc::bind(fd(socket), (&raw const native).cast(), SOCKADDR_SIZE) == 0 {
         1
     } else {
@@ -348,12 +345,14 @@ pub unsafe fn PlatSocketAccept(socket: PlatSocket, peer: *mut PlatSockAddrIn) ->
     if SockRef::from(&BorrowedFd::borrow_raw(fd(socket))).nonblocking().unwrap_or(false) {
         let _ = SockRef::from(&BorrowedFd::borrow_raw(accepted)).set_nonblocking(true);
     }
-    from_native(&native, peer);
+    if !peer.is_null() {
+        *peer = from_native(&native);
+    }
     accepted as PlatSocket
 }
 
 pub unsafe fn PlatSocketConnect(socket: PlatSocket, address: *const PlatSockAddrIn) -> i32 {
-    let native = to_native(address);
+    let native = to_native(&*address);
     loop {
         if libc::connect(fd(socket), (&raw const native).cast(), SOCKADDR_SIZE) == 0 {
             return 1;
@@ -370,7 +369,9 @@ pub unsafe fn PlatSocketGetName(socket: PlatSocket, out: *mut PlatSockAddrIn) ->
     if libc::getsockname(fd(socket), (&raw mut native).cast(), &mut length) != 0 {
         return fail_errno();
     }
-    from_native(&native, out);
+    if !out.is_null() {
+        *out = from_native(&native);
+    }
     1
 }
 
@@ -419,15 +420,11 @@ pub unsafe fn PlatSocketWait(socket: PlatSocket, mask: u32, timeout_ms: u32) -> 
     }
     // POLLERR / POLLHUP are always reported; with no condition asked for poll still waits out the timeout (select
     // with an empty set does the same)
-    let mut start: libc::timespec = std::mem::zeroed();
-    libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut start);
+    let start = Instant::now();
     let result = loop {
         let mut timeout: c_int = -1;
         if timeout_ms != PLAT_WAIT_INFINITE {
-            let mut now: libc::timespec = std::mem::zeroed();
-            libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now);
-            let elapsed = (now.tv_sec as i64 - start.tv_sec as i64) * 1000
-                + (now.tv_nsec as i64 - start.tv_nsec as i64) / 1_000_000;
+            let elapsed = start.elapsed().as_millis() as i64;
             let left = timeout_ms as i64 - elapsed;
             timeout = if left <= 0 {
                 0
@@ -471,7 +468,7 @@ pub unsafe fn PlatSocketSend(socket: PlatSocket, data: *const c_void, length: u3
 
 /// recv / recvfrom retried across EINTR; re-arms the readiness event (Winsock re-enables FD_READ after a peek too:
 /// the data is still there).
-unsafe fn receive(socket: PlatSocket, call: impl Fn() -> isize) -> i32 {
+fn receive(socket: PlatSocket, mut call: impl FnMut() -> isize) -> i32 {
     let read = loop {
         let read = call();
         if read >= 0 || errno() != libc::EINTR {
@@ -491,12 +488,13 @@ pub unsafe fn PlatSocketRecv(socket: PlatSocket, data: *mut c_void, length: u32)
     receive(socket, || libc::recv(fd(socket), data, length as usize, 0))
 }
 
-pub unsafe fn PlatSocketPeek(socket: PlatSocket, data: *mut c_void, length: u32) -> i32 {
-    receive(socket, || libc::recv(fd(socket), data, length as usize, libc::MSG_PEEK))
+pub(crate) fn peek(socket: PlatSocket, data: &mut [u8]) -> i32 {
+    // SAFETY: `data` is writable for `data.len()` bytes.
+    receive(socket, || unsafe { libc::recv(fd(socket), data.as_mut_ptr().cast(), data.len(), libc::MSG_PEEK) })
 }
 
 pub unsafe fn PlatSocketSendTo(socket: PlatSocket, data: *const c_void, length: u32, to: *const PlatSockAddrIn) -> i32 {
-    let native = to_native(to);
+    let native = to_native(&*to);
     loop {
         let sent =
             libc::sendto(fd(socket), data, length as usize, SEND_FLAGS, (&raw const native).cast(), SOCKADDR_SIZE);
@@ -516,8 +514,8 @@ pub unsafe fn PlatSocketRecvFrom(socket: PlatSocket, data: *mut c_void, length: 
     let mut size = SOCKADDR_SIZE;
     let size_ptr: *mut libc::socklen_t = &mut size;
     let read = receive(socket, || libc::recvfrom(fd(socket), data, length as usize, 0, native_ptr.cast(), size_ptr));
-    if read >= 0 {
-        from_native(&native, from);
+    if read >= 0 && !from.is_null() {
+        *from = from_native(&native);
     }
     read
 }

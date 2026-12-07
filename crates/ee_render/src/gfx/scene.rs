@@ -37,7 +37,6 @@ const FILL_SHARE: f32 = 0.333333;
 /// The light fade's and the letterbox's state (the C++'s statics `sLightFade` 0x4be368, `sLightFadeStart`,
 /// `sL529070`, `sF529074`, `sF529078`, `sLetterboxDirection` 0x4be370, `sLetterboxStart`, `sF52907C`, `sF529080`,
 /// `sB529088`); the zoom itself is the C++'s `gF4BE374`, which the scenario manager reads.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeGfxSceneFade {
     pub light_fade: f32,
@@ -104,7 +103,6 @@ pub fn start_letterbox(s: &mut EeGfxSceneFade, out: bool, frames: u32, zoom: f32
 }
 
 /// The render environment's clocks.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxSceneClocks {
     /// `gU4E9330`: the grid's and the area rings' texture scroll, in [0, 1)
@@ -124,7 +122,6 @@ pub fn step_clocks(c: &mut EeGfxSceneClocks, elapsed: f32, wind: f32) {
 }
 
 /// The letterboxed view band at a zoom, and the screen rows of the bars at a window height.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxLetterbox {
     pub left: f32,
@@ -154,7 +151,6 @@ pub fn letterbox(zoom: f32, height: f32) -> EeGfxLetterbox {
 }
 
 /// What a frame's fade and letterbox step asks the C++ to do.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxSceneStep {
     /// the light fade moved (the terrain is lit again)
@@ -222,7 +218,6 @@ pub fn step(s: &mut EeGfxSceneFade, elapsed: f32, zoom: f32) -> EeGfxSceneStep {
 /// The time-of-day light tables (`EEInitialiseScene`'s 17 key frames: `gU4E9348` the colours, `gU4E92EC` the light's
 /// intensity, `gU4E92A8` the terrain's ambient intensity, `gU4E9264` the units'; `gU4E9338` the ambient colour,
 /// `gU4E9240` the three fill lights) and the sun's and moon's directions.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxDaylightTables {
     pub colors: [EeGfxColor; 17],
@@ -263,7 +258,6 @@ pub fn initial_tables() -> EeGfxDaylightTables {
 }
 
 /// The lights at a time of day.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxDaylight {
     /// the lit direction (`gU4E9210`): the moon's at night

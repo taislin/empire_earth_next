@@ -4,14 +4,13 @@
 //! `GetSystemColorScheme` were C++ statements over [`crate::platwm`]'s calls; with the class folded into
 //! WindowManager they are composed here. The platform's wait, clock and sleep come as function pointers (the
 //! platform layer's `PlatWindowWaitEvent`, `PlatTimeMilliseconds64`, `PlatSleep`), so the tests script them.
-use crate::platwm::{
-    plat_wm_call, plat_wm_event, plat_wm_lock_frame, EeWonPlatEvent, EeWonPlatWm, EeWonPlatWmCall as C, CLASSIC,
-};
-use crate::wmobj::{wm_call, EeWonWm, EeWonWmCall};
+#[cfg(test)]
+use crate::platwm::CLASSIC;
+use crate::platwm::{EeWonPlatEvent, EeWonPlatWmCall as C, PlatWmRef};
+use crate::wmobj::{EeWonWmCall, WmRef};
 use std::ffi::c_void;
 
 /// The platform's calls of one event pass.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeWonPlatLoopFns {
     /// `PlatWindowWaitEvent(out, timeout)`: nonzero with an event.
@@ -64,21 +63,21 @@ pub fn pass(
 ///
 /// # Safety
 /// `m` and `wm` are the live manager's two objects; `fns` is live; the calls out may re-enter both.
-pub unsafe fn ee_won_plat_wm_next_event(
-    m: *const EeWonPlatWm,
+pub(crate) unsafe fn ee_won_plat_wm_next_event(
+    m: &PlatWmRef,
     fns: *const EeWonPlatLoopFns,
-    wm: *const EeWonWm,
+    wm: &WmRef,
     forward: EeWonPlatForward,
 ) {
     // SAFETY: live (the contract); copied: no reference lives across a call out
     let f = unsafe { *fns };
     pass(
-        || plat_wm_call(m, C::BeginPass, 0, 0) as u32,
+        || m.call(C::BeginPass, 0, 0) as u32,
         // SAFETY: the contract
         || unsafe { (f.now)() } as u32,
         // SAFETY: the contract
         |e, t| unsafe { (f.wait)(std::ptr::from_mut(e).cast(), t) } != 0,
-        |e| plat_wm_event(m, e),
+        |e| m.handle_event(e),
         |e| {
             if let Some(g) = forward {
                 // SAFETY: the contract
@@ -88,13 +87,13 @@ pub unsafe fn ee_won_plat_wm_next_event(
         // SAFETY: the contract
         |ms| unsafe { (f.sleep)(ms) },
         || {
-            plat_wm_call(m, C::EndWait, 0, 0);
+            m.call(C::EndWait, 0, 0);
         },
         || {
-            wm_call(wm, EeWonWmCall::ProcessEvents, 0, 0, 0, 0);
+            wm.call(EeWonWmCall::ProcessEvents, 0, 0, 0, 0);
         },
         || {
-            plat_wm_call(m, C::PaintAndComposite, 0, 0);
+            m.call(C::PaintAndComposite, 0, 0);
         },
     )
 }
@@ -103,10 +102,10 @@ pub unsafe fn ee_won_plat_wm_next_event(
 /// written without a frame.
 ///
 /// # Safety
-/// `m` is a live manager; the seven outs are writable.
+/// The seven outs are writable.
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn ee_won_plat_wm_lock_frame_out(
-    m: *const EeWonPlatWm,
+    m: &PlatWmRef,
     pixels: *mut *const u32,
     width: *mut i32,
     height: *mut i32,
@@ -115,7 +114,7 @@ pub unsafe fn ee_won_plat_wm_lock_frame_out(
     logical_height: *mut i32,
     serial: *mut u32,
 ) -> bool {
-    let Some((px, v)) = plat_wm_lock_frame(m) else {
+    let Some((px, v)) = m.lock_frame() else {
         return false;
     };
     // SAFETY: the contract
@@ -134,10 +133,10 @@ pub unsafe fn ee_won_plat_wm_lock_frame_out(
 /// `GetScreenResolutionHook(outWidth, outHeight)`: the surface's size.
 ///
 /// # Safety
-/// `m` is a live manager; the outs are writable.
-pub unsafe fn ee_won_plat_wm_surface_size(m: *const EeWonPlatWm, width: *mut i32, height: *mut i32) {
-    let w = plat_wm_call(m, C::SurfaceWidth, 0, 0) as i32;
-    let h = plat_wm_call(m, C::SurfaceHeight, 0, 0) as i32;
+/// The outs are writable.
+pub(crate) unsafe fn ee_won_plat_wm_surface_size(m: &PlatWmRef, width: *mut i32, height: *mut i32) {
+    let w = m.call(C::SurfaceWidth, 0, 0) as i32;
+    let h = m.call(C::SurfaceHeight, 0, 0) as i32;
     // SAFETY: the contract
     unsafe {
         *width = w;
@@ -148,10 +147,10 @@ pub unsafe fn ee_won_plat_wm_surface_size(m: *const EeWonPlatWm, width: *mut i32
 /// `GetScreenRect(outRect)`: the lobby surface is the screen (x, y, width, height at `rect`).
 ///
 /// # Safety
-/// `m` is a live manager; `rect` holds four ints.
-pub unsafe fn ee_won_plat_wm_screen_rect(m: *const EeWonPlatWm, rect: *mut i32) {
-    let w = plat_wm_call(m, C::SurfaceWidth, 0, 0) as i32;
-    let h = plat_wm_call(m, C::SurfaceHeight, 0, 0) as i32;
+/// `rect` holds four ints.
+pub(crate) unsafe fn ee_won_plat_wm_screen_rect(m: &PlatWmRef, rect: *mut i32) {
+    let w = m.call(C::SurfaceWidth, 0, 0) as i32;
+    let h = m.call(C::SurfaceHeight, 0, 0) as i32;
     // SAFETY: the contract
     unsafe {
         *rect = 0;
@@ -162,7 +161,8 @@ pub unsafe fn ee_won_plat_wm_screen_rect(m: *const EeWonPlatWm, rect: *mut i32) 
 }
 
 /// `GetSystemColorScheme()`: fills the scheme's first 15 standard colours from the classic Windows scheme (`CLASSIC`).
-pub fn classic_colors(colors: &mut [u32; 17]) {
+#[cfg(test)]
+pub(crate) fn classic_colors(colors: &mut [u32; 17]) {
     colors[..15].copy_from_slice(&CLASSIC);
 }
 

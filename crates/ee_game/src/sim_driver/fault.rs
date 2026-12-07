@@ -1,10 +1,11 @@
 //! TEST ONLY: the fault report of EE-SIM and of the game under the UI fixture (was EESim.cpp's EESimFault and
-//! EETestFixture.cpp's FixtureFault): a fault prints its code, place and return addresses (exe addresses: the
-//! exe's .map) on stderr, once, and goes on to the next handler (Windows: a vectored exception handler). EE-SIM on
-//! POSIX (was EESim.cpp's EESimFault): the signal, the address and the return addresses on stderr, then the signal's
-//! default action.
+//! EETestFixture.cpp's FixtureFault): a fault prints its code, place and return addresses on stderr, followed by an
+//! in-process symbolicated backtrace (module base + RVA and resolved symbol name, via `backtrace` / Windows dbghelp
+//! PDB or POSIX ELF/Mach-O symbols, without needing a `.map` or fixed image base), once, and goes on to the next
+//! handler (Windows: a vectored exception handler; POSIX: the signal's default action).
 
 use std::fmt::Write as _;
+use std::io::Write as _;
 
 /// A text in a fixed buffer (the handler allocates nothing: the heap may be what faulted).
 struct Line {
@@ -28,6 +29,7 @@ pub fn is_fault(code: u32) -> bool {
 
 /// The report's line, as the C++ wrote it with `%08lx`, `%p` (16 upper-case hex digits) and `%lu`, the frames while
 /// the line has room for one more (the C++'s 2048-byte buffer less 24), then a new line.
+#[cfg(any(windows, test))]
 fn report(line: &mut Line, prefix: &str, code: u32, at: usize, thread: u32, frames: &[usize]) {
     let _ = write!(line, "{prefix} FAULT {code:08x} at {at:016X} thread {thread}; frames:");
     for f in frames {
@@ -37,6 +39,53 @@ fn report(line: &mut Line, prefix: &str, code: u32, at: usize, thread: u32, fram
         let _ = write!(line, " {f:016X}");
     }
     let _ = line.write_str("\n");
+}
+
+/// Formats a captured `backtrace::Backtrace` with each frame's IP, module base + RVA (ASLR-safe, no `.map` needed),
+/// and in-process resolved symbol name (and source file:line when debug info is present).
+pub fn format_backtrace(bt: &backtrace::Backtrace, max_frames: usize) -> String {
+    let mut out = String::new();
+    for (idx, frame) in bt.frames().iter().take(max_frames).enumerate() {
+        let ip = frame.ip() as usize;
+        if let Some(base) = frame.module_base_address() {
+            let base = base as usize;
+            let rva = ip.saturating_sub(base);
+            let _ = write!(out, "  #{idx:02} 0x{ip:016X} (base 0x{base:016X} +0x{rva:x})");
+        } else {
+            let _ = write!(out, "  #{idx:02} 0x{ip:016X}");
+        }
+        let syms = frame.symbols();
+        if syms.is_empty() {
+            let _ = out.write_str(" <unknown>\n");
+            continue;
+        }
+        for (j, sym) in syms.iter().enumerate() {
+            if j > 0 {
+                let _ = out.write_str("      [inlined]");
+            }
+            if let Some(name) = sym.name() {
+                let _ = write!(out, " {name}");
+            } else {
+                let _ = out.write_str(" <unknown>");
+            }
+            if let Some(file) = sym.filename() {
+                if let Some(line) = sym.lineno() {
+                    let _ = write!(out, " at {}:{line}", file.display());
+                } else {
+                    let _ = write!(out, " at {}", file.display());
+                }
+            }
+            let _ = out.write_str("\n");
+        }
+    }
+    out
+}
+
+/// Captures and writes an in-process symbolicated backtrace to stderr.
+fn write_resolved_backtrace() {
+    let bt = backtrace::Backtrace::new();
+    let text = format_backtrace(&bt, 48);
+    let _ = std::io::stderr().write_all(text.as_bytes());
 }
 
 #[cfg(windows)]
@@ -97,13 +146,14 @@ mod win {
         super::report(&mut line, prefix, code, record.ExceptionAddress as usize, thread, &addresses[..count]);
         // SAFETY: the C runtime's descriptor 2 (where the drivers point stderr), the line's bytes
         unsafe { _write(2, line.bytes.as_ptr().cast(), line.len as u32) };
+        super::write_resolved_backtrace();
         EXCEPTION_CONTINUE_SEARCH
     }
 
     pub fn install(prefix: &str) {
         let leaked: &'static str = Box::leak(prefix.to_string().into_boxed_str());
         PREFIX_LEN.store(leaked.len(), Ordering::SeqCst);
-        PREFIX.store(leaked.as_ptr() as *mut u8, Ordering::SeqCst);
+        PREFIX.store(leaked.as_ptr().cast_mut(), Ordering::SeqCst);
         // SAFETY: a handler that lives as long as the process
         unsafe { AddVectoredExceptionHandler(1, Some(handler)) };
     }
@@ -121,21 +171,14 @@ pub unsafe fn ee_sim_driver_fault_install(prefix: *const std::ffi::c_char) {
 }
 
 /// EE-SIM's POSIX fault report: a fault signal (SEGV, BUS, ILL, FPE, ABRT) prints "EE-SIM FAULT signal <n> at
-/// <address> thread <id>; frames:" and the return addresses (backtrace_symbols_fd: Linux names them ee-sim(+0xOFFSET),
-/// which `addr2line -f -C -e ee-sim 0xOFFSET` resolves) on stderr, then the signal's default action (the handler is
-/// reset). Not under a sanitizer (EESim.cpp: its own report is better).
+/// <address> thread <id>; frames:" followed by an in-process symbolicated backtrace on stderr, then the signal's
+/// default action (the handler is reset). Not under a sanitizer (EESim.cpp: its own report is better).
 #[cfg(unix)]
 mod posix {
     use std::ffi::{c_int, c_void};
     use std::fmt::Write as _;
 
     use super::Line;
-
-    extern "C" {
-        // glibc's and macOS's execinfo
-        fn backtrace(buffer: *mut *mut c_void, size: c_int) -> c_int;
-        fn backtrace_symbols_fd(buffer: *const *mut c_void, size: c_int, fd: c_int);
-    }
 
     extern "C" fn fault(signal: c_int, info: *mut libc::siginfo_t, _: *mut c_void) {
         // SAFETY: the kernel's siginfo (or none)
@@ -146,27 +189,19 @@ mod posix {
         let mut line = Line { bytes: [0; 2048], len: 0 };
         // SAFETY: pthread_self has no precondition
         let thread = unsafe { libc::pthread_self() } as usize;
-        let _ = write!(
-            line,
-            "EE-SIM FAULT signal {signal} at {at:p} thread {thread}; frames:
-"
-        );
-        let mut frames = [std::ptr::null_mut::<c_void>(); 48];
-        // SAFETY: stderr and buffers of the sizes given
+        let _ = writeln!(line, "EE-SIM FAULT signal {signal} at {at:p} thread {thread}; frames:");
+        // SAFETY: stderr and buffer of the size given
         unsafe {
             libc::write(2, line.bytes.as_ptr().cast(), line.len);
-            let n = backtrace(frames.as_mut_ptr(), frames.len() as c_int);
-            backtrace_symbols_fd(frames.as_ptr(), n, 2);
         }
+        super::write_resolved_backtrace();
     }
 
     pub fn install() {
-        let mut frame = [std::ptr::null_mut::<c_void>(); 1];
-        // SAFETY: loads the unwinder now, not inside the handler; then a handler that lives as long as the process
+        // SAFETY: a handler that lives as long as the process
         unsafe {
-            backtrace(frame.as_mut_ptr(), 1);
             let mut action: libc::sigaction = std::mem::zeroed();
-            action.sa_sigaction = fault as usize;
+            action.sa_sigaction = fault as *const () as usize;
             action.sa_flags = libc::SA_SIGINFO | libc::SA_RESETHAND;
             libc::sigemptyset(&mut action.sa_mask);
             for signal in [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE, libc::SIGABRT] {
@@ -186,6 +221,12 @@ pub fn install_posix() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[inline(never)]
+    fn fault_test_marker_frame() -> String {
+        let bt = backtrace::Backtrace::new();
+        format_backtrace(&bt, 48)
+    }
 
     #[test]
     fn faults_are_the_high_codes_but_cpp_exceptions() {
@@ -211,5 +252,16 @@ mod tests {
         report(&mut line, "EE-AOC", 0xC000_0005, 0, 1, &[1; 200]);
         assert!(line.len <= 2048);
         assert_eq!(line.bytes[line.len - 1], b'\n');
+    }
+
+    #[test]
+    fn resolved_backtrace_includes_readable_symbol_without_map() {
+        let text = fault_test_marker_frame();
+        assert!(text.contains("#00 0x"), "missing frame header in:\n{text}");
+        assert!(
+            text.contains("fault_test_marker_frame")
+                || text.contains("resolved_backtrace_includes_readable_symbol_without_map"),
+            "missing resolved symbol name in:\n{text}"
+        );
     }
 }

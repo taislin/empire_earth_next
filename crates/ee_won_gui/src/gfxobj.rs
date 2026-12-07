@@ -33,7 +33,6 @@ pub struct EeWonGfx {
 }
 
 /// A virtual the Rust calls on the C++ object (`args` its ints, `p` its object).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeWonGfxHook {
     ClearClipRect,
@@ -69,11 +68,9 @@ pub enum EeWonGfxHook {
 }
 
 /// The host: the hook on the C++ Graphics `g` with up to seven ints at `args` and an object `p`; its answer.
-pub type EeWonGfxHost =
-    unsafe extern "C" fn(g: *mut c_void, hook: EeWonGfxHook, args: *const i32, p: *const c_void) -> u32;
+pub type EeWonGfxHost = unsafe fn(g: *mut c_void, hook: EeWonGfxHook, args: *const i32, p: *const c_void) -> u32;
 
 /// The method `ee_won_gfx_call` runs (`a` its ints, `p` its object).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeWonGfxCall {
     /// `SetColor(a0)`
@@ -350,13 +347,13 @@ impl<S: GfxStore, H: FnMut(EeWonGfxHook, &[i32; 7], *const c_void) -> u32> Gfx<S
 }
 
 /// A new Graphics' clip stack (empty).
-pub fn ee_won_gfx_new() -> *mut EeWonGfx {
+pub(crate) fn ee_won_gfx_new() -> *mut EeWonGfx {
     Box::into_raw(Box::default())
 }
 
 /// # Safety
 /// `o` is null or from `ee_won_gfx_new`, not freed before.
-pub unsafe fn ee_won_gfx_free(o: *mut EeWonGfx) {
+pub(crate) unsafe fn ee_won_gfx_free(o: *mut EeWonGfx) {
     if !o.is_null() {
         // SAFETY: the contract
         drop(unsafe { Box::from_raw(o) });

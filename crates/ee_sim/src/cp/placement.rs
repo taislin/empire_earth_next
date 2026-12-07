@@ -1610,7 +1610,6 @@ fn next_dock_fish_site<H: PlaceHost + ?Sized>(h: &mut H, out: &mut Tile, fish: &
 }
 
 /// What `EECPNextPlaceSearch` returns: found, x, y, gap.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeCpPlaceResult {
     pub found: u8,
@@ -1712,12 +1711,11 @@ pub fn placement_digest(p: &EeCpPlacement) -> [u32; 8] {
 
 /// `EECPPlacement` (ee/EECPPlacement.h, a view of this record; the original's build manager, of which only the town
 /// centre tile, the player and the Rust placement are left): made by `Init`, freed by the destructor.
-#[repr(C)]
 pub struct EeCpPlacementObj {
     /// `mTownCenterTile` (-10000, -10000: none)
-    pub town: [std::os::raw::c_long; 2],
+    pub town: [i32; 2],
     /// `mPlayer` (the `EEComputerPlayer*`)
-    pub player: *mut std::ffi::c_void,
+    pub player: u64,
     /// `mRust`: the site tiles and the classes seen (place_game.rs)
-    pub rust: *mut EeCpPlacement,
+    pub rust: Box<EeCpPlacement>,
 }

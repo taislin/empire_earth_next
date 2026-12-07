@@ -10,36 +10,34 @@
 #![allow(non_snake_case)]
 
 use crate::app::save_io::SaveHost;
-use std::os::raw::{c_long, c_ulong};
 
 /// The records (ee_sim app options_fields.rs: the world's views read them too).
 pub use ee_sim::app::options_fields::{EeAppOptionsFields, EeAppOptionsPlayerFields};
 
 /// The limits and defaults the bodies check against (gameoptions.yaml's lists and numbers, the tables' sizes).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeAppOptionsLimits {
     /// `kLoadTypeCount`
-    pub load_types: c_ulong,
+    pub load_types: u32,
     /// `EEGetNumberOfResourceLevels()`
-    pub resource_levels: c_ulong,
+    pub resource_levels: u32,
     /// `EEGetNumberOfGameVariants()`
-    pub variants: c_ulong,
+    pub variants: u32,
     /// `EEEpochCount()`
-    pub epochs: c_long,
+    pub epochs: i32,
     /// the map sizes' count and default
-    pub map_sizes: c_ulong,
-    pub map_size_default: c_ulong,
-    pub difficulties: c_ulong,
-    pub speeds: c_ulong,
-    pub speed_default: c_ulong,
-    pub wonders_default: c_ulong,
-    pub wonders_maximum: c_ulong,
-    pub unit_limit_minimum: c_ulong,
-    pub unit_limit_maximum: c_ulong,
-    pub unit_limit_default: c_ulong,
+    pub map_sizes: u32,
+    pub map_size_default: u32,
+    pub difficulties: u32,
+    pub speeds: u32,
+    pub speed_default: u32,
+    pub wonders_default: u32,
+    pub wonders_maximum: u32,
+    pub unit_limit_minimum: u32,
+    pub unit_limit_maximum: u32,
+    pub unit_limit_default: u32,
     /// `EECPEngineChoiceCount()`
-    pub engine_choices: c_ulong,
+    pub engine_choices: u32,
 }
 
 // ---- the host's operations beyond `EESavePrimitive`'s (`index` the slot or the string)
@@ -61,9 +59,9 @@ pub const EE_APP_OPTIONS_MAP_NAME: u32 = 2;
 pub const EE_APP_OPTIONS_SLOTS: u32 = 16;
 
 const OK: i32 = 0;
-const CHOICE_CLASSIC: c_ulong = 0;
-const CHOICE_RANDOM: c_ulong = 1;
-const CHOICE_FIRST_AI: c_ulong = 2;
+const CHOICE_CLASSIC: u32 = 0;
+const CHOICE_RANDOM: u32 = 1;
+const CHOICE_FIRST_AI: u32 = 2;
 
 /// The slot's constructor (`EEGameOptionsPlayer()`): empty and closed.
 pub fn player_default() -> EeAppOptionsPlayerFields {
@@ -142,7 +140,7 @@ pub fn assign(dst: &mut EeAppOptionsFields, src: &EeAppOptionsFields, l: &EeAppO
 
 /// `SetDefaults`' plain part after its copy of the lobby's options: all resources, random epochs, cheats on, victory
 /// off, the preferred difficulty when it is a known one.
-pub fn set_defaults(o: &mut EeAppOptionsFields, l: &EeAppOptionsLimits, preferred_difficulty: c_ulong) {
+pub fn set_defaults(o: &mut EeAppOptionsFields, l: &EeAppOptionsLimits, preferred_difficulty: u32) {
     o.mLoadType = 0;
     o.mResources = l.resource_levels.wrapping_sub(1);
     o.mVariant = 0;
@@ -220,7 +218,7 @@ pub fn load_player<H: SaveHost + ?Sized>(
             p.mEngine = CHOICE_CLASSIC;
         }
     }
-    p.mLoadedType = p.mType as c_long;
+    p.mLoadedType = p.mType as i32;
     r
 }
 

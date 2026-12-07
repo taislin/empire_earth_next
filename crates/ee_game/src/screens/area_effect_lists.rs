@@ -3,8 +3,6 @@
 //! the modifiers, the removal by kind, the recount marks, the move, the tick), in the original's order; the lists
 //! are walked by index with the count asked afresh each step (the original's `!= end()`).
 
-use core::ffi::{c_long, c_ulong};
-
 use ee_sim::tech::area_effect::same_group;
 
 use crate::screens::game_cpp::Cpp;
@@ -52,20 +50,20 @@ pub(crate) fn media_unload<C: Cpp + ?Sized>(c: &mut C, [effect, effect18, media]
 /// `AddAreaEffect`: unless the list holds an effect of the same group at least as strong (as unsigned longs), the
 /// effect added in place of a weaker one.
 pub(crate) fn add_area_effect<C: Cpp + ?Sized>(c: &mut C, list: usize, effect: usize) {
-    let kind = c.aem_effect_kind(effect) as c_long;
+    let kind = c.aem_effect_kind(effect) as i32;
     let mut i = 0;
     let mut found = 0;
     while i < c.ael_count(list) {
         let other = c.ael_at(list, i);
-        if same_group(kind, c.aem_effect_kind(other) as c_long) {
+        if same_group(kind, c.aem_effect_kind(other) as i32) {
             found = other;
             break;
         }
         i += 1;
     }
     if found != 0 {
-        let strength = c.ael_strength(effect) as c_long as c_ulong;
-        if strength <= c.ael_strength(found) as c_long as c_ulong {
+        let strength = c.ael_strength(effect) as i32 as u32;
+        if strength <= c.ael_strength(found) as i32 as u32 {
             return;
         }
         c.ael_remove(list, found);

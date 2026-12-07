@@ -309,7 +309,6 @@ pub const HEADER_KEYS: [&str; 9] = [
 ];
 
 /// One header line's reading.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeWonHttpHeader {
     /// false: no colon (the line is ignored)
@@ -634,7 +633,6 @@ unsafe fn slice<'a>(p: *const u8, n: usize) -> &'a [u8] {
 }
 
 /// `SendRequest`'s inputs.
-#[repr(C)]
 pub struct EeWonHttpRequest {
     pub proxy: bool,
     pub host: *const u8,

@@ -8,7 +8,7 @@
 //! nothing. The original's objects were made at start-up (the user interface's with the UI) and only their two
 //! members are state: the terrain's grid mode and the user interface's UI manager, both here.
 
-use core::ffi::{c_long, c_void};
+use core::ffi::c_void;
 use core::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
 
 use ee_ui::managerobj::EeUiManagerCall;
@@ -50,8 +50,8 @@ pub fn step_grid_mode(backwards: bool) {
 }
 
 /// The terrain's grid mode (`mGridMode`).
-pub fn grid_mode() -> c_long {
-    GRID_MODE.load(Ordering::Relaxed) as c_long
+pub fn grid_mode() -> i32 {
+    GRID_MODE.load(Ordering::Relaxed) as i32
 }
 
 /// The user interface's UI manager.
@@ -113,7 +113,7 @@ pub fn post_fade_in(value: u32) {
 }
 
 /// A message to the graphics thread of gGraphics (`mThread->Post(message, first, NULL, true)`).
-pub fn post(message: core::ffi::c_ulong, first: usize) {
+pub fn post(message: u32, first: usize) {
     #[cfg(not(test))]
     {
         let graphics = crate::gamecpp::globals::get!(gGraphics);

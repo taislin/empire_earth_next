@@ -3,8 +3,6 @@
 //! Reset's files): the original's `ee_screenscpp_ce_campaign` (`EE_SCREENS_CEM_*`, each op the original model's
 //! calls) and `ee_screenscpp_ce_campaign_text`.
 
-use core::ffi::c_ulong;
-
 use crate::screens::campaign_editor::*;
 use crate::screens::campaign_model::*;
 use crate::screens::game_cpp::{Cpp, EeScreensShimOut, EeScreensShimText, EeScreensShimULongOut};
@@ -105,12 +103,12 @@ fn check(c: &mut impl Cpp, quiet: u32, t: EeScreensShimText) -> bool {
     let archive = c.cem_archive_new();
     if c.cem_archive_open(archive) == 0 && c.cem_archive_find(archive, t) == 0 {
         if c.cem_file_open() == 0 {
-            let mut length: c_ulong = 0;
+            let mut length: u32 = 0;
             if c.cem_file_length(EeScreensShimULongOut::of(&mut length)) == 0 {
-                let mut sum: c_ulong = 0;
+                let mut sum: u32 = 0;
                 for _ in 0..length {
                     c.cem_file_read();
-                    sum = sum.wrapping_add(c.cem_file_byte() as c_ulong);
+                    sum = sum.wrapping_add(c.cem_file_byte());
                 }
                 if quiet == 0 && sum as u64 != c.cem_file_checksum(t) {
                     c.cem_differs_format();

@@ -12,10 +12,11 @@
 //! `ee_won_comp_base` (C++ `Component::BaseCall`, the qualified `Component::X()` calls of the overrides) resumes
 //! below the innermost one running on that object.
 
+use std::any::{Any, TypeId};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
 
 use crate::compobj::EeWonCompCall;
 
@@ -25,10 +26,12 @@ pub type EeWonLayerFn = Option<
     fn(me: *mut c_void, obj: *mut c_void, k: EeWonCompCall, a: isize, b: isize, c: isize, done: &mut bool) -> isize,
 >;
 
-#[derive(Clone, Copy)]
-struct Layer {
-    f: fn(*mut c_void, *mut c_void, EeWonCompCall, isize, isize, isize, &mut bool) -> isize,
-    obj: usize,
+type ArcLayerRun = dyn Fn(isize, EeWonCompCall, [isize; 3], &mut bool) -> isize + Send + Sync;
+
+#[derive(Clone)]
+enum Layer {
+    Raw { f: fn(*mut c_void, *mut c_void, EeWonCompCall, isize, isize, isize, &mut bool) -> isize, obj: usize },
+    Arc { tag: TypeId, obj: Weak<dyn Any + Send + Sync>, run: Arc<ArcLayerRun> },
 }
 
 /// The layers by component (most derived last); a component without layers has no entry.
@@ -51,7 +54,39 @@ fn layers_of(me: usize) -> Vec<Layer> {
 /// Pushes a layer on the component `me` (its class's constructor, after its bases').
 pub fn push(me: isize, f: EeWonLayerFn, obj: isize) {
     let Some(f) = f else { return };
-    with_map(|m| m.entry(me as usize).or_default().push(Layer { f, obj: obj as usize }));
+    with_map(|m| m.entry(me as usize).or_default().push(Layer::Raw { f, obj: obj as usize }));
+}
+
+/// Pushes a typed `Arc`-backed layer on component `me` (holds a `Weak` back-reference so the layer never keeps
+/// `obj` alive on its own).
+pub fn push_arc<T: Send + Sync + 'static>(
+    me: isize,
+    obj: &Arc<T>,
+    f: fn(isize, &T, EeWonCompCall, [isize; 3], &mut bool) -> isize,
+) {
+    let weak = Arc::downgrade(obj);
+    let any_weak: Weak<dyn Any + Send + Sync> = weak.clone();
+    let run: Arc<ArcLayerRun> = Arc::new(move |comp, k, args, done| {
+        let Some(o) = weak.upgrade() else {
+            *done = false;
+            return 0;
+        };
+        f(comp, &o, k, args, done)
+    });
+    with_map(|m| {
+        m.entry(me as usize).or_default().push(Layer::Arc { tag: TypeId::of::<T>(), obj: any_weak, run });
+    });
+}
+
+/// Pushes a typed `Arc`-backed layer on component `me` only in the real game.
+pub(crate) fn push_arc_game<T: Send + Sync + 'static>(
+    me: isize,
+    obj: &Arc<T>,
+    f: fn(isize, &T, EeWonCompCall, [isize; 3], &mut bool) -> isize,
+) {
+    if crate::compobj::is_real_game() {
+        push_arc(me, obj, f);
+    }
 }
 
 /// Pops the most derived layer of `me` that has the function `f` (its class's destructor, before its bases').
@@ -59,7 +94,40 @@ pub fn pop(me: isize, f: EeWonLayerFn) {
     let Some(f) = f else { return };
     with_map(|m| {
         if let Some(v) = m.get_mut(&(me as usize)) {
-            if let Some(i) = v.iter().rposition(|l| l.f as usize == f as usize) {
+            if let Some(i) = v.iter().rposition(|l| matches!(l, Layer::Raw { f: lf, .. } if *lf as usize == f as usize))
+            {
+                v.remove(i);
+            }
+            if v.is_empty() {
+                m.remove(&(me as usize));
+            }
+        }
+    });
+}
+
+/// Pops the most derived typed layer of type `T` on component `me`.
+pub fn pop_arc<T: 'static>(me: isize) {
+    let tag = TypeId::of::<T>();
+    with_map(|m| {
+        if let Some(v) = m.get_mut(&(me as usize)) {
+            if let Some(i) = v.iter().rposition(|l| matches!(l, Layer::Arc { tag: t, .. } if *t == tag)) {
+                v.remove(i);
+            }
+            if v.is_empty() {
+                m.remove(&(me as usize));
+            }
+        }
+    });
+}
+
+/// Pops the most derived typed layer holding `obj` on component `me`.
+pub(crate) fn pop_arc_obj<T: Send + Sync + 'static>(me: isize, obj: &Arc<T>) {
+    let w = Arc::downgrade(obj);
+    let target: Weak<dyn Any + Send + Sync> = w;
+    with_map(|m| {
+        if let Some(v) = m.get_mut(&(me as usize)) {
+            if let Some(i) = v.iter().rposition(|l| matches!(l, Layer::Arc { obj: w, .. } if Weak::ptr_eq(w, &target)))
+            {
                 v.remove(i);
             }
             if v.is_empty() {
@@ -70,10 +138,10 @@ pub fn pop(me: isize, f: EeWonLayerFn) {
 }
 
 /// Pops the most derived layer of `me` that holds the object `obj`.
-pub fn pop_obj(me: isize, obj: isize) {
+pub(crate) fn pop_obj(me: isize, obj: isize) {
     with_map(|m| {
         if let Some(v) = m.get_mut(&(me as usize)) {
-            if let Some(i) = v.iter().rposition(|l| l.obj == obj as usize) {
+            if let Some(i) = v.iter().rposition(|l| matches!(l, Layer::Raw { obj: o, .. } if *o == obj as usize)) {
                 v.remove(i);
             }
             if v.is_empty() {
@@ -83,28 +151,8 @@ pub fn pop_obj(me: isize, obj: isize) {
     });
 }
 
-/// Pops the layer that holds the Rust object `obj`, whichever component it is on (a family's free, which has only
-/// its object).
-pub fn pop_any(obj: isize) {
-    if obj == 0 {
-        return;
-    }
-    with_map(|m| {
-        let key = m.iter().find(|(_, v)| v.iter().any(|l| l.obj == obj as usize)).map(|(k, _)| *k);
-        if let Some(k) = key {
-            let v = m.get_mut(&k).expect("compkind: the key just found");
-            if let Some(i) = v.iter().rposition(|l| l.obj == obj as usize) {
-                v.remove(i);
-            }
-            if v.is_empty() {
-                m.remove(&k);
-            }
-        }
-    });
-}
-
 /// Pushes the layer of a Rust widget object in the game (its maker; the drivers' worlds dispatch in C++).
-pub fn push_game(me: *mut c_void, f: EeWonLayerFn, obj: *const c_void) {
+pub(crate) fn push_game(me: *mut c_void, f: EeWonLayerFn, obj: *const c_void) {
     if crate::compobj::is_real_game() {
         push(me as isize, f, obj as isize);
     }
@@ -139,38 +187,48 @@ macro_rules! comp_layer_safe {
 
 // ---- the widget families' layers (R6 WON GUI round 45: their C++ forwards of Component's and Container's calls
 // went); each is pushed when the family's object registers (registry.rs) and popped when it unregisters
-use crate::barobj::{ee_won_bar_call, EeWonBarCall as Bar, EeWonScrollbar};
+use crate::barobj::{EeWonBarCall as Bar, EeWonScrollbar};
 use crate::btnobj::{ee_won_btn_call, EeWonBtnCall as Btn, EeWonButton};
-use crate::comboobj::{ee_won_combo_call, EeWonComboBox, EeWonComboCall as Combo};
-use crate::dialogobj::{dlg_call, EeWonDialog, EeWonDlgCall as Dlg};
-use crate::inputobj::{input_call, EeWonInput, EeWonInputCall as In};
-use crate::labelobj::{ee_won_label_call, EeWonLabel, EeWonLabelCall as Lab};
-use crate::listobj::{list_call, EeWonList, EeWonListCall as List};
-use crate::menuobj::{ee_won_menu_call, EeWonMenu, EeWonMenuCall as Menu};
-use crate::msbtnobj::{ee_won_msbtn_call, EeWonMsBtnCall as Msb, EeWonMsButton};
-use crate::multiobj::{
-    mhead_call, multi_call, EeWonMHead, EeWonMHeadCall as Head, EeWonMulti, EeWonMultiCall as Multi,
-};
-use crate::paneobj::{ee_won_pane_call, EeWonPaneCall as Pane, EeWonScrollPane};
-use crate::scrollerobj::{ee_won_scroller_call, EeWonScroller, EeWonScrollerCall as Scr};
-use crate::splitobj::{ee_won_split_call, EeWonSplitCall as Split, EeWonSplitter};
-use crate::tabobj::{
-    ee_won_tabbar_call, tab_call, EeWonTabBar, EeWonTabBarCall as TabBar, EeWonTabCall as Tab, EeWonTabCtrl,
-};
+use crate::comboobj::{EeWonComboBox, EeWonComboCall as Combo};
+use crate::dialogobj::{EeWonDialog, EeWonDlgCall as Dlg};
+use crate::inputobj::{EeWonInput, EeWonInputCall as In};
+use crate::labelobj::{EeWonLabel, EeWonLabelCall as Lab};
+use crate::listobj::{EeWonList, EeWonListCall as List};
+use crate::menuobj::{EeWonMenu, EeWonMenuCall as Menu};
+use crate::msbtnobj::{EeWonMsBtnCall as Msb, EeWonMsButton};
+use crate::multiobj::{EeWonMHead, EeWonMHeadCall as Head, EeWonMulti, EeWonMultiCall as Multi};
+use crate::paneobj::{EeWonPaneCall as Pane, EeWonScrollPane};
+use crate::scrollerobj::{EeWonScroller, EeWonScrollerCall as Scr};
+use crate::splitobj::{EeWonSplitCall as Split, EeWonSplitter};
+use crate::tabobj::{EeWonTabBar, EeWonTabBarCall as TabBar, EeWonTabCall as Tab, EeWonTabCtrl};
 use crate::textobj::{ee_won_text_call, EeWonText, EeWonTextCall as Text};
-use crate::treeobj::{ee_won_tree_call, EeWonTree, EeWonTreeCall as Tree};
-use crate::wonbtnobj::{ee_won_wonbtn_call, EeWonWbCall as Wb, EeWonWonButton};
+use crate::treeobj::{EeWonTree, EeWonTreeCall as Tree};
+use crate::wonbtnobj::{EeWonWbCall as Wb, EeWonWonButton};
 
-comp_layer_safe!(pane_layer, EeWonScrollPane, |o, v, a, b, c| ee_won_pane_call(o, v, a, b, c), {
+macro_rules! comp_layer_arc {
+    ($name:ident, $ty:ty, $call:expr, { $($k:ident => $v:expr),* $(,)? }) => {
+        pub(crate) fn $name(_me: isize, o: &$ty, k: EeWonCompCall, args: [isize; 3], done: &mut bool) -> isize {
+            match k {
+                $(EeWonCompCall::$k => ($call)(o, $v, args[0], args[1], args[2]),)*
+                _ => {
+                    *done = false;
+                    0
+                }
+            }
+        }
+    };
+}
+
+comp_layer_arc!(pane_layer, EeWonScrollPane, |o: &EeWonScrollPane, v, a, b, c| o.call(v, a, b, c), {
     SizeChanged => Pane::SizeChanged, DesiredSize => Pane::DesiredSize, MouseWheel => Pane::MouseWheel,
     Paint => Pane::Paint,
 });
-comp_layer_safe!(input_layer, EeWonInput, |o, v, a, b, c| input_call(o, v, a, b, c), {
+comp_layer_arc!(input_layer, EeWonInput, |o: &EeWonInput, v, a, b, c| o.call(v, a, b, c), {
     SizeChanged => In::SizeChanged, DesiredSize => In::DesiredSize, GotFocus => In::GotFocus, LostFocus => In::LostFocus,
     MouseDown => In::MouseDown, MouseUp => In::MouseUp, MouseExit => In::MouseExit, MouseDrag => In::MouseDrag,
     TimerEvent => In::TimerEvent, KeyChar => In::KeyChar, KeyDown => In::KeyDown, Paint => In::Paint,
 });
-comp_layer_safe!(label_layer, EeWonLabel, |o, v, a, b, c| ee_won_label_call(o, v, a, b, c), {
+comp_layer_arc!(label_layer, EeWonLabel, |o: &EeWonLabel, v, a, b, c| o.call(v, a, b, c), {
     SizeChanged => Lab::SizeChanged, DesiredSize => Lab::DesiredSize, Paint => Lab::Paint,
 });
 comp_layer_safe!(btn_layer, EeWonButton, |o, v, a, b, c| ee_won_btn_call(crate::handles::Handle::from_raw(o as usize), v, a, b, c), {
@@ -179,34 +237,34 @@ comp_layer_safe!(btn_layer, EeWonButton, |o, v, a, b, c| ee_won_btn_call(crate::
     LostFocus => Btn::LostFocus, KeyUp => Btn::KeyUp, KeyDown => Btn::KeyDown, TimerEvent => Btn::TimerEvent,
     MouseHover => Btn::MouseHover,
 });
-comp_layer_safe!(msbtn_layer, EeWonMsButton, |o, v, a, b, c| ee_won_msbtn_call(o, v, a, b, c), {
+comp_layer_arc!(msbtn_layer, EeWonMsButton, |o: &EeWonMsButton, v, a, b, c| o.call(v, a, b, c), {
     SizeChanged => Msb::SizeChanged, DesiredSize => Msb::DesiredSize,
 });
-comp_layer_safe!(wonbtn_layer, EeWonWonButton, |o, v, a, b, c| ee_won_wonbtn_call(o, v, a, b, c, 0), {
+comp_layer_arc!(wonbtn_layer, EeWonWonButton, |o: &EeWonWonButton, v, a, b, c| o.call(v, a, b, c, 0), {
     SizeChanged => Wb::SizeChanged, DesiredSize => Wb::DesiredSize, Paint => Wb::Paint, SetTextHook => Wb::SetTextHook,
     ButtonText => Wb::GetText,
 });
-comp_layer_safe!(combo_layer, EeWonComboBox, |o, v, a, b, c| ee_won_combo_call(o, v, a, b, c), {
+comp_layer_arc!(combo_layer, EeWonComboBox, |o: &EeWonComboBox, v, a, b, c| o.call(v, a, b, c), {
     SizeChanged => Combo::SizeChanged, MouseDown => Combo::MouseDown, MouseWheel => Combo::MouseWheel,
     GotFocus => Combo::GotFocus, LostFocus => Combo::LostFocus, KeyDown => Combo::KeyDown,
     AddedToParent => Combo::AddedToParent, HandleEvent => Combo::HandleComponentEvent, SetEnabled => Combo::SetEnabled,
 });
-comp_layer_safe!(list_layer, EeWonList, |o, v, a, b, c| list_call(o, v, a, b, c), {
+comp_layer_arc!(list_layer, EeWonList, |o: &EeWonList, v, a, b, c| o.call(v, a, b, c), {
     SizeChanged => List::SizeChanged, MouseEnter => List::MouseEnter, MouseExit => List::MouseExit,
     MouseDown => List::MouseDown, MouseUp => List::MouseUp, MouseMove => List::MouseMove, MouseDrag => List::MouseDrag,
     KeyDown => List::KeyDown,
 });
-comp_layer_safe!(multi_layer, EeWonMulti, |o, v, a, b, c| multi_call(o, v, a, b, c), {
+comp_layer_arc!(multi_layer, EeWonMulti, |o: &EeWonMulti, v, a, b, c| o.call(v, a, b, c), {
     SizeChanged => Multi::SizeChanged,
 });
-comp_layer_safe!(tree_layer, EeWonTree, |o, v, a, b, c| ee_won_tree_call(o, v, a, b, c), {
+comp_layer_arc!(tree_layer, EeWonTree, |o: &EeWonTree, v, a, b, c| o.call(v, a, b, c), {
     HandleEvent => Tree::HandleEvent,
 });
-comp_layer_safe!(menu_layer, EeWonMenu, |o, v, a, b, c| ee_won_menu_call(o, v, a, b, c), {
+comp_layer_arc!(menu_layer, EeWonMenu, |o: &EeWonMenu, v, a, b, c| o.call(v, a, b, c), {
     MouseDown => Menu::MouseDown, MouseUp => Menu::MouseUp, MouseMove => Menu::MouseMove,
     TimerEvent => Menu::TimerEvent, HandleEvent => Menu::HandleEvent,
 });
-comp_layer_safe!(dlg_layer, EeWonDialog, |o, v, a, b, c| dlg_call(o, v, a, b, c), {
+comp_layer_arc!(dlg_layer, EeWonDialog, |o: &EeWonDialog, v, a, b, c| o.call(v, a, b, c), {
     SizeChanged => Dlg::SizeChanged, MouseExit => Dlg::MouseExit, MouseDown => Dlg::MouseDown, MouseUp => Dlg::MouseUp,
     MouseDrag => Dlg::MouseDrag, GotFocus => Dlg::GotFocus, LostFocus => Dlg::LostFocus, KeyDown => Dlg::KeyDown,
     CanClose => Dlg::CanClose, HandleEvent => Dlg::HandleComponentEvent,
@@ -217,29 +275,29 @@ comp_layer_safe!(text_layer, EeWonText, |o, v, a, b, c| ee_won_text_call(crate::
     TimerEvent => Text::TimerEvent, KeyChar => Text::KeyChar, KeyDown => Text::KeyDown,
     NotifyRootVisibility => Text::NotifyRootVisibility,
 });
-comp_layer_safe!(bar_layer, EeWonScrollbar, |o, v, a, b, c| ee_won_bar_call(o, v, a, b, c), {
+comp_layer_arc!(bar_layer, EeWonScrollbar, |o: &EeWonScrollbar, v, a, b, c| o.call(v, a, b, c), {
     SizeChanged => Bar::SizeChanged, MouseDown => Bar::MouseDown, MouseDrag => Bar::MouseDrag,
     AddedToParent => Bar::AddedToParent, HandleEvent => Bar::HandleEvent, SetEnabled => Bar::SetEnabled,
 });
 // (every scroller is a ScrollbarScroller: its AddedToParent and HandleComponentEvent with Scroller's two)
-comp_layer_safe!(scroller_layer, EeWonScroller, |o, v, a, b, c| ee_won_scroller_call(o, v, a, b, c), {
+comp_layer_arc!(scroller_layer, EeWonScroller, |o: &EeWonScroller, v, a, b, c| o.call(v, a, b, c), {
     MouseDown => Scr::MouseDown, MouseWheel => Scr::MouseWheel, AddedToParent => Scr::AddedToParent,
     HandleEvent => Scr::HandleEvent,
 });
-comp_layer_safe!(split_layer, EeWonSplitter, |o, v, a, b, c| ee_won_split_call(o, v, a, b, c), {
+comp_layer_arc!(split_layer, EeWonSplitter, |o: &EeWonSplitter, v, a, b, c| o.call(v, a, b, c), {
     SizeChanged => Split::SizeChanged, MouseDown => Split::MouseDown, MouseUp => Split::MouseUp,
     MouseDrag => Split::MouseDrag, HandleEvent => Split::HandleEvent,
 });
-comp_layer_safe!(mhead_layer, EeWonMHead, |o, v, a, b, c| mhead_call(o, v, a, b, c), {
+comp_layer_arc!(mhead_layer, EeWonMHead, |o: &EeWonMHead, v, a, b, c| o.call(v, a, b, c), {
     SizeChanged => Head::SizeChanged, MouseExit => Head::MouseExit, MouseDown => Head::MouseDown,
     MouseUp => Head::MouseUp, MouseMove => Head::MouseMove, MouseDrag => Head::MouseDrag,
     HandleEvent => Head::HandleEvent,
 });
-comp_layer_safe!(tab_layer, EeWonTabCtrl, |o, v, a, b, c| tab_call(o, v, a, b), {
+comp_layer_arc!(tab_layer, EeWonTabCtrl, |o: &EeWonTabCtrl, v, a, b, _c| o.call(v, a, b), {
     SizeChanged => Tab::SizeChanged, DesiredSize => Tab::DesiredSize, KeyDown => Tab::KeyDown,
     AddedToParent => Tab::AddedToParent, HandleEvent => Tab::HandleComponentEvent, TabFocus => Tab::TabFocus,
 });
-comp_layer_safe!(tabbar_layer, EeWonTabBar, |o, v, a, b, c| ee_won_tabbar_call(o, v, a), {
+comp_layer_arc!(tabbar_layer, EeWonTabBar, |o: &EeWonTabBar, v, a, _b, _c| o.call(v, a), {
     HandleEvent => TabBar::HandleComponentEvent,
 });
 
@@ -247,32 +305,10 @@ comp_layer_safe!(tabbar_layer, EeWonTabBar, |o, v, a, b, c| ee_won_tabbar_call(o
 pub(crate) fn layer_of(kind: crate::registry::EeWonGuiKind) -> EeWonLayerFn {
     use crate::registry::EeWonGuiKind as G;
     Some(match kind {
-        G::Pane => pane_layer,
-        G::Input => input_layer,
-        G::Label => label_layer,
         G::Button => btn_layer,
-        G::MsButton => msbtn_layer,
-        G::WonButton => wonbtn_layer,
-        G::Combo => combo_layer,
-        G::List => list_layer,
-        G::Multi => multi_layer,
-        G::Tree => tree_layer,
-        G::Menu => menu_layer,
-        G::Dialog => dlg_layer,
         G::Text => text_layer,
-        G::Bar => bar_layer,
-        G::Scroller => scroller_layer,
-        G::Splitter => split_layer,
-        G::MHead => mhead_layer,
-        G::Tab => tab_layer,
         _ => return None,
     })
-}
-
-/// The Rust object of `kind` that the widget `comp` has, NULL when it has none: the kind test that replaced the C++
-/// `dynamic_cast`s on components (R6 WON GUI round 46: a widget's Rust objects are its classes, registry.rs).
-pub fn ee_won_comp_kind_obj(comp: *const c_void, kind: crate::registry::EeWonGuiKind) -> *const c_void {
-    crate::registry::find(comp as isize, kind)
 }
 
 /// The plain components whose overrides are Rust layers (R6 WON GUI round 47: their C++ hook layers went).
@@ -296,7 +332,7 @@ pub enum EeWonPaintLayer {
 }
 
 /// Pushes the layer of the plain component `comp` (its class's constructor; `~Component` drops it).
-pub fn ee_won_paint_layer_push(comp: *mut c_void, kind: EeWonPaintLayer) {
+pub(crate) fn ee_won_paint_layer_push(comp: *mut c_void, kind: EeWonPaintLayer) {
     let f: EeWonLayerFn = Some(match kind {
         EeWonPaintLayer::Image => crate::gamehost::image_layer,
         EeWonPaintLayer::Rectangle => crate::gamehost::rect_layer,
@@ -310,7 +346,7 @@ pub fn ee_won_paint_layer_push(comp: *mut c_void, kind: EeWonPaintLayer) {
 }
 
 /// Drops every layer left on a component (`~Component`).
-pub fn ee_won_comp_layers_drop(me: *mut c_void) {
+pub(crate) fn ee_won_comp_layers_drop(me: *mut c_void) {
     with_map(|m| m.remove(&(me as usize)));
 }
 
@@ -318,10 +354,13 @@ pub fn ee_won_comp_layers_drop(me: *mut c_void) {
 /// the first that overrides it, None when none does.
 fn run_from(me: isize, layers: &[Layer], top: usize, k: EeWonCompCall, a: isize, b: isize, c: isize) -> Option<isize> {
     for i in (0..top).rev() {
-        let l = layers[i];
+        let l = &layers[i];
         let mut done = true;
         FRAMES.with(|s| s.borrow_mut().push((me as usize, i)));
-        let r = (l.f)(me as *mut c_void, l.obj as *mut c_void, k, a, b, c, &mut done);
+        let r = match l {
+            Layer::Raw { f, obj } => f(me as *mut c_void, *obj as *mut c_void, k, a, b, c, &mut done),
+            Layer::Arc { run, .. } => run(me, k, [a, b, c], &mut done),
+        };
         FRAMES.with(|s| s.borrow_mut().pop());
         if done {
             return Some(r);
@@ -351,7 +390,8 @@ pub fn below(me: isize, k: EeWonCompCall, a: isize, b: isize, c: isize) -> Optio
 }
 
 /// Whether `me` has a layer.
-pub fn has_layers(me: isize) -> bool {
+#[cfg(test)]
+pub(crate) fn has_layers(me: isize) -> bool {
     with_map(|m| m.contains_key(&(me as usize)))
 }
 

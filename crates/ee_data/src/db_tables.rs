@@ -2,7 +2,7 @@
 //! `EETerrainTable::sTable`, `sCliffTable`, `EEAnimal::sTable`, `EETerrainColorTable::sTable`, and
 //! `EEButtonObject::sTable`; and EEDataPreLoading.cpp's `gMediaTable` and `gSoundObjects`).
 
-use std::ffi::{c_long, c_void};
+use std::ffi::c_void;
 use std::sync::RwLock;
 
 /// A table of object pointers owned by Rust (stored as opaque addresses so `ee_data` stays 100% safe).
@@ -54,14 +54,14 @@ impl Default for EeDbPtrTable {
 static TERRAINS: EeDbPtrTable = EeDbPtrTable::new();
 static CLIFF_TERRAINS: EeDbPtrTable = EeDbPtrTable::new();
 static ANIMALS: EeDbPtrTable = EeDbPtrTable::new();
-static ANIMAL_UNIT_TYPES: RwLock<Vec<c_long>> = RwLock::new(Vec::new());
+static ANIMAL_UNIT_TYPES: RwLock<Vec<i32>> = RwLock::new(Vec::new());
 static TERRAIN_COLORS: EeDbPtrTable = EeDbPtrTable::new();
 static BUTTONS: EeDbPtrTable = EeDbPtrTable::new();
 static MEDIA: EeDbPtrTable = EeDbPtrTable::new();
 static SOUNDS: EeDbPtrTable = EeDbPtrTable::new();
 
 /// Records the `mUnitType` of animal slot `i` (used by `ee_data_animal_find`).
-pub fn set_animal_unit_type(i: usize, unit_type: c_long) {
+pub fn set_animal_unit_type(i: usize, unit_type: i32) {
     let mut v = ANIMAL_UNIT_TYPES.write().unwrap();
     if v.len() <= i {
         v.resize(i + 1, -1);
@@ -75,7 +75,7 @@ pub fn resize_animal_unit_types(n: usize) {
 }
 
 /// `EEAnimal::Find`: the last animal type of a unit type, or null.
-pub fn find_animal(unit_type: c_long) -> *mut c_void {
+pub fn find_animal(unit_type: i32) -> *mut c_void {
     let ptrs = ANIMALS.0.read().unwrap();
     let types = ANIMAL_UNIT_TYPES.read().unwrap();
     let n = ptrs.len().min(types.len());

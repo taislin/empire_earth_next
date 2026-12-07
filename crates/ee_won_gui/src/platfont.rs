@@ -11,7 +11,7 @@
 //! conversion.
 
 use std::ffi::{c_char, c_void};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use ee_base::plat_core::string::{PlatWideToUtf8, WChar};
 use ee_base::plat_ui::font::{
@@ -19,7 +19,6 @@ use ee_base::plat_ui::font::{
     PlatFontRect, PlatFontTarget,
 };
 
-use crate::handles::{self, HandleTable, Handled};
 use crate::platgfx::pixels;
 use crate::surface::{EeWonSurface, EeWonSurfaceField as F};
 
@@ -32,14 +31,14 @@ const UNDERLINE: i32 = 4;
 const ANTIALIASED: i32 = 0;
 
 /// MulDiv: `a * b / c` rounded half away from zero.
-pub fn mul_div_round(a: i32, b: i32, c: i32) -> i32 {
+pub(crate) fn mul_div_round(a: i32, b: i32, c: i32) -> i32 {
     let p = a as i64 * b as i64;
     let half = (c / 2) as i64;
     ((if p >= 0 { p + half } else { p - half }) / c as i64) as i32
 }
 
 /// Wide text as UTF-8 (`PlatGUIToUtf8`).
-pub fn to_utf8(text: &[WChar]) -> Vec<u8> {
+pub(crate) fn to_utf8(text: &[WChar]) -> Vec<u8> {
     if text.is_empty() {
         return Vec::new();
     }
@@ -67,10 +66,73 @@ pub struct EeWonPlatFont {
     descent: i32,
 }
 
-static PLAT_FONTS: HandleTable<Mutex<EeWonPlatFont>> = HandleTable::new(34);
-impl Handled for Mutex<EeWonPlatFont> {
-    fn handle_table() -> &'static HandleTable<Self> {
-        &PLAT_FONTS
+/// Shared reference to a platform font (`Arc<Mutex<EeWonPlatFont>>`).
+#[derive(Clone)]
+pub struct PlatFontRef(Arc<Mutex<EeWonPlatFont>>);
+
+impl PlatFontRef {
+    /// Creates a new platform font for `(face, size, style)`.
+    pub fn new(face: &[u8], size: i32, style: i32) -> Self {
+        Self(Arc::new(Mutex::new(EeWonPlatFont::new(face, size, style))))
+    }
+
+    /// `GetHeight()` (0), `GetAscent()` (1), `GetDescent()` (2).
+    pub fn metric(&self, which: i32) -> i32 {
+        let f = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match which {
+            0 => f.height(),
+            1 => f.ascent(),
+            _ => f.descent(),
+        }
+    }
+
+    /// `GetStringWidth` over a slice of wide characters.
+    pub fn width(&self, text: &[WChar]) -> i32 {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).width(text)
+    }
+
+    /// `GetStringWidth` over `len` raw wide characters at `text`.
+    ///
+    /// # Safety
+    /// `text` holds `len` units (or is null with `len == 0`).
+    pub unsafe fn width_raw(&self, text: *const c_void, len: u16) -> i32 {
+        // SAFETY: the contract
+        self.width(unsafe { units(text, len) })
+    }
+
+    /// `GetCharacterWidth(inChar)`: the width of the one unit `(wchar_t)inChar`.
+    pub fn char_width(&self, ch: i32) -> i32 {
+        self.width(&[ch as WChar])
+    }
+
+    /// `DrawString`: draws into `s` (if non-null) and returns `Some([x1, ly, x2])` when underlined with `graphics`.
+    ///
+    /// # Safety
+    /// `s` is null or a live surface; `text` holds `len` units.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn draw_raw(
+        &self,
+        s: *mut EeWonSurface,
+        scale: f32,
+        graphics: bool,
+        color: u32,
+        text: *const c_void,
+        len: u16,
+        x: i32,
+        y: i32,
+    ) -> Option<[i32; 3]> {
+        let mut f = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: the contract
+        let t = unsafe { units(text, len) };
+        let k = if scale > 0.0 { scale } else { 1.0 };
+        if !s.is_null() {
+            // SAFETY: the contract
+            f.draw(unsafe { &mut *s }, k, color, t, x, y);
+        }
+        if !graphics {
+            return None;
+        }
+        f.underline(t, x, y).map(|(x1, ly, x2)| [x1, ly, x2])
     }
 }
 
@@ -238,112 +300,6 @@ unsafe fn units<'a>(text: *const c_void, len: u16) -> &'a [WChar] {
     }
 }
 
-/// `new PlatGUIFont(context, descriptor)`'s font: `face` the descriptor's face (NUL-terminated).
-///
-/// # Safety
-/// `face` is NUL-terminated (or null: no face).
-pub unsafe fn ee_won_plat_font_new(face: *const c_char, size: i32, style: i32) -> *mut EeWonPlatFont {
-    let f: &[u8] = if face.is_null() {
-        &[]
-    } else {
-        // SAFETY: the contract
-        unsafe { std::ffi::CStr::from_ptr(face) }.to_bytes()
-    };
-    handles::insert(Mutex::new(EeWonPlatFont::new(f, size, style))) as *mut EeWonPlatFont
-}
-
-/// The font's destruction (its platform fonts with it).
-pub fn ee_won_plat_font_free(f: *mut EeWonPlatFont) {
-    handles::remove::<Mutex<EeWonPlatFont>>(f as usize);
-}
-
-/// Safe internal font metric query (`0`: height, `1`: ascent, else descent).
-pub(crate) fn font_metric(f: *const EeWonPlatFont, which: i32) -> i32 {
-    handles::lookup::<Mutex<EeWonPlatFont>>(f as usize).map_or(0, |m| {
-        let f = m.lock().unwrap_or_else(|e| e.into_inner());
-        match which {
-            0 => f.height(),
-            1 => f.ascent(),
-            _ => f.descent(),
-        }
-    })
-}
-
-/// `GetHeight()` (0), `GetAscent()` (1), `GetDescent()` (2).
-pub fn ee_won_plat_font_metric(f: *const EeWonPlatFont, which: i32) -> i32 {
-    font_metric(f, which)
-}
-
-/// Safe internal string width query.
-pub(crate) fn font_width(f: *const EeWonPlatFont, text: &[WChar]) -> i32 {
-    handles::lookup::<Mutex<EeWonPlatFont>>(f as usize)
-        .map_or(0, |m| m.lock().unwrap_or_else(|e| e.into_inner()).width(text))
-}
-
-/// `GetStringWidth(text, offset, length)` over the `len` units at `text` (the offset applied by the caller).
-///
-/// # Safety
-/// `f` is a live font; `text` holds `len` units.
-pub unsafe fn ee_won_plat_font_width(f: *const EeWonPlatFont, text: *const c_void, len: u16) -> i32 {
-    // SAFETY: the contract
-    font_width(f, unsafe { units(text, len) })
-}
-
-/// Safe internal character width query.
-pub(crate) fn font_char_width(f: *const EeWonPlatFont, ch: i32) -> i32 {
-    font_width(f, &[ch as WChar])
-}
-
-/// `GetCharacterWidth(inChar)`: the width of the one unit `(wchar_t)inChar`.
-pub fn ee_won_plat_font_char_width(f: *const EeWonPlatFont, ch: i32) -> i32 {
-    font_char_width(f, ch)
-}
-
-/// `DrawString(context, text, offset, length, x, y)` once the context is known: the text drawn into the context's
-/// surface `s` (null: none) at its pixel scale in `color` (the Graphics' colour without its top byte, 0 without
-/// one); the underline to draw into `line` (x1, y, x2) and true when the font is underlined and `graphics`.
-///
-/// # Safety
-/// `f` is a live font; `s` null or a live surface; `text` holds `len` units; `line` holds three ints.
-#[allow(clippy::too_many_arguments)]
-pub unsafe fn ee_won_plat_font_draw(
-    f: *mut EeWonPlatFont,
-    s: *mut EeWonSurface,
-    scale: f32,
-    graphics: bool,
-    color: u32,
-    text: *const c_void,
-    len: u16,
-    x: i32,
-    y: i32,
-    line: *mut i32,
-) -> bool {
-    let Some(m) = handles::lookup::<Mutex<EeWonPlatFont>>(f as usize) else { return false };
-    let mut f = m.lock().unwrap_or_else(|e| e.into_inner());
-    // SAFETY: the contract
-    let t = unsafe { units(text, len) };
-    let k = if scale > 0.0 { scale } else { 1.0 };
-    if !s.is_null() {
-        // SAFETY: the contract
-        f.draw(unsafe { &mut *s }, k, color, t, x, y);
-    }
-    if !graphics {
-        return false;
-    }
-    match f.underline(t, x, y) {
-        Some((x1, ly, x2)) => {
-            // SAFETY: three ints (the contract)
-            unsafe {
-                *line = x1;
-                *line.add(1) = ly;
-                *line.add(2) = x2;
-            }
-            true
-        }
-        None => false,
-    }
-}
-
 /// The kind of a Rust-made `Font` (R6 WON round 52: the game's `new Font(context, descriptor)`).
 pub const EE_WON_RC_FONT: u32 = ee_won_net::rckind::EeWonRcKind::Font.raw();
 
@@ -358,19 +314,20 @@ pub struct EeWonMadeFont {
     face_len: usize,
     pub style: i32,
     pub size: i32,
-    pub rust: *mut EeWonPlatFont,
+    pub rust: PlatFontRef,
 }
 const _: () = assert!(
     std::mem::offset_of!(EeWonMadeFont, rust) == crate::records::EE_WON_FONT_RUST_AT
         && std::mem::offset_of!(EeWonMadeFont, style) == crate::records::EE_WON_FONT_STYLE_AT
 );
 
-pub fn ee_won_font_made_rust(font: *const c_void) -> *const EeWonPlatFont {
-    if font.is_null() {
-        return std::ptr::null();
+/// Returns a cloned [`PlatFontRef`] from a live `EeWonMadeFont` pointer (`0` -> `None`).
+pub fn made_plat_font(font: isize) -> Option<PlatFontRef> {
+    if font == 0 {
+        return None;
     }
     // SAFETY: `font` is a live `EeWonMadeFont*`
-    unsafe { (*(font as *const EeWonMadeFont)).rust }
+    Some(unsafe { &*(font as *const EeWonMadeFont) }.rust.clone())
 }
 
 impl EeWonMadeFont {
@@ -387,8 +344,8 @@ impl EeWonMadeFont {
 
 /// `new Font(context, FontDescriptor(face, style, size))`: the platform font of that descriptor, no reference yet
 /// (the context was never used).
-pub fn new_font(face: &[u8], style: i32, size: i32) -> isize {
-    let rust = handles::insert(Mutex::new(EeWonPlatFont::new(face, size, style))) as *mut EeWonPlatFont;
+pub(crate) fn new_font(face: &[u8], style: i32, size: i32) -> isize {
+    let rust = PlatFontRef::new(face, size, style);
     let bytes: Box<[u8]> = face.into();
     let face_len = bytes.len();
     let face = Box::into_raw(bytes) as *mut u8;
@@ -408,7 +365,7 @@ pub fn new_font(face: &[u8], style: i32, size: i32) -> isize {
 ///
 /// # Safety
 /// `f` is 0 or a live font made by [`new_font`].
-pub unsafe fn made_font<'a>(f: isize) -> Option<&'a EeWonMadeFont> {
+pub(crate) unsafe fn made_font<'a>(f: isize) -> Option<&'a EeWonMadeFont> {
     // SAFETY: the contract
     (f != 0).then(|| unsafe { &*(f as *const EeWonMadeFont) })
 }
@@ -420,7 +377,6 @@ pub unsafe fn made_font<'a>(f: isize) -> Option<&'a EeWonMadeFont> {
 pub(crate) unsafe fn free_font(p: *mut c_void) {
     // SAFETY: the contract: made by Box
     let f = unsafe { Box::from_raw(p as *mut EeWonMadeFont) };
-    ee_won_plat_font_free(f.rust);
     if !f.face.is_null() {
         // SAFETY: the font's own face, made by Box
         drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(f.face, f.face_len)) });

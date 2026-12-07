@@ -8,8 +8,6 @@
 //! times and counts), the line, every draw and the copies; each text, line and label goes back to it through
 //! [`GraphHost`] / [`SeriesHost`] in the C++'s order, and the last draw's result is returned as the C++ returned it.
 
-use core::ffi::{c_long, c_ulong};
-
 use crate::rect::{float_to_long, um_floor, UiPoint, UiRect};
 
 /// `kTextSpacing`: the gap around the title, the axis labels and the grid values.
@@ -19,7 +17,7 @@ pub const MAXIMUM_ZOOM: f32 = 4.0;
 
 /// `UMCeil`: round to nearest, then one more when that is below the input (compared as a float).
 #[inline]
-pub fn um_ceil(value: f32) -> c_long {
+pub fn um_ceil(value: f32) -> i32 {
     let r = float_to_long(value);
     if (r as f32) < value {
         r.wrapping_add(1)
@@ -30,23 +28,21 @@ pub fn um_ceil(value: f32) -> c_long {
 
 /// `UMCeilFloat` (`UIGraph.h`): `UMCeil` as a float.
 #[inline]
-pub fn um_ceil_float(value: f32) -> f32 {
+pub(crate) fn um_ceil_float(value: f32) -> f32 {
     um_ceil(value) as f32
 }
 
 /// A graph's value range (`UGraph`'s or the displayed one, `UIGraph::mMinX` ..).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GraphRange {
-    pub min_x: c_long,
-    pub max_x: c_long,
-    pub min_y: c_long,
-    pub max_y: c_long,
+    pub min_x: i32,
+    pub max_x: i32,
+    pub min_y: i32,
+    pub max_y: i32,
 }
 
 /// Which texts `CopyData` lays out: each label's flag (`mLabelGraph` ..) and whether its text exists (`SetFont`
 /// made them).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GraphTexts {
     pub label_graph: bool,
@@ -60,7 +56,6 @@ pub struct GraphTexts {
 }
 
 /// `CopyData`'s rectangles: the title's, the axis labels' (empty when off) and the plot area.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GraphLayout {
     pub title: UiRect,
@@ -70,7 +65,6 @@ pub struct GraphLayout {
 }
 
 /// The graph's texts.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GraphText {
     /// The title (`mTitleText`, the graph's `GetTitle`).
@@ -82,7 +76,6 @@ pub enum GraphText {
 }
 
 /// A grid value's axis.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GraphAxis {
     /// `FormatXValues`.
@@ -98,25 +91,25 @@ pub trait GraphHost {
     /// `FormatXValues`/`FormatYValues(value)` into the grid text, `SetText`; its extent (width, height).
     fn grid_value(&mut self, axis: GraphAxis, value: f32) -> (f32, f32);
     /// The grid text's `SetLocation(at)`, then the form's `DrawClippedText(rect, grid text)`.
-    fn draw_grid_value(&mut self, rect: UiRect, at: UiPoint) -> c_long;
+    fn draw_grid_value(&mut self, rect: UiRect, at: UiPoint) -> i32;
     /// The line's start and end, then the rasterizer's `Draw(line)`.
-    fn line(&mut self, from: UiPoint, to: UiPoint) -> c_long;
+    fn line(&mut self, from: UiPoint, to: UiPoint) -> i32;
     /// `DrawBorder(rect, thickness)`.
-    fn border(&mut self, rect: UiRect, thickness: c_ulong) -> c_long;
+    fn border(&mut self, rect: UiRect, thickness: u32) -> i32;
     /// The virtual `DrawTitleText` (0), `DrawXAxisText` (1), `DrawYAxisText` (2), `DrawGridText` (3).
-    fn draw_text(&mut self, which: u32) -> c_long;
+    fn draw_text(&mut self, which: u32) -> i32;
 }
 
 /// `CopyData`'s layout of `rect` (the control's): the title centred at the top, the y label at the left, centred
 /// down, the x label centred at the bottom, and the plot area inside them and the grid values' margins (measured
 /// on the displayed range's maxima, `max_x` with the x format, `max_y` with the y one). The texts are set in the
 /// C++'s order: title, the two grid values, the y label, the x label.
-pub fn copy_layout(
+pub(crate) fn copy_layout(
     h: &mut impl GraphHost,
     rect: UiRect,
     texts: GraphTexts,
-    max_x: c_long,
-    max_y: c_long,
+    max_x: i32,
+    max_y: i32,
 ) -> GraphLayout {
     let mut value_height = 0.0f32;
     let mut value_width = 0.0f32;
@@ -160,7 +153,7 @@ pub fn copy_layout(
 }
 
 /// `CopyData`'s range: unzoomed (the zoom's floor 1), the displayed range is the graph's.
-pub fn copy_range(zoom: f32, displayed: GraphRange, graph: GraphRange) -> GraphRange {
+pub(crate) fn copy_range(zoom: f32, displayed: GraphRange, graph: GraphRange) -> GraphRange {
     if um_floor(zoom) == 1 {
         graph
     } else {
@@ -201,20 +194,20 @@ pub fn zoom_out(zoom: f32, increment: f32, graph: GraphRange) -> (f32, GraphRang
 /// `UMCeil(divisions / zoom)` steps across, edges included, and down.
 pub fn draw_grid(
     h: &mut impl GraphHost,
-    mut result: c_long,
-    thickness: c_ulong,
+    mut result: i32,
+    thickness: u32,
     rect: UiRect,
     grid: bool,
-    divisions: (c_ulong, c_ulong),
+    divisions: (u32, u32),
     zoom: f32,
-) -> c_long {
+) -> i32 {
     if thickness > 1 {
         result = h.border(rect, thickness - 1);
     }
     if grid {
         let across = um_ceil_float(divisions.0 as f32 / zoom);
         let step = rect.width() / across;
-        let mut column: c_ulong = 0;
+        let mut column: u32 = 0;
         while (column as f32) <= across {
             let x = column as f32 * step;
             result = h.line(UiPoint { x: rect.left + x, y: rect.top }, UiPoint { x: rect.left + x, y: rect.bottom });
@@ -222,7 +215,7 @@ pub fn draw_grid(
         }
         let down = um_ceil_float(divisions.1 as f32 / zoom);
         let step = rect.height() / down;
-        let mut row: c_ulong = 0;
+        let mut row: u32 = 0;
         while (row as f32) <= down {
             let y = rect.top + row as f32 * step;
             result = h.line(UiPoint { x: rect.left, y }, UiPoint { x: rect.right, y });
@@ -235,19 +228,19 @@ pub fn draw_grid(
 /// `DrawGridText`: the grid values of the displayed `range` on the plot area `rect`: below each column line
 /// (edges included) the x value from the minimum up, capped at the maximum, and left of each row line but the
 /// bottom one the y value from the maximum down. Returns the last draw's result (`kErrorOK` without one).
-pub fn draw_grid_text(
+pub(crate) fn draw_grid_text(
     h: &mut impl GraphHost,
     rect: UiRect,
-    divisions: (c_ulong, c_ulong),
+    divisions: (u32, u32),
     zoom: f32,
     range: GraphRange,
-) -> c_long {
+) -> i32 {
     let mut result = 0;
     let across = um_ceil_float(divisions.0 as f32 / zoom);
     let step = rect.width() / across;
     let value_step = range.max_x.wrapping_sub(range.min_x) as f32 / (divisions.0 as f32 / zoom);
     let mut value = 0.0f32;
-    let mut column: c_ulong = 0;
+    let mut column: u32 = 0;
     while (column as f32) <= across {
         let mut label = range.min_x as f32 + value;
         if label > range.max_x as f32 {
@@ -265,7 +258,7 @@ pub fn draw_grid_text(
     let step = rect.height() / down;
     let value_step = range.max_y.wrapping_sub(range.min_y) as f32 / (divisions.1 as f32 / zoom);
     let mut value = 0.0f32;
-    let mut row: c_ulong = 0;
+    let mut row: u32 = 0;
     while (row as f32) < down {
         let mut label = range.max_y as f32 - value;
         if label > range.max_y as f32 {
@@ -285,7 +278,7 @@ pub fn draw_grid_text(
 
 /// `UIGraph::DrawTextA` after its draw count's decrement: the title, the x label, the y label and the grid values
 /// that are on (`labels`: graph, x, y, grid), through the virtual draws; the last one's result.
-pub fn draw_texts(h: &mut impl GraphHost, labels: [bool; 4]) -> c_long {
+pub(crate) fn draw_texts(h: &mut impl GraphHost, labels: [bool; 4]) -> i32 {
     let mut result = 0;
     for (which, on) in labels.iter().enumerate() {
         if *on {
@@ -298,15 +291,15 @@ pub fn draw_texts(h: &mut impl GraphHost, labels: [bool; 4]) -> c_long {
 /// A line graph's series list (`mCopiedGraph`'s).
 pub trait SeriesListHost {
     /// The series' `GetIsEnabled` and `GetDataPointCount`.
-    fn enabled(&mut self, index: c_ulong) -> bool;
-    fn point_count(&mut self, index: c_ulong) -> c_ulong;
+    fn enabled(&mut self, index: u32) -> bool;
+    fn point_count(&mut self, index: u32) -> u32;
     /// The virtual `DrawSeries(series)`.
-    fn draw(&mut self, index: c_ulong) -> c_long;
+    fn draw(&mut self, index: u32) -> i32;
 }
 
 /// `UILineGraph::DrawPolygons` after `UIGraph::DrawPolygons` (`result`): every enabled series of two points or more.
-pub fn draw_series_list(h: &mut impl SeriesListHost, mut result: c_long, count: c_ulong) -> c_long {
-    let mut i: c_ulong = 0;
+pub(crate) fn draw_series_list(h: &mut impl SeriesListHost, mut result: i32, count: u32) -> i32 {
+    let mut i: u32 = 0;
     while i < count {
         if h.enabled(i) && h.point_count(i) > 1 {
             result = h.draw(i);
@@ -319,14 +312,14 @@ pub fn draw_series_list(h: &mut impl SeriesListHost, mut result: c_long, count: 
 /// A series' points and the line.
 pub trait SeriesHost {
     /// `GetDataPoint(index)`'s x and y.
-    fn point(&mut self, index: c_ulong) -> (c_long, c_long);
+    fn point(&mut self, index: u32) -> (i32, i32);
     /// The line's start and end, then the rasterizer's `Draw(line)`.
-    fn line(&mut self, from: UiPoint, to: UiPoint) -> c_long;
+    fn line(&mut self, from: UiPoint, to: UiPoint) -> i32;
 }
 
 /// The segment clipped to the box (Liang-Barsky): `None` when nothing of it is inside.
 #[allow(clippy::too_many_arguments)]
-pub fn clip_segment(
+pub(crate) fn clip_segment(
     x0: f32,
     y0: f32,
     x1: f32,
@@ -373,41 +366,41 @@ pub fn clip_segment(
 /// minimum x (`series_min_x`, compared unsigned as the C++ did), clipped to the `displayed` range and scaled from
 /// the copied `graph` range onto `rect` (the live `mGraphRectangle`, as the C++ read it): x from the left, y up
 /// from the bottom. The last draw's result (`kErrorOK` without one).
-pub fn draw_series(
+pub(crate) fn draw_series(
     h: &mut impl SeriesHost,
-    count: c_ulong,
-    series_min_x: c_long,
+    count: u32,
+    series_min_x: i32,
     graph: GraphRange,
     displayed: GraphRange,
     rect: UiRect,
-) -> c_long {
+) -> i32 {
     let left = rect.left;
     let bottom = rect.bottom;
     let mut result = 0;
-    let mut range_x = graph.max_x.wrapping_sub(graph.min_x) as c_ulong;
+    let mut range_x = graph.max_x.wrapping_sub(graph.min_x) as u32;
     if range_x == 0 {
         range_x = 1;
     }
-    let mut range_y = graph.max_y.wrapping_sub(graph.min_y) as c_ulong;
+    let mut range_y = graph.max_y.wrapping_sub(graph.min_y) as u32;
     if range_y == 0 {
         range_y = 1;
     }
     let scale_x = rect.width() / range_x as f32;
     let scale_y = rect.height() / range_y as f32;
-    let mut i: c_ulong = 1;
+    let mut i: u32 = 1;
     while i < count {
         let (sx, sy) = h.point(i - 1);
         let (ex, ey) = h.point(i);
-        let (start_x, start_y, end_x, end_y) = (sx as c_ulong, sy as c_ulong, ex as c_ulong, ey as c_ulong);
+        let (start_x, start_y, end_x, end_y) = (sx as u32, sy as u32, ex as u32, ey as u32);
         i += 1;
-        if start_x == end_x && start_x <= series_min_x as c_ulong {
+        if start_x == end_x && start_x <= series_min_x as u32 {
             continue;
         }
         let Some((x0, y0, x1, y1)) = clip_segment(
-            start_x as c_long as f32,
-            start_y as c_long as f32,
-            end_x as c_long as f32,
-            end_y as c_long as f32,
+            start_x as i32 as f32,
+            start_y as i32 as f32,
+            end_x as i32 as f32,
+            end_y as i32 as f32,
             displayed.min_x as f32,
             displayed.max_x as f32,
             displayed.min_y as f32,

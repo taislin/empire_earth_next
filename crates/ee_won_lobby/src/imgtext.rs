@@ -99,15 +99,7 @@ impl EeWonImgText {
         use ee_won_gui::btnobj::{ee_won_btn_call, EeWonBtnCall, EeWonBtnField};
         let flags = ee_won_btn_call(b, EeWonBtnCall::GetField, EeWonBtnField::Flags as isize, 0, 0);
         let down = i32::from(flags & 0x20 != 0);
-        let font_height = if self.font == 0 {
-            0
-        } else {
-            // SAFETY: a live Font: its Rust font at its place
-            unsafe {
-                let rust = *((self.font as usize + ee_won_gui::records::EE_WON_FONT_RUST_AT) as *const usize);
-                ee_won_gui::platfont::ee_won_plat_font_metric(rust as *const ee_won_gui::platfont::EeWonPlatFont, 0)
-            }
-        };
+        let font_height = ee_won_gui::platfont::made_plat_font(self.font).map_or(0, |f| f.metric(0));
         let gr = g as *mut ee_won_gui::gfxrun::EeWonGraphics;
         let y = (ee_won_gui::compmem::height(c) - font_height - 4) / 2 + down;
         let p = self.text as *const EeWonGstr;
@@ -236,7 +228,7 @@ unsafe fn imgtext_free(c: isize, obj: isize) {
 /// `new ImageTextButton("")` (grabbing its background, the default font, an empty caption) or
 /// `new CrossPromotionButton` (the same, subscribed to the lobby's broadcasts): a Rust-made ImageButton with this
 /// object and its layer, the link opened through `host`. No reference to it yet.
-pub fn ee_won_imgtext_make(kind: EeWonImgTextKind, host: EeWonImgTextHostFn) -> *mut c_void {
+pub(crate) fn ee_won_imgtext_make(kind: EeWonImgTextKind, host: EeWonImgTextHostFn) -> *mut c_void {
     use ee_won_gui::compmade::{ee_won_comp_made_new, EeWonMadeClass as M};
     let c = ee_won_comp_made_new(M::ImageButton, 0) as isize;
     let k = ee_won_gui::compobj::comp();
@@ -262,7 +254,7 @@ pub fn ee_won_imgtext_make(kind: EeWonImgTextKind, host: EeWonImgTextHostFn) -> 
 
 /// Sets a member of the caption button `c` (`EeWonImgTextField`; `v` a Font, an Image or a GUIStringData, held
 /// here). Nothing for another component.
-pub fn ee_won_imgtext_set(c: *mut c_void, field: EeWonImgTextField, v: *mut c_void) {
+pub(crate) fn ee_won_imgtext_set(c: *mut c_void, field: EeWonImgTextField, v: *mut c_void) {
     let p = ee_won_gui::compmade::sub_of(c as isize, imgtext_free) as *mut EeWonImgText;
     if !p.is_null() {
         // SAFETY: the button's live object

@@ -11,6 +11,16 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use crate::arena::Arena;
+use crate::ids::PatrolGroupId;
+fn with_patrol_groups<R>(f: impl FnOnce(&PatrolGroups) -> R) -> R {
+    crate::world::game_hooks::with_world(|w| f(w.patrol_groups()))
+}
+
+fn with_patrol_groups_mut<R>(f: impl FnOnce(&mut PatrolGroups) -> R) -> R {
+    crate::world::game_hooks::with_world_mut(|w| f(w.patrol_groups_mut()))
+}
+
 /// The patrol group's fields that the bodies read and write (`mID`, `mIsLoop`, `mIsTownPatrol`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GroupFields {
@@ -370,32 +380,87 @@ pub fn save(group: u64, major: u32, minor: u32, host: &mut dyn PatrolGroupHost) 
     result
 }
 
-// ---- the group's state (the units' state lane, round 1: the C++ class is gone; a group is this object)
+// ---- the group's state (stored in an Arena<PatrolGroupId, EeUnitsPatrolGroup>)
 
 /// A patrol group: its reference count (`UReferenceCounter`'s, 1 when made), its points (unit handles; between a
-/// load and `RepairPointers` the saved ids in their place) and its fields. Its handle is the box's address; the C++
-/// holders keep `EEPPatrolGroup*` (ee/EEPPatrolGroup.h: a name for this type).
-#[derive(Debug)]
+/// load and `RepairPointers` the saved ids in their place) and its fields.
+#[derive(Debug, Default)]
 pub struct EeUnitsPatrolGroup {
     refs: u64,
     points: Vec<u64>,
     fields: GroupFields,
 }
 
-/// The group behind a handle, for one access (no borrow outlives the closure, so a host call may come back).
+/// Arena of live patrol groups addressed by generational [`PatrolGroupId`].
+#[derive(Debug, Default)]
+pub struct PatrolGroups {
+    arena: Arena<PatrolGroupId, EeUnitsPatrolGroup>,
+}
+
+impl PatrolGroups {
+    /// Creates an empty patrol-group arena.
+    pub fn new() -> Self {
+        Self { arena: Arena::new() }
+    }
+
+    /// Inserts a patrol group into the arena and returns its [`PatrolGroupId`].
+    pub fn alloc(&mut self, group: EeUnitsPatrolGroup) -> PatrolGroupId {
+        self.arena.insert(group)
+    }
+
+    /// Looks up a live patrol group by [`PatrolGroupId`].
+    pub fn get(&self, id: PatrolGroupId) -> Option<&EeUnitsPatrolGroup> {
+        self.arena.get(id)
+    }
+
+    /// Looks up a live patrol group by its transitional `u64` handle.
+    pub fn get_raw(&self, raw: u64) -> Option<&EeUnitsPatrolGroup> {
+        self.arena.get(PatrolGroupId::from_raw(raw)?)
+    }
+
+    /// Mutably looks up a live patrol group by its transitional `u64` handle.
+    pub fn get_raw_mut(&mut self, raw: u64) -> Option<&mut EeUnitsPatrolGroup> {
+        self.arena.get_mut(PatrolGroupId::from_raw(raw)?)
+    }
+
+    /// Removes a patrol group by its transitional `u64` handle.
+    pub fn remove_raw(&mut self, raw: u64) -> Option<EeUnitsPatrolGroup> {
+        self.arena.remove(PatrolGroupId::from_raw(raw)?)
+    }
+
+    /// Number of live patrol groups.
+    pub fn len(&self) -> usize {
+        self.arena.len()
+    }
+
+    /// Returns `true` if no patrol groups are live.
+    pub fn is_empty(&self) -> bool {
+        self.arena.is_empty()
+    }
+
+    /// Clears all patrol groups.
+    pub fn clear(&mut self) {
+        self.arena.clear();
+    }
+}
+
+/// The group behind a handle, for one access (no lock outlives the closure, so a host call may come back).
 fn with_group<R>(group: u64, f: impl FnOnce(&mut EeUnitsPatrolGroup) -> R) -> R {
-    // SAFETY: a live group's handle (the C++ holders' contract); the borrow ends inside `f`
-    f(unsafe { &mut *(group as usize as *mut EeUnitsPatrolGroup) })
+    with_patrol_groups_mut(|pg| f(pg.get_raw_mut(group).expect("live patrol group handle")))
+}
+
+fn try_group<R>(group: u64, f: impl FnOnce(&EeUnitsPatrolGroup) -> R) -> Option<R> {
+    with_patrol_groups(|pg| pg.get_raw(group).map(f))
 }
 
 /// `new EEPPatrolGroup`: an empty, open group with the counter's next id and one reference.
 pub fn new_group() -> u64 {
-    let g = Box::new(EeUnitsPatrolGroup {
+    let g = EeUnitsPatrolGroup {
         refs: 1,
         points: Vec::new(),
         fields: GroupFields { id: next_id(), is_loop: false, is_town_patrol: false },
-    });
-    Box::into_raw(g) as usize as u64
+    };
+    with_patrol_groups_mut(|pg| pg.alloc(g).to_raw())
 }
 
 /// `Reference()`
@@ -415,8 +480,7 @@ pub fn dereference(group: u64, host: &mut dyn PatrolGroupHost) -> bool {
         return false;
     }
     destroy(group, host);
-    // SAFETY: the box made by new_group, no longer held by anyone
-    drop(unsafe { Box::from_raw(group as usize as *mut EeUnitsPatrolGroup) });
+    with_patrol_groups_mut(|pg| pg.remove_raw(group));
     true
 }
 
@@ -439,24 +503,35 @@ impl EeUnitsPatrolGroup {
     }
 }
 
-/// The group a holder keeps (`EEPPatrolGroup*`, a record's pointer) for a read.
-///
-/// # Safety
-/// `group` a live group's handle, not changed while the reference is held.
-pub unsafe fn group_ref<'a>(group: u64) -> &'a EeUnitsPatrolGroup {
-    // SAFETY: the caller's contract
-    unsafe { &*(group as usize as *const EeUnitsPatrolGroup) }
+/// Returns `mID` of patrol group `group` (0 if none/stale).
+pub fn group_id(group: u64) -> u32 {
+    try_group(group, EeUnitsPatrolGroup::id).unwrap_or(0)
+}
+
+/// Returns `mIsTownPatrol` of patrol group `group` (false if none/stale).
+pub fn group_is_town_patrol(group: u64) -> bool {
+    try_group(group, EeUnitsPatrolGroup::is_town_patrol).unwrap_or(false)
+}
+
+/// Returns `mPatrolPoints.len()` of patrol group `group` (0 if none/stale).
+pub fn group_points_len(group: u64) -> usize {
+    try_group(group, |g| g.points.len()).unwrap_or(0)
+}
+
+/// Returns `mPatrolPoints[index]` of patrol group `group` (0 if out of range or stale).
+pub fn group_point_at(group: u64, index: usize) -> u64 {
+    try_group(group, |g| g.points.get(index).copied().unwrap_or(0)).unwrap_or(0)
 }
 
 /// The state's side of a host: a group's points and fields are the object's own.
 pub fn group_points(group: u64) -> Vec<u64> {
-    with_group(group, |g| g.points.clone())
+    try_group(group, |g| g.points.clone()).unwrap_or_default()
 }
 pub fn set_group_points(group: u64, points: &[u64]) {
     with_group(group, |g| g.points = points.to_vec());
 }
 pub fn group_fields(group: u64) -> GroupFields {
-    with_group(group, |g| g.fields)
+    try_group(group, |g| g.fields).unwrap_or_default()
 }
 pub fn set_group_fields(group: u64, fields: GroupFields) {
     with_group(group, |g| g.fields = fields);
@@ -472,12 +547,10 @@ fn vp(obj: u64) -> *mut std::ffi::c_void {
 #[cfg(not(test))]
 const UNIT_TYPE_PATH_POINT: usize = 0xdf;
 
-/// Unit `unit`'s view (`f` over it; the default for none).
+/// Unit `unit`'s arena record (`f` over it; the default for none).
 #[cfg(not(test))]
-fn with_view<R: Default>(unit: u64, f: impl FnOnce(&crate::world::UnitView<'_>) -> R) -> R {
-    // SAFETY: the patrol group's calls run inside the C++ caller's hold of the world; `unit` is a live unit
-    let t = unsafe { crate::world::WorldRead::begin() };
-    unsafe { crate::world::UnitView::of(&t, unit) }.map_or_else(R::default, |u| f(&u))
+fn with_unit_or<R: Default>(unit: u64, f: impl FnOnce(&crate::world::unit::Unit) -> R) -> R {
+    crate::units::rec::with_unit(unit, f).unwrap_or_default()
 }
 
 /// A route's points (`mPatrolPoints`, unit handles; the dry host's route words, dry.rs).
@@ -516,116 +589,94 @@ impl PatrolGroupHost for Ffi {
     }
     fn unit_tile(&mut self, unit: u64) -> (i64, i64) {
         // `GetTileX()`, `GetTileY()`
-        with_view(unit, |u| u.tile_xy())
+        with_unit_or(unit, |u| (u.rts.mTileX as i64, u.rts.mTileY as i64))
     }
     fn distance_squared_to_tile(&mut self, unit: u64, x: i64, y: i64) -> f32 {
         // the unit's location's squared distance to the tile's centre
-        let m = with_view(unit, |u| u.transform());
-        crate::units::u12a_small::distance_squared_to_tile(
-            [m[0][3], m[1][3]],
-            x as i32 as std::ffi::c_long,
-            y as i32 as std::ffi::c_long,
-        )
+        let m = with_unit_or(unit, |u| u.physical_model.location.m);
+        crate::units::u12a_small::distance_squared_to_tile([m[0][3], m[1][3]], x as i32, y as i32)
     }
     fn tile_at(&mut self, x: f32, y: f32, probe: u64) -> (f32, bool) {
         // the map's tile at ((long)x, (long)y): its height; whether it `HasUnit(probe)` (AddPoint's first point)
-        // SAFETY: as [`with_view`]
-        let t = unsafe { crate::world::WorldRead::begin() };
-        let tile = crate::world::WorldView::global(&t)
-            .and_then(|w| w.map())
-            .and_then(|m| m.tile(x as std::ffi::c_long as i64, y as std::ffi::c_long as i64));
-        let has =
-            |tile: &crate::world::view::TileView<'_>| tile.units().any(|u| u.is_some_and(|u| u.handle() == probe));
-        (tile.as_ref().map_or(0.0, |tile| tile.height()), probe != 0 && tile.as_ref().is_some_and(has))
+        let (height, mut cur) = crate::units::rec::with_map(0, |m| {
+            m.tile(x as i32 as i64, y as i32 as i64)
+                .map_or((0.0, 0), |tile| (tile.height(), crate::world::map::tile_cursor::first(tile)))
+        })
+        .unwrap_or((0.0, 0));
+        let mut has = false;
+        if probe != 0 {
+            while cur != 0 {
+                if crate::world::map::tile_cursor::unit(cur) == probe {
+                    has = true;
+                    break;
+                }
+                cur = crate::world::map::tile_cursor::next(cur);
+            }
+        }
+        (height, has)
     }
     fn create_point(&mut self, group: u64, x: f32, y: f32, player: u32) -> u64 {
         // a path point of the player's at the point (`CreateUnit`), its complex unit, its group set
         // `CreateUnit` of `gUnitClassTable[kUnitTypePathPoint]` at ((long)x, (long)y) for the player
-        let class = {
-            // SAFETY: as [`with_view`]
-            let t = unsafe { crate::world::WorldRead::begin() };
-            crate::world::view::ClassView::by_index(&t, UNIT_TYPE_PATH_POINT).map_or(0, |c| c.handle())
-        };
-        let at = (x as std::ffi::c_long as u32 as u64 | ((y as std::ffi::c_long as u32 as u64) << 32)) as i64;
-        let owner = player as std::ffi::c_long as i64 * 2;
-        // SAFETY: the live class; the body creates the unit
-        let created = unsafe {
-            crate::units::uck_dispatch::game::ee_units_uck_dispatch(
-                crate::units::cls_dispatch::EE_UNITS_BODY_CREATE_UNIT,
-                vp(class),
-                std::ptr::null_mut(),
-                0,
-                at,
-                owner,
-                std::ptr::null_mut(),
-            )
-        } as u64;
-        let unit = with_view(created, |u| u.complex_unit_handle());
+        let class = crate::world::unit_class::class_handle_at(UNIT_TYPE_PATH_POINT).unwrap_or(0);
+        let at = (x as i32 as u32 as u64 | ((y as i32 as u32 as u64) << 32)) as i64;
+        let owner = player as i32 as i64 * 2;
+        let created = crate::units::uck_dispatch::game::run_dispatch(
+            crate::units::cls_dispatch::EE_UNITS_BODY_CREATE_UNIT,
+            (class, 0),
+            (0, at, owner),
+            None,
+        ) as u64;
+        let unit = crate::units::rec::complex_handle(created);
         self.set_patrol_group(unit, group);
         unit
     }
     fn set_patrol_group(&mut self, unit: u64, group: u64) {
-        // SAFETY: a live complex unit
-        unsafe {
-            crate::units::cu_body::game::ee_units_cu_body(
-                crate::units::cu_world::EE_UNITS_CU_DO_SET_PATROL_GROUP,
-                vp(unit),
-                group as i64,
-                0,
-                0,
-            )
-        };
+        crate::units::cu_body::game::run_body(
+            crate::units::cu_world::EE_UNITS_CU_DO_SET_PATROL_GROUP,
+            unit,
+            (group as i64, 0, 0),
+        );
     }
     fn patrol_group_of(&mut self, unit: u64) -> u64 {
-        with_view(unit, |u| u.patrol_group_handle())
+        with_unit_or(unit, |u| u.complex.mPatrolGroup.map_or(0, PatrolGroupId::to_raw))
     }
     fn kill_unit(&mut self, unit: u64, kill: bool) {
         if kill {
             // SAFETY: a live unit's `Kill(true)`
-            unsafe {
-                crate::units::unit_calls::game::ee_units_unit_call(
-                    crate::units::unit_calls::EE_UNITS_VC_KILL,
-                    vp(unit),
-                    1,
-                    0,
-                    0,
-                    0,
-                )
-            };
+            crate::units::unit_calls::game::ee_units_unit_call(
+                crate::units::unit_calls::EE_UNITS_VC_KILL,
+                vp(unit),
+                1,
+                0,
+                0,
+                0,
+            );
         }
-        let player = with_view(unit, |u| u.player().map_or(0, |p| p.handle()));
+        let player = crate::units::rec::unit_player_handle(unit);
         (crate::host::game().ee_rts_player_kill_unit)(vp(player), vp(unit), false);
     }
     fn remove_from_player(&mut self, unit: u64, group: u64) {
-        let player = with_view(unit, |u| u.player().map_or(0, |p| p.handle()));
-        // SAFETY: the unit's live owner
-        unsafe {
-            crate::units::player_rest::game::ee_units_player_rest(
-                vp(player),
-                crate::units::player_rest::EE_UNITS_PLAYER_REST_REMOVE_PATROL,
-                group,
-                0,
-                0,
-            )
-        };
+        let player = crate::units::rec::unit_player_handle(unit);
+        crate::units::player_rest::game::run_rest(
+            player,
+            crate::units::player_rest::EE_UNITS_PLAYER_REST_REMOVE_PATROL,
+            (group, 0, 0),
+        );
     }
     fn try_select(&mut self, player: u64, unit: u64, flag: bool) -> bool {
-        // SAFETY: the live player and unit
-        unsafe {
-            crate::units::group_host::ee_units_selection(vp(player), 1, vp(unit), 0, std::ptr::null(), 0, flag, false)
-        }
+        crate::units::group_host::selection_call(player, 1, (unit, 0), &[], (flag, false))
     }
     // `c_ulong` is 64 bits off Windows: the cast is needed there
     #[allow(clippy::unnecessary_cast)]
     fn unit_id(&mut self, unit: u64) -> u32 {
-        // the unit's record (units round 15)
-        unsafe { (*crate::units::rec::rts(unit)).mUnitID as u32 }
+        with_unit_or(unit, |u| u.rts.mUnitID as u32)
     }
     fn find_unit(&mut self, id: u32) -> u64 {
         crate::world::game_hooks::world_complex(id)
     }
     fn live_state(&mut self, major: u32, minor: u32) -> bool {
-        crate::save_versions::EESaveHasLiveState(major as std::ffi::c_ulong, minor as std::ffi::c_ulong)
+        crate::save_versions::EESaveHasLiveState(major, minor)
     }
     fn write_u32(&mut self, value: u32) -> i32 {
         ee_base::fs::FsWrite::write_u32(&mut self.file(), value)
@@ -743,7 +794,7 @@ pub fn ee_units_pg_new() -> *mut EeUnitsPatrolGroup {
 /// # Safety
 /// See above.
 #[cfg(not(test))]
-pub unsafe fn ee_units_pg_nearest(group: *mut EeUnitsPatrolGroup, x: i32, y: i32) -> *mut std::ffi::c_void {
+pub fn ee_units_pg_nearest(group: *mut EeUnitsPatrolGroup, x: i32, y: i32) -> *mut std::ffi::c_void {
     ptr(nearest(g(group), i64::from(x), i64::from(y), &mut Ffi { file: 0 }))
 }
 /// `Select(player, flag)` (stops at the first point the player cannot select)
@@ -751,7 +802,7 @@ pub unsafe fn ee_units_pg_nearest(group: *mut EeUnitsPatrolGroup, x: i32, y: i32
 /// # Safety
 /// See above; `player` is a live `EEPlayer*`.
 #[cfg(not(test))]
-pub unsafe fn ee_units_pg_select(group: *mut EeUnitsPatrolGroup, player: *mut std::ffi::c_void, flag: bool) {
+pub fn ee_units_pg_select(group: *mut EeUnitsPatrolGroup, player: *mut std::ffi::c_void, flag: bool) {
     select(g(group), h(player), flag, &mut Ffi { file: 0 });
 }
 

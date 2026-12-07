@@ -6,21 +6,18 @@
 //! The C++ keeps the controls, the strings and the game options (read under `gGameOptions.mLock`); it hands a slot
 //! and the lobby's context here as plain values and makes the calls the plans name, in its own order.
 
-use core::ffi::{c_long, c_ulong};
-
 /// A display mode as `UIControl::SetDisplayMode` takes it: 0 hidden, 1 shown.
-pub const EE_SCREENS_HIDDEN: c_ulong = 0;
+pub const EE_SCREENS_HIDDEN: u32 = 0;
 
 /// A slot of the lobby as the rows read it (`EEGameOptionsPlayer`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensLobbySlot {
     /// `mType`: 0 computer, 1 human, 2 observer, 3 open, 4 closed.
-    pub kind: c_ulong,
+    pub kind: u32,
     /// `mLoadedType`: a loaded game's slot's type (1 a human's).
-    pub loaded_type: c_long,
+    pub loaded_type: i32,
     /// `mSlot`: the slot's index (a row shows only under 8).
-    pub slot: c_ulong,
+    pub slot: u32,
     pub is_local: bool,
     pub is_ready: bool,
     /// `mB36`: the slot was a player's in the scenario.
@@ -28,7 +25,6 @@ pub struct EeScreensLobbySlot {
 }
 
 /// The lobby's state the rows depend on.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensLobbyContext {
     /// `gCommunications->IsServer()`: this machine hosts.
@@ -36,7 +32,7 @@ pub struct EeScreensLobbyContext {
     /// `gGameOptions.mIsMultiplayer`.
     pub multiplayer: bool,
     /// `gGameOptions.mLoadType`: 0 a new random map, 1 a scenario, 2 a saved game.
-    pub load_type: c_ulong,
+    pub load_type: u32,
     /// The host's slot (0) is ready.
     pub host_ready: bool,
 }
@@ -61,7 +57,7 @@ pub const EE_SCREENS_LOBBY_WHITE: u32 = 2;
 pub const EE_SCREENS_LOBBY_GREEN: u32 = 3;
 
 /// `PlayerTypeFromMenu`: the type of line `selection` of menu `menu`; 5 (none) for a line or menu past them.
-pub fn player_type_from_menu(selection: c_ulong, menu: c_long) -> c_long {
+pub fn player_type_from_menu(selection: u32, menu: i32) -> i32 {
     match (menu, selection) {
         (5, 2) => 0,
         (5, 1) => 3,
@@ -82,7 +78,7 @@ pub fn player_type_from_menu(selection: c_ulong, menu: c_long) -> c_long {
 }
 
 /// `LobbyFillPlayerTypes`: a menu's lines (`EE_SCREENS_LOBBY_LINE_*`); none for a menu past 1..5.
-pub fn player_type_lines(menu: c_long) -> &'static [u8] {
+pub fn player_type_lines(menu: i32) -> &'static [u8] {
     const NAME: u8 = EE_SCREENS_LOBBY_LINE_NAME;
     const OPEN: u8 = EE_SCREENS_LOBBY_LINE_OPEN;
     const COMPUTER: u8 = EE_SCREENS_LOBBY_LINE_COMPUTER;
@@ -100,15 +96,15 @@ pub fn player_type_lines(menu: c_long) -> &'static [u8] {
 
 /// `LobbySelectPlayerType`: the line of menu `menu` a slot of type `kind` selects; none for a menu past 1..5 (the
 /// selection stays).
-pub fn player_type_line(menu: c_long, kind: c_ulong) -> Option<c_ulong> {
+pub fn player_type_line(menu: i32, kind: u32) -> Option<u32> {
     Some(match menu {
         5 => match kind {
             3 => 1,
             0 => 2,
             _ => 0,
         },
-        4 => (kind != 3) as c_ulong,
-        3 => (kind != 1) as c_ulong,
+        4 => (kind != 3) as u32,
+        3 => (kind != 1) as u32,
         2 => match kind {
             1 | 2 => 0,
             3 => 1,
@@ -126,12 +122,11 @@ pub fn player_type_line(menu: c_long, kind: c_ulong) -> Option<c_ulong> {
 
 /// A row's choice: its type box's menu, its name label's text (`EE_SCREENS_LOBBY_TEXT_*`) and the arguments of
 /// `LobbyShowRowControls` (ready, team, colour, citizens: 0 the label, 1 the editable control, 2 neither).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensLobbyRow {
-    pub menu: c_long,
+    pub menu: i32,
     pub text: u32,
-    pub controls: [c_ulong; 4],
+    pub controls: [u32; 4],
 }
 
 fn row_text(p: &EeScreensLobbySlot, c: &EeScreensLobbyContext) -> u32 {
@@ -196,9 +191,9 @@ pub fn client_row(p: &EeScreensLobbySlot, c: &EeScreensLobbyContext) -> EeScreen
 
 /// `LobbyShowRowControls`: one pair's display modes, (label, editable control), from its argument (0 the label,
 /// 1 the control, 2 or more neither).
-pub fn row_pair(argument: c_ulong) -> [c_ulong; 2] {
+pub fn row_pair(argument: u32) -> [u32; 2] {
     if argument < 2 {
-        [(argument == 0) as c_ulong, (argument == 1) as c_ulong]
+        [(argument == 0) as u32, (argument == 1) as u32]
     } else {
         [EE_SCREENS_HIDDEN; 2]
     }
@@ -206,17 +201,16 @@ pub fn row_pair(argument: c_ulong) -> [c_ulong; 2] {
 
 /// `LobbyShowName`'s plan: the type box's and the name label's display modes, the name's colour
 /// (`EE_SCREENS_LOBBY_*` colours) and whether the type box is marked dirty (the label always is).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensLobbyName {
-    pub box_mode: c_ulong,
-    pub label_mode: c_ulong,
+    pub box_mode: u32,
+    pub label_mode: u32,
     pub colour: u32,
     pub box_dirty: bool,
 }
 
 pub fn name_plan(p: &EeScreensLobbySlot, c: &EeScreensLobbyContext) -> EeScreensLobbyName {
-    let shown = (p.slot < 8) as c_ulong;
+    let shown = (p.slot < 8) as u32;
     let editable = c.load_type != 2
         && (c.server || p.is_local)
         && (!p.is_ready && p.is_local && c.multiplayer || c.server && !c.host_ready && !p.is_local)
@@ -240,19 +234,18 @@ pub fn name_plan(p: &EeScreensLobbySlot, c: &EeScreensLobbyContext) -> EeScreens
 /// `LobbyShowPlayer`'s display modes for each of a row's parts, as (editable control, label) pairs: the ready check
 /// box and its bitmap, the colour button and label, the team box and label, the citizens box and label, the engine
 /// box and label (`LobbyShowEngine`), then the ping meter.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensLobbyPlayer {
-    pub ready: [c_ulong; 2],
-    pub colour: [c_ulong; 2],
-    pub team: [c_ulong; 2],
-    pub citizens: [c_ulong; 2],
-    pub engine: [c_ulong; 2],
-    pub ping: c_ulong,
+    pub ready: [u32; 2],
+    pub colour: [u32; 2],
+    pub team: [u32; 2],
+    pub citizens: [u32; 2],
+    pub engine: [u32; 2],
+    pub ping: u32,
 }
 
 pub fn player_plan(p: &EeScreensLobbySlot, c: &EeScreensLobbyContext) -> EeScreensLobbyPlayer {
-    let shown = (p.slot < 8) as c_ulong;
+    let shown = (p.slot < 8) as u32;
     let h = EE_SCREENS_HIDDEN;
     let player = p.kind == 1 || p.kind == 2;
     let ready = if p.is_local {
@@ -304,7 +297,7 @@ pub fn player_plan(p: &EeScreensLobbySlot, c: &EeScreensLobbyContext) -> EeScree
 }
 
 /// `LobbyShowEngine`'s choice: the slot's engine, or Classic (0) past the choices.
-pub fn engine_choice(engine: c_ulong, count: c_ulong) -> c_ulong {
+pub fn engine_choice(engine: u32, count: u32) -> u32 {
     if engine < count {
         engine
     } else {

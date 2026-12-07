@@ -40,13 +40,13 @@ struct Colours {
 struct Fake {
     f: ComboFields,
     rect: UiRect,
-    index: c_ulong,
+    index: u32,
     label: bool,
     /// text box, drop button, list
     parts: [UiRect; 3],
-    border: c_ulong,
+    border: u32,
     data: Vec<Vec<u8>>,
-    sel: c_ulong,
+    sel: u32,
     has_sel: bool,
     sb_captured: bool,
     shown: Vec<u8>,
@@ -57,7 +57,7 @@ struct Fake {
     capture: bool,
     keys: [bool; 5],
     tabbing: bool,
-    stop: c_ulong,
+    stop: u32,
     log: Vec<String>,
 }
 
@@ -102,19 +102,19 @@ impl ComboHost for Fake {
     fn rect_of(&self, part: ComboPart) -> UiRect {
         self.parts[Self::slot(part)]
     }
-    fn text_box_border(&self) -> c_ulong {
+    fn text_box_border(&self) -> u32 {
         self.border
     }
-    fn line_count(&self) -> c_ulong {
-        self.data.len() as c_ulong
+    fn line_count(&self) -> u32 {
+        self.data.len() as u32
     }
-    fn line(&self, i: c_ulong) -> Vec<u8> {
+    fn line(&self, i: u32) -> Vec<u8> {
         self.data[i as usize].clone()
     }
-    fn line_height(&self) -> c_ulong {
+    fn line_height(&self) -> u32 {
         13
     }
-    fn list_border(&self) -> c_ulong {
+    fn list_border(&self) -> u32 {
         self.border
     }
     fn list_scroll_bar_rect(&self) -> Option<UiRect> {
@@ -123,7 +123,7 @@ impl ComboHost for Fake {
     fn list_scroll_bar_captured(&self) -> bool {
         self.sb_captured
     }
-    fn list_selection(&self, out: &mut c_ulong) -> c_long {
+    fn list_selection(&self, out: &mut u32) -> i32 {
         *out = self.sel;
         if (self.sel as usize) < self.data.len() && self.has_sel {
             0
@@ -131,16 +131,16 @@ impl ComboHost for Fake {
             0xd
         }
     }
-    fn list_change_selection(&mut self, i: c_ulong, fire: bool, scroll: bool) {
+    fn list_change_selection(&mut self, i: u32, fire: bool, scroll: bool) {
         self.say(format!("  list changeselection {i} {} {}", fire as u8, scroll as u8));
         self.sel = i;
         self.has_sel = true;
     }
-    fn list_insert_line(&mut self, text: &[u8], i: c_ulong) {
+    fn list_insert_line(&mut self, text: &[u8], i: u32) {
         self.say(format!("  list insertline [{}] {i}", show(text)));
         self.data.insert(i as usize, text.to_vec());
     }
-    fn list_delete_line(&mut self, i: c_ulong) {
+    fn list_delete_line(&mut self, i: u32) {
         self.say(format!("  list deleteline {i}"));
         if (i as usize) < self.data.len() {
             self.data.remove(i as usize);
@@ -154,16 +154,16 @@ impl ComboHost for Fake {
         self.data.clear();
         self.has_sel = false;
     }
-    fn list_change_width(&mut self, w: c_ulong) {
+    fn list_change_width(&mut self, w: u32) {
         self.say(format!("  list changewidth {w}"));
     }
-    fn window_height(&self) -> c_ulong {
+    fn window_height(&self) -> u32 {
         600
     }
     fn edit_text(&self) -> Vec<u8> {
         self.shown.clone()
     }
-    fn show_line(&mut self, i: c_ulong) {
+    fn show_line(&mut self, i: u32) {
         let t = self.data[i as usize].clone();
         if self.label {
             self.say(format!("  label settext [{}] 1", show(&t)));
@@ -188,7 +188,7 @@ impl ComboHost for Fake {
         }
         self.shown = crate::text::empty();
     }
-    fn part_mouse_down(&mut self, part: ComboPart) -> c_long {
+    fn part_mouse_down(&mut self, part: ComboPart) -> i32 {
         let n = self.name(part);
         self.say(format!("  {n} ldown"));
         if part == ComboPart::Drop {
@@ -197,7 +197,7 @@ impl ComboHost for Fake {
             11
         }
     }
-    fn part_mouse_up(&mut self, part: ComboPart) -> c_long {
+    fn part_mouse_up(&mut self, part: ComboPart) -> i32 {
         let n = self.name(part);
         self.say(format!("  {n} lup"));
         if part == ComboPart::Drop {
@@ -206,7 +206,7 @@ impl ComboHost for Fake {
             12
         }
     }
-    fn part_mouse_move(&mut self, part: ComboPart, at: UiPoint) -> c_long {
+    fn part_mouse_move(&mut self, part: ComboPart, at: UiPoint) -> i32 {
         let n = self.name(part);
         self.say(format!("  {n} move {} {}", h(at.x), h(at.y)));
         if part == ComboPart::Drop {
@@ -215,16 +215,16 @@ impl ComboHost for Fake {
             13
         }
     }
-    fn list_wheel(&mut self, delta: c_long) -> c_long {
+    fn list_wheel(&mut self, delta: i32) -> i32 {
         self.say(format!("  list wheel {delta}"));
         17
     }
-    fn part_update_keyboard(&mut self, part: ComboPart) -> c_long {
+    fn part_update_keyboard(&mut self, part: ComboPart) -> i32 {
         let n = self.name(part);
         self.say(format!("  {n} keyboard"));
         14
     }
-    fn part_translated_key(&mut self, part: ComboPart) -> c_long {
+    fn part_translated_key(&mut self, part: ComboPart) -> i32 {
         let n = self.name(part);
         self.say(format!("  {n} translated [k] 2"));
         15
@@ -244,7 +244,7 @@ impl ComboHost for Fake {
         let s = Self::slot(part);
         self.parts[s] = moved(self.parts[s], at);
     }
-    fn part_copy_data(&mut self, part: ComboPart) -> c_long {
+    fn part_copy_data(&mut self, part: ComboPart) -> i32 {
         let n = self.name(part);
         self.say(format!("  {n} copy"));
         if part == ComboPart::Drop {
@@ -259,14 +259,14 @@ impl ComboHost for Fake {
     fn set_focus_rect(&mut self, r: UiRect) {
         self.say(format!("  rhombus setrectangle{}", rs(&r)));
     }
-    fn base_copy_data(&mut self) -> c_long {
+    fn base_copy_data(&mut self) -> i32 {
         self.say("  base-copy combo".into());
         7
     }
     fn tabbing_on(&self) -> bool {
         self.tabbing
     }
-    fn tab_stop(&self) -> c_ulong {
+    fn tab_stop(&self) -> u32 {
         self.stop
     }
     fn set_popup(&mut self, this: bool) {
@@ -287,7 +287,7 @@ impl ComboHost for Fake {
         self.say(format!("  base-setlocation combo {} {}", h(at.x), h(at.y)));
     }
     fn set_always_dirty(&mut self, _on: bool) {}
-    fn fire(&mut self, event: c_ulong) {
+    fn fire(&mut self, event: u32) {
         self.say(format!("  fire combo {event:x}"));
     }
     fn capture_mouse(&mut self) {
@@ -317,7 +317,7 @@ impl ComboHost for Fake {
     fn close_list(&mut self) {
         close_list_box(self);
     }
-    fn add_string(&mut self) -> c_long {
+    fn add_string(&mut self) -> i32 {
         add_string(&SingleByte, self)
     }
     fn change_selection(&mut self) {
@@ -355,21 +355,13 @@ fn dump(i: usize, c: &Fake) -> String {
 
 /// The C++ constructor, with the fakes' trace (every part is still "new" to the driver).
 #[allow(clippy::too_many_arguments)]
-fn construct(
-    ty: c_ulong,
-    given: UiRect,
-    max: c_ulong,
-    index: c_ulong,
-    border: c_ulong,
-    lines: usize,
-    out: &mut Vec<String>,
-) -> Fake {
+fn construct(ty: u32, given: UiRect, max: u32, index: u32, border: u32, lines: usize, out: &mut Vec<String>) -> Fake {
     let control = given;
     let drop = drop_rect(&control, &given);
     out.push(format!("  scaled-bitmap DN{}", rs(&drop)));
     out.push(format!("  scaled-bitmap DP{}", rs(&drop)));
     out.push(format!("  button-new  {}", rs(&drop)));
-    let drop_width = crate::rect::um_floor(drop.width() + 1.0) as c_ulong;
+    let drop_width = crate::rect::um_floor(drop.width() + 1.0) as u32;
     let tb = text_rect(&control, &given, drop_width);
     let label = ty == 1;
     if label {
@@ -388,7 +380,7 @@ fn construct(
         f: ComboFields {
             text_box: 1,
             text_box_type: ty,
-            current_selection: c_ulong::MAX,
+            current_selection: u32::MAX,
             max_list_box_height: max,
             is_list_box_open: false,
             released_once: false,
@@ -443,7 +435,7 @@ fn replays_the_cpp_trace_line_for_line() {
     let mut capture = false;
     let mut keys = [false; 5];
     let mut tabbing = false;
-    let mut stop: c_ulong = 0;
+    let mut stop: u32 = 0;
     for (n, line) in golden.iter().enumerate() {
         let t: Vec<&str> = line.split(' ').collect();
         match t[0] {

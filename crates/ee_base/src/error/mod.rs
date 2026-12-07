@@ -1,9 +1,7 @@
 //! The Low-Level Engine's Error System (`src/Low-Level Engine/Error System/Error System.cpp` before; LLE lane round
 //! 2): the debug-output filter read from `Filter.txt`, the verification failure (`ESVerify`), the last native
-//! error and the checksum sets (`checksum.rs`). The C++ names are inline forwarders (lle/LowLevelEngineCore.h, LLE
-//! round 8: the unit is gone); `ESDebugOut` keeps its `printf` formatting there and hands the text to
-//! [`ee_error_debug_out`], which reads `Filter.txt` (text mode, through `PlatFOpen`) and sends what passes to the
-//! platform's debug output.
+//! error and the checksum sets (`checksum.rs`). [`debug_out`] reads `Filter.txt` (text mode, through `PlatFOpen`)
+//! and sends what passes to the platform's debug output.
 //!
 //! `Filter.txt` (in the startup directory, read on the first debug message): one filter per line, read as `fgets`
 //! with a 1024-byte buffer read it (a longer line is several filters; a line ends at its first NUL). The first
@@ -21,7 +19,6 @@ mod golden;
 #[cfg(test)]
 mod golden_checksum;
 
-use std::ffi::{c_char, c_ulong, CStr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
@@ -105,24 +102,6 @@ static FILTERS: Mutex<Filters> =
     Mutex::new(Filters { loaded: false, suppress: true, output_to_debugger: false, filters: Vec::new() });
 static NATIVE_ERROR: AtomicU64 = AtomicU64::new(0);
 static IN_VERIFY: AtomicBool = AtomicBool::new(false);
-/// A driver's verify handler (tests/net's ne_message_test traces the failures): when set, [`ee_error_verify`] calls
-/// it and returns instead of reporting and aborting.
-static VERIFY_HOOK: Mutex<Option<EeErrorVerifyHook>> = Mutex::new(None);
-
-/// A verify handler: the file, line and expression of [`ee_error_verify`].
-/// cbindgen:ignore
-pub type EeErrorVerifyHook = unsafe extern "C" fn(file: *const c_char, line: c_ulong, expression: *const c_char);
-
-/// Sets (or with `None` clears) the verify handler of [`VERIFY_HOOK`] (test drivers only).
-pub fn ee_error_set_verify_hook(
-    hook: Option<unsafe extern "C" fn(file: *const c_char, line: c_ulong, expression: *const c_char)>,
-) {
-    *VERIFY_HOOK.lock().unwrap_or_else(|e| e.into_inner()) = hook;
-}
-
-fn verify_hook() -> Option<EeErrorVerifyHook> {
-    *VERIFY_HOOK.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 fn filters() -> std::sync::MutexGuard<'static, Filters> {
     FILTERS.lock().unwrap_or_else(|e| e.into_inner())
@@ -133,51 +112,34 @@ pub fn ee_error_filters_loaded() -> bool {
     filters().loaded
 }
 
-/// `ESDebugOut` after its `printf` formatting (lle/LowLevelEngineCore.h): `Filter.txt` read from the startup
-/// directory on the first message that has a startup path (`volume`, `directory`: `gStartupVolume`,
-/// `gStartupDirectory`), then the message sent to the debugger if the filters let it through (a leading '!' always
-/// passes and is not shown).
-///
-/// # Safety
-/// `text` is a NUL-terminated string; `volume` and `directory` are live `UString`s (`EeFsString`).
-pub unsafe fn ee_error_debug_out(
-    text: *const c_char,
-    volume: *const std::ffi::c_void,
-    directory: *const std::ffi::c_void,
-) {
-    let volume = &*volume.cast::<crate::fs::spec::EeFsString>();
-    let directory = &*directory.cast::<crate::fs::spec::EeFsString>();
+/// `ESDebugOut`: cuts `text` at the first NUL or 1023 bytes, reads `Filter.txt` from the startup directory on the
+/// first message that has a startup path, and sends the message to the debugger if the filters let it through
+/// (a leading `'!'` always passes and is not shown).
+pub fn debug_out(text: &[u8]) {
+    // SAFETY: startup path globals live for the process and share `EeFsString`'s layout.
+    let (volume, directory) = unsafe {
+        (
+            &*crate::ustring::ee_ustring_startup_path(false).cast::<crate::fs::spec::EeFsString>(),
+            &*crate::ustring::ee_ustring_startup_path(true).cast::<crate::fs::spec::EeFsString>(),
+        )
+    };
     if !ee_error_filters_loaded() && volume.length() != 0 && directory.length() != 0 {
-        let found = crate::fs::spec::read_text_file(volume, directory, b"Filter.txt");
+        // SAFETY: `volume` and `directory` are live startup path strings.
+        let found = unsafe { crate::fs::spec::read_text_file(volume, directory, b"Filter.txt") };
         filters().load(found.as_deref());
     }
-    let message = CStr::from_ptr(text).to_bytes();
+    let cut = cut_debug_text(text);
+    let message = &cut[..cut.len() - 1];
     if filters().passes(message) {
-        crate::plat_core::message::PlatDebugOutput(if message.first() == Some(&b'!') { text.add(1) } else { text });
+        let out = if message.first() == Some(&b'!') { &cut[1..] } else { &cut[..] };
+        // SAFETY: `out` is NUL-terminated.
+        unsafe { crate::plat_core::message::PlatDebugOutput(out.as_ptr().cast()) };
     }
 }
 
-/// `ESDebugOut`'s buffer for its formatted text (`UFormat`, lle/LowLevelEngineCore.h): `size` bytes (at least 1),
-/// freed by [`ee_error_debug_end`].
-pub fn ee_error_debug_buffer(_state: *mut std::ffi::c_void, size: c_ulong) -> *mut c_char {
-    Box::into_raw(vec![0u8; (size as usize).max(1)].into_boxed_slice()).cast()
-}
-
-/// `ESDebugOut`'s end: the formatted text cut at 1023 bytes (the original's 1024-byte `vsnprintf`) through
-/// [`ee_error_debug_out`], then the buffer freed.
-///
-/// # Safety
-/// `text` and `size` are from [`ee_error_debug_buffer`], the text NUL-terminated inside it; as
-/// [`ee_error_debug_out`] for `volume` and `directory`.
-pub unsafe fn ee_error_debug_end(
-    text: *mut c_char,
-    size: c_ulong,
-    volume: *const std::ffi::c_void,
-    directory: *const std::ffi::c_void,
-) {
-    let buffer = Box::from_raw(std::ptr::slice_from_raw_parts_mut(text.cast::<u8>(), (size as usize).max(1)));
-    let mut buffer = cut_debug_text(&buffer);
-    ee_error_debug_out(buffer.as_mut_ptr().cast(), volume, directory);
+/// Safe `&str` wrapper around [`debug_out`].
+pub fn debug_out_str(text: &str) {
+    debug_out(text.as_bytes());
 }
 
 /// The text up to its NUL, at most 1023 bytes, NUL-terminated.
@@ -204,8 +166,7 @@ pub fn ee_error_shutdown() {
 }
 
 /// `ESRecordNativeError`: a nonzero native error is remembered; returns it unchanged.
-#[no_mangle]
-pub extern "C" fn ee_error_record_native(error: c_ulong) -> c_ulong {
+pub fn ee_error_record_native(error: u32) -> u32 {
     if error != 0 {
         NATIVE_ERROR.store(error as u64, Ordering::Relaxed);
     }
@@ -213,13 +174,13 @@ pub extern "C" fn ee_error_record_native(error: c_ulong) -> c_ulong {
 }
 
 /// `ESGetNativeError`: the last nonzero native error recorded.
-pub fn ee_error_native() -> c_ulong {
-    NATIVE_ERROR.load(Ordering::Relaxed) as c_ulong
+pub fn ee_error_native() -> u32 {
+    NATIVE_ERROR.load(Ordering::Relaxed) as u32
 }
 
 /// A verification failure's report ("<file> (<line>) : Verification failure (<expression>)"); `None` for a failure
 /// inside another (it is ignored).
-pub fn verify_report(file: &[u8], line: c_ulong, expression: &[u8]) -> Option<Vec<u8>> {
+pub fn verify_report(file: &[u8], line: u32, expression: &[u8]) -> Option<Vec<u8>> {
     if IN_VERIFY.swap(true, Ordering::AcqRel) {
         return None;
     }
@@ -234,18 +195,8 @@ pub fn verify_report(file: &[u8], line: c_ulong, expression: &[u8]) -> Option<Ve
 
 /// `ESVerify`: reports a failed verification on stderr, breaks into the debugger and aborts the process; a failure
 /// while one is being reported is ignored (returns).
-///
-/// # Safety
-/// `file` and `expression` are NULL or NUL-terminated strings.
-#[no_mangle]
-pub unsafe extern "C" fn ee_error_verify(file: *const c_char, line: c_ulong, expression: *const c_char) {
-    if let Some(hook) = verify_hook() {
-        // SAFETY: the handler takes the caller's strings as they are
-        unsafe { hook(file, line, expression) };
-        return;
-    }
-    let text = |p: *const c_char| if p.is_null() { &b""[..] } else { CStr::from_ptr(p).to_bytes() };
-    let Some(report) = verify_report(text(file), line, text(expression)) else { return };
+pub fn verify_bytes(file: &[u8], line: u32, expression: &[u8]) {
+    let Some(report) = verify_report(file, line, expression) else { return };
     use std::io::Write;
     let mut err = std::io::stderr().lock();
     let _ = err.write_all(&report);
@@ -255,12 +206,9 @@ pub unsafe extern "C" fn ee_error_verify(file: *const c_char, line: c_ulong, exp
     std::process::abort();
 }
 
-/// Safe Rust wrapper around [`ee_error_verify`].
+/// Safe `&str` wrapper around [`verify_bytes`].
 pub fn verify(file: &str, line: u32, expression: &str) {
-    let f = std::ffi::CString::new(file).unwrap_or_default();
-    let e = std::ffi::CString::new(expression).unwrap_or_default();
-    // SAFETY: `f` and `e` are valid NUL-terminated CStrings.
-    unsafe { ee_error_verify(f.as_ptr(), line as c_ulong, e.as_ptr()) }
+    verify_bytes(file.as_bytes(), line, expression.as_bytes());
 }
 
 /// The original's `__debugbreak` (`int3`): a debugger stops here; without one the process ends.
@@ -279,22 +227,18 @@ fn breakpoint() {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
 
     #[test]
     fn a_debug_text_is_cut_at_1023_bytes() {
         let mut long = vec![b'x'; 2000];
         long.push(0);
-        let cut = super::cut_debug_text(&long);
+        let cut = cut_debug_text(&long);
         assert_eq!(cut.len(), 1024);
         assert_eq!(cut[1023], 0);
-        let short = super::cut_debug_text(b"ab zz");
-        assert_eq!(short, b"ab ");
-        let buffer = super::ee_error_debug_buffer(std::ptr::null_mut(), 0);
-        // SAFETY: a one-byte buffer of ee_error_debug_buffer
-        unsafe { drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(buffer.cast::<u8>(), 1))) };
+        let short = cut_debug_text(b"ab\0zz");
+        assert_eq!(short, b"ab\0");
     }
-
-    use super::*;
 
     fn loaded(text: &str) -> Filters {
         let mut f = Filters::default();
@@ -338,20 +282,6 @@ mod tests {
         assert_eq!(ee_error_record_native(5), 5);
         assert_eq!(ee_error_record_native(0), 0);
         assert_eq!(ee_error_native(), 5);
-    }
-
-    #[test]
-    fn verify_calls_the_hook_and_returns() {
-        static SEEN: AtomicU64 = AtomicU64::new(0);
-        unsafe extern "C" fn hook(_file: *const c_char, line: c_ulong, _expression: *const c_char) {
-            SEEN.store(u64::from(line), Ordering::Relaxed);
-        }
-        ee_error_set_verify_hook(Some(hook));
-        // SAFETY: C strings
-        unsafe { ee_error_verify(c"f.cpp".as_ptr(), 227, c"x".as_ptr()) };
-        ee_error_set_verify_hook(None);
-        assert_eq!(SEEN.load(Ordering::Relaxed), 227);
-        assert!(verify_hook().is_none());
     }
 
     #[test]

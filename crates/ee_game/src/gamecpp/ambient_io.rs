@@ -8,7 +8,7 @@
 //! exercises them, no EE-SIM gate does.
 #![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
 
-use std::ffi::{c_long, c_ulong, c_void};
+use std::ffi::c_void;
 
 use ee_sim::units::player_lists::{player_op, ListOp, EE_UNITS_LISTS_TOWNS};
 use ee_sim::world::unit_class_fields::EeUnitsUnitClassFields;
@@ -21,7 +21,7 @@ use ee_audio::sound::managerobj::{
     ee_sound_manager_node_set_parameters, ee_sound_manager_play, ee_sound_manager_play_node, ee_sound_manager_stop_node,
 };
 use ee_audio::sound::objects::ee_sound_node_dereference;
-use ee_base::fs::cppfile::{ee_fs_file_close, ee_fs_file_open, ee_fs_file_read};
+use ee_base::fs::CppFile;
 use ee_base::random::EeURandom;
 
 use super::{h, ptr, O, P};
@@ -98,11 +98,11 @@ fn sound_manager() -> usize {
 /// A sound object's `GetSampleID()` (`mSampleID` at the world layout's offset).
 fn sample_id(object: P) -> u32 {
     // SAFETY: a live sound object's member
-    unsafe { *((object + ee_sim::world::layout::layout().sound_sample_id as usize) as *const std::ffi::c_ulong) as u32 }
+    crate::preload_media::sound_sample_id(object)
 }
 
 /// The world's terrain mesh's value `what`.
-fn mesh_get(what: ee_render::ge::tmobj::EeGeTmVal) -> c_ulong {
+fn mesh_get(what: ee_render::ge::tmobj::EeGeTmVal) -> u32 {
     // SAFETY: the world's live mesh
     unsafe { ee_render::ge::tmobj::ee_ge_tm_get(super::rast::world_mesh(), what) }
 }
@@ -113,16 +113,16 @@ fn mesh_get_f(what: ee_render::ge::tmobj::EeGeTmVal) -> f32 {
 }
 
 // ee/EEUnitClassIDs.h, ee/EEUnitGoal.h, ee/EETechTreeTechID.h, ee/EEResourceType.h
-const CATEGORY_LAND_CITIZEN: c_ulong = 6;
-const TYPE_FARM: c_ulong = 0x2a;
-const TYPE_RES_GOAT: c_ulong = 0x146;
-const TYPE_RES_EAGLE: c_ulong = 0x147;
-const FAMILY_BOMBER: c_ulong = 0x14;
+const CATEGORY_LAND_CITIZEN: u32 = 6;
+const TYPE_FARM: u32 = 0x2a;
+const TYPE_RES_GOAT: u32 = 0x146;
+const TYPE_RES_EAGLE: u32 = 0x147;
+const FAMILY_BOMBER: u32 = 0x14;
 const GOAL_ATTACK_UNIT: i64 = 2;
-const EPOCH_STONE: c_long = 1;
-const EPOCH_INDUSTRIAL: c_long = 8;
-const EPOCH_ATOMIC_WW1: c_long = 9;
-const RESOURCE_WOOD: c_long = 3;
+const EPOCH_STONE: i32 = 1;
+const EPOCH_INDUSTRIAL: i32 = 8;
+const EPOCH_ATOMIC_WW1: i32 = 9;
+const RESOURCE_WOOD: i32 = 3;
 
 /// `EEAmbientSoundRecord`'s size and its fields' offsets (ee/EEAmbientSound.h: 152 bytes on every target).
 const RECORD_SIZE: usize = 152;
@@ -193,7 +193,7 @@ impl AmbientHost for AmbientIoHost {
         let mut loaded = snd(s).mSound != 0;
         let mut looping = None;
         if !loaded {
-            let index = snd(s).fields.mSoundIndex as c_ulong;
+            let index = snd(s).fields.mSoundIndex as u32;
             snd(s).mSound = crate::preload_media::sound_get(index);
             if snd(s).mSound != 0 {
                 loaded = true;
@@ -242,14 +242,12 @@ fn with_game<R>(body: impl FnOnce(&mut EeAppAmbientFields, &mut EeAppAmbientCoun
 
 /// `Load`: the sound records from the file into their slots (a negative slot is unused) and the random generator
 /// seeded with the time -> the last read's status.
-pub fn ee_gamecpp_ambient_load(manager: *mut c_void, file: *mut c_void) -> c_long {
+pub fn ee_gamecpp_ambient_load(manager: *mut c_void, file: *mut c_void) -> i32 {
     let (m, f) = (manager as P, file as P);
-    let mut count: c_ulong = 0;
-    let mut read: c_ulong = 0;
+    let mut count: u32 = 0;
     let mut record = [0u8; RECORD_SIZE];
-    let file = f as *mut ee_base::fs::spec::EeFsSpec;
-    // SAFETY: the live file (kFileAccessRead)
-    unsafe { ee_fs_file_open(file, 1) };
+    let mut cf = CppFile(file);
+    cf.open(1);
     // mRandom.SetSeed(TMGetTime())
     // SAFETY: the manager's generator
     unsafe { (*random(m)).seed = ee_base::time::ee_time_get() };
@@ -259,8 +257,7 @@ pub fn ee_gamecpp_ambient_load(manager: *mut c_void, file: *mut c_void) -> c_lon
         v.resize_with(count as usize, SoundM::new);
         store_sounds(m, v);
         for _ in 0..count {
-            // SAFETY: the open file, our buffer and count
-            result = unsafe { ee_fs_file_read(file, record.as_mut_ptr(), RECORD_SIZE as c_ulong, &mut read) } as i64;
+            result = cf.as_file_mut().read_bytes(&mut record).0 as i64;
             let slot = i32_at(&record, RECORD_INDEX);
             if slot >= 0 {
                 let s = sound_at(m, slot as u32);
@@ -270,9 +267,8 @@ pub fn ee_gamecpp_ambient_load(manager: *mut c_void, file: *mut c_void) -> c_lon
             }
         }
     }
-    // SAFETY: the file
-    unsafe { ee_fs_file_close(file) };
-    result as c_long
+    cf.close();
+    result as i32
 }
 
 /// What the analyzer counts of a visible unit's class: citizens, farms, goats, eagles.
@@ -301,12 +297,12 @@ pub fn is_attacker(goal_kind: Option<i64>, k: &EeUnitsUnitClassFields) -> bool {
 fn ee_gamecpp_ambient_count_unit(counts: *mut EeAppAmbientCounts, unit: *mut c_void) {
     let u = unit as P;
     // SAFETY: the unit's class record, copied
-    let k = unsafe { *crate::gamecpp::records::uc_fields(crate::gamecpp::records::un(u).mUnitClass as P) };
+    let k = unsafe { *crate::gamecpp::records::uc_fields(crate::gamecpp::records::unit_class(u)) };
     // SAFETY: the analyzer's counts, the caller's
     let c = unsafe { &mut *counts };
     count_class(c, &k);
-    let goal = crate::gamecpp::records::cx(u).mGoalState as usize;
-    let goal_kind = (goal != 0).then(|| crate::gamecpp::records::goal(goal).kind as i64);
+    let goal = crate::gamecpp::records::cx(u).mGoalState.map_or(0, ee_sim::ids::GoalId::to_raw) as usize;
+    let goal_kind = (goal != 0).then(|| ee_sim::units::goal_obj::goal_kind_at(goal) as i64);
     if is_attacker(goal_kind, &k) {
         c.mNumAttackers += 1;
     }
@@ -335,7 +331,7 @@ fn ee_gamecpp_ambient_count_unit(counts: *mut EeAppAmbientCounts, unit: *mut c_v
         let area = (town) as *const ee_sim::astar::area::EeAStarAreaRecord;
         let point = ee_sim::astar::hull::EeHullPoint::new(r.mTileX as _, r.mTileY as _);
         // SAFETY: a live town of the player
-        if unsafe { ee_sim::astar::area_ops::ee_astar_area_hull_contains(area, point) } {
+        if ee_sim::astar::area_ops::ee_astar_area_hull_contains(unsafe { &*area }, point) {
             c.mNumAirRaiders += 1;
             break;
         }
@@ -347,7 +343,7 @@ fn ee_gamecpp_ambient_count_tree(counts: *mut EeAppAmbientCounts, unit: *mut c_v
     let u = unit as P;
     // SAFETY: the unit's class record, read at once
     let resource =
-        unsafe { (*crate::gamecpp::records::uc_fields(crate::gamecpp::records::un(u).mUnitClass as P)).mResourceType };
+        unsafe { (*crate::gamecpp::records::uc_fields(crate::gamecpp::records::unit_class(u))).mResourceType };
     if resource == RESOURCE_WOOD {
         ee_gamecpp_ambient_add_tree(counts, unit);
     }
@@ -365,7 +361,7 @@ pub fn ee_gamecpp_ambient_add_tree(counts: *mut EeAppAmbientCounts, unit: *mut c
     let forest =
         ee_sim::astar::world_view::registered().unit_area_at(ee_sim::astar::cm_queries::CmArea::Forest, unit as u64);
     if forest != 0 {
-        c.mForestType = ee_sim::astar::cm_io::forest_resource_kind(forest) as c_long;
+        c.mForestType = ee_sim::astar::cm_io::forest_resource_kind(forest) as i32;
     }
 }
 
@@ -391,7 +387,7 @@ fn random(m: P) -> *mut EeURandom {
 /// The game's manager: its record, the analyzer's counts and the host's context (the manager).
 fn game() -> (*mut EeAppAmbientFields, *mut EeAppAmbientCounts, *mut c_void) {
     // SAFETY: the manager's storage (constructed at start-up); only its address is taken
-    let m = std::ptr::addr_of_mut!(super::global_objects::gAmbientSoundManager).cast::<AmbientHead>();
+    let m = super::global_objects::gAmbientSoundManager.as_mut_ptr().cast::<AmbientHead>();
     // SAFETY: in the storage
     (m.cast(), unsafe { std::ptr::addr_of_mut!((*m).mAnalyzer) }, m.cast())
 }
@@ -399,7 +395,7 @@ fn game() -> (*mut EeAppAmbientFields, *mut EeAppAmbientCounts, *mut c_void) {
 /// Initializes `gAmbientSoundManager` in place (was `EEAmbientSoundManager::EEAmbientSoundManager`).
 #[cfg(not(test))]
 pub(crate) unsafe fn init_game() {
-    let m = std::ptr::addr_of_mut!(super::global_objects::gAmbientSoundManager).cast::<AmbientHead>();
+    let m = super::global_objects::gAmbientSoundManager.as_mut_ptr().cast::<AmbientHead>();
     unsafe {
         ambient::clear(&mut (*m).mAnalyzer);
         (*m).mAnalyzer.mForestType = 0;
@@ -467,7 +463,7 @@ pub fn game_restart() {
 }
 
 /// `gAmbientSoundManager.Load(file)`.
-pub fn game_load(file: P) -> c_long {
+pub fn game_load(file: P) -> i32 {
     ee_gamecpp_ambient_load(game().2, file as *mut c_void)
 }
 

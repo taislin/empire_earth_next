@@ -10,7 +10,6 @@
 #![allow(clippy::unnecessary_cast)]
 
 use core::cell::RefCell;
-use std::ffi::{c_long, c_ulong};
 
 use crate::screens::editor_effects::*;
 use crate::screens::editor_players::SeplHost;
@@ -38,7 +37,7 @@ impl MediaTypes {
             }
             EE_SCREENS_SEET_STORE => {
                 if let Some(s) = c.selection(COMBO, 0) {
-                    c.e().mMediaAction = s as c_ulong;
+                    c.e().mMediaAction = s as u32;
                     self.family.current.set(s);
                 }
                 media(c, cur(), EE_SCREENS_SEET_HIDE);
@@ -102,7 +101,7 @@ fn media<H: SeplHost + ?Sized>(c: &mut Fx<H>, k: u32, slot: u32) {
         // change text: the text object (`mEffectComboBoxes[1]`), clear or add a line (`mRadioButtons[0..2]`), the line
         (1, EE_SCREENS_SEET_STORE) => {
             if let Some(s) = c.selection(ECOMBO, 1) {
-                c.e().mTextObject = s as c_ulong;
+                c.e().mTextObject = s as u32;
             }
             let clear = c.checked(RADIO, 0);
             c.e().mIsClearText = clear;
@@ -165,18 +164,18 @@ fn media<H: SeplHost + ?Sized>(c: &mut Fx<H>, k: u32, slot: u32) {
         // send dialogue (`EESETSETMediaSendDialog`)
         (2, EE_SCREENS_SEET_STORE) => {
             if let Some(s) = c.selection(SCEN, 1) {
-                c.e().mObject = s as c_ulong;
+                c.e().mObject = s as u32;
             }
             let p = c.player(0);
-            c.e().mMessagePlayer = p as c_ulong;
+            c.e().mMessagePlayer = p as u32;
             let d = c.text_int(EDIT, 0);
-            c.e().mDuration = d as c_ulong;
+            c.e().mDuration = d as u32;
             let message = c.get_all_text(EDIT2, 1);
             c.set_effect_text(EE_SCREENS_SEET_S_MESSAGE, &message);
             let file = c.get_text(TEXT, 0);
             c.set_effect_text(EE_SCREENS_SEET_S_FILE_NAME, &file);
             let v = c.slider(0);
-            c.e().mIntValue1 = v.wrapping_sub(1) as c_long;
+            c.e().mIntValue1 = v.wrapping_sub(1) as i32;
         }
         (2, EE_SCREENS_SEET_HIDE) => {
             c.hide(LABEL, 2);
@@ -267,9 +266,9 @@ fn media<H: SeplHost + ?Sized>(c: &mut Fx<H>, k: u32, slot: u32) {
         // send chat message (`EESETSETMediaSendMessage`)
         (3, EE_SCREENS_SEET_STORE) => {
             let p = c.player(0);
-            c.e().mMessagePlayer = p as c_ulong;
+            c.e().mMessagePlayer = p as u32;
             let d = c.text_int(EDIT, 0);
-            c.e().mDuration = d as c_ulong;
+            c.e().mDuration = d as u32;
             let message = c.get_all_text(EDIT2, 0);
             c.set_effect_text(EE_SCREENS_SEET_S_MESSAGE, &message);
         }
@@ -346,7 +345,7 @@ impl GameTypes {
             }
             EE_SCREENS_SEET_STORE => {
                 if let Some(s) = c.selection(COMBO, 0) {
-                    c.e().mGameAction = s as c_ulong;
+                    c.e().mGameAction = s as u32;
                     self.family.current.set(s);
                 }
                 self.sub(c, cur(), EE_SCREENS_SEET_HIDE);
@@ -392,7 +391,7 @@ fn hour_slider<H: SeplHost + ?Sized>(c: &mut Fx<H>, speed: bool, slot: u32) {
     match slot {
         EE_SCREENS_SEET_STORE => {
             let v = c.slider(0);
-            c.e().mDaylightHour = v as c_ulong;
+            c.e().mDaylightHour = v as u32;
         }
         EE_SCREENS_SEET_HIDE => {
             c.align(LABEL, 2, AL_LEFT);
@@ -440,7 +439,7 @@ fn cycle_time<H: SeplHost + ?Sized>(c: &mut Fx<H>, slot: u32) {
     match slot {
         EE_SCREENS_SEET_STORE => {
             let v = c.text_int(EDIT, 0);
-            c.e().mCycleTime = v as c_ulong;
+            c.e().mCycleTime = v as u32;
         }
         EE_SCREENS_SEET_HIDE => {
             c.align(LABEL, 2, AL_LEFT);
@@ -475,16 +474,16 @@ fn place<H: SeplHost + ?Sized>(c: &mut Fx<H>, list: &RefCell<Vec<i32>>, graphic:
         EE_SCREENS_SEET_STORE => {
             if let Some(s) = c.selection(COMBO, 1) {
                 if let Some(&id) = list.borrow().get(s as usize) {
-                    c.e().mPlacedEffect = id as c_ulong;
+                    c.e().mPlacedEffect = id as u32;
                 }
             }
             let area = c.checked(RADIO, 0);
             c.e().mUsesPlaceArea = area;
             if let Some(s) = c.selection(COMBO, 2) {
                 if area {
-                    c.e().mPlaceArea = s as c_ulong;
+                    c.e().mPlaceArea = s as u32;
                 } else {
-                    c.e().mPlaceObject = s as c_ulong;
+                    c.e().mPlaceObject = s as u32;
                 }
             }
             c.event_null(RADIO, 0, T_CHECKED);
@@ -639,11 +638,11 @@ impl AiTypes {
             }
             EE_SCREENS_SEET_STORE => {
                 if let Some(s) = c.selection(COMBO, 0) {
-                    c.e().mAIAction = s as c_ulong;
+                    c.e().mAIAction = s as u32;
                     self.family.current.set(s);
                 }
                 let p = c.player(0);
-                c.e().mPlayer = p as c_ulong;
+                c.e().mPlayer = p as u32;
                 self.sub(c, cur(), EE_SCREENS_SEET_HIDE);
                 self.sub(c, cur(), EE_SCREENS_SEET_STORE);
                 c.event_null(COMBO, 0, T_SELECTION);
@@ -713,9 +712,9 @@ impl AiTypes {
                 // the original stores an unset selection when there is none: kept then
                 if let Some(s) = s {
                     if area {
-                        c.e().mTargetArea = s as c_ulong;
+                        c.e().mTargetArea = s as u32;
                     } else {
-                        c.e().mTargetObject = s as c_ulong;
+                        c.e().mTargetObject = s as u32;
                     }
                 }
                 let attack = c.checked(CHECK, 0);
@@ -840,11 +839,11 @@ impl AiTypes {
                     return;
                 };
                 let scale = c.behavior(b as u32, EE_SCREENS_SEET_B_FLOAT_SCALE);
-                c.e().mAIAttribute = b as c_ulong;
+                c.e().mAIAttribute = b as u32;
                 let v = c.text_int(LABEL, 6);
-                c.e().mIntValue1 = v as c_long;
+                c.e().mIntValue1 = v as i32;
                 let v = c.text_int(LABEL, 9);
-                c.e().mIntValue2 = v as c_long;
+                c.e().mIntValue2 = v as i32;
                 let v = c.slider(2);
                 c.e().mFloatValue = v as f32 / scale as f32;
             }
@@ -1024,9 +1023,9 @@ impl AiTypes {
                     let Some(s) = c.selection(COMBO, k) else { continue };
                     let Some(&t) = list.borrow().get(s as usize) else { continue };
                     match k {
-                        1 => c.e().mObject = t as c_ulong,
-                        2 => c.e().mIntValue1 = t as c_long,
-                        _ => c.e().mIntValue2 = t as c_long,
+                        1 => c.e().mObject = t as u32,
+                        2 => c.e().mIntValue1 = t as i32,
+                        _ => c.e().mIntValue2 = t as i32,
                     }
                 }
             }
@@ -1099,9 +1098,9 @@ fn military_target<H: SeplHost + ?Sized>(c: &mut Fx<H>, slot: u32) {
             // the original stores an unset selection when there is none: kept then
             if let Some(s) = s {
                 if area {
-                    c.e().mTargetArea = s as c_ulong;
+                    c.e().mTargetArea = s as u32;
                 } else {
-                    c.e().mTargetObject = s as c_ulong;
+                    c.e().mTargetObject = s as u32;
                 }
             }
             let add = c.checked(RADIO, 0);
@@ -1167,7 +1166,7 @@ fn build_object<H: SeplHost + ?Sized>(c: &mut Fx<H>, slot: u32) {
     match slot {
         EE_SCREENS_SEET_STORE => {
             if let Some(s) = c.selection(SCEN, 1) {
-                c.e().mTargetObject = s as c_ulong;
+                c.e().mTargetObject = s as u32;
             }
         }
         EE_SCREENS_SEET_HIDE => {
@@ -1199,7 +1198,7 @@ fn toggle_ai<H: SeplHost + ?Sized>(c: &mut Fx<H>, slot: u32) {
             let on = c.checked(RADIO, 0);
             c.e().mIsOn = on;
             if let Some(s) = c.selection(COMBO, 1) {
-                c.e().mAIToggle = s as c_ulong;
+                c.e().mAIToggle = s as u32;
             }
         }
         EE_SCREENS_SEET_HIDE => {

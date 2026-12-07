@@ -9,8 +9,6 @@
 // `c_long` is 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use std::os::raw::{c_long, c_ulong};
-
 // ---- `world`'s statements (`a`, `b`, `c` objects or values, `x`, `y` values, `f` a float)
 /// `UUId(unit a)` (its id, -2 for none)
 pub(crate) const UW_UNIT_ID: i32 = 20;
@@ -181,12 +179,12 @@ pub fn tile_unit<H: UuOps + ?Sized>(h: &mut H, tile: u64, unit: u64, add: bool) 
 /// `EEClearUnderBuilding`'s unit: a deletable ambient object (not a path point) emptied and killed
 pub fn clear_ambient<H: UuOps + ?Sized>(h: &mut H, unit: u64) {
     if w(h, UW_IS_AMBIENT, unit) == 0
-        || w(h, UW_CLASS_TYPE, unit) as c_long as i64 == TYPE_PATH_POINT
+        || w(h, UW_CLASS_TYPE, unit) as i32 as i64 == TYPE_PATH_POINT
         || w(h, UW_DELETABLE, unit) == 0
     {
         return;
     }
-    if w(h, UW_RESOURCE_AMOUNT, unit) as c_long != 0 {
+    if w(h, UW_RESOURCE_AMOUNT, unit) as i32 != 0 {
         w(h, UW_CLEAR_RESOURCE_AMOUNT, unit);
     }
     w(h, UW_KILL, unit);
@@ -202,13 +200,13 @@ pub fn step_aside<H: UuOps + ?Sized>(h: &mut H, complex: u64, player: u64, class
 
 /// `EEEditorCanPlace`'s transport under the mouse takes a unit of the type
 pub fn editor_transport_takes<H: UuOps + ?Sized>(h: &mut H, player: u64, unit_type: i32) -> bool {
-    let id = w(h, UW_UNIT_UNDER_MOUSE, 0) as c_long;
+    let id = w(h, UW_UNIT_UNDER_MOUSE, 0) as i32;
     let carrier = if id != -1 { h.world(UW_WORLD_UNIT, 0, 0, 0, id as i32, 0, 0.0) } else { 0 };
     let transport = if carrier != 0 { w(h, UW_COMPLEX, carrier) } else { 0 };
     transport != 0
         && w(h, UW_PLAYER, transport) == player
-        && w(h, UW_TRANSPORT_CAPACITY, carrier) as c_long > 0
-        && w(h, UW_CARGO_ROOM, transport) as c_long >= h.world(UW_TYPE_WEIGHT, 0, 0, 0, unit_type, 0, 0.0) as c_long
+        && w(h, UW_TRANSPORT_CAPACITY, carrier) as i32 > 0
+        && w(h, UW_CARGO_ROOM, transport) as i32 >= h.world(UW_TYPE_WEIGHT, 0, 0, 0, unit_type, 0, 0.0) as i32
         && h.world(UW_TYPE_CAN_ENTER, transport, 0, 0, unit_type, 0, 0.0) != 0
 }
 
@@ -224,13 +222,13 @@ pub fn make_wall_piece<H: UuOps + ?Sized>(
 ) -> u64 {
     let piece = h.world(UW_CREATE_UNIT, class, player, 0, x, y, if foundation { 1.0 } else { 0.0 });
     let complex = w(h, UW_COMPLEX, piece);
-    let raised = h.world(UW_RAISED_CORNERS, 0, 0, 0, x, y, 0.0) as c_long as i32;
+    let raised = h.world(UW_RAISED_CORNERS, 0, 0, 0, x, y, 0.0) as i32 as i32;
     h.shape_wall(complex, corner, raised);
     if foundation {
         h.world(UW_SET_HIT_POINTS, piece, 0, 0, 1, 0, 0.0);
         // (the original calls RTSTile::GetVisibility out of line through a helper level, 0x2035cf)
-        let visibility = wab(h, UW_TILE_VISIBILITY, piece, player) as c_ulong;
-        if visibility > 0 && wab(h, UW_TILE_VISIBILITY, piece, player) as c_ulong <= 1 {
+        let visibility = wab(h, UW_TILE_VISIBILITY, piece, player) as u32;
+        if visibility > 0 && wab(h, UW_TILE_VISIBILITY, piece, player) as u32 <= 1 {
             w(h, UW_ADD_UNSEEN, piece);
         }
         wab(h, UW_PAY, class, player);
@@ -238,10 +236,10 @@ pub fn make_wall_piece<H: UuOps + ?Sized>(
             w(h, UW_ADD_CONSTRUCTION_SITE, complex);
         }
     } else {
-        let maximum = w(h, UW_MAX_HIT_POINTS, piece) as c_long as i32;
+        let maximum = w(h, UW_MAX_HIT_POINTS, piece) as i32 as i32;
         h.world(UW_SET_HIT_POINTS, piece, 0, 0, maximum, 0, 0.0);
         w(h, UW_SET_BUILT, complex);
-        if w(h, UW_CLASS_TYPE, complex) as c_long as i64 == TYPE_WALL_SPACE
+        if w(h, UW_CLASS_TYPE, complex) as i32 as i64 == TYPE_WALL_SPACE
             && wab(h, UW_SPACE_WALL_AVAILABLE, 0, player) != 0
         {
             w(h, UW_SPACE_ENERGY_WALL, complex);
@@ -257,7 +255,7 @@ pub fn make_wall_piece<H: UuOps + ?Sized>(
 // (the C++'s operand order)
 #[allow(clippy::assign_op_pattern)]
 pub fn wall_rise<H: UuOps + ?Sized>(h: &mut H, wall: u64) -> f32 {
-    let z = if w(h, UW_CATEGORY, wall) as c_long as i64 != CATEGORY_GATE {
+    let z = if w(h, UW_CATEGORY, wall) as i32 as i64 != CATEGORY_GATE {
         // the z of the wall's location applied to its model's box top (the original's `Apply` into a local point)
         let mut io = [0.0f32; 6];
         h.spot(US_BOX_TOP, wall, 0, 0, &mut io);
@@ -282,7 +280,7 @@ fn spot<H: UuOps + ?Sized>(h: &mut H, which: i32, unit: u64, out: &mut [f32; 6])
 /// A unit's drop point: a dead unit's model top (scaled in x and y) through its location, else its position
 pub fn drop_point<H: UuOps + ?Sized>(h: &mut H, target: u64) -> [f32; 3] {
     let mut io = [0.0f32; 6];
-    if spot(h, US_HIT_POINTS, target, &mut io) as c_long <= 0
+    if spot(h, US_HIT_POINTS, target, &mut io) as i32 <= 0
         && spot(h, US_HAS_COMPLEX, target, &mut io) != 0
         && spot(h, US_HAS_MODEL, target, &mut io) != 0
     {

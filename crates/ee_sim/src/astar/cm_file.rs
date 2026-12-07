@@ -55,7 +55,7 @@ impl EeAStarCmRecord {
     ///
     /// # Safety
     /// `file` is the save's `FSFile*`, open for writing.
-    pub unsafe fn save_regions(&self, file: *mut c_void) -> i32 {
+    pub fn save_regions(&self, file: *mut c_void) -> i32 {
         save(&mut CppFile(file), &crate::astar::cm_io::write_regions(self))
     }
 }
@@ -64,7 +64,7 @@ impl EeAStarCmRecord {
 ///
 /// # Safety
 /// `file` is the save's C++ `FSFile*`, open for reading.
-pub unsafe fn ee_astar_cm_load_regions(file: *mut c_void) -> i32 {
+pub fn ee_astar_cm_load_regions(file: *mut c_void) -> i32 {
     loaded().clear();
     let (result, bytes) = load(&mut CppFile(file));
     *loaded() = bytes;

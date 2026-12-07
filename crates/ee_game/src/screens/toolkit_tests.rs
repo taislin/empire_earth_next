@@ -65,15 +65,7 @@ fn unknown_controls_answer_as_missing_ones() {
     assert_eq!(put_text(f, EE_SCREENS_TEXT_LABEL, 2, b"x"), Some(0));
 }
 
-unsafe extern "C" fn quiet(
-    _: *mut c_void,
-    _: ee_ui::obj::EeUiOp,
-    _: isize,
-    _: isize,
-    _: isize,
-    _: isize,
-    _: *mut f32,
-) -> isize {
+unsafe fn quiet(_: *mut c_void, _: ee_ui::obj::EeUiOp, _: isize, _: isize, _: isize, _: isize, _: *mut f32) -> isize {
     0
 }
 
@@ -85,8 +77,7 @@ fn a_registered_form_answers_its_music_and_keyboard() {
     assert_eq!(text(cpp, EE_SCREENS_TEXT_MUSIC_FILE, 0), Some(b"menu.mp3".to_vec()));
     assert_eq!(op(cpp, null_mut(), EE_SCREENS_OP_CH_KEYBOARD_CAPTURED, 0, 0, 0), Some(0));
     assert_eq!(op(cpp, null_mut(), EE_SCREENS_OP_CONTROL_ID, 1, 0, 0), Some(0));
-    // SAFETY: made above, not used again
-    unsafe { ee_ui_form_free(form) };
+    ee_ui_form_free(&form);
     assert_eq!(text(cpp, EE_SCREENS_TEXT_MUSIC_FILE, 0), Some(Vec::new()));
 }
 
@@ -126,7 +117,7 @@ thread_local! {
 }
 
 /// A list box's per-type host in the tests: every op recorded (the lines are the Rust list's, UI round 15).
-unsafe extern "C" fn list_host(
+unsafe fn list_host(
     _: *mut c_void,
     o: ee_ui::obj::EeUiOp,
     a: isize,
@@ -205,7 +196,6 @@ fn the_list_ops_reach_the_list_s_lines() {
     // not a list: nothing
     assert_eq!(direct::list_line(p(0x6800), 0), None);
     assert_eq!(list_selection(p(0x6800)), None);
-    // SAFETY: made above
-    unsafe { ee_ui::listobj::ee_ui_list_free(list) };
+    ee_ui::listobj::ee_ui_list_free(&list);
     assert_eq!(list_selection(cpp), None);
 }

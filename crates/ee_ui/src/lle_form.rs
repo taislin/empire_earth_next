@@ -6,16 +6,14 @@
 // the logic is the game's hosts (absent from the crate's own tests)
 #![cfg_attr(test, allow(dead_code))]
 
-use core::ffi::{c_long, c_ulong};
-
 use crate::lle_cpp::{Cpp, EeUiShimBytes as Bytes, EeUiShimU8Out as U8Out, EeUiShimULongOut as ULongOut, HostArgs};
 use crate::lle_manager::new_lock;
 use crate::obj::EeUiOp as Op;
 
 /// `kErrorOK`.
-const ERROR_OK: c_long = 0;
+const ERROR_OK: i32 = 0;
 /// `kErrorFailed`.
-const ERROR_FAILED: c_long = 9;
+const ERROR_FAILED: i32 = 9;
 /// `sizeof(UIDbDataForms)`: the forms file's record.
 pub const EE_UI_FORM_RECORD_SIZE: usize = 268;
 /// `UIDbDataForms::mFormID`'s offset.
@@ -86,7 +84,7 @@ pub(crate) fn form_call<C: Cpp + ?Sized>(c: &mut C, h: &HostArgs) -> Option<isiz
 /// # Safety
 /// The C++ class's host contract: `obj` its live object, `f` the live floats its op reads and writes.
 #[cfg(not(test))]
-pub unsafe extern "C" fn ee_ui_form_host(
+pub unsafe fn ee_ui_form_host(
     obj: *mut core::ffi::c_void,
     op: crate::obj::EeUiOp,
     a: isize,
@@ -101,15 +99,15 @@ pub unsafe extern "C" fn ee_ui_form_host(
 
 /// `UIForm::Create(file, manager)`: every forms record read from the file; each with a form id above 0 made by the
 /// manager (`CreateForm`), added and its group 0 enabled. The last read's result (the count's when it failed).
-pub(crate) fn create_forms<C: Cpp + ?Sized>(c: &mut C, file: usize, m: usize) -> c_long {
-    let mut count: c_ulong = 0;
+pub(crate) fn create_forms<C: Cpp + ?Sized>(c: &mut C, file: usize, m: usize) -> i32 {
+    let mut count: u32 = 0;
     c.file_open(file);
     let mut result = c.file_read_count(file, ULongOut::of(&mut count));
     if result == ERROR_OK {
         // the record stays the last one read when a read fails (the original's)
         let mut record = [0u8; EE_UI_FORM_RECORD_SIZE];
         for _ in 0..count {
-            result = c.file_read(file, U8Out(record.as_mut_ptr()), EE_UI_FORM_RECORD_SIZE as c_ulong);
+            result = c.file_read(file, U8Out(record.as_mut_ptr()), EE_UI_FORM_RECORD_SIZE as u32);
             let id = i32::from_le_bytes([
                 record[FORM_ID_OFFSET],
                 record[FORM_ID_OFFSET + 1],
@@ -139,7 +137,7 @@ pub(crate) fn pass_to_keyboard<C: Cpp + ?Sized>(
     a: usize,
     b: usize,
     cursor: u32,
-) -> c_long {
+) -> i32 {
     let control = c.form_keyboard_captured(form);
     if control == 0 {
         return if which == 3 { ERROR_FAILED } else { ERROR_OK };
@@ -161,7 +159,7 @@ pub(crate) fn pass_to_keyboard<C: Cpp + ?Sized>(
 /// # Safety
 /// `file` (an `FSFileSpec*`) and `manager` are the C++ caller's live objects.
 #[cfg(not(test))]
-pub unsafe extern "C" fn ee_ui_form_create(file: *mut core::ffi::c_void, manager: *mut core::ffi::c_void) -> c_long {
+pub(crate) unsafe fn ee_ui_form_create(file: *mut core::ffi::c_void, manager: *mut core::ffi::c_void) -> i32 {
     create_forms(&mut crate::lle_cpp::Ffi, file as usize, manager as usize)
 }
 
@@ -170,19 +168,19 @@ pub unsafe extern "C" fn ee_ui_form_create(file: *mut core::ffi::c_void, manager
 /// # Safety
 /// `form` is a live `UIForm*`, `a` and `b` the live strings (or the key's characters) the call names.
 #[cfg(not(test))]
-pub unsafe fn ee_ui_form_pass_to_keyboard(
+pub(crate) unsafe fn ee_ui_form_pass_to_keyboard(
     form: *mut core::ffi::c_void,
     which: u32,
     a: *const core::ffi::c_void,
     b: *const core::ffi::c_void,
     cursor: u32,
-) -> c_long {
+) -> i32 {
     pass_to_keyboard(&mut crate::lle_cpp::Ffi, form as usize, which, a as usize, b as usize, cursor)
 }
 
 /// The forms' packs (`UIForm::AddHotKey`, `RemoveHotKey`): a key and three modifiers, 16 bits each from the low
 /// end (a code past 0xffff is no key, as `kKeyNone` 0x7fff is).
-pub fn ee_ui_form_pack_keys(key: c_ulong, modifier1: c_ulong, modifier2: c_ulong, modifier3: c_ulong) -> isize {
+pub fn ee_ui_form_pack_keys(key: u32, modifier1: u32, modifier2: u32, modifier3: u32) -> isize {
     [key, modifier1, modifier2, modifier3]
         .iter()
         .enumerate()
@@ -190,13 +188,14 @@ pub fn ee_ui_form_pack_keys(key: c_ulong, modifier1: c_ulong, modifier2: c_ulong
 }
 
 /// `UIForm::SetLayout`'s pack: the four offset types' low 16 bits each (left, right, top, bottom).
-pub fn ee_ui_form_pack_types(left: c_ulong, right: c_ulong, top: c_ulong, bottom: c_ulong) -> isize {
+pub fn ee_ui_form_pack_types(left: u32, right: u32, top: u32, bottom: u32) -> isize {
     [left, right, top, bottom].iter().enumerate().fold(0u64, |p, (i, &t)| p | ((t as u64) & 0xffff) << (16 * i))
         as isize
 }
 
 /// Two floats' bits in one number (`x` low, `y` high: `UIForm::DrawBackground`'s location).
-pub fn ee_ui_float_pair_bits(x: f32, y: f32) -> isize {
+#[cfg(test)]
+pub(crate) fn ee_ui_float_pair_bits(x: f32, y: f32) -> isize {
     (x.to_bits() as u64 | (y.to_bits() as u64) << 32) as isize
 }
 

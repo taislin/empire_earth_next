@@ -6,7 +6,7 @@
 /// `gWorld.GetCurrentPlayer()` (0: none).
 fn current_player() -> u64 {
     // SAFETY: the interface's calls come from the game's thread inside a C++ host, which holds the world
-    let t = unsafe { ee_sim::world::WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     ee_sim::world::WorldView::global(&t).and_then(|w| w.current_player()).map_or(0, |p| p.handle())
 }
 
@@ -17,7 +17,7 @@ pub(crate) fn civf_civ_set_name(ctx: usize) {
     // SAFETY: the context player's live civilization; the context's live name
     unsafe {
         let name = crate::screens::civ_file_calls::context(ctx).name.rec;
-        ee_base::ustring::ee_uwstring_assign((*civ).mName.rec, name);
+        ee_base::ustring::ee_uwstring_assign((*civ).mName.as_ptr(), name);
         (*civ).mUnchanged = false;
     }
 }
@@ -76,7 +76,7 @@ static CIVF_COST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 /// `ee_gamecpp_civ_can_afford(civilization, upgrade, &cost)`, the cost kept for [`civf_cost`]
 pub(crate) fn civf_civ_can_afford(ctx: usize, upgrade: u32) {
     let (_, civ) = civf_player(ctx);
-    let mut cost: std::ffi::c_ulong = CIVF_COST.load(std::sync::atomic::Ordering::Relaxed) as _;
+    let mut cost: u32 = CIVF_COST.load(std::sync::atomic::Ordering::Relaxed) as _;
     crate::civilization::ee_gamecpp_civ_can_afford(civ.cast(), upgrade, &mut cost);
     CIVF_COST.store(cost as u64, std::sync::atomic::Ordering::Relaxed);
 }
@@ -90,7 +90,7 @@ pub(crate) fn civf_civ_buy(ctx: usize, upgrade: u32) {
     let (player, civ) = civf_player(ctx);
     // SAFETY: the context's live player
     let id = unsafe { (*ee_sim::world::player_fields::rts_of(player)).mPlayerID };
-    crate::civilization::ee_gamecpp_civ_buy(civ.cast(), upgrade, id as std::ffi::c_long, true);
+    crate::civilization::ee_gamecpp_civ_buy(civ.cast(), upgrade, id as i32, true);
 }
 
 /// `static_cast<EEUnit*>(rec->mPicked)->mPlayer->mEnemies[gWorld.GetCurrentPlayer()->mPlayerID] != 0` (`rec` the
@@ -100,9 +100,8 @@ pub(crate) fn picked_owner_hostile(rec: usize) -> bool {
     let (picked, _) = unsafe { crate::screens::hud_direct::picked_and_first(rec as *const _) };
     let current = current_player();
     // SAFETY: as current_player
-    let t = unsafe { ee_sim::world::WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     // SAFETY: the world's live current player
     let me = unsafe { ee_sim::world::PlayerView::of(&t, current) }.map_or(0, |p| p.id() as usize);
-    // SAFETY: the call's live picked unit (the C++ shim dereferenced it)
-    unsafe { ee_sim::world::UnitView::of(&t, picked) }.and_then(|u| u.player()).is_some_and(|p| p.enemy(me) != 0)
+    crate::gamecpp::records::arena_unit_view(&t, picked).and_then(|u| u.player()).is_some_and(|p| p.enemy(me) != 0)
 }

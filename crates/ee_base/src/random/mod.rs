@@ -3,6 +3,8 @@
 //! The sequence must equal the C++ bit for bit (RUST_PLAN 2.1): `Generate` divides in `f64`, and the integer form
 //! rounds with `lrintf` (round half to even).
 
+#![deny(unsafe_op_in_unsafe_fn)]
+
 /// The LCG constants of the C++ `URandom`.
 const MULTIPLIER: u32 = 0x343fd;
 const MODULUS: u32 = 0x8000_0000;
@@ -72,15 +74,48 @@ impl EeURandom {
         self.seed = self.multiplier.wrapping_mul(self.seed).wrapping_add(self.increment) % self.modulus;
         self.seed
     }
+
+    /// `URandom::Generate()`: the next value in [0, 1), divided in `double` by the generator's modulus; the trace hook
+    /// sees the generator after the draw.
+    pub fn generate(&mut self) -> f32 {
+        self.next_in_series();
+        if HAS_TRACE_HOOK.load(Ordering::Relaxed) {
+            if let Some(trace) = *TRACE_HOOK.read().unwrap_or_else(|e| e.into_inner()) {
+                trace(self);
+            }
+        }
+        (f64::from(self.seed) / f64::from(self.modulus)) as f32
+    }
+
+    /// `URandomIntegers::Generate(inMinimum, inMaximum)`: integers in `min..=max` (`long` arithmetic, `UMFloatToLong`).
+    pub fn generate_int(&mut self, min: i32, max: i32) -> i32 {
+        let limit = max.wrapping_add(1);
+        let value = self.generate() * limit.wrapping_sub(min) as f32 + min as f32;
+        let result = value.round_ties_even() as i32;
+        if result == limit {
+            max
+        } else {
+            result
+        }
+    }
 }
 
-/// `gURandomTraceHook` (TEST ONLY, EESim.cpp's RNG trace): called after each `Generate` draw.
-pub type EeURandomTraceHook = Option<unsafe extern "C" fn(random: *mut EeURandom)>;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::RwLock;
 
-/// The trace hook (NULL in the game; EE-SIM's --rng-trace sets it: sim_driver stdio.rs). It reads only.
-/// cbindgen:ignore
-#[allow(non_upper_case_globals)]
-pub static mut gURandomTraceHook: EeURandomTraceHook = None;
+/// `gURandomTraceHook` (TEST ONLY, EESim.cpp's RNG trace): called after each `Generate` draw.
+pub type EeURandomTraceHook = Option<fn(random: &EeURandom)>;
+
+/// The trace hook (null in the game; EE-SIM's --rng-trace sets it: sim_driver stdio.rs). Fast-pathed with an
+/// `AtomicBool` so normal draws never touch the lock.
+static HAS_TRACE_HOOK: AtomicBool = AtomicBool::new(false);
+static TRACE_HOOK: RwLock<EeURandomTraceHook> = RwLock::new(None);
+
+/// Sets or clears the RNG trace hook (TEST ONLY).
+pub fn set_trace_hook(hook: EeURandomTraceHook) {
+    *TRACE_HOOK.write().unwrap_or_else(|e| e.into_inner()) = hook;
+    HAS_TRACE_HOOK.store(hook.is_some(), Ordering::Release);
+}
 
 /// `URandom::Generate()`: the next value in [0, 1), divided in `double` by the generator's modulus; the trace hook
 /// sees the generator after the draw.
@@ -89,33 +124,16 @@ pub static mut gURandomTraceHook: EeURandomTraceHook = None;
 /// `r` is a live `URandom`.
 pub unsafe fn ee_urandom_generate(r: *mut EeURandom) -> f32 {
     // SAFETY: the caller's contract
-    unsafe {
-        (*r).next_in_series();
-        if let Some(trace) = *core::ptr::addr_of!(gURandomTraceHook) {
-            trace(r);
-        }
-        (f64::from((*r).seed) / f64::from((*r).modulus)) as f32
-    }
+    unsafe { (*r).generate() }
 }
 
 /// `URandomIntegers::Generate(inMinimum, inMaximum)`: integers in `min..=max` (`long` arithmetic, `UMFloatToLong`).
 ///
 /// # Safety
 /// `r` is a live `URandom`.
-pub unsafe fn ee_urandom_generate_int(
-    r: *mut EeURandom,
-    min: std::ffi::c_long,
-    max: std::ffi::c_long,
-) -> std::ffi::c_long {
-    let limit = max.wrapping_add(1);
+pub unsafe fn ee_urandom_generate_int(r: *mut EeURandom, min: i32, max: i32) -> i32 {
     // SAFETY: the caller's contract
-    let value = unsafe { ee_urandom_generate(r) } * limit.wrapping_sub(min) as f32 + min as f32;
-    let result = value.round_ties_even() as std::ffi::c_long;
-    if result == limit {
-        max
-    } else {
-        result
-    }
+    unsafe { (*r).generate_int(min, max) }
 }
 
 #[cfg(test)]
@@ -210,12 +228,10 @@ mod tests {
         let mut r = EeURandom { seed: 1, multiplier: MULTIPLIER, modulus: MODULUS, increment: INCREMENT };
         let mut u = URandom::new(1);
         for _ in 0..100 {
-            // SAFETY: a local record
-            assert_eq!(unsafe { ee_urandom_generate(&mut r) }.to_bits(), u.generate().to_bits());
+            assert_eq!(r.generate().to_bits(), u.generate().to_bits());
         }
         for _ in 0..100 {
-            // SAFETY: as above
-            assert_eq!(unsafe { ee_urandom_generate_int(&mut r, -5, 17) } as i32, u.generate_int(-5, 17));
+            assert_eq!(r.generate_int(-5, 17), u.generate_int(-5, 17));
         }
         assert_eq!(r.next_in_series(), u.next_in_series());
     }

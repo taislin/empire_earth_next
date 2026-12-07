@@ -8,47 +8,43 @@
 //! offset vectors as `GEVector`s normalised by the engine's `Normalize`, the projections `(long)` truncations of
 //! `float` sums, the center a `float` mean truncated once, the area a `float` sum.
 
-use std::ffi::c_long;
-
 use ee_base::math::hull::{self, HullPoint};
 use ee_base::math::types::{Ge3DLine, Ge3DPoint, GeVector};
 use ee_base::math::um::sqrt;
 
 /// `U2DPoint<long>` (the C++ class's layout: two `long`s).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeHullPoint {
-    pub x: c_long,
-    pub y: c_long,
+    pub x: i32,
+    pub y: i32,
 }
 
 impl EeHullPoint {
-    pub const fn new(x: c_long, y: c_long) -> EeHullPoint {
+    pub const fn new(x: i32, y: i32) -> EeHullPoint {
         EeHullPoint { x, y }
     }
-    fn pair(self) -> HullPoint<c_long> {
+    fn pair(self) -> HullPoint<i32> {
         (self.x, self.y)
     }
-    fn of(p: HullPoint<c_long>) -> EeHullPoint {
+    fn of(p: HullPoint<i32>) -> EeHullPoint {
         EeHullPoint { x: p.0, y: p.1 }
     }
 }
 
 /// What `SetPoints` leaves besides the points: the input's bounds (`U2DRectangle<long>`'s members in their order),
 /// the center and the area.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeHullShape {
-    pub bottom: c_long,
-    pub left: c_long,
-    pub right: c_long,
-    pub top: c_long,
+    pub bottom: i32,
+    pub left: i32,
+    pub right: i32,
+    pub top: i32,
     pub center: EeHullPoint,
     pub area: f32,
 }
 
 /// `DistanceToSquared`: the `long` squared distance.
-pub fn distance_squared(a: EeHullPoint, b: EeHullPoint) -> c_long {
+pub fn distance_squared(a: EeHullPoint, b: EeHullPoint) -> i32 {
     let dx = a.x.wrapping_sub(b.x);
     let dy = a.y.wrapping_sub(b.y);
     dx.wrapping_mul(dx).wrapping_add(dy.wrapping_mul(dy))
@@ -89,7 +85,7 @@ pub fn project_point(point: EeHullPoint, scale: f32, start: EeHullPoint, end: Ee
 
 /// `GetClosestPointIndex` (slot 8): the vertex nearest `point` by `long` distance, the first from the end on ties;
 /// -1 for no points.
-pub fn closest_point_index(points: &[EeHullPoint], point: EeHullPoint) -> c_long {
+pub fn closest_point_index(points: &[EeHullPoint], point: EeHullPoint) -> i32 {
     let Some(last) = points.last() else { return -1 };
     let mut best = distance_squared(point, *last);
     let mut result = points.len() - 1;
@@ -100,7 +96,7 @@ pub fn closest_point_index(points: &[EeHullPoint], point: EeHullPoint) -> c_long
             result = i;
         }
     }
-    result as c_long
+    result as i32
 }
 
 /// `GetClosestPoint` (slot 7): the nearest vertex, (0, 0) for no points.
@@ -114,7 +110,7 @@ pub fn closest_point(points: &[EeHullPoint], point: EeHullPoint) -> EeHullPoint 
 /// `GetClosestOutlinePoint` (slot 5, the exe's: the dot products and the best distance are `float`s): the point of
 /// the outline nearest `point`, by the nearest vertex and the projections onto its two edges.
 pub fn closest_outline_point(points: &[EeHullPoint], point: EeHullPoint) -> EeHullPoint {
-    let count = points.len() as c_long;
+    let count = points.len() as i32;
     let index = closest_point_index(points, point);
     let previous = if index > 0 { index - 1 } else { count - 1 };
     let next = if index < count - 1 { index + 1 } else { 0 };
@@ -229,7 +225,7 @@ pub fn set_points(points: &[EeHullPoint], is_sorted: bool) -> (Vec<EeHullPoint>,
             shape.bottom = shape.bottom.max(p.y);
         }
     }
-    let pairs: Vec<HullPoint<c_long>> = points.iter().map(|p| p.pair()).collect();
+    let pairs: Vec<HullPoint<i32>> = points.iter().map(|p| p.pair()).collect();
     let outline: Vec<EeHullPoint> = hull::convex_hull(&pairs, is_sorted).into_iter().map(EeHullPoint::of).collect();
     shape.center = center(&outline);
     shape.area = area(&outline);
@@ -273,7 +269,7 @@ pub fn area(points: &[EeHullPoint]) -> f32 {
 
 /// `U2DConvexHull<long>::GetScanLines` (slot 14): the tile rows under the outline as (y, first x, last x), by y.
 /// Each edge starts at its point as `float`s and runs along the `long` difference to the next point.
-pub fn scan_lines(points: &[EeHullPoint]) -> Vec<(c_long, c_long, c_long)> {
+pub fn scan_lines(points: &[EeHullPoint]) -> Vec<(i32, i32, i32)> {
     let count = points.len();
     let rows = hull::scan_lines_by(count, |i| {
         let start = points[i];
@@ -290,7 +286,7 @@ pub fn scan_lines(points: &[EeHullPoint]) -> Vec<(c_long, c_long, c_long)> {
 mod tests {
     use super::*;
 
-    fn p(x: c_long, y: c_long) -> EeHullPoint {
+    fn p(x: i32, y: i32) -> EeHullPoint {
         EeHullPoint::new(x, y)
     }
 
@@ -400,14 +396,14 @@ mod tests {
 
     /// The C++'s Graham angle sort for at most 32 points (MSVC's `std::sort` is its insertion sort there), with the
     /// comparator's deletions as side effects on the elements it compares, the value being inserted included.
-    fn cpp_graham(points: &[HullPoint<c_long>]) -> Vec<HullPoint<c_long>> {
+    fn cpp_graham(points: &[HullPoint<i32>]) -> Vec<HullPoint<i32>> {
         #[derive(Clone, Copy)]
         struct Ga {
-            point: HullPoint<c_long>,
+            point: HullPoint<i32>,
             index: usize,
             deleted: bool,
         }
-        fn less(pivot: HullPoint<c_long>, a: &mut Ga, b: &mut Ga) -> bool {
+        fn less(pivot: HullPoint<i32>, a: &mut Ga, b: &mut Ga) -> bool {
             let side = hull::side(&b.point, &pivot, &a.point);
             if side > 0 {
                 return true;
@@ -502,8 +498,8 @@ mod tests {
         for case in 0..3000 {
             let count = 3 + next(28) as usize;
             let side = 2 + next(if case % 2 == 0 { 4 } else { 12 });
-            let mut points: Vec<HullPoint<c_long>> =
-                (0..count).map(|_| (next(side) as c_long - 3, next(side) as c_long + 2)).collect();
+            let mut points: Vec<HullPoint<i32>> =
+                (0..count).map(|_| (next(side) as i32 - 3, next(side) as i32 + 2)).collect();
             hull::sort_points(&mut points);
             points.dedup();
             if points.len() < 3 {

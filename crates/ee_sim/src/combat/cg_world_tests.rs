@@ -28,8 +28,8 @@ impl CgWorldHost for Mock {
                 // SAFETY: the split's three outputs
                 unsafe {
                     *(a[0] as usize as *mut u64) = 77;
-                    *(a[1] as usize as *mut c_long) = 4;
-                    *(a[2] as usize as *mut c_long) = -5;
+                    *(a[1] as usize as *mut i32) = 4;
+                    *(a[2] as usize as *mut i32) = -5;
                 }
             }
             _ => {}

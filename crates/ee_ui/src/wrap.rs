@@ -10,16 +10,16 @@
 //! 257th character (the line itself is copied from the source, so only the next line loses it); a line ends after a
 //! newline, which the stored line drops.
 
-use core::ffi::{c_long, c_ulong};
-
 use crate::rect::{um_floor, um_floor_unsigned};
+use crate::text::Mbcs;
 use crate::text::{at_end, ends_word, is_line_end};
-pub use crate::text::{Mbcs, Platform, SingleByte};
+#[cfg(test)]
+use crate::text::{Platform, SingleByte};
 
 /// `ReadWord`: the next word of `text` (NUL-terminated), up to and including a space, tab or newline, at most 256
 /// characters -> (the character count, the word's bytes). The count is 257 when the cap stops a word that goes on.
-pub fn read_word(m: &impl Mbcs, text: &[u8]) -> (c_ulong, Vec<u8>) {
-    let mut count: c_ulong = 0;
+pub(crate) fn read_word(m: &impl Mbcs, text: &[u8]) -> (u32, Vec<u8>) {
+    let mut count: u32 = 0;
     let mut at = 0;
     let mut word = Vec::new();
     loop {
@@ -52,15 +52,15 @@ fn terminated(bytes: &[u8]) -> Vec<u8> {
 
 /// `ReadLine`: how many characters of `text` (NUL-terminated) fit `width` by whole words; an over-wide first word is
 /// cut to the longest start narrower than the width. `measure` is the text's width (`GEText::GetTextExtent`).
-pub fn read_line(m: &impl Mbcs, measure: &mut impl FnMut(&[u8]) -> f32, text: &[u8], width: f32) -> c_ulong {
-    let mut total: c_ulong = 0;
-    let mut length: c_ulong = 0;
+pub(crate) fn read_line(m: &impl Mbcs, measure: &mut impl FnMut(&[u8]) -> f32, text: &[u8], width: f32) -> u32 {
+    let mut total: u32 = 0;
+    let mut length: u32 = 0;
     let mut at = 0;
     while !at_end(text, at) {
         let (count, word) = read_word(m, &text[at..]);
-        let mut word_length = count as c_long;
+        let mut word_length = count as i32;
         let mut word = terminated(&word);
-        total = total.wrapping_add(um_floor(measure(&word[..word.len() - 1])) as c_ulong);
+        total = total.wrapping_add(um_floor(measure(&word[..word.len() - 1])) as u32);
         if total as f32 > width {
             if length == 0 {
                 while word_length > 0 {
@@ -68,15 +68,15 @@ pub fn read_line(m: &impl Mbcs, measure: &mut impl FnMut(&[u8]) -> f32, text: &[
                     let cut = m.ninc(&word, 0, word_length as usize);
                     word.truncate(cut);
                     word.push(0);
-                    if (um_floor(measure(&word[..cut])) as c_ulong) < um_floor_unsigned(width) {
-                        length = word_length as c_ulong;
+                    if (um_floor(measure(&word[..cut])) as u32) < um_floor_unsigned(width) {
+                        length = word_length as u32;
                         break;
                     }
                 }
             }
             break;
         }
-        length = length.wrapping_add(word_length as c_ulong);
+        length = length.wrapping_add(word_length as u32);
         at = m.ninc(text, at, word_length as usize);
         let last = m.ninc(&word, 0, (word_length - 1) as usize);
         if is_line_end(&word, last) {

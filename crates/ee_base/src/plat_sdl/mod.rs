@@ -1,10 +1,15 @@
 //! The platform layer's window (include/platform/PlatWindow.h) on SDL3, and the C exports: the thin layer of SDL calls
-//! over `ee_plat_ui`, which holds the logic and the tests. SDL is the static library tools/xbuild.py builds (one SDL,
-//! no `sdl3-sys`): the imports are hand-written, checked against SDL's own headers (their layouts by the golden table
-//! of `ee_plat_ui::event`).
+//! over `plat_ui`, which holds the pure-Rust logic and unit tests. SDL is built statically from source (`sdl3-src`):
+//! the imports in `ffi` are hand-written and checked against SDL's headers (their layouts by the golden table of
+//! `plat_ui::event`).
 //!
-//! The `extern "C"` blocks and the exports exist only outside `cargo test`: a test binary of this crate must not link
-//! SDL. The crate has no tests of its own; there is nothing left in it to test without a window.
+//! # FFI containment and invariants
+//! - `ffi` holds all `extern "C"` SDL3 declarations and is private to `plat_sdl`.
+//! - `exports` contains the thin SDL3 wrappers (`PlatWindow*`, `PlatMouse*`, `PlatCursor*`, `PlatClipboard*`,
+//!   `PlatTextInput*`). All callers are in Rust.
+//! - All SDL3 calls occur on the main UI thread after `PlatWindowSystemStart` and before `PlatWindowSystemStop`.
+//! - The `extern "C"` blocks and the exports exist only outside `cargo test`: a test binary of this crate must not link
+//!   SDL.
 
 #![allow(non_snake_case, clippy::missing_safety_doc)]
 #![cfg_attr(test, allow(dead_code, unused_imports))]

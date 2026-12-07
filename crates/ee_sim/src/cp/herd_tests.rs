@@ -139,14 +139,12 @@ impl HerdHost for World {
                 0
             }
             EE_CP_HERD_FORMATION => {
-                // SAFETY: the operation's units and lists
-                let units = unsafe { std::slice::from_raw_parts(io.input, io.input_len) };
-                for &u in units {
-                    ee_cp_herd_push(io.list2, u as i64, 0, 0, 0);
+                for &u in &io.input {
+                    io.list2.push([u as i64, 0, 0, 0]);
                 }
                 for s in &self.slots {
                     let b = |f: f32| i64::from(f.to_bits());
-                    ee_cp_herd_push(io.list, b(s[0]), b(s[1]), b(s[2]), b(s[3]));
+                    io.list.push([b(s[0]), b(s[1]), b(s[2]), b(s[3])]);
                 }
                 0
             }
@@ -156,10 +154,8 @@ impl HerdHost for World {
             EE_CP_HERD_ANIMAL_ON_MAP => 1,
             EE_CP_HERD_NUM_TILES => self.tiles,
             EE_CP_HERD_AREA_CREATE => {
-                // SAFETY: the herd hands its tiles' pairs
-                let flat = unsafe { std::slice::from_raw_parts(io.input as *const i64, io.input_len * 2) };
-                self.hull = flat.chunks(2).map(|c| (c[0], c[1])).collect();
-                self.tiles = io.input_len as i64;
+                self.hull = io.input.as_chunks::<2>().0.iter().map(|c| (c[0] as i64, c[1] as i64)).collect();
+                self.tiles = self.hull.len() as i64;
                 0
             }
             EE_CP_HERD_HULL_BOUNDS => {
@@ -189,7 +185,7 @@ impl HerdHost for World {
             EE_CP_HERD_SAVE_FLAGS => 3,
             EE_CP_HERD_TILES => {
                 for &(x, y) in &self.hull {
-                    ee_cp_herd_push(io.list, x, y, 0, 0);
+                    io.list.push([x, y, 0, 0]);
                 }
                 0
             }
@@ -244,8 +240,7 @@ fn free(f: &EeHerdFields) {
 /// A herd of the given units made by the constructor (draws at their minimum unless scripted).
 fn herd_of(w: &mut World, units: &[u64]) -> EeHerdFields {
     let mut f = record();
-    // SAFETY: f outlives the herd value
-    let mut h = unsafe { Herd::new(w, &mut f) };
+    let mut h = Herd::new(w, &mut f);
     h.construct(PLAYER, 3, 1);
     for &u in units {
         h.add_unit(u);
@@ -279,8 +274,7 @@ fn units_join_lead_and_leave() {
     assert_eq!(w.units[&0x100].graze_time, 1010);
     // the area from the units' tiles, from the last
     assert_eq!(w.hull, vec![(12, 11), (10, 10)]);
-    // SAFETY: f outlives the herd value
-    let mut h = unsafe { Herd::new(&mut w, &mut f) };
+    let mut h = Herd::new(&mut w, &mut f);
     assert!(h.has_unit(0x200));
     assert!(h.remove_unit(0x200));
     assert!(!h.remove_unit(0x200));
@@ -299,8 +293,7 @@ fn the_territory_grows_by_a_margin() {
     let mut w = World::new();
     let mut f = herd_of(&mut w, &[]);
     w.draws = vec![3];
-    // SAFETY: f outlives the herd value
-    unsafe { Herd::new(&mut w, &mut f) }.create(&[EeHerdPoint { mX: 10, mY: 20 }, EeHerdPoint { mX: 14, mY: 22 }]);
+    Herd::new(&mut w, &mut f).create(&[EeHerdPoint { mX: 10, mY: 20 }, EeHerdPoint { mX: 14, mY: 22 }]);
     // the margin drawn from ((6 - 2) / 2, 6), then the corners pushed out by it
     assert_eq!(w.asked.last(), Some(&(2, 6)));
     assert_eq!(f.mBounds2, EeHerdRect { mBottom: 25, mLeft: 7, mRight: 17, mTop: 17 });
@@ -316,14 +309,10 @@ fn save_and_load_keep_the_record() {
     f.mCenter = EeHerdPoint { mX: 3, mY: 4 };
     f.mFB8 = 1.5;
     let mut bytes = test_file::Bytes::default();
-    let mut file = test_file::file(&mut bytes);
-    // SAFETY: f outlives the herd value
-    assert_eq!(unsafe { Herd::new(&mut w, &mut f) }.save(0, 300, &mut file), 0);
+    assert_eq!(Herd::new(&mut w, &mut f).save(0, 300, &mut test_file::file(&mut bytes)), 0);
     let mut g = record();
     bytes.at = 0;
-    let mut file = test_file::file(&mut bytes);
-    // SAFETY: g outlives the herd value
-    assert_eq!(unsafe { Herd::new(&mut w, &mut g) }.load(0, 300, &mut file), 0);
+    assert_eq!(Herd::new(&mut w, &mut g).load(0, 300, &mut test_file::file(&mut bytes)), 0);
     assert_eq!(bytes.at, bytes.data.len());
     // the animal and player as their saved ids, the leader as its unit id
     assert_eq!((g.mAnimal, g.mPlayer, g.mLeader, g.mTarget), (3, 4, 11, EE_CP_HERD_NONE));
@@ -344,8 +333,7 @@ fn a_shuffle_draws_once_a_position_from_the_second() {
     w.asked.clear();
     f.mState = 7;
     // a chase with no target ends at once: the graze times reset after a shuffle, the chase timer drawn
-    // SAFETY: f outlives the herd value
-    unsafe { Herd::new(&mut w, &mut f) }.update(5000);
+    Herd::new(&mut w, &mut f).update(5000);
     assert_eq!(&w.asked[..3], &[(0, 1), (0, 2), (0, 3)]);
     assert!(w.units.values().all(|u| u.graze_time == 0));
     assert_eq!((f.mState, f.mNextUpdateTime), (0, 6000));
@@ -359,8 +347,7 @@ fn a_leaving_herd_is_gone_once_every_unit_is_off_the_map() {
     let mut f = herd_of(&mut w, &[0x100]);
     f.mState = 0xa;
     w.off_map = true;
-    // SAFETY: f outlives the herd value
-    unsafe { Herd::new(&mut w, &mut f) }.update(5000);
+    Herd::new(&mut w, &mut f).update(5000);
     assert_eq!(f.mState, 0xb);
     free(&f);
 }
@@ -391,20 +378,17 @@ fn a_hit_animal_flees_unless_a_predator_strikes_back() {
     w.unit(0x900, 50, 12, 10, 80);
     w.units.get_mut(&0x900).unwrap().can_be_attacked = true;
     let mut f = herd_of(&mut w, &[0x100]);
-    w.fields_of = &f as *const EeHerdFields as u64;
     w.units.get_mut(&0x100).unwrap().last_attacker = 0x900;
     w.units.get_mut(&0x100).unwrap().attack = 5;
     // a harmless animal flees, and forgets its attacker
-    // SAFETY: f outlives the herd value
-    unsafe { Herd::new(&mut w, &mut f) }.handle_unit_hit(0x100);
+    Herd::new(&mut w, &mut f).handle_unit_hit(0x100);
     assert_eq!((w.fled.clone(), w.goals.len()), (vec![0x100], 0));
     assert_eq!(w.units[&0x100].last_attacker, 0);
     // a predator strikes back when the draw is not below 0.75
     w.animal.mIsPredator = true;
     w.generate = 0.8;
     w.units.get_mut(&0x100).unwrap().last_attacker = 0x900;
-    // SAFETY: as above
-    unsafe { Herd::new(&mut w, &mut f) }.handle_unit_hit(0x100);
+    Herd::new(&mut w, &mut f).handle_unit_hit(0x100);
     assert_eq!(w.goals, vec![(EE_CP_HERD_GOAL_ATTACK, 0x100, 0x900)]);
     assert_eq!(w.fled.len(), 1);
     free(&f);
@@ -420,14 +404,12 @@ fn the_whole_herd_attacks_back_from_the_last() {
     let mut f = herd_of(&mut w, &[0x100, 0x200]);
     w.units.get_mut(&0x100).unwrap().last_attacker = 0x900;
     w.units.get_mut(&0x100).unwrap().attack = 5;
-    // SAFETY: f outlives the herd value
-    unsafe { Herd::new(&mut w, &mut f) }.attack_back(0x100, true);
+    Herd::new(&mut w, &mut f).attack_back(0x100, true);
     assert_eq!(w.goals, vec![(EE_CP_HERD_GOAL_ATTACK, 0x200, 0x900), (EE_CP_HERD_GOAL_ATTACK, 0x100, 0x900)]);
     // an animal that cannot hurt does not
     w.goals.clear();
     w.units.get_mut(&0x100).unwrap().attack = 0;
-    // SAFETY: as above
-    unsafe { Herd::new(&mut w, &mut f) }.attack_back(0x100, true);
+    Herd::new(&mut w, &mut f).attack_back(0x100, true);
     assert!(w.goals.is_empty());
     free(&f);
 }
@@ -445,15 +427,13 @@ fn a_surrounding_herd_attacks_when_its_follow_time_is_up() {
     f.mState = 2;
     f.mFollowTime = 9000;
     // the target moved: the herd surrounds it, the nearest animal to each slot from the last
-    // SAFETY: f outlives the herd value
-    unsafe { Herd::new(&mut w, &mut f) }.update(5000);
+    Herd::new(&mut w, &mut f).update(5000);
     let moves: Vec<(u64, u64)> = w.goals.iter().map(|g| (g.1, g.2)).collect();
     assert_eq!(moves, vec![(0x200, u64::from(20.0f32.to_bits())), (0x100, u64::from(10.0f32.to_bits()))]);
     assert_eq!((f.mCenter, f.mState, f.mNextUpdateTime), (EeHerdPoint { mX: 15, mY: 10 }, 2, 7000));
     // the follow time is up: every animal attacks (from the last), the state is the attack's
     w.goals.clear();
-    // SAFETY: as above
-    unsafe { Herd::new(&mut w, &mut f) }.update(9000);
+    Herd::new(&mut w, &mut f).update(9000);
     assert_eq!(w.goals, vec![(EE_CP_HERD_GOAL_ATTACK, 0x200, 0x900), (EE_CP_HERD_GOAL_ATTACK, 0x100, 0x900)]);
     assert_eq!(f.mState, 3);
     free(&f);

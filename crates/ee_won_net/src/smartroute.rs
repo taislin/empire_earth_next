@@ -183,7 +183,6 @@ pub const EE_WON_SMART_ACT_BAN: i32 = 6;
 pub const EE_WON_SMART_ACT_BAN_CDKEY: i32 = 7;
 
 /// The request a chat input makes, for the C++ to send (`text` points into the object until its next call).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeWonSmartAction {
     pub kind: i32,
@@ -1480,7 +1479,6 @@ impl Model {
 pub struct EeWonSmartRoute(Model);
 
 /// A number of the model (`ee_won_smart_number` / `ee_won_smart_set`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeWonSmartNumber {
     /// `mClientId` (this client's id)
@@ -1495,7 +1493,6 @@ pub enum EeWonSmartNumber {
 
 /// A record's copy for `ClientInfo` / `GroupInfo` / `MemberInfo` (`name` points into the object until its next
 /// call).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeWonSmartRecord {
     pub id: u16,
@@ -1514,7 +1511,6 @@ pub struct EeWonSmartRecord {
 }
 
 /// Which copy `ee_won_smart_get` makes.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeWonSmartGet {
     /// `GetClient(a)`

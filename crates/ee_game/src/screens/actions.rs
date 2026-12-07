@@ -154,7 +154,7 @@ impl Actions {
 #[allow(non_snake_case)]
 struct RefCounter {
     vptr: *const core::ffi::c_void,
-    mReferenceCount: core::ffi::c_ulong,
+    mReferenceCount: u32,
 }
 
 /// `EEAction`'s head (ee/EEAction.h): `UReferenceCounter`'s vtable pointer and count, the undo flag and the

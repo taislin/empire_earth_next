@@ -922,15 +922,15 @@ pub unsafe fn ee_won_socketop_duplicate(o: *const EeWonSocketOp) -> *mut c_void 
 ///
 /// # Safety
 /// As `ee_won_socketop_init_send`.
-pub unsafe fn ee_won_socketop_start(o: *const EeWonSocketOp, timing: OpTiming) -> std::ffi::c_long {
-    op!(o).op_start(timing) as std::ffi::c_long
+pub unsafe fn ee_won_socketop_start(o: *const EeWonSocketOp, timing: OpTiming) -> i32 {
+    op!(o).op_start(timing) as i32
 }
 /// The op class's `Continue`.
 ///
 /// # Safety
 /// As `ee_won_socketop_init_send`.
-pub unsafe fn ee_won_socketop_continue(o: *const EeWonSocketOp, timing: OpTiming) -> std::ffi::c_long {
-    op!(o).op_continue(timing) as std::ffi::c_long
+pub unsafe fn ee_won_socketop_continue(o: *const EeWonSocketOp, timing: OpTiming) -> i32 {
+    op!(o).op_continue(timing) as i32
 }
 /// `SocketOp::CleanupHook` (2b60c0, R6 WON lobby and network round 37): the op `cpp_op` (the C++ `SocketOp*`) leaves
 /// the socket thread if it was handed there, then a receive's target file is closed (`RecvBytesOp::CloseFile` with
@@ -938,7 +938,7 @@ pub unsafe fn ee_won_socketop_continue(o: *const EeWonSocketOp, timing: OpTiming
 ///
 /// # Safety
 /// As `ee_won_socketop_init_send`; `cpp_op` is the object's C++ op.
-pub unsafe fn ee_won_socketop_cleanup(o: *const EeWonSocketOp, cpp_op: *mut c_void, status: std::ffi::c_long) {
+pub unsafe fn ee_won_socketop_cleanup(o: *const EeWonSocketOp, cpp_op: *mut c_void, status: i32) {
     // a body's class overrides it (SendFileOp's closed its file, without the base's)
     if let Some(b) = op!(o).body() {
         // SAFETY: as `op_start`
@@ -947,7 +947,7 @@ pub unsafe fn ee_won_socketop_cleanup(o: *const EeWonSocketOp, cpp_op: *mut c_vo
     }
     if op!(o).in_socket_thread() {
         // SAFETY: the op is live
-        unsafe { crate::apicore::ee_won_api_socket_op(cpp_op, false) };
+        crate::apicore::ee_won_api_socket_op(cpp_op, false);
     }
     op!(o).close_file(status as Status);
 }

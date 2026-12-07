@@ -17,12 +17,12 @@
 //! The geometry (`label_fit.rs`), the wrapping (`wrap.rs`), the draw places (`draw.rs`) and the scroll
 //! (`scrolling.rs`) are the earlier rounds' algorithms with their goldens; this object is their host.
 
-use core::ffi::{c_char, c_long, c_ulong, c_void, CStr};
+use core::ffi::{c_char, c_void, CStr};
 use std::sync::OnceLock;
 
 use crate::draw::{label_line, label_line_range, label_one_line_location};
-use crate::handles::{HandleTable, SyncCell};
 use crate::label_fit::{self, LabelHost, SCROLL_BAR_WIDTH};
+use crate::obj::SyncCell;
 use crate::obj::{read_buf, EeUiHostFn, EeUiOp as Op, Host};
 use crate::rect::{um_floor, UiPoint, UiRect};
 use crate::scrolling::{self, PollCall, ScrollField, ScrollHost, ScrollPoll, TRIGGER_SCROLLING_FINISHED};
@@ -141,12 +141,12 @@ pub struct Scroll {
     draw_text: SyncCell<isize>,
     /// `mScrollPoll`, `mStartPoll`, `mEndPoll`.
     polls: [isize; 3],
-    starting_line: SyncCell<c_ulong>,
-    draw_starting_line: SyncCell<c_ulong>,
-    end_offset: SyncCell<c_ulong>,
-    draw_line_count: SyncCell<c_ulong>,
-    pixel_starting_offset: SyncCell<c_long>,
-    draw_pixel_offset: SyncCell<c_ulong>,
+    starting_line: SyncCell<u32>,
+    draw_starting_line: SyncCell<u32>,
+    end_offset: SyncCell<u32>,
+    draw_line_count: SyncCell<u32>,
+    pixel_starting_offset: SyncCell<i32>,
+    draw_pixel_offset: SyncCell<u32>,
     scrolling: SyncCell<bool>,
 }
 
@@ -166,10 +166,10 @@ pub struct EeUiLabel {
     copied_text: SyncCell<isize>,
     text: SyncCell<isize>,
     scroll_bar: SyncCell<isize>,
-    displayed: SyncCell<c_ulong>,
-    last_display_line: SyncCell<c_long>,
-    label_type: c_ulong,
-    alignment: SyncCell<c_ulong>,
+    displayed: SyncCell<u32>,
+    last_display_line: SyncCell<i32>,
+    label_type: u32,
+    alignment: SyncCell<u32>,
     fit: SyncCell<bool>,
     removed: SyncCell<bool>,
     draw_scroll_bar: SyncCell<bool>,
@@ -178,7 +178,8 @@ pub struct EeUiLabel {
     scroll: OnceLock<Scroll>,
 }
 
-static LABELS: HandleTable<EeUiLabel> = HandleTable::new();
+/// Typed shared reference to a [`EeUiLabel`].
+pub type LabelRef = std::sync::Arc<EeUiLabel>;
 
 /// NUL-terminated bytes.
 fn terminated(bytes: &[u8]) -> Vec<u8> {
@@ -190,8 +191,8 @@ fn terminated(bytes: &[u8]) -> Vec<u8> {
 
 /// The visible rows of a label of height `height`: `UMFloor((height - 2 * border) / font height)`, at least 1
 /// (the C++'s `unsigned long` doubling, its `long` font height as a float).
-fn rows(height: f32, border: c_ulong, font_height: c_long) -> c_ulong {
-    let n = um_floor((height - border.wrapping_mul(2) as f32) / font_height as f32) as c_ulong;
+fn rows(height: f32, border: u32, font_height: i32) -> u32 {
+    let n = um_floor((height - border.wrapping_mul(2) as f32) / font_height as f32) as u32;
     if n == 0 {
         1
     } else {
@@ -203,14 +204,14 @@ impl EeUiLabel {
     /// The constructor's part after `UIControl`'s (`ctor` the rectangle given, `border` its thickness): the
     /// rectangles, the two texts, the visible rows and the display copies. The text is set by the first inward call
     /// ([`EeUiLabelCall::Init`]) once the C++ object holds this one.
-    pub fn new(host: Host, ctor: UiRect, font: isize, label_type: c_ulong, border: c_ulong) -> Self {
+    pub fn new(host: Host, ctor: UiRect, font: isize, label_type: u32, border: u32) -> Self {
         let r = host.rect();
         let b = border as f32;
         let mut text_rect = UiRect::new(r.left + b + 1.0, r.top + b + 1.0, r.right - b - 1.0, r.bottom - b - 1.0);
         let text = host.op(Op::TextCreate, font, 0, 0, 0);
         let copied = host.op(Op::TextCreate, font, 0, 0, 0);
-        let border_now = host.op(Op::BorderThickness, 0, 0, 0, 0) as c_ulong;
-        let displayed = rows(ctor.height(), border_now, host.op(Op::TextFontHeight, text, 0, 0, 0) as c_long);
+        let border_now = host.op(Op::BorderThickness, 0, 0, 0, 0) as u32;
+        let displayed = rows(ctor.height(), border_now, host.op(Op::TextFontHeight, text, 0, 0, 0) as i32);
         let mut scroll_bar_rect = UiRect::default();
         let n = if label_type == 1 {
             text_rect.right = r.right - SCROLL_BAR_WIDTH - 1.0;
@@ -269,12 +270,12 @@ impl EeUiLabel {
         (p.x, p.y)
     }
 
-    fn font_height(&self, text: isize) -> c_long {
-        self.op(Op::TextFontHeight, text, 0) as c_long
+    fn font_height(&self, text: isize) -> i32 {
+        self.op(Op::TextFontHeight, text, 0) as i32
     }
 
-    fn bar_value(&self) -> c_long {
-        self.op(Op::BarValue, self.scroll_bar.get(), 0) as c_long
+    fn bar_value(&self) -> i32 {
+        self.op(Op::BarValue, self.scroll_bar.get(), 0) as i32
     }
 
     fn line(&self, i: usize) -> Option<isize> {
@@ -426,7 +427,7 @@ impl EeUiLabel {
             }
             let bar = self.scroll_bar.get();
             let value = (bar != 0).then(|| self.bar_value());
-            let lines = self.lines.borrow().len() as c_ulong;
+            let lines = self.lines.borrow().len() as u32;
             let range = label_line_range(value, self.displayed.get(), lines);
             self.last_display_line.set(range.last);
             self.draw_scroll_bar.set(bar != 0);
@@ -460,7 +461,7 @@ impl EeUiLabel {
             return self.scroll_draw_text(s);
         }
         let copied = self.copied_text.get();
-        let line_height = self.font_height(copied) as c_ulong;
+        let line_height = self.font_height(copied) as u32;
         self.op(Op::DrawCountDecrement, 0, 0);
         let mut r;
         if self.label_type == 0 {
@@ -468,8 +469,8 @@ impl EeUiLabel {
             r = self.host.op_rect(Op::DrawClippedText, copied, 0, d);
         } else {
             r = 0;
-            let mut offset: c_ulong = 0;
-            let mut i: c_long = 0;
+            let mut offset: u32 = 0;
+            let mut i: i32 = 0;
             while i <= self.last_display_line.get() {
                 let Some(s) = self.display.borrow().get(i as usize).copied() else {
                     break;
@@ -535,7 +536,7 @@ impl EeUiLabel {
         if bar == 0 {
             return LABEL_ERROR_FAILED;
         }
-        self.op(Op::BarIncrementBy, bar, delta as c_long as isize);
+        self.op(Op::BarIncrementBy, bar, delta as i32 as isize);
         0
     }
 
@@ -543,7 +544,7 @@ impl EeUiLabel {
     /// scroll bar rebuilt.
     fn recompute(&self) {
         let r = self.host.rect();
-        let border = self.op(Op::BorderThickness, 0, 0) as c_ulong;
+        let border = self.op(Op::BorderThickness, 0, 0) as u32;
         let displayed = rows(r.height(), border, self.font_height(self.text.get()));
         self.displayed.set(displayed);
         let old = core::mem::take(&mut *self.display.borrow_mut());
@@ -569,7 +570,7 @@ impl EeUiLabel {
 
     fn set_location(&self, at: UiPoint) {
         self.host.op_point(Op::BaseSetLocation, 0, at);
-        let border = self.op(Op::BorderThickness, 0, 0) as c_ulong;
+        let border = self.op(Op::BorderThickness, 0, 0) as u32;
         let bar = self.scroll_bar.get();
         let (s, t) = label_fit::location_rects(self.host.rect(), border, bar != 0);
         self.scroll_bar_rect.set(s);
@@ -595,7 +596,7 @@ impl EeUiLabel {
         let polls = [0; 3].map(|_| self.op(Op::PollCreate, 1000, 0));
         let draw_text = self.op(Op::TextCreate, font, 0);
         let r = self.host.rect();
-        let b = self.op(Op::BorderThickness, 0, 0) as c_ulong as f32;
+        let b = self.op(Op::BorderThickness, 0, 0) as u32 as f32;
         let s = Scroll {
             draw_lines: SyncCell::new(Vec::new()),
             draw_rect: SyncCell::new(UiRect::default()),
@@ -618,14 +619,14 @@ impl EeUiLabel {
         let mut r = self.op(Op::BaseDrawText, 0, 0);
         let offset = s.draw_pixel_offset.get();
         let text = s.draw_text.get();
-        let mut i: c_ulong = 0;
+        let mut i: u32 = 0;
         while i < s.draw_line_count.get() {
             let Some(l) = s.draw_lines.borrow().get(i as usize).copied() else {
                 break;
             };
             self.op(Op::TextSetText, text, l);
             let rect = s.draw_rect.get();
-            let (x, y) = scrolling::draw_line_at(rect.left, self.font_height(text) as c_ulong, i, offset);
+            let (x, y) = scrolling::draw_line_at(rect.left, self.font_height(text) as u32, i, offset);
             self.host.op_point(Op::TextSetLocation, text, UiPoint { x, y });
             r = self.host.op_rect(Op::DrawClippedText, text, 0, rect);
             i += 1;
@@ -655,7 +656,7 @@ impl EeUiLabel {
             C::ChangeFont => self.change_font(a),
             C::CopyData => return self.copy_data(),
             C::DeleteArray => self.delete_array(),
-            C::DeleteLine => self.delete_line(a as c_ulong as usize),
+            C::DeleteLine => self.delete_line(a as u32 as usize),
             C::DrawPolygons => return self.draw_polygons(),
             C::DrawText => return self.draw_text(),
             C::MouseLButtonDown | C::MouseLButtonUp | C::MouseMove => return self.mouse(call, at),
@@ -670,19 +671,19 @@ impl EeUiLabel {
             C::CheckScrollBar => self.check_scroll_bar(),
             C::FitRectToText => return self.fit.get() as isize,
             C::Text => return self.text.get(),
-            C::LineCount => return self.lines.borrow().len() as c_ulong as isize,
+            C::LineCount => return self.lines.borrow().len() as u32 as isize,
             C::LinesDisplayed => return self.displayed.get() as isize,
             C::ScrollBar => return if self.removed.get() { 0 } else { self.scroll_bar.get() },
             C::ScrollBarExists => return (self.scroll_bar.get() != 0) as isize,
-            C::Line => return self.line(a as c_ulong as usize).unwrap_or(0),
+            C::Line => return self.line(a as u32 as usize).unwrap_or(0),
             C::TextRectangle => return self.text_rect.as_ptr() as isize,
             C::CopiedTextRectangle => return self.copied_text_rect.as_ptr() as isize,
             C::ScrollBarRectangle => return self.scroll_bar_rect.as_ptr() as isize,
-            C::SetAlignment => self.alignment.set(a as c_ulong),
+            C::SetAlignment => self.alignment.set(a as u32),
             C::SetStartingDisplayLine => {
                 let bar = self.scroll_bar.get();
                 if bar != 0 {
-                    self.op(Op::BarSetValue, bar, a as c_ulong as isize);
+                    self.op(Op::BarSetValue, bar, a as u32 as isize);
                 }
             }
             C::SetScrollBarBgOpacity => {
@@ -709,13 +710,13 @@ impl EeUiLabel {
             }
             C::ScrollText => {
                 if let Some(s) = self.scrolling() {
-                    let (start, end) = (buf[1].to_bits() as i32 as c_long, buf[2].to_bits() as i32 as c_long);
-                    scrolling::scroll_text(&mut Scrolling(self, s), buf[0], a as c_long, b as c_long, start, end);
+                    let (start, end) = ((buf[1].to_bits() as i32), (buf[2].to_bits() as i32));
+                    scrolling::scroll_text(&mut Scrolling(self, s), buf[0], a as i32, b as i32, start, end);
                 }
             }
             C::ScrollTextFor => {
                 if let Some(s) = self.scrolling() {
-                    scrolling::scroll_text_for(&mut Scrolling(self, s), a as c_ulong, b as c_ulong);
+                    scrolling::scroll_text_for(&mut Scrolling(self, s), a as u32, b as u32);
                 }
             }
             C::StopScrolling => {
@@ -724,17 +725,17 @@ impl EeUiLabel {
                 }
             }
             C::PixelStartingOffset => {
-                return self.scrolling().map_or(0, |s| s.pixel_starting_offset.get() as c_ulong as isize)
+                return self.scrolling().map_or(0, |s| s.pixel_starting_offset.get() as u32 as isize)
             }
             C::StartingLine => return self.scrolling().map_or(0, |s| s.starting_line.get() as isize),
             C::SetPixelStartingOffset => {
                 if let Some(s) = self.scrolling() {
-                    s.pixel_starting_offset.set(a as c_ulong as c_long);
+                    s.pixel_starting_offset.set(a as u32 as i32);
                 }
             }
             C::SetStartingLine => {
                 if let Some(s) = self.scrolling() {
-                    s.starting_line.set(a as c_ulong);
+                    s.starting_line.set(a as u32);
                 }
             }
         }
@@ -749,10 +750,10 @@ impl LabelHost for Fit<'_> {
     fn fit(&self) -> bool {
         self.0.fit.get()
     }
-    fn label_type(&self) -> c_ulong {
+    fn label_type(&self) -> u32 {
         self.0.label_type
     }
-    fn alignment(&self) -> c_ulong {
+    fn alignment(&self) -> u32 {
         self.0.alignment.get()
     }
     fn original(&self) -> UiRect {
@@ -764,7 +765,7 @@ impl LabelHost for Fit<'_> {
     fn lines(&self) -> usize {
         self.0.lines.borrow().len()
     }
-    fn displayed(&self) -> c_ulong {
+    fn displayed(&self) -> u32 {
         self.0.displayed.get()
     }
     fn measure(&mut self, i: usize) -> (f32, f32) {
@@ -788,7 +789,7 @@ impl LabelHost for Fit<'_> {
     fn set_removed(&mut self, removed: bool) {
         self.0.removed.set(removed);
     }
-    fn scroll_value(&mut self) -> c_long {
+    fn scroll_value(&mut self) -> i32 {
         self.0.bar_value()
     }
     fn set_rectangle(&mut self, r: UiRect) {
@@ -800,7 +801,7 @@ impl LabelHost for Fit<'_> {
     fn set_bg_rectangle(&mut self, r: UiRect) {
         self.0.host.op_rect(Op::SetBgRectangle, 0, 0, r);
     }
-    fn set_range(&mut self, max: c_ulong) {
+    fn set_range(&mut self, max: u32) {
         self.0.op(Op::BarSetRange, self.0.scroll_bar.get(), max as isize);
     }
     fn create_scroll_bar(&mut self, height: f32) {
@@ -809,7 +810,7 @@ impl LabelHost for Fit<'_> {
         let bar = self.0.host.op_f(Op::CreateScrollBar, 0, 0, 0, 0, &mut f);
         self.0.scroll_bar.set(bar);
     }
-    fn set_page_size(&mut self, page: c_ulong) {
+    fn set_page_size(&mut self, page: u32) {
         self.0.op(Op::BarSetPageSize, self.0.scroll_bar.get(), page as isize);
     }
     fn set_scroll_bar_colors(&mut self) {
@@ -837,43 +838,43 @@ impl Scrolling<'_> {
 }
 
 impl ScrollHost for Scrolling<'_> {
-    fn font_height(&mut self) -> c_ulong {
-        self.0.font_height(self.0.text.get()) as c_ulong
+    fn font_height(&mut self) -> u32 {
+        self.0.font_height(self.0.text.get()) as u32
     }
     fn rect(&self) -> UiRect {
         self.0.host.rect()
     }
-    fn border(&self) -> c_ulong {
-        self.0.op(Op::BorderThickness, 0, 0) as c_ulong
+    fn border(&self) -> u32 {
+        self.0.op(Op::BorderThickness, 0, 0) as u32
     }
     fn text_rect(&self) -> UiRect {
         self.0.text_rect.get()
     }
-    fn get(&self, f: ScrollField) -> c_ulong {
+    fn get(&self, f: ScrollField) -> u32 {
         let s = self.1;
         match f {
             ScrollField::StartingLine => s.starting_line.get(),
             ScrollField::DrawStartingLine => s.draw_starting_line.get(),
             ScrollField::EndOffset => s.end_offset.get(),
             ScrollField::DrawLineCount => s.draw_line_count.get(),
-            ScrollField::PixelStartingOffset => s.pixel_starting_offset.get() as c_ulong,
+            ScrollField::PixelStartingOffset => s.pixel_starting_offset.get() as u32,
             ScrollField::DrawPixelOffset => s.draw_pixel_offset.get(),
-            ScrollField::Scrolling => s.scrolling.get() as c_ulong,
+            ScrollField::Scrolling => s.scrolling.get() as u32,
         }
     }
-    fn set(&mut self, f: ScrollField, v: c_ulong) {
+    fn set(&mut self, f: ScrollField, v: u32) {
         let s = self.1;
         match f {
             ScrollField::StartingLine => s.starting_line.set(v),
             ScrollField::DrawStartingLine => s.draw_starting_line.set(v),
             ScrollField::EndOffset => s.end_offset.set(v),
             ScrollField::DrawLineCount => s.draw_line_count.set(v),
-            ScrollField::PixelStartingOffset => s.pixel_starting_offset.set(v as c_long),
+            ScrollField::PixelStartingOffset => s.pixel_starting_offset.set(v as i32),
             ScrollField::DrawPixelOffset => s.draw_pixel_offset.set(v),
             ScrollField::Scrolling => s.scrolling.set(v != 0),
         }
     }
-    fn poll(&mut self, p: ScrollPoll, c: PollCall, arg: c_ulong) -> c_ulong {
+    fn poll(&mut self, p: ScrollPoll, c: PollCall, arg: u32) -> u32 {
         let h = self.poll_of(p);
         let op = match c {
             PollCall::Running => Op::PollRunning,
@@ -886,14 +887,14 @@ impl ScrollHost for Scrolling<'_> {
         };
         let r = self.0.op(op, h, arg as isize);
         match c {
-            PollCall::Running | PollCall::Poll => r as c_ulong,
+            PollCall::Running | PollCall::Poll => r as u32,
             _ => 0,
         }
     }
     fn line_count(&self) -> usize {
         self.0.lines.borrow().len()
     }
-    fn displayed(&self) -> c_ulong {
+    fn displayed(&self) -> u32 {
         self.0.displayed.get()
     }
     fn resize_draw_lines(&mut self, n: usize) {
@@ -919,8 +920,8 @@ impl ScrollHost for Scrolling<'_> {
             self.0.op(Op::StringAssign, dst, src);
         }
     }
-    fn control_copy_data(&mut self) -> c_long {
-        self.0.op(Op::BaseCopyData, 0, 0) as c_long
+    fn control_copy_data(&mut self) -> i32 {
+        self.0.op(Op::BaseCopyData, 0, 0) as i32
     }
     fn fire_finished(&mut self) {
         self.0.op(Op::FireTrigger, TRIGGER_SCROLLING_FINISHED as isize, 0);
@@ -937,60 +938,52 @@ impl ScrollHost for Scrolling<'_> {
 ///
 /// # Safety
 /// `f` points at four live floats.
-pub unsafe extern "C" fn ee_ui_label_new(
+pub unsafe fn ee_ui_label_new(
     label: *mut c_void,
     host: EeUiHostFn,
     f: *const f32,
     font: *mut c_void,
-    label_type: c_ulong,
-    border: c_ulong,
-) -> *mut EeUiLabel {
+    label_type: u32,
+    border: u32,
+) -> LabelRef {
     // SAFETY: the contract
     let r = crate::obj::buf_rect(&unsafe { read_buf(f) });
-    crate::direct::made(
+    crate::direct::made_ref(
         crate::direct::Kind::Label,
         label,
-        LABELS.insert(EeUiLabel::new(Host::new(label, host), r, font as isize, label_type, border)),
+        std::sync::Arc::new(EeUiLabel::new(Host::new(label, host), r, font as isize, label_type, border)),
     )
 }
 
-/// The destructor: deletes the lines, the scroll bar, the texts (and a scrolling label's polls) and frees the
+/// The destructor: deletes the lines, the scroll bar, the texts (and a scrolling label's polls) and unregisters the
 /// object.
-pub fn ee_ui_label_free(label: *mut EeUiLabel) {
-    if label.is_null() {
-        return;
-    }
-    if let Some(l) = LABELS.get(label) {
-        l.release();
-    }
-    crate::direct::forget(crate::direct::Kind::Label, label as *const core::ffi::c_void);
-    LABELS.remove(label);
+pub(crate) fn ee_ui_label_free(label: &EeUiLabel) {
+    label.release();
+    crate::direct::forget_cpp(crate::direct::Kind::Label, label.host.obj_ptr());
 }
 
 /// One of UITextLabel's or UITLScrolling's methods ([`EeUiLabelCall`]).
 ///
 /// # Safety
 /// `f` is NULL or four live floats; a text argument is NUL-terminated bytes.
-pub unsafe extern "C" fn ee_ui_label_call(
-    label: *const EeUiLabel,
+pub(crate) unsafe fn ee_ui_label_call(
+    label: &EeUiLabel,
     call: EeUiLabelCall,
     a: isize,
     b: isize,
     f: *mut f32,
 ) -> isize {
     // SAFETY: the contract
-    LABELS.get(label).map_or(0, |l| unsafe { l.call(call, a, b, f) })
+    unsafe { label.call(call, a, b, f) }
 }
 
 /// `SetText(value)`: `_itoa(value, 10)`'s decimal (of the value as an `int`), replacing the text.
-pub fn ee_ui_label_set_number(label: *const EeUiLabel, value: c_long) {
+pub fn ee_ui_label_set_number(label: &EeUiLabel, value: i32) {
     #[allow(clippy::unnecessary_cast)] // c_long is 64 bits off Windows
     let mut t = format!("{}", value as i32).into_bytes();
     t.push(0);
-    if let Some(l) = LABELS.get(label) {
-        // SAFETY: NUL-terminated bytes
-        unsafe { l.call(EeUiLabelCall::SetText, t.as_ptr() as isize, 1, core::ptr::null_mut()) };
-    }
+    // SAFETY: NUL-terminated bytes
+    unsafe { label.call(EeUiLabelCall::SetText, t.as_ptr() as isize, 1, core::ptr::null_mut()) };
 }
 
 #[cfg(test)]

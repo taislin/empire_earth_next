@@ -517,7 +517,7 @@ pub(crate) fn status_string(status: i32) -> isize {
         return held(t(text));
     }
     // SAFETY: a static string or this thread's latest unnamed one, NUL-terminated
-    let d = unsafe { std::ffi::CStr::from_ptr(ee_won_net::ffi_net::ee_won_status_text(status as std::ffi::c_long)) };
+    let d = unsafe { std::ffi::CStr::from_ptr(ee_won_net::ffi_net::ee_won_status_text(status)) };
     let desc = held(narrow_new(d.as_ptr() as isize, d.to_bytes().len()));
     let r = format(text, desc);
     release(desc);
@@ -525,7 +525,7 @@ pub(crate) fn status_string(status: i32) -> isize {
 }
 
 /// `GetWONStatusString` for the C++ (WONLobbyCore.h's inline): a text with one reference.
-pub fn ee_won_lobby_status_string(status: i32) -> *mut EeWonGstr {
+pub(crate) fn ee_won_lobby_status_string(status: i32) -> *mut EeWonGstr {
     status_string(status) as *mut EeWonGstr
 }
 
@@ -687,9 +687,9 @@ pub(crate) fn route_op(op: crate::routelogic::EeWonRouteLogicOp, logic: isize, a
         R::ParserNum => {
             use crate::chatobj::EeWonChatParserNumber as N;
             crate::chatobj::with_parser(a, |cp| match b {
-                0 => cp.number(N::RoomFlags) as std::ffi::c_ulong as isize,
+                0 => cp.number(N::RoomFlags) as u32 as isize,
                 1 => cp.number(N::Command) as i32 as isize,
-                2 => cp.number(N::Duration) as std::ffi::c_ulong as isize,
+                2 => cp.number(N::Duration) as u32 as isize,
                 3 => cp.object(1),
                 4 => cp.object(0),
                 _ => 0,
@@ -777,18 +777,17 @@ fn dialog_input(logic: isize, k: usize, member: isize) -> Option<isize> {
 }
 
 /// The game's lobby dialog `d`'s Rust object (`None` outside the game, unregistered or not a lobby dialog).
-pub(crate) fn dialog_rust(d: isize) -> Option<isize> {
+pub(crate) fn dialog_rust(d: isize) -> Option<crate::lobbydlg::LobbyDlgRef> {
     if LOGIC_DIALOGS_AT.load(std::sync::atomic::Ordering::Acquire) == 0 || d == 0 || !is_game() {
         return None;
     }
-    let r = crate::lobbydlg::ee_won_lobbydlg_of(d as *const std::ffi::c_void) as isize;
-    (r != 0).then_some(r)
+    crate::lobbydlg::ee_won_lobbydlg_of(d as *const std::ffi::c_void)
 }
 
 /// `((LobbyRustDialog*)d)->LCall(call, a, b, c)` on the game's dialog `d` (`None` outside the game).
 fn dlg_call(d: isize, call: crate::lobbydlg::EeWonLobbyDlgCall, a: isize, b: isize, c: isize) -> Option<isize> {
-    let dlg = dialog_rust(d)? as *const crate::lobbydlg::EeWonLobbyDlg;
-    Some(crate::lobbydlg::ee_won_lobbydlg_call(dlg, call, a, b, c))
+    let dlg = dialog_rust(d)?;
+    Some(dlg.call(call, a, b, c))
 }
 
 /// DialogLogic's dialog texts (dlglogic.rs, in the game): the status dialog's texts and status, the OK/Cancel
@@ -885,7 +884,7 @@ pub(crate) fn lobby_op(
         L::ParserRoomFlags | L::ParserTarget | L::ParserCommand => {
             use crate::chatobj::EeWonChatParserNumber as N;
             crate::chatobj::with_parser(game(a)?, |cp| match op {
-                L::ParserRoomFlags => cp.number(N::RoomFlags) as std::ffi::c_ulong as isize,
+                L::ParserRoomFlags => cp.number(N::RoomFlags) as u32 as isize,
                 L::ParserTarget => cp.object(1),
                 _ => cp.number(N::Command) as i32 as isize,
             })

@@ -4,7 +4,6 @@
 //! draw), so the logic makes each read exactly where and as often as the original did.
 
 use std::ffi::c_void;
-use std::os::raw::c_long;
 
 /// `gWorld.mNumPlayers`.
 pub const EE_SCENARIO_READ_NUM_PLAYERS: u32 = 0;
@@ -133,7 +132,7 @@ pub trait Host {
         self.read4(op, a, b, 0, 0)
     }
     /// One write of a plan (`EE_SCENARIO_WRITE_*`) on player `player`.
-    fn write(&mut self, _op: u32, _player: c_long, _b: i64, _c: i64, _d: i64) {}
+    fn write(&mut self, _op: u32, _player: i32, _b: i64, _c: i64, _d: i64) {}
     /// A tile list the world makes (`EE_SCENARIO_TILES_*`), in its order.
     fn tiles(&mut self, _op: u32, _a: i32, _b: i32, _c: i32) -> Vec<(i32, i32)> {
         Vec::new()
@@ -148,71 +147,54 @@ pub trait Host {
     }
 }
 
-/// A tile list handed over by the host ([`Host::tiles`]): the C++ appends with [`ee_scenario_tiles_push`].
+/// A tile list handed over by the host ([`Host::tiles`]).
 pub struct EeScenarioTiles(pub Vec<(i32, i32)>);
 
-/// Appends tile (x, y) to a list the host is filling.
-///
-/// # Safety
-/// `list` must be the list a [`EeScenarioHost::tiles`] call handed over, during that call.
-pub unsafe fn ee_scenario_tiles_push(list: *mut EeScenarioTiles, x: i32, y: i32) {
-    // SAFETY: the caller's contract
-    unsafe { (*list).0.push((x, y)) }
-}
-
-/// The C ABI's host: a context and the read callback.
-#[repr(C)]
+/// The internal host table: a context and the operation callbacks.
 pub struct EeScenarioHost {
     pub ctx: *mut c_void,
-    pub read: unsafe extern "C" fn(ctx: *mut c_void, op: u32, a: i32, b: i32, c: i32, d: i32) -> i64,
-    /// TEST ONLY: [`Host::players`] (`players` null when `listed` is false).
-    pub players: unsafe extern "C" fn(
-        ctx: *mut c_void,
-        kind: i32,
-        single: bool,
-        result: i32,
-        listed: bool,
-        players: *const i32,
-        count: usize,
-        seed: u32,
-    ),
+    pub read: unsafe fn(ctx: *mut c_void, op: u32, a: i32, b: i32, c: i32, d: i32) -> i64,
+    /// TEST ONLY: [`Host::players`].
+    pub players: fn(kind: i32, single: bool, result: i32, players: Option<&[i32]>, seed: u32),
     /// [`Host::write`].
-    pub write: unsafe extern "C" fn(ctx: *mut c_void, op: u32, player: c_long, b: i64, c: i64, d: i64),
-    /// [`Host::tiles`]: the C++ fills `list` with [`ee_scenario_tiles_push`].
-    pub tiles: unsafe extern "C" fn(ctx: *mut c_void, op: u32, a: i32, b: i32, c: i32, list: *mut EeScenarioTiles),
+    pub write: unsafe fn(ctx: *mut c_void, op: u32, player: i32, b: i64, c: i64, d: i64),
+    /// [`Host::tiles`]: the host fills `list`.
+    pub tiles: fn(op: u32, a: i32, b: i32, c: i32, list: &mut EeScenarioTiles),
     /// [`Host::world`] (`args` six values).
-    pub world: unsafe extern "C" fn(ctx: *mut c_void, op: u32, args: *const i64) -> i64,
-    /// [`Host::object`]: the object's numbers, null for none.
-    pub object:
-        unsafe extern "C" fn(ctx: *mut c_void, index: i32) -> *const crate::scenario::fields::EeScenarioObjectFields,
+    pub world: unsafe fn(ctx: *mut c_void, op: u32, args: &[i64; 6]) -> i64,
+    /// [`Host::object`]: the object's numbers, `None` for none.
+    pub object: fn(index: i32) -> Option<crate::scenario::fields::EeScenarioObjectFields>,
+}
+
+impl EeScenarioHost {
+    fn call_read(&self, op: u32, a: i32, b: i32, c: i32, d: i32) -> i64 {
+        // SAFETY: the table's contract: `ctx` is live for the call that handed the table over
+        unsafe { (self.read)(self.ctx, op, a, b, c, d) }
+    }
+
+    fn call_world(&self, op: u32, args: [i64; 6]) -> i64 {
+        // SAFETY: as `call_read`
+        unsafe { (self.world)(self.ctx, op, &args) }
+    }
 }
 
 impl Host for EeScenarioHost {
     fn read4(&mut self, op: u32, a: i32, b: i32, c: i32, d: i32) -> i64 {
-        let (read, ctx) = (self.read, self.ctx);
-        // SAFETY: the table's contract: `ctx` is live for the call that handed the table over and `read` is callable
-        // with it
-        let mut cpp = |op: u32| unsafe { read(ctx, op, 0, 0, 0, 0) };
-        // the members the world views hold (unit_views.rs); the C++ answers the rest
+        let mut cpp = |op: u32| self.call_read(op, 0, 0, 0, 0);
+        // the members the world views hold (unit_views.rs); the host answers the rest
         #[cfg(not(test))]
-        // SAFETY: the C++ hands the table over inside its call on the simulation thread
-        if let Some(value) = unsafe { crate::scenario::unit_views::read(&mut cpp, op, a, b) } {
+        if let Some(value) = crate::scenario::unit_views::read(&mut cpp, op, a, b) {
             return value;
         }
         let _ = &mut cpp;
         // the sequences composed in Rust over the world channel's statements (read_compose.rs)
-        let world = self.world;
-        // SAFETY: as above; `args` lives through the call
-        let mut w = |op: u32, args: [i64; 6]| unsafe { world(ctx, op, args.as_ptr()) };
+        let mut w = |op: u32, args: [i64; 6]| self.call_world(op, args);
         // the world's members the views answer (world_views.rs read)
         #[cfg(not(test))]
         {
-            let object = self.object;
+            let object_fn = self.object;
             let mut unit = |id: i64| w(crate::scenario::read_compose::EE_SCENARIO_RX_UNIT, [id, 0, 0, 0, 0, 0]) as u64;
-            // SAFETY: as above: the table's object callback over its context
-            let object = |i: i32| unsafe { object(ctx, i) };
-            // SAFETY: as above
-            if let Some(value) = unsafe { crate::scenario::world_views::read(op, a, b, &mut unit, &object) } {
+            if let Some(value) = crate::scenario::world_views::read(op, a, b, &mut unit, &object_fn) {
                 return value;
             }
         }
@@ -222,60 +204,44 @@ impl Host for EeScenarioHost {
         if let Some(value) = crate::scenario::object_reads::compose(&mut w, op, a, b, c) {
             return value;
         }
-        // SAFETY: as above
-        unsafe { read(ctx, op, a, b, c, d) }
+        self.call_read(op, a, b, c, d)
     }
     fn players(&mut self, kind: i32, single: bool, result: i32, players: Option<&[i32]>, seed: u32) {
-        let (listed, at, count) = match players {
-            Some(p) => (true, p.as_ptr(), p.len()),
-            None => (false, std::ptr::null(), 0),
-        };
-        // SAFETY: as `read`; `at` points to `count` players for the call
-        unsafe { (self.players)(self.ctx, kind, single, result, listed, at, count, seed) }
+        (self.players)(kind, single, result, players, seed)
     }
-    fn write(&mut self, op: u32, player: c_long, b: i64, c: i64, d: i64) {
+    fn write(&mut self, op: u32, player: i32, b: i64, c: i64, d: i64) {
         if op == crate::scenario::create::EE_SCENARIO_WRITE_CREATE_UNIT {
             // the unit's statements composed in Rust (world_compose.rs create_unit) over the world's calls
-            let (world, ctx) = (self.world, self.ctx);
-            // SAFETY: as `read`; `args` lives through the call
-            let mut cpp = |op: u32, args: [i64; 6]| unsafe { world(ctx, op, args.as_ptr()) };
+            let mut cpp = |op: u32, args: [i64; 6]| self.call_world(op, args);
             crate::scenario::world_compose::create_unit(&mut cpp, player as i64, b, c != 0, d);
             return;
         }
-        let (world, ctx) = (self.world, self.ctx);
-        // SAFETY: as `read`; `args` lives through the call
-        let mut w = |op: u32, args: [i64; 6]| unsafe { world(ctx, op, args.as_ptr()) };
+        let mut w = |op: u32, args: [i64; 6]| self.call_world(op, args);
         if crate::scenario::read_compose::compose_write(&mut w, op, b, c) {
             return;
         }
         // the player's plain members the records take (world_views.rs write)
         #[cfg(not(test))]
-        // SAFETY: as `read`
-        if unsafe { crate::scenario::world_views::write(op, player as i64, b, c) } {
+        if crate::scenario::world_views::write(op, player as i64, b, c) {
             return;
         }
-        // SAFETY: as `read`
+        // SAFETY: as `call_read`
         unsafe { (self.write)(self.ctx, op, player, b, c, d) }
     }
     fn tiles(&mut self, op: u32, a: i32, b: i32, c: i32) -> Vec<(i32, i32)> {
         // the lists composed in Rust (object_reads.rs): the side and corner lists ee_sim units', the others the
         // world channel's statements
-        let (world, ctx) = (self.world, self.ctx);
-        // SAFETY: as `read`; `args` lives through the call
-        let mut w = |op: u32, args: [i64; 6]| unsafe { world(ctx, op, args.as_ptr()) };
+        let mut w = |op: u32, args: [i64; 6]| self.call_world(op, args);
         if let Some(list) = crate::scenario::object_reads::tiles(&mut w, op, a, b, c) {
             return list;
         }
         let mut list = EeScenarioTiles(Vec::new());
-        // SAFETY: as `read`; `list` lives through the call
-        unsafe { (self.tiles)(self.ctx, op, a, b, c, &mut list) };
+        (self.tiles)(op, a, b, c, &mut list);
         list.0
     }
     fn world(&mut self, op: u32, args: [i64; 6]) -> i64 {
-        let (world, ctx) = (self.world, self.ctx);
-        // SAFETY: as `read`; `args` lives through the call
-        let mut cpp = |op: u32, args: [i64; 6]| unsafe { world(ctx, op, args.as_ptr()) };
-        // the statement sequences composed in Rust (world_compose.rs, ca_compose.rs, ai_store.rs); the C++'s the rest
+        let mut cpp = |op: u32, args: [i64; 6]| self.call_world(op, args);
+        // the statement sequences composed in Rust (world_compose.rs, ca_compose.rs, ai_store.rs); the host's the rest
         if let Some(value) = crate::scenario::ca_compose::compose(&mut cpp, op, args) {
             return value;
         }
@@ -291,7 +257,6 @@ impl Host for EeScenarioHost {
         cpp(op, args)
     }
     fn object(&mut self, index: i32) -> Option<crate::scenario::fields::EeScenarioObjectFields> {
-        // SAFETY: as `read`; a non-null answer points to the live object's numbers, copied at once
-        unsafe { (self.object)(self.ctx, index).as_ref().copied() }
+        (self.object)(index)
     }
 }

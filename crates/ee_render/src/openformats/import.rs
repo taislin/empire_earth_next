@@ -15,8 +15,8 @@ use ee_base::math::types::{Ge3DPoint, GeVector};
 use ee_base::png::{fail, Failure};
 
 /// `kErrorOK` and `kErrorFailed` (`LowLevelEngineCore.h`).
-const OK: std::ffi::c_long = 0;
-const FAILED: std::ffi::c_long = 9;
+const OK: i32 = 0;
+const FAILED: i32 = 9;
 
 fn f32r(v: f64) -> f32 {
     v as f32

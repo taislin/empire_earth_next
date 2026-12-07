@@ -9,27 +9,27 @@
 //! The values stay as the C++ kept them; the C++'s accessors (EECPExperiment, EECPPersonality, EECPCheats,
 //! EECPDemandSplitOn) ask here.
 
-use std::ffi::{c_char, c_long, CString};
+use std::ffi::{CStr, CString};
 use std::sync::OnceLock;
 
 /// The cheats' names in their bits' order (gameoptions.yaml ai_cheats; EERules.cpp kEEAICheatNames)
 pub const CHEAT_NAMES: [&str; 7] = ["cost", "reveal", "epochs", "extra", "popband", "catchup", "retire"];
 /// `kAICheatAll`
-pub const CHEAT_ALL: c_long = 127;
+pub const CHEAT_ALL: i32 = 127;
 
 /// The parsed lists.
 #[derive(Debug, Default, PartialEq)]
 pub struct Switches {
     /// personalities' positions in the rules
-    pub personalities: Vec<c_long>,
+    pub personalities: Vec<i32>,
     pub demand: Vec<bool>,
-    pub cheats: Vec<c_long>,
+    pub cheats: Vec<i32>,
     /// each player's set as ",a,b," (NUL-terminated for the C++)
     pub experiments: Vec<CString>,
 }
 
 /// `EEAICheatBit` (0: not a cheat's name)
-pub fn cheat_bit(name: &str) -> c_long {
+pub fn cheat_bit(name: &str) -> i32 {
     CHEAT_NAMES.iter().position(|n| *n == name).map_or(0, |i| 1 << i)
 }
 
@@ -45,7 +45,7 @@ pub fn parse(
     demand: Option<&str>,
     cheats: Option<&str>,
     experiments: Option<&str>,
-    find: &mut dyn FnMut(&str) -> c_long,
+    find: &mut dyn FnMut(&str) -> i32,
     warn: &mut dyn FnMut(String),
 ) -> Switches {
     let mut s = Switches::default();
@@ -64,7 +64,7 @@ pub fn parse(
     }
     if let Some(sets) = cheats.filter(|v| !v.is_empty()) {
         for set in pieces(sets, '/') {
-            let mut bits: c_long = 0;
+            let mut bits: i32 = 0;
             for name in pieces(set, ',') {
                 let bit = if name == "all" { CHEAT_ALL } else { cheat_bit(name) };
                 if bit == 0 && name != "none" && !name.is_empty() {
@@ -110,23 +110,11 @@ fn env(name: &str) -> Option<String> {
 
 /// Reads the switches from the environment (once; later calls do nothing). `find` gives a personality's position
 /// in the rules (-1: unknown), `out` writes a line to the game's debug output.
-///
-/// # Safety
-/// `find` and `out` are callable with a NUL-terminated string.
-pub unsafe fn ee_ai_switches_init(
-    find: unsafe extern "C" fn(*const c_char) -> c_long,
-    out: unsafe extern "C" fn(*const c_char),
-) {
+pub fn init(mut find: impl FnMut(&str) -> i32, mut out: impl FnMut(&CStr)) {
     SWITCHES.get_or_init(|| {
-        let mut find = |name: &str| {
-            let c = CString::new(name).unwrap_or_default();
-            // SAFETY: the caller's contract
-            unsafe { find(c.as_ptr()) }
-        };
         let mut warn = |line: String| {
             let c = CString::new(line).unwrap_or_default();
-            // SAFETY: the caller's contract
-            unsafe { out(c.as_ptr()) }
+            out(&c);
         };
         parse(
             env("EE_AI_PERSONALITY").as_deref(),
@@ -145,10 +133,10 @@ pub fn experiment_of(id: u64, name: &str) -> bool {
 }
 
 /// `EECPExperimentNames`: the player's set as ",a,b," ("-": none or empty); the text lives as long as the game.
-pub fn ee_ai_switch_experiment_names(id: u64) -> *const c_char {
+pub fn experiment_names(id: u64) -> &'static CStr {
     match pick(&switches().experiments, id) {
-        Some(set) if set.as_bytes().len() > 2 => set.as_ptr(),
-        _ => c"-".as_ptr(),
+        Some(set) if set.as_bytes().len() > 2 => set.as_c_str(),
+        _ => c"-",
     }
 }
 
@@ -158,17 +146,17 @@ pub fn ee_ai_switch_demand(id: u64) -> i32 {
 }
 
 /// `EE_AI_PERSONALITY`'s position for the player (-1: not set).
-pub fn ee_ai_switch_personality(id: u64) -> c_long {
+pub fn ee_ai_switch_personality(id: u64) -> i32 {
     pick(&switches().personalities, id).copied().unwrap_or(-1)
 }
 
 /// `EE_AI_CHEATS`'s set for the player (`kAICheatAll` when not set).
-pub fn ee_ai_switch_cheats(id: u64) -> c_long {
+pub fn ee_ai_switch_cheats(id: u64) -> i32 {
     pick(&switches().cheats, id).copied().unwrap_or(CHEAT_ALL)
 }
 
 /// The cheats of `bits` by name
-pub fn cheat_names(bits: c_long) -> String {
+pub fn cheat_names(bits: i32) -> String {
     let names: Vec<&str> = (0..CHEAT_NAMES.len()).filter(|i| bits & (1 << i) != 0).map(|i| CHEAT_NAMES[i]).collect();
     if names.is_empty() {
         "none".to_string()

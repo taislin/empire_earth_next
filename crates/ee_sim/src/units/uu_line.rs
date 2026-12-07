@@ -8,8 +8,6 @@
 // `c_long` is 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use std::os::raw::{c_long, c_ulong};
-
 use crate::app::capture_record::Record;
 use crate::combat::geometry::{
     tile_line, weapon_height, EeCombatWeaponIn, EE_COMBAT_WEAPON_KIND_BARE, EE_COMBAT_WEAPON_KIND_BOX,
@@ -141,23 +139,17 @@ fn start_height<H: LfHost + ?Sized>(h: &mut H, unit: u64, bare: bool) -> f32 {
     } else {
         let model = op(h, EE_UNITS_LF_MODEL, unit) as u64;
         let list = h.lf(EE_UNITS_LF_TAG_LIST, model, complex, 0, 0, &mut [0.0; 4]) as u64;
-        let frame = op(h, EE_UNITS_LF_FRAME, complex) as c_ulong;
-        let index = op(h, EE_UNITS_LF_WEAPON_INDEX, complex) as c_ulong;
+        let frame = op(h, EE_UNITS_LF_FRAME, complex) as u32;
+        let index = op(h, EE_UNITS_LF_WEAPON_INDEX, complex) as u32;
         i.list_present = i32::from(list != 0);
         i.scale = opf(h, EE_UNITS_LF_SCALE, complex, 0);
         let mut point = 0u64;
-        if op(h, EE_UNITS_LF_NUM_PARTS, model) as c_ulong > 0 {
+        if op(h, EE_UNITS_LF_NUM_PARTS, model) as u32 > 0 {
             i.kind = EE_COMBAT_WEAPON_KIND_TURRET;
-            let mut part: c_ulong = 0;
-            let found = h.lf(
-                EE_UNITS_LF_FIND_TURRET,
-                model,
-                list,
-                index as i64,
-                &mut part as *mut c_ulong as i64,
-                &mut [0.0; 4],
-            );
-            if found as c_long == 0 {
+            let mut part: u32 = 0;
+            let found =
+                h.lf(EE_UNITS_LF_FIND_TURRET, model, list, index as i64, &mut part as *mut u32 as i64, &mut [0.0; 4]);
+            if found as i32 == 0 {
                 i.turret = 1;
                 i.yaw = opf(h, EE_UNITS_LF_TURRET_ANGLE, complex, part as i64);
             }
@@ -214,7 +206,7 @@ fn target_top<H: LfHost + ?Sized>(h: &mut H, target: u64) -> EeCombatTargetTop {
     if complex == 0 {
         return t;
     }
-    let frame = op(h, EE_UNITS_LF_FRAME, complex) as c_ulong;
+    let frame = op(h, EE_UNITS_LF_FRAME, complex) as u32;
     t.present = 1;
     let model = op(h, EE_UNITS_LF_MODEL, target) as u64;
     let mut top = [0.0f32; 3];
@@ -222,8 +214,8 @@ fn target_top<H: LfHost + ?Sized>(h: &mut H, target: u64) -> EeCombatTargetTop {
     t.box_top = top[2];
     t.scale = opf(h, EE_UNITS_LF_STATS_SCALE, target, 0);
     t.built = i32::from(op(h, EE_UNITS_LF_BUILT, complex) != 0);
-    t.hit_points = op(h, EE_UNITS_LF_HIT_POINTS, complex) as c_long as i32;
-    t.max_hit_points = op(h, EE_UNITS_LF_MAX_HIT_POINTS, complex) as c_long as i32;
+    t.hit_points = op(h, EE_UNITS_LF_HIT_POINTS, complex) as i32 as i32;
+    t.max_hit_points = op(h, EE_UNITS_LF_MAX_HIT_POINTS, complex) as i32 as i32;
     t.z = opf(h, EE_UNITS_LF_Z, complex, 0);
     t
 }
@@ -262,7 +254,7 @@ pub fn line_to_unit_blocked<H: LfHost + ?Sized>(h: &mut H, unit: u64, target: u6
         to_x: op(h, EE_UNITS_LF_TILE_X, target) as i32,
         to_y: op(h, EE_UNITS_LF_TILE_Y, target) as i32,
         skips_check: op(h, EE_UNITS_LF_SKIPS_CHECK, unit) as i32,
-        target_alive: i32::from(op(h, EE_UNITS_LF_HIT_POINTS, target) as c_long > 0),
+        target_alive: i32::from(op(h, EE_UNITS_LF_HIT_POINTS, target) as i32 > 0),
         bare: op(h, EE_UNITS_LF_MELEE, unit) as i32,
     };
     let mut line = Line { h, unit, target, blocker: None };
@@ -308,14 +300,13 @@ pub(crate) mod game {
 
     impl LfHost for Game {
         fn lf(&mut self, op: i32, a: u64, b: u64, c: i64, d: i64, f: &mut [f32; 4]) -> i64 {
-            // SAFETY (both): inside the C++ call that handed over its live objects (the stats' wonder set: its record,
-            // units round 15)
-            if op == crate::units::uu_fill::EE_UNITS_LF_ALLIED {
-                // unit `a`'s player not at war with unit `b`'s
-                return i64::from(unsafe { crate::units::cu_view::units_enemy_state(a, b) } == 0);
-            }
+            // SAFETY: inside the C++ call that handed over its live objects
             unsafe {
                 match op {
+                    crate::units::uu_fill::EE_UNITS_LF_ALLIED => {
+                        // unit `a`'s player not at war with unit `b`'s
+                        i64::from(crate::units::cu_view::units_enemy_state(a, b) == 0)
+                    }
                     crate::units::uu_fill::EE_UNITS_LF_WONDER_SET => {
                         (*crate::units::rec::stats(a)).mWonderUnitSet as i64
                     }
@@ -346,25 +337,13 @@ pub(crate) mod game {
     }
 
     /// `EEIsLineToUnitBlocked`: `blocker` written only when a tile was asked; `x`, `y` the last tile reached.
-    ///
-    /// # Safety
-    /// `blocker` points to a pointer, `x` and `y` to longs.
-    pub unsafe fn ee_units_lf_line_blocked(
-        unit: u64,
-        target: u64,
-        blocker: *mut u64,
-        x: *mut c_long,
-        y: *mut c_long,
-    ) -> u8 {
+    pub fn ee_units_lf_line_blocked(unit: u64, target: u64, blocker: &mut u64, x: &mut i32, y: &mut i32) -> u8 {
         let (blocked, wall, last_x, last_y) = line_to_unit_blocked(&mut Game, unit, target);
-        // SAFETY: the caller's contract
-        unsafe {
-            if let Some(w) = wall {
-                *blocker = w;
-            }
-            *x = last_x as c_long;
-            *y = last_y as c_long;
+        if let Some(w) = wall {
+            *blocker = w;
         }
+        *x = last_x as i32;
+        *y = last_y as i32;
         u8::from(blocked)
     }
 }

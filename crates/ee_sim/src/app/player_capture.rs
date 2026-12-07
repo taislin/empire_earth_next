@@ -4,15 +4,12 @@
 //! the player holds (the statistics, the events, the queue).
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong are 32 bits on Windows, 64 on LP64
 
-use std::os::raw::{c_long, c_ulong};
-
 use crate::app::capture;
 use crate::units::player::ee_units_queued_digest;
 use crate::units::player_events::{ee_units_events_digest, EeUnitsPlayerEvents};
 use crate::units::player_stats::EeUnitsPlayerStats;
 use crate::world::view::PlayerView;
 use crate::world::WorldRead;
-use crate::world_field;
 
 /// The FNV-1a of the C++ digest (`EEPlayerDigest`).
 pub struct Digest(pub u64);
@@ -36,7 +33,7 @@ impl Digest {
 
 /// The statistics' digest: the end time, then every series but the local player's reports (0x14, 0x15, kept by the
 /// wall clock): its maximum, history flag, point count and points.
-pub fn statistics_digest(stats: &EeUnitsPlayerStats, end_time: c_ulong) -> u64 {
+pub fn statistics_digest(stats: &EeUnitsPlayerStats, end_time: u32) -> u64 {
     let mut d = Digest::default();
     d.u32(end_time as u32);
     for (s, series) in stats.series.iter().enumerate().take(31) {
@@ -65,42 +62,39 @@ fn put_hash(out: &mut Vec<u8>, h: u64) {
 
 /// The plain members' digest (the C++'s order).
 fn fields_digest(p: &PlayerView) -> u64 {
-    let f = p.fields();
+    let f = &p.player().fields;
     let mut d = Digest::default();
-    let hack: c_ulong = world_field!(f, mHackUnitClass);
-    d.u32(hack as u32);
-    d.f32(world_field!(f, mConversionFactor));
-    d.f32(world_field!(f, mTributeFee));
-    let starting: c_long = world_field!(f, mMaxStartingCitizens);
-    d.u32(starting as u32);
-    let damage: [c_long; 17] = world_field!(f, mDamageFrom);
-    for v in damage {
+    d.u32(f.mHackUnitClass as u32);
+    d.f32(f.mConversionFactor);
+    d.f32(f.mTributeFee);
+    d.u32(f.mMaxStartingCitizens as u32);
+    for v in f.mDamageFrom {
         d.u32(v as u32);
     }
-    let longs: [c_long; 9] = [
-        world_field!(f, mNumAttacks),
-        world_field!(f, mHeroLimit),
-        world_field!(f, mMiningLimit),
-        world_field!(f, mLAF0),
-        world_field!(f, mShareBonus),
-        world_field!(f, mPopulationLimitBonus),
-        world_field!(f, mNumHeroes),
-        world_field!(f, mNumHeroesInProduction),
-        world_field!(f, mNumTeleporters),
+    let longs = [
+        f.mNumAttacks,
+        f.mHeroLimit,
+        f.mMiningLimit,
+        f.mLAF0,
+        f.mShareBonus,
+        f.mPopulationLimitBonus,
+        f.mNumHeroes,
+        f.mNumHeroesInProduction,
+        f.mNumTeleporters,
     ];
     for v in longs {
         d.u32(v as u32);
     }
-    let bools: [bool; 9] = [
-        world_field!(f, mAreaConversion),
-        world_field!(f, mBB42),
-        world_field!(f, mBB44),
-        world_field!(f, mInstantBuild),
-        world_field!(f, mHealsUnits),
-        world_field!(f, mBehindFirewall),
-        world_field!(f, mEarthquakeShaken),
-        world_field!(f, mShiftMode),
-        world_field!(f, mJITManufacturing),
+    let bools = [
+        f.mAreaConversion,
+        f.mBB42,
+        f.mBB44,
+        f.mInstantBuild,
+        f.mHealsUnits,
+        f.mBehindFirewall,
+        f.mEarthquakeShaken,
+        f.mShiftMode,
+        f.mJITManufacturing,
     ];
     for v in bools {
         d.u32(v as u32);
@@ -117,7 +111,7 @@ pub unsafe fn ee_app_capture_player_state(
     player: u64,
     game_time: u32,
     stats: *const EeUnitsPlayerStats,
-    end_time: c_ulong,
+    end_time: u32,
     events: *const EeUnitsPlayerEvents,
 ) {
     if !capture::ee_app_capture_active() {
@@ -125,31 +119,21 @@ pub unsafe fn ee_app_capture_player_state(
     }
     // the economy's records (PLEC) come from this thread (player_econ.rs)
     crate::units::player_econ::note_capture_thread();
-    // SAFETY: the caller holds the player
-    let token = unsafe { WorldRead::begin() };
-    let Some(p) = (unsafe { PlayerView::of(&token, player) }) else { return };
     let mut r = Vec::new();
-    let id: c_ulong = world_field!(p.rts(), mPlayerID);
-    put(&mut r, id as u32);
+    let token = WorldRead::begin();
+    let Some(p) = PlayerView::of(&token, player) else { return };
+    let pl = p.player();
+    put(&mut r, pl.rts.mPlayerID as u32);
     put(&mut r, game_time);
-    // SAFETY (each): the player's live Rust objects
-    put_hash(&mut r, statistics_digest(unsafe { &*stats }, end_time));
-    put_hash(&mut r, unsafe { ee_units_events_digest(events) });
-    let queued = world_field!(p.fields(), mQueued);
-    put_hash(&mut r, unsafe { ee_units_queued_digest(queued) });
+    put_hash(&mut r, statistics_digest(&*stats, end_time));
+    put_hash(&mut r, ee_units_events_digest(&*events));
+    put_hash(&mut r, ee_units_queued_digest(&pl.fields.mQueued));
     put_hash(&mut r, fields_digest(&p));
-    let s = p.saved();
-    let caps: [c_long; 7] = world_field!(s, mResourceCaps);
-    for v in &caps[2..7] {
+    let s = &pl.saved;
+    for v in &s.mResourceCaps[2..7] {
         put(&mut r, *v as u32);
     }
-    let counts: [c_long; 5] = [
-        world_field!(s, mPopulationCount),
-        world_field!(s, mEndOfGameCount),
-        world_field!(s, mNumVitalBuildings),
-        world_field!(s, mNumCapitols),
-        world_field!(s, mPopLimit),
-    ];
+    let counts = [s.mPopulationCount, s.mEndOfGameCount, s.mNumVitalBuildings, s.mNumCapitols, s.mPopLimit];
     for v in counts {
         put(&mut r, v as u32);
     }

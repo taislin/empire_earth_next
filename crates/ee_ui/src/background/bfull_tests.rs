@@ -32,11 +32,11 @@ struct Log<'a> {
     out: &'a mut Vec<String>,
     texture: UiRect,
     fade: f32,
-    result: c_long,
+    result: i32,
 }
 
 impl FullHost for Log<'_> {
-    fn draw(&mut self, index: c_ulong, tile: UiRect, clipped: UiRect) -> c_long {
+    fn draw(&mut self, index: u32, tile: UiRect, clipped: UiRect) -> i32 {
         self.out.push(format!(
             "  bitmap {index} stretch {} / {} / {}",
             rect_text(&tile),

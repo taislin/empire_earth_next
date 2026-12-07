@@ -206,7 +206,7 @@ fn tab(h: &mut dyn SeHost, method: u32, arg: u32) {
 }
 
 /// One of the editor's events; `None` for another form's. Every handler answers `kErrorOK`.
-pub fn dispatch(h: &mut dyn SeHost, event: u32) -> Option<core::ffi::c_long> {
+pub fn dispatch(h: &mut dyn SeHost, event: u32) -> Option<i32> {
     match event {
         EE_SCREENS_SE_SHOW_TAB => {
             let id = h.call(EE_SCREENS_SE_OP_ENTITY_ID, 0, 0);
@@ -293,7 +293,7 @@ pub fn dispatch(h: &mut dyn SeHost, event: u32) -> Option<core::ffi::c_long> {
             h.call(EE_SCREENS_SE_OP_HOME_ROTATION, 0, 0);
         }
         EE_SCREENS_SE_OPEN_CIV_BUILDER => {
-            return Some(h.call(EE_SCREENS_SE_OP_OPEN_CIV_BUILDER, 0, 0) as i32 as core::ffi::c_long);
+            return Some(h.call(EE_SCREENS_SE_OP_OPEN_CIV_BUILDER, 0, 0) as i32);
         }
         EE_SCREENS_SE_LOAD_TRIGGERS_ONLY => {
             h.call(EE_SCREENS_SE_OP_LOAD_TRIGGERS, 0, 0);

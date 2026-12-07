@@ -6,8 +6,6 @@
 // the logic is the game's hosts (absent from the crate's own tests)
 #![cfg_attr(test, allow(dead_code))]
 
-use core::ffi::c_long;
-
 use crate::lle_cpp::{
     Cpp, EeUiShimF32Out as F32Out, EeUiShimPtrOut as PtrOut, EeUiShimText as Text, EeUiShimULongOut as ULongOut,
     HostArgs,
@@ -149,7 +147,7 @@ pub(crate) fn new_lock<C: Cpp + ?Sized>(c: &mut C, line: u32) -> usize {
 /// # Safety
 /// The C++ class's host contract: `obj` its live object, `f` the live floats its op reads and writes.
 #[cfg(not(test))]
-pub unsafe extern "C" fn ee_ui_manager_host(
+pub unsafe fn ee_ui_manager_host(
     obj: *mut core::ffi::c_void,
     op: crate::obj::EeUiOp,
     a: isize,
@@ -195,7 +193,7 @@ pub(crate) fn event_call<C: Cpp + ?Sized>(c: &mut C, h: &HostArgs) -> Option<isi
 /// # Safety
 /// The C++ class's host contract: `obj` its live object, `f` the live floats its op reads and writes.
 #[cfg(not(test))]
-pub unsafe extern "C" fn ee_ui_event_host(
+pub(crate) unsafe fn ee_ui_event_host(
     obj: *mut core::ffi::c_void,
     op: crate::obj::EeUiOp,
     a: isize,
@@ -243,7 +241,7 @@ pub(crate) fn load_database<C: Cpp + ?Sized>(c: &mut C, m: usize, path: usize, d
         if file == 0 {
             c.es_verify(file_line, Text::of(b"theDbFile != NULL"));
         }
-        let created: c_long = match table {
+        let created: i32 = match table {
             0 => c.db_fonts(file, m),
             1 => c.db_forms(file, m),
             2 => c.db_backgrounds(file),
@@ -320,20 +318,16 @@ pub unsafe fn ee_ui_manager_load_database(
 /// # Safety
 /// `manager` is the live manager `ee_ui_manager_new` made.
 #[cfg(not(test))]
-pub unsafe fn ee_ui_manager_start(manager: *const crate::managerobj::EeUiManager) {
+pub unsafe fn ee_ui_manager_start(manager: &crate::managerobj::EeUiManager) {
     use crate::managerobj::{ee_ui_manager_call, EeUiManagerCall};
     // SAFETY: the contract
     unsafe { ee_ui_manager_call(manager, EeUiManagerCall::Init, 0, 0, 0, core::ptr::null_mut()) };
     fetch_mouse_buttons(&mut crate::lle_cpp::Ffi);
 }
 
-/// The destructor: the Rust manager released and freed, then the database's tables deleted.
-///
-/// # Safety
-/// `manager` came from `ee_ui_manager_new` (or is NULL) and is not used again.
+/// The destructor: the Rust manager released and unregistered, then the database's tables deleted.
 #[cfg(not(test))]
-pub unsafe fn ee_ui_manager_destroy(manager: *mut crate::managerobj::EeUiManager) {
-    // SAFETY: the contract
+pub fn ee_ui_manager_destroy(manager: &crate::managerobj::EeUiManager) {
     crate::managerobj::ee_ui_manager_free(manager);
     remove_database(&mut crate::lle_cpp::Ffi);
 }
@@ -342,7 +336,7 @@ pub unsafe fn ee_ui_manager_destroy(manager: *mut crate::managerobj::EeUiManager
 static MOUSE_LEFT_HANDED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// `UIManager::sMouseLeftHanded`.
-pub fn ee_ui_mouse_left_handed() -> bool {
+pub(crate) fn ee_ui_mouse_left_handed() -> bool {
     MOUSE_LEFT_HANDED.load(core::sync::atomic::Ordering::Relaxed)
 }
 

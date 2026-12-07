@@ -10,30 +10,27 @@
 //! Integer arithmetic follows the C++'s mixed `long`/`unsigned long` conversions (`-fwrapv`), floats the same `f32`
 //! operations in the same order.
 
-use core::ffi::{c_long, c_ulong};
-
 use crate::rect::{um_floor, UiPoint, UiRect};
 
 /// `UISlider`'s members in their C++ order (the record starts at `mThumbRectangle`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct SliderFields {
     pub thumb: UiRect,
     pub copied_thumb: UiRect,
     /// `GEBitmap*`, C++'s (never touched here).
     pub thumb_bitmap: usize,
-    pub style: c_ulong,
+    pub style: u32,
     pub pixels_per_unit: f32,
     pub units_per_pixel: f32,
-    pub current: c_long,
-    pub page_size: c_ulong,
-    pub range: c_long,
-    pub min_range: c_long,
-    pub max_range: c_long,
-    pub min_pixel: c_long,
-    pub max_pixel: c_long,
-    pub max_thumb_pixel: c_long,
-    pub drag_offset: c_long,
+    pub current: i32,
+    pub page_size: u32,
+    pub range: i32,
+    pub min_range: i32,
+    pub max_range: i32,
+    pub min_pixel: i32,
+    pub max_pixel: i32,
+    pub max_thumb_pixel: i32,
+    pub drag_offset: i32,
     pub is_dragging: bool,
 }
 
@@ -48,19 +45,19 @@ pub trait SliderHost {
     /// The virtual `SetDirty(true)`.
     fn set_dirty(&mut self);
     /// The virtual `ChangeRange(value)` (the base sets `mCurrentRangeValue` and fires the range-changed trigger).
-    fn change_range(&mut self, value: c_ulong);
+    fn change_range(&mut self, value: u32);
     /// `UIControl::SetLocation(at)` (non-virtual: moves `mRectangle`, dirties the control).
     fn base_set_location(&mut self, at: UiPoint);
 }
 
 impl SliderFields {
     /// `GetCurrentPoint`: the pixel of a point along the track.
-    pub fn current_point(&self, p: UiPoint) -> c_long {
+    pub fn current_point(&self, p: UiPoint) -> i32 {
         um_floor(if self.style == 1 { p.y } else { p.x })
     }
 
     /// `SetCurrentPoint`: puts a track pixel into the point's coordinate along the track.
-    pub fn set_current_point(&self, point: c_long, out: &mut UiPoint) {
+    pub fn set_current_point(&self, point: i32, out: &mut UiPoint) {
         if self.style == 1 {
             out.y = point as f32;
         } else {
@@ -69,7 +66,7 @@ impl SliderFields {
     }
 
     /// `GetLocFromRange`: the thumb's top-left for a value (across the track: the control's left or top).
-    pub fn loc_from_range(&self, rectangle: &UiRect, value: c_long, out: &mut UiPoint) {
+    pub fn loc_from_range(&self, rectangle: &UiRect, value: i32, out: &mut UiPoint) {
         let point = um_floor(value.wrapping_sub(self.min_range) as f32 * self.pixels_per_unit + self.min_pixel as f32);
         self.set_current_point(point, out);
         if self.style == 0 {
@@ -80,7 +77,7 @@ impl SliderFields {
     }
 
     /// `GetRangeFromLoc`: the value for a thumb position, exactly the minimum and maximum at the track's ends.
-    pub fn range_from_loc(&self, at: UiPoint) -> c_ulong {
+    pub fn range_from_loc(&self, at: UiPoint) -> u32 {
         let point = self.current_point(at);
         let value = if point == self.max_thumb_pixel {
             self.max_range as f32
@@ -89,7 +86,7 @@ impl SliderFields {
         } else {
             point.wrapping_sub(self.min_pixel) as f32 * self.units_per_pixel + self.min_range as f32
         };
-        um_floor(value) as c_ulong
+        um_floor(value) as u32
     }
 
     /// The thumb rectangle at a new top-left, keeping its size.
@@ -131,7 +128,7 @@ impl SliderFields {
 /// The constructor's part after `UIControl`'s: style, track pixels and the square thumb at the control's top-left.
 /// The C++ then makes the thumb bitmap for [`SliderFields::thumb`], calls [`set_range`]`(0, 0)` and zeroes the page
 /// size.
-pub fn init(f: &mut SliderFields, rectangle: &UiRect, style: c_ulong) {
+pub fn init(f: &mut SliderFields, rectangle: &UiRect, style: u32) {
     f.style = style;
     f.is_dragging = false;
     f.current = 0;
@@ -162,16 +159,16 @@ pub fn button_up(h: &mut impl SliderHost, mouse: UiPoint) {
 }
 
 /// `DecrementByPageSize`: a page down, stopping at the minimum.
-pub fn decrement_by_page_size(h: &mut impl SliderHost) {
+pub(crate) fn decrement_by_page_size(h: &mut impl SliderHost) {
     let f = h.load();
-    let value = (f.current as c_ulong).wrapping_sub(f.page_size) as c_long;
+    let value = (f.current as u32).wrapping_sub(f.page_size) as i32;
     set_current_range_value(h, if value <= f.min_range { f.min_range } else { value });
 }
 
 /// `IncrementByPageSize`: a page up, stopping at the maximum.
-pub fn increment_by_page_size(h: &mut impl SliderHost) {
+pub(crate) fn increment_by_page_size(h: &mut impl SliderHost) {
     let f = h.load();
-    let value = (f.current as c_ulong).wrapping_add(f.page_size) as c_long;
+    let value = (f.current as u32).wrapping_add(f.page_size) as i32;
     set_current_range_value(h, if value >= f.max_range { f.max_range } else { value });
 }
 
@@ -205,7 +202,7 @@ pub fn mouse_move(h: &mut impl SliderHost, at: UiPoint) {
 }
 
 /// `SetCurrentRangeValue`: the value clamped to the range, the thumb moved to match.
-pub fn set_current_range_value(h: &mut impl SliderHost, value: c_long) {
+pub(crate) fn set_current_range_value(h: &mut impl SliderHost, value: i32) {
     let f = h.load();
     let mut location = f.thumb.top_left();
     let value = if value < f.min_range {
@@ -219,7 +216,7 @@ pub fn set_current_range_value(h: &mut impl SliderHost, value: c_long) {
         return;
     }
     h.set_dirty();
-    h.change_range(value as c_ulong);
+    h.change_range(value as u32);
     let mut f = h.load();
     if f.current == f.min_range {
         f.set_current_point(f.min_pixel, &mut location);
@@ -250,20 +247,20 @@ pub fn set_location(h: &mut impl SliderHost, at: UiPoint) -> f32 {
 }
 
 /// `SetRange`: the value range, the pixel scale, and the current value clamped into the new range.
-pub fn set_range(h: &mut impl SliderHost, min: c_ulong, max: c_ulong) {
+pub fn set_range(h: &mut impl SliderHost, min: u32, max: u32) {
     let mut f = h.load();
-    if min == f.min_range as c_ulong && max == f.max_range as c_ulong {
+    if min == f.min_range as u32 && max == f.max_range as u32 {
         return;
     }
-    f.min_range = min as c_long;
-    f.max_range = max as c_long;
-    f.range = max.wrapping_sub(min) as c_long;
+    f.min_range = min as i32;
+    f.max_range = max as i32;
+    f.range = max.wrapping_sub(min) as i32;
     f.scale();
     h.store(&f);
-    if f.current < min as c_long {
-        set_current_range_value(h, min as c_long);
-    } else if f.current > max as c_long {
-        set_current_range_value(h, max as c_long);
+    if f.current < min as i32 {
+        set_current_range_value(h, min as i32);
+    } else if f.current > max as i32 {
+        set_current_range_value(h, max as i32);
     }
 }
 
@@ -298,8 +295,8 @@ mod tests {
         fn set_dirty(&mut self) {
             self.log.push("  dirty 1".into());
         }
-        fn change_range(&mut self, value: c_ulong) {
-            self.f.current = value as c_long;
+        fn change_range(&mut self, value: u32) {
+            self.f.current = value as i32;
             self.log.push(format!("  fire 3e8 current {}", self.f.current));
         }
         fn base_set_location(&mut self, at: UiPoint) {
@@ -379,7 +376,7 @@ mod tests {
             match t[0] {
                 "new" => {
                     out.push(line.to_string());
-                    let style: c_ulong = t[3].parse().unwrap();
+                    let style: u32 = t[3].parse().unwrap();
                     let rect = UiRect::new(fx(t[5]), fx(t[6]), fx(t[7]), fx(t[8]));
                     let mut f = Fake { f: blank(), rect, log: Vec::new() };
                     init(&mut f.f, &rect, style);
@@ -425,7 +422,7 @@ mod tests {
                         }
                         "loc" => {
                             // "op loc V -> X Y; range X Y -> N": recomputed, so the line itself is the check
-                            let v: c_long = t[2].parse().unwrap();
+                            let v: i32 = t[2].parse().unwrap();
                             let mut p = UiPoint { x: -1.0, y: -1.0 };
                             f.f.loc_from_range(&f.rect, v, &mut p);
                             let q = UiPoint { x: fx(t[7]), y: fx(t[8]) };
@@ -453,7 +450,7 @@ mod tests {
         }
     }
 
-    fn sample(style: c_ulong) -> Fake {
+    fn sample(style: u32) -> Fake {
         let rect = if style == 0 { UiRect::new(10.0, 20.0, 129.0, 39.0) } else { UiRect::new(10.0, 20.0, 29.0, 139.0) };
         let mut f = Fake { f: blank(), rect, log: Vec::new() };
         init(&mut f.f, &rect, style);
@@ -498,7 +495,7 @@ mod tests {
         decrement_by_page_size(&mut f);
         assert_eq!(f.f.current, 0);
         // a page as large as an unsigned long's top half wraps negative: the C++ clamps it to the minimum
-        f.f.page_size = c_ulong::MAX;
+        f.f.page_size = u32::MAX;
         increment_by_page_size(&mut f);
         assert_eq!(f.f.current, 0);
     }

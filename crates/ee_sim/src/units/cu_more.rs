@@ -10,8 +10,6 @@
 // `c_long` is 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use std::os::raw::c_long;
-
 use crate::app::capture_record::Record;
 use crate::units::cu_body::CuHost;
 use ee_base::math::um::{floor, um_arctan2};
@@ -133,7 +131,7 @@ fn with<H: CuMoreHost + ?Sized>(h: &mut H, op: i32, unit: u64, a: u64, f: [f32; 
 
 /// `QueueResearch(technology, front)`: the queue's body; a capture records TQRS (the player, unit, class type,
 /// technology, front flag and the queue's size before and after).
-pub fn queue_research<H: CuMoreHost + ?Sized>(h: &mut H, unit: u64, technology: c_long, front: bool) {
+pub fn queue_research<H: CuMoreHost + ?Sized>(h: &mut H, unit: u64, technology: i32, front: bool) {
     if !h.capture_active() {
         h.cu(EE_UNITS_CUM_QUEUE_UNCAPTURED, unit, 0, i64::from(technology), i64::from(front), &mut [0.0; 4]);
         return;
@@ -165,12 +163,12 @@ pub fn resize_turret_angles<H: CuMoreHost + ?Sized>(h: &mut H, unit: u64, count:
 
 /// `AddCenterOffset(x, y)`: a tile position to the centre of the unit's footprint.
 pub fn add_center_offset<H: CuMoreHost + ?Sized>(h: &mut H, unit: u64, x: f32, y: f32) -> (f32, f32) {
-    let size = q(h, EE_UNITS_CUM_TILE_SIZE, unit) as c_long;
+    let size = q(h, EE_UNITS_CUM_TILE_SIZE, unit) as i32;
     if size <= 1 {
         (x + 0.5, y + 0.5)
     } else {
         let x = x + size as f32 * 0.5;
-        let size = q(h, EE_UNITS_CUM_TILE_SIZE, unit) as c_long;
+        let size = q(h, EE_UNITS_CUM_TILE_SIZE, unit) as i32;
         (x, y + size as f32 * 0.5)
     }
 }
@@ -182,8 +180,8 @@ pub fn effect_height<H: CuMoreHost + ?Sized>(h: &mut H, unit: u64, current_frame
     let scale = floats(h, EE_UNITS_CUM_STATS_SCALE, unit, 0)[0];
     let mut height = scale * z;
     if q(h, EE_UNITS_CUM_IS_BUILT, unit) == 0 {
-        let hit_points = q(h, EE_UNITS_CUM_HIT_POINTS, unit) as c_long;
-        let max = q(h, EE_UNITS_CUM_MAX_HIT_POINTS, unit) as c_long;
+        let hit_points = q(h, EE_UNITS_CUM_HIT_POINTS, unit) as i32;
+        let max = q(h, EE_UNITS_CUM_MAX_HIT_POINTS, unit) as i32;
         height *= hit_points as f32 / max as f32;
     }
     height
@@ -222,11 +220,11 @@ pub fn face_toward<H: CuMoreHost + ?Sized>(h: &mut H, unit: u64, point: [f32; 3]
 }
 
 /// `FaceTowardSquare(x, y, size)`: level, facing the centre of the square of tiles.
-pub fn face_toward_square<H: CuMoreHost + ?Sized>(h: &mut H, unit: u64, x: c_long, y: c_long, size: c_long) {
+pub fn face_toward_square<H: CuMoreHost + ?Sized>(h: &mut H, unit: u64, x: i32, y: i32, size: i32) {
     q(h, EE_UNITS_CUM_LOAD_LOCATION, unit);
     let half = size as f32 * 0.5;
-    let tx = floor(x as f32 + half) as c_long;
-    let ty = floor(y as f32 + half) as c_long;
+    let tx = floor(x as f32 + half) as i32;
+    let ty = floor(y as f32 + half) as i32;
     let l = floats(h, EE_UNITS_CUM_LOCATION_OUT, unit, 0);
     let yaw = um_arctan2(-((tx as f32 + 0.5) - l[0]), (ty as f32 + 0.5) - l[1]);
     with(h, EE_UNITS_CUM_SET_YPR, unit, 0, [yaw, 0.0, 0.0, 0.0]);
@@ -235,10 +233,10 @@ pub fn face_toward_square<H: CuMoreHost + ?Sized>(h: &mut H, unit: u64, x: c_lon
 
 /// `FaceTarget(target)`: a large target's footprint centre, else its scaled top point (or its position).
 pub fn face_target<H: CuMoreHost + ?Sized>(h: &mut H, unit: u64, target: u64) {
-    let size = qa(h, EE_UNITS_CUM_TILE_SIZE_OF, unit, target) as c_long;
+    let size = qa(h, EE_UNITS_CUM_TILE_SIZE_OF, unit, target) as i32;
     if size > 1 {
-        let x = qa(h, EE_UNITS_CUM_TILE_X_OF, unit, target) as c_long;
-        let y = qa(h, EE_UNITS_CUM_TILE_Y_OF, unit, target) as c_long;
+        let x = qa(h, EE_UNITS_CUM_TILE_X_OF, unit, target) as i32;
+        let y = qa(h, EE_UNITS_CUM_TILE_Y_OF, unit, target) as i32;
         face_toward_square(h, unit, x, y, size);
         return;
     }
@@ -256,7 +254,7 @@ pub fn face_target<H: CuMoreHost + ?Sized>(h: &mut H, unit: u64, target: u64) {
 /// Runs body `what` on `unit` (`f` the floats in and out).
 pub fn run<H: CuMoreHost + ?Sized>(h: &mut H, what: i32, unit: u64, a: i64, b: i64, c: i64, f: &mut [f32; 4]) -> i64 {
     match what {
-        EE_UNITS_CUM_DO_QUEUE_RESEARCH => queue_research(h, unit, a as c_long, b != 0),
+        EE_UNITS_CUM_DO_QUEUE_RESEARCH => queue_research(h, unit, a as i32, b != 0),
         EE_UNITS_CUM_DO_RESIZE_TURRETS => resize_turret_angles(h, unit, a as u32),
         EE_UNITS_CUM_DO_CENTER_OFFSET => {
             let (x, y) = add_center_offset(h, unit, f[0], f[1]);
@@ -266,7 +264,7 @@ pub fn run<H: CuMoreHost + ?Sized>(h: &mut H, what: i32, unit: u64, a: i64, b: i
         EE_UNITS_CUM_DO_EFFECT_HEIGHT => f[0] = effect_height(h, unit, a != 0),
         EE_UNITS_CUM_DO_PLACE_ON_GROUND => place_on_ground(h, unit, [f[0], f[1], f[2]]),
         EE_UNITS_CUM_DO_FACE_TOWARD => face_toward(h, unit, [f[0], f[1], f[2]]),
-        EE_UNITS_CUM_DO_FACE_SQUARE => face_toward_square(h, unit, a as c_long, b as c_long, c as c_long),
+        EE_UNITS_CUM_DO_FACE_SQUARE => face_toward_square(h, unit, a as i32, b as i32, c as i32),
         EE_UNITS_CUM_DO_FACE_TARGET => face_target(h, unit, a as u64),
         _ => {}
     }
@@ -277,7 +275,6 @@ pub fn run<H: CuMoreHost + ?Sized>(h: &mut H, what: i32, unit: u64, a: i64, b: i
 pub mod game {
     use super::*;
     use crate::units::cu_body::game::Game;
-    use std::os::raw::c_void;
 
     impl CuMoreHost for Game {
         fn capture_active(&mut self) -> bool {
@@ -289,33 +286,39 @@ pub mod game {
     }
 
     /// `EEComplexUnit`'s body `what` (`EE_UNITS_CUM_DO_*`) on `unit`: `x`, `y`, `z` the floats in; the first float
+    /// Safe internal entry for `EE_UNITS_CUM_DO_*` bodies on `unit`.
+    pub(crate) fn run_more(action: i32, unit: u64, args: (i64, i64, i64), f: &mut [f32; 4]) {
+        run(&mut Game, action, unit, args.0, args.1, args.2, f);
+    }
+
+    /// Safe internal entry for `AddCenterOffset`.
+    pub(crate) fn center_offset(unit: u64, x: f32, y: f32) -> (f32, f32) {
+        let mut f = [x, y, 0.0, 0.0];
+        run(&mut Game, EE_UNITS_CUM_DO_CENTER_OFFSET, unit, 0, 0, 0, &mut f);
+        (f[0], f[1])
+    }
+
     /// out returned and written to `out_x` (the second to `out_y`) when given.
-    ///
-    /// # Safety
-    /// `unit` is a live `EEComplexUnit`, the outs null or writable, on the simulation thread.
     #[allow(clippy::too_many_arguments)]
-    pub unsafe fn ee_units_cu_more(
+    pub fn ee_units_cu_more(
         what: i32,
-        unit: *mut c_void,
+        unit: u64,
         a: i64,
         b: i64,
         c: i64,
         x: f32,
         y: f32,
         z: f32,
-        out_x: *mut f32,
-        out_y: *mut f32,
+        out_x: Option<&mut f32>,
+        out_y: Option<&mut f32>,
     ) -> f32 {
         let mut f = [x, y, z, 0.0];
-        run(&mut Game, what, unit as usize as u64, a, b, c, &mut f);
-        // SAFETY: the caller's outs (null: none)
-        unsafe {
-            if !out_x.is_null() {
-                *out_x = f[0];
-            }
-            if !out_y.is_null() {
-                *out_y = f[1];
-            }
+        run(&mut Game, what, unit, a, b, c, &mut f);
+        if let Some(ox) = out_x {
+            *ox = f[0];
+        }
+        if let Some(oy) = out_y {
+            *oy = f[1];
         }
         f[0]
     }

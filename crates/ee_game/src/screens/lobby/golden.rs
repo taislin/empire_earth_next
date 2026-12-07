@@ -18,28 +18,28 @@ const IDS_CLOSED: u32 = 30242;
 const IDS_OBSERVE: u32 = 30250;
 const ENGINE_STRINGS: u32 = 33170;
 const SELECTION_CHANGED: u32 = 1003;
-const ENGINE_COUNT: c_ulong = 4;
+const ENGINE_COUNT: u32 = 4;
 
 fn colour(r: f32, g: f32, b: f32) -> String {
     format!("{:08x}.{:08x}.{:08x}", r.to_bits(), g.to_bits(), b.to_bits())
 }
 
 struct Row {
-    s: c_ulong,
-    modes: Vec<(c_ulong, u64)>,
-    sel: Vec<(c_ulong, i64)>,
+    s: u32,
+    modes: Vec<(u32, u64)>,
+    sel: Vec<(u32, i64)>,
     ready_checked: bool,
     bitmap: String,
     t30: String,
     t46: String,
-    menu: c_long,
+    menu: i32,
     prefix: String,
     event: bool,
     out: Vec<String>,
 }
 
 impl Row {
-    fn parse(line: &str, s: c_ulong, event: bool) -> Row {
+    fn parse(line: &str, s: u32, event: bool) -> Row {
         let mut r = Row {
             s,
             modes: vec![],
@@ -61,7 +61,7 @@ impl Row {
                 "s" => r.sel.push((k[1..].parse().unwrap(), v.parse().unwrap())),
                 "c" => r.ready_checked = v == "1",
                 "b" => r.bitmap = v.to_string(),
-                "t" if k[1..].parse::<c_ulong>().unwrap() == 30 + s => r.t30 = v.to_string(),
+                "t" if k[1..].parse::<u32>().unwrap() == 30 + s => r.t30 = v.to_string(),
                 "t" => r.t46 = v.to_string(),
                 "p" => r.prefix = v.to_string(),
                 _ => r.menu = v.parse().unwrap(),
@@ -84,7 +84,7 @@ impl Row {
     fn push(&mut self, s: String) {
         self.out.push(s);
     }
-    fn mode(&mut self, base: c_ulong, m: c_ulong) {
+    fn mode(&mut self, base: u32, m: u32) {
         let i = base + self.s;
         for e in self.modes.iter_mut() {
             if e.0 == i {
@@ -93,10 +93,10 @@ impl Row {
         }
         self.push(format!("  mode {i} {m}"));
     }
-    fn selection(&self, base: c_ulong) -> i64 {
+    fn selection(&self, base: u32) -> i64 {
         self.sel.iter().find(|e| e.0 == base + self.s).unwrap().1
     }
-    fn select(&mut self, base: c_ulong, v: i64) {
+    fn select(&mut self, base: u32, v: i64) {
         let i = base + self.s;
         for e in self.sel.iter_mut() {
             if e.0 == i {
@@ -105,10 +105,10 @@ impl Row {
         }
         self.push(format!("  sel {i} {v}"));
     }
-    fn text(&mut self, base: c_ulong, t: &str) {
+    fn text(&mut self, base: u32, t: &str) {
         self.push(format!("  text {} {t} 1", base + self.s));
     }
-    fn dirty(&mut self, base: c_ulong) {
+    fn dirty(&mut self, base: u32) {
         self.push(format!("  dirty {} 1", base + self.s));
     }
 }
@@ -116,16 +116,16 @@ impl Row {
 struct Case {
     ctx: EeScreensLobbyContext,
     p: EeScreensLobbySlot,
-    team: c_ulong,
-    colour: c_ulong,
-    citizens: c_ulong,
-    engine: c_ulong,
+    team: u32,
+    colour: u32,
+    citizens: u32,
+    engine: u32,
     ping: String,
     name: String,
     teams: Vec<i64>,
 }
 
-fn fill(r: &mut Row, c: &Case, menu: c_long) {
+fn fill(r: &mut Row, c: &Case, menu: i32) {
     r.push(format!("  clear {}", 30 + r.s));
     for &l in player_type_lines(menu) {
         let text = match l {
@@ -149,7 +149,7 @@ fn fill(r: &mut Row, c: &Case, menu: c_long) {
     }
 }
 
-fn row_controls(r: &mut Row, controls: [c_ulong; 4]) {
+fn row_controls(r: &mut Row, controls: [u32; 4]) {
     let pairs = [(233, 12), (94, 62), (110, 78), (142, 126)];
     for (k, &(label, control)) in pairs.iter().enumerate() {
         let m = row_pair(controls[k]);
@@ -162,7 +162,7 @@ fn row_controls(r: &mut Row, controls: [c_ulong; 4]) {
     }
 }
 
-fn show_player(r: &mut Row, c: &Case, flags: c_long) {
+fn show_player(r: &mut Row, c: &Case, flags: i32) {
     let (p, ctx) = (&c.p, &c.ctx);
     if p.is_local && ctx.multiplayer {
         r.prefix = c.name.clone();
@@ -243,7 +243,7 @@ fn show_player(r: &mut Row, c: &Case, flags: c_long) {
     }
     if flags == 0 || flags == 6 || flags == 8 {
         let engine = engine_choice(c.engine, ENGINE_COUNT);
-        let name = |k: c_ulong| format!("S{}", ENGINE_STRINGS + (k == 1) as u32);
+        let name = |k: u32| format!("S{}", ENGINE_STRINGS + (k == 1) as u32);
         for k in 0..ENGINE_COUNT {
             r.push(format!("  append {} {}", 275 + r.s, name(k)));
         }
@@ -270,21 +270,21 @@ fn run_case(lines: &[&str]) -> Vec<String> {
         ctx: EeScreensLobbyContext {
             server: n(5) != 0,
             multiplayer: n(7) != 0,
-            load_type: n(9) as c_ulong,
+            load_type: n(9) as u32,
             host_ready: n(11) != 0,
         },
         p: EeScreensLobbySlot {
-            kind: n(13) as c_ulong,
-            loaded_type: n(15) as c_long,
-            slot: n(17) as c_ulong,
+            kind: n(13) as u32,
+            loaded_type: n(15) as i32,
+            slot: n(17) as u32,
             is_local: n(19) != 0,
             is_ready: n(21) != 0,
             b36: n(23) != 0,
         },
-        team: n(25) as c_ulong,
-        colour: n(27) as c_ulong,
-        citizens: n(29) as c_ulong,
-        engine: n(31) as c_ulong,
+        team: n(25) as u32,
+        colour: n(27) as u32,
+        citizens: n(29) as u32,
+        engine: n(31) as u32,
         ping: h[33].to_string(),
         name: h[35].to_string(),
         teams: lines[1].split(' ').skip(3).map(|s| s.parse().unwrap()).collect(),
@@ -295,11 +295,11 @@ fn run_case(lines: &[&str]) -> Vec<String> {
     let before = r.line();
     r.push(before);
     if op < 6 {
-        let flags: c_long = lines[3][6..].parse().unwrap();
+        let flags: i32 = lines[3][6..].parse().unwrap();
         r.push(format!(" show {flags}"));
         show_player(&mut r, &c, flags);
     } else if op == 6 {
-        let menu: c_long = lines[3][6..].parse().unwrap();
+        let menu: i32 = lines[3][6..].parse().unwrap();
         r.push(format!(" fill {menu}"));
         fill(&mut r, &c, menu);
     } else {

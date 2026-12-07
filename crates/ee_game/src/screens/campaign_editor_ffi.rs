@@ -1,14 +1,12 @@
 //! The campaign editor's events' host over the C++ calls (`campaign_editor.rs`; `UI Events/EEScreens.cpp`).
 
-use core::ffi::c_long;
-
 use crate::screens::campaign_editor::{CampaignEditorHost, EE_SCREENS_CE_SAVE_CONTINUED};
 use crate::screens::menus_ffi::Form;
 use crate::screens::scenario_screens_ffi::ee_screenscpp_form;
 
 /// One of the editor's events and its result; `None` for another form's. The posted save runs on form 24 (the
 /// original's event held that form; a posted event gets none).
-pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<c_long> {
+pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<i32> {
     if event == EE_SCREENS_CE_SAVE_CONTINUED {
         let mut editor = Form(ee_screenscpp_form(24), host.1);
         return crate::screens::campaign_editor::dispatch(&mut editor, event);

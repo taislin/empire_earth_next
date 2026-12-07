@@ -13,7 +13,7 @@
 
 use std::ffi::c_void;
 
-use crate::units::player::{with, EeUnitsPlayerRefs, Player, PlayerHost};
+use crate::units::player::{with_ref, EeUnitsPlayerRefs, Player, PlayerHost};
 use crate::units::player_units::{EE_UNITS_PLAYER_NEXT_UNIT, EE_UNITS_PLAYER_UNIT_INFO};
 
 /// `kind` of the area operations: the towns (`mTowns`) or the herds (`mHerds`)
@@ -304,28 +304,27 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
 pub unsafe fn ee_units_player_areas(refs: *const EeUnitsPlayerRefs, what: u32, unit: *mut c_void) -> bool {
     let x = unit as i64;
     // SAFETY: the caller's contract
-    unsafe {
-        with(refs, |p| match what {
-            0 => p.add_unit_to_town(x),
-            1 => p.add_unit_to_herd(x),
-            2 => {
-                p.remove_unit_from_town(x);
-                false
-            }
-            3 => {
-                p.remove_unit_from_herd(x);
-                false
-            }
-            4 => {
-                p.assign_towns();
-                false
-            }
-            _ => {
-                p.assign_herds();
-                false
-            }
-        })
-    }
+    let r = unsafe { *refs };
+    with_ref(&r, |p| match what {
+        0 => p.add_unit_to_town(x),
+        1 => p.add_unit_to_herd(x),
+        2 => {
+            p.remove_unit_from_town(x);
+            false
+        }
+        3 => {
+            p.remove_unit_from_herd(x);
+            false
+        }
+        4 => {
+            p.assign_towns();
+            false
+        }
+        _ => {
+            p.assign_herds();
+            false
+        }
+    })
 }
 
 #[cfg(test)]

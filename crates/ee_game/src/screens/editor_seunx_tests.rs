@@ -8,8 +8,8 @@ struct Fake {
     lines: Vec<Line>,
     next: usize,
     answers: std::collections::BTreeMap<u32, i32>,
-    tile: (c_long, c_long),
-    found_direction: Option<c_long>,
+    tile: (i32, i32),
+    found_direction: Option<i32>,
 }
 
 /// The ops whose p0 is an out slot.
@@ -52,20 +52,20 @@ impl Fake {
             EE_SCREENS_SEUNX_MOUSE_TILE => {
                 // SAFETY: the composed op's out pointers (a usize and two c_longs)
                 unsafe {
-                    *(p[1] as *mut c_long) = self.tile.0;
-                    *(p[2] as *mut c_long) = self.tile.1;
+                    *(p[1] as *mut i32) = self.tile.0;
+                    *(p[2] as *mut i32) = self.tile.1;
                 }
                 return 0;
             }
             EE_SCREENS_SEUNX_PREVIEW_GATE => {
                 // SAFETY: p2 the composed op's direction; the preview turns it once more
-                unsafe { *(p[2] as *mut c_long) += 1 };
+                unsafe { *(p[2] as *mut i32) += 1 };
                 return 0;
             }
             EE_SCREENS_SEUNX_FIND_GATE_WALL => {
                 if let Some(d) = self.found_direction {
                     // SAFETY: p2 the composed op's direction
-                    unsafe { *(p[2] as *mut c_long) = d };
+                    unsafe { *(p[2] as *mut i32) = d };
                     return 1;
                 }
                 return 0;
@@ -81,8 +81,8 @@ impl Fake {
             EE_SCREENS_SEUNX_UPGRADE_PANEL => {
                 // SAFETY: p2 the composed op's index
                 unsafe {
-                    assert_eq!(*(p[2] as *const c_ulong), 0x41a);
-                    *(p[2] as *mut c_ulong).add(1) += 3;
+                    assert_eq!(*(p[2] as *const u32), 0x41a);
+                    *(p[2] as *mut u32).add(1) += 3;
                 }
             }
             _ => {}

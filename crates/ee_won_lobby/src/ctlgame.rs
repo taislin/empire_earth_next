@@ -130,7 +130,7 @@ fn narrow_held(b: &[u8]) -> isize {
 
 /// The input box `input`'s text (`GetText()`: its real text's data).
 fn input_text(input: isize) -> Option<isize> {
-    Some(lt::of(ee_won_gui::inputobj::ee_won_input_real_text(w::input_handle(input)?) as isize))
+    Some(lt::of(w::input(input)?.real_text_ptr() as isize))
 }
 
 /// A text's units as a `std::wstring`'s bytes (`wchar_t` each).
@@ -178,7 +178,7 @@ fn addr_text(a: *mut EeWonIpAddr, own: bool, with_port: bool) -> isize {
     t
 }
 
-/// The browser's Rust record (`mRust`, after `mHTMLView`) and its call.
+/// The browser's Rust record and its call.
 fn browser(
     b: isize,
     call: ee_won_gui::browserobj::EeWonBrowserCall,
@@ -188,8 +188,7 @@ fn browser(
     d: isize,
     e: isize,
 ) -> isize {
-    let r = w::member(b, ee_won_gui::records::EE_WON_BROWSER_VIEW_AT + std::mem::size_of::<usize>());
-    ee_won_gui::browserobj::ee_won_browser_call(r as *const _, call, a, bb, c, d, e)
+    ee_won_gui::browserobj::lookup(b).map_or(0, |br| br.call(call, a, bb, c, d, e))
 }
 
 /// `((BrowserComponent*)b)->Go(text)`.
@@ -406,17 +405,11 @@ pub(crate) fn ctl_op(ctl: isize, op: Op, a: isize, b: isize, c: isize) -> Option
         // ---- the game list's Rust object: its rows' control (the list's grandparent), its selected game
         Op::ListOwnerCtl => {
             let owner = ee_won_gui::compmem::parent(ee_won_gui::compmem::parent(a));
-            crate::lobbyctl::of_ctl(owner)? as isize
+            crate::lobbyctl::of_ctl(owner)?.id()
         }
         Op::ListSelGame => {
             let p = crate::lobbyctl::of_ctl(a)?;
-            crate::lobbyctl::ee_won_lobbyctl_call(
-                p,
-                crate::lobbyctl::EeWonLobbyCtlCall::Cfg,
-                crate::srvlistctl::EeWonLobbyCtlCfg::SelGame as isize,
-                0,
-                0,
-            )
+            p.call(crate::lobbyctl::EeWonLobbyCtlCall::Cfg, crate::srvlistctl::EeWonLobbyCtlCfg::SelGame as isize, 0, 0)
         }
         // ---- the records' members: a list's text colour, a combo box's input box's text colour
         // SAFETY (both): a live game list / combo box, its record in place
@@ -437,10 +430,9 @@ pub(crate) fn ctl_op(ctl: isize, op: Op, a: isize, b: isize, c: isize) -> Option
         }
         // `((LobbyRustDialog*)a)->LCall(FileListFiles, EELobbyFn2988E9(), ".ees")`
         Op::FileDialogListSaves => {
-            let dlg = lt::dialog_rust(a)? as *const crate::lobbydlg::EeWonLobbyDlg;
+            let dlg = lt::dialog_rust(a)?;
             let (dir, ext) = (c"data\\Saved Games\\", c".ees");
-            w::zero(crate::lobbydlg::ee_won_lobbydlg_call(
-                dlg,
+            w::zero(dlg.call(
                 crate::lobbydlg::EeWonLobbyDlgCall::FileListFiles,
                 dir.as_ptr() as isize,
                 ext.as_ptr() as isize,
@@ -458,7 +450,7 @@ pub(crate) fn ctl_op(ctl: isize, op: Op, a: isize, b: isize, c: isize) -> Option
         }
         Op::ItemTextWidth => {
             let text = w::member(a, ee_won_gui::records::EE_WON_TEXT_ITEM_TEXT_AT);
-            w::font_string_width(w::member(b, w::FONT_RUST_AT) as *const _, gs(&text)) as i32 as isize
+            w::font_string_width(ee_won_gui::platfont::made_plat_font(b).as_ref(), gs(&text)) as i32 as isize
         }
         Op::ItemTextDraw => w::gfx_draw_text(b, w::member(a, ee_won_gui::records::EE_WON_TEXT_ITEM_TEXT_AT), c),
         // `aCombo->InsertItem(new TextListItem(LOBBY_STRING(ServerListCtrl_NoFilter_String), (Font*)b), -1)`

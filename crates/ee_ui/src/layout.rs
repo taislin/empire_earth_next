@@ -2,22 +2,20 @@
 //! each by an offset and an offset type (the UI db tables store both). The C++ class keeps the record; its members
 //! forward here (`UITrampolines.cpp`).
 
-use core::ffi::{c_long, c_ulong};
-
 use crate::rect::UiRect;
 
 /// `kLayoutFromStart`: left/top + offset.
-pub const FROM_START: c_ulong = 0;
+pub const FROM_START: u32 = 0;
 /// `kLayoutAfterCenter`: centre + offset.
-pub const AFTER_CENTER: c_ulong = 1;
+pub const AFTER_CENTER: u32 = 1;
 /// `kLayoutBeforeCenter`: centre - offset.
-pub const BEFORE_CENTER: c_ulong = 2;
+pub const BEFORE_CENTER: u32 = 2;
 /// `kLayoutFromEnd`: right/bottom - offset.
-pub const FROM_END: c_ulong = 3;
+pub const FROM_END: u32 = 3;
 /// `kLayoutProportional`: left/top + size x offset.
-pub const PROPORTIONAL: c_ulong = 4;
+pub const PROPORTIONAL: u32 = 4;
 /// `kLayoutFromStartEdge`: the left/top edge's own point + offset (a width or height).
-pub const FROM_START_EDGE: c_ulong = 5;
+pub const FROM_START_EDGE: u32 = 5;
 
 /// `UILayoutUtility`'s members in their C++ order (sizeof 0x20 where `unsigned long` is 32 bits).
 #[repr(C)]
@@ -27,14 +25,13 @@ pub struct Layout {
     pub right_offset: f32,
     pub top_offset: f32,
     pub bottom_offset: f32,
-    pub left_type: c_ulong,
-    pub right_type: c_ulong,
-    pub top_type: c_ulong,
-    pub bottom_type: c_ulong,
+    pub left_type: u32,
+    pub right_type: u32,
+    pub top_type: u32,
+    pub bottom_type: u32,
 }
 
 /// Which edge `offset` moves (`OffsetLeft`, `OffsetRight`, `OffsetTop`, `OffsetBottom`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edge {
     Left = 0,
@@ -62,7 +59,7 @@ impl Default for Layout {
 /// One axis of `GetHorizontalPoint`/`GetVerticalPoint`: `start`/`size`/`end` are the parent's left (top), width
 /// (height) and right (bottom); `edge` is the start edge's (type, offset) for `kLayoutFromStartEdge`. An unknown type
 /// gives 0. A start edge of type `kLayoutFromStartEdge` recurses for ever, as the C++ did (no table uses it).
-fn point(start: f32, size: f32, end: f32, edge: (c_ulong, f32), kind: c_ulong, offset: f32) -> f32 {
+fn point(start: f32, size: f32, end: f32, edge: (u32, f32), kind: u32, offset: f32) -> f32 {
     match kind {
         FROM_START_EDGE => point(start, size, end, edge, edge.0, edge.1) + offset,
         PROPORTIONAL => start + size * offset,
@@ -75,11 +72,11 @@ fn point(start: f32, size: f32, end: f32, edge: (c_ulong, f32), kind: c_ulong, o
 }
 
 impl Layout {
-    fn horizontal(&self, parent: &UiRect, kind: c_ulong, offset: f32) -> f32 {
+    fn horizontal(&self, parent: &UiRect, kind: u32, offset: f32) -> f32 {
         point(parent.left, parent.width(), parent.right, (self.left_type, self.left_offset), kind, offset)
     }
 
-    fn vertical(&self, parent: &UiRect, kind: c_ulong, offset: f32) -> f32 {
+    fn vertical(&self, parent: &UiRect, kind: u32, offset: f32) -> f32 {
         point(parent.top, parent.height(), parent.bottom, (self.top_type, self.top_offset), kind, offset)
     }
 
@@ -102,7 +99,7 @@ impl Layout {
 
     /// `OffsetLeft`/`OffsetRight`/`OffsetTop`/`OffsetBottom`: moves one edge by `amount` pixels in its offset type's
     /// direction; a proportional edge moves by `amount / (size - 1)` (`size - 1` wraps as an `unsigned long`).
-    pub fn offset(&mut self, edge: Edge, amount: c_long, size: c_ulong) {
+    pub fn offset(&mut self, edge: Edge, amount: i32, size: u32) {
         let (value, kind) = match edge {
             Edge::Left => (&mut self.left_offset, self.left_type),
             Edge::Right => (&mut self.right_offset, self.right_type),
@@ -184,10 +181,10 @@ mod tests {
         let mut n = 0;
         for t in lines("offset") {
             let which: u32 = t[1].parse().unwrap();
-            let kind: c_ulong = t[2].parse().unwrap();
+            let kind: u32 = t[2].parse().unwrap();
             let before = f(t[3]);
-            let amount: c_long = t[4].parse().unwrap();
-            let size: c_ulong = t[5].parse().unwrap();
+            let amount: i32 = t[4].parse().unwrap();
+            let size: u32 = t[5].parse().unwrap();
             let mut l = Layout {
                 left_offset: before,
                 right_offset: before,
@@ -235,7 +232,7 @@ mod tests {
     fn proportional_offset_divides_by_the_wrapped_size() {
         let mut l = Layout { left_type: PROPORTIONAL, ..Layout::default() };
         l.offset(Edge::Left, 1, 0);
-        assert_eq!(l.left_offset, 1.0 / c_ulong::MAX as f32);
+        assert_eq!(l.left_offset, 1.0 / u32::MAX as f32);
         l.left_offset = 0.0;
         l.offset(Edge::Left, 5, 11);
         assert_eq!(l.left_offset, 0.5);

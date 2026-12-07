@@ -12,21 +12,21 @@ const GOLDEN: &str = include_str!("../golden_settings3.txt");
 
 struct Screen {
     name: String,
-    index: c_ulong,
+    index: u32,
     modes: Vec<EeScreensVideoMode>,
 }
 struct Rasterizer {
-    index: c_ulong,
+    index: u32,
     screens: Vec<Screen>,
 }
 
 fn size(s: &str) -> EeScreensVideoMode {
-    let v: Vec<c_ulong> = s.split('x').map(|x| x.parse().unwrap()).collect();
+    let v: Vec<u32> = s.split('x').map(|x| x.parse().unwrap()).collect();
     EeScreensVideoMode { width: v[0], height: v[1], refresh_rate: 0, bit_count: v[2] }
 }
 
 /// `FillModes`: the first screen of that index in the rasterizers of that index, sorted largest first.
-fn fill_modes(table: &[Rasterizer], rasterizer: c_ulong, screen: c_ulong) -> Vec<EeScreensVideoMode> {
+fn fill_modes(table: &[Rasterizer], rasterizer: u32, screen: u32) -> Vec<EeScreensVideoMode> {
     let mut modes = Vec::new();
     for r in table.iter().filter(|r| r.index == rasterizer) {
         if let Some(s) = r.screens.iter().find(|s| s.index == screen) {
@@ -59,10 +59,10 @@ fn replays_the_cpp_golden() {
         let op: usize = field("op").parse().unwrap();
         let settings = size(field("settings"));
         let defaults = size(field("defaults"));
-        let screen_id: c_ulong = field("screen").parse().unwrap();
+        let screen_id: u32 = field("screen").parse().unwrap();
         let (raster, has) = field("raster").split_once('/').unwrap();
-        let raster: c_ulong = raster.parse().unwrap();
-        let card = field("card").parse::<i64>().unwrap() as c_ulong;
+        let raster: u32 = raster.parse().unwrap();
+        let card = field("card").parse::<i64>().unwrap() as u32;
         let table = parse_table(lines[a + 1]);
         let mut out: Vec<String> = vec![lines[a].to_string(), lines[a + 1].to_string()];
         match op {
@@ -70,7 +70,7 @@ fn replays_the_cpp_golden() {
                 let applied = lines[a..b].iter().find(|l| l.starts_with("  applied ")).unwrap();
                 let at: Vec<&str> = applied.split(' ').collect();
                 let rasterizer = if has == "1" { raster } else { 0 };
-                let screen = if card == c_ulong::MAX { 0 } else { card };
+                let screen = if card == u32::MAX { 0 } else { card };
                 let modes = fill_modes(&table, rasterizer, screen);
                 let mode = mode_index(&modes, &size(at[3]));
                 assert_eq!(applied.to_string(), format!("  applied {} mode {mode}", at[3]), "case {n}");
@@ -83,10 +83,10 @@ fn replays_the_cpp_golden() {
                 out.push("  release 6".into());
                 out.push("  clear 6".into());
                 let screens = &table[r].screens;
-                let line = screen_line(screens.len() as c_ulong, screen_id);
+                let line = screen_line(screens.len() as u32, screen_id);
                 for (i, s) in screens.iter().enumerate() {
                     out.push(format!("  append 6 {}", s.name));
-                    if line == i as c_ulong {
+                    if line == i as u32 {
                         out.push(format!("  sel 6 {i}"));
                     }
                 }
@@ -152,5 +152,5 @@ fn the_lists_choices() {
     assert_eq!(mode_index(&modes, &m(1024, 768, 32, 0)), 2);
     assert_eq!(mode_index(&modes, &m(1, 1, 1, 0)), 0);
     assert_eq!(screen_line(2, 1), 1);
-    assert_eq!(screen_line(2, 2), c_ulong::MAX);
+    assert_eq!(screen_line(2, 2), u32::MAX);
 }

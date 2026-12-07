@@ -2,6 +2,8 @@
 //! and `DotProduct` (re-stated for the Rust algorithms; the C++ inlines stay C++), and the cube-face quantization
 //! (`GetQuantizedVersion`, the table `QuantizedVectorArray` builds).
 
+#![deny(unsafe_op_in_unsafe_fn)]
+
 use crate::math::types::{Ge3DLine, Ge3DPlane, Ge3DPoint, GeVector};
 use crate::math::um::{lrintf, sqrt};
 
@@ -51,7 +53,7 @@ impl GeVector {
         }
     }
 
-    /// `CrossProduct` into a separate vector (see `cross_product_raw` for the C++'s in-place behaviour).
+    /// `CrossProduct` into a separate vector.
     #[inline]
     pub fn cross(self, other: GeVector) -> GeVector {
         GeVector {
@@ -60,20 +62,30 @@ impl GeVector {
             z: other.y * self.x - other.x * self.y,
         }
     }
-}
 
-/// `GEVector::CrossProduct(in, out)` exactly as the C++ runs it: each component is stored before the next is
-/// computed, so an output that is one of the inputs changes the later components (the C++ reads through the
-/// pointers again).
-///
-/// # Safety
-/// The three pointers are valid; any of them may be equal.
-pub unsafe fn cross_product_raw(this: *const GeVector, other: *const GeVector, out: *mut GeVector) {
-    // SAFETY: the function's contract; every access goes through the raw pointers, in the C++'s order
-    unsafe {
-        (*out).x = (*this).y * (*other).z - (*other).y * (*this).z;
-        (*out).y = (*other).x * (*this).z - (*this).x * (*other).z;
-        (*out).z = (*other).y * (*this).x - (*other).x * (*this).y;
+    /// `CrossProduct(other, this)` when the output aliases `this` (stores each component before computing the next).
+    #[inline]
+    pub fn cross_aliased_left(&mut self, other: GeVector) {
+        self.x = self.y * other.z - other.y * self.z;
+        self.y = other.x * self.z - self.x * other.z;
+        self.z = other.y * self.x - other.x * self.y;
+    }
+
+    /// `CrossProduct(other, other)` when the output aliases `other`.
+    #[inline]
+    pub fn cross_aliased_right(this: GeVector, other: &mut GeVector) {
+        other.x = this.y * other.z - other.y * this.z;
+        other.y = other.x * this.z - this.x * other.z;
+        other.z = other.y * this.x - other.x * this.y;
+    }
+
+    /// `CrossProduct(this, this)` when all three arguments alias.
+    #[inline]
+    #[allow(clippy::eq_op)]
+    pub fn cross_aliased_both(&mut self) {
+        self.x = self.y * self.z - self.y * self.z;
+        self.y = self.x * self.z - self.x * self.z;
+        self.z = self.y * self.x - self.x * self.y;
     }
 }
 
@@ -192,9 +204,7 @@ mod tests {
         // out == this: x is stored first, then y reads the new x
         let mut a = GeVector::new(1.0, 2.0, 3.0);
         let b = GeVector::new(4.0, 5.0, 6.0);
-        let p: *mut GeVector = &mut a;
-        // SAFETY: valid pointers (two of them equal, which the function allows)
-        unsafe { cross_product_raw(p, &b, p) };
+        a.cross_aliased_left(b);
         let x = 2.0 * 6.0 - 5.0 * 3.0; // -3
         let y = 4.0 * 3.0 - x * 6.0; // the stored x
         assert_eq!(a.x, x);

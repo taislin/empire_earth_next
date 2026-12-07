@@ -11,7 +11,6 @@ use crate::dx7::api::*;
 use crate::dx7::filter::Rect;
 
 /// `GESurface`'s logical-size members and the surface's pixel size (`GetLogicalShift`, `SetLogicalSize`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LogicalMetrics {
     pub logical_width: u32,
@@ -88,7 +87,6 @@ pub fn flip<G: Gx>(gx: &mut G, host: &mut impl Host, s: H, wait: bool) -> i32 {
 }
 
 /// The result of `DX7Surface::Lock` (the C++ stores the rest in its fields when `locked`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct LockOutcome {
     pub result: i32,

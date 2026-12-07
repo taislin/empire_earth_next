@@ -40,7 +40,6 @@ const MAX_NEW_DROPS: u32 = 0x41;
 const MAX_DROPS: usize = 0x578;
 
 /// A storm's state (`EEE3DStorm`'s, `EEE3DRain`'s and `EEE3DSnow`'s plain members).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeGfxEffectStorm {
     /// the tiles and the drops (owned: made on first use, freed with the record)
@@ -122,7 +121,6 @@ pub struct EeGfxStormLists {
 }
 
 /// A drop to draw this frame (`EE3DRainDraw`, `EE3DSnowDraw`: `Queue` copies the drops).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxStormDraw {
     pub position: Ge3DPoint,

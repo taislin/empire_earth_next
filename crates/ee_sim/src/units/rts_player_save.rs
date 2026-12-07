@@ -16,7 +16,6 @@
 
 use crate::units::player_save::{EeUnitsPlayerSaveFn, EeUnitsPlayerSaveIo, PlayerSaveHost};
 use std::ffi::c_void;
-use std::os::raw::c_ulong;
 
 pub use crate::world::player_fields::EeUnitsRtsPlayerFields;
 
@@ -47,11 +46,12 @@ struct Rec(*mut EeUnitsRtsPlayerFields);
 
 impl Rec {
     fn get(&self) -> EeUnitsRtsPlayerFields {
-        // SAFETY: the caller's contract (a live record); copied out
-        unsafe { *self.0 }
+        let mut out = EeUnitsRtsPlayerFields::default();
+        self.set(|r| out = *r);
+        out
     }
     fn set(&self, f: impl FnOnce(&mut EeUnitsRtsPlayerFields)) {
-        // SAFETY: as get; the reference ends with the closure, before any host call
+        // SAFETY: the caller's contract (a live record); the reference ends with the closure, before any host call
         unsafe { f(&mut *self.0) }
     }
 }
@@ -70,7 +70,7 @@ fn read_bool<H: PlayerSaveHost + ?Sized>(
 fn read_ulong<H: PlayerSaveHost + ?Sized>(
     h: &mut H,
     rec: &Rec,
-    field: fn(&mut EeUnitsRtsPlayerFields) -> &mut c_ulong,
+    field: fn(&mut EeUnitsRtsPlayerFields) -> &mut u32,
 ) -> i32 {
     let mut v = *field(&mut rec.get());
     let r = h.read_ulong(&mut v);
@@ -82,8 +82,8 @@ fn read_ulong<H: PlayerSaveHost + ?Sized>(
 /// observer flag; the first read error.
 pub fn load<H: PlayerSaveHost + ?Sized>(h: &mut H, rec: *mut EeUnitsRtsPlayerFields, major: u32, minor: u32) -> i32 {
     let rec = Rec(rec);
-    let mut hash_bucket_length: c_ulong = 0;
-    let mut unit_count: c_ulong = 0;
+    let mut hash_bucket_length: u32 = 0;
+    let mut unit_count: u32 = 0;
     let mut result = read_bool(h, &rec, |s| &mut s.mSaveVisMap);
     if result == OK {
         result = read_bool(h, &rec, |s| &mut s.mSeesAll);
@@ -114,7 +114,7 @@ pub fn load<H: PlayerSaveHost + ?Sized>(h: &mut H, rec: *mut EeUnitsRtsPlayerFie
     while i < BUCKETS && result == OK {
         result = h.read_ulong(&mut unit_count);
         if result == OK {
-            let mut j: c_ulong = 0;
+            let mut j: u32 = 0;
             while j < unit_count && result == OK {
                 result = h.op(EE_UNITS_RTS_PLAYER_SAVE_LOAD_UNIT);
                 j += 1;
@@ -169,15 +169,14 @@ struct FfiHost {
 impl PlayerSaveHost for FfiHost {
     fn call(&mut self, op: i32, _: u32, io: &mut EeUnitsPlayerSaveIo) -> i32 {
         // the player's parts and the file's primitives (player_save_members.rs); a unit's load through the C++'s
-        // SAFETY: the live player's load or save over its open file
-        #[cfg(not(test))]
-        if let Some(r) = unsafe { crate::units::player_save_members::rts_answer(op, self.player, io, self.file) } {
-            return r;
-        }
-        let _ = (op, io);
         let (major, minor) = (self.file.major, self.file.minor);
-        // SAFETY: the C++ callback with its own context, the live player
-        unsafe {
+        // SAFETY: the live player's load or save over its open file, and the C++ callback with its own context
+        {
+            #[cfg(not(test))]
+            if let Some(r) = crate::units::player_save_members::rts_answer(op, self.player, io, self.file) {
+                return r;
+            }
+            let _ = (op, io);
             crate::units::player_save::ee_units_player_unit(
                 self.ctx,
                 self.f,
@@ -200,7 +199,7 @@ fn player_of(rec: *mut EeUnitsRtsPlayerFields) -> u64 {
 ///
 /// # Safety
 /// `rec` points to the player's live record; `file` is its saved game's open `FSFile`; `f` is valid with `ctx`.
-pub unsafe fn ee_units_rts_player_load(
+pub fn ee_units_rts_player_load(
     ctx: *mut c_void,
     f: EeUnitsPlayerSaveFn,
     rec: *mut EeUnitsRtsPlayerFields,
@@ -216,7 +215,7 @@ pub unsafe fn ee_units_rts_player_load(
 ///
 /// # Safety
 /// As [`ee_units_rts_player_load`].
-pub unsafe fn ee_units_rts_player_save(
+pub fn ee_units_rts_player_save(
     ctx: *mut c_void,
     f: EeUnitsPlayerSaveFn,
     rec: *mut EeUnitsRtsPlayerFields,

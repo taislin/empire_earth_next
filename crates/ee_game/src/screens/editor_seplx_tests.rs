@@ -249,7 +249,7 @@ fn the_brush_group_is_built_in_the_screen_font() {
     };
     let mut r = Rec::default();
     r.answer(EE_SCREENS_SEPX_BRUSH_SIZE, &[2]);
-    let mut index: c_ulong = 5;
+    let mut index: u32 = 5;
     r.run(|x| {
         x(EE_SCREENS_SEPX_SCREEN_FONT, [0; 3], &mut [0; 4], &mut [0.0; 4]);
         brush_group_new(

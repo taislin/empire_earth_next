@@ -82,7 +82,7 @@ fn the_getters_are_each_kinds_override_or_the_bases_default() {
 fn the_discrete_time_converts_as_the_members_type() {
     let mut f = EeContagionFunctorFields::new(&class(), EE_CALAMITY_FUNCTOR_AREA);
     assert_eq!(f.discrete_time(), 1500.0);
-    f.mSpreadTime = (-2i32) as c_ulong;
+    f.mSpreadTime = (-2i32) as u32;
     assert_eq!(f.discrete_time(), -2.0);
     f.mKind = EE_CALAMITY_FUNCTOR_FIRE;
     assert_eq!(f.discrete_time(), 4_294_967_294u32 as f32);

@@ -6,8 +6,6 @@
 // `c_long` is 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use std::os::raw::c_long;
-
 use crate::units::ghost_body::*;
 
 // ---- the statements (`op`, `ghost` the ghost acted on; the answer)
@@ -105,7 +103,7 @@ pub fn create<H: GhostHost + ?Sized>(h: &mut H, kind: i64, player: u64, rotation
     if (class_type == UNIT_TYPE_GRANARY_IMPROVED || class_type == UNIT_TYPE_GRANARY) && !is_move {
         let farm = h.ghost(EE_UNITS_GHOST_FARM_TYPE, 0, player, 0, 0);
         let piece = h.ghost(EE_UNITS_GHOST_CLASS_AT, 0, 0, farm, 0) as u64;
-        let size = h.ghost(EE_UNITS_GHOST_CLASS_TILE_SIZE, 0, class, 0, 0) as c_long;
+        let size = h.ghost(EE_UNITS_GHOST_CLASS_TILE_SIZE, 0, class, 0, 0) as i32;
         let side = size.max(3);
         let count = side * side - 1;
         for i in 0..count {
@@ -175,8 +173,8 @@ pub fn build_wall_ghosts<H: GhostHost + ?Sized>(
         } else {
             fill_square(h, g);
         }
-        let cx = x as c_long as f32 + 0.5;
-        let cy = y as c_long as f32 + 0.5;
+        let cx = x as i32 as f32 + 0.5;
+        let cy = y as i32 as f32 + 0.5;
         let mut height = 0.0f32;
         if on_map {
             height = f32::from_bits(h.ghost(EE_UNITS_GHOST_MESH_Z, 0, 0, bits(cx), bits(cy)) as u32);
@@ -194,7 +192,6 @@ pub fn build_wall_ghosts<H: GhostHost + ?Sized>(
 }
 
 /// `EEBuildWallGhosts`' arguments (more than `ee_units_ghost_body` carries).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeUnitsGhostWalls {
     pub tiles: *const std::ffi::c_void,
@@ -214,7 +211,7 @@ pub mod game {
     ///
     /// # Safety
     /// `player` is a live player, on the thread that owns the ghosts.
-    pub unsafe fn ee_units_ghost_create(kind: i64, player: *mut c_void, rotation: f32, is_move: u8) {
+    pub fn ee_units_ghost_create(kind: i64, player: *mut c_void, rotation: f32, is_move: u8) {
         create(&mut Game, kind, player as usize as u64, rotation, is_move != 0);
     }
 
@@ -222,24 +219,19 @@ pub mod game {
     ///
     /// # Safety
     /// `class` and `player` are live, on the thread that owns the ghosts.
-    pub unsafe fn ee_units_ghost_create_gate(rotation: f32, class: *mut c_void, player: *mut c_void) {
+    pub fn ee_units_ghost_create_gate(rotation: f32, class: *mut c_void, player: *mut c_void) {
         create_gate(&mut Game, rotation, class as usize as u64, player as usize as u64);
     }
 
     /// `EEBuildWallGhosts` over its arguments.
-    ///
-    /// # Safety
-    /// The arguments' vectors and player are live, on the thread that owns the ghosts.
-    pub unsafe fn ee_units_ghost_build_walls(args: *const EeUnitsGhostWalls) {
-        // SAFETY: the caller's arguments
-        let a = unsafe { *args };
+    pub fn ee_units_ghost_build_walls(args: &EeUnitsGhostWalls) {
         build_wall_ghosts(
             &mut Game,
-            a.tiles as usize as u64,
-            a.corners as usize as u64,
-            a.technology,
-            a.player as usize as u64,
-            a.rotation,
+            args.tiles as usize as u64,
+            args.corners as usize as u64,
+            args.technology,
+            args.player as usize as u64,
+            args.rotation,
         );
     }
 }

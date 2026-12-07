@@ -4,47 +4,43 @@
 
 #![allow(non_snake_case)]
 
-use std::os::raw::{c_long, c_ulong};
-
 /// `EEGameOptionsPlayer`'s plain members (its name stays a C++ `UWideString`), in the class's order.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeAppOptionsPlayerFields {
     /// 0/1 human, 2 computer, 3 closed
-    pub mType: c_ulong,
-    pub mLoadedType: c_long,
+    pub mType: u32,
+    pub mLoadedType: i32,
     /// the lobby's ping meter
     pub mPing: f32,
     /// the slot index
-    pub mSlot: c_ulong,
-    pub mColor: c_ulong,
-    pub mTeam: c_ulong,
-    pub mStartingCitizens: c_ulong,
+    pub mSlot: u32,
+    pub mColor: u32,
+    pub mTeam: u32,
+    pub mStartingCitizens: u32,
     /// a transfer in progress when > 0
-    pub mTransferID: c_ulong,
+    pub mTransferID: u32,
     pub mIsLocal: bool,
     pub mIsReady: bool,
     pub mB36: bool,
     /// a computer slot's engine choice (ee/EECPEngine.h: 0 classic, 1 random, 2 + k the manifest's entry k)
-    pub mEngine: c_ulong,
+    pub mEngine: u32,
 }
 
 /// `EEGameOptions`' plain members (the slots, strings and lock stay C++), in the class's order.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeAppOptionsFields {
-    pub mGameSpeed: c_ulong,
+    pub mGameSpeed: u32,
     /// 0 new game, 1 scenario, 2 saved game ... (< `load_types`)
-    pub mLoadType: c_ulong,
-    pub mMapSize: c_ulong,
-    pub mEpochStart: c_long,
-    pub mEpochEnd: c_long,
-    pub mVariant: c_ulong,
-    pub mResources: c_ulong,
-    pub mUnitLimit: c_ulong,
-    pub mWondersForVictory: c_ulong,
-    pub mDifficulty: c_ulong,
-    pub mCampaignChecksum: c_ulong,
+    pub mLoadType: u32,
+    pub mMapSize: u32,
+    pub mEpochStart: i32,
+    pub mEpochEnd: i32,
+    pub mVariant: u32,
+    pub mResources: u32,
+    pub mUnitLimit: u32,
+    pub mWondersForVictory: u32,
+    pub mDifficulty: u32,
+    pub mCampaignChecksum: u32,
     pub mVictory: bool,
     pub mLockTeams: bool,
     pub mLockSpeed: bool,

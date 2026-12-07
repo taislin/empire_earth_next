@@ -5,13 +5,11 @@
 //! call.
 //! `unsigned long` is `c_ulong` and `long` is `c_long`, so index arithmetic wraps as the C++'s does on each data model.
 
-use std::ffi::{c_long, c_ulong};
-
+use crate::ge::terrain_mesh::GeTmTile;
 use ee_base::math::types::{Ge3DLine, Ge3DPlane, Ge3DPoint, GeVector};
 use ee_base::math::um::lrintf;
 
 /// `GETerrainMesh::GETMPoint`: height, quantized normal (a pointer into the quantized-vector table), colour index.
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct GeTmPoint {
     pub z: f32,
@@ -19,24 +17,34 @@ pub struct GeTmPoint {
     pub color_table_index: u8,
 }
 
-/// `GETerrainMesh::GETMPointRow` and `GETMTileRow`: the first map column, the count, the items.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct GeTmRow {
-    pub start: c_ulong,
-    pub count: c_ulong,
-    pub items: *const u8,
+/// `GETerrainMesh::GETMPointRow` and `GETMTileRow`: the first map column, the count, and the row's items.
+#[derive(Clone, Debug)]
+pub struct GeTmRow<T> {
+    pub start: u32,
+    pub count: u32,
+    pub items: Vec<T>,
+}
+
+impl<T> GeTmRow<T> {
+    /// A row owning its items (`count == items.len()`).
+    pub fn new(start: u32, items: Vec<T>) -> Self {
+        let count = items.len() as u32;
+        Self { start, count, items }
+    }
+
+    /// A span-only row (for geometry/plane tests that only inspect `start` and `count`).
+    pub fn span(start: u32, count: u32) -> Self {
+        Self { start, count, items: Vec::new() }
+    }
 }
 
 /// What the queries read of a `GETerrainMesh`: its rows and its four map-edge planes (`mFrontPlane`, `mBackPlane`,
 /// `mLeftPlane`, `mRightPlane`, contiguous in the class).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
-pub struct GeTerrainView {
-    pub point_rows: *const GeTmRow,
-    pub tile_rows: *const GeTmRow,
-    pub tile_row_count: c_ulong,
-    pub planes: *const Ge3DPlane,
+pub struct GeTerrainView<'a> {
+    pub point_rows: &'a [GeTmRow<GeTmPoint>],
+    pub tile_rows: &'a [GeTmRow<GeTmTile>],
+    pub planes: &'a [Ge3DPlane; 4],
 }
 
 const FRONT: usize = 0;
@@ -45,8 +53,8 @@ const LEFT: usize = 2;
 const RIGHT: usize = 3;
 
 /// `UMFloorUnsigned` on `unsigned long`: `lrintf` (a `long`), then down when it went up.
-fn floor_unsigned(value: f32) -> c_ulong {
-    let result = long_lrintf(value) as c_ulong;
+fn floor_unsigned(value: f32) -> u32 {
+    let result = long_lrintf(value) as u32;
     if result as f32 > value {
         result.wrapping_sub(1)
     } else {
@@ -55,7 +63,7 @@ fn floor_unsigned(value: f32) -> c_ulong {
 }
 
 /// `UMFloor` on `long`.
-pub(crate) fn floor(value: f32) -> c_long {
+pub(crate) fn floor(value: f32) -> i32 {
     let result = long_lrintf(value);
     if result as f32 > value {
         result.wrapping_sub(1)
@@ -65,73 +73,56 @@ pub(crate) fn floor(value: f32) -> c_long {
 }
 
 /// `lrintf` as a `long`: 32 bits on Windows (with the "indefinite" `INT_MIN`), 64 on LP64 (`LONG_MIN`).
-fn long_lrintf(value: f32) -> c_long {
-    if core::mem::size_of::<c_long>() == 4 {
-        lrintf(value) as c_long
+fn long_lrintf(value: f32) -> i32 {
+    if core::mem::size_of::<i32>() == 4 {
+        lrintf(value) as i32
     } else {
         let rounded = value.round_ties_even();
         if (-9.223_372e18..9.223_372e18).contains(&rounded) {
-            rounded as i64 as c_long
+            rounded as i64 as i32
         } else {
-            c_long::MIN
+            i32::MIN
         }
     }
 }
 
-impl GeTerrainView {
-    /// The point at map column `x` of point row `y` (`mPoints[x - mStart]`, unchecked as in the C++).
-    ///
-    /// # Safety
-    /// Row `y` exists and its point `x - start` is in it.
-    pub(crate) unsafe fn point(&self, x: c_ulong, y: c_ulong) -> GeTmPoint {
-        // SAFETY: the function's contract
-        unsafe {
-            let row = *self.point_rows.add(y as usize);
-            *(row.items as *const GeTmPoint).add(x.wrapping_sub(row.start) as usize)
-        }
+impl GeTerrainView<'_> {
+    /// The point at map column `x` of point row `y` (`mPoints[x - mStart]`).
+    pub(crate) fn point(&self, x: u32, y: u32) -> GeTmPoint {
+        let row = &self.point_rows[y as usize];
+        row.items[x.wrapping_sub(row.start) as usize]
     }
 
-    unsafe fn plane(&self, index: usize) -> Ge3DPlane {
-        // SAFETY: the view's planes are four
-        unsafe { *self.planes.add(index) }
+    fn plane(&self, index: usize) -> Ge3DPlane {
+        self.planes[index]
     }
 
     /// `GetIsValidTile`.
-    ///
-    /// # Safety
-    /// The view's tile rows are `tile_row_count` long.
-    pub unsafe fn is_valid_tile(&self, x: c_ulong, y: c_ulong) -> bool {
-        // SAFETY: the row is read only when y is below the count
-        y < self.tile_row_count
-            && x.wrapping_sub(unsafe { (*self.tile_rows.add(y as usize)).start })
-                < unsafe { (*self.tile_rows.add(y as usize)).count }
+    pub fn is_valid_tile(&self, x: u32, y: u32) -> bool {
+        (y as usize) < self.tile_rows.len() && {
+            let row = &self.tile_rows[y as usize];
+            x.wrapping_sub(row.start) < row.count
+        }
     }
 
     /// `GetMeshZ`: the height over the half of the tile the position is in (split along the 00-11 diagonal).
-    ///
-    /// # Safety
-    /// The tile under the position and the points around it exist (the C++ checks nothing either).
-    pub unsafe fn mesh_z(&self, x: f32, y: f32) -> f32 {
+    pub fn mesh_z(&self, x: f32, y: f32) -> f32 {
         let tx = floor_unsigned(x);
         let ty = floor_unsigned(y);
         let fx = x - tx as f32;
         let fy = y - ty as f32;
         let inverse_x = 1.0 - fx;
-        // SAFETY: the function's contract (each point read only where the C++ reads it)
-        let (z00, z10, z11) = unsafe {
-            (
-                self.point(tx, ty).z,
-                self.point(tx.wrapping_add(1), ty).z,
-                self.point(tx.wrapping_add(1), ty.wrapping_add(1)).z,
-            )
-        };
+        let (z00, z10, z11) = (
+            self.point(tx, ty).z,
+            self.point(tx.wrapping_add(1), ty).z,
+            self.point(tx.wrapping_add(1), ty.wrapping_add(1)).z,
+        );
         let a = z00 * inverse_x;
         let b = z11 * fx;
         let diagonal = b + a;
         if fy >= fx {
             let t = (fy - fx) / inverse_x;
-            // SAFETY: as above
-            let z01 = unsafe { self.point(tx, ty.wrapping_add(1)).z };
+            let z01 = self.point(tx, ty.wrapping_add(1)).z;
             return (z01 * inverse_x + b) * t + (1.0 - t) * diagonal;
         }
         let t = fy / fx;
@@ -141,7 +132,7 @@ impl GeTerrainView {
     /// `GetMeshNormal`: the four surrounding points' normals, interpolated bilinearly.
     ///
     /// # Safety
-    /// As `mesh_z`; the points' normals are valid.
+    /// The surrounding points' `normal` pointers are valid.
     pub unsafe fn mesh_normal(&self, x: f32, y: f32) -> GeVector {
         let tx = floor_unsigned(x);
         let ty = floor_unsigned(y);
@@ -167,14 +158,9 @@ impl GeTerrainView {
     }
 
     /// `GetClosestTile(point)`: a point outside the map is first moved onto the nearest edge planes, just inside.
-    ///
-    /// # Safety
-    /// The view's planes are valid.
-    pub unsafe fn closest_tile_to_point(&self, point: Ge3DPoint) -> (c_long, c_long) {
+    pub fn closest_tile_to_point(&self, point: Ge3DPoint) -> (i32, i32) {
         let mut p = point;
-        // SAFETY: the function's contract
-        let (front, back, left, right) =
-            unsafe { (self.plane(FRONT), self.plane(BACK), self.plane(LEFT), self.plane(RIGHT)) };
+        let (front, back, left, right) = (self.plane(FRONT), self.plane(BACK), self.plane(LEFT), self.plane(RIGHT));
         // the line from the point along the plane's normal, to the plane (a nonzero normal always meets it; the C++
         // would read an uninitialized parameter otherwise, here 0)
         let onto = |p: Ge3DPoint, plane: &Ge3DPlane| {
@@ -204,18 +190,12 @@ impl GeTerrainView {
 
     /// `GetClosestTile(line)`: the tile where the segment (t in 0..1) crosses a map-edge plane onto the map; else the
     /// tile closest to where the line reaches height 0, or to its start.
-    ///
-    /// # Safety
-    /// The view's planes and tile rows are valid.
-    pub unsafe fn closest_tile_to_line(&self, line: &Ge3DLine) -> (c_long, c_long) {
-        // SAFETY: the function's contract
-        let (front, back, left, right) =
-            unsafe { (self.plane(FRONT), self.plane(BACK), self.plane(LEFT), self.plane(RIGHT)) };
+    pub fn closest_tile_to_line(&self, line: &Ge3DLine) -> (i32, i32) {
+        let (front, back, left, right) = (self.plane(FRONT), self.plane(BACK), self.plane(LEFT), self.plane(RIGHT));
         let on_segment = |plane: &Ge3DPlane| line.intersects_plane(plane).filter(|t| *t >= 0.0 && *t <= 1.0);
         let mut point = Ge3DPoint::default();
         let mut found = false;
-        // SAFETY (the closure): the function's contract
-        let valid = |p: Ge3DPoint| unsafe { self.is_valid_tile(floor_unsigned(p.x), floor_unsigned(p.y)) };
+        let valid = |p: Ge3DPoint| self.is_valid_tile(floor_unsigned(p.x), floor_unsigned(p.y));
         if let Some(t) = on_segment(&left) {
             point = line.point_at(t);
             found = valid(point);
@@ -238,27 +218,21 @@ impl GeTerrainView {
             Some((_, p)) => p,
             None => line.start,
         };
-        // SAFETY: the function's contract
-        unsafe { self.closest_tile_to_point(point) }
+        self.closest_tile_to_point(point)
     }
 
     /// `DoesLineIntersectTile`: whether the line hits either triangle of the tile. `distance` is written whenever the
     /// line meets a triangle's plane, hit or not (the C++ writes through its reference).
-    ///
-    /// # Safety
-    /// The view's rows are valid; a valid tile's points around it exist.
-    unsafe fn line_hits_tile(&self, line: &Ge3DLine, x: c_ulong, y: c_ulong, distance: &mut Option<f32>) -> bool {
-        // SAFETY: the function's contract
-        if !unsafe { self.is_valid_tile(x, y) } {
+    fn line_hits_tile(&self, line: &Ge3DLine, x: u32, y: u32, distance: &mut Option<f32>) -> bool {
+        if !self.is_valid_tile(x, y) {
             return false;
         }
         let fx = x as f32;
         let fy = y as f32;
         let next_y = fy + 1.0;
         let next_x = fx + 1.0;
-        // SAFETY: a valid tile's points exist (the fourth is read in the second pass, as the C++ reads it)
         let (z00, z01, z10) =
-            unsafe { (self.point(x, y).z, self.point(x, y.wrapping_add(1)).z, self.point(x.wrapping_add(1), y).z) };
+            (self.point(x, y).z, self.point(x, y.wrapping_add(1)).z, self.point(x.wrapping_add(1), y).z);
         let mut p = Ge3DPoint::new(fx, fy, z00);
         let mut q = Ge3DPoint::new(fx, next_y, z01);
         let r = Ge3DPoint::new(next_x, fy, z10);
@@ -296,18 +270,14 @@ impl GeTerrainView {
             }
             p.y = next_y;
             p.z = q.z;
-            // SAFETY: as above
-            q = Ge3DPoint::new(next_x, next_y, unsafe { self.point(x.wrapping_add(1), y.wrapping_add(1)).z });
+            q = Ge3DPoint::new(next_x, next_y, self.point(x.wrapping_add(1), y.wrapping_add(1)).z);
         }
         result
     }
 
     /// `Intersects(line, distance)`: walks the tiles under the line from its start toward its end; true when it hits
     /// the terrain within its length. `distance` is the last value the C++ wrote (None: never written).
-    ///
-    /// # Safety
-    /// The view's rows are valid.
-    pub unsafe fn intersects(&self, line: &Ge3DLine) -> (bool, Option<f32>) {
+    pub fn intersects(&self, line: &Ge3DLine) -> (bool, Option<f32>) {
         let mut distance = None;
         let start = line.start;
         let start_x = floor(start.x);
@@ -316,12 +286,11 @@ impl GeTerrainView {
         let end_x = floor(end.x).wrapping_sub(start_x).wrapping_abs();
         let end_y = floor(end.y).wrapping_sub(start_y).wrapping_abs();
         let (step_x, offset) = if line.direction.x >= 0.0 { (1, 1.0f32) } else { (-1, 0.0f32) };
-        let step_y: c_long = if line.direction.y >= 0.0 { 1 } else { -1 };
+        let step_y: i32 = if line.direction.y >= 0.0 { 1 } else { -1 };
         let mut x = start_x;
         let mut y = start_y;
         let mut edge = Ge3DLine { start: Ge3DPoint::default(), direction: GeVector::new(0.0, 1.0, 0.0) };
-        // SAFETY: the function's contract
-        while !unsafe { self.line_hits_tile(line, x as c_ulong, y as c_ulong, &mut distance) } {
+        while !self.line_hits_tile(line, x as u32, y as u32, &mut distance) {
             let dx = x.wrapping_sub(start_x).wrapping_abs();
             let dy = y.wrapping_sub(start_y).wrapping_abs();
             if dx > end_x || dy > end_y {
@@ -339,12 +308,9 @@ impl GeTerrainView {
 }
 
 /// `InitializePlanes`: the four vertical map-edge planes (front, back, left, right) from the first and last tile rows.
-///
-/// # Safety
-/// `tile_rows` holds `tile_row_count` (at least one) rows.
-pub unsafe fn edge_planes(tile_rows: *const GeTmRow, tile_row_count: c_ulong) -> [Ge3DPlane; 4] {
-    // SAFETY: the function's contract
-    let (first, last) = unsafe { (*tile_rows, *tile_rows.add(tile_row_count as usize - 1)) };
+pub fn edge_planes<T>(tile_rows: &[GeTmRow<T>]) -> [Ge3DPlane; 4] {
+    let first = &tile_rows[0];
+    let last = &tile_rows[tile_rows.len() - 1];
     let plane = |x: f32, y: f32, nx: f32, ny: f32| {
         let mut normal = GeVector::new(nx, ny, 0.0);
         normal.normalize();
@@ -352,7 +318,7 @@ pub unsafe fn edge_planes(tile_rows: *const GeTmRow, tile_row_count: c_ulong) ->
     };
     let last_x = last.start as f32 + 1.0;
     let first_x = first.start as f32 + 1.0;
-    let count = tile_row_count as f32;
+    let count = tile_rows.len() as f32;
     [
         plane(last_x, count, 1.0, -1.0),
         plane(first_x, 0.0, -1.0, 1.0),
@@ -367,63 +333,51 @@ mod tests {
 
     /// A 2 x 2 point grid at map columns 0..1 (one tile), heights 0, 1, 2, 3.
     struct Mesh {
-        points: Vec<Vec<GeTmPoint>>,
-        point_rows: Vec<GeTmRow>,
-        tile_rows: Vec<GeTmRow>,
+        point_rows: Vec<GeTmRow<GeTmPoint>>,
+        tile_rows: Vec<GeTmRow<GeTmTile>>,
         planes: [Ge3DPlane; 4],
         up: Box<GeVector>,
     }
 
     fn mesh(heights: [[f32; 2]; 2]) -> Mesh {
         let up = Box::new(GeVector::new(0.0, 0.0, 1.0));
-        let points: Vec<Vec<GeTmPoint>> = heights
+        let point_rows: Vec<GeTmRow<GeTmPoint>> = heights
             .iter()
-            .map(|row| row.iter().map(|&z| GeTmPoint { z, normal: &*up, color_table_index: 0 }).collect())
+            .map(|row| {
+                GeTmRow::new(0, row.iter().map(|&z| GeTmPoint { z, normal: &*up, color_table_index: 0 }).collect())
+            })
             .collect();
-        let point_rows =
-            points.iter().map(|r| GeTmRow { start: 0, count: 2, items: r.as_ptr() as *const u8 }).collect();
-        let tile_rows = vec![GeTmRow { start: 0, count: 1, items: std::ptr::null() }];
-        // SAFETY: one tile row
-        let planes = unsafe { edge_planes(tile_rows.as_ptr(), 1) };
-        Mesh { points, point_rows, tile_rows, planes, up }
+        let tile_rows = vec![GeTmRow::span(0, 1)];
+        let planes = edge_planes(&tile_rows);
+        Mesh { point_rows, tile_rows, planes, up }
     }
 
-    fn view(m: &Mesh) -> GeTerrainView {
-        GeTerrainView {
-            point_rows: m.point_rows.as_ptr(),
-            tile_rows: m.tile_rows.as_ptr(),
-            tile_row_count: 1,
-            planes: m.planes.as_ptr(),
-        }
+    fn view(m: &Mesh) -> GeTerrainView<'_> {
+        GeTerrainView { point_rows: &m.point_rows, tile_rows: &m.tile_rows, planes: &m.planes }
     }
 
     #[test]
     fn height_interpolates_over_the_two_triangles() {
         let m = mesh([[0.0, 1.0], [2.0, 3.0]]);
         let v = view(&m);
-        assert_eq!(m.points.len(), 2);
+        assert_eq!(m.point_rows.len(), 2);
         assert_eq!(*m.up, GeVector::new(0.0, 0.0, 1.0));
-        // SAFETY: positions inside the one tile
-        unsafe {
-            assert_eq!(v.mesh_z(0.0, 0.0), 0.0);
-            assert_eq!(v.mesh_z(0.5, 0.5), 1.5); // on the diagonal
-            assert_eq!(v.mesh_z(0.5, 0.0), 0.5); // the lower triangle
-            assert_eq!(v.mesh_z(0.0, 0.5), 1.0); // the upper triangle
-            assert_eq!(v.mesh_normal(0.3, 0.6), GeVector::new(0.0, 0.0, 1.0));
-        }
+        assert_eq!(v.mesh_z(0.0, 0.0), 0.0);
+        assert_eq!(v.mesh_z(0.5, 0.5), 1.5); // on the diagonal
+        assert_eq!(v.mesh_z(0.5, 0.0), 0.5); // the lower triangle
+        assert_eq!(v.mesh_z(0.0, 0.5), 1.0); // the upper triangle
+                                             // SAFETY: `m.up` is live
+        assert_eq!(unsafe { v.mesh_normal(0.3, 0.6) }, GeVector::new(0.0, 0.0, 1.0));
     }
 
     #[test]
     fn valid_tiles_and_edge_planes() {
         let m = mesh([[0.0; 2]; 2]);
         let v = view(&m);
-        // SAFETY: the view's rows
-        unsafe {
-            assert!(v.is_valid_tile(0, 0));
-            assert!(!v.is_valid_tile(1, 0));
-            assert!(!v.is_valid_tile(0, 1));
-            assert!(!v.is_valid_tile(c_ulong::MAX, 0)); // x - start wraps: invalid
-        }
+        assert!(v.is_valid_tile(0, 0));
+        assert!(!v.is_valid_tile(1, 0));
+        assert!(!v.is_valid_tile(0, 1));
+        assert!(!v.is_valid_tile(u32::MAX, 0)); // x - start wraps: invalid
         assert_eq!(m.planes[FRONT].point, Ge3DPoint::new(1.0, 1.0, 0.0));
         assert_eq!(m.planes[BACK].point, Ge3DPoint::new(1.0, 0.0, 0.0));
     }
@@ -433,13 +387,10 @@ mod tests {
         let m = mesh([[1.0, 1.0], [1.0, 1.0]]);
         let v = view(&m);
         let line = Ge3DLine { start: Ge3DPoint::new(0.25, 0.5, 11.0), direction: GeVector::new(0.0, 0.0, -20.0) };
-        // SAFETY: the view's rows and planes
-        unsafe {
-            assert_eq!(v.intersects(&line), (true, Some(0.5)));
-            assert_eq!(v.closest_tile_to_line(&line), (0, 0));
-            let short = Ge3DLine { direction: GeVector::new(0.0, 0.0, -5.0), ..line };
-            assert_eq!(v.intersects(&short), (false, Some(2.0)));
-        }
+        assert_eq!(v.intersects(&line), (true, Some(0.5)));
+        assert_eq!(v.closest_tile_to_line(&line), (0, 0));
+        let short = Ge3DLine { direction: GeVector::new(0.0, 0.0, -5.0), ..line };
+        assert_eq!(v.intersects(&short), (false, Some(2.0)));
     }
 
     #[test]
@@ -448,6 +399,6 @@ mod tests {
         assert_eq!(floor(2.7), 2);
         assert_eq!(floor_unsigned(2.7), 2);
         // lrintf(-0.5) is 0 (ties to even), above -0.5: one less, which wraps
-        assert_eq!(floor_unsigned(-0.5), c_ulong::MAX);
+        assert_eq!(floor_unsigned(-0.5), u32::MAX);
     }
 }

@@ -8,8 +8,6 @@
 // `c_long` is 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use std::os::raw::{c_long, c_ulong};
-
 use crate::units::cu_body::*;
 use crate::units::cu_cargo::*;
 use crate::units::cu_life::*;
@@ -326,8 +324,8 @@ const ANIMATION_SWIM: i64 = 0xd;
 #[derive(Default)]
 struct Blocker {
     unit: usize,
-    x: std::os::raw::c_long,
-    y: std::os::raw::c_long,
+    x: i32,
+    y: i32,
 }
 
 impl Blocker {
@@ -514,8 +512,8 @@ pub fn sight_moved<H: CuHost + ?Sized>(h: &mut H, unit: u64, ox: i64, oy: i64, n
     }
     if nx != OFF_MAP {
         if s.q(EE_UNITS_CU_HIT_POINTS) > 0 {
-            let offset = if !large { 0.5 } else { s.q(EE_UNITS_CU_TILE_SIZE) as c_long as f32 * 0.5 };
-            let at = |v: i64| v as c_long as f32 + offset;
+            let offset = if !large { 0.5 } else { s.q(EE_UNITS_CU_TILE_SIZE) as i32 as f32 * 0.5 };
+            let at = |v: i64| v as i32 as f32 + offset;
             let mut f = [at(ox), at(oy), at(nx), at(ny)];
             s.h.cu(EE_UNITS_CU_MOVE_SIGHT_CIRCLE, unit, 0, 0, 0, &mut f);
             return;
@@ -650,8 +648,8 @@ pub fn find_area_tile<H: CuHost + ?Sized>(h: &mut H, unit: u64, land: bool, rang
             let mut y = s.q(EE_UNITS_CU_TILE_Y) - range;
             while y < end_y {
                 // `(unsigned long)x < gMapWidth`
-                if (x as c_ulong as u64) >= s.qb(EE_UNITS_CU_MAP_SIZE, 0) as c_ulong as u64
-                    || (y as c_ulong as u64) >= s.qb(EE_UNITS_CU_MAP_SIZE, 1) as c_ulong as u64
+                if (x as u32 as u64) >= s.qb(EE_UNITS_CU_MAP_SIZE, 0) as u32 as u64
+                    || (y as u32 as u64) >= s.qb(EE_UNITS_CU_MAP_SIZE, 1) as u32 as u64
                 {
                     y += 1;
                     continue;
@@ -677,7 +675,7 @@ pub fn find_nearest_town<H: CuHost + ?Sized>(h: &mut H, unit: u64) -> u64 {
     let s = &mut S { h, unit };
     let (x, y) = (s.q(EE_UNITS_CU_GET_TILE_X), s.q(EE_UNITS_CU_TILE_Y));
     let mut result = 0u64;
-    let mut best: c_long = 0x7fff_ffff;
+    let mut best: i32 = 0x7fff_ffff;
     let count = s.q(EE_UNITS_CU_NUM_TOWNS);
     for i in 0..count {
         let town = s.qb(EE_UNITS_CU_TOWN_AT, i) as u64;
@@ -685,7 +683,7 @@ pub fn find_nearest_town<H: CuHost + ?Sized>(h: &mut H, unit: u64) -> u64 {
             result = town;
             break;
         }
-        let distance = s.qabc(EE_UNITS_CU_TOWN_DISTANCE, town, x, y) as c_long;
+        let distance = s.qabc(EE_UNITS_CU_TOWN_DISTANCE, town, x, y) as i32;
         if distance < best {
             result = town;
             best = distance;
@@ -867,7 +865,7 @@ pub fn go_fanatic<H: CuHost + ?Sized>(h: &mut H, unit: u64) {
     }
     s.q(EE_UNITS_CU_START_FANATICISM);
     let cost = s.float(EE_UNITS_CU_FANATICISM_COST);
-    let mut hit_points = ((1.0 - cost) * s.q(EE_UNITS_CU_HIT_POINTS) as c_long as f32) as c_long as i64;
+    let mut hit_points = ((1.0 - cost) * s.q(EE_UNITS_CU_HIT_POINTS) as i32 as f32) as i32 as i64;
     if hit_points < 1 {
         hit_points = 1;
     }
@@ -1079,7 +1077,7 @@ pub fn set_random_reload_timer<H: CuHost + ?Sized>(h: &mut H, unit: u64, reload:
     }
     let (minimum, maximum) = range.unwrap_or_default();
     let factor = float(s.qbc(EE_UNITS_CU_RANDOM_BETWEEN, minimum, maximum));
-    let timer = s.qb(EE_UNITS_CU_FLOAT_TO_LONG, bits(factor * reload as c_long as f32));
+    let timer = s.qb(EE_UNITS_CU_FLOAT_TO_LONG, bits(factor * reload as i32 as f32));
     s.qb(EE_UNITS_CU_SET_RELOAD_TIMER, timer);
 }
 
@@ -1204,10 +1202,7 @@ pub(crate) mod game {
     use std::os::raw::c_void;
 
     /// `EEComplexUnit::SightMoved(old x, old y, new x, new y)` on `unit` (the tiles as `long`s).
-    ///
-    /// # Safety
-    /// `unit` is a live `EEComplexUnit`, on the simulation thread.
-    pub unsafe fn ee_units_cu_sight_moved(unit: *mut c_void, ox: i64, oy: i64, nx: i64, ny: i64) {
+    pub fn ee_units_cu_sight_moved(unit: *mut c_void, ox: i64, oy: i64, nx: i64, ny: i64) {
         sight_moved(&mut Game, unit as usize as u64, ox, oy, nx, ny);
     }
 }

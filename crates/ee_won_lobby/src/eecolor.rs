@@ -10,9 +10,13 @@
 //! no decision between them. The chooser's taken colours come from the game's Rust object directly. The state is in
 //! `Cell`s behind a shared reference: closing a popup and the button's event come back into these objects.
 
-use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::ffi::c_void;
+use std::ops::Deref;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+
+use ee_won_gui::handles::SyncCell;
 
 use crate::eegame::{game_call, EeWonEeGameCall as GC};
 
@@ -105,6 +109,7 @@ pub enum EeWonEeColorOp {
 /// The inward calls (the classes' methods and virtuals).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum EeWonEeColorCall {
     /// Button: `SetColor(a)` (0 or 1: whether it changed).
     SetColor = 1,
@@ -171,14 +176,14 @@ pub fn palette(i: usize) -> u32 {
 }
 
 /// Sets the palette's first `n` colours (the lobby's set-up, `EELobbyGetPlayerColors(gEELobbyColors, 16)`).
-pub fn set_palette(colors: &[u32]) {
+pub(crate) fn set_palette(colors: &[u32]) {
     for (slot, &c) in PALETTE.iter().zip(colors) {
         slot.store(c, Ordering::Relaxed);
     }
 }
 
 /// The swatch under a point of the chooser, -1 in the gaps or outside (MouseMove's rule).
-pub fn swatch_at(x: i32, y: i32) -> i32 {
+pub(crate) fn swatch_at(x: i32, y: i32) -> i32 {
     let mut outside = false;
     let mut x = x.wrapping_sub(MARGIN);
     if x < 0 || x % PITCH >= SWATCH {
@@ -201,18 +206,53 @@ pub fn swatch_at(x: i32, y: i32) -> i32 {
 
 /// A colour button or a colour chooser.
 pub struct EeWonEeColor {
-    obj: *mut c_void,
+    obj: usize,
     host: EeWonEeColorHostFn,
     kind: EeWonEeColorKind,
     /// the button's `mColor` (0..15)
-    color: Cell<i32>,
+    color: SyncCell<i32>,
     /// the button's `mChooser` (a held `SmartPtr`)
-    chooser: Cell<isize>,
+    chooser: SyncCell<isize>,
     /// the chooser's `mHover` and `mSelected` (-1 none)
-    hover: Cell<i32>,
-    selected: Cell<i32>,
+    hover: SyncCell<i32>,
+    selected: SyncCell<i32>,
     /// the chooser's `mTaken` (another player's colours)
-    taken: [Cell<bool>; 16],
+    taken: [SyncCell<bool>; 16],
+}
+
+/// Typed shared reference to a colour button or chooser object.
+#[derive(Clone)]
+pub struct EeColorRef(Arc<EeWonEeColor>);
+
+impl Deref for EeColorRef {
+    type Target = EeWonEeColor;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+/// Weak back-references to live colour objects by their component address (for `Op::ChooserRust` in tests).
+static BY_COMP: Mutex<BTreeMap<usize, Weak<EeWonEeColor>>> = Mutex::new(BTreeMap::new());
+
+impl EeColorRef {
+    /// Creates a new colour button or chooser for `obj` and records a weak back-reference.
+    pub fn new(obj: *mut c_void, kind: EeWonEeColorKind, host: EeWonEeColorHostFn) -> Self {
+        let arc = Arc::new(EeWonEeColor::new(obj, kind, host));
+        if !obj.is_null() {
+            BY_COMP.lock().unwrap_or_else(|e| e.into_inner()).insert(obj as usize, Arc::downgrade(&arc));
+        }
+        Self(arc)
+    }
+
+    /// Releases the button's chooser and removes the component back-reference.
+    pub fn free(&self) {
+        let target = Arc::downgrade(&self.0);
+        BY_COMP
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, w| !Weak::ptr_eq(w, &target) && w.strong_count() > 0);
+        self.0.release_all();
+    }
 }
 
 use EeWonEeColorOp as Op;
@@ -220,13 +260,13 @@ use EeWonEeColorOp as Op;
 impl EeWonEeColor {
     pub fn new(obj: *mut c_void, kind: EeWonEeColorKind, host: EeWonEeColorHostFn) -> Self {
         Self {
-            obj,
+            obj: obj as usize,
             host,
             kind,
-            color: Cell::new(0),
-            chooser: Cell::new(0),
-            hover: Cell::new(-1),
-            selected: Cell::new(-1),
+            color: SyncCell::new(0),
+            chooser: SyncCell::new(0),
+            hover: SyncCell::new(-1),
+            selected: SyncCell::new(-1),
             taken: Default::default(),
         }
     }
@@ -239,7 +279,7 @@ impl EeWonEeColor {
             }
         }
         match self.host {
-            Some(h) => h(self.obj, op, a, b, c, d, e, f),
+            Some(h) => h(self.obj as *mut c_void, op, a, b, c, d, e, f),
             None => 0,
         }
     }
@@ -253,12 +293,17 @@ impl EeWonEeColor {
     }
 
     /// The chooser's Rust object (`mChooser`'s), for its selection.
-    fn chooser_rust(&self) -> *const EeWonEeColor {
+    fn chooser_rust(&self) -> Option<EeColorRef> {
         let c = self.chooser.get();
         if c == 0 {
-            return std::ptr::null();
+            return None;
         }
-        self.op1(Op::ChooserRust, c) as *const EeWonEeColor
+        if ee_won_gui::compobj::is_game() {
+            return ee_won_eecolor_of(c as *const c_void, EeWonEeColorKind::Chooser);
+        }
+        let id = self.op1(Op::ChooserRust, c) as usize;
+        let weak = BY_COMP.lock().unwrap_or_else(|e| e.into_inner()).get(&id)?.clone();
+        weak.upgrade().map(EeColorRef)
     }
 
     // ---- EELobbyColorButton
@@ -304,8 +349,9 @@ impl EeWonEeColor {
             self.op(Op::ClosePopup, self.me(), self.chooser.get(), 0, 0, 0, 0);
             return;
         }
-        let rust = self.chooser_rust();
-        with_color(rust, |c| c.selected.set(-1));
+        if let Some(rust) = self.chooser_rust() {
+            rust.selected.set(-1);
+        }
         let w = self.op1(Op::Width, self.me());
         let cw = self.op1(Op::Width, self.chooser.get());
         let mut x = ((w as i32).wrapping_sub(cw as i32)) / 2;
@@ -320,8 +366,7 @@ impl EeWonEeColor {
 
     fn button_event(&self, event: isize, end_popup: bool) {
         if end_popup {
-            let rust = self.chooser_rust();
-            let selected = with_color(rust, |c| c.selected.get()).unwrap_or(-1);
+            let selected = self.chooser_rust().map_or(-1, |c| c.selected.get());
             if self.set_color(selected) {
                 self.op1(Op::FireColorChanged, self.me());
             }
@@ -435,70 +480,20 @@ impl EeWonEeColor {
     }
 }
 
-static COLORS: ee_won_net::shared::SharedTable<EeWonEeColor> = ee_won_net::shared::SharedTable::new();
-
-fn with_color<R>(p: *const EeWonEeColor, f: impl FnOnce(&EeWonEeColor) -> R) -> Option<R> {
-    let id = p as usize;
-    let x = COLORS.with(|cell| {
-        let v = cell.borrow();
-        id.checked_sub(1).and_then(|i| v.get(i).and_then(|s| s.clone()))
-    })?;
-    Some(f(&x))
-}
-
-/// A new colour button or chooser for `obj`.
-pub fn ee_won_eecolor_new(obj: *mut c_void, kind: EeWonEeColorKind, host: EeWonEeColorHostFn) -> *mut EeWonEeColor {
-    let x = std::rc::Rc::new(EeWonEeColor::new(obj, kind, host));
-    let idx = COLORS.with(|cell| {
-        let mut v = cell.borrow_mut();
-        if let Some(pos) = v.iter().position(|slot| slot.is_none()) {
-            v[pos] = Some(x);
-            pos + 1
-        } else {
-            v.push(Some(x));
-            v.len()
-        }
-    });
-    idx as *mut EeWonEeColor
-}
-
-/// Releases the button's chooser and frees the object.
-pub fn ee_won_eecolor_free(p: *mut EeWonEeColor) {
-    let id = p as usize;
-    let x = COLORS.with(|cell| {
-        let mut v = cell.borrow_mut();
-        id.checked_sub(1).and_then(|i| v.get_mut(i).and_then(Option::take))
-    });
-    if let Some(x) = x {
-        x.release_all();
-    }
-}
-
-/// One inward call (`EeWonEeColorCall`).
-pub fn ee_won_eecolor_call(p: *const EeWonEeColor, call: EeWonEeColorCall, a: isize, b: isize, c: isize) -> isize {
-    with_color(p, |x| x.call(call, a, b, c)).unwrap_or(0)
-}
-
 /// The colour button's and chooser's layer on their Rust-made Button and Component.
-///
-/// # Safety
-/// `a`..`c` as the call says.
 fn color_layer(
-    _me: *mut c_void,
-    obj: *mut c_void,
+    _me: isize,
+    col: &EeWonEeColor,
     k: ee_won_gui::compobj::EeWonCompCall,
-    a: isize,
-    b: isize,
-    c: isize,
+    [a, b, c]: [isize; 3],
     done: &mut bool,
 ) -> isize {
     use ee_won_gui::compobj::EeWonCompCall as K;
     use EeWonEeColorCall as C;
-    let p = obj as *const EeWonEeColor;
-    let button = with_color(p, |x| x.kind == EeWonEeColorKind::Button).unwrap_or(false);
+    let button = col.kind == EeWonEeColorKind::Button;
     match (button, k) {
-        (_, K::Paint) => ee_won_eecolor_call(p, C::Paint, a, 0, 0),
-        (true, K::HandleActivate) => isize::from(ee_won_eecolor_call(p, C::Activate, 0, 0, 0) != 0),
+        (_, K::Paint) => col.call(C::Paint, a, 0, 0),
+        (true, K::HandleActivate) => isize::from(col.call(C::Activate, 0, 0, 0) != 0),
         (true, K::HandleEvent) => {
             // SAFETY: a live ComponentEvent: its record at `mEv`
             let r = unsafe {
@@ -506,7 +501,7 @@ fn color_layer(
                     as *const ee_won_gui::compobj::EeWonCompEventRec)
             };
             // (`ComponentEvent_EndPopup`)
-            ee_won_eecolor_call(p, C::Event, a, isize::from(r.kind == 30), 0)
+            col.call(C::Event, a, isize::from(r.kind == 30), 0)
         }
         (false, K::DesiredSize) => {
             // SAFETY: the call's two `int&`
@@ -516,10 +511,10 @@ fn color_layer(
             }
             0
         }
-        (false, K::MouseExit) => ee_won_eecolor_call(p, C::MouseExit, 0, 0, 0),
-        (false, K::MouseDown) => ee_won_eecolor_call(p, C::MouseDown, a, b, c),
-        (false, K::MouseMove) => ee_won_eecolor_call(p, C::MouseMove, a, b, 0),
-        (false, K::AddedToParent) => ee_won_eecolor_call(p, C::AddedToParent, 0, 0, 0),
+        (false, K::MouseExit) => col.call(C::MouseExit, 0, 0, 0),
+        (false, K::MouseDown) => col.call(C::MouseDown, a, b, c),
+        (false, K::MouseMove) => col.call(C::MouseMove, a, b, 0),
+        (false, K::AddedToParent) => col.call(C::AddedToParent, 0, 0, 0),
         _ => {
             *done = false;
             0
@@ -528,42 +523,34 @@ fn color_layer(
 }
 
 /// The colour object's free at its component's end: its layer popped, then the object (the chooser given back).
-fn color_sub_free(c: isize, obj: isize) {
-    ee_won_gui::compkind::pop(c, Some(color_layer));
-    ee_won_eecolor_free(obj as *mut EeWonEeColor);
+fn color_sub_free(c: isize, col: Arc<EeWonEeColor>) {
+    ee_won_gui::compkind::pop_arc::<EeWonEeColor>(c);
+    EeColorRef(col).free();
 }
 
 /// `new EELobbyColorButton` or `new EELobbyColorChooser` with its Rust object over `host` and its layer.
-pub fn ee_won_eecolor_make(kind: EeWonEeColorKind, host: EeWonEeColorHostFn) -> *mut c_void {
+pub(crate) fn ee_won_eecolor_make(kind: EeWonEeColorKind, host: EeWonEeColorHostFn) -> *mut c_void {
     use ee_won_gui::compmade::{ee_won_comp_made_new, EeWonMadeClass as M};
     let c = ee_won_comp_made_new(if kind == EeWonEeColorKind::Button { M::Button } else { M::Component }, 0);
     if kind == EeWonEeColorKind::Button {
         let b = ee_won_gui::compmade::ee_won_btn_made(c);
         ee_won_gui::btnobj::ee_won_btn_call(b, ee_won_gui::btnobj::EeWonBtnCall::SetButtonFlags, 0x40, 1, 0);
     }
-    let p = ee_won_eecolor_new(c, kind, host);
-    ee_won_gui::compmade::set_sub(c as isize, p as isize, color_sub_free);
-    ee_won_gui::compkind::push(c as isize, Some(color_layer), p as isize);
+    let p = EeColorRef::new(c, kind, host);
+    ee_won_gui::compmade::set_sub_arc(c as isize, Arc::clone(&p.0), color_sub_free);
+    ee_won_gui::compkind::push_arc(c as isize, &p.0, color_layer);
     c
 }
 
 /// `new EELobbyColorButton` for the resource table's allocator.
-pub fn ee_won_eecolor_new_button() -> *mut c_void {
+pub(crate) fn ee_won_eecolor_new_button() -> *mut c_void {
     ee_won_eecolor_make(EeWonEeColorKind::Button, None)
 }
 
-/// The colour button's or chooser's Rust object of the component `c` when it is one of `kind`, NULL otherwise.
-pub fn ee_won_eecolor_of(c: *const c_void, kind: EeWonEeColorKind) -> *mut EeWonEeColor {
-    let p = ee_won_gui::compmade::sub_of(c as isize, color_sub_free) as *mut EeWonEeColor;
-    if p.is_null() || with_color(p, |x| x.kind != kind).unwrap_or(true) {
-        return std::ptr::null_mut();
-    }
-    p
-}
-
-/// The palette's colour `i` (0..15).
-pub fn ee_won_eecolor_palette(i: u32) -> u32 {
-    palette(i as usize)
+/// The colour button's or chooser's Rust object of the component `c` when it is one of `kind`, `None` otherwise.
+pub(crate) fn ee_won_eecolor_of(c: *const c_void, kind: EeWonEeColorKind) -> Option<EeColorRef> {
+    let col = ee_won_gui::compmade::sub_of_arc::<EeWonEeColor>(c as isize)?;
+    (col.kind == kind).then_some(EeColorRef(col))
 }
 
 /// The calls out of the compositions below: the host's op with `a`..`d`.
@@ -712,14 +699,20 @@ fn game_op(op: Op, a: isize, b: isize, r: [isize; 4]) -> Option<isize> {
         // the chooser's Rust object, its making and the popup's open and close (EELobbyGlueHost.cpp's ColorHost
         // until R6 WON round 54): `ee_won_eecolor_of(a, Chooser)`, `new EELobbyColorChooser`,
         // `a->GetRoot()->OpenPopup(*(PopupParams*)b)` and `a->GetRoot()->ClosePopup(b)`
-        Op::ChooserRust => ee_won_eecolor_of(a as *const c_void, EeWonEeColorKind::Chooser) as isize,
+        Op::ChooserRust => {
+            if ee_won_eecolor_of(a as *const c_void, EeWonEeColorKind::Chooser).is_some() {
+                a
+            } else {
+                0
+            }
+        }
         Op::ChooserAlloc => ee_won_eecolor_make(EeWonEeColorKind::Chooser, None) as isize,
         // SAFETY: the op's live params (OpenPopup's)
         Op::PopupOpen => {
             return ee_won_gui::gamewin::open_popup(a, unsafe { *(b as *const ee_won_gui::wmobj::EeWonWmPopup) })
         }
         Op::ClosePopup => return ee_won_gui::gamewin::end_popup(b),
-        Op::GameRust => crate::modelobj::shell_ee(a) as isize,
+        Op::GameRust => crate::modelobj::shell_ee(a),
         // `GetMyLobbyGame()`
         Op::MyGame => crate::lobbyprv::ee_won_lobbyprv_staging_slot(0) as isize,
         _ => return None,

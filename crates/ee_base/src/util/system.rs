@@ -6,7 +6,8 @@
 //! the C++ vector allowed). With `terminate`, the process ends through the C runtime's `exit(0)` (forced, running
 //! the `atexit` handlers) or `abort()`, as the original: not Rust's `process::exit`/`abort`.
 
-use std::ffi::c_long;
+#![deny(unsafe_op_in_unsafe_fn)]
+
 #[cfg(not(test))]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(test))]
@@ -33,12 +34,6 @@ static IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 thread_local! {
     static SHUTDOWN: std::cell::RefCell<Vec<ShutdownEntry>> = const { std::cell::RefCell::new(Vec::new()) };
     static IN_PROGRESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-#[cfg(not(test))]
-extern "C" {
-    fn exit(code: std::ffi::c_int) -> !;
-    fn abort() -> !;
 }
 
 /// Runs `body` over the list (never while a registered function runs: one may register another).
@@ -74,7 +69,7 @@ pub fn os_type(version: u32) -> u32 {
 }
 
 /// `URegisterShutdown`: always 0 (`kErrorOK`).
-pub fn ee_util_register_shutdown(function: EeUtilShutdownFn) -> c_long {
+pub fn ee_util_register_shutdown(function: EeUtilShutdownFn) -> i32 {
     with_list(|list| list.push(ShutdownEntry::Extern(function)));
     0
 }
@@ -107,9 +102,9 @@ pub fn ee_util_shutdown(forced: bool, terminate: bool) {
     // SAFETY: the C runtime's process exits
     unsafe {
         if forced {
-            exit(0)
+            libc::exit(0)
         } else {
-            abort()
+            libc::abort()
         }
     }
 }
@@ -134,17 +129,17 @@ mod tests {
 
     static CALLS: AtomicU32 = AtomicU32::new(0);
 
-    unsafe extern "C" fn first(forced: bool) {
+    extern "C" fn first(forced: bool) {
         assert!(forced);
         CALLS.fetch_add(1, Ordering::SeqCst);
         assert_eq!(CALLS.load(Ordering::SeqCst), 3, "the first registered runs last");
     }
-    unsafe extern "C" fn second(_: bool) {
+    extern "C" fn second(_: bool) {
         CALLS.fetch_add(1, Ordering::SeqCst);
         // registered during the shutdown: runs next
         ee_util_register_shutdown(third);
     }
-    unsafe extern "C" fn third(_: bool) {
+    extern "C" fn third(_: bool) {
         CALLS.fetch_add(1, Ordering::SeqCst);
         assert_eq!(CALLS.load(Ordering::SeqCst), 2);
     }
@@ -164,7 +159,7 @@ mod tests {
     #[test]
     fn another_threads_shutdown_does_not_run_this_threads_functions() {
         static RAN: AtomicU32 = AtomicU32::new(0);
-        unsafe extern "C" fn mine(_: bool) {
+        extern "C" fn mine(_: bool) {
             RAN.fetch_add(1, Ordering::SeqCst);
         }
         ee_util_register_shutdown(mine);

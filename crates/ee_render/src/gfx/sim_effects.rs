@@ -109,6 +109,6 @@ impl Effects for RenderEffects {
     }
 
     fn graphic_effect(&self, index: u32) -> u64 {
-        crate::gfx::geffect_table::ee_gfx_geffect_get(index as std::os::raw::c_ulong) as u64
+        crate::gfx::geffect_table::ee_gfx_geffect_get(index) as u64
     }
 }

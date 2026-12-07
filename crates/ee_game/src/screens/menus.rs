@@ -17,7 +17,6 @@
 //! Codes past 0xffff name events that are still C++ classes (another form's open event, the main game's media dump
 //! hot keys); the host builds those.
 
-use core::ffi::c_ulong;
 use std::sync::Mutex;
 
 use crate::screens::single_player::{self, EeScreensSinglePlayerSlot};
@@ -195,7 +194,7 @@ pub trait MenuHost {
 
 /// The menus' event for a control event id (`dbuicontrolevents`), 0 for another form's: the original's factories
 /// `EECreateMainScreenEvent`, `EECreateSinglePlayerEvent` and `EECreatePlayCampaignEvent`.
-pub fn event_for_control(id: c_ulong) -> u32 {
+pub fn event_for_control(id: u32) -> u32 {
     match id {
         28 => EE_SCREENS_MAIN_SINGLE_PLAYER,
         0x1d => EE_SCREENS_EDITORS_SCENARIO_EDITOR,
@@ -425,19 +424,18 @@ pub fn dispatch<H: MenuHost>(host: &mut H, state: &Mutex<Menus>, event: u32) -> 
     true
 }
 
+/// A recording host (the menus' tests, and the iced screens' that read through the host).
 #[cfg(test)]
-mod golden;
-#[cfg(test)]
-mod tests {
+pub(crate) mod fake {
     use super::*;
 
     /// A host that records its calls.
     #[derive(Default)]
-    struct Rec {
-        calls: Vec<String>,
-        box_text: Vec<u8>,
-        entity: u32,
-        missing: bool,
+    pub(crate) struct Rec {
+        pub(crate) calls: Vec<String>,
+        pub(crate) box_text: Vec<u8>,
+        pub(crate) entity: u32,
+        pub(crate) missing: bool,
     }
     impl MenuHost for Rec {
         fn push(&mut self, form: u32) {
@@ -515,6 +513,15 @@ mod tests {
             self.calls.push(format!("server {}", String::from_utf8_lossy(human)));
         }
     }
+}
+
+#[cfg(test)]
+mod golden;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use super::fake::Rec;
 
     fn run(event: u32, typed: &str) -> Vec<String> {
         let mut h = Rec { box_text: typed.as_bytes().to_vec(), ..Default::default() };
@@ -525,7 +532,7 @@ mod tests {
     #[test]
     fn the_control_table() {
         // the original factories' cases, and nothing else in their ranges
-        let mine: Vec<c_ulong> = (0..300).filter(|&i| event_for_control(i) != 0).collect();
+        let mine: Vec<u32> = (0..300).filter(|&i| event_for_control(i) != 0).collect();
         assert_eq!(
             mine,
             [28, 29, 30, 31, 32, 33, 35, 36, 37, 38, 39, 40, 85, 86, 87, 88, 90, 92, 93, 186, 187, 188, 189, 240]

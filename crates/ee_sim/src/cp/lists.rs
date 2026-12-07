@@ -10,8 +10,6 @@
 // `c_long`/`c_ulong` are 32 bits on Windows and 64 elsewhere
 #![allow(clippy::unnecessary_cast, clippy::useless_conversion)]
 
-use std::os::raw::{c_long, c_ulong};
-
 use super::file::{SaveFile, OK};
 use super::place_host::{PlaceHost, Tile};
 use super::resource_center as rc;
@@ -48,12 +46,11 @@ impl Default for CpCenter {
 }
 
 /// A danger zone: a tile and the game time it was noted.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeCpDangerZone {
-    pub x: c_long,
-    pub y: c_long,
-    pub time: c_ulong,
+    pub x: i32,
+    pub y: i32,
+    pub time: u32,
 }
 
 /// The computer player's lists.
@@ -62,55 +59,46 @@ pub struct EeCpLists {
     /// `mResourceCenters`
     pub centers: Vec<Box<CpCenter>>,
     /// `mFavoriteTypeHistory`: (unit type, epoch)
-    pub history: Vec<(c_ulong, c_long)>,
+    pub history: Vec<(u32, i32)>,
     /// `mUnitsToKill` (handles; referenced)
     pub kill: Vec<u32>,
     /// `mDangerZones`
     pub zones: Vec<EeCpDangerZone>,
 }
 
-/// A centre by its handle.
-///
-/// # Safety
-/// `c` is a live centre's handle; no other borrow of it is live.
-#[allow(clippy::mut_from_ref)]
-pub unsafe fn center<'a>(c: u64) -> &'a mut CpCenter {
-    // SAFETY: the caller's contract
-    unsafe { &mut *(c as usize as *mut CpCenter) }
+/// Runs `f` on the live centre identified by handle `c`.
+pub(crate) fn with_center<R>(c: u64, f: impl FnOnce(&mut CpCenter) -> R) -> R {
+    // SAFETY: `c` is a live centre handle owned by `EeCpLists`; no other borrow of it is live.
+    f(unsafe { &mut *std::ptr::with_exposed_provenance_mut::<CpCenter>(c as usize) })
 }
 
-pub fn handle_of(c: &CpCenter) -> u64 {
-    c as *const CpCenter as usize as u64
+pub fn center_addr(c: &CpCenter) -> u64 {
+    std::ptr::from_ref(c) as usize as u64
 }
 
-/// A new centre, not listed (`new EECPResourceCenter`): its handle; [`list_center`] takes it.
-pub fn new_center() -> u64 {
-    Box::into_raw(Box::<CpCenter>::default()) as usize as u64
+/// A new centre, not listed (`new EECPResourceCenter`); [`EeCpLists::list_center`] takes it.
+pub fn new_center() -> Box<CpCenter> {
+    Box::default()
 }
 
 impl EeCpLists {
     /// Lists a centre made by [`new_center`] at the end or the front.
-    ///
-    /// # Safety
-    /// `c` came from [`new_center`] and is not listed yet.
-    pub unsafe fn list_center(&mut self, c: u64, front: bool) {
-        // SAFETY: the caller's contract: the box new_center leaked
-        let b = unsafe { Box::from_raw(c as usize as *mut CpCenter) };
+    pub fn list_center(&mut self, c: Box<CpCenter>, front: bool) {
         if front {
-            self.centers.insert(0, b);
+            self.centers.insert(0, c);
         } else {
-            self.centers.push(b);
+            self.centers.push(c);
         }
     }
 
     /// The centres' handles, in order.
     pub fn handles(&self) -> impl Iterator<Item = u64> + '_ {
-        self.centers.iter().map(|c| handle_of(c))
+        self.centers.iter().map(|c| center_addr(c))
     }
 
     /// Centre `i`'s handle.
     pub fn handle_at(&self, i: usize) -> u64 {
-        handle_of(&self.centers[i])
+        center_addr(&self.centers[i])
     }
 }
 
@@ -131,8 +119,7 @@ fn state<H: PlaceHost + ?Sized>(h: &mut H, s: &Scope, c: u64) {
     if !h.scope_on(s.0) {
         return;
     }
-    // SAFETY: a live centre; copied out before the host calls
-    let (units, main) = unsafe { (center(c).units.clone(), center(c).main) };
+    let (units, main) = with_center(c, |cc| (cc.units.clone(), cc.main));
     word(h, s, units.len() as i64);
     for id in units {
         word(h, s, i64::from(id));
@@ -150,17 +137,23 @@ pub fn add_unit<H: PlaceHost + ?Sized>(h: &mut H, c: u64, unit: u64) {
     h.scope_unit(s.0, unit);
     h.unit_reference(unit);
     let handle = h.unit_handle(unit);
-    // SAFETY: a live centre
-    unsafe { center(c) }.units.push(handle);
+    with_center(c, |cc| cc.units.push(handle));
     state(h, &s, c);
     close(h, s);
 }
 
 /// `EECPResourceCenter(player, unit)`: a new centre (not listed) holding the unit if any.
-pub fn create<H: PlaceHost + ?Sized>(h: &mut H, unit: u64) -> u64 {
-    let c = new_center();
+pub fn create<H: PlaceHost + ?Sized>(h: &mut H, unit: u64) -> Box<CpCenter> {
+    let mut c = new_center();
     if unit != 0 {
-        add_unit(h, c, unit);
+        let s = open(h, EE_CP_PLCE_CENTER_ADD_UNIT);
+        h.scope_unit(s.0, unit);
+        h.unit_reference(unit);
+        let handle = h.unit_handle(unit);
+        c.units.push(handle);
+        let addr = center_addr(&c);
+        state(h, &s, addr);
+        close(h, s);
     }
     c
 }
@@ -183,8 +176,7 @@ pub fn adopt_drop_site<H: PlaceHost + ?Sized>(h: &mut H, c: u64, unit: u64) {
     state(h, &s, c);
     if rc::adopt_drop_site(h, c, unit) {
         let handle = h.unit_handle(unit);
-        // SAFETY: a live centre
-        unsafe { center(c) }.main = handle;
+        with_center(c, |cc| cc.main = handle);
         h.unit_reference(unit);
     }
     state(h, &s, c);
@@ -195,8 +187,7 @@ pub fn adopt_drop_site<H: PlaceHost + ?Sized>(h: &mut H, c: u64, unit: u64) {
 pub fn get_center<H: PlaceHost + ?Sized>(h: &mut H, c: u64, tile: &mut Tile) {
     let s = open(h, EE_CP_PLCE_CENTER_GET_CENTER);
     state(h, &s, c);
-    // SAFETY: a live centre
-    let (has_units, main) = unsafe { (!center(c).units.is_empty(), center(c).main) };
+    let (has_units, main) = with_center(c, |cc| (!cc.units.is_empty(), cc.main));
     let set = has_units || h.resolve(main) != 0;
     rc::get_center(h, c, tile);
     word(h, &s, if set { i64::from(tile[0]) } else { 0 });
@@ -219,15 +210,13 @@ pub fn is_within_radius<H: PlaceHost + ?Sized>(h: &mut H, c: u64, unit: u64) -> 
 pub fn set_unit<H: PlaceHost + ?Sized>(h: &mut H, c: u64, unit: u64) {
     let s = open(h, EE_CP_PLCE_CENTER_SET_UNIT);
     h.scope_unit(s.0, unit);
-    // SAFETY: a live centre
-    let main = unsafe { center(c) }.main;
+    let main = with_center(c, |cc| cc.main);
     let old = h.resolve(main);
     if old != 0 {
         h.unit_dereference(old);
     }
     let handle = if unit != 0 { h.unit_handle(unit) } else { EE_CP_LISTS_NONE };
-    // SAFETY: as above
-    unsafe { center(c) }.main = handle;
+    with_center(c, |cc| cc.main = handle);
     if unit != 0 {
         h.unit_reference(unit);
     }
@@ -239,25 +228,22 @@ pub fn set_unit<H: PlaceHost + ?Sized>(h: &mut H, c: u64, unit: u64) {
 pub fn release_unit<H: PlaceHost + ?Sized>(h: &mut H, c: u64, unit: u64) {
     let s = open(h, EE_CP_PLCE_CENTER_RELEASE_UNIT);
     h.scope_unit(s.0, unit);
-    // SAFETY: a live centre
-    let main = unsafe { center(c) }.main;
+    let main = with_center(c, |cc| cc.main);
     let p = h.resolve(main);
     if p == unit {
         h.unit_dereference(p);
-        // SAFETY: as above
-        unsafe { center(c) }.main = EE_CP_LISTS_NONE;
+        with_center(c, |cc| cc.main = EE_CP_LISTS_NONE);
     }
     state(h, &s, c);
     close(h, s);
 }
 
 /// `SetActive`: activating a centre also works its centre out (the result unused).
-pub fn set_active<H: PlaceHost + ?Sized>(h: &mut H, c: u64, active: bool, arg: c_long) {
+pub fn set_active<H: PlaceHost + ?Sized>(h: &mut H, c: u64, active: bool, arg: i32) {
     let s = open(h, EE_CP_PLCE_CENTER_SET_ACTIVE);
     word(h, &s, i64::from(active));
     word(h, &s, i64::from(arg));
-    // SAFETY: a live centre
-    unsafe { center(c) }.active = active;
+    with_center(c, |cc| cc.active = active);
     if active {
         let mut t: Tile = [0, 0];
         rc::get_center(h, c, &mut t);
@@ -300,7 +286,7 @@ pub fn load<H: PlaceHost + ?Sized>(h: &mut H, major: u32, minor: u32, f: &mut Sa
     word(h, &s, i64::from(minor));
     let r = rc::load_into(f, minor, &mut c);
     word(h, &s, i64::from(r));
-    state(h, &s, handle_of(&c));
+    state(h, &s, center_addr(&c));
     word(h, &s, if minor >= rc::CP_ACTIVE_FLAG_VERSION && r == OK { i64::from(c.active) } else { 2 });
     close(h, s);
     (r, c)
@@ -391,9 +377,8 @@ pub fn lists_digest(l: &EeCpLists) -> [u32; 6] {
 }
 
 /// A favourite types' history entry: (unit type, epoch).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeCpHistoryEntry {
-    pub unit_type: c_ulong,
-    pub epoch: c_long,
+    pub unit_type: u32,
+    pub epoch: i32,
 }

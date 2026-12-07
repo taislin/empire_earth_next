@@ -12,44 +12,43 @@
 //! calls) are host calls too, so a subclass's override still runs; every host call with side effects stores the
 //! records before it and reads them back after it (a trigger event can reach the same button).
 
-use core::ffi::{c_long, c_ulong, c_void};
+use core::ffi::c_void;
 
 use crate::rect::{UiPoint, UiRect};
 
 /// `kButtonStateNormal`.
-pub(crate) const STATE_NORMAL: c_ulong = 0;
+pub(crate) const STATE_NORMAL: u32 = 0;
 /// `kButtonStateFocused`.
-pub(crate) const STATE_FOCUSED: c_ulong = 1;
+pub(crate) const STATE_FOCUSED: u32 = 1;
 /// `kButtonStatePressed`.
-pub(crate) const STATE_PRESSED: c_ulong = 2;
+pub(crate) const STATE_PRESSED: u32 = 2;
 
 /// `kControlTriggerChecked`.
-pub(crate) const TRIGGER_CHECKED: c_ulong = 0x3e9;
+pub(crate) const TRIGGER_CHECKED: u32 = 0x3e9;
 /// `kControlTriggerUnchecked`.
-pub(crate) const TRIGGER_UNCHECKED: c_ulong = 0x3ea;
+pub(crate) const TRIGGER_UNCHECKED: u32 = 0x3ea;
 /// `kControlTriggerButtonDown`.
-pub(crate) const TRIGGER_BUTTON_DOWN: c_ulong = 0x3ef;
+pub(crate) const TRIGGER_BUTTON_DOWN: u32 = 0x3ef;
 /// `kControlTriggerButtonUp`.
-pub(crate) const TRIGGER_BUTTON_UP: c_ulong = 0x3f0;
+pub(crate) const TRIGGER_BUTTON_UP: u32 = 0x3f0;
 /// `kControlTriggerRightButtonDown`.
-pub(crate) const TRIGGER_RIGHT_BUTTON_DOWN: c_ulong = 0x3f5;
+pub(crate) const TRIGGER_RIGHT_BUTTON_DOWN: u32 = 0x3f5;
 /// `kControlTriggerRightButtonUp`.
-pub(crate) const TRIGGER_RIGHT_BUTTON_UP: c_ulong = 0x3f6;
+pub(crate) const TRIGGER_RIGHT_BUTTON_UP: u32 = 0x3f6;
 
 /// `kScrollBarWidth`: the check box's and radio button's bitmap column.
 pub(crate) const SCROLL_BAR_WIDTH: f32 = 20.0;
 
 /// The sound manager's "no sample" (-1).
-const NO_SOUND: c_ulong = c_ulong::MAX;
+const NO_SOUND: u32 = u32::MAX;
 
 /// `UIsNone32`: the low 32 bits all set (a -1 in memory has 64 on LP64).
 #[allow(clippy::unnecessary_cast)] // c_ulong is u64 on LP64
-pub(crate) fn is_none32(v: c_ulong) -> bool {
+pub(crate) fn is_none32(v: u32) -> bool {
     v as u32 == u32::MAX
 }
 
 /// `GEColor`: red, green, blue.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct UiColor {
     pub red: f32,
@@ -59,7 +58,6 @@ pub struct UiColor {
 
 /// `UIButton`'s members in their C++ order (the record starts at `mTextRectangle`). The pointers are C++'s and
 /// never dereferenced here.
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct ButtonFields {
     pub text_rect: UiRect,
@@ -68,12 +66,12 @@ pub struct ButtonFields {
     pub normal_bitmap: *mut c_void,
     pub focused_bitmap: *mut c_void,
     pub copied_bitmap: *mut c_void,
-    pub state: c_ulong,
+    pub state: u32,
     pub copied_text_rect: UiRect,
     pub bitmap_draw_offset: UiPoint,
     pub focused_text_color: UiColor,
-    pub button_down_sound: c_ulong,
-    pub button_up_sound: c_ulong,
+    pub button_down_sound: u32,
+    pub button_up_sound: u32,
     pub text: *mut c_void,
     pub copied_text: *mut c_void,
     pub key_down: bool,
@@ -86,13 +84,13 @@ pub struct ButtonFields {
 pub struct ButtonState {
     pub f: ButtonFields,
     /// `mBorderType` (written).
-    pub border_type: c_ulong,
+    pub border_type: u32,
     /// `mRectangle` (read).
     pub rect: UiRect,
     /// `mBorderThickness` (read).
-    pub border: c_ulong,
+    pub border: u32,
     /// `mIndex` (read).
-    pub index: c_ulong,
+    pub index: u32,
 }
 
 /// The keys `UpdateKeyboard` asks about.
@@ -111,17 +109,17 @@ pub trait ButtonHost {
     /// Writes the record (`mBorderType` and `UIButton`'s members).
     fn store(&mut self, s: &ButtonState);
     /// The form's `GetTabStop()`.
-    fn tab_stop(&self) -> c_ulong;
+    fn tab_stop(&self) -> u32;
     /// The form's `GetTabbingOn()`.
     fn tabbing_on(&self) -> bool;
     /// The form's `SetTabStop(index)`.
-    fn set_tab_stop(&mut self, index: c_ulong);
+    fn set_tab_stop(&mut self, index: u32);
     /// The virtual `GetTabable()`.
     fn tabable(&self) -> bool;
     /// The virtual `SetDirty(true)`.
     fn set_dirty(&mut self);
     /// The sound manager's `Play(sound, 1, 0, 1, false, NULL)`.
-    fn play(&mut self, sound: c_ulong);
+    fn play(&mut self, sound: u32);
     /// The virtual `CaptureMouse()`.
     fn capture_mouse(&mut self);
     /// The virtual `ReleaseCapturedMouse()`.
@@ -131,7 +129,7 @@ pub trait ButtonHost {
     /// The virtual `ReleaseCapturedKeyboard()`.
     fn release_keyboard(&mut self);
     /// `FireTriggerEvent(event)`.
-    fn fire(&mut self, event: c_ulong);
+    fn fire(&mut self, event: u32);
     /// `GetMouseLocation()`.
     fn mouse_location(&self) -> UiPoint;
     /// `GetHasMouseCapture()`.
@@ -151,7 +149,7 @@ pub trait ButtonHost {
     /// `UIControl::SetLocation(at)` (moves `mRectangle`, dirties the control).
     fn base_set_location(&mut self, at: UiPoint);
     /// `UIControl::CopyData()`.
-    fn base_copy_data(&mut self) -> c_long;
+    fn base_copy_data(&mut self) -> i32;
     /// `mCopiedBitmap = bitmap`, dereferencing the old one and referencing the new one.
     fn set_copied_bitmap(&mut self, bitmap: *mut c_void);
     /// `mText->GetText()`'s bytes (NUL-terminated); only called when `mText` is set.
@@ -210,7 +208,7 @@ impl<'a, H: ButtonHost> Btn<'a, H> {
 }
 
 /// The text rectangle: the control's rectangle inset by the border thickness (the constructor, `SetLocation`).
-pub fn text_rect(rect: &UiRect, border: c_ulong) -> UiRect {
+pub(crate) fn text_rect(rect: &UiRect, border: u32) -> UiRect {
     let b = border as f32;
     UiRect::new(rect.left + b, rect.top + b, rect.right - b, rect.bottom - b)
 }
@@ -218,7 +216,7 @@ pub fn text_rect(rect: &UiRect, border: c_ulong) -> UiRect {
 /// The constructor's record after `UIControl`'s: no bitmaps (the C++ sets and references them next), no text, no
 /// sounds, normal, the yellow focused text, the text rectangle inside the border. The members' default constructors
 /// gave the same zero points and rectangles.
-pub fn init(rect: &UiRect, border: c_ulong) -> ButtonFields {
+pub fn init(rect: &UiRect, border: u32) -> ButtonFields {
     let null = core::ptr::null_mut();
     ButtonFields {
         text_rect: text_rect(rect, border),
@@ -242,7 +240,7 @@ pub fn init(rect: &UiRect, border: c_ulong) -> ButtonFields {
 }
 
 /// `UIButton::ButtonDown`: takes the tab stop if tabbable, shows the button pressed, plays the button-down sound.
-pub fn button_down(h: &mut impl ButtonHost) {
+pub(crate) fn button_down(h: &mut impl ButtonHost) {
     let mut b = Btn::new(h);
     if b.h.tab_stop() != b.s.index && b.h.tabable() {
         let i = b.s.index;
@@ -272,7 +270,7 @@ pub fn button_up(h: &mut impl ButtonHost) {
 }
 
 /// `UIButton::MouseOver`: shows the button pressed.
-pub fn mouse_over(h: &mut impl ButtonHost) {
+pub(crate) fn mouse_over(h: &mut impl ButtonHost) {
     let mut b = Btn::new(h);
     if b.s.f.state != STATE_PRESSED {
         b.s.border_type = 0;
@@ -283,7 +281,7 @@ pub fn mouse_over(h: &mut impl ButtonHost) {
 }
 
 /// `UIButton::MouseLButtonDown`.
-pub fn mouse_l_button_down(h: &mut impl ButtonHost) -> c_long {
+pub(crate) fn mouse_l_button_down(h: &mut impl ButtonHost) -> i32 {
     let mut b = Btn::new(h);
     b.s.f.mouse_down = true;
     b.call(|h| {
@@ -296,7 +294,7 @@ pub fn mouse_l_button_down(h: &mut impl ButtonHost) -> c_long {
 }
 
 /// `UIButton::MouseLButtonUp`: a release over the button clicks it.
-pub fn mouse_l_button_up(h: &mut impl ButtonHost) -> c_long {
+pub(crate) fn mouse_l_button_up(h: &mut impl ButtonHost) -> i32 {
     let mut b = Btn::new(h);
     let at = b.h.mouse_location();
     b.call(|h| h.mouse_move(at));
@@ -317,7 +315,7 @@ pub fn mouse_l_button_up(h: &mut impl ButtonHost) -> c_long {
 }
 
 /// `UIButton::MouseMove`: while held, pressed over the button (or while a key holds it), else focused or normal.
-pub fn mouse_move(h: &mut impl ButtonHost, at: UiPoint) -> c_long {
+pub fn mouse_move(h: &mut impl ButtonHost, at: UiPoint) -> i32 {
     let mut b = Btn::new(h);
     if !(b.s.f.mouse_down || b.h.has_mouse_capture() && b.h.right_button_down()) {
         return 0;
@@ -340,7 +338,7 @@ pub fn tabbed_to(h: &mut impl ButtonHost) {
 }
 
 /// `UIButton::TabbedFrom`: normal, releasing the mouse, the keyboard and any press.
-pub fn tabbed_from(h: &mut impl ButtonHost) {
+pub(crate) fn tabbed_from(h: &mut impl ButtonHost) {
     let mut b = Btn::new(h);
     b.s.f.state = STATE_NORMAL;
     b.call(|h| {
@@ -354,7 +352,7 @@ pub fn tabbed_from(h: &mut impl ButtonHost) {
 }
 
 /// `UIButton::UpdateKeyboard`: Space or Enter presses the button; their release after a key press on it clicks it.
-pub fn update_keyboard(h: &mut impl ButtonHost) -> c_long {
+pub fn update_keyboard(h: &mut impl ButtonHost) -> i32 {
     let mut b = Btn::new(h);
     if b.call(|h| h.key(Key::SpaceJustPressed) || h.key(Key::EnterJustPressed)) {
         b.s.f.key_down = true;
@@ -391,7 +389,7 @@ pub fn set_location(h: &mut impl ButtonHost, at: UiPoint) {
 
 /// `UIButton::CopyData`: the bitmap for the state, its location, and the text centred in the text rectangle (one
 /// pixel down and right when pressed), coloured when focused or pressed.
-pub fn copy_data(h: &mut impl ButtonHost) -> c_long {
+pub fn copy_data(h: &mut impl ButtonHost) -> i32 {
     let mut b = Btn::new(h);
     let result = b.call(|h| h.base_copy_data());
     let f = &b.s.f;
@@ -443,7 +441,7 @@ pub fn copy_data(h: &mut impl ButtonHost) -> c_long {
 }
 
 /// `UIDualButton::MouseRButtonDown`.
-pub fn dual_mouse_r_button_down(h: &mut impl ButtonHost) -> c_long {
+pub(crate) fn dual_mouse_r_button_down(h: &mut impl ButtonHost) -> i32 {
     h.capture_mouse();
     h.button_down();
     h.fire(TRIGGER_RIGHT_BUTTON_DOWN);
@@ -451,7 +449,7 @@ pub fn dual_mouse_r_button_down(h: &mut impl ButtonHost) -> c_long {
 }
 
 /// `UIDualButton::MouseRButtonUp`: a right release over the button pops it up.
-pub fn dual_mouse_r_button_up(h: &mut impl ButtonHost) -> c_long {
+pub(crate) fn dual_mouse_r_button_up(h: &mut impl ButtonHost) -> i32 {
     let at = h.mouse_location();
     h.mouse_move(at);
     h.release_mouse();
@@ -466,7 +464,7 @@ pub fn dual_mouse_r_button_up(h: &mut impl ButtonHost) -> c_long {
 /// A scroll arrow's two polls and its slider.
 pub trait ScrollButtonHost: ButtonHost {
     /// `mDecrement`.
-    fn decrement(&self) -> c_ulong;
+    fn decrement(&self) -> u32;
     /// `mDelayPoll->GetIsRunning()`.
     fn delay_running(&self) -> bool;
     /// `mDelayPoll->Poll()`.
@@ -482,15 +480,15 @@ pub trait ScrollButtonHost: ButtonHost {
     /// `mRepeatPoll->Start()`.
     fn repeat_start(&mut self);
     /// `mSlider->GetCurrentRangeValue()`.
-    fn slider_value(&self) -> c_long;
+    fn slider_value(&self) -> i32;
     /// `mSlider->SetCurrentRangeValue(value)`.
-    fn set_slider_value(&mut self, value: c_long);
+    fn set_slider_value(&mut self, value: i32);
 }
 
 /// `UIScrollButton::ButtonDown`: steps the slider on the press, again after the delay, then at every repeat; then
 /// `UIButton::ButtonDown`.
-pub fn scroll_button_down(h: &mut impl ScrollButtonHost) {
-    let step: c_long = if h.decrement() != 0 { -1 } else { 1 };
+pub(crate) fn scroll_button_down(h: &mut impl ScrollButtonHost) {
+    let step: i32 = if h.decrement() != 0 { -1 } else { 1 };
     if h.delay_running() {
         if h.delay_poll() {
             h.repeat_start();
@@ -520,7 +518,6 @@ pub fn box_rect(rect: &UiRect, scale_bitmap: bool) -> UiRect {
 }
 
 /// `UICheckBox`'s members in their C++ order (from `mTextLabel` on).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct CheckFields {
     /// `UITextLabel*`, C++'s.
@@ -532,7 +529,6 @@ pub struct CheckFields {
 }
 
 /// `UIRadioButton`'s members in their C++ order (from `mOtherNormalBitmap` on).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct RadioFields {
     pub other_normal_bitmap: *mut c_void,
@@ -575,17 +571,17 @@ pub trait RadioHost: LabelHost {
     /// state's (`SetNormalBitmap`/`SetPressedBitmap` dirty the button), then `SetDirty(true)`.
     fn swap_bitmaps(&mut self);
     /// The form's `GetControlCount()`.
-    fn control_count(&self) -> c_long;
+    fn control_count(&self) -> i32;
     /// The form's control `i` exists and is a radio button.
-    fn is_radio(&self, i: c_long) -> bool;
+    fn is_radio(&self, i: i32) -> bool;
     /// That radio button's `mIsChecked`.
-    fn radio_checked(&self, i: c_long) -> bool;
+    fn radio_checked(&self, i: i32) -> bool;
     /// That radio button's `UnCheck()`.
-    fn uncheck_radio(&mut self, i: c_long);
+    fn uncheck_radio(&mut self, i: i32);
 }
 
 /// The label's left edge: after the scaled bitmap (as wide as the box is high) or the 20-pixel column.
-fn label_left(rect: &UiRect, border: c_ulong, scale_bitmap: bool) -> f32 {
+fn label_left(rect: &UiRect, border: u32, scale_bitmap: bool) -> f32 {
     if scale_bitmap {
         rect.height() + rect.left + border as f32
     } else {
@@ -597,7 +593,7 @@ fn label_left(rect: &UiRect, border: c_ulong, scale_bitmap: bool) -> f32 {
 /// the bitmap column. `None` keeps the offset. `float_border`: the check box doubles the thickness as a float, the
 /// radio button as an integer.
 #[allow(clippy::neg_cmp_op_on_partial_ord)] // NaN keeps the offset, as the C++'s `height > 20` test
-pub fn label_bitmap_offset(height: f32, border: c_ulong, scale_bitmap: bool, float_border: bool) -> Option<UiPoint> {
+pub(crate) fn label_bitmap_offset(height: f32, border: u32, scale_bitmap: bool, float_border: bool) -> Option<UiPoint> {
     if scale_bitmap || !(height > SCROLL_BAR_WIDTH) {
         return None;
     }
@@ -620,7 +616,7 @@ fn move_label<H: LabelHost>(h: &mut H, at: UiPoint, label: impl Fn(&H) -> (bool,
 }
 
 /// `UICheckBox::SetChecked`: unless disabled, the check bitmaps and the checked or unchecked trigger.
-pub fn check_set_checked(h: &mut impl CheckHost, checked: bool) {
+pub(crate) fn check_set_checked(h: &mut impl CheckHost, checked: bool) {
     let mut c = h.load_check();
     if c.is_disabled {
         return;
@@ -633,7 +629,7 @@ pub fn check_set_checked(h: &mut impl CheckHost, checked: bool) {
 }
 
 /// `UICheckBox::ToggleCheck`.
-pub fn check_toggle(h: &mut impl CheckHost) {
+pub(crate) fn check_toggle(h: &mut impl CheckHost) {
     let c = h.load_check();
     if !c.is_disabled {
         check_set_checked(h, !c.is_checked);
@@ -641,7 +637,7 @@ pub fn check_toggle(h: &mut impl CheckHost) {
 }
 
 /// `UICheckBox::SetDisabled`: a disabled box shows pressed, an enabled one normal.
-pub fn check_set_disabled(h: &mut impl CheckHost, disabled: bool) {
+pub(crate) fn check_set_disabled(h: &mut impl CheckHost, disabled: bool) {
     let mut c = h.load_check();
     c.is_disabled = disabled;
     h.store_check(&c);
@@ -665,7 +661,7 @@ pub fn check_set_disabled(h: &mut impl CheckHost, disabled: bool) {
 }
 
 /// `UICheckBox::SetLocation`.
-pub fn check_set_location(h: &mut impl CheckHost, at: UiPoint) {
+pub(crate) fn check_set_location(h: &mut impl CheckHost, at: UiPoint) {
     move_label(h, at, |h| {
         let c = h.load_check();
         (!c.text_label.is_null(), c.scale_bitmap)
@@ -674,7 +670,7 @@ pub fn check_set_location(h: &mut impl CheckHost, at: UiPoint) {
 
 /// `UICheckBox::SetText` (`text`: the new text's bytes, NUL-terminated): the label's text, or a new label beside the
 /// box; empty text hides the label.
-pub fn check_set_text(h: &mut impl CheckHost, text: &[u8]) {
+pub(crate) fn check_set_text(h: &mut impl CheckHost, text: &[u8]) {
     let mut c = h.load_check();
     if crate::text::is_empty(text) {
         c.has_text = false;
@@ -698,14 +694,14 @@ pub fn check_set_text(h: &mut impl CheckHost, text: &[u8]) {
 }
 
 /// The check box's mouse and button handlers do nothing while it is disabled.
-pub fn check_enabled(h: &impl CheckHost) -> bool {
+pub(crate) fn check_enabled(h: &impl CheckHost) -> bool {
     !h.load_check().is_disabled
 }
 
 /// `UIRadioButton::RemoveOtherChecks`: unchecks the first checked radio button among the adjacent radio controls
 /// before, then after, this one.
-pub fn radio_remove_other_checks(h: &mut impl RadioHost) {
-    let index = h.load().index as c_long;
+pub(crate) fn radio_remove_other_checks(h: &mut impl RadioHost) {
+    let index = h.load().index as i32;
     let mut i = index.wrapping_sub(1);
     while i >= 0 {
         if !h.is_radio(i) {
@@ -751,7 +747,7 @@ pub fn radio_check(h: &mut impl RadioHost) {
 }
 
 /// `UIRadioButton::UnCheck`: swaps to the unchecked bitmaps, a push button pops up, fires the unchecked trigger.
-pub fn radio_uncheck(h: &mut impl RadioHost) {
+pub(crate) fn radio_uncheck(h: &mut impl RadioHost) {
     let mut r = h.load_radio();
     if !r.is_checked {
         return;
@@ -769,7 +765,7 @@ pub fn radio_uncheck(h: &mut impl RadioHost) {
 }
 
 /// The start of `UIRadioButton::CopyData`: a checked push button loses its border. Then `UIButton::CopyData`.
-pub fn radio_copy_data(h: &mut impl RadioHost) -> c_long {
+pub(crate) fn radio_copy_data(h: &mut impl RadioHost) -> i32 {
     let r = h.load_radio();
     if r.is_checked && r.is_push_button {
         let mut s = h.load();
@@ -780,7 +776,7 @@ pub fn radio_copy_data(h: &mut impl RadioHost) -> c_long {
 }
 
 /// `UIRadioButton::MouseLButtonDown`: a checked push button ignores the press.
-pub fn radio_mouse_l_button_down(h: &mut impl RadioHost) -> c_long {
+pub(crate) fn radio_mouse_l_button_down(h: &mut impl RadioHost) -> i32 {
     let r = h.load_radio();
     if !r.is_push_button || !r.is_checked {
         mouse_l_button_down(h)
@@ -790,7 +786,7 @@ pub fn radio_mouse_l_button_down(h: &mut impl RadioHost) -> c_long {
 }
 
 /// `UIRadioButton::SetLocation`.
-pub fn radio_set_location(h: &mut impl RadioHost, at: UiPoint) {
+pub(crate) fn radio_set_location(h: &mut impl RadioHost, at: UiPoint) {
     move_label(h, at, |h| {
         let r = h.load_radio();
         (!r.text_label.is_null(), r.scale_bitmap)
@@ -799,7 +795,7 @@ pub fn radio_set_location(h: &mut impl RadioHost, at: UiPoint) {
 
 /// `UIRadioButton::SetText` (as the check box's, with the label reaching the box's right and bottom edges less the
 /// border).
-pub fn radio_set_text(h: &mut impl RadioHost, text: &[u8]) {
+pub(crate) fn radio_set_text(h: &mut impl RadioHost, text: &[u8]) {
     let mut r = h.load_radio();
     if crate::text::is_empty(text) {
         r.has_text = false;

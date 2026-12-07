@@ -52,7 +52,7 @@ struct Ctl {
     s: ButtonState,
     check: CheckFields,
     radio: RadioFields,
-    decrement: c_ulong,
+    decrement: u32,
     delay: bool,
     repeat: bool,
     /// `mText`'s text (with `mText` set), and `mCopiedText`'s colour.
@@ -63,15 +63,15 @@ struct Ctl {
 struct World {
     ctls: Vec<Ctl>,
     refs: Vec<i64>,
-    tab_stop: c_ulong,
+    tab_stop: u32,
     tabbing: bool,
     mouse: UiPoint,
     capture: bool,
     right: bool,
     keys: [bool; 4],
     polls: [bool; 2],
-    slider: c_long,
-    next_sound: c_ulong,
+    slider: i32,
+    next_sound: u32,
     log: Vec<String>,
 }
 
@@ -132,7 +132,7 @@ impl Host<'_> {
     fn c(&mut self) -> &mut Ctl {
         &mut self.w.ctls[self.i]
     }
-    fn idx(&self) -> c_ulong {
+    fn idx(&self) -> u32 {
         self.w.ctls[self.i].s.index
     }
     fn push(&mut self, s: String) {
@@ -149,13 +149,13 @@ impl ButtonHost for Host<'_> {
         c.s.f = s.f;
         c.s.border_type = s.border_type;
     }
-    fn tab_stop(&self) -> c_ulong {
+    fn tab_stop(&self) -> u32 {
         self.w.tab_stop
     }
     fn tabbing_on(&self) -> bool {
         self.w.tabbing
     }
-    fn set_tab_stop(&mut self, index: c_ulong) {
+    fn set_tab_stop(&mut self, index: u32) {
         self.push(format!("  settabstop {index}"));
         self.w.tab_stop = index;
     }
@@ -170,7 +170,7 @@ impl ButtonHost for Host<'_> {
     fn set_dirty(&mut self) {
         self.w.dirty(self.i);
     }
-    fn play(&mut self, sound: c_ulong) {
+    fn play(&mut self, sound: u32) {
         self.push(format!("  play {sound}"));
     }
     fn capture_mouse(&mut self) {
@@ -189,7 +189,7 @@ impl ButtonHost for Host<'_> {
         let i = self.idx();
         self.push(format!("  release-keyboard {i}"));
     }
-    fn fire(&mut self, event: c_ulong) {
+    fn fire(&mut self, event: u32) {
         let i = self.idx();
         self.push(format!("  fire {i} {event:x}"));
     }
@@ -233,7 +233,7 @@ impl ButtonHost for Host<'_> {
         self.push(format!("  base-setlocation {i} {} {}", h(at.x), h(at.y)));
         self.set_dirty();
     }
-    fn base_copy_data(&mut self) -> c_long {
+    fn base_copy_data(&mut self) -> i32 {
         let i = self.idx();
         self.push(format!("  base-copy {i}"));
         7
@@ -259,7 +259,7 @@ impl ButtonHost for Host<'_> {
 }
 
 impl ScrollButtonHost for Host<'_> {
-    fn decrement(&self) -> c_ulong {
+    fn decrement(&self) -> u32 {
         self.w.ctls[self.i].decrement
     }
     fn delay_running(&self) -> bool {
@@ -289,10 +289,10 @@ impl ScrollButtonHost for Host<'_> {
         self.push("  repeat-start".into());
         self.c().repeat = true;
     }
-    fn slider_value(&self) -> c_long {
+    fn slider_value(&self) -> i32 {
         self.w.slider
     }
-    fn set_slider_value(&mut self, value: c_long) {
+    fn set_slider_value(&mut self, value: i32) {
         self.push(format!("  slider-set {value}"));
         self.w.slider = value;
     }
@@ -370,16 +370,16 @@ impl RadioHost for Host<'_> {
         w.dereference(n);
         w.dereference(p);
     }
-    fn control_count(&self) -> c_long {
-        self.w.ctls.len() as c_long
+    fn control_count(&self) -> i32 {
+        self.w.ctls.len() as i32
     }
-    fn is_radio(&self, i: c_long) -> bool {
+    fn is_radio(&self, i: i32) -> bool {
         self.w.ctls[i as usize].kind == Kind::Radio
     }
-    fn radio_checked(&self, i: c_long) -> bool {
+    fn radio_checked(&self, i: i32) -> bool {
         self.w.ctls[i as usize].radio.is_checked
     }
-    fn uncheck_radio(&mut self, i: c_long) {
+    fn uncheck_radio(&mut self, i: i32) {
         radio_uncheck(&mut host(self.w, i as usize));
     }
 }
@@ -414,7 +414,7 @@ fn v_button_up(w: &mut World, i: usize) {
     button_up(&mut hh);
 }
 
-fn v_mouse_move(w: &mut World, i: usize, at: UiPoint) -> c_long {
+fn v_mouse_move(w: &mut World, i: usize, at: UiPoint) -> i32 {
     let mut hh = host(w, i);
     if hh.w.ctls[i].kind == Kind::Check && !check_enabled(&hh) {
         return 0;
@@ -423,7 +423,7 @@ fn v_mouse_move(w: &mut World, i: usize, at: UiPoint) -> c_long {
 }
 
 /// `CopyData`'s label part (check box and radio button).
-fn label_copy(w: &mut World, i: usize, mut r: c_long) -> c_long {
+fn label_copy(w: &mut World, i: usize, mut r: i32) -> i32 {
     let c = &mut w.ctls[i];
     let (has_text, label) = if c.kind == Kind::Check {
         (c.check.has_text, &mut c.check.text_label)
@@ -472,8 +472,8 @@ fn new_button(
     focused: Option<usize>,
     pressed: Option<usize>,
     rect: UiRect,
-    index: c_ulong,
-    border: c_ulong,
+    index: u32,
+    border: u32,
 ) -> usize {
     let mut f = init(&rect, border);
     let p = |o: Option<usize>| o.map_or(core::ptr::null_mut(), bm);
@@ -501,13 +501,13 @@ fn r(l: f32, t: f32, rr: f32, b: f32) -> UiRect {
     UiRect::new(l, t, rr, b)
 }
 
-fn set_offset(w: &mut World, i: usize, height: f32, border: c_ulong, scale: bool, float_border: bool) {
+fn set_offset(w: &mut World, i: usize, height: f32, border: u32, scale: bool, float_border: bool) {
     if let Some(p) = label_bitmap_offset(height, border, scale, float_border) {
         w.ctls[i].s.f.bitmap_draw_offset = p;
     }
 }
 
-fn new_check(w: &mut World, text: &str, rect: UiRect, index: c_ulong, border: c_ulong, scale: bool) {
+fn new_check(w: &mut World, text: &str, rect: UiRect, index: u32, border: u32, scale: bool) {
     let i = new_button(w, Kind::Check, Some(COFF), None, Some(CDOFF), box_rect(&rect, scale), index, border);
     w.ctls[i].check.scale_bitmap = scale;
     set_offset(w, i, rect.height(), border, scale, true);
@@ -517,16 +517,7 @@ fn new_check(w: &mut World, text: &str, rect: UiRect, index: c_ulong, border: c_
 }
 
 #[allow(clippy::too_many_arguments)]
-fn new_radio(
-    w: &mut World,
-    text: &str,
-    rect: UiRect,
-    index: c_ulong,
-    border: c_ulong,
-    push: bool,
-    checked: bool,
-    scale: bool,
-) {
+fn new_radio(w: &mut World, text: &str, rect: UiRect, index: u32, border: u32, push: bool, checked: bool, scale: bool) {
     let i = new_button(w, Kind::Radio, Some(ROFF), None, Some(RDOFF), box_rect(&rect, scale), index, border);
     {
         let c = &mut w.ctls[i];
@@ -563,7 +554,7 @@ fn new_radio(
     radio_set_text(&mut hh, &t);
 }
 
-fn new_scroll(w: &mut World, normal: usize, pressed: Option<usize>, x: f32, y: f32, dec: c_ulong, index: c_ulong) {
+fn new_scroll(w: &mut World, normal: usize, pressed: Option<usize>, x: f32, y: f32, dec: u32, index: u32) {
     let i = new_button(w, Kind::Scroll, Some(normal), None, pressed, r(x, y, x + 19.0, y + 19.0), index, 0);
     w.ctls[i].decrement = dec;
 }
@@ -675,7 +666,7 @@ fn world_line(w: &World) -> String {
 const TEXTS: [&str; 4] = ["", "OK", "A longer label", "x"];
 
 /// One driver operation on control `i`.
-fn op(w: &mut World, i: usize, t: &[&str]) -> c_long {
+fn op(w: &mut World, i: usize, t: &[&str]) -> i32 {
     let kind = w.ctls[i].kind;
     match t[2] {
         "ldown" => {
@@ -883,8 +874,8 @@ fn replays_the_cpp_trace_line_for_line() {
 
 #[test]
 fn none32_looks_at_the_low_32_bits() {
-    assert!(is_none32(c_ulong::MAX));
-    assert!(is_none32(0xffff_ffff as c_ulong));
+    assert!(is_none32(u32::MAX));
+    assert!(is_none32(0xffff_ffff as u32));
     assert!(!is_none32(0));
     assert!(!is_none32(41));
 }
@@ -908,7 +899,7 @@ fn the_bitmap_offset_centres_tall_boxes_only() {
     assert_eq!(label_bitmap_offset(f32::NAN, 1, false, true), None);
     assert_eq!(label_bitmap_offset(30.0, 1, false, true), Some(UiPoint { x: 0.0, y: 4.0 }));
     // the radio button doubles the thickness as an `unsigned long` (wrapping), the check box as a float
-    let big: c_ulong = 0x8000_0001;
+    let big: u32 = 0x8000_0001;
     let wrapped = big.wrapping_mul(2) as f32;
     assert_eq!(
         label_bitmap_offset(30.0, big, false, false),

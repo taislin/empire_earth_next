@@ -3,8 +3,8 @@ name: release
 # The game's binaries for the three platforms, attached to a GitHub release, whenever a version tag is pushed
 # (git tag v0.1.0 && git push origin v0.1.0) or by hand (Actions -> release -> Run workflow, with an existing tag).
 # Only v* tags: the media releases (open-media-*, open-textures-4x-*) never start it.
-#   Windows x86_64: EE-AOC.exe (build.py, as ci.yml), its .pdb as a separate asset
-#   Linux x86_64:   ee-aoc (tools/xbuild.py game, as posix.yml)
+#   Windows x86_64: EE-AOC.exe (tools/build_game.py), its .pdb as a separate asset
+#   Linux x86_64:   ee-aoc (tools/build_game.py)
 #   macOS arm64:    Empire Earth AoC.app (tools/xbuild.py game), unsigned
 # Each package carries Data/db and Data/ai from the checkout (the tables, the rules documents and the computer
 # players' scripts: they belong to this build); the player adds the media releases (README.txt).
@@ -40,30 +40,32 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: LLVM
+      - uses: Swatinem/rust-cache@v2
+
+      - name: LLVM (llvm-rc for EE-AOC.rc)
         run: choco upgrade llvm -y --no-progress
 
       - name: Cache downloads
         uses: actions/cache@v4
         with:
           path: toolchain
-          key: toolchain-${{ hashFiles('tools/fetch_posix.py') }}
+          key: ${{ runner.os }}-toolchain-${{ hashFiles('tools/fetch_posix.py') }}
 
-      - name: Fetch SDL3 and the fonts
-        run: python -I tools/fetch_posix.py sdl3 fonts
+      - name: Fetch built-in fonts
+        run: python -I tools/fetch_posix.py fonts
 
       - name: Build the x86_64 exe
-        run: python -I build.py -j 4
+        run: python -I tools/build_game.py --bin ee-aoc -j 4
 
       - name: Package
         shell: bash
         run: |
           mkdir -p dist/pkg
-          cp build/clang/exe/EE-AOC.exe dist/pkg/
+          cp build/game/EE-AOC.exe dist/pkg/
           cp .github/release/README.txt dist/pkg/
           mkdir -p dist/pkg/Data && cp -R data/db data/ai dist/pkg/Data/
           (cd dist/pkg && 7z a -tzip "../EE-AOC-$TAG-windows-x86_64.zip" .)
-          (cd build/clang/exe && 7z a -tzip "../../../dist/EE-AOC-$TAG-windows-x86_64-pdb.zip" EE-AOC.pdb)
+          (cd build/game && 7z a -tzip "../../dist/EE-AOC-$TAG-windows-x86_64-pdb.zip" EE-AOC.pdb)
 
       - uses: actions/upload-artifact@v4
         with:
@@ -85,30 +87,29 @@ jobs:
       - name: Packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang libclang-dev lld cmake ninja-build pkg-config \
-            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxfixes-dev libxtst-dev \
+          sudo apt-get install -y --no-install-recommends cmake ninja-build pkg-config \
+            libasound2-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxfixes-dev libxtst-dev \
             libxkbcommon-dev libwayland-dev wayland-protocols libegl1-mesa-dev libgl1-mesa-dev libdbus-1-dev \
             libibus-1.0-dev libdecor-0-dev
+
+      - uses: Swatinem/rust-cache@v2
 
       - name: Cache downloads
         uses: actions/cache@v4
         with:
-          path: toolchain/dl
-          key: posix-dl-${{ hashFiles('tools/fetch_posix.py') }}
+          path: toolchain
+          key: ${{ runner.os }}-toolchain-${{ hashFiles('tools/fetch_posix.py') }}
 
-      - name: Fetch SDL3 and the fonts
-        run: python -I tools/fetch_posix.py sdl3 fonts
-
-      - name: SDL3 (static)
-        run: python -I tools/xbuild.py sdl3 -j 4
+      - name: Fetch built-in fonts
+        run: python3 -I tools/fetch_posix.py fonts
 
       - name: Game (linux-x86_64)
-        run: python -I tools/xbuild.py game -j 4
+        run: python3 -I tools/build_game.py --bin ee-aoc -j 4
 
       - name: Package
         run: |
           mkdir -p dist/ee-aoc
-          cp build/xbuild/linux-x86_64/game/ee-aoc dist/ee-aoc/
+          cp build/game/ee-aoc dist/ee-aoc/
           cp .github/release/README.txt dist/ee-aoc/
           mkdir -p dist/ee-aoc/Data && cp -R data/db data/ai dist/ee-aoc/Data/
           # the symbols as a separate asset (as Windows' .pdb), the shipped program stripped
@@ -138,20 +139,19 @@ jobs:
       - name: Tools
         run: brew install ninja || true
 
+      - uses: Swatinem/rust-cache@v2
+
       - name: Cache downloads
         uses: actions/cache@v4
         with:
-          path: toolchain/dl
-          key: posix-dl-${{ hashFiles('tools/fetch_posix.py') }}
+          path: toolchain
+          key: ${{ runner.os }}-toolchain-${{ hashFiles('tools/fetch_posix.py') }}
 
-      - name: Fetch SDL3 and the fonts
-        run: python -I tools/fetch_posix.py sdl3 fonts
-
-      - name: SDL3 (static)
-        run: python -I tools/xbuild.py sdl3 -j 4
+      - name: Fetch built-in fonts
+        run: python3 -I tools/fetch_posix.py fonts
 
       - name: Game (macos-arm64)
-        run: python -I tools/xbuild.py game --target macos-arm64 -j 4
+        run: python3 -I tools/xbuild.py game --target macos-arm64 -j 4
 
       - name: Package
         run: |

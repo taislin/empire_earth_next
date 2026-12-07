@@ -31,7 +31,6 @@ pub const EE_GFX_TRACER_HIT: i32 = 2;
 pub const EE_GFX_TRACER_OVER: i32 = 4;
 
 /// `EEE3DTracerBeam`'s state.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxEffectTracer {
     /// `mTargetPoint`: on the target's model, or the fixed point (saved)
@@ -58,7 +57,6 @@ pub struct EeGfxEffectTracer {
 }
 
 /// The beam's two ends as the C++ finds them on the units (`Aim` before `beam::aim`), and whether it has a target unit.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxTracerEnds {
     pub start: Ge3DPoint,
@@ -228,7 +226,6 @@ pub fn tracer_file<H: Effect3DHost, F: EffectFile>(
 /// What the beam's tick reads: the tick, the graphic effect's params 1-5 and 7 (the scroll's rate, the width's rate,
 /// its restart and its top, the hit's age, the impact's age), its duration, whether it has a linked (impact) effect
 /// and whether the beam has a target unit.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxTracerTick {
     pub tick_time: f32,

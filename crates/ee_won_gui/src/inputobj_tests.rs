@@ -59,7 +59,7 @@ fn expect(want: &str) -> Vec<String> {
 }
 
 fn hex(u: &[u32]) -> String {
-    let parts: Vec<String> = u.iter().map(|x| format!("{x:x}")).collect();
+    let parts: Vec<String> = u.iter().map(|x| format!("{:x}", x & 0xffff)).collect();
     format!("'{}'", parts.join("."))
 }
 

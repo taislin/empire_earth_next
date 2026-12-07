@@ -6,8 +6,6 @@
 
 #![allow(clippy::unnecessary_cast)]
 
-use std::os::raw::{c_long, c_ulong};
-
 use crate::scenario::host::{
     Host, EE_SCENARIO_READ_COMPUTER_DIFFICULTY, EE_SCENARIO_READ_MINING_LIMIT, EE_SCENARIO_READ_PLAYER_EXISTS,
     EE_SCENARIO_READ_PLAYER_ID, EE_SCENARIO_READ_RANDOM, EE_SCENARIO_READ_RESOURCE, EE_SCENARIO_READ_SHARE_BONUS,
@@ -39,11 +37,11 @@ pub const EE_SCENARIO_WRITE_STATISTIC_SET: u32 = 9;
 pub const EE_SCENARIO_WRITE_MINING_LIMIT: u32 = 10;
 
 /// The value modes (`kSMValueMode*`).
-const MODE_EXACTLY: c_long = 0;
-const MODE_DECREASE: c_long = 2;
+const MODE_EXACTLY: i32 = 0;
+const MODE_DECREASE: i32 = 2;
 
 /// The tribute attributes (21..30): the `mTributes` index, the direction (0 sent, 1 received), the resource.
-fn tribute(attribute: c_ulong) -> (i64, i64, i64) {
+fn tribute(attribute: u32) -> (i64, i64, i64) {
     let k = (attribute - 21) as i64;
     let direction = k % 2;
     // food, wood, stone, gold, iron
@@ -52,7 +50,7 @@ fn tribute(attribute: c_ulong) -> (i64, i64, i64) {
 }
 
 /// `EESMEffect::SetPlayerAttribute(player, attribute, mode, amount)`.
-pub fn set_player_attribute<H: Host>(h: &mut H, player: c_long, attribute: c_ulong, mode: c_long, amount: c_long) {
+pub fn set_player_attribute<H: Host>(h: &mut H, player: i32, attribute: u32, mode: i32, amount: i32) {
     let mut a = amount;
     if mode == MODE_DECREASE {
         a = a.wrapping_neg();
@@ -63,7 +61,7 @@ pub fn set_player_attribute<H: Host>(h: &mut H, player: c_long, attribute: c_ulo
     }
     let exact = mode == MODE_EXACTLY;
     // a field set to the amount, or raised by it (wrapping as the C++ `long`)
-    let level = |old: c_long| if exact { a } else { old.wrapping_add(a) };
+    let level = |old: i32| if exact { a } else { old.wrapping_add(a) };
     match attribute {
         0 => {
             let resource = h.read(EE_SCENARIO_READ_RANDOM, 2, 6);
@@ -77,20 +75,20 @@ pub fn set_player_attribute<H: Host>(h: &mut H, player: c_long, attribute: c_ulo
         2..=6 => {
             // stone, gold, wood, food, iron (kResource*)
             let index = [4, 5, 3, 2, 6][(attribute - 2) as usize];
-            let old = h.read(EE_SCENARIO_READ_RESOURCE, p, index) as c_long;
+            let old = h.read(EE_SCENARIO_READ_RESOURCE, p, index) as i32;
             h.write(EE_SCENARIO_WRITE_RESOURCE, player, index as i64, level(old) as i64, 0);
         }
         7 | 9 => {}
         8 => {
-            let world = h.read(EE_SCENARIO_READ_WORLD_POPULATION_LIMIT, 0, 0) as c_long;
+            let world = h.read(EE_SCENARIO_READ_WORLD_POPULATION_LIMIT, 0, 0) as i32;
             let limit = if exact {
                 a.wrapping_sub(world)
             } else {
-                (h.read(EE_SCENARIO_READ_SHARE_BONUS, p, 0) as c_long).wrapping_add(a)
+                (h.read(EE_SCENARIO_READ_SHARE_BONUS, p, 0) as i32).wrapping_add(a)
             };
             h.write(EE_SCENARIO_WRITE_SHARE_BONUS, player, limit as i64, 0, 0);
-            let id = h.read(EE_SCENARIO_READ_PLAYER_ID, p, 0) as c_ulong;
-            let world = h.read(EE_SCENARIO_READ_WORLD_POPULATION_LIMIT, 0, 0) as c_long;
+            let id = h.read(EE_SCENARIO_READ_PLAYER_ID, p, 0) as u32;
+            let world = h.read(EE_SCENARIO_READ_WORLD_POPULATION_LIMIT, 0, 0) as i32;
             h.write(
                 EE_SCENARIO_WRITE_PENDING_POPULATION,
                 player,
@@ -102,7 +100,7 @@ pub fn set_player_attribute<H: Host>(h: &mut H, player: c_long, attribute: c_ulo
         10 => {
             let difficulty = h.read(EE_SCENARIO_READ_COMPUTER_DIFFICULTY, p, 0);
             if difficulty >= 0 {
-                let mut v = if exact { a } else { a.wrapping_add(difficulty as c_ulong as c_long) };
+                let mut v = if exact { a } else { a.wrapping_add(difficulty as u32 as i32) };
                 if v >= 3 {
                     v = 2;
                 }
@@ -114,65 +112,32 @@ pub fn set_player_attribute<H: Host>(h: &mut H, player: c_long, attribute: c_ulo
         }
         11..=20 => {
             let index = (attribute - 11) as i32;
-            let old = h.read(EE_SCENARIO_READ_VARIABLE, p, index) as c_ulong;
-            let new = if exact { a as c_ulong } else { old.wrapping_add(a as c_ulong) };
+            let old = h.read(EE_SCENARIO_READ_VARIABLE, p, index) as u32;
+            let new = if exact { a as u32 } else { old.wrapping_add(a as u32) };
             h.write(EE_SCENARIO_WRITE_VARIABLE, player, index as i64, new as i64, 0);
         }
         21..=30 => {
             let (index, direction, resource) = tribute(attribute);
             if exact {
-                let old = h.read(EE_SCENARIO_READ_TRIBUTE, p, index as i32) as c_ulong as c_long;
+                let old = h.read(EE_SCENARIO_READ_TRIBUTE, p, index as i32) as u32 as i32;
                 let series = if direction == 0 { 0x11 } else { 0x12 };
                 h.write(EE_SCENARIO_WRITE_STATISTIC_ADD, player, series, a.wrapping_sub(old) as i64, 0);
-                h.write(EE_SCENARIO_WRITE_TRIBUTE, player, index, a as c_ulong as i64, 0);
+                h.write(EE_SCENARIO_WRITE_TRIBUTE, player, index, a as u32 as i64, 0);
             } else {
                 h.write(EE_SCENARIO_WRITE_ADD_TRIBUTE, player, direction, resource, a as i64);
             }
         }
         _ => {
             if attribute.wrapping_sub(30) < 31 {
-                let series = attribute.wrapping_sub(30) as c_long as i64;
+                let series = attribute.wrapping_sub(30) as i32 as i64;
                 let op = if exact { EE_SCENARIO_WRITE_STATISTIC_SET } else { EE_SCENARIO_WRITE_STATISTIC_ADD };
                 h.write(op, player, series, a as i64, 0);
             } else if attribute == 61 {
-                let old = h.read(EE_SCENARIO_READ_MINING_LIMIT, p, 0) as c_long;
+                let old = h.read(EE_SCENARIO_READ_MINING_LIMIT, p, 0) as i32;
                 h.write(EE_SCENARIO_WRITE_MINING_LIMIT, player, level(old) as i64, 0, 0);
             }
         }
     }
-}
-
-/// The writes of a plan made on the player's records in place (`Player(player)`: `gWorld.mPlayers[player]`): the
-/// resource caps, share bonus, scenario variables, tributes and mining limit. False for the C++'s writes; an empty
-/// slot writes nothing (the plan writes a player it found).
-pub fn write_in_place(op: u32, player: c_long, b: i64, c: i64) -> bool {
-    use crate::world::player_fields::{fields_of, saved_of};
-    if !matches!(
-        op,
-        EE_SCENARIO_WRITE_RESOURCE
-            | EE_SCENARIO_WRITE_SHARE_BONUS
-            | EE_SCENARIO_WRITE_VARIABLE
-            | EE_SCENARIO_WRITE_TRIBUTE
-            | EE_SCENARIO_WRITE_MINING_LIMIT
-    ) {
-        return false;
-    }
-    let p = crate::tech::tree_objects::world_player(player as i32 as i64) as u64;
-    if p == 0 {
-        return true;
-    }
-    let (saved, fields) = (saved_of(p), fields_of(p));
-    // SAFETY: the world's live player, on the simulation thread inside the effect's call
-    unsafe {
-        match op {
-            EE_SCENARIO_WRITE_RESOURCE => (*saved).mResourceCaps[b as usize] = c as c_long,
-            EE_SCENARIO_WRITE_SHARE_BONUS => (*fields).mShareBonus = b as c_long,
-            EE_SCENARIO_WRITE_VARIABLE => (*saved).mScenarioVariables[b as usize] = c as c_ulong,
-            EE_SCENARIO_WRITE_TRIBUTE => (*saved).mTributes[b as usize] = c as c_ulong,
-            _ => (*fields).mMiningLimit = b as c_long,
-        }
-    }
-    true
 }
 
 #[cfg(test)]
@@ -186,12 +151,12 @@ mod tests {
     /// a computer at difficulty 1), the world's population limit 200, a random stream `a + seq % (b - a + 1)`.
     struct Mock {
         exists: bool,
-        computer: Option<c_ulong>,
-        resources: [c_long; 7],
-        share: c_long,
-        variables: [c_ulong; 10],
-        tributes: [c_ulong; 10],
-        mining: c_long,
+        computer: Option<u32>,
+        resources: [i32; 7],
+        share: i32,
+        variables: [u32; 10],
+        tributes: [u32; 10],
+        mining: i32,
         seq: u32,
         log: String,
     }
@@ -201,10 +166,10 @@ mod tests {
             Mock {
                 exists: kind > 0,
                 computer: (kind == 2).then_some(1),
-                resources: std::array::from_fn(|i| 1000 + 10 * i as c_long),
+                resources: std::array::from_fn(|i| 1000 + 10 * i as i32),
                 share: 5,
-                variables: std::array::from_fn(|i| 100 + i as c_ulong),
-                tributes: std::array::from_fn(|i| 200 + i as c_ulong),
+                variables: std::array::from_fn(|i| 100 + i as u32),
+                tributes: std::array::from_fn(|i| 200 + i as u32),
                 mining: 7,
                 seq: 0,
                 log: String::new(),
@@ -253,34 +218,34 @@ mod tests {
                 _ => panic!("read {op}"),
             }
         }
-        fn write(&mut self, op: u32, player: c_long, b: i64, c: i64, d: i64) {
+        fn write(&mut self, op: u32, player: i32, b: i64, c: i64, d: i64) {
             self.write_op(op, player, b, c, d);
         }
     }
 
     impl Mock {
-        fn write_op(&mut self, op: u32, player: c_long, b: i64, c: i64, d: i64) {
+        fn write_op(&mut self, op: u32, player: i32, b: i64, c: i64, d: i64) {
             match op {
                 EE_SCENARIO_WRITE_SET_ATTRIBUTE => {
                     write!(self.log, " R({},{},{},{})", player as i32, b as u32, c as i32, d as i32).unwrap();
-                    set_player_attribute(self, player, b as c_ulong, c as c_long, d as c_long);
+                    set_player_attribute(self, player, b as u32, c as i32, d as i32);
                 }
-                EE_SCENARIO_WRITE_RESOURCE => self.resources[b as usize] = c as c_long,
-                EE_SCENARIO_WRITE_SHARE_BONUS => self.share = b as c_long,
+                EE_SCENARIO_WRITE_RESOURCE => self.resources[b as usize] = c as i32,
+                EE_SCENARIO_WRITE_SHARE_BONUS => self.share = b as i32,
                 EE_SCENARIO_WRITE_PENDING_POPULATION => {
                     write!(self.log, " Pending({},0,{})", b as u32, c as u32).unwrap()
                 }
-                EE_SCENARIO_WRITE_DIFFICULTY => self.computer = Some(b as c_long as c_ulong),
-                EE_SCENARIO_WRITE_VARIABLE => self.variables[b as usize] = c as c_ulong,
-                EE_SCENARIO_WRITE_TRIBUTE => self.tributes[b as usize] = c as c_ulong,
+                EE_SCENARIO_WRITE_DIFFICULTY => self.computer = Some(b as i32 as u32),
+                EE_SCENARIO_WRITE_VARIABLE => self.variables[b as usize] = c as u32,
+                EE_SCENARIO_WRITE_TRIBUTE => self.tributes[b as usize] = c as u32,
                 EE_SCENARIO_WRITE_ADD_TRIBUTE => {
                     let i = (b * 5 + c - 2) as usize;
-                    self.tributes[i] = self.tributes[i].wrapping_add(d as c_long as c_ulong);
+                    self.tributes[i] = self.tributes[i].wrapping_add(d as i32 as u32);
                     write!(self.log, " AddTribute({},{},{})", b as i32, c as i32, d as i32).unwrap();
                 }
                 EE_SCENARIO_WRITE_STATISTIC_ADD => write!(self.log, " StatAdd({},{})", b as i32, c as i32).unwrap(),
                 EE_SCENARIO_WRITE_STATISTIC_SET => write!(self.log, " StatSet({},{})", b as i32, c as i32).unwrap(),
-                EE_SCENARIO_WRITE_MINING_LIMIT => self.mining = b as c_long,
+                EE_SCENARIO_WRITE_MINING_LIMIT => self.mining = b as i32,
                 _ => panic!("write {op}"),
             }
         }
@@ -296,12 +261,12 @@ mod tests {
         for line in golden.lines() {
             let (head, want) = line.split_once(':').unwrap();
             let v: Vec<i64> = head.split(' ').map(|x| x.parse().unwrap()).collect();
-            let (kind, attribute, mode, amount) = (v[0] as u32, v[1] as c_ulong, v[2] as c_long, v[3]);
+            let (kind, attribute, mode, amount) = (v[0] as u32, v[1] as u32, v[2] as i32, v[3]);
             if cfg!(not(windows)) && (amount == 2_147_483_647 || amount == -2_147_483_648) {
                 continue;
             }
             let mut m = Mock::new(kind);
-            set_player_attribute(&mut m, 3, attribute, mode, amount as c_long);
+            set_player_attribute(&mut m, 3, attribute, mode, amount as i32);
             m.dump();
             assert_eq!(m.log, want, "{head}");
             n += 1;

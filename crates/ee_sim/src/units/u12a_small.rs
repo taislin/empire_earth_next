@@ -16,7 +16,6 @@ use crate::units::cu_small::{
 };
 use crate::units::cu_world::EE_UNITS_CU_AFFECTING_KIND;
 use crate::world::unit_fields::EeUnitsComplexUnitFields;
-use std::os::raw::{c_long, c_ulong};
 
 // ---- the statements (`op`; the answer). `a` is another object, `b`, `c` values, `f` floats.
 /// `MoveToLocation(f[0], f[1], b != 0)`
@@ -118,7 +117,7 @@ pub fn create_init<H: CuHost + ?Sized>(h: &mut H, heap: bool, args: u64) -> u64 
 
 /// `SetPoolSize(chunk size, max chunks)`: the contact nodes' pool at twice the chunk size, then the units' pool;
 /// the units' pool's answer.
-pub fn set_pool_size<H: CuHost + ?Sized>(h: &mut H, chunk_size: c_ulong, max_chunks: c_ulong) -> bool {
+pub fn set_pool_size<H: CuHost + ?Sized>(h: &mut H, chunk_size: u32, max_chunks: u32) -> bool {
     pool(h, EE_UNITS_CU_T_NODE_POOL_SET_SIZE, chunk_size.wrapping_mul(2) as i64, max_chunks as i64);
     pool(h, EE_UNITS_CU_T_POOL_SET_SIZE, chunk_size as i64, max_chunks as i64) != 0
 }
@@ -208,7 +207,7 @@ pub fn distance_squared(from: [f32; 2], to: [f32; 2]) -> f32 {
 }
 
 /// `DistanceSquaredToTileXY(tile x, tile y)`: from a location to a tile's corner (dx first, dy squared first).
-pub fn distance_squared_to_tile(from: [f32; 2], tile_x: c_long, tile_y: c_long) -> f32 {
+pub fn distance_squared_to_tile(from: [f32; 2], tile_x: i32, tile_y: i32) -> f32 {
     let dx = from[0] - tile_x as f32;
     let dy = from[1] - tile_y as f32;
     dy * dy + dx * dx
@@ -248,7 +247,7 @@ pub fn run<H: CuHost + ?Sized>(
         EE_UNITS_CU_T_DO_SET_SCALED_MODEL => set_scaled_model(h, unit, a),
         EE_UNITS_CU_T_DO_CREATE => return create(h, heap) as i64,
         EE_UNITS_CU_T_DO_CREATE_INIT => return create_init(h, heap, a) as i64,
-        EE_UNITS_CU_T_DO_SET_POOL_SIZE => return i64::from(set_pool_size(h, b as c_ulong, c as c_ulong)),
+        EE_UNITS_CU_T_DO_SET_POOL_SIZE => return i64::from(set_pool_size(h, b as u32, c as u32)),
         EE_UNITS_CU_T_DO_RELEASE_POOL => release_pool(h),
         EE_UNITS_CU_T_DO_REPORT_LEAKING => report_leaking(h),
         EE_UNITS_CU_T_DO_IS_IN_REACH => return i64::from(is_in_reach(h, unit, a)),
@@ -278,12 +277,17 @@ pub mod game {
         *OFF.get_or_init(|| pool_off(std::env::var_os("EE_UNIT_POOL").as_ref().map(|v| v.as_encoded_bytes())))
     }
 
+    /// Safe handle-based entry point for Rust callers.
+    pub(crate) fn call(stmt: i32, objs: [u64; 2], args: [i64; 2], pt: [f32; 3]) -> i64 {
+        run(&mut Game, stmt, objs[0], objs[1], args[0], args[1], pt, heap())
+    }
+
     /// `EEComplexUnit`'s body `what` (`EE_UNITS_CU_T_DO_*`) on `unit` (NULL for the pool's).
     ///
     /// # Safety
     /// `unit` is a live `EEComplexUnit` or NULL as the body needs it, `a` live likewise; the simulation thread.
     #[allow(clippy::too_many_arguments)]
-    pub unsafe fn ee_units_cu_tiny(
+    pub fn ee_units_cu_tiny(
         what: i32,
         unit: *mut c_void,
         a: *const c_void,
@@ -293,24 +297,18 @@ pub mod game {
         y: f32,
         z: f32,
     ) -> i64 {
-        run(&mut Game, what, unit as usize as u64, a as usize as u64, b, c, [x, y, z], heap())
+        call(what, [unit as usize as u64, a as usize as u64], [b, c], [x, y, z])
+    }
+
+    /// Safe handle-based `EEComplexUnit::SetTransformation(m, update_tiles)`.
+    pub(crate) fn set_transformation_of(unit: u64, m: &[[f32; 4]; 4], update_tiles: bool) {
+        set_transformation(&mut Game, unit, std::ptr::from_ref(m) as usize as u64, [m[0][3], m[1][3]], update_tiles);
     }
 
     /// `EEComplexUnit::SetTransformation(transformation, update tiles)`: the unit moved to the transformation's x and
     /// y (its row-major matrix's translation), then its model's transformation.
-    ///
-    /// # Safety
-    /// `unit` is a live `EEComplexUnit`, `transformation` a live `GETransformation`; the simulation thread.
-    pub unsafe fn ee_units_cu_set_transformation(unit: *mut c_void, transformation: *const c_void, update_tiles: bool) {
-        // SAFETY: the caller's contract (the matrix is the transformation's first member)
-        let m = unsafe { &*(transformation as *const [[f32; 4]; 4]) };
-        set_transformation(
-            &mut Game,
-            unit as usize as u64,
-            transformation as usize as u64,
-            [m[0][3], m[1][3]],
-            update_tiles,
-        );
+    pub fn ee_units_cu_set_transformation(unit: u64, m: &[[f32; 4]; 4], update_tiles: bool) {
+        set_transformation(&mut Game, unit, std::ptr::from_ref(m) as usize as u64, [m[0][3], m[1][3]], update_tiles);
     }
 
     /// `EEComplexUnit::SetLocation(point, update tiles)`: the unit moved, then its model's 3D location.
@@ -319,7 +317,7 @@ pub mod game {
     }
 
     /// `EEComplexUnit::Create(class, transformation, player, goal queue count)`: the new unit.
-    pub fn cu_create_init(class: u64, transformation: u64, player: u64, goal_queues: c_ulong) -> u64 {
+    pub fn cu_create_init(class: u64, transformation: u64, player: u64, goal_queues: u32) -> u64 {
         let args = [class, transformation, player, u64::from(goal_queues)];
         create_init(&mut Game, heap(), args.as_ptr() as usize as u64)
     }
@@ -331,7 +329,7 @@ pub mod game {
     }
 
     /// `EEComplexUnit::DistanceSquaredToTileXY`: from a transformation's position to a tile.
-    pub fn cu_distance_squared_to_tile(a: &[[f32; 4]; 4], tile_x: c_long, tile_y: c_long) -> f32 {
+    pub fn cu_distance_squared_to_tile(a: &[[f32; 4]; 4], tile_x: i32, tile_y: i32) -> f32 {
         distance_squared_to_tile([a[0][3], a[1][3]], tile_x, tile_y)
     }
 }

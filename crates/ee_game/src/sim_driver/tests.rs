@@ -20,7 +20,7 @@ fn the_c_library_numbers() {
     assert_eq!(c_strtoul0("017"), 15);
     assert_eq!(c_strtoul0("12"), 12);
     assert_eq!(c_strtoul0("0"), 0);
-    assert_eq!(c_strtoul0("-1"), std::os::raw::c_ulong::MAX);
+    assert_eq!(c_strtoul0("-1"), u32::MAX);
     assert_eq!(c_atof("1.5:3"), 1.5);
     assert_eq!(c_atof("2700"), 2700.0);
     assert_eq!(c_atof(".5"), 0.5);

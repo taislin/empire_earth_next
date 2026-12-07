@@ -191,7 +191,7 @@ fn pending_effect_and_capture() {
     let mut w = World::new();
     w.run(EE_SCENARIO_WORLD_CA_PENDING, [2, 7, ATTACK_PLUS, 1, 15, 2]);
     let e = w.added.expect("added");
-    assert_eq!(e.mAttributeUnit, c_ulong::MAX);
+    assert_eq!(e.mAttributeUnit, u32::MAX);
     assert_eq!((e.mType, e.mObjectAction), (EFFECT_OBJECT, OBJECT_ACTION_UNIT_ATTRIBUTE));
     assert_eq!((e.mAttributeUnitType, e.mAttributePlayer, e.mObject), (7, 3, 0));
     assert_eq!((e.mAttribute, e.mUsesPercent, e.mAttributeAmount, e.mAttributeMode), (27, true, 15, 2));

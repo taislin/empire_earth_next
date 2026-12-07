@@ -179,7 +179,6 @@ pub enum EeWonCfgDisp {
 }
 
 /// One forward call: `fun(object, op, args...)`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeWonCfgSetCall {
     pub fun: EeWonCfgFun,
@@ -188,7 +187,7 @@ pub struct EeWonCfgSetCall {
 }
 
 /// A setter as the original statement called it and as its forward's calls.
-#[repr(C)]
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeWonCfgSetTrace {
     /// The method's name (`len` bytes).
@@ -202,15 +201,15 @@ pub struct EeWonCfgSetTrace {
 }
 
 /// A driver's trace hook: the setter `setter` on `component`, described (nothing is called).
-pub type EeWonCfgSetTraceFn =
-    extern "C" fn(ctx: *mut c_void, component: *mut c_void, setter: i32, t: *const EeWonCfgSetTrace);
+pub type EeWonCfgSetTraceFn = fn(ctx: *mut c_void, component: *mut c_void, setter: i32, t: *const EeWonCfgSetTrace);
 
 static TRACE: std::sync::RwLock<Option<EeWonCfgSetTraceFn>> = std::sync::RwLock::new(None);
 static TRACE_CTX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
 /// Installs a trace hook (NULL removes it), for the drivers.
-pub fn ee_won_cfg_set_trace(
-    f: Option<extern "C" fn(ctx: *mut c_void, component: *mut c_void, setter: i32, t: *const EeWonCfgSetTrace)>,
+#[cfg(test)]
+pub(crate) fn ee_won_cfg_set_trace(
+    f: Option<fn(ctx: *mut c_void, component: *mut c_void, setter: i32, t: *const EeWonCfgSetTrace)>,
     ctx: *mut c_void,
 ) {
     TRACE_CTX.store(ctx, Ordering::SeqCst);
@@ -285,7 +284,7 @@ use EeWonCfgFun as Fu;
 
 /// `(unsigned long)v` as an `intptr_t`: zero-extended where long is 32 bits (Windows), sign-extended where it is 64
 fn ulong(v: i32) -> isize {
-    v as std::ffi::c_ulong as isize
+    v as u32 as isize
 }
 
 fn shell(name: &'static str, op: EeWonShellOp, a: isize, b: isize, shown: &[(EeWonCfgDisp, isize)]) -> Desc {
@@ -718,11 +717,118 @@ fn splitter(n: i32, f: &Frame<'_>) -> Option<Desc> {
 
 /// Makes one forward call on `component`'s object (none when the registry holds no object of its kind).
 fn exec(component: isize, c: &EeWonCfgSetCall) {
+    let a = c.args;
+    // SAFETY: `c.op` is a valid value of the call's enum (made from one in `describe`).
+    if c.fun == Fu::Bar {
+        if let Some(bar) = registry::lookup_arc::<crate::barobj::EeWonScrollbar>(component) {
+            bar.call(unsafe { std::mem::transmute::<u32, EeWonBarCall>(c.op) }, a[0], a[1], a[2]);
+        }
+        return;
+    }
+    if c.fun == Fu::Scroller {
+        if let Some(sc) = registry::lookup_arc::<crate::scrollerobj::EeWonScroller>(component) {
+            sc.call(unsafe { std::mem::transmute::<u32, EeWonScrollerCall>(c.op) }, a[0], a[1], a[2]);
+        }
+        return;
+    }
+    if c.fun == Fu::Split {
+        if let Some(sp) = registry::lookup_arc::<crate::splitobj::EeWonSplitter>(component) {
+            sp.call(unsafe { std::mem::transmute::<u32, EeWonSplitCall>(c.op) }, a[0], a[1], a[2]);
+        }
+        return;
+    }
+    if c.fun == Fu::Label {
+        if let Some(l) = registry::lookup_arc::<crate::labelobj::EeWonLabel>(component) {
+            l.call(unsafe { std::mem::transmute::<u32, EeWonLabelCall>(c.op) }, a[0], a[1], 0);
+        }
+        return;
+    }
+    if c.fun == Fu::Dlg {
+        if let Some(o) = registry::lookup_arc::<crate::dialogobj::EeWonDialog>(component) {
+            // SAFETY: c.op is a valid EeWonDlgCall discriminant from `describe`.
+            o.call(unsafe { std::mem::transmute::<u32, EeWonDlgCall>(c.op) }, a[0], a[1], a[2]);
+        }
+        return;
+    }
+    if c.fun == Fu::MsBtn {
+        if let Some(o) = registry::lookup_arc::<crate::msbtnobj::EeWonMsButton>(component) {
+            // SAFETY: c.op is a valid EeWonMsBtnCall discriminant from `describe`.
+            o.call(unsafe { std::mem::transmute::<u32, EeWonMsBtnCall>(c.op) }, a[0], a[1], a[2]);
+        }
+        return;
+    }
+    if matches!(c.fun, Fu::WonBtn | Fu::WonBtnState) {
+        if let Some(o) = registry::lookup_arc::<crate::wonbtnobj::EeWonWonButton>(component) {
+            if c.fun == Fu::WonBtn {
+                // SAFETY: c.op is a valid EeWonWbCall discriminant from `describe`.
+                o.call(unsafe { std::mem::transmute::<u32, EeWonWbCall>(c.op) }, a[0], a[1], a[2], a[3]);
+            } else {
+                o.set_button_state(a[0] as i32, a[1], a[2] as i32, a[3], a[4] != 0);
+            }
+        }
+        return;
+    }
+    if c.fun == Fu::Pane {
+        if let Some(o) = registry::lookup_arc::<crate::paneobj::EeWonScrollPane>(component) {
+            let p = [a[0] as i32, a[1] as i32, a[2] as i32, a[3] as i32];
+            // SAFETY: c.op is a valid EeWonPaneCall discriminant from `describe`.
+            o.call(unsafe { std::mem::transmute::<u32, EeWonPaneCall>(c.op) }, p.as_ptr() as isize, 0, 0);
+        }
+        return;
+    }
+    if c.fun == Fu::Combo {
+        if let Some(o) = registry::lookup_arc::<crate::comboobj::EeWonComboBox>(component) {
+            // SAFETY: c.op is a valid EeWonComboCall discriminant from `describe`.
+            o.call(unsafe { std::mem::transmute::<u32, EeWonComboCall>(c.op) }, a[0], a[1], a[2]);
+        }
+        return;
+    }
+    if c.fun == Fu::Input {
+        if let Some(o) = registry::lookup_arc::<crate::inputobj::EeWonInput>(component) {
+            // SAFETY: c.op is a valid EeWonInputCall discriminant from `describe`.
+            o.call(unsafe { std::mem::transmute::<u32, EeWonInputCall>(c.op) }, a[0], a[1], a[2]);
+        }
+        return;
+    }
+    if c.fun == Fu::Tab {
+        if let Some(o) = registry::lookup_arc::<crate::tabobj::EeWonTabCtrl>(component) {
+            // SAFETY: c.op is a valid EeWonTabCall discriminant from `describe`.
+            o.call(unsafe { std::mem::transmute::<u32, EeWonTabCall>(c.op) }, a[0], a[1]);
+        }
+        return;
+    }
+    if c.fun == Fu::Tree {
+        if let Some(o) = registry::lookup_arc::<crate::treeobj::EeWonTree>(component) {
+            // SAFETY: c.op is a valid EeWonTreeCall discriminant from `describe`.
+            o.call(unsafe { std::mem::transmute::<u32, EeWonTreeCall>(c.op) }, a[0], a[1], a[2]);
+        }
+        return;
+    }
+    if c.fun == Fu::Multi {
+        if let Some(o) = registry::lookup_arc::<crate::multiobj::EeWonMulti>(component) {
+            // SAFETY: c.op is a valid EeWonMultiCall discriminant from `describe`.
+            o.call(unsafe { std::mem::transmute::<u32, EeWonMultiCall>(c.op) }, a[0], a[1], a[2]);
+        }
+        return;
+    }
+    if c.fun == Fu::MHead {
+        if let Some(o) = registry::lookup_arc::<crate::multiobj::EeWonMHead>(component) {
+            // SAFETY: c.op is a valid EeWonMHeadCall discriminant from `describe`.
+            o.call(unsafe { std::mem::transmute::<u32, EeWonMHeadCall>(c.op) }, a[0], a[1], a[2]);
+        }
+        return;
+    }
+    if c.fun == Fu::List {
+        if let Some(o) = registry::lookup_arc::<crate::listobj::EeWonList>(component) {
+            // SAFETY: c.op is a valid EeWonListCall discriminant from `describe`.
+            o.call(unsafe { std::mem::transmute::<u32, EeWonListCall>(c.op) }, a[0], a[1], a[2]);
+        }
+        return;
+    }
     let obj = registry::find(component, c.fun.kind());
     if obj.is_null() {
         return;
     }
-    let a = c.args;
     // SAFETY: the object is the live one of the component's kind (the registry's); the op is the forward's, a
     // valid value of the call's enum (made from one in `describe`)
     unsafe {
@@ -737,9 +843,7 @@ fn exec(component: isize, c: &EeWonCfgSetCall) {
                     a[2],
                 );
             }
-            Fu::MsBtn => {
-                crate::msbtnobj::ee_won_msbtn_call(obj.cast(), tr::<u32, EeWonMsBtnCall>(c.op), a[0], a[1], a[2]);
-            }
+            Fu::MsBtn => {}
             Fu::Shell => {
                 crate::shell::ee_won_shell_op(
                     crate::handles::Handle::from_raw(obj as usize),
@@ -748,33 +852,14 @@ fn exec(component: isize, c: &EeWonCfgSetCall) {
                     a[1],
                 );
             }
-            Fu::Multi => {
-                crate::multiobj::ee_won_multi_call(obj.cast(), tr::<u32, EeWonMultiCall>(c.op), a[0], a[1], a[2]);
-            }
-            Fu::MHead => {
-                crate::multiobj::ee_won_mhead_call(obj.cast(), tr::<u32, EeWonMHeadCall>(c.op), a[0], a[1], a[2]);
-            }
-            Fu::Bar => {
-                crate::barobj::ee_won_bar_call(obj.cast(), tr::<u32, EeWonBarCall>(c.op), a[0], a[1], a[2]);
-            }
-            Fu::Tab => {
-                crate::tabobj::ee_won_tab_call(obj.cast(), tr::<u32, EeWonTabCall>(c.op), a[0], a[1]);
-            }
-            Fu::Combo => {
-                crate::comboobj::ee_won_combo_call(obj.cast(), tr::<u32, EeWonComboCall>(c.op), a[0], a[1], a[2]);
-            }
-            Fu::Dlg => {
-                crate::dialogobj::ee_won_dlg_call(obj.cast(), tr::<u32, EeWonDlgCall>(c.op), a[0], a[1], a[2]);
-            }
-            Fu::Label => {
-                crate::labelobj::ee_won_label_call(obj.cast(), tr::<u32, EeWonLabelCall>(c.op), a[0], a[1], 0);
-            }
-            Fu::List => {
-                crate::listobj::ee_won_list_call(obj.cast(), tr::<u32, EeWonListCall>(c.op), a[0], a[1], a[2]);
-            }
-            Fu::Input => {
-                crate::inputobj::ee_won_input_call(obj.cast(), tr::<u32, EeWonInputCall>(c.op), a[0], a[1], a[2]);
-            }
+            Fu::Multi | Fu::MHead => {}
+            Fu::Bar => {}
+            Fu::Tab => {}
+            Fu::Combo => {}
+            Fu::Dlg => {}
+            Fu::Label => {}
+            Fu::List => {}
+            Fu::Input => {}
             Fu::Text => {
                 crate::textobj::ee_won_text_call(
                     crate::handles::Handle::from_raw(obj as usize),
@@ -784,36 +869,11 @@ fn exec(component: isize, c: &EeWonCfgSetCall) {
                     a[2],
                 );
             }
-            Fu::Tree => {
-                crate::treeobj::ee_won_tree_call(obj.cast(), tr::<u32, EeWonTreeCall>(c.op), a[0], a[1], a[2]);
-            }
-            Fu::WonBtn => {
-                crate::wonbtnobj::ee_won_wonbtn_call(obj.cast(), tr::<u32, EeWonWbCall>(c.op), a[0], a[1], a[2], a[3]);
-            }
-            Fu::WonBtnState => crate::wonbtnobj::ee_won_wonbtn_set_state(
-                obj.cast(),
-                a[0] as i32,
-                a[1] as *mut c_void,
-                a[2] as i32,
-                a[3] as *mut c_void,
-                a[4] != 0,
-            ),
-            Fu::Split => {
-                crate::splitobj::ee_won_split_call(obj.cast(), tr::<u32, EeWonSplitCall>(c.op), a[0], a[1], a[2]);
-            }
-            Fu::Pane => {
-                let p = [a[0] as i32, a[1] as i32, a[2] as i32, a[3] as i32];
-                crate::paneobj::ee_won_pane_call(obj.cast(), tr::<u32, EeWonPaneCall>(c.op), p.as_ptr() as isize, 0, 0);
-            }
-            Fu::Scroller => {
-                crate::scrollerobj::ee_won_scroller_call(
-                    obj.cast(),
-                    tr::<u32, EeWonScrollerCall>(c.op),
-                    a[0],
-                    a[1],
-                    a[2],
-                );
-            }
+            Fu::Tree => {}
+            Fu::WonBtn | Fu::WonBtnState => {}
+            Fu::Split => {}
+            Fu::Pane => {}
+            Fu::Scroller => {}
         }
     }
 }

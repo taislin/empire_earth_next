@@ -14,7 +14,7 @@ use super::*;
 const GOLDEN: &[u8] = include_bytes!("../golden_chat_log.txt");
 
 /// A printed read: its kind, result, value (a float's bits, a string's byte count read) and a string's bytes.
-type Read = (String, c_long, u32, Vec<u8>);
+type Read = (String, i32, u32, Vec<u8>);
 
 struct File {
     out: Vec<String>,
@@ -29,7 +29,7 @@ impl File {
         assert_eq!(read.0, kind);
         read
     }
-    fn write_result(&mut self) -> c_long {
+    fn write_result(&mut self) -> i32 {
         let r = if self.writes == self.fail_at { 0xd } else { 0 };
         self.writes += 1;
         r
@@ -41,12 +41,12 @@ fn s(bytes: &[u8]) -> String {
 }
 
 impl ChatLogFile for File {
-    fn read_u32(&mut self) -> (c_long, u32) {
+    fn read_u32(&mut self) -> (i32, u32) {
         let (_, r, v, _) = self.next("readu32");
         self.out.push(format!("  readu32 -> {r} {v}"));
         (r, v)
     }
-    fn read_string(&mut self) -> (c_long, Vec<u8>) {
+    fn read_string(&mut self) -> (i32, Vec<u8>) {
         let (r, size) = self.read_u32();
         if r != 0 {
             return (r, Vec::new());
@@ -62,7 +62,7 @@ impl ChatLogFile for File {
         }
         (0, bytes)
     }
-    fn read_colour(&mut self) -> (c_long, [f32; 3]) {
+    fn read_colour(&mut self) -> (i32, [f32; 3]) {
         let mut c = [0.0f32; 3];
         for v in c.iter_mut() {
             let (_, r, bits, _) = self.next("readfloat");
@@ -74,12 +74,12 @@ impl ChatLogFile for File {
         }
         (0, c)
     }
-    fn write_u32(&mut self, value: u32) -> c_long {
+    fn write_u32(&mut self, value: u32) -> i32 {
         let r = self.write_result();
         self.out.push(format!("  writeu32 {value} -> {r}"));
         r
     }
-    fn write_string(&mut self, text: &[u8]) -> c_long {
+    fn write_string(&mut self, text: &[u8]) -> i32 {
         let r = self.write_u32(text.len() as u32 + 1);
         if r != 0 {
             return r;
@@ -88,7 +88,7 @@ impl ChatLogFile for File {
         self.out.push(format!("  writechars {} '{}' -> {r}", text.len() + 1, s(text)));
         r
     }
-    fn write_colour(&mut self, colour: [f32; 3]) -> c_long {
+    fn write_colour(&mut self, colour: [f32; 3]) -> i32 {
         for c in colour {
             let r = self.write_result();
             self.out.push(format!("  writefloat {:08x} -> {r}", c.to_bits()));

@@ -7,9 +7,8 @@
 //! C++ called them.
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong are 32 bits on Windows, 64 on LP64
 
-use ee_base::plat_core::string::{PlatMbsDec, PlatMbsLen, PlatMbsLwr, PlatMbsNInc};
+use ee_base::plat_core::utf8;
 use std::collections::BTreeMap;
-use std::os::raw::{c_long, c_ulong};
 
 /// The string resources' ids (ee/EEStringIDs.h).
 const IDS_HEADSHOT: u32 = 30622;
@@ -41,7 +40,7 @@ const IDS_INGAME_CHEAT: u32 = 30671;
 
 /// `Init`'s table: each cheat's string, its code and whether it is single-player only, in the original's order
 /// (`atm` twice: the map keeps the first).
-const TABLE: [(u32, c_long, bool); 26] = [
+const TABLE: [(u32, i32, bool); 26] = [
     (IDS_HEADSHOT, 1, true),
     (IDS_SOMEBODY_SET_UP_US_BOMB, 2, true),
     (IDS_COLUMBUS, 3, false),
@@ -81,13 +80,13 @@ const LIST: [[u32; 5]; 6] = [
 ];
 
 /// The player's resources (ee/EEResourceType.h).
-const FOOD: c_long = 2;
-const WOOD: c_long = 3;
-const STONE: c_long = 4;
-const GOLD: c_long = 5;
-const IRON: c_long = 6;
+const FOOD: i32 = 2;
+const WOOD: i32 = 3;
+const STONE: i32 = 4;
+const GOLD: i32 = 5;
+const IRON: i32 = 6;
 /// `all your base`' and `my name is methos`' order.
-const ALL: [c_long; 5] = [STONE, GOLD, WOOD, FOOD, IRON];
+const ALL: [i32; 5] = [STONE, GOLD, WOOD, FOOD, IRON];
 
 /// The world walks a cheat does, by the C++ (each for a player below the player count, but `Kill`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,7 +101,7 @@ pub enum CheatAction {
     MakeVisible,
     ResearchAll,
     /// `AdvanceEpoch(epoch)` (the epoch's checks are the C++'s)
-    AdvanceEpoch(c_long),
+    AdvanceEpoch(i32),
     RestorePower,
     Heal,
     Refuel,
@@ -114,8 +113,8 @@ pub enum CheatAction {
         win: bool,
     },
     /// `AddResource(resource, amount)`, `ClearResource(resource)`
-    AddResource(c_long, c_long),
-    ClearResource(c_long),
+    AddResource(i32, i32),
+    ClearResource(i32),
 }
 
 /// The C++ parts.
@@ -127,36 +126,34 @@ pub trait CheatHost {
     /// `gWorld.mCheatsEnabled`
     fn cheats_enabled(&mut self) -> bool;
     /// `gWorld.mNumPlayers`
-    fn players(&mut self) -> c_ulong;
+    fn players(&mut self) -> u32;
     /// `gUserInterface->AddChatLogEntry(line, 0)`
     fn chat(&mut self, line: &[u8]);
     /// "goto": the camera to the map's closest tile of (x, y), when there is a map and a tile
     fn goto(&mut self, x: f32, y: f32);
     /// "find": the camera to the unit's tile, when there is such a unit
-    fn find(&mut self, id: c_ulong);
+    fn find(&mut self, id: u32);
     /// a cheat's work for a player
-    fn action(&mut self, action: CheatAction, player: c_ulong);
+    fn action(&mut self, action: CheatAction, player: u32);
 }
 
 /// The cheat table (`mCodes`, `mIsSinglePlayerOnly`).
 #[derive(Debug, Default)]
 pub struct EeAppCheats {
-    codes: BTreeMap<Vec<u8>, c_long>,
-    single_player: BTreeMap<c_long, bool>,
+    codes: BTreeMap<Vec<u8>, i32>,
+    single_player: BTreeMap<i32, bool>,
 }
 
 /// `PlatMbsLwr` of a text.
 fn lower(text: &[u8]) -> Vec<u8> {
     let mut z = text.to_vec();
-    z.push(0);
-    // SAFETY: a NUL-terminated buffer the call lowers in place
-    unsafe { PlatMbsLwr(z.as_mut_ptr()) };
-    z.pop();
+    let end = z.iter().position(|&b| b == 0).unwrap_or(z.len());
+    utf8::map_in_place(&mut z[..end], utf8::fold);
     z
 }
 
 /// C's `atoi`: leading white space, a sign, the digits (wrapping).
-fn atoi(text: &[u8]) -> c_long {
+fn atoi(text: &[u8]) -> i32 {
     let mut i = 0;
     while i < text.len() && matches!(text[i], b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') {
         i += 1;
@@ -165,9 +162,9 @@ fn atoi(text: &[u8]) -> c_long {
     if i < text.len() && (text[i] == b'-' || text[i] == b'+') {
         i += 1;
     }
-    let mut v: c_long = 0;
+    let mut v: i32 = 0;
     while i < text.len() && text[i].is_ascii_digit() {
-        v = v.wrapping_mul(10).wrapping_add((text[i] - b'0') as c_long);
+        v = v.wrapping_mul(10).wrapping_add((text[i] - b'0') as i32);
         i += 1;
     }
     if negative {
@@ -236,7 +233,7 @@ impl EeAppCheats {
     }
 
     /// `LookUp`: the code of a lowered text, 0 when unknown or single-player only in a multiplayer game.
-    pub fn look_up(&self, h: &mut impl CheatHost, text: &[u8]) -> c_long {
+    pub fn look_up(&self, h: &mut impl CheatHost, text: &[u8]) -> i32 {
         let code = self.codes.get(text).copied().unwrap_or(0);
         if code != 0 && self.single_player.get(&code).is_none_or(|&s| s) && h.multiplayer() {
             return 0;
@@ -246,7 +243,7 @@ impl EeAppCheats {
 
     /// `ParseCheatCode`: "goto x y" and "find [player] id" move the camera (code 0); otherwise a trailing number is
     /// the parameter (`parameter` untouched when none) and the rest, lowered, is looked up.
-    pub fn parse(&self, h: &mut impl CheatHost, text: &[u8], code: &mut c_long, parameter: &mut c_long) {
+    pub fn parse(&self, h: &mut impl CheatHost, text: &[u8], code: &mut i32, parameter: &mut i32) {
         let tokens: Vec<&[u8]> = text.split(|&c| c == b' ').filter(|t| !t.is_empty()).collect();
         if text.starts_with(b"goto") {
             if tokens.len() == 3 {
@@ -255,11 +252,11 @@ impl EeAppCheats {
             *code = 0;
         } else if text.starts_with(b"find") {
             if tokens.len() >= 2 {
-                let mut id = c_ulong::MAX;
+                let mut id = u32::MAX;
                 if tokens.len() == 2 {
-                    id = atoi(tokens[1]) as c_ulong;
+                    id = atoi(tokens[1]) as u32;
                 } else if tokens.len() == 3 {
-                    id = (atoi(tokens[1]).wrapping_shl(24)).wrapping_add(atoi(tokens[2])) as c_ulong;
+                    id = (atoi(tokens[1]).wrapping_shl(24)).wrapping_add(atoi(tokens[2])) as u32;
                 }
                 if id as u32 != u32::MAX {
                     h.find(id);
@@ -267,25 +264,19 @@ impl EeAppCheats {
             }
             *code = 0;
         } else {
-            let mut z = text.to_vec();
-            z.push(0);
-            // SAFETY: `z` is NUL-terminated; the steps stay inside it (the length is its characters')
-            unsafe {
-                let start = z.as_mut_ptr();
-                let length = PlatMbsLen(start);
-                if length > 1 {
-                    let mut last = PlatMbsNInc(start, length - 2);
-                    let tail = std::ffi::CStr::from_ptr(last.cast()).to_bytes();
-                    *parameter = atoi(tail);
-                    if *parameter != 0 || tail == b" 0" {
-                        if *parameter as c_ulong > 9 && last != start {
-                            last = PlatMbsDec(start, last);
-                        }
-                        *last = 0;
+            let end = text.iter().position(|&b| b == 0).unwrap_or(text.len());
+            let mut z = text[..end].to_vec();
+            let length = utf8::char_len(&z);
+            if length > 1 {
+                let mut last = utf8::bytes_of_chars(&z, length - 2);
+                let tail = &z[last..];
+                *parameter = atoi(tail);
+                if *parameter != 0 || tail == b" 0" {
+                    if *parameter as u32 > 9 && last > 0 {
+                        last = utf8::prev(&z, last);
                     }
+                    z.truncate(last);
                 }
-                let end = std::ffi::CStr::from_ptr(start.cast()).to_bytes().len();
-                z.truncate(end);
             }
             *code = self.look_up(h, &lower(&z));
         }
@@ -309,16 +300,16 @@ impl EeAppCheats {
     }
 
     /// `ApplyCheatCode(code, player, parameter)` when cheats are enabled.
-    pub fn apply(&self, h: &mut impl CheatHost, code: c_long, player: c_long, parameter: c_long) {
+    pub fn apply(&self, h: &mut impl CheatHost, code: i32, player: i32, parameter: i32) {
         use CheatAction::*;
         if !h.cheats_enabled() {
             return;
         }
-        let p = player as c_ulong;
+        let p = player as u32;
         match code {
             1 => {
                 let count = h.players();
-                let (mut target, mut all) = (parameter as c_ulong, true);
+                let (mut target, mut all) = (parameter as u32, true);
                 if target >= count {
                     target = target.wrapping_sub(10);
                     all = false;
@@ -363,7 +354,7 @@ impl EeAppCheats {
 }
 
 /// A cheat's work for a player below the player count (each action's own test: the original's was `<=`).
-fn run(h: &mut impl CheatHost, player: c_ulong, action: CheatAction) {
+fn run(h: &mut impl CheatHost, player: u32, action: CheatAction) {
     if player < h.players() {
         h.action(action, player);
     }

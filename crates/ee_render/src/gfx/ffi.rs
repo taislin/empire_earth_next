@@ -18,78 +18,45 @@ use crate::gfx::units::{self};
 use crate::gfx::view;
 
 /// The terrain mesh under the camera, as C++ callbacks over `context` (the `GETerrainMesh`).
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeGfxGround {
     pub context: *mut c_void,
     /// `GetIsValidTile(UMFloorUnsigned(x), UMFloorUnsigned(y))`
-    pub valid_tile: unsafe extern "C" fn(context: *mut c_void, x: f32, y: f32) -> bool,
+    pub valid_tile: unsafe fn(context: *mut c_void, x: f32, y: f32) -> bool,
     /// `GetIsValidPoint(UMFloorUnsigned(x), UMFloorUnsigned(y))`
-    pub valid_point: unsafe extern "C" fn(context: *mut c_void, x: f32, y: f32) -> bool,
+    pub valid_point: unsafe fn(context: *mut c_void, x: f32, y: f32) -> bool,
     /// `GetMeshZ(x, y)`
-    pub mesh_z: unsafe extern "C" fn(context: *mut c_void, x: f32, y: f32) -> f32,
+    pub mesh_z: unsafe fn(context: *mut c_void, x: f32, y: f32) -> f32,
 }
 
-/// `RTSMouse::ClampPosition`: `*position` kept inside `*bounds`.
-///
-/// # Safety
-/// The pointers are valid.
-pub unsafe fn ee_gfx_mouse_clamp(position: *mut Ge2DPoint, bounds: *const GeRectangle) {
-    // SAFETY: the function's contract
-    unsafe {
-        let r = mouse::clamp_position(*position, &*bounds);
-        *position = r;
-    }
+/// `RTSMouse::ClampPosition`: `position` kept inside `bounds`.
+pub fn ee_gfx_mouse_clamp(position: &mut Ge2DPoint, bounds: &GeRectangle) {
+    *position = mouse::clamp_position(*position, bounds);
 }
 
-/// `GetScreenPoint` (`EEROUnits.cpp`): `*point` to window coordinates in the game view `*viewport`.
-///
-/// # Safety
-/// The pointers are valid.
-pub unsafe fn ee_gfx_units_screen_point(
-    viewport: *const GeViewport,
-    orthographic: bool,
-    point: *const Ge3DPoint,
-    out: *mut Ge2DPoint,
-) {
-    // SAFETY: the function's contract
-    unsafe {
-        let r = units::screen_point(&*viewport, orthographic, *point);
-        *out = r;
-    }
+/// `GetScreenPoint` (`EEROUnits.cpp`): `point` to window coordinates in the game view `viewport`.
+pub fn ee_gfx_units_screen_point(viewport: &GeViewport, orthographic: bool, point: Ge3DPoint) -> Ge2DPoint {
+    units::screen_point(viewport, orthographic, point)
 }
 
 // ---- the unit picker (pick.rs, EEUnitPicker.cpp)
 
 // ---- the mini map (minimap.rs, EEMiniMap.cpp)
 
-/// `Refresh`'s view trapezoid of `*viewport` through `*map_to_pixel`.
-///
-/// # Safety
-/// The pointers are valid.
-pub unsafe fn ee_gfx_minimap_view(
-    viewport: *const GeViewport,
+/// `Refresh`'s view trapezoid of `viewport` through `map_to_pixel`.
+pub fn ee_gfx_minimap_view(
+    viewport: &GeViewport,
     orthographic: bool,
-    map_to_pixel: *const GeTransformation,
+    map_to_pixel: &GeTransformation,
 ) -> EeGfxMiniMapView {
-    // SAFETY: the function's contract
-    unsafe { minimap::view_trapezoid(&*viewport, orthographic, &*map_to_pixel) }
+    minimap::view_trapezoid(viewport, orthographic, map_to_pixel)
 }
 
 // ---- the frame's view tests (view.rs, EEEffect2D/3D.cpp, EERenderObject.cpp)
 
-/// The effects' frustum test of a sphere at `*location`.
-///
-/// # Safety
-/// The pointers are valid.
-pub unsafe fn ee_gfx_effect_in_view(
-    viewport: *const GeViewport,
-    orthographic: bool,
-    location: *const Ge3DPoint,
-    radius: f32,
-) -> bool {
-    // SAFETY: the function's contract
-    unsafe { view::effect_in_view(&*viewport, orthographic, *location, radius) }
+/// The effects' frustum test of a sphere at `location`.
+pub fn ee_gfx_effect_in_view(viewport: &GeViewport, orthographic: bool, location: Ge3DPoint, radius: f32) -> bool {
+    view::effect_in_view(viewport, orthographic, location, radius)
 }
 
 // ---- the selection rings (units.rs, EEROUnits.cpp)
@@ -109,47 +76,28 @@ pub fn ee_gfx_terrain_grid_mode_step(mode: i32, backwards: bool) -> i32 {
 
 // ---- the effects' quad batches and plane models (effect_batch.rs, EEEffect.cpp)
 
-fn table<'a>(raster: *const EeGfxRaster) -> &'a EeGfxRaster {
-    // SAFETY: the C++ passes its raster table, alive for the program
-    unsafe { &*raster }
-}
-
 /// `BeginEffectBatches`: both batches empty with `texture` (`GETexture*`, may be null), referenced for each.
-///
-/// # Safety
-/// `raster` is the C++'s table.
-pub unsafe fn ee_gfx_effect_batches_begin(raster: *const EeGfxRaster, texture: *mut c_void) {
-    effect_batch::begin(&mut table(raster), texture)
+pub fn ee_gfx_effect_batches_begin(mut raster: &EeGfxRaster, texture: *mut c_void) {
+    effect_batch::begin(&mut raster, texture)
 }
 
 /// `FlushEffectBatches`: what the ground batch and then the camera batch still hold, drawn.
-///
-/// # Safety
-/// `raster` is the C++'s table.
-pub unsafe fn ee_gfx_effect_batches_flush(raster: *const EeGfxRaster) {
-    effect_batch::flush_all(&mut table(raster))
+pub fn ee_gfx_effect_batches_flush(mut raster: &EeGfxRaster) {
+    effect_batch::flush_all(&mut raster)
 }
 
 /// `EndEffectBatches`: the references `begin` took dropped.
-///
-/// # Safety
-/// `raster` is the C++'s table.
-pub unsafe fn ee_gfx_effect_batches_end(raster: *const EeGfxRaster) {
-    effect_batch::end(&mut table(raster))
+pub fn ee_gfx_effect_batches_end(mut raster: &EeGfxRaster) {
+    effect_batch::end(&mut raster)
 }
 
 /// `CreatePlaneModels`, `ReleasePlaneModels` (the shared plane models).
-///
-/// # Safety
-/// `raster` is the C++'s table.
-pub unsafe fn ee_gfx_effect_planes_create(raster: *const EeGfxRaster) {
-    effect_batch::create_planes(&mut table(raster))
+pub fn ee_gfx_effect_planes_create(mut raster: &EeGfxRaster) {
+    effect_batch::create_planes(&mut raster)
 }
 
-/// # Safety
-/// `raster` is the C++'s table.
-pub unsafe fn ee_gfx_effect_planes_release(raster: *const EeGfxRaster) {
-    effect_batch::release_planes(&mut table(raster))
+pub fn ee_gfx_effect_planes_release(mut raster: &EeGfxRaster) {
+    effect_batch::release_planes(&mut raster)
 }
 
 // ---- the box selection (select.rs, EEUICSelectUnits.cpp)

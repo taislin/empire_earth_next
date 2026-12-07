@@ -7,7 +7,6 @@
 //! The form's controls: 0 Cancel, 1 Ok, 3 the civilization list (`EECBUIListBox`: lines "category/name/..."), 4 the
 //! selected civilization's statistics (its upgrades), 5 the "Please wait" label.
 
-use core::ffi::c_long;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -230,7 +229,7 @@ fn ok<H: CivChoiceHost + ?Sized>(h: &mut H) {
 }
 
 /// One of the form's events; `None` for another form's, else its `ProcessEvent` result (always 0).
-pub fn dispatch<H: CivChoiceHost + ?Sized>(h: &mut H, state: &Mutex<CivChoice>, event: u32) -> Option<c_long> {
+pub fn dispatch<H: CivChoiceHost + ?Sized>(h: &mut H, state: &Mutex<CivChoice>, event: u32) -> Option<i32> {
     if !is_civ_choice_event(event) {
         return None;
     }

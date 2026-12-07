@@ -3,7 +3,6 @@
 //! model of the parts) through the container golden's replay. Every combo op is traced with its answer, so the replay
 //! needs no model of the parts.
 
-use std::cell::Cell;
 use std::ffi::c_void;
 
 use super::*;
@@ -15,7 +14,7 @@ const GOLDEN: &str = include_str!("golden_comboobj.txt");
 #[test]
 fn the_constructor_state_and_the_fields() {
     let _w = crate::compmem::zeroed_world(16);
-    let c = EeWonComboBox::new(std::ptr::dangling_mut::<c_void>(), None, std::ptr::null());
+    let c = EeWonComboBox::new(std::ptr::dangling_mut::<c_void>(), None, 0);
     type F = EeWonComboField;
     let f = |k: F| c.field(k as i32);
     assert_eq!([F::ListBoxVisible, F::NoType, F::ShowButtonWhenDisabled].map(f), [0, 0, 1]);
@@ -36,12 +35,11 @@ fn the_constructor_state_and_the_fields() {
 // ---- the golden's replay: component 1 the combo box over container 1
 
 thread_local! {
-    static COMBO: Cell<usize> = const { Cell::new(0) };
+    static COMBO: std::cell::RefCell<Option<ComboRef>> = const { std::cell::RefCell::new(None) };
 }
 
-fn combo_of() -> Option<std::sync::Arc<EeWonComboBox>> {
-    let p = COMBO.with(|t| t.get());
-    crate::handles::lookup::<EeWonComboBox>(p)
+fn combo_of() -> Option<ComboRef> {
+    COMBO.with(|t| t.borrow().clone())
 }
 
 /// The combo box's overrides of the container's calls (the C++ test's `ComboOverride`).
@@ -86,9 +84,9 @@ fn combo_call_of(n: i64) -> EeWonComboCall {
 fn word(w: &str, n: &[i64]) -> bool {
     match w {
         "combo-new" => {
-            let ct = crate::ctobj::tests::ct_ptr(1) as *const crate::ctobj::EeWonContainer;
-            let c = ee_won_combo_new(std::ptr::dangling_mut::<c_void>(), Some(replay_host), ct);
-            COMBO.with(|t| t.set(c as usize));
+            let ct = crate::ctobj::tests::ct_ptr(1);
+            let c = ComboRef::new(std::ptr::dangling_mut::<c_void>(), Some(replay_host), ct);
+            COMBO.with(|t| *t.borrow_mut() = Some(c));
         }
         "combo" => {
             let c = combo_of().expect("a combo box");
@@ -100,8 +98,9 @@ fn word(w: &str, n: &[i64]) -> bool {
             }
         }
         "free-combo" => {
-            let p = COMBO.with(|t| t.replace(0));
-            ee_won_combo_free(p as *mut EeWonComboBox);
+            if let Some(c) = COMBO.with(|t| t.borrow_mut().take()) {
+                c.destroy();
+            }
         }
         _ => return false,
     }
@@ -109,11 +108,7 @@ fn word(w: &str, n: &[i64]) -> bool {
 }
 
 fn cleanup() {
-    let p = COMBO.with(|t| t.replace(0));
-    if p != 0 {
-        crate::registry::unregister(p as *const c_void);
-        drop(crate::handles::remove::<EeWonComboBox>(p));
-    }
+    let _ = COMBO.with(|t| t.borrow_mut().take());
 }
 
 const EXT: Ext = Ext { side, read, line, word, cleanup };

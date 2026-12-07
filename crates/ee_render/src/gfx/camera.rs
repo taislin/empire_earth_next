@@ -60,7 +60,6 @@ pub trait Ground {
 }
 
 /// The terrain mesh's four edge planes (`GetFrontPlane` .. `GetRightPlane`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxEdgePlanes {
     pub front: Ge3DPlane,
@@ -134,7 +133,6 @@ pub fn lerp(start: Ge3DPoint, end: Ge3DPoint, step: f32) -> Ge3DPoint {
 
 /// What `GoTo` sets after the new key is taken: the move's rate, and whether the start offset and focus jump to the
 /// end (a move shorter than 0.001).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxCameraGoTo {
     pub speed: f32,
@@ -225,7 +223,6 @@ pub fn clamp_height(t: &mut GeTransformation, mode: i32, front_clipping: f32, pl
 }
 
 /// The camera's pose at a step of the move (`BuildView`'s inputs).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxCameraPose {
     /// `mQ014`, `mQ04C`: the view turn's start and end.
@@ -314,7 +311,6 @@ pub fn ray_distance(screen_line: &Ge3DLine, camera: Ge3DPoint, z: f32, distance:
 }
 
 /// The view rays through the screen's top, centre and bottom (`SetClippingDistances`' three screen lines).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxCameraRays {
     pub top: Ge3DLine,
@@ -323,7 +319,6 @@ pub struct EeGfxCameraRays {
 }
 
 /// The front and rear clipping distances `SetClippingDistances` gives the viewport.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxClipping {
     pub front: f32,
@@ -482,7 +477,6 @@ pub fn clamp_to_map(target: Ge3DPoint, planes: &EeGfxEdgePlanes) -> Ge3DPoint {
 }
 
 /// The move's state `Update` steps.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxCameraStep {
     pub fraction: f32,
@@ -525,7 +519,6 @@ pub fn step(state: &mut EeGfxCameraStep, elapsed: f32) -> i32 {
 }
 
 /// The orthographic view and its rectangle's half size (`Update`'s orthographic branch).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxOrthoView {
     pub view: GeTransformation,

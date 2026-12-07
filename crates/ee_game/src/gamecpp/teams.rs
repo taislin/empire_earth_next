@@ -6,7 +6,7 @@
 #![allow(clippy::missing_safety_doc)]
 #![allow(clippy::unnecessary_cast)] // c_ulong is u32 on Windows, u64 on LP64
 
-use std::ffi::{c_ulong, c_void};
+use std::ffi::c_void;
 use std::sync::Mutex;
 
 use ee_sim::app::teams::Teams;
@@ -16,41 +16,42 @@ use super::persistent::{Pf, PF_OK};
 use super::P;
 
 /// `mPlayers[i] != NULL` (a player index past the table's 17 is absent).
-unsafe extern "C" fn present(_: *mut c_void, player: u32) -> bool {
+fn present(player: u32) -> bool {
     player < 17 && super::records::g_player(player as usize) != 0
 }
 
-unsafe extern "C" fn observer(_: *mut c_void, player: u32) -> bool {
+fn observer(player: u32) -> bool {
+    // SAFETY: live player pointer from g_player
     unsafe { (*super::records::pl_rts(super::records::g_player(player as usize))).mObserverMode }
 }
 
-unsafe extern "C" fn enemy(_: *mut c_void, player: u32, other: u32) -> bool {
+fn enemy(player: u32, other: u32) -> bool {
     super::records::saved(super::records::g_player(player as usize)).mEnemies[other as usize] != 0
 }
 
 /// The world's callbacks of the teams' changes.
 fn world() -> EeAppTeamsWorld {
-    EeAppTeamsWorld { ctx: std::ptr::null_mut(), present, observer, enemy }
+    EeAppTeamsWorld { present, observer, enemy }
 }
 
 /// EEWorld::AddAlliance: two players on one team, merging in every team allied both ways with both.
 pub unsafe fn ee_gamecpp_world_teams_ally(_w: *mut c_void, a: u32, b: u32) {
-    unsafe { teams::ee_app_teams_ally(a, b, &world()) };
+    teams::ee_app_teams_ally(a, b, &world());
 }
 
 /// EEWorld::BreakAlliance.
 pub unsafe fn ee_gamecpp_world_teams_break(_w: *mut c_void, a: u32, b: u32) {
-    unsafe { teams::ee_app_teams_break(a, b, &world()) };
+    teams::ee_app_teams_break(a, b, &world());
 }
 
 /// EEWorld::RemovePlayerFromTeams.
 pub unsafe fn ee_gamecpp_world_teams_remove(_w: *mut c_void, player: u32) {
-    unsafe { teams::ee_app_teams_remove(player, &world()) };
+    teams::ee_app_teams_remove(player, &world());
 }
 
 /// EEWorld::RebuildTeams: the teams from the players' mutual alliances, then Gaia at war with every player.
 pub unsafe fn ee_gamecpp_world_teams_rebuild(w: *mut c_void, players: u32) {
-    unsafe { teams::ee_app_teams_rebuild(players, &world()) };
+    teams::ee_app_teams_rebuild(players, &world());
     super::world::ee_gamecpp_world_gaia_stances(w);
 }
 
@@ -93,8 +94,7 @@ pub fn state_clear() {
 pub fn state_to_world() -> usize {
     let teams = state(|t| t.clone());
     for players in &teams {
-        // SAFETY: the count (a new team at the end), then the team's players
-        unsafe { teams::ee_app_teams_set(teams::count(), players.as_ptr(), players.len()) };
+        teams::set_team(teams::count(), players);
     }
     teams.len()
 }
@@ -119,8 +119,8 @@ pub fn helper_to_state(h: P) {
 /// LoadTeams: the team count and that many teams (`EETeam::Load`: its player count, the players, then the victory
 /// condition's old wonder list); the first read error (a failed count resizes nothing; the teams after a failure
 /// stay empty, a failed team keeps the players read so far, the rest 0).
-pub fn helper_load(h: P, major: c_ulong, minor: c_ulong, file: Pf) -> i64 {
-    let mut count: c_ulong = 0;
+pub fn helper_load(h: P, major: u32, minor: u32, file: Pf) -> i64 {
+    let mut count: u32 = 0;
     let mut r = file.read_ulong(&mut count);
     if r != PF_OK {
         return r;
@@ -136,15 +136,15 @@ pub fn helper_load(h: P, major: c_ulong, minor: c_ulong, file: Pf) -> i64 {
     r
 }
 
-fn load_team(players: &mut Vec<u32>, major: c_ulong, minor: c_ulong, file: Pf) -> i64 {
-    let mut n: c_ulong = 0;
+fn load_team(players: &mut Vec<u32>, major: u32, minor: u32, file: Pf) -> i64 {
+    let mut n: u32 = 0;
     let r = file.read_ulong(&mut n);
     if r != PF_OK {
         return r;
     }
     players.resize(n as usize, 0);
     for p in players.iter_mut() {
-        let mut v = *p as c_ulong;
+        let mut v = *p as u32;
         let r = file.read_ulong(&mut v);
         *p = v as u32;
         if r != PF_OK {
@@ -157,15 +157,15 @@ fn load_team(players: &mut Vec<u32>, major: c_ulong, minor: c_ulong, file: Pf) -
 /// SaveTeams: the team count and each team (`EETeam::Save`: its count and players); the first write error.
 pub fn helper_save(h: P, file: Pf) -> i64 {
     let saved = helper(h, |t| t.clone());
-    let mut r = file.write_ulong(saved.len() as c_ulong);
+    let mut r = file.write_ulong(saved.len() as u32);
     for players in &saved {
         if r != PF_OK {
             break;
         }
-        r = file.write_ulong(players.len() as c_ulong);
+        r = file.write_ulong(players.len() as u32);
         for &p in players {
             if r == PF_OK {
-                r = file.write_ulong(p as c_ulong);
+                r = file.write_ulong(p as u32);
             }
         }
     }
@@ -202,17 +202,15 @@ mod tests {
     #[test]
     fn the_world_callbacks_are_the_ccs() {
         let w = world();
-        assert!(w.ctx.is_null());
         // a player past the table's 17 is absent without a host call
-        assert!(!unsafe { (w.present)(std::ptr::null_mut(), 17) });
-        assert!(!unsafe { (w.present)(std::ptr::null_mut(), 400) });
+        assert!(!(w.present)(17));
+        assert!(!(w.present)(400));
     }
 
     #[test]
     fn the_helpers_keep_their_own_teams_and_hand_them_to_the_state() {
         teams::ee_app_teams_clear();
-        // SAFETY: a local buffer
-        unsafe { teams::ee_app_teams_set(0, [1u32, 2].as_ptr(), 2) };
+        teams::set_team(0, &[1u32, 2]);
         let (save, load) = (0x1000, 0x2000);
         helper_from_world(save);
         helper_new(load);

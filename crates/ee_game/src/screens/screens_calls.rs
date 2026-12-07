@@ -4,8 +4,6 @@
 //! multi-statement cases) in Rust over one-statement C++ shims (UI lane round 9; the shims are `ee_screenscpp_sc_*`
 //! in `EEScreens.cpp`). `game_calls_more.rs` asks [`call`] for the ops it does not have.
 
-use core::ffi::c_ulong;
-
 use crate::screens::camera::{
     EE_SCREENS_GAME_CAM_CHANGED, EE_SCREENS_GAME_CAM_COS, EE_SCREENS_GAME_CAM_FREEZE,
     EE_SCREENS_GAME_CAM_MOUSE_PRESENT, EE_SCREENS_GAME_CAM_MOUSE_VALUE, EE_SCREENS_GAME_CAM_RESET_ZOOM,
@@ -225,11 +223,11 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
             0
         }
         EE_SCREENS_OP_PDCS_SELECTION => {
-            let mut selection: c_ulong = 0;
+            let mut selection: u32 = 0;
             if c.pdcs_selection(EeScreensShimULongOut::of(&mut selection)) != 0 {
                 0
             } else {
-                (selection as u32).wrapping_add(1)
+                selection.wrapping_add(1)
             }
         }
         EE_SCREENS_OP_PDCS_CONTROLS => {

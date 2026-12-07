@@ -104,7 +104,7 @@ pub(crate) fn bg_virt(
                     sx,
                     sy,
                     flags as u32,
-                    f.as_ptr() as *const c_void,
+                    f.as_ptr().cast::<c_void>(),
                 )
             } as isize)
         }
@@ -206,7 +206,7 @@ fn shell_form_slot(
     let mut v4 = if rect { shell_rect(&g) } else { [0.0; 4] };
     let b = if slot == S::UpdateTranslatedKey { b as i16 as i64 } else { b as i64 };
     let r = virt_of_f(form, v, a as i64, b, &mut v4)?;
-    Some(if form_slot_void(slot) { 0 } else { r as core::ffi::c_long as isize })
+    Some(if form_slot_void(slot) { 0 } else { r as i32 as isize })
 }
 
 /// The form slot of a shell virtual (the inverse of [`shell_form_virtual`]).
@@ -224,20 +224,19 @@ fn shell_form_slot_of(v: u32) -> Option<(ee_ui::formobj::EeUiFormSlot, bool)> {
 pub(crate) fn shell_form_base(form: *mut c_void, v: u32, a: i64, b: i64, f: &mut [f32; 4]) -> i64 {
     use ee_ui::formobj::EeUiFormSlot as S;
     let Some((slot, rect)) = shell_form_slot_of(v) else { return 0 };
-    let o = ee_ui::direct::find(ee_ui::direct::Kind::Form, form) as *const ee_ui::formobj::EeUiForm;
-    if o.is_null() {
+    let Some(o) = ee_ui::direct::form(form) else {
         return 0;
-    }
+    };
     let mut g = if rect { uif4_rect(f) } else { [0.0; 4] };
     let b = if slot == S::UpdateTranslatedKey { b as i16 as isize } else { b as isize };
     // SAFETY: the live form's Rust object; four floats
-    let r = unsafe { ee_ui::formobj::ee_ui_form_base(o, slot, a as isize, b, g.as_mut_ptr()) };
+    let r = unsafe { ee_ui::formobj::ee_ui_form_base(&o, slot, a as isize, b, g.as_mut_ptr()) };
     if form_slot_void(slot) {
         0
     } else if slot == S::UpdateTranslatedKey {
         r as i64
     } else {
-        r as core::ffi::c_long as i64
+        r as i32 as i64
     }
 }
 
@@ -249,7 +248,7 @@ pub(crate) fn shell_form_self(form: *mut c_void, v: u32) -> i64 {
     if form_slot_void(slot) {
         0
     } else {
-        r as core::ffi::c_long as i64
+        r as i32 as i64
     }
 }
 
@@ -294,7 +293,6 @@ fn main_game_slot(form: *mut c_void, slot: ee_ui::formobj::EeUiFormSlot) -> Opti
     use crate::screens::hud_direct::{EeScreensFormCallObjects, FormCallHead};
     use crate::screens::main_form as mf;
     use crate::screens::main_form_ffi::{ee_screens_main_form_copy_data, ee_screens_main_form_member};
-    use core::ffi::c_long;
     use ee_base::ustring::{ee_uwstring_new, EeUWideStringObj};
     use ee_ui::formobj::EeUiFormSlot as S;
     let which = match slot {
@@ -328,7 +326,7 @@ fn main_game_slot(form: *mut c_void, slot: ee_ui::formobj::EeUiFormSlot) -> Opti
     let mut objects: EeScreensFormCallObjects = unsafe { core::mem::zeroed() };
     objects.mForm = form;
     let mut call = FormCallHead { o: objects, text: wide(), name: wide(), chat: wide() };
-    let p = &mut call as *mut FormCallHead as *mut c_void;
+    let p = core::ptr::from_mut(&mut call).cast();
     let r =
         if slot == S::CopyData { ee_screens_main_form_copy_data(p) } else { ee_screens_main_form_member(p, which, a) };
     // SAFETY: the three strings were made here and nothing holds them
@@ -338,5 +336,5 @@ fn main_game_slot(form: *mut c_void, slot: ee_ui::formobj::EeUiFormSlot) -> Opti
         call.chat.free();
     }
     // (the members' results are `long`s)
-    Some(r as c_long as isize)
+    Some(r as i32 as isize)
 }

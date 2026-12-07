@@ -17,12 +17,16 @@
 //! The pure reads the original made as one call's arguments (the create button's `create_enabled(name, shown,
 //! password)`) are made left to right here; they change nothing, so their order is not behaviour.
 
-use std::cell::Cell;
+use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr};
+use std::ops::Deref;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+
+use ee_won_gui::handles::{StateCell, SyncCell};
 
 use crate::dialogs;
 use crate::eegame::{game_call, EeWonEeGameCall as GC};
-use std::cell::RefCell;
 
 /// A NUL-terminated string's bytes (none for NULL).
 ///
@@ -479,7 +483,7 @@ pub enum EeWonLobbyDlgOp {
 
 /// The resource row of a dialog string (LobbyDialogHost.cpp's `AdminString` as it was), `None` for the EE game's
 /// two (`EELobbyResource_Named`) and the empty one.
-pub fn string_row(s: isize) -> Option<crate::resource::EeWonLobbyRes> {
+pub(crate) fn string_row(s: isize) -> Option<crate::resource::EeWonLobbyRes> {
     use crate::resource::EeWonLobbyRes as R;
     use EeWonLobbyDlgString as S;
     Some(match s {
@@ -496,14 +500,10 @@ pub fn string_row(s: isize) -> Option<crate::resource::EeWonLobbyRes> {
     })
 }
 
-/// `string_row` for the drivers: the row, or -1.
-pub fn ee_won_lobbydlg_string_row(s: isize) -> i32 {
-    string_row(s).map_or(-1, |r| r as i32)
-}
-
 /// The inward calls (the shells' methods).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum EeWonLobbyDlgCall {
     /// `InitComponent` of a config init (`a` the `ComponentConfig*`).
     Init = 1,
@@ -721,6 +721,7 @@ pub fn slots(kind: EeWonLobbyDlgKind) -> &'static [EeWonLobbyDlgSlot] {
 }
 
 /// A slot's name (for the tests' traces).
+#[cfg(test)]
 pub fn slot_name(slot: &EeWonLobbyDlgSlot) -> &'static str {
     // SAFETY: the table's names are static C string literals
     unsafe { CStr::from_ptr(slot.name) }.to_str().unwrap_or("")
@@ -791,57 +792,136 @@ const HTTPDOC_TYPE_TOU: isize = 1;
 
 /// One lobby dialog's Rust half.
 pub struct EeWonLobbyDlg {
-    dialog: *mut c_void,
+    id: usize,
+    dialog: usize,
     host: EeWonLobbyDlgHostFn,
     kind: EeWonLobbyDlgKind,
-    /// made by the game (`ee_won_lobbydlg_new_model`): its strings go out as resource rows
-    model: Cell<bool>,
-    controls: [Cell<isize>; MAX_SLOTS],
+    /// made by the game (`LobbyDlgRef::new_model`): its strings go out as resource rows
+    model: SyncCell<bool>,
+    controls: [SyncCell<isize>; MAX_SLOTS],
     /// LanPortDialog's `mGamePort`.
-    game_port: Cell<u16>,
+    game_port: SyncCell<u16>,
     /// CreateGameDialog's `mGameType` (the constructor set 0).
-    game_type: Cell<i32>,
+    game_type: SyncCell<i32>,
     /// AdminActionDialog's `mActionType` (the constructor left it unset: 0 here).
-    action_type: Cell<i32>,
+    action_type: SyncCell<i32>,
     /// AdminActionDialog's `mIsReasonOptional` (unset by the constructor: false here).
-    reason_optional: Cell<bool>,
+    reason_optional: SyncCell<bool>,
     /// StatusDialog's `mStartTick` (its constructor's tick, set through `SetStartTick`).
-    start_tick: Cell<u32>,
+    start_tick: SyncCell<u32>,
     /// TOUDialog's `mNeedGenHTML` (false from its constructor).
-    need_gen_html: Cell<bool>,
+    need_gen_html: SyncCell<bool>,
     /// BadUserDialog's `mIsSimple` (false from its constructor).
-    is_simple: Cell<bool>,
+    is_simple: SyncCell<bool>,
     /// CreditsDialog's `mScrollingText` (its first member: released after the controls).
-    scroll_text: Cell<isize>,
+    scroll_text: SyncCell<isize>,
     /// EELobbyConnectDialog's `mIsRunning` (false from its constructor).
-    running: Cell<bool>,
+    running: SyncCell<bool>,
     /// EELobbyConnectDialog's `mIsEnded` (unset by its constructor: false here).
-    ended: Cell<bool>,
+    ended: SyncCell<bool>,
     /// EELobbyFileDialog's `mDirectory` and `mExtension` (`std::string`s: bytes).
-    directory: RefCell<Vec<u8>>,
-    extension: RefCell<Vec<u8>>,
+    directory: StateCell<Vec<u8>>,
+    extension: StateCell<Vec<u8>>,
+}
+
+/// Typed shared reference to a lobby dialog object.
+#[derive(Clone)]
+pub struct LobbyDlgRef(Arc<EeWonLobbyDlg>);
+
+impl Deref for LobbyDlgRef {
+    type Target = EeWonLobbyDlg;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
+/// Weak back-references by unique id (for `Op::DialogRust` bridges).
+static BY_ID: Mutex<Option<HashMap<usize, Weak<EeWonLobbyDlg>>>> = Mutex::new(None);
+
+/// Looks up a live `LobbyDlgRef` by its unique id (upgrading its `Weak` back-reference).
+pub fn lookup(id: isize) -> Option<LobbyDlgRef> {
+    if id <= 0 {
+        return None;
+    }
+    let weak = BY_ID.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&(id as usize))?.clone();
+    weak.upgrade().map(LobbyDlgRef)
+}
+
+impl LobbyDlgRef {
+    fn insert(d: EeWonLobbyDlg) -> Self {
+        let id = d.id;
+        let arc = Arc::new(d);
+        BY_ID
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(HashMap::new)
+            .insert(id, Arc::downgrade(&arc));
+        Self(arc)
+    }
+
+    /// Creates a new dialog object for `dialog` of `kind`.
+    #[cfg(test)]
+    pub fn new(dialog: *mut c_void, kind: EeWonLobbyDlgKind, host: EeWonLobbyDlgHostFn) -> Self {
+        Self::insert(EeWonLobbyDlg::new(dialog, kind, host))
+    }
+
+    /// Creates a new dialog object made by the game: its strings go out as resource rows.
+    pub fn new_model(dialog: *mut c_void, kind: EeWonLobbyDlgKind, host: EeWonLobbyDlgHostFn) -> Self {
+        let d = EeWonLobbyDlg::new(dialog, kind, host);
+        d.model.set(true);
+        // the subclasses' constructors: the status dialog's start tick, the credits' scrolling text
+        if kind == EeWonLobbyDlgKind::Status {
+            let tick = d.op(Op::TickCount, 0, 0, 0);
+            d.call(EeWonLobbyDlgCall::SetStartTick, tick, 0, 0);
+        }
+        if kind == EeWonLobbyDlgKind::Credits {
+            let text = crate::scrolltext::make();
+            d.call(EeWonLobbyDlgCall::HoldScrollText, text, 0, 0);
+        }
+        Self::insert(d)
+    }
+
+    /// The dialog's kind.
+    pub fn kind(&self) -> EeWonLobbyDlgKind {
+        self.0.kind
+    }
+
+    /// The unique non-zero id for `isize`-typed op bridges (`Op::DialogRust`).
+    pub fn id(&self) -> isize {
+        self.0.id as isize
+    }
+
+    /// Releases the controls (reverse member order) and removes the weak entry.
+    pub fn free(&self) {
+        if let Some(m) = BY_ID.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            m.remove(&self.0.id);
+        }
+        self.0.release_all();
+    }
 }
 
 impl EeWonLobbyDlg {
     pub fn new(dialog: *mut c_void, kind: EeWonLobbyDlgKind, host: EeWonLobbyDlgHostFn) -> Self {
         Self {
-            dialog,
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            dialog: dialog as usize,
             host,
             kind,
-            model: Cell::new(false),
+            model: SyncCell::new(false),
             controls: Default::default(),
-            game_port: Cell::new(0),
-            game_type: Cell::new(0),
-            action_type: Cell::new(0),
-            reason_optional: Cell::new(false),
-            start_tick: Cell::new(0),
-            need_gen_html: Cell::new(false),
-            is_simple: Cell::new(false),
-            scroll_text: Cell::new(0),
-            running: Cell::new(false),
-            ended: Cell::new(false),
-            directory: RefCell::new(Vec::new()),
-            extension: RefCell::new(Vec::new()),
+            game_port: SyncCell::new(0),
+            game_type: SyncCell::new(0),
+            action_type: SyncCell::new(0),
+            reason_optional: SyncCell::new(false),
+            start_tick: SyncCell::new(0),
+            need_gen_html: SyncCell::new(false),
+            is_simple: SyncCell::new(false),
+            scroll_text: SyncCell::new(0),
+            running: SyncCell::new(false),
+            ended: SyncCell::new(false),
+            directory: StateCell::new(Vec::new()),
+            extension: StateCell::new(Vec::new()),
         }
     }
 
@@ -894,7 +974,7 @@ impl EeWonLobbyDlg {
             return r;
         }
         match self.host {
-            Some(f) => f(self.dialog, op, a, b, c),
+            Some(f) => f(self.dialog as *mut c_void, op, a, b, c),
             None => 0,
         }
     }
@@ -1751,7 +1831,7 @@ impl EeWonLobbyDlg {
 }
 
 /// `OkCancelDialog::SetText`: the message's width: its text's width up to 250, 250 up to 800, else 400.
-pub fn ok_cancel_body_width(text_width: i32) -> i32 {
+pub(crate) fn ok_cancel_body_width(text_width: i32) -> i32 {
     if text_width < 250 {
         text_width
     } else if text_width < 800 {
@@ -1759,57 +1839,6 @@ pub fn ok_cancel_body_width(text_width: i32) -> i32 {
     } else {
         400
     }
-}
-
-/// The control `index` of a kind's table (member order; its name, file, line and type), NULL past its end.
-pub fn ee_won_lobbydlg_slot(kind: EeWonLobbyDlgKind, index: u32) -> *const EeWonLobbyDlgSlot {
-    slots(kind).get(index as usize).map_or(std::ptr::null(), |s| s as *const _)
-}
-
-static DLGS: ee_won_net::shared::SharedTable<EeWonLobbyDlg> = ee_won_net::shared::SharedTable::new();
-
-fn dlg_insert(d: EeWonLobbyDlg) -> *mut EeWonLobbyDlg {
-    let x = std::rc::Rc::new(d);
-    let idx = DLGS.with(|cell| {
-        let mut g = cell.borrow_mut();
-        if let Some(pos) = g.iter().position(|slot| slot.is_none()) {
-            g[pos] = Some(x);
-            pos + 1
-        } else {
-            g.push(Some(x));
-            g.len()
-        }
-    });
-    idx as *mut EeWonLobbyDlg
-}
-
-/// A new dialog object for `dialog` of `kind`.
-pub fn ee_won_lobbydlg_new(
-    dialog: *mut c_void,
-    kind: EeWonLobbyDlgKind,
-    host: EeWonLobbyDlgHostFn,
-) -> *mut EeWonLobbyDlg {
-    dlg_insert(EeWonLobbyDlg::new(dialog, kind, host))
-}
-
-/// A new dialog object made by the game: as `ee_won_lobbydlg_new`, its strings going out as resource rows.
-pub fn ee_won_lobbydlg_new_model(
-    dialog: *mut c_void,
-    kind: EeWonLobbyDlgKind,
-    host: EeWonLobbyDlgHostFn,
-) -> *mut EeWonLobbyDlg {
-    let d = EeWonLobbyDlg::new(dialog, kind, host);
-    d.model.set(true);
-    // the subclasses' constructors: the status dialog's start tick, the credits' scrolling text
-    if kind == EeWonLobbyDlgKind::Status {
-        let tick = d.op(Op::TickCount, 0, 0, 0);
-        d.call(EeWonLobbyDlgCall::SetStartTick, tick, 0, 0);
-    }
-    if kind == EeWonLobbyDlgKind::Credits {
-        let text = crate::scrolltext::make();
-        d.call(EeWonLobbyDlgCall::HoldScrollText, text, 0, 0);
-    }
-    dlg_insert(d)
 }
 
 /// The game's `Find` of the config `config`'s slot (an `EeWonLobbyDlgSlot`; LobbyDialogHost's until R6 WON round
@@ -1843,39 +1872,21 @@ fn game_find(config: isize, slot: isize) -> isize {
     c as isize
 }
 
-/// Releases the controls (reverse member order) and frees the object.
-pub fn ee_won_lobbydlg_free(dlg: *mut EeWonLobbyDlg) {
-    let id = dlg as usize;
-    let x = DLGS.with(|cell| {
-        let mut g = cell.borrow_mut();
-        id.checked_sub(1).and_then(|i| g.get_mut(i).and_then(Option::take))
-    });
-    if let Some(x) = x {
-        x.release_all();
-    }
-}
-
 /// The lobby dialog's layer on its Rust-made Dialog.
-///
-/// # Safety
-/// `a` as the call says.
 fn dlg_layer(
-    _me: *mut c_void,
-    obj: *mut c_void,
+    _me: isize,
+    dlg: &EeWonLobbyDlg,
     k: ee_won_gui::compobj::EeWonCompCall,
-    a: isize,
-    _b: isize,
-    _c: isize,
+    [a, _b, _c]: [isize; 3],
     done: &mut bool,
 ) -> isize {
     use ee_won_gui::compobj::EeWonCompCall as K;
-    let dlg = obj as *const EeWonLobbyDlg;
     match k {
         K::InitComponent => {
             // SAFETY: a live ComponentInit: its type, then (type 2) the config after it
             unsafe {
                 if *(a as *const i32) == 2 {
-                    ee_won_lobbydlg_call(dlg, EeWonLobbyDlgCall::Init, *((a + 8) as *const isize), 0, 0);
+                    dlg.call(EeWonLobbyDlgCall::Init, *((a + 8) as *const isize), 0, 0);
                 }
             }
             0
@@ -1886,7 +1897,7 @@ fn dlg_layer(
                 *((a as usize + ee_won_gui::compobj::EE_WON_COMP_EVENT_AT)
                     as *const ee_won_gui::compobj::EeWonCompEventRec)
             };
-            ee_won_lobbydlg_call(dlg, EeWonLobbyDlgCall::RawEvent, a, r.kind as isize, r.comp);
+            dlg.call(EeWonLobbyDlgCall::RawEvent, a, r.kind as isize, r.comp);
             0
         }
         _ => {
@@ -1897,52 +1908,23 @@ fn dlg_layer(
 }
 
 /// The lobby dialog's free at its component's end: its layer popped, then its Rust object.
-fn dlg_sub_free(c: isize, obj: isize) {
-    ee_won_gui::compkind::pop(c, Some(dlg_layer));
-    ee_won_lobbydlg_free(obj as *mut EeWonLobbyDlg);
+fn dlg_sub_free(c: isize, dlg: Arc<EeWonLobbyDlg>) {
+    ee_won_gui::compkind::pop_arc::<EeWonLobbyDlg>(c);
+    LobbyDlgRef(dlg).free();
 }
 
 /// `new LobbyRustDialog(kind)`: a Rust-made Dialog with the kind's Rust object over `host`.
-pub fn ee_won_lobbydlg_make(kind: EeWonLobbyDlgKind, host: EeWonLobbyDlgHostFn) -> *mut c_void {
+pub(crate) fn ee_won_lobbydlg_make(kind: EeWonLobbyDlgKind, host: EeWonLobbyDlgHostFn) -> *mut c_void {
     let c = ee_won_gui::compmade::ee_won_comp_made_new(ee_won_gui::compmade::EeWonMadeClass::Dialog, 0);
-    let d = ee_won_lobbydlg_new_model(c, kind, host);
-    ee_won_gui::compmade::set_sub(c as isize, d as isize, dlg_sub_free);
-    ee_won_gui::compkind::push(c as isize, Some(dlg_layer), d as isize);
+    let d = LobbyDlgRef::new_model(c, kind, host);
+    ee_won_gui::compmade::set_sub_arc(c as isize, Arc::clone(&d.0), dlg_sub_free);
+    ee_won_gui::compkind::push_arc(c as isize, &d.0, dlg_layer);
     c
 }
 
-/// The lobby dialog's Rust object of the component `c`, NULL for any other component.
-pub fn ee_won_lobbydlg_of(c: *const c_void) -> *mut EeWonLobbyDlg {
-    ee_won_gui::compmade::sub_of(c as isize, dlg_sub_free) as *mut EeWonLobbyDlg
-}
-
-/// The dialog's kind.
-pub fn ee_won_lobbydlg_kind(dlg: *const EeWonLobbyDlg) -> EeWonLobbyDlgKind {
-    let id = dlg as usize;
-    DLGS.with(|cell| {
-        let g = cell.borrow();
-        id.checked_sub(1)
-            .and_then(|i| g.get(i).and_then(|s| s.as_ref()))
-            .map_or(EeWonLobbyDlgKind::OkCancel, |d| d.kind)
-    })
-}
-
-/// Where a lobby dialog's Rust object is in its component (lobbytext.rs reads it in place).
-pub fn dlg_word_at() -> usize {
-    ee_won_gui::compmade::sub_offset(ee_won_gui::compmade::EeWonMadeClass::Dialog)
-}
-
-/// One inward call (`EeWonLobbyDlgCall`).
-pub fn ee_won_lobbydlg_call(dlg: *const EeWonLobbyDlg, call: EeWonLobbyDlgCall, a: isize, b: isize, c: isize) -> isize {
-    let id = dlg as usize;
-    let x = DLGS.with(|cell| {
-        let g = cell.borrow();
-        id.checked_sub(1).and_then(|i| g.get(i).and_then(|s| s.clone()))
-    });
-    match x {
-        Some(x) => x.call(call, a, b, c),
-        None => 0,
-    }
+/// The lobby dialog's Rust object of the component `c`, `None` for any other component.
+pub(crate) fn ee_won_lobbydlg_of(c: *const c_void) -> Option<LobbyDlgRef> {
+    ee_won_gui::compmade::sub_of_arc::<EeWonLobbyDlg>(c as isize).map(LobbyDlgRef)
 }
 
 #[cfg(test)]

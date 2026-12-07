@@ -22,7 +22,6 @@ pub const EE_GFX_EFFECT_KIND_LIGHT_GLOW: i32 = 0xd;
 const WHITE: EeGfxColor = EeGfxColor { red: 1.0, green: 1.0, blue: 1.0 };
 
 /// One glow (`EEE2DLightGlowSpot`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxGlowSpot {
     /// `mPosition` and the queue's copy
@@ -46,7 +45,6 @@ pub struct EeGfxGlowSpots {
 }
 
 /// The light glow's state.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeGfxEffectGlow {
     /// the spots (made by the set-up; owned by the record)
@@ -66,7 +64,6 @@ impl Default for EeGfxEffectGlow {
 
 /// The set-up's unit: its light tags (0 without a list or tags; the host keeps the list for the names) and where it
 /// stands (its complex unit's location, else its tile's centre on the terrain).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxGlowSetUp {
     pub count: u32,
@@ -76,7 +73,6 @@ pub struct EeGfxGlowSetUp {
 /// The glows' placing: whether they show (not for another player's cloaked unit or an unfinished land building),
 /// whether the unit has light tags (the host keeps the list, the frame and the scaled location for `glow_point`),
 /// and where it stands.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxGlowPlace {
     pub show: bool,
@@ -85,7 +81,6 @@ pub struct EeGfxGlowPlace {
 }
 
 /// The visible terrain's bottom-left tile and size, and the unit's tile.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxGlowArea {
     pub x: u32,

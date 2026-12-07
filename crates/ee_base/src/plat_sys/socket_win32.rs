@@ -82,8 +82,7 @@ pub unsafe fn PlatSocketCleanup() -> i32 {
     status(WSACleanup())
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatSocketLastError() -> u32 {
+pub unsafe fn PlatSocketLastError() -> u32 {
     WSAGetLastError() as u32
 }
 
@@ -134,12 +133,11 @@ pub unsafe fn PlatSocketShutdown(s: PlatSocket, how: i32) -> i32 {
 }
 
 fn set_of(s: SOCKET, member: bool) -> FD_SET {
-    let mut set: FD_SET = unsafe { std::mem::zeroed() };
+    let mut fd_array = [0; 64];
     if member {
-        set.fd_count = 1;
-        set.fd_array[0] = s;
+        fd_array[0] = s;
     }
-    set
+    FD_SET { fd_count: u32::from(member), fd_array }
 }
 
 pub unsafe fn PlatSocketWait(s: PlatSocket, mask: u32, timeout_ms: u32) -> i32 {
@@ -173,8 +171,9 @@ pub unsafe fn PlatSocketRecv(s: PlatSocket, data: *mut c_void, length: u32) -> i
     recv(native(s), data.cast(), length as i32, 0)
 }
 
-pub unsafe fn PlatSocketPeek(s: PlatSocket, data: *mut c_void, length: u32) -> i32 {
-    recv(native(s), data.cast(), length as i32, MSG_PEEK)
+pub(crate) fn peek(s: PlatSocket, data: &mut [u8]) -> i32 {
+    // SAFETY: `data` is writable for `data.len()` bytes.
+    unsafe { recv(native(s), data.as_mut_ptr(), data.len() as i32, MSG_PEEK) }
 }
 
 pub unsafe fn PlatSocketSendTo(s: PlatSocket, data: *const c_void, length: u32, to: *const PlatSockAddrIn) -> i32 {

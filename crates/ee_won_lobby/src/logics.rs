@@ -15,6 +15,10 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::c_void;
+use std::ops::Deref;
+use std::sync::Arc;
+
+use ee_won_gui::handles::{StateCell, SyncCell};
 
 use crate::flow;
 use crate::resource::EeWonLobbyRes;
@@ -468,6 +472,7 @@ pub enum EeWonLogicOp {
 /// The inward calls (each a method of the logic, `a`..`c` its arguments).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum EeWonLogicCall {
     // ---- PingLogic
     /// `InitComponent`.
@@ -622,31 +627,54 @@ enum Desc {
 /// One logic object (its kind's members; the others stay at their defaults).
 pub struct EeWonLogic {
     kind: EeWonLogicKind,
-    obj: *mut c_void,
+    obj: usize,
     host: EeWonLogicHostFn,
     // PingLogic
-    next_id: Cell<u16>,
-    pending: RefCell<VecDeque<isize>>,
+    next_id: SyncCell<u16>,
+    pending: StateCell<VecDeque<isize>>,
     // AccountLogic
-    last_user_name: RefCell<Vec<i64>>,
-    need_tou: Cell<bool>,
+    last_user_name: StateCell<Vec<i64>>,
+    need_tou: SyncCell<bool>,
     // InitLogic
-    errors: Cell<i32>,
-    ignored: Cell<i32>,
+    errors: SyncCell<i32>,
+    ignored: SyncCell<i32>,
+}
+
+/// Typed shared reference to a logic object (`PingLogic`, `AccountLogic`, `InitLogic`).
+#[derive(Clone)]
+pub struct LogicRef(Arc<EeWonLogic>);
+
+impl Deref for LogicRef {
+    type Target = EeWonLogic;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl LogicRef {
+    /// Creates a new logic of `kind` for `obj`.
+    pub fn new(kind: EeWonLogicKind, obj: *mut c_void, host: EeWonLogicHostFn) -> Self {
+        Self(Arc::new(EeWonLogic::new(kind, obj, host)))
+    }
+
+    /// Runs the shell's destructor (`release_all`).
+    pub fn free(&self) {
+        self.0.release_all();
+    }
 }
 
 impl EeWonLogic {
     pub fn new(kind: EeWonLogicKind, obj: *mut c_void, host: EeWonLogicHostFn) -> Self {
         EeWonLogic {
             kind,
-            obj,
+            obj: obj as usize,
             host,
-            next_id: Cell::new(0),
-            pending: RefCell::new(VecDeque::new()),
-            last_user_name: RefCell::new(Vec::new()),
-            need_tou: Cell::new(false),
-            errors: Cell::new(0),
-            ignored: Cell::new(0),
+            next_id: SyncCell::new(0),
+            pending: StateCell::new(VecDeque::new()),
+            last_user_name: StateCell::new(Vec::new()),
+            need_tou: SyncCell::new(false),
+            errors: SyncCell::new(0),
+            ignored: SyncCell::new(0),
         }
     }
 
@@ -659,13 +687,14 @@ impl EeWonLogic {
         }
         // the compositions' calls out reach the texts, the games' members and the shell's runs too (in the game;
         // the host's otherwise)
+        let obj = self.obj as *mut c_void;
         let out = |o: Op, a: isize, b: isize, c: isize, d: isize| {
             crate::lobbytext::logic_op(o, a, b)
                 .or_else(|| crate::netlogicops::game_model_op(o, a, b))
-                .or_else(|| crate::logicshell::logic_op(self.obj, o, a, b, c, d))
-                .unwrap_or_else(|| host_call(self.host, self.obj, o, a, b, c, d))
+                .or_else(|| crate::logicshell::logic_op(obj, o, a, b, c, d))
+                .unwrap_or_else(|| host_call(self.host, obj, o, a, b, c, d))
         };
-        if let Some(r) = crate::logicshell::logic_op(self.obj, op, a, b, c, d) {
+        if let Some(r) = crate::logicshell::logic_op(obj, op, a, b, c, d) {
             return r;
         }
         if let Some(r) = crate::netlogicops::game_logic_op(op, a, b, c, d, &out) {
@@ -1320,7 +1349,7 @@ impl EeWonLogic {
         self.start(true);
     }
 
-    fn call(&self, call: EeWonLogicCall, a: isize, b: isize, c: isize) -> isize {
+    pub fn call(&self, call: EeWonLogicCall, a: isize, b: isize, c: isize) -> isize {
         type C = EeWonLogicCall;
         match call {
             C::PingInit => self.ping_init(),
@@ -1407,6 +1436,7 @@ pub struct EeWonPingOp {
 /// `PingGameOp`'s virtuals.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum EeWonPingOpCall {
     /// `RunHook()` (`a` the game).
     RunHook = 1,
@@ -1474,53 +1504,16 @@ impl EeWonPingOp {
     }
 }
 
-// ---- the C ABI
-
-static LOGICS: ee_won_net::shared::SharedTable<EeWonLogic> = ee_won_net::shared::SharedTable::new();
-
-/// A new logic of `kind` for `obj`.
-pub fn ee_won_logic_new(kind: EeWonLogicKind, obj: *mut c_void, host: EeWonLogicHostFn) -> *mut EeWonLogic {
-    let x = std::rc::Rc::new(EeWonLogic::new(kind, obj, host));
-    let idx = LOGICS.with(|cell| {
-        let mut g = cell.borrow_mut();
-        if let Some(pos) = g.iter().position(|slot| slot.is_none()) {
-            g[pos] = Some(x);
-            pos + 1
-        } else {
-            g.push(Some(x));
-            g.len()
-        }
-    });
-    idx as *mut EeWonLogic
-}
-
-/// The shell's destructor.
-pub fn ee_won_logic_free(p: *mut EeWonLogic) {
-    let id = p as usize;
-    let x = LOGICS.with(|cell| {
-        let mut g = cell.borrow_mut();
-        id.checked_sub(1).and_then(|i| g.get_mut(i).and_then(Option::take))
-    });
-    if let Some(x) = x {
-        x.release_all();
-    }
-}
-
-/// A method of the logic.
-pub fn ee_won_logic_call(p: *const EeWonLogic, call: EeWonLogicCall, a: isize, b: isize, c: isize) -> isize {
-    let id = p as usize;
-    let x = LOGICS.with(|cell| {
-        let g = cell.borrow();
-        id.checked_sub(1).and_then(|i| g.get(i).and_then(|s| s.clone()))
-    });
-    match x {
-        Some(x) => x.call(call, a, b, c),
-        None => 0,
-    }
-}
+// ---- ping op C ABI
 
 /// A new ping op's members for `obj`.
-pub fn ee_won_pingop_new(obj: *mut c_void, host: EeWonLogicHostFn, request_id: u16, flags: u8) -> *mut EeWonPingOp {
+#[cfg(test)]
+pub(crate) fn ee_won_pingop_new(
+    obj: *mut c_void,
+    host: EeWonLogicHostFn,
+    request_id: u16,
+    flags: u8,
+) -> *mut EeWonPingOp {
     Box::into_raw(Box::new(EeWonPingOp {
         obj: Cell::new(obj),
         host,
@@ -1559,7 +1552,7 @@ unsafe extern "C" fn ping_body_free(ctx: *mut c_void) {
 }
 
 /// `PingGameOp(game, request id, flags)`'s body.
-pub fn ee_won_pingop_body(
+pub(crate) fn ee_won_pingop_body(
     game: isize,
     host: EeWonLogicHostFn,
     request_id: u16,
@@ -1591,7 +1584,8 @@ pub fn ee_won_pingop_body(
 ///
 /// # Safety
 /// `p` came from [`ee_won_pingop_new`] (or is null), not used after.
-pub unsafe fn ee_won_pingop_free(p: *mut EeWonPingOp) {
+#[cfg(test)]
+pub(crate) unsafe fn ee_won_pingop_free(p: *mut EeWonPingOp) {
     if !p.is_null() {
         // SAFETY: the contract
         drop(unsafe { Box::from_raw(p) });
@@ -1602,7 +1596,7 @@ pub unsafe fn ee_won_pingop_free(p: *mut EeWonPingOp) {
 ///
 /// # Safety
 /// `p` is a live ping op; for `CheckResponse`, `a` is a live reader.
-pub unsafe fn ee_won_pingop_call(p: *const EeWonPingOp, call: EeWonPingOpCall, a: isize) -> i64 {
+pub(crate) unsafe fn ee_won_pingop_call(p: *const EeWonPingOp, call: EeWonPingOpCall, a: isize) -> i64 {
     // SAFETY: the contract
     let Some(x) = (unsafe { p.as_ref() }) else { return 0 };
     match call {

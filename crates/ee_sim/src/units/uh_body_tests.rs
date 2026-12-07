@@ -209,7 +209,7 @@ fn farms_lists_and_sorting() {
     assert_eq!(farms, [1, 2]);
 }
 
-fn key(built: bool, paid: bool, x: c_long, y: c_long) -> FarmKey {
+fn key(built: bool, paid: bool, x: i32, y: i32) -> FarmKey {
     FarmKey { built, paid, tile_x: x, tile_y: y }
 }
 

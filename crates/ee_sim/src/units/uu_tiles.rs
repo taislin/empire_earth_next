@@ -35,7 +35,6 @@ pub fn trunc_long(value: f32) -> i32 {
 }
 
 /// `EEGetSubTileSteps`' result: the first spot's offset in the tile, the step between spots, and how many spots.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsUuSteps {
     pub start_x: f32,
@@ -355,7 +354,6 @@ pub fn slot_tile(tile: Tile, direction: i32) -> Tile {
 
 /// `EEOrientWallPiece`'s choice (0x24e3f4): a wall piece's frame set for a corner (1..12, else a plain piece), and
 /// the yaw its transformation turns to (`SetOrientationYPR(yaw, 0, 0)`), none for the corners that keep it.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsUuWallPiece {
     pub frame_set: i32,

@@ -139,7 +139,6 @@ pub unsafe fn entity_of(e: &EeWonDirEntity) -> Entity {
 // ---- the C ABI (ee/EEWonNet.h's DirList, ServerContext's and the multi-ping's directory calls)
 
 /// Which text of an entity `ee_won_dirlist_text` gives.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeWonDirText {
     /// `mName`

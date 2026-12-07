@@ -1130,12 +1130,14 @@ pub struct EeWonResource {
     pub new_section: bool,
 }
 
-pub fn ee_won_resource_count() -> usize {
+#[cfg(test)]
+pub(crate) fn ee_won_resource_count() -> usize {
     RESOURCES.len()
 }
 
 /// The kind of resource `res` (its row's).
-pub fn ee_won_lobbyres_kind(res: EeWonLobbyRes) -> EeWonResKind {
+#[cfg(test)]
+pub(crate) fn ee_won_lobbyres_kind(res: EeWonLobbyRes) -> EeWonResKind {
     RESOURCES[res as usize].kind
 }
 
@@ -1153,7 +1155,7 @@ pub fn init_rust_slots() {
 }
 
 /// Resource string `row`'s `GUIStringData*` (0 unbound or out of the table).
-pub fn string_data(row: usize) -> isize {
+pub(crate) fn string_data(row: usize) -> isize {
     if !SLOTS_INIT.load(Ordering::Acquire) || row >= RESOURCES.len() {
         return 0;
     }
@@ -1161,7 +1163,7 @@ pub fn string_data(row: usize) -> isize {
 }
 
 /// Resource `row`'s slot: its `mString`, a `const GUIString*` (0 unbound or out of the table).
-pub fn string_slot(row: usize) -> isize {
+pub(crate) fn string_slot(row: usize) -> isize {
     if !SLOTS_INIT.load(Ordering::Acquire) || row >= RESOURCES.len() {
         return 0;
     }
@@ -1192,7 +1194,7 @@ pub fn text(row: usize) -> Vec<u32> {
 }
 
 /// Releases every image and sound and empties every string in `gLobbyResources` (`LobbyShutdown`).
-pub fn clear_all() {
+pub(crate) fn clear_all() {
     if !SLOTS_INIT.load(Ordering::Acquire) {
         return;
     }

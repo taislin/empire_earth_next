@@ -12,7 +12,7 @@
 //! code reads).
 
 use std::collections::BTreeMap;
-use std::ffi::{c_char, c_long, c_ulong, c_void, CStr};
+use std::ffi::{c_char, c_void, CStr};
 
 use ee_base::math::types::{Ge3DPoint, GeTransformation};
 use ee_data::tables::{graphic_frame_maps, EeDataGraphicObjectFields, GraphicFramePart, EE_DATA_GRAPHIC_STATES};
@@ -27,42 +27,38 @@ use crate::ge::texobj_tex::{
 };
 use crate::gfx::effect_orbit::is_orbital_name;
 use crate::gfx::effect_reads::{layout, EeGfxObjectLayout};
-use crate::gfx::tags::{
-    ee_gfx_tags_clear_weapon, ee_gfx_tags_collect, ee_gfx_tags_free, ee_gfx_tags_new, EeGfxGraphicTags, EeGfxTagList,
-};
+use crate::gfx::tags::{ee_gfx_tags_free, ee_gfx_tags_new, CppModels, EeGfxGraphicTags, EeGfxTagList, ScanPoints};
 
 /// The parts of a graphic object (`EEGraphicObject::mModels`, `mTextures`, the names, the sounds).
 const PARTS: usize = EE_DATA_GRAPHIC_STATES;
 
 /// The C++ calls of the load and unload (EEGraphicObject.cpp).
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeGfxGobjHost {
     /// `sound->LoadMedia()` (an `EESoundObject*`, the `EEMedia` virtual)
-    pub sound_load: extern "C" fn(sound: *mut c_void),
+    pub sound_load: fn(sound: *mut c_void),
     /// `sound->UnloadMedia()`
-    pub sound_unload: extern "C" fn(sound: *mut c_void),
+    pub sound_unload: fn(sound: *mut c_void),
     /// `mTurretParts.push_back(new EETurretPart(position, transformation, model))`
     pub add_turret:
-        extern "C" fn(object: *mut c_void, position: *const Ge3DPoint, at: *const GeTransformation, model: *mut c_void),
+        fn(object: *mut c_void, position: *const Ge3DPoint, at: *const GeTransformation, model: *mut c_void),
     /// `mOrbitals.push_back(new EEOrbital(model))`
-    pub add_orbital: extern "C" fn(object: *mut c_void, model: *mut c_void),
+    pub add_orbital: fn(object: *mut c_void, model: *mut c_void),
     /// `EEIsWheelModel(model)`, then `mWheels.push_back(new EEWheel(model))` when it is; whether it was
-    pub add_wheel: extern "C" fn(object: *mut c_void, model: *mut c_void) -> bool,
+    pub add_wheel: fn(object: *mut c_void, model: *mut c_void) -> bool,
     /// The orbitals, turret parts and wheels deleted and their lists emptied (in that order)
-    pub clear_parts: extern "C" fn(object: *mut c_void),
+    pub clear_parts: fn(object: *mut c_void),
 }
 
 /// One load's world: the managers (`gModelManager`, `gTextureManager`: the C++ shells, their Rust object their
 /// only member), the texture settings (`gTexturePixelDepth`, `gTextureMipLevelsToDrop`, `gTrilinearFilter`) and the
 /// host.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeGfxGobjLoad {
     pub model_manager: *mut c_void,
     pub texture_manager: *mut c_void,
-    pub pixel_depth: c_ulong,
-    pub mip_levels_to_drop: c_ulong,
+    pub pixel_depth: u32,
+    pub mip_levels_to_drop: u32,
     pub trilinear: bool,
     pub host: *const EeGfxGobjHost,
 }
@@ -72,8 +68,8 @@ pub struct EeGfxGobjLoad {
 /// The shared-frame maps of the 14 parts (`std::map<unsigned long, long> theFrames[15]`, the shared model's last):
 /// each slot's entries in frame order, a frame's first value kept (`std::map::insert`); and each part's slot.
 #[allow(clippy::unnecessary_cast)] // c_ulong and c_long are u64 and i64 on LP64
-pub fn frame_maps(parts: &[GraphicFramePart<'_>]) -> (Vec<Vec<EeGeSharedFrame>>, Vec<c_long>) {
-    let mut maps: Vec<BTreeMap<c_ulong, c_long>> = vec![BTreeMap::new(); PARTS + 1];
+pub fn frame_maps(parts: &[GraphicFramePart<'_>]) -> (Vec<Vec<EeGeSharedFrame>>, Vec<i32>) {
+    let mut maps: Vec<BTreeMap<u32, i32>> = vec![BTreeMap::new(); PARTS + 1];
     let slots = graphic_frame_maps(parts, |slot, frame, value| {
         maps[slot as usize].entry(frame).or_insert(value);
     });
@@ -88,12 +84,12 @@ pub fn frame_maps(parts: &[GraphicFramePart<'_>]) -> (Vec<Vec<EeGeSharedFrame>>,
 
 /// The parts' texture's mip levels to drop: the record's and the settings' sum (unsigned, as the C++'s mixed sum)
 /// while below the record's maximum, else the maximum.
-pub fn mip_levels_to_drop(record: c_long, settings: c_ulong, maximum: c_ulong) -> c_long {
-    let sum = (record as c_ulong).wrapping_add(settings);
+pub fn mip_levels_to_drop(record: i32, settings: u32, maximum: u32) -> i32 {
+    let sum = (record as u32).wrapping_add(settings);
     if sum < maximum {
-        sum as c_long
+        sum as i32
     } else {
-        maximum as c_long
+        maximum as i32
     }
 }
 
@@ -165,13 +161,13 @@ impl PartModels for CppPartModels {
     }
     fn internal0(&self, model: usize) -> GeTransformation {
         // SAFETY: the model's per-frame transformations
-        unsafe { *(ee_ge_mod_ptr(model_rust(model), EeGeModPtr::InternalTransforms) as *const GeTransformation) }
+        unsafe { *ee_ge_mod_ptr(model_rust(model), EeGeModPtr::InternalTransforms).cast::<GeTransformation>() }
     }
     fn sub_models(&self, model: usize) -> Vec<usize> {
         // SAFETY: the model's sub-models
         unsafe {
             let n = ee_ge_mod_get(model_rust(model), EeGeModVal::SubModelCount) as usize;
-            let subs = ee_ge_mod_ptr(model_rust(model), EeGeModPtr::SubModels) as *const usize;
+            let subs = ee_ge_mod_ptr(model_rust(model), EeGeModPtr::SubModels).cast::<usize>();
             (0..n).map(|i| *subs.add(i)).collect()
         }
     }
@@ -184,13 +180,24 @@ struct HostParts<'a> {
 
 impl PartSink for HostParts<'_> {
     fn turret(&mut self, position: Ge3DPoint, at: &GeTransformation, model: usize) {
-        (self.host.add_turret)(self.object as *mut c_void, &position, at, model as *mut c_void);
+        (self.host.add_turret)(
+            std::ptr::with_exposed_provenance_mut(self.object),
+            &position,
+            at,
+            std::ptr::with_exposed_provenance_mut(model),
+        );
     }
     fn orbital(&mut self, model: usize) {
-        (self.host.add_orbital)(self.object as *mut c_void, model as *mut c_void);
+        (self.host.add_orbital)(
+            std::ptr::with_exposed_provenance_mut(self.object),
+            std::ptr::with_exposed_provenance_mut(model),
+        );
     }
     fn maybe_wheel(&mut self, model: usize) {
-        (self.host.add_wheel)(self.object as *mut c_void, model as *mut c_void);
+        (self.host.add_wheel)(
+            std::ptr::with_exposed_provenance_mut(self.object),
+            std::ptr::with_exposed_provenance_mut(model),
+        );
     }
 }
 
@@ -208,7 +215,7 @@ struct Obj(usize);
 
 impl Obj {
     fn slot(self, off: u64, i: usize) -> *mut usize {
-        (self.0 + off as usize + i * std::mem::size_of::<usize>()) as *mut usize
+        std::ptr::with_exposed_provenance_mut(self.0 + off as usize + i * std::mem::size_of::<usize>())
     }
     fn get(self, off: u64, i: usize) -> usize {
         // SAFETY: a live object's pointer member (the layout's)
@@ -220,10 +227,14 @@ impl Obj {
     }
     fn fields(self, l: &EeGfxObjectLayout) -> EeDataGraphicObjectFields {
         // SAFETY: the object's record base
-        unsafe { std::ptr::read_unaligned((self.0 + l.gobj_fields as usize) as *const EeDataGraphicObjectFields) }
+        unsafe {
+            std::ptr::read_unaligned(std::ptr::with_exposed_provenance::<EeDataGraphicObjectFields>(
+                self.0 + l.gobj_fields as usize,
+            ))
+        }
     }
     fn point(self, off: u64) -> *mut Ge3DPoint {
-        (self.0 + off as usize) as *mut Ge3DPoint
+        std::ptr::with_exposed_provenance_mut(self.0 + off as usize)
     }
 }
 
@@ -298,7 +309,7 @@ fn description(load: &EeGfxGobjLoad, has_alpha: bool) -> EeGeTextureDescription 
 ///
 /// # Safety
 /// `object` is a live `EEGraphicObject` of the registered layout; `load` and its host are valid; the managers live.
-pub unsafe fn ee_gfx_gobj_load(object: *mut c_void, load: *const EeGfxGobjLoad) -> c_long {
+pub unsafe fn ee_gfx_gobj_load(object: *mut c_void, load: *const EeGfxGobjLoad) -> i32 {
     let l = layout();
     // SAFETY: the caller's contract
     let load = unsafe { &*load };
@@ -403,18 +414,16 @@ pub unsafe fn ee_gfx_gobj_load(object: *mut c_void, load: *const EeGfxGobjLoad) 
         if model != 0 {
             // SAFETY: the store, the models and the object's points and lists
             unsafe {
-                ee_gfx_tags_collect(
-                    obj.get(l.gobj_tags, 0) as *mut EeGfxGraphicTags,
-                    part as c_ulong,
-                    model as *mut c_void,
-                    &identity,
-                    obj.get(l.gobj_models, 0) as *mut c_void,
-                    f.mLastFrames[5],
-                    obj.point(l.gobj_default_point),
-                    obj.point(l.gobj_top_point),
-                    obj.point(l.gobj_bar),
-                    obj.slot(l.gobj_tag_points, 0) as *mut *mut EeGfxTagList,
-                );
+                let tags = &mut *std::ptr::with_exposed_provenance_mut::<EeGfxGraphicTags>(obj.get(l.gobj_tags, 0));
+                let default_point = obj.point(l.gobj_default_point);
+                let top = obj.point(l.gobj_top_point);
+                let bar = obj.point(l.gobj_bar);
+                let mut out = ScanPoints { default_point: *default_point, top: *top, bar: *bar };
+                tags.collect(&CppModels, part, model, &identity, obj.get(l.gobj_models, 0), f.mLastFrames[5], &mut out);
+                *default_point = out.default_point;
+                *top = out.top;
+                *bar = out.bar;
+                *obj.slot(l.gobj_tag_points, 0).cast::<*mut EeGfxTagList>().add(part) = tags.weapon_ptr(part);
             }
         }
     }
@@ -422,7 +431,7 @@ pub unsafe fn ee_gfx_gobj_load(object: *mut c_void, load: *const EeGfxGobjLoad) 
         for off in [l.gobj_sounds1, l.gobj_sounds2] {
             let sound = obj.get(off, part);
             if sound != 0 {
-                (host.sound_load)(sound as *mut c_void);
+                (host.sound_load)(std::ptr::with_exposed_provenance_mut(sound));
             }
         }
     }
@@ -459,15 +468,17 @@ pub unsafe fn ee_gfx_gobj_unload(object: *mut c_void, host: *const EeGfxGobjHost
         dereference_model(shadow);
         obj.set(l.gobj_shadow_model, 0, 0);
     }
-    let tags = obj.get(l.gobj_tags, 0) as *mut EeGfxGraphicTags;
+    let tags: *mut EeGfxGraphicTags = std::ptr::with_exposed_provenance_mut(obj.get(l.gobj_tags, 0));
     for i in 0..PARTS {
         let texture = obj.get(l.gobj_textures, i);
         if texture != 0 {
             dereference_texture(texture);
             obj.set(l.gobj_textures, i, 0);
         }
-        // SAFETY: the store (or NULL) and its live models
-        unsafe { ee_gfx_tags_clear_weapon(tags, i as c_ulong) };
+        if !tags.is_null() {
+            // SAFETY: the store and its live models
+            unsafe { (*tags).clear_weapon(&CppModels, i) };
+        }
         obj.set(l.gobj_tag_points, i, 0);
         let model = obj.get(l.gobj_models, i);
         if model != 0 {
@@ -495,7 +506,7 @@ pub unsafe fn ee_gfx_gobj_unload(object: *mut c_void, host: *const EeGfxGobjHost
         for off in [l.gobj_sounds1, l.gobj_sounds2] {
             let sound = obj.get(off, part);
             if sound != 0 {
-                (host.sound_unload)(sound as *mut c_void);
+                (host.sound_unload)(std::ptr::with_exposed_provenance_mut(sound));
             }
         }
     }

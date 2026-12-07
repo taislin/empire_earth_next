@@ -8,7 +8,7 @@
 //! on another object (the rasterizer, the vertex array, the textures) is one operation of the bitmap's host
 //! (`EeGeBmpOp`, `GEVertexHost`), in the original's order. The rhombus's corners are `bitmap.rs`'s.
 
-use std::ffi::{c_ulong, c_void};
+use std::ffi::c_void;
 
 use crate::ge::bitmap;
 use crate::ge::bmpobj::EeGeBmpHostFn;
@@ -40,55 +40,35 @@ pub struct EeGePrim {
     rotation: f32,
 }
 
-/// # Safety
-/// `p` is a live object from one of the constructors.
-unsafe fn pr<'a>(p: *mut EeGePrim) -> &'a mut EeGePrim {
-    // SAFETY: the caller's contract; the reference is not held across a host call
-    unsafe { &mut *p }
-}
-
 impl EeGePrim {
-    /// A host call made by primitive `p`.
+    /// A host call made by this primitive.
     ///
     /// # Safety
-    /// `p` is live; the operation's arguments are as `EeGeBmpOp` describes.
-    unsafe fn op(p: *mut Self, op: EeGeBmpOp, obj: usize, a: isize, b: isize) -> isize {
-        // SAFETY: the caller's contract
-        if let Some(r) = unsafe { crate::ge::bmpobj::vertex_op(op, obj, a, b) } {
+    /// The operation's arguments are as `EeGeBmpOp` describes.
+    unsafe fn op(&self, op: EeGeBmpOp, obj: usize, a: isize, b: isize) -> isize {
+        if let Some(r) = crate::ge::bmpobj::vertex_op(op, obj, a, b) {
             return r;
         }
-        // SAFETY: the caller's contract
-        if let Some(r) = unsafe { crate::ge::bmpobj::direct_op(op, obj) } {
+        if let Some(r) = crate::ge::bmpobj::direct_op(op, obj) {
             return r;
         }
-        // SAFETY: the caller's contract (host and owner are copied out before the call)
-        let (host, owner) = unsafe { (pr(p).host, pr(p).owner) };
-        // SAFETY: the host's contract
-        unsafe { host(owner as *mut c_void, op, obj as *mut c_void, a, b) }
+        (self.host)(self.owner as *mut c_void, op, obj as *mut c_void, a, b)
     }
 
     /// A vertex array call on vertex `i` with a pointer argument.
     ///
     /// # Safety
-    /// `p` is live; `arg` points at what `op` reads or writes.
-    unsafe fn vertex<T>(p: *mut Self, op: EeGeBmpOp, i: usize, arg: *const T) -> isize {
-        // SAFETY: the caller's contract
-        unsafe {
-            let vertices = pr(p).vertices;
-            Self::op(p, op, vertices, i as isize, arg as isize)
-        }
+    /// `arg` points at what `op` reads or writes.
+    unsafe fn vertex<T>(&self, op: EeGeBmpOp, i: usize, arg: *const T) -> isize {
+        self.op(op, self.vertices, i as isize, arg as isize)
     }
 
     /// `SetOpacity(opacity, i)` on the vertex array.
     ///
     /// # Safety
-    /// `p` is live.
-    unsafe fn set_opacity(p: *mut Self, i: usize, opacity: f32) {
-        // SAFETY: the caller's contract
-        unsafe {
-            let vertices = pr(p).vertices;
-            Self::op(p, EeGeBmpOp::VertexSetOpacity, vertices, i as isize, opacity.to_bits() as isize);
-        }
+    /// The primitive's vertex array is live.
+    unsafe fn set_opacity(&self, i: usize, opacity: f32) {
+        self.op(EeGeBmpOp::VertexSetOpacity, self.vertices, i as isize, opacity.to_bits() as isize);
     }
 
     /// The object, its screens' texture slots (a line and a point) and its vertex array of `count` coloured vertices
@@ -96,26 +76,22 @@ impl EeGePrim {
     ///
     /// # Safety
     /// `host` serves `owner` from now on.
-    unsafe fn start(host: EeGeBmpHostFn, owner: usize, count: isize, textured: bool) -> *mut Self {
-        let p = Box::into_raw(Box::new(Self {
+    unsafe fn start(host: EeGeBmpHostFn, owner: usize, count: isize, textured: bool) -> Box<Self> {
+        let mut prim = Box::new(Self {
             host,
             owner,
             vertices: 0,
             textures: Vec::new(),
             rectangle: GeRectangle::default(),
             rotation: 0.0,
-        }));
-        // SAFETY: `p` is live; every host call is a statement of its own
-        unsafe {
-            let rasterizer = Self::op(p, EeGeBmpOp::RasterActive, 0, 0, 0) as usize;
-            if textured {
-                let screens = Self::op(p, EeGeBmpOp::RasterScreenCount, rasterizer, 0, 0) as c_ulong;
-                pr(p).textures = vec![0; screens as usize];
-            }
-            let vertices = Self::op(p, EeGeBmpOp::RasterVertexArray, rasterizer, 1, count) as usize;
-            pr(p).vertices = vertices;
+        });
+        let rasterizer = prim.op(EeGeBmpOp::RasterActive, 0, 0, 0) as usize;
+        if textured {
+            let screens = prim.op(EeGeBmpOp::RasterScreenCount, rasterizer, 0, 0) as u32;
+            prim.textures = vec![0; screens as usize];
         }
-        p
+        prim.vertices = prim.op(EeGeBmpOp::RasterVertexArray, rasterizer, 1, count) as usize;
+        prim
     }
 
     /// `GELine()`, `GEPoint()` or `GERhombus()`.
@@ -126,41 +102,38 @@ impl EeGePrim {
         let origin = Ge3DPoint::default();
         let normal = GeVector::new(0.0, 0.0, -1.0);
         let white = [1.0f32; 3];
-        // SAFETY: the caller's contract; each host call is a statement of its own
-        unsafe {
-            match kind {
-                EeGePrimKind::Line => {
-                    let p = Self::start(host, owner, 2, true);
-                    Self::vertex(p, EeGeBmpOp::VertexSetPoint, 0, &origin);
-                    Self::vertex(p, EeGeBmpOp::VertexSetPoint, 1, &origin);
-                    Self::vertex(p, EeGeBmpOp::VertexSetNormal, 0, &normal);
-                    Self::vertex(p, EeGeBmpOp::VertexSetNormal, 1, &normal);
-                    Self::vertex(p, EeGeBmpOp::VertexSetColor, 0, &white);
-                    Self::vertex(p, EeGeBmpOp::VertexSetColor, 1, &white);
-                    Self::set_opacity(p, 0, 1.0);
-                    Self::set_opacity(p, 1, 1.0);
-                    Self::vertex(p, EeGeBmpOp::VertexSetUv, 0, &[0.0f32, 0.0]);
-                    Self::vertex(p, EeGeBmpOp::VertexSetUv, 1, &[1.0f32, 1.0]);
-                    p
+        match kind {
+            EeGePrimKind::Line => {
+                let prim = Self::start(host, owner, 2, true);
+                prim.vertex(EeGeBmpOp::VertexSetPoint, 0, &origin);
+                prim.vertex(EeGeBmpOp::VertexSetPoint, 1, &origin);
+                prim.vertex(EeGeBmpOp::VertexSetNormal, 0, &normal);
+                prim.vertex(EeGeBmpOp::VertexSetNormal, 1, &normal);
+                prim.vertex(EeGeBmpOp::VertexSetColor, 0, &white);
+                prim.vertex(EeGeBmpOp::VertexSetColor, 1, &white);
+                prim.set_opacity(0, 1.0);
+                prim.set_opacity(1, 1.0);
+                prim.vertex(EeGeBmpOp::VertexSetUv, 0, &[0.0f32, 0.0]);
+                prim.vertex(EeGeBmpOp::VertexSetUv, 1, &[1.0f32, 1.0]);
+                Box::into_raw(prim)
+            }
+            EeGePrimKind::Rhombus => {
+                let mut prim = Self::start(host, owner, 4, false);
+                for i in 0..4 {
+                    prim.vertex(EeGeBmpOp::VertexSetPoint, i, &origin);
                 }
-                EeGePrimKind::Rhombus => {
-                    let p = Self::start(host, owner, 4, false);
-                    for i in 0..4 {
-                        Self::vertex(p, EeGeBmpOp::VertexSetPoint, i, &origin);
-                    }
-                    for i in 0..4 {
-                        Self::vertex(p, EeGeBmpOp::VertexSetNormal, i, &normal);
-                    }
-                    for i in 0..4 {
-                        Self::vertex(p, EeGeBmpOp::VertexSetColor, i, &white);
-                    }
-                    for i in 0..4 {
-                        Self::set_opacity(p, i, 1.0);
-                    }
-                    pr(p).rotation = 0.0;
-                    Self::compute_rotation(p);
-                    p
+                for i in 0..4 {
+                    prim.vertex(EeGeBmpOp::VertexSetNormal, i, &normal);
                 }
+                for i in 0..4 {
+                    prim.vertex(EeGeBmpOp::VertexSetColor, i, &white);
+                }
+                for i in 0..4 {
+                    prim.set_opacity(i, 1.0);
+                }
+                prim.rotation = 0.0;
+                prim.compute_rotation();
+                Box::into_raw(prim)
             }
         }
     }
@@ -178,21 +151,18 @@ impl EeGePrim {
         end_color: *const f32,
         opacity: f32,
     ) -> *mut Self {
-        // SAFETY: the caller's contract
-        unsafe {
-            let p = Self::start(host, owner, 2, true);
-            let start = Ge3DPoint { x: start.x, y: start.y, z: 0.0 };
-            let end = Ge3DPoint { x: end.x, y: end.y, z: 0.0 };
-            Self::vertex(p, EeGeBmpOp::VertexSetPoint, 0, &start);
-            Self::vertex(p, EeGeBmpOp::VertexSetPoint, 1, &end);
-            Self::vertex(p, EeGeBmpOp::VertexSetColor, 0, start_color);
-            Self::vertex(p, EeGeBmpOp::VertexSetColor, 1, end_color);
-            Self::set_opacity(p, 0, opacity);
-            Self::set_opacity(p, 1, opacity);
-            Self::vertex(p, EeGeBmpOp::VertexSetUv, 0, &[0.0f32, 0.0]);
-            Self::vertex(p, EeGeBmpOp::VertexSetUv, 1, &[1.0f32, 1.0]);
-            p
-        }
+        let prim = Self::start(host, owner, 2, true);
+        let start = Ge3DPoint { x: start.x, y: start.y, z: 0.0 };
+        let end = Ge3DPoint { x: end.x, y: end.y, z: 0.0 };
+        prim.vertex(EeGeBmpOp::VertexSetPoint, 0, &start);
+        prim.vertex(EeGeBmpOp::VertexSetPoint, 1, &end);
+        prim.vertex(EeGeBmpOp::VertexSetColor, 0, start_color);
+        prim.vertex(EeGeBmpOp::VertexSetColor, 1, end_color);
+        prim.set_opacity(0, opacity);
+        prim.set_opacity(1, opacity);
+        prim.vertex(EeGeBmpOp::VertexSetUv, 0, &[0.0f32, 0.0]);
+        prim.vertex(EeGeBmpOp::VertexSetUv, 1, &[1.0f32, 1.0]);
+        Box::into_raw(prim)
     }
 
     /// The destructors: the vertex array deleted, then every screen's texture released; the object freed.
@@ -200,19 +170,12 @@ impl EeGePrim {
     /// # Safety
     /// `p` is live; it is freed.
     pub unsafe fn destroy(p: *mut Self) {
-        // SAFETY: the caller's contract
-        unsafe {
-            let vertices = pr(p).vertices;
-            Self::op(p, EeGeBmpOp::VertexDelete, vertices, 0, 0);
-            let mut i = 0;
-            while i < pr(p).textures.len() {
-                let texture = pr(p).textures[i];
-                if texture != 0 {
-                    Self::op(p, EeGeBmpOp::TexDereference, texture, 0, 0);
-                }
-                i += 1;
+        let prim = Box::from_raw(p);
+        prim.op(EeGeBmpOp::VertexDelete, prim.vertices, 0, 0);
+        for &texture in &prim.textures {
+            if texture != 0 {
+                prim.op(EeGeBmpOp::TexDereference, texture, 0, 0);
             }
-            drop(Box::from_raw(p));
         }
     }
 
@@ -220,18 +183,15 @@ impl EeGePrim {
     /// texture too, as the original).
     ///
     /// # Safety
-    /// `p` is live; `texture` a texture or 0.
-    pub unsafe fn set_texture(p: *mut Self, texture: usize, screen: c_ulong) {
-        // SAFETY: the caller's contract
-        unsafe {
-            let Some(old) = pr(p).textures.get(screen as usize).copied() else { return };
-            if old != 0 {
-                Self::op(p, EeGeBmpOp::TexDereference, old, 0, 0);
-            }
-            pr(p).textures[screen as usize] = texture;
-            if texture != 0 {
-                Self::op(p, EeGeBmpOp::TexReference, texture, 0, 0);
-            }
+    /// `texture` is a texture or 0.
+    pub unsafe fn set_texture(&mut self, texture: usize, screen: u32) {
+        let Some(old) = self.textures.get(screen as usize).copied() else { return };
+        if old != 0 {
+            self.op(EeGeBmpOp::TexDereference, old, 0, 0);
+        }
+        self.textures[screen as usize] = texture;
+        if texture != 0 {
+            self.op(EeGeBmpOp::TexReference, texture, 0, 0);
         }
     }
 
@@ -239,18 +199,15 @@ impl EeGePrim {
     /// z kept).
     ///
     /// # Safety
-    /// `p` is live.
-    pub unsafe fn compute_rotation(p: *mut Self) {
-        // SAFETY: the caller's contract
-        unsafe {
-            let corners = bitmap::rhombus_corners(&pr(p).rectangle, pr(p).rotation);
-            let mut points = [Ge3DPoint::default(); 4];
-            for (i, c) in corners.iter().enumerate() {
-                Self::vertex(p, EeGeBmpOp::VertexGetPoint, i, &mut points[i] as *mut Ge3DPoint);
-                points[i].x = c.x;
-                points[i].y = c.y;
-                Self::vertex(p, EeGeBmpOp::VertexSetPoint, i, &points[i]);
-            }
+    /// The primitive's vertex array is live.
+    pub unsafe fn compute_rotation(&self) {
+        let corners = bitmap::rhombus_corners(&self.rectangle, self.rotation);
+        let mut points = [Ge3DPoint::default(); 4];
+        for (i, c) in corners.iter().enumerate() {
+            self.vertex(EeGeBmpOp::VertexGetPoint, i, std::ptr::from_mut(&mut points[i]));
+            points[i].x = c.x;
+            points[i].y = c.y;
+            self.vertex(EeGeBmpOp::VertexSetPoint, i, &points[i]);
         }
     }
 }
@@ -260,8 +217,7 @@ impl EeGePrim {
 /// # Safety
 /// `host` serves `owner` until `ee_ge_prim_destroy`.
 pub unsafe fn ee_ge_prim_new(host: EeGeBmpHostFn, owner: *mut c_void, kind: EeGePrimKind) -> *mut EeGePrim {
-    // SAFETY: the caller's contract
-    unsafe { EeGePrim::create(host, owner as usize, kind) }
+    EeGePrim::create(host, owner as usize, kind)
 }
 
 /// `GELine(start, end, start colour, end colour, opacity)` (the colours as `const GEColor*`).
@@ -277,8 +233,7 @@ pub unsafe fn ee_ge_prim_new_line(
     end_color: *const c_void,
     opacity: f32,
 ) -> *mut EeGePrim {
-    // SAFETY: the caller's contract
-    unsafe { EeGePrim::create_line(host, owner as usize, *start, *end, start_color.cast(), end_color.cast(), opacity) }
+    EeGePrim::create_line(host, owner as usize, *start, *end, start_color.cast(), end_color.cast(), opacity)
 }
 
 /// The destructors.
@@ -286,8 +241,7 @@ pub unsafe fn ee_ge_prim_new_line(
 /// # Safety
 /// `p` is live (freed).
 pub unsafe fn ee_ge_prim_destroy(p: *mut EeGePrim) {
-    // SAFETY: the caller's contract
-    unsafe { EeGePrim::destroy(p) }
+    EeGePrim::destroy(p)
 }
 
 /// One vertex array call on vertex `i` (`op` one of the `Vertex*` operations with a pointer argument: the colours,
@@ -295,75 +249,61 @@ pub unsafe fn ee_ge_prim_destroy(p: *mut EeGePrim) {
 ///
 /// # Safety
 /// `p` is live; `arg` points at what `op` reads or writes.
-pub unsafe fn ee_ge_prim_vertex(p: *mut EeGePrim, op: EeGeBmpOp, i: c_ulong, arg: *mut c_void) {
-    // SAFETY: the caller's contract
-    unsafe { EeGePrim::vertex(p, op, i as usize, arg) };
+pub unsafe fn ee_ge_prim_vertex(p: *mut EeGePrim, op: EeGeBmpOp, i: u32, arg: *mut c_void) {
+    (*p).vertex(op, i as usize, arg);
 }
 
 /// `GetOpacity(i)` of the vertex array.
 ///
 /// # Safety
 /// `p` is live.
-pub unsafe fn ee_ge_prim_opacity(p: *mut EeGePrim, i: c_ulong) -> f32 {
-    // SAFETY: the caller's contract
-    unsafe {
-        let vertices = pr(p).vertices;
-        f32::from_bits(EeGePrim::op(p, EeGeBmpOp::VertexGetOpacity, vertices, i as isize, 0) as u32)
-    }
+pub unsafe fn ee_ge_prim_opacity(p: *mut EeGePrim, i: u32) -> f32 {
+    let prim = &*p;
+    f32::from_bits(prim.op(EeGeBmpOp::VertexGetOpacity, prim.vertices, i as isize, 0) as u32)
 }
 
 /// `SetOpacity(opacity, i)` of the vertex array.
 ///
 /// # Safety
 /// `p` is live.
-pub unsafe fn ee_ge_prim_set_opacity(p: *mut EeGePrim, i: c_ulong, opacity: f32) {
-    // SAFETY: the caller's contract
-    unsafe { EeGePrim::set_opacity(p, i as usize, opacity) }
+pub unsafe fn ee_ge_prim_set_opacity(p: *mut EeGePrim, i: u32, opacity: f32) {
+    (*p).set_opacity(i as usize, opacity)
 }
 
 /// `SetStartPoint`/`SetEndPoint`/`SetPoint`: vertex `i` at (x, y, 0).
 ///
 /// # Safety
 /// `p` is live; `point` is valid.
-pub unsafe fn ee_ge_prim_set_xy(p: *mut EeGePrim, i: c_ulong, point: *const Ge2DPoint) {
-    // SAFETY: the caller's contract
-    unsafe {
-        let point = Ge3DPoint { x: (*point).x, y: (*point).y, z: 0.0 };
-        EeGePrim::vertex(p, EeGeBmpOp::VertexSetPoint, i as usize, &point);
-    }
+pub unsafe fn ee_ge_prim_set_xy(p: *mut EeGePrim, i: u32, point: *const Ge2DPoint) {
+    let point = Ge3DPoint { x: (*point).x, y: (*point).y, z: 0.0 };
+    (*p).vertex(EeGeBmpOp::VertexSetPoint, i as usize, &point);
 }
 
 /// `GEPoint::GetPoint`: vertex `i`'s x and y.
 ///
 /// # Safety
 /// `p` is live; `out` is valid.
-pub unsafe fn ee_ge_prim_xy(p: *mut EeGePrim, i: c_ulong, out: *mut Ge2DPoint) {
-    // SAFETY: the caller's contract
-    unsafe {
-        let mut point = Ge3DPoint::default();
-        EeGePrim::vertex(p, EeGeBmpOp::VertexGetPoint, i as usize, &mut point as *mut Ge3DPoint);
-        (*out).x = point.x;
-        (*out).y = point.y;
-    }
+pub unsafe fn ee_ge_prim_xy(p: *mut EeGePrim, i: u32, out: *mut Ge2DPoint) {
+    let mut point = Ge3DPoint::default();
+    (*p).vertex(EeGeBmpOp::VertexGetPoint, i as usize, std::ptr::from_mut(&mut point));
+    (*out).x = point.x;
+    (*out).y = point.y;
 }
 
 /// `SetTexture(texture, screen)`.
 ///
 /// # Safety
 /// `p` is live; `texture` a texture or NULL.
-pub unsafe fn ee_ge_prim_set_texture(p: *mut EeGePrim, texture: *mut c_void, screen: c_ulong) {
-    // SAFETY: the caller's contract
-    unsafe { EeGePrim::set_texture(p, texture as usize, screen) }
+pub unsafe fn ee_ge_prim_set_texture(p: *mut EeGePrim, texture: *mut c_void, screen: u32) {
+    (*p).set_texture(texture as usize, screen)
 }
 
 /// `GetTexture(screen)` (NULL past the screens: the original read past its array).
 ///
 /// # Safety
 /// `p` is live.
-pub unsafe fn ee_ge_prim_texture(p: *const EeGePrim, screen: c_ulong) -> *mut c_void {
-    // SAFETY: the caller's contract
-    let prim = unsafe { &*p };
-    prim.textures.get(screen as usize).copied().unwrap_or(0) as *mut c_void
+pub unsafe fn ee_ge_prim_texture(p: *const EeGePrim, screen: u32) -> *mut c_void {
+    (&*p).textures.get(screen as usize).copied().unwrap_or(0) as *mut c_void
 }
 
 /// `GetVertexArray()`.
@@ -371,8 +311,7 @@ pub unsafe fn ee_ge_prim_texture(p: *const EeGePrim, screen: c_ulong) -> *mut c_
 /// # Safety
 /// `p` is live.
 pub unsafe fn ee_ge_prim_vertices(p: *const EeGePrim) -> *mut c_void {
-    // SAFETY: the caller's contract
-    unsafe { (*p).vertices as *mut c_void }
+    (*p).vertices as *mut c_void
 }
 
 /// A rhombus's `GetRectangle()`: the rectangle inside the object.
@@ -380,8 +319,7 @@ pub unsafe fn ee_ge_prim_vertices(p: *const EeGePrim) -> *mut c_void {
 /// # Safety
 /// `p` is live.
 pub unsafe fn ee_ge_prim_rectangle(p: *const EeGePrim) -> *const GeRectangle {
-    // SAFETY: the caller's contract
-    unsafe { &(*p).rectangle }
+    &(*p).rectangle
 }
 
 /// A rhombus's `SetRectangle` (`rectangle` set) or `SetRotation` (`rectangle` NULL), then `ComputeRotation`.
@@ -389,15 +327,13 @@ pub unsafe fn ee_ge_prim_rectangle(p: *const EeGePrim) -> *const GeRectangle {
 /// # Safety
 /// `p` is live; `rectangle` is valid or NULL.
 pub unsafe fn ee_ge_prim_place(p: *mut EeGePrim, rectangle: *const GeRectangle, rotation: f32) {
-    // SAFETY: the caller's contract
-    unsafe {
-        if rectangle.is_null() {
-            pr(p).rotation = rotation;
-        } else {
-            pr(p).rectangle = *rectangle;
-        }
-        EeGePrim::compute_rotation(p);
+    let prim = &mut *p;
+    if rectangle.is_null() {
+        prim.rotation = rotation;
+    } else {
+        prim.rectangle = *rectangle;
     }
+    prim.compute_rotation();
 }
 
 /// A rhombus's `SetZPerVertex` (`SetZ` passes one four times): the four points read, their depths set, written back.
@@ -405,18 +341,16 @@ pub unsafe fn ee_ge_prim_place(p: *mut EeGePrim, rectangle: *const GeRectangle, 
 /// # Safety
 /// `p` is live.
 pub unsafe fn ee_ge_prim_set_depths(p: *mut EeGePrim, z: *const [f32; 4]) {
-    // SAFETY: the caller's contract
-    unsafe {
-        let mut points = [Ge3DPoint::default(); 4];
-        for (i, point) in points.iter_mut().enumerate() {
-            EeGePrim::vertex(p, EeGeBmpOp::VertexGetPoint, i, point as *mut Ge3DPoint);
-        }
-        for (point, z) in points.iter_mut().zip(*z) {
-            point.z = z;
-        }
-        for (i, point) in points.iter().enumerate() {
-            EeGePrim::vertex(p, EeGeBmpOp::VertexSetPoint, i, point);
-        }
+    let prim = &*p;
+    let mut points = [Ge3DPoint::default(); 4];
+    for (i, point) in points.iter_mut().enumerate() {
+        prim.vertex(EeGeBmpOp::VertexGetPoint, i, std::ptr::from_mut(point));
+    }
+    for (point, z) in points.iter_mut().zip(*z) {
+        point.z = z;
+    }
+    for (i, point) in points.iter().enumerate() {
+        prim.vertex(EeGeBmpOp::VertexSetPoint, i, point);
     }
 }
 
@@ -433,9 +367,9 @@ pub unsafe fn ee_ge_prim_vertices4(
     c: *const c_void,
     d: *const c_void,
 ) {
+    let prim = &*p;
     for (i, arg) in [a, b, c, d].into_iter().take_while(|v| !v.is_null()).enumerate() {
-        // SAFETY: the caller's contract
-        unsafe { EeGePrim::vertex(p, op, i, arg) };
+        prim.vertex(op, i, arg);
     }
 }
 
@@ -445,8 +379,7 @@ pub unsafe fn ee_ge_prim_vertices4(
 /// `p` is live; the pointers before the first NULL are valid for writes.
 pub unsafe fn ee_ge_prim_opacities(p: *mut EeGePrim, a: *mut f32, b: *mut f32, c: *mut f32, d: *mut f32) {
     for (i, out) in [a, b, c, d].into_iter().take_while(|v| !v.is_null()).enumerate() {
-        // SAFETY: the caller's contract
-        unsafe { *out = ee_ge_prim_opacity(p, i as c_ulong) };
+        *out = ee_ge_prim_opacity(p, i as u32);
     }
 }
 
@@ -454,10 +387,10 @@ pub unsafe fn ee_ge_prim_opacities(p: *mut EeGePrim, a: *mut f32, b: *mut f32, c
 ///
 /// # Safety
 /// `p` is live with at least `count` vertices.
-pub unsafe fn ee_ge_prim_set_opacities(p: *mut EeGePrim, count: c_ulong, a: f32, b: f32, c: f32, d: f32) {
+pub unsafe fn ee_ge_prim_set_opacities(p: *mut EeGePrim, count: u32, a: f32, b: f32, c: f32, d: f32) {
+    let prim = &*p;
     for (i, opacity) in [a, b, c, d].into_iter().take(count as usize).enumerate() {
-        // SAFETY: the caller's contract
-        unsafe { EeGePrim::set_opacity(p, i, opacity) };
+        prim.set_opacity(i, opacity);
     }
 }
 
@@ -466,14 +399,11 @@ pub unsafe fn ee_ge_prim_set_opacities(p: *mut EeGePrim, count: c_ulong, a: f32,
 /// # Safety
 /// `p` and `from` are live rhombi.
 pub unsafe fn ee_ge_prim_assign(p: *mut EeGePrim, from: *const EeGePrim) {
-    // SAFETY: the caller's contract
-    unsafe {
-        let (vertices, source) = (pr(p).vertices, (*from).vertices);
-        EeGePrim::op(p, EeGeBmpOp::VertexCopyFrom, vertices, 0, source as isize);
-        let (rectangle, rotation) = ((*from).rectangle, (*from).rotation);
-        pr(p).rectangle = rectangle;
-        pr(p).rotation = rotation;
-    }
+    let prim = &mut *p;
+    let from = &*from;
+    prim.op(EeGeBmpOp::VertexCopyFrom, prim.vertices, 0, from.vertices as isize);
+    prim.rectangle = from.rectangle;
+    prim.rotation = from.rotation;
 }
 
 #[cfg(test)]

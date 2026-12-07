@@ -9,6 +9,8 @@
 /// The crate ee_ai before the restructure.
 pub mod ai;
 pub mod app;
+/// Generational slot-map arena for simulation objects (Phase 3 object model).
+pub mod arena;
 /// The crate ee_astar before the restructure.
 pub mod astar;
 /// The crate ee_combat before the restructure.
@@ -21,6 +23,8 @@ pub mod formations;
 pub mod game_ids;
 /// The game's functions the simulation calls: a table ee_game registers at startup.
 pub mod host;
+/// Typed simulation object identifiers (Phase 3 object model).
+pub mod ids;
 /// The game network message type ids for the C++ headers.
 pub mod message_ids;
 /// The crate ee_netmsg before the restructure.
@@ -55,3 +59,5 @@ pub mod unit_ids;
 pub mod units;
 /// The world's objects as Rust reads them in place: the records, the layout, the views (the world views' lane).
 pub mod world;
+
+pub use world::World;

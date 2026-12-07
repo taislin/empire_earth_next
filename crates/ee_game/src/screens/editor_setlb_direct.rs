@@ -4,7 +4,7 @@
 //! Rust-owned, by the list), the rhombus and the line drawn over them.
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong are 32 bits on Windows, 64 on LP64
 
-use core::ffi::{c_long, c_ulong, c_void};
+use core::ffi::c_void;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -13,7 +13,7 @@ use ee_base::ustring::EeUWideStringObj;
 use ee_render::ge::cppobj;
 use ee_render::ge::prim::{EeGePrim, EeGePrimKind};
 use ee_ui::direct::{self, Cpp};
-use ee_ui::listobj::{EeUiList, EeUiListCall as L, EeUiListSlot};
+use ee_ui::listobj::{EeUiListCall as L, EeUiListSlot};
 
 use crate::gamecpp::globals::get;
 use crate::screens::editor_setnx::*;
@@ -28,7 +28,7 @@ pub struct EeScreensSeTerrainLine {
     /// Its preview texture (a counted `GETexture*`, or NULL).
     pub texture: usize,
     /// The colour list's line for this terrain.
-    pub color_set: c_long,
+    pub color_set: i32,
 }
 
 /// A colour list's line: a `std::vector<GEColor>` (three pointers on both standard libraries; asserted in
@@ -74,28 +74,26 @@ pub(crate) fn type_list_made(list: usize) {
     TYPE_PARTS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(list, p);
 }
 
-fn list(control: usize) -> *const EeUiList {
-    direct::find(direct::Kind::List, control as Cpp) as *const EeUiList
+fn list(control: usize) -> Option<ee_ui::listobj::ListRef> {
+    direct::list(control as Cpp)
 }
 
 fn call(control: usize, call: L, a: isize, f: &mut [f32; 4]) -> isize {
-    let o = list(control);
-    if o.is_null() {
+    let Some(o) = list(control) else {
         return 0;
-    }
+    };
     // SAFETY: a live list box
-    unsafe { ee_ui::listobj::ee_ui_list_call(o, call, a, 0, f.as_mut_ptr()) }
+    unsafe { ee_ui::listobj::ee_ui_list_call(&o, call, a, 0, f.as_mut_ptr()) }
 }
 
 /// Line `index` of the list's data (`which` 0) or copy (1).
 fn line<T>(control: usize, which: u32, index: i32) -> *mut T {
-    // SAFETY: a live list box
-    unsafe { ee_ui::listobj::ee_ui_list_line(list(control), which, index as u32 as usize) as *mut T }
+    list(control)
+        .map_or(core::ptr::null_mut(), |l| ee_ui::listobj::ee_ui_list_line(&l, which, index as u32 as usize) as *mut T)
 }
 
 fn lines(control: usize, which: u32) -> i32 {
-    // SAFETY: a live list box
-    unsafe { ee_ui::listobj::ee_ui_list_lines(list(control), which) as i32 }
+    list(control).map_or(0, |l| ee_ui::listobj::ee_ui_list_lines(&l, which) as i32)
 }
 
 fn colors<'a>(control: usize, which: u32, index: i32) -> &'a [[f32; 3]] {
@@ -112,23 +110,30 @@ fn colors<'a>(control: usize, which: u32, index: i32) -> &'a [[f32; 3]] {
 
 /// `ChangeSelectionIndex(index, false, true)`: the kind's override, else the base's.
 fn select(control: usize, index: i32) {
-    // SAFETY: a live list box
-    unsafe {
-        ee_ui::listobj::ee_ui_list_virtual(
-            list(control),
-            EeUiListSlot::ChangeSelectionIndex,
-            index as u32 as c_ulong as isize,
-            2,
-            0,
-            core::ptr::null_mut(),
-        )
-    };
+    if let Some(l) = list(control) {
+        // SAFETY: a live list box
+        unsafe {
+            ee_ui::listobj::ee_ui_list_virtual(
+                &l,
+                EeUiListSlot::ChangeSelectionIndex,
+                index as u32 as u32 as isize,
+                2,
+                0,
+                core::ptr::null_mut(),
+            );
+        }
+    }
 }
 
 /// `GetCurrentSelection(*out)`.
 fn selection(control: usize, out: usize) -> i32 {
+    let Some(l) = list(control) else {
+        // SAFETY: `out` the statement's `unsigned long`
+        unsafe { *(out as *mut u32) = 0 };
+        return 0xd;
+    };
     // SAFETY: a live list box; `out` the statement's `unsigned long`
-    unsafe { ee_ui::listobj::ee_ui_list_current_selection(list(control), out as *mut c_ulong) as i32 }
+    unsafe { ee_ui::listobj::ee_ui_list_current_selection(&l, out as *mut u32) as i32 }
 }
 
 /// A `GERhombus*`'s or `GELine*`'s primitive (its one word).
@@ -150,8 +155,8 @@ fn dx7(control: usize) -> *mut ee_render::dx7::rastobj::EeDx7Rasterizer {
     crate::rts::ge_direct::dx7r(obj_direct::sh_rasterizer(control))
 }
 
-fn screen(control: usize) -> c_ulong {
-    obj_direct::sh_screen_index(control) as c_ulong
+fn screen(control: usize) -> u32 {
+    obj_direct::sh_screen_index(control) as u32
 }
 
 /// The statements answered here (p0 the control or the made object's out slot, p1 the list, the object or a control,
@@ -209,7 +214,7 @@ pub(crate) fn answer(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4])
             rect_out(call(o, L::CopyTextRectangle, 0, z) as *const GeRectangle)
         }
         EE_SCREENS_SETNX_C_LINE_HEIGHT | EE_SCREENS_SETNX_T_LINE_HEIGHT => {
-            return Some(call(o, L::LineHeight, 0, z) as c_ulong as i32)
+            return Some(call(o, L::LineHeight, 0, z) as u32 as i32)
         }
         EE_SCREENS_SETNX_RHOMBUS_NEW => {
             // SAFETY: the game's vertex host; the box is the rhombus until RHOMBUS_DELETE
@@ -302,7 +307,7 @@ pub(crate) fn answer(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4])
         EE_SCREENS_SETNX_LINE_NEW => {
             let mut c = [0.0f32; 4];
             call(o, L::CopiedFocusedRectColor, 0, &mut c);
-            let (zero, color) = (Ge2DPoint { x: 0.0, y: 0.0 }, c.as_ptr() as *const c_void);
+            let (zero, color) = (Ge2DPoint { x: 0.0, y: 0.0 }, c.as_ptr().cast::<c_void>());
             // SAFETY: the game's vertex host; the box is the line until LINE_DELETE
             let l = unsafe {
                 ee_render::ge::game_hosts::ee_ge_game_prim_new_line(
@@ -366,7 +371,7 @@ pub(crate) fn answer(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4])
                 )
             };
         }
-        EE_SCREENS_SETNX_T_DRAW_COUNT => return Some(call(o, L::DrawCount, 0, z) as c_ulong as i32),
+        EE_SCREENS_SETNX_T_DRAW_COUNT => return Some(call(o, L::DrawCount, 0, z) as u32 as i32),
         EE_SCREENS_SETNX_T_TEXT_AT => {
             // SAFETY: the list's live copied text
             unsafe { *t::ee_ge_text_location(text(parts(o).copy_text)) = Ge2DPoint { x: f[0], y: f[1] } }
@@ -384,7 +389,7 @@ pub(crate) fn answer(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4])
             let mut r = [f[3], f[0], f[2], f[1]];
             let copy = parts(o).copy_text as isize;
             let call = ee_ui::formobj::EeUiFormCall::DrawClippedText;
-            return Some(direct::form_call_f(form, call, copy, o as isize, &mut r) as c_long as i32);
+            return Some(direct::form_call_f(form, call, copy, o as isize, &mut r) as i32 as i32);
         }
         EE_SCREENS_SETNX_LINES_NEW => {
             let n = i[0] as usize;
@@ -414,7 +419,7 @@ pub(crate) fn answer(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4])
         }
         EE_SCREENS_SETNX_LINE_COLOR_SET => {
             let mut g = STAGED_LINES.lock().unwrap_or_else(|e| e.into_inner());
-            g[i[0] as usize].0.color_set = i[1] as c_long;
+            g[i[0] as usize].0.color_set = i[1] as i32;
         }
         EE_SCREENS_SETNX_TYPE_LIST_NEW => {
             let g = STAGED_LINES.lock().unwrap_or_else(|e| e.into_inner());
@@ -422,7 +427,7 @@ pub(crate) fn answer(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4])
             // SAFETY: `p[1]` is a live `UIForm*`; `p[0]` is the out slot; `g` holds contiguous `EeScreensSeTerrainLine`s
             let ctl = unsafe {
                 ee_ui_make_list_box_raw(
-                    crate::screens::editor_ids::EE_SCREENS_SE_TERRAIN_TERRAIN_TYPE as c_ulong,
+                    crate::screens::editor_ids::EE_SCREENS_SE_TERRAIN_TERRAIN_TYPE as u32,
                     &TERRAIN_LINE_OPS,
                     g.as_ptr().cast(),
                     g.len(),
@@ -431,7 +436,7 @@ pub(crate) fn answer(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4])
                     false,
                     rect,
                     p[1] as *mut c_void,
-                    i[0] as c_ulong,
+                    i[0] as u32,
                     2,
                     ee_ui::listobj::EeUiListKind::TerrainType,
                 )
@@ -474,7 +479,7 @@ pub(crate) fn answer(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4])
             // SAFETY: `p[1]` is a live `UIForm*`; `p[0]` is the out slot; `views` holds contiguous `ColorLine`s
             let ctl = unsafe {
                 ee_ui_make_list_box_raw(
-                    crate::screens::editor_ids::EE_SCREENS_SE_TERRAIN_TERRAIN_COLOR_TYPE as c_ulong,
+                    crate::screens::editor_ids::EE_SCREENS_SE_TERRAIN_TERRAIN_COLOR_TYPE as u32,
                     &COLOR_LINE_OPS,
                     views.as_ptr().cast(),
                     views.len(),
@@ -483,7 +488,7 @@ pub(crate) fn answer(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4])
                     false,
                     rect,
                     p[1] as *mut c_void,
-                    i[0] as c_ulong,
+                    i[0] as u32,
                     2,
                     ee_ui::listobj::EeUiListKind::TerrainColor,
                 )

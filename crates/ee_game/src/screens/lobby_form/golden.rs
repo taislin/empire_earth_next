@@ -10,7 +10,6 @@
 //! the size.
 
 use std::collections::BTreeMap;
-use std::ffi::{c_long, c_ulong};
 use std::sync::Mutex;
 
 use super::*;
@@ -99,15 +98,15 @@ struct Header {
 
 fn header_of(f: &[u8]) -> Header {
     let mut o = Options::default();
-    o.r.map_size = (hk(f, 5) % 5) as c_ulong;
-    o.r.resources = (hk(f, 6) % 6) as c_ulong;
-    o.r.epoch_start = (hk(f, 7) % 6) as c_long;
-    o.r.epoch_end = (hk(f, 8) % 6) as c_long;
-    o.r.unit_limit = (50 * (hk(f, 9) % 6)) as c_ulong;
-    o.r.wonders = (hk(f, 10) % 4) as c_ulong;
-    o.r.variant = (hk(f, 11) % 8) as c_ulong;
-    o.r.difficulty = (hk(f, 12) % 4) as c_ulong;
-    o.r.speed = (hk(f, 13) % 4) as c_ulong;
+    o.r.map_size = (hk(f, 5) % 5) as u32;
+    o.r.resources = (hk(f, 6) % 6) as u32;
+    o.r.epoch_start = (hk(f, 7) % 6) as i32;
+    o.r.epoch_end = (hk(f, 8) % 6) as i32;
+    o.r.unit_limit = (50 * (hk(f, 9) % 6)) as u32;
+    o.r.wonders = (hk(f, 10) % 4) as u32;
+    o.r.variant = (hk(f, 11) % 8) as u32;
+    o.r.difficulty = (hk(f, 12) % 4) as u32;
+    o.r.speed = (hk(f, 13) % 4) as u32;
     o.r.record_games = !hk(f, 14).is_multiple_of(2);
     o.r.custom_civs = !hk(f, 15).is_multiple_of(2);
     o.r.reveal_map = !hk(f, 16).is_multiple_of(2);
@@ -118,14 +117,14 @@ fn header_of(f: &[u8]) -> Header {
     let slots = (0..16)
         .map(|j| LobbyPlayer {
             r: EeScreensLobbyPlayerRecord {
-                kind: (hk(f, 30 + j) % 5) as c_ulong,
-                loaded_type: (hk(f, 50 + j) % 5) as c_long,
-                citizens: (1 + hk(f, 90 + j) % 20) as c_ulong,
-                color: (hk(f, 110 + j) % 16) as c_ulong,
-                team: (hk(f, 130 + j) % 5) as c_ulong,
+                kind: (hk(f, 30 + j) % 5) as u32,
+                loaded_type: (hk(f, 50 + j) % 5) as i32,
+                citizens: (1 + hk(f, 90 + j) % 20) as u32,
+                color: (hk(f, 110 + j) % 16) as u32,
+                team: (hk(f, 130 + j) % 5) as u32,
                 b36: !hk(f, 150 + j).is_multiple_of(2),
-                engine: (hk(f, 170 + j) % 4) as c_ulong,
-                slot: j as c_ulong,
+                engine: (hk(f, 170 + j) % 4) as u32,
+                slot: j as u32,
                 ..Default::default()
             },
             name: NAMES[(hk(f, 70 + j) % 6) as usize].to_vec(),
@@ -366,16 +365,16 @@ impl World {
     fn set_option(&mut self, option: u32, v: u32) {
         let o = &mut self.options.r;
         match option {
-            0 => o.load_type = v as c_ulong,
-            1 => o.map_size = v as c_ulong,
-            3 => o.resources = v as c_ulong,
-            4 => o.epoch_start = v as i32 as c_long,
-            5 => o.epoch_end = v as i32 as c_long,
-            6 => o.unit_limit = v as c_ulong,
-            7 => o.wonders = v as c_ulong,
-            8 => o.variant = v as c_ulong,
-            9 => o.difficulty = v as c_ulong,
-            10 => o.speed = v as c_ulong,
+            0 => o.load_type = v as u32,
+            1 => o.map_size = v as u32,
+            3 => o.resources = v as u32,
+            4 => o.epoch_start = v as i32 as i32,
+            5 => o.epoch_end = v as i32 as i32,
+            6 => o.unit_limit = v as u32,
+            7 => o.wonders = v as u32,
+            8 => o.variant = v as u32,
+            9 => o.difficulty = v as u32,
+            10 => o.speed = v as u32,
             11 => o.record_games = v != 0,
             12 => o.custom_civs = v != 0,
             13 => o.reveal_map = v != 0,
@@ -725,18 +724,18 @@ fn parse_player(w: &[String]) -> LobbyPlayer {
     let n = |i: usize| w[i].parse::<i64>().unwrap();
     LobbyPlayer {
         r: EeScreensLobbyPlayerRecord {
-            kind: n(0) as c_ulong,
-            loaded_type: n(1) as c_long,
+            kind: n(0) as u32,
+            loaded_type: n(1) as i32,
             ping: n(3) as f32 / 4.0,
-            slot: n(4) as c_ulong,
-            color: n(5) as c_ulong,
-            team: n(6) as c_ulong,
-            citizens: n(7) as c_ulong,
-            transfer: n(8) as c_ulong,
+            slot: n(4) as u32,
+            color: n(5) as u32,
+            team: n(6) as u32,
+            citizens: n(7) as u32,
+            transfer: n(8) as u32,
             is_local: n(9) != 0,
             is_ready: n(10) != 0,
             b36: n(11) != 0,
-            engine: n(12) as c_ulong,
+            engine: n(12) as u32,
         },
         name: w[2].as_bytes().to_vec(),
     }
@@ -746,17 +745,17 @@ fn parse_options(w: &[String], into: &mut Options) {
     let n = |i: usize| w[i].parse::<i64>().unwrap();
     let f: Vec<bool> = w[11].bytes().map(|b| b == b'1').collect();
     let r = &mut into.r;
-    r.load_type = n(0) as c_ulong;
+    r.load_type = n(0) as u32;
     r.multiplayer = n(1) != 0;
-    r.map_size = n(2) as c_ulong;
-    r.resources = n(3) as c_ulong;
-    r.epoch_start = n(4) as c_long;
-    r.epoch_end = n(5) as c_long;
-    r.unit_limit = n(6) as c_ulong;
-    r.wonders = n(7) as c_ulong;
-    r.variant = n(8) as c_ulong;
-    r.difficulty = n(9) as c_ulong;
-    r.speed = n(10) as c_ulong;
+    r.map_size = n(2) as u32;
+    r.resources = n(3) as u32;
+    r.epoch_start = n(4) as i32;
+    r.epoch_end = n(5) as i32;
+    r.unit_limit = n(6) as u32;
+    r.wonders = n(7) as u32;
+    r.variant = n(8) as u32;
+    r.difficulty = n(9) as u32;
+    r.speed = n(10) as u32;
     (r.record_games, r.custom_civs, r.reveal_map, r.lock_teams, r.lock_speed, r.cheat_codes, r.victory) =
         (f[0], f[1], f[2], f[3], f[4], f[5], f[6]);
     into.map = w[12].as_bytes().to_vec();

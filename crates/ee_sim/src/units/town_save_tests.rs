@@ -3,7 +3,7 @@ use super::*;
 /// A mock world: the towns by player (None an empty slot) and a file of words and byte runs.
 #[derive(Default)]
 struct Mock {
-    counter: c_long,
+    counter: i32,
     towns: Vec<Vec<Option<SavedTown>>>,
     file: Vec<i64>,
     bytes: Vec<Vec<u8>>,
@@ -13,7 +13,7 @@ struct Mock {
     made: Vec<SavedTown>,
     log: Vec<String>,
     area_buf: Vec<u8>,
-    unreadable_id: Option<c_long>,
+    unreadable_id: Option<i32>,
 }
 
 impl TownHost for Mock {
@@ -58,7 +58,7 @@ impl TownHost for Mock {
                 0
             }
             EE_UNITS_TOWN_SET_COUNTER => {
-                self.counter = io.prim.i as c_long;
+                self.counter = io.prim.i as i32;
                 0
             }
             EE_UNITS_TOWN_PLAYERS => {
@@ -143,7 +143,7 @@ impl TownHost for Mock {
     }
 }
 
-fn town(id: c_long, hull: &[(c_long, c_long)], area: &[u8]) -> SavedTown {
+fn town(id: i32, hull: &[(i32, i32)], area: &[u8]) -> SavedTown {
     SavedTown {
         id,
         hull: hull.to_vec(),
@@ -228,7 +228,7 @@ fn rebuilt_towns_take_the_saved_ids_and_order_by_hull() {
     let mut w = world();
     apply(&mut w, Some(&pending), 1);
     assert_eq!(w.counter, 50);
-    let ids: Vec<c_long> = w.towns[1].iter().map(|t| t.as_ref().unwrap().id).collect();
+    let ids: Vec<i32> = w.towns[1].iter().map(|t| t.as_ref().unwrap().id).collect();
     assert_eq!(ids, [20, 21], "matched and put in the saved order");
     assert_eq!(w.log, ["reindex", "reorder [2, 0]"]);
     // one saved town unmatched: ids taken where matched, the order kept
@@ -238,7 +238,7 @@ fn rebuilt_towns_take_the_saved_ids_and_order_by_hull() {
     };
     let mut w = world();
     apply(&mut w, Some(&pending), 1);
-    let ids: Vec<c_long> = w.towns[1].iter().flatten().map(|t| t.id).collect();
+    let ids: Vec<i32> = w.towns[1].iter().flatten().map(|t| t.id).collect();
     assert_eq!(ids, [31, 8]);
     assert!(w.log[1].contains("player 1 rebuilt 2 towns, 1 of the 2 saved ones"));
     let mut w = world();

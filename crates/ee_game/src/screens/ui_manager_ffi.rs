@@ -23,9 +23,7 @@ impl UiHost for ManagerHost {
             return r;
         }
         match op {
-            ui_manager::EE_SCREENS_UM_OP_ENGINE_COUNT => {
-                crate::cp_engine::ee_cp_engine_choice_count() as core::ffi::c_ulong as i64
-            }
+            ui_manager::EE_SCREENS_UM_OP_ENGINE_COUNT => crate::cp_engine::ee_cp_engine_choice_count() as u32 as i64,
             ui_manager::EE_SCREENS_UM_OP_MUSIC => {
                 ui15a_direct::um_music(self.0);
                 0
@@ -74,22 +72,18 @@ pub unsafe fn ee_screens_ui_manager_new(rec: *mut EeScreensUiManagerFields) {
                 mManager: manager as *mut c_void,
                 mMouse: core::ptr::null(),
             };
-            ui_manager::update_keyboard(&mut ManagerHost(&mut call as *mut _ as *mut c_void)) as isize
+            ui_manager::update_keyboard(&mut ManagerHost(core::ptr::from_mut(&mut call).cast::<c_void>())) as isize
         }
-        unsafe fn db_find_file(
-            path: *mut c_void,
-            name: *const core::ffi::c_char,
-            out: *mut *mut c_void,
-        ) -> core::ffi::c_long {
+        unsafe fn db_find_file(path: *mut c_void, name: *const core::ffi::c_char, out: *mut *mut c_void) -> i32 {
             crate::gamecpp::db_text::ee_gamecpp_db_find_file(path, name, out)
         }
         fn update_mouse(manager: usize, x: f32, y: f32) -> isize {
             let pt = ee_base::math::types::Ge2DPoint { x, y };
             let mut call = crate::screens::hud_fields::EeScreensManagerCallObjects {
                 mManager: manager as *mut c_void,
-                mMouse: (&pt as *const ee_base::math::types::Ge2DPoint).cast(),
+                mMouse: core::ptr::from_ref(&pt).cast(),
             };
-            ui_manager::update_mouse(&mut ManagerHost(&mut call as *mut _ as *mut c_void)) as isize
+            ui_manager::update_mouse(&mut ManagerHost(core::ptr::from_mut(&mut call).cast::<c_void>())) as isize
         }
         ee_ui::lle_hosts::register_manager_hooks(ee_ui::lle_hosts::ManagerHooks {
             create_background: create_bg,
@@ -105,7 +99,7 @@ pub unsafe fn ee_screens_ui_manager_new(rec: *mut EeScreensUiManagerFields) {
     unsafe { ui_objects::ee_screens_ui_manager_fields(rec) };
     let mut call =
         crate::screens::hud_fields::EeScreensManagerCallObjects { mManager: rec.cast(), mMouse: core::ptr::null() };
-    ee_screens_ui_manager_construct(&mut call as *mut _ as *mut c_void);
+    ee_screens_ui_manager_construct(core::ptr::from_mut(&mut call).cast::<c_void>());
 }
 
 /// `EEUIManager::StartScenarioEditor` on the host's call record `call`.
@@ -123,11 +117,7 @@ pub fn ee_screens_reset_graphics_values() {
 
 /// `EEChangeGameScreen(width, height, flag)` (Empire Earth.cpp).
 pub fn ee_screens_change_game_screen(width: u32, height: u32, flag: bool) {
-    crate::gamecpp::startup::ee_gamecpp_startup_change_screen(
-        width as core::ffi::c_ulong,
-        height as core::ffi::c_ulong,
-        flag,
-    );
+    crate::gamecpp::startup::ee_gamecpp_startup_change_screen(width, height, flag);
 }
 
 /// `EEUpdateLandContinents()` (EECloakingUtilities.cpp: the units' cloak body).
@@ -135,5 +125,5 @@ pub fn ee_screens_change_game_screen(width: u32, height: u32, flag: bool) {
 pub fn ee_screens_update_land_continents() {
     use ee_sim::units::uu_cloak::game::ee_units_ck_body;
     // SAFETY: the units' cloak body's op with no arguments
-    unsafe { ee_units_ck_body(ee_sim::units::uu_cloak::EE_UNITS_CK_DO_UPDATE_LAND_CONTINENTS, 0, 0, 0, 0) };
+    ee_units_ck_body(ee_sim::units::uu_cloak::EE_UNITS_CK_DO_UPDATE_LAND_CONTINENTS, 0, 0, 0, 0);
 }

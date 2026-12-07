@@ -16,7 +16,6 @@ use crate::units::uc_produce::*;
 use ee_base::math::transform::RotationOrder;
 use ee_base::math::types::GeTransformation;
 use ee_base::math::um::{floor, um_arctan2};
-use std::os::raw::c_long;
 
 // ---- the statements (from 420)
 /// `unit->GetAnimation()`
@@ -420,8 +419,8 @@ pub fn turn_turrets<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
         if complex != 0 {
             s.point(EE_UNITS_UC_LOCATION, complex, 0, 0, &mut target);
         } else {
-            target[0] = s.a(EE_UNITS_UC_UNIT_TILE_X, attacked) as c_long as f32;
-            target[1] = s.a(EE_UNITS_UC_UNIT_TILE_Y, attacked) as c_long as f32;
+            target[0] = s.a(EE_UNITS_UC_UNIT_TILE_X, attacked) as i32 as f32;
+            target[1] = s.a(EE_UNITS_UC_UNIT_TILE_Y, attacked) as i32 as f32;
         }
     } else {
         s.point(EE_UNITS_UC_GOAL_LOCATION, goal, 0, 0, &mut target);
@@ -432,9 +431,9 @@ pub fn turn_turrets<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
 /// `UpdateTrail(unit)`: the trail timer counted down; the class's trail effect each time it runs out.
 pub fn update_trail<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
     let mut s = S { h, class, unit };
-    let time = s.s(EE_UNITS_UC_TRAIL_TIMER) as c_long;
+    let time = s.s(EE_UNITS_UC_TRAIL_TIMER) as i32;
     if time > 0 {
-        let mut left = time.wrapping_sub(s.s(EE_UNITS_UC_TICK_MS) as c_long);
+        let mut left = time.wrapping_sub(s.s(EE_UNITS_UC_TICK_MS) as i32);
         if left < 0 {
             left = 0;
         }
@@ -456,14 +455,14 @@ pub fn update_ripples<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
     if terrain != TERRAIN_DEEP_WATER && terrain != TERRAIN_SHALLOW_WATER {
         return;
     }
-    let time = s.s(EE_UNITS_UC_WAKE_TIMER) as c_long;
+    let time = s.s(EE_UNITS_UC_WAKE_TIMER) as i32;
     let progress = s.float(EE_UNITS_UC_GET_VELOCITY, 0, 0);
     let rate = s.float(EE_UNITS_UC_INVERSE_MAX_VELOCITY, 0, 0) * progress;
     let maximum = s.s(EE_UNITS_UC_RIPPLE_TIME2) as u32;
     let time1 = s.s(EE_UNITS_UC_RIPPLE_TIME1) as u32;
     if (time as f32) < maximum as f32 - maximum.wrapping_sub(time1) as f32 * rate {
-        let new_time = time.wrapping_add(s.s(EE_UNITS_UC_TICK_MS) as c_long);
-        if s.s(EE_UNITS_UC_WAKE_TIMER) as c_long != new_time {
+        let new_time = time.wrapping_add(s.s(EE_UNITS_UC_TICK_MS) as i32);
+        if s.s(EE_UNITS_UC_WAKE_TIMER) as i32 != new_time {
             s.b(EE_UNITS_UC_SET_WAKE_TIMER, new_time as i64);
         }
     } else {
@@ -569,10 +568,10 @@ pub fn region<H: UcHost + UcRegions + ?Sized>(h: &mut H, class: u64, simple: u64
             return;
         }
         table = s.s(EE_UNITS_UC_UNIT_REGIONS) as u64;
-        tile = (s.a(EE_UNITS_UC_UNIT_TILE_X, simple) as c_long, s.a(EE_UNITS_UC_UNIT_TILE_Y, simple) as c_long);
+        tile = (s.a(EE_UNITS_UC_UNIT_TILE_X, simple) as i32, s.a(EE_UNITS_UC_UNIT_TILE_Y, simple) as i32);
         complex = s.a(EE_UNITS_UC_COMPLEX_OF, simple) as u64;
     }
-    let size = h.regions_size(table) as c_long;
+    let size = h.regions_size(table) as i32;
     let (x, y) = (tile.0.wrapping_div(size) as u32, tile.1.wrapping_div(size) as u32);
     if add {
         h.regions_add(table, x, y, complex);
@@ -645,22 +644,20 @@ mod game {
     use crate::combat::regions::EeCombatUnitRegions;
     use crate::units::uc_body::game::Game;
 
-    fn table_of(table: u64) -> *mut EeCombatUnitRegions {
-        table as usize as *mut EeCombatUnitRegions
+    fn with_table<R>(table: u64, f: impl FnOnce(&mut EeCombatUnitRegions) -> R) -> R {
+        // SAFETY: the map's live region table
+        f(unsafe { &mut *(table as usize as *mut EeCombatUnitRegions) })
     }
 
     impl UcRegions for Game {
         fn regions_size(&mut self, table: u64) -> i64 {
-            // SAFETY: the map's live region table
-            i64::from(unsafe { &*table_of(table) }.size())
+            i64::from(with_table(table, |t| t.size()))
         }
         fn regions_add(&mut self, table: u64, x: u32, y: u32, unit: u64) {
-            // SAFETY: as regions_size
-            unsafe { &mut *table_of(table) }.add(x, y, unit)
+            with_table(table, |t| t.add(x, y, unit))
         }
         fn regions_remove(&mut self, table: u64, x: u32, y: u32, unit: u64) {
-            // SAFETY: as regions_size
-            unsafe { &mut *table_of(table) }.remove(x, y, unit)
+            with_table(table, |t| t.remove(x, y, unit))
         }
     }
 }

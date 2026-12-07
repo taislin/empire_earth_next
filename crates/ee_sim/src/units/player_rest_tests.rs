@@ -73,10 +73,10 @@ impl RestHost for World {
     fn on_tile(&mut self, _: u64) -> bool {
         self.on_tile
     }
-    fn tile(&mut self, _: u64) -> (c_long, c_long) {
+    fn tile(&mut self, _: u64) -> (i32, i32) {
         (3, 4)
     }
-    fn influence(&mut self, _: u64) -> c_long {
+    fn influence(&mut self, _: u64) -> i32 {
         1
     }
     fn pg_reference(&mut self, g: u64) {
@@ -91,7 +91,7 @@ impl RestHost for World {
     fn pg_points(&mut self, _: u64) -> Vec<u64> {
         self.points.clone()
     }
-    fn class_size_type(&mut self, _: u64) -> (c_long, c_long) {
+    fn class_size_type(&mut self, _: u64) -> (i32, i32) {
         (2, 5)
     }
     fn complex_of(&mut self, u: u64) -> u64 {
@@ -104,23 +104,23 @@ impl RestHost for World {
         self.refs.push(('r', bounds[2] as u64));
         units.extend_from_slice(&self.rect_units);
     }
-    fn block_ring(&mut self, _: c_long, _: c_long, _: c_long, tiles: &mut Vec<[i32; 2]>) {
+    fn block_ring(&mut self, _: i32, _: i32, _: i32, tiles: &mut Vec<[i32; 2]>) {
         self.refs.push(('b', 0));
         tiles.clone_from(&self.ring);
     }
     fn herd_units(&mut self, _: u64) -> Vec<u64> {
         self.herd_units.clone()
     }
-    fn can_stand_on(&mut self, x: c_long, _: c_long, _: u64) -> bool {
+    fn can_stand_on(&mut self, x: i32, _: i32, _: u64) -> bool {
         x != 9
     }
     fn movable(&mut self, u: u64) -> bool {
         u != 0x66
     }
-    fn loaded_media_classes(&mut self, _: u64) -> Vec<c_long> {
+    fn loaded_media_classes(&mut self, _: u64) -> Vec<i32> {
         vec![31, 32]
     }
-    fn epoch_range(&mut self, _: u64) -> (c_long, c_long) {
+    fn epoch_range(&mut self, _: u64) -> (i32, i32) {
         (2, 9)
     }
     fn reset_tech_tree(&mut self, _: u64) {
@@ -440,10 +440,10 @@ fn only_own_units_repatrol() {
 
 #[test]
 fn a_color_and_its_shade() {
-    let (mut color, mut shade) = ([0f32; 3], [1f32; 3]);
-    unsafe { ee_units_player_set_color(&mut color, &mut shade, &[1.0, 0.5, 0.25]) };
-    assert_eq!(color, [1.0, 0.5, 0.25]);
-    assert_eq!(shade, [1.0f32 * 0.6, 0.5 * 0.6, 0.25 * 0.6]);
+    let (mut color, mut shade) = (ee_base::math::types::GeColor::default(), ee_base::math::types::GeColor::default());
+    set_player_color(&mut color, &mut shade, [1.0, 0.5, 0.25]);
+    assert_eq!([color.red, color.green, color.blue], [1.0, 0.5, 0.25]);
+    assert_eq!([shade.red, shade.green, shade.blue], [1.0f32 * 0.6, 0.5 * 0.6, 0.25 * 0.6]);
 }
 
 #[test]

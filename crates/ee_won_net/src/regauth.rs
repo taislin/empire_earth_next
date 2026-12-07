@@ -89,7 +89,6 @@ pub const EE_WON_REGAUTH_COMMUNITY: i32 = 2;
 pub const EE_WON_REGAUTH_PASSWORD: i32 = 3;
 
 /// One text argument of `ee_won_regauth_write`.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeWonRegAuthText {
     pub data: *const u8,

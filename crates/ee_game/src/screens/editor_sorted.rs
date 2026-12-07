@@ -13,7 +13,6 @@ pub(crate) use live::*;
 
 #[cfg(not(test))]
 mod live {
-    use core::ffi::{c_long, c_ulong};
     use std::sync::Mutex;
 
     use ee_sim::units::msvc_sort;
@@ -21,8 +20,8 @@ mod live {
     use crate::screens::editor_setnx::*;
     use crate::screens::editor_trigx::*;
 
-    static TYPES: Mutex<Vec<c_ulong>> = Mutex::new(Vec::new());
-    static TECHS: Mutex<Vec<c_long>> = Mutex::new(Vec::new());
+    static TYPES: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+    static TECHS: Mutex<Vec<i32>> = Mutex::new(Vec::new());
     static TERRAINS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
     fn with<T, R>(list: &Mutex<Vec<T>>, f: impl FnOnce(&mut Vec<T>) -> R) -> R {
@@ -44,7 +43,7 @@ mod live {
                 0
             }),
             EE_SCREENS_SEOBX_TYPES_PUSH => with(&TYPES, |v| {
-                v.push(i[0] as c_ulong);
+                v.push(i[0] as u32);
                 0
             }),
             EE_SCREENS_SEOBX_TYPES_SORT => {
@@ -81,7 +80,7 @@ mod live {
                 0
             }
             EE_SCREENS_SEETX_TECHS_PUSH => with(&TECHS, |v| {
-                v.push(i[0] as u32 as c_ulong as c_long);
+                v.push(i[0] as u32 as u32 as i32);
                 0
             }),
             EE_SCREENS_SEETX_TECHS_COUNT => with(&TECHS, |v| v.len() as i32),
@@ -113,7 +112,7 @@ mod live {
             }),
             EE_SCREENS_SETNX_T_PUSH => {
                 // `EETerrainTable::Get(i0)` (its record at its address)
-                let t = ee_data::db_tables::terrains().at(i[0] as c_ulong as usize)
+                let t = ee_data::db_tables::terrains().at(i[0] as u32 as usize)
                     as *const ee_data::tables::EeDataTerrainFields;
                 // SAFETY: a loaded terrain's record (its first base)
                 let t = if t.is_null() || unsafe { (*t).mID } < 0 { 0 } else { t as usize };

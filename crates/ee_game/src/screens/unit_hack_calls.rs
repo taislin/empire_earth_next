@@ -2,8 +2,6 @@
 //! host cases, UI lane rounds 10 and 16): the class list, the object combo box (its first selection without its
 //! change event), the lists' selections, the keys, the place and load messages and the point under the mouse.
 
-use core::ffi::c_ulong;
-
 use crate::screens::game_cpp::{
     Cpp, EeScreensShimOut as Out, EeScreensShimText as Text, EeScreensShimULongOut as ULongOut,
 };
@@ -59,17 +57,17 @@ impl<C: Cpp + ?Sized> UnitHackHost for FormHost<'_, C> {
         }
     }
     fn combo_selection(&mut self) -> Option<u32> {
-        let mut selection: c_ulong = 0;
+        let mut selection: u32 = 0;
         self.c.uh_combo_selection(self.form, ULongOut::of(&mut selection));
-        Some(selection as u32).filter(|&s| s != u32::MAX)
+        Some(selection).filter(|&s| s != u32::MAX)
     }
     fn list_selection(&mut self, list: HackList, selection: &mut u32) -> i32 {
-        let mut chosen = *selection as c_ulong;
+        let mut chosen = *selection;
         let result = match list {
             HackList::Objects => self.c.uh_object_list_selection(self.form, ULongOut::of(&mut chosen)),
             HackList::Players => self.c.uh_player_list_selection(self.form, ULongOut::of(&mut chosen)),
         };
-        *selection = chosen as u32;
+        *selection = chosen;
         result
     }
     fn has_tile(&mut self, point: [f32; 2]) -> bool {

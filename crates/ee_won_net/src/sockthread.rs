@@ -6,77 +6,49 @@
 //! `mInSocketThread`). The behaviour is `golden_asyncop.txt`'s socket thread lines, recorded over the C++ class.
 
 use std::cell::UnsafeCell;
-use std::ffi::{c_long, c_void};
+use std::ffi::c_void;
+use std::sync::{Arc, Mutex};
 
 use crate::asyncop::{socket_op_finishes, socket_pump_wait, OpHandle, OpSet};
 use crate::platlock::PlatLock;
+use crate::rc::WonObj;
 use crate::status::*;
 
-/// A C++ call on a socket op (`SocketOp*`).
-pub type EeWonSocketOpFn = Option<unsafe extern "C" fn(op: *mut c_void)>;
-
-/// What the socket thread calls back in the C++. One static table serves every socket thread.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct EeWonSocketOpHooks {
+/// Host callbacks for [`EeWonSocketThread`].
+pub trait SocketOpHost: Send + Sync {
     /// `op->GetStatus()`
-    pub status: Option<unsafe extern "C" fn(op: *mut c_void) -> c_long>,
+    fn status(&self, op: WonObj) -> Status;
     /// the virtual `op->Continue()`
-    pub continue_op: Option<unsafe extern "C" fn(op: *mut c_void) -> c_long>,
+    fn continue_op(&self, op: WonObj) -> Status;
     /// `op->Finish(status)`
-    pub finish: Option<unsafe extern "C" fn(op: *mut c_void, status: c_long)>,
+    fn finish(&self, op: WonObj, status: Status);
     /// `op->mInSocketThread = on`
-    pub set_in_thread: Option<unsafe extern "C" fn(op: *mut c_void, on: bool)>,
+    fn set_in_thread(&self, op: WonObj, on: bool);
     /// `op->AddRef()`, `op->Release()`, `op->Kill(true)`
-    pub add_ref: EeWonSocketOpFn,
-    pub release: EeWonSocketOpFn,
-    pub kill: EeWonSocketOpFn,
+    fn add_ref(&self, op: WonObj);
+    fn release(&self, op: WonObj);
+    fn kill(&self, op: WonObj);
 }
 
-impl EeWonSocketOpHooks {
-    fn status(&self, op: OpHandle) -> Status {
-        // SAFETY: the hooks' contract: `op` is a live op
-        self.status.map_or(WS_NONE, |h| unsafe { h(op as *mut c_void) } as Status)
-    }
-
-    fn call(&self, hook: EeWonSocketOpFn, op: OpHandle) {
-        if let Some(h) = hook {
-            // SAFETY: the hooks' contract
-            unsafe { h(op as *mut c_void) };
+/// `SocketThread::DoOp`: a pending op is continued and finished unless it still waits; true once it is done.
+fn do_op(host: &dyn SocketOpHost, op: WonObj) -> bool {
+    if host.status(op) == WS_PENDING {
+        let s = host.continue_op(op);
+        if socket_op_finishes(s) {
+            host.set_in_thread(op, false);
+            host.finish(op, s);
         }
     }
-
-    fn set_in_thread(&self, op: OpHandle, on: bool) {
-        if let Some(h) = self.set_in_thread {
-            // SAFETY: the hooks' contract
-            unsafe { h(op as *mut c_void, on) };
-        }
+    if host.status(op) != WS_PENDING {
+        host.set_in_thread(op, false);
+        return true;
     }
-
-    /// `SocketThread::DoOp`: a pending op is continued and finished unless it still waits; true once it is done.
-    pub fn do_op(&self, op: OpHandle) -> bool {
-        if self.status(op) == WS_PENDING {
-            // SAFETY: the hooks' contract
-            let s = self.continue_op.map_or(WS_SUCCESS, |h| unsafe { h(op as *mut c_void) } as Status);
-            if socket_op_finishes(s) {
-                self.set_in_thread(op, false);
-                if let Some(h) = self.finish {
-                    // SAFETY: the hooks' contract
-                    unsafe { h(op as *mut c_void, s as c_long) };
-                }
-            }
-        }
-        if self.status(op) != WS_PENDING {
-            self.set_in_thread(op, false);
-            return true;
-        }
-        false
-    }
+    false
 }
 
 /// `SocketThreadSimple`'s op set and lock (the base's `mDataCrit`).
 pub struct EeWonSocketThread {
-    hooks: &'static EeWonSocketOpHooks,
+    host: &'static dyn SocketOpHost,
     lock: PlatLock,
     ops: UnsafeCell<OpSet>,
 }
@@ -85,8 +57,8 @@ pub struct EeWonSocketThread {
 unsafe impl Send for EeWonSocketThread {}
 
 impl EeWonSocketThread {
-    pub fn new(hooks: &'static EeWonSocketOpHooks) -> EeWonSocketThread {
-        EeWonSocketThread { hooks, lock: PlatLock::new(), ops: UnsafeCell::new(OpSet::new()) }
+    pub fn new(host: &'static dyn SocketOpHost) -> EeWonSocketThread {
+        EeWonSocketThread { host, lock: PlatLock::new(), ops: UnsafeCell::new(OpSet::new()) }
     }
 
     #[allow(clippy::mut_from_ref)]
@@ -98,19 +70,21 @@ impl EeWonSocketThread {
     /// `AddSocketOp`: held with a reference (once), marked in the thread.
     pub fn add(&self, op: OpHandle) {
         let _held = self.lock.hold();
+        let obj = WonObj::from_addr(op);
         if self.ops().insert(op) {
-            self.hooks.call(self.hooks.add_ref, op);
+            self.host.add_ref(obj);
         }
-        self.hooks.set_in_thread(op, true);
+        self.host.set_in_thread(obj, true);
     }
 
     /// `RemoveSocketOp`: no longer held nor marked.
     pub fn remove(&self, op: OpHandle) {
         let _held = self.lock.hold();
+        let obj = WonObj::from_addr(op);
         let held = self.ops().remove(op);
-        self.hooks.set_in_thread(op, false);
+        self.host.set_in_thread(obj, false);
         if held {
-            self.hooks.call(self.hooks.release, op);
+            self.host.release(obj);
         }
     }
 
@@ -121,8 +95,9 @@ impl EeWonSocketThread {
             let _held = self.lock.hold();
             let snapshot = self.ops().snapshot();
             for op in snapshot {
-                if self.hooks.do_op(op) && self.ops().remove(op) {
-                    self.hooks.call(self.hooks.release, op);
+                let obj = WonObj::from_addr(op);
+                if do_op(self.host, obj) && self.ops().remove(op) {
+                    self.host.release(obj);
                 }
             }
         }
@@ -136,8 +111,9 @@ impl EeWonSocketThread {
             self.ops().take_all()
         };
         for op in ops {
-            self.hooks.call(self.hooks.kill, op);
-            self.hooks.call(self.hooks.release, op);
+            let obj = WonObj::from_addr(op);
+            self.host.kill(obj);
+            self.host.release(obj);
         }
     }
 
@@ -196,18 +172,22 @@ pub struct EeWonApiSocketThread {
     single: std::sync::atomic::AtomicBool,
 }
 
+// SAFETY: `ops` is synchronized by its `PlatLock`, `thread` by atomics and its `PlatSignal`, and `single` is atomic.
+unsafe impl Sync for EeWonApiSocketThread {}
+
 impl EeWonApiSocketThread {
     /// `new SocketThreadSimple`: on its own thread (not single-threaded), no ops; its thread made, not started.
-    pub fn new() -> *mut EeWonApiSocketThread {
-        let mut boxed = Box::new(EeWonApiSocketThread {
+    pub fn new() -> Arc<EeWonApiSocketThread> {
+        let mut arc = Arc::new(EeWonApiSocketThread {
             ops: EeWonSocketThread::new(&crate::cppcore::NATIVE_SOCKET_THREAD),
             thread: None,
             single: std::sync::atomic::AtomicBool::new(false),
         });
-        let p: *mut EeWonApiSocketThread = &mut *boxed;
-        let body = crate::thread::EeWonThreadBody { run: Some(api_socket_run), destroy: None, context: p.cast() };
-        boxed.thread = Some(Box::new(crate::thread::EeWonThread::new(body)));
-        Box::into_raw(boxed)
+        let p: *const EeWonApiSocketThread = Arc::as_ptr(&arc);
+        let body =
+            crate::thread::EeWonThreadBody { run: Some(api_socket_run), destroy: None, context: p.cast_mut().cast() };
+        Arc::get_mut(&mut arc).expect("unique Arc").thread = Some(Box::new(crate::thread::EeWonThread::new(body)));
+        arc
     }
 
     fn thread(&self) -> &crate::thread::EeWonThread {
@@ -229,7 +209,7 @@ impl EeWonApiSocketThread {
 }
 
 /// `SocketThreadSimple::ThreadFunc`: pumps with a 20 ms wait until the thread is stopped.
-unsafe extern "C" fn api_socket_run(context: *mut c_void) {
+unsafe fn api_socket_run(context: *mut c_void) {
     // SAFETY: the body's context is the live object (its thread stops before it is freed)
     let t = unsafe { &*(context as *const EeWonApiSocketThread) };
     while !t.thread().is_stopped() {
@@ -237,62 +217,81 @@ unsafe extern "C" fn api_socket_run(context: *mut c_void) {
     }
 }
 
-fn api_sock<'a>(thread: *mut c_void) -> &'a EeWonApiSocketThread {
-    // SAFETY: the core's socket thread is one this table made (ee_won_api_socket_hooks' contract)
-    unsafe { &*(thread as *const EeWonApiSocketThread) }
-}
-unsafe extern "C" fn api_socket_new() -> *mut c_void {
-    EeWonApiSocketThread::new().cast()
-}
-unsafe extern "C" fn api_socket_delete(thread: *mut c_void) {
-    if !thread.is_null() {
-        // SAFETY: made by `api_socket_new`, deleted once
-        drop(unsafe { Box::from_raw(thread as *mut EeWonApiSocketThread) });
-    }
-}
-unsafe extern "C" fn api_socket_set_single(thread: *mut c_void, on: bool) {
-    api_sock(thread).single.store(on, std::sync::atomic::Ordering::SeqCst);
-}
-/// `NeedThread()`: always (SocketThread's).
-unsafe extern "C" fn api_socket_need_thread(_thread: *mut c_void) -> bool {
-    true
-}
-unsafe extern "C" fn api_socket_start(thread: *mut c_void) {
-    // SAFETY: the object's boxed thread stays at its address while it runs
-    unsafe { api_sock(thread).thread().start() }
-}
-unsafe extern "C" fn api_socket_stop(thread: *mut c_void, wait: bool) {
-    api_sock(thread).thread().stop(wait);
-}
-unsafe extern "C" fn api_socket_wait_for_stop(thread: *mut c_void) {
-    api_sock(thread).thread().wait_for_stop();
-}
-unsafe extern "C" fn api_socket_purge(thread: *mut c_void) {
-    api_sock(thread).ops.purge();
-}
-unsafe extern "C" fn api_socket_pump(thread: *mut c_void, wait: u32) {
-    api_sock(thread).pump(wait);
-}
-unsafe extern "C" fn api_socket_add(thread: *mut c_void, op: *mut c_void) {
-    api_sock(thread).ops.add(op as OpHandle);
-}
-unsafe extern "C" fn api_socket_remove(thread: *mut c_void, op: *mut c_void) {
-    api_sock(thread).ops.remove(op as OpHandle);
+static API_SOCKETS: Mutex<Vec<(usize, Arc<EeWonApiSocketThread>)>> = Mutex::new(Vec::new());
+
+fn api_sock(id: usize) -> Option<Arc<EeWonApiSocketThread>> {
+    let list = API_SOCKETS.lock().unwrap_or_else(|e| e.into_inner());
+    list.iter().find(|(k, _)| *k == id).map(|(_, v)| Arc::clone(v))
 }
 
-static API_SOCKET_HOOKS: crate::apicore::EeWonApiHooks = crate::apicore::EeWonApiHooks {
-    socket_new: Some(api_socket_new),
-    socket_delete: Some(api_socket_delete),
-    socket_set_single: Some(api_socket_set_single),
-    socket_need_thread: Some(api_socket_need_thread),
-    socket_start: Some(api_socket_start),
-    socket_stop: Some(api_socket_stop),
-    socket_wait_for_stop: Some(api_socket_wait_for_stop),
-    socket_purge: Some(api_socket_purge),
-    socket_pump: Some(api_socket_pump),
-    socket_add: Some(api_socket_add),
-    socket_remove: Some(api_socket_remove),
-};
+struct NativeApiSocketHost;
+
+impl crate::apicore::ApiSocketHost for NativeApiSocketHost {
+    fn new_socket(&self) -> usize {
+        let t = EeWonApiSocketThread::new();
+        let id = Arc::as_ptr(&t) as usize;
+        API_SOCKETS.lock().unwrap_or_else(|e| e.into_inner()).push((id, t));
+        id
+    }
+    fn delete(&self, id: usize) {
+        if id != 0 {
+            let mut list = API_SOCKETS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(pos) = list.iter().position(|(k, _)| *k == id) {
+                let (_, t) = list.swap_remove(pos);
+                drop(list);
+                drop(t);
+            }
+        }
+    }
+    fn set_single(&self, id: usize, on: bool) {
+        if let Some(t) = api_sock(id) {
+            t.single.store(on, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    fn need_thread(&self, _id: usize) -> bool {
+        true
+    }
+    fn start(&self, id: usize) {
+        if let Some(t) = api_sock(id) {
+            // SAFETY: the object's boxed thread stays at its address while it runs
+            unsafe { t.thread().start() };
+        }
+    }
+    fn stop(&self, id: usize, wait: bool) {
+        if let Some(t) = api_sock(id) {
+            t.thread().stop(wait);
+        }
+    }
+    fn wait_for_stop(&self, id: usize) {
+        if let Some(t) = api_sock(id) {
+            t.thread().wait_for_stop();
+        }
+    }
+    fn purge(&self, id: usize) {
+        if let Some(t) = api_sock(id) {
+            t.ops.purge();
+        }
+    }
+    fn pump(&self, id: usize, wait: u32) {
+        if let Some(t) = api_sock(id) {
+            t.pump(wait);
+        }
+    }
+    fn add(&self, id: usize, op: OpHandle) {
+        if let Some(t) = api_sock(id) {
+            t.ops.add(op);
+        }
+    }
+    fn remove(&self, id: usize, op: OpHandle) {
+        if let Some(t) = api_sock(id) {
+            t.ops.remove(op);
+        }
+    }
+}
+
+static API_SOCKET_HOST: NativeApiSocketHost = NativeApiSocketHost;
+
+static API_SOCKET_HOOKS: crate::apicore::EeWonApiHooks = crate::apicore::EeWonApiHooks { host: &API_SOCKET_HOST };
 
 /// The core's socket thread table (`WONAPICore`'s): the library's own socket thread, [`EeWonApiSocketThread`].
 /// A socket thread set on a core with this table (`ee_won_api_set_socket_thread`) must be one it made.
@@ -322,48 +321,46 @@ mod tests {
         OPS.with(|o| o.borrow_mut().insert(id, (status, script.to_vec())));
     }
 
-    unsafe extern "C" fn status(op: *mut c_void) -> c_long {
-        OPS.with(|o| o.borrow()[&(op as usize)].0) as c_long
-    }
-    unsafe extern "C" fn continue_op(op: *mut c_void) -> c_long {
-        let s = OPS.with(|o| {
-            let mut o = o.borrow_mut();
-            let e = o.get_mut(&(op as usize)).unwrap();
-            if e.1.is_empty() {
-                WS_SUCCESS
-            } else {
-                e.1.remove(0)
-            }
-        });
-        log(format!("continue {} {}", op as usize, s));
-        s as c_long
-    }
-    unsafe extern "C" fn finish(op: *mut c_void, s: c_long) {
-        OPS.with(|o| o.borrow_mut().get_mut(&(op as usize)).unwrap().0 = s as Status);
-        log(format!("finish {} {}", op as usize, s));
-    }
-    unsafe extern "C" fn set_in_thread(op: *mut c_void, on: bool) {
-        log(format!("in {} {}", op as usize, on as u8));
-    }
-    unsafe extern "C" fn add_ref(op: *mut c_void) {
-        log(format!("ref+ {}", op as usize));
-    }
-    unsafe extern "C" fn release(op: *mut c_void) {
-        log(format!("ref- {}", op as usize));
-    }
-    unsafe extern "C" fn kill(op: *mut c_void) {
-        log(format!("kill {}", op as usize));
+    struct FakeSocketOpHost;
+
+    impl SocketOpHost for FakeSocketOpHost {
+        fn status(&self, op: WonObj) -> Status {
+            OPS.with(|o| o.borrow()[&op.addr()].0)
+        }
+        fn continue_op(&self, op: WonObj) -> Status {
+            let id = op.addr();
+            let s = OPS.with(|o| {
+                let mut o = o.borrow_mut();
+                let e = o.get_mut(&id).unwrap();
+                if e.1.is_empty() {
+                    WS_SUCCESS
+                } else {
+                    e.1.remove(0)
+                }
+            });
+            log(format!("continue {id} {s}"));
+            s
+        }
+        fn finish(&self, op: WonObj, s: Status) {
+            let id = op.addr();
+            OPS.with(|o| o.borrow_mut().get_mut(&id).unwrap().0 = s);
+            log(format!("finish {id} {s}"));
+        }
+        fn set_in_thread(&self, op: WonObj, on: bool) {
+            log(format!("in {} {}", op.addr(), on as u8));
+        }
+        fn add_ref(&self, op: WonObj) {
+            log(format!("ref+ {}", op.addr()));
+        }
+        fn release(&self, op: WonObj) {
+            log(format!("ref- {}", op.addr()));
+        }
+        fn kill(&self, op: WonObj) {
+            log(format!("kill {}", op.addr()));
+        }
     }
 
-    static HOOKS: EeWonSocketOpHooks = EeWonSocketOpHooks {
-        status: Some(status),
-        continue_op: Some(continue_op),
-        finish: Some(finish),
-        set_in_thread: Some(set_in_thread),
-        add_ref: Some(add_ref),
-        release: Some(release),
-        kill: Some(kill),
-    };
+    static HOOKS: FakeSocketOpHost = FakeSocketOpHost;
 
     #[test]
     fn pump_continues_in_address_order_and_drops_the_finished() {
@@ -418,26 +415,23 @@ mod tests {
 
     #[test]
     fn the_api_socket_thread_starts_pumps_stops_and_is_deleted() {
-        // SAFETY: the table's own calls on the thread it makes (no ops: the core table is not reached)
-        unsafe {
-            let h = &*ee_won_api_socket_hooks();
-            let t = h.socket_new.unwrap()();
-            assert!(!api_sock(t).single_threaded());
-            h.socket_set_single.unwrap()(t, true);
-            assert!(api_sock(t).single_threaded());
-            assert!(h.socket_need_thread.unwrap()(t));
-            assert!(!api_sock(t).thread().is_running());
-            h.socket_start.unwrap()(t);
-            assert!(api_sock(t).thread().is_running());
-            h.socket_pump.unwrap()(t, 0);
-            h.socket_purge.unwrap()(t);
-            h.socket_stop.unwrap()(t, true);
-            assert!(!api_sock(t).thread().is_running());
-            assert!(api_sock(t).thread().is_stopped());
-            h.socket_wait_for_stop.unwrap()(t);
-            assert_eq!(api_sock(t).ops.len(), 0);
-            h.socket_delete.unwrap()(t);
-            h.socket_delete.unwrap()(std::ptr::null_mut());
-        }
+        let h = API_SOCKET_HOOKS.host;
+        let t = h.new_socket();
+        assert!(!api_sock(t).unwrap().single_threaded());
+        h.set_single(t, true);
+        assert!(api_sock(t).unwrap().single_threaded());
+        assert!(h.need_thread(t));
+        assert!(!api_sock(t).unwrap().thread().is_running());
+        h.start(t);
+        assert!(api_sock(t).unwrap().thread().is_running());
+        h.pump(t, 0);
+        h.purge(t);
+        h.stop(t, true);
+        assert!(!api_sock(t).unwrap().thread().is_running());
+        assert!(api_sock(t).unwrap().thread().is_stopped());
+        h.wait_for_stop(t);
+        assert_eq!(api_sock(t).unwrap().ops.len(), 0);
+        h.delete(t);
+        h.delete(0);
     }
 }

@@ -10,8 +10,10 @@
 //! default button and the event goes through the C++ object.
 
 use crate::compmem as mem;
-use crate::handles::{self, HandleTable, Handled, StateCell as RefCell};
+use crate::handles::StateCell as RefCell;
 use std::ffi::c_void;
+use std::ops::Deref;
+use std::sync::Arc;
 
 use crate::ctobj::EeWonContainer;
 use crate::guictl::EeWonRect4;
@@ -92,18 +94,48 @@ pub struct EeWonDialog {
     st: RefCell<State>,
 }
 
-static DLG_TABLE: HandleTable<EeWonDialog> = HandleTable::new(14);
+/// Typed `Arc` handle to a live `EeWonDialog`.
+#[derive(Clone)]
+pub struct DlgRef(Arc<EeWonDialog>);
 
-impl Handled for EeWonDialog {
-    fn handle_table() -> &'static HandleTable<Self> {
-        &DLG_TABLE
+impl Deref for DlgRef {
+    type Target = EeWonDialog;
+    fn deref(&self) -> &EeWonDialog {
+        &self.0
+    }
+}
+
+impl DlgRef {
+    /// A new Rust Dialog for `component` over its container `ct`, registered for `component`.
+    pub fn new(component: *mut c_void, host: EeWonGuiHostFn, ct: isize) -> Self {
+        let arc = Arc::new(EeWonDialog::new(component, host, ct));
+        crate::registry::register_widget(component as usize, &arc, Some(crate::compkind::dlg_layer));
+        Self(arc)
+    }
+
+    /// `Dialog::Dialog` whole (R6 WON GUI round 36): the Rust dialog and the component's flags 0x118 (grab the
+    /// background, has focus, want focus).
+    pub fn make(component: *mut c_void, host: EeWonGuiHostFn, ct: isize) -> Self {
+        let made = Self::new(component, host, ct);
+        crate::compobj::comp().set_flags(component as isize, 0x118, true);
+        made
+    }
+
+    pub(crate) fn into_arc(self) -> Arc<EeWonDialog> {
+        self.0
+    }
+}
+
+impl Drop for EeWonDialog {
+    fn drop(&mut self) {
+        crate::registry::cleanup_dead::<EeWonDialog>(self.comp);
     }
 }
 
 impl EeWonDialog {
     /// The constructor's state: no drag (the original left the flag unset: false here), the drag allowed and kept in
     /// the root, Escape not ending the dialog (its result -1), no default button.
-    pub fn new(comp: *mut c_void, host: EeWonGuiHostFn, ct: *const EeWonContainer) -> Self {
+    pub fn new(comp: *mut c_void, host: EeWonGuiHostFn, ct: isize) -> Self {
         EeWonDialog {
             comp: comp as usize,
             host,
@@ -122,7 +154,7 @@ impl EeWonDialog {
         }
     }
     fn ct(&self) -> std::sync::Arc<EeWonContainer> {
-        handles::lookup::<EeWonContainer>(self.ct).expect("container outlives dialog")
+        crate::ctobj::by_id(self.ct as isize).expect("container outlives dialog")
     }
     fn me(&self) -> isize {
         self.comp as isize
@@ -356,46 +388,6 @@ impl EeWonDialog {
         }
         0
     }
-}
-
-/// A new Rust Dialog for the C++ `component` over its container's Rust object `ct`, its calls out through `host`.
-pub fn ee_won_dlg_new(component: *mut c_void, host: EeWonGuiHostFn, ct: *const EeWonContainer) -> *mut EeWonDialog {
-    let made = handles::insert(EeWonDialog::new(component, host, ct));
-    crate::registry::register(component, crate::registry::EeWonGuiKind::Dialog, made as *const std::ffi::c_void);
-    made
-}
-
-/// Safe internal free for a Rust Dialog handle.
-pub(crate) fn dlg_free(dlg: *mut EeWonDialog) {
-    if !dlg.is_null() {
-        crate::registry::unregister(dlg as *const std::ffi::c_void);
-        if let Some(d) = handles::remove::<EeWonDialog>(dlg as usize) {
-            d.destroy();
-        }
-    }
-}
-
-/// Safe internal call for a Rust Dialog handle.
-pub(crate) fn dlg_call(dlg: *const EeWonDialog, call: EeWonDlgCall, a: isize, b: isize, c: isize) -> isize {
-    handles::lookup::<EeWonDialog>(dlg as usize).map_or(0, |d| d.call(call, a, b, c))
-}
-
-/// `Dialog::Dialog` whole (R6 WON GUI round 36): the Rust dialog and the component's flags 0x118 (grab the
-/// background, has focus, want focus).
-pub fn ee_won_dlg_make(component: *mut c_void, host: EeWonGuiHostFn, ct: *const EeWonContainer) -> *mut EeWonDialog {
-    let made = ee_won_dlg_new(component, host, ct);
-    crate::compobj::comp().set_flags(component as isize, 0x118, true);
-    made
-}
-
-/// The destructor's statement (the default button released), then the object freed.
-pub fn ee_won_dlg_free(dlg: *mut EeWonDialog) {
-    dlg_free(dlg);
-}
-
-/// One of Dialog's methods (`EeWonDlgCall`).
-pub fn ee_won_dlg_call(dlg: *const EeWonDialog, call: EeWonDlgCall, a: isize, b: isize, c: isize) -> isize {
-    dlg_call(dlg, call, a, b, c)
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 //! platloop: the event pass against PlatWindowManager::GetNextEvent's statements (71c097464), and the out-parameter
 //! calls over a manager with a host that answers "the UI thread".
 use super::*;
-use crate::platwm::{ee_won_plat_wm_free, ee_won_plat_wm_new, EeWonPlatWmOp};
+use crate::platwm::{classic_color, EeWonPlatWmOp, PlatWmRef};
 use std::cell::RefCell;
 
 /// GetNextEvent as it was written in C++ (the same scripted steps, logged):
@@ -100,7 +100,7 @@ fn a_pass_runs_get_next_events_statements() {
     assert!(!ported(50, [7, 3], None, false, false).iter().any(|l| l.starts_with("sleep")));
 }
 
-extern "C" fn ui_host(_me: *mut c_void, op: EeWonPlatWmOp, _a: isize, _b: isize, _c: isize, _d: isize) -> isize {
+fn ui_host(_me: *mut c_void, op: EeWonPlatWmOp, _a: isize, _b: isize, _c: isize, _d: isize) -> isize {
     isize::from(op == EeWonPlatWmOp::IsUiThread)
 }
 
@@ -120,13 +120,13 @@ extern "C" fn nap(ms: u32) {
 
 #[test]
 fn the_sizes_the_screen_and_the_frame() {
-    let m = ee_won_plat_wm_new(std::ptr::null_mut(), Some(ui_host));
+    let m = PlatWmRef::new(std::ptr::null_mut(), Some(ui_host));
     let (mut w, mut h, mut r) = (-1, -1, [9i32; 4]);
-    plat_wm_call(m, C::SetSurfaceSize, 640, 480);
-    // SAFETY: a live manager and writable outs
+    m.call(C::SetSurfaceSize, 640, 480);
+    // SAFETY: writable outs
     unsafe {
-        ee_won_plat_wm_surface_size(m, &mut w, &mut h);
-        ee_won_plat_wm_screen_rect(m, r.as_mut_ptr());
+        ee_won_plat_wm_surface_size(&m, &mut w, &mut h);
+        ee_won_plat_wm_screen_rect(&m, r.as_mut_ptr());
     }
     assert_eq!((w, h), (640, 480));
     assert_eq!(r, [0, 0, 640, 480]);
@@ -135,31 +135,30 @@ fn the_sizes_the_screen_and_the_frame() {
     // SAFETY: as above
     let locked = unsafe {
         let [a, b, c, d, e] = &mut v;
-        ee_won_plat_wm_lock_frame_out(m, &mut px, a, b, c, d, e, &mut serial)
+        ee_won_plat_wm_lock_frame_out(&m, &mut px, a, b, c, d, e, &mut serial)
     };
     assert!(!locked);
     assert_eq!((px, v, serial), (std::ptr::null(), [-7; 5], 77));
     // a pass without a window system: the wait, the rest of the timeout slept, a frame composited
     let fns = EeWonPlatLoopFns { wait: no_event, now: clock, sleep: nap };
-    let wm = crate::wmobj::ee_won_wm_new(std::ptr::null_mut(), None);
+    let wm = crate::wmobj::WmRef::new(std::ptr::null_mut(), None);
     // SAFETY: both objects live
-    unsafe { ee_won_plat_wm_next_event(m, &fns, wm, None) };
+    unsafe { ee_won_plat_wm_next_event(&m, &fns, &wm, None) };
     let log = LOOP.with(|l| l.borrow().clone());
     assert_eq!(log.len(), 2, "{log:?}");
     assert!(log[0].starts_with("wait ") && log[1].starts_with("sleep "), "{log:?}");
     // SAFETY: as above
     let locked = unsafe {
         let [a, b, c, d, e] = &mut v;
-        ee_won_plat_wm_lock_frame_out(m, &mut px, a, b, c, d, e, &mut serial)
+        ee_won_plat_wm_lock_frame_out(&m, &mut px, a, b, c, d, e, &mut serial)
     };
     if locked {
         assert!(!px.is_null());
         assert_eq!((v[0], v[1], v[2], v[3], v[4]), (640, 480, 640 * 4, 640, 480));
         assert_ne!(serial, 77);
-        plat_wm_call(m, C::UnlockFrame, 0, 0);
+        m.call(C::UnlockFrame, 0, 0);
     }
-    crate::wmobj::ee_won_wm_free(wm);
-    ee_won_plat_wm_free(m);
+    wm.release_all();
 }
 
 #[test]
@@ -171,8 +170,8 @@ fn the_classic_colours_fill_the_first_fifteen() {
     // the original's loop: `for (i = 0; Call(Classic, i) >= 0; i++) SetStandardColor(i, Call(Classic, i))`
     let mut o = [0xdead_beefu32; 17];
     let mut i = 0;
-    while plat_wm_call(std::ptr::null(), C::Classic, i, 0) >= 0 {
-        o[i as usize] = plat_wm_call(std::ptr::null(), C::Classic, i, 0) as u32;
+    while classic_color(i) >= 0 {
+        o[i as usize] = classic_color(i) as u32;
         i += 1;
     }
     assert_eq!(c, o);

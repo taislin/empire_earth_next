@@ -15,65 +15,59 @@
 
 use std::cell::UnsafeCell;
 use std::cmp::Ordering;
-use std::ffi::{c_long, c_void};
-use std::ptr::null;
+use std::ffi::c_void;
 
 use crate::ipobj::EeWonIpAddr;
+use crate::rc::WonObj;
 use crate::status::*;
 
 /// `WS_ServerReq_Recv`: a check asking for a new op for the sender.
 const WS_SERVER_REQ_RECV: Status = 100059;
 
-/// A C++ call on one object.
-pub type EeWonUdpFn = Option<unsafe extern "C" fn(object: *mut c_void)>;
-
-/// What the manager calls back in the C++. One static table serves every manager.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct EeWonUdpHooks {
+/// Host callbacks for [`EeWonUdpManager`].
+pub trait UdpHost: Send + Sync {
     /// any object's `AddRef()` / `Release()` (`RefCount*`)
-    pub ref_add: EeWonUdpFn,
-    pub ref_release: EeWonUdpFn,
+    fn ref_add(&self, object: WonObj);
+    fn ref_release(&self, object: WonObj);
     /// an op's `GetStatus()`, `GetCompletion()`, `SetCompletion(c)`, `RunAsync(t)`, `Kill(true)`, `Finish(s)`,
     /// `ForceFinish(s)`, `TimeLeft()`
-    pub op_status: Option<unsafe extern "C" fn(op: *mut c_void) -> c_long>,
-    pub op_completion: Option<unsafe extern "C" fn(op: *mut c_void) -> *mut c_void>,
-    pub op_set_completion: Option<unsafe extern "C" fn(op: *mut c_void, completion: *mut c_void)>,
-    pub op_run_async: Option<unsafe extern "C" fn(op: *mut c_void, timeout: c_long)>,
-    pub op_kill: EeWonUdpFn,
-    pub op_finish: Option<unsafe extern "C" fn(op: *mut c_void, status: c_long)>,
-    pub op_force_finish: Option<unsafe extern "C" fn(op: *mut c_void, status: c_long)>,
-    pub op_time_left: Option<unsafe extern "C" fn(op: *mut c_void) -> u32>,
-    /// a receive op's `mAddress` (a new value) and its store, its `SetMsg(bytes)`, and its virtual
-    /// `CheckMessage` over the datagram (`*threw` for a `ReadBufferException`)
-    pub recv_address: Option<unsafe extern "C" fn(op: *mut c_void) -> *mut EeWonIpAddr>,
-    pub recv_set_address: Option<unsafe extern "C" fn(op: *mut c_void, addr: *const EeWonIpAddr)>,
-    pub recv_set_msg: Option<unsafe extern "C" fn(op: *mut c_void, bytes: *mut c_void)>,
-    pub recv_check:
-        Option<unsafe extern "C" fn(op: *mut c_void, data: *const u8, length: usize, threw: *mut bool) -> c_long>,
-    /// `new UDPManagerRecvOp` (from `addr`, none for null), a reference taken
-    pub new_recv_op: Option<unsafe extern "C" fn(addr: *const EeWonIpAddr) -> *mut c_void>,
+    fn op_status(&self, op: WonObj) -> Status;
+    fn op_completion(&self, op: WonObj) -> WonObj;
+    fn op_set_completion(&self, op: WonObj, completion: WonObj);
+    fn op_run_async(&self, op: WonObj, timeout: i32);
+    fn op_kill(&self, op: WonObj);
+    fn op_finish(&self, op: WonObj, status: Status);
+    fn op_force_finish(&self, op: WonObj, status: Status);
+    fn op_time_left(&self, op: WonObj) -> u32;
+    /// a receive op's `mAddress` and its store, its `SetMsg(bytes)`, and its virtual `CheckMessage` over the
+    /// datagram (`None` for a `ReadBufferException`).
+    fn recv_address(&self, op: WonObj) -> EeWonIpAddr;
+    fn recv_set_address(&self, op: WonObj, addr: &EeWonIpAddr);
+    fn recv_set_msg(&self, op: WonObj, bytes: WonObj);
+    fn recv_check(&self, op: WonObj, data: &[u8]) -> Option<Status>;
+    /// `new UDPManagerRecvOp` (from `addr`, none for None), a reference taken
+    fn new_recv_op(&self, addr: Option<&EeWonIpAddr>) -> WonObj;
     /// `new QueueSocket(UDP)`, a reference taken; its `Kill()`, `SetBroadcast(on)`, `Fn2B0D90(port, false)`
-    pub socket_new: Option<unsafe extern "C" fn() -> *mut c_void>,
-    pub socket_kill: EeWonUdpFn,
-    pub socket_set_broadcast: Option<unsafe extern "C" fn(socket: *mut c_void, on: bool)>,
-    pub socket_bind: Option<unsafe extern "C" fn(socket: *mut c_void, port: i32) -> c_long>,
+    fn socket_new(&self) -> WonObj;
+    fn socket_kill(&self, socket: WonObj);
+    fn socket_set_broadcast(&self, socket: WonObj, on: bool);
+    fn socket_bind(&self, socket: WonObj, port: i32) -> Status;
     /// the repeat receive: `SetRepeatCompletion(ParamCompletion(StaticRecvCallback, manager))` and
     /// `SetRepeatOp(new RecvBytesFromOp(size))`
-    pub socket_repeat: Option<unsafe extern "C" fn(socket: *mut c_void, manager: *mut c_void, size: i32)>,
+    fn socket_repeat(&self, socket: WonObj, manager: WonObj, size: i32);
     /// `QueueOp(new SendBytesToOp(bytes, addr), -1)`
-    pub socket_send: Option<unsafe extern "C" fn(socket: *mut c_void, bytes: *mut c_void, addr: *const EeWonIpAddr)>,
+    fn socket_send(&self, socket: WonObj, bytes: WonObj, addr: &EeWonIpAddr);
 }
 
 #[derive(Default)]
 struct State {
-    socket: usize,
-    default_completion: usize,
-    auto_op: usize,
+    socket: WonObj,
+    default_completion: WonObj,
+    auto_op: WonObj,
     /// (id, op)
-    list: Vec<(u64, usize)>,
+    list: Vec<(u64, WonObj)>,
     /// (id, address, op), in the address's order
-    map: Vec<(u64, EeWonIpAddr, usize)>,
+    map: Vec<(u64, EeWonIpAddr, WonObj)>,
     list_cursor: Option<u64>,
     map_cursor: Option<u64>,
     next_id: u64,
@@ -82,9 +76,9 @@ struct State {
 
 /// `UDPManager`'s state and steps.
 pub struct EeWonUdpManager {
-    /// the C++ `UDPManager*` (the repeat completion's parameter)
-    manager: *mut c_void,
-    hooks: &'static EeWonUdpHooks,
+    /// the manager (the repeat completion's parameter)
+    manager: WonObj,
+    host: &'static dyn UdpHost,
     state: UnsafeCell<State>,
 }
 
@@ -94,8 +88,12 @@ unsafe impl Send for EeWonUdpManager {}
 
 impl EeWonUdpManager {
     /// `UDPManager()`: unbound, no ops, 1024-byte receives.
-    pub fn new(manager: *mut c_void, hooks: &'static EeWonUdpHooks) -> EeWonUdpManager {
-        EeWonUdpManager { manager, hooks, state: UnsafeCell::new(State { max_recv: 1024, ..State::default() }) }
+    pub fn new(manager: *mut c_void, host: &'static dyn UdpHost) -> EeWonUdpManager {
+        EeWonUdpManager {
+            manager: WonObj::of(manager),
+            host,
+            state: UnsafeCell::new(State { max_recv: 1024, ..State::default() }),
+        }
     }
 
     #[allow(clippy::mut_from_ref)]
@@ -104,52 +102,33 @@ impl EeWonUdpManager {
         unsafe { &mut *self.state.get() }
     }
 
-    fn call(&self, h: EeWonUdpFn, p: usize) {
-        if p != 0 {
-            if let Some(h) = h {
-                // SAFETY: the hooks' contract: a live object
-                unsafe { h(p as *mut c_void) };
-            }
+    fn hold(&self, p: WonObj) -> WonObj {
+        if !p.is_null() {
+            self.host.ref_add(p);
         }
-    }
-    fn hold(&self, p: usize) -> usize {
-        self.call(self.hooks.ref_add, p);
         p
     }
-    fn release(&self, p: usize) {
-        self.call(self.hooks.ref_release, p);
-    }
-    fn status(&self, op: usize) -> Status {
-        // SAFETY: the hooks' contract: a live op
-        self.hooks.op_status.map_or(WS_SUCCESS, |h| unsafe { h(op as *mut c_void) } as Status)
-    }
-    fn address(&self, op: usize) -> EeWonIpAddr {
-        match self.hooks.recv_address {
-            Some(h) => {
-                // SAFETY: the hooks' contract: a new value, owned from here
-                let a = unsafe { h(op as *mut c_void) };
-                if a.is_null() {
-                    EeWonIpAddr::default()
-                } else {
-                    // SAFETY: as above
-                    *unsafe { Box::from_raw(a) }
-                }
-            }
-            None => EeWonIpAddr::default(),
+    fn release(&self, p: WonObj) {
+        if !p.is_null() {
+            self.host.ref_release(p);
         }
     }
-    fn new_recv_op(&self, addr: Option<&EeWonIpAddr>) -> usize {
-        let a = addr.map_or(null(), |a| a as *const EeWonIpAddr);
-        // SAFETY: the hooks' contract: a new op with a reference
-        self.hooks.new_recv_op.map_or(0, |h| unsafe { h(a) } as usize)
+    fn status(&self, op: WonObj) -> Status {
+        self.host.op_status(op)
+    }
+    fn address(&self, op: WonObj) -> EeWonIpAddr {
+        self.host.recv_address(op)
+    }
+    fn new_recv_op(&self, addr: Option<&EeWonIpAddr>) -> WonObj {
+        self.host.new_recv_op(addr)
     }
 
     pub fn socket(&self) -> usize {
-        self.st().socket
+        self.st().socket.addr()
     }
     /// `mDefaultCompletion = completion`: the new one's reference first, then the old one's goes.
     pub fn set_default_completion(&self, completion: usize) {
-        let new = self.hold(completion);
+        let new = self.hold(WonObj::from_addr(completion));
         let old = std::mem::replace(&mut self.st().default_completion, new);
         self.release(old);
     }
@@ -158,22 +137,24 @@ impl EeWonUdpManager {
     /// emptied, the cursors at their ends.
     pub fn close(&self) {
         let s = self.st().socket;
-        if s == 0 {
+        if s.is_null() {
             return;
         }
-        self.call(self.hooks.socket_kill, s);
-        self.st().socket = 0;
+        self.host.socket_kill(s);
+        self.st().socket = WonObj::NULL;
         self.release(s);
         let auto = self.st().auto_op;
-        if auto != 0 {
-            self.call(self.hooks.op_kill, auto);
-            self.st().auto_op = 0;
+        if !auto.is_null() {
+            self.host.op_kill(auto);
+            self.st().auto_op = WonObj::NULL;
             self.release(auto);
         }
-        let list: Vec<usize> = self.st().list.iter().map(|e| e.1).collect();
-        let map: Vec<usize> = self.st().map.iter().map(|e| e.2).collect();
+        let list: Vec<WonObj> = self.st().list.iter().map(|e| e.1).collect();
+        let map: Vec<WonObj> = self.st().map.iter().map(|e| e.2).collect();
         for &op in list.iter().chain(map.iter()) {
-            self.call(self.hooks.op_kill, op);
+            if !op.is_null() {
+                self.host.op_kill(op);
+            }
         }
         let st = self.st();
         let list = std::mem::take(&mut st.list);
@@ -191,12 +172,12 @@ impl EeWonUdpManager {
     /// `SetAutoRecv`: on makes an auto-receive op when there is none; off drops it.
     pub fn set_auto_recv(&self, on: bool) {
         if on {
-            if self.st().auto_op == 0 {
+            if self.st().auto_op.is_null() {
                 let op = self.new_recv_op(None);
                 self.st().auto_op = op;
             }
         } else {
-            let old = std::mem::replace(&mut self.st().auto_op, 0);
+            let old = std::mem::replace(&mut self.st().auto_op, WonObj::NULL);
             self.release(old);
         }
     }
@@ -204,24 +185,24 @@ impl EeWonUdpManager {
     /// `QueueOp`: the default completion for an op without one; unbound, the op is run (when not pending) and
     /// killed; else the containers cleaned, the op filed by its address (or in the list), and run when not pending.
     pub fn queue_op(&self, op: usize, timeout: u32) {
-        let h = self.hooks;
-        // SAFETY (each hook call below): the hooks' contract: a live op
-        if h.op_completion.map_or(null(), |f| unsafe { f(op as *mut c_void) } as *const c_void).is_null() {
+        self.queue_op_obj(WonObj::from_addr(op), timeout);
+    }
+
+    fn queue_op_obj(&self, op: WonObj, timeout: u32) {
+        if self.host.op_completion(op).is_null() {
             let c = self.st().default_completion;
-            if let Some(f) = h.op_set_completion {
-                unsafe { f(op as *mut c_void, c as *mut c_void) };
-            }
+            self.host.op_set_completion(op, c);
         }
         let run = |m: &Self| {
             if m.status(op) != WS_PENDING {
-                if let Some(f) = h.op_run_async {
-                    unsafe { f(op as *mut c_void, timeout as i32 as c_long) };
-                }
+                m.host.op_run_async(op, timeout as i32);
             }
         };
-        if self.st().socket == 0 {
+        if self.st().socket.is_null() {
             run(self);
-            self.call(h.op_kill, op);
+            if !op.is_null() {
+                self.host.op_kill(op);
+            }
             return;
         }
         self.clean_ops();
@@ -243,11 +224,8 @@ impl EeWonUdpManager {
     /// `Send`: a datagram queued on the socket (nothing when unbound: the original used the null socket).
     pub fn send(&self, bytes: usize, addr: &EeWonIpAddr) {
         let s = self.st().socket;
-        if s != 0 {
-            if let Some(h) = self.hooks.socket_send {
-                // SAFETY: the hooks' contract: the live socket, the caller's bytes and value
-                unsafe { h(s as *mut c_void, bytes as *mut c_void, addr) };
-            }
+        if !s.is_null() {
+            self.host.socket_send(s, WonObj::from_addr(bytes), addr);
         }
     }
 
@@ -293,7 +271,7 @@ impl EeWonUdpManager {
                 self.st().list_cursor = self.st().list.first().map(|e| e.0);
                 break;
             };
-            let op = self.st().list.iter().find(|e| e.0 == id).map_or(0, |e| e.1);
+            let op = self.st().list.iter().find(|e| e.0 == id).map_or(WonObj::NULL, |e| e.1);
             let next = self.list_next(id);
             if self.status(op) != WS_PENDING {
                 let st = self.st();
@@ -309,7 +287,7 @@ impl EeWonUdpManager {
                 self.st().map_cursor = self.st().map.first().map(|e| e.0);
                 break;
             };
-            let op = self.st().map.iter().find(|e| e.0 == id).map_or(0, |e| e.2);
+            let op = self.st().map.iter().find(|e| e.0 == id).map_or(WonObj::NULL, |e| e.2);
             let next = self.map_next(id);
             if self.status(op) != WS_PENDING {
                 let st = self.st();
@@ -323,24 +301,13 @@ impl EeWonUdpManager {
     }
 
     /// An op's message check: `None` for a `ReadBufferException`.
-    fn check(&self, op: usize, data: &[u8]) -> Option<Status> {
-        let mut threw = false;
-        let s = self.hooks.recv_check.map_or(WS_SUCCESS, |h| {
-            // SAFETY: the hooks' contract: a live op and the datagram's bytes
-            unsafe { h(op as *mut c_void, data.as_ptr(), data.len(), &mut threw) as Status }
-        });
-        (!threw).then_some(s)
+    fn check(&self, op: WonObj, data: &[u8]) -> Option<Status> {
+        self.host.recv_check(op, data)
     }
 
-    fn deliver(&self, op: usize, bytes: usize, status: Status) {
-        if let Some(h) = self.hooks.recv_set_msg {
-            // SAFETY: the hooks' contract: a live op and the datagram
-            unsafe { h(op as *mut c_void, bytes as *mut c_void) };
-        }
-        if let Some(h) = self.hooks.op_finish {
-            // SAFETY: as above
-            unsafe { h(op as *mut c_void, status as c_long) };
-        }
+    fn deliver(&self, op: WonObj, bytes: WonObj, status: Status) {
+        self.host.recv_set_msg(op, bytes);
+        self.host.op_finish(op, status);
     }
 
     /// `RecvCallback`: the datagram (`bytes`, a `ByteBuffer`, and its `data`) from `from` to the first waiting op
@@ -348,7 +315,7 @@ impl EeWonUdpManager {
     /// the first address-less op that accepts it (the sender stored in it), else to the auto-receive op with the
     /// default completion (finished at once; a new one armed). A finished op met on the way is dropped.
     pub fn recv(&self, bytes: usize, data: &[u8], from: &EeWonIpAddr) {
-        let h = self.hooks;
+        let bytes = WonObj::from_addr(bytes);
         let first = self.st().map.iter().find(|e| e.1.compare(from) != Ordering::Less).map(|e| e.0);
         let mut cur = first;
         while let Some(id) = cur {
@@ -366,10 +333,9 @@ impl EeWonUdpManager {
             match self.check(op, data) {
                 Some(WS_SERVER_REQ_RECV) => {
                     let a = self.address(op);
-                    // SAFETY: the hooks' contract: a live op
-                    let left = h.op_time_left.map_or(0, |f| unsafe { f(op as *mut c_void) });
+                    let left = self.host.op_time_left(op);
                     let new = self.new_recv_op(Some(&a));
-                    self.queue_op(new, left);
+                    self.queue_op_obj(new, left);
                     self.release(new);
                 }
                 Some(s) if s != WS_NONE => {
@@ -394,10 +360,7 @@ impl EeWonUdpManager {
             let op = self.hold(op);
             if let Some(s) = self.check(op, data) {
                 if s != WS_NONE {
-                    if let Some(f) = h.recv_set_address {
-                        // SAFETY: the hooks' contract: a live op and the caller's value
-                        unsafe { f(op as *mut c_void, from) };
-                    }
+                    self.host.recv_set_address(op, from);
                     self.deliver(op, bytes, s);
                     self.erase_list(id);
                     self.release(op);
@@ -408,22 +371,11 @@ impl EeWonUdpManager {
             cur = self.list_next(id);
         }
         let auto = self.st().auto_op;
-        if auto != 0 {
-            // SAFETY (each hook call): the hooks' contract: the live auto-receive op
-            unsafe {
-                if let Some(f) = h.recv_set_msg {
-                    f(auto as *mut c_void, bytes as *mut c_void);
-                }
-                if let Some(f) = h.recv_set_address {
-                    f(auto as *mut c_void, from);
-                }
-                if let Some(f) = h.op_set_completion {
-                    f(auto as *mut c_void, self.st().default_completion as *mut c_void);
-                }
-                if let Some(f) = h.op_force_finish {
-                    f(auto as *mut c_void, WS_SUCCESS as c_long);
-                }
-            }
+        if !auto.is_null() {
+            self.host.recv_set_msg(auto, bytes);
+            self.host.recv_set_address(auto, from);
+            self.host.op_set_completion(auto, self.st().default_completion);
+            self.host.op_force_finish(auto, WS_SUCCESS);
             let new = self.new_recv_op(None);
             let old = std::mem::replace(&mut self.st().auto_op, new);
             self.release(old);
@@ -434,26 +386,18 @@ impl EeWonUdpManager {
     /// success the repeat receive of `mMaxRecvBytes`.
     pub fn bind(&self, port: i32, broadcast: bool) -> Status {
         self.close();
-        // SAFETY: the hooks' contract: a new socket with a reference
-        let s = self.hooks.socket_new.map_or(0, |f| unsafe { f() } as usize);
+        let s = self.host.socket_new();
         let old = std::mem::replace(&mut self.st().socket, s);
         self.release(old);
-        if s == 0 {
+        if s.is_null() {
             return WS_ASYNC_SOCKET_INVALID_SOCKET;
         }
         if broadcast {
-            if let Some(f) = self.hooks.socket_set_broadcast {
-                // SAFETY: the live socket
-                unsafe { f(s as *mut c_void, true) };
-            }
+            self.host.socket_set_broadcast(s, true);
         }
-        // SAFETY: the live socket
-        let status = self.hooks.socket_bind.map_or(WS_SUCCESS, |f| unsafe { f(s as *mut c_void, port) } as Status);
+        let status = self.host.socket_bind(s, port);
         if status == WS_SUCCESS {
-            if let Some(f) = self.hooks.socket_repeat {
-                // SAFETY: the live socket and the C++ manager
-                unsafe { f(s as *mut c_void, self.manager, self.st().max_recv) };
-            }
+            self.host.socket_repeat(s, self.manager, self.st().max_recv);
         }
         status
     }
@@ -540,13 +484,6 @@ pub unsafe fn ee_won_udpmanager_bind_lobby(m: *const EeWonUdpManager, port: u16)
 pub unsafe fn ee_won_udpmanager_close(m: *const EeWonUdpManager) {
     mgr!(m).close()
 }
-/// `QueueOp` (`op` a `UDPManagerRecvOp` as `RefCount*`).
-///
-/// # Safety
-/// As `ee_won_udpmanager_bind`; `op` is live.
-pub unsafe fn ee_won_udpmanager_queue_op(m: *const EeWonUdpManager, op: *mut c_void, timeout: u32) {
-    mgr!(m).queue_op(op as usize, timeout)
-}
 /// `Send`.
 ///
 /// # Safety
@@ -554,26 +491,6 @@ pub unsafe fn ee_won_udpmanager_queue_op(m: *const EeWonUdpManager, op: *mut c_v
 pub unsafe fn ee_won_udpmanager_send(m: *const EeWonUdpManager, bytes: *mut c_void, addr: *const EeWonIpAddr) {
     // SAFETY: the caller's value
     mgr!(m).send(bytes as usize, unsafe { &*addr })
-}
-/// `RecvCallback`: the datagram (`bytes`, its `data`) and its sender.
-///
-/// # Safety
-/// As `ee_won_udpmanager_bind`; `data` holds `length` bytes; `from` is a live value.
-pub unsafe fn ee_won_udpmanager_recv(
-    m: *const EeWonUdpManager,
-    bytes: *mut c_void,
-    data: *const u8,
-    length: usize,
-    from: *const EeWonIpAddr,
-) {
-    let d = if data.is_null() || length == 0 {
-        &[][..]
-    } else {
-        // SAFETY: the caller's bytes
-        unsafe { std::slice::from_raw_parts(data, length) }
-    };
-    // SAFETY: the caller's value
-    mgr!(m).recv(bytes as usize, d, unsafe { &*from })
 }
 
 #[cfg(test)]

@@ -41,19 +41,19 @@ const VK_ESCAPE: i32 = 0x1b;
 // ---- Window
 
 /// `HandleMouseEvent`: whether the event makes the mouse enter (it was outside and the left button is up).
-pub fn mouse_enters(in_client: bool, left_down: bool) -> bool {
+pub(crate) fn mouse_enters(in_client: bool, left_down: bool) -> bool {
     !in_client && !left_down
 }
 
 /// `HandleMouseEvent`'s move: whether it ends the double-click detection, as the original's
 /// `detect && x != dx || y != dy` binds (any change of y ends it, detecting or not).
-pub fn move_ends_double(detecting: bool, x: i32, y: i32, dx: i32, dy: i32) -> bool {
+pub(crate) fn move_ends_double(detecting: bool, x: i32, y: i32, dx: i32, dy: i32) -> bool {
     (detecting && x != dx) || y != dy
 }
 
 /// `HandleMouseEvent`'s release: whether a left release outside the window ends the drag with an exit (and the
 /// root gets no release).
-pub fn release_exits(button: i32, in_client: bool) -> bool {
+pub(crate) fn release_exits(button: i32, in_client: bool) -> bool {
     button == 0 && !in_client
 }
 
@@ -84,23 +84,23 @@ pub fn double_click(event_type: i32, detecting: bool, prev_tick: u32, now: u32) 
 }
 
 /// `HandleInputEvent`'s size change: whether it asks for a resize (both sizes given, one differs from the root's).
-pub fn size_resizes(width: i32, height: i32, root_width: i32, root_height: i32) -> bool {
+pub(crate) fn size_resizes(width: i32, height: i32, root_width: i32, root_height: i32) -> bool {
     width != -1 && height != -1 && (root_width != width || root_height != height)
 }
 
 /// `CheckResize`: whether the pending resize is applied now (past the delay, not suspended).
-pub fn resize_due(need: bool, tick: u32, last: u32, delay: u32, suspended: i32) -> bool {
+pub(crate) fn resize_due(need: bool, tick: u32, last: u32, delay: u32, suspended: i32) -> bool {
     need && tick.wrapping_sub(last) > delay && suspended <= 0
 }
 
 /// `IdleUpdate`: whether the cursor refresh is forced (inside the window, a second since the last forced one).
-pub fn cursor_forced(in_client: bool, tick: u32, last: u32) -> bool {
+pub(crate) fn cursor_forced(in_client: bool, tick: u32, last: u32) -> bool {
     in_client && tick.wrapping_sub(last) >= 1000
 }
 
 /// `TimerEvent`: the hover's elapsed time when the mouse is inside, has moved, no button is down and it has been
 /// still 100 ms or more.
-pub fn hover_elapsed(in_client: bool, last_move: u32, downs: [bool; 3], now: u32) -> Option<u32> {
+pub(crate) fn hover_elapsed(in_client: bool, last_move: u32, downs: [bool; 3], now: u32) -> Option<u32> {
     if in_client && last_move != 0 && !downs[0] && !downs[1] && !downs[2] {
         let e = now.wrapping_sub(last_move);
         if e >= 100 {
@@ -111,12 +111,12 @@ pub fn hover_elapsed(in_client: bool, last_move: u32, downs: [bool; 3], now: u32
 }
 
 /// `HandleMouseExit`: the mouse's place, just past the root's bottom right corner.
-pub fn exit_point(left: i32, top: i32, width: i32, height: i32) -> (i32, i32) {
+pub(crate) fn exit_point(left: i32, top: i32, width: i32, height: i32) -> (i32, i32) {
     (left.wrapping_add(width).wrapping_add(1), top.wrapping_add(height).wrapping_add(1))
 }
 
 /// `Center`: whether it centres on the parent window (asked for, there is one, it is visible).
-pub fn center_on_parent(in_parent: bool, has_parent: bool, parent_visible: bool) -> bool {
+pub(crate) fn center_on_parent(in_parent: bool, has_parent: bool, parent_visible: bool) -> bool {
     in_parent && has_parent && parent_visible
 }
 
@@ -134,19 +134,19 @@ pub fn center(screen: [i32; 4], width: i32, height: i32) -> (i32, i32) {
 }
 
 /// `CheckSetCursor`: whether the cursor is set again (forced, or the root's changed).
-pub fn cursor_refresh(force: bool, same: bool) -> bool {
+pub(crate) fn cursor_refresh(force: bool, same: bool) -> bool {
     force || !same
 }
 
 /// `Close`: 0 nothing to do (not open: true), 1 ask the window and its children.
-pub fn close_step(state: i32) -> u8 {
+pub(crate) fn close_step(state: i32) -> u8 {
     u8::from(state == WINDOW_OPEN)
 }
 
 // ---- WindowManager
 
 /// `ProcessEvents`: the timer step's elapsed time (at least 50 ms since the last, capped at 1 s), none before.
-pub fn timer_step(tick: u32, last: u32) -> Option<u32> {
+pub(crate) fn timer_step(tick: u32, last: u32) -> Option<u32> {
     let e = tick.wrapping_sub(last);
     if e >= 50 {
         Some(e.min(1000))
@@ -157,7 +157,7 @@ pub fn timer_step(tick: u32, last: u32) -> Option<u32> {
 
 /// `ProcessEvents`' popups on a focus change: 0 keep (the end pending cleared), 1 the focus went to a popup
 /// window (the owner is focused again, the end cleared), 2 end the popups, 3 the end pending (ended next step).
-pub fn popup_focus_step(
+pub(crate) fn popup_focus_step(
     popup_up: bool,
     focus_is_owner: bool,
     flags: i32,
@@ -180,34 +180,34 @@ pub fn popup_focus_step(
 
 /// `ProcessEvents`: whether the screen resolution is restored (focus lost more than 50 ms ago, no window
 /// focused; the caller checks full screen).
-pub fn restore_due(last_lose: u32, has_focus: bool, tick: u32) -> bool {
+pub(crate) fn restore_due(last_lose: u32, has_focus: bool, tick: u32) -> bool {
     last_lose != 0 && !has_focus && tick.wrapping_sub(last_lose) > 50
 }
 
 /// `DeliverEvent`'s press: whether the window is focused (not already, not a popup, not blocked by a modal one).
-pub fn press_focuses(focus_is_window: bool, is_popup: bool, not_modal: bool) -> bool {
+pub(crate) fn press_focuses(focus_is_window: bool, is_popup: bool, not_modal: bool) -> bool {
     !focus_is_window && !is_popup && !not_modal
 }
 
 /// `DeliverEvent`'s press and release: whether the mouse capture is set or released (the left button, unless a
 /// popup is up with capture support).
-pub fn capture_changes(button: i32, popup_up: bool, capture_support: bool) -> bool {
+pub(crate) fn capture_changes(button: i32, popup_up: bool, capture_support: bool) -> bool {
     button == 0 && (!popup_up || !capture_support)
 }
 
 /// `DeliverEvent`'s move: whether it ends the popups.
-pub fn move_ends_popup(popup_up: bool, flags: i32) -> bool {
+pub(crate) fn move_ends_popup(popup_up: bool, flags: i32) -> bool {
     popup_up && flags & POPUP_END_ON_MOUSE_MOVE != 0
 }
 
 /// `DeliverEvent`'s wheel: whether it goes to the topmost popup instead of the window.
-pub fn wheel_to_popup(popup_up: bool, flags: i32) -> bool {
+pub(crate) fn wheel_to_popup(popup_up: bool, flags: i32) -> bool {
     popup_up && flags & POPUP_DONT_WANT_MOUSE == 0
 }
 
 /// `DeliverEvent`'s keys while a popup is up: 1 the key down ends the popups (and goes nowhere), 2 the key goes
 /// to the topmost popup's window, 0 to its own window.
-pub fn popup_key(popup_up: bool, event_type: i32, flags: i32, key: i32) -> u8 {
+pub(crate) fn popup_key(popup_up: bool, event_type: i32, flags: i32, key: i32) -> u8 {
     if !popup_up {
         return 0;
     }
@@ -225,7 +225,7 @@ pub fn popup_key(popup_up: bool, event_type: i32, flags: i32, key: i32) -> u8 {
 
 /// `DeliverEvent`'s size changes merged into the next one for the same window: its unset (-1) fields from this
 /// one (x, y, width, height).
-pub fn size_merge(this: [i32; 4], next: [i32; 4]) -> [i32; 4] {
+pub(crate) fn size_merge(this: [i32; 4], next: [i32; 4]) -> [i32; 4] {
     let mut n = next;
     for i in 0..4 {
         if n[i] == -1 {
@@ -236,14 +236,14 @@ pub fn size_merge(this: [i32; 4], next: [i32; 4]) -> [i32; 4] {
 }
 
 /// `DeliverEvent`'s window close: whether it ends the popups (its owner or a popup window closes).
-pub fn close_ends_popup(popup_up: bool, is_owner: bool, is_popup: bool) -> bool {
+pub(crate) fn close_ends_popup(popup_up: bool, is_owner: bool, is_popup: bool) -> bool {
     popup_up && (is_owner || is_popup)
 }
 
 /// `CheckPopupClick`'s walk down the clicked children: 0 stop, the popup ends (nothing, or no input component to
 /// look into, or not a container), 1 stop, it stays (the input component or a child that keeps it), 2 look into
 /// the child.
-pub fn popup_click_step(has_child: bool, is_input: bool, bits: u32, has_input: bool, is_container: bool) -> u8 {
+pub(crate) fn popup_click_step(has_child: bool, is_input: bool, bits: u32, has_input: bool, is_container: bool) -> u8 {
     if !has_child {
         0
     } else if is_input || bits & KEEPS_POPUP_BIT != 0 {
@@ -259,12 +259,12 @@ pub fn popup_click_step(has_child: bool, is_input: bool, bits: u32, has_input: b
 
 /// `MouseDown`: whether a press starts dragging the window (the left button, dragging allowed, the child under
 /// the mouse drags its parent).
-pub fn drag_starts(button: i32, allow: bool, child_drags: bool) -> bool {
+pub(crate) fn drag_starts(button: i32, allow: bool, child_drags: bool) -> bool {
     button == 0 && allow && child_drags
 }
 
 /// `MouseDrag` while dragging: the root's new place, none when it does not move.
-pub fn drag_place(left: i32, top: i32, x: i32, y: i32, drag_x: i32, drag_y: i32) -> Option<(i32, i32)> {
+pub(crate) fn drag_place(left: i32, top: i32, x: i32, y: i32, drag_x: i32, drag_y: i32) -> Option<(i32, i32)> {
     let nx = left.wrapping_add(x.wrapping_sub(drag_x));
     let ny = top.wrapping_add(y.wrapping_sub(drag_y));
     if nx == left && ny == top {
@@ -275,17 +275,17 @@ pub fn drag_place(left: i32, top: i32, x: i32, y: i32, drag_x: i32, drag_y: i32)
 }
 
 /// `MouseDrag`: the window's new place (its rectangle's place plus the root's).
-pub fn drag_window(rx: i32, ry: i32, nx: i32, ny: i32) -> (i32, i32) {
+pub(crate) fn drag_window(rx: i32, ry: i32, nx: i32, ny: i32) -> (i32, i32) {
     (rx.wrapping_add(nx), ry.wrapping_add(ny))
 }
 
 /// `MouseUp`: whether a release ends the window drag.
-pub fn drag_ends(button: i32) -> bool {
+pub(crate) fn drag_ends(button: i32) -> bool {
     button == 0
 }
 
 /// The cursor component's place: the mouse less the cursor's hot spot.
-pub fn cursor_place(x: i32, y: i32, hot_x: i32, hot_y: i32) -> (i32, i32) {
+pub(crate) fn cursor_place(x: i32, y: i32, hot_x: i32, hot_y: i32) -> (i32, i32) {
     (x.wrapping_sub(hot_x), y.wrapping_sub(hot_y))
 }
 
@@ -293,7 +293,7 @@ pub fn cursor_place(x: i32, y: i32, hot_x: i32, hot_y: i32) -> (i32, i32) {
 
 /// `UpdateMouseChild`: bits 1 the old child gets the exit (and the default cursor), 2 the new child gets the enter;
 /// none when the child under the mouse did not change.
-pub fn mouse_child(same: bool, has_old: bool, has_new: bool) -> u8 {
+pub(crate) fn mouse_child(same: bool, has_old: bool, has_new: bool) -> u8 {
     if same {
         return 0;
     }
@@ -308,13 +308,13 @@ pub fn mouse_child(same: bool, has_old: bool, has_new: bool) -> u8 {
 }
 
 /// `MouseUp`: whether the child under the mouse gets the release (it had the press).
-pub fn release_to_child(has_child: bool, same_as_old: bool) -> bool {
+pub(crate) fn release_to_child(has_child: bool, same_as_old: bool) -> bool {
     has_child && same_as_old
 }
 
 /// `GetDesiredSize`: the largest right and bottom edges of the children (left, top, width, height each); as the
 /// original, an edge is compared by `Right()` and kept as left + width (the same sum).
-pub fn desired_size(children: &[[i32; 4]]) -> (i32, i32) {
+pub(crate) fn desired_size(children: &[[i32; 4]]) -> (i32, i32) {
     let (mut right, mut bottom) = (0i32, 0i32);
     for c in children {
         if c[0].wrapping_add(c[2]) > right {
@@ -329,7 +329,7 @@ pub fn desired_size(children: &[[i32; 4]]) -> (i32, i32) {
 
 /// `FindTop`: the insert place at or below `from` that stays under the always-on-top children (`on_top` front to
 /// back).
-pub fn find_top(on_top: &[bool], from: usize) -> usize {
+pub(crate) fn find_top(on_top: &[bool], from: usize) -> usize {
     let mut i = from;
     while i > 0 {
         if !on_top[i - 1] {

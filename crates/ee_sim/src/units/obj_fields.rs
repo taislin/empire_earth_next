@@ -8,7 +8,6 @@
 #![allow(non_snake_case)]
 
 use crate::world::unit_fields::{EeCxxRtsTile, EeCxxUnit, EeCxxUnitClass};
-use std::os::raw::{c_long, c_ulong};
 
 /// `EEGhostUnit`'s plain members (its first base, at offset 0 since units round 19; its `mTransformation` follows the
 /// record).
@@ -17,15 +16,15 @@ use std::os::raw::{c_long, c_ulong};
 pub struct EeUnitsGhostFields {
     /// the footprint's ground heights (Reset zeroes them)
     pub mHeights: [f32; 144],
-    pub mTileX: c_long,
-    pub mTileY: c_long,
-    pub mFrame: c_long,
+    pub mTileX: i32,
+    pub mTileY: i32,
+    pub mFrame: i32,
     /// 7 after Reset
-    pub mAnimation: c_long,
+    pub mAnimation: i32,
     pub mPlayer: *mut EeCxxPlayer,
     /// `gUnitClassTable[inUnitClass]`
     pub mUnitClass: *mut EeCxxUnitClass,
-    pub mUnitSet: c_long,
+    pub mUnitSet: i32,
     /// per footprint tile: placeable (UpdateFootprint fills it with mCanPlace; Reset clears it)
     pub mFootprint: [[bool; 12]; 12],
     pub mCanPlace: bool,
@@ -73,15 +72,15 @@ impl EeUnitsComplexDopFields {
 pub struct EeUnitsComplexDopFields {
     pub mModel: *mut EeCxxGraphicObject,
     /// the unit's animation
-    pub mAnimation: c_ulong,
+    pub mAnimation: u32,
     /// the unit's model scale
     pub mScale: f32,
     /// the hit points, bit 31 the built flag
-    pub mPackedHitPoints: c_long,
-    pub mTileX: c_long,
-    pub mTileY: c_long,
+    pub mPackedHitPoints: i32,
+    pub mTileX: i32,
+    pub mTileY: i32,
     /// the unit's model frame
-    pub mFrame: c_ulong,
+    pub mFrame: u32,
     pub mIsFoundation: bool,
     /// the unit's location (units round 18: was the class's C++ member; Initialize, GetTransformation)
     pub mTransformation: ee_base::math::types::GeTransformation,
@@ -89,24 +88,43 @@ pub struct EeUnitsComplexDopFields {
 
 impl Default for EeUnitsGhostFields {
     fn default() -> Self {
-        // SAFETY: every field is a number, a bool, an array of them or a raw pointer: all zero is each one's default
-        unsafe { std::mem::zeroed() }
+        Self {
+            mHeights: [0.0; 144],
+            mTileX: 0,
+            mTileY: 0,
+            mFrame: 0,
+            mAnimation: 0,
+            mPlayer: std::ptr::null_mut(),
+            mUnitClass: std::ptr::null_mut(),
+            mUnitSet: 0,
+            mFootprint: [[false; 12]; 12],
+            mCanPlace: false,
+            mNoMedia: false,
+            mU332: 0,
+        }
     }
 }
 
 impl Default for EeUnitsComplexDopFields {
     fn default() -> Self {
-        // SAFETY: as above
-        unsafe { std::mem::zeroed() }
+        Self {
+            mModel: std::ptr::null_mut(),
+            mAnimation: 0,
+            mScale: 0.0,
+            mPackedHitPoints: 0,
+            mTileX: 0,
+            mTileY: 0,
+            mFrame: 0,
+            mIsFoundation: false,
+            mTransformation: ee_base::math::types::GeTransformation { m: [[0.0; 4]; 4] },
+        }
     }
 }
 
 /// The C++ classes these records point to (opaque; `class EEPlayer`, `class EEGraphicObject` in the generated header).
-#[repr(C)]
 pub struct EeCxxPlayer {
     _opaque: [u8; 0],
 }
-#[repr(C)]
 pub struct EeCxxGraphicObject {
     _opaque: [u8; 0],
 }
@@ -118,7 +136,7 @@ mod tests {
 
     #[test]
     fn the_records_have_the_c_layout_of_their_members() {
-        let long = size_of::<c_long>();
+        let long = size_of::<i32>();
         let ptr = size_of::<usize>();
         assert_eq!(offset_of!(EeUnitsGhostFields, mTileX), 144 * 4);
         assert_eq!(offset_of!(EeUnitsGhostFields, mPlayer), (144 * 4 + 4 * long).next_multiple_of(ptr));

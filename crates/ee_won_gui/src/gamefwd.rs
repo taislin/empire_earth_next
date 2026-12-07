@@ -13,7 +13,6 @@ use crate::registry::{lookup, EeWonGuiKind as Kind};
 /// The areas' members leafpaint.rs's record lacks: where a `ListArea` keeps its sort function, a `TextArea` its fonts
 /// and colours and a `ScrollArea` its viewport (a SmartPtr) (GuiHost.cpp; the list's font and colour are
 /// leafpaint.rs's).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeWonAreaAt {
     pub list_sort_func: usize,
@@ -43,7 +42,7 @@ static AREA_AT: Mutex<Option<EeWonAreaAt>> = Mutex::new(None);
 ///
 /// # Safety
 /// `at` points at the offsets.
-pub unsafe fn ee_won_area_members_register(at: *const EeWonAreaAt) {
+pub(crate) unsafe fn ee_won_area_members_register(at: *const EeWonAreaAt) {
     if let Ok(mut s) = AREA_AT.lock() {
         // SAFETY: the contract
         *s = Some(unsafe { *at });
@@ -129,7 +128,7 @@ pub(crate) fn area_op(
     if op == Op::CtorPads {
         // `SetPads(a, a, a, a)`: the scroll pane's four fields
         use crate::guihost::EeWonGuiField as Fd;
-        let p = crate::registry::lookup::<crate::paneobj::EeWonScrollPane>(me)?;
+        let p = crate::registry::lookup_arc::<crate::paneobj::EeWonScrollPane>(me)?;
         for f in [Fd::LeftPad, Fd::TopPad, Fd::RightPad, Fd::BottomPad] {
             p.call(crate::paneobj::EeWonPaneCall::SetField, f as isize, a as i32 as isize, 0);
         }
@@ -266,15 +265,15 @@ pub(crate) fn fwd_op(comp: isize, op: Op, a: isize, b: isize, c: isize) -> Optio
     if !crate::compobj::is_game() {
         return None;
     }
-    let ct = |w: isize| crate::registry::lookup::<EeWonContainer>(w);
+    let ct = |w: isize| crate::registry::lookup_arc::<EeWonContainer>(w);
     // SAFETY: the game's live widget holds its Rust button
     let btn = |w: isize| lookup::<EeWonButton>(w);
-    let pane = |w: isize| crate::registry::lookup::<EeWonScrollPane>(w);
-    let scroller = |w: isize| crate::registry::lookup::<EeWonScroller>(w);
-    let list = |w: isize| crate::registry::lookup::<EeWonList>(w);
-    let menu = |w: isize| crate::registry::lookup::<EeWonMenu>(w);
-    let head = |w: isize| crate::registry::lookup::<EeWonMHead>(w);
-    let multi = |w: isize| crate::registry::lookup::<EeWonMulti>(w);
+    let pane = |w: isize| crate::registry::lookup_arc::<EeWonScrollPane>(w);
+    let scroller = |w: isize| crate::registry::lookup_arc::<EeWonScroller>(w);
+    let list = |w: isize| crate::registry::lookup_arc::<EeWonList>(w);
+    let menu = |w: isize| crate::registry::lookup_arc::<EeWonMenu>(w);
+    let head = |w: isize| crate::registry::lookup_arc::<EeWonMHead>(w);
+    let multi = |w: isize| crate::registry::lookup_arc::<EeWonMulti>(w);
     // SAFETY: Component's entry on the game's live widget
     let kc = |w: isize, k: crate::compobj::EeWonCompCall, p: isize| unsafe {
         crate::compobj::ee_won_comp_call(w as *mut c_void, crate::compobj::host(), k, p, 0, 0)
@@ -312,7 +311,7 @@ pub(crate) fn fwd_op(comp: isize, op: Op, a: isize, b: isize, c: isize) -> Optio
         Op::ButtonSetCheck => z(btn(a)?.call(B::SetCheck, on(b), 0, 0)),
         Op::ButtonIsChecked => on(btn(a)?.call(B::GetField, BF::Flags as isize, 0, 0) & 4),
         // the scroll areas and scrollers
-        Op::BarOf => crate::registry::find(a, Kind::Bar) as isize,
+        Op::BarOf => crate::registry::lookup_arc::<crate::barobj::EeWonScrollbar>(a).map_or(0, |b| b.id() as isize),
         Op::AreaGet => pane(a)?.call(P::GetField, b, 0, 0) as i32 as isize,
         Op::AreaSet => z(pane(a)?.call(P::SetField, b, c as i32 as isize, 0)),
         Op::AreaSetScroller => z(pane(a)?.call(P::SetScroller, comp, 0, 0)),
@@ -320,7 +319,7 @@ pub(crate) fn fwd_op(comp: isize, op: Op, a: isize, b: isize, c: isize) -> Optio
         Op::ScrollerSetScrollbar => z(scroller(a)?.call(S::SetScrollbar, b, 0, 0)),
         // the multi-column list's header
         Op::AsHeader => {
-            if a != 0 && !crate::registry::find(a, Kind::MHead).is_null() {
+            if crate::registry::has_kind(a, Kind::MHead) {
                 a
             } else {
                 0
@@ -335,7 +334,7 @@ pub(crate) fn fwd_op(comp: isize, op: Op, a: isize, b: isize, c: isize) -> Optio
         Op::HeaderNotify => z(head(a)?.call(H::NotifyColumnChange, 0, 0, 0)),
         Op::HeaderSetSortColumn => z(head(a)?.call(H::SetSortColumn, b as i32 as isize, c as i32 as isize, 0)),
         Op::CtorHeaderArea => z(head(comp)?.call(H::SetMultiListArea, a, 0, 0)),
-        Op::MultiOf => crate::registry::find(a, Kind::Multi) as isize,
+        Op::MultiOf => crate::registry::lookup_arc::<crate::multiobj::EeWonMulti>(a).map_or(0, |m| m.id()),
         Op::CtorMultiColumns => z(multi(comp)?.call(U::SetNumColumns, a as i32 as isize, 0, 0)),
         // a scroll area's viewport (`GetViewport()`; the list's view's AddChild, the pane constructor's)
         Op::GetViewport => viewport(comp)?,
@@ -351,19 +350,17 @@ pub(crate) fn fwd_op(comp: isize, op: Op, a: isize, b: isize, c: isize) -> Optio
         Op::MenuItemDisabled => isize::from(unsafe { (*crate::records::menu_item(a)).mDisabled }),
         // a multi-column row's cells (MultiListItem's GetItem and SetItem: the row's calls with no list)
         Op::RowCell => {
-            // SAFETY: as above
-            let r = crate::registry::lookup::<crate::multiobj::EeWonMRow>(a)?;
+            let r = crate::registry::lookup_arc::<crate::multiobj::EeWonMRow>(a)?;
             r.call(None, crate::multiobj::EeWonMRowCall::GetItem, b as i32 as isize, 0, 0)
         }
         Op::RowSetCell => {
-            // SAFETY: as above
-            let r = crate::registry::lookup::<crate::multiobj::EeWonMRow>(a)?;
+            let r = crate::registry::lookup_arc::<crate::multiobj::EeWonMRow>(a)?;
             z(r.call(None, crate::multiobj::EeWonMRowCall::SetItem, b, c as i32 as isize, 0))
         }
         // `GetRoot()->ClosePopup(a)`: the one manager's EndPopup
         Op::ClosePopup => z(crate::gamewin::wm(crate::wmobj::EeWonWmCall::EndPopup, a, 0)?),
         // the tree's rows
-        Op::NodeOf => crate::registry::find(a, Kind::TreeNode) as isize,
+        Op::NodeOf => crate::registry::lookup_arc::<crate::treeobj::EeWonTNode>(a).map_or(0, |n| n.id()),
         // the popup menus
         Op::MenuSelItem => list(a)?.call(L::SelItem, 0, 0, 0),
         Op::MenuSetSelAt => z(list(a)?.call(L::SetSelItemAt, b as i32 as isize, 1, 0)),

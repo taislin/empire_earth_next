@@ -15,7 +15,7 @@
 //! `HideControl`, `SetLocation`), the rhombi (0 the background, 1 its copy) and the events. No reference into the
 //! record is held across a call out (the virtuals re-enter): each step reads or writes the fields it needs afresh.
 
-use core::ffi::{c_ulong, c_void};
+use core::ffi::c_void;
 
 use crate::obj::{read_buf, EeUiHostFn, EeUiOp as Op, Host};
 use crate::rect::UiRect;
@@ -23,11 +23,11 @@ use crate::rect::UiRect;
 /// The trigger events (`std::map<unsigned long, UIEvent*>`): event id -> the event (referenced), in id order.
 #[derive(Debug, Default)]
 pub struct EeUiTriggers {
-    v: Vec<(c_ulong, isize)>,
+    v: Vec<(u32, isize)>,
 }
 
 impl EeUiTriggers {
-    fn find(&self, id: c_ulong) -> Result<usize, usize> {
+    fn find(&self, id: u32) -> Result<usize, usize> {
         self.v.binary_search_by(|e| e.0.cmp(&id))
     }
 }
@@ -55,15 +55,15 @@ pub struct EeUiControlFields {
     /// `mRectangle` as of the last `CopyData`.
     pub mCopiedDrawRectangle: UiRect,
     /// `kDisplayModeHidden` 0, `kDisplayModeShown` 1.
-    pub mDisplayMode: c_ulong,
-    pub mControlType: c_ulong,
-    pub mBorderType: c_ulong,
-    pub mCopiedBorderType: c_ulong,
-    pub mIndex: c_ulong,
-    pub mId: c_ulong,
-    pub mDrawCount: c_ulong,
-    pub mBorderThickness: c_ulong,
-    pub mStringTableID: c_ulong,
+    pub mDisplayMode: u32,
+    pub mControlType: u32,
+    pub mBorderType: u32,
+    pub mCopiedBorderType: u32,
+    pub mIndex: u32,
+    pub mId: u32,
+    pub mDrawCount: u32,
+    pub mBorderThickness: u32,
+    pub mStringTableID: u32,
     pub mBorderOpacity: f32,
     pub mCopiedBorderOpacity: f32,
     pub mIsDirty: bool,
@@ -80,7 +80,7 @@ pub struct EeUiControlFields {
     /// `EeUiBitmapFields`, an `EEUIRustControl` kind's `EeScreens*Fields`), else NULL.
     pub mKindRecord: *mut c_void,
     /// Deallocator for Rust-allocated controls (`Box::from_raw`), or `None` for C++-allocated controls.
-    pub mRustFree: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub mRustFree: Option<unsafe fn(*mut c_void)>,
 }
 
 /// A control's class (`UIControl::GetKind()`, set by each constructor, the most derived one last): the toolkit's
@@ -325,18 +325,18 @@ pub unsafe fn ee_ui_control_kind_virt(
 ///
 /// # Safety
 /// `fields` a live control's record.
-pub unsafe fn ee_ui_control_type(fields: *const EeUiControlFields) -> c_ulong {
+pub unsafe fn ee_ui_control_type(fields: *const EeUiControlFields) -> u32 {
     use crate::ids::UIControlType as T;
     use EeUiControlKind as K;
     // SAFETY: the contract
     let r = unsafe { &*fields };
     let k = r.mControlKind;
     if k.is_a(K::TriStateCheckBox) {
-        T::kControlTypeTriStateCheckBox as c_ulong
+        T::kControlTypeTriStateCheckBox as u32
     } else if k.is_a(K::CheckBox) {
-        T::kControlTypeCheckBox as c_ulong
+        T::kControlTypeCheckBox as u32
     } else if k.is_a(K::RadioButton) {
-        T::kControlTypeRadioButton as c_ulong
+        T::kControlTypeRadioButton as u32
     } else {
         r.mControlType
     }
@@ -359,15 +359,6 @@ pub unsafe fn ee_ui_control_set_rectangle(fields: *mut EeUiControlFields, contro
     }
     // SAFETY: the contract
     unsafe { ee_ui_control_call(fields, EeUiControlCall::SetRectangle, 0, 0, f) };
-}
-
-/// Whether the control (its record) is a `class` (`dynamic_cast`'s answer, by the kind).
-///
-/// # Safety
-/// `fields` a live control's record or NULL (false).
-pub unsafe fn ee_ui_control_is(fields: *const EeUiControlFields, class: EeUiControlKind) -> bool {
-    // SAFETY: the contract
-    !fields.is_null() && unsafe { (*fields).mControlKind }.is_a(class)
 }
 
 /// The inward calls (the C++ class's methods that forward here).
@@ -462,17 +453,17 @@ impl Ctl {
     }
 
     /// `GetId()`.
-    pub fn id(&self) -> c_ulong {
+    pub fn id(&self) -> u32 {
         self.get(|r| r.mId)
     }
 
     /// `GetIndex()`.
-    pub fn index(&self) -> c_ulong {
+    pub fn index(&self) -> u32 {
         self.get(|r| r.mIndex)
     }
 
     /// `GetDisplayMode()`.
-    pub fn display_mode(&self) -> c_ulong {
+    pub fn display_mode(&self) -> u32 {
         self.get(|r| r.mDisplayMode)
     }
 
@@ -514,12 +505,12 @@ impl Ctl {
         &self,
         cpp: *mut c_void,
         host: EeUiHostFn,
-        control_type: c_ulong,
-        id: c_ulong,
+        control_type: u32,
+        id: u32,
         rect: UiRect,
         form: *mut c_void,
-        index: c_ulong,
-        border_thickness: c_ulong,
+        index: u32,
+        border_thickness: u32,
     ) {
         self.set(|r| {
             r.mCpp = cpp;
@@ -606,13 +597,13 @@ impl Ctl {
             r.mCopiedBorderType = r.mBorderType;
             r.mCopiedDrawRectangle = r.mRectangle;
         });
-        let n = self.op(Op::FormSurfaces, 0, 0) as c_ulong;
+        let n = self.op(Op::FormSurfaces, 0, 0) as u32;
         self.set(|r| r.mDrawCount = n);
         0
     }
 
     /// `FireTriggerEvent`: queues the trigger's event, if one is set.
-    pub fn fire_trigger(&self, id: c_ulong) {
+    pub fn fire_trigger(&self, id: u32) {
         let e = self.trigger_event(id);
         if e != 0 {
             self.op(Op::CtlAddEvent, e, 0);
@@ -620,7 +611,7 @@ impl Ctl {
     }
 
     /// `GetTriggerEvent`: the event set for the trigger, or 0.
-    pub fn trigger_event(&self, id: c_ulong) -> isize {
+    pub fn trigger_event(&self, id: u32) -> isize {
         let t = self.triggers();
         // SAFETY: made by init; read without a call out
         let t = unsafe { &*t };
@@ -632,7 +623,7 @@ impl Ctl {
 
     /// `SetTriggerEvent`: the old event for the trigger uninitialized, released and removed; the new one (if any)
     /// referenced, initialized and kept.
-    pub fn set_trigger(&self, id: c_ulong, event: isize) {
+    pub fn set_trigger(&self, id: u32, event: isize) {
         let t = self.triggers();
         let old = {
             // SAFETY: made by init; the borrow ends before the calls out
@@ -732,7 +723,7 @@ impl Ctl {
 
     /// `SetDisplayMode`: hiding a control of an enabled group on the current form dirties its area and tabs away
     /// from it; any other change dirties it (an enabled group's).
-    pub fn set_display_mode(&self, mode: c_ulong) {
+    pub fn set_display_mode(&self, mode: u32) {
         if self.get(|r| r.mDisplayMode) != mode {
             self.set(|r| r.mDrawCount = 0);
             if mode == 0 && self.group_enabled() && self.get(|r| r.mForm as isize) == self.op(Op::CtlCurrentForm, 0, 0)
@@ -740,8 +731,7 @@ impl Ctl {
                 self.op(Op::CtlHide, 0, 0);
                 let rect = self.get(|r| r.mRectangle);
                 self.host().op_rect(Op::CtlAddDirty, 0, 0, rect);
-                if self.op(Op::TabbingOn, 0, 0) != 0 && self.op(Op::TabStop, 0, 0) as c_ulong == self.get(|r| r.mIndex)
-                {
+                if self.op(Op::TabbingOn, 0, 0) != 0 && self.op(Op::TabStop, 0, 0) as u32 == self.get(|r| r.mIndex) {
                     self.op(Op::CtlTab, 0, 0);
                 }
             } else if self.group_enabled() {
@@ -798,21 +788,21 @@ impl Ctl {
         let rect = crate::obj::buf_rect(&buf);
         match call {
             C::CopyData => return self.copy_data(),
-            C::FireTrigger => self.fire_trigger(a as c_ulong),
+            C::FireTrigger => self.fire_trigger(a as u32),
             C::HasKeyboardCapture => return self.has_keyboard_capture() as isize,
             C::HasMouseCapture => return self.has_mouse_capture() as isize,
             C::HelpString => return self.help_string(a) as isize,
             C::LeftButtonDown => return self.left_button_down() as isize,
             C::RightButtonDown => return self.right_button_down() as isize,
-            C::TriggerEvent => return self.trigger_event(a as c_ulong),
+            C::TriggerEvent => return self.trigger_event(a as u32),
             C::ReleaseKeyboard => self.release_keyboard(),
             C::ReleaseMouse => self.release_mouse(),
             C::SetBgRectangle => self.set_bg_rectangle(rect),
             C::SetDirty => self.set_dirty(a != 0),
-            C::SetDisplayMode => self.set_display_mode(a as c_ulong),
+            C::SetDisplayMode => self.set_display_mode(a as u32),
             C::SetLocation => self.set_location(buf[0], buf[1]),
             C::SetRectangle => self.set_rectangle(rect),
-            C::SetTrigger => self.set_trigger(a as c_ulong, b),
+            C::SetTrigger => self.set_trigger(a as u32, b),
             C::CaptureKeyboard => self.capture_keyboard(),
             C::CaptureMouse => self.capture_mouse(),
             C::SetBgColor => {
@@ -851,7 +841,7 @@ impl Ctl {
                 unsafe { *f = out[0] };
             }
             C::SetBorderThickness => {
-                self.set(|r| r.mBorderThickness = a as c_ulong);
+                self.set(|r| r.mBorderThickness = a as u32);
                 self.op(Op::SetDirty, 1, 0);
             }
         }
@@ -867,30 +857,32 @@ impl Ctl {
 /// # Safety
 /// `rec` is the live base of `cpp`; `rect` four live floats.
 #[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn ee_ui_control_init(
+pub(crate) unsafe fn ee_ui_control_init(
     rec: *mut EeUiControlFields,
     cpp: *mut c_void,
     host: EeUiHostFn,
-    control_type: c_ulong,
-    id: c_ulong,
+    control_type: u32,
+    id: u32,
     rect: *const f32,
     form: *mut c_void,
-    index: c_ulong,
-    border_thickness: c_ulong,
+    index: u32,
+    border_thickness: u32,
 ) {
     // SAFETY: the contract
     let r = crate::obj::buf_rect(&unsafe { read_buf(rect) });
     // SAFETY: the contract
     unsafe { Ctl::new(rec) }.init(cpp, host, control_type, id, r, form, index, border_thickness);
-    crate::direct::put(crate::direct::Kind::Control, cpp, rec as *const c_void);
+    crate::direct::put_control(cpp, rec);
 }
 
 /// The destructor's part: the trigger events released and the map freed (the C++ deletes the rhombi).
 ///
 /// # Safety
 /// `rec` is a live record [`ee_ui_control_init`] set up.
-pub unsafe extern "C" fn ee_ui_control_release(rec: *mut EeUiControlFields) {
-    crate::direct::forget(crate::direct::Kind::Control, rec as *const c_void);
+pub(crate) unsafe fn ee_ui_control_release(rec: *mut EeUiControlFields) {
+    // SAFETY: the contract
+    let cpp = unsafe { (*rec).mCpp };
+    crate::direct::forget_control(cpp);
     // SAFETY: the contract
     unsafe { Ctl::new(rec) }.release();
 }

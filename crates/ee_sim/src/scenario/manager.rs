@@ -8,8 +8,6 @@
 // `c_ulong` and `c_long` are 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use std::os::raw::{c_long, c_ulong};
-
 use crate::scenario::stream::{
     Seq, Stream, EE_SCENARIO_ELEMENT_AREAS, EE_SCENARIO_ELEMENT_CONDITIONS, EE_SCENARIO_ELEMENT_EFFECTS,
     EE_SCENARIO_ELEMENT_OBJECTS, EE_SCENARIO_ELEMENT_PENDING, EE_SCENARIO_ELEMENT_TRIGGERS,
@@ -22,14 +20,12 @@ pub const EE_SCENARIO_MANAGER_LAST_CHAT: u32 = 1;
 /// `EEScenarioManager`'s numbers, in the class's order.
 /// One unit class whose media the scenario loaded (`EESMUnitClassMedia`, ee/EEScenarioManager.h's typedef of this
 /// record; the manager's `mUnitClassMedia`): the player and the unit class type.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScenarioUnitClassMedia {
-    pub mPlayer: std::os::raw::c_long,
-    pub mUnitClass: std::os::raw::c_long,
+    pub mPlayer: i32,
+    pub mUnitClass: i32,
 }
 
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeScenarioManagerFields {
     /// The element lists (`mTriggers` .. `mPendingEffects`), Rust-owned ([`EeScenarioLists`]; the constructor makes
@@ -38,7 +34,7 @@ pub struct EeScenarioManagerFields {
     /// The timed effects, sorted by time ([`EeScenarioTimedQueue`]; the constructor makes it; was the class's member
     /// at +0x164 until scenario/RTS round 5).
     pub mTimedEffects: *mut EeScenarioTimedQueue,
-    pub mGameResult: c_long,
+    pub mGameResult: i32,
     /// The camera zoom `StartCinematic` saves.
     pub mSavedZoom: f32,
     pub mStartX: f32,
@@ -48,12 +44,12 @@ pub struct EeScenarioManagerFields {
     /// The time since the last trigger round (ms).
     pub mTriggerTimer: f32,
     pub mCinematicStartTime: f32,
-    pub mSavedCameraMode: c_long,
-    pub mNextTriggerID: c_ulong,
-    pub mNextConditionID: c_ulong,
-    pub mNextEffectID: c_ulong,
-    pub mNextObjectID: c_ulong,
-    pub mNextAreaID: c_ulong,
+    pub mSavedCameraMode: i32,
+    pub mNextTriggerID: u32,
+    pub mNextConditionID: u32,
+    pub mNextEffectID: u32,
+    pub mNextObjectID: u32,
+    pub mNextAreaID: u32,
     /// Set by `Reset`: new pending effects are not recorded until `ApplyPendingEffects` has run.
     pub mB234: bool,
     pub mIsMovingCamera: bool,
@@ -125,11 +121,10 @@ pub unsafe fn ee_scenario_lists_free(lists: *mut EeScenarioLists) {
 
 /// One timed effect (`EESMTimedEffect`): an `mEffects` index, the scenario time it is due, the cinematic flag, and
 /// whether it has run (the round erases those).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScenarioTimedEntry {
-    pub mEffectIndex: c_ulong,
-    pub mTime: c_ulong,
+    pub mEffectIndex: u32,
+    pub mTime: u32,
     pub mIsInCinematic: bool,
     pub mHasRun: bool,
 }
@@ -147,9 +142,9 @@ impl EeScenarioTimedQueue {
     }
 
     /// `AddTimedEffect(effect, time, cinematic)`: appended (`long` stored as `unsigned long`), then sorted.
-    pub fn add(&mut self, effect: c_long, time: c_ulong, cinematic: bool) {
+    pub fn add(&mut self, effect: i32, time: u32, cinematic: bool) {
         self.entries.push(EeScenarioTimedEntry {
-            mEffectIndex: effect as c_ulong,
+            mEffectIndex: effect as u32,
             mTime: time,
             mIsInCinematic: cinematic,
             mHasRun: false,
@@ -158,12 +153,12 @@ impl EeScenarioTimedQueue {
     }
 
     /// `RemoveTimedEffects(effect)`: every entry of the effect (`unsigned long == long`: the C++'s conversion).
-    pub fn remove_effect(&mut self, effect: c_long) {
-        self.entries.retain(|e| e.mEffectIndex != effect as c_ulong);
+    pub fn remove_effect(&mut self, effect: i32) {
+        self.entries.retain(|e| e.mEffectIndex != effect as u32);
     }
 
     /// `RenumberEffects`' part: entries of `old` follow it to `new`, or go when `new` is "none" (`UIsNone32`).
-    pub fn renumber(&mut self, old: c_ulong, new: c_ulong) {
+    pub fn renumber(&mut self, old: u32, new: u32) {
         if new as u32 == u32::MAX {
             self.entries.retain(|e| e.mEffectIndex != old);
         } else {
@@ -174,7 +169,7 @@ impl EeScenarioTimedQueue {
     }
 
     /// `RemapEffects`' part (`EERemapID`): each index through the map (`olds[i]` -> `news[i]`), 0 when unmapped.
-    pub fn remap(&mut self, olds: &[c_ulong], news: &[c_ulong]) {
+    pub fn remap(&mut self, olds: &[u32], news: &[u32]) {
         for e in &mut self.entries {
             e.mEffectIndex = olds.iter().position(|&o| o == e.mEffectIndex).map_or(0, |i| news[i]);
         }
@@ -182,7 +177,7 @@ impl EeScenarioTimedQueue {
 
     /// `SetTimedEffectHasRun(effect, flag)`: the first entry of the effect (its `mEffects` index, `None` when the
     /// effect is not in the list: no entry matches) whose flag differs.
-    pub fn set_has_run(&mut self, effect: Option<c_ulong>, flag: bool) {
+    pub fn set_has_run(&mut self, effect: Option<u32>, flag: bool) {
         let Some(effect) = effect else { return };
         if let Some(e) = self.entries.iter_mut().find(|e| e.mEffectIndex == effect && e.mHasRun != flag) {
             e.mHasRun = flag;
@@ -191,10 +186,10 @@ impl EeScenarioTimedQueue {
 
     /// `EndCinematic`'s part: the entries outside the cinematic are delayed by `shift` (`(long)elapsed + 3000`,
     /// added to the `unsigned long`), the cinematic's unrun ones marked run; then sorted again.
-    pub fn end_cinematic(&mut self, shift: c_long) {
+    pub fn end_cinematic(&mut self, shift: i32) {
         for e in &mut self.entries {
             if !e.mIsInCinematic {
-                e.mTime = e.mTime.wrapping_add(shift as c_ulong);
+                e.mTime = e.mTime.wrapping_add(shift as u32);
             } else if !e.mHasRun {
                 e.mHasRun = true;
             }
@@ -233,9 +228,9 @@ pub fn reset(f: &mut EeScenarioManagerFields, q: &mut EeScenarioTimedQueue) {
 /// A list of elements read as the original's: its count, then each element's `Load` (the C++ creates it and keeps
 /// or drops it) until one fails.
 fn load_elements<S: Stream>(q: &mut Seq<S>, kind: u32) {
-    let mut count: c_ulong = 0;
+    let mut count: u32 = 0;
     q.ulong(&mut count);
-    let mut i: c_ulong = 0;
+    let mut i: u32 = 0;
     while q.ok() && i < count {
         q.r = q.s.element_load(kind);
         i += 1;
@@ -247,7 +242,7 @@ fn load_elements<S: Stream>(q: &mut Seq<S>, kind: u32) {
 pub fn load<S: Stream>(
     s: &mut S,
     f: &mut EeScenarioManagerFields,
-    minor: c_ulong,
+    minor: u32,
     push: &mut dyn FnMut(EeScenarioTimedEntry),
 ) -> i32 {
     let mut q = Seq::new(s);
@@ -256,11 +251,11 @@ pub fn load<S: Stream>(
     load_elements(&mut q, EE_SCENARIO_ELEMENT_EFFECTS);
     load_elements(&mut q, EE_SCENARIO_ELEMENT_OBJECTS);
     load_elements(&mut q, EE_SCENARIO_ELEMENT_AREAS);
-    let mut count: c_ulong = 0;
+    let mut count: u32 = 0;
     q.ulong(&mut count);
-    let mut i: c_ulong = 0;
+    let mut i: u32 = 0;
     while q.ok() && i < count {
-        let (mut effect, mut time, mut cinematic): (c_ulong, c_ulong, bool) = (0, 0, false);
+        let (mut effect, mut time, mut cinematic): (u32, u32, bool) = (0, 0, false);
         q.ulong(&mut effect);
         q.ulong(&mut time);
         q.bool(&mut cinematic);
@@ -298,7 +293,7 @@ pub fn load<S: Stream>(
 
 /// One section of the manager's save: the count (always written), then elements `first..count + first` until one
 /// fails; the section's result.
-fn save_elements<S: Stream>(s: &mut S, kind: u32, first: c_ulong) -> i32 {
+fn save_elements<S: Stream>(s: &mut S, kind: u32, first: u32) -> i32 {
     let count = s.element_count(kind).wrapping_sub(first);
     let mut r = s.write_ulong(count);
     if r == 0 {
@@ -318,7 +313,7 @@ fn save_elements<S: Stream>(s: &mut S, kind: u32, first: c_ulong) -> i32 {
 /// two areas), the timed and pending effects, the counters, clocks, media strings, start camera and dialog
 /// messages. The first error of the first five sections, else the rest's (each section's count is written whatever
 /// came before; the timed effects only after a good areas section).
-pub fn save<S: Stream>(s: &mut S, f: &EeScenarioManagerFields, timed: &[EeScenarioTimedEntry], minor: c_ulong) -> i32 {
+pub fn save<S: Stream>(s: &mut S, f: &EeScenarioManagerFields, timed: &[EeScenarioTimedEntry], minor: u32) -> i32 {
     let mut first = 0;
     let mut r = 0;
     for (kind, from) in [
@@ -333,7 +328,7 @@ pub fn save<S: Stream>(s: &mut S, f: &EeScenarioManagerFields, timed: &[EeScenar
             first = r;
         }
     }
-    let count = timed.len() as c_ulong;
+    let count = timed.len() as u32;
     if r == 0 {
         r = s.write_ulong(count);
     }
@@ -357,7 +352,7 @@ pub fn save<S: Stream>(s: &mut S, f: &EeScenarioManagerFields, timed: &[EeScenar
     let count = s.element_count(EE_SCENARIO_ELEMENT_PENDING);
     r = s.write_ulong(count);
     if r == 0 {
-        let mut k: c_ulong = 0;
+        let mut k: u32 = 0;
         while k < count {
             r = s.element_save(EE_SCENARIO_ELEMENT_PENDING, k);
             if r != 0 {
@@ -404,7 +399,7 @@ mod tests {
     use super::*;
     use crate::scenario::stream::Bytes;
 
-    fn entry(effect: c_ulong, time: c_ulong, cinematic: bool, run: bool) -> EeScenarioTimedEntry {
+    fn entry(effect: u32, time: u32, cinematic: bool, run: bool) -> EeScenarioTimedEntry {
         EeScenarioTimedEntry { mEffectIndex: effect, mTime: time, mIsInCinematic: cinematic, mHasRun: run }
     }
 
@@ -416,11 +411,11 @@ mod tests {
         q.add(3, 500, false);
         q.add(4, 100, false);
         q.add(-1, 0, false);
-        let order: Vec<c_ulong> = q.entries.iter().map(|e| e.mEffectIndex).collect();
-        assert_eq!(order, vec![(-1 as c_long) as c_ulong, 2, 4, 1, 3]);
+        let order: Vec<u32> = q.entries.iter().map(|e| e.mEffectIndex).collect();
+        assert_eq!(order, vec![(-1 as i32) as u32, 2, 4, 1, 3]);
         q.remove_effect(-1);
         q.remove_effect(4);
-        let order: Vec<c_ulong> = q.entries.iter().map(|e| e.mEffectIndex).collect();
+        let order: Vec<u32> = q.entries.iter().map(|e| e.mEffectIndex).collect();
         assert_eq!(order, vec![2, 1, 3]);
     }
 
@@ -458,7 +453,7 @@ mod tests {
         // the unsigned long wraps
         let mut q = EeScenarioTimedQueue { entries: vec![entry(1, 100, false, false)] };
         q.end_cinematic(-200);
-        assert_eq!(q.entries[0].mTime, (100 as c_ulong).wrapping_sub(200));
+        assert_eq!(q.entries[0].mTime, (100 as u32).wrapping_sub(200));
         q.erase_run();
         assert_eq!(q.entries.len(), 1);
         q.entries[0].mHasRun = true;

@@ -1,7 +1,5 @@
 use super::*;
-use crate::lobbyctl::{
-    ee_won_lobbyctl_call, ee_won_lobbyctl_free, ee_won_lobbyctl_new, EeWonLobbyCtlCall as C, EeWonLobbyCtlKind,
-};
+use crate::lobbyctl::{EeWonLobbyCtlCall as C, EeWonLobbyCtlKind, LobbyCtlRef};
 use std::cell::RefCell;
 use std::ffi::c_void;
 
@@ -16,7 +14,7 @@ struct Replay {
     lines: Vec<&'static str>,
     at: usize,
     failed: Option<String>,
-    ctl: *const EeWonLobbyCtl,
+    ctl: LobbyCtlRef,
 }
 
 thread_local! {
@@ -93,9 +91,8 @@ fn expect(made: String, bytes: Option<(*mut u8, usize)>) -> isize {
         if let Some(rest) = next.strip_prefix("reenter ") {
             next_line();
             let n: Vec<isize> = rest.split(' ').map(|x| x.parse().unwrap()).collect();
-            let ctl = REPLAY.with(|r| r.borrow().as_ref().unwrap().ctl);
-            // SAFETY: the live object (re-entry through a shared reference, as the C++ does)
-            ee_won_lobbyctl_call(ctl, C::Event, 0xE1, n[0], n[1]);
+            let ctl = REPLAY.with(|r| r.borrow().as_ref().unwrap().ctl.clone());
+            ctl.call(C::Event, 0xE1, n[0], n[1]);
             if next_line() != Some("back") {
                 fail(format!("{next}: the re-entry made fewer ops than recorded"));
             }
@@ -117,9 +114,10 @@ fn replay(golden: &'static str) -> Result<usize, String> {
         lines.iter().enumerate().filter(|(_, l)| l.starts_with("seq ")).map(|(i, _)| i).collect();
     starts.push(lines.len());
     for w in starts.windows(2) {
-        let p = ee_won_lobbyctl_new(0x9090 as *mut c_void, EeWonLobbyCtlKind::ServerList, Some(replay_host));
+        let p = LobbyCtlRef::new(0x9090 as *mut c_void, EeWonLobbyCtlKind::ServerList, Some(replay_host));
         REPLAY.with(|r| {
-            *r.borrow_mut() = Some(Replay { lines: lines[w[0] + 1..w[1]].to_vec(), at: 0, failed: None, ctl: p })
+            *r.borrow_mut() =
+                Some(Replay { lines: lines[w[0] + 1..w[1]].to_vec(), at: 0, failed: None, ctl: p.clone() })
         });
         while let Some(line) = next_line() {
             let t: Vec<&str> = line.split(' ').collect();
@@ -129,14 +127,14 @@ fn replay(golden: &'static str) -> Result<usize, String> {
                         // a column's name
                         let name = name.trim_end_matches('\'');
                         let n: Vec<isize> = t[1..3].iter().map(|x| x.parse().unwrap()).collect();
-                        ee_won_lobbyctl_call(p, call_of(n[0] as u32), n[1], name.as_ptr() as isize, name.len() as isize)
+                        p.call(call_of(n[0] as u32), n[1], name.as_ptr() as isize, name.len() as isize)
                     } else {
                         let n: Vec<isize> = t[1..].iter().map(|x| x.parse().unwrap()).collect();
                         if n[0] == C::Row as isize {
                             let args = [n[3], n[4], n[5]];
-                            ee_won_lobbyctl_call(p, C::Row, n[1], n[2], args.as_ptr() as isize)
+                            p.call(C::Row, n[1], n[2], args.as_ptr() as isize)
                         } else {
-                            ee_won_lobbyctl_call(p, call_of(n[0] as u32), n[1], n[2], n[3])
+                            p.call(call_of(n[0] as u32), n[1], n[2], n[3])
                         }
                     };
                     let ret = next_line().unwrap_or("-");
@@ -144,8 +142,7 @@ fn replay(golden: &'static str) -> Result<usize, String> {
                         fail(format!("{line}: expected '{ret}', the Rust returned {r}"));
                     }
                 }
-                // SAFETY: the live object, freed once
-                "free" => ee_won_lobbyctl_free(p),
+                "free" => p.free(),
                 _ => fail(format!("unexpected line '{line}'")),
             }
             let failed = REPLAY.with(|r| r.borrow().as_ref().unwrap().failed.clone());

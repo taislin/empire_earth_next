@@ -15,61 +15,63 @@ use std::ffi::{c_char, c_void, CStr};
 use std::sync::Mutex;
 
 use crate::guihost::EeWonGuiOp as Op;
-use crate::platwin::{ee_won_plat_win, EeWonPlatWin, EeWonPlatWinCall as P, EeWonPlatWinOp};
-use crate::platwm::EeWonPlatWm;
-use crate::platwm::EeWonPlatWmOp;
-use crate::rootobj::EeWonRoot;
-use crate::winobj::{EeWonWinCall, EeWonWinCall as C, EeWonWinField as F, EeWonWinPlat, EeWonWindow};
-use crate::wmobj::{EeWonWm, EeWonWmCall, EeWonWmField, EeWonWmWin};
+use crate::platwin::{EeWonPlatWinCall as P, EeWonPlatWinOp, PlatWinRef};
+use crate::platwm::{EeWonPlatWmOp, PlatWmRef};
+use crate::rootobj::RootRef;
+use crate::winobj::{EeWonWinCall, EeWonWinCall as C, EeWonWinField as F, EeWonWinPlat, WinRef};
+use crate::wmobj::{EeWonWmCall, EeWonWmField, EeWonWmWin, WmRef};
 
 /// A game window's Rust parts.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Parts {
-    /// the Rust window: a handle-table object, never dereferenced
-    pub win: crate::handles::Handle<EeWonWindow>,
-    /// NULL once the destructor freed it
-    pub plat: *mut EeWonPlatWin,
+    /// the Rust window
+    pub win: WinRef,
+    /// None once the destructor freed it
+    pub plat: Option<PlatWinRef>,
     /// the root container (its `Component*`)
     pub root: isize,
-    pub root_obj: *const EeWonRoot,
+    pub root_obj: RootRef,
 }
 
-// (the addresses as integers: the map is shared, the objects are the GUI thread's); the fifth is the window's
-// offscreen image (one reference to its handle: the C++ member `mOffscreenImage` until R6 WON GUI round 40)
-static WINDOWS: Mutex<BTreeMap<isize, [isize; 5]>> = Mutex::new(BTreeMap::new());
+#[derive(Clone)]
+struct WinEntry {
+    win: WinRef,
+    plat: Option<PlatWinRef>,
+    root: isize,
+    root_obj: RootRef,
+    offscreen: isize,
+}
+
+static WINDOWS: Mutex<BTreeMap<isize, WinEntry>> = Mutex::new(BTreeMap::new());
 
 /// The parts of the game window `window` (a `Window*`), None for a driver's.
 pub fn parts(window: isize) -> Option<Parts> {
-    let w = WINDOWS.lock().ok()?.get(&window).copied()?;
-    Some(Parts {
-        win: crate::handles::Handle::from_raw(w[0] as usize),
-        plat: w[1] as _,
-        root: w[2],
-        root_obj: w[3] as _,
-    })
+    let w = WINDOWS.lock().ok()?.get(&window)?.clone();
+    Some(Parts { win: w.win, plat: w.plat, root: w.root, root_obj: w.root_obj })
 }
 
-/// The game window `window`'s parts (`plat` NULL: freed).
-pub fn ee_won_win_bind(
+/// The game window `window`'s parts (`plat` None: freed).
+pub(crate) fn ee_won_win_bind(
     window: *mut c_void,
-    win: *const EeWonWindow,
-    plat: *mut EeWonPlatWin,
+    win: WinRef,
+    plat: Option<PlatWinRef>,
     root: *mut c_void,
-    root_obj: *const EeWonRoot,
+    root_obj: RootRef,
 ) {
     if let Ok(mut m) = WINDOWS.lock() {
-        let offscreen = m.get(&(window as isize)).map_or(0, |w| w[4]);
-        m.insert(window as isize, [win as isize, plat as isize, root as isize, root_obj as isize, offscreen]);
+        let offscreen = m.get(&(window as isize)).map_or(0, |w| w.offscreen);
+        m.insert(window as isize, WinEntry { win, plat, root: root as isize, root_obj, offscreen });
     }
 }
 
 /// The game window `window`'s offscreen image (its handle, borrowed; 0 for none).
 pub(crate) fn offscreen(window: isize) -> isize {
-    WINDOWS.lock().ok().and_then(|m| m.get(&window).map(|w| w[4])).unwrap_or(0)
+    WINDOWS.lock().ok().and_then(|m| m.get(&window).map(|w| w.offscreen)).unwrap_or(0)
 }
 /// The offscreen image replaced by `image` (its reference given to the window), the old one's given back.
 fn set_offscreen(window: isize, image: isize) {
-    let old = WINDOWS.lock().ok().and_then(|mut m| m.get_mut(&window).map(|w| std::mem::replace(&mut w[4], image)));
+    let old =
+        WINDOWS.lock().ok().and_then(|mut m| m.get_mut(&window).map(|w| std::mem::replace(&mut w.offscreen, image)));
     if let Some(o) = old.filter(|&o| o != 0) {
         rf(o, false);
     }
@@ -105,8 +107,7 @@ pub(crate) fn image_game_op(op: crate::imgobj::EeWonImageHost, a: isize, b: isiz
     let host = IMAGE_HOST.read().ok().and_then(|g| *g)?;
     Some(match op {
         H::CreateImage => {
-            let plat = manager().map_or(std::ptr::null(), |m| m.1);
-            let scale = if plat.is_null() { 1.0 } else { crate::platwm::ee_won_plat_wm_scale(plat) };
+            let scale = manager().and_then(|m| m.1).map_or(1.0, |p| p.scale());
             let i = crate::imgobj::ee_won_image_new_native(host, b as i32, c as i32, scale);
             let h = crate::imgobj::ee_won_image_handle(i) as isize;
             rf(h, true);
@@ -279,10 +280,10 @@ pub(crate) fn wm_ref_op(manager: isize, op: Op, a: isize, b: isize, c: isize) ->
 /// The game manager's one-statement cases (WindowManager.cpp's host until R6 WON GUI round 48): the clock, the
 /// platform manager's and the windows' calls.
 fn wm_game_op(this: isize, op: Op, a: isize, b: isize, c: isize) -> Option<isize> {
-    use crate::platwm::{plat_wm_call, EeWonPlatWmCall as PM};
-    let plat = || manager().map(|m| m.1).filter(|p| !p.is_null());
+    use crate::platwm::EeWonPlatWmCall as PM;
+    let plat = || manager().and_then(|m| m.1);
     // the game window `a`'s Rust window (a handle-table object)
-    let win = |c: C, x: isize, y: isize| Some(parts(a)?.win.get().map_or(0, |w| w.call(c, x, y)));
+    let win = |c: C, x: isize, y: isize| Some(parts(a)?.win.call(c, x, y));
     let z = |_: isize| 0;
     Some(match op {
         // `WONTickCount()`
@@ -291,13 +292,13 @@ fn wm_game_op(this: isize, op: Op, a: isize, b: isize, c: isize) -> Option<isize
         Op::WmInputRec => a + crate::wmobj::EE_WON_WM_EVENT_REC_AT as isize,
         // SAFETY: the manager's live platform manager; `a` four ints
         Op::WmScreenRect => {
-            unsafe { crate::platloop::ee_won_plat_wm_screen_rect(plat()?, a as *mut i32) };
+            unsafe { crate::platloop::ee_won_plat_wm_screen_rect(&plat()?, a as *mut i32) };
             0
         }
-        Op::WmSignal => z(plat_wm_call(plat()?, PM::Signal, 0, 0)),
+        Op::WmSignal => z(plat()?.call(PM::Signal, 0, 0)),
         // SAFETY: as above; `a`, `b` ints
         Op::WmScreenResGet => {
-            unsafe { crate::platloop::ee_won_plat_wm_surface_size(plat()?, a as *mut i32, b as *mut i32) };
+            unsafe { crate::platloop::ee_won_plat_wm_surface_size(&plat()?, a as *mut i32, b as *mut i32) };
             0
         }
         // (the display mode is the game's)
@@ -346,7 +347,7 @@ fn wm_game_op(this: isize, op: Op, a: isize, b: isize, c: isize) -> Option<isize
         Op::WinSetParent => z(win(C::SetParent, b, 0)?),
         Op::WinCreate => {
             let p = parts(a)?.plat;
-            z(if p.is_null() { 0 } else { ee_won_plat_win(p, P::Create, b, 0, 0, 0) })
+            z(p.map_or(0, |p| p.call(P::Create, b, 0, 0, 0)))
         }
         _ => return None,
     })
@@ -360,11 +361,9 @@ fn decode_run(manager: isize, r: DR, ctx: isize, p: isize, n: isize, wh: &mut [i
     // SAFETY: `p` holds `n` bytes (the ops' contract)
     let bytes = if p == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(p as *const u8, n as usize) } };
     let path = std::ffi::CString::new(bytes.split(|&b| b == 0).next().unwrap_or(&[])).ok()?;
-    // SAFETY: the live manager's decoder member (its first word the Rust decoder: WONLobbyGUI.h checks the offset)
-    let d = unsafe {
-        *((manager as usize + crate::records::EE_WON_WM_DECODER_AT) as *const *mut crate::imgobj::EeWonImgDecoder)
-    };
-    let i = match crate::imgobj::decoder_run(d, r, ctx, &path, wh) {
+    // SAFETY: the live manager's decoder member
+    let d = &unsafe { &*(manager as *const MadeManager) }.decoder;
+    let i = match d.run(r, ctx, &path, wh) {
         Ok(i) => i,
         Err(thrown) => {
             image_host()?(crate::imgobj::EeWonImageHost::Throw, thrown as isize, 0, 0, 0);
@@ -374,8 +373,15 @@ fn decode_run(manager: isize, r: DR, ctx: isize, p: isize, n: isize, wh: &mut [i
     Some(i)
 }
 
+#[derive(Clone, Default)]
+struct MgrEntry {
+    me: isize,
+    wm: Option<WmRef>,
+    plat: Option<PlatWmRef>,
+}
+
 // the game's window manager (the default one): its C++ object, its Rust manager and its platform manager
-static MANAGER: Mutex<[isize; 3]> = Mutex::new([0; 3]);
+static MANAGER: Mutex<MgrEntry> = Mutex::new(MgrEntry { me: 0, wm: None, plat: None });
 // the game manager's GUI thread
 static UI_THREAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 thread_local! {
@@ -402,8 +408,8 @@ fn set_host_font(cell: &'static std::thread::LocalKey<std::cell::Cell<isize>>, f
 pub(crate) fn window_font(window: isize, face: &[u8], style: i32, size: i32) -> Option<isize> {
     let p = parts(window)?;
     // SAFETY: the game's live window: its font map member
-    let map = unsafe { *((window as usize + crate::records::EE_WON_WINDOW_FONT_MAP_AT) as *const *mut _) };
-    Some(crate::winobj::win_get_font(p.win.raw() as *const EeWonWindow, map, 0, face, style, size))
+    let map = &unsafe { &*(window as *const MadeWindow) }.fonts;
+    Some(p.win.get_font(map, 0, face, style, size))
 }
 
 /// `GetDefaultFontMod(style, size)` of the game's manager: the default window's font of the default font's face in
@@ -427,17 +433,16 @@ struct MadeWindow {
     vtable: *const c_void,
     refs: i32,
     kind: u32,
-    plat: *mut EeWonPlatWin,
-    win: *mut EeWonWindow,
+    plat: Option<PlatWinRef>,
+    win: Option<WinRef>,
     context: isize,
     manager: isize,
     root: isize,
-    fonts: *mut crate::fontmap::EeWonFontMap,
+    fonts: crate::fontmap::FontMapRef,
 }
 const _: () = assert!(
     std::mem::offset_of!(MadeWindow, context) == crate::records::EE_WON_WINDOW_CONTEXT_AT
         && std::mem::offset_of!(MadeWindow, manager) == crate::records::EE_WON_WINDOW_MANAGER_AT
-        && std::mem::offset_of!(MadeWindow, fonts) == crate::records::EE_WON_WINDOW_FONT_MAP_AT
 );
 
 /// `new Window` (`CreateNativeWindow`, 0x32a0e0): a closed window on the default manager with a new root container
@@ -447,27 +452,27 @@ pub(crate) fn new_window() -> isize {
         vtable: std::ptr::null(),
         refs: 0,
         kind: EE_WON_RC_WINDOW,
-        plat: std::ptr::null_mut(),
-        win: std::ptr::null_mut(),
+        plat: None,
+        win: None,
         context: 0,
         manager: 0,
         root: 0,
-        fonts: crate::fontmap::ee_won_fontmap_new(),
+        fonts: crate::fontmap::FontMapRef::new(),
     }));
     // SAFETY: the new window, owned here until its last reference
     let m = unsafe { &mut *w };
-    m.win = crate::winobj::ee_won_win_new(w as *mut c_void, None);
-    m.manager = MANAGER.lock().map_or(0, |g| g[0]);
+    let win = WinRef::new(w as *mut c_void, None);
+    m.win = Some(win.clone());
+    m.manager = MANAGER.lock().map_or(0, |g| g.me);
     m.root = crate::compmade::new_root(w as isize);
     rf(m.root, true);
-    m.plat = crate::platwin::ee_won_plat_win_new(w as *mut c_void, crate::platwin::ee_won_plat_win_game_host);
-    ee_won_win_bind(w as *mut c_void, m.win, m.plat, m.root as *mut c_void, root_obj_made(m.root));
+    m.plat = Some(PlatWinRef::new(w as *mut c_void, crate::platwin::ee_won_plat_win_game_host));
+    ee_won_win_bind(w as *mut c_void, win, m.plat.clone(), m.root as *mut c_void, root_obj_made(m.root));
     w as isize
 }
-/// A Rust-made root container's Rust root (its `mRootObj`).
-fn root_obj_made(root: isize) -> *const EeWonRoot {
-    // SAFETY: a live Rust-made root: its tail's second word
-    unsafe { *((root as usize + crate::records::EE_WON_ROOT_WINDOW_AT + 8) as *const *const EeWonRoot) }
+/// A Rust-made root container's Rust root.
+fn root_obj_made(root: isize) -> RootRef {
+    RootRef::from_arc(crate::registry::lookup_arc::<crate::rootobj::EeWonRoot>(root).expect("live root"))
 }
 
 /// `CreateNativeWindow()` for the C++ (no reference yet).
@@ -483,19 +488,19 @@ pub fn ee_won_win_made_new() -> *mut c_void {
 pub(crate) unsafe fn free_window(p: *mut c_void) {
     // SAFETY: the contract: made by Box
     let mut m = unsafe { Box::from_raw(p as *mut MadeWindow) };
-    if !m.plat.is_null() {
-        ee_won_plat_win(m.plat, P::Destroy, 0, 0, 0, 0);
-        crate::platwin::ee_won_plat_win_free(m.plat);
+    if let Some(plat) = m.plat.take() {
+        plat.call(P::Destroy, 0, 0, 0, 0);
     }
-    m.plat = std::ptr::null_mut();
-    ee_won_win_bind(p, m.win, std::ptr::null_mut(), m.root as *mut c_void, root_obj_made(m.root));
-    crate::fontmap::ee_won_fontmap_free_releasing(m.fonts, None);
+    if let Some(win) = m.win.clone() {
+        ee_won_win_bind(p, win, None, m.root as *mut c_void, root_obj_made(m.root));
+    }
+    m.fonts.release_all(None);
     for o in [m.root, m.context] {
         if o != 0 {
             rf(o, false);
         }
     }
-    crate::winobj::ee_won_win_free(m.win);
+    unbind(p as isize);
 }
 
 /// Whether `m` is a Rust-made manager (its RefCount's kind).
@@ -514,16 +519,13 @@ struct MadeManager {
     vtable: *const c_void,
     refs: i32,
     kind: u32,
-    plat: *mut EeWonPlatWm,
+    plat: Option<PlatWmRef>,
     forward: crate::platloop::EeWonPlatForward,
-    wm: *mut EeWonWm,
+    wm: Option<WmRef>,
     scheme: isize,
-    decoder: *mut crate::imgobj::EeWonImgDecoder,
+    decoder: crate::imgobj::ImgDecoderRef,
 }
-const _: () = assert!(
-    std::mem::offset_of!(MadeManager, scheme) == crate::records::EE_WON_WM_SCHEME_AT
-        && std::mem::offset_of!(MadeManager, decoder) == crate::records::EE_WON_WM_DECODER_AT
-);
+const _: () = assert!(std::mem::offset_of!(MadeManager, scheme) == crate::records::EE_WON_WM_SCHEME_AT);
 
 // the game's image host (`WONImageHost`, registered by WindowManager.cpp) a new manager binds
 static GAME_IMAGE_HOST: std::sync::RwLock<Option<crate::imgobj::EeWonImageHostFn>> = std::sync::RwLock::new(None);
@@ -547,19 +549,19 @@ pub(crate) fn game_image_host() -> crate::imgobj::EeWonImageHostFn {
 }
 
 // the platform's cursor calls (cursorobj.rs's platform cursors; WindowManager.cpp's kCursorFns until R6 WON round 54)
-extern "C" fn cursor_set_system(c: u32) {
+fn cursor_set_system(c: u32) {
     // SAFETY: a system cursor's index
     unsafe { crate::gamehost::plat::PlatCursorSetSystem(c) }
 }
-extern "C" fn cursor_create(bgra: *const u32, w: i32, h: i32, x: i32, y: i32) -> *mut c_void {
+fn cursor_create(bgra: *const u32, w: i32, h: i32, x: i32, y: i32) -> *mut c_void {
     // SAFETY: the caller's pixels, w x h
     unsafe { crate::gamehost::plat::PlatCursorCreate(bgra, w, h, x, y) }
 }
-extern "C" fn cursor_set(c: *mut c_void) {
+fn cursor_set(c: *mut c_void) {
     // SAFETY: a cursor PlatCursorCreate made (or NULL)
     unsafe { crate::gamehost::plat::PlatCursorSet(c) }
 }
-extern "C" fn cursor_destroy(c: *mut c_void) {
+fn cursor_destroy(c: *mut c_void) {
     // SAFETY: as above
     unsafe { crate::gamehost::plat::PlatCursorDestroy(c) }
 }
@@ -580,28 +582,28 @@ pub fn new_manager() -> isize {
         vtable: std::ptr::null(),
         refs: 0,
         kind: EE_WON_RC_MANAGER,
-        plat: std::ptr::null_mut(),
+        plat: None,
         forward: None,
-        wm: std::ptr::null_mut(),
+        wm: None,
         scheme: 0,
-        decoder: std::ptr::null_mut(),
+        decoder: crate::imgobj::ImgDecoderRef::new(images),
     }));
     let me = m as *mut c_void;
     // SAFETY: the new manager, owned here until its last reference
     let s = unsafe { &mut *m };
-    s.wm = crate::wmobj::ee_won_wm_new(me, Some(crate::guisplit::ee_won_gui_wm_game));
+    let wm = WmRef::new(me, Some(crate::guisplit::ee_won_gui_wm_game));
+    s.wm = Some(wm.clone());
     DEFAULT_MANAGER.store(m as isize, std::sync::atomic::Ordering::Release);
     let tick = ee_base::plat_core::time::PlatTimeMilliseconds64() as u32 as isize;
-    crate::wmobj::wm_call(s.wm, EeWonWmCall::SetField, EeWonWmField::LastTimerTick as isize, tick, 0, 0);
+    wm.call(EeWonWmCall::SetField, EeWonWmField::LastTimerTick as isize, tick, 0, 0);
     s.scheme = crate::gfxrun::ee_won_scheme_new() as isize;
     rf(s.scheme, true);
     // SAFETY: the new scheme's 17 colours (its record after RefCount's head)
     unsafe { crate::wmobj::ee_won_wm_standard_colors((s.scheme as usize + 16) as *mut u32) };
-    s.plat = crate::platwm::ee_won_plat_wm_new(me, None);
+    s.plat = Some(PlatWmRef::new(me, None));
     // SAFETY: the new manager's own parts
-    unsafe { ee_won_wm_bind(me, s.wm, s.plat, images) };
+    unsafe { ee_won_wm_bind(me, Some(wm), s.plat.clone(), images) };
     crate::cursorobj::ee_won_cursor_install_standard(Some(crate::cursorobj::ee_won_cursor_game_host), &CURSOR_FNS);
-    s.decoder = crate::imgobj::ee_won_img_decoder_new(images);
     m as isize
 }
 
@@ -613,19 +615,24 @@ pub fn new_manager() -> isize {
 /// `p` came from [`new_manager`] and is not used again.
 pub(crate) unsafe fn free_manager(p: *mut c_void) {
     // SAFETY: the contract: made by Box
-    let m = unsafe { Box::from_raw(p as *mut MadeManager) };
-    crate::wmobj::wm_call(m.wm, EeWonWmCall::CloseAllWindows, 0, 0, 0, 0);
-    crate::platwm::plat_wm_call(m.plat, crate::platwm::EeWonPlatWmCall::UnregisterAll, 0, 0);
-    crate::platwm::ee_won_plat_wm_free(m.plat);
+    let mut m = unsafe { Box::from_raw(p as *mut MadeManager) };
+    if let Some(wm) = &m.wm {
+        wm.call(EeWonWmCall::CloseAllWindows, 0, 0, 0, 0);
+    }
+    if let Some(plat) = m.plat.take() {
+        plat.call(crate::platwm::EeWonPlatWmCall::UnregisterAll, 0, 0);
+    }
     // SAFETY: its own live parts
     unsafe {
-        ee_won_wm_bind(p, m.wm, std::ptr::null(), game_image_host());
+        ee_won_wm_bind(p, m.wm.clone(), None, game_image_host());
     }
-    crate::imgobj::ee_won_img_decoder_free(m.decoder);
     if m.scheme != 0 {
         rf(m.scheme, false);
     }
-    crate::wmobj::ee_won_wm_free(m.wm);
+    if let Some(wm) = m.wm.take() {
+        wm.release_all();
+    }
+    unbind_manager(p as isize);
 }
 
 /// The manager's members the lobby's glue sets (its `RootNoPopupWindows`, `RootAddJpg`/`Png`,
@@ -637,45 +644,49 @@ pub mod made {
         unsafe { &mut *(m as *mut MadeManager) }
     }
     /// Its platform manager (`mRust`).
-    pub fn plat(m: isize) -> *const EeWonPlatWm {
-        of(m).plat
+    pub fn plat(m: isize) -> Option<PlatWmRef> {
+        of(m).plat.clone()
     }
     /// `SetPopupsInOwnWindow(own)`.
     pub fn set_popups_in_own_window(m: isize, own: bool) {
-        let w = of(m).wm;
-        crate::wmobj::wm_call(w, EeWonWmCall::SetField, EeWonWmField::OwnWindow as isize, own as isize, 0, 0);
+        if let Some(w) = of(m).wm.clone() {
+            w.call(EeWonWmCall::SetField, EeWonWmField::OwnWindow as isize, own as isize, 0, 0);
+        }
     }
     /// `JPGDecoder::Add(&mImageDecoder)` (its four extensions) or `PNGDecoder::Add(&mImageDecoder)`.
     pub fn add_decoder(m: isize, jpg: bool) {
         use crate::imgdec::EeWonImgKind as K;
-        let d = of(m).decoder;
+        let d = &of(m).decoder;
         let exts: &[&[u8]] = if jpg { &[b"jpg", b"jpe", b"jpeg", b"pjpeg"] } else { &[b"png"] };
         for e in exts {
-            crate::imgobj::decoder_add(d, if jpg { K::Jpg } else { K::Png }, e);
+            d.add(if jpg { K::Jpg } else { K::Png }, e);
         }
     }
     /// `SetEventForward(f)`.
     pub fn set_event_forward(m: isize, f: crate::platloop::EeWonPlatForward) {
         of(m).forward = f;
     }
-    /// The manager's `EeWonWm*`.
-    pub fn wm_obj(m: isize) -> *mut crate::wmobj::EeWonWm {
-        of(m).wm
+    /// The manager's [`WmRef`].
+    pub fn wm_obj(m: isize) -> Option<WmRef> {
+        if m == 0 {
+            return None;
+        }
+        of(m).wm.clone()
     }
     /// One of the manager's methods (`EeWonWmCall`: `MessageLoop()`, `ExitMessageLoop()` ...).
     pub fn call(m: isize, c: EeWonWmCall, a: isize, b: isize) -> isize {
-        let w = of(m).wm;
-        crate::wmobj::wm_call(w, c, a, b, 0, 0)
+        wm_obj(m).map_or(0, |w| w.call(c, a, b, 0, 0))
     }
     /// `((Window*)w)->PlatformIsVisible()` of a game window (false without its platform window).
     pub fn window_visible(w: isize) -> bool {
-        let Some(p) = parts(w).map(|p| p.plat).filter(|p| !p.is_null()) else { return false };
-        ee_won_plat_win(p, P::IsVisible, 0, 0, 0, 0) != 0
+        let Some(p) = parts(w).and_then(|p| p.plat) else { return false };
+        p.call(P::IsVisible, 0, 0, 0, 0) != 0
     }
     /// `CloseAllWindows()`.
     pub fn close_all(m: isize) {
-        let w = of(m).wm;
-        crate::wmobj::wm_call(w, EeWonWmCall::CloseAllWindows, 0, 0, 0, 0);
+        if let Some(w) = wm_obj(m) {
+            w.call(EeWonWmCall::CloseAllWindows, 0, 0, 0, 0);
+        }
     }
     /// `GetNextEvent()`: one platform event, the queued events, the paint (platloop.rs), with the platform's wait,
     /// clock and sleep (`kLoopFns`, WindowManager.cpp's until R6 WON round 54).
@@ -686,8 +697,9 @@ pub mod made {
             sleep: ee_base::plat_core::time::PlatSleep,
         };
         let s = of(m);
+        let (Some(plat), Some(wm)) = (s.plat.clone(), s.wm.clone()) else { return };
         // SAFETY: its live parts, the platform's calls
-        unsafe { crate::platloop::ee_won_plat_wm_next_event(s.plat, &LOOP_FNS, s.wm, s.forward) };
+        unsafe { crate::platloop::ee_won_plat_wm_next_event(&plat, &LOOP_FNS, &wm, s.forward) };
     }
 }
 
@@ -699,16 +711,17 @@ static IMAGE_HOST: std::sync::RwLock<Option<crate::imgobj::EeWonImageHostFn>> = 
 ///
 /// # Safety
 /// The parts are the manager's live objects until it binds them again.
-pub unsafe fn ee_won_wm_bind(
+pub(crate) unsafe fn ee_won_wm_bind(
     manager: *mut c_void,
-    wm: *const EeWonWm,
-    plat: *const EeWonPlatWm,
+    wm: Option<WmRef>,
+    plat: Option<PlatWmRef>,
     images: crate::imgobj::EeWonImageHostFn,
 ) {
+    let has_plat = plat.is_some();
     if let Ok(mut m) = MANAGER.lock() {
-        *m = [manager as isize, wm as isize, plat as isize];
+        *m = MgrEntry { me: manager as isize, wm, plat };
     }
-    if !plat.is_null() {
+    if has_plat {
         // the manager's thread (its constructor's: `WindowManager::mThreadId`)
         // SAFETY: no arguments
         UI_THREAD.store(unsafe { crate::gamehost::plat::PlatCurrentThreadId() }, std::sync::atomic::Ordering::Relaxed);
@@ -724,7 +737,7 @@ static BLANK_IMAGE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIs
 
 /// `Window::SetSkipDecodeImages(skip)`: image decoding off or on for every window (WindowManager.cpp until R6 WON
 /// round 52).
-pub fn ee_won_win_set_skip_decode(skip: bool) {
+pub(crate) fn ee_won_win_set_skip_decode(skip: bool) {
     SKIP_DECODE.store(skip, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -770,7 +783,7 @@ pub unsafe fn ee_won_win_decode_image(window: *mut c_void, path: *const c_char) 
 ///
 /// # Safety
 /// `path` is a C string.
-pub unsafe fn ee_won_win_decode_raw(path: *const c_char) -> *mut c_void {
+pub(crate) unsafe fn ee_won_win_decode_raw(path: *const c_char) -> *mut c_void {
     if SKIP_DECODE.load(std::sync::atomic::Ordering::Relaxed) {
         let Some(host) = image_host() else { return std::ptr::null_mut() };
         let h = crate::imgobj::ee_won_image_handle(crate::imgobj::ee_won_image_new_raw8(host, 10, 10));
@@ -784,7 +797,7 @@ pub unsafe fn ee_won_win_decode_raw(path: *const c_char) -> *mut c_void {
 
 /// The default window manager's colour scheme (`mColorScheme.get()`), None before a manager bound itself.
 pub(crate) fn default_scheme() -> Option<isize> {
-    let m = MANAGER.lock().ok()?[0];
+    let m = MANAGER.lock().ok()?.me;
     // SAFETY: the bound manager's live member
     (m != 0).then(|| unsafe { *((m as usize + crate::records::EE_WON_WM_SCHEME_AT) as *const isize) })
 }
@@ -795,21 +808,21 @@ pub(crate) fn image_host() -> Option<crate::imgobj::EeWonImageHostFn> {
 }
 
 /// The manager's entry gone (its Rust manager freed).
-pub(crate) fn unbind_manager(wm: isize) {
+pub(crate) fn unbind_manager(me: isize) {
     if let Ok(mut m) = MANAGER.lock() {
-        if m[1] == wm {
-            *m = [0; 3];
+        if m.me == me {
+            *m = MgrEntry::default();
         }
     }
 }
-fn manager() -> Option<(*const EeWonWm, *const EeWonPlatWm)> {
-    let m = *MANAGER.lock().ok()?;
-    (m[1] != 0).then_some((m[1] as *const EeWonWm, m[2] as *const EeWonPlatWm))
+fn manager() -> Option<(WmRef, Option<PlatWmRef>)> {
+    let m = MANAGER.lock().ok()?.clone();
+    Some((m.wm?, m.plat))
 }
-/// The platform manager a bound window `window` calls (`GetPlatManager`; NULL once freed), None for a driver's window.
-pub(crate) fn plat_manager_of(window: isize) -> Option<*const EeWonPlatWm> {
+/// The platform manager a bound window `window` calls (`GetPlatManager`; None once freed), None for a driver's window.
+pub(crate) fn plat_manager_of(window: isize) -> Option<Option<PlatWmRef>> {
     parts(window)?;
-    Some(manager().map_or(std::ptr::null(), |m| m.1))
+    Some(manager().and_then(|m| m.1))
 }
 /// `LobbyCompletionBase::Complete` (WONLobbyPrv.cpp's until R6 WON round 52): `call` at once on the window thread
 /// (the manager's), else posted there as a call event with the loop signalled; dropped without a manager.
@@ -831,7 +844,7 @@ pub fn post_event(e: isize) {
 }
 pub(crate) fn wm(c: EeWonWmCall, a: isize, b: isize) -> Option<isize> {
     let (w, _) = manager()?;
-    Some(crate::wmobj::wm_call(w, c, a, b, 0, 0))
+    Some(w.call(c, a, b, 0, 0))
 }
 /// The game's default font (`Component::GetDefaultFont()` under the game's one manager; no reference added), 0
 /// without a manager.
@@ -841,7 +854,7 @@ pub fn default_font() -> isize {
 /// The manager's call with three arguments.
 pub(crate) fn wm3(c: EeWonWmCall, a: isize, b: isize, cc: isize) -> Option<isize> {
     let (w, _) = manager()?;
-    Some(crate::wmobj::wm_call(w, c, a, b, cc, 0))
+    Some(w.call(c, a, b, cc, 0))
 }
 pub(crate) fn wm_field(f: EeWonWmField) -> Option<isize> {
     wm(EeWonWmCall::GetField, f as isize, 0)
@@ -850,16 +863,13 @@ pub(crate) fn wm_field(f: EeWonWmField) -> Option<isize> {
 /// The window's entry gone (its Rust window freed).
 pub(crate) fn unbind(window: isize) {
     let old = WINDOWS.lock().ok().and_then(|mut m| m.remove(&window));
-    if let Some(o) = old.map(|w| w[4]).filter(|&o| o != 0) {
+    if let Some(o) = old.map(|w| w.offscreen).filter(|&o| o != 0) {
         rf(o, false);
     }
 }
 
 fn plat(p: &Parts, c: P, a: isize, b: isize, cc: isize, d: isize) -> isize {
-    if p.plat.is_null() {
-        return 0; // Window::Rust's: no platform window
-    }
-    ee_won_plat_win(p.plat, c, a, b, cc, d)
+    p.plat.as_ref().map_or(0, |pw| pw.call(c, a, b, cc, d))
 }
 /// `((Window*)window)->GetRect(r, client)` of the game's window: its platform rectangle (zeros for no window).
 pub fn window_rect(window: isize, client: bool) -> crate::guictl::EeWonRect4 {
@@ -879,7 +889,7 @@ pub fn window_set_pos_size(window: isize, r: crate::guictl::EeWonRect4) {
 
 fn win(p: &Parts, c: C, a: isize, b: isize) -> isize {
     // the window's Rust window is a handle-table object: looked up, never dereferenced
-    p.win.get().map_or(0, |w| w.call(c, a, b))
+    p.win.call(c, a, b)
 }
 pub(crate) fn field(p: &Parts, f: F) -> isize {
     win(p, C::GetField, f as isize, 0)
@@ -903,8 +913,9 @@ pub(crate) fn win_op(window: isize, op: Op, a: isize, b: isize, c: isize, d: isi
         Op::WinAddToManager => return wm(EeWonWmCall::AddWindow, window, 0).map(z),
         Op::WinScreenRect => {
             let (_, p) = manager()?;
+            let p = p?;
             // SAFETY: the manager's live platform manager; `a` the rectangle (the op's contract)
-            unsafe { crate::platloop::ee_won_plat_wm_screen_rect(p, a as *mut i32) };
+            unsafe { crate::platloop::ee_won_plat_wm_screen_rect(&p, a as *mut i32) };
             return Some(0);
         }
         // (no window has an icon, and the manager has no default one)
@@ -942,9 +953,7 @@ pub(crate) fn win_op(window: isize, op: Op, a: isize, b: isize, c: isize, d: isi
         Op::WinStdArrow => return parts(window).map(|_| crate::cursorobj::ee_won_cursor_standard(0)),
         Op::WinCursorNative => {
             parts(window)?;
-            // SAFETY: `a` a live game cursor (the op's contract): its Rust cursor
-            let rust = unsafe { *((a as usize + crate::cursorobj::EE_WON_CURSOR_RUST_AT) as *const *const _) };
-            return Some(crate::cursorobj::ee_won_cursor_native(rust, a));
+            return Some(crate::cursorobj::handle_native(a));
         }
         _ => {}
     }
@@ -980,13 +989,13 @@ pub(crate) fn plat_win_op(window: isize, op: EeWonPlatWinOp, a: isize, b: isize,
     use EeWonPlatWinOp as O;
     if let Some(me) = parts(window) {
         // the window's manager (the default one, while its platform part lives: GetPlatManager)
-        let plat_wm = manager().map_or(std::ptr::null(), |m| m.1);
+        let plat_wm = manager().and_then(|m| m.1);
         use crate::gamehost::plat;
         match op {
             // WindowManager.cpp's PlatWinHost until R6 WON GUI round 48: the Rust window's creation (the root's
             // size `c`, `d`), a cursor's application, the platform's cursor and minimize
             O::WindowCreate => {
-                crate::winobj::ee_won_win_create(me.win.raw() as *const EeWonWindow, c as i32, d as i32);
+                me.win.create(c as i32, d as i32);
                 return Some(0);
             }
             // `mDisplayContext = new DisplayContext(NULL)` (held by the member; R6 WON GUI round 49: Rust-made, the
@@ -999,13 +1008,7 @@ pub(crate) fn plat_win_op(window: isize, op: EeWonPlatWinOp, a: isize, b: isize,
                 return Some(0);
             }
             O::ApplyCursor => {
-                let rust = if a == 0 {
-                    std::ptr::null()
-                } else {
-                    // SAFETY: `a` a live game cursor: its Rust cursor
-                    unsafe { *((a as usize + crate::cursorobj::EE_WON_CURSOR_RUST_AT) as *const *const _) }
-                };
-                crate::cursorobj::ee_won_cursor_apply(rust, plat::PlatCursorShow);
+                crate::cursorobj::handle_apply(a, plat::PlatCursorShow);
                 return Some(0);
             }
             // SAFETY: an int
@@ -1018,9 +1021,9 @@ pub(crate) fn plat_win_op(window: isize, op: EeWonPlatWinOp, a: isize, b: isize,
                 unsafe { plat::PlatWindowMinimize(a as *mut _) };
                 return Some(0);
             }
-            O::HasWm => return Some(isize::from(!plat_wm.is_null())),
+            O::HasWm => return Some(isize::from(plat_wm.is_some())),
             O::Mouse => {
-                let (mx, my, have) = crate::platwm::plat_wm_mouse(plat_wm);
+                let (mx, my, have) = plat_wm.as_ref().map_or((0, 0, false), |m| m.mouse());
                 // SAFETY: `a` holds the mouse's two ints (the op's contract)
                 unsafe {
                     *(a as *mut i32) = mx;
@@ -1095,7 +1098,7 @@ pub(crate) fn plat_win_op(window: isize, op: EeWonPlatWinOp, a: isize, b: isize,
         O::InvalidateRoot => z(win(&me, C::InvalidateRoot, 0, 0)),
         O::MouseIn => on(field(&me, F::InClient)),
         O::RootContains => on(comp(&me, K::Contains, a, b)),
-        O::ParentPlat => parts(field(&me, F::Parent)).map_or(0, |p| p.plat as isize),
+        O::ParentPlat => parts(field(&me, F::Parent)).and_then(|p| p.plat).map_or(0, |p| p.id() as isize),
         O::WindowClose => z(win(&me, C::PlatformClose, 0, 0)),
         O::WindowTimer => z(win(&me, C::TimerEvent, a as u32 as isize, 0)),
         O::RootInvalid => isize::from(crate::compmem::get(me.root).invalid != 0),
@@ -1106,8 +1109,8 @@ pub(crate) fn plat_win_op(window: isize, op: EeWonPlatWinOp, a: isize, b: isize,
 /// The manager's call on the window `window` (wmobj.rs's `WmWin`) when the game binds it.
 pub(crate) fn wm_win_op(call: EeWonWmWin, window: isize, c: isize, d: isize) -> Option<isize> {
     use crate::compobj::EeWonCompCall as K;
-    use crate::ctobj::{ee_won_ct_call, EeWonContainer, EeWonCtCall as T};
-    use crate::rootobj::{ee_won_root_call, EeWonRootCall as R};
+    use crate::ctobj::{ct_call, EeWonCtCall as T};
+    use crate::rootobj::EeWonRootCall as R;
     use EeWonWmWin as W;
     match call {
         W::Hold => return rf(window, true),
@@ -1138,11 +1141,8 @@ pub(crate) fn wm_win_op(call: EeWonWmWin, window: isize, c: isize, d: isize) -> 
         W::Root => me.root,
         W::RootLostFocus => z(comp(&me, K::LostFocus, 0, 0)),
         W::RootGotFocus => z(comp(&me, K::GotFocus, 0, 0)),
-        // SAFETY: the root's live container
-        W::RootRemoveAll => z(unsafe {
-            ee_won_ct_call(crate::compmem::get(me.root).ct as *const EeWonContainer, T::RemoveAllChildren, 0, 0, 0)
-        }),
-        W::RootRemoveChild => z(ee_won_root_call(me.root_obj, R::RemoveChild, c, 0, 0)),
+        W::RootRemoveAll => z(ct_call(crate::compmem::get(me.root).ct, T::RemoveAllChildren, 0, 0, 0)),
+        W::RootRemoveChild => z(me.root_obj.call(R::RemoveChild, c, 0, 0)),
         W::State => field(&me, F::State),
         W::IsVisible => on(plat(&me, P::IsVisible, 0, 0, 0, 0)),
         W::MinimizeOnRestore => on(field(&me, F::MinimizeOnRestore)),
@@ -1169,7 +1169,7 @@ pub(crate) unsafe fn grab_debug_op(
     d: isize,
 ) -> Option<isize> {
     use crate::compobj::EeWonCompCall as K;
-    use crate::ctobj::{ee_won_ct_call, EeWonContainer, EeWonCtCall as T};
+    use crate::ctobj::{ct_call, EeWonCtCall as T};
     use crate::grabobj::EeWonGrab as G;
     // `comp->GetRoot()`: its window
     let root = || {
@@ -1202,9 +1202,7 @@ pub(crate) unsafe fn grab_debug_op(
         G::DebugRemoveAll => {
             let me = parts(dw)?;
             // SAFETY: the root's live container
-            z(unsafe {
-                ee_won_ct_call(crate::compmem::get(me.root).ct as *const EeWonContainer, T::RemoveAllChildren, 0, 0, 0)
-            })
+            z(ct_call(crate::compmem::get(me.root).ct, T::RemoveAllChildren, 0, 0, 0))
         }
         // `mDebugWindow->AddComponent(new ImageComponent(mBGImage))`
         G::DebugAddImage => {
@@ -1296,7 +1294,14 @@ pub(crate) fn plat_wm_op(op: EeWonPlatWmOp, window: isize, b: isize, c: isize, d
         O::SetPosSize => z(plat(&me, P::SetPosSize, b, c, -1, -1)),
         O::Paint => z(plat(&me, P::Paint, 0, 0, 0, 0)),
         // SAFETY: the window's live platform window; `b` the count's int (the op's contract)
-        _ => unsafe { crate::platwin::ee_won_plat_win_title(me.plat, b as *mut i32) as isize },
+        _ => match &me.plat {
+            Some(pw) => unsafe { pw.title_raw(b as *mut i32) as isize },
+            None => {
+                // SAFETY: `b` is writable
+                unsafe { *(b as *mut i32) = 0 };
+                0
+            }
+        },
     })
 }
 
@@ -1380,7 +1385,7 @@ pub(crate) fn ct_virt_call(v: isize) -> Option<crate::compobj::EeWonCompCall> {
 
 pub(crate) fn comp_op(k: crate::compobj::EeWonComp, b: isize, c: isize, d: isize) -> Option<isize> {
     use crate::compobj::EeWonComp as K;
-    use crate::ctobj::{ee_won_ct_call, EeWonContainer, EeWonCtCall as T, EeWonCtField};
+    use crate::ctobj::{ct_call, EeWonCtCall as T, EeWonCtField};
     // a component's virtual: its dispatch (R6 WON GUI round 45, the component handle)
     if crate::compobj::is_real_game() {
         if let Some(r) = comp_virt(k, b, c) {
@@ -1426,12 +1431,11 @@ pub(crate) fn comp_op(k: crate::compobj::EeWonComp, b: isize, c: isize, d: isize
             if !crate::compobj::is_game() {
                 return None;
             }
-            let ct = crate::compmem::get(b).ct as *const EeWonContainer;
-            if ct.is_null() {
+            let ct = crate::compmem::get(b).ct;
+            if ct == 0 {
                 return None;
             }
-            // SAFETY: the parent's live container (`b` a game container)
-            let call = |t: T, x: isize, y: isize, w: isize| unsafe { ee_won_ct_call(ct, t, x, y, w) };
+            let call = |t: T, x: isize, y: isize, w: isize| ct_call(ct, t, x, y, w);
             Some(match k {
                 K::PNextChild => call(T::NextChild, c, d & 1, (d >> 1) & 1),
                 K::PIsModal => isize::from(call(T::GetField, EeWonCtField::ModalCount as isize, 0, 0) > 0),
@@ -1791,7 +1795,7 @@ pub(crate) fn common_op(comp: isize, op: Op, a: isize, b: isize, c: isize) -> Op
             let r = kc(comp, K::RootContainer, 0, 0);
             if r != 0 {
                 let obj = root_obj_of(r)?;
-                crate::rootobj::ee_won_root_call(obj, crate::rootobj::EeWonRootCall::AddBG, a, 0, 0);
+                obj.call(crate::rootobj::EeWonRootCall::AddBG, a, 0, 0);
             }
             0
         }
@@ -1874,7 +1878,7 @@ pub(crate) fn list_host_op(list: isize, op: Op, a: isize, b: isize, c: isize, d:
     };
     let pane = |call: P, x: isize, y: isize| {
         // SAFETY: the list's Rust pane lives as long as the list
-        let p = crate::registry::lookup::<EeWonScrollPane>(list)?;
+        let p = crate::registry::lookup_arc::<EeWonScrollPane>(list)?;
         Some(p.call(call, x, y, 0))
     };
     let at = |p: isize| p.wrapping_add(4);
@@ -2054,17 +2058,14 @@ fn skin_btn(
         x if x == Sb::HasFocus as isize => on((bits(comp) & crate::compobj::EE_WON_COMP_FLAG_HAS_FOCUS) as isize),
         x if x == Sb::Parent as isize => crate::compmem::parent(comp),
         x if x == Sb::UsedDialogKeys as isize => {
-            let ct = crate::compmem::get(b).ct as *const crate::ctobj::EeWonContainer;
-            // SAFETY: the container's live Rust container (`b` a game container)
-            on(unsafe {
-                crate::ctobj::ee_won_ct_call(
-                    ct,
-                    crate::ctobj::EeWonCtCall::GetField,
-                    crate::ctobj::EeWonCtField::HasUsedDialogKeys as isize,
-                    0,
-                    0,
-                )
-            })
+            let ct = crate::compmem::get(b).ct;
+            on(crate::ctobj::ct_call(
+                ct,
+                crate::ctobj::EeWonCtCall::GetField,
+                crate::ctobj::EeWonCtField::HasUsedDialogKeys as isize,
+                0,
+                0,
+            ))
         }
         x if x == Sb::IsPressed as isize => on((flags() & 0x20) as isize),
         x if x == Sb::IsChecked as isize => on((flags() & 0x04) as isize),
@@ -2081,13 +2082,8 @@ fn skin_btn(
 
 /// The parts of the game window whose root container is `root`.
 fn window_of_root(root: isize) -> Option<Parts> {
-    let w = WINDOWS.lock().ok()?.values().find(|w| w[2] == root).copied()?;
-    Some(Parts {
-        win: crate::handles::Handle::from_raw(w[0] as usize),
-        plat: w[1] as _,
-        root: w[2],
-        root_obj: w[3] as _,
-    })
+    let w = WINDOWS.lock().ok()?.values().find(|w| w.root == root)?.clone();
+    Some(Parts { win: w.win, plat: w.plat, root: w.root, root_obj: w.root_obj })
 }
 
 /// The game's root container `root`'s own op `op` (rootobj.rs's calls out; R6 WON GUI round 38): its window's
@@ -2136,15 +2132,13 @@ pub(crate) fn root_op(root: isize, op: Op, a: isize, b: isize, c: isize) -> Opti
         // the cursor's component and hot spot (R6 WON GUI round 40); no cursor: no component (the original's
         // MouseMove read through a NULL current cursor)
         Op::RootCursorComponent => {
-            // SAFETY: `a` 0 or the game's live cursor handle (its Rust cursor at EE_WON_CURSOR_RUST_AT); `b`, `c` ints
+            // SAFETY: `a` 0 or the game's live cursor handle; `b`, `c` writable ints
             unsafe {
                 if a == 0 {
                     (*(b as *mut i32), *(c as *mut i32)) = (0, 0);
                     return Some(0);
                 }
-                let r = *((a as usize + crate::cursorobj::EE_WON_CURSOR_RUST_AT)
-                    as *const *const crate::cursorobj::EeWonCursor);
-                return Some(crate::cursorobj::ee_won_cursor_component(r, b as *mut i32, c as *mut i32));
+                return Some(crate::cursorobj::handle_component(a, b as *mut i32, c as *mut i32));
             }
         }
         Op::RootImageSize => {
@@ -2177,9 +2171,9 @@ pub(crate) fn root_op(root: isize, op: Op, a: isize, b: isize, c: isize) -> Opti
 }
 
 /// The Rust root of the game's root container `root`.
-fn root_obj_of(root: isize) -> Option<*const EeWonRoot> {
+fn root_obj_of(root: isize) -> Option<RootRef> {
     let m = WINDOWS.lock().ok()?;
-    m.values().find(|w| w[2] == root).map(|w| w[3] as *const EeWonRoot)
+    m.values().find(|w| w.root == root).map(|w| w.root_obj.clone())
 }
 
 /// MSMessageBox::Msg's statements on the game's window `window` (shell_msgbox.rs's host ops; R6 WON GUI round 38:
@@ -2214,12 +2208,14 @@ pub(crate) fn msgbox_op(op: crate::shell::EeWonShellHostOp, window: isize, b: is
     Some(match op {
         H::MsgWinParent => z(win_call(&me, C::SetParent, b)),
         H::MsgWinTitle => {
-            // SAFETY: `b` a live GUIString (its data's block, guistrobj.rs); the window's live platform window
-            unsafe {
-                let data = *(b as *const *const u8);
-                let buf =
-                    &*(data.add(crate::guistrobj::EE_WON_GSTR_DATA_AT) as *const crate::guistrobj::EeWonGuiStrBuf);
-                crate::platwin::ee_won_plat_win_set_title(me.plat, buf.text, buf.length as usize);
+            if let Some(pw) = &me.plat {
+                // SAFETY: `b` a live GUIString (its data's block, guistrobj.rs)
+                unsafe {
+                    let data = *(b as *const *const u8);
+                    let buf =
+                        &*(data.add(crate::guistrobj::EE_WON_GSTR_DATA_AT) as *const crate::guistrobj::EeWonGuiStrBuf);
+                    pw.set_title_raw(buf.text, buf.length as usize);
+                }
             }
             z(win_call(&me, C::TitleChanged, 0))
         }
@@ -2243,7 +2239,6 @@ fn win_call(p: &Parts, c: C, a: isize) -> isize {
 
 /// Where the game's text segments keep their members (offsets in a `TextSegment`, a `TextLink`'s past it, and a
 /// `Font`'s platform font; WONLobbyTextAreaConfig.h, registered by GuiHost.cpp at static initialisation).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EeWonSegAt {
     pub text: usize,
@@ -2264,7 +2259,7 @@ static SEL_TEXT: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 ///
 /// # Safety
 /// `at` points at the offsets.
-pub unsafe fn ee_won_text_seg_register(at: *const EeWonSegAt) {
+pub(crate) unsafe fn ee_won_text_seg_register(at: *const EeWonSegAt) {
     if let Ok(mut s) = SEG_AT.lock() {
         // SAFETY: the contract
         *s = Some(unsafe { *at });
@@ -2318,32 +2313,29 @@ impl Seg {
         self.buf().map_or(0, |b| b.unit(i, crate::guistrobj::EE_WON_GSTR_WCHAR))
     }
     /// The held font's platform font.
-    fn font(&self) -> *const crate::platfont::EeWonPlatFont {
-        // SAFETY: the segment's font slot holds a live Font, its platform font at the registered offset
-        unsafe {
-            let f = *(self.m(self.at.font) as *const *const u8);
-            *(f.add(self.at.font_rust) as *const *const crate::platfont::EeWonPlatFont)
-        }
+    fn font(&self) -> Option<crate::platfont::PlatFontRef> {
+        // SAFETY: the segment's font slot holds a live Font
+        let f = unsafe { *(self.m(self.at.font) as *const isize) };
+        crate::platfont::made_plat_font(f)
     }
     /// `mFont->GetHeight()` (0) or `GetAscent()` (1).
     fn metric(&self, which: i32) -> isize {
-        crate::platfont::font_metric(self.font(), which) as isize
+        self.font().map_or(0, |f| f.metric(which) as isize)
     }
     /// `mFont->GetCharacterWidth(ch)`.
     fn char_width(&self, ch: i32) -> isize {
-        crate::platfont::font_char_width(self.font(), ch) as isize
+        self.font().map_or(0, |f| f.char_width(ch) as isize)
     }
     /// `mFont->GetStringWidth(mText, from, n)`.
     fn width(&self, from: usize, n: usize) -> isize {
         if n == 0 {
             return 0;
         }
+        let Some(f) = self.font() else { return 0 };
         let t = self.buf().map_or(std::ptr::null_mut(), |b| b.text) as *const u8;
         let ws = crate::guistrobj::EE_WON_GSTR_WCHAR;
         // SAFETY: the segment's font and its text from `from` (the original's `mText + offset`, `n` units)
-        let w =
-            unsafe { crate::platfont::ee_won_plat_font_width(self.font(), t.wrapping_add(from * ws).cast(), n as u16) };
-        w as isize
+        unsafe { f.width_raw(t.wrapping_add(from * ws).cast(), n as u16) as isize }
     }
 }
 

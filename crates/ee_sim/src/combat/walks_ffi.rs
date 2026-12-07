@@ -2,61 +2,8 @@
 //! world through host tables of C callbacks (`EeCombat*Host`, filled per call by the C++: `ctx` is its state,
 //! every handle a C++ pointer). Nothing is kept after a call returns.
 
-use std::ffi::c_void;
-
 use crate::combat::store;
 use crate::combat::walks::*;
-
-// ---- the line of fire
-
-/// `EEIsLineToUnitBlocked`'s world (see `LineHost`).
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct EeCombatLineHost {
-    pub ctx: *mut c_void,
-    pub start_height: unsafe extern "C" fn(ctx: *mut c_void, bare: i32) -> f32,
-    /// The tile line as `count` (x, y) pairs, valid until the next call.
-    pub tile_line: unsafe extern "C" fn(
-        ctx: *mut c_void,
-        from_x: i32,
-        from_y: i32,
-        to_x: i32,
-        to_y: i32,
-        count: *mut u32,
-    ) -> *const i32,
-    pub target_top: unsafe extern "C" fn(ctx: *mut c_void, out: *mut EeCombatTargetTop),
-    pub tile_top_above: unsafe extern "C" fn(ctx: *mut c_void, x: i32, y: i32, height: f32, bare: i32) -> i32,
-}
-
-impl LineHost for EeCombatLineHost {
-    fn start_height(&mut self, bare: bool) -> f32 {
-        // SAFETY: the table's contract: `ctx` is live for the call that handed it over
-        unsafe { (self.start_height)(self.ctx, bare as i32) }
-    }
-    fn tile_line(&mut self, from_x: i32, from_y: i32, to_x: i32, to_y: i32) -> Vec<(i32, i32)> {
-        let mut count = 0u32;
-        // SAFETY: as above; the pairs stay valid until the next host call, and are copied before it
-        unsafe {
-            let pairs = (self.tile_line)(self.ctx, from_x, from_y, to_x, to_y, &mut count);
-            if pairs.is_null() || count == 0 {
-                return Vec::new();
-            }
-            std::slice::from_raw_parts(pairs.cast::<[i32; 2]>(), count as usize).iter().map(|p| (p[0], p[1])).collect()
-        }
-    }
-    fn target_top(&mut self) -> EeCombatTargetTop {
-        let mut out = EeCombatTargetTop::default();
-        // SAFETY: as above
-        unsafe { (self.target_top)(self.ctx, &mut out) };
-        out
-    }
-    fn tile_top_above(&mut self, x: i32, y: i32, height: f32, bare: bool) -> bool {
-        // SAFETY: as above
-        unsafe { (self.tile_top_above)(self.ctx, x, y, height, bare as i32) != 0 }
-    }
-}
-
-// (splash damage: damage.rs walks `area_victims` over the world host since the tenth round)
 
 // ---- the new target search
 
@@ -80,6 +27,12 @@ impl<C: TargetCallbacks + ?Sized> TargetWorld<'_, C> {
     }
 }
 
+fn with_unit<R>(unit: EeCombatHandle, f: impl FnOnce(crate::world::UnitView<'_>) -> R) -> R {
+    crate::combat::world_views::with_read(|t| {
+        f(crate::combat::world_views::unit_view(t, unit).expect("a candidate unit"))
+    })
+}
+
 impl<C: TargetCallbacks + ?Sized> TargetHost for TargetWorld<'_, C> {
     fn regions(&mut self, left: i32, top: i32, right: i32, bottom: i32) -> (i32, i32, i32, i32) {
         self.table().rect(left, top, right, bottom)
@@ -99,13 +52,7 @@ impl<C: TargetCallbacks + ?Sized> TargetHost for TargetWorld<'_, C> {
     }
     fn multiple(&mut self, unit: EeCombatHandle) -> bool {
         // its class's `mTileSize > 1` (a region's complex unit, read in place)
-        // SAFETY: a walk runs inside the C++ call that holds the world; the handle is a live unit
-        let t = unsafe { crate::world::WorldRead::begin() };
-        // SAFETY: as above
-        let class =
-            unsafe { crate::world::UnitView::of(&t, unit) }.and_then(|u| u.class()).expect("a candidate's class");
-        let size: std::os::raw::c_long = crate::world_field!(class.fields(), mTileSize);
-        size > 1
+        with_unit(unit, |u| u.class().expect("a candidate's class").unit_class().fields.mTileSize > 1)
     }
     fn unit_id(&mut self, unit: EeCombatHandle) -> u32 {
         store::unit_of(unit).map_or(0, |r| r.id)
@@ -113,11 +60,7 @@ impl<C: TargetCallbacks + ?Sized> TargetHost for TargetWorld<'_, C> {
     fn test(&mut self, test: u32, unit: EeCombatHandle) -> bool {
         if test == TARGET_TEST_NATURE {
             // the owner is nature (read in place)
-            // SAFETY: a walk runs inside the C++ call that holds the world; the handle is a live unit
-            let t = unsafe { crate::world::WorldRead::begin() };
-            // SAFETY: as above
-            let owner = unsafe { crate::world::UnitView::of(&t, unit) }.and_then(|u| u.player()).expect("an owner");
-            return owner.id() == 0;
+            return with_unit(unit, |u| u.player().expect("an owner").id() == 0);
         }
         self.calls.test(test, unit)
     }

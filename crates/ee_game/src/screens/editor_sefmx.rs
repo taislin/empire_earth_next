@@ -976,7 +976,7 @@ fn record(op: u32, p: [usize; 3], i: &[i32; 4]) -> Option<i32> {
     unsafe {
         match op {
             EE_SCREENS_SEFMX_UNIT_EDITOR_SELECTED => {
-                (*crate::gamecpp::records::un_rts(p[0])).mIsEditorSelected = i[0] != 0
+                crate::gamecpp::records::with_unit_mut(p[0], |u| u.rts.mIsEditorSelected = i[0] != 0)
             }
             // a counted object's reference (UReferenceCounter's: Rust's)
             EE_SCREENS_SEFMX_REFERENCE => crate::screens::obj_direct::ref_reference(p[2]),
@@ -1028,8 +1028,8 @@ fn scenario(op: u32, i: &mut [i32; 4]) -> Option<i32> {
     const NAME_END: u32 = EE_SCREENS_SEFMX_SM_NAME + EE_SCREENS_SEFM_LIST_AREAS as u32;
     let lists = || manager_lists(element_record(EE_SCENARIO_EN_MANAGER, 0) as usize as *mut c_void);
     // `GetEntry(list, (unsigned long)i[1])` (0 past the end) and the C++'s `(unsigned long)i[2]` index
-    let at = |l: u32| lists().list(l).get(i[1] as core::ffi::c_ulong as usize).copied().unwrap_or(0) as *mut c_void;
-    let k = i[2] as core::ffi::c_ulong as usize;
+    let at = |l: u32| lists().list(l).get(i[1] as u32 as usize).copied().unwrap_or(0) as *mut c_void;
+    let k = i[2] as u32 as usize;
     // `EESEOut(i, v)`: the handle into i0 (low) and i1 (high)
     let handle = |i: &mut [i32; 4], v: usize| {
         i[0] = v as u32 as i32;
@@ -1114,7 +1114,7 @@ pub fn cpp(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 {
 ///
 /// # Safety
 /// `form` is the live editor form.
-pub unsafe extern "C" fn ee_screens_sefm_close(form: *mut c_void) {
+pub unsafe fn ee_screens_sefm_close(form: *mut c_void) {
     close(&mut cpp, form as usize);
 }
 

@@ -74,7 +74,7 @@ releases:
 git clone https://github.com/Protryon/empire_earth_next && cd empire_earth_next
 python -I setup.py                          # add --check to only report what is missing, --no-install to not install
 set EE_DATA_ROOT=%CD%\build\data-root       # cmd; PowerShell: $env:EE_DATA_ROOT = "$PWD\build\data-root"
-build\clang\exe\EE-AOC.exe
+build\game\EE-AOC.exe
 ```
 
 `setup.py` also takes `--no-data` (do not download the media), `--4x` (also the optional 1.3 GB textures),
@@ -88,10 +88,10 @@ build\clang\exe\EE-AOC.exe
 ```
 git clone https://github.com/Protryon/empire_earth_next && cd empire_earth_next
 python -I tools/fetch_posix.py sdl3 fonts   # the window library's sources and the built-in fonts
-python -I build.py -j 10                    # -> build\clang\exe\EE-AOC.exe
+python -I tools/build_game.py -j 10         # -> build\game\EE-AOC.exe, EE-SIM.exe
 python -I tools/fetch_data.py               # the media (add --without textures-4x to skip the 1.3 GB)
 set EE_DATA_ROOT=%CD%\build\data-root       # PowerShell: $env:EE_DATA_ROOT = "$PWD\build\data-root"
-build\clang\exe\EE-AOC.exe
+build\game\EE-AOC.exe
 ```
 
 `fetch_data.py` also makes `build/data-root`: its `Data` is a link to `data/` (the repository's db and ai plus the

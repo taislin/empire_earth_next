@@ -112,7 +112,6 @@ pub enum EeWonMsPaintKind {
 }
 
 /// One paint's inputs: the kind, the state bits (`EE_WON_MSPAINT_*`), the size and the kind's arguments.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EeWonMsPaint {
     pub kind: EeWonMsPaintKind,

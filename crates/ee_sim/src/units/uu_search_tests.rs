@@ -30,7 +30,7 @@ impl SrHost for Mock {
         }
         if op == EE_UNITS_SR_FOOTPRINT_TILE {
             // SAFETY: the search's two longs
-            unsafe { *(c as usize as *mut [c_long; 2]) = [3, 4] };
+            unsafe { *(c as usize as *mut [i32; 2]) = [3, 4] };
         }
         if op == EE_UNITS_SR_UNIT_ID {
             return a as i64 * 10;

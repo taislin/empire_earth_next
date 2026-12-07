@@ -7,13 +7,10 @@
 //! made where and as often as the C++ made it (short-circuits included), and the captured control is read again
 //! after a control's handlers, which may capture or release the mouse.
 
-use core::ffi::c_long;
-
 /// `kErrorOK`.
-pub const ERROR_OK: c_long = 0;
+pub const ERROR_OK: i32 = 0;
 
 /// A question to a mouse button's entity (`ISEntity`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonQuery {
     /// `JustDoublePressed()`.
@@ -27,7 +24,6 @@ pub enum ButtonQuery {
 }
 
 /// A control's mouse handler (`UIControl`'s virtuals).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ControlMouseCall {
     /// `MouseLButtonDoublePressed()`.
@@ -52,13 +48,13 @@ pub trait ControlMouseHost {
     fn down(&self, right: bool) -> bool;
     fn set_down(&mut self, right: bool, down: bool);
     /// The virtual handler -> its result.
-    fn call(&mut self, c: ControlMouseCall) -> c_long;
+    fn call(&mut self, c: ControlMouseCall) -> i32;
 }
 
 /// `UIControl::UpdateMouse`: a double click, else the left button's release (the control thought it down and the
 /// button is released or up) or press; then the right button's release or press (no double click); then the move,
 /// whose result is the result.
-pub fn control_update_mouse(h: &mut impl ControlMouseHost) -> c_long {
+pub(crate) fn control_update_mouse(h: &mut impl ControlMouseHost) -> i32 {
     if h.button(false, ButtonQuery::JustDoublePressed) {
         h.call(ControlMouseCall::LeftDouble);
     } else if h.down(false) && (h.button(false, ButtonQuery::JustUnpressed) || !h.button(false, ButtonQuery::Value)) {
@@ -79,7 +75,6 @@ pub fn control_update_mouse(h: &mut impl ControlMouseHost) -> c_long {
 }
 
 /// The mouse entities `UIForm::UpdateMouse` takes from `gISMouse->GetEntity`, in its order.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MouseEntity {
     XAxis = 0,
@@ -91,7 +86,6 @@ pub enum MouseEntity {
 }
 
 /// The form's own mouse events, `UIForm`'s members.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FormMouseEvent {
     Move = 0,
@@ -108,7 +102,6 @@ pub enum FormMouseEvent {
 }
 
 /// A question to one of the form's mouse entities.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntityQuery {
     /// `GetValue() != 0`.
@@ -128,19 +121,19 @@ pub trait FormMouseHost {
     /// `mMouseOverControl`.
     fn mouse_over(&self) -> Option<Control>;
     /// `c->UpdateMouse(mMouseLocation)`.
-    fn control_update(&mut self, c: Control) -> c_long;
+    fn control_update(&mut self, c: Control) -> i32;
     /// `UIManager::GetMouseWheel() != NULL`, then `UIManager::GetMouseWheelScrollAmount()`.
     fn wheel(&self) -> bool;
-    fn wheel_amount(&mut self) -> c_long;
+    fn wheel_amount(&mut self) -> i32;
     /// `c->MouseWheelTurned(amount)`.
-    fn wheel_turned(&mut self, c: Control, amount: c_long) -> c_long;
+    fn wheel_turned(&mut self, c: Control, amount: i32) -> i32;
     /// `gISMouse->GetEntity(e)`: whether it is not NULL (the C++ checks only the wheel and the middle button).
     fn entity(&mut self, e: MouseEntity) -> bool;
     /// That entity asked `q` (it was not NULL, or the C++ reads through NULL as the original did).
     fn ask(&mut self, e: MouseEntity, q: EntityQuery) -> bool;
     /// Whether the event member is set; its `ProcessEvent(this, NULL)` -> its result.
     fn has_event(&self, ev: FormMouseEvent) -> bool;
-    fn process(&mut self, ev: FormMouseEvent) -> c_long;
+    fn process(&mut self, ev: FormMouseEvent) -> i32;
 }
 
 /// `UIForm::UpdateMouse`: the captured control, else the control under the mouse (and then the wheel, when there
@@ -148,7 +141,7 @@ pub trait FormMouseHost {
 /// control holds the mouse after that and the result is OK, the form's events fire (move, the wheel unless a control
 /// took it, the left, middle and right buttons' presses, releases and double clicks); the last one's result is the
 /// result.
-pub fn form_update_mouse(h: &mut impl FormMouseHost) -> c_long {
+pub(crate) fn form_update_mouse(h: &mut impl FormMouseHost) -> i32 {
     let mut result = ERROR_OK;
     let mut control = None;
     if let Some(c) = h.captured() {

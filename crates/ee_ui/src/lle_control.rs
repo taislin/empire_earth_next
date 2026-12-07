@@ -38,7 +38,7 @@ pub(crate) fn event_call4<C: Cpp + ?Sized>(c: &mut C, event: usize, b: isize) {
 /// # Safety
 /// The C++ class's host contract: `obj` its live object, `f` the live floats its op reads and writes.
 #[cfg(not(test))]
-pub unsafe extern "C" fn ee_ui_control_host(
+pub(crate) unsafe fn ee_ui_control_host(
     obj: *mut core::ffi::c_void,
     op: crate::obj::EeUiOp,
     a: isize,
@@ -199,12 +199,7 @@ pub(crate) fn button<C: Cpp + ?Sized>(c: &mut C, right: bool, q: ButtonQuery) ->
 }
 
 /// The mouse dispatch's handler call on the control (`location` the `GE2DPoint*` handed back to `MouseMove`).
-pub(crate) fn handler<C: Cpp + ?Sized>(
-    c: &mut C,
-    control: usize,
-    location: usize,
-    call: ControlMouseCall,
-) -> core::ffi::c_long {
+pub(crate) fn handler<C: Cpp + ?Sized>(c: &mut C, control: usize, location: usize, call: ControlMouseCall) -> i32 {
     match call {
         ControlMouseCall::LeftDouble => c.control_mouse_left_double(control),
         ControlMouseCall::LeftUp => c.control_mouse_left_up(control),
@@ -220,13 +215,13 @@ pub(crate) fn handler<C: Cpp + ?Sized>(
 const OBJ_MANAGER_BITMAPS: [u32; 18] = [2, 8, 3, 9, 6, 4, 7, 5, 11, 13, 12, 14, 15, 16, 17, 19, 18, 20];
 
 /// `EeUiOp::ManagerBitmap`'s `a` as the manager's bitmap index.
-pub extern "C" fn ee_ui_obj_manager_bitmap(a: isize) -> u32 {
+pub(crate) fn ee_ui_obj_manager_bitmap(a: isize) -> u32 {
     OBJ_MANAGER_BITMAPS[a as usize]
 }
 
 /// The constructor's key lookup.
 #[cfg(not(test))]
-pub extern "C" fn ee_ui_control_fetch_keys() {
+pub(crate) fn ee_ui_control_fetch_keys() {
     fetch_keys(&mut crate::lle_cpp::Ffi);
 }
 
@@ -248,14 +243,14 @@ pub unsafe fn ee_ui_set_border_colors(dark: *const f32, light: *const f32) {
 ///
 /// # Safety
 /// As `ee_ui_draw_border`.
-pub unsafe extern "C" fn ee_ui_control_draw_border(
+pub(crate) unsafe fn ee_ui_control_draw_border(
     rasterizer: *mut c_void,
-    screen: core::ffi::c_ulong,
+    screen: u32,
     rect: crate::rect::UiRect,
-    thickness: core::ffi::c_ulong,
+    thickness: u32,
     opacity: f32,
-    border_type: core::ffi::c_ulong,
-) -> core::ffi::c_long {
+    border_type: u32,
+) -> i32 {
     let [dark, light] = *BORDER_COLORS.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: the contract; the colours are three floats each
     unsafe {
@@ -282,13 +277,13 @@ pub unsafe extern "C" fn ee_ui_control_draw_border(
 pub unsafe fn ee_ui_control_construct(
     rec: &mut crate::controlobj::EeUiControlFields,
     cpp: *mut c_void,
-    control_type: core::ffi::c_ulong,
-    id: core::ffi::c_ulong,
+    control_type: u32,
+    id: u32,
     rect: *const f32,
     form: *mut c_void,
-    index: core::ffi::c_ulong,
-    border_thickness: core::ffi::c_ulong,
-    border_type: core::ffi::c_ulong,
+    index: u32,
+    border_thickness: u32,
+    border_type: u32,
 ) {
     // SAFETY: the contract; the rhombi are the record's before its state (the C++ constructor's order)
     unsafe {
@@ -316,7 +311,7 @@ pub unsafe fn ee_ui_control_construct(
 /// # Safety
 /// `rec` a live record [`ee_ui_control_construct`] set up, its control being destroyed.
 #[cfg(not(test))]
-pub fn ee_ui_control_destruct(rec: &mut crate::controlobj::EeUiControlFields) {
+pub(crate) fn ee_ui_control_destruct(rec: &mut crate::controlobj::EeUiControlFields) {
     // SAFETY: the contract
     unsafe {
         crate::ctlslots::drop_kinds(rec);
@@ -329,7 +324,7 @@ pub fn ee_ui_control_destruct(rec: &mut crate::controlobj::EeUiControlFields) {
 /// C++ `UIControl` head layout: `UIEntity` (`unsigned long mType`) followed by `EeUiControlFields`.
 #[repr(C)]
 pub struct RustControlHead {
-    pub entity_type: core::ffi::c_ulong,
+    pub entity_type: u32,
     pub fields: crate::controlobj::EeUiControlFields,
 }
 
@@ -337,7 +332,7 @@ pub struct RustControlHead {
 ///
 /// # Safety
 /// `p` must have been allocated with `Box::into_raw(Box::new(val: T))` and not yet freed.
-pub unsafe extern "C" fn free_box<T>(p: *mut c_void) {
+pub unsafe fn free_box<T>(p: *mut c_void) {
     // SAFETY: the contract
     drop(unsafe { Box::from_raw(p as *mut T) });
 }

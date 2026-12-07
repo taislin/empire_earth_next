@@ -1,0 +1,24 @@
+# ee_iced: the iced UI shell (docs/progress/iced-migration-plan.md): iced drawn into the game's back buffer on the
+# game's own wgpu device, events from the platform layer, the skinned widgets. Game screens live in ee_game.
+[package]
+name = "ee_iced"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# the same wgpu as ee_render's GX (iced 0.14's)
+wgpu = { version = "27.0.1", default-features = false, features = ["std", "parking_lot", "wgsl"] }
+iced_core = "0.14.0"
+iced_runtime = "0.14.0"
+iced_graphics = "0.14.0"
+iced_wgpu = { version = "0.14.0", default-features = false, features = ["image", "web-colors"] }
+iced_widget = { version = "0.14.0", default-features = false, features = ["image", "wgpu"] }
+
+[dev-dependencies]
+# the widget tests: iced's headless simulator on its CPU renderer (the same pixels on every machine)
+iced_test = "0.14.0"
+iced_tiny_skia = { version = "0.14.1", features = ["image"] }

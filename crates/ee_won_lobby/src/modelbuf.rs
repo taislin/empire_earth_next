@@ -13,7 +13,7 @@
 //! game code's refusal), a short reply, a details read and the status texts run only in won_lobby33_test's golden
 //! cases.
 
-use std::ffi::{c_long, c_ulong, c_void};
+use std::ffi::c_void;
 
 use ee_won_net::buffer::{EeWonReadBuffer, EeWonWriteBuffer};
 
@@ -618,7 +618,7 @@ fn utf16le(units: &[u32]) -> Vec<u8> {
 
 fn append_to(wb: isize, bytes: &[u8]) {
     // SAFETY: a live writer; the bytes live for the call
-    unsafe { ee_won_net::buffer::ee_won_writer_append(writer(wb), bytes.as_ptr(), bytes.len() as c_ulong) };
+    unsafe { ee_won_net::buffer::ee_won_writer_append(writer(wb), bytes.as_ptr(), bytes.len() as u32) };
 }
 
 /// The game's answer to an op on `obj` (a `LobbyGame*`, or a `LobbyPlayer*` for the player's calls): each the
@@ -634,13 +634,13 @@ fn game_op(obj: isize, op: Op, a: isize, b: isize, c: isize) -> isize {
         return r;
     }
     let ok = |v: bool| v as isize;
-    let long = |v: isize| v as c_long as isize;
+    let long = |v: isize| v as i32 as isize;
     match op {
         Op::BufPos => reader(a).pos as i32 as isize,
         Op::BufData => reader(a).data as isize,
-        Op::BufLength => reader(a).length as c_ulong as isize,
+        Op::BufLength => reader(a).length as u32 as isize,
         Op::BufSetPos => {
-            reader(a).pos = b as i32 as c_long;
+            reader(a).pos = b as i32 as i32;
             0
         }
         Op::ReadShort => read_le(a, 2).map_or(THREW, |v| v as i16 as isize),
@@ -667,7 +667,7 @@ fn game_op(obj: isize, op: Op, a: isize, b: isize, c: isize) -> isize {
         Op::SetShort => {
             let v = (c as i16).to_le_bytes();
             // SAFETY: a live writer
-            unsafe { ee_won_net::buffer::ee_won_writer_set(writer(a), b as c_ulong, v.as_ptr(), 2) };
+            unsafe { ee_won_net::buffer::ee_won_writer_set(writer(a), b as u32, v.as_ptr(), 2) };
             0
         }
         // `new ByteBuffer(wb->ToByteBuffer(true))` held: the bytes copied into the C++ buffer, the writer emptied

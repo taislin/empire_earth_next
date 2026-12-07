@@ -1266,14 +1266,13 @@ pub fn action_changed(kind: i32, host: &mut impl ActionHost, record: &mut dyn Fn
 ///
 /// # Safety
 /// `host` points to a valid table for the call.
-pub unsafe fn ee_units_action_changed(
+pub fn ee_units_action_changed(
     kind: i32,
     id: u32,
     object: u64,
-    host: *const crate::units::update::EeUnitsUpdateHost,
+    host: &crate::units::update::EeUnitsUpdateHost,
 ) -> bool {
-    // SAFETY: the caller's contract
-    let mut h = crate::units::update_views::ViewUpdateHost { host: unsafe { &*host }, unit: object };
+    let mut h = crate::units::update_views::ViewUpdateHost { host, unit: object };
     let mut record = || with_store(|s| crate::units::step::record_of(s, id, object).copied());
     action_changed(kind, &mut h, &mut record)
 }
@@ -1591,10 +1590,10 @@ mod tests {
 
     #[test]
     fn the_stats_reads_come_from_the_record() {
-        let mut stats = Box::<crate::units::stats::EeUnitsUnitClassUpgradeFields>::default();
-        stats.mCanFireOverWalls = true;
-        stats.mGatherTimes[2] = 1234;
-        let object = &*stats as *const crate::units::stats::EeUnitsUnitClassUpgradeFields as u64;
+        let mut stats = crate::world::UnitClassUpgrade::new(None);
+        stats.fields.mCanFireOverWalls = true;
+        stats.fields.mGatherTimes[2] = 1234;
+        let object = std::ptr::from_ref(&*stats) as u64;
         let record =
             EeUnitRecord { command: ACTION_GATHER_RESOURCE, goal_kind: -1, stats: object, ..Default::default() };
         // the mine's work timer: the record's gather time, not the host's (0)

@@ -238,8 +238,7 @@ pub(crate) fn split(op: i32, index: u32, io: &mut EeUnitsPlayerSaveIo, f: Call) 
 
 #[cfg(not(test))]
 fn is_town_patrol(g: i64) -> bool {
-    // SAFETY: the player's live patrol group
-    unsafe { crate::units::patrol_group::group_ref(g as u64) }.is_town_patrol()
+    crate::units::patrol_group::group_is_town_patrol(g as u64)
 }
 
 /// (the tests' patrol groups: an odd address is a town's)

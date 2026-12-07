@@ -125,7 +125,6 @@ pub fn prune_choke_points(categories: &[i32], chokes: usize, host: &mut dyn Prun
 }
 
 /// A scenario area as `CreateScenarioAreas` reads it: whether it exists and is set, and its rectangle's sides.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScenarioArea {
     pub set: bool,
@@ -138,7 +137,6 @@ pub struct EeScenarioArea {
 }
 
 /// One rectangle area to create: the scenario area's index, its id, its tile rectangle.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScenarioAreaPlan {
     pub index: i32,

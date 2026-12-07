@@ -8,8 +8,6 @@
 
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong differ per target
 
-use std::ffi::{c_long, c_ulong};
-
 use ee_base::math::um::lrintf;
 
 /// One format: the right shift (from 8 bits) and the position of each channel (red, green, blue, alpha).
@@ -53,7 +51,7 @@ pub const PIXEL_FORMATS: [PixelFormat; 8] = [
 
 /// `GEPackColor(format, red, green, blue, alpha)`: 8-bit channels into a pixel of the format (the C++ ors alpha, blue,
 /// green, red in that order; the or is commutative).
-pub fn pack(format: c_ulong, red: c_ulong, green: c_ulong, blue: c_ulong, alpha: c_ulong) -> c_ulong {
+pub fn pack(format: u32, red: u32, green: u32, blue: u32, alpha: u32) -> u32 {
     let f = &PIXEL_FORMATS[format as usize];
     (alpha >> f.alpha_shift) << f.alpha_position
         | (blue >> f.blue_shift) << f.blue_position
@@ -62,12 +60,12 @@ pub fn pack(format: c_ulong, red: c_ulong, green: c_ulong, blue: c_ulong, alpha:
 }
 
 /// `GEPackColor(format, color, alpha)`: float channels scaled by 255 and rounded (`UMFloatToLong`) into a pixel.
-pub fn pack_float(format: c_ulong, red: f32, green: f32, blue: f32, alpha: f32) -> c_ulong {
+pub fn pack_float(format: u32, red: f32, green: f32, blue: f32, alpha: f32) -> u32 {
     let f = &PIXEL_FORMATS[format as usize];
-    let r = lrintf(red * 255.0) as c_long as c_ulong;
-    let g = lrintf(green * 255.0) as c_long as c_ulong;
-    let b = lrintf(blue * 255.0) as c_long as c_ulong;
-    let a = lrintf(alpha * 255.0) as c_long as c_ulong;
+    let r = lrintf(red * 255.0) as i32 as u32;
+    let g = lrintf(green * 255.0) as i32 as u32;
+    let b = lrintf(blue * 255.0) as i32 as u32;
+    let a = lrintf(alpha * 255.0) as i32 as u32;
     (r >> f.red_shift) << f.red_position
         | (g >> f.green_shift) << f.green_position
         | (b >> f.blue_shift) << f.blue_position
@@ -76,25 +74,25 @@ pub fn pack_float(format: c_ulong, red: f32, green: f32, blue: f32, alpha: f32) 
 
 /// `GEUnpackRed`: a pixel's red channel scaled to 8 bits (the low byte of the shifted value, as the C++'s `unsigned
 /// char` return).
-pub fn unpack_red(format: c_ulong, color: c_ulong) -> u8 {
+pub fn unpack_red(format: u32, color: u32) -> u8 {
     let f = &PIXEL_FORMATS[format as usize];
     ((color >> f.red_position) << f.red_shift) as u8
 }
 
 /// `GEUnpackGreen`.
-pub fn unpack_green(format: c_ulong, color: c_ulong) -> u8 {
+pub fn unpack_green(format: u32, color: u32) -> u8 {
     let f = &PIXEL_FORMATS[format as usize];
     ((color >> f.green_position) << f.green_shift) as u8
 }
 
 /// `GEUnpackBlue`.
-pub fn unpack_blue(format: c_ulong, color: c_ulong) -> u8 {
+pub fn unpack_blue(format: u32, color: u32) -> u8 {
     let f = &PIXEL_FORMATS[format as usize];
     ((color >> f.blue_position) << f.blue_shift) as u8
 }
 
 /// `GEUnpackAlpha`.
-pub fn unpack_alpha(format: c_ulong, color: c_ulong) -> u8 {
+pub fn unpack_alpha(format: u32, color: u32) -> u8 {
     let f = &PIXEL_FORMATS[format as usize];
     ((color >> f.alpha_position) << f.alpha_shift) as u8
 }
@@ -103,89 +101,71 @@ pub fn unpack_alpha(format: c_ulong, color: c_ulong) -> u8 {
 /// pixel size and row pitch.
 #[derive(Clone, Copy, Debug)]
 pub struct StoreTarget {
-    pub pixel_depth: c_ulong,
-    pub pixel_format: c_ulong,
+    pub pixel_depth: u32,
+    pub pixel_format: u32,
     pub no_alpha: bool,
-    pub pixel_width: c_ulong,
-    pub pixel_height: c_ulong,
-    pub bytes_per_row: c_ulong,
+    pub pixel_width: u32,
+    pub pixel_height: u32,
+    pub bytes_per_row: u32,
 }
 
 /// Whether a `width` x `height` frame fits the surface (`GEStoreFrame` refuses a larger one before locking).
 pub fn frame_fits(target: &StoreTarget, width: u32, height: u32) -> bool {
-    !(width as c_ulong > target.pixel_width || height as c_ulong > target.pixel_height)
+    !(width as u32 > target.pixel_width || height as u32 > target.pixel_height)
 }
 
 /// Stores a decoded frame (`width` x `height` pixels of `channels` bytes, top row first, R, G, B(, A)) into the
 /// surface's memory: each row continues after the surface's pixel width minus the frame's plus its row padding
 /// (`LoadTGA`'s skip, computed from the surface's pixel width). `memory` holds the surface's rows.
-///
-/// # Safety
-/// `memory` is valid for `bytes_per_row * pixel_height` bytes and `pixels` for `width * height * channels`, and the
-/// frame fits (`frame_fits`).
-pub unsafe fn store_frame(
-    target: &StoreTarget,
-    width: u32,
-    height: u32,
-    channels: u32,
-    pixels: *const u8,
-    memory: *mut u8,
-) {
+pub fn store_frame(target: &StoreTarget, width: u32, height: u32, channels: u32, pixels: &[u8], memory: &mut [u8]) {
     let bytes_per_pixel = channels as usize;
     let has_alpha = channels == 4 && !target.no_alpha;
-    let mut source = pixels;
-    // SAFETY: the caller's contract, per pixel below
-    let channel = |p: *const u8, k: usize| unsafe { *p.add(k) };
+    let mut src = 0usize;
+    let mut dst = 0usize;
     if target.pixel_depth == 32 {
-        let skip = target.bytes_per_row.wrapping_sub(target.pixel_width.wrapping_mul(4)) / 4;
-        let mut out = memory.cast::<u32>();
+        let skip = (target.bytes_per_row.wrapping_sub(target.pixel_width.wrapping_mul(4)) / 4) as usize * 4;
         for _ in 0..height {
             for _ in 0..width {
-                let red = channel(source, 0) as u32;
-                let green = channel(source, 1) as u32;
-                let blue = channel(source, 2) as u32;
-                let alpha = if has_alpha { channel(source, 3) as u32 } else { 0xff };
-                source = source.wrapping_add(bytes_per_pixel);
-                // SAFETY: the frame fits the surface
-                unsafe {
-                    out.write_unaligned((alpha << 24) | (red << 16) | (green << 8) | blue);
-                    out = out.add(1);
-                }
+                let red = pixels[src] as u32;
+                let green = pixels[src + 1] as u32;
+                let blue = pixels[src + 2] as u32;
+                let alpha = if has_alpha { pixels[src + 3] as u32 } else { 0xff };
+                src += bytes_per_pixel;
+                let packed = (alpha << 24) | (red << 16) | (green << 8) | blue;
+                memory[dst..dst + 4].copy_from_slice(&packed.to_le_bytes());
+                dst += 4;
             }
-            out = out.wrapping_add(skip as usize);
+            dst += skip;
         }
     } else {
-        let skip = target.bytes_per_row.wrapping_sub(target.pixel_width.wrapping_mul(2)) / 2;
-        let mut out = memory.cast::<u16>();
+        let skip = (target.bytes_per_row.wrapping_sub(target.pixel_width.wrapping_mul(2)) / 2) as usize * 2;
         for _ in 0..height {
             for _ in 0..width {
-                let red = channel(source, 0) as c_ulong;
-                let green = channel(source, 1) as c_ulong;
-                let blue = channel(source, 2) as c_ulong;
-                let alpha = if has_alpha { channel(source, 3) as c_ulong } else { 0xff };
-                source = source.wrapping_add(bytes_per_pixel);
-                // SAFETY: the frame fits the surface
-                unsafe {
-                    out.write_unaligned(pack(target.pixel_format, red, green, blue, alpha) as u16);
-                    out = out.add(1);
-                }
+                let red = pixels[src] as u32;
+                let green = pixels[src + 1] as u32;
+                let blue = pixels[src + 2] as u32;
+                let alpha = if has_alpha { pixels[src + 3] as u32 } else { 0xff };
+                src += bytes_per_pixel;
+                let packed = pack(target.pixel_format, red, green, blue, alpha) as u16;
+                memory[dst..dst + 2].copy_from_slice(&packed.to_le_bytes());
+                dst += 2;
             }
-            out = out.wrapping_add(skip as usize);
+            dst += skip;
         }
     }
 }
 
 /// One B, G, R pixel (8 bits each) packed for a surface of `format` (a `GEPixelFormatID`): the 32-bit formats opaque,
 /// the 16-bit ones with their alpha bit or nibble set; any other format as R5G6B5.
-pub fn pack_bgrx(format: c_ulong, b: u32, g: u32, r: u32) -> u32 {
+pub fn pack_bgrx(format: u32, b: u32, g: u32, r: u32) -> u32 {
     use crate::gestate::GEPixelFormatID as F;
-    const A8: c_ulong = F::kPixelFormatA8R8G8B8 as c_ulong;
-    const X8: c_ulong = F::kPixelFormatX8R8G8B8 as c_ulong;
-    const A4: c_ulong = F::kPixelFormatA4R4G4B4 as c_ulong;
-    const A1: c_ulong = F::kPixelFormatA1R5G5B5 as c_ulong;
-    const X1: c_ulong = F::kPixelFormatX1R5G5B5 as c_ulong;
-    const RA: c_ulong = F::kPixelFormatR5G5B5A1 as c_ulong;
-    const RX: c_ulong = F::kPixelFormatR5G5B5X1 as c_ulong;
+    const A8: u32 = F::kPixelFormatA8R8G8B8 as u32;
+    const X8: u32 = F::kPixelFormatX8R8G8B8 as u32;
+    const A4: u32 = F::kPixelFormatA4R4G4B4 as u32;
+    const A1: u32 = F::kPixelFormatA1R5G5B5 as u32;
+    const X1: u32 = F::kPixelFormatX1R5G5B5 as u32;
+    const RA: u32 = F::kPixelFormatR5G5B5A1 as u32;
+    const RX: u32 = F::kPixelFormatR5G5B5X1 as u32;
     match format {
         A8 | X8 => 0xff00_0000 | r << 16 | g << 8 | b,
         A4 => 0xf000 | (r >> 4) << 8 | (g >> 4) << 4 | b >> 4,
@@ -198,21 +178,16 @@ pub fn pack_bgrx(format: c_ulong, b: u32, g: u32, r: u32) -> u32 {
 /// `GEPackBGRXRow` (lle/GEPixelPack.h, deleted): `width` pixels of 4 bytes (B, G, R, ignored) packed into a surface
 /// row of `format`, 4 bytes a pixel for the two 32-bit formats, else 2: the CPU frame copied to the back buffer (the
 /// WON lobby's composited frame, RTSGraphics::RenderLobby).
-///
-/// # Safety
-/// `source` holds `width` pixels and `row` has room for them in the format.
-pub unsafe fn ee_ge_pack_bgrx_row(source: *const u8, row: *mut u8, width: c_ulong, format: c_ulong) {
-    let wide = format <= crate::gestate::GEPixelFormatID::kPixelFormatX8R8G8B8 as c_ulong;
+pub fn ee_ge_pack_bgrx_row(source: &[u8], row: &mut [u8], width: u32, format: u32) {
+    let wide = format <= crate::gestate::GEPixelFormatID::kPixelFormatX8R8G8B8 as u32;
     for x in 0..width as usize {
-        // SAFETY: the function's contract
-        unsafe {
-            let p = source.add(x * 4);
-            let packed = pack_bgrx(format, *p as u32, *p.add(1) as u32, *p.add(2) as u32);
-            if wide {
-                row.add(x * 4).cast::<u32>().write_unaligned(packed);
-            } else {
-                row.add(x * 2).cast::<u16>().write_unaligned(packed as u16);
-            }
+        let s = x * 4;
+        let packed = pack_bgrx(format, source[s] as u32, source[s + 1] as u32, source[s + 2] as u32);
+        if wide {
+            row[s..s + 4].copy_from_slice(&packed.to_le_bytes());
+        } else {
+            let d = x * 2;
+            row[d..d + 2].copy_from_slice(&(packed as u16).to_le_bytes());
         }
     }
 }
@@ -242,7 +217,7 @@ mod tests {
     fn the_float_form_rounds_half_to_even() {
         assert_eq!(pack_float(0, 1.0, 0.5, 0.0, 1.0), 0xff00_0000 | (255 << 16) | (128 << 8));
         // 0.1 * 255 = 25.5 (as f32 slightly below): lrintf gives 25 or 26 as the C++ does: both agree with lrintf
-        assert_eq!(pack_float(0, 0.1, 0.0, 0.0, 0.0), ((lrintf(0.1f32 * 255.0) as c_ulong) << 16));
+        assert_eq!(pack_float(0, 0.1, 0.0, 0.0, 0.0), ((lrintf(0.1f32 * 255.0) as u32) << 16));
     }
 
     #[test]
@@ -259,7 +234,7 @@ mod tests {
         assert_eq!(unpack_blue(2, q) & 0xf0, 0x10);
     }
 
-    fn target(depth: c_ulong, format: c_ulong, no_alpha: bool, w: c_ulong, h: c_ulong, pitch: c_ulong) -> StoreTarget {
+    fn target(depth: u32, format: u32, no_alpha: bool, w: u32, h: u32, pitch: u32) -> StoreTarget {
         StoreTarget {
             pixel_depth: depth,
             pixel_format: format,
@@ -284,8 +259,7 @@ mod tests {
         let t = target(32, 7, false, 2, 2, 2 * 4 + 8);
         let pixels: [u8; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
         let mut memory = vec![0xaau8; 16 * 2];
-        // SAFETY: the buffers match the target
-        unsafe { store_frame(&t, 2, 2, 4, pixels.as_ptr(), memory.as_mut_ptr()) };
+        store_frame(&t, 2, 2, 4, &pixels, &mut memory);
         let px = |k: usize| u32::from_le_bytes(memory[k * 4..][..4].try_into().unwrap());
         assert_eq!(px(0), 0x0401_0203);
         assert_eq!(px(1), 0x0805_0607);
@@ -302,8 +276,7 @@ mod tests {
         let t = target(32, 7, false, 4, 2, 4 * 4 + 8);
         let pixels: [u8; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
         let mut memory = vec![0xaau8; 24 * 2];
-        // SAFETY: the buffers match the target
-        unsafe { store_frame(&t, 2, 2, 4, pixels.as_ptr(), memory.as_mut_ptr()) };
+        store_frame(&t, 2, 2, 4, &pixels, &mut memory);
         let px = |k: usize| u32::from_le_bytes(memory[k * 4..][..4].try_into().unwrap());
         assert_eq!(px(0), 0x0401_0203);
         assert_eq!(px(1), 0x0805_0607);
@@ -317,12 +290,10 @@ mod tests {
     fn no_alpha_is_opaque_and_rgb_frames_too() {
         let t = target(32, 0, true, 1, 1, 4);
         let mut memory = [0u8; 4];
-        // SAFETY: the buffers match the target
-        unsafe { store_frame(&t, 1, 1, 4, [9, 8, 7, 0].as_ptr(), memory.as_mut_ptr()) };
+        store_frame(&t, 1, 1, 4, &[9, 8, 7, 0], &mut memory);
         assert_eq!(u32::from_le_bytes(memory), 0xff09_0807);
         let t = target(32, 0, false, 1, 1, 4);
-        // SAFETY: as above
-        unsafe { store_frame(&t, 1, 1, 3, [9, 8, 7].as_ptr(), memory.as_mut_ptr()) };
+        store_frame(&t, 1, 1, 3, &[9, 8, 7], &mut memory);
         assert_eq!(u32::from_le_bytes(memory), 0xff09_0807);
     }
 
@@ -330,8 +301,7 @@ mod tests {
     fn a_16_bit_store_packs_with_the_surface_format() {
         let t = target(16, 2, false, 2, 1, 2 * 2 + 8);
         let mut memory = [0u8; 12];
-        // SAFETY: the buffers match the target
-        unsafe { store_frame(&t, 2, 1, 4, [0xff, 0x80, 0x10, 0xf0, 0, 0, 0, 0].as_ptr(), memory.as_mut_ptr()) };
+        store_frame(&t, 2, 1, 4, &[0xff, 0x80, 0x10, 0xf0, 0, 0, 0, 0], &mut memory);
         assert_eq!(u16::from_le_bytes([memory[0], memory[1]]), 0xff81);
         assert_eq!(u16::from_le_bytes([memory[2], memory[3]]), 0);
     }
@@ -340,9 +310,9 @@ mod tests {
     fn a_bgrx_row_packs_into_every_format() {
         // B, G, R, x: one pixel with every channel's top bits distinct, one white, one black
         let source = [0x12u8, 0x9c, 0xe7, 0x55, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff];
-        let row = |format: c_ulong, bytes: usize| {
+        let row = |format: u32, bytes: usize| {
             let mut out = vec![0xaau8; 3 * bytes + 2];
-            unsafe { ee_ge_pack_bgrx_row(source.as_ptr(), out.as_mut_ptr(), 3, format) };
+            ee_ge_pack_bgrx_row(&source, &mut out, 3, format);
             assert_eq!(out[3 * bytes..], [0xaa, 0xaa], "nothing past the row");
             out.truncate(3 * bytes);
             out

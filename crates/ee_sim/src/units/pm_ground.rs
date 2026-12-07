@@ -679,7 +679,7 @@ pub(crate) fn push_moving_naval(c: &mut Ctx, u: EeUnitsPmUnit, o: EeUnitsPmUnit)
     {
         wr!(u, mPushVelocityX, TURN_EPSILON);
         wr!(u, mPushVelocityY, TURN_EPSILON);
-        wr!(u, mPushImmuneUntil, c.t.game_time.wrapping_add(5000) as std::os::raw::c_ulong);
+        wr!(u, mPushImmuneUntil, c.t.game_time.wrapping_add(5000) as u32);
     } else {
         speed = slow + 0.5;
         let dx = c.h.max_velocity(u.obj) * (speed - t) * line.direction.x * sign;

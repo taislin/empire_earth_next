@@ -36,7 +36,7 @@ fn game_type_lines_and_strings() {
 #[test]
 fn unit_limit_lines_wrap_unsigned() {
     assert_eq!(unit_limit_line(275, 50, 25), 9);
-    assert_eq!(unit_limit_line(40, 50, 50), (40 as c_ulong).wrapping_sub(50) / 50);
+    assert_eq!(unit_limit_line(40, 50, 50), 40_u32.wrapping_sub(50) / 50);
     assert_eq!(unit_limit_line(40, 50, 0), 0);
 }
 
@@ -79,7 +79,7 @@ fn unit_limit_and_flags() {
     assert_eq!(option_change(99, 2, &s, &[]).count, 0);
 }
 
-fn slot(kind: c_ulong, color: c_ulong, team: c_ulong) -> EeScreensLobbyStartSlot {
+fn slot(kind: u32, color: u32, team: u32) -> EeScreensLobbyStartSlot {
     EeScreensLobbyStartSlot { kind, color, team, ready: true, transfer: 0 }
 }
 

@@ -11,14 +11,13 @@
 //! Reentrancy: a host call may come back into this goal (the settlements' search sets the storage through the goal's
 //! accessor), so every body reads and writes the record around its host calls instead of holding a copy across them.
 
-use std::collections::BTreeMap;
-use std::sync::Mutex;
-
 use ee_base::math::types::Ge3DPoint;
 
 use crate::units::build::BuildHost;
+use crate::units::goal_obj::{with_goals, with_goals_mut};
 use crate::units::load::um_floor;
 use crate::units::rust_goal::{base_condition, hex8, EeUnitsGoalIo, Held};
+use crate::world::goal::GoalKind;
 
 /// `kGoalGather`
 pub const GOAL_GATHER: u8 = 6;
@@ -74,7 +73,7 @@ const VERSION_GHOST_RESOURCES: u32 = 272;
 
 /// One gather goal's state.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Gather {
+pub struct Gather {
     waiting_area: [f32; 3],
     destination: [f32; 3],
     resource: Held,
@@ -96,8 +95,6 @@ impl Gather {
     }
 }
 
-static GATHERS: Mutex<BTreeMap<u64, Gather>> = Mutex::new(BTreeMap::new());
-
 /// `GetGatherStorage()` of the gather goal `goal`
 pub fn storage_of(goal: u64) -> u64 {
     get(goal).storage.object()
@@ -109,40 +106,47 @@ pub fn resource_of(goal: u64) -> u64 {
 }
 
 fn get(goal: u64) -> Gather {
-    let goals = GATHERS.lock().unwrap_or_else(|e| e.into_inner());
-    goals.get(&goal).copied().unwrap_or_else(Gather::empty)
+    with_goals(|goals| match goals.kind_state(goal) {
+        Some(GoalKind::Gather(g)) => *g,
+        _ => Gather::empty(),
+    })
 }
 
 fn put(goal: u64, state: Gather) {
-    let mut goals = GATHERS.lock().unwrap_or_else(|e| e.into_inner());
-    goals.insert(goal, state);
+    with_goals_mut(|goals| goals.set_kind_state(goal, GoalKind::Gather(state)));
 }
 
 /// One field changed in the record (the record read and written at once).
 fn change(goal: u64, f: impl FnOnce(&mut Gather)) {
-    let mut goals = GATHERS.lock().unwrap_or_else(|e| e.into_inner());
-    let g = goals.entry(goal).or_insert_with(Gather::empty);
-    f(g);
+    with_goals_mut(|goals| {
+        let mut g = match goals.kind_state(goal) {
+            Some(GoalKind::Gather(g)) => *g,
+            _ => Gather::empty(),
+        };
+        f(&mut g);
+        goals.set_kind_state(goal, GoalKind::Gather(g));
+    });
 }
 
 fn forget(goal: u64) -> Gather {
-    let mut goals = GATHERS.lock().unwrap_or_else(|e| e.into_inner());
-    goals.remove(&goal).unwrap_or_else(Gather::empty)
+    with_goals_mut(|goals| match goals.take_kind_state(goal) {
+        Some(GoalKind::Gather(g)) => g,
+        _ => Gather::empty(),
+    })
 }
 
-/// `GetGatherResource()`, `GetGatherStorage()`, `IsGathering()` of a gather goal (zeros for another goal)
-#[cfg_attr(test, allow(dead_code))]
-pub(crate) fn fields_of(goal: u64) -> (u64, u64, bool) {
-    let g = get(goal);
-    (g.resource.object(), g.storage.object(), g.gathering)
-}
-
-fn resource(goal: u64) -> u64 {
+/// `GetGatherResource()`, `GetGatherStorage()`, `IsGathering()` of a gather goal (zeros for another goal).
+pub(crate) fn resource(goal: u64) -> u64 {
     get(goal).resource.object()
 }
 
-fn storage(goal: u64) -> u64 {
+pub(crate) fn storage(goal: u64) -> u64 {
     get(goal).storage.object()
+}
+
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn is_gathering(goal: u64) -> bool {
+    get(goal).gathering
 }
 
 /// What the gatherer's search results and world calls are (the FFI adapter; the tests' mock).

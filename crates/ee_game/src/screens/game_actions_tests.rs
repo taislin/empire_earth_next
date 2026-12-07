@@ -177,8 +177,9 @@ impl GaHost for EditorScript {
         panic!("the editor kinds make no record message")
     }
     fn editor_call(&mut self, call: GaEditorCall) -> i64 {
+        let is_set_area = matches!(call, GaEditorCall::PaintSetArea(..));
         self.calls.push(call);
-        if matches!(call, GaEditorCall::PaintSetArea(..)) {
+        if is_set_area {
             self.queued
         } else {
             0
@@ -247,13 +248,13 @@ fn the_load_text_the_paint_and_the_whole_action_run_their_parts() {
     unsafe { Ga::new(&mut r, &mut h) }.run();
     assert_eq!(h.log, vec![format!("{EE_SCREENS_GA_OP_EDITOR} 0x0 [{EE_SCREENS_GA_E_LOAD_TEXT}, 0]")]);
     // the paint: its record run, its area asked, freed once
-    let paint = 0x5500 as *mut crate::screens::editor_actions::EeScreensSeaPaint;
+    let paint = crate::screens::editor_actions::PaintRef::new(crate::screens::editor_actions::SePaintKind::Bulldozer);
     let mut r = EeScreensGaFields::zeroed(EE_SCREENS_GA_EDITOR_PAINT);
     let mut h = editor_script();
     assert!(!unsafe { Ga::new(&mut r, &mut h) }.paint_set_area([1, 2, 3, 4]), "no record, no area");
     unsafe { Ga::new(&mut r, &mut h) }.run();
     assert!(h.calls.is_empty());
-    r.mPaint = paint;
+    r.mPaint = Some(paint.clone());
     h.queued = 1;
     assert!(unsafe { Ga::new(&mut r, &mut h) }.paint_set_area([1, 2, 3, 4]));
     h.queued = 0;
@@ -264,23 +265,23 @@ fn the_load_text_the_paint_and_the_whole_action_run_their_parts() {
     assert_eq!(
         h.calls,
         vec![
-            GaEditorCall::PaintSetArea(paint, [1, 2, 3, 4]),
-            GaEditorCall::PaintSetArea(paint, [0, 0, 0, 0]),
-            GaEditorCall::PaintRun(paint),
+            GaEditorCall::PaintSetArea(paint.clone(), [1, 2, 3, 4]),
+            GaEditorCall::PaintSetArea(paint.clone(), [0, 0, 0, 0]),
+            GaEditorCall::PaintRun(paint.clone()),
             GaEditorCall::PaintFree(paint),
         ]
     );
-    assert!(r.mPaint.is_null());
+    assert!(r.mPaint.is_none());
     // the whole action
-    let action = 0x6600 as *mut crate::screens::editor_whole::EeScreensSewAction;
+    let action = crate::screens::editor_whole::SewActionRef::empty_for_test();
     let mut r = EeScreensGaFields::zeroed(EE_SCREENS_GA_EDITOR_WHOLE);
     let mut h = editor_script();
     unsafe { Ga::new(&mut r, &mut h) }.run();
-    r.mAction = action;
+    r.mAction = Some(action.clone());
     unsafe { Ga::new(&mut r, &mut h) }.run();
     unsafe { Ga::new(&mut r, &mut h) }.free();
-    assert_eq!(h.calls, vec![GaEditorCall::WholeRun(action), GaEditorCall::WholeFree(action)]);
-    assert!(r.mAction.is_null() && h.log.is_empty());
+    assert_eq!(h.calls, vec![GaEditorCall::WholeRun(action.clone()), GaEditorCall::WholeFree(action)]);
+    assert!(r.mAction.is_none() && h.log.is_empty());
 }
 
 #[test]

@@ -6,7 +6,6 @@
 //! `ee_units_sight_host`, EEComplexUnit.cpp).
 
 /// A unit as the body reads it.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsSightUnit {
     /// `GetLineOfSight()`

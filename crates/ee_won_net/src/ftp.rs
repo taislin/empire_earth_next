@@ -171,7 +171,6 @@ pub const EE_WON_FTP_RECV: i32 = 4;
 pub const EE_WON_FTP_NONE: i32 = 5;
 
 /// A reply's step.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeWonFtpStep {
     pub action: i32,

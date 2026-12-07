@@ -4,8 +4,6 @@
 //! table in `EESMEffect.cpp`; the 34 building-count fields also into the civilization manager's copy, as the inline
 //! setters did) on each chosen computer player.
 
-use std::os::raw::c_long;
-
 use crate::scenario::fields::EeScenarioEffectFields;
 use crate::scenario::ftol;
 
@@ -33,12 +31,11 @@ pub const EE_SCENARIO_AI_KIND_CALL: u32 = 4;
 
 /// One store on a computer player: `field` the position of the field in its kind's list (`EE_SM_AI_LONGS`,
 /// `EE_SM_AI_FLOATS`, `EE_SM_AI_BUILDINGS`, `EE_SM_AI_CALLS` of the C++, now ai_store.rs: the modules below in order).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScenarioAiWrite {
     pub kind: u32,
     pub field: u32,
-    pub long_value: c_long,
+    pub long_value: i32,
     pub float_value: f32,
 }
 
@@ -165,7 +162,7 @@ const fn count(b: u32) -> [(u32, u32, V); 2] {
 
 /// The writes of a behaviour, and whether the applied effect is also kept for a saved game's replay
 /// (`AddV134Effect`): the building counts but towers, tank factories and anti-aircraft buildings.
-fn plan(behaviour: c_long) -> (&'static [(u32, u32, V)], bool) {
+fn plan(behaviour: i32) -> (&'static [(u32, u32, V)], bool) {
     use float as f;
     use long as l;
     macro_rules! w {
@@ -357,7 +354,7 @@ fn plan(behaviour: c_long) -> (&'static [(u32, u32, V)], bool) {
 
 /// A value of the effect's numbers, as the original's expression (`long` wrapping arithmetic, the C cast's
 /// truncation, `lrintf`, `f32` products).
-fn value(v: V, e: &EeScenarioEffectFields) -> (c_long, f32) {
+fn value(v: V, e: &EeScenarioEffectFields) -> (i32, f32) {
     let (i1, i2, fl) = (e.mIntValue1, e.mIntValue2, e.mFloatValue);
     match v {
         I1 => (i1, 0.0),
@@ -366,9 +363,9 @@ fn value(v: V, e: &EeScenarioEffectFields) -> (c_long, f32) {
         Max => (i1.max(i2), 0.0),
         I1Minutes => (i1.wrapping_mul(60000), 0.0),
         I2Minutes => (i2.wrapping_mul(60000), 0.0),
-        FMinutes => (ftol(fl * 60000.0) as c_long, 0.0),
-        FCut => (ftol(fl) as c_long, 0.0),
-        FRound => (lrintf(fl) as c_long, 0.0),
+        FMinutes => (ftol(fl * 60000.0), 0.0),
+        FCut => (ftol(fl), 0.0),
+        FRound => (lrintf(fl), 0.0),
         F => (0, fl),
         FSquared => (0, fl * fl),
         I1Percent => (0, i1 as f32 * 0.01),
@@ -380,7 +377,7 @@ fn value(v: V, e: &EeScenarioEffectFields) -> (c_long, f32) {
 /// `EESMEffect::SetAIVariable`'s stores for the effect's behaviour (`mAIAttribute`) into `out`, in order; returns
 /// whether the effect is kept for a saved game (`AddV134Effect` once per computer player it applies to).
 pub fn ai_variable(e: &EeScenarioEffectFields, out: &mut Vec<EeScenarioAiWrite>) -> bool {
-    let (writes, deferred) = plan(e.mAIAttribute as c_long);
+    let (writes, deferred) = plan(e.mAIAttribute as i32);
     for &(kind, field, v) in writes {
         let (long_value, float_value) = value(v, e);
         out.push(EeScenarioAiWrite { kind, field, long_value, float_value });
@@ -393,7 +390,7 @@ mod tests {
     use super::*;
     use crate::scenario::fields::effect_defaults;
 
-    fn effect(attribute: u32, i1: c_long, i2: c_long, f: f32) -> EeScenarioEffectFields {
+    fn effect(attribute: u32, i1: i32, i2: i32, f: f32) -> EeScenarioEffectFields {
         let mut e = effect_defaults();
         e.mAIAttribute = attribute as _;
         e.mIntValue1 = i1;
@@ -611,8 +608,8 @@ mod tests {
             let (head, rest) = line.split_once(':').unwrap();
             let mut it = head.split(' ');
             let b: u32 = it.next().unwrap()[2..].parse().unwrap();
-            let i1 = it.next().unwrap()[3..].parse::<i64>().unwrap() as c_long;
-            let i2 = it.next().unwrap()[3..].parse::<i64>().unwrap() as c_long;
+            let i1 = it.next().unwrap()[3..].parse::<i64>().unwrap() as i32;
+            let i2 = it.next().unwrap()[3..].parse::<i64>().unwrap() as i32;
             let f = float_of(&it.next().unwrap()[2..]);
             // the golden: calls in order, then the deferred flag and the stores by name
             let mut want_calls = Vec::new();
@@ -694,8 +691,8 @@ mod tests {
         assert_eq!(out[1].long_value, 4);
         out.clear();
         ai_variable(&effect(4, 2, 100_000, 1.5), &mut out);
-        let got: Vec<c_long> = out.iter().map(|w| w.long_value).collect();
-        assert_eq!(got, vec![120_000, 100_000i32.wrapping_mul(60000) as c_long, 90_000]);
+        let got: Vec<i32> = out.iter().map(|w| w.long_value).collect();
+        assert_eq!(got, vec![120_000, 100_000i32.wrapping_mul(60000), 90_000]);
     }
 
     #[test]

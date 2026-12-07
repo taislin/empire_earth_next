@@ -2,10 +2,12 @@
 //! the tag table, the compressed files. The directory walk, `FSFileSpec` handling and the file mapping stay in
 //! `FSArchive.cpp`.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+
 use std::collections::BTreeMap;
 
 use crate::codec::compression;
-use crate::plat_core::string::{PlatMbsCmp, PlatMbsLen, PlatMbsNBCnt};
+use crate::plat_core::utf8;
 
 use crate::fs::file::{FsFile, FsWrite};
 use crate::fs::memfile::EeFsMemFile;
@@ -19,7 +21,6 @@ pub const ARCHIVE_VERSION: u32 = 1;
 pub const ARCHIVE_RESERVED: u32 = 0;
 
 /// An `FSArchive::ArchivedFile` (`mStart`, `mEnd`, `mLength`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FatEntry {
     pub start: i32,
@@ -37,8 +38,9 @@ impl TagKey {
         key.push(0);
         TagKey(key)
     }
-    fn as_ptr(&self) -> *const u8 {
-        self.0.as_ptr()
+    fn content(&self) -> &[u8] {
+        let end = self.0.iter().position(|&b| b == 0).unwrap_or(self.0.len());
+        &self.0[..end]
     }
 }
 
@@ -61,22 +63,20 @@ impl Ord for TagKey {
 }
 
 fn mbs_cmp(a: &TagKey, b: &TagKey) -> i32 {
-    // SAFETY: both are NUL-terminated
-    unsafe { PlatMbsCmp(a.as_ptr(), b.as_ptr()) }
+    utf8::compare(a.content(), b.content()).signum()
 }
 
 /// `GetBytesUsedToSave` of a `UWideString`: the byte count of its characters + a dword + the terminator.
 fn tag_save_size(key: &TagKey) -> usize {
-    // SAFETY: NUL-terminated
-    unsafe { PlatMbsNBCnt(key.as_ptr(), PlatMbsLen(key.as_ptr())) + 5 }
+    let content = key.content();
+    utf8::bytes_of_chars(content, utf8::char_len(content)) + 5
 }
 
 /// The bytes a `UWideString::Save` writes after its size dword.
 fn tag_bytes(key: &TagKey) -> &[u8] {
-    // SAFETY: NUL-terminated
-    let characters = unsafe { PlatMbsLen(key.as_ptr()) };
-    // SAFETY: as above
-    let length = unsafe { PlatMbsNBCnt(key.as_ptr(), characters) } + 1;
+    let content = key.content();
+    let characters = utf8::char_len(content);
+    let length = utf8::bytes_of_chars(content, characters) + 1;
     &key.0[..length.min(key.0.len())]
 }
 

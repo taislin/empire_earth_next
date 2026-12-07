@@ -70,7 +70,7 @@ fn the_attack_goal_through_the_dispatch() {
     let mut x = attack_of(goal);
     x.sidestep = 4;
     x.target = 0x77;
-    with_goals(|g| g.attack.insert(goal, x));
+    crate::combat::goal_attack::put(goal, x);
     // SetPathAttempts(0) clears the sidestep count; another value keeps it
     run(OP_SET_PATH_ATTEMPTS, GOAL_ATTACK_UNIT, goal, 5, 0, &mut h, &mut p);
     assert_eq!(attack_of(goal).sidestep, 4);
@@ -92,5 +92,5 @@ fn the_attack_goal_through_the_dispatch() {
     h.answers.insert(HOST_UNIT_ID, 0x0300_0042);
     h.answers.insert(HOST_HIT_POINTS, 25);
     assert_eq!(run(OP_DEBUG_LINE, GOAL_ATTACK_UNIT, goal, 0, 0, &mut h, &mut p).1, "attack unit (uid 66, hp 25):");
-    with_goals(|g| g.attack.remove(&goal));
+    crate::combat::goal_objects::goal_drop(goal);
 }

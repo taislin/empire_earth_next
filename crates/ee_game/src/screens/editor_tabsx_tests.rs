@@ -154,7 +154,7 @@ fn the_elevation_slider_and_highlight() {
 
 #[test]
 fn the_upgrade_panel_counts_its_controls() {
-    let (mut id, mut index): (c_ulong, c_ulong) = (100, 10);
+    let (mut id, mut index): (u32, u32) = (100, 10);
     let mut panel = SeupPanel::default();
     let (_, log) = run(
         |_, op, _| match op {

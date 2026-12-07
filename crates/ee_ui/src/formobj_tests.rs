@@ -62,7 +62,7 @@ fn run(golden: &str) -> usize {
             let (obj, f) = r.host();
             let host = Host::new(obj, f);
             let made = if n(1) == 1 {
-                EeUiForm::new(host, n(2) as c_ulong, n(3) as c_ulong, 0x77, n(4) as c_ulong, n(5) != 0)
+                EeUiForm::new(host, n(2) as u32, n(3) as u32, 0x77, n(4) as u32, n(5) != 0)
             } else {
                 let d = DbForm {
                     label: [0; 0x64],

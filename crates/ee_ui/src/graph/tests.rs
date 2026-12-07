@@ -11,7 +11,7 @@
 use super::*;
 
 const GOLDEN: &str = include_str!("../golden_graph.txt");
-const FONT_HEIGHTS: [c_long; 3] = [8, 12, 23];
+const FONT_HEIGHTS: [i32; 3] = [8, 12, 23];
 
 fn h(v: f32) -> String {
     format!("{:08x}", v.to_bits())
@@ -40,7 +40,7 @@ fn hex(b: &[u8]) -> String {
 }
 
 /// The driver's text measure (`fakes.cpp`): a hash advance per code point times the font's height / 8 + 1.
-fn extent(text: &[u8], height: c_long) -> (f32, f32) {
+fn extent(text: &[u8], height: i32) -> (f32, f32) {
     let mut w = 0.0f32;
     let mut at = 0;
     while at < text.len() {
@@ -64,10 +64,10 @@ fn format_value(v: f32) -> Vec<u8> {
 
 #[derive(Clone, Default)]
 struct Series {
-    points: Vec<(c_long, c_long)>,
+    points: Vec<(i32, i32)>,
     color: [f32; 3],
     enabled: bool,
-    min_x: c_long,
+    min_x: i32,
 }
 
 #[derive(Clone, Default)]
@@ -82,13 +82,13 @@ struct Graph {
 #[derive(Default)]
 struct World {
     rect: UiRect,
-    border: c_ulong,
-    font: c_long,
+    border: u32,
+    font: i32,
     zoom: f32,
     copied_zoom: f32,
     increment: f32,
     range: GraphRange,
-    divisions: (c_ulong, c_ulong),
+    divisions: (u32, u32),
     draws: u32,
     graph_rect: UiRect,
     copied_rect: UiRect,
@@ -103,13 +103,13 @@ struct World {
     // the texts' contents (mTitleText, mXAxisText, mYAxisText) and their copies
     texts: [Vec<u8>; 3],
     copied_texts: [Vec<u8>; 3],
-    counter: c_long,
-    draw_result: c_long,
+    counter: i32,
+    draw_result: i32,
     out: Vec<String>,
 }
 
 impl World {
-    fn next(&mut self) -> c_long {
+    fn next(&mut self) -> i32 {
         self.counter += 1;
         self.counter
     }
@@ -145,7 +145,7 @@ impl World {
             h(self.copied_opacity)
         ));
     }
-    fn line(&mut self, from: UiPoint, to: UiPoint, color: [f32; 3], opacity: f32) -> c_long {
+    fn line(&mut self, from: UiPoint, to: UiPoint, color: [f32; 3], opacity: f32) -> i32 {
         self.out.push(format!(
             "  line {} {} {} {} col {} {} {} op {} n 1 scr 1",
             h(from.x),
@@ -159,7 +159,7 @@ impl World {
         ));
         self.draw_result
     }
-    fn label(&mut self, text: &[u8], at: UiPoint, rect: UiRect) -> c_long {
+    fn label(&mut self, text: &[u8], at: UiPoint, rect: UiRect) -> i32 {
         let r = self.next();
         self.out.push(format!("  label {} at {} {}  rect {} -> {}", hex(text), h(at.x), h(at.y), rect_text(&rect), r));
         r
@@ -186,20 +186,20 @@ impl GraphHost for Host<'_> {
         self.grid_text = format_value(value);
         extent(&self.grid_text, self.w.font)
     }
-    fn draw_grid_value(&mut self, rect: UiRect, at: UiPoint) -> c_long {
+    fn draw_grid_value(&mut self, rect: UiRect, at: UiPoint) -> i32 {
         let t = self.grid_text.clone();
         self.w.label(&t, at, rect)
     }
-    fn line(&mut self, from: UiPoint, to: UiPoint) -> c_long {
+    fn line(&mut self, from: UiPoint, to: UiPoint) -> i32 {
         let (c, o) = (self.w.grid_color, self.w.copied_opacity);
         self.w.line(from, to, c, o)
     }
-    fn border(&mut self, rect: UiRect, thickness: c_ulong) -> c_long {
+    fn border(&mut self, rect: UiRect, thickness: u32) -> i32 {
         let r = self.w.next();
         self.w.out.push(format!("  border {} t {} -> {}", rect_text(&rect), thickness, r));
         r
     }
-    fn draw_text(&mut self, which: u32) -> c_long {
+    fn draw_text(&mut self, which: u32) -> i32 {
         let l = self.w.layout;
         match which {
             0 => {
@@ -225,17 +225,17 @@ impl GraphHost for Host<'_> {
 struct List<'a>(&'a mut World);
 
 impl SeriesListHost for List<'_> {
-    fn enabled(&mut self, index: c_ulong) -> bool {
+    fn enabled(&mut self, index: u32) -> bool {
         self.0.copied.series[index as usize].enabled
     }
-    fn point_count(&mut self, index: c_ulong) -> c_ulong {
-        self.0.copied.series[index as usize].points.len() as c_ulong
+    fn point_count(&mut self, index: u32) -> u32 {
+        self.0.copied.series[index as usize].points.len() as u32
     }
-    fn draw(&mut self, index: c_ulong) -> c_long {
+    fn draw(&mut self, index: u32) -> i32 {
         let s = self.0.copied.series[index as usize].clone();
         let (graph, displayed, rect) = (self.0.copied.range, self.0.range, self.0.graph_rect);
         let mut one = One { w: self.0, s: &s };
-        draw_series(&mut one, s.points.len() as c_ulong, s.min_x, graph, displayed, rect)
+        draw_series(&mut one, s.points.len() as u32, s.min_x, graph, displayed, rect)
     }
 }
 
@@ -245,10 +245,10 @@ struct One<'a> {
 }
 
 impl SeriesHost for One<'_> {
-    fn point(&mut self, index: c_ulong) -> (c_long, c_long) {
+    fn point(&mut self, index: u32) -> (i32, i32) {
         self.s.points[index as usize]
     }
-    fn line(&mut self, from: UiPoint, to: UiPoint) -> c_long {
+    fn line(&mut self, from: UiPoint, to: UiPoint) -> i32 {
         let c = self.s.color;
         self.w.line(from, to, c, 1.0)
     }
@@ -314,12 +314,7 @@ fn replay(golden: &str) -> usize {
                 let mut g =
                     Graph { title: unhex(t[3]), x_label: unhex(t[5]), y_label: unhex(t[7]), ..Graph::default() };
                 // UGraph::ClearAllSeries' empty range, then each AddSeries widening it
-                g.range = GraphRange {
-                    min_x: 0x7fffffff,
-                    max_x: i32::MIN as c_long,
-                    min_y: 0x7fffffff,
-                    max_y: i32::MIN as c_long,
-                };
+                g.range = GraphRange { min_x: 0x7fffffff, max_x: i32::MIN, min_y: 0x7fffffff, max_y: i32::MIN };
                 let n: usize = t[9].parse().unwrap();
                 for _ in 0..n {
                     let s: Vec<&str> = lines[i].split(' ').collect();
@@ -335,12 +330,7 @@ fn replay(golden: &str) -> usize {
                     one.color = [fx(s[k + 1]), fx(s[k + 2]), fx(s[k + 3])];
                     one.enabled = s[k + 5] == "1";
                     let r = one.points.iter().fold(
-                        GraphRange {
-                            min_x: 0x7fffffff,
-                            max_x: i32::MIN as c_long,
-                            min_y: 0x7fffffff,
-                            max_y: i32::MIN as c_long,
-                        },
+                        GraphRange { min_x: 0x7fffffff, max_x: i32::MIN, min_y: 0x7fffffff, max_y: i32::MIN },
                         |r, &(x, y)| GraphRange {
                             min_x: r.min_x.min(x),
                             max_x: r.max_x.max(x),
@@ -438,7 +428,7 @@ fn replay(golden: &str) -> usize {
                 let (border, rect, grid, div, zoom) =
                     (w.border, w.copied_rect, w.copied_flags[0], w.divisions, w.copied_zoom);
                 let r = draw_grid(&mut Host { w: &mut w, grid_text: Vec::new() }, base, border, rect, grid, div, zoom);
-                let n = w.copied.series.len() as c_ulong;
+                let n = w.copied.series.len() as u32;
                 let r = draw_series_list(&mut List(&mut w), r, n);
                 w.out.push(format!("  polygons -> {r}"));
             }

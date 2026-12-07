@@ -3,8 +3,6 @@
 //! value's kind, then recorded as a pending effect. Which value and kind an attribute names and the arithmetic are
 //! here; the upgrade's and class's fields are the world host's `EE_SCENARIO_WORLD_CA_*` (EESMEffect.cpp).
 
-use std::os::raw::{c_long, c_ulong};
-
 use crate::scenario::aivar::lrintf;
 use crate::scenario::ftol;
 use crate::scenario::host::{Host, EE_SCENARIO_READ_CAPTURE_SEED};
@@ -43,10 +41,9 @@ pub const EE_SCENARIO_CA_FLAG: u32 = 6;
 pub const EE_SCENARIO_CA_CAMERA: u32 = 7;
 
 /// The new value: `value` for the int kinds and the flag, `fvalue` for the float kinds.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScenarioClassValue {
-    pub value: c_long,
+    pub value: i32,
     pub fvalue: f32,
 }
 
@@ -57,19 +54,19 @@ pub fn class_value(
     kind: u32,
     percent: bool,
     add: bool,
-    amount: c_long,
+    amount: i32,
     base: f32,
-    current: c_long,
+    current: i32,
     fcurrent: f32,
 ) -> EeScenarioClassValue {
-    let scaled = |a: c_long| lrintf(base * a as f32 * 0.01f32) as c_long;
+    let scaled = |a: i32| lrintf(base * a as f32 * 0.01f32);
     let mut out = EeScenarioClassValue::default();
     match kind {
         EE_SCENARIO_CA_INT | EE_SCENARIO_CA_HIT_POINTS | EE_SCENARIO_CA_FLIGHT_TIME => {
             let mut a = if percent {
                 scaled(amount)
             } else if kind == EE_SCENARIO_CA_FLIGHT_TIME {
-                ftol(amount as f32 / 0.001f32 + 0.5f32) as c_long
+                ftol(amount as f32 / 0.001f32 + 0.5f32)
             } else {
                 amount
             };
@@ -109,19 +106,19 @@ pub fn class_value(
             out.fvalue = f;
         }
         EE_SCENARIO_CA_FLAG => {
-            let mut a = if percent { (amount > 0) as c_long } else { amount };
+            let mut a = if percent { (amount > 0) as i32 } else { amount };
             if !add {
                 a = a.wrapping_neg();
             }
-            a = a.wrapping_add((current != 0) as c_long);
+            a = a.wrapping_add((current != 0) as i32);
             if a < 0 {
                 a = 0;
             }
-            out.value = (a > 0) as c_long;
+            out.value = (a > 0) as i32;
         }
         EE_SCENARIO_CA_CAMERA => {
             let a = if add { amount } else { amount.wrapping_neg() };
-            let mut t = a.wrapping_add(ftol(fcurrent * 100.0f32) as c_long);
+            let mut t = a.wrapping_add(ftol(fcurrent * 100.0f32));
             if t < 0 {
                 t = 0;
             }
@@ -133,7 +130,7 @@ pub fn class_value(
 }
 
 /// The attribute's kind (`EE_SCENARIO_CA_*`), `None` for an attribute that changes nothing (only its pending effect).
-fn kind_of(attribute: c_ulong) -> Option<u32> {
+fn kind_of(attribute: u32) -> Option<u32> {
     Some(match attribute {
         20..=25 => EE_SCENARIO_CA_ARMOR,
         26 | 28 | 31 | 32 | 34 | 35 | 39 => EE_SCENARIO_CA_INT,
@@ -153,10 +150,10 @@ pub fn modify_unit_attribute<H: Host>(
     h: &mut H,
     player: i64,
     unit_type: i64,
-    attribute: c_ulong,
+    attribute: u32,
     percent: bool,
-    amount: c_long,
-    mode: c_long,
+    amount: i32,
+    mode: i32,
 ) {
     let seed = h.read(EE_SCENARIO_READ_CAPTURE_SEED, 0, 0);
     let upgrade =
@@ -171,7 +168,7 @@ pub fn modify_unit_attribute<H: Host>(
                 f32::from_bits(h.world(EE_SCENARIO_WORLD_CA_BASE, [at[0], at[1], at[2], 0, 0, 0]) as u32)
             };
             let fcurrent = f32::from_bits(current as u32);
-            let v = class_value(kind, percent, mode == 0, amount, base, current as c_long, fcurrent);
+            let v = class_value(kind, percent, mode == 0, amount, base, current as i32, fcurrent);
             let written = match kind {
                 EE_SCENARIO_CA_INT | EE_SCENARIO_CA_HIT_POINTS | EE_SCENARIO_CA_FLIGHT_TIME | EE_SCENARIO_CA_FLAG => {
                     v.value as i64
@@ -194,8 +191,8 @@ pub fn modify_unit_attribute<H: Host>(
 
 /// `EEChangeUnit`'s amount for one unit value: a percent of `base` (rounded as `UMFloatToLong`) when `percent`, then
 /// added to (`mode` 0) or taken from (1) `current`, or the amount itself (2, exactly); with `clamp`, at least 0.
-pub fn unit_amount(percent: bool, mode: c_long, amount: c_long, base: f32, current: c_long, clamp: bool) -> c_long {
-    let mut a = if percent { lrintf(base * amount as f32 * 0.01f32) as c_long } else { amount };
+pub fn unit_amount(percent: bool, mode: i32, amount: i32, base: f32, current: i32, clamp: bool) -> i32 {
+    let mut a = if percent { lrintf(base * amount as f32 * 0.01f32) } else { amount };
     if mode == 0 {
         a = a.wrapping_add(current);
     } else if mode == 1 {
@@ -211,7 +208,7 @@ pub fn unit_amount(percent: bool, mode: c_long, amount: c_long, base: f32, curre
 mod tests {
     use super::*;
 
-    fn int(kind: u32, percent: bool, add: bool, amount: c_long, base: f32, current: c_long) -> c_long {
+    fn int(kind: u32, percent: bool, add: bool, amount: i32, base: f32, current: i32) -> i32 {
         class_value(kind, percent, add, amount, base, current, 0.0).value
     }
 

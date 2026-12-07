@@ -1,115 +1,89 @@
 //! `FSPath`'s searches in Rust (LLE lane round 5): a search path of directories and archives. `FindFile` looks in
 //! the directories first, in order, then in the archives; `ListFiles` lists the archives' members and the files
 //! under each directory (relative to it).
-//!
-//! The C++ class keeps its two `std::vector`s (of `FSArchive` and `FSFileSpec` objects: `GetArchive` hands out a
-//! reference into one) and the vectors' plumbing (`AddArchive`'s close/insert/reopen, the removals); the searches
-//! run here over the vectors' element arrays, which are the records `archive_obj.rs` and `spec.rs` work on.
 
-use std::ffi::{c_char, c_long, c_void};
+use std::ffi::{CStr, CString};
 
-use crate::ustring::{ee_ustring_change_case, ee_ustring_copy};
-
-use crate::fs::archive_obj::*;
+use crate::fs::archive_obj::EeFsArchiveObj;
 use crate::fs::memfile::EeFsMemFile;
-use crate::fs::spec::*;
+use crate::fs::spec::{EeFsSpec, EeFsString, TempSpec};
 use crate::fs::status;
-
-/// A name handed to `ListFiles`' sink (the C++ inserts it into its `std::set<UString>`).
-pub type EeFsPathNameSink = unsafe extern "C" fn(context: *mut c_void, name: *const c_char);
 
 /// `FindFile(name, outFile, outDirectory)`'s search: the directories in order (each searched by a copy of its spec,
 /// so no search handle is shared between threads), then the archives (the name lower-cased). A file found in a
-/// directory is left in `found` (the C++ copies it into a new `FSFileSpec`) and in `out_directory`; a member found in
-/// archive `*out_archive` is handed back in `*out_member` (the C++ wraps and names it) and `out_directory` becomes
-/// that archive's file. kErrorNotFound when neither has it.
-///
-/// # Safety
-/// `directories` and `archives` hold live records; `name`
-/// is a live `UString` record; `found` and `out_directory` are live spec records; the outputs are writable.
+/// directory is left in `found` and in `out_directory`; a member found in archive `*out_archive` is handed back in
+/// `*out_member` and `out_directory` becomes that archive's file. kErrorNotFound when neither has it.
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn path_find(
-    directories: &[*mut EeFsSpec],
-    archives: &[*mut EeFsArchiveObj],
-    name: *const EeFsString,
-    found: *mut EeFsSpec,
-    out_directory: *mut EeFsSpec,
-    out_member: *mut *mut EeFsMemFile,
-    out_archive: *mut usize,
-    startup_volume: *const EeFsString,
-    startup_directory: *const EeFsString,
-) -> c_long {
-    for &d in directories {
-        let mut directory = TempSpec::copy_of(d);
-        if ee_fs_spec_first_file(&mut directory.0, (*name).string(), found, startup_volume, startup_directory)
-            == status::OK as c_long
-        {
-            ee_fs_spec_assign(out_directory, found);
-            ee_fs_spec_close_search(&mut directory.0);
-            return status::OK as c_long;
+pub fn path_find(
+    directories: &[TempSpec],
+    archives: &[Box<EeFsArchiveObj>],
+    name: &EeFsString,
+    found: &mut EeFsSpec,
+    out_directory: &mut EeFsSpec,
+    out_member: &mut Option<EeFsMemFile>,
+    out_archive: &mut usize,
+    startup_volume: &EeFsString,
+    startup_directory: &EeFsString,
+) -> i32 {
+    let Ok(pattern) = CString::new(name.bytes()) else {
+        return status::NOT_FOUND;
+    };
+    for d in directories {
+        let mut directory = TempSpec::clone_from(&d.0);
+        if directory.0.first_file(&pattern, found, startup_volume, startup_directory) == status::OK {
+            out_directory.assign(found);
+            directory.0.close_search();
+            return status::OK;
         }
     }
-    for (i, &archive) in archives.iter().enumerate() {
-        // FSArchive::FindFile: the name lower-cased, the member found
-        let mut lowered = EeFsString::blank();
-        crate::ustring::ee_ustring_init_copy(lowered.us(), (*name).usc());
-        ee_ustring_change_case(lowered.us(), false);
-        let mut member: *mut EeFsMemFile = std::ptr::null_mut();
-        let result = ee_fs_arch_find(archive, lowered.string(), &mut member);
-        lowered.free();
-        if result == status::OK as c_long {
-            ee_fs_spec_assign(out_directory, &(*archive).archive_file);
+    let mut lowered = EeFsString::from_bytes(name.bytes());
+    if let Some(r) = lowered.as_record_mut() {
+        r.change_case(false);
+    }
+    for (i, archive) in archives.iter().enumerate() {
+        let (result, member) = archive.find_member(lowered.bytes());
+        if result == status::OK {
+            out_directory.assign(&archive.archive_file);
             *out_member = member;
             *out_archive = i;
-            return status::OK as c_long;
-        }
-        if !member.is_null() {
-            // a member that failed to decompress (the original leaked its FSMemoryFile)
-            drop(Box::from_raw(member));
+            // SAFETY: `lowered` is a local handle owned by this function.
+            unsafe { lowered.free() };
+            return status::OK;
         }
     }
-    status::NOT_FOUND as c_long
+    // SAFETY: `lowered` is a local handle owned by this function.
+    unsafe { lowered.free() };
+    status::NOT_FOUND
 }
 
-/// `ListFiles`' walk of the directories: every match of `pattern` in each directory, named relative to it (as a
-/// `PLAT_MAX_PATH` string's `Copy` keeps it), handed to `sink`. Returns the last search's result (the end-of-search
-/// code when there is a directory), or `previous` (the archives' result) when there is none.
-///
-/// # Safety
-/// `directories` hold live records, `pattern` is a C string, `sink` takes `context`.
-#[allow(clippy::too_many_arguments)]
-pub unsafe fn path_list_directories(
-    directories: &[*mut EeFsSpec],
-    pattern: *const c_char,
-    previous: c_long,
-    sink: EeFsPathNameSink,
-    context: *mut c_void,
-    startup_volume: *const EeFsString,
-    startup_directory: *const EeFsString,
-) -> c_long {
+/// `ListFiles`' walk of the directories: every match of `pattern` in each directory, named relative to it, handed
+/// to `sink`. Returns the last search's result (the end-of-search code when there is a directory), or `previous`
+/// (the archives' result) when there is none.
+pub fn path_list_directories(
+    directories: &[TempSpec],
+    pattern: &CStr,
+    previous: i32,
+    sink: &mut impl FnMut(&CStr),
+    startup_volume: &EeFsString,
+    startup_directory: &EeFsString,
+) -> i32 {
     let mut result = previous;
     let mut file = TempSpec::new();
-    ee_fs_basic_init(&mut file.0);
-    ee_fs_spec_init(&mut file.0, startup_volume, startup_directory);
-    let mut name = EeFsString::with_capacity(260);
-    for &root in directories {
-        let root_length = (*root).volume.length().wrapping_add((*root).directory.length());
-        let mut directory = TempSpec::copy_of(root);
-        result = ee_fs_spec_first_file(&mut directory.0, pattern, &mut file.0, startup_volume, startup_directory);
-        while result == status::OK as c_long {
-            let mut path = Vec::new();
-            for s in [&file.0.volume, &file.0.directory, &file.0.file] {
-                path.extend_from_slice(s.bytes());
+    file.0.basic_init();
+    file.0.init(startup_volume, startup_directory);
+    for root in directories {
+        let root_length = (root.0.volume.length().wrapping_add(root.0.directory.length())) as usize;
+        let mut directory = TempSpec::clone_from(&root.0);
+        result = directory.0.first_file(pattern, &mut file.0, startup_volume, startup_directory);
+        while result == status::OK {
+            let whole = file.0.full_path_bytes();
+            let rel = whole.get(root_length..).unwrap_or(&[]);
+            let capped = &rel[..rel.len().min(259)];
+            if let Ok(c) = CString::new(capped) {
+                sink(&c);
             }
-            let mut whole = EeFsString::blank();
-            path.push(0);
-            crate::ustring::ee_ustring_init_text(whole.us(), path.as_ptr().cast());
-            ee_ustring_copy(name.us(), whole.usc(), root_length, whole.length().wrapping_sub(root_length), 0, false);
-            whole.free();
-            sink(context, name.string());
-            result = ee_fs_spec_next_file(&mut directory.0, &mut file.0);
+            result = directory.0.next_file(&mut file.0);
         }
     }
-    name.free();
     result
 }

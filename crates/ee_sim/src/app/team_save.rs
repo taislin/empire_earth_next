@@ -4,8 +4,6 @@
 
 #![allow(clippy::unnecessary_cast)] // c_long is i32 on Windows, i64 on LP64
 
-use std::ffi::c_ulong;
-
 use crate::cp::file::{SaveFile, OK};
 
 /// The player count's read: (the result, the count; 0 when the read failed).
@@ -14,20 +12,20 @@ pub fn load_count(f: &mut SaveFile) -> (i32, u32) {
 }
 
 /// The players' reads into `players` (each read into its old value), stopping at the first failure; that result.
-pub fn load_players(f: &mut SaveFile, players: &mut [c_ulong]) -> i32 {
+pub fn load_players(f: &mut SaveFile, players: &mut [u32]) -> i32 {
     let mut result = OK;
     for p in players.iter_mut() {
         if result == OK {
             let (r, v) = f.read_ulong(*p as u32);
             result = r;
-            *p = v as c_ulong;
+            *p = v as u32;
         }
     }
     result
 }
 
 /// The count and the players written; the first write error.
-pub fn save(f: &mut SaveFile, players: &[c_ulong]) -> i32 {
+pub fn save(f: &mut SaveFile, players: &[u32]) -> i32 {
     let mut result = f.write_ulong(players.len() as u32);
     for &p in players {
         if result == OK {
@@ -50,7 +48,7 @@ mod tests {
         b.at = 0;
         let mut f = file(&mut b);
         assert_eq!(load_count(&mut f), (OK, 3));
-        let mut p = [0 as c_ulong; 3];
+        let mut p = [0 as u32; 3];
         assert_eq!(load_players(&mut f, &mut p), OK);
         assert_eq!(p, [3, 1, 7]);
         // a file that ends after the first player: the others keep their old values, the error is the read's
@@ -58,7 +56,7 @@ mod tests {
         b.u32(2).u32(9);
         let mut f = file(&mut b);
         assert_eq!(load_count(&mut f), (OK, 2));
-        let mut p = [5 as c_ulong, 6];
+        let mut p = [5 as u32, 6];
         assert_eq!(load_players(&mut f, &mut p), 0xa);
         assert_eq!(p, [9, 6]);
         let mut empty = Bytes::default();

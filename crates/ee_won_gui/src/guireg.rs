@@ -364,7 +364,7 @@ pub fn game_config_init() {
 }
 
 /// `WONGUIConfig_Init`: every entry's allocator added (the first of a name stays), then the control ids.
-pub fn ee_won_gui_config_init(host: EeWonGuiRegHostFn) {
+pub(crate) fn ee_won_gui_config_init(host: EeWonGuiRegHostFn) {
     if host.is_none() && !crate::compobj::is_real_game() {
         return;
     }

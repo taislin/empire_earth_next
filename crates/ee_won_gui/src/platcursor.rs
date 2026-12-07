@@ -14,13 +14,12 @@ const PLAT_CURSOR_HAND: u32 = 1;
 
 /// The platform's cursor calls (platform/PlatWindow.h), as the C++ shell hands them: PlatCursorSetSystem,
 /// PlatCursorCreate, PlatCursorSet, PlatCursorDestroy.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeWonPlatCursorFns {
-    pub set_system: extern "C" fn(cursor: u32),
-    pub create: extern "C" fn(bgra: *const u32, width: i32, height: i32, hot_x: i32, hot_y: i32) -> *mut c_void,
-    pub set: extern "C" fn(cursor: *mut c_void),
-    pub destroy: extern "C" fn(cursor: *mut c_void),
+    pub set_system: fn(cursor: u32),
+    pub create: fn(bgra: *const u32, width: i32, height: i32, hot_x: i32, hot_y: i32) -> *mut c_void,
+    pub set: fn(cursor: *mut c_void),
+    pub destroy: fn(cursor: *mut c_void),
 }
 
 /// One pointer shape.
@@ -67,7 +66,7 @@ impl Drop for EeWonPlatCursor {
 }
 
 /// A system cursor (`PlatSystemCursor`).
-pub fn new_system(fns: &EeWonPlatCursorFns, cursor: u32) -> Box<EeWonPlatCursor> {
+pub(crate) fn new_system(fns: &EeWonPlatCursorFns, cursor: u32) -> Box<EeWonPlatCursor> {
     Box::new(EeWonPlatCursor {
         fns: *fns,
         system: Some(cursor),
@@ -79,7 +78,7 @@ pub fn new_system(fns: &EeWonPlatCursorFns, cursor: u32) -> Box<EeWonPlatCursor>
 }
 
 /// A cursor of `width` x `height` pixels (copied) with its hot spot.
-pub fn new_pixels(
+pub(crate) fn new_pixels(
     fns: &EeWonPlatCursorFns,
     pixels: &[u32],
     width: i32,
@@ -112,10 +111,10 @@ mod tests {
         fn log(s: String) {
             LOG.with(|l| l.borrow_mut().push(s));
         }
-        pub extern "C" fn set_system(c: u32) {
+        pub fn set_system(c: u32) {
             log(format!("system {c}"));
         }
-        pub extern "C" fn create(_px: *const u32, w: i32, h: i32, x: i32, y: i32) -> *mut c_void {
+        pub fn create(_px: *const u32, w: i32, h: i32, x: i32, y: i32) -> *mut c_void {
             log(format!("create {w}x{h} at {x},{y}"));
             if FAIL.with(|f| *f.borrow()) {
                 std::ptr::null_mut()
@@ -123,10 +122,10 @@ mod tests {
                 0x1000 as *mut c_void
             }
         }
-        pub extern "C" fn set(c: *mut c_void) {
+        pub fn set(c: *mut c_void) {
             log(format!("set {:x}", c as usize));
         }
-        pub extern "C" fn destroy(c: *mut c_void) {
+        pub fn destroy(c: *mut c_void) {
             log(format!("destroy {:x}", c as usize));
         }
     }

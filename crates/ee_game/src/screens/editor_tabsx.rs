@@ -12,7 +12,7 @@
 // (the casts of `long`s are no-ops on Windows and conversions on LP64)
 #![allow(clippy::unnecessary_cast)]
 
-use core::ffi::{c_long, c_ulong, c_void};
+use core::ffi::c_void;
 
 use crate::screens::editor_calls as calls;
 use crate::screens::editor_sefmx::*;
@@ -395,13 +395,7 @@ pub unsafe fn seel(x: &mut Sefmx, y: &mut Sefmx, op: u32, p: [usize; 3], i: &[i3
     let slider = |x: &mut Sefmx, y: &mut Sefmx, t: usize, range: i32, below: i32| {
         st(y, EE_SCREENS_SEELX_SLIDER_RANGE, [t, form, 0], at(range), none);
         let max = on(y, EE_SCREENS_SEELX_SLIDER_MAX, t, form);
-        st(
-            y,
-            EE_SCREENS_SEELX_SLIDER_SET,
-            [t, form, 0],
-            at((max as c_long).wrapping_sub(below as c_long) as i32),
-            none,
-        );
+        st(y, EE_SCREENS_SEELX_SLIDER_SET, [t, form, 0], at((max as i32).wrapping_sub(below as i32) as i32), none);
         on(y, EE_SCREENS_SEELX_SLIDER_PAGE, t, form);
         st(x, EE_SCREENS_SEFMX_BG_COLOR, [t, form, 0], [0; 4], TABSX_GREY);
         st(x, EE_SCREENS_SEFMX_BG_OPACITY, [t, form, 0], [0; 4], [0.4, 0.0, 0.0, 0.0]);
@@ -417,8 +411,8 @@ pub unsafe fn seel(x: &mut Sefmx, y: &mut Sefmx, op: u32, p: [usize; 3], i: &[i3
             let t = mk(y, EE_SCREENS_SEELX_NEW_ELEVATION_SLIDER, [0, form, 0], at(ii[0]), ff);
             slider(x, y, t, 0x40, 0x18);
             put(out, t);
-            let max = on(y, EE_SCREENS_SEELX_SLIDER_MAX, t, form) as c_long;
-            let value = on(y, EE_SCREENS_SEELX_SLIDER_VALUE, t, form) as c_long;
+            let max = on(y, EE_SCREENS_SEELX_SLIDER_MAX, t, form) as i32;
+            let value = on(y, EE_SCREENS_SEELX_SLIDER_VALUE, t, form) as i32;
             max.wrapping_sub(value).wrapping_sub(0x18) as i32
         },
         EE_SCREENS_SEEL_OP_STRENGTH_SLIDER => unsafe {
@@ -458,8 +452,8 @@ pub unsafe fn seel(x: &mut Sefmx, y: &mut Sefmx, op: u32, p: [usize; 3], i: &[i3
             } else {
                 st(y, EE_SCREENS_SEELX_TILE, [0; 3], [0; 4], at_point);
                 st(y, EE_SCREENS_SEELX_HIGHLIGHT_SHOWN, [editor, 0, 0], at(1), none);
-                let tx = on(y, EE_SCREENS_SEELX_TILE_X, 0, 0) as c_long as f32;
-                let ty = on(y, EE_SCREENS_SEELX_TILE_Y, 0, 0) as c_long as f32;
+                let tx = on(y, EE_SCREENS_SEELX_TILE_X, 0, 0) as i32 as f32;
+                let ty = on(y, EE_SCREENS_SEELX_TILE_Y, 0, 0) as i32 as f32;
                 st(y, EE_SCREENS_SEELX_SET_HIGHLIGHT, [editor, 0, 0], at(0), [tx, ty, 0.0, 0.0]);
             }
             0
@@ -495,8 +489,8 @@ pub unsafe fn upgrade_panel(
     x: &mut Sefmx,
     y: &mut Sefmx,
     panel: &mut SeupPanel,
-    id: *mut c_ulong,
-    index: *mut c_ulong,
+    id: *mut u32,
+    index: *mut u32,
     form: usize,
 ) {
     let none = [0.0f32; 4];
@@ -563,7 +557,7 @@ pub unsafe fn upgrade_panel(
         let first = k < 5;
         let left = if first { 62.0f32 } else { 156.0 };
         pos[1] = if first { k as f32 * 20.0 + 634.0 } else { (k - 5) as f32 * 20.0 + 654.0 };
-        let width: c_long = if first { 57 } else { 48 };
+        let width: i32 = if first { 57 } else { 48 };
         r[1] = pos[1];
         r[0] = left;
         r[2] = r[0] + width as f32 + 19.0;
@@ -736,7 +730,7 @@ pub fn se(x: &mut Sefmx, y: &mut Sefmx, form: usize, entity: usize, op: u32, a: 
             EE_SCREENS_SE_OP_CENTER_ON_AREA => {
                 let c = AREA_CENTER.with(|k| k.get());
                 let action = mk(y, EE_SCREENS_SEX_NEW_CENTER, [0; 3], [0; 4], none);
-                let at = [c[0] as c_long as i32, c[1] as c_long as i32, 0, 0];
+                let at = [c[0] as i32 as i32, c[1] as i32 as i32, 0, 0];
                 st(y, EE_SCREENS_SEX_CENTER_LOCATION, [action, 0, 0], at, none);
                 on(x, EE_SCREENS_SEFMX_DEREF_ACTION, action, 0);
                 0
@@ -937,7 +931,7 @@ fn sempx_record(op: u32, p: [usize; 3], i: &[i32; 4]) -> Option<i32> {
     // SAFETY: the live UI object's record
     unsafe {
         match op {
-            EE_SCREENS_SEMPX_SEED_SET => (*ui()).mRandomSeed = i[0] as c_ulong,
+            EE_SCREENS_SEMPX_SEED_SET => (*ui()).mRandomSeed = i[0] as u32,
             EE_SCREENS_SEMPX_SEED => return Some((*ui()).mRandomSeed as i32),
             #[cfg(not(test))]
             _ => return crate::screens::editor_more_direct::sempx(op, p),
@@ -985,7 +979,7 @@ pub fn sempx(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 
 /// The elevation tab's picks (once EEUIFSEElevation.cpp's sSeelxPoint, sSeelxX, sSeelxY): the ground point's x and
 /// y, the tile's.
 #[cfg(not(test))]
-static SEELX_PICK: std::sync::Mutex<(f32, f32, c_long, c_long)> = std::sync::Mutex::new((0.0, 0.0, 0, 0));
+static SEELX_PICK: std::sync::Mutex<(f32, f32, i32, i32)> = std::sync::Mutex::new((0.0, 0.0, 0, 0));
 
 /// The elevation tab's statements (once EEUIFSEElevation.cpp's `ee_screenscpp_seelx`): the sliders' range and value
 /// on the toolkit's Rust objects, the current form, the view's test, the brush group's highlight, the ground and
@@ -1009,15 +1003,15 @@ pub fn seelx(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 
     let pick = || *SEELX_PICK.lock().unwrap_or_else(|e| e.into_inner());
     match op {
         EE_SCREENS_SEELX_SLIDER_RANGE => {
-            direct::slider_call(p[0] as direct::Cpp, S::SetRange, 0, i[0] as c_ulong as isize);
+            direct::slider_call(p[0] as direct::Cpp, S::SetRange, 0, i[0] as u32 as isize);
             0
         }
-        EE_SCREENS_SEELX_SLIDER_MAX => slider(S::MaxRange, 0) as c_long as i32,
+        EE_SCREENS_SEELX_SLIDER_MAX => slider(S::MaxRange, 0) as i32 as i32,
         EE_SCREENS_SEELX_SLIDER_SET => {
-            slider(S::SetCurrentRangeValue, i[0] as c_ulong as isize);
+            slider(S::SetCurrentRangeValue, i[0] as u32 as isize);
             0
         }
-        EE_SCREENS_SEELX_SLIDER_VALUE => slider(S::CurrentRangeValue, 0) as c_long as i32,
+        EE_SCREENS_SEELX_SLIDER_VALUE => slider(S::CurrentRangeValue, 0) as i32 as i32,
         EE_SCREENS_SEELX_SLIDER_PAGE => {
             slider(S::SetPageSize, 1);
             0
@@ -1057,9 +1051,9 @@ pub fn seelx(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 
             let mut tile = core::ptr::null_mut();
             let mut point = ee_base::math::types::Ge3DPoint::default();
             crate::gamecpp::utilities::ee_gamecpp_point_unit_or_tile(
-                (&at as *const ee_base::math::types::Ge2DPoint).cast(),
+                core::ptr::from_ref(&at).cast(),
                 &mut tile,
-                (&mut point as *mut ee_base::math::types::Ge3DPoint).cast(),
+                core::ptr::from_mut(&mut point).cast(),
                 false,
             );
             let mut k = SEELX_PICK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1077,9 +1071,9 @@ pub fn seelx(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 
         EE_SCREENS_SEELX_TILE => {
             let at = ee_base::math::types::Ge2DPoint { x: f[0], y: f[1] };
             let mut tile = core::ptr::null_mut();
-            let (mut x, mut y): (c_long, c_long) = (0, 0);
+            let (mut x, mut y): (i32, i32) = (0, 0);
             crate::gamecpp::utilities::ee_gamecpp_point_tile_xy(
-                (&at as *const ee_base::math::types::Ge2DPoint).cast(),
+                core::ptr::from_ref(&at).cast(),
                 &mut tile,
                 &mut x,
                 &mut y,
@@ -1104,7 +1098,7 @@ pub fn sex(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 {
     use ee_ui::buttonobj::EeUiButtonCall;
     use ee_ui::comboobj::EeUiComboCall;
     use ee_ui::direct;
-    let by_id = |id: c_ulong| {
+    let by_id = |id: u32| {
         direct::form_call(p[1] as direct::Cpp, ee_ui::formobj::EeUiFormCall::ControlById, id as isize, 0) as direct::Cpp
     };
     match op {
@@ -1159,7 +1153,7 @@ pub fn seex(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 {
     };
     let texts = || SEEX_TEXTS.lock().unwrap_or_else(|e| e.into_inner());
     let by_id = |id: i32| {
-        direct::form_call(p[0] as direct::Cpp, ee_ui::formobj::EeUiFormCall::ControlById, id as c_ulong as isize, 0)
+        direct::form_call(p[0] as direct::Cpp, ee_ui::formobj::EeUiFormCall::ControlById, id as u32 as isize, 0)
     };
     // SAFETY: (every call) the statement's contract: p0 (and p1) live objects of the op's kind
     unsafe {
@@ -1174,13 +1168,10 @@ pub fn seex(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 {
                     EE_SCREENS_SEE_CHANGE_VIEWPORT,
                     core::ptr::null_mut(),
                 );
-                out(i, sys::ee_screenscpp_see_wrap(e as *mut c_void) as usize)
+                out(i, sys::ee_screenscpp_see_wrap(e) as usize)
             }
-            // the editor event's Rust event (its record's first argument, ee_ui eventobj.rs)
-            EE_SCREENS_SEEX_EVENT_RUST => {
-                // (p[0] a live editor event)
-                out(i, (*ee_ui::eventobj::fields_of(p[0] as *mut c_void)).mEventArgs[0])
-            }
+            // pass the UIEvent* itself through so `see_viewport` extracts its typed payload
+            EE_SCREENS_SEEX_EVENT_RUST => out(i, p[0]),
             EE_SCREENS_SEEX_POST_EVENT => match crate::screens::ui_objects::ui() {
                 Some(ui) => crate::screens::ui_objects_ffi::ee_screens_ui_post_event(
                     ui,
@@ -1229,7 +1220,7 @@ pub fn seex(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 {
                 0
             }
             EE_SCREENS_SEEX_EPOCH_TITLE => {
-                let id = ee_sim::tech::tech_ids::ee_tech_epoch_title_id(i[0] as u32 as c_long as i32);
+                let id = ee_sim::tech::tech_ids::ee_tech_epoch_title_id(i[0] as u32 as i32 as i32);
                 // (UResourceFile::GetString: the text unchanged and the error recorded for a missing string)
                 match ee_base::util::strings::resource_string_for_get(id as u16) {
                     Some(t) => texts().0 = t.into_iter().take_while(|&b| b != 0).collect(),
@@ -1439,7 +1430,7 @@ pub(crate) unsafe fn seel_host(op: u32, p: *const *mut c_void, i: *mut i32, f: *
 ///
 /// # Safety
 /// `id` and `index` are the caller's counters, `form` the live editor form.
-pub unsafe fn ee_screens_seup_new(id: *mut c_ulong, index: *mut c_ulong, form: *mut c_void) -> *mut c_void {
+pub unsafe fn ee_screens_seup_new(id: *mut u32, index: *mut u32, form: *mut c_void) -> *mut c_void {
     let mut panel = SeupPanel::default();
     unsafe { upgrade_panel(&mut cpp, &mut seupx, &mut panel, id, index, form as usize) };
     Box::into_raw(Box::new(panel)).cast()

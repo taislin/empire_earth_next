@@ -3,7 +3,7 @@
 //! `ee_audio::sound::music` via a direct [`ee_audio::sound::music::Host`] implementation.
 #![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
 
-use std::ffi::{c_long, c_ulong, c_void};
+use std::ffi::c_void;
 use std::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 
 use ee_audio::sound::conductor::Score;
@@ -11,8 +11,6 @@ use ee_audio::sound::conductorobj;
 use ee_audio::sound::music::{self, Host, Song};
 use ee_base::random::EeURandom;
 use ee_base::ts::{self, EeTsEvent, EeTsThread, EE_TS_OK, EE_TS_WAIT_INFINITE};
-
-use super::P;
 
 /// `EEMusicManager`'s members (ee/EEMusicManager.h, no vtable), in order: the manager's address is the record's.
 #[repr(C)]
@@ -24,13 +22,13 @@ pub struct EeGamecppMusicMembers {
     /// mThreadCreated, mThreadDone, mExit, mPause, mSetIntensity, mStart, mStop
     pub mEvents: [*mut EeTsEvent; 7],
     pub mMusic: *mut c_void,
-    pub mScoreID: c_long,
-    pub mState: c_long,
-    pub mIntensityDelay: c_ulong,
-    pub mIntensity: c_ulong,
+    pub mScoreID: i32,
+    pub mState: i32,
+    pub mIntensityDelay: u32,
+    pub mIntensity: u32,
     /// volatile (Update re-reads it)
-    pub mTimeToNextSong: c_ulong,
-    pub mRequestedIntensity: c_ulong,
+    pub mTimeToNextSong: u32,
+    pub mRequestedIntensity: u32,
 }
 
 const CREATED: usize = 0;
@@ -41,18 +39,27 @@ const STOP: usize = 6;
 const WAKE_UPS: usize = 5;
 
 /// `kFPPrecision53`.
-const PRECISION_53: c_ulong = 0x10000;
+const PRECISION_53: u32 = 0x10000;
 
 fn members(m: *mut c_void) -> *mut EeGamecppMusicMembers {
     m as *mut EeGamecppMusicMembers
 }
 
-fn conductor(manager: *mut c_void) -> usize {
-    // SAFETY: the manager's members
-    unsafe { (*members(manager)).mConductor as usize }
+fn members_mut<'a>(m: *mut c_void) -> &'a mut EeGamecppMusicMembers {
+    // SAFETY: the live music manager's members
+    unsafe { &mut *members(m) }
 }
 
-fn verify(ok: bool, line: c_ulong, expression: &'static [u8]) {
+fn conductor(manager: *mut c_void) -> usize {
+    members_mut(manager).mConductor as usize
+}
+
+fn song_obj<'a>(s: Song) -> &'a crate::preload_media::EeGameMusicObject {
+    // SAFETY: a live music object from `preload_media`
+    unsafe { &*(s.0 as *const crate::preload_media::EeGameMusicObject) }
+}
+
+fn verify(ok: bool, line: u32, expression: &'static [u8]) {
     if !ok {
         let s = std::str::from_utf8(expression).unwrap_or("");
         ee_base::error::verify("C:\\EEX\\Empire Earth\\Empire Earth\\EEMusicManager.cpp", line as u32, s);
@@ -75,8 +82,11 @@ struct MusicHost {
 }
 
 impl MusicHost {
-    fn m(&self) -> *mut EeGamecppMusicMembers {
-        members(self.manager)
+    fn m(&self) -> &EeGamecppMusicMembers {
+        members_mut(self.manager)
+    }
+    fn m_mut(&mut self) -> &mut EeGamecppMusicMembers {
+        members_mut(self.manager)
     }
     fn cond(&self) -> usize {
         conductor(self.manager)
@@ -85,52 +95,56 @@ impl MusicHost {
 
 impl Host for MusicHost {
     fn music(&self) -> Option<Song> {
-        let p = unsafe { (*self.m()).mMusic as usize };
+        let p = self.m().mMusic as usize;
         (p != 0).then_some(Song(p))
     }
     fn set_music(&mut self, s: Option<Song>) {
-        unsafe { (*self.m()).mMusic = s.map_or(std::ptr::null_mut(), |s| s.0 as *mut c_void) };
+        self.m_mut().mMusic = s.map_or(std::ptr::null_mut(), |s| s.0 as *mut c_void);
     }
     fn score_id(&self) -> i32 {
-        unsafe { (*self.m()).mScoreID as i32 }
+        self.m().mScoreID
     }
     fn set_score_id(&mut self, id: i32) {
-        unsafe { (*self.m()).mScoreID = id as c_long };
+        self.m_mut().mScoreID = id;
     }
     fn state(&self) -> i32 {
-        unsafe { (*self.m()).mState as i32 }
+        self.m().mState
     }
     fn set_state(&mut self, s: i32) {
-        unsafe { (*self.m()).mState = s as c_long };
+        self.m_mut().mState = s;
     }
     fn intensity_delay(&self) -> u32 {
-        unsafe { (*self.m()).mIntensityDelay as u32 }
+        self.m().mIntensityDelay
     }
     fn set_intensity_delay(&mut self, d: u32) {
-        unsafe { (*self.m()).mIntensityDelay = d as c_ulong };
+        self.m_mut().mIntensityDelay = d;
     }
     fn intensity(&self) -> u32 {
-        unsafe { (*self.m()).mIntensity as u32 }
+        self.m().mIntensity
     }
     fn set_intensity(&mut self, i: u32) {
-        unsafe { (*self.m()).mIntensity = i as c_ulong };
+        self.m_mut().mIntensity = i;
     }
     fn time_to_next_song(&self) -> u32 {
-        unsafe { read_volatile(addr_of!((*self.m()).mTimeToNextSong)) as u32 }
+        // SAFETY: volatile read of live field
+        unsafe { read_volatile(addr_of!(self.m().mTimeToNextSong)) }
     }
     fn set_time_to_next_song(&mut self, t: u32) {
-        unsafe { write_volatile(addr_of_mut!((*self.m()).mTimeToNextSong), t as c_ulong) };
+        // SAFETY: volatile write of live field
+        unsafe { write_volatile(addr_of_mut!(self.m_mut().mTimeToNextSong), t) };
     }
     fn requested_intensity(&self) -> u32 {
-        unsafe { (*self.m()).mRequestedIntensity as u32 }
+        self.m().mRequestedIntensity
     }
     fn set_requested_intensity(&mut self, i: u32) {
-        unsafe { (*self.m()).mRequestedIntensity = i as c_ulong };
+        self.m_mut().mRequestedIntensity = i;
     }
     fn random(&mut self) -> f32 {
-        unsafe { ee_base::random::ee_urandom_generate(addr_of_mut!((*self.m()).mRandom)) }
+        // SAFETY: live random generator
+        unsafe { ee_base::random::ee_urandom_generate(&mut self.m_mut().mRandom) }
     }
     fn request_stop(&mut self) {
+        // SAFETY: live manager
         unsafe { ee_musiccpp_request_stop(self.manager) };
     }
     fn last_error(&mut self) {
@@ -142,11 +156,10 @@ impl Host for MusicHost {
         if tree == 0 {
             return None;
         }
-        Some(unsafe { (*crate::tech_tree::objects::tree_fields(tree)).mCurrentEpoch as i32 })
+        Some(crate::tech_tree::objects::current_epoch(tree) as i32)
     }
     fn music_volume(&self) -> f32 {
-        let settings = super::global_objects::prefs() + super::global_objects::PREFS_SETTINGS;
-        unsafe { (*(settings as *const crate::app::settings::EeAppSettingsFields)).mMusicVolume }
+        super::records::settings().mMusicVolume
     }
     fn sleep(&mut self, ms: u32) {
         ee_base::plat_core::time::PlatSleep(ms);
@@ -159,16 +172,13 @@ impl Host for MusicHost {
         unsafe { crate::preload_media::ee_preload_music_load_score(s.0 as *mut c_void) };
     }
     fn song_score_id(&self, s: Song) -> i32 {
-        unsafe { (*(s.0 as *const crate::preload_media::EeGameMusicObject)).mScoreID as i32 }
+        song_obj(s).mScoreID
     }
     fn song_unload(&mut self, s: Song) -> i32 {
-        unsafe { crate::preload_media::ee_preload_music_unload_score(s.0 as *mut c_void) as i32 }
+        unsafe { crate::preload_media::ee_preload_music_unload_score(s.0 as *mut c_void) }
     }
     fn song_reverb(&self, s: Song) -> [f32; 4] {
-        let f = unsafe {
-            &*((s.0 as P + ee_sim::world::layout::layout().music_fields as usize)
-                as *const ee_data::tables::EeDataMusicFields)
-        };
+        let f = &song_obj(s).fields;
         [f.mReverbGain, f.mReverbHighFreqRTRatio, f.mReverbMix, f.mReverbTime]
     }
     fn volume(&self) -> f32 {
@@ -200,7 +210,7 @@ impl Host for MusicHost {
         conductorobj::ee_sound_conductor_transition_to(self.cond(), id, command);
     }
     fn global_set_intensity(&mut self, intensity: u32, immediate: bool) {
-        let mixer = unsafe { *core::ptr::addr_of!(super::globals::gConductor) as usize };
+        let mixer = super::globals::get!(gConductor) as usize;
         let c = ee_audio::sound::mixerobj::ee_sound_mixer_conductor(mixer);
         conductorobj::ee_sound_conductor_set_intensity(c, intensity, immediate);
     }
@@ -214,7 +224,7 @@ pub(crate) fn request_intensity(manager: *mut c_void, intensity: u32) {
 
 /// The constructor: no song, intensity 0, ten minutes to the next song, the generator seeded with the time, the
 /// seven events, the music thread started at `priority` and waited for, then the conductor's intensity.
-pub unsafe fn ee_gamecpp_music_init(manager: *mut c_void, priority: c_long) {
+pub unsafe fn ee_gamecpp_music_init(manager: *mut c_void, priority: i32) {
     let m = members(manager);
     // SAFETY: the manager's members; the thread starts after they are set and reads them as the C++'s did
     unsafe {
@@ -233,7 +243,7 @@ pub unsafe fn ee_gamecpp_music_init(manager: *mut c_void, priority: c_long) {
         };
         for (k, expression) in EVENT_EXPRESSIONS.iter().enumerate() {
             let r = ts::ee_ts_event_new(addr_of_mut!((*m).mEvents[k]), false);
-            verify(r == EE_TS_OK, 124 + k as c_ulong, expression);
+            verify(r == EE_TS_OK, 124 + k as u32, expression);
         }
         let r = ts::ee_ts_thread_new(addr_of_mut!((*m).mThread), Some(ee_gamecpp_music_main), manager, 0, false);
         verify(
@@ -265,7 +275,7 @@ pub unsafe fn ee_gamecpp_music_destroy(manager: *mut c_void) {
 
 /// `MusicManagerMain`: the music thread. It waits for exit, pause, intensity, start or stop (or the time to the
 /// next song) and hands each wake-up to the Rust step (`ee_audio::sound::music::step`) until it says to exit.
-pub unsafe extern "C" fn ee_gamecpp_music_main(manager: *mut c_void) -> c_ulong {
+pub unsafe extern "C" fn ee_gamecpp_music_main(manager: *mut c_void) -> u32 {
     let m = members(manager);
     let mut last = ee_base::time::ee_time_get();
     // SAFETY: the manager's members (its events live until the destructor has waited for this thread)

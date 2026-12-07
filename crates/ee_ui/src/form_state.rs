@@ -8,7 +8,7 @@
 //! handles. A host call may come back into the form (a control's `SetDisplayMode` dirties the manager, which dirties
 //! this form), so nothing is cached across one: each field is read where the C++ read it.
 
-use core::ffi::{c_long, c_ulong, c_void};
+use core::ffi::c_void;
 
 use crate::rect::UiRect;
 
@@ -16,28 +16,27 @@ use crate::rect::UiRect;
 pub type Handle = *mut c_void;
 
 /// `UIDirtyRectangle`: a rectangle and the surfaces it still has to be redrawn on.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DirtyRect {
     pub rect: UiRect,
-    pub surface_count: c_ulong,
+    pub surface_count: u32,
 }
 
 /// `kDisplayModeHidden` / `kDisplayModeShown`.
-pub const HIDDEN: c_ulong = 0;
-pub const SHOWN: c_ulong = 1;
+pub const HIDDEN: u32 = 0;
+pub const SHOWN: u32 = 1;
 /// `UIEntity::GetType` of a control (`kControlTypeButton`: every `UIControl` is entity type 1).
-pub const ENTITY_CONTROL: c_ulong = 1;
+pub const ENTITY_CONTROL: u32 = 1;
 /// `kDbControlHelpTextLabel`, `kDbControlMultiLineHelpTextLabel`.
-pub const DB_HELP_TEXT_LABEL: c_ulong = 0x18;
-pub const DB_MULTI_LINE_HELP_TEXT_LABEL: c_ulong = 0x19;
+pub const DB_HELP_TEXT_LABEL: u32 = 0x18;
+pub const DB_MULTI_LINE_HELP_TEXT_LABEL: u32 = 0x19;
 /// `kToolTipShadowOffset`.
 pub const TOOL_TIP_SHADOW_OFFSET: f32 = 3.0;
 /// `kFadeInRate`.
 pub const FADE_IN_RATE: f32 = 1.0 / 700.0;
 
 /// `GERectangle::Contains(const GERectangle&)`: `inner` inside `outer`, edges included.
-pub fn contains_rect(outer: &UiRect, inner: &UiRect) -> bool {
+pub(crate) fn contains_rect(outer: &UiRect, inner: &UiRect) -> bool {
     inner.left >= outer.left && inner.right <= outer.right && inner.top >= outer.top && inner.bottom <= outer.bottom
 }
 
@@ -72,7 +71,7 @@ pub const HELP_TEXT_OFFSET: f32 = 32.0;
 /// `SetHelpTextPopupLocation`: the tool tip `label` (its rectangle) at the mouse, moved left to end a pixel inside the
 /// form's right edge when it would pass it, above the mouse when it would pass the bottom (else
 /// [`HELP_TEXT_OFFSET`] below), on whole pixels (each coordinate floored, then rounded).
-pub fn help_popup_location(mouse: crate::rect::UiPoint, label: UiRect, form: UiRect) -> crate::rect::UiPoint {
+pub(crate) fn help_popup_location(mouse: crate::rect::UiPoint, label: UiRect, form: UiRect) -> crate::rect::UiPoint {
     use crate::rect::um_floor;
     let mut at = mouse;
     let width = label.width();
@@ -90,7 +89,7 @@ pub fn help_popup_location(mouse: crate::rect::UiPoint, label: UiRect, form: UiR
 }
 
 /// `GetToolTipShadowRectangle`: the rectangle moved 3 pixels right and down.
-pub fn tool_tip_shadow(r: &UiRect) -> UiRect {
+pub(crate) fn tool_tip_shadow(r: &UiRect) -> UiRect {
     UiRect::new(
         r.left + TOOL_TIP_SHADOW_OFFSET,
         r.top + TOOL_TIP_SHADOW_OFFSET,
@@ -121,7 +120,7 @@ pub trait Lists {
 /// A listed rectangle inside the new one is dropped and the new one added again; a new one inside a listed one is
 /// dropped; an overlapping one is split into the parts right of, left of, above and below the listed one (each added
 /// the same way). The first listed rectangle that touches the new one decides.
-pub fn add_copy_dirty_rectangle(h: &mut impl Lists, r: UiRect) {
+pub(crate) fn add_copy_dirty_rectangle(h: &mut impl Lists, r: UiRect) {
     let mut add = true;
     let mut i = 0;
     while i < h.copy_len() {
@@ -167,7 +166,7 @@ pub fn add_copy_dirty_rectangle(h: &mut impl Lists, r: UiRect) {
 
 /// `AddDirtyRectangle` after its popup test: queues the rectangle for every surface, dropping the queued rectangles
 /// it covers; a queued rectangle that covers it with the same surface count keeps it out. The queue keeps its order.
-pub fn add_dirty_rectangle(h: &mut impl Lists, r: UiRect, surfaces: c_ulong) {
+pub(crate) fn add_dirty_rectangle(h: &mut impl Lists, r: UiRect, surfaces: u32) {
     let new = DirtyRect { rect: r, surface_count: surfaces };
     let mut add = true;
     let mut i = h.dirty_len();
@@ -188,7 +187,7 @@ pub fn add_dirty_rectangle(h: &mut impl Lists, r: UiRect, surfaces: c_ulong) {
 
 /// `CopyData`'s last loop: each queued rectangle goes to the background-redraw list and stays queued while it has
 /// surfaces left (the count drops by one; a count of 0 wraps and stays, as the C++'s `--` did).
-pub fn age_dirty_rectangles(h: &mut impl Lists) {
+pub(crate) fn age_dirty_rectangles(h: &mut impl Lists) {
     let mut k = h.dirty_len();
     while k > 0 {
         k -= 1;
@@ -212,22 +211,22 @@ pub enum FormEvent {
 /// The form, its controls, backgrounds, database records and events as the sequences ask about them.
 pub trait LifeHost: Lists {
     /// `mManager->GetNumberOfSurfaces()`.
-    fn surfaces(&self) -> c_ulong;
+    fn surfaces(&self) -> u32;
     /// `mRectangle`.
     fn rect(&self) -> UiRect;
     /// `mLayout.CalculateRectangle(screen, mRectangle, false)`.
     fn layout(&mut self, screen: UiRect);
     /// The window of the manager's screen: `GetWidth()`, `GetHeight()`.
-    fn window_size(&self) -> (c_ulong, c_ulong);
+    fn window_size(&self) -> (u32, u32);
     /// `TMGetTime()`.
-    fn now(&self) -> c_ulong;
-    fn open_time(&self) -> c_ulong;
-    fn set_open_time(&mut self, t: c_ulong);
+    fn now(&self) -> u32;
+    fn open_time(&self) -> u32;
+    fn set_open_time(&mut self, t: u32);
     /// `GetShouldFadeIn()`.
     fn should_fade_in(&mut self) -> bool;
     fn set_fade_opacity(&mut self, v: f32);
     /// The event's `ProcessEvent(this, NULL)` when the form has one -> its result.
-    fn process_event(&mut self, which: FormEvent) -> Option<c_long>;
+    fn process_event(&mut self, which: FormEvent) -> Option<i32>;
     /// `mManager->AddDirtyRectangle(r, this)`.
     fn manager_add_dirty(&mut self, r: UiRect);
     /// `mManager->ProcessAllEventsForForm(this)`.
@@ -238,24 +237,24 @@ pub trait LifeHost: Lists {
     fn reset_tabbing(&mut self);
 
     /// `mControlCount`.
-    fn control_count(&self) -> c_long;
+    fn control_count(&self) -> i32;
     /// `mControls[i]`.
-    fn control(&self, i: c_long) -> Handle;
+    fn control(&self, i: i32) -> Handle;
     /// `mDrawControls[i] = c`.
-    fn set_draw_control(&mut self, i: c_long, c: Handle);
+    fn set_draw_control(&mut self, i: i32, c: Handle);
     /// `mControlGroupCount`.
-    fn group_count(&self) -> c_long;
-    fn group_enabled(&self, g: c_long) -> bool;
-    fn entity_count(&self, g: c_long) -> c_ulong;
+    fn group_count(&self) -> i32;
+    fn group_enabled(&self, g: i32) -> bool;
+    fn entity_count(&self, g: i32) -> u32;
     /// `mEntityGroups[g]->GetEntity(j)`.
-    fn entity(&self, g: c_long, j: c_ulong) -> Handle;
+    fn entity(&self, g: i32, j: u32) -> Handle;
 
     fn popup(&self) -> Handle;
     fn set_popup_field(&mut self, c: Handle);
     fn set_copied_popup(&mut self, c: Handle);
     fn set_copied_popup_rect(&mut self, r: UiRect);
-    fn popup_draw_count(&self) -> c_ulong;
-    fn set_popup_draw_count(&mut self, n: c_ulong);
+    fn popup_draw_count(&self) -> u32;
+    fn set_popup_draw_count(&mut self, n: u32);
     fn help_label(&self) -> Handle;
     fn set_help_label(&mut self, c: Handle);
     fn mouse_over(&self) -> Handle;
@@ -275,41 +274,41 @@ pub trait LifeHost: Lists {
     /// The table's `CreateControl(mManager)`, `GetGroup()`, `GetIsVisible()`, `GetControlType()`,
     /// `GetStringTableID()`, `CreateControlEvent(this)`.
     fn table_create_control(&mut self, t: Handle) -> Handle;
-    fn table_group(&self, t: Handle) -> c_ulong;
+    fn table_group(&self, t: Handle) -> u32;
     fn table_visible(&self, t: Handle) -> bool;
-    fn table_control_type(&self, t: Handle) -> c_ulong;
-    fn table_string_id(&self, t: Handle) -> c_ulong;
+    fn table_control_type(&self, t: Handle) -> u32;
+    fn table_string_id(&self, t: Handle) -> u32;
     fn table_create_event(&mut self, t: Handle);
     /// `AddControl(c, group)`, `RemoveControl(c, group)`, `delete c` (NULL: nothing).
-    fn add_control(&mut self, c: Handle, group: c_ulong);
-    fn remove_control(&mut self, c: Handle, group: c_ulong);
+    fn add_control(&mut self, c: Handle, group: u32);
+    fn remove_control(&mut self, c: Handle, group: u32);
     fn delete_control(&mut self, c: Handle);
 
     /// `mEventData.size()`, `mEventData[i]` (event ID, event type).
     fn event_data_count(&self) -> usize;
-    fn event_data(&self, i: usize) -> (c_ulong, c_ulong);
+    fn event_data(&self, i: usize) -> (u32, u32);
     /// `mManager->CreateFormEvent(id)` (NULL: none); `SetFormEvent(type, e)` then `e->Dereference()`.
-    fn create_form_event(&mut self, id: c_ulong) -> Handle;
-    fn set_form_event(&mut self, kind: c_ulong, e: Handle);
+    fn create_form_event(&mut self, id: u32) -> Handle;
+    fn set_form_event(&mut self, kind: u32, e: Handle);
 
     /// The control's `UIEntity::GetType()`, `GetDisplayMode()`, `GetIsDirty()`, `GetRectangle()`, `GetDrawCount()`,
     /// `GetIndex()`; its virtual `CopyData()`, `SetDirty(d)`, `SetDisplayMode(m)`, `HideControl()` and
     /// `SetStringTableID(id)`.
-    fn ctl_entity_type(&self, c: Handle) -> c_ulong;
-    fn ctl_mode(&self, c: Handle) -> c_ulong;
+    fn ctl_entity_type(&self, c: Handle) -> u32;
+    fn ctl_mode(&self, c: Handle) -> u32;
     fn ctl_dirty(&self, c: Handle) -> bool;
     fn ctl_rect(&self, c: Handle) -> UiRect;
-    fn ctl_draw_count(&self, c: Handle) -> c_ulong;
-    fn ctl_index(&self, c: Handle) -> c_ulong;
-    fn ctl_copy_data(&mut self, c: Handle) -> c_long;
+    fn ctl_draw_count(&self, c: Handle) -> u32;
+    fn ctl_index(&self, c: Handle) -> u32;
+    fn ctl_copy_data(&mut self, c: Handle) -> i32;
     fn ctl_set_dirty(&mut self, c: Handle, dirty: bool);
-    fn ctl_set_display_mode(&mut self, c: Handle, mode: c_ulong);
+    fn ctl_set_display_mode(&mut self, c: Handle, mode: u32);
     fn ctl_hide(&mut self, c: Handle);
-    fn ctl_set_string_id(&mut self, c: Handle, id: c_ulong);
+    fn ctl_set_string_id(&mut self, c: Handle, id: u32);
 }
 
 /// `SetAllControlsDirty`: every control slot's `SetDirty(true)`, last first.
-pub fn set_all_controls_dirty(h: &mut impl LifeHost) {
+pub(crate) fn set_all_controls_dirty(h: &mut impl LifeHost) {
     let mut i = h.control_count() - 1;
     while i >= 0 {
         let c = h.control(i);
@@ -321,13 +320,13 @@ pub fn set_all_controls_dirty(h: &mut impl LifeHost) {
 }
 
 /// `RedrawIntersectControls`: dirties every control of an enabled group that is not hidden and overlaps `r`.
-pub fn redraw_intersect_controls(h: &mut impl LifeHost, r: UiRect) {
+pub(crate) fn redraw_intersect_controls(h: &mut impl LifeHost, r: UiRect) {
     let mut g = h.group_count() - 1;
     while g >= 0 {
         if h.group_enabled(g) {
-            let mut j = h.entity_count(g) as c_long - 1;
+            let mut j = h.entity_count(g) as i32 - 1;
             while j >= 0 {
-                let e = h.entity(g, j as c_ulong);
+                let e = h.entity(g, j as u32);
                 if h.ctl_entity_type(e) == ENTITY_CONTROL && h.ctl_mode(e) != HIDDEN && intersects(&h.ctl_rect(e), &r) {
                     h.ctl_set_dirty(e, true);
                 }
@@ -339,7 +338,7 @@ pub fn redraw_intersect_controls(h: &mut impl LifeHost, r: UiRect) {
 }
 
 /// `SetPopup`: the old popup hidden and what it (and a tool tip's shadow) covered redrawn; the new one dirtied.
-pub fn set_popup(h: &mut impl LifeHost, control: Handle) {
+pub(crate) fn set_popup(h: &mut impl LifeHost, control: Handle) {
     if !h.popup().is_null() {
         let mut r = h.ctl_rect(h.popup());
         if control.is_null() {
@@ -371,7 +370,7 @@ pub fn set_popup(h: &mut impl LifeHost, control: Handle) {
 /// `CopyData`: fires the update event, fades in (never: `GetShouldFadeIn` is false), copies every dirty shown control
 /// of the enabled groups (last group, last entity first), lists the controls to draw, ages the dirty rectangles and
 /// updates the help text -> the last result.
-pub fn copy_data(h: &mut impl LifeHost) -> c_long {
+pub fn copy_data(h: &mut impl LifeHost) -> i32 {
     let mut result = 0;
     if let Some(r) = h.process_event(FormEvent::Update) {
         result = r;
@@ -390,9 +389,9 @@ pub fn copy_data(h: &mut impl LifeHost) -> c_long {
     let mut g = h.group_count() - 1;
     while g >= 0 {
         if h.group_enabled(g) {
-            let mut j = h.entity_count(g) as c_long - 1;
+            let mut j = h.entity_count(g) as i32 - 1;
             while j >= 0 {
-                let c = h.entity(g, j as c_ulong);
+                let c = h.entity(g, j as u32);
                 j -= 1;
                 if h.ctl_mode(c) != SHOWN {
                     continue;
@@ -410,7 +409,7 @@ pub fn copy_data(h: &mut impl LifeHost) -> c_long {
                     result = h.ctl_copy_data(c);
                 }
                 if h.ctl_draw_count(c) > 0 && c != h.popup() {
-                    let i = h.ctl_index(c) as c_long;
+                    let i = h.ctl_index(c) as i32;
                     let control = h.control(i);
                     h.set_draw_control(i, control);
                 }
@@ -450,7 +449,7 @@ pub fn open(h: &mut impl LifeHost) {
             if !h.db_control(i).is_null() {
                 let group = h.table_group(t);
                 h.add_control(h.db_control(i), group);
-                let mode = h.table_visible(t) as c_ulong;
+                let mode = h.table_visible(t) as u32;
                 h.ctl_set_display_mode(h.db_control(i), mode);
                 let kind = h.table_control_type(t);
                 if (kind == DB_HELP_TEXT_LABEL || kind == DB_MULTI_LINE_HELP_TEXT_LABEL) && h.table_visible(t) {

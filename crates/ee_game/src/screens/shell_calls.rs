@@ -7,8 +7,6 @@
 // (the casts of the C `long`s are no-ops on Windows and conversions on LP64)
 #![allow(clippy::unnecessary_cast)]
 
-use core::ffi::{c_long, c_ulong};
-
 use crate::screens::game_calls::string;
 use crate::screens::game_cpp::{
     Cpp, EeScreensShimLongOut as OutL, EeScreensShimOut, EeScreensShimText as Text, EeScreensShimULongOut as OutUL,
@@ -50,8 +48,8 @@ fn button_sound(second: bool) -> u32 {
 }
 
 /// The scenario editor's player combo box's selection (`GetCurrentSelection`'s; 0 when it has none).
-fn editor_player<C: Cpp + ?Sized>(c: &mut C) -> c_ulong {
-    let mut s: c_ulong = 0;
+fn editor_player<C: Cpp + ?Sized>(c: &mut C) -> u32 {
+    let mut s: u32 = 0;
     c.sh_editor_player(OutUL::of(&mut s));
     s
 }
@@ -219,7 +217,7 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, ctl: usize, op: u32, a: i64, b: i
             c.shim_tile_clear();
             c.shim_point_clear();
             if a == 1 {
-                let (mut x, mut y): (c_long, c_long) = (0, 0);
+                let (mut x, mut y): (i32, i32) = (0, 0);
                 let found = c.pick_tile_xy(f[0], f[1], OutL::of(&mut x), OutL::of(&mut y));
                 f[0] = x as f32;
                 f[1] = y as f32;
@@ -239,7 +237,7 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, ctl: usize, op: u32, a: i64, b: i
             found as i64
         }
         EE_SCREENS_SH_MAP_TILE => {
-            c.map_tile_load(a as c_ulong as u32, b as c_ulong as u32);
+            c.map_tile_load(a as u32 as u32, b as u32 as u32);
             let found = c.shim_map_tile_exists();
             f[0] = if found { c.shim_map_tile_height() } else { 0.0 };
             found as i64
@@ -273,7 +271,7 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, ctl: usize, op: u32, a: i64, b: i
         EE_SCREENS_SH_APPEND_NUMBERED => {
             // string a printed with 1..=b
             c.sh_numbered_format(a);
-            for i in 1..=(b as c_ulong) {
+            for i in 1..=(b as u32) {
                 c.sh_numbered_print(i as u32);
                 c.sh_combo_append_text(ctl);
             }
@@ -287,7 +285,7 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, ctl: usize, op: u32, a: i64, b: i
             0
         }
         EE_SCREENS_SH_LIST_SELECTION => {
-            let mut s: c_ulong = 0;
+            let mut s: u32 = 0;
             if c.sh_form_list_selection(ctl, a, OutUL::of(&mut s)) != 0 {
                 -1
             } else {
@@ -300,7 +298,7 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, ctl: usize, op: u32, a: i64, b: i
             0
         }
         EE_SCREENS_SH_LIST_OF_COMBO_SELECTION => {
-            let mut s: c_ulong = 0;
+            let mut s: u32 = 0;
             c.sh_combo_list_selection(ctl, OutUL::of(&mut s));
             s as i64
         }
@@ -308,10 +306,9 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, ctl: usize, op: u32, a: i64, b: i
             // a: the map tab's group
             #[cfg(not(test))]
             // SAFETY: the editor's live group (its tab is the map tab)
-            {
-                let tab = crate::screens::editor_groups_ffi::ee_screens_segr_tab(a as usize as *const _);
+            if let Some(tab) = crate::screens::editor_groups_ffi::map_tab(a as usize) {
                 crate::screens::editor_map_ffi::ee_screens_semp_call(
-                    tab as *const _,
+                    &tab,
                     crate::screens::editor_map::EE_SCREENS_SEMP_CREATE_MAP,
                     0,
                 );
@@ -348,7 +345,7 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, ctl: usize, op: u32, a: i64, b: i
             0
         }
         EE_SCREENS_SH_LIST_CURRENT => {
-            let mut s: c_ulong = 0;
+            let mut s: u32 = 0;
             let r = c.sh_list_current(ctl, OutUL::of(&mut s));
             if a != 0 || r == 0 {
                 s as i64
@@ -410,7 +407,13 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, ctl: usize, op: u32, a: i64, b: i
             line.truncate(4499);
             line.resize(4500, 0);
             // SAFETY: the 4,500-byte buffer shells.rs hands with the op
-            unsafe { core::ptr::copy_nonoverlapping(line.as_ptr(), b as usize as *mut u8, line.len()) };
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    line.as_ptr(),
+                    core::ptr::with_exposed_provenance_mut::<u8>(b as usize),
+                    line.len(),
+                )
+            };
             0
         }
         EE_SCREENS_SH_UNIT_NAME_AND_ID => {
@@ -449,7 +452,13 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, ctl: usize, op: u32, a: i64, b: i
                 c.sh_line_direction_z(),
             ];
             // SAFETY: the six floats shells_paint.rs hands with the op
-            unsafe { core::ptr::copy_nonoverlapping(line.as_ptr(), a as usize as *mut f32, 6) };
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    line.as_ptr(),
+                    core::ptr::with_exposed_provenance_mut::<f32>(a as usize),
+                    6,
+                )
+            };
             0
         }
         EE_SCREENS_SH_MOUSE_BUTTONS => {

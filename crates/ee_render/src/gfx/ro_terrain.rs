@@ -99,7 +99,6 @@ fn set(i: usize, m: EeGfxModel) {
 }
 
 /// The settings the media's loads read (`gTextureMipLevelsToDrop`, `gTrilinearFilter`, `gDrawClouds`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxTerrainMedia {
     pub mip_levels_to_drop: u32,
@@ -108,7 +107,6 @@ pub struct EeGfxTerrainMedia {
 }
 
 /// The area-effect textures `CreateSkyModel` loads (`gAreaEffectTexture`, `gCircleAreaEffectTexture`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeGfxTerrainTextures {
     pub area_effect: EeGfxModel,
@@ -261,7 +259,6 @@ pub fn release_sky_models<R: Raster>(x: &mut R) {
 }
 
 /// The frame's facts for the sky and clouds.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxTerrainFrame {
     /// `gRenderEnvironment.mTimeOfDay`
@@ -277,7 +274,6 @@ pub struct EeGfxTerrainFrame {
 }
 
 /// What the frame changes: the fog colour (`gU4E9220`) and the cloud offset.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxTerrainFrameOut {
     pub fog: EeGfxColor,
@@ -331,7 +327,6 @@ pub fn frame<R: Raster>(x: &mut R, f: &EeGfxTerrainFrame) -> EeGfxTerrainFrameOu
 }
 
 /// The scene's facts and the terrain mesh's draws (the C++'s, over the frame's snapshot).
-#[repr(C)]
 pub struct EeGfxTerrainScene {
     pub context: *mut c_void,
     /// `gRenderSnapshot.mIsSpaceMap`, `gDrawClouds`, `gOrthographicView`
@@ -343,17 +338,17 @@ pub struct EeGfxTerrainScene {
     /// the grid runs (`gGridRuns.size()`)
     pub grid_runs: usize,
     /// the terrain mesh (`Draw(mesh, screen, gOrthographicView)`)
-    pub draw_terrain: extern "C" fn(context: *mut c_void),
+    pub draw_terrain: fn(context: *mut c_void),
     /// the editor brush's highlight (at `opacity`, when shown) and the map's coloured rectangles
-    pub draw_highlights: extern "C" fn(context: *mut c_void, opacity: f32),
+    pub draw_highlights: fn(context: *mut c_void, opacity: f32),
     /// `DrawTerrainGrid`
-    pub draw_grid: extern "C" fn(context: *mut c_void),
+    pub draw_grid: fn(context: *mut c_void),
     /// `DrawGridLines` over the grid runs in the area-effect texture
-    pub draw_grid_lines: extern "C" fn(context: *mut c_void),
+    pub draw_grid_lines: fn(context: *mut c_void),
     /// the frame's textured 3D lines (`Draw3DLine`)
-    pub draw_lines: extern "C" fn(context: *mut c_void),
+    pub draw_lines: fn(context: *mut c_void),
     /// the effects of render queue 2, batched per texture (`DrawPass4`)
-    pub draw_effects: extern "C" fn(context: *mut c_void),
+    pub draw_effects: fn(context: *mut c_void),
 }
 
 /// `RenderScene` (0x5131a4).
@@ -422,58 +417,29 @@ pub fn render_scene<R: Raster>(x: &mut R, s: &EeGfxTerrainScene) {
 }
 
 /// `EEROTerrain::CreateSkyModel`.
-///
-/// # Safety
-/// `raster` and `media` are readable and the raster's functions valid.
-pub unsafe fn ee_gfx_ro_terrain_create(
-    raster: *const crate::gfx::raster::EeGfxRaster,
-    media: *const EeGfxTerrainMedia,
+pub fn ee_gfx_ro_terrain_create(
+    mut raster: &crate::gfx::raster::EeGfxRaster,
+    media: &EeGfxTerrainMedia,
 ) -> EeGfxTerrainTextures {
-    // SAFETY: the function's contract
-    unsafe {
-        let mut x = &*raster;
-        create_sky_model(&mut x, &*media)
-    }
+    create_sky_model(&mut raster, media)
 }
 
 /// `EEROTerrain::ReleaseSkyModels`.
-///
-/// # Safety
-/// `raster` is readable and its functions valid.
-pub unsafe fn ee_gfx_ro_terrain_release(raster: *const crate::gfx::raster::EeGfxRaster) {
-    // SAFETY: the function's contract
-    let mut x = unsafe { &*raster };
-    release_sky_models(&mut x);
+pub fn ee_gfx_ro_terrain_release(mut raster: &crate::gfx::raster::EeGfxRaster) {
+    release_sky_models(&mut raster);
 }
 
 /// `EEROTerrain::FrameStarting`'s sky and clouds.
-///
-/// # Safety
-/// `raster` and `frame` are readable and the raster's functions valid; the sky model was made.
-pub unsafe fn ee_gfx_ro_terrain_frame(
-    raster: *const crate::gfx::raster::EeGfxRaster,
-    frame_facts: *const EeGfxTerrainFrame,
+pub fn ee_gfx_ro_terrain_frame(
+    mut raster: &crate::gfx::raster::EeGfxRaster,
+    frame_facts: &EeGfxTerrainFrame,
 ) -> EeGfxTerrainFrameOut {
-    // SAFETY: the function's contract
-    unsafe {
-        let mut x = &*raster;
-        frame(&mut x, &*frame_facts)
-    }
+    frame(&mut raster, frame_facts)
 }
 
 /// `EEROTerrain::RenderScene`.
-///
-/// # Safety
-/// `raster` and `scene` are readable and their functions valid.
-pub unsafe fn ee_gfx_ro_terrain_render(
-    raster: *const crate::gfx::raster::EeGfxRaster,
-    scene: *const EeGfxTerrainScene,
-) {
-    // SAFETY: the function's contract
-    unsafe {
-        let mut x = &*raster;
-        render_scene(&mut x, &*scene);
-    }
+pub fn ee_gfx_ro_terrain_render(mut raster: &crate::gfx::raster::EeGfxRaster, scene: &EeGfxTerrainScene) {
+    render_scene(&mut raster, scene);
 }
 
 #[cfg(test)]
@@ -485,11 +451,11 @@ mod tests {
     /// The media are one set of statics: one test at a time.
     static LOCK: Mutex<()> = Mutex::new(());
 
-    extern "C" fn log_call(context: *mut c_void) {
+    fn log_call(context: *mut c_void) {
         // SAFETY: the tests pass a Vec<String>
         unsafe { (*(context as *mut Vec<String>)).push("host".into()) }
     }
-    extern "C" fn log_highlights(context: *mut c_void, opacity: f32) {
+    fn log_highlights(context: *mut c_void, opacity: f32) {
         // SAFETY: the tests pass a Vec<String>
         unsafe { (*(context as *mut Vec<String>)).push(format!("highlights {opacity}")) }
     }

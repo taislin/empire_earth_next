@@ -68,7 +68,6 @@ const FLT_MAX: f32 = 3.402_823_5e38;
 
 /// A unit as the bodies read it: its members, its class's and its stats' (`ee_units_ag_host`'s `EE_UNITS_AG_UNIT`
 /// fills it from the objects at the moment of the read).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsAgUnit {
     pub obj: u64,
@@ -137,7 +136,6 @@ impl EeUnitsAgUnit {
 }
 
 /// The group's state as the bodies read it.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsAgGroup {
     pub goal: u64,

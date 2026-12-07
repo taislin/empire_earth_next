@@ -4,8 +4,6 @@
 //! unit, the complex unit, the held text, LoadIcons' description and textures). The ops `hud_direct.rs` answers
 //! from the record itself never get here.
 
-use core::ffi::c_long;
-
 use crate::screens::game_cpp::{Cpp, EeScreensShimText};
 use crate::screens::status_box::*;
 
@@ -28,7 +26,7 @@ fn sb_drop_mip(c: &mut impl Cpp) -> i32 {
 pub(crate) fn call(c: &mut impl Cpp, call: usize, op: u32, a: i64, b: i64, cc: i64) -> i64 {
     match op {
         EE_SCREENS_BOX_OP_QUEUED => {
-            if c.sb_upgrade_queued(call, a) != b as c_long as i64 {
+            if c.sb_upgrade_queued(call, a) != b as i32 as i64 {
                 c.sb_control_set_dirty(call, a);
             }
             c.sb_upgrade_set_queued(call, a, b);

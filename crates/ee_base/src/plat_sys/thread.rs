@@ -1,4 +1,13 @@
 //! PlatThread (`include/platform/PlatThread.h`): the last error, mutexes, events, waits, threads and atomics.
+//!
+//! # FFI containment and invariants
+//! - `imp` (`thread_win32.rs` / `thread_posix.rs`) isolates all OS threading and synchronization syscalls.
+//! - Handle encoding on Win32: `PlatMutex*` is a heap-allocated `CRITICAL_SECTION` (the harness casts `PlatMutex*`
+//!   to `CRITICAL_SECTION*`), `PlatEvent*` is a Win32 event `HANDLE` (shared with `PlatTimerStartEvent` and
+//!   `WSAEventSelect`), and `PlatThread*` is a Win32 thread `HANDLE`.
+//! - `PlatEventWait` / `PlatEventWaitAny` call `WaitForSingleObject` / `WaitForMultipleObjects` directly on Windows
+//!   so time-shim import hooks see the same calls; scaled timeouts delegate to `plat_core::time::sim_wait`.
+//! - `PlatGetLastError` returns the thread's last OS error code.
 
 #[cfg(unix)]
 #[path = "thread_posix.rs"]
@@ -25,11 +34,13 @@ mod tests {
 
     #[test]
     fn current_thread_id_is_nonzero_and_differs_per_thread() {
-        let mine = unsafe { PlatCurrentThreadId() };
-        assert_ne!(mine, 0);
-        let other = std::thread::spawn(|| unsafe { PlatCurrentThreadId() }).join().unwrap();
-        assert_ne!(other, 0);
-        assert_ne!(mine, other);
+        unsafe {
+            let mine = PlatCurrentThreadId();
+            assert_ne!(mine, 0);
+            let other = std::thread::spawn(|| PlatCurrentThreadId()).join().unwrap();
+            assert_ne!(other, 0);
+            assert_ne!(mine, other);
+        }
     }
 
     #[test]
@@ -40,36 +51,26 @@ mod tests {
             PlatMutexLock(m);
             PlatMutexLock(m);
             assert_eq!(PlatMutexTryLock(m), 1); // recursive
-            struct Shared(*mut PlatMutex);
-            unsafe impl Send for Shared {}
-            let s = Shared(m);
-            let held = std::thread::spawn(move || {
-                let s = s;
-                PlatMutexTryLock(s.0)
-            })
-            .join()
-            .unwrap();
+            let addr = m as usize;
+            let held = std::thread::spawn(move || PlatMutexTryLock(std::ptr::with_exposed_provenance_mut(addr)))
+                .join()
+                .unwrap();
             assert_eq!(held, 0);
             PlatMutexUnlock(m);
             PlatMutexUnlock(m);
             // one lock still held
-            let s = Shared(m);
             assert_eq!(
-                std::thread::spawn(move || {
-                    let s = s;
-                    PlatMutexTryLock(s.0)
-                })
-                .join()
-                .unwrap(),
+                std::thread::spawn(move || PlatMutexTryLock(std::ptr::with_exposed_provenance_mut(addr)))
+                    .join()
+                    .unwrap(),
                 0
             );
             PlatMutexUnlock(m);
-            let s = Shared(m);
             let free = std::thread::spawn(move || {
-                let s = s;
-                let r = PlatMutexTryLock(s.0);
+                let ptr = std::ptr::with_exposed_provenance_mut(addr);
+                let r = PlatMutexTryLock(ptr);
                 if r != 0 {
-                    PlatMutexUnlock(s.0);
+                    PlatMutexUnlock(ptr);
                 }
                 r
             })
@@ -172,13 +173,10 @@ mod tests {
         let _guard = crate::plat_core::test_globals();
         unsafe {
             let e = PlatEventCreate(0, 0);
-            struct Shared(*mut PlatEvent);
-            unsafe impl Send for Shared {}
-            let s = Shared(e);
+            let addr = e as usize;
             let setter = std::thread::spawn(move || {
-                let s = s;
                 std::thread::sleep(Duration::from_millis(30));
-                PlatEventSet(s.0)
+                PlatEventSet(std::ptr::with_exposed_provenance_mut(addr))
             });
             assert_eq!(PlatEventWait(e, 10_000), 0);
             assert_eq!(setter.join().unwrap(), 1);

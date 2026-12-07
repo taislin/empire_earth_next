@@ -10,9 +10,9 @@ use ee_ui::rect::UiRect;
 use crate::screens::scratch::{ee_screens_scratch, EeScreensScratch as S};
 
 /// The layout's constructor (`UILayoutUtility()`), as the C++ slot makes it.
-unsafe extern "C" fn make_layout(at: *mut c_void) {
+unsafe fn make_layout(at: *mut c_void) {
     // SAFETY: the slot's fresh memory
-    unsafe { (at as *mut Layout).write(Layout::default()) }
+    unsafe { at.cast::<Layout>().write(Layout::default()) }
 }
 
 /// `EEScratch<UILayoutUtility>(kScratchDialogLayout)`.
@@ -41,7 +41,7 @@ fn rect<'a>() -> &'a mut UiRect {
 }
 
 /// `UIOffsetFractionOfWindow` (the edges' type 4).
-const FRACTION: core::ffi::c_ulong = 4;
+const FRACTION: u32 = 4;
 
 pub(crate) fn dlg_layout_reset() {
     *layout() = Layout::default();

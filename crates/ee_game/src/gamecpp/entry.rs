@@ -9,7 +9,7 @@
 
 #![allow(clippy::unnecessary_cast, non_snake_case)]
 
-use std::ffi::{c_char, c_long, c_ulong, CStr, CString};
+use std::ffi::{c_char, CStr, CString};
 
 use ee_base::ustring::{nested_tokenize, tokenize};
 
@@ -82,8 +82,8 @@ fn cstr(s: &[u8]) -> CString {
 }
 
 /// The checksum's sum of a file's bytes (wrapping, as the C++'s unsigned long).
-pub fn entry_byte_sum(sum: c_ulong, bytes: &[u8]) -> c_ulong {
-    bytes.iter().fold(sum, |s, &b| s.wrapping_add(b as c_ulong))
+pub fn entry_byte_sum(sum: u32, bytes: &[u8]) -> u32 {
+    bytes.iter().fold(sum, |s, &b| s.wrapping_add(b as u32))
 }
 
 /// EEGetFileChecksum: the checksum over the directory's files matching the pattern, in file name order (one encrypted
@@ -95,11 +95,11 @@ pub fn entry_byte_sum(sum: c_ulong, bytes: &[u8]) -> c_ulong {
 pub unsafe fn ee_gamecpp_entry_file_checksum(
     directory: *mut std::ffi::c_void,
     pattern: *const std::ffi::c_void,
-    use_file_times: c_long,
-) -> c_ulong {
+    use_file_times: i32,
+) -> u32 {
     let directory = directory as P;
     let file = Owned::new(O::FileSpecNew, O::FxFileSpecDelete);
-    let mut checksum: c_ulong = 0;
+    let mut checksum: u32 = 0;
     if h(O::EntrySpecFirstFile, directory, &[pa(pattern as P), pa(file.0)]) != ENTRY_OK {
         return checksum;
     }
@@ -125,11 +125,11 @@ pub unsafe fn ee_gamecpp_entry_file_checksum(
         if super::db_text::file_open_read(file.0) != ENTRY_OK {
             continue;
         }
-        let mut length: c_ulong = 0;
+        let mut length: u32 = 0;
         super::db_text::file_length(file.0, &mut length);
         while length > 0 {
-            let amount = length.min(ENTRY_CHUNK as c_ulong);
-            let mut read: c_ulong = 0;
+            let amount = length.min(ENTRY_CHUNK as u32);
+            let mut read: u32 = 0;
             super::db_text::file_read(file.0, buffer.as_mut_ptr(), amount, &mut read);
             if read == 0 || read > amount {
                 break;
@@ -175,7 +175,7 @@ unsafe fn PlatFileClose(_: *mut std::ffi::c_void) -> i32 {
 
 /// A file's write time's high word plus its size (GetFileAttributesEx's ftLastWriteTime.dwHighDateTime, nFileSizeHigh
 /// and nFileSizeLow; files stay below 4 GB); 0 when it cannot be opened.
-fn time_and_size(file: P) -> c_ulong {
+fn time_and_size(file: P) -> u32 {
     let path = Owned::new(O::UStrNew, O::UStrFree);
     h(O::EntrySpecFullPath, file, &[pa(path.0)]);
     let text = hp(O::EntryUStrData, path.0, &[]) as *const c_char;
@@ -187,14 +187,14 @@ fn time_and_size(file: P) -> c_ulong {
         }
         let mut time = 0u64;
         PlatFileGetWriteTime(native, &mut time);
-        let sum = ((time >> 32) as c_ulong).wrapping_add(PlatFileGetSize(native) as c_ulong);
+        let sum = ((time >> 32) as u32).wrapping_add(PlatFileGetSize(native) as u32);
         PlatFileClose(native);
         sum
     }
 }
 
 /// `sscanf(text, "%ld", &value)`: the value when the text starts (after white space) with a number, else `previous`.
-pub fn entry_scan_long(text: &[u8], previous: c_long) -> c_long {
+pub fn entry_scan_long(text: &[u8], previous: i32) -> i32 {
     let mut i = 0;
     while i < text.len() && (text[i] == b' ' || (b'\t'..=b'\r').contains(&text[i])) {
         i += 1;
@@ -204,9 +204,9 @@ pub fn entry_scan_long(text: &[u8], previous: c_long) -> c_long {
         i += 1;
     }
     let start = i;
-    let mut value: c_long = 0;
+    let mut value: i32 = 0;
     while i < text.len() && text[i].is_ascii_digit() {
-        value = value.wrapping_mul(10).wrapping_add((text[i] - b'0') as c_long);
+        value = value.wrapping_mul(10).wrapping_add((text[i] - b'0') as i32);
         i += 1;
     }
     if i == start {
@@ -265,7 +265,7 @@ pub fn ee_gamecpp_entry_initialize_network() {
     // folder differs from the host's is refused like any other data mismatch (kConnectionBadChecksum)
     checksum = checksum.wrapping_add(crate::cp_engine::ee_cp_engine_folder_hash());
     let tag = Owned::new(O::StrNew, O::StrFree);
-    let mut timestamp: c_long = 0;
+    let mut timestamp: i32 = 0;
     let archives = h(O::EntryArchiveCount, 0, &[]);
     for i in 0..archives {
         if h(O::EntryArchiveTimestamp, tag.0, &[i]) != 0 {
@@ -397,10 +397,10 @@ fn load_game(name: &[u8]) {
         super::records::g_state_options().mIsMultiplayer = false;
         h(O::EntryNewServer, 0, &[]);
         h(O::EntryServerStartThreads, 0, &[]);
-        super::session_objs::server_tail(super::globals::get!(gCommunications) as P).mNumLoadResponses = 0;
+        super::session_objs::with_server_tail(super::globals::get!(gCommunications) as P, |t| t.mNumLoadResponses = 0);
         super::records::g_state_options().mLoadType = 2;
         h(O::EntryServerStopPing, 0, &[]);
-        super::session_objs::server_tail(super::globals::get!(gCommunications) as P).mLoadState = 1;
+        super::session_objs::with_server_tail(super::globals::get!(gCommunications) as P, |t| t.mLoadState = 1);
         super::records::ui_manager().mInScenarioEditor = false;
         // kMessageStartLoading {1, TMGetTime()} to the local input
         let values = [1, i64::from(ee_base::time::ee_time_get())].map(super::mrecord::EeGamecppMrValue::integer);
@@ -465,19 +465,19 @@ mod run_sys {
     pub unsafe fn PlatWindowSetAppName(_: *const c_char, _: u32) {
         panic!("no platform in the tests")
     }
-    pub unsafe fn PlatWindowSystemStart() -> i32 {
+    pub fn PlatWindowSystemStart() -> i32 {
         panic!("no platform in the tests")
     }
-    pub unsafe fn PlatWindowSystemStop() {
+    pub fn PlatWindowSystemStop() {
         panic!("no platform in the tests")
     }
-    pub unsafe fn PlatWindowLastError() -> *const c_char {
+    pub fn PlatWindowLastError() -> *const c_char {
         panic!("no platform in the tests")
     }
     pub unsafe fn PlatMessageShow(_: *const c_char, _: *const c_char, _: u32) {
         panic!("no platform in the tests")
     }
-    pub unsafe fn PlatPathEnterDataRoot() -> i32 {
+    pub fn PlatPathEnterDataRoot() -> i32 {
         panic!("no platform in the tests")
     }
 }
@@ -546,9 +546,7 @@ pub unsafe fn ee_gamecpp_entry_run(instance: *mut std::ffi::c_void, command_line
     {
         // Replaces Empire Earth.cpp's static `gViewportConstructed`, EEGraphics.cpp's `sWonFrontHostSet` /
         // `sWonLobbyGameInit`, and EETestFixture.cpp's `sEETestFixtureRegistered`.
-        unsafe {
-            ee_render::geval::viewport_ffi::ee_ge_viewport_default(core::ptr::addr_of_mut!(gobj::gViewport).cast())
-        };
+        ee_render::geval::viewport_ffi::ee_ge_viewport_default(unsafe { &mut *gobj::gViewport.as_mut_ptr().cast() });
         crate::won_glue::init_won_glue();
         unsafe extern "C" fn noop_fixture_cb(_: *mut crate::fixture::host::EeFixtureCall) -> i64 {
             0
@@ -570,7 +568,7 @@ pub unsafe fn ee_gamecpp_entry_run(instance: *mut std::ffi::c_void, command_line
         let com = com_initialize();
         crate::gamecpp::gameops_direct::verify(0, &[(com == ENTRY_S_OK || com == ENTRY_S_FALSE) as i64, 3600], &[]);
         ee_base::util::fp::ee_util_fp_set_precision(
-            ee_base::lle_enums::UMFloatingPointPrecision::kFPPrecision53 as c_ulong,
+            ee_base::lle_enums::UMFloatingPointPrecision::kFPPrecision53 as u32,
         );
         // (the original's UMFastMath::BuildSqrtTable here was empty: the square root table was not built)
         // (the original's first command-line pass here only chose whether to play the intro movies)
@@ -668,7 +666,7 @@ pub fn instance_mutex_name(test_ui: bool, instance: Option<&[u8]>) -> CString {
     CString::new(name).unwrap_or_default()
 }
 
-#[cfg(all(windows, not(test)))]
+#[cfg(any(all(windows, not(test)), unix))]
 #[inline(never)]
 fn instance_mutex_name_of_environment() -> CString {
     let instance = std::env::var_os("EE_TEST_INSTANCE");
@@ -700,12 +698,8 @@ pub fn EECreateInstanceMutex() -> bool {
     }
     #[cfg(unix)]
     {
-        // SAFETY: a terminated name (the POSIX platform's lock file; one name: a POSIX test runs one game per user)
-        unsafe {
-            ee_base::plat_core::message::PlatSystemSingleInstance(
-                c"MadDocSoftwarePresentsEmpireEarthExpansion".as_ptr(),
-            ) != 0
-        }
+        let name = instance_mutex_name_of_environment();
+        ee_base::plat_core::message::PlatSystemSingleInstance(&name) != 0
     }
 }
 
@@ -727,7 +721,7 @@ mod tests {
     #[test]
     fn the_byte_sum_wraps_as_an_unsigned_long() {
         assert_eq!(entry_byte_sum(0, &[1, 2, 255]), 258);
-        assert_eq!(entry_byte_sum(c_ulong::MAX, &[2]), 1);
+        assert_eq!(entry_byte_sum(u32::MAX, &[2]), 1);
     }
 
     #[test]
@@ -807,7 +801,7 @@ fn sim_preferences() {
     s.mGameWindowHeight = 600;
     s.mMinPTsPerSecond = pt_rate;
     s.mMaxPTsPerSecond = pt_rate;
-    s.mAutoSaveInMilliseconds = autosave as std::ffi::c_ulong;
+    s.mAutoSaveInMilliseconds = autosave as u32;
     s.mMusicEnabled = false;
     s.mWaitForVSync = false;
 }

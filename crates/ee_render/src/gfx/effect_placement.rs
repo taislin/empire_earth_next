@@ -15,7 +15,6 @@ use crate::gfx::effect_state::{self, EeGfxEffectRecord};
 
 /// A graphic effect's numbers the placement reads (`EEGraphicEffect`: `GetParam2` .. `GetParam5`, `mIntParam2`, the
 /// linked effects 1-3).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeGfxDecalEffect {
     pub param2: f32,
@@ -27,19 +26,18 @@ pub struct EeGfxDecalEffect {
 }
 
 /// The C++'s answers (`context`: none).
-#[repr(C)]
 pub struct EeGfxDecalHost {
     pub context: *mut c_void,
     /// a graphic effect's numbers (`EEGraphicEffect*`)
-    pub effect: extern "C" fn(context: *mut c_void, effect: *mut c_void) -> EeGfxDecalEffect,
+    pub effect: fn(context: *mut c_void, effect: *mut c_void) -> EeGfxDecalEffect,
     /// the manager's effect after `effect` in its list (newest first; null: the head), null past the last
-    pub next: extern "C" fn(context: *mut c_void, effect: *mut c_void) -> *mut c_void,
+    pub next: fn(context: *mut c_void, effect: *mut c_void) -> *mut c_void,
     /// an effect's record (`EEEffect::mRecord`)
-    pub record: extern "C" fn(context: *mut c_void, effect: *mut c_void) -> *mut EeGfxEffectRecord,
+    pub record: fn(context: *mut c_void, effect: *mut c_void) -> *mut EeGfxEffectRecord,
     /// the map's height at a point (`gWorld.mMap->GetHeight`)
-    pub height: extern "C" fn(context: *mut c_void, point: *const Ge3DPoint) -> f32,
+    pub height: fn(context: *mut c_void, point: *const Ge3DPoint) -> f32,
     /// the effect placed at a point (`gEffectManager->CreatePlacedEffect(point, effect, NULL)`)
-    pub place: extern "C" fn(context: *mut c_void, effect: *mut c_void, point: *const Ge3DPoint),
+    pub place: fn(context: *mut c_void, effect: *mut c_void, point: *const Ge3DPoint),
 }
 
 /// The placement's questions (the tests' log).
@@ -191,29 +189,21 @@ pub fn track<H: DecalHost>(h: &mut H, effect: *mut c_void, position: &Ge3DPoint,
 pub const EE_GFX_TRACK_GIRAFFE: u32 = 1;
 pub const EE_GFX_TRACK_HORSE: u32 = 2;
 
-/// `impact` for the C++.
-///
-/// # Safety
-/// `host` and `location` are valid; `effect` is a graphic effect the host answers for.
-pub unsafe fn ee_gfx_decal_impact(host: *const EeGfxDecalHost, effect: *mut c_void, location: *const Ge3DPoint) {
-    // SAFETY: the function's contract
-    unsafe { impact(&mut &*host, effect, &*location) }
+/// `impact` over a host table.
+pub fn ee_gfx_decal_impact(host: &EeGfxDecalHost, effect: *mut c_void, location: &Ge3DPoint) {
+    impact(&mut &*host, effect, location)
 }
 
-/// `track` for the C++.
-///
-/// # Safety
-/// `host` and `position` are valid; `effect` is a graphic effect the host answers for.
-pub unsafe fn ee_gfx_decal_track(
-    host: *const EeGfxDecalHost,
+/// `track` over a host table.
+pub fn ee_gfx_decal_track(
+    host: &EeGfxDecalHost,
     effect: *mut c_void,
-    position: *const Ge3DPoint,
+    position: &Ge3DPoint,
     kind: u32,
     m00: f32,
     m10: f32,
 ) {
-    // SAFETY: the function's contract
-    unsafe { track(&mut &*host, effect, &*position, kind, m00, m10) }
+    track(&mut &*host, effect, position, kind, m00, m10)
 }
 
 #[cfg(test)]

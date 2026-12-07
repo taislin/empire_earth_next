@@ -7,8 +7,6 @@
 
 #![allow(clippy::unnecessary_cast)]
 
-use std::os::raw::{c_long, c_ulong};
-
 use crate::scenario::condition::choose_player_recorded;
 use crate::scenario::fields::EeScenarioObjectFields;
 use crate::scenario::host::*;
@@ -57,7 +55,7 @@ pub const EE_SCENARIO_WRITE_OBJ_TRUNCATE: u32 = 16;
 
 /// `kActionResourcesRotting`, `kActionUnitRotting`, `kActionDead`, `kActionResourcesDepleting`: states whose units
 /// are dead (the dead are included).
-const EE_SCENARIO_DEAD_STATES: [c_ulong; 4] = [6001, 6002, 6003, 6004];
+const EE_SCENARIO_DEAD_STATES: [u32; 4] = [6001, 6002, 6003, 6004];
 
 /// The object being evaluated: its numbers (a fresh copy at each call) and its `mIsSelectOnMap`.
 pub trait ObjectHost: Host {
@@ -82,7 +80,7 @@ fn filter<H: ObjectHost>(h: &mut H) -> EeScenarioObjectFilter {
 }
 
 /// `ChoosePlayer(the object's choice read by pick, &list, false)`.
-fn players<H: ObjectHost>(h: &mut H, pick: fn(&EeScenarioObjectFields) -> c_ulong) -> Vec<i32> {
+fn players<H: ObjectHost>(h: &mut H, pick: fn(&EeScenarioObjectFields) -> u32) -> Vec<i32> {
     let kind = pick(&h.fields());
     choose_player_recorded(h, kind as i32, false, true).1
 }
@@ -154,16 +152,16 @@ pub fn evaluate<H: ObjectHost>(h: &mut H, include_dead: bool) -> bool {
             if f.mHasStateCheck == 0 {
                 keep = true;
             } else if complex {
-                let command = h.read(EE_SCENARIO_READ_UNIT_COMMAND, id, 0) as c_long as c_ulong;
+                let command = h.read(EE_SCENARIO_READ_UNIT_COMMAND, id, 0) as i32 as u32;
                 keep = if f.mHasStateCheck == 1 { command == f.mState } else { command != f.mState };
             }
             if keep && h.fields().mHasAttributeCheck != 0 {
                 let f = h.fields();
                 let value =
                     h.read4(EE_SCENARIO_READ_UNIT_ATTRIBUTE, id, f.mAttribute as i32, f.mIsAttributePercent as i32, 0)
-                        as c_long;
+                        as i32;
                 let f = h.fields();
-                let (min, max) = (f.mAttributeMin as c_long, f.mAttributeMax as c_long);
+                let (min, max) = (f.mAttributeMin as i32, f.mAttributeMax as i32);
                 keep =
                     if f.mHasAttributeCheck == 1 { value >= min && value <= max } else { value < min || value > max };
             }
@@ -236,7 +234,7 @@ impl Host for ObjectTable {
     fn players(&mut self, kind: i32, single: bool, result: i32, players: Option<&[i32]>, seed: u32) {
         self.host.players(kind, single, result, players, seed)
     }
-    fn write(&mut self, op: u32, player: c_long, b: i64, c: i64, d: i64) {
+    fn write(&mut self, op: u32, player: i32, b: i64, c: i64, d: i64) {
         self.host.write(op, player, b, c, d)
     }
     fn tiles(&mut self, op: u32, a: i32, b: i32, c: i32) -> Vec<(i32, i32)> {
@@ -352,7 +350,7 @@ mod tests {
                 _ => panic!("read {op}"),
             }
         }
-        fn write(&mut self, op: u32, _player: c_long, b: i64, _c: i64, _d: i64) {
+        fn write(&mut self, op: u32, _player: i32, b: i64, _c: i64, _d: i64) {
             match op {
                 EE_SCENARIO_WRITE_OBJ_CLEAR => self.list.clear(),
                 EE_SCENARIO_WRITE_OBJ_COPY_PARENT => self.list = self.parent.clone(),

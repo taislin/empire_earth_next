@@ -1,15 +1,14 @@
 //! storm.rs over a mock host: the name, the fades, the step's states and the route costs.
 
 use crate::app::storm::{self, StormHost, STORM_BLIZZARD, STORM_RAIN, STORM_SNOW};
-use std::os::raw::{c_long, c_ulong};
 
 #[derive(Default)]
 struct Mock {
     request: Option<bool>,
-    path: Vec<c_long>,
-    to_back: c_long,
-    to_goal: c_long,
-    tiles: c_ulong,
+    path: Vec<i32>,
+    to_back: i32,
+    to_goal: i32,
+    tiles: u32,
     randoms: Vec<f32>,
     log: Vec<String>,
     intensity: f32,
@@ -29,7 +28,7 @@ impl StormHost for Mock {
     fn path_len(&mut self) -> usize {
         self.path.len()
     }
-    fn distance_squared(&mut self, goal: bool) -> c_long {
+    fn distance_squared(&mut self, goal: bool) -> i32 {
         if goal {
             self.to_goal
         } else {
@@ -43,7 +42,7 @@ impl StormHost for Mock {
     fn move_to(&mut self, goal: bool) {
         self.log.push(format!("move {goal}"));
     }
-    fn tile_count(&mut self) -> c_ulong {
+    fn tile_count(&mut self) -> u32 {
         self.tiles
     }
     fn end_effect(&mut self) {

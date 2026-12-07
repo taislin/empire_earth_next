@@ -3,18 +3,15 @@
 //! tiles under a hull, and a continent's shore tiles in a set of water bodies or space regions. The C++ classes keep
 //! their objects; the shore walk asks the continent manager through `ShoreHost` in the C++'s order and number.
 
-use std::ffi::c_long;
-
 use crate::astar::hull::{self, EeHullPoint};
 
 /// A hull's bounds (`U2DRectangle<long>`, its members in their order).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeHullRect {
-    pub bottom: c_long,
-    pub left: c_long,
-    pub right: c_long,
-    pub top: c_long,
+    pub bottom: i32,
+    pub left: i32,
+    pub right: i32,
+    pub top: i32,
 }
 
 impl EeHullRect {
@@ -107,7 +104,7 @@ pub fn shore_in_regions(
         out.extend_from_slice(shore);
         return;
     }
-    const NEIGHBOURS: [(c_long, c_long); 8] = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)];
+    const NEIGHBOURS: [(i32, i32); 8] = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)];
     let (width, height) = host.map_size();
     for &tile in shore.iter().rev() {
         if let Some(id) = host.path_area_region(tile, space) {
@@ -146,7 +143,7 @@ pub fn shore_in_regions(
 mod tests {
     use super::*;
 
-    fn p(x: c_long, y: c_long) -> EeHullPoint {
+    fn p(x: i32, y: i32) -> EeHullPoint {
         EeHullPoint::new(x, y)
     }
 

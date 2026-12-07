@@ -17,18 +17,18 @@ use super::*;
 use std::collections::BTreeMap;
 
 const GOLDEN: &str = include_str!("../golden_settings.txt");
-const CHECKS: [c_ulong; 12] = [13, 66, 82, 83, 84, 85, 86, 87, 88, 105, 110, 122];
-const GROUPS: [&[c_ulong]; 5] = [&[67, 68, 69, 70, 71, 72], &[75, 76, 77], &[79, 80, 81], &[27, 28, 29], &[53, 54]];
-const COMBOS: [c_ulong; 12] = [6, 109, 111, 112, 113, 114, 115, 116, 117, 118, 121, 123];
+const CHECKS: [u32; 12] = [13, 66, 82, 83, 84, 85, 86, 87, 88, 105, 110, 122];
+const GROUPS: [&[u32]; 5] = [&[67, 68, 69, 70, 71, 72], &[75, 76, 77], &[79, 80, 81], &[27, 28, 29], &[53, 54]];
+const COMBOS: [u32; 12] = [6, 109, 111, 112, 113, 114, 115, 116, 117, 118, 121, 123];
 const NONE: i64 = -1;
 const DEVICES: [&str; 3] = ["dev0", "dev1", "dev2"];
 
 #[derive(Default)]
 struct Form {
-    on: BTreeMap<c_ulong, bool>,
-    sel: BTreeMap<c_ulong, i64>,
+    on: BTreeMap<u32, bool>,
+    sel: BTreeMap<u32, i64>,
     mode72: u64,
-    missing: Vec<c_ulong>,
+    missing: Vec<u32>,
     guard: bool,
     slider: i64,
     out: Vec<String>,
@@ -92,7 +92,7 @@ impl Port {
 }
 
 impl Form {
-    fn present(&self, i: c_ulong) -> bool {
+    fn present(&self, i: u32) -> bool {
         !self.missing.contains(&i)
     }
     fn state(&self) -> String {
@@ -110,21 +110,21 @@ impl Form {
         }
         s + &format!(" m72={}", self.mode72)
     }
-    fn mode(&mut self, i: c_ulong, m: u64) {
+    fn mode(&mut self, i: u32, m: u64) {
         if i == 72 {
             self.mode72 = m;
         }
         self.out.push(format!("  mode {i} {m}"));
     }
-    fn set(&mut self, i: c_ulong, v: bool) {
+    fn set(&mut self, i: u32, v: bool) {
         self.on.insert(i, v);
         self.out.push(format!("  set {i} {}", v as u8));
     }
-    fn select(&mut self, i: c_ulong, s: i64) {
+    fn select(&mut self, i: u32, s: i64) {
         self.sel.insert(i, s);
         self.out.push(format!("  sel {i} {s}"));
     }
-    fn check(&mut self, i: c_ulong) {
+    fn check(&mut self, i: u32) {
         self.out.push(format!("  check {i}"));
         for g in GROUPS {
             if g.contains(&i) {
@@ -146,15 +146,15 @@ impl Form {
         }
         g
     }
-    fn quality(&self) -> c_ulong {
+    fn quality(&self) -> u32 {
         graphics_quality(&self.graphics())
     }
-    fn check_detail(&mut self, radios: [c_ulong; 3], level: c_long) {
+    fn check_detail(&mut self, radios: [u32; 3], level: i32) {
         if (0..=2).contains(&level) {
             self.check(radios[(2 - level) as usize]);
         }
     }
-    fn set_quality(&mut self, q: c_ulong) {
+    fn set_quality(&mut self, q: u32) {
         if let Some(p) = quality_preset(q) {
             for k in 0..9 {
                 self.set(CHECK_CONTROLS[k], p.checks[k]);
@@ -207,21 +207,21 @@ impl Form {
         self.set(CHECK_CONTROLS[3], p.checks[3]);
         self.radio_of_quality(true);
     }
-    fn port_select(&mut self, i: c_ulong, t: u32, v: i64) {
+    fn port_select(&mut self, i: u32, t: u32, v: i64) {
         if self.present(i) {
-            self.select(i, nearest_line(table(t).unwrap(), v as c_long) as i64);
+            self.select(i, nearest_line(table(t).unwrap(), v as i32) as i64);
         }
     }
-    fn port_read(&self, i: c_ulong, t: u32, v: &mut i64) {
+    fn port_read(&self, i: u32, t: u32, v: &mut i64) {
         if self.present(i) && self.sel[&i] != NONE {
-            if let Some(x) = line_value(table(t).unwrap(), self.sel[&i] as c_ulong) {
+            if let Some(x) = line_value(table(t).unwrap(), self.sel[&i] as u32) {
                 *v = x as i64;
             }
         }
     }
 }
 
-const PORT_TABLES: [(c_ulong, u32); 7] = [
+const PORT_TABLES: [(u32, u32); 7] = [
     (112, EE_SCREENS_TABLE_WINDOW_MODE),
     (113, EE_SCREENS_TABLE_UI_SCALE),
     (114, EE_SCREENS_TABLE_RENDER_RESOLUTION),
@@ -232,7 +232,7 @@ const PORT_TABLES: [(c_ulong, u32); 7] = [
 ];
 
 fn run_case(lines: &[&str]) -> Option<Vec<String>> {
-    let wide = core::mem::size_of::<c_long>() == 8;
+    let wide = core::mem::size_of::<i32>() == 8;
     let big = |v: i64| !(-(1 << 30)..=(1 << 30)).contains(&v);
     let mut f = Form::default();
     let head: Vec<&str> = lines[0].split(' ').collect();
@@ -280,11 +280,11 @@ fn run_case(lines: &[&str]) -> Option<Vec<String>> {
                 weather_effects: b(5),
                 anti_aliasing: b(6),
                 wait_for_vsync: b(7),
-                mip_levels_to_drop: n[8] as c_long,
-                terrain_mip_levels_to_drop: n[9] as c_long,
-                texture_resolution: n[10] as c_long,
-                model_detail: n[11] as c_long,
-                effect_detail: n[12] as c_long,
+                mip_levels_to_drop: n[8] as i32,
+                terrain_mip_levels_to_drop: n[9] as i32,
+                texture_resolution: n[10] as i32,
+                model_detail: n[11] as i32,
+                effect_detail: n[12] as i32,
             };
             f.show_graphics(&s);
         }
@@ -295,7 +295,7 @@ fn run_case(lines: &[&str]) -> Option<Vec<String>> {
         }
         4 => {
             f.out.push(opline.to_string());
-            let k: c_ulong = opline[7..].parse().unwrap();
+            let k: u32 = opline[7..].parse().unwrap();
             if k != 0 && (67..=71).contains(&k) {
                 f.set_quality(k - 67);
             }
@@ -306,7 +306,7 @@ fn run_case(lines: &[&str]) -> Option<Vec<String>> {
             if !(f.guard || !f.present(123) || s == NONE || s >= 5 || f.quality() as i64 == s) {
                 let g = f.guard;
                 f.guard = true;
-                f.set_quality(s as c_ulong);
+                f.set_quality(s as u32);
                 f.guard = g;
             }
         }
@@ -346,16 +346,16 @@ fn run_case(lines: &[&str]) -> Option<Vec<String>> {
                     p.mute = f.on[&122];
                 }
                 if f.present(121) && f.sel[&121] != NONE {
-                    let d = f.sel[&121] as c_ulong;
+                    let d = f.sel[&121] as u32;
                     p.device = if d > 0 && d <= 3 { DEVICES[d as usize - 1].to_string() } else { String::new() };
                 }
                 p.full = p.v[0] == 0;
                 p.vsync = p.v[3] == 0;
                 // the driver's GXGameSize: percent * 16 + windowed, percent * 9 (unsigned long arithmetic)
-                let percent = p.v[1] as c_long as c_ulong;
+                let percent = p.v[1] as i32 as u32;
                 let windowed = p.v[0] != 0;
                 f.out.push(format!("  gamesize {percent} {}", windowed as u8));
-                p.w = percent.wrapping_mul(16).wrapping_add(windowed as c_ulong) as u64;
+                p.w = percent.wrapping_mul(16).wrapping_add(windowed as u32) as u64;
                 p.h = percent.wrapping_mul(9) as u64;
                 p.bits = 32;
                 p.tbits = 32;

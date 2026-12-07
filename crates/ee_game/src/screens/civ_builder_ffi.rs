@@ -1,7 +1,6 @@
 //! The civilization builder's events' host (`civ_builder.rs`): the builder's ops over `civ_whole.rs`, the rest over
 //! the screens' C++ calls (`UI Events/EEScreens.cpp`).
 
-use core::ffi::c_long;
 use std::sync::Mutex;
 
 use crate::screens::civ_builder::{CivBuilder, CivBuilderHost};
@@ -10,7 +9,7 @@ use crate::screens::menus_ffi::Form;
 static CIV_BUILDER: Mutex<CivBuilder> = Mutex::new(CivBuilder::new());
 
 /// One of the builder's events and its result; `None` for another form's.
-pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<c_long> {
+pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<i32> {
     crate::screens::civ_builder::dispatch(host, &CIV_BUILDER, event)
 }
 

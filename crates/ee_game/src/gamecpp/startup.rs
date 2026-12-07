@@ -11,7 +11,7 @@
 #![allow(clippy::unnecessary_cast, clippy::bool_comparison, clippy::nonminimal_bool)]
 
 use crate::gamecpp::pobj;
-use std::ffi::{c_char, c_long, c_ulong, c_void, CStr};
+use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
 use ee_base::math::types::GeRectangle;
@@ -22,7 +22,7 @@ use super::{cptr, h, hf, hp, pa, ptr, Owned, O, P};
 /// `keseOK`.
 const KESE_OK: i64 = 0;
 /// float.h `_PC_53`: the FPU's 53-bit precision.
-const PRECISION_53: c_ulong = ee_base::lle_enums::UMFloatingPointPrecision::kFPPrecision53 as c_ulong;
+const PRECISION_53: u32 = ee_base::lle_enums::UMFloatingPointPrecision::kFPPrecision53 as u32;
 /// `kPixelFormatZPrefer16` (Empire Earth.cpp static_asserts it).
 const PIXEL_FORMAT_Z_PREFER_16: i64 = 12;
 /// The start-up's game view (in 1600 x 1200 layout units; .rdata 0x442090..0x4420a8) and the water ripple.
@@ -86,49 +86,47 @@ const FONTS: [(u8, bool, i64, i64); 38] = [
 ];
 
 /// The font globals in [`FONTS`] order (were Empire Earth.cpp's `kFonts`).
-fn font_slot(k: usize) -> *mut *mut c_void {
+fn font_slot(k: usize) -> &'static core::sync::atomic::AtomicPtr<c_void> {
     use super::globals as g;
-    use core::ptr::addr_of_mut;
-    // (the addresses of the globals' storage: nothing is read or written here)
     [
-        addr_of_mut!(g::gFontArial8),
-        addr_of_mut!(g::gFontArial9),
-        addr_of_mut!(g::gU531930),
-        addr_of_mut!(g::gU531934),
-        addr_of_mut!(g::gU531938),
-        addr_of_mut!(g::gFontArial16),
-        addr_of_mut!(g::gFontArial18),
-        addr_of_mut!(g::gFontArial20),
-        addr_of_mut!(g::gFontArial24),
-        addr_of_mut!(g::gFontArial36),
-        addr_of_mut!(g::gFontArial48),
-        addr_of_mut!(g::gFontArial72),
-        addr_of_mut!(g::gFontArialBold8),
-        addr_of_mut!(g::gFontArialBold9),
-        addr_of_mut!(g::gFontArialBold10),
-        addr_of_mut!(g::gFontArialBold12),
-        addr_of_mut!(g::gFontArialBold14),
-        addr_of_mut!(g::gFontArialBold16),
-        addr_of_mut!(g::gFontTimesNewRoman9),
-        addr_of_mut!(g::gFontTimesNewRoman10),
-        addr_of_mut!(g::gFontTimesNewRoman12),
-        addr_of_mut!(g::gFontTimesNewRoman14),
-        addr_of_mut!(g::gFontCourier8),
-        addr_of_mut!(g::gFontCourier10),
-        addr_of_mut!(g::gFontCourier12),
-        addr_of_mut!(g::gFontCourier14),
-        addr_of_mut!(g::gFontTahoma8),
-        addr_of_mut!(g::gU531994),
-        addr_of_mut!(g::gFontTahoma10),
-        addr_of_mut!(g::gFontTahoma12),
-        addr_of_mut!(g::gFontTahoma14),
-        addr_of_mut!(g::gFontTahoma16),
-        addr_of_mut!(g::gFontTahoma18),
-        addr_of_mut!(g::gFontTahoma20),
-        addr_of_mut!(g::gFontTahoma24),
-        addr_of_mut!(g::gFontTahoma36),
-        addr_of_mut!(g::gFontTahoma48),
-        addr_of_mut!(g::gFontTahoma72),
+        &g::gFontArial8,
+        &g::gFontArial9,
+        &g::gU531930,
+        &g::gU531934,
+        &g::gU531938,
+        &g::gFontArial16,
+        &g::gFontArial18,
+        &g::gFontArial20,
+        &g::gFontArial24,
+        &g::gFontArial36,
+        &g::gFontArial48,
+        &g::gFontArial72,
+        &g::gFontArialBold8,
+        &g::gFontArialBold9,
+        &g::gFontArialBold10,
+        &g::gFontArialBold12,
+        &g::gFontArialBold14,
+        &g::gFontArialBold16,
+        &g::gFontTimesNewRoman9,
+        &g::gFontTimesNewRoman10,
+        &g::gFontTimesNewRoman12,
+        &g::gFontTimesNewRoman14,
+        &g::gFontCourier8,
+        &g::gFontCourier10,
+        &g::gFontCourier12,
+        &g::gFontCourier14,
+        &g::gFontTahoma8,
+        &g::gU531994,
+        &g::gFontTahoma10,
+        &g::gFontTahoma12,
+        &g::gFontTahoma14,
+        &g::gFontTahoma16,
+        &g::gFontTahoma18,
+        &g::gFontTahoma20,
+        &g::gFontTahoma24,
+        &g::gFontTahoma36,
+        &g::gFontTahoma48,
+        &g::gFontTahoma72,
     ][k]
 }
 
@@ -149,7 +147,7 @@ fn set_startup_folder(spec: P, k: usize) {
 }
 
 /// `strtoul(text, NULL, 10)` (the C library's: white space, a sign, the digits; ULONG_MAX past its range).
-pub fn startup_strtoul(text: &[u8]) -> c_ulong {
+pub fn startup_strtoul(text: &[u8]) -> u32 {
     let mut i = 0;
     while i < text.len() && (text[i] == b' ' || (b'\t'..=b'\r').contains(&text[i])) {
         i += 1;
@@ -158,17 +156,17 @@ pub fn startup_strtoul(text: &[u8]) -> c_ulong {
     if i < text.len() && (text[i] == b'-' || text[i] == b'+') {
         i += 1;
     }
-    let mut value: c_ulong = 0;
+    let mut value: u32 = 0;
     let mut overflow = false;
     while i < text.len() && text[i].is_ascii_digit() {
-        match value.checked_mul(10).and_then(|v| v.checked_add((text[i] - b'0') as c_ulong)) {
+        match value.checked_mul(10).and_then(|v| v.checked_add((text[i] - b'0') as u32)) {
             Some(v) => value = v,
             None => overflow = true,
         }
         i += 1;
     }
     if overflow {
-        c_ulong::MAX
+        u32::MAX
     } else if negative {
         value.wrapping_neg()
     } else {
@@ -247,7 +245,7 @@ fn screen() -> i64 {
 /// above 0, the water ripple.
 fn render_states(screen: i64, projection: bool) {
     use ee_render::gestate::{GECompareFunction, GECullMode, GEZBufferMode};
-    let r = super::rast::rast_on(screen as c_ulong);
+    let r = super::rast::rast_on(screen as u32);
     let settings = super::records::settings();
     r.set_fog(0);
     r.set_fog_color(&[0.0, 0.0, 0.0]);
@@ -303,7 +301,7 @@ pub fn ee_gamecpp_startup_thread_fp() {
 
 /// EEAttackPlayers: every computer player at war with the player attacks it; with the flag, the others (its allies
 /// and its own computer player) defend it.
-pub fn ee_gamecpp_startup_attack_players(player: c_long, flag: u8) {
+pub fn ee_gamecpp_startup_attack_players(player: i32, flag: u8) {
     let pl = crate::gamecpp::records::g_player(player as usize);
     if pl == 0 {
         return;
@@ -313,7 +311,7 @@ pub fn ee_gamecpp_startup_attack_players(player: c_long, flag: u8) {
     // SAFETY: the world's member
     let players = crate::gamecpp::records::world_rts(crate::gamecpp::gameops_direct::world_addr(0, &[], &[]) as usize)
         .mNumPlayers;
-    let pid = |p: P| -> c_ulong {
+    let pid = |p: P| -> u32 {
         // SAFETY: a live player's record
         unsafe { (*crate::gamecpp::records::pl_rts(p)).mPlayerID }
     };
@@ -322,7 +320,7 @@ pub fn ee_gamecpp_startup_attack_players(player: c_long, flag: u8) {
         if other == 0 {
             continue;
         }
-        let computer = pobj(other).mComputerPlayer as P;
+        let computer = pobj(other).mComputerPlayer.raw();
         // SAFETY: as pid
         let observer = unsafe { (*crate::gamecpp::records::pl_rts(other)).mObserverMode };
         if computer != 0 && !observer {
@@ -338,11 +336,11 @@ pub fn ee_gamecpp_startup_attack_players(player: c_long, flag: u8) {
     }
     // every computer player's Lua AI gets the order as an event (the original's combat managers took it)
     for &cp in enemies.iter().rev() {
-        crate::ai_host::units_on_attack_player(cp as *mut std::ffi::c_void, pid(pl) as std::ffi::c_long, false);
+        crate::ai_host::units_on_attack_player(cp as *mut std::ffi::c_void, pid(pl) as i32, false);
     }
     if flag != 0 {
         for &cp in allies.iter().rev() {
-            crate::ai_host::units_on_attack_player(cp as *mut std::ffi::c_void, pid(pl) as std::ffi::c_long, true);
+            crate::ai_host::units_on_attack_player(cp as *mut std::ffi::c_void, pid(pl) as i32, true);
         }
     }
 }
@@ -355,7 +353,7 @@ pub fn ee_gamecpp_startup_network_settings() {
         if h(O::ResString, s.0, &[id]) == KESE_OK {
             // SAFETY: the string's text, read before the next C++ call
             let text = unsafe { CStr::from_ptr(hp(O::EntryStrData, s.0, &[]) as *const c_char) };
-            let value = startup_strtoul(text.to_bytes()) as c_long;
+            let value = startup_strtoul(text.to_bytes()) as i32;
             use super::globals as g;
             match k {
                 0 => g::set!(gAOCRomanChecksum, value),
@@ -389,7 +387,7 @@ pub fn ee_gamecpp_startup_part1() -> bool {
         let r = i64::from(unsafe {
             ee_base::input::system::initialize_globals(
                 window as *mut c_void,
-                !super::globals::gResource.is_null(),
+                super::globals::have!(gResource),
                 100,
                 250,
             )
@@ -427,12 +425,7 @@ pub fn ee_gamecpp_startup_graphics() {
     verify(crate::gamecpp::globals::have!(gTextureManager), 1332);
     h(O::NewModelManager, 0, &[]);
     verify(crate::gamecpp::globals::have!(gModelManager), 1336);
-    ee_gamecpp_startup_video_mode(
-        640,
-        480,
-        (crate::gamecpp::records::settings().mGameBitDepth as i64) as c_ulong,
-        true,
-    );
+    ee_gamecpp_startup_video_mode(640, 480, (crate::gamecpp::records::settings().mGameBitDepth as i64) as u32, true);
     h(O::WindowResize, 0, &[640, 480]);
     // kPixelFormatZPrefer16
     let r = h(O::RastActivateScreen, 0, &[0, PIXEL_FORMAT_Z_PREFER_16]);
@@ -451,7 +444,7 @@ pub fn ee_gamecpp_startup_graphics() {
         }
         let font = hp(O::FontCreate, font_name.0, &[bold as i64, size]) as *mut c_void;
         // SAFETY: the font global's storage, written on the start-up thread as the C++ did
-        unsafe { *font_slot(k) = font };
+        font_slot(k).store(font, core::sync::atomic::Ordering::Relaxed);
         verify(!font.is_null(), line);
     }
     let r = register_shutdown(graphics_shutdown);
@@ -488,7 +481,7 @@ pub fn ee_gamecpp_startup_persistents() {
 /// CreatePlaneModels: the effects' plane models, made with the render objects' rasterizer.
 pub(super) fn create_plane_models() {
     // SAFETY: the render objects' rasterizer
-    unsafe { ee_render::gfx::ffi::ee_gfx_effect_planes_create(super::ro_raster::ee_gamecpp_ro_raster()) };
+    ee_render::gfx::ffi::ee_gfx_effect_planes_create(super::ro_raster::ee_gamecpp_ro_raster());
 }
 
 /// EELoadGameMedia: the status box's icons, the mini map's, the effects', the units', the sky's and the ground
@@ -500,7 +493,7 @@ pub fn ee_gamecpp_startup_load_media() {
     super::ro_units::ee_gamecpp_ru_load_media();
     super::ro_views::ee_gamecpp_te_create_sky_model();
     // SAFETY: the render objects' rasterizer
-    unsafe { ee_render::gfx::shadows::ee_gfx_ground_shadows_create(super::ro_raster::ee_gamecpp_ro_raster()) };
+    ee_render::gfx::shadows::ee_gfx_ground_shadows_create(super::ro_raster::ee_gamecpp_ro_raster());
 }
 
 /// EEUnloadGameMedia: the same released.
@@ -508,11 +501,11 @@ pub fn ee_gamecpp_startup_unload_media() {
     game_ui(UI_UNLOAD_ICONS);
     game_ui(UI_MINIMAP_UNLOAD_MEDIA);
     // SAFETY: the render objects' rasterizer
-    unsafe { ee_render::gfx::ffi::ee_gfx_effect_planes_release(super::ro_raster::ee_gamecpp_ro_raster()) };
+    ee_render::gfx::ffi::ee_gfx_effect_planes_release(super::ro_raster::ee_gamecpp_ro_raster());
     super::ro_units::ee_gamecpp_ru_release_media();
     super::ro_views::ee_gamecpp_te_release_sky_models();
     // SAFETY: the same
-    unsafe { ee_render::gfx::shadows::ee_gfx_ground_shadows_release(super::ro_raster::ee_gamecpp_ro_raster()) };
+    ee_render::gfx::shadows::ee_gfx_ground_shadows_release(super::ro_raster::ee_gamecpp_ro_raster());
 }
 
 /// EESetDataPaths: the texture, model and sound managers pointed at the data search path.
@@ -562,10 +555,10 @@ pub unsafe fn ee_gamecpp_startup_game_view(rectangle: *const GeRectangle) {
     let input = unsafe { *rectangle };
     let mut r = GeRectangle::default();
     if !crate::gamecpp::globals::get!(gFreeCamera) {
-        let width = (super::records::settings().mGameWindowWidth as i64) as c_ulong as f32;
+        let width = (super::records::settings().mGameWindowWidth as i64) as u32 as f32;
         r.left = input.left * GAME_VIEW_SCALE_X * width;
         r.right = input.right * GAME_VIEW_SCALE_X * width;
-        let height = (super::records::settings().mGameWindowHeight as i64) as c_ulong as f32;
+        let height = (super::records::settings().mGameWindowHeight as i64) as u32 as f32;
         r.top = input.top * GAME_VIEW_SCALE_Y * height;
         r.bottom = input.bottom * GAME_VIEW_SCALE_Y * height;
         h(O::RectRoundToNearest, 0, &[ptr(&mut r)]);
@@ -602,18 +595,18 @@ pub fn ee_gamecpp_startup_threads() {
 
 /// EESetVideoMode: the screen switched to the mode of that size and depth (optionally the lowest refresh above
 /// 60 Hz), the window resized and both surfaces cleared; nothing when the mode is already active.
-pub fn ee_gamecpp_startup_video_mode(width: c_ulong, height: c_ulong, bits: c_ulong, prefer_refresh: bool) {
+pub fn ee_gamecpp_startup_video_mode(width: u32, height: u32, bits: u32, prefer_refresh: bool) {
     let screen = screen();
-    let count = h(O::ScreenModeCount, 0, &[screen]) as c_ulong;
-    let mut refresh: c_ulong = 0;
-    let mut mode = [0 as c_ulong; 5];
+    let count = h(O::ScreenModeCount, 0, &[screen]) as u32;
+    let mut refresh: u32 = 0;
+    let mut mode = [0 as u32; 5];
     h(O::ScreenCurrentMode, 0, &[screen, ptr(&mut mode)]);
     let changed = mode[0] != width || mode[1] != height || mode[3] != bits;
     if !changed {
         h(O::DebugVideoModeActive, 0, &[]);
         return;
     }
-    let mut index: c_ulong;
+    let mut index: u32;
     if prefer_refresh {
         index = count;
         for i in 0..count {
@@ -642,10 +635,8 @@ pub fn ee_gamecpp_startup_video_mode(width: c_ulong, height: c_ulong, bits: c_ul
     h(O::WindowResize, 0, &[width as i64, height as i64]);
     let mut origin = [0f32; 2];
     h(O::WindowClientOrigin, 0, &[ptr(&mut origin)]);
-    let end = [
-        origin[0] + h(O::RuWindowWidth, 0, &[]) as c_ulong as f32,
-        origin[1] + h(O::WindowHeight, 0, &[]) as c_ulong as f32,
-    ];
+    let end =
+        [origin[0] + h(O::RuWindowWidth, 0, &[]) as u32 as f32, origin[1] + h(O::WindowHeight, 0, &[]) as u32 as f32];
     if h(O::RastPrimaryPresent, 0, &[screen]) != 0 {
         h(O::RastPrimaryClear, 0, &[screen, cptr(&window_rect(&origin, &end))]);
     }
@@ -700,12 +691,12 @@ pub fn ee_gamecpp_startup_menu_screen() {
     h(O::WindowRaise, 0, &[]);
     h(O::IsMouseResume, 0, &[]);
     h(O::IsKeyboardResume, 0, &[]);
-    let r = super::rast::rast_on(screen as c_ulong);
+    let r = super::rast::rast_on(screen as u32);
     r.clear_black(&window_rect(&[0.0, 0.0], &[640.0, 480.0]));
     r.show_scene();
     // the menus run at EEMenuWidth x EEMenuHeight (the original's 1024x768)
     let (w, hgt) = (super::posix_main::menu_width() as i64, super::posix_main::menu_height() as i64);
-    ee_gamecpp_startup_change_screen(w as c_ulong, hgt as c_ulong, false);
+    ee_gamecpp_startup_change_screen(w as u32, hgt as u32, false);
     h(O::IsMouseSuspend, 0, &[]);
     h(O::IsKeyboardSuspend, 0, &[]);
     r.set_wait_for_vsync(super::records::settings().mWaitForVSync);
@@ -724,7 +715,7 @@ pub fn ee_gamecpp_startup_graphics_shutdown() {
     h(O::ScreenReleaseWindow, 0, &[]);
     for k in font_release_order() {
         // SAFETY: the font global's storage
-        h(O::FontDereference, unsafe { *font_slot(k) } as P, &[]);
+        h(O::FontDereference, font_slot(k).load(core::sync::atomic::Ordering::Relaxed) as P, &[]);
     }
     super::utilities::display_clear();
     h(O::DeleteGameWindow, 0, &[]);
@@ -736,7 +727,7 @@ pub fn ee_gamecpp_startup_graphics_shutdown() {
 }
 
 /// `kThreadMessageQuit`: every thread's message loop stops on it.
-const THREAD_MESSAGE_QUIT: c_ulong = 0x401;
+const THREAD_MESSAGE_QUIT: u32 = 0x401;
 
 /// A thread's Shutdown (were RTSMousePointer's, RTSPhysics' and EEDataPreLoading's inlines): the quit message posted
 /// and queued, then the thread's done event awaited.
@@ -774,9 +765,9 @@ pub fn ee_gamecpp_startup_shutdown_threads() {
     pause_graphics();
     // the physics: its thread quit, then the object freed (gPhysics NULL first)
     let physics = crate::gamecpp::globals::get!(gPhysics);
-    let rts = crate::rts::physics::fields_of(physics as P);
+    let rts = crate::gamecpp::records::physics_rts(physics as P);
     // SAFETY: the live physics' thread and event
-    unsafe { ee_gamecpp_startup_quit_thread((*rts).mThread.cast(), (*rts).mThreadDone.cast()) };
+    unsafe { ee_gamecpp_startup_quit_thread(rts.mThread.cast(), rts.mThreadDone.cast()) };
     crate::gamecpp::globals::set!(gPhysics, core::ptr::null_mut());
     // SAFETY: gPhysics' object, no longer reachable
     unsafe { crate::physics::ee_physics_delete(physics) };
@@ -794,12 +785,12 @@ pub fn ee_gamecpp_startup_shutdown_threads() {
 /// EEChangeGameScreen: the display made again at the new size (full screen or not): the rasterizer reactivated,
 /// the render states and the camera reset, the mouse, textures, buttons and icons reloaded and the mouse pointer
 /// thread restarted.
-pub fn ee_gamecpp_startup_change_screen(width: c_ulong, height: c_ulong, full_screen: bool) {
+pub fn ee_gamecpp_startup_change_screen(width: u32, height: u32, full_screen: bool) {
     let mut origin = [0f32; 2];
     h(O::WindowClientOrigin, 0, &[ptr(&mut origin)]);
     let screen = screen();
     let window_end = |o: &[f32; 2]| {
-        [o[0] + h(O::RuWindowWidth, 0, &[]) as c_ulong as f32, o[1] + h(O::WindowHeight, 0, &[]) as c_ulong as f32]
+        [o[0] + h(O::RuWindowWidth, 0, &[]) as u32 as f32, o[1] + h(O::WindowHeight, 0, &[]) as u32 as f32]
     };
     let old_end = window_end(&origin);
     let precision = fp::ee_util_fp_precision();
@@ -825,7 +816,7 @@ pub fn ee_gamecpp_startup_change_screen(width: c_ulong, height: c_ulong, full_sc
     ee_gamecpp_startup_video_mode(
         width,
         height,
-        (crate::gamecpp::records::settings().mGameBitDepth as i64) as c_ulong,
+        (crate::gamecpp::records::settings().mGameBitDepth as i64) as u32,
         true,
     );
     h(O::WindowResize, 0, &[width as i64, height as i64]);
@@ -886,8 +877,8 @@ pub fn ee_gamecpp_startup_display() -> bool {
     let r = h(O::GeInitialize, 0, &[]);
     verify(r == KESE_OK, 3369);
     super::utilities::ee_gamecpp_enumerate_display_devices();
-    let count = rasterizer_count() as c_ulong;
-    let mut k: c_ulong = 0;
+    let count = rasterizer_count() as u32;
+    let mut k: u32 = 0;
     while k < count {
         select_rasterizer(k as usize);
         if h(O::RasterizerIsPreferred, 0, &[]) != 0 {
@@ -895,7 +886,7 @@ pub fn ee_gamecpp_startup_display() -> bool {
         }
         k += 1;
     }
-    if k < rasterizer_count() as c_ulong {
+    if k < rasterizer_count() as u32 {
         select_rasterizer(k as usize);
     } else {
         select_rasterizer(0);
@@ -907,11 +898,11 @@ pub fn ee_gamecpp_startup_display() -> bool {
     if super::rast::rast().screen_count() as i64 <= settings.mScreenID as i64 {
         settings.mScreenID = 0; // gScreenIndex = 0
     }
-    super::rast::rast().set_screen_id(settings.mScreenID as c_ulong);
+    super::rast::rast().set_screen_id(settings.mScreenID as u32);
     // a depth is 32 or 16 (TEST ONLY: the test profile's build, the `test_profile` feature, accepts and stores 32
     // where 16 is)
-    const OTHER_DEPTH: c_long = if cfg!(feature = "test_profile") { 32 } else { 16 };
-    let valid = |bits: c_long| bits == 32 || bits == OTHER_DEPTH;
+    const OTHER_DEPTH: i32 = if cfg!(feature = "test_profile") { 32 } else { 16 };
+    let valid = |bits: i32| bits == 32 || bits == OTHER_DEPTH;
     let s = crate::gamecpp::records::settings();
     if !valid(s.mGameBitDepth) || (s.mGameBitDepth == 32 && h(O::Screen32BitDevice, 0, &[]) == 0) {
         s.mGameBitDepth = OTHER_DEPTH;
@@ -923,14 +914,14 @@ pub fn ee_gamecpp_startup_display() -> bool {
     // the game's resolution follows the UI scale (the display's logical size divided by it; windowed: of a window of
     // 80% of the display): the render scale fills the display's pixels
     h(O::GameSizeFromPreferences, 0, &[]);
-    let modes = h(O::ScreenModeCount, 0, &[screen()]) as c_ulong;
-    let mut mode = [0 as c_ulong; 5];
+    let modes = h(O::ScreenModeCount, 0, &[screen()]) as u32;
+    let mut mode = [0 as u32; 5];
     let (w, hgt, bits) = (
-        (super::records::settings().mGameWindowWidth as i64) as c_ulong,
-        (super::records::settings().mGameWindowHeight as i64) as c_ulong,
-        (crate::gamecpp::records::settings().mGameBitDepth as i64) as c_ulong,
+        (super::records::settings().mGameWindowWidth as i64) as u32,
+        (super::records::settings().mGameWindowHeight as i64) as u32,
+        (crate::gamecpp::records::settings().mGameBitDepth as i64) as u32,
     );
-    let mut index: c_ulong = 0;
+    let mut index: u32 = 0;
     while index < modes {
         h(O::ScreenMode, 0, &[screen(), index as i64, ptr(&mut mode)]);
         if mode[0] == w && mode[1] == hgt && mode[3] == bits {
@@ -966,7 +957,7 @@ pub fn ee_gamecpp_startup_display() -> bool {
         }
         r
     } else {
-        let (dw, dh) = ((desktop.right - desktop.left) as c_ulong, (desktop.bottom - desktop.top) as c_ulong);
+        let (dw, dh) = ((desktop.right - desktop.left) as u32, (desktop.bottom - desktop.top) as u32);
         hf(O::CreateGameWindow, 0, &[dw as i64, dh as i64, 0], &origin)
     };
     verify(r == KESE_OK, 3523);
@@ -988,8 +979,7 @@ pub fn ee_gamecpp_startup_sounds() -> bool {
     }
     let mut conductor = 0usize;
     let r = i64::from(ee_audio::sound::mixerobj::ee_sound_mixer_get(0, &mut conductor));
-    // SAFETY: store the 1-based mixer handle into gConductor
-    unsafe { *core::ptr::addr_of_mut!(super::globals::gConductor) = conductor as *mut c_void };
+    super::globals::set!(gConductor, conductor as *mut c_void);
     verify(r == KESE_OK, 0x770);
     let r = i64::from(ee_audio::sound::mixerobj::ee_sound_mixer_use(conductor));
     verify(r == KESE_OK, 0x772);
@@ -1013,8 +1003,8 @@ pub fn ee_gamecpp_startup_sounds() -> bool {
     h(O::NewSoundManager, 0, &[]);
     verify(crate::gamecpp::globals::have!(gSoundManager), 0x7a8);
     let channels =
-        h(O::SoundMaxChannels, 0, &[]) as c_ulong as f32 * crate::gamecpp::records::settings().mMaxNumberOfSounds;
-    let maximum = ee_base::math::um::lrintf(channels) as c_ulong;
+        h(O::SoundMaxChannels, 0, &[]) as u32 as f32 * crate::gamecpp::records::settings().mMaxNumberOfSounds;
+    let maximum = ee_base::math::um::lrintf(channels) as u32;
     h(O::SoundSetMaxChannels, 0, &[if maximum < 8 { 8 } else { maximum as i64 }]);
     h(O::SoundSetMasterVolumePref, 0, &[]);
     h(O::SoundSetCategoryPriority, 0, &[0x31, 0]);
@@ -1042,8 +1032,9 @@ fn load_table(k: usize, load: Load, line: i64) {
     verify(file != 0, line + 1);
     let r = match load {
         Load::Host(op) => h(op, file, &[]),
+        Load::Rust(load) => i64::from(load(file as *mut c_void)),
         // SAFETY: the table's open file
-        Load::Rust(load) => i64::from(unsafe { load(file as *mut c_void) }),
+        Load::UnsafeRust(load) => i64::from(unsafe { load(file as *mut c_void) }),
     };
     verify(r == KESE_OK, line + 3);
     h(O::FxFileSpecDelete, file, &[]);
@@ -1053,21 +1044,13 @@ fn load_table(k: usize, load: Load, line: i64) {
 #[derive(Clone, Copy)]
 enum Load {
     Host(O),
-    Rust(unsafe extern "C" fn(*mut c_void) -> c_long),
+    Rust(fn(*mut c_void) -> i32),
+    UnsafeRust(unsafe fn(*mut c_void) -> i32),
 }
 use Load::Host;
 
-/// `EEButtonObject::Load` (db_media.rs).
-unsafe extern "C" fn load_buttons(file: *mut c_void) -> c_long {
-    super::db_media::ee_gamecpp_db_button_load(file)
-}
-/// `EEAnimal::Load` (db_media.rs).
-unsafe extern "C" fn load_animals(file: *mut c_void) -> c_long {
-    super::db_media::ee_gamecpp_db_animal_load(file)
-}
-
 /// `gCivPowersManager.Load` (the powers' records).
-unsafe extern "C" fn load_civ_powers(file: *mut c_void) -> c_long {
+fn load_civ_powers(file: *mut c_void) -> i32 {
     // (the screens' civilization FFI is out of the test build)
     #[cfg(not(test))]
     return crate::screens::civ_manager_ffi::ee_screens_civm_load(file as usize, 2);
@@ -1079,7 +1062,7 @@ unsafe extern "C" fn load_civ_powers(file: *mut c_void) -> c_long {
 }
 
 /// `gCivilizationManager.Load` (the categories, then the powers' category).
-unsafe extern "C" fn load_civilizations(file: *mut c_void) -> c_long {
+fn load_civilizations(file: *mut c_void) -> i32 {
     // (the screens' civilization FFI is out of the test build)
     #[cfg(not(test))]
     return crate::screens::civ_manager_ffi::ee_screens_civm_load(file as usize, 0);
@@ -1095,17 +1078,17 @@ unsafe extern "C" fn load_civilizations(file: *mut c_void) -> c_long {
 const TABLES_1: [(Load, i64); 10] = [
     (Host(O::DbLoadStartingResources), 909),
     (Host(O::DbLoadUnitBehavior), 917),
-    (Load::Rust(crate::preload_media::ee_preload_load_sounds), 925),
-    (Load::Rust(crate::preload_media::ee_preload_load_graphic_objects), 933),
+    (Load::UnsafeRust(crate::preload_media::ee_preload_load_sounds), 925),
+    (Load::UnsafeRust(crate::preload_media::ee_preload_load_graphic_objects), 933),
     (Host(O::DbLoadGfxEffects), 941),
-    (Load::Rust(crate::preload_media::ee_preload_load_music), 949),
+    (Load::UnsafeRust(crate::preload_media::ee_preload_load_music), 949),
     (Host(O::DbLoadWorld), 962),
     (Host(O::DbLoadFamily), 970),
-    (Load::Rust(load_buttons), 978),
+    (Load::Rust(super::db_media::ee_gamecpp_db_button_load), 978),
     (Host(O::DbLoadTechTree), 986),
 ];
 const TABLES_2: [(Load, i64); 4] = [
-    (Load::Rust(load_animals), 1006),
+    (Load::Rust(super::db_media::ee_gamecpp_db_animal_load), 1006),
     (Host(O::DbLoadColorTable), 1014),
     (Host(O::DbLoadAIUnitTargeting), 1022),
     (Load::Rust(super::db_media::ee_gamecpp_db_terrain_load), 1030),
@@ -1245,8 +1228,8 @@ pub fn ee_gamecpp_startup_game_objects() {
     verify(crate::gamecpp::globals::have!(gArtificialIntelligence), 0x514);
     h(O::NewCheatCodes, 0, &[]);
     verify(crate::gamecpp::globals::have!(gCheatCodes), 0x518);
-    let timer = ee_base::time::ee_time_timer_new(0, 0, true) as usize as i64;
-    GAME_TIMER.store(timer as usize, Ordering::Relaxed);
+    let timer = ee_base::time::timer_new(0, 0, true);
+    GAME_TIMER.store(timer, Ordering::Relaxed);
     verify(timer != 0, 1876);
     let r = register_shutdown(delete_game_objects);
     verify(r == KESE_OK, 0x51f);
@@ -1255,10 +1238,7 @@ pub fn ee_gamecpp_startup_game_objects() {
 /// EEDeleteGameObjects: the game timer, the AI, the cheat codes, the UI manager, the mouse and the mini map deleted
 /// and the world and the game state cleared.
 pub fn ee_gamecpp_startup_delete_game_objects() {
-    // SAFETY: the game timer made at start-up (or null)
-    unsafe {
-        ee_base::time::ee_time_timer_free(GAME_TIMER.swap(0, Ordering::Relaxed) as *mut ee_base::time::EeTimeTimer)
-    };
+    ee_base::time::timer_free(GAME_TIMER.swap(0, Ordering::Relaxed));
     super::app_direct::continents_shutdown();
     h(O::DeleteCheatCodes, 0, &[]);
     h(O::DeleteArtificialIntelligence, 0, &[]);
@@ -1283,18 +1263,16 @@ pub extern "C" fn ee_gamecpp_startup_delete_database(_shutdown: bool) {
     super::app_direct::doppelgangers_release();
     // EEReportLeakingUnits() (ee_sim u12a_small.rs; units round 21: was EEComplexUnit.cpp's)
     // SAFETY: no unit (the pool's own walk)
-    unsafe {
-        ee_sim::units::u12a_small::game::ee_units_cu_tiny(
-            ee_sim::units::u12a_small::EE_UNITS_CU_T_DO_REPORT_LEAKING,
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            0,
-            0,
-            0.0,
-            0.0,
-            0.0,
-        )
-    };
+    ee_sim::units::u12a_small::game::ee_units_cu_tiny(
+        ee_sim::units::u12a_small::EE_UNITS_CU_T_DO_REPORT_LEAKING,
+        std::ptr::null_mut(),
+        std::ptr::null(),
+        0,
+        0,
+        0.0,
+        0.0,
+        0.0,
+    );
     ee_sim::units::script::ee_units_script_delete_all();
     crate::gamecpp::sim_calls::release_unit_classes();
     let alarm = crate::gamecpp::gameops_direct::sound_object_get(0, &[962], &[]) as usize;
@@ -1346,24 +1324,24 @@ pub extern "C" fn ee_gamecpp_startup_delete_database(_shutdown: bool) {
 /// cbindgen:ignore
 #[cfg_attr(windows, export_name = "?EELoadSound@@YAXAEBVUString@@KAEAK1K@Z")]
 #[cfg_attr(not(windows), export_name = "_Z11EELoadSoundRK7UStringmRmS2_m")]
-pub unsafe extern "C" fn ee_gamecpp_startup_load_sound(
+pub unsafe fn ee_gamecpp_startup_load_sound(
     name: *const c_void,
-    kind: c_ulong,
-    sample: *mut c_ulong,
-    instance: *mut c_ulong,
-    flag: c_ulong,
+    kind: u32,
+    sample: *mut u32,
+    instance: *mut u32,
+    flag: u32,
 ) {
     let name = name as P;
-    let mut s: c_ulong = c_ulong::MAX;
-    let mut i: c_ulong = c_ulong::MAX;
-    let none = |v: c_ulong| v as u32 == u32::MAX;
+    let mut s: u32 = u32::MAX;
+    let mut i: u32 = u32::MAX;
+    let none = |v: u32| v as u32 == u32::MAX;
     if h(O::UStrHasSoundExtension, name, &[]) != 0 {
-        s = h(O::SoundLoad, name, &[kind as i64]) as c_ulong;
+        s = h(O::SoundLoad, name, &[kind as i64]) as u32;
         if !none(s) {
-            i = h(O::SoundPlaySample, 0, &[s as i64]) as c_ulong;
+            i = h(O::SoundPlaySample, 0, &[s as i64]) as u32;
             if none(i) {
                 crate::gamecpp::gameops_direct::sound_unload_sample(0, &[s as i64], &[]);
-                s = c_ulong::MAX;
+                s = u32::MAX;
             } else if flag as u8 == 1 {
                 h(O::SoundRegisterOneShot, 0, &[s as i64, i as i64]);
             }
@@ -1394,20 +1372,20 @@ mod tests {
     fn strtoul_is_the_c_librarys() {
         assert_eq!(startup_strtoul(b"12345"), 12345);
         assert_eq!(startup_strtoul(b"  	+77xyz"), 77);
-        assert_eq!(startup_strtoul(b"-1"), c_ulong::MAX);
+        assert_eq!(startup_strtoul(b"-1"), u32::MAX);
         assert_eq!(startup_strtoul(b"abc"), 0);
         assert_eq!(startup_strtoul(b""), 0);
-        assert_eq!(startup_strtoul(b"99999999999999999999999"), c_ulong::MAX);
+        assert_eq!(startup_strtoul(b"99999999999999999999999"), u32::MAX);
     }
 
     #[test]
     fn font_slots_and_folders() {
-        let mut slots: Vec<usize> = (0..FONTS.len()).map(|k| font_slot(k) as usize).collect();
+        let mut slots: Vec<usize> = (0..FONTS.len()).map(|k| font_slot(k) as *const _ as usize).collect();
         slots.sort_unstable();
         slots.dedup();
         assert_eq!(slots.len(), 38);
-        assert_eq!(font_slot(0), core::ptr::addr_of_mut!(super::super::globals::gFontArial8));
-        assert_eq!(font_slot(37), core::ptr::addr_of_mut!(super::super::globals::gFontTahoma72));
+        assert!(core::ptr::eq(font_slot(0), &super::super::globals::gFontArial8));
+        assert!(core::ptr::eq(font_slot(37), &super::super::globals::gFontTahoma72));
         assert_eq!(STARTUP_FOLDERS[0].to_bytes(), b"data\\");
         assert_eq!(STARTUP_FOLDERS[5].to_bytes(), b"Users\\default\\");
     }

@@ -3,8 +3,6 @@
 //! post-game summary's, the loading screen's, the civilization choice's and the campaign editor's cases that were
 //! more than one C++ statement, over the one-statement shims of [`Cpp`].
 
-use core::ffi::c_ulong;
-
 use crate::screens::campaign_editor::{EE_SCREENS_GAME_CE_OPEN, EE_SCREENS_OP_CE_BG_NONE};
 use crate::screens::chat::EE_SCREENS_OP_CH_SEND_KEYS;
 use crate::screens::civ_choice::{EE_SCREENS_GAME_PDCS_CIVS, EE_SCREENS_GAME_PDCS_REQUEST, EE_SCREENS_OP_PDCS_STYLE};
@@ -32,7 +30,7 @@ fn f32_of(bits: u32) -> f32 {
 /// `TMGetTimeOfDay`'s `TMTime` (month 0-based, day, year, hour, minute, second).
 #[repr(C)]
 #[derive(Default)]
-struct Time([c_ulong; 6]);
+struct Time([u32; 6]);
 
 fn time_of_day<C: Cpp + ?Sized>(c: &mut C) -> Time {
     let mut t = Time::default();
@@ -237,7 +235,7 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
         EE_SCREENS_OP_PGS_NEW_STAR => {
             // the gold star: the template's rectangle, the texture "textures\gold star"
             let mut description = crate::screens::game_calls::backdrop_description();
-            description.pixel_depth = c.form_ui_bit_depth(form) as c_ulong;
+            description.pixel_depth = c.form_ui_bit_depth(form);
             let texture = c.texture_load(Text::of(b"textures\\gold star"), &description as *const _ as usize);
             ui_texture_stages(c, texture, 0.0);
             let bitmap = c.bitmap_new();

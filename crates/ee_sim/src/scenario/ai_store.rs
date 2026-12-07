@@ -8,8 +8,6 @@
 // the record keeps the C++ member names; c_long/c_ulong are 32 bits on Windows
 #![allow(non_snake_case, clippy::unnecessary_cast)]
 
-use std::os::raw::{c_long, c_ulong};
-
 use crate::cp::fields::EeCpFields;
 use crate::scenario::aivar::*;
 use crate::scenario::effect::EE_SCENARIO_WORLD_AI_STORE;
@@ -20,7 +18,7 @@ pub const EE_SCENARIO_WK_AI_FIELDS: u32 = 764;
 pub const EE_SCENARIO_WK_AI_NEXT_ATTACK_NOW: u32 = 765;
 
 /// `EE_SM_AI_LONGS`' field `k` (aivar.rs `long`).
-fn long_field(f: &mut EeCpFields, k: u32) -> Option<&mut c_long> {
+fn long_field(f: &mut EeCpFields, k: u32) -> Option<&mut i32> {
     Some(match k {
         0 => &mut f.mInitialAttackDelayMax,
         1 => &mut f.mInitialAttackDelayMin,
@@ -173,7 +171,7 @@ fn float_field(f: &mut EeCpFields, k: u32) -> Option<&mut f32> {
 }
 
 /// `EE_SM_AI_BUILDINGS`' building `k`: its maximum (`max`) or its units per building (aivar.rs `building`).
-fn building_field(f: &mut EeCpFields, k: u32, max: bool) -> Option<&mut c_long> {
+fn building_field(f: &mut EeCpFields, k: u32, max: bool) -> Option<&mut i32> {
     Some(match (k, max) {
         (0, true) => &mut f.mBarracksMax,
         (0, false) => &mut f.mUnitsPerBarracks,
@@ -235,9 +233,7 @@ pub fn store(fields: &mut EeCpFields, write: &EeScenarioAiWrite, next_attack_now
         }
         EE_SCENARIO_AI_KIND_CALL => match write.field {
             EE_SCENARIO_AI_CALL_NEXT_ATTACK_TIME_NOW => next_attack_now(),
-            EE_SCENARIO_AI_CALL_ISLAND_EXPANSION_TIMER => {
-                fields.set_island_expansion_timer(write.long_value as c_ulong)
-            }
+            EE_SCENARIO_AI_CALL_ISLAND_EXPANSION_TIMER => fields.set_island_expansion_timer(write.long_value as u32),
             EE_SCENARIO_AI_CALL_DM_ATTACK_FREQUENCY_MODIFIER => {
                 fields.set_dm_attack_frequency_modifier(write.float_value)
             }
@@ -255,8 +251,11 @@ pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) 
         return None;
     }
     // SAFETY: a1 is the caller's live write (effect.rs)
-    let write = unsafe { *(a[1] as usize as *const EeScenarioAiWrite) };
-    let fields = cpp(EE_SCENARIO_WK_AI_FIELDS, [a[0], 0, 0, 0, 0, 0]) as usize as *mut EeCpFields;
+    let write = unsafe { *core::ptr::with_exposed_provenance::<EeScenarioAiWrite>(a[1] as usize) };
+    let fields = core::ptr::with_exposed_provenance_mut::<EeCpFields>(cpp(
+        EE_SCENARIO_WK_AI_FIELDS,
+        [a[0], 0, 0, 0, 0, 0],
+    ) as usize);
     if write.kind == EE_SCENARIO_AI_KIND_CALL && write.field == EE_SCENARIO_AI_CALL_NEXT_ATTACK_TIME_NOW {
         cpp(EE_SCENARIO_WK_AI_NEXT_ATTACK_NOW, [a[0], 0, 0, 0, 0, 0]);
         return Some(0);
@@ -270,7 +269,7 @@ pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) 
 mod tests {
     use super::*;
 
-    fn write(kind: u32, field: u32, long_value: c_long, float_value: f32) -> EeScenarioAiWrite {
+    fn write(kind: u32, field: u32, long_value: i32, float_value: f32) -> EeScenarioAiWrite {
         EeScenarioAiWrite { kind, field, long_value, float_value }
     }
 
@@ -300,31 +299,31 @@ mod tests {
     fn every_field_number_names_a_distinct_field() {
         let mut f = EeCpFields::default();
         for k in 0..96 {
-            *long_field(&mut f, k).unwrap() = k as c_long + 1;
+            *long_field(&mut f, k).unwrap() = k as i32 + 1;
         }
         for k in 0..43 {
             *float_field(&mut f, k).unwrap() = k as f32 + 1.0;
         }
         for k in 0..17 {
-            *building_field(&mut f, k, true).unwrap() = 1000 + k as c_long;
-            *building_field(&mut f, k, false).unwrap() = 2000 + k as c_long;
+            *building_field(&mut f, k, true).unwrap() = 1000 + k as i32;
+            *building_field(&mut f, k, false).unwrap() = 2000 + k as i32;
         }
         for k in 0..96 {
-            assert_eq!(*long_field(&mut f, k).unwrap(), k as c_long + 1);
+            assert_eq!(*long_field(&mut f, k).unwrap(), k as i32 + 1);
         }
         for k in 0..43 {
             assert_eq!(*float_field(&mut f, k).unwrap(), k as f32 + 1.0);
         }
         for k in 0..17 {
-            assert_eq!(*building_field(&mut f, k, true).unwrap(), 1000 + k as c_long);
-            assert_eq!(*building_field(&mut f, k, false).unwrap(), 2000 + k as c_long);
+            assert_eq!(*building_field(&mut f, k, true).unwrap(), 1000 + k as i32);
+            assert_eq!(*building_field(&mut f, k, false).unwrap(), 2000 + k as i32);
         }
     }
 
     #[test]
     fn the_world_op_reads_the_record_then_stores() {
         let mut f = EeCpFields::default();
-        let fp = &mut f as *mut EeCpFields as usize as i64;
+        let fp = core::ptr::from_mut(&mut f) as usize as i64;
         let w = write(EE_SCENARIO_AI_KIND_LONG, long::MAX_FLAME_THROWERS, 12, 0.0);
         let now = write(EE_SCENARIO_AI_KIND_CALL, EE_SCENARIO_AI_CALL_NEXT_ATTACK_TIME_NOW, 0, 0.0);
         let mut ops = Vec::new();
@@ -337,7 +336,7 @@ mod tests {
                     0
                 }
             };
-            let at = |w: &EeScenarioAiWrite| w as *const EeScenarioAiWrite as usize as i64;
+            let at = |w: &EeScenarioAiWrite| core::ptr::from_ref(w) as usize as i64;
             assert_eq!(compose(&mut cpp, EE_SCENARIO_WORLD_AI_STORE, [4, at(&w), 0, 0, 0, 0]), Some(0));
             assert_eq!(compose(&mut cpp, EE_SCENARIO_WORLD_AI_STORE + 1, [0; 6]), None);
             compose(&mut cpp, EE_SCENARIO_WORLD_AI_STORE, [4, at(&now), 0, 0, 0, 0]);

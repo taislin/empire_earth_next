@@ -8,7 +8,7 @@
 //! slots' names are `UWideString`s reached by address. The saves' gate (saveload) reads `Load` and `Save`.
 #![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
 
-use std::ffi::{c_long, c_ulong, c_void, CStr};
+use std::ffi::c_void;
 
 use ee_base::ustring::{ee_uwstring_load_file, ee_uwstring_save_file};
 
@@ -50,7 +50,7 @@ const _: () = assert!(
 );
 
 /// `kLoadTypeCount` (ee/EEGameOptions.h).
-const LOAD_TYPES: c_ulong = 6;
+const LOAD_TYPES: u32 = 6;
 /// The constructors' assertion: the file and the expression (ESVERIFY_AT's).
 const OPTIONS_CPP: &std::ffi::CStr = c"C:\\EEX\\Empire Earth\\Empire Earth\\EEGameOptions.cpp";
 const LOCK_EXPRESSION: &std::ffi::CStr = c"TSScheduler::CreateReadWriteLock(this->mLock) == keseOK";
@@ -82,16 +82,16 @@ pub(crate) fn option_rules() -> OptionRulesGuard {
 }
 
 /// `EERuleLong` (ee/EERulesWorld.h): a rule number as an unsigned integer, a constant or a dbworld value.
-pub(crate) fn rule_long(n: &ee_data::rules::RuleNumber) -> c_ulong {
+pub(crate) fn rule_long(n: &ee_data::rules::RuleNumber) -> u32 {
     if n.world_row < 0 {
-        return n.long as c_long as c_ulong;
+        return n.long as i32 as u32;
     }
     let e = ee_data::tables::ee_data_world_entry(n.world_row as u32);
     match n.world_value {
-        0 => e.mFloatValue as c_long as c_ulong,
-        1 => e.mFloatValue2 as c_long as c_ulong,
-        2 => e.mLongValue as c_long as c_ulong,
-        _ => e.mLongValue2 as c_ulong,
+        0 => e.mFloatValue as i32 as u32,
+        1 => e.mFloatValue2 as i32 as u32,
+        2 => e.mLongValue as i32 as u32,
+        _ => e.mLongValue2 as u32,
     }
 }
 
@@ -100,10 +100,10 @@ pub(crate) fn rule_long(n: &ee_data::rules::RuleNumber) -> c_ulong {
 fn defaults() -> EeAppOptionsLimits {
     let r = option_rules();
     EeAppOptionsLimits {
-        epochs: ee_sim::tech::tech_ids::ee_tech_epoch_count() as c_long,
-        map_size_default: r.map_size_default as c_ulong,
-        speed_default: r.speed_default as c_ulong,
-        wonders_default: r.wonders_default as c_ulong,
+        epochs: ee_sim::tech::tech_ids::ee_tech_epoch_count() as i32,
+        map_size_default: r.map_size_default as u32,
+        speed_default: r.speed_default as u32,
+        wonders_default: r.wonders_default as u32,
         ..Default::default()
     }
 }
@@ -120,20 +120,20 @@ fn limits(load: bool) -> EeAppOptionsLimits {
     let r = option_rules();
     EeAppOptionsLimits {
         load_types: LOAD_TYPES,
-        resource_levels: ee_data_list_count(EeDataList::StartingResources) as c_ulong,
-        variants: ee_data_list_count(EeDataList::GameVariants) as c_ulong,
-        epochs: ee_sim::tech::tech_ids::ee_tech_epoch_count() as c_long,
-        map_sizes: r.map_sizes.len() as c_ulong,
-        map_size_default: r.map_size_default as c_ulong,
-        difficulties: r.difficulties.len() as c_ulong,
-        speeds: r.speeds.len() as c_ulong,
-        speed_default: r.speed_default as c_ulong,
-        wonders_default: r.wonders_default as c_ulong,
+        resource_levels: ee_data_list_count(EeDataList::StartingResources) as u32,
+        variants: ee_data_list_count(EeDataList::GameVariants) as u32,
+        epochs: ee_sim::tech::tech_ids::ee_tech_epoch_count() as i32,
+        map_sizes: r.map_sizes.len() as u32,
+        map_size_default: r.map_size_default as u32,
+        difficulties: r.difficulties.len() as u32,
+        speeds: r.speeds.len() as u32,
+        speed_default: r.speed_default as u32,
+        wonders_default: r.wonders_default as u32,
         wonders_maximum: rule_long(&r.wonders_maximum),
         unit_limit_minimum: rule_long(&r.unit_limit_minimum),
         unit_limit_maximum: rule_long(&r.unit_limit_maximum),
         unit_limit_default: rule_long(&r.unit_limit_default),
-        engine_choices: if load { crate::cp_engine::ee_cp_engine_choice_count() as c_ulong } else { 0 },
+        engine_choices: if load { crate::cp_engine::ee_cp_engine_choice_count() as u32 } else { 0 },
     }
 }
 
@@ -153,12 +153,11 @@ fn slot_copy(o: P, src: P, i: u32) {
 
 /// The lock (`TSScheduler::CreateReadWriteLock`: ee_base's Thread System, asserted at the constructor's line) and
 /// the defaults' plain members.
-fn construct(o: P, line: c_ulong) {
+fn construct(o: P, line: u32) {
     let lock = (o + gobj::OPT_LOCK) as *mut *mut ee_base::ts::EeTsLock;
     // SAFETY: the options' lock member
     if unsafe { ee_base::ts::ee_ts_lock_new(lock) } != ee_base::ts::EE_TS_OK {
-        // SAFETY: C strings
-        unsafe { ee_base::error::ee_error_verify(OPTIONS_CPP.as_ptr(), line, LOCK_EXPRESSION.as_ptr()) };
+        ee_base::error::verify_bytes(OPTIONS_CPP.to_bytes(), line, LOCK_EXPRESSION.to_bytes());
     }
     let l = defaults();
     *fields(o) = game_options::options_default(&l);
@@ -183,14 +182,14 @@ pub fn ee_gamecpp_options_init(options: *mut c_void) {
 }
 
 /// The options' twenty strings (the sixteen slots' names, then the four names), in member order.
-fn strings_of(o: P) -> impl DoubleEndedIterator<Item = *mut *mut ee_base::ustring::EeUWideString> {
+fn strings_of(o: P) -> impl DoubleEndedIterator<Item = *mut ee_base::ustring::EeUWideStringObj> {
     (0..EE_APP_OPTIONS_SLOTS)
         .map(move |i| gobj::opt_slot_name(o, i))
         .chain(
             [gobj::OPT_CAMPAIGN_NAME, gobj::OPT_SCENARIO_NAME, gobj::OPT_MAP_TYPE, gobj::OPT_MAP_NAME]
                 .map(|off| o + off),
         )
-        .map(|a| a as *mut *mut ee_base::ustring::EeUWideString)
+        .map(|a| a as *mut ee_base::ustring::EeUWideStringObj)
 }
 
 /// `EEGameOptions()` over zeroed memory Rust allocated (player/tech round 13: the save header's options): the
@@ -198,7 +197,7 @@ fn strings_of(o: P) -> impl DoubleEndedIterator<Item = *mut *mut ee_base::ustrin
 pub(crate) fn construct_in_place(o: P) {
     for s in strings_of(o) {
         // SAFETY: the zeroed member of the caller's options
-        unsafe { *s = ee_base::ustring::ee_uwstring_new() };
+        unsafe { *s = ee_base::ustring::EeUWideStringObj::new() };
     }
     ee_gamecpp_options_init(o as *mut c_void);
 }
@@ -209,7 +208,7 @@ pub(crate) fn destruct_in_place(o: P) {
     unsafe {
         ee_base::ts::ee_ts_lock_free(*((o + gobj::OPT_LOCK) as *mut *mut ee_base::ts::EeTsLock));
         for s in strings_of(o).rev() {
-            ee_base::ustring::ee_uwstring_delete(*s);
+            (*s).free();
         }
     }
 }
@@ -231,11 +230,8 @@ pub fn ee_gamecpp_options_assign(options: *mut c_void, other: *const c_void) {
     game_options::assign(&mut target, &source, &l);
     *fields(o) = target;
     let map_type = src + gobj::OPT_MAP_TYPE;
-    let mut index: c_ulong = 0;
-    let name = std::ffi::CString::new(wstr::bytes(map_type)).unwrap_or_default();
-    // SAFETY: a C string, our out value
-    if source.mLoadType != 0 || unsafe { ee_sim::rmap::object::ee_rmap_find_generator(name.as_ptr(), &mut index) } == 0
-    {
+    let name = wstr::bytes(map_type);
+    if source.mLoadType != 0 || ee_sim::rmap::object::find_generator_index(&name).is_some() {
         wstr::assign_from(o + gobj::OPT_MAP_TYPE, map_type);
     } else {
         first_generator(o);
@@ -248,27 +244,17 @@ pub fn ee_gamecpp_options_assign(options: *mut c_void, other: *const c_void) {
     }
 }
 
-/// The map type: "Continental" when the generators have it, else the first one ("" with none). Continental and not
-/// the first keeps the original default now that the mod's "Age of AI" type sorts before it.
+/// The map type the first generator's name ("" with none).
 fn first_generator(o: P) {
     let map_type = o + gobj::OPT_MAP_TYPE;
-    let count = ee_sim::rmap::object::ee_rmap_generator_count();
-    if count == 0 {
+    if ee_sim::rmap::object::ee_rmap_generator_count() >= 1 {
+        // `EERMGetGeneratorName(0)`: a string of the name, assigned
+        // SAFETY: the list's C string, copied at once
+        let name = unsafe { std::ffi::CStr::from_ptr(ee_sim::rmap::object::ee_rmap_generator_text(0, false)) };
+        wstr::assign_from(map_type, WStr::from_text(name.to_bytes()).0);
+    } else {
         set_text(map_type, true, b"");
-        return;
     }
-    let mut chosen = 0;
-    for i in 0..count {
-        let name = ee_sim::rmap::object::ee_rmap_generator_text(i, false);
-        // SAFETY: the generator's name is NUL terminated and lives until the list changes
-        if unsafe { CStr::from_ptr(name) }.to_bytes() == b"Continental" {
-            chosen = i;
-            break;
-        }
-    }
-    let name = ee_sim::rmap::object::ee_rmap_generator_text(chosen, false);
-    // SAFETY: as above
-    wstr::assign_from(map_type, WStr::from_text(unsafe { CStr::from_ptr(name) }.to_bytes()).0);
 }
 
 /// `SetDefaults`: the lobby's defaults (all resources, random epochs, the first map type, cheats on, victory off,
@@ -283,7 +269,7 @@ pub fn ee_gamecpp_options_set_defaults(options: *mut c_void) {
     // SAFETY: gGamePreferences.mSettings' plain members (gDifficultyLevel is its computer players' level)
     let difficulty =
         unsafe { (*(settings as *const crate::app::settings::EeAppSettingsFields)).mComputerPlayerDifficultyLevel };
-    game_options::set_defaults(fields(o), &l, difficulty as c_ulong);
+    game_options::set_defaults(fields(o), &l, difficulty as u32);
     first_generator(o);
     for op in STRINGS {
         set_text(o + op, true, b"");
@@ -294,11 +280,11 @@ pub fn ee_gamecpp_options_set_defaults(options: *mut c_void) {
 }
 
 /// `GetMapDimensions`: the map's width and height in tiles for the map size (0 x 0 for an unknown size).
-pub unsafe fn ee_gamecpp_options_map_dimensions(options: *mut c_void, width: *mut c_long, height: *mut c_long) {
+pub unsafe fn ee_gamecpp_options_map_dimensions(options: *mut c_void, width: *mut i32, height: *mut i32) {
     let size = fields(options as P).mMapSize;
     let rules = option_rules();
     let sizes = &rules.map_sizes;
-    let tiles = if (size as usize) < sizes.len() { sizes[size as usize].tiles as c_long } else { 0 };
+    let tiles = if (size as usize) < sizes.len() { sizes[size as usize].tiles as i32 } else { 0 };
     // SAFETY: the caller's out values
     unsafe {
         *width = tiles;
@@ -371,7 +357,7 @@ fn slots_in(o: P) -> Vec<EeAppOptionsPlayerFields> {
 }
 
 /// `Load`: the options and the sixteen slots from a saved game (game_options.rs load) -> the first read error.
-pub fn ee_gamecpp_options_load(options: *mut c_void, major: c_ulong, minor: c_ulong, file: *mut c_void) -> c_long {
+pub fn ee_gamecpp_options_load(options: *mut c_void, major: u32, minor: u32, file: *mut c_void) -> i32 {
     let o = options as P;
     let l = limits(true);
     let mut f = *fields(o);
@@ -382,15 +368,15 @@ pub fn ee_gamecpp_options_load(options: *mut c_void, major: c_ulong, minor: c_ul
         // SAFETY: the slot's plain members
         unsafe { *slot(o, i as u32) = *v };
     }
-    r as c_long
+    r as i32
 }
 
 /// `Save`: the sixteen slots and the options to a saved game (game_options.rs save) -> the first write error.
-pub fn ee_gamecpp_options_save(options: *mut c_void, file: *mut c_void) -> c_long {
+pub fn ee_gamecpp_options_save(options: *mut c_void, file: *mut c_void) -> i32 {
     let o = options as P;
     let f = *fields(o);
     let p = slots_in(o);
-    game_options::save(&mut OptionsFile { o, file: file as P }, &f, &p) as c_long
+    game_options::save(&mut OptionsFile { o, file: file as P }, &f, &p) as i32
 }
 
 #[cfg(test)]

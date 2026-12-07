@@ -17,7 +17,7 @@ use ee_base::plat_sys::constants::{
     PLAT_SOCK_EWOULDBLOCK,
 };
 use ee_base::plat_sys::socket::imp as plat;
-use std::ffi::{c_long, c_void};
+use std::ffi::c_void;
 use std::sync::Mutex;
 
 /// `AsyncSocket::TCP`.
@@ -31,7 +31,6 @@ pub const KIND_DATAGRAM: i32 = 1;
 const SYSNOTREADY: Status = 10091;
 
 /// WON's socket state, embedded in the C++ `AsyncSocket` (`mCore`).
-#[repr(C)]
 #[derive(Debug)]
 pub struct Socket {
     /// The platform socket (`PLAT_SOCKET_INVALID` when closed).
@@ -43,7 +42,7 @@ pub struct Socket {
     /// Opened since the last close.
     pub open: bool,
     /// The last socket error recorded (`WS_None` after an open).
-    pub status: c_long,
+    pub status: i32,
     /// When data last arrived (seconds since 1970; the original's 32-bit `time(NULL)`).
     pub last_recv_time: i64,
     /// When the first of the current run of blocked sends failed (0: the last send went out).
@@ -145,7 +144,7 @@ impl Socket {
             kind,
             connected: false,
             open: false,
-            status: WS_NONE as c_long,
+            status: WS_NONE as i32,
             last_recv_time: now_seconds(),
             first_blocked_send_time: 0,
         }
@@ -168,7 +167,7 @@ impl Socket {
         if error == PLAT_SOCK_EWOULDBLOCK || error == PLAT_SOCK_EINPROGRESS {
             return WS_TIMED_OUT;
         }
-        self.status = error as c_long;
+        self.status = error as i32;
         error as Status
     }
 
@@ -185,7 +184,7 @@ impl Socket {
         if !self.is_valid() {
             return self.last_error();
         }
-        self.status = WS_NONE as c_long;
+        self.status = WS_NONE as i32;
         netstats::add_open_sockets(1);
         // SAFETY: an open handle
         unsafe {

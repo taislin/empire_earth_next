@@ -5,7 +5,7 @@
 
 use core::ffi::c_void;
 
-use crate::buttonobj::{ee_ui_button_call, ee_ui_button_free, ee_ui_button_new, EeUiButton, EeUiButtonCall};
+use crate::buttonobj::{ee_ui_button_call, ee_ui_button_free, ee_ui_button_new, ButtonRef, EeUiButtonCall};
 use crate::obj::replay::Replay;
 
 const GOLDEN_SCROLL: &str = include_str!("golden_scrollobj.txt");
@@ -13,28 +13,32 @@ const GOLDEN_SCROLL: &str = include_str!("golden_scrollobj.txt");
 unsafe fn dispatch(target: *const c_void, call: u32, a: isize, b: isize, f: *mut f32) -> isize {
     // SAFETY: the call numbers are EeUiButtonCall's (the golden's); the target is the live button
     unsafe {
-        ee_ui_button_call(target as *const EeUiButton, core::mem::transmute::<u32, EeUiButtonCall>(call), a, b, f)
+        let btn = &*(target as *const Option<ButtonRef>);
+        btn.as_ref().map_or(0, |btn| ee_ui_button_call(btn, core::mem::transmute::<u32, EeUiButtonCall>(call), a, b, f))
     }
 }
 
 fn replay(golden: &str) -> usize {
     let r = Replay::new(golden, dispatch);
-    let mut obj: *mut EeUiButton = core::ptr::null_mut();
+    let slot: *mut Option<ButtonRef> = Box::into_raw(Box::new(None));
+    r.target.set(slot as *const c_void);
     r.run(|r, w| match w[0] {
         "new" => {
             let (o, h) = r.host();
             let p = |i: usize| w[i].parse::<isize>().unwrap() as *mut c_void;
-            obj = ee_ui_button_new(o, h, p(1), p(2), p(3));
-            r.target.set(obj as *const c_void);
+            unsafe { *slot = Some(ee_ui_button_new(o, h, p(1), p(2), p(3))) };
             true
         }
         "free" => {
-            ee_ui_button_free(obj);
-            obj = core::ptr::null_mut();
+            if let Some(b) = unsafe { (*slot).take() } {
+                ee_ui_button_free(&b);
+            }
             true
         }
         _ => false,
     });
+    // SAFETY: made above
+    drop(unsafe { Box::from_raw(slot) });
     r.checked.get()
 }
 

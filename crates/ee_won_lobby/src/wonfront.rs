@@ -10,7 +10,7 @@
 //! Unreachable in Age of Conquest (gWonNet is never made; the WON forms' boxes are built with the UI but only drawn
 //! on those forms): only the golden and the unit tests below run the events.
 
-use std::ffi::{c_long, c_ulong, c_void};
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 /// The host: `(op, a, b, c) -> result`.
@@ -506,11 +506,11 @@ static HOST_OR_JOIN_LAST: AtomicU64 = AtomicU64::new(0);
 static JOIN_ROOM_LAST: AtomicU64 = AtomicU64::new(0);
 static ROOMS_LAST_UPDATE: AtomicU64 = AtomicU64::new(0);
 
-fn last(t: &AtomicU64) -> c_ulong {
-    t.load(Ordering::Relaxed) as c_ulong
+fn last(t: &AtomicU64) -> u32 {
+    t.load(Ordering::Relaxed) as u32
 }
 
-fn set_last(t: &AtomicU64, v: c_ulong) {
+fn set_last(t: &AtomicU64, v: u32) {
     t.store(v as u64, Ordering::Relaxed);
 }
 
@@ -587,8 +587,8 @@ fn label_text(label: isize, s: &[u8]) {
 }
 
 fn selection(op: Op, list: isize) -> Option<isize> {
-    let mut sel: c_ulong = 0;
-    (h(op, list, &mut sel as *mut c_ulong as isize, 0) == 0).then_some(sel as isize)
+    let mut sel: u32 = 0;
+    (h(op, list, &mut sel as *mut u32 as isize, 0) == 0).then_some(sel as isize)
 }
 
 fn valid_name(s: &[u8]) -> bool {
@@ -650,8 +650,8 @@ fn wonnet() -> bool {
     h(Op::WonNetExists, 0, 0, 0) != 0
 }
 
-fn now() -> c_ulong {
-    h(Op::Time, 0, 0, 0) as c_ulong
+fn now() -> u32 {
+    h(Op::Time, 0, 0, 0) as u32
 }
 
 // ---- the game room (form 0x20)
@@ -978,8 +978,8 @@ fn ss_ok(form: isize) -> isize {
     if h(Op::ListHasSelection, list, 0, 0) == 0 {
         return 0;
     }
-    let mut sel: c_ulong = 0;
-    h(Op::ListSelection, list, &mut sel as *mut c_ulong as isize, 0);
+    let mut sel: u32 = 0;
+    h(Op::ListSelection, list, &mut sel as *mut u32 as isize, 0);
     if sel as usize >= count {
         return 0;
     }
@@ -1023,12 +1023,12 @@ fn stats_open(form: isize) -> isize {
 // ---- the boxes
 
 /// `(long)f` as x86's cvttss2si: truncation, and the integer indefinite (the type's minimum) for NaN or out of range.
-fn to_long(f: f32) -> c_long {
-    let (lo, hi) = (c_long::MIN as f32, -(c_long::MIN as f32));
+fn to_long(f: f32) -> i32 {
+    let (lo, hi) = (i32::MIN as f32, -(i32::MIN as f32));
     if f.is_nan() || f < lo || f >= hi {
-        c_long::MIN
+        i32::MIN
     } else {
-        f as c_long
+        f as i32
     }
 }
 
@@ -1087,11 +1087,11 @@ fn games_draw_text(b: isize) -> isize {
     let mut result = 0;
     let copied = h(Op::GamesCopiedOf, b, 0, 0);
     let mut rect = EeWonFrontRect::default();
-    let count = h(Op::GamesDrawCount, b, 0, 0) as c_ulong;
+    let count = h(Op::GamesDrawCount, b, 0, 0) as u32;
     for i in 0..count {
-        let height = h(Op::GamesLineHeight, b, 0, 0) as c_ulong;
+        let height = h(Op::GamesLineHeight, b, 0, 0) as u32;
         rect.top = rect_of(Op::GamesCopyRect, b).top + height.wrapping_mul(i) as f32;
-        rect.bottom = rect.top + h(Op::GamesLineHeight, b, 0, 0) as c_ulong as f32;
+        rect.bottom = rect.top + h(Op::GamesLineHeight, b, 0, 0) as u32 as f32;
         let ii = i as isize;
         let r = line::<EeWonFrontGamesFields>(Op::GamesLineGet, b, ii);
         if !r.mIsInProgress && r.mHumans != r.mPlayers {
@@ -1164,11 +1164,11 @@ fn rooms_draw_text(b: isize) -> isize {
     let mut result = 0;
     let copied = h(Op::RoomsCopiedOf, b, 0, 0);
     let mut rect = EeWonFrontRect::default();
-    let count = h(Op::RoomsDrawCount, b, 0, 0) as c_ulong;
+    let count = h(Op::RoomsDrawCount, b, 0, 0) as u32;
     for i in 0..count {
-        let height = h(Op::RoomsLineHeight, b, 0, 0) as c_ulong;
+        let height = h(Op::RoomsLineHeight, b, 0, 0) as u32;
         rect.top = rect_of(Op::RoomsCopyRect, b).top + height.wrapping_mul(i) as f32;
-        rect.bottom = rect.top + h(Op::RoomsLineHeight, b, 0, 0) as c_ulong as f32;
+        rect.bottom = rect.top + h(Op::RoomsLineHeight, b, 0, 0) as u32 as f32;
         let ii = i as isize;
         for j in 0..4 {
             let left = rect_of(Op::RoomsCopyRect, b).left;
@@ -1211,12 +1211,12 @@ fn line<'a, T>(op: Op, b: isize, i: isize) -> &'a T {
 }
 
 fn ld(v: isize) -> Vec<u8> {
-    (v as c_ulong as c_long).to_string().into_bytes()
+    (v as u32 as i32).to_string().into_bytes()
 }
 
 /// A percentage `count / games * 100`, clamped to 0..100, as `"%ld"` of its `(long)`.
 fn percent(count: isize, games: isize) -> Vec<u8> {
-    let p = count as c_ulong as f32 / games as c_ulong as f32 * 100.0;
+    let p = count as u32 as f32 / games as u32 as f32 * 100.0;
     // the original's `p < 0 ? 0 : p > 100 ? 100 : p` (NaN passes through, as there)
     let p = p.clamp(0.0, 100.0);
     to_long(p).to_string().into_bytes()
@@ -1231,11 +1231,11 @@ fn stat_draw_text(b: isize) -> isize {
     let mut result = 0;
     let t = h(Op::StatTextOf, b, 0, 0);
     let mut rect = EeWonFrontRect::default();
-    let mut i: c_ulong = 0;
+    let mut i: u32 = 0;
     while (i as usize) < h(Op::StatCopyCount, b, 0, 0) as usize {
-        let row = h(Op::StatRowHeight, b, 0, 0) as c_ulong;
+        let row = h(Op::StatRowHeight, b, 0, 0) as u32;
         rect.top = rect_of(Op::StatCopyRect, b).top + row.wrapping_mul(i) as f32;
-        rect.bottom = rect.top + h(Op::StatRowHeight, b, 0, 0) as c_ulong as f32 - 1.0;
+        rect.bottom = rect.top + h(Op::StatRowHeight, b, 0, 0) as u32 as f32 - 1.0;
         let ii = i as isize;
         let r = line::<EeWonFrontStatFields>(Op::StatLineGet, b, ii);
         for (j, offset) in WF_STAT_OFFSETS.iter().enumerate() {
@@ -1266,9 +1266,9 @@ fn stat_draw_text(b: isize) -> isize {
                         if seconds >= 3600 {
                             let hours = seconds / 3600;
                             let minutes = (seconds - hours * 3600) / 60;
-                            format!("{:02}h:{:02}m", hours as c_long, minutes as c_long).into_bytes()
+                            format!("{:02}h:{:02}m", hours as i32, minutes as i32).into_bytes()
                         } else {
-                            format!("00h:{:02}m", (seconds / 60) as c_long).into_bytes()
+                            format!("00h:{:02}m", (seconds / 60) as i32).into_bytes()
                         }
                     }
                 };
@@ -1294,8 +1294,8 @@ fn stat_refresh(b: isize) {
     (line.mNumGames, line.mL14, line.mL18, line.mL2C) = (464, 8888888, 492, -6);
     let name = cz(b"Joe Mamma II");
     h(Op::StatLineSetText, name.as_ptr() as isize, 0, 0);
-    let mut i: c_ulong = 0;
-    while (i as usize) < h(Op::StatLinesDisplayed, b, 0, 0) as c_ulong as usize {
+    let mut i: u32 = 0;
+    while (i as usize) < h(Op::StatLinesDisplayed, b, 0, 0) as u32 as usize {
         h(Op::StatAppendLine, b, 0, 0);
         i += 1;
     }
@@ -1309,7 +1309,7 @@ fn copy_data(base: Op, copy: Op, b: isize) -> isize {
 
 fn stat_copy_data(b: isize) -> isize {
     let r = h(Op::StatBaseCopyData, b, 0, 0);
-    if (h(Op::StatLinesDisplayed, b, 0, 0) as c_ulong) < 2 {
+    if (h(Op::StatLinesDisplayed, b, 0, 0) as u32) < 2 {
         h(Op::StatClearCopiedSelection, b, 0, 0);
     }
     r
@@ -1442,7 +1442,8 @@ pub fn ee_won_front_call(call_: EeWonFrontCall, obj: *mut c_void, a: isize) -> i
 }
 
 /// Resets the originals' statics (the driver, between its two sides' runs).
-pub fn ee_won_front_reset() {
+#[cfg(test)]
+pub(crate) fn ee_won_front_reset() {
     set_last(&HOST_OR_JOIN_LAST, 0);
     set_last(&JOIN_ROOM_LAST, 0);
     set_last(&ROOMS_LAST_UPDATE, 0);

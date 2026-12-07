@@ -36,7 +36,6 @@ pub fn roll_decay(roll: f32, tick_seconds: f32) -> f32 {
 
 /// What `Move`'s arithmetic gives: whether the unit moves (the push is past the stop distance), whether the move is
 /// past the move distance (the shuffle animation's test), the push's size per axis after the clamp, the new point.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsPush {
     pub moving: u8,
@@ -115,7 +114,6 @@ pub fn step_roll(store: &mut Store, reads: &mut Reads, id: u32, object: u64, mem
 }
 
 /// The members `step_push` reads from the record (the push velocities, the location's x and y).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsPushIn {
     pub push_x: f32,

@@ -99,12 +99,11 @@ fn a_scaled_font_is_smoothed_and_the_logical_one_not() {
 #[test]
 fn a_characters_width_is_its_one_unit_strings() {
     register();
-    let f = handles::insert(Mutex::new(EeWonPlatFont::new(b"Synth", 14, 0))) as *mut EeWonPlatFont;
+    let f = PlatFontRef::new(b"Synth", 14, 0);
     for ch in ['a', 'W', ' ', 'z'] {
-        assert_eq!(font_char_width(f, ch as i32), font_width(f, &wide(&ch.to_string())), "{ch}");
+        assert_eq!(f.char_width(ch as i32), f.width(&wide(&ch.to_string())), "{ch}");
     }
     // the original's `(wchar_t)inChar`: the int cut to a unit
     let big = 0x1_0000 + 'a' as i32;
-    assert_eq!(font_char_width(f, big), font_width(f, &[big as WChar]));
-    ee_won_plat_font_free(f);
+    assert_eq!(f.char_width(big), f.width(&[big as WChar]));
 }

@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 
-use crate::barobj::{EeWonBarCall as B, EeWonScrollbar};
+use crate::barobj::{BarRef, EeWonBarCall as B};
 use crate::compmem::{self, map_block};
 use crate::compobj::{host_world, EeWonComp as K};
 use crate::guihost::{ee_won_gui_event_type, EeWonGuiEvent, EeWonGuiField as F, EeWonGuiOp as Op};
@@ -32,7 +32,7 @@ struct Replay {
     comps: BTreeMap<isize, Comp>,
     areas: BTreeMap<isize, BTreeMap<u32, i32>>,
     area_scroller: BTreeMap<isize, isize>,
-    bars: BTreeMap<isize, *mut EeWonScrollbar>,
+    bars: BTreeMap<isize, BarRef>,
     events: BTreeMap<isize, (isize, isize)>,
     focus: bool,
     wheel: (isize, isize),
@@ -67,8 +67,8 @@ fn hex(w: &str) -> isize {
     u64::from_str_radix(w.trim(), 16).unwrap_or(0) as i64 as isize
 }
 
-fn bar_ptr(id: isize) -> *const EeWonScrollbar {
-    with(|r| r.bars.get(&id).copied().map_or(std::ptr::null(), |b| b as *const EeWonScrollbar))
+fn bar_ref(id: isize) -> Option<BarRef> {
+    with(|r| r.bars.get(&id).cloned())
 }
 
 fn scroller() -> *const EeWonScroller {
@@ -87,11 +87,10 @@ fn replay_host(comp: *mut c_void, op: Op, a: isize, b: isize, c: isize, _d: isiz
         Op::Comp if a == K::VSetEnabled as isize => {
             // a bar's own SetEnabled, another's the world's flag
             expect(&format!("{n} comp {a} {b:x} {c}"), false);
-            let p = bar_ptr(b);
-            if p.is_null() {
-                compmem::set_flags(b, 0x80, c == 0);
+            if let Some(p) = bar_ref(b) {
+                p.call(B::SetEnabled, c, 0, 0);
             } else {
-                crate::barobj::ee_won_bar_call(p, B::SetEnabled, c, 0, 0);
+                compmem::set_flags(b, 0x80, c == 0);
             }
             return 0;
         }
@@ -112,7 +111,7 @@ fn replay_host(comp: *mut c_void, op: Op, a: isize, b: isize, c: isize, _d: isiz
             }
             return 0;
         }
-        Op::BarOf => return bar_ptr(a) as isize,
+        Op::BarOf => return bar_ref(a).map_or(0, |b| b.id() as isize),
         Op::AreaGet => {
             return with(|r| r.areas.get(&a).and_then(|f| f.get(&(b as u32)).copied()).unwrap_or(0)) as isize
         }
@@ -128,9 +127,8 @@ fn replay_host(comp: *mut c_void, op: Op, a: isize, b: isize, c: isize, _d: isiz
             match op {
                 Op::AddChild => {
                     compmem::set_parent(a, me);
-                    let p = bar_ptr(a);
-                    if !p.is_null() {
-                        crate::barobj::ee_won_bar_call(p, B::AddedToParent, 0, 0, 0);
+                    if let Some(p) = bar_ref(a) {
+                        p.call(B::AddedToParent, 0, 0, 0);
                     }
                 }
                 Op::AreaAdjustPosition => {
@@ -250,18 +248,23 @@ fn replay(lines: &[String]) -> Option<String> {
             }),
             "bar" => {
                 let id = hex(ws[1]);
-                let bar = crate::barobj::ee_won_bar_new(id as *mut c_void, Some(replay_host), ws[2] == "1");
+                let bar = BarRef::new(id as *mut c_void, Some(replay_host), ws[2] == "1");
                 with(|r| r.bars.insert(id, bar));
             }
             "bar-part" => {
-                crate::barobj::ee_won_bar_call(bar_ptr(hex(ws[1])), B::SetPart, hex(ws[2]), hex(ws[3]), 0);
+                if let Some(b) = bar_ref(hex(ws[1])) {
+                    b.call(B::SetPart, hex(ws[2]), hex(ws[3]), 0);
+                }
             }
             "bar-pos" => {
-                crate::barobj::ee_won_bar_call(bar_ptr(hex(ws[1])), B::SetPosition, num(ws[2]) as isize, 0, 0);
+                if let Some(b) = bar_ref(hex(ws[1])) {
+                    b.call(B::SetPosition, num(ws[2]) as isize, 0, 0);
+                }
             }
             "bar-free" => {
                 if let Some(bar) = with(|r| r.bars.remove(&hex(ws[1]))) {
-                    crate::barobj::ee_won_bar_free(bar);
+                    bar.unregister();
+                    drop(bar);
                 }
             }
             "event" => with(|r| {
@@ -317,7 +320,8 @@ fn replay(lines: &[String]) -> Option<String> {
     drop(holder);
     let bars = with(|r| std::mem::take(&mut r.bars));
     for (_, bar) in bars {
-        crate::barobj::ee_won_bar_free(bar);
+        bar.unregister();
+        drop(bar);
     }
     REPLAY.with(|r| *r.borrow_mut() = None);
     f

@@ -7,6 +7,13 @@ use crate::cfgobject::{
     ee_won_cfgo_child_count, ee_won_cfgo_get_all_key_values, ee_won_cfgo_next_child, ee_won_cfgo_rewind,
 };
 
+unsafe extern "C" fn sink_vec(context: *mut c_void, bytes: *const u8, length: usize) {
+    let out = unsafe { &mut *(context as *mut Vec<u8>) };
+    if !bytes.is_null() && length > 0 {
+        out.extend_from_slice(unsafe { std::slice::from_raw_parts(bytes, length) });
+    }
+}
+
 fn file(name: &str, text: &str) -> Vec<u8> {
     let dir = std::env::temp_dir().join(format!("ee_titleobj_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

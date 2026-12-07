@@ -2,7 +2,6 @@
 //! class's lifetime, which every class's `Update` asks through `EECalamityClass::UpdateTimeAlive`.
 
 /// `EECalamityClass::UpdateTimeAlive`'s arithmetic: the new age and whether the lifetime is over (the update's 7).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeCalamityAge {
     pub time_alive: f32,

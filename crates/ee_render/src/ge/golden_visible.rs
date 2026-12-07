@@ -14,8 +14,6 @@
 // `c_ulong` is `u32` here but `u64` on LP64: the casts are needed there
 #![allow(clippy::unnecessary_cast, clippy::needless_range_loop)]
 
-use std::ffi::{c_long, c_ulong};
-
 use crate::ge::bitmap::{bitmap_corners, rhombus_corners, stretched_coords};
 use crate::ge::physical::model_visible;
 use crate::ge::terrain::{edge_planes, GeTerrainView, GeTmPoint, GeTmRow};
@@ -33,7 +31,7 @@ const POOL: u32 = 48;
 const SIDE: usize = 257;
 const MESHES: u32 = 40;
 const CAMS: u32 = 24;
-const SIZES: [c_long; 13] = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96];
+const SIZES: [i32; 13] = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96];
 
 struct Rng(u32);
 
@@ -158,7 +156,7 @@ fn unit_of(h: u32) -> f32 {
     (h >> 8) as f32 * (1.0 / 16777216.0)
 }
 
-fn noise(x: c_long, y: c_long, cell: c_long, seed: u32) -> f32 {
+fn noise(x: i32, y: i32, cell: i32, seed: u32) -> f32 {
     let cx = x / cell;
     let cy = y / cell;
     let fx = (x - cx * cell) as f32 / cell as f32;
@@ -183,57 +181,46 @@ fn id_of(h: usize) -> u32 {
 
 struct TextureSet {
     textures: Vec<usize>,
-    width: c_ulong,
-    height: c_ulong,
-    coverage: c_ulong,
+    width: u32,
+    height: u32,
+    coverage: u32,
 }
 
 /// The mesh the driver builds, with the members the plan reads.
 struct Mesh {
-    points: Vec<Vec<GeTmPoint>>,
-    tiles: Vec<Vec<GeTmTile>>,
-    point_rows: Vec<GeTmRow>,
-    tile_rows: Vec<GeTmRow>,
+    point_rows: Vec<GeTmRow<GeTmPoint>>,
+    tile_rows: Vec<GeTmRow<GeTmTile>>,
     planes: [Ge3DPlane; 4],
-    edges: [c_long; 4],
-    space_tile_count: c_ulong,
+    edges: [i32; 4],
+    space_tile_count: u32,
     sets: Vec<TextureSet>,
     cliffs: Vec<usize>,
-    water_grid: Vec<c_ulong>,
+    water_grid: Vec<u32>,
     water_material_count: usize,
     /// `mTerrainPolygons`' texture coordinates, which a skirt polygon leaves as they were.
     uv_slots: Vec<[[f32; 2]; 3]>,
 }
 
 impl Mesh {
-    fn flat(width: c_long, height: c_long) -> Mesh {
+    fn flat(width: i32, height: i32) -> Mesh {
         let layout = flat_mesh(width, height);
-        let tiles: Vec<Vec<GeTmTile>> =
-            layout.tile_rows.iter().map(|&(s, e)| vec![GeTmTile::default(); (e - s + 1) as usize]).collect();
-        let points: Vec<Vec<GeTmPoint>> = layout
+        let tile_rows: Vec<GeTmRow<GeTmTile>> = layout
+            .tile_rows
+            .iter()
+            .map(|&(s, e)| GeTmRow::new(s, vec![GeTmTile::default(); (e - s + 1) as usize]))
+            .collect();
+        let point_rows: Vec<GeTmRow<GeTmPoint>> = layout
             .point_rows
             .iter()
             .map(|&(s, e)| {
-                vec![GeTmPoint { z: 0.0, normal: std::ptr::null(), color_table_index: 0 }; (e - s + 1) as usize]
+                GeTmRow::new(
+                    s,
+                    vec![GeTmPoint { z: 0.0, normal: std::ptr::null(), color_table_index: 0 }; (e - s + 1) as usize],
+                )
             })
             .collect();
-        let tile_rows: Vec<GeTmRow> = layout
-            .tile_rows
-            .iter()
-            .zip(&tiles)
-            .map(|(&(s, e), t)| GeTmRow { start: s, count: e - s + 1, items: t.as_ptr() as *const u8 })
-            .collect();
-        let point_rows = layout
-            .point_rows
-            .iter()
-            .zip(&points)
-            .map(|(&(s, e), p)| GeTmRow { start: s, count: e - s + 1, items: p.as_ptr() as *const u8 })
-            .collect();
-        // SAFETY: at least one tile row
-        let planes = unsafe { edge_planes(tile_rows.as_ptr(), tile_rows.len() as c_ulong) };
+        let planes = edge_planes(&tile_rows);
         Mesh {
-            points,
-            tiles,
             point_rows,
             tile_rows,
             planes,
@@ -247,22 +234,17 @@ impl Mesh {
         }
     }
 
-    fn view(&self) -> GeTerrainView {
-        GeTerrainView {
-            point_rows: self.point_rows.as_ptr(),
-            tile_rows: self.tile_rows.as_ptr(),
-            tile_row_count: self.tile_rows.len() as c_ulong,
-            planes: self.planes.as_ptr(),
-        }
+    fn view(&self) -> GeTerrainView<'_> {
+        GeTerrainView { point_rows: &self.point_rows, tile_rows: &self.tile_rows, planes: &self.planes }
     }
 
-    fn tile(&mut self, x: c_long, y: c_long) -> &mut GeTmTile {
-        let start = self.tile_rows[y as usize].start;
-        &mut self.tiles[y as usize][(x as c_ulong - start) as usize]
+    fn tile(&mut self, x: i32, y: i32) -> &mut GeTmTile {
+        let row = &mut self.tile_rows[y as usize];
+        &mut row.items[(x as u32 - row.start) as usize]
     }
 
     /// `SetIsWater(x, y, true)`.
-    fn set_water(&mut self, x: c_long, y: c_long) {
+    fn set_water(&mut self, x: i32, y: i32) {
         if self.space_tile_count == 0 {
             let t = self.tile(x, y);
             t.water_info &= 0x80;
@@ -271,7 +253,7 @@ impl Mesh {
     }
 
     /// `SetIsSpace(x, y, true)`'s bit and count (the shorelines are recomputed by the driver's full pass).
-    fn set_space(&mut self, x: c_long, y: c_long) {
+    fn set_space(&mut self, x: i32, y: i32) {
         let t = self.tile(x, y);
         if t.water_info & 0x80 == 0 {
             t.water_info |= 0x80;
@@ -281,30 +263,30 @@ impl Mesh {
 
     /// `ComputeShorelines` over every tile, in row order.
     fn compute_shorelines(&mut self) {
-        let view = self.view();
         let space_map = self.space_tile_count > 0;
-        for y in 0..self.tile_rows.len() {
-            let row = self.tile_rows[y];
-            for i in 0..row.count as usize {
-                let x = row.start + i as c_ulong;
-                // SAFETY: a tile of the mesh
-                if let Some(bits) = unsafe { view.shoreline(space_map, x, y as c_ulong) } {
-                    let t = &mut self.tiles[y][i];
-                    t.water_info = (t.water_info & 0x80) | bits;
+        let mut updates = Vec::new();
+        {
+            let view = self.view();
+            for y in 0..self.tile_rows.len() {
+                let row = &self.tile_rows[y];
+                for i in 0..row.count as usize {
+                    let x = row.start + i as u32;
+                    if let Some(bits) = view.shoreline(space_map, x, y as u32) {
+                        updates.push((y, i, bits));
+                    }
                 }
             }
         }
+        for (y, i, bits) in updates {
+            let t = &mut self.tile_rows[y].items[i];
+            t.water_info = (t.water_info & 0x80) | bits;
+        }
     }
 
-    fn set_views(&self) -> Vec<GeTextureSetView> {
+    fn set_views(&self) -> Vec<GeTextureSetView<'_>> {
         self.sets
             .iter()
-            .map(|s| GeTextureSetView {
-                textures: s.textures.as_ptr(),
-                width: s.width,
-                height: s.height,
-                coverage: s.coverage,
-            })
+            .map(|s| GeTextureSetView { textures: &s.textures, width: s.width, height: s.height, coverage: s.coverage })
             .collect()
     }
 }
@@ -317,15 +299,15 @@ fn build_mesh(r: &mut Rng) -> (Mesh, u32) {
     let kind = r.next() % 4;
     let mut m = Mesh::flat(w, h);
     if kind != 0 {
-        let cell = (2 + r.next() % 6) as c_long;
+        let cell = (2 + r.next() % 6) as i32;
         let amp = r.r(2.0, 25.0);
         let base = r.r(-6.0, 4.0);
         let seed = r.next();
         for y in 0..m.point_rows.len() {
-            let row = m.point_rows[y];
-            for i in 0..row.count as usize {
-                let x = (row.start + i as c_ulong) as c_long;
-                m.points[y][i].z = base + amp * noise(x, y as c_long, cell, seed);
+            let start = m.point_rows[y].start;
+            for i in 0..m.point_rows[y].items.len() {
+                let x = (start + i as u32) as i32;
+                m.point_rows[y].items[i].z = base + amp * noise(x, y as i32, cell, seed);
             }
         }
     }
@@ -340,7 +322,7 @@ fn build_mesh(r: &mut Rng) -> (Mesh, u32) {
                 textures[(i * gh + j) as usize] = handle(r.next() % POOL);
             }
         }
-        m.sets.push(TextureSet { textures, width: gw as c_ulong, height: gh as c_ulong, coverage: cov as c_ulong });
+        m.sets.push(TextureSet { textures, width: gw as u32, height: gh as u32, coverage: cov as u32 });
     }
     {
         let gw = 1 + r.next() % 3;
@@ -352,24 +334,24 @@ fn build_mesh(r: &mut Rng) -> (Mesh, u32) {
                 textures[(i * gh + j) as usize] = handle(r.next() % POOL);
             }
         }
-        m.sets.push(TextureSet { textures, width: gw as c_ulong, height: gh as c_ulong, coverage: cov as c_ulong });
+        m.sets.push(TextureSet { textures, width: gw as u32, height: gh as u32, coverage: cov as u32 });
         m.water_material_count = (gw * gh) as usize;
         let _scale = r.r(0.5, 3.0);
-        m.water_grid = water_texture_indices((gh * gw) as c_long).into_iter().flatten().collect();
+        m.water_grid = water_texture_indices((gh * gw) as i32).into_iter().flatten().collect();
     }
     let mode = r.next() % 3;
-    let cell2 = (2 + r.next() % 5) as c_long;
+    let cell2 = (2 + r.next() % 5) as i32;
     let seed2 = r.next();
     let ida = r.next() % nsets;
     let idb = r.next() % nsets;
     for y in 0..m.tile_rows.len() {
-        let row = m.tile_rows[y];
-        for i in 0..row.count as usize {
-            let x = (row.start + i as c_ulong) as c_long;
+        let start = m.tile_rows[y].start;
+        for i in 0..m.tile_rows[y].items.len() {
+            let x = (start + i as u32) as i32;
             let id = if mode == 1 {
                 r.next() % nsets
             } else if mode == 2 {
-                if noise(x, y as c_long, cell2, seed2) > 0.5 {
+                if noise(x, y as i32, cell2, seed2) > 0.5 {
                     ida
                 } else {
                     idb
@@ -377,22 +359,22 @@ fn build_mesh(r: &mut Rng) -> (Mesh, u32) {
             } else {
                 0
             };
-            m.tiles[y][i].texture_set_id = id as u8;
+            m.tile_rows[y].items[i].texture_set_id = id as u8;
         }
     }
     if kind == 1 || kind == 2 {
         let fraction = r.r(0.1, 0.6);
-        let cell3 = (2 + r.next() % 5) as c_long;
+        let cell3 = (2 + r.next() % 5) as i32;
         let seed3 = r.next();
         for y in 0..m.tile_rows.len() {
-            let row = m.tile_rows[y];
-            for i in 0..row.count as usize {
-                let x = (row.start + i as c_ulong) as c_long;
-                if noise(x, y as c_long, cell3, seed3) < fraction {
+            let (start, count) = (m.tile_rows[y].start, m.tile_rows[y].count);
+            for i in 0..count as usize {
+                let x = (start + i as u32) as i32;
+                if noise(x, y as i32, cell3, seed3) < fraction {
                     if kind == 1 {
-                        m.set_water(x, y as c_long);
+                        m.set_water(x, y as i32);
                     } else {
-                        m.set_space(x, y as c_long);
+                        m.set_space(x, y as i32);
                     }
                 }
             }
@@ -413,7 +395,7 @@ fn rect(l: f32, t: f32, r: f32, b: f32) -> GeRectangle {
 /// The driver's `BuildViewport`: a camera aimed at a point of the mesh and its viewport; whether it is orthographic.
 fn build_viewport(r: &mut Rng, cam: u32, m: &Mesh) -> (GeTransformation, GeViewport, bool) {
     let ty = r.next() % m.tile_rows.len() as u32;
-    let row = m.tile_rows[ty as usize];
+    let row = &m.tile_rows[ty as usize];
     let tx = row.start as u32 + r.next() % row.count as u32;
     let tz = r.r(-2.0, 12.0);
     let yaw = r.r(0.0, 6.2831853);
@@ -445,8 +427,8 @@ fn build_viewport(r: &mut Rng, cam: u32, m: &Mesh) -> (GeTransformation, GeViewp
         1 => rect(0.0, 0.0, 640.0, 480.0),
         _ => rect(128.0, 64.0, 896.0, 704.0),
     };
-    let ow = (50 + r.next() % 850) as c_long;
-    let oh = (50 + r.next() % 850) as c_long;
+    let ow = (50 + r.next() % 850) as i32;
+    let oh = (50 + r.next() % 850) as i32;
     let ortho_rect = rect((-ow / 2) as f32, (-oh / 2) as f32, (ow / 2) as f32, (oh / 2) as f32);
     (t, GeViewport::new(view, ortho_rect, t, front, rear, fov), ortho)
 }
@@ -649,8 +631,8 @@ fn the_visible_terrain_the_viewport_and_the_model_test_match_the_cpp() {
                 let which = r.next() % 6;
                 let a = r.r(0.05, 2.0);
                 let b = r.r(0.5, 200.0);
-                let rw = (100 + r.next() % 900) as c_long;
-                let rh = (100 + r.next() % 700) as c_long;
+                let rw = (100 + r.next() % 900) as i32;
+                let rh = (100 + r.next() % 700) as i32;
                 let rectangle = rect(0.0, 0.0, rw as f32, rh as f32);
                 match which {
                     0 => copy.set_view_rectangle(&rectangle),
@@ -678,21 +660,17 @@ fn the_visible_terrain_the_viewport_and_the_model_test_match_the_cpp() {
                 let sets = mesh.set_views();
                 let input = GeVisibleInput {
                     view: mesh.view(),
-                    point_row_count: mesh.point_rows.len() as c_ulong,
                     left_edge: mesh.edges[0],
                     top_edge: mesh.edges[1],
                     right_edge: mesh.edges[2],
                     bottom_edge: mesh.edges[3],
                     space_tile_count: mesh.space_tile_count,
-                    texture_sets: sets.as_ptr(),
-                    texture_set_count: sets.len(),
-                    space_cliff_textures: mesh.cliffs.as_ptr(),
-                    space_cliff_texture_count: mesh.cliffs.len(),
-                    water_texture_indices: mesh.water_grid.as_ptr(),
-                    side: SIDE as c_ulong,
+                    texture_sets: &sets,
+                    space_cliff_textures: &mesh.cliffs,
+                    water_texture_indices: &mesh.water_grid,
+                    side: SIDE as u32,
                 };
-                // SAFETY: the input describes this test's mesh
-                let plan = unsafe { update_visible_terrain(&input, &viewport, ortho) };
+                let plan = update_visible_terrain(&input, &viewport, ortho);
                 seen_cliffs += plan.cliff_points.len();
                 vis.iu(m);
                 vis.iu(c);
@@ -810,9 +788,9 @@ fn the_visible_terrain_the_viewport_and_the_model_test_match_the_cpp() {
             &rect(tl, tt, tr, tb),
             &rect(sl, stp, sr, sb),
             &rect(dl, dt, dr, db),
-            w as c_ulong,
-            h as c_ulong,
-            drop as c_ulong,
+            w as u32,
+            h as u32,
+            drop as u32,
         );
         st.iu(w);
         st.iu(h);

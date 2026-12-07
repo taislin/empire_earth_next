@@ -219,7 +219,7 @@ impl<'t> ViewHidden<'t> {
     }
     fn unit(&self, unit: u64) -> Option<UnitView<'t>> {
         // SAFETY: the walk's handles are live units: the caller's, the tiles' nodes' and their pointer members
-        unsafe { UnitView::of(self.t, unit) }
+        crate::units::rec::unit_view(self.t, unit)
     }
     /// What the walk reads of `unit` itself.
     pub fn me(&self, unit: u64) -> Option<HiddenSelf> {
@@ -232,10 +232,10 @@ impl<'t> ViewHidden<'t> {
             ..HiddenSelf::default()
         };
         if me.complex {
-            let c = u.complex();
-            me.can_be_hidden = crate::world_field!(c, mCanBeHidden);
+            let c = u.complex_fields();
+            me.can_be_hidden = c.mCanBeHidden;
             me.cloaked = u.cloakable() && u.cloaked();
-            me.foundation = crate::world_field!(c, mIsFoundation);
+            me.foundation = c.mIsFoundation;
             me.next_part = u.next_part_handle();
             let local = self.world.and_then(|w| w.current_player());
             me.seen_by_local = match (local, u.player()) {
@@ -271,14 +271,15 @@ impl HiddenHost for ViewHidden<'_> {
         if u.is_unit() {
             f.complex = u.complex_unit_handle();
             if let Some(c) = u.class() {
-                f.obstacle = crate::world_field!(c.fields(), mIsObstacle);
-                f.projectile = crate::world_field!(c.fields(), mIsProjectile);
-                f.max_velocity = crate::world_field!(c.fields(), mMaxVelocity);
+                let cf = &c.unit_class().fields;
+                f.obstacle = cf.mIsObstacle;
+                f.projectile = cf.mIsProjectile;
+                f.max_velocity = cf.mMaxVelocity;
                 f.category = c.category();
             }
         }
         if u.is_complex() {
-            f.can_be_hidden = crate::world_field!(u.complex(), mCanBeHidden);
+            f.can_be_hidden = u.complex_fields().mCanBeHidden;
             f.next_part = u.next_part_handle();
         }
         f
@@ -287,12 +288,7 @@ impl HiddenHost for ViewHidden<'_> {
         self.unit(unit).map_or(0, |u| u.hidden_flags())
     }
     fn set_flags(&mut self, unit: u64, flags: u8) {
-        if let Some(u) = self.unit(unit) {
-            let at = u.fields().ptr() as *mut crate::world::unit_fields::EeUnitsUnitFields;
-            // SAFETY: a live unit's own record member, written on the thread that holds the world (the caller's
-            // token): the original's write of `mHiddenFlags`
-            unsafe { std::ptr::addr_of_mut!((*at).mHiddenFlags).write(flags) };
-        }
+        crate::units::rec::with_unit_mut(unit, |u| u.unit.mHiddenFlags = flags);
     }
 }
 
@@ -311,10 +307,8 @@ pub fn update_hidden_view(t: &WorldRead, unit: u64) -> bool {
 ///
 /// # Safety
 /// `unit` is a live unit; the caller holds the world (the simulation thread, or the renderer's read).
-pub unsafe fn ee_units_update_hidden(unit: u64) -> bool {
-    // SAFETY: the caller's contract
-    let t = unsafe { WorldRead::begin() };
-    update_hidden_view(&t, unit)
+pub fn ee_units_update_hidden(unit: u64) -> bool {
+    crate::units::goal_obj::with_world_read(|t| update_hidden_view(t, unit))
 }
 
 #[cfg(test)]

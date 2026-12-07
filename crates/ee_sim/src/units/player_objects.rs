@@ -18,114 +18,238 @@ use crate::world::unit_fields::{
     EeCxxComputerPlayer, EeCxxGroup, EeCxxRtsUnit, EeCxxSelectedGroup, EeCxxUnit, EeCxxUnitClassUpgrade, EeCxxUnitSet,
 };
 use ee_base::math::types::GeColor;
-use ee_base::ustring::{EeUStringObj, EeUWideStringObj};
+use ee_base::ustring::{EeUString, EeUStringObj, EeUWideString, EeUWideStringObj};
 
 /// The saved (hot-key) groups: one per digit key and the extra ones (`mGroups`)
 pub const EE_UNITS_PLAYER_HOT_KEY_GROUPS: usize = 20;
 /// The air traffic controls, one per airport kind (`mAirTraffic`, indexed by a class's `mAirTrafficType - 1`)
 pub const EE_UNITS_PLAYER_AIR_TRAFFIC: usize = 4;
 
-/// `EEPlayer`'s plain pointer members (their C++ names, types and order).
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) use crate::world::unit_class_fields::define_opaque_handle as define_player_handle;
+
+define_player_handle! {
+    /// Opaque handle to a player's linked `EEUnit` (`mFirstUnit`, `mLastUnit`).
+    UnitPtrHandle => EeCxxUnit;
+    /// Opaque handle to `EeUnitsPlayerLists`.
+    PlayerListsHandle => EeUnitsPlayerLists;
+    /// Opaque handle to `EeUnitsPlayerGroups`.
+    PlayerGroupsHandle => EeUnitsPlayerGroups;
+    /// Opaque handle to a player hot-key `EEGroup`.
+    GroupHandle => EeCxxGroup;
+    /// Opaque handle to a `EEComputerPlayer`.
+    ComputerPlayerHandle => EeCxxComputerPlayer;
+    /// Opaque handle to a human `EEPlayer`.
+    HumanPlayerHandle => EeCxxPlayer;
+    /// Opaque handle to a `EESelectedGroup`.
+    SelectedGroupHandle => EeCxxSelectedGroup;
+    /// Opaque handle to a `EEUnitSet`.
+    UnitSetHandle => EeCxxUnitSet;
+    /// Opaque handle to an `EeUnitsAtc`.
+    AtcHandle => EeUnitsAtc;
+    /// Opaque handle to a `EETechTree`.
+    TechTreeHandle => EeCxxTechTree;
+    /// Opaque handle to an `RTSUnit` (`mViewedUnit`, `mSelectedViewedUnit`).
+    RtsUnitHandle => EeCxxRtsUnit;
+    /// Opaque handle to the player's `mUnitClassUpgrades` array.
+    UnitClassUpgradesHandle => *mut EeCxxUnitClassUpgrade;
+    /// `Send`-safe transparent handle to a `UString` record (same layout as [`EeUStringObj`]).
+    UStringHandle => EeUString;
+    /// `Send`-safe transparent handle to a `UWideString` record (same layout as [`EeUWideStringObj`]).
+    UWideStringHandle => EeUWideString;
+}
+
+impl UStringHandle {
+    /// Null (unallocated) handle.
+    #[inline]
+    pub const fn null() -> Self {
+        Self::NONE
+    }
+
+    /// Builds a temporary [`EeUStringObj`] view (same pointer, no ownership change).
+    #[inline]
+    pub fn as_obj(self) -> EeUStringObj {
+        EeUStringObj { rec: self.as_ptr() }
+    }
+
+    /// `GetLength()`.
+    #[inline]
+    pub fn length(self) -> u32 {
+        self.as_obj().length()
+    }
+
+    /// Copies the text bytes up to the NUL terminator (empty for a NULL handle).
+    #[inline]
+    pub fn bytes_vec(self) -> Vec<u8> {
+        self.as_obj().bytes().to_vec()
+    }
+
+    /// Runs `f` with a shared reference to the underlying record, if non-null.
+    #[inline]
+    pub fn with_record<R>(self, f: impl FnOnce(&EeUString) -> R) -> Option<R> {
+        self.as_obj().as_record().map(f)
+    }
+
+    /// Runs `f` with a mutable reference to the underlying record, if non-null.
+    #[inline]
+    pub fn with_record_mut<R>(&mut self, f: impl FnOnce(&mut EeUString) -> R) -> Option<R> {
+        self.as_obj().as_record_mut().map(f)
+    }
+
+    /// Assigns a Rust `&str` if the handle is non-null.
+    #[inline]
+    pub fn assign_str(&mut self, source: &str) {
+        self.as_obj().assign_str(source);
+    }
+}
+
+impl UWideStringHandle {
+    /// Null (unallocated) handle.
+    #[inline]
+    pub const fn null() -> Self {
+        Self::NONE
+    }
+
+    /// Builds a temporary [`EeUWideStringObj`] view (same pointer, no ownership change).
+    #[inline]
+    pub fn as_obj(self) -> EeUWideStringObj {
+        EeUWideStringObj { rec: self.as_ptr() }
+    }
+
+    /// `GetLength()`.
+    #[inline]
+    pub fn length(self) -> u32 {
+        self.as_obj().length()
+    }
+
+    /// Copies the text bytes up to the NUL terminator (empty for a NULL handle).
+    #[inline]
+    pub fn bytes_vec(self) -> Vec<u8> {
+        self.as_obj().bytes().to_vec()
+    }
+
+    /// Runs `f` with a shared reference to the underlying record, if non-null.
+    #[inline]
+    pub fn with_record<R>(self, f: impl FnOnce(&EeUWideString) -> R) -> Option<R> {
+        self.as_obj().as_record().map(f)
+    }
+
+    /// Runs `f` with a mutable reference to the underlying record, if non-null.
+    #[inline]
+    pub fn with_record_mut<R>(&mut self, f: impl FnOnce(&mut EeUWideString) -> R) -> Option<R> {
+        self.as_obj().as_record_mut().map(f)
+    }
+
+    /// `operator=(const UWideString&)`.
+    #[inline]
+    pub fn assign(&mut self, src: &Self) {
+        self.as_obj().assign(&src.as_obj());
+    }
+
+    /// Assigns a Rust `&str` if the handle is non-null.
+    #[inline]
+    pub fn assign_str(&mut self, source: &str) {
+        self.as_obj().assign_str(source);
+    }
+
+    /// Assigns a byte slice if the handle is non-null.
+    #[inline]
+    pub fn assign_bytes(&mut self, source: &[u8]) {
+        self.as_obj().assign_bytes(source);
+    }
+}
+
+/// `EEPlayer`'s plain handle members.
+#[derive(Clone, Debug, PartialEq)]
 pub struct EeUnitsPlayerObjects {
     /// its units, linked through `RTSUnit::mNext` (`RTSPlayer::RemoveKilledUnits` fixes both ends)
-    pub mFirstUnit: *mut EeCxxUnit,
-    pub mLastUnit: *mut EeCxxUnit,
+    pub mFirstUnit: UnitPtrHandle,
+    pub mLastUnit: UnitPtrHandle,
     /// the private lists (player_lists.rs; made by the constructors, freed by the destructor)
-    pub mLists: *mut EeUnitsPlayerLists,
+    pub mLists: PlayerListsHandle,
     /// the running, pending and finished groups (group_obj.rs; made by the constructors, freed by the destructor)
-    pub mGroupLists: *mut EeUnitsPlayerGroups,
+    pub mGroupLists: PlayerGroupsHandle,
     /// the saved (hot-key) groups, indexed by a byte
-    pub mGroups: [*mut EeCxxGroup; EE_UNITS_PLAYER_HOT_KEY_GROUPS],
+    pub mGroups: [GroupHandle; EE_UNITS_PLAYER_HOT_KEY_GROUPS],
     /// non-null for a computer player (its `EEComputerPlayer`), for a human player (itself; player/tech round 9:
     /// EEHumanPlayer is folded into EEPlayer)
-    pub mComputerPlayer: *mut EeCxxComputerPlayer,
-    pub mHumanPlayer: *mut EeCxxPlayer,
+    pub mComputerPlayer: ComputerPlayerHandle,
+    pub mHumanPlayer: HumanPlayerHandle,
     /// the selection the messages act on, the selected group
-    pub mActiveGroup: *mut EeCxxSelectedGroup,
-    pub mSelectedGroup: *mut EeCxxSelectedGroup,
+    pub mActiveGroup: SelectedGroupHandle,
+    pub mSelectedGroup: SelectedGroupHandle,
     /// the unit types its healing heals (`ComputeLoadDistance`)
-    pub mHealedUnitSet: *mut EeCxxUnitSet,
+    pub mHealedUnitSet: UnitSetHandle,
     /// the air traffic controls (atc.rs)
-    pub mAirTraffic: [*mut EeUnitsAtc; EE_UNITS_PLAYER_AIR_TRAFFIC],
+    pub mAirTraffic: [AtcHandle; EE_UNITS_PLAYER_AIR_TRAFFIC],
     /// its tech tree
-    pub mTechnologies: *mut EeCxxTechTree,
+    pub mTechnologies: TechTreeHandle,
     /// the unit the interface views, and the selected one (referenced)
-    pub mViewedUnit: *mut EeCxxRtsUnit,
-    pub mSelectedViewedUnit: *mut EeCxxRtsUnit,
+    pub mViewedUnit: RtsUnitHandle,
+    pub mSelectedViewedUnit: RtsUnitHandle,
     /// the player's colour (saved; `SetColor`), and its shade (0.6 of it): `GEColor`s, (1, 1, 1) as constructed
     pub mColor: GeColor,
     pub mShadeColor: GeColor,
-    /// one stats object per unit class (`mUnitClassUpgrades[i]`, `EEUnitClassUpgrade*`; was a `std::vector`): a
-    /// Rust-owned array of `mUnitClassUpgradeCount` (player_upgrades.rs: resized by `Reset`, freed by the destroy)
-    pub mUnitClassUpgrades: *mut *mut EeCxxUnitClassUpgrade,
-    pub mUnitClassUpgradeCount: usize,
+    /// one stats object per unit class (`mUnitClassUpgrades[i]`, `EEUnitClassUpgrade*`; was a `std::vector`),
+    /// resized by `Reset` and cleared on destroy.
+    pub upgrades: Vec<u64>,
 }
 
 /// `GEColor()`: (1, 1, 1)
 const WHITE: GeColor = GeColor { red: 1.0, green: 1.0, blue: 1.0 };
 
 impl Default for EeUnitsPlayerObjects {
-    /// every pointer null, the colours white (the constructors' state before `Reset`)
+    /// every handle null, the colours white (the constructors' state before `Reset`)
     fn default() -> Self {
-        use std::ptr::null_mut as null;
         EeUnitsPlayerObjects {
-            mFirstUnit: null(),
-            mLastUnit: null(),
-            mLists: null(),
-            mGroupLists: null(),
-            mGroups: [std::ptr::null_mut(); EE_UNITS_PLAYER_HOT_KEY_GROUPS],
-            mComputerPlayer: null(),
-            mHumanPlayer: null(),
-            mActiveGroup: null(),
-            mSelectedGroup: null(),
-            mHealedUnitSet: null(),
-            mAirTraffic: [std::ptr::null_mut(); EE_UNITS_PLAYER_AIR_TRAFFIC],
-            mTechnologies: null(),
-            mViewedUnit: null(),
-            mSelectedViewedUnit: null(),
+            mFirstUnit: UnitPtrHandle::NONE,
+            mLastUnit: UnitPtrHandle::NONE,
+            mLists: PlayerListsHandle::NONE,
+            mGroupLists: PlayerGroupsHandle::NONE,
+            mGroups: [GroupHandle::NONE; EE_UNITS_PLAYER_HOT_KEY_GROUPS],
+            mComputerPlayer: ComputerPlayerHandle::NONE,
+            mHumanPlayer: HumanPlayerHandle::NONE,
+            mActiveGroup: SelectedGroupHandle::NONE,
+            mSelectedGroup: SelectedGroupHandle::NONE,
+            mHealedUnitSet: UnitSetHandle::NONE,
+            mAirTraffic: [AtcHandle::NONE; EE_UNITS_PLAYER_AIR_TRAFFIC],
+            mTechnologies: TechTreeHandle::NONE,
+            mViewedUnit: RtsUnitHandle::NONE,
+            mSelectedViewedUnit: RtsUnitHandle::NONE,
             mColor: WHITE,
             mShadeColor: WHITE,
-            mUnitClassUpgrades: std::ptr::null_mut(),
-            mUnitClassUpgradeCount: 0,
+            upgrades: Vec::new(),
         }
     }
 }
 
-/// `EEPlayer`'s two strings (player/tech round 7; were C++ members after the unit hash and the statistics): the fifth
-/// record base of `class EEPlayer`. records.h declares them as the C++ classes (`UWideString mName`, `UString
-/// mCivilizationFile`: handles over Rust-owned records, xtask split.rs `CPP_VALUES`), whose constructors and
-/// destructors run as the class's base does; Rust reads them as the handles.
+/// `EEPlayer`'s strings (player/tech round 7).
 #[repr(C)]
 #[derive(Debug)]
 pub struct EeUnitsPlayerNames {
     /// the player's name (saved; the chat log compares senders with it)
-    pub mName: EeUWideStringObj,
+    pub mName: UWideStringHandle,
     /// the civilization file it plays (saved)
-    pub mCivilizationFile: EeUStringObj,
+    pub mCivilizationFile: UStringHandle,
     /// a human player's own name ("" as made; was EEHumanPlayer's member: the network's player name)
-    pub mHumanName: EeUWideStringObj,
+    pub mHumanName: UWideStringHandle,
 }
 
 impl Default for EeUnitsPlayerNames {
-    /// null handles (no text: the test fakes' state; the C++ constructors make the records)
+    /// null handles (no text: the test fakes' state; the constructors make the records)
     fn default() -> Self {
         EeUnitsPlayerNames {
-            mName: EeUWideStringObj { rec: std::ptr::null_mut() },
-            mCivilizationFile: EeUStringObj { rec: std::ptr::null_mut() },
-            mHumanName: EeUWideStringObj { rec: std::ptr::null_mut() },
+            mName: UWideStringHandle::null(),
+            mCivilizationFile: UStringHandle::null(),
+            mHumanName: UWideStringHandle::null(),
         }
     }
 }
 
-/// `RTSUnitBucket`: the first unit of the bucket's chain and its count (ee_game rts units.rs; player/tech round 8:
-/// here, for [`EePlayerHead`]).
-#[repr(C)]
+/// `RTSUnitBucket`: the first unit of the bucket's chain and its count.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EeRtsUnitBucket {
     pub first: usize,
-    pub count: std::ffi::c_ulong,
+    pub count: u32,
 }
 
 /// `EEPlayer::mUnitBuckets`: the units whose id & 0x7f is the bucket's index (a head's member type: one name).
@@ -173,13 +297,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_head_holds_the_bases_in_order_after_the_kind() {
-        let w = size_of::<usize>();
-        assert_eq!(std::mem::offset_of!(EePlayerHead, rts), w);
-        assert!(std::mem::offset_of!(EePlayerHead, saved) >= w + size_of::<EeUnitsRtsPlayerFields>());
-        assert_eq!(std::mem::offset_of!(EeUnitsPlayerObjects, mColor), 36 * w);
+    fn default_player_objects_have_white_colors() {
+        let o = EeUnitsPlayerObjects::default();
+        assert_eq!(o.mColor, WHITE);
+        assert_eq!(o.mShadeColor, WHITE);
+        assert!(o.mFirstUnit.is_null());
+        assert!(o.mComputerPlayer.is_null());
     }
-
-    use crate::world::player_fields::EeUnitsRtsPlayerFields;
-    use std::mem::size_of;
 }

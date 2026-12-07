@@ -26,7 +26,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use crate::auth::{AuthBlock, Body, Kind};
 use crate::blowfish::Blowfish;
 use crate::elgamal::ElGamal;
-use crate::ffi::{EE_WON_AUTH_CERTIFICATE, EE_WON_AUTH_CERTIFICATE2, EE_WON_AUTH_PUB_KEY_BLOCK};
 use crate::peerauth::{self, EeWonAuthSession, EeWonPeerState, Outcome, PeerEnv};
 
 /// `time(NULL)`.
@@ -340,13 +339,6 @@ fn held(o: Option<&EeWonAuthObj>) -> Option<&Held> {
     o.map(|o| &o.0)
 }
 
-fn cert_of(o: Option<&EeWonAuthObj>) -> Option<Arc<Cert>> {
-    match held(o) {
-        Some(Held::Cert(c)) => Some(c.clone()),
-        _ => None,
-    }
-}
-
 /// The peer data an object holds (none for none or a certificate).
 pub(crate) fn peer_of(o: Option<&EeWonAuthObj>) -> Option<Arc<PeerData>> {
     match held(o) {
@@ -375,44 +367,6 @@ pub(crate) unsafe fn take_peer(o: *mut EeWonAuthObj) -> Option<Arc<PeerData>> {
     let p = peer_of(unsafe { o.as_ref() });
     unsafe { ee_won_authobj_free(o) };
     p
-}
-
-/// `new AuthCertificate(data, len)` (`EE_WON_AUTH_CERTIFICATE`), `Auth2Certificate` or `AuthPubKeyBlock`; another
-/// kind is the base block.
-pub fn ee_won_cert_new(kind: u32, data: &[u8]) -> *mut EeWonAuthObj {
-    let kind = match kind {
-        EE_WON_AUTH_CERTIFICATE => Kind::Certificate,
-        EE_WON_AUTH_CERTIFICATE2 => Kind::Certificate2,
-        EE_WON_AUTH_PUB_KEY_BLOCK => Kind::PubKeyBlock,
-        _ => Kind::Base,
-    };
-    obj(Held::Cert(Arc::new(Cert::new(kind, data))))
-}
-
-/// `new AuthPeerData(keyBlock)` (none: a new empty block).
-pub fn ee_won_peer_new_empty(block: Option<&EeWonAuthObj>) -> *mut EeWonAuthObj {
-    obj(Held::Peer(Arc::new(PeerData::empty(cert_of(block)))))
-}
-
-/// `new AuthPeerData(certificate, keyBlock, key, delta, certificate2)` (the key copied).
-pub fn ee_won_peer_new(
-    cert: Option<&EeWonAuthObj>,
-    block: Option<&EeWonAuthObj>,
-    key: &ElGamal,
-    delta: i64,
-    cert2: Option<&EeWonAuthObj>,
-) -> *mut EeWonAuthObj {
-    let p =
-        PeerData { cert: cert_of(cert), cert2: cert_of(cert2), block: cert_of(block), private_key: key.clone(), delta };
-    obj(Held::Peer(Arc::new(p)))
-}
-
-/// Another reference to the same object.
-pub fn ee_won_authobj_clone(o: &EeWonAuthObj) -> *mut EeWonAuthObj {
-    match &o.0 {
-        Held::Cert(c) => obj(Held::Cert(c.clone())),
-        Held::Peer(p) => obj(Held::Peer(p.clone())),
-    }
 }
 
 /// Drops a reference (null: nothing).
@@ -540,26 +494,6 @@ pub fn ee_won_authobj_get(o: &EeWonAuthObj, which: i32) -> *mut EeWonAuthObj {
     c.map_or(std::ptr::null_mut(), |c| obj(Held::Cert(c)))
 }
 
-/// A key block's (or peer data's) `Verify(other)`.
-pub fn ee_won_authobj_verify(o: Option<&EeWonAuthObj>, other: Option<&EeWonAuthObj>) -> bool {
-    let Some(other) = cert_of(other) else { return false };
-    match held(o) {
-        Some(Held::Cert(k)) => k.verify(&other),
-        Some(Held::Peer(p)) => p.verify(&other),
-        None => false,
-    }
-}
-
-/// `IsValidAndVerified(key)`.
-pub fn ee_won_authobj_verified_by(o: Option<&EeWonAuthObj>, key: &ElGamal) -> bool {
-    cert_of(o).is_some_and(|c| c.is_valid_and_verified(key))
-}
-
-/// The first key's `Encrypt(data)`; none when it gives NULL.
-pub fn ee_won_authobj_encrypt(o: Option<&EeWonAuthObj>, data: &[u8]) -> Option<Vec<u8>> {
-    cert_of(o).and_then(|c| c.encrypt(data))
-}
-
 /// `PeerAuthClient` (`server` false) or `PeerAuthServer`; free with [`ee_won_peerauth_free`].
 pub struct EeWonPeerAuth(Mutex<PeerAuth>);
 
@@ -619,27 +553,6 @@ pub(crate) fn other_num(s: &PeerAuth, which: i32, a: i64, b: i64, c: i64) -> i64
         }
         _ => 0,
     }
-}
-
-/// `Start(peer, type, lfs)`: the client's request (none when it sends nothing).
-pub fn ee_won_peerauth_start(
-    p: &EeWonPeerAuth,
-    peer: Option<&EeWonAuthObj>,
-    auth_type: i32,
-    lfs: u8,
-) -> Option<Vec<u8>> {
-    let peer = peer_of(peer);
-    lock(&p.0).start(peer, auth_type, lfs, unix_now())
-}
-
-/// `HandleRecvMsg`: the status and the out message, when there is one.
-pub fn ee_won_peerauth_recv(p: &EeWonPeerAuth, data: &[u8]) -> (i32, Option<Vec<u8>>) {
-    lock(&p.0).recv(data, unix_now())
-}
-
-/// The session the last step made (the caller owns it, an `AuthSession`'s), or none.
-pub fn ee_won_peerauth_take_session(p: &EeWonPeerAuth) -> Option<Box<EeWonAuthSession>> {
-    lock(&p.0).session.take().map(Box::new)
 }
 
 #[cfg(test)]

@@ -14,12 +14,12 @@
 //! subclass's record is the object's [`Sub`] (R6 ui round 12: the check box, radio button and tri-state box in
 //! `checkobj.rs`, the scroll arrow, blinking and scalable buttons in `variantobj.rs`).
 
-use core::ffi::{c_long, c_ulong, c_void};
+use core::ffi::c_void;
 
 use crate::button::{
     self, ButtonFields, ButtonHost, ButtonState, Key, UiColor, STATE_FOCUSED, STATE_NORMAL, STATE_PRESSED,
 };
-use crate::handles::{HandleTable, SyncCell};
+use crate::obj::SyncCell;
 use crate::obj::{read_buf, write_buf, EeUiHostFn, EeUiOp as Op, Host};
 use crate::rect::{UiPoint, UiRect};
 
@@ -281,14 +281,14 @@ unsafe impl Send for EeUiButton {}
 // SAFETY: all mutable state inside `EeUiButton` is behind `SyncCell` (`Mutex`).
 unsafe impl Sync for EeUiButton {}
 
-static BUTTONS: HandleTable<EeUiButton> = HandleTable::new();
+/// Typed shared reference to a [`EeUiButton`].
+pub type ButtonRef = std::sync::Arc<EeUiButton>;
 
-pub(crate) fn get_button(button: *const EeUiButton) -> Option<std::sync::Arc<EeUiButton>> {
-    BUTTONS.get(button)
-}
-
-pub(crate) fn is_radio(button: *const EeUiButton) -> bool {
-    BUTTONS.get(button).is_some_and(|b| matches!(*b.sub.borrow(), Sub::Radio(_)))
+impl EeUiButton {
+    /// Whether this button is a `UIRadioButton`.
+    pub(crate) fn is_radio(&self) -> bool {
+        matches!(*self.sub.borrow(), Sub::Radio(_))
+    }
 }
 
 /// The button as round 3's state machine sees it: the record copied in and out around every op, and a `SetText`'s
@@ -314,26 +314,26 @@ impl ButtonHost for Btn<'_> {
         let f = *self.o.f.borrow();
         ButtonState {
             f,
-            border_type: self.op(Op::BorderType, 0) as c_ulong,
+            border_type: self.op(Op::BorderType, 0) as u32,
             rect: self.o.host.rect(),
-            border: self.op(Op::BorderThickness, 0) as c_ulong,
-            index: self.op(Op::Index, 0) as c_ulong,
+            border: self.op(Op::BorderThickness, 0) as u32,
+            index: self.op(Op::Index, 0) as u32,
         }
     }
     fn store(&mut self, s: &ButtonState) {
         *self.o.f.borrow_mut() = s.f;
         // the C++ wrote mBorderType every time; only a change is visible
-        if self.op(Op::BorderType, 0) as c_ulong != s.border_type {
+        if self.op(Op::BorderType, 0) as u32 != s.border_type {
             self.op(Op::SetBorderType, s.border_type as isize);
         }
     }
-    fn tab_stop(&self) -> c_ulong {
-        self.op(Op::TabStop, 0) as c_ulong
+    fn tab_stop(&self) -> u32 {
+        self.op(Op::TabStop, 0) as u32
     }
     fn tabbing_on(&self) -> bool {
         self.op(Op::TabbingOn, 0) != 0
     }
-    fn set_tab_stop(&mut self, index: c_ulong) {
+    fn set_tab_stop(&mut self, index: u32) {
         self.op(Op::SetTabStop, index as isize);
     }
     fn tabable(&self) -> bool {
@@ -342,7 +342,7 @@ impl ButtonHost for Btn<'_> {
     fn set_dirty(&mut self) {
         self.op(Op::SetDirty, 1);
     }
-    fn play(&mut self, sound: c_ulong) {
+    fn play(&mut self, sound: u32) {
         self.op(Op::SoundPlay, sound as isize);
     }
     fn capture_mouse(&mut self) {
@@ -357,7 +357,7 @@ impl ButtonHost for Btn<'_> {
     fn release_keyboard(&mut self) {
         self.op(Op::ReleaseKeyboard, 0);
     }
-    fn fire(&mut self, event: c_ulong) {
+    fn fire(&mut self, event: u32) {
         self.op(Op::FireTrigger, event as isize);
     }
     fn mouse_location(&self) -> UiPoint {
@@ -393,8 +393,8 @@ impl ButtonHost for Btn<'_> {
     fn base_set_location(&mut self, at: UiPoint) {
         self.o.host.op_point(Op::BaseSetLocation, 0, at);
     }
-    fn base_copy_data(&mut self) -> c_long {
-        self.op(Op::BaseCopyData, 0) as c_long
+    fn base_copy_data(&mut self) -> i32 {
+        self.op(Op::BaseCopyData, 0) as i32
     }
     fn set_copied_bitmap(&mut self, bitmap: *mut c_void) {
         let old = self.o.f.borrow().copied_bitmap;
@@ -444,7 +444,7 @@ impl EeUiButton {
     /// normal, pressed (the normal one when none) and focused bitmaps referenced in that order.
     pub fn new(host: Host, normal: *mut c_void, focused: *mut c_void, pressed: *mut c_void) -> Self {
         let rect = host.rect();
-        let border = host.op(Op::BorderThickness, 0, 0, 0, 0) as c_ulong;
+        let border = host.op(Op::BorderThickness, 0, 0, 0, 0) as u32;
         let mut f = button::init(&rect, border);
         let reference = |b: *mut c_void| {
             if !b.is_null() {
@@ -544,7 +544,7 @@ impl EeUiButton {
         if !button::is_none32(old) {
             self.op(Op::SoundUnload, old as isize, 0);
         }
-        let id = self.op(Op::SoundLoad, name, 0) as c_ulong;
+        let id = self.op(Op::SoundLoad, name, 0) as u32;
         let mut f = self.f.borrow_mut();
         if up {
             f.button_up_sound = id;
@@ -592,13 +592,10 @@ impl EeUiButton {
     }
 
     /// One inward call; `f` points at four floats (or is NULL for the calls without).
-    ///
-    /// # Safety
-    /// `f` is NULL or four live floats.
-    pub unsafe fn call(&self, call: EeUiButtonCall, a: isize, b: isize, f: *mut f32) -> isize {
+    /// One of UIButton's methods (`f` is the four-float buffer).
+    pub fn call_f(&self, call: EeUiButtonCall, a: isize, b: isize, f: &mut [f32; 4]) -> isize {
         type C = EeUiButtonCall;
-        // SAFETY: the contract
-        let buf = unsafe { read_buf(f) };
+        let buf = *f;
         let at = UiPoint { x: buf[0], y: buf[1] };
         let mut h = Btn::new(self);
         let fields = self.fields();
@@ -631,8 +628,7 @@ impl EeUiButton {
             _ => {}
         }
         if let Some(own) = own {
-            // SAFETY: the contract (the same floats)
-            return unsafe { self.call(own, a, b, f) };
+            return self.call_f(own, a, b, f);
         }
         match call {
             C::CopyData => return button::copy_data(&mut h) as isize,
@@ -667,8 +663,7 @@ impl EeUiButton {
             C::State => return fields.state as isize,
             C::BitmapLocation => {
                 let p = fields.bitmap_location;
-                // SAFETY: the contract
-                unsafe { write_buf(f, [p.x, p.y, buf[2], buf[3]]) };
+                *f = [p.x, p.y, buf[2], buf[3]];
             }
             C::SetBitmapDrawOffset => self.f.borrow_mut().bitmap_draw_offset = at,
             C::SetFocusedTextColor => {
@@ -685,50 +680,51 @@ impl EeUiButton {
         }
         0
     }
+
+    /// # Safety
+    /// `f` is NULL or four live floats.
+    pub unsafe fn call(&self, call: EeUiButtonCall, a: isize, b: isize, f: *mut f32) -> isize {
+        // SAFETY: the contract
+        let mut buf = unsafe { read_buf(f) };
+        let r = self.call_f(call, a, b, &mut buf);
+        if call == EeUiButtonCall::BitmapLocation {
+            // SAFETY: the contract
+            unsafe { write_buf(f, buf) };
+        }
+        r
+    }
 }
 
 // ---- the C ABI
 
 /// A new Rust button for the C++ `button` (its `UIControl` part constructed), its calls out through `host`.
-pub extern "C" fn ee_ui_button_new(
+pub fn ee_ui_button_new(
     button: *mut c_void,
     host: EeUiHostFn,
     normal: *mut c_void,
     focused: *mut c_void,
     pressed: *mut c_void,
-) -> *mut EeUiButton {
-    crate::direct::made(
+) -> ButtonRef {
+    crate::direct::made_ref(
         crate::direct::Kind::Button,
         button,
-        BUTTONS.insert(EeUiButton::new(Host::new(button, host), normal, focused, pressed)),
+        std::sync::Arc::new(EeUiButton::new(Host::new(button, host), normal, focused, pressed)),
     )
 }
 
-/// The destructor: releases the texts, bitmaps and sounds and frees the object.
-pub fn ee_ui_button_free(button: *mut EeUiButton) {
-    if button.is_null() {
-        return;
-    }
-    if let Some(b) = BUTTONS.get(button) {
-        b.release();
-    }
-    crate::direct::forget(crate::direct::Kind::Button, button as *const core::ffi::c_void);
-    BUTTONS.remove(button);
+/// The destructor: releases the texts, bitmaps and sounds and unregisters the object.
+pub(crate) fn ee_ui_button_free(button: &EeUiButton) {
+    button.release();
+    crate::direct::forget_cpp(crate::direct::Kind::Button, button.host.obj_ptr());
 }
 
 /// One of UIButton's methods ([`EeUiButtonCall`]).
 ///
 /// # Safety
 /// `f` is NULL or four live floats.
-pub unsafe extern "C" fn ee_ui_button_call(
-    button: *const EeUiButton,
-    call: EeUiButtonCall,
-    a: isize,
-    b: isize,
-    f: *mut f32,
-) -> isize {
+pub unsafe fn ee_ui_button_call(button: &EeUiButton, call: EeUiButtonCall, a: isize, b: isize, f: *mut f32) -> isize {
     // SAFETY: the contract
-    BUTTONS.get(button).map_or(0, |o| unsafe { o.call(call, a, b, f) })
+    unsafe { button.call(call, a, b, f) }
 }
 
 #[cfg(test)]

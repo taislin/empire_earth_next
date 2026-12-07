@@ -5,8 +5,6 @@
 //! ([`FrameHost`]) that draws the panel and each piece (`User Interface Thread/EEUIBGenericBackground.cpp`: the
 //! bitmap's stretch, its texture coordinates' order, its location and the rasterizer's draw).
 
-use core::ffi::c_long;
-
 use ee_base::math::types::GeRectangle;
 
 /// The frame texture's cells: the edges, the large corners, the small corners, the side ornaments.
@@ -36,7 +34,6 @@ const FRAME_FLIP_BOTH: u32 = order(3, 2, 1, 0);
 /// `destination` with the cell's texture, its texture coordinates reordered by each of `orders` in turn
 /// (`EE_SCREENS_FRAME_KEEP` for none; the scales swapped after the first when `swap_scale`), placed at `location`.
 /// Rectangles are left, top, right, bottom.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensFramePiece {
     pub texture: [f32; 4],
@@ -50,7 +47,7 @@ pub struct EeScreensFramePiece {
 /// The background's draws.
 pub trait FrameHost {
     /// The tinted panel over `inner` (left, top, right, bottom); the rasterizer's result.
-    fn fill(&mut self, inner: [f32; 4]) -> c_long;
+    fn fill(&mut self, inner: [f32; 4]) -> i32;
     /// One frame piece.
     fn piece(&mut self, piece: &EeScreensFramePiece);
 }
@@ -258,7 +255,7 @@ impl Frame {
 
     /// `DrawBackground`: the panel inside the side ornaments' inset, clipped to `clip` and a pixel larger right and
     /// down, then the frame pieces the flags ask for, clipped to the background's visible part. The panel's result.
-    pub fn draw<H: FrameHost + ?Sized>(&self, h: &mut H, clip: &GeRectangle) -> c_long {
+    pub fn draw<H: FrameHost + ?Sized>(&self, h: &mut H, clip: &GeRectangle) -> i32 {
         let inset = if self.flags & 4 != 0 { 18.0f32 } else { 0.0f32 };
         let mut visible = self.rectangle;
         visible.and_in_place(clip);

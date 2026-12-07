@@ -24,6 +24,7 @@ pub enum EeWonLobbyResult {
 /// The string pairs (title, details) of the message boxes, yes/no dialogs and status waits.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum EeWonLobbyText {
     GameDissolved = 0,
     AlreadyJoined = 1,
@@ -780,7 +781,7 @@ impl Host {
 }
 
 /// A text code's resource rows (`EeWonLobbyText`): the title's, the details' `<< 16`; an unknown code is the first.
-pub fn lobby_text(code: isize) -> isize {
+pub(crate) fn lobby_text(code: isize) -> isize {
     use crate::resource::EeWonLobbyRes as R;
     const TEXTS: [(R, R); 15] = [
         (R::RoutingLogic_GameDissolvedTitle_String, R::RoutingLogic_GameDissolvedDetails_String),
@@ -804,7 +805,7 @@ pub fn lobby_text(code: isize) -> isize {
 }
 
 /// A sound code's resource row (`EeWonLobbySound`; an unknown code is the last).
-pub fn lobby_sound(code: isize) -> isize {
+pub(crate) fn lobby_sound(code: isize) -> isize {
     use crate::resource::EeWonLobbyRes as R;
     (match code {
         0 => R::LobbyGlobal_PlayerJoined_Sound,
@@ -837,7 +838,7 @@ impl Drop for HeldGame {
 ///
 /// # Safety
 /// `sink` is the `b` of a take op; `bytes` holds `length` bytes.
-pub unsafe fn ee_won_lobby_sink(sink: *mut c_void, bytes: *const u8, length: usize) {
+pub(crate) unsafe fn ee_won_lobby_sink(sink: *mut c_void, bytes: *const u8, length: usize) {
     if sink.is_null() || bytes.is_null() || length == 0 {
         return;
     }

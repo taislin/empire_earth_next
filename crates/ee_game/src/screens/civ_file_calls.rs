@@ -5,7 +5,7 @@
 //! upgrades; was the C++ `EECivFileContext` until player/tech round 13). The request's ops (the checks, the grant's
 //! message, the refusal's chat lines) are gamecpp message.rs' own host's since game core round 26.
 
-use core::ffi::{c_char, c_ulong};
+use core::ffi::c_char;
 
 use ee_base::ustring::EeUWideStringObj;
 use ee_sim::tech::civ_file::*;
@@ -52,8 +52,8 @@ pub(crate) fn host<C: Cpp + ?Sized>(c: &mut C, ctx: usize, call: &EeTechCivFileC
         }
         EE_TECH_CIVF_OP_CIV_BUY_FREE => {
             c.civf_civ_can_afford(ctx, call.a as u32);
-            let cost = c.civf_cost() as c_ulong;
-            let max = c.civf_civ_max_points(ctx) as c_ulong;
+            let cost = c.civf_cost() as u32;
+            let max = c.civf_civ_max_points(ctx) as u32;
             c.civf_civ_set_points_and_max(ctx, max.wrapping_add(cost) as u64);
             c.civf_civ_buy(ctx, call.a as u32);
         }

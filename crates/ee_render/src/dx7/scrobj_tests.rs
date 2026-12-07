@@ -52,7 +52,7 @@ fn delete_surface(h: H) {
     event(format!("delete {}", h as usize % 100_000));
 }
 
-unsafe extern "C" fn host(op: EeDx7ObjOp, obj: *mut c_void, a: isize, b: isize) -> isize {
+unsafe fn host(op: EeDx7ObjOp, obj: *mut c_void, a: isize, b: isize) -> isize {
     match op {
         EeDx7ObjOp::NameNew => {
             let name = unsafe { &*(obj as *const String) }.clone();
@@ -209,19 +209,19 @@ fn destroy_dereferences_the_attached_and_keeps_back_buffers() {
 fn lock_records_the_memory_and_pitch_and_unlock_clears() {
     let (mut gx, mut h) = Recorder::pair();
     let s = new_surface(30, 1);
-    assert_eq!(unsafe { EeDx7Surface::lock(obj(s), &mut gx, &mut h) }, K_OK);
+    assert_eq!(unsafe { (&mut *obj(s)).lock(&mut gx, &mut h) }, K_OK);
     let o = unsafe { &*obj(s) };
     assert!(o.locked);
     assert_eq!((o.memory as usize, o.bytes_per_row), (0x1000, 1280));
     gx.queue("unlock", &[GXERR_SURFACELOST]);
-    assert_eq!(unsafe { EeDx7Surface::unlock(obj(s), &mut gx, &mut h) }, K_NATIVE);
+    assert_eq!(unsafe { (&mut *obj(s)).unlock(&mut gx, &mut h) }, K_NATIVE);
     assert!(unsafe { (*obj(s)).locked });
     gx.queue("unlock", &[GXERR_NOTLOCKED]);
-    assert_eq!(unsafe { EeDx7Surface::unlock(obj(s), &mut gx, &mut h) }, K_OK);
+    assert_eq!(unsafe { (&mut *obj(s)).unlock(&mut gx, &mut h) }, K_OK);
     assert!(!unsafe { (*obj(s)).locked });
     // a lost lock keeps the old address
     gx.queue("lock", &[GXERR_SURFACELOST]);
-    assert_eq!(unsafe { EeDx7Surface::lock(obj(s), &mut gx, &mut h) }, K_NOT_SUPPORTED);
+    assert_eq!(unsafe { (&mut *obj(s)).lock(&mut gx, &mut h) }, K_NOT_SUPPORTED);
     assert_eq!(unsafe { (*obj(s)).memory } as usize, 0x1000);
     unsafe { host(EeDx7ObjOp::SurfaceDereference, s, 0, 0) };
     events();
@@ -231,10 +231,11 @@ fn lock_records_the_memory_and_pitch_and_unlock_clears() {
 fn text_lock_twice_is_already() {
     let s = new_surface(40, 1);
     unsafe {
-        assert_eq!(EeDx7Surface::text_lock(obj(s)), K_OK);
-        assert_eq!(EeDx7Surface::text_lock(obj(s)), K_ALREADY);
-        assert_eq!(EeDx7Surface::text_unlock(obj(s)), K_OK);
-        assert_eq!(EeDx7Surface::text_unlock(obj(s)), K_ALREADY);
+        let sf = &mut *obj(s);
+        assert_eq!(sf.text_lock(), K_OK);
+        assert_eq!(sf.text_lock(), K_ALREADY);
+        assert_eq!(sf.text_unlock(), K_OK);
+        assert_eq!(sf.text_unlock(), K_ALREADY);
         host(EeDx7ObjOp::SurfaceDereference, s, 0, 0);
     }
     events();
@@ -244,10 +245,11 @@ fn text_lock_twice_is_already() {
 fn logical_size_prefers_the_explicit_size_then_the_shift() {
     let s = new_surface(50, 1);
     unsafe {
-        assert_eq!(EeDx7Surface::logical_size(obj(s), 0, 0, false), 8);
-        assert_eq!(EeDx7Surface::logical_size(obj(s), 0, 1, true), 2);
-        assert_eq!(EeDx7Surface::logical_size(obj(s), 0, 3, true), 4); // 4 >> 3 is 0: the pixels
-        assert_eq!(EeDx7Surface::logical_size(obj(s), 99, 1, false), 99);
+        let sf = &*obj(s);
+        assert_eq!(sf.logical_size(0, 0, false), 8);
+        assert_eq!(sf.logical_size(0, 1, true), 2);
+        assert_eq!(sf.logical_size(0, 3, true), 4); // 4 >> 3 is 0: the pixels
+        assert_eq!(sf.logical_size(99, 1, false), 99);
         host(EeDx7ObjOp::SurfaceDereference, s, 0, 0);
     }
     events();
@@ -264,7 +266,7 @@ fn clear_and_copy_scale_the_logical_rectangles() {
         EeDx7Surface::clear(obj(a), &mut gx, &mut h, r.as_ptr(), [1.0, 0.0, 0.0], 1.0);
         EeDx7Surface::clear(obj(a), &mut gx, &mut h, core::ptr::null(), [0.0, 0.0, 1.0], 1.0);
         EeDx7Surface::copy_to(obj(a), &mut gx, &mut h, b, r.as_ptr(), r.as_ptr(), true);
-        EeDx7Surface::set_transparency_color(obj(a), &mut gx, [0.0, 1.0, 0.0]);
+        (&mut *obj(a)).set_transparency_color(&mut gx, [0.0, 1.0, 0.0]);
     }
     assert_eq!(unsafe { (*obj(a)).transparency }, [0.0, 1.0, 0.0]);
     assert_eq!(
@@ -317,14 +319,14 @@ fn a_screen_lists_its_modes_finds_the_current_one_and_registers() {
     // the probe window failed: no 32-bit support, nothing else asked
     assert!(!s.device32 && !s.texture32 && s.attached_to_desktop && !s.shares_primary);
     assert!(scrobj::screen_count() > before);
-    assert_eq!(unsafe { *EeDx7Screen::desktop_rectangle(p) }, 768.0);
-    assert_eq!(unsafe { *EeDx7Screen::desktop_rectangle(p).add(2) }, 1024.0);
+    assert_eq!(unsafe { (&mut *p).desktop_rectangle()[0] }, 768.0);
+    assert_eq!(unsafe { (&mut *p).desktop_rectangle()[2] }, 1024.0);
     // SetMode does nothing windowed; full screen it records the index even when the mode change fails
-    assert_eq!(unsafe { EeDx7Screen::set_mode(p, &mut gx, &mut h, 0) }, K_OK);
+    assert_eq!(unsafe { (&mut *p).set_mode(&mut gx, &mut h, 0) }, K_OK);
     assert_eq!(unsafe { (*p).current_mode }, 2);
     unsafe { (*p).full_screen = true };
     gx.queue("set_mode", &[GXERR_SURFACELOST]);
-    assert_eq!(unsafe { EeDx7Screen::set_mode(p, &mut gx, &mut h, 1) }, K_NATIVE);
+    assert_eq!(unsafe { (&mut *p).set_mode(&mut gx, &mut h, 1) }, K_NATIVE);
     assert_eq!(unsafe { (*p).current_mode }, 1);
     unsafe { EeDx7Screen::destroy(p, &mut gx) };
     assert!(!(0..scrobj::screen_count()).any(|i| scrobj::screen_at(i) == owner));
@@ -441,13 +443,7 @@ impl scrobj::WindowCalls for WindowLog {
     fn shown(&mut self) {
         self.log.push("shown".into());
     }
-    fn new_window(
-        &mut self,
-        window: *mut c_void,
-        width: core::ffi::c_ulong,
-        height: core::ffi::c_ulong,
-        style: core::ffi::c_ulong,
-    ) -> *mut c_void {
+    fn new_window(&mut self, window: *mut c_void, width: u32, height: u32, style: u32) -> *mut c_void {
         self.log.push(format!("new {} {width}x{height} {style}", window as usize));
         9 as *mut c_void
     }

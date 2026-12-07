@@ -9,8 +9,6 @@
 
 #![allow(clippy::unnecessary_cast)] // c_ulong differs per target
 
-use core::ffi::c_ulong;
-
 use ee_base::math::types::GeTransformation;
 
 use crate::dx7::api::*;
@@ -36,7 +34,7 @@ pub(crate) const GXDEVCAPS_HWTRANSFORMANDLIGHT: u32 = 0x0001_0000;
 pub(crate) const GXDEVCAPS_HWRASTERIZATION: u32 = 0x0008_0000;
 
 /// `-16` of the `unsigned long` caches: "unknown, the next set is sent" (ActivateTheScreen's seeds).
-pub(crate) const STALE_CACHE: c_ulong = (-16_i64) as c_ulong;
+pub(crate) const STALE_CACHE: u32 = (-16_i64) as u32;
 
 /// Which device ActivateTheScreen creates: HAL (`DX7Rasterizer`, the card quirks) or T&L (`DX7TnLRasterizer`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,8 +91,8 @@ pub fn activate_the_screen<G: Gx>(
             state.mDevice = device;
             state.mViewport.dwX = 0;
             state.mViewport.dwY = 0;
-            state.mViewport.dwWidth = width as c_ulong;
-            state.mViewport.dwHeight = height as c_ulong;
+            state.mViewport.dwWidth = width as u32;
+            state.mViewport.dwHeight = height as u32;
             state.mViewport.dvMinZ = 0.0;
             state.mViewport.dvMaxZ = 1.0;
             gx.device_set_viewport(device, &state.mViewport);
@@ -130,10 +128,10 @@ pub fn activate_the_screen<G: Gx>(
                 state.mStage.mTexture = NULL;
                 state.mStage.mColorMode = 4;
                 state.mStage.mAlphaMode = 4;
-                state.mStage.mColorArgument1 = c_ulong::MAX;
-                state.mStage.mColorArgument2 = c_ulong::MAX;
-                state.mStage.mAlphaArgument1 = c_ulong::MAX;
-                state.mStage.mAlphaArgument2 = c_ulong::MAX;
+                state.mStage.mColorArgument1 = u32::MAX;
+                state.mStage.mColorArgument2 = u32::MAX;
+                state.mStage.mAlphaArgument1 = u32::MAX;
+                state.mStage.mAlphaArgument2 = u32::MAX;
                 state.mStage.mTextureAddressingMode = 3;
                 state.mStage.mMinFilterMode = 3;
                 state.mStage.mMagFilterMode = 3;
@@ -328,7 +326,6 @@ const GXLIGHT_POINT: u32 = 1;
 const GXLIGHT_DIRECTIONAL: u32 = 3;
 
 /// `GELight`'s fields as `UpdateLight` reads them.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LightParams {
     pub location: [f32; 3],
@@ -343,7 +340,7 @@ pub struct LightParams {
 pub fn update_light<G: Gx>(
     gx: &mut G,
     device: H,
-    in_use: &[c_ulong; LIGHT_SLOTS],
+    in_use: &[u32; LIGHT_SLOTS],
     index: u32,
     params: &LightParams,
 ) -> i32 {
@@ -366,12 +363,7 @@ pub fn update_light<G: Gx>(
 }
 
 /// `DX7Rasterizer::AddLight`: (result, the index); 7 and index 8 when every slot is in use.
-pub fn add_light<G: Gx>(
-    gx: &mut G,
-    device: H,
-    in_use: &mut [c_ulong; LIGHT_SLOTS],
-    params: &LightParams,
-) -> (i32, u32) {
+pub fn add_light<G: Gx>(gx: &mut G, device: H, in_use: &mut [u32; LIGHT_SLOTS], params: &LightParams) -> (i32, u32) {
     let Some(index) = in_use.iter().position(|&used| used == 0) else {
         return (7, LIGHT_SLOTS as u32);
     };
@@ -385,7 +377,7 @@ pub fn add_light<G: Gx>(
 }
 
 /// `DX7Rasterizer::RemoveLight`: 9 when the slot is not in use.
-pub fn remove_light<G: Gx>(gx: &mut G, device: H, in_use: &mut [c_ulong; LIGHT_SLOTS], index: u32) -> i32 {
+pub fn remove_light<G: Gx>(gx: &mut G, device: H, in_use: &mut [u32; LIGHT_SLOTS], index: u32) -> i32 {
     if index < LIGHT_SLOTS as u32 && in_use[index as usize] == 1 {
         in_use[index as usize] = 0;
         if gx.device_light_enable(device, index, false) != GX_OK {
@@ -399,7 +391,7 @@ pub fn remove_light<G: Gx>(gx: &mut G, device: H, in_use: &mut [c_ulong; LIGHT_S
 }
 
 /// `DX7Rasterizer::RemoveAllLights`.
-pub fn remove_all_lights<G: Gx>(gx: &mut G, device: H, in_use: &mut [c_ulong; LIGHT_SLOTS]) -> i32 {
+pub fn remove_all_lights<G: Gx>(gx: &mut G, device: H, in_use: &mut [u32; LIGHT_SLOTS]) -> i32 {
     for index in 0..LIGHT_SLOTS as u32 {
         remove_light(gx, device, in_use, index);
     }
@@ -460,7 +452,7 @@ pub fn set_3d_mode<G: Gx>(gx: &mut G, state: &mut ScreenState, view: [[f32; 4]; 
 
 /// `Set3DMode`'s matrices: the camera view (`theSwap.Apply(camera inverse)`: y and z swapped) and the projection
 /// (`mode` 1 perspective, else orthographic).
-pub fn view_and_projection(v: &crate::ge::viewport::GeViewport, mode: c_ulong) -> (GeTransformation, GeTransformation) {
+pub fn view_and_projection(v: &crate::ge::viewport::GeViewport, mode: u32) -> (GeTransformation, GeTransformation) {
     let mut swap = GeTransformation::IDENTITY;
     swap.m[1][1] = 0.0;
     swap.m[1][2] = 1.0;
@@ -474,18 +466,18 @@ pub fn view_and_projection(v: &crate::ge::viewport::GeViewport, mode: c_ulong) -
 /// `DX7Rasterizer::SetRenderTarget` after the reference counting: the device target and the viewport size.
 pub fn set_render_target<G: Gx>(gx: &mut G, state: &mut ScreenState, target: H, width: u32, height: u32) {
     gx.device_set_render_target(state.mDevice, target);
-    state.mViewport.dwWidth = width as c_ulong;
-    state.mViewport.dwHeight = height as c_ulong;
+    state.mViewport.dwWidth = width as u32;
+    state.mViewport.dwHeight = height as u32;
     gx.device_set_viewport(state.mDevice, &state.mViewport);
 }
 
 /// `DX7Rasterizer::SetViewport` after the base class: `rect` is (left, top, right, bottom); `near`, `far` the depth range.
 pub fn set_viewport<G: Gx>(gx: &mut G, state: &mut ScreenState, rect: [f32; 4], near: f32, far: f32) {
     let r = round_rect(rect);
-    state.mViewport.dwX = um_floor_unsigned(r[0]) as c_ulong;
-    state.mViewport.dwY = um_floor_unsigned(r[1]) as c_ulong;
-    state.mViewport.dwWidth = um_floor_unsigned(r[2] - r[0]) as c_ulong;
-    state.mViewport.dwHeight = um_floor_unsigned(r[3] - r[1]) as c_ulong;
+    state.mViewport.dwX = um_floor_unsigned(r[0]) as u32;
+    state.mViewport.dwY = um_floor_unsigned(r[1]) as u32;
+    state.mViewport.dwWidth = um_floor_unsigned(r[2] - r[0]) as u32;
+    state.mViewport.dwHeight = um_floor_unsigned(r[3] - r[1]) as u32;
     state.mViewport.dvMinZ = near;
     state.mViewport.dvMaxZ = far;
     gx.device_set_viewport(state.mDevice, &state.mViewport);
@@ -493,7 +485,6 @@ pub fn set_viewport<G: Gx>(gx: &mut G, state: &mut ScreenState, rect: [f32; 4], 
 }
 
 /// The statistics `ShowScene` keeps (`GERScreenState`): frames, polys, texture changes and the rates.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FrameStats {
     pub frame_counter: u32,    // m32C[0]
@@ -596,7 +587,7 @@ pub trait RasterHost {
     fn verify(&mut self, ok: bool, line: u32); // ESVERIFY_AT
 }
 
-fn offscreen_3d(mode: &VideoMode, width: c_ulong, height: c_ulong) -> SurfaceDescription {
+fn offscreen_3d(mode: &VideoMode, width: u32, height: u32) -> SurfaceDescription {
     SurfaceDescription {
         mType: 1, // kSurfaceOffscreen
         mPixelFormat: mode.mPixelFormat,
@@ -622,7 +613,7 @@ pub fn activate_rendering_surface(host: &mut impl RasterHost, width: u32, height
         let count = host.mode_count();
         host.verify(index < count, 390);
         let mode = host.mode(index);
-        let mut description = offscreen_3d(&mode, width as c_ulong, height as c_ulong);
+        let mut description = offscreen_3d(&mode, width as u32, height as u32);
         let (mut result, surface) = host.create_surface(&mut description);
         if result == K_OK {
             result = host.activate_the_screen(surface, surface);
@@ -643,7 +634,7 @@ pub fn activate_rendering_surface(host: &mut impl RasterHost, width: u32, height
     let count = host.mode_count();
     host.verify(index < count, 459);
     let mode = host.mode(index);
-    let mut description = offscreen_3d(&mode, width as c_ulong, height as c_ulong);
+    let mut description = offscreen_3d(&mode, width as u32, height as u32);
     let (mut result, surface) = host.create_surface(&mut description);
     if result == K_OK {
         result = host.activate_the_screen(surface, surface);
@@ -656,7 +647,7 @@ pub fn activate_rendering_surface(host: &mut impl RasterHost, width: u32, height
     result
 }
 
-fn find_mode(host: &mut impl RasterHost, bits: c_ulong) -> u32 {
+fn find_mode(host: &mut impl RasterHost, bits: u32) -> u32 {
     let count = host.mode_count();
     (0..count).find(|&i| host.mode(i).mBitCount == bits).unwrap_or(count)
 }
@@ -675,15 +666,15 @@ pub fn activate_screen(
     const Z32: u32 = 9;
     let z_depth = |format: u32| if format == Z32 { 32 } else { 16 };
     let mode = host.current_mode();
-    let z_description = |w: c_ulong, h: c_ulong| SurfaceDescription {
+    let z_description = |w: u32, h: u32| SurfaceDescription {
         mType: 3, // kSurfaceZBuffer
-        mPixelFormat: z_format as c_ulong,
+        mPixelFormat: z_format as u32,
         mSurfaceVolatility: 0,
         mWidth: w,
         mHeight: h,
         m14: 0,
         mMipLevelCount: 0,
-        mPixelDepth: z_depth(z_format) as c_ulong,
+        mPixelDepth: z_depth(z_format) as u32,
         mIs3DRenderable: true,
         mIsTransparencyEnabled: false,
         mNoAlpha: false,
@@ -695,7 +686,7 @@ pub fn activate_screen(
     if host.is_full_screen() {
         let mut d = offscreen_3d(&mode, mode.mWidth, mode.mHeight);
         d.mType = if back_buffers > 0 { 2 } else { 0 };
-        d.m14 = back_buffers as c_ulong;
+        d.m14 = back_buffers as u32;
         let (r, p) = host.create_surface(&mut d);
         result = r;
         primary = p;
@@ -719,7 +710,7 @@ pub fn activate_screen(
         result = r;
         primary = p;
         if back_buffers == 1 {
-            let mut d = offscreen_3d(&mode, window_width as c_ulong, window_height as c_ulong);
+            let mut d = offscreen_3d(&mode, window_width as u32, window_height as u32);
             d.mType = 1; // kSurfaceOffscreen
             let (r, s) = host.create_surface(&mut d);
             result = r;
@@ -728,7 +719,7 @@ pub fn activate_screen(
         }
         if z_buffer {
             let (w, h, target) = if !secondary.is_null() {
-                (window_width as c_ulong, window_height as c_ulong, secondary)
+                (window_width as u32, window_height as u32, secondary)
             } else {
                 (mode.mWidth, mode.mHeight, primary)
             };
@@ -815,9 +806,7 @@ mod tests {
     use std::rc::Rc;
 
     fn fresh_state(dd: H) -> ScreenState {
-        let mut s: ScreenState = unsafe { core::mem::zeroed() };
-        s.mScreen = dd;
-        s
+        ScreenState { mScreen: dd, ..Default::default() }
     }
 
     const DD: H = 100 as H;
@@ -855,7 +844,7 @@ mod tests {
         assert_eq!(state.mVertexBuffer as usize, 11);
         assert_eq!(state.mDirect3D as usize, 100);
         assert_eq!(state.mStage.mColorMode as u32, 4);
-        assert_eq!(state.mStage.mColorArgument1, c_ulong::MAX);
+        assert_eq!(state.mStage.mColorArgument1, u32::MAX);
         assert_eq!(state.mBlendSource, STALE_CACHE);
         assert!(state.mCanModulateTextureAlpha);
     }
@@ -1031,7 +1020,7 @@ mod tests {
 
     /// The rest of `golden_raster.txt`, in the generator's order with its persistent state.
     struct Bench {
-        in_use: [c_ulong; LIGHT_SLOTS],
+        in_use: [u32; LIGHT_SLOTS],
         state: ScreenState,
         target_width: u32,
         target_height: u32,
@@ -1386,11 +1375,11 @@ mod tests {
 
     fn vm(w: u32, h: u32, bits: u32, fmt: u32) -> VideoMode {
         VideoMode {
-            mWidth: w as c_ulong,
-            mHeight: h as c_ulong,
+            mWidth: w as u32,
+            mHeight: h as u32,
             mRefreshRate: 60,
-            mBitCount: bits as c_ulong,
-            mPixelFormat: fmt as c_ulong,
+            mBitCount: bits as u32,
+            mPixelFormat: fmt as u32,
         }
     }
 

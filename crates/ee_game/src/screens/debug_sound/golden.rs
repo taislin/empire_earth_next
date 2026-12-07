@@ -86,7 +86,7 @@ fn golden_debug_sound() {
     let mut events = std::collections::BTreeSet::new();
     let mut volumes = 0;
     for (n, case) in cases.iter().enumerate() {
-        let id: core::ffi::c_ulong = case[0].split(' ').nth(3).unwrap().parse().unwrap();
+        let id: u32 = case[0].split(' ').nth(3).unwrap().parse().unwrap();
         let event = event_for_control(id);
         events.insert(event);
         // state selection S complex C entity E range R sounds x10 ids x10

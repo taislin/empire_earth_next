@@ -3,8 +3,6 @@
 //! through the unit's global spec as the original built it), read whole, parsed by `ee_sim::tech::civ_file`, its
 //! name set and its upgrades appended, a parse error shown; then the capture's CVLD record.
 
-use core::ffi::{c_long, c_ulong};
-
 use crate::screens::game_cpp::{Cpp, EeScreensShimOut, EeScreensShimPtrOut, EeScreensShimText, EeScreensShimULongOut};
 
 /// `kCivKey`: a civilization file's extension.
@@ -30,7 +28,7 @@ pub(crate) fn load_civilization<C: Cpp + ?Sized>(
     user: bool,
     out_name: usize,
     upgrades: &mut Vec<u32>,
-) -> c_long {
+) -> i32 {
     let n = &name[..name.iter().position(|b| *b == 0).unwrap_or(name.len())];
     let mut d = Vec::new();
     c.civl_directory(user, EeScreensShimOut::of(&mut d));
@@ -47,9 +45,9 @@ pub(crate) fn load_civilization<C: Cpp + ?Sized>(
         c.civl_global_file(EeScreensShimText::of(&file_name));
         c.civl_spec_assign_global(file);
     }
-    let mut result = c.civl_open(file) as c_long;
+    let mut result = c.civl_open(file);
     if result == 0 {
-        let mut size: c_ulong = 0;
+        let mut size: u32 = 0;
         let mut bytes = Vec::new();
         if c.civl_length(file, EeScreensShimULongOut::of(&mut size)) == 0 {
             c.civl_buffer_resize(size as u64);
@@ -58,7 +56,7 @@ pub(crate) fn load_civilization<C: Cpp + ?Sized>(
             }
         }
         let read = ee_sim::tech::civ_file::read_file(&ee_sim::tech::civ::tables(), &bytes, &file_name);
-        result = read.result as c_long;
+        result = read.result as i32;
         if let Some(text) = &read.name {
             c.civl_set_name(out_name, EeScreensShimText::of(text));
         }

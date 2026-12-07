@@ -66,7 +66,6 @@ const STAR_VERTICES: [(usize, f32); 24] = [
 
 /// One frame's sky: the fog colour (the lowest band's), the sky dome's vertex colours and points, and the outer and
 /// inner star models' points (the inner a quarter of the outer).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeGfxSkyFrame {
     pub fog: EeGfxColor,
@@ -150,7 +149,6 @@ const CLOUD_REPEAT: f32 = 4000.0;
 
 /// One frame's cloud layer: its eight points (the outer square's four, then the inner's), their texture
 /// coordinates, and the cloud offset (`wrapped`: it was 1 or more and is now its fraction, to be stored back).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeGfxCloudLayer {
     pub points: [Ge3DPoint; 8],

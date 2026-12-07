@@ -7,7 +7,7 @@ use std::ffi::{c_char, c_int};
 use crate::plat_core::sim::PlatDebugGetHandler;
 
 /// `PlatMessageHandler`: NULL is the default.
-pub type PlatMessageHandler = Option<unsafe extern "C" fn(*const c_char, *const c_char, u32)>;
+pub type PlatMessageHandler = Option<fn(&std::ffi::CStr, &std::ffi::CStr, u32)>;
 
 const PLAT_MESSAGE_ERROR: u32 = 0x10;
 
@@ -90,6 +90,7 @@ fn single_instance_path(directory: Option<&[u8]>, name: &[u8], uid: u32) -> Vec<
 mod imp {
     use super::*;
     use crate::plat_core::sim::gPlatSimMode;
+    use std::io::Write;
     use windows_sys::Win32::Foundation::GetLastError;
     use windows_sys::Win32::Globalization::GetUserDefaultLangID;
     use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationA;
@@ -98,17 +99,6 @@ mod imp {
     use windows_sys::Win32::System::SystemInformation::{GetVersion, GetWindowsDirectoryA};
     use windows_sys::Win32::System::Threading::CreateMutexA;
     use windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxA;
-
-    extern "C" {
-        fn __acrt_iob_func(index: u32) -> *mut libc::FILE;
-        fn _splitpath(
-            path: *const c_char,
-            drive: *mut c_char,
-            directory: *mut c_char,
-            name: *mut c_char,
-            extension: *mut c_char,
-        );
-    }
 
     pub fn language() -> u16 {
         // SAFETY: no arguments.
@@ -126,108 +116,96 @@ mod imp {
     }
 
     /// CDKey::GetMachineId: the volume of the Windows directory, its serial (0 when GetVolumeInformation fails).
-    pub unsafe fn machine_id(ok: *mut c_int) -> u32 {
+    pub fn machine_id() -> Option<u32> {
         const MAX_PATH: usize = 260;
-        const MAX_DRIVE: usize = 3;
-        const MAX_COMPONENT: usize = 256;
         let mut path = [0u8; MAX_PATH];
-        let mut drive = [0u8; MAX_DRIVE];
-        let mut directory = [0u8; MAX_COMPONENT];
-        let mut name = [0u8; MAX_COMPONENT];
-        let mut extension = [0u8; MAX_COMPONENT];
-        if !ok.is_null() {
-            *ok = 1;
-        }
-        GetWindowsDirectoryA(path.as_mut_ptr(), MAX_PATH as u32);
-        _splitpath(
-            path.as_ptr().cast(),
-            drive.as_mut_ptr().cast(),
-            directory.as_mut_ptr().cast(),
-            name.as_mut_ptr().cast(),
-            extension.as_mut_ptr().cast(),
-        );
-        let length = drive.iter().position(|&c| c == 0).unwrap_or(MAX_DRIVE);
-        if length != 0 {
-            let mut root = [0u8; MAX_DRIVE + 1];
-            root[..length].copy_from_slice(&drive[..length]);
-            if root[length - 1] != b'\\' {
-                root[length] = b'\\';
+        // SAFETY: stack buffers sized to Win32 limits and writable `serial`.
+        unsafe {
+            GetWindowsDirectoryA(path.as_mut_ptr(), MAX_PATH as u32);
+            let path_len = path.iter().position(|&c| c == 0).unwrap_or(MAX_PATH);
+            if path_len >= 2 && path[1] == b':' {
+                let root = [path[0], b':', b'\\', 0];
+                let mut serial = 0u32;
+                GetVolumeInformationA(
+                    root.as_ptr(),
+                    std::ptr::null_mut(),
+                    0,
+                    &mut serial,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    0,
+                );
+                return Some(serial);
             }
-            let mut serial = 0u32;
-            GetVolumeInformationA(
-                root.as_ptr(),
-                std::ptr::null_mut(),
-                0,
-                &mut serial,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                0,
-            );
-            return serial;
         }
-        if !ok.is_null() {
-            *ok = 0;
-        }
-        0
+        None
     }
 
-    pub unsafe fn show(title: *const c_char, text: *const c_char, flags: u32) {
+    pub fn show(title: Option<&std::ffi::CStr>, text: Option<&std::ffi::CStr>, flags: u32) {
         if gPlatSimMode.get() != 0 {
-            // the headless simulation: no modal box (it would wait for ever); C stderr, the game's bytes unconverted
-            let line =
-                message_line(crate::plat_core::c_text::bytes(title), crate::plat_core::c_text::bytes(text), flags);
-            let stderr = __acrt_iob_func(2);
-            libc::fwrite(line.as_ptr().cast(), 1, line.len(), stderr);
-            libc::fflush(stderr);
+            // the headless simulation: no modal box (it would wait for ever); stderr, the game's bytes unconverted
+            let line = message_line(
+                title.map_or(&[], std::ffi::CStr::to_bytes),
+                text.map_or(&[], std::ffi::CStr::to_bytes),
+                flags,
+            );
+            let mut stderr = std::io::stderr();
+            let _ = stderr.write_all(&line);
+            let _ = stderr.flush();
             return;
         }
-        MessageBoxA(std::ptr::null_mut(), text.cast(), title.cast(), flags);
+        // SAFETY: valid NUL-terminated C strings or null pointers.
+        unsafe {
+            MessageBoxA(
+                std::ptr::null_mut(),
+                text.map_or(std::ptr::null(), |s| s.as_ptr().cast()),
+                title.map_or(std::ptr::null(), |s| s.as_ptr().cast()),
+                flags,
+            );
+        }
     }
 
     pub fn set_handler(_handler: PlatMessageHandler) {}
 
-    pub unsafe fn debug_output(text: *const c_char) {
-        OutputDebugStringA(text.cast());
+    pub fn debug_output(text: Option<&std::ffi::CStr>) {
+        // SAFETY: valid NUL-terminated C string or null pointer.
+        unsafe { OutputDebugStringA(text.map_or(std::ptr::null(), |s| s.as_ptr().cast())) };
     }
 
-    pub unsafe fn single_instance(name: *const c_char) -> c_int {
-        let mutex = CreateMutexA(std::ptr::null(), 0, name.cast()); // held for the process's lifetime
-        (!mutex.is_null() && GetLastError() == 0) as c_int
+    pub fn single_instance(name: Option<&std::ffi::CStr>) -> c_int {
+        // SAFETY: valid NUL-terminated C string or null pointer.
+        let (mutex, err) = unsafe {
+            let m = CreateMutexA(std::ptr::null(), 0, name.map_or(std::ptr::null(), |s| s.as_ptr().cast()));
+            (m, GetLastError())
+        };
+        c_int::from(!mutex.is_null() && err == 0)
     }
 }
 
 #[cfg(unix)]
 mod imp {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::os::unix::ffi::OsStringExt;
+    use std::sync::Mutex;
 
-    static HANDLER: AtomicUsize = AtomicUsize::new(0);
+    static HANDLER: Mutex<PlatMessageHandler> = Mutex::new(None);
 
     fn handler() -> PlatMessageHandler {
-        match HANDLER.load(Ordering::SeqCst) {
-            0 => None,
-            // SAFETY: only `set_handler` stores here, and only such a function pointer.
-            f => Some(unsafe {
-                std::mem::transmute::<usize, unsafe extern "C" fn(*const c_char, *const c_char, u32)>(f)
-            }),
-        }
+        *HANDLER.lock().unwrap()
     }
 
     fn write_stderr(bytes: &[u8]) {
-        // SAFETY: `bytes` is readable for its length; the fd is stderr. C's stderr is unbuffered, so the two writers
-        // of the process (this and the C++'s stdio) keep their order.
-        unsafe { libc::write(2, bytes.as_ptr().cast(), bytes.len()) };
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), bytes);
     }
 
-    fn getenv(name: &std::ffi::CStr) -> Option<Vec<u8>> {
-        // SAFETY: NUL-terminated name; the value is copied at once.
-        let value = unsafe { crate::plat_core::c_text::bytes(libc::getenv(name.as_ptr())) };
-        (!value.is_empty()).then(|| value.to_vec())
+    fn getenv(name: &str) -> Option<Vec<u8>> {
+        let value = std::env::var_os(name)?.into_vec();
+        (!value.is_empty()).then_some(value)
     }
 
     pub fn language() -> u16 {
-        let locale = [c"LC_ALL", c"LC_MESSAGES", c"LANG"].iter().find_map(|name| getenv(name));
+        let locale = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|name| getenv(name));
         language_id(locale.as_deref())
     }
 
@@ -237,21 +215,16 @@ mod imp {
 
     pub fn shutdown() {}
 
-    pub unsafe fn machine_id(ok: *mut c_int) -> u32 {
-        if !ok.is_null() {
-            *ok = 0;
-        }
+    pub fn machine_id() -> Option<u32> {
         #[cfg(target_os = "macos")]
         {
             let mut uuid = [0u8; 16];
             let wait = libc::timespec { tv_sec: 1, tv_nsec: 0 };
-            if libc::gethostuuid(uuid.as_mut_ptr(), &wait) != 0 {
-                return 0;
+            // SAFETY: 16-byte buffer and valid timespec.
+            if unsafe { libc::gethostuuid(uuid.as_mut_ptr(), &wait) } != 0 {
+                return None;
             }
-            if !ok.is_null() {
-                *ok = 1;
-            }
-            fnv1a(&uuid)
+            Some(fnv1a(&uuid))
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -260,58 +233,56 @@ mod imp {
                 let Ok(content) = std::fs::read(path) else {
                     continue;
                 };
-                let Some(id) = machine_id_of(&content) else {
-                    continue;
-                };
-                if !ok.is_null() {
-                    *ok = 1;
+                if let Some(id) = machine_id_of(&content) {
+                    return Some(id);
                 }
-                return id;
             }
-            0
+            None
         }
     }
 
-    pub unsafe fn show(title: *const c_char, text: *const c_char, flags: u32) {
+    pub fn show(title: Option<&std::ffi::CStr>, text: Option<&std::ffi::CStr>, flags: u32) {
         // the headless simulation: stderr (as on Windows), never a box (it has no display, and a box would wait for
         // ever)
         let handler = if crate::plat_core::sim::gPlatSimMode.get() != 0 { None } else { handler() };
         if let Some(handler) = handler {
-            handler(
-                if title.is_null() { c"".as_ptr() } else { title },
-                if text.is_null() { c"".as_ptr() } else { text },
-                flags,
-            );
+            handler(title.unwrap_or(c""), text.unwrap_or(c""), flags);
             return;
         }
         write_stderr(&message_line(
-            crate::plat_core::c_text::bytes(title),
-            crate::plat_core::c_text::bytes(text),
+            title.map_or(&[], std::ffi::CStr::to_bytes),
+            text.map_or(&[], std::ffi::CStr::to_bytes),
             flags,
         ));
     }
 
     pub fn set_handler(handler: PlatMessageHandler) {
-        HANDLER.store(handler.map_or(0, |f| f as usize), Ordering::SeqCst);
+        *HANDLER.lock().unwrap() = handler;
     }
 
-    pub unsafe fn debug_output(text: *const c_char) {
-        write_stderr(crate::plat_core::c_text::bytes(text));
+    pub fn debug_output(text: Option<&std::ffi::CStr>) {
+        write_stderr(text.map_or(&[], std::ffi::CStr::to_bytes));
     }
 
-    pub unsafe fn single_instance(name: *const c_char) -> c_int {
-        let path =
-            single_instance_path(getenv(c"TMPDIR").as_deref(), crate::plat_core::c_text::bytes(name), libc::getuid());
-        let path = crate::plat_core::c_text::terminated(&path);
-        let file = libc::open(path.as_ptr().cast(), libc::O_RDWR | libc::O_CREAT | libc::O_CLOEXEC, 0o600);
-        if file < 0 {
-            return 1; // no lock possible: let the game run
+    pub fn single_instance(name: Option<&std::ffi::CStr>) -> c_int {
+        // SAFETY: POSIX getuid/open/flock/close with NUL-terminated path.
+        unsafe {
+            let path = single_instance_path(
+                getenv("TMPDIR").as_deref(),
+                name.map_or(&[], std::ffi::CStr::to_bytes),
+                libc::getuid(),
+            );
+            let path = crate::plat_core::c_text::terminated(&path);
+            let file = libc::open(path.as_ptr().cast(), libc::O_RDWR | libc::O_CREAT | libc::O_CLOEXEC, 0o600);
+            if file < 0 {
+                return 1; // no lock possible: let the game run
+            }
+            if libc::flock(file, libc::LOCK_EX | libc::LOCK_NB) != 0 {
+                libc::close(file);
+                return 0;
+            }
+            1 // kept open for the process's lifetime
         }
-        if libc::flock(file, libc::LOCK_EX | libc::LOCK_NB) != 0 {
-            libc::close(file);
-            return 0;
-        }
-        1 // kept open for the process's lifetime
     }
 }
 
@@ -328,15 +299,29 @@ pub fn PlatSystemShutdown() {
 }
 
 pub unsafe fn PlatSystemMachineId(ok: *mut c_int) -> u32 {
-    imp::machine_id(ok)
+    match imp::machine_id() {
+        Some(id) => {
+            if !ok.is_null() {
+                *ok = 1;
+            }
+            id
+        }
+        None => {
+            if !ok.is_null() {
+                *ok = 0;
+            }
+            0
+        }
+    }
 }
 
-pub unsafe fn PlatSystemSingleInstance(name: *const c_char) -> c_int {
-    imp::single_instance(name)
+pub fn PlatSystemSingleInstance(name: &std::ffi::CStr) -> c_int {
+    imp::single_instance(Some(name))
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatMessageShow(title: *const c_char, text: *const c_char, flags: u32) {
+pub unsafe fn PlatMessageShow(title: *const c_char, text: *const c_char, flags: u32) {
+    let title = (!title.is_null()).then(|| std::ffi::CStr::from_ptr(title));
+    let text = (!text.is_null()).then(|| std::ffi::CStr::from_ptr(text));
     imp::show(title, text, flags)
 }
 
@@ -349,6 +334,7 @@ pub unsafe fn PlatDebugOutput(text: *const c_char) {
         handler(text);
         return;
     }
+    let text = (!text.is_null()).then(|| std::ffi::CStr::from_ptr(text));
     imp::debug_output(text)
 }
 
@@ -424,21 +410,18 @@ mod tests {
         unsafe {
             PlatDebugOutput(c"one".as_ptr());
             PlatDebugOutput(c"".as_ptr());
+            PlatDebugSetHandler(None);
+            // no handler: the default path must not crash
+            PlatDebugOutput(c"to the debugger or stderr\n".as_ptr());
         }
-        PlatDebugSetHandler(None);
         assert_eq!(*SEEN.lock().unwrap(), vec![b"one".to_vec(), b"".to_vec()]);
-        // no handler: the default path must not crash
-        unsafe { PlatDebugOutput(c"to the debugger or stderr\n".as_ptr()) };
     }
 
     #[test]
     fn system_facts() {
         let _ = PlatSystemLanguageId();
         assert_ne!(PlatSystemVersion(), 0);
-        let mut ok = -1;
-        let id = unsafe { PlatSystemMachineId(&mut ok) };
-        assert_eq!(ok, 1, "machine id found");
-        let _ = id;
+        assert!(imp::machine_id().is_some(), "machine id found");
     }
 
     #[cfg(windows)]
@@ -452,15 +435,15 @@ mod tests {
             let _guard = crate::plat_core::test_globals();
             gPlatSimMode.set(1);
             // a real MessageBoxA would block the test run for ever; the simulation branch writes one line to stderr
-            unsafe { PlatMessageShow(c"title".as_ptr(), c"text".as_ptr(), 0x10) };
+            imp::show(Some(c"title"), Some(c"text"), 0x10);
             gPlatSimMode.set(0);
         }
 
         #[test]
         fn single_instance_reports_a_second_copy() {
             let name = std::ffi::CString::new(format!("ee_plat_core_test_{}", std::process::id())).unwrap();
-            assert_eq!(unsafe { PlatSystemSingleInstance(name.as_ptr()) }, 1);
-            assert_eq!(unsafe { PlatSystemSingleInstance(name.as_ptr()) }, 0);
+            assert_eq!(PlatSystemSingleInstance(&name), 1);
+            assert_eq!(PlatSystemSingleInstance(&name), 0);
             assert_eq!(unsafe { GetLastError() }, 183); // ERROR_ALREADY_EXISTS
         }
     }
@@ -473,16 +456,16 @@ mod tests {
         #[test]
         fn messages_go_to_the_handler() {
             static CALLS: AtomicU32 = AtomicU32::new(0);
-            unsafe extern "C" fn handler(_title: *const c_char, _text: *const c_char, flags: u32) {
+            fn handler(_title: &std::ffi::CStr, _text: &std::ffi::CStr, flags: u32) {
                 assert_eq!(flags, 7);
                 CALLS.fetch_add(1, Ordering::SeqCst);
             }
             let _guard = crate::plat_core::test_globals();
             PlatMessageSetHandler(Some(handler));
-            unsafe { PlatMessageShow(std::ptr::null(), c"x".as_ptr(), 7) };
+            imp::show(None, Some(c"x"), 7);
             // the headless simulation never calls the handler (no box): the line goes to stderr
             crate::plat_core::sim::gPlatSimMode.set(1);
-            unsafe { PlatMessageShow(c"title".as_ptr(), c"text".as_ptr(), 7) };
+            imp::show(Some(c"title"), Some(c"text"), 7);
             crate::plat_core::sim::gPlatSimMode.set(0);
             PlatMessageSetHandler(None);
             assert_eq!(CALLS.load(Ordering::SeqCst), 1);
@@ -492,7 +475,7 @@ mod tests {
         fn single_instance_locks_a_file() {
             let _guard = crate::plat_core::test_globals();
             let name = std::ffi::CString::new(format!("ee_plat_core_test_{}", std::process::id())).unwrap();
-            assert_eq!(unsafe { PlatSystemSingleInstance(name.as_ptr()) }, 1);
+            assert_eq!(imp::single_instance(Some(&name)), 1);
         }
     }
 }

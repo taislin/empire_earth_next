@@ -16,8 +16,6 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord, clippy::field_reassign_with_default)]
 
 use std::collections::BTreeMap;
-use std::ffi::c_void;
-use std::os::raw::{c_long, c_ulong};
 
 use ee_base::math::types::Ge3DPoint;
 use ee_base::math::um;
@@ -29,18 +27,17 @@ use super::file::SaveFile;
 pub const EE_CP_HERD_NONE: u32 = 0xffff_ffff;
 
 /// `U2DRectangle<long>` (its layout: bottom, left, right, top).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeHerdRect {
-    pub mBottom: c_long,
-    pub mLeft: c_long,
-    pub mRight: c_long,
-    pub mTop: c_long,
+    pub mBottom: i32,
+    pub mLeft: i32,
+    pub mRight: i32,
+    pub mTop: i32,
 }
 
 impl EeHerdRect {
     /// `Extend`.
-    fn extend(&mut self, x: c_long, y: c_long) {
+    fn extend(&mut self, x: i32, y: i32) {
         self.mLeft = self.mLeft.min(x);
         self.mRight = self.mRight.max(x);
         self.mTop = self.mTop.min(y);
@@ -49,15 +46,14 @@ impl EeHerdRect {
 }
 
 /// `U2DPoint<long>`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeHerdPoint {
-    pub mX: c_long,
-    pub mY: c_long,
+    pub mX: i32,
+    pub mY: i32,
 }
 
 impl EeHerdPoint {
-    fn new(x: c_long, y: c_long) -> EeHerdPoint {
+    fn new(x: i32, y: i32) -> EeHerdPoint {
         EeHerdPoint { mX: x, mY: y }
     }
 }
@@ -67,12 +63,11 @@ impl EeHerdPoint {
 #[derive(Default)]
 pub struct EeHerdLists {
     pub units: Vec<u32>,
-    media: BTreeMap<c_ulong, u64>,
+    media: BTreeMap<u32, u64>,
     loaded_tiles: Option<Vec<EeHerdPoint>>,
 }
 
 /// `EEHerd`'s members (+0x68 .. +0xf9 in the original; the media map is in [`EeHerdLists`]).
-#[repr(C)]
 #[derive(Debug)]
 pub struct EeHerdFields {
     /// +0x84 the territory
@@ -93,27 +88,27 @@ pub struct EeHerdFields {
     pub mTarget: u32,
     pub mFB8: f32,
     /// +0xbc the animal index (the units' class `mAnimalID`)
-    pub mAnimalID: c_ulong,
+    pub mAnimalID: u32,
     /// +0xc0 an area serial (`gContinentManager.GetArea`)
-    pub mGrazeAreaID: c_ulong,
+    pub mGrazeAreaID: u32,
     /// +0xc4 (0, 2, 3, 4, 7, 9, 0xa, 0xb)
-    pub mState: c_ulong,
-    pub mLC8: c_ulong,
+    pub mState: u32,
+    pub mLC8: u32,
     /// +0xcc the next birth
-    pub mBirthTimer: c_ulong,
-    pub mFollowTime: c_ulong,
+    pub mBirthTimer: u32,
+    pub mFollowTime: u32,
     /// +0xd4 the next update
-    pub mNextUpdateTime: c_ulong,
-    pub mLD8: c_ulong,
-    pub mChaseTime: c_ulong,
-    pub mHuntTime: c_ulong,
-    pub mLE4: c_ulong,
+    pub mNextUpdateTime: u32,
+    pub mLD8: u32,
+    pub mChaseTime: u32,
+    pub mHuntTime: u32,
+    pub mLE4: u32,
     /// +0xe8 the animal's herd radius squared (the joining range)
-    pub mRadiusSquared: c_long,
+    pub mRadiusSquared: i32,
     /// +0xec the young ones
-    pub mNumYoung: c_long,
+    pub mNumYoung: i32,
     /// +0xf0 the most units
-    pub mMaxUnits: c_long,
+    pub mMaxUnits: i32,
     pub mContinent: u16,
     pub mID: u16,
     pub mBreeds: bool,
@@ -170,21 +165,20 @@ pub struct EeCpHerdObj {
 pub const HERD_FIELDS: usize = std::mem::offset_of!(EeCpHerdObj, herd);
 
 /// A unit as the herd reads it (`EEComplexUnit` and its class; one host call).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeHerdUnit {
     /// `mUnitID`
-    pub unit_id: c_ulong,
+    pub unit_id: u32,
     /// `EEUnitHandleID`: what a handle to it holds
     pub handle: u32,
-    pub tile_x: c_long,
-    pub tile_y: c_long,
-    pub hit_points: c_long,
+    pub tile_x: i32,
+    pub tile_y: i32,
+    pub hit_points: i32,
     pub growth: f32,
-    pub graze_time: c_ulong,
-    pub grow_time: c_ulong,
+    pub graze_time: u32,
+    pub grow_time: u32,
     /// `mCommand ? mCommand->mType : 0`
-    pub command: c_long,
+    pub command: i32,
     /// `mWaypoints.size()`
     pub waypoints: i64,
     /// `mHeldUnits.size()`
@@ -199,10 +193,10 @@ pub struct EeHerdUnit {
     /// `mStats->mModel` (its `EEMedia`)
     pub model: u64,
     /// the class's `mAttack`, `mAmmoType`, `mFamily`, `mAnimalID`
-    pub attack: c_long,
-    pub ammo_type: c_long,
-    pub family: c_ulong,
-    pub animal_id: c_long,
+    pub attack: i32,
+    pub ammo_type: i32,
+    pub family: u32,
+    pub animal_id: i32,
     pub disabled: bool,
     /// `mStats->mIsInitialized`
     pub initialized: bool,
@@ -215,37 +209,16 @@ pub struct EeHerdUnit {
 }
 
 /// One host operation's values.
-#[repr(C)]
+#[derive(Default)]
 pub struct EeHerdIo {
     pub v: [i64; 6],
     pub f: [f32; 4],
     pub unit: EeHerdUnit,
-    /// the units an operation reads (`EEComplexUnit*`)
-    pub input: *const u64,
-    pub input_len: usize,
-    /// the lists an operation pushes onto (`ee_cp_herd_push`: four values a row)
-    pub list: *mut c_void,
-    pub list2: *mut c_void,
-}
-
-impl Default for EeHerdIo {
-    fn default() -> Self {
-        EeHerdIo {
-            v: [0; 6],
-            f: [0.0; 4],
-            unit: EeHerdUnit::default(),
-            input: std::ptr::null(),
-            input_len: 0,
-            list: std::ptr::null_mut(),
-            list2: std::ptr::null_mut(),
-        }
-    }
-}
-
-/// Pushes a row onto an operation's list (`EeHerdIo::list`, `list2`).
-pub fn ee_cp_herd_push(list: *mut c_void, a: i64, b: i64, c: i64, d: i64) {
-    // SAFETY: `list` is always a live `Vec<[i64; 4]>` from `Herd`/`Town`
-    unsafe { (*(list as *mut Vec<[i64; 4]>)).push([a, b, c, d]) }
+    /// the units or point coordinates an operation reads
+    pub input: Vec<u64>,
+    /// the lists an operation pushes onto (four values a row)
+    pub list: Vec<[i64; 4]>,
+    pub list2: Vec<[i64; 4]>,
 }
 
 // ---- the host operations (`a`, `b` objects; `io.v`, `io.f` values; the result)
@@ -380,14 +353,14 @@ pub const EE_CP_HERD_ANIMAL_ON_MAP: i32 = 62;
 pub const EE_CP_HERD_HAS_MAP: i32 = 63;
 
 /// `kActionIdle`, `kActionCircle` (ee/EEUnitAction.h).
-const ACTION_IDLE: c_long = 5000;
-const ACTION_CIRCLE: c_long = 1008;
+const ACTION_IDLE: i32 = 5000;
+const ACTION_CIRCLE: i32 = 1008;
 /// `kContinentCategoryWater`.
 const CONTINENT_WATER: i64 = 2;
 /// `kHeightEpsilon`.
 const HEIGHT_EPSILON: f32 = 0.01;
 /// a unit off the map (`GetTileX()`).
-const OFF_MAP: c_long = -10000;
+const OFF_MAP: i32 = -10000;
 
 /// The world the herd asks.
 pub trait HerdHost {
@@ -406,31 +379,41 @@ struct Slot {
 /// The herd over its record and its host.
 pub struct Herd<'h, H: HerdHost + ?Sized> {
     h: &'h mut H,
-    f: *mut EeHerdFields,
+    f: &'h mut EeHerdFields,
 }
 
 impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
-    /// # Safety
-    /// `f` is a live record with its lists for as long as the value lives.
-    pub unsafe fn new(h: &'h mut H, f: *mut EeHerdFields) -> Self {
+    pub fn new(h: &'h mut H, f: &'h mut EeHerdFields) -> Self {
         Herd { h, f }
     }
 
-    // ---- the record (short borrows only: never across a host call)
-    #[allow(clippy::mut_from_ref)]
-    fn f(&self) -> &mut EeHerdFields {
-        // SAFETY: the contract of `new`; no borrow outlives the expression that takes it
-        unsafe { &mut *self.f }
+    fn f(&mut self) -> &mut EeHerdFields {
+        self.f
     }
-    #[allow(clippy::mut_from_ref)]
-    fn lists(&self) -> &mut EeHerdLists {
-        // SAFETY: as `f`; the lists live as long as the record
-        unsafe { &mut *self.f().mLists }
+    fn lists(&mut self) -> &mut EeHerdLists {
+        // SAFETY: the lists live as long as the record
+        unsafe { &mut *self.f.mLists }
     }
-    fn unit_count(&self) -> usize {
+    /// Initializes leader and target handles to `EE_CP_HERD_NONE` on a freshly allocated herd.
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) fn reset_handles(&mut self) {
+        self.f().mLeader = EE_CP_HERD_NONE;
+        self.f().mTarget = EE_CP_HERD_NONE;
+    }
+
+    fn with_other_fields<R>(&mut self, herd: u64, f: impl FnOnce(&EeHerdFields) -> R) -> R {
+        if herd == self.h.this() {
+            return f(self.f);
+        }
+        let p = std::ptr::with_exposed_provenance::<EeHerdFields>(self.op0(EE_CP_HERD_FIELDS_OF, herd, 0) as usize);
+        // SAFETY: `herd` is a live distinct herd; its record is borrowed only for `f` and never across a host call.
+        f(unsafe { &*p })
+    }
+
+    fn unit_count(&mut self) -> usize {
         self.lists().units.len()
     }
-    fn unit_handle(&self, i: usize) -> u32 {
+    fn unit_handle(&mut self, i: usize) -> u32 {
         self.lists().units[i]
     }
     fn animal(&mut self) -> EeDataAnimalFields {
@@ -475,11 +458,11 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
     fn set_herd(&mut self, u: u64, herd: u64) {
         self.op0(EE_CP_HERD_SET_HERD, u, herd);
     }
-    fn set_graze(&mut self, u: u64, t: c_ulong) {
+    fn set_graze(&mut self, u: u64, t: u32) {
         self.opv(EE_CP_HERD_SET_GRAZE, u, &[t as i64]);
     }
-    fn random_long(&mut self, min: c_long, max: c_long) -> c_long {
-        self.opv(EE_CP_HERD_RANDOM_LONG, 0, &[i64::from(min), i64::from(max)]).0 as c_long
+    fn random_long(&mut self, min: i32, max: i32) -> i32 {
+        self.opv(EE_CP_HERD_RANDOM_LONG, 0, &[i64::from(min), i64::from(max)]).0 as i32
     }
     fn random_float(&mut self, min: f32, max: f32) -> f32 {
         let mut io = EeHerdIo::default();
@@ -493,10 +476,10 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         self.h.call(op, a, b, &mut io);
         io.f[0]
     }
-    fn game_time(&mut self) -> c_ulong {
-        self.op0(EE_CP_HERD_GAME_TIME, 0, 0) as c_ulong
+    fn game_time(&mut self) -> u32 {
+        self.op0(EE_CP_HERD_GAME_TIME, 0, 0) as u32
     }
-    fn continent_at(&mut self, x: c_long, y: c_long) -> u16 {
+    fn continent_at(&mut self, x: i32, y: i32) -> u16 {
         self.opv(EE_CP_HERD_CONTINENT_AT, 0, &[i64::from(x), i64::from(y)]).0 as u16
     }
     /// A continent's category and hull bounds (`None`: no continent).
@@ -504,7 +487,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         let (r, io) = self.opv(EE_CP_HERD_CONTINENT, 0, &[i64::from(id), mode]);
         (r != 0).then(|| (io.v[0], rect_of(&io.v[1..5])))
     }
-    fn hull_contains(&mut self, x: c_long, y: c_long) -> bool {
+    fn hull_contains(&mut self, x: i32, y: i32) -> bool {
         self.opv(EE_CP_HERD_HULL_CONTAINS, 0, &[i64::from(x), i64::from(y)]).0 != 0
     }
     fn hull_bounds(&mut self) -> EeHerdRect {
@@ -514,7 +497,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
     fn num_tiles(&mut self) -> i64 {
         self.op0(EE_CP_HERD_NUM_TILES, 0, 0)
     }
-    fn map_tile(&mut self, x: c_long, y: c_long) -> bool {
+    fn map_tile(&mut self, x: i32, y: i32) -> bool {
         self.opv(EE_CP_HERD_MAP_TILE, 0, &[i64::from(x), i64::from(y)]).0 != 0
     }
     fn flags(&mut self) -> (bool, bool) {
@@ -522,7 +505,9 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         (r & 1 != 0, r & 2 != 0)
     }
     fn animal_of(&mut self, animal: u64) -> EeDataAnimalFields {
-        let p = self.op0(EE_CP_HERD_ANIMAL_FIELDS, animal, 0) as usize as *const EeDataAnimalFields;
+        let p = std::ptr::with_exposed_provenance::<EeDataAnimalFields>(
+            self.op0(EE_CP_HERD_ANIMAL_FIELDS, animal, 0) as usize
+        );
         // SAFETY: the host hands a live animal's record (a copy is taken at once)
         unsafe { *p }
     }
@@ -537,7 +522,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
     /// The area's points list (`input`).
     fn area_create(&mut self, tiles: &[EeHerdPoint]) {
         let flat: Vec<u64> = tiles.iter().flat_map(|t| [t.mX as i64 as u64, t.mY as i64 as u64]).collect();
-        let mut io = EeHerdIo { input: flat.as_ptr(), input_len: tiles.len(), ..Default::default() };
+        let mut io = EeHerdIo { input: flat, ..Default::default() };
         self.h.call(EE_CP_HERD_AREA_CREATE, 0, 0, &mut io);
     }
     /// `GiveGoal` of an attack goal on `target`.
@@ -571,21 +556,14 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         place: bool,
         units: &[u64],
     ) -> (Vec<u64>, Vec<Slot>) {
-        let mut slots: Vec<[i64; 4]> = Vec::new();
-        let mut placed: Vec<[i64; 4]> = Vec::new();
-        let mut io = EeHerdIo {
-            input: units.as_ptr(),
-            input_len: units.len(),
-            list: &mut slots as *mut Vec<[i64; 4]> as *mut c_void,
-            list2: &mut placed as *mut Vec<[i64; 4]> as *mut c_void,
-            ..Default::default()
-        };
+        let mut io = EeHerdIo { input: units.to_vec(), ..Default::default() };
         io.v[0] = mode;
         io.v[1] = i64::from(place);
         io.f = [center.x, center.y, center.z, radius];
         self.h.call(EE_CP_HERD_FORMATION, 0, 0, &mut io);
-        let units = placed.iter().map(|r| r[0] as u64).collect();
-        let slots = slots
+        let units = io.list2.iter().map(|r| r[0] as u64).collect();
+        let slots = io
+            .list
             .iter()
             .map(|r| Slot {
                 position: Ge3DPoint {
@@ -599,11 +577,10 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         (units, slots)
     }
     fn pushed(&mut self, op: i32, a: u64, v: &[i64]) -> Vec<[i64; 4]> {
-        let mut rows: Vec<[i64; 4]> = Vec::new();
-        let mut io = EeHerdIo { list: &mut rows as *mut Vec<[i64; 4]> as *mut c_void, ..Default::default() };
+        let mut io = EeHerdIo::default();
         io.v[..v.len()].copy_from_slice(v);
         self.h.call(op, a, 0, &mut io);
-        rows
+        io.list
     }
     fn units_in_rect(&mut self, r: EeHerdRect, continent: u16, huntable: bool, moving: bool) -> Vec<u64> {
         let flags = i64::from(huntable) | (i64::from(moving) << 1);
@@ -617,9 +594,8 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         ];
         self.pushed(EE_CP_HERD_UNITS_IN_RECT, 0, &v).iter().map(|r| r[0] as u64).collect()
     }
-    fn stand(&mut self, u: u64, x: c_long, y: c_long) -> bool {
-        let units = self.units();
-        let mut io = EeHerdIo { input: units.as_ptr(), input_len: units.len(), ..Default::default() };
+    fn stand(&mut self, u: u64, x: i32, y: i32) -> bool {
+        let mut io = EeHerdIo { input: self.units(), ..Default::default() };
         io.v[0] = i64::from(x);
         io.v[1] = i64::from(y);
         self.h.call(EE_CP_HERD_STAND, u, 0, &mut io) != 0
@@ -650,14 +626,14 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
     }
 
     /// The constructor's body (`EEHerd(player, animal, id)` after `Clear`).
-    pub fn construct(&mut self, player: u64, animal_index: c_long, id: u16) {
+    pub fn construct(&mut self, player: u64, animal_index: i32, id: u16) {
         self.f().mLeader = EE_CP_HERD_NONE;
         self.f().mPathRequest = 0;
         self.f().mTarget = EE_CP_HERD_NONE;
         self.clear();
         self.f().mPlayer = player;
         self.f().mID = id;
-        self.f().mAnimalID = animal_index as c_ulong;
+        self.f().mAnimalID = animal_index as u32;
         let animal = self.opv(EE_CP_HERD_ANIMAL, 0, &[i64::from(animal_index)]).0 as u64;
         self.f().mAnimal = animal;
         self.f().mPathRequest = 0;
@@ -666,7 +642,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         self.f().mBreeds = a.mBreeds;
         if self.f().mBreeds {
             let t = self.random_long(a.mMinBirthInterval, a.mMaxBirthInterval);
-            self.f().mBirthTimer = t as c_ulong;
+            self.f().mBirthTimer = t as u32;
         }
         let n = self.random_long(a.mMinHerdSize, a.mMaxHerdSize);
         self.f().mMaxUnits = n;
@@ -684,7 +660,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         if request != 0 {
             // `gPathManager.CancelAutoPathRequest(request)`, then `request->Dereference()` (request.rs)
             // SAFETY: the herd's reference to its live request
-            unsafe { crate::astar::request::cancel_and_release(request) };
+            crate::astar::request::cancel_and_release(request);
             self.f().mPathRequest = 0;
         }
         self.release_leader();
@@ -749,9 +725,9 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
             let now = self.op0(EE_CP_HERD_GAME_TIME, 0, 0);
             if now >= 0 {
                 let r = self.random_long(a.mMinGrazeTime, a.mMaxGrazeTime);
-                self.set_graze(unit, (now as c_long).wrapping_add(r) as c_ulong);
+                self.set_graze(unit, (now as i32).wrapping_add(r) as u32);
             } else {
-                self.set_graze(unit, u.graze_time.wrapping_add(a.mMinGrazeTime as c_ulong));
+                self.set_graze(unit, u.graze_time.wrapping_add(a.mMinGrazeTime as u32));
             }
             for i in (0..self.unit_count()).rev() {
                 let p = self.unit_at(i);
@@ -777,18 +753,14 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         let u = self.unit(unit);
         let attacker = u.last_attacker;
         let herd = u.herd;
-        let herd_animal = {
-            let p = self.op0(EE_CP_HERD_FIELDS_OF, herd, 0) as usize as *const EeHerdFields;
-            // SAFETY: the unit's herd is a live herd (the original read it the same way)
-            unsafe { (*p).mAnimal }
-        };
+        let herd_animal = self.with_other_fields(herd, |p| p.mAnimal);
         let predator = self.animal_of(herd_animal).mIsPredator;
         if predator && !(self.float_op(EE_CP_HERD_GENERATE, 0, 0) < 0.75) {
             if attacker != 0 && u.attack > 0 {
                 let target = u.ammo_type;
                 let a = self.unit(attacker);
                 let source = a.family;
-                if a.can_be_attacked && self.damage_factor(source as c_long, target) > 0.0 {
+                if a.can_be_attacked && self.damage_factor(source as i32, target) > 0.0 {
                     self.attack(attacker, &[unit]);
                 }
             }
@@ -798,7 +770,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         self.op0(EE_CP_HERD_CLEAR_ATTACKER, unit, 0);
     }
 
-    fn damage_factor(&mut self, source: c_long, target: c_long) -> f32 {
+    fn damage_factor(&mut self, source: i32, target: i32) -> f32 {
         let mut io = EeHerdIo::default();
         io.v[0] = i64::from(source);
         io.v[1] = i64::from(target);
@@ -839,7 +811,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
                 self.release_target();
                 let targets = self.units_in_rect(hull, continent, false, true);
                 if !targets.is_empty() {
-                    let i = self.random_long(0, (targets.len() as c_long).wrapping_sub(1));
+                    let i = self.random_long(0, (targets.len() as i32).wrapping_sub(1));
                     let t = targets[i as usize];
                     let handle = self.unit(t).handle;
                     self.f().mTarget = handle;
@@ -862,7 +834,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
                     let location;
                     let target = self.target();
                     if self.float_op(EE_CP_HERD_DISTANCE, u, target) > 9.0 && !slots.is_empty() {
-                        let i = self.random_long(0, (slots.len() as c_long).wrapping_sub(1)) as usize;
+                        let i = self.random_long(0, (slots.len() as i32).wrapping_sub(1)) as usize;
                         location = slots[i].position;
                         face = true;
                         heading = slots[i].heading;
@@ -895,7 +867,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
 
     /// `MoveTo`: every animal walks through all the slots of a ring of `radius` round the tile (on the herd's
     /// continent). Whether any animal was ordered.
-    pub fn move_to(&mut self, x: c_long, y: c_long, radius: c_ulong) -> bool {
+    pub fn move_to(&mut self, x: i32, y: i32, radius: u32) -> bool {
         let mut result = false;
         let mut center = Ge3DPoint { x: x as f32 + 0.5, y: y as f32 + 0.5, z: 0.0 };
         if self.map_tile(x, y) {
@@ -909,7 +881,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
             }
         }
         let (_, dims) = self.opv(EE_CP_HERD_MAP_SIZE, 0, &[]);
-        let on_map = (x as c_ulong as u64) < dims.v[0] as u64 && (y as c_ulong as u64) < dims.v[1] as u64;
+        let on_map = (x as u32 as u64) < dims.v[0] as u64 && (y as u32 as u64) < dims.v[1] as u64;
         let place = on_map && self.continent_at(x, y) == self.f().mContinent;
         let units = if place { self.units() } else { Vec::new() };
         let (mut units, slots) = self.formation(1, center, radius as f32, place, &units);
@@ -940,7 +912,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         if units.is_empty() {
             return false;
         }
-        let i = self.random_long(0, (units.len() as c_long).wrapping_sub(1));
+        let i = self.random_long(0, (units.len() as i32).wrapping_sub(1));
         let t = units[i as usize];
         let info = self.unit(t);
         self.f().mTarget = info.handle;
@@ -948,7 +920,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         let info = self.unit(t);
         self.f().mCenter = EeHerdPoint::new(info.tile_x, info.tile_y);
         let radius = self.random_long(2, 5);
-        self.move_to(info.tile_x, info.tile_y, radius as c_ulong)
+        self.move_to(info.tile_x, info.tile_y, radius as u32)
     }
 
     /// `GetPrey`: the living fishing boats in the bounds of the herd's continent (on `continent` unless 0).
@@ -1025,7 +997,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
 
     /// `Graze`: a free animal walks to a random tile it can stand on (the graze area's, else the territory's); its
     /// young follow to tiles near it.
-    pub fn graze(&mut self, unit: u64, time: c_ulong) {
+    pub fn graze(&mut self, unit: u64, time: u32) {
         let mut tried: Vec<EeHerdPoint> = Vec::new();
         let area_id = self.f().mGrazeAreaID;
         let area = self.opv(EE_CP_HERD_AREA, 0, &[area_id as i64]).0 as u64;
@@ -1052,8 +1024,8 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
             j += 1;
         }
         let (_, dims) = self.opv(EE_CP_HERD_MAP_SIZE, 0, &[]);
-        if !((tile.mX as c_ulong as u64) < dims.v[0] as u64)
-            || !((tile.mY as c_ulong as u64) < dims.v[1] as u64)
+        if !((tile.mX as u32 as u64) < dims.v[0] as u64)
+            || !((tile.mY as u32 as u64) < dims.v[1] as u64)
             || self.continent_at(tile.mX, tile.mY) != continent
         {
             return;
@@ -1064,14 +1036,14 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         let a = self.animal();
         let moved = self.goal_move(unit, location, true, !a.mIsPredator, false, 0.0, false, false);
         let r = self.random_long(a.mMinGrazeTime, a.mMaxGrazeTime);
-        self.set_graze(unit, (r as c_ulong).wrapping_add(time));
+        self.set_graze(unit, (r as u32).wrapping_add(time));
         if !moved || self.unit(unit).held == 0 {
             return;
         }
         let start = tile;
         let top = start.mY.wrapping_sub(1).max(0);
         let left = start.mX.wrapping_sub(1).max(0);
-        let limit = (dims.v[2] as c_long).wrapping_sub(1);
+        let limit = (dims.v[2] as i32).wrapping_sub(1);
         let right = start.mX.wrapping_add(1).min(limit);
         let bottom = start.mY.wrapping_add(1).min(limit);
         let held = self.unit(unit).held;
@@ -1099,7 +1071,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
             location.y = tile.mY as f32 + self.random_float(HEIGHT_EPSILON, 0.99);
             self.goal_move(young, location, true, !a.mIsPredator, false, 0.0, false, false);
             let r = self.random_long(a.mMinGrazeTime, a.mMaxGrazeTime);
-            self.set_graze(young, (r as c_ulong).wrapping_add(time));
+            self.set_graze(young, (r as u32).wrapping_add(time));
         }
     }
 
@@ -1168,7 +1140,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         }
         let target = u.ammo_type;
         let a = self.unit(attacker);
-        if !a.can_be_attacked || !(self.damage_factor(a.family as c_long, target) > 0.0) {
+        if !a.can_be_attacked || !(self.damage_factor(a.family as i32, target) > 0.0) {
             return;
         }
         let units = if all { self.units() } else { vec![unit] };
@@ -1185,7 +1157,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         let mut io = EeHerdIo::default();
         io.f[0] = growth;
         self.h.call(EE_CP_HERD_SET_GROWTH, unit, 0, &mut io);
-        let t = self.game_time().wrapping_add(a.mGrowInterval as c_ulong);
+        let t = self.game_time().wrapping_add(a.mGrowInterval as u32);
         self.opv(EE_CP_HERD_SET_GROW_TIME, unit, &[t as i64]);
         let u = self.unit(unit);
         if !(u.growth >= 1.0) || u.holder == 0 {
@@ -1210,11 +1182,12 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         let mut herds = Vec::new();
         for row in all {
             let herd = row[0] as u64;
-            let p = self.op0(EE_CP_HERD_FIELDS_OF, herd, 0) as usize as *const EeHerdFields;
-            // SAFETY: the player's herds are live; their records are read here and not kept
-            let (animal_id, animal, continent) = unsafe { ((*p).mAnimalID, (*p).mAnimal, (*p).mContinent) };
-            if herd != this
-                && animal_id != own_animal
+            if herd == this {
+                continue;
+            }
+            let (animal_id, animal, continent) =
+                self.with_other_fields(herd, |p| (p.mAnimalID, p.mAnimal, p.mContinent));
+            if animal_id != own_animal
                 && animal != 0
                 && !self.animal_of(animal).mIsPredator
                 && continent == own_continent
@@ -1233,7 +1206,9 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
             }
         }
         if best_herd != 0 {
-            let p = self.op0(EE_CP_HERD_FIELDS_OF, best_herd, 0) as usize as *const EeHerdFields;
+            let p = std::ptr::with_exposed_provenance::<EeHerdFields>(
+                self.op0(EE_CP_HERD_FIELDS_OF, best_herd, 0) as usize
+            );
             // SAFETY: a live herd's record; its list is copied out before any host call
             let others: Vec<u32> = unsafe { (*(*p).mLists).units.to_vec() };
             let mut target = 0u64;
@@ -1254,8 +1229,8 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
     }
 
     /// `Update`: the young that are due grow, the state's handler runs, the next update is set.
-    pub fn update(&mut self, time: c_ulong) {
-        let mut delay: c_ulong = 1000;
+    pub fn update(&mut self, time: u32) {
+        let mut delay: u32 = 1000;
         if self.f().mNumYoung != 0 {
             self.f().mNumYoung = 0;
             for i in (0..self.unit_count()).rev() {
@@ -1326,7 +1301,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
     }
 
     /// `GiveBirth`: a newborn held by a parent (when one is found); the next birth set.
-    fn give_birth(&mut self, time: c_ulong) -> bool {
+    fn give_birth(&mut self, time: u32) -> bool {
         let parent = self.find_mother();
         let mut result = false;
         if parent != 0 {
@@ -1336,16 +1311,16 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         }
         let a = self.animal();
         let r = self.random_long(a.mMinBirthInterval, a.mMaxBirthInterval);
-        self.f().mBirthTimer = (r as c_ulong).wrapping_add(time);
+        self.f().mBirthTimer = (r as u32).wrapping_add(time);
         result
     }
 
     /// `ResetGrazeTimes`: the animals graze at once (all, or the first `index` after an optional shuffle).
-    fn reset_graze_times(&mut self, index: c_long, shuffle: bool) {
+    fn reset_graze_times(&mut self, index: i32, shuffle: bool) {
         let mut units = self.units();
         if shuffle && !units.is_empty() {
             // Dinkum's random_shuffle (EEAIRandomShuffle): a draw of GetRandom(0, count - 1) per position from the second
-            for (count, at) in (2 as c_long..).zip(1..units.len()) {
+            for (count, at) in (2 as i32..).zip(1..units.len()) {
                 let j = self.random_long(0, (count - 1).max(0));
                 units.swap(at, j as usize);
             }
@@ -1359,7 +1334,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
     }
 
     /// `SetUnitMedia`: the look kept for a unit id, loaded (the one it replaces unloaded).
-    fn set_unit_media(&mut self, media: u64, key: c_ulong) {
+    fn set_unit_media(&mut self, media: u64, key: u32) {
         match self.lists().media.get(&key).copied() {
             Some(old) => {
                 if media != old {
@@ -1376,7 +1351,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
     }
 
     /// `RemoveUnitMedia`.
-    fn remove_unit_media(&mut self, key: c_ulong) {
+    fn remove_unit_media(&mut self, key: u32) {
         if let Some(old) = self.lists().media.get(&key).copied() {
             self.media(EE_CP_HERD_MEDIA_UNLOAD, old);
             self.lists().media.remove(&key);
@@ -1390,7 +1365,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         let mut result = false;
         if u.player == self.f().mPlayer
             && self.op0(EE_CP_HERD_ANIMAL_ON_MAP, unit, 0) != 0
-            && self.f().mAnimalID == u.animal_id as c_ulong
+            && self.f().mAnimalID == u.animal_id as u32
             && (self.unit_count() as u64) < (self.f().mMaxUnits as i64 as u64)
         {
             result = self.num_tiles() == 0;
@@ -1401,7 +1376,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
                     result = self.hull_contains(u.tile_x, u.tile_y);
                     if !result {
                         let (_, io) = self.opv(EE_CP_HERD_CLOSEST_HULL, 0, &[i64::from(u.tile_x), i64::from(u.tile_y)]);
-                        let (cx, cy) = (io.v[0] as c_long, io.v[1] as c_long);
+                        let (cx, cy) = (io.v[0] as i32, io.v[1] as i32);
                         let dx = cx.wrapping_sub(u.tile_x);
                         let dy = cy.wrapping_sub(u.tile_y);
                         result = dx.wrapping_mul(dx).wrapping_add(dy.wrapping_mul(dy)) <= self.f().mRadiusSquared;
@@ -1446,7 +1421,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
 
     /// `UpdateSurrounding` (state 2): the herd follows the moving target and attacks once the follow timer runs out;
     /// it rests again when the target is gone.
-    fn update_surrounding(&mut self, time: c_ulong) -> c_ulong {
+    fn update_surrounding(&mut self, time: u32) -> u32 {
         let t = self.target();
         if t != 0 && self.unit(t).hit_points > 0 {
             let u = self.unit(t);
@@ -1460,7 +1435,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
             }
         } else {
             self.release_target();
-            let n = self.unit_count() as c_long;
+            let n = self.unit_count() as i32;
             self.reset_graze_times(n, true);
             self.f().mState = 0;
         }
@@ -1468,7 +1443,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
     }
 
     /// `UpdateChasing` (state 7).
-    fn update_chasing(&mut self, time: c_ulong) -> c_ulong {
+    fn update_chasing(&mut self, time: u32) -> u32 {
         let mut following = true;
         let t = self.target();
         if t != 0 && self.unit(t).hit_points > 0 && self.f().mChaseTime > time {
@@ -1485,17 +1460,17 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
             return 1000;
         }
         self.release_target();
-        let n = self.unit_count() as c_long;
+        let n = self.unit_count() as i32;
         self.reset_graze_times(n, true);
         self.f().mState = 0;
         let a = self.animal();
         let r = self.random_long(a.mMinHuntInterval, a.mMaxHuntInterval);
-        self.f().mChaseTime = (r as c_ulong).wrapping_add(time);
+        self.f().mChaseTime = (r as u32).wrapping_add(time);
         1000
     }
 
     /// `UpdateHunting` (state 9).
-    fn update_hunting(&mut self, time: c_ulong) -> c_ulong {
+    fn update_hunting(&mut self, time: u32) -> u32 {
         let t = self.target();
         if t != 0 && self.unit(t).hit_points > 0 && self.f().mHuntTime > time {
             let u = self.unit(t);
@@ -1504,24 +1479,24 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
                 return 1000;
             }
             let radius = self.random_long(2, 5);
-            let following = self.move_to(tile.mX, tile.mY, radius as c_ulong);
+            let following = self.move_to(tile.mX, tile.mY, radius as u32);
             self.f().mCenter = tile;
             if following {
                 return 1000;
             }
         }
         self.release_target();
-        let n = self.unit_count() as c_long;
+        let n = self.unit_count() as i32;
         self.reset_graze_times(n, true);
         self.f().mState = 0;
         let a = self.animal();
         let r = self.random_long(a.mMinHuntInterval, a.mMaxHuntInterval);
-        self.f().mHuntTime = (r as c_ulong).wrapping_add(time);
+        self.f().mHuntTime = (r as u32).wrapping_add(time);
         1000
     }
 
     /// `UpdateAttacking` (state 3).
-    fn update_attacking(&mut self, time: c_ulong) -> c_ulong {
+    fn update_attacking(&mut self, time: u32) -> u32 {
         let t = self.target();
         if t != 0 && self.unit(t).hit_points > 0 {
             for i in (0..self.unit_count()).rev() {
@@ -1533,12 +1508,12 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
                 self.goal_attack(u, target);
             }
         } else {
-            let n = (self.unit_count() as c_long).wrapping_sub(1);
+            let n = (self.unit_count() as i32).wrapping_sub(1);
             let index = self.random_long(0, n);
             self.reset_graze_times(index, true);
             let a = self.animal();
             let r = self.random_long(a.mMinRestInterval, a.mMaxRestInterval);
-            self.f().mFollowTime = (r as c_ulong).wrapping_add(time);
+            self.f().mFollowTime = (r as u32).wrapping_add(time);
             self.f().mState = 0;
         }
         1000
@@ -1546,7 +1521,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
 
     /// `UpdateResting` (state 0): idle animals graze, a birth when due, a chase (animal 0xb), a hunt (0xa) or a
     /// predator's following the nearest herd.
-    fn update_resting(&mut self, time: c_ulong) -> c_ulong {
+    fn update_resting(&mut self, time: u32) -> u32 {
         if !self.f().mIsActive {
             return 1000;
         }
@@ -1580,7 +1555,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
             }
             let a = self.animal();
             let r = self.random_long(a.mMinHuntInterval, a.mMaxHuntInterval);
-            self.f().mChaseTime = (r as c_ulong).wrapping_add(time);
+            self.f().mChaseTime = (r as u32).wrapping_add(time);
         }
         let a = self.animal();
         if self.f().mState == 0 && a.mAnimalID == 0xa && self.f().mHuntTime <= time {
@@ -1592,7 +1567,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
             }
             let a = self.animal();
             let r = self.random_long(a.mMinHuntInterval, a.mMaxHuntInterval);
-            self.f().mHuntTime = (r as c_ulong).wrapping_add(time);
+            self.f().mHuntTime = (r as u32).wrapping_add(time);
         }
         let a = self.animal();
         if !a.mIsPredator || !(self.f().mFollowTime <= time) {
@@ -1603,27 +1578,27 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         }
         let a = self.animal();
         let r = self.random_long(a.mMinFollowInterval, a.mMaxFollowInterval);
-        self.f().mFollowTime = (r as c_ulong).wrapping_add(time);
+        self.f().mFollowTime = (r as u32).wrapping_add(time);
         1000
     }
 
     /// `UpdateLeaving` (state 0xa): each animal still on the map heads for an off-map tile by a random map-edge
     /// area; state 0xb once all are off.
-    fn update_leaving(&mut self) -> c_ulong {
+    fn update_leaving(&mut self) -> u32 {
         let mut off_map: usize = 0;
         for i in (0..self.unit_count()).rev() {
             let u = self.unit_at(i);
             let mut leaving = false;
             let mut io = EeHerdIo::default();
             self.h.call(EE_CP_HERD_PHYSICAL, u, 0, &mut io);
-            if self.map_tile(um::floor(io.f[0]) as c_long, um::floor(io.f[1]) as c_long) {
+            if self.map_tile(um::floor(io.f[0]) as i32, um::floor(io.f[1]) as i32) {
                 let goals = self.op0(EE_CP_HERD_GOALS, u, 0);
                 let mut j = goals - 1;
                 while j >= 0 && !leaving {
                     let mut io = EeHerdIo::default();
                     io.v[0] = j;
                     if self.h.call(EE_CP_HERD_GOAL_LOCATION, u, 0, &mut io) != 0 {
-                        leaving = !self.map_tile(um::floor(io.f[0]) as c_long, um::floor(io.f[1]) as c_long);
+                        leaving = !self.map_tile(um::floor(io.f[0]) as i32, um::floor(io.f[1]) as i32);
                     }
                     j -= 1;
                 }
@@ -1694,19 +1669,19 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
                 let b = self.f().mBounds2;
                 let (r2, v) = file.read_long(b.mLeft as i32);
                 r = r2;
-                self.f().mBounds2.mLeft = v as c_long;
+                self.f().mBounds2.mLeft = v as i32;
                 if r == 0 {
                     let (r2, v) = file.read_long(b.mTop as i32);
                     r = r2;
-                    self.f().mBounds2.mTop = v as c_long;
+                    self.f().mBounds2.mTop = v as i32;
                     if r == 0 {
                         let (r2, v) = file.read_long(b.mRight as i32);
                         r = r2;
-                        self.f().mBounds2.mRight = v as c_long;
+                        self.f().mBounds2.mRight = v as i32;
                         if r == 0 {
                             let (r2, v) = file.read_long(b.mBottom as i32);
                             r = r2;
-                            self.f().mBounds2.mBottom = v as c_long;
+                            self.f().mBounds2.mBottom = v as i32;
                         }
                     }
                 }
@@ -1716,14 +1691,14 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
                     if r == 0 {
                         let (r2, v) = file.read_ulong(self.f().$f as u32);
                         r = r2;
-                        self.f().$f = v as c_ulong;
+                        self.f().$f = v as u32;
                     }
                 };
                 ($f:ident, long) => {
                     if r == 0 {
                         let (r2, v) = file.read_long(self.f().$f as i32);
                         r = r2;
-                        self.f().$f = v as c_long;
+                        self.f().$f = v as i32;
                     }
                 };
             }
@@ -1787,7 +1762,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
                 if r == 0 {
                     let (r2, v) = file.read_ulong(self.f().$f as u32);
                     r = r2;
-                    self.f().$f = v as c_ulong;
+                    self.f().$f = v as u32;
                 }
             };
         }
@@ -1804,11 +1779,11 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
                 let mut tile = EeHerdPoint::default();
                 let (r2, x) = file.read_long(tile.mX as i32);
                 r = r2;
-                tile.mX = x as c_long;
+                tile.mX = x as i32;
                 if r == 0 {
                     let (r2, y) = file.read_long(tile.mY as i32);
                     r = r2;
-                    tile.mY = y as c_long;
+                    tile.mY = y as i32;
                 }
                 tiles.push(tile);
                 i += 1;
@@ -1923,7 +1898,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
 
     /// `RepairPointers`: the saved ids back to the player, animal, units, leader and target; the looks, the area
     /// (as saved from 0.254), the young counted.
-    pub fn repair_pointers(&mut self, major: u32, minor: u32) -> c_long {
+    pub fn repair_pointers(&mut self, major: u32, minor: u32) -> i32 {
         let player = self.f().mPlayer;
         let player = self.opv(EE_CP_HERD_PLAYER, 0, &[player as u32 as i64]).0 as u64;
         self.f().mPlayer = player;
@@ -2032,11 +2007,11 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
 /// `U2DPoint<long>::Load`.
 fn read_point(file: &mut SaveFile, p: &mut EeHerdPoint) -> i32 {
     let (mut r, x) = file.read_long(p.mX as i32);
-    p.mX = x as c_long;
+    p.mX = x as i32;
     if r == 0 {
         let (r2, y) = file.read_long(p.mY as i32);
         r = r2;
-        p.mY = y as c_long;
+        p.mY = y as i32;
     }
     r
 }
@@ -2051,7 +2026,7 @@ fn write_point(file: &mut SaveFile, p: EeHerdPoint) -> i32 {
 }
 
 fn rect_of(v: &[i64]) -> EeHerdRect {
-    EeHerdRect { mBottom: v[0] as c_long, mLeft: v[1] as c_long, mRight: v[2] as c_long, mTop: v[3] as c_long }
+    EeHerdRect { mBottom: v[0] as i32, mLeft: v[1] as i32, mRight: v[2] as i32, mTop: v[3] as i32 }
 }
 
 /// `U2DPoint<long>::DistanceToSquaredF`: the x square as a float plus the y square.
@@ -2071,10 +2046,10 @@ pub fn random_area_point(mut op: impl FnMut(i32, &[i64]) -> (i64, EeHerdIo)) -> 
         let mut i = 15;
         while i >= 0 && !found {
             let b = rect_of(&op(EE_CP_HERD_HULL_BOUNDS, &[]).1.v[0..4]);
-            let x = op(EE_CP_HERD_RANDOM_LONG, &[0, i64::from(b.mRight.wrapping_sub(b.mLeft))]).0 as c_long;
+            let x = op(EE_CP_HERD_RANDOM_LONG, &[0, i64::from(b.mRight.wrapping_sub(b.mLeft))]).0 as i32;
             result.mX = b.mLeft.wrapping_add(x);
             let b = rect_of(&op(EE_CP_HERD_HULL_BOUNDS, &[]).1.v[0..4]);
-            let y = op(EE_CP_HERD_RANDOM_LONG, &[0, i64::from(b.mBottom.wrapping_sub(b.mTop))]).0 as c_long;
+            let y = op(EE_CP_HERD_RANDOM_LONG, &[0, i64::from(b.mBottom.wrapping_sub(b.mTop))]).0 as i32;
             result.mY = b.mTop.wrapping_add(y);
             if op(EE_CP_HERD_MAP_TILE_AT, &[i64::from(result.mX), i64::from(result.mY)]).0 != 0 {
                 found = op(EE_CP_HERD_HULL_CONTAINS, &[i64::from(result.mX), i64::from(result.mY)]).0 != 0;
@@ -2098,7 +2073,6 @@ pub fn new_lists() -> *mut EeHerdLists {
 /// `lists` came from [`new_lists`] and is not used again.
 pub unsafe fn free_lists(lists: *mut EeHerdLists) {
     if !lists.is_null() {
-        // SAFETY: the caller's contract
-        drop(unsafe { Box::from_raw(lists) });
+        drop(Box::from_raw(lists));
     }
 }

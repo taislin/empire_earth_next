@@ -4,7 +4,7 @@
 
 #![allow(clippy::unnecessary_cast)] // c_long is i32 on Windows, i64 on LP64
 
-use std::ffi::{c_long, c_void};
+use std::ffi::c_void;
 
 use ee_sim::astar::cm_io::{EeAStarCmIo, EE_ASTAR_CM_REGION_SIZE, EE_ASTAR_CM_SET_REGION_SIZE};
 use ee_sim::astar::cm_query::EE_ASTAR_CM_RANDOM;
@@ -15,7 +15,7 @@ use ee_sim::astar::cm_world::{
     EE_ASTAR_CM_PHYSICS_RANDOM, EE_ASTAR_CM_RANDOM_RANGE, EE_ASTAR_CM_REGROW_UNIT, EE_ASTAR_CM_SET_REGROWING,
 };
 use ee_sim::world::unit_fields::EeUnitsComplexUnitFields;
-use ee_sim::world::{ClassView, UnitView, WorldRead, WorldView};
+use ee_sim::world::{ClassView, UnitView, WorldView};
 
 use crate::gamecpp::{h, O};
 
@@ -25,38 +25,36 @@ const TYPE_RES_EAGLE: usize = 0x147;
 /// `gWorld.mMap`
 fn world_map() -> u64 {
     // SAFETY: a read of the one world
-    let t = unsafe { WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     WorldView::global(&t).and_then(|w| w.map()).map_or(0, |m| m.handle())
 }
 
 /// `gPhysics`
 fn physics() -> usize {
-    let l = ee_sim::world::layout::layout();
-    // SAFETY: the registered address of the `gPhysics` pointer variable
-    unsafe { *(l.physics_pointer as usize as *const usize) }
+    crate::gamecpp::globals::get!(gPhysics) as usize
 }
 
 /// `gPhysics->GetRandom(min, max)`
 #[cfg(not(test))]
-fn physics_random_range(min: c_long, max: c_long) -> c_long {
+fn physics_random_range(min: i32, max: i32) -> i32 {
     // SAFETY: the live physics
-    unsafe { crate::rts::physics::ee_rts_physics_random_range(physics() as *mut c_void, min, max) }
+    crate::rts::physics::physics_random_range(physics(), (min, max))
 }
 
 #[cfg(test)]
-fn physics_random_range(min: c_long, _max: c_long) -> c_long {
+fn physics_random_range(min: i32, _max: i32) -> i32 {
     min
 }
 
 /// `gEEAIRegionSize` (`gPathManager.mLC8`: ee_game global_objects.rs)
-fn region_size() -> *mut c_long {
-    crate::gamecpp::global_objects::gEEAIRegionSize.0 as *mut c_long
+fn region_size() -> *mut i32 {
+    crate::gamecpp::global_objects::gEEAIRegionSize.0 as *mut i32
 }
 
 /// A complex unit's record (writable: the unit is the caller's)
 fn complex_fields(unit: u64) -> *mut EeUnitsComplexUnitFields {
     // SAFETY: a read of a live unit
-    let t = unsafe { WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     // SAFETY: the callers hand live complex units
     unsafe { UnitView::of(&t, unit) }
         .map_or(std::ptr::null_mut(), |u| u.complex().ptr() as *mut EeUnitsComplexUnitFields)
@@ -71,49 +69,52 @@ pub unsafe extern "C" fn host(_context: *mut c_void, op: i32, io: *mut EeAStarCm
     let io = unsafe { &mut *io };
     match op {
         // SAFETY (both): the registered gContinentManager.mRecord and the world's map
-        EE_ASTAR_CM_CLEAR_MAP => unsafe { ee_sim::astar::cm_inline::clear_world(world_map()) },
-        EE_ASTAR_CM_BUILD_MAP => unsafe { ee_sim::astar::cm_inline::build_regions_world(world_map()) },
+        EE_ASTAR_CM_CLEAR_MAP => ee_sim::astar::cm_inline::clear_world(world_map()),
+        EE_ASTAR_CM_BUILD_MAP => ee_sim::astar::cm_inline::build_regions_world(world_map()),
         EE_ASTAR_CM_REGISTER => {
             // SAFETY: a read of the world's players
-            let t = unsafe { WorldRead::begin() };
+            let t = crate::gamecpp::records::world_read();
             let player = WorldView::global(&t).and_then(|w| w.player(io.i[0] as usize)).map_or(0, |p| p.handle());
             drop(t);
             // SAFETY: the live player (`gWorld.mPlayers[i0]`)
-            unsafe {
-                ee_sim::units::player_rest::game::ee_units_player_rest(
-                    player as usize as *mut c_void,
-                    ee_sim::units::player_rest::EE_UNITS_PLAYER_REST_REGISTER,
-                    0,
-                    i64::from(io.i[1] == 0),
-                    0,
-                )
-            };
+            ee_sim::units::player_rest::game::ee_units_player_rest(
+                core::ptr::with_exposed_provenance_mut::<c_void>(player as usize),
+                ee_sim::units::player_rest::EE_UNITS_PLAYER_REST_REGISTER,
+                0,
+                i64::from(io.i[1] == 0),
+                0,
+            );
         }
         EE_ASTAR_CM_DEBUG_OUT => {
             h(O::DuDebugOut, 0, &[io.h[0] as i64]);
         }
         // SAFETY (both): the storage's live long
         EE_ASTAR_CM_REGION_SIZE => return unsafe { *region_size() } as i64,
-        EE_ASTAR_CM_SET_REGION_SIZE => unsafe { *region_size() = io.i[0] as c_long },
+        EE_ASTAR_CM_SET_REGION_SIZE => unsafe { *region_size() = io.i[0] as i32 },
         EE_ASTAR_CM_RANDOM => {
             // SAFETY: the caller's live `URandom`
-            return unsafe { ee_base::random::ee_urandom_generate_int(io.h[0] as usize as *mut _, 0, io.i[0] as c_long) }
-                as i64;
+            return unsafe {
+                ee_base::random::ee_urandom_generate_int(
+                    core::ptr::with_exposed_provenance_mut(io.h[0] as usize),
+                    0,
+                    io.i[0] as i32,
+                )
+            } as i64;
         }
-        EE_ASTAR_CM_RANDOM_RANGE => return physics_random_range(io.i[0] as c_long, io.i[1] as c_long) as i64,
+        EE_ASTAR_CM_RANDOM_RANGE => return physics_random_range(io.i[0] as i32, io.i[1] as i32) as i64,
         EE_ASTAR_CM_PHYSICS_RANDOM => {
-            return (physics() + ee_sim::world::layout::layout().physics_random as usize) as i64;
+            return (physics() + core::mem::offset_of!(crate::physics::EePhysicsObject, random)) as i64;
         }
         EE_ASTAR_CM_REGROW_UNIT => {
             // gUnitClassTable[kUnitTypeResEagle]->CreateUnit(x, y, 0, false, NULL)->mComplexUnit
             // SAFETY: a read of the class table
-            let t = unsafe { WorldRead::begin() };
+            let t = crate::gamecpp::records::world_read();
             let class = ClassView::by_index(&t, TYPE_RES_EAGLE).map_or(0, |c| c.handle());
             drop(t);
             let unit = crate::gamecpp::gameops_direct::uc_create_unit(class as usize, &[io.i[0], io.i[1], 0, 0, 0], &[])
                 as u64;
             // SAFETY: the new unit
-            let t = unsafe { WorldRead::begin() };
+            let t = crate::gamecpp::records::world_read();
             return unsafe { UnitView::of(&t, unit) }.map_or(0, |u| u.complex_unit_handle()) as i64;
         }
         EE_ASTAR_CM_SET_REGROWING => {
@@ -128,10 +129,7 @@ pub unsafe extern "C" fn host(_context: *mut c_void, op: i32, io: *mut EeAStarCm
 
 /// cm_unit.rs's questions (CanGetTo): 0 the map is a space map; 1 complex unit `unit`'s planet id, given its land
 /// continent when it had none (the original's trace there compiled to nothing).
-///
-/// # Safety
-/// `unit` is a live complex unit for `what` 1.
-pub unsafe extern "C" fn ee_astar_cm_unit_host(what: i32, unit: u64) -> u32 {
+pub fn ee_astar_cm_unit_host(what: i32, unit: u64) -> u32 {
     if what == 0 {
         return crate::gamecpp::gameops_direct::mesh_is_space_map(0, &[], &[]) as u32;
     }

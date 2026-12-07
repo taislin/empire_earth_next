@@ -63,11 +63,7 @@ fn make(append: bool) -> Box<EeWonPersist> {
             (EeWonLobbyRes::LobbyGlobal_Lan_String as isize, u("LAN")),
         ];
     });
-    EeWonPersist::new(
-        EeWonPersistHost { ctx: std::ptr::null_mut(), op: Some(host) },
-        4,
-        b"\x5f\x65\xfa\x22\x01\x02\x03\x04",
-    )
+    EeWonPersist::new(EeWonPersistHost { ctx: 0, op: Some(host) }, 4, b"\x5f\x65\xfa\x22\x01\x02\x03\x04")
 }
 fn call(p: &mut EeWonPersist, c: EeWonPersistCall, t1: &str, t2: &str, a: i64, b: i64) -> isize {
     let mut n = 0;
@@ -229,20 +225,20 @@ fn users_by_name_and_the_current_user() {
 #[test]
 fn the_hosts_ops_answer_from_the_object() {
     use crate::lobbyctl::{EeWonLobbyCtlOp as O, EeWonLobbyCtlPref as P};
-    let q = persist_insert(*make(false));
-    assert_eq!(ctl_op(q, O::PrefGet, P::ConnectionSpeed as isize, 0), Some(25));
-    ctl_op(q, O::PrefSet, P::ConnectionSpeed as isize, 70_056);
-    assert_eq!(ctl_op(q, O::PrefGet, P::ConnectionSpeed as isize, 0), Some(70_056 & 0xffff));
-    ctl_op(q, O::PrefSet, P::AutoPingGames as isize, 5);
-    assert_eq!(ctl_op(q, O::PrefGet, P::AutoPingGames as isize, 0), Some(1));
-    assert_eq!(route_op(q, crate::routelogic::EeWonRouteLogicOp::Pref, 4, 0), Some(1));
+    let q = PersistRef::new(*make(false));
+    assert_eq!(ctl_op(Some(&q), O::PrefGet, P::ConnectionSpeed as isize, 0), Some(25));
+    ctl_op(Some(&q), O::PrefSet, P::ConnectionSpeed as isize, 70_056);
+    assert_eq!(ctl_op(Some(&q), O::PrefGet, P::ConnectionSpeed as isize, 0), Some(70_056 & 0xffff));
+    ctl_op(Some(&q), O::PrefSet, P::AutoPingGames as isize, 5);
+    assert_eq!(ctl_op(Some(&q), O::PrefGet, P::AutoPingGames as isize, 0), Some(1));
+    assert_eq!(route_op(Some(&q), crate::routelogic::EeWonRouteLogicOp::Pref, 4, 0), Some(1));
     // the C++'s Pref values
-    assert_eq!(route_op(q, crate::routelogic::EeWonRouteLogicOp::Pref, 8, 0), None);
-    assert_eq!(ctl_op(q, O::MGet, 0, 0), None);
-    assert_eq!(lobby_op(q, crate::lobbyhost::EeWonLobbyOp::ShowConfirmations), Some(1));
-    ee_won_persist_free(q);
+    assert_eq!(route_op(Some(&q), crate::routelogic::EeWonRouteLogicOp::Pref, 8, 0), None);
+    assert_eq!(ctl_op(Some(&q), O::MGet, 0, 0), None);
+    assert_eq!(lobby_op(Some(&q), crate::lobbyhost::EeWonLobbyOp::ShowConfirmations), Some(1));
+    drop(q);
     // without lobby data: the functions' defaults
-    assert_eq!(ctl_op(std::ptr::null_mut(), O::PrefGet, P::ConnectionSpeed as isize, 0), Some(50));
+    assert_eq!(ctl_op(None, O::PrefGet, P::ConnectionSpeed as isize, 0), Some(50));
     // the drivers never set the game's function: their hosts answer
     assert_eq!(game_ctl_op(O::PrefGet, 0, 0), None);
 }

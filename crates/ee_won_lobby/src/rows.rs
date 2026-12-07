@@ -18,9 +18,9 @@
 
 use std::cell::Cell;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use ee_won_gui::rowobj::{self, EeWonRow, EeWonRowCall, EeWonRowTable};
+use ee_won_gui::rowobj::{self, EeWonRowCall, EeWonRowTable};
 
 use crate::lobbyctl::{
     EeWonLobbyCtlClientTest as Test, EeWonLobbyCtlImage as Icon, EeWonLobbyCtlItemField as F, EeWonLobbyCtlOp as LOp,
@@ -28,27 +28,30 @@ use crate::lobbyctl::{
 use crate::modelobj::{EeWonModelCall as MC, EeWonModelField as MF};
 use crate::resource::EeWonLobbyRes as R;
 
+#[cfg(test)]
 use crate::lobbyctl::EeWonLobbyCtlHostFn;
 use LOp as Op;
 
-static GAME_HOST: AtomicUsize = AtomicUsize::new(0);
-
+#[cfg(test)]
 thread_local! {
     static WORLD_HOST: Cell<EeWonLobbyCtlHostFn> = const { Cell::new(None) };
 }
 
-/// Registers the game's rows host: the controls' host, called with no control.
-pub fn ee_won_lobby_rows_host_register(host: EeWonLobbyCtlHostFn) {
-    GAME_HOST.store(host.map_or(0, |f| f as usize), Ordering::Release);
-}
-
 /// A test world on this thread (`None` removes it): every op, the model's and the addresses' too, goes to it.
-pub fn ee_won_lobby_rows_host_world(host: EeWonLobbyCtlHostFn) {
+#[cfg(test)]
+pub(crate) fn ee_won_lobby_rows_host_world(host: EeWonLobbyCtlHostFn) {
     WORLD_HOST.with(|h| h.set(host));
 }
 
 fn world() -> bool {
-    WORLD_HOST.with(|h| h.get()).is_some()
+    #[cfg(test)]
+    {
+        WORLD_HOST.with(|h| h.get()).is_some()
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
 }
 
 /// A row op (the rows' host: the game's controls' host, or a driver's world).
@@ -57,45 +60,38 @@ pub(crate) fn ctl(op: Op, a: isize, b: isize, c: isize) -> isize {
 }
 
 /// The rows' shells, Rust-made in the game (R6 WON round 52: the C++ RustRow and RustTextRow went): `RowShellNew`.
-fn shell_op(op: Op, a: isize, b: isize) -> Option<isize> {
+fn shell_op(op: Op, _a: isize, b: isize) -> Option<isize> {
     match op {
-        Op::RowShellNew => Some(ee_won_gui::compmade::new_row_item(a as *mut rowobj::EeWonRow, b != 0)),
+        Op::RowShellNew => Some(ee_won_gui::compmade::new_row_item(b != 0)),
         _ => None,
     }
 }
 
 fn h(op: Op, a: isize, b: isize, c: isize) -> isize {
-    let f = match WORLD_HOST.with(|h| h.get()) {
-        Some(f) => f,
-        None => {
-            if let Some(r) = shell_op(op, a, b) {
-                return r;
-            }
-            // the game's: the widget ops are the widgets' Rust objects (no control: a row's ops name their list)
-            if let Some(r) = text_row_op(op, a, b, c) {
-                return r;
-            }
-            if let Some(r) = crate::widgets::ctl_op(0, op, a, b, c) {
-                return r;
-            }
-            if let Some(r) = crate::ctlgame::ctl_op(0, op, a, b, c) {
-                return r;
-            }
-            if let Some(r) = crate::lobbytext::ctl_op(op, a, b, c) {
-                return r;
-            }
-            if let Some(r) = crate::hostops::game_ctl_op(op, a, b, c, &h) {
-                return r;
-            }
-            let p = GAME_HOST.load(Ordering::Acquire);
-            if p == 0 {
-                return 0;
-            }
-            // SAFETY: a value `ee_won_lobby_rows_host_register` stored from a host function pointer
-            unsafe { std::mem::transmute::<usize, fn(*mut c_void, Op, isize, isize, isize) -> isize>(p) }
-        }
-    };
-    f(std::ptr::null_mut(), op, a, b, c)
+    #[cfg(test)]
+    if let Some(f) = WORLD_HOST.with(|h| h.get()) {
+        return f(std::ptr::null_mut(), op, a, b, c);
+    }
+    if let Some(r) = shell_op(op, a, b) {
+        return r;
+    }
+    // the game's: the widget ops are the widgets' Rust objects (no control: a row's ops name their list)
+    if let Some(r) = text_row_op(op, a, b, c) {
+        return r;
+    }
+    if let Some(r) = crate::widgets::ctl_op(0, op, a, b, c) {
+        return r;
+    }
+    if let Some(r) = crate::ctlgame::ctl_op(0, op, a, b, c) {
+        return r;
+    }
+    if let Some(r) = crate::lobbytext::ctl_op(op, a, b, c) {
+        return r;
+    }
+    if let Some(r) = crate::hostops::game_ctl_op(op, a, b, c, &h) {
+        return r;
+    }
+    0
 }
 
 /// A text row's TextListItem virtuals in the game (`aText->TextListItem::Paint` ..: ee_won_gui itemobj.rs, R6 WON
@@ -237,8 +233,8 @@ table!(SERVER, Server, server_call);
 /// A row of a kind over its state, its shell made (a text row or not) and bound.
 fn make<T>(table: &'static EeWonRowTable, state: T, text: bool) -> (isize, *const T) {
     let s = Box::into_raw(Box::new(state));
-    let row: *mut EeWonRow = rowobj::new(table, s as *mut c_void);
-    let item = h(Op::RowShellNew, row as isize, text as isize, 0);
+    let row = rowobj::new(table, s as *mut c_void);
+    let item = h(Op::RowShellNew, row.id() as isize, text as isize, 0);
     rowobj::bind(row, item as *mut c_void);
     (item, s)
 }
@@ -257,8 +253,8 @@ fn row_field(f: isize) -> Option<F> {
 
 /// The other row's state in a Compare (its `EeWonRow*`).
 fn other_of<T>(row: isize, table: &'static EeWonRowTable) -> Option<&'static T> {
-    // SAFETY: the shell passes its own row
-    rowobj::state(row as *const EeWonRow, table).map(|s| unsafe { &*(s as *const T) })
+    // SAFETY: the shell passes its own row id
+    rowobj::state(row as usize, table).map(|s| unsafe { &*(s as *const T) })
 }
 
 // ---- RoomListItem
@@ -658,7 +654,7 @@ impl Server {
 static EE_DETAILS: AtomicBool = AtomicBool::new(false);
 
 /// The game list's rows are the EE game's from now on (the glue's `SetFactories`).
-pub fn ee_won_lobby_rows_ee_details() {
+pub(crate) fn ee_won_lobby_rows_ee_details() {
     EE_DETAILS.store(true, Ordering::Relaxed);
 }
 
@@ -672,14 +668,9 @@ fn server_call(_: &Server, c: EeWonRowCall, item: isize, list: isize, a: isize, 
         EeWonRowCall::CanSelect => (RC::CanSelect, [list, pt(a as i32, b as i32), 0]),
         EeWonRowCall::MouseDown => (RC::MouseDown, [list, pt(a as i32, b as i32), cc]),
     };
-    let ctl = h(Op::ListOwnerCtl, list, 0, 0) as *mut crate::lobbyctl::EeWonLobbyCtl;
-    let r = crate::lobbyctl::ee_won_lobbyctl_call(
-        ctl,
-        crate::lobbyctl::EeWonLobbyCtlCall::Row,
-        call as isize,
-        item,
-        args.as_ptr() as isize,
-    );
+    let ctl = h(Op::ListOwnerCtl, list, 0, 0);
+    let r = crate::lobbyctl::lookup(ctl)
+        .map_or(0, |c| c.call(crate::lobbyctl::EeWonLobbyCtlCall::Row, call as isize, item, args.as_ptr() as isize));
     match c {
         EeWonRowCall::Compare => r as i32 as isize,
         EeWonRowCall::CanSelect => (r != 0) as isize,
@@ -1031,17 +1022,6 @@ pub(crate) fn ctl_op(op: LOp, a: isize, b: isize, c: isize) -> Option<isize> {
         }
         _ => return None,
     })
-}
-
-/// `icon_res` for the drivers: the picture's resource row.
-pub fn ee_won_lobby_rows_icon_row(icon: isize) -> i32 {
-    icon_res(icon) as i32
-}
-
-/// The controls' row ops from C++ and the drivers (`ctl_op`; `INTPTR_MIN` when the op is not a row op or its row
-/// is not of the op's kind).
-pub fn ee_won_lobby_rows_ctl_op(op: crate::lobbyctl::EeWonLobbyCtlOp, a: isize, b: isize, c: isize) -> isize {
-    ctl_op(op, a, b, c).unwrap_or(isize::MIN)
 }
 
 #[cfg(test)]

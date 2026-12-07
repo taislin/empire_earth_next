@@ -29,7 +29,6 @@ const SPOTS_KEPT: i64 = 64 * 32;
 pub(crate) const VERSION: i32 = 6;
 
 /// An enemy place the army remembers (a gather spot, a tower, a threat).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAiNextSpot {
     pub player: i32,
@@ -40,7 +39,6 @@ pub struct EeAiNextSpot {
 }
 
 /// An event since the last step: kind, unit type, count.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAiNextEvent {
     pub kind: i32,

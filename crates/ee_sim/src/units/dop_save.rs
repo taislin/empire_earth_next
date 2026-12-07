@@ -10,8 +10,6 @@
 // `c_long` and `c_ulong` are 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use std::os::raw::{c_long, c_ulong};
-
 use crate::units::player_save::{
     EE_UNITS_PLAYER_SAVE_READ_BOOL, EE_UNITS_PLAYER_SAVE_READ_FLOAT, EE_UNITS_PLAYER_SAVE_READ_LONG,
     EE_UNITS_PLAYER_SAVE_READ_ULONG,
@@ -166,8 +164,8 @@ impl<H: SaveHost> DopSaveHost<'_, H> {
     fn save_section(&mut self, index: u32) -> Option<i32> {
         Some(match index {
             EE_UNITS_UNIT_SAVE_SECTION_CITIZEN_QUEUE => {
-                let queued = self.i(EE_UNITS_DOPS_CITIZEN_QUEUE_SIZE, 0) as c_long;
-                let mut length: c_long = 0;
+                let queued = self.i(EE_UNITS_DOPS_CITIZEN_QUEUE_SIZE, 0) as i32;
+                let mut length: i32 = 0;
                 for j in 0..queued {
                     if self.i(EE_UNITS_DOPS_CITIZEN_VALID, j as u32) != 0 {
                         length += 1;
@@ -177,7 +175,7 @@ impl<H: SaveHost> DopSaveHost<'_, H> {
                 let mut j = 0;
                 while j < queued && r == 0 {
                     if self.i(EE_UNITS_DOPS_CITIZEN_VALID, j as u32) != 0 {
-                        let id = self.i(EE_UNITS_DOPS_CITIZEN_ID, j as u32) as c_ulong;
+                        let id = self.i(EE_UNITS_DOPS_CITIZEN_ID, j as u32) as u32;
                         r = self.ulong(id as i64);
                     }
                     j += 1;
@@ -185,7 +183,7 @@ impl<H: SaveHost> DopSaveHost<'_, H> {
                 r
             }
             EE_UNITS_UNIT_SAVE_SECTION_WAYPOINTS => {
-                let length = self.i(EE_UNITS_DOPS_WAYPOINT_COUNT, 0) as c_long;
+                let length = self.i(EE_UNITS_DOPS_WAYPOINT_COUNT, 0) as i32;
                 let mut r = self.long(i64::from(length));
                 let mut p = 0;
                 while p < length && r == 0 {
@@ -203,7 +201,7 @@ impl<H: SaveHost> DopSaveHost<'_, H> {
                 r
             }
             EE_UNITS_UNIT_SAVE_SECTION_TURRET_ANGLES => {
-                let length = self.i(EE_UNITS_DOPS_MODEL_PARTS, 0) as c_long;
+                let length = self.i(EE_UNITS_DOPS_MODEL_PARTS, 0) as i32;
                 let mut r = self.long(i64::from(length));
                 let mut q = 0;
                 while q < length && r == 0 {
@@ -214,7 +212,7 @@ impl<H: SaveHost> DopSaveHost<'_, H> {
                 r
             }
             EE_UNITS_UNIT_SAVE_SECTION_GOAL_QUEUES => {
-                let count = self.i(EE_UNITS_DOPS_GOAL_QUEUE_COUNT, 0) as c_ulong;
+                let count = self.i(EE_UNITS_DOPS_GOAL_QUEUE_COUNT, 0) as u32;
                 let mut r = self.ulong(count as i64);
                 for item in 0..count {
                     if r == 0 {
@@ -224,7 +222,7 @@ impl<H: SaveHost> DopSaveHost<'_, H> {
                 r
             }
             EE_UNITS_UNIT_SAVE_SECTION_IGNORED_TARGETS => {
-                let count = self.i(EE_UNITS_DOPS_IGNORED_COUNT, 0) as c_ulong;
+                let count = self.i(EE_UNITS_DOPS_IGNORED_COUNT, 0) as u32;
                 let mut r = self.ulong(count as i64);
                 let mut k = 0;
                 while (k as u64) < count as u64 && r == 0 {
@@ -323,13 +321,13 @@ impl<H: SaveHost> DopSaveHost<'_, H> {
                 self.put(EE_UNITS_DOPS_SET_SCALE, EeUnitsUnitSaveIo { f: scale, ..Default::default() });
             }
             EE_UNITS_UNIT_LOAD_SET_ACTION => {
-                let mut value = io.i as c_ulong;
+                let mut value = io.i as u32;
                 if self.yes(EE_UNITS_DOPS_HAS_CLASS)
                     && self.put(EE_UNITS_DOPS_FINDS_ACTION, EeUnitsUnitSaveIo { i: value as i64, ..Default::default() })
                         != 0
                 {
                     if value == 0 {
-                        value = ACTION_IDLE as c_ulong;
+                        value = ACTION_IDLE as u32;
                     }
                     self.put(EE_UNITS_DOPS_START_ACTION, EeUnitsUnitSaveIo { i: value as i64, ..Default::default() });
                 }
@@ -357,7 +355,7 @@ impl<H: SaveHost> DopSaveHost<'_, H> {
             EE_UNITS_UNIT_LOAD_SECTION_WAYPOINTS => {
                 self.result(EE_UNITS_DOPS_WAYPOINTS_CLEAR, 0);
                 let (mut r, io) = self.read(EE_UNITS_PLAYER_SAVE_READ_LONG, EeUnitsUnitSaveIo::default());
-                let count = io.i as c_long;
+                let count = io.i as i32;
                 let mut p = 0;
                 while p < count && r == 0 {
                     r = self.result(EE_UNITS_DOPS_WAYPOINT_LOAD_LOCATION, 0);
@@ -380,7 +378,7 @@ impl<H: SaveHost> DopSaveHost<'_, H> {
             }
             EE_UNITS_UNIT_LOAD_SECTION_GOAL_QUEUES => {
                 let (mut r, io) = self.read(EE_UNITS_PLAYER_SAVE_READ_ULONG, EeUnitsUnitSaveIo::default());
-                let count = io.i as c_ulong;
+                let count = io.i as u32;
                 for goal in 0..count {
                     if r == 0 {
                         let queues = self.i(EE_UNITS_DOPS_GOAL_QUEUE_COUNT, 0) as u64;

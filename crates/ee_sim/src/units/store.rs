@@ -6,7 +6,7 @@
 //! the domain of `RTSPlayer::GetUnit` / `gWorld.GetUnit`. Between, every read refreshes the record from its object
 //! ([`refresh`]): the plain members from the Rust records the unit classes derive from (round 26), the pointer
 //! members' derived values from the members at their places in the object (round 27; the world's layout,
-//! [`crate::world::layout`], since the world views' lane); only
+//! [`crate::world::game_hooks`], since the world views' lane); only
 //! the location and the on-map flag are still reported (`set`); the stats object (`mStats`) is read in place too
 //! (round 28).
 //!
@@ -16,7 +16,6 @@
 
 use std::collections::BTreeMap;
 
-use crate::world::layout::EeWorldLayout;
 use std::sync::Mutex;
 
 /// The record's fields that a holder reports (`EEUnitStoreFieldID` in ee/EEUnitStore.h: the same values).
@@ -120,7 +119,6 @@ pub const EE_UNIT_COMPLEX_OTHER: u8 = 2;
 
 /// One unit's plain state. Fields an object of its kind does not have (an `RTSUnit`'s hit points, an `EEUnit`'s
 /// built flag and goal) are 0 / -1.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct EeUnitRecord {
     /// `RTSUnit::mUnitID`, the key
@@ -237,8 +235,7 @@ macro_rules! member {
 /// A `bool` member's byte (0 or 1) of a record at `$p`.
 macro_rules! flag {
     ($p:expr, $f:ident) => {
-        // SAFETY: the caller's pointer names a live record
-        unsafe { crate::units::unit_fields::bool_byte(std::ptr::addr_of!((*$p).$f)) }
+        u8::from(member!($p, $f))
     };
 }
 
@@ -286,22 +283,15 @@ pub fn refresh(r: &mut EeUnitRecord) {
         r.cloakable = flag!(p, mIsCloakable);
         r.cloaked = flag!(p, mIsCloaked);
     }
-    if let Some(layout) = crate::world::layout::get() {
-        refresh_pointers(r, layout);
+    if crate::world::game_hooks::is_installed() {
+        refresh_pointers(r, Some(std::mem::offset_of!(crate::units::script::Action, kind) as u64));
+    } else {
+        refresh_pointers(r, None);
     }
 }
 
-/// A pointer member's value at `base + offset`.
-///
-/// # Safety
-/// `base + offset` is a live pointer member.
-unsafe fn pointer_at(base: usize, offset: u64) -> usize {
-    // SAFETY: the caller's contract
-    unsafe { std::ptr::read_volatile((base + offset as usize) as *const usize) }
-}
-
 /// The class-derived values of a unit whose class is `class` (0: none), as the holders reported them.
-fn refresh_class(r: &mut EeUnitRecord, class: usize, layout: &EeWorldLayout) {
+fn refresh_class(r: &mut EeUnitRecord, class: usize) {
     use crate::units::unit_class_fields::EeUnitsUnitClassFields;
     if class == 0 {
         r.category = -1;
@@ -317,7 +307,7 @@ fn refresh_class(r: &mut EeUnitRecord, class: usize, layout: &EeWorldLayout) {
         r.class_flags = 0;
         return;
     }
-    let p = (class + layout.unit_class_fields as usize) as *const EeUnitsUnitClassFields;
+    let p = (class + std::mem::offset_of!(crate::world::UnitClass, fields)) as *const EeUnitsUnitClassFields;
     r.category = member!(p, mCategory) as i64;
     let unit_type = member!(p, mUnitType);
     r.unit_type = unit_type as i64;
@@ -350,49 +340,39 @@ const CRUSADER_FIRST: u64 = 0x2e6;
 const CRUSADER_LAST: u64 = 0x2e9;
 
 /// The values derived from the unit's pointer members (the class's, the complex unit, the goal, the command, the
-/// group, the container, the herd), read at their places in the object. Nothing until the C++ has registered the layout
-/// (the unit tests never do: their objects are not units).
-fn refresh_pointers(r: &mut EeUnitRecord, layout: &EeWorldLayout) {
-    let object = r.object as usize;
+/// group, the container, the herd), read from its `unit_fields` and `complex_fields` records.
+fn refresh_pointers(r: &mut EeUnitRecord, action_type_offset: Option<u64>) {
+    use crate::units::unit_fields::{EeUnitsComplexUnitFields, EeUnitsUnitFields};
     if r.unit_fields != 0 {
-        // SAFETY: the object is a live EEUnit (its record is in the store): its pointer members are readable
-        let class = unsafe { pointer_at(object, layout.unit_class) };
-        refresh_class(r, class, layout);
-        // SAFETY: as above
-        r.stats = unsafe { pointer_at(object, layout.unit_stats) } as u64;
-        // SAFETY: as above
-        let complex = unsafe { pointer_at(object, layout.unit_complex_unit) };
-        r.complex = if complex == 0 {
-            EE_UNIT_COMPLEX_NONE
-        } else if complex == object {
-            EE_UNIT_COMPLEX_SELF
-        } else {
-            EE_UNIT_COMPLEX_OTHER
-        };
+        let p = r.unit_fields as usize as *const EeUnitsUnitFields;
+        let class = member!(p, mUnitClass)
+            .and_then(|cid| crate::world::unit_class::class_handle_at(cid.index()))
+            .unwrap_or(0) as usize;
+        refresh_class(r, class);
+        r.stats = crate::ids::StatsHandle::opt_u64(member!(p, mStats));
+        r.complex = if member!(p, mComplexUnit).is_some() { EE_UNIT_COMPLEX_SELF } else { EE_UNIT_COMPLEX_NONE };
     }
     if r.complex_fields != 0 {
-        // SAFETY: the object is a live EEComplexUnit: its pointer members are readable, and a goal or an action it
-        // points to is live while it does
-        unsafe {
-            let goal = pointer_at(object, layout.complex_goal_state);
-            if goal == 0 {
-                r.goal_kind = -1;
-                r.goal_id = 0;
-            } else {
-                let base = goal as *const crate::units::goal_obj::EeUnitsGoalBase;
-                r.goal_kind = i32::from(std::ptr::read_volatile(std::ptr::addr_of!((*base).kind)));
-                r.goal_id = std::ptr::read_volatile(std::ptr::addr_of!((*base).id)) as u32;
-            }
-            let command = pointer_at(object, layout.complex_command);
-            r.command = if command == 0 {
-                0
-            } else {
-                i64::from(std::ptr::read_volatile((command + layout.action_type as usize) as *const u32))
-            };
-            r.active_group = u8::from(pointer_at(object, layout.complex_active_group) != 0);
-            r.herd = u8::from(pointer_at(object, layout.complex_herd) != 0);
-            r.container = u8::from(pointer_at(object, layout.complex_container) != 0);
+        let p = r.complex_fields as usize as *const EeUnitsComplexUnitFields;
+        let goal = member!(p, mGoalState).map_or(0, crate::ids::GoalId::to_raw) as usize;
+        if goal == 0 {
+            r.goal_kind = -1;
+            r.goal_id = 0;
+        } else {
+            r.goal_kind = i32::from(crate::units::goal_obj::goal_kind_at(goal));
+            r.goal_id = crate::units::goal_obj::goal_id_at(goal) as u32;
         }
+        let command = crate::ids::ActionHandle::opt_raw(member!(p, mCommand));
+        r.command = match (command, action_type_offset) {
+            (0, _) | (_, None) => 0,
+            (cmd, Some(off)) => {
+                // SAFETY: a live unit's action is live while it points to it
+                i64::from(unsafe { std::ptr::read_volatile((cmd + off as usize) as *const u32) })
+            }
+        };
+        r.active_group = u8::from(member!(p, mActiveGroup).is_some());
+        r.herd = u8::from(member!(p, mHerd).is_some());
+        r.container = u8::from(member!(p, mContainer).is_some());
     }
 }
 
@@ -553,7 +533,6 @@ impl UnitView for BTreeMap<u32, EeUnitRecord> {
 }
 
 /// The result of a consistency check (`Store::check`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct EeUnitStoreCheck {
     /// the objects compared
@@ -604,13 +583,11 @@ impl Store {
         }
     }
 
-    /// A unit entering a player's list: its record replaces any under its id (an object's address names the newest
-    /// record made of it).
-    pub fn insert(&mut self, record: EeUnitRecord) {
+    fn insert_record(&mut self, record: EeUnitRecord) -> Option<(crate::ids::SavedUnitId, u64)> {
         // a unit of no id (a scenario's path points: listed, every one of id 0xffffffff) lives by object
         if record.id == EE_UNIT_ID_UNLISTED {
             self.unlisted.insert(record.object, record);
-            return;
+            return None;
         }
         // listed now: out of the unlisted table
         self.unlisted.remove(&record.object);
@@ -620,19 +597,68 @@ impl Store {
             }
         }
         self.by_object.insert(record.object, record.id);
+        Some((crate::ids::SavedUnitId::new(record.id), record.object))
+    }
+
+    fn sync_saved_id(
+        units: &mut crate::world::unit::Units,
+        saved: crate::ids::SavedUnitId,
+        object: u64,
+        register: bool,
+    ) {
+        if let Some(uid) = units.id_of_handle(object) {
+            if register {
+                units.register_saved_id(saved, uid);
+            } else {
+                units.unregister_saved_id(saved, uid);
+            }
+        }
+    }
+
+    /// [`insert`](Self::insert) operating directly on `w`.
+    pub fn insert_in(&mut self, w: &mut crate::World, record: EeUnitRecord) {
+        if let Some((saved, object)) = self.insert_record(record) {
+            Self::sync_saved_id(w.units_mut(), saved, object, true);
+        }
+    }
+
+    /// A unit entering a player's list: its record replaces any under its id (an object's address names the newest
+    /// record made of it).
+    pub fn insert(&mut self, record: EeUnitRecord) {
+        if let Some((saved, object)) = self.insert_record(record) {
+            crate::units::rec::with_units_mut(|units| Self::sync_saved_id(units, saved, object, true));
+        }
+    }
+
+    fn remove_record(&mut self, id: u32, object: u64) -> (bool, Option<crate::ids::SavedUnitId>) {
+        if self.records.get(&id).is_some_and(|r| r.object == object) {
+            if let Some(old) = self.records.remove(&id) {
+                self.unindex(&old);
+            }
+            let saved = (id != EE_UNIT_ID_UNLISTED).then(|| crate::ids::SavedUnitId::new(id));
+            (true, saved)
+        } else {
+            (self.unlisted.remove(&object).is_some(), None)
+        }
+    }
+
+    /// [`remove`](Self::remove) operating directly on `w`.
+    pub fn remove_in(&mut self, w: &mut crate::World, id: u32, object: u64) -> bool {
+        let (removed, saved) = self.remove_record(id, object);
+        if let Some(saved) = saved {
+            Self::sync_saved_id(w.units_mut(), saved, object, false);
+        }
+        removed
     }
 
     /// A unit leaving its player's list; only the record of that object (else the object's unlisted record: its
     /// destructor). True when there was one.
     pub fn remove(&mut self, id: u32, object: u64) -> bool {
-        if self.records.get(&id).is_some_and(|r| r.object == object) {
-            if let Some(old) = self.records.remove(&id) {
-                self.unindex(&old);
-            }
-            true
-        } else {
-            self.unlisted.remove(&object).is_some()
+        let (removed, saved) = self.remove_record(id, object);
+        if let Some(saved) = saved {
+            crate::units::rec::with_units_mut(|units| Self::sync_saved_id(units, saved, object, false));
         }
+        removed
     }
 
     /// A unit made out of every list: its record by object (replacing any of that object).
@@ -649,8 +675,7 @@ impl Store {
         self.unlisted.len()
     }
 
-    /// A player object goes: every record of its list goes. The count removed.
-    pub fn clear_player(&mut self, player: u64) -> usize {
+    fn clear_player_records(&mut self, player: u64) -> (usize, Vec<EeUnitRecord>) {
         let before = self.records.len();
         let gone: Vec<EeUnitRecord> = self.records.values().filter(|r| r.player == player).copied().collect();
         for r in &gone {
@@ -658,14 +683,63 @@ impl Store {
             self.unindex(r);
         }
         self.unlisted.retain(|_, r| r.player != player);
-        before - self.records.len()
+        (before - self.records.len(), gone)
+    }
+
+    /// [`clear_player`](Self::clear_player) operating directly on `w`.
+    pub fn clear_player_in(&mut self, w: &mut crate::World, player: u64) -> usize {
+        let (removed, gone) = self.clear_player_records(player);
+        if !gone.is_empty() {
+            let units = w.units_mut();
+            for r in &gone {
+                Self::sync_saved_id(units, crate::ids::SavedUnitId::new(r.id), r.object, false);
+            }
+        }
+        removed
+    }
+
+    /// A player object goes: every record of its list goes. The count removed.
+    pub fn clear_player(&mut self, player: u64) -> usize {
+        let (removed, gone) = self.clear_player_records(player);
+        if !gone.is_empty() {
+            crate::units::rec::with_units_mut(|units| {
+                for r in &gone {
+                    Self::sync_saved_id(units, crate::ids::SavedUnitId::new(r.id), r.object, false);
+                }
+            });
+        }
+        removed
+    }
+
+    fn clear_records(&mut self) -> Vec<(u32, u64)> {
+        let gone: Vec<(u32, u64)> = self.records.values().map(|r| (r.id, r.object)).collect();
+        self.records.clear();
+        self.by_object.clear();
+        self.unlisted.clear();
+        gone
+    }
+
+    /// [`clear`](Self::clear) operating directly on `w`.
+    pub fn clear_in(&mut self, w: &mut crate::World) {
+        let gone = self.clear_records();
+        if !gone.is_empty() {
+            let units = w.units_mut();
+            for (id, object) in gone {
+                Self::sync_saved_id(units, crate::ids::SavedUnitId::new(id), object, false);
+            }
+        }
     }
 
     /// Everything (the world's teardown).
     pub fn clear(&mut self) {
-        self.records.clear();
-        self.by_object.clear();
-        self.unlisted.clear();
+        let gone = self.clear_records();
+        if !gone.is_empty() {
+            crate::units::rec::with_units_mut(|units| {
+                for (id, object) in gone {
+                    Self::sync_saved_id(units, crate::ids::SavedUnitId::new(id), object, false);
+                }
+            });
+        }
     }
 
     /// The record of an object (its `RTSUnit*`'s address), when the store has one of that object.
@@ -1268,11 +1342,13 @@ mod tests {
         assert_eq!(s.get(0x0300_0002).unwrap().hit_points, 100);
     }
 
-    /// a fake unit object: pointer members at known offsets, a class record, a goal and an action behind them
+    /// a unit's pointer members, a class record, a goal and an action behind them
     #[test]
     fn the_pointer_members_are_read_where_the_layout_says() {
         use crate::units::unit_class_fields::EeUnitsUnitClassFields;
-        let mut class = EeUnitsUnitClassFields {
+        use crate::units::unit_fields::{EeUnitsComplexUnitFields, EeUnitsUnitFields};
+        let mut class = crate::world::UnitClass::new();
+        class.fields = EeUnitsUnitClassFields {
             mCategory: 6,
             mUnitType: 0x2e7,
             mDomains: 2,
@@ -1286,34 +1362,32 @@ mod tests {
             mIsMelee: true,
             ..Default::default()
         };
-        let goal = crate::units::goal_obj::EeUnitsGoalBase { kind: 11, id: 0x1234, ..Default::default() };
+        let goal = crate::units::goal_obj::goal_new(11, false);
+        crate::units::goal_obj::goal_set_id(goal, 0x1234);
         let action: u32 = 5000;
-        let mut object = [0usize; 8];
-        let base = object.as_ptr() as usize;
-        object[0] = std::ptr::addr_of_mut!(class) as usize;
-        object[1] = base; // the complex unit is the unit itself
-        object[2] = 0x40; // a group
-        object[3] = 0; // no container
-        object[4] = std::ptr::addr_of!(action) as usize;
-        object[5] = std::ptr::addr_of!(goal) as usize;
-        object[6] = 0x80; // a herd
-        object[7] = 0x5000; // the stats object
-        let w = std::mem::size_of::<usize>() as u64;
-        let slots = EeWorldLayout {
-            unit_class: 0,
-            unit_complex_unit: w,
-            complex_active_group: 2 * w,
-            complex_container: 3 * w,
-            complex_command: 4 * w,
-            complex_goal_state: 5 * w,
-            complex_herd: 6 * w,
-            unit_class_fields: 0,
-            action_type: 0,
-            unit_stats: 7 * w,
+        let base = 0x1000usize;
+        let _class_guard = crate::world::unit_class::with_test_class_handles(&[class.as_handle() as usize]);
+        let mut unit = Box::new(EeUnitsUnitFields {
+            mUnitClass: Some(crate::ids::ClassId::new(0)),
+            mComplexUnit: Some(crate::ids::UnitId::from_parts(1, 1)),
+            mStats: crate::ids::StatsHandle::from_raw(0x5000),
+            ..Default::default()
+        });
+        let mut cx = Box::new(EeUnitsComplexUnitFields {
+            mActiveGroup: Some(crate::ids::GroupId::from_parts(1, 1)),
+            mContainer: None,
+            mCommand: crate::ids::ActionHandle::from_raw(std::ptr::addr_of!(action) as usize),
+            mGoalState: crate::ids::GoalId::from_raw(goal),
+            mHerd: crate::ids::HerdHandle::from_raw(0x80),
+            ..Default::default()
+        });
+        let mut r = EeUnitRecord {
+            object: base as u64,
+            unit_fields: std::ptr::addr_of!(*unit) as usize as u64,
+            complex_fields: std::ptr::addr_of!(*cx) as usize as u64,
             ..Default::default()
         };
-        let mut r = EeUnitRecord { object: base as u64, unit_fields: 1, complex_fields: 1, ..Default::default() };
-        refresh_pointers(&mut r, &slots);
+        refresh_pointers(&mut r, Some(0));
         assert_eq!((r.category, r.unit_type, r.domains, r.land_building, r.can_attack_ground), (6, 0x2e7, 2, 1, 1));
         assert_eq!((r.family, r.cloak_radius, r.crusader, r.paratrooper_bomber), (9, -3, 1, 1));
         assert_eq!(r.heal_threshold, 0.5f32.to_bits());
@@ -1322,14 +1396,14 @@ mod tests {
         assert_eq!((r.goal_kind, r.goal_id, r.command), (11, 0x1234, 5000));
         assert_eq!((r.active_group, r.container, r.herd), (1, 0, 1));
         assert_eq!(r.stats, 0x5000);
-        // no class, no goal, no command, another complex unit
-        object[0] = 0;
-        object[1] = 0x99;
-        object[4] = 0;
-        object[5] = 0;
-        std::hint::black_box(&mut object);
-        refresh_pointers(&mut r, &slots);
+        // no class, no goal, no command, no complex unit
+        unit.mUnitClass = None;
+        unit.mComplexUnit = None;
+        cx.mCommand = None;
+        cx.mGoalState = None;
+        refresh_pointers(&mut r, Some(0));
         assert_eq!((r.category, r.unit_type, r.domains, r.class_flags, r.heal_threshold), (-1, -1, 0, 0, 0));
-        assert_eq!((r.complex, r.goal_kind, r.goal_id, r.command), (EE_UNIT_COMPLEX_OTHER, -1, 0, 0));
+        assert_eq!((r.complex, r.goal_kind, r.goal_id, r.command), (EE_UNIT_COMPLEX_NONE, -1, 0, 0));
+        crate::units::goal_obj::dealloc(goal);
     }
 }

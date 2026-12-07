@@ -42,7 +42,6 @@ pub fn rot_countdown(time: i64, tick_ms: i64) -> i64 {
 
 /// What `RegeneratePower` reads besides the unit's record: the unit's stats (`mStats->mPowerRegeneration`,
 /// `->mPower`), the world's cinematic flag, the rules' interval and the tick.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeUnitsPowerIn {
     pub regeneration: i64,
@@ -54,7 +53,6 @@ pub struct EeUnitsPowerIn {
 
 /// What `RegeneratePower` writes: `write` 0 when it returns early (nothing written); else the power regeneration
 /// timer, and the power when `set_power` is 1 (the timer ran out).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeUnitsPowerOut {
     pub write: u8,
@@ -308,7 +306,6 @@ pub const EE_UNITS_CAMO_SET_SECOND: u32 = 10;
 pub const EE_UNITS_CAMO_MAX_EVENTS: usize = 16;
 
 /// One event of the camouflage decision.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeUnitsCamoEvent {
     pub code: u32,

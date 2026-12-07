@@ -38,6 +38,8 @@ pub trait BuildingHost {
     fn unit_set_contains(&mut self, unit_type: u32, set: i32) -> bool;
     fn enemy(&mut self, player: u64, other_id: i32) -> bool;
     fn part(&mut self, complex: u64, next: bool) -> u64;
+    /// A unit's `(hit_points, domains, unit_type, inner_collision_sphere)`.
+    fn gate_unit_info(&mut self, unit: u64) -> (i32, u8, u32, f32);
 }
 
 /// the quarter of each side (0x4c8ef8) and the steps along the four sides (0x4c8f08)
@@ -255,9 +257,8 @@ fn distance_squared(a: &EeUnitsUuUnit, b: &EeUnitsUuUnit) -> f32 {
 }
 
 /// The opening range of a unit (squared: compared with squared distances).
-fn opening_range(u: &EeUnitsUuUnit) -> f32 {
-    // SAFETY: a live unit's class record
-    let range = unsafe { (*u.class_fields).mInnerCollisionSphere } * 0.5 + GATE_RANGE_BASE;
+fn opening_range(inner_sphere: f32) -> f32 {
+    let range = inner_sphere * 0.5 + GATE_RANGE_BASE;
     range * range
 }
 
@@ -291,8 +292,7 @@ pub fn enemies_near<H: BuildingHost + ?Sized>(h: &mut H, unit: u64) -> bool {
             break;
         }
         let u = h.unit(other);
-        // SAFETY: live records
-        let (unit_type, hit_points) = unsafe { ((*u.class_fields).mUnitType as u32, (*u.unit).mHitPoints as i32) };
+        let (hit_points, _, unit_type, inner_sphere) = h.gate_unit_info(other);
         if !h.unit_set_contains(unit_type, GATE_SET)
             || !(hit_points > 0)
             || me.player == u.player
@@ -300,7 +300,7 @@ pub fn enemies_near<H: BuildingHost + ?Sized>(h: &mut H, unit: u64) -> bool {
         {
             continue;
         }
-        found = near_gate(h, &pieces, &u, opening_range(&u));
+        found = near_gate(h, &pieces, &u, opening_range(inner_sphere));
     }
     found
 }
@@ -317,9 +317,7 @@ pub fn passer_near<H: BuildingHost + ?Sized>(h: &mut H, unit: u64) -> bool {
         }
         let u = h.unit(other);
         let friend = u.player == me.player || !h.enemy(me.player, u.player_id);
-        // SAFETY: live records
-        let (hit_points, domains, unit_type) =
-            unsafe { ((*u.unit).mHitPoints as i32, (*u.class_fields).mDomains, (*u.class_fields).mUnitType as u32) };
+        let (hit_points, domains, unit_type, inner_sphere) = h.gate_unit_info(other);
         if hit_points > 0 {
             let passes = if friend {
                 if u.stats_max_velocity <= 0.0 {
@@ -333,7 +331,7 @@ pub fn passer_near<H: BuildingHost + ?Sized>(h: &mut H, unit: u64) -> bool {
             if passes {
                 // the complex unit's location (`GetComplexUnit()`: the unit itself for a complex one)
                 let c = if u.complex != 0 && u.complex != other { h.unit(u.complex) } else { u };
-                if near_gate(h, &pieces, &c, opening_range(&u)) {
+                if near_gate(h, &pieces, &c, opening_range(inner_sphere)) {
                     found = true;
                     continue;
                 }

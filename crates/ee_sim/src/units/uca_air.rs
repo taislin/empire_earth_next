@@ -16,7 +16,6 @@ use crate::units::uc_create::*;
 use ee_base::math::transform::RotationOrder;
 use ee_base::math::types::{Ge3DPoint, GeTransformation, GeVector};
 use ee_base::math::um::{floor, sqrt, um_arccos, um_arctan2, um_cos};
-use std::os::raw::c_long;
 
 // ---- the statements (2000..2199)
 /// `f[0..3]` = the unit's location's X, Y, Z
@@ -262,7 +261,7 @@ const ACTION_CONTINUE_TO_TAXI: i64 = 1003;
 const ACTION_FLY: i64 = 1006;
 const ACTION_FIND_UNEXPLORED_AREA: i64 = 11002;
 /// "no tile" (`-10000`)
-const NO_TILE: c_long = -10000;
+const NO_TILE: i32 = -10000;
 /// the carrier's default aircraft class (no fighter tech)
 const CARRIER_DEFAULT_CLASS: i64 = 0x1f;
 /// `1.5707964f`
@@ -297,8 +296,8 @@ pub fn fly_to_goal<H: UcHost + UcaRust + ?Sized>(h: &mut H, class: u64, unit: u6
         target[1] = p[1];
     } else if cast(&mut s, GOAL_PATROL) != 0 {
         let patrol = cast(&mut s, GOAL_PATROL);
-        target[0] = s.a(EE_UNITS_UCA_PATROL_TILE_X, patrol) as c_long as f32 + 0.5;
-        target[1] = s.a(EE_UNITS_UCA_PATROL_TILE_Y, patrol) as c_long as f32 + 0.5;
+        target[0] = s.a(EE_UNITS_UCA_PATROL_TILE_X, patrol) as i32 as f32 + 0.5;
+        target[1] = s.a(EE_UNITS_UCA_PATROL_TILE_Y, patrol) as i32 as f32 + 0.5;
     } else if cast(&mut s, GOAL_EXPLORE) != 0 {
         let explore = cast(&mut s, GOAL_EXPLORE);
         s.point(EE_UNITS_UCA_EXPLORE_CENTER, explore, 0, 0, &mut target);
@@ -331,10 +330,10 @@ pub fn fly_to_goal<H: UcHost + UcaRust + ?Sized>(h: &mut H, class: u64, unit: u6
             target[0] = p[0];
             target[1] = p[1];
         } else {
-            let size = s.a(EE_UNITS_UCA_TILE_SIZE_OF, enemy) as c_long as f32;
-            target[0] = size * 0.5 + s.a(EE_UNITS_UCA_TILE_X_OF, enemy) as c_long as f32;
-            let size = s.a(EE_UNITS_UCA_TILE_SIZE_OF, enemy) as c_long as f32;
-            target[1] = size * 0.5 + s.a(EE_UNITS_UCA_TILE_Y_OF, enemy) as c_long as f32;
+            let size = s.a(EE_UNITS_UCA_TILE_SIZE_OF, enemy) as i32 as f32;
+            target[0] = size * 0.5 + s.a(EE_UNITS_UCA_TILE_X_OF, enemy) as i32 as f32;
+            let size = s.a(EE_UNITS_UCA_TILE_SIZE_OF, enemy) as i32 as f32;
+            target[1] = size * 0.5 + s.a(EE_UNITS_UCA_TILE_Y_OF, enemy) as i32 as f32;
         }
     }
     target[2] = s.float(EE_UNITS_UCA_CRUISE, 0, 0);
@@ -452,7 +451,7 @@ pub fn landable_op<H: UcHost + UcaRust + ?Sized>(
             }
             s.b(EE_UNITS_UCA_SET_ANIMATION, 0xd);
             let mut p = position;
-            if s.point(EE_UNITS_UCA_NEXT_WAYPOINT, 0, 0, 0, &mut p) as c_long != 0 {
+            if s.point(EE_UNITS_UCA_NEXT_WAYPOINT, 0, 0, 0, &mut p) as i32 != 0 {
                 return 0;
             }
             let height = s.float_point(EE_UNITS_UCA_HEIGHT_AT, p);
@@ -539,14 +538,14 @@ fn secondary_target<H: UcHost + ?Sized>(s: &mut S<'_, H>, goal: u64) {
         s.s(EE_UNITS_UCA_CLEAR_GOALS);
         return;
     }
-    let mut x = s.a(EE_UNITS_UCA_TILE_X_OF, target) as c_long;
+    let mut x = s.a(EE_UNITS_UCA_TILE_X_OF, target) as i32;
     let y;
     if x == NO_TILE {
         let unit = s.unit;
-        x = s.a(EE_UNITS_UCA_TILE_X_OF, unit) as c_long;
-        y = s.a(EE_UNITS_UCA_TILE_Y_OF, unit) as c_long;
+        x = s.a(EE_UNITS_UCA_TILE_X_OF, unit) as i32;
+        y = s.a(EE_UNITS_UCA_TILE_Y_OF, unit) as i32;
     } else {
-        y = s.a(EE_UNITS_UCA_TILE_Y_OF, target) as c_long;
+        y = s.a(EE_UNITS_UCA_TILE_Y_OF, target) as i32;
     }
     let mut f = [3.0, 0.0, 0.0, 0.0];
     let enemy = s.f(EE_UNITS_UCA_FIND_TARGET_NEAR, 0, i64::from(x), i64::from(y), &mut f) as u64;
@@ -555,11 +554,11 @@ fn secondary_target<H: UcHost + ?Sized>(s: &mut S<'_, H>, goal: u64) {
         return;
     }
     let target = s.a(EE_UNITS_UCA_ATTACK_TARGET, attack) as u64;
-    if s.a(EE_UNITS_UCA_TILE_X_OF, target) as c_long != NO_TILE {
+    if s.a(EE_UNITS_UCA_TILE_X_OF, target) as i32 != NO_TILE {
         let target = s.a(EE_UNITS_UCA_ATTACK_TARGET, attack) as u64;
-        let tx = s.a(EE_UNITS_UCA_TILE_X_OF, target) as c_long as f32 + 0.5;
+        let tx = s.a(EE_UNITS_UCA_TILE_X_OF, target) as i32 as f32 + 0.5;
         let target = s.a(EE_UNITS_UCA_ATTACK_TARGET, attack) as u64;
-        let ty = s.a(EE_UNITS_UCA_TILE_Y_OF, target) as c_long as f32 + 0.5;
+        let ty = s.a(EE_UNITS_UCA_TILE_Y_OF, target) as i32 as f32 + 0.5;
         let cruise = s.float(EE_UNITS_UCA_CRUISE, 0, 0);
         let b1c = s.a(EE_UNITS_UCA_GOAL_B1C, attack);
         let mut f = [tx, ty, cruise, 0.0];
@@ -631,12 +630,12 @@ pub fn bomb_on_target<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) -> b
         v < -0.0001 || v > 0.0001
     };
     if moving && reach > 0.5 {
-        if s.s(EE_UNITS_UCA_AMMUNITION) as c_long == 1 {
+        if s.s(EE_UNITS_UCA_AMMUNITION) as i32 == 1 {
             reach *= 0.5;
         } else if reach == 0.0 {
             reach = 0.25;
         }
-    } else if s.s(EE_UNITS_UCA_AMMUNITION) as c_long == 1 || reach == 0.0 {
+    } else if s.s(EE_UNITS_UCA_AMMUNITION) as i32 == 1 || reach == 0.0 {
         reach = 0.25;
     }
     let mut velocity = GeVector { x: 0.0, y: 1.0, z: 0.0 };
@@ -672,12 +671,12 @@ pub fn bomb_on_target<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) -> b
 
 /// `EECreateCarrierAircraft(unit, player)`: a new carrier filled with aircraft of the best of three fighter techs its
 /// player has (else class 0x1f).
-pub fn carrier_aircraft<H: UcHost + ?Sized>(h: &mut H, unit: u64, player: c_long) {
+pub fn carrier_aircraft<H: UcHost + ?Sized>(h: &mut H, unit: u64, player: i32) {
     let mut s = S { h, class: 0, unit };
     let mut t = GeTransformation::IDENTITY;
     let mut id = player;
     if id == -1 {
-        id = s.s(EE_UNITS_UCA_PLAYER_ID) as c_long;
+        id = s.s(EE_UNITS_UCA_PLAYER_ID) as i32;
     }
     let mut kind = CARRIER_DEFAULT_CLASS;
     for tech in 0..3 {
@@ -689,8 +688,8 @@ pub fn carrier_aircraft<H: UcHost + ?Sized>(h: &mut H, unit: u64, player: c_long
     let class = s.b(EE_UNITS_UCA_CLASS_AT, kind) as u64;
     t.m[0][3] = -10000.0;
     t.m[1][3] = -10000.0;
-    let mut i = s.s(EE_UNITS_UCA_CARGO_COUNT) as c_long;
-    while i < s.s(EE_UNITS_UCA_CAPACITY) as c_long {
+    let mut i = s.s(EE_UNITS_UCA_CARGO_COUNT) as i32;
+    while i < s.s(EE_UNITS_UCA_CAPACITY) as i32 {
         let aircraft = s.abc(EE_UNITS_UCA_CREATE_CARRIED, class, addr(&mut t.m) as i64, i64::from(id)) as u64;
         s.a(EE_UNITS_UCA_LOAD_CARGO, aircraft);
         i = i.wrapping_add(1);
@@ -704,8 +703,8 @@ pub fn fly_off_map<H: UcHost + UcaRust + ?Sized>(h: &mut H, class: u64, unit: u6
     let position = point(&mut s, EE_UNITS_UCA_POSITION, 0);
     let mut direction = GeVector { x: position[0], y: position[1], z: 0.0 };
     direction.normalize();
-    let mut x = floor(direction.x * 1000.0) as c_long;
-    let mut y = floor(direction.y * 1000.0) as c_long;
+    let mut x = floor(direction.x * 1000.0) as i32;
+    let mut y = floor(direction.y * 1000.0) as i32;
     if s.abc(EE_UNITS_UCA_GET_TILE, 0, i64::from(x), i64::from(y)) != 0 {
         x = NO_TILE;
         y = NO_TILE;
@@ -798,13 +797,13 @@ pub fn spaceship_holding<H: UcHost + UcaRust + ?Sized>(h: &mut H, class: u64, un
         return;
     }
     s.s(EE_UNITS_UCA_DROP_PATH);
-    let x = s.s(EE_UNITS_UCA_HOME_TILE_X) as c_long as f32 + 1.5;
-    let y = s.s(EE_UNITS_UCA_HOME_TILE_Y) as c_long as f32 + 1.5;
+    let x = s.s(EE_UNITS_UCA_HOME_TILE_X) as i32 as f32 + 1.5;
+    let y = s.s(EE_UNITS_UCA_HOME_TILE_Y) as i32 as f32 + 1.5;
     let z = s.float(EE_UNITS_UCA_CRUISE, 0, 0);
     h.path_toward(unit, position, [x, y, z], true);
     let mut s = S { h, class, unit };
     s.b(EE_UNITS_UCA_SET_COMMANDABLE, 0);
-    if s.point(EE_UNITS_UCA_NEXT_WAYPOINT, 0, 0, 0, &mut position) as c_long == 0 {
+    if s.point(EE_UNITS_UCA_NEXT_WAYPOINT, 0, 0, 0, &mut position) as i32 == 0 {
         let height = s.float_point(EE_UNITS_UCA_HEIGHT_AT, position);
         set_height(&mut s, height);
     }
@@ -857,7 +856,7 @@ pub fn run<H: UcHost + UcaRust + ?Sized>(h: &mut H, what: i32, class: u64, unit:
         EE_UNITS_UCA_DO_GROUND_HEIGHT => p[0] = ground_height(h, class, *p),
         EE_UNITS_UCA_DO_LANDABLE_CREATED => landable_created(h, class, unit),
         EE_UNITS_UCA_DO_BOMB_ON_TARGET => return i64::from(bomb_on_target(h, class, unit)),
-        EE_UNITS_UCA_DO_CARRIER_AIRCRAFT => carrier_aircraft(h, unit, b as c_long),
+        EE_UNITS_UCA_DO_CARRIER_AIRCRAFT => carrier_aircraft(h, unit, b as i32),
         EE_UNITS_UCA_DO_FLY_OFF_MAP => fly_off_map(h, class, unit),
         EE_UNITS_UCA_DO_AIR_ANIMAL_RETURN => return i64::from(air_animal_return(h, class, unit)),
         EE_UNITS_UCA_DO_AIR_ANIMAL_PATH => air_animal_path(h, class, unit),
@@ -874,9 +873,8 @@ pub fn run<H: UcHost + UcaRust + ?Sized>(h: &mut H, what: i32, class: u64, unit:
 #[cfg(not(test))]
 pub(crate) mod game {
     use super::*;
-    use std::os::raw::c_void;
 
-    use crate::units::uc_body::game::ee_units_uc_host;
+    use crate::units::uc_body::game::uc_host;
 
     /// The air classes' host (`ee_units_uc_host`, EEUnitClass.cpp's since units round 14; the plain statements are the views').
     struct GameA;
@@ -893,7 +891,7 @@ pub(crate) mod game {
                 return v;
             }
             // SAFETY: the body runs inside the C++ member that handed over its live class and unit
-            unsafe { ee_units_uc_host(op, class as usize as *mut c_void, unit as usize as *mut c_void, a, b, c, f) }
+            uc_host(op, [class, unit, a], [b, c], f)
         }
     }
 
@@ -926,34 +924,20 @@ pub(crate) mod game {
     /// # Safety
     /// `class` is a live `EEUnitClass` (or NULL where the body takes none), `unit` a live `EEComplexUnit` (or NULL),
     /// `p` three floats (one for the opacity chain) or NULL, on the simulation thread.
-    pub unsafe fn ee_units_uca_call(
-        what: i32,
-        class: *mut c_void,
-        unit: *mut c_void,
-        a: u64,
-        b: i64,
-        c: i64,
-        p: *mut f32,
-    ) -> i64 {
+    /// Safe handle-based entry point for Rust callers passing no float buffer.
+    pub(crate) fn call(stmt: i32, objs: [u64; 2], b: i64) -> i64 {
         let mut f = [0.0f32; 3];
-        if !p.is_null() {
-            // the opacity chain hands one float, the others a point
-            let n = if what == EE_UNITS_UCA_DO_OPACITY_CHAIN { 1 } else { 3 };
-            // SAFETY: the caller's floats
-            unsafe { f[..n].copy_from_slice(std::slice::from_raw_parts(p, n)) };
-        }
-        let (class, unit) = (class as usize as u64, unit as usize as u64);
-        if what == EE_UNITS_UCA_DO_LANDABLE_OP {
-            // SAFETY: the caller's airport slot (an `EEComplexUnit*`)
-            let slot = unsafe { &mut *(a as usize as *mut u64) };
-            return landable_op(&mut GameA, b as i32, class, unit, c, slot);
-        }
-        let r = run(&mut GameA, what, class, unit, b, &mut f);
-        if what == EE_UNITS_UCA_DO_GROUND_HEIGHT {
-            // SAFETY: the caller's output float
-            unsafe { *(a as usize as *mut f32) = f[0] };
-        }
-        r
+        run(&mut GameA, stmt, objs[0], objs[1], b, &mut f)
+    }
+
+    /// Safe internal entry for `EE_UNITS_UCA_DO_*` bodies with a 3-float inout buffer.
+    pub(crate) fn run_uca(action: i32, objs: (u64, u64), f: &mut [f32; 3]) -> i64 {
+        run(&mut GameA, action, objs.0, objs.1, 0, f)
+    }
+
+    /// Safe internal entry for `EELandableActionOperation`.
+    pub(crate) fn landable_op_call(objs: (u64, u64), mode: i32, c: i64, slot: &mut u64) -> i64 {
+        landable_op(&mut GameA, mode, objs.0, objs.1, c, slot)
     }
 }
 

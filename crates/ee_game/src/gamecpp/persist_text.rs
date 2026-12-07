@@ -4,13 +4,9 @@
 //! `EEIsScenarioFile` (a file name's lowered ending against the scenario extension, over ee_base's UString records).
 
 use std::cell::RefCell;
-use std::ffi::{c_char, c_ulong, c_void, CStr};
-use std::mem::MaybeUninit;
+use std::ffi::{c_char, c_void, CStr};
 
-use ee_base::ustring::{
-    ee_ustring_change_case, ee_ustring_compare, ee_ustring_free, ee_ustring_init_copy, ee_ustring_init_text,
-    ee_ustring_substring, EeUString,
-};
+use ee_base::ustring::EeUString;
 
 thread_local! {
     /// The last answer (valid until the thread's next call).
@@ -19,7 +15,7 @@ thread_local! {
 
 /// The name (`length` its UString length, `text` its bytes up to the terminator) with its last three characters
 /// replaced by "txt" (UString::Copy's count of `length - 3`, clamped to the text), or kept.
-pub fn save_text_name(text: &[u8], length: c_ulong, keep: bool) -> Vec<u8> {
+pub fn save_text_name(text: &[u8], length: u32, keep: bool) -> Vec<u8> {
     if keep {
         return text.to_vec();
     }
@@ -34,13 +30,13 @@ pub fn save_text_name(text: &[u8], length: c_ulong, keep: bool) -> Vec<u8> {
 ///
 /// # Safety
 /// `name` is a C string.
-pub unsafe fn ee_gamecpp_save_text_name(name: *const c_char, length: c_ulong, keep: bool) -> *const c_char {
+pub unsafe fn ee_gamecpp_save_text_name(name: *const c_char, length: u32, keep: bool) -> *const c_char {
     let text = CStr::from_ptr(name).to_bytes();
     let mut out = save_text_name(text, length, keep);
     out.push(0);
     TEXT.with(|t| {
         *t.borrow_mut() = out;
-        t.borrow().as_ptr() as *const c_char
+        t.borrow().as_ptr().cast::<c_char>()
     })
 }
 
@@ -81,37 +77,25 @@ pub fn ee_gamecpp_date_text() -> *const c_char {
     out.push(0);
     TEXT.with(|t| {
         *t.borrow_mut() = out;
-        t.borrow().as_ptr() as *const c_char
+        t.borrow().as_ptr().cast::<c_char>()
     })
 }
 
 /// Whether a file name, lowered, ends in the scenario extension (as the original: the name copied and lowered, its
 /// last extension-length bytes taken and lowered, then compared with the extension as it is).
-///
-/// # Safety
-/// `file` and `extension` are live UString records.
-pub unsafe fn ends_in_extension(file: *const EeUString, extension: *const EeUString) -> bool {
-    let mut lowered = MaybeUninit::<EeUString>::uninit();
-    ee_ustring_init_copy(lowered.as_mut_ptr(), file);
-    ee_ustring_change_case(lowered.as_mut_ptr(), false);
-    let n = (*extension).length;
-    let mut ending = MaybeUninit::<EeUString>::uninit();
-    ee_ustring_substring(ending.as_mut_ptr(), lowered.as_ptr(), (*lowered.as_ptr()).length.wrapping_sub(n), n);
-    ee_ustring_change_case(ending.as_mut_ptr(), false);
-    let same = ee_ustring_compare((*ending.as_ptr()).string, (*extension).string) == 0;
-    ee_ustring_free(ending.as_mut_ptr());
-    ee_ustring_free(lowered.as_mut_ptr());
+pub fn ends_in_extension(file: &EeUString, extension: &EeUString) -> bool {
+    let mut lowered = file.clone_record();
+    lowered.change_case(false);
+    let n = extension.length;
+    let start = lowered.length.wrapping_sub(n);
+    let bytes = lowered.text_bytes();
+    let tail = bytes.get(start as usize..).map_or(&[][..], |s| &s[..s.len().min(n as usize)]);
+    let mut ending = EeUString::from_bytes(tail);
+    ending.change_case(false);
+    let same = ee_base::ustring::compare(ending.as_bytes(), extension.as_bytes()) == 0;
+    ending.free_buffer();
+    lowered.free_buffer();
     same
-}
-
-/// A UString record of a C string (the copy the original made: its length the text's).
-///
-/// # Safety
-/// `text` is a C string; the record is freed by the caller.
-unsafe fn record_of(text: *const c_char) -> EeUString {
-    let mut s = MaybeUninit::<EeUString>::uninit();
-    ee_ustring_init_text(s.as_mut_ptr(), text);
-    s.assume_init()
 }
 
 /// EEIsScenarioFile: whether a file name ends in the scenario extension (gScenarioExtension), case-insensitively.
@@ -119,16 +103,17 @@ unsafe fn record_of(text: *const c_char) -> EeUString {
 /// # Safety
 /// `file` is a C string.
 pub unsafe fn ee_gamecpp_is_scenario_file(file: *const c_char) -> bool {
-    let mut f = record_of(file);
+    let file_bytes = if file.is_null() { &[][..] } else { CStr::from_ptr(file).to_bytes() };
+    let mut f = EeUString::from_bytes(file_bytes);
     // SAFETY: gScenarioExtension, a live UString (its record's pointer)
-    let ext = unsafe {
+    let ext_bytes = unsafe {
         (*(std::ptr::addr_of!(super::global_objects::gScenarioExtension) as *const ee_base::ustring::EeUStringObj))
-            .string()
+            .bytes()
     };
-    let mut e = record_of(ext);
+    let mut e = EeUString::from_bytes(ext_bytes);
     let same = ends_in_extension(&f, &e);
-    ee_ustring_free(&mut f);
-    ee_ustring_free(&mut e);
+    f.free_buffer();
+    e.free_buffer();
     same
 }
 
@@ -156,27 +141,20 @@ mod tests {
         assert_eq!(d[3], b' ');
     }
 
-    fn record(text: &str) -> EeUString {
-        let c = std::ffi::CString::new(text).unwrap();
-        unsafe { record_of(c.as_ptr()) }
-    }
-
     #[test]
     fn a_scenario_ends_in_the_extension_whatever_its_case() {
-        let mut ext = record(".scn");
+        let mut ext = EeUString::from_str_bytes(".scn");
         for (name, want) in [("Map.SCN", true), ("a.scn", true), ("a.sav", false), ("sc", false), ("", false)] {
-            let mut f = record(name);
-            assert_eq!(unsafe { ends_in_extension(&f, &ext) }, want, "{name}");
-            unsafe { ee_ustring_free(&mut f) };
+            let mut f = EeUString::from_str_bytes(name);
+            assert_eq!(ends_in_extension(&f, &ext), want, "{name}");
+            f.free_buffer();
         }
         // the extension is compared as it is: an upper-case one never matches
-        let mut upper = record(".SCN");
-        let mut f = record("a.scn");
-        assert!(!unsafe { ends_in_extension(&f, &upper) });
-        unsafe {
-            ee_ustring_free(&mut f);
-            ee_ustring_free(&mut upper);
-            ee_ustring_free(&mut ext);
-        }
+        let mut upper = EeUString::from_str_bytes(".SCN");
+        let mut f = EeUString::from_str_bytes("a.scn");
+        assert!(!ends_in_extension(&f, &upper));
+        f.free_buffer();
+        upper.free_buffer();
+        ext.free_buffer();
     }
 }

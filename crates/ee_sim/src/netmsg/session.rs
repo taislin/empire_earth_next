@@ -12,15 +12,14 @@
 use std::ffi::c_void;
 
 /// One host call: the forwarder's frame (the communications object, the registers) and the values.
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeNetSessCall {
     pub frame: *mut c_void,
     pub v: [i64; 8],
 }
 
-/// The C++ host (EEServer.cpp's `EESessionHost`).
-pub type EeNetSessHostFn = unsafe extern "C" fn(op: u32, call: *mut EeNetSessCall) -> i64;
+/// The host callback (was EEServer.cpp's `EESessionHost`).
+pub type EeNetSessHostFn = fn(op: u32, call: &mut EeNetSessCall) -> i64;
 
 // ---- the host's operations (v0: the kind, then the values) ----
 /// a lock entered (v1 1) or left (v1 0): `EE_NETMSG_SESS_LOCK_*`
@@ -444,8 +443,7 @@ struct GameHost {
 impl SessHost for GameHost {
     fn op(&mut self, op: u32, v: [i64; 8]) -> i64 {
         let mut call = EeNetSessCall { frame: self.frame, v };
-        // SAFETY: the host is the C++ one the forwarder passed, the frame its own
-        unsafe { (self.host)(op, &mut call) }
+        (self.host)(op, &mut call)
     }
 }
 
@@ -1650,7 +1648,7 @@ pub fn run<H: SessHost + ?Sized>(h: &mut H, server: bool, what: u32, a: i64, b: 
                 &[]
             } else {
                 // SAFETY: the forwarder's vector, alive for the call
-                unsafe { std::slice::from_raw_parts(a as usize as *const u8, b as usize) }
+                unsafe { std::slice::from_raw_parts(std::ptr::with_exposed_provenance::<u8>(a as usize), b as usize) }
             };
             let slots = slots.to_vec();
             report_laggers(&mut s, &slots, c != 0)
@@ -1671,7 +1669,7 @@ pub fn run<H: SessHost + ?Sized>(h: &mut H, server: bool, what: u32, a: i64, b: 
 /// `host` is the C++ host and `frame` its frame; a message argument is a live message; the laggers' slots are
 /// `b` bytes at `a`.
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn ee_netmsg_session(
+pub fn ee_netmsg_session(
     host: EeNetSessHostFn,
     frame: *mut c_void,
     server: bool,

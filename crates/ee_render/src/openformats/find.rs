@@ -3,140 +3,110 @@
 //! `<name>@1.png`, `<name>@2.png`, ... (up to the first missing one), read whole and decoded here (`gltf_to_model`,
 //! `png_to_texture`). The path's own order applies among the files found. A file that does not decode stops the game
 //! with its name and the problem (`ESVerify`).
-//!
-//! The path and its files stay C++ (`FSPath::FindFile`, an `FSFileSpec` whose virtuals a memory file overrides):
-//! every call on them is one host operation (`EeOfFileOp`, GEModel.cpp's `GEOpenFormatsHost`).
 
-use std::ffi::{c_char, c_long, c_ulong, c_void, CStr};
+use std::ffi::c_void;
 
-use crate::ge::model_ffi::EeGeSharedFrames;
 use crate::ge::model_store::{CemModel, SharedFrames};
-
 use crate::openformats::gltf_to_model;
-use ee_base::png::png_to_texture;
-use ee_base::png::PngTexture;
+use ee_base::fs::path_obj::{delete_found_file_handle, path_find_file_handle};
+use ee_base::fs::CppFile;
+use ee_base::png::{png_to_texture, PngTexture};
 
-/// The calls the lookups make on the path and its files. `obj` the path or a file (`FSFileSpec*`).
-#[repr(u32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EeOfFileOp {
-    /// `path->FindFile(UString((const char*)a), *(FSFileSpec**)b)` -> its result; the file (`new`) in `*b` when it
-    /// is kErrorOK.
-    PathFind = 1,
-    /// `file->Open(kFileAccessRead)` -> the result.
-    FileOpen,
-    /// `file->GetLength(*(unsigned long*)a)` -> the result.
-    FileLength,
-    /// `file->Read((unsigned char*)a, b, read)` -> the bytes read, or -1 when the read fails.
-    FileRead,
-    /// `file->Close()`.
-    FileClose,
-    /// `delete file`.
-    FileDelete,
-    /// `ESVerify(__FILE__, __LINE__, (const char*)a)`: a file that does not decode stops the game.
-    Verify,
+const K_ERROR_OK: i32 = 0;
+const K_ERROR_NOT_FOUND: i32 = 3;
+const K_ERROR_FAILED: i32 = 9;
+const K_FILE_ACCESS_READ: u32 = 1;
+
+/// Host operations for looking up and reading open-format assets from a search path.
+pub trait OpenFormatHost {
+    type File;
+
+    /// Finds `name` on the search path, returning an owned file handle when found.
+    fn find_file(&self, name: &[u8]) -> Option<Self::File>;
+    /// Opens a found file for reading (`K_FILE_ACCESS_READ`).
+    fn open(&self, file: &mut Self::File, access: u32) -> i32;
+    /// Queries the byte length of an open file.
+    fn length(&self, file: &Self::File, out: &mut u32) -> i32;
+    /// Reads into `out`, returning the byte count on success or `None` on failure.
+    fn read(&self, file: &mut Self::File, out: &mut [u8]) -> Option<u32>;
+    /// Closes an open file.
+    fn close(&self, file: &mut Self::File) -> i32;
+    /// Releases a found file handle.
+    fn delete(&self, file: Self::File);
+    /// Reports a fatal decode failure (`ESVerify`).
+    fn verify(&self, message: &[u8]);
 }
 
-/// The host.
-pub type EeOfFileHostFn = unsafe extern "C" fn(op: EeOfFileOp, obj: *mut c_void, a: isize, b: isize) -> isize;
+/// The game's open-format file host over `ee_base::fs` (`FSPath` / `FSFileSpec`).
+pub struct FsPathHost(pub usize);
 
-/// The game's open-format file host over `ee_base::fs` (`FSPath` / `FSFileSpec`, was `GEOpenFormatsHost`).
-///
-/// # Safety
-/// `obj` is a live `FSPath` (`PathFind`) or `FSFileSpec` (`File*`); `a`/`b` as [`EeOfFileOp`] describes.
-pub(crate) unsafe extern "C" fn fs_file_host(op: EeOfFileOp, obj: *mut c_void, a: isize, b: isize) -> isize {
-    // SAFETY: the host contract
-    unsafe {
-        match op {
-            EeOfFileOp::PathFind => {
-                ee_base::fs::path_obj::path_find_file_status(obj, a as *const c_char, &mut *(b as *mut *mut c_void))
-                    as isize
-            }
-            EeOfFileOp::FileOpen => ee_base::fs::cppfile::ee_fs_file_open(obj.cast(), a as c_ulong) as isize,
-            EeOfFileOp::FileLength => {
-                ee_base::fs::cppfile::ee_fs_file_get_length(obj.cast(), a as *mut c_ulong) as isize
-            }
-            EeOfFileOp::FileRead => {
-                let mut read: c_ulong = 0;
-                if ee_base::fs::cppfile::ee_fs_file_read(obj.cast(), a as *mut u8, b as c_ulong, &mut read) == 0 {
-                    read as isize
-                } else {
-                    -1
-                }
-            }
-            EeOfFileOp::FileClose => ee_base::fs::cppfile::ee_fs_file_close(obj.cast()) as isize,
-            EeOfFileOp::FileDelete => {
-                ee_base::fs::path_obj::delete_found_file(obj);
-                0
-            }
-            EeOfFileOp::Verify => {
-                ee_base::error::ee_error_verify(c"openformats".as_ptr(), 0, a as *const c_char);
-                0
-            }
-        }
+impl OpenFormatHost for FsPathHost {
+    type File = usize;
+
+    fn find_file(&self, name: &[u8]) -> Option<usize> {
+        let name = std::str::from_utf8(name).ok()?;
+        let found = path_find_file_handle(self.0, name);
+        (found != 0).then_some(found)
+    }
+
+    fn open(&self, file: &mut usize, access: u32) -> i32 {
+        CppFile(*file as *mut c_void).open(access)
+    }
+
+    fn length(&self, file: &usize, out: &mut u32) -> i32 {
+        CppFile(*file as *mut c_void).length(out)
+    }
+
+    fn read(&self, file: &mut usize, out: &mut [u8]) -> Option<u32> {
+        let (status, got) = CppFile(*file as *mut c_void).read_text(out);
+        (status == K_ERROR_OK).then_some(got)
+    }
+
+    fn close(&self, file: &mut usize) -> i32 {
+        CppFile(*file as *mut c_void).close()
+    }
+
+    fn delete(&self, file: usize) {
+        delete_found_file_handle(file);
+    }
+
+    fn verify(&self, message: &[u8]) {
+        ee_base::error::verify_bytes(b"openformats", 0, message);
     }
 }
 
-const K_ERROR_OK: c_long = 0;
-const K_ERROR_NOT_FOUND: c_long = 3;
-const K_ERROR_FAILED: c_long = 9;
-const K_FILE_ACCESS_READ: isize = 1;
-
-struct Path {
-    host: EeOfFileHostFn,
-    path: *mut c_void,
+/// A whole file's bytes; None when it cannot be read (it is closed after a successful open).
+fn read_whole<H: OpenFormatHost>(host: &H, file: &mut H::File) -> Option<Vec<u8>> {
+    if host.open(file, K_FILE_ACCESS_READ) != K_ERROR_OK {
+        return None;
+    }
+    let mut length: u32 = 0;
+    let mut ok = host.length(file, &mut length) == K_ERROR_OK;
+    let mut data = Vec::new();
+    if ok {
+        data.resize(length as usize, 0);
+        ok = length == 0 || host.read(file, &mut data) == Some(length);
+    }
+    host.close(file);
+    ok.then_some(data)
 }
 
-impl Path {
-    fn call(&self, op: EeOfFileOp, obj: *mut c_void, a: isize, b: isize) -> isize {
-        // SAFETY: the host's contract (the path and its files are live C++ objects)
-        unsafe { (self.host)(op, obj, a, b) }
-    }
+/// A file found on the path and read; None when it is not there (or cannot be read).
+fn read_from_path<H: OpenFormatHost>(host: &H, name: &[u8]) -> Option<Vec<u8>> {
+    let mut file = host.find_file(name)?;
+    let data = read_whole(host, &mut file);
+    host.delete(file);
+    data
+}
 
-    /// A whole file's bytes; None when it cannot be read (it is closed after a successful open).
-    fn read_whole(&self, file: *mut c_void) -> Option<Vec<u8>> {
-        if self.call(EeOfFileOp::FileOpen, file, K_FILE_ACCESS_READ, 0) as c_long != K_ERROR_OK {
-            return None;
-        }
-        let mut length: c_ulong = 0;
-        let mut ok =
-            self.call(EeOfFileOp::FileLength, file, &mut length as *mut c_ulong as isize, 0) as c_long == K_ERROR_OK;
-        let mut data = Vec::new();
-        if ok {
-            data.resize(length as usize, 0);
-            ok = length == 0
-                || self.call(EeOfFileOp::FileRead, file, data.as_mut_ptr() as isize, length as isize)
-                    == length as isize;
-        }
-        self.call(EeOfFileOp::FileClose, file, 0, 0);
-        ok.then_some(data)
-    }
-
-    /// A file found on the path and read; None when it is not there (or cannot be read).
-    fn read(&self, name: &[u8]) -> Option<Vec<u8>> {
-        let mut c = name.to_vec();
-        c.push(0);
-        let mut found: *mut c_void = std::ptr::null_mut();
-        let result = self.call(EeOfFileOp::PathFind, self.path, c.as_ptr() as isize, &mut found as *mut _ as isize);
-        let file = if result as c_long == K_ERROR_OK { found } else { std::ptr::null_mut() };
-        if file.is_null() {
-            return None;
-        }
-        let data = self.read_whole(file);
-        self.call(EeOfFileOp::FileDelete, file, 0, 0);
-        data
-    }
-
-    /// A file that does not decode: the game stops with `<file>: <problem>`.
-    fn failed(&self, file: &[u8], problem: &[u8]) -> c_long {
-        let mut message = file.to_vec();
-        message.extend_from_slice(b": ");
-        message.extend_from_slice(problem);
-        message.retain(|&b| b != 0);
-        message.push(0);
-        self.call(EeOfFileOp::Verify, std::ptr::null_mut(), message.as_ptr() as isize, 0);
-        K_ERROR_FAILED
-    }
+/// A file that does not decode: the game stops with `<file>: <problem>`.
+fn failed<H: OpenFormatHost>(host: &H, file: &[u8], problem: &[u8]) -> i32 {
+    let mut message = file.to_vec();
+    message.extend_from_slice(b": ");
+    message.extend_from_slice(problem);
+    message.retain(|&b| b != 0);
+    host.verify(&message);
+    K_ERROR_FAILED
 }
 
 /// "models\x" -> "models\" (the directory part, with its separator).
@@ -148,86 +118,57 @@ fn directory_of(name: &[u8]) -> &[u8] {
 }
 
 /// A model on the path: `<name>.glb`, else `<name>.gltf` (its external buffers relative to it), decoded with the
-/// frames the model shares; `*out` the model (freed with `ee_ge_cem_free`) -> kErrorOK, kErrorNotFound when neither
-/// file is there, kErrorFailed (after `ESVerify`) when the file does not convert.
-///
-/// # Safety
-/// `host` serves `path`; `name` is a C string; `shared` is NULL or its frames hold its count of entries; `out` is
-/// valid for writing.
-pub unsafe fn ee_of_find_model(
-    host: EeOfFileHostFn,
-    path: *mut c_void,
-    name: *const c_char,
-    shared: *const EeGeSharedFrames,
-    out: *mut *mut CemModel,
-) -> c_long {
-    let p = Path { host, path };
-    // SAFETY: the caller's contract
-    let name = unsafe { CStr::from_ptr(name) }.to_bytes();
-    // SAFETY: the caller's contract
-    let entries: Vec<(u32, i32)> =
-        unsafe { EeGeSharedFrames::entries(shared) }.iter().map(|e| (e.frame, e.offset)).collect();
-    // SAFETY: the caller's contract
-    unsafe { *out = std::ptr::null_mut() };
+/// frames the model shares -> `(kErrorOK, Some(model))`, `(kErrorNotFound, None)` when neither file is there, or
+/// `(kErrorFailed, None)` (after `ESVerify`) when the file does not convert.
+pub fn find_model<H: OpenFormatHost>(host: &H, name: &[u8], shared: &[(u32, i32)]) -> (i32, Option<CemModel>) {
     for extension in [&b".glb"[..], b".gltf"] {
         let mut file = name.to_vec();
         file.extend_from_slice(extension);
-        let Some(source) = p.read(&file) else { continue };
+        let Some(source) = read_from_path(host, &file) else { continue };
         let directory = directory_of(name);
         // a glTF's external buffer: its uri relative to the .gltf, with Windows separators
         let mut fetch = |uri: &[u8]| -> Option<Vec<u8>> {
             let mut buffer = directory.to_vec();
             buffer.extend(uri.iter().map(|&b| if b == b'/' { b'\\' } else { b }));
-            p.read(&buffer)
+            read_from_path(host, &buffer)
         };
-        return match gltf_to_model(&source, Some(&mut fetch), SharedFrames(&entries)) {
-            Ok(model) => {
-                // SAFETY: the caller's contract
-                unsafe { *out = Box::into_raw(Box::new(model)) };
-                K_ERROR_OK
-            }
-            Err(f) => p.failed(&file, &f.0),
+        return match gltf_to_model(&source, Some(&mut fetch), SharedFrames(shared)) {
+            Ok(model) => (K_ERROR_OK, Some(model)),
+            Err(f) => (failed(host, &file, &f.0), None),
         };
     }
-    K_ERROR_NOT_FOUND
+    (K_ERROR_NOT_FOUND, None)
 }
 
 /// A texture on the path: `<name>.png` and its further frames `<name>@1.png`, ... (up to the first missing one),
-/// decoded; `*out` the texture (freed with `ee_of_texture_free`) -> kErrorOK, kErrorNotFound when `<name>.png` is not
-/// there, kErrorFailed (after `ESVerify`) when a frame does not decode.
-///
-/// # Safety
-/// `host` serves `path`; `name` is a C string; `out` is valid for writing.
-pub unsafe fn ee_of_find_texture(
-    host: EeOfFileHostFn,
-    path: *mut c_void,
-    name: *const c_char,
-    out: *mut *mut PngTexture,
-) -> c_long {
-    let p = Path { host, path };
-    // SAFETY: the caller's contract
-    let name = unsafe { CStr::from_ptr(name) }.to_bytes();
-    // SAFETY: the caller's contract
-    unsafe { *out = std::ptr::null_mut() };
+/// decoded -> `(kErrorOK, Some(texture))`, `(kErrorNotFound, None)` when `<name>.png` is not there, or
+/// `(kErrorFailed, None)` (after `ESVerify`) when a frame does not decode.
+pub fn find_texture<H: OpenFormatHost>(host: &H, name: &[u8]) -> (i32, Option<PngTexture>) {
     let mut first = name.to_vec();
     first.extend_from_slice(b".png");
-    let Some(frame) = p.read(&first) else { return K_ERROR_NOT_FOUND };
+    let Some(frame) = read_from_path(host, &first) else { return (K_ERROR_NOT_FOUND, None) };
     let mut frames = vec![frame];
     for i in 1u32.. {
         let mut file = name.to_vec();
         file.extend_from_slice(format!("@{i}.png").as_bytes());
-        let Some(frame) = p.read(&file) else { break };
+        let Some(frame) = read_from_path(host, &file) else { break };
         frames.push(frame);
     }
     let slices: Vec<&[u8]> = frames.iter().map(|f| f.as_slice()).collect();
     match png_to_texture(&slices) {
-        Ok(texture) => {
-            // SAFETY: the caller's contract
-            unsafe { *out = Box::into_raw(Box::new(texture)) };
-            K_ERROR_OK
-        }
-        Err(f) => p.failed(&first, &f.0),
+        Ok(texture) => (K_ERROR_OK, Some(texture)),
+        Err(f) => (failed(host, &first, &f.0), None),
     }
+}
+
+/// Looks up and decodes a model on an `FSPath` handle.
+pub fn find_model_in_path(path: usize, name: &[u8], shared: &[(u32, i32)]) -> (i32, Option<CemModel>) {
+    find_model(&FsPathHost(path), name, shared)
+}
+
+/// Looks up and decodes a texture on an `FSPath` handle.
+pub fn find_texture_in_path(path: usize, name: &[u8]) -> (i32, Option<PngTexture>) {
+    find_texture(&FsPathHost(path), name)
 }
 
 #[cfg(test)]

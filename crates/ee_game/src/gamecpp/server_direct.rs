@@ -4,15 +4,12 @@
 #![cfg_attr(test, allow(dead_code))]
 
 use std::collections::BTreeMap;
-use std::ffi::{c_char, c_long, c_ulong, c_void};
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use ee_base::fs::spec::EeFsSpec;
-use ee_base::ustring::{
-    ee_ustring_append_text, ee_ustring_assign, ee_ustring_assign_text, ee_ustring_startup_path, ee_uwstring_new,
-    EeUStringObj, EeUWideStringObj,
-};
+use ee_base::ustring::{ee_ustring_startup_path, EeUStringObj, EeUWideStringObj};
 
 use super::globals::get;
 use super::wstr;
@@ -73,8 +70,7 @@ pub(crate) fn lobby_player(i: i64) -> P {
 
 /// A lobby slot player's plain members.
 pub(crate) fn lobby_player_fields(i: i64) -> *mut EeAppOptionsPlayerFields {
-    // SAFETY: the lobby's live slot
-    unsafe { records::opt_player_fields(lobby_player(i)) }
+    records::opt_player_fields(lobby_player(i))
 }
 
 /// `PlatMbsICmp(a.mName, b.mName) == 0`.
@@ -103,7 +99,7 @@ pub(crate) fn record_string(record: P, index: u32) -> P {
 /// {gGameVersion})` (the members' order the C++ case had: its a2 before its a1).
 pub(crate) fn new_connection_response(server: P, error: i64, first: i64, second: i64) -> P {
     let ct = super::net::net(server as *const c_void).current_ct();
-    let values = [error as c_long as u32, second as u8 as u32, first as u8 as u32, ct];
+    let values = [error as i32 as u32, second as u8 as u32, first as u8 as u32, ct];
     let m = crate::lle::nemsg::make_fixed(
         ee_net::msgid::NEMessageID::kNetMessageClientConnectionRequestResponse as u8,
         values.as_ptr(),
@@ -162,7 +158,7 @@ pub(crate) fn client_address(server: P, slot: u8, out: P) {
 /// `EEGetLocalAddress(protocol, the network adapter)`: the lobby game's host address, else the protocol's.
 pub(crate) fn local_address(protocol: P) -> P {
     // SAFETY: the network adapter preference's place in gGamePreferences
-    let adapter = unsafe { *(super::global_objects::gNetworkAdapter.0 as *const c_ulong) };
+    let adapter = unsafe { *(super::global_objects::gNetworkAdapter.0 as *const u32) };
     use ee_won_lobby::eeglue::{ee_won_eeglue_call, EeWonEeGlueCall};
     // SAFETY: the glue's call (a live protocol)
     unsafe { ee_won_eeglue_call(EeWonEeGlueCall::LocalAddress, protocol as isize, adapter as isize, 0) as P }
@@ -191,7 +187,7 @@ pub(crate) fn ui_lobby_form() {
 
 /// `gUserInterface->PostLobbyShowTransferProgress(x, y)` (0x439).
 pub(crate) fn ui_transfer(x: i64, y: i64) {
-    post(0x439, x as c_long as isize as usize, y as c_long as isize as usize);
+    post(0x439, x as i32 as isize as usize, y as i32 as isize as usize);
 }
 
 /// `gUserInterface->OpenForm(gUIManager->GetFormByID(id))` (0x40d).
@@ -240,7 +236,7 @@ pub(crate) fn error_display(
     flag: bool,
 ) {
     let mut w = ee_base::ustring::EeUWideStringObj::from_bytes(text);
-    error_display_at(manager, kind, &w as *const _ as *const c_void, data, first, second, flag);
+    error_display_at(manager, kind, core::ptr::from_ref(&w).cast::<c_void>(), data, first, second, flag);
     // SAFETY: this call's own string (the box copied it)
     unsafe { w.free() };
 }
@@ -338,7 +334,7 @@ pub(crate) struct WonInfo {
 
 impl WonInfo {
     pub(crate) fn new() -> Box<WonInfo> {
-        let s = || EeUWideStringObj { rec: ee_uwstring_new() };
+        let s = EeUWideStringObj::new;
         Box::new(WonInfo { fields: Default::default(), name: s(), address: s(), password: s() })
     }
 }
@@ -392,14 +388,12 @@ pub(crate) fn server_sound_play() {
 
 /// `EELoadSound(UString(name), 0x31, sample, instance, 1)`.
 pub(crate) fn load_sound(name: &[u8]) {
-    let mut s = EeUStringObj::with_capacity(0);
-    let text = z(name);
-    let (mut sample, mut instance): (c_ulong, c_ulong) = (0, 0);
-    // SAFETY: a live UString, a C string, the outputs
+    let mut s = EeUStringObj::from_bytes(name);
+    let (mut sample, mut instance): (u32, u32) = (0, 0);
+    // SAFETY: a live UString and the outputs
     unsafe {
-        ee_ustring_assign_text(s.us(), text.as_ptr() as *const c_char);
         super::startup::ee_gamecpp_startup_load_sound(
-            &s as *const EeUStringObj as *const c_void,
+            core::ptr::from_ref(&s).cast(),
             0x31,
             &mut sample,
             &mut instance,
@@ -424,20 +418,10 @@ fn spec<'a>(file: P) -> &'a mut EeFsSpec {
 
 /// `name.GetIndexedSubstring(length - 4, length)`'s text: the last four characters.
 pub(crate) fn last_characters(name: P, length: i64) -> Vec<u8> {
-    let blank = ee_base::ustring::ee_uwstring_blank();
-    // SAFETY: a fresh record, the live name
-    unsafe {
-        ee_base::ustring::ee_uwstring_indexed_substring(
-            blank,
-            wstr::state(name),
-            (length - 4) as c_ulong,
-            length as c_ulong,
-        )
-    };
-    let mut e = EeUWideStringObj { rec: blank };
-    let bytes = e.bytes().to_vec();
-    // SAFETY: the record made above, not used again
-    unsafe { e.free() };
+    // SAFETY: live name record
+    let mut sub = unsafe { (*wstr::state(name)).indexed_substring((length - 4) as u32, length as u32) };
+    let bytes = sub.as_bytes().to_vec();
+    sub.free_buffer();
     bytes
 }
 
@@ -471,58 +455,48 @@ pub(crate) fn extension_kind(extension: &[u8]) -> Option<&'static [u8]> {
 /// `file->SetVolume(gStartupVolume)`.
 pub(crate) fn file_set_volume_startup(file: P) {
     // SAFETY: a live spec; the startup volume Rust's
-    unsafe { ee_ustring_assign(spec(file).volume.us(), (*ee_ustring_startup_path(false)).usc()) }
+    spec(file).volume.assign(unsafe { &*ee_ustring_startup_path(false) });
 }
 
 /// `file->SetDirectory(gStartupDirectory + "data\\" + folder)`.
 pub(crate) fn file_set_data_directory(file: P, folder: &[u8]) {
     let mut d = b"data\\".to_vec();
     d.extend_from_slice(folder);
-    let d = z(&d);
-    // SAFETY: a live spec; the startup directory Rust's; a C string
-    unsafe {
-        let dir = spec(file).directory.us();
-        ee_ustring_assign(dir, (*ee_ustring_startup_path(true)).usc());
-        ee_ustring_append_text(dir, d.as_ptr() as *const c_char);
-    }
+    // SAFETY: a live spec; the startup directory Rust's
+    let dir = &mut spec(file).directory;
+    dir.assign(unsafe { &*ee_ustring_startup_path(true) });
+    dir.append_bytes(&d);
 }
 
 /// `file->SetFile(name)`.
 pub(crate) fn file_set_file(file: P, name: &[u8]) {
-    let n = z(name);
-    // SAFETY: a live spec, a C string
-    unsafe { ee_ustring_assign_text(spec(file).file.us(), n.as_ptr() as *const c_char) }
+    spec(file).file.assign_bytes(name);
 }
 
 /// `file->Open(access) == kErrorOK` (1 read, 2 write).
-pub(crate) fn file_open(file: P, access: c_ulong) -> bool {
-    // SAFETY: a live spec
-    unsafe { ee_base::fs::spec::ee_fs_spec_open(spec(file), access) == 0 }
+pub(crate) fn file_open(file: P, access: u32) -> bool {
+    spec(file).open(access) == 0
 }
 
 /// `file->Close()`.
 pub(crate) fn file_close(file: P) {
-    // SAFETY: a live spec
-    unsafe { ee_base::fs::spec::ee_fs_spec_close(spec(file)) };
+    spec(file).close();
 }
 
 /// `file->Delete()`.
 pub(crate) fn file_delete_on_disk(file: P) {
-    // SAFETY: a live spec
-    unsafe { ee_base::fs::spec::ee_fs_basic_delete(spec(file)) };
+    spec(file).basic_delete();
 }
 
 /// `file->Create() == kErrorOK && file->Open(kFileAccessWrite) == kErrorOK`.
 pub(crate) fn file_create_write(file: P) -> bool {
-    // SAFETY: a live spec
-    unsafe { ee_base::fs::spec::ee_fs_spec_create(spec(file)) == 0 && file_open(file, 2) }
+    spec(file).create() == 0 && file_open(file, 2)
 }
 
 /// `new FSFileSpec(*file)`: a new spec, then the path copied (closed, no handle).
 pub(crate) fn file_clone(file: P) -> P {
     let copy = super::hp(super::O::FileSpecNew, 0, &[]);
-    // SAFETY: two live specs
-    unsafe { ee_base::fs::spec::ee_fs_spec_assign(spec(copy), spec(file)) };
+    spec(copy).assign(spec(file));
     copy
 }
 

@@ -7,7 +7,6 @@
 //! base and the game through [`CbHost`] ops on the list (`p` the `EECBUIListBox*`).
 
 use core::cmp::Ordering;
-use core::ffi::c_long;
 
 use crate::screens::civ_whole::*;
 
@@ -378,10 +377,10 @@ pub fn selected_upgrade<H: CbHost + ?Sized>(
     h: &mut H,
     l: usize,
     init: (u32, u32, u32),
-) -> Result<(u32, u32, u32), c_long> {
+) -> Result<(u32, u32, u32), i32> {
     let (r, values) = h.vs(EE_SCREENS_CBW_L_CURRENT, l, 0, 0);
     if r != 0 {
-        return Err(r as c_long);
+        return Err(r as i32);
     }
     let selection = values.first().copied().unwrap_or(0) as u32;
     if selection == 0 {

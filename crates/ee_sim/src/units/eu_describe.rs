@@ -2,8 +2,6 @@
 //! the texts are made here (the C++ host's `sprintf` statements into its scratch `UWideString` went) and appended to
 //! the caller's `UWideString` through ee_base's; only the class name is the C++ host's (`EEUnitClass::mName`).
 
-use std::os::raw::{c_long, c_ulong};
-
 // ---- the statements left (`op`; the answer)
 /// `(const char*)mUnitClass->mName`
 pub const EE_UNITS_EUM_CLASS_NAME: i32 = 4008;
@@ -12,7 +10,7 @@ pub const EE_UNITS_EUM_HAS_RESOURCE: i32 = 4009;
 
 /// `RTSUnit::Describe` (`long` false) or `DescribeLong`'s text: the id's low 24 bits and the tile (were ee_game rts
 /// units.rs's).
-pub fn rts_text(id: c_ulong, x: c_long, y: c_long, long: bool) -> String {
+pub fn rts_text(id: u32, x: i32, y: i32, long: bool) -> String {
     let id = id & 0xff_ffff;
     if long {
         format!("UnitID:{id}\nTile:({x},{y})\n")
@@ -24,13 +22,13 @@ pub fn rts_text(id: c_ulong, x: c_long, y: c_long, long: bool) -> String {
 /// The fields the texts show.
 #[derive(Clone, Debug, Default)]
 pub struct DescribeFields {
-    pub id: c_ulong,
-    pub tile: (c_long, c_long),
-    pub resource_type: c_ulong,
-    pub resource_amount: c_long,
-    pub unit_type: c_ulong,
-    pub hit_points: c_long,
-    pub max_hit_points: c_long,
+    pub id: u32,
+    pub tile: (i32, i32),
+    pub resource_type: u32,
+    pub resource_amount: i32,
+    pub unit_type: u32,
+    pub hit_points: i32,
+    pub max_hit_points: i32,
     pub complex: bool,
     pub has_resource: bool,
     pub class_name: String,
@@ -42,9 +40,9 @@ pub fn describe_text(f: &DescribeFields) -> String {
     format!(
         "{}res {} / {}:obj {}:hp {}:",
         rts_text(f.id, f.tile.0, f.tile.1, false),
-        f.resource_type as c_long,
+        f.resource_type as i32,
         f.resource_amount,
-        f.unit_type as c_long,
+        f.unit_type as i32,
         f.hit_points
     )
 }
@@ -58,10 +56,10 @@ pub fn describe_long_text(f: &DescribeFields) -> String {
     }
     s.push_str(&rts_text(f.id, f.tile.0, f.tile.1, true));
     if !f.complex {
-        s.push_str(&format!("Object Type and Name: {}, {}\n", f.unit_type as c_long, f.class_name));
+        s.push_str(&format!("Object Type and Name: {}, {}\n", f.unit_type as i32, f.class_name));
     }
     if f.has_resource {
-        s.push_str(&format!("Resource Type/Amount:{} / {}\n", f.resource_type as c_long, f.resource_amount));
+        s.push_str(&format!("Resource Type/Amount:{} / {}\n", f.resource_type as i32, f.resource_amount));
     }
     let share = f64::from(f.hit_points as f32 / f.max_hit_points as f32);
     s.push_str(&format!("Health: {} / {} ({share:.2}%)\n", f.hit_points, f.max_hit_points));
@@ -79,54 +77,54 @@ pub(crate) mod game {
     ///
     /// # Safety
     /// `text` is a live `UWideString`.
-    pub(crate) unsafe fn append(text: u64, s: &str) {
-        let s = std::ffi::CString::new(s).unwrap_or_default();
-        // SAFETY: the caller's contract
-        unsafe {
-            let state = *(text as usize as *const *mut ee_base::ustring::EeUWideString);
-            ee_base::ustring::ee_uwstring_append(state, s.as_ptr());
-        }
-    }
-
-    /// The fields of the live `EEUnit` `unit` (its class name only for `long`'s simple unit).
-    unsafe fn fields(unit: u64, long: bool) -> DescribeFields {
-        // SAFETY: the caller's contract: a live unit with a class and stats
-        unsafe {
-            let (r, u) = (&*rec::rts(unit), &*rec::unit(unit));
-            let complex = !u.mComplexUnit.is_null();
-            let has_resource = Game.eum(EE_UNITS_EUM_HAS_RESOURCE, unit, 0, 0, 0) != 0;
-            let class_name = if long && !complex {
-                let name = Game.eum(EE_UNITS_EUM_CLASS_NAME, unit, 0, 0, 0) as usize as *const std::ffi::c_char;
-                std::ffi::CStr::from_ptr(name).to_string_lossy().into_owned()
-            } else {
-                String::new()
-            };
-            DescribeFields {
-                id: r.mUnitID,
-                tile: (r.mTileX, r.mTileY),
-                resource_type: u.mResourceType,
-                resource_amount: u.mResourceAmount,
-                unit_type: (*rec::class(unit)).mUnitType,
-                hit_points: u.mHitPoints,
-                max_hit_points: (*rec::stats(unit)).mMaxHitPoints,
-                complex,
-                has_resource,
-                class_name,
-            }
-        }
+    pub(crate) fn append(text: u64, s: &str) {
+        // SAFETY: the caller's contract: `text` is a live `EeUWideStringObj`.
+        unsafe { (*(text as usize as *mut ee_base::ustring::EeUWideStringObj)).append_str(s) };
     }
 
     /// `EEUnit::Describe(text)` (`long` false) or `DescribeLong(text)` on `unit`.
-    ///
-    /// # Safety
-    /// `unit` is a live `EEUnit`, `text` a live `UWideString`.
-    pub unsafe fn ee_units_eu_describe(unit: *mut c_void, text: *mut c_void, long: bool) {
-        let (u, t) = (unit as usize as u64, text as usize as u64);
-        // SAFETY: the caller's contract
-        unsafe {
-            let f = fields(u, long);
-            append(t, &if long { describe_long_text(&f) } else { describe_text(&f) });
-        }
+    pub fn ee_units_eu_describe(unit: *mut c_void, text: *mut c_void, long: bool) {
+        let (unit, t) = (unit as usize as u64, text as usize as u64);
+        let Some((id, tile, resource_type, resource_amount, hit_points, complex, unit_type, max_hit_points)) =
+            rec::with_read(|tok| {
+                let uv = rec::unit_view(tok, unit)?;
+                let r = uv.rts_fields();
+                let u = uv.unit_fields();
+                Some((
+                    r.mUnitID,
+                    (r.mTileX, r.mTileY),
+                    u.mResourceType,
+                    u.mResourceAmount,
+                    u.mHitPoints,
+                    u.mComplexUnit.is_some(),
+                    uv.class().map_or(0, |c| c.unit_class().fields.mUnitType),
+                    uv.stats().map_or(0, |s| s.upgrade().fields.mMaxHitPoints),
+                ))
+            })
+        else {
+            return;
+        };
+        let has_resource = Game.eum(EE_UNITS_EUM_HAS_RESOURCE, unit, 0, 0, 0) != 0;
+        let class_name = if long && !complex {
+            let name = Game.eum(EE_UNITS_EUM_CLASS_NAME, unit, 0, 0, 0) as usize as *const std::ffi::c_char;
+            // SAFETY: `EE_UNITS_EUM_CLASS_NAME` returns a live NUL-terminated class name string.
+            unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy().into_owned()
+        } else {
+            String::new()
+        };
+        let f = DescribeFields {
+            id,
+            tile,
+            resource_type,
+            resource_amount,
+            unit_type,
+            hit_points,
+            max_hit_points,
+            complex,
+            has_resource,
+            class_name,
+        };
+        append(t, &if long { describe_long_text(&f) } else { describe_text(&f) });
     }
 }
 

@@ -16,8 +16,7 @@ use md5::Md5Core;
 // three words with no padding (8 + 4 * 4 bytes): a copy of the storage is a copy of the core
 const _: () = assert!(size_of::<Md5Core>() == 24 && align_of::<Md5Core>() <= 8 && !std::mem::needs_drop::<Md5Core>());
 
-/// A running MD5 digest. `#[repr(C)]` and plain data: the C++ forwarders embed it by value.
-#[repr(C)]
+/// A running MD5 digest. Plain data.
 #[derive(Clone, Copy, Debug)]
 pub struct Md5 {
     /// the `md-5` crate's `Md5Core`

@@ -6,7 +6,6 @@
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong are 32 bits on Windows, 64 on LP64
 
 use crate::gamecpp as gc;
-use std::ffi::{c_long, c_ulong};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ee_base::math::transform::RotationOrder;
@@ -97,7 +96,7 @@ fn placed(yaw: f32, x: f32, y: f32, z: f32) -> GeTransformation {
 }
 
 /// A tile's height, 0 off the map.
-fn tile_height(tx: c_long, ty: c_long) -> f32 {
+fn tile_height(tx: i32, ty: i32) -> f32 {
     let tile = crate::gamecpp::gameops_direct::map_tile(0, &[tx as i64, ty as i64], &[]) as usize;
     if tile != 0 {
         crate::gamecpp::gameops_direct::tile_height_f(tile, &[], &[]) as f32
@@ -107,8 +106,8 @@ fn tile_height(tx: c_long, ty: c_long) -> f32 {
 }
 
 /// `sscanf(text, "%ld,%ld")`: both numbers.
-pub fn two_longs(text: &str) -> Option<(c_long, c_long)> {
-    fn number(b: &[u8], mut i: usize) -> Option<(c_long, usize)> {
+pub fn two_longs(text: &str) -> Option<(i32, i32)> {
+    fn number(b: &[u8], mut i: usize) -> Option<(i32, usize)> {
         while i < b.len() && (b[i] == b' ' || (9..=13).contains(&b[i])) {
             i += 1;
         }
@@ -123,7 +122,7 @@ pub fn two_longs(text: &str) -> Option<(c_long, c_long)> {
         if i == digits {
             return None;
         }
-        Some((std::str::from_utf8(&b[start..i]).ok()?.parse::<i64>().ok()? as c_long, i))
+        Some((std::str::from_utf8(&b[start..i]).ok()?.parse::<i64>().ok()? as i32, i))
     }
     let b = text.as_bytes();
     let (x, i) = number(b, 0)?;
@@ -135,21 +134,21 @@ pub fn two_longs(text: &str) -> Option<(c_long, c_long)> {
 }
 
 /// A unit by its id, or "@X,Y": the last unit (a player's, not the world's) on that tile.
-pub fn unit_ref(word: &str) -> c_ulong {
-    let Some(rest) = word.strip_prefix('@') else { return strtoul_0(word) as c_ulong };
+pub fn unit_ref(word: &str) -> u32 {
+    let Some(rest) = word.strip_prefix('@') else { return strtoul_0(word) as u32 };
     let Some((tx, ty)) = two_longs(rest) else { return 0xffff_ffff };
     if gc::records::g_rts().mMap.is_null() {
         return 0xffff_ffff;
     }
     let tile = crate::gamecpp::gameops_direct::map_tile(0, &[tx as i64, ty as i64], &[]) as usize;
-    let mut id: c_ulong = 0xffff_ffff;
+    let mut id: u32 = 0xffff_ffff;
     let mut n = if tile != 0 { crate::gamecpp::gameops_direct::tile_units(tile, &[], &[]) as usize } else { 0 };
     while n != 0 {
         let u = (gc::map::node_unit(n) as i64) as usize;
         if u != 0 {
             let p = h(O::NodeUnitPlayer, u, &[]) as usize;
             if p != 0 && gc::h(gc::O::RoPlayerId, p, &[]) != 0 {
-                id = gc::h(gc::O::RoUnitId, u, &[]) as c_ulong;
+                id = gc::h(gc::O::RoUnitId, u, &[]) as u32;
             }
         }
         n = (gc::map::node_next(n) as i64) as usize;
@@ -166,15 +165,15 @@ fn ghost_at<'a>(g: usize) -> &'a mut ee_sim::units::obj_fields::EeUnitsGhostFiel
 /// The ghosts put on the tile (X, Y) as EEPreviewPlacement puts them under the mouse over the map: each on the tile
 /// (a farm ghost on its slot), at the tile's centre (an even size: its corner) at the mesh's height, FillSquare
 /// deciding whether it can be placed, its tile from its class.
-fn put_ghosts(tx: c_long, ty: c_long) {
+fn put_ghosts(tx: i32, ty: i32) {
     gc::h(gc::O::RoGhostLock, 0, &[]);
     h(O::GhostsChanged, 0, &[]);
-    let n = h(O::GhostCount, 0, &[]) as c_ulong;
+    let n = h(O::GhostCount, 0, &[]) as u32;
     for i in 0..n {
         let ghost = h(O::GhostAt, 0, &[i as i64]) as usize;
         ghost_at(ghost).mTileX = tx;
         ghost_at(ghost).mTileY = ty;
-        let kind = h(O::GhostUnitType, ghost, &[]) as c_long;
+        let kind = h(O::GhostUnitType, ghost, &[]) as i32;
         // kUnitTypeFarm, kUnitTypeRoboticFarm
         if (kind == 0x2a || kind == 0x33a) && h(O::GhostCount, 0, &[]) != 1 {
             h(O::GhostSetFarmSlot, ghost, &[i as i64]);
@@ -211,7 +210,7 @@ fn ghost_text() -> String {
         let ghost = h(O::GhostAt, 0, &[i]) as usize;
         s += &format!(
             " {}@{},{}{}",
-            h(O::GhostUnitType, ghost, &[]) as c_long,
+            h(O::GhostUnitType, ghost, &[]) as i32,
             ghost_at(ghost).mTileX,
             ghost_at(ghost).mTileY,
             if (ghost_at(ghost).mCanPlace as i64) != 0 { "+" } else { "-" }
@@ -225,15 +224,13 @@ fn ghost_text() -> String {
 fn clear_ghosts() {
     gc::h(gc::O::RoGhostLock, 0, &[]);
     #[cfg(not(test))]
-    crate::gamecpp::world::ee_gamecpp_world_clear_ghosts(
-        core::ptr::addr_of_mut!(crate::gamecpp::global_objects::gWorld).cast(),
-    );
+    crate::gamecpp::world::ee_gamecpp_world_clear_ghosts(crate::gamecpp::global_objects::gWorld.as_mut_ptr().cast());
     gc::h(gc::O::RoGhostUnlock, 0, &[]);
 }
 
 /// An elevation file's heights: a ridge of land rising to 300 across the middle, water down to -200 at the two
 /// ends (row by row, as shorts).
-pub fn elevation_heights(width: c_long, height: c_long) -> Vec<i16> {
+pub fn elevation_heights(width: i32, height: i32) -> Vec<i16> {
     let mut data = Vec::with_capacity((width * height).max(0) as usize);
     for yy in 0..height {
         for xx in 0..width {
@@ -244,7 +241,7 @@ pub fn elevation_heights(width: c_long, height: c_long) -> Vec<i16> {
 }
 
 /// An elevation file pair: NAME.txt holds "W H", NAME.dat W x H shorts.
-fn write_elevation_file(name: &str, width: c_long, height: c_long) {
+fn write_elevation_file(name: &str, width: i32, height: i32) {
     const DIRECTORY: &str = "data\\Scenarios\\Elevation Maps\\";
     let dir = x::spec_in(DIRECTORY);
     gc::h(gc::O::FileSpecCreateDirectory, dir, &[]);
@@ -255,9 +252,9 @@ fn write_elevation_file(name: &str, width: c_long, height: c_long) {
         let file = x::spec_in(DIRECTORY);
         hs(O::SpecSetFile, file, &format!("{name}{extension}"));
         gc::h(gc::O::UsgCreate, file, &[]);
-        let mut written: c_ulong = 0;
+        let mut written: u32 = 0;
         if h(O::SpecOpenWrite, file, &[]) == 0 {
-            h(O::SpecWrite, file, &[bytes.as_ptr() as i64, bytes.len() as i64, &mut written as *mut c_ulong as i64]);
+            h(O::SpecWrite, file, &[bytes.as_ptr() as i64, bytes.len() as i64, &mut written as *mut u32 as i64]);
             crate::gamecpp::gameops_direct::file_close(file, &[], &[]);
         }
         gc::h(gc::O::FxFileSpecDelete, file, &[]);
@@ -265,7 +262,7 @@ fn write_elevation_file(name: &str, width: c_long, height: c_long) {
 }
 
 /// A control's event `trigger` processed by the editor form (none: nothing).
-fn fire(control: usize, trigger: c_ulong) {
+fn fire(control: usize, trigger: u32) {
     let e = x::trigger_event(control, trigger);
     if e != 0 {
         x::process_event(e, control);
@@ -273,7 +270,7 @@ fn fire(control: usize, trigger: c_ulong) {
 }
 
 /// A paint action over an area, posted when it paints anything.
-fn paint(a: usize, area: [c_long; 4]) {
+fn paint(a: usize, area: [i32; 4]) {
     if h(O::PaintSetArea, a, &area.map(|v| v as i64)) != 0 {
         x::post_action(a);
     }
@@ -329,18 +326,9 @@ pub fn step(w: &[String]) -> Step {
         "place" => Box::new(|_: &mut Vec<String>| {
             // place PLAYER TYPE X Y YAW [ANIMATION]
             let a = x::sea_new(SEA_PLACE_UNIT, 0, &[]);
-            let t = placed(f(5), f(3), f(4), tile_height(f(3) as c_long, f(4) as c_long));
+            let t = placed(f(5), f(3), f(4), tile_height(f(3) as i32, f(4) as i32));
             let animation = if w.len() > 6 { l(6) } else { 7 };
-            // SAFETY: the action's Rust record, sixteen floats
-            unsafe {
-                x::ee_screens_sew_place_push(
-                    x::sea_action(a),
-                    l(1) as i32,
-                    l(2) as i32,
-                    t.m.as_ptr() as *const f32,
-                    animation as i32,
-                )
-            };
+            x::ee_screens_sew_place_push(x::sea_action(a), l(1) as i32, l(2) as i32, &t.m, animation as i32);
             x::post_action(a);
             x::deref(a);
         }),
@@ -390,14 +378,14 @@ pub fn step(w: &[String]) -> Step {
                 if p == 0 {
                     continue;
                 }
-                let mut u = gc::pobj(p).mFirstUnit as usize;
+                let mut u = gc::pobj(p).mFirstUnit.raw();
                 while u != 0 {
                     out.push(format!(
                         "  unit {} type={} player={i} tile={},{}",
-                        gc::h(gc::O::RoUnitId, u, &[]) as c_ulong,
-                        super::dump::unit_type_raw(u) as c_long,
-                        (crate::gamecpp::records::rts(u).mTileX as i64) as c_long,
-                        (crate::gamecpp::records::rts(u).mTileY as i64) as c_long
+                        gc::h(gc::O::RoUnitId, u, &[]) as u32,
+                        super::dump::unit_type_raw(u) as i32,
+                        (crate::gamecpp::records::rts(u).mTileX as i64) as i32,
+                        (crate::gamecpp::records::rts(u).mTileY as i64) as i32
                     ));
                     u = crate::gamecpp::records::unit_next(u);
                 }
@@ -406,7 +394,7 @@ pub fn step(w: &[String]) -> Step {
         "selection" => Box::new(|out: &mut Vec<String>| {
             let e = x::editor();
             let ids: String =
-                (0..x::selected_count(e)).map(|i| format!(" {}", h(O::SelectedUnitId, e, &[i]) as c_ulong)).collect();
+                (0..x::selected_count(e)).map(|i| format!(" {}", h(O::SelectedUnitId, e, &[i]) as u32)).collect();
             out.push(format!("  selection{ids}"));
         }),
         "rotate" => Box::new(|_: &mut Vec<String>| {
@@ -417,9 +405,9 @@ pub fn step(w: &[String]) -> Step {
         "delete" => Box::new(|_: &mut Vec<String>| {
             // delete UNIT | delete PLAYER group|first (the player's selection)
             if w.len() > 2 {
-                x::deref(x::sea_new(SEA_DELETE_UNIT, 0, &[-1, l(1), (w[2] == "group") as c_long]));
+                x::deref(x::sea_new(SEA_DELETE_UNIT, 0, &[-1, l(1), (w[2] == "group") as i32]));
             } else {
-                x::deref(x::sea_new(SEA_DELETE_UNIT, 0, &[unit_ref(w1) as i32 as c_long]));
+                x::deref(x::sea_new(SEA_DELETE_UNIT, 0, &[unit_ref(w1) as i32 as i32]));
             }
         }),
         "pickup" => Box::new(|_: &mut Vec<String>| {
@@ -439,16 +427,13 @@ pub fn step(w: &[String]) -> Step {
                 let ghost = h(O::GhostAt, 0, &[k]) as usize;
                 let t = placed(f(3), l(1) as f32 + 0.5, l(2) as f32 + 0.5, tile_height(l(1), l(2)));
                 h(O::GhostSetTransformation, ghost, &[&t as *const GeTransformation as i64]);
-                ghost_at(ghost).mTileX = l(1) as c_long;
-                ghost_at(ghost).mTileY = l(2) as c_long;
+                ghost_at(ghost).mTileX = l(1) as i32;
+                ghost_at(ghost).mTileY = l(2) as i32;
                 ghost_at(ghost).mCanPlace = true;
             }
             gc::h(gc::O::RoGhostUnlock, 0, &[]);
-            // SAFETY: the unit tab's and the action's Rust objects
-            unsafe {
-                x::ee_screens_seun_set_under_mouse(x::unit_tab(), -1);
-                x::ee_screens_sew_put_down(x::sea_action(a));
-            }
+            x::ee_screens_seun_set_under_mouse(x::unit_tab(), -1);
+            x::ee_screens_sew_put_down(x::sea_action(a));
         }),
         "wall" => Box::new(|_: &mut Vec<String>| {
             // wall PLAYER TECHNOLOGY X0 Y0 X1 Y1
@@ -487,10 +472,10 @@ pub fn step(w: &[String]) -> Step {
             }
             write_elevation_file(w1, l(2), l(3));
             x::shell_op(list, crate::screens::shells_files::EE_SCREENS_SKOP_FILE_ENTRIES, 0, 0);
-            let found = hs(O::FileComboSelect, list, w1) as c_long;
+            let found = hs(O::FileComboSelect, list, w1) as i32;
             // kSEMapWaterCutoff, kSEMapWaterDepth, kSEMapLandHeight, kSEMapLandCutoff
             for (i, id) in [0x7d, 0x7c, 0x79, 0x78].into_iter().enumerate() {
-                h(O::EditSetNumber, x::control_by_id(id), &[l(4 + i) as c_ulong as i64]);
+                h(O::EditSetNumber, x::control_by_id(id), &[l(4 + i) as u32 as i64]);
             }
             out.push(format!("  elevation file {w1} {}", if found == 0 { "listed" } else { "missing" }));
         }),
@@ -510,8 +495,7 @@ pub fn step(w: &[String]) -> Step {
             let screen = x::unit_tab();
             let word = if c == "drop" { 1 } else { 2 };
             let under = if w.len() > word { unit_ref(&w[word]) as i32 } else { -1 };
-            // SAFETY: the unit tab's and the actions' Rust objects
-            unsafe { x::ee_screens_seun_set_under_mouse(screen, under) };
+            x::ee_screens_seun_set_under_mouse(screen, under);
             let mut placed = true;
             if c == "drop" {
                 let a = MOVE.load(Ordering::Relaxed);
@@ -522,7 +506,7 @@ pub fn step(w: &[String]) -> Step {
                 let a = kept(&PLACE, SEA_PLACE_UNIT);
                 placed = x::ee_screens_sew_place_unit(x::sea_action(a), l(1) as i32) != 0;
             }
-            unsafe { x::ee_screens_seun_set_under_mouse(screen, -1) };
+            x::ee_screens_seun_set_under_mouse(screen, -1);
             clear_ghosts();
             out.push(format!("  placed {}", if placed { "1" } else { "0" }));
         }),
@@ -558,18 +542,16 @@ pub fn step(w: &[String]) -> Step {
         "newentry" => Box::new(|_: &mut Vec<String>| x::trigger_call(SETS_NEW_ENTRY, 0)),
         "ctype" => Box::new(|_: &mut Vec<String>| {
             // ctype TYPE: the condition's type combo box (types from 2), as a person picks it
-            // SAFETY: the condition screen's Rust object
-            let combo = unsafe { x::ee_screens_secd_handle(x::trigger_sub(1), 1) };
-            h(O::ComboSetSelection, combo, &[(l(1) - 2) as c_ulong as i64]);
+            let combo = x::ee_screens_secd_handle(x::trigger_sub(1), 1);
+            h(O::ComboSetSelection, combo, &[(l(1) - 2) as u32 as i64]);
             x::trigger_sub_op(1, SESC_CHANGE_TYPE);
         }),
         "etype" => Box::new(|_: &mut Vec<String>| {
             // etype TYPE ACTION: the effect's type combo box (types from 1), then its action combo
-            // SAFETY: the effect screen's Rust object
-            let combo = unsafe { x::ee_screens_sefx_handle(x::trigger_sub(2), 1) };
-            h(O::ComboSetSelection, combo, &[(l(1) - 1) as c_ulong as i64]);
+            let combo = x::ee_screens_sefx_handle(x::trigger_sub(2), 1);
+            h(O::ComboSetSelection, combo, &[(l(1) - 1) as u32 as i64]);
             x::trigger_sub_op(2, SESC_CHANGE_TYPE);
-            h(O::ComboSetSelection, x::effect_controls().combos[0], &[l(2) as c_ulong as i64]);
+            h(O::ComboSetSelection, x::effect_controls().combos[0], &[l(2) as u32 as i64]);
             x::trigger_sub_op(2, SESC_CHANGE_ACTION);
         }),
         "ctl" if w.len() > 2 && (w[2] == "list" || w[2] == "combo") => Box::new(|_: &mut Vec<String>| {
@@ -578,11 +560,11 @@ pub fn step(w: &[String]) -> Step {
             let t = x::effect_controls();
             let (control, trigger) = if w[2] == "list" {
                 let list = t.lists[l(3) as usize];
-                h(O::ListChangeSelection, list, &[l(4) as c_ulong as i64, 0, 0]);
+                h(O::ListChangeSelection, list, &[l(4) as u32 as i64, 0, 0]);
                 (list, x::TRIGGER_BUTTON_UP)
             } else {
                 let combo = t.combos[l(3) as usize];
-                h(O::ComboSetSelection, combo, &[l(4) as c_ulong as i64]);
+                h(O::ComboSetSelection, combo, &[l(4) as u32 as i64]);
                 (combo, x::TRIGGER_SELECTION_CHANGED)
             };
             fire(control, trigger);
@@ -637,10 +619,10 @@ pub fn step(w: &[String]) -> Step {
                     x::shell_op(t.players[i], EE_SCREENS_SKOP_SET_SELECTED_PLAYER, l(3) as u32 as i64, 0);
                 }
                 "scen" => {
-                    h(O::ComboSetSelection, t.scenario[i], &[l(3) as c_ulong as i64]);
+                    h(O::ComboSetSelection, t.scenario[i], &[l(3) as u32 as i64]);
                 }
                 _ => {
-                    h(O::ComboSetSelection, t.effect_combos[i], &[l(3) as c_ulong as i64]);
+                    h(O::ComboSetSelection, t.effect_combos[i], &[l(3) as u32 as i64]);
                 }
             }
         }),
@@ -658,10 +640,10 @@ pub fn step(w: &[String]) -> Step {
                     x::shell_op(t.players[i], EE_SCREENS_SKOP_SET_SELECTED_PLAYER, l(3) as u32 as i64, 0);
                 }
                 "scen" => {
-                    h(O::ComboSetSelection, t.scenario[i], &[l(3) as c_ulong as i64]);
+                    h(O::ComboSetSelection, t.scenario[i], &[l(3) as u32 as i64]);
                 }
                 _ => {
-                    h(O::ComboSetSelection, t.combos[i], &[l(3) as c_ulong as i64]);
+                    h(O::ComboSetSelection, t.combos[i], &[l(3) as u32 as i64]);
                 }
             }
         }),
@@ -670,7 +652,7 @@ pub fn step(w: &[String]) -> Step {
         "areaset" | "areapoint" => Box::new(|_: &mut Vec<String>| {
             // areaset AREA L T R B | areapoint AREA X Y: a scenario area's rectangle or anchor set (EESMArea::
             // SetRectangle, SetAnchor), as the area screen's Store sets them
-            let a = h(O::SmGetArea, x::sm(), &[l(1) as c_ulong as i64]) as usize;
+            let a = h(O::SmGetArea, x::sm(), &[l(1) as u32 as i64]) as usize;
             if c == "areaset" {
                 hf(O::AreaSetRectangle, a, &[], &[f(2), f(3), f(4), f(5)]);
             } else {
@@ -685,7 +667,7 @@ pub fn step(w: &[String]) -> Step {
             let mut s = "  align".to_string();
             for label in labels {
                 s += &if h(O::AlignmentHas, label, &[]) != 0 {
-                    format!(" {}", h(O::AlignmentGet, label, &[]) as c_ulong)
+                    format!(" {}", h(O::AlignmentGet, label, &[]) as u32)
                 } else {
                     " -".to_string()
                 };
@@ -703,7 +685,7 @@ pub fn step(w: &[String]) -> Step {
             out.push(format!("  export '{}'", ht(O::SmExportFileName, m, 0)));
         }),
         "seed" => Box::new(|out: &mut Vec<String>| {
-            out.push(format!("  seed {}", gc::records::user_interface().mRandomSeed as i64 as c_long))
+            out.push(format!("  seed {}", gc::records::user_interface().mRandomSeed as i64 as i32))
         }),
         "erefresh" => Box::new(|_: &mut Vec<String>| x::trigger_sub_slot(2, EE_SCREENS_SETS_SCREEN_REFRESH)),
         "effectstate" => Box::new(|out: &mut Vec<String>| d::effect_state(out)),
@@ -718,7 +700,7 @@ pub fn step(w: &[String]) -> Step {
                 return;
             }
             let trigger = if c == "combo" {
-                h(O::ComboSetSelection, control, &[l(2) as c_ulong as i64]);
+                h(O::ComboSetSelection, control, &[l(2) as u32 as i64]);
                 x::TRIGGER_SELECTION_CHANGED
             } else {
                 h(O::SliderSetValue, control, &[l(2) as i64]);
@@ -731,7 +713,7 @@ pub fn step(w: &[String]) -> Step {
             for word in &w[1..] {
                 let control = x::editor_control(word);
                 let mut s = format!("  {word} mode={}", x::display_mode(control));
-                let kind = h(O::ControlType, control, &[]) as c_ulong;
+                let kind = h(O::ControlType, control, &[]) as u32;
                 if kind == 11 {
                     // kControlTypeTextLabel
                     let first = if h(O::LabelLineCount, control, &[]) > 0 {
@@ -743,7 +725,7 @@ pub fn step(w: &[String]) -> Step {
                 }
                 if kind == 12 {
                     // kControlTypeTriStateCheckBox
-                    s += &format!(" state={}", h(O::TriStateCheckState, control, &[]) as c_ulong);
+                    s += &format!(" state={}", h(O::TriStateCheckState, control, &[]) as u32);
                 }
                 out.push(s);
             }
@@ -761,9 +743,8 @@ pub fn step(w: &[String]) -> Step {
         "unittab" => Box::new(|out: &mut Vec<String>| {
             // the unit tab's placement state, its list state, rotation, cargo and ghosts
             let s = x::unit_tab();
-            // SAFETY: the unit tab's Rust object
-            let get = |what: u32| unsafe { x::ee_screens_seun_get(s, what) } as c_long;
-            let angle = unsafe { x::ee_screens_seun_angle(s) };
+            let get = |what: u32| x::ee_screens_seun_get(s, what);
+            let angle = x::ee_screens_seun_angle(s);
             let mut line = format!(
                 "  unit tab flags={} under={} list={}/{}/{} angle={:.4} ghosts={}",
                 get(SEUN_GET_FLAGS),
@@ -772,7 +753,7 @@ pub fn step(w: &[String]) -> Step {
                 get(SEUN_GET_LISTED_SORT),
                 get(SEUN_GET_LISTED_LAYER),
                 angle as f64,
-                h(O::GhostCount, 0, &[]) as c_ulong
+                h(O::GhostCount, 0, &[]) as u32
             );
             let cargo = x::editor_control("0x3f2");
             let n = x::line_count(cargo);
@@ -805,45 +786,50 @@ pub fn step(w: &[String]) -> Step {
         }),
         "unitbuild" => Box::new(|_: &mut Vec<String>| {
             // unitbuild wall X0 Y0 X1 Y1 | gate X Y DIRECTION | cancel: the tab's build tools
-            // SAFETY: the unit tab group's parts (the EESEUnit)
             let s = x::ee_screens_segr_parts(x::tab_group(3));
-            let flags = unsafe { x::ee_screens_seun_get(x::unit_tab(), SEUN_GET_FLAGS) };
+            let flags = x::ee_screens_seun_get(x::unit_tab(), SEUN_GET_FLAGS);
             match w1 {
-                // SAFETY (these): the EESEUnit's wall and gate placements, live while the tab is
-                "wall" => unsafe {
-                    let wall = h(O::UnitBuildWall, s, &[]) as usize as *mut EeScreensBuildWallFields;
-                    (*wall).start = EeScreensPoint { x: f(2), y: f(3) };
-                    (*wall).end = EeScreensPoint { x: f(4), y: f(5) };
+                "wall" => {
+                    let wall = h(O::UnitBuildWall, s, &[]) as usize;
+                    // SAFETY: the EESEUnit's wall placement, live while the tab is
+                    unsafe {
+                        let w = wall as *mut EeScreensBuildWallFields;
+                        (*w).start = EeScreensPoint { x: f(2), y: f(3) };
+                        (*w).end = EeScreensPoint { x: f(4), y: f(5) };
+                    }
                     x::ee_screens_wall_build(wall); // PlaceWall
-                },
-                "gate" => unsafe {
-                    let gate = h(O::UnitBuildGate, s, &[]) as usize as *mut EeScreensBuildGateFields;
-                    (*gate).tile_x = l(2) as i32;
-                    (*gate).tile_y = l(3) as i32;
-                    (*gate).direction = l(4) as i32;
+                }
+                "gate" => {
+                    let gate = h(O::UnitBuildGate, s, &[]) as usize;
+                    // SAFETY: the EESEUnit's gate placement, live while the tab is
+                    unsafe {
+                        let g = gate as *mut EeScreensBuildGateFields;
+                        (*g).tile_x = l(2) as i32;
+                        (*g).tile_y = l(3) as i32;
+                        (*g).direction = l(4) as i32;
+                    }
                     x::ee_screens_gate_build(gate, f(2), f(3), l(4) as i32); // PlaceGate
-                },
-                _ => unsafe {
+                }
+                _ => {
                     if flags & 2 != 0 {
-                        x::ee_screens_wall_cancel(h(O::UnitBuildWall, s, &[]) as usize as *mut _);
+                        x::ee_screens_wall_cancel(h(O::UnitBuildWall, s, &[]) as usize);
                         // EndWall
                     }
                     if x::ee_screens_seun_get(x::unit_tab(), SEUN_GET_FLAGS) & 4 != 0 {
-                        x::ee_screens_gate_cancel(h(O::UnitBuildGate, s, &[]) as usize as *mut _);
+                        x::ee_screens_gate_cancel(h(O::UnitBuildGate, s, &[]) as usize);
                         // EndGate
                     }
-                },
+                }
             }
         }),
         "epoch" => Box::new(|out: &mut Vec<String>| {
             // epoch ROW START END: a player row's end epoch set, then its start epoch picked
             use crate::screens::editor_players::{EE_SCREENS_SEPL_ROW_END_EPOCH, EE_SCREENS_SEPL_ROW_START_EPOCH};
             let screen = x::player_tab();
-            // SAFETY: the player tab's Rust object
-            let start = unsafe { x::ee_screens_sepl_control(screen, l(1) as u32, EE_SCREENS_SEPL_ROW_START_EPOCH) };
-            let end = unsafe { x::ee_screens_sepl_control(screen, l(1) as u32, EE_SCREENS_SEPL_ROW_END_EPOCH) };
-            h(O::ComboSetSelection, end, &[l(3) as c_ulong as i64]);
-            h(O::ComboSetSelection, start, &[l(2) as c_ulong as i64]);
+            let start = x::ee_screens_sepl_control(screen, l(1) as u32, EE_SCREENS_SEPL_ROW_START_EPOCH);
+            let end = x::ee_screens_sepl_control(screen, l(1) as u32, EE_SCREENS_SEPL_ROW_END_EPOCH);
+            h(O::ComboSetSelection, end, &[l(3) as u32 as i64]);
+            h(O::ComboSetSelection, start, &[l(2) as u32 as i64]);
             fire(start, x::TRIGGER_SELECTION_CHANGED);
             let selected = sel(O::ComboSelection, end);
             out.push(format!(
@@ -854,7 +840,7 @@ pub fn step(w: &[String]) -> Step {
         }),
         "form" => Box::new(|out: &mut Vec<String>| {
             // form FIRST LAST [GROUP]: the editor form's controls by index
-            d::form_digest(l(1) as c_ulong, l(2) as c_ulong, if w.len() > 3 { l(3) } else { -1 }, out);
+            d::form_digest(l(1) as u32, l(2) as u32, if w.len() > 3 { l(3) } else { -1 }, out);
         }),
         "players" => Box::new(|out: &mut Vec<String>| d::players_digest(out)),
         "edit" => Box::new(|_: &mut Vec<String>| {
@@ -868,7 +854,7 @@ pub fn step(w: &[String]) -> Step {
         "changesel" => Box::new(|_: &mut Vec<String>| {
             // changesel ID LINE: a combo box's line chosen (its ChangeSelection)
             let b = x::editor_control(w1);
-            h(O::ComboSetSelection, b, &[l(2) as c_ulong as i64]);
+            h(O::ComboSetSelection, b, &[l(2) as u32 as i64]);
             h(O::ComboChange, b, &[]);
         }),
         "enter" => Box::new(|_: &mut Vec<String>| {
@@ -878,9 +864,8 @@ pub fn step(w: &[String]) -> Step {
             // tscreen select N|new|dup|delete|up|down|sort|name: the trigger tab's list buttons
             match w1 {
                 "select" => {
-                    // SAFETY: the trigger tab's Rust object
-                    let list = unsafe { x::ee_screens_sets_control(x::trigger_tab(), SETS_LIST, 0) };
-                    h(O::ListChangeSelection, list, &[l(2) as c_ulong as i64, 0, 0]);
+                    let list = x::ee_screens_sets_control(x::trigger_tab(), SETS_LIST, 0);
+                    h(O::ListChangeSelection, list, &[l(2) as u32 as i64, 0, 0]);
                     x::trigger_call(SETS_SELECT_ENTRY, 0);
                 }
                 "new" => x::trigger_call(SETS_NEW_ENTRY, 0),
@@ -905,9 +890,8 @@ pub fn step(w: &[String]) -> Step {
         "tscreenstate" => Box::new(|out: &mut Vec<String>| {
             // the trigger tab's list, open sub-screen and the sub-screens' selections
             let s = x::trigger_tab();
-            // SAFETY: the trigger tab's Rust object
-            let list = unsafe { x::ee_screens_sets_control(s, SETS_LIST, 0) };
-            let screen = unsafe { x::ee_screens_sets_control(s, SETS_CURRENT_SCREEN, 0) } as isize as c_long;
+            let list = x::ee_screens_sets_control(s, SETS_LIST, 0);
+            let screen = x::ee_screens_sets_control(s, SETS_CURRENT_SCREEN, 0) as isize as i32;
             let n = x::line_count(list);
             let mut line = format!("  tscreen screen={screen} storing={} list {n}:", h(O::TriggerStoring, 0, &[]));
             for k in 0..n.min(6) {
@@ -920,7 +904,7 @@ pub fn step(w: &[String]) -> Step {
             for k in 0..5u32 {
                 let mut selection = 0i32;
                 let mut has = false;
-                unsafe { x::ee_screens_sets_sub(s, k, &mut selection, &mut has) };
+                x::ee_screens_sets_sub(s, k, Some(&mut selection), Some(&mut has));
                 line += &format!(" s{k}={selection}{}", if has { "+" } else { "-" });
             }
             out.push(line);
@@ -975,9 +959,9 @@ pub fn step(w: &[String]) -> Step {
         "terrainpick" | "terraincolor" => Box::new(|_: &mut Vec<String>| {
             // terrainpick|terraincolor LINE: a list's line clicked (its event fires)
             if c == "terrainpick" {
-                h(O::TerrainTypePick, x::control_by_id(0xcc), &[l(1) as c_ulong as i64]);
+                h(O::TerrainTypePick, x::control_by_id(0xcc), &[l(1) as u32 as i64]);
             } else {
-                h(O::TerrainColorPick, x::control_by_id(0xcf), &[l(1) as c_ulong as i64]);
+                h(O::TerrainColorPick, x::control_by_id(0xcf), &[l(1) as u32 as i64]);
             }
         }),
         "terrainpaint" => Box::new(|out: &mut Vec<String>| {

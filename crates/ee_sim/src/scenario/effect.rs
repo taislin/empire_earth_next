@@ -9,8 +9,6 @@
 
 #![allow(clippy::unnecessary_cast, clippy::collapsible_match)]
 
-use std::os::raw::{c_long, c_ulong};
-
 use crate::scenario::aivar::{ai_variable, EeScenarioAiWrite};
 use crate::scenario::class_attribute::modify_unit_attribute;
 use crate::scenario::condition::{choose_player_recorded, shuffle};
@@ -307,9 +305,9 @@ pub(crate) const EE_SCENARIO_K_TYPE_NAVY_YARD: i64 = 0x41;
 pub(crate) const EE_SCENARIO_K_TYPE_PATH_POINT: i64 = 0xdf;
 
 /// `kSMUnitAttributeShockArmorPlus`: the first class attribute.
-const ATTRIBUTE_CLASS_FIRST: c_ulong = 20;
+const ATTRIBUTE_CLASS_FIRST: u32 = 20;
 /// `(unsigned long)-1`.
-const NONE: c_ulong = c_ulong::MAX;
+const NONE: u32 = u32::MAX;
 
 /// A world call of up to six arguments.
 pub(crate) fn w<H: Host>(h: &mut H, op: u32, args: &[i64]) -> i64 {
@@ -344,28 +342,28 @@ pub(crate) fn flies(category: i64) -> bool {
 }
 
 /// The object's unit count (`mUnits.size()`).
-pub(crate) fn count<H: Host>(h: &mut H, object: c_ulong) -> u32 {
+pub(crate) fn count<H: Host>(h: &mut H, object: u32) -> u32 {
     h.read(EE_SCENARIO_READ_OBJECT_UNIT_COUNT, object as i32, 0) as u32
 }
 
 /// The object's unit `i` (`mUnits[i]`).
-pub(crate) fn unit_at<H: Host>(h: &mut H, object: c_ulong, i: u32) -> i64 {
+pub(crate) fn unit_at<H: Host>(h: &mut H, object: u32, i: u32) -> i64 {
     h.read(EE_SCENARIO_READ_OBJECT_UNIT_AT, object as i32, i as i32)
 }
 
 /// `GetScenarioObject(object)->Evaluate(false)` (-1 for no object).
-pub(crate) fn evaluate<H: Host>(h: &mut H, object: c_ulong) -> i64 {
+pub(crate) fn evaluate<H: Host>(h: &mut H, object: u32) -> i64 {
     w(h, EE_SCENARIO_WORLD_OBJECT_EVALUATE, &[object as i64])
 }
 
 /// `GetArea(area)`: `None` for no area, else (unset, off the map).
-pub(crate) fn area_state<H: Host>(h: &mut H, area: c_ulong) -> Option<(bool, bool)> {
+pub(crate) fn area_state<H: Host>(h: &mut H, area: u32) -> Option<(bool, bool)> {
     let s = w(h, EE_SCENARIO_WORLD_AREA_STATE, &[area as i64]);
     (s >= 0).then_some((s & 1 != 0, s & 2 != 0))
 }
 
 /// Whether area `area` exists, is set and is on the map.
-pub(crate) fn area_usable<H: Host>(h: &mut H, area: c_ulong) -> bool {
+pub(crate) fn area_usable<H: Host>(h: &mut H, area: u32) -> bool {
     area_state(h, area) == Some((false, false))
 }
 
@@ -378,8 +376,8 @@ fn bits(v: f32) -> i64 {
 }
 
 /// The chosen players of a choice that takes them (`ChoosePlayer(kind, &players, true)`).
-pub(crate) fn players<H: Host>(h: &mut H, kind: c_ulong) -> Vec<i32> {
-    choose_player_recorded(h, kind as c_long as i32, true, true).1
+pub(crate) fn players<H: Host>(h: &mut H, kind: u32) -> Vec<i32> {
+    choose_player_recorded(h, kind as i32 as i32, true, true).1
 }
 
 /// `EESMEffect::Execute`'s body: the effect `e` (its numbers as on entry; `cinematic` whether it runs in a
@@ -484,7 +482,7 @@ fn player_effect<H: Host>(h: &mut H, e: &EeScenarioEffectFields) {
             }
             4 => h.write(
                 EE_SCENARIO_WRITE_SET_ATTRIBUTE,
-                p as c_long,
+                p as i32,
                 e.mPlayerAttribute as i64,
                 e.mPlayerAttributeMode as i64,
                 e.mPlayerAttributeAmount as i64,
@@ -618,7 +616,7 @@ fn game_effect<H: Host>(h: &mut H, e: &EeScenarioEffectFields) {
 fn calamity<H: Host>(h: &mut H, e: &EeScenarioEffectFields) {
     let mut kind = e.mPlacedEffect as i64;
     if kind == 0 {
-        kind = h.read(EE_SCENARIO_READ_RANDOM, 1, 0x21) as c_ulong as i64;
+        kind = h.read(EE_SCENARIO_READ_RANDOM, 1, 0x21) as u32 as i64;
     }
     if w(h, EE_SCENARIO_WORLD_CAL_CLASS, &[kind]) == 0 {
         return;
@@ -743,7 +741,7 @@ fn graphic_effect<H: Host>(h: &mut H, e: &EeScenarioEffectFields) {
 }
 
 /// Evaluates the object when the original did (a pick-on-map object only when dynamic or empty).
-fn evaluate_for_units<H: Host>(h: &mut H, object: c_ulong) -> bool {
+fn evaluate_for_units<H: Host>(h: &mut H, object: u32) -> bool {
     let Some(f) = h.object(object as i32) else { return false };
     if !f.mIsSelectOnMap && (f.mIsDynamic || count(h, object) == 0) {
         evaluate(h, object);
@@ -819,7 +817,7 @@ fn set_units_owner<H: Host>(h: &mut H, e: &EeScenarioEffectFields) {
         if !exists(h, id) || unit(h, id, EE_SCENARIO_UV_HIT_POINTS) <= 0 {
             continue;
         }
-        let player = choose_player_recorded(h, e.mNewOwner as c_long as i32, true, false).0;
+        let player = choose_player_recorded(h, e.mNewOwner as i32 as i32, true, false).0;
         if player != -1 && player != 0 {
             w(h, EE_SCENARIO_WORLD_CONVERT, &[id, player as i64]);
         }
@@ -985,8 +983,8 @@ fn change_attribute<H: Host>(h: &mut H, e: &EeScenarioEffectFields) {
                     class,
                     e.mAttribute,
                     e.mUsesPercent,
-                    e.mAttributeAmount as c_long,
-                    e.mAttributeMode as c_long,
+                    e.mAttributeAmount as i32,
+                    e.mAttributeMode as i32,
                 );
             }
         }
@@ -1001,8 +999,8 @@ fn change_attribute<H: Host>(h: &mut H, e: &EeScenarioEffectFields) {
                     class,
                     e.mAttribute,
                     e.mUsesPercent,
-                    e.mAttributeAmount as c_long,
-                    e.mAttributeMode as c_long,
+                    e.mAttributeAmount as i32,
+                    e.mAttributeMode as i32,
                 );
             } else {
                 let id = if e.mAttributeUnit != NONE { e.mAttributeUnit as i64 } else { -1 };
@@ -1013,7 +1011,7 @@ fn change_attribute<H: Host>(h: &mut H, e: &EeScenarioEffectFields) {
 }
 
 /// The chosen players that are computer players (`!IsHuman()`), in the choice's order.
-fn computer_players<H: Host>(h: &mut H, kind: c_ulong) -> Vec<i32> {
+fn computer_players<H: Host>(h: &mut H, kind: u32) -> Vec<i32> {
     let list = players(h, kind);
     let mut out = Vec::new();
     for &p in &list {
@@ -1053,7 +1051,7 @@ fn set_ai_variable<H: Host>(h: &mut H, e: &EeScenarioEffectFields) {
             continue;
         }
         for write in &writes {
-            w(h, EE_SCENARIO_WORLD_AI_STORE, &[p as i64, write as *const EeScenarioAiWrite as i64]);
+            w(h, EE_SCENARIO_WORLD_AI_STORE, &[p as i64, core::ptr::from_ref(write) as usize as i64]);
         }
         if deferred {
             let id = h.read(EE_SCENARIO_READ_PLAYER_ID, p, 0);
@@ -1112,7 +1110,7 @@ const NO_POINT: (f32, f32, f32) = (-10000.0, 0.0, 0.0);
 /// over `mIntValue1`, at zoom level `mIntValue2`.
 pub fn script_camera<H: Host>(h: &mut H, e: &EeScenarioEffectFields) {
     let exists_object =
-        |h: &mut H, o: c_ulong| h.read(crate::scenario::host::EE_SCENARIO_READ_OBJECT_EXISTS, o as i32, 0) != 0;
+        |h: &mut H, o: u32| h.read(crate::scenario::host::EE_SCENARIO_READ_OBJECT_EXISTS, o as i32, 0) != 0;
     let start_object = exists_object(h, e.mTargetObject);
     let end_object = exists_object(h, e.mLocationObject);
     let duration = e.mIntValue1 as i64;
@@ -1155,7 +1153,7 @@ pub fn script_camera<H: Host>(h: &mut H, e: &EeScenarioEffectFields) {
     let mut start_unit = -1;
     let mut end = NO_POINT;
     let mut start = NO_POINT;
-    let first_unit = |h: &mut H, o: c_ulong| -> i64 {
+    let first_unit = |h: &mut H, o: u32| -> i64 {
         evaluate(h, o);
         if count(h, o) != 0 {
             let id = unit_at(h, o, 0);
@@ -1195,7 +1193,7 @@ pub fn script_camera<H: Host>(h: &mut H, e: &EeScenarioEffectFields) {
 
 /// A set, on-map area's centre tile as a camera point (its middle, at the tile's height), `None` for no map tile.
 /// (The original read through a missing area; none gives no point.)
-fn area_point<H: Host>(h: &mut H, area: c_ulong) -> Option<(f32, f32, f32)> {
+fn area_point<H: Host>(h: &mut H, area: u32) -> Option<(f32, f32, f32)> {
     if !area_usable(h, area) {
         return None;
     }

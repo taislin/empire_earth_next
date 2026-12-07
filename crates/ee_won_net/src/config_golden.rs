@@ -5,7 +5,7 @@
 //! `Parser`. The `english` pass needs the C runtime's locale and is checked by `won_config_test` itself, which runs
 //! over the port.
 
-use std::ffi::{c_ulong, CString};
+use std::ffi::CString;
 use std::sync::Mutex;
 
 use super::*;
@@ -209,7 +209,7 @@ impl World {
 
     fn get_state(&self, p: usize) -> SavedState {
         let q = &self.ps[p];
-        SavedState { pos: q.reader.pos() as c_long, path: q.name.clone(), line: q.line, back: q.lexer.back().to_vec() }
+        SavedState { pos: q.reader.pos() as i32, path: q.name.clone(), line: q.line, back: q.lexer.back().to_vec() }
     }
 
     fn set_state(&mut self, p: usize, s: &SavedState) -> bool {
@@ -220,7 +220,7 @@ impl World {
             }
         }
         let q = &mut self.ps[p];
-        assert_eq!(q.reader.set_pos(s.pos as c_ulong), WON_FILE_OK);
+        assert_eq!(q.reader.set_pos(s.pos as u32), WON_FILE_OK);
         q.line = s.line;
         q.lexer.set_back(&s.back);
         true

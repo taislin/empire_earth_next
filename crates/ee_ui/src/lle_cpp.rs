@@ -17,13 +17,11 @@
 #![cfg_attr(test, allow(dead_code))]
 
 #[allow(unused_imports)]
-use core::ffi::{c_long, c_ulong};
 use core::fmt;
 
 use crate::obj::EeUiOp;
 
 /// Bytes handed to a shim (valid for the call): `ee/EEScreensShims.h`'s `EeUiShimText`.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeUiShimText {
     pub ptr: *const u8,
@@ -45,7 +43,6 @@ impl fmt::Debug for EeUiShimText {
 }
 
 /// A record handed to a shim (valid for the call; the C++ reads it as its struct): the C++ side's `EeUiShimText`.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeUiShimBytes {
     pub ptr: *const u8,
@@ -97,13 +94,13 @@ macro_rules! out_types {
 }
 out_types!(
     /// An `unsigned long&`.
-    EeUiShimULongOut: core::ffi::c_ulong,
+    EeUiShimULongOut: u32,
     /// A pointer out (`FSFileSpec*&`, as an address).
     EeUiShimPtrOut: usize,
     /// An `int32_t*`.
     EeUiShimI32Out: i32,
     /// A `long&`.
-    EeUiShimLongOut: core::ffi::c_long,
+    EeUiShimLongOut: i32,
     /// A `float*` (the C++ writes as many floats as the call says: four texture coordinates are eight).
     EeUiShimF32Out: f32,
     /// A `uint8_t*` (a record the C++ reads into).
@@ -328,11 +325,11 @@ shims! {
     fn file_list_add_extension(control: usize, strings: usize, index: u32) = crate::lle_make::file_list_add_extension;
     // moved from User Interface.cpp to lle_ge.rs
     fn key_copy(key: usize) = gecalls::key_copy;
-    fn form_translated_key(form: usize, repeat: i32) -> c_long = gecalls::form_translated_key;
+    fn form_translated_key(form: usize, repeat: i32) -> i32 = gecalls::form_translated_key;
     fn es_verify(line: u32, expression: EeUiShimText) = gecalls::es_verify;
     fn instance_reference(instance: usize) = gecalls::instance_reference;
     fn instance_dereference(instance: usize) = gecalls::instance_dereference;
-    fn db_find(path: usize, directory: usize, name: EeUiShimText, file: EeUiShimPtrOut) -> c_long = gecalls::db_find;
+    fn db_find(path: usize, directory: usize, name: EeUiShimText, file: EeUiShimPtrOut) -> i32 = gecalls::db_find;
     fn form_help_clear() = gecalls::form_help_clear;
     fn control_help_string(control: usize) -> bool = gecalls::control_help_string;
     fn event_uninitialize(event: usize) = gecalls::event_uninitialize;
@@ -375,8 +372,8 @@ shims! {
     fn bitmap_set_uvs(b: usize, u0: f32, v0: f32, u1: f32, v1: f32, u2: f32, v2: f32, u3: f32, v3: f32) = gecalls::bitmap_set_uvs;
     fn bitmap_stretch(b: usize, rect: usize, texture_rect: usize, screen: u32) = gecalls::bitmap_stretch;
     fn file_open(file: usize) = gecalls::file_open;
-    fn file_read_count(file: usize, count: EeUiShimULongOut) -> c_long = gecalls::file_read_count;
-    fn file_read(file: usize, data: EeUiShimU8Out, length: c_ulong) -> c_long = gecalls::file_read;
+    fn file_read_count(file: usize, count: EeUiShimULongOut) -> i32 = gecalls::file_read_count;
+    fn file_read(file: usize, data: EeUiShimU8Out, length: u32) -> i32 = gecalls::file_read;
     fn file_close(file: usize) = gecalls::file_close;
     fn file_delete(file: usize) = gecalls::file_delete;
     fn mgr_texture_manager_by_screen(m: usize) -> usize = gecalls::mgr_texture_manager;
@@ -399,13 +396,13 @@ shims! {
     fn list_line_count(list: usize) -> u32 = crate::lle_hosts::chains::list_line_count;
     fn list_change_selection(list: usize, index: u32, a: bool, b: bool) = crate::lle_hosts::chains::list_change_selection;
     // UIControl's once-virtual members by the kind (LLE/UI round 11: ctlslots.rs)
-    fn control_translated_key(control: usize, key: usize, repeat: i32) -> c_long = crate::ctlslots::cpp::translated_key;
-    fn control_mouse_left_double(control: usize) -> c_long = crate::ctlslots::cpp::mouse_left_double;
-    fn control_mouse_left_up(control: usize) -> c_long = crate::ctlslots::cpp::mouse_left_up;
-    fn control_mouse_left_down(control: usize) -> c_long = crate::ctlslots::cpp::mouse_left_down;
-    fn control_mouse_right_up(control: usize) -> c_long = crate::ctlslots::cpp::mouse_right_up;
-    fn control_mouse_right_down(control: usize) -> c_long = crate::ctlslots::cpp::mouse_right_down;
-    fn control_mouse_move(control: usize, location: usize) -> c_long = crate::ctlslots::cpp::mouse_move;
+    fn control_translated_key(control: usize, key: usize, repeat: i32) -> i32 = crate::ctlslots::cpp::translated_key;
+    fn control_mouse_left_double(control: usize) -> i32 = crate::ctlslots::cpp::mouse_left_double;
+    fn control_mouse_left_up(control: usize) -> i32 = crate::ctlslots::cpp::mouse_left_up;
+    fn control_mouse_left_down(control: usize) -> i32 = crate::ctlslots::cpp::mouse_left_down;
+    fn control_mouse_right_up(control: usize) -> i32 = crate::ctlslots::cpp::mouse_right_up;
+    fn control_mouse_right_down(control: usize) -> i32 = crate::ctlslots::cpp::mouse_right_down;
+    fn control_mouse_move(control: usize, location: usize) -> i32 = crate::ctlslots::cpp::mouse_move;
     fn control_tabbed_to(control: usize) = crate::ctlslots::cpp::tabbed_to;
     fn control_tabbed_from(control: usize) = crate::ctlslots::cpp::tabbed_from;
     // the combo box's arrows (LLE/UI round 10: ProcessDown/ProcessUp no longer virtual)
@@ -436,7 +433,7 @@ shims! {
     fn text_fg_green(text: usize) -> f32 = own::text_fg_green;
     fn text_fg_blue(text: usize) -> f32 = own::text_fg_blue;
     // ui13a: the key predicates (lle_control.rs key_pressed)
-    fn entity_long_value(entity: usize) -> c_long = own::entity_long_value;
+    fn entity_long_value(entity: usize) -> i32 = own::entity_long_value;
     fn num_lock_off() -> bool = own::num_lock_off;
     // the keyboard's and mouse's entities into the key slots (LLE/UI round 3: gISKeyboard, gISMouse are ee_base's)
     fn mouse_button_fetch(which: u32, button: u32) = own::mouse_button_fetch;
@@ -455,7 +452,7 @@ shims! {
     fn mgr_screen(m: usize) -> u32 = crate::lle_hosts::chains::mgr_screen;
     // UIControl's IME virtuals: the edit box's override, else the base's (LLE/UI round 3 pass 2)
     fn control_ime_result(control: usize, text: usize) = crate::lle_hosts::chains::control_ime_result;
-    fn control_ime_change(control: usize, text: usize, attributes: usize, cursor: u32) -> c_long = crate::lle_hosts::chains::control_ime_change;
+    fn control_ime_change(control: usize, text: usize, attributes: usize, cursor: u32) -> i32 = crate::lle_hosts::chains::control_ime_change;
     fn form_screen(form: usize) -> u32 = crate::lle_hosts::chains::form_screen;
     fn mgr_ui_depth(m: usize) -> u32 = crate::lle_hosts::chains::mgr_ui_depth;
     fn mgr_form_by_id(m: usize, id: u32) -> usize = crate::lle_hosts::chains::mgr_form_by_id;
@@ -475,9 +472,9 @@ shims! {
     fn table_string_end(t: usize) -> i32 = crate::lle_hosts::chains::table_string_end;
     fn table_get(index: u32) -> usize = crate::lle_hosts::chains::table_get;
     fn table_add_event(table: usize, id: u32, kind: u32) = crate::lle_hosts::chains::table_add_event;
-    fn db_fonts(file: usize, m: usize) -> c_long = crate::lle_hosts::chains::db_fonts;
-    fn db_forms(file: usize, m: usize) -> c_long = crate::lle_hosts::chains::db_forms;
-    fn db_backgrounds(file: usize) -> c_long = crate::lle_hosts::chains::db_backgrounds;
+    fn db_fonts(file: usize, m: usize) -> i32 = crate::lle_hosts::chains::db_fonts;
+    fn db_forms(file: usize, m: usize) -> i32 = crate::lle_hosts::chains::db_forms;
+    fn db_backgrounds(file: usize) -> i32 = crate::lle_hosts::chains::db_backgrounds;
     fn db_create_backgrounds(m: usize) = crate::lle_hosts::chains::db_create_backgrounds;
     fn db_controls(file: usize, m: usize) = crate::lle_hosts::chains::db_controls;
     fn db_control_events(file: usize) = crate::lle_hosts::chains::db_control_events;
@@ -489,7 +486,7 @@ shims! {
     fn combo_part(combo: usize, part: u32) -> usize = crate::lle_hosts::chains::combo_part;
     fn combo_base_set_rect(combo: usize, text_box: usize, drop: usize) = crate::lle_hosts::chains::combo_base_set_rect;
     fn list_scroll_bar(list: usize) -> usize = crate::lle_hosts::chains::list_scroll_bar;
-    fn list_selection(list: usize, selection: EeUiShimULongOut) -> c_long = crate::lle_hosts::chains::list_selection;
+    fn list_selection(list: usize, selection: EeUiShimULongOut) -> i32 = crate::lle_hosts::chains::list_selection;
     fn list_set_scroll_bg_opacity(list: usize, opacity: f32) = crate::lle_hosts::chains::list_set_scroll_bg_opacity;
     fn list_set_scroll_bg_color(list: usize, red: f32, green: f32, blue: f32) = crate::lle_hosts::chains::list_set_scroll_bg_color;
     fn radio_set_down_unchecked(control: usize, bitmap: usize) = crate::lle_hosts::chains::radio_set_down_unchecked;
@@ -498,18 +495,18 @@ shims! {
     fn label_text(label: usize) -> usize = crate::lle_hosts::chains::label_text;
     fn edit_text(edit: usize) -> usize = crate::lle_hosts::chains::edit_text;
     // UIControl's virtuals that only toolkit classes overrode, by the control's kind (LLE/UI round 3)
-    fn control_ime_close(control: usize) -> c_long = crate::lle_hosts::chains::control_ime_close;
+    fn control_ime_close(control: usize) -> i32 = crate::lle_hosts::chains::control_ime_close;
     // the edit box's lines (GELine: lle_hosts.rs ge)
     fn line_new_black() -> usize = crate::lle_hosts::ge::line_new_black;
     fn line_new() -> usize = crate::lle_hosts::ge::line_new;
-    fn control_ime_open(control: usize) -> c_long = crate::lle_hosts::chains::control_ime_open;
+    fn control_ime_open(control: usize) -> i32 = crate::lle_hosts::chains::control_ime_open;
     fn control_set_bg_opacity(control: usize, opacity: f32) = crate::lle_hosts::chains::control_set_bg_opacity;
     fn control_set_bg_color(control: usize, red: f32, green: f32, blue: f32) = crate::lle_hosts::chains::control_set_bg_color;
     // the toolkit's parts made by the controls table's makers (LLE/UI round 5: lle_hosts.rs makers)
     fn combo_new_drop(combo: usize, normal: usize, pressed: usize, left: f32, top: f32, right: f32, bottom: f32) -> usize = crate::lle_hosts::makers::combo_new_drop;
-    fn combo_new_label(combo: usize, font: usize, left: f32, top: f32, right: f32, bottom: f32, border: c_ulong) -> usize = crate::lle_hosts::makers::combo_new_label;
-    fn combo_new_edit(combo: usize, font: usize, max_chars: c_ulong, left: f32, top: f32, right: f32, bottom: f32, border: c_ulong) -> usize = crate::lle_hosts::makers::combo_new_edit;
-    fn combo_new_list(combo: usize, data: usize, font: usize, left: f32, top: f32, right: f32, bottom: f32, border: c_ulong) -> usize = crate::lle_hosts::makers::combo_new_list;
+    fn combo_new_label(combo: usize, font: usize, left: f32, top: f32, right: f32, bottom: f32, border: u32) -> usize = crate::lle_hosts::makers::combo_new_label;
+    fn combo_new_edit(combo: usize, font: usize, max_chars: u32, left: f32, top: f32, right: f32, bottom: f32, border: u32) -> usize = crate::lle_hosts::makers::combo_new_edit;
+    fn combo_new_list(combo: usize, data: usize, font: usize, left: f32, top: f32, right: f32, bottom: f32, border: u32) -> usize = crate::lle_hosts::makers::combo_new_list;
     fn edit_scroll_bar_new(edit: usize, x: f32, y: f32, length: f32) -> usize = crate::lle_hosts::makers::edit_scroll_bar_new;
 }
 
@@ -522,7 +519,6 @@ pub mod gecalls;
 /// records, a `GEText`'s only member is ee_render's text, the key slots are [`crate::lle_control`]'s).
 #[cfg(not(test))]
 pub(crate) mod own {
-    use core::ffi::{c_long, c_ulong};
 
     use ee_base::input::ffi::{self as input, EeInputEntity};
     use ee_render::ge::smallobj::{self as ge, EeGeText};
@@ -550,13 +546,13 @@ pub(crate) mod own {
         // SAFETY: a live UWideString (a handle), assigned by `assign_text`
         unsafe {
             let rec = (*(string as *const ee_base::ustring::EeUWideStringObj)).rec;
-            ee_base::util::strings::ee_util_resource_string_get(id as c_long as u16, assign_text, rec.cast());
+            ee_base::util::strings::ee_util_resource_string_get(id as i32 as u16, assign_text, rec.cast());
         }
     }
     pub(super) fn entity_value(e: usize) -> u32 {
         input::ee_input_entity_value(entity(e)) as u32
     }
-    pub(super) fn entity_long_value(e: usize) -> c_long {
+    pub(super) fn entity_long_value(e: usize) -> i32 {
         input::ee_input_entity_value(entity(e))
     }
     pub(super) fn entity_just_pressed(e: usize) -> bool {
@@ -614,14 +610,12 @@ pub(crate) mod own {
     /// `gISKeyboard->GetEntity(code, UIControl::Key(slot))` (a slot of [`EeUiKey`]'s order).
     pub(super) fn control_key_fetch(slot: u32, code: u32) {
         // SAFETY: the key slot lives for the process
-        unsafe { crate::lle_hosts::input::keyboard_entity(code as c_ulong, key_slot_at(slot)) };
+        unsafe { crate::lle_hosts::input::keyboard_entity(code, key_slot_at(slot)) };
     }
     /// `gISMouse->GetEntity(button, UIControl::Key(LeftMouse + which))`.
     pub(super) fn mouse_button_fetch(which: u32, button: u32) {
         // SAFETY: as control_key_fetch's
-        unsafe {
-            crate::lle_hosts::input::mouse_entity(button as c_ulong, key_slot_at(EeUiKey::LeftMouse as u32 + which))
-        };
+        unsafe { crate::lle_hosts::input::mouse_entity(button, key_slot_at(EeUiKey::LeftMouse as u32 + which)) };
     }
     /// `gISKeyboard->GetEntity(kKeyTab, UIControl::Key(Tab))`.
     pub(super) fn form_fetch_tab_key() {
@@ -637,7 +631,7 @@ pub(crate) mod own {
     /// `out` a live pointer.
     pub(super) unsafe fn keyboard_entity(key: u32, out: super::EeUiShimPtrOut) {
         // SAFETY: the contract
-        unsafe { crate::lle_hosts::input::keyboard_entity(key as c_ulong, out.0.cast()) };
+        unsafe { crate::lle_hosts::input::keyboard_entity(key, out.0.cast()) };
     }
 
     /// `TSScheduler::CreateCriticalSection(*lock)`: a new section (always made).

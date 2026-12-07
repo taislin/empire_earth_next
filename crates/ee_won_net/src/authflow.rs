@@ -3,63 +3,58 @@
 //! five entries a call), the waiting `LightGetCertOp`s (a set in address order), the running `GetCertOp`, the
 //! auto-refresh timer, the refresh status and the auto-refresh flag, and every step that touches them:
 //! `PutSession`, `GetSession`, `SetPeerData`'s clear, `AutoRefreshCallback`, `StopAutoRefresh`,
-//! `SetDoAutoRefresh`, `Kill`, `StartAutoRefresh`, `GetCertCallback`, `RefreshAsync` and `RefreshBlock`; and,
-//! from round 15, the context's peer data (`mPeerData`: `GetPeerData`, `SetPeerData`, `IsExpired`, and the
-//! auto-refresh's reads of its validity and expire delta) and `LightGetCertOp`'s own member, the peer data a
-//! refresh hands it ([`EeWonLightCert`]; the op's run is a plain C++ `AsyncOp`).
+//! `SetDoAutoRefresh`, `Kill`, `StartAutoRefresh`, `GetCertCallback`, `RefreshAsync` and `RefreshBlock`; and
+//! the context's peer data (`mPeerData`: `GetPeerData`, `SetPeerData`, `IsExpired`, and the auto-refresh's reads
+//! of its validity and expire delta) and `LightGetCertOp`'s own member, the peer data a refresh hands it
+//! ([`EeWonLightCert`]).
 //!
-//! The C++ `AuthContext` keeps its lock (taken around each call where the original took it) and the login data;
-//! the ops this flow holds are C++ `RefCount`s reached through [`EeWonAuthFlowHooks`], the peer data is
-//! peerobj.rs's `PeerData`, and the sessions are hostauth.rs's handles (round 22: the game's `AuthSession` is a
-//! Rust handle; a flow made by `ee_won_auth_flow_new` with a last-use hook holds the drivers' stand-in sessions
-//! through the hooks instead). No borrow of the state lives across a hook: an op's `Kill`, `Run` or `Finish` can
-//! complete it inside the call, and its completion comes back into this object (the timer's into
-//! `auto_refresh_callback`, the request's into `get_cert_callback`, a waiting op's into a new `refresh_async`).
-//! References are dropped where the original's `SmartPtr` assignments dropped them, after the state's lock is let
-//! go. The behaviour is `golden_authflow.txt`, recorded over the original's statements.
-//!
-//! Reached only by the internet login and peer authentication (the servers are gone): no game, tour or LAN game.
+//! No borrow of the state lives across a host call: an op's `Kill`, `Run` or `Finish` can complete it inside the
+//! call, and its completion comes back into this object. The behaviour is `golden_authflow.txt`, recorded over the
+//! original's statements.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::ffi::{c_long, c_ulong, c_void};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::authctx;
-use crate::ipobj::EeWonIpAddr;
 use crate::peerobj::{self, EeWonAuthObj, PeerData};
+use crate::rc::WonObj;
 
-/// The C++ side: `context` is the `AuthContext`; every object is a `RefCount*`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct EeWonAuthFlowHooks {
-    pub context: *mut c_void,
+/// Host callbacks for [`EeWonAuthFlow`].
+pub(crate) trait AuthFlowHost: Send + Sync {
     /// `RefCount::AddRef`
-    pub add_ref: unsafe extern "C" fn(*mut c_void),
+    fn add_ref(&self, obj: WonObj);
     /// `RefCount::Release`
-    pub release: unsafe extern "C" fn(*mut c_void),
+    fn release(&self, obj: WonObj);
     /// `AsyncOp::Kill(true)`
-    pub op_kill: unsafe extern "C" fn(*mut c_void),
+    fn op_kill(&self, op: WonObj);
     /// `AsyncOp::IsKilled`
-    pub op_killed: unsafe extern "C" fn(*mut c_void) -> bool,
+    fn op_killed(&self, op: WonObj) -> bool;
     /// `AsyncOp::GetStatus`
-    pub op_status: unsafe extern "C" fn(*mut c_void) -> c_long,
+    fn op_status(&self, op: WonObj) -> i32;
     /// `AsyncOp::RunAsync`
-    pub op_run_async: unsafe extern "C" fn(*mut c_void, c_long),
+    fn op_run_async(&self, op: WonObj, timeout: i32);
     /// `AsyncOp::Run(mode, timeout)`
-    pub op_run: unsafe extern "C" fn(*mut c_void, c_long, c_ulong) -> c_long,
+    fn op_run(&self, op: WonObj, mode: i32, timeout: u32) -> i32;
     /// `AsyncOp::Finish`
-    pub op_finish: unsafe extern "C" fn(*mut c_void, c_long),
+    fn op_finish(&self, op: WonObj, status: i32);
     /// a new `AsyncOp` (one reference) whose completion is `StaticAutoRefreshCallback` on the context
-    pub new_timer: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
+    fn new_timer(&self) -> WonObj;
     /// a new `GetCertOp` on the context (one reference), its completion `StaticGetCertCallback` when asked
-    pub new_cert_op: unsafe extern "C" fn(*mut c_void, bool) -> *mut c_void,
-    /// `GetCertOp::GetPeerData`: a new reference to its peer data, or NULL
-    pub cert_peer_data: unsafe extern "C" fn(*mut c_void) -> *mut EeWonAuthObj,
+    fn new_cert_op(&self, with_completion: bool) -> WonObj;
+    /// `GetCertOp::GetPeerData`: its peer data, or None
+    fn cert_peer_data(&self, op: WonObj) -> Option<Arc<PeerData>>;
+    /// Optional stand-in session last-use (for unit tests); `None` uses `hostauth` session handles.
+    fn stand_in_session_last_use(&self, _session: WonObj) -> Option<i64> {
+        None
+    }
+    /// Whether sessions are stand-in objects held via `add_ref`/`release` (tests) instead of `hostauth` handles.
+    fn uses_stand_in_sessions(&self) -> bool {
+        false
+    }
 }
 
 /// `LightGetCertOp`'s member: the peer data `GetCertCallback` hands the waiting op (`SetPeerData`), read by its
-/// owner when the op completes (`GetPeerData`). Shared (an `Arc`) by the owner and the context's refresh set; the
-/// op's run (its `AsyncOp` base) is a C++ object beside it.
+/// owner when the op completes (`GetPeerData`). Shared (an `Arc`) by the owner and the context's refresh set.
 #[derive(Default)]
 pub struct EeWonLightCert {
     peer: Mutex<Option<Arc<PeerData>>>,
@@ -82,26 +77,23 @@ impl EeWonLightCert {
     }
 }
 
-/// A `RefCount*` this object holds one reference to.
-type Obj = *mut c_void;
-
 /// `SessionStruct`.
 #[derive(Default)]
 struct Record {
     last_use: i64,
-    sessions: VecDeque<Obj>,
+    sessions: VecDeque<WonObj>,
 }
 
 #[derive(Default)]
 struct State {
     /// `mRefreshSet`: by the op's address (`SmartPtr::Comp`), the op and its member
-    refresh: BTreeMap<usize, (Obj, Arc<EeWonLightCert>)>,
+    refresh: BTreeMap<usize, (WonObj, Arc<EeWonLightCert>)>,
     /// `mGetCertOp`
-    get_cert: Option<Obj>,
+    get_cert: Option<WonObj>,
     /// `mAutoRefreshOp`
-    auto_op: Option<Obj>,
+    auto_op: Option<WonObj>,
     /// `mRefreshStatus`
-    refresh_status: c_long,
+    refresh_status: i32,
     /// `mDoAutoRefresh`
     do_auto: bool,
     /// `mSessionMap`: by the address's 6-byte wire form (`IPAddr::operator<`)
@@ -112,14 +104,9 @@ struct State {
     peer: Option<Arc<PeerData>>,
 }
 
-/// `AuthSession::GetLastUseTime` of a stand-in session (the drivers'; its references through the hooks).
-pub type EeWonAuthSessionLastUse = unsafe extern "C" fn(*mut c_void) -> i64;
-
 /// `AuthContext`'s sessions and certificate flow.
 pub struct EeWonAuthFlow {
-    hooks: EeWonAuthFlowHooks,
-    /// None: the sessions are hostauth.rs's handles (the game's)
-    stand_in: Option<EeWonAuthSessionLastUse>,
+    host: Arc<dyn AuthFlowHost>,
     state: Mutex<State>,
 }
 
@@ -132,43 +119,37 @@ fn next_key<K: Ord + Copy, V>(map: &BTreeMap<K, V>, key: K) -> Option<K> {
 }
 
 impl EeWonAuthFlow {
-    /// A flow whose sessions are hostauth.rs's handles.
-    pub(crate) fn new(hooks: EeWonAuthFlowHooks) -> Self {
-        Self::with_sessions(hooks, None)
+    pub(crate) fn new(host: Arc<dyn AuthFlowHost>) -> Self {
+        EeWonAuthFlow { host, state: Mutex::new(State { refresh_status: 0x186a4, ..State::default() }) }
     }
 
-    /// A flow whose sessions are the hooks' objects with this last-use read (None: handles).
-    pub(crate) fn with_sessions(hooks: EeWonAuthFlowHooks, stand_in: Option<EeWonAuthSessionLastUse>) -> Self {
-        EeWonAuthFlow { hooks, stand_in, state: Mutex::new(State { refresh_status: 0x186a4, ..State::default() }) }
-    }
-
-    fn session_add_ref(&self, p: Obj) {
-        match self.stand_in {
-            // SAFETY: a live stand-in session
-            Some(_) => unsafe { (self.hooks.add_ref)(p) },
-            None => crate::hostauth::add_ref(crate::hostop::Obj(p as usize)),
+    fn session_add_ref(&self, p: WonObj) {
+        if self.host.uses_stand_in_sessions() {
+            self.host.add_ref(p);
+        } else {
+            crate::hostauth::add_ref(crate::hostop::Obj(p.addr()));
         }
     }
 
-    fn session_release(&self, p: Obj) {
-        match self.stand_in {
-            // SAFETY: a reference this object held
-            Some(_) => unsafe { (self.hooks.release)(p) },
-            None => crate::hostauth::release(crate::hostop::Obj(p as usize)),
+    fn session_release(&self, p: WonObj) {
+        if self.host.uses_stand_in_sessions() {
+            self.host.release(p);
+        } else {
+            crate::hostauth::release(crate::hostop::Obj(p.addr()));
         }
     }
 
-    fn sessions_release(&self, list: impl IntoIterator<Item = Obj>) {
+    fn sessions_release(&self, list: impl IntoIterator<Item = WonObj>) {
         for p in list {
             self.session_release(p);
         }
     }
 
-    fn session_last_use(&self, p: Obj) -> i64 {
-        match self.stand_in {
-            // SAFETY: a live stand-in session this object holds
-            Some(f) => unsafe { f(p) },
-            None => crate::hostauth::session_last_use(crate::hostop::Obj(p as usize)),
+    fn session_last_use(&self, p: WonObj) -> i64 {
+        if let Some(t) = self.host.stand_in_session_last_use(p) {
+            t
+        } else {
+            crate::hostauth::session_last_use(crate::hostop::Obj(p.addr()))
         }
     }
 
@@ -176,32 +157,27 @@ impl EeWonAuthFlow {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn ctx(&self) -> *mut c_void {
-        self.hooks.context
-    }
-
-    fn release(&self, o: Option<Obj>) {
+    fn release(&self, o: Option<WonObj>) {
         if let Some(p) = o {
-            // SAFETY: a reference this object held
-            unsafe { (self.hooks.release)(p) }
+            self.host.release(p);
         }
     }
 
-    fn release_all(&self, objs: impl IntoIterator<Item = Obj>) {
+    fn release_all(&self, objs: impl IntoIterator<Item = WonObj>) {
         for p in objs {
             self.release(Some(p));
         }
     }
 
     #[cfg(test)]
-    pub(crate) fn refresh_status(&self) -> c_long {
+    pub(crate) fn refresh_status(&self) -> i32 {
         self.lock().refresh_status
     }
 
     /// `PutSession`: the session (a new reference) appended to the address's list and its last use set; then up to
     /// five steps of the clean-up cursor, each dropping an entry unused for over 300 seconds (or wrapping to the
     /// first entry at the end, which ends the walk).
-    pub(crate) fn put_session(&self, key: [u8; 6], session: Obj, now: i64) {
+    pub(crate) fn put_session(&self, key: [u8; 6], session: WonObj, now: i64) {
         if session.is_null() {
             return;
         }
@@ -222,7 +198,7 @@ impl EeWonAuthFlow {
                     let r = s.sessions.remove(&at).unwrap_or_default();
                     dropped.push(r.sessions);
                 }
-                s.clean = next.or(next);
+                s.clean = next;
             }
         }
         for list in dropped {
@@ -231,12 +207,12 @@ impl EeWonAuthFlow {
     }
 
     /// `GetSession`: the address's entry gets its last use; its sessions are taken from the front until one was
-    /// used within 300 seconds (returned, a reference the caller adopts); NULL when none.
-    pub(crate) fn get_session(&self, key: [u8; 6], now: i64) -> Obj {
+    /// used within 300 seconds (returned, a reference the caller adopts); `WonObj::NULL` when none.
+    pub(crate) fn get_session(&self, key: [u8; 6], now: i64) -> WonObj {
         {
             let mut s = self.lock();
             let Some(r) = s.sessions.get_mut(&key) else {
-                return std::ptr::null_mut();
+                return WonObj::NULL;
             };
             r.last_use = now;
         }
@@ -249,7 +225,7 @@ impl EeWonAuthFlow {
                 }
             };
             let Some(session) = next else {
-                return std::ptr::null_mut();
+                return WonObj::NULL;
             };
             let used = self.session_last_use(session);
             if now.wrapping_sub(used) < 300 {
@@ -285,7 +261,7 @@ impl EeWonAuthFlow {
 
     /// `AutoRefreshCallback`: only the current timer counts; it is dropped, and unless it was killed a refresh
     /// starts.
-    pub(crate) fn auto_refresh_callback(&self, op: Obj) {
+    pub(crate) fn auto_refresh_callback(&self, op: WonObj) {
         let old = {
             let mut s = self.lock();
             if s.auto_op != Some(op) {
@@ -294,11 +270,10 @@ impl EeWonAuthFlow {
             s.auto_op.take()
         };
         self.release(old);
-        // SAFETY: the completing op, alive for its completion
-        if unsafe { (self.hooks.op_killed)(op) } {
+        if self.host.op_killed(op) {
             return;
         }
-        self.refresh_async(std::ptr::null_mut(), None, INFINITE);
+        self.refresh_async(WonObj::NULL, None, INFINITE);
     }
 
     /// `StopAutoRefresh`: the timer killed (its completion may come back inside), then dropped.
@@ -306,8 +281,7 @@ impl EeWonAuthFlow {
         let Some(op) = self.lock().auto_op else {
             return;
         };
-        // SAFETY: the held timer
-        unsafe { (self.hooks.op_kill)(op) };
+        self.host.op_kill(op);
         let old = self.lock().auto_op.take();
         self.release(old);
     }
@@ -322,15 +296,12 @@ impl EeWonAuthFlow {
     pub(crate) fn kill(&self) {
         let op = self.lock().get_cert;
         if let Some(op) = op {
-            // SAFETY: the held request
-            unsafe { (self.hooks.op_kill)(op) };
+            self.host.op_kill(op);
         }
         self.stop_auto_refresh();
     }
 
-    /// `StartAutoRefresh`: the timer stopped, then a new one started for `auto_refresh_wait`'s seconds (the
-    /// original's `(long)((unsigned long)wait*1000)`); the peer data's validity and expire delta (at `now`) are
-    /// read only when auto-refresh is on, the delta only when valid, as the original's.
+    /// `StartAutoRefresh`: the timer stopped, then a new one started for `auto_refresh_wait`'s seconds.
     pub(crate) fn start_auto_refresh(&self, force: bool, now: i64) {
         self.stop_auto_refresh();
         let (enabled, peer) = {
@@ -343,24 +314,21 @@ impl EeWonAuthFlow {
         let Some(wait) = authctx::auto_refresh_wait(enabled, force, valid, delta) else {
             return;
         };
-        // SAFETY: the context
-        let op = unsafe { (self.hooks.new_timer)(self.ctx()) };
+        let op = self.host.new_timer();
         let old = self.lock().auto_op.replace(op);
         self.release(old);
-        let ms = (wait as c_ulong).wrapping_mul(1000) as c_long;
-        // SAFETY: the timer just made, held
-        unsafe { (self.hooks.op_run_async)(op, ms) };
+        let ms = (wait as u32).wrapping_mul(1000) as i32;
+        self.host.op_run_async(op, ms);
     }
 
     /// `GetCertCallback`: only the current request counts; each waiting op (in address order, including those a
     /// completion adds during the walk past the current one) gets the request's peer data and is finished with its
     /// status; then the set is cleared, the request dropped, its status kept and the timer restarted (forced).
-    pub(crate) fn get_cert_callback(&self, op: Obj, now: i64) {
+    pub(crate) fn get_cert_callback(&self, op: WonObj, now: i64) {
         if self.lock().get_cert != Some(op) {
             return;
         }
-        // SAFETY: the completing request; its answer a new reference (or NULL) taken here
-        let peer = unsafe { peerobj::take_peer((self.hooks.cert_peer_data)(op)) };
+        let peer = self.host.cert_peer_data(op);
         let entry = |s: &State, k: usize| (k, s.refresh[&k].0, s.refresh[&k].1.clone());
         let mut at = {
             let s = self.lock();
@@ -368,11 +336,8 @@ impl EeWonAuthFlow {
         };
         while let Some((key, waiting, cert)) = at {
             cert.set_peer(peer.clone());
-            // SAFETY: a waiting op the set holds
-            unsafe {
-                let status = (self.hooks.op_status)(op);
-                (self.hooks.op_finish)(waiting, status);
-            }
+            let status = self.host.op_status(op);
+            self.host.op_finish(waiting, status);
             let s = self.lock();
             at = next_key(&s.refresh, key).map(|k| entry(&s, k));
         }
@@ -380,8 +345,7 @@ impl EeWonAuthFlow {
         self.release_all(set.into_values().map(|(o, _)| o));
         let old = self.lock().get_cert.take();
         self.release(old);
-        // SAFETY: the completing request
-        let status = unsafe { (self.hooks.op_status)(op) };
+        let status = self.host.op_status(op);
         self.lock().refresh_status = status;
         self.start_auto_refresh(true, now);
         drop(peer);
@@ -390,44 +354,38 @@ impl EeWonAuthFlow {
     /// `RefreshAsync`: the timer stopped; the waiting op (if any: its run `light`, its member `cert`) added to the
     /// set and run; a request started when none runs (`Run(1, 60000)`: it may complete inside), its status the
     /// refresh status.
-    pub(crate) fn refresh_async(&self, light: Obj, cert: Option<Arc<EeWonLightCert>>, timeout: u32) {
+    pub(crate) fn refresh_async(&self, light: WonObj, cert: Option<Arc<EeWonLightCert>>, timeout: u32) {
         self.stop_auto_refresh();
         if !light.is_null() {
             let new = {
                 let mut s = self.lock();
-                let fresh = !s.refresh.contains_key(&(light as usize));
+                let key = light.addr();
+                let fresh = !s.refresh.contains_key(&key);
                 if fresh {
-                    s.refresh.insert(light as usize, (light, cert.unwrap_or_default()));
+                    s.refresh.insert(key, (light, cert.unwrap_or_default()));
                 }
                 fresh
             };
-            // SAFETY: a live waiting op
-            unsafe {
-                if new {
-                    (self.hooks.add_ref)(light);
-                }
-                (self.hooks.op_run_async)(light, timeout as c_long);
+            if new {
+                self.host.add_ref(light);
             }
+            self.host.op_run_async(light, timeout as i32);
         }
         if self.lock().get_cert.is_some() {
             return;
         }
-        // SAFETY: the context
-        let op = unsafe { (self.hooks.new_cert_op)(self.ctx(), true) };
+        let op = self.host.new_cert_op(true);
         let old = self.lock().get_cert.replace(op);
         self.release(old);
-        // SAFETY: the request just made (held, unless its completion drops it inside the call, as the original's)
-        let status = unsafe { (self.hooks.op_run)(op, 1, 60000) };
+        let status = self.host.op_run(op, 1, 60000);
         self.lock().refresh_status = status;
     }
 
     /// `RefreshBlock`: a request of its own run blocking; on success the timer restarts. Returns the refresh
     /// status, read again after the restart as the original did.
-    pub(crate) fn refresh_block(&self, timeout: u32, now: i64) -> c_long {
-        // SAFETY: the context
-        let op = unsafe { (self.hooks.new_cert_op)(self.ctx(), false) };
-        // SAFETY: the request just made, held here
-        let status = unsafe { (self.hooks.op_run)(op, 2, c_ulong::from(timeout)) };
+    pub(crate) fn refresh_block(&self, timeout: u32, now: i64) -> i32 {
+        let op = self.host.new_cert_op(false);
+        let status = self.host.op_run(op, 2, timeout);
         self.lock().refresh_status = status;
         if self.lock().refresh_status == 0 {
             self.start_auto_refresh(false, now);
@@ -451,79 +409,16 @@ impl Drop for EeWonAuthFlow {
     }
 }
 
-// ---- the C ABI (AuthContext.cpp; `f` is from `ee_won_auth_flow_new`)
-
-pub(crate) fn addr_key(a: &EeWonIpAddr) -> [u8; 6] {
-    a.addr().six_bytes()
-}
-
-/// A flow alone (the drivers'; the game's is the auth context's): its sessions are stand-ins held through the hooks
-/// with `session_last_use` as their `GetLastUseTime`, or session handles when it is NULL.
-pub fn ee_won_auth_flow_new(
-    hooks: &EeWonAuthFlowHooks,
-    session_last_use: Option<unsafe extern "C" fn(*mut c_void) -> i64>,
-) -> Box<EeWonAuthFlow> {
-    Box::new(EeWonAuthFlow::with_sessions(*hooks, session_last_use))
-}
-
-pub fn ee_won_auth_flow_put_session(f: &EeWonAuthFlow, a: &EeWonIpAddr, session: *mut c_void, now: i64) {
-    f.put_session(addr_key(a), session, now)
-}
-
-/// A reference the caller adopts, or NULL.
-pub fn ee_won_auth_flow_get_session(f: &EeWonAuthFlow, a: &EeWonIpAddr, now: i64) -> *mut c_void {
-    f.get_session(addr_key(a), now)
-}
-
 /// `SetPeerData(data)`: a reference of its own to `peer` (none: none), then the sessions cleared.
+#[cfg(test)]
 pub fn ee_won_auth_flow_set_peer_data(f: &EeWonAuthFlow, peer: Option<&EeWonAuthObj>) {
     f.set_peer_data(peerobj::peer_of(peer))
 }
 
 /// `GetPeerData()`: a new reference the caller frees (`ee_won_authobj_free`), NULL for none.
+#[cfg(test)]
 pub fn ee_won_auth_flow_peer_data(f: &EeWonAuthFlow) -> *mut EeWonAuthObj {
     f.peer_data().map_or(std::ptr::null_mut(), peerobj::peer_ref)
-}
-
-/// `op` the completing timer's `RefCount*`.
-pub fn ee_won_auth_flow_auto_refresh_callback(f: &EeWonAuthFlow, op: *mut c_void) {
-    f.auto_refresh_callback(op)
-}
-
-pub fn ee_won_auth_flow_stop_auto_refresh(f: &EeWonAuthFlow) {
-    f.stop_auto_refresh()
-}
-
-pub fn ee_won_auth_flow_set_do_auto_refresh(f: &EeWonAuthFlow, enabled: bool, now: i64) {
-    f.set_do_auto_refresh(enabled, now)
-}
-
-pub fn ee_won_auth_flow_kill(f: &EeWonAuthFlow) {
-    f.kill()
-}
-
-pub fn ee_won_auth_flow_start_auto_refresh(f: &EeWonAuthFlow, force: bool, now: i64) {
-    f.start_auto_refresh(force, now)
-}
-
-/// `op` the completing request's `RefCount*`.
-pub fn ee_won_auth_flow_get_cert_callback(f: &EeWonAuthFlow, op: *mut c_void, now: i64) {
-    f.get_cert_callback(op, now)
-}
-
-/// `RefreshAsync(op, timeout)`: `light` the waiting op's run (an `AsyncOp`'s `RefCount*`, or NULL for none),
-/// `cert` its member (the set takes a reference of its own).
-pub fn ee_won_auth_flow_refresh_async(
-    f: &EeWonAuthFlow,
-    light: *mut c_void,
-    cert: Option<&Arc<EeWonLightCert>>,
-    timeout: u32,
-) {
-    f.refresh_async(light, cert.cloned(), timeout)
-}
-
-pub fn ee_won_auth_flow_refresh_block(f: &EeWonAuthFlow, timeout: u32, now: i64) -> c_long {
-    f.refresh_block(timeout, now)
 }
 
 /// A new reference of the caller's to a borrowed light op member.

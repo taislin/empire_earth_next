@@ -284,7 +284,53 @@ pub enum SewKind {
 }
 
 /// An `EESEARust`'s action (opaque to C++; the action's record holds it: `game_actions.rs`).
-pub struct EeScreensSewAction(pub SewAction);
+/// Typed shared reference to a whole editor action (`game_actions.rs`).
+#[derive(Clone)]
+pub struct SewActionRef(std::sync::Arc<std::sync::Mutex<Option<SewAction>>>);
+
+impl SewActionRef {
+    pub fn from_action(action: SewAction) -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new(Some(action))))
+    }
+
+    #[cfg(test)]
+    pub fn empty_for_test() -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new(None)))
+    }
+
+    /// Takes the inner `SewAction` out while running `f` so re-entrant callbacks never deadlock.
+    pub fn with<R>(&self, f: impl FnOnce(&mut SewAction) -> R) -> Option<R> {
+        let mut val = self.0.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+        let out = f(&mut val);
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(val);
+        Some(out)
+    }
+
+    /// Borrows the inner `SewAction` immutably for short non-reentrant reads.
+    pub fn with_ref<R>(&self, f: impl FnOnce(&SewAction) -> R) -> Option<R> {
+        let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        g.as_ref().map(f)
+    }
+
+    /// Takes the inner `SewAction` out permanently (for explicit destructor teardown).
+    pub fn take(&self) -> Option<SewAction> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+}
+
+impl core::fmt::Debug for SewActionRef {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_tuple("SewActionRef").field(&std::sync::Arc::as_ptr(&self.0)).finish()
+    }
+}
+
+impl PartialEq for SewActionRef {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for SewActionRef {}
 
 /// An action: its kind and its `EESEARust` (the object posted).
 #[derive(Clone, Debug, PartialEq)]

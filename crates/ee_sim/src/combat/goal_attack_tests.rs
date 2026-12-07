@@ -200,14 +200,14 @@ fn a_human_attacker_counts_no_attacker_and_an_animal_no_attack_and_a_carrier_giv
     assert_eq!(a.target, 0x900, "the carrier's attack part");
     // the location is the original target's tile centre
     assert_eq!(a.location[0], 5.5f32.to_bits());
-    with_goals(|g| g.attack.remove(&goal));
+    goal_drop(goal);
     // a priest takes the carrier itself
     let mut w = world();
     w.unit(ATTACKER).flags = EE_COMBAT_G_PRIEST;
     w.unit(COMPLEX).parts = 1;
     create(&mut w, goal, ATTACKER, TARGET, false);
     assert_eq!(attack_of(goal).target, TARGET);
-    with_goals(|g| g.attack.remove(&goal));
+    goal_drop(goal);
 }
 
 #[test]
@@ -227,7 +227,7 @@ fn set_target_replace_and_gate() {
     w.unit(0x400).category = CATEGORY_GATE;
     retarget_gate_part(&mut w, goal);
     assert_eq!(attack_of(goal).target, 0x900);
-    with_goals(|g| g.attack.remove(&goal));
+    goal_drop(goal);
 }
 
 #[test]
@@ -245,7 +245,7 @@ fn destination_leads_a_moving_target_and_keeps_a_partial_firing_point() {
     assert_eq!(out, [1.0f32.to_bits(); 3]);
     assert_eq!(attack_of(goal).tile, [8, 9], "the target's tile updated");
     assert_eq!(w.log.last().unwrap().0, EE_COMBAT_G_TELL_GROUP);
-    with_goals(|g| g.attack.remove(&goal));
+    goal_drop(goal);
 }
 
 #[test]
@@ -262,7 +262,7 @@ fn suits_an_enemy_target() {
     w.unit(ATTACKER).player = 0x9000;
     w.unit(ATTACKER).ammo = 0;
     assert!(!suits(&mut w, goal, ATTACKER), "cannot be attacked");
-    with_goals(|g| g.attack.remove(&goal));
+    goal_drop(goal);
     assert!(!suits(&mut w, goal, ATTACKER), "no target");
 }
 
@@ -273,7 +273,7 @@ fn save_load_round_trip_with_and_without_the_live_state() {
     create(&mut w, goal, ATTACKER, TARGET, true);
     let mut a = attack_of(goal);
     a.sidestep = 2;
-    with_goals(|g| g.attack.insert(goal, a));
+    put(goal, a);
     assert_eq!(save(&mut w, goal, true, false), 0);
     let codes: Vec<i32> = w.file.iter().map(|f| f.0).collect();
     assert_eq!(
@@ -324,7 +324,7 @@ fn save_load_round_trip_with_and_without_the_live_state() {
     assert_eq!(load(&mut w, failed, 0, 0x110, false), 3);
     assert_eq!((attack_of(failed).target, attack_of(failed).attacker), (0xffff_ffff, 0));
     for g in [goal, loaded, old, failed] {
-        with_goals(|t| t.attack.remove(&g));
+        goal_drop(g);
     }
 }
 
@@ -341,5 +341,5 @@ fn the_checksum_sums_bits_ids_and_tile() {
         .wrapping_add(22)
         .wrapping_add(5 + 6);
     assert_eq!(checksum(&mut w, goal), want);
-    with_goals(|g| g.attack.remove(&goal));
+    goal_drop(goal);
 }

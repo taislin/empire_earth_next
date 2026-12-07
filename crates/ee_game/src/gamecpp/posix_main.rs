@@ -60,7 +60,7 @@ mod sys {
     pub unsafe fn PlatPathGetDataRoot(_: *mut c_char, _: u32) -> u32 {
         0
     }
-    pub unsafe fn PlatPathEnterDataRoot() -> c_int {
+    pub fn PlatPathEnterDataRoot() -> c_int {
         0
     }
     pub unsafe fn PlatMessageShow(_: *const c_char, _: *const c_char, _: u32) {}
@@ -143,8 +143,7 @@ pub unsafe fn ee_gamecpp_posix_start(argc: c_int, argv: *const *const c_char, ou
         message(&missing_data_text(&root));
         return 3;
     }
-    // SAFETY: the platform's data root
-    if unsafe { sys::PlatPathEnterDataRoot() } == 0 {
+    if sys::PlatPathEnterDataRoot() == 0 {
         message("The game's data directory could not be entered (EE_DATA_ROOT).");
         return 1;
     }
@@ -312,7 +311,7 @@ fn smoke_test() -> c_int {
 
 /// EEMenuWidth: the menus' width at the window's size: the window's when it is at most 768 high, else the width of the
 /// window's shape at 768 high (rounded, even), at least the original's 1024 (a 5:4 screen: 1024x768).
-pub fn ee_gamecpp_menu_width(width: std::ffi::c_ulong, height: std::ffi::c_ulong) -> std::ffi::c_ulong {
+pub fn ee_gamecpp_menu_width(width: u32, height: u32) -> u32 {
     if height <= 768 || height == 0 {
         return width;
     }
@@ -322,7 +321,7 @@ pub fn ee_gamecpp_menu_width(width: std::ffi::c_ulong, height: std::ffi::c_ulong
 
 /// EEMenuWidth (was Empire Earth.cpp's): the menus' width at the game window's size (the C++ callers call
 /// [`ee_gamecpp_menu_width`] with the window's size).
-pub fn menu_width() -> std::ffi::c_ulong {
+pub fn menu_width() -> u32 {
     let s = super::records::settings();
     ee_gamecpp_menu_width(s.mGameWindowWidth, s.mGameWindowHeight)
 }
@@ -332,7 +331,7 @@ pub fn menu_width() -> std::ffi::c_ulong {
 /// cbindgen:ignore
 #[cfg_attr(windows, export_name = "?EEMenuHeight@@YAKXZ")]
 #[cfg_attr(not(windows), export_name = "_Z12EEMenuHeightv")]
-pub extern "C" fn menu_height() -> std::ffi::c_ulong {
+pub extern "C" fn menu_height() -> u32 {
     super::records::settings().mGameWindowHeight.min(768)
 }
 

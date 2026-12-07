@@ -21,7 +21,6 @@ const UNIT_POOL: u32 = 0x200;
 const OBJECT_POOL: u32 = 0x600;
 
 /// What `IsUnitDrawn` reads of a unit, its complex unit, its tile and the frame.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxUnitFacts {
     /// a food resource with some left
@@ -64,12 +63,11 @@ pub struct EeGfxUnitFacts {
 /// The C++'s answers: `first_drawn` inserts the unit into the frame's set and says whether it was new;
 /// `complex_in_view` tests the complex unit's physical model against the view; `model_in_view` places the unit's
 /// first model at (`x`, `y`) on the ground, facing the camera, and tests it.
-#[repr(C)]
 pub struct EeGfxDrawnHost {
     pub context: *mut c_void,
-    pub first_drawn: extern "C" fn(context: *mut c_void) -> bool,
-    pub complex_in_view: extern "C" fn(context: *mut c_void) -> bool,
-    pub model_in_view: extern "C" fn(context: *mut c_void, x: f32, y: f32) -> bool,
+    pub first_drawn: fn(context: *mut c_void) -> bool,
+    pub complex_in_view: fn(context: *mut c_void) -> bool,
+    pub model_in_view: fn(context: *mut c_void, x: f32, y: f32) -> bool,
 }
 
 /// The view questions, as Rust asks them.

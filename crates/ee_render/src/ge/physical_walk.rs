@@ -9,7 +9,7 @@
 //! `unsigned long` index arithmetic (done by the C++ callbacks where it indexes), its `max`/`min` macros, the
 //! distance written exactly where the C++ wrote its reference.
 
-use std::ffi::{c_ulong, c_void};
+use std::ffi::c_void;
 
 use crate::ge::cppobj;
 use crate::ge::modobj::{ee_ge_mod_get, ee_ge_mod_ptr, EeGeModPtr, EeGeModVal, EeGeModel};
@@ -23,12 +23,11 @@ const LOD_FRACTION: f32 = 0.2;
 
 /// A material's ranges at one LOD: `GetVertexStartingIndex()`, `GetPolygonStartingIndex(lod)`,
 /// `GetPolygonRangeLength(lod)`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GePhysicalMaterial {
-    pub vertex_start: c_ulong,
-    pub polygon_start: c_ulong,
-    pub polygon_length: c_ulong,
+    pub vertex_start: u32,
+    pub polygon_start: u32,
+    pub polygon_length: u32,
 }
 
 /// What the walks read of a model (`GEModel`'s accessors).
@@ -36,27 +35,20 @@ pub trait Models {
     type M: Copy;
     fn is_null(&self, m: Self::M) -> bool;
     fn has_parent(&self, m: Self::M) -> bool;
-    fn internal_transform(&self, m: Self::M, frame: c_ulong) -> GeTransformation;
+    fn internal_transform(&self, m: Self::M, frame: u32) -> GeTransformation;
     fn center(&self, m: Self::M) -> Ge3DPoint;
-    fn radius(&self, m: Self::M, frame: c_ulong) -> f32;
-    fn bbox(&self, m: Self::M, frame: c_ulong) -> GeBoundingBox;
-    fn material_count(&self, m: Self::M) -> c_ulong;
-    fn material(&self, m: Self::M, index: c_ulong, lod: c_ulong) -> GePhysicalMaterial;
+    fn radius(&self, m: Self::M, frame: u32) -> f32;
+    fn bbox(&self, m: Self::M, frame: u32) -> GeBoundingBox;
+    fn material_count(&self, m: Self::M) -> u32;
+    fn material(&self, m: Self::M, index: u32, lod: u32) -> GePhysicalMaterial;
     /// The three corners of polygon `polygon` of LOD `lod` in frame `frame`'s vertex array (the polygon array's
     /// vertex indices plus `vertex_start`, as the C++ adds them).
-    fn triangle(
-        &self,
-        m: Self::M,
-        frame: c_ulong,
-        lod: c_ulong,
-        polygon: c_ulong,
-        vertex_start: c_ulong,
-    ) -> [Ge3DPoint; 3];
-    fn sub_model_count(&self, m: Self::M) -> c_ulong;
-    fn sub_model(&self, m: Self::M, index: c_ulong) -> Self::M;
-    fn lod_count(&self, m: Self::M) -> c_ulong;
+    fn triangle(&self, m: Self::M, frame: u32, lod: u32, polygon: u32, vertex_start: u32) -> [Ge3DPoint; 3];
+    fn sub_model_count(&self, m: Self::M) -> u32;
+    fn sub_model(&self, m: Self::M, index: u32) -> Self::M;
+    fn lod_count(&self, m: Self::M) -> u32;
     /// `GetPolygonCount(lod)`: the materials' range lengths summed.
-    fn polygon_count(&self, m: Self::M, lod: c_ulong) -> c_ulong;
+    fn polygon_count(&self, m: Self::M, lod: u32) -> u32;
     /// The scaled walk's exact retry: a `GEPhysicalModel(model, location, scale)` at `frame` asked
     /// `Intersects(line, lod, distance, true)`. The C++ builds that placed model (it references and releases the
     /// model, which may reach its manager), so it stays a call into the host.
@@ -65,10 +57,10 @@ pub trait Models {
         &self,
         location: &GeTransformation,
         model: Self::M,
-        frame: c_ulong,
+        frame: u32,
         scale: f32,
         line: &Ge3DLine,
-        lod: c_ulong,
+        lod: u32,
     ) -> bool;
 }
 
@@ -78,7 +70,7 @@ pub struct Placed<M> {
     pub location: GeTransformation,
     pub model: M,
     pub scale: f32,
-    pub frame: c_ulong,
+    pub frame: u32,
 }
 
 fn nonzero(v: f32) -> bool {
@@ -91,7 +83,7 @@ fn placed_transform<A: Models>(
     a: &A,
     location: &GeTransformation,
     model: A::M,
-    frame: c_ulong,
+    frame: u32,
     scale: (f32, f32, f32),
 ) -> GeTransformation {
     let mut t = location.compose(&a.internal_transform(model, frame));
@@ -113,9 +105,9 @@ pub fn line_walk<A: Models>(
     scale: f32,
     location: &GeTransformation,
     model: A::M,
-    frame: c_ulong,
+    frame: u32,
     line: &Ge3DLine,
-    lod: c_ulong,
+    lod: u32,
     distance: &mut f32,
     exact: bool,
 ) -> bool {
@@ -146,7 +138,7 @@ pub fn line_walk<A: Models>(
         if result && lod > 1 {
             result = false;
             let count = a.material_count(model);
-            let mut i: c_ulong = 0;
+            let mut i: u32 = 0;
             while i < count && !result {
                 let mat = a.material(model, i, 0);
                 let end = mat.polygon_start.wrapping_add(mat.polygon_length);
@@ -171,7 +163,7 @@ pub fn line_walk<A: Models>(
         }
     }
     let subs = a.sub_model_count(model);
-    let mut k: c_ulong = 0;
+    let mut k: u32 = 0;
     while k < subs && !result {
         result = line_walk(a, scale, &transform, a.sub_model(model, k), frame, line, lod, distance, exact);
         k = k.wrapping_add(1);
@@ -204,10 +196,10 @@ pub fn scaled_walk<A: Models>(
     this: &Placed<A::M>,
     location: &GeTransformation,
     model: A::M,
-    frame: c_ulong,
+    frame: u32,
     line: &Ge3DLine,
     exact: bool,
-    lod: c_ulong,
+    lod: u32,
     x: f32,
     y: f32,
     z: f32,
@@ -231,7 +223,7 @@ pub fn scaled_walk<A: Models>(
         let maximum = max_macro(x, y);
         result =
             model_walk(a, this, &this.location, this.model, &t, &inverse, max_macro(maximum, z), model, frame, lod);
-        let mut i: c_ulong = 0;
+        let mut i: u32 = 0;
         while !result && i < subs {
             result = scaled_walk(a, this, &t, a.sub_model(model, i), frame, line, exact, lod, x, y, z);
             i = i.wrapping_add(1);
@@ -251,9 +243,9 @@ pub fn scaled_walk<A: Models>(
 
 /// The LOD the triangle-box test reads: 80 % of the LOD count (`UMFloatToLong`), the last when that is the count,
 /// then down while it has fewer than 50 polygons.
-fn reduced_lod<A: Models>(a: &A, m: A::M) -> c_ulong {
+fn reduced_lod<A: Models>(a: &A, m: A::M) -> u32 {
     let count = a.lod_count(m);
-    let mut lod = lrintf((1.0f32 - LOD_FRACTION) * count as f32) as c_ulong;
+    let mut lod = lrintf((1.0f32 - LOD_FRACTION) * count as f32) as u32;
     if lod == count {
         lod = count.wrapping_sub(1);
     }
@@ -278,8 +270,8 @@ pub fn model_walk<A: Models>(
     other_inverse: &GeTransformation,
     other_scale: f32,
     other: A::M,
-    other_frame: c_ulong,
-    lod: c_ulong,
+    other_frame: u32,
+    lod: u32,
 ) -> bool {
     let subs = a.sub_model_count(model);
     let mut first = true;
@@ -305,7 +297,7 @@ pub fn model_walk<A: Models>(
                 let mut boxes: Vec<Vec<GeBoundingBox>> = Vec::new();
                 result = false;
                 let count = a.material_count(model);
-                let mut i: c_ulong = 0;
+                let mut i: u32 = 0;
                 while i < count && !result {
                     let mat = a.material(model, i, this_lod);
                     let end = mat.polygon_start.wrapping_add(mat.polygon_length);
@@ -319,7 +311,7 @@ pub fn model_walk<A: Models>(
                             boxes.resize(other_count as usize, Vec::new());
                         }
                         result = false;
-                        let mut k: c_ulong = 0;
+                        let mut k: u32 = 0;
                         while k < other_count && !result {
                             let om = a.material(other, k, other_lod);
                             let other_end = om.polygon_start.wrapping_add(om.polygon_length);
@@ -346,7 +338,7 @@ pub fn model_walk<A: Models>(
             }
         }
     }
-    let mut m: c_ulong = 0;
+    let mut m: u32 = 0;
     while !result && m < subs {
         result = model_walk(
             a,
@@ -368,7 +360,6 @@ pub fn model_walk<A: Models>(
 // ---- the game's models: read in place over `GEModel*` handles ----
 
 /// Opaque marker passed by callers that still hold `*const EeGePhysicalModels` from [`ee_ge_physical_table`].
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeGePhysicalModels {
     _private: u8,
@@ -387,7 +378,7 @@ unsafe fn model_obj(model: *const c_void) -> *mut EeGeModel {
 ///
 /// # Safety
 /// `model` is live and its array holds an `i`.
-unsafe fn element<T: Copy>(model: *const c_void, which: EeGeModPtr, i: c_ulong) -> T {
+unsafe fn element<T: Copy>(model: *const c_void, which: EeGeModPtr, i: u32) -> T {
     // SAFETY: the caller's contract
     unsafe { *(ee_ge_mod_ptr(model_obj(model), which) as *const T).add(i as usize) }
 }
@@ -404,22 +395,22 @@ impl Models for GameModels {
     fn has_parent(&self, m: Self::M) -> bool {
         unsafe { ee_ge_mod_get(model_obj(m), EeGeModVal::Parent) != 0 }
     }
-    fn internal_transform(&self, m: Self::M, frame: c_ulong) -> GeTransformation {
+    fn internal_transform(&self, m: Self::M, frame: u32) -> GeTransformation {
         unsafe { element(m, EeGeModPtr::InternalTransforms, frame) }
     }
     fn center(&self, m: Self::M) -> Ge3DPoint {
         unsafe { element(m, EeGeModPtr::Center, 0) }
     }
-    fn radius(&self, m: Self::M, frame: c_ulong) -> f32 {
+    fn radius(&self, m: Self::M, frame: u32) -> f32 {
         unsafe { element(m, EeGeModPtr::BoundingRadii, frame) }
     }
-    fn bbox(&self, m: Self::M, frame: c_ulong) -> GeBoundingBox {
+    fn bbox(&self, m: Self::M, frame: u32) -> GeBoundingBox {
         unsafe { element(m, EeGeModPtr::BoundingBoxes, frame) }
     }
-    fn material_count(&self, m: Self::M) -> c_ulong {
-        unsafe { ee_ge_mod_get(model_obj(m), EeGeModVal::MaterialCount) as c_ulong }
+    fn material_count(&self, m: Self::M) -> u32 {
+        unsafe { ee_ge_mod_get(model_obj(m), EeGeModVal::MaterialCount) as u32 }
     }
-    fn material(&self, m: Self::M, index: c_ulong, lod: c_ulong) -> GePhysicalMaterial {
+    fn material(&self, m: Self::M, index: u32, lod: u32) -> GePhysicalMaterial {
         unsafe {
             let mat: *mut EeGeMat = cppobj::counted(element::<usize>(m, EeGeModPtr::Materials, index));
             GePhysicalMaterial {
@@ -429,38 +420,31 @@ impl Models for GameModels {
             }
         }
     }
-    fn triangle(
-        &self,
-        m: Self::M,
-        frame: c_ulong,
-        lod: c_ulong,
-        polygon: c_ulong,
-        vertex_start: c_ulong,
-    ) -> [Ge3DPoint; 3] {
+    fn triangle(&self, m: Self::M, frame: u32, lod: u32, polygon: u32, vertex_start: u32) -> [Ge3DPoint; 3] {
         let mut out = [Ge3DPoint::default(); 3];
         unsafe { crate::ge::modobj::ee_ge_mod_triangle(m, frame, lod, polygon, vertex_start, out.as_mut_ptr()) };
         out
     }
-    fn sub_model_count(&self, m: Self::M) -> c_ulong {
-        unsafe { ee_ge_mod_get(model_obj(m), EeGeModVal::SubModelCount) as c_ulong }
+    fn sub_model_count(&self, m: Self::M) -> u32 {
+        unsafe { ee_ge_mod_get(model_obj(m), EeGeModVal::SubModelCount) as u32 }
     }
-    fn sub_model(&self, m: Self::M, index: c_ulong) -> Self::M {
+    fn sub_model(&self, m: Self::M, index: u32) -> Self::M {
         unsafe { element::<usize>(m, EeGeModPtr::SubModels, index) as *const c_void }
     }
-    fn lod_count(&self, m: Self::M) -> c_ulong {
-        unsafe { ee_ge_mod_get(model_obj(m), EeGeModVal::LodCount) as c_ulong }
+    fn lod_count(&self, m: Self::M) -> u32 {
+        unsafe { ee_ge_mod_get(model_obj(m), EeGeModVal::LodCount) as u32 }
     }
-    fn polygon_count(&self, m: Self::M, lod: c_ulong) -> c_ulong {
-        unsafe { crate::ge::modobj::EeGeModel::polygon_count_at(model_obj(m), lod) }
+    fn polygon_count(&self, m: Self::M, lod: u32) -> u32 {
+        unsafe { (*model_obj(m)).polygon_count_at(lod) }
     }
     fn retry_line(
         &self,
         location: &GeTransformation,
         model: Self::M,
-        frame: c_ulong,
+        frame: u32,
         scale: f32,
         line: &Ge3DLine,
-        lod: c_ulong,
+        lod: u32,
     ) -> bool {
         use crate::ge::modobj::ee_ge_pm_set_model;
         let mut placed: *mut c_void = std::ptr::null_mut();
@@ -484,9 +468,9 @@ pub unsafe fn ee_ge_physical_line_walk(
     scale: f32,
     location: *const GeTransformation,
     model: *const c_void,
-    frame: c_ulong,
+    frame: u32,
     line: *const Ge3DLine,
-    lod: c_ulong,
+    lod: u32,
     distance: *mut f32,
     exact: bool,
 ) -> bool {
@@ -512,13 +496,13 @@ pub unsafe fn ee_ge_physical_scaled_walk(
     this_location: *const GeTransformation,
     this_model: *const c_void,
     this_scale: f32,
-    this_frame: c_ulong,
+    this_frame: u32,
     location: *const GeTransformation,
     model: *const c_void,
-    frame: c_ulong,
+    frame: u32,
     line: *const Ge3DLine,
     exact: bool,
-    lod: c_ulong,
+    lod: u32,
     x: f32,
     y: f32,
     z: f32,

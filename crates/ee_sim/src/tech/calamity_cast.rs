@@ -28,7 +28,6 @@ pub enum EeCalamityCastMode {
 }
 
 /// One `CanCastAt`, `IsValidLocation` or `IsValidTarget` question.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeCalamityCast {
     pub mode: EeCalamityCastMode,

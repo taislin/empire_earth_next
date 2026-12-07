@@ -6,7 +6,6 @@
 use crate::ge::model_store::CemModel;
 
 /// One entry of the shared frames map (`std::map<unsigned long, long>`: frame, offset to the frame it shares).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeGeSharedFrame {
     pub frame: u32,
@@ -15,7 +14,6 @@ pub struct EeGeSharedFrame {
 
 /// The shared frames a model load hands its file and its store (`GEModelManager::LoadModel`): `count` entries in the
 /// frames' order (the original's `std::map<unsigned long, long>`; `frames` NULL when there are none).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeGeSharedFrames {
     pub frames: *const EeGeSharedFrame,

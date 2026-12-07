@@ -141,15 +141,15 @@ fn the_capture_op_records_only_while_capturing() {
 
 /// A stream recording its ops: elements are handles 1000 + n; `fail` makes every Load fail.
 struct File {
-    ops: Vec<(u32, u32, c_ulong)>,
-    count: c_ulong,
-    fail_at: Option<c_ulong>,
+    ops: Vec<(u32, u32, u32)>,
+    count: u32,
+    fail_at: Option<u32>,
     object_zero: bool,
     loading_scenario: bool,
 }
 
 impl File {
-    fn io(&mut self, op: u32, slot: u32, index: c_ulong, value: *mut c_void) -> i32 {
+    fn io(&mut self, op: u32, slot: u32, index: u32, value: *mut c_void) -> i32 {
         self.ops.push((op, slot, index));
         match op {
             EE_SCENARIO_IO_ELEMENT_NEW => {
@@ -162,7 +162,7 @@ impl File {
             EE_SCENARIO_IO_LOADING_SCENARIO => self.loading_scenario as i32,
             EE_SCENARIO_IO_READ_ULONG | EE_SCENARIO_IO_MESSAGES_COUNT => {
                 // SAFETY: an unsigned long
-                unsafe { *(value as *mut c_ulong) = self.count };
+                unsafe { *(value as *mut u32) = self.count };
                 0
             }
             EE_SCENARIO_IO_MESSAGE_LOAD | EE_SCENARIO_IO_MESSAGE_SAVE if self.fail_at == Some(index) => 9,
@@ -213,7 +213,7 @@ fn messages_stop_at_the_first_error() {
     f.count = 3;
     f.fail_at = Some(1);
     assert_eq!(messages(&mut |a, b, c, d| f.io(a, b, c, d), false), 9);
-    let got: Vec<(u32, c_ulong)> = f.ops.iter().map(|o| (o.0, o.2)).collect();
+    let got: Vec<(u32, u32)> = f.ops.iter().map(|o| (o.0, o.2)).collect();
     assert_eq!(
         got,
         vec![

@@ -1,4 +1,5 @@
 use super::*;
+use std::cell::{Cell, RefCell};
 
 // ---- the golden replay: golden_scrolltext.txt, recorded by tests/won/won_credits_test.cpp over the original
 // statements. Every op the Rust makes must be the next "op" line, answered by its "=" value; every call's result
@@ -62,22 +63,20 @@ fn replay(golden: &'static str) -> Result<usize, String> {
         lines.iter().enumerate().filter(|(_, l)| l.starts_with("sseq ")).map(|(i, _)| i).collect();
     starts.push(lines.len());
     for w in starts.windows(2) {
-        let st = ee_won_scrolltext_new(0x5C0 as *mut c_void, Some(replay_host));
+        let st = ScrollTextRef::new(0x5C0 as *mut c_void, Some(replay_host));
         REPLAY.with(|r| *r.borrow_mut() = Some(Replay { lines: lines[w[0] + 1..w[1]].to_vec(), at: 0, failed: None }));
         while let Some(line) = next_line() {
             let t: Vec<&str> = line.split(' ').collect();
             match t[0] {
                 "call" => {
                     let n: Vec<isize> = t[1..].iter().map(|x| x.parse().unwrap()).collect();
-                    // SAFETY: the live object
-                    let r = ee_won_scrolltext_call(st, call_of(n[0] as u32), n[1], n[2]);
+                    let r = st.call(call_of(n[0] as u32), n[1], n[2]);
                     let ret = next_line().unwrap_or("-");
                     if ret != format!("ret {r}") {
                         fail(format!("{line}: expected '{ret}', the Rust returned {r}"));
                     }
                 }
-                // SAFETY: the live object, freed once
-                "free" => ee_won_scrolltext_free(st),
+                "free" => st.free(),
                 _ => fail(format!("unexpected line '{line}'")),
             }
             let failed = REPLAY.with(|r| r.borrow().as_ref().unwrap().failed.clone());

@@ -7,7 +7,6 @@
 #![allow(clippy::unnecessary_cast)]
 
 use core::cell::RefCell;
-use std::ffi::{c_long, c_ulong};
 
 use crate::screens::editor_effects::*;
 use crate::screens::editor_players::SeplHost;
@@ -42,11 +41,11 @@ impl PlayerTypes {
             }
             EE_SCREENS_SEET_STORE => {
                 if let Some(s) = c.selection(COMBO, 0) {
-                    c.e().mPlayerAction = s as c_ulong;
+                    c.e().mPlayerAction = s as u32;
                     self.family.current.set(s);
                 }
                 let p = c.player(0);
-                c.e().mPlayer = p as c_ulong;
+                c.e().mPlayer = p as u32;
                 self.sub(c, cur(), EE_SCREENS_SEET_HIDE);
                 self.sub(c, cur(), EE_SCREENS_SEET_STORE);
                 c.event_null(COMBO, 0, T_SELECTION);
@@ -143,7 +142,7 @@ impl PlayerTypes {
                 // the original indexes its list with an unset selection when there is none: nothing stored then
                 if let Some(s) = c.selection(ECOMBO, 1) {
                     if let Some(&t) = self.technologies.borrow().get(s as usize) {
-                        c.e().mTechnology = t as c_long;
+                        c.e().mTechnology = t as i32;
                     }
                 }
                 let add = c.checked(RADIO, 2);
@@ -196,7 +195,7 @@ fn civ_points<H: SeplHost + ?Sized>(c: &mut Fx<H>, slot: u32) {
     match slot {
         EE_SCREENS_SEET_STORE => {
             let n = c.text_int(EDIT, 0);
-            c.e().mCivPoints = n as c_ulong;
+            c.e().mCivPoints = n as u32;
         }
         EE_SCREENS_SEET_HIDE => {
             c.hide(LABEL, 3);
@@ -224,9 +223,9 @@ fn diplomacy<H: SeplHost + ?Sized>(c: &mut Fx<H>, slot: u32) {
     match slot {
         EE_SCREENS_SEET_STORE => {
             let other = c.player(1);
-            c.e().mDiplomacyPlayer = other as c_ulong;
+            c.e().mDiplomacyPlayer = other as u32;
             if let Some(s) = c.selection(ECOMBO, 1) {
-                c.e().mDiplomacy = s as c_ulong;
+                c.e().mDiplomacy = s as u32;
             }
         }
         EE_SCREENS_SEET_HIDE => {
@@ -275,13 +274,13 @@ fn attribute<H: SeplHost + ?Sized>(c: &mut Fx<H>, slot: u32) {
     match slot {
         EE_SCREENS_SEET_STORE => {
             if let Some(s) = c.selection(ECOMBO, 1) {
-                c.e().mPlayerAttribute = s as c_ulong;
+                c.e().mPlayerAttribute = s as u32;
             }
             if let Some(s) = c.selection(COMBO, 2) {
-                c.e().mPlayerAttributeMode = s as c_ulong;
+                c.e().mPlayerAttributeMode = s as u32;
             }
             let n = c.text_int(EDIT, 0);
-            c.e().mPlayerAttributeAmount = n as c_ulong;
+            c.e().mPlayerAttributeAmount = n as u32;
         }
         EE_SCREENS_SEET_HIDE => {
             c.hide(LABEL, 3);
@@ -411,18 +410,18 @@ fn camera<H: SeplHost + ?Sized>(c: &mut Fx<H>, slot: u32) {
             c.e().mUsesLocationArea = area;
             if let Some(s) = c.selection(SCEN, 1) {
                 if area {
-                    c.e().mLocationArea = s as c_ulong;
+                    c.e().mLocationArea = s as u32;
                 } else {
-                    c.e().mLocationObject = s as c_ulong;
+                    c.e().mLocationObject = s as u32;
                 }
             }
             let area = c.checked(RADIO, 2);
             c.e().mUsesTargetArea = area;
             if let Some(s) = c.selection(SCEN, 2) {
                 if area {
-                    c.e().mTargetArea = s as c_ulong;
+                    c.e().mTargetArea = s as u32;
                 } else {
-                    c.e().mTargetObject = s as c_ulong;
+                    c.e().mTargetObject = s as u32;
                 }
             }
             let follow = c.checked(CHECK, 1);
@@ -430,9 +429,9 @@ fn camera<H: SeplHost + ?Sized>(c: &mut Fx<H>, slot: u32) {
             let track = c.checked(CHECK, 0);
             c.e().mUsesFavorites = track;
             let v = c.slider(0);
-            c.e().mIntValue1 = v as c_long;
+            c.e().mIntValue1 = v as i32;
             let v = c.slider(1);
-            c.e().mIntValue2 = v as c_long;
+            c.e().mIntValue2 = v as i32;
             for k in [1, 0, 3, 2] {
                 c.event_null(RADIO, k, T_CHECKED);
             }
@@ -572,9 +571,9 @@ fn flare<H: SeplHost + ?Sized>(c: &mut Fx<H>, slot: u32) {
             c.e().mUsesLocationArea = area;
             if let Some(s) = c.selection(SCEN, 1) {
                 if area {
-                    c.e().mLocationArea = s as c_ulong;
+                    c.e().mLocationArea = s as u32;
                 } else {
-                    c.e().mLocationObject = s as c_ulong;
+                    c.e().mLocationObject = s as u32;
                 }
             }
             c.event_null(RADIO, 1, T_CHECKED);

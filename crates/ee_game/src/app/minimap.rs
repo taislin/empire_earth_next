@@ -12,60 +12,56 @@
 use ee_base::math::types::GeTransformation;
 use ee_base::math::types::{Ge2DPoint, Ge3DPoint, GeVector};
 use ee_base::math::um::lrintf;
-use std::os::raw::{c_long, c_ulong};
 
 /// The cells per side and in all.
-pub(crate) const SIDE: c_long = 0x40;
+pub(crate) const SIDE: i32 = 0x40;
 pub(crate) const CELLS: usize = 0x1000;
 /// The terrain texture's side in pixels (`kMiniMapSize`).
 const PIXELS: f32 = 128.0;
 /// "Not on the map" (`MoveUnit`'s -10000).
-pub(crate) const OFF_MAP: c_long = -10000;
+pub(crate) const OFF_MAP: i32 = -10000;
 /// `gMiniMapAmbient`: the terrain colours' ambient term.
 const AMBIENT: [f32; 3] = [0.102745101, 0.132549018, 0.188235298];
 /// `kPixelFormatR5G6B5`.
-const R5G6B5: c_ulong = 7;
+const R5G6B5: u32 = 7;
 
 /// A building's dot (`MMPlayerUnit`: compared by player and colour).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAppMiniMapDot {
     pub player: u16,
     pub color: u16,
     /// 1: a resource the units' dots go after
-    pub flag: c_long,
+    pub flag: i32,
 }
 
 /// A unit's dot (`MMMapUnit`: compared by player, colour and tile).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAppMiniMapUnitDot {
     pub player: u16,
     pub color: u16,
-    pub flag: c_long,
-    pub x: c_long,
-    pub y: c_long,
+    pub flag: i32,
+    pub x: i32,
+    pub y: i32,
 }
 
 /// What the C++ says of a doppelganger or unit: its dot (colour packed, flag), its class's tile size, a wall's
 /// facing, and whether it gets a dot at all (a class with a mini map colour; for a unit also not another player's
 /// foundation).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAppMiniMapItem {
     pub player: u16,
     pub color: u16,
-    pub flag: c_long,
-    pub tile_size: c_long,
-    pub facing: c_long,
+    pub flag: i32,
+    pub tile_size: i32,
+    pub facing: i32,
     pub shown: bool,
     /// a wall: three more segments along its facing (`AddDoppelganger`'s `inIsWall`)
     pub wall: bool,
     /// a unit (`MoveUnit`) rather than a building's image
     pub unit: bool,
     /// the item's tile
-    pub x: c_long,
-    pub y: c_long,
+    pub x: i32,
+    pub y: i32,
 }
 
 /// A tile's sight as `TellTileVisibility` reads it.
@@ -78,25 +74,25 @@ pub struct TileSight {
     /// the local player sees all, or the free camera
     pub all: bool,
     /// `GetVisibility(local)`
-    pub visibility: c_ulong,
+    pub visibility: u32,
 }
 
 /// The C++ parts and the mesh.
 pub trait MiniMapHost {
     /// whether a unit dot on the tile is drawn: no tile, the local player sees it, or the free camera
-    fn unit_shown(&mut self, x: c_long, y: c_long) -> bool;
+    fn unit_shown(&mut self, x: i32, y: i32) -> bool;
     /// the tile's sight (None: no tile)
-    fn tile_sight(&mut self, x: c_long, y: c_long) -> Option<TileSight>;
+    fn tile_sight(&mut self, x: i32, y: i32) -> Option<TileSight>;
     /// `TellTile`: the tile's own doppelgangers of the local player and its living visible units, in its order
-    fn tile_items(&mut self, x: c_long, y: c_long, out: &mut Vec<EeAppMiniMapItem>);
+    fn tile_items(&mut self, x: i32, y: i32, out: &mut Vec<EeAppMiniMapItem>);
     /// `EETerrainTable::Get(id)->mColor`
-    fn terrain_color(&mut self, id: c_ulong) -> [f32; 3];
+    fn terrain_color(&mut self, id: u32) -> [f32; 3];
     // the terrain mesh
-    fn valid_point(&mut self, x: c_ulong, y: c_ulong) -> bool;
-    fn valid_tile(&mut self, x: c_ulong, y: c_ulong) -> bool;
-    fn texture_set(&mut self, x: c_ulong, y: c_ulong) -> c_ulong;
-    fn vertex_color(&mut self, x: c_ulong, y: c_ulong) -> [f32; 3];
-    fn normal(&mut self, x: c_ulong, y: c_ulong) -> GeVector;
+    fn valid_point(&mut self, x: u32, y: u32) -> bool;
+    fn valid_tile(&mut self, x: u32, y: u32) -> bool;
+    fn texture_set(&mut self, x: u32, y: u32) -> u32;
+    fn vertex_color(&mut self, x: u32, y: u32) -> [f32; 3];
+    fn normal(&mut self, x: u32, y: u32) -> GeVector;
 }
 
 /// The mini map's Rust half.
@@ -109,16 +105,16 @@ pub struct EeAppMiniMap {
     pub units: Vec<Vec<EeAppMiniMapUnitDot>>,
     /// the unit layer's locked pixels and row length (`mPixels`, `mPixelsPerRow`)
     pub pixels: *mut u16,
-    pub pitch: c_long,
+    pub pitch: i32,
     pub map_to_pixel: GeTransformation,
     pub pixel_to_map: GeTransformation,
     pub map_to_cell: GeTransformation,
     /// `mL12178`, `mL1217C`: the map points one pixel spans
-    pub pixel_width: c_long,
-    pub pixel_height: c_long,
+    pub pixel_width: i32,
+    pub pixel_height: i32,
     /// the world map's two side lengths (`mL195614`, `mL195610`) at the last redraw's walk
-    pub width: c_long,
-    pub height: c_long,
+    pub width: i32,
+    pub height: i32,
 }
 
 impl Default for EeAppMiniMap {
@@ -147,8 +143,8 @@ fn apply2(t: &GeTransformation, x: f32, y: f32) -> Ge2DPoint {
 }
 
 /// `UMCeil`: the rounded value, one up when below.
-fn ceil(v: f32) -> c_long {
-    let r = lrintf(v) as c_long;
+fn ceil(v: f32) -> i32 {
+    let r = lrintf(v) as i32;
     if (r as f32) < v {
         r + 1
     } else {
@@ -157,8 +153,8 @@ fn ceil(v: f32) -> c_long {
 }
 
 /// `UMFloor`: the rounded value, one down when above.
-fn floor(v: f32) -> c_long {
-    let r = lrintf(v) as c_long;
+fn floor(v: f32) -> i32 {
+    let r = lrintf(v) as i32;
     if (r as f32) > v {
         r - 1
     } else {
@@ -167,29 +163,29 @@ fn floor(v: f32) -> c_long {
 }
 
 #[allow(clippy::unnecessary_cast)]
-fn u(v: c_long) -> c_ulong {
-    v as c_ulong
+fn u(v: i32) -> u32 {
+    v as u32
 }
 
-fn index(x: c_long, y: c_long) -> usize {
+fn index(x: i32, y: i32) -> usize {
     (x * SIDE + y) as usize
 }
 
 impl EeAppMiniMap {
     /// The cell of a map point (`mMapToCell` applied, each coordinate rounded).
-    fn cell(&self, x: f32, y: f32) -> (c_long, c_long) {
+    fn cell(&self, x: f32, y: f32) -> (i32, i32) {
         let p = self.map_to_cell.apply_point(Ge3DPoint { x, y, z: 0.0 });
-        (lrintf(p.x) as c_long, lrintf(p.y) as c_long)
+        (lrintf(p.x) as i32, lrintf(p.y) as i32)
     }
 
     /// The cell of an item's tile (its footprint's centre).
-    fn item_cell(&self, tile_size: c_long, x: c_long, y: c_long) -> (c_long, c_long) {
+    fn item_cell(&self, tile_size: i32, x: i32, y: i32) -> (i32, i32) {
         let half = tile_size as f32 * 0.5;
         self.cell(half + x as f32, half + y as f32)
     }
 
     /// `RedrawCell`: the first shown unit's colour, else the first building's, else black, dark or grey by the count.
-    pub fn redraw_cell(&mut self, h: &mut impl MiniMapHost, x: c_long, y: c_long) {
+    pub fn redraw_cell(&mut self, h: &mut impl MiniMapHost, x: i32, y: i32) {
         let i = index(x, y);
         let mut pixel = None;
         for d in &self.units[i] {
@@ -212,7 +208,7 @@ impl EeAppMiniMap {
 
     /// `CountCellOn` (`on`) / `CountCellOff`: one sight source more or less in the cell of a tile (an unexplored
     /// cell starts at 2), the cell redrawn.
-    pub fn count_cell(&mut self, h: &mut impl MiniMapHost, x: c_long, y: c_long, on: bool) {
+    pub fn count_cell(&mut self, h: &mut impl MiniMapHost, x: i32, y: i32, on: bool) {
         let (cx, cy) = self.cell(x as f32 + 0.5, y as f32 + 0.5);
         let count = &mut self.counts[index(cx, cy)];
         *count = if !on {
@@ -226,7 +222,7 @@ impl EeAppMiniMap {
     }
 
     /// The wall's three further segments of an item at (x, y).
-    fn wall_segments(item: &EeAppMiniMapItem, x: c_long, y: c_long) -> [(c_long, c_long); 3] {
+    fn wall_segments(item: &EeAppMiniMapItem, x: i32, y: i32) -> [(i32, i32); 3] {
         let s = item.tile_size;
         match item.facing {
             0 => [(x, y + s), (x, y + s * 2), (x, y + s * 3)],
@@ -238,7 +234,7 @@ impl EeAppMiniMap {
 
     /// `AddDoppelganger` (`add`) / `RemoveDoppelganger`: a building image's dot into (or out of) its cell, a wall's
     /// next three segments too.
-    pub fn building(&mut self, h: &mut impl MiniMapHost, item: &EeAppMiniMapItem, x: c_long, y: c_long, add: bool) {
+    pub fn building(&mut self, h: &mut impl MiniMapHost, item: &EeAppMiniMapItem, x: i32, y: i32, add: bool) {
         if item.shown {
             let (cx, cy) = self.item_cell(item.tile_size, x, y);
             let dot = EeAppMiniMapDot { player: item.player, color: item.color, flag: item.flag };
@@ -269,10 +265,10 @@ impl EeAppMiniMap {
         &mut self,
         h: &mut impl MiniMapHost,
         item: &EeAppMiniMapItem,
-        old_x: c_long,
-        old_y: c_long,
-        x: c_long,
-        y: c_long,
+        old_x: i32,
+        old_y: i32,
+        x: i32,
+        y: i32,
     ) {
         if !item.shown || (old_x == x && old_y == y) {
             return;
@@ -335,7 +331,7 @@ impl EeAppMiniMap {
     }
 
     /// `TellTileVisibility`: a tile's sight into its cell, explored-only tiles once, seen ones once per viewer.
-    fn tell_visibility(&mut self, h: &mut impl MiniMapHost, x: c_long, y: c_long) {
+    fn tell_visibility(&mut self, h: &mut impl MiniMapHost, x: i32, y: i32) {
         let Some(s) = h.tile_sight(x, y) else { return };
         if !s.seen {
             if s.visible {
@@ -346,7 +342,7 @@ impl EeAppMiniMap {
             if s.all {
                 self.count_cell(h, x, y, true);
             }
-            let mut i = s.visibility as c_long - 1;
+            let mut i = s.visibility as i32 - 1;
             while i > 0 {
                 self.count_cell(h, x, y, true);
                 i -= 1;
@@ -382,7 +378,7 @@ impl EeAppMiniMap {
 
     /// `GetPixelColor(x, y)`: the lit average of the map vertices under a terrain pixel plus the ambient, or the
     /// nearest vertex's when none falls inside; clamped (black when the nearest is off the map or unlit).
-    pub fn pixel_color(&self, h: &mut impl MiniMapHost, light: GeVector, x: c_long, y: c_long) -> [f32; 3] {
+    pub fn pixel_color(&self, h: &mut impl MiniMapHost, light: GeVector, x: i32, y: i32) -> [f32; 3] {
         let (fx, fy) = (x as f32, y as f32);
         let mut out = [0.0f32; 3];
         let mut count = 0.0f32;
@@ -418,8 +414,8 @@ impl EeAppMiniMap {
             out[2] = AMBIENT[2] + out[2] * scale;
         } else {
             let p = apply2(&self.pixel_to_map, fx, fy);
-            let tx = lrintf(p.x) as c_long;
-            let ty = lrintf(p.y) as c_long;
+            let tx = lrintf(p.x) as i32;
+            let ty = lrintf(p.y) as i32;
             if !h.valid_point(u(tx), u(ty)) {
                 return out;
             }
@@ -445,10 +441,10 @@ impl EeAppMiniMap {
         light: GeVector,
         bits: &mut [u16],
         pitch: usize,
-        left: c_long,
-        right: c_long,
-        bottom: c_long,
-        top: c_long,
+        left: i32,
+        right: i32,
+        bottom: i32,
+        top: i32,
     ) {
         for y in bottom..top {
             for x in left..right {
@@ -460,7 +456,7 @@ impl EeAppMiniMap {
     }
 
     /// `RedrawRect`'s pixel rectangle of a map rectangle: (left, right, bottom, top) clamped to the texture.
-    pub fn pixel_rect(&self, left: c_long, right: c_long, bottom: c_long, top: c_long) -> [c_long; 4] {
+    pub fn pixel_rect(&self, left: i32, right: i32, bottom: i32, top: i32) -> [i32; 4] {
         let clamp = |v: f32, low_first: bool| {
             if low_first {
                 if v < 0.0 {
@@ -487,7 +483,7 @@ impl EeAppMiniMap {
 }
 
 /// A vertex's colour, its terrain's colour and its normal.
-fn vertex(h: &mut impl MiniMapHost, x: c_long, y: c_long) -> ([f32; 3], [f32; 3], GeVector) {
+fn vertex(h: &mut impl MiniMapHost, x: i32, y: i32) -> ([f32; 3], [f32; 3], GeVector) {
     let vc = h.vertex_color(u(x), u(y));
     let id = terrain_at(h, u(x), u(y));
     let t = h.terrain_color(id);
@@ -496,7 +492,7 @@ fn vertex(h: &mut impl MiniMapHost, x: c_long, y: c_long) -> ([f32; 3], [f32; 3]
 }
 
 /// The tile's terrain at a vertex: the tile above and right of it, else the one to its left, below, below left.
-fn terrain_at(h: &mut impl MiniMapHost, x: c_ulong, y: c_ulong) -> c_ulong {
+fn terrain_at(h: &mut impl MiniMapHost, x: u32, y: u32) -> u32 {
     if h.valid_tile(x, y) {
         return h.texture_set(x, y);
     }
@@ -510,7 +506,7 @@ fn terrain_at(h: &mut impl MiniMapHost, x: c_ulong, y: c_ulong) -> c_ulong {
 }
 
 /// `Redraw`'s tile order on a map of the two side lengths: the diagonals' pairs, then the two edges.
-pub fn diagonal_order(width: c_long, height: c_long) -> Vec<(c_long, c_long)> {
+pub fn diagonal_order(width: i32, height: i32) -> Vec<(i32, i32)> {
     let mut out = Vec::new();
     for i in 0..width {
         let (mut x, mut y) = (i, height + i);

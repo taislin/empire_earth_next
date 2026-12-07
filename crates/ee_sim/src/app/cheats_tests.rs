@@ -1,14 +1,13 @@
 //! cheats.rs over a mock host: the table, the parse, the list and the dispatch.
 
 use crate::app::cheats::{CheatAction, CheatHost, EeAppCheats};
-use std::os::raw::{c_long, c_ulong};
 
 #[derive(Default)]
 struct Mock {
     multiplayer: bool,
     disabled: bool,
     log: Vec<String>,
-    actions: Vec<(CheatAction, c_ulong)>,
+    actions: Vec<(CheatAction, u32)>,
 }
 
 impl CheatHost for Mock {
@@ -28,7 +27,7 @@ impl CheatHost for Mock {
     fn cheats_enabled(&mut self) -> bool {
         !self.disabled
     }
-    fn players(&mut self) -> c_ulong {
+    fn players(&mut self) -> u32 {
         3
     }
     fn chat(&mut self, line: &[u8]) {
@@ -37,15 +36,15 @@ impl CheatHost for Mock {
     fn goto(&mut self, x: f32, y: f32) {
         self.log.push(format!("goto {x} {y}"));
     }
-    fn find(&mut self, id: c_ulong) {
+    fn find(&mut self, id: u32) {
         self.log.push(format!("find {id}"));
     }
-    fn action(&mut self, action: CheatAction, player: c_ulong) {
+    fn action(&mut self, action: CheatAction, player: u32) {
         self.actions.push((action, player));
     }
 }
 
-fn parse(t: &EeAppCheats, h: &mut Mock, text: &str) -> (c_long, c_long) {
+fn parse(t: &EeAppCheats, h: &mut Mock, text: &str) -> (i32, i32) {
     let (mut code, mut parameter) = (-7, -7);
     t.parse(h, text.as_bytes(), &mut code, &mut parameter);
     (code, parameter)

@@ -9,7 +9,7 @@
 //!   bytes, and a `%s` argument ends at its first NUL.
 //! - Every define and group define lives on the root parser (the topmost parent): the C++ walked `mParent`.
 
-use std::ffi::{c_long, c_void, CString};
+use std::ffi::{c_void, CString};
 
 use crate::config::{open_file, read_token, DefineResult, Io, Lexer, SavedState, Token, TokenResult};
 use crate::ffi::EeWonByteSink;
@@ -211,7 +211,7 @@ impl Parser {
     /// `GetState`: the read position, the file, the line and the pushback.
     pub fn state(&self) -> SavedState {
         SavedState {
-            pos: self.reader.pos() as c_long,
+            pos: self.reader.pos() as i32,
             path: self.file_name_and_path.clone(),
             line: self.line,
             back: self.lexer.back().to_vec(),
@@ -230,7 +230,7 @@ impl Parser {
                 return (false, WON_FILE_OK);
             }
         }
-        let status = self.reader.set_pos(state.pos as std::ffi::c_ulong);
+        let status = self.reader.set_pos(state.pos as u32);
         if status != WON_FILE_OK {
             return (true, status);
         }

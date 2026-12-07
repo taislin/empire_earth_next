@@ -7,9 +7,8 @@
 //! `GetFont` adds it when it stores one, `~Window` releases what `ee_won_fontmap_pop` hands back, in key order).
 
 use std::cmp::Ordering;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
-use crate::handles::{self, HandleTable, Handled};
 use ee_won_net::strcase::compare_no_case;
 
 struct Entry {
@@ -30,11 +29,46 @@ pub struct EeWonFontMap {
     entries: Vec<Entry>,
 }
 
-static FONTMAP_TABLE: HandleTable<Mutex<EeWonFontMap>> = HandleTable::new(21);
+/// Shared reference to a window's font map (`Arc<Mutex<EeWonFontMap>>`).
+#[derive(Clone, Default)]
+pub struct FontMapRef(Arc<Mutex<EeWonFontMap>>);
 
-impl Handled for Mutex<EeWonFontMap> {
-    fn handle_table() -> &'static HandleTable<Self> {
-        &FONTMAP_TABLE
+impl FontMapRef {
+    /// A new, empty font map.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `GetFont`'s lookup of the descriptor (`face`): its font, or 0 (the entry is made).
+    pub fn lookup(&self, face: &[u8], style: i32, size: i32) -> usize {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).lookup(face, style, size)
+    }
+
+    /// Stores the descriptor's font; returns the one it replaces (for the caller to release).
+    pub fn store(&self, face: &[u8], style: i32, size: i32, font: usize) -> usize {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).store(face, style, size, font)
+    }
+
+    /// Removes the first entry: its font (0 for NULL), or -1 when the map is empty.
+    pub fn pop(&self) -> isize {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).pop()
+    }
+
+    /// Window::FontMap's destructor: every font popped in the map's order and each one not NULL given back through
+    /// `release` (none: `Release()`, the game's fonts).
+    pub fn release_all(&self, release: Option<fn(isize)>) {
+        loop {
+            let font = self.pop();
+            if font < 0 {
+                break;
+            }
+            match (font, release) {
+                (0, _) => {}
+                (_, Some(r)) => r(font),
+                // SAFETY: the map's reference to a live RefCount
+                (_, None) => unsafe { ee_won_net::rc::release(font as *mut std::ffi::c_void) },
+            }
+        }
     }
 }
 
@@ -75,86 +109,10 @@ impl EeWonFontMap {
     }
 }
 
-/// A new, empty font map.
-pub fn ee_won_fontmap_new() -> *mut EeWonFontMap {
-    handles::insert(Mutex::new(EeWonFontMap::default())) as *mut EeWonFontMap
-}
-
-/// Frees the map (its fonts already popped and released by the caller).
-pub fn ee_won_fontmap_free(m: *mut EeWonFontMap) {
-    if !m.is_null() {
-        drop(handles::remove::<Mutex<EeWonFontMap>>(m as usize));
-    }
-}
-
-/// Window::FontMap's destructor: every font popped in the map's order and each one not NULL given back through
-/// `release` (none: `Release()`, the game's fonts), then the map freed.
-pub fn ee_won_fontmap_free_releasing(m: *mut EeWonFontMap, release: Option<extern "C" fn(isize)>) {
-    if m.is_null() {
-        return;
-    }
-    loop {
-        let font = ee_won_fontmap_pop(m);
-        if font < 0 {
-            break;
-        }
-        match (font, release) {
-            (0, _) => {}
-            (_, Some(r)) => r(font),
-            // SAFETY: the map's reference to a live RefCount
-            (_, None) => unsafe { ee_won_net::rc::release(font as *mut std::ffi::c_void) },
-        }
-    }
-    ee_won_fontmap_free(m);
-}
-
-/// `GetFont`'s lookup of the descriptor (`face` its `n` bytes): its font, or 0 (the entry is made).
-///
-/// # Safety
-/// `face` points at `n` bytes (or is NULL with `n` 0).
-pub unsafe fn ee_won_fontmap_lookup(m: *mut EeWonFontMap, face: *const u8, n: usize, style: i32, size: i32) -> usize {
-    // SAFETY: the caller's contract
-    let face = unsafe { bytes(face, n) };
-    handles::lookup::<Mutex<EeWonFontMap>>(m as usize)
-        .map_or(0, |map| map.lock().unwrap_or_else(|e| e.into_inner()).lookup(face, style, size))
-}
-
-/// Stores the descriptor's font; returns the one it replaces (for the caller to release).
-///
-/// # Safety
-/// As `ee_won_fontmap_lookup`.
-pub unsafe fn ee_won_fontmap_store(
-    m: *mut EeWonFontMap,
-    face: *const u8,
-    n: usize,
-    style: i32,
-    size: i32,
-    font: usize,
-) -> usize {
-    // SAFETY: the caller's contract
-    let face = unsafe { bytes(face, n) };
-    handles::lookup::<Mutex<EeWonFontMap>>(m as usize)
-        .map_or(0, |map| map.lock().unwrap_or_else(|e| e.into_inner()).store(face, style, size, font))
-}
-
-/// Removes the first entry: its font (0 for NULL), or -1 when the map is empty.
-pub fn ee_won_fontmap_pop(m: *mut EeWonFontMap) -> isize {
-    handles::lookup::<Mutex<EeWonFontMap>>(m as usize)
-        .map_or(-1, |map| map.lock().unwrap_or_else(|e| e.into_inner()).pop())
-}
-
-unsafe fn bytes<'a>(p: *const u8, n: usize) -> &'a [u8] {
-    if p.is_null() || n == 0 {
-        &[]
-    } else {
-        // SAFETY: the callers' contract
-        unsafe { std::slice::from_raw_parts(p, n) }
-    }
-}
-
 /// `FontDescriptor::operator==`: the same size, the same style and the same face without case (`operator!=` is its
 /// negation; `operator<` is the map's `order`).
-pub fn font_desc_same(a: &[u8], style_a: i32, size_a: i32, b: &[u8], style_b: i32, size_b: i32) -> bool {
+#[cfg(test)]
+pub(crate) fn font_desc_same(a: &[u8], style_a: i32, size_a: i32, b: &[u8], style_b: i32, size_b: i32) -> bool {
     size_a == size_b && style_a == style_b && compare_no_case(a, b) == 0
 }
 
@@ -185,24 +143,20 @@ mod tests {
     }
 
     thread_local! { static RELEASED: std::cell::RefCell<Vec<isize>> = const { std::cell::RefCell::new(Vec::new()) }; }
-    extern "C" fn release(f: isize) {
+    fn release(f: isize) {
         RELEASED.with(|r| r.borrow_mut().push(f));
     }
 
     /// Window::FontMap's destructor: each font in the map's order given back, an entry left NULL skipped.
     #[test]
     fn freeing_releases_every_font_once() {
-        let m = ee_won_fontmap_new();
+        let m = FontMapRef::new();
         for (f, st, v) in [(&b"b"[..], 0, 0x10), (b"a", 0, 0x20), (b"c", 1, 0)] {
-            // SAFETY: valid slice
-            unsafe {
-                ee_won_fontmap_lookup(m, f.as_ptr(), f.len(), st, 10);
-                ee_won_fontmap_store(m, f.as_ptr(), f.len(), st, 10, v);
-            }
+            m.lookup(f, st, 10);
+            m.store(f, st, 10, v);
         }
-        ee_won_fontmap_free_releasing(m, Some(release));
+        m.release_all(Some(release));
         RELEASED.with(|r| assert_eq!(*r.borrow(), [0x20, 0x10]));
-        ee_won_fontmap_free_releasing(std::ptr::null_mut(), Some(release));
     }
 
     #[test]
@@ -236,17 +190,13 @@ mod tests {
     }
 
     #[test]
-    fn the_ffi_round_trip() {
-        let m = ee_won_fontmap_new();
-        // SAFETY: a live map and byte strings
-        unsafe {
-            assert_eq!(ee_won_fontmap_lookup(m, b"x".as_ptr(), 1, 0, 8), 0);
-            assert_eq!(ee_won_fontmap_store(m, b"X".as_ptr(), 1, 0, 8, 7), 0);
-            assert_eq!(ee_won_fontmap_lookup(m, std::ptr::null(), 0, 0, 8), 0);
-        }
-        assert_eq!(ee_won_fontmap_pop(m), 0);
-        assert_eq!(ee_won_fontmap_pop(m), 7);
-        assert_eq!(ee_won_fontmap_pop(m), -1);
-        ee_won_fontmap_free(m);
+    fn the_ref_round_trip() {
+        let m = FontMapRef::new();
+        assert_eq!(m.lookup(b"x", 0, 8), 0);
+        assert_eq!(m.store(b"X", 0, 8, 7), 0);
+        assert_eq!(m.lookup(b"", 0, 8), 0);
+        assert_eq!(m.pop(), 0);
+        assert_eq!(m.pop(), 7);
+        assert_eq!(m.pop(), -1);
     }
 }

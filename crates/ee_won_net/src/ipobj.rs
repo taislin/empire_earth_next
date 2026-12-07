@@ -6,7 +6,7 @@
 //! lookups themselves are `ipaddr.rs`'s since round 2. ServerContext's conversions go through
 //! [`ee_won_ipaddr_to_raw`] / [`ee_won_ipaddr_from_raw`] (servctx.rs's `EeWonAddr`).
 
-use std::ffi::{c_char, c_long};
+use std::ffi::c_char;
 use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
 
 use ee_base::plat_sys::constants::{PlatSockAddrIn, PLAT_AF_INET};
@@ -330,12 +330,12 @@ pub unsafe fn ee_won_ipaddr_string_compare_values(a: *const EeWonIpAddr, b: *con
 }
 /// `GetLocalHost`.
 #[allow(clippy::unnecessary_cast)] // as ee_won_ipaddr_set_local_host
-pub fn ee_won_ipaddr_local_host() -> c_long {
-    local_host() as c_long
+pub fn ee_won_ipaddr_local_host() -> i32 {
+    local_host() as i32
 }
 /// `SetLocalHost`.
 #[allow(clippy::unnecessary_cast)] // `long` is 64-bit on POSIX
-pub fn ee_won_ipaddr_set_local_host(host: c_long, validate: bool) -> bool {
+pub fn ee_won_ipaddr_set_local_host(host: i32, validate: bool) -> bool {
     set_local_host(host as i32, validate)
 }
 /// `GetLocalAddr`: a new value.

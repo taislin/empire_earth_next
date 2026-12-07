@@ -1,5 +1,13 @@
 //! PlatFile (`include/platform/PlatFile.h`): files, directories, directory search. Paths are byte strings in the
 //! game's form: Win32 hands them to the ANSI file functions unchanged, POSIX resolves them first (`native_path`).
+//!
+//! # FFI containment and invariants
+//! - `imp` (`file_win32.rs` / `file_posix.rs`) isolates all OS file-system syscalls (`CreateFileA`, `FindFirstFileA`,
+//!   `CreateFileMappingA` on Windows; `open`, `opendir`, `mmap` on POSIX).
+//! - Handle encoding on Win32: `PlatFile*` is the Win32 file `HANDLE`, `PlatFind*` is the search `HANDLE`, and
+//!   `PlatFileMapping*` is the mapping `HANDLE`. On POSIX, each is a heap-allocated record freed by its matching
+//!   close/unmap call.
+//! - `PlatFOpen` returns a CRT `FILE*` (used by callers needing C stdio text-mode semantics).
 
 #[cfg(unix)]
 #[path = "file_posix.rs"]
@@ -12,19 +20,11 @@ pub mod imp;
 mod tests {
     use super::imp::*;
     use crate::plat_sys::constants::*;
-    use crate::plat_sys::cstr::cstr_bytes;
     use crate::plat_sys::test_util::{c, c_text, scratch};
     use crate::plat_sys::thread::imp::PlatGetLastError;
     use std::ffi::{c_char, c_void};
     #[allow(unused_imports)]
     use std::ptr::{null, null_mut};
-
-    extern "C" {
-        fn fread(buffer: *mut c_void, size: usize, count: usize, stream: *mut c_void) -> usize;
-        fn fclose(stream: *mut c_void) -> i32;
-        fn fseek(stream: *mut c_void, offset: std::ffi::c_long, origin: i32) -> i32;
-        fn ftell(stream: *mut c_void) -> std::ffi::c_long;
-    }
 
     fn cp(text: &str) -> *const c_char {
         // leaked: lives for the test process
@@ -363,31 +363,31 @@ mod tests {
             let dir = scratch("fopen");
             let file = format!("{dir}text.txt");
             write_file(&file, b"one\r\ntwo\r\n");
-            let stream: *mut c_void = PlatFOpen(cp(&file), cp("r")).cast();
+            let stream: *mut libc::FILE = PlatFOpen(cp(&file), cp("r")).cast();
             assert!(!stream.is_null());
             let mut buffer = [0u8; 32];
-            let n = fread(buffer.as_mut_ptr().cast(), 1, 32, stream);
+            let n = libc::fread(buffer.as_mut_ptr().cast(), 1, 32, stream);
             assert_eq!(&buffer[..n], b"one\ntwo\n");
-            assert_eq!(fseek(stream, 0, 0), 0); // rewind
-            let n = fread(buffer.as_mut_ptr().cast(), 1, 4, stream);
+            assert_eq!(libc::fseek(stream, 0, libc::SEEK_SET), 0); // rewind
+            let n = libc::fread(buffer.as_mut_ptr().cast(), 1, 4, stream);
             assert_eq!(&buffer[..n], b"one\n");
             // a partial read leaves stdio readahead; rewind and SEEK_END must still land
-            assert_eq!(fseek(stream, 0, 0), 0);
-            let n = fread(buffer.as_mut_ptr().cast(), 1, 2, stream);
+            assert_eq!(libc::fseek(stream, 0, libc::SEEK_SET), 0);
+            let n = libc::fread(buffer.as_mut_ptr().cast(), 1, 2, stream);
             assert_eq!(&buffer[..n], b"on");
             // SEEK_END: POSIX's filtered buffer is the LF text (8 bytes); the Windows CRT's text mode reports the
             // file's own length, CR LF and all (10)
-            assert_eq!(fseek(stream, 0, 2), 0);
-            assert_eq!(ftell(stream), if cfg!(windows) { 10 } else { 8 });
-            assert_eq!(fseek(stream, 0, 0), 0);
-            let n = fread(buffer.as_mut_ptr().cast(), 1, 32, stream);
+            assert_eq!(libc::fseek(stream, 0, libc::SEEK_END), 0);
+            assert_eq!(libc::ftell(stream), if cfg!(windows) { 10 } else { 8 });
+            assert_eq!(libc::fseek(stream, 0, libc::SEEK_SET), 0);
+            let n = libc::fread(buffer.as_mut_ptr().cast(), 1, 32, stream);
             assert_eq!(&buffer[..n], b"one\ntwo\n");
-            assert_eq!(fclose(stream), 0);
+            assert_eq!(libc::fclose(stream), 0);
 
-            let stream: *mut c_void = PlatFOpen(cp(&file), cp("rb")).cast();
-            let n = fread(buffer.as_mut_ptr().cast(), 1, 32, stream);
+            let stream: *mut libc::FILE = PlatFOpen(cp(&file), cp("rb")).cast();
+            let n = libc::fread(buffer.as_mut_ptr().cast(), 1, 32, stream);
             assert_eq!(&buffer[..n], b"one\r\ntwo\r\n");
-            fclose(stream);
+            libc::fclose(stream);
             PlatDeleteFile(cp(&file));
             PlatRemoveDirectory(cp(&dir));
         }
@@ -435,13 +435,5 @@ mod tests {
             assert_eq!(PlatGetLastError(), 2);
             PlatFindClose(null_mut());
         }
-    }
-
-    #[test]
-    fn strncpy_shape_of_find_names() {
-        // sanity of the helper used for entry names
-        let text = c("A.dat");
-        assert_eq!(unsafe { cstr_bytes(text.as_ptr()) }, b"A.dat");
-        let _ = null::<c_void>();
     }
 }

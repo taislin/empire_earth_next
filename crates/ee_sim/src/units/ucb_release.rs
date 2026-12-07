@@ -17,7 +17,6 @@ use ee_base::math::transform::RotationOrder;
 use ee_base::math::types::GeTransformation;
 use ee_base::math::um::{floor, floor_unsigned, um_cos};
 use std::f32::consts::{FRAC_PI_2, PI};
-use std::os::raw::c_long;
 
 // ---- the statements (from 1000; `unit` the building)
 /// `unit->mCargo.size()`
@@ -374,9 +373,9 @@ fn copy_goal<H: UcHost + ?Sized>(s: &mut S<'_, H>, goal: u64, cargo: u64, positi
             s.a(EE_UNITS_UC_GOAL_CLONE, attack) as u64
         } else {
             let target = s.a(EE_UNITS_UC_ATTACK_TARGET, attack) as u64;
-            let x = s.a(EE_UNITS_UC_UNIT_TILE_X, target) as c_long as f32;
+            let x = s.a(EE_UNITS_UC_UNIT_TILE_X, target) as i32 as f32;
             let target = s.a(EE_UNITS_UC_ATTACK_TARGET, attack) as u64;
-            let y = s.a(EE_UNITS_UC_UNIT_TILE_Y, target) as c_long as f32;
+            let y = s.a(EE_UNITS_UC_UNIT_TILE_Y, target) as i32 as f32;
             let mut f = [x, y, 0.0, 0.0];
             s.f(EE_UNITS_UC_NEW_LOCATION_2D, 0, 0, 0, &mut f) as u64
         }
@@ -399,7 +398,7 @@ fn drop_goal<H: UcHost + ?Sized>(s: &mut S<'_, H>, cargo: u64, target: [f32; 3],
             i64::from(floor_unsigned(target[1])),
         ) != 0
     {
-        s.abc(EE_UNITS_UCB_NEW_UNLOAD_TRANSPORT, cargo, target[0] as c_long as i64, target[1] as c_long as i64) as u64
+        s.abc(EE_UNITS_UCB_NEW_UNLOAD_TRANSPORT, cargo, target[0] as i32 as i64, target[1] as i32 as i64) as u64
     } else {
         let mut p = target;
         s.point(EE_UNITS_UC_NEW_LOCATION, 0, 0, 0, &mut p) as u64
@@ -419,9 +418,9 @@ pub fn release_unit<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
         return;
     }
     let water = s.s(EE_UNITS_UCB_AIR_TRAFFIC_SELF) == 3;
-    let size = s.s(EE_UNITS_UCB_TILE_SIZE_FIELD) as c_long as f32;
-    position[0] = s.s(EE_UNITS_UC_PRODUCER_TILE_X) as c_long as f32 + size * 0.5;
-    position[1] = s.s(EE_UNITS_UC_PRODUCER_TILE_Y) as c_long as f32 + size * 0.5;
+    let size = s.s(EE_UNITS_UCB_TILE_SIZE_FIELD) as i32 as f32;
+    position[0] = s.s(EE_UNITS_UC_PRODUCER_TILE_X) as i32 as f32 + size * 0.5;
+    position[1] = s.s(EE_UNITS_UC_PRODUCER_TILE_Y) as i32 as f32 + size * 0.5;
     position[2] = if water { 0.0 } else { s.float(EE_UNITS_UC_TILE_HEIGHT, 0, 0) };
     let yaw;
     if s.s(EE_UNITS_UCB_AIR_TRAFFIC_SELF) == 1 || water {
@@ -580,7 +579,7 @@ pub fn update_armed<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
     if s.s(EE_UNITS_UC_IS_FOUNDATION) != 0 && s.s(EE_UNITS_UC_HIT_POINTS) > 0 && s.s(EE_UNITS_UCB_PHYSICS_ACTION) != 2 {
         return;
     }
-    if s.s(EE_UNITS_UC_HAS_PHYSICS_MODEL) != 0 && s.s(EE_UNITS_UC_TILE_X) as c_long != -10000 {
+    if s.s(EE_UNITS_UC_HAS_PHYSICS_MODEL) != 0 && s.s(EE_UNITS_UC_TILE_X) as i32 != -10000 {
         s.s(EE_UNITS_UC_PHYSICS_STEP);
         s.s(EE_UNITS_UCB_UPDATE_TURRETS);
     }
@@ -604,7 +603,7 @@ pub fn priest_update<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
     let mut s = st(h, class, unit);
     let frame = s.s(EE_UNITS_UC_FRAME);
     s.s(EE_UNITS_UC_KEEP_LAST_HIT_POINTS);
-    if s.s(EE_UNITS_UC_HAS_PHYSICS_MODEL) != 0 && s.s(EE_UNITS_UCB_TILE_X_FIELD) as c_long != -10000 {
+    if s.s(EE_UNITS_UC_HAS_PHYSICS_MODEL) != 0 && s.s(EE_UNITS_UCB_TILE_X_FIELD) as i32 != -10000 {
         s.s(EE_UNITS_UC_PHYSICS_STEP);
         s.s(EE_UNITS_UCB_UPDATE_TURRETS);
         s.s(EE_UNITS_UC_UPDATE_ORBITALS);
@@ -691,8 +690,8 @@ pub fn create_unit<H: UcHost + ?Sized>(
     let mut s = st(h, class, 0);
     let mut t = GeTransformation::IDENTITY;
     let unit_type = s.s(EE_UNITS_UC_THIS_UNIT_TYPE);
-    let cx = x as c_long as f32 + 0.5;
-    let cy = y as c_long as f32 + 0.5;
+    let cx = x as i32 as f32 + 0.5;
+    let cy = y as i32 as f32 + 0.5;
     if unit_type == UNIT_TYPE_DOCK || unit_type == UNIT_TYPE_NAVY_YARD {
         t.m[0][3] = cx;
         t.m[1][3] = cy;
@@ -764,8 +763,8 @@ pub fn mining_create_unit<H: UcHost + ?Sized>(
 ) -> u64 {
     let mut t = GeTransformation::IDENTITY;
     let tile = h.uc(EE_UNITS_UC_GET_TILE, class, 0, 0, x, y, &mut [0.0; 4]) as u64;
-    t.m[0][3] = x as c_long as f32;
-    t.m[1][3] = y as c_long as f32;
+    t.m[0][3] = x as i32 as f32;
+    t.m[1][3] = y as i32 as f32;
     t.m[2][3] = if tile != 0 {
         let mut f = [0.0f32; 4];
         h.uc(EE_UNITS_UC_TILE_HEIGHT_OF, class, 0, tile, 0, 0, &mut f);
@@ -818,9 +817,9 @@ pub fn surrounding_tiles<H: UcHost + UcbRust + ?Sized>(
         }
         first = previous;
     }
-    let size = s.a(EE_UNITS_UCB_TILE_SIZE_OF, first) as c_long;
-    let y = s.a(EE_UNITS_UC_UNIT_TILE_Y, first) as c_long;
-    let x = s.a(EE_UNITS_UC_UNIT_TILE_X, first) as c_long;
+    let size = s.a(EE_UNITS_UCB_TILE_SIZE_OF, first) as i32;
+    let y = s.a(EE_UNITS_UC_UNIT_TILE_Y, first) as i32;
+    let x = s.a(EE_UNITS_UC_UNIT_TILE_X, first) as i32;
     match s.abc(EE_UNITS_UCB_FACING_QUARTER_AT, 0, x as i64, y as i64) {
         0 => {
             left = x as f32;
@@ -915,8 +914,8 @@ pub fn run<H: UcHost + UcbRust + ?Sized>(
         EE_UNITS_UCB_DO_SPACE_CREATE_UNIT => {
             let (x, y) = tile(b);
             let mut t = GeTransformation::IDENTITY;
-            t.m[0][3] = x as c_long as f32;
-            t.m[1][3] = y as c_long as f32;
+            t.m[0][3] = x as i32 as f32;
+            t.m[1][3] = y as i32 as f32;
             space_create_unit(h, class, &mut t, c >> 1, c & 1 != 0, a) as i64
         }
         EE_UNITS_UCB_DO_SURROUNDING_TILES => {
@@ -930,28 +929,15 @@ pub fn run<H: UcHost + UcbRust + ?Sized>(
 #[cfg(not(test))]
 pub(crate) mod game {
     use super::*;
-    use std::os::raw::c_void;
 
-    use crate::units::uc_body::game::ee_units_uc_host;
+    use crate::units::uc_body::game::uc_host;
 
     /// The buildings' host (`ee_units_uc_host`, EEUnitClass.cpp's since units round 14; the plain statements are the views').
     struct GameB;
 
     impl UcbRust for GameB {
         fn block_ring(&mut self, corners: i32, ring: [i32; 4], tiles: u64, append: bool) {
-            // SAFETY: the list is the caller's live tile vector
-            unsafe {
-                crate::units::uu_ffi::ee_units_uu_block_ring(
-                    corners,
-                    ring[0],
-                    ring[1],
-                    ring[2],
-                    ring[3],
-                    tiles as usize as *mut c_void,
-                    u8::from(append),
-                    0,
-                )
-            }
+            crate::units::uu_ffi::block_ring_handle(corners, ring, tiles, append, false);
         }
     }
 
@@ -967,38 +953,20 @@ pub(crate) mod game {
                 return v;
             }
             // SAFETY: the body runs inside the C++ member that handed over its live class and unit
-            unsafe { ee_units_uc_host(op, class as usize as *mut c_void, unit as usize as *mut c_void, a, b, c, f) }
+            uc_host(op, [class, unit, a], [b, c], f)
         }
     }
 
-    /// The buildings' body `what` (`EE_UNITS_UCB_DO_*`) of `class` on `unit`: `a` an object, `b`, `c` values, `m`
-    /// a transformation (or NULL); the created unit, the choice, or 0.
-    ///
-    /// # Safety
-    /// `class` is a live `EEUnitClass`, `unit` a live `EEComplexUnit` (or NULL), `m` NULL or live, on the
-    /// simulation thread.
-    pub unsafe fn ee_units_ucb_call(
-        what: i32,
-        class: *mut c_void,
-        unit: *mut c_void,
-        a: u64,
-        b: i64,
-        c: i64,
-        m: *const [[f32; 4]; 4],
-    ) -> i64 {
-        // SAFETY: the caller's transformation
-        let matrix = if m.is_null() { None } else { Some(unsafe { *m }) };
-        run(&mut GameB, what, class as usize as u64, unit as usize as u64, a, b, c, matrix)
+    /// The buildings' body `stmt` (`EE_UNITS_UCB_DO_*`) of `objs = [class, unit, a]` with `args = [b, c]` and
+    /// optional transformation `matrix`; returns the created unit, the choice, or 0.
+    pub fn ee_units_ucb_call(stmt: i32, objs: [u64; 3], args: [i64; 2], matrix: Option<[[f32; 4]; 4]>) -> i64 {
+        run(&mut GameB, stmt, objs[0], objs[1], objs[2], args[0], args[1], matrix)
     }
 
     /// `EEGetWallPiecePart(index, flag)`.
-    ///
-    /// # Safety
-    /// `flag` is a live bool.
-    pub unsafe fn ee_units_ucb_wall_piece_part(index: i32, flag: *mut bool) -> i32 {
+    pub fn ee_units_ucb_wall_piece_part(index: i32, flag: &mut bool) -> i32 {
         let (part, corner) = wall_piece_part(i64::from(index));
-        // SAFETY: the caller's flag
-        unsafe { *flag = corner };
+        *flag = corner;
         part as i32
     }
 }

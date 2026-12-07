@@ -33,7 +33,7 @@ pub unsafe fn ee_screens_update_cursor_kind(form: *mut c_void) {
     unsafe {
         let player = crate::screens::es_direct::current_player() as *mut c_void;
         // `player->mSelectedGroup`
-        let group = (*ee_sim::world::player_fields::objects_of(player as u64)).mSelectedGroup as *mut c_void;
+        let group = (*ee_sim::world::player_fields::objects_of(player as u64)).mSelectedGroup.cast::<c_void>();
         let mut read = crate::screens::hud_direct::EeScreensCursorRead::new(
             form,
             player,
@@ -43,8 +43,6 @@ pub unsafe fn ee_screens_update_cursor_kind(form: *mut c_void) {
                 crate::screens::uit_direct::Rec::SelectedGroup,
             ) as usize) as *mut c_void,
         );
-        crate::screens::uit_direct::cur_set_pointer(ee_screens_cursor_kind(
-            (&mut read as *mut crate::screens::hud_direct::EeScreensCursorRead).cast(),
-        ));
+        crate::screens::uit_direct::cur_set_pointer(ee_screens_cursor_kind(core::ptr::from_mut(&mut read).cast()));
     }
 }

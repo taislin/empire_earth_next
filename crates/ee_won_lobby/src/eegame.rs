@@ -19,9 +19,13 @@
 //! options come back into this object: the state is in `Cell`s behind a shared reference, re-read after every call
 //! out, and nothing is borrowed across an op.
 
-use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ffi::c_void;
+use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+
+use ee_won_gui::handles::{StateCell, SyncCell};
 
 /// The host's ops. `a`..`d` as documented; a read answers `isize::MIN` when it threw.
 #[repr(u32)]
@@ -337,7 +341,7 @@ fn trunc_i32(v: f64) -> i32 {
 }
 
 /// The game options' `GetStatusStringHook` table: 0 the empty string, 1..3 the refusal texts.
-pub fn status_string(status: i16) -> i32 {
+pub(crate) fn status_string(status: i16) -> i32 {
     match status {
         10000 => 1,
         10001 => 2,
@@ -349,17 +353,17 @@ pub fn status_string(status: i16) -> i32 {
 /// One inward call on the Rust game `handle` (an `EELobbyGame`'s `mRust`; 0 answers 0) from another Rust object:
 /// the direct path that replaced the C++ forwarders (R6 WONLobby round 6; `EELobbyGame::GetOption` and the others
 /// were `ee_won_eegame_call`). The reference lives for this call only: the game's calls out may re-enter.
-pub fn game_call(handle: isize, call: EeWonEeGameCall, a: isize, b: isize, c: isize) -> isize {
+pub(crate) fn game_call(handle: isize, call: EeWonEeGameCall, a: isize, b: isize, c: isize) -> isize {
     game_call4(handle, call, a, b, c, 0)
 }
 
 /// `game_call` with the fourth argument (SetGameFile's flag).
-pub fn game_call4(handle: isize, call: EeWonEeGameCall, a: isize, b: isize, c: isize, d: isize) -> isize {
-    ee_won_eegame_call(handle as *const EeWonEeGame, call, a, b, c, d)
+pub(crate) fn game_call4(handle: isize, call: EeWonEeGameCall, a: isize, b: isize, c: isize, d: isize) -> isize {
+    lookup(handle).map_or(0, |g| g.call(call, a, b, c, d))
 }
 
 /// EELobbyPlayer::IsTeammate: team 0 (no team) has no teammates.
-pub fn is_teammate(mine: u8, theirs: u8) -> bool {
+pub(crate) fn is_teammate(mine: u8, theirs: u8) -> bool {
     mine != 0 && mine == theirs
 }
 
@@ -367,16 +371,21 @@ pub fn is_teammate(mine: u8, theirs: u8) -> bool {
 /// by name), 1 team, 2 colour, 3 citizen, 4 observe, 5 file transfer percent.
 struct Slot {
     index: u8,
-    options: [Cell<u8>; 6],
-    client: Cell<isize>,
-    player: Cell<isize>,
-    name: Cell<isize>,
+    options: [SyncCell<u8>; 6],
+    client: SyncCell<isize>,
+    player: SyncCell<isize>,
+    name: SyncCell<isize>,
 }
 
 impl Slot {
     fn new(index: u8) -> Self {
-        let s =
-            Slot { index, options: Default::default(), client: Cell::new(0), player: Cell::new(0), name: Cell::new(0) };
+        let s = Slot {
+            index,
+            options: Default::default(),
+            client: SyncCell::new(0),
+            player: SyncCell::new(0),
+            name: SyncCell::new(0),
+        };
         s.reset();
         s
     }
@@ -427,36 +436,100 @@ fn game_layer(op: Op) -> Option<isize> {
 
 /// The lobby game's Rust half.
 pub struct EeWonEeGame {
-    game: *mut c_void,
+    id: usize,
+    game: usize,
     host: EeWonEeGameHostFn,
     /// the model's ops answered by its Rust objects (modelobj.rs; the game's), not the host
-    model: Cell<bool>,
+    model: SyncCell<bool>,
     /// `mFiles`: the details' player names (`GUIStringData`s, a reference each)
-    files: RefCell<Vec<isize>>,
+    files: StateCell<Vec<isize>>,
     /// `mFileTransfer`
-    transfer: Cell<isize>,
+    transfer: SyncCell<isize>,
     /// `mHasFile`
-    has_file: Cell<bool>,
-    num_human: Cell<u8>,
-    num_computer: Cell<u8>,
-    num_reserved: Cell<u8>,
-    options: [Cell<i32>; 16],
+    has_file: SyncCell<bool>,
+    num_human: SyncCell<u8>,
+    num_computer: SyncCell<u8>,
+    num_reserved: SyncCell<u8>,
+    options: [SyncCell<i32>; 16],
     slots: [Slot; 8],
+}
+
+/// Typed shared reference to an `EELobbyGame` object.
+#[derive(Clone)]
+pub struct EeGameRef(Arc<EeWonEeGame>);
+
+impl Deref for EeGameRef {
+    type Target = EeWonEeGame;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
+/// Weak back-references by unique id (for `isize`-typed `Op::GameRust` / `PlayerSlotGame` bridges).
+static BY_ID: Mutex<Option<HashMap<usize, Weak<EeWonEeGame>>>> = Mutex::new(None);
+
+/// Looks up a live `EeGameRef` by its unique id (upgrading its `Weak` back-reference).
+pub fn lookup(id: isize) -> Option<EeGameRef> {
+    if id <= 0 {
+        return None;
+    }
+    let weak = BY_ID.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&(id as usize))?.clone();
+    weak.upgrade().map(EeGameRef)
+}
+
+impl EeGameRef {
+    fn insert(g: EeWonEeGame) -> Self {
+        let id = g.id;
+        let arc = Arc::new(g);
+        BY_ID
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(HashMap::new)
+            .insert(id, Arc::downgrade(&arc));
+        Self(arc)
+    }
+
+    /// Creates a new `EELobbyGame` object.
+    pub fn new(game: *mut c_void, host: EeWonEeGameHostFn) -> Self {
+        Self::insert(EeWonEeGame::new(game, host))
+    }
+
+    /// Creates a new `EELobbyGame` object with the model's ops answered by its Rust objects (the game's).
+    pub fn new_model(game: *mut c_void, host: EeWonEeGameHostFn) -> Self {
+        let g = EeWonEeGame::new(game, host);
+        g.model.set(true);
+        Self::insert(g)
+    }
+
+    /// The unique non-zero id for `isize`-typed op bridges (`Op::GameRust`, `PlayerSlotGame`).
+    pub fn id(&self) -> isize {
+        self.0.id as isize
+    }
+
+    /// Releases the slots' members, the transfer and the names (the destructor's order) and removes the weak entry.
+    pub fn free(&self) {
+        if let Some(m) = BY_ID.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            m.remove(&self.0.id);
+        }
+        self.0.release_all();
+    }
 }
 
 impl EeWonEeGame {
     /// EELobbyGame's constructor: the option types once for the process, every option 0, the slots numbered.
     pub fn new(game: *mut c_void, host: EeWonEeGameHostFn) -> Self {
         let g = Self {
-            game,
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            game: game as usize,
             host,
-            model: Cell::new(false),
-            files: RefCell::new(Vec::new()),
-            transfer: Cell::new(0),
-            has_file: Cell::new(false),
-            num_human: Cell::new(0),
-            num_computer: Cell::new(0),
-            num_reserved: Cell::new(0),
+            model: SyncCell::new(false),
+            files: StateCell::new(Vec::new()),
+            transfer: SyncCell::new(0),
+            has_file: SyncCell::new(false),
+            num_human: SyncCell::new(0),
+            num_computer: SyncCell::new(0),
+            num_reserved: SyncCell::new(0),
             options: Default::default(),
             slots: [0u8, 1, 2, 3, 4, 5, 6, 7].map(Slot::new),
         };
@@ -567,7 +640,7 @@ impl EeWonEeGame {
         };
         let append = |bytes: &[u8]| {
             // SAFETY: a live writer; the bytes live for the call
-            unsafe { wb::ee_won_writer_append(w(), bytes.as_ptr(), bytes.len() as std::ffi::c_ulong) };
+            unsafe { wb::ee_won_writer_append(w(), bytes.as_ptr(), bytes.len() as u32) };
             0
         };
         // SAFETY (the glue's calls): the glue's own calls, as the C++ wrappers made them
@@ -602,7 +675,7 @@ impl EeWonEeGame {
             Op::SetByte => {
                 let v = c as u8;
                 // SAFETY: a live writer
-                unsafe { wb::ee_won_writer_set(w(), b as std::ffi::c_ulong, &v, 1) };
+                unsafe { wb::ee_won_writer_set(w(), b as u32, &v, 1) };
                 0
             }
             Op::PlayerSlot => mo::get(a, MF::PlayerSlot),
@@ -612,7 +685,7 @@ impl EeWonEeGame {
                 0
             }
             Op::PlayerSetSlotGame => {
-                mo::set(a, MF::PlayerSlotGame, mo::shell_ee(self.game as isize) as isize);
+                mo::set(a, MF::PlayerSlotGame, self.id as isize);
                 0
             }
             Op::PlayerSetSlotIndex => {
@@ -655,11 +728,11 @@ impl EeWonEeGame {
                 if op == Op::TransferHostSetPort {
                     crate::eexfer::with_xfer(p, |x| x.set_address_port(b as u16));
                 } else {
-                    use crate::modelobj::{ee_won_model_get, shell_model, EeWonModel, EeWonModelField as F};
-                    let m = shell_model(self.game as isize) as *const EeWonModel;
+                    use crate::modelobj::{shell_get, EeWonModelField as F};
                     // SAFETY: the live game's model and its address, copied
                     let address = unsafe {
-                        (*(ee_won_model_get(m, F::GameAddress) as *const ee_won_net::ipobj::EeWonIpAddr)).clone()
+                        (*(shell_get(self.game as isize, F::GameAddress) as *const ee_won_net::ipobj::EeWonIpAddr))
+                            .clone()
                     };
                     crate::eexfer::with_xfer(p, |x| x.set_address(address));
                 }
@@ -709,7 +782,7 @@ impl EeWonEeGame {
     /// An op of the C++ host itself.
     fn host_op(&self, op: Op, a: isize, b: isize, c: isize, d: isize) -> isize {
         match self.host {
-            Some(f) => f(self.game, op, a, b, c, d),
+            Some(f) => f(self.game as *mut c_void, op, a, b, c, d),
             None => 0,
         }
     }
@@ -747,7 +820,7 @@ impl EeWonEeGame {
 
     /// A `SmartPtr`'s assignment (`ConstSmartPtr::operator=`): nothing for the same pointer, else the old one
     /// released, the new one referenced.
-    fn assign(&self, member: &Cell<isize>, new: isize) {
+    fn assign(&self, member: &SyncCell<isize>, new: isize) {
         let old = member.get();
         if old == new {
             return;
@@ -1773,71 +1846,6 @@ impl EeWonEeGame {
 
 use EeWonEeGameOp as Op;
 
-static EEGAMES: ee_won_net::shared::SharedTable<EeWonEeGame> = ee_won_net::shared::SharedTable::new();
-
-fn eegame_insert(g: EeWonEeGame) -> *mut EeWonEeGame {
-    let x = std::rc::Rc::new(g);
-    let idx = EEGAMES.with(|cell| {
-        let mut v = cell.borrow_mut();
-        if let Some(pos) = v.iter().position(|slot| slot.is_none()) {
-            v[pos] = Some(x);
-            pos + 1
-        } else {
-            v.push(Some(x));
-            v.len()
-        }
-    });
-    idx as *mut EeWonEeGame
-}
-
-/// As `ee_won_eegame_new`, with the model's ops answered by its Rust objects (the game's).
-pub fn ee_won_eegame_new_model(game: *mut c_void, host: EeWonEeGameHostFn) -> *mut EeWonEeGame {
-    let g = EeWonEeGame::new(game, host);
-    g.model.set(true);
-    eegame_insert(g)
-}
-
-pub fn ee_won_eegame_new(game: *mut c_void, host: EeWonEeGameHostFn) -> *mut EeWonEeGame {
-    eegame_insert(EeWonEeGame::new(game, host))
-}
-
-/// Releases the slots' members, the transfer and the names (the destructor's order) and frees the object.
-pub fn ee_won_eegame_free(p: *mut EeWonEeGame) {
-    let id = p as usize;
-    let x = EEGAMES.with(|cell| {
-        let mut v = cell.borrow_mut();
-        id.checked_sub(1).and_then(|i| v.get_mut(i).and_then(Option::take))
-    });
-    if let Some(x) = x {
-        x.release_all();
-    }
-}
-
-/// One inward call (`EeWonEeGameCall`); `isize::MIN` when a hook's read threw.
-pub fn ee_won_eegame_call(
-    p: *const EeWonEeGame,
-    call: EeWonEeGameCall,
-    a: isize,
-    b: isize,
-    c: isize,
-    d: isize,
-) -> isize {
-    let id = p as usize;
-    let x = EEGAMES.with(|cell| {
-        let v = cell.borrow();
-        id.checked_sub(1).and_then(|i| v.get(i).and_then(|s| s.clone()))
-    });
-    match x {
-        Some(x) => x.call(call, a, b, c, d),
-        None => 0,
-    }
-}
-
-/// EELobbyPlayer::IsTeammate's rule: team 0 (no team) has no teammates.
-pub fn ee_won_eegame_is_teammate(mine: u8, theirs: u8) -> bool {
-    is_teammate(mine, theirs)
-}
-
 /// For tests: forget the option types read once (the next game reads the map types again).
 #[cfg(test)]
 pub(crate) fn reset_types() {
@@ -1848,6 +1856,7 @@ pub(crate) fn reset_types() {
 #[cfg(test)]
 pub(crate) mod testgame {
     use super::*;
+    use std::cell::Cell;
     use std::sync::{Mutex, MutexGuard};
 
     // The option types are read once per process (a static, as the original's): every test that makes a game holds
@@ -1875,19 +1884,19 @@ pub(crate) mod testgame {
     }
 
     /// A new game (C++ pointer 0x6000) whose ops go to `ops`; the caller holds `lock()`.
-    pub fn new(ops: GameOps) -> *mut EeWonEeGame {
+    pub fn new(ops: GameOps) -> EeGameRef {
         OPS.with(|h| h.set(ops));
         reset_types();
-        ee_won_eegame_new(0x6000 as *mut c_void, Some(host))
+        EeGameRef::new(0x6000 as *mut c_void, Some(host))
     }
 
     /// Sets the game's options and slots' raw options (`SetOption` and `SlotSetRawOption`, as a golden's set-up).
-    pub fn setup(g: *mut EeWonEeGame, options: &[(isize, isize)], slots: &[(isize, isize, isize)]) {
+    pub fn setup(g: &EeGameRef, options: &[(isize, isize)], slots: &[(isize, isize, isize)]) {
         for &(o, v) in options {
-            ee_won_eegame_call(g, EeWonEeGameCall::SetOption, o, v, 0, 0);
+            g.call(EeWonEeGameCall::SetOption, o, v, 0, 0);
         }
         for &(s, o, v) in slots {
-            ee_won_eegame_call(g, EeWonEeGameCall::SlotSetRawOption, s, o, v, 0);
+            g.call(EeWonEeGameCall::SlotSetRawOption, s, o, v, 0);
         }
     }
 }

@@ -11,24 +11,26 @@ const GOLDEN: &str = include_str!("golden_groupobj.txt");
 unsafe fn dispatch(target: *const c_void, call: u32, a: isize, _b: isize, _f: *mut f32) -> isize {
     // SAFETY: the test's live object; the call numbers are the enum's (the golden's)
     unsafe {
-        let g = *(target as *const *mut EeUiEntityGroup);
-        ee_ui_entity_group_call(g, core::mem::transmute::<u32, EeUiEntityGroupCall>(call), a)
+        let g = &*(target as *const Option<GroupRef>);
+        g.as_ref().map_or(0, |g| ee_ui_entity_group_call(g, core::mem::transmute::<u32, EeUiEntityGroupCall>(call), a))
     }
 }
 
 fn replay(golden: &str) -> usize {
     let r = Replay::new(golden, dispatch);
-    let slot: *mut *mut EeUiEntityGroup = Box::into_raw(Box::new(core::ptr::null_mut()));
+    let slot: *mut Option<GroupRef> = Box::into_raw(Box::new(None));
     r.target.set(slot as *const c_void);
     r.run(|_, w| match w[0] {
         "new" => {
             // SAFETY: the test's slot
-            unsafe { *slot = ee_ui_entity_group_new(core::ptr::null_mut(), Some(host_current)) };
+            unsafe { *slot = Some(ee_ui_entity_group_new(core::ptr::null_mut(), Some(host_current))) };
             true
         }
         "free" => {
             // SAFETY: made by the new line
-            unsafe { ee_ui_entity_group_free(*slot) };
+            if let Some(g) = unsafe { (*slot).take() } {
+                ee_ui_entity_group_free(&g);
+            }
             true
         }
         _ => false,
@@ -62,10 +64,10 @@ fn every_entity_a_button_fails() {
 #[test]
 fn a_new_group_is_disabled_and_empty() {
     let g = ee_ui_entity_group_new(core::ptr::null_mut(), None);
-    assert_eq!(ee_ui_entity_group_call(g, EeUiEntityGroupCall::IsEnabled, 0), 0);
-    assert_eq!(ee_ui_entity_group_call(g, EeUiEntityGroupCall::Count, 0), 0);
-    assert_eq!(ee_ui_entity_group_call(g, EeUiEntityGroupCall::Remove, 7), 3);
-    ee_ui_entity_group_call(g, EeUiEntityGroupCall::Enable, 0);
-    assert_eq!(ee_ui_entity_group_call(g, EeUiEntityGroupCall::IsEnabled, 0), 1);
-    ee_ui_entity_group_free(g);
+    assert_eq!(ee_ui_entity_group_call(&g, EeUiEntityGroupCall::IsEnabled, 0), 0);
+    assert_eq!(ee_ui_entity_group_call(&g, EeUiEntityGroupCall::Count, 0), 0);
+    assert_eq!(ee_ui_entity_group_call(&g, EeUiEntityGroupCall::Remove, 7), 3);
+    ee_ui_entity_group_call(&g, EeUiEntityGroupCall::Enable, 0);
+    assert_eq!(ee_ui_entity_group_call(&g, EeUiEntityGroupCall::IsEnabled, 0), 1);
+    ee_ui_entity_group_free(&g);
 }

@@ -1131,7 +1131,6 @@ pub struct EeWonRouteOp(pub RouteOp, pub usize, pub std::cell::Cell<usize>);
 
 /// A record copied out (`ee_won_routeop_records`): the fields of its kind are set; texts are UTF-16 units and the
 /// pointers are valid only during the sink's call.
-#[repr(C)]
 pub struct EeWonRouteRecord {
     /// `EE_WON_RTR_*`
     pub kind: i32,
@@ -1344,7 +1343,6 @@ pub fn ee_won_routeop_set_ids(op: &mut EeWonRouteOp, ids: &[u16]) {
 }
 
 /// How `ee_won_routeop_reply` ended.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EeWonRouteOpRead {
     /// the status `HandleReply` returns (when not cut)

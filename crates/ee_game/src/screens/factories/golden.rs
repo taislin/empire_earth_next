@@ -40,11 +40,11 @@ fn replays_the_golden() {
     for id in 0..1024u32 {
         for context in 0..4u32 {
             let want = control.get(&(id, context)).copied().unwrap_or(0);
-            let got = control_event_for(id as c_ulong, context & 1 != 0, context & 2 != 0);
+            let got = control_event_for(id, context & 1 != 0, context & 2 != 0);
             assert_eq!(got, want, "control {id} {context}");
             made += (got != 0) as u32;
         }
-        assert_eq!(form_event_for(id as c_ulong), form.get(&id).copied().unwrap_or(0), "form {id}");
+        assert_eq!(form_event_for(id), form.get(&id).copied().unwrap_or(0), "form {id}");
     }
     assert!(made > 800, "{made}");
 }

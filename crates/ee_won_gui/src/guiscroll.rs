@@ -13,7 +13,6 @@
 //! Every sum is the 32-bit `int` of the original, wrapping (`-fwrapv`).
 
 /// A scrollbar's thumb along its track (`LayoutThumb`'s inputs, all along the bar's axis).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct EeWonThumbIn {
     pub page: i32,
@@ -32,7 +31,6 @@ pub struct EeWonThumbIn {
 
 /// `LayoutThumb`'s answer: `hidden` (everything fits: the thumb is hidden and nothing else changes), else the
 /// thumb's size and, when `set_pos`, its new top.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct EeWonThumbOut {
     pub hidden: bool,
@@ -45,7 +43,7 @@ pub struct EeWonThumbOut {
 /// thumb resizes) and top (the position's share of the free track, when asked), kept inside the track; a thumb
 /// pushed back inside is always moved. The total is above the page here, so the divisions are by a positive
 /// number unless the total is 0 (a negative page), which the original divided by as well (a crash).
-pub fn thumb_layout(t: EeWonThumbIn) -> EeWonThumbOut {
+pub(crate) fn thumb_layout(t: EeWonThumbIn) -> EeWonThumbOut {
     if t.page >= t.total {
         return EeWonThumbOut { hidden: true, ..EeWonThumbOut::default() };
     }
@@ -77,7 +75,14 @@ pub fn thumb_layout(t: EeWonThumbIn) -> EeWonThumbOut {
 
 /// `Scrollbar::MouseDrag` on the thumb: (the thumb's new top, the new position). `new_top` is the thumb's top
 /// plus the drag along the axis; it is kept inside the track. A track no longer than the thumb gives 0.
-pub fn thumb_drag(new_top: i32, track_top: i32, track_len: i32, thumb_len: i32, total: i32, page: i32) -> (i32, i32) {
+pub(crate) fn thumb_drag(
+    new_top: i32,
+    track_top: i32,
+    track_len: i32,
+    thumb_len: i32,
+    total: i32,
+    page: i32,
+) -> (i32, i32) {
     let mut y = new_top;
     let track_bottom = track_top.wrapping_add(track_len);
     if y < track_top {
@@ -92,7 +97,6 @@ pub fn thumb_drag(new_top: i32, track_top: i32, track_len: i32, thumb_len: i32, 
 }
 
 /// What pressed a scrollbar's button (`Scrollbar::HandleComponentEvent`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeWonScrollPress {
     LineUp = 0,
@@ -104,7 +108,7 @@ pub enum EeWonScrollPress {
 /// The position after a press: a line up or down, or a page towards the mouse on the track (none on the thumb),
 /// clamped to [0, total - page] (0 wins when that is negative).
 #[allow(clippy::too_many_arguments)]
-pub fn scroll_step(
+pub(crate) fn scroll_step(
     press: EeWonScrollPress,
     mouse: i32,
     thumb_top: i32,
@@ -139,7 +143,6 @@ pub fn scroll_step(
 }
 
 /// A scroll area's numbers (`ScrollArea`): the offsets, the content, the view and the padding.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct EeWonScrollArea {
     pub vert_offset: i32,
@@ -156,7 +159,7 @@ pub struct EeWonScrollArea {
 
 /// `ScrollArea::AdjustPosition`'s clamp: (vertical, horizontal) offsets inside the content (the vertical one
 /// with the extra height), 0 when the content is smaller than the view.
-pub fn clamp_offsets(a: &EeWonScrollArea) -> (i32, i32) {
+pub(crate) fn clamp_offsets(a: &EeWonScrollArea) -> (i32, i32) {
     let mut v = a.vert_offset;
     let content = a.total_height.wrapping_add(a.extra_height);
     if v.wrapping_add(a.view_height) > content {
@@ -176,14 +179,14 @@ pub fn clamp_offsets(a: &EeWonScrollArea) -> (i32, i32) {
 }
 
 /// `ScrollArea::OnBottom`: scrolled down (offset above 0) to the content's end (without the extra height).
-pub fn on_bottom(a: &EeWonScrollArea) -> bool {
+pub(crate) fn on_bottom(a: &EeWonScrollArea) -> bool {
     a.vert_offset > 0 && a.vert_offset.wrapping_add(a.view_height) >= a.total_height
 }
 
 /// `ScrollArea::Virtual08`: the view inside the padding (sizes at least 0) and, when the area was on the bottom
 /// before, the vertical offset that keeps it there (before `AdjustPosition`'s clamp).
 #[allow(clippy::too_many_arguments)]
-pub fn view_layout(
+pub(crate) fn view_layout(
     a: &EeWonScrollArea,
     width: i32,
     height: i32,
@@ -205,12 +208,12 @@ pub fn view_layout(
 }
 
 /// `ScrollArea::GetDesiredSize`: the content, at most 300 x 300.
-pub fn desired_size(total_width: i32, total_height: i32) -> (i32, i32) {
+pub(crate) fn desired_size(total_width: i32, total_height: i32) -> (i32, i32) {
     (if total_width < 300 { total_width } else { 300 }, if total_height < 300 { total_height } else { 300 })
 }
 
 /// `ScrollArea::SetSizeEqualToTotal`: the content (at least the minimum) plus the padding.
-pub fn size_equal_to_total(a: &EeWonScrollArea, min_width: i32, min_height: i32, pads: [i32; 4]) -> (i32, i32) {
+pub(crate) fn size_equal_to_total(a: &EeWonScrollArea, min_width: i32, min_height: i32, pads: [i32; 4]) -> (i32, i32) {
     let w = if min_width > a.total_width { min_width } else { a.total_width };
     let h = if min_height > a.total_height { min_height } else { a.total_height };
     (w.wrapping_add(pads[0]).wrapping_add(pads[2]), h.wrapping_add(pads[1]).wrapping_add(pads[3]))
@@ -220,7 +223,7 @@ pub fn size_equal_to_total(a: &EeWonScrollArea, min_width: i32, min_height: i32,
 /// the content overflows the view on the bar's axis; another condition sets nothing), or `None` when a visible
 /// conditional bar is left alone while conditions are being applied. The caller reports a change when the
 /// visibility differs afterwards.
-pub fn scrollbar_condition(
+pub(crate) fn scrollbar_condition(
     condition: i32,
     setting_conditions: bool,
     visible: bool,
@@ -240,85 +243,12 @@ pub fn scrollbar_condition(
 
 /// `ScrollbarScroller::NotifyScrollChange` for one bar: (total, page, enabled). The vertical bar's content has
 /// the extra height.
-pub fn scrollbar_sync(a: &EeWonScrollArea, vertical: bool) -> (i32, i32, bool) {
+pub(crate) fn scrollbar_sync(a: &EeWonScrollArea, vertical: bool) -> (i32, i32, bool) {
     if vertical {
         let total = a.total_height.wrapping_add(a.extra_height);
         (total, a.view_height, total > a.view_height)
     } else {
         (a.total_width, a.view_width, a.total_width > a.view_width)
-    }
-}
-
-/// `ButtonScroller::NotifyScrollChange`: whether the left, up, right and down buttons can still scroll.
-pub fn scroll_buttons_enabled(a: &EeWonScrollArea) -> [bool; 4] {
-    [
-        a.horz_offset > 0,
-        a.vert_offset > 0,
-        a.horz_offset.wrapping_add(a.view_width) < a.total_width,
-        a.vert_offset.wrapping_add(a.view_height) < a.total_height.wrapping_add(a.extra_height),
-    ]
-}
-
-/// `ButtonScroller::EnableScrollButtons` for a pair: the (first, second) visibility to set, or `None` when the
-/// pair is left alone (hiding a visible one while conditions are being applied). Conditions: 0 disable, 1
-/// enable, 2 conditional (both shown unless both are disabled), 3 partial (each shown when enabled); another
-/// keeps their visibility.
-pub fn scroll_button_condition(
-    condition: i32,
-    setting_conditions: bool,
-    visible: [bool; 2],
-    disabled: [bool; 2],
-) -> Option<[bool; 2]> {
-    let show = match condition {
-        0 => [false, false],
-        1 => [true, true],
-        2 => {
-            let s = !(disabled[0] && disabled[1]);
-            [s, s]
-        }
-        3 => [!disabled[0], !disabled[1]],
-        _ => visible,
-    };
-    if setting_conditions && ((!show[0] && visible[0]) || (!show[1] && visible[1])) {
-        return None;
-    }
-    Some(show)
-}
-
-// ---- the C ABI
-
-/// `scrollbar_condition`: -1 leave the bar alone (no change), 0 / 1 the visibility to set, 2 set nothing.
-pub fn ee_won_gui_scrollbar_condition(
-    condition: i32,
-    setting_conditions: bool,
-    visible: bool,
-    vertical: bool,
-    a: EeWonScrollArea,
-) -> i32 {
-    match scrollbar_condition(condition, setting_conditions, visible, vertical, &a) {
-        None => -1,
-        Some(Some(v)) => i32::from(v),
-        Some(None) => 2,
-    }
-}
-
-/// `scroll_button_condition`: -1 leave the pair alone, else bit 0 show the first, bit 1 show the second.
-pub fn ee_won_gui_scroll_button_condition(
-    condition: i32,
-    setting_conditions: bool,
-    visible_first: bool,
-    visible_second: bool,
-    disabled_first: bool,
-    disabled_second: bool,
-) -> i32 {
-    match scroll_button_condition(
-        condition,
-        setting_conditions,
-        [visible_first, visible_second],
-        [disabled_first, disabled_second],
-    ) {
-        None => -1,
-        Some(s) => i32::from(s[0]) | (i32::from(s[1]) << 1),
     }
 }
 
@@ -398,12 +328,5 @@ mod tests {
         assert_eq!(scrollbar_condition(7, false, true, false, &a), Some(None));
         assert_eq!(scrollbar_sync(&a, true), (105, 30, true));
         assert_eq!(scrollbar_sync(&a, false), (50, 40, true));
-        assert_eq!(scroll_buttons_enabled(&a), [false, true, true, false]);
-        assert_eq!(scroll_button_condition(2, false, [false, false], [true, false]), Some([true, true]));
-        assert_eq!(scroll_button_condition(3, false, [false, false], [true, false]), Some([false, true]));
-        assert_eq!(scroll_button_condition(3, true, [true, false], [true, false]), None);
-        assert_eq!(scroll_button_condition(9, true, [true, false], [true, true]), Some([true, false]));
-        assert_eq!(ee_won_gui_scroll_button_condition(1, false, false, false, false, false), 3);
-        assert_eq!(ee_won_gui_scrollbar_condition(2, true, true, true, a), -1);
     }
 }

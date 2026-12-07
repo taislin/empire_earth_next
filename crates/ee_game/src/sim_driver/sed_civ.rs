@@ -31,7 +31,6 @@
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong are 32 bits on Windows, 64 on LP64
 
 use crate::gamecpp as gc;
-use std::ffi::{c_long, c_ulong};
 
 use ee_render::gx::cformat::strtoul_0;
 
@@ -44,7 +43,7 @@ pub fn hexed(data: &[u8]) -> String {
 }
 
 /// "[a,b,...]" of upgrade ids.
-pub fn upgrades(list: &[c_ulong]) -> String {
+pub fn upgrades(list: &[u32]) -> String {
     format!("[{}]", list.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(","))
 }
 
@@ -71,8 +70,8 @@ pub fn unhex(text: &str) -> Vec<u8> {
     out
 }
 
-fn number(text: &str) -> c_ulong {
-    strtoul_0(text) as c_ulong
+fn number(text: &str) -> u32 {
+    strtoul_0(text) as u32
 }
 
 fn form(id: &str) -> usize {
@@ -108,10 +107,10 @@ fn form_digest(form: usize, out: &mut Vec<String>) {
         out.push("  no form".into());
         return;
     }
-    let count = super::sim_ops::h(super::sim_ops::EeSimDriverSim::FormControlCount, form, &[]) as c_ulong;
+    let count = super::sim_ops::h(super::sim_ops::EeSimDriverSim::FormControlCount, form, &[]) as u32;
     out.push(format!(
         "  form {} {} controls {count}",
-        super::sim_ops::h(super::sim_ops::EeSimDriverSim::FormId, form, &[]) as c_ulong,
+        super::sim_ops::h(super::sim_ops::EeSimDriverSim::FormId, form, &[]) as u32,
         class_of(h(O::UiFormShellOf, form, &[]) as usize, O::UiFormTypeName, form)
     ));
     for i in 0..count {
@@ -122,7 +121,7 @@ fn form_digest(form: usize, out: &mut Vec<String>) {
         let mut line = format!(
             "  c{i} {} id={} m={}",
             super::sed_digest::type_name(c),
-            h(O::ControlId, c, &[]) as c_ulong,
+            h(O::ControlId, c, &[]) as u32,
             x::display_mode(c)
         );
         let b01 = |op: O| if h(op, c, &[]) != 0 { "1" } else { "0" };
@@ -139,7 +138,7 @@ fn form_digest(form: usize, out: &mut Vec<String>) {
                 b01(O::ControlTabable),
                 b01(O::ListAutoSelect),
                 b01(O::ListHasSelection),
-                h(O::ListSelectionIndex, c, &[]) as c_ulong,
+                h(O::ListSelectionIndex, c, &[]) as u32,
                 colour(state.header),
                 selection.map_or_else(|| "none".to_string(), |v| v.to_string())
             );
@@ -159,10 +158,10 @@ fn form_digest(form: usize, out: &mut Vec<String>) {
                 line += &format!(" {}", quoted(&ht(O::ListData, c, k as i64)));
             }
         } else if h(O::IsEdit, c, &[]) != 0 {
-            let n = h(O::EditLineCount, c, &[]) as c_ulong;
+            let n = h(O::EditLineCount, c, &[]) as u32;
             line += &format!(" lines={n} {}", if n > 0 { quoted(&ht(O::EditText, c, 0)) } else { "''".into() });
         } else if h(O::IsTextLabel, c, &[]) != 0 {
-            let n = h(O::LabelLineCount, c, &[]) as c_ulong;
+            let n = h(O::LabelLineCount, c, &[]) as u32;
             line += &format!(" lines={n}");
             for k in 0..n.min(4) {
                 line += &format!(" {}", quoted(&ht(O::LabelText, c, k as i64)));
@@ -184,22 +183,22 @@ use crate::screens::civ_whole_ffi::apply_civilization_file;
 
 /// The user's civilization file loaded (the game's calls: none in the tests).
 #[cfg(not(test))]
-fn load_user_civilization(file: &[u8], name: usize, list: &mut Vec<u32>) -> c_long {
+fn load_user_civilization(file: &[u8], name: usize, list: &mut Vec<u32>) -> i32 {
     crate::screens::civ_load::load_civilization(&mut crate::screens::game_cpp::Ffi, file, true, name, list)
 }
 
 #[cfg(test)]
-fn load_user_civilization(_: &[u8], _: usize, _: &mut Vec<u32>) -> c_long {
+fn load_user_civilization(_: &[u8], _: usize, _: &mut Vec<u32>) -> i32 {
     unreachable!("no C++ in the tests")
 }
 
 #[cfg(test)]
-fn apply_civilization_file(_: &[u8], _: usize) -> c_long {
+fn apply_civilization_file(_: &[u8], _: usize) -> i32 {
     unreachable!("no C++ in the tests")
 }
 
-fn civ_list(list: &ee_sim::units::player_civ::EeCivUpgradeList) -> Vec<c_ulong> {
-    list.as_slice().iter().map(|&u| u as c_ulong).collect()
+fn civ_list(list: &ee_sim::units::player_civ::EeCivUpgradeList) -> Vec<u32> {
+    list.as_slice().iter().map(|&u| u as u32).collect()
 }
 
 /// A civilization's name, points and upgrades (`label none` without one).
@@ -210,7 +209,7 @@ fn civ_digest(label: &str, civ: usize) -> String {
     let f = &*crate::civilization::fields(civ);
     format!(
         "  {label} name={} points={} max={} unchanged={} nopoints={} bought={} deferred={}",
-        quoted(&String::from_utf8_lossy(f.mName.bytes())),
+        quoted(&String::from_utf8_lossy(&f.mName.bytes_vec())),
         f.mAvailablePoints,
         f.mMaxPoints,
         f.mUnchanged as i64,
@@ -230,11 +229,10 @@ fn query_list(count: u32, item: u32) -> String {
     format!("[{}]", items.join(","))
 }
 
-fn rust_text(get: unsafe fn(*mut u8, usize) -> usize) -> String {
-    // SAFETY: the Rust getter's size query, then the copy into a buffer of that size
-    let n = unsafe { get(std::ptr::null_mut(), 0) };
+fn rust_text(get: fn(&mut [u8]) -> usize) -> String {
+    let n = get(&mut []);
     let mut buffer = vec![0u8; n];
-    unsafe { get(buffer.as_mut_ptr(), n) };
+    get(&mut buffer);
     format!("'{}'", String::from_utf8_lossy(&buffer))
 }
 
@@ -279,10 +277,10 @@ pub fn step(w: &[String], out: &mut Vec<String>) -> bool {
                 x::process_event(e, button);
             }
         }
-        "edit" => out.push(format!("  edit -> {}", h(O::CivEdit, 0, &[]) as c_long)),
-        "timer" => out.push(format!("  timer -> {}", h(O::CivTimer, 0, &[]) as c_long)),
+        "edit" => out.push(format!("  edit -> {}", h(O::CivEdit, 0, &[]) as i32)),
+        "timer" => out.push(format!("  timer -> {}", h(O::CivTimer, 0, &[]) as i32)),
         "blink" => {
-            out.push(format!("  blink -> {}", h(O::CivBlink, 0, &[(number(arg(2)) != 0) as i64]) as c_long));
+            out.push(format!("  blink -> {}", h(O::CivBlink, 0, &[(number(arg(2)) != 0) as i64]) as i32));
             let main = h(O::UiFormById, 0, &[11]) as usize; // kFormMainGame
                                                             // kMainGameCivSelectorBuilder, kMainGameLargeCivBuilderAlert
             for k in [5i64, 234] {
@@ -312,10 +310,7 @@ pub fn step(w: &[String], out: &mut Vec<String>) -> bool {
             if e == 0 {
                 out.push("  event: none".into());
             } else {
-                out.push(format!(
-                    "  event -> {}",
-                    h(O::ProcessEventOn, e, &[form(arg(2)) as i64, ctl as i64]) as c_long
-                ));
+                out.push(format!("  event -> {}", h(O::ProcessEventOn, e, &[form(arg(2)) as i64, ctl as i64]) as i32));
             }
         }
         "pick" => {
@@ -359,13 +354,13 @@ pub fn step(w: &[String], out: &mut Vec<String>) -> bool {
             if l == 0 || h(O::IsCivList, l, &[]) == 0 {
                 out.push("  copy: no list".into());
             } else {
-                let result = h(O::CivListCopyData, l, &[]) as c_long;
+                let result = h(O::CivListCopyData, l, &[]) as i32;
                 out.push(format!(
                     "  copy -> {result} points={} hc={} has={} drawn={}",
                     crate::screens::civ_list_state::get(l).copied_points as i64,
                     colour(crate::screens::civ_list_state::get(l).copied_header),
                     h(O::ListCopiedHasSelection, l, &[]),
-                    h(O::ListDrawCount, l, &[]) as c_ulong
+                    h(O::ListDrawCount, l, &[]) as u32
                 ));
             }
         }
@@ -395,7 +390,7 @@ pub fn step(w: &[String], out: &mut Vec<String>) -> bool {
                 stack += &if f == 0 {
                     " null".to_string()
                 } else {
-                    format!(" {}", super::sim_ops::h(super::sim_ops::EeSimDriverSim::FormId, f, &[]) as c_ulong)
+                    format!(" {}", super::sim_ops::h(super::sim_ops::EeSimDriverSim::FormId, f, &[]) as u32)
                 };
             }
             out.push(stack);
@@ -432,14 +427,14 @@ pub fn step(w: &[String], out: &mut Vec<String>) -> bool {
         "file" => {
             let spec = user_spec(arg(2));
             let mut line = format!("  file {}", arg(2));
-            let mut size: c_ulong = 0;
+            let mut size: u32 = 0;
             if crate::gamecpp::db_text::file_open_read(spec) != 0
                 || crate::gamecpp::db_text::file_length(spec, &mut size) != 0
             {
                 line += " missing";
             } else {
                 let mut bytes = vec![0u8; size as usize + 1];
-                let mut read: c_ulong = 0;
+                let mut read: u32 = 0;
                 crate::gamecpp::db_text::file_read(spec, bytes.as_mut_ptr(), size, &mut read);
                 line += &format!(" {read} {}", hexed(&bytes[..read as usize]));
             }
@@ -457,28 +452,24 @@ pub fn step(w: &[String], out: &mut Vec<String>) -> bool {
             let bytes = unhex(arg(3));
             gc::h(gc::O::UsgDelete, spec, &[]);
             gc::h(gc::O::UsgCreate, spec, &[]);
-            let mut written: c_ulong = 0;
+            let mut written: u32 = 0;
             if h(O::SpecOpenWrite, spec, &[]) == 0 {
-                h(
-                    O::SpecWrite,
-                    spec,
-                    &[bytes.as_ptr() as i64, bytes.len() as i64, &mut written as *mut c_ulong as i64],
-                );
+                h(O::SpecWrite, spec, &[bytes.as_ptr() as i64, bytes.len() as i64, &mut written as *mut u32 as i64]);
             }
             crate::gamecpp::gameops_direct::file_close(spec, &[], &[]);
             gc::h(gc::O::FxFileSpecDelete, spec, &[]);
         }
         "save" => {
             let result = x::hsa(O::CivSave, 0, &[(number(arg(3)) != 0) as i64], &word(arg(2)));
-            out.push(format!("  save -> {}", result as c_long));
+            out.push(format!("  save -> {}", result as i32));
         }
         "load" => {
-            let mut name_obj = ee_base::ustring::EeUWideStringObj { rec: ee_base::ustring::ee_uwstring_new() };
+            let mut name_obj = ee_base::ustring::EeUWideStringObj::new();
             let name = &mut name_obj as *mut ee_base::ustring::EeUWideStringObj as usize;
             // `EELoadCivilization(UString(name), EEGetCivilizationDirectory(true), name, list)`
             let mut list = Vec::new();
             let result = load_user_civilization(word(arg(2)).as_bytes(), name, &mut list);
-            let list: Vec<c_ulong> = list.iter().map(|&u| u as c_ulong).collect();
+            let list: Vec<u32> = list.iter().map(|&u| u as u32).collect();
             out.push(format!("  load -> {} {} {}", result, quoted(&ht(O::WideText, name, 0)), upgrades(&list)));
             // SAFETY: freeing our local UWideString
             unsafe { name_obj.free() };
@@ -492,21 +483,17 @@ pub fn step(w: &[String], out: &mut Vec<String>) -> bool {
         }
         "flag" => {
             // cb flag freecam|custom|scenario 0|1: the game's flags the builder reads
-            let on = (number(arg(3)) != 0) as i64;
+            let on = number(arg(3)) != 0;
             match arg(2) {
-                "freecam" => {
-                    crate::gamecpp::globals::set!(gFreeCamera, on != 0);
-                    0
-                }
-                "custom" => {
-                    super::sed_digest::world_options().mAllowCustomCivs = on != 0;
-                    0
-                }
-                _ => {
-                    super::sed_digest::world_options().mIsScenarioGame = on != 0;
-                    0
-                }
-            };
+                "freecam" => crate::gamecpp::globals::set!(gFreeCamera, on),
+                kind => super::sed_digest::with_game_options(|o| {
+                    if kind == "custom" {
+                        o.mAllowCustomCivs = on;
+                    } else {
+                        o.mIsScenarioGame = on;
+                    }
+                }),
+            }
         }
         "close" => {
             h(O::UiPop, 0, &[]);

@@ -16,7 +16,6 @@ use crate::units::uc_anim::*;
 use crate::units::uc_body::*;
 use crate::units::uc_create::*;
 use crate::units::uc_produce::*;
-use std::os::raw::c_long;
 
 // ---- the statements (from 1400; `unit` the citizen or priest)
 /// `unit->mGoalQueues[0].mGoals.size()`
@@ -276,7 +275,7 @@ pub fn play_unit_effect<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64, te
     if s.s(EE_UNITS_UC_HIT_POINTS) <= 0 {
         return;
     }
-    let mut i = s.s(EE_UNITS_UCP_QUEUE0_LEN) as c_long as i64 - 1;
+    let mut i = s.s(EE_UNITS_UCP_QUEUE0_LEN) as i32 as i64 - 1;
     while i >= 0 && !stop {
         let kind = s.b(EE_UNITS_UCP_QUEUE0_KIND, i) & 0xff;
         if kind == 0 || (kind > GOAL_ATTACK_UNIT && kind != GOAL_LOAD_TRANSPORT && kind != GOAL_EXPLORE) {
@@ -330,10 +329,10 @@ pub fn play_unit_effect<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64, te
 /// research finished (at once under instant build); a Bundeswehr technology goes through `EEPlayUnitEffect`.
 pub fn update_citizen<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
     let mut s = S { h: &mut *h, class, unit };
-    let mut timer = s.s(EE_UNITS_UCP_WORK_TIMER) as c_long;
-    let mut step: c_long = 0;
+    let mut timer = s.s(EE_UNITS_UCP_WORK_TIMER) as i32;
+    let mut step: i32 = 0;
     if timer > 0 {
-        step = s.s(EE_UNITS_UC_TICK_MS) as c_long;
+        step = s.s(EE_UNITS_UC_TICK_MS) as i32;
         if step == 0 {
             step = 1;
         }
@@ -346,9 +345,9 @@ pub fn update_citizen<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
             if s.s(EE_UNITS_UC_GOAL_STATE_SELF) != 0 {
                 s.s(EE_UNITS_UCP_GOAL_WORK);
             }
-            timer = s.s(EE_UNITS_UCP_WORK_TIMER) as c_long;
+            timer = s.s(EE_UNITS_UCP_WORK_TIMER) as i32;
             if timer > 0 {
-                let work = s.s(EE_UNITS_UCP_WORK_TIMER) as c_long;
+                let work = s.s(EE_UNITS_UCP_WORK_TIMER) as i32;
                 let value = if work > step.wrapping_neg() { work.wrapping_add(step) } else { 1 };
                 s.b(EE_UNITS_UCP_SET_WORK_TIMER, value as i64);
             }
@@ -358,11 +357,11 @@ pub fn update_citizen<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
     if s.s(EE_UNITS_UCP_CURRENT_RESEARCH) == TECH_NONE {
         return;
     }
-    let mut frame = s.s(EE_UNITS_UC_TICK_MS) as c_long;
+    let mut frame = s.s(EE_UNITS_UC_TICK_MS) as i32;
     if frame == 0 {
         frame = 1;
     }
-    let left = (s.s(EE_UNITS_UC_PRODUCTION_TIME) as c_long).wrapping_sub(frame);
+    let left = (s.s(EE_UNITS_UC_PRODUCTION_TIME) as i32).wrapping_sub(frame);
     // under instant build a due research finishes at once (the original's goto)
     if s.s(EE_UNITS_UC_INSTANT_BUILD) == 0 && left > 0 {
         return;
@@ -601,13 +600,13 @@ pub fn countdown_timer<H: UcHost + UcpRust + ?Sized>(h: &mut H, unit: u64, targe
     } else {
         (crate::units::step::EE_UNITS_STEP_RELOAD, TIMER_RELOAD, STEP_KIND_RELOAD)
     };
-    let before = s.b(EE_UNITS_UCP_TIMER, timer) as c_long;
+    let before = s.b(EE_UNITS_UCP_TIMER, timer) as i32;
     let id = s.s(EE_UNITS_UC_UNIT_ID) as u32;
-    let tick = s.s(EE_UNITS_UC_TICK_MS) as c_long;
+    let tick = s.s(EE_UNITS_UC_TICK_MS) as i32;
     let written = h.countdown(id, unit, which, i64::from(before), i64::from(tick));
     let mut s = S { h: &mut *h, class: 0, unit };
     if let Some(time) = written {
-        s.abc(EE_UNITS_UCP_SET_TIMER, 0, timer, time as c_long as i64);
+        s.abc(EE_UNITS_UCP_SET_TIMER, 0, timer, time as i32 as i64);
     }
     let tick = s.s(EE_UNITS_UC_TICK_MS) as u32;
     let mut words = vec![before as u32, tick, u32::from(written.is_some())];
@@ -636,10 +635,10 @@ pub fn heal_search_timer<H: UcHost + UcpRust + ?Sized>(h: &mut H, unit: u64) {
 /// time.
 pub fn rotting_time<H: UcHost + UcpRust + ?Sized>(h: &mut H, unit: u64) -> i64 {
     let mut s = S { h: &mut *h, class: 0, unit };
-    let before = s.b(EE_UNITS_UCP_TIMER, TIMER_ROTTING) as c_long;
+    let before = s.b(EE_UNITS_UCP_TIMER, TIMER_ROTTING) as i32;
     let id = s.s(EE_UNITS_UC_UNIT_ID) as u32;
-    let tick = s.s(EE_UNITS_UC_TICK_MS) as c_long;
-    let time = h.rotting(id, unit, i64::from(before), i64::from(tick)) as c_long;
+    let tick = s.s(EE_UNITS_UC_TICK_MS) as i32;
+    let time = h.rotting(id, unit, i64::from(before), i64::from(tick)) as i32;
     let mut s = S { h: &mut *h, class: 0, unit };
     s.abc(EE_UNITS_UCP_SET_TIMER, 0, TIMER_ROTTING, i64::from(time));
     let tick = s.s(EE_UNITS_UC_TICK_MS) as u32;
@@ -652,16 +651,16 @@ pub fn rotting_time<H: UcHost + UcpRust + ?Sized>(h: &mut H, unit: u64) -> i64 {
 /// (step.rs); noted as USTM while the capture runs.
 pub fn resources_rotting<H: UcHost + UcpRust + ?Sized>(h: &mut H, unit: u64) {
     let mut s = S { h: &mut *h, class: 0, unit };
-    let before = s.b(EE_UNITS_UCP_TIMER, TIMER_ROTTING) as c_long;
-    let amount_before = s.b(EE_UNITS_UCP_TIMER, TIMER_RESOURCE_AMOUNT) as c_long;
+    let before = s.b(EE_UNITS_UCP_TIMER, TIMER_ROTTING) as i32;
+    let amount_before = s.b(EE_UNITS_UCP_TIMER, TIMER_RESOURCE_AMOUNT) as i32;
     let id = s.s(EE_UNITS_UC_UNIT_ID) as u32;
-    let tick = s.s(EE_UNITS_UC_TICK_MS) as c_long;
+    let tick = s.s(EE_UNITS_UC_TICK_MS) as i32;
     let (time, amount) = h.resources_rotting(id, unit, i64::from(before), i64::from(amount_before), i64::from(tick));
     let mut s = S { h: &mut *h, class: 0, unit };
     if let Some(amount) = amount {
-        s.abc(EE_UNITS_UCP_SET_TIMER, 0, TIMER_RESOURCE_AMOUNT, amount as c_long as i64);
+        s.abc(EE_UNITS_UCP_SET_TIMER, 0, TIMER_RESOURCE_AMOUNT, amount as i32 as i64);
     }
-    s.abc(EE_UNITS_UCP_SET_TIMER, 0, TIMER_ROTTING, time as c_long as i64);
+    s.abc(EE_UNITS_UCP_SET_TIMER, 0, TIMER_ROTTING, time as i32 as i64);
     if s.s(EE_UNITS_UCP_CAPTURE_ACTIVE) == 0 {
         return;
     }
@@ -700,7 +699,7 @@ pub mod game {
     use super::*;
     use std::os::raw::c_void;
 
-    use crate::units::uc_body::game::ee_units_uc_host;
+    use crate::units::uc_body::game::uc_host;
 
     /// The people's host (`ee_units_uc_host`, EEUnitClass.cpp's since units round 14; the plain statements are the views').
     struct GameP;
@@ -717,7 +716,7 @@ pub mod game {
                 return v;
             }
             // SAFETY: the body runs inside the C++ member that handed over its live class and unit
-            unsafe { ee_units_uc_host(op, class as usize as *mut c_void, unit as usize as *mut c_void, a, b, c, f) }
+            uc_host(op, [class, unit, a], [b, c], f)
         }
     }
 
@@ -742,8 +741,7 @@ pub mod game {
             crate::units::step::store_step_resources_rotting(id, object, time, amount, tick_ms)
         }
         fn note_step(&mut self, kind: u32, id: u32, words: &[u32]) {
-            // SAFETY: the words are live for the call
-            unsafe { crate::units::notes::ee_units_note_step(kind, id, words.as_ptr(), words.len() as u32) }
+            crate::units::notes::step(kind, id, words);
         }
     }
 
@@ -752,20 +750,16 @@ pub mod game {
     ///
     /// # Safety
     /// `class` NULL or a live `EEUnitClass`, `unit` a live `EEComplexUnit`, on the simulation thread.
-    pub unsafe fn ee_units_ucp_call(what: i32, class: *mut c_void, unit: *mut c_void, a: u64, b: i64) -> i64 {
+    pub fn ee_units_ucp_call(what: i32, class: *mut c_void, unit: *mut c_void, a: u64, b: i64) -> i64 {
         run(&mut GameP, what, class as usize as u64, unit as usize as u64, a, b)
     }
 
     /// `EECanConvert(priest, target, flag)`: whether the priest can convert the target now; `flag` written when the
     /// decision writes it.
-    ///
-    /// # Safety
-    /// `priest` and `target` are live `EEComplexUnit`s, `flag` a live bool, on the simulation thread.
-    pub unsafe fn ee_units_ucp_can_convert(priest: *mut c_void, target: *mut c_void, flag: *mut bool) -> bool {
+    pub fn ee_units_ucp_can_convert(priest: *mut c_void, target: *mut c_void, flag: &mut bool) -> bool {
         let (result, written) = can_convert(&mut GameP, priest as usize as u64, target as usize as u64);
         if let Some(value) = written {
-            // SAFETY: the caller's flag
-            unsafe { *flag = value };
+            *flag = value;
         }
         result
     }

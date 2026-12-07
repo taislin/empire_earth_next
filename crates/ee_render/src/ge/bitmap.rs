@@ -5,8 +5,6 @@
 //! stay C++; `ComputeRotation` and `ComputeStretchedCoordsAndScale` forward here. The UI draws with them (not the
 //! simulation); the C++'s `f32` order is kept, the scale through `double` as its `(double)` divisor was.
 
-use std::ffi::c_ulong;
-
 use ee_base::math::types::{Ge2DPoint, GeRectangle};
 
 /// Corner order of a bitmap's and a rhombus's vertex array: top left, top right, bottom left, bottom right.
@@ -57,7 +55,6 @@ pub fn rhombus_corners(rectangle: &GeRectangle, rotation: f32) -> Corners {
 
 /// `ComputeStretchedCoordsAndScale`'s result: the texture coordinates per corner (top left, top right, bottom left,
 /// bottom right) and the x and y scale.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Stretch {
     pub uv: [[f32; 2]; 4],
@@ -72,9 +69,9 @@ pub fn stretched_coords(
     texture: &GeRectangle,
     source: &GeRectangle,
     destination: &GeRectangle,
-    width: c_ulong,
-    height: c_ulong,
-    drop: c_ulong,
+    width: u32,
+    height: u32,
+    drop: u32,
 ) -> Stretch {
     let texture_width = (width << drop) as f32;
     let texture_height = (height << drop) as f32;

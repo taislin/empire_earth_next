@@ -25,7 +25,6 @@ pub fn clamp_position(position: Ge2DPoint, bounds: &GeRectangle) -> Ge2DPoint {
 
 /// What `Update`'s move did: the new position (clamped) when the mouse moved, and whether each smallest move
 /// changed (the C++'s debug lines).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxMouseMove {
     pub position: Ge2DPoint,
@@ -36,7 +35,6 @@ pub struct EeGfxMouseMove {
 }
 
 /// The pointer's inputs for `Update`'s move.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxMouseInput {
     pub position: Ge2DPoint,

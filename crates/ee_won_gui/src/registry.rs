@@ -10,13 +10,14 @@
 //! The maps are only looked up, never iterated, so their order is not behaviour; the lock is held for the look-up
 //! alone, never across a call into an object.
 
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
 
 /// A Rust widget object's kind (the module that made it).
 #[repr(u8)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EeWonGuiKind {
     /// inputobj.rs `EeWonInput`
     Input = 1,
@@ -62,14 +63,22 @@ pub enum EeWonGuiKind {
     Splitter,
     /// multiobj.rs `EeWonMRow` (a multi-column row, by its `MultiListItem`)
     MRow,
+    /// browserobj.rs `EeWonBrowser`
+    Browser,
+    /// rootobj.rs `EeWonRoot`
+    Root,
+    /// tabobj.rs `EeWonTabBar`
+    TabBar,
 }
 
 struct Maps {
     by_widget: BTreeMap<(usize, EeWonGuiKind), usize>,
     by_object: BTreeMap<usize, (usize, EeWonGuiKind)>,
+    by_widget_arc: BTreeMap<(usize, EeWonGuiKind), Weak<dyn Any + Send + Sync>>,
 }
 
-static MAPS: Mutex<Maps> = Mutex::new(Maps { by_widget: BTreeMap::new(), by_object: BTreeMap::new() });
+static MAPS: Mutex<Maps> =
+    Mutex::new(Maps { by_widget: BTreeMap::new(), by_object: BTreeMap::new(), by_widget_arc: BTreeMap::new() });
 
 fn maps() -> std::sync::MutexGuard<'static, Maps> {
     MAPS.lock().unwrap_or_else(|e| e.into_inner())
@@ -146,6 +155,89 @@ registered! {
     crate::shell::EeWonShell => Shell,
     crate::splitobj::EeWonSplitter => Splitter,
     crate::multiobj::EeWonMRow => MRow,
+    crate::browserobj::EeWonBrowser => Browser,
+    crate::rootobj::EeWonRoot => Root,
+    crate::tabobj::EeWonTabBar => TabBar,
+}
+
+/// Records a typed `Arc`-backed `object` as `widget`'s object of `T`'s kind (holds a `Weak` back-reference).
+pub(crate) fn register_arc<T: Send + Sync + Registered>(widget: usize, obj: &Arc<T>) {
+    if widget == 0 {
+        return;
+    }
+    let w = Arc::downgrade(obj);
+    let weak: Weak<dyn Any + Send + Sync> = w;
+    maps().by_widget_arc.insert((widget, T::KIND), weak);
+}
+
+/// Forgets `widget`'s typed `Arc`-backed entry of `T`'s kind if it still points to `obj`.
+pub(crate) fn unregister_arc<T: Send + Sync + Registered>(widget: usize, obj: &Arc<T>) {
+    if widget == 0 {
+        return;
+    }
+    let w = Arc::downgrade(obj);
+    let target: Weak<dyn Any + Send + Sync> = w;
+    let mut m = maps();
+    if let Some(cur) = m.by_widget_arc.get(&(widget, T::KIND)) {
+        if Weak::ptr_eq(cur, &target) {
+            m.by_widget_arc.remove(&(widget, T::KIND));
+        }
+    }
+}
+
+/// Whether `widget` currently has a live registered object of `kind` (either legacy handle or typed `Arc`).
+pub(crate) fn has_kind(widget: isize, kind: EeWonGuiKind) -> bool {
+    if widget == 0 {
+        return false;
+    }
+    let m = maps();
+    let key = (widget as usize, kind);
+    if m.by_widget.contains_key(&key) {
+        return true;
+    }
+    m.by_widget_arc.get(&key).is_some_and(|w| w.strong_count() > 0)
+}
+
+/// Looks up `widget`'s typed `Arc`-backed object of `T`'s kind (upgrading its `Weak` back-reference).
+pub fn lookup_arc<T: Send + Sync + Registered>(widget: isize) -> Option<Arc<T>> {
+    let weak = maps().by_widget_arc.get(&(widget as usize, T::KIND))?.clone();
+    weak.upgrade()?.downcast::<T>().ok()
+}
+
+/// Layer dispatch function for an `Arc`-backed widget object.
+pub(crate) type ArcLayerFn<T> = fn(isize, &T, crate::compobj::EeWonCompCall, [isize; 3], &mut bool) -> isize;
+
+/// Registers a typed `Arc`-backed widget object and pushes its game layer in `compkind`.
+pub(crate) fn register_widget<T: Send + Sync + Registered>(widget: usize, obj: &Arc<T>, layer: Option<ArcLayerFn<T>>) {
+    if widget == 0 {
+        return;
+    }
+    register_arc(widget, obj);
+    if let Some(f) = layer {
+        crate::compkind::push_arc_game(widget as isize, obj, f);
+    }
+}
+
+/// Unregisters a typed `Arc`-backed widget object and pops its layer in `compkind`.
+pub(crate) fn unregister_widget<T: Send + Sync + Registered>(widget: usize, obj: &Arc<T>) {
+    if widget == 0 {
+        return;
+    }
+    unregister_arc(widget, obj);
+    crate::compkind::pop_arc_obj(widget as isize, obj);
+}
+
+/// Removes a dead (`strong_count == 0`) `by_widget_arc` entry for `(widget, T::KIND)` (safe to call from `Drop`).
+pub(crate) fn cleanup_dead<T: Registered>(widget: usize) {
+    if widget == 0 {
+        return;
+    }
+    let mut m = maps();
+    if let Some(cur) = m.by_widget_arc.get(&(widget, T::KIND)) {
+        if cur.strong_count() == 0 {
+            m.by_widget_arc.remove(&(widget, T::KIND));
+        }
+    }
 }
 
 /// `widget`'s object of `T`'s kind as a safe handle-table `Arc`.
@@ -172,7 +264,7 @@ pub enum EeWonGuiBase {
 /// In the game, a Rust object's `Base*` op on its widget `comp` answered here: the call the C++ host's case made
 /// through the base class's inline virtual, by construction the same Rust call. `None`: not a base op, not the
 /// game (the drivers' hosts answer their ops), or no object.
-pub fn base_op(
+pub(crate) fn base_op(
     comp: isize,
     base: EeWonGuiBase,
     op: crate::guihost::EeWonGuiOp,
@@ -214,7 +306,7 @@ pub fn base_op(
     let z = |_: isize| 0isize;
     if base == EeWonGuiBase::ScrollArea {
         let pane = |call: P, x: isize| -> Option<isize> {
-            let p = lookup::<EeWonScrollPane>(comp)?;
+            let p = lookup_arc::<EeWonScrollPane>(comp)?;
             Some(p.call(call, x, 0, 0))
         };
         match op {
@@ -239,7 +331,7 @@ pub fn base_op(
     if op == O::BaseHandleEvent {
         return Some(z(k(K::HandleEvent, a)));
     }
-    let ct = lookup::<EeWonContainer>(comp)?;
+    let ct = lookup_arc::<EeWonContainer>(comp)?;
     let r = match op {
         O::BaseSizeChanged => z(ct.call(C::SizeChanged, 0, 0, 0)),
         O::BaseMouseDown => z(ct.call(C::MouseDown, ai, bi, ci)),
@@ -296,9 +388,9 @@ mod tests {
     #[test]
     fn base_ops_are_the_base_classes_calls() {
         use crate::compobj::{ee_won_comp_host_world, EeWonCompCall as K, FORCE_GAME};
-        use crate::ctobj::ee_won_ct_new;
+        use crate::ctobj::ContainerRef;
         use crate::guihost::EeWonGuiOp as O;
-        use crate::paneobj::{ee_won_pane_free, ee_won_pane_new};
+        use crate::paneobj::PaneRef;
         use std::cell::RefCell;
         thread_local! {
             static LOG: RefCell<Vec<(i32, isize, isize, isize)>> = const { RefCell::new(Vec::new()) };
@@ -357,10 +449,10 @@ mod tests {
         // a component op Component's base never had
         assert!(base_op(w, EeWonGuiBase::Component, O::BaseMouseDown, 1, 2, 3).is_none());
         // Container::X() and ScrollArea's: the container's and the pane's calls
-        let ct = ee_won_ct_new(w as *mut c_void, Some(rec), false);
-        let pane = ee_won_pane_new(w as *mut c_void, Some(rec));
-        let ct2 = ee_won_ct_new((w + 2048) as *mut c_void, Some(rec), false);
-        let pane2 = ee_won_pane_new((w + 2048) as *mut c_void, Some(rec));
+        let ct = ContainerRef::new(w as *mut c_void, Some(rec), false);
+        let pane = PaneRef::new(w as *mut c_void, Some(rec));
+        let ct2 = ContainerRef::new((w + 2048) as *mut c_void, Some(rec), false);
+        let pane2 = PaneRef::new((w + 2048) as *mut c_void, Some(rec));
         use crate::ctobj::EeWonCtCall as C;
         use crate::paneobj::EeWonPaneCall as P;
         // (AddedToParent is Component's own in Rust since round 38, which reads the parent the stand-in world has not:
@@ -385,7 +477,7 @@ mod tests {
                 }
                 let r = base_op(w, base, op, x, y, z).expect("answered");
                 let got = take();
-                let r2 = crate::ctobj::ct_call(ct2, call, x, y, z);
+                let r2 = crate::ctobj::ct_call(ct2.id(), call, x, y, z);
                 let want: Vec<_> = take();
                 assert_eq!(got, want, "{op:?}");
                 let bool_op = matches!(op, O::BaseMouseWheel | O::BaseKeyDown | O::BaseKeyChar);
@@ -401,12 +493,14 @@ mod tests {
         // (AdjustPosition needs a scroller the stand-in world has not: the LAN game and the tour run it)
         assert_eq!(base_op(w, EeWonGuiBase::ScrollArea, O::BaseSizeChanged, 0, 0, 0), Some(0));
         let got = take();
-        crate::paneobj::ee_won_pane_call(pane2, P::SizeChanged, 0, 0, 0);
+        pane2.call(P::SizeChanged, 0, 0, 0);
         assert_eq!(got, take());
-        ee_won_pane_free(pane);
-        ee_won_pane_free(pane2);
-        crate::ctobj::ct_free(ct);
-        crate::ctobj::ct_free(ct2);
+        drop(pane);
+        drop(pane2);
+        ct.destroy();
+        ct2.destroy();
+        drop(ct);
+        drop(ct2);
         ee_won_comp_host_world(None);
         FORCE_GAME.with(|f| f.set(false));
     }

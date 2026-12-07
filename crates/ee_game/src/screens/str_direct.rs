@@ -22,8 +22,7 @@
 #![allow(clippy::unnecessary_cast)]
 #![cfg_attr(test, allow(dead_code))]
 
-use core::ffi::{c_char, c_long, c_void};
-use core::ptr::addr_of_mut;
+use core::ffi::{c_char, c_void};
 
 use ee_base::string_ids::{
     IDS_CAMPAIGN_HAS_SCENARIO_WHICH_DIFFERS, IDS_CAMPAIGN_IN_PROGRESS_OF_COMPLETED,
@@ -49,7 +48,7 @@ use crate::screens::scratch::{ee_screens_scratch, EeScreensScratch as S};
 // ---- the helpers
 
 /// `EEScratchMake<UWideString>`: a default string's handle in the slot's fresh memory.
-unsafe extern "C" fn make_wide(at: *mut c_void) {
+unsafe fn make_wide(at: *mut c_void) {
     // SAFETY: the slot's memory, sized and aligned for a handle
     unsafe { *(at as *mut *mut EeUWideString) = ee_uwstring_new() };
 }
@@ -150,9 +149,9 @@ unsafe extern "C" fn assign_text(target: *mut c_void, text: *const c_char) {
 }
 
 /// `gResource->GetString(id, x)`: kErrorOK, or the native error for a missing id (`x` untouched).
-fn get_string(id: c_long, w: *mut EeUWideString) -> c_long {
+fn get_string(id: i32, w: *mut EeUWideString) -> i32 {
     if w.is_null() {
-        return ee_base::lle_enums::ESError::kErrorNativeError as c_long;
+        return ee_base::lle_enums::ESError::kErrorNativeError as i32;
     }
     // SAFETY: a live record, assigned by `assign_text`
     unsafe { ee_util_resource_string_get(id as u16, assign_text, w as *mut c_void) }
@@ -175,7 +174,7 @@ pub(crate) fn assign_shim_text(w: *mut EeUWideString, t: EeScreensShimText) {
     let text = shim_c_text(t);
     // SAFETY: a live record; the temporary is this call's own
     unsafe {
-        let temp = ee_uwstring_new_text(text.as_ptr() as *const c_char);
+        let temp = ee_uwstring_new_text(text.as_ptr().cast::<c_char>());
         ee_uwstring_assign(w, temp);
         ee_uwstring_delete(temp);
     }
@@ -203,11 +202,11 @@ pub(crate) fn cem_kept_clear() {
 }
 /// `gResource->GetString(id, EEScratch<UWideString>(kScratchCampaignEditorKept))`.
 pub(crate) fn cem_string(id: u32) -> u32 {
-    get_string(id as c_long, scratch(S::kScratchCampaignEditorKept)) as u32
+    get_string(id as i32, scratch(S::kScratchCampaignEditorKept)) as u32
 }
 /// `gResource->GetString(IDS_CAMPAIGN_HAS_SCENARIO_WHICH_DIFFERS, EEScratch<UWideString>(kScratchCEMFormat))`.
 pub(crate) fn cem_differs_format() {
-    get_string(IDS_CAMPAIGN_HAS_SCENARIO_WHICH_DIFFERS as c_long, scratch(S::kScratchCEMFormat));
+    get_string(IDS_CAMPAIGN_HAS_SCENARIO_WHICH_DIFFERS as i32, scratch(S::kScratchCEMFormat));
 }
 /// `EEShimOut(out, EEScratch<UWideString>(kScratchCampaignEditorKept))`.
 pub(crate) fn cem_kept(o: EeScreensShimOut) {
@@ -215,15 +214,15 @@ pub(crate) fn cem_kept(o: EeScreensShimOut) {
 }
 /// `EEShimOut(out, gScenarioExtension)`.
 pub(crate) fn cem_scenario_extension(o: EeScreensShimOut) {
-    out_ustring(o, g_ustring(addr_of_mut!(gobj::gScenarioExtension).cast()));
+    out_ustring(o, g_ustring(gobj::gScenarioExtension.as_mut_ptr().cast()));
 }
 /// `EEShimOut(out, gCampaignExtension)`.
 pub(crate) fn cem_campaign_extension(o: EeScreensShimOut) {
-    out_ustring(o, g_ustring(addr_of_mut!(gobj::gCampaignExtension).cast()));
+    out_ustring(o, g_ustring(gobj::gCampaignExtension.as_mut_ptr().cast()));
 }
 /// `EEShimOut(out, gU52A280)`.
 pub(crate) fn scenario_prefix(o: EeScreensShimOut) {
-    out_wide(o, g_wide(addr_of_mut!(gobj::gU52A280).cast()));
+    out_wide(o, g_wide(gobj::gU52A280.as_mut_ptr().cast()));
 }
 /// `EEShimOut(out, gScenarioExtension)`.
 pub(crate) fn scenario_extension(o: EeScreensShimOut) {
@@ -235,7 +234,7 @@ pub(crate) fn campaign_extension(o: EeScreensShimOut) {
 }
 /// `EEShimOut(out, gSavedGameExtension)`.
 pub(crate) fn saved_game_extension(o: EeScreensShimOut) {
-    out_ustring(o, g_ustring(addr_of_mut!(gobj::gSavedGameExtension).cast()));
+    out_ustring(o, g_ustring(gobj::gSavedGameExtension.as_mut_ptr().cast()));
 }
 /// `EEScratch<UWideString>(kScratchCampaignError) = UWideString()`.
 pub(crate) fn campaign_error_reset() {
@@ -260,38 +259,38 @@ pub(crate) fn gt_player_name(o: EeScreensShimOut) {
 }
 /// `EEShimOut(out, UWideString(gCampaignAOCRoman))`.
 pub(crate) fn gt_campaign_roman(o: EeScreensShimOut) {
-    out_wide(o, g_wide(addr_of_mut!(gobj::gCampaignAOCRoman).cast()));
+    out_wide(o, g_wide(gobj::gCampaignAOCRoman.as_mut_ptr().cast()));
 }
 /// `EEShimOut(out, UWideString(gCampaignAOCPacific))`.
 pub(crate) fn gt_campaign_pacific(o: EeScreensShimOut) {
-    out_wide(o, g_wide(addr_of_mut!(gobj::gCampaignAOCPacific).cast()));
+    out_wide(o, g_wide(gobj::gCampaignAOCPacific.as_mut_ptr().cast()));
 }
 /// `EEShimOut(out, UWideString(gCampaignAOCAsian))`.
 pub(crate) fn gt_campaign_asian(o: EeScreensShimOut) {
-    out_wide(o, g_wide(addr_of_mut!(gobj::gCampaignAOCAsian).cast()));
+    out_wide(o, g_wide(gobj::gCampaignAOCAsian.as_mut_ptr().cast()));
 }
 /// `EEShimOut(out, UWideString(gCampaignEELearning))`.
 pub(crate) fn gt_campaign_learning(o: EeScreensShimOut) {
-    out_wide(o, g_wide(addr_of_mut!(gobj::gCampaignEELearning).cast()));
+    out_wide(o, g_wide(gobj::gCampaignEELearning.as_mut_ptr().cast()));
 }
 /// `EEShimOut(out, UWideString(gSavedGameExtension))`.
 pub(crate) fn gt_saved_game_extension(o: EeScreensShimOut) {
     // SAFETY: a live record (or NULL)
-    out_wide_of_text(o, unsafe { ee_ustring_text(g_ustring(addr_of_mut!(gobj::gSavedGameExtension).cast())) });
+    out_wide_of_text(o, unsafe { ee_ustring_text(g_ustring(gobj::gSavedGameExtension.as_mut_ptr().cast())) });
 }
 /// `EEShimOut(out, UWideString(gScenarioExtension))`.
 pub(crate) fn gt_scenario_extension(o: EeScreensShimOut) {
     // SAFETY: as gt_saved_game_extension
-    out_wide_of_text(o, unsafe { ee_ustring_text(g_ustring(addr_of_mut!(gobj::gScenarioExtension).cast())) });
+    out_wide_of_text(o, unsafe { ee_ustring_text(g_ustring(gobj::gScenarioExtension.as_mut_ptr().cast())) });
 }
 /// `EEShimOut(out, UWideString(gCampaignExtension))`.
 pub(crate) fn gt_campaign_extension(o: EeScreensShimOut) {
     // SAFETY: as gt_saved_game_extension
-    out_wide_of_text(o, unsafe { ee_ustring_text(g_ustring(addr_of_mut!(gobj::gCampaignExtension).cast())) });
+    out_wide_of_text(o, unsafe { ee_ustring_text(g_ustring(gobj::gCampaignExtension.as_mut_ptr().cast())) });
 }
 /// `EEShimOut(out, UWideString(gU530BC8))`.
 pub(crate) fn gt_u530bc8(o: EeScreensShimOut) {
-    out_wide(o, g_wide(addr_of_mut!(gobj::gU530BC8).cast()));
+    out_wide(o, g_wide(gobj::gU530BC8.as_mut_ptr().cast()));
 }
 /// `EEShimOut(out, EEScratch<UWideString>(kScratchCampaignError))`.
 pub(crate) fn gt_campaign_error(o: EeScreensShimOut) {
@@ -321,10 +320,10 @@ pub(crate) fn tp_pgs_file_name(t: EeScreensShimText) {
     let text = shim_c_text(t);
     // SAFETY: live records; the temporaries are this call's own
     unsafe {
-        let extension = ee_ustring_text(g_ustring(addr_of_mut!(gobj::gCampaignExtension).cast()));
+        let extension = ee_ustring_text(g_ustring(gobj::gCampaignExtension.as_mut_ptr().cast()));
         let extension = if extension.is_null() { c"".as_ptr() } else { extension };
         let prefix = ee_uwstring_new_text(c"Campaigns\\".as_ptr());
-        let name = ee_uwstring_new_text(text.as_ptr() as *const c_char);
+        let name = ee_uwstring_new_text(text.as_ptr().cast::<c_char>());
         let first = ee_uwstring_blank();
         ee_uwstring_concat(
             first,
@@ -333,7 +332,7 @@ pub(crate) fn tp_pgs_file_name(t: EeScreensShimText) {
             ee_uwstring_text(name),
         );
         let whole = ee_uwstring_blank();
-        let extension_length = core::ffi::CStr::from_ptr(extension).to_bytes().len() as core::ffi::c_ulong;
+        let extension_length = core::ffi::CStr::from_ptr(extension).to_bytes().len() as u32;
         ee_uwstring_concat(whole, ee_uwstring_length(first) + extension_length + 1, first, extension);
         ee_uwstring_assign(scratch(S::kScratchPgsFileName), whole);
         ee_uwstring_delete(whole);
@@ -349,13 +348,13 @@ pub(crate) fn tp_pgs_error_clear() {
 /// `if (!reference || gResource->GetString(id, translated) != kErrorOK) translated = EEShimText(text)`.
 pub(crate) fn uh_translate(t: EeScreensShimText, id: u32, reference: bool) {
     let w = scratch(S::kScratchCampaignEditorTranslated);
-    if !reference || get_string(id as c_long, w) != ee_base::lle_enums::ESError::kErrorOK as c_long {
+    if !reference || get_string(id as i32, w) != ee_base::lle_enums::ESError::kErrorOK as i32 {
         assign_shim_text(w, t);
     }
 }
 /// `gResource->GetString(IDS_CAMPAIGN_IN_PROGRESS_OF_COMPLETED, EEScratch<UWideString>(kScratchTextFormat))`.
 pub(crate) fn tt_cs_progress_format() {
-    get_string(IDS_CAMPAIGN_IN_PROGRESS_OF_COMPLETED as c_long, scratch(S::kScratchTextFormat));
+    get_string(IDS_CAMPAIGN_IN_PROGRESS_OF_COMPLETED as i32, scratch(S::kScratchTextFormat));
 }
 /// `EEShimOut(out, EEScratch<UWideString>(kScratchTextOut))`.
 pub(crate) fn tt_text_out(o: EeScreensShimOut) {
@@ -398,7 +397,7 @@ pub(crate) fn upx_out_bytes(call: usize, a: i64, b: i64) {
         if b <= 0 || a == 0 { &[] } else { unsafe { core::slice::from_raw_parts(a as *const u8, b as usize) } };
     let text = direct::c_text(bytes);
     // SAFETY: a live record, a C string
-    unsafe { ee_uwstring_append(out, text.as_ptr() as *const c_char) };
+    unsafe { ee_uwstring_append(out, text.as_ptr().cast::<c_char>()) };
 }
 /// `static_cast<UWideString*>(UPX_CALL.mOut)->GetLength()`.
 pub(crate) fn upx_out_length(call: usize, _a: i64, _b: i64) -> i64 {
@@ -426,19 +425,19 @@ pub(crate) fn pt_name_clear() {
 }
 /// `gResource->GetString(IDS_LEFT_RIGHT_CLICK_TO_CANCEL_RESEARCH, EEScratch<UWideString>(kScratchPTFormat))`.
 pub(crate) fn pt_format_research() {
-    get_string(IDS_LEFT_RIGHT_CLICK_TO_CANCEL_RESEARCH as c_long, scratch(S::kScratchPTFormat));
+    get_string(IDS_LEFT_RIGHT_CLICK_TO_CANCEL_RESEARCH as i32, scratch(S::kScratchPTFormat));
 }
 /// `gResource->GetString(IDS_LEFT_RIGHT_CLICK_TO_CANCEL_IMPROVEMENT, EEScratch<UWideString>(kScratchPTFormat))`.
 pub(crate) fn pt_format_improvement() {
-    get_string(IDS_LEFT_RIGHT_CLICK_TO_CANCEL_IMPROVEMENT as c_long, scratch(S::kScratchPTFormat));
+    get_string(IDS_LEFT_RIGHT_CLICK_TO_CANCEL_IMPROVEMENT as i32, scratch(S::kScratchPTFormat));
 }
 /// `gResource->GetString(ids, EEScratch<UWideString>(kScratchDialogText))`.
 pub(crate) fn dlg_text_load(ids: u32) {
-    get_string(ids as c_long, scratch(S::kScratchDialogText));
+    get_string(ids as i32, scratch(S::kScratchDialogText));
 }
 /// `gResource->GetString(IDS_TIME_LEFT_UNTIL_WINS_WONDER_VICTORY, EEScratch<UWideString>(kScratchMFFormat))`.
 pub(crate) fn mf_wonder_format() {
-    get_string(IDS_TIME_LEFT_UNTIL_WINS_WONDER_VICTORY as c_long, scratch(S::kScratchMFFormat));
+    get_string(IDS_TIME_LEFT_UNTIL_WINS_WONDER_VICTORY as i32, scratch(S::kScratchMFFormat));
 }
 /// `EEScratch<UWideString>(kScratchSBSuffix) = UWideString()`.
 pub(crate) fn sb_suffix_clear() {
@@ -446,11 +445,11 @@ pub(crate) fn sb_suffix_clear() {
 }
 /// `gResource->GetString(IDS_MSG_LOCKED, EEScratch<UWideString>(kScratchSBSuffix))`.
 pub(crate) fn sb_suffix_locked() {
-    get_string(IDS_MSG_LOCKED as c_long, scratch(S::kScratchSBSuffix));
+    get_string(IDS_MSG_LOCKED as i32, scratch(S::kScratchSBSuffix));
 }
 /// `gResource->GetString(IDS_MSG_UNLOCKED, EEScratch<UWideString>(kScratchSBSuffix))`.
 pub(crate) fn sb_suffix_unlocked() {
-    get_string(IDS_MSG_UNLOCKED as c_long, scratch(S::kScratchSBSuffix));
+    get_string(IDS_MSG_UNLOCKED as i32, scratch(S::kScratchSBSuffix));
 }
 /// `EEScratch<UWideString>(kScratchSBTString) = UWideString()`.
 pub(crate) fn sbt_string_clear() {
@@ -458,7 +457,7 @@ pub(crate) fn sbt_string_clear() {
 }
 /// `gResource->GetString(id, EEScratch<UWideString>(kScratchSBTString))` (the id a `long`).
 pub(crate) fn sbt_string_load(id: i64) {
-    get_string(id as c_long, scratch(S::kScratchSBTString));
+    get_string(id as i32, scratch(S::kScratchSBTString));
 }
 /// `gGamePreferences.mSettings.mWonNetPassword = UString("")`: the temporary made, assigned, freed.
 pub(crate) fn won_password_clear() {
@@ -479,14 +478,14 @@ pub(crate) fn sh_text_trim4() {
 }
 /// `gResource->GetString((unsigned long)id, EEScratch<UWideString>(kScratchShFormat))`.
 pub(crate) fn sh_numbered_format(id: i64) {
-    get_string(id as core::ffi::c_ulong as c_long, scratch(S::kScratchShFormat));
+    get_string(id as u32 as i32, scratch(S::kScratchShFormat));
 }
 
 // ---- EECivilizationBuilder.cpp's
 
 /// `gResource->GetString(id, EEScratch<UWideString>(kScratchCBString))`.
 pub(crate) fn cbh_string_load(id: u32) -> i32 {
-    get_string(id as c_long, scratch(S::kScratchCBString)) as i32
+    get_string(id as i32, scratch(S::kScratchCBString)) as i32
 }
 /// `EEShimOut(out, EEScratch<UWideString>(kScratchCBString))`.
 pub(crate) fn cbh_string_out(o: EeScreensShimOut) {
@@ -494,11 +493,11 @@ pub(crate) fn cbh_string_out(o: EeScreensShimOut) {
 }
 /// `gResource->GetString(IDS_FORMAT_PERCENT_6_2G, EEScratch<UWideString>(kScratchCBFormat))`.
 pub(crate) fn cbh_format_percent() {
-    get_string(IDS_FORMAT_PERCENT_6_2G as c_long, scratch(S::kScratchCBFormat));
+    get_string(IDS_FORMAT_PERCENT_6_2G as i32, scratch(S::kScratchCBFormat));
 }
 /// `gResource->GetString(IDS_FILE_NAME_YOU_SPECIFIED_IS_RESERVED, EEScratch<UWideString>(kScratchCBFormat))`.
 pub(crate) fn cbh_format_reserved() {
-    get_string(IDS_FILE_NAME_YOU_SPECIFIED_IS_RESERVED as c_long, scratch(S::kScratchCBFormat));
+    get_string(IDS_FILE_NAME_YOU_SPECIFIED_IS_RESERVED as i32, scratch(S::kScratchCBFormat));
 }
 /// `EEScratch<UWideString>(kScratchCBString) = UWideString()`.
 pub(crate) fn cbh_string_clear() {
@@ -519,7 +518,7 @@ pub(crate) fn civc_name_length() -> u32 {
 }
 /// `gResource->GetString(IDS_PLAYER_HAS_CIVILIZATION_NAMED_WHICH, EEScratch<UWideString>(kScratchCFFormat))`.
 pub(crate) fn civf_refuse_format() {
-    get_string(IDS_PLAYER_HAS_CIVILIZATION_NAMED_WHICH as c_long, scratch(S::kScratchCFFormat));
+    get_string(IDS_PLAYER_HAS_CIVILIZATION_NAMED_WHICH as i32, scratch(S::kScratchCFFormat));
 }
 /// `EEScratch<UWideString>(kScratchCFFormat) = UWideString()`.
 pub(crate) fn civf_strings_clear() {
@@ -569,7 +568,7 @@ pub(crate) fn civf_upgrade_count(ctx: usize) -> usize {
 /// `gResource->GetString((long)id, ctx->mName)`.
 pub(crate) fn civf_name_string(ctx: usize, id: i64) {
     // SAFETY: the host's live context
-    get_string(id as c_long, unsafe { civf_context(ctx) }.name.rec);
+    get_string(id as i32, unsafe { civf_context(ctx) }.name.rec);
 }
 /// `*(UWideString*)name = EEShimText(text)`.
 pub(crate) fn civl_set_name(name: usize, t: EeScreensShimText) {
@@ -583,17 +582,17 @@ pub(crate) fn civl_set_name(name: usize, t: EeScreensShimText) {
 use ee_base::fs::path_obj::{list_names_of, EeFsNameList};
 
 /// `EEScratch<...>(slot)` as a name list (the zeros: empty).
-#[allow(clippy::mut_from_ref)]
-fn names(slot: S) -> &'static mut EeFsNameList {
+fn with_names<R>(slot: S, f: impl FnOnce(&mut EeFsNameList) -> R) -> R {
     // SAFETY: the slot holds a name list (zeroed until listed into); the screens' thread owns it
-    unsafe {
+    let list = unsafe {
         &mut *(ee_screens_scratch(
             slot,
             core::mem::size_of::<EeFsNameList>(),
             core::mem::align_of::<EeFsNameList>(),
             None,
         ) as *mut EeFsNameList)
-    }
+    };
+    f(list)
 }
 
 /// `EEScratch<FSPath*[count]>(slot)[index]`.
@@ -618,32 +617,34 @@ fn list_with_extension(path: *const c_void, extension: *mut c_void, list: S) {
     pattern.extend_from_slice(ext.to_bytes());
     pattern.push(0);
     // SAFETY: the slot's live C++ path, a C string
-    unsafe { list_names_of(path, pattern.as_ptr() as *const c_char, names(list)) };
+    with_names(list, |n| unsafe { list_names_of(path, pattern.as_ptr().cast::<c_char>(), n) });
 }
 
 /// `EEShimOut(out, list[index])`: the name up to its terminator.
 fn out_name(o: EeScreensShimOut, list: S, index: u32) {
-    let n = &names(list).names()[index as usize];
-    out_bytes(o, n.as_ptr(), n.as_bytes().len());
+    with_names(list, |n| {
+        let s = &n.names()[index as usize];
+        out_bytes(o, s.as_ptr(), s.as_bytes().len());
+    });
 }
 
 /// `EEScratch<std::set<UString>>(kScratchCampaignEditorFiles).clear()`.
 pub(crate) fn cem_files_clear() {
-    names(S::kScratchCampaignEditorFiles).clear();
+    with_names(S::kScratchCampaignEditorFiles, |n| n.clear());
 }
 /// `EEScratch<FSPath*[2]>(kScratchCampaignEditorPaths)[1]->ListFiles(UString("*") + gScenarioExtension, files)`.
 pub(crate) fn cem_list_scenario_files() {
     let path = path_slot(S::kScratchCampaignEditorPaths, 2, 1);
-    list_with_extension(path, addr_of_mut!(gobj::gScenarioExtension).cast(), S::kScratchCampaignEditorFiles);
+    list_with_extension(path, gobj::gScenarioExtension.as_mut_ptr().cast(), S::kScratchCampaignEditorFiles);
 }
 /// `EEScratch<FSPath*[2]>(kScratchCampaignEditorPaths)[0]->ListFiles(UString("*") + gCampaignExtension, files)`.
 pub(crate) fn cem_list_campaign_files() {
     let path = path_slot(S::kScratchCampaignEditorPaths, 2, 0);
-    list_with_extension(path, addr_of_mut!(gobj::gCampaignExtension).cast(), S::kScratchCampaignEditorFiles);
+    list_with_extension(path, gobj::gCampaignExtension.as_mut_ptr().cast(), S::kScratchCampaignEditorFiles);
 }
 /// The files listed: their count.
 pub(crate) fn cem_file_count() -> u32 {
-    names(S::kScratchCampaignEditorFiles).names().len() as u32
+    with_names(S::kScratchCampaignEditorFiles, |n| n.names().len() as u32)
 }
 /// `EEShimOut(out, files[index])`.
 pub(crate) fn cem_file_name(index: u32, o: EeScreensShimOut) {
@@ -652,16 +653,16 @@ pub(crate) fn cem_file_name(index: u32, o: EeScreensShimOut) {
 
 /// `EEScratch<std::set<UString>>(kScratchTextFiles).clear()`.
 pub(crate) fn tt_cf_files_clear() {
-    names(S::kScratchTextFiles).clear();
+    with_names(S::kScratchTextFiles, |n| n.clear());
 }
 /// `EEScratch<FSPath*>(kScratchTextPath)->ListFiles(UString("*") + gCampaignExtension, files)`.
 pub(crate) fn tt_cf_list_campaigns() {
     let path = path_slot(S::kScratchTextPath, 1, 0);
-    list_with_extension(path, addr_of_mut!(gobj::gCampaignExtension).cast(), S::kScratchTextFiles);
+    list_with_extension(path, gobj::gCampaignExtension.as_mut_ptr().cast(), S::kScratchTextFiles);
 }
 /// The files listed: their count.
 pub(crate) fn tt_lines_count() -> u32 {
-    names(S::kScratchTextFiles).names().len() as u32
+    with_names(S::kScratchTextFiles, |n| n.names().len() as u32)
 }
 /// `EEShimOut(out, files[index])`.
 pub(crate) fn tt_line(index: u32, o: EeScreensShimOut) {
@@ -670,22 +671,24 @@ pub(crate) fn tt_line(index: u32, o: EeScreensShimOut) {
 
 /// `EEScratch<std::set<UString>>(kScratchShFiles).clear()`.
 pub(crate) fn sh_files_clear() {
-    names(S::kScratchShFiles).clear();
+    with_names(S::kScratchShFiles, |n| n.clear());
 }
 /// `((FSPath*)path)->ListFiles(UString((const char*)pattern), files)`.
 pub(crate) fn sh_files_list(path: usize, pattern: usize) {
     // SAFETY: a live C++ path, a C string
-    unsafe { list_names_of(path as *const c_void, pattern as *const c_char, names(S::kScratchShFiles)) };
+    with_names(S::kScratchShFiles, |n| unsafe { list_names_of(path as *const c_void, pattern as *const c_char, n) });
 }
 /// The files listed: their count.
 pub(crate) fn sh_files_count() -> u32 {
-    names(S::kScratchShFiles).names().len() as u32
+    with_names(S::kScratchShFiles, |n| n.names().len() as u32)
 }
 /// `EEScratch<UWideString>(kScratchShText) = files[index]`.
 pub(crate) fn sh_text_from_file(index: u32) {
-    let n = names(S::kScratchShFiles).names()[index as usize].as_ptr();
-    // SAFETY: a live record, a C string
-    unsafe { ee_uwstring_assign_text(scratch(S::kScratchShText), n) };
+    with_names(S::kScratchShFiles, |n| {
+        let s = n.names()[index as usize].as_ptr();
+        // SAFETY: a live record, a C string
+        unsafe { ee_uwstring_assign_text(scratch(S::kScratchShText), s) };
+    });
 }
 
 // ---- the campaign editor's lines (LLE/UI round 7): EEScratch<std::vector<UWideString>>(kScratchCELines), cleared,
@@ -711,11 +714,9 @@ pub(crate) fn tp_ce_lines_add(t: EeScreensShimText) {
 }
 /// `static_cast<UIListBox<UWideString>*>(F(form)->GetControl(control))->AppendStringArray(lines)`.
 pub(crate) fn tp_ce_lines_append(form: usize, control: u32) {
-    let list = direct::find(direct::Kind::List, direct::control(form as direct::Cpp, control as core::ffi::c_ulong))
-        as *const ee_ui::listobj::EeUiList;
-    if list.is_null() {
+    let Some(list) = direct::list(direct::control(form as direct::Cpp, control as u32)) else {
         return;
-    }
+    };
     let lines = ce_lines();
     // the lines as UWideStrings (handles), copied in by the list, then freed
     let strings: Vec<*mut EeUWideString> = lines
@@ -724,14 +725,14 @@ pub(crate) fn tp_ce_lines_append(form: usize, control: u32) {
             let mut z = l.clone();
             z.push(0);
             // SAFETY: a C string
-            unsafe { ee_uwstring_new_text(z.as_ptr() as *const c_char) }
+            unsafe { ee_uwstring_new_text(z.as_ptr().cast::<c_char>()) }
         })
         .collect();
     // SAFETY: a live list of UWideStrings; the handles are live UWideStrings
     unsafe {
         ee_ui::listobj::ee_ui_list_append_n(
-            list,
-            strings.as_ptr() as *const c_void,
+            &list,
+            strings.as_ptr().cast::<c_void>(),
             strings.len(),
             core::mem::size_of::<*mut EeUWideString>(),
         );
@@ -923,7 +924,7 @@ fn print_into(out: *mut EeUWideString, format: *const EeUWideString, args: &[Pri
     let mut text = c_print(wide_bytes(format), args);
     text.push(0);
     // SAFETY: a live record, a C string
-    unsafe { ee_uwstring_assign_text(out, text.as_ptr() as *const c_char) };
+    unsafe { ee_uwstring_assign_text(out, text.as_ptr().cast::<c_char>()) };
 }
 
 /// `sprintf(*EEScratch<UWideString*>(kScratchPortraitHelp), EEScratch<UWideString>(kScratchPTFormat),

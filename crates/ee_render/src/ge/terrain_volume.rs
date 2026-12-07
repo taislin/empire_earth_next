@@ -12,7 +12,6 @@
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong differ per target
 
 use std::collections::BTreeMap;
-use std::ffi::{c_long, c_ulong};
 
 use crate::ge::terrain::GeTmRow;
 use ee_base::math::hull;
@@ -22,7 +21,7 @@ use ee_base::math::types::{Ge3DLine, Ge3DPoint, GeVector};
 pub type Point2 = (f32, f32);
 
 /// `U2DPoint::GetSide(start, end)` of `float` points (`hull::side`).
-pub fn side(p: &Point2, start: &Point2, end: &Point2) -> c_long {
+pub fn side(p: &Point2, start: &Point2, end: &Point2) -> i32 {
     hull::side(p, start, end)
 }
 
@@ -33,13 +32,13 @@ pub fn convex_hull(points: &[Point2]) -> Vec<Point2> {
 }
 
 /// `U2DConvexHull<float>::AddScanLine` (`hull::add_scan_line`).
-pub fn add_scan_line(edge: &Ge3DLine, rows: &mut BTreeMap<c_long, (c_long, c_long)>) {
+pub fn add_scan_line(edge: &Ge3DLine, rows: &mut BTreeMap<i32, (i32, i32)>) {
     hull::add_scan_line(edge, rows)
 }
 
 /// `U2DConvexHull<float>::GetScanLines`: the rows under the outline, row -> (first x, last x); each edge from its
 /// point along the `float` difference to the next.
-pub fn scan_lines(outline: &[Point2]) -> BTreeMap<c_long, (c_long, c_long)> {
+pub fn scan_lines(outline: &[Point2]) -> BTreeMap<i32, (i32, i32)> {
     let count = outline.len();
     hull::scan_lines_by(count, |i| {
         let start = outline[i];
@@ -52,20 +51,17 @@ pub fn scan_lines(outline: &[Point2]) -> BTreeMap<c_long, (c_long, c_long)> {
 }
 
 /// A visible tile row: y, first x, last x.
-pub type TileRow = (c_long, c_long, c_long);
+pub type TileRow = (i32, i32, i32);
 
 /// `GetTileRowsInVolume` over a mesh's tile rows (start, count): the rows the hull covers, clipped to the map, and
 /// their bounding box as (min x, min y), (max x, max y) (`0x7fffffff` and `0x80000000` when there is none).
-pub fn tile_rows_in_volume(
-    volume: &[Ge3DPoint],
-    tile_rows: &[(c_ulong, c_ulong)],
-) -> (Vec<TileRow>, (c_long, c_long), (c_long, c_long)) {
+pub fn tile_rows_in_volume(volume: &[Ge3DPoint], tile_rows: &[(u32, u32)]) -> (Vec<TileRow>, (i32, i32), (i32, i32)) {
     let points: Vec<Point2> = volume.iter().map(|p| (p.x, p.y)).collect();
     let rows = scan_lines(&convex_hull(&points));
-    let row_count = tile_rows.len() as c_long;
+    let row_count = tile_rows.len() as i32;
     let mut out = Vec::new();
-    let (mut min_x, mut min_y) = (0x7fff_ffff as c_long, 0x7fff_ffff as c_long);
-    let (mut max_x, mut max_y) = (i32::MIN as c_long, i32::MIN as c_long);
+    let (mut min_x, mut min_y) = (0x7fff_ffff as i32, 0x7fff_ffff as i32);
+    let (mut max_x, mut max_y) = (i32::MIN as i32, i32::MIN as i32);
     for (&y, &(first, last)) in &rows {
         if y >= row_count {
             break;
@@ -74,11 +70,11 @@ pub fn tile_rows_in_volume(
             continue;
         }
         let (start, count) = tile_rows[y as usize];
-        let row_start = start as c_long;
+        let row_start = start as i32;
         if last < row_start {
             continue;
         }
-        let row_end = row_start.wrapping_add(count as c_long).wrapping_sub(1);
+        let row_end = row_start.wrapping_add(count as i32).wrapping_sub(1);
         if first > row_end {
             continue;
         }
@@ -93,21 +89,12 @@ pub fn tile_rows_in_volume(
     (out, (min_x, min_y), (max_x, max_y))
 }
 
-/// `tile_rows_in_volume` over the C++ rows in place.
-///
-/// # Safety
-/// `rows` holds `count` rows.
-pub unsafe fn tile_rows_in_volume_raw(
+/// `tile_rows_in_volume` over `GeTmRow` slices.
+pub fn tile_rows_in_volume_rows<T>(
     volume: &[Ge3DPoint],
-    rows: *const GeTmRow,
-    count: c_ulong,
-) -> (Vec<TileRow>, (c_long, c_long), (c_long, c_long)) {
-    let mut starts = Vec::with_capacity(count as usize);
-    for i in 0..count as usize {
-        // SAFETY: the caller's contract
-        let row = unsafe { *rows.add(i) };
-        starts.push((row.start, row.count));
-    }
+    rows: &[GeTmRow<T>],
+) -> (Vec<TileRow>, (i32, i32), (i32, i32)) {
+    let starts: Vec<(u32, u32)> = rows.iter().map(|r| (r.start, r.count)).collect();
     tile_rows_in_volume(volume, &starts)
 }
 
@@ -152,7 +139,7 @@ mod tests {
         let rows = scan_lines(&[(2.0, 0.0), (2.0, 2.0), (0.0, 2.0), (0.0, 0.0)]);
         // the edges walk the tiles they touch, and a coordinate at 0 lies in tile -1 (`x > 0 ? x : x - 1`): the
         // edges on x = 0 and y = 0 cover column and row -1 as the C++'s do
-        let expected: BTreeMap<c_long, (c_long, c_long)> =
+        let expected: BTreeMap<i32, (i32, i32)> =
             [(-1, (-1, 2)), (0, (-1, 2)), (1, (-1, 2)), (2, (-1, 2))].into_iter().collect();
         assert_eq!(rows, expected);
     }
@@ -162,7 +149,7 @@ mod tests {
         let mut rows = BTreeMap::new();
         let edge = Ge3DLine { start: Ge3DPoint::new(0.5, 0.5, 0.0), direction: GeVector::new(3.0, 3.0, 0.0) };
         add_scan_line(&edge, &mut rows);
-        let expected: BTreeMap<c_long, (c_long, c_long)> =
+        let expected: BTreeMap<i32, (i32, i32)> =
             [(0, (0, 1)), (1, (1, 2)), (2, (2, 3)), (3, (3, 3))].into_iter().collect();
         assert_eq!(rows, expected);
         // a negative coordinate's tile is one less than its truncation
@@ -190,6 +177,6 @@ mod tests {
         let (rows, min, max) = tile_rows_in_volume(&far, &tiles);
         assert!(rows.is_empty());
         assert_eq!(min, (0x7fff_ffff, 0x7fff_ffff));
-        assert_eq!(max, (i32::MIN as c_long, i32::MIN as c_long));
+        assert_eq!(max, (i32::MIN as i32, i32::MIN as i32));
     }
 }

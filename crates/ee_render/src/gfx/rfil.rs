@@ -11,7 +11,7 @@
 #![allow(clippy::unnecessary_cast)] // c_ulong and c_long are u64 and i64 on LP64
 
 use std::collections::BTreeMap;
-use std::ffi::{c_char, c_long, c_ulong, c_void, CStr};
+use std::ffi::{c_char, c_void, CStr};
 use std::io::Write;
 use std::sync::{Mutex, OnceLock};
 
@@ -29,7 +29,6 @@ const FNV_BASIS: u64 = 14_695_981_039_346_656_037;
 const FNV_PRIME: u64 = 1_099_511_628_211;
 
 /// A C++ array (a vector's elements or a flattened map): `count` entries from `data`.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeGfxRfilSpan {
     pub data: *const c_void,
@@ -37,15 +36,13 @@ pub struct EeGfxRfilSpan {
 }
 
 /// One entry of a texture map (`std::multimap<GETexture*, entry*>`), in the map's order.
-#[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EeGfxRfilPair {
-    pub key: *const c_void,
-    pub value: *const c_void,
+    pub key: usize,
+    pub value: usize,
 }
 
 /// A flattened texture map: `count` pairs from `data`.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeGfxRfilPairs {
     pub data: *const EeGfxRfilPair,
@@ -56,7 +53,6 @@ pub struct EeGfxRfilPairs {
 /// fill's head, the extra bars' fractions, the turning parts (yaw angles for the turrets' models, roll for the
 /// orbitals', pitch for the wheels') and the name (its bytes, then a NUL).
 /// cbindgen:ignore
-#[repr(C)]
 #[derive(Clone, Debug)]
 pub struct EeGfxListUnit {
     pub head: EeGfxFillUnit,
@@ -73,11 +69,12 @@ pub struct EeGfxListUnit {
 impl Default for EeGfxListUnit {
     /// The C++ constructor's: the identity transformation, white player and tint colours, no name.
     fn default() -> Self {
-        // SAFETY: the head is numbers and flags, all valid as zero
-        let mut head: EeGfxFillUnit = unsafe { std::mem::zeroed() };
-        head.transformation = GeTransformation::IDENTITY;
-        head.player_color = [1.0; 3];
-        head.tint_color = [1.0; 3];
+        let head = EeGfxFillUnit {
+            transformation: GeTransformation::IDENTITY,
+            player_color: [1.0; 3],
+            tint_color: [1.0; 3],
+            ..EeGfxFillUnit::default()
+        };
         EeGfxListUnit {
             head,
             health_bars: Vec::new(),
@@ -108,14 +105,13 @@ impl EeGfxListUnit {
 /// A building being placed (`EERenderUnitRecord`): its render unit, the footprint grid's corner heights and cells (0:
 /// the cell's edges are drawn) and its tile.
 /// cbindgen:ignore
-#[repr(C)]
 #[derive(Clone, Debug)]
 pub struct EeGfxListGhost {
     pub unit: EeGfxListUnit,
     pub heights: [[f32; 12]; 12],
     pub cells: [[u8; 12]; 12],
-    pub tile_x: c_long,
-    pub tile_y: c_long,
+    pub tile_x: i32,
+    pub tile_y: i32,
 }
 
 impl Default for EeGfxListGhost {
@@ -141,7 +137,6 @@ pub struct EeGfxListLine {
 
 /// One filled frame.
 /// cbindgen:ignore
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeGfxRfilFrame {
     /// the keys: the frame counter, the physics' ticks, the sway clock, the yaw, the world's transformation, the
@@ -566,7 +561,7 @@ pub unsafe fn record(f: &EeGfxRfilFrame) -> Vec<u8> {
     w.i32(pool_index(f.selected_object as usize, shadows, shadow_stride, f.shadows_used));
     w.i32(pool_index(f.label_unit as usize, units, unit_stride, f.units_used));
     w.u32(if f.label_unit.is_null() { 0 } else { text32(c_text(f.label_name)) });
-    let ids: Vec<c_ulong> = span(f.picked_ids);
+    let ids: Vec<u32> = span(f.picked_ids);
     w.u32(ids.len() as u32);
     for id in ids {
         w.u32(id as u32);

@@ -15,7 +15,7 @@
 //! `std::map` iterator did around an insertion or another entry's removal.
 
 use std::collections::BTreeMap;
-use std::ffi::{c_char, c_long, c_ulong, c_void, CStr};
+use std::ffi::{c_char, c_void, CStr};
 use std::ops::Bound::{Excluded, Unbounded};
 
 use crate::ge::managers::{self, NOT_FOUND, OK};
@@ -131,110 +131,107 @@ pub(crate) unsafe fn direct_op(
     extern "C" {
         fn fputs(s: *const std::ffi::c_char, stream: *mut c_void) -> std::ffi::c_int;
     }
-    // SAFETY (each call): the caller's contract
-    unsafe {
-        match op {
-            EeGeManOp::LockCreate => *(a as *mut usize) = ee_ts_section_new() as usize,
-            EeGeManOp::LockVerify => {}
-            EeGeManOp::LockDestroy => ee_ts_section_free(obj as *mut EeTsSection),
-            EeGeManOp::LockEnter => ee_ts_section_enter(obj as *const EeTsSection),
-            EeGeManOp::LockLeave => ee_ts_section_leave(obj as *const EeTsSection),
-            EeGeManOp::PathReference => cppobj::reference(obj),
-            EeGeManOp::PathDereference | EeGeManOp::BaseDereference => cppobj::release(obj),
-            EeGeManOp::DumpText => {
-                let stream = (*(obj as *const ee_base::fs::spec::EeFsSpec)).stream;
-                if !stream.is_null() {
-                    fputs(a as *const std::ffi::c_char, stream);
-                }
+    match op {
+        EeGeManOp::LockCreate => *(a as *mut usize) = ee_ts_section_new() as usize,
+        EeGeManOp::LockVerify => {}
+        EeGeManOp::LockDestroy => ee_ts_section_free(obj as *mut EeTsSection),
+        EeGeManOp::LockEnter => ee_ts_section_enter(obj as *const EeTsSection),
+        EeGeManOp::LockLeave => ee_ts_section_leave(obj as *const EeTsSection),
+        EeGeManOp::PathReference => cppobj::reference(obj),
+        EeGeManOp::PathDereference | EeGeManOp::BaseDereference => cppobj::release(obj),
+        EeGeManOp::DumpText => {
+            let stream = ee_base::fs::CppFile(obj as *mut c_void).as_file().as_spec().stream;
+            if !stream.is_null() {
+                fputs(a as *const std::ffi::c_char, stream);
             }
-            EeGeManOp::ModelNew => {
-                let args = &*(a as *const EeGeModelCreate);
-                let mut name =
-                    cppobj::CppUString { rec: ee_base::ustring::ee_ustring_new_text(b as *const std::ffi::c_char) };
-                let m = cppobj::made::model_make_counts(
-                    args.counts.as_ptr(),
-                    (&name as *const cppobj::CppUString).cast(),
-                    args.flags,
-                    owner,
-                );
-                name.free();
-                return Some(m as isize);
-            }
-            EeGeManOp::ModelNewSub => {
-                let args = &*(a as *const EeGeModelCreate);
-                return Some(
-                    cppobj::made::model_make_counts(args.counts.as_ptr(), b as *const c_void, args.flags, owner)
-                        as isize,
-                );
-            }
-            EeGeManOp::ModelNewEmpty => return Some(cppobj::made::model_make_empty(owner) as isize),
-            EeGeManOp::ModelFindFile => {
-                return Some(crate::openformats::find::ee_of_find_model(
-                    crate::openformats::find::fs_file_host,
-                    obj as *mut c_void,
-                    a as *const std::ffi::c_char,
-                    b as *const crate::ge::model_ffi::EeGeSharedFrames,
-                    c as *mut *mut crate::ge::model_store::CemModel,
-                ) as isize);
-            }
-            EeGeManOp::TexFindFile => {
-                return Some(crate::openformats::find::ee_of_find_texture(
-                    crate::openformats::find::fs_file_host,
-                    obj as *mut c_void,
-                    a as *const std::ffi::c_char,
-                    c as *mut *mut ee_base::png::PngTexture,
-                ) as isize);
-            }
-            EeGeManOp::TexNew => return Some(cppobj::made::texture_make(owner) as isize),
-            EeGeManOp::TexNewFromSurface => {
-                return Some(cppobj::made::texture_make_on_surface(obj as *mut c_void, owner) as isize);
-            }
-            EeGeManOp::RefCount => return Some(cppobj::reference_count(obj) as isize),
-            EeGeManOp::TexFreeFile => crate::openformats::ffi::ee_of_texture_free(obj as *mut ee_base::png::PngTexture),
-            EeGeManOp::ModelFreeFile => {
-                crate::ge::model_ffi::ee_ge_cem_free(obj as *mut crate::ge::model_store::CemModel)
-            }
-            // a model's own Rust calls (GEModel's one-statement members: GetName, SetSubModel, SizeOf, Verify)
-            EeGeManOp::ModelName => {
-                let model = cppobj::counted(obj);
-                return Some(crate::ge::modobj::ee_ge_mod_ptr(model, crate::ge::modobj::EeGeModPtr::Name) as isize);
-            }
-            EeGeManOp::ModelSetSub => {
-                crate::ge::modobj::ee_ge_mod_set_sub_model(cppobj::counted(obj), a as *mut c_void, b as c_ulong)
-            }
-            EeGeManOp::ModelSizeOf => return Some(crate::ge::modobj::EeGeModel::size_of(cppobj::counted(obj)) as isize),
-            EeGeManOp::ModelVerify => {
-                crate::ge::modobj::EeGeModel::verify(cppobj::counted(obj));
-            }
-            EeGeManOp::ModelStoreLoaded => {
-                return Some(crate::ge::modobj::ee_ge_mod_store_loaded(
-                    cppobj::counted(obj),
-                    a as *const crate::ge::model_store::CemModel,
-                    b as *const crate::ge::model_ffi::EeGeSharedFrames,
-                ) as isize)
-            }
-            _ => return None,
         }
+        EeGeManOp::ModelNew => {
+            let args = &*(a as *const EeGeModelCreate);
+            let bytes = std::ffi::CStr::from_ptr(b as *const std::ffi::c_char).to_bytes();
+            let mut name = cppobj::CppUString::from_bytes(bytes);
+            let m = cppobj::made::model_make_counts(
+                args.counts.as_ptr(),
+                std::ptr::from_ref(&name).cast(),
+                args.flags,
+                owner,
+            );
+            name.free();
+            return Some(m as isize);
+        }
+        EeGeManOp::ModelNewSub => {
+            let args = &*(a as *const EeGeModelCreate);
+            return Some(
+                cppobj::made::model_make_counts(args.counts.as_ptr(), b as *const c_void, args.flags, owner) as isize
+            );
+        }
+        EeGeManOp::ModelNewEmpty => return Some(cppobj::made::model_make_empty(owner) as isize),
+        EeGeManOp::ModelFindFile => {
+            let name = std::ffi::CStr::from_ptr(a as *const std::ffi::c_char).to_bytes();
+            let entries: Vec<(u32, i32)> =
+                crate::ge::model_ffi::EeGeSharedFrames::entries(b as *const crate::ge::model_ffi::EeGeSharedFrames)
+                    .iter()
+                    .map(|e| (e.frame, e.offset))
+                    .collect();
+            let (r, model) = crate::openformats::find::find_model_in_path(obj, name, &entries);
+            *(c as *mut *mut crate::ge::model_store::CemModel) =
+                model.map_or(std::ptr::null_mut(), |m| Box::into_raw(Box::new(m)));
+            return Some(r as isize);
+        }
+        EeGeManOp::TexFindFile => {
+            let name = std::ffi::CStr::from_ptr(a as *const std::ffi::c_char).to_bytes();
+            let (r, tex) = crate::openformats::find::find_texture_in_path(obj, name);
+            *(c as *mut *mut ee_base::png::PngTexture) =
+                tex.map_or(std::ptr::null_mut(), |t| Box::into_raw(Box::new(t)));
+            return Some(r as isize);
+        }
+        EeGeManOp::TexNew => return Some(cppobj::made::texture_make(owner) as isize),
+        EeGeManOp::TexNewFromSurface => {
+            return Some(cppobj::made::texture_make_on_surface(obj as *mut c_void, owner) as isize);
+        }
+        EeGeManOp::RefCount => return Some(cppobj::reference_count(obj) as isize),
+        EeGeManOp::TexFreeFile => crate::openformats::ffi::ee_of_texture_free(obj as *mut ee_base::png::PngTexture),
+        EeGeManOp::ModelFreeFile => crate::ge::model_ffi::ee_ge_cem_free(obj as *mut crate::ge::model_store::CemModel),
+        // a model's own Rust calls (GEModel's one-statement members: GetName, SetSubModel, SizeOf, Verify)
+        EeGeManOp::ModelName => {
+            let model = cppobj::counted(obj);
+            return Some(crate::ge::modobj::ee_ge_mod_ptr(model, crate::ge::modobj::EeGeModPtr::Name) as isize);
+        }
+        EeGeManOp::ModelSetSub => {
+            crate::ge::modobj::ee_ge_mod_set_sub_model(cppobj::counted(obj), a as *mut c_void, b as u32)
+        }
+        EeGeManOp::ModelSizeOf => {
+            return Some((*cppobj::counted::<crate::ge::modobj::EeGeModel>(obj)).size_of() as isize)
+        }
+        EeGeManOp::ModelVerify => {
+            (*cppobj::counted::<crate::ge::modobj::EeGeModel>(obj)).verify();
+        }
+        EeGeManOp::ModelStoreLoaded => {
+            return Some(crate::ge::modobj::ee_ge_mod_store_loaded(
+                cppobj::counted(obj),
+                a as *const crate::ge::model_store::CemModel,
+                b as *const crate::ge::model_ffi::EeGeSharedFrames,
+            ) as isize)
+        }
+        _ => return None,
     }
     Some(0)
 }
 
 /// The C++ host: `owner` is the C++ manager the object belongs to.
 pub type EeGeManHostFn =
-    unsafe extern "C" fn(owner: *mut c_void, op: EeGeManOp, obj: *mut c_void, a: isize, b: isize, c: isize) -> isize;
+    unsafe fn(owner: *mut c_void, op: EeGeManOp, obj: *mut c_void, a: isize, b: isize, c: isize) -> isize;
 
 /// `CreateModel`'s and `CreateSubModel`'s counts (polygons, vertices, materials, tag points, frames, sub-models) and
 /// flags: `EeGeManOp::ModelNew`'s `a`, which the C++ constructor takes.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeGeModelCreate {
-    pub counts: [c_ulong; 6],
-    pub flags: c_ulong,
+    pub counts: [u32; 6],
+    pub flags: u32,
 }
 
 /// The dump's line of a cached model or texture (`kind`) named `name` with reference count `count`, NUL-terminated
 /// (the original's `"The %s %s file is loaded in memory with a reference count of %ld.\n"`).
-pub(crate) fn dump_line(kind: &str, name: &[u8], count: c_long) -> Vec<u8> {
+pub(crate) fn dump_line(kind: &str, name: &[u8], count: i32) -> Vec<u8> {
     let mut line = b"The ".to_vec();
     line.extend(name.iter().copied().take_while(|&b| b != 0));
     line.extend(format!(" {kind} file is loaded in memory with a reference count of {count}.\n").into_bytes());
@@ -253,8 +250,7 @@ pub(crate) unsafe fn c_bytes<'a>(s: *const c_char) -> &'a [u8] {
     if s.is_null() {
         &[]
     } else {
-        // SAFETY: the caller's contract
-        unsafe { CStr::from_ptr(s) }.to_bytes()
+        CStr::from_ptr(s).to_bytes()
     }
 }
 
@@ -289,46 +285,31 @@ pub struct EeGeModelManager {
     /// `mCriticalSection`.
     lock: usize,
     /// `mMemoryFootprint`: the cached models' `SizeOf`s.
-    footprint: c_ulong,
-}
-
-/// Every access to the object is one short statement: a host call may come back in and use it.
-///
-/// # Safety
-/// `p` is a live object from `ee_ge_modman_new`.
-unsafe fn mm<'a>(p: *mut EeGeModelManager) -> &'a mut EeGeModelManager {
-    // SAFETY: the caller's contract; the reference is not held across a host call
-    unsafe { &mut *p }
+    footprint: u32,
 }
 
 impl EeGeModelManager {
     /// A host call.
     ///
     /// # Safety
-    /// `p` is live; the operation's arguments are as `EeGeManOp` describes.
-    unsafe fn op(p: *mut Self, op: EeGeManOp, obj: usize, a: isize, b: isize, c: isize) -> isize {
-        // SAFETY: the caller's contract (host and owner are copied out before the call)
-        let (host, owner) = unsafe { ((*p).host, (*p).owner) };
-        // SAFETY: the caller's contract
-        if let Some(r) = unsafe { direct_op(owner, op, obj, a, b, c) } {
+    /// The operation's arguments are as `EeGeManOp` describes.
+    unsafe fn op(&self, op: EeGeManOp, obj: usize, a: isize, b: isize, c: isize) -> isize {
+        if let Some(r) = direct_op(self.owner, op, obj, a, b, c) {
             return r;
         }
-        // SAFETY: the host's contract
-        unsafe { host(owner, op, obj as *mut c_void, a, b, c) }
+        (self.host)(self.owner, op, obj as *mut c_void, a, b, c)
     }
 
     /// # Safety
-    /// `p` is live.
-    unsafe fn enter(p: *mut Self) {
-        // SAFETY: the caller's contract
-        unsafe { Self::op(p, EeGeManOp::LockEnter, mm(p).lock, 0, 0, 0) };
+    /// The manager's lock is live.
+    unsafe fn enter(&self) {
+        self.op(EeGeManOp::LockEnter, self.lock, 0, 0, 0);
     }
 
     /// # Safety
-    /// `p` is live.
-    unsafe fn leave(p: *mut Self) {
-        // SAFETY: the caller's contract
-        unsafe { Self::op(p, EeGeManOp::LockLeave, mm(p).lock, 0, 0, 0) };
+    /// The manager's lock is live.
+    unsafe fn leave(&self) {
+        self.op(EeGeManOp::LockLeave, self.lock, 0, 0, 0);
     }
 
     /// The constructor: no models, the path referenced, then the lock.
@@ -336,19 +317,15 @@ impl EeGeModelManager {
     /// # Safety
     /// `host` is valid for `owner` from now until `destroy`.
     pub unsafe fn create(host: EeGeManHostFn, owner: *mut c_void, path: usize) -> *mut Self {
-        let p = Box::into_raw(Box::new(Self { host, owner, models: BTreeMap::new(), path: 0, lock: 0, footprint: 0 }));
-        // SAFETY: p is live
-        unsafe {
-            mm(p).path = path;
-            if path != 0 {
-                Self::op(p, EeGeManOp::PathReference, path, 0, 0, 0);
-            }
-            let mut lock: usize = 0;
-            let created = Self::op(p, EeGeManOp::LockCreate, 0, &mut lock as *mut usize as isize, 0, 0);
-            Self::op(p, EeGeManOp::LockVerify, 0, created, 0, 0);
-            mm(p).lock = lock;
+        let mut mgr = Box::new(Self { host, owner, models: BTreeMap::new(), path, lock: 0, footprint: 0 });
+        if path != 0 {
+            mgr.op(EeGeManOp::PathReference, path, 0, 0, 0);
         }
-        p
+        let mut lock: usize = 0;
+        let created = mgr.op(EeGeManOp::LockCreate, 0, std::ptr::from_mut(&mut lock) as isize, 0, 0);
+        mgr.op(EeGeManOp::LockVerify, 0, created, 0, 0);
+        mgr.lock = lock;
+        Box::into_raw(mgr)
     }
 
     /// The destructor: every unreferenced model removed, the path released, the lock destroyed, the object freed.
@@ -356,216 +333,182 @@ impl EeGeModelManager {
     /// # Safety
     /// `p` is live; it is freed.
     pub unsafe fn destroy(p: *mut Self) {
-        // SAFETY: the caller's contract
-        unsafe {
-            Self::remove_all(p);
-            let path = mm(p).path;
-            if path != 0 {
-                Self::op(p, EeGeManOp::PathDereference, path, 0, 0, 0);
-            }
-            Self::op(p, EeGeManOp::LockDestroy, mm(p).lock, 0, 0, 0);
-            drop(Box::from_raw(p));
+        let mut mgr = Box::from_raw(p);
+        mgr.remove_all();
+        if mgr.path != 0 {
+            mgr.op(EeGeManOp::PathDereference, mgr.path, 0, 0, 0);
         }
+        mgr.op(EeGeManOp::LockDestroy, mgr.lock, 0, 0, 0);
     }
 
     /// `CreateModel`: a new model registered under the next created name ("GEModelManager::CreateModel(name_N)").
     ///
     /// # Safety
-    /// `p` is live; `name` is NUL-terminated; `args` is the host's.
-    pub unsafe fn create_model(p: *mut Self, args: &EeGeModelCreate, name: *const c_char) -> usize {
-        // SAFETY: the caller's contract
-        unsafe {
-            Self::enter(p);
-            let mut created = managers::next_created_model_name(c_bytes(name));
-            created.truncate(CREATED_NAME_CAPACITY - 1);
-            let key = c_string(&created);
-            let model =
-                Self::op(p, EeGeManOp::ModelNew, 0, args as *const EeGeModelCreate as isize, key.as_ptr() as isize, 0)
-                    as usize;
-            mm(p).models.insert(key[..key.len() - 1].to_vec(), model);
-            Self::leave(p);
-            model
-        }
+    /// `name` is NUL-terminated; `args` is the host's.
+    pub unsafe fn create_model(&mut self, args: &EeGeModelCreate, name: *const c_char) -> usize {
+        self.enter();
+        let mut created = managers::next_created_model_name(c_bytes(name));
+        created.truncate(CREATED_NAME_CAPACITY - 1);
+        let key = c_string(&created);
+        let model =
+            self.op(EeGeManOp::ModelNew, 0, std::ptr::from_ref(args) as isize, key.as_ptr() as isize, 0) as usize;
+        self.models.insert(key[..key.len() - 1].to_vec(), model);
+        self.leave();
+        model
     }
 
     /// `CreateSubModel`: a model attached to `parent` at `index` (the parent holds it; not cached).
     ///
     /// # Safety
-    /// `p` is live; `args` is the host's; `parent` a model.
-    pub unsafe fn create_sub_model(p: *mut Self, args: &EeGeModelCreate, index: c_ulong, parent: usize) -> usize {
-        // SAFETY: the caller's contract
-        unsafe {
-            Self::enter(p);
-            let name = Self::op(p, EeGeManOp::ModelName, parent, 0, 0, 0);
-            let model =
-                Self::op(p, EeGeManOp::ModelNewSub, 0, args as *const EeGeModelCreate as isize, name, 0) as usize;
-            Self::op(p, EeGeManOp::ModelSetSub, parent, model as isize, index as isize, 0);
-            Self::op(p, EeGeManOp::BaseDereference, model, 0, 0, 0);
-            Self::leave(p);
-            model
-        }
+    /// `args` is the host's; `parent` a model.
+    pub unsafe fn create_sub_model(&self, args: &EeGeModelCreate, index: u32, parent: usize) -> usize {
+        self.enter();
+        let name = self.op(EeGeManOp::ModelName, parent, 0, 0, 0);
+        let model = self.op(EeGeManOp::ModelNewSub, 0, std::ptr::from_ref(args) as isize, name, 0) as usize;
+        self.op(EeGeManOp::ModelSetSub, parent, model as isize, index as isize, 0);
+        self.op(EeGeManOp::BaseDereference, model, 0, 0, 0);
+        self.leave();
+        model
     }
 
     /// `DumpAllLoadedMedia`: the heading and each cached model's line, in name order.
     ///
     /// # Safety
-    /// `p` is live; `file` is the host's.
-    pub unsafe fn dump(p: *mut Self, file: usize) {
-        // SAFETY: the caller's contract
-        unsafe {
-            Self::enter(p);
-            Self::op(p, EeGeManOp::DumpText, file, MODEL_DUMP_HEADER.as_ptr() as isize, 0, 0);
-            let mut at: Option<Vec<u8>> = None;
-            while let Some((key, model)) = next_after(&mm(p).models, at.as_deref()) {
-                let count = Self::op(p, EeGeManOp::RefCount, model, 0, 0, 0) as c_long;
-                let line = dump_line("model", &key, count);
-                Self::op(p, EeGeManOp::DumpText, file, line.as_ptr() as isize, 0, 0);
-                at = Some(key);
-            }
-            Self::leave(p);
+    /// `file` is the host's.
+    pub unsafe fn dump(&self, file: usize) {
+        self.enter();
+        self.op(EeGeManOp::DumpText, file, MODEL_DUMP_HEADER.as_ptr() as isize, 0, 0);
+        let mut at: Option<Vec<u8>> = None;
+        while let Some((key, model)) = next_after(&self.models, at.as_deref()) {
+            let count = self.op(EeGeManOp::RefCount, model, 0, 0, 0) as i32;
+            let line = dump_line("model", &key, count);
+            self.op(EeGeManOp::DumpText, file, line.as_ptr() as isize, 0, 0);
+            at = Some(key);
         }
+        self.leave();
     }
 
     /// `LoadModel`: the cached model of that name, else its file found, stored and cached; 0 when there is none or it
     /// does not store.
     ///
     /// # Safety
-    /// `p` is live; `name` is NUL-terminated; `textures` is a live `EeGeSharedFrames` (the host reads it).
-    pub unsafe fn load(p: *mut Self, name: *const c_char, textures: *mut c_void) -> usize {
-        // SAFETY: the caller's contract
-        unsafe {
-            Self::enter(p);
-            let key = c_bytes(name).to_vec();
-            let mut model = 0;
-            if let Some(&cached) = mm(p).models.get(&key) {
-                model = cached;
-            } else {
-                let mut file: usize = 0;
-                let path = mm(p).path;
-                let found = Self::op(
-                    p,
-                    EeGeManOp::ModelFindFile,
-                    path,
-                    name as isize,
-                    textures as isize,
-                    &mut file as *mut usize as isize,
-                ) as c_long;
-                if found == OK {
-                    model = Self::op(p, EeGeManOp::ModelNewEmpty, 0, 0, 0, 0) as usize;
-                    let stored = Self::op(p, EeGeManOp::ModelStoreLoaded, model, file as isize, textures as isize, 0);
-                    if stored as c_long == OK {
-                        mm(p).models.insert(key, model);
-                        let size = Self::op(p, EeGeManOp::ModelSizeOf, model, 0, 0, 0) as c_ulong;
-                        mm(p).footprint = mm(p).footprint.wrapping_add(size);
-                    } else {
-                        Self::op(p, EeGeManOp::BaseDereference, model, 0, 0, 0);
-                        model = 0;
-                    }
-                    Self::op(p, EeGeManOp::ModelFreeFile, file, 0, 0, 0);
+    /// `name` is NUL-terminated; `textures` is a live `EeGeSharedFrames` (the host reads it).
+    pub unsafe fn load(&mut self, name: *const c_char, textures: *mut c_void) -> usize {
+        self.enter();
+        let key = c_bytes(name).to_vec();
+        let mut model = 0;
+        if let Some(&cached) = self.models.get(&key) {
+            model = cached;
+        } else {
+            let mut file: usize = 0;
+            let path = self.path;
+            let found = self.op(
+                EeGeManOp::ModelFindFile,
+                path,
+                name as isize,
+                textures as isize,
+                std::ptr::from_mut(&mut file) as isize,
+            ) as i32;
+            if found == OK {
+                model = self.op(EeGeManOp::ModelNewEmpty, 0, 0, 0, 0) as usize;
+                let stored = self.op(EeGeManOp::ModelStoreLoaded, model, file as isize, textures as isize, 0);
+                if stored as i32 == OK {
+                    self.models.insert(key, model);
+                    let size = self.op(EeGeManOp::ModelSizeOf, model, 0, 0, 0) as u32;
+                    self.footprint = self.footprint.wrapping_add(size);
+                } else {
+                    self.op(EeGeManOp::BaseDereference, model, 0, 0, 0);
+                    model = 0;
                 }
+                self.op(EeGeManOp::ModelFreeFile, file, 0, 0, 0);
             }
-            Self::leave(p);
-            model
         }
+        self.leave();
+        model
     }
 
     /// The cache's removal of `model` (named `key`) at its reference count: released and uncached when the cache's
     /// reference is the last; the decision's result.
     ///
     /// # Safety
-    /// `p` is live.
-    unsafe fn remove_entry(p: *mut Self, key: &[u8], model: usize) -> c_long {
-        // SAFETY: the caller's contract
-        unsafe {
-            let count = Self::op(p, EeGeManOp::RefCount, model, 0, 0, 0) as c_ulong;
-            let (remove, result) = managers::remove_decision(count);
-            if remove {
-                let size = Self::op(p, EeGeManOp::ModelSizeOf, model, 0, 0, 0) as c_ulong;
-                mm(p).footprint = mm(p).footprint.wrapping_sub(size);
-                Self::op(p, EeGeManOp::BaseDereference, model, 0, 0, 0);
-                mm(p).models.remove(key);
-            }
-            result
+    /// `model` is a live model.
+    unsafe fn remove_entry(&mut self, key: &[u8], model: usize) -> i32 {
+        let count = self.op(EeGeManOp::RefCount, model, 0, 0, 0) as u32;
+        let (remove, result) = managers::remove_decision(count);
+        if remove {
+            let size = self.op(EeGeManOp::ModelSizeOf, model, 0, 0, 0) as u32;
+            self.footprint = self.footprint.wrapping_sub(size);
+            self.op(EeGeManOp::BaseDereference, model, 0, 0, 0);
+            self.models.remove(key);
         }
+        result
     }
 
     /// `RemoveAllModels`: every model nobody else references released; 5 when some are still in use.
     ///
     /// # Safety
-    /// `p` is live.
-    pub unsafe fn remove_all(p: *mut Self) -> c_long {
+    /// The manager's host and cached models are live.
+    pub unsafe fn remove_all(&mut self) -> i32 {
         let mut result = OK;
-        // SAFETY: the caller's contract
-        unsafe {
-            Self::enter(p);
-            let mut at: Option<Vec<u8>> = None;
-            while let Some((key, model)) = next_after(&mm(p).models, at.as_deref()) {
-                let decision = Self::remove_entry(p, &key, model);
-                if decision != OK {
-                    result = decision;
-                }
-                at = Some(key);
+        self.enter();
+        let mut at: Option<Vec<u8>> = None;
+        while let Some((key, model)) = next_after(&self.models, at.as_deref()) {
+            let decision = self.remove_entry(&key, model);
+            if decision != OK {
+                result = decision;
             }
-            Self::leave(p);
+            at = Some(key);
         }
+        self.leave();
         result
     }
 
     /// `RemoveModel`: `model` released if nobody else references it; 3 when it is not cached, 5 when in use.
     ///
     /// # Safety
-    /// `p` is live.
-    pub unsafe fn remove(p: *mut Self, model: usize) -> c_long {
+    /// The manager's host and cached models are live.
+    pub unsafe fn remove(&mut self, model: usize) -> i32 {
         let mut result = NOT_FOUND;
-        // SAFETY: the caller's contract
-        unsafe {
-            Self::enter(p);
-            let mut at: Option<Vec<u8>> = None;
-            while let Some((key, cached)) = next_after(&mm(p).models, at.as_deref()) {
-                if cached == model {
-                    result = Self::remove_entry(p, &key, model);
-                    break;
-                }
-                at = Some(key);
+        self.enter();
+        let mut at: Option<Vec<u8>> = None;
+        while let Some((key, cached)) = next_after(&self.models, at.as_deref()) {
+            if cached == model {
+                result = self.remove_entry(&key, model);
+                break;
             }
-            Self::leave(p);
+            at = Some(key);
         }
+        self.leave();
         result
     }
 
     /// `SetModelPath`: the old path released, the new one held.
     ///
     /// # Safety
-    /// `p` is live.
-    pub unsafe fn set_path(p: *mut Self, path: usize) {
-        // SAFETY: the caller's contract
-        unsafe {
-            let old = mm(p).path;
-            if old != 0 {
-                Self::op(p, EeGeManOp::PathDereference, old, 0, 0, 0);
-            }
-            mm(p).path = path;
-            if path != 0 {
-                Self::op(p, EeGeManOp::PathReference, path, 0, 0, 0);
-            }
+    /// `path` is a live path or 0.
+    pub unsafe fn set_path(&mut self, path: usize) {
+        let old = self.path;
+        if old != 0 {
+            self.op(EeGeManOp::PathDereference, old, 0, 0, 0);
+        }
+        self.path = path;
+        if path != 0 {
+            self.op(EeGeManOp::PathReference, path, 0, 0, 0);
         }
     }
 
     /// `VerifyModels`: every cached model's self check (results ignored).
     ///
     /// # Safety
-    /// `p` is live.
-    pub unsafe fn verify(p: *mut Self) {
-        // SAFETY: the caller's contract
-        unsafe {
-            Self::enter(p);
-            let mut at: Option<Vec<u8>> = None;
-            while let Some((key, model)) = next_after(&mm(p).models, at.as_deref()) {
-                Self::op(p, EeGeManOp::ModelVerify, model, 0, 0, 0);
-                at = Some(key);
-            }
-            Self::leave(p);
+    /// The manager's host and cached models are live.
+    pub unsafe fn verify(&self) {
+        self.enter();
+        let mut at: Option<Vec<u8>> = None;
+        while let Some((key, model)) = next_after(&self.models, at.as_deref()) {
+            self.op(EeGeManOp::ModelVerify, model, 0, 0, 0);
+            at = Some(key);
         }
+        self.leave();
     }
 }
 
@@ -574,8 +517,7 @@ impl EeGeModelManager {
 /// # Safety
 /// `host` serves `owner` until `ee_ge_modman_free`.
 pub unsafe fn ee_ge_modman_new(host: EeGeManHostFn, owner: *mut c_void, path: *mut c_void) -> *mut EeGeModelManager {
-    // SAFETY: the caller's contract
-    unsafe { EeGeModelManager::create(host, owner, path as usize) }
+    EeGeModelManager::create(host, owner, path as usize)
 }
 
 /// `~GEModelManager`.
@@ -583,8 +525,7 @@ pub unsafe fn ee_ge_modman_new(host: EeGeManHostFn, owner: *mut c_void, path: *m
 /// # Safety
 /// `p` is from `ee_ge_modman_new` (freed).
 pub unsafe fn ee_ge_modman_free(p: *mut EeGeModelManager) {
-    // SAFETY: the caller's contract
-    unsafe { EeGeModelManager::destroy(p) }
+    EeGeModelManager::destroy(p)
 }
 
 /// `CreateModel(polygons, vertices, materials, tag points, frames, sub-models, name, flags)`.
@@ -594,18 +535,17 @@ pub unsafe fn ee_ge_modman_free(p: *mut EeGeModelManager) {
 #[allow(clippy::too_many_arguments)] // the C++ member's arguments
 pub unsafe fn ee_ge_modman_create(
     p: *mut EeGeModelManager,
-    polygons: c_ulong,
-    vertices: c_ulong,
-    materials: c_ulong,
-    tag_points: c_ulong,
-    frames: c_ulong,
-    sub_models: c_ulong,
+    polygons: u32,
+    vertices: u32,
+    materials: u32,
+    tag_points: u32,
+    frames: u32,
+    sub_models: u32,
     name: *const c_char,
-    flags: c_ulong,
+    flags: u32,
 ) -> *mut c_void {
     let args = EeGeModelCreate { counts: [polygons, vertices, materials, tag_points, frames, sub_models], flags };
-    // SAFETY: the caller's contract
-    unsafe { EeGeModelManager::create_model(p, &args, name) as *mut c_void }
+    (*p).create_model(&args, name) as *mut c_void
 }
 
 /// `CreateSubModel(polygons, vertices, materials, tag points, frames, sub-models, flags, index, parent)`.
@@ -615,19 +555,18 @@ pub unsafe fn ee_ge_modman_create(
 #[allow(clippy::too_many_arguments)] // the C++ member's arguments
 pub unsafe fn ee_ge_modman_create_sub(
     p: *mut EeGeModelManager,
-    polygons: c_ulong,
-    vertices: c_ulong,
-    materials: c_ulong,
-    tag_points: c_ulong,
-    frames: c_ulong,
-    sub_models: c_ulong,
-    flags: c_ulong,
-    index: c_ulong,
+    polygons: u32,
+    vertices: u32,
+    materials: u32,
+    tag_points: u32,
+    frames: u32,
+    sub_models: u32,
+    flags: u32,
+    index: u32,
     parent: *mut c_void,
 ) -> *mut c_void {
     let args = EeGeModelCreate { counts: [polygons, vertices, materials, tag_points, frames, sub_models], flags };
-    // SAFETY: the caller's contract
-    unsafe { EeGeModelManager::create_sub_model(p, &args, index, parent as usize) as *mut c_void }
+    (*p).create_sub_model(&args, index, parent as usize) as *mut c_void
 }
 
 /// `DumpAllLoadedMedia(file)`.
@@ -635,8 +574,7 @@ pub unsafe fn ee_ge_modman_create_sub(
 /// # Safety
 /// `p` is live.
 pub unsafe fn ee_ge_modman_dump(p: *mut EeGeModelManager, file: *mut c_void) {
-    // SAFETY: the caller's contract
-    unsafe { EeGeModelManager::dump(p, file as usize) }
+    (*p).dump(file as usize)
 }
 
 /// `LoadModel(name, shared)`: `shared` the frames the model shares (the original's `std::map<unsigned long, long>`).
@@ -648,26 +586,23 @@ pub unsafe fn ee_ge_modman_load(
     name: *const c_char,
     shared: *const crate::ge::model_ffi::EeGeSharedFrames,
 ) -> *mut c_void {
-    // SAFETY: the caller's contract
-    unsafe { EeGeModelManager::load(p, name, shared as *mut c_void) as *mut c_void }
+    (*p).load(name, shared.cast_mut().cast()) as *mut c_void
 }
 
 /// `RemoveAllModels`.
 ///
 /// # Safety
 /// `p` is live.
-pub unsafe fn ee_ge_modman_remove_all(p: *mut EeGeModelManager) -> c_long {
-    // SAFETY: the caller's contract
-    unsafe { EeGeModelManager::remove_all(p) }
+pub unsafe fn ee_ge_modman_remove_all(p: *mut EeGeModelManager) -> i32 {
+    (*p).remove_all()
 }
 
 /// `RemoveModel(model)`.
 ///
 /// # Safety
 /// `p` is live.
-pub unsafe fn ee_ge_modman_remove(p: *mut EeGeModelManager, model: *mut c_void) -> c_long {
-    // SAFETY: the caller's contract
-    unsafe { EeGeModelManager::remove(p, model as usize) }
+pub unsafe fn ee_ge_modman_remove(p: *mut EeGeModelManager, model: *mut c_void) -> i32 {
+    (*p).remove(model as usize)
 }
 
 /// `SetModelPath(path)`.
@@ -675,8 +610,7 @@ pub unsafe fn ee_ge_modman_remove(p: *mut EeGeModelManager, model: *mut c_void) 
 /// # Safety
 /// `p` is live.
 pub unsafe fn ee_ge_modman_set_path(p: *mut EeGeModelManager, path: *mut c_void) {
-    // SAFETY: the caller's contract
-    unsafe { EeGeModelManager::set_path(p, path as usize) }
+    (*p).set_path(path as usize)
 }
 
 #[cfg(test)]

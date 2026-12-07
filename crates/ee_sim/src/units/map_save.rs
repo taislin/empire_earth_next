@@ -11,7 +11,6 @@
 
 use crate::units::player_save::{EeUnitsPlayerSaveFn, EeUnitsPlayerSaveIo, PlayerSaveHost};
 use std::ffi::c_void;
-use std::os::raw::{c_long, c_ulong};
 
 pub use crate::world::map_fields::{EeUnitsMapFields, EeUnitsRtsMapFields};
 
@@ -84,7 +83,7 @@ macro_rules! read {
 /// The map's diamond, row by row: for each row `y` of a `size`-wide map of height `height`, the first and last
 /// column that hold a tile (`left <= x < right + 1`). The left edge shrinks to 0 then grows; the right edge grows to
 /// `size - 1`, then shrinks (`Create`'s and `Load`'s walk).
-pub fn diamond_rows(size: c_long, height: c_long) -> Vec<(c_long, c_long)> {
+pub fn diamond_rows(size: i32, height: i32) -> Vec<(i32, i32)> {
     let mut rows = Vec::with_capacity(size.max(0) as usize);
     let mut left_shrinking = true;
     let mut right_growing = true;
@@ -116,7 +115,7 @@ pub fn diamond_rows(size: c_long, height: c_long) -> Vec<(c_long, c_long)> {
 
 /// A tile operation's call: `index` the tile's y, `io.i` its x (with a value in the upper 32 bits), `io.b` a flag in;
 /// the operation's `io` out (`io.i` the result for the load and save of a tile).
-fn tile(h: &mut impl PlayerSaveHost, op: i32, x: c_long, y: c_long, value: i64, flag: bool) -> EeUnitsPlayerSaveIo {
+fn tile(h: &mut impl PlayerSaveHost, op: i32, x: i32, y: i32, value: i64, flag: bool) -> EeUnitsPlayerSaveIo {
     let mut io = EeUnitsPlayerSaveIo { i: (value << 32) | i64::from(x as u32), f: 0.0, b: u8::from(flag) };
     let r = h.call(op, y as u32, &mut io);
     if op == EE_UNITS_MAP_SAVE_TILE_SAVE || op == EE_UNITS_MAP_SAVE_LOAD_TILE {
@@ -144,7 +143,7 @@ fn rts_load(h: &mut impl PlayerSaveHost, r: &Recs) -> i32 {
     let size = get!(r.rts, mSize);
     for (y, (left, right)) in diamond_rows(size, get!(r.rts, mL195610)).into_iter().enumerate() {
         for x in 0..size {
-            tile(h, EE_UNITS_MAP_SAVE_LOAD_TILE, x, y as c_long, 0, x >= left && x < right.wrapping_add(1));
+            tile(h, EE_UNITS_MAP_SAVE_LOAD_TILE, x, y as i32, 0, x >= left && x < right.wrapping_add(1));
         }
     }
     h.op(EE_UNITS_MAP_SAVE_MESH_LOAD)
@@ -210,7 +209,7 @@ fn load(h: &mut impl PlayerSaveHost, r: &Recs, major: u32, minor: u32) -> i32 {
         result = read!(h, r.map, mMapCharacteristics, read_ulong);
         let mut io = first_cliff();
         h.call(EE_UNITS_MAP_SAVE_FIRST_CLIFF, 0, &mut io);
-        set!(r.map, mU19565C, io.i as c_ulong);
+        set!(r.map, mU19565C, io.i as u32);
     } else {
         read!(h, r.map, mMapCharacteristics, read_ulong);
         result = read!(h, r.map, mU19565C, read_ulong);
@@ -219,7 +218,7 @@ fn load(h: &mut impl PlayerSaveHost, r: &Recs, major: u32, minor: u32) -> i32 {
         if io.b == 0 {
             let mut io = first_cliff();
             h.call(EE_UNITS_MAP_SAVE_FIRST_CLIFF, 0, &mut io);
-            set!(r.map, mU19565C, io.i as c_ulong);
+            set!(r.map, mU19565C, io.i as u32);
         }
     }
     h.op(EE_UNITS_MAP_SAVE_FINISH);
@@ -259,7 +258,7 @@ impl PlayerSaveHost for FfiHost {
 ///
 /// # Safety
 /// The records are the live map's; `f` is valid with `ctx` for the call.
-pub unsafe fn ee_units_map_load(
+pub fn ee_units_map_load(
     ctx: *mut c_void,
     f: EeUnitsPlayerSaveFn,
     rts: *mut EeUnitsRtsMapFields,
@@ -274,7 +273,7 @@ pub unsafe fn ee_units_map_load(
 ///
 /// # Safety
 /// As [`ee_units_map_load`].
-pub unsafe fn ee_units_map_save(
+pub fn ee_units_map_save(
     ctx: *mut c_void,
     f: EeUnitsPlayerSaveFn,
     rts: *mut EeUnitsRtsMapFields,

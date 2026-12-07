@@ -2,8 +2,6 @@
 //! `EEUIEMGHotKeyStatusButton`, `EEUIEProcessTimerExpired` and `EEUIEndCinematicModeEvent` are `EEScreenEvent`s
 //! carrying two arguments (ee/EEScreenEvent.h); their ProcessEvent bodies are here over one-statement shims.
 
-use core::ffi::c_long;
-
 use crate::screens::game_cpp::Cpp;
 use crate::screens::main_group_calls;
 
@@ -19,7 +17,7 @@ pub const EE_SCREENS_EV_TIMER_EXPIRED: u32 = 0x7e00_0004;
 pub const EE_SCREENS_EV_END_CINEMATIC: u32 = 0x7e00_0005;
 
 /// The event `event` (its arguments a and b) on `form`: its result, `None` for a code that is not one of these.
-pub(crate) fn event_args<C: Cpp>(c: &mut C, event: u32, a: usize, b: usize, form: usize) -> Option<c_long> {
+pub(crate) fn event_args<C: Cpp>(c: &mut C, event: u32, a: usize, b: usize, form: usize) -> Option<i32> {
     Some(match event {
         EE_SCREENS_EV_CANCEL => c.ev_open_form(a),
         EE_SCREENS_EV_LOAD_UNIT => {
@@ -44,19 +42,13 @@ pub(crate) use ffi::event_kind;
 
 #[cfg(not(test))]
 mod ffi {
-    use core::ffi::{c_long, c_void};
+    use core::ffi::c_void;
 
     use crate::screens::game_cpp::Ffi;
 
     /// `EEScreenEvent::ProcessEvent`: the event `event` with its arguments on `form` from `entity`; a screen event's
     /// code without arguments goes on to `ee_screens_event`.
-    pub unsafe extern "C" fn ee_screens_event_args(
-        event: u32,
-        a: usize,
-        b: usize,
-        form: *mut c_void,
-        entity: *mut c_void,
-    ) -> c_long {
+    pub unsafe fn ee_screens_event_args(event: u32, a: usize, b: usize, form: *mut c_void, entity: *mut c_void) -> i32 {
         match super::event_args(&mut Ffi, event, a, b, form as usize) {
             Some(result) => result,
             // SAFETY: the caller's form and entity
@@ -72,7 +64,7 @@ mod ffi {
         form: *mut c_void,
         entity: *mut c_void,
         drop: bool,
-    ) -> c_long {
+    ) -> i32 {
         use ee_ui::eventobj::EeUiEventKind as K;
         // SAFETY: a live event's record (ee_ui_event_process's contract)
         let (kind, args) = unsafe { ((*rec).mEventKind, &mut (*rec).mEventArgs) };
@@ -80,18 +72,27 @@ mod ffi {
         unsafe {
             match kind {
                 K::ScenarioEditor if drop => {
-                    crate::screens::editor_whole_ffi::ee_screens_see_free(args[0] as *mut _);
+                    if let Some(ev) =
+                        (*rec).payload::<std::sync::Mutex<Option<crate::screens::editor_events::SeeKind>>>()
+                    {
+                        crate::screens::editor_whole_ffi::ee_screens_see_free(&ev);
+                    }
                     0
                 }
                 K::ScenarioEditor => {
-                    crate::screens::editor_whole_ffi::ee_screens_see_process(args[0] as *const _, form, entity)
-                        as c_long
+                    if let Some(ev) =
+                        (*rec).payload::<std::sync::Mutex<Option<crate::screens::editor_events::SeeKind>>>()
+                    {
+                        crate::screens::editor_whole_ffi::ee_screens_see_process(&ev, form, entity)
+                    } else {
+                        0
+                    }
                 }
                 _ if drop => 0,
                 K::Screen => ee_screens_event_args(args[0] as u32, args[1], args[2], form, entity),
                 K::WonFront => {
                     let call: ee_won_lobby::wonfront::EeWonFrontCall = core::mem::transmute(args[0] as u32);
-                    ee_won_lobby::wonfront::ee_won_front_call(call, form, entity as isize) as c_long
+                    ee_won_lobby::wonfront::ee_won_front_call(call, form, entity as isize) as i32
                 }
                 K::LobbyGameDone => {
                     use ee_won_lobby::eeglue::{ee_won_eeglue_call, EeWonEeGlueCall};
@@ -99,9 +100,7 @@ mod ffi {
                     ee_won_eeglue_call(EeWonEeGlueCall::GameDone, form as isize, count, 0);
                     0
                 }
-                K::SimEditorDone => {
-                    crate::sim_driver::sed_run::ee_sim_driver_sed_done(args[0] as *mut c_void) as c_long
-                }
+                K::SimEditorDone => crate::sim_driver::sed_run::ee_sim_driver_sed_done(args[0] as *mut c_void) as i32,
                 _ => 0,
             }
         }

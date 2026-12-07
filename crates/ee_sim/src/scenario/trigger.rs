@@ -11,7 +11,6 @@ pub const EE_SCENARIO_OPERATOR_AND: i32 = 1;
 pub const EE_SCENARIO_OPERATOR_OR: i32 = 2;
 
 /// One condition entry (`EESMTConditionWrapper`): the condition index, the operator after it, the negation.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScenarioConditionEntry {
     pub condition: u32,
@@ -20,7 +19,6 @@ pub struct EeScenarioConditionEntry {
 }
 
 /// One effect entry (`EESMTEffectWrapper`): the operator after it, the delay in seconds, the effect index.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScenarioEffectEntry {
     pub op: i32,
@@ -29,7 +27,6 @@ pub struct EeScenarioEffectEntry {
 }
 
 /// A trigger's state (in and out).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScenarioTriggerState {
     pub is_on: bool,
@@ -41,7 +38,6 @@ pub struct EeScenarioTriggerState {
 }
 
 /// One timed effect the trigger schedules (`AddTimedEffect(effect, time, the trigger's cinematic flag)`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScenarioTimedEffect {
     pub effect: u32,

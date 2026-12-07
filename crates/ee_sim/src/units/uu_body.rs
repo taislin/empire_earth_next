@@ -1473,7 +1473,7 @@ pub mod game {
                     EE_UNITS_UB_FIND_NEW_TARGET => i64::from(
                         crate::units::uu_search::game::find_new_target_screened(
                             &crate::units::uu_search::TargetScreen::NearOld { target: a, range: 25.0 },
-                            (*rec::complex(b)).mActiveGoal as u64,
+                            (*rec::complex(b)).mActiveGoal.map_or(0, crate::ids::GoalId::to_raw),
                             b,
                             c as i32,
                             d as i32,
@@ -1484,19 +1484,19 @@ pub mod game {
                     ),
                     // units round 16 (fork B): `EEIsLineToUnitBlocked(a, b, c, d, e)`
                     EE_UNITS_UB_LINE_TO_UNIT_BLOCKED => {
-                        let out = |v: i64| v as usize as *mut std::os::raw::c_long;
+                        let out = |v: i64| v as usize as *mut i32;
                         let blocked = crate::units::uu_line::game::ee_units_lf_line_blocked(
                             a,
                             b,
-                            c as usize as *mut u64,
-                            out(d),
-                            out(e),
+                            &mut *(c as usize as *mut u64),
+                            &mut *out(d),
+                            &mut *out(e),
                         );
                         i64::from(blocked != 0)
                     }
                     // units round 16 (fork C): `EEGetDropTiles` into the tile vector `a`
                     EE_UNITS_UB_DROP_TILES => {
-                        crate::units::uu_ffi::ee_units_uu_drop_tiles(c as i32, a as usize as *mut _);
+                        crate::units::uu_ffi::drop_tiles_handle(c as i32, a);
                         0
                     }
                     _ => {
@@ -1514,28 +1514,30 @@ pub mod game {
                         }
                         // the world map's closest tile to the point f, into the longs at c and d
                         if op == EE_UNITS_UB_CLOSEST_TILE {
-                            (crate::host::game().ee_units_map_closest_tile)(
-                                0,
-                                f.as_ptr(),
-                                c as usize as *mut std::os::raw::c_long,
-                                d as usize as *mut std::os::raw::c_long,
-                            );
+                            let (_, x, y) = (crate::host::game().ee_units_map_closest_tile)(0, [f[0], f[1], f[2]]);
+                            *(c as usize as *mut i32) = x;
+                            *(d as usize as *mut i32) = y;
                             return 0;
                         }
                         crate::units::fo_fwd_view::ub_fwd(op, a, b, c, d, e)
-                            .unwrap_or_else(|| (crate::host::game().ee_units_ub_host)(op, a, b, c, d, e, f))
+                            .unwrap_or_else(|| (crate::host::game().ee_units_ub_host)(op, a, b, c, d, e, Some(f)))
                     }
                 }
             }
         }
     }
 
+    /// Safe handle-based entry point for Rust callers.
+    pub(crate) fn call(stmt: i32, objs: [u64; 2], args: [i64; 3]) -> i64 {
+        run(&mut Game, stmt, objs[0], objs[1], args[0], args[1], args[2])
+    }
+
     /// The unit utility `what` (`EE_UNITS_UB_DO_*`) over its arguments as the C++ function takes them.
     ///
     /// # Safety
     /// The objects are live game objects, on the simulation thread.
-    pub unsafe fn ee_units_ub_body(what: i32, a: u64, b: u64, c: i64, d: i64, e: i64) -> i64 {
-        run(&mut Game, what, a, b, c, d, e)
+    pub fn ee_units_ub_body(what: i32, a: u64, b: u64, c: i64, d: i64, e: i64) -> i64 {
+        call(what, [a, b], [c, d, e])
     }
 }
 

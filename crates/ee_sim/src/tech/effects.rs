@@ -6,7 +6,6 @@
 use crate::tech::{ftol, um_ceil};
 
 /// The three ways an effect changes a value (`EEEventEffect::mValue`, `mOffset`, `mFactor`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeTechEffectValues {
     pub value: f32,
@@ -154,7 +153,6 @@ pub enum EeTechAttributeOp {
 }
 
 /// An attribute's operation and slot (the armour or gather time index; 0 otherwise).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EeTechAttribute {
     pub op: EeTechAttributeOp,
@@ -277,7 +275,6 @@ pub fn effect_handler(
 }
 
 /// What an effect reads of one unit it walks (`EEUnit` and its `EEComplexUnit`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeTechUnitView {
     pub unit_type: i32,
@@ -310,7 +307,6 @@ pub enum EeTechUnitWalk {
 }
 
 /// One unit of a rescale walk: whether it is rescaled (`EVHP`), whether the new value is written, and the value.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeTechUnitStep {
     pub rescaled: bool,
@@ -362,7 +358,6 @@ pub fn area_effect_applies(unit: &EeTechUnitView, class_type: i32) -> bool {
 }
 
 /// `ConvertEventUnits`' decisions around its walk.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeTechConversion {
     /// Only the given unit (in the effect's set, by a unit tech): else every unit of the class, after the upgrade

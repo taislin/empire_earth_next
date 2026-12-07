@@ -23,7 +23,7 @@ fn text(base: f32, bonus: f32) -> String {
 
 #[test]
 fn replays_the_cpp_golden() {
-    let wide = core::mem::size_of::<c_long>() == 8;
+    let wide = core::mem::size_of::<i32>() == 8;
     let lines: Vec<&str> = GOLDEN.lines().collect();
     let starts: Vec<usize> = (0..lines.len()).filter(|&i| lines[i].starts_with("case ")).collect();
     assert_eq!(starts.len(), 3000);
@@ -40,13 +40,13 @@ fn replays_the_cpp_golden() {
             }
             out[0] = mine;
         } else {
-            let mut class = [0 as c_long; 6];
-            let mut other = [0 as c_long; 6];
+            let mut class = [0_i32; 6];
+            let mut other = [0_i32; 6];
             let mut stat = [0f32; 6];
             for k in 0..6 {
                 let v: Vec<&str> = t[5 + k].split('/').collect();
-                class[k] = v[0].parse::<i64>().unwrap() as c_long;
-                other[k] = v[1].parse::<i64>().unwrap() as c_long;
+                class[k] = v[0].parse::<i64>().unwrap() as i32;
+                other[k] = v[1].parse::<i64>().unwrap() as i32;
                 stat[k] = f(v[2]);
             }
             let same = t[4] == "1";

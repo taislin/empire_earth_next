@@ -34,28 +34,28 @@ fn bytes(o: usize) -> Vec<u8> {
     unsafe { &*(o as *const Obj) }.bytes.bytes().to_vec()
 }
 
-unsafe extern "C" fn ref_add(p: *mut c_void) {
+unsafe fn ref_add(p: *mut c_void) {
     unsafe { &*(p as *const Obj) }.refs.fetch_add(1, SeqCst);
 }
-unsafe extern "C" fn ref_release(p: *mut c_void) {
+unsafe fn ref_release(p: *mut c_void) {
     unsafe { &*(p as *const Obj) }.refs.fetch_sub(1, SeqCst);
 }
-unsafe extern "C" fn bytes_of(p: *mut c_void) -> *const EeWonByteBuffer {
+unsafe fn bytes_of(p: *mut c_void) -> *const EeWonByteBuffer {
     &unsafe { &*(p as *const Obj) }.bytes
 }
-unsafe extern "C" fn bytes_adopt(b: *mut EeWonByteBuffer) -> *mut c_void {
+unsafe fn bytes_adopt(b: *mut EeWonByteBuffer) -> *mut c_void {
     let b = unsafe { Box::from_raw(b) };
     let o = Box::leak(Box::new(Obj { refs: AtomicI32::new(1), bytes: *b, socket: None }));
     o as *mut Obj as *mut c_void
 }
 /// a transform on every socket: a 't' appended on send, checked and dropped on receive
-unsafe extern "C" fn transform(_socket: *mut c_void, message: *mut *mut c_void, send: bool) -> std::ffi::c_long {
+unsafe fn transform(_socket: *mut c_void, message: *mut *mut c_void, send: bool) -> i32 {
     let old = unsafe { *message } as usize;
     let mut b = bytes(old);
     if send {
         b.push(b't');
     } else if b.pop() != Some(b't') {
-        return WS_RECV_MSG_INVALID_MESSAGE_LENGTH as std::ffi::c_long;
+        return WS_RECV_MSG_INVALID_MESSAGE_LENGTH as i32;
     }
     let new = obj(&b);
     new.refs.fetch_add(1, SeqCst);
@@ -65,7 +65,7 @@ unsafe extern "C" fn transform(_socket: *mut c_void, message: *mut *mut c_void, 
     }
     0
 }
-unsafe extern "C" fn file_open(path: *const u8, len: usize, binary: bool, append: bool) -> *mut c_void {
+unsafe fn file_open(path: *const u8, len: usize, binary: bool, append: bool) -> *mut c_void {
     let p = std::str::from_utf8(unsafe { std::slice::from_raw_parts(path, len) }).unwrap().to_string();
     log(format!("open binary {binary} append {append}"));
     let f = std::fs::OpenOptions::new().create(true).append(append).write(true).truncate(!append).open(p);
@@ -74,24 +74,24 @@ unsafe extern "C" fn file_open(path: *const u8, len: usize, binary: bool, append
         Err(_) => null_mut(),
     }
 }
-unsafe extern "C" fn file_write(f: *mut c_void, data: *const u8, len: usize) -> usize {
+unsafe fn file_write(f: *mut c_void, data: *const u8, len: usize) -> usize {
     let f = unsafe { &mut *(f as *mut std::fs::File) };
     f.write(unsafe { std::slice::from_raw_parts(data, len) }).unwrap_or(0)
 }
-unsafe extern "C" fn file_close(f: *mut c_void) -> i32 {
+unsafe fn file_close(f: *mut c_void) -> i32 {
     drop(unsafe { Box::from_raw(f as *mut std::fs::File) });
     log("close".into());
     0
 }
-unsafe extern "C" fn file_set_time(_path: *const u8, _len: usize, time: i64) {
+fn file_set_time(_path: *const u8, _len: usize, time: i64) {
     log(format!("time {time}"));
 }
 /// the "C++ op" is a cell holding the op object: the chunk reads the bytes so far
-unsafe extern "C" fn progress(op: *mut c_void, completion: *mut c_void) {
+unsafe fn progress(op: *mut c_void, completion: *mut c_void) {
     let o = unsafe { *(op as *const *const EeWonSocketOp) };
     log(format!("chunk {} completion refs {}", unsafe { &*o }.bytes_read(), refs(completion as usize)));
 }
-unsafe extern "C" fn accept(socket: *mut c_void, out: *mut *mut c_void) -> std::ffi::c_long {
+unsafe fn accept(socket: *mut c_void, out: *mut *mut c_void) -> i32 {
     let s = unsafe { &*(socket as *const Obj) }.socket.unwrap();
     match s.accept() {
         Ok((h, peer)) => {
@@ -101,10 +101,10 @@ unsafe extern "C" fn accept(socket: *mut c_void, out: *mut *mut c_void) -> std::
             unsafe { *out = n as *mut c_void };
             0
         }
-        Err(e) => e as std::ffi::c_long,
+        Err(e) => e as i32,
     }
 }
-unsafe extern "C" fn socket_object(s: *mut c_void) -> *mut EeWonAsyncSocket {
+unsafe fn socket_object(s: *mut c_void) -> *mut EeWonAsyncSocket {
     unsafe { &*(s as *const Obj) }.socket.unwrap() as *const EeWonAsyncSocket as *mut EeWonAsyncSocket
 }
 

@@ -9,8 +9,6 @@
 // the records keep the C++ member names; c_long/c_ulong are 32 bits on Windows
 #![allow(non_snake_case, clippy::unnecessary_cast)]
 
-use std::os::raw::{c_long, c_ulong};
-
 use crate::scenario::ca_compose::{
     EE_SCENARIO_WK_EFFECT_ADD, EE_SCENARIO_WK_EFFECT_FIELDS, EE_SCENARIO_WK_EFFECT_FREE, EE_SCENARIO_WK_EFFECT_NEW,
     EE_SCENARIO_WK_PLAYER,
@@ -106,7 +104,8 @@ pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) 
     };
     // the context effect's numbers, read at once
     let effect = |w: &mut dyn FnMut(u32, &[i64]) -> i64| -> EeScenarioEffectFields {
-        let e = w(EE_SCENARIO_WY_EFFECT_FIELDS, &[]) as usize as *const EeScenarioEffectFields;
+        let e =
+            core::ptr::with_exposed_provenance::<EeScenarioEffectFields>(w(EE_SCENARIO_WY_EFFECT_FIELDS, &[]) as usize);
         // SAFETY: the run's live effect record, copied before the next C++ call
         unsafe { *e }
     };
@@ -117,11 +116,11 @@ pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) 
             0
         }
         EE_SCENARIO_WORLD_PLAY_SOUND => {
-            let (mut sample, mut instance): (c_ulong, c_ulong) = (0, 0);
-            let at = |v: &mut c_ulong| v as *mut c_ulong as usize as i64;
-            w(EE_SCENARIO_WY_SOUND_LOAD, &[at(&mut sample), at(&mut instance)]);
+            let packed = w(EE_SCENARIO_WY_SOUND_LOAD, &[]) as u64;
+            let sample = packed as u32;
+            let instance = (packed >> 32) as u32;
             // UIsNone32: the low 32 bits all set
-            if instance as u32 != u32::MAX {
+            if instance != u32::MAX {
                 w(EE_SCENARIO_WY_SOUND_REGISTER, &[sample as i64, instance as i64]);
             }
             0
@@ -184,8 +183,8 @@ pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) 
         }
         EE_SCENARIO_WORLD_CAL_CLASS => w(EE_SCENARIO_WY_CAL_CLASS, &[a[0]]),
         EE_SCENARIO_WORLD_CAL_TYPE => {
-            let mut kind: c_long = 0;
-            let found = w(EE_SCENARIO_WY_CAL_TYPE, &[a[0], &mut kind as *mut c_long as usize as i64]);
+            let mut kind: i32 = 0;
+            let found = w(EE_SCENARIO_WY_CAL_TYPE, &[a[0], core::ptr::from_mut(&mut kind) as usize as i64]);
             if found != 0 {
                 kind as i64
             } else {
@@ -202,16 +201,19 @@ pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) 
         EE_SCENARIO_WORLD_ADD_PENDING_PLAYER => {
             let copy = w(EE_SCENARIO_WK_EFFECT_NEW, &[]);
             w(EE_SCENARIO_RX_EFFECT_COPY, &[copy]);
-            let f = w(EE_SCENARIO_WK_EFFECT_FIELDS, &[copy]) as usize as *mut EeScenarioEffectFields;
+            let f = core::ptr::with_exposed_provenance_mut::<EeScenarioEffectFields>(w(
+                EE_SCENARIO_WK_EFFECT_FIELDS,
+                &[copy],
+            ) as usize);
             // SAFETY: the copy's record, written before the next C++ call
-            unsafe { (*f).mPlayer = a[0] as c_ulong };
+            unsafe { (*f).mPlayer = a[0] as u32 };
             w(EE_SCENARIO_WK_EFFECT_ADD, &[copy]);
             w(EE_SCENARIO_WK_EFFECT_FREE, &[copy]);
             0
         }
         EE_SCENARIO_WORLD_CAMERA_KEY => {
             // the camera APIs take the original base-unit pointer, its optional complex-unit link included
-            let duration = a[1] as c_long;
+            let duration = a[1] as i32;
             let unit = w(EE_SCENARIO_RX_UNIT, &[a[0]]);
             let key = w(EE_SCENARIO_WY_KEY_NEW, &[]);
             w(EE_SCENARIO_WY_KEY_OFFSET, &[key]);

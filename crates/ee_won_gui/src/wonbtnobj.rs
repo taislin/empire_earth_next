@@ -10,9 +10,11 @@
 //! as the original's were. The paint is ee_won's existing plans (`guidraw::button`, `button_text_paint`) through
 //! the `Draw` op, its image and text slots the state's.
 
-use crate::handles::{self, HandleTable, Handled, StateCell as RefCell};
+use crate::handles::StateCell as RefCell;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
+use std::ops::Deref;
+use std::sync::Arc;
 
 use crate::guidraw::{self, EeWonButtonPaint, EeWonDrawOp};
 use crate::guifocus;
@@ -138,11 +140,27 @@ pub struct EeWonWonButton {
     st: RefCell<State>,
 }
 
-static WONBTN_TABLE: HandleTable<EeWonWonButton> = HandleTable::new(8);
+/// Typed `Arc` handle to a live `EeWonWonButton`.
+#[derive(Clone)]
+pub struct WonBtnRef(Arc<EeWonWonButton>);
 
-impl Handled for EeWonWonButton {
-    fn handle_table() -> &'static HandleTable<Self> {
-        &WONBTN_TABLE
+impl Deref for WonBtnRef {
+    type Target = EeWonWonButton;
+    fn deref(&self) -> &EeWonWonButton {
+        &self.0
+    }
+}
+
+impl WonBtnRef {
+    /// A new Rust WONButton for `component`, registered for `component`.
+    pub fn new(component: *mut c_void, host: EeWonGuiHostFn) -> Self {
+        let arc = Arc::new(EeWonWonButton::new(component, host));
+        crate::registry::register_widget(component as usize, &arc, Some(crate::compkind::wonbtn_layer));
+        Self(arc)
+    }
+
+    pub(crate) fn into_arc(self) -> Arc<EeWonWonButton> {
+        self.0
     }
 }
 
@@ -762,6 +780,7 @@ impl Drop for EeWonWonButton {
                 }
             }
         }
+        crate::registry::cleanup_dead::<EeWonWonButton>(self.comp);
     }
 }
 
@@ -790,49 +809,6 @@ fn wb_field_of(v: i32) -> Option<EeWonWbField> {
         B::FocusStyle,
     ];
     ALL.iter().copied().find(|f| *f as i32 == v)
-}
-
-// ---- the C ABI
-
-/// A new Rust WONButton for the C++ `component`, its calls out through `host`.
-pub fn ee_won_wonbtn_new(component: *mut c_void, host: EeWonGuiHostFn) -> *mut EeWonWonButton {
-    let made = handles::insert(EeWonWonButton::new(component, host));
-    crate::registry::register(component, crate::registry::EeWonGuiKind::WonButton, made as *const std::ffi::c_void);
-    made
-}
-
-/// Frees a Rust WONButton (`btn` came from `ee_won_wonbtn_new`, or is NULL).
-pub fn ee_won_wonbtn_free(btn: *mut EeWonWonButton) {
-    if !btn.is_null() {
-        crate::registry::unregister(btn as *const std::ffi::c_void);
-        drop(handles::remove::<EeWonWonButton>(btn as usize));
-    }
-}
-
-/// One of WONButton's methods (`EeWonWbCall`).
-pub fn ee_won_wonbtn_call(
-    btn: *const EeWonWonButton,
-    call: EeWonWbCall,
-    a: isize,
-    b: isize,
-    c: isize,
-    d: isize,
-) -> isize {
-    handles::lookup::<EeWonWonButton>(btn as usize).map_or(0, |b_obj| b_obj.call(call, a, b, c, d))
-}
-
-/// `SetButtonState(state, image, color, font, checked)`.
-pub fn ee_won_wonbtn_set_state(
-    btn: *const EeWonWonButton,
-    state: i32,
-    image: *mut c_void,
-    color: i32,
-    font: *mut c_void,
-    checked: bool,
-) {
-    if let Some(b_obj) = handles::lookup::<EeWonWonButton>(btn as usize) {
-        b_obj.set_button_state(state, image as isize, color, font as isize, checked);
-    }
 }
 
 #[cfg(test)]

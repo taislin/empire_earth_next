@@ -9,7 +9,6 @@
 //! per call (creating a surface or the probe window calls into C++).
 #![allow(clippy::missing_safety_doc, clippy::not_unsafe_ptr_arg_deref, clippy::unnecessary_cast)] // c_ulong differs per target
 
-use core::ffi::c_ulong;
 use std::sync::Mutex;
 
 use crate::dx7::api::*;
@@ -34,7 +33,7 @@ pub struct EeDx7Screen {
     /// `mMonitor` (always NULL).
     pub monitor: H,
     /// `mCurrentModeIndex`.
-    pub current_mode: c_ulong,
+    pub current_mode: u32,
     pub attached_to_desktop: bool,
     pub full_screen: bool,
     pub shares_primary: bool,
@@ -54,8 +53,7 @@ static CAPTURE: Mutex<CaptureState> = Mutex::new(CaptureState { captured: 0, fir
 /// # Safety
 /// `p` is live; the reference is not held across a host call.
 unsafe fn sc<'a>(p: *mut EeDx7Screen) -> &'a mut EeDx7Screen {
-    // SAFETY: the caller's contract
-    unsafe { &mut *p }
+    &mut *p
 }
 
 /// `sScreens[index]` (NULL past the list).
@@ -86,14 +84,11 @@ impl ScreenRef {
     /// # Safety
     /// The object is live; the operation's arguments are as [`EeDx7ObjOp`] describes.
     unsafe fn op(&self, op: EeDx7ObjOp, obj: H, a: isize, b: isize) -> isize {
-        // SAFETY: the caller's contract (the host is copied out before the call)
-        let host = unsafe { sc(self.0).host };
-        // SAFETY: the caller's contract
-        if let Some(r) = unsafe { crate::dx7::surfobj::direct_op(host, op, obj, a, b) } {
+        let host = sc(self.0).host;
+        if let Some(r) = crate::dx7::surfobj::direct_op(host, op, obj, a, b) {
             return r;
         }
-        // SAFETY: the host's contract
-        unsafe { host(op, obj, a, b) }
+        host(op, obj, a, b)
     }
 
     /// The object of a `DX7Surface`.
@@ -136,7 +131,7 @@ impl ScreenHost for ScreenRef {
     }
     fn set_current_mode(&mut self, index: u32) {
         // SAFETY: the object is live
-        unsafe { sc(self.0).current_mode = index as c_ulong };
+        unsafe { sc(self.0).current_mode = index as u32 };
     }
     fn create_probe_window(&mut self) -> (i32, H) {
         let mut window: H = NULL;
@@ -195,8 +190,7 @@ impl EeDx7Screen {
         attached_to_desktop: bool,
         shares_primary: bool,
     ) -> *mut Self {
-        // SAFETY: the host's contract
-        let name = unsafe { host(EeDx7ObjOp::NameNew, name, 0, 0) as H };
+        let name = host(EeDx7ObjOp::NameNew, name, 0, 0) as H;
         Box::into_raw(Box::new(EeDx7Screen {
             host,
             owner,
@@ -224,9 +218,8 @@ impl EeDx7Screen {
     /// # Safety
     /// `p` is live.
     pub unsafe fn start<G: Gx, O: Host>(p: *mut Self, gx: &mut G, host: &mut O) {
-        // SAFETY: the caller's contract
-        let (dd, owner) = unsafe { (sc(p).dd, sc(p).owner) };
-        if unsafe { sc(p).store } {
+        let (dd, owner) = (sc(p).dd, sc(p).owner);
+        if sc(p).store {
             return;
         }
         screen::initialize(gx, &mut ScreenRef(p), dd);
@@ -243,21 +236,18 @@ impl EeDx7Screen {
     /// # Safety
     /// `p` was made by [`Self::create`] and is not used again.
     pub unsafe fn destroy<G: Gx>(p: *mut Self, gx: &mut G) {
-        // SAFETY: the caller's contract
-        unsafe {
-            let (host, name, owner, dd) = (sc(p).host, sc(p).name, sc(p).owner as usize, sc(p).dd);
-            host(EeDx7ObjOp::NameDelete, name, 0, 0);
-            {
-                let mut screens = SCREENS.lock().unwrap();
-                if let Some(i) = screens.iter().position(|s| *s == owner) {
-                    screens.remove(i);
-                }
+        let (host, name, owner, dd) = (sc(p).host, sc(p).name, sc(p).owner as usize, sc(p).dd);
+        host(EeDx7ObjOp::NameDelete, name, 0, 0);
+        {
+            let mut screens = SCREENS.lock().unwrap();
+            if let Some(i) = screens.iter().position(|s| *s == owner) {
+                screens.remove(i);
             }
-            if !sc(p).store {
-                gx.dd_release(dd);
-            }
-            drop(Box::from_raw(p));
         }
+        if !sc(p).store {
+            gx.dd_release(dd);
+        }
+        drop(Box::from_raw(p));
     }
 
     /// `Capture`: takes the screen for `window` (a `GEWindow*`), full-screen exclusive or windowed.
@@ -265,20 +255,17 @@ impl EeDx7Screen {
     /// # Safety
     /// `p` is live; `window` is a live `GEWindow`.
     pub unsafe fn capture<G: Gx, O: Host>(p: *mut Self, gx: &mut G, host: &mut O, window: H, exclusive: bool) -> i32 {
-        // SAFETY: the caller's contract
-        unsafe {
-            if sc(p).store {
-                return K_OK;
-            }
-            let os = ScreenRef(p).op(EeDx7ObjOp::WindowOs, window, 0, 0) as H;
-            let mut state = capture_state();
-            let (dd, attached) = (sc(p).dd, sc(p).attached_to_desktop);
-            let mut full = sc(p).full_screen;
-            let result = screen::capture(gx, host, dd, os, exclusive, attached, &mut state, &mut full);
-            sc(p).full_screen = full;
-            *CAPTURE.lock().unwrap() = state;
-            result
+        if sc(p).store {
+            return K_OK;
         }
+        let os = ScreenRef(p).op(EeDx7ObjOp::WindowOs, window, 0, 0) as H;
+        let mut state = capture_state();
+        let (dd, attached) = (sc(p).dd, sc(p).attached_to_desktop);
+        let mut full = sc(p).full_screen;
+        let result = screen::capture(gx, host, dd, os, exclusive, attached, &mut state, &mut full);
+        sc(p).full_screen = full;
+        *CAPTURE.lock().unwrap() = state;
+        result
     }
 
     /// `Release`: back to the normal cooperative level; uncounts the capture.
@@ -286,19 +273,16 @@ impl EeDx7Screen {
     /// # Safety
     /// `p` is live; `window` is a live `GEWindow`.
     pub unsafe fn release<G: Gx, O: Host>(p: *mut Self, gx: &mut G, host: &mut O, window: H) -> i32 {
-        // SAFETY: the caller's contract
-        unsafe {
-            if sc(p).store {
-                return K_OK;
-            }
-            let os = ScreenRef(p).op(EeDx7ObjOp::WindowOs, window, 0, 0) as H;
-            let mut state = capture_state();
-            let mut full = sc(p).full_screen;
-            let result = screen::release(gx, host, sc(p).dd, os, &mut state, &mut full);
-            sc(p).full_screen = full;
-            CAPTURE.lock().unwrap().captured = state.captured;
-            result
+        if sc(p).store {
+            return K_OK;
         }
+        let os = ScreenRef(p).op(EeDx7ObjOp::WindowOs, window, 0, 0) as H;
+        let mut state = capture_state();
+        let mut full = sc(p).full_screen;
+        let result = screen::release(gx, host, sc(p).dd, os, &mut state, &mut full);
+        sc(p).full_screen = full;
+        CAPTURE.lock().unwrap().captured = state.captured;
+        result
     }
 
     /// `CreateSurface`.
@@ -312,8 +296,7 @@ impl EeDx7Screen {
         description: &mut SurfaceDescription,
         out: &mut H,
     ) -> i32 {
-        // SAFETY: the caller's contract
-        let (dd, store) = unsafe { (sc(p).dd, sc(p).store) };
+        let (dd, store) = (sc(p).dd, sc(p).store);
         if store {
             // a memory surface of the description (sizes past 65,536 refused)
             let d = *description;
@@ -328,37 +311,26 @@ impl EeDx7Screen {
     }
 
     /// `GetDesktopRectangle`: 0, 0 to the current mode's size.
-    ///
-    /// # Safety
-    /// `p` is live; its current mode is one of its modes.
-    pub unsafe fn desktop_rectangle(p: *mut Self) -> *const f32 {
-        // SAFETY: the caller's contract
-        let s = unsafe { sc(p) };
-        if s.store {
-            return s.desktop.as_ptr();
+    pub fn desktop_rectangle(&mut self) -> &[f32; 4] {
+        if self.store {
+            return &self.desktop;
         }
-        let mode = s.modes[s.current_mode as usize];
-        s.desktop = [mode.mHeight as f32, 0.0, mode.mWidth as f32, 0.0];
-        s.desktop.as_ptr()
+        let mode = self.modes[self.current_mode as usize];
+        self.desktop = [mode.mHeight as f32, 0.0, mode.mWidth as f32, 0.0];
+        &self.desktop
     }
 
     /// `SetMode`: a full-screen screen's display mode; records the index (even on failure).
-    ///
-    /// # Safety
-    /// `p` is live; `index` is one of its modes.
-    pub unsafe fn set_mode<G: Gx, O: Host>(p: *mut Self, gx: &mut G, host: &mut O, index: c_ulong) -> i32 {
-        // SAFETY: the caller's contract
-        unsafe {
-            if sc(p).store {
-                return K_OK;
-            }
-            let (dd, full, mode) = (sc(p).dd, sc(p).full_screen, sc(p).modes[index as usize]);
-            let (result, update) = screen::set_mode(gx, host, dd, full, &mode);
-            if update {
-                sc(p).current_mode = index;
-            }
-            result
+    pub fn set_mode<G: Gx, O: Host>(&mut self, gx: &mut G, host: &mut O, index: u32) -> i32 {
+        if self.store {
+            return K_OK;
         }
+        let (dd, full, mode) = (self.dd, self.full_screen, self.modes[index as usize]);
+        let (result, update) = screen::set_mode(gx, host, dd, full, &mode);
+        if update {
+            self.current_mode = index;
+        }
+        result
     }
 }
 
@@ -375,7 +347,7 @@ pub trait WindowCalls {
     /// `PlatCursorShow(0); TSThread::DispatchWindowEvents()`.
     fn shown(&mut self);
     /// `new GEWindow(window, width, height, style, true)`.
-    fn new_window(&mut self, window: H, width: c_ulong, height: c_ulong, style: c_ulong) -> H;
+    fn new_window(&mut self, window: H, width: u32, height: u32, style: u32) -> H;
 }
 
 /// `DX7Screen::CreateAWindow`: the platform window at the origin (or centred, or full screen: [`screen::window_params`])
@@ -386,9 +358,9 @@ pub fn create_window<C: WindowCalls>(
     sim: bool,
     x: f32,
     y: f32,
-    width: c_ulong,
-    height: c_ulong,
-    style: c_ulong,
+    width: u32,
+    height: u32,
+    style: u32,
     out_window: &mut H,
 ) -> i32 {
     let (display_width, display_height) = c.display_size();
@@ -424,24 +396,24 @@ mod ffi {
         attached_to_desktop: bool,
         shares_primary: bool,
     ) -> *mut EeDx7Screen {
-        unsafe { EeDx7Screen::create(host, owner, monitor, dd, name as H, attached_to_desktop, shares_primary) }
+        EeDx7Screen::create(host, owner, monitor, dd, name.cast_mut(), attached_to_desktop, shares_primary)
     }
 
     pub unsafe fn ee_dx7sc_start(p: *mut EeDx7Screen) {
-        unsafe { EeDx7Screen::start(p, &mut RawGx, &mut RawHost) }
+        EeDx7Screen::start(p, &mut RawGx, &mut RawHost)
     }
 
     pub unsafe fn ee_dx7sc_destroy(p: *mut EeDx7Screen) {
-        unsafe { EeDx7Screen::destroy(p, &mut RawGx) }
+        EeDx7Screen::destroy(p, &mut RawGx)
     }
 
     /// `Capture` (`window` a `GEWindow*`).
     pub unsafe fn ee_dx7sc_capture(p: *mut EeDx7Screen, window: *mut c_void, exclusive: bool) -> i32 {
-        unsafe { EeDx7Screen::capture(p, &mut RawGx, &mut RawHost, window, exclusive) }
+        EeDx7Screen::capture(p, &mut RawGx, &mut RawHost, window, exclusive)
     }
 
     pub unsafe fn ee_dx7sc_release(p: *mut EeDx7Screen, window: *mut c_void) -> i32 {
-        unsafe { EeDx7Screen::release(p, &mut RawGx, &mut RawHost, window) }
+        EeDx7Screen::release(p, &mut RawGx, &mut RawHost, window)
     }
 
     /// `CreateSurface`: the description is the C++ reference argument (its updates kept).
@@ -450,73 +422,71 @@ mod ffi {
         description: *mut SurfaceDescription,
         out: *mut *mut c_void,
     ) -> i32 {
-        let mut local = unsafe { *description };
+        let mut local = *description;
         let mut surface = NULL;
-        let result = unsafe { EeDx7Screen::create_surface(p, &mut RawGx, &mut RawHost, &mut local, &mut surface) };
-        unsafe {
-            *description = local;
-            *out = surface;
-        }
+        let result = EeDx7Screen::create_surface(p, &mut RawGx, &mut RawHost, &mut local, &mut surface);
+        *description = local;
+        *out = surface;
         result
     }
 
     /// `GetDesktopRectangle`: a `GERectangle`.
     pub unsafe fn ee_dx7sc_desktop_rectangle(p: *mut EeDx7Screen) -> *const f32 {
-        unsafe { EeDx7Screen::desktop_rectangle(p) }
+        (&mut *p).desktop_rectangle().as_ptr()
     }
 
     pub unsafe fn ee_dx7sc_restore_all(p: *mut EeDx7Screen) -> i32 {
-        if unsafe { sc(p).store } {
+        if sc(p).store {
             return K_OK;
         }
-        screen::restore_all(&mut RawGx, &mut RawHost, unsafe { sc(p).dd })
+        screen::restore_all(&mut RawGx, &mut RawHost, sc(p).dd)
     }
 
     /// The store gate's screen has no modes: a zero mode.
     static NO_MODE: VideoMode = VideoMode { mWidth: 0, mHeight: 0, mRefreshRate: 0, mBitCount: 0, mPixelFormat: 0 };
 
-    pub unsafe fn ee_dx7sc_set_mode(p: *mut EeDx7Screen, index: c_ulong) -> i32 {
-        unsafe { EeDx7Screen::set_mode(p, &mut RawGx, &mut RawHost, index) }
+    pub unsafe fn ee_dx7sc_set_mode(p: *mut EeDx7Screen, index: u32) -> i32 {
+        (&mut *p).set_mode(&mut RawGx, &mut RawHost, index)
     }
 
     /// `&mModes[index]` (unchecked, as the vector's index).
-    pub unsafe fn ee_dx7sc_mode(p: *mut EeDx7Screen, index: c_ulong) -> *const VideoMode {
-        if unsafe { sc(p).store } {
+    pub unsafe fn ee_dx7sc_mode(p: *mut EeDx7Screen, index: u32) -> *const VideoMode {
+        if sc(p).store {
             return &NO_MODE;
         }
-        unsafe { sc(p).modes.as_ptr().wrapping_add(index as usize) }
+        sc(p).modes.as_ptr().wrapping_add(index as usize)
     }
 
     /// `GetCurrentMode`: `&mModes[mCurrentModeIndex]`.
     pub unsafe fn ee_dx7sc_current_mode(p: *mut EeDx7Screen) -> *const VideoMode {
-        if unsafe { sc(p).store } {
+        if sc(p).store {
             return &NO_MODE;
         }
-        unsafe { sc(p).modes.as_ptr().wrapping_add(sc(p).current_mode as usize) }
+        sc(p).modes.as_ptr().wrapping_add(sc(p).current_mode as usize)
     }
 
-    pub unsafe fn ee_dx7sc_current_mode_index(p: *mut EeDx7Screen) -> c_ulong {
-        unsafe { sc(p).current_mode }
+    pub unsafe fn ee_dx7sc_current_mode_index(p: *mut EeDx7Screen) -> u32 {
+        sc(p).current_mode
     }
 
-    pub unsafe fn ee_dx7sc_mode_count(p: *mut EeDx7Screen) -> c_ulong {
-        unsafe { sc(p).modes.len() as c_ulong }
+    pub unsafe fn ee_dx7sc_mode_count(p: *mut EeDx7Screen) -> u32 {
+        sc(p).modes.len() as u32
     }
 
     /// `*mName` (a `UString*`).
     pub unsafe fn ee_dx7sc_name(p: *mut EeDx7Screen) -> *const c_void {
-        unsafe { sc(p).name }
+        sc(p).name
     }
 
     /// `mDirectDraw`.
     pub unsafe fn ee_dx7sc_direct_draw(p: *mut EeDx7Screen) -> *mut c_void {
-        unsafe { sc(p).dd }
+        sc(p).dd
     }
 
     /// The flags by number: 0 attached to the desktop, 1 full screen, 2 shares the primary, 3 mag filter, 4 min filter,
     /// 5 32-bit device, 6 32-bit textures.
     pub unsafe fn ee_dx7sc_flag(p: *mut EeDx7Screen, which: u32) -> bool {
-        let s = unsafe { sc(p) };
+        let s = sc(p);
         [
             s.attached_to_desktop,
             s.full_screen,
@@ -529,9 +499,8 @@ mod ffi {
     }
 
     /// The C++ side of `CreateAWindow`: the window's constructor and the failure's debug line (one statement each).
-    pub type EeDx7NewWindowFn =
-        unsafe extern "C" fn(window: *mut c_void, width: c_ulong, height: c_ulong, style: c_ulong) -> *mut c_void;
-    pub type EeDx7WindowErrorFn = unsafe extern "C" fn(error: *const core::ffi::c_char);
+    pub type EeDx7NewWindowFn = unsafe fn(window: *mut c_void, width: u32, height: u32, style: u32) -> *mut c_void;
+    pub type EeDx7WindowErrorFn = unsafe fn(error: *const core::ffi::c_char);
 
     /// cbindgen:ignore
     mod plat {
@@ -568,7 +537,7 @@ mod ffi {
         fn failed(&mut self) {
             unsafe {
                 (self.error)(plat::PlatWindowLastError());
-                ee_base::error::ee_error_record_native(plat::PlatGetLastError() as c_ulong);
+                ee_base::error::ee_error_record_native(plat::PlatGetLastError() as u32);
             }
             ee_base::error::ee_error_native();
         }
@@ -576,7 +545,7 @@ mod ffi {
             unsafe { plat::PlatCursorShow(0) };
             ee_base::ts::ee_ts_dispatch_window_events();
         }
-        fn new_window(&mut self, window: H, width: c_ulong, height: c_ulong, style: c_ulong) -> H {
+        fn new_window(&mut self, window: H, width: u32, height: u32, style: u32) -> H {
             unsafe { (self.new_window)(window, width, height, style) }
         }
     }
@@ -588,10 +557,10 @@ mod ffi {
         sim: bool,
         x: f32,
         y: f32,
-        width: c_ulong,
-        height: c_ulong,
+        width: u32,
+        height: u32,
         title: *const core::ffi::c_char,
-        style: c_ulong,
+        style: u32,
         out_window: *mut *mut c_void,
         new_window: EeDx7NewWindowFn,
         error: EeDx7WindowErrorFn,

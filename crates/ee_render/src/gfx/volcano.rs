@@ -39,7 +39,6 @@ pub trait VolcanoTerrain {
 }
 
 /// A volcano: its area (`mArea`) and centre (`mCenter`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxVolcanoArea {
     pub left: f32,
@@ -50,7 +49,6 @@ pub struct EeGfxVolcanoArea {
 }
 
 /// The mesh's sizes: the vertices a side, the vertices and the triangles.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeGfxVolcanoSizes {
     pub side: i32,
@@ -60,7 +58,6 @@ pub struct EeGfxVolcanoSizes {
 
 /// What a build leaves: the highest terrain height under the area, the centre's z after it and the writes dropped
 /// past the arrays.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxVolcanoBuilt {
     pub maximum: f32,
@@ -121,7 +118,7 @@ pub fn image(
     let side = side.max(0) as usize;
     for i in 0..EE_GFX_VOLCANO_IMAGE_SIDE {
         for j in 0..EE_GFX_VOLCANO_IMAGE_SIDE {
-            let value = pixels.get(i + j * row).copied().unwrap_or(0) as std::os::raw::c_ulong;
+            let value = pixels.get(i + j * row).copied().unwrap_or(0);
             let index = i + j * side;
             if index >= vertices {
                 dropped += 1;

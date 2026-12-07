@@ -9,7 +9,7 @@
 //! [`EeWonLobbyCtlFormat`] (`LobbyAppendFormattedText`'s arguments). Texts the original made on the stack are held
 //! data the Rust releases where the original's local went out of scope.
 
-use std::cell::Cell;
+use ee_won_gui::handles::SyncCell as Cell;
 
 use crate::lobbyctl::{EeWonLobbyCtl, EeWonLobbyCtlEvField as EF, EeWonLobbyCtlEvent as Ev, EeWonLobbyCtlOp as Op};
 use crate::modelobj::{EeWonModelCall as MC, EeWonModelField as MF};
@@ -113,7 +113,7 @@ const CMD_SHOW_TEAM: i32 = 21;
 
 /// `LobbySplitDuration`: seconds as a count and a unit (0/1 minute(s), 2/3 hour(s), 4/5 day(s), 6 none), rounded up
 /// or down.
-pub fn split_duration(seconds: u32, round_up: bool) -> (u8, u32) {
+pub(crate) fn split_duration(seconds: u32, round_up: bool) -> (u8, u32) {
     if seconds == 0 {
         return (6, 0);
     }

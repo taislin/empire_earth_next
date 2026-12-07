@@ -9,31 +9,28 @@
 // `c_long`/`c_ulong` are 32 bits on Windows and 64 elsewhere
 #![allow(clippy::unnecessary_cast, clippy::useless_conversion)]
 
-use std::os::raw::{c_long, c_ulong};
-
 use super::herd::{random_area_point, EeHerdIo, EeHerdPoint};
 
 /// `EETown`'s counters, continent, reach and flags (+0x70 .. +0x99 in the original), then its owner and patrol group
 /// (+0x68, +0x6c in the original; player/tech lane round 6: the class's last plain members). The constructor
 /// value-initializes the record (null pointers) and sets the owner; the patrol group's holders write it in place.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EeTownFields {
     /// +0x70 the town's continent (the first tile's)
     pub mContinent: u16,
     /// +0x74 the town id (the constructor's)
-    pub mTownID: c_long,
+    pub mTownID: i32,
     /// +0x78 the buildings' influence (walls a tenth)
-    pub mValue: c_ulong,
-    pub mNumWalls: c_long,
+    pub mValue: u32,
+    pub mNumWalls: i32,
     /// +0x80 the buildings that count (not walls or wonders)
-    pub mL80: c_long,
-    pub mNumWonders: c_long,
-    pub mNumDocks: c_long,
-    pub mNumAirports: c_long,
-    pub mNumUnits: c_long,
+    pub mL80: i32,
+    pub mNumWonders: i32,
+    pub mNumDocks: i32,
+    pub mNumAirports: i32,
+    pub mNumUnits: i32,
     /// +0x94 the reach (squared tiles) a building may stand from the hull and join
-    pub mReach: c_long,
+    pub mReach: i32,
     pub mNearWater: bool,
     pub mNearMapEdge: bool,
     /// +0x68 the owner (the constructor's)
@@ -77,18 +74,17 @@ pub struct EeCpTownObj {
 pub const TOWN_FIELDS: usize = std::mem::offset_of!(EeCpTownObj, town);
 
 /// A building as the town reads it (`EEUnit` and its class; one host call).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeTownUnit {
     /// the class's `GetInfluence()`
-    pub influence: c_long,
+    pub influence: i32,
     /// the unit's tech node is a wonder (`mData->mKind == 4`)
     pub wonder: bool,
     pub wall: bool,
-    pub unit_type: c_long,
+    pub unit_type: i32,
     /// `FindAreaTile(true, 1)`
-    pub area_x: c_long,
-    pub area_y: c_long,
+    pub area_x: i32,
+    pub area_y: i32,
     /// `mPlayer`
     pub player: u64,
 }
@@ -149,79 +145,68 @@ const CONTINENT_SPACE: i64 = 4;
 /// The world the town asks: its own operations, and the area ones the herd's random point shares
 /// ([`random_area_point`]'s codes, through `area`).
 pub trait TownHost {
-    fn call(&mut self, op: i32, a: u64, b: u64, io: &mut TownIo) -> i64;
+    fn call(&mut self, f: &mut EeTownFields, op: i32, a: u64, b: u64, io: &mut TownIo) -> i64;
     fn area(&mut self, op: i32, v: &[i64]) -> (i64, EeHerdIo);
 }
 
 /// One host operation's values.
-#[repr(C)]
+#[derive(Default)]
 pub struct TownIo {
     pub v: [i64; 8],
     /// the points an operation reads (x, y pairs)
-    pub input: *const i64,
-    pub input_len: usize,
-    /// the list an operation pushes onto (`ee_cp_herd_push`: four values a row)
-    pub list: *mut std::ffi::c_void,
+    pub input: Vec<(i32, i32)>,
+    /// the list an operation pushes onto (four values a row)
+    pub list: Vec<[i64; 4]>,
 }
 
-impl Default for TownIo {
-    fn default() -> Self {
-        TownIo { v: [0; 8], input: std::ptr::null(), input_len: 0, list: std::ptr::null_mut() }
-    }
-}
-
-type Point = (c_long, c_long);
+type Point = (i32, i32);
 
 /// The town over its record and its host.
 pub struct Town<'h, H: TownHost + ?Sized> {
     h: &'h mut H,
-    f: *mut EeTownFields,
+    f: &'h mut EeTownFields,
 }
 
 impl<'h, H: TownHost + ?Sized> Town<'h, H> {
-    /// # Safety
-    /// `f` is a live record for as long as the value lives.
-    pub unsafe fn new(h: &'h mut H, f: *mut EeTownFields) -> Self {
+    pub fn new(h: &'h mut H, f: &'h mut EeTownFields) -> Self {
         Town { h, f }
     }
 
-    #[allow(clippy::mut_from_ref)]
-    fn f(&self) -> &mut EeTownFields {
-        // SAFETY: the contract of `new`; never borrowed across a host call
-        unsafe { &mut *self.f }
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) fn set_town_id(&mut self, id: i32) {
+        self.f.mTownID = id;
+    }
+
+    fn f(&mut self) -> &mut EeTownFields {
+        self.f
     }
     fn q(&mut self, op: i32, a: u64, v: &[i64]) -> (i64, TownIo) {
         let mut io = TownIo::default();
         io.v[..v.len()].copy_from_slice(v);
-        let r = self.h.call(op, a, 0, &mut io);
+        let r = self.h.call(self.f, op, a, 0, &mut io);
         (r, io)
     }
     fn points(&mut self, op: i32, a: u64, v: &[i64]) -> Vec<Point> {
-        let mut rows: Vec<[i64; 4]> = Vec::new();
-        let mut io = TownIo { list: &mut rows as *mut Vec<[i64; 4]> as *mut std::ffi::c_void, ..Default::default() };
+        let mut io = TownIo::default();
         io.v[..v.len()].copy_from_slice(v);
-        self.h.call(op, a, 0, &mut io);
-        rows.iter().map(|r| (r[0] as c_long, r[1] as c_long)).collect()
+        self.h.call(self.f, op, a, 0, &mut io);
+        io.list.iter().map(|r| (r[0] as i32, r[1] as i32)).collect()
     }
-    /// The points as (x, y) pairs in `input`, and as `U2DPoint<long>`s (two `c_long`s each) at `v0`, `v1` of them.
+    /// The points as (x, y) pairs in `input`.
     fn with_points(&mut self, op: i32, points: &[Point]) {
-        let flat: Vec<i64> = points.iter().flat_map(|p| [i64::from(p.0), i64::from(p.1)]).collect();
-        let longs: Vec<[c_long; 2]> = points.iter().map(|p| [p.0, p.1]).collect();
-        let mut io = TownIo { input: flat.as_ptr(), input_len: points.len(), ..Default::default() };
-        io.v[0] = longs.as_ptr() as usize as i64;
-        io.v[1] = longs.len() as i64;
-        self.h.call(op, 0, 0, &mut io);
+        let mut io = TownIo { input: points.to_vec(), ..Default::default() };
+        self.h.call(self.f, op, 0, 0, &mut io);
     }
     fn unit(&mut self, u: u64) -> EeTownUnit {
         let (_, io) = self.q(EE_CP_TOWN_UNIT, u, &[]);
         let v = io.v;
         EeTownUnit {
-            influence: v[0] as c_long,
+            influence: v[0] as i32,
             wonder: v[1] != 0,
             wall: v[2] != 0,
-            unit_type: v[3] as c_long,
-            area_x: v[4] as c_long,
-            area_y: v[5] as c_long,
+            unit_type: v[3] as i32,
+            area_x: v[4] as i32,
+            area_y: v[5] as i32,
             player: v[6] as u64,
         }
     }
@@ -258,8 +243,8 @@ impl<'h, H: TownHost + ?Sized> Town<'h, H> {
     /// group's points set to the hull, the counters (walls at a tenth of their value).
     pub fn add_unit(&mut self, unit: u64) -> bool {
         let u = self.unit(unit);
-        let mut value = u.influence as c_ulong;
-        let mut count: c_long = 1;
+        let mut value = u.influence as u32;
+        let mut count: i32 = 1;
         let mut result = false;
         if self.q(EE_CP_TOWN_NUM_TILES, 0, &[]).0 != 0 || self.can_take(unit) {
             let tile = (u.area_x, u.area_y);
@@ -270,7 +255,7 @@ impl<'h, H: TownHost + ?Sized> Town<'h, H> {
             }
             if u.wall {
                 self.f().mNumWalls = self.f().mNumWalls.wrapping_add(1);
-                value = (value as f32 * 0.1f32) as c_ulong;
+                value = (value as f32 * 0.1f32) as u32;
                 count = 0;
             }
             match u.unit_type {
@@ -363,8 +348,8 @@ impl<'h, H: TownHost + ?Sized> Town<'h, H> {
                 if category == CONTINENT_WATER || category == CONTINENT_SPACE {
                     let (_, io) = self.q(EE_CP_TOWN_CONTINENT, 0, &[i64::from(id), 1]);
                     if io.v[2] != 0 {
-                        let dx = (io.v[3] as c_long).wrapping_sub(io.v[5] as c_long);
-                        let dy = (io.v[4] as c_long).wrapping_sub(io.v[6] as c_long);
+                        let dx = (io.v[3] as i32).wrapping_sub(io.v[5] as i32);
+                        let dy = (io.v[4] as i32).wrapping_sub(io.v[6] as i32);
                         let near = dx.wrapping_mul(dx).wrapping_add(dy.wrapping_mul(dy)) <= 100;
                         if category == CONTINENT_WATER {
                             self.f().mNearWater = near;
@@ -387,16 +372,16 @@ impl<'h, H: TownHost + ?Sized> Town<'h, H> {
     /// town (true when the town cannot take it).
     pub fn remove_unit(&mut self, unit: u64) -> bool {
         let u = self.unit(unit);
-        let mut value = u.influence as c_ulong;
-        let mut count: c_long = 1;
+        let mut value = u.influence as u32;
+        let mut count: i32 = 1;
         let mut result = true;
-        let down = |n: c_long| if n > 0 { n - 1 } else { 0 };
+        let down = |n: i32| if n > 0 { n - 1 } else { 0 };
         if self.can_take(unit) {
             result = self.remove_hull_tile((u.area_x, u.area_y));
             if u.wall {
                 self.f().mNumWalls = down(self.f().mNumWalls);
                 count = 0;
-                value = (value as f32 * 0.1f32) as c_ulong;
+                value = (value as f32 * 0.1f32) as u32;
             }
             match u.unit_type {
                 TYPE_AIRPORT => self.f().mNumAirports = down(self.f().mNumAirports),
@@ -472,8 +457,8 @@ impl<'h, H: TownHost + ?Sized> Town<'h, H> {
                     result = self.tile_op(EE_CP_TOWN_HULL_CONTAINS, t);
                     if !result {
                         let (_, io) = self.q(EE_CP_TOWN_CLOSEST_HULL, 0, &[i64::from(t.0), i64::from(t.1)]);
-                        let dx = (io.v[0] as c_long).wrapping_sub(t.0);
-                        let dy = (io.v[1] as c_long).wrapping_sub(t.1);
+                        let dx = (io.v[0] as i32).wrapping_sub(t.0);
+                        let dy = (io.v[1] as i32).wrapping_sub(t.1);
                         result = dx.wrapping_mul(dx).wrapping_add(dy.wrapping_mul(dy)) <= self.f().mReach;
                     }
                 } else {
@@ -486,6 +471,6 @@ impl<'h, H: TownHost + ?Sized> Town<'h, H> {
 }
 
 /// `kUnitTypeAirport`, `kUnitTypeDock`, `kUnitTypeNavyYard` (ee/EEUnitClassIDs.h).
-const TYPE_AIRPORT: c_long = 0x42;
-const TYPE_DOCK: c_long = 0x24;
-const TYPE_NAVY_YARD: c_long = 0x41;
+const TYPE_AIRPORT: i32 = 0x42;
+const TYPE_DOCK: i32 = 0x24;
+const TYPE_NAVY_YARD: i32 = 0x41;

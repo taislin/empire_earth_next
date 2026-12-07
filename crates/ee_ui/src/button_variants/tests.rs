@@ -33,7 +33,7 @@ struct Tri {
     index: u32,
     f: TriStateFields,
     rect: UiRect,
-    border: c_ulong,
+    border: u32,
     label: Option<(UiRect, String)>,
     bitmaps: (&'static str, &'static str),
     pending_text: String,
@@ -50,7 +50,7 @@ impl TriStateHost for Tri {
     fn rect(&self) -> UiRect {
         self.rect
     }
-    fn border(&self) -> c_ulong {
+    fn border(&self) -> u32 {
         self.border
     }
     fn label_rect(&self) -> UiRect {
@@ -91,7 +91,7 @@ impl TriStateHost for Tri {
     fn set_dirty(&mut self) {
         self.log.push("  dirty 1".to_string());
     }
-    fn set_check_bitmaps(&mut self, state: c_ulong) {
+    fn set_check_bitmaps(&mut self, state: u32) {
         let (n, p) = CHECK_NAMES[state as usize];
         self.bitmaps = (n, p);
         self.log.push("  dirty 1".to_string());
@@ -99,15 +99,15 @@ impl TriStateHost for Tri {
         self.log.push("  dirty 1".to_string());
         self.log.push(format!("  pressed {p}"));
     }
-    fn fire(&mut self, event: c_ulong) {
+    fn fire(&mut self, event: u32) {
         self.log.push(format!("  fire {event:x}"));
     }
-    fn base_copy_data(&mut self) -> c_long {
+    fn base_copy_data(&mut self) -> i32 {
         self.log.push(format!("  button-copy state 0 bitmap {}", self.bitmaps.0));
         self.log.push("  base-copy".to_string());
         1
     }
-    fn label_copy_data(&mut self) -> c_long {
+    fn label_copy_data(&mut self) -> i32 {
         self.log.push("  label-copy".to_string());
         11
     }
@@ -115,7 +115,7 @@ impl TriStateHost for Tri {
 
 impl Tri {
     /// The constructor's trace over the fakes.
-    fn new(id: u32, text: &str, r: UiRect, index: u32, border: c_ulong) -> Tri {
+    fn new(id: u32, text: &str, r: UiRect, index: u32, border: u32) -> Tri {
         let mut t = Tri {
             id,
             index,
@@ -158,7 +158,7 @@ struct Blink {
     /// The control's own background and border opacities (the fake `UIControl`'s 0.75 and 0.5).
     bg: f32,
     border: f32,
-    state: c_ulong,
+    state: u32,
     rect: UiRect,
     bitmaps: [Option<&'static str>; 3],
     always_dirty: bool,
@@ -167,7 +167,7 @@ struct Blink {
 }
 
 impl Blink {
-    fn new(id: u32, bitmaps: [Option<&'static str>; 3], r: UiRect, border: c_ulong, rate: c_ulong) -> Blink {
+    fn new(id: u32, bitmaps: [Option<&'static str>; 3], r: UiRect, border: u32, rate: u32) -> Blink {
         let mut b = Blink {
             f: blink_init(rate, false),
             bg: 0.75,
@@ -234,9 +234,9 @@ struct Scalable {
     copied_rect: UiRect,
     draw_rect: UiRect,
     rect: UiRect,
-    state: c_ulong,
+    state: u32,
     bitmaps: [Option<&'static str>; 3],
-    texture_width: c_ulong,
+    texture_width: u32,
     copied: Option<&'static str>,
     log: Vec<String>,
 }

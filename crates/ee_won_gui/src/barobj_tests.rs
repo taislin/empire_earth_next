@@ -187,12 +187,13 @@ fn replay(lines: &[String]) -> Option<String> {
                     "event" => t.call(C::HandleEvent, a, 0, 0),
                     "enable" => t.call(C::SetEnabled, a, 0, 0),
                     "copy" => {
-                        let s = super::ee_won_bar_new(0x55 as *mut c_void, Some(replay_host), true);
-                        super::ee_won_bar_call(s, C::SetLineScrollSizes, a, b, 0);
-                        super::ee_won_bar_call(s, C::SetResizeThumb, c & 1, 0, 0);
-                        super::ee_won_bar_call(s, C::SetMinThumbSize, c >> 1, 0, 0);
-                        let r = t.call(C::CopyAttributes, s as isize, 0, 0);
-                        super::ee_won_bar_free(s);
+                        let s = super::BarRef::new(0x55 as *mut c_void, Some(replay_host), true);
+                        s.call(C::SetLineScrollSizes, a, b, 0);
+                        s.call(C::SetResizeThumb, c & 1, 0, 0);
+                        s.call(C::SetMinThumbSize, c >> 1, 0, 0);
+                        let r = t.call(C::CopyAttributes, s.id() as isize, 0, 0);
+                        s.unregister();
+                        drop(s);
                         r
                     }
                     "range" => t.call(C::SetRange, a, b, 0),

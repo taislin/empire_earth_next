@@ -6,7 +6,7 @@ use crate::ipaddr;
 use crate::ops;
 use crate::socket;
 use crate::status;
-use std::ffi::{c_char, c_long, c_void};
+use std::ffi::{c_char, c_void};
 
 // ---- WONStatus
 
@@ -17,7 +17,7 @@ thread_local! {
 
 /// `WONStatusToString` (WONRouting.h's inline shim; WONStatus.cpp is deleted): the status's name. A `WS_` name is a
 /// static string; another (a number, a DB proxy game-specific error) is valid until this thread's next unnamed one.
-pub fn ee_won_status_text(s: c_long) -> *const c_char {
+pub fn ee_won_status_text(s: i32) -> *const c_char {
     if let Some(n) = status::named(s as status::Status) {
         return n.as_ptr();
     }
@@ -54,13 +54,13 @@ pub fn ee_won_has_internet_connection() -> bool {
 // ---- AsyncSocket's socket system (the socket itself is sockobj.rs's object)
 
 /// `StartWinsock`.
-pub fn ee_won_socket_start() -> c_long {
-    socket::start() as c_long
+pub fn ee_won_socket_start() -> i32 {
+    socket::start() as i32
 }
 
 /// `StopWinsock`.
-pub fn ee_won_socket_stop() -> c_long {
-    socket::stop() as c_long
+pub fn ee_won_socket_stop() -> i32 {
+    socket::stop() as i32
 }
 
 // ---- the ops

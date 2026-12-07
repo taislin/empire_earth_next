@@ -421,29 +421,3 @@ fn the_step_log_keeps_the_first_twelve_and_counts_them_all() {
     assert_eq!(r.count, 14);
     assert_eq!(r.log[11], EeCombatStepOp { op: 12, arg: 120, value: 0 });
 }
-
-#[test]
-fn the_c_hosts_answer_through_their_tables() {
-    unsafe extern "C" fn read(context: *mut c_void, code: i32) -> u32 {
-        // SAFETY: the test passes a u32
-        unsafe { *context.cast::<u32>() + u32::try_from(code).unwrap() }
-    }
-    unsafe extern "C" fn op(context: *mut c_void, op: i32, arg: i32) -> i32 {
-        // SAFETY: the test passes an i32
-        unsafe { *context.cast::<i32>() + op + arg }
-    }
-    let mut base = 100u32;
-    let host = EeCombatConditionHost { context: (&raw mut base).cast(), read: Some(read) };
-    let mut r = rec(EE_COMBAT_GOAL_TORPEDO, 1);
-    // SAFETY: a valid record and table
-    let out = unsafe { ee_combat_condition(&raw mut r, &host) };
-    assert_eq!(out.result, 100 + EE_COMBAT_READ_BASE);
-    assert_eq!(r.log[0], EeCombatRead { code: EE_COMBAT_READ_BASE, value: 114 });
-    let mut base = 0i32;
-    let host = EeCombatStepHost { context: (&raw mut base).cast(), op: Some(op) };
-    let mut s = EeCombatStepIn { kind: EE_COMBAT_GOAL_HEAL, command: A_TURN_TO_FACE_HEALEE, ..Default::default() };
-    // SAFETY: a valid record and table
-    unsafe { ee_combat_goal_step(&raw mut s, &host) };
-    assert_eq!(s.count, 3);
-    assert_eq!(s.log[1], EeCombatStepOp { op: EE_COMBAT_STEP_FACES, arg: 0, value: 2 });
-}

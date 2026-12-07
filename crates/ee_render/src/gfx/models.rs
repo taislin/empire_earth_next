@@ -21,7 +21,6 @@ pub const EE_GFX_SELECTION_MAX_VERTICES: usize = 20;
 pub const EE_GFX_SELECTION_MAX_INDICES: usize = 60;
 
 /// The area-effect ring: its points and texture coordinates by vertex and its triangles' vertex indices.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeGfxRingModel {
     pub points: [Ge3DPoint; 26],
@@ -31,7 +30,6 @@ pub struct EeGfxRingModel {
 
 /// One selection ring: `count` vertices (twice the segments) and as many triangles; `colors` names each vertex's
 /// colour (0: the light one, 0x5294a0; 1: the middle one, 0x529490; 2: `gSelectionRingDark`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeGfxSelectionModel {
     pub count: u32,

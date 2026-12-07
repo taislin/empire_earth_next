@@ -1,6 +1,5 @@
 use super::*;
 use std::cell::RefCell;
-use std::ffi::c_ulong;
 
 // a stand-in object: a counter per address (each test's objects are its own thread's)
 thread_local! {
@@ -12,13 +11,6 @@ fn count(p: usize) -> i64 {
     COUNTS.with(|c| *c.borrow().get(&p).unwrap_or(&0))
 }
 
-unsafe extern "C" fn h_add_ref(p: *mut c_void) {
-    COUNTS.with(|c| *c.borrow_mut().entry(p as usize).or_default() += 1);
-}
-unsafe extern "C" fn h_release(p: *mut c_void) {
-    COUNTS.with(|c| *c.borrow_mut().entry(p as usize).or_default() -= 1);
-    LOG.with(|l| l.borrow_mut().push(format!("release {}", p as usize)));
-}
 // a session handle (hostauth.rs) last used at `at`, and its handle count
 fn session(at: i64) -> *mut c_void {
     let key = crate::blowfish::Blowfish::default();
@@ -28,44 +20,43 @@ fn handles(p: *mut c_void) -> usize {
     let a = crate::hostauth::item(crate::hostop::Obj(p as usize)).expect("a handle");
     std::sync::Arc::strong_count(&a) - 1
 }
-unsafe extern "C" fn h_kill(_: *mut c_void) {}
-unsafe extern "C" fn h_killed(_: *mut c_void) -> bool {
-    false
-}
-unsafe extern "C" fn h_status(_: *mut c_void) -> c_long {
-    0
-}
-unsafe extern "C" fn h_run_async(_: *mut c_void, _: c_long) {}
-unsafe extern "C" fn h_run(_: *mut c_void, _: c_long, _: c_ulong) -> c_long {
-    100055
-}
-unsafe extern "C" fn h_finish(_: *mut c_void, _: c_long) {}
-unsafe extern "C" fn h_new_timer(_: *mut c_void) -> *mut c_void {
-    1000 as *mut c_void
-}
-unsafe extern "C" fn h_new_cert(_: *mut c_void, _: bool) -> *mut c_void {
-    LOG.with(|l| l.borrow_mut().push("new cert op".into()));
-    2000 as *mut c_void
-}
-unsafe extern "C" fn h_cert_peer(_: *mut c_void) -> *mut EeWonAuthObj {
-    std::ptr::null_mut()
+
+struct FakeCtxHost;
+
+impl AuthFlowHost for FakeCtxHost {
+    fn add_ref(&self, p: WonObj) {
+        COUNTS.with(|c| *c.borrow_mut().entry(p.addr()).or_default() += 1);
+    }
+    fn release(&self, p: WonObj) {
+        COUNTS.with(|c| *c.borrow_mut().entry(p.addr()).or_default() -= 1);
+        LOG.with(|l| l.borrow_mut().push(format!("release {}", p.addr())));
+    }
+    fn op_kill(&self, _: WonObj) {}
+    fn op_killed(&self, _: WonObj) -> bool {
+        false
+    }
+    fn op_status(&self, _: WonObj) -> i32 {
+        0
+    }
+    fn op_run_async(&self, _: WonObj, _: i32) {}
+    fn op_run(&self, _: WonObj, _: i32, _: u32) -> i32 {
+        100055
+    }
+    fn op_finish(&self, _: WonObj, _: i32) {}
+    fn new_timer(&self) -> WonObj {
+        WonObj::from_addr(1000)
+    }
+    fn new_cert_op(&self, _: bool) -> WonObj {
+        LOG.with(|l| l.borrow_mut().push("new cert op".into()));
+        WonObj::from_addr(2000)
+    }
+    fn cert_peer_data(&self, _: WonObj) -> Option<Arc<PeerData>> {
+        None
+    }
 }
 
-pub(crate) fn hooks() -> EeWonAuthFlowHooks {
-    EeWonAuthFlowHooks {
-        context: 77 as *mut c_void,
-        add_ref: h_add_ref,
-        release: h_release,
-        op_kill: h_kill,
-        op_killed: h_killed,
-        op_status: h_status,
-        op_run_async: h_run_async,
-        op_run: h_run,
-        op_finish: h_finish,
-        new_timer: h_new_timer,
-        new_cert_op: h_new_cert,
-        cert_peer_data: h_cert_peer,
-    }
+pub(crate) fn hooks() -> Arc<dyn AuthFlowHost> {
+    Arc::new(FakeCtxHost)
 }
 
 #[test]
@@ -122,7 +113,7 @@ fn the_server_list_is_held_and_released_last() {
     assert_eq!(got as usize, 500);
     assert_eq!(count(500), 2, "a reference for the caller");
     // SAFETY: the stand-in's counter
-    unsafe { h_release(got) };
+    hooks().release(WonObj::of(got));
     c.set_server_context(600 as *mut c_void);
     assert_eq!((count(500), count(600)), (0, 1));
     let s = session(unix_now());

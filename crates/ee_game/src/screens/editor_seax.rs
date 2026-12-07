@@ -276,6 +276,7 @@ pub const EE_SCREENS_SEAX_IDS_COUNT: u32 = 3180;
 pub const EE_SCREENS_SEAX_ID: u32 = 3181;
 
 /// The action `action`'s record (an `EEARust`'s `EeScreensGaFields`: `action` a live `EEAction*`).
+#[cfg_attr(test, allow(dead_code))]
 pub(crate) fn ga_fields(action: usize) -> *mut crate::screens::game_actions::EeScreensGaFields {
     crate::screens::actions::ga_fields(action)
 }

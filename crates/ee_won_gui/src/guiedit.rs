@@ -16,7 +16,7 @@
 
 /// `MoveCursor`: one unit left or right, or (`whole_word`) past the word and then the spaces in that direction
 /// (left: back to the word's start), clamped to [0, length]. Only the space (U+0020) separates words.
-pub fn move_cursor(left: bool, whole_word: bool, text: &[u32], pos: i32) -> i32 {
+pub(crate) fn move_cursor(left: bool, whole_word: bool, text: &[u32], pos: i32) -> i32 {
     let dx = if left { -1 } else { 1 };
     let len = text.len() as i32;
     let mut p = pos.wrapping_add(dx);
@@ -35,7 +35,6 @@ pub fn move_cursor(left: bool, whole_word: bool, text: &[u32], pos: i32) -> i32 
 }
 
 /// A selection: its start and end (start <= end once normalised) and whether the cursor is at the start.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct EeWonSel {
     pub start: i32,
@@ -62,7 +61,7 @@ pub fn select_range(start: i32, end: i32, len: i32) -> EeWonSel {
 
 /// `KeyDown`'s Home (36), End (35), Left (37) and Right (39): the selection after the key (`shift` extends it,
 /// `ctrl` moves by words). `None` for another key.
-pub fn key_selection(key: i32, shift: bool, ctrl: bool, sel: EeWonSel, text: &[u32]) -> Option<EeWonSel> {
+pub(crate) fn key_selection(key: i32, shift: bool, ctrl: bool, sel: EeWonSel, text: &[u32]) -> Option<EeWonSel> {
     let len = text.len() as i32;
     let EeWonSel { mut start, mut end, mut backwards } = sel;
     match key {
@@ -119,14 +118,13 @@ pub fn key_selection(key: i32, shift: bool, ctrl: bool, sel: EeWonSel, text: &[u
 /// `left_count` is not negative (else empty) and the right part `assign(text, right_start)` when
 /// `right_start` is not negative (else empty), as the original assigned them. The cursor then sits at the left
 /// part's length.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct EeWonDeleteParts {
     pub left_count: i32,
     pub right_start: i32,
 }
 
-pub fn delete_parts(backspace: bool, start: i32, end: i32, len: i32) -> EeWonDeleteParts {
+pub(crate) fn delete_parts(backspace: bool, start: i32, end: i32, len: i32) -> EeWonDeleteParts {
     if start != end {
         EeWonDeleteParts { left_count: start, right_start: end }
     } else if backspace {
@@ -137,13 +135,13 @@ pub fn delete_parts(backspace: bool, start: i32, end: i32, len: i32) -> EeWonDel
 }
 
 /// `SetSelText`'s cut: the length up to the first unit below 32 (as the original's `int` of a `wchar_t`).
-pub fn control_cut(text: &[u32]) -> usize {
+pub(crate) fn control_cut(text: &[u32]) -> usize {
     text.iter().position(|&u| (u as i32) < 32).unwrap_or(text.len())
 }
 
 /// `SetSelText`'s trim: the number of pasted units the limit allows (`None`: no trim), from the box's text
 /// length, the paste's and the selection.
-pub fn paste_allowed(text_len: i32, paste_len: i32, start: i32, end: i32, max_chars: i32) -> Option<i32> {
+pub(crate) fn paste_allowed(text_len: i32, paste_len: i32, start: i32, end: i32, max_chars: i32) -> Option<i32> {
     let sel = end.wrapping_sub(start);
     if max_chars > 0 && text_len.wrapping_add(paste_len).wrapping_sub(sel) > max_chars {
         Some(max_chars.wrapping_sub(text_len).wrapping_add(sel).max(0))
@@ -153,7 +151,6 @@ pub fn paste_allowed(text_len: i32, paste_len: i32, start: i32, end: i32, max_ch
 }
 
 /// The cursor's blink state.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct EeWonBlink {
     pub delay: i32,
@@ -178,7 +175,7 @@ pub fn blink(delay: i32, delta: i32, on: bool, on_time: i32, off_time: i32) -> E
 }
 
 /// `SetCursorBlinkRate`: (on, off); a non-positive off time is the on time.
-pub fn blink_rate(on_time: i32, off_time: i32) -> (i32, i32) {
+pub(crate) fn blink_rate(on_time: i32, off_time: i32) -> (i32, i32) {
     (on_time, if off_time <= 0 { on_time } else { off_time })
 }
 
@@ -211,7 +208,7 @@ pub fn char_at(x: i32, prefix_width: i32, sel_char: i32, widths: &[i32]) -> i32 
 }
 
 /// `CheckSel`'s mouse x in the content: clamped to [0, width], plus the scroll, minus the text's left.
-pub fn sel_x(x: i32, width: i32, horz_offset: i32, text_left: i32) -> i32 {
+pub(crate) fn sel_x(x: i32, width: i32, horz_offset: i32, text_left: i32) -> i32 {
     let x = if x < 0 {
         0
     } else if x > width {
@@ -224,7 +221,7 @@ pub fn sel_x(x: i32, width: i32, horz_offset: i32, text_left: i32) -> i32 {
 
 /// `CheckSel`'s selection with the character found: a new start collapses it there, else the cursor's end moves
 /// and a crossed selection flips.
-pub fn extend_selection(c: i32, new_start: bool, sel: EeWonSel) -> EeWonSel {
+pub(crate) fn extend_selection(c: i32, new_start: bool, sel: EeWonSel) -> EeWonSel {
     if new_start {
         return EeWonSel { start: c, end: c, backwards: false };
     }
@@ -243,7 +240,7 @@ pub fn extend_selection(c: i32, new_start: bool, sel: EeWonSel) -> EeWonSel {
 
 /// `AdjustPosition`: the scroll that keeps the cursor (its prefix `pre_width` wide) in the text rectangle
 /// (`rect_width`): back by ten 'M's when it is left of the view, or to the cursor plus an 'M' past the right.
-pub fn cursor_scroll(pre_width: i32, m_width: i32, horz_offset: i32, rect_width: i32) -> i32 {
+pub(crate) fn cursor_scroll(pre_width: i32, m_width: i32, horz_offset: i32, rect_width: i32) -> i32 {
     let mut o = horz_offset;
     if pre_width.wrapping_sub(o) < 0 {
         o = pre_width.wrapping_sub(m_width.wrapping_mul(10));
@@ -260,7 +257,15 @@ pub fn cursor_scroll(pre_width: i32, m_width: i32, horz_offset: i32, rect_width:
 /// `TimerEvent`'s drag scroll before the selection moves: `None` while the mouse is inside the box (nothing
 /// happens), else the scroll towards the mouse (right only while the cursor is before the end, left only while
 /// after the start).
-pub fn drag_scroll(x: i32, y: i32, width: i32, height: i32, char_pos: i32, len: i32, horz_offset: i32) -> Option<i32> {
+pub(crate) fn drag_scroll(
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    char_pos: i32,
+    len: i32,
+    horz_offset: i32,
+) -> Option<i32> {
     if x >= 0 && x <= width && y >= 0 && y <= height {
         return None;
     }
@@ -279,7 +284,7 @@ pub fn drag_scroll(x: i32, y: i32, width: i32, height: i32, char_pos: i32, len: 
 /// `TimerEvent`'s drag scroll after the selection moved: at the end, the whole text shown with an 'M' to spare
 /// (`text_width` the text's width, `m_width` the string "M"'s; read only at the end); at the start, 0; never
 /// negative.
-pub fn drag_scroll_end(
+pub(crate) fn drag_scroll_end(
     char_pos: i32,
     len: i32,
     text_width: i32,

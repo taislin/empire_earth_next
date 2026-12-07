@@ -61,7 +61,7 @@ pub trait FlightHost {
     fn capture(&mut self, tag: u32, input: &[u8], output: &[u8]);
 }
 
-/// A record's bytes (the records are `#[repr(C)]`, every field 4 bytes: no padding).
+/// A record's bytes (the records have C layout with every field 4 bytes: no padding).
 fn bytes<T: Copy>(v: &T) -> &[u8] {
     // SAFETY: a plain record of 4-byte fields, read as its own bytes
     unsafe { std::slice::from_raw_parts((v as *const T).cast::<u8>(), std::mem::size_of::<T>()) }
@@ -227,17 +227,13 @@ pub fn rate(group: Option<&EeUnitsActiveGroupFields>, stats: &EeUnitsUnitClassUp
 /// The live unit's rate `which` (`EEComplexUnit::GetMaxAngularVelocity` ..: `mActiveGroup`'s record, `mStats`'s).
 #[cfg(not(test))]
 pub fn unit_rate(unit: u64, which: i32) -> f32 {
-    let l = crate::world::layout::layout();
-    let at = unit as usize;
-    // SAFETY: live complex unit handle; the world layout is registered
-    unsafe {
-        let group = std::ptr::read((at + l.complex_active_group as usize) as *const usize);
-        let stats = std::ptr::read((at + l.unit_stats as usize) as *const usize);
-        let stats = &*((stats + l.stats_fields as usize) as *const EeUnitsUnitClassUpgradeFields);
-        let group =
-            (group != 0).then(|| &*((group + l.active_group_fields as usize) as *const EeUnitsActiveGroupFields));
-        rate(group, stats, which)
-    }
+    crate::units::rec::with_read(|t| {
+        let Some(u) = crate::units::rec::unit_view(t, unit) else { return 0.0 };
+        let Some(stats) = u.stats() else { return 0.0 };
+        let group = u.active_group_handle();
+        let group_fields = (group != 0).then(|| crate::units::group_obj::active_group_fields(group));
+        rate(group_fields.as_ref(), &stats.upgrade().fields, which)
+    })
 }
 
 #[cfg(test)]

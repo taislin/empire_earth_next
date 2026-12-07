@@ -3,8 +3,6 @@
 //! statement, over the one-statement shims of [`Cpp`] (`game_cpp.rs`) on the host's call record (`rec`, an
 //! `EEUIFMGFormCall*`). The host's adapter (`main_form_ffi.rs`) asks [`call`] before the C++ host.
 
-use core::ffi::{c_long, c_ulong};
-
 use crate::screens::game_cpp::{Cpp, EeScreensShimLongOut as OutL, EeScreensShimULongOut as OutUL};
 use crate::screens::main_form::*;
 use crate::screens::main_game::{EE_SCREENS_MG_CANCEL_UI_MODE, EE_SCREENS_MG_PAUSE};
@@ -158,7 +156,7 @@ pub(crate) fn call<C: Cpp + ?Sized>(
             0
         }
         EE_SCREENS_MF_OP_MD_GATE_PREVIEW => {
-            let mut direction = io.n[0] as c_long;
+            let mut direction = io.n[0] as i32;
             c.mf_gate_create_ghost(rec);
             c.gate_preview(x, y, OutL::of(&mut direction));
             io.n[0] = direction as i64;
@@ -210,7 +208,7 @@ pub(crate) fn call<C: Cpp + ?Sized>(
             0
         }
         EE_SCREENS_MF_OP_MOUSE_TILE => {
-            let (mut tx, mut ty): (c_long, c_long) = (0, 0);
+            let (mut tx, mut ty): (i32, i32) = (0, 0);
             c.mouse_tile(OutL::of(&mut tx), OutL::of(&mut ty));
             io.n[0] = tx as i64;
             io.n[1] = ty as i64;
@@ -222,7 +220,7 @@ pub(crate) fn call<C: Cpp + ?Sized>(
             0
         }
         EE_SCREENS_MF_OP_PREVIEW_GATE => {
-            let mut direction = io.n[0] as c_long;
+            let mut direction = io.n[0] as i32;
             c.mf_form_gate_create_ghost(rec);
             c.gate_preview_at_mouse(OutL::of(&mut direction));
             io.n[0] = direction as i64;
@@ -242,7 +240,7 @@ pub(crate) fn call<C: Cpp + ?Sized>(
             0
         }
         EE_SCREENS_MF_OP_COUNTDOWN => {
-            let mut value: c_ulong = 0;
+            let mut value: u32 = 0;
             let winner = c.team_wonder_countdown(a as u32, OutUL::of(&mut value));
             io.n[0] = value as i64;
             winner as i64
@@ -269,7 +267,7 @@ pub(crate) fn call<C: Cpp + ?Sized>(
             0
         }
         EE_SCREENS_MF_OP_INFO_SOUND => {
-            let (mut sample, mut length): (c_ulong, c_ulong) = (0, 0);
+            let (mut sample, mut length): (u32, u32) = (0, 0);
             c.mf_info_load_sound(rec, OutUL::of(&mut sample), OutUL::of(&mut length));
             io.n[0] = sample as i64;
             io.n[1] = length as i64;
@@ -505,7 +503,7 @@ pub(crate) fn call<C: Cpp + ?Sized>(
             // the wall at tile (a, b) and its direction (io.n[0] in and out)
             c.mf_tile_x(a);
             c.mf_tile_y(b);
-            let mut direction = io.n[0] as c_long;
+            let mut direction = io.n[0] as i32;
             let found = c.mf_find_gate_wall(OutL::of(&mut direction));
             io.n[0] = direction as i64;
             found as i64
@@ -682,7 +680,7 @@ pub(crate) fn call<C: Cpp + ?Sized>(
                 io.f[2] = c.md_point_z();
                 found as i64
             } else {
-                let (mut tx, mut ty): (c_long, c_long) = (-10000, -10000);
+                let (mut tx, mut ty): (i32, i32) = (-10000, -10000);
                 let found = c.md_point_xy(rec, x, y, OutL::of(&mut tx), OutL::of(&mut ty));
                 io.n[0] = tx as i64;
                 io.n[1] = ty as i64;

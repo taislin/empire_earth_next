@@ -211,6 +211,7 @@ pub(crate) fn expiry(seconds: u32) -> (u32, R) {
     }
 }
 
+#[cfg(test)]
 fn out_of(host: EeWonLobbyDlgHostFn) -> impl Fn(Op, isize, isize, isize) -> isize {
     move |op, a, b, c| match host {
         Some(f) => f(std::ptr::null_mut(), op, a, b, c),
@@ -219,7 +220,8 @@ fn out_of(host: EeWonLobbyDlgHostFn) -> impl Fn(Op, isize, isize, isize) -> isiz
 }
 
 /// `game_op` over the host `host`; `isize::MIN` when the op is not one of these.
-pub fn ee_won_lobbydlg_split_op(
+#[cfg(test)]
+pub(crate) fn ee_won_lobbydlg_split_op(
     op: crate::lobbydlg::EeWonLobbyDlgOp,
     a: isize,
     b: isize,

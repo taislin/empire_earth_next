@@ -11,13 +11,13 @@
 #![allow(clippy::unnecessary_cast)] // c_long is 32 bits on Windows, 64 elsewhere
 
 use std::ffi::c_void;
-use std::os::raw::c_long;
 
 use crate::app::capture;
 use crate::tech::capture_rec::{self, node_bytes, tag, tree_bytes, Bytes};
 use crate::tech::nodes::{
-    epoch_add_sol, epoch_research, epoch_update_availability, node_research, node_set_prerequisite, tree_research,
-    EeTechHostIo, EeTechNodeDataFields, EeTechNodeFields, EeTechNodeRef, EeTechTreeFields, TechHost, Tree,
+    data as read_data, epoch_add_sol, epoch_research, epoch_update_availability, node_research, node_set_prerequisite,
+    rd as read_node, tree_research, EeTechHostIo, EeTechNodeDataFields, EeTechNodeFields, EeTechNodeRef,
+    EeTechTreeFields, TechHost, Tree,
 };
 use crate::tech::tree;
 
@@ -37,37 +37,37 @@ fn player_index<H: TechHost + ?Sized>(h: &mut H) -> i32 {
 /// `EETechCaptureNode`: the node's state with its tree's.
 fn node_state<H: TechHost + ?Sized>(h: &mut H, r: &mut Bytes, t: Tree, n: EeTechNodeRef) {
     let count = h.epoch_count();
-    // SAFETY: live records (the walks' contract); copied out
-    let b = unsafe { node_bytes(&*n.node, n.data.as_ref(), t.0.as_ref(), count as c_long) };
+    let nf = read_node(n);
+    let df = (!n.data.is_null()).then(|| read_data(n));
+    let b = if t.0.is_null() {
+        node_bytes(&nf, df.as_ref(), None, count as i32)
+    } else {
+        t.with_ref(|tf| node_bytes(&nf, df.as_ref(), Some(tf), count as i32))
+    };
     r.0.extend_from_slice(&b.0);
 }
 
 /// `EETechCaptureEpoch`: the node's state, then the epoch's counters.
 fn epoch_state<H: TechHost + ?Sized>(h: &mut H, r: &mut Bytes, t: Tree, e: EeTechNodeRef) {
     node_state(h, r, t, e);
-    // SAFETY: a live record
-    let f = unsafe { *e.node };
+    let f = read_node(e);
     r.i32(f.mRequiredSOL as i64).i32(f.mCurrentSOL as i64).u32(f.mIsCountingSOL as u32);
 }
 
 /// `EETechCaptureTree`: the tree's state with its player index.
 fn tree_state(r: &mut Bytes, t: Tree, player: i32) {
-    // SAFETY: a live record
-    let b = tree_bytes(unsafe { &*t.0 }, player as c_long);
+    let b = t.with_ref(|tf| tree_bytes(tf, player as i32));
     r.0.extend_from_slice(&b.0);
 }
 
-fn is_epoch<H: TechHost + ?Sized>(h: &mut H, n: EeTechNodeRef) -> bool {
-    // SAFETY: a node of a loaded tree has its data
-    let id = unsafe { (*n.data).mID } as i32;
-    tree::is_epoch_id(id, h.epoch_count())
+fn epoch_id<H: TechHost + ?Sized>(h: &mut H, n: EeTechNodeRef) -> Option<i32> {
+    let id = read_data(n).mID as i32;
+    tree::is_epoch_id(id, h.epoch_count()).then_some(id)
 }
 
 /// The virtual `ResearchNode`: a node's (TNRS 0) or an epoch's, which researches its own id (TNRS 1).
 pub fn research_node<H: TechHost + ?Sized>(h: &mut H, t: Tree, n: EeTechNodeRef, unit: *mut c_void) -> i32 {
-    if is_epoch(h, n) {
-        // SAFETY: as is_epoch
-        let id = unsafe { (*n.data).mID } as i32;
+    if let Some(id) = epoch_id(h, n) {
         return research_epoch(h, t, n, id, unit);
     }
     if !active() {
@@ -150,13 +150,10 @@ pub fn research<H: TechHost + ?Sized>(h: &mut H, t: Tree, id: i32, unit: *mut c_
         return;
     }
     // the next epoch as it was before the research (the C++ computed it once)
-    // SAFETY: a live record
-    let next = unsafe { (*t.0).mCurrentEpoch } as i32 + 1;
+    let next = t.with_ref(|tf| tf.mCurrentEpoch as i32) + 1;
     let next_sol = |h: &mut H| {
         if next < h.epochs() {
-            let e = h.epoch(next);
-            // SAFETY: a live record
-            unsafe { (*e.node).mCurrentSOL as i32 }
+            read_node(h.epoch(next)).mCurrentSOL as i32
         } else {
             -1
         }
@@ -197,7 +194,7 @@ pub fn research_to_epoch_record<H: TechHost + ?Sized>(h: &mut H, t: Tree, epoch:
         return;
     }
     let epochs = h.epochs();
-    let mut r = Bytes(capture_rec::research_to_epoch_bytes(epoch as c_long, epochs as c_long, local));
+    let mut r = Bytes(capture_rec::research_to_epoch_bytes(epoch as i32, epochs as i32, local));
     tree_state(&mut r, t, player_index(h));
     for i in 0..epochs {
         let e = h.epoch(i);
@@ -222,19 +219,19 @@ pub fn walk_record(
         return;
     }
     let mut r = Bytes(capture_rec::capture_walk(
-        kind as c_long,
-        if tree.is_some() { player as c_long } else { -1 },
-        a as c_long,
-        b as c_long,
-        result as c_long,
+        kind as i32,
+        if tree.is_some() { player as i32 } else { -1 },
+        a as i32,
+        b as i32,
+        result as i32,
     ));
     if let Some((n, d, nt)) = node {
-        r.0.extend_from_slice(&node_bytes(n, d, nt, epoch_count as c_long).0);
+        r.0.extend_from_slice(&node_bytes(n, d, nt, epoch_count as i32).0);
     }
     if let Some(t) = tree {
-        r.0.extend_from_slice(&tree_bytes(t, player as c_long).0);
+        r.0.extend_from_slice(&tree_bytes(t, player as i32).0);
     }
-    capture::commit(capture_rec::ee_tech_capture_walk_tag(kind as c_long), &r.0);
+    capture::commit(capture_rec::ee_tech_capture_walk_tag(kind as i32), &r.0);
 }
 
 /// The host's TNWK walk record (`node` may be empty; the tree's state when `with_tree`).
@@ -245,35 +242,35 @@ pub fn walk<H: TechHost + ?Sized>(h: &mut H, t: Tree, io: &EeTechHostIo) {
     let [kind, a, b, result, with_tree] = io.v;
     let player = player_index(h);
     let count = h.epoch_count();
-    // SAFETY: live records or null
-    let (tree, node) = unsafe {
-        let tree = if with_tree != 0 { t.0.as_ref() } else { None };
-        let node =
-            if io.node.obj.is_null() { None } else { Some((&*io.node.node, io.node.data.as_ref(), t.0.as_ref())) };
-        (tree, node)
-    };
-    walk_record(kind, player, count, tree, node, a, b, result);
+    let node_snap =
+        (!io.node.obj.is_null()).then(|| (read_node(io.node), (!io.node.data.is_null()).then(|| read_data(io.node))));
+    if t.0.is_null() {
+        let node = node_snap.as_ref().map(|(nf, df)| (nf, df.as_ref(), None));
+        walk_record(kind, player, count, None, node, a, b, result);
+    } else {
+        t.with_ref(|tf| {
+            let tree = (with_tree != 0).then_some(tf);
+            let node = node_snap.as_ref().map(|(nf, df)| (nf, df.as_ref(), Some(tf)));
+            walk_record(kind, player, count, tree, node, a, b, result);
+        });
+    }
 }
 
-/// TNWK / TNMT of a walk the C++ asks for (a node's NeedsUnitMedia, kind 10; an epoch's GetBuildTime, 6): `node` and
-/// `data` may be null (no node's state), `tree` too (no tree's state, player -1).
-///
-/// # Safety
-/// Each pointer is live or null.
+/// TNWK / TNMT of a walk (a node's NeedsUnitMedia, kind 10; an epoch's GetBuildTime, 6): `node` and `data` may be
+/// `None` (no node's state), `tree` too (no tree's state, player -1).
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn ee_tech_capture_node_walk(
+pub fn ee_tech_capture_node_walk(
     kind: i32,
-    tree: *const EeTechTreeFields,
+    tree: Option<&EeTechTreeFields>,
     player: i32,
-    node: *const EeTechNodeFields,
-    data: *const EeTechNodeDataFields,
-    node_tree: *const EeTechTreeFields,
+    node: Option<&EeTechNodeFields>,
+    data: Option<&EeTechNodeDataFields>,
+    node_tree: Option<&EeTechTreeFields>,
     a: i32,
     b: i32,
     result: i32,
 ) {
-    // SAFETY: the caller's contract
-    let (tree, node) = unsafe { (tree.as_ref(), node.as_ref().map(|n| (n, data.as_ref(), node_tree.as_ref()))) };
+    let node = node.map(|n| (n, data, node_tree));
     walk_record(kind, player, crate::tech::tech_ids::epoch_count(), tree, node, a, b, result);
 }
 
@@ -320,11 +317,11 @@ mod tests {
     fn epoch_ids_research_as_epochs() {
         let mut node = crate::tech::nodes::node_fields_new();
         let mut data = EeTechNodeDataFields { mID: 1, ..Default::default() };
-        let n = EeTechNodeRef { obj: std::ptr::null_mut(), node: &mut node, data: &mut data };
         let mut h = Host { log: Vec::new() };
-        assert!(is_epoch(&mut h, n));
-        // SAFETY: the test's record
-        unsafe { (*n.data).mID = 1001 };
-        assert!(!is_epoch(&mut h, n));
+        let n = EeTechNodeRef { obj: std::ptr::null_mut(), node: &mut node, data: &mut data };
+        assert!(epoch_id(&mut h, n).is_some());
+        data.mID = 1001;
+        let n = EeTechNodeRef { obj: std::ptr::null_mut(), node: &mut node, data: &mut data };
+        assert!(epoch_id(&mut h, n).is_none());
     }
 }

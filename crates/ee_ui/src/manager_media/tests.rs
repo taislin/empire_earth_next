@@ -34,13 +34,13 @@ const TRACKS: [&str; 8] = [
 
 /// The driver's globals: the sound ids and the instances run on across the managers.
 struct Sound {
-    next_sample: c_long,
+    next_sample: i32,
     nodes: Vec<u64>, // reference counts
     play_fails: bool,
 }
 
 struct Form {
-    id: c_ulong,
+    id: u32,
     captured: Option<(bool, UiRect)>,
 }
 
@@ -49,16 +49,16 @@ struct World {
     has_sound: bool,
     volume: f32,
     name: Vec<u8>,
-    id: c_long,
+    id: i32,
     start: bool,
     stop: bool,
     instance: Instance,
     forms: Vec<Form>,
-    visible: Vec<c_ulong>,
-    window: Option<(f32, f32, c_ulong, c_ulong)>,
+    visible: Vec<u32>,
+    window: Option<(f32, f32, u32, u32)>,
     open: bool,
     draw: bool,
-    list: (c_ulong, c_ulong),
+    list: (u32, u32),
     log: Vec<String>,
 }
 
@@ -111,10 +111,10 @@ impl MusicHost for World {
     fn lower(&self, name: &[u8]) -> Vec<u8> {
         name.to_ascii_lowercase()
     }
-    fn music_id(&self) -> c_long {
+    fn music_id(&self) -> i32 {
         self.id
     }
-    fn set_music_id(&mut self, id: c_long) {
+    fn set_music_id(&mut self, id: i32) {
         self.id = id;
     }
     fn start_flag(&self) -> bool {
@@ -144,10 +144,10 @@ impl MusicHost for World {
     fn stop(&mut self, i: Instance) {
         self.log.push(format!("  stop {}", node(i)));
     }
-    fn unload(&mut self, id: c_long) {
+    fn unload(&mut self, id: i32) {
         self.log.push(format!("  unload {id}"));
     }
-    fn load(&mut self, name: &[u8]) -> c_long {
+    fn load(&mut self, name: &[u8]) -> i32 {
         let id = if name.windows(3).any(|w| w == b"BAD") {
             -1
         } else {
@@ -157,7 +157,7 @@ impl MusicHost for World {
         self.log.push(format!("  load [{}] = {id}", String::from_utf8_lossy(name)));
         id
     }
-    fn play(&mut self, id: c_long, volume: f32) -> Instance {
+    fn play(&mut self, id: i32, volume: f32) -> Instance {
         if self.sound.play_fails || self.sound.nodes.len() == 64 {
             self.log.push(format!("  play {id} {} = none", h(volume)));
             return core::ptr::null_mut();
@@ -188,15 +188,13 @@ impl ImeHost for World {
     fn has_form(&self) -> bool {
         !self.forms.is_empty()
     }
-    fn form_call(&mut self, call: ImeCall) -> c_long {
+    fn form_call(&mut self, call: ImeCall) -> i32 {
         let id = self.top().id;
         let (line, r) = match call {
             ImeCall::AddResult => (format!("  form {id} result [kana]"), 0),
-            ImeCall::ChangeComposition => {
-                (format!("  form {id} change [comp] [attr] {}", self.list.0), id as c_long + 10)
-            }
-            ImeCall::CloseComposition => (format!("  form {id} close"), id as c_long + 20),
-            ImeCall::OpenComposition => (format!("  form {id} open"), id as c_long + 30),
+            ImeCall::ChangeComposition => (format!("  form {id} change [comp] [attr] {}", self.list.0), id as i32 + 10),
+            ImeCall::CloseComposition => (format!("  form {id} close"), id as i32 + 20),
+            ImeCall::OpenComposition => (format!("  form {id} open"), id as i32 + 30),
         };
         self.log.push(line);
         r
@@ -214,7 +212,7 @@ impl ImeHost for World {
     fn captured_rect(&self, _current: bool) -> UiRect {
         self.top().captured.unwrap().1
     }
-    fn window(&mut self) -> Option<(f32, f32, c_ulong, c_ulong)> {
+    fn window(&mut self) -> Option<(f32, f32, u32, u32)> {
         if self.window.is_some() {
             self.log.push("  origin".into());
             self.log.push("  origin".into());
@@ -241,7 +239,7 @@ impl ImeHost for World {
     fn candidate_close(&mut self) {
         self.log.push("  close-window".into());
     }
-    fn candidate_copy(&mut self) -> c_long {
+    fn candidate_copy(&mut self) -> i32 {
         self.log.push("  candidate-copy".into());
         7
     }
@@ -361,7 +359,7 @@ fn replays_the_cpp_music_and_ime() {
                 let mut r = 0;
                 for id in w.visible.clone() {
                     w.log.push(format!("  form {id} copy"));
-                    r = id as c_long;
+                    r = id as i32;
                 }
                 let r = copy_candidate_window(w, r);
                 w.log.push(format!("  = {r}"));

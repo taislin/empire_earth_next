@@ -5,32 +5,31 @@
 //! the original statements they replace; no call between them reads or writes the record.
 
 use std::fmt::Write as _;
-use std::os::raw::{c_char, c_long, c_ulong, c_void};
+use std::os::raw::c_void;
 
 use crate::units::stats::EeUnitsUnitClassUpgradeFields;
 use crate::units::unit_class_fields::EeUnitsUnitClassFields;
-use crate::units::unit_fields::{bool_byte, EeUnitsComplexUnitFields, EeUnitsRtsUnitFields, EeUnitsUnitFields};
+use crate::units::unit_fields::{EeUnitsComplexUnitFields, EeUnitsRtsUnitFields, EeUnitsUnitFields};
 
 /// `ResetEEComplexUnit`'s heading of no initial contact (0x446db4).
 pub const EE_UNITS_NO_HEADING: f32 = -10000.0;
 /// `ResetEEComplexUnit`'s `mAIState`.
-const RESET_AI_STATE: c_long = 300_000;
+const RESET_AI_STATE: i32 = 300_000;
 /// `kTechNone` (ee/EETechTreeTechID.h).
-const EE_TECH_NONE: c_long = 100_000;
+const EE_TECH_NONE: i32 = 100_000;
 
 /// The values `ResetEEComplexUnit` reads off the world and the unit's class and stats (each as the original
 /// computed it: the class's for a unit with a class, the stats' for one with a class and a player).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsComplexResetIn {
     /// `mF220`: a random heading (`gPhysics->mRandom.Generate() * 6.2831855f`, drawn by the C++) or 6.2831855f
     pub heading: f32,
     /// `GetStats()->mReloadTime`, or 0
-    pub reload_time: c_long,
+    pub reload_time: i32,
     /// `GetStats()->mPowerRegeneration`, or 0
-    pub power_regeneration: c_long,
+    pub power_regeneration: i32,
     /// `GetUnitClass()->mInitialGarrisonCount`, or 0
-    pub garrison_count: c_long,
+    pub garrison_count: i32,
     /// `GetUnitClass()->mIsCloakable` (false without a class)
     pub cloakable: bool,
     /// `!GetUnitClass()->IsLandBuilding()` (false without a class)
@@ -56,19 +55,19 @@ pub fn reset(cx: &mut EeUnitsComplexUnitFields, input: &EeUnitsComplexResetIn) {
         mOrientation: cx.mOrientation,
         mColor: cx.mColor,
         mPatrolGroup: cx.mPatrolGroup,
-        mCargo: cx.mCargo,
-        mBuildQueue: cx.mBuildQueue,
-        mHeldUnits: cx.mHeldUnits,
-        mUnitVariables: cx.mUnitVariables,
-        mBoundedPathTiles: cx.mBoundedPathTiles,
-        mCitizenBuildQueue: cx.mCitizenBuildQueue,
-        mIgnoredTargets: cx.mIgnoredTargets,
+        mCargo: std::mem::take(&mut cx.mCargo),
+        mBuildQueue: std::mem::take(&mut cx.mBuildQueue),
+        mHeldUnits: std::mem::take(&mut cx.mHeldUnits),
+        mUnitVariables: std::mem::take(&mut cx.mUnitVariables),
+        mBoundedPathTiles: std::mem::take(&mut cx.mBoundedPathTiles),
+        mCitizenBuildQueue: std::mem::take(&mut cx.mCitizenBuildQueue),
+        mIgnoredTargets: std::mem::take(&mut cx.mIgnoredTargets),
         mAreaEffects: cx.mAreaEffects,
         mAffectingAreaEffects: cx.mAffectingAreaEffects,
         mInitialContactHeading: EE_UNITS_NO_HEADING,
         mIsCollidable: 1,
         mF220: input.heading,
-        mNextTriggerTime: c_ulong::MAX,
+        mNextTriggerTime: u32::MAX,
         mExitingUnitID: -1,
         mReloadTimer: input.reload_time,
         mPowerRegenTimer: input.power_regeneration,
@@ -92,30 +91,29 @@ pub fn reset(cx: &mut EeUnitsComplexUnitFields, input: &EeUnitsComplexResetIn) {
 
 /// The maxima `CopyFrom` scales by: the replaced unit's (`other_*`) and this unit's (`GetUpgrade(type)->m*`), and
 /// whether the camouflage power lets the cloakable flag come over (both classes in its unit set).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsComplexCopyIn {
-    pub other_max_hit_points: c_long,
-    pub max_hit_points: c_long,
-    pub other_power: c_long,
-    pub power: c_long,
-    pub other_flight_time: c_long,
-    pub flight_time: c_long,
-    pub other_reload_time: c_long,
-    pub reload_time: c_long,
+    pub other_max_hit_points: i32,
+    pub max_hit_points: i32,
+    pub other_power: i32,
+    pub power: i32,
+    pub other_flight_time: i32,
+    pub flight_time: i32,
+    pub other_reload_time: i32,
+    pub reload_time: i32,
     pub copy_cloakable: bool,
 }
 
 /// `(float)value / maximum` as the original divided (a `long` over a `long` maximum converted to float).
 #[allow(clippy::cast_precision_loss)]
-fn fraction(value: c_long, maximum: c_long) -> f32 {
+fn fraction(value: i32, maximum: i32) -> f32 {
     value as f32 / maximum as f32
 }
 
 /// `UMFloatToLong(maximum * fraction)`.
 #[allow(clippy::cast_precision_loss)]
-fn scaled(maximum: c_long, fraction: f32) -> c_long {
-    c_long::from(ee_base::math::um::lrintf(maximum as f32 * fraction))
+fn scaled(maximum: i32, fraction: f32) -> i32 {
+    ee_base::math::um::lrintf(maximum as f32 * fraction)
 }
 
 /// `CopyFrom`'s first block (0x5f713d, after the sound): the timers and plain state, the hit points, power, flight
@@ -206,18 +204,17 @@ pub fn copy_third(cx: &mut EeUnitsComplexUnitFields, other: &EeUnitsComplexUnitF
 }
 
 /// The values of `OutOfSynchDump` that are not in the records.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct EeUnitsComplexDumpIn {
-    pub player_id: c_ulong,
-    pub tile_x: c_long,
-    pub tile_y: c_long,
+    pub player_id: u32,
+    pub tile_x: i32,
+    pub tile_y: i32,
     /// `mAngularVelocity`'s yaw, pitch and roll
     pub angular_velocity: [f32; 3],
     pub build_queue: usize,
     pub citizen_build_queue: usize,
-    pub collision_tile: [c_long; 2],
-    pub frame: c_long,
+    pub collision_tile: [i32; 2],
+    pub frame: i32,
     pub projectile_start: [f32; 3],
     /// `mPhysicalModel.GetLocation()`'s matrix, by row
     pub location: [[f32; 4]; 4],
@@ -243,7 +240,7 @@ pub fn dump(
     const P: &str = "OUT OF SYNCH DUMP:  ";
     let mut s = String::new();
     // SAFETY (the bools): the records are live; a member read as a byte
-    let b = |field: &bool| unsafe { bool_byte(field) };
+    let b = |field: &bool| u8::from(*field);
     if part == 0 {
         s.push('\n');
         let _ = writeln!(s, "{P}**************  Unit ID: {:08x}  *************", rts.mUnitID);
@@ -334,57 +331,42 @@ pub fn dump(
 }
 
 /// `ResetEEComplexUnit`'s record members.
-///
-/// # Safety
-/// `cx` is the unit's live record; `input` readable.
-pub unsafe fn ee_units_complex_reset(cx: *mut EeUnitsComplexUnitFields, input: *const EeUnitsComplexResetIn) {
-    // SAFETY: the caller's contract; no host call while the references live
-    unsafe { reset(&mut *cx, &*input) };
+pub fn ee_units_complex_reset(cx: &mut EeUnitsComplexUnitFields, input: &EeUnitsComplexResetIn) {
+    reset(cx, input);
 }
 
 /// `CopyFrom`'s record copies: `block` 0 [`copy_first`] (with `input`), 1 [`copy_second`], 2 [`copy_third`].
-///
-/// # Safety
-/// `cx` and `other` are two live units' records (not the same); `input` readable for block 0.
-pub unsafe fn ee_units_complex_copy(
+pub fn ee_units_complex_copy(
     block: u32,
-    cx: *mut EeUnitsComplexUnitFields,
-    other: *const EeUnitsComplexUnitFields,
-    input: *const EeUnitsComplexCopyIn,
+    cx: &mut EeUnitsComplexUnitFields,
+    other: &EeUnitsComplexUnitFields,
+    input: Option<&EeUnitsComplexCopyIn>,
 ) {
-    // SAFETY: the caller's contract; the copies are made from a value of the other record
-    let other = unsafe { *other };
-    let cx = unsafe { &mut *cx };
     match block {
-        0 => copy_first(cx, &other, unsafe { &*input }),
-        1 => copy_second(cx, &other),
-        _ => copy_third(cx, &other),
+        0 => copy_first(cx, other, input.expect("ee_units_complex_copy block 0 requires input")),
+        1 => copy_second(cx, other),
+        _ => copy_third(cx, other),
     }
 }
 
-/// The dump's write: `ctx` and the text's bytes (no terminator).
-pub type EeUnitsDumpWriteFn = unsafe extern "C" fn(ctx: *mut c_void, text: *const c_char, len: usize);
+/// The dump's write: `ctx` and the text.
+pub type EeUnitsDumpWriteFn = fn(ctx: *mut c_void, text: &str);
 
 /// `OutOfSynchDump`'s lines of `part` (see [`dump`]) written through `write`.
-///
-/// # Safety
-/// The records are the unit's, its class's and its stats' live records; `d` readable; `write` callable with `ctx`.
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn ee_units_complex_dump(
+pub fn ee_units_complex_dump(
     part: u32,
-    rts: *const EeUnitsRtsUnitFields,
-    unit: *const EeUnitsUnitFields,
-    cx: *const EeUnitsComplexUnitFields,
-    class: *const EeUnitsUnitClassFields,
-    stats: *const EeUnitsUnitClassUpgradeFields,
-    d: *const EeUnitsComplexDumpIn,
+    rts: &EeUnitsRtsUnitFields,
+    unit: &EeUnitsUnitFields,
+    cx: &EeUnitsComplexUnitFields,
+    class: &EeUnitsUnitClassFields,
+    stats: &EeUnitsUnitClassUpgradeFields,
+    d: &EeUnitsComplexDumpIn,
     write: EeUnitsDumpWriteFn,
     ctx: *mut c_void,
 ) {
-    // SAFETY: the caller's contract; the text is made before the write is called
-    let text = unsafe { dump(part, &*rts, &*unit, &*cx, &*class, &*stats, &*d) };
-    // SAFETY: the caller's contract
-    unsafe { write(ctx, text.as_ptr().cast(), text.len()) };
+    let text = dump(part, rts, unit, cx, class, stats, d);
+    write(ctx, &text);
 }
 
 #[cfg(test)]

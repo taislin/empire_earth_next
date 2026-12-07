@@ -10,8 +10,6 @@
 //! `long` divisions (truncating; a zero region size never reaches them: the influence table's is set before any
 //! area is made).
 
-use std::ffi::{c_long, c_ulong};
-
 use crate::astar::area_geom::EeHullRect;
 use crate::astar::continent_grid::EePoint;
 use crate::astar::hull::{self, EeHullPoint};
@@ -23,14 +21,12 @@ pub struct EeAStarAreaHull {
     points: Vec<EeHullPoint>,
 }
 
-/// `EEAIArea`'s members but the tile set (the C++ class's first base; `ee_astar_area_init` / `ee_astar_area_free`
-/// in its ctor and dtor).
-#[repr(C)]
-#[derive(Debug)]
+/// `EEAIArea`'s members but the tile set.
+#[derive(Debug, Default)]
 pub struct EeAStarAreaRecord {
-    /// the hull's points (`ee_astar_area_hull_points`); NULL until a hull is set
-    pub hull: *mut EeAStarAreaHull,
-    /// the hull's input's bounds (`U2DRectangle<long>`'s layout: the C++ hands it out as one)
+    /// the hull's points
+    pub hull: Vec<EeHullPoint>,
+    /// the hull's input's bounds (`U2DRectangle<long>`'s layout)
     pub hull_bounds: EeHullRect,
     /// the hull's center (`U2DPoint<long>`'s layout)
     pub hull_center: EeHullPoint,
@@ -39,42 +35,20 @@ pub struct EeAStarAreaRecord {
     /// `mBounds`: the hull's bounds in influence-table regions
     pub bounds: EeHullRect,
     /// `mSerial`: `EEAIContinentManager::mLastSerial` when made, the key of its `mAreas`
-    pub serial: c_ulong,
+    pub serial: u32,
     /// `mAreaType`: the area kind (`kAIArea*`)
-    pub area_type: c_long,
-}
-
-impl Default for EeAStarAreaRecord {
-    fn default() -> EeAStarAreaRecord {
-        EeAStarAreaRecord {
-            hull: std::ptr::null_mut(),
-            hull_bounds: EeHullRect::default(),
-            hull_center: EeHullPoint::default(),
-            hull_area: 0.0,
-            bounds: EeHullRect::default(),
-            serial: 0,
-            area_type: 0,
-        }
-    }
+    pub area_type: i32,
 }
 
 impl EeAStarAreaRecord {
     /// The hull's points (none before a hull is set).
     pub fn hull_points(&self) -> &[EeHullPoint] {
-        if self.hull.is_null() {
-            &[]
-        } else {
-            // SAFETY: `hull` is this record's own box (`set_hull`), alive until `free`
-            unsafe { &(*self.hull).points }
-        }
+        &self.hull
     }
 
     /// `U2DConvexHull<long>::Clear`: no points, the bounds, center and area zero.
     pub fn clear_hull(&mut self) {
-        if !self.hull.is_null() {
-            // SAFETY: as in `hull_points`
-            unsafe { (*self.hull).points.clear() };
-        }
+        self.hull.clear();
         self.hull_bounds = EeHullRect::default();
         self.hull_center = EeHullPoint::default();
         self.hull_area = 0.0;
@@ -82,13 +56,8 @@ impl EeAStarAreaRecord {
 
     /// The hull as it is (a saved game's): the points, the bounds, the center and the area.
     pub fn set_hull_raw(&mut self, points: &[EeHullPoint], bounds: EeHullRect, center: EeHullPoint, area: f32) {
-        if self.hull.is_null() {
-            self.hull = Box::into_raw(Box::default());
-        }
-        // SAFETY: as in `hull_points`
-        let hull = unsafe { &mut (*self.hull).points };
-        hull.clear();
-        hull.extend_from_slice(points);
+        self.hull.clear();
+        self.hull.extend_from_slice(points);
         self.hull_bounds = bounds;
         self.hull_center = center;
         self.hull_area = area;
@@ -111,14 +80,13 @@ impl EeAStarAreaRecord {
     pub fn rebuild_hull(&mut self, tiles: &SparseArray) {
         let mut extremes = Vec::new();
         tiles.points(PointList::Extremes, &mut extremes);
-        let points: Vec<EeHullPoint> =
-            extremes.iter().map(|p| EeHullPoint::new(c_long::from(p.x), c_long::from(p.y))).collect();
+        let points: Vec<EeHullPoint> = extremes.iter().map(|p| EeHullPoint::new(p.x, p.y)).collect();
         self.set_hull(&points);
     }
 
     /// `UpdateBounds(table)`: the hull's bounds divided by the table's region size (`region_size` 0: no table,
     /// the bounds unchanged).
-    pub fn update_bounds(&mut self, region_size: c_long) {
+    pub fn update_bounds(&mut self, region_size: i32) {
         if region_size == 0 {
             return;
         }
@@ -129,7 +97,7 @@ impl EeAStarAreaRecord {
     }
 
     /// `UpdateHull`: the hull rebuilt, then the region bounds.
-    pub fn update_hull(&mut self, tiles: &SparseArray, region_size: c_long) {
+    pub fn update_hull(&mut self, tiles: &SparseArray, region_size: i32) {
         self.rebuild_hull(tiles);
         self.update_bounds(region_size);
     }
@@ -146,55 +114,22 @@ impl EeAStarAreaRecord {
 
     /// The record's hull freed (the dtor's); the record is empty afterwards.
     pub fn free(&mut self) {
-        if !self.hull.is_null() {
-            // SAFETY: `hull` came from `Box::into_raw` in `set_hull_raw` and is freed once (set NULL here)
-            drop(unsafe { Box::from_raw(self.hull) });
-            self.hull = std::ptr::null_mut();
-        }
+        self.hull.clear();
     }
 }
 
 // ---- the C interface (EEAIArea's hull points, called by ee_game) ----
 
-/// The hull's points and their count (NULL and 0 without points); valid until the hull next changes.
-///
-/// # Safety
-/// `r` a live record, `count` valid.
-pub unsafe fn ee_astar_area_hull_points(r: *const EeAStarAreaRecord, count: *mut usize) -> *const EeHullPoint {
-    // SAFETY: the caller's contract
-    let points = unsafe { (*r).hull_points() };
-    // SAFETY: the caller's contract
-    unsafe { *count = points.len() };
-    if points.is_empty() {
-        std::ptr::null()
-    } else {
-        points.as_ptr()
-    }
-}
-
-/// `U2DConvexHull<long>::Clear` on the hull.
-///
-/// # Safety
-/// `r` a live record.
-pub unsafe fn ee_astar_area_clear_hull(r: *mut EeAStarAreaRecord) {
-    // SAFETY: the caller's contract
-    unsafe { (*r).clear_hull() };
-}
-
-/// `UpdateBounds(table)` (`region_size` 0: no table).
-///
-/// # Safety
-/// `r` a live record.
-pub unsafe fn ee_astar_area_update_bounds(r: *mut EeAStarAreaRecord, region_size: c_long) {
-    // SAFETY: the caller's contract
-    unsafe { (*r).update_bounds(region_size) };
+/// The hull's points (empty without points).
+pub fn ee_astar_area_hull_points(r: &EeAStarAreaRecord) -> &[EeHullPoint] {
+    r.hull_points()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn p(x: c_long, y: c_long) -> EeHullPoint {
+    fn p(x: i32, y: i32) -> EeHullPoint {
         EeHullPoint::new(x, y)
     }
 
@@ -208,11 +143,11 @@ mod tests {
     #[test]
     fn a_new_record_is_empty() {
         let mut r = EeAStarAreaRecord::default();
-        assert!(r.hull.is_null() && r.serial == 0 && r.area_type == 0 && r.bounds == EeHullRect::default());
+        assert!(r.hull.is_empty() && r.serial == 0 && r.area_type == 0 && r.bounds == EeHullRect::default());
         assert!(r.hull_points().is_empty());
         r.free();
         r.free();
-        assert!(r.hull.is_null());
+        assert!(r.hull.is_empty());
     }
 
     #[test]
@@ -258,7 +193,7 @@ mod tests {
         r.update_hull(&set, 2);
         let mut extremes = Vec::new();
         set.points(PointList::Extremes, &mut extremes);
-        let expected: Vec<EeHullPoint> = extremes.iter().map(|q| p(c_long::from(q.x), c_long::from(q.y))).collect();
+        let expected: Vec<EeHullPoint> = extremes.iter().map(|q| p(q.x, q.y)).collect();
         let mut by_hand = EeAStarAreaRecord::default();
         by_hand.set_hull(&expected);
         by_hand.update_bounds(2);

@@ -12,33 +12,28 @@
 //! - **locked**: waits for a load to end and runs a step under the lock (the setters that swap a loaded medium).
 #![allow(non_snake_case)]
 
-use std::ffi::{c_long, c_ulong, c_void};
-use std::sync::atomic::{AtomicU8, Ordering};
-
-#[cfg(windows)]
-type AtomicULong = std::sync::atomic::AtomicU32;
-#[cfg(not(windows))]
-type AtomicULong = std::sync::atomic::AtomicU64;
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
 /// A use count and its loading flag (the classes' `mMediaCount` and `mIsLoading`: the classes' base).
 #[repr(C)]
 #[derive(Debug, Default)]
 pub struct EeDataMediaUse {
-    pub mMediaCount: AtomicULong,
+    pub mMediaCount: AtomicU32,
     /// Nonzero while the first user loads (other threads poll it).
     pub mIsLoading: AtomicU8,
 }
 
 impl EeDataMediaUse {
-    pub const fn new(count: c_ulong, loading: u8) -> Self {
-        Self { mMediaCount: AtomicULong::new(count), mIsLoading: AtomicU8::new(loading) }
+    pub const fn new(count: u32, loading: u8) -> Self {
+        Self { mMediaCount: AtomicU32::new(count), mIsLoading: AtomicU8::new(loading) }
     }
 
-    pub fn count(&self) -> c_ulong {
+    pub fn count(&self) -> u32 {
         self.mMediaCount.load(Ordering::Relaxed)
     }
 
-    pub fn set_count(&self, count: c_ulong) {
+    pub fn set_count(&self, count: u32) {
         self.mMediaCount.store(count, Ordering::Relaxed);
     }
 
@@ -73,11 +68,11 @@ pub struct EeDataMediaLock {
 #[derive(Clone, Copy)]
 pub struct EeDataMediaStep {
     pub context: *mut c_void,
-    pub call: Option<extern "C" fn(context: *mut c_void) -> c_long>,
+    pub call: Option<extern "C" fn(context: *mut c_void) -> i32>,
 }
 
 impl EeDataMediaStep {
-    fn run(&self) -> c_long {
+    fn run(&self) -> i32 {
         self.call.map_or(0, |f| f(self.context))
     }
 }
@@ -89,7 +84,7 @@ pub fn acquire(
     load: &EeDataMediaStep,
     after: &EeDataMediaStep,
     reset_on_failure: bool,
-) -> c_long {
+) -> i32 {
     let mut result = 0;
     (lock.enter)(lock.lock);
     if usage.count() == 0 {
@@ -157,23 +152,23 @@ mod tests {
     extern "C" fn sleep() {
         LOG.lock().unwrap().push("sleep".into());
     }
-    extern "C" fn ok(_: *mut c_void) -> c_long {
+    extern "C" fn ok(_: *mut c_void) -> i32 {
         LOG.lock().unwrap().push("load".into());
         0
     }
-    extern "C" fn fail(_: *mut c_void) -> c_long {
+    extern "C" fn fail(_: *mut c_void) -> i32 {
         LOG.lock().unwrap().push("load".into());
         9
     }
-    extern "C" fn after(_: *mut c_void) -> c_long {
+    extern "C" fn after(_: *mut c_void) -> i32 {
         LOG.lock().unwrap().push("after".into());
         0
     }
-    extern "C" fn unload(_: *mut c_void) -> c_long {
+    extern "C" fn unload(_: *mut c_void) -> i32 {
         LOG.lock().unwrap().push("unload".into());
         1
     }
-    extern "C" fn keep(_: *mut c_void) -> c_long {
+    extern "C" fn keep(_: *mut c_void) -> i32 {
         LOG.lock().unwrap().push("keep".into());
         0
     }
@@ -181,7 +176,7 @@ mod tests {
     fn lock() -> EeDataMediaLock {
         EeDataMediaLock { lock: std::ptr::null_mut(), enter, leave, sleep }
     }
-    fn step(f: extern "C" fn(*mut c_void) -> c_long) -> EeDataMediaStep {
+    fn step(f: extern "C" fn(*mut c_void) -> i32) -> EeDataMediaStep {
         EeDataMediaStep { context: std::ptr::null_mut(), call: Some(f) }
     }
     const NONE: EeDataMediaStep = EeDataMediaStep { context: std::ptr::null_mut(), call: None };

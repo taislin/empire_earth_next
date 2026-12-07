@@ -23,7 +23,6 @@ pub const EE_UNITS_GOAL_GATHER: i32 = 6;
 
 /// A trigger of an action, read by the host: `conditions` points to `count` trigger ids (the C++ vector's data,
 /// copied before any other host call).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeUnitsTrigger {
     pub conditions: *const i64,
@@ -53,7 +52,6 @@ impl Default for EeUnitsTrigger {
 
 /// What `AIStep` reads of the unit: from its record, or from the members when it has none (a killed unit still
 /// stepped).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeUnitsAIState {
     /// `mCommand ? mCommand->mType : 0`
@@ -202,7 +200,6 @@ pub fn evaluate_action(host: &mut impl AIHost, action: u64) -> (i64, Option<u64>
 
 /// What `AIStep` did (the USST words): the path (1 the gather goal restarted its action, 2 no command, 3 an idle
 /// unit waiting, 4 evaluated), the gather's action, the two evaluations' results (`u32::MAX`: not evaluated).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EeUnitsAIStepOut {
     pub path: u32,
@@ -370,7 +367,7 @@ pub mod game {
 
     /// The unit stepped and `IsActive`'s action (the gather test's local; units round 14: was EEUnitAction.cpp's
     /// static)
-    struct Game(*mut c_void, std::os::raw::c_ulong);
+    struct Game(*mut c_void, u32);
 
     impl AIOps for Game {
         fn ai(&mut self, op: i32, a: u64, b: i64) -> i64 {
@@ -386,24 +383,24 @@ pub mod game {
                     EE_UNITS_AI_H_GOAL_ACTION => return self.1 as i64,
                     // `theUnit->mGoalState->IsActive(&action)` (goal_calls.rs)
                     EE_UNITS_AI_H_GOAL_ACTIVE => {
-                        let goal = (*crate::units::rec::complex(unit)).mGoalState as usize as *const _;
+                        let goal = (*crate::units::rec::complex(unit)).mGoalState.map_or(0, crate::ids::GoalId::to_raw)
+                            as usize as *const _;
                         return i64::from(crate::units::goal_calls::ee_units_goal_is_active(goal, &mut self.1));
                     }
                     // `(long)theUnit->mUnitClass->EvaluateCondition(theUnit, (unsigned long)trigger)`
                     EE_UNITS_AI_H_CONDITION => {
-                        use std::os::raw::{c_long, c_ulong};
                         let class = crate::units::uai_fwd_view::class_of(unit) as usize as *mut c_void;
                         let w = crate::units::uck_kinds::EE_UNITS_UCK_DO_EVALUATE_CONDITION;
-                        let e = b as c_long as c_ulong as i64;
+                        let e = b as i32 as u32 as i64;
                         let r = crate::units::uck_kinds::game::ee_units_uck_call(w, class, self.0, 0, e, 0, 0.0);
-                        return r as c_long as i64;
+                        return r as i32 as i64;
                     }
                     _ => {}
                 }
                 if let Some(v) = crate::units::cu_view::ai_view(op, unit, a, b) {
                     return v;
                 }
-                ee_units_cls_cond_host(op, unit, a, b, 0, std::ptr::null_mut())
+                ee_units_cls_cond_host(op, unit, a, b, 0, None)
             }
         }
     }
@@ -412,7 +409,7 @@ pub mod game {
     ///
     /// # Safety
     /// `unit` is a live `EEComplexUnit`, on the simulation thread.
-    pub unsafe fn ee_units_cu_ai_step(unit: *mut c_void) {
+    pub fn ee_units_cu_ai_step(unit: *mut c_void) {
         ai_step_noted(&mut Game(unit, 0), unit as usize as u64);
     }
 }

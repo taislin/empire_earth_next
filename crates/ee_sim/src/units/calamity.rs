@@ -8,11 +8,10 @@
 //! Determinism (RUST_PLAN 2.1): the range is the original's `unsigned long` (wrapping sums and square), compared with
 //! the `float` squared distance after the conversion to `float`; `UMFloatToLong` is `lrintf`.
 
-use std::collections::BTreeMap;
-use std::sync::Mutex;
-
+use crate::units::goal_obj::{with_goals, with_goals_mut};
 use crate::units::physics::lrintf;
 use crate::units::rust_goal::{base_condition, hex8, EeUnitsGoalIo, GoalHost, Held, TRIGGER_UNIT_FACING_NOT_REQUIRED};
+use crate::world::goal::GoalKind;
 
 /// `kActionReacquireGoal`, `kActionCalamityPreCast`, `kActionCastCalamity`, `kActionFaceEnemyUnit`
 const ACTION_REACQUIRE_GOAL: i64 = 5001;
@@ -36,7 +35,7 @@ const TILE_NONE: i64 = -10000;
 
 /// One cast's state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Cast {
+pub struct Cast {
     source: Held,
     target: Held,
     x: i32,
@@ -47,16 +46,15 @@ struct Cast {
 /// The empty goal of `EEUGCastCalamity(inArg)` (the load's): no units, tile -10000, technology 100000.
 const EMPTY: Cast = Cast { source: Held::None, target: Held::None, x: -10000, y: -10000, technology: 100000 };
 
-static CASTS: Mutex<BTreeMap<u64, Cast>> = Mutex::new(BTreeMap::new());
-
 fn get(goal: u64) -> Cast {
-    let casts = CASTS.lock().unwrap_or_else(|e| e.into_inner());
-    casts.get(&goal).copied().unwrap_or(EMPTY)
+    with_goals(|g| match g.kind_state(goal) {
+        Some(GoalKind::Calamity(c)) => *c,
+        _ => EMPTY,
+    })
 }
 
 fn put(goal: u64, state: Cast) {
-    let mut casts = CASTS.lock().unwrap_or_else(|e| e.into_inner());
-    casts.insert(goal, state);
+    with_goals_mut(|g| g.set_kind_state(goal, GoalKind::Calamity(state)));
 }
 
 /// The calamity classes' and the units' calls (the FFI adapter; the tests' mock).
@@ -123,7 +121,7 @@ pub fn create_empty(goal: u64) {
 
 /// The destructor: the source and the target released.
 pub fn destroy(goal: u64, host: &mut dyn CalamityHost) {
-    let Some(c) = CASTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&goal) else { return };
+    let Some(GoalKind::Calamity(c)) = with_goals_mut(|g| g.take_kind_state(goal)) else { return };
     if let Held::Object(s) = c.source {
         host.dereference(s, false);
     }
@@ -489,6 +487,7 @@ pub fn body(op: i32, goal: u64, a: u64, b: u64, io: &mut EeUnitsGoalIo, host: &m
 mod tests {
     use super::*;
     use crate::units::rust_goal::*;
+    use std::collections::BTreeMap;
 
     /// A world of units by handle (tile, position, id) with a calamity class and a log of the world calls.
     #[derive(Default)]

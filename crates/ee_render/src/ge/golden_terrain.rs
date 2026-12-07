@@ -6,10 +6,9 @@
 // `c_ulong` is `u32` here but `u64` on LP64: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use std::ffi::c_ulong;
-
 use crate::ge::golden::{Section, SENTINEL};
 use crate::ge::terrain::{edge_planes, GeTerrainView, GeTmPoint, GeTmRow};
+use crate::ge::terrain_mesh::GeTmTile;
 use ee_base::math::types::*;
 
 const GOLDEN: &str = include_str!("golden_terrain.txt");
@@ -33,28 +32,22 @@ impl Rng {
 }
 
 struct Mesh {
-    _points: Vec<Vec<GeTmPoint>>,
-    point_rows: Vec<GeTmRow>,
-    tile_rows: Vec<GeTmRow>,
+    point_rows: Vec<GeTmRow<GeTmPoint>>,
+    tile_rows: Vec<GeTmRow<GeTmTile>>,
     planes: [Ge3DPlane; 4],
 }
 
 impl Mesh {
-    fn view(&self) -> GeTerrainView {
-        GeTerrainView {
-            point_rows: self.point_rows.as_ptr(),
-            tile_rows: self.tile_rows.as_ptr(),
-            tile_row_count: self.tile_rows.len() as c_ulong,
-            planes: self.planes.as_ptr(),
-        }
+    fn view(&self) -> GeTerrainView<'_> {
+        GeTerrainView { point_rows: &self.point_rows, tile_rows: &self.tile_rows, planes: &self.planes }
     }
 }
 
 /// One edge of the diamond moving: down to 0 (then held for `hold` rows), then up again; the other up to the last
 /// index (held as long), then down.
 struct Edges {
-    start: c_ulong,
-    end: c_ulong,
+    start: u32,
+    end: u32,
     falling: bool,
     rising: bool,
     bottom: u32,
@@ -62,7 +55,7 @@ struct Edges {
 }
 
 impl Edges {
-    fn step(&mut self, last: c_ulong, hold: u32) {
+    fn step(&mut self, last: u32, hold: u32) {
         if self.falling {
             if self.start != 0 {
                 self.start -= 1;
@@ -92,18 +85,17 @@ impl Edges {
 
 /// `CreateFlatMesh`'s rows (the tile rows turn at once, the point rows after two rows at the edge), as the driver
 /// builds them, with the heights and normals drawn.
-fn build(r: &mut Rng, width: c_ulong, height: c_ulong, normals: &[GeVector]) -> Mesh {
+fn build(r: &mut Rng, width: u32, height: u32, normals: &[GeVector]) -> Mesh {
     let tile_row_count = width + height;
     let mut e = Edges { start: height - 1, end: height, falling: true, rising: true, bottom: 0, top: 0 };
     let mut tile_rows = Vec::new();
     for _ in 0..tile_row_count {
-        tile_rows.push(GeTmRow { start: e.start, count: e.end - e.start + 1, items: std::ptr::null() });
+        tile_rows.push(GeTmRow::span(e.start, e.end - e.start + 1));
         e.step(tile_row_count - 1, 1);
     }
     let point_row_count = width + height + 1;
     let mut e = Edges { start: height - 1, end: height + 1, falling: true, rising: true, bottom: 0, top: 0 };
-    let mut points = Vec::new();
-    let mut ranges = Vec::new();
+    let mut point_rows = Vec::new();
     for _ in 0..point_row_count {
         let count = e.end - e.start + 1;
         let mut row = Vec::new();
@@ -113,18 +105,11 @@ fn build(r: &mut Rng, width: c_ulong, height: c_ulong, normals: &[GeVector]) -> 
             let normal = &normals[(r.next() as usize) % normals.len()] as *const GeVector;
             row.push(GeTmPoint { z, normal, color_table_index: 0 });
         }
-        points.push(row);
-        ranges.push((e.start, count));
+        point_rows.push(GeTmRow::new(e.start, row));
         e.step(point_row_count - 1, 2);
     }
-    let point_rows = points
-        .iter()
-        .zip(&ranges)
-        .map(|(row, &(start, count))| GeTmRow { start, count, items: row.as_ptr() as *const u8 })
-        .collect();
-    // SAFETY: the tile rows are valid
-    let planes = unsafe { edge_planes(tile_rows.as_ptr(), tile_row_count) };
-    Mesh { _points: points, point_rows, tile_rows, planes }
+    let planes = edge_planes(&tile_rows);
+    Mesh { point_rows, tile_rows, planes }
 }
 
 #[test]
@@ -156,7 +141,7 @@ fn terrain_queries_match_the_cpp() {
         let span = (width + height) as f32;
         for _ in 0..4000 {
             let y = r.next() % rows;
-            let row = m.tile_rows[y as usize];
+            let row = &m.tile_rows[y as usize];
             let x = row.start as u32 + r.next() % row.count as u32;
             let k = r.next() & 7;
             let fx = if k == 0 { 0.0 } else { r.unit() };
@@ -171,11 +156,9 @@ fn terrain_queries_match_the_cpp() {
             let py = y as f32 + fy;
             z.i(px);
             z.i(py);
-            // SAFETY: a valid tile of the mesh
-            let n = unsafe {
-                z.o(v.mesh_z(px, py));
-                v.mesh_normal(px, py)
-            };
+            z.o(v.mesh_z(px, py));
+            // SAFETY: `normals` is live
+            let n = unsafe { v.mesh_normal(px, py) };
             z.ov(n);
             z.end();
         }
@@ -186,8 +169,7 @@ fn terrain_queries_match_the_cpp() {
             closest.i(x);
             closest.i(y);
             closest.i(h);
-            // SAFETY: valid view
-            let (ox, oy) = unsafe { v.closest_tile_to_point(Ge3DPoint::new(x, y, h)) };
+            let (ox, oy) = v.closest_tile_to_point(Ge3DPoint::new(x, y, h));
             closest.ou(ox as u32);
             closest.ou(oy as u32);
             closest.end();
@@ -206,12 +188,9 @@ fn terrain_queries_match_the_cpp() {
             for e in [sx, sy, sz, dx, dy, dz] {
                 lines.i(e);
             }
-            // SAFETY: valid view
-            let (ox, oy, hit, d) = unsafe {
-                let (ox, oy) = v.closest_tile_to_line(&l);
-                let (hit, dist) = v.intersects(&l);
-                (ox, oy, hit, dist.unwrap_or(SENTINEL))
-            };
+            let (ox, oy) = v.closest_tile_to_line(&l);
+            let (hit, dist) = v.intersects(&l);
+            let d = dist.unwrap_or(SENTINEL);
             hits += hit as u32;
             lines.ou(ox as u32);
             lines.ou(oy as u32);

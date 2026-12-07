@@ -8,8 +8,6 @@
 
 #![allow(clippy::unnecessary_cast, clippy::too_many_arguments)] // c_ulong differs per target
 
-use core::ffi::c_ulong;
-
 use crate::dx7::api::*;
 use crate::dx7::vertex::float_to_long;
 
@@ -80,11 +78,11 @@ const FOURCC_DXT1: u32 = u32::from_le_bytes(*b"DXT1");
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[allow(non_snake_case)]
 pub struct VideoMode {
-    pub mWidth: c_ulong,
-    pub mHeight: c_ulong,
-    pub mRefreshRate: c_ulong,
-    pub mBitCount: c_ulong,
-    pub mPixelFormat: c_ulong,
+    pub mWidth: u32,
+    pub mHeight: u32,
+    pub mRefreshRate: u32,
+    pub mBitCount: u32,
+    pub mPixelFormat: u32,
 }
 
 /// `gPixelFormats`: the GXPIXELFORMAT fields (after `dwSize`) of each GE pixel format.
@@ -131,11 +129,11 @@ pub fn video_mode_of(desc: &SurfaceDesc) -> VideoMode {
         }
     }
     VideoMode {
-        mWidth: desc.dwWidth as c_ulong,
-        mHeight: desc.dwHeight as c_ulong,
-        mRefreshRate: desc.dwRefreshRate as c_ulong,
-        mBitCount: bits as c_ulong,
-        mPixelFormat: format as c_ulong,
+        mWidth: desc.dwWidth as u32,
+        mHeight: desc.dwHeight as u32,
+        mRefreshRate: desc.dwRefreshRate as u32,
+        mBitCount: bits as u32,
+        mPixelFormat: format as u32,
     }
 }
 
@@ -259,7 +257,6 @@ pub fn initialize<G: Gx, S: ScreenHost>(gx: &mut G, host: &mut S, dd: H) {
 }
 
 /// `sScreensCaptured` and `sFirstCaptureWasAttachedToDesktop`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CaptureState {
     pub captured: u32,
@@ -420,13 +417,13 @@ pub fn create_surface<G: Gx, O: Host, S: ScreenHost>(
     if description.mType as u32 == SURFACE_Z_BUFFER {
         let format = description.mPixelFormat as u32;
         if format == PIXEL_FORMAT_Z_PREFER16 || format == PIXEL_FORMAT_Z_PREFER32 {
-            let order: [(u32, c_ulong); 3] = if format == PIXEL_FORMAT_Z_PREFER16 {
+            let order: [(u32, u32); 3] = if format == PIXEL_FORMAT_Z_PREFER16 {
                 [(PIXEL_FORMAT_Z16, 16), (PIXEL_FORMAT_Z24, 24), (PIXEL_FORMAT_Z32, 32)]
             } else {
                 [(PIXEL_FORMAT_Z32, 32), (PIXEL_FORMAT_Z24, 24), (PIXEL_FORMAT_Z16, 16)]
             };
             for (i, (f, depth)) in order.iter().enumerate() {
-                description.mPixelFormat = *f as c_ulong;
+                description.mPixelFormat = *f as u32;
                 result = create_surface(gx, host, screen, dd, description, out);
                 if result == K_OK || i == 2 {
                     description.mPixelDepth = *depth;
@@ -449,7 +446,7 @@ pub fn create_surface<G: Gx, O: Host, S: ScreenHost>(
         let surface_handle = screen.new_surface(surface, description);
         *out = surface_handle;
         if description.mType as u32 == SURFACE_FLIPPING_PRIMARY {
-            description.mType = SURFACE_BACK_BUFFER as c_ulong;
+            description.mType = SURFACE_BACK_BUFFER as u32;
             let mut parent_gx = surface;
             let mut parent = surface_handle;
             for _ in 0..description.m14 as u32 {
@@ -501,7 +498,7 @@ pub fn test_32bit_support<G: Gx, O: Host, S: ScreenHost>(gx: &mut G, host: &mut 
             }
             let mode = screen.mode(i); // as the C++: an out-of-range index when no 800x600x16 mode exists
             let mut description = SurfaceDescription {
-                mType: SURFACE_OFFSCREEN as c_ulong,
+                mType: SURFACE_OFFSCREEN as u32,
                 mPixelFormat: mode.mPixelFormat,
                 mSurfaceVolatility: 0,
                 mWidth: 2,
@@ -531,8 +528,8 @@ pub fn test_32bit_support<G: Gx, O: Host, S: ScreenHost>(gx: &mut G, host: &mut 
                         });
                         if texture32 {
                             let mut texture_desc = SurfaceDescription {
-                                mType: SURFACE_TEXTURE as c_ulong,
-                                mPixelFormat: PIXEL_FORMAT_A8R8G8B8 as c_ulong,
+                                mType: SURFACE_TEXTURE as u32,
+                                mPixelFormat: PIXEL_FORMAT_A8R8G8B8 as u32,
                                 mSurfaceVolatility: 1,
                                 mWidth: 16,
                                 mHeight: 16,
@@ -568,7 +565,6 @@ pub fn test_32bit_support<G: Gx, O: Host, S: ScreenHost>(gx: &mut G, host: &mut 
 }
 
 /// What `CreateAWindow` makes of its style, display and origin: which platform call, its size and flags.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WindowParams {
     pub create_at: bool,
@@ -838,14 +834,14 @@ mod tests {
         key: bool,
     ) -> SurfaceDescription {
         SurfaceDescription {
-            mType: ty as c_ulong,
-            mPixelFormat: fmt as c_ulong,
-            mSurfaceVolatility: vol as c_ulong,
-            mWidth: w as c_ulong,
-            mHeight: h as c_ulong,
-            m14: m14 as c_ulong,
-            mMipLevelCount: mip as core::ffi::c_long,
-            mPixelDepth: depth as c_ulong,
+            mType: ty as u32,
+            mPixelFormat: fmt as u32,
+            mSurfaceVolatility: vol as u32,
+            mWidth: w as u32,
+            mHeight: h as u32,
+            m14: m14 as u32,
+            mMipLevelCount: mip as i32,
+            mPixelDepth: depth as u32,
             mIs3DRenderable: r3d,
             mIsTransparencyEnabled: key,
             mNoAlpha: false,
@@ -934,11 +930,11 @@ mod tests {
                 }
                 let m = modes[index];
                 let vm = VideoMode {
-                    mWidth: m.0 as c_ulong,
-                    mHeight: m.1 as c_ulong,
-                    mRefreshRate: m.2 as c_ulong,
+                    mWidth: m.0 as u32,
+                    mHeight: m.1 as u32,
+                    mRefreshRate: m.2 as u32,
                     mBitCount: 16,
-                    mPixelFormat: formats as c_ulong,
+                    mPixelFormat: formats as u32,
                 };
                 let (r, update) = set_mode(gx, h, DD, full, &vm);
                 let current = if update { index } else { 1 };

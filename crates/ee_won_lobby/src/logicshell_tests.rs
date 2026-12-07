@@ -303,17 +303,7 @@ fn init_component_looks_the_dialogs_up_and_stops_at_a_throw() {
     // the LAN kind's InitComponent has no call on the Rust object: a null object is not entered
     // SAFETY: no object is entered (the route is an answer); the hook is the test's
     let got = unsafe {
-        ee_won_logicshell_virtual(
-            K::Lan,
-            std::ptr::null_mut(),
-            V::InitComponent,
-            0x2000,
-            0,
-            0,
-            0,
-            0x1000 as *mut c_void,
-            Some(find),
-        )
+        ee_won_logicshell_virtual(K::Lan, None, V::InitComponent, 0x2000, 0, 0, 0, 0x1000 as *mut c_void, Some(find))
     };
     assert_eq!(got, 0);
     assert_eq!(FOUND.with(|f| f.borrow().len()), 4);
@@ -322,17 +312,7 @@ fn init_component_looks_the_dialogs_up_and_stops_at_a_throw() {
     THROW_AT.set(2);
     // SAFETY: as above
     let got = unsafe {
-        ee_won_logicshell_virtual(
-            K::Lan,
-            std::ptr::null_mut(),
-            V::InitComponent,
-            0x2000,
-            0,
-            0,
-            0,
-            0x1000 as *mut c_void,
-            Some(find),
-        )
+        ee_won_logicshell_virtual(K::Lan, None, V::InitComponent, 0x2000, 0, 0, 0, 0x1000 as *mut c_void, Some(find))
     };
     assert_eq!(got, EE_WON_LOBBY_THROWN);
     assert_eq!(FOUND.with(|f| f.borrow().iter().map(|x| x.0).collect::<Vec<_>>()), [0, 1, 2]);
@@ -340,19 +320,8 @@ fn init_component_looks_the_dialogs_up_and_stops_at_a_throw() {
     FOUND.with(|f| f.borrow_mut().clear());
     THROW_AT.set(-1);
     // SAFETY: as above (Suspend of the LAN kind is an answer)
-    let got = unsafe {
-        ee_won_logicshell_virtual(
-            K::Lan,
-            std::ptr::null_mut(),
-            V::Suspend,
-            0,
-            0,
-            0,
-            0,
-            0x1000 as *mut c_void,
-            Some(find),
-        )
-    };
+    let got =
+        unsafe { ee_won_logicshell_virtual(K::Lan, None, V::Suspend, 0, 0, 0, 0, 0x1000 as *mut c_void, Some(find)) };
     assert_eq!(got, 0);
     assert!(FOUND.with(|f| f.borrow().is_empty()));
 }
@@ -367,7 +336,7 @@ fn a_completion_of_another_kind_does_nothing() {
     unsafe {
         ee_won_logicshell_done(
             K::Staging,
-            std::ptr::null_mut(),
+            None,
             D::InitDns,
             0,
             std::ptr::null_mut(),

@@ -2,13 +2,12 @@
 
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::ptr::{null, null_mut};
-#[cfg(windows)]
-use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use std::sync::Mutex;
 
+use crate::plat_core::c_text;
 use crate::plat_ui::event::*;
-use crate::plat_ui::font::{c_bytes, c_terminated};
+use crate::plat_ui::font::c_terminated;
 use crate::plat_ui::keys;
 use crate::plat_ui::window::*;
 
@@ -53,28 +52,25 @@ fn set_last_error(text: &[u8]) {
     e.push(0);
 }
 
-unsafe fn set_last_error_sdl() {
-    set_last_error(CStr::from_ptr(SDL_GetError()).to_bytes());
-}
+/// Native Win32 window message hook callback.
+pub type PlatNativeMessageHook = unsafe extern "C" fn(*mut c_void, u32, u64, i64) -> c_int;
 
 /// The game's text for SDL: both UTF-8 (decision D6), so a terminated copy with any stray byte made U+FFFD.
-unsafe fn utf8_c(text: *const c_char) -> Vec<u8> {
-    c_terminated(&crate::plat_core::utf8::lossy(c_bytes(text)))
-}
-
-unsafe fn window_of(id: u32) -> *mut c_void {
-    let w = SDL_GetWindowFromID(id);
-    if w.is_null() {
-        return null_mut();
-    }
-    SDL_GetPointerProperty(SDL_GetWindowProperties(w), WINDOW_PROPERTY.as_ptr(), null_mut())
+fn utf8_terminated(bytes: &[u8]) -> Vec<u8> {
+    c_terminated(&crate::plat_core::utf8::lossy(bytes))
 }
 
 struct SdlHost;
 
 impl Host for SdlHost {
     fn window_of(&self, id: u32) -> *mut c_void {
-        unsafe { window_of(id) }
+        unsafe {
+            let w = SDL_GetWindowFromID(id);
+            if w.is_null() {
+                return null_mut();
+            }
+            SDL_GetPointerProperty(SDL_GetWindowProperties(w), WINDOW_PROPERTY.as_ptr(), null_mut())
+        }
     }
     fn mod_state(&self) -> u16 {
         unsafe { SDL_GetModState() }
@@ -113,9 +109,12 @@ impl Host for SdlHost {
     }
 }
 
-unsafe extern "C" fn show_message(title: *const c_char, text: *const c_char, flags: u32) {
-    let (t, x) = (utf8_c(title), utf8_c(text));
-    SDL_ShowSimpleMessageBox(message_box_flags(flags), t.as_ptr().cast(), x.as_ptr().cast(), null_mut());
+fn show_message(title: &CStr, text: &CStr, flags: u32) {
+    let (t, x) = (utf8_terminated(title.to_bytes()), utf8_terminated(text.to_bytes()));
+    // SAFETY: `t` and `x` are valid NUL-terminated UTF-8 strings; SDL3 message box API.
+    unsafe {
+        SDL_ShowSimpleMessageBox(message_box_flags(flags), t.as_ptr().cast(), x.as_ptr().cast(), null_mut());
+    }
 }
 
 // ---- Win32: every window is subclassed (after SDL's window procedure is in place) for two things SDL does not give:
@@ -147,14 +146,12 @@ mod win32 {
     const GWLP_WNDPROC: c_int = -4;
     const PROP_HWND: &CStr = c"SDL.window.win32.hwnd";
 
-    pub static NATIVE_HOOK: AtomicUsize = AtomicUsize::new(0);
-    type Hook = unsafe extern "C" fn(*mut c_void, u32, u64, i64) -> c_int;
+    pub static NATIVE_HOOK: Mutex<Option<PlatNativeMessageHook>> = Mutex::new(None);
 
     unsafe extern "system" fn subclass_proc(window: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize {
         let next = GetPropA(window, NEXT_PROC.as_ptr());
-        let hook = NATIVE_HOOK.load(Ordering::SeqCst);
-        if hook != 0 {
-            let h: Hook = std::mem::transmute::<usize, Hook>(hook);
+        let hook = *NATIVE_HOOK.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(h) = hook {
             if h(window, msg, wparam as u64, lparam as i64) != 0 {
                 return 0;
             }
@@ -186,20 +183,18 @@ mod win32 {
     }
 }
 
-#[no_mangle]
-pub extern "C" fn PlatWindowSetNativeMessageHook(
-    hook: Option<unsafe extern "C" fn(*mut c_void, u32, u64, i64) -> c_int>,
-) {
+pub fn PlatWindowSetNativeMessageHook(hook: Option<PlatNativeMessageHook>) {
     #[cfg(windows)]
-    win32::NATIVE_HOOK.store(hook.map_or(0, |h| h as usize), Ordering::SeqCst);
+    {
+        *win32::NATIVE_HOOK.lock().unwrap_or_else(|p| p.into_inner()) = hook;
+    }
     #[cfg(not(windows))]
     let _ = hook;
 }
 
 /// # Safety
 /// `name` is NUL-terminated.
-#[no_mangle]
-pub unsafe extern "C" fn PlatWindowSetAppName(name: *const c_char, icon_resource: u32) {
+pub unsafe fn PlatWindowSetAppName(name: *const c_char, icon_resource: u32) {
     #[cfg(windows)]
     {
         if icon_resource != 0 {
@@ -215,36 +210,37 @@ pub unsafe extern "C" fn PlatWindowSetAppName(name: *const c_char, icon_resource
     SDL_SetAppMetadata(name, null(), null());
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatWindowSystemStart() -> c_int {
-    // the game minimizes itself when it loses the focus (EEUserInterface); SDL must not do it a second time
-    SDL_SetHint(HINT_MINIMIZE_ON_FOCUS_LOSS.as_ptr(), c"0".as_ptr());
-    // the game shows the input method's composition in its edit box (PLAT_EVENT_TEXT_EDITING); the system draws the
-    // candidate list
-    SDL_SetHint(HINT_IME_IMPLEMENTED_UI.as_ptr(), c"composition".as_ptr());
-    if !SDL_InitSubSystem(INIT_VIDEO) {
-        set_last_error_sdl();
-        return 0;
+pub fn PlatWindowSystemStart() -> c_int {
+    // SAFETY: SDL3 initialization on the main UI thread.
+    unsafe {
+        // the game minimizes itself when it loses the focus (EEUserInterface); SDL must not do it a second time
+        SDL_SetHint(HINT_MINIMIZE_ON_FOCUS_LOSS.as_ptr(), c"0".as_ptr());
+        // the game shows the input method's composition in its edit box (PLAT_EVENT_TEXT_EDITING); the system draws the
+        // candidate list
+        SDL_SetHint(HINT_IME_IMPLEMENTED_UI.as_ptr(), c"composition".as_ptr());
+        if !SDL_InitSubSystem(INIT_VIDEO) {
+            set_last_error(CStr::from_ptr(SDL_GetError()).to_bytes());
+            return 0;
+        }
+        #[cfg(windows)]
+        if ACTIVATE_EVENT.load(Ordering::SeqCst) == 0 {
+            ACTIVATE_EVENT.store(SDL_RegisterEvents(1), Ordering::SeqCst);
+        }
+        if WAKE_EVENT.load(Ordering::SeqCst) == 0 {
+            WAKE_EVENT.store(SDL_RegisterEvents(1), Ordering::SeqCst);
+        }
+        PlatMessageSetHandler(Some(show_message));
+        1
     }
-    #[cfg(windows)]
-    if ACTIVATE_EVENT.load(Ordering::SeqCst) == 0 {
-        ACTIVATE_EVENT.store(SDL_RegisterEvents(1), Ordering::SeqCst);
-    }
-    if WAKE_EVENT.load(Ordering::SeqCst) == 0 {
-        WAKE_EVENT.store(SDL_RegisterEvents(1), Ordering::SeqCst);
-    }
-    PlatMessageSetHandler(Some(show_message));
-    1
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatWindowSystemStop() {
+pub fn PlatWindowSystemStop() {
     PlatMessageSetHandler(None);
-    SDL_QuitSubSystem(INIT_VIDEO);
+    // SAFETY: SDL3 shutdown on the main UI thread.
+    unsafe { SDL_QuitSubSystem(INIT_VIDEO) };
 }
 
-#[no_mangle]
-pub extern "C" fn PlatWindowLastError() -> *const c_char {
+pub fn PlatWindowLastError() -> *const c_char {
     let e = LAST_ERROR.lock().unwrap_or_else(|p| p.into_inner());
     if e.is_empty() {
         c"".as_ptr()
@@ -255,20 +251,13 @@ pub extern "C" fn PlatWindowLastError() -> *const c_char {
 
 /// # Safety
 /// `title` is NULL or NUL-terminated.
-#[no_mangle]
-pub unsafe extern "C" fn PlatWindowCreate(
-    title: *const c_char,
-    width: i32,
-    height: i32,
-    flags: u32,
-) -> *mut PlatWindow {
+pub unsafe fn PlatWindowCreate(title: *const c_char, width: i32, height: i32, flags: u32) -> *mut PlatWindow {
     PlatWindowCreateAt(title, SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, width, height, flags)
 }
 
 /// # Safety
 /// `title` is NULL or NUL-terminated.
-#[no_mangle]
-pub unsafe extern "C" fn PlatWindowCreateAt(
+pub unsafe fn PlatWindowCreateAt(
     title: *const c_char,
     x: i32,
     y: i32,
@@ -286,7 +275,7 @@ pub unsafe extern "C" fn PlatWindowCreateAt(
     // a full screen game window stays up when another window or application takes the focus
     SDL_SetHint(HINT_MINIMIZE_ON_FOCUS_LOSS.as_ptr(), c"0".as_ptr());
     let props = SDL_CreateProperties();
-    let utf8_title = utf8_c(title);
+    let utf8_title = utf8_terminated(c_text::bytes(title));
     SDL_SetStringProperty(props, PROP_TITLE.as_ptr(), utf8_title.as_ptr().cast());
     SDL_SetNumberProperty(props, PROP_X.as_ptr(), x as i64);
     SDL_SetNumberProperty(props, PROP_Y.as_ptr(), y as i64);
@@ -296,7 +285,7 @@ pub unsafe extern "C" fn PlatWindowCreateAt(
     let window = SDL_CreateWindowWithProperties(props);
     SDL_DestroyProperties(props);
     if window.is_null() {
-        set_last_error_sdl();
+        set_last_error(CStr::from_ptr(SDL_GetError()).to_bytes());
         return null_mut();
     }
     let result = Box::into_raw(Box::new(PlatWindow {
@@ -336,8 +325,7 @@ pub unsafe extern "C" fn PlatWindowCreateAt(
 
 /// # Safety
 /// `window` is NULL or a live window.
-#[no_mangle]
-pub unsafe extern "C" fn PlatWindowDestroy(window: *mut PlatWindow) {
+pub unsafe fn PlatWindowDestroy(window: *mut PlatWindow) {
     if window.is_null() {
         return;
     }
@@ -349,8 +337,7 @@ pub unsafe extern "C" fn PlatWindowDestroy(window: *mut PlatWindow) {
     drop(Box::from_raw(window));
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatWindowShow(window: *mut PlatWindow, show: c_int) {
+pub unsafe fn PlatWindowShow(window: *mut PlatWindow, show: c_int) {
     if show != 0 {
         SDL_ShowWindow((*window).window);
     } else {
@@ -358,20 +345,17 @@ pub unsafe extern "C" fn PlatWindowShow(window: *mut PlatWindow, show: c_int) {
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatWindowSetFullscreen(window: *mut PlatWindow, fullscreen: c_int) -> c_int {
+pub unsafe fn PlatWindowSetFullscreen(window: *mut PlatWindow, fullscreen: c_int) -> c_int {
     SDL_SetWindowFullscreenMode((*window).window, null()); // borderless desktop full screen, no mode change
     (*window).fullscreen = fullscreen != 0;
     c_int::from(SDL_SetWindowFullscreen((*window).window, fullscreen != 0))
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatWindowSetFixedSize(window: *mut PlatWindow, fixed: c_int) {
+pub unsafe fn PlatWindowSetFixedSize(window: *mut PlatWindow, fixed: c_int) {
     (*window).fixed_size = fixed != 0;
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatWindowSetSize(window: *mut PlatWindow, width: i32, height: i32) {
+pub unsafe fn PlatWindowSetSize(window: *mut PlatWindow, width: i32, height: i32) {
     // a full screen window keeps the display's size: the game's mode is its render size, which GX scales to the
     // window (macOS left full screen for a titled window of the mode's size at every mode change)
     if !set_size_applies((*window).fullscreen, (*window).fixed_size, SDL_GetWindowFlags((*window).window)) {
@@ -380,38 +364,28 @@ pub unsafe extern "C" fn PlatWindowSetSize(window: *mut PlatWindow, width: i32, 
     SDL_SetWindowSize((*window).window, width, height);
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatWindowGetPosition(window: *mut PlatWindow, out_x: *mut i32, out_y: *mut i32) {
+pub unsafe fn PlatWindowGetPosition(window: *mut PlatWindow, out_x: *mut i32, out_y: *mut i32) {
     let (mut x, mut y) = (0, 0);
     SDL_GetWindowPosition((*window).window, &mut x, &mut y); // the client area's origin (SDL3 excludes the frame)
     *out_x = x;
     *out_y = y;
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatWindowMinimize(window: *mut PlatWindow) {
+pub unsafe fn PlatWindowMinimize(window: *mut PlatWindow) {
     SDL_MinimizeWindow((*window).window);
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatWindowRaise(window: *mut PlatWindow) {
+pub unsafe fn PlatWindowRaise(window: *mut PlatWindow) {
     SDL_RaiseWindow((*window).window);
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatWindowGetClientSize(window: *mut PlatWindow, out_width: *mut i32, out_height: *mut i32) {
+pub unsafe fn PlatWindowGetClientSize(window: *mut PlatWindow, out_width: *mut i32, out_height: *mut i32) {
     let (mut w, mut h) = (0, 0);
     SDL_GetWindowSizeInPixels((*window).window, &mut w, &mut h);
     *out_width = w;
     *out_height = h;
 }
 
-unsafe fn desktop_mode(window: *mut PlatWindow) -> *const SdlDisplayMode {
-    let display = if window.is_null() { SDL_GetPrimaryDisplay() } else { SDL_GetDisplayForWindow((*window).window) };
-    SDL_GetDesktopDisplayMode(display)
-}
-
-#[no_mangle]
 pub unsafe extern "C" fn PlatWindowGetDisplaySize(
     window: *mut PlatWindow,
     out_width: *mut i32,
@@ -423,7 +397,8 @@ pub unsafe extern "C" fn PlatWindowGetDisplaySize(
         *out_height = h;
         return 1;
     }
-    let mode = desktop_mode(window);
+    let display = if window.is_null() { SDL_GetPrimaryDisplay() } else { SDL_GetDisplayForWindow((*window).window) };
+    let mode = SDL_GetDesktopDisplayMode(display);
     if mode.is_null() {
         return 0;
     }
@@ -433,7 +408,6 @@ pub unsafe extern "C" fn PlatWindowGetDisplaySize(
     1
 }
 
-#[no_mangle]
 pub unsafe extern "C" fn PlatWindowGetDisplayLogicalSize(
     window: *mut PlatWindow,
     out_width: *mut i32,
@@ -444,7 +418,8 @@ pub unsafe extern "C" fn PlatWindowGetDisplayLogicalSize(
         *out_height = h;
         return 1;
     }
-    let mode = desktop_mode(window);
+    let display = if window.is_null() { SDL_GetPrimaryDisplay() } else { SDL_GetDisplayForWindow((*window).window) };
+    let mode = SDL_GetDesktopDisplayMode(display);
     if mode.is_null() {
         return 0;
     }
@@ -463,8 +438,7 @@ const NATIVE_WAYLAND: i32 = 3;
 #[cfg(target_os = "macos")]
 const NATIVE_METAL: i32 = 4;
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatWindowGetNative(window: *mut PlatWindow, out: *mut PlatNativeWindow) -> c_int {
+pub unsafe fn PlatWindowGetNative(window: *mut PlatWindow, out: *mut PlatNativeWindow) -> c_int {
     *out = PlatNativeWindow { kind: NATIVE_NONE, display: null_mut(), window: null_mut() };
     let props = SDL_GetWindowProperties((*window).window);
     #[cfg(windows)]
@@ -507,8 +481,7 @@ pub unsafe extern "C" fn PlatWindowGetNative(window: *mut PlatWindow, out: *mut 
     1
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatWindowPollEvent(out: *mut PlatInputEvent) -> c_int {
+pub unsafe fn PlatWindowPollEvent(out: *mut PlatInputEvent) -> c_int {
     let mut e = SdlEvent::zeroed();
     while SDL_PollEvent(&mut e) {
         if translate(&e, &SdlHost, &mut *out) {
@@ -535,8 +508,7 @@ pub unsafe fn PlatWindowWaitEvent(out: *mut PlatInputEvent, timeout_ms: u32) -> 
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatKeyIsToggled(virtual_key: u32) -> c_int {
+pub unsafe fn PlatKeyIsToggled(virtual_key: u32) -> c_int {
     keys::key_is_toggled(virtual_key, SDL_GetModState())
 }
 
@@ -544,8 +516,7 @@ pub unsafe fn PlatModifiers() -> u32 {
     keys::modifiers_of(SDL_GetModState())
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatMouseGetState(window: *mut PlatWindow, out_x: *mut i32, out_y: *mut i32) -> u32 {
+pub unsafe fn PlatMouseGetState(window: *mut PlatWindow, out_x: *mut i32, out_y: *mut i32) -> u32 {
     let (mut x, mut y) = (0.0f32, 0.0f32);
     let buttons = SDL_GetGlobalMouseState(&mut x, &mut y);
     if !window.is_null() {
@@ -569,13 +540,11 @@ pub unsafe fn PlatMouseSetRelative(window: *mut PlatWindow, relative: c_int) -> 
     c_int::from(SDL_SetWindowRelativeMouseMode((*window).window, relative != 0))
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatMouseWarp(window: *mut PlatWindow, x: i32, y: i32) {
+pub unsafe fn PlatMouseWarp(window: *mut PlatWindow, x: i32, y: i32) {
     let (wx, wy) = warp_target(x, y, SDL_GetWindowPixelDensity((*window).window));
     SDL_WarpMouseInWindow((*window).window, wx, wy);
 }
 
-#[no_mangle]
 pub unsafe extern "C" fn PlatCursorShow(show: c_int) {
     if show != 0 {
         SDL_ShowCursor();
@@ -584,13 +553,11 @@ pub unsafe extern "C" fn PlatCursorShow(show: c_int) {
     }
 }
 
-#[no_mangle]
 pub unsafe extern "C" fn PlatClipboardSetText(text: *const c_char) -> c_int {
-    let t = utf8_c(text);
+    let t = utf8_terminated(c_text::bytes(text));
     c_int::from(SDL_SetClipboardText(t.as_ptr().cast()))
 }
 
-#[no_mangle]
 pub unsafe extern "C" fn PlatClipboardGetText() -> *mut c_char {
     if !SDL_HasClipboardText() {
         return null_mut();
@@ -609,15 +576,13 @@ pub unsafe extern "C" fn PlatClipboardGetText() -> *mut c_char {
     result.cast()
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatTextInputStart(window: *mut PlatWindow, x: i32, y: i32, width: i32, height: i32) {
+pub unsafe fn PlatTextInputStart(window: *mut PlatWindow, x: i32, y: i32, width: i32, height: i32) {
     let area = SdlRect { x, y, w: width, h: height };
     SDL_SetTextInputArea((*window).window, &area, 0);
     SDL_StartTextInput((*window).window);
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatTextInputCancel(window: *mut PlatWindow) {
+pub unsafe fn PlatTextInputCancel(window: *mut PlatWindow) {
     if !window.is_null() {
         SDL_ClearComposition((*window).window);
     }
@@ -661,19 +626,18 @@ pub unsafe fn PlatCursorCreate(
     // ARGB8888 is a packed format: each pixel one 0xAARRGGBB value, as the platform interface has them
     let surface = SDL_CreateSurfaceFrom(width, height, PIXELFORMAT_ARGB8888, bgra as *mut c_void, width * 4);
     if surface.is_null() {
-        set_last_error_sdl();
+        set_last_error(CStr::from_ptr(SDL_GetError()).to_bytes());
         return null_mut();
     }
     let cursor = SDL_CreateColorCursor(surface, hot_x, hot_y); // copies the pixels
     SDL_DestroySurface(surface);
     if cursor.is_null() {
-        set_last_error_sdl();
+        set_last_error(CStr::from_ptr(SDL_GetError()).to_bytes());
     }
     cursor.cast()
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatCursorSet(cursor: *mut c_void) {
+pub unsafe fn PlatCursorSet(cursor: *mut c_void) {
     SDL_SetCursor(if cursor.is_null() { SDL_GetDefaultCursor() } else { cursor as *mut SdlCursor });
 }
 
@@ -683,14 +647,13 @@ pub unsafe fn PlatCursorDestroy(cursor: *mut c_void) {
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatOpenURL(url: *const c_char) -> c_int {
+pub unsafe fn PlatOpenURL(url: *const c_char) -> c_int {
     if url.is_null() {
         set_last_error(b"no URL");
         return 0;
     }
     if !SDL_OpenURL(url) {
-        set_last_error_sdl();
+        set_last_error(CStr::from_ptr(SDL_GetError()).to_bytes());
         return 0;
     }
     1

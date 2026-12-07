@@ -81,7 +81,6 @@ pub struct EeGfxVentParts {
 }
 
 /// The damage vent's state.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeGfxEffectVent {
     /// `mParts` (made on first use; owned by the record)
@@ -99,7 +98,6 @@ impl Default for EeGfxEffectVent {
 }
 
 /// The damage vent's unit: its command is to die; its maximum hit points.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxVentUnit {
     pub dead: bool,
@@ -108,7 +106,6 @@ pub struct EeGfxVentUnit {
 
 /// A jet's places on the unit (the C++'s tag points at frame 0 around the unit's location scaled by its stats): its
 /// vent, its aim, and the vent's offset from the model's centre turned by that location.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxVentPoints {
     pub from: Ge3DPoint,
@@ -117,7 +114,6 @@ pub struct EeGfxVentPoints {
 }
 
 /// A graphic object's animation `index`: its start frame, frame time (ms), frame count and last frame.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxFrames {
     pub start: u32,

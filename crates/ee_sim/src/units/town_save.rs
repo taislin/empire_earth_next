@@ -7,7 +7,6 @@
 //! towns of a player by slot, a hull vertex, a town's area as bytes, the making and the matching's writes.
 
 use std::collections::BTreeMap;
-use std::os::raw::c_long;
 use std::sync::Mutex;
 
 use crate::units::player_save::{
@@ -56,20 +55,19 @@ pub const EE_UNITS_TOWN_REORDER: i32 = 314;
 pub const EE_UNITS_TOWN_DEBUG: i32 = 315;
 
 /// One town as the host reads, writes or makes it.
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeUnitsTownIo {
     /// the file's primitives (player_save.rs's operations)
     pub prim: EeUnitsPlayerSaveIo,
-    pub id: c_long,
+    pub id: i32,
     pub points: u32,
     /// mValue, mNumWalls, mL80, mNumWonders, mNumDocks, mNumAirports, mNumUnits, mReach
-    pub counters: [c_long; 8],
+    pub counters: [i32; 8],
     pub near_water: u8,
     pub near_map_edge: u8,
-    pub continent: c_long,
-    pub x: c_long,
-    pub y: c_long,
+    pub continent: i32,
+    pub x: i32,
+    pub y: i32,
     pub bytes: *mut u8,
     pub len: usize,
 }
@@ -100,14 +98,14 @@ pub trait TownHost {
 /// A saved town.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SavedTown {
-    pub id: c_long,
-    pub hull: Vec<(c_long, c_long)>,
-    pub counters: [c_long; 8],
+    pub id: i32,
+    pub hull: Vec<(i32, i32)>,
+    pub counters: [i32; 8],
     pub near_water: bool,
     pub near_map_edge: bool,
     /// 0.268 on: the area as it was (`EEWriteAreaBytes`) and its continent
     pub area: Vec<u8>,
-    pub continent: c_long,
+    pub continent: i32,
 }
 
 /// The towns a load read, until the loaded game's own (`sSavedTowns`, `sSavedTownIDCounter`, `sSavedTownAreas`).
@@ -115,7 +113,7 @@ pub struct SavedTown {
 pub struct PendingTowns {
     /// by player id
     pub players: BTreeMap<u32, Vec<SavedTown>>,
-    pub counter: c_long,
+    pub counter: i32,
     /// the towns have their areas (0.268 on)
     pub areas: bool,
 }
@@ -135,7 +133,7 @@ fn prim(host: &mut dyn TownHost, op: i32, value: i64) -> (i32, i64) {
 }
 
 #[allow(clippy::cast_possible_truncation)]
-fn write_long(host: &mut dyn TownHost, value: c_long) -> i32 {
+fn write_long(host: &mut dyn TownHost, value: i32) -> i32 {
     prim(host, EE_UNITS_PLAYER_SAVE_WRITE_LONG, i64::from(value)).0
 }
 
@@ -145,7 +143,7 @@ fn write_long(host: &mut dyn TownHost, value: c_long) -> i32 {
 pub fn save(host: &mut dyn TownHost) -> i32 {
     let mut io = EeUnitsTownIo::default();
     host.call(EE_UNITS_TOWN_COUNTER, 0, 0, &mut io);
-    let mut r = write_long(host, io.prim.i as c_long);
+    let mut r = write_long(host, io.prim.i as i32);
     host.call(EE_UNITS_TOWN_PLAYERS, 0, 0, &mut io);
     let players = io.prim.i as u32;
     if r == OK {
@@ -213,9 +211,9 @@ pub fn save(host: &mut dyn TownHost) -> i32 {
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub fn load(host: &mut dyn TownHost, areas: bool) -> (i32, Option<PendingTowns>) {
     let mut players_towns: BTreeMap<u32, Vec<SavedTown>> = BTreeMap::new();
-    let read_long = |host: &mut dyn TownHost, old: c_long| -> (i32, c_long) {
+    let read_long = |host: &mut dyn TownHost, old: i32| -> (i32, i32) {
         let (r, v) = prim(host, EE_UNITS_PLAYER_SAVE_READ_LONG, i64::from(old));
-        (r, v as c_long)
+        (r, v as i32)
     };
     let read_ulong = |host: &mut dyn TownHost| -> (i32, u64) {
         let (r, v) = prim(host, EE_UNITS_PLAYER_SAVE_READ_ULONG, 0);
@@ -360,7 +358,7 @@ pub fn apply(host: &mut dyn TownHost, pending: Option<&PendingTowns>, player: u3
             continue;
         }
         loaded += 1;
-        let hull: Vec<(c_long, c_long)> = (0..town.points)
+        let hull: Vec<(i32, i32)> = (0..town.points)
             .map(|v| {
                 let mut point =
                     EeUnitsTownIo { prim: EeUnitsPlayerSaveIo { i: i64::from(v), f: 0.0, b: 0 }, ..Default::default() };

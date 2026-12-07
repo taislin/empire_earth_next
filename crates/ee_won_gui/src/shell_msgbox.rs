@@ -162,7 +162,7 @@ impl ShellKind for MsMessageBox {
 ///
 /// # Safety
 /// `texts` is the box's texts (`EeWonMsgBoxTexts`, live through the call); `host` the C++ shell host.
-pub unsafe fn ee_won_msgbox_run(host: EeWonShellHostFn, parent: isize, texts: *const EeWonMsgBoxTexts) -> i32 {
+pub(crate) unsafe fn ee_won_msgbox_run(host: EeWonShellHostFn, parent: isize, texts: *const EeWonMsgBoxTexts) -> i32 {
     let sh = Sh::detached(host);
     let msg_box = sh.host(H::MsgBoxNew, texts as isize, 0, 0, 0);
     sh.host(H::Ref, msg_box, 1, 0, 0);

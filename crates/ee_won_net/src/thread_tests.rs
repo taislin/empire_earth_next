@@ -26,70 +26,65 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
     SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn world(c: *mut c_void) -> &'static mut World {
+fn world(c: usize) -> &'static mut World {
     // SAFETY: the tests pass their World as the context
     unsafe { &mut *(c as *mut World) }
 }
 
-fn op(w: &mut World, h: *mut c_void) -> &mut FakeOp {
-    &mut w.ops[h as usize - 1]
+fn op(w: &mut World, h: OpHandle) -> &mut FakeOp {
+    &mut w.ops[h - 1]
 }
 
-unsafe extern "C" fn add_ref(c: *mut c_void, h: *mut c_void) {
-    op(world(c), h).refs += 1;
-}
-unsafe extern "C" fn release(c: *mut c_void, h: *mut c_void) {
-    op(world(c), h).refs -= 1;
-}
-unsafe extern "C" fn is_pending(c: *mut c_void, h: *mut c_void) -> bool {
-    op(world(c), h).pending
-}
-unsafe extern "C" fn completion_pending(c: *mut c_void, h: *mut c_void) -> bool {
-    op(world(c), h).completion_pending
-}
-unsafe extern "C" fn start_run_async(c: *mut c_void, h: *mut c_void) {
-    let w = world(c);
-    let o = op(w, h);
-    let name = o.name;
-    let finished = o.finish_in_run;
-    if finished {
+struct FakeContainerHost(usize);
+
+impl ContainerHost for FakeContainerHost {
+    fn add_ref(&self, h: WonObj) {
+        op(world(self.0), h.addr()).refs += 1;
+    }
+    fn release(&self, h: WonObj) {
+        op(world(self.0), h.addr()).refs -= 1;
+    }
+    fn is_pending(&self, h: WonObj) -> bool {
+        op(world(self.0), h.addr()).pending
+    }
+    fn completion_pending(&self, h: WonObj) -> bool {
+        op(world(self.0), h.addr()).completion_pending
+    }
+    fn start_run_async(&self, h: WonObj) {
+        let w = world(self.0);
+        let o = op(w, h.addr());
+        let name = o.name;
+        let finished = o.finish_in_run;
+        if finished {
+            o.pending = false;
+            o.completion_pending = true;
+        }
+        w.log.push(format!("{name} run"));
+        if finished {
+            // the op's Finish queues its completion in its container (re-entering under the pump)
+            // SAFETY: the test's container
+            unsafe { (*w.container).queue(h.addr()) };
+        }
+    }
+    fn complete(&self, h: WonObj) {
+        let w = world(self.0);
+        let o = op(w, h.addr());
+        o.completion_pending = false;
+        let name = o.name;
+        w.log.push(format!("{name} complete"));
+    }
+    fn kill(&self, h: WonObj) {
+        let w = world(self.0);
+        let o = op(w, h.addr());
         o.pending = false;
         o.completion_pending = true;
+        let name = o.name;
+        w.log.push(format!("{name} killed"));
     }
-    w.log.push(format!("{name} run"));
-    if finished {
-        // the op's Finish queues its completion in its container (re-entering under the pump)
-        // SAFETY: the test's container
-        unsafe { (*w.container).queue(h as OpHandle) };
-    }
-}
-unsafe extern "C" fn complete(c: *mut c_void, h: *mut c_void) {
-    let w = world(c);
-    let o = op(w, h);
-    o.completion_pending = false;
-    let name = o.name;
-    w.log.push(format!("{name} complete"));
-}
-unsafe extern "C" fn kill(c: *mut c_void, h: *mut c_void) {
-    let w = world(c);
-    let o = op(w, h);
-    o.pending = false;
-    o.completion_pending = true;
-    let name = o.name;
-    w.log.push(format!("{name} killed"));
 }
 
-fn hooks(w: &mut World) -> EeWonContainerHooks {
-    EeWonContainerHooks {
-        add_ref: Some(add_ref),
-        release: Some(release),
-        is_pending: Some(is_pending),
-        completion_pending: Some(completion_pending),
-        start_run_async: Some(start_run_async),
-        complete: Some(complete),
-        kill: Some(kill),
-        context: w as *mut World as *mut c_void,
-    }
+fn hooks(w: &mut World) -> Box<dyn ContainerHost> {
+    Box::new(FakeContainerHost(w as *mut World as usize))
 }
 
 fn new_world(names: &[&'static str]) -> Box<World> {
@@ -164,11 +159,15 @@ fn the_op_being_pumped_is_queued_again_only_while_it_runs() {
 
 static TIMER_LOG: Mutex<Vec<(u8, usize)>> = Mutex::new(Vec::new());
 
-unsafe extern "C" fn due(_: *mut c_void, h: *mut c_void) {
-    TIMER_LOG.lock().unwrap().push((b'd', h as usize));
-}
-unsafe extern "C" fn purged(_: *mut c_void, h: *mut c_void) {
-    TIMER_LOG.lock().unwrap().push((b'p', h as usize));
+struct FakeTimerHost;
+
+impl TimerHost for FakeTimerHost {
+    fn due(&self, h: WonObj) {
+        TIMER_LOG.lock().unwrap().push((b'd', h.addr()));
+    }
+    fn purged(&self, h: WonObj) {
+        TIMER_LOG.lock().unwrap().push((b'p', h.addr()));
+    }
 }
 
 fn timer_log() -> Vec<(u8, usize)> {
@@ -179,7 +178,7 @@ fn timer_log() -> Vec<(u8, usize)> {
 fn the_timer_thread_times_out_replaces_removes_and_purges() {
     let _s = serial();
     TIMER_LOG.lock().unwrap().clear();
-    let t = EeWonTimerThread::new(EeWonTimerHooks { due: Some(due), purged: Some(purged), context: null_mut() });
+    let t = EeWonTimerThread::new(Box::new(FakeTimerHost));
     assert!(!t.add(1, 0));
     assert!(!t.add(2, 3_600_000));
     assert!(t.add(2, 3_600_000), "an op queued again replaces its entry");
@@ -212,7 +211,7 @@ fn the_timer_thread_times_out_replaces_removes_and_purges() {
 
 static RAN: AtomicU32 = AtomicU32::new(0);
 
-unsafe extern "C" fn body_run(context: *mut c_void) {
+unsafe fn body_run(context: *mut c_void) {
     // SAFETY: the test passes its thread
     let t = unsafe { &*(context as *const EeWonThread) };
     if t.in_this_thread() {

@@ -5,12 +5,10 @@ use super::*;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-#[repr(C)]
 struct Ref {
-    vt: isize,
     rc: i32,
     handle: i32,
-    model: *mut EeWonModel,
+    model: Option<ModelRef>,
     kind: i32,
     value: i32,
 }
@@ -67,14 +65,14 @@ fn new_ref(kind: i32, value: i32) -> *mut Ref {
         }
         h
     });
-    let r = Box::into_raw(Box::new(Ref { vt: 0, rc: 0, handle, model: std::ptr::null_mut(), kind, value }));
+    let r = Box::into_raw(Box::new(Ref { rc: 0, handle, model: None, kind, value }));
     if kind != TEXT {
         W.with(|w| w.borrow_mut().objs.insert(handle, r));
     }
     if kind != TEXT && kind != CONN {
         // SAFETY: a new shell
         let k: EeWonModelKind = unsafe { std::mem::transmute(kind as u32) };
-        unsafe { (*r).model = ee_won_model_new(r as *mut c_void, k, host, empty() as *mut c_void) };
+        unsafe { (*r).model = Some(ModelRef::new(r as *mut c_void, k, host, empty() as *mut c_void)) };
     }
     r
 }
@@ -88,13 +86,13 @@ fn release(r: *mut Ref) {
     unsafe {
         (*r).rc -= 1;
         if (*r).rc <= 0 {
-            let (kind, handle, model) = ((*r).kind, (*r).handle, (*r).model);
+            let (kind, handle, model) = ((*r).kind, (*r).handle, (*r).model.take());
             line(format!("delete {}{handle}", if kind == TEXT { "t" } else { "h" }));
             if kind != TEXT {
                 W.with(|w| w.borrow_mut().objs.remove(&handle));
             }
-            if !model.is_null() {
-                ee_won_model_free(model);
+            if let Some(model) = model {
+                model.free();
             }
             drop(Box::from_raw(r));
         }
@@ -108,13 +106,13 @@ fn handle(p: isize) -> i32 {
         unsafe { (*(p as *mut Ref)).handle }
     }
 }
-fn model_of(r: *mut Ref) -> *const EeWonModel {
+fn model_of(r: *mut Ref) -> ModelRef {
     // SAFETY: a live shell
-    unsafe { (*r).model }
+    unsafe { (*r).model.clone().unwrap() }
 }
 fn call(r: *mut Ref, c: EeWonModelCall, a: isize, b: isize, cc: isize) -> isize {
     // SAFETY: the call's arguments
-    unsafe { ee_won_model_call(model_of(r), c, a, b, cc, empty()) }
+    unsafe { model_of(r).call_with_empty(c, a, b, cc, empty()) }
 }
 fn held(r: *mut Ref) -> isize {
     add_ref(r);
@@ -124,7 +122,7 @@ fn held(r: *mut Ref) -> isize {
 fn ignored(t: i32) -> bool {
     t % 3 == 0
 }
-fn blocked(k: c_ulong) -> bool {
+fn blocked(k: u32) -> bool {
     k % 4 == 1
 }
 
@@ -143,7 +141,7 @@ fn host(op: EeWonModelOp, a: isize, b: isize, c: isize) -> isize {
             O::NewServer => return mk(EeWonModelKind::Server),
             O::NewGame => {
                 let g = new_ref(EeWonModelKind::Game as i32, 0);
-                ee_won_model_set((*g).model, EeWonModelField::GameType, a);
+                model_of(g).set(EeWonModelField::GameType, a);
                 return held(g);
             }
             O::NewPlayer => return mk(EeWonModelKind::Player),
@@ -180,15 +178,15 @@ fn host(op: EeWonModelOp, a: isize, b: isize, c: isize) -> isize {
                 return ignored((*ra).value) as isize;
             }
             O::CdKeyBlocked => {
-                line(format!("op blocked {}", a as c_ulong));
-                return blocked(a as c_ulong) as isize;
+                line(format!("op blocked {}", a as u32));
+                return blocked(a as u32) as isize;
             }
             O::FindFriend => {
-                line(format!("op findfriend {}", a as c_ulong));
+                line(format!("op findfriend {}", a as u32));
                 let (friends, objs) = W.with(|w| (w.borrow().friends.clone(), w.borrow().objs.clone()));
                 for f in friends {
                     if let Some(r) = objs.get(&f) {
-                        if ee_won_model_get((**r).model, EeWonModelField::FriendUserId) as c_ulong == a as c_ulong {
+                        if model_of(*r).get(EeWonModelField::FriendUserId) as u32 == a as u32 {
                             return *r as isize;
                         }
                     }
@@ -262,7 +260,7 @@ fn obj(h: i32) -> *mut Ref {
 fn addr6(v: *const EeWonIpAddr) -> String {
     // SAFETY: a live value
     let v = unsafe { &*v };
-    format!("a{}.{}", v.port(), v.host() as i32 as c_long)
+    format!("a{}.{}", v.port(), v.host() as i32 as i32)
 }
 
 use EeWonModelField as F;
@@ -348,7 +346,7 @@ fn fields(kind: i32) -> &'static [F] {
 }
 fn show(r: *mut Ref, f: F) -> String {
     // SAFETY: a live model
-    let v = ee_won_model_get(model_of(r), f);
+    let v = model_of(r).get(f);
     match f {
         F::ClientName
         | F::FriendName
@@ -422,13 +420,13 @@ fn run(steps: &[Step], crecs: &[CRec], grecs: &[GRec], addrs: &[EeWonIpAddr]) ->
             // SAFETY: the shell's model
             unsafe {
                 if s.kind == EeWonModelKind::GameList as i32 {
-                    ee_won_model_set((*r).model, F::GameListType, s.a as isize);
+                    model_of(r).set(F::GameListType, s.a as isize);
                 }
                 if s.kind == EeWonModelKind::Friend as i32 {
                     let t = new_ref(TEXT, s.b as i32);
                     add_ref(t);
-                    ee_won_model_set((*r).model, F::FriendName, t as isize);
-                    ee_won_model_set((*r).model, F::FriendUserId, s.a as isize);
+                    model_of(r).set(F::FriendName, t as isize);
+                    model_of(r).set(F::FriendUserId, s.a as isize);
                     release(t);
                     W.with(|w| w.borrow_mut().friends.push((*r).handle));
                 }
@@ -479,7 +477,7 @@ fn run(steps: &[Step], crecs: &[CRec], grecs: &[GRec], addrs: &[EeWonIpAddr]) ->
             && (s.call == EeWonModelCall::GameAllReady as i32 || s.call == EeWonModelCall::GameCanStart as i32)
         {
             // SAFETY: a live model
-            if ee_won_model_get(model_of(o), F::GameClients) == 0 {
+            if model_of(o).get(F::GameClients) == 0 {
                 line(format!("skip {n}"));
                 continue;
             }
@@ -490,7 +488,7 @@ fn run(steps: &[Step], crecs: &[CRec], grecs: &[GRec], addrs: &[EeWonIpAddr]) ->
         match s.what {
             SET => {
                 // SAFETY: a number field
-                unsafe { ee_won_model_set(model_of(o), f(), s.a as isize) };
+                unsafe { model_of(o).set(f(), s.a as isize) };
                 line(format!("set {}", s.call));
                 continue;
             }
@@ -498,7 +496,7 @@ fn run(steps: &[Step], crecs: &[CRec], grecs: &[GRec], addrs: &[EeWonIpAddr]) ->
                 let t = new_ref(TEXT, s.a as i32);
                 add_ref(t);
                 // SAFETY: a text field
-                unsafe { ee_won_model_set(model_of(o), f(), t as isize) };
+                unsafe { model_of(o).set(f(), t as isize) };
                 release(t);
                 line(format!("settext {}", s.call));
                 continue;
@@ -509,13 +507,13 @@ fn run(steps: &[Step], crecs: &[CRec], grecs: &[GRec], addrs: &[EeWonIpAddr]) ->
                     continue;
                 }
                 // SAFETY: an object field
-                unsafe { ee_won_model_set(model_of(o), f(), arg) };
+                unsafe { model_of(o).set(f(), arg) };
                 line(format!("setobj {} h{}", s.call, handle(arg)));
                 continue;
             }
             SET_ADDR => {
                 // SAFETY: an address field, a live value
-                unsafe { ee_won_model_set(model_of(o), f(), &addrs[s.a as usize] as *const EeWonIpAddr as isize) };
+                unsafe { model_of(o).set(f(), &addrs[s.a as usize] as *const EeWonIpAddr as isize) };
                 line(format!("setaddr {}", s.call));
                 continue;
             }

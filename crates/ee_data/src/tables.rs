@@ -9,7 +9,7 @@
 //! the `ee_data_*_from_record` copy here.
 #![allow(non_snake_case)]
 
-use std::ffi::{c_long, c_ulong, c_void};
+use std::ffi::c_void;
 use std::sync::{RwLock, RwLockReadGuard};
 
 /// `kHeightEpsilon`: a percentage's factor.
@@ -79,27 +79,27 @@ const _: () = assert!(core::mem::size_of::<DbAnimal>() == 272);
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeDataAnimalFields {
     pub mF28: f32,
-    pub mL2C: c_long,
+    pub mL2C: i32,
     pub mNewbornGrowth: f32,
     pub mGrowthStep: f32,
-    pub mUnitType: c_long,
-    pub mAnimalID: c_long,
-    pub mMinHerdSize: c_long,
-    pub mMaxHerdSize: c_long,
-    pub mMinBirthInterval: c_long,
-    pub mMaxBirthInterval: c_long,
-    pub mMinHuntInterval: c_long,
-    pub mMaxHuntInterval: c_long,
-    pub mMinTerritoryMargin: c_long,
-    pub mMaxTerritoryMargin: c_long,
-    pub mMinGrazeTime: c_long,
-    pub mMaxGrazeTime: c_long,
-    pub mHerdRadius: c_long,
-    pub mGrowInterval: c_long,
-    pub mMinRestInterval: c_long,
-    pub mMaxRestInterval: c_long,
-    pub mMinFollowInterval: c_long,
-    pub mMaxFollowInterval: c_long,
+    pub mUnitType: i32,
+    pub mAnimalID: i32,
+    pub mMinHerdSize: i32,
+    pub mMaxHerdSize: i32,
+    pub mMinBirthInterval: i32,
+    pub mMaxBirthInterval: i32,
+    pub mMinHuntInterval: i32,
+    pub mMaxHuntInterval: i32,
+    pub mMinTerritoryMargin: i32,
+    pub mMaxTerritoryMargin: i32,
+    pub mMinGrazeTime: i32,
+    pub mMaxGrazeTime: i32,
+    pub mHerdRadius: i32,
+    pub mGrowInterval: i32,
+    pub mMinRestInterval: i32,
+    pub mMaxRestInterval: i32,
+    pub mMinFollowInterval: i32,
+    pub mMaxFollowInterval: i32,
     pub mHasParentalVengeance: bool,
     pub mHasGroupAttack: bool,
     pub mHasGroupFlee: bool,
@@ -123,30 +123,30 @@ pub struct EeDataAnimalMedia {
 }
 
 /// Seconds to the class's milliseconds (the C++'s `int` product, wrapping).
-fn ms(seconds: i32) -> c_long {
-    seconds.wrapping_mul(1000) as c_long
+fn ms(seconds: i32) -> i32 {
+    seconds.wrapping_mul(1000)
 }
 
 /// `EEAnimal::Load`'s copy of a record.
 pub fn animal_fields(r: &DbAnimal) -> (EeDataAnimalFields, EeDataAnimalMedia) {
     let fields = EeDataAnimalFields {
         mF28: r.mUnusedFactor,
-        mL2C: r.mUnusedPredatorFleeChance as c_long,
+        mL2C: r.mUnusedPredatorFleeChance,
         mNewbornGrowth: r.mNewbornGrowth,
         mGrowthStep: r.mGrowthStep,
-        mUnitType: r.mUnitType as c_long,
-        mAnimalID: r.mAnimalID as c_long,
-        mMinHerdSize: r.mMinHerdSize as c_long,
-        mMaxHerdSize: r.mMaxHerdSize as c_long,
+        mUnitType: r.mUnitType,
+        mAnimalID: r.mAnimalID,
+        mMinHerdSize: r.mMinHerdSize,
+        mMaxHerdSize: r.mMaxHerdSize,
         mMinBirthInterval: ms(r.mMinBirthInterval),
         mMaxBirthInterval: ms(r.mMaxBirthInterval),
         mMinHuntInterval: ms(r.mMinHuntInterval),
         mMaxHuntInterval: ms(r.mMaxHuntInterval),
-        mMinTerritoryMargin: r.mMinRoamMargin as c_long,
-        mMaxTerritoryMargin: r.mMaxRoamMargin as c_long,
+        mMinTerritoryMargin: r.mMinRoamMargin,
+        mMaxTerritoryMargin: r.mMaxRoamMargin,
         mMinGrazeTime: ms(r.mMinGrazeTime),
         mMaxGrazeTime: ms(r.mMaxGrazeTime),
-        mHerdRadius: r.mHerdRadius as c_long,
+        mHerdRadius: r.mHerdRadius,
         mGrowInterval: ms(r.mGrowInterval),
         mMinRestInterval: ms(r.mMinRestInterval),
         mMaxRestInterval: ms(r.mMaxRestInterval),
@@ -326,16 +326,16 @@ const _: () = assert!(core::mem::size_of::<DbStartingResources>() == 132);
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeDataStartingResourcesFields {
     /// Food, wood, stone, gold, iron.
-    pub mAmounts: [c_long; 5],
+    pub mAmounts: [i32; 5],
     /// The preset's name string id.
-    pub mNameID: c_long,
+    pub mNameID: i32,
 }
 
 /// `EEStartingResources::Load`'s copy of a record: `None` for a skipped row.
 pub fn starting_resources_fields(r: &DbStartingResources) -> Option<EeDataStartingResourcesFields> {
     (r.mIndex >= 0).then_some(EeDataStartingResourcesFields {
-        mAmounts: [r.mFood, r.mWood, r.mStone, r.mGold, r.mIron].map(|a| a as c_long),
-        mNameID: r.mNameID as c_long,
+        mAmounts: [r.mFood, r.mWood, r.mStone, r.mGold, r.mIron].map(|a| a),
+        mNameID: r.mNameID,
     })
 }
 
@@ -405,7 +405,7 @@ pub struct EeDataUpgradeFactor {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeDataUpgradeFields {
     pub mFactors: [EeDataUpgradeFactor; 16],
-    pub mMaxLevel: c_long,
+    pub mMaxLevel: i32,
 }
 
 /// The constructor's entry: every factor of scale 1 and offset 0, max level 0.
@@ -421,7 +421,7 @@ pub fn upgrade_fields(r: &DbUpgrade) -> Option<EeDataUpgradeFields> {
         return None;
     }
     let mut f = upgrade_default();
-    f.mMaxLevel = r.mMaxLevel as c_long;
+    f.mMaxLevel = r.mMaxLevel;
     let pairs = [
         (0, r.mAreaEffectCost, r.mAreaEffectStep),
         (1, r.mAttackCost, r.mAttackStep),
@@ -550,7 +550,7 @@ pub struct DbAiTargeting {
 const _: () = assert!(core::mem::size_of::<DbAiTargeting>() == 160);
 
 /// `EEAIUnitTargetingTable::Load`'s row of ten values, in the table's order.
-pub fn ai_targeting_row(r: &DbAiTargeting) -> [c_long; 10] {
+pub fn ai_targeting_row(r: &DbAiTargeting) -> [i32; 10] {
     [
         r.mAttackerBonus,
         r.mUnusedWeight,
@@ -563,7 +563,7 @@ pub fn ai_targeting_row(r: &DbAiTargeting) -> [c_long; 10] {
         r.mImmobileTargetBonus,
         r.mMaxValue,
     ]
-    .map(|v| v as c_long)
+    .map(|v| v)
 }
 
 /// The size of a dbaiunittargeting record.
@@ -573,9 +573,9 @@ pub fn ee_data_ai_targeting_record_size() -> usize {
 
 /// `EEAIUnitTargetingTable::sTable`: the three rows of ten weights, held here since the game's leaves round 1 (None:
 /// not loaded, or the file had another count of records).
-static AI_TARGETING: std::sync::Mutex<Option<[[c_long; 10]; 3]>> = std::sync::Mutex::new(None);
+static AI_TARGETING: std::sync::Mutex<Option<[[i32; 10]; 3]>> = std::sync::Mutex::new(None);
 
-fn ai_targeting() -> std::sync::MutexGuard<'static, Option<[[c_long; 10]; 3]>> {
+fn ai_targeting() -> std::sync::MutexGuard<'static, Option<[[i32; 10]; 3]>> {
     AI_TARGETING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -635,12 +635,12 @@ const _: () = assert!(core::mem::size_of::<DbTerrainType>() == 128);
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeDataTerrainTypeFields {
     /// The map's colour set of the type (EEMap sets it; not from the record).
-    pub mColorSetID: c_long,
-    pub mID: c_long,
-    pub mFirstColor: c_long,
-    pub mLastColor: c_long,
-    pub mNameID: c_long,
-    pub mL18: c_long,
+    pub mColorSetID: i32,
+    pub mID: i32,
+    pub mFirstColor: i32,
+    pub mLastColor: i32,
+    pub mNameID: i32,
+    pub mL18: i32,
     pub mIsInEditor: bool,
 }
 
@@ -648,11 +648,11 @@ pub struct EeDataTerrainTypeFields {
 pub fn terrain_type_fields(r: &DbTerrainType) -> EeDataTerrainTypeFields {
     EeDataTerrainTypeFields {
         mColorSetID: 0,
-        mID: r.mID as c_long,
-        mFirstColor: r.mFirstColor as c_long,
-        mLastColor: r.mLastColor as c_long,
-        mNameID: r.mNameID as c_long,
-        mL18: r.mUnusedPaletteIndex as c_long,
+        mID: r.mID,
+        mFirstColor: r.mFirstColor,
+        mLastColor: r.mLastColor,
+        mNameID: r.mNameID,
+        mL18: r.mUnusedPaletteIndex,
         mIsInEditor: r.mIsInEditor != 0,
     }
 }
@@ -741,11 +741,11 @@ pub struct EeDataGameVariantFields {
     pub mCostSetFactor: f32,
     pub mEarthquakeDamageFactor: f32,
     /// The pairs' unit sets (`gUnitSetManager` ids; > 0: used).
-    pub mSets: [c_long; 10],
-    pub mIndex: c_long,
-    pub mMoraleBonus: c_long,
-    pub mNameID: c_long,
-    pub mCostSet: c_long,
+    pub mSets: [i32; 10],
+    pub mIndex: i32,
+    pub mMoraleBonus: i32,
+    pub mNameID: i32,
+    pub mCostSet: i32,
     pub mSelectable: bool,
 }
 
@@ -763,12 +763,11 @@ pub fn game_variant_fields(r: &DbGameVariant) -> Option<EeDataGameVariantFields>
         mSecondEpochCostFactor: r.mSecondEpochCostFactor,
         mCostSetFactor: r.mCostSetFactor,
         mEarthquakeDamageFactor: r.mEarthquakeDamageFactor,
-        mSets: [r.mSet0, r.mSet1, r.mSet2, r.mSet3, r.mSet4, r.mSet5, r.mSet6, r.mSet7, r.mSet8, r.mSet9]
-            .map(|s| s as c_long),
-        mIndex: r.mIndex as c_long,
-        mMoraleBonus: r.mMoraleBonus as c_long,
-        mNameID: r.mNameID as c_long,
-        mCostSet: r.mCostSet as c_long,
+        mSets: [r.mSet0, r.mSet1, r.mSet2, r.mSet3, r.mSet4, r.mSet5, r.mSet6, r.mSet7, r.mSet8, r.mSet9].map(|s| s),
+        mIndex: r.mIndex,
+        mMoraleBonus: r.mMoraleBonus,
+        mNameID: r.mNameID,
+        mCostSet: r.mCostSet,
         mSelectable: r.mSelectable != 0,
     })
 }
@@ -846,20 +845,20 @@ const _: () = assert!(core::mem::size_of::<DbTerrain>() == 204);
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeDataTerrainFields {
-    pub mWaterAnimationPeriod: c_long,
-    pub mTextureID: c_long,
-    pub mID: c_long,
-    pub mNameID: c_long,
-    pub mTextureTileCoverage: c_long,
-    pub mTerrainType: c_long,
-    pub mColumns: c_long,
-    pub mRows: c_long,
+    pub mWaterAnimationPeriod: i32,
+    pub mTextureID: i32,
+    pub mID: i32,
+    pub mNameID: i32,
+    pub mTextureTileCoverage: i32,
+    pub mTerrainType: i32,
+    pub mColumns: i32,
+    pub mRows: i32,
     /// -1 in an empty terrain.
-    pub mColorType: c_long,
-    pub mAmbientUnitChance: c_long,
-    pub mWaterDepth: c_long,
+    pub mColorType: i32,
+    pub mAmbientUnitChance: i32,
+    pub mWaterDepth: i32,
     /// `mColumns * mRows`.
-    pub mNumTextures: c_long,
+    pub mNumTextures: i32,
     pub mIsWater: bool,
     pub mIsInEditor: bool,
     pub mHasAlpha: bool,
@@ -885,18 +884,18 @@ pub fn terrain_default() -> EeDataTerrainFields {
 /// `EETerrainTable::Load`'s copy of a record's plain members.
 pub fn terrain_fields(r: &DbTerrain) -> EeDataTerrainFields {
     EeDataTerrainFields {
-        mWaterAnimationPeriod: r.mWaterAnimationPeriod as c_long,
-        mTextureID: r.mTextureID as c_long,
-        mID: r.mID as c_long,
-        mNameID: r.mNameID as c_long,
-        mTextureTileCoverage: r.mTextureTileCoverage as c_long,
-        mTerrainType: r.mTerrainType as c_long,
-        mColumns: r.mColumns as c_long,
-        mRows: r.mRows as c_long,
-        mColorType: r.mColorType as c_long,
-        mAmbientUnitChance: r.mAmbientUnitChance as c_long,
-        mWaterDepth: r.mWaterDepth as c_long,
-        mNumTextures: (r.mColumns as c_long).wrapping_mul(r.mRows as c_long),
+        mWaterAnimationPeriod: r.mWaterAnimationPeriod,
+        mTextureID: r.mTextureID,
+        mID: r.mID,
+        mNameID: r.mNameID,
+        mTextureTileCoverage: r.mTextureTileCoverage,
+        mTerrainType: r.mTerrainType,
+        mColumns: r.mColumns,
+        mRows: r.mRows,
+        mColorType: r.mColorType,
+        mAmbientUnitChance: r.mAmbientUnitChance,
+        mWaterDepth: r.mWaterDepth,
+        mNumTextures: r.mColumns.wrapping_mul(r.mRows),
         mIsWater: r.mIsWater != 0,
         mIsInEditor: r.mIsInEditor != 0,
         mHasAlpha: r.mHasAlpha != 0,
@@ -925,7 +924,7 @@ pub fn ee_data_terrain_from_record(bytes: &[u8], fields: &mut EeDataTerrainField
 }
 
 /// A terrain texture's file: `name` numbered `_n` before its extension (the last `.`), or after it without one.
-pub fn terrain_texture_file(name: &[u8], n: c_long) -> Vec<u8> {
+pub fn terrain_texture_file(name: &[u8], n: i32) -> Vec<u8> {
     let number = format!("_{n}");
     match name.iter().rposition(|&b| b == b'.') {
         Some(dot) => [&name[..dot], number.as_bytes(), &name[dot..]].concat(),
@@ -953,18 +952,18 @@ const _: () = assert!(core::mem::size_of::<DbCliffTerrain>() == 124);
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeDataCliffTerrainFields {
-    pub mFirstTerrain: c_long,
-    pub mLastTerrain: c_long,
-    pub mL1C: c_long,
+    pub mFirstTerrain: i32,
+    pub mLastTerrain: i32,
+    pub mL1C: i32,
     pub mB20: bool,
 }
 
 /// `EECliffTerrainTable::Load`'s copy of a record: `None` for a row with a negative index.
 pub fn cliff_terrain_fields(r: &DbCliffTerrain) -> Option<EeDataCliffTerrainFields> {
     (r.mIndex >= 0).then_some(EeDataCliffTerrainFields {
-        mFirstTerrain: r.mFirstTerrain as c_long,
-        mLastTerrain: r.mLastTerrain as c_long,
-        mL1C: r.mUnusedValue as c_long,
+        mFirstTerrain: r.mFirstTerrain,
+        mLastTerrain: r.mLastTerrain,
+        mL1C: r.mUnusedValue,
         mB20: r.mUnusedFlag != 0,
     })
 }
@@ -1016,22 +1015,16 @@ const _: () = assert!(core::mem::size_of::<DbButton>() == 224);
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeDataButtonFields {
-    pub mPosition: c_long,
-    pub mHotKeyIndex: c_long,
-    pub mColumn: c_long,
-    pub mRow: c_long,
-    pub mID: c_long,
+    pub mPosition: i32,
+    pub mHotKeyIndex: i32,
+    pub mColumn: i32,
+    pub mRow: i32,
+    pub mID: i32,
 }
 
 /// `EEButtonObject::Load`'s copy of a record.
 pub fn button_fields(r: &DbButton) -> EeDataButtonFields {
-    EeDataButtonFields {
-        mPosition: r.mPosition as c_long,
-        mHotKeyIndex: r.mHotKey as c_long,
-        mColumn: r.mColumn as c_long,
-        mRow: r.mRow as c_long,
-        mID: r.mID as c_long,
-    }
+    EeDataButtonFields { mPosition: r.mPosition, mHotKeyIndex: r.mHotKey, mColumn: r.mColumn, mRow: r.mRow, mID: r.mID }
 }
 
 /// The size of a dbbuttons record.
@@ -1051,11 +1044,11 @@ pub fn ee_data_button_from_record(bytes: &[u8], fields: &mut EeDataButtonFields)
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeDataButtonTexture {
     /// `GETexture::GetWidth`, `GetHeight` (the logical size) and `GetNumMipLevelsToDrop`.
-    pub width: c_ulong,
-    pub height: c_ulong,
-    pub drop: c_ulong,
+    pub width: u32,
+    pub height: u32,
+    pub drop: u32,
     /// The surface's `GetHeight`.
-    pub surface_height: c_ulong,
+    pub surface_height: u32,
 }
 
 /// A button's cell on a bitmap: the texture coordinates of its corners and the bitmap's scale.
@@ -1072,7 +1065,7 @@ pub struct EeDataButtonCell {
 
 /// `EEButtonObject::LoadTexture`'s cell offset: the cell's 41-texel step over the texture's full width (height).
 #[allow(clippy::unnecessary_cast)] // `c_ulong` is u64 on LP64: the shift counts are u32
-pub fn button_cell_offset(column: c_long, row: c_long, t: &EeDataButtonTexture) -> [f32; 2] {
+pub fn button_cell_offset(column: i32, row: i32, t: &EeDataButtonTexture) -> [f32; 2] {
     [
         column.wrapping_mul(41) as f32 / t.width.wrapping_shl(t.drop as u32) as f32,
         row.wrapping_mul(41) as f32 / t.height.wrapping_shl(t.drop as u32) as f32,
@@ -1106,7 +1099,7 @@ pub fn button_cell(t: &EeDataButtonTexture, cell: [f32; 2], inset: bool, rect: [
 }
 
 /// `EEButtonObject::LoadTexture`'s cell offset.
-pub fn ee_data_button_cell_offset(column: c_long, row: c_long, texture: &EeDataButtonTexture, out: &mut [f32; 2]) {
+pub fn ee_data_button_cell_offset(column: i32, row: i32, texture: &EeDataButtonTexture, out: &mut [f32; 2]) {
     *out = button_cell_offset(column, row, texture);
 }
 
@@ -1183,9 +1176,9 @@ const _: () = assert!(core::mem::size_of::<DbSound>() == 132);
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeDataSoundFields {
     pub mVolume: f32,
-    pub mMaxInstances: c_long,
-    pub mCategory: c_long,
-    pub mL24: c_long,
+    pub mMaxInstances: i32,
+    pub mCategory: i32,
+    pub mL24: i32,
     pub mLooping: bool,
 }
 
@@ -1193,9 +1186,9 @@ pub struct EeDataSoundFields {
 pub fn sound_fields(r: &DbSound) -> EeDataSoundFields {
     EeDataSoundFields {
         mVolume: r.mVolume as f32 * PERCENT,
-        mMaxInstances: r.mMaxInstances as c_long,
-        mCategory: r.mCategory as c_long,
-        mL24: r.mUnusedPriority as c_long,
+        mMaxInstances: r.mMaxInstances,
+        mCategory: r.mCategory,
+        mL24: r.mUnusedPriority,
         mLooping: r.mLooping != 0,
     }
 }
@@ -1281,17 +1274,17 @@ pub struct EeDataGraphicEffectFields {
     pub mParam10: f32,
     pub mParam11: f32,
     pub mEmitPositionSpread: f32,
-    pub mKind: c_long,
-    pub mTagPointKind: c_long,
-    pub mID: c_ulong,
-    pub mIntParam1: c_long,
-    pub mIntParam2: c_long,
-    pub mIntParam3: c_long,
-    pub mTime1: c_ulong,
-    pub mTime2: c_long,
-    pub mDuration: c_ulong,
-    pub mNameStringId: c_long,
-    pub mDetailLevel: c_long,
+    pub mKind: i32,
+    pub mTagPointKind: i32,
+    pub mID: u32,
+    pub mIntParam1: i32,
+    pub mIntParam2: i32,
+    pub mIntParam3: i32,
+    pub mTime1: u32,
+    pub mTime2: i32,
+    pub mDuration: u32,
+    pub mNameStringId: i32,
+    pub mDetailLevel: i32,
     pub mFlag1: bool,
     pub mFlag2: bool,
     pub mEndsWithUnitOrDuration: bool,
@@ -1304,9 +1297,9 @@ pub struct EeDataGraphicEffectFields {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeDataGraphicEffectLinks {
     /// `EEMedia::Get`'s index (the record's, sign-extended: a negative one is past the table).
-    pub media: c_long,
+    pub media: i32,
     /// The three follow-on effects' indices into the effect table.
-    pub linked: [c_ulong; 3],
+    pub linked: [u32; 3],
 }
 
 /// `EEGraphicEffect`'s constructor's copy of a record (the record's height is the class's size); `None` for a row
@@ -1331,17 +1324,17 @@ pub fn graphic_effect_fields(r: &DbGraphicEffect) -> Option<(EeDataGraphicEffect
         mParam10: r.mParam10,
         mParam11: r.mParam11,
         mEmitPositionSpread: r.mEmitPositionSpread,
-        mKind: r.mKind as c_long,
-        mTagPointKind: r.mTagPointKind as c_long,
-        mID: r.mID as c_long as c_ulong,
-        mIntParam1: r.mIntParam1 as c_long,
-        mIntParam2: r.mIntParam2 as c_long,
-        mIntParam3: r.mIntParam3 as c_long,
-        mTime1: r.mTime1 as c_long as c_ulong,
-        mTime2: r.mTime2 as c_long,
-        mDuration: r.mDuration as c_long as c_ulong,
-        mNameStringId: r.mNameStringId as c_long,
-        mDetailLevel: r.mDetailLevel as c_long,
+        mKind: r.mKind,
+        mTagPointKind: r.mTagPointKind,
+        mID: r.mID as u32,
+        mIntParam1: r.mIntParam1,
+        mIntParam2: r.mIntParam2,
+        mIntParam3: r.mIntParam3,
+        mTime1: r.mTime1 as u32,
+        mTime2: r.mTime2,
+        mDuration: r.mDuration as u32,
+        mNameStringId: r.mNameStringId,
+        mDetailLevel: r.mDetailLevel,
         mFlag1: r.mFlag1 != 0,
         mFlag2: r.mFlag2 != 0,
         mEndsWithUnitOrDuration: r.mEndsWithUnitOrDuration != 0,
@@ -1349,9 +1342,9 @@ pub fn graphic_effect_fields(r: &DbGraphicEffect) -> Option<(EeDataGraphicEffect
         mIsEmitFlat: r.mIsEmitFlat != 0,
     };
     // the original kept each index in the pointer member (sign-extended) and read it back unsigned
-    let index = |i: i32| i as c_long as c_ulong;
+    let index = |i: i32| i as u32;
     let links = EeDataGraphicEffectLinks {
-        media: r.mMediaIndex as c_long,
+        media: r.mMediaIndex,
         linked: [index(r.mLinkedEffectIndex1), index(r.mLinkedEffectIndex2), index(r.mLinkedEffectIndex3)],
     };
     Some((fields, links))
@@ -1663,38 +1656,38 @@ const _: () = assert!(core::mem::size_of::<DbGraphicObject>() == 716);
 pub const EE_DATA_GRAPHIC_STATES: usize = 14;
 
 /// `EESoundObject::Get`'s index for no sound (past any table).
-pub const EE_DATA_NO_SOUND: c_ulong = c_ulong::MAX;
+pub const EE_DATA_NO_SOUND: u32 = u32::MAX;
 
 /// `EEGraphicObject`'s members from the record (`include/ee/EEGraphicObject.h`: the class's second base).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeDataGraphicObjectFields {
     /// The graphic-effect kind it is filed under (below 0x48; -1 in an empty object).
-    pub mKind: c_ulong,
+    pub mKind: u32,
     pub mMipMapBias: f32,
     pub mOpacity: f32,
     /// The alpha-test reference: the record's percent times 0.01.
     pub mAlphaReference: f32,
     /// -1 in an empty object; 0: the loader drops the object.
-    pub mMediaIndex: c_long,
-    pub mL318: c_long,
-    pub mL31C: c_long,
-    pub mL320: c_long,
-    pub mL2FC: c_long,
-    pub mL4B0: c_long,
-    pub mL4B4: c_long,
-    pub mNumMipLevelsToDrop: c_long,
-    pub mMaxMipLevelsToDrop: c_ulong,
+    pub mMediaIndex: i32,
+    pub mL318: i32,
+    pub mL31C: i32,
+    pub mL320: i32,
+    pub mL2FC: i32,
+    pub mL4B0: i32,
+    pub mL4B4: i32,
+    pub mNumMipLevelsToDrop: i32,
+    pub mMaxMipLevelsToDrop: u32,
     /// By state: the hold time (state 0's is 300000).
-    pub mHoldTimes: [c_ulong; EE_DATA_GRAPHIC_STATES],
-    pub mStartFrames: [c_ulong; EE_DATA_GRAPHIC_STATES],
-    pub mLastFrames: [c_ulong; EE_DATA_GRAPHIC_STATES],
-    pub mFrameTimes: [c_ulong; EE_DATA_GRAPHIC_STATES],
+    pub mHoldTimes: [u32; EE_DATA_GRAPHIC_STATES],
+    pub mStartFrames: [u32; EE_DATA_GRAPHIC_STATES],
+    pub mLastFrames: [u32; EE_DATA_GRAPHIC_STATES],
+    pub mFrameTimes: [u32; EE_DATA_GRAPHIC_STATES],
     /// The frames the sounds start at (the record's; the C++ sets -1 where the sound is missing).
-    pub mSound1Frames: [c_ulong; EE_DATA_GRAPHIC_STATES],
-    pub mSound2Frames: [c_ulong; EE_DATA_GRAPHIC_STATES],
+    pub mSound1Frames: [u32; EE_DATA_GRAPHIC_STATES],
+    pub mSound2Frames: [u32; EE_DATA_GRAPHIC_STATES],
     /// `mLastFrames - mStartFrames + 1`.
-    pub mFrameCounts: [c_ulong; EE_DATA_GRAPHIC_STATES],
+    pub mFrameCounts: [u32; EE_DATA_GRAPHIC_STATES],
     pub mIsSpeedScaled: [bool; EE_DATA_GRAPHIC_STATES],
     pub mLoops: [bool; EE_DATA_GRAPHIC_STATES],
     pub mSharesFrames: [bool; EE_DATA_GRAPHIC_STATES],
@@ -1708,14 +1701,14 @@ pub struct EeDataGraphicObjectFields {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeDataGraphicObjectSounds {
-    pub sound1: [c_ulong; EE_DATA_GRAPHIC_STATES],
-    pub sound2: [c_ulong; EE_DATA_GRAPHIC_STATES],
+    pub sound1: [u32; EE_DATA_GRAPHIC_STATES],
+    pub sound2: [u32; EE_DATA_GRAPHIC_STATES],
 }
 
 /// The constructor's members: no media index or kind, drawn, opacity 0.01, mip maps on, at most two levels dropped.
 pub fn graphic_object_default() -> EeDataGraphicObjectFields {
     EeDataGraphicObjectFields {
-        mKind: c_ulong::MAX,
+        mKind: u32::MAX,
         mMipMapBias: 0.0,
         mOpacity: 0.01,
         mAlphaReference: 0.0,
@@ -1810,44 +1803,44 @@ pub fn graphic_object_fields(r: &DbGraphicObject, fields: &mut EeDataGraphicObje
         sound2: [EE_DATA_NO_SOUND; EE_DATA_GRAPHIC_STATES],
     };
     let f = fields;
-    f.mMediaIndex = r.mMediaIndex as c_long;
-    f.mKind = r.mKind as c_ulong;
+    f.mMediaIndex = r.mMediaIndex;
+    f.mKind = r.mKind as u32;
     f.mIsDrawn = r.mIsDrawn != 0;
-    f.mL318 = r.mUnusedBuildingValue1 as c_long;
-    f.mL31C = r.mUnusedBuildingValue2 as c_long;
+    f.mL318 = r.mUnusedBuildingValue1;
+    f.mL31C = r.mUnusedBuildingValue2;
     for (i, s) in graphic_states(r).iter().enumerate() {
-        f.mStartFrames[i] = s.first as c_ulong;
-        f.mLastFrames[i] = s.last as c_ulong;
-        f.mFrameTimes[i] = s.time as c_ulong;
+        f.mStartFrames[i] = s.first;
+        f.mLastFrames[i] = s.last;
+        f.mFrameTimes[i] = s.time;
         f.mLoops[i] = s.loops != 0;
         f.mSharesFrames[i] = s.shares != 0;
-        f.mHoldTimes[i] = s.hold as c_ulong;
+        f.mHoldTimes[i] = s.hold;
         match s.sounds {
             Some([f1, f2, i1, i2]) => {
-                f.mSound1Frames[i] = f1 as c_ulong;
-                f.mSound2Frames[i] = f2 as c_ulong;
-                sounds.sound1[i] = i1 as c_ulong;
-                sounds.sound2[i] = i2 as c_ulong;
+                f.mSound1Frames[i] = f1;
+                f.mSound2Frames[i] = f2;
+                sounds.sound1[i] = i1;
+                sounds.sound2[i] = i2;
             }
             None => {
-                f.mSound1Frames[i] = c_ulong::MAX;
-                f.mSound2Frames[i] = c_ulong::MAX;
+                f.mSound1Frames[i] = u32::MAX;
+                f.mSound2Frames[i] = u32::MAX;
             }
         }
         f.mIsSpeedScaled[i] = s.speed != 0;
     }
-    f.mL4B4 = r.mUnusedIsBuilding as c_long;
+    f.mL4B4 = r.mUnusedIsBuilding;
     f.mB4CE = r.mUnusedIsSprite != 0;
-    f.mL4B0 = r.mUnusedDummyValue as c_long;
-    f.mL2FC = r.mUnusedBaseGraphic as c_long;
-    f.mL320 = r.mUnusedBuildingIndex as c_long;
+    f.mL4B0 = r.mUnusedDummyValue;
+    f.mL2FC = r.mUnusedBaseGraphic;
+    f.mL320 = r.mUnusedBuildingIndex;
     f.mHasAlpha = r.mHasAlpha != 0;
     f.mMipMapBias = r.mMipMapBias;
     f.mOpacity = r.mOpacity;
     f.mAlphaReference = r.mAlphaReference as f32 * PERCENT;
-    f.mNumMipLevelsToDrop = r.mNumMipLevelsToDrop as c_long;
+    f.mNumMipLevelsToDrop = r.mNumMipLevelsToDrop;
     f.mCreateMipMaps = r.mCreateMipMaps != 0;
-    f.mMaxMipLevelsToDrop = r.mMaxMipLevelsToDrop as c_ulong;
+    f.mMaxMipLevelsToDrop = r.mMaxMipLevelsToDrop as u32;
     for i in 0..EE_DATA_GRAPHIC_STATES {
         f.mFrameCounts[i] = f.mLastFrames[i].wrapping_sub(f.mStartFrames[i]).wrapping_add(1);
     }
@@ -1886,26 +1879,26 @@ const TAG_POINT_KIND_NAMES: [&str; 0x48] = [
 
 /// The point kinds a tag point named `name` belongs to (`EEGraphicObject::CollectTagPoints`: each kind whose name
 /// the tag point's starts with), in kind order.
-pub fn tag_point_kinds(name: &[u8]) -> Vec<c_long> {
+pub fn tag_point_kinds(name: &[u8]) -> Vec<i32> {
     (0..TAG_POINT_KIND_NAMES.len())
         .filter(|&k| {
             let kind = TAG_POINT_KIND_NAMES[k].as_bytes();
             !kind.is_empty() && name.starts_with(kind)
         })
-        .map(|k| k as c_long)
+        .map(|k| k as i32)
         .collect()
 }
 
 /// The model slot of the shared model in the frame maps (the parts' models take 0 .. 13 in first-seen order).
-pub const EE_DATA_GRAPHIC_SHARED_MODEL: c_long = 14;
+pub const EE_DATA_GRAPHIC_SHARED_MODEL: i32 = 14;
 
 /// One animated part as `EEGraphicObject::LoadMedia` reads it for the texture-frame maps.
 #[derive(Clone, Copy, Debug)]
 pub struct GraphicFramePart<'a> {
-    pub frame_count: c_ulong,
+    pub frame_count: u32,
     pub shares: bool,
-    pub start: c_ulong,
-    pub last: c_ulong,
+    pub start: u32,
+    pub last: u32,
     /// The part's model name (`None` or empty: the shared model).
     pub model: Option<&'a [u8]>,
 }
@@ -1915,10 +1908,7 @@ pub struct GraphicFramePart<'a> {
 /// one) and the entries for it, in the order the original inserted them (a map keeps the first value of a frame):
 /// every second frame -1; with an even count the last such frame instead gives its previous frame 1. Returns each
 /// part's slot (-1: not mapped) and calls `insert(slot, frame, value)`.
-pub fn graphic_frame_maps(
-    parts: &[GraphicFramePart<'_>],
-    mut insert: impl FnMut(c_long, c_ulong, c_long),
-) -> Vec<c_long> {
+pub fn graphic_frame_maps(parts: &[GraphicFramePart<'_>], mut insert: impl FnMut(i32, u32, i32)) -> Vec<i32> {
     let mut names: Vec<&[u8]> = Vec::new();
     let mut slots = vec![-1; parts.len()];
     for (i, p) in parts.iter().enumerate() {
@@ -1927,10 +1917,10 @@ pub fn graphic_frame_maps(
         }
         let slot = match p.model.filter(|m| !m.is_empty()) {
             Some(m) => match names.iter().position(|n| *n == m) {
-                Some(k) => k as c_long,
+                Some(k) => k as i32,
                 None => {
                     names.push(m);
-                    (names.len() - 1) as c_long
+                    (names.len() - 1) as i32
                 }
             },
             None => EE_DATA_GRAPHIC_SHARED_MODEL,
@@ -3034,15 +3024,11 @@ fn songs() -> std::sync::MutexGuard<'static, SongLists> {
 
 /// `GetRandom`'s pick: the epoch's shuffled order, refilled when empty by drawing each next song from the songs not
 /// yet drawn (`draw(0, left - 1)`, the music's generator), then taken from its end; `None` for an epoch without songs.
-pub fn pick_song(
-    songs: &[usize],
-    shuffled: &mut Vec<usize>,
-    mut draw: impl FnMut(c_long, c_long) -> c_long,
-) -> Option<usize> {
+pub fn pick_song(songs: &[usize], shuffled: &mut Vec<usize>, mut draw: impl FnMut(i32, i32) -> i32) -> Option<usize> {
     if shuffled.is_empty() && !songs.is_empty() {
         let mut left = songs.to_vec();
         while !left.is_empty() {
-            let index = draw(0, left.len() as c_long - 1) as usize;
+            let index = draw(0, left.len() as i32 - 1) as usize;
             shuffled.push(left.remove(index));
         }
     }
@@ -3065,8 +3051,8 @@ pub fn ee_data_songs_add(epoch: usize, song: *mut c_void) {
 
 /// `GetRandom`: the epoch's next song (see [`pick_song`]); NULL for an epoch out of range or without songs.
 pub fn ee_data_songs_random(
-    epoch: c_long,
-    draw: extern "C" fn(context: *mut c_void, minimum: c_long, maximum: c_long) -> c_long,
+    epoch: i32,
+    draw: extern "C" fn(context: *mut c_void, minimum: i32, maximum: i32) -> i32,
     context: *mut c_void,
 ) -> *mut c_void {
     let mut s = songs();
@@ -3220,7 +3206,7 @@ mod tests {
         ee_data_animal_from_record(&r.to_bytes(), &mut f, &mut m);
         assert_eq!(f.mUnitType, 77);
         assert_eq!(f.mMinBirthInterval, 30_000);
-        assert_eq!(f.mMaxFollowInterval, 3_000_000i32.wrapping_mul(1000) as c_long);
+        assert_eq!(f.mMaxFollowInterval, 3_000_000i32.wrapping_mul(1000));
         assert_eq!(f.mMinTerritoryMargin, 4);
         assert!(f.mBreeds && f.mB84 && !f.mIsPredator);
         assert_eq!(f.mF28, 1.5);
@@ -3405,7 +3391,7 @@ mod tests_round3 {
         assert_eq!((f.mID, f.mKind, f.mSize, f.mStartSize, f.mDetailLevel), (5, 0x23, 2.5, 1.5, 2));
         assert!(f.mIsScenarioListed && f.mEndsWithUnitOrDuration && !f.mIsEmitFlat && !f.mFlag1);
         assert_eq!(l.media, -1);
-        assert_eq!(l.linked, [3, c_ulong::MAX, 0]);
+        assert_eq!(l.linked, [3, u32::MAX, 0]);
         r.mID = 0;
         assert_eq!(graphic_effect_fields(&r), None);
     }
@@ -3448,13 +3434,13 @@ mod tests_round3 {
         assert_eq!((s.sound1[13], f.mSound1Frames[13], s.sound2[13]), (4, 2, 0));
         assert_eq!((f.mHoldTimes[0], f.mFrameCounts[0]), (300000, 5));
         // states 4 and 5 have no sounds; a range backwards wraps its count
-        assert_eq!((s.sound1[4], s.sound2[5], f.mSound1Frames[4]), (EE_DATA_NO_SOUND, EE_DATA_NO_SOUND, c_ulong::MAX));
-        assert_eq!(f.mFrameCounts[4], (3 as c_ulong).wrapping_sub(5).wrapping_add(1));
+        assert_eq!((s.sound1[4], s.sound2[5], f.mSound1Frames[4]), (EE_DATA_NO_SOUND, EE_DATA_NO_SOUND, u32::MAX));
+        assert_eq!(f.mFrameCounts[4], 3_u32.wrapping_sub(5).wrapping_add(1));
         assert!(f.mIsSpeedScaled[4] && f.mSharesFrames[2] && !f.mSharesFrames[1]);
         let d = graphic_object_default();
         assert_eq!(
             (d.mMediaIndex, d.mKind, d.mOpacity, d.mIsDrawn, d.mCreateMipMaps),
-            (-1, c_ulong::MAX, 0.01, true, true)
+            (-1, u32::MAX, 0.01, true, true)
         );
     }
 
@@ -3462,14 +3448,14 @@ mod tests_round3 {
     fn tag_points_match_every_kind_they_start_with() {
         assert_eq!(tag_point_kinds(b"impact01"), vec![6, 7]);
         assert_eq!(tag_point_kinds(b"weapon_mount_2"), vec![9, 30, 31, 33]);
-        assert_eq!(tag_point_kinds(b"attack"), Vec::<c_long>::new());
+        assert_eq!(tag_point_kinds(b"attack"), Vec::<i32>::new());
         assert_eq!(tag_point_kinds(b"end_2dfire"), vec![56]);
-        assert_eq!(tag_point_kinds(b""), Vec::<c_long>::new());
+        assert_eq!(tag_point_kinds(b""), Vec::<i32>::new());
     }
 
     /// The original loops of `EEGraphicObject::LoadMedia` (the C++ before this round), over a map that keeps the
     /// first value of a key.
-    fn frame_maps_by_the_original(parts: &[GraphicFramePart<'_>]) -> Vec<std::collections::BTreeMap<c_ulong, c_long>> {
+    fn frame_maps_by_the_original(parts: &[GraphicFramePart<'_>]) -> Vec<std::collections::BTreeMap<u32, i32>> {
         let mut maps = vec![std::collections::BTreeMap::new(); 15];
         let mut names: Vec<(Vec<u8>, usize)> = Vec::new();
         let mut next = 0;
@@ -3515,8 +3501,8 @@ mod tests_round3 {
         for _ in 0..2000 {
             let parts: Vec<GraphicFramePart<'_>> = (0..14)
                 .map(|_| {
-                    let start = next(20) as c_ulong;
-                    let last = start + next(12) as c_ulong;
+                    let start = next(20);
+                    let last = start + next(12);
                     GraphicFramePart {
                         frame_count: last - start + 1,
                         shares: next(3) != 0,

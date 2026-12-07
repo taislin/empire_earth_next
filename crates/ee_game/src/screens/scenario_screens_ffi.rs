@@ -3,7 +3,7 @@
 // `c_ulong` is `u32` on Windows and `u64` on LP64: the casts between it and the host's `u32` stay
 #![allow(clippy::unnecessary_cast)]
 
-use core::ffi::{c_ulong, c_void};
+use core::ffi::c_void;
 use std::sync::Mutex;
 
 use crate::screens::menus::EE_SCREENS_TEXT_STRING;
@@ -12,7 +12,7 @@ use crate::screens::scenario_screens::*;
 
 /// The manager's form of an id (`gUIManager->GetFormByID`, on the manager's Rust object: `ee_ui direct.rs`).
 pub(crate) fn ee_screenscpp_form(id: u32) -> *mut c_void {
-    ee_ui::direct::form_by_id(ee_ui::direct::manager_of(core::ptr::null_mut()), id as c_ulong)
+    ee_ui::direct::form_by_id(ee_ui::direct::manager_of(core::ptr::null_mut()), id as u32)
 }
 
 /// The intro's briefing sound (the UI thread's; locked only around its own reads and writes).

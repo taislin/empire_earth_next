@@ -17,22 +17,22 @@ static SERIAL: Mutex<()> = Mutex::new(());
 
 std::thread_local! {
     /// The C++ tables the golden named -> the Rust tables.
-    static TABLE_OF: core::cell::RefCell<BTreeMap<isize, usize>> = const { core::cell::RefCell::new(BTreeMap::new()) };
+    static TABLE_OF: core::cell::RefCell<BTreeMap<isize, TableRef>> = const { core::cell::RefCell::new(BTreeMap::new()) };
 }
 
 /// Notes every table in the array by its C++ table.
 fn refresh() {
-    let all: Vec<usize> = tables().clone();
+    let all: Vec<Option<TableRef>> = tables().clone();
     TABLE_OF.with(|m| {
         let mut m = m.borrow_mut();
-        for p in all.into_iter().filter(|&p| p != 0) {
-            m.insert(at(p).cpp(), p);
+        for t in all.into_iter().flatten() {
+            m.insert(t.cpp(), t);
         }
     });
 }
 
-fn table(cpp: isize) -> Arc<EeUiControlsTable> {
-    at(TABLE_OF.with(|m| *m.borrow().get(&cpp).expect("a table the golden made")))
+fn table(cpp: isize) -> TableRef {
+    TABLE_OF.with(|m| m.borrow().get(&cpp).expect("a table the golden made").clone())
 }
 
 fn fnv(bytes: &[u8]) -> isize {
@@ -125,17 +125,17 @@ unsafe fn dispatch(_target: *const c_void, call: u32, a: isize, b: isize, f: *mu
             12 => {
                 let v = read_buf(f);
                 let l = EeUiTableLike {
-                    template_id: (a & 0xffff) as c_long,
-                    id: ((a >> 16) & 0xffff) as c_long,
-                    form_index: ((a >> 32) & 0xffff) as c_long,
-                    group: ((a >> 48) & 0xffff) as c_ulong,
+                    template_id: (a & 0xffff) as i32,
+                    id: ((a >> 16) & 0xffff) as i32,
+                    form_index: ((a >> 32) & 0xffff) as i32,
+                    group: ((a >> 48) & 0xffff) as u32,
                     left: v[0],
                     right: v[1],
                     top: v[2],
                     bottom: v[3],
-                    string_table_begin: (b & 0xffff) as u16 as i16 as c_long,
-                    string_table_end: ((b >> 16) & 0xffff) as u16 as i16 as c_long,
-                    help_string_id: ((b >> 32) & 0xffff) as c_ulong,
+                    string_table_begin: (b & 0xffff) as u16 as i16 as i32,
+                    string_table_end: ((b >> 16) & 0xffff) as u16 as i16 as i32,
+                    help_string_id: ((b >> 32) & 0xffff) as u32,
                 };
                 ee_ui_controls_tables(
                     EeUiTablesCall::AddControlLike,
@@ -150,8 +150,8 @@ unsafe fn dispatch(_target: *const c_void, call: u32, a: isize, b: isize, f: *mu
             15 => ee_ui_controls_tables(EeUiTablesCall::At, a, 0, None, f),
             20 => digest(&table(a)),
             21 => {
-                let p = TABLE_OF.with(|m| m.borrow_mut().remove(&a).expect("a table the golden made"));
-                ee_ui_controls_table_free(p as *mut EeUiControlsTable);
+                let t = TABLE_OF.with(|m| m.borrow_mut().remove(&a).expect("a table the golden made"));
+                ee_ui_controls_table_free(&t);
                 0
             }
             _ => panic!("call {call}"),

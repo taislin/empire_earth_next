@@ -27,13 +27,6 @@ impl SeplHost for Host {
 
 use std::sync::Arc;
 
-use crate::screens::handle_table::HandleTable;
-
-/// The elevation tab (opaque handle type).
-pub struct EeScreensSeElevation;
-
-static TABS: HandleTable<Arc<ElevationTab>> = HandleTable::new();
-
 /// `EEUIFSEElevation`'s constructor: every control made on `form` from the control index `*index` (advanced), the
 /// paint area over the form's edge `scroll` and `brushes`. Freed by `ee_screens_seel_free`.
 pub fn ee_screens_seel_new(
@@ -41,26 +34,20 @@ pub fn ee_screens_seel_new(
     scroll: *mut c_void,
     brushes: *mut c_void,
     index: &mut u32,
-) -> *mut EeScreensSeElevation {
-    let t = ElevationTab::new(&mut Host, form as usize, scroll as usize, brushes as usize, index);
-    TABS.insert(Arc::new(t)) as *mut EeScreensSeElevation
+) -> Arc<ElevationTab> {
+    Arc::new(ElevationTab::new(&mut Host, form as usize, scroll as usize, brushes as usize, index))
 }
 
 /// The destructor: every control deleted (the original's order), the object freed.
-pub fn ee_screens_seel_free(tab: *mut EeScreensSeElevation) {
-    if let Some(b) = TABS.remove(tab as usize) {
-        b.destroy(&mut Host);
-    }
+pub fn ee_screens_seel_free(tab: &ElevationTab) {
+    tab.destroy(&mut Host);
 }
 
 /// `Update` (`EE_SCREENS_SEEL_UPDATE`) or `MouseMove` at (`x`, `y`).
-pub fn ee_screens_seel_call(tab: *const EeScreensSeElevation, what: u32, x: f32, y: f32) {
-    let Some(t) = TABS.cloned(tab as usize) else {
-        return;
-    };
+pub fn ee_screens_seel_call(tab: &ElevationTab, what: u32, x: f32, y: f32) {
     match what {
-        EE_SCREENS_SEEL_UPDATE => t.update(&mut Host),
-        EE_SCREENS_SEEL_MOUSE_MOVE => t.mouse_move(&mut Host, [x, y]),
+        EE_SCREENS_SEEL_UPDATE => tab.update(&mut Host),
+        EE_SCREENS_SEEL_MOUSE_MOVE => tab.mouse_move(&mut Host, [x, y]),
         _ => {}
     }
 }

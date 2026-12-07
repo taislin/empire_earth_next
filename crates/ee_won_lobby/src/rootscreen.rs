@@ -218,6 +218,7 @@ pub enum EeWonRootScreenOp {
 /// The calls in (`ee_won_rootscreen_call`).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum EeWonRootScreenCall {
     /// The constructor's body (`a`: is the LAN screen).
     Construct = 1,
@@ -503,14 +504,14 @@ fn zero(_: isize) -> isize {
 /// original's members, the scalars `fields`, the held controls (`mTabCtrl`, `mHelpTab`, `mNewsTab`) and the lower
 /// bar's six parts in `EeWonRootScreenPart` order.
 struct GameRoot {
-    fields: std::cell::RefCell<EeWonRootScreenFields>,
-    tab_ctrl: Cell<isize>,
-    help_tab: Cell<isize>,
-    news_tab: Cell<isize>,
-    parts: [Cell<isize>; 6],
+    fields: ee_won_gui::handles::StateCell<EeWonRootScreenFields>,
+    tab_ctrl: ee_won_gui::handles::SyncCell<isize>,
+    help_tab: ee_won_gui::handles::SyncCell<isize>,
+    news_tab: ee_won_gui::handles::SyncCell<isize>,
+    parts: [ee_won_gui::handles::SyncCell<isize>; 6],
 }
-use std::cell::Cell;
 use std::sync::atomic::AtomicIsize;
+use std::sync::Arc;
 
 /// InitComponent's local tab (held) and the SWAT resize's window and heights (RootScreen.cpp's locals).
 static FOUND_TAB: AtomicIsize = AtomicIsize::new(0);
@@ -519,7 +520,7 @@ static WINDOW_RECT: std::sync::Mutex<[i32; 4]> = std::sync::Mutex::new([0; 4]);
 static CLIENT_HEIGHT: AtomicI32 = AtomicI32::new(0);
 
 /// A `SmartPtr` assignment: the new object held, then the old one released.
-fn assign(slot: &Cell<isize>, v: isize) {
+fn assign(slot: &ee_won_gui::handles::SyncCell<isize>, v: isize) {
     if v != 0 {
         crate::hostops::rc(true, v);
     }
@@ -531,7 +532,7 @@ fn assign(slot: &Cell<isize>, v: isize) {
 
 /// The static tab's assignment.
 fn assign_found(v: isize) {
-    let c = Cell::new(FOUND_TAB.load(Ordering::Relaxed));
+    let c = ee_won_gui::handles::SyncCell::new(FOUND_TAB.load(Ordering::Relaxed));
     assign(&c, v);
     FOUND_TAB.store(v, Ordering::Relaxed);
 }
@@ -552,15 +553,15 @@ fn find(config: isize, name: &std::ffi::CStr, line: i32, fits: impl Fn(*mut c_vo
 
 /// The tab control's call (`WONTabCall`).
 fn tab(root: &GameRoot, call: ee_won_gui::tabobj::EeWonTabCall, a: isize, b: isize) -> isize {
-    let t = ee_won_gui::registry::find(root.tab_ctrl.get(), ee_won_gui::registry::EeWonGuiKind::Tab);
-    ee_won_gui::tabobj::ee_won_tab_call(t.cast(), call, a, b)
+    ee_won_gui::registry::lookup_arc::<ee_won_gui::tabobj::EeWonTabCtrl>(root.tab_ctrl.get())
+        .map_or(0, |t| t.call(call, a, b))
 }
 
 /// A browser tab's `ResetBrowser()`.
 fn reset_browser(c: isize) {
-    let ctl = crate::lobbyctl::ee_won_lobbyctl_of(c as *const c_void, u32::MAX);
-    // SAFETY: the screen's live control
-    crate::lobbyctl::ee_won_lobbyctl_call(ctl, crate::lobbyctl::EeWonLobbyCtlCall::ResetBrowser, 0, 0, 0);
+    if let Some(ctl) = crate::lobbyctl::ee_won_lobbyctl_of(c as *const c_void, u32::MAX) {
+        ctl.call(crate::lobbyctl::EeWonLobbyCtlCall::ResetBrowser, 0, 0, 0);
+    }
 }
 
 /// One call on the game's screen `screen` (its Rust-made Container) with its members `root`: RootHost's statements
@@ -675,7 +676,7 @@ fn game_call(screen: *mut c_void, root: &GameRoot, call: EeWonRootScreenCall, a:
         }),
         Op::FindHelpTab | Op::FindNewsTab => zero({
             let browser = |c: *mut c_void| {
-                !crate::lobbyctl::ee_won_lobbyctl_of(c, crate::lobbyctl::EeWonLobbyCtlKind::Browser as u32).is_null()
+                crate::lobbyctl::ee_won_lobbyctl_of(c, crate::lobbyctl::EeWonLobbyCtlKind::Browser as u32).is_some()
             };
             if op == Op::FindHelpTab {
                 assign(&root.help_tab, find(a, c"HelpTab", 86, browser));
@@ -738,31 +739,19 @@ fn game_call(screen: *mut c_void, root: &GameRoot, call: EeWonRootScreenCall, a:
     Screen { host: &out }.call(call, a, b)
 }
 
-static ROOTS: ee_won_net::shared::SharedTable<GameRoot> = ee_won_net::shared::SharedTable::new();
-
-fn root_get(id: usize) -> Option<std::rc::Rc<GameRoot>> {
-    ROOTS.with(|cell| {
-        let v = cell.borrow();
-        id.checked_sub(1).and_then(|i| v.get(i).and_then(|s| s.clone()))
-    })
-}
-
 /// The game's screen's layer: RootScreen's InitComponent, SizeChanged and HandleComponentEvent.
-///
-/// # Safety
-/// `me` the live screen; `a` the call's argument.
-fn root_layer(me: *mut c_void, obj: *mut c_void, k: K, a: isize, _b: isize, _c: isize, done: &mut bool) -> isize {
-    let Some(root) = root_get(obj as usize) else { return 0 };
+fn root_layer(me: isize, root: &GameRoot, k: K, [a, _b, _c]: [isize; 3], done: &mut bool) -> isize {
+    let me = me as *mut c_void;
     match k {
-        K::InitComponent => game_call(me, &root, EeWonRootScreenCall::InitComponent, a, 0),
-        K::SizeChanged => game_call(me, &root, EeWonRootScreenCall::SizeChanged, 0, 0),
+        K::InitComponent => game_call(me, root, EeWonRootScreenCall::InitComponent, a, 0),
+        K::SizeChanged => game_call(me, root, EeWonRootScreenCall::SizeChanged, 0, 0),
         K::HandleEvent => {
             // SAFETY: a live ComponentEvent: its record at `mEv`
             let r = unsafe {
                 *((a as usize + ee_won_gui::compobj::EE_WON_COMP_EVENT_AT)
                     as *const ee_won_gui::compobj::EeWonCompEventRec)
             };
-            game_call(me, &root, EeWonRootScreenCall::Event, a, r.kind as isize)
+            game_call(me, root, EeWonRootScreenCall::Event, a, r.kind as isize)
         }
         _ => {
             *done = false;
@@ -773,59 +762,42 @@ fn root_layer(me: *mut c_void, obj: *mut c_void, k: K, a: isize, _b: isize, _c: 
 
 /// The screen's end with its component (~RootScreen): its layer popped, the held members released in reverse
 /// order, the object freed.
-fn root_sub_free(c: isize, obj: isize) {
-    ee_won_gui::compkind::pop(c, Some(root_layer));
-    let root = ROOTS.with(|cell| {
-        let mut v = cell.borrow_mut();
-        (obj as usize).checked_sub(1).and_then(|i| v.get_mut(i).and_then(Option::take))
-    });
-    if let Some(root) = root {
-        for p in root.parts.iter().rev() {
-            assign(p, 0);
-        }
-        assign(&root.news_tab, 0);
-        assign(&root.help_tab, 0);
-        assign(&root.tab_ctrl, 0);
+fn root_sub_free(c: isize, root: Arc<GameRoot>) {
+    ee_won_gui::compkind::pop_arc::<GameRoot>(c);
+    for p in root.parts.iter().rev() {
+        assign(p, 0);
     }
+    assign(&root.news_tab, 0);
+    assign(&root.help_tab, 0);
+    assign(&root.tab_ctrl, 0);
 }
 
 /// `new RootScreen(lan)` in the game: a Rust-made Container with its members, its layer and its constructor run.
 /// No reference to it yet.
 pub(crate) fn make(lan: bool) -> isize {
     let c = ee_won_gui::compmade::ee_won_comp_made_new(ee_won_gui::compmade::EeWonMadeClass::Container, 0);
-    let root = std::rc::Rc::new(GameRoot {
+    let root = Arc::new(GameRoot {
         fields: Default::default(),
-        tab_ctrl: Cell::new(0),
-        help_tab: Cell::new(0),
-        news_tab: Cell::new(0),
+        tab_ctrl: ee_won_gui::handles::SyncCell::new(0),
+        help_tab: ee_won_gui::handles::SyncCell::new(0),
+        news_tab: ee_won_gui::handles::SyncCell::new(0),
         parts: Default::default(),
     });
-    let id = ROOTS.with(|cell| {
-        let mut v = cell.borrow_mut();
-        if let Some(pos) = v.iter().position(|slot| slot.is_none()) {
-            v[pos] = Some(std::rc::Rc::clone(&root));
-            pos + 1
-        } else {
-            v.push(Some(std::rc::Rc::clone(&root)));
-            v.len()
-        }
-    });
-    ee_won_gui::compmade::set_sub(c as isize, id as isize, root_sub_free);
-    ee_won_gui::compkind::push(c as isize, Some(root_layer), id as isize);
+    ee_won_gui::compmade::set_sub_arc(c as isize, Arc::clone(&root), root_sub_free);
+    ee_won_gui::compkind::push_arc(c as isize, &root, root_layer);
     game_call(c, &root, EeWonRootScreenCall::Construct, isize::from(lan), 0);
     c as isize
 }
 
 /// Whether the component `c` is a game root screen (`dynamic_cast<RootScreen*>`).
 pub(crate) fn is_root(c: *mut c_void) -> bool {
-    ee_won_gui::compmade::sub_of(c as isize, root_sub_free) != 0
+    ee_won_gui::compmade::sub_of_arc::<GameRoot>(c as isize).is_some()
 }
 
 /// A method of the game's root screen `screen` (one `make` made; 0 for any other component): `OnDirectConnectTab`,
 /// `OnLanTab`, `EnterGameTab(a)`, `ShowLobbyTab`.
-pub fn ee_won_rootscreen_made_call(screen: *mut c_void, call: EeWonRootScreenCall, a: isize) -> isize {
-    let id = ee_won_gui::compmade::sub_of(screen as isize, root_sub_free) as usize;
-    match root_get(id) {
+pub(crate) fn ee_won_rootscreen_made_call(screen: *mut c_void, call: EeWonRootScreenCall, a: isize) -> isize {
+    match ee_won_gui::compmade::sub_of_arc::<GameRoot>(screen as isize) {
         Some(root) => game_call(screen, &root, call, a, 0),
         None => 0,
     }

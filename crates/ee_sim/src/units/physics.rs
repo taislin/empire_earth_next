@@ -48,7 +48,6 @@ fn um_abs(v: f32) -> f32 {
 }
 
 /// The unit's values a turn reads (`TurnTowardAngle`, `YawMode`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsTurnIn {
     /// `gPhysics->mTickSeconds`, `gPhysics->mTicksPerGameSecond`
@@ -71,7 +70,6 @@ pub struct EeUnitsTurnIn {
 }
 
 /// A turn's result: the angle left, the new rate, the new heading (`outA`, `outB`, `outC`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsTurn {
     pub delta: f32,
@@ -258,7 +256,6 @@ pub fn steady_turn(
 }
 
 /// The unit's values a speed reads (`Accelerate`, `SpeedMode`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsSpeedIn {
     pub tick_seconds: f32,
@@ -360,7 +357,6 @@ pub fn accelerate(i: &EeUnitsSpeedIn, distance: f32, mode: i32) -> f32 {
 
 /// The unit's values a pitch reads (`ApproachPitch`, `PitchMode`): the base model's are the unit's (its active
 /// group's), the naval model's the class's.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsPitchIn {
     pub tick_seconds: f32,

@@ -40,7 +40,7 @@ fn take_log() -> Vec<String> {
     with(|w| std::mem::take(&mut w.log))
 }
 
-unsafe extern "C" fn host(_owner: *mut c_void, op: EeGeBmpOp, obj: *mut c_void, a: isize, b: isize) -> isize {
+unsafe fn host(_owner: *mut c_void, op: EeGeBmpOp, obj: *mut c_void, a: isize, b: isize) -> isize {
     let o = obj as usize;
     let i = a as usize;
     // SAFETY: the pointers are the tests' own values of the right type

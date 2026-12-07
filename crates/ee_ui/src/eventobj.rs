@@ -7,7 +7,9 @@
 //! Every call out is an [`EeUiOp`] on the host `UIEvent::HostOp` (`UIManager.cpp`): on the record (630, 631) or on the
 //! file (the UI database file's ops shared with the background table, 597..600, and the owners' 632, 633).
 
-use core::ffi::{c_int, c_long, c_ulong, c_void};
+use core::any::Any;
+use core::ffi::{c_int, c_void};
+use std::sync::Arc;
 
 use crate::event::{self, DbEvent, EventCountHost, EventsHost};
 use crate::obj::{EeUiHostFn, EeUiOp as Op, Host};
@@ -18,11 +20,20 @@ use crate::obj::{EeUiHostFn, EeUiOp as Op, Host};
 #[derive(Debug)]
 pub struct EeUiEventFields {
     /// `Initialize`/`Uninitialize`'s nesting: the event is initialised while it is not 0.
-    pub mInitializeCount: c_ulong,
+    pub mInitializeCount: u32,
     /// The event's class (LLE/UI round 11: `ProcessEvent` and the destructor are a match on it, [`ee_ui_event_process`]).
     pub mEventKind: EeUiEventKind,
     /// The class's members (its code and arguments, its Rust object, its count: by the kind).
     pub mEventArgs: [usize; 3],
+    /// Optional typed shared payload owned by the event (e.g. `SliderChangeRef`, `SeeEventRef`).
+    pub payload: Option<Arc<dyn Any + Send + Sync>>,
+}
+
+impl EeUiEventFields {
+    /// Clones the typed payload `T` stored on this event, if present and matching `T`.
+    pub fn payload<T: Any + Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+        self.payload.as_ref()?.clone().downcast::<T>().ok()
+    }
 }
 
 /// A `UIEvent`'s class (LLE/UI round 11: the seven subclasses that only overrode `ProcessEvent` are this kind).
@@ -65,7 +76,7 @@ impl EeUiEventKind {
 
 /// The game's event kinds (ee_game registers them at start): `(fields, form, entity, drop)` -> `ProcessEvent`'s
 /// result, or with `drop` the class's destructor part.
-pub type EventKindFn = fn(*mut EeUiEventFields, *mut c_void, *mut c_void, bool) -> c_long;
+pub type EventKindFn = fn(*mut EeUiEventFields, *mut c_void, *mut c_void, bool) -> i32;
 
 static EVENT_KINDS: std::sync::OnceLock<EventKindFn> = std::sync::OnceLock::new();
 
@@ -85,7 +96,7 @@ pub fn fields_of(event: *mut c_void) -> *mut EeUiEventFields {
 #[repr(C)]
 struct RustEvent {
     kind: usize,
-    count: c_ulong,
+    count: u32,
     fields: EeUiEventFields,
 }
 
@@ -99,6 +110,17 @@ unsafe extern "C" fn drop_rust_event(object: *mut c_void) {
 
 /// Allocates a `UIEvent` in Rust (`new UIEvent(kind, a, b, c)`). Freed via `UReferenceCounter::Dereference`.
 pub fn event_new(kind: EeUiEventKind, a: usize, b: usize, c: usize) -> *mut c_void {
+    event_new_payload(kind, a, b, c, None)
+}
+
+/// Allocates a `UIEvent` in Rust with an optional typed shared payload.
+pub fn event_new_payload(
+    kind: EeUiEventKind,
+    a: usize,
+    b: usize,
+    c: usize,
+    payload: Option<Arc<dyn Any + Send + Sync>>,
+) -> *mut c_void {
     const _: () = assert!(core::mem::offset_of!(RustEvent, fields) == 16);
     // SAFETY: `drop_rust_event` deletes a `RustEvent`
     let ref_kind = unsafe {
@@ -107,7 +129,7 @@ pub fn event_new(kind: EeUiEventKind, a: usize, b: usize, c: usize) -> *mut c_vo
     Box::into_raw(Box::new(RustEvent {
         kind: ref_kind,
         count: 1,
-        fields: EeUiEventFields { mInitializeCount: 0, mEventKind: kind, mEventArgs: [a, b, c] },
+        fields: EeUiEventFields { mInitializeCount: 0, mEventKind: kind, mEventArgs: [a, b, c], payload },
     })) as *mut c_void
 }
 
@@ -115,32 +137,29 @@ pub fn event_new(kind: EeUiEventKind, a: usize, b: usize, c: usize) -> *mut c_vo
 ///
 /// # Safety
 /// `rec` a live event's record; `form` and `entity` the event's form and control (or NULL).
-pub unsafe fn ee_ui_event_process(rec: *mut EeUiEventFields, form: *mut c_void, entity: *mut c_void) -> c_long {
+pub unsafe fn ee_ui_event_process(rec: *mut EeUiEventFields, form: *mut c_void, entity: *mut c_void) -> i32 {
     // SAFETY: the contract
-    let (kind, args) = unsafe { ((*rec).mEventKind, (*rec).mEventArgs) };
+    let kind = unsafe { (*rec).mEventKind };
     match kind {
         EeUiEventKind::Plain => 0,
         #[cfg(not(test))]
         EeUiEventKind::WheelScroll => {
-            crate::direct::form_call(form as crate::direct::Cpp, crate::formobj::EeUiFormCall::WheelScroll, 0, 0)
-                as c_long
+            crate::direct::form_call(form as crate::direct::Cpp, crate::formobj::EeUiFormCall::WheelScroll, 0, 0) as i32
         }
-        EeUiEventKind::SliderChange => crate::slider_change::ee_ui_slider_change_process(args[0] as *const _, entity),
+        EeUiEventKind::SliderChange => {
+            // SAFETY: the contract
+            unsafe { (*rec).payload::<crate::slider_change::EeUiSliderChange>() }.map_or(0, |sc| sc.process(entity))
+        }
         _ => EVENT_KINDS.get().map_or(0, |f| f(rec, form, entity, false)),
     }
 }
 
 /// `UIEvent`'s destructor part by the kind (the subclasses' members freed).
-pub fn ee_ui_event_drop(rec: &mut EeUiEventFields) {
-    let (kind, args) = (rec.mEventKind, rec.mEventArgs);
-    match kind {
-        EeUiEventKind::SliderChange => crate::slider_change::ee_ui_slider_change_free(args[0] as *mut _),
-        EeUiEventKind::ScenarioEditor => {
-            if let Some(f) = EVENT_KINDS.get() {
-                f(rec, core::ptr::null_mut(), core::ptr::null_mut(), true);
-            }
+pub(crate) fn ee_ui_event_drop(rec: &mut EeUiEventFields) {
+    if rec.mEventKind == EeUiEventKind::ScenarioEditor {
+        if let Some(f) = EVENT_KINDS.get() {
+            f(rec, core::ptr::null_mut(), core::ptr::null_mut(), true);
         }
-        _ => {}
     }
 }
 
@@ -160,19 +179,19 @@ struct Count {
 }
 
 impl EventCountHost for Count {
-    fn count(&self) -> c_ulong {
+    fn count(&self) -> u32 {
         // SAFETY: a live record (ee_ui_event_call's contract), read afresh
         unsafe { (*self.rec).mInitializeCount }
     }
-    fn set_count(&mut self, count: c_ulong) {
+    fn set_count(&mut self, count: u32) {
         // SAFETY: as count
         unsafe { (*self.rec).mInitializeCount = count }
     }
-    fn initialize_event(&mut self) -> c_long {
-        self.host.op(Op::EvInitialize, 0, 0, 0, 0) as c_long
+    fn initialize_event(&mut self) -> i32 {
+        self.host.op(Op::EvInitialize, 0, 0, 0, 0) as i32
     }
-    fn uninitialize_event(&mut self) -> c_long {
-        self.host.op(Op::EvUninitialize, 0, 0, 0, 0) as c_long
+    fn uninitialize_event(&mut self) -> i32 {
+        self.host.op(Op::EvUninitialize, 0, 0, 0, 0) as i32
     }
 }
 
@@ -188,20 +207,20 @@ impl EventsHost for Events {
     fn open(&mut self) {
         self.host.op(Op::BgtFileOpen, 0, 0, 0, 0);
     }
-    fn read_count(&mut self, count: &mut c_ulong) -> c_long {
+    fn read_count(&mut self, count: &mut u32) -> i32 {
         let mut f = [0.0f32; 4];
         let r = self.host.op_f(Op::BgtFileCount, 0, 0, 0, 0, &mut f);
-        *count = f[0].to_bits() as c_ulong;
-        r as c_long
+        *count = f[0].to_bits();
+        r as i32
     }
-    fn read_record(&mut self, record: &mut DbEvent) -> c_long {
+    fn read_record(&mut self, record: &mut DbEvent) -> i32 {
         let p = (record as *mut DbEvent) as isize;
-        self.host.op(Op::BgtFileRead, 0, p, core::mem::size_of::<DbEvent>() as isize, 0) as c_long
+        self.host.op(Op::BgtFileRead, 0, p, core::mem::size_of::<DbEvent>() as isize, 0) as i32
     }
-    fn owner(&mut self, owner: c_ulong) -> *mut c_void {
+    fn owner(&mut self, owner: u32) -> *mut c_void {
         self.host.op(Op::EvOwner, self.kind as isize, owner as isize, self.manager as isize, 0) as *mut c_void
     }
-    fn add(&mut self, owner: *mut c_void, event_id: c_ulong, event_type: c_ulong) {
+    fn add(&mut self, owner: *mut c_void, event_id: u32, event_type: u32) {
         self.host.op(Op::EvAdd, self.kind as isize, owner as isize, event_id as isize, event_type as isize);
     }
     fn close(&mut self) {
@@ -213,7 +232,7 @@ impl EventsHost for Events {
 ///
 /// # Safety
 /// `rec` is a live record (a C++ event's base) for the call; the host's object is live.
-pub unsafe fn ee_ui_event_call(rec: *mut EeUiEventFields, host: EeUiHostFn, call: EeUiEventCall) -> c_long {
+pub(crate) unsafe fn ee_ui_event_call(rec: *mut EeUiEventFields, host: EeUiHostFn, call: EeUiEventCall) -> i32 {
     let mut c = Count { rec, host: Host::new(rec.cast(), host) };
     match call {
         EeUiEventCall::Initialize => event::initialize(&mut c),
@@ -226,12 +245,7 @@ pub unsafe fn ee_ui_event_call(rec: *mut EeUiEventFields, host: EeUiHostFn, call
 ///
 /// # Safety
 /// `file` is the C++ caller's live file; the host answers the file's and owners' ops.
-pub unsafe extern "C" fn ee_ui_event_create(
-    file: *mut c_void,
-    host: EeUiHostFn,
-    kind: c_int,
-    manager: *mut c_void,
-) -> c_long {
+pub(crate) unsafe fn ee_ui_event_create(file: *mut c_void, host: EeUiHostFn, kind: c_int, manager: *mut c_void) -> i32 {
     event::create_events(&mut Events { host: Host::new(file, host), kind, manager })
 }
 

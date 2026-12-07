@@ -3,7 +3,6 @@
 //! break (`CalcWrap`) and whether a new width needs a new wrap (`SetMaxWidth`).
 
 /// One line break: the line ends at `pos`, the next starts at `next`; the line is `width` wide.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct EeWonBreak {
     pub pos: i32,
@@ -75,7 +74,12 @@ pub fn wrap(text: &[u32], widths: &[i32], max_width: i32) -> (Vec<EeWonBreak>, i
 
 /// `SetMaxWidth`: (the width it keeps, whether to wrap again); `None` when the width is unchanged. A wrapping
 /// text wraps again when it had no width, had breaks, or narrows.
-pub fn max_width_change(new_width: i32, old_width: i32, wrapping: bool, has_breaks: bool) -> Option<(i32, bool)> {
+pub(crate) fn max_width_change(
+    new_width: i32,
+    old_width: i32,
+    wrapping: bool,
+    has_breaks: bool,
+) -> Option<(i32, bool)> {
     let w = new_width.max(0);
     if w == old_width {
         return None;

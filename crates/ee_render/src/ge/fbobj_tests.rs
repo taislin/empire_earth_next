@@ -33,8 +33,8 @@ fn fnv(bytes: &[u8], mut h: u64) -> u64 {
 const FNV: u64 = 0xcbf29ce484222325;
 
 struct Font {
-    first: c_ulong,
-    last: c_ulong,
+    first: u32,
+    last: u32,
     height: u64,
     width_range: u64,
     salt: u64,
@@ -50,9 +50,9 @@ struct Text {
 }
 
 struct Surface {
-    width: c_ulong,
-    height: c_ulong,
-    bytes_per_row: c_ulong,
+    width: u32,
+    height: u32,
+    bytes_per_row: u32,
     memory: Vec<u16>,
 }
 
@@ -81,7 +81,7 @@ enum Kind {
 struct Obj {
     serial: i32,
     kind: Kind,
-    refs: c_ulong,
+    refs: u32,
     alive: bool,
 }
 
@@ -89,7 +89,7 @@ struct Obj {
 struct World {
     objects: BTreeMap<usize, Obj>,
     serial: i32,
-    blend: [[c_ulong; 2]; 3],
+    blend: [[u32; 2]; 3],
     draws: i64,
     /// The stretch's scales made unequal (the fakes' are 1 for a whole cell).
     skew: bool,
@@ -240,7 +240,7 @@ fn delete_text(h: usize) {
     dereference(font);
 }
 
-unsafe extern "C" fn host(owner: *mut c_void, op: EeGeFbOp, obj: *mut c_void, a: isize, b: isize) -> isize {
+unsafe fn host(owner: *mut c_void, op: EeGeFbOp, obj: *mut c_void, a: isize, b: isize) -> isize {
     match std::panic::catch_unwind(|| {
         // SAFETY: the object's host contract
         unsafe { serve(owner as usize, op, obj as usize, a, b) }
@@ -301,7 +301,7 @@ unsafe fn serve(owner: usize, op: EeGeFbOp, obj: usize, a: isize, b: isize) -> i
                     Kind::Font(f) => [f.first, f.last],
                     _ => panic!("not a font"),
                 });
-                *(a as *mut [c_ulong; 2]) = range;
+                *(a as *mut [u32; 2]) = range;
                 0
             }
             EeGeFbOp::FontSetBitmap => {
@@ -318,11 +318,11 @@ unsafe fn serve(owner: usize, op: EeGeFbOp, obj: usize, a: isize, b: isize) -> i
                 (SCREEN + a as usize) as isize
             }
             EeGeFbOp::RasterGetBlending => {
-                *(a as *mut [c_ulong; 2]) = with(|w| w.blend[b as usize]);
+                *(a as *mut [u32; 2]) = with(|w| w.blend[b as usize]);
                 0
             }
             EeGeFbOp::RasterSetBlending => {
-                let v = *(a as *const [c_ulong; 2]);
+                let v = *(a as *const [u32; 2]);
                 emit(format!("blend {} {} {b}", v[0], v[1]));
                 with(|w| w.blend[b as usize] = v);
                 0
@@ -338,7 +338,7 @@ unsafe fn serve(owner: usize, op: EeGeFbOp, obj: usize, a: isize, b: isize) -> i
                     for r in 0..5i64 {
                         for c in 0..4i64 {
                             let (xx, yy) = (x + c, y + r);
-                            if xx >= 0 && yy >= 0 && (xx as c_ulong) < s.width && (yy as c_ulong) < s.height {
+                            if xx >= 0 && yy >= 0 && (xx as u32) < s.width && (yy as u32) < s.height {
                                 let v = (h >> ((r * 4 + c) % 48)) as u16;
                                 s.memory[(yy as usize * s.bytes_per_row as usize + xx as usize * 2) / 2] = v;
                             }
@@ -469,7 +469,7 @@ unsafe fn serve(owner: usize, op: EeGeFbOp, obj: usize, a: isize, b: isize) -> i
             EeGeFbOp::ScreenCreateSurface => {
                 let d = *(a as *const EeGeSurfaceDescription);
                 let serial = with(|w| w.serial + 1);
-                let bytes_per_row = d.width * 2 + (serial as c_ulong % 2) * 8;
+                let bytes_per_row = d.width * 2 + (serial as u32 % 2) * 8;
                 let n = (bytes_per_row * d.height) as usize + 16;
                 let s = new_object(Kind::Surface(Surface {
                     width: d.width,
@@ -528,8 +528,8 @@ unsafe fn run(l: &str, rest: &[&str]) {
             "Font" => {
                 let n = |i: usize| w[i].parse::<u64>().unwrap();
                 let h = new_object(Kind::Font(Font {
-                    first: n(3) as c_ulong,
-                    last: n(4) as c_ulong,
+                    first: n(3) as u32,
+                    last: n(4) as u32,
                     height: n(5),
                     width_range: n(6),
                     salt: n(7),
@@ -543,7 +543,7 @@ unsafe fn run(l: &str, rest: &[&str]) {
                 with(|x| x.blend[s] = [w[4].parse().unwrap(), w[5].parse().unwrap()]);
                 emit(l.to_string());
                 let owner = new_object(Kind::FontBitmap(std::ptr::null_mut()));
-                let p = EeGeFontBitmap::create(host, owner, RASTER, handle(w[2]), s as c_ulong);
+                let p = EeGeFontBitmap::create(host, owner, RASTER, handle(w[2]), s as u32);
                 with(|x| x.objects.get_mut(&owner).unwrap().kind = Kind::FontBitmap(p));
                 emit(format!("made {}", name(owner)));
             }
@@ -563,7 +563,7 @@ unsafe fn run(l: &str, rest: &[&str]) {
                     *t.location = Ge2DPoint { x: hexf(w[6]), y: hexf(w[7]) };
                     *t.fg = [hexf(w[8]), hexf(w[9]), hexf(w[10])];
                 });
-                let screen: c_ulong = w[5].parse().unwrap();
+                let screen: u32 = w[5].parse().unwrap();
                 let res = if w[4] == "1" {
                     let c = rest.iter().find(|r| r.starts_with("clip ")).unwrap();
                     emit(c.to_string());
@@ -625,7 +625,7 @@ fn the_golden_replays() {
 }
 
 /// A font of `first..=last` whose every glyph is `width` x `height`, its font bitmap made on screen 1.
-fn made(first: c_ulong, last: c_ulong, range: u64, height: u64) -> (usize, *mut EeGeFontBitmap) {
+fn made(first: u32, last: u32, range: u64, height: u64) -> (usize, *mut EeGeFontBitmap) {
     with(|w| *w = World::default());
     let font = new_object(Kind::Font(Font { first, last, height, width_range: range, salt: 0, bitmap: 0 }));
     let owner = new_object(Kind::FontBitmap(std::ptr::null_mut()));

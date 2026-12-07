@@ -1,12 +1,10 @@
 //! The hot key events' host over the C++ calls (`hot_keys.rs`; `UI Events/EEScreens.cpp`).
 
-use core::ffi::c_long;
-
 use crate::screens::hot_keys::{EeScreensHotKeyUnit, HotKeyHost};
 use crate::screens::menus_ffi::Form;
 
 /// One of the hot key events and its result; `None` for another form's.
-pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<c_long> {
+pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<i32> {
     crate::screens::hot_keys::dispatch(host, event)
 }
 

@@ -8,7 +8,6 @@
 //! (`RTSMouse::Update` under `mInputLock`); a reader on another thread may see a position a frame old, as the C++
 //! readers do.
 
-use std::ffi::c_long;
 use std::sync::Mutex;
 
 use ee_base::math::types::{Ge2DPoint, GeRectangle};
@@ -17,14 +16,13 @@ use crate::ge::viewport::GeViewport;
 use crate::gfx::mouse;
 
 /// Where the mouse's members are (`&gMouse->mPosition`, ...).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeGfxMouseView {
     pub position: *mut Ge2DPoint,
     pub bounds: *mut GeRectangle,
-    pub wheel: *mut c_long,
-    pub pointer: *mut c_long,
-    pub overlay: *mut c_long,
+    pub wheel: *mut i32,
+    pub pointer: *mut i32,
+    pub overlay: *mut i32,
     pub frozen: *mut bool,
     pub shift_mode: *mut bool,
     pub sensitivity: *mut f32,
@@ -82,17 +80,17 @@ pub fn set_mouse_position(position: Ge2DPoint) {
 }
 
 /// `gMouse->mWheel`.
-pub fn mouse_wheel() -> Option<c_long> {
+pub fn mouse_wheel() -> Option<i32> {
     mouse().map(|m| read(m.wheel))
 }
 
 /// `gMouse->mPointer` (the pointer picture: RTSMouse.cpp's and EEMouse.cpp's tables).
-pub fn mouse_pointer() -> Option<c_long> {
+pub fn mouse_pointer() -> Option<i32> {
     mouse().map(|m| read(m.pointer))
 }
 
 /// `gMouse->mPointer = pointer`.
-pub fn set_mouse_pointer(pointer: c_long) {
+pub fn set_mouse_pointer(pointer: i32) {
     if let Some(m) = mouse() {
         // SAFETY: the registered (volatile) member
         unsafe { std::ptr::write_volatile(m.pointer, pointer) };
@@ -100,7 +98,7 @@ pub fn set_mouse_pointer(pointer: c_long) {
 }
 
 /// `gMouse->mOverlay`.
-pub fn mouse_overlay() -> Option<c_long> {
+pub fn mouse_overlay() -> Option<i32> {
     mouse().map(|m| read(m.overlay))
 }
 

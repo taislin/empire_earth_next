@@ -158,110 +158,51 @@ pub(crate) fn resolve(id: u32) -> u64 {
     crate::units::ffi::ee_units_resolve(id) as usize as u64
 }
 
-/// One pointer member of a live object at a layout offset.
-///
-/// # Safety
-/// `object` is a live object holding a pointer at `offset`.
-#[cfg(not(test))]
-unsafe fn member(object: u64, offset: u64) -> u64 {
-    // SAFETY: the caller's contract
-    unsafe { *((object as usize + offset as usize) as *const usize) as u64 }
-}
-
-/// One pointer member of the unit `unit` (by id; 0 for no unit).
-#[cfg(not(test))]
-pub(crate) fn unit_member(unit: u32, offset: u64) -> u64 {
-    let object = resolve(unit);
-    if object == 0 {
-        return 0;
-    }
-    // SAFETY: a registered unit is live while the host's caller holds the world
-    unsafe { member(object, offset) }
-}
-
-/// The goal object `spec` makes (null when it makes none): [`plan`] over the registry and the units' layout,
+/// The goal object `spec` makes (null when it makes none): [`plan`] over the registry and `Units`,
 /// carried out by [`make`].
-///
-/// # Safety
-/// Called on the simulation's thread with the world held; the spec's object (a route) is live.
 #[cfg(not(test))]
-pub unsafe fn new_goal(spec: &EeGoalSpec) -> *mut c_void {
-    let l = crate::world::layout::layout();
-    // SAFETY: the units resolved are live (the registry's)
-    let complex_of = |u: u64| unsafe { member(u, l.unit_complex_unit) };
-    let player_of = |u: u64| unsafe { member(u, l.unit_player()) };
-    match plan(spec, &resolve, &complex_of, &player_of) {
-        // SAFETY: the caller's contract
-        Some(p) => (unsafe { make(&p) }) as usize as *mut c_void,
+pub fn new_goal(spec: &EeGoalSpec) -> *mut c_void {
+    let planned = crate::world::game_hooks::with_world(|w| {
+        let units = w.units();
+        let complex_of = |u: u64| units.get_by_handle(u).map_or(0, |unit| units.handle_of_opt(unit.unit.mComplexUnit));
+        let player_of =
+            |u: u64| units.get_by_handle(u).map_or(0, |unit| crate::units::rec::player_handle_in(w, unit.rts.mPlayer));
+        plan(spec, &resolve, &complex_of, &player_of)
+    });
+    match planned {
+        Some(p) => make(&p) as usize as *mut c_void,
         None => std::ptr::null_mut(),
     }
 }
 
 /// `goal->Clone()`: the kind's clone with the goal's own argument. The copy's handle.
-///
-/// # Safety
-/// `goal` is a live goal's handle; the registered host is the game's.
-pub unsafe fn clone(goal: u64) -> u64 {
-    // SAFETY: the caller's contract
-    unsafe {
-        let arg = crate::units::goal_obj::base(goal).b1c;
-        crate::units::goal_obj::call(
-            crate::units::rust_goal::EE_UNITS_GOAL_CLONE,
-            goal,
-            0,
-            u64::from(arg),
-            std::ptr::null_mut(),
-        ) as u64
-    }
+pub fn clone(goal: u64) -> u64 {
+    let arg = crate::units::goal_obj::goal_b1c(goal);
+    crate::units::goal_obj::invoke(goal, crate::units::rust_goal::EE_UNITS_GOAL_CLONE, (0, u64::from(arg))) as u64
 }
 
 /// The unload goal's `SetUnloadTransport(unit's mComplexUnit)` (`unit` by id).
-///
-/// # Safety
-/// As [`new_goal`]; `goal` a live unload goal, `unit` a live unit's id.
 #[cfg(not(test))]
-pub unsafe fn set_transport(goal: u64, unit: u32) {
-    // SAFETY: the caller's contract
-    unsafe {
-        let complex = member(resolve(unit), crate::world::layout::layout().unit_complex_unit);
-        crate::units::goal_obj::call(
-            crate::units::rust_goal::EE_UNITS_GOAL_UNLOAD_SET_TRANSPORT,
-            goal,
-            complex,
-            0,
-            std::ptr::null_mut(),
-        );
-    }
+pub fn set_transport(goal: u64, unit: u32) {
+    let handle = resolve(unit);
+    let complex = crate::units::rec::with_units(|units| {
+        units.get_by_handle(handle).map_or(0, |u| units.handle_of_opt(u.unit.mComplexUnit))
+    });
+    crate::units::goal_obj::invoke(goal, crate::units::rust_goal::EE_UNITS_GOAL_UNLOAD_SET_TRANSPORT, (complex, 0));
 }
 
 /// The unload goal's `CanUnloadAtDestination()`.
-///
-/// # Safety
-/// As [`clone`].
-pub unsafe fn can_unload(goal: u64) -> bool {
-    // SAFETY: the caller's contract
-    unsafe {
-        crate::units::goal_obj::call(
-            crate::units::rust_goal::EE_UNITS_GOAL_UNLOAD_CAN_UNLOAD,
-            goal,
-            0,
-            0,
-            std::ptr::null_mut(),
-        ) != 0
-    }
+pub fn can_unload(goal: u64) -> bool {
+    crate::units::goal_obj::invoke(goal, crate::units::rust_goal::EE_UNITS_GOAL_UNLOAD_CAN_UNLOAD, (0, 0)) != 0
 }
 
 /// Carries out a plan: the goal made, its body called, the group movement set. The goal's handle.
-///
-/// # Safety
-/// The plan's handles are live objects; the registered host is the game's.
-pub unsafe fn make(p: &GoalPlan) -> u64 {
+pub fn make(p: &GoalPlan) -> u64 {
     let goal = crate::units::goal_obj::goal_new(p.kind, p.arg);
     let mut io = EeUnitsGoalIo::default();
     io.i[..4].copy_from_slice(&p.i);
     io.f[..4].copy_from_slice(&p.f);
-    // SAFETY: the goal just made; the caller's contract
-    unsafe { crate::units::goal_obj::call(p.op, goal, p.a, p.b, &mut io) };
+    crate::units::goal_obj::invoke_io(goal, p.op, (p.a, p.b), &mut io);
     if let Some(g) = p.group_movement {
         let mut record = crate::units::location::get(goal);
         record.group_movement = g;

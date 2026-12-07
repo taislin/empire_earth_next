@@ -79,16 +79,11 @@ fn steps(kind: EeWonGuiCtor) -> &'static [(Op, isize)] {
 }
 
 /// Runs a constructor's statements over the host.
-fn construct(made: *mut c_void, component: *mut c_void, host: EeWonGuiHostFn, kind: EeWonGuiCtor, arg: isize) {
-    if kind == EeWonGuiCtor::TreeArea && !made.is_null() {
-        // `TCall(EeWonTreeCall::Init)`: the tree's own Rust object
-        crate::treeobj::ee_won_tree_call(
-            made as *const crate::treeobj::EeWonTree,
-            crate::treeobj::EeWonTreeCall::Init,
-            0,
-            0,
-            0,
-        );
+fn construct(_made: *mut c_void, component: *mut c_void, host: EeWonGuiHostFn, kind: EeWonGuiCtor, arg: isize) {
+    if kind == EeWonGuiCtor::TreeArea {
+        if let Some(t) = crate::registry::lookup_arc::<crate::treeobj::EeWonTree>(component as isize) {
+            t.call(crate::treeobj::EeWonTreeCall::Init, 0, 0, 0);
+        }
     }
     // (a class with no C++ case left has no host in the game: R6 WON GUI round 48, the list header's)
     if host.is_none() && !crate::compobj::is_real_game() {
@@ -119,7 +114,7 @@ fn construct(made: *mut c_void, component: *mut c_void, host: EeWonGuiHostFn, ki
 ///
 /// # Safety
 /// `slot` the component's member for its Rust object; `component` the C++ component `host` answers for.
-pub unsafe fn ee_won_gui_construct(
+pub(crate) unsafe fn ee_won_gui_construct(
     slot: *mut *mut c_void,
     made: *mut c_void,
     component: *mut c_void,

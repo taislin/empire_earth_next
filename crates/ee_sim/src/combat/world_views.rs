@@ -6,8 +6,6 @@
 // `c_ulong` and `c_long` are 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use std::os::raw::{c_long, c_ulong};
-
 use crate::combat::damage::{
     EE_COMBAT_W_AREA_CAPTURE, EE_COMBAT_W_DAMAGE_CAPTURE, EE_COMBAT_W_EXPERIENCE, EE_COMBAT_W_HIT_CAPTURE,
     EE_COMBAT_W_NODE_NEXT, EE_COMBAT_W_NODE_UNIT, EE_COMBAT_W_SET_RESOURCE, EE_COMBAT_W_TILE_UNITS,
@@ -21,10 +19,64 @@ use crate::combat::world::{
     EE_COMBAT_W_SPARKS_ON, EE_COMBAT_W_SPECIAL_EFFECT, EE_COMBAT_W_SPECIAL_OFF,
 };
 use crate::world::effects::{effects, EffectPlace, EffectRequest};
-use crate::world::layout::layout;
-use crate::world::unit_fields::{EeUnitsComplexUnitFields, EeUnitsUnitFields};
-use crate::world::view::{ClassView, PlayerView, UnitView, WorldRead, WorldView};
+use crate::world::view::{UnitView, WorldRead, WorldView};
 use ee_base::math::types::Ge3DPoint;
+
+/// Shared read access to the simulation [`crate::World`] at a `combat` boundary.
+pub(crate) fn read_world<R>(f: impl FnOnce(&crate::World) -> R) -> R {
+    crate::scenario::world_views::read_world(f)
+}
+
+/// Exclusive write access to the simulation [`crate::World`] at a `combat` boundary.
+pub(crate) fn write_world<R>(f: impl FnOnce(&mut crate::World) -> R) -> R {
+    crate::scenario::world_views::write_world(f)
+}
+
+/// Resolves a unit handle to its typed [`crate::ids::UnitId`] against `w`.
+pub(crate) fn unit_id_in(w: &crate::World, handle: u64) -> Option<crate::ids::UnitId> {
+    crate::scenario::world_views::unit_id_in(w, handle)
+}
+
+/// Begins a read token for the simulation thread's world views.
+pub(crate) fn token() -> WorldRead {
+    crate::scenario::world_views::token()
+}
+
+/// Runs `f` with a read token for the simulation thread's world views.
+pub(crate) fn with_read<R>(f: impl FnOnce(&WorldRead) -> R) -> R {
+    let t = token();
+    f(&t)
+}
+
+/// Resolves a unit handle through [`crate::World`] and returns its [`UnitView`] (releasing the world lock before
+/// constructing the view).
+pub(crate) fn unit_view<'t>(t: &'t WorldRead, handle: u64) -> Option<UnitView<'t>> {
+    let id = read_world(|w| unit_id_in(w, handle))?;
+    UnitView::of_id(t, id)
+}
+
+/// Reads plain fields of the unit at `handle` under a single [`crate::World`] read lock.
+pub(crate) fn read_unit<R>(handle: u64, f: impl FnOnce(&crate::world::Unit) -> R) -> Option<R> {
+    crate::scenario::world_views::read_unit(handle, f)
+}
+
+/// Mutates plain fields of the unit at `handle` under a single [`crate::World`] write lock.
+pub(crate) fn write_unit<R>(handle: u64, f: impl FnOnce(&mut crate::world::Unit) -> R) -> Option<R> {
+    write_world(|w| unit_id_in(w, handle).and_then(|id| w.units_mut().get_mut(id)).map(f))
+}
+
+/// Reads a unit class by its stable handle under a single [`crate::World`] read lock.
+pub(crate) fn read_class<R>(handle: u64, f: impl FnOnce(&crate::world::UnitClass) -> R) -> Option<R> {
+    read_world(|w| w.unit_classes().by_handle(handle).map(f))
+}
+
+/// Reads a player by its stable handle under a single [`crate::World`] read lock.
+pub(crate) fn read_player<R>(handle: u64, f: impl FnOnce(&crate::world::Player) -> R) -> Option<R> {
+    if handle == 0 {
+        return None;
+    }
+    read_world(|w| w.player_id_of_addr(handle as usize).and_then(|id| w.player(id)).map(f))
+}
 
 /// The class's effects (`GetEffects()` indexes)
 const CLASS_EFFECT_MUZZLE_FLASH: usize = 6;
@@ -84,57 +136,50 @@ fn reach_op(t: &WorldRead, code: i32, object: u64, other: u64, a: &mut EeCombatW
     let r = crate::astar::world_view::cm();
     Some(match code {
         EE_COMBAT_W_CAN_GET_TO_UNIT => {
-            // SAFETY: the operation's live units
-            let (x, y) = unsafe { UnitView::of(t, other) }?.tile_xy();
-            // SAFETY: as above
-            u64::from(unsafe { crate::astar::cm_unit::can_get_to_unit(object, x as c_long, y as c_long) })
+            let (x, y) = read_unit(other, |u| (u.rts.mTileX, u.rts.mTileY))?;
+            u64::from(crate::astar::cm_unit::can_get_to_unit_safe(object, (x, y)))
         }
         EE_COMBAT_W_CONTINENT_AT => {
-            // SAFETY: as above
-            let (x, y) = unsafe { UnitView::of(t, object) }?.tile_xy();
+            let (x, y) = read_unit(object, |u| (u.rts.mTileX, u.rts.mTileY))?;
             let r = r?;
-            if (x as c_ulong) >= r.width || (y as c_ulong) >= r.height {
+            if (x as u32) >= r.width || (y as u32) >= r.height {
                 return Some(0);
             }
-            match r.continent_id_at(x as c_long, y as c_long) {
+            match r.continent_id_at(x, y) {
                 0 => 0,
                 id => r.tables().tables[EeAStarCmTable::Continents as usize].get(id as usize).copied().unwrap_or(0),
             }
         }
         EE_COMBAT_W_CONTINENT_LINK => {
             let r = r?;
-            // SAFETY: the operation's live continents
-            let (from, to) =
-                unsafe { (crate::astar::cm_io::continent(object).id, crate::astar::cm_io::continent(other).id) };
+            let from = crate::astar::objects::with_continent(object, |c| c.id).unwrap_or(0);
+            let to = crate::astar::objects::with_continent(other, |c| c.id).unwrap_or(0);
             u64::from(r.adjacent(from as usize, to as usize))
         }
         EE_COMBAT_W_FIND_PATH => {
             // FindPath(object, the map, a0 a1, a2 a3, the window a4..a7, kind 0xb, revs a8, an attackable modifier):
             // the first tile into a0 a1, the path's length
             let map = WorldView::global(t).and_then(|w| w.map()).map_or(0, |m| m.handle());
-            // SAFETY: the operation's live units
-            let modifier = unsafe { crate::astar::modifier_obj::new_attackable(object, other) };
+            let modifier = crate::astar::modifier_obj::new_attackable(object, other);
             let window = crate::astar::pm_entry::EePathWindow {
-                top: a[4] as c_long as i32,
-                left: a[5] as c_long as i32,
-                bottom: a[6] as c_long as i32,
-                right: a[7] as c_long as i32,
+                top: a[4] as i32 as i32,
+                left: a[5] as i32 as i32,
+                bottom: a[6] as i32 as i32,
+                right: a[7] as i32 as i32,
             };
-            let (from, to) =
-                ((a[0] as c_long as i32, a[1] as c_long as i32), (a[2] as c_long as i32, a[3] as c_long as i32));
-            // SAFETY: as above; the live map and the modifier made here
-            let path = unsafe {
-                crate::astar::pm_entry::find_path(
-                    object,
-                    map,
-                    from,
-                    to,
-                    window,
-                    0xb,
-                    a[8] as c_long as i32,
-                    crate::astar::modifier_obj::handle(&modifier),
-                )
-            };
+            let (from, to) = ((a[0] as i32 as i32, a[1] as i32 as i32), (a[2] as i32 as i32, a[3] as i32 as i32));
+            let path = crate::astar::pm_entry::find_path_visited(
+                object,
+                map,
+                from,
+                to,
+                window,
+                0xb,
+                a[8] as i32,
+                crate::astar::modifier_obj::handle(&modifier),
+                false,
+            )
+            .0;
             if let Some(p) = path.first() {
                 a[0] = i64::from(p.x);
                 a[1] = i64::from(p.y);
@@ -142,9 +187,8 @@ fn reach_op(t: &WorldRead, code: i32, object: u64, other: u64, a: &mut EeCombatW
             drop(modifier);
             path.len() as u64
         }
-        // SAFETY: as above (the unit in a[0])
         EE_COMBAT_W_CONNECTED_FOR_UNIT => {
-            u64::from(unsafe { crate::astar::cm_unit::connected_for_unit(a[0] as u64, object, other) })
+            u64::from(crate::astar::cm_unit::connected_for_unit_safe(a[0] as u64, (object, other)))
         }
         _ => return None,
     })
@@ -161,21 +205,22 @@ const XA_AREA_DAMAGE: u32 = 4;
 
 /// TEST ONLY: the area damage's records: CBAD (the attacker, the centre, the radius, the victims) and CBXA (the
 /// victims' FNV-1a 32 of id, hit points and resource amount after the hits).
-///
-/// # Safety
-/// `a[0]` holds `a[1]` live unit handles; `object` (and `other`, when not 0) live units.
-unsafe fn area_capture(t: &WorldRead, object: u64, other: u64, a: &EeCombatWorldArgs) {
+fn area_capture(t: &WorldRead, object: u64, other: u64, a: &EeCombatWorldArgs) {
     if !crate::app::capture_record::active() {
         return;
     }
     // SAFETY: the caller's contract
-    let victims: Vec<UnitView<'_>> = unsafe { std::slice::from_raw_parts(a[0] as usize as *const u64, a[1] as usize) }
-        .iter()
-        // SAFETY: as above
-        .map(|&h| unsafe { UnitView::of(t, h) }.expect("a live victim"))
-        .collect();
-    // SAFETY: as above
-    let (unit, target) = unsafe { (UnitView::of(t, object).expect("a live attacker"), UnitView::of(t, other)) };
+    let victim_handles =
+        unsafe { std::slice::from_raw_parts(core::ptr::with_exposed_provenance::<u64>(a[0] as usize), a[1] as usize) };
+    let (victims, unit, target) = read_world(|w| {
+        let victims: Vec<UnitView<'_>> = victim_handles
+            .iter()
+            .map(|&h| unit_id_in(w, h).and_then(|id| UnitView::of_id_in(t, w, id)).expect("a live victim"))
+            .collect();
+        let unit = unit_id_in(w, object).and_then(|id| UnitView::of_id_in(t, w, id)).expect("a live attacker");
+        let target = unit_id_in(w, other).and_then(|id| UnitView::of_id_in(t, w, id));
+        (victims, unit, target)
+    });
     let mut r = crate::app::capture_record::Record::new(u32::from_le_bytes(*b"CBAD"));
     r.i32(unit.id() as i32);
     r.i32(a[2] as i32);
@@ -208,18 +253,15 @@ fn x_action(func: u32, unit: u64, target: u64, before: u32) {
 }
 
 /// TEST ONLY: a record of `tag` from two byte ranges (`EECombatCapture`'s and the formulas' records).
-///
-/// # Safety
-/// The ranges are readable.
-unsafe fn capture(tag: u32, first: (*const u8, usize), second: (*const u8, usize)) {
+fn capture(tag: u32, first: (u64, usize), second: (u64, usize)) {
     if !crate::app::capture_record::active() {
         return;
     }
     let mut r = crate::app::capture_record::Record::new(tag);
-    // SAFETY: the caller's contract
+    // SAFETY: the capture host hands live byte ranges for the record
     unsafe {
-        r.bytes(std::slice::from_raw_parts(first.0, first.1));
-        r.bytes(std::slice::from_raw_parts(second.0, second.1));
+        r.bytes(std::slice::from_raw_parts(core::ptr::with_exposed_provenance(first.0 as usize), first.1));
+        r.bytes(std::slice::from_raw_parts(core::ptr::with_exposed_provenance(second.0 as usize), second.1));
     }
     r.commit();
 }
@@ -237,23 +279,9 @@ fn point_args(a: &mut EeCombatWorldArgs, p: [f32; 3], result: u64) -> u64 {
     result
 }
 
-/// # Safety
-/// `object + offset` holds a live pointer member.
-unsafe fn pointer(object: u64, offset: u64) -> u64 {
-    // SAFETY: the caller's contract
-    unsafe { std::ptr::read((object as usize + offset as usize) as *const usize) as u64 }
-}
-
-fn complex_mut(u: &UnitView<'_>) -> *mut EeUnitsComplexUnitFields {
-    u.complex().ptr() as *mut EeUnitsComplexUnitFields
-}
-
 /// `code` on `object` and `other` (their handles as the C++ host takes them; `class` the host's `mClass`); None for
 /// an operation the C++ host does (or one whose object is missing: the C++ statement's own outcome).
-///
-/// # Safety
-/// Inside the host's call on the simulation thread: the handles are live objects of the kinds the operation names.
-pub unsafe fn world_op(
+pub fn world_op(
     t: &WorldRead,
     code: i32,
     object: u64,
@@ -267,12 +295,8 @@ pub unsafe fn world_op(
     if !answers(code) {
         return None;
     }
-    let unit = |h: u64| {
-        // SAFETY: the caller's contract
-        unsafe { UnitView::of(t, h) }
-    };
-    // SAFETY: as above
-    let host_class = || unsafe { ClassView::of(t, class) };
+    let unit = |h: u64| unit_view(t, h);
+    let host_class_effect = |idx: usize| read_class(class, |c| c.effect_handle(idx));
     let unit_effect = |unit: u64, graphic_effect: u64| {
         // `CreateUnitEffect(unit, effect, NULL, 0, 0, 0)`
         effects().create(&EffectRequest {
@@ -290,61 +314,45 @@ pub unsafe fn world_op(
             unit_effect(object, effect);
         }
         EE_COMBAT_W_SPARKS_AT => {
-            let (x, y) = (a[0] as c_long as i64, a[1] as c_long as i64);
+            let (x, y) = (a[0] as i32 as i64, a[1] as i32 as i64);
             let height = WorldView::global(t)?.map()?.tile(x, y)?.height();
             let at = Ge3DPoint { x: x as f32 + 0.5, y: y as f32 + 0.5, z: height };
             let effect = effects().graphic_effect(GRAPHIC_EFFECT_IMPACT_SPARKS);
             effects().create(&EffectRequest { graphic_effect: effect, place: EffectPlace::Placed { at } });
         }
-        EE_COMBAT_W_SPECIAL_EFFECT => between(object, other, host_class()?.effect_handle(CLASS_EFFECT_SPECIAL_ATTACK)),
-        EE_COMBAT_W_MUZZLE_FLASH => unit_effect(object, host_class()?.effect_handle(CLASS_EFFECT_MUZZLE_FLASH)),
-        EE_COMBAT_W_SHOT_EFFECT_BETWEEN => between(object, other, host_class()?.effect_handle(CLASS_EFFECT_SHOT)),
-        EE_COMBAT_W_EXPERIENCE => {
-            let c = complex_mut(&unit(object)?);
-            // SAFETY: the live unit's record; no other reference to it is held across the store
-            unsafe { (*c).mExperience = (*c).mExperience.wrapping_add(1) };
-        }
-        EE_COMBAT_W_SET_RESOURCE => {
-            let f = unit(object)?.fields().ptr() as *mut EeUnitsUnitFields;
-            // SAFETY: as above (the EEUnit's record)
-            unsafe { (*f).mResourceAmount = a[0] as c_long };
-        }
-        EE_COMBAT_W_SPECIAL_OFF => {
-            let c = complex_mut(&unit(object)?);
-            // SAFETY: as above
-            unsafe { (*c).mIsSpecialAttack = false };
-        }
-        EE_COMBAT_W_SET_AMMUNITION => {
-            let c = complex_mut(&unit(object)?);
-            // SAFETY: as above (`SetAmmunition`'s store)
-            unsafe { (*c).mAmmunition = a[0] as c_ulong };
-        }
-        EE_COMBAT_W_SET_FLIGHT_TIME => {
-            let c = complex_mut(&unit(object)?);
-            // SAFETY: as above (`SetFlightTime`'s store)
-            unsafe { (*c).mFlightTime = a[0] as c_long };
+        EE_COMBAT_W_SPECIAL_EFFECT => between(object, other, host_class_effect(CLASS_EFFECT_SPECIAL_ATTACK)?),
+        EE_COMBAT_W_MUZZLE_FLASH => unit_effect(object, host_class_effect(CLASS_EFFECT_MUZZLE_FLASH)?),
+        EE_COMBAT_W_SHOT_EFFECT_BETWEEN => between(object, other, host_class_effect(CLASS_EFFECT_SHOT)?),
+        EE_COMBAT_W_EXPERIENCE
+        | EE_COMBAT_W_SET_RESOURCE
+        | EE_COMBAT_W_SPECIAL_OFF
+        | EE_COMBAT_W_SET_AMMUNITION
+        | EE_COMBAT_W_SET_FLIGHT_TIME => {
+            write_unit(object, |u| match code {
+                EE_COMBAT_W_EXPERIENCE => u.complex.mExperience = u.complex.mExperience.wrapping_add(1),
+                EE_COMBAT_W_SET_RESOURCE => u.unit.mResourceAmount = a[0] as i32,
+                EE_COMBAT_W_SPECIAL_OFF => u.complex.mIsSpecialAttack = false,
+                EE_COMBAT_W_SET_AMMUNITION => u.complex.mAmmunition = a[0] as u32,
+                _ => u.complex.mFlightTime = a[0] as i32,
+            })?;
         }
         EE_COMBAT_W_TILE_UNITS => {
-            let (x, y) = (a[0] as c_long as i64, a[1] as c_long as i64);
+            let (x, y) = (a[0] as i32 as i64, a[1] as i32 as i64);
             return Some(match WorldView::global(t)?.map()?.tile(x, y) {
-                // SAFETY: a live tile's node list head
-                Some(tile) => unsafe { pointer(tile.handle(), layout().tile_units) },
+                Some(tile) => crate::world::map::tile_cursor::first(tile.as_tile()),
                 None => 0,
             });
         }
-        // SAFETY: a live node's next
-        EE_COMBAT_W_NODE_NEXT => return Some(unsafe { pointer(object, layout().unit_node_next) }),
+        EE_COMBAT_W_NODE_NEXT => return Some(crate::world::map::tile_cursor::next(object)),
         EE_COMBAT_W_NODE_UNIT => {
-            // SAFETY: a live node's unit (an `EEUnit*`)
-            let node_unit = unsafe { pointer(object, layout().unit_node_unit) };
+            let node_unit = crate::world::map::tile_cursor::unit(object);
             return Some(unit(node_unit)?.complex_unit_handle());
         }
         EE_COMBAT_W_LAST_ATTACKER => return Some(unit(object)?.last_attacker_handle()),
         EE_COMBAT_W_SEES_MAP => {
             let has_map = WorldView::global(t)?.map().is_some();
-            // SAFETY: the host's player handle
-            let player = unsafe { PlayerView::of(t, object) }?;
-            return Some(u64::from(has_map && player.save_vis_map()));
+            let vis = read_player(object, |p| p.rts.mSaveVisMap)?;
+            return Some(u64::from(has_map && vis));
         }
         EE_COMBAT_W_TILE_HEIGHT => {
             let Some(tile) = unit(object)?.tile() else { return Some(0) };
@@ -357,7 +365,7 @@ pub unsafe fn world_op(
         }
         EE_COMBAT_W_TILE_AT => {
             // gWorld.GetMap()->GetTileAtLocation((long)a[0], (long)a[1]) != NULL
-            let (x, y) = (a[0] as c_long as i64, a[1] as c_long as i64);
+            let (x, y) = (a[0] as i32 as i64, a[1] as i32 as i64);
             return Some(u64::from(WorldView::global(t)?.map()?.tile(x, y).is_some()));
         }
         EE_COMBAT_W_CORNER_BLOCKED => {
@@ -370,28 +378,17 @@ pub unsafe fn world_op(
             return None;
         }
         // TEST ONLY: a formula's record (a[0] the tag, then two byte ranges)
-        // SAFETY: the host's contract: the ranges the formula handed in
-        EE_COMBAT_W_CAPTURE => unsafe {
-            capture(
-                a[0] as u32,
-                (a[1] as usize as *const u8, a[2] as usize),
-                (a[3] as usize as *const u8, a[4] as usize),
-            )
-        },
+        EE_COMBAT_W_CAPTURE => capture(a[0] as u32, (a[1] as u64, a[2] as usize), (a[3] as u64, a[4] as usize)),
         // TEST ONLY: CBAD and CBXA (the victims in a[0], a[1] of them)
-        // SAFETY: the damage body's live units
-        EE_COMBAT_W_AREA_CAPTURE => unsafe { area_capture(t, object, other, a) },
+        EE_COMBAT_W_AREA_CAPTURE => area_capture(t, object, other, a),
         // TEST ONLY: CBXA of ApplyHit
         EE_COMBAT_W_HIT_CAPTURE => x_action(XA_APPLY_HIT, object, other, 0),
         // TEST ONLY: CBDM, the damage's input and output records
-        // SAFETY: as above: the damage body's records
-        EE_COMBAT_W_DAMAGE_CAPTURE => unsafe {
-            capture(
-                u32::from_le_bytes(*b"CBDM"),
-                (a[0] as usize as *const u8, std::mem::size_of::<crate::combat::EeCombatDamageIn>()),
-                (a[1] as usize as *const u8, std::mem::size_of::<crate::combat::EeCombatDamageOut>()),
-            )
-        },
+        EE_COMBAT_W_DAMAGE_CAPTURE => capture(
+            u32::from_le_bytes(*b"CBDM"),
+            (a[0] as u64, std::mem::size_of::<crate::combat::EeCombatDamageIn>()),
+            (a[1] as u64, std::mem::size_of::<crate::combat::EeCombatDamageOut>()),
+        ),
         _ => return None,
     }
     Some(0)
@@ -416,12 +413,10 @@ mod tests {
 
     #[test]
     fn no_object_goes_to_the_cpp() {
-        // SAFETY: no object is read for handle 0
-        let t = unsafe { WorldRead::begin() };
-        let mut a = [0i64; 12];
-        // SAFETY: as above
-        assert_eq!(unsafe { world_op(&t, EE_COMBAT_W_LAST_ATTACKER, 0, 0, 0, &mut a) }, None);
-        // SAFETY: as above
-        assert_eq!(unsafe { world_op(&t, 9999, 0, 0, 0, &mut a) }, None);
+        with_read(|t| {
+            let mut a = [0i64; 12];
+            assert_eq!(world_op(t, EE_COMBAT_W_LAST_ATTACKER, 0, 0, 0, &mut a), None);
+            assert_eq!(world_op(t, 9999, 0, 0, 0, &mut a), None);
+        });
     }
 }

@@ -24,14 +24,11 @@
 // needed there
 #![allow(clippy::unnecessary_cast)]
 
-use std::ffi::c_void;
-use std::os::raw::{c_long, c_ulong};
-
 use super::ffi::EE_CP_LEGACY_LAST_VERSION;
 use super::fields::EeCpFields;
 use super::file::{SaveFile, FAILED, OK};
 use super::legacy_load;
-use crate::units::player_save::{EeUnitsPlayerSaveFn, EeUnitsPlayerSaveIo};
+use crate::units::player_save::EeUnitsPlayerSaveIo;
 
 // ---- the host's operations beyond the file's primitives
 /// `mPlacement->Load(file)` (the town centre tile): its result.
@@ -49,7 +46,6 @@ pub const EE_CP_SAVE_CENTER_SAVE: i32 = 413;
 
 /// What a load read past the fields: the running state of a 0.256-or-later save (the caller puts it back at the
 /// first tick) and whether the fields read without an error before it.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeCpLoaded {
     /// the result was kErrorOK after the favourite space type (the original registered the favourites' restore
@@ -57,11 +53,11 @@ pub struct EeCpLoaded {
     pub favorites_ok: bool,
     /// the running state below was read
     pub running: bool,
-    pub population_cap: c_long,
+    pub population_cap: i32,
     pub enable_time_set: bool,
     pub regroup_pending: bool,
-    pub next_population_time: c_long,
-    pub last_damaged_time: c_long,
+    pub next_population_time: i32,
+    pub last_damaged_time: i32,
 }
 
 /// The save versions' predicates (ee/EESaveGameFiles.h).
@@ -80,19 +76,19 @@ pub trait Prim: Copy {
     fn load(f: &mut SaveFile, old: Self) -> (i32, Self);
     fn save(f: &mut SaveFile, v: Self) -> i32;
 }
-impl Prim for c_long {
+impl Prim for i32 {
     fn load(f: &mut SaveFile, old: Self) -> (i32, Self) {
         let (r, v) = f.read_long(old as i32);
-        (r, v as c_long)
+        (r, v as i32)
     }
     fn save(f: &mut SaveFile, v: Self) -> i32 {
         f.write_long(v as i32)
     }
 }
-impl Prim for c_ulong {
+impl Prim for u32 {
     fn load(f: &mut SaveFile, old: Self) -> (i32, Self) {
         let (r, v) = f.read_ulong(old as u32);
-        (r, v as c_ulong)
+        (r, v as u32)
     }
     fn save(f: &mut SaveFile, v: Self) -> i32 {
         f.write_ulong(v as u32)
@@ -120,12 +116,8 @@ macro_rules! load_fields {
     ($f:expr, $r:expr, $p:expr; $($n:ident),* $(,)?) => {
         $(
             if $r == OK {
-                // SAFETY: the caller's live record; no reference is kept across the host call
-                let field = unsafe { &raw mut (*$p).$n };
-                // SAFETY: as above
-                let (res, v) = Prim::load($f, unsafe { field.read() });
-                // SAFETY: as above
-                unsafe { field.write(v) };
+                let (res, v) = Prim::load($f, $p.$n);
+                $p.$n = v;
                 $r = res;
             }
         )*
@@ -137,8 +129,7 @@ macro_rules! save_fields {
     ($f:expr, $r:expr, $p:expr; $($n:ident),* $(,)?) => {
         $(
             if $r == OK {
-                // SAFETY: the caller's live record, read by copy
-                $r = Prim::save($f, unsafe { (*$p).$n });
+                $r = Prim::save($f, $p.$n);
             }
         )*
     };
@@ -260,20 +251,7 @@ fn set(f: &mut SaveFile, op: i32, index: u32, v: i64) {
 
 /// `EEComputerPlayer::Load` after `EEPlayer::Load` (whose result is `r`): the refusals, the managers' blocks (or a
 /// retail file's legacy blocks), the fields, the centres, the history; `out` gets the running state.
-///
-/// # Safety
-/// `p` is the computer player's live record; `host` serves the file's primitives and the operations above on `ctx`.
-pub unsafe fn load(
-    ctx: *mut c_void,
-    host: EeUnitsPlayerSaveFn,
-    p: *mut EeCpFields,
-    major: u32,
-    minor: u32,
-    r: i32,
-    out: &mut EeCpLoaded,
-) -> i32 {
-    // SAFETY: the caller's contract
-    let f = &mut unsafe { SaveFile::new(ctx, host) };
+pub fn load(f: &mut SaveFile<'_>, p: &mut EeCpFields, major: u32, minor: u32, r: i32, out: &mut EeCpLoaded) -> i32 {
     let mut r = r;
     *out = EeCpLoaded::default();
     // only the original's last two blocks load (from 0.229: the Learning Campaign's scenarios are 0.231 files)
@@ -323,16 +301,15 @@ pub unsafe fn load(
     if r == OK {
         (r, count) = f.read_ulong(count);
         if r == OK {
-            // SAFETY: the caller's record with its lists (the file's reads do not reach them)
-            let history = &mut unsafe { &mut *p }.lists_mut().history;
+            let history = &mut p.lists_mut().history;
             history.resize(count as usize, (0, 0));
             for entry in history.iter_mut() {
                 let (rf, first) = f.read_ulong(entry.0 as u32);
-                entry.0 = first as c_ulong;
+                entry.0 = first as u32;
                 r = rf;
                 if r == OK {
                     let (rs, second) = f.read_long(entry.1 as i32);
-                    entry.1 = second as c_long;
+                    entry.1 = second as i32;
                     r = rs;
                 }
             }
@@ -355,7 +332,7 @@ pub unsafe fn load(
         let mut v = EeCpLoaded { favorites_ok: true, ..Default::default() };
         let mut word = 0i32;
         (r, word) = f.read_long(word);
-        v.population_cap = word as c_long;
+        v.population_cap = word as i32;
         if r == OK {
             (r, v.enable_time_set) = f.read_bool(false);
         }
@@ -364,11 +341,11 @@ pub unsafe fn load(
         }
         if r == OK {
             (r, word) = f.read_long(0);
-            v.next_population_time = word as c_long;
+            v.next_population_time = word as i32;
         }
         if r == OK {
             (r, word) = f.read_long(0);
-            v.last_damaged_time = word as c_long;
+            v.last_damaged_time = word as i32;
         }
         if r == OK {
             v.running = true;
@@ -381,20 +358,7 @@ pub unsafe fn load(
 /// `EEComputerPlayer::Save` after `EEPlayer::Save` (whose result is `r`): the managers' blocks, the fields (the
 /// enable-time flag as false, the next attack and expansion times relative to `game_time`), the centres, the
 /// history and the running state.
-///
-/// # Safety
-/// As [`load`].
-pub unsafe fn save(
-    ctx: *mut c_void,
-    host: EeUnitsPlayerSaveFn,
-    p: *const EeCpFields,
-    major: u32,
-    minor: u32,
-    game_time: u32,
-    r: i32,
-) -> i32 {
-    // SAFETY: the caller's contract
-    let f = &mut unsafe { SaveFile::new(ctx, host) };
+pub fn save(f: &mut SaveFile<'_>, p: &EeCpFields, major: u32, minor: u32, game_time: u32, r: i32) -> i32 {
     let mut r = r;
     if r == OK {
         r = op(f, EE_CP_SAVE_PLACEMENT_SAVE, 0).0;
@@ -405,13 +369,11 @@ pub unsafe fn save(
     }
     seg_b!(save_fields, f, r, p);
     if r == OK {
-        // SAFETY: the caller's live record, read by copy
-        r = f.write_ulong((unsafe { (*p).mNextAttackTime } as u32).wrapping_sub(game_time));
+        r = f.write_ulong((p.mNextAttackTime as u32).wrapping_sub(game_time));
     }
     seg_c!(save_fields, f, r, p);
     if r == OK {
-        // SAFETY: as above
-        let count = unsafe { &*p }.lists().centers.len() as u32;
+        let count = p.lists().centers.len() as u32;
         r = f.write_ulong(count);
         // a resource center's write error is reported (it used to be discarded)
         let mut i = 0;
@@ -422,13 +384,11 @@ pub unsafe fn save(
     }
     seg_d!(save_fields, f, r, p);
     if r == OK {
-        // SAFETY: as above
-        r = f.write_ulong((unsafe { (*p).mNextExpansionTime } as u32).wrapping_sub(game_time));
+        r = f.write_ulong((p.mNextExpansionTime as u32).wrapping_sub(game_time));
     }
     seg_e!(save_fields, f, r, p);
     if r == OK {
-        // SAFETY: as above (copied before the writes)
-        let history = unsafe { &*p }.lists().history.clone();
+        let history = p.lists().history.clone();
         r = f.write_ulong(history.len() as u32);
         for (first, second) in history {
             if r == OK {

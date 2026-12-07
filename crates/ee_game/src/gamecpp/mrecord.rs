@@ -6,7 +6,7 @@
 //!
 //! The wire is ee_sim netmsg's; this is the C++ object's side of it (its record bytes, its string, its list).
 
-use std::ffi::{c_long, c_ulong, c_void, CStr};
+use std::ffi::{c_void, CStr};
 
 use ee_sim::message_ids::EEMessageID;
 
@@ -112,42 +112,11 @@ pub fn list_bytes(m: P) -> (*mut u8, usize) {
     }
 }
 
-/// `mList.assign(from, from + count)`.
-///
-/// # Safety
-/// `m` is a live game record; `from` holds `count` bytes.
-pub unsafe fn list_assign(m: P, from: *const u8, count: usize) {
-    list_mut(m).clear();
-    // SAFETY: the function's contract
-    unsafe { list_append(m, from, count) };
-}
-
-/// `mList.insert(mList.end(), from, from + count)`.
-///
-/// # Safety
-/// As [`list_assign`].
-pub unsafe fn list_append(m: P, from: *const u8, count: usize) {
-    if count != 0 {
-        // SAFETY: the caller's `count` bytes
-        list_mut(m).extend_from_slice(unsafe { std::slice::from_raw_parts(from, count) });
-    }
-}
-
-/// `EEMRecord::ListBytes`: the list's bytes and their count.
-///
-/// `~EEMRecord`: the list freed.
-///
-/// # Safety
-/// `message` is a game record being destroyed.
-pub unsafe fn ee_gamecpp_mrecord_list_free(message: *mut c_void) {
-    let slot = list_slot(message as P);
-    // SAFETY: a list this module made (or NULL)
-    unsafe {
-        if !(*slot).is_null() {
-            drop(Box::from_raw(*slot));
-            *slot = std::ptr::null_mut();
-        }
-    }
+/// `mList.assign(bytes)`.
+pub fn list_assign_slice(m: P, bytes: &[u8]) {
+    let list = list_mut(m);
+    list.clear();
+    list.extend_from_slice(bytes);
 }
 
 /// A game message, `EEMRecord` (ee/EEMessage.h, whose class is a view of this record: no constructor, no
@@ -157,7 +126,7 @@ pub unsafe fn ee_gamecpp_mrecord_list_free(message: *mut c_void) {
 /// `Dereference` frees it (nemsg.rs `release`, by the kind).
 #[repr(C)]
 pub struct EeGamecppMRecord {
-    pub reference_count: c_ulong,
+    pub reference_count: u32,
     pub message_type: u8,
     pub for_specific_slot: u8,
     pub originating_slot: u8,
@@ -188,23 +157,9 @@ fn alloc_record(kind: u8, can_send_when_out: bool) -> P {
         fast_selection_id: 0,
         can_send_when_out,
         record: [0; MR_RECORD_BYTES / 8],
-        string: ee_base::ustring::EeUWideStringObj { rec: ee_base::ustring::ee_uwstring_new() },
+        string: ee_base::ustring::EeUWideStringObj::new(),
         list: std::ptr::null_mut(),
     })) as P
-}
-
-/// `new EEMRecord(type, {values})`: the sender's record (the send-when-out flag the type's), its members in wire
-/// order (ee_gamecpp_mrecord_init).
-///
-/// # Safety
-/// `values` points at `count` values (their strings and lists alive for the call).
-pub unsafe fn ee_gamecpp_mrecord_new(kind: u8, values: *const EeGamecppMrValue, count: usize) -> *mut c_void {
-    let when_out =
-        ee_sim::netmsg::records::ee_netmsg_record_flags(kind) & ee_sim::netmsg::records::EE_NETMSG_RECORD_WHEN_OUT != 0;
-    let m = alloc_record(kind, when_out) as *mut c_void;
-    // SAFETY: the new record; the caller's values
-    unsafe { ee_gamecpp_mrecord_init(m, values, count) };
-    m
 }
 
 /// `new EEMRecord(data)`, the factory's: the type at `data[1]`, no send flag, then the import.
@@ -214,8 +169,35 @@ pub unsafe fn ee_gamecpp_mrecord_new(kind: u8, values: *const EeGamecppMrValue, 
 pub unsafe fn new_record_from(data: *mut u8) -> P {
     // SAFETY: the received bytes' type
     let m = alloc_record(unsafe { *data.add(1) }, false);
-    // SAFETY: the new record, the received bytes
-    unsafe { ee_gamecpp_mrecord_import(m as *mut c_void, data, true) };
+    // SAFETY: the record's bytes
+    unsafe { std::ptr::write_bytes(record(m), 0, MR_RECORD_BYTES) };
+    verify(!data.is_null(), 205);
+    list_mut(m).clear();
+    let mut slots = empty_slots();
+    let (class, n) = fill_slots(m, &mut slots);
+    // SAFETY: the received bytes and the slots
+    unsafe { ee_netmsg_import(class, data, slots.as_mut_ptr(), n) };
+    for (i, slot) in slots.iter().enumerate().take(n).skip(5) {
+        let f = ee_netmsg_record_field(class, i as u32 - 4);
+        // SAFETY: the member's place in the received bytes
+        unsafe {
+            let from = data.add(slot.offset as usize);
+            match f.kind {
+                EE_NETMSG_RECORD_FIELD_STRING => {
+                    ee_base::ustring::ee_uwstring_import(wide_state(string(m)), from);
+                }
+                EE_NETMSG_RECORD_FIELD_LIST => {
+                    let count = (slot.count * f.size) as usize;
+                    list_assign_slice(m, if count == 0 { &[] } else { std::slice::from_raw_parts(from, count) });
+                }
+                EE_NETMSG_RECORD_FIELD_BLOB => {
+                    let count = slot.count as usize;
+                    list_assign_slice(m, if count == 0 { &[] } else { std::slice::from_raw_parts(from, count) });
+                }
+                _ => {}
+            }
+        }
+    }
     m
 }
 
@@ -224,9 +206,13 @@ pub unsafe fn new_record_from(data: *mut u8) -> P {
 /// # Safety
 /// `m` is a record [`alloc_record`] made, not used again.
 pub unsafe fn free_record(m: P) {
+    let slot = list_slot(m);
     // SAFETY: the caller's contract
     unsafe {
-        ee_gamecpp_mrecord_list_free(m as *mut c_void);
+        if !(*slot).is_null() {
+            drop(Box::from_raw(*slot));
+            *slot = std::ptr::null_mut();
+        }
         let mut r = Box::from_raw(m as *mut EeGamecppMRecord);
         r.string.free();
     }
@@ -247,10 +233,37 @@ fn c_text(text: P) -> (*mut u8, u32) {
 
 // ---- EEMessage's codec (p the message: its slots, EEMRecord's)
 
-fn codec_slots(m: P, slots: &mut [EeNetMsgSlot; MR_MAX_SLOTS]) -> (u32, usize) {
-    let mut class: u32 = 0;
-    // SAFETY: room for the 32 slots
-    let n = unsafe { ee_gamecpp_mrecord_slots(m as *mut c_void, slots.as_mut_ptr(), &mut class) };
+/// EEMRecord::GetCodecSlots: the header's four slots, the fast selection id, then each wire member (the string's
+/// text, the list's records, the blob's bytes, the record's members).
+pub(crate) fn fill_slots(m: P, slots: &mut [EeNetMsgSlot; MR_MAX_SLOTS]) -> (u32, usize) {
+    let class = ee_netmsg_record_class(message_type(m));
+    // SAFETY: the message's header bytes; room for the four slots
+    let header = unsafe { &mut *((m + crate::lle::nemsg::TYPE_AT) as *mut [u8; 4]) };
+    let head_slots: &mut [EeNetMsgSlot; 4] = (&mut slots[..4]).try_into().unwrap();
+    ee_sim::netmsg::ne_records::ee_netmsg_header_slots(header, head_slots);
+    slots[4] = EeNetMsgSlot { data: fast_id(m), size: 1, count: 0, offset: 0 };
+    let rec = record(m);
+    let mut n = 5;
+    loop {
+        let f = ee_netmsg_record_field(class, n as u32 - 4);
+        if f.kind == EE_NETMSG_RECORD_FIELD_NONE {
+            break;
+        }
+        // SAFETY: an offset inside the record
+        let mut slot = EeNetMsgSlot { data: unsafe { rec.add(f.offset as usize) }, size: f.size, count: 0, offset: 0 };
+        if f.kind == EE_NETMSG_RECORD_FIELD_STRING {
+            let (data, size) = c_text(super::wstr::obj(string(m)).string() as P);
+            slot = EeNetMsgSlot { data, size, count: 0, offset: 0 };
+        } else if f.kind == EE_NETMSG_RECORD_FIELD_LIST || f.kind == EE_NETMSG_RECORD_FIELD_BLOB {
+            let (data, bytes) = list_bytes(m);
+            let bytes = bytes as u32;
+            slot.data = data;
+            slot.size = if f.kind == EE_NETMSG_RECORD_FIELD_LIST { f.size } else { bytes };
+            slot.count = if f.kind == EE_NETMSG_RECORD_FIELD_LIST { bytes / f.size } else { 0 };
+        }
+        slots[n] = slot;
+        n += 1;
+    }
     (class, n)
 }
 
@@ -261,50 +274,48 @@ pub fn execute(m: P, framing: u8) {
     let (list, len) = list_bytes(m);
     // SAFETY: a live game record: its selection id, record and list
     unsafe {
-        // (the host takes its call as a pointer: the C++ cast it as EeNetMsgHostFn)
-        let host = core::mem::transmute::<
-            unsafe extern "C" fn(u32, *mut c_void) -> i64,
-            ee_sim::netmsg::bodies::EeNetMsgHostFn,
-        >(super::msg_host::ee_gamecpp_netmsg_host);
+        let host: ee_sim::netmsg::bodies::EeNetMsgHostFn = |op, call| {
+            super::msg_host::ee_gamecpp_netmsg_host(op, (call as *mut ee_sim::netmsg::bodies::EeNetMsgCall).cast())
+        };
+        let rec = &mut *record(m).cast::<[u8; ee_sim::netmsg::records::EE_NETMSG_RECORD_BYTES]>();
+        let list_slice = if len == 0 { &[] } else { core::slice::from_raw_parts(list, len) };
         ee_sim::netmsg::bodies::ee_netmsg_execute(
             host,
-            m as *mut c_void,
+            m as u64,
             message_type(m),
             crate::lle::nemsg::originating_slot(m),
             *fast,
-            record(m),
-            list,
-            len,
+            rec,
+            list_slice,
             framing,
         )
     }
 }
 
 /// EEMessage::ExportMessage: the codec's bytes in a new[] block (the caller deletes it), and their size.
-///
-/// # Safety
-/// `out` and `out_size` are writable.
-pub unsafe fn ee_gamecpp_msg_export(message: *mut c_void, out: *mut *mut u8, out_size: *mut c_ulong) {
-    let m = message as P;
+pub fn export(m: P, out: &mut *mut u8, out_size: &mut u32) {
     let mut slots = empty_slots();
-    let (class, n) = codec_slots(m, &mut slots);
-    // SAFETY: the message's slots
-    let size = unsafe { ee_netmsg_export_size(class, slots.as_ptr(), n) };
-    let data = crate::lle::nemsg::bytes_new(size as usize);
-    // SAFETY: the caller's out values; the block of `size` bytes
+    let (class, n) = fill_slots(m, &mut slots);
+    // SAFETY: the message's slots; the block of `size` bytes
     unsafe {
+        let size = ee_netmsg_export_size(class, slots.as_ptr(), n);
+        let data = crate::lle::nemsg::bytes_new(size as usize);
         *out = data;
-        *out_size = ee_netmsg_export(class, slots.as_ptr(), n, data, size as usize) as c_ulong;
+        *out_size = ee_netmsg_export(class, slots.as_ptr(), n, data, size as usize);
     }
 }
 
 /// EEMessage::ExportSize: the class's fixed size, else the codec's size of the members.
-pub fn ee_gamecpp_msg_export_size(message: *mut c_void) -> c_ulong {
+pub fn export_size(m: P) -> u32 {
     let mut slots = empty_slots();
-    let (class, n) = codec_slots(message as P, &mut slots);
+    let (class, n) = fill_slots(m, &mut slots);
     let fixed = ee_netmsg_fixed_size(class);
     // SAFETY: the message's slots
-    (if fixed != 0 { fixed } else { unsafe { ee_netmsg_export_size(class, slots.as_ptr(), n) } }) as c_ulong
+    if fixed != 0 {
+        fixed
+    } else {
+        unsafe { ee_netmsg_export_size(class, slots.as_ptr(), n) }
+    }
 }
 
 // ---- EEMRecord (p the record as an NEMessage*)
@@ -348,37 +359,35 @@ pub fn member_bytes(kind: u8, size: usize, v: &EeGamecppMrValue) -> Option<Vec<u
     }
 }
 
-/// EEMRecord(type, values): the record zeroed, then each value into its member in wire order (the string and the
-/// list beside the record; a blob or a raw member left to its sender).
-///
-/// # Safety
-/// `values` points at `count` values (their strings and lists alive for the call).
-pub unsafe fn ee_gamecpp_mrecord_init(message: *mut c_void, values: *const EeGamecppMrValue, count: usize) {
-    let m = message as P;
-    let t = message_type(m);
-    // SAFETY: the record's bytes
-    unsafe { std::ptr::write_bytes(record(m), 0, MR_RECORD_BYTES) };
-    verify(ee_netmsg_record_class(t) != u32::MAX, 98);
-    let values = if count == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(values, count) } };
+/// `new EEMRecord(kind, {values})` from Rust: the bare record (`EEMRecord(kind)`), then its members in wire order.
+pub fn new_record(kind: u8, values: &[EeGamecppMrValue]) -> P {
+    let when_out =
+        ee_sim::netmsg::records::ee_netmsg_record_flags(kind) & ee_sim::netmsg::records::EE_NETMSG_RECORD_WHEN_OUT != 0;
+    let m = alloc_record(kind, when_out);
+    verify(ee_netmsg_record_class(kind) != u32::MAX, 98);
     for (i, v) in values.iter().enumerate() {
         let index = i as u32 + 1;
-        let f: EeNetMsgRecordField = ee_netmsg_record_member(t, index);
+        let f: EeNetMsgRecordField = ee_netmsg_record_member(kind, index);
         let beside =
             matches!(f.kind, EE_NETMSG_RECORD_FIELD_STRING | EE_NETMSG_RECORD_FIELD_LIST | EE_NETMSG_RECORD_FIELD_BLOB);
         let to = if beside { std::ptr::null_mut() } else { field_at(m, index, f.size as usize) };
         match f.kind {
             EE_NETMSG_RECORD_FIELD_STRING => {
                 verify(!v.string.is_null(), 111);
-                // mString = *v.string (SAFETY: the record's string, the sender's)
-                unsafe { ee_base::ustring::ee_uwstring_assign(wide_state(string(m)), wide_state(v.string as P)) };
+                // mString = *v.string
+                super::wstr::assign_from(string(m), v.string as P);
             }
             EE_NETMSG_RECORD_FIELD_LIST => {
                 verify(!v.list.is_null() && v.list_element >= f.size as usize, 115);
-                for k in 0..v.list_count {
-                    // SAFETY: the sender's list element
-                    let element = unsafe { v.list.add(k * v.list_element) };
-                    // SAFETY: the element's member bytes
-                    unsafe { list_append(m, element, f.size as usize) };
+                let sz = f.size as usize;
+                if sz != 0 {
+                    let list = list_mut(m);
+                    for k in 0..v.list_count {
+                        // SAFETY: the sender's list element of `sz` bytes
+                        list.extend_from_slice(unsafe {
+                            std::slice::from_raw_parts(v.list.add(k * v.list_element), sz)
+                        });
+                    }
                 }
             }
             _ => {
@@ -389,6 +398,7 @@ pub unsafe fn ee_gamecpp_mrecord_init(message: *mut c_void, values: *const EeGam
             }
         }
     }
+    m
 }
 
 impl EeGamecppMrValue {
@@ -411,12 +421,6 @@ impl EeGamecppMrValue {
     }
 }
 
-/// `new EEMRecord(kind, {values})` from Rust: the bare record (`EEMRecord(kind)`), then its members in wire order.
-pub fn new_record(kind: u8, values: &[EeGamecppMrValue]) -> P {
-    // SAFETY: the values and their strings alive for the call
-    unsafe { ee_gamecpp_mrecord_new(kind, values.as_ptr(), values.len()) as P }
-}
-
 impl EeGamecppMrValue {
     /// A float value (`EEMRecordValue(double)`).
     pub fn float(x: f32) -> Self {
@@ -437,21 +441,21 @@ pub unsafe fn ee_gamecpp_new_full_options(options: *const EeAppOptionsFields, ma
         i(o.mAllowCustomCivs as i64),
         i(o.mB407 as i64),
         i(o.mCheatCodes as i64),
-        i(o.mDifficulty as c_long as i64),
+        i(o.mDifficulty as i32 as i64),
         i(o.mEpochEnd as i64),
-        i(o.mGameSpeed as c_long as i64),
-        i(o.mLoadType as c_long as i64),
-        i(o.mVariant as c_long as i64),
+        i(o.mGameSpeed as i32 as i64),
+        i(o.mLoadType as i32 as i64),
+        i(o.mVariant as i32 as i64),
         i(o.mLockSpeed as i64),
         i(o.mLockTeams as i64),
-        i(o.mMapSize as c_long as i64),
+        i(o.mMapSize as i32 as i64),
         i(o.mRecordGames as i64),
-        i(o.mResources as c_long as i64),
+        i(o.mResources as i32 as i64),
         i(o.mRevealMap as i64),
         i(o.mEpochStart as i64),
-        i(o.mUnitLimit as c_long as i64),
+        i(o.mUnitLimit as i32 as i64),
         i(o.mVictory as i64),
-        i(o.mWondersForVictory as c_long as i64),
+        i(o.mWondersForVictory as i32 as i64),
         EeGamecppMrValue::string(map_type as P),
     ];
     new_record(EEMessageID::kMessageFullGameOptions as u8, &values) as *mut c_void
@@ -509,126 +513,31 @@ pub unsafe fn ee_screenscpp_ga_record(kind: u32, values: *const EeScreensGaValue
     new_record(kind as u8, &values) as *mut c_void
 }
 
-/// EEMRecord::GetCodecSlots: the header's four slots, the fast selection id, then each wire member (the string's
-/// text, the list's records, the blob's bytes, the record's members).
-///
-/// # Safety
-/// `slots` has room for 32 (`MR_MAX_SLOTS`); `class` is writable.
-pub unsafe fn ee_gamecpp_mrecord_slots(message: *mut c_void, slots: *mut EeNetMsgSlot, class: *mut u32) -> usize {
-    let m = message as P;
-    let c = ee_netmsg_record_class(message_type(m));
-    // SAFETY: the caller's out values
-    let slots = unsafe {
-        *class = c;
-        std::slice::from_raw_parts_mut(slots, MR_MAX_SLOTS)
-    };
-    // SAFETY: the message's header bytes; room for the four slots
-    unsafe {
-        ee_sim::netmsg::ne_records::ee_netmsg_header_slots(
-            (m + crate::lle::nemsg::TYPE_AT) as *mut u8,
-            slots.as_mut_ptr(),
-        )
-    };
-    slots[4] = EeNetMsgSlot { data: fast_id(m), size: 1, count: 0, offset: 0 };
-    let rec = record(m);
-    let mut n = 5;
-    loop {
-        let f = ee_netmsg_record_field(c, n as u32 - 4);
-        if f.kind == EE_NETMSG_RECORD_FIELD_NONE {
-            break;
-        }
-        // SAFETY: an offset inside the record
-        let mut slot = EeNetMsgSlot { data: unsafe { rec.add(f.offset as usize) }, size: f.size, count: 0, offset: 0 };
-        if f.kind == EE_NETMSG_RECORD_FIELD_STRING {
-            // SAFETY: the record's string
-            let (data, size) = c_text(unsafe { ee_base::ustring::ee_uwstring_text(wide_state(string(m))) } as P);
-            slot = EeNetMsgSlot { data, size, count: 0, offset: 0 };
-        } else if f.kind == EE_NETMSG_RECORD_FIELD_LIST || f.kind == EE_NETMSG_RECORD_FIELD_BLOB {
-            let (data, bytes) = list_bytes(m);
-            let bytes = bytes as u32;
-            slot.data = data;
-            slot.size = if f.kind == EE_NETMSG_RECORD_FIELD_LIST { f.size } else { bytes };
-            slot.count = if f.kind == EE_NETMSG_RECORD_FIELD_LIST { bytes / f.size } else { 0 };
-        }
-        slots[n] = slot;
-        n += 1;
-    }
-    n
-}
-
-/// EEMRecord::ImportMessage (and the factory's constructor, `fresh`: the record zeroed first): the codec, then the
-/// string's text and the list's or blob's bytes from where the codec found them.
-///
-/// # Safety
-/// `data` holds the received message (NULL fails the check).
-pub unsafe fn ee_gamecpp_mrecord_import(message: *mut c_void, data: *mut u8, fresh: bool) {
-    let m = message as P;
-    if fresh {
-        // SAFETY: the record's bytes
-        unsafe { std::ptr::write_bytes(record(m), 0, MR_RECORD_BYTES) };
-    }
-    verify(!data.is_null(), 205);
-    list_mut(m).clear();
-    let mut slots = empty_slots();
-    let mut class: u32 = 0;
-    // SAFETY: room for every slot
-    let n = unsafe { ee_gamecpp_mrecord_slots(message, slots.as_mut_ptr(), &mut class) };
-    // SAFETY: the received bytes and the slots
-    unsafe { ee_netmsg_import(class, data, slots.as_mut_ptr(), n) };
-    for i in 5..n {
-        let f = ee_netmsg_record_field(class, i as u32 - 4);
-        // SAFETY: the member's place in the received bytes
-        let from = unsafe { data.add(slots[i].offset as usize) };
-        match f.kind {
-            EE_NETMSG_RECORD_FIELD_STRING => {
-                // SAFETY: the string's received bytes
-                unsafe { ee_base::ustring::ee_uwstring_import(wide_state(string(m)), from) };
-            }
-            EE_NETMSG_RECORD_FIELD_LIST => {
-                // SAFETY: the list's received records
-                unsafe { list_assign(m, from, (slots[i].count * f.size) as usize) };
-            }
-            EE_NETMSG_RECORD_FIELD_BLOB => {
-                // SAFETY: the blob's received bytes
-                unsafe { list_assign(m, from, slots[i].count as usize) };
-            }
-            _ => {}
-        }
-    }
-}
-
 /// GetSendToAllAndWaitMessageID: the type's wait member (false when it has none).
-///
-/// # Safety
-/// `out` is writable.
-pub unsafe fn ee_gamecpp_mrecord_wait_id(message: *const c_void, out: *mut c_ulong) -> bool {
-    let m = message as P;
+pub fn wait_id(m: P, out: &mut u32) -> bool {
     let rules = ee_netmsg_record_rules(message_type(m));
     if rules.wait_field != 0 {
-        // SAFETY: the caller's out value
-        unsafe { *out = get_u32(m, rules.wait_field as u32) as c_ulong };
+        *out = get_u32(m, rules.wait_field as u32);
     }
     rules.wait_field != 0
 }
 
 /// SetSendToAllAndWaitMessageID: the type's wait member, if it has one.
-pub fn ee_gamecpp_mrecord_set_wait_id(message: *mut c_void, id: c_ulong) {
-    let m = message as P;
+pub fn set_wait_id(m: P, id: u32) {
     let rules = ee_netmsg_record_rules(message_type(m));
     if rules.wait_field != 0 {
         let to = field_at(m, rules.wait_field as u32, 4);
         // SAFETY: a 4-byte member of the record
-        unsafe { std::ptr::write_unaligned(to as *mut u32, id as u32) };
+        unsafe { std::ptr::write_unaligned(to as *mut u32, id) };
     }
 }
 
 /// IsResponse: the type's rule (the response's type, this message's and the response's members equal as int32).
-pub fn ee_gamecpp_mrecord_is_response(message: *mut c_void, other: *mut c_void) -> bool {
-    let (m, o) = (message as P, other as P);
+pub fn is_response(m: P, other: P) -> bool {
     let rules = ee_netmsg_record_rules(message_type(m));
     rules.response_type != 0
-        && message_type(o) == rules.response_type
-        && get_u32(m, rules.response_mine as u32) == get_u32(o, rules.response_theirs as u32)
+        && message_type(other) == rules.response_type
+        && get_u32(m, rules.response_mine as u32) == get_u32(other, rules.response_theirs as u32)
 }
 
 #[cfg(test)]

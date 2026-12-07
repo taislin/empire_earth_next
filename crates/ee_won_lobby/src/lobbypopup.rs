@@ -11,8 +11,11 @@
 //! with no decision between them. What the original held by `SmartPtr` (the menu, the subject, Init's two local fonts)
 //! is held by reference through `AddRef`/`Release` ops in the original's order.
 
-use std::cell::Cell;
 use std::ffi::c_void;
+use std::ops::Deref;
+use std::sync::Arc;
+
+use ee_won_gui::handles::SyncCell;
 
 /// The popup kinds.
 #[repr(u32)]
@@ -163,7 +166,7 @@ pub enum EeWonLobbyPopupOp {
 }
 
 /// The resource row of a menu string (LobbyDialogHost.cpp's `PopupString` as it was).
-pub fn string_row(s: isize) -> Option<crate::resource::EeWonLobbyRes> {
+pub(crate) fn string_row(s: isize) -> Option<crate::resource::EeWonLobbyRes> {
     use crate::resource::EeWonLobbyRes as R;
     use EeWonLobbyPopupString as S;
     const T: [(S, R); 25] = [
@@ -204,14 +207,10 @@ fn game_string_op(op: EeWonLobbyPopupOp) -> Option<EeWonLobbyPopupOp> {
     }
 }
 
-/// `string_row` for the drivers: the row, or -1.
-pub fn ee_won_lobbypopup_string_row(s: isize) -> i32 {
-    string_row(s).map_or(-1, |r| r as i32)
-}
-
 /// The inward calls.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum EeWonLobbyPopupCall {
     /// The constructor's body: the menu made, held and added.
     Construct = 1,
@@ -236,29 +235,61 @@ use EeWonLobbyPopupString as S;
 
 /// One options popup's Rust half.
 pub struct EeWonLobbyPopup {
-    popup: *mut c_void,
+    popup: usize,
     host: EeWonLobbyPopupHostFn,
     /// the model's ops answered by its Rust objects (modelobj.rs; the game's), not the host
-    model: Cell<bool>,
+    model: SyncCell<bool>,
     kind: Kind,
     /// `mPopupMenu`.
-    menu: Cell<isize>,
+    menu: SyncCell<isize>,
     /// `mClient`, `mGame` or `mFriend`.
-    subject: Cell<isize>,
+    subject: SyncCell<isize>,
     /// `mRoomSpecFlags` (Client and Friend; the constructor left it unset: 0 here).
-    room_flags: Cell<i32>,
+    room_flags: SyncCell<i32>,
+}
+
+/// Typed shared reference to an options popup object.
+#[derive(Clone)]
+pub struct LobbyPopupRef(Arc<EeWonLobbyPopup>);
+
+impl Deref for LobbyPopupRef {
+    type Target = EeWonLobbyPopup;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl LobbyPopupRef {
+    /// Creates a new options popup object.
+    #[cfg(test)]
+    pub fn new(popup: *mut c_void, kind: Kind, host: EeWonLobbyPopupHostFn) -> Self {
+        Self(Arc::new(EeWonLobbyPopup::new(popup, kind, host)))
+    }
+
+    /// Creates a new options popup object with the model's ops answered by its Rust objects.
+    pub fn new_model(popup: *mut c_void, kind: Kind, host: EeWonLobbyPopupHostFn) -> Self {
+        let p = EeWonLobbyPopup::new(popup, kind, host);
+        p.model.set(true);
+        Self(Arc::new(p))
+    }
+
+    /// Releases the members (reverse member order).
+    #[cfg(test)]
+    pub fn free(&self) {
+        self.0.release_all();
+    }
 }
 
 impl EeWonLobbyPopup {
     pub fn new(popup: *mut c_void, kind: Kind, host: EeWonLobbyPopupHostFn) -> Self {
         Self {
-            popup,
+            popup: popup as usize,
             host,
-            model: Cell::new(false),
+            model: SyncCell::new(false),
             kind,
-            menu: Cell::new(0),
-            subject: Cell::new(0),
-            room_flags: Cell::new(0),
+            menu: SyncCell::new(0),
+            subject: SyncCell::new(0),
+            room_flags: SyncCell::new(0),
         }
     }
 
@@ -291,7 +322,7 @@ impl EeWonLobbyPopup {
             }
         }
         match self.host {
-            Some(f) => f(self.popup, op, a, b, c),
+            Some(f) => f(self.popup as *mut c_void, op, a, b, c),
             None => 0,
         }
     }
@@ -301,7 +332,7 @@ impl EeWonLobbyPopup {
     }
 
     /// A `SmartPtr` member's assignment: nothing for the same pointer, else the old one released, the new one held.
-    fn assign(&self, member: &Cell<isize>, new: isize) {
+    fn assign(&self, member: &SyncCell<isize>, new: isize) {
         let old = member.get();
         if old == new {
             return;
@@ -553,65 +584,12 @@ impl EeWonLobbyPopup {
     }
 }
 
-static POPUPS: ee_won_net::shared::SharedTable<EeWonLobbyPopup> = ee_won_net::shared::SharedTable::new();
-
-fn popup_insert(p: EeWonLobbyPopup) -> *mut EeWonLobbyPopup {
-    let x = std::rc::Rc::new(p);
-    let idx = POPUPS.with(|cell| {
-        let mut g = cell.borrow_mut();
-        if let Some(pos) = g.iter().position(|slot| slot.is_none()) {
-            g[pos] = Some(x);
-            pos + 1
-        } else {
-            g.push(Some(x));
-            g.len()
-        }
-    });
-    idx as *mut EeWonLobbyPopup
-}
-
-/// As `ee_won_lobbypopup_new`, with the model's ops answered by its Rust objects (the game's).
-pub fn ee_won_lobbypopup_new_model(
-    popup: *mut c_void,
-    kind: EeWonLobbyPopupKind,
-    host: EeWonLobbyPopupHostFn,
-) -> *mut EeWonLobbyPopup {
-    let p = EeWonLobbyPopup::new(popup, kind, host);
-    p.model.set(true);
-    popup_insert(p)
-}
-
-pub fn ee_won_lobbypopup_new(
-    popup: *mut c_void,
-    kind: EeWonLobbyPopupKind,
-    host: EeWonLobbyPopupHostFn,
-) -> *mut EeWonLobbyPopup {
-    popup_insert(EeWonLobbyPopup::new(popup, kind, host))
-}
-
-/// Releases the members (reverse member order) and frees the object.
-pub fn ee_won_lobbypopup_free(p: *mut EeWonLobbyPopup) {
-    let id = p as usize;
-    let x = POPUPS.with(|cell| {
-        let mut g = cell.borrow_mut();
-        id.checked_sub(1).and_then(|i| g.get_mut(i).and_then(Option::take))
-    });
-    if let Some(x) = x {
-        x.release_all();
-    }
-}
-
 /// The options popup's layer on its Rust-made Container.
-///
-/// # Safety
-/// `a` a live ComponentEvent for the event.
 fn popup_layer(
-    _me: *mut c_void,
-    obj: *mut c_void,
+    _me: isize,
+    popup: &EeWonLobbyPopup,
     k: ee_won_gui::compobj::EeWonCompCall,
-    a: isize,
-    _b: isize,
-    _c: isize,
+    [a, _b, _c]: [isize; 3],
     done: &mut bool,
 ) -> isize {
     if k != ee_won_gui::compobj::EeWonCompCall::HandleEvent {
@@ -622,48 +600,29 @@ fn popup_layer(
     let r = unsafe {
         *((a as usize + ee_won_gui::compobj::EE_WON_COMP_EVENT_AT) as *const ee_won_gui::compobj::EeWonCompEventRec)
     };
-    ee_won_lobbypopup_call(obj as *const EeWonLobbyPopup, EeWonLobbyPopupCall::RawEvent, a, r.kind as isize, 0);
+    popup.call(EeWonLobbyPopupCall::RawEvent, a, r.kind as isize, 0);
     0
 }
 
 /// The popup's free at its component's end: its layer popped, then its Rust object.
-fn popup_sub_free(c: isize, obj: isize) {
-    ee_won_gui::compkind::pop(c, Some(popup_layer));
-    ee_won_lobbypopup_free(obj as *mut EeWonLobbyPopup);
+fn popup_sub_free(c: isize, popup: Arc<EeWonLobbyPopup>) {
+    ee_won_gui::compkind::pop_arc::<EeWonLobbyPopup>(c);
+    popup.release_all();
 }
 
 /// `new LobbyRustPopup(kind)`: a Rust-made Container with the kind's Rust object over `host`.
-pub fn ee_won_lobbypopup_make(kind: EeWonLobbyPopupKind, host: EeWonLobbyPopupHostFn) -> *mut c_void {
+pub(crate) fn ee_won_lobbypopup_make(kind: EeWonLobbyPopupKind, host: EeWonLobbyPopupHostFn) -> *mut c_void {
     let c = ee_won_gui::compmade::ee_won_comp_made_new(ee_won_gui::compmade::EeWonMadeClass::Container, 0);
-    let p = ee_won_lobbypopup_new_model(c, kind, host);
-    ee_won_gui::compmade::set_sub(c as isize, p as isize, popup_sub_free);
-    ee_won_gui::compkind::push(c as isize, Some(popup_layer), p as isize);
-    ee_won_lobbypopup_call(p, EeWonLobbyPopupCall::Construct, 0, 0, 0);
+    let p = LobbyPopupRef::new_model(c, kind, host);
+    ee_won_gui::compmade::set_sub_arc(c as isize, Arc::clone(&p.0), popup_sub_free);
+    ee_won_gui::compkind::push_arc(c as isize, &p.0, popup_layer);
+    p.call(EeWonLobbyPopupCall::Construct, 0, 0, 0);
     c
 }
 
-/// The options popup's Rust object of the component `c`, NULL for any other component.
-pub fn ee_won_lobbypopup_of(c: *const c_void) -> *mut EeWonLobbyPopup {
-    ee_won_gui::compmade::sub_of(c as isize, popup_sub_free) as *mut EeWonLobbyPopup
-}
-
-/// One inward call (`EeWonLobbyPopupCall`).
-pub fn ee_won_lobbypopup_call(
-    p: *const EeWonLobbyPopup,
-    call: EeWonLobbyPopupCall,
-    a: isize,
-    b: isize,
-    c: isize,
-) -> isize {
-    let id = p as usize;
-    let x = POPUPS.with(|cell| {
-        let g = cell.borrow();
-        id.checked_sub(1).and_then(|i| g.get(i).and_then(|s| s.clone()))
-    });
-    match x {
-        Some(x) => x.call(call, a, b, c),
-        None => 0,
-    }
+/// The options popup's Rust object of the component `c`, `None` for any other component.
+pub(crate) fn ee_won_lobbypopup_of(c: *const c_void) -> Option<LobbyPopupRef> {
+    ee_won_gui::compmade::sub_of_arc::<EeWonLobbyPopup>(c as isize).map(LobbyPopupRef)
 }
 
 #[cfg(test)]

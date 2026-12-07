@@ -13,7 +13,6 @@
 use ee_base::math::um::lrintf;
 
 /// The functor's answers an update reads (all plain getters, read once before it).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeContagionParams {
     /// `GetSpreadTime()`.
@@ -34,7 +33,6 @@ pub const EE_CONTAGION_ALLIES_ONLY: u32 = 2;
 pub const EE_CONTAGION_BLOCKED_BY_IMMUNITY: u32 = 4;
 
 /// The helper's timers (`mTimeSinceLastSpread`, `mTimeSinceLastUpdate`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeContagionState {
     pub since_spread: f32,
@@ -100,7 +98,6 @@ mod capture {
 }
 
 /// One host call.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeContagionCall {
     pub op: EeContagionOp,
@@ -118,7 +115,6 @@ impl EeContagionCall {
 }
 
 /// The host's answer.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeContagionReply {
     pub ok: bool,
@@ -274,7 +270,6 @@ fn spread_units<H: ContagionHost>(h: &mut H, p: &EeContagionParams, elapsed: f32
 
 /// `EECalamity::GetDiscreteUpdates`: the whole periods of `discrete` in the elapsed time (`UMFloatToLong`, stored
 /// unsigned), and the time left (`elapsed -= updates * discrete`, the count converted to a float).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeCalamityDiscrete {
     pub updates: u32,

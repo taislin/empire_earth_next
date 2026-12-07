@@ -9,8 +9,6 @@
 // the constants the game glue (player_game.rs, absent from a test binary) reads
 #![cfg_attr(test, allow(dead_code))]
 
-use std::os::raw::{c_long, c_ulong};
-
 /// CPEV's method ids (TEST ONLY; ee/EECPPlaceCapture.h had them as `kCpev*`).
 pub(crate) mod cpev {
     pub(crate) const WORK_OUT_POPULATION: u32 = 1;
@@ -45,44 +43,44 @@ pub(crate) mod plce {
 }
 
 // the unit classes' values the rules test (ee/EEUnitClassIDs.h, ee/EEUnit.h)
-pub(crate) const AI_KIND_ANTI_TANK: c_ulong = 1;
-pub(crate) const AI_KIND_SPECIAL: c_ulong = 3;
-pub(crate) const AI_KIND_ANTI_AIR: c_ulong = 0xd;
-pub(crate) const AI_KIND_ARTILLERY: c_ulong = 0x10;
-pub(crate) const AI_KIND_SIEGE: c_ulong = 0x14;
-pub(crate) const AI_KIND_HERO: c_ulong = 0x1b;
-pub(crate) const AI_KIND_ANTI_SUB_HELICOPTER: c_ulong = 0x1c;
-pub(crate) const AI_KIND_MECH_ZEUS: c_ulong = 0x1e;
-pub(crate) const CATEGORY_LAND_CITIZEN: c_ulong = 6;
-pub(crate) const CATEGORY_PROJECTILE: c_ulong = 9;
-pub(crate) const CATEGORY_BOMB: c_ulong = 0xb;
-pub(crate) const CATEGORY_MISSILE: c_ulong = 0xc;
-pub(crate) const CATEGORY_HELICOPTER_TRANSPORT: c_ulong = 0x11;
-pub(crate) const CATEGORY_NAVAL_TRANSPORT: c_ulong = 0x12;
-pub(crate) const CATEGORY_NAVAL_CITIZEN: c_ulong = 0x16;
-pub(crate) const CATEGORY_SPACE_TRANSPORT: c_ulong = 0x21;
-pub(crate) const FAMILY_MINES: c_ulong = 0x16;
+pub(crate) const AI_KIND_ANTI_TANK: u32 = 1;
+pub(crate) const AI_KIND_SPECIAL: u32 = 3;
+pub(crate) const AI_KIND_ANTI_AIR: u32 = 0xd;
+pub(crate) const AI_KIND_ARTILLERY: u32 = 0x10;
+pub(crate) const AI_KIND_SIEGE: u32 = 0x14;
+pub(crate) const AI_KIND_HERO: u32 = 0x1b;
+pub(crate) const AI_KIND_ANTI_SUB_HELICOPTER: u32 = 0x1c;
+pub(crate) const AI_KIND_MECH_ZEUS: u32 = 0x1e;
+pub(crate) const CATEGORY_LAND_CITIZEN: u32 = 6;
+pub(crate) const CATEGORY_PROJECTILE: u32 = 9;
+pub(crate) const CATEGORY_BOMB: u32 = 0xb;
+pub(crate) const CATEGORY_MISSILE: u32 = 0xc;
+pub(crate) const CATEGORY_HELICOPTER_TRANSPORT: u32 = 0x11;
+pub(crate) const CATEGORY_NAVAL_TRANSPORT: u32 = 0x12;
+pub(crate) const CATEGORY_NAVAL_CITIZEN: u32 = 0x16;
+pub(crate) const CATEGORY_SPACE_TRANSPORT: u32 = 0x21;
+pub(crate) const FAMILY_MINES: u32 = 0x16;
 pub(crate) const TYPE_DOCK: i32 = 0x24;
 pub(crate) const TYPE_AIRPORT: i32 = 0x42;
-pub(crate) const PL_TYPE_PATH_POINT: c_ulong = 0xdf;
+pub(crate) const PL_TYPE_PATH_POINT: u32 = 0xdf;
 pub(crate) const TYPE_SPACE_DOCK: i32 = 0x2d8;
 pub(crate) const MOVEMENT_AIR: u8 = 1;
 pub(crate) const MOVEMENT_SEA: u8 = 4;
 pub(crate) const MOVEMENT_SPACE: u8 = 8;
 pub(crate) const TERRAIN_CLIFF: i64 = 9;
-pub(crate) const TECH_NONE: c_long = 100000;
+pub(crate) const TECH_NONE: i32 = 100000;
 pub(crate) const GOAL_LOAD_TRANSPORT: u8 = 7;
 pub(crate) const GOAL_UNLOAD_TRANSPORT: u8 = 8;
 pub(crate) const ACTION_IDLE: i64 = 5000;
 pub(crate) const TRIGGER_AT_RENDEZVOUS: i64 = 12011;
-pub(crate) const RESOURCE_FOOD: c_long = 2;
+pub(crate) const RESOURCE_FOOD: i32 = 2;
 pub(crate) const RESOURCE_GOLD: usize = 5;
 pub(crate) const RESOURCE_IRON: usize = 6;
 pub(crate) const CHEAT_COST: i64 = 1;
 pub(crate) const CHEAT_REVEAL: i64 = 2;
 pub(crate) const CHEAT_EPOCHS: i64 = 4;
 pub(crate) const CHEAT_EXTRA: i64 = 8;
-pub(crate) const NEXT_EVENT_UNIT_LOST: c_long = 0;
+pub(crate) const NEXT_EVENT_UNIT_LOST: i32 = 0;
 pub(crate) const MAP_WATERLESS: i64 = 2;
 /// The unit sets the favourites leave out (gUnitSetManager's): air, sea, land, space.
 pub(crate) const SET_AIR: i64 = 0x75;
@@ -93,21 +91,21 @@ pub(crate) const SET_SPACE: i64 = 0x98;
 /// What the favourite screener reads of a class.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct FavoriteClass {
-    pub epoch: c_long,
+    pub epoch: i32,
     pub max_velocity: f32,
-    pub attack: c_long,
-    pub category: c_ulong,
+    pub attack: i32,
+    pub category: u32,
     pub domains: u8,
-    pub ai_kind: c_ulong,
+    pub ai_kind: u32,
     pub calamity_powers: bool,
     pub conversion_rate: f32,
     pub priest: bool,
-    pub ammo_type: c_long,
+    pub ammo_type: i32,
     pub medic: bool,
     pub transport: bool,
-    pub family: c_ulong,
+    pub family: u32,
     pub flies_over: bool,
-    pub unit_type: c_ulong,
+    pub unit_type: u32,
 }
 
 /// The domain a class's favourite test is (`mDomains`: air before sea before space, else land).
@@ -132,7 +130,7 @@ pub(crate) fn domain(c: &FavoriteClass) -> Domain {
 }
 
 /// `Screen`'s first test: a moving, attacking non-citizen within the epoch span.
-pub(crate) fn screen_class(c: &FavoriteClass, epoch: c_long, span: c_long) -> bool {
+pub(crate) fn screen_class(c: &FavoriteClass, epoch: i32, span: i32) -> bool {
     c.epoch <= epoch
         && epoch.wrapping_sub(c.epoch) <= span
         && c.max_velocity != 0.0
@@ -209,7 +207,7 @@ pub(crate) fn is_favorite(c: &FavoriteClass, d: Domain, mut in_set: impl FnMut(i
 }
 
 /// A unit `GetHeroCount`'s class walk counts: complex, alive, no projectile, bomb, missile or path point.
-pub(crate) fn hero_walk_counts(complex: bool, hit_points: c_long, category: c_ulong, unit_type: c_ulong) -> bool {
+pub(crate) fn hero_walk_counts(complex: bool, hit_points: i32, category: u32, unit_type: u32) -> bool {
     complex
         && hit_points > 0
         && category != CATEGORY_PROJECTILE
@@ -220,7 +218,7 @@ pub(crate) fn hero_walk_counts(complex: bool, hit_points: c_long, category: c_ul
 
 /// What a payment buys (`Pay`'s spending trace): 4 an epoch, 0 a citizen, 5 a fishing boat, 2 a building, 1 an
 /// attack or defense unit, 7 another unit, 3 none (no class).
-pub(crate) fn pay_kind(epoch: bool, class: Option<(c_ulong, bool, bool)>) -> c_long {
+pub(crate) fn pay_kind(epoch: bool, class: Option<(u32, bool, bool)>) -> i32 {
     if epoch {
         return 4;
     }
@@ -243,10 +241,10 @@ pub(crate) fn pay_kind(epoch: bool, class: Option<(c_ulong, bool, bool)>) -> c_l
 /// and unable to move on cliffs (`can_move` asked last, as the original's `&&` chain).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn stranded(
-    tile_x: c_long,
+    tile_x: i32,
     complex: bool,
     terrain: Option<i64>,
-    unit_type: c_ulong,
+    unit_type: u32,
     domains: u8,
     projectile: bool,
     can_move: impl FnOnce() -> bool,
@@ -261,12 +259,12 @@ pub(crate) fn stranded(
 }
 
 /// `ChooseCivilization`'s CPEV note: the civilization file's name hashed `h * 31 + c` in an `unsigned long`.
-pub(crate) fn civ_hash(name: &[u8]) -> c_ulong {
-    name.iter().fold(0 as c_ulong, |h, &c| h.wrapping_mul(31).wrapping_add(c as c_ulong))
+pub(crate) fn civ_hash(name: &[u8]) -> u32 {
+    name.iter().fold(0 as u32, |h, &c| h.wrapping_mul(31).wrapping_add(c as u32))
 }
 
 /// `EECPUnitTileDistanceLess`: the squared tile distance from `from` (`long` arithmetic).
-pub(crate) fn tile_distance(from: (c_long, c_long), to: (c_long, c_long)) -> c_long {
+pub(crate) fn tile_distance(from: (i32, i32), to: (i32, i32)) -> i32 {
     let dx = from.0.wrapping_sub(to.0);
     let dy = from.1.wrapping_sub(to.1);
     dx.wrapping_mul(dx).wrapping_add(dy.wrapping_mul(dy))

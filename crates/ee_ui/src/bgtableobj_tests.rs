@@ -22,7 +22,7 @@ unsafe fn dispatch(_target: *const c_void, call: u32, a: isize, _b: isize, _f: *
             ee_ui_bgtable_delete_all(h);
             0
         }
-        4 => ee_ui_bgtable_at(a as c_ulong) as isize,
+        4 => ee_ui_bgtable_at(a as u32) as isize,
         _ => ee_ui_bgtable_count() as isize,
     }
 }
@@ -42,7 +42,7 @@ fn golden_replays() {
 #[test]
 fn an_empty_entry_is_the_constructors() {
     let e = empty();
-    assert_eq!((e.mID, e.mBackgroundID, e.mFormID, e.mDrawPriority), (-1, c_ulong::MAX, c_ulong::MAX, 1));
+    assert_eq!((e.mID, e.mBackgroundID, e.mFormID, e.mDrawPriority), (-1, u32::MAX, u32::MAX, 1));
     assert_eq!((e.mOpacity, e.mTileWidthPercent, e.mTileHeightPercent), (1.0, 1.0, 1.0));
     assert!(!e.mVisible && e.mBackgroundType == BITMAP);
 }

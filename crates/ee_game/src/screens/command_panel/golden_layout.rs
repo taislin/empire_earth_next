@@ -14,8 +14,8 @@ fn after<'a>(t: &'a [&'a str], key: &str, count: usize) -> &'a [&'a str] {
     let i = t.iter().position(|&s| s == key).unwrap_or_else(|| panic!("no {key}"));
     &t[i + 1..i + 1 + count]
 }
-fn l(s: &str) -> c_long {
-    s.parse::<i64>().unwrap() as c_long
+fn l(s: &str) -> i32 {
+    s.parse::<i64>().unwrap() as i32
 }
 
 #[test]
@@ -32,17 +32,17 @@ fn replays_the_cpp_golden() {
         let flag = |key: &str| one(key) == "1";
         let jit: Vec<&str> = one("jit").split('/').collect();
         let observer = flag("observer");
-        let category: c_ulong = one("category").parse().unwrap();
-        let unit_type: c_ulong = one("type").parse().unwrap();
+        let category: u32 = one("category").parse().unwrap();
+        let unit_type: u32 = one("type").parse().unwrap();
         let rally_point = (flag("land") && flag("rally"))
             || ((category == 0x15 || category == 0x20) && one("air") != "0")
             || unit_type == 0x2ed;
-        let mut commands = [0 as c_ulong; 9];
+        let mut commands = [0_u32; 9];
         for (k, c) in after(&t, "commands", 9).iter().enumerate() {
             commands[k] = c.parse().unwrap();
         }
-        let positions: Vec<c_long> = after(&t, "positions", 11).iter().map(|s| l(s)).collect();
-        let mut trade_positions = [0 as c_long; 8];
+        let positions: Vec<i32> = after(&t, "positions", 11).iter().map(|s| l(s)).collect();
+        let mut trade_positions = [0_i32; 8];
         trade_positions.copy_from_slice(&positions[3..11]);
         let view = EeScreensPanelView {
             unit: !flag("none"),

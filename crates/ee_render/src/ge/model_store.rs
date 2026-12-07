@@ -6,8 +6,6 @@
 //! The lists keep the reader's shape: a model the reader refused has no counts and stores nothing, and a material's
 //! values come in the order the C++ sets them.
 
-use std::ffi::c_long;
-
 use ee_base::math::types::{Ge3DPoint, GeVector};
 
 /// The polygon, vertex, tag point, material, frame, sub-model and LOD counts (`GEModel`'s members).
@@ -69,7 +67,7 @@ pub struct CemFrame {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CemModel {
     /// The model's result (`kErrorOK` = 0).
-    pub result: c_long,
+    pub result: i32,
     /// The counts the model's arrays are allocated with (`AllocateInternalData`); none for a refused model.
     pub counts: Option<Counts>,
     pub name: Vec<u8>,

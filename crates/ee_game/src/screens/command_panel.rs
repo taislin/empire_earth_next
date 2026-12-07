@@ -7,8 +7,6 @@
 //! The C++ keeps the buttons, the selected group, the tech nodes, the strings and every call into the simulation;
 //! it hands over what the tests read (per selected unit only what the button's test needs) and applies the answer.
 
-use core::ffi::{c_long, c_ulong};
-
 /// A command button that is always available.
 pub const EE_SCREENS_BUTTON_ALWAYS: u32 = 0;
 /// Go fanatic (0x28): a selected unit in unit set 0x2f that is not cloaked.
@@ -25,10 +23,10 @@ pub const EE_SCREENS_BUTTON_PRODUCE: u32 = 5;
 pub const EE_SCREENS_BUTTON_POWER: u32 = 6;
 
 /// The teleporter (`kUnitTypeTeleporter`): its unload costs power.
-const TELEPORTER: c_ulong = 0x313;
+const TELEPORTER: u32 = 0x313;
 
 /// The test a command button's availability takes.
-pub fn command_test(button: c_ulong) -> u32 {
+pub fn command_test(button: u32) -> u32 {
     match button {
         0x28 => EE_SCREENS_BUTTON_FANATIC,
         2 => EE_SCREENS_BUTTON_UNLOAD,
@@ -39,12 +37,12 @@ pub fn command_test(button: c_ulong) -> u32 {
 }
 
 /// Whether a technology button is a calamity's (`mKind` 5 with a calamity): its cost then decides the test.
-pub fn tech_is_calamity(kind: c_long, calamity: c_ulong) -> bool {
+pub fn tech_is_calamity(kind: i32, calamity: u32) -> bool {
     kind == 5 && calamity != 0
 }
 
 /// A technology button's test: a calamity with a cost by the selected units' power, anything else `CanProduce`.
-pub fn tech_test(calamity: bool, cost: c_long) -> u32 {
+pub fn tech_test(calamity: bool, cost: i32) -> u32 {
     if calamity && cost != 0 {
         EE_SCREENS_BUTTON_POWER
     } else {
@@ -53,12 +51,11 @@ pub fn tech_test(calamity: bool, cost: c_long) -> u32 {
 }
 
 /// What a button's test reads of one selected unit (`present` false: the group's entry is empty).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensButtonUnit {
     pub present: bool,
-    pub unit_type: c_ulong,
-    pub power: c_long,
+    pub unit_type: u32,
+    pub power: i32,
     /// The fanatic test: in unit set 0x2f, cloaked.
     pub in_set: bool,
     pub cloaked: bool,
@@ -67,7 +64,6 @@ pub struct EeScreensButtonUnit {
 }
 
 /// What a button's test reads besides the units.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensButtonFacts {
     /// The player has a selected group (else no unit test passes).
@@ -75,11 +71,11 @@ pub struct EeScreensButtonFacts {
     pub affordable: bool,
     pub can_produce: bool,
     /// `gGameResources`, the game clock and the deathmatch JIT delay (seconds: `kWorldDeathmatchJitManufacturingDelay`).
-    pub game_resources: c_long,
+    pub game_resources: i32,
     pub clock: f32,
-    pub jit_delay: c_ulong,
-    pub unload_cost: c_long,
-    pub calamity_cost: c_long,
+    pub jit_delay: u32,
+    pub unload_cost: i32,
+    pub calamity_cost: i32,
 }
 
 /// Whether the button is available under its test (the original's "found" loops: any unit that passes).
@@ -91,7 +87,7 @@ pub fn available(test: u32, facts: &EeScreensButtonFacts, units: &[EeScreensButt
         EE_SCREENS_BUTTON_TRADE => facts.affordable,
         // `gGameResources == 4 && clock < (float)(long)(delay * 1000)`: unavailable
         EE_SCREENS_BUTTON_JIT => {
-            let delay = facts.jit_delay.wrapping_mul(1000) as c_long as f32;
+            let delay = facts.jit_delay.wrapping_mul(1000) as i32 as f32;
             !(facts.game_resources == 4 && facts.clock < delay)
         }
         EE_SCREENS_BUTTON_PRODUCE => facts.can_produce,
@@ -112,8 +108,8 @@ pub const EE_SCREENS_BUTTON_ICON_PRESSED: u32 = 2;
 /// past the three draws none, which is the pressed one only when there is none).
 pub fn icon(
     has_object: bool,
-    button: c_ulong,
-    state: c_ulong,
+    button: u32,
+    state: u32,
     normal_is_pressed: bool,
     focused_is_pressed: bool,
     pressed_is_none: bool,
@@ -135,17 +131,16 @@ pub fn icon(
 }
 
 /// The first string of a command button's tooltip (`IDS_ACTION_BUTTON_HELP_FIRST` + the button).
-pub fn command_help_string(button: c_ulong) -> c_long {
-    (button as c_long).wrapping_add(6001)
+pub fn command_help_string(button: u32) -> i32 {
+    (button as i32).wrapping_add(6001)
 }
 
 /// Whether a command's tooltip adds the selected priest's conversion cost (the flares, 0x14 and 0x23).
-pub fn command_help_priest(button: c_ulong) -> bool {
+pub fn command_help_priest(button: u32) -> bool {
     button == 0x14 || button == 0x23
 }
 
 /// A technology button's tooltip: where the name comes from, the cost, the population cost, the unit's name.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensTechHelp {
     /// 0 the class's name string, 1 the player's upgrade name, 2 the node's name string.
@@ -163,13 +158,13 @@ pub struct EeScreensTechHelp {
 pub fn tech_help(
     has_class: bool,
     upgrade_named: bool,
-    population: c_long,
-    kind: c_long,
-    calamity_cost: c_long,
+    population: i32,
+    kind: i32,
+    calamity_cost: i32,
     makes_unit: bool,
-    name_id: c_long,
+    name_id: i32,
 ) -> EeScreensTechHelp {
-    let count = if has_class { population as c_ulong } else { 0 };
+    let count = if has_class { population as u32 } else { 0 };
     EeScreensTechHelp {
         name: if !has_class {
             2
@@ -186,16 +181,15 @@ pub fn tech_help(
 
 /// A targeting mode a command starts (`Command`): the main game form's UI state, and for the attack ground and
 /// rally commands the cursor locked to a pointer first. The form then shows its cancel button and refreshes.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensCommandMode {
-    pub ui_state: c_long,
+    pub ui_state: i32,
     pub lock_cursor: bool,
-    pub pointer: c_ulong,
+    pub pointer: u32,
 }
 
 /// The targeting mode of command `button`, if it starts one.
-pub fn command_mode(button: c_ulong) -> Option<EeScreensCommandMode> {
+pub fn command_mode(button: u32) -> Option<EeScreensCommandMode> {
     let mode = |ui_state| EeScreensCommandMode { ui_state, lock_cursor: false, pointer: 0 };
     let locked = |ui_state, pointer| EeScreensCommandMode { ui_state, lock_cursor: true, pointer };
     Some(match button {
@@ -217,7 +211,6 @@ pub fn command_mode(button: c_ulong) -> Option<EeScreensCommandMode> {
 /// What `EEUIFMGMainGroup::ShowCommands` reads before it lays the panel out: whether it shows at all (a built,
 /// living, commandable complex unit of the local human, non-observing player, no targeting mode on) and what the
 /// mode's buttons need.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensPanelView {
     pub unit: bool,
@@ -231,27 +224,26 @@ pub struct EeScreensPanelView {
     pub player: bool,
     pub human: bool,
     /// The main group's mode: 1 and 3 the commands, 2 and 3 the research, 2 the stop button, 4 the market.
-    pub mode: c_long,
+    pub mode: i32,
     /// The fanaticism power and a fanatic-capable unit; the just-in-time power and a rally point; its state.
     pub fanatic: bool,
     pub jit: bool,
     pub jit_on: bool,
     /// The button objects' positions: go fanatic (0x28), JIT on and off (0x29, 0x2a), the eight trades.
-    pub fanatic_position: c_long,
-    pub jit_positions: [c_long; 2],
-    pub trade_positions: [c_long; 8],
+    pub fanatic_position: i32,
+    pub jit_positions: [i32; 2],
+    pub trade_positions: [i32; 8],
     /// The class's nine command slots.
-    pub commands: [c_ulong; 9],
+    pub commands: [u32; 9],
 }
 
 /// One research technology of the class: its button object's position and id, its node's kind, and whether it is
 /// shown (a position in 0..10000, available, allowed or already queued).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensPanelResearch {
-    pub position: c_long,
-    pub command: c_long,
-    pub kind: c_long,
+    pub position: i32,
+    pub command: i32,
+    pub kind: i32,
     pub eligible: bool,
 }
 
@@ -263,18 +255,17 @@ pub const EE_SCREENS_PANEL_TECH: u32 = 1;
 pub const EE_SCREENS_PANEL_STOP: u32 = 2;
 
 /// One button the panel shows, in the order the original shows them.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensPanelButton {
     pub kind: u32,
-    pub button: c_ulong,
+    pub button: u32,
     pub research: u32,
-    pub control: c_ulong,
+    pub control: u32,
 }
 
 /// The first command slot control (`kMainGameActionButton1`) and the first research control.
-const ACTION_BUTTON: c_ulong = 0x4e;
-const RESEARCH_BUTTON: c_ulong = 0x6e;
+const ACTION_BUTTON: u32 = 0x4e;
+const RESEARCH_BUTTON: u32 = 0x6e;
 
 /// The panel's gate but for the player's `IsHuman` (the original asks it last).
 pub fn panel_gate(v: &EeScreensPanelView) -> bool {
@@ -294,33 +285,33 @@ pub fn panel_buttons(v: &EeScreensPanelView, research: &[EeScreensPanelResearch]
     if !panel_shown(v) {
         return out;
     }
-    let command = |button: c_ulong, control: c_ulong| EeScreensPanelButton {
+    let command = |button: u32, control: u32| EeScreensPanelButton {
         kind: EE_SCREENS_PANEL_COMMAND,
         button,
         research: 0,
         control,
     };
-    let free = |c: c_ulong| !(2..0x32).contains(&c);
-    let mut free_slot: c_long = -1;
+    let free = |c: u32| !(2..0x32).contains(&c);
+    let mut free_slot: i32 = -1;
     match v.mode {
         4 => {
             for (j, &position) in v.trade_positions.iter().enumerate() {
-                out.push(command(0x5dc + j as c_ulong, (position as c_ulong).wrapping_add(RESEARCH_BUTTON)));
+                out.push(command(0x5dc + j as u32, (position as u32).wrapping_add(RESEARCH_BUTTON)));
             }
         }
         1 | 3 => {
             if v.fanatic {
-                out.push(command(0x28, (v.fanatic_position as c_ulong).wrapping_add(RESEARCH_BUTTON)));
+                out.push(command(0x28, (v.fanatic_position as u32).wrapping_add(RESEARCH_BUTTON)));
             }
             if v.jit {
                 let (button, position) = if v.jit_on { (0x29, v.jit_positions[0]) } else { (0x2a, v.jit_positions[1]) };
-                out.push(command(button, (position as c_ulong).wrapping_add(RESEARCH_BUTTON)));
+                out.push(command(button, (position as u32).wrapping_add(RESEARCH_BUTTON)));
             }
             for (k, &c) in v.commands.iter().enumerate() {
                 if !free(c) {
-                    out.push(command(c, k as c_ulong + ACTION_BUTTON));
+                    out.push(command(c, k as u32 + ACTION_BUTTON));
                 } else if free_slot < 0 {
-                    free_slot = k as c_long;
+                    free_slot = k as i32;
                 }
             }
         }
@@ -340,10 +331,10 @@ pub fn panel_buttons(v: &EeScreensPanelView, research: &[EeScreensPanelResearch]
             let index = if r.position < 0 || r.position > 0x5f { 0x5f } else { r.position };
             if r.command < 0x32 && r.kind == 3 {
                 // `for (unsigned long n = theFreeSlot; ...)`: a slot of -1 searches nothing
-                let mut n = free_slot as c_ulong;
+                let mut n = free_slot as u32;
                 while n < 9 {
                     if free(v.commands[n as usize]) {
-                        out.push(command(r.command as c_ulong, n + ACTION_BUTTON));
+                        out.push(command(r.command as u32, n + ACTION_BUTTON));
                         free_slot += 1;
                         break;
                     }
@@ -354,7 +345,7 @@ pub fn panel_buttons(v: &EeScreensPanelView, research: &[EeScreensPanelResearch]
                     kind: EE_SCREENS_PANEL_TECH,
                     button: 0,
                     research: m as u32,
-                    control: index as c_ulong + RESEARCH_BUTTON,
+                    control: index as u32 + RESEARCH_BUTTON,
                 });
             }
         }
@@ -397,7 +388,7 @@ mod tests {
     }
 
     impl EeScreensButtonUnit {
-        fn with_type(self, unit_type: c_ulong) -> Self {
+        fn with_type(self, unit_type: u32) -> Self {
             EeScreensButtonUnit { unit_type, ..self }
         }
     }

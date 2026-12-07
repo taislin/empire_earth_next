@@ -46,7 +46,7 @@ pub use crate::units::physics_save::EeUnitsPhysicsSaved;
 pub use crate::units::player_civ::{EeCivUpgradeList, EeGameCivFields};
 pub use crate::units::player_kind::EeUnitsPlayerKind;
 pub use crate::units::player_objects::{EeRtsUnitBucket, EeUnitsPlayerNames, EeUnitsPlayerObjects};
-pub use crate::world::map_fields::{EeMapObjects, EeUnitsMapFields, EeUnitsRtsMapFields};
+pub use crate::world::map_fields::{EeUnitsMapFields, EeUnitsRtsMapFields};
 pub use crate::world::player_fields::{EeUnitsPlayerFields, EeUnitsPlayerSaved, EeUnitsRtsPlayerFields};
 pub use crate::world::stats_fields::{EeUnitsUnitClassUpgradeFields, EeUnitsUnitClassUpgradeLinks};
 pub use crate::world::unit_class_fields::{EeUnitsUnitClassFields, EeUnitsUnitClassLinks};
@@ -112,7 +112,6 @@ pub use crate::units::kinds::{
 // - [`EeEnvironmentFields`]: the weather manager's numbers and its storms (a Rust vector, gamecpp weather.rs).
 
 use crate::world::cxx as x;
-use core::ffi::{c_long, c_ulong};
 use ee_base::math::types as m;
 
 /// `RTSWorld`'s plain members, their C++ names and types (ee/EEWorld.h; was +0x74..+0xd8 of the original).
@@ -129,11 +128,11 @@ pub struct EeRtsWorldFields {
     pub mGameSpeed: f32,
     pub mCameraYaw: f32,
     pub mCameraPitch: f32,
-    pub mNumPlayers: c_ulong,
+    pub mNumPlayers: u32,
     /// 800 (EEPWorldHelper's "ThePopulationLimit")
-    pub mPopulationLimit: c_long,
+    pub mPopulationLimit: i32,
     /// the limit split among the active players (`UpdatePlayerPopulationLimit`)
-    pub mPlayerPopulationLimit: c_long,
+    pub mPlayerPopulationLimit: i32,
     /// the camera (`SetCameraTransformation`; the original's +0x1c)
     pub mTransformation: m::GeTransformation,
     /// the camera's line of sight (the original's +0x5c)
@@ -156,27 +155,27 @@ pub struct EeWorldFields {
     /// the saved calamities (its +0xc is the contagion manager)
     pub mCalamityHelper: *mut x::EeCxxCalamityHelper,
     /// all 1
-    pub mUB30: [c_long; 10],
+    pub mUB30: [i32; 10],
     /// 2
-    pub mUB58: c_long,
+    pub mUB58: i32,
     /// "HerdIDCounter"
     pub mHerdIDCounter: u16,
     /// "TownIDCounter"
-    pub mTownIDCounter: c_long,
+    pub mTownIDCounter: i32,
     pub mSavedGameSpeed: f32,
     /// "TheTimeOfDay"
     pub mTimeOfDay: f32,
     pub mWindYaw: f32,
     /// 15
-    pub mCollisionDetectionFlags: c_long,
-    pub mUB80: c_long,
+    pub mCollisionDetectionFlags: i32,
+    pub mUB80: i32,
     /// the local player's index
-    pub mCurrentPlayer: c_long,
+    pub mCurrentPlayer: i32,
     /// "TheNumberOfWondersToWin" (1)
-    pub mNumberOfWondersToWin: c_ulong,
+    pub mNumberOfWondersToWin: u32,
     /// 3
-    pub mMaxPlayers: c_long,
-    pub mStartTime: c_long,
+    pub mMaxPlayers: i32,
+    pub mStartTime: i32,
     pub mLagStatus: u16,
     /// "TheVictoryEnabled"
     pub mVictoryEnabled: bool,
@@ -228,13 +227,13 @@ pub struct EeGameStateFields {
     pub mTimeOfDay: f32,
     /// `Init`: 1.0
     pub mGameSpeed: f32,
-    pub mLocalPlayer: c_long,
-    pub mRandomSeed: c_long,
-    pub mMajorVersion: c_long,
-    pub mMinorVersion: c_ulong,
+    pub mLocalPlayer: i32,
+    pub mRandomSeed: i32,
+    pub mMajorVersion: i32,
+    pub mMinorVersion: u32,
     /// `Init`: 3; `Create`: 0
-    pub mNumPlayersMade: c_long,
-    pub mTownIDCounter: c_long,
+    pub mNumPlayersMade: i32,
+    pub mTownIDCounter: i32,
     pub mHerdIDCounter: i16,
     /// EEPWorldHelper::Restore copies its signed char byte for byte
     pub mC4FA: i8,
@@ -317,7 +316,7 @@ pub struct EeClientFields {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EeEnvironmentFields {
-    pub mState: c_long,
+    pub mState: i32,
     pub mWind: f32,
     pub mWindTarget: f32,
     pub mWindRate: f32,
@@ -325,12 +324,12 @@ pub struct EeEnvironmentFields {
     pub mF40: f32,
     /// 0.75
     pub mF44: f32,
-    pub mNextStep: c_ulong,
+    pub mNextStep: u32,
     /// 3
-    pub mMaxStorms: c_long,
-    pub mL50: c_ulong,
+    pub mMaxStorms: i32,
+    pub mL50: u32,
     /// 5000
-    pub mInterval: c_long,
+    pub mInterval: i32,
     pub mIsEnabled: bool,
     /// the storm colours (`gStormColor` on a reset; Load and Save: the colour's own)
     pub mC18: m::GeColor,
@@ -343,24 +342,102 @@ pub struct EeEnvironmentFields {
 impl Default for EeGameStateFields {
     /// All zero (no objects made).
     fn default() -> Self {
-        // SAFETY: integers, floats, bools and raw pointers only: all zero bits are valid
-        unsafe { core::mem::zeroed() }
+        Self {
+            mMap: core::ptr::null_mut(),
+            mScenarioManager: core::ptr::null_mut(),
+            mEnvironmentManager: core::ptr::null_mut(),
+            mEffectManager: core::ptr::null_mut(),
+            mCalamityHelper: core::ptr::null_mut(),
+            mZoom: 0.0,
+            mTimeOfDay: 0.0,
+            mGameSpeed: 0.0,
+            mLocalPlayer: 0,
+            mRandomSeed: 0,
+            mMajorVersion: 0,
+            mMinorVersion: 0,
+            mNumPlayersMade: 0,
+            mTownIDCounter: 0,
+            mHerdIDCounter: 0,
+            mC4FA: 0,
+            mB4FB: false,
+            mIsLoadedGame: false,
+            mInScenarioEditor: false,
+            mTeamsLocked: false,
+            mUnitImprovementsAllowed: false,
+            mUsingCarbon: false,
+            mB501: false,
+            mRevealMap: false,
+            mMapCenter: m::Ge3DPoint::default(),
+            mLock: core::ptr::null_mut(),
+        }
     }
 }
 
 impl Default for EeRtsWorldFields {
     /// All zero (no players, no map, no lock).
     fn default() -> Self {
-        // SAFETY: integers, floats and raw pointers only: all zero bits are valid
-        unsafe { core::mem::zeroed() }
+        Self {
+            mPlayers: [core::ptr::null_mut(); 17],
+            mLock: core::ptr::null_mut(),
+            mMap: core::ptr::null_mut(),
+            mGameSpeed: 0.0,
+            mCameraYaw: 0.0,
+            mCameraPitch: 0.0,
+            mNumPlayers: 0,
+            mPopulationLimit: 0,
+            mPlayerPopulationLimit: 0,
+            mTransformation: m::GeTransformation::default(),
+            mLine: m::Ge3DLine::default(),
+        }
     }
 }
 
 impl Default for EeWorldFields {
     /// All zero (no managers, every flag false).
     fn default() -> Self {
-        // SAFETY: integers, floats, bools and raw pointers only: all zero bits are valid
-        unsafe { core::mem::zeroed() }
+        Self {
+            mGhostUnitsLock: core::ptr::null_mut(),
+            mEffectManager: core::ptr::null_mut(),
+            mInfluenceTable: core::ptr::null_mut(),
+            mScenarioManager: core::ptr::null_mut(),
+            mEnvironmentManager: core::ptr::null_mut(),
+            mCalamityHelper: core::ptr::null_mut(),
+            mUB30: [0; 10],
+            mUB58: 0,
+            mHerdIDCounter: 0,
+            mTownIDCounter: 0,
+            mSavedGameSpeed: 0.0,
+            mTimeOfDay: 0.0,
+            mWindYaw: 0.0,
+            mCollisionDetectionFlags: 0,
+            mUB80: 0,
+            mCurrentPlayer: 0,
+            mNumberOfWondersToWin: 0,
+            mMaxPlayers: 0,
+            mStartTime: 0,
+            mLagStatus: 0,
+            mVictoryEnabled: false,
+            mGameScreenActive: false,
+            mLoadingSavedGame: false,
+            mClearing: false,
+            mCheatsEnabled: false,
+            mUnitImprovementsAllowed: false,
+            mShowCollisionSpheres: false,
+            mBB9D: false,
+            mExecutingLocalSelection: false,
+            mTeamsLocked: false,
+            mInCinematic: false,
+            mMediaLoaded: false,
+            mUserPaused: false,
+            mLoadingPlayerMedia: false,
+            mUsingCarbon: false,
+            mU928: m::GeVector::default(),
+            mU934: m::GeVector::default(),
+            mU940: m::GeTransformation::default(),
+            mMoonDirection: m::GeVector::default(),
+            mSunDirection: m::GeVector::default(),
+            mWindDirection: m::GeVector::default(),
+        }
     }
 }
 
@@ -373,7 +450,7 @@ mod tests {
         // the pointers first, then the 32-bit members (as the C++ compiles them on Windows: `long` is 32-bit)
         assert_eq!(std::mem::offset_of!(EeRtsWorldFields, mLock), 17 * std::mem::size_of::<usize>());
         assert_eq!(std::mem::offset_of!(EeWorldFields, mUB30), 6 * std::mem::size_of::<usize>());
-        let l = std::mem::size_of::<c_long>();
+        let l = std::mem::size_of::<i32>();
         assert_eq!(std::mem::offset_of!(EeWorldFields, mUB58), 6 * std::mem::size_of::<usize>() + 10 * l);
     }
 }

@@ -11,7 +11,6 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
 
 use std::ffi::c_void;
-use std::os::raw::{c_long, c_ulong};
 
 use ee_base::math::types::{Ge3DLine, Ge3DPoint, GeTransformation};
 use ee_render::ge::tmobj::EeGeTerrainMesh;
@@ -31,7 +30,6 @@ use ee_render::gfx::ffi_manager::{
 };
 use ee_render::gfx::goal_markers::EeGfxGoalHost;
 use ee_render::gfx::raster::EeGfxModel;
-use ee_sim::world::unit_fields::EeUnitsComplexUnitFields;
 
 use super::effect_host::{
     ee_gamecpp_fx_animation_sound, ee_gamecpp_fx_capture, ee_gamecpp_fx_confirm_goal, ee_gamecpp_fx_damaged_tick,
@@ -54,75 +52,82 @@ use super::{cptr, h, hd, hf, hp, O, P};
 
 // ---- the effects' world (ee_gfx effect_obj.rs EeGfxEffectWorld)
 
-extern "C" fn unit_reference(u: u64) {
+fn unit_reference(u: u64) {
     super::unit_reference(u as P);
 }
-extern "C" fn unit_release(u: u64) {
+fn unit_release(u: u64) {
     super::unit_dereference(u as P);
 }
-extern "C" fn unit_by_id(id: u32) -> u64 {
+fn unit_by_id(id: u32) -> u64 {
     crate::gamecpp::gameops_direct::world_unit(0, &[id as i64], &[]) as u64
 }
-extern "C" fn graphic_effect_reference(e: u64) {
+fn graphic_effect_reference(e: u64) {
     h(O::FwGeffRef, e as P, &[]);
 }
-extern "C" fn graphic_effect_release(e: u64) {
+fn graphic_effect_release(e: u64) {
     h(O::FwGeffDeref, e as P, &[]);
 }
-extern "C" fn graphic_effect_load(e: u64, on_demand: bool) {
+fn graphic_effect_load(e: u64, on_demand: bool) {
     h(O::FwGeffLoad, e as P, &[on_demand as i64]);
 }
-extern "C" fn graphic_effect_unload(e: u64) {
+fn graphic_effect_unload(e: u64) {
     h(O::FwGeffUnload, e as P, &[]);
 }
-extern "C" fn graphic_effect_media(e: u64) -> u64 {
+fn graphic_effect_media(e: u64) -> u64 {
     h(O::FwGeffMedia, e as P, &[]) as u64
 }
-extern "C" fn graphic_effect_by_id(id: u32) -> u64 {
+fn graphic_effect_by_id(id: u32) -> u64 {
     h(O::FwGeffGet, 0, &[id as i64]) as u64
 }
-extern "C" fn graphic_effect_count() -> u32 {
+fn graphic_effect_count() -> u32 {
     h(O::FwGeffCount, 0, &[]) as u32
 }
-extern "C" fn model_reference(m: u64) {
+fn model_reference(m: u64) {
     h(O::FxModelReference, m as P, &[]);
 }
-extern "C" fn model_release(m: u64) {
+fn model_release(m: u64) {
     h(O::FwModelDeref, m as P, &[]);
 }
-extern "C" fn media_load(o: u64) -> i32 {
+fn media_load(o: u64) -> i32 {
     h(O::FwMediaLoad, o as P, &[]) as i32
 }
-extern "C" fn media_unload(o: u64) {
+fn media_unload(o: u64) {
     h(O::FwMediaUnload, o as P, &[]);
 }
-extern "C" fn unit_damaged(u: u64) {
-    let r = crate::gamecpp::records::un(u as P);
-    ee_sim::units::cls_status_host::ee_units_st_unit_damaged(r.mUnitClass as u64, r.mComplexUnit as u64);
+fn unit_damaged(u: u64) {
+    let (cls, cx) = super::records::with_units(|units| {
+        let unit = units.get_by_handle(u).expect("live unit");
+        (
+            crate::gamecpp::records::class_handle(unit.unit.mUnitClass) as u64,
+            units.handle_of_opt(unit.unit.mComplexUnit),
+        )
+    });
+    ee_sim::units::cls_status_host::ee_units_st_unit_damaged(cls, cx);
 }
-extern "C" fn loading_saved_game() -> bool {
+fn loading_saved_game() -> bool {
     super::records::g_fields().mLoadingSavedGame
 }
-extern "C" fn regions() -> *mut EeGfxEffectRegions {
+fn regions() -> *mut EeGfxEffectRegions {
     let map = super::map::world_map();
     if map == 0 {
         return std::ptr::null_mut();
     }
     // SAFETY: the live map's record
-    unsafe { (*crate::rts::map::objects_of(map)).mEffectRegions as *mut EeGfxEffectRegions }
+    unsafe { crate::rts::map::map_ref(map).effect_regions_handle() as *mut EeGfxEffectRegions }
 }
-extern "C" fn in_view(point: *const Ge3DPoint, radius: f32) -> bool {
+fn in_view(point: *const Ge3DPoint, radius: f32) -> bool {
     let viewport = hp(O::FwViewport, 0, &[]) as *const GeViewport;
     // SAFETY: the main viewport and the caller's point
-    unsafe { ee_gfx_effect_in_view(viewport, h(O::MpOrthographic, 0, &[]) != 0, point, radius) }
+    let (vp, pt) = unsafe { (&*viewport, *point) };
+    ee_gfx_effect_in_view(vp, h(O::MpOrthographic, 0, &[]) != 0, pt, radius)
 }
 
 /// `(uint32_t)(unsigned long)gPhysics->mGameTime` from its `(int64_t)` widening.
 fn game_time_bits(game_time: i64) -> u32 {
-    game_time as c_long as c_ulong as u32
+    game_time as i32 as u32 as u32
 }
 
-extern "C" fn tick() -> EeGfxEffectTick {
+fn tick() -> EeGfxEffectTick {
     let game_time = crate::gamecpp::records::g_physics_saved().mGameTime as i64;
     let w = crate::gamecpp::records::g_fields().mWindDirection;
     let wind = Ge3DPoint { x: w.x, y: w.y, z: w.z };
@@ -139,64 +144,80 @@ extern "C" fn tick() -> EeGfxEffectTick {
         wind,
     }
 }
-extern "C" fn screen(preferences: bool) -> u32 {
+fn screen(preferences: bool) -> u32 {
     h(O::FwScreen, 0, &[preferences as i64]) as u32
 }
-extern "C" fn height(point: *const Ge3DPoint) -> f32 {
+fn height(point: *const Ge3DPoint) -> f32 {
     // SAFETY: the caller's point
     let at = unsafe { *point };
     super::rast::mesh_z(super::rast::world_mesh(), at.x, at.y)
 }
-extern "C" fn mesh() -> *const EeGeTerrainMesh {
+fn mesh() -> *const EeGeTerrainMesh {
     super::rast::world_mesh()
 }
-extern "C" fn unit_graphic(_: *mut c_void, u: u64) -> u64 {
+fn unit_graphic(_: *mut c_void, u: u64) -> u64 {
     crate::gamecpp::gameops_direct::un_get_model(u as P, &[], &[]) as u64
 }
 
 // the weather storms' map
-extern "C" fn storm_on_map(_: *mut c_void, x: i32, y: i32) -> bool {
+fn storm_on_map(_: *mut c_void, x: i32, y: i32) -> bool {
     crate::gamecpp::gameops_direct::map_tile(0, &[x as i64, y as i64], &[]) as usize != 0
 }
-extern "C" fn storm_ground_z(_: *mut c_void, x: i32, y: i32) -> f32 {
+fn storm_ground_z(_: *mut c_void, x: i32, y: i32) -> f32 {
     hd(O::FwMeshGetZ, super::map::world_map(), &[x as i64, y as i64], &[])
+}
+
+/// The unit handle of an answer's effect.
+fn ask_effect_unit(ask: P) -> u64 {
+    // SAFETY: the context of every answer is the live ask of the effect's call, its effect live
+    unsafe { (*(*(ask as *const EeGfxEffectAsk)).effect).unit }
+}
+
+/// The complex unit of an effect's unit handle within an already-held `Units` borrow.
+fn unit_complex_in(units: &ee_sim::world::unit::Units, unit: u64) -> u64 {
+    let uid = super::records::unit_id_in(units, unit).expect("live effect unit");
+    units.handle_of_opt(units.get(uid).expect("live effect unit").unit.mComplexUnit)
 }
 
 /// The complex unit of an answer's effect's unit.
 fn ask_complex(ask: *mut c_void) -> P {
-    // SAFETY: the context of every answer is the live ask of the effect's call, its effect live
-    let unit = unsafe { (*(*(ask as *const EeGfxEffectAsk)).effect).unit };
-    crate::gamecpp::records::un(unit as P).mComplexUnit as P
-}
-fn complex_fields<'a>(cx: P) -> &'a mut EeUnitsComplexUnitFields {
-    // SAFETY: a live complex unit's record
-    unsafe { &mut *crate::gamecpp::records::cx_fields(cx) }
+    let unit = ask_effect_unit(ask as P);
+    super::records::with_units(|units| unit_complex_in(units, unit) as P)
 }
 
-extern "C" fn farm_set_variant(ask: *mut c_void, variant: i32) {
-    complex_fields(ask_complex(ask)).mCloaked = variant as c_long as c_ulong;
+fn farm_set_variant(ask: *mut c_void, variant: i32) {
+    let unit = ask_effect_unit(ask as P);
+    super::records::with_units_mut(|units| {
+        let cx = unit_complex_in(units, unit);
+        let cx_id = super::records::unit_id_in(units, cx).expect("live complex unit");
+        units.get_mut(cx_id).expect("live complex unit").complex.mCloaked = variant as u32;
+    });
 }
-extern "C" fn farm_doppelganger_any(ask: *mut c_void) -> bool {
-    // SAFETY: as ask_complex
-    let unit = unsafe { (*(*(ask as *const EeGfxEffectAsk)).effect).unit };
+fn farm_doppelganger_any(ask: *mut c_void) -> bool {
+    let unit = ask_effect_unit(ask as P);
     h(O::FwDoppelgangerAny, unit as P, &[]) != 0
 }
-extern "C" fn set_scaled_model(ask: *mut c_void, model: EeGfxModel) {
+fn set_scaled_model(ask: *mut c_void, model: EeGfxModel) {
     crate::gamecpp::sim_calls::cu_set_scaled_model(ask_complex(ask), model as usize);
 }
-extern "C" fn draw_blood(_: *mut c_void) -> bool {
-    super::global_objects::pref().mShowBlood
+fn draw_blood(_: *mut c_void) -> bool {
+    super::global_objects::with_pref(|p| p.mShowBlood)
 }
-extern "C" fn tile_blocked(_: *mut c_void, x: i32, y: i32) -> bool {
+fn tile_blocked(_: *mut c_void, x: i32, y: i32) -> bool {
     h(O::FwTileBlocked, 0, &[x as i64, y as i64]) != 0
 }
-extern "C" fn area_effect(ask: *mut c_void, kind: i32, x: f32, y: f32, player: u32) -> bool {
+fn area_effect(ask: *mut c_void, kind: i32, x: f32, y: f32, player: u32) -> bool {
     hf(O::FwAreaEffect, ask_complex(ask), &[kind as i64, player as i64], &[x, y]) != 0
 }
-extern "C" fn area_effects(ask: *mut c_void) -> i32 {
-    complex_fields(ask_complex(ask)).mNumAreaEffects as i32
+fn area_effects(ask: *mut c_void) -> i32 {
+    let unit = ask_effect_unit(ask as P);
+    super::records::with_units(|units| {
+        let cx = unit_complex_in(units, unit);
+        let cx_id = super::records::unit_id_in(units, cx).expect("live complex unit");
+        units.get(cx_id).expect("live complex unit").complex.mNumAreaEffects as i32
+    })
 }
-extern "C" fn glow_rows(_: *mut c_void) -> u32 {
+fn glow_rows(_: *mut c_void) -> u32 {
     h(O::FwGlowRows, 0, &[]) as u32
 }
 
@@ -274,32 +295,32 @@ fn world() -> EeGfxEffectWorld {
 
 // ---- the manager's world (ee_gfx ffi_manager.rs EeGfxManagerWorld)
 
-pub(crate) extern "C" fn current() -> *mut EeGfxEffectManager {
+pub(crate) fn current() -> *mut EeGfxEffectManager {
     hp(O::FwManagerRust, 0, &[]) as *mut EeGfxEffectManager
 }
-extern "C" fn goal_current_player(_: *mut c_void) -> u32 {
+fn goal_current_player(_: *mut c_void) -> u32 {
     super::records::g_fields().mCurrentPlayer as u32
 }
-extern "C" fn goal_player_count(_: *mut c_void) -> u32 {
+fn goal_player_count(_: *mut c_void) -> u32 {
     super::records::g_rts().mNumPlayers as u32
 }
-extern "C" fn memory_file() -> EeGfxEffectFile {
+fn memory_file() -> EeGfxEffectFile {
     file(hp(O::FwMemoryNew, 0, &[]) as *mut c_void)
 }
-extern "C" fn memory_file_rewind(context: *mut c_void) {
+fn memory_file_rewind(context: *mut c_void) {
     h(O::FwMemoryRewind, context as P, &[]);
 }
-extern "C" fn memory_file_free(context: *mut c_void) {
+fn memory_file_free(context: *mut c_void) {
     h(O::FwMemoryDelete, context as P, &[]);
 }
 
 // the markers' effect calls: the manager answers them itself (ffi_manager.rs replaces these; the C++ passed NULL)
-extern "C" fn goal_create(_: *mut c_void, _: u32, _: u32) -> u32 {
+fn goal_create(_: *mut c_void, _: u32, _: u32) -> u32 {
     0
 }
-extern "C" fn goal_destroy(_: *mut c_void, _: u32) {}
-extern "C" fn goal_move_line(_: *mut c_void, _: u32, _: *const Ge3DPoint, _: *const Ge3DPoint) {}
-extern "C" fn goal_move_icon(_: *mut c_void, _: u32, _: *const Ge3DPoint) {}
+fn goal_destroy(_: *mut c_void, _: u32) {}
+fn goal_move_line(_: *mut c_void, _: u32, _: *const Ge3DPoint, _: *const Ge3DPoint) {}
+fn goal_move_icon(_: *mut c_void, _: u32, _: *const Ge3DPoint) {}
 
 fn manager_world() -> EeGfxManagerWorld {
     EeGfxManagerWorld {
@@ -333,29 +354,17 @@ fn manager_world() -> EeGfxManagerWorld {
     }
 }
 
-/// `EEUnitClassUpgrade` up to `mName` (`ee/EEUnit.h`).
-#[repr(C)]
-pub(crate) struct RustUnitClassUpgradeTail {
-    pub head: ee_sim::world::heads::UnitClassUpgradeHead,
-    pub improvement_levels: [i32; 16],
-    pub improvement_total_cost: core::ffi::c_long,
-    pub name: ee_base::ustring::EeUWideStringObj,
-}
-
 /// Registers the effects' layout, world and manager world (was EEGraphics.cpp's `EEGfxObjectLayoutRegister`).
 /// Called once from `ee_gamecpp_world_init` right after `EEWorldLayoutRegister`.
 pub(crate) fn register_gfx_layout() {
     use crate::preload_media::{
         EeGameGraphicEffect as Ge, EeGameGraphicObject as Go, EeOrbital as Or, EeTurretPart as Tp,
     };
-    use ee_sim::world::heads::{complex_member, UnitClassUpgradeHead};
     use ee_sim::world::stats_fields::EeUnitsUnitClassUpgradeLinks as UpLinks;
+    use ee_sim::world::unit::Unit;
     use ee_sim::world::unit_fields::EeUnitsComplexUnitFields as CuF;
+    use ee_sim::world::UnitClassUpgrade as Up;
     use std::mem::{offset_of, size_of};
-    type Up = RustUnitClassUpgradeTail;
-
-    let wl = ee_sim::world::layout::layout();
-    assert_eq!(offset_of!(Up, improvement_levels) as u64, wl.upgrade_levels, "EEUnitClassUpgrade::mImprovement");
 
     let layout = EeGfxObjectLayout {
         size: size_of::<EeGfxObjectLayout>() as u64,
@@ -375,10 +384,8 @@ pub(crate) fn register_gfx_layout() {
         orbital_angle: offset_of!(Or, mAngle) as u64,
         geffect_fields: offset_of!(Ge, fields) as u64,
         geffect_object: offset_of!(Ge, mGraphicObject) as u64,
-        complex_scale: wl.complex_scale,
-        complex_frame: wl.complex_frame,
-        complex_turret_angles: complex_member(offset_of!(CuF, mTurretAngles)),
-        stats_model: (offset_of!(UnitClassUpgradeHead, links) + offset_of!(UpLinks, mModel)) as u64,
+        complex_turret_angles: (offset_of!(Unit, complex) + offset_of!(CuF, mTurretAngles)) as u64,
+        stats_model: (offset_of!(Up, links) + offset_of!(UpLinks, mModel)) as u64,
         geffect_linked: offset_of!(Ge, mLinkedEffect1) as u64,
         gobj_file_name: offset_of!(Go, mFileName) as u64,
         gobj_texture_name: offset_of!(Go, mTextureName) as u64,
@@ -394,7 +401,7 @@ pub(crate) fn register_gfx_layout() {
         gobj_bar: offset_of!(Go, mBar) as u64,
         gobj_media_use: offset_of!(Go, usage) as u64,
         geffect_num_loads: offset_of!(Ge, mNumLoads) as u64,
-        stats_name: offset_of!(Up, name) as u64,
+        stats_name: Up::NAME_REC_OFFSET as u64,
     };
     // SAFETY: valid local layout; the worlds live for the rest of the program
     unsafe {
@@ -406,31 +413,31 @@ pub(crate) fn register_gfx_layout() {
 
 // ---- the effects' file over an FSFile (each the FSFile call of that type)
 
-extern "C" fn file_is_open(context: *mut c_void) -> bool {
+fn file_is_open(context: *mut c_void) -> bool {
     Pf(context as P).is_open()
 }
-extern "C" fn file_read_u32(context: *mut c_void, v: *mut u32) -> i32 {
+fn file_read_u32(context: *mut c_void, v: *mut u32) -> i32 {
     h(O::FwReadU32, context as P, &[v as usize as i64]) as i32
 }
-extern "C" fn file_read_i32(context: *mut c_void, v: *mut i32) -> i32 {
+fn file_read_i32(context: *mut c_void, v: *mut i32) -> i32 {
     h(O::FwReadI32, context as P, &[v as usize as i64]) as i32
 }
-extern "C" fn file_read_f32(context: *mut c_void, v: *mut f32) -> i32 {
+fn file_read_f32(context: *mut c_void, v: *mut f32) -> i32 {
     Pf(context as P).read_f32(v) as i32
 }
-extern "C" fn file_read_bool(context: *mut c_void, v: *mut bool) -> i32 {
+fn file_read_bool(context: *mut c_void, v: *mut bool) -> i32 {
     Pf(context as P).read_bool(v) as i32
 }
-extern "C" fn file_write_u32(context: *mut c_void, v: u32) -> i32 {
+fn file_write_u32(context: *mut c_void, v: u32) -> i32 {
     h(O::FwWriteU32, context as P, &[cptr(&v)]) as i32
 }
-extern "C" fn file_write_i32(context: *mut c_void, v: i32) -> i32 {
+fn file_write_i32(context: *mut c_void, v: i32) -> i32 {
     h(O::FwWriteI32, context as P, &[cptr(&v)]) as i32
 }
-extern "C" fn file_write_f32(context: *mut c_void, v: f32) -> i32 {
+fn file_write_f32(context: *mut c_void, v: f32) -> i32 {
     Pf(context as P).write_f32(v) as i32
 }
-extern "C" fn file_write_bool(context: *mut c_void, v: bool) -> i32 {
+fn file_write_bool(context: *mut c_void, v: bool) -> i32 {
     Pf(context as P).write_bool(v) as i32
 }
 
@@ -450,17 +457,17 @@ fn file(context: *mut c_void) -> EeGfxEffectFile {
 }
 
 /// EEEffectManager::Load: the manager's effects from the file.
-pub fn ee_gamecpp_fw_load(m: *mut EeGfxEffectManager, file_: *mut c_void, major: c_ulong, minor: c_ulong) -> c_long {
+pub fn ee_gamecpp_fw_load(m: *mut EeGfxEffectManager, file_: *mut c_void, major: u32, minor: u32) -> i32 {
     let f = file(file_);
     // SAFETY: a live manager and the file's view for the call
-    unsafe { ee_gfx_manager_load(m, &f, major as u32, minor as u32) as c_long }
+    unsafe { ee_gfx_manager_load(m, &f, major as u32, minor as u32) as i32 }
 }
 
 /// EEEffectManager::Save: the manager's effects to the file.
-pub fn ee_gamecpp_fw_save(m: *mut EeGfxEffectManager, file_: *mut c_void, major: c_ulong, minor: c_ulong) -> c_long {
+pub fn ee_gamecpp_fw_save(m: *mut EeGfxEffectManager, file_: *mut c_void, major: u32, minor: u32) -> i32 {
     let f = file(file_);
     // SAFETY: as ee_gamecpp_fw_load
-    unsafe { ee_gfx_manager_save(m, &f, major as u32, minor as u32) as c_long }
+    unsafe { ee_gfx_manager_save(m, &f, major as u32, minor as u32) as i32 }
 }
 
 // ---- the manager's entry points (EEEffectManager's Create methods: the entry's arguments)
@@ -484,9 +491,9 @@ fn args(entry: EeGfxEffectEntry, effect: *mut c_void) -> EeGfxEffectArgs {
     }
 }
 
-fn create(m: *mut EeGfxEffectManager, a: &EeGfxEffectArgs, handle: *mut u32) -> c_long {
+fn create(m: *mut EeGfxEffectManager, a: &EeGfxEffectArgs, handle: *mut u32) -> i32 {
     // SAFETY: a live manager; the handle null or writable
-    unsafe { ee_gfx_manager_create(m, a, handle) as c_long }
+    unsafe { ee_gfx_manager_create(m, a, handle) as i32 }
 }
 
 fn point(at: *const Ge3DPoint) -> Ge3DPoint {
@@ -502,9 +509,9 @@ pub fn ee_gamecpp_fw_unit_effect(
     effect: *mut c_void,
     handle: *mut u32,
     keeps_unit: bool,
-    tag_point: c_long,
-    goal_index: c_long,
-) -> c_long {
+    tag_point: i32,
+    goal_index: i32,
+) -> i32 {
     let a = EeGfxEffectArgs {
         unit: unit as usize as u64,
         keeps_unit,
@@ -522,7 +529,7 @@ pub fn ee_gamecpp_fw_between_units(
     to: *mut c_void,
     effect: *mut c_void,
     handle: *mut u32,
-) -> c_long {
+) -> i32 {
     let a = EeGfxEffectArgs {
         unit: from as usize as u64,
         to_unit: to as usize as u64,
@@ -538,8 +545,8 @@ pub fn ee_gamecpp_fw_unit_to_point(
     at: *const Ge3DPoint,
     effect: *mut c_void,
     handle: *mut u32,
-    goal_index: c_long,
-) -> c_long {
+    goal_index: i32,
+) -> i32 {
     let a = EeGfxEffectArgs {
         unit: unit as usize as u64,
         at: point(at),
@@ -555,7 +562,7 @@ pub fn ee_gamecpp_fw_placed(
     at: *const Ge3DPoint,
     effect: *mut c_void,
     handle: *mut u32,
-) -> c_long {
+) -> i32 {
     let a = EeGfxEffectArgs { at: point(at), ..args(EeGfxEffectEntry::Placed, effect) };
     create(m, &a, handle)
 }
@@ -567,24 +574,24 @@ pub fn ee_gamecpp_fw_between(
     to: *const Ge3DPoint,
     effect: *mut c_void,
     handle: *mut u32,
-) -> c_long {
+) -> i32 {
     let a = EeGfxEffectArgs { at: point(from), to: point(to), ..args(EeGfxEffectEntry::Between, effect) };
     create(m, &a, handle)
 }
 
 /// The tiles' coordinates as x, y pairs of 32 bits.
-fn tile_pairs(tiles: &[c_long]) -> Vec<i32> {
+fn tile_pairs(tiles: &[i32]) -> Vec<i32> {
     tiles.iter().map(|&v| v as i32).collect()
 }
 
 /// CreateWeatherEffect: rain or snow over a set of tiles (`tiles`: `count` x, y pairs of `long`).
 pub fn ee_gamecpp_fw_weather(
     m: *mut EeGfxEffectManager,
-    tiles: *const c_long,
+    tiles: *const i32,
     count: usize,
     effect: *mut c_void,
     handle: *mut u32,
-) -> c_long {
+) -> i32 {
     let pairs = if count == 0 {
         Vec::new()
     } else {
@@ -600,7 +607,7 @@ pub fn ee_gamecpp_fw_weather(
 }
 
 /// EEEffect::SetLocalTo: shown only to `player`, not saved.
-pub fn ee_gamecpp_fw_set_local(record: *mut EeGfxEffectRecord, player: c_long) {
+pub fn ee_gamecpp_fw_set_local(record: *mut EeGfxEffectRecord, player: i32) {
     // SAFETY: a live effect's record
     let r = unsafe { &mut *record };
     r.saved = false;

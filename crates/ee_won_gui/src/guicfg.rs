@@ -10,8 +10,6 @@
 //! The parser reads through a host of callbacks; an operand that threw stops it, and the C++ rethrows. Ints wrap
 //! (the game builds with -fwrapv); `INT_MIN / -1`, a divide fault in the original, gives `INT_MIN`.
 
-use std::ffi::c_void;
-
 /// What the expression parser reads through (the C++ config's StringParser and `GetIntValue`).
 pub trait ExprSource {
     fn skip_whitespace(&mut self);
@@ -34,7 +32,7 @@ pub enum ExprError {
 }
 
 /// `ParseExpression(level)`: level 0 takes `+ -` and below, 1 `* /`, 2 an operand alone.
-pub fn parse_expression(src: &mut impl ExprSource, level: i32) -> Result<i32, ExprError> {
+pub(crate) fn parse_expression(src: &mut impl ExprSource, level: i32) -> Result<i32, ExprError> {
     src.skip_whitespace();
     let mut value = if src.peek() == b'(' {
         src.advance(1);
@@ -73,7 +71,7 @@ pub fn parse_expression(src: &mut impl ExprSource, level: i32) -> Result<i32, Ex
 
 /// `GetIntValue`'s name scan: whether the (narrow, signed) character continues a name: an ASCII letter or digit,
 /// '@', '_' or '.'; the original's ctype calls saw only 0..127 (a negative char became a huge unsigned long).
-pub fn name_char(c: i8) -> bool {
+pub(crate) fn name_char(c: i8) -> bool {
     let c = c as u8;
     c < 128 && (c.is_ascii_alphanumeric() || c == b'@' || c == b'_' || c == b'.')
 }
@@ -81,7 +79,7 @@ pub fn name_char(c: i8) -> bool {
 /// What a name is (`GetIntValue`): 0 a control id (`@ID_`, upper case: the original's `toupper` took the
 /// comparison's result), its name from `at`; 1 an int resource (`@name`), from `at`; 2 a dotted name, the config
 /// before the last '.' at `at`, the key after it; 3 a plain key.
-pub fn name_kind(name: &[u8]) -> (i32, usize) {
+pub(crate) fn name_kind(name: &[u8]) -> (i32, usize) {
     // the original read name[0] of an empty name: the terminator
     if name.first() == Some(&b'@') {
         if name.len() > 3 && name[1] == b'I' && name[2] == b'D' && name[3] == b'_' {
@@ -93,19 +91,6 @@ pub fn name_kind(name: &[u8]) -> (i32, usize) {
         Some(d) => (2, d),
         None => (3, 0),
     }
-}
-
-// ---- the C ABI
-
-/// The C++ side of an expression: its StringParser and `GetIntValue` (which returns false after catching what
-/// the operand threw).
-#[repr(C)]
-pub struct EeWonExprHost {
-    pub ctx: *mut c_void,
-    pub skip_whitespace: extern "C" fn(ctx: *mut c_void),
-    pub peek: extern "C" fn(ctx: *mut c_void) -> u8,
-    pub advance: extern "C" fn(ctx: *mut c_void, n: i32),
-    pub int_value: extern "C" fn(ctx: *mut c_void, out: *mut i32) -> bool,
 }
 
 #[cfg(test)]

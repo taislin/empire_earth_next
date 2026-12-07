@@ -29,6 +29,7 @@ fn replay(golden: &str) -> usize {
         mInitializeCount: 0,
         mEventKind: super::EeUiEventKind::Plain,
         mEventArgs: [0; 3],
+        payload: None,
     }));
     r.target.set(rec as *const c_void);
     r.run(|_, _| false);

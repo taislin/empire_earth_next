@@ -9,7 +9,7 @@ use super::*;
 use crate::rect::um_floor;
 
 const GOLDEN: &str = include_str!("../golden_status.txt");
-const FONT_HEIGHTS: [c_long; 3] = [8, 12, 23];
+const FONT_HEIGHTS: [i32; 3] = [8, 12, 23];
 
 fn h(v: f32) -> String {
     format!("{:08x}", v.to_bits())
@@ -25,7 +25,7 @@ fn rect_text(r: &UiRect) -> String {
 
 /// The driver's text measure (`fakes.cpp`): a hash advance per code point times the font's height / 8 + 1; the
 /// height is the font's.
-fn extent(text: &[u8], height: c_long) -> (f32, f32) {
+fn extent(text: &[u8], height: i32) -> (f32, f32) {
     let mut w = 0.0f32;
     let mut at = 0;
     while at < text.len() {
@@ -38,21 +38,21 @@ fn extent(text: &[u8], height: c_long) -> (f32, f32) {
 
 struct Bar {
     rect: UiRect,
-    border: c_ulong,
+    border: u32,
     fill: UiRect,
     text: UiRect,
-    value: c_long,
-    min: c_long,
-    max: c_long,
+    value: i32,
+    min: i32,
+    max: i32,
     dirty: bool,
-    font: Option<c_long>,
+    font: Option<i32>,
     label: Vec<u8>,
 }
 
 impl Bar {
     /// `SetCurrentRangeValue`.
-    fn set_value(&mut self, v: c_long) {
-        let width = um_floor(self.rect.width() + 1.0) as c_ulong;
+    fn set_value(&mut self, v: i32) {
+        let width = um_floor(self.rect.width() + 1.0) as u32;
         let (v, f) = fill(v, self.min, self.max, width, self.fill);
         self.fill = f;
         if self.value != v {
@@ -85,7 +85,7 @@ fn replays_the_cpp_golden() {
         if t[0] == "bar" {
             bars += 1;
             let rect = UiRect::new(fx(t[3]), fx(t[4]), fx(t[5]), fx(t[6]));
-            let border: c_ulong = t[8].parse().unwrap();
+            let border: u32 = t[8].parse().unwrap();
             // the constructor's
             let fill = UiRect::new(rect.left - 0.5, rect.top - 0.5, rect.right + 0.5, rect.bottom + 0.5);
             let b = Bar {

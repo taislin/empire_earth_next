@@ -7,7 +7,7 @@ Run this once after cloning. It:
   1. checks Python 3.12+ and the build tools (LLVM, the VS C++ tools, CMake, Ninja, 7-Zip, Rust, gh);
   2. installs what is missing with the platform's package manager (skip with --no-install);
   3. fetches the pinned SDL3 sources and the Liberation fonts (tools/fetch_posix.py sdl3 fonts);
-  4. builds the game (build.py on Windows, tools/xbuild.py game elsewhere);
+  4. builds the game (tools/build_game.py on Windows, tools/xbuild.py game elsewhere);
   5. fetches the media releases into data/ (tools/fetch_data.py; --4x also takes the 1.3 GB textures);
   6. with --play-dir, makes a stand-alone play folder (tools/make_play_dir.py).
 
@@ -202,7 +202,7 @@ def fetch_toolchain():
 
 def build(jobs, system):
     if system == "Windows":
-        run([sys.executable, "-I", ROOT / "build.py", "-j", str(jobs)])
+        run([sys.executable, "-I", ROOT / "tools" / "build_game.py", "-j", str(jobs)])
     else:
         run([sys.executable, "-I", ROOT / "tools" / "xbuild.py", "game", "-j", str(jobs)])
 
@@ -254,7 +254,7 @@ def report(system):
     print()
     print("ready.", flush=True)
     if system == "Windows":
-        print(r"  game:  build\clang\exe\EE-AOC.exe")
+        print(r"  game:  build\game\EE-AOC.exe")
         print(r'  data:  set EE_DATA_ROOT=%CD%\build\data-root   (PowerShell: $env:EE_DATA_ROOT = "$PWD\build\data-root")')
     else:
         print("  game:  build/xbuild/<target>/game/ee-aoc")

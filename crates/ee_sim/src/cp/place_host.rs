@@ -10,8 +10,6 @@
 //! [`PlaceHost::sort_order`], with the comparator's key: the permutation a comparison sort makes depends only on the
 //! comparisons' outcomes.
 
-use std::os::raw::c_long;
-
 use crate::units::uu_tiles;
 
 /// A tile (x, y): the C++'s `U2DPoint<long>` / `EETileCoordinate`.
@@ -22,7 +20,6 @@ pub type Tile = [i32; 2];
 pub(crate) const CP_NO_TILE: i32 = -10000;
 
 /// One unit's members the searches read (`UNIT_INFO`; a null unit reads as `Default`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeCpUnitInfo {
     /// `mTileX`, `mTileY`
@@ -115,8 +112,8 @@ impl Rect {
 
 /// `U2DPoint<long>::DistanceToSquared` (and `EETileDistanceLess::DistanceSquared`): the C++ `long` sum of squares.
 pub fn distance_squared(a: Tile, b: Tile) -> i64 {
-    let dx = (a[0] as c_long).wrapping_sub(b[0] as c_long);
-    let dy = (a[1] as c_long).wrapping_sub(b[1] as c_long);
+    let dx = a[0].wrapping_sub(b[0]);
+    let dy = a[1].wrapping_sub(b[1]);
     dx.wrapping_mul(dx).wrapping_add(dy.wrapping_mul(dy)) as i64
 }
 
@@ -127,8 +124,8 @@ pub fn within(tile: Tile, center: Tile, squared: f32) -> bool {
 
 /// `U2DPoint<long>::DistanceTo` (the exe's: the squares summed as float, `sqrt`, truncated).
 pub fn distance_to(a: Tile, b: Tile) -> i32 {
-    let dy = (a[1] as c_long).wrapping_sub(b[1] as c_long);
-    let dx = (a[0] as c_long).wrapping_sub(b[0] as c_long);
+    let dy = a[1].wrapping_sub(b[1]);
+    let dx = a[0].wrapping_sub(b[0]);
     let (dx, dy) = (dx.wrapping_mul(dx), dy.wrapping_mul(dy));
     ((dx as f32) + (dy as f32)).sqrt() as i32
 }

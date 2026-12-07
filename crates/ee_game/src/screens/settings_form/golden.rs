@@ -38,8 +38,8 @@ fn parse_dump(line: &str) -> Dump {
     let parts: Vec<&str> = quoted.split('\'').collect();
     let t: Vec<&str> = head.split_whitespace().collect();
     let f = |i: usize| f32::from_bits(hex(t[1 + i]));
-    let l = |i: usize| t[1 + i].parse::<i64>().unwrap() as c_long;
-    let u = |i: usize| t[1 + i].parse::<u64>().unwrap() as c_ulong;
+    let l = |i: usize| t[1 + i].parse::<i64>().unwrap() as i32;
+    let u = |i: usize| t[1 + i].parse::<u64>().unwrap() as u32;
     let b: Vec<bool> = t[28].bytes().map(|c| c == b'1').collect();
     assert_eq!(b.len(), 16);
     let r = EeScreensSettingsRecord {
@@ -148,18 +148,18 @@ fn print_dump(what: &str, d: &Dump) -> String {
 
 struct Screen {
     name: String,
-    index: c_ulong,
+    index: u32,
     modes: Vec<EeScreensVideoMode>,
 }
 struct Rasterizer {
     name: String,
-    index: c_ulong,
+    index: u32,
     screens: Vec<Screen>,
 }
 
 fn mode(s: &str) -> EeScreensVideoMode {
     let (size, rate) = s.split_once('@').unwrap_or((s, "0"));
-    let v: Vec<c_ulong> = size.split('x').map(|x| x.parse().unwrap()).collect();
+    let v: Vec<u32> = size.split('x').map(|x| x.parse().unwrap()).collect();
     EeScreensVideoMode { width: v[0], height: v[1], refresh_rate: rate.parse().unwrap(), bit_count: v[2] }
 }
 
@@ -198,7 +198,7 @@ fn parse_list(s: &str) -> Vec<String> {
 #[derive(Default)]
 struct List {
     data: Vec<String>,
-    selection: c_ulong,
+    selection: u32,
     has: bool,
 }
 
@@ -210,11 +210,11 @@ struct Driver {
     defaults: Dump,
     checks: HashMap<u32, bool>,
     radios: HashMap<u32, bool>,
-    sliders: HashMap<u32, c_long>,
-    combos: HashMap<u32, (c_ulong, Vec<String>)>,
+    sliders: HashMap<u32, i32>,
+    combos: HashMap<u32, (u32, Vec<String>)>,
     lists: HashMap<u32, List>,
     entity: u32,
-    apply: (c_ulong, c_ulong),
+    apply: (u32, u32),
     time: u32,
     mixer: u32,
     channels: u32,
@@ -278,29 +278,29 @@ impl SettingsHost for Driver {
         }
         self.radios.insert(control, true);
     }
-    fn range(&mut self, control: u32) -> c_long {
+    fn range(&mut self, control: u32) -> i32 {
         self.sliders[&control]
     }
-    fn set_range(&mut self, control: u32, value: c_long) {
+    fn set_range(&mut self, control: u32, value: i32) {
         self.sliders.insert(control, value);
         self.line(format!("range {control} {value}"));
     }
-    fn entity_range(&mut self) -> c_long {
+    fn entity_range(&mut self) -> i32 {
         self.sliders[&self.entity]
     }
-    fn combo_selection(&mut self, control: u32) -> (c_long, c_ulong) {
+    fn combo_selection(&mut self, control: u32) -> (i32, u32) {
         let s = self.combos[&control].0;
-        (if s != c_ulong::MAX { 0 } else { 9 }, s)
+        (if s != u32::MAX { 0 } else { 9 }, s)
     }
-    fn list_selection(&mut self, control: u32) -> (c_long, c_ulong) {
+    fn list_selection(&mut self, control: u32) -> (i32, u32) {
         let l = &self.lists[&control];
         (if !l.data.is_empty() && l.has { 0 } else { 13 }, l.selection)
     }
-    fn combo_select(&mut self, control: u32, line: c_ulong) {
+    fn combo_select(&mut self, control: u32, line: u32) {
         self.combos.get_mut(&control).unwrap().0 = line;
-        self.line(format!("sel {control} {}", line as c_long));
+        self.line(format!("sel {control} {}", line as i32));
     }
-    fn list_select(&mut self, control: u32, line: c_ulong) {
+    fn list_select(&mut self, control: u32, line: u32) {
         let l = self.lists.get_mut(&control).unwrap();
         l.selection = line;
         l.has = true;
@@ -328,10 +328,10 @@ impl SettingsHost for Driver {
         self.lists.get_mut(&control).unwrap().data.push(text(t));
         self.line(format!("listappend {control} '{}'", text(t)));
     }
-    fn combo_data(&mut self, control: u32, line: c_ulong) -> Vec<u8> {
+    fn combo_data(&mut self, control: u32, line: u32) -> Vec<u8> {
         self.combos[&control].1.get(line as usize).cloned().unwrap_or_default().into_bytes()
     }
-    fn list_data(&mut self, control: u32, line: c_ulong) -> Vec<u8> {
+    fn list_data(&mut self, control: u32, line: u32) -> Vec<u8> {
         self.lists[&control].data.get(line as usize).cloned().unwrap_or_default().into_bytes()
     }
     fn release_mouse(&mut self, control: u32) {
@@ -340,14 +340,14 @@ impl SettingsHost for Driver {
     fn show(&mut self, control: u32, mode: u32) {
         self.line(format!("mode {control} {mode}"));
     }
-    fn label_number(&mut self, control: u32, value: c_long) {
+    fn label_number(&mut self, control: u32, value: i32) {
         self.line(format!("label {control} '{value}' 1"));
     }
-    fn entity_id(&mut self) -> Option<c_ulong> {
-        (self.entity != 0).then_some(1000 + self.entity as c_ulong)
+    fn entity_id(&mut self) -> Option<u32> {
+        (self.entity != 0).then_some(1000 + self.entity as u32)
     }
-    fn control_id(&mut self, control: u32) -> c_ulong {
-        1000 + control as c_ulong
+    fn control_id(&mut self, control: u32) -> u32 {
+        1000 + control as u32
     }
     fn trigger(&mut self, control: u32, trigger: u32, event: u32) {
         let name = match event {
@@ -512,7 +512,7 @@ impl SettingsHost for Driver {
             _ => panic!("put {which:#x}"),
         }
     }
-    fn modes(&mut self, rasterizer: c_ulong, screen: c_ulong) -> Vec<EeScreensVideoMode> {
+    fn modes(&mut self, rasterizer: u32, screen: u32) -> Vec<EeScreensVideoMode> {
         for r in self.displays.iter().filter(|r| r.index == rasterizer) {
             if let Some(s) = r.screens.iter().find(|s| s.index == screen) {
                 return s.modes.clone();
@@ -520,10 +520,10 @@ impl SettingsHost for Driver {
         }
         Vec::new()
     }
-    fn current_mode(&mut self, screen: c_ulong) -> EeScreensVideoMode {
+    fn current_mode(&mut self, screen: u32) -> EeScreensVideoMode {
         self.current_modes[screen as usize]
     }
-    fn game_size(&mut self, percent: c_ulong, windowed: bool) -> (c_ulong, c_ulong) {
+    fn game_size(&mut self, percent: u32, windowed: bool) -> (u32, u32) {
         self.line(format!("gamesize {percent} {}", windowed as u8));
         self.apply
     }
@@ -585,7 +585,7 @@ fn replays_the_cpp_golden() {
                 "c" => drop(d.checks.insert(id, *v == "1")),
                 "r" => drop(d.radios.insert(id, *v == "1")),
                 "v" => drop(d.sliders.insert(id, v.parse().unwrap())),
-                "s" => drop(d.combos.insert(id, (v.parse::<i64>().unwrap() as c_ulong, Vec::new()))),
+                "s" => drop(d.combos.insert(id, (v.parse::<i64>().unwrap() as u32, Vec::new()))),
                 _ => {}
             }
         }

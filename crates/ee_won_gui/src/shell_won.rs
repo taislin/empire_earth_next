@@ -27,7 +27,7 @@ use crate::shell::{
     EeWonShellKind as K, EeWonShellOp as O, EeWonShellVirt as V, Sh, ShellKind,
 };
 use crate::skinlay::{EeWonSkinField as Sf, EeWonSkinLay as Sl, EeWonSkinLayKind as Lk, EeWonSkinPart as Sp};
-use crate::skinobj::EeWonSkin;
+use crate::skinobj::SkinRef;
 use crate::tabobj::{EeWonTabCall as Tb, EeWonTabCtrl};
 use crate::wonbtnobj::{EeWonWbCall as Wb, EeWonWbField as Wf};
 
@@ -199,8 +199,8 @@ fn new_kind(sh: &Sh, k: K, a: isize, b: isize) -> isize {
 
 /// The skin a kind holds (`SmartPtr<WONSkin>`: the skin is the game's one, never freed, so no reference is taken):
 /// a handle-table value (`ee_won_skin_new`), looked up, never dereferenced.
-fn skin(p: isize) -> Option<std::sync::Arc<EeWonSkin>> {
-    crate::handles::lookup::<EeWonSkin>(p as usize)
+fn skin(p: isize) -> Option<SkinRef> {
+    crate::skinobj::from_id(p as usize)
 }
 
 /// The WON skin's kinds: their C++ shell classes.
@@ -836,7 +836,8 @@ impl ShellKind for WonTabCtrl {
             // Duplicate: a new tab control on the same skin with the same attributes, transparency and frame
             O::Duplicate => {
                 let n = new_kind(sh, K::WonTabCtrl, self.skin.get(), 0);
-                sh.tab_on(n, Tb::CopyAttributes, sh.obj_of::<EeWonTabCtrl>(me, crate::registry::EeWonGuiKind::Tab), 0);
+                let src_id = crate::registry::lookup_arc::<EeWonTabCtrl>(me).map_or(0, |t| t.id());
+                sh.tab_on(n, Tb::CopyAttributes, src_id, 0);
                 sh.shell_on(n, O::SetTransparent, self.transparent.get() as isize, 0);
                 let f = self.frame.get();
                 sh.shell_on(n, O::SetFrame, &f as *const EeWonFrameIn as isize, 0);

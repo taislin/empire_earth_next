@@ -10,8 +10,10 @@
 //! the `Wrap*` ops and the `Draw` op's text slot. The button's and component's methods are `SkinBtn` ops
 //! (`EeWonSkinBtn`).
 
-use crate::handles::{self, HandleTable, Handled, StateCell as RefCell};
+use crate::handles::StateCell as RefCell;
 use std::ffi::c_void;
+use std::ops::Deref;
+use std::sync::Arc;
 
 use crate::guidraw::{
     EeWonDrawOp, EE_WON_DRAW_DOTTED_RECT, EE_WON_DRAW_FILL_RECT, EE_WON_DRAW_SET_COLOR, EE_WON_DRAW_SET_SYS_COLOR,
@@ -130,11 +132,33 @@ pub struct EeWonMsButton {
     st: RefCell<State>,
 }
 
-static MSBTN_TABLE: HandleTable<EeWonMsButton> = HandleTable::new(4);
+/// Typed `Arc` handle to a live `EeWonMsButton`.
+#[derive(Clone)]
+pub struct MsBtnRef(Arc<EeWonMsButton>);
 
-impl Handled for EeWonMsButton {
-    fn handle_table() -> &'static HandleTable<Self> {
-        &MSBTN_TABLE
+impl Deref for MsBtnRef {
+    type Target = EeWonMsButton;
+    fn deref(&self) -> &EeWonMsButton {
+        &self.0
+    }
+}
+
+impl MsBtnRef {
+    /// A new Rust MSButtonBase for `component`, registered for `component`.
+    pub fn new(component: *mut c_void, host: EeWonGuiHostFn) -> Self {
+        let arc = Arc::new(EeWonMsButton::new(component, host));
+        crate::registry::register_widget(component as usize, &arc, Some(crate::compkind::msbtn_layer));
+        Self(arc)
+    }
+
+    pub(crate) fn into_arc(self) -> Arc<EeWonMsButton> {
+        self.0
+    }
+}
+
+impl Drop for EeWonMsButton {
+    fn drop(&mut self) {
+        crate::registry::cleanup_dead::<EeWonMsButton>(self.comp);
     }
 }
 
@@ -534,28 +558,6 @@ fn field_of(v: i32) -> Option<EeWonMsBtnField> {
         11 => B::AdjustHeight,
         _ => return None,
     })
-}
-
-// ---- the C ABI
-
-/// A new Rust MSButtonBase for the C++ `component`, its calls out through `host`.
-pub fn ee_won_msbtn_new(component: *mut c_void, host: EeWonGuiHostFn) -> *mut EeWonMsButton {
-    let made = handles::insert(EeWonMsButton::new(component, host));
-    crate::registry::register(component, crate::registry::EeWonGuiKind::MsButton, made as *const std::ffi::c_void);
-    made
-}
-
-/// Frees a Rust MSButtonBase (`btn` came from `ee_won_msbtn_new`, or is NULL).
-pub fn ee_won_msbtn_free(btn: *mut EeWonMsButton) {
-    if !btn.is_null() {
-        crate::registry::unregister(btn as *const std::ffi::c_void);
-        drop(handles::remove::<EeWonMsButton>(btn as usize));
-    }
-}
-
-/// One of MSButtonBase's methods (`EeWonMsBtnCall`).
-pub fn ee_won_msbtn_call(btn: *const EeWonMsButton, call: EeWonMsBtnCall, a: isize, b: isize, c: isize) -> isize {
-    handles::lookup::<EeWonMsButton>(btn as usize).map_or(0, |b_obj| b_obj.call(call, a, b, c))
 }
 
 #[cfg(test)]

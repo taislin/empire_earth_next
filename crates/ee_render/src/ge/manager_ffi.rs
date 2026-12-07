@@ -1,7 +1,7 @@
 //! The C ABI of the managers' logic (`managers.rs`), called by `GETextureManager.cpp` and `GEModelManager.cpp`. Names
 //! go in as NUL-terminated C strings and come back into a caller's buffer (NUL-terminated, cut to the capacity).
 
-use std::ffi::{c_char, c_long, c_void, CStr};
+use std::ffi::{c_char, c_void, CStr};
 
 use crate::ge::managers::with_pack;
 
@@ -22,7 +22,7 @@ unsafe fn c_bytes<'a>(s: *const c_char) -> &'a [u8] {
 ///
 /// # Safety
 /// `directory` is NULL or NUL-terminated.
-pub unsafe fn ee_ge_texpack_set(directory: *const c_char, scale_shift: c_long, mip_levels_to_drop: c_long) {
+pub unsafe fn ee_ge_texpack_set(directory: *const c_char, scale_shift: i32, mip_levels_to_drop: i32) {
     // SAFETY: the caller's contract
     let directory = unsafe { c_bytes(directory) };
     with_pack(|p| p.set(directory, scale_shift, mip_levels_to_drop));
@@ -52,11 +52,11 @@ pub unsafe fn ee_ge_texpack_name(name: *const c_char, out: *mut c_void) -> bool 
 const PACK_NAME_BUFFER: usize = 1024;
 
 /// `GetTexturePackLogicalShift`.
-pub fn ee_ge_texpack_logical_shift() -> c_long {
+pub fn ee_ge_texpack_logical_shift() -> i32 {
     with_pack(|p| p.logical_shift())
 }
 
 /// `GetTexturePackMipLevelsToDrop`.
-pub fn ee_ge_texpack_mip_levels_to_drop() -> c_long {
+pub fn ee_ge_texpack_mip_levels_to_drop() -> i32 {
     with_pack(|p| p.mip_levels_to_drop)
 }

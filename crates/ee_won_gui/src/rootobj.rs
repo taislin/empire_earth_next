@@ -15,9 +15,11 @@
 //! the container's (FindChildAt, ChildInvalidated, MouseEnter) are gone: the container's own run.
 
 use crate::compmem as mem;
-use crate::handles::{self, HandleTable, Handled, StateCell as RefCell};
+use crate::handles::StateCell as RefCell;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
+use std::ops::Deref;
+use std::sync::Arc;
 
 use crate::ctobj::{EeWonContainer, EeWonCtField};
 use crate::guictl::EeWonRect4;
@@ -125,11 +127,51 @@ pub struct EeWonRoot {
     st: RefCell<State>,
 }
 
-static ROOT_TABLE: HandleTable<EeWonRoot> = HandleTable::new(10);
+/// Typed `Arc` handle to a live `EeWonRoot`.
+#[derive(Clone)]
+pub struct RootRef(Arc<EeWonRoot>);
 
-impl Handled for EeWonRoot {
-    fn handle_table() -> &'static HandleTable<Self> {
-        &ROOT_TABLE
+impl Deref for RootRef {
+    type Target = EeWonRoot;
+    fn deref(&self) -> &EeWonRoot {
+        &self.0
+    }
+}
+
+impl RootRef {
+    /// A new Rust RootContainer for `component` over its container `ct`.
+    pub fn new(component: *mut c_void, host: EeWonGuiHostFn, ct: isize) -> Self {
+        let arc = Arc::new(EeWonRoot::new(component, host, ct));
+        crate::registry::register_arc(component as usize, &arc);
+        // the game's root: Component's and the container's entries run this object's overrides (compobj.rs
+        // ee_won_comp_call, ctobj.rs ct_call) until it is freed; a driver's world calls it itself
+        if crate::compobj::is_game() && ct != 0 {
+            crate::ctobj::ct_set_root(ct, &arc);
+        }
+        Self(arc)
+    }
+
+    pub(crate) fn from_arc(arc: Arc<EeWonRoot>) -> Self {
+        Self(arc)
+    }
+
+    pub(crate) fn into_arc(self) -> Arc<EeWonRoot> {
+        self.0
+    }
+}
+
+impl EeWonRoot {
+    pub(crate) fn unlink_and_destroy(&self) {
+        if self.ct != 0 {
+            crate::ctobj::ct_clear_root(self.ct as isize);
+        }
+        self.destroy();
+    }
+}
+
+impl Drop for EeWonRoot {
+    fn drop(&mut self) {
+        crate::registry::cleanup_dead::<EeWonRoot>(self.comp);
     }
 }
 
@@ -139,7 +181,7 @@ fn rect_of(r: EeWonRect4) -> EeWonRect {
 
 impl EeWonRoot {
     /// The constructor's state: no invalid rectangle, no cursor component, no drag (allowed), no background.
-    pub fn new(comp: *mut c_void, host: EeWonGuiHostFn, ct: *const EeWonContainer) -> Self {
+    pub fn new(comp: *mut c_void, host: EeWonGuiHostFn, ct: isize) -> Self {
         EeWonRoot {
             comp: comp as usize,
             host,
@@ -169,7 +211,7 @@ impl EeWonRoot {
         }
     }
     fn ct(&self) -> std::sync::Arc<EeWonContainer> {
-        handles::lookup::<EeWonContainer>(self.ct).expect("container outlives root")
+        crate::ctobj::by_id(self.ct as isize).expect("container outlives root")
     }
     fn me(&self) -> isize {
         self.comp as isize
@@ -449,38 +491,6 @@ impl EeWonRoot {
         }
         0
     }
-}
-
-/// A new Rust RootContainer for the C++ `component` over its container's Rust object `ct`, its calls out through
-/// `host`.
-///
-/// # Safety
-/// `ct` is the component's live container object and outlives the root's.
-pub fn ee_won_root_new(component: *mut c_void, host: EeWonGuiHostFn, ct: *const EeWonContainer) -> *mut EeWonRoot {
-    let root = handles::insert(EeWonRoot::new(component, host, ct));
-    // the game's root: Component's and the container's entries run this object's overrides (compobj.rs
-    // ee_won_comp_call, ctobj.rs ee_won_ct_call) until it is freed; a driver's world calls ee_won_root_call itself
-    if crate::compobj::is_game() && !ct.is_null() {
-        crate::ctobj::ct_set_root(ct, root);
-    }
-    root
-}
-
-/// The destructor's statements (the queued backgrounds' images released), then the object freed.
-pub fn ee_won_root_free(root: *mut EeWonRoot) {
-    if !root.is_null() {
-        if let Some(r) = handles::remove::<EeWonRoot>(root as usize) {
-            if r.ct != 0 {
-                crate::ctobj::ct_clear_root(r.ct as *const EeWonContainer, root);
-            }
-            r.destroy();
-        }
-    }
-}
-
-/// One of RootContainer's methods (`EeWonRootCall`).
-pub fn ee_won_root_call(root: *const EeWonRoot, call: EeWonRootCall, a: isize, b: isize, c: isize) -> isize {
-    handles::lookup::<EeWonRoot>(root as usize).map_or(0, |r| r.call(call, a, b, c))
 }
 
 #[cfg(test)]

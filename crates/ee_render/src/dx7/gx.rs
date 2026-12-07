@@ -3,7 +3,7 @@
 //! and [`crate::dx7::api::Gx`] with a recorder.
 #![allow(clippy::useless_conversion, clippy::unnecessary_cast, clippy::not_unsafe_ptr_arg_deref)]
 
-use core::ffi::{c_char, c_long, c_ulong, c_void};
+use core::ffi::{c_char, c_void};
 
 use crate::dx7::api::*;
 use crate::dx7::state::Device;
@@ -20,11 +20,11 @@ use ee_base::plat_core::time::PlatSleep;
 pub struct RawDevice(pub *mut c_void);
 
 impl RawDevice {
-    pub fn set_transform(self, kind: u32, matrix: &[f32; 16]) -> c_long {
+    pub fn set_transform(self, kind: u32, matrix: &[f32; 16]) -> i32 {
         gxffi::device_set_transform(self.0, kind, &GxMatrix { m: *matrix })
     }
 
-    pub fn set_render_state_raw(self, state: u32, value: u32) -> c_long {
+    pub fn set_render_state_raw(self, state: u32, value: u32) -> i32 {
         gxffi::device_set_render_state(self.0, state, u64::from(value))
     }
 
@@ -59,7 +59,7 @@ pub fn surface_render_scale(s: H) -> f32 {
 }
 
 /// `GXDevice::GetLight`: the light's type, diffuse colour and direction (what the terrain lighting reads).
-pub fn device_light(device: H, index: u32) -> (c_ulong, [f32; 3], [f32; 3]) {
+pub fn device_light(device: H, index: u32) -> (u32, [f32; 3], [f32; 3]) {
     let light = gxffi::device_get_light(device, index).unwrap_or_default();
     let d = light.dcvDiffuse;
     let dir = light.dvDirection;
@@ -104,7 +104,7 @@ impl Host for RawHost {
         PlatSleep(milliseconds)
     }
     fn record_native_error(&mut self, error: i32) {
-        ee_base::error::ee_error_record_native(error as c_long as std::ffi::c_ulong);
+        ee_base::error::ee_error_record_native(error as i32 as u32);
     }
 }
 
@@ -112,7 +112,7 @@ impl Host for RawHost {
 pub struct RawGx;
 
 fn rect_c(r: IRect) -> GxRect {
-    GxRect { x1: r.left as c_long, y1: r.top as c_long, x2: r.right as c_long, y2: r.bottom as c_long }
+    GxRect { x1: r.left as i32, y1: r.top as i32, x2: r.right as i32, y2: r.bottom as i32 }
 }
 
 fn win_rect(r: IRect) -> Rect {
@@ -133,27 +133,27 @@ fn pixel_format(p: &GxPixelFormat) -> PixelFormat {
 
 fn surface_desc_c(desc: &SurfaceDesc) -> GxSurfaceDesc {
     GxSurfaceDesc {
-        dwSize: core::mem::size_of::<GxSurfaceDesc>() as c_ulong,
-        dwFlags: desc.dwFlags as c_ulong,
-        dwHeight: desc.dwHeight as c_ulong,
-        dwWidth: desc.dwWidth as c_ulong,
+        dwSize: core::mem::size_of::<GxSurfaceDesc>() as u32,
+        dwFlags: desc.dwFlags as u32,
+        dwHeight: desc.dwHeight as u32,
+        dwWidth: desc.dwWidth as u32,
         lPitch: 0,
-        dwBackBufferCount: desc.dwBackBufferCount as c_ulong,
-        dwMipMapCount: desc.dwMipMapCount as c_ulong,
-        dwRefreshRate: desc.dwRefreshRate as c_ulong,
+        dwBackBufferCount: desc.dwBackBufferCount as u32,
+        dwMipMapCount: desc.dwMipMapCount as u32,
+        dwRefreshRate: desc.dwRefreshRate as u32,
         lpSurface: NULL,
         ddckCKSrcBlt: GxColorKey::default(),
         ddpfPixelFormat: GxPixelFormat {
-            dwSize: core::mem::size_of::<GxPixelFormat>() as c_ulong,
-            dwFlags: desc.format.dwFlags as c_ulong,
-            dwFourCC: desc.format.dwFourCC as c_ulong,
-            dwRGBBitCount: desc.format.dwRGBBitCount as c_ulong,
-            dwRBitMask: desc.format.dwRBitMask as c_ulong,
-            dwGBitMask: desc.format.dwGBitMask as c_ulong,
-            dwBBitMask: desc.format.dwBBitMask as c_ulong,
-            dwRGBAlphaBitMask: desc.format.dwRGBAlphaBitMask as c_ulong,
+            dwSize: core::mem::size_of::<GxPixelFormat>() as u32,
+            dwFlags: desc.format.dwFlags as u32,
+            dwFourCC: desc.format.dwFourCC as u32,
+            dwRGBBitCount: desc.format.dwRGBBitCount as u32,
+            dwRBitMask: desc.format.dwRBitMask as u32,
+            dwGBitMask: desc.format.dwGBitMask as u32,
+            dwBBitMask: desc.format.dwBBitMask as u32,
+            dwRGBAlphaBitMask: desc.format.dwRGBAlphaBitMask as u32,
         },
-        ddsCaps: GxSCaps { dwCaps: desc.ddsCaps as c_ulong, dwCaps2: desc.ddsCaps2 as c_ulong },
+        ddsCaps: GxSCaps { dwCaps: desc.ddsCaps as u32, dwCaps2: desc.ddsCaps2 as u32 },
     }
 }
 
@@ -245,10 +245,10 @@ impl Gx for RawGx {
         (GX_OK, surface_desc(&gxffi::dd_get_display_mode(dd)))
     }
     fn dd_set_display_mode(&mut self, dd: H, w: u32, h: u32, bits: u32, _rate: u32, _flags: u32) -> i32 {
-        gxffi::dd_set_display_mode(dd, w as c_ulong, h as c_ulong, bits as c_ulong) as i32
+        gxffi::dd_set_display_mode(dd, w as u32, h as u32, bits as u32) as i32
     }
     fn dd_set_cooperative_level(&mut self, dd: H, window: H, flags: u32) -> i32 {
-        gxffi::dd_set_cooperative_level(dd, window, flags as c_ulong) as i32
+        gxffi::dd_set_cooperative_level(dd, window, flags as u32) as i32
     }
     fn dd_create_surface(&mut self, dd: H, desc: &SurfaceDesc) -> (i32, H) {
         let (r, out) = gxffi::dd_create_surface(dd, &surface_desc_c(desc));
@@ -278,7 +278,7 @@ impl Gx for RawGx {
         (r as i32, out)
     }
     fn dd_create_vertex_buffer(&mut self, _dd: H, _caps: u32, fvf: u32, count: u32) -> (i32, H) {
-        let (r, out) = gxffi::dd_create_vertex_buffer(fvf as c_ulong, count as c_ulong);
+        let (r, out) = gxffi::dd_create_vertex_buffer(fvf as u32, count as u32);
         (r as i32, out)
     }
     fn device_release(&mut self, d: H) {
@@ -326,7 +326,7 @@ impl Gx for RawGx {
     }
     fn device_set_light(&mut self, d: H, index: u32, l: &Light) -> i32 {
         let light = GxLight {
-            dltType: l.kind as c_ulong,
+            dltType: l.kind as u32,
             dcvDiffuse: GxColorValue { r: l.diffuse[0], g: l.diffuse[1], b: l.diffuse[2], a: 0.0 },
             dcvSpecular: GxColorValue::default(),
             dcvAmbient: GxColorValue::default(),

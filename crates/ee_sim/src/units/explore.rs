@@ -10,14 +10,13 @@
 //! Determinism (RUST_PLAN 2.1): the search radius is the original's `unsigned long` (wrapping), the path area's
 //! diagonal `(float)sqrt((double)...)` of 32-bit products, `UMFloatToLong` is `lrintf`.
 
-use std::collections::BTreeMap;
-use std::sync::Mutex;
-
 use crate::astar::continent_grid::EePoint;
 use crate::astar::sparse::{PointList, SparseArray};
 
+use crate::units::goal_obj::{with_goals, with_goals_mut};
 use crate::units::physics::lrintf;
 use crate::units::rust_goal::{base_condition, EeUnitsGoalIo, GoalHost};
+use crate::world::goal::GoalKind;
 
 /// `kActionFindUnexploredArea`; the triggers the goal answers
 const ACTION_FIND_UNEXPLORED_AREA: i64 = 11002;
@@ -32,7 +31,7 @@ const GROUP_LARGE: i64 = 5;
 
 /// One explore goal's state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Explore {
+pub struct Explore {
     bad: SparseArray,
     x: i32,
     y: i32,
@@ -41,17 +40,16 @@ struct Explore {
     no_nonvisible: bool,
 }
 
-static EXPLORES: Mutex<BTreeMap<u64, Explore>> = Mutex::new(BTreeMap::new());
-
 /// A copy of the goal's state (no lock held across a host call).
 fn get(goal: u64) -> Explore {
-    let goals = EXPLORES.lock().unwrap_or_else(|e| e.into_inner());
-    goals.get(&goal).cloned().unwrap_or_default()
+    with_goals(|g| match g.kind_state(goal) {
+        Some(GoalKind::Explore(e)) => e.clone(),
+        _ => Explore::default(),
+    })
 }
 
 fn put(goal: u64, state: Explore) {
-    let mut goals = EXPLORES.lock().unwrap_or_else(|e| e.into_inner());
-    goals.insert(goal, state);
+    with_goals_mut(|g| g.set_kind_state(goal, GoalKind::Explore(state)));
 }
 
 /// The map's, the paths' and the players' calls (the FFI adapter; the tests' mock).
@@ -101,7 +99,7 @@ pub fn create(goal: u64) {
 }
 
 pub fn destroy(goal: u64) {
-    EXPLORES.lock().unwrap_or_else(|e| e.into_inner()).remove(&goal);
+    with_goals_mut(|g| g.clear_kind_state(goal));
 }
 
 /// The tile being explored.

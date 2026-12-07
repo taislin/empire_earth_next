@@ -17,37 +17,37 @@ impl Mem {
 }
 
 impl FilePrims for Mem {
-    fn read_u32(&mut self, v: &mut u32) -> c_long {
+    fn read_u32(&mut self, v: &mut u32) -> i32 {
         self.take(4).map_or(1, |b| {
             *v = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
             0
         })
     }
-    fn read_i32(&mut self, v: &mut i32) -> c_long {
+    fn read_i32(&mut self, v: &mut i32) -> i32 {
         self.take(4).map_or(1, |b| {
             *v = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
             0
         })
     }
-    fn read_f32(&mut self, v: &mut f32) -> c_long {
+    fn read_f32(&mut self, v: &mut f32) -> i32 {
         self.take(4).map_or(1, |b| {
             *v = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
             0
         })
     }
-    fn read_bool(&mut self, v: &mut u8) -> c_long {
+    fn read_bool(&mut self, v: &mut u8) -> i32 {
         self.take(1).map_or(1, |b| {
             *v = b[0];
             0
         })
     }
-    fn read_u16(&mut self, v: &mut u16) -> c_long {
+    fn read_u16(&mut self, v: &mut u16) -> i32 {
         self.take(2).map_or(1, |b| {
             *v = u16::from_le_bytes([b[0], b[1]]);
             0
         })
     }
-    fn read_bytes(&mut self, data: *mut u8, len: c_ulong, read: &mut c_ulong) -> c_long {
+    fn read_bytes(&mut self, data: *mut u8, len: u32, read: &mut u32) -> i32 {
         self.take(len as usize).map_or(1, |b| {
             // SAFETY: the test's buffer of `len` bytes
             unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), data, b.len()) };
@@ -55,27 +55,27 @@ impl FilePrims for Mem {
             0
         })
     }
-    fn write_u32(&mut self, v: u32) -> c_long {
+    fn write_u32(&mut self, v: u32) -> i32 {
         self.bytes.extend_from_slice(&v.to_le_bytes());
         0
     }
-    fn write_i32(&mut self, v: i32) -> c_long {
+    fn write_i32(&mut self, v: i32) -> i32 {
         self.bytes.extend_from_slice(&v.to_le_bytes());
         0
     }
-    fn write_f32(&mut self, v: f32) -> c_long {
+    fn write_f32(&mut self, v: f32) -> i32 {
         self.bytes.extend_from_slice(&v.to_le_bytes());
         0
     }
-    fn write_bool(&mut self, v: bool) -> c_long {
+    fn write_bool(&mut self, v: bool) -> i32 {
         self.bytes.push(u8::from(v));
         0
     }
-    fn write_u16(&mut self, v: u16) -> c_long {
+    fn write_u16(&mut self, v: u16) -> i32 {
         self.bytes.extend_from_slice(&v.to_le_bytes());
         0
     }
-    fn write_bytes(&mut self, data: *const u8, len: c_ulong, written: &mut c_ulong) -> c_long {
+    fn write_bytes(&mut self, data: *const u8, len: u32, written: &mut u32) -> i32 {
         // SAFETY: the test's buffer of `len` bytes
         self.bytes.extend_from_slice(unsafe { std::slice::from_raw_parts(data, len as usize) });
         *written = len;

@@ -6,8 +6,6 @@
 
 #![allow(clippy::unnecessary_cast)]
 
-use std::os::raw::{c_long, c_ulong};
-
 use crate::scenario::condition::choose_player_recorded;
 use crate::scenario::fields::EeScenarioObjectFields;
 use crate::scenario::host::*;
@@ -24,19 +22,19 @@ pub const EE_SCENARIO_WRITE_CREATE_UNIT: u32 = 18;
 /// read them; its units are read live): whether it created units (the C++ then makes them the object's).
 pub fn create_units<H: Host>(h: &mut H, object: i32, f: &EeScenarioObjectFields) -> bool {
     let create = !f.mIsSelectOnMap && (h.read(EE_SCENARIO_READ_OBJECT_UNIT_COUNT, object, 0) <= 0 || f.mIsDynamic);
-    let count: c_ulong = if create {
-        h.read(EE_SCENARIO_READ_RANDOM, f.mMinCount as c_long as i32, f.mMaxCount as c_long as i32) as c_long as c_ulong
+    let count: u32 = if create {
+        h.read(EE_SCENARIO_READ_RANDOM, f.mMinCount as i32 as i32, f.mMaxCount as i32 as i32) as i32 as u32
     } else {
-        h.read(EE_SCENARIO_READ_OBJECT_UNIT_COUNT, object, 0) as c_ulong
+        h.read(EE_SCENARIO_READ_OBJECT_UNIT_COUNT, object, 0) as u32
     };
-    let mut i: c_ulong = 0;
+    let mut i: u32 = 0;
     while i < count {
         let players: Vec<i32> = if create {
-            choose_player_recorded(h, f.mOwner as c_long as i32, true, true).1
+            choose_player_recorded(h, f.mOwner as i32 as i32, true, true).1
         } else {
             // the first existing unit's player
             let mut first = Vec::new();
-            let mut j: c_ulong = 0;
+            let mut j: u32 = 0;
             while j < count {
                 let unit = h.read(EE_SCENARIO_READ_OBJECT_UNIT_AT, object, j as i32) as i32;
                 j += 1;
@@ -64,7 +62,7 @@ pub fn create_units<H: Host>(h: &mut H, object: i32, f: &EeScenarioObjectFields)
                 }
                 unit_type = h.read(EE_SCENARIO_READ_UNIT_CLASS_TYPE, unit, 0) as i32;
             }
-            h.write(EE_SCENARIO_WRITE_CREATE_UNIT, player as c_long, unit_type as i64, create as i64, i as i64);
+            h.write(EE_SCENARIO_WRITE_CREATE_UNIT, player as i32, unit_type as i64, create as i64, i as i64);
         }
         i += 1;
     }
@@ -107,7 +105,7 @@ mod tests {
                 _ => panic!("read {op}"),
             }
         }
-        fn write(&mut self, op: u32, player: c_long, b: i64, c: i64, d: i64) {
+        fn write(&mut self, op: u32, player: i32, b: i64, c: i64, d: i64) {
             assert_eq!(op, EE_SCENARIO_WRITE_CREATE_UNIT);
             self.log.push(format!("unit {player} {b} {c} {d}"));
         }
@@ -134,7 +132,7 @@ mod tests {
     }
 
     #[test]
-    fn an_object_with_units_copies_the_living_ones_for_the_first_units_player() {
+    fn an_object_containing_units_copies_the_living_ones_for_the_first_units_player() {
         let mut w = world();
         // unit 0 is gone, unit 2 dead: the player is unit 1's (2); units 1 and 3 copied
         w.list = vec![0, 1, 2, 3];

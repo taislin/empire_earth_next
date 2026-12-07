@@ -768,7 +768,7 @@ pub fn start_production<H: CuHost + ?Sized>(h: &mut H, unit: u64) {
 /// `SetBuilt(built, update_sight, load_buttons)` over the unit and its parts (its `long` arguments as the C++ takes
 /// them: tested for zero, `load_buttons` against 1).
 pub fn set_built<H: CuHost + ?Sized>(h: &mut H, unit: u64, built: i64, update_sight: i64, load_buttons: i64) {
-    let (built, update_sight) = (built as std::os::raw::c_long != 0, update_sight as std::os::raw::c_long != 0);
+    let (built, update_sight) = (built as i32 != 0, update_sight as i32 != 0);
     let mut part = unit;
     loop {
         let player = sa(h, EE_UNITS_CU_EE_PLAYER, unit, part);
@@ -1020,22 +1020,12 @@ pub mod game {
     use super::*;
     use std::os::raw::c_void;
 
-    /// complex unit `unit`'s `mCitizenBuildQueue.size()` (a C++ deque: the host's; the next engine's citizen queue)
+    /// complex unit `unit`'s `mCitizenBuildQueue.size()` (the next engine's citizen queue)
     ///
     /// # Safety
-    /// `unit` is a live complex unit.
-    pub unsafe fn citizen_queue_len(unit: u64) -> i64 {
-        // SAFETY: the caller's contract
-        unsafe {
-            (crate::host::game().ee_units_cu_host)(
-                EE_UNITS_CU_BUILD_TARGET_COUNT,
-                unit as usize as *mut c_void,
-                0,
-                0,
-                0,
-                std::ptr::null_mut(),
-            )
-        }
+    /// `unit` is a live complex unit handle (or 0).
+    pub fn citizen_queue_len(unit: u64) -> i64 {
+        crate::units::rec::with_unit(unit, |u| u.complex.mCitizenBuildQueue.len() as i64).unwrap_or(0)
     }
 
     /// the game's host (the other cu_* modules' extern functions use it too)
@@ -1044,24 +1034,21 @@ pub mod game {
     impl crate::units::cu_cargo::CuCargoHost for Game {
         fn find_placement(&mut self, p: &crate::units::cu_cargo::Placement, m: &mut [[f32; 4]; 4]) -> bool {
             let origin = [0.0f32; 3];
-            // SAFETY: the buffers are live for the call; the unit is the body's cargo, live
-            unsafe {
-                crate::units::uu_ffi::ee_units_uu_find_placement(
-                    &origin,
-                    p.unit,
-                    0,
-                    p.x,
-                    p.y,
-                    p.size,
-                    p.rings,
-                    u8::from(p.corners),
-                    u8::from(p.include_center),
-                    u8::from(p.face_point),
-                    u8::from(p.linked),
-                    m,
-                    0,
-                ) != 0
-            }
+            crate::units::uu_ffi::ee_units_uu_find_placement(
+                origin,
+                p.unit,
+                0,
+                p.x,
+                p.y,
+                p.size,
+                p.rings,
+                u8::from(p.corners),
+                u8::from(p.include_center),
+                u8::from(p.face_point),
+                u8::from(p.linked),
+                m,
+                0,
+            ) != 0
         }
     }
 
@@ -1085,11 +1072,13 @@ pub mod game {
                     // units round 14: std::find over mCitizenBuildQueue (was EECuFind; units round 18: the record's
                     // Rust-owned array)
                     EE_UNITS_CU_BUILD_QUEUE_FIND => {
-                        use crate::world::unit_arrays::RawArray;
-                        let queue = &(*((unit as usize + crate::world::heads::COMPLEX_UNIT_FIELDS)
-                            as *const crate::world::unit_fields::EeUnitsComplexUnitFields))
-                            .mCitizenBuildQueue;
-                        return queue.as_slice().iter().position(|&t| t as u64 == a).map_or(-1, |i| i as i64);
+                        return crate::units::rec::with_units(|units| {
+                            let target = units.id_of_handle(a);
+                            units
+                                .get_by_handle(unit)
+                                .and_then(|u| u.complex.mCitizenBuildQueue.iter().position(|&t| t == target))
+                                .map_or(-1, |i| i as i64)
+                        });
                     }
                     // the fanaticism effect's period and colour parameters 1..6 (was EECuFanaticismParam)
                     EE_UNITS_CU_FANATICISM_PERIOD | EE_UNITS_CU_FANATICISM_PARAM => {
@@ -1128,11 +1117,16 @@ pub mod game {
         }
     }
 
+    /// Safe internal entry for `EE_UNITS_CU_DO_*` bodies on `unit`.
+    pub(crate) fn run_body(action: i32, unit: u64, args: (i64, i64, i64)) -> i64 {
+        run(&mut Game, action, unit, args.0, args.1, args.2)
+    }
+
     /// `EEComplexUnit`'s body `what` (`EE_UNITS_CU_DO_*`) on `unit`.
     ///
     /// # Safety
     /// `unit` is a live `EEComplexUnit`, on the simulation thread.
-    pub unsafe fn ee_units_cu_body(what: i32, unit: *mut c_void, a: i64, b: i64, c: i64) -> i64 {
+    pub fn ee_units_cu_body(what: i32, unit: *mut c_void, a: i64, b: i64, c: i64) -> i64 {
         run(&mut Game, what, unit as usize as u64, a, b, c)
     }
 }

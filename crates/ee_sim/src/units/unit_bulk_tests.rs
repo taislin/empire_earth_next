@@ -44,7 +44,7 @@ fn reset_sets_the_originals_defaults_and_keeps_the_three_it_leaves() {
     assert_eq!((cx.mU356, cx.mDisabledReason, cx.mU35E), (9, 11, 13));
     assert_eq!(cx.mInitialContactHeading, -10000.0);
     assert_eq!(cx.mF220, 1.5);
-    assert_eq!(cx.mNextTriggerTime, c_ulong::MAX);
+    assert_eq!(cx.mNextTriggerTime, u32::MAX);
     assert_eq!((cx.mExitingUnitID, cx.mReloadTimer, cx.mPowerRegenTimer), (-1, 3000, 7));
     assert_eq!((cx.mAnimation, cx.mFormationSlot, cx.mGarrisonCount), (7, 1, 2));
     assert_eq!((cx.mCurrentResearch, cx.mCurrentPhysicsAction, cx.mCurrentPhysicsOrder), (100_000, 6, 5));

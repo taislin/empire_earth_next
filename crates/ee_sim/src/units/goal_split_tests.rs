@@ -35,7 +35,7 @@ impl GoalSplitHost for Mock {
             }
             EE_UNITS_GOAL_HOST_X_TRANSPORT_UNLOAD_TILES | EE_UNITS_GOAL_HOST_X_FIND_RENDEZVOUS => {
                 // the C++ writes its tiles in place
-                let tiles = io.text as *mut [c_long; 2];
+                let tiles = io.text as *mut [i32; 2];
                 // SAFETY: the split's buffer of four tiles
                 unsafe {
                     (*tiles.add(1))[0] += 10;

@@ -14,11 +14,10 @@
 //! the transport's loading distance is `UMCeil(UMSquare((float)((double)range + (double)half_sphere)))`, `UMCeil` and
 //! `UMFloor` over `lrintf`; the waiting animation's draw is the physics generator's, made where the original made it.
 
-use std::collections::BTreeMap;
-use std::sync::Mutex;
-
+use crate::units::goal_obj::{with_goals, with_goals_mut};
 use crate::units::physics::lrintf;
 use crate::units::rust_goal::{base_condition, hex8, EeUnitsGoalIo, GoalHost, Held, TRIGGER_UNIT_FACING_NOT_REQUIRED};
+use crate::world::goal::GoalKind;
 
 /// `kGoalLoadTransport`, `kGoalLoadGarrison`
 pub(crate) const GOAL_LOAD_TRANSPORT: u8 = 7;
@@ -71,7 +70,7 @@ type Tile = (i32, i32);
 
 /// One load goal's state.
 #[derive(Clone, Debug, PartialEq)]
-struct Load {
+pub struct Load {
     kind: u8,
     container: Held,
     /// the units to load (each referenced once)
@@ -109,11 +108,11 @@ impl Load {
     }
 }
 
-static LOADS: Mutex<BTreeMap<u64, Load>> = Mutex::new(BTreeMap::new());
-
 fn get(goal: u64) -> Option<Load> {
-    let goals = LOADS.lock().unwrap_or_else(|e| e.into_inner());
-    goals.get(&goal).cloned()
+    with_goals(|g| match g.kind_state(goal) {
+        Some(GoalKind::Load(l)) => Some(l.clone()),
+        _ => None,
+    })
 }
 
 fn get_or(goal: u64, kind: u8) -> Load {
@@ -121,8 +120,7 @@ fn get_or(goal: u64, kind: u8) -> Load {
 }
 
 fn put(goal: u64, state: Load) {
-    let mut goals = LOADS.lock().unwrap_or_else(|e| e.into_inner());
-    goals.insert(goal, state);
+    with_goals_mut(|g| g.set_kind_state(goal, GoalKind::Load(state)));
 }
 
 /// What a container's class answers (`mUnitClass`'s fields).
@@ -439,7 +437,7 @@ fn clone(goal: u64, arg: bool, host: &mut dyn LoadHost) -> u64 {
 
 /// The destructor: the container released, then every unit.
 pub fn destroy(goal: u64, host: &mut dyn LoadHost) {
-    let Some(l) = LOADS.lock().unwrap_or_else(|e| e.into_inner()).remove(&goal) else { return };
+    let Some(GoalKind::Load(l)) = with_goals_mut(|g| g.take_kind_state(goal)) else { return };
     if let Held::Object(c) = l.container {
         host.dereference(c, false);
     }

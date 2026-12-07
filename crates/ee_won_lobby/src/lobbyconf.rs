@@ -151,6 +151,7 @@ impl EeWonLobbyConf {
 /// The scalar values (a getter's and the drivers' setter's names).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum EeWonLobbyConfNum {
     CrcCheck = 1,
     CdKeyCheck,
@@ -167,18 +168,8 @@ pub enum EeWonLobbyConfNum {
     FileTransferPort,
 }
 
-/// The narrow texts.
-#[repr(u32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EeWonLobbyConfText {
-    ProductName = 1,
-    Version,
-    LanVersion,
-    Language,
-    ResourceDirectory,
-}
-
 /// The server lists.
+#[allow(clippy::enum_variant_names)]
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeWonLobbyConfList {
@@ -189,7 +180,7 @@ pub enum EeWonLobbyConfList {
 
 /// `LobbyTestPortOffset()` (TEST ONLY): the harness slot's port offset (`gPlatSimPortOffset` when 1..4095, else 0),
 /// added to the lobby port.
-pub fn test_port_offset() -> u16 {
+pub(crate) fn test_port_offset() -> u16 {
     let o = ee_base::plat_core::sim::gPlatSimPortOffset.get();
     if o > 0 && o < 4096 {
         o as u16
@@ -217,12 +208,12 @@ pub fn current<'a>() -> Option<&'a EeWonLobbyConf> {
 }
 
 /// Sets the running lobby's config (NULL: none).
-pub fn ee_won_lobbyconf_set_current(conf: *mut EeWonLobbyConf) {
+pub(crate) fn ee_won_lobbyconf_set_current(conf: *mut EeWonLobbyConf) {
     CURRENT.store(conf, Ordering::Release);
 }
 
 /// The running lobby's config, or NULL.
-pub fn ee_won_lobbyconf_current() -> *mut EeWonLobbyConf {
+pub(crate) fn ee_won_lobbyconf_current() -> *mut EeWonLobbyConf {
     CURRENT.load(Ordering::Acquire)
 }
 
@@ -231,7 +222,7 @@ pub fn ee_won_lobbyconf_current() -> *mut EeWonLobbyConf {
 ///
 /// # Safety
 /// `group` is NULL or the C++ LobbyConfig's group, freed before the record.
-pub unsafe fn ee_won_lobbyconf_new(group: *mut EeWonCfgObject) -> *mut EeWonLobbyConf {
+pub(crate) unsafe fn ee_won_lobbyconf_new(group: *mut EeWonCfgObject) -> *mut EeWonLobbyConf {
     let c = Box::into_raw(Box::<EeWonLobbyConf>::default());
     if group.is_null() {
         return c;
@@ -333,7 +324,7 @@ fn game_hooks(
 ///
 /// # Safety
 /// `conf` is from `ee_won_lobbyconf_new` (or NULL), not used afterwards.
-pub unsafe fn ee_won_lobbyconf_free(conf: *mut EeWonLobbyConf) {
+pub(crate) unsafe fn ee_won_lobbyconf_free(conf: *mut EeWonLobbyConf) {
     if conf.is_null() {
         return;
     }
@@ -350,7 +341,7 @@ unsafe fn free_made(conf: *mut c_void) {
 
 /// `new LobbyConfig` in the game (no reference yet): a Rust-made ConfigObject over its record, the C++ class a view
 /// (R6 WON round 55).
-pub fn ee_won_lobbyconf_made() -> *mut c_void {
+pub(crate) fn ee_won_lobbyconf_made() -> *mut c_void {
     // SAFETY: the new object's group
     ee_won_net::cfgobject::made_new_ext(|_, group| unsafe { ee_won_lobbyconf_new(group) }.cast(), free_made)
 }
@@ -367,7 +358,7 @@ unsafe extern "C" fn sink_vec(context: *mut c_void, data: *const u8, length: usi
 /// # Safety
 /// `conf` a record, `group` its group, `parser` the C++ ConfigParser, `key` `n` bytes, `sp` a live StringParser,
 /// `exc` the caller's ConfigObject::CfgExc.
-pub unsafe fn ee_won_lobbyconf_handle_value(
+pub(crate) unsafe fn ee_won_lobbyconf_handle_value(
     conf: *mut EeWonLobbyConf,
     group: *mut EeWonCfgObject,
     parser: *mut c_void,
@@ -409,13 +400,13 @@ pub unsafe fn ee_won_lobbyconf_handle_value(
 ///
 /// # Safety
 /// `conf` a record, `parser` a live parser.
-pub unsafe fn ee_won_lobbyconf_post_parse(conf: *mut EeWonLobbyConf, parser: *mut EeWonCfgParser) -> bool {
+pub(crate) unsafe fn ee_won_lobbyconf_post_parse(conf: *mut EeWonLobbyConf, parser: *mut EeWonCfgParser) -> bool {
     // SAFETY: the contract
     unsafe { &mut *conf }.post_parse(&mut |e| unsafe { ee_won_cfgp_set_error(parser, e.as_ptr(), e.len(), false) })
 }
 
 /// A scalar value of the running lobby's config (0 when none).
-pub fn current_num(which: EeWonLobbyConfNum) -> i32 {
+pub(crate) fn current_num(which: EeWonLobbyConfNum) -> i32 {
     current().map_or(0, |c| c.num(which))
 }
 
@@ -423,7 +414,7 @@ pub fn current_num(which: EeWonLobbyConfNum) -> i32 {
 ///
 /// # Safety
 /// `conf` a record or NULL.
-pub unsafe fn ee_won_lobbyconf_num(conf: *const EeWonLobbyConf, which: EeWonLobbyConfNum) -> i32 {
+pub(crate) unsafe fn ee_won_lobbyconf_num(conf: *const EeWonLobbyConf, which: EeWonLobbyConfNum) -> i32 {
     // SAFETY: the contract
     unsafe { conf.as_ref() }.map_or(0, |c| c.num(which))
 }

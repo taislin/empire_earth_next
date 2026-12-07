@@ -65,7 +65,7 @@ struct Replay {
     msg: Vec<u8>,
     name: Vec<WChar>,
     depth: i32,
-    ping: usize,
+    ping: Option<LogicRef>,
 }
 
 thread_local! {
@@ -225,9 +225,8 @@ fn host(obj: *mut c_void, op: Op, a: isize, b: isize, c: isize, d: isize) -> isi
                         let h: isize = next["reenter done ".len()..].parse().unwrap();
                         expect(&next);
                         R.with(|r| r.borrow_mut().depth += 1);
-                        let ping = R.with(|r| r.borrow().ping) as *const EeWonLogic;
-                        // SAFETY: the sequence's live ping logic
-                        ee_won_logic_call(ping, EeWonLogicCall::PingDone, h, 0, 0);
+                        let ping = R.with(|r| r.borrow().ping.clone().unwrap());
+                        ping.call(EeWonLogicCall::PingDone, h, 0, 0);
                         R.with(|r| r.borrow_mut().depth -= 1);
                     }
                 }
@@ -240,17 +239,17 @@ fn host(obj: *mut c_void, op: Op, a: isize, b: isize, c: isize, d: isize) -> isi
 
 fn replay(lines: &[String]) {
     R.with(|r| *r.borrow_mut() = Replay { lines: lines.to_vec(), ..Replay::default() });
-    let ping = ee_won_logic_new(EeWonLogicKind::Ping, 0x7100 as *mut c_void, Some(host));
-    let acct = ee_won_logic_new(EeWonLogicKind::Account, 0x7200 as *mut c_void, Some(host));
-    let init = ee_won_logic_new(EeWonLogicKind::Init, 0x7300 as *mut c_void, Some(host));
-    R.with(|r| r.borrow_mut().ping = ping as usize);
-    let logic = |call: u32| {
+    let ping = LogicRef::new(EeWonLogicKind::Ping, 0x7100 as *mut c_void, Some(host));
+    let acct = LogicRef::new(EeWonLogicKind::Account, 0x7200 as *mut c_void, Some(host));
+    let init = LogicRef::new(EeWonLogicKind::Init, 0x7300 as *mut c_void, Some(host));
+    R.with(|r| r.borrow_mut().ping = Some(ping.clone()));
+    let logic = |call: u32| -> &LogicRef {
         if call < 20 {
-            ping
+            &ping
         } else if call < 40 {
-            acct
+            &acct
         } else {
-            init
+            &init
         }
     };
     loop {
@@ -298,10 +297,8 @@ fn replay(lines: &[String]) {
         let result: i64 = match what {
             0 => {
                 let a = if call == EeWonLogicCall::PingDone as u32 { pick(a) } else { a };
-                // SAFETY: the sequence's live objects; the call's discriminant is the recorded one
-                unsafe {
-                    ee_won_logic_call(logic(call), std::mem::transmute::<u32, EeWonLogicCall>(call), a, b, c) as i64
-                }
+                // SAFETY: the call's discriminant is the recorded one
+                unsafe { logic(call).call(std::mem::transmute::<u32, EeWonLogicCall>(call), a, b, c) as i64 }
             }
             1 => {
                 let h = pick(a);
@@ -327,18 +324,15 @@ fn replay(lines: &[String]) {
         };
         expect(&format!("ret {result}"));
     }
-    let f = |p: *const EeWonLogic, call: EeWonLogicCall, a: isize| {
-        // SAFETY: the sequence's live objects
-        ee_won_logic_call(p, call, a, 0, 0)
-    };
+    let f = |p: &LogicRef, call: EeWonLogicCall, a: isize| p.call(call, a, 0, 0);
     expect(&format!(
         "fields {} {} {} {}",
-        f(ping, EeWonLogicCall::PingNextId, 0),
-        f(ping, EeWonLogicCall::PingPending, 0),
-        f(acct, EeWonLogicCall::AcctNeedTOU, 0),
-        f(acct, EeWonLogicCall::AcctLastNameLength, 0)
+        f(&ping, EeWonLogicCall::PingNextId, 0),
+        f(&ping, EeWonLogicCall::PingPending, 0),
+        f(&acct, EeWonLogicCall::AcctNeedTOU, 0),
+        f(&acct, EeWonLogicCall::AcctLastNameLength, 0)
     ));
-    expect(&format!("fields {} {}", f(init, EeWonLogicCall::InitField, 0), f(init, EeWonLogicCall::InitField, 1)));
+    expect(&format!("fields {} {}", f(&init, EeWonLogicCall::InitField, 0), f(&init, EeWonLogicCall::InitField, 1)));
     let ops = R.with(|r| r.borrow().ping_ops.clone());
     for h in ops {
         let p = record(h);
@@ -348,9 +342,9 @@ fn replay(lines: &[String]) {
         unsafe { ee_won_pingop_free(p) };
     }
     expect("free");
-    ee_won_logic_free(ping);
-    ee_won_logic_free(acct);
-    ee_won_logic_free(init);
+    ping.free();
+    acct.free();
+    init.free();
     let refs: Vec<(isize, i32)> =
         R.with(|r| r.borrow().refs.iter().filter(|x| *x.1 != 0).map(|(&k, &v)| (k, v)).collect());
     for (h, count) in refs {

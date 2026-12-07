@@ -5,7 +5,6 @@
 
 use crate::units::cu_body::*;
 use crate::units::cu_life::*;
-use std::os::raw::c_long;
 
 // ---- the statements (`op`; `a` the FILE* or the UWideString*)
 // the dump's input record (`EeUnitsComplexDumpIn`, the host's `sCuDumpIn`) filled from the unit by [`dump_fill`],
@@ -198,7 +197,7 @@ pub fn out_of_synch_dump<H: CuHost + ?Sized>(h: &mut H, unit: u64, file: u64) {
 
 /// `Describe(text)`'s own text after the base unit's: the action (`"act %s:"`, with a command), the collision state
 /// (`"coll %d"`) and tile (`" / tile(%ld,%ld)"`, when colliding), `":"` and the velocity (`"vel %.4f:"`).
-pub fn describe_text(action: Option<&str>, collision: u16, tile: (c_long, c_long), velocity: f32) -> String {
+pub fn describe_text(action: Option<&str>, collision: u16, tile: (i32, i32), velocity: f32) -> String {
     let mut s = action.map_or(String::new(), |a| format!("act {a}:"));
     s.push_str(&format!("coll {collision}"));
     if collision != 0 {
@@ -215,36 +214,35 @@ pub(crate) mod game {
     use std::os::raw::c_void;
 
     /// `EEComplexUnit::OutOfSynchDump(file, flags)` on `unit`.
-    ///
-    /// # Safety
-    /// `unit` is a live `EEComplexUnit`, `file` an open `FILE*`.
-    pub unsafe fn ee_units_cu_out_of_synch_dump(unit: *mut c_void, file: *mut c_void) {
+    pub fn ee_units_cu_out_of_synch_dump(unit: *mut c_void, file: *mut c_void) {
         out_of_synch_dump(&mut Game, unit as usize as u64, file as usize as u64);
     }
 
     /// `EEComplexUnit::Describe(text)` on `unit`.
-    ///
-    /// # Safety
-    /// `unit` is a live `EEComplexUnit`, `text` a live `UWideString`.
-    pub unsafe fn ee_units_cu_describe(unit: *mut c_void, text: *mut c_void) {
+    pub fn ee_units_cu_describe(unit: *mut c_void, text: *mut c_void) {
         use crate::units::eu_describe::game::{append, ee_units_eu_describe};
         let (u, t) = (unit as usize as u64, text as usize as u64);
-        // SAFETY: the caller's contract: a live complex unit's records, its live action
-        unsafe {
-            ee_units_eu_describe(unit, text, false);
-            let cx = &*crate::units::rec::complex(u);
-            let action = (!cx.mCommand.is_null()).then(|| {
-                let name =
-                    crate::units::script::action_name(
-                        Game.cu(EE_UNITS_CU_COMMAND_TYPE, u, 0, 0, 0, &mut [0.0; 4]) as u32
-                    );
-                String::from_utf8_lossy(name.strip_suffix(b"\0").unwrap_or(name)).into_owned()
-            });
-            let tile = (cx.mCollisionTile.mX, cx.mCollisionTile.mY);
-            append(t, &describe_text(action.as_deref(), cx.mCollisionState, tile, cx.mVelocity));
-            if !cx.mGoalState.is_null() {
-                Game.cu(EE_UNITS_CU_DESCRIBE_GOAL, u, t, 0, 0, &mut [0.0; 4]);
-            }
+        ee_units_eu_describe(unit, text, false);
+        let Some((has_cmd, tile, collision_state, velocity, has_goal)) = crate::units::rec::with_unit(u, |unit| {
+            let cx = &unit.complex;
+            (
+                cx.mCommand.is_some(),
+                (cx.mCollisionTile.mX, cx.mCollisionTile.mY),
+                cx.mCollisionState,
+                cx.mVelocity,
+                cx.mGoalState.is_some(),
+            )
+        }) else {
+            return;
+        };
+        let action = has_cmd.then(|| {
+            let name =
+                crate::units::script::action_name(Game.cu(EE_UNITS_CU_COMMAND_TYPE, u, 0, 0, 0, &mut [0.0; 4]) as u32);
+            String::from_utf8_lossy(name.strip_suffix(b"\0").unwrap_or(name)).into_owned()
+        });
+        append(t, &describe_text(action.as_deref(), collision_state, tile, velocity));
+        if has_goal {
+            Game.cu(EE_UNITS_CU_DESCRIBE_GOAL, u, t, 0, 0, &mut [0.0; 4]);
         }
     }
 }

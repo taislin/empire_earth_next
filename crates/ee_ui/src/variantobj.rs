@@ -13,7 +13,7 @@
 //! The scalable button's three-slice draw is round 6's ([`button_variants::scalable_slices`]); each slice is a
 //! [`Op::BitmapStretch`] (the source rectangle's four floats packed two per integer), a location and a draw.
 
-use core::ffi::{c_long, c_ulong, c_void};
+use core::ffi::c_void;
 
 use crate::button::{self, ScrollButtonHost};
 use crate::button_variants::{self, BlinkFields};
@@ -32,7 +32,7 @@ const DISPLAY_MODE_SHOWN: isize = 1;
 /// `UIScrollButton`'s members: `mDecrement`, `mSlider`, `mRepeatPoll`, `mDelayPoll`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ScrollFields {
-    pub decrement: c_ulong,
+    pub decrement: u32,
     pub slider: *mut c_void,
     pub repeat_poll: *mut c_void,
     pub delay_poll: *mut c_void,
@@ -100,7 +100,7 @@ impl EeUiButton {
     fn blink_copy_data(&self) -> isize {
         let Some(mut b) = self.blink() else { return 0 };
         let polled = self.poll_op(Op::PollPoll, b.poll) != 0;
-        let time_left = self.poll_op(Op::PollTimeLeft, b.poll) as c_ulong;
+        let time_left = self.poll_op(Op::PollTimeLeft, b.poll) as u32;
         let state = self.fields().state;
         let bg = self.host.get_point(Op::BgOpacity, 0).x;
         let border = self.host.get_point(Op::BorderOpacity, 0).x;
@@ -154,7 +154,7 @@ impl EeUiButton {
             return 0;
         }
         let draw = self.host.get_rect(Op::CopiedDrawRect, 0);
-        let width = self.op(Op::BitmapTextureWidth, bitmap as isize, 0) as c_ulong;
+        let width = self.op(Op::BitmapTextureWidth, bitmap as isize, 0) as u32;
         let mut r = 0;
         for s in button_variants::scalable_slices(&x.copied, &draw, width) {
             let src = s.source;
@@ -208,7 +208,7 @@ impl EeUiButton {
                 let delay = self.op(Op::PollCreate, SCROLL_DELAY_MS, 0) as *mut c_void;
                 let repeat = self.op(Op::PollCreate, SCROLL_REPEAT_MS, 0) as *mut c_void;
                 *self.sub.borrow_mut() = Sub::Scroll(ScrollFields {
-                    decrement: b as c_ulong,
+                    decrement: b as u32,
                     slider: a as *mut c_void,
                     repeat_poll: repeat,
                     delay_poll: delay,
@@ -224,7 +224,7 @@ impl EeUiButton {
             C::BlinkInit => {
                 let poll = self.op(Op::PollCreate, BLINK_POLL_MS, 0) as *mut c_void;
                 let always_dirty = self.op(Op::AlwaysDirty, 0, 0) != 0;
-                let f = button_variants::blink_init(a as c_ulong, always_dirty);
+                let f = button_variants::blink_init(a as u32, always_dirty);
                 *self.sub.borrow_mut() = Sub::Blink(BlinkObj { poll, f });
                 self.op(Op::PollSetDelay, poll as isize, f.blink_rate as isize);
             }
@@ -249,7 +249,7 @@ impl EeUiButton {
 }
 
 impl ScrollButtonHost for Btn<'_> {
-    fn decrement(&self) -> c_ulong {
+    fn decrement(&self) -> u32 {
         self.o.scroll().decrement
     }
     fn delay_running(&self) -> bool {
@@ -273,10 +273,10 @@ impl ScrollButtonHost for Btn<'_> {
     fn repeat_start(&mut self) {
         self.o.poll_op(Op::PollStart, self.o.scroll().repeat_poll);
     }
-    fn slider_value(&self) -> c_long {
-        self.o.op(Op::SliderValue, self.o.scroll().slider as isize, 0) as c_long
+    fn slider_value(&self) -> i32 {
+        self.o.op(Op::SliderValue, self.o.scroll().slider as isize, 0) as i32
     }
-    fn set_slider_value(&mut self, value: c_long) {
+    fn set_slider_value(&mut self, value: i32) {
         self.o.op(Op::SliderSetValue, self.o.scroll().slider as isize, value as isize);
     }
 }

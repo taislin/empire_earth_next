@@ -115,15 +115,15 @@ impl EditorWorld for Views<'_> {
     }
     fn class(&self, i: usize) -> Option<ClassFacts> {
         let c = ClassView::by_index(self.0, i)?;
-        let r = c.fields();
+        let r = &c.unit_class().fields;
         Some(ClassFacts {
             unit_type: c.unit_type(),
-            scenario_selectable: ee_sim::world_field!(r, mIsScenarioSelectable),
-            gaia_placeable: ee_sim::world_field!(r, mIsGaiaPlaceable),
-            player_placeable: ee_sim::world_field!(r, mIsPlayerPlaceable),
+            scenario_selectable: r.mIsScenarioSelectable,
+            gaia_placeable: r.mIsGaiaPlaceable,
+            player_placeable: r.mIsPlayerPlaceable,
             ai_kind: c.ai_kind(),
             category: c.category(),
-            domains: ee_sim::world_field!(r, mDomains),
+            domains: r.mDomains,
             land_building: c.land_building(),
         })
     }
@@ -139,7 +139,7 @@ pub(crate) fn host(
 ) -> i32 {
     crate::screens::sgvw::editor(op, i, f, |i, f| {
         // SAFETY: the editor's reads hold the world (the caller's lock, or no game running; see the module's note)
-        let t = unsafe { WorldRead::begin() };
+        let t = crate::gamecpp::records::world_read();
         let r = answer(&Views(&t), op, i, f);
         drop(t);
         r.unwrap_or_else(|| call(i, f))

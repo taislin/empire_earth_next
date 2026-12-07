@@ -14,23 +14,24 @@
 //! Lookups hold the registry's lock only for the lookup: no lock is held across a call into an object (the calls
 //! out re-enter, and may make or destroy controls).
 
-use core::ffi::{c_ulong, c_void};
+use core::any::Any;
+use core::ffi::c_void;
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::bgobj::{ee_ui_bg_call, EeUiBackgroundFields, EeUiBgCall};
-use crate::buttonobj::{ee_ui_button_call, EeUiButton, EeUiButtonCall};
+use crate::buttonobj::{EeUiButton, EeUiButtonCall};
 use crate::comboobj::{ee_ui_combo_call, EeUiCombo, EeUiComboCall};
 use crate::controlobj::{ee_ui_control_call, EeUiControlCall, EeUiControlFields};
 use crate::editobj::{ee_ui_edit_call, EeUiEdit, EeUiEditCall};
-use crate::formobj::{ee_ui_form_call, EeUiForm, EeUiFormCall};
+use crate::formobj::{ee_ui_form_call, EeUiFormCall, FormRef};
 use crate::graphobj::EeUiGraph;
-use crate::groupobj::{ee_ui_entity_group_call, EeUiEntityGroup, EeUiEntityGroupCall};
+use crate::groupobj::{EeUiEntityGroup, EeUiEntityGroupCall};
 use crate::labelobj::{ee_ui_label_call, EeUiLabel, EeUiLabelCall};
 use crate::listobj::{ee_ui_list_call, EeUiList, EeUiListCall};
-use crate::managerobj::{ee_ui_manager_call, EeUiManager, EeUiManagerCall};
+use crate::managerobj::{ee_ui_manager_call, EeUiManagerCall, ManagerRef};
 use crate::obj::EeUiOp;
-use crate::sliderobj::{ee_ui_slider_call, EeUiSlider, EeUiSliderCall};
+use crate::sliderobj::{EeUiSlider, EeUiSliderCall};
 use crate::statusobj::{EeUiStatusBar, EeUiStatusBarCall};
 
 /// What a registered Rust object is.
@@ -66,7 +67,7 @@ pub enum Kind {
     ScrollBar,
     /// `UIControlsTable`'s [`EeUiControlsTable`](crate::tableobj::EeUiControlsTable).
     Table,
-    /// `UIHotKey`'s record ([`EeUiHotKeyFields`](crate::hotkeyobj::EeUiHotKeyFields)).
+    /// `UIHotKey`'s [`EeUiHotKey`](crate::hotkeyobj::EeUiHotKey).
     HotKey,
     /// `UIFileListBox`'s and `UIFileComboBox`'s [`EeUiFileList`](crate::filelistobj::EeUiFileList) (their own `mRust`).
     FileList,
@@ -75,89 +76,119 @@ pub enum Kind {
 /// The C++ pointer of a toolkit object (`UIForm*`, `UIControl*`, ...).
 pub type Cpp = *mut c_void;
 
+/// Typed registry entry for a live `EeUiControlFields` record.
+struct ControlRecord(usize);
+
+/// Typed registry entry for a live `EeUiBackgroundFields` record.
+struct BackgroundRecord(usize);
+
 struct Registry {
-    /// (C++ object, kind) -> the Rust object.
-    by_cpp: BTreeMap<(usize, Kind), usize>,
-    /// (Rust object, kind) -> the C++ object.
-    by_obj: BTreeMap<(usize, Kind), usize>,
+    /// (C++ object, kind) -> typed shared Rust object (`Arc<T>`).
+    refs: BTreeMap<(usize, Kind), Arc<dyn Any + Send + Sync>>,
     /// The last manager made (the game makes one: `gUIManager`), for a call with no form.
     manager: usize,
 }
 
-static REGISTRY: Mutex<Registry> =
-    Mutex::new(Registry { by_cpp: BTreeMap::new(), by_obj: BTreeMap::new(), manager: 0 });
+static REGISTRY: Mutex<Registry> = Mutex::new(Registry { refs: BTreeMap::new(), manager: 0 });
 
 fn registry() -> std::sync::MutexGuard<'static, Registry> {
     REGISTRY.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Records that the C++ object `cpp` has the Rust object `obj` of `kind` (its constructor's step).
-pub fn put(kind: Kind, cpp: *const c_void, obj: *const c_void) {
-    if cpp.is_null() || obj.is_null() {
+/// Registers a control's base record in [`direct`](self).
+pub(crate) fn put_control(cpp: *const c_void, rec: *mut EeUiControlFields) {
+    if !cpp.is_null() && !rec.is_null() {
+        put_ref(Kind::Control, cpp, Arc::new(ControlRecord(rec as usize)));
+    }
+}
+
+/// Removes a control's base record from [`direct`](self).
+pub(crate) fn forget_control(cpp: *const c_void) {
+    forget_cpp(Kind::Control, cpp);
+}
+
+/// Registers a background's base record in [`direct`](self).
+pub(crate) fn put_background(cpp: *const c_void, rec: *mut EeUiBackgroundFields) {
+    if !cpp.is_null() && !rec.is_null() {
+        put_ref(Kind::Background, cpp, Arc::new(BackgroundRecord(rec as usize)));
+    }
+}
+
+/// Removes a background's base record from [`direct`](self).
+pub(crate) fn forget_background(cpp: *const c_void) {
+    forget_cpp(Kind::Background, cpp);
+}
+
+/// The list box `control`'s Rust list (`None` for another control).
+pub fn list(control: Cpp) -> Option<crate::listobj::ListRef> {
+    get_ref::<EeUiList>(Kind::List, control)
+}
+
+/// A string list's owned `GEText*` (`0`: `mText`, `1`: `mCopiedText`).
+pub fn list_text(control: Cpp, index: usize) -> usize {
+    list(control).map_or(0, |o| o.text_at(index))
+}
+
+/// A string list's `mCopyLineArray[index]` (`UWideString*`).
+pub fn list_copy_line(control: Cpp, index: usize) -> usize {
+    list(control).map_or(0, |o| o.copy_line_at(index))
+}
+
+/// Records that the C++ object `cpp` has the typed Rust object `obj` of `kind`.
+pub(crate) fn put_ref<T: Any + Send + Sync + 'static>(kind: Kind, cpp: *const c_void, obj: Arc<T>) {
+    if cpp.is_null() {
         return;
     }
     let mut r = registry();
-    if let Some(old) = r.by_cpp.insert((cpp as usize, kind), obj as usize) {
-        r.by_obj.remove(&(old, kind));
-    }
-    r.by_obj.insert((obj as usize, kind), cpp as usize);
+    r.refs.insert((cpp as usize, kind), obj);
     if kind == Kind::Manager {
         r.manager = cpp as usize;
     }
 }
 
-/// A constructor's new object `obj`, recorded for its C++ object `cpp` ([`put`]) and handed back.
-pub fn made<T>(kind: Kind, cpp: *mut c_void, obj: *mut T) -> *mut T {
-    put(kind, cpp, obj as *const c_void);
+/// A constructor's new typed object `obj`, recorded for its C++ object `cpp` ([`put_ref`]) and handed back.
+pub(crate) fn made_ref<T: Any + Send + Sync + 'static>(kind: Kind, cpp: *mut c_void, obj: Arc<T>) -> Arc<T> {
+    put_ref(kind, cpp, obj.clone());
     obj
 }
 
-/// The list box `control`'s Rust list (`None` for another control). The registry holds a list's handle (a
-/// `HandleTable` index, not an address): never dereference [`find`]`(Kind::List, ..)`, resolve it here.
-pub fn list(control: Cpp) -> Option<std::sync::Arc<crate::listobj::EeUiList>> {
-    crate::listobj::get_list(find(Kind::List, control) as *const crate::listobj::EeUiList)
-}
-
-/// A string list's owned `GEText*` (`0`: `mText`, `1`: `mCopiedText`).
-pub fn list_text(control: Cpp, index: usize) -> usize {
-    let o = find(Kind::List, control) as *const crate::listobj::EeUiList;
-    crate::listobj::list_text_at(o, index)
-}
-
-/// A string list's `mCopyLineArray[index]` (`UWideString*`).
-pub fn list_copy_line(control: Cpp, index: usize) -> usize {
-    let o = find(Kind::List, control) as *const crate::listobj::EeUiList;
-    crate::listobj::list_copy_line_at(o, index)
-}
-
-/// Drops the Rust object `obj` of `kind` from the registry (its destructor's step; nothing when unknown).
-pub fn forget(kind: Kind, obj: *const c_void) {
-    let mut r = registry();
-    let Some(cpp) = r.by_obj.remove(&(obj as usize, kind)) else {
+/// Drops the typed Rust object for `(cpp, kind)` from the registry.
+pub(crate) fn forget_cpp(kind: Kind, cpp: *const c_void) {
+    if cpp.is_null() {
         return;
-    };
-    if r.by_cpp.get(&(cpp, kind)) == Some(&(obj as usize)) {
-        r.by_cpp.remove(&(cpp, kind));
     }
-    if kind == Kind::Manager && r.manager == cpp {
+    let mut r = registry();
+    r.refs.remove(&(cpp as usize, kind));
+    if kind == Kind::Manager && r.manager == cpp as usize {
         r.manager = 0;
     }
+}
+
+/// Looks up the typed Rust object of `kind` for `cpp` (logging a lookup check line when enabled).
+pub fn get_ref<T: Any + Send + Sync + 'static>(kind: Kind, cpp: *const c_void) -> Option<Arc<T>> {
+    if cpp.is_null() {
+        return None;
+    }
+    let found = registry().refs.get(&(cpp as usize, kind)).cloned().and_then(|o| o.downcast::<T>().ok());
+    check(kind, cpp, found.is_some());
+    found
+}
+
+/// Looks up the typed Rust object of `kind` for `cpp` without logging a lookup check line.
+pub(crate) fn peek_ref<T: Any + Send + Sync + 'static>(kind: Kind, cpp: *const c_void) -> Option<Arc<T>> {
+    if cpp.is_null() {
+        return None;
+    }
+    registry().refs.get(&(cpp as usize, kind)).cloned().and_then(|o| o.downcast::<T>().ok())
 }
 
 /// Whether the C++ object `cpp` has a Rust object of `kind` (no lookup check line: a dispatch by kind asks it of
 /// every control).
 pub fn is(kind: Kind, cpp: *const c_void) -> bool {
-    !cpp.is_null() && registry().by_cpp.contains_key(&(cpp as usize, kind))
-}
-
-/// The Rust object of `kind` the C++ object `cpp` has, or NULL.
-pub fn find(kind: Kind, cpp: *const c_void) -> *mut c_void {
     if cpp.is_null() {
-        return core::ptr::null_mut();
+        return false;
     }
-    let o = registry().by_cpp.get(&(cpp as usize, kind)).map_or(core::ptr::null_mut(), |&o| o as *mut c_void);
-    check(kind, cpp, !o.is_null());
-    o
+    registry().refs.contains_key(&(cpp as usize, kind))
 }
 
 // ---- the lookup check (round 3): `EE_DIRECT_CHECK=<file>` logs every lookup of a C++ object, found or missing,
@@ -192,15 +223,6 @@ pub fn check_op(what: &str, op: u32) {
     }
 }
 
-/// `UIBackground`'s constructor's step: the background `cpp` (the `UIBackground*` the forms hold; its record's own
-/// host object is the record) has the record `rec`.
-///
-/// # Safety
-/// `rec` is the live record of `cpp`.
-pub unsafe fn ee_ui_direct_background(rec: *mut EeUiBackgroundFields, cpp: *mut c_void) {
-    put(Kind::Background, cpp, rec as *const c_void);
-}
-
 /// The manager a call on `form` uses: the form's (`GetManager()`), the game's for no form.
 pub fn manager_of(form: Cpp) -> Cpp {
     if form.is_null() {
@@ -220,34 +242,37 @@ pub fn manager_call(manager: Cpp, call: EeUiManagerCall, a: isize, b: isize, c: 
     manager_call_f(manager, call, a, b, c, &mut buf())
 }
 
-/// One of `UIManager`'s methods on the manager `manager`, with the float buffer `f`.
-pub fn manager_call_f(manager: Cpp, call: EeUiManagerCall, a: isize, b: isize, c: isize, f: &mut [f32; 4]) -> isize {
-    let m = find(Kind::Manager, manager) as *const EeUiManager;
-    if m.is_null() {
-        return 0;
-    }
-    // SAFETY: a live manager (registered between its construction and destruction)
-    unsafe { ee_ui_manager_call(m, call, a, b, c, f.as_mut_ptr()) }
+/// The Rust `UIManager` for `manager`, if registered.
+pub fn manager(manager: Cpp) -> Option<ManagerRef> {
+    get_ref(Kind::Manager, manager)
 }
 
-/// The C++ object of the Rust object `obj` of `kind` (a background's `UIBackground*` from its record), or NULL.
-pub fn cpp_of(kind: Kind, obj: *const c_void) -> Cpp {
-    registry().by_obj.get(&(obj as usize, kind)).map_or(core::ptr::null_mut(), |&c| c as Cpp)
+/// One of `UIManager`'s methods on the manager `manager`, with the float buffer `f`.
+pub fn manager_call_f(manager: Cpp, call: EeUiManagerCall, a: isize, b: isize, c: isize, f: &mut [f32; 4]) -> isize {
+    let Some(m) = self::manager(manager) else {
+        return 0;
+    };
+    // SAFETY: a live manager (registered between its construction and destruction)
+    unsafe { ee_ui_manager_call(&m, call, a, b, c, f.as_mut_ptr()) }
 }
 
 /// The manager's `GetFormByID(id)`.
-pub fn form_by_id(manager: Cpp, id: c_ulong) -> Cpp {
+pub fn form_by_id(manager: Cpp, id: u32) -> Cpp {
     manager_call(manager, EeUiManagerCall::FormById, id as isize, 0, 0) as Cpp
+}
+
+/// The Rust `UIForm` for `form`, if registered.
+pub fn form(form: Cpp) -> Option<FormRef> {
+    get_ref(Kind::Form, form)
 }
 
 /// One of `UIForm`'s methods on `form`, with the float buffer `f`.
 pub fn form_call_f(form: Cpp, call: EeUiFormCall, a: isize, b: isize, f: &mut [f32; 4]) -> isize {
-    let o = find(Kind::Form, form) as *const EeUiForm;
-    if o.is_null() {
+    let Some(o) = self::form(form) else {
         return 0;
-    }
+    };
     // SAFETY: a live form
-    unsafe { ee_ui_form_call(o, call, a, b, f.as_mut_ptr()) }
+    unsafe { ee_ui_form_call(&o, call, a, b, f.as_mut_ptr()) }
 }
 
 /// One of `UIForm`'s methods on `form`.
@@ -256,13 +281,28 @@ pub fn form_call(form: Cpp, call: EeUiFormCall, a: isize, b: isize) -> isize {
 }
 
 /// The form's `GetControl(index)`.
-pub fn control(form: Cpp, index: c_ulong) -> Cpp {
+pub fn control(form: Cpp, index: u32) -> Cpp {
     form_call(form, EeUiFormCall::Control, index as isize, 0) as Cpp
+}
+
+/// The Rust `UIHotKey` for `key`, if registered.
+pub fn hotkey(key: Cpp) -> Option<crate::hotkeyobj::HotKeyRef> {
+    get_ref(Kind::HotKey, key)
+}
+
+/// One of `UIHotKey`'s methods on `key`.
+pub fn hotkey_call(key: Cpp, call: crate::hotkeyobj::EeUiHotKeyCall, a: isize, b: isize) -> isize {
+    hotkey(key).map_or(0, |hk| hk.call(call, a, b))
+}
+
+/// The Rust `UIControlsTable` for `table`, if registered.
+pub fn table(table: Cpp) -> Option<crate::tableobj::TableRef> {
+    get_ref(Kind::Table, table)
 }
 
 /// The control's record, or NULL.
 pub fn fields(control: Cpp) -> *mut EeUiControlFields {
-    find(Kind::Control, control) as *mut EeUiControlFields
+    get_ref::<ControlRecord>(Kind::Control, control).map_or(core::ptr::null_mut(), |r| r.0 as *mut EeUiControlFields)
 }
 
 /// One of `UIControl`'s base methods on `control`.
@@ -312,46 +352,59 @@ pub fn with_fields<R>(control: Cpp, read: impl FnOnce(&mut EeUiControlFields) ->
     Some(read(unsafe { &mut *r }))
 }
 
-macro_rules! sub_call {
-    ($(#[$m:meta])* $name:ident, $kind:expr, $ty:ty, $call:ty, $f:ident) => {
-        $(#[$m])*
-        pub fn $name(control: Cpp, call: $call, a: isize, b: isize) -> Option<isize> {
-            let o = find($kind, control) as *const $ty;
-            if o.is_null() {
-                return None;
-            }
-            let mut f = buf();
-            // SAFETY: a live object of the kind
-            Some(unsafe { $f(o, call, a, b, f.as_mut_ptr()) })
-        }
-    };
+/// One of `UIButton`'s (or a subclass's) methods; `None` when `control` is not a button.
+pub fn button_call(control: Cpp, call: EeUiButtonCall, a: isize, b: isize) -> Option<isize> {
+    button_call_f(control, call, a, b, &mut buf())
+}
+/// One of `UIComboBox`'s methods; `None` when `control` is not a combo box.
+pub fn combo_call(control: Cpp, call: EeUiComboCall, a: isize, b: isize) -> Option<isize> {
+    combo_call_f(control, call, a, b, &mut buf())
 }
 
-sub_call!(
-    /// One of `UIButton`'s (or a subclass's) methods; `None` when `control` is not a button.
-    button_call, Kind::Button, EeUiButton, EeUiButtonCall, ee_ui_button_call
-);
-sub_call!(
-    /// One of `UIComboBox`'s methods; `None` when `control` is not a combo box.
-    combo_call, Kind::Combo, EeUiCombo, EeUiComboCall, ee_ui_combo_call
-);
-sub_call!(
-    /// One of `UITextLabel`'s methods; `None` when `control` is not a label.
-    label_call, Kind::Label, EeUiLabel, EeUiLabelCall, ee_ui_label_call
-);
-sub_call!(
-    /// One of `UISlider`'s methods; `None` when `control` is not a slider.
-    slider_call, Kind::Slider, EeUiSlider, EeUiSliderCall, ee_ui_slider_call
-);
+/// One of `UIComboBox`'s methods with the float buffer `f`; `None` when `control` is not a combo box.
+pub fn combo_call_f(control: Cpp, call: EeUiComboCall, a: isize, b: isize, f: &mut [f32; 4]) -> Option<isize> {
+    let o = get_ref::<EeUiCombo>(Kind::Combo, control)?;
+    // SAFETY: a live combo box
+    Some(unsafe { ee_ui_combo_call(&o, call, a, b, f.as_mut_ptr()) })
+}
+
+/// `combo->GetCurrentSelection(out)` (0 on success, 9 when -1 or not a combo box).
+///
+/// # Safety
+/// `out` is writable.
+pub unsafe fn combo_current_selection(control: Cpp, out: *mut u32) -> i32 {
+    // SAFETY: the contract
+    unsafe {
+        match get_ref::<EeUiCombo>(Kind::Combo, control) {
+            Some(c) => crate::comboobj::ee_ui_combo_current_selection(&c, out),
+            None => {
+                *out = u32::MAX;
+                9
+            }
+        }
+    }
+}
+
+/// `combo->GetGEText()` (NULL when `control` is not a combo box).
+pub fn combo_ge_text(control: Cpp) -> *mut c_void {
+    get_ref::<EeUiCombo>(Kind::Combo, control)
+        .map_or(core::ptr::null_mut(), |c| crate::comboobj::ee_ui_combo_ge_text(&c))
+}
+/// One of `UITextLabel`'s methods; `None` when `control` is not a label.
+pub fn label_call(control: Cpp, call: EeUiLabelCall, a: isize, b: isize) -> Option<isize> {
+    label_call_f(control, call, a, b, &mut buf())
+}
+/// One of `UISlider`'s methods; `None` when `control` is not a slider.
+pub fn slider_call(control: Cpp, call: EeUiSliderCall, a: isize, b: isize) -> Option<isize> {
+    let o = get_ref::<EeUiSlider>(Kind::Slider, control)?;
+    let mut f = buf();
+    Some(o.call_f(call, a, b, &mut f))
+}
 
 /// One of `UIButton`'s (or a subclass's) methods with the float buffer `f`; `None` when `control` is not a button.
 pub fn button_call_f(control: Cpp, call: EeUiButtonCall, a: isize, b: isize, f: &mut [f32; 4]) -> Option<isize> {
-    let o = find(Kind::Button, control) as *const EeUiButton;
-    if o.is_null() {
-        return None;
-    }
-    // SAFETY: a live button
-    Some(unsafe { ee_ui_button_call(o, call, a, b, f.as_mut_ptr()) })
+    let o = get_ref::<EeUiButton>(Kind::Button, control)?;
+    Some(o.call_f(call, a, b, f))
 }
 
 /// `control->SetBgOpacity(v[0])` (`color` false) or `SetBgColor(GEColor(v[0], v[1], v[2]))`: the override of the
@@ -363,9 +416,10 @@ pub fn control_set_bg(control: Cpp, color: bool, mut v: [f32; 4]) {
         return;
     }
     if is(Kind::ScrollBar, control) {
-        let bar = find(Kind::ScrollBar, control) as *const EeUiScrollBar;
-        let call = if color { B::SetBgColor } else { B::SetBgOpacity };
-        ee_ui_scroll_bar_call_f(bar, call, 0, 0, &v);
+        if let Some(bar) = get_ref::<EeUiScrollBar>(Kind::ScrollBar, control) {
+            let call = if color { B::SetBgColor } else { B::SetBgOpacity };
+            ee_ui_scroll_bar_call_f(&bar, call, 0, 0, &v);
+        }
         return;
     }
     let call = if color { EeUiControlCall::SetBgColor } else { EeUiControlCall::SetBgOpacity };
@@ -374,79 +428,82 @@ pub fn control_set_bg(control: Cpp, color: bool, mut v: [f32; 4]) {
 
 /// One of `UITextLabel`'s methods with the float buffer `f`; `None` when `control` is not a label.
 pub fn label_call_f(control: Cpp, call: EeUiLabelCall, a: isize, b: isize, f: &mut [f32; 4]) -> Option<isize> {
-    let o = find(Kind::Label, control) as *const EeUiLabel;
-    if o.is_null() {
-        return None;
-    }
+    let o = get_ref::<EeUiLabel>(Kind::Label, control)?;
     // SAFETY: a live label
-    Some(unsafe { ee_ui_label_call(o, call, a, b, f.as_mut_ptr()) })
+    Some(unsafe { ee_ui_label_call(&o, call, a, b, f.as_mut_ptr()) })
 }
 
 /// One of `UIStatusBar`'s methods with the float buffer `f`; `None` when `control` is not a status bar.
 pub fn status_call(control: Cpp, call: EeUiStatusBarCall, a: isize, b: isize, f: &mut [f32; 4]) -> Option<isize> {
-    let o = find(Kind::StatusBar, control) as *const EeUiStatusBar;
-    if o.is_null() {
-        return None;
-    }
-    Some(crate::statusobj::ee_ui_status_bar_call_f(o, call, a, b, f))
+    let o = get_ref::<EeUiStatusBar>(Kind::StatusBar, control)?;
+    Some(crate::statusobj::ee_ui_status_bar_call_f(&o, call, a, b, f))
 }
 
 /// One of `UIEditBox`'s methods; `None` when `control` is not an edit box.
 pub fn edit_call(control: Cpp, call: EeUiEditCall, a: isize, b: isize) -> Option<isize> {
-    let o = find(Kind::Edit, control) as *const EeUiEdit;
-    if o.is_null() {
-        return None;
-    }
+    let o = get_ref::<EeUiEdit>(Kind::Edit, control)?;
     let mut f = buf();
     // SAFETY: a live edit box
-    Some(unsafe { ee_ui_edit_call(o, call, a, b, 0, 0, f.as_mut_ptr()) })
+    Some(unsafe { ee_ui_edit_call(&o, call, a, b, 0, 0, f.as_mut_ptr()) })
 }
 
 /// One of `UIEntityGroup`'s methods on the group `group`.
 pub fn group_call(group: Cpp, call: EeUiEntityGroupCall, a: isize) -> isize {
-    let o = find(Kind::Group, group) as *const EeUiEntityGroup;
-    if o.is_null() {
-        return 0;
-    }
-    ee_ui_entity_group_call(o, call, a)
+    get_ref::<EeUiEntityGroup>(Kind::Group, group).map_or(0, |g| g.call(call, a))
 }
 
-/// One of `UIBackground`'s methods on the background `background`.
-pub fn background_call(background: Cpp, call: EeUiBgCall, a: isize, b: isize) -> isize {
-    let r = find(Kind::Background, background) as *mut EeUiBackgroundFields;
+/// The background's record, or NULL.
+pub(crate) fn background_fields(background: Cpp) -> *mut EeUiBackgroundFields {
+    get_ref::<BackgroundRecord>(Kind::Background, background)
+        .map_or(core::ptr::null_mut(), |r| r.0 as *mut EeUiBackgroundFields)
+}
+
+/// Reads fields of the background `background`'s record, or `None` if unregistered.
+pub fn with_background<R>(background: Cpp, read: impl FnOnce(&EeUiBackgroundFields) -> R) -> Option<R> {
+    let r = background_fields(background);
+    if r.is_null() {
+        return None;
+    }
+    // SAFETY: a live background record; no call out while the reference lives
+    Some(read(unsafe { &*r }))
+}
+
+/// One of `UIBackground`'s methods on `background` with the float buffer `f`.
+pub fn background_call_f(background: Cpp, call: EeUiBgCall, a: isize, b: isize, f: &mut [f32; 4]) -> isize {
+    let r = background_fields(background);
     if r.is_null() {
         return 0;
     }
-    let mut f = buf();
     // SAFETY: a live background record
     unsafe { ee_ui_bg_call(r, call, a, b, f.as_mut_ptr()) }
 }
 
+/// One of `UIBackground`'s methods on the background `background`.
+pub fn background_call(background: Cpp, call: EeUiBgCall, a: isize, b: isize) -> isize {
+    background_call_f(background, call, a, b, &mut buf())
+}
+
 /// One of `UIListBox`'s methods on the list `control`; `None` when `control` is not a list box.
 pub fn list_call(control: Cpp, call: EeUiListCall, a: isize, b: isize) -> Option<isize> {
-    let o = find(Kind::List, control) as *const EeUiList;
-    if o.is_null() {
-        return None;
-    }
+    let o = list(control)?;
     let mut f = buf();
     // SAFETY: a live list box
-    Some(unsafe { ee_ui_list_call(o, call, a, b, f.as_mut_ptr()) })
+    Some(unsafe { ee_ui_list_call(&o, call, a, b, f.as_mut_ptr()) })
 }
 
 /// An op on the list `control`: the lines' count, text and selection answered by the Rust list, the virtuals
 /// through its per-type host (`UIListBoxRust<T>::Op`); the result and the float buffer; `None` when `control` is
 /// not a list box.
 pub fn list_op(control: Cpp, op: EeUiOp, a: isize, b: isize, c: isize) -> Option<(isize, [f32; 4])> {
-    let o = find(Kind::List, control) as *const EeUiList;
+    let o = list(control)?;
     let mut f = buf();
-    let r = crate::listobj::list_direct_op(o, op, a, b, c, &mut f)?;
+    let r = o.direct_op(op, a, b, c, &mut f);
     Some((r, f))
 }
 
 /// The class of the list box `control` (`None` for another control).
 pub fn list_kind(control: Cpp) -> Option<crate::listobj::EeUiListKind> {
-    let o = find(Kind::List, control) as *const EeUiList;
-    crate::listobj::list_kind_of(o)
+    list(control).map(|o| o.kind())
 }
 
 /// The list `control`'s line `index` (`GetData(index)` of a `UIListBox<UWideString>`), `None` past the end or for
@@ -459,14 +516,12 @@ pub fn list_line(control: Cpp, index: isize) -> Option<Vec<u8>> {
 
 /// The combo box `control`'s drop-down list (its `UILBString*`), NULL when `control` is not a combo box.
 pub fn combo_list(control: Cpp) -> Cpp {
-    let o = find(Kind::Combo, control) as *const EeUiCombo;
-    crate::comboobj::list_cpp_of(o) as Cpp
+    get_ref::<EeUiCombo>(Kind::Combo, control).map_or(core::ptr::null_mut(), |c| c.list_cpp() as Cpp)
 }
 
 /// The graph `control` (a `UIGraph`) handed to `f`; `None` when `control` is not a graph.
 pub fn with_graph<R>(control: Cpp, f: impl FnOnce(&EeUiGraph) -> R) -> Option<R> {
-    let o = find(Kind::Graph, control) as *const EeUiGraph;
-    let g = crate::graphobj::get_graph(o)?;
+    let g = get_ref::<EeUiGraph>(Kind::Graph, control)?;
     Some(f(&g))
 }
 
@@ -512,46 +567,33 @@ pub fn hot_key_new() -> Cpp {
 // ---- the kind tests (the C++ `dynamic_cast`s of a control the toolkit made; LLE/UI round 5): each answered by the
 // control's Rust record, without a lookup check line (a test asks it of controls of every kind)
 
-/// The Rust object of `kind` the C++ object `cpp` has, or NULL (no check line).
-fn peek(kind: Kind, cpp: *const c_void) -> *mut c_void {
-    if cpp.is_null() {
-        return core::ptr::null_mut();
-    }
-    registry().by_cpp.get(&(cpp as usize, kind)).map_or(core::ptr::null_mut(), |&o| o as *mut c_void)
-}
-
-/// The Rust button of `control` when it is a `UIRadioButton` (its record a radio button's), else NULL.
-pub fn radio(control: Cpp) -> *const EeUiButton {
-    let o = peek(Kind::Button, control) as *const EeUiButton;
-    if crate::buttonobj::is_radio(o) {
-        o
-    } else {
-        core::ptr::null()
-    }
+/// The Rust button of `control` when it is a `UIRadioButton` (its record a radio button's), else `None`.
+pub fn radio(control: Cpp) -> Option<crate::buttonobj::ButtonRef> {
+    peek_ref::<EeUiButton>(Kind::Button, control).filter(|b| b.is_radio())
 }
 
 /// `dynamic_cast<UIRadioButton*>(control) != NULL`.
 pub fn is_radio(control: Cpp) -> bool {
-    !radio(control).is_null()
+    radio(control).is_some()
 }
 
 /// `dynamic_cast<UIBitmap*>(control) != NULL`: the control type only `UIBitmap`'s constructor gives.
 pub fn is_bitmap(control: Cpp) -> bool {
-    let r = peek(Kind::Control, control) as *const EeUiControlFields;
-    // SAFETY: a live control record
-    !r.is_null() && unsafe { (*r).mControlType } == crate::ids::UIControlType::kControlTypeBitmap as c_ulong
+    peek_ref::<ControlRecord>(Kind::Control, control).is_some_and(|r| {
+        // SAFETY: a live control record
+        let ty = unsafe { (*(r.0 as *const EeUiControlFields)).mControlType };
+        ty == crate::ids::UIControlType::kControlTypeBitmap as u32
+    })
 }
 
 /// `dynamic_cast<UIListBox<UWideString>*>(control) != NULL`: a list box whose lines are `UWideString`s.
 pub fn is_string_list(control: Cpp) -> bool {
-    let o = peek(Kind::List, control) as *const EeUiList;
-    crate::listobj::list_is_wide(o)
+    peek_ref::<EeUiList>(Kind::List, control).is_some_and(|o| o.is_wide())
 }
 
 /// `dynamic_cast<UIFileComboBox*>(control) != NULL`: the file list record of a combo box.
 pub fn is_file_combo(control: Cpp) -> bool {
-    let o = peek(Kind::FileList, control) as *const crate::filelistobj::EeUiFileList;
-    crate::filelistobj::is_combo(o)
+    peek_ref::<crate::filelistobj::EeUiFileList>(Kind::FileList, control).is_some_and(|l| l.is_combo())
 }
 
 /// `UITextLabel::SetText(long)`'s text: `PlatIToA(value, 10)` (the sign, then the decimal digits).
@@ -592,27 +634,27 @@ pub extern "C" fn EETestUILock(manager: *mut c_void) -> *mut c_void {
 }
 /// The number of forms on the manager's stack.
 #[no_mangle]
-pub extern "C" fn EETestUIFormCount(manager: *mut c_void) -> c_ulong {
-    manager_call(manager, EeUiManagerCall::FormCount, 0, 0, 0) as c_ulong
+pub extern "C" fn EETestUIFormCount(manager: *mut c_void) -> u32 {
+    manager_call(manager, EeUiManagerCall::FormCount, 0, 0, 0) as u32
 }
 /// The stacked form `index`.
 #[no_mangle]
-pub extern "C" fn EETestUIForm(manager: *mut c_void, index: c_ulong) -> *mut c_void {
+pub extern "C" fn EETestUIForm(manager: *mut c_void, index: u32) -> *mut c_void {
     manager_call(manager, EeUiManagerCall::StackedForm, index as isize, 0, 0) as *mut c_void
 }
 /// The form's id.
 #[no_mangle]
-pub extern "C" fn EETestUIFormID(form: *mut c_void) -> c_ulong {
-    form_call(form, EeUiFormCall::FormId, 0, 0) as c_ulong
+pub extern "C" fn EETestUIFormID(form: *mut c_void) -> u32 {
+    form_call(form, EeUiFormCall::FormId, 0, 0) as u32
 }
 /// The form's control count.
 #[no_mangle]
-pub extern "C" fn EETestUIFormControlCount(form: *mut c_void) -> c_ulong {
-    form_call(form, EeUiFormCall::ControlCount, 0, 0) as c_ulong
+pub extern "C" fn EETestUIFormControlCount(form: *mut c_void) -> u32 {
+    form_call(form, EeUiFormCall::ControlCount, 0, 0) as u32
 }
 /// The form's control `index`.
 #[no_mangle]
-pub extern "C" fn EETestUIFormControl(form: *mut c_void, index: c_ulong) -> *mut c_void {
+pub extern "C" fn EETestUIFormControl(form: *mut c_void, index: u32) -> *mut c_void {
     control(form, index)
 }
 /// `kUIFormManagerPostGame` (lle/UIFormManager.h): the post-game summary's manager, Rust-made (LLE/UI round 12).

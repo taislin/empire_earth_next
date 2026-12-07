@@ -9,7 +9,6 @@
 
 /// One `LinkSubSectors(sub, &other, add, (first, second))` call: `first` and `second` are the corner sub sectors
 /// of a diagonal link (both set when `add`, 0 otherwise).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeSubSectorLink {
     pub sub: u16,

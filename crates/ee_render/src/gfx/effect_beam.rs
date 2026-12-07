@@ -21,7 +21,6 @@ pub const EE_GFX_EFFECT_KIND_CITIZEN_BEAM: i32 = 0x33;
 const OK: i32 = 0;
 
 /// The beam's unit as its step reads it (`EEE3DCitizenBeam::Step`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeGfxBeamUnit {
     /// the unit is a complex unit

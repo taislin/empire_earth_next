@@ -8,7 +8,6 @@
 //! middle button is held, a [`CameraGrab`] record here; the mouse move event it saved while held (a C++ event
 //! object) stays with the host, which hands the form's mouse move events to the grab and back.
 
-use core::ffi::c_long;
 use std::sync::Mutex;
 
 use crate::screens::main_game::{EE_SCREENS_GAME_MG_CAMERA_MODE, EE_SCREENS_GAME_MG_SET_CAMERA_MODE};
@@ -230,7 +229,7 @@ fn grab_scroll<H: CameraHost + ?Sized>(h: &mut H, grabs: &Mutex<CameraGrabs>, fo
 }
 
 /// One of the camera events; `None` for another form's, else its `ProcessEvent` result (always 0).
-pub fn dispatch<H: CameraHost + ?Sized>(h: &mut H, grabs: &Mutex<CameraGrabs>, event: u32) -> Option<c_long> {
+pub fn dispatch<H: CameraHost + ?Sized>(h: &mut H, grabs: &Mutex<CameraGrabs>, event: u32) -> Option<i32> {
     match event {
         EE_SCREENS_CAM_DISABLE_MOUSE_MOVE | EE_SCREENS_CAM_ENABLE_MOUSE_MOVE => {
             if op(h, EE_SCREENS_GAME_MG_CAMERA_MODE) == MODE_FREE {

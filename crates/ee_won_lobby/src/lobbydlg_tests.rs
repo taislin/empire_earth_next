@@ -1,5 +1,5 @@
 use super::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 // ---- the golden replay: golden_lobbydlg.txt, recorded by tests/won/won_lobbydlg_test.cpp over the original
 // statements. Every op the Rust makes must be the next "op" line (its arguments, a Find's slot by name, file, line
@@ -18,10 +18,10 @@ const GOLDEN_EEDLG: &str = include_str!("golden_eedlg.txt");
 struct Replay {
     lines: Vec<&'static str>,
     at: usize,
-    dlg: *const EeWonLobbyDlg,
+    dlg: LobbyDlgRef,
     failed: Option<String>,
     // round 6: the connect dialog's game is a real one (the direct path); its ops are the "gop" lines
-    game: *mut crate::eegame::EeWonEeGame,
+    game: crate::eegame::EeGameRef,
 }
 
 thread_local! {
@@ -63,7 +63,7 @@ fn replay_game_ops(op: crate::eegame::EeWonEeGameOp, a: isize, b: isize, c: isiz
 fn replay_host(_dialog: *mut c_void, op: EeWonLobbyDlgOp, a: isize, b: isize, c: isize) -> isize {
     if op == EeWonLobbyDlgOp::GameRust {
         // a field read, not recorded
-        return REPLAY.with(|r| r.borrow().as_ref().unwrap().game) as isize;
+        return REPLAY.with(|r| r.borrow().as_ref().unwrap().game.id());
     }
     let made =
         if matches!(op, EeWonLobbyDlgOp::FindFirst | EeWonLobbyDlgOp::LoadSavedGame | EeWonLobbyDlgOp::FileDelete) {
@@ -102,12 +102,11 @@ fn expect(made: String) -> isize {
     if let Some(next) = peek_line() {
         if let Some(rest) = next.strip_prefix("reenter ") {
             next_line();
-            let dlg = REPLAY.with(|r| r.borrow().as_ref().unwrap().dlg);
+            let dlg = REPLAY.with(|r| r.borrow().as_ref().unwrap().dlg.clone());
             let n: Vec<isize> = rest.split(' ').map(|x| x.parse().unwrap()).collect();
             if n.len() == 3 {
                 // round 5: a call (the connect dialog's modal loop and EndDialog re-enter it)
-                // SAFETY: the replay's live object; the call re-enters through a shared reference, as the C++ does
-                let r = ee_won_lobbydlg_call(dlg, call_of(n[0] as u32), n[1], n[2], 0);
+                let r = dlg.call(call_of(n[0] as u32), n[1], n[2], 0);
                 let back = next_line().unwrap_or("-");
                 if back != format!("back {r}") {
                     fail(format!("{next}: expected '{back}', the re-entry returned {r}"));
@@ -115,13 +114,7 @@ fn expect(made: String) -> isize {
                 return answer;
             }
             let comp = n[0];
-            ee_won_lobbydlg_call(
-                dlg,
-                EeWonLobbyDlgCall::Event,
-                0xE1,
-                EeWonLobbyDlgEvent::InputTextChanged as isize,
-                comp,
-            );
+            dlg.call(EeWonLobbyDlgCall::Event, 0xE1, EeWonLobbyDlgEvent::InputTextChanged as isize, comp);
         }
     }
     answer
@@ -198,9 +191,15 @@ fn replay(golden: &'static str) -> Result<usize, String> {
         let kind = kind_of(head[3].parse().unwrap());
         // the C++ dialog's address as the golden's driver gave it (the ops on the dialog itself name it)
         let game = crate::eegame::testgame::new(replay_game_ops);
-        let dlg = ee_won_lobbydlg_new(0xD1A as *mut c_void, kind, Some(replay_host));
+        let dlg = LobbyDlgRef::new(0xD1A as *mut c_void, kind, Some(replay_host));
         REPLAY.with(|r| {
-            *r.borrow_mut() = Some(Replay { lines: lines[w[0] + 1..w[1]].to_vec(), at: 0, dlg, failed: None, game })
+            *r.borrow_mut() = Some(Replay {
+                lines: lines[w[0] + 1..w[1]].to_vec(),
+                at: 0,
+                dlg: dlg.clone(),
+                failed: None,
+                game: game.clone(),
+            })
         });
         let mut game_freed = false;
         while let Some(line) = next_line() {
@@ -213,13 +212,7 @@ fn replay(golden: &'static str) -> Result<usize, String> {
                     let (ext, c) = parts[2].rsplit_once(' ').unwrap();
                     let dir = std::ffi::CString::new(parts[1]).unwrap();
                     let ext = std::ffi::CString::new(ext).unwrap();
-                    let r = ee_won_lobbydlg_call(
-                        dlg,
-                        call_of(call),
-                        dir.as_ptr() as isize,
-                        ext.as_ptr() as isize,
-                        c.parse().unwrap(),
-                    );
+                    let r = dlg.call(call_of(call), dir.as_ptr() as isize, ext.as_ptr() as isize, c.parse().unwrap());
                     let ret = next_line().unwrap_or("-");
                     if ret != format!("ret {r}") {
                         fail(format!("{line}: expected '{ret}', the Rust returned {r}"));
@@ -227,27 +220,24 @@ fn replay(golden: &'static str) -> Result<usize, String> {
                 }
                 "call" => {
                     let n: Vec<isize> = t[1..].iter().map(|x| x.parse().unwrap()).collect();
-                    // SAFETY: the live object
-                    let r = ee_won_lobbydlg_call(dlg, call_of(n[0] as u32), n[1], n[2], n[3]);
+                    let r = dlg.call(call_of(n[0] as u32), n[1], n[2], n[3]);
                     let ret = next_line().unwrap_or("-");
                     if ret != format!("ret {r}") {
                         fail(format!("{line}: expected '{ret}', the Rust returned {r}"));
                     }
                 }
-                // SAFETY: the live object, freed once
-                "free" => ee_won_lobbydlg_free(dlg),
+                "free" => dlg.free(),
                 "gset" | "gslot" => {
                     let n: Vec<isize> = t[1..].iter().map(|x| x.parse().unwrap()).collect();
                     if t[0] == "gset" {
-                        crate::eegame::testgame::setup(game, &[(n[0], n[1])], &[]);
+                        crate::eegame::testgame::setup(&game, &[(n[0], n[1])], &[]);
                     } else {
-                        crate::eegame::testgame::setup(game, &[], &[(n[0], n[1], n[2])]);
+                        crate::eegame::testgame::setup(&game, &[], &[(n[0], n[1], n[2])]);
                     }
                 }
                 "gfree" => {
                     game_freed = true;
-                    // SAFETY: the live game, freed once
-                    crate::eegame::ee_won_eegame_free(game)
+                    game.free()
                 }
                 _ => fail(format!("unexpected line '{line}'")),
             }
@@ -258,8 +248,7 @@ fn replay(golden: &'static str) -> Result<usize, String> {
         }
         if !game_freed {
             // the other goldens make no game: it has no ops to free
-            // SAFETY: the live game, freed once
-            crate::eegame::ee_won_eegame_free(game)
+            game.free()
         }
     }
     Ok(starts.len() - 1)
@@ -333,27 +322,24 @@ fn clear_log() {
     LOG.with(|l| l.borrow_mut().clear());
 }
 
-fn made(kind: EeWonLobbyDlgKind) -> *mut EeWonLobbyDlg {
+fn made(kind: EeWonLobbyDlgKind) -> LobbyDlgRef {
     clear_log();
     set_answer(|_, _| 0);
-    let d = ee_won_lobbydlg_new(std::ptr::null_mut(), kind, Some(log_host));
-    call(d, EeWonLobbyDlgCall::Init, 0x77, 0);
+    let d = LobbyDlgRef::new(std::ptr::null_mut(), kind, Some(log_host));
+    call(&d, EeWonLobbyDlgCall::Init, 0x77, 0);
     d
 }
 
-fn call(d: *mut EeWonLobbyDlg, c: EeWonLobbyDlgCall, a: isize, b: isize) -> isize {
-    // SAFETY: the tests' live objects
-    ee_won_lobbydlg_call(d, c, a, b, 0)
+fn call(d: &LobbyDlgRef, c: EeWonLobbyDlgCall, a: isize, b: isize) -> isize {
+    d.call(c, a, b, 0)
 }
 
-fn event(d: *mut EeWonLobbyDlg, kind: EeWonLobbyDlgEvent, component: isize) {
-    // SAFETY: the tests' live objects
-    ee_won_lobbydlg_call(d, EeWonLobbyDlgCall::Event, 0xE1, kind as isize, component);
+fn event(d: &LobbyDlgRef, kind: EeWonLobbyDlgEvent, component: isize) {
+    d.call(EeWonLobbyDlgCall::Event, 0xE1, kind as isize, component);
 }
 
-fn free(d: *mut EeWonLobbyDlg) {
-    // SAFETY: freed once
-    ee_won_lobbydlg_free(d);
+fn free(d: LobbyDlgRef) {
+    d.free();
 }
 
 fn ops() -> Vec<EeWonLobbyDlgOp> {
@@ -379,7 +365,7 @@ fn admin_action_looks_its_title_up_last_and_releases_in_reverse_member_order() {
         LOG.with(|l| l.borrow().iter().filter(|x| x.0 == EeWonLobbyDlgOp::Find).map(|x| x.2).collect());
     assert_eq!(finds.len(), 10);
     assert_eq!(finds[9], &ADMIN_ACTION[0] as *const _ as isize);
-    let controls: Vec<isize> = (0..10).map(|i| call(d, EeWonLobbyDlgCall::Slot, i, 0)).collect();
+    let controls: Vec<isize> = (0..10).map(|i| call(&d, EeWonLobbyDlgCall::Slot, i, 0)).collect();
     clear_log();
     free(d);
     let released: Vec<isize> = LOG.with(|l| l.borrow().iter().map(|x| x.1).collect());
@@ -391,16 +377,16 @@ fn lan_port_sets_its_filter_after_the_input_and_checks_the_range() {
     let d = made(EeWonLobbyDlgKind::LanPort);
     assert_eq!(ops()[..3], [EeWonLobbyDlgOp::Find, EeWonLobbyDlgOp::InputSetNumeric, EeWonLobbyDlgOp::Find]);
     // the game port is 6000 and so is the input: OK, enabled (IsDisabled answers 0), is disabled
-    call(d, EeWonLobbyDlgCall::SetGamePort, 6000, 0);
+    call(&d, EeWonLobbyDlgCall::SetGamePort, 6000, 0);
     set_answer(|op, _| if op == EeWonLobbyDlgOp::InputToInt { 6000 } else { 0 });
     clear_log();
-    call(d, EeWonLobbyDlgCall::CheckInput, 0, 0);
+    call(&d, EeWonLobbyDlgCall::CheckInput, 0, 0);
     let log = LOG.with(|l| l.borrow().clone());
     assert_eq!(log.last().map(|x| (x.0, x.2)), Some((EeWonLobbyDlgOp::SetEnabled, 0)));
-    assert_eq!(call(d, EeWonLobbyDlgCall::GetPort, 0, 0), 6000);
+    assert_eq!(call(&d, EeWonLobbyDlgCall::GetPort, 0, 0), 6000);
     // a port of 70000 reads back as the original's unsigned short
     set_answer(|op, _| if op == EeWonLobbyDlgOp::InputToInt { 70000 } else { 0 });
-    assert_eq!(call(d, EeWonLobbyDlgCall::GetPort, 0, 0), 70000 & 0xffff);
+    assert_eq!(call(&d, EeWonLobbyDlgCall::GetPort, 0, 0), 70000 & 0xffff);
     free(d);
 }
 
@@ -408,12 +394,12 @@ fn lan_port_sets_its_filter_after_the_input_and_checks_the_range() {
 fn create_game_button_press_updates_then_reaches_the_dialog() {
     let d = made(EeWonLobbyDlgKind::CreateGame);
     clear_log();
-    event(d, EeWonLobbyDlgEvent::ButtonPressed, 0);
+    event(&d, EeWonLobbyDlgEvent::ButtonPressed, 0);
     let o = ops();
     assert_eq!(o.first(), Some(&EeWonLobbyDlgOp::ButtonIsChecked));
     assert_eq!(o.last(), Some(&EeWonLobbyDlgOp::BaseEvent));
     clear_log();
-    event(d, EeWonLobbyDlgEvent::InputTextChanged, 0);
+    event(&d, EeWonLobbyDlgEvent::InputTextChanged, 0);
     assert!(!ops().contains(&EeWonLobbyDlgOp::BaseEvent));
     free(d);
 }
@@ -421,7 +407,7 @@ fn create_game_button_press_updates_then_reaches_the_dialog() {
 #[test]
 fn admin_action_seconds_fall_through_the_segments() {
     let d = made(EeWonLobbyDlgKind::AdminAction);
-    let duration_combo = call(d, EeWonLobbyDlgCall::Slot, 4, 0);
+    let duration_combo = call(&d, EeWonLobbyDlgCall::Slot, 4, 0);
     for (duration, segment, want) in
         [(0, 0, 60), (1, 1, 5 * 3600), (3, 2, 30 * 86400), (4, 2, 0), (9, 0, 3600 * 60), (0, 7, 1)]
     {
@@ -430,7 +416,7 @@ fn admin_action_seconds_fall_through_the_segments() {
             EeWonLobbyDlgOp::ComboGetSel => segment,
             _ => 0,
         });
-        assert_eq!(call(d, EeWonLobbyDlgCall::NumSeconds, 0, 0), want);
+        assert_eq!(call(&d, EeWonLobbyDlgCall::NumSeconds, 0, 0), want);
     }
     free(d);
 }
@@ -445,12 +431,12 @@ fn tou_rebuilds_the_page_only_after_a_terms_download() {
     // a message of the day download (type 0) does not mark the page; the terms (type 1) do, once
     for (doc, rebuilt) in [(0, false), (1, true)] {
         set_answer(move |op, _| if op == EeWonLobbyDlgOp::HttpDocType { doc } else { 0 });
-        event(d, EeWonLobbyDlgEvent::GotHttpDocument, 0);
-        assert_eq!(call(d, EeWonLobbyDlgCall::Field, 5, 0), rebuilt as isize);
+        event(&d, EeWonLobbyDlgEvent::GotHttpDocument, 0);
+        assert_eq!(call(&d, EeWonLobbyDlgCall::Field, 5, 0), rebuilt as isize);
         clear_log();
-        call(d, EeWonLobbyDlgCall::Reset, 0, 0);
+        call(&d, EeWonLobbyDlgCall::Reset, 0, 0);
         assert_eq!(ops().contains(&EeWonLobbyDlgOp::BrowserShowTou), rebuilt);
-        assert_eq!(call(d, EeWonLobbyDlgCall::Field, 5, 0), 0);
+        assert_eq!(call(&d, EeWonLobbyDlgCall::Field, 5, 0), 0);
     }
     free(d);
 }
@@ -458,15 +444,15 @@ fn tou_rebuilds_the_page_only_after_a_terms_download() {
 #[test]
 fn tou_accept_follows_the_agree_box_only() {
     let d = made(EeWonLobbyDlgKind::Tou);
-    let agree = call(d, EeWonLobbyDlgCall::Slot, 1, 0);
-    let accept = call(d, EeWonLobbyDlgCall::Slot, 2, 0);
+    let agree = call(&d, EeWonLobbyDlgCall::Slot, 1, 0);
+    let accept = call(&d, EeWonLobbyDlgCall::Slot, 2, 0);
     set_answer(|op, _| (op == EeWonLobbyDlgOp::ButtonIsChecked) as isize);
     clear_log();
-    event(d, EeWonLobbyDlgEvent::ButtonPressed, agree);
+    event(&d, EeWonLobbyDlgEvent::ButtonPressed, agree);
     let log = LOG.with(|l| l.borrow().clone());
     assert_eq!(log.last().map(|x| (x.0, x.1, x.2)), Some((EeWonLobbyDlgOp::SetEnabled, accept, 1)));
     clear_log();
-    event(d, EeWonLobbyDlgEvent::ButtonPressed, accept);
+    event(&d, EeWonLobbyDlgEvent::ButtonPressed, accept);
     assert_eq!(ops(), [EeWonLobbyDlgOp::BaseEvent]);
     free(d);
 }
@@ -474,11 +460,11 @@ fn tou_accept_follows_the_agree_box_only() {
 #[test]
 fn bad_user_ids_come_from_the_list_in_use() {
     let d = made(EeWonLobbyDlgKind::BadUser);
-    let full = call(d, EeWonLobbyDlgCall::Slot, 0, 0);
-    let simple = call(d, EeWonLobbyDlgCall::Slot, 1, 0);
+    let full = call(&d, EeWonLobbyDlgCall::Slot, 0, 0);
+    let simple = call(&d, EeWonLobbyDlgCall::Slot, 1, 0);
     for (flag, list) in [(1, simple), (0, full)] {
-        call(d, EeWonLobbyDlgCall::SetUserList, 0x8800, flag);
-        assert_eq!(call(d, EeWonLobbyDlgCall::Field, 6, 0), flag);
+        call(&d, EeWonLobbyDlgCall::SetUserList, 0x8800, flag);
+        assert_eq!(call(&d, EeWonLobbyDlgCall::Field, 6, 0), flag);
         // two selections, then none
         let left = std::rc::Rc::new(Cell::new(2));
         let l = left.clone();
@@ -492,7 +478,7 @@ fn bad_user_ids_come_from_the_list_in_use() {
             _ => 0,
         });
         clear_log();
-        call(d, EeWonLobbyDlgCall::GetIds, 0x8900, 0);
+        call(&d, EeWonLobbyDlgCall::GetIds, 0x8900, 0);
         let log = LOG.with(|l| l.borrow().clone());
         assert_eq!(log[1], (EeWonLobbyDlgOp::ListRewind, list, 0, 0));
         assert_eq!(log.iter().filter(|x| x.0 == EeWonLobbyDlgOp::IdsPush && x.2 == 77).count(), 2);
@@ -514,7 +500,7 @@ fn adapter_rows_select_the_local_host() {
         _ => 0,
     });
     clear_log();
-    call(d, EeWonLobbyDlgCall::Reset, 0, 0);
+    call(&d, EeWonLobbyDlgCall::Reset, 0, 0);
     let log = LOG.with(|l| l.borrow().clone());
     // the default row is not selected (the local host is not 0); the rows are named "unknown"
     assert!(!log.iter().any(|x| x.0 == EeWonLobbyDlgOp::ListSetSel && x.2 == 0 && x.3 == 0));
@@ -522,7 +508,7 @@ fn adapter_rows_select_the_local_host() {
     assert_eq!(log.iter().filter(|x| x.0 == EeWonLobbyDlgOp::ListSetSel && x.2 == 2 && x.3 == 1).count(), 2);
     assert_eq!(log.last().map(|x| x.0), Some(EeWonLobbyDlgOp::ListEndUpdate));
     // nothing selected: the local host
-    assert_eq!(call(d, EeWonLobbyDlgCall::SelectedAddress, 0, 0), local);
+    assert_eq!(call(&d, EeWonLobbyDlgCall::SelectedAddress, 0, 0), local);
     free(d);
 }
 
@@ -530,13 +516,13 @@ fn adapter_rows_select_the_local_host() {
 fn admin_action_reset_sets_the_reason_flag_per_action() {
     let d = made(EeWonLobbyDlgKind::AdminAction);
     for (action, optional) in [(15, 0), (8, 1), (14, 1), (7, 1), (2, 0)] {
-        call(d, EeWonLobbyDlgCall::Reset, action, 0x5000);
-        assert_eq!(call(d, EeWonLobbyDlgCall::Field, 3, 0), optional);
-        assert_eq!(call(d, EeWonLobbyDlgCall::Field, 2, 0), action);
+        call(&d, EeWonLobbyDlgCall::Reset, action, 0x5000);
+        assert_eq!(call(&d, EeWonLobbyDlgCall::Field, 3, 0), optional);
+        assert_eq!(call(&d, EeWonLobbyDlgCall::Field, 2, 0), action);
     }
     // another action keeps the flag (the original left its locals unset)
-    call(d, EeWonLobbyDlgCall::Reset, 3, 0x5000);
-    assert_eq!(call(d, EeWonLobbyDlgCall::Field, 3, 0), 0);
+    call(&d, EeWonLobbyDlgCall::Reset, 3, 0x5000);
+    assert_eq!(call(&d, EeWonLobbyDlgCall::Field, 3, 0), 0);
     free(d);
 }
 
@@ -558,7 +544,7 @@ fn the_file_dialog_lists_a_directorys_files_without_their_extension() {
         _ => 0,
     });
     clear_log();
-    call(d, EeWonLobbyDlgCall::FileListFiles, c"saves".as_ptr() as isize, c".ees".as_ptr() as isize);
+    call(&d, EeWonLobbyDlgCall::FileListFiles, c"saves".as_ptr() as isize, c".ees".as_ptr() as isize);
     let log = LOG.with(|l| l.borrow().clone());
     // the name inserted without its 4 characters of extension, the search closed
     assert!(log.iter().any(|x| x.0 == EeWonLobbyDlgOp::FileListInsert && x.3 == 5));

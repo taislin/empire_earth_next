@@ -3,6 +3,8 @@
 //! - `end`/`current` are `mEnd`/`mCurrent` as offsets (`mStart` was always `mBuffer`);
 //! - reading never checks `mIsOpen`, writing does: a closed file keeps its data readable.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+
 use crate::codec::compression;
 
 use crate::fs::file::{FsFile, FsWrite};

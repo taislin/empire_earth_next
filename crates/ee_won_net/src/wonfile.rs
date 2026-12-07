@@ -127,7 +127,7 @@ impl EeWonFile {
             }
             if sys::PlatFileGetWriteTime(file, &mut time) != 0 && time >= FILETIME_1970 {
                 // `static_cast<long>`
-                self.modify_time = ((time - FILETIME_1970) / 10_000_000) as std::ffi::c_long as i64;
+                self.modify_time = ((time - FILETIME_1970) / 10_000_000) as i32 as i64;
             }
             sys::PlatFileClose(file);
         }

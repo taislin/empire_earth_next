@@ -423,7 +423,6 @@ pub unsafe fn ee_won_hostop_set_auth(
 
 /// What a new op of the game is given after its bind (R6 WON lobby and network round 35: the constructor of the C++
 /// subclass DetectFirewallOp, deleted; `RustServerOp::NewFirewall`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeWonHostInit {
     /// nothing more

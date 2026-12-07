@@ -3,20 +3,20 @@
 //! the one place ee_won_net calls stdio: FileReader / FileWriter (file.rs), the op base's file (hostnative.rs), the
 //! auth files (authctx.rs, authlogin.rs), the CD key file and the version file use [`CFile`]'s safe methods.
 
-use std::ffi::{c_int, c_long, c_void, CStr, CString};
+use std::ffi::{c_int, c_void, CStr, CString};
 use std::ptr::NonNull;
 
 /// cbindgen:ignore
 mod sys {
-    use std::ffi::{c_int, c_long, c_void};
+    use std::ffi::{c_int, c_void};
     // the platform layer's fopen (ee_base plat_sys): Windows-form paths and the CRT's text mode on every system
     pub use ee_base::plat_sys::file::imp::PlatFOpen;
     extern "C" {
         pub fn fclose(file: *mut c_void) -> c_int;
         pub fn fread(data: *mut c_void, size: usize, count: usize, file: *mut c_void) -> usize;
         pub fn fwrite(data: *const c_void, size: usize, count: usize, file: *mut c_void) -> usize;
-        pub fn fseek(file: *mut c_void, offset: c_long, origin: c_int) -> c_int;
-        pub fn ftell(file: *mut c_void) -> c_long;
+        pub fn fseek(file: *mut c_void, offset: i32, origin: c_int) -> c_int;
+        pub fn ftell(file: *mut c_void) -> i32;
         pub fn fgetc(file: *mut c_void) -> c_int;
         pub fn feof(file: *mut c_void) -> c_int;
         pub fn rewind(file: *mut c_void);
@@ -89,13 +89,13 @@ impl CFile {
     }
 
     /// `ftell`.
-    pub fn tell(&self) -> c_long {
+    pub fn tell(&self) -> i32 {
         // SAFETY: the open FILE*
         unsafe { sys::ftell(self.raw()) }
     }
 
     /// `fseek(file, offset, origin)`: 0 on success.
-    pub fn seek(&mut self, offset: c_long, origin: c_int) -> c_int {
+    pub fn seek(&mut self, offset: i32, origin: c_int) -> c_int {
         // SAFETY: the open FILE*
         unsafe { sys::fseek(self.raw(), offset, origin) }
     }

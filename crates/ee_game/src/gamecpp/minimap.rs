@@ -8,7 +8,6 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
 
 use std::ffi::c_void;
-use std::os::raw::{c_long, c_ulong};
 use std::sync::Mutex;
 
 use ee_base::math::types::{GeRectangle, GeVector};
@@ -27,15 +26,15 @@ use super::{h, hp, pa, ptr, O, P};
 
 // the constants (static_assert'd in EEMiniMap.cpp)
 /// A class without a mini map colour.
-const MM_NO_COLOR: c_long = 0x44;
+const MM_NO_COLOR: i32 = 0x44;
 /// `kUnitCategoryResource`, `kUnitTypeResForageBush`, `kUnitTypeAirport`.
-const MM_CATEGORY_RESOURCE: c_ulong = 1;
-const MM_TYPE_FORAGE_BUSH: c_ulong = 0x37;
-const MM_TYPE_AIRPORT: c_ulong = 0x42;
+const MM_CATEGORY_RESOURCE: u32 = 1;
+const MM_TYPE_FORAGE_BUSH: u32 = 0x37;
+const MM_TYPE_AIRPORT: u32 = 0x42;
 /// `kResourceStone`, `kResourceGold`, `kResourceIron`.
-const MM_RESOURCE_STONE: c_long = 4;
-const MM_RESOURCE_GOLD: c_long = 5;
-const MM_RESOURCE_IRON: c_long = 6;
+const MM_RESOURCE_STONE: i32 = 4;
+const MM_RESOURCE_GOLD: i32 = 5;
+const MM_RESOURCE_IRON: i32 = 6;
 
 /// The mini map's record (`EEMiniMap` is [`EeRtsMiniMapFields`] at offset 0: no vtable since the scenario/RTS lane's
 /// round 5).
@@ -66,13 +65,13 @@ fn class_fields<'a>(uc: P) -> &'a EeUnitsUnitClassFields {
     unsafe { &*crate::gamecpp::records::uc_fields(uc) }
 }
 
-fn player_id(pl: P) -> c_ulong {
+fn player_id(pl: P) -> u32 {
     // SAFETY: a live player's record
     unsafe { (*crate::gamecpp::records::pl_rts(pl)).mPlayerID }
 }
 
 /// A resource whose dot hides the units' dots after it: a forage bush, iron, gold or stone.
-fn hides_units(category: c_ulong, unit_type: c_ulong, resource: c_long) -> bool {
+fn hides_units(category: u32, unit_type: u32, resource: i32) -> bool {
     category == MM_CATEGORY_RESOURCE
         && (unit_type == MM_TYPE_FORAGE_BUSH
             || resource == MM_RESOURCE_IRON
@@ -84,7 +83,10 @@ fn hides_units(category: c_ulong, unit_type: c_ulong, resource: c_long) -> bool 
 /// the units' dots after it (a wall's facing for its next three segments).
 fn building_item(d: P, wall: bool) -> EeAppMiniMapItem {
     let unit = crate::gamecpp::records::dop::unit(d);
-    let class = crate::gamecpp::records::un(unit).mUnitClass as P;
+    let (class, cx) = crate::gamecpp::records::with_units(|units| {
+        let u = units.get_by_handle(unit as u64).expect("live unit");
+        (crate::gamecpp::records::class_handle(u.unit.mUnitClass), units.handle_of_opt(u.unit.mComplexUnit) as P)
+    });
     let c = *class_fields(class);
     let mut item = EeAppMiniMapItem { shown: c.mMiniMapColor != MM_NO_COLOR, ..Default::default() };
     if item.shown {
@@ -93,15 +95,12 @@ fn building_item(d: P, wall: bool) -> EeAppMiniMapItem {
         let color = if id == 0 { h(O::MmPackDark, 0, &[c.mMiniMapColor as i64]) } else { h(O::MmPackShade, pl, &[]) };
         item.player = id as u16;
         item.color = color as u16;
-        item.flag = hides_units(c.mCategory, c.mUnitType, c.mResourceType) as c_long;
+        item.flag = hides_units(c.mCategory, c.mUnitType, c.mResourceType) as i32;
     }
     item.tile_size = c.mTileSize;
     item.wall = wall;
     if wall {
-        // SAFETY: the complex unit's record
-        item.facing = unsafe {
-            (*crate::gamecpp::records::cx_fields(crate::gamecpp::records::un(unit).mComplexUnit as P)).mFacing
-        } as c_long;
+        item.facing = crate::gamecpp::records::with_unit(cx, |u| u.complex.mFacing as i32);
     }
     item
 }
@@ -109,10 +108,17 @@ fn building_item(d: P, wall: bool) -> EeAppMiniMapItem {
 /// A unit's dot (none for a class without a mini map colour or another player's foundation): gaia's in its class
 /// colour, others' in the owner's.
 fn unit_item(u: P) -> EeAppMiniMapItem {
-    let c = *class_fields(crate::gamecpp::records::un(u).mUnitClass as P);
-    // SAFETY: the unit's record
-    let resource = unsafe { (*crate::gamecpp::records::un_fields(u)).mResourceType } as c_long;
-    let cx = crate::gamecpp::records::un(u).mComplexUnit as P;
+    let (cls, resource, cx, tile_x, tile_y) = crate::gamecpp::records::with_units(|units| {
+        let unit = units.get_by_handle(u as u64).expect("live unit");
+        (
+            crate::gamecpp::records::class_handle(unit.unit.mUnitClass),
+            unit.unit.mResourceType as i32,
+            units.handle_of_opt(unit.unit.mComplexUnit) as P,
+            unit.rts.mTileX,
+            unit.rts.mTileY,
+        )
+    });
+    let c = *class_fields(cls);
     let pl = crate::gamecpp::gameops_direct::un_player(u, &[], &[]) as usize;
     let mut item = EeAppMiniMapItem {
         shown: c.mMiniMapColor != MM_NO_COLOR
@@ -127,14 +133,12 @@ fn unit_item(u: P) -> EeAppMiniMapItem {
             if id == 0 { h(O::MmPackColor2, 0, &[c.mMiniMapColor as i64]) } else { h(O::MmPackPlayerColor, pl, &[]) };
         item.player = id as u16;
         item.color = color as u16;
-        item.flag = hides_units(c.mCategory, c.mUnitType, resource) as c_long;
+        item.flag = hides_units(c.mCategory, c.mUnitType, resource) as i32;
     }
     item.tile_size = c.mTileSize;
     item.unit = true;
-    // SAFETY: the unit's record
-    let r = unsafe { *crate::gamecpp::records::un_rts(u) };
-    item.x = r.mTileX;
-    item.y = r.mTileY;
+    item.x = tile_x;
+    item.y = tile_y;
     item
 }
 
@@ -152,12 +156,12 @@ impl MiniMapIoHost {
 }
 
 impl MiniMapHost for MiniMapIoHost {
-    fn unit_shown(&mut self, x: c_long, y: c_long) -> bool {
+    fn unit_shown(&mut self, x: i32, y: i32) -> bool {
         let player = crate::gamecpp::gameops_direct::world_current_player(0, &[], &[]) as usize;
         let tile = crate::gamecpp::gameops_direct::map_tile(0, &[x as i64, y as i64], &[]) as usize;
         tile == 0 || h(O::FxTileSeenBy, tile, &[pa(player)]) != 0 || super::globals::get!(gFreeCamera)
     }
-    fn tile_sight(&mut self, x: c_long, y: c_long) -> Option<TileSight> {
+    fn tile_sight(&mut self, x: i32, y: i32) -> Option<TileSight> {
         let player = crate::gamecpp::gameops_direct::world_current_player(0, &[], &[]) as usize;
         let tile = crate::gamecpp::gameops_direct::map_tile(0, &[x as i64, y as i64], &[]) as usize;
         if tile == 0 {
@@ -171,59 +175,53 @@ impl MiniMapHost for MiniMapIoHost {
         let visibility = super::map::tile_visibility(tile, player_id(player) as usize);
         Some(TileSight { seen, visible, all, visibility })
     }
-    fn tile_items(&mut self, x: c_long, y: c_long, out: &mut Vec<EeAppMiniMapItem>) {
+    fn tile_items(&mut self, x: i32, y: i32, out: &mut Vec<EeAppMiniMapItem>) {
         let player = crate::gamecpp::gameops_direct::world_current_player(0, &[], &[]) as usize;
         let tile = crate::gamecpp::gameops_direct::map_tile(0, &[x as i64, y as i64], &[]) as usize;
         if tile == 0 {
             return;
         }
-        let count = h(O::MmTileDoppCount, tile, &[]) as c_ulong;
+        let count = h(O::MmTileDoppCount, tile, &[]) as u32;
         for i in 0..count {
             let d = hp(O::MmTileDopp, tile, &[i as i64]);
             if player == crate::gamecpp::records::dop::viewer(d)
                 && (!crate::gamecpp::records::dop::is_complex(d) || crate::gamecpp::records::dop::tile(d) == tile)
             {
                 let unit = crate::gamecpp::records::dop::unit(d);
-                let airport =
-                    class_fields(crate::gamecpp::records::un(unit).mUnitClass as P).mUnitType == MM_TYPE_AIRPORT;
+                let cls = crate::gamecpp::records::unit_class(unit);
+                let airport = class_fields(cls).mUnitType == MM_TYPE_AIRPORT;
                 out.push(building_item(d, airport));
             }
         }
         let mut node = crate::gamecpp::gameops_direct::tile_units(tile, &[], &[]) as usize;
         while node != 0 {
             let unit = super::map::node_unit(node);
-            // SAFETY: the unit's records
-            let (hit_points, r) = unsafe {
-                ((*crate::gamecpp::records::un_fields(unit)).mHitPoints, *crate::gamecpp::records::un_rts(unit))
-            };
-            if hit_points != 0
-                && r.mTileX == x
-                && r.mTileY == y
-                && ee_units_uu_cloaked_enemy(unit as u64, player as u64) == 0
-            {
+            let (hit_points, tx, ty) =
+                crate::gamecpp::records::with_unit(unit, |u| (u.unit.mHitPoints, u.rts.mTileX, u.rts.mTileY));
+            if hit_points != 0 && tx == x && ty == y && ee_units_uu_cloaked_enemy(unit as u64, player as u64) == 0 {
                 out.push(unit_item(unit));
             }
             node = super::map::node_next(node);
         }
     }
-    fn terrain_color(&mut self, id: c_ulong) -> [f32; 3] {
+    fn terrain_color(&mut self, id: u32) -> [f32; 3] {
         let mut c = EeGfxColor::default();
-        h(O::MmTerrainColor, 0, &[id as c_long as i64, ptr(&mut c)]);
+        h(O::MmTerrainColor, 0, &[id as i32 as i64, ptr(&mut c)]);
         [c.red, c.green, c.blue]
     }
-    fn valid_point(&mut self, x: c_ulong, y: c_ulong) -> bool {
+    fn valid_point(&mut self, x: u32, y: u32) -> bool {
         unsafe { ee_ge_tm_is_valid(self.mesh, x, y, false) }
     }
-    fn valid_tile(&mut self, x: c_ulong, y: c_ulong) -> bool {
+    fn valid_tile(&mut self, x: u32, y: u32) -> bool {
         unsafe { ee_ge_tm_is_valid(self.mesh, x, y, true) }
     }
-    fn texture_set(&mut self, x: c_ulong, y: c_ulong) -> c_ulong {
-        unsafe { (*ee_ge_tm_tile(self.mesh, x, y)).texture_set_id as c_ulong }
+    fn texture_set(&mut self, x: u32, y: u32) -> u32 {
+        unsafe { (*ee_ge_tm_tile(self.mesh, x, y)).texture_set_id as u32 }
     }
-    fn vertex_color(&mut self, x: c_ulong, y: c_ulong) -> [f32; 3] {
+    fn vertex_color(&mut self, x: u32, y: u32) -> [f32; 3] {
         unsafe { *ee_ge_tm_vertex_color(self.mesh, x, y).cast::<[f32; 3]>() }
     }
-    fn normal(&mut self, x: c_ulong, y: c_ulong) -> GeVector {
+    fn normal(&mut self, x: u32, y: u32) -> GeVector {
         unsafe { *(*ee_ge_tm_point(self.mesh, x, y)).normal }
     }
 }
@@ -241,7 +239,7 @@ pub(crate) unsafe fn free_rust(p: *mut EeAppMiniMap) {
 
 /// One of the Rust half's bodies (0 CountCellOff, 1 CountCellOn, 2 RedrawCell, 3 Redraw, 4 AddDoppelganger,
 /// 5 RemoveDoppelganger, 6 MoveUnit).
-fn call(mm: P, what: u32, item: Option<&EeAppMiniMapItem>, x: c_long, y: c_long, x2: c_long, y2: c_long) {
+fn call(mm: P, what: u32, item: Option<&EeAppMiniMapItem>, x: i32, y: i32, x2: i32, y2: i32) {
     let mut h = MiniMapIoHost::new();
     // SAFETY: the mini map's Rust half; host does not alias it
     let m = unsafe { &mut *rust(mm) };
@@ -276,39 +274,24 @@ pub fn ee_gamecpp_minimap_construct(mm: *mut c_void, map: *mut c_void) {
         ee_gamecpp_minimap_set_map(mm as *mut c_void, map);
     }
     let mut light = GeVector { x: 0.0, y: 1.5, z: 1.0 };
-    // SAFETY: a local vector
-    unsafe { ee_base::math::ffi::ee_ge_vector_normalize(&mut light) };
+    light.normalize();
     *LIGHT.lock().unwrap() = [light.x, light.y, light.z];
 }
 
 /// AddDoppelganger (4) and RemoveDoppelganger (5): a building image's dot (a wall's next three segments too).
-pub extern "C" fn ee_gamecpp_minimap_doppelganger(
-    mm: *mut c_void,
-    d: *mut c_void,
-    x: c_long,
-    y: c_long,
-    wall: bool,
-    add: bool,
-) {
+pub fn ee_gamecpp_minimap_doppelganger(mm: *mut c_void, d: *mut c_void, x: i32, y: i32, wall: bool, add: bool) {
     let item = building_item(d as P, wall);
     call(mm as P, if add { 4 } else { 5 }, Some(&item), x, y, 0, 0);
 }
 
 /// MoveUnit: a unit's dot between cells (-10000: off the map).
-pub extern "C" fn ee_gamecpp_minimap_move_unit(
-    mm: *mut c_void,
-    unit: *mut c_void,
-    ox: c_long,
-    oy: c_long,
-    x: c_long,
-    y: c_long,
-) {
+pub fn ee_gamecpp_minimap_move_unit(mm: *mut c_void, unit: *mut c_void, ox: i32, oy: i32, x: i32, y: i32) {
     let item = unit_item(unit as P);
     call(mm as P, 6, Some(&item), ox, oy, x, y);
 }
 
 /// CountCellOff (0) and CountCellOn (1).
-pub extern "C" fn ee_gamecpp_minimap_count_cell(mm: *mut c_void, x: c_long, y: c_long, on: bool) {
+pub fn ee_gamecpp_minimap_count_cell(mm: *mut c_void, x: i32, y: i32, on: bool) {
     call(mm as P, on as u32, None, x, y, 0, 0);
 }
 
@@ -326,7 +309,7 @@ pub fn ee_gamecpp_minimap_lock_unit_layer(mm: *mut c_void) {
     let m = mm as P;
     h(O::MmUnitLock, m, &[]);
     let pixels = hp(O::MmUnitMemory, m, &[]);
-    let per_row = (h(O::MmUnitBytesPerRow, m, &[]) as c_long) >> 1;
+    let per_row = (h(O::MmUnitBytesPerRow, m, &[]) as i32) >> 1;
     mini(m).mPixels = pixels as *mut u16;
     mini(m).mPixelsPerRow = per_row;
     // SAFETY: the mini map's Rust half and its locked pixels
@@ -350,8 +333,8 @@ pub fn ee_gamecpp_minimap_set_map(mm: *mut c_void, map: *mut c_void) {
     mm_.mPixelToMap = t.pixel_to_map;
     mm_.mMapToCell = t.map_to_cell;
     mm_.mCellToMap = t.cell_to_map;
-    mm_.mL12178 = t.pixel_width as c_long;
-    mm_.mL1217C = t.pixel_height as c_long;
+    mm_.mL12178 = t.pixel_width as i32;
+    mm_.mL1217C = t.pixel_height as i32;
     // SAFETY: the mini map's Rust half and its transformations
     unsafe {
         let r = &mut *mm_.mRust;
@@ -385,7 +368,7 @@ pub fn ee_gamecpp_minimap_redraw(mm: *mut c_void) {
 pub fn ee_gamecpp_minimap_recolor(mm: *mut c_void) {
     let mut units = [0u16; 17];
     let mut colors = [0u16; 17];
-    let players = super::map::num_players() as c_ulong;
+    let players = super::map::num_players() as u32;
     for i in 0..players as usize {
         units[i] = h(O::MmPackPlayerColor, crate::gamecpp::records::g_player(i), &[]) as u16;
         colors[i] = h(O::MmPackShade, crate::gamecpp::records::g_player(i), &[]) as u16;
@@ -401,7 +384,7 @@ pub fn ee_gamecpp_minimap_refresh(mm: *mut c_void) {
     let orthographic = h(O::MpOrthographic, 0, &[]) != 0;
     let mm_ = mini(m);
     // SAFETY: the viewport and the mini map's map/pixel transformation
-    let view = unsafe { ee_gfx_minimap_view(viewport, orthographic, &mm_.mMapToPixel) };
+    let view = ee_gfx_minimap_view(unsafe { &*viewport }, orthographic, &mm_.mMapToPixel);
     [mm_.mCorner0, mm_.mCorner1, mm_.mCorner2, mm_.mCorner3] = view.corners;
 }
 
@@ -445,7 +428,7 @@ pub fn ee_screenscpp_mini_map_redraw() {
 }
 
 /// `gMiniMap->CountCellOn` / `CountCellOff` (the map host's COUNT_CELL).
-pub fn count_cell(x: c_long, y: c_long, on: bool) {
+pub fn count_cell(x: i32, y: i32, on: bool) {
     ee_gamecpp_minimap_count_cell(world(), x, y, on);
 }
 
@@ -459,7 +442,7 @@ pub fn ee_gamecpp_minimap_redraw_all(mm: *mut c_void) {
 }
 
 /// RedrawRect: the terrain pixels covering a map rectangle recomputed, the texture flagged changed.
-pub fn ee_gamecpp_minimap_redraw_rect(mm: *mut c_void, left: c_long, right: c_long, bottom: c_long, top: c_long) {
+pub fn ee_gamecpp_minimap_redraw_rect(mm: *mut c_void, left: i32, right: i32, bottom: i32, top: i32) {
     let m = mm as P;
     section(mini(m).mTerrainCriticalSection, true);
     // SAFETY: the mini map's Rust half
@@ -470,11 +453,11 @@ pub fn ee_gamecpp_minimap_redraw_rect(mm: *mut c_void, left: c_long, right: c_lo
 }
 
 /// RedrawPixels: each pixel's terrain colour in a texture rectangle (ee_app minimap.rs), MMPX's record.
-pub fn ee_gamecpp_minimap_redraw_pixels(mm: *mut c_void, left: c_long, right: c_long, bottom: c_long, top: c_long) {
+pub fn ee_gamecpp_minimap_redraw_pixels(mm: *mut c_void, left: i32, right: i32, bottom: i32, top: i32) {
     let m = mm as P;
     h(O::MmTerrainLock, m, &[]);
     let bits = hp(O::MmTerrainMemory, m, &[]) as *mut u16;
-    let pitch = (h(O::MmTerrainBytesPerRow, m, &[]) as c_ulong) >> 1;
+    let pitch = (h(O::MmTerrainBytesPerRow, m, &[]) as u32) >> 1;
     let mut host = MiniMapIoHost::new();
     let l = *LIGHT.lock().unwrap();
     let light = GeVector { x: l[0], y: l[1], z: l[2] };

@@ -226,7 +226,7 @@ pub mod game {
     ///
     /// # Safety
     /// The objects named are live, on the simulation thread.
-    pub unsafe fn ee_units_dm_dop(what: i32, d: *mut c_void, a: *mut c_void, b: *mut c_void, c: *mut c_void) -> i64 {
+    pub fn ee_units_dm_dop(what: i32, d: *mut c_void, a: *mut c_void, b: *mut c_void, c: *mut c_void) -> i64 {
         run(&mut Game, what, d as usize as u64, a as usize as u64, b as usize as u64, c as usize as u64)
     }
 }

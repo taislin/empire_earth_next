@@ -1,26 +1,12 @@
 //! `FSArchive` whole in Rust (LLE lane round 5): an archive file (`.ssa`: a header, a file table, a tag table and the
 //! files, `archive.rs`) opened and mapped, its members found and decompressed, built from a directory walk or a
 //! list of files, extracted.
-//!
-//! The C++ class keeps its members (`FSFileSpec mArchiveFile`, the tables, the mapping; no vtable since game core
-//! round 25); each member forwards this record (`EeFsArchiveObj`, the whole object) here. The
-//! archive file is a by-value `FSFileSpec`, so its calls are `spec.rs`'s directly (the original's calls on it
-//! dispatched to `FSFileSpec` too). The memory files the original built for compression are Rust's `EeFsMemFile`s;
-//! a member found for a caller is handed back as one for the C++ to wrap in an `FSMemoryFile`.
-//!
-//! What stays C++: `GetTag`, `SetTag` and `ListFiles` (they fill a `UWideString` and a `std::set`) and `FindFile`'s
-//! `new FSMemoryFile` (a call of the C++ table, cppobj.rs `ee_fs_arch_find_file`).
 
-#![allow(clippy::unnecessary_cast)]
-
-use std::ffi::{c_char, c_long, c_ulong, c_void, CStr};
+use std::ffi::{c_void, CStr};
 use std::io::Write as _;
 use std::ptr;
 
-use crate::ustring::{
-    ee_ustring_assign, ee_ustring_change_case, ee_ustring_concat, ee_ustring_concat_text, ee_ustring_copy,
-    ee_ustring_find, ee_ustring_init_copy,
-};
+use crate::ustring::find;
 
 use crate::fs::archive::{Archive, FatEntry};
 use crate::fs::file::{FsFile, FsWrite};
@@ -42,15 +28,13 @@ mod sys {
 const FILE: &CStr = c"C:\\EEX\\Low-Level Engine\\File System\\FSArchive.cpp";
 
 /// `ESVERIFY_AT(condition, line)`
-fn verify(condition: bool, line: c_ulong, expression: &CStr) {
+fn verify(condition: bool, line: u32, expression: &CStr) {
     if !condition {
-        // SAFETY: C strings
-        unsafe { crate::error::ee_error_verify(FILE.as_ptr(), line, expression.as_ptr()) };
+        crate::error::verify_bytes(FILE.to_bytes(), line, expression.to_bytes());
     }
 }
 
-/// `FSArchive` as the C++ object lays it out (no vtable since game core round 25).
-#[repr(C)]
+/// `FSArchive` record.
 pub struct EeFsArchiveObj {
     /// `mArchiveFile` (an `FSFileSpec` by value)
     pub archive_file: EeFsSpec,
@@ -61,274 +45,100 @@ pub struct EeFsArchiveObj {
     /// `mView`
     pub view: *const u8,
     /// `mViewLength`
-    pub view_length: c_ulong,
+    pub view_length: u32,
 }
 
-/// The archive file as an `FSFile` for the tables' readers and writers (the original's `FSBuildFileOps` over
-/// `mArchiveFile`: `Read(uint32_t&)`, `Read(unsigned char*, ...)` and the writes, all `FSFileSpec`'s).
-struct SpecFile(*mut EeFsSpec);
+/// The archive file as an `FSFile` for the tables' readers and writers.
+struct SpecFile<'a>(&'a mut EeFsSpec);
 
-impl FsFile for SpecFile {
+impl FsFile for SpecFile<'_> {
     fn read_u32(&mut self, value: &mut u32) -> i32 {
-        // SAFETY: a live record for the call
-        unsafe { ee_fs_spec_read_value(self.0, (value as *mut u32).cast(), 4) as i32 }
+        let mut bytes = value.to_le_bytes();
+        let r = self.0.read_value_bytes(&mut bytes);
+        *value = u32::from_le_bytes(bytes);
+        r
     }
     fn read_bytes(&mut self, out: &mut [u8]) -> (i32, u32) {
-        let mut read: c_ulong = 0;
-        // SAFETY: as above
-        let r = unsafe { ee_fs_spec_read(self.0, out.as_mut_ptr(), out.len() as c_ulong, &mut read) };
-        (r as i32, read as u32)
+        self.0.read_bytes(out)
     }
 }
 
-impl FsWrite for SpecFile {
+impl FsWrite for SpecFile<'_> {
     fn write_u32(&mut self, value: u32) -> i32 {
-        // SAFETY: as above
-        unsafe { ee_fs_spec_write_value(self.0, value.to_le_bytes().as_ptr(), 4) as i32 }
+        self.0.write_value_bytes(&value.to_le_bytes())
     }
     fn write_bytes(&mut self, data: &[u8]) -> (i32, u32) {
-        let mut written: c_ulong = 0;
-        // SAFETY: as above
-        let r = unsafe { ee_fs_spec_write(self.0, data.as_ptr(), data.len() as c_ulong, &mut written) };
-        (r as i32, written as u32)
+        self.0.write_bytes(data)
     }
 }
 
-/// A `UString` local of the original's (no vtable), freed on drop.
+/// A local `EeFsString`, freed on drop.
 struct Local(EeFsString);
 
 impl Local {
-    fn capacity(capacity: c_ulong) -> Local {
+    fn capacity(capacity: u32) -> Local {
         Local(EeFsString::with_capacity(capacity))
     }
-    /// `a + b` (a fresh record)
-    unsafe fn concat(a: *const EeFsString, b: *const EeFsString) -> Local {
-        let mut t = EeFsString::blank();
-        ee_ustring_concat(t.us(), (*a).usc(), (*b).usc());
-        Local(t)
+    fn concat(a: &EeFsString, b: &EeFsString) -> Local {
+        let mut buf = Vec::with_capacity(a.bytes().len() + b.bytes().len());
+        buf.extend_from_slice(a.bytes());
+        buf.extend_from_slice(b.bytes());
+        Local(EeFsString::from_bytes(&buf))
     }
-    /// `a + "text"`
-    unsafe fn concat_text(a: *const EeFsString, b: *const c_char) -> Local {
-        let mut t = EeFsString::blank();
-        ee_ustring_concat_text(t.us(), (*a).usc(), b);
-        Local(t)
+    fn concat_bytes(a: &EeFsString, b: &[u8]) -> Local {
+        let mut buf = Vec::with_capacity(a.bytes().len() + b.len());
+        buf.extend_from_slice(a.bytes());
+        buf.extend_from_slice(b);
+        Local(EeFsString::from_bytes(&buf))
     }
-    unsafe fn copy_of(a: *const EeFsString) -> Local {
-        let mut t = EeFsString::blank();
-        ee_ustring_init_copy(t.us(), (*a).usc());
-        Local(t)
+    fn copy_of(a: &EeFsString) -> Local {
+        Local(EeFsString::from_bytes(a.bytes()))
     }
     fn text(text: &[u8]) -> Local {
-        let mut t = text.to_vec();
-        t.push(0);
-        let mut s = EeFsString::blank();
-        // SAFETY: a record to initialise, a C string
-        unsafe { crate::ustring::ee_ustring_init_text(s.us(), t.as_ptr().cast()) };
-        Local(s)
+        Local(EeFsString::from_bytes(text))
     }
 }
 
 impl Drop for Local {
     fn drop(&mut self) {
-        // SAFETY: a live record
+        // SAFETY: `self.0` is a live local handle owned by this `Local`.
         unsafe { self.0.free() };
     }
 }
 
 /// The startup strings `FSFileSpec`'s constructors read.
 #[derive(Clone, Copy)]
-struct Startup(*const EeFsString, *const EeFsString);
+struct Startup<'a>(&'a EeFsString, &'a EeFsString);
 
-impl Startup {
+impl Startup<'_> {
     /// `FSFileSpec()`
-    unsafe fn spec(self) -> TempSpec {
+    fn spec(self) -> TempSpec {
         let mut s = TempSpec::new();
-        ee_fs_basic_init(&mut s.0);
-        ee_fs_spec_init(&mut s.0, self.0, self.1);
+        s.0.basic_init();
+        s.0.init(self.0, self.1);
         s
     }
     /// `FSFileSpec(const UString&)`
-    unsafe fn spec_of(self, path: &Local) -> TempSpec {
+    fn spec_of(self, path: &Local) -> TempSpec {
         let mut s = TempSpec::new();
-        ee_fs_basic_init(&mut s.0);
-        ee_fs_spec_init_path(&mut s.0, &path.0, self.0, self.1);
+        s.0.basic_init();
+        s.0.init_path(&path.0, self.0, self.1);
         s
     }
 }
 
-/// The file table in order: (name, entry).
-unsafe fn fat(a: *const EeFsArchiveObj) -> Vec<(Vec<u8>, FatEntry)> {
-    let mut out = Vec::new();
-    (*(*a).table).for_each_fat(|name, entry| out.push((name.to_vec(), entry)));
-    out
-}
-
-unsafe fn view<'a>(a: *const EeFsArchiveObj) -> &'a [u8] {
-    if (*a).view.is_null() {
-        &[]
-    } else {
-        std::slice::from_raw_parts((*a).view, (*a).view_length as usize)
-    }
-}
-
-// ------------------------------------------------------------------------------------------- object life
-
-/// `FSArchive()`'s body: empty tables, nothing mapped (the archive file is the C++ member's `FSFileSpec()`).
-///
-/// # Safety
-/// `a` is a live record (its archive file constructed).
-pub unsafe fn ee_fs_arch_init(a: *mut EeFsArchiveObj) {
-    (*a).table = Box::into_raw(Box::new(Archive::new()));
-    (*a).mapping = ptr::null_mut();
-    (*a).view = ptr::null();
-    (*a).view_length = 0;
-}
-
-/// `FSArchive(const FSFileSpec&)`'s body: as [`ee_fs_arch_init`], then the archive file assigned.
-///
-/// # Safety
-/// As [`ee_fs_arch_init`]; `file` is a live spec.
-pub unsafe fn ee_fs_arch_init_file(a: *mut EeFsArchiveObj, file: *const EeFsSpec) {
-    ee_fs_arch_init(a);
-    ee_fs_spec_assign(&mut (*a).archive_file, file);
-}
-
-/// `~FSArchive()`'s body: closed, the tables freed (the archive file's destructor is the C++ member's).
-///
-/// # Safety
-/// `a` is a live record; its tables are dead afterwards.
-pub unsafe fn ee_fs_arch_finish(a: *mut EeFsArchiveObj) {
-    ee_fs_arch_close(a);
-    drop(Box::from_raw((*a).table));
-    (*a).table = ptr::null_mut();
-}
-
-/// `operator=`: closed, then the other archive's file name (not its contents).
-///
-/// # Safety
-/// Both are live records.
-pub unsafe fn ee_fs_arch_assign(a: *mut EeFsArchiveObj, from: *const EeFsArchiveObj) {
-    ee_fs_arch_close(a);
-    ee_fs_spec_assign(&mut (*a).archive_file, &(*from).archive_file);
-}
-
-/// `SetArchive`: closed, then pointed at another archive file.
-///
-/// # Safety
-/// `a` is a live record, `file` a live spec.
-pub unsafe fn ee_fs_arch_set_archive(a: *mut EeFsArchiveObj, file: *const EeFsSpec) -> c_long {
-    ee_fs_arch_close(a);
-    ee_fs_spec_assign(&mut (*a).archive_file, file);
-    status::OK as c_long
-}
-
-/// `Reset`: the view unmapped, the archive file closed, the file table emptied.
-unsafe fn reset(a: *mut EeFsArchiveObj) {
-    if !(*a).mapping.is_null() {
-        sys::PlatFileUnmap((*a).mapping.cast(), (*a).view.cast());
-        (*a).mapping = ptr::null_mut();
-    }
-    (*a).view = ptr::null();
-    (*a).view_length = 0;
-    ee_fs_spec_close(&mut (*a).archive_file);
-    (*(*a).table).clear_fat();
-}
-
-/// `Close`: reset and the tags dropped.
-///
-/// # Safety
-/// `a` is a live record.
-pub unsafe fn ee_fs_arch_close(a: *mut EeFsArchiveObj) -> c_long {
-    reset(a);
-    (*(*a).table).clear_tags();
-    status::OK as c_long
-}
-
-/// `Open`: the archive file opened for reading, its header, file table and tags read, the file mapped; the file
-/// closed again on any failure. kErrorAlreadyExists when open.
-///
-/// # Safety
-/// `a` is a live record.
-pub unsafe fn ee_fs_arch_open(a: *mut EeFsArchiveObj) -> c_long {
-    if (*a).archive_file.is_open {
-        return code::ALREADY_EXISTS as c_long;
-    }
-    let file = ptr::addr_of_mut!((*a).archive_file);
-    let mut result = ee_fs_spec_open(file, FS_ACCESS_READ) as i32;
-    if result != status::OK {
-        return result as c_long;
-    }
-    let table = &mut *(*a).table;
-    result = table.read_header(&mut SpecFile(file));
-    if result == status::OK {
-        result = table.read_fat(&mut SpecFile(file));
-    }
-    if result == status::OK {
-        result = table.read_tags(&mut SpecFile(file));
-    }
-    if result == status::OK {
-        let mut view: *const c_void = ptr::null();
-        let mut length: c_ulong = 0;
-        ee_fs_spec_get_length(file, &mut length);
-        (*a).mapping = sys::PlatFileMap((*file).handle.cast(), &mut view).cast();
-        if !(*a).mapping.is_null() {
-            (*a).view = view.cast();
-            (*a).view_length = length;
-        } else {
-            // the mapping or the view failed (PlatFileMap closes a mapping without a view)
-            record_native();
-            result = code::NATIVE_ERROR;
-        }
-    }
-    if result != status::OK {
-        ee_fs_spec_close(file);
-    }
-    result as c_long
-}
-
-// ------------------------------------------------------------------------------------------- members
-
-/// `FindFile`'s search after the facade lower-cased the name: on a hit `*out` receives the member as a new memory
-/// file (always, even when its decompression failed) and the status is returned; a miss returns kErrorNotFound.
-///
-/// # Safety
-/// `a` is a live record, `name` a C string, `out` writable.
-pub unsafe fn ee_fs_arch_find(a: *const EeFsArchiveObj, name: *const c_char, out: *mut *mut EeFsMemFile) -> c_long {
-    let Some(entry) = (*(*a).table).fat_find(CStr::from_ptr(name).to_bytes()) else {
-        return status::NOT_FOUND as c_long;
-    };
-    let (result, file) = Archive::read_member(view(a), entry);
-    *out = Box::into_raw(Box::new(file));
-    result as c_long
-}
-
-/// `FindFile`'s names for the member found (`SetVolume`, `SetDirectory`, `SetFile` on the new `FSMemoryFile`): the
-/// archive's volume, its directory and file name as a directory, the lower-cased name.
-///
-/// # Safety
-/// `a` is a live record, `member` the found member's live spec record, `name` the lower-cased name's live record.
-pub unsafe fn ee_fs_arch_name_member(a: *const EeFsArchiveObj, member: *mut EeFsSpec, name: *const EeFsString) {
-    let file = &(*a).archive_file;
-    ee_ustring_assign((*member).volume.us(), file.volume.usc());
-    let directory = Local::concat(&file.directory, &file.file);
-    let directory = Local::concat_text(&directory.0, c"\\".as_ptr());
-    ee_ustring_assign((*member).directory.us(), directory.0.usc());
-    ee_ustring_assign((*member).file.us(), (*name).usc());
-}
-
 /// `ReadIntoMemoryFile`: the whole open file into the memory file.
-unsafe fn read_into(file: *mut EeFsSpec, memory: &mut EeFsMemFile) -> i32 {
-    let mut length: c_ulong = 0;
-    ee_fs_spec_get_length(file, &mut length);
+fn read_into(file: &mut EeFsSpec, memory: &mut EeFsMemFile) -> i32 {
+    let mut length: u32 = 0;
+    file.get_length(&mut length);
     let mut buffer = vec![0u8; length as usize];
-    let mut read: c_ulong = 0;
-    ee_fs_spec_read(file, buffer.as_mut_ptr(), length, &mut read);
+    let (_, read) = file.read_bytes(&mut buffer);
     memory.write(&buffer[..(read as usize).min(buffer.len())]).0
 }
 
-/// `FSMemoryFile::Compress` with its assertion
-fn compress(memory: &mut EeFsMemFile, level: c_ulong) -> (i32, u32) {
-    let (result, length) = memory.compress(level as u32);
+/// `FSMemoryFile::Compress` with its assertion.
+fn compress(memory: &mut EeFsMemFile, level: u32) -> (i32, u32) {
+    let (result, length) = memory.compress(level);
     if result == 0x15 {
         verify(false, 140, c"NULL == \"PKWARE implode() error!\"");
     }
@@ -336,8 +146,8 @@ fn compress(memory: &mut EeFsMemFile, level: c_ulong) -> (i32, u32) {
 }
 
 /// `ComputeCompressedFileLength`: the file's compressed length (0 when it cannot be read).
-unsafe fn compressed_length(file: *const EeFsSpec, level: c_ulong) -> c_ulong {
-    let mut copy = TempSpec::copy_of(file);
+fn compressed_length(file: &EeFsSpec, level: u32) -> u32 {
+    let mut copy = TempSpec::clone_from(file);
     let mut memory = EeFsMemFile::new(1000, true, 1);
     let mut length: u32 = 0;
     let result = memory.open();
@@ -345,7 +155,7 @@ unsafe fn compressed_length(file: *const EeFsSpec, level: c_ulong) -> c_ulong {
         memory.close();
         return 0;
     }
-    if ee_fs_spec_open(&mut copy.0, FS_ACCESS_READ) != status::OK as c_long {
+    if copy.0.open(FS_ACCESS_READ) != status::OK {
         memory.close();
         return 0;
     }
@@ -354,238 +164,22 @@ unsafe fn compressed_length(file: *const EeFsSpec, level: c_ulong) -> c_ulong {
         length = l;
         verify(r == status::OK, 268, c"theResult == keseOK");
     }
-    ee_fs_spec_close(&mut copy.0);
+    copy.0.close();
     memory.close();
-    length as c_ulong
+    length
 }
 
 /// `ComputeFATFilename`: the file's path relative to the root, into `out` (`Copy` without a resize).
-unsafe fn fat_name(root: *const EeFsSpec, file: *const EeFsSpec, out: &mut EeFsString) {
-    let root_path = Local::concat(&(*root).volume, &(*root).directory);
-    let name = Local::concat(&(*file).volume, &(*file).directory);
-    let name = Local::concat(&name.0, &(*file).file);
-    let mut offset = ee_ustring_find(name.0.usc(), root_path.0.string(), root_path.0.length(), 0, false);
+fn fat_name(root: &EeFsSpec, file: &EeFsSpec, out: &mut EeFsString) {
+    let root_path = Local::concat(&root.volume, &root.directory);
+    let name = Local::concat(&file.volume, &file.directory);
+    let name = Local::concat(&name.0, &file.file);
+    let mut offset = find(name.0.bytes(), root_path.0.bytes(), 0);
     verify(offset == 0, 296, c"theOffset == 0");
     offset = offset.wrapping_add(root_path.0.length());
     verify(offset < name.0.length(), 298, c"theOffset < theFilename.GetLength()");
-    ee_ustring_copy(out.us(), name.0.usc(), offset, name.0.length().wrapping_sub(offset), 0, false);
-}
-
-/// The table entry for one file: its compressed length under its lower-cased relative name.
-unsafe fn add_to_fat(
-    a: *mut EeFsArchiveObj,
-    root: *const EeFsSpec,
-    file: *const EeFsSpec,
-    level: c_ulong,
-    name: &mut Local,
-    line: c_ulong,
-) {
-    let length = compressed_length(file, level);
-    fat_name(root, file, &mut name.0);
-    let mut key = Local::copy_of(&name.0);
-    ee_ustring_change_case(key.0.us(), false);
-    verify(key.0.length() == name.0.length(), line, c"theKey.GetLength() == theFilename.GetLength()");
-    (*(*a).table).fat_insert(key.0.bytes(), FatEntry { start: 0, end: 0, length: length as i32 });
-}
-
-/// `BuildFAT(root, directory, pattern, level, recursive)`: every file under the directory matching the pattern
-/// (recursing when asked) added with its compressed length.
-unsafe fn build_fat_walk(
-    a: *mut EeFsArchiveObj,
-    root: *const EeFsSpec,
-    directory: *const EeFsSpec,
-    pattern: *const c_char,
-    level: c_ulong,
-    recursive: bool,
-    startup: Startup,
-) -> i32 {
-    let mut name = Local::capacity(260);
-    let mut dir = TempSpec::copy_of(directory);
-    let mut file = startup.spec();
-    if !ee_fs_spec_is_directory(&dir.0) {
-        return status::FAILED;
-    }
-    let mut r = ee_fs_spec_first_file(&mut dir.0, pattern, &mut file.0, startup.0, startup.1);
-    while r == status::OK as c_long {
-        if !ee_fs_spec_is_directory(&file.0) {
-            add_to_fat(a, root, &file.0, level, &mut name, 137);
-        }
-        r = ee_fs_spec_next_file(&mut dir.0, &mut file.0);
-    }
-    if recursive {
-        let mut r = ee_fs_spec_first_file(&mut dir.0, c"*.*".as_ptr(), &mut file.0, startup.0, startup.1);
-        while r == status::OK as c_long {
-            if ee_fs_spec_is_directory(&file.0) {
-                build_fat_walk(a, root, &file.0, pattern, level, recursive, startup);
-            }
-            r = ee_fs_spec_next_file(&mut dir.0, &mut file.0);
-        }
-    }
-    status::OK
-}
-
-/// `WriteFATFiles`: every listed file read, compressed and written at its planned offset.
-unsafe fn write_fat_files(a: *mut EeFsArchiveObj, root: *const EeFsSpec, level: c_ulong) -> i32 {
-    let entries = fat(a);
-    let mut file = TempSpec::copy_of(root);
-    let archive_file = ptr::addr_of_mut!((*a).archive_file);
-    let mut result = status::OK;
-    for (name, entry) in &entries {
-        if result != status::OK {
-            break;
-        }
-        let mut position: c_long = 0;
-        ee_fs_spec_get_position(archive_file, &mut position);
-        verify(position as i32 == entry.start, 1435, c"theFilePosition == theEntry.mStart");
-        let name = Local::text(name);
-        ee_ustring_assign(file.0.file.us(), name.0.usc());
-        let mut memory = EeFsMemFile::new(1000, true, 1);
-        result = memory.open();
-        if result == status::OK || result == code::ALREADY_EXISTS {
-            result = ee_fs_spec_open(&mut file.0, FS_ACCESS_READ) as i32;
-            if result == status::OK {
-                result = read_into(&mut file.0, &mut memory);
-                if result == status::OK {
-                    let (r, size) = compress(&mut memory, level);
-                    result = r;
-                    if result == status::OK {
-                        verify(size as i32 == entry.length, 1459, c"(int32)theCompressedSize == theEntry.mLength");
-                        let mut wrote: c_ulong = 0;
-                        let data = memory.data().unwrap_or(ptr::null());
-                        result = ee_fs_spec_write(archive_file, data, size as c_ulong, &mut wrote) as i32;
-                        verify(wrote == size as c_ulong, 1463, c"theAmountWrote == theCompressedSize");
-                        ee_fs_spec_get_position(archive_file, &mut position);
-                        if entry.length > 0 {
-                            verify(position as i32 == entry.end + 1, 1468, c"theFilePosition == theEntry.mEnd + 1");
-                        } else {
-                            verify(position as i32 == entry.end, 1472, c"theFilePosition == theEntry.mEnd");
-                        }
-                    }
-                }
-                ee_fs_spec_close(&mut file.0);
-            }
-        }
-        memory.close();
-    }
-    result
-}
-
-/// `CheckFATAfterCreate`: the reopened archive's offsets are consistent and every member reads back.
-unsafe fn check_fat(a: *const EeFsArchiveObj) {
-    let entries = fat(a);
-    for (i, (_, file)) in entries.iter().enumerate() {
-        if file.length == 0 {
-            verify(file.end - file.start == file.length, 452, c"theFile.mEnd - theFile.mStart == theFile.mLength");
-        } else {
-            verify(
-                file.end - file.start + 1 == file.length,
-                456,
-                c"theFile.mEnd - theFile.mStart + 1 == theFile.mLength",
-            );
-        }
-        if let Some((_, next)) = entries.get(i + 1) {
-            verify(
-                file.start + file.length == next.start,
-                462,
-                c"theFile.mStart + theFile.mLength == theFAT[i + 1].mFile.mStart",
-            );
-            if file.length == 0 {
-                verify(file.end == next.start, 465, c"theFile.mEnd == theFAT[i + 1].mFile.mStart");
-            } else {
-                verify(file.end + 1 == next.start, 469, c"theFile.mEnd + 1 == theFAT[i + 1].mFile.mStart");
-            }
-        }
-        let _member = Archive::read_member(view(a), FatEntry { start: file.start, end: 0, length: file.length });
-    }
-}
-
-/// The common end of both `Create`s: offsets planned, the archive file recreated and written, reopened and checked.
-unsafe fn finish_create(a: *mut EeFsArchiveObj, root: *const EeFsSpec, level: c_ulong) -> i32 {
-    let table = &mut *(*a).table;
-    table.set_file_offsets(table.tags_size().wrapping_add(table.fat_size()).wrapping_add(12));
-    let file = ptr::addr_of_mut!((*a).archive_file);
-    ee_fs_basic_delete(file);
-    ee_fs_spec_create(file);
-    let result = ee_fs_spec_open(file, FS_ACCESS_WRITE) as i32;
-    if result != status::OK {
-        return result;
-    }
-    let table = &*(*a).table;
-    if table.write_header(&mut SpecFile(file)) == status::OK
-        && table.write_fat(&mut SpecFile(file)) == status::OK
-        && table.write_tags(&mut SpecFile(file)) == status::OK
-    {
-        write_fat_files(a, root, level);
-    }
-    ee_fs_arch_close(a);
-    ee_fs_arch_open(a);
-    check_fat(a);
-    ee_fs_arch_close(a) as i32
-}
-
-/// `Create(root, pattern, level, recursive)`: the archive built from the files under the root matching the pattern.
-///
-/// # Safety
-/// `a` is a live record, `root` a live spec, `pattern` a C string, the startup strings live.
-pub unsafe fn ee_fs_arch_create_walk(
-    a: *mut EeFsArchiveObj,
-    root: *const EeFsSpec,
-    pattern: *const c_char,
-    level: c_ulong,
-    recursive: bool,
-    startup_volume: *const EeFsString,
-    startup_directory: *const EeFsString,
-) -> c_long {
-    reset(a);
-    let startup = Startup(startup_volume, startup_directory);
-    let result = build_fat_walk(a, root, root, pattern, level, recursive, startup);
-    if result != status::OK {
-        return result as c_long;
-    }
-    finish_create(a, root, level) as c_long
-}
-
-/// `Create(root, files, level)`: the archive built from the listed files under the root.
-///
-/// # Safety
-/// `a` is a live record, `root` a live spec, `files` an array of `count` live `UString`s (a `std::vector<UString>`'s
-/// data: a `UString` is an [`EeFsString`]).
-pub unsafe fn ee_fs_arch_create_list(
-    a: *mut EeFsArchiveObj,
-    root: *const EeFsSpec,
-    files: *const EeFsString,
-    count: usize,
-    level: c_ulong,
-) -> c_long {
-    reset(a);
-    let mut name = Local::capacity(260);
-    let mut file = TempSpec::copy_of(root);
-    for i in 0..count {
-        ee_ustring_assign(file.0.file.us(), (*files.add(i)).usc());
-        add_to_fat(a, root, &file.0, level, &mut name, 213);
-    }
-    finish_create(a, root, level) as c_long
-}
-
-/// `ExtractAll`: every member written below the destination (its directory made first), with the original's
-/// progress lines on stdout; stops at the first failure.
-///
-/// # Safety
-/// `a` is a live record, `destination` a live spec, the startup strings live.
-pub unsafe fn ee_fs_arch_extract_all(
-    a: *mut EeFsArchiveObj,
-    destination: *const EeFsSpec,
-    startup_volume: *const EeFsString,
-    startup_directory: *const EeFsString,
-) -> c_long {
-    extern "C" {
-        fn fflush(stream: *mut c_void) -> std::ffi::c_int;
-    }
-    fflush(ptr::null_mut()); // the C runtime's lines first (the C++ facade's `fflush(stdout)` before)
-    let mut out = TextMode(std::io::stdout().lock());
-    let result = extract_all_to(a, destination, startup_volume, startup_directory, &mut out);
-    let _ = out.flush();
-    result
+    let start = (offset as usize).min(name.0.bytes().len());
+    out.assign_bytes(&name.0.bytes()[start..]);
 }
 
 /// The C runtime's text-mode stdout the original printed to: on Windows a line ends in CR LF.
@@ -612,80 +206,501 @@ impl<W: std::io::Write> std::io::Write for TextMode<W> {
     }
 }
 
-/// [`ee_fs_arch_extract_all`] with its progress lines to `out`.
+impl EeFsArchiveObj {
+    fn table_ref(&self) -> &Archive {
+        // SAFETY: `self.table` is initialized by `init` and live until `finish`.
+        unsafe { &*self.table }
+    }
+
+    fn table_mut(&mut self) -> &mut Archive {
+        // SAFETY: `self.table` is initialized by `init` and live until `finish`.
+        unsafe { &mut *self.table }
+    }
+
+    fn fat(&self) -> Vec<(Vec<u8>, FatEntry)> {
+        let mut out = Vec::new();
+        self.table_ref().for_each_fat(|name, entry| out.push((name.to_vec(), entry)));
+        out
+    }
+
+    fn view_bytes(&self) -> &[u8] {
+        if self.view.is_null() {
+            &[]
+        } else {
+            // SAFETY: `self.view` is a live mapping of `self.view_length` bytes until `reset`.
+            unsafe { std::slice::from_raw_parts(self.view, self.view_length as usize) }
+        }
+    }
+
+    /// `FSArchive()`'s body: empty tables, nothing mapped.
+    pub fn init(&mut self) {
+        self.table = Box::into_raw(Box::new(Archive::new()));
+        self.mapping = ptr::null_mut();
+        self.view = ptr::null();
+        self.view_length = 0;
+    }
+
+    /// `FSArchive(const FSFileSpec&)`'s body: as [`Self::init`], then the archive file assigned.
+    pub fn init_file(&mut self, file: &EeFsSpec) {
+        self.init();
+        self.archive_file.assign(file);
+    }
+
+    /// `~FSArchive()`'s body: closed, the tables freed.
+    pub fn finish(&mut self) {
+        self.close();
+        if !self.table.is_null() {
+            // SAFETY: `self.table` was allocated by `Box::into_raw` in `init`.
+            drop(unsafe { Box::from_raw(self.table) });
+            self.table = ptr::null_mut();
+        }
+    }
+
+    /// `operator=`: closed, then the other archive's file name (not its contents).
+    pub fn assign(&mut self, from: &EeFsArchiveObj) {
+        self.close();
+        self.archive_file.assign(&from.archive_file);
+    }
+
+    /// `SetArchive`: closed, then pointed at another archive file.
+    pub fn set_archive(&mut self, file: &EeFsSpec) -> i32 {
+        self.close();
+        self.archive_file.assign(file);
+        status::OK
+    }
+
+    /// `Reset`: the view unmapped, the archive file closed, the file table emptied.
+    fn reset(&mut self) {
+        if !self.mapping.is_null() {
+            // SAFETY: `self.mapping` and `self.view` came from `PlatFileMap`.
+            unsafe { sys::PlatFileUnmap(self.mapping.cast(), self.view.cast()) };
+            self.mapping = ptr::null_mut();
+        }
+        self.view = ptr::null();
+        self.view_length = 0;
+        self.archive_file.close();
+        self.table_mut().clear_fat();
+    }
+
+    /// `Close`: reset and the tags dropped.
+    pub fn close(&mut self) -> i32 {
+        self.reset();
+        self.table_mut().clear_tags();
+        status::OK
+    }
+
+    /// `Open`: the archive file opened for reading, its header, file table and tags read, the file mapped; the file
+    /// closed again on any failure. kErrorAlreadyExists when open.
+    pub fn open(&mut self) -> i32 {
+        if self.archive_file.is_open {
+            return code::ALREADY_EXISTS;
+        }
+        let mut result = self.archive_file.open(FS_ACCESS_READ);
+        if result != status::OK {
+            return result;
+        }
+        // SAFETY: `self.table` is disjoint from `self.archive_file` and live until `finish`.
+        let table = unsafe { &mut *self.table };
+        result = table.read_header(&mut SpecFile(&mut self.archive_file));
+        if result == status::OK {
+            result = table.read_fat(&mut SpecFile(&mut self.archive_file));
+        }
+        if result == status::OK {
+            result = table.read_tags(&mut SpecFile(&mut self.archive_file));
+        }
+        if result == status::OK {
+            let mut view: *const c_void = ptr::null();
+            let mut length: u32 = 0;
+            self.archive_file.get_length(&mut length);
+            // SAFETY: `self.archive_file.handle` is an open `PlatFile*`.
+            self.mapping = unsafe { sys::PlatFileMap(self.archive_file.handle.cast(), &mut view) }.cast();
+            if !self.mapping.is_null() {
+                self.view = view.cast();
+                self.view_length = length;
+            } else {
+                record_native();
+                result = code::NATIVE_ERROR;
+            }
+        }
+        if result != status::OK {
+            self.archive_file.close();
+        }
+        result
+    }
+
+    /// `FindFile`'s search on a lower-cased name: on a hit returns `(status, Some(member))` (always `Some` on a hit,
+    /// even when decompression failed); on a miss returns `(status::NOT_FOUND, None)`.
+    pub fn find_member(&self, name: &[u8]) -> (i32, Option<EeFsMemFile>) {
+        let Some(entry) = self.table_ref().fat_find(name) else {
+            return (status::NOT_FOUND, None);
+        };
+        let (result, file) = Archive::read_member(self.view_bytes(), entry);
+        (result, Some(file))
+    }
+
+    /// `FindFile`'s names for the member found (`SetVolume`, `SetDirectory`, `SetFile`): the archive's volume, its
+    /// directory and file name as a directory, the lower-cased name.
+    pub fn name_member(&self, member: &mut EeFsSpec, name: &EeFsString) {
+        let file = &self.archive_file;
+        member.volume.assign_bytes(file.volume.bytes());
+        let directory = Local::concat(&file.directory, &file.file);
+        let directory = Local::concat_bytes(&directory.0, b"\\");
+        member.directory.assign_bytes(directory.0.bytes());
+        member.file.assign_bytes(name.bytes());
+    }
+
+    /// Lists all archive member names matching `pattern`.
+    pub fn list_matching(&self, pattern: &[u8]) -> Vec<Vec<u8>> {
+        self.table_ref().list_matching(pattern).into_iter().map(|s| s.to_vec()).collect()
+    }
+
+    /// Sets an archive tag.
+    pub fn set_tag(&mut self, name: &[u8], value: &[u8]) {
+        self.table_mut().set_tag(name, value);
+    }
+
+    /// Reads an archive tag.
+    pub fn get_tag(&self, name: &[u8]) -> Option<&[u8]> {
+        self.table_ref().get_tag(name)
+    }
+
+    /// The table entry for one file: its compressed length under its lower-cased relative name.
+    fn add_to_fat(&mut self, root: &EeFsSpec, file: &EeFsSpec, level: u32, name: &mut Local, line: u32) {
+        let length = compressed_length(file, level);
+        fat_name(root, file, &mut name.0);
+        let mut key = Local::copy_of(&name.0);
+        if let Some(r) = key.0.as_record_mut() {
+            r.change_case(false);
+        }
+        verify(key.0.length() == name.0.length(), line, c"theKey.GetLength() == theFilename.GetLength()");
+        self.table_mut().fat_insert(key.0.bytes(), FatEntry { start: 0, end: 0, length: length as i32 });
+    }
+
+    /// `BuildFAT(root, directory, pattern, level, recursive)`: every file under the directory matching the pattern
+    /// (recursing when asked) added with its compressed length.
+    fn build_fat_walk(
+        &mut self,
+        root: &EeFsSpec,
+        directory: &EeFsSpec,
+        pattern: &CStr,
+        level: u32,
+        recursive: bool,
+        startup: Startup<'_>,
+    ) -> i32 {
+        let mut name = Local::capacity(260);
+        let mut dir = TempSpec::clone_from(directory);
+        let mut file = startup.spec();
+        if !dir.0.is_directory() {
+            return status::FAILED;
+        }
+        let mut r = dir.0.first_file(pattern, &mut file.0, startup.0, startup.1);
+        while r == status::OK {
+            if !file.0.is_directory() {
+                self.add_to_fat(root, &file.0, level, &mut name, 137);
+            }
+            r = dir.0.next_file(&mut file.0);
+        }
+        if recursive {
+            let mut r = dir.0.first_file(c"*.*", &mut file.0, startup.0, startup.1);
+            while r == status::OK {
+                if file.0.is_directory() {
+                    self.build_fat_walk(root, &file.0, pattern, level, recursive, startup);
+                }
+                r = dir.0.next_file(&mut file.0);
+            }
+        }
+        status::OK
+    }
+
+    /// `WriteFATFiles`: every listed file read, compressed and written at its planned offset.
+    fn write_fat_files(&mut self, root: &EeFsSpec, level: u32) -> i32 {
+        let entries = self.fat();
+        let mut file = TempSpec::clone_from(root);
+        let archive_file = &mut self.archive_file;
+        let mut result = status::OK;
+        for (name, entry) in &entries {
+            if result != status::OK {
+                break;
+            }
+            let mut position: i32 = 0;
+            archive_file.get_position(&mut position);
+            verify(position == entry.start, 1435, c"theFilePosition == theEntry.mStart");
+            file.0.file.assign_bytes(name);
+            let mut memory = EeFsMemFile::new(1000, true, 1);
+            result = memory.open();
+            if result == status::OK || result == code::ALREADY_EXISTS {
+                result = file.0.open(FS_ACCESS_READ);
+                if result == status::OK {
+                    result = read_into(&mut file.0, &mut memory);
+                    if result == status::OK {
+                        let (r, size) = compress(&mut memory, level);
+                        result = r;
+                        if result == status::OK {
+                            verify(size as i32 == entry.length, 1459, c"(int32)theCompressedSize == theEntry.mLength");
+                            let (r, wrote) = archive_file.write_bytes(&memory.contents()[..size as usize]);
+                            result = r;
+                            verify(wrote == size, 1463, c"theAmountWrote == theCompressedSize");
+                            archive_file.get_position(&mut position);
+                            if entry.length > 0 {
+                                verify(position == entry.end + 1, 1468, c"theFilePosition == theEntry.mEnd + 1");
+                            } else {
+                                verify(position == entry.end, 1472, c"theFilePosition == theEntry.mEnd");
+                            }
+                        }
+                    }
+                    file.0.close();
+                }
+            }
+            memory.close();
+        }
+        result
+    }
+
+    /// `CheckFATAfterCreate`: the reopened archive's offsets are consistent and every member reads back.
+    fn check_fat(&self) {
+        let entries = self.fat();
+        let view = self.view_bytes();
+        for (i, (_, file)) in entries.iter().enumerate() {
+            if file.length == 0 {
+                verify(file.end - file.start == file.length, 452, c"theFile.mEnd - theFile.mStart == theFile.mLength");
+            } else {
+                verify(
+                    file.end - file.start + 1 == file.length,
+                    456,
+                    c"theFile.mEnd - theFile.mStart + 1 == theFile.mLength",
+                );
+            }
+            if let Some((_, next)) = entries.get(i + 1) {
+                verify(
+                    file.start + file.length == next.start,
+                    462,
+                    c"theFile.mStart + theFile.mLength == theFAT[i + 1].mFile.mStart",
+                );
+                if file.length == 0 {
+                    verify(file.end == next.start, 465, c"theFile.mEnd == theFAT[i + 1].mFile.mStart");
+                } else {
+                    verify(file.end + 1 == next.start, 469, c"theFile.mEnd + 1 == theFAT[i + 1].mFile.mStart");
+                }
+            }
+            let _member = Archive::read_member(view, FatEntry { start: file.start, end: 0, length: file.length });
+        }
+    }
+
+    /// The common end of both `Create`s: offsets planned, the archive file recreated and written, reopened and checked.
+    fn finish_create(&mut self, root: &EeFsSpec, level: u32) -> i32 {
+        let header_end = {
+            let t = self.table_mut();
+            let offset = t.tags_size().wrapping_add(t.fat_size()).wrapping_add(12);
+            t.set_file_offsets(offset);
+            offset
+        };
+        let _ = header_end;
+        self.archive_file.basic_delete();
+        self.archive_file.create();
+        let result = self.archive_file.open(FS_ACCESS_WRITE);
+        if result != status::OK {
+            return result;
+        }
+        // SAFETY: `self.table` is disjoint from `self.archive_file` and live until `finish`.
+        let table = unsafe { &*self.table };
+        let header_ok = table.write_header(&mut SpecFile(&mut self.archive_file)) == status::OK
+            && table.write_fat(&mut SpecFile(&mut self.archive_file)) == status::OK
+            && table.write_tags(&mut SpecFile(&mut self.archive_file)) == status::OK;
+        if header_ok {
+            self.write_fat_files(root, level);
+        }
+        self.close();
+        self.open();
+        self.check_fat();
+        self.close()
+    }
+
+    /// `Create(root, pattern, level, recursive)`: the archive built from the files under the root matching the pattern.
+    pub fn create_walk(
+        &mut self,
+        root: &EeFsSpec,
+        pattern: &CStr,
+        level: u32,
+        recursive: bool,
+        startup_volume: &EeFsString,
+        startup_directory: &EeFsString,
+    ) -> i32 {
+        self.reset();
+        let startup = Startup(startup_volume, startup_directory);
+        let result = self.build_fat_walk(root, root, pattern, level, recursive, startup);
+        if result != status::OK {
+            return result;
+        }
+        self.finish_create(root, level)
+    }
+
+    /// `Create(root, files, level)`: the archive built from the listed files under the root.
+    pub fn create_list(&mut self, root: &EeFsSpec, files: &[EeFsString], level: u32) -> i32 {
+        self.reset();
+        let mut name = Local::capacity(260);
+        let mut file = TempSpec::clone_from(root);
+        for f in files {
+            file.0.file.assign_bytes(f.bytes());
+            self.add_to_fat(root, &file.0, level, &mut name, 213);
+        }
+        self.finish_create(root, level)
+    }
+
+    /// `ExtractAll`: every member written below the destination (its directory made first), with progress lines on
+    /// stdout; stops at the first failure.
+    pub fn extract_all(
+        &self,
+        destination: &EeFsSpec,
+        startup_volume: &EeFsString,
+        startup_directory: &EeFsString,
+    ) -> i32 {
+        // SAFETY: flushing stdout with NULL is always defined in libc.
+        unsafe { libc::fflush(ptr::null_mut()) };
+        let mut out = TextMode(std::io::stdout().lock());
+        let result = self.extract_all_to(destination, startup_volume, startup_directory, &mut out);
+        let _ = out.flush();
+        result
+    }
+
+    /// [`Self::extract_all`] with its progress lines to `out`.
+    pub fn extract_all_to(
+        &self,
+        destination: &EeFsSpec,
+        startup_volume: &EeFsString,
+        startup_directory: &EeFsString,
+        out: &mut dyn std::io::Write,
+    ) -> i32 {
+        let startup = Startup(startup_volume, startup_directory);
+        let mut result = status::OK;
+        let (volume, directory) = (&destination.volume, &destination.directory);
+        let view = self.view_bytes();
+        for (name, entry) in self.fat() {
+            if result != status::OK {
+                break;
+            }
+            let shown = |s: &[u8]| String::from_utf8_lossy(s).into_owned();
+            let _ =
+                write!(out, "Extracting file {}{}{}...", shown(volume.bytes()), shown(directory.bytes()), shown(&name));
+            let name = Local::text(&name);
+            let path = Local::concat(volume, directory);
+            let path = Local::concat(&path.0, &name.0);
+            let mut dir = startup.spec_of(&path);
+            dir.0.file.assign_bytes(b"");
+            result = dir.0.create_directory();
+            if result == code::ALREADY_EXISTS {
+                result = status::OK;
+            }
+            if result != status::OK {
+                let _ = writeln!(
+                    out,
+                    "extraction faild: unable to create directory {}{}",
+                    shown(dir.0.volume.bytes()),
+                    shown(dir.0.directory.bytes())
+                );
+                continue;
+            }
+            let (r, member) = Archive::read_member(view, FatEntry { start: entry.start, end: 0, length: entry.length });
+            result = r;
+            if result != status::OK {
+                let _ = writeln!(out, "extraction failed: unable to read from archive");
+                continue;
+            }
+            let mut output = startup.spec_of(&path);
+            result = output.0.create();
+            if result == code::ALREADY_EXISTS {
+                result = status::OK;
+            }
+            if result != status::OK {
+                let _ = writeln!(out, "extraction failed: unable to create file");
+                continue;
+            }
+            result = output.0.open(FS_ACCESS_WRITE);
+            if result != status::OK {
+                let _ = writeln!(out, "extraction failed: unable to open file");
+                continue;
+            }
+            let length = member.length() as u32;
+            let (r, written) = output.0.write_bytes(member.contents());
+            result = r;
+            if result == status::OK {
+                if written == length {
+                    let _ = writeln!(out, "success!");
+                } else {
+                    let _ = writeln!(out, "extraction failed: unable to write all data to file");
+                    result = status::FAILED;
+                }
+            } else {
+                let _ = writeln!(out, "extraction failed: unable to write to file");
+            }
+            output.0.close();
+        }
+        result
+    }
+}
+
+// ------------------------------------------------------------------------------------------- FFI shims (kept intact for Stage 2 callers)
+
+/// `FSArchive()`'s body: empty tables, nothing mapped.
 ///
 /// # Safety
-/// As [`ee_fs_arch_extract_all`].
-pub unsafe fn extract_all_to(
+/// `a` is a live record (its archive file constructed).
+pub unsafe fn ee_fs_arch_init(a: *mut EeFsArchiveObj) {
+    (*a).init();
+}
+
+/// `FSArchive(const FSFileSpec&)`'s body: as [`ee_fs_arch_init`], then the archive file assigned.
+///
+/// # Safety
+/// As [`ee_fs_arch_init`]; `file` is a live spec.
+pub unsafe fn ee_fs_arch_init_file(a: *mut EeFsArchiveObj, file: *const EeFsSpec) {
+    (*a).init_file(&*file);
+}
+
+/// `~FSArchive()`'s body: closed, the tables freed.
+///
+/// # Safety
+/// `a` is a live record; its tables are dead afterwards.
+pub unsafe fn ee_fs_arch_finish(a: *mut EeFsArchiveObj) {
+    (*a).finish();
+}
+
+/// `SetArchive`: closed, then pointed at another archive file.
+///
+/// # Safety
+/// `a` is a live record, `file` a live spec.
+pub unsafe fn ee_fs_arch_set_archive(a: *mut EeFsArchiveObj, file: *const EeFsSpec) -> i32 {
+    (*a).set_archive(&*file)
+}
+
+/// `Close`: reset and the tags dropped.
+///
+/// # Safety
+/// `a` is a live record.
+pub unsafe fn ee_fs_arch_close(a: *mut EeFsArchiveObj) -> i32 {
+    (*a).close()
+}
+
+/// `Open`: the archive file opened for reading, its header, file table and tags read, the file mapped.
+///
+/// # Safety
+/// `a` is a live record.
+pub unsafe fn ee_fs_arch_open(a: *mut EeFsArchiveObj) -> i32 {
+    (*a).open()
+}
+
+/// `Create(root, files, level)`: the archive built from the listed files under the root.
+///
+/// # Safety
+/// `a` is a live record, `root` a live spec, `files` an array of `count` live `UString`s.
+pub unsafe fn ee_fs_arch_create_list(
     a: *mut EeFsArchiveObj,
-    destination: *const EeFsSpec,
-    startup_volume: *const EeFsString,
-    startup_directory: *const EeFsString,
-    out: &mut dyn std::io::Write,
-) -> c_long {
-    let startup = Startup(startup_volume, startup_directory);
-    let mut result = status::OK;
-    let (volume, directory) = (&(*destination).volume, &(*destination).directory);
-    for (name, entry) in fat(a) {
-        if result != status::OK {
-            break;
-        }
-        let shown = |s: &[u8]| String::from_utf8_lossy(s).into_owned();
-        let _ = write!(out, "Extracting file {}{}{}...", shown(volume.bytes()), shown(directory.bytes()), shown(&name));
-        let name = Local::text(&name);
-        let path = Local::concat(volume, directory);
-        let path = Local::concat(&path.0, &name.0);
-        let mut dir = startup.spec_of(&path);
-        ee_ustring_assign((*ptr::addr_of_mut!(dir.0.file)).us(), Local::text(b"").0.usc());
-        result = ee_fs_spec_create_directory(&dir.0) as i32;
-        if result == code::ALREADY_EXISTS {
-            result = status::OK;
-        }
-        if result != status::OK {
-            let _ = writeln!(
-                out,
-                "extraction faild: unable to create directory {}{}",
-                shown(dir.0.volume.bytes()),
-                shown(dir.0.directory.bytes())
-            );
-            continue;
-        }
-        let (r, member) = Archive::read_member(view(a), FatEntry { start: entry.start, end: 0, length: entry.length });
-        result = r;
-        if result != status::OK {
-            let _ = writeln!(out, "extraction failed: unable to read from archive");
-            continue;
-        }
-        let mut output = startup.spec_of(&path);
-        result = ee_fs_spec_create(&mut output.0) as i32;
-        if result == code::ALREADY_EXISTS {
-            result = status::OK;
-        }
-        if result != status::OK {
-            let _ = writeln!(out, "extraction failed: unable to create file");
-            continue;
-        }
-        result = ee_fs_spec_open(&mut output.0, FS_ACCESS_WRITE) as i32;
-        if result != status::OK {
-            let _ = writeln!(out, "extraction failed: unable to open file");
-            continue;
-        }
-        let length = member.length() as c_ulong;
-        let mut written: c_ulong = 0;
-        result = ee_fs_spec_write(&output.0, member.data().unwrap_or(ptr::null()), length, &mut written) as i32;
-        if result == status::OK {
-            if written == length {
-                let _ = writeln!(out, "success!");
-            } else {
-                let _ = writeln!(out, "extraction failed: unable to write all data to file");
-                result = status::FAILED;
-            }
-        } else {
-            let _ = writeln!(out, "extraction failed: unable to write to file");
-        }
-        ee_fs_spec_close(&mut output.0);
-    }
-    result as c_long
+    root: *const EeFsSpec,
+    files: *const EeFsString,
+    count: usize,
+    level: u32,
+) -> i32 {
+    let slice = if count == 0 { &[] } else { std::slice::from_raw_parts(files, count) };
+    (*a).create_list(&*root, slice, level)
 }
 
 #[cfg(test)]
@@ -701,8 +716,7 @@ mod tests {
             view: ptr::null(),
             view_length: 0,
         });
-        // SAFETY: live records
-        unsafe { ee_fs_arch_init_file(&mut *a, file) };
+        a.init_file(file);
         a
     }
 
@@ -710,53 +724,44 @@ mod tests {
     fn an_archive_round_trips_through_a_real_directory() {
         let dir = std::env::temp_dir().join(format!("ee_fs_arch_unit_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("in").join("Sub")).unwrap();
+        let (sub_dir, sub_file) = if cfg!(windows) { ("Sub", "B.dat") } else { ("sub", "b.dat") };
+        std::fs::create_dir_all(dir.join("in").join(sub_dir)).unwrap();
         std::fs::write(dir.join("in").join("a.txt"), b"hello hello hello hello hello").unwrap();
-        std::fs::write(dir.join("in").join("Sub").join("B.dat"), vec![7u8; 5000]).unwrap();
+        std::fs::write(dir.join("in").join(sub_dir).join(sub_file), vec![7u8; 5000]).unwrap();
         std::fs::write(dir.join("in").join("empty.txt"), b"").unwrap();
         let native = format!("{}{}", dir.display(), std::path::MAIN_SEPARATOR);
         let game = if cfg!(windows) { native.clone() } else { format!("C:{}", native.replace('/', "\\")) };
         let (v, d) = (text(&game[..2]), text(&game[2..]));
         let (vin, din) = (text(&game[..2]), text(&format!("{}in\\", &game[2..])));
-        // SAFETY: live records
-        unsafe {
-            let startup = Startup(&v, &d);
-            let mut file = startup.spec();
-            ee_ustring_assign(file.0.file.us(), text("t.ssa").usc());
-            let mut root = startup.spec();
-            ee_fs_spec_init(&mut root.0, &vin, &din);
-            let mut a = archive(&file.0);
-            (*a.table).set_tag(b"Name", b"value");
-            assert_eq!(ee_fs_arch_create_walk(&mut *a, &root.0, c"*.*".as_ptr(), 0x1000, true, &v, &d), 0);
-            assert_eq!(ee_fs_arch_open(&mut *a), 0);
-            assert_eq!(ee_fs_arch_open(&mut *a), code::ALREADY_EXISTS as c_long);
-            assert_eq!((*a.table).get_tag(b"Name"), Some(&b"value"[..]));
-            let names: Vec<Vec<u8>> = fat(&*a).into_iter().map(|(n, _)| n).collect();
-            assert_eq!(names, vec![b"a.txt".to_vec(), b"empty.txt".to_vec(), b"sub\\b.dat".to_vec()]);
-            let mut member = ptr::null_mut();
-            assert_eq!(ee_fs_arch_find(&*a, c"sub\\b.dat".as_ptr(), &mut member), 0);
-            assert_eq!((*member).contents(), &vec![7u8; 5000][..]);
-            drop(Box::from_raw(member));
-            assert_eq!(ee_fs_arch_find(&*a, c"none".as_ptr(), &mut member), status::NOT_FOUND as c_long);
-            let mut out = startup.spec();
-            ee_fs_spec_init(&mut out.0, &v, &text(&format!("{}out\\", &game[2..])));
-            ee_fs_spec_create_directory(&out.0);
-            ee_fs_spec_create_directory(
-                &{
-                    let mut s = startup.spec();
-                    ee_fs_spec_init(&mut s.0, &v, &text(&format!("{}out\\sub\\", &game[2..])));
-                    s
-                }
-                .0,
-            );
-            assert_eq!(ee_fs_arch_extract_all(&mut *a, &out.0, &v, &d), 0);
-            assert_eq!(std::fs::read(dir.join("out").join("sub").join("b.dat")).unwrap(), vec![7u8; 5000]);
-            ee_fs_arch_finish(&mut *a);
-            ee_fs_spec_finish(&mut a.archive_file);
-            a.archive_file.volume.free();
-            a.archive_file.directory.free();
-            a.archive_file.file.free();
-        }
+        let startup = Startup(&v, &d);
+        let mut file = startup.spec();
+        file.0.file.assign_bytes(b"t.ssa");
+        let mut root = startup.spec();
+        root.0.init(&vin, &din);
+        let mut a = archive(&file.0);
+        a.set_tag(b"Name", b"value");
+        assert_eq!(a.create_walk(&root.0, c"*.*", 0x1000, true, &v, &d), 0);
+        assert_eq!(a.open(), 0);
+        assert_eq!(a.open(), code::ALREADY_EXISTS);
+        assert_eq!(a.get_tag(b"Name"), Some(&b"value"[..]));
+        let names: Vec<Vec<u8>> = a.fat().into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, vec![b"a.txt".to_vec(), b"empty.txt".to_vec(), b"sub\\b.dat".to_vec()]);
+        let (r, member) = a.find_member(b"sub\\b.dat");
+        assert_eq!(r, 0);
+        assert_eq!(member.unwrap().contents(), &vec![7u8; 5000][..]);
+        let (r, member) = a.find_member(b"none");
+        assert_eq!(r, status::NOT_FOUND);
+        assert!(member.is_none());
+        let mut out = startup.spec();
+        out.0.init(&v, &text(&format!("{}out\\", &game[2..])));
+        out.0.create_directory();
+        let mut sub_out = startup.spec();
+        sub_out.0.init(&v, &text(&format!("{}out\\sub\\", &game[2..])));
+        sub_out.0.create_directory();
+        assert_eq!(a.extract_all(&out.0, &v, &d), 0);
+        assert_eq!(std::fs::read(dir.join("out").join("sub").join("b.dat")).unwrap(), vec![7u8; 5000]);
+        a.finish();
+        drop(TempSpec(a.archive_file));
         crate::plat_core::test_remove_dir(&dir);
     }
 }

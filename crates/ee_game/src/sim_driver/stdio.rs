@@ -6,14 +6,16 @@
 
 #[cfg(not(test))]
 use crate::gamecpp as gc;
-use std::ffi::{c_long, CString};
+use std::ffi::CString;
 #[cfg(not(test))]
 use std::io::Write as _;
 use std::sync::Mutex;
 
 #[cfg(not(test))]
 mod crt {
-    use std::ffi::{c_char, c_int, c_uint, c_void};
+    #[cfg(windows)]
+    use std::ffi::c_uint;
+    use std::ffi::{c_char, c_int, c_void};
 
     /// The C library's `FILE` (opaque: declared as cp_engine.rs declares it).
     pub type CFile = c_void;
@@ -213,7 +215,7 @@ pub const RNG_TRACE_MAX: u64 = 50_000;
 /// The trace's settings and file (the file opened at the first traced draw, each line written unbuffered).
 struct RngTrace {
     path: String,
-    after_ms: c_long,
+    after_ms: i32,
     #[cfg_attr(test, allow(dead_code))]
     file: Option<std::fs::File>,
     lines: u64,
@@ -222,7 +224,7 @@ struct RngTrace {
 static RNG: Mutex<Option<RngTrace>> = Mutex::new(None);
 
 /// One trace line as the C++ printed it (`"%lu %08lx %ld u=%lu"`, then `" %llx"` per frame, then a new line).
-pub fn rng_line(number: u64, seed: u32, ms: c_long, unit: u64, frames: &[u64]) -> String {
+pub fn rng_line(number: u64, seed: u32, ms: i32, unit: u64, frames: &[u64]) -> String {
     let mut line = format!("{number} {seed:08x} {ms} u={unit}");
     for f in frames {
         line.push_str(&format!(" {f:x}"));
@@ -234,17 +236,15 @@ pub fn rng_line(number: u64, seed: u32, ms: c_long, unit: u64, frames: &[u64]) -
 /// gURandomTraceHook (ee_base random).
 #[cfg(not(test))]
 mod rng_hook {
-    use ee_base::random::{gURandomTraceHook, EeURandom, EeURandomTraceHook};
+    use ee_base::random::{set_trace_hook, EeURandom, EeURandomTraceHook};
 
     pub fn set(on: bool) {
         let hook: EeURandomTraceHook = if on { Some(super::rng_draw) } else { None };
-        // SAFETY: the hook pointer, set before the game runs or from the drawing thread
-        unsafe { *core::ptr::addr_of_mut!(gURandomTraceHook) = hook };
+        set_trace_hook(hook);
     }
 
-    pub fn seed(r: *mut EeURandom) -> u32 {
-        // SAFETY: the drawing generator
-        unsafe { (*r).seed }
+    pub fn seed(r: &EeURandom) -> u32 {
+        r.seed
     }
 }
 
@@ -280,18 +280,15 @@ fn callers() -> Vec<u64> {
 }
 
 /// gURandomTraceHook: a draw of any generator; only the physics' stream after the trace's game ms is written.
-///
-/// # Safety
-/// `r` is the generator that drew.
 #[cfg(not(test))]
 #[inline(never)]
-unsafe extern "C" fn rng_draw(r: *mut ee_base::random::EeURandom) {
+fn rng_draw(r: &ee_base::random::EeURandom) {
     use super::sim_ops::{h, EeSimDriverSim as O};
     let physics_random = h(O::PhysicsRandom, 0, &[]) as usize;
-    if physics_random == 0 || physics_random != r as usize {
+    if physics_random == 0 || physics_random != std::ptr::from_ref(r) as usize {
         return;
     }
-    let ms = (crate::gamecpp::records::g_physics_saved().mGameTime as i64) as c_long;
+    let ms = (crate::gamecpp::records::g_physics_saved().mGameTime as i64) as i32;
     let mut guard = RNG.lock().unwrap_or_else(|e| e.into_inner());
     let Some(trace) = guard.as_mut() else { return };
     if ms <= trace.after_ms {
@@ -312,8 +309,7 @@ unsafe extern "C" fn rng_draw(r: *mut ee_base::random::EeURandom) {
         rng_hook::set(false);
         return;
     }
-    // SAFETY: the physics' stepping unit pointer (gamecpp globals.rs), written by this thread
-    let stepping = unsafe { *core::ptr::addr_of!(crate::gamecpp::globals::gPhysicsSteppingUnit) } as usize;
+    let stepping = crate::gamecpp::globals::get!(gPhysicsSteppingUnit) as usize;
     let unit = if stepping != 0 { gc::h(gc::O::RoUnitId, stepping, &[]) as u64 } else { 0 };
     let mut line = rng_line(trace.lines, rng_hook::seed(r), ms, unit, &callers());
     if cfg!(windows) {
@@ -325,7 +321,7 @@ unsafe extern "C" fn rng_draw(r: *mut ee_base::random::EeURandom) {
 }
 
 /// HostRngTrace: the trace from game ms `ms` into the file.
-pub fn rng_trace(ms: c_long, path: &str) {
+pub fn rng_trace(ms: i32, path: &str) {
     *RNG.lock().unwrap_or_else(|e| e.into_inner()) =
         Some(RngTrace { path: path.to_string(), after_ms: ms, file: None, lines: 0 });
     #[cfg(not(test))]

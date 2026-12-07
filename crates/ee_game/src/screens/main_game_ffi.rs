@@ -1,13 +1,11 @@
 //! The main game form's events' host over the C++ calls (`main_game.rs`; `UI Events/EEScreens.cpp`).
 
-use core::ffi::c_long;
-
 use crate::screens::main_game::MainGameHost;
 use crate::screens::menus::EE_SCREENS_TEXT_STRING;
 use crate::screens::menus_ffi::Form;
 
 /// One of the main game form's events and its result; `None` for another form's.
-pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<c_long> {
+pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<i32> {
     crate::screens::main_game::dispatch(host, event)
 }
 

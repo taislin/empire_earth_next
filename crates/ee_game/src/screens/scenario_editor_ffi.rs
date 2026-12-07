@@ -1,8 +1,6 @@
 //! The scenario editor's events' host over the C++ calls (`scenario_editor.rs`; `ee_screenscpp_se`,
 //! `Scenario Editor/EESEEvents.cpp`).
 
-use core::ffi::c_long;
-
 use crate::screens::menus_ffi::Form;
 use crate::screens::scenario_editor::SeHost;
 
@@ -41,6 +39,6 @@ impl SeHost for Editor<'_> {
 }
 
 /// One of the editor's events and its result; `None` for another form's.
-pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<c_long> {
+pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<i32> {
     crate::screens::scenario_editor::dispatch(&mut Editor(host), event)
 }

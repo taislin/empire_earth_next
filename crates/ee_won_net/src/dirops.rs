@@ -348,7 +348,6 @@ pub fn group_keys(query_path: &[u16], entities: &[Listed]) -> Vec<Vec<u16>> {
 // ---- the C ABI
 
 /// Bytes handed over by the C++ (`present` false: a NULL buffer).
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeWonDirBytes {
     pub data: *const u8,
@@ -357,7 +356,6 @@ pub struct EeWonDirBytes {
 }
 
 /// A data object.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeWonDirObject {
     pub data_type: EeWonDirBytes,
@@ -365,7 +363,6 @@ pub struct EeWonDirObject {
 }
 
 /// A data object change.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeWonDirMod {
     pub offset: u16,
@@ -374,7 +371,6 @@ pub struct EeWonDirMod {
 }
 
 /// A query: the path as UTF-16 LE bytes.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeWonDirQuery {
     pub flags: u32,
@@ -384,7 +380,6 @@ pub struct EeWonDirQuery {
 }
 
 /// A request's fields (strings as UTF-16 LE bytes, the arrays as pointer and count).
-#[repr(C)]
 pub struct EeWonDirRequest {
     pub op: i32,
     pub is_service: bool,
@@ -412,7 +407,6 @@ pub struct EeWonDirRequest {
 }
 
 /// A status reply for the C++.
-#[repr(C)]
 pub struct EeWonDirStatusReply {
     /// 0 read whole, 1 not a status reply, 2 cut short
     pub end: i32,
@@ -434,7 +428,6 @@ pub fn ee_won_dir_find_single(is_service: bool, find_flags: u8) -> bool {
 }
 
 /// An entity for [`ee_won_dir_group_keys`]: its type, path and name as UTF-16 LE bytes.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeWonDirListed {
     pub kind: u8,

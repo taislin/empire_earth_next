@@ -67,6 +67,8 @@ pub mod cu_more;
 pub mod cu_small;
 #[cfg(not(test))]
 pub(crate) mod cu_view;
+#[cfg(not(test))]
+pub use cu_view::{set_scratch_orbital, set_scratch_wheel};
 pub mod cu_wheel;
 pub mod cu_world;
 pub mod dm_body;
@@ -127,7 +129,6 @@ pub mod landing;
 pub mod load;
 pub mod location;
 pub mod map_save;
-pub mod map_words;
 pub mod motion;
 pub mod msvc_sort;
 pub mod notes;

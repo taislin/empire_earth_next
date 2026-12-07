@@ -2,37 +2,32 @@
 //! fake game in the unit tests, and the game's own answers ([`CppGame`]: sim_host.rs and the other modules; the C++
 //! table EESim.cpp filled, its world lock, after-load dump, extensions, cancel and wonder count, is Rust's).
 
-use std::ffi::{c_void, CString};
-use std::os::raw::{c_char, c_long, c_ulong};
-
-/// A sink for lines: `push(sink, text)` per line.
-pub type EeSimDriverPushFn = unsafe extern "C" fn(*mut c_void, *const c_char);
+#[cfg(not(test))]
+use std::ffi::c_void;
+use std::ffi::CString;
 
 /// The physics' clock and state (`gPhysics`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeSimDriverPhysics {
     /// `gPhysics != NULL`
     pub present: bool,
     pub timer_running: bool,
     pub game_over: bool,
-    pub game_ms: c_long,
-    pub pt: c_ulong,
+    pub game_ms: i32,
+    pub pt: u32,
 }
 
 /// A flare's or a volcano's target: the player's first living building and what was done there.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeSimDriverSpot {
     pub found: bool,
-    pub x: c_long,
-    pub y: c_long,
+    pub x: i32,
+    pub y: i32,
     /// the flare's allies told; the volcano's cast (1 or 0)
-    pub count: c_ulong,
+    pub count: u32,
 }
 
 /// The platform switches EE-SIM sets (platform/PlatSim.h).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeSimDriverSwitches {
     pub seed_set: i32,
@@ -74,11 +69,11 @@ pub trait Game: Send + Sync {
     fn top_form(&self) -> u32;
     fn top_form_class(&self) -> String;
     fn click(&self, form: u32, control: u32) -> i32;
-    fn combo_lines(&self, control: c_long) -> Option<(Vec<String>, c_long)>;
-    fn combo_select(&self, control: c_long, index: c_ulong) -> bool;
-    fn list_lines(&self, which: i32) -> Option<(Vec<String>, c_ulong)>;
-    fn list_select(&self, which: i32, index: c_ulong) -> bool;
-    fn control_with_event(&self, form: u32, code: u32) -> c_long;
+    fn combo_lines(&self, control: i32) -> Option<(Vec<String>, i32)>;
+    fn combo_select(&self, control: i32, index: u32) -> bool;
+    fn list_lines(&self, which: i32) -> Option<(Vec<String>, u32)>;
+    fn list_select(&self, which: i32, index: u32) -> bool;
+    fn control_with_event(&self, form: u32, code: u32) -> i32;
     fn physics(&self) -> EeSimDriverPhysics;
     fn editor_up(&self) -> bool;
     fn lock(&self, op: i32);
@@ -95,27 +90,27 @@ pub trait Game: Send + Sync {
     fn set_run(&self, run: bool);
     fn set_after_tick(&self, on: bool);
     fn set_switches(&self, s: &EeSimDriverSwitches);
-    fn no_human_defeat_hits(&self, op: c_long) -> c_long;
+    fn no_human_defeat_hits(&self, op: i32) -> i32;
     fn cancel_game(&self);
     fn editor_step(&self, words: &[String]) -> super::editor::Step;
-    fn flare(&self, player: c_ulong) -> EeSimDriverSpot;
-    fn volcano(&self, player: c_ulong) -> EeSimDriverSpot;
-    fn volcano_boulders(&self) -> Vec<c_ulong>;
+    fn flare(&self, player: u32) -> EeSimDriverSpot;
+    fn volcano(&self, player: u32) -> EeSimDriverSpot;
+    fn volcano_boulders(&self) -> Vec<u32>;
     fn capture_active(&self) -> bool;
-    fn sweep(&self, kind: i32, arg: c_long);
+    fn sweep(&self, kind: i32, arg: i32);
     fn rules_add(&self, text: &str) -> Result<(), String>;
     fn rules_problems(&self) -> Vec<String>;
-    fn engine_choice(&self, name: &str) -> c_long;
+    fn engine_choice(&self, name: &str) -> i32;
     fn engine_ids(&self) -> Vec<String>;
     fn set_env(&self, name: &str, value: &str);
     fn dup_stderr(&self) -> i32;
     fn set_stderr(&self, file: Option<&str>, fd: i32);
     fn write(&self, stream: i32, bytes: &[u8], flush: bool);
-    fn rng_trace(&self, ms: c_long, path: &str);
+    fn rng_trace(&self, ms: i32, path: &str);
     fn tick_hook(&self);
     fn quit(&self, code: i32) -> !;
-    fn wonders(&self, player: u64) -> c_long;
-    fn unit_value(&self, player: u64, technology: c_long, unit_type: c_ulong) -> c_long;
+    fn wonders(&self, player: u64) -> i32;
+    fn unit_value(&self, player: u64, technology: i32, unit_type: u32) -> i32;
 }
 
 fn c(text: &str) -> CString {
@@ -135,19 +130,19 @@ impl Game for CppGame {
     fn click(&self, form: u32, control: u32) -> i32 {
         super::sim_host::click(form, control)
     }
-    fn combo_lines(&self, control: c_long) -> Option<(Vec<String>, c_long)> {
+    fn combo_lines(&self, control: i32) -> Option<(Vec<String>, i32)> {
         super::sim_host::combo_lines(control)
     }
-    fn combo_select(&self, control: c_long, index: c_ulong) -> bool {
+    fn combo_select(&self, control: i32, index: u32) -> bool {
         super::sim_host::combo_select(control, index)
     }
-    fn list_lines(&self, which: i32) -> Option<(Vec<String>, c_ulong)> {
+    fn list_lines(&self, which: i32) -> Option<(Vec<String>, u32)> {
         super::sim_host::list_lines(which)
     }
-    fn list_select(&self, which: i32, index: c_ulong) -> bool {
+    fn list_select(&self, which: i32, index: u32) -> bool {
         super::sim_host::list_select(which, index)
     }
-    fn control_with_event(&self, form: u32, code: u32) -> c_long {
+    fn control_with_event(&self, form: u32, code: u32) -> i32 {
         super::sim_host::control_with_event(form, code)
     }
     fn physics(&self) -> EeSimDriverPhysics {
@@ -200,7 +195,7 @@ impl Game for CppGame {
     fn set_switches(&self, s: &EeSimDriverSwitches) {
         super::sim_host::set_switches(s)
     }
-    fn no_human_defeat_hits(&self, op: c_long) -> c_long {
+    fn no_human_defeat_hits(&self, op: i32) -> i32 {
         super::sim_host::no_human_defeat_hits(op)
     }
     fn cancel_game(&self) {
@@ -209,19 +204,19 @@ impl Game for CppGame {
     fn editor_step(&self, words: &[String]) -> super::editor::Step {
         super::sed_steps::step(words)
     }
-    fn flare(&self, player: c_ulong) -> EeSimDriverSpot {
+    fn flare(&self, player: u32) -> EeSimDriverSpot {
         super::sim_host::flare(player)
     }
-    fn volcano(&self, player: c_ulong) -> EeSimDriverSpot {
+    fn volcano(&self, player: u32) -> EeSimDriverSpot {
         super::sim_host::volcano(player)
     }
-    fn volcano_boulders(&self) -> Vec<c_ulong> {
+    fn volcano_boulders(&self) -> Vec<u32> {
         super::sim_host::volcano_boulders()
     }
     fn capture_active(&self) -> bool {
         ee_sim::app::capture::ee_app_capture_active()
     }
-    fn sweep(&self, kind: i32, arg: c_long) {
+    fn sweep(&self, kind: i32, arg: i32) {
         super::sim_host::sweep(kind, arg)
     }
     fn rules_add(&self, text: &str) -> Result<(), String> {
@@ -230,8 +225,8 @@ impl Game for CppGame {
     fn rules_problems(&self) -> Vec<String> {
         super::sim_host::rules_problems()
     }
-    fn engine_choice(&self, name: &str) -> c_long {
-        unsafe { crate::cp_engine::ee_cp_engine_choice_by_name(c(name).as_ptr()) as c_long }
+    fn engine_choice(&self, name: &str) -> i32 {
+        unsafe { crate::cp_engine::ee_cp_engine_choice_by_name(c(name).as_ptr()) as i32 }
     }
     fn engine_ids(&self) -> Vec<String> {
         super::sim_host::engine_ids()
@@ -248,7 +243,7 @@ impl Game for CppGame {
     fn write(&self, stream: i32, bytes: &[u8], flush: bool) {
         super::stdio::write(stream, bytes, flush)
     }
-    fn rng_trace(&self, ms: c_long, path: &str) {
+    fn rng_trace(&self, ms: i32, path: &str) {
         super::stdio::rng_trace(ms, path)
     }
     fn tick_hook(&self) {
@@ -256,18 +251,15 @@ impl Game for CppGame {
         #[cfg(not(test))]
         let hook: extern "C" fn() = super::ffi::ee_sim_driver_tick_dump;
         #[cfg(not(test))]
-        // SAFETY: the hook pointer, set before the game's physics runs
-        unsafe {
-            *std::ptr::addr_of_mut!(crate::gamecpp::globals::gPhysicsAfterTickHook) = hook as *mut c_void
-        };
+        crate::gamecpp::globals::set!(gPhysicsAfterTickHook, hook as *mut c_void);
     }
     fn quit(&self, code: i32) -> ! {
         super::stdio::quit(code)
     }
-    fn wonders(&self, player: u64) -> c_long {
+    fn wonders(&self, player: u64) -> i32 {
         super::sim_host::wonders(player)
     }
-    fn unit_value(&self, player: u64, technology: c_long, unit_type: c_ulong) -> c_long {
+    fn unit_value(&self, player: u64, technology: i32, unit_type: u32) -> i32 {
         super::sim_host::unit_value(player, technology, unit_type)
     }
 }

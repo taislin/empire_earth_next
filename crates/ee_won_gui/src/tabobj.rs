@@ -13,10 +13,12 @@
 //! through the C++ object, so the subclasses' overrides run. The bar calls its control's Rust object directly.
 
 use crate::compmem as mem;
-use crate::handles::{self, HandleTable, Handled, StateCell};
+use crate::handles::StateCell;
+use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::ops::Deref;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 use crate::ctobj::{EeWonContainer, EeWonCtField};
 use crate::guictl::{self, EeWonRect4};
@@ -51,7 +53,7 @@ impl EeWonTabOut {
         }
     }
     fn ct(&self) -> Arc<EeWonContainer> {
-        handles::lookup::<EeWonContainer>(self.ct).expect("container outlives tab")
+        crate::ctobj::by_id(self.ct as isize).expect("container outlives tab")
     }
     fn me(&self) -> isize {
         self.comp as isize
@@ -80,7 +82,7 @@ impl EeWonTabOut {
     /// A container part's Rust container (its `Container::X` calls).
     fn ct_of(&self, c: isize) -> Option<std::sync::Arc<EeWonContainer>> {
         let p = self.op(Op::CtContainerOf, c, 0, 0, 0);
-        crate::handles::lookup::<EeWonContainer>(p as usize)
+        crate::ctobj::by_id(p)
     }
     /// `c->X(...)`, a component's virtual.
     fn child(&self, c: isize, v: V, a: isize, b: isize) -> isize {
@@ -107,30 +109,80 @@ struct BarState {
 
 /// The Rust TabBar.
 pub struct EeWonTabBar {
+    id: isize,
     o: EeWonTabOut,
-    ctrl: AtomicPtr<EeWonTabCtrl>,
+    ctrl: StateCell<Option<Weak<EeWonTabCtrl>>>,
     st: StateCell<BarState>,
 }
 
-static TABBARS: HandleTable<EeWonTabBar> = HandleTable::new(20);
-impl Handled for EeWonTabBar {
-    fn handle_table() -> &'static HandleTable<Self> {
-        &TABBARS
+/// Typed `Arc` handle to a live `EeWonTabBar`.
+#[derive(Clone)]
+pub struct TabBarRef(Arc<EeWonTabBar>);
+
+impl Deref for TabBarRef {
+    type Target = EeWonTabBar;
+    fn deref(&self) -> &EeWonTabBar {
+        &self.0
+    }
+}
+
+static NEXT_BAR_ID: AtomicIsize = AtomicIsize::new(1);
+static BARS_BY_ID: Mutex<Option<HashMap<isize, Weak<EeWonTabBar>>>> = Mutex::new(None);
+
+fn bar_by_id(id: isize) -> Option<Arc<EeWonTabBar>> {
+    if id == 0 {
+        return None;
+    }
+    BARS_BY_ID.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&id)?.upgrade()
+}
+
+impl TabBarRef {
+    /// A new Rust TabBar for `component` over its container `ct`, for the control with id `ctrl_id` (0 for none).
+    pub fn new(component: *mut c_void, host: EeWonGuiHostFn, ct: isize, ctrl_id: isize) -> Self {
+        let ctrl = ctrl_by_id(ctrl_id).map(|c| Arc::downgrade(&c));
+        let arc = Arc::new(EeWonTabBar::new(component, host, ct, ctrl));
+        {
+            let mut g = BARS_BY_ID.lock().unwrap_or_else(|e| e.into_inner());
+            g.get_or_insert_with(HashMap::new).insert(arc.id, Arc::downgrade(&arc));
+        }
+        crate::registry::register_widget(component as usize, &arc, Some(crate::compkind::tabbar_layer));
+        Self(arc)
+    }
+
+    pub(crate) fn into_arc(self) -> Arc<EeWonTabBar> {
+        self.0
+    }
+}
+
+impl Drop for EeWonTabBar {
+    fn drop(&mut self) {
+        {
+            let mut g = BARS_BY_ID.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(m) = g.as_mut() {
+                m.remove(&self.id);
+            }
+        }
+        crate::registry::cleanup_dead::<EeWonTabBar>(self.o.comp);
     }
 }
 
 impl EeWonTabBar {
     /// The constructor's state: no tab, none selected, a 4-pixel overlap, for the control `ctrl`.
-    pub fn new(comp: *mut c_void, host: EeWonGuiHostFn, ct: *const EeWonContainer, ctrl: *const EeWonTabCtrl) -> Self {
+    pub fn new(comp: *mut c_void, host: EeWonGuiHostFn, ct: isize, ctrl: Option<Weak<EeWonTabCtrl>>) -> Self {
         EeWonTabBar {
+            id: NEXT_BAR_ID.fetch_add(1, Ordering::Relaxed),
             o: EeWonTabOut { comp: comp as usize, host, ct: ct as usize },
-            ctrl: AtomicPtr::new(ctrl as *mut EeWonTabCtrl),
+            ctrl: StateCell::new(ctrl),
             st: StateCell::new(BarState { tabs: Vec::new(), cur: 0, overlap: 4 }),
         }
     }
 
+    pub(crate) fn id(&self) -> isize {
+        self.id
+    }
+
     fn ctrl(&self) -> Option<Arc<EeWonTabCtrl>> {
-        handles::lookup::<EeWonTabCtrl>(self.ctrl.load(Ordering::Relaxed) as usize)
+        self.ctrl.borrow().as_ref()?.upgrade()
     }
     fn count(&self) -> usize {
         self.st.borrow().tabs.len()
@@ -298,7 +350,7 @@ impl EeWonTabBar {
         for t in tabs {
             self.o.op(Op::ChildRelease, t, 0, 0, 0);
         }
-        self.ctrl.store(std::ptr::null_mut(), Ordering::Relaxed);
+        *self.ctrl.borrow_mut() = None;
     }
 
     pub fn call(&self, call: EeWonTabBarCall, a: isize) -> isize {
@@ -367,12 +419,10 @@ pub enum EeWonTabField {
     UserHasInteracted,
 }
 
-/// The constructor's parts (`ee_won_tab_init`): the bottom bar's Rust object, the four containers and the layout
-/// point, as `Component*`s.
-#[repr(C)]
+/// The constructor's parts: the bottom bar's id, the four containers and the layout point, as `Component*`s.
 #[derive(Clone, Copy, Debug)]
 pub struct EeWonTabParts {
-    pub bar: *const EeWonTabBar,
+    pub bar: isize,
     pub bottom_bar: isize,
     pub top_bar: isize,
     pub bottom_bar_container: isize,
@@ -396,7 +446,7 @@ struct CtrlState {
     user_has_interacted: bool,
     pages: Vec<isize>,
     cur: isize,
-    bar: usize,
+    bar: Option<Weak<EeWonTabBar>>,
     bottom_bar: isize,
     top_bar: isize,
     bottom_ct: isize,
@@ -409,25 +459,68 @@ struct CtrlState {
 
 /// The Rust TabCtrl.
 pub struct EeWonTabCtrl {
+    id: isize,
     o: EeWonTabOut,
-    self_handle: AtomicUsize,
     st: StateCell<CtrlState>,
 }
 
-static TABCTRLS: HandleTable<EeWonTabCtrl> = HandleTable::new(19);
-impl Handled for EeWonTabCtrl {
-    fn handle_table() -> &'static HandleTable<Self> {
-        &TABCTRLS
+/// Typed `Arc` handle to a live `EeWonTabCtrl`.
+#[derive(Clone)]
+pub struct TabCtrlRef(Arc<EeWonTabCtrl>);
+
+impl Deref for TabCtrlRef {
+    type Target = EeWonTabCtrl;
+    fn deref(&self) -> &EeWonTabCtrl {
+        &self.0
+    }
+}
+
+static NEXT_CTRL_ID: AtomicIsize = AtomicIsize::new(1);
+static CTRLS_BY_ID: Mutex<Option<HashMap<isize, Weak<EeWonTabCtrl>>>> = Mutex::new(None);
+
+fn ctrl_by_id(id: isize) -> Option<Arc<EeWonTabCtrl>> {
+    if id == 0 {
+        return None;
+    }
+    CTRLS_BY_ID.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&id)?.upgrade()
+}
+
+impl TabCtrlRef {
+    /// A new Rust TabCtrl for `component` over its container `ct`, registered for `component`.
+    pub fn new(component: *mut c_void, host: EeWonGuiHostFn, ct: isize) -> Self {
+        let arc = Arc::new(EeWonTabCtrl::new(component, host, ct));
+        {
+            let mut g = CTRLS_BY_ID.lock().unwrap_or_else(|e| e.into_inner());
+            g.get_or_insert_with(HashMap::new).insert(arc.id, Arc::downgrade(&arc));
+        }
+        crate::registry::register_widget(component as usize, &arc, Some(crate::compkind::tab_layer));
+        Self(arc)
+    }
+
+    pub(crate) fn into_arc(self) -> Arc<EeWonTabCtrl> {
+        self.0
+    }
+}
+
+impl Drop for EeWonTabCtrl {
+    fn drop(&mut self) {
+        {
+            let mut g = CTRLS_BY_ID.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(m) = g.as_mut() {
+                m.remove(&self.id);
+            }
+        }
+        crate::registry::cleanup_dead::<EeWonTabCtrl>(self.o.comp);
     }
 }
 
 impl EeWonTabCtrl {
     /// The constructor's state: 5-pixel padding, the bottom bar's offsets 2 and 3, no bar height yet, a 1-pixel bar
     /// overlap, no arrows, no page; the user has not interacted (the original left that flag unset).
-    pub fn new(comp: *mut c_void, host: EeWonGuiHostFn, ct: *const EeWonContainer) -> Self {
+    pub fn new(comp: *mut c_void, host: EeWonGuiHostFn, ct: isize) -> Self {
         EeWonTabCtrl {
+            id: NEXT_CTRL_ID.fetch_add(1, Ordering::Relaxed),
             o: EeWonTabOut { comp: comp as usize, host, ct: ct as usize },
-            self_handle: AtomicUsize::new(0),
             st: StateCell::new(CtrlState {
                 pads: [5; 4],
                 bottom_left_offset: 2,
@@ -442,7 +535,7 @@ impl EeWonTabCtrl {
                 user_has_interacted: false,
                 pages: Vec::new(),
                 cur: 0,
-                bar: 0,
+                bar: None,
                 bottom_bar: 0,
                 top_bar: 0,
                 bottom_ct: 0,
@@ -453,9 +546,12 @@ impl EeWonTabCtrl {
         }
     }
 
+    pub(crate) fn id(&self) -> isize {
+        self.id
+    }
+
     fn bar(&self) -> Arc<EeWonTabBar> {
-        let p = self.st.borrow().bar;
-        handles::lookup::<EeWonTabBar>(p).expect("bar outlives tab ctrl call")
+        self.st.borrow().bar.as_ref().and_then(|w| w.upgrade()).expect("bar outlives tab ctrl call")
     }
     fn part(&self, f: impl Fn(&CtrlState) -> isize) -> isize {
         f(&self.st.borrow())
@@ -503,10 +599,10 @@ impl EeWonTabCtrl {
         };
         let bottom_bar_container = held(Op::TabNewContainer, 0);
         let top_bar_container = held(Op::TabNewContainer, 0);
-        let bottom_bar = held(Op::TabNewBar, self.self_handle.load(Ordering::Relaxed) as isize);
+        let bottom_bar = held(Op::TabNewBar, self.id);
         let top_bar = held(Op::TabNewContainer, 0);
         let layout = o.op(Op::TabNewPoint, 0, 0, 0, 0);
-        let bar = o.op(Op::TabBarOf, bottom_bar, 0, 0, 0) as *const EeWonTabBar;
+        let bar = o.op(Op::TabBarOf, bottom_bar, 0, 0, 0);
         self.st.borrow_mut().owns_parts = true;
         self.init(&EeWonTabParts { bar, bottom_bar, top_bar, bottom_bar_container, top_bar_container, layout });
     }
@@ -516,7 +612,7 @@ impl EeWonTabCtrl {
     pub fn init(&self, parts: &EeWonTabParts) {
         {
             let mut s = self.st.borrow_mut();
-            s.bar = parts.bar as usize;
+            s.bar = bar_by_id(parts.bar).map(|b| Arc::downgrade(&b));
             s.bottom_bar = parts.bottom_bar;
             s.top_bar = parts.top_bar;
             s.bottom_ct = parts.bottom_bar_container;
@@ -1001,9 +1097,9 @@ impl EeWonTabCtrl {
         if l != 0 {
             self.o.op(Op::ChildRelease, l, 0, 0, 0);
         }
-        let bar = self.st.borrow().bar;
-        if let Some(b) = handles::lookup::<EeWonTabBar>(bar) {
-            b.ctrl.store(std::ptr::null_mut(), Ordering::Relaxed);
+        let bar = self.st.borrow().bar.as_ref().and_then(|w| w.upgrade());
+        if let Some(b) = bar {
+            *b.ctrl.borrow_mut() = None;
         }
         // the members the control made, released as the original's went: in reverse order of declaration
         let parts = {
@@ -1034,7 +1130,7 @@ impl EeWonTabCtrl {
             C::HandleComponentEvent => self.handle_component_event(a),
             C::TabFocus => return self.tab_focus(a != 0, bb) as isize,
             C::CopyAttributes => {
-                if let Some(other) = handles::lookup::<EeWonTabCtrl>(a as usize) {
+                if let Some(other) = ctrl_by_id(a) {
                     self.copy_attributes(&other);
                 }
             }
@@ -1052,82 +1148,6 @@ impl EeWonTabCtrl {
         }
         0
     }
-}
-
-/// A new Rust TabBar for the C++ `component` over its container's Rust object `ct`, the bar of the control `ctrl`
-/// (NULL for none), its calls out through `host`.
-pub fn ee_won_tabbar_new(
-    component: *mut c_void,
-    host: EeWonGuiHostFn,
-    ct: *const EeWonContainer,
-    ctrl: *const EeWonTabCtrl,
-) -> *mut EeWonTabBar {
-    let made = handles::insert(EeWonTabBar::new(component, host, ct, ctrl));
-    crate::compkind::push_game(component, Some(crate::compkind::tabbar_layer), made as *const c_void);
-    made
-}
-
-/// The destructor's statements (the buttons given back), then the object freed.
-pub fn ee_won_tabbar_free(bar: *mut EeWonTabBar) {
-    if let Some(b) = handles::remove::<EeWonTabBar>(bar as usize) {
-        crate::compkind::pop_any(bar as isize);
-        b.destroy();
-    }
-}
-
-/// One of TabBar's virtuals (`EeWonTabBarCall`).
-pub fn ee_won_tabbar_call(bar: *const EeWonTabBar, call: EeWonTabBarCall, a: isize) -> isize {
-    handles::lookup::<EeWonTabBar>(bar as usize).map_or(0, |b| b.call(call, a))
-}
-
-/// A new Rust TabCtrl for the C++ `component` over its container's Rust object `ct`, its calls out through `host`.
-pub fn ee_won_tab_new(component: *mut c_void, host: EeWonGuiHostFn, ct: *const EeWonContainer) -> *mut EeWonTabCtrl {
-    let made = handles::insert(EeWonTabCtrl::new(component, host, ct));
-    if let Some(t) = handles::lookup::<EeWonTabCtrl>(made as usize) {
-        t.self_handle.store(made as usize, Ordering::Relaxed);
-    }
-    crate::registry::register(component, crate::registry::EeWonGuiKind::Tab, made as *const c_void);
-    made
-}
-
-/// `TabCtrl::TabCtrl` whole (R6 WON GUI round 35): the Rust control, its members made through the host
-/// (`EeWonTabCtrl::make_parts`) and the constructor's statements.
-///
-/// The control is stored in `*out` (the C++ control's `mTab`) before its members are made, as the original's
-/// constructor had it set before their statements ran (a host call that reaches the control's virtuals finds it).
-///
-/// # Safety
-/// `out` is writable.
-pub unsafe fn ee_won_tab_make(
-    component: *mut c_void,
-    host: EeWonGuiHostFn,
-    ct: *const EeWonContainer,
-    out: *mut *mut EeWonTabCtrl,
-) {
-    let made = ee_won_tab_new(component, host, ct);
-    // SAFETY: the contract
-    unsafe { *out = made };
-    if let Some(t) = handles::lookup::<EeWonTabCtrl>(made as usize) {
-        t.make_parts();
-    }
-}
-
-/// The destructor's statements (the arrows given back), then the object freed.
-pub fn ee_won_tab_free(tab: *mut EeWonTabCtrl) {
-    if let Some(t) = handles::remove::<EeWonTabCtrl>(tab as usize) {
-        crate::registry::unregister(tab as *const c_void);
-        t.destroy();
-    }
-}
-
-/// Safe internal TabCtrl call.
-pub(crate) fn tab_call(tab: *const EeWonTabCtrl, call: EeWonTabCall, a: isize, b: isize) -> isize {
-    handles::lookup::<EeWonTabCtrl>(tab as usize).map_or(0, |t| t.call(call, a, b))
-}
-
-/// One of TabCtrl's methods (`EeWonTabCall`).
-pub fn ee_won_tab_call(tab: *const EeWonTabCtrl, call: EeWonTabCall, a: isize, b: isize) -> isize {
-    tab_call(tab, call, a, b)
 }
 
 #[cfg(test)]

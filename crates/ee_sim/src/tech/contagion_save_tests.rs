@@ -7,10 +7,10 @@ struct MockIo {
     at: usize,
     ops: usize,
     fail_at: Option<usize>,
-    units: Vec<c_ulong>,
-    pushed: Vec<c_ulong>,
-    helpers: Vec<Option<c_ulong>>,
-    loaded: Vec<c_ulong>,
+    units: Vec<u32>,
+    pushed: Vec<u32>,
+    helpers: Vec<Option<u32>>,
+    loaded: Vec<u32>,
     cleared: bool,
 }
 
@@ -22,14 +22,14 @@ impl MockIo {
 }
 
 impl ContagionFile for MockIo {
-    fn number(&mut self, number: ContagionNumber<'_>) -> c_long {
+    fn number(&mut self, number: ContagionNumber<'_>) -> i32 {
         self.ops += 1;
         if self.fail_at == Some(self.ops - 1) {
             return 9;
         }
         match number {
-            ContagionNumber::ReadUlong(v) => *v = self.next_word() as c_ulong,
-            ContagionNumber::ReadLong(v) => *v = self.next_word() as i32 as c_long,
+            ContagionNumber::ReadUlong(v) => *v = self.next_word() as u32,
+            ContagionNumber::ReadLong(v) => *v = self.next_word() as i32 as i32,
             ContagionNumber::ReadFloat(v) => *v = f32::from_bits(self.next_word()),
             ContagionNumber::WriteUlong(v) => self.words.push(v as u32),
             ContagionNumber::WriteLong(v) => self.words.push(v as u32),
@@ -40,15 +40,15 @@ impl ContagionFile for MockIo {
 }
 
 impl HelperIo for MockIo {
-    fn push_unit_id(&mut self, id: c_ulong) {
+    fn push_unit_id(&mut self, id: u32) {
         self.ops += 1;
         self.pushed.push(id);
     }
-    fn unit_count(&mut self) -> c_ulong {
+    fn unit_count(&mut self) -> u32 {
         self.ops += 1;
-        self.units.len() as c_ulong
+        self.units.len() as u32
     }
-    fn unit_id(&mut self, index: c_ulong) -> c_ulong {
+    fn unit_id(&mut self, index: u32) -> u32 {
         self.ops += 1;
         self.units[index as usize]
     }
@@ -59,20 +59,20 @@ impl ManagerIo for MockIo {
         self.ops += 1;
         self.cleared = true;
     }
-    fn load_helper(&mut self, calamity_index: c_ulong) {
+    fn load_helper(&mut self, calamity_index: u32) {
         self.ops += 1;
         self.loaded.push(calamity_index);
         self.at += 1; // the helper's own words: one here
     }
-    fn helper_count(&mut self) -> c_ulong {
+    fn helper_count(&mut self) -> u32 {
         self.ops += 1;
-        self.helpers.len() as c_ulong
+        self.helpers.len() as u32
     }
-    fn helper_calamity(&mut self, index: c_ulong) -> Option<c_ulong> {
+    fn helper_calamity(&mut self, index: u32) -> Option<u32> {
         self.ops += 1;
         self.helpers[index as usize]
     }
-    fn save_helper(&mut self, _index: c_ulong) -> c_long {
+    fn save_helper(&mut self, _index: u32) -> i32 {
         self.ops += 1;
         self.words.push(0xabcd);
         0

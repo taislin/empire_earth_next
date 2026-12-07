@@ -10,7 +10,6 @@ use std::collections::BTreeMap;
 
 /// What `HandleInstruction` does with an instruction its `ConfigObject` base did not take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(C)]
 pub enum EeWonTitleInstr {
     /// Not a title instruction: `false`.
     NotMine,
@@ -81,7 +80,6 @@ pub fn lifespans(flat: &[i32]) -> Vec<(i32, i32)> {
 }
 
 /// The title fields `ToString` prints, in its order after `NetPort`.
-#[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EeWonTitleFlags {
     pub force_cd_key: bool,
@@ -101,7 +99,6 @@ pub struct EeWonTitleFlags {
 }
 
 /// The strings `ToString` prints (each a pointer and a length).
-#[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct EeWonTitleText {
     pub name: *const u8,

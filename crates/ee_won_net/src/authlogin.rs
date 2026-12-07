@@ -358,19 +358,33 @@ pub unsafe fn ee_won_auth_login_set(
     unsafe { login(l) }.set(which, &k, v, num);
 }
 
+impl EeWonAuthLogin {
+    pub(crate) fn text(&self, field: i32) -> Vec<u8> {
+        let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match field {
+            EE_WON_AUTH_LOGIN_NAME => text::utf16_to_le_bytes(&g.name),
+            EE_WON_AUTH_LOGIN_PASSWORD => text::utf16_to_le_bytes(&g.password),
+            _ => g.secret_file.clone(),
+        }
+    }
+
+    pub(crate) fn block(&self, field: i32, data: &[u8]) -> Vec<u8> {
+        let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match field {
+            0 => g.community_data(),
+            1 => g.hashes(data),
+            _ => g.secrets.login_bytes(),
+        }
+    }
+}
+
 /// `EE_WON_AUTH_LOGIN_NAME` / `_PASSWORD`: the text (UTF-16 LE bytes); `_SECRET_FILE`: its bytes.
 ///
 /// # Safety
 /// `l` is a login; `sink` takes `context`.
 pub unsafe fn ee_won_auth_login_text(l: *const EeWonAuthLogin, which: i32, sink: EeWonByteSink, context: *mut c_void) {
-    let b = {
-        let g = unsafe { login(l) };
-        match which {
-            EE_WON_AUTH_LOGIN_NAME => text::utf16_to_le_bytes(&g.name),
-            EE_WON_AUTH_LOGIN_PASSWORD => text::utf16_to_le_bytes(&g.password),
-            _ => g.secret_file.clone(),
-        }
-    };
+    // SAFETY: the caller's login and sink
+    let b = unsafe { &*l }.text(which);
     unsafe { give(sink, context, &b) };
 }
 
@@ -386,14 +400,9 @@ pub unsafe fn ee_won_auth_login_text_wide(
     sink: crate::ffi::EeWonWideSink,
     context: *mut c_void,
 ) {
-    unsafe extern "C" fn keep(context: *mut c_void, data: *const u8, length: usize) {
-        // SAFETY: the Vec below, the sink's bytes
-        unsafe { *(context as *mut Vec<u8>) = crate::ffi::bytes(data, length).to_vec() };
-    }
-    let mut b: Vec<u8> = Vec::new();
     // SAFETY: the caller's login and sink
+    let b = unsafe { &*l }.text(which);
     unsafe {
-        ee_won_auth_login_text(l, which, keep, &mut b as *mut Vec<u8> as *mut c_void);
         crate::ffi::ee_won_wide_from_utf16le_sink(b.as_ptr(), b.len() / 2, wchar_size, sink, context);
     }
 }
@@ -484,14 +493,7 @@ pub unsafe fn ee_won_auth_login_block(
     sink: EeWonByteSink,
     context: *mut c_void,
 ) {
-    let b = {
-        let g = unsafe { login(l) };
-        match which {
-            0 => g.community_data(),
-            1 => g.hashes(unsafe { crate::ffi::bytes(data, len) }),
-            _ => g.secrets.login_bytes(),
-        }
-    };
+    let b = unsafe { &*l }.block(which, unsafe { crate::ffi::bytes(data, len) });
     unsafe { give(sink, context, &b) };
 }
 

@@ -10,8 +10,8 @@ use std::ptr::null_mut;
 use crate::platlock::PlatLock;
 
 use crate::cppcore::{EeWonCoreHooks, EeWonCoreObject};
-use crate::httpcpp::{ee_won_http_conn_new_core, ee_won_http_session_new_core};
-use crate::httpengine::{ee_won_http_conn_free, ee_won_http_session_free, EeWonHttpConn, EeWonHttpSession};
+use crate::httpcpp;
+use crate::httpengine::{EeWonHttpConn, EeWonHttpSession};
 use crate::rckind::EeWonRcKind;
 
 /// The kind's Rust object for the C++ reference `obj` (its calls over the core table): an `HTTPConnection`'s
@@ -26,9 +26,8 @@ pub unsafe fn ee_won_rustref_new(
     core: *const EeWonCoreHooks,
 ) -> *mut c_void {
     let x: *mut c_void = match kind {
-        // SAFETY: the contract
-        EeWonCoreObject::HttpConn => unsafe { ee_won_http_conn_new_core(obj, core) }.cast(),
-        EeWonCoreObject::HttpSession => unsafe { ee_won_http_session_new_core(obj, core) }.cast(),
+        EeWonCoreObject::HttpConn => Box::into_raw(httpcpp::new_conn(obj, core)).cast(),
+        EeWonCoreObject::HttpSession => Box::into_raw(httpcpp::new_session(obj, core)).cast(),
         _ => null_mut(),
     };
     // the look-up's (objreg.rs): the kind's object and the reference's lock
@@ -48,8 +47,8 @@ pub unsafe fn ee_won_rustref_free(kind: EeWonCoreObject, p: *mut c_void) {
     crate::objreg::leave_object(p);
     match kind {
         // SAFETY: the contract
-        EeWonCoreObject::HttpConn => unsafe { ee_won_http_conn_free(p.cast::<EeWonHttpConn>()) },
-        EeWonCoreObject::HttpSession => unsafe { ee_won_http_session_free(p.cast::<EeWonHttpSession>()) },
+        EeWonCoreObject::HttpConn => drop(unsafe { Box::from_raw(p.cast::<EeWonHttpConn>()) }),
+        EeWonCoreObject::HttpSession => drop(unsafe { Box::from_raw(p.cast::<EeWonHttpSession>()) }),
         _ => {}
     }
 }

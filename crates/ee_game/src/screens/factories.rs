@@ -3,8 +3,6 @@
 //! answer is a screen event's code (`EEScreenEvent`), an `EE_SCREENS_CPP_*` code for the few events that are still C++
 //! classes, or 0 for an id no factory knows. WON's server select factory stays C++ (the WON lane's).
 
-use core::ffi::c_ulong;
-
 use crate::screens::campaign_editor::{EE_SCREENS_CE_CLOSE, EE_SCREENS_CE_OPEN};
 use crate::screens::chat::{
     EE_SCREENS_CH_CANCEL, EE_SCREENS_CH_CLOSE, EE_SCREENS_CH_OPEN, EE_SCREENS_CL_CLOSE, EE_SCREENS_CL_MOUSE_PRESSED,
@@ -105,7 +103,7 @@ fn save_load_event_for(id: u32, screen_active: bool, in_editor: bool) -> u32 {
 /// civilization builder's, the game settings', the save and load forms', the main game form's, the menus', the
 /// post-game summary's, the scenario intro's, the scenario load form's, the single player load form's, the game
 /// settings' again, then, after WON's server select (C++), the debug sound panel's): the first answer that is not 0.
-pub fn control_event_for(id: c_ulong, screen_active: bool, in_editor: bool) -> u32 {
+pub fn control_event_for(id: u32, screen_active: bool, in_editor: bool) -> u32 {
     // (the database's ids are small; the tables of the original's 32-bit ids take them as u32)
     #[allow(clippy::unnecessary_cast)] // (c_ulong is u64 on LP64)
     let small = id as u32;
@@ -127,7 +125,7 @@ pub fn control_event_for(id: c_ulong, screen_active: bool, in_editor: bool) -> u
 }
 
 /// The form-event factory (`EECreateFormEvent`).
-pub fn form_event_for(id: c_ulong) -> u32 {
+pub fn form_event_for(id: u32) -> u32 {
     match id {
         1 => EE_SCREENS_MAIN_OPEN,
         3 => EE_SCREENS_CH_OPEN,

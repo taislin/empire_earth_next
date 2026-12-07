@@ -22,7 +22,6 @@ pub(crate) const EPOCH_ATOMIC_WW1: i32 = 9;
 pub type Unit = *mut c_void;
 
 /// `EEAIAStarView::ArePassableExcept`'s skip (`kSkipNone`, `kSkipWalls`, `kSkipTrees`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skip {
     None = 0,
@@ -71,7 +70,6 @@ pub(crate) fn contains(r: &AStarRect, x: i32, y: i32) -> bool {
 }
 
 /// The goal's state the step cost reads (`EEAIAStarPathfindingGoalBase`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeAStarStepGoal {
     /// `mUnit`
@@ -263,7 +261,6 @@ pub fn straight_or_diagonal(from_x: i32, from_y: i32, x: i32, y: i32) -> i32 {
 }
 
 /// `EEAIBPGModifierStormShaper`'s state.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAStarStorm {
     /// `mInner`, `mOuter`

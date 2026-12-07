@@ -1,7 +1,5 @@
 use super::*;
-use crate::lobbyctl::{
-    ee_won_lobbyctl_call, ee_won_lobbyctl_free, ee_won_lobbyctl_new, EeWonLobbyCtlCall as C, EeWonLobbyCtlKind,
-};
+use crate::lobbyctl::{EeWonLobbyCtlCall as C, EeWonLobbyCtlKind, LobbyCtlRef};
 use std::cell::RefCell;
 use std::ffi::c_void;
 
@@ -108,22 +106,20 @@ fn replay(golden: &'static str) -> Result<usize, String> {
         lines.iter().enumerate().filter(|(_, l)| l.starts_with("seq ")).map(|(i, _)| i).collect();
     starts.push(lines.len());
     for w in starts.windows(2) {
-        let p = ee_won_lobbyctl_new(0x9090 as *mut c_void, EeWonLobbyCtlKind::Chat, Some(replay_host));
+        let p = LobbyCtlRef::new(0x9090 as *mut c_void, EeWonLobbyCtlKind::Chat, Some(replay_host));
         REPLAY.with(|r| *r.borrow_mut() = Some(Replay { lines: lines[w[0] + 1..w[1]].to_vec(), at: 0, failed: None }));
         while let Some(line) = next_line() {
             let t: Vec<&str> = line.split(' ').collect();
             match t[0] {
                 "call" => {
                     let n: Vec<isize> = t[1..].iter().map(|x| x.parse().unwrap()).collect();
-                    // SAFETY: the live object
-                    let r = ee_won_lobbyctl_call(p, call_of(n[0] as u32), n[1], n[2], n[3]);
+                    let r = p.call(call_of(n[0] as u32), n[1], n[2], n[3]);
                     let ret = next_line().unwrap_or("-");
                     if ret != format!("ret {r}") {
                         fail(format!("{line}: expected '{ret}', the Rust returned {r}"));
                     }
                 }
-                // SAFETY: the live object, freed once
-                "free" => ee_won_lobbyctl_free(p),
+                "free" => p.free(),
                 _ => fail(format!("unexpected line '{line}'")),
             }
             let failed = REPLAY.with(|r| r.borrow().as_ref().unwrap().failed.clone());

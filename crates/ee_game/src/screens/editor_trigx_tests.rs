@@ -621,7 +621,7 @@ fn the_object_fields_by_kind() {
         assert_eq!(get(&mut x, EE_SCREENS_SEOB_F_STATE), Some(7));
     }
     assert!(fake.record.mIsDynamic);
-    assert_eq!(fake.record.mOwner, c_ulong::MAX, "a none selection is all ones");
+    assert_eq!(fake.record.mOwner, u32::MAX, "a none selection is all ones");
     assert_eq!(fake.record.mState, 7);
     assert_eq!(fake.of(EE_SCREENS_SEOBX_RECORD)[0].p0, handle(EE_SCREENS_SEETX_OBJECT));
 }

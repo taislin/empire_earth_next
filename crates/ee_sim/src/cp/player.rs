@@ -7,15 +7,13 @@
 #![allow(non_snake_case)]
 #![allow(clippy::unnecessary_cast)]
 
-use std::os::raw::{c_long, c_ulong};
-
 use ee_base::random::float_to_long;
 
 use super::fields::EeCpFields;
 
-pub const EASY: c_ulong = 0;
-pub const MEDIUM: c_ulong = 1;
-pub const HARD: c_ulong = 2;
+pub const EASY: u32 = 0;
+pub const MEDIUM: u32 = 1;
+pub const HARD: u32 = 2;
 
 impl EeCpFields {
     /// `GetAttackDelayModifier` 0x2eafc: easy or hard's percent / 100, else 1.
@@ -69,19 +67,19 @@ impl EeCpFields {
         }
     }
     /// `GetIslandExpansionTimer` 0x2ed01: the difficulty's, else 60 s.
-    pub fn island_expansion_timer(&self) -> c_ulong {
+    pub fn island_expansion_timer(&self) -> u32 {
         match self.mDifficulty {
-            EASY => self.mIslandExpansionTimerEasy as c_ulong,
-            MEDIUM => self.mIslandExpansionTimerMedium as c_ulong,
-            HARD => self.mIslandExpansionTimerHard as c_ulong,
+            EASY => self.mIslandExpansionTimerEasy as u32,
+            MEDIUM => self.mIslandExpansionTimerMedium as u32,
+            HARD => self.mIslandExpansionTimerHard as u32,
             _ => 60000,
         }
     }
     /// `ScaleCost` 0x2eace: scaled by the unit cost modifier while cheating, never below 0.
-    pub fn scale_cost(&self, cost: c_long) -> c_long {
+    pub fn scale_cost(&self, cost: i32) -> i32 {
         let mut r = cost;
         if self.mIsCheating {
-            r = float_to_long(self.unit_cost_modifier() * cost as f32) as c_long;
+            r = float_to_long(self.unit_cost_modifier() * cost as f32) as i32;
         }
         r.max(0)
     }
@@ -104,11 +102,11 @@ impl EeCpFields {
         }
     }
     /// `SetIslandExpansionTimer` 0x3ed0f.
-    pub fn set_island_expansion_timer(&mut self, v: c_ulong) {
+    pub fn set_island_expansion_timer(&mut self, v: u32) {
         match self.mDifficulty {
-            EASY => self.mIslandExpansionTimerEasy = v as c_long,
-            MEDIUM => self.mIslandExpansionTimerMedium = v as c_long,
-            HARD => self.mIslandExpansionTimerHard = v as c_long,
+            EASY => self.mIslandExpansionTimerEasy = v as i32,
+            MEDIUM => self.mIslandExpansionTimerMedium = v as i32,
+            HARD => self.mIslandExpansionTimerHard = v as i32,
             _ => {}
         }
     }
@@ -119,10 +117,10 @@ impl EeCpFields {
     /// started.
     pub fn set_next_attack_time(
         &mut self,
-        time: c_ulong,
-        epochs: c_long,
+        time: u32,
+        epochs: i32,
         deathmatch: bool,
-        random: &mut dyn FnMut(c_long, c_long) -> c_long,
+        random: &mut dyn FnMut(i32, i32) -> i32,
     ) {
         let (mut minutes, low, high);
         if !self.mIsStarted {
@@ -146,7 +144,7 @@ impl EeCpFields {
         if minutes > high {
             minutes = high;
         }
-        self.mNextAttackTime = (minutes.wrapping_mul(60000) as u32).wrapping_add(time as u32) as c_ulong;
+        self.mNextAttackTime = (minutes.wrapping_mul(60000) as u32).wrapping_add(time as u32) as u32;
         if self.mIsStarted {
             self.mAttackStarted = true;
         }
@@ -154,11 +152,11 @@ impl EeCpFields {
 
     /// `RestoreManagers`' rebase of the saved relative times to the game clock (after the placement's restore,
     /// `rebase_expansion` once the centres' restores succeeded too).
-    pub fn rebase_attack_time(&mut self, game_time: c_ulong) {
-        self.mNextAttackTime = (self.mNextAttackTime as u32).wrapping_add(game_time as u32) as c_ulong;
+    pub fn rebase_attack_time(&mut self, game_time: u32) {
+        self.mNextAttackTime = (self.mNextAttackTime as u32).wrapping_add(game_time as u32) as u32;
     }
-    pub fn rebase_expansion_time(&mut self, game_time: c_ulong) {
-        self.mNextExpansionTime = (self.mNextExpansionTime as u32).wrapping_add(game_time as u32) as c_ulong;
+    pub fn rebase_expansion_time(&mut self, game_time: u32) {
+        self.mNextExpansionTime = (self.mNextExpansionTime as u32).wrapping_add(game_time as u32) as u32;
     }
 
     /// `RestoreManagers`' fixes after the restores (`ok`: they succeeded): the attack bounds in order, an old
@@ -169,7 +167,7 @@ impl EeCpFields {
         self.mAttackFrequencyFloor = self.mAttackFrequencyFloor.min(self.mAttackFrequencyCeiling);
         self.mAttackFrequencyCeiling = self.mAttackFrequencyFloor.max(self.mAttackFrequencyCeiling);
         if ok && self.mDropOffDistance > 25 {
-            self.mDropOffDistance = float_to_long((self.mDropOffDistance as f64).sqrt() as f32) as c_long;
+            self.mDropOffDistance = float_to_long((self.mDropOffDistance as f64).sqrt() as f32) as i32;
         }
         self.mRegroupPending = true;
     }

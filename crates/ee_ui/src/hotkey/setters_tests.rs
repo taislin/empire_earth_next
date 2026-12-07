@@ -12,7 +12,7 @@ use super::*;
 const GOLDEN: &str = include_str!("../golden_hotkey_setters.txt");
 
 /// `ISKeyboard::ComputeModifierState` (`ISKeyboard.h`, inline).
-fn compute_modifier_state(code: c_ulong) -> c_ulong {
+fn compute_modifier_state(code: u32) -> u32 {
     let mut s = 0;
     if code == 0x2a || code == 0x36 || code == 0xe1 {
         s = 1;
@@ -30,8 +30,8 @@ fn compute_modifier_state(code: c_ulong) -> c_ulong {
 struct Key {
     key: i32,
     mods: [i32; 3],
-    state: c_ulong,
-    count: c_ulong,
+    state: u32,
+    count: u32,
     events: [i32; 4],
 }
 
@@ -80,7 +80,7 @@ impl World {
     fn key(&mut self, k: HotKey) -> &mut Key {
         &mut self.keys[k as usize - 1]
     }
-    fn read(&mut self, out: &mut [u8]) -> c_long {
+    fn read(&mut self, out: &mut [u8]) -> i32 {
         let r = self.reads;
         self.reads += 1;
         if r == self.fail_at || self.at + out.len() > self.data.len() {
@@ -118,7 +118,7 @@ impl EventSlotHost for World {
 }
 
 impl KeysHost for World {
-    fn get_entity(&mut self, key: HotKey, code: c_ulong, member: usize) -> c_long {
+    fn get_entity(&mut self, key: HotKey, code: u32, member: usize) -> i32 {
         self.out.push(format!("  entity {code}"));
         let id = (code & 0xff) as i32;
         let k = self.key(key);
@@ -133,13 +133,13 @@ impl KeysHost for World {
             0
         }
     }
-    fn modifier_state(&mut self, code: c_ulong) -> c_ulong {
+    fn modifier_state(&mut self, code: u32) -> u32 {
         compute_modifier_state(code)
     }
-    fn state(&self, key: HotKey) -> c_ulong {
+    fn state(&self, key: HotKey) -> u32 {
         self.keys[key as usize - 1].state
     }
-    fn set_state(&mut self, key: HotKey, state: c_ulong) {
+    fn set_state(&mut self, key: HotKey, state: u32) {
         self.key(key).state = state;
     }
     fn clear_modifier(&mut self, key: HotKey, slot: usize) {
@@ -155,15 +155,15 @@ impl CreateHost for World {
     fn open(&mut self) {
         self.out.push("  open 1".into());
     }
-    fn read_count(&mut self, count: &mut c_ulong) -> c_long {
+    fn read_count(&mut self, count: &mut u32) -> i32 {
         let mut b = [0u8; 4];
         let r = self.read(&mut b);
         if r == 0 {
-            *count = u32::from_le_bytes(b) as c_ulong;
+            *count = u32::from_le_bytes(b);
         }
         r
     }
-    fn read_record(&mut self, record: &mut DbHotKey) -> c_long {
+    fn read_record(&mut self, record: &mut DbHotKey) -> i32 {
         let mut b = [0u8; 124];
         let r = self.read(&mut b);
         if r == 0 {

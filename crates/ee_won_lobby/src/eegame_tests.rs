@@ -1,5 +1,5 @@
 use super::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 // The option types are read once per process (a static, as the original's): every test here holds this lock.
 use super::testgame::lock;
@@ -15,7 +15,7 @@ struct Replay {
     lines: Vec<&'static str>,
     at: usize,
     failed: Option<String>,
-    game: *const EeWonEeGame,
+    game: Option<EeGameRef>,
 }
 
 thread_local! {
@@ -86,9 +86,8 @@ fn replay_host(_p: *mut c_void, op: EeWonEeGameOp, a: isize, b: isize, c: isize,
         if let Some(rest) = next.strip_prefix("reenter ") {
             next_line();
             let n = nums(rest);
-            let game = REPLAY.with(|r| r.borrow().as_ref().unwrap().game);
-            // SAFETY: the live object (re-entry through a shared reference, as the C++ does)
-            let r = ee_won_eegame_call(game, call_of(n[0]), n[1], n[2], n[3], 0);
+            let game = REPLAY.with(|r| r.borrow().as_ref().unwrap().game.clone().unwrap());
+            let r = game.call(call_of(n[0]), n[1], n[2], n[3], 0);
             let back = next_line().unwrap_or("-");
             if back != format!("back {r}") {
                 fail(format!("{next}: expected '{back}', the re-entry returned {r}"));
@@ -114,24 +113,23 @@ fn replay(golden: &'static str) -> Result<usize, String> {
     reset_types();
     for w in starts.windows(2) {
         REPLAY.with(|r| {
-            *r.borrow_mut() =
-                Some(Replay { lines: lines[w[0] + 1..w[1]].to_vec(), at: 0, failed: None, game: std::ptr::null() })
+            *r.borrow_mut() = Some(Replay { lines: lines[w[0] + 1..w[1]].to_vec(), at: 0, failed: None, game: None })
         });
-        let mut p: *mut EeWonEeGame = std::ptr::null_mut();
+        let mut p: Option<EeGameRef> = None;
         while let Some(line) = next_line() {
             let t: Vec<&str> = line.split(' ').collect();
             match t[0] {
                 "new" => {
-                    p = ee_won_eegame_new(0x9090 as *mut c_void, Some(replay_host));
-                    REPLAY.with(|r| r.borrow_mut().as_mut().unwrap().game = p);
+                    let g = EeGameRef::new(0x9090 as *mut c_void, Some(replay_host));
+                    REPLAY.with(|r| r.borrow_mut().as_mut().unwrap().game = Some(g.clone()));
+                    p = Some(g);
                 }
                 "call" => {
                     let n = nums(&line[5..]);
                     let call = call_of(n[0]);
                     let mut taken = [false; 16];
                     let a = if call == EeWonEeGameCall::GetTakenColors { taken.as_mut_ptr() as isize } else { n[1] };
-                    // SAFETY: the live object
-                    let r = ee_won_eegame_call(p, call, a, n[2], n[3], n[4]);
+                    let r = p.as_ref().unwrap().call(call, a, n[2], n[3], n[4]);
                     let ret = next_line().unwrap_or("-");
                     if ret != format!("ret {r}") {
                         fail(format!("{line}: expected '{ret}', the Rust returned {r}"));
@@ -144,8 +142,11 @@ fn replay(golden: &'static str) -> Result<usize, String> {
                         }
                     }
                 }
-                // SAFETY: the live object, freed once
-                "free" => ee_won_eegame_free(p),
+                "free" => {
+                    if let Some(g) = p.take() {
+                        g.free();
+                    }
+                }
                 _ => fail(format!("unexpected line '{line}'")),
             }
             let failed = REPLAY.with(|r| r.borrow().as_ref().unwrap().failed.clone());

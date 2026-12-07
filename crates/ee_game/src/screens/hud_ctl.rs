@@ -215,7 +215,6 @@ pub(crate) trait HudOps: HudHost {
 impl<H: HudHost + ?Sized> HudOps for H {}
 
 /// `GERectangle` in its member order (the records' rectangles are read as `GERectangle`s by the C++).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensRect {
     pub bottom: f32,
@@ -243,7 +242,6 @@ impl EeScreensRect {
 }
 
 /// `GE2DPoint`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensPoint {
     pub x: f32,
@@ -260,7 +258,6 @@ impl EeScreensPoint {
 }
 
 /// `GE3DPoint`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensPoint3 {
     pub x: f32,

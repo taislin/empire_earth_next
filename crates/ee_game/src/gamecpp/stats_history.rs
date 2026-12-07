@@ -9,7 +9,7 @@
 //! A record's statistics are the player's series copied (`EeUnitsPlayerStats`, ee_sim units player_stats.rs); the
 //! strings are the UTF-8 bytes a UWideString holds.
 
-use std::ffi::{c_ulong, c_void};
+use std::ffi::c_void;
 use std::sync::Mutex;
 
 use ee_sim::units::player_stats::{
@@ -22,7 +22,7 @@ pub struct StatsRecord {
     /// `mStatistics`: the player's series copied
     pub statistics: EeUnitsPlayerStats,
     /// `mStatistics.mEndTime`
-    pub statistics_end_time: c_ulong,
+    pub statistics_end_time: u32,
     /// `mName` (the player's name and the numbered suffix)
     pub name: Vec<u8>,
     /// `mNameSuffix` (never set: cleared only)

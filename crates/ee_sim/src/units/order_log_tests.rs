@@ -1,6 +1,7 @@
 //! order_log.rs: the lines from records and worlds made up here.
 
 use super::*;
+use crate::netmsg::records::EE_NETMSG_RECORD_BYTES;
 
 /// a record by member index
 struct Fake(Vec<(u32, Vec<u8>)>);

@@ -9,8 +9,8 @@
 //!   LP64 builds' `long`s and standard containers are larger. `EE_CONSTRUCT_GLOBAL` static_asserts that the type fits
 //!   (size and alignment), on every platform, so a class that outgrows its storage stops the build.
 //! - **References** (`long& gNumPlayers`-style globals, which C++ stores as a pointer): a pointer to the member, the
-//!   object's storage plus the member's offset. The offsets come from `#[repr(C)]` mirrors of the members' path
-//!   (the classes' plain members are already Rust's `#[repr(C)]` structs: EeAppSettingsFields, EeAppOptionsFields,
+//!   object's storage plus the member's offset. The offsets come from C-layout mirrors of the members' path
+//!   (the classes' plain members are already Rust's C-layout structs: EeAppSettingsFields, EeAppOptionsFields,
 //!   EeAppOptionsPlayerFields, EeUString, EeUWideString, EeAStarCmRecord), so they hold on LP64 too; the test
 //!   `offsets_match_the_build_layout` pins every one against the Windows build's record layouts
 //!   (build/clang/layout.json, written by tools/harness/layout_gen.py at each build). gWorld's and gGameState's
@@ -21,11 +21,13 @@
 //! plain (Itanium) names elsewhere.
 #![allow(non_upper_case_globals, non_snake_case)]
 
-use core::ffi::{c_ulong, c_void};
+use core::cell::UnsafeCell;
+use core::ffi::c_void;
 use core::mem::offset_of;
+#[cfg(not(test))]
 use core::ptr::addr_of_mut;
 
-use ee_base::ustring::{EeUString, EeUWideString};
+use ee_base::ustring::{EeUStringObj, EeUWideStringObj};
 use ee_sim::astar::cm::EeAStarCmRecord;
 
 use crate::app::game_options::{EeAppOptionsFields, EeAppOptionsPlayerFields};
@@ -44,41 +46,44 @@ pub const EE_GAME_SIZE_gCampaignExtension: usize = 8;
 pub const EE_GAME_SIZE_gViewport: usize = 648;
 pub const EE_GAME_SIZE_gGamePreferences: usize = 2096;
 pub const EE_GAME_SIZE_gWorld: usize = 3712;
-pub const EE_GAME_SIZE_gEvent: usize = 24;
-pub const EE_GAME_SIZE_gDatabaseObjects: usize = 16;
 pub const EE_GAME_SIZE_gTechTree: usize = 88;
-pub const EE_GAME_SIZE_gToHitTable: usize = 1;
-pub const EE_GAME_SIZE_gAIUnitTargetingTable: usize = 1;
 pub const EE_GAME_SIZE_gPathManager: usize = 16;
 pub const EE_GAME_SIZE_gContinentManager: usize = 136;
-pub const EE_GAME_SIZE_gWorldTable: usize = 32;
-pub const EE_GAME_SIZE_gTerrainTypeTable: usize = 28;
 pub const EE_GAME_SIZE_gGameState: usize = 1680;
-pub const EE_GAME_SIZE_gUnitSetManager: usize = 32;
 pub const EE_GAME_SIZE_gAEManager: usize = 64;
 pub const EE_GAME_SIZE_gAmbientSoundManager: usize = 128;
-pub const EE_GAME_SIZE_gCivilizationManager: usize = 8;
-pub const EE_GAME_SIZE_gDoppelgangerManager: usize = 168;
-pub const EE_GAME_SIZE_gCivPowersManager: usize = 8;
 pub const EE_GAME_SIZE_gCampaignAOCRoman: usize = 8;
 pub const EE_GAME_SIZE_gCampaignAOCPacific: usize = 8;
 pub const EE_GAME_SIZE_gCampaignAOCAsian: usize = 8;
 pub const EE_GAME_SIZE_gCampaignEEDemo: usize = 8;
 pub const EE_GAME_SIZE_gCampaignEELearning: usize = 8;
 pub const EE_GAME_SIZE_gU52A280: usize = 8;
-pub const EE_GAME_SIZE_gPhysicsThreadName: usize = 8;
 pub const EE_GAME_SIZE_gGraphicsThreadName: usize = 8;
 pub const EE_GAME_SIZE_gDataPreLoadingThreadName: usize = 8;
 pub const EE_GAME_SIZE_gMousePointerThreadName: usize = 8;
-pub const EE_GAME_SIZE_gScenarioEditorThreadName: usize = 8;
 pub const EE_GAME_SIZE_gMultiplayerString: usize = 8;
-pub const EE_GAME_SIZE_gUnitClassTable: usize = 24;
-pub const EE_GAME_SIZE_gGameVariants: usize = 1;
 
 /// An object's storage: zeroed bytes, aligned to 16 (a compiler assumes that alignment for a global object of 16
 /// bytes or more: clang's movaps on gWorld's members).
 #[repr(C, align(16))]
-pub struct Storage<const N: usize>(pub [u8; N]);
+pub struct Storage<const N: usize>(pub UnsafeCell<[u8; N]>);
+
+// SAFETY: game global object storage accessed under the game's thread/lock protocol.
+unsafe impl<const N: usize> Sync for Storage<N> {}
+
+impl<const N: usize> Storage<N> {
+    pub const fn zeroed() -> Self {
+        Self(UnsafeCell::new([0; N]))
+    }
+
+    pub const fn as_mut_ptr(&self) -> *mut u8 {
+        self.0.get().cast()
+    }
+
+    pub const fn as_ptr(&self) -> *const u8 {
+        self.0.get().cast_const().cast()
+    }
+}
 
 /// A reference global's pointer (C++ stores `T& gX = ...;` as a `T*`).
 #[repr(transparent)]
@@ -88,94 +93,68 @@ pub struct EeRef(pub *mut u8);
 unsafe impl Sync for EeRef {}
 
 macro_rules! ee_objects {
-    ($($name:ident: $size:expr => $msvc:literal, $plain:literal;)*) => {
+    ($($name:ident: $size:expr;)*) => {
         $(
-            #[cfg_attr(windows, export_name = $msvc)]
-            #[cfg_attr(not(windows), export_name = $plain)]
-            pub static mut $name: Storage<{ $size * EE_GAME_STORAGE_FACTOR }> =
-                Storage([0; $size * EE_GAME_STORAGE_FACTOR]);
+            pub static $name: Storage<{ $size * EE_GAME_STORAGE_FACTOR }> = Storage::zeroed();
         )*
-        /// The objects' names, Windows sizes and symbols, for the tests.
+        /// The objects' names and Windows sizes, for the tests.
         #[cfg(test)]
-        pub(crate) const OBJECTS: &[(&str, usize, &str)] = &[$((stringify!($name), $size, $msvc),)*];
+        pub(crate) const OBJECTS: &[(&str, usize)] = &[$((stringify!($name), $size),)*];
     };
 }
 
 ee_objects! {
-    gU530BC8: EE_GAME_SIZE_gU530BC8 => "?gU530BC8@@3VUWideString@@A", "gU530BC8";
-    gSavedGameExtension: EE_GAME_SIZE_gSavedGameExtension => "?gSavedGameExtension@@3VUString@@A", "gSavedGameExtension";
-    gScenarioExtension: EE_GAME_SIZE_gScenarioExtension => "?gScenarioExtension@@3VUString@@A", "gScenarioExtension";
-    gU530B88: EE_GAME_SIZE_gU530B88 => "?gU530B88@@3VUString@@A", "gU530B88";
-    gCampaignExtension: EE_GAME_SIZE_gCampaignExtension => "?gCampaignExtension@@3VUString@@A", "gCampaignExtension";
-    gViewport: EE_GAME_SIZE_gViewport => "?gViewport@@3VGEViewport@@A", "gViewport";
-    gGamePreferences: EE_GAME_SIZE_gGamePreferences => "?gGamePreferences@@3VEEGamePreferences@@A", "gGamePreferences";
-    gWorld: EE_GAME_SIZE_gWorld => "?gWorld@@3VEEWorld@@A", "gWorld";
-    gEvent: EE_GAME_SIZE_gEvent => "?gEvent@@3VEEEvent@@A", "gEvent";
-    gDatabaseObjects: EE_GAME_SIZE_gDatabaseObjects => "?gDatabaseObjects@@3VEEDatabase@@A", "gDatabaseObjects";
-    gTechTree: EE_GAME_SIZE_gTechTree => "?gTechTree@@3VEETechTree@@A", "gTechTree";
-    gToHitTable: EE_GAME_SIZE_gToHitTable => "?gToHitTable@@3VEEToHitTable@@A", "gToHitTable";
-    gAIUnitTargetingTable: EE_GAME_SIZE_gAIUnitTargetingTable
-        => "?gAIUnitTargetingTable@@3VEEAIUnitTargetingTable@@A", "gAIUnitTargetingTable";
-    gPathManager: EE_GAME_SIZE_gPathManager => "?gPathManager@@3VEEPathManager@@A", "gPathManager";
-    gContinentManager: EE_GAME_SIZE_gContinentManager
-        => "?gContinentManager@@3VEEAIContinentManager@@A", "gContinentManager";
-    gWorldTable: EE_GAME_SIZE_gWorldTable => "?gWorldTable@@3VEEWorldTable@@A", "gWorldTable";
-    gTerrainTypeTable: EE_GAME_SIZE_gTerrainTypeTable
-        => "?gTerrainTypeTable@@3VEETerrainTypeTable@@A", "gTerrainTypeTable";
-    gGameState: EE_GAME_SIZE_gGameState => "?gGameState@@3VEEGameState@@A", "gGameState";
-    gUnitSetManager: EE_GAME_SIZE_gUnitSetManager => "?gUnitSetManager@@3VEEUnitSetManager@@A", "gUnitSetManager";
-    gAEManager: EE_GAME_SIZE_gAEManager => "?gAEManager@@3VEEAEManager@@A", "gAEManager";
-    gAmbientSoundManager: EE_GAME_SIZE_gAmbientSoundManager
-        => "?gAmbientSoundManager@@3VEEAmbientSoundManager@@A", "gAmbientSoundManager";
-    gCivilizationManager: EE_GAME_SIZE_gCivilizationManager
-        => "?gCivilizationManager@@3VEECivilizationManager@@A", "gCivilizationManager";
-    gDoppelgangerManager: EE_GAME_SIZE_gDoppelgangerManager
-        => "?gDoppelgangerManager@@3VEEDoppelgangerManager@@A", "gDoppelgangerManager";
-    gCivPowersManager: EE_GAME_SIZE_gCivPowersManager
-        => "?gCivPowersManager@@3VEECivPowersManager@@A", "gCivPowersManager";
-    gCampaignAOCRoman: EE_GAME_SIZE_gCampaignAOCRoman => "?gCampaignAOCRoman@@3VUWideString@@A", "gCampaignAOCRoman";
-    gCampaignAOCPacific: EE_GAME_SIZE_gCampaignAOCPacific => "?gCampaignAOCPacific@@3VUWideString@@A", "gCampaignAOCPacific";
-    gCampaignAOCAsian: EE_GAME_SIZE_gCampaignAOCAsian => "?gCampaignAOCAsian@@3VUWideString@@A", "gCampaignAOCAsian";
-    gCampaignEEDemo: EE_GAME_SIZE_gCampaignEEDemo => "?gCampaignEEDemo@@3VUWideString@@A", "gCampaignEEDemo";
-    gCampaignEELearning: EE_GAME_SIZE_gCampaignEELearning => "?gCampaignEELearning@@3VUWideString@@A", "gCampaignEELearning";
-    gU52A280: EE_GAME_SIZE_gU52A280 => "?gU52A280@@3VUWideString@@A", "gU52A280";
-    gPhysicsThreadName: EE_GAME_SIZE_gPhysicsThreadName => "?gPhysicsThreadName@@3VUString@@A", "gPhysicsThreadName";
-    gGraphicsThreadName: EE_GAME_SIZE_gGraphicsThreadName => "?gGraphicsThreadName@@3VUString@@A", "gGraphicsThreadName";
-    gDataPreLoadingThreadName: EE_GAME_SIZE_gDataPreLoadingThreadName
-        => "?gDataPreLoadingThreadName@@3VUString@@A", "gDataPreLoadingThreadName";
-    gMousePointerThreadName: EE_GAME_SIZE_gMousePointerThreadName
-        => "?gMousePointerThreadName@@3VUString@@A", "gMousePointerThreadName";
-    gScenarioEditorThreadName: EE_GAME_SIZE_gScenarioEditorThreadName
-        => "?gScenarioEditorThreadName@@3VUString@@A", "gScenarioEditorThreadName";
-    // 0x562fd8 the WON password the UI thread keeps (constructed in UI Events/EEScreens.cpp)
-    gMultiplayerString: EE_GAME_SIZE_gMultiplayerString => "?gMultiplayerString@@3VUString@@A", "gMultiplayerString";
-    // the unit classes by type and the registered unit types (constructed in EEUnitClass.cpp; ee/EEUnit.h)
-    gUnitClassTable: EE_GAME_SIZE_gUnitClassTable
-        => "?gUnitClassTable@@3V?$vector@PEAVEEUnitClass@@V?$allocator@PEAVEEUnitClass@@@std@@@std@@A",
-           "gUnitClassTable";
-    // the game variants: ee_data's list, an empty class (ee/EEDbList.h), never constructed
-    gGameVariants: EE_GAME_SIZE_gGameVariants => "?gGameVariants@@3U?$EEDbList@VEEGameVariant@@$00@@A", "gGameVariants";
+    gU530BC8: EE_GAME_SIZE_gU530BC8;
+    gSavedGameExtension: EE_GAME_SIZE_gSavedGameExtension;
+    gScenarioExtension: EE_GAME_SIZE_gScenarioExtension;
+    gU530B88: EE_GAME_SIZE_gU530B88;
+    gCampaignExtension: EE_GAME_SIZE_gCampaignExtension;
+    gViewport: EE_GAME_SIZE_gViewport;
+    gGamePreferences: EE_GAME_SIZE_gGamePreferences;
+    gWorld: EE_GAME_SIZE_gWorld;
+    gTechTree: EE_GAME_SIZE_gTechTree;
+    gPathManager: EE_GAME_SIZE_gPathManager;
+    gContinentManager: EE_GAME_SIZE_gContinentManager;
+    gGameState: EE_GAME_SIZE_gGameState;
+    gAEManager: EE_GAME_SIZE_gAEManager;
+    gAmbientSoundManager: EE_GAME_SIZE_gAmbientSoundManager;
+    gCampaignAOCRoman: EE_GAME_SIZE_gCampaignAOCRoman;
+    gCampaignAOCPacific: EE_GAME_SIZE_gCampaignAOCPacific;
+    gCampaignAOCAsian: EE_GAME_SIZE_gCampaignAOCAsian;
+    gCampaignEEDemo: EE_GAME_SIZE_gCampaignEEDemo;
+    gCampaignEELearning: EE_GAME_SIZE_gCampaignEELearning;
+    gU52A280: EE_GAME_SIZE_gU52A280;
+    gGraphicsThreadName: EE_GAME_SIZE_gGraphicsThreadName;
+    gDataPreLoadingThreadName: EE_GAME_SIZE_gDataPreLoadingThreadName;
+    gMousePointerThreadName: EE_GAME_SIZE_gMousePointerThreadName;
+    // 0x562fd8 the WON password the UI thread keeps
+    gMultiplayerString: EE_GAME_SIZE_gMultiplayerString;
+    // "2002.8.17.v1.00" (was Empire Earth.cpp's UWideString gGameVersion)
+    gGameVersion: EE_GAME_SIZE_gU530BC8;
 }
 
-/// `gGameVersion` (was Empire Earth.cpp's `UWideString gGameVersion("2002.8.17.v1.00")`).
-#[cfg_attr(windows, export_name = "?gGameVersion@@3VUWideString@@A")]
-#[cfg_attr(not(windows), export_name = "gGameVersion")]
-pub static mut gGameVersion: Storage<{ EE_GAME_SIZE_gU530BC8 * EE_GAME_STORAGE_FACTOR }> =
-    Storage([0; EE_GAME_SIZE_gU530BC8 * EE_GAME_STORAGE_FACTOR]);
-
-/// `EEGamePreferences::sDefaultSettings` (was Empire Earth.cpp's static member).
-#[cfg_attr(windows, export_name = "?sDefaultSettings@EEGamePreferences@@2VEEGameSettings@@A")]
-#[cfg_attr(not(windows), export_name = "_ZN17EEGamePreferences16sDefaultSettingsE")]
-pub static mut sDefaultSettings: Storage<{ EE_GAME_SIZE_gGamePreferences * EE_GAME_STORAGE_FACTOR }> =
-    Storage([0; EE_GAME_SIZE_gGamePreferences * EE_GAME_STORAGE_FACTOR]);
+/// `&EEGamePreferences::sDefaultSettings` (16-byte aligned heap storage, initialized once).
+pub fn default_settings() -> usize {
+    static DEFAULT_SETTINGS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *DEFAULT_SETTINGS.get_or_init(|| {
+        Box::into_raw(Box::new(Storage::<{ EE_GAME_SIZE_gGamePreferences * EE_GAME_STORAGE_FACTOR }>::zeroed()))
+            as usize
+    })
+}
 
 /// `gMiniMapTransformation` (was Empire Earth.cpp's `GETransformation gMiniMapTransformation`).
-#[cfg_attr(windows, export_name = "?gMiniMapTransformation@@3VGETransformation@@A")]
-#[cfg_attr(not(windows), no_mangle)]
-pub static mut gMiniMapTransformation: ee_base::math::types::GeTransformation =
-    ee_base::math::types::GeTransformation {
+static MINI_MAP_TRANSFORMATION: std::sync::Mutex<ee_base::math::types::GeTransformation> =
+    std::sync::Mutex::new(ee_base::math::types::GeTransformation {
         m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
-    };
+    });
+
+pub fn minimap_transformation() -> ee_base::math::types::GeTransformation {
+    *MINI_MAP_TRANSFORMATION.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn set_minimap_transformation(t: ee_base::math::types::GeTransformation) {
+    *MINI_MAP_TRANSFORMATION.lock().unwrap_or_else(|e| e.into_inner()) = t;
+}
 
 /// The save-game version (.rdata 0x4420ac/0x4420b0; the original wrote 0/250). The port's minor versions:
 /// 251 the computer slots' engine (EEGameOptionsPlayer, EEPPlayerHelper; docs/AI_LUA_PLAN.md S0); 252 the next
@@ -203,27 +182,17 @@ pub static mut gMiniMapTransformation: ee_base::math::types::GeTransformation =
 /// intelligence files, main's next engine state block (EESaveHasLuaOnlyComputers); 282 the players' tech nodes that
 /// are not allowed (EESaveHasTechAllowed), the location goals' group path state; 283 every map tile's terrain type
 /// (EESaveHasTileTypes).
-#[cfg_attr(windows, export_name = "?kSaveGameMajorVersion@@3KB")]
-#[cfg_attr(not(windows), no_mangle)]
-pub static kSaveGameMajorVersion: c_ulong = 0;
+pub static kSaveGameMajorVersion: u32 = 0;
 /// See [`kSaveGameMajorVersion`].
-#[cfg_attr(windows, export_name = "?kSaveGameMinorVersion@@3KB")]
-#[cfg_attr(not(windows), no_mangle)]
-pub static kSaveGameMinorVersion: c_ulong = 283;
+pub static kSaveGameMinorVersion: u32 = 283;
 
-// ---- the members' paths: #[repr(C)] mirrors of the C++ classes, for the offsets only (never instantiated)
+// ---- the members' paths: C-layout mirrors of the C++ classes, for the offsets only (never instantiated)
 
 /// `UString`: its Rust record's pointer.
-#[repr(C)]
-struct UStringM {
-    rec: *mut EeUString,
-}
+type UStringM = EeUStringObj;
 
 /// `UWideString`: its Rust record's pointer.
-#[repr(C)]
-pub(crate) struct UWideStringM {
-    pub(crate) rec: *mut EeUWideString,
-}
+pub(crate) type UWideStringM = EeUWideStringObj;
 
 /// `EEGameOptionsPlayer` (ee/EEGameOptions.h): its plain members' base, then the name.
 #[repr(C)]
@@ -275,7 +244,7 @@ struct GamePreferencesM {
 #[repr(C)]
 struct PathManagerM {
     mRust: *mut c_void,
-    mLC8: core::ffi::c_long,
+    mLC8: i32,
 }
 
 /// `EEAIContinentManager`: the Rust record (no vtable since player/tech round 9).
@@ -311,113 +280,56 @@ macro_rules! pref {
 }
 
 macro_rules! ee_refs {
-    ($($name:ident = $object:ident + $offset:expr, $path:literal => $msvc:literal;)*) => {
+    ($($name:ident = $object:ident + $offset:expr, $path:literal;)*) => {
         $(
-            #[cfg_attr(windows, export_name = $msvc)]
-            #[cfg_attr(not(windows), no_mangle)]
-            pub static $name: EeRef = EeRef(unsafe { addr_of_mut!($object).cast::<u8>().add($offset) });
+            pub static $name: EeRef = EeRef(unsafe { $object.as_mut_ptr().add($offset) });
         )*
-        /// The references: name, object, offset, the member's path in build/clang/layout.json and the symbol.
+        /// The references: name, object, offset, and the member's path in build/clang/layout.json.
         #[cfg(test)]
-        pub(crate) const REFS: &[(&str, &str, usize, &str, &str)] =
-            &[$((stringify!($name), stringify!($object), $offset, $path, $msvc),)*];
+        pub(crate) const REFS: &[(&str, &str, usize, &str)] =
+            &[$((stringify!($name), stringify!($object), $offset, $path),)*];
     };
 }
 
 // data the original placed inside gGamePreferences, gPathManager, gContinentManager and gGameState (it addressed
 // them as globals); the original's offsets are in the C++ headers' comments
 ee_refs! {
-    gLobbyGameOptions = gGamePreferences + pref!(mGameOptions), "mSettings.mGameOptions"
-        => "?gLobbyGameOptions@@3AEAVEEGameOptions@@EA";
-    gDifficultyLevel2 = gGamePreferences + pref!(mGameOptions.base.mDifficulty), "mSettings.mGameOptions.mDifficulty"
-        => "?gDifficultyLevel2@@3AEAJEA";
-    gPlayerName = gGamePreferences + pref!(mPlayerName), "mSettings.mPlayerName"
-        => "?gPlayerName@@3AEAVUWideString@@EA";
-    gWonPlayerName = gGamePreferences + pref!(mSierraUserID), "mSettings.mSierraUserID"
-        => "?gWonPlayerName@@3AEAVUWideString@@EA";
-    gHostedGameName = gGamePreferences + pref!(mSierraGameName), "mSettings.mSierraGameName"
-        => "?gHostedGameName@@3AEAVUWideString@@EA";
-    gLoadSavedGameName = gGamePreferences + pref!(mLastGameFile), "mSettings.mLastGameFile"
-        => "?gLoadSavedGameName@@3AEAVUString@@EA";
-    gLoadScenarioName = gGamePreferences + pref!(mLastScenarioFile), "mSettings.mLastScenarioFile"
-        => "?gLoadScenarioName@@3AEAVUString@@EA";
-    gSideScrollSpeed = gGamePreferences + pref!(base.mSideScrollSpeed), "mSettings.mSideScrollSpeed"
-        => "?gSideScrollSpeed@@3AEAMEA";
-    gMasterVolume = gGamePreferences + pref!(base.mSoundVolume), "mSettings.mSoundVolume"
-        => "?gMasterVolume@@3AEAMEA";
-    gZoomLock = gGamePreferences + pref!(base.mZoomLock), "mSettings.mZoomLock" => "?gZoomLock@@3AEAMEA";
+    gDifficultyLevel2 = gGamePreferences + pref!(mGameOptions.base.mDifficulty), "mSettings.mGameOptions.mDifficulty";
+    gPlayerName = gGamePreferences + pref!(mPlayerName), "mSettings.mPlayerName";
+    gWonPlayerName = gGamePreferences + pref!(mSierraUserID), "mSettings.mSierraUserID";
+    gHostedGameName = gGamePreferences + pref!(mSierraGameName), "mSettings.mSierraGameName";
+    gLoadSavedGameName = gGamePreferences + pref!(mLastGameFile), "mSettings.mLastGameFile";
+    gLoadScenarioName = gGamePreferences + pref!(mLastScenarioFile), "mSettings.mLastScenarioFile";
+    gZoomLock = gGamePreferences + pref!(base.mZoomLock), "mSettings.mZoomLock";
     gDifficultyLevel = gGamePreferences + pref!(base.mComputerPlayerDifficultyLevel),
-        "mSettings.mComputerPlayerDifficultyLevel" => "?gDifficultyLevel@@3AEAJEA";
-    gGameWindowHeight = gGamePreferences + pref!(base.mGameWindowHeight), "mSettings.mGameWindowHeight"
-        => "?gGameWindowHeight@@3AEAKEA";
-    gGameWindowWidth = gGamePreferences + pref!(base.mGameWindowWidth), "mSettings.mGameWindowWidth"
-        => "?gGameWindowWidth@@3AEAKEA";
-    gTextureMipLevelsToDrop = gGamePreferences + pref!(base.mMIPLevelsToDrop), "mSettings.mMIPLevelsToDrop"
-        => "?gTextureMipLevelsToDrop@@3AEAKEA";
-    gModelDetail = gGamePreferences + pref!(base.mModelDetail), "mSettings.mModelDetail" => "?gModelDetail@@3AEAJEA";
-    gEffectDetail = gGamePreferences + pref!(base.mEffectDetail), "mSettings.mEffectDetail"
-        => "?gEffectDetail@@3AEAKEA";
-    gNetworkAdapter = gGamePreferences + pref!(base.mNetworkAdapter), "mSettings.mNetworkAdapter"
-        => "?gNetworkAdapter@@3AEAKEA";
-    gScreenIndex = gGamePreferences + pref!(base.mScreenID), "mSettings.mScreenID" => "?gScreenIndex@@3AEAKEA";
-    gTerrainMIPLevelsToDrop = gGamePreferences + pref!(base.mTerrainMIPLevelsToDrop),
-        "mSettings.mTerrainMIPLevelsToDrop" => "?gTerrainMIPLevelsToDrop@@3AEAKEA";
-    gTexturePixelDepth = gGamePreferences + pref!(base.mTextureBitDepth), "mSettings.mTextureBitDepth"
-        => "?gTexturePixelDepth@@3AEAKEA";
-    gAutoSaveCount = gGamePreferences + pref!(base.mNumberOfAutoSaves), "mSettings.mNumberOfAutoSaves"
-        => "?gAutoSaveCount@@3AEAJEA";
-    gHiddenUnitsMode = gGamePreferences + pref!(base.mL5BC), "mSettings.mL5BC" => "?gHiddenUnitsMode@@3AEAJEA";
-    gZoomEnabled = gGamePreferences + pref!(base.mZoomEnabled), "mSettings.mZoomEnabled"
-        => "?gZoomEnabled@@3AEA_NEA";
-    gInterpolateFrames = gGamePreferences + pref!(base.mAnimationSmoothing), "mSettings.mAnimationSmoothing"
-        => "?gInterpolateFrames@@3AEA_NEA";
-    gFarRearClipping = gGamePreferences + pref!(base.mB5C6), "mSettings.mB5C6" => "?gFarRearClipping@@3AEA_NEA";
-    gDrawClouds = gGamePreferences + pref!(base.mDisplayClouds), "mSettings.mDisplayClouds"
-        => "?gDrawClouds@@3AEA_NEA";
-    gDrawGroundShadows = gGamePreferences + pref!(base.mDisplayShadows), "mSettings.mDisplayShadows"
-        => "?gDrawGroundShadows@@3AEA_NEA";
-    gAmbientEffectsEnabled = gGamePreferences + pref!(base.mDisplayBattlefieldAmbients),
-        "mSettings.mDisplayBattlefieldAmbients" => "?gAmbientEffectsEnabled@@3AEA_NEA";
-    gTrilinearFilter = gGamePreferences + pref!(base.mTrilinearFilter), "mSettings.mTrilinearFilter"
-        => "?gTrilinearFilter@@3AEA_NEA";
-    gAmbientSoundEnabled = gGamePreferences + pref!(base.mAmbientSounds), "mSettings.mAmbientSounds"
-        => "?gAmbientSoundEnabled@@3AEA_NEA";
-    gDrawBlood = gGamePreferences + pref!(base.mShowBlood), "mSettings.mShowBlood" => "?gDrawBlood@@3AEA_NEA";
-    gMusicFollowsBattle = gGamePreferences + pref!(base.mMusicEnabled), "mSettings.mMusicEnabled"
-        => "?gMusicFollowsBattle@@3AEA_NEA";
-    gOrthographicView = gGamePreferences + pref!(base.mB5D6), "mSettings.mB5D6" => "?gOrthographicView@@3AEA_NEA";
-    gUnitLighting = gGamePreferences + pref!(base.mUnitLighting), "mSettings.mUnitLighting"
-        => "?gUnitLighting@@3AEA_NEA";
-    gDisplayWeatherEffects = gGamePreferences + pref!(base.mDisplayWeatherEffects), "mSettings.mDisplayWeatherEffects"
-        => "?gDisplayWeatherEffects@@3AEA_NEA";
-    gTakeJPGScreenshots = gGamePreferences + pref!(base.mTakeJPGScreenshots), "mSettings.mTakeJPGScreenshots"
-        => "?gTakeJPGScreenshots@@3AEA_NEA";
-    gAntiAliasing = gGamePreferences + pref!(base.mAntiAliasing), "mSettings.mAntiAliasing"
-        => "?gAntiAliasing@@3AEA_NEA";
-    gEEAIRegionSize = gPathManager + offset_of!(PathManagerM, mLC8), "mLC8" => "?gEEAIRegionSize@@3AEAJEA";
+        "mSettings.mComputerPlayerDifficultyLevel";
+    gGameWindowHeight = gGamePreferences + pref!(base.mGameWindowHeight), "mSettings.mGameWindowHeight";
+    gGameWindowWidth = gGamePreferences + pref!(base.mGameWindowWidth), "mSettings.mGameWindowWidth";
+    gTextureMipLevelsToDrop = gGamePreferences + pref!(base.mMIPLevelsToDrop), "mSettings.mMIPLevelsToDrop";
+    gEffectDetail = gGamePreferences + pref!(base.mEffectDetail), "mSettings.mEffectDetail";
+    gNetworkAdapter = gGamePreferences + pref!(base.mNetworkAdapter), "mSettings.mNetworkAdapter";
+    gScreenIndex = gGamePreferences + pref!(base.mScreenID), "mSettings.mScreenID";
+    gTexturePixelDepth = gGamePreferences + pref!(base.mTextureBitDepth), "mSettings.mTextureBitDepth";
+    gHiddenUnitsMode = gGamePreferences + pref!(base.mL5BC), "mSettings.mL5BC";
+    gZoomEnabled = gGamePreferences + pref!(base.mZoomEnabled), "mSettings.mZoomEnabled";
+    gTrilinearFilter = gGamePreferences + pref!(base.mTrilinearFilter), "mSettings.mTrilinearFilter";
+    gAmbientSoundEnabled = gGamePreferences + pref!(base.mAmbientSounds), "mSettings.mAmbientSounds";
+    gMusicFollowsBattle = gGamePreferences + pref!(base.mMusicEnabled), "mSettings.mMusicEnabled";
+    gOrthographicView = gGamePreferences + pref!(base.mB5D6), "mSettings.mB5D6";
+    gUnitLighting = gGamePreferences + pref!(base.mUnitLighting), "mSettings.mUnitLighting";
+    gEEAIRegionSize = gPathManager + offset_of!(PathManagerM, mLC8), "mLC8";
     gContinentManagerChecksum = gContinentManager + offset_of!(ContinentManagerM, mRecord.checksum),
-        "mRecord.checksum" => "?gContinentManagerChecksum@@3AEAKEA";
-    gDCGameSpeed = gContinentManager + offset_of!(ContinentManagerM, mRecord.num_water_tiles),
-        "mRecord.num_water_tiles" => "?gDCGameSpeed@@3AEAJEA";
-    gNumSpaceTiles = gContinentManager + offset_of!(ContinentManagerM, mRecord.num_space_tiles),
-        "mRecord.num_space_tiles" => "?gNumSpaceTiles@@3AEAJEA";
-    gMapWidth = gContinentManager + offset_of!(ContinentManagerM, mRecord.width), "mRecord.width"
-        => "?gMapWidth@@3AEAKEA";
-    gMapHeight = gContinentManager + offset_of!(ContinentManagerM, mRecord.height), "mRecord.height"
-        => "?gMapHeight@@3AEAKEA";
-    gContinentManagerClearing = gContinentManager + offset_of!(ContinentManagerM, mRecord.clearing),
-        "mRecord.clearing" => "?gContinentManagerClearing@@3AEA_NEA";
-    gGameStateLoadType = gGameState + offset_of!(GameStateM, mGameOptions.base.mLoadType), "mGameOptions.mLoadType"
-        => "?gGameStateLoadType@@3AEAJEA";
+        "mRecord.checksum";
+    gGameStateLoadType = gGameState + offset_of!(GameStateM, mGameOptions.base.mLoadType), "mGameOptions.mLoadType";
     gGameStateIsMultiplayer = gGameState + offset_of!(GameStateM, mGameOptions.base.mIsMultiplayer),
-        "mGameOptions.mIsMultiplayer" => "?gGameStateIsMultiplayer@@3AEA_NEA";
+        "mGameOptions.mIsMultiplayer";
 }
 
 // ---- the members' addresses, for Rust's direct use (the settings' and options' plain members, strings, lock)
 
 /// `&gGameState`.
 pub fn state() -> usize {
-    addr_of_mut!(gGameState) as usize
+    gGameState.as_mut_ptr() as usize
 }
 
 /// `EEGameState::mGameOptions`.
@@ -427,7 +339,7 @@ pub const STATE_CHECKSUM: usize = offset_of!(GameStateM, mChecksum);
 
 /// `&gGamePreferences`.
 pub fn prefs() -> usize {
-    addr_of_mut!(gGamePreferences) as usize
+    gGamePreferences.as_mut_ptr() as usize
 }
 
 /// `gGamePreferences.mSettings`' plain members (its base, EeAppSettingsFields).
@@ -437,9 +349,9 @@ pub fn settings() -> *mut EeAppSettingsFields {
 
 /// The settings' plain members in place: the C++ preference globals (gAntiAliasing, gScreenIndex, gModelDetail, ...)
 /// are references into them, so a Rust read or write here is the C++ global's.
-pub fn pref() -> &'static mut EeAppSettingsFields {
+pub fn with_pref<R>(f: impl FnOnce(&mut EeAppSettingsFields) -> R) -> R {
     // SAFETY: gGamePreferences' storage lives as long as the program; C++ and Rust use it on the same threads as before
-    unsafe { &mut *settings() }
+    f(unsafe { &mut *settings() })
 }
 
 /// `EEGamePreferences::mSettings`.
@@ -489,21 +401,17 @@ pub fn opt_player_name(player: usize) -> usize {
 /// # Safety
 /// `other` is a live `EEGameOptions*`.
 pub(crate) unsafe fn new_game_options_copy(other: usize) -> usize {
-    use ee_base::ustring::ee_uwstring_new;
     let mut opts = Box::new(GameOptionsM {
         base: unsafe { core::mem::zeroed() },
         mPlayers: core::array::from_fn(|_| {
-            let mut slot = GameOptionsPlayerM {
-                base: unsafe { core::mem::zeroed() },
-                mName: UWideStringM { rec: ee_uwstring_new() },
-            };
+            let mut slot = GameOptionsPlayerM { base: unsafe { core::mem::zeroed() }, mName: UWideStringM::new() };
             slot.base = crate::app::game_options::player_default();
             slot
         }),
-        mCampaignName: UWideStringM { rec: ee_uwstring_new() },
-        mScenarioName: UWideStringM { rec: ee_uwstring_new() },
-        mMapType: UWideStringM { rec: ee_uwstring_new() },
-        mMapName: UWideStringM { rec: ee_uwstring_new() },
+        mCampaignName: UWideStringM::new(),
+        mScenarioName: UWideStringM::new(),
+        mMapType: UWideStringM::new(),
+        mMapName: UWideStringM::new(),
         mLock: core::ptr::null_mut(),
     });
     let ptr = (&mut *opts as *mut GameOptionsM).cast::<c_void>();
@@ -519,15 +427,15 @@ pub(crate) unsafe fn delete_game_options(ptr: usize) {
     if ptr == 0 {
         return;
     }
-    let opts = unsafe { Box::from_raw(ptr as *mut GameOptionsM) };
+    let mut opts = unsafe { Box::from_raw(ptr as *mut GameOptionsM) };
     unsafe {
         ee_base::ts::ee_ts_lock_free(opts.mLock.cast());
-        ee_base::ustring::ee_uwstring_free(opts.mCampaignName.rec);
-        ee_base::ustring::ee_uwstring_free(opts.mScenarioName.rec);
-        ee_base::ustring::ee_uwstring_free(opts.mMapType.rec);
-        ee_base::ustring::ee_uwstring_free(opts.mMapName.rec);
-        for slot in &opts.mPlayers {
-            ee_base::ustring::ee_uwstring_free(slot.mName.rec);
+        opts.mCampaignName.free();
+        opts.mScenarioName.free();
+        opts.mMapType.free();
+        opts.mMapName.free();
+        for slot in &mut opts.mPlayers {
+            slot.mName.free();
         }
     }
 }
@@ -535,16 +443,15 @@ pub(crate) unsafe fn delete_game_options(ptr: usize) {
 /// Initializes an `EEGameOptions` in place (was `EEGameOptions::EEGameOptions`).
 #[cfg(not(test))]
 unsafe fn init_game_options(o: *mut GameOptionsM) {
-    use ee_base::ustring::ee_uwstring_new;
     unsafe {
         for slot in &mut (*o).mPlayers {
             slot.base = crate::app::game_options::player_default();
-            slot.mName = UWideStringM { rec: ee_uwstring_new() };
+            slot.mName = UWideStringM::new();
         }
-        (*o).mCampaignName = UWideStringM { rec: ee_uwstring_new() };
-        (*o).mScenarioName = UWideStringM { rec: ee_uwstring_new() };
-        (*o).mMapType = UWideStringM { rec: ee_uwstring_new() };
-        (*o).mMapName = UWideStringM { rec: ee_uwstring_new() };
+        (*o).mCampaignName = UWideStringM::new();
+        (*o).mScenarioName = UWideStringM::new();
+        (*o).mMapType = UWideStringM::new();
+        (*o).mMapName = UWideStringM::new();
         (*o).mLock = core::ptr::null_mut();
         crate::gamecpp::options::ee_gamecpp_options_init(o.cast());
     }
@@ -553,24 +460,23 @@ unsafe fn init_game_options(o: *mut GameOptionsM) {
 /// Initializes an `EEGameSettings` in place (was `EEGameSettings::EEGameSettings`).
 #[cfg(not(test))]
 unsafe fn init_game_settings(s: *mut GameSettingsM) {
-    use ee_base::ustring::{ee_ustring_assign_text, ee_ustring_new, ee_uwstring_new};
     unsafe {
         init_game_options(addr_of_mut!((*s).mGameOptions));
-        (*s).mHostGameName = UWideStringM { rec: ee_uwstring_new() };
-        (*s).mLoadGameName = UWideStringM { rec: ee_uwstring_new() };
-        (*s).mLastQuickSave = UWideStringM { rec: ee_uwstring_new() };
-        (*s).mLastAutoSave = UWideStringM { rec: ee_uwstring_new() };
-        (*s).mPlayerName = UWideStringM { rec: ee_uwstring_new() };
-        (*s).mSierraUserID = UWideStringM { rec: ee_uwstring_new() };
-        (*s).mSierraGameName = UWideStringM { rec: ee_uwstring_new() };
-        (*s).mRasterizerName = UStringM { rec: ee_ustring_new() };
-        (*s).mInstalledFromVolume = UStringM { rec: ee_ustring_new() };
-        (*s).mInstalledFromDirectory = UStringM { rec: ee_ustring_new() };
-        (*s).mLastGameFile = UStringM { rec: ee_ustring_new() };
-        (*s).mLastScenarioFile = UStringM { rec: ee_ustring_new() };
-        (*s).mWonNetPassword = UStringM { rec: ee_ustring_new() };
+        (*s).mHostGameName = UWideStringM::new();
+        (*s).mLoadGameName = UWideStringM::new();
+        (*s).mLastQuickSave = UWideStringM::new();
+        (*s).mLastAutoSave = UWideStringM::new();
+        (*s).mPlayerName = UWideStringM::new();
+        (*s).mSierraUserID = UWideStringM::new();
+        (*s).mSierraGameName = UWideStringM::new();
+        (*s).mRasterizerName = UStringM::new();
+        (*s).mInstalledFromVolume = UStringM::new();
+        (*s).mInstalledFromDirectory = UStringM::new();
+        (*s).mLastGameFile = UStringM::new();
+        (*s).mLastScenarioFile = UStringM::new();
+        (*s).mWonNetPassword = UStringM::new();
         crate::app::settings_ffi::ee_app_settings_default(&mut (*s).base);
-        ee_ustring_assign_text((*s).mRasterizerName.rec, c"Direct3D".as_ptr());
+        (*s).mRasterizerName.assign_str("Direct3D");
     }
 }
 
@@ -578,29 +484,28 @@ unsafe fn init_game_settings(s: *mut GameSettingsM) {
 /// Called once at startup from `ee_rust_init`.
 #[cfg(not(test))]
 pub(crate) unsafe fn init_globals() {
-    use ee_base::ustring::{ee_ustring_new_text, ee_uwstring_new, ee_uwstring_new_text};
     unsafe fn init_us(slot: *mut u8, s: &core::ffi::CStr) {
-        unsafe { *slot.cast::<*mut EeUString>() = ee_ustring_new_text(s.as_ptr()) };
+        unsafe { *slot.cast::<EeUStringObj>() = EeUStringObj::from_bytes(s.to_bytes()) };
     }
     unsafe fn init_uws(slot: *mut u8, s: Option<&core::ffi::CStr>) {
         unsafe {
-            *slot.cast::<*mut EeUWideString>() = match s {
-                Some(t) => ee_uwstring_new_text(t.as_ptr()),
-                None => ee_uwstring_new(),
+            *slot.cast::<EeUWideStringObj>() = match s {
+                Some(t) => EeUWideStringObj::from_bytes(t.to_bytes()),
+                None => EeUWideStringObj::new(),
             };
         }
     }
     unsafe {
-        init_uws(addr_of_mut!(gGameVersion).cast(), Some(c"2002.8.17.v1.00"));
-        init_game_settings(addr_of_mut!(sDefaultSettings).cast());
-        init_uws(addr_of_mut!(gU530BC8).cast(), None);
-        init_us(addr_of_mut!(gSavedGameExtension).cast(), c".ees");
-        init_us(addr_of_mut!(gScenarioExtension).cast(), c".scn");
-        init_us(addr_of_mut!(gU530B88).cast(), c".ssa");
-        init_us(addr_of_mut!(gCampaignExtension).cast(), c".ssa");
-        init_game_settings(addr_of_mut!(gGamePreferences).cast());
+        init_uws(gGameVersion.as_mut_ptr().cast(), Some(c"2002.8.17.v1.00"));
+        init_game_settings(core::ptr::with_exposed_provenance_mut(default_settings()));
+        init_uws(gU530BC8.as_mut_ptr().cast(), None);
+        init_us(gSavedGameExtension.as_mut_ptr().cast(), c".ees");
+        init_us(gScenarioExtension.as_mut_ptr().cast(), c".scn");
+        init_us(gU530B88.as_mut_ptr().cast(), c".ssa");
+        init_us(gCampaignExtension.as_mut_ptr().cast(), c".ssa");
+        init_game_settings(gGamePreferences.as_mut_ptr().cast());
 
-        let w = addr_of_mut!(gWorld).cast::<WorldM>();
+        let w = gWorld.as_mut_ptr().cast::<WorldM>();
         (*w).mUnits = core::ptr::null_mut();
         init_game_options(addr_of_mut!((*w).mGameOptions));
         init_game_options(addr_of_mut!((*w).mLobbyOptions));
@@ -609,33 +514,31 @@ pub(crate) unsafe fn init_globals() {
         crate::rts::world::ffi::ee_rts_world_construct(w.cast());
         crate::gamecpp::world::ee_gamecpp_world_init(w.cast());
 
-        let pm = addr_of_mut!(gPathManager).cast::<PathManagerM>();
+        let pm = gPathManager.as_mut_ptr().cast::<PathManagerM>();
         (*pm).mRust = ee_sim::astar::pm::install(crate::path_host::ee_game_path_host, pm.cast()).cast();
         (*pm).mLC8 = 5;
 
-        let cm = addr_of_mut!(gContinentManager).cast::<ContinentManagerM>();
+        let cm = gContinentManager.as_mut_ptr().cast::<ContinentManagerM>();
         addr_of_mut!((*cm).mRecord).write(EeAStarCmRecord::new());
         ee_sim::astar::world_view::ee_astar_world_view_set_manager(addr_of_mut!((*cm).mRecord));
 
-        let st = addr_of_mut!(gGameState).cast::<GameStateM>();
+        let st = gGameState.as_mut_ptr().cast::<GameStateM>();
         init_game_options(addr_of_mut!((*st).mGameOptions));
-        (*st).mChecksum = ee_base::error::checksum::ee_error_checksum_new(true);
+        (*st).mChecksum = Box::into_raw(Box::new(ee_base::error::checksum::EeErrorChecksum::new(true)));
         crate::gamecpp::state::ee_gamecpp_state_init(st.cast());
 
         // gUnitSetManager: empty; gAEManager: already zeroed.
         crate::gamecpp::ambient_io::init_game();
 
-        init_uws(addr_of_mut!(gCampaignAOCRoman).cast(), Some(c"AOCRoman"));
-        init_uws(addr_of_mut!(gCampaignAOCPacific).cast(), Some(c"AOCPacific"));
-        init_uws(addr_of_mut!(gCampaignAOCAsian).cast(), Some(c"AOCAsian"));
-        init_uws(addr_of_mut!(gCampaignEEDemo).cast(), Some(c"EEDemo"));
-        init_uws(addr_of_mut!(gCampaignEELearning).cast(), Some(c"EELearningCampaign"));
-        init_uws(addr_of_mut!(gU52A280).cast(), Some(c"een1ve1s_"));
-        init_us(addr_of_mut!(gPhysicsThreadName).cast(), c"Physics");
-        init_us(addr_of_mut!(gGraphicsThreadName).cast(), c"Graphics");
-        init_us(addr_of_mut!(gDataPreLoadingThreadName).cast(), c"DataPreLd");
-        init_us(addr_of_mut!(gMousePointerThreadName).cast(), c"MousePtr");
-        init_us(addr_of_mut!(gScenarioEditorThreadName).cast(), c"ScenEdit");
+        init_uws(gCampaignAOCRoman.as_mut_ptr().cast(), Some(c"AOCRoman"));
+        init_uws(gCampaignAOCPacific.as_mut_ptr().cast(), Some(c"AOCPacific"));
+        init_uws(gCampaignAOCAsian.as_mut_ptr().cast(), Some(c"AOCAsian"));
+        init_uws(gCampaignEEDemo.as_mut_ptr().cast(), Some(c"EEDemo"));
+        init_uws(gCampaignEELearning.as_mut_ptr().cast(), Some(c"EELearningCampaign"));
+        init_uws(gU52A280.as_mut_ptr().cast(), Some(c"een1ve1s_"));
+        init_us(gGraphicsThreadName.as_mut_ptr().cast(), c"Graphics");
+        init_us(gDataPreLoadingThreadName.as_mut_ptr().cast(), c"DataPreLd");
+        init_us(gMousePointerThreadName.as_mut_ptr().cast(), c"MousePtr");
     }
 }
 
@@ -649,19 +552,9 @@ fn class_of(object: &str) -> &'static str {
         "gGameState" => "EEGameState",
         "gViewport" => "GEViewport",
         "gWorld" => "EEWorld",
-        "gEvent" => "EEEvent",
-        "gDatabaseObjects" => "EEDatabase",
         "gTechTree" => "EETechTree",
-        "gToHitTable" => "EEToHitTable",
-        "gAIUnitTargetingTable" => "EEAIUnitTargetingTable",
-        "gWorldTable" => "EEWorldTable",
-        "gTerrainTypeTable" => "EETerrainTypeTable",
-        "gUnitSetManager" => "EEUnitSetManager",
         "gAEManager" => "EEAEManager",
         "gAmbientSoundManager" => "EEAmbientSoundManager",
-        "gCivilizationManager" => "EECivilizationManager",
-        "gDoppelgangerManager" => "EEDoppelgangerManager",
-        "gCivPowersManager" => "EECivPowersManager",
         _ => "",
     }
 }
@@ -672,14 +565,8 @@ mod tests {
 
     #[test]
     fn symbols_and_counts() {
-        assert_eq!(OBJECTS.len(), 38);
-        assert_eq!(REFS.len(), 46);
-        for (name, _, msvc) in OBJECTS {
-            assert!(msvc.starts_with(&format!("?{name}@")), "{name}: {msvc}");
-        }
-        for (name, _, _, _, msvc) in REFS {
-            assert!(msvc.starts_with(&format!("?{name}@@3AEA")), "{name}: {msvc}");
-        }
+        assert_eq!(OBJECTS.len(), 25);
+        assert_eq!(REFS.len(), 26);
         let mut names: Vec<_> = OBJECTS.iter().map(|o| o.0).chain(REFS.iter().map(|r| r.0)).collect();
         names.sort_unstable();
         names.dedup();
@@ -688,11 +575,11 @@ mod tests {
 
     #[test]
     fn references_point_into_their_objects() {
-        let base = addr_of_mut!(gGamePreferences) as usize;
+        let base = gGamePreferences.as_mut_ptr() as usize;
         assert_eq!(gPlayerName.0 as usize - base, pref!(mPlayerName));
-        let world = addr_of_mut!(gContinentManager) as usize;
-        assert_eq!(gMapWidth.0 as usize - world, offset_of!(ContinentManagerM, mRecord.width));
-        for (name, _, offset, _, _) in REFS {
+        let cm = gContinentManager.as_mut_ptr() as usize;
+        assert_eq!(gContinentManagerChecksum.0 as usize - cm, offset_of!(ContinentManagerM, mRecord.checksum));
+        for (name, _, offset, _) in REFS {
             assert!(*offset < EE_GAME_SIZE_gGamePreferences, "{name}");
         }
         assert_eq!(core::mem::align_of::<Storage<8>>(), 16);
@@ -746,14 +633,14 @@ mod tests {
         if !cfg!(windows) {
             return; // the layouts are the Windows build's
         }
-        for (name, object, offset, path, _) in REFS {
+        for (name, object, offset, path) in REFS {
             let class = class_of(object);
             if !layout.contains_key(class) {
                 continue; // class is now 100% Rust-owned (header deleted)
             }
             assert_eq!(field(class, path), Some(*offset as u64), "{name}: {class}.{path}");
         }
-        for (name, bytes, _) in OBJECTS {
+        for (name, bytes) in OBJECTS {
             let class = class_of(name);
             // (EE_CONSTRUCT_GLOBAL's static_assert checks every size; the dump sees most of the classes)
             let Some(&(real, _)) = layout.get(class) else { continue };

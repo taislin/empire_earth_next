@@ -1,12 +1,12 @@
-//! The C ABI's data: `#[repr(C)]` mirrors of `include/gx/GX.h`'s structures and the DirectX 7 constants GX uses.
+//! The C ABI's data: C-layout mirrors of `include/gx/GX.h`'s structures and the DirectX 7 constants GX uses.
 //! `unsigned long` and `long` keep their C meaning (`c_ulong`/`c_long`, 32 bits on Windows and 64 on Unix); the rest of
 //! the crate works in `u32`/`i32`, which is what these values are.
 
 #![allow(non_snake_case)]
 
-use std::ffi::{c_long, c_ulong, c_void};
+use std::ffi::c_void;
 
-pub type GxResult = c_long;
+pub type GxResult = i32;
 
 // the DirectX 7 constants: C++ has them as include/gx/GX.h's macros and enums, so they stay out of the generated header
 pub use crate::gx::consts::*;
@@ -41,14 +41,14 @@ impl Rect {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GxPixelFormat {
-    pub dwSize: c_ulong,
-    pub dwFlags: c_ulong,
-    pub dwFourCC: c_ulong,
-    pub dwRGBBitCount: c_ulong,
-    pub dwRBitMask: c_ulong,
-    pub dwGBitMask: c_ulong,
-    pub dwBBitMask: c_ulong,
-    pub dwRGBAlphaBitMask: c_ulong,
+    pub dwSize: u32,
+    pub dwFlags: u32,
+    pub dwFourCC: u32,
+    pub dwRGBBitCount: u32,
+    pub dwRBitMask: u32,
+    pub dwGBitMask: u32,
+    pub dwBBitMask: u32,
+    pub dwRGBAlphaBitMask: u32,
 }
 
 impl GxPixelFormat {
@@ -62,14 +62,14 @@ impl GxPixelFormat {
 
     pub const fn with_flags(flags: u32, bits: u32, r: u32, g: u32, b: u32, a: u32) -> Self {
         GxPixelFormat {
-            dwSize: std::mem::size_of::<GxPixelFormat>() as c_ulong,
-            dwFlags: flags as c_ulong,
+            dwSize: std::mem::size_of::<GxPixelFormat>() as u32,
+            dwFlags: flags as u32,
             dwFourCC: 0,
-            dwRGBBitCount: bits as c_ulong,
-            dwRBitMask: r as c_ulong,
-            dwGBitMask: g as c_ulong,
-            dwBBitMask: b as c_ulong,
-            dwRGBAlphaBitMask: a as c_ulong,
+            dwRGBBitCount: bits as u32,
+            dwRBitMask: r as u32,
+            dwGBitMask: g as u32,
+            dwBBitMask: b as u32,
+            dwRGBAlphaBitMask: a as u32,
         }
     }
 }
@@ -77,28 +77,28 @@ impl GxPixelFormat {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GxSCaps {
-    pub dwCaps: c_ulong,
-    pub dwCaps2: c_ulong,
+    pub dwCaps: u32,
+    pub dwCaps2: u32,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GxColorKey {
-    pub dwColorSpaceLowValue: c_ulong,
-    pub dwColorSpaceHighValue: c_ulong,
+    pub dwColorSpaceLowValue: u32,
+    pub dwColorSpaceHighValue: u32,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct GxSurfaceDesc {
-    pub dwSize: c_ulong,
-    pub dwFlags: c_ulong,
-    pub dwHeight: c_ulong,
-    pub dwWidth: c_ulong,
-    pub lPitch: c_long,
-    pub dwBackBufferCount: c_ulong,
-    pub dwMipMapCount: c_ulong,
-    pub dwRefreshRate: c_ulong,
+    pub dwSize: u32,
+    pub dwFlags: u32,
+    pub dwHeight: u32,
+    pub dwWidth: u32,
+    pub lPitch: i32,
+    pub dwBackBufferCount: u32,
+    pub dwMipMapCount: u32,
+    pub dwRefreshRate: u32,
     pub lpSurface: *mut c_void,
     pub ddckCKSrcBlt: GxColorKey,
     pub ddpfPixelFormat: GxPixelFormat,
@@ -115,48 +115,48 @@ impl Default for GxSurfaceDesc {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GxCaps {
-    pub dwSize: c_ulong,
-    pub dwCaps: c_ulong,
-    pub dwFXCaps: c_ulong,
+    pub dwSize: u32,
+    pub dwCaps: u32,
+    pub dwFXCaps: u32,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GxBltFx {
-    pub dwSize: c_ulong,
-    pub dwFillColor: c_ulong,
+    pub dwSize: u32,
+    pub dwFillColor: u32,
 }
 
 #[repr(C)]
 pub struct GxDeviceIdentifier {
     pub szDescription: [std::ffi::c_char; 512],
-    pub dwVendorId: c_ulong,
-    pub dwDeviceId: c_ulong,
+    pub dwVendorId: u32,
+    pub dwDeviceId: u32,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GxDeviceDesc {
-    pub dwDevCaps: c_ulong,
-    pub dwDeviceRenderBitDepth: c_ulong,
+    pub dwDevCaps: u32,
+    pub dwDeviceRenderBitDepth: u32,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GxVertexBufferDesc {
-    pub dwSize: c_ulong,
-    pub dwCaps: c_ulong,
-    pub dwFVF: c_ulong,
-    pub dwNumVertices: c_ulong,
+    pub dwSize: u32,
+    pub dwCaps: u32,
+    pub dwFVF: u32,
+    pub dwNumVertices: u32,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GxViewport {
-    pub dwX: c_ulong,
-    pub dwY: c_ulong,
-    pub dwWidth: c_ulong,
-    pub dwHeight: c_ulong,
+    pub dwX: u32,
+    pub dwY: u32,
+    pub dwWidth: u32,
+    pub dwHeight: u32,
     pub dvMinZ: f32,
     pub dvMaxZ: f32,
 }
@@ -164,10 +164,10 @@ pub struct GxViewport {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GxRect {
-    pub x1: c_long,
-    pub y1: c_long,
-    pub x2: c_long,
-    pub y2: c_long,
+    pub x1: i32,
+    pub y1: i32,
+    pub x2: i32,
+    pub y2: i32,
 }
 
 /// Row-major: `m[r * 4 + c]` is `_{r+1}{c+1}`.
@@ -218,7 +218,7 @@ pub struct GxMaterial {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GxLight {
-    pub dltType: c_ulong,
+    pub dltType: u32,
     pub dcvDiffuse: GxColorValue,
     pub dcvSpecular: GxColorValue,
     pub dcvAmbient: GxColorValue,
@@ -249,7 +249,7 @@ pub struct PlatFontTarget {
 /// `GXTestSetPresentHook`'s hook (tools/harness/presentation_bridge.c).
 pub type PresentHook = extern "C" fn(*mut c_void, *mut c_void);
 /// A `GXSurface::TextCallback` (a pointer where the C++ callback takes a reference).
-pub type TextCallback = extern "C" fn(*const PlatFontTarget, c_long, c_long, *mut c_void) -> bool;
+pub type TextCallback = extern "C" fn(*const PlatFontTarget, i32, i32, *mut c_void) -> bool;
 
 /// cbindgen:ignore
 /// `PLAT_FONT_TARGET_PREMULTIPLIED`.
@@ -290,14 +290,13 @@ mod tests {
         assert_eq!(GXERR_GENERIC as u32, 0x8000_4005);
         assert_eq!(GXERR_NOTFOUND as u32, 0x8876_0000 | 255);
         assert_eq!(GXERR_NOTLOCKED as u32, 0x8876_0248);
-        // `long`: negative on Windows, positive on 64-bit Unix (the C++ cast does the same)
-        let expected_sign = if cfg!(windows) { -1 } else { 1 };
-        assert_eq!(GXERR_UNSUPPORTED.signum(), expected_sign);
+        // fixed 32-bit `i32`: negative on every platform
+        assert_eq!(GXERR_UNSUPPORTED.signum(), -1);
     }
 
     #[test]
     fn structure_layouts_match_the_header() {
-        let ul = size_of::<c_ulong>();
+        let ul = size_of::<u32>();
         assert_eq!(size_of::<GxPixelFormat>(), 8 * ul);
         assert_eq!(offset_of!(GxPixelFormat, dwRBitMask), 4 * ul);
         assert_eq!(size_of::<GxCaps>(), 3 * ul);
@@ -305,7 +304,7 @@ mod tests {
         assert_eq!(size_of::<GxDeviceDesc>(), 2 * ul);
         assert_eq!(size_of::<GxVertexBufferDesc>(), 4 * ul);
         assert_eq!(size_of::<Rect>(), 16);
-        assert_eq!(size_of::<GxRect>(), 4 * size_of::<c_long>());
+        assert_eq!(size_of::<GxRect>(), 4 * size_of::<i32>());
         assert_eq!(size_of::<GxMatrix>(), 64);
         assert_eq!(size_of::<GxColorValue>(), 16);
         assert_eq!(size_of::<GxVector>(), 12);

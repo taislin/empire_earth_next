@@ -17,7 +17,6 @@
 // `c_ulong` is `u32` here but `u64` on LP64: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use std::ffi::c_ulong;
 use std::fmt::Write;
 
 use ee_base::plat_core::string::{PlatCp1252ToUtf8, PlatMbsLen, PlatUtf8Decode};
@@ -83,17 +82,17 @@ struct Cell {
 
 struct Surface {
     id: usize,
-    width: c_ulong,
-    height: c_ulong,
-    pitch: c_ulong,
+    width: u32,
+    height: u32,
+    pitch: u32,
     memory: Vec<u16>,
 }
 
 struct Bitmap {
     cells: Vec<Cell>,
-    first: c_ulong,
+    first: u32,
     /// the textures' sizes as `GETexture` reports them (width and height after the drop) and the drop
-    texture_size: (c_ulong, c_ulong, c_ulong),
+    texture_size: (u32, u32, u32),
 }
 
 struct Replay {
@@ -154,7 +153,7 @@ impl Replay {
         let Some(f) = font.clone() else { return };
         let zt = z(text);
         // SAFETY: terminated
-        let characters = unsafe { PlatMbsLen(zt.as_ptr()) } as c_ulong;
+        let characters = unsafe { PlatMbsLen(zt.as_ptr()) } as u32;
         let log = &mut self.log;
         *extent = text_extent(&zt, characters, f.height, &Plat, |s| fake_measure(log, &f, s));
     }
@@ -185,7 +184,7 @@ impl Replay {
         t: &GeRectangle,
         s: &GeRectangle,
         d: &GeRectangle,
-        size: (c_ulong, c_ulong, c_ulong),
+        size: (u32, u32, u32),
     ) -> ([[f32; 2]; 4], f32, f32) {
         writeln!(
             self.log,
@@ -218,7 +217,7 @@ impl Replay {
     }
 
     /// `GEFontBitmap`'s constructor with the fakes, its layout through `GeFontPacker`.
-    fn construct(&mut self, fi: usize, pad: c_ulong, drop: c_ulong) {
+    fn construct(&mut self, fi: usize, pad: u32, drop: u32) {
         let font = self.fonts[fi].clone().unwrap();
         writeln!(self.log, "  getscreen 0\n  getblending 0\n  setblending 5 6 0\n  bitmap new").unwrap();
         let mut surfaces: Vec<Surface> = Vec::new();
@@ -270,8 +269,8 @@ impl Replay {
             let stride = (s.pitch / 2) as usize;
             for y in 0..h {
                 for x in 0..w {
-                    let px = (lx as i32 + x) as u32 as c_ulong;
-                    let py = (ly as i32 + y) as u32 as c_ulong;
+                    let px = (lx as i32 + x) as u32 as u32;
+                    let py = (ly as i32 + y) as u32 as u32;
                     if px < s.width && py < s.height {
                         let mask = if (x + y) % 3 == 0 { 0xFF0F } else { 0xFFFF };
                         let v =
@@ -314,7 +313,7 @@ impl Replay {
             writeln!(self.log, "  texture t{} s{} refs {} digest {:016x}", s.id, s.id, refs[s.id], digest(&s.memory))
                 .unwrap();
         }
-        self.bitmaps[fi] = Some(Bitmap { cells, first: c_ulong::from(font.first), texture_size: size });
+        self.bitmaps[fi] = Some(Bitmap { cells, first: u32::from(font.first), texture_size: size });
     }
 
     /// `GEFontBitmap::Draw` (clip `None`) or its clipped form, through `draw_plan`.
@@ -440,7 +439,7 @@ fn the_text_matches_the_cpp_golden() {
             }
             "A" => {
                 let k: u32 = fields[1].parse().unwrap();
-                let (width, height, pad): (c_ulong, c_ulong, c_ulong) =
+                let (width, height, pad): (u32, u32, u32) =
                     (fields[2].parse().unwrap(), fields[3].parse().unwrap(), fields[4].parse().unwrap());
                 let n = ((width + pad) * height) as usize;
                 let memory = (0..n)

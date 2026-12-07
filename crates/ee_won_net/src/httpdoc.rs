@@ -24,7 +24,6 @@ use crate::httpget::{
 /// round 37): the numbers of `EE_WON_HTTPDOC_MOTD`, `_TOU` and `_ADV` below.
 /// cbindgen:enum-class=false
 #[allow(non_camel_case_types)]
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeWonHttpDocType {
     HTTPDocType_MOTD = 0,
@@ -36,7 +35,6 @@ pub enum EeWonHttpDocType {
 /// The SDK's `HTTPDocOwner`: the WON system's document or the game's (an op's per-owner members' index).
 /// cbindgen:enum-class=false
 #[allow(non_camel_case_types)]
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeWonHttpDocOwner {
     HTTPDocOwner_Sys = 0,

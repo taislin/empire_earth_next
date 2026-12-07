@@ -57,7 +57,6 @@ impl CppDialog {
     /// The op on the toolkit's Rust objects, `None` for the C++'s.
     fn direct(&self, form: Cpp, slots: *mut usize, op: u32, a: u32, b: u32) -> Option<u32> {
         use crate::screens::dialog::*;
-        use core::ffi::c_ulong;
         use ee_ui::direct;
         use ee_ui::editobj::EeUiEditCall;
         use ee_ui::formobj::EeUiFormCall;
@@ -83,7 +82,7 @@ impl CppDialog {
                 0
             }
             EE_SCREENS_DLG_SHOW => {
-                direct::control_virtual(slot(a), EeUiOp::SetDisplayMode, b as c_ulong as isize, 0, &mut [0.0; 4]);
+                direct::control_virtual(slot(a), EeUiOp::SetDisplayMode, b as isize, 0, &mut [0.0; 4]);
                 0
             }
             EE_SCREENS_DLG_TABBING => {
@@ -103,7 +102,7 @@ impl CppDialog {
                 0
             }
             EE_SCREENS_DLG_ALIGN => {
-                direct::label_call(label, EeUiLabelCall::SetAlignment, a as c_ulong as isize, 0)?;
+                direct::label_call(label, EeUiLabelCall::SetAlignment, a as isize, 0)?;
                 0
             }
             EE_SCREENS_DLG_TEXT_COLOR => {

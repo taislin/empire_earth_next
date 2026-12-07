@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-use ee_sim::world::{WorldRead, WorldView};
+use ee_sim::world::WorldView;
 
 use super::host::{self, Call, EeFixtureOp as Op};
 use super::text;
@@ -180,7 +180,7 @@ fn hold_pointer(seq: u64, x: f32, y: f32, ms: u64) {
 /// The game's telemetry lines (plain reads: the scroll check compares polls a second apart).
 fn telemetry(out: &mut String) {
     // SAFETY: the C++ read the world's members with no lock here too (the UI's copy lock is held)
-    let t = unsafe { WorldRead::begin() };
+    let t = crate::gamecpp::records::world_read();
     let world = WorldView::global(&t);
     let players = world.map_or(0, |w| w.num_players());
     let physics = Call::new(Op::Physics).run();
@@ -202,16 +202,16 @@ fn telemetry(out: &mut String) {
     }
     for i in 0..players.min(17) as usize {
         let Some(p) = world.and_then(|w| w.player(i)) else { continue };
-        let saved = p.saved();
-        let s: [std::os::raw::c_long; 7] = ee_sim::world_field!(saved, mResourceCaps);
+        let saved = &p.player().saved;
+        let s: [i32; 7] = saved.mResourceCaps;
         out.push_str(&format!(
             "player {i} observer {} result {} population {} victory {} civ {} {} stock {}/{}/{}/{}/{}\n",
             i32::from(p.observer()),
-            ee_sim::world_field!(saved, mGameResult) as std::os::raw::c_ulong,
-            ee_sim::world_field!(saved, mPopulationCount) as std::os::raw::c_long,
-            ee_sim::world_field!(saved, mEndOfGameCount) as std::os::raw::c_long,
-            i32::from(ee_sim::world_field!(saved, mCivilizationLocked)),
-            i32::from(ee_sim::world_field!(saved, mCivilizationChosen)),
+            saved.mGameResult,
+            saved.mPopulationCount,
+            saved.mEndOfGameCount,
+            i32::from(saved.mCivilizationLocked),
+            i32::from(saved.mCivilizationChosen),
             s[2],
             s[3],
             s[4],
@@ -286,6 +286,7 @@ fn poll(dir: &str, last: &mut u64) {
                 _ => {}
             }
         }
+        out.push_str(&crate::iced_ui::fixture_lines());
         telemetry(&mut out);
         out.push_str(&selection);
         let lobby = Call::new(Op::LobbySnapshot).run();
@@ -416,6 +417,10 @@ fn execute(dir: &str, form: u64, form_id: u64, count: u64, last: &mut u64) {
             }
         });
         result = "wheeled";
+    } else if op == "iclick" && on_form {
+        if crate::iced_ui::fixture_click(form_id as u32, b as usize) {
+            result = "iced-clicked";
+        }
     } else if op == "clickevent" && on_form {
         if Call::new(Op::ClickEvent).h(form).i(&[b as i64]).go() != 0 {
             result = "triggered";

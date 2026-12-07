@@ -149,8 +149,9 @@ impl EeWonEeSound {
     }
 }
 
-/// A new sound for the C++ object `obj` (an effect of sample `sample`; the music's is unused).
-pub fn ee_won_eesound_new(
+/// A new sound for the C++ object `obj` (tests).
+#[cfg(test)]
+pub(crate) fn ee_won_eesound_new(
     obj: *mut c_void,
     kind: EeWonEeSoundKind,
     host: EeWonEeSoundHostFn,
@@ -159,11 +160,12 @@ pub fn ee_won_eesound_new(
     Box::into_raw(Box::new(EeWonEeSound::new(obj, kind, host, sample)))
 }
 
-/// The C++ object's destructor: an effect's sample unloaded, the object freed.
+/// The C++ object's destructor (tests).
 ///
 /// # Safety
 /// `p` came from [`ee_won_eesound_new`] (or is null), not used after.
-pub unsafe fn ee_won_eesound_free(p: *mut EeWonEeSound) {
+#[cfg(test)]
+pub(crate) unsafe fn ee_won_eesound_free(p: *mut EeWonEeSound) {
     if !p.is_null() {
         // SAFETY: the contract
         let s = unsafe { Box::from_raw(p) };
@@ -171,11 +173,12 @@ pub unsafe fn ee_won_eesound_free(p: *mut EeWonEeSound) {
     }
 }
 
-/// A virtual of the C++ object.
+/// A virtual of the C++ object (tests).
 ///
 /// # Safety
 /// `p` is a live object of [`ee_won_eesound_new`].
-pub unsafe fn ee_won_eesound_call(p: *const EeWonEeSound, call: EeWonEeSoundCall, a: isize) -> isize {
+#[cfg(test)]
+pub(crate) unsafe fn ee_won_eesound_call(p: *const EeWonEeSound, call: EeWonEeSoundCall, a: isize) -> isize {
     // SAFETY: the contract; the host's calls do not come back into this object
     match unsafe { p.as_ref() } {
         Some(s) => s.call(call, a),
@@ -185,7 +188,7 @@ pub unsafe fn ee_won_eesound_call(p: *const EeWonEeSound, call: EeWonEeSoundCall
 
 /// `EELobbySoundDecoder::Decode`'s load: the sample of `path` (a NUL-terminated `char*`), or -1 without a sound
 /// manager (no sound is made then).
-pub fn ee_won_eesound_load(host: EeWonEeSoundHostFn, path: *const u8) -> i64 {
+pub(crate) fn ee_won_eesound_load(host: EeWonEeSoundHostFn, path: *const u8) -> i64 {
     if call_host(host, std::ptr::null_mut(), EeWonEeSoundOp::HasSoundManager, 0) == 0 {
         return -1;
     }
@@ -230,7 +233,7 @@ impl Drop for Hook {
 }
 
 /// `new EELobbyMusic(SoundDescriptor("", 2))`: the lobby music, with no reference yet.
-pub fn ee_won_eesound_music() -> *mut c_void {
+pub(crate) fn ee_won_eesound_music() -> *mut c_void {
     let hook = Hook(EeWonEeSound::new(std::ptr::null_mut(), EeWonEeSoundKind::Music, game_host(), 0));
     ee_won_gui::soundobj::new_sound(2, b"", Some(Box::new(hook))) as *mut c_void
 }

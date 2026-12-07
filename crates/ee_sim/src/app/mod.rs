@@ -9,7 +9,6 @@ mod active_tests;
 pub mod capture;
 pub mod capture_record;
 pub mod cheats;
-pub mod cheats_ffi;
 #[cfg(test)]
 mod cheats_tests;
 pub mod ghosts;

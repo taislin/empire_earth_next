@@ -10,48 +10,48 @@
 // only those.
 #![cfg_attr(not(windows), allow(clippy::unnecessary_cast, clippy::useless_conversion))]
 
-pub mod background;
-pub mod background_table;
+pub(crate) mod background;
+pub(crate) mod background_table;
 pub mod bgobj;
 pub mod bgtableobj;
-pub mod button;
-pub mod button_variants;
+pub(crate) mod button;
+pub(crate) mod button_variants;
 pub mod buttonobj;
 pub mod checkobj;
-pub mod combo;
+pub(crate) mod combo;
 pub mod comboobj;
 pub mod controlobj;
-pub mod controls_table;
+pub(crate) mod controls_table;
 pub mod ctlslots;
 pub mod cutoff;
 pub mod direct;
-pub mod draw;
+pub(crate) mod draw;
 pub mod draw2d;
-pub mod edit;
-pub mod edit_draw;
-pub mod edit_keys;
+pub(crate) mod edit;
+pub(crate) mod edit_draw;
+pub(crate) mod edit_keys;
 pub mod editobj;
-pub mod entity_group;
-pub mod event;
+pub(crate) mod entity_group;
+pub(crate) mod event;
 pub mod eventobj;
 pub mod filelistobj;
-pub mod find_key;
-pub mod font;
+pub(crate) mod find_key;
+pub(crate) mod font;
 pub mod fonttableobj;
-pub mod form;
-pub mod form_state;
+pub(crate) mod form;
+pub(crate) mod form_state;
 pub mod formobj;
-pub mod graph;
+pub(crate) mod graph;
 pub mod graphobj;
 pub mod groupobj;
-pub(crate) mod handles;
-pub mod hotkey;
+pub(crate) mod hotkey;
 pub mod hotkeyobj;
+pub mod iced_forms;
 pub mod ids;
-pub mod label_fit;
+pub(crate) mod label_fit;
 pub mod labelobj;
 pub mod layout;
-pub mod list;
+pub(crate) mod list;
 pub mod listobj;
 pub mod lle_bg_edit;
 pub mod lle_combo;
@@ -64,7 +64,7 @@ pub mod lle_make;
 #[cfg(test)]
 #[allow(clippy::missing_safety_doc)]
 pub mod lle_make {
-    use core::ffi::{c_ulong, c_void};
+    use core::ffi::c_void;
     use ee_render::ge::cppobj::CppUWideString;
 
     use crate::graphobj::{EeUiGraphFormatFn, EeUiGraphKind};
@@ -109,12 +109,12 @@ pub mod lle_make {
         _: *mut c_void,
         _: *mut RustControlHead,
         _: UIControlType,
-        _: c_ulong,
+        _: u32,
         _: UiRect,
         _: *mut c_void,
-        _: c_ulong,
-        _: c_ulong,
-        _: c_ulong,
+        _: u32,
+        _: u32,
+        _: u32,
     ) {
         unreachable!()
     }
@@ -124,42 +124,42 @@ pub mod lle_make {
     #[allow(clippy::too_many_arguments)]
     pub unsafe fn init_lbstring_in_place<T>(
         _: *mut RustLBString,
-        _: c_ulong,
+        _: u32,
         _: *const c_void,
         _: *mut c_void,
         _: bool,
         _: UiRect,
         _: *mut c_void,
-        _: c_ulong,
-        _: c_ulong,
+        _: u32,
+        _: u32,
         _: EeUiListKind,
     ) {
         unreachable!()
     }
     #[allow(clippy::too_many_arguments)]
-    pub unsafe extern "C" fn ee_ui_make_list_box_raw(
-        _: c_ulong,
+    pub unsafe fn ee_ui_make_list_box_raw(
+        _: u32,
         _: *const EeUiLineOps,
         _: *const c_void,
         _: usize,
         _: usize,
-        _: c_ulong,
+        _: u32,
         _: bool,
         _: UiRect,
         _: *mut c_void,
-        _: c_ulong,
-        _: c_ulong,
+        _: u32,
+        _: u32,
         _: EeUiListKind,
     ) -> *mut c_void {
         unreachable!()
     }
     #[allow(clippy::too_many_arguments)]
     pub unsafe fn make_graph(
-        _: c_ulong,
+        _: u32,
         _: UiRect,
         _: *mut c_void,
-        _: c_ulong,
-        _: c_ulong,
+        _: u32,
+        _: u32,
         _: EeUiGraphKind,
         _: EeUiGraphFormatFn,
     ) -> *mut c_void {
@@ -167,20 +167,20 @@ pub mod lle_make {
     }
     #[allow(clippy::too_many_arguments)]
     pub unsafe fn make_tristate(
-        _: c_ulong,
+        _: u32,
         _: *const c_void,
         _: *mut c_void,
         _: UiRect,
         _: *mut c_void,
-        _: c_ulong,
-        _: c_ulong,
+        _: u32,
+        _: u32,
     ) -> *mut c_void {
         unreachable!()
     }
     pub unsafe fn make_control(_: &EeUiTableMake) -> *mut c_void {
         unreachable!()
     }
-    pub unsafe fn hot_key_copy(_: *mut c_void, _: *const c_void) -> *mut c_void {
+    pub fn hot_key_copy(_: *mut c_void, _: *const c_void) -> *mut c_void {
         unreachable!()
     }
     pub fn strings_new() -> usize {
@@ -192,32 +192,28 @@ pub mod lle_make {
 }
 pub mod lle_manager;
 pub mod lle_table;
-pub mod manager;
-pub mod manager_media;
+pub(crate) mod manager;
+pub(crate) mod manager_media;
 pub mod managerobj;
 pub mod mediaobj;
-pub mod mouse;
+pub(crate) mod mouse;
 pub mod obj;
-/// The records C++ classes derive from or embed (include/rust/ui/records.h, declaring no function).
-pub mod records;
 pub mod rect;
-pub mod scrollbar;
+pub(crate) mod scrollbar;
 pub mod scrollbarobj;
-pub mod scrolling;
-pub mod slider;
+pub(crate) mod scrolling;
+pub(crate) mod slider;
 pub mod slider_change;
 pub mod sliderobj;
-pub mod status;
+pub(crate) mod status;
 pub mod statusobj;
 pub mod tableobj;
 pub mod text;
-pub mod variantobj;
-pub mod wrap;
+pub(crate) mod variantobj;
+pub(crate) mod wrap;
 
 // the hot keys' name and order (UIHotKey.cpp, UIForm.cpp)
 pub mod hotkey_ffi;
-// imports nothing: the clipped text draw takes the C++'s draw as a function
-mod draw_ffi;
 // imports the C++ controls' and form's mouse calls (UIControl.cpp, UIForm.cpp), absent from a test binary
 #[cfg(not(test))]
 pub mod mouse_ffi;
@@ -225,4 +221,4 @@ pub mod mouse_ffi;
 // imports the C++ text measuring (UITextLabel.cpp)
 
 pub use layout::{Edge, Layout};
-pub use rect::{float_to_long, um_floor, um_floor_unsigned, UiPoint, UiRect};
+pub use rect::{float_to_long, UiPoint, UiRect};

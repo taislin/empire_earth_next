@@ -6,8 +6,6 @@
 //! the label's text object to the line, as the C++ did, and reads its extent), and the scroll bar's calls are host
 //! calls in the C++'s order.
 
-use core::ffi::{c_long, c_ulong};
-
 use crate::rect::UiRect;
 
 /// `kTextLabelMargin` (0x10099b54): the width a fitted label adds to its text's.
@@ -15,37 +13,37 @@ pub const TEXT_LABEL_MARGIN: f32 = 6.0;
 /// `kScrollBarWidth`.
 pub const SCROLL_BAR_WIDTH: f32 = 20.0;
 /// `kTextAlignCenter`, `kTextAlignRight`.
-pub const ALIGN_CENTER: c_ulong = 1;
-pub const ALIGN_RIGHT: c_ulong = 2;
+pub const ALIGN_CENTER: u32 = 1;
+pub const ALIGN_RIGHT: u32 = 2;
 
 /// The label as its geometry asks about it.
 pub trait LabelHost {
     /// `mFitRectToText`, `mLabelType`, `mAlignment`, `mOriginalRectangle`, `mRectangle`.
     fn fit(&self) -> bool;
-    fn label_type(&self) -> c_ulong;
-    fn alignment(&self) -> c_ulong;
+    fn label_type(&self) -> u32;
+    fn alignment(&self) -> u32;
     fn original(&self) -> UiRect;
     fn rect(&self) -> UiRect;
     /// `mLines.size()`, `mNumberLinesDisplayed`.
     fn lines(&self) -> usize;
-    fn displayed(&self) -> c_ulong;
+    fn displayed(&self) -> u32;
     /// `mText->SetText(*mLines[i])`, then its extent's width and height.
     fn measure(&mut self, i: usize) -> (f32, f32);
     /// `mScrollBar != NULL`, `mScrollBarRemoved` (and setting it), the slider's `GetCurrentRangeValue()`.
     fn has_scroll_bar(&self) -> bool;
     fn removed(&self) -> bool;
     fn set_removed(&mut self, removed: bool);
-    fn scroll_value(&mut self) -> c_long;
+    fn scroll_value(&mut self) -> i32;
     /// `SetRectangle(r)` (virtual), `SetDirty(true)` (virtual), `SetBgRectangle(r)`.
     fn set_rectangle(&mut self, r: UiRect);
     fn set_dirty(&mut self);
     fn set_bg_rectangle(&mut self, r: UiRect);
     /// The scroll bar's `SetRange(0, max)`.
-    fn set_range(&mut self, max: c_ulong);
+    fn set_range(&mut self, max: u32);
     /// `new UIScrollBar(mId, mScrollBarRectangle's top left, height, 1, ...)`, then its `SetPageSize(page)`,
     /// `SetBgColor`, `SetBgOpacity` (the C++ sets the range between the creation and the page size: `set_range`)
     fn create_scroll_bar(&mut self, height: f32);
-    fn set_page_size(&mut self, page: c_ulong);
+    fn set_page_size(&mut self, page: u32);
     fn set_scroll_bar_colors(&mut self);
     /// `mScrollBarRectangle`, the new scroll bar's rectangle.
     fn scroll_bar_rect(&self) -> UiRect;
@@ -55,7 +53,7 @@ pub trait LabelHost {
 /// `ComputeTextLabelRect`: with fit-to-text on, a one-line label's rectangle is its text's width (plus the margin)
 /// placed by its alignment and centred vertically on its original rectangle; a multi-line label's is its widest
 /// visible line by the visible lines' heights from the original top left. Rounded; set (and dirty) when it changed.
-pub fn compute_rect(h: &mut impl LabelHost) {
+pub(crate) fn compute_rect(h: &mut impl LabelHost) {
     let mut r = h.original();
     if !h.fit() {
         return;
@@ -73,11 +71,11 @@ pub fn compute_rect(h: &mut impl LabelHost) {
     } else {
         height = 0.0;
         width = 0.0;
-        let (mut i, end): (c_ulong, c_ulong) = if h.has_scroll_bar() && !h.removed() {
-            let i = h.scroll_value() as c_ulong;
+        let (mut i, end): (u32, u32) = if h.has_scroll_bar() && !h.removed() {
+            let i = h.scroll_value() as u32;
             (i, h.displayed().wrapping_add(i))
         } else {
-            (0, h.lines() as c_ulong)
+            (0, h.lines() as u32)
         };
         while i < end {
             let (w, hh) = h.measure(i as usize);
@@ -101,8 +99,8 @@ pub fn compute_rect(h: &mut impl LabelHost) {
 /// `CheckScrollBar`: a shown scroll bar the lines now fit without is marked for removal (the next `CopyData`
 /// deletes it), otherwise its range follows the lines; when the lines overflow, a missing scroll bar is made
 /// (its page a line less than the visible rows, the background narrowed to its left). Then the fit.
-pub fn check_scroll_bar(h: &mut impl LabelHost) {
-    let lines = h.lines() as c_ulong;
+pub(crate) fn check_scroll_bar(h: &mut impl LabelHost) {
+    let lines = h.lines() as u32;
     let displayed = h.displayed();
     if h.has_scroll_bar() && !h.removed() {
         if lines <= displayed {
@@ -134,7 +132,7 @@ pub fn check_scroll_bar(h: &mut impl LabelHost) {
 /// `SetLocation`'s rectangles after `UIControl::SetLocation`: the scroll bar's strip at the right and the text
 /// rectangle inset by the border and a pixel, less the strip when there is a scroll bar -> (scroll bar rectangle,
 /// text rectangle).
-pub fn location_rects(rect: UiRect, border: c_ulong, scroll_bar: bool) -> (UiRect, UiRect) {
+pub(crate) fn location_rects(rect: UiRect, border: u32, scroll_bar: bool) -> (UiRect, UiRect) {
     let s = UiRect::new(rect.right - SCROLL_BAR_WIDTH + 1.0, rect.top, rect.right, rect.bottom);
     let b = border as f32;
     let mut t = UiRect::new(rect.left + b + 1.0, rect.top + b + 1.0, rect.right - b - 1.0, rect.bottom - b - 1.0);

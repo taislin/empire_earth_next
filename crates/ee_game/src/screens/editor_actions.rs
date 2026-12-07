@@ -121,8 +121,42 @@ impl SePaintKind {
     }
 }
 
-/// A paint action's record (opaque to C++; the action's record holds it: `game_actions.rs`).
-pub struct EeScreensSeaPaint(pub SePaint);
+/// Typed shared reference to a paint action's record (`game_actions.rs`).
+#[derive(Clone)]
+pub struct PaintRef(std::sync::Arc<std::sync::Mutex<Option<SePaint>>>);
+
+impl PaintRef {
+    pub fn new(kind: SePaintKind) -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new(Some(SePaint::new(kind)))))
+    }
+
+    /// Takes the inner `SePaint` out while running `f` so re-entrant callbacks never deadlock.
+    pub fn with<R>(&self, f: impl FnOnce(&mut SePaint) -> R) -> Option<R> {
+        let mut val = self.0.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+        let out = f(&mut val);
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(val);
+        Some(out)
+    }
+
+    /// Drops the inner `SePaint` explicitly.
+    pub fn clear(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+}
+
+impl core::fmt::Debug for PaintRef {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_tuple("PaintRef").field(&std::sync::Arc::as_ptr(&self.0)).finish()
+    }
+}
+
+impl PartialEq for PaintRef {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for PaintRef {}
 
 /// A paint action's record: its kind and queued areas (and the elevation's painted ones, kept as the original kept
 /// them).

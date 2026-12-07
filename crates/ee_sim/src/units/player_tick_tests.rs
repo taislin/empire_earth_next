@@ -15,23 +15,58 @@ struct Mock {
     queue: Box<EeUnitsQueued>,
     instant: bool,
     heals: bool,
+    heal_timer: f32,
     log: Vec<String>,
 }
 
 impl Mock {
-    fn with_queue(entries: &[(c_ulong, f32, Vec<c_ulong>)]) -> Self {
+    fn with_queue(entries: &[(u32, f32, Vec<u32>)]) -> Self {
         let mut m = Mock::default();
         for (k, f, v) in entries {
             m.queue.map.insert(*k, (*f, v.clone()));
         }
         m
     }
-    fn queued(&self) -> Vec<(c_ulong, f32, Vec<c_ulong>)> {
+    fn queued(&self) -> Vec<(u32, f32, Vec<u32>)> {
         self.queue.map.iter().map(|(k, e)| (*k, e.0, e.1.clone())).collect()
     }
 }
 
 impl PlayerTickHost for Mock {
+    fn heal_timer(&self) -> f32 {
+        self.heal_timer
+    }
+    fn set_heal_timer(&mut self, value: f32) {
+        self.heal_timer = value;
+    }
+    fn instant_build(&self) -> bool {
+        self.instant
+    }
+    fn heals_units(&self) -> bool {
+        self.heals
+    }
+    fn queued_next(&self, after: Option<u32>) -> Option<(u32, f32)> {
+        match after {
+            None => self.queue.map.iter().next(),
+            Some(k) => self.queue.map.range((Excluded(k), Unbounded)).next(),
+        }
+        .map(|(k, e)| (*k, e.0))
+    }
+    fn queued_set_timer(&mut self, key: u32, timer: f32) -> Option<u32> {
+        self.queue.entry(key).0 = timer;
+        self.queue.entry(key).1.first().copied()
+    }
+    fn queued_finish(&mut self, key: u32, pop: bool) {
+        if let Some(e) = self.queue.map.get_mut(&key) {
+            if pop && !e.1.is_empty() {
+                e.1.remove(0);
+            }
+            e.0 = 0.0;
+        }
+    }
+    fn queued_remove(&mut self, key: u32) {
+        self.queue.map.remove(&key);
+    }
     fn call(&mut self, op: i32, index: u32, io: &mut EeUnitsPlayerSaveIo) -> i32 {
         match op {
             EE_UNITS_PLAYER_TICK_VALIDATE => self.log.push("validate".into()),
@@ -49,7 +84,7 @@ impl PlayerTickHost for Mock {
             EE_UNITS_PLAYER_TICK_QUEUED_APPLY => self.log.push(format!("apply {} {index}", io.i)),
             EE_UNITS_PLAYER_TICK_QUEUED_ADVANCE => {
                 // the advance (player.rs) on the queue the walk reads
-                let e = self.queue.map.get_mut(&(io.i as c_ulong)).expect("the walk's entry");
+                let e = self.queue.map.get_mut(&(io.i as u32)).expect("the walk's entry");
                 if e.1.is_empty() || self.advance_empty {
                     self.log.push(format!("erase {}", io.i));
                     return 1;
@@ -87,14 +122,9 @@ impl PlayerTickHost for Mock {
 }
 
 fn run(m: &mut Mock, rec: &mut EeUnitsPlayerSaved) {
-    let mut fields = EeUnitsPlayerFields {
-        mInstantBuild: m.instant,
-        mHealsUnits: m.heals,
-        mQueued: &mut *m.queue,
-        ..Default::default()
-    };
-    // SAFETY: the records and the queue live through the call
-    unsafe { update_player(m, rec, &mut fields) };
+    m.heal_timer = rec.mHealTimer;
+    update_player(m);
+    rec.mHealTimer = m.heal_timer;
 }
 
 #[test]

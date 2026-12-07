@@ -7,7 +7,7 @@
 //! The rules are the game's (`EEGetRules()`'s Rust owner, bound by the civilization manager: `tech::civ::rules`).
 //! Every accessor reads the environment first, as each C++ accessor called EECPTraceInit.
 
-use std::ffi::{c_char, c_long, CStr};
+use std::ffi::CStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ee_data::generated::rules_gen::{AIPersonalityRule, AIPersonalityRules};
@@ -60,8 +60,8 @@ pub fn ee_ai_trace_on() -> bool {
 }
 
 /// A personality's position in the rules (-1: none): EE_AI_PERSONALITY's names.
-fn find(rules: &AIPersonalityRules, name: &str) -> c_long {
-    rules.personalities.iter().position(|p| p.id == name.as_bytes()).map_or(-1, |k| k as c_long)
+fn find(rules: &AIPersonalityRules, name: &str) -> i32 {
+    rules.personalities.iter().position(|p| p.id == name.as_bytes()).map_or(-1, |k| k as i32)
 }
 
 /// `EECPTraceInit`: EE_AI_TRACE ("" and "0": off) into the trace's flags, and the TEST ONLY switches; once (later
@@ -78,22 +78,15 @@ fn trace_init() {
         // the sim hash only with EE_AI_TRACE (the game log turns the trace on alone)
         TRACE_HASH_ON.store(trace_on, Ordering::Relaxed);
     }
-    extern "C" fn find_c(name: *const c_char) -> c_long {
-        // SAFETY: switches' NUL-terminated name
-        let name = unsafe { CStr::from_ptr(name) }.to_str().unwrap_or("");
-        find(&crate::tech::civ::rules().ai_personalities, name)
-    }
-    extern "C" fn out_c(line: *const c_char) {
-        // SAFETY: a NUL-terminated line
-        #[cfg(not(test))]
-        unsafe {
-            super::next_game::debug_out(line)
-        }
-        #[cfg(test)]
-        let _ = line;
-    }
-    // SAFETY: both callbacks take NUL-terminated strings
-    unsafe { switches::ee_ai_switches_init(find_c, out_c) };
+    switches::init(
+        |name| find(&crate::tech::civ::rules().ai_personalities, name),
+        |line| {
+            #[cfg(not(test))]
+            super::next_game::debug_out(line);
+            #[cfg(test)]
+            let _ = line;
+        },
+    );
 }
 
 /// `EEAIPersonalityRules::ForPlayer`: the assignment's personality for player `id` (n takes `assign[(n - 1) %
@@ -137,19 +130,10 @@ pub fn experiment(id: u64, name: &str) -> bool {
     switches::experiment_of(id, name)
 }
 
-/// `EECPExperiment(player, name)` for the C++.
-///
-/// # Safety
-/// `name` is a NUL-terminated string.
-pub unsafe fn ee_ai_experiment(id: u64, name: *const c_char) -> bool {
-    // SAFETY: the caller's contract
-    experiment(id, unsafe { CStr::from_ptr(name) }.to_str().unwrap_or(""))
-}
-
 /// `EECPExperimentNames`: ",a,b," or "-".
-pub fn ee_ai_experiment_names(id: u64) -> *const c_char {
+pub fn experiment_names(id: u64) -> &'static CStr {
     init();
-    switches::ee_ai_switch_experiment_names(id)
+    switches::experiment_names(id)
 }
 
 /// on when `on` names an experiment, else the rule unless `off` does
@@ -173,14 +157,14 @@ pub fn militia_towers_on(id: u64) -> bool {
     rule(id).militia_towers && !experiment(id, "nomtower")
 }
 /// military.prehistoric_army (0: none); prearmy4 (the owner's "maybe 4 clubmen before stone"), noprearmy
-pub fn prehistoric_army(id: u64) -> c_long {
+pub fn prehistoric_army(id: u64) -> i32 {
     if experiment(id, "prearmy4") {
         return 4;
     }
     if experiment(id, "noprearmy") {
         0
     } else {
-        rule(id).prehistoric_army as c_long
+        rule(id).prehistoric_army
     }
 }
 /// economy.forage_patches; foodeco, nofoodeco
@@ -196,25 +180,25 @@ pub fn naval_flee_on(id: u64) -> bool {
     rule_on(id, rule(id).naval_flee, "navalflee", "nonavalflee")
 }
 /// economy.early_town_centers (0: the original's timers); noupgrade, nonoupgrade
-pub fn early_town_centers(id: u64) -> c_long {
+pub fn early_town_centers(id: u64) -> i32 {
     if experiment(id, "noupgrade") {
         return 2;
     }
     if experiment(id, "nonoupgrade") {
         0
     } else {
-        rule(id).early_town_centers as c_long
+        rule(id).early_town_centers
     }
 }
 /// economy.early_trainers (0: no cap); fewbarracks, manybarracks
-pub fn early_trainers(id: u64) -> c_long {
+pub fn early_trainers(id: u64) -> i32 {
     if experiment(id, "fewbarracks") {
         return 2;
     }
     if experiment(id, "manybarracks") {
         0
     } else {
-        rule(id).early_trainers as c_long
+        rule(id).early_trainers
     }
 }
 /// economy.patch_expand; patchexpand, nopatchexpand
@@ -241,7 +225,7 @@ pub fn prehistoric_peace_on(id: u64) -> bool {
     rule_on(id, !rule(id).prehistoric_attacks, "prepeace", "noprepeace")
 }
 /// `kEECPClaimRange` (the strategy's claim range is the Lua verbs', data/ai/lib/verbs.lua)
-pub const CLAIM_RANGE: c_long = 25;
+pub const CLAIM_RANGE: i32 = 25;
 /// economy.forage_patches with the claim range; oldpatches keeps forage_patches without it
 pub fn claim_range_on(id: u64) -> bool {
     forage_patches_on(id) && !experiment(id, "oldpatches")
@@ -273,16 +257,16 @@ pub fn demand_split_on(id: u64) -> bool {
 
 /// `EECPCheats`: the game's difficulty's cheats (gameoptions.yaml ai_cheats) narrowed by EE_AI_CHEATS (player
 /// `id`'s set; 0: no player, player 1's).
-pub fn cheats(id: u64) -> c_long {
+pub fn cheats(id: u64) -> i32 {
     init();
     let mask = switches::ee_ai_switch_cheats(if id == 0 { 1 } else { id });
     let difficulty = ee_ai_host_difficulty() as usize;
     let list = &crate::tech::civ::rules().game_options.difficulties;
-    list.get(difficulty).map_or(0, |d| d.ai_cheats as c_long) & mask
+    list.get(difficulty).map_or(0, |d| d.ai_cheats) & mask
 }
 
 /// `EECPCheatOn`: whether that cheat stays on
-pub fn cheat_on(id: u64, cheat: c_long) -> bool {
+pub fn cheat_on(id: u64, cheat: i32) -> bool {
     cheats(id) & cheat != 0
 }
 
@@ -335,7 +319,7 @@ mod tests {
         assert_eq!(prehistoric_peace_on(2), !p.prehistoric_attacks);
         assert_eq!(claim_range_on(2), forage_patches_on(2));
         assert_eq!(stone_span(2), p.stone_span);
-        assert_eq!(early_trainers(2), p.early_trainers as c_long);
+        assert_eq!(early_trainers(2), p.early_trainers);
         assert!(!experiment(2, "nomilitia"));
         assert_eq!(cheats(2) & !switches::CHEAT_ALL, 0);
     }

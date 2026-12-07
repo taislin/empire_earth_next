@@ -37,25 +37,25 @@ fn refs(p: usize) -> i32 {
     cpp(p).refs.load(SeqCst)
 }
 
-unsafe extern "C" fn ref_add(p: *mut c_void) {
+unsafe fn ref_add(p: *mut c_void) {
     cpp(p as usize).refs.fetch_add(1, SeqCst);
 }
-unsafe extern "C" fn ref_release(p: *mut c_void) {
+unsafe fn ref_release(p: *mut c_void) {
     cpp(p as usize).refs.fetch_sub(1, SeqCst);
 }
-unsafe extern "C" fn bytes_of(p: *mut c_void) -> *const EeWonByteBuffer {
+unsafe fn bytes_of(p: *mut c_void) -> *const EeWonByteBuffer {
     match &cpp(p as usize).kind {
         Kind::Bytes(b) => b,
         _ => std::ptr::null(),
     }
 }
-unsafe extern "C" fn bytes_adopt(b: *mut EeWonByteBuffer) -> *mut c_void {
+unsafe fn bytes_adopt(b: *mut EeWonByteBuffer) -> *mut c_void {
     let b = unsafe { Box::from_raw(b) };
     let p = leak(Kind::Bytes(*b));
     cpp(p).refs.store(1, SeqCst);
     p as *mut c_void
 }
-unsafe extern "C" fn socket_object(p: *mut c_void) -> *mut EeWonAsyncSocket {
+unsafe fn socket_object(p: *mut c_void) -> *mut EeWonAsyncSocket {
     match &cpp(p as usize).kind {
         Kind::Socket(s) => s as *const EeWonAsyncSocket as *mut EeWonAsyncSocket,
         _ => null_mut(),

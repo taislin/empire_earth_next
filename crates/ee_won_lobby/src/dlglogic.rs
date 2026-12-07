@@ -160,6 +160,7 @@ pub enum EeWonDlgLogicOp {
 /// The inward calls (the C++ class's methods).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum EeWonDlgLogicCall {
     /// `InitComponent(a)`.
     Init = 1,
@@ -662,7 +663,7 @@ fn dlg_logics() -> std::sync::MutexGuard<'static, Vec<Option<Arc<EeWonDlgLogic>>
 }
 
 /// A new DialogLogic object for `logic`.
-pub fn ee_won_dlglogic_new(logic: *mut c_void, host: EeWonDlgLogicHostFn) -> *mut EeWonDlgLogic {
+pub(crate) fn ee_won_dlglogic_new(logic: *mut c_void, host: EeWonDlgLogicHostFn) -> *mut EeWonDlgLogic {
     let x = Arc::new(EeWonDlgLogic::new(logic, host));
     let mut g = dlg_logics();
     let idx = if let Some(pos) = g.iter().position(|s| s.is_none()) {
@@ -676,7 +677,7 @@ pub fn ee_won_dlglogic_new(logic: *mut c_void, host: EeWonDlgLogicHostFn) -> *mu
 }
 
 /// Releases what the object holds and frees it.
-pub fn ee_won_dlglogic_free(obj: *mut EeWonDlgLogic) {
+pub(crate) fn ee_won_dlglogic_free(obj: *mut EeWonDlgLogic) {
     let id = obj as usize;
     let x = {
         let mut g = dlg_logics();
@@ -688,7 +689,7 @@ pub fn ee_won_dlglogic_free(obj: *mut EeWonDlgLogic) {
 }
 
 /// One inward call (`EeWonDlgLogicCall`).
-pub fn ee_won_dlglogic_call(
+pub(crate) fn ee_won_dlglogic_call(
     obj: *const EeWonDlgLogic,
     call: EeWonDlgLogicCall,
     a: isize,

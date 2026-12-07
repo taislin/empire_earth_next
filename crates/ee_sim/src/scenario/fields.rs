@@ -8,8 +8,6 @@
 // `c_ulong` and `c_long` are 32 bits on Windows and 64 elsewhere: the casts to the 32-bit records are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use std::os::raw::{c_long, c_ulong};
-
 use crate::scenario::condition::EeScenarioCondition;
 use crate::scenario::object::EeScenarioObjectFilter;
 
@@ -53,54 +51,54 @@ impl From<&EeScenarioObjectFields> for EeScenarioObjectFilter {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScenarioEffectFields {
-    pub mPlayerAttribute: c_ulong,
-    pub mDiplomacy: c_ulong,
-    pub mULD0: c_ulong,
-    pub mMessagePlayer: c_ulong,
-    pub mNewOwner: c_ulong,
-    pub mPlayer: c_ulong,
-    pub mDiplomacyPlayer: c_ulong,
-    pub mAIAction: c_ulong,
-    pub mAIAttribute: c_ulong,
-    pub mAIToggle: c_ulong,
-    pub mMediaAction: c_ulong,
-    pub mULF4: c_ulong,
-    pub mPlayerAction: c_ulong,
-    pub mTriggerState: c_ulong,
-    pub mType: c_ulong,
-    pub mObjectAction: c_ulong,
-    pub mAttributeMode: c_ulong,
-    pub mTechnology: c_long,
+    pub mPlayerAttribute: u32,
+    pub mDiplomacy: u32,
+    pub mULD0: u32,
+    pub mMessagePlayer: u32,
+    pub mNewOwner: u32,
+    pub mPlayer: u32,
+    pub mDiplomacyPlayer: u32,
+    pub mAIAction: u32,
+    pub mAIAttribute: u32,
+    pub mAIToggle: u32,
+    pub mMediaAction: u32,
+    pub mULF4: u32,
+    pub mPlayerAction: u32,
+    pub mTriggerState: u32,
+    pub mType: u32,
+    pub mObjectAction: u32,
+    pub mAttributeMode: u32,
+    pub mTechnology: i32,
     pub mFloatValue: f32,
-    pub mIntValue1: c_long,
-    pub mIntValue2: c_long,
-    pub mAttributePlayer: c_long,
-    pub mTargetArea: c_ulong,
-    pub mTargetObject: c_ulong,
-    pub mPlacedEffect: c_ulong,
-    pub mPlaceArea: c_ulong,
-    pub mPlaceObject: c_ulong,
-    pub mDaylightHour: c_ulong,
-    pub mCycleTime: c_ulong,
-    pub mGameAction: c_ulong,
-    pub mDuration: c_ulong,
-    pub mTextObject: c_ulong,
-    pub mAttribute: c_ulong,
-    pub mAttributeAmount: c_ulong,
-    pub mAttributeUnitType: c_ulong,
-    pub mAttributeUnit: c_ulong,
-    pub mObject: c_ulong,
-    pub mStance: c_ulong,
-    pub mTaskAction: c_ulong,
-    pub mTaskArea: c_ulong,
-    pub mTaskObject: c_ulong,
-    pub mCivPoints: c_ulong,
-    pub mPlayerAttributeMode: c_ulong,
-    pub mPlayerAttributeAmount: c_ulong,
-    pub mLocationArea: c_ulong,
-    pub mLocationObject: c_ulong,
-    pub mTrigger: c_ulong,
-    pub mID: c_ulong,
+    pub mIntValue1: i32,
+    pub mIntValue2: i32,
+    pub mAttributePlayer: i32,
+    pub mTargetArea: u32,
+    pub mTargetObject: u32,
+    pub mPlacedEffect: u32,
+    pub mPlaceArea: u32,
+    pub mPlaceObject: u32,
+    pub mDaylightHour: u32,
+    pub mCycleTime: u32,
+    pub mGameAction: u32,
+    pub mDuration: u32,
+    pub mTextObject: u32,
+    pub mAttribute: u32,
+    pub mAttributeAmount: u32,
+    pub mAttributeUnitType: u32,
+    pub mAttributeUnit: u32,
+    pub mObject: u32,
+    pub mStance: u32,
+    pub mTaskAction: u32,
+    pub mTaskArea: u32,
+    pub mTaskObject: u32,
+    pub mCivPoints: u32,
+    pub mPlayerAttributeMode: u32,
+    pub mPlayerAttributeAmount: u32,
+    pub mLocationArea: u32,
+    pub mLocationObject: u32,
+    pub mTrigger: u32,
+    pub mID: u32,
     pub mIsOn: bool,
     pub mUsesTargetArea: bool,
     pub mIsAttack: bool,
@@ -119,22 +117,22 @@ pub struct EeScenarioEffectFields {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScenarioConditionFields {
-    pub mType: c_ulong,
-    pub mOperator: c_ulong,
-    pub mDifficulty: c_ulong,
-    pub mDiplomacy: c_ulong,
-    pub mAttribute: c_ulong,
-    pub mOtherAttribute: c_ulong,
-    pub mTechnology: c_long,
-    pub mAmount: c_ulong,
-    pub mObjectIndex: c_ulong,
-    pub mPlayer: c_ulong,
-    pub mOtherPlayer: c_ulong,
-    pub mMinTime: c_ulong,
-    pub mMaxTime: c_ulong,
-    pub mHour: c_ulong,
-    pub mTrigger: c_ulong,
-    pub mID: c_ulong,
+    pub mType: u32,
+    pub mOperator: u32,
+    pub mDifficulty: u32,
+    pub mDiplomacy: u32,
+    pub mAttribute: u32,
+    pub mOtherAttribute: u32,
+    pub mTechnology: i32,
+    pub mAmount: u32,
+    pub mObjectIndex: u32,
+    pub mPlayer: u32,
+    pub mOtherPlayer: u32,
+    pub mMinTime: u32,
+    pub mMaxTime: u32,
+    pub mHour: u32,
+    pub mTrigger: u32,
+    pub mID: u32,
     pub mIsTriggerOn: bool,
     pub mHasTriggerFired: bool,
     pub mUsesDifficulty: bool,
@@ -147,9 +145,9 @@ pub struct EeScenarioConditionFields {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScenarioTriggerFields {
-    pub mConditionDuration: c_ulong,
-    pub mConditionStartTime: c_ulong,
-    pub mID: c_ulong,
+    pub mConditionDuration: u32,
+    pub mConditionStartTime: u32,
+    pub mID: u32,
     pub mIsOn: bool,
     pub mHasFired: bool,
     pub mIsLooping: bool,
@@ -162,8 +160,8 @@ pub struct EeScenarioTriggerFields {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScenarioTConditionWrapper {
-    pub mValue: c_ulong,
-    pub mOperator: c_long,
+    pub mValue: u32,
+    pub mOperator: i32,
     pub mIsNot: bool,
 }
 
@@ -172,9 +170,9 @@ pub struct EeScenarioTConditionWrapper {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScenarioTEffectWrapper {
-    pub mOperator: c_long,
-    pub mDelay: c_ulong,
-    pub mEffectIndex: c_ulong,
+    pub mOperator: i32,
+    pub mDelay: u32,
+    pub mEffectIndex: u32,
 }
 
 /// `EESMArea`'s saved values (a copy the C++ fills from its members and stores back): the anchor tile, the
@@ -182,27 +180,27 @@ pub struct EeScenarioTEffectWrapper {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScenarioAreaSave {
-    pub anchor_x: c_long,
-    pub anchor_y: c_long,
+    pub anchor_x: i32,
+    pub anchor_y: i32,
     pub left: f32,
     pub top: f32,
     pub right: f32,
     pub bottom: f32,
     pub has_rectangle: bool,
     pub has_anchor: bool,
-    pub select_mode: c_ulong,
-    pub tiles_time: c_ulong,
-    pub id: c_ulong,
+    pub select_mode: u32,
+    pub tiles_time: u32,
+    pub id: u32,
 }
 
 /// `EESMDialogMessage`'s numbers, in the class's order (the text and the sound stay members of the C++ class).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EeScenarioMessageFields {
-    pub mScrollSpeed: c_long,
-    pub mUnitType: c_ulong,
-    pub mDuration: c_ulong,
-    pub mUnitID: c_ulong,
+    pub mScrollSpeed: i32,
+    pub mUnitType: u32,
+    pub mDuration: u32,
+    pub mUnitID: u32,
     pub mIsCinematic: bool,
 }
 
@@ -217,42 +215,42 @@ impl Default for EeScenarioMessageFields {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScenarioObjectFields {
-    pub mOwner: c_ulong,
-    pub mFamily: c_ulong,
-    pub mClass: c_ulong,
-    pub mMinCount: c_ulong,
-    pub mMaxCount: c_ulong,
-    pub mArea: c_ulong,
-    pub mNearMode: c_ulong,
-    pub mNearObject: c_ulong,
-    pub mParent: c_ulong,
-    pub mAttribute: c_ulong,
-    pub mAttributeMin: c_ulong,
-    pub mAttributeMax: c_ulong,
-    pub mVisibleByPlayer: c_ulong,
-    pub mState: c_ulong,
-    pub mSelectedByPlayer: c_ulong,
-    pub mL64: c_ulong,
-    pub mInAreaCheck: c_ulong,
-    pub mNearCheck: c_ulong,
-    pub mHasAttributeCheck: c_ulong,
-    pub mVisibleByCheck: c_ulong,
-    pub mHasStateCheck: c_ulong,
-    pub mSelectedByCheck: c_ulong,
+    pub mOwner: u32,
+    pub mFamily: u32,
+    pub mClass: u32,
+    pub mMinCount: u32,
+    pub mMaxCount: u32,
+    pub mArea: u32,
+    pub mNearMode: u32,
+    pub mNearObject: u32,
+    pub mParent: u32,
+    pub mAttribute: u32,
+    pub mAttributeMin: u32,
+    pub mAttributeMax: u32,
+    pub mVisibleByPlayer: u32,
+    pub mState: u32,
+    pub mSelectedByPlayer: u32,
+    pub mL64: u32,
+    pub mInAreaCheck: u32,
+    pub mNearCheck: u32,
+    pub mHasAttributeCheck: u32,
+    pub mVisibleByCheck: u32,
+    pub mHasStateCheck: u32,
+    pub mSelectedByCheck: u32,
     pub mIsSelectOnMap: bool,
     pub mIsDynamic: bool,
     pub mIsAttributePercent: bool,
 }
 
 /// `kSMEffectObject`, `kSMEffectNone` (ee_sim scenario::ids).
-pub const EE_SCENARIO_EFFECT_NONE: c_ulong = 0;
-pub const EE_SCENARIO_EFFECT_OBJECT: c_ulong = 1;
+pub const EE_SCENARIO_EFFECT_NONE: u32 = 0;
+pub const EE_SCENARIO_EFFECT_OBJECT: u32 = 1;
 /// `kSMPlayerActionTotal`: Load moves a later player action down by 2, then to Victory (0).
-pub const EE_SCENARIO_PLAYER_ACTION_TOTAL: c_ulong = 12;
+pub const EE_SCENARIO_PLAYER_ACTION_TOTAL: u32 = 12;
 /// `kSMUnitAttributeConstructionComplete`: files before 0.0xcd number the attributes after it 3 lower.
-pub const EE_SCENARIO_ATTRIBUTE_CONSTRUCTION_COMPLETE: c_ulong = 16;
+pub const EE_SCENARIO_ATTRIBUTE_CONSTRUCTION_COMPLETE: u32 = 16;
 /// `(unsigned long)-1` as C++ stores it in memory (all bits set on every data model).
-pub const EE_SCENARIO_NONE: c_ulong = c_ulong::MAX;
+pub const EE_SCENARIO_NONE: u32 = u32::MAX;
 
 /// `EESMEffect::Reset`'s numbers: an object Create effect, 20 s, player 7, the defaults of each action.
 pub fn effect_defaults() -> EeScenarioEffectFields {
@@ -307,13 +305,13 @@ pub fn object_defaults() -> EeScenarioObjectFields {
 
 /// `UIsNone32`: all 32 low bits set.
 #[inline]
-pub fn is_none32(value: c_ulong) -> bool {
+pub fn is_none32(value: u32) -> bool {
     value as u32 == u32::MAX
 }
 
 /// One index's upkeep after entries `old` and `new` swap, or after `old` is deleted (`new` none): the reference to
 /// `old` follows it (to 0 on a delete), one to `new` goes to `old`, and on a delete a later one moves down.
-pub fn renumber(index: &mut c_ulong, old: c_ulong, new: c_ulong) {
+pub fn renumber(index: &mut u32, old: u32, new: u32) {
     let value = *index;
     if value == old {
         *index = if !is_none32(new) { new } else { 0 };
@@ -332,7 +330,7 @@ pub const EE_SCENARIO_RENUMBER_TRIGGERS: u32 = 2;
 
 /// The effect's references of a kind, in the original's order (the object list's entries after these: the C++
 /// passes them to [`renumber`] one by one).
-pub fn effect_renumber(f: &mut EeScenarioEffectFields, kind: u32, old: c_ulong, new: c_ulong) {
+pub fn effect_renumber(f: &mut EeScenarioEffectFields, kind: u32, old: u32, new: u32) {
     match kind {
         EE_SCENARIO_RENUMBER_AREAS => {
             renumber(&mut f.mTaskArea, old, new);
@@ -353,7 +351,7 @@ pub fn effect_renumber(f: &mut EeScenarioEffectFields, kind: u32, old: c_ulong, 
 }
 
 /// The condition's references of a kind (objects: its object index; triggers: its trigger).
-pub fn condition_renumber(f: &mut EeScenarioConditionFields, kind: u32, old: c_ulong, new: c_ulong) {
+pub fn condition_renumber(f: &mut EeScenarioConditionFields, kind: u32, old: u32, new: u32) {
     match kind {
         EE_SCENARIO_RENUMBER_OBJECTS => renumber(&mut f.mObjectIndex, old, new),
         EE_SCENARIO_RENUMBER_TRIGGERS => renumber(&mut f.mTrigger, old, new),
@@ -362,7 +360,7 @@ pub fn condition_renumber(f: &mut EeScenarioConditionFields, kind: u32, old: c_u
 }
 
 /// The object's references of a kind (areas: its area; objects: its parent, then its near object).
-pub fn object_renumber(f: &mut EeScenarioObjectFields, kind: u32, old: c_ulong, new: c_ulong) {
+pub fn object_renumber(f: &mut EeScenarioObjectFields, kind: u32, old: u32, new: u32) {
     match kind {
         EE_SCENARIO_RENUMBER_AREAS => renumber(&mut f.mArea, old, new),
         EE_SCENARIO_RENUMBER_OBJECTS => {
@@ -395,21 +393,21 @@ mod tests {
     #[test]
     fn renumber_follows_a_swap_and_a_delete() {
         let none = EE_SCENARIO_NONE;
-        let mut i: c_ulong = 3;
+        let mut i: u32 = 3;
         renumber(&mut i, 3, 5);
         assert_eq!(i, 5);
         renumber(&mut i, 3, 5);
         assert_eq!(i, 3);
         renumber(&mut i, 3, none);
         assert_eq!(i, 0);
-        let mut j: c_ulong = 7;
+        let mut j: u32 = 7;
         renumber(&mut j, 3, none);
         assert_eq!(j, 6);
         renumber(&mut j, 9, none);
         assert_eq!(j, 6);
         // a none read from a file (32 bits) is none too
-        let mut k: c_ulong = 4;
-        renumber(&mut k, 2, 0xffff_ffff as c_ulong);
+        let mut k: u32 = 4;
+        renumber(&mut k, 2, 0xffff_ffff as u32);
         assert_eq!(k, 3);
         // a swap leaves an unrelated index
         renumber(&mut k, 1, 2);

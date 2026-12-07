@@ -2,8 +2,6 @@
 //! `_pgs_record` and the `EE_SCREENS_GAME_PGS_ADD_SERIES` / `_WINDOW` cases) in Rust over one-statement C++ shims
 //! (UI lane round 9; the shims are `ee_screenscpp_pgs_*` and `_pr_*` in `EEScreens.cpp`).
 
-use core::ffi::c_long;
-
 use crate::screens::game_cpp::Cpp;
 use crate::screens::post_game::{EeScreensPgsHistory, EeScreensPgsRecord};
 
@@ -70,10 +68,10 @@ pub(crate) fn record<C: Cpp + ?Sized>(c: &mut C, index: u32) -> EeScreensPgsReco
 pub(crate) fn add_series<C: Cpp + ?Sized>(c: &mut C, form: usize, record: u32, series: u32) {
     c.pr_series_load(record, series);
     let count = c.pr_series_count();
-    let mut pairs: Vec<c_long> = Vec::with_capacity(2 * count as usize);
+    let mut pairs: Vec<i32> = Vec::with_capacity(2 * count as usize);
     for i in 0..count {
-        pairs.push(c.pr_series_time(i) as c_long);
-        pairs.push(c.pr_series_value(i) as c_long);
+        pairs.push(c.pr_series_time(i) as i32);
+        pairs.push(c.pr_series_value(i) as i32);
     }
     c.pgs_graph_add_series(form, pairs.as_ptr() as usize, count, series, record);
 }

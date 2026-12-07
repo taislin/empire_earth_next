@@ -14,37 +14,34 @@ use crate::tech::calamity_record::{
     read_bool, read_f32, read_long, read_ulong, write_bool, write_f32, write_long, write_ulong, CalamityIo,
     EeCalamityIoFfi, FfiIo,
 };
-use std::os::raw::{c_long, c_ulong};
 
 /// An effect as its owner unit's id (`-1`: none) and its index in the owner's own list (`-1`: not there).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EeAreaEffectSavedRef {
-    pub mOwner: c_ulong,
-    pub mIndex: c_long,
+    pub mOwner: u32,
+    pub mIndex: i32,
 }
 
 impl Default for EeAreaEffectSavedRef {
     fn default() -> Self {
-        EeAreaEffectSavedRef { mOwner: c_ulong::MAX, mIndex: -1 }
+        EeAreaEffectSavedRef { mOwner: u32::MAX, mIndex: -1 }
     }
 }
 
 /// One of a unit's own effects: its location and, for a morale from buildings, its recount flag and count.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeAreaEffectSavedOwn {
     pub mX: f32,
     pub mY: f32,
     pub mIsMorale: bool,
     pub mDirty: bool,
-    pub mCount: c_long,
+    pub mCount: i32,
 }
 
 /// One unit's saved effects.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SavedUnit {
-    pub id: c_ulong,
+    pub id: u32,
     pub own: Vec<EeAreaEffectSavedOwn>,
     pub affecting: Vec<EeAreaEffectSavedRef>,
 }
@@ -57,7 +54,7 @@ pub struct EeAreaEffectRunning {
 }
 
 fn write_refs<H: CalamityIo>(h: &mut H, refs: &[EeAreaEffectSavedRef]) {
-    write_ulong(h, refs.len() as c_ulong);
+    write_ulong(h, refs.len() as u32);
     for r in refs {
         write_ulong(h, r.mOwner);
         write_long(h, r.mIndex);
@@ -66,10 +63,10 @@ fn write_refs<H: CalamityIo>(h: &mut H, refs: &[EeAreaEffectSavedRef]) {
 
 /// `EEAESaveRunningState`'s writes (their results unread, as the C++'s).
 pub fn save<H: CalamityIo>(h: &mut H, r: &EeAreaEffectRunning) {
-    write_ulong(h, r.units.len() as c_ulong);
+    write_ulong(h, r.units.len() as u32);
     for u in &r.units {
         write_ulong(h, u.id);
-        write_ulong(h, u.own.len() as c_ulong);
+        write_ulong(h, u.own.len() as u32);
         for o in &u.own {
             write_f32(h, o.mX);
             write_f32(h, o.mY);
@@ -85,10 +82,10 @@ pub fn save<H: CalamityIo>(h: &mut H, r: &EeAreaEffectRunning) {
 }
 
 /// A count and its refs; a ref whose read failed is kept (as read so far), and the reads stop.
-fn read_refs<H: CalamityIo>(h: &mut H, out: &mut Vec<EeAreaEffectSavedRef>) -> c_long {
-    let mut count: c_ulong = 0;
+fn read_refs<H: CalamityIo>(h: &mut H, out: &mut Vec<EeAreaEffectSavedRef>) -> i32 {
+    let mut count: u32 = 0;
     let mut result = read_ulong(h, &mut count);
-    let mut i: c_ulong = 0;
+    let mut i: u32 = 0;
     while i < count && result == 0 {
         let mut r = EeAreaEffectSavedRef::default();
         result = read_ulong(h, &mut r.mOwner);
@@ -103,19 +100,19 @@ fn read_refs<H: CalamityIo>(h: &mut H, out: &mut Vec<EeAreaEffectSavedRef>) -> c
 
 /// `EEAELoadRunningState`'s reads: the first error stops them (the unit or effect being read is kept as read so
 /// far); the state is put back only when the result is 0.
-pub fn load<H: CalamityIo>(h: &mut H) -> (c_long, EeAreaEffectRunning) {
+pub fn load<H: CalamityIo>(h: &mut H) -> (i32, EeAreaEffectRunning) {
     let mut r = EeAreaEffectRunning::default();
-    let mut count: c_ulong = 0;
+    let mut count: u32 = 0;
     let mut result = read_ulong(h, &mut count);
-    let mut u: c_ulong = 0;
+    let mut u: u32 = 0;
     while u < count && result == 0 {
         let mut unit = SavedUnit::default();
-        let mut own: c_ulong = 0;
+        let mut own: u32 = 0;
         result = read_ulong(h, &mut unit.id);
         if result == 0 {
             result = read_ulong(h, &mut own);
         }
-        let mut i: c_ulong = 0;
+        let mut i: u32 = 0;
         while i < own && result == 0 {
             let mut o = EeAreaEffectSavedOwn::default();
             result = read_f32(h, &mut o.mX);
@@ -150,7 +147,7 @@ pub fn load<H: CalamityIo>(h: &mut H) -> (c_long, EeAreaEffectRunning) {
 
 impl EeAreaEffectRunning {
     /// A unit appended (its effects follow).
-    pub fn add_unit(&mut self, id: c_ulong) {
+    pub fn add_unit(&mut self, id: u32) {
         self.units.push(SavedUnit { id, ..SavedUnit::default() });
     }
     /// One of the last unit's own effects appended (none without a unit).
@@ -173,14 +170,14 @@ impl EeAreaEffectRunning {
     ///
     /// # Safety
     /// `io`'s callback is valid with its context.
-    pub unsafe fn save_to(&self, io: EeCalamityIoFfi) {
+    pub fn save_to(&self, io: EeCalamityIoFfi) {
         save(&mut FfiIo(io), self);
     }
     /// [`load`] over the game's file: the state read, or the read's error.
     ///
     /// # Safety
     /// As [`Self::save_to`].
-    pub unsafe fn load_from(io: EeCalamityIoFfi) -> Result<Self, c_long> {
+    pub fn load_from(io: EeCalamityIoFfi) -> Result<Self, i32> {
         match load(&mut FfiIo(io)) {
             (0, r) => Ok(r),
             (code, _) => Err(code),
@@ -209,7 +206,7 @@ mod tests {
     }
 
     impl CalamityIo for Mem {
-        fn io(&mut self, op: u32, value: *mut c_void) -> c_long {
+        fn io(&mut self, op: u32, value: *mut c_void) -> i32 {
             // SAFETY: the ops' types as the helpers pass them
             unsafe {
                 let size = match op {
@@ -217,10 +214,10 @@ mod tests {
                     _ => 4,
                 };
                 match op {
-                    EE_CALAMITY_IO_WRITE_ULONG => self.bytes.extend((*(value as *const c_ulong) as u32).to_le_bytes()),
-                    EE_CALAMITY_IO_WRITE_LONG => self.bytes.extend((*(value as *const c_long) as i32).to_le_bytes()),
-                    EE_CALAMITY_IO_WRITE_FLOAT => self.bytes.extend((*(value as *const f32)).to_le_bytes()),
-                    EE_CALAMITY_IO_WRITE_BOOL => self.bytes.push(*(value as *const bool) as u8),
+                    EE_CALAMITY_IO_WRITE_ULONG => self.bytes.extend((*value.cast::<u32>()).to_le_bytes()),
+                    EE_CALAMITY_IO_WRITE_LONG => self.bytes.extend((*value.cast::<i32>()).to_le_bytes()),
+                    EE_CALAMITY_IO_WRITE_FLOAT => self.bytes.extend((*value.cast::<f32>()).to_le_bytes()),
+                    EE_CALAMITY_IO_WRITE_BOOL => self.bytes.push(*value.cast::<bool>() as u8),
                     _ => {
                         if self.at + size > self.limit.unwrap_or(self.bytes.len()) {
                             return 5;
@@ -228,10 +225,10 @@ mod tests {
                         let b = &self.bytes[self.at..self.at + size];
                         let word = if size == 4 { u32::from_le_bytes([b[0], b[1], b[2], b[3]]) } else { b[0] as u32 };
                         match op {
-                            EE_CALAMITY_IO_READ_ULONG => *(value as *mut c_ulong) = word as c_ulong,
-                            EE_CALAMITY_IO_READ_LONG => *(value as *mut c_long) = word as i32 as c_long,
-                            EE_CALAMITY_IO_READ_FLOAT => *(value as *mut f32) = f32::from_bits(word),
-                            EE_CALAMITY_IO_READ_BOOL => *(value as *mut bool) = word != 0,
+                            EE_CALAMITY_IO_READ_ULONG => *value.cast::<u32>() = word,
+                            EE_CALAMITY_IO_READ_LONG => *value.cast::<i32>() = word as i32,
+                            EE_CALAMITY_IO_READ_FLOAT => *value.cast::<f32>() = f32::from_bits(word),
+                            EE_CALAMITY_IO_READ_BOOL => *value.cast::<bool>() = word != 0,
                             _ => return 9,
                         }
                         self.at += size;

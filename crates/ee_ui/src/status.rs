@@ -3,14 +3,12 @@
 //! inset by the border, the text centred in its area: [`copy_fill`], [`copy_text`]). The whole object
 //! (`statusobj.rs`) calls them; the rhombi, the texts and every draw are its host's.
 
-use core::ffi::{c_long, c_ulong};
-
 use crate::rect::UiRect;
 
 /// `SetCurrentRangeValue`: the value clamped to `[min, max]` (below `min` first: a reversed range takes `min`) and
 /// the fill rectangle, `fill` with its right edge `left + width * percent` (at least one pixel above 0 %; an empty
 /// range is 0 %). `width` is `GetWidth()`, the control's whole pixels.
-pub fn fill(value: c_long, min: c_long, max: c_long, width: c_ulong, fill: UiRect) -> (c_long, UiRect) {
+pub fn fill(value: i32, min: i32, max: i32, width: u32, fill: UiRect) -> (i32, UiRect) {
     let value = if value < min {
         min
     } else if value > max {
@@ -30,19 +28,19 @@ pub fn fill(value: c_long, min: c_long, max: c_long, width: c_ulong, fill: UiRec
 
 /// `SetLocation`'s rectangles from the moved control rectangle: the fill's (one pixel past the right and bottom
 /// edges, before `SetCurrentRangeValue` sizes it) and the text area (inset by the border).
-pub fn location(rect: UiRect, border: c_ulong) -> (UiRect, UiRect) {
+pub fn location(rect: UiRect, border: u32) -> (UiRect, UiRect) {
     let fill = UiRect::new(rect.left, rect.top, rect.right + 1.0, rect.bottom + 1.0);
     (fill, inset(rect, border))
 }
 
 /// The rectangle inset by `border` on every side (the constructor's and `SetLocation`'s text area).
-pub fn inset(rect: UiRect, border: c_ulong) -> UiRect {
+pub fn inset(rect: UiRect, border: u32) -> UiRect {
     let b = border as f32;
     UiRect::new(rect.left + b, rect.top + b, rect.right - b, rect.bottom - b)
 }
 
 /// `CopyData`'s fill: inset by the border when there is one (`None`: the copy keeps the bar's rectangle).
-pub fn copy_fill(fill: UiRect, border: c_ulong) -> Option<UiRect> {
+pub(crate) fn copy_fill(fill: UiRect, border: u32) -> Option<UiRect> {
     if border == 0 {
         return None;
     }

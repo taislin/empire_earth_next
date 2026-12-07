@@ -6,8 +6,6 @@
 //! op ([`ButtonHost`], `EE_SCREENS_SB_OP_*`) on the button, asked where and as often as the original asked it. The
 //! messages the presses send are one op with their kind (`EE_SCREENS_SB_SEND_*`) and arguments.
 
-use core::ffi::{c_long, c_ulong};
-
 use crate::screens::command_panel::{
     self, command_mode, EeScreensButtonFacts, EeScreensButtonUnit, EE_SCREENS_BUTTON_FANATIC, EE_SCREENS_BUTTON_JIT,
     EE_SCREENS_BUTTON_POWER, EE_SCREENS_BUTTON_PRODUCE, EE_SCREENS_BUTTON_TRADE, EE_SCREENS_BUTTON_UNLOAD,
@@ -357,18 +355,18 @@ pub fn copy_data(host: &mut impl ButtonHost) -> i64 {
     let mut units = Vec::new();
     h.a(EE_SCREENS_SB_OP_SET_SHOW_COUNT, 0);
     let test = if h.o(EE_SCREENS_SB_OP_IS_COMMAND) != 0 {
-        command_panel::command_test(h.o(EE_SCREENS_SB_OP_BUTTON) as c_ulong)
+        command_panel::command_test(h.o(EE_SCREENS_SB_OP_BUTTON) as u32)
     } else {
         let count = h.o(EE_SCREENS_SB_OP_COUNT);
         if count != 0 {
             h.a(EE_SCREENS_SB_OP_COUNT_TEXT, count);
             h.a(EE_SCREENS_SB_OP_SET_SHOW_COUNT, 1);
         }
-        let kind = h.o(EE_SCREENS_SB_OP_NODE_KIND) as c_long;
-        let calamity = h.o(EE_SCREENS_SB_OP_NODE_CALAMITY) as c_ulong;
+        let kind = h.o(EE_SCREENS_SB_OP_NODE_KIND) as i32;
+        let calamity = h.o(EE_SCREENS_SB_OP_NODE_CALAMITY) as u32;
         let is_calamity = command_panel::tech_is_calamity(kind, calamity);
         if is_calamity {
-            facts.calamity_cost = h.a(EE_SCREENS_SB_OP_CALAMITY_CLASS_COST, calamity as i64) as c_long;
+            facts.calamity_cost = h.a(EE_SCREENS_SB_OP_CALAMITY_CLASS_COST, calamity as i64) as i32;
         }
         command_panel::tech_test(is_calamity, facts.calamity_cost)
     };
@@ -376,13 +374,13 @@ pub fn copy_data(host: &mut impl ButtonHost) -> i64 {
         EE_SCREENS_BUTTON_FANATIC | EE_SCREENS_BUTTON_UNLOAD | EE_SCREENS_BUTTON_POWER => {
             let count = h.o(EE_SCREENS_SB_OP_GROUP_COUNT);
             facts.has_group = count >= 0;
-            facts.unload_cost = h.o(EE_SCREENS_SB_OP_UNLOAD_COST) as c_long;
+            facts.unload_cost = h.o(EE_SCREENS_SB_OP_UNLOAD_COST) as i32;
             for i in 0..count.max(0) as u32 as i64 {
                 let mut unit =
                     EeScreensButtonUnit { present: h.a(EE_SCREENS_SB_OP_UNIT, i) != 0, ..Default::default() };
                 if unit.present {
-                    unit.unit_type = h.a(EE_SCREENS_SB_OP_UNIT_TYPE, i) as c_ulong;
-                    unit.power = h.0.op(EE_SCREENS_SB_OP_UNIT_POWER, i, 1, 0) as c_long;
+                    unit.unit_type = h.a(EE_SCREENS_SB_OP_UNIT_TYPE, i) as u32;
+                    unit.power = h.0.op(EE_SCREENS_SB_OP_UNIT_POWER, i, 1, 0) as i32;
                     if test == EE_SCREENS_BUTTON_FANATIC {
                         unit.in_set = h.a(EE_SCREENS_SB_OP_IN_FANATIC_SET, unit.unit_type as i64) != 0;
                         unit.cloaked = h.a(EE_SCREENS_SB_OP_UNIT_CLOAKED, i) != 0;
@@ -398,9 +396,9 @@ pub fn copy_data(host: &mut impl ButtonHost) -> i64 {
             facts.affordable = h.a(EE_SCREENS_SB_OP_CAN_AFFORD_TRADE, button) != 0;
         }
         EE_SCREENS_BUTTON_JIT => {
-            facts.game_resources = h.o(EE_SCREENS_SB_OP_GAME_RESOURCES) as c_long;
+            facts.game_resources = h.o(EE_SCREENS_SB_OP_GAME_RESOURCES) as i32;
             facts.clock = f32::from_bits(h.o(EE_SCREENS_SB_OP_GAME_CLOCK) as u32);
-            facts.jit_delay = h.a(EE_SCREENS_SB_OP_WORLD_LONG, EE_SCREENS_SB_WORLD_JIT_DELAY) as c_ulong;
+            facts.jit_delay = h.a(EE_SCREENS_SB_OP_WORLD_LONG, EE_SCREENS_SB_WORLD_JIT_DELAY) as u32;
         }
         EE_SCREENS_BUTTON_PRODUCE => facts.can_produce = h.o(EE_SCREENS_SB_OP_CAN_PRODUCE_QUIET) != 0,
         _ => {}
@@ -408,8 +406,8 @@ pub fn copy_data(host: &mut impl ButtonHost) -> i64 {
     let available = command_panel::available(test, &facts, &units);
     h.a(EE_SCREENS_SB_OP_SET_AVAILABLE, available as i64);
     let has_object = h.o(EE_SCREENS_SB_OP_HAS_OBJECT) != 0;
-    let button = h.o(EE_SCREENS_SB_OP_BUTTON) as c_ulong;
-    let state = h.o(EE_SCREENS_SB_OP_STATE) as c_ulong;
+    let button = h.o(EE_SCREENS_SB_OP_BUTTON) as u32;
+    let state = h.o(EE_SCREENS_SB_OP_STATE) as u32;
     let bitmaps = h.o(EE_SCREENS_SB_OP_BITMAPS);
     let icon = command_panel::icon(has_object, button, state, bitmaps & 1 != 0, bitmaps & 2 != 0, bitmaps & 4 != 0);
     h.a(EE_SCREENS_SB_OP_ICON, icon as i64);
@@ -578,9 +576,9 @@ impl<H: ButtonHost> Ops<'_, H> {
     }
 }
 
-/// `" (" + name + ")"` after `out` when there is a hot key.
+/// `" (" + name + ")"` after `out` when there is a non-empty hot key name.
 fn hot_key(out: &mut Vec<u8>, name: Option<Vec<u8>>) {
-    if let Some(name) = name {
+    if let Some(name) = name.filter(|n| !n.is_empty()) {
         out.extend_from_slice(b" (");
         out.extend_from_slice(&name);
         out.push(b')');
@@ -615,8 +613,8 @@ pub fn help_string(host: &mut impl ButtonHost) -> bool {
             out.extend_from_slice(format!(" {price} ").as_bytes());
             out.extend_from_slice(&cost);
         } else {
-            out = h.string(command_panel::command_help_string(button as c_ulong) as i64);
-            if command_panel::command_help_priest(button as c_ulong)
+            out = h.string(command_panel::command_help_string(button) as i64);
+            if command_panel::command_help_priest(button)
                 && h.a(EE_SCREENS_SB_OP_GROUP_COUNT, 0) > 0
                 && h.a(EE_SCREENS_SB_OP_UNIT_PRIEST, 0) != 0
             {
@@ -635,14 +633,14 @@ pub fn help_string(host: &mut impl ButtonHost) -> bool {
         let has_class = index > 0 && h.a(EE_SCREENS_SB_OP_CLASS_PRESENT, index) != 0;
         let (named, population) = if has_class {
             let named = h.a(EE_SCREENS_SB_OP_CLASS_UPGRADE_NAMED, index) != 0;
-            (named, h.a(EE_SCREENS_SB_OP_CLASS_POPULATION, index) as c_long)
+            (named, h.a(EE_SCREENS_SB_OP_CLASS_POPULATION, index) as i32)
         } else {
             (false, 0)
         };
-        let kind = h.o(EE_SCREENS_SB_OP_NODE_KIND) as c_long;
-        let calamity_cost = if kind == 5 { h.o(EE_SCREENS_SB_OP_CALAMITY_COST) as c_long } else { 0 };
+        let kind = h.o(EE_SCREENS_SB_OP_NODE_KIND) as i32;
+        let calamity_cost = if kind == 5 { h.o(EE_SCREENS_SB_OP_CALAMITY_COST) as i32 } else { 0 };
         let makes_unit = h.o(EE_SCREENS_SB_OP_NODE_MAKES_UNIT) != 0;
-        let name_id = h.o(EE_SCREENS_SB_OP_NODE_NAME_ID) as c_long;
+        let name_id = h.o(EE_SCREENS_SB_OP_NODE_NAME_ID) as i32;
         let plan = command_panel::tech_help(has_class, named, population, kind, calamity_cost, makes_unit, name_id);
         out = match plan.name {
             1 => h.text(EE_SCREENS_SB_TEXT_UPGRADE_NAME, index).unwrap_or_default(),
@@ -667,7 +665,7 @@ pub fn help_string(host: &mut impl ButtonHost) -> bool {
             let pop = h.string(EE_SCREENS_SB_IDS_POP_COST);
             out.push(b' ');
             out.extend_from_slice(&pop);
-            out.extend_from_slice(format!(": {}", population as c_ulong as i32).as_bytes());
+            out.extend_from_slice(format!(": {}", population as u32 as i32).as_bytes());
         }
         if plan.unit_name {
             let name = h.string(name_id as i64);

@@ -319,7 +319,7 @@ pub fn dock_ship_placement<H: UuHost + ?Sized>(
         let at = me.0.location;
         um_arctan2(point[1] - at[1], point[0] - at[0])
     } else {
-        launch_yaw(&me) + step
+        me.launch_yaw() + step
     };
     let end = yaw + TWO_PI;
     let continent =
@@ -401,16 +401,10 @@ pub fn dock_ship_placement<H: UuHost + ?Sized>(
     } else {
         0.0174 + step + yaw
     };
-    if next != launch_yaw(&me) {
-        // SAFETY: the complex unit's record, live for the call; a plain write of the member, no reference kept
-        unsafe { (*me.0.cx.cast_mut()).mLaunchYaw = next };
+    if next != me.launch_yaw() {
+        h.set_launch_yaw(unit, next);
     }
     found
-}
-
-fn launch_yaw(u: &UuView) -> f32 {
-    // SAFETY: the complex unit's record
-    unsafe { (*u.0.cx).mLaunchYaw }
 }
 
 /// The exit search's test: a valid space tile of the mesh that is no shore tile.

@@ -160,7 +160,6 @@ fn reply_layout(op: i32) -> Option<(bool, &'static [R])> {
 
 /// One value read: a number, or a string's range in the reply (`whole` false: its length was read but not its
 /// bytes, so the original erased the member).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeWonAdminField {
     /// `EE_WON_ADMIN_VALUE`, `EE_WON_ADMIN_END`, `EE_WON_ADMIN_CUT`
@@ -249,7 +248,6 @@ fn account(r: &mut Reader, out: &mut Vec<EeWonAdminField>) -> Result<(), PastEnd
 // ---- the C ABI
 
 /// A member handed over.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeWonAdminValue {
     pub num: i64,

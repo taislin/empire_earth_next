@@ -28,7 +28,6 @@ const GOAL_BUILD_REPAIR: i32 = 4;
 const CITIZEN_FARM_RANGE: f32 = 20.0;
 
 /// A unit as the bodies read it (`ee_units_cz_host`'s `EE_UNITS_CZ_UNIT`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsCzUnit {
     pub obj: u64,

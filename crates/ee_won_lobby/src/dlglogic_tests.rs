@@ -1,7 +1,6 @@
 use super::*;
 use crate::lobbydlg::{
-    ee_won_lobbydlg_call, ee_won_lobbydlg_free, ee_won_lobbydlg_new, slot_name, EeWonLobbyDlg, EeWonLobbyDlgCall,
-    EeWonLobbyDlgKind, EeWonLobbyDlgOp, EeWonLobbyDlgSlot,
+    slot_name, EeWonLobbyDlgCall, EeWonLobbyDlgKind, EeWonLobbyDlgOp, EeWonLobbyDlgSlot, LobbyDlgRef,
 };
 use std::cell::RefCell;
 use std::ffi::CStr;
@@ -202,7 +201,7 @@ fn replay_logic(body: Vec<&'static str>) {
 }
 
 fn replay_dialog(kind: EeWonLobbyDlgKind, body: Vec<&'static str>) {
-    let dlg: *mut EeWonLobbyDlg = ee_won_lobbydlg_new(0xD1A as *mut c_void, kind, Some(dlg_host));
+    let dlg = LobbyDlgRef::new(0xD1A as *mut c_void, kind, Some(dlg_host));
     REPLAY.with(|r| *r.borrow_mut() = Some(Replay { lines: body, at: 0, logic: std::ptr::null(), failed: None }));
     while let Some(line) = next_line() {
         let t: Vec<&str> = line.split(' ').collect();
@@ -215,15 +214,13 @@ fn replay_dialog(kind: EeWonLobbyDlgKind, body: Vec<&'static str>) {
                 } else {
                     n[3]
                 };
-                // SAFETY: the live object
-                let r = ee_won_lobbydlg_call(dlg, call, n[1], n[2], c);
+                let r = dlg.call(call, n[1], n[2], c);
                 let ret = next_line().unwrap_or("-");
                 if ret != format!("ret {r}") {
                     fail(format!("{line}: expected '{ret}', the Rust returned {r}"));
                 }
             }
-            // SAFETY: the live object, not used again
-            "free" => ee_won_lobbydlg_free(dlg),
+            "free" => dlg.free(),
             _ => fail(format!("unexpected line '{line}'")),
         }
         if REPLAY.with(|r| r.borrow().as_ref().unwrap().failed.is_some()) {

@@ -5,7 +5,7 @@
 //! original's vtable slot ([`ee_screens_form_manager_delete`], ee_ui lle_chains.rs `form_manager_delete`).
 #![cfg_attr(test, allow(dead_code))]
 
-use core::ffi::{c_long, c_ulong, c_void};
+use core::ffi::c_void;
 
 use ee_base::ustring::EeUWideStringObj;
 
@@ -51,9 +51,9 @@ pub struct EeScreensCampaignForm {
     pub mScenarioName: EeUWideStringObj,
     pub mFirstScenario: EeUWideStringObj,
     /// (`gDifficultyLevel` as made; the CSSE's SelectDifficultyLevel)
-    pub mDifficultyLevel: c_long,
+    pub mDifficultyLevel: i32,
     /// (0 as made; UpdateChecksum; GetBuiltInCampaign's value must match)
-    pub mChecksum: c_ulong,
+    pub mChecksum: u32,
     /// (cleared when a custom campaign is picked; the learning campaign sets it: the CSSE then lists every scenario)
     pub mAllScenariosOpen: bool,
 }
@@ -69,7 +69,7 @@ pub(crate) fn campaign_new() -> usize {
         mCampaignName: text(),
         mScenarioName: text(),
         mFirstScenario: text(),
-        mDifficultyLevel: crate::gamecpp::global_objects::pref().mComputerPlayerDifficultyLevel,
+        mDifficultyLevel: crate::gamecpp::global_objects::with_pref(|p| p.mComputerPlayerDifficultyLevel),
         mChecksum: 0,
         mAllScenariosOpen: false,
     };
@@ -216,7 +216,7 @@ pub(crate) fn uh_intro_media_prefix() {
         let s = &mut m.mMediaStrings[which];
         let text: Vec<u8> = prefix.iter().chain(s.bytes()).copied().chain([0]).collect();
         // SAFETY: the manager's own string; a C string
-        unsafe { ee_base::ustring::ee_uwstring_assign_text(s.rec, text.as_ptr() as *const core::ffi::c_char) };
+        unsafe { ee_base::ustring::ee_uwstring_assign_text(s.rec, text.as_ptr().cast::<core::ffi::c_char>()) };
     }
 }
 

@@ -15,7 +15,7 @@ struct Fake {
 }
 
 impl ReachWorld for Fake {
-    fn on_grid(&mut self, _from: (c_long, c_long), _to: (c_long, c_long)) -> bool {
+    fn on_grid(&mut self, _from: (i32, i32), _to: (i32, i32)) -> bool {
         self.asked.push("grid");
         self.on_grid
     }
@@ -23,7 +23,7 @@ impl ReachWorld for Fake {
         self.asked.push("from");
         self.unit_continent
     }
-    fn continent_at(&mut self, _x: c_long, _y: c_long) -> u64 {
+    fn continent_at(&mut self, _x: i32, _y: i32) -> u64 {
         self.asked.push("to");
         self.target_continent
     }
@@ -35,16 +35,16 @@ impl ReachWorld for Fake {
         self.asked.push("planet");
         self.planet
     }
-    fn region_of_complex(&mut self, kind: c_long) -> u16 {
+    fn region_of_complex(&mut self, kind: i32) -> u16 {
         assert_eq!(kind, PATH_NON_SPACE);
         self.asked.push("complex region");
         self.complex_region
     }
-    fn region_at(&mut self, _x: c_long, _y: c_long, _kind: c_long) -> u16 {
+    fn region_at(&mut self, _x: i32, _y: i32, _kind: i32) -> u16 {
         self.asked.push("target region");
         self.target_region
     }
-    fn footprint_region(&mut self, _kind: c_long) -> u16 {
+    fn footprint_region(&mut self, _kind: i32) -> u16 {
         self.asked.push("footprint");
         self.footprint
     }

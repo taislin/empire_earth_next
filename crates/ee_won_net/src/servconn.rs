@@ -13,51 +13,46 @@
 //! `set_connect_completion`). The behaviour is `golden_servconn.txt`, recorded over the C++ class.
 
 use std::cell::UnsafeCell;
-use std::ffi::{c_long, c_void};
-use std::ptr::null_mut;
+use std::ffi::c_void;
 
 use ee_base::plat_sys::thread::imp as plat;
 
 use crate::platlock::Held;
+use crate::rc::WonObj;
 use crate::server::{keep_alive_ms, no_op};
 use crate::status::*;
 
-/// What the connection object calls back in the C++. One static table serves every connection. Every object is
-/// passed as its `RefCount*`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct EeWonServerConnHooks {
+/// Host callbacks for [`EeWonServerConn`].
+pub trait ServerConnHost: Send + Sync {
     /// `object->AddRef()`, `->Release()` (an auth context, an op or a completion)
-    pub add_ref: Option<unsafe extern "C" fn(object: *mut c_void)>,
-    pub release: Option<unsafe extern "C" fn(object: *mut c_void)>,
+    fn add_ref(&self, object: WonObj);
+    fn release(&self, object: WonObj);
     /// an op's `GetStatus()`, `IsKilled()`, `Kill(true)`, `SetCompletion(c)`, `RunAsync(t)`, `RunBlock(t)`
-    pub op_status: Option<unsafe extern "C" fn(op: *mut c_void) -> c_long>,
-    pub op_killed: Option<unsafe extern "C" fn(op: *mut c_void) -> bool>,
-    pub op_kill: Option<unsafe extern "C" fn(op: *mut c_void)>,
-    pub op_set_completion: Option<unsafe extern "C" fn(op: *mut c_void, completion: *mut c_void)>,
-    pub op_run_async: Option<unsafe extern "C" fn(op: *mut c_void, timeout: c_long)>,
-    pub op_run_block: Option<unsafe extern "C" fn(op: *mut c_void, timeout: u32)>,
+    fn op_status(&self, op: WonObj) -> Status;
+    fn op_killed(&self, op: WonObj) -> bool;
+    fn op_kill(&self, op: WonObj);
+    fn op_set_completion(&self, op: WonObj, completion: WonObj);
+    fn op_run_async(&self, op: WonObj, timeout: i32);
+    fn op_run_block(&self, op: WonObj, timeout: u32);
     /// `completion->Complete(AsyncOpPtr(op))`
-    pub complete: Option<unsafe extern "C" fn(completion: *mut c_void, op: *mut c_void)>,
+    fn complete(&self, completion: WonObj, op: WonObj);
     /// `new PeerAuthOp(*address, context, type, conn, true)` (the op's reference not yet taken)
-    pub new_peer_auth: Option<
-        unsafe extern "C" fn(conn: *mut c_void, address: *const c_void, context: *mut c_void, auth: i32) -> *mut c_void,
-    >,
+    fn new_peer_auth(&self, conn: WonObj, address: WonObj, context: WonObj, auth: i32) -> WonObj;
     /// `op->SetCompletion(new ParamCompletion(StaticConnectCallback, conn))`
-    pub route_connect: Option<unsafe extern "C" fn(conn: *mut c_void, op: *mut c_void)>,
+    fn route_connect(&self, conn: WonObj, op: WonObj);
     /// `new AsyncOp` with its completion `ParamCompletion(StaticKeepAliveCallback, conn)` (reference not taken)
-    pub new_keep_alive: Option<unsafe extern "C" fn(conn: *mut c_void) -> *mut c_void>,
+    fn new_keep_alive(&self, conn: WonObj) -> WonObj;
     /// `SetRepeatCompletion(new ParamCompletion(StaticMsgCallback, conn))`, then `SetRepeatOp(new RecvMsgOp)`
-    pub start_messages: Option<unsafe extern "C" fn(conn: *mut c_void)>,
+    fn start_messages(&self, conn: WonObj);
     /// `SetRepeatCompletion(NULL)`
-    pub stop_messages: Option<unsafe extern "C" fn(conn: *mut c_void)>,
+    fn stop_messages(&self, conn: WonObj);
     /// `QueueOp(new SendMsgOp(new ByteBuffer(bytes)), -1)`
-    pub queue_message: Option<unsafe extern "C" fn(conn: *mut c_void, bytes: *const u8, length: usize)>,
+    fn queue_message(&self, conn: WonObj, bytes: &[u8]);
     /// the socket's `Close()`, `GetLengthFieldSize()`, and `QueueSocket::CloseHook()`, `QueueSocket::KillHook()`
-    pub close: Option<unsafe extern "C" fn(conn: *mut c_void)>,
-    pub length_field_size: Option<unsafe extern "C" fn(conn: *mut c_void) -> u8>,
-    pub queue_close_hook: Option<unsafe extern "C" fn(conn: *mut c_void)>,
-    pub queue_kill_hook: Option<unsafe extern "C" fn(conn: *mut c_void)>,
+    fn close(&self, conn: WonObj);
+    fn length_field_size(&self, conn: WonObj) -> u8;
+    fn queue_close_hook(&self, conn: WonObj);
+    fn queue_kill_hook(&self, conn: WonObj);
 }
 
 /// `AuthType`'s `AUTH_TYPE_NONE`, the constructor's.
@@ -66,11 +61,11 @@ const AUTH_NONE: i32 = 0;
 const DEFAULT_KEEP_ALIVE: u32 = 300;
 
 struct State {
-    auth_context: usize,
+    auth_context: WonObj,
     auth_type: i32,
-    peer_op: usize,
-    connect_completion: usize,
-    keep_alive_op: usize,
+    peer_op: WonObj,
+    connect_completion: WonObj,
+    keep_alive_op: WonObj,
     keep_alive_period: u32,
 }
 
@@ -84,9 +79,9 @@ enum Slot {
 
 /// `ServerConnection`'s state and steps.
 pub struct EeWonServerConn {
-    /// the C++ `ServerConnection*` the hooks get
-    conn: *mut c_void,
-    hooks: &'static EeWonServerConnHooks,
+    /// the connection's `RefCount*` handle passed to host callbacks
+    conn: WonObj,
+    host: &'static dyn ServerConnHost,
     /// the socket's lock
     lock: *mut plat::PlatMutex,
     state: UnsafeCell<State>,
@@ -98,7 +93,7 @@ unsafe impl Send for EeWonServerConn {}
 /// A reference held for a scope (a C++ local `SmartPtr`): released on drop.
 struct Ref<'a> {
     c: &'a EeWonServerConn,
-    ptr: usize,
+    ptr: WonObj,
 }
 
 impl Drop for Ref<'_> {
@@ -109,17 +104,17 @@ impl Drop for Ref<'_> {
 
 impl EeWonServerConn {
     /// `ServerConnection()`: no auth (`AUTH_TYPE_NONE`), a 300-second keep-alive.
-    pub fn new(conn: *mut c_void, hooks: &'static EeWonServerConnHooks, lock: *mut plat::PlatMutex) -> Self {
+    pub fn new(conn: *mut c_void, host: &'static dyn ServerConnHost, lock: *mut plat::PlatMutex) -> Self {
         EeWonServerConn {
-            conn,
-            hooks,
+            conn: WonObj::of(conn),
+            host,
             lock,
             state: UnsafeCell::new(State {
-                auth_context: 0,
+                auth_context: WonObj::NULL,
                 auth_type: AUTH_NONE,
-                peer_op: 0,
-                connect_completion: 0,
-                keep_alive_op: 0,
+                peer_op: WonObj::NULL,
+                connect_completion: WonObj::NULL,
+                keep_alive_op: WonObj::NULL,
                 keep_alive_period: DEFAULT_KEEP_ALIVE,
             }),
         }
@@ -131,7 +126,7 @@ impl EeWonServerConn {
         unsafe { &mut *self.state.get() }
     }
 
-    fn slot(&self, s: Slot) -> &mut usize {
+    fn slot(&self, s: Slot) -> &mut WonObj {
         let st = self.st();
         match s {
             Slot::AuthContext => &mut st.auth_context,
@@ -141,26 +136,20 @@ impl EeWonServerConn {
         }
     }
 
-    fn add_ref(&self, object: usize) {
-        if object != 0 {
-            if let Some(h) = self.hooks.add_ref {
-                // SAFETY: the hooks' contract: a live C++ object
-                unsafe { h(object as *mut c_void) };
-            }
+    fn add_ref(&self, object: WonObj) {
+        if !object.is_null() {
+            self.host.add_ref(object);
         }
     }
 
-    fn release(&self, object: usize) {
-        if object != 0 {
-            if let Some(h) = self.hooks.release {
-                // SAFETY: as add_ref
-                unsafe { h(object as *mut c_void) };
-            }
+    fn release(&self, object: WonObj) {
+        if !object.is_null() {
+            self.host.release(object);
         }
     }
 
     /// A `SmartPtr` assignment to a slot: the new reference first, then the old one goes.
-    fn assign(&self, s: Slot, object: usize) {
+    fn assign(&self, s: Slot, object: WonObj) {
         self.add_ref(object);
         let old = std::mem::replace(self.slot(s), object);
         self.release(old);
@@ -173,98 +162,70 @@ impl EeWonServerConn {
         Ref { c: self, ptr }
     }
 
-    fn conn_call(&self, hook: Option<unsafe extern "C" fn(*mut c_void)>) {
-        if let Some(h) = hook {
-            // SAFETY: the hooks' contract: the live connection
-            unsafe { h(self.conn) };
-        }
+    fn op_status(&self, op: WonObj) -> Status {
+        self.host.op_status(op)
     }
 
-    fn op_call(&self, hook: Option<unsafe extern "C" fn(*mut c_void)>, op: usize) {
-        if let Some(h) = hook {
-            // SAFETY: the hooks' contract: a live op
-            unsafe { h(op as *mut c_void) };
-        }
+    fn op_set_completion(&self, op: WonObj, completion: WonObj) {
+        self.host.op_set_completion(op, completion);
     }
 
-    fn op_status(&self, op: usize) -> Status {
-        // SAFETY: the hooks' contract
-        self.hooks.op_status.map_or(WS_NONE, |h| unsafe { h(op as *mut c_void) } as Status)
-    }
-
-    fn op_set_completion(&self, op: usize, completion: usize) {
-        if let Some(h) = self.hooks.op_set_completion {
-            // SAFETY: the hooks' contract (the op takes its own reference)
-            unsafe { h(op as *mut c_void, completion as *mut c_void) };
-        }
-    }
-
-    fn op_run_async(&self, op: usize, timeout: c_long) {
-        if let Some(h) = self.hooks.op_run_async {
-            // SAFETY: the hooks' contract
-            unsafe { h(op as *mut c_void, timeout) };
-        }
+    fn op_run_async(&self, op: WonObj, timeout: i32) {
+        self.host.op_run_async(op, timeout);
     }
 
     /// `StartKeepAlive`: the running timer killed and dropped, a new one for the period (none at 0).
     pub fn start_keep_alive(&self) {
         let _held = Held::new(self.lock);
         let timer = *self.slot(Slot::KeepAliveOp);
-        if timer != 0 {
+        if !timer.is_null() {
             // the kill may complete the timer (keep_alive_callback drops it from the slot): read the slot again
-            self.op_call(self.hooks.op_kill, timer);
-            self.assign(Slot::KeepAliveOp, 0);
+            self.host.op_kill(timer);
+            self.assign(Slot::KeepAliveOp, WonObj::NULL);
         }
         if let Some(ms) = keep_alive_ms(self.st().keep_alive_period) {
-            // SAFETY: the hooks' contract
-            let timer = self.hooks.new_keep_alive.map_or(null_mut(), |h| unsafe { h(self.conn) }) as usize;
+            let timer = self.host.new_keep_alive(self.conn);
             self.assign(Slot::KeepAliveOp, timer);
-            self.op_run_async(timer, ms as c_long);
+            self.op_run_async(timer, ms as i32);
         }
     }
 
     /// `SetAuth(context, type)`.
     pub fn set_auth(&self, context: *mut c_void, auth_type: i32) {
         let _held = Held::new(self.lock);
-        self.assign(Slot::AuthContext, context as usize);
+        self.assign(Slot::AuthContext, WonObj::of(context));
         self.st().auth_type = auth_type;
     }
 
     /// `ConnectCallback(op)`: a connect that is not the current one is ignored; the connect completion gets it, and
     /// on success the messages are received (the repeat op) and the keep-alive starts.
-    pub fn connect_callback(&self, op: usize) {
+    pub fn connect_callback(&self, op: WonObj) {
         let mut held = Held::new(self.lock);
         if op != *self.slot(Slot::PeerOp) {
             return;
         }
         let completion = self.copy(Slot::ConnectCompletion);
-        self.assign(Slot::PeerOp, 0);
+        self.assign(Slot::PeerOp, WonObj::NULL);
         held.leave();
         // (a Rust-made completion runs here: opobj.rs)
         // SAFETY: the local reference keeps the completion alive
-        if completion.ptr != 0
-            && !unsafe { crate::opobj::run_rust_completion(completion.ptr as *mut c_void, op as *mut c_void) }
-        {
-            if let Some(h) = self.hooks.complete {
-                // SAFETY: the hooks' contract: a live completion and op
-                unsafe { h(completion.ptr as *mut c_void, op as *mut c_void) };
-            }
+        if !completion.ptr.is_null() && !unsafe { crate::opobj::run_rust_completion(completion.ptr.ptr(), op.ptr()) } {
+            self.host.complete(completion.ptr, op);
         }
         if self.op_status(op) == WS_SUCCESS {
-            self.conn_call(self.hooks.start_messages);
+            self.host.start_messages(self.conn);
             self.start_keep_alive();
         }
     }
 
     /// `KeepAliveCallback(op)`: the current timer, not killed, sends a no-op and starts the next one.
-    pub fn keep_alive_callback(&self, op: usize) {
+    pub fn keep_alive_callback(&self, op: WonObj) {
         let _held = Held::new(self.lock);
         if op != *self.slot(Slot::KeepAliveOp) {
             return;
         }
-        self.assign(Slot::KeepAliveOp, 0);
-        // SAFETY: the hooks' contract
-        if self.hooks.op_killed.is_some_and(|h| unsafe { h(op as *mut c_void) }) {
+        self.assign(Slot::KeepAliveOp, WonObj::NULL);
+        if self.host.op_killed(op) {
             return;
         }
         self.send_no_op();
@@ -273,19 +234,15 @@ impl EeWonServerConn {
 
     /// `SendNoOp`: the no-op message in the socket's length field size, queued.
     pub fn send_no_op(&self) {
-        // SAFETY: the hooks' contract
-        let size = self.hooks.length_field_size.map_or(4, |h| unsafe { h(self.conn) });
+        let size = self.host.length_field_size(self.conn);
         let bytes = no_op(size);
-        if let Some(h) = self.hooks.queue_message {
-            // SAFETY: the hooks' contract; the bytes live for the call
-            unsafe { h(self.conn, bytes.as_ptr(), bytes.len()) };
-        }
+        self.host.queue_message(self.conn, &bytes);
     }
 
     /// `SetConnectCompletion(c)`.
     pub fn set_connect_completion(&self, completion: *mut c_void) {
         let _held = Held::new(self.lock);
-        self.assign(Slot::ConnectCompletion, completion as usize);
+        self.assign(Slot::ConnectCompletion, WonObj::of(completion));
     }
 
     /// `SetKeepAlivePeriod(seconds)`.
@@ -298,69 +255,58 @@ impl EeWonServerConn {
     /// receive's completion dropped, then the queue socket's hook.
     pub fn close_hook(&self) {
         let timer = *self.slot(Slot::KeepAliveOp);
-        if timer != 0 {
-            self.op_call(self.hooks.op_kill, timer);
-            self.assign(Slot::KeepAliveOp, 0);
+        if !timer.is_null() {
+            self.host.op_kill(timer);
+            self.assign(Slot::KeepAliveOp, WonObj::NULL);
         }
         let peer = *self.slot(Slot::PeerOp);
-        if peer != 0 {
+        if !peer.is_null() {
             self.op_set_completion(peer, *self.slot(Slot::ConnectCompletion));
             if self.op_status(peer) == WS_PENDING {
-                self.op_call(self.hooks.op_kill, peer);
+                self.host.op_kill(peer);
             }
-            self.assign(Slot::PeerOp, 0);
+            self.assign(Slot::PeerOp, WonObj::NULL);
         }
-        self.conn_call(self.hooks.stop_messages);
-        self.conn_call(self.hooks.queue_close_hook);
+        self.host.stop_messages(self.conn);
+        self.host.queue_close_hook(self.conn);
     }
 
     /// `KillHook`: the queue socket's hook, then the connect completion and the auth context dropped.
     pub fn kill_hook(&self) {
-        self.conn_call(self.hooks.queue_kill_hook);
-        self.assign(Slot::ConnectCompletion, 0);
-        self.assign(Slot::AuthContext, 0);
+        self.host.queue_kill_hook(self.conn);
+        self.assign(Slot::ConnectCompletion, WonObj::NULL);
+        self.assign(Slot::AuthContext, WonObj::NULL);
     }
 
     /// A new peer authentication op for `address` with the connection's auth, held in the slot.
-    fn new_peer_op(&self, address: *const c_void) -> usize {
+    fn new_peer_op(&self, address: *const c_void) -> WonObj {
         let st = self.st();
         let (context, auth) = (st.auth_context, st.auth_type);
-        // SAFETY: the hooks' contract
-        let op = self
-            .hooks
-            .new_peer_auth
-            .map_or(null_mut(), |h| unsafe { h(self.conn, address, context as *mut c_void, auth) })
-            as usize;
+        let op = self.host.new_peer_auth(self.conn, WonObj::of(address.cast_mut()), context, auth);
         self.assign(Slot::PeerOp, op);
         op
     }
 
     /// `ConnectAsync(address, timeout)`: the socket closed, a new peer authentication run asynchronously; returns it
     /// (borrowed: the connection's reference).
-    pub fn connect_async(&self, address: *const c_void, timeout: c_long) -> *mut c_void {
+    pub fn connect_async(&self, address: *const c_void, timeout: i32) -> *mut c_void {
         let _held = Held::new(self.lock);
-        self.conn_call(self.hooks.close);
+        self.host.close(self.conn);
         let op = self.new_peer_op(address);
-        if let Some(h) = self.hooks.route_connect {
-            // SAFETY: the hooks' contract: the slot's live op
-            unsafe { h(self.conn, op as *mut c_void) };
-        }
+        self.host.route_connect(self.conn, op);
         self.op_run_async(op, timeout);
-        *self.slot(Slot::PeerOp) as *mut c_void
+        self.slot(Slot::PeerOp).ptr()
     }
 
     /// `ConnectBlock(address, timeout)`: the socket closed, a new peer authentication run blocking, then the connect
     /// callback; returns its status.
     pub fn connect_block(&self, address: *const c_void, timeout: u32) -> Status {
         let mut held = Held::new(self.lock);
-        self.conn_call(self.hooks.close);
+        self.host.close(self.conn);
         self.new_peer_op(address);
         let op = self.copy(Slot::PeerOp);
         held.leave();
-        if let Some(h) = self.hooks.op_run_block {
-            // SAFETY: the hooks' contract
-            unsafe { h(op.ptr as *mut c_void, timeout) };
-        }
+        self.host.op_run_block(op.ptr, timeout);
         self.connect_callback(op.ptr);
         self.op_status(op.ptr)
     }
@@ -370,7 +316,7 @@ impl Drop for EeWonServerConn {
     /// The implicit destructor's member order: the timer, the connect completion, the peer op, the auth context.
     fn drop(&mut self) {
         for s in [Slot::KeepAliveOp, Slot::ConnectCompletion, Slot::PeerOp, Slot::AuthContext] {
-            let old = std::mem::replace(self.slot(s), 0);
+            let old = std::mem::replace(self.slot(s), WonObj::NULL);
             self.release(old);
         }
     }
@@ -406,69 +352,6 @@ pub unsafe fn ee_won_servconn_free(c: *mut EeWonServerConn) {
         // SAFETY: the caller's contract
         drop(unsafe { Box::from_raw(c) });
     }
-}
-
-macro_rules! c {
-    ($c:expr) => {
-        // SAFETY: the callers pass a live connection object
-        unsafe { &*$c }
-    };
-}
-
-/// `SetAuth(context, type)`.
-///
-/// # Safety
-/// `c` is a live connection object (so for every `ee_won_servconn_` call); the objects passed are live C++ objects
-/// of the kinds named, or null where the C++ allowed it.
-pub unsafe fn ee_won_servconn_set_auth(c: *const EeWonServerConn, context: *mut c_void, auth_type: i32) {
-    c!(c).set_auth(context, auth_type)
-}
-/// `ConnectCallback(op)`.
-///
-/// # Safety
-/// As `ee_won_servconn_set_auth`.
-pub unsafe fn ee_won_servconn_connect_callback(c: *const EeWonServerConn, op: *mut c_void) {
-    c!(c).connect_callback(op as usize)
-}
-/// `KeepAliveCallback(op)`.
-///
-/// # Safety
-/// As `ee_won_servconn_set_auth`.
-pub unsafe fn ee_won_servconn_keep_alive_callback(c: *const EeWonServerConn, op: *mut c_void) {
-    c!(c).keep_alive_callback(op as usize)
-}
-/// `SetConnectCompletion(c)`.
-///
-/// # Safety
-/// As `ee_won_servconn_set_auth`.
-pub unsafe fn ee_won_servconn_set_connect_completion(c: *const EeWonServerConn, completion: *mut c_void) {
-    c!(c).set_connect_completion(completion)
-}
-/// `CloseHook`.
-///
-/// # Safety
-/// As `ee_won_servconn_set_auth`.
-pub unsafe fn ee_won_servconn_close_hook(c: *const EeWonServerConn) {
-    c!(c).close_hook()
-}
-/// `KillHook`.
-///
-/// # Safety
-/// As `ee_won_servconn_set_auth`.
-pub unsafe fn ee_won_servconn_kill_hook(c: *const EeWonServerConn) {
-    c!(c).kill_hook()
-}
-/// `ConnectAsync(address, timeout)`: the peer authentication op (borrowed). `address` is the C++ `IPAddr*`, handed
-/// to `new_peer_auth` unread.
-///
-/// # Safety
-/// As `ee_won_servconn_set_auth`.
-pub unsafe fn ee_won_servconn_connect_async(
-    c: *const EeWonServerConn,
-    address: *const c_void,
-    timeout: c_long,
-) -> *mut c_void {
-    c!(c).connect_async(address, timeout)
 }
 
 #[cfg(test)]

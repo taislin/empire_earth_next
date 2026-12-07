@@ -67,22 +67,20 @@ fn replay(golden: &'static str) -> Result<usize, String> {
     starts.push(lines.len());
     for w in starts.windows(2) {
         let head: Vec<&str> = lines[w[0]].split(' ').collect();
-        let p = ee_won_lobbypopup_new(0x9090 as *mut c_void, kind_of(head[3].parse().unwrap()), Some(replay_host));
+        let p = LobbyPopupRef::new(0x9090 as *mut c_void, kind_of(head[3].parse().unwrap()), Some(replay_host));
         REPLAY.with(|r| *r.borrow_mut() = Some(Replay { lines: lines[w[0] + 1..w[1]].to_vec(), at: 0, failed: None }));
         while let Some(line) = next_line() {
             let t: Vec<&str> = line.split(' ').collect();
             match t[0] {
                 "call" => {
                     let n: Vec<isize> = t[1..].iter().map(|x| x.parse().unwrap()).collect();
-                    // SAFETY: the live object
-                    let r = ee_won_lobbypopup_call(p, call_of(n[0] as u32), n[1], n[2], n[3]);
+                    let r = p.call(call_of(n[0] as u32), n[1], n[2], n[3]);
                     let ret = next_line().unwrap_or("-");
                     if ret != format!("ret {r}") {
                         fail(format!("{line}: expected '{ret}', the Rust returned {r}"));
                     }
                 }
-                // SAFETY: the live object, freed once
-                "free" => ee_won_lobbypopup_free(p),
+                "free" => p.free(),
                 _ => fail(format!("unexpected line '{line}'")),
             }
             let failed = REPLAY.with(|r| r.borrow().as_ref().unwrap().failed.clone());

@@ -5,43 +5,42 @@ use crate::app::minimap::{diagonal_order, EeAppMiniMap, EeAppMiniMapItem, MiniMa
 use ee_base::math::types::GeTransformation;
 use ee_base::math::types::GeVector;
 use std::collections::BTreeMap;
-use std::os::raw::{c_long, c_ulong};
 
 #[derive(Default)]
 struct Mock {
-    hidden: Vec<(c_long, c_long)>,
-    sight: BTreeMap<(c_long, c_long), TileSight>,
-    items: BTreeMap<(c_long, c_long), Vec<EeAppMiniMapItem>>,
-    asked: Vec<(c_long, c_long)>,
+    hidden: Vec<(i32, i32)>,
+    sight: BTreeMap<(i32, i32), TileSight>,
+    items: BTreeMap<(i32, i32), Vec<EeAppMiniMapItem>>,
+    asked: Vec<(i32, i32)>,
 }
 
 impl MiniMapHost for Mock {
-    fn unit_shown(&mut self, x: c_long, y: c_long) -> bool {
+    fn unit_shown(&mut self, x: i32, y: i32) -> bool {
         !self.hidden.contains(&(x, y))
     }
-    fn tile_sight(&mut self, x: c_long, y: c_long) -> Option<TileSight> {
+    fn tile_sight(&mut self, x: i32, y: i32) -> Option<TileSight> {
         self.asked.push((x, y));
         self.sight.get(&(x, y)).copied()
     }
-    fn tile_items(&mut self, x: c_long, y: c_long, out: &mut Vec<EeAppMiniMapItem>) {
+    fn tile_items(&mut self, x: i32, y: i32, out: &mut Vec<EeAppMiniMapItem>) {
         out.extend(self.items.get(&(x, y)).into_iter().flatten().copied());
     }
-    fn terrain_color(&mut self, _id: c_ulong) -> [f32; 3] {
+    fn terrain_color(&mut self, _id: u32) -> [f32; 3] {
         [0.5, 1.0, 2.0]
     }
-    fn valid_point(&mut self, x: c_ulong, y: c_ulong) -> bool {
+    fn valid_point(&mut self, x: u32, y: u32) -> bool {
         x < 8 && y < 8
     }
-    fn valid_tile(&mut self, x: c_ulong, y: c_ulong) -> bool {
+    fn valid_tile(&mut self, x: u32, y: u32) -> bool {
         x < 7 && y < 7
     }
-    fn texture_set(&mut self, _x: c_ulong, _y: c_ulong) -> c_ulong {
+    fn texture_set(&mut self, _x: u32, _y: u32) -> u32 {
         0
     }
-    fn vertex_color(&mut self, _x: c_ulong, _y: c_ulong) -> [f32; 3] {
+    fn vertex_color(&mut self, _x: u32, _y: u32) -> [f32; 3] {
         [1.0, 0.5, 0.25]
     }
-    fn normal(&mut self, x: c_ulong, _y: c_ulong) -> GeVector {
+    fn normal(&mut self, x: u32, _y: u32) -> GeVector {
         // lit from x 4 on
         GeVector { x: 0.0, y: 0.0, z: if x >= 4 { 1.0 } else { -1.0 } }
     }
@@ -77,7 +76,7 @@ impl Fixture {
     }
 }
 
-fn building(player: u16, color: u16, flag: c_long) -> EeAppMiniMapItem {
+fn building(player: u16, color: u16, flag: i32) -> EeAppMiniMapItem {
     EeAppMiniMapItem { player, color, flag, tile_size: 1, shown: true, ..Default::default() }
 }
 

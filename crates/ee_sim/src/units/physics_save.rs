@@ -10,13 +10,12 @@
 
 use crate::units::player_save::{EeUnitsPlayerSaveFn, EeUnitsPlayerSaveIo, PlayerSaveHost};
 use std::ffi::c_void;
-use std::os::raw::{c_long, c_ulong};
 
 /// `EEPhysics`' plain members (ee/EEPhysics.h), in the class's order.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsPhysicsSaved {
-    pub mCurrentTick: c_ulong,
+    pub mCurrentTick: u32,
     pub mF84: f32,
     pub mTicksPerGameSecond: f32,
     pub mTickSeconds: f32,
@@ -25,22 +24,22 @@ pub struct EeUnitsPhysicsSaved {
     pub mTickTime: f32,
     pub mAreaEffectsClock: f32,
     pub mShiftModeClock: f32,
-    pub mTickTimeMs: c_long,
-    pub mTickStartTime: c_long,
-    pub mPreviousTickStartTime: c_long,
-    pub mTickRandom: c_long,
-    pub mNumTicksDone: c_ulong,
-    pub mTicksToProcess: c_ulong,
-    pub mTickGapSum: c_ulong,
-    pub mTickGapCount: c_ulong,
-    pub mTickWorkSum: c_ulong,
-    pub mTickWorkCount: c_ulong,
+    pub mTickTimeMs: i32,
+    pub mTickStartTime: i32,
+    pub mPreviousTickStartTime: i32,
+    pub mTickRandom: i32,
+    pub mNumTicksDone: u32,
+    pub mTicksToProcess: u32,
+    pub mTickGapSum: u32,
+    pub mTickGapCount: u32,
+    pub mTickWorkSum: u32,
+    pub mTickWorkCount: u32,
     /// untouched by the constructor, its init and Load/Save
-    pub mAutoSaveClock: c_long,
-    pub mGameTime: c_long,
-    pub mLD4: c_long,
-    pub mAveragePhysicsUpdateTime: c_long,
-    pub mAverageTimeBetweenPhysicsTicks: c_long,
+    pub mAutoSaveClock: i32,
+    pub mGameTime: i32,
+    pub mLD4: i32,
+    pub mAveragePhysicsUpdateTime: i32,
+    pub mAverageTimeBetweenPhysicsTicks: i32,
     pub mTimeOfDayRuns: bool,
     pub mGameStarted: bool,
     pub mBE2: bool,
@@ -59,11 +58,11 @@ pub const EE_UNITS_PHYSICS_SAVE_RTS_SAVE: i32 = 102;
 const OK: i32 = 0;
 
 /// `(long)` of a float as the x86 conversion does it (truncation; out of range or NaN: the integer indefinite).
-fn truncate_long(value: f32) -> c_long {
-    if value.is_nan() || value >= -(c_long::MIN as f32) || value < c_long::MIN as f32 {
-        c_long::MIN
+fn truncate_long(value: f32) -> i32 {
+    if value.is_nan() || value >= -(i32::MIN as f32) || value < i32::MIN as f32 {
+        i32::MIN
     } else {
-        value as c_long
+        value as i32
     }
 }
 
@@ -100,7 +99,7 @@ macro_rules! read {
 /// the game clock the game time is its truncation; the two averages go through one carried `unsigned long`.
 fn load(h: &mut impl PlayerSaveHost, r: &Rec, major: u32, minor: u32) -> i32 {
     let old = major == 0 && minor <= 0xce;
-    let mut value: c_ulong = 0;
+    let mut value: u32 = 0;
     let mut result = h.op(EE_UNITS_PHYSICS_SAVE_RTS_LOAD);
     if result != OK {
         return result;
@@ -120,7 +119,7 @@ fn load(h: &mut impl PlayerSaveHost, r: &Rec, major: u32, minor: u32) -> i32 {
     next!(read!(h, r, mTimeOfDayStep, read_float));
     if result == OK {
         result = read!(h, r, mTickTime, read_float);
-        set!(r, mTickTimeMs, ee_base::math::um::lrintf(get!(r, mTickTime)) as c_long);
+        set!(r, mTickTimeMs, ee_base::math::um::lrintf(get!(r, mTickTime)) as i32);
     }
     next!(read!(h, r, mTickStartTime, read_long));
     next!(read!(h, r, mPreviousTickStartTime, read_long));
@@ -136,11 +135,11 @@ fn load(h: &mut impl PlayerSaveHost, r: &Rec, major: u32, minor: u32) -> i32 {
     }
     if result == OK {
         result = h.read_ulong(&mut value);
-        set!(r, mAveragePhysicsUpdateTime, value as c_long);
+        set!(r, mAveragePhysicsUpdateTime, value as i32);
     }
     if result == OK {
         result = h.read_ulong(&mut value);
-        set!(r, mAverageTimeBetweenPhysicsTicks, value as c_long);
+        set!(r, mAverageTimeBetweenPhysicsTicks, value as i32);
     }
     next!(read!(h, r, mTimeOfDayRuns, read_bool));
     next!(read!(h, r, mAreaEffectsClock, read_float));
@@ -184,8 +183,8 @@ fn save(h: &mut impl PlayerSaveHost, r: &Rec) -> i32 {
     next!(h.write_ulong(get!(r, mTickWorkSum)));
     next!(h.write_ulong(get!(r, mTickWorkCount)));
     next!(h.write_float(get!(r, mGameClock)));
-    next!(h.write_ulong(get!(r, mAveragePhysicsUpdateTime) as c_ulong));
-    next!(h.write_ulong(get!(r, mAverageTimeBetweenPhysicsTicks) as c_ulong));
+    next!(h.write_ulong(get!(r, mAveragePhysicsUpdateTime) as u32));
+    next!(h.write_ulong(get!(r, mAverageTimeBetweenPhysicsTicks) as u32));
     next!(h.write_bool(get!(r, mTimeOfDayRuns)));
     next!(h.write_float(get!(r, mAreaEffectsClock)));
     next!(h.write_bool(get!(r, mCivTimerRuns)));
@@ -212,7 +211,7 @@ impl PlayerSaveHost for FfiHost {
 ///
 /// # Safety
 /// `rec` points to the physics' live record; `f` is valid with `ctx` for the call.
-pub unsafe fn ee_units_physics_load(
+pub fn ee_units_physics_load(
     ctx: *mut c_void,
     f: EeUnitsPlayerSaveFn,
     rec: *mut EeUnitsPhysicsSaved,
@@ -226,7 +225,7 @@ pub unsafe fn ee_units_physics_load(
 ///
 /// # Safety
 /// As [`ee_units_physics_load`].
-pub unsafe fn ee_units_physics_save(ctx: *mut c_void, f: EeUnitsPlayerSaveFn, rec: *mut EeUnitsPhysicsSaved) -> i32 {
+pub fn ee_units_physics_save(ctx: *mut c_void, f: EeUnitsPlayerSaveFn, rec: *mut EeUnitsPhysicsSaved) -> i32 {
     save(&mut FfiHost { ctx, f }, &Rec(rec))
 }
 
@@ -357,7 +356,7 @@ mod tests {
     fn the_game_time_truncates_as_x86() {
         assert_eq!(truncate_long(1999.75), 1999);
         assert_eq!(truncate_long(-2.5), -2);
-        assert_eq!(truncate_long(f32::NAN), c_long::MIN);
-        assert_eq!(truncate_long(1e20), c_long::MIN);
+        assert_eq!(truncate_long(f32::NAN), i32::MIN);
+        assert_eq!(truncate_long(1e20), i32::MIN);
     }
 }

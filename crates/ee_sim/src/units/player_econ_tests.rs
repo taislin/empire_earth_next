@@ -49,10 +49,10 @@ impl EconHost for Econ {
     fn class_type(&mut self, class: u64) -> i64 {
         class as i64 * 2
     }
-    fn unit_max_hit_points(&mut self, _: u64) -> c_ulong {
+    fn unit_max_hit_points(&mut self, _: u64) -> u32 {
         200
     }
-    fn unit_technology(&mut self, _: u64) -> c_long {
+    fn unit_technology(&mut self, _: u64) -> i32 {
         7
     }
     fn unit_type(&mut self, unit: u64) -> i64 {
@@ -64,11 +64,11 @@ impl EconHost for Econ {
     fn player_record(&mut self) -> (i32, [i32; 5], i32) {
         (3, [1, 2, 3, 4, 5], 9)
     }
-    fn units(&mut self, what: u32, a: bool, b: bool) -> c_long {
+    fn units(&mut self, what: u32, a: bool, b: bool) -> i32 {
         self.units.push((what, a, b));
         42
     }
-    fn apply_improvement(&mut self, _: c_long, _: c_long, _: bool) {}
+    fn apply_improvement(&mut self, _: i32, _: i32, _: bool) {}
 }
 
 fn with_player(f: impl FnOnce(&mut Player<Host>)) {

@@ -4,7 +4,7 @@
 //! The entries, the shared `GEFont` list and the fonts stay C++ objects; the search sees the list through
 //! [`FontHost`].
 
-use core::ffi::{c_char, c_long, c_ulong};
+use core::ffi::c_char;
 
 /// `UIDbDataFonts`: one font record of the UI database (0x80 bytes on every target).
 #[repr(C)]
@@ -27,21 +27,20 @@ pub struct DbFont {
 const _: () = assert!(core::mem::size_of::<DbFont>() == 128);
 
 /// `kFontStyleBold`, `kFontStyleItalic`, `kFontStyleUnderline`, `kFontStyleShadow`.
-pub const STYLE_BOLD: c_ulong = 1;
-pub const STYLE_ITALIC: c_ulong = 2;
-pub const STYLE_UNDERLINE: c_ulong = 4;
-pub const STYLE_SHADOW: c_ulong = 0x10;
+pub const STYLE_BOLD: u32 = 1;
+pub const STYLE_ITALIC: u32 = 2;
+pub const STYLE_UNDERLINE: u32 = 4;
+pub const STYLE_SHADOW: u32 = 0x10;
 
 /// What `Create` makes of a record: no entry for an empty font name, else its face (by string ID), style, quality
 /// and size.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FontEntry {
     pub present: bool,
-    pub string_id: c_ulong,
-    pub style: c_ulong,
-    pub quality: c_ulong,
-    pub size: c_ulong,
+    pub string_id: u32,
+    pub style: u32,
+    pub quality: u32,
+    pub size: u32,
 }
 
 /// `Create`'s reading of one record: the style bits are 0x08, then shadow, underline, italic, bold (the C++'s
@@ -50,7 +49,7 @@ pub fn entry(record: &DbFont) -> FontEntry {
     if record.font_name[0] == 0 {
         return FontEntry::default();
     }
-    let mut style: c_ulong = 0;
+    let mut style: u32 = 0;
     if record.style08 != 0 {
         style = 8;
     }
@@ -66,21 +65,15 @@ pub fn entry(record: &DbFont) -> FontEntry {
     if record.bold != 0 {
         style |= STYLE_BOLD;
     }
-    FontEntry {
-        present: true,
-        string_id: record.string_id as c_ulong,
-        style,
-        quality: record.quality as c_ulong,
-        size: record.size as c_ulong,
-    }
+    FontEntry { present: true, string_id: record.string_id, style, quality: record.quality, size: record.size }
 }
 
 /// The screen's `LOGPIXELSY` as the game saw it (a DPI-unaware process): fonts are sized in game pixels.
 pub const LOG_PIXELS_Y: i64 = 96;
 
 /// `CreateClosestFont`'s point size for a pixel height: `height * 72 / 96 + 1` (64-bit, truncated).
-pub fn closest_size(pixel_height: c_ulong) -> c_long {
-    ((pixel_height as i64 * 72 / LOG_PIXELS_Y) as c_long).wrapping_add(1)
+pub(crate) fn closest_size(pixel_height: u32) -> i32 {
+    ((pixel_height as i64 * 72 / LOG_PIXELS_Y) as i32).wrapping_add(1)
 }
 
 /// The shared fonts as `FindOrCreateFont` asks about them.
@@ -96,7 +89,7 @@ pub trait FontHost {
 }
 
 /// `FindOrCreateFont`: the first shared font that matches, referenced; else a new one -> its index in the list.
-pub fn find_or_create(h: &mut impl FontHost) -> usize {
+pub(crate) fn find_or_create(h: &mut impl FontHost) -> usize {
     let mut i = 0;
     while i < h.count() {
         if h.matches(i) {

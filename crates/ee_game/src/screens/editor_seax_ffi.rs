@@ -1,12 +1,12 @@
 //! The statements' host for `editor_seax.rs`: `ee_screenscpp_seax` (`Scenario Editor Actions/EESEARust.cpp`).
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong are 32 bits on Windows, 64 on LP64
 
-use core::ffi::{c_long, c_ulong, c_void};
+use core::ffi::c_void;
 
-use ee_sim::world::view::{UnitView, WorldRead};
+use ee_sim::world::view::WorldRead;
 
 use crate::app::game_options::EeAppOptionsFields;
-use crate::gamecpp::records::{cx_fields, g_fields, ghost_fields, pl_rts, uc_fields, un_fields, un_rts};
+use crate::gamecpp::records::{cx_fields, g_fields, ghost_fields, pl_rts, uc_fields, un_rts};
 use crate::screens::editor_actions::{EE_SCREENS_SEU_CONTAINER, EE_SCREENS_SEU_IS_SELECTED, EE_SCREENS_SEU_NEXT_PART};
 use crate::screens::editor_seax::*;
 use crate::screens::editor_whole::{
@@ -85,32 +85,36 @@ unsafe fn record(op: u32, p: usize, i0: impl FnOnce() -> i32) -> Option<isize> {
             MAP_SIZE => (*crate::gamecpp::map::map_rts(crate::gamecpp::map::world_map())).mSize as i32 as isize,
             MAX_PLAYERS => g_fields().mMaxPlayers as i32 as isize,
             SET_MAX_PLAYERS => {
-                g_fields().mMaxPlayers = i0() as c_long;
+                g_fields().mMaxPlayers = i0() as i32;
                 0
             }
             IS_SELECTED | EE_SCREENS_SEAX_COMPLEX_EDITOR_SELECTED => (*un_rts(p)).mIsEditorSelected as isize,
-            NEXT_PART | EE_SCREENS_SEAX_COMPLEX_NEXT => (*cx_fields(p)).mNextPart as isize,
-            CONTAINER => (*cx_fields(p)).mContainer as isize,
-            EE_SCREENS_SEAX_UNIT_PREVIOUS_PART => {
-                (*cx_fields((*un_fields(p)).mComplexUnit as usize)).mPreviousPart as isize
+            NEXT_PART | EE_SCREENS_SEAX_COMPLEX_NEXT => {
+                crate::gamecpp::records::unit_handle_opt((*cx_fields(p)).mNextPart) as isize
             }
+            CONTAINER => crate::gamecpp::records::unit_handle_opt((*cx_fields(p)).mContainer) as isize,
+            EE_SCREENS_SEAX_UNIT_PREVIOUS_PART => crate::gamecpp::records::unit_handle_opt(
+                (*cx_fields(crate::gamecpp::records::complex_of(p))).mPreviousPart,
+            ) as isize,
             #[cfg(not(test))]
             EE_SCREENS_SEAX_GRAPHICS_PAUSED => {
                 use crate::rts::graphics::GraphicsCpp;
                 (*ee_base::shim::ShimFfi.fields(graphics)).mIsPaused as isize
             }
             EE_SCREENS_SEAX_OPTIONS_MAP_SIZE => {
-                (*(p as *mut EeAppOptionsFields)).mMapSize = i0() as c_ulong;
+                (*(p as *mut EeAppOptionsFields)).mMapSize = i0() as u32;
                 0
             }
             EE_SCREENS_SEAX_OPTIONS_EPOCH => {
-                (*(p as *mut EeAppOptionsFields)).mEpochStart = i0() as c_long;
+                (*(p as *mut EeAppOptionsFields)).mEpochStart = i0() as i32;
                 0
             }
             EE_SCREENS_SEAX_PLAYER_OBSERVER => (*pl_rts(p)).mObserverMode as isize,
             EE_SCREENS_SEAX_RTS_UNIT_PLAYER_ID => {
                 let t = WorldRead::begin();
-                UnitView::of(&t, p as u64).and_then(|u| u.player()).map_or(0, |pl| pl.id() as i32 as isize)
+                crate::gamecpp::records::arena_unit_view(&t, p as u64)
+                    .and_then(|u| u.player())
+                    .map_or(0, |pl| pl.id() as i32 as isize)
             }
             EE_SCREENS_SEAX_GHOST_TYPE => (*uc_fields(ghost().mUnitClass as usize)).mUnitType as isize,
             EE_SCREENS_SEAX_GHOST_TILE_X => ghost().mTileX as i32 as isize,
@@ -120,13 +124,15 @@ unsafe fn record(op: u32, p: usize, i0: impl FnOnce() -> i32) -> Option<isize> {
             }
             EE_SCREENS_SEAX_GHOST_ANIMATION => ghost().mAnimation as i32 as isize,
             EE_SCREENS_SEAX_GHOST_CAN_PLACE => ghost().mCanPlace as isize,
-            EE_SCREENS_SEAX_UNIT_COMPLEX => (*un_fields(p)).mComplexUnit as isize,
-            EE_SCREENS_SEAX_COMPLEX_ID | EE_SCREENS_SEAX_UNIT_ID => (*un_rts(p)).mUnitID as i32 as isize,
+            EE_SCREENS_SEAX_UNIT_COMPLEX => crate::gamecpp::records::complex_of(p) as isize,
+            EE_SCREENS_SEAX_COMPLEX_ID | EE_SCREENS_SEAX_UNIT_ID => {
+                crate::gamecpp::records::with_unit(p, |u| u.rts.mUnitID as i32 as isize)
+            }
             EE_SCREENS_SEAX_CLASS_TYPE => (*uc_fields(p)).mUnitType as isize,
             EE_SCREENS_SEAX_CLASS_PITCHES => (*uc_fields(p)).mPitchesWithTerrain as isize,
             EE_SCREENS_SEAX_FACING => (*cx_fields(p)).mFacing as isize,
             EE_SCREENS_SEAX_SET_FACING => {
-                (*cx_fields(p)).mFacing = i0() as c_ulong;
+                (*cx_fields(p)).mFacing = i0() as u32;
                 0
             }
             // the quick save's record (its cast)
@@ -140,11 +146,11 @@ unsafe fn record(op: u32, p: usize, i0: impl FnOnce() -> i32) -> Option<isize> {
             }
             // the closest tile's x, y (the statements' kept longs)
             EE_SCREENS_SEAX_UNIT_SET_TILE_X => {
-                (*un_rts(p)).mTileX = kept_long(0) as c_long;
+                (*un_rts(p)).mTileX = kept_long(0) as i32;
                 0
             }
             EE_SCREENS_SEAX_UNIT_SET_TILE_Y => {
-                (*un_rts(p)).mTileY = kept_long(1) as c_long;
+                (*un_rts(p)).mTileY = kept_long(1) as i32;
                 0
             }
             _ => return None,
@@ -187,7 +193,7 @@ impl SeaxHost for Seax {
                 let rectangle = a.p as *const c_void;
                 // SAFETY: the game's picker, the caller's rectangle
                 let ids = unsafe {
-                    crate::gamecpp::picker::pick_ids(picker, rectangle, true, core::ptr::null_mut(), a.i[0] as c_long)
+                    crate::gamecpp::picker::pick_ids(picker, rectangle, true, core::ptr::null_mut(), a.i[0] as i32)
                 };
                 *SEAX_IDS.lock().unwrap() = ids;
             }
@@ -217,38 +223,29 @@ static SEAX_IDS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ee_sim::world::layout::{with_test_layout, EeWorldLayout};
 
     #[test]
     fn record_statements_read_and_store_the_objects_records() {
-        // one zeroed block: a unit's records at 0x40 (RTSUnit) and 0x100 (EEComplexUnit), a class's at 0x4000
-        let _l = with_test_layout(EeWorldLayout {
-            rts_unit_fields: 0x40,
-            complex_unit_fields: 0x100,
-            unit_class_fields: 0x4000,
-            ..Default::default()
-        });
-        let mut block = vec![0u64; 0x1000];
-        let o = block.as_mut_ptr() as usize;
-        // SAFETY: the block holds every record at its test offset
+        let mut unit = ee_sim::world::unit::Unit::new(true);
+        let u = &mut unit as *mut ee_sim::world::unit::Unit as usize;
+        let mut class = ee_sim::world::UnitClass::new();
+        let c = &mut class as *mut ee_sim::world::UnitClass as usize;
+        // SAFETY: live Unit, UnitClass, and ghost storage
         unsafe {
-            (*uc_fields(o)).mUnitType = 77;
-            (*uc_fields(o)).mPitchesWithTerrain = true;
-            (*un_rts(o)).mUnitID = 0xffff_fffe;
-            assert_eq!(record(EE_SCREENS_SEAX_CLASS_TYPE, o, || 0), Some(77));
-            assert_eq!(record(EE_SCREENS_SEAX_CLASS_PITCHES, o, || 0), Some(1));
-            assert_eq!(record(EE_SCREENS_SEAX_UNIT_ID, o, || 0), Some(-2), "(int32_t) of the id");
-            assert_eq!(record(EE_SCREENS_SEAX_SET_FACING, o, || 5), Some(0));
-            assert_eq!((*cx_fields(o)).mFacing, 5);
-            assert_eq!(record(EE_SCREENS_SEAX_FACING, o, || 0), Some(5));
-            // a ghost: its record after the vtable pointer, its class's tile size
+            (*uc_fields(c)).mUnitType = 77;
+            (*uc_fields(c)).mPitchesWithTerrain = true;
+            (*un_rts(u)).mUnitID = 0xffff_fffe;
+            assert_eq!(record(EE_SCREENS_SEAX_CLASS_TYPE, c, || 0), Some(77));
+            assert_eq!(record(EE_SCREENS_SEAX_CLASS_PITCHES, c, || 0), Some(1));
+            assert_eq!(record(EE_SCREENS_SEAX_UNIT_ID, u, || 0), Some(-2), "(int32_t) of the id");
+            assert_eq!(record(EE_SCREENS_SEAX_SET_FACING, u, || 5), Some(0));
+            assert_eq!((*cx_fields(u)).mFacing, 5);
+            assert_eq!(record(EE_SCREENS_SEAX_FACING, u, || 0), Some(5));
             let mut ghost = vec![0u64; 0x200];
             let gp = ghost.as_mut_ptr() as usize;
             let g = &mut *ghost_fields(gp);
             g.mTileX = -3;
             g.mCanPlace = true;
-            let mut class = vec![0u64; 0x1000];
-            let c = class.as_mut_ptr() as usize;
             (*uc_fields(c)).mTileSize = 4;
             g.mUnitClass = c as *mut _;
             assert_eq!(record(EE_SCREENS_SEAX_GHOST_TILE_X, gp, || 0), Some(-3));

@@ -10,7 +10,6 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
 
 use std::ffi::c_void;
-use std::os::raw::{c_long, c_ulong};
 
 use ee_base::math::types::{Ge2DPoint, Ge3DLine, Ge3DPoint};
 use ee_render::ge::map_raise::{
@@ -77,7 +76,7 @@ fn fields<'a>(m: P) -> &'a mut EeUnitsMapFields {
 // ---- the MAPC scope (was ee/EEAppCapture.h's EEAppMapScope: Enter at its start, Leave at its end)
 
 /// An edit between its scope's hooks: the kind, its six arguments and the tile rectangle the hash reads.
-fn scoped(m: P, kind: u32, args: [c_long; 6], rect: [c_long; 4], edit: impl FnOnce()) {
+fn scoped(m: P, kind: u32, args: [i32; 6], rect: [i32; 4], edit: impl FnOnce()) {
     let outer = crate::app::map_capture::ee_app_capture_map_enter();
     edit();
     let mesh = if m != 0 { super::rast::mesh_of(m) } else { std::ptr::null() };
@@ -87,21 +86,21 @@ fn scoped(m: P, kind: u32, args: [c_long; 6], rect: [c_long; 4], edit: impl FnOn
     };
 }
 
-fn edit(m: P, what: u32, a: [c_long; 6]) {
+fn edit(m: P, what: u32, a: [i32; 6]) {
     ee_gamecpp_map_edit(m as *mut c_void, what, a[0], a[1], a[2], a[3], a[4], a[5]);
 }
 
 /// EEMap::UpdateWater: the four tiles around a vertex re-typed, the vertex's colour set.
-pub fn ee_gamecpp_mx_update_water(map: *mut c_void, x: c_long, y: c_long) {
+pub fn ee_gamecpp_mx_update_water(map: *mut c_void, x: i32, y: i32) {
     let m = map as P;
     let a = [x, y, 0, 0, 0, 0];
     scoped(m, MX_MAPC_UPDATE_WATER, a, [x - 1, x, y - 1, y], || edit(m, MX_EDIT_WATER, a));
 }
 
 /// EEMap::CreateMap: a new map of the size on the base terrain.
-pub fn ee_gamecpp_mx_create_map(map: *mut c_void, width: c_long, height: c_long, players: c_ulong) {
+pub fn ee_gamecpp_mx_create_map(map: *mut c_void, width: i32, height: i32, players: u32) {
     let m = map as P;
-    scoped(m, MX_MAPC_CREATE_MAP, [width, height, players as c_long, 0, 0, 0], [1, 0, 0, 0], || {
+    scoped(m, MX_MAPC_CREATE_MAP, [width, height, players as i32, 0, 0, 0], [1, 0, 0, 0], || {
         ee_gamecpp_map_create_map(map, width, height, players)
     });
 }
@@ -109,12 +108,12 @@ pub fn ee_gamecpp_mx_create_map(map: *mut c_void, width: c_long, height: c_long,
 /// EEMap::PaintTerrainRect: a rectangle painted, its vertices recoloured.
 pub fn ee_gamecpp_mx_paint_rect(
     map: *mut c_void,
-    left: c_long,
-    right: c_long,
-    top: c_long,
-    bottom: c_long,
-    terrain: c_long,
-    cliff: c_long,
+    left: i32,
+    right: i32,
+    top: i32,
+    bottom: i32,
+    terrain: i32,
+    cliff: i32,
 ) {
     let m = map as P;
     let a = [left, right, top, bottom, terrain, cliff];
@@ -122,41 +121,35 @@ pub fn ee_gamecpp_mx_paint_rect(
 }
 
 /// EEMap::PaintTerrain: a tile's terrain and the textures of it and its lower-left neighbours.
-pub fn ee_gamecpp_mx_paint(map: *mut c_void, x: c_long, y: c_long, terrain: c_long) {
+pub fn ee_gamecpp_mx_paint(map: *mut c_void, x: i32, y: i32, terrain: i32) {
     let m = map as P;
     let a = [x, y, terrain, 0, 0, 0];
     scoped(m, MX_MAPC_PAINT_TERRAIN, a, [x - 1, x, y - 1, y], || edit(m, MX_EDIT_PAINT, a));
 }
 
 /// EEMap::UpdateCliffs: the steep tiles of a rectangle made cliffs.
-pub fn ee_gamecpp_mx_update_cliffs(map: *mut c_void, left: c_long, right: c_long, bottom: c_long, top: c_long) {
+pub fn ee_gamecpp_mx_update_cliffs(map: *mut c_void, left: i32, right: i32, bottom: i32, top: i32) {
     let m = map as P;
     let a = [left, right, bottom, top, 0, 0];
     scoped(m, MX_MAPC_UPDATE_CLIFFS, a, [left - 1, right, bottom - 1, top], || edit(m, MX_EDIT_CLIFFS, a));
 }
 
 /// EEMap::RemoveFlatCliffs: the cliffs of a rectangle no longer steep back on the base terrain.
-pub fn ee_gamecpp_mx_remove_flat_cliffs(
-    map: *mut c_void,
-    left: c_ulong,
-    right: c_ulong,
-    bottom: c_ulong,
-    top: c_ulong,
-) {
+pub fn ee_gamecpp_mx_remove_flat_cliffs(map: *mut c_void, left: u32, right: u32, bottom: u32, top: u32) {
     let m = map as P;
-    let (l, r, b, t) = (left as c_long, right as c_long, bottom as c_long, top as c_long);
+    let (l, r, b, t) = (left as i32, right as i32, bottom as i32, top as i32);
     let a = [l, r, b, t, 0, 0];
     scoped(m, MX_MAPC_REMOVE_FLAT_CLIFFS, a, [l - 1, r, b - 1, t], || edit(m, MX_EDIT_FLAT_CLIFFS, a));
 }
 
 /// Whether a cliff terrain index names a cliff table (`GetNumCliffTerrains`, `sCliffTable`).
-fn cliff_valid(index: c_ulong) -> bool {
+fn cliff_valid(index: u32) -> bool {
     index < super::db_media::cliff_count() && super::db_media::cliff_fields(index).is_some()
 }
 
 /// A cliff terrain to switch to: a bad one (a random map script without CliffTexture passes -1) is the first.
-fn cliff_or_first(cliff: c_long, valid: impl FnOnce(c_ulong) -> bool, first: impl FnOnce() -> c_long) -> c_long {
-    if cliff < 0 || !valid(cliff as c_ulong) {
+fn cliff_or_first(cliff: i32, valid: impl FnOnce(u32) -> bool, first: impl FnOnce() -> i32) -> i32 {
+    if cliff < 0 || !valid(cliff as u32) {
         first()
     } else {
         cliff
@@ -166,11 +159,11 @@ fn cliff_or_first(cliff: c_long, valid: impl FnOnce(c_ulong) -> bool, first: imp
 /// EEMap::SetCliffTexture: another cliff terrain, the cliffs re-detected over the whole map. Fixed: the original
 /// indexed the cliff table at [-1] for a script without CliffTexture; as Load does with a bad saved index, it takes
 /// the first cliff terrain.
-pub fn ee_gamecpp_mx_set_cliff_texture(map: *mut c_void, cliff: c_long) {
+pub fn ee_gamecpp_mx_set_cliff_texture(map: *mut c_void, cliff: i32) {
     let m = map as P;
     let cliff = cliff_or_first(cliff, cliff_valid, super::db_media::first_cliff_terrain);
     scoped(m, MX_MAPC_SET_CLIFF_TEXTURE, [cliff, 0, 0, 0, 0, 0], [1, 0, 0, 0], || {
-        fields(m).mU19565C = cliff as c_ulong;
+        fields(m).mU19565C = cliff as u32;
         let size = rts(m).mSize;
         ee_gamecpp_mx_update_cliffs(map, 0, size, 0, size);
     });
@@ -178,17 +171,17 @@ pub fn ee_gamecpp_mx_set_cliff_texture(map: *mut c_void, cliff: c_long) {
 
 /// EEMap::EEMap(): an empty map on the default terrain.
 pub fn ee_gamecpp_mx_construct_empty(map: *mut c_void) {
-    fields(map as P).mU195650 = super::db_media::default_terrain() as c_long as c_ulong;
+    fields(map as P).mU195650 = super::db_media::default_terrain() as i32 as u32;
     ee_gamecpp_map_initialize(map);
 }
 
 /// EEMap::EEMap(width, height, players, terrain): a new map filled with the terrain, on the first cliff terrain.
-pub fn ee_gamecpp_mx_construct(map: *mut c_void, width: c_long, height: c_long, players: c_ulong, terrain: c_long) {
+pub fn ee_gamecpp_mx_construct(map: *mut c_void, width: i32, height: i32, players: u32, terrain: i32) {
     let m = map as P;
     ee_gamecpp_map_initialize(map);
-    fields(m).mU195650 = terrain as c_ulong;
+    fields(m).mU195650 = terrain as u32;
     ee_gamecpp_mx_create_map(map, width, height, players);
-    fields(m).mU19565C = super::db_media::first_cliff_terrain() as c_ulong;
+    fields(m).mU19565C = super::db_media::first_cliff_terrain() as u32;
 }
 
 /// `GETerrainMesh` layout (`lle/GETerrainMesh.h`: single `URust<EeGeTerrainMesh>`).
@@ -211,33 +204,37 @@ unsafe fn terrain_mesh_delete(mesh: *mut c_void) {
     }
 }
 
-/// Allocates and constructs an empty `EEMap` (`new EEMap`).
+fn install_new_map() -> P {
+    crate::sim_world::with_world_mut(|w| w.install_map(Box::new(ee_sim::world::Map::new(0.40824828f32)))) as usize
+}
+
+/// Allocates and constructs an empty `Map` owned by `ee_sim::World`.
 ///
 /// # Safety
 /// Must be called after layout registration.
 pub unsafe fn map_new_empty() -> *mut c_void {
-    let map = Box::into_raw(Box::<ee_sim::world::heads::MapHead>::new_zeroed()).cast::<c_void>();
+    let map = install_new_map() as *mut c_void;
     #[cfg(not(test))]
     crate::rts::map::ee_rts_map_construct(map, 0.40824828f32);
-    (*crate::rts::map::objects_of(map as usize)).mTerrainMesh = terrain_mesh_new().cast();
+    crate::rts::map::map_mut(map as usize).set_terrain_mesh_handle(terrain_mesh_new() as usize);
     ee_gamecpp_mx_construct_empty(map);
     map
 }
 
-/// Allocates and constructs an `EEMap(width, height, players, terrain)`.
+/// Allocates and constructs a `Map(width, height, players, terrain)` owned by `ee_sim::World`.
 ///
 /// # Safety
 /// Must be called after layout registration.
-pub unsafe fn map_new(width: c_long, height: c_long, players: c_ulong, terrain: c_long) -> *mut c_void {
-    let map = Box::into_raw(Box::<ee_sim::world::heads::MapHead>::new_zeroed()).cast::<c_void>();
+pub unsafe fn map_new(width: i32, height: i32, players: u32, terrain: i32) -> *mut c_void {
+    let map = install_new_map() as *mut c_void;
     #[cfg(not(test))]
     crate::rts::map::ee_rts_map_construct(map, 0.40824828f32);
-    (*crate::rts::map::objects_of(map as usize)).mTerrainMesh = terrain_mesh_new().cast();
+    crate::rts::map::map_mut(map as usize).set_terrain_mesh_handle(terrain_mesh_new() as usize);
     ee_gamecpp_mx_construct(map, width, height, players, terrain);
     map
 }
 
-/// Destroys and frees an `EEMap` (`delete (EEMap*)p`).
+/// Destroys and frees the `Map` owned by `ee_sim::World`.
 ///
 /// # Safety
 /// `map` is NULL or came from `map_new`/`map_new_empty` and is not used after.
@@ -248,15 +245,15 @@ pub unsafe fn map_delete(map: *mut c_void) {
     super::map::ee_gamecpp_map_destroy(map);
     #[cfg(not(test))]
     crate::rts::map::ee_rts_map_destruct(map);
-    let mesh = (*crate::rts::map::objects_of(map as usize)).mTerrainMesh.cast::<c_void>();
+    let mesh = crate::rts::map::map_ref(map as usize).terrain_mesh_handle() as *mut c_void;
     terrain_mesh_delete(mesh);
-    drop(Box::from_raw(map as *mut ee_sim::world::heads::MapHead));
+    let _ = crate::sim_world::with_world_mut(|w| w.take_map());
 }
 
 // ---- the sights (TSGT's EESightScope around the call, MAPS after it)
 
 /// EEMap::AddSight (`add`) / RemoveSight: a player's own or shared sight of the tiles within a radius.
-pub extern "C" fn ee_gamecpp_mx_sight(
+pub fn ee_gamecpp_mx_sight(
     map: *mut c_void,
     player: *mut c_void,
     x: f32,
@@ -292,48 +289,38 @@ pub extern "C" fn ee_gamecpp_mx_sight(
     if ee_app_sight_leave(outer) {
         let kind = if add { MX_SIGHT_MAP_ADD } else { MX_SIGHT_MAP_REMOVE };
         let args = [x, y, 0.0, 0.0, radius];
-        ee_gamecpp_map_sight_record(
-            EE_APP_SIGHT_CIRCLE,
-            kind,
-            player as u64,
-            0,
-            -1,
-            -1,
-            shared as c_ulong,
-            args.as_ptr(),
-        );
+        ee_gamecpp_map_sight_record(EE_APP_SIGHT_CIRCLE, kind, player as u64, 0, -1, -1, shared as u32, args.as_ptr());
     }
 }
 
 // ---- the terrain edits' and picks' host (ee_ge map_raise.rs; scenario/RTS 5: was EEMap.cpp's EEMapRaiseOps)
 
-extern "C" fn host_has_tile(map: *mut c_void, x: c_ulong, y: c_ulong) -> bool {
+fn host_has_tile(map: *mut c_void, x: u32, y: u32) -> bool {
     !host_tile(map, x, y).is_null()
 }
 
 /// The tile's height, then each of its units back on the ground (`UpdateTiles` 0x1225fa; `PlaceUnitOnGround`).
-extern "C" fn host_settle_tile(map: *mut c_void, x: c_ulong, y: c_ulong, height: f32) {
-    let tile = host_tile(map, x, y) as usize;
-    let l = ee_sim::world::layout::layout();
-    // SAFETY: the live tile's members and its unit nodes, at the world layout's offsets
-    unsafe {
-        *((tile + l.tile_height as usize) as *mut f32) = height;
-        let mut node = *((tile + l.tile_units as usize) as *const usize);
-        while node != 0 {
-            super::map::ee_gamecpp_map_place_on_ground(
-                *((node + l.unit_node_unit as usize) as *const usize) as *mut c_void,
-            );
-            node = *((node + l.unit_node_next as usize) as *const usize);
-        }
+fn host_settle_tile(map: *mut c_void, x: u32, y: u32, height: f32) {
+    let tile = host_tile(map, x, y) as *mut ee_sim::world::Tile;
+    if tile.is_null() {
+        return;
+    }
+    // SAFETY: live `Tile` owned by `map`; snapshot units before settling so mutations cannot alias.
+    let units: Vec<u64> = unsafe {
+        (*tile).set_height(height);
+        (*tile).units().to_vec()
+    };
+    for unit in units {
+        super::map::ee_gamecpp_map_place_on_ground(core::ptr::with_exposed_provenance_mut::<c_void>(unit as usize));
     }
 }
 
-extern "C" fn host_update_water(map: *mut c_void, x: c_long, y: c_long) {
+fn host_update_water(map: *mut c_void, x: i32, y: i32) {
     ee_gamecpp_mx_update_water(map, x, y);
 }
 
 /// `GetTile(x, y)` (NULL off the map).
-extern "C" fn host_tile(map: *mut c_void, x: c_ulong, y: c_ulong) -> *mut c_void {
+fn host_tile(map: *mut c_void, x: u32, y: u32) -> *mut c_void {
     super::map::map_tile(map as P, x as i64, y as i64) as *mut c_void
 }
 
@@ -350,15 +337,17 @@ fn raise_host(map: *mut c_void) -> EeGeMapHost {
 }
 
 /// RTSMap::GetNumRaisedCorners: the tile's corners at least 0.4 above its lowest one (0 off the map).
-pub extern "C" fn ee_gamecpp_map_raised_corners(map: *mut c_void, x: c_ulong, y: c_ulong) -> c_long {
-    // SAFETY: the live map's host
-    unsafe { ee_ge_map_raised_corners(&raise_host(map), x, y) }
+pub fn ee_gamecpp_map_raised_corners(map: *mut c_void, x: u32, y: u32) -> i32 {
+    // SAFETY: the live map's mesh
+    let mesh = unsafe { &*mesh_of(map as P) };
+    ee_ge_map_raised_corners(mesh, |tx, ty| host_has_tile(map, tx, ty), x, y)
 }
 
 /// RTSMap::IsTileFlat: the tile's corner heights differ by at most 0.7 times the map's scale (false off the map).
-pub extern "C" fn ee_gamecpp_map_tile_flat(map: *mut c_void, x: c_ulong, y: c_ulong) -> bool {
+pub fn ee_gamecpp_map_tile_flat(map: *mut c_void, x: u32, y: u32) -> bool {
     // SAFETY: as above
-    unsafe { ee_ge_map_tile_flat(&raise_host(map), rts(map as P).mF1955F4, x, y) }
+    let mesh = unsafe { &*mesh_of(map as P) };
+    ee_ge_map_tile_flat(mesh, |tx, ty| host_has_tile(map, tx, ty), rts(map as P).mF1955F4, x, y)
 }
 
 /// RTSMap::GetTileOnLine: the tile where the line meets the terrain (or the water surface, if asked, first) and its
@@ -366,12 +355,24 @@ pub extern "C" fn ee_gamecpp_map_tile_flat(map: *mut c_void, x: c_ulong, y: c_ul
 pub fn ee_gamecpp_map_tile_on_line(
     map: *mut c_void,
     line: *const Ge3DLine,
-    x: *mut c_long,
-    y: *mut c_long,
+    x: *mut i32,
+    y: *mut i32,
     water: bool,
 ) -> *mut c_void {
-    // SAFETY: the live map's host, the caller's line and outs
-    unsafe { ee_ge_map_tile_on_line(&raise_host(map), line, x, y, water) }
+    // SAFETY: the live map's mesh, the caller's line and outs
+    unsafe {
+        let (tile, at) = ee_ge_map_tile_on_line(
+            &*mesh_of(map as P),
+            |tx, ty| host_tile(map, tx as u32, ty as u32) as usize,
+            &*line,
+            water,
+        );
+        if let Some((ax, ay)) = at {
+            *x = ax;
+            *y = ay;
+        }
+        tile
+    }
 }
 
 /// RTSMap::GetLocationOnLine: as [`ee_gamecpp_map_tile_on_line`], the hit point stored.
@@ -382,7 +383,18 @@ pub fn ee_gamecpp_map_location_on_line(
     water: bool,
 ) -> *mut c_void {
     // SAFETY: as above
-    unsafe { ee_ge_map_location_on_line(&raise_host(map), line, out, water) }
+    unsafe {
+        let (tile, at) = ee_ge_map_location_on_line(
+            &*mesh_of(map as P),
+            |tx, ty| host_tile(map, tx as u32, ty as u32) as usize,
+            &*line,
+            water,
+        );
+        if let Some(p) = at {
+            *out = p;
+        }
+        tile
+    }
 }
 
 /// RTSMap::Raise: a rectangle raised or smoothed, its edges spread, its normals and shorelines recomputed; the changed
@@ -390,10 +402,10 @@ pub fn ee_gamecpp_map_location_on_line(
 #[allow(clippy::too_many_arguments)]
 pub fn ee_gamecpp_map_raise(
     map: *mut c_void,
-    left: *mut c_long,
-    right: *mut c_long,
-    top: *mut c_long,
-    bottom: *mut c_long,
+    left: *mut i32,
+    right: *mut i32,
+    top: *mut i32,
+    bottom: *mut i32,
     height: f32,
     slope: f32,
     edge_height: f32,
@@ -403,19 +415,18 @@ pub fn ee_gamecpp_map_raise(
     let fields: *mut EeUnitsRtsMapFields = rts(map as P);
     // SAFETY: the live map's host and record, the caller's bounds
     unsafe {
+        let mut bounds = [*left, *right, *top, *bottom];
         ee_ge_map_raise_bounds(
             &raise_host(map),
-            fields,
-            left,
-            right,
-            top,
-            bottom,
+            &mut *fields,
+            &mut bounds,
             height,
             slope,
             edge_height,
             edge_slope,
             raise,
-        )
+        );
+        (*left, *right, *top, *bottom) = (bounds[0], bounds[1], bounds[2], bounds[3]);
     };
 }
 
@@ -431,8 +442,8 @@ fn screen_line(at: *const Ge2DPoint) -> Ge3DLine {
 pub fn ee_gamecpp_mx_pick_tile(
     map: *mut c_void,
     at: *const Ge2DPoint,
-    x: *mut c_long,
-    y: *mut c_long,
+    x: *mut i32,
+    y: *mut i32,
     water: bool,
 ) -> *mut c_void {
     let line = screen_line(at);
@@ -457,22 +468,22 @@ pub fn ee_gamecpp_mx_location_at(
 pub struct EeGamecppMxSaveContext {
     map: P,
     file: P,
-    major: c_ulong,
-    minor: c_ulong,
+    major: u32,
+    minor: u32,
     default: P,
     terrain: P,
 }
 
-fn context(map: P, file: P, major: c_ulong, minor: c_ulong) -> EeGamecppMxSaveContext {
+fn context(map: P, file: P, major: u32, minor: u32) -> EeGamecppMxSaveContext {
     EeGamecppMxSaveContext { map, file, major, minor, default: 0, terrain: 0 }
 }
 
 /// EEMap::Load: the map, its base terrain, characteristics and cliff terrain.
-pub fn ee_gamecpp_mx_load(map: *mut c_void, file: *mut c_void, major: c_ulong, minor: c_ulong) -> c_long {
+pub fn ee_gamecpp_mx_load(map: *mut c_void, file: *mut c_void, major: u32, minor: u32) -> i32 {
     let m = map as P;
     let mut c = context(m, file as P, major, minor);
     // SAFETY: the context and the map's records for the call
-    unsafe {
+    {
         ee_units_map_load(
             ptr(&mut c) as usize as *mut c_void,
             ee_gamecpp_mx_save_op,
@@ -480,18 +491,16 @@ pub fn ee_gamecpp_mx_load(map: *mut c_void, file: *mut c_void, major: c_ulong, m
             fields(m),
             major as u32,
             minor as u32,
-        ) as c_long
+        ) as i32
     }
 }
 
 /// EEMap::Save: the map, its base terrain, characteristics and cliff terrain; the first error.
-pub fn ee_gamecpp_mx_save(map: *mut c_void, file: *mut c_void, major: c_ulong, minor: c_ulong) -> c_long {
+pub fn ee_gamecpp_mx_save(map: *mut c_void, file: *mut c_void, major: u32, minor: u32) -> i32 {
     let m = map as P;
     let mut c = context(m, file as P, major, minor);
     // SAFETY: as ee_gamecpp_mx_load
-    unsafe {
-        ee_units_map_save(ptr(&mut c) as usize as *mut c_void, ee_gamecpp_mx_save_op, rts(m), fields(m)) as c_long
-    }
+    ee_units_map_save(ptr(&mut c) as usize as *mut c_void, ee_gamecpp_mx_save_op, rts(m), fields(m)) as i32
 }
 
 /// `EEMapSaveOperation`: the C++ parts of the maps' Load and Save (the file's primitives, the tiles, the mesh and the
@@ -499,20 +508,15 @@ pub fn ee_gamecpp_mx_save(map: *mut c_void, file: *mut c_void, major: c_ulong, m
 ///
 /// # Safety
 /// `ctx` is a live `EEMapSaveContext`, `io` the call's.
-pub unsafe extern "C" fn ee_gamecpp_mx_save_op(
-    ctx: *mut c_void,
-    op: i32,
-    index: u32,
-    io: *mut EeUnitsPlayerSaveIo,
-) -> i32 {
+pub unsafe fn ee_gamecpp_mx_save_op(ctx: *mut c_void, op: i32, index: u32, io: *mut EeUnitsPlayerSaveIo) -> i32 {
     // SAFETY: the function's contract
     let (c, io) = unsafe { (&mut *(ctx as *mut EeGamecppMxSaveContext), &mut *io) };
     let map = c.map;
     let ee = map;
     let e = ee as *mut c_void;
     let file = c.file as *mut c_void;
-    let x = io.i as u32 as c_long;
-    let y = index as c_long;
+    let x = io.i as u32 as i32;
+    let y = index as i32;
     match op {
         EE_UNITS_MAP_SAVE_CREATE => {
             let r = rts(ee);
@@ -521,12 +525,15 @@ pub unsafe extern "C" fn ee_gamecpp_mx_save_op(
             0
         }
         EE_UNITS_MAP_SAVE_LOAD_TILE => {
-            let tile =
-                if io.b != 0 { super::map::ee_gamecpp_map_load_tile(e, c.major, c.minor, file, x, y) as P } else { 0 };
-            let at = (rts(ee).mSize as i64).wrapping_mul(y as i64).wrapping_add(x as i64);
-            let o = crate::rts::map::objects_of(map);
-            // SAFETY: the map's tile table (`mTiles[at]`, at below mSize * mSize)
-            unsafe { *(*o).mTiles.add(at as usize) = tile as *mut ee_sim::world::unit_fields::EeCxxRtsTile };
+            let idx = if io.b != 0 {
+                let tile = super::map::ee_gamecpp_map_load_tile(e, c.major, c.minor, file, x, y) as usize as u64;
+                // SAFETY: live `Map`
+                unsafe { crate::rts::map::map_ref(map).array_index_of_handle(tile) }
+            } else {
+                None
+            };
+            // SAFETY: live `Map`
+            unsafe { crate::rts::map::map_mut(map).set_grid_slot(x as usize, y as usize, idx) };
             0
         }
         // SAFETY (both): the map's mesh and the open file
@@ -536,25 +543,25 @@ pub unsafe extern "C" fn ee_gamecpp_mx_save_op(
         EE_UNITS_MAP_SAVE_PICK_DEFAULT => ee_gamecpp_map_pick_default(e, &mut c.default, io.b),
         EE_UNITS_MAP_SAVE_VALID => {
             // SAFETY: the map's mesh
-            io.i = unsafe { ee_ge_tm_is_valid(mesh_of(ee), x as c_ulong, y as c_ulong, true) } as i64;
+            io.i = unsafe { ee_ge_tm_is_valid(mesh_of(ee), x as u32, y as u32, true) } as i64;
             0
         }
         EE_UNITS_MAP_SAVE_TERRAIN_TYPE => ee_gamecpp_map_save_terrain_type(e, &mut c.terrain, x, y, io),
         EE_UNITS_MAP_SAVE_SPACE => {
             // SAFETY: the map's mesh
-            io.i = unsafe { ee_ge_tm_is_space_tile(mesh_of(ee), x as c_ulong, y as c_ulong) } as i64;
+            io.i = unsafe { ee_ge_tm_is_space_tile(mesh_of(ee), x as u32, y as u32) } as i64;
             0
         }
-        EE_UNITS_MAP_SAVE_SET_TYPE => ee_gamecpp_map_set_terrain_type(e, x, y, (io.i >> 32) as c_long),
+        EE_UNITS_MAP_SAVE_SET_TYPE => ee_gamecpp_map_set_terrain_type(e, x, y, (io.i >> 32) as i32),
         EE_UNITS_MAP_SAVE_TERRAIN_LOAD => {
-            // SAFETY: the live map's record
-            let mesh = unsafe { (*crate::rts::map::objects_of(ee)).mTerrainMesh };
-            super::db_media::ee_gamecpp_db_terrain_mesh(c.terrain as *mut c_void, mesh.cast(), true);
+            // SAFETY: the live `Map`
+            let mesh = unsafe { crate::rts::map::map_ref(ee).terrain_mesh_handle() as *mut c_void };
+            super::db_media::ee_gamecpp_db_terrain_mesh(c.terrain as *mut c_void, mesh, true);
             0
         }
         EE_UNITS_MAP_SAVE_SET_DEFAULT => ee_gamecpp_map_save_set_default(e, c.default, x, y),
         EE_UNITS_MAP_SAVE_CLIFF_VALID => {
-            io.b = cliff_valid(io.i as c_ulong) as u8;
+            io.b = cliff_valid(io.i as u32) as u8;
             0
         }
         EE_UNITS_MAP_SAVE_FIRST_CLIFF => {
@@ -585,7 +592,7 @@ mod tests {
     fn the_save_context_is_the_cpp_one() {
         use std::mem::{offset_of, size_of};
         assert_eq!(offset_of!(EeGamecppMxSaveContext, major), 2 * size_of::<usize>());
-        assert_eq!(offset_of!(EeGamecppMxSaveContext, default), 2 * size_of::<usize>() + 2 * size_of::<c_ulong>());
-        assert_eq!(size_of::<EeGamecppMxSaveContext>(), 4 * size_of::<usize>() + 2 * size_of::<c_ulong>());
+        assert_eq!(offset_of!(EeGamecppMxSaveContext, default), 2 * size_of::<usize>() + 2 * size_of::<u32>());
+        assert_eq!(size_of::<EeGamecppMxSaveContext>(), 4 * size_of::<usize>() + 2 * size_of::<u32>());
     }
 }

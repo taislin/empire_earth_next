@@ -6,7 +6,7 @@
 //! tour). The textures' stage setters and `Reference` likewise (`tex_*`), and the
 //! terrain mesh's reads (`mesh_*`).
 
-use std::ffi::{c_long, c_ulong, c_void};
+use std::ffi::c_void;
 
 use ee_base::math::types::GeRectangle;
 use ee_render::dx7::draw_ffi::{
@@ -50,7 +50,7 @@ pub(crate) const BLEND_INV_SRC_ALPHA: u32 = GEBlendFactor::kBlendInvSrcAlpha as 
 pub(crate) struct Rast {
     dx7: *mut EeDx7Rasterizer,
     ge: *mut EeGeRasterizer,
-    screen: c_ulong,
+    screen: u32,
 }
 
 /// `GERasterizer`'s members (lle/GERasterizer.h, whose static_assert checks this layout): `URust<EeGeRasterizer>
@@ -77,8 +77,8 @@ fn objects_of(rasterizer: *mut c_void) -> (*mut EeGeRasterizer, *mut EeDx7Raster
 }
 
 /// `gScreenIndex` (a reference to the preferences' `mScreenID`: global_objects.rs).
-pub(crate) fn screen_index() -> c_ulong {
-    super::records::settings().mScreenID as c_ulong
+pub(crate) fn screen_index() -> u32 {
+    super::records::settings().mScreenID as u32
 }
 
 /// `gRasterizer` on `gScreenIndex`.
@@ -87,13 +87,13 @@ pub(crate) fn rast() -> Rast {
 }
 
 /// A `GERasterizer*` (one of `GERasterizer::GetRasterizer`'s) on a screen.
-pub(crate) fn rast_of(rasterizer: *mut c_void, screen: c_ulong) -> Rast {
+pub(crate) fn rast_of(rasterizer: *mut c_void, screen: u32) -> Rast {
     let (ge, dx7) = objects_of(rasterizer);
     Rast { dx7, ge, screen }
 }
 
 /// `gRasterizer` on a screen.
-pub(crate) fn rast_on(screen: c_ulong) -> Rast {
+pub(crate) fn rast_on(screen: u32) -> Rast {
     let (ge, dx7) = rasterizer_objects();
     Rast { dx7, ge, screen }
 }
@@ -114,7 +114,7 @@ impl Rast {
     }
     fn set(self, which: EeDx7RastSet, value: u32) {
         // SAFETY: the live rasterizer, on the graphics thread
-        unsafe { ee_dx7r_set(self.dx7, which, value as c_ulong, self.screen) }
+        unsafe { ee_dx7r_set(self.dx7, which, value as u32, self.screen) }
     }
     fn set_color(self, which: EeDx7RastColor, rgb: &[f32]) {
         let color = EeGeRastColor { red: rgb[0], green: rgb[1], blue: rgb[2] };
@@ -234,9 +234,9 @@ impl Rast {
         unsafe { ee_ge_rast_get(self.ge, EeGeRastVal::IsActivated) != 0 }
     }
     /// `GetScreenCount`.
-    pub(crate) fn screen_count(self) -> c_ulong {
+    pub(crate) fn screen_count(self) -> u32 {
         // SAFETY: the live rasterizer
-        unsafe { ee_ge_rast_get(self.ge, EeGeRastVal::ScreenCount) as c_ulong }
+        unsafe { ee_ge_rast_get(self.ge, EeGeRastVal::ScreenCount) as u32 }
     }
     /// `GetName()`: the rasterizer's name (its C++ `UString`'s bytes).
     pub(crate) fn name(self) -> Vec<u8> {
@@ -257,14 +257,14 @@ impl Rast {
         self.screen_state().is_screen_activated
     }
     /// `GetTotalVideoMemory(screen, out)` -> (the result, the bytes).
-    pub(crate) fn total_video_memory(self) -> (i32, c_ulong) {
-        let mut bytes: c_ulong = 0;
+    pub(crate) fn total_video_memory(self) -> (i32, u32) {
+        let mut bytes: u32 = 0;
         // SAFETY: the live rasterizer; our output
         let r = unsafe { ee_dx7r_video_memory(self.dx7, self.screen, true, &mut bytes) };
         (r, bytes)
     }
     /// `SetScreenID`.
-    pub(crate) fn set_screen_id(self, id: c_ulong) {
+    pub(crate) fn set_screen_id(self, id: u32) {
         // SAFETY: the live rasterizer
         unsafe { ee_ge_rast_set(self.ge, EeGeRastVal::ScreenId, id as isize) }
     }
@@ -283,12 +283,12 @@ impl Rast {
     /// `SetCulling` (every screen's).
     pub(crate) fn set_culling(self, mode: u32) {
         // SAFETY: the live rasterizer
-        unsafe { ee_dx7r_set_culling(self.dx7, mode as c_ulong) }
+        unsafe { ee_dx7r_set_culling(self.dx7, mode as u32) }
     }
     /// `SetBlending`.
     pub(crate) fn set_blending(self, source: u32, destination: u32) {
         // SAFETY: the live rasterizer
-        unsafe { ee_dx7r_set_blending(self.dx7, source as c_ulong, destination as c_ulong, self.screen) }
+        unsafe { ee_dx7r_set_blending(self.dx7, source as u32, destination as u32, self.screen) }
     }
     /// `ClearZBuffer(z, rectangle)`.
     pub(crate) fn clear_z(self, z: f32, rectangle: &GeRectangle) {
@@ -333,7 +333,7 @@ impl Rast {
     pub(crate) fn draw_terrain_highlight(
         self,
         mesh: *const EeGeTerrainMesh,
-        rectangle: &[c_long; 4],
+        rectangle: &[i32; 4],
         color: &[f32; 3],
         opacity: f32,
         orthographic: bool,
@@ -355,7 +355,7 @@ impl Rast {
     pub(crate) fn draw_grid_lines(
         self,
         mesh: *const EeGeTerrainMesh,
-        runs: &[[c_long; 4]],
+        runs: &[[i32; 4]],
         texture: usize,
         width: f32,
         orthographic: bool,
@@ -395,15 +395,15 @@ impl Rast {
     }
     /// `GetLighting(screen)`, `GetZBuffer(screen)`, `GetZCompare(screen)`.
     #[cfg_attr(test, allow(dead_code))]
-    pub(crate) fn lighting(self) -> c_ulong {
+    pub(crate) fn lighting(self) -> u32 {
         self.screen_state().lighting
     }
     #[cfg_attr(test, allow(dead_code))]
-    pub(crate) fn z_buffer(self) -> c_ulong {
+    pub(crate) fn z_buffer(self) -> u32 {
         self.screen_state().z_buffer
     }
     #[cfg_attr(test, allow(dead_code))]
-    pub(crate) fn z_compare(self) -> c_ulong {
+    pub(crate) fn z_compare(self) -> u32 {
         self.screen_state().z_compare
     }
     /// `GetAmbientColor()` (the set colour, not the computed one).
@@ -421,7 +421,7 @@ impl Rast {
     }
     /// `Draw(model, screen, opacity, orthographic)`.
     #[cfg_attr(test, allow(dead_code))]
-    pub(crate) fn draw_model(self, model: usize, opacity: f32, orthographic: bool) -> c_long {
+    pub(crate) fn draw_model(self, model: usize, opacity: f32, orthographic: bool) -> i32 {
         // SAFETY: the live rasterizer and model
         unsafe {
             ee_render::dx7::draw_ffi::ee_dx7r_draw_model(self.dx7, self.screen, model as _, opacity, orthographic)
@@ -429,7 +429,7 @@ impl Rast {
     }
     /// `Draw(bitmap, screen)` of a `GEBitmap*` (its Rust bitmap's, read in place).
     #[cfg_attr(test, allow(dead_code))]
-    pub(crate) fn draw_bitmap(self, bitmap: usize) -> c_long {
+    pub(crate) fn draw_bitmap(self, bitmap: usize) -> i32 {
         // SAFETY: the live rasterizer; a live GEBitmap (or NULL)
         unsafe { ee_render::dx7::draw_ffi::ee_dx7r_draw_bitmap(self.dx7, self.screen, cppobj::counted(bitmap)) }
     }
@@ -444,19 +444,19 @@ impl Rast {
 
 /// `&gViewport`: the game's viewport (its storage is Rust's: global_objects.rs).
 pub(crate) fn game_viewport() -> *mut GeViewport {
-    std::ptr::addr_of_mut!(super::global_objects::gViewport).cast()
+    super::global_objects::gViewport.as_mut_ptr().cast()
 }
 
 /// `&gU4E8F08`: the frame's copy of the game's viewport (the units', the picker's and the command units').
 pub(crate) fn frame_viewport() -> *mut GeViewport {
-    static mut FRAME_VIEWPORT: std::mem::MaybeUninit<GeViewport> = std::mem::MaybeUninit::uninit();
-    static INIT: std::sync::Once = std::sync::Once::new();
-    let ptr = std::ptr::addr_of_mut!(FRAME_VIEWPORT).cast::<GeViewport>();
-    INIT.call_once(|| {
+    static FRAME_VIEWPORT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let addr = *FRAME_VIEWPORT.get_or_init(|| {
+        let ptr = Box::into_raw(Box::new(std::mem::MaybeUninit::<GeViewport>::uninit())).cast::<GeViewport>();
         // SAFETY: one-time initialization before any caller reads FRAME_VIEWPORT.
-        unsafe { ee_render::geval::viewport_ffi::ee_ge_viewport_default(ptr) };
+        ee_render::geval::viewport_ffi::ee_ge_viewport_default(unsafe { &mut *ptr });
+        ptr as usize
     });
-    ptr
+    std::ptr::with_exposed_provenance_mut(addr)
 }
 
 /// `viewport.GetViewRectangle()`.
@@ -476,7 +476,7 @@ pub(crate) fn rear_clipping(viewport: *const GeViewport) -> f32 {
 /// `texture->SetStage<Field>Mode(mode, -1)`.
 pub(crate) fn tex_stage(texture: usize, field: TexStage, mode: i64) {
     // SAFETY: a live GETexture (its Rust object after the reference count)
-    unsafe { ee_ge_tex_set_stage(cppobj::counted::<EeGeTexture>(texture), field, mode as c_ulong) }
+    unsafe { ee_ge_tex_set_stage(cppobj::counted::<EeGeTexture>(texture), field, mode as u32) }
 }
 
 /// `texture->SetStageMipMapBias(bias, -1)`.
@@ -496,7 +496,7 @@ pub(crate) fn tex_reference(texture: usize) {
 /// A map's terrain mesh (`map->mTerrainMesh`'s Rust object).
 pub(crate) fn mesh_of(map: usize) -> *const EeGeTerrainMesh {
     // SAFETY: a live map's record; its GETerrainMesh (no vtable) is the one pointer to its Rust object
-    unsafe { *((*crate::rts::map::objects_of(map)).mTerrainMesh as *const *const EeGeTerrainMesh) }
+    unsafe { *(crate::rts::map::map_ref(map).terrain_mesh_handle() as *const *const EeGeTerrainMesh) }
 }
 
 /// The world's terrain mesh (`gWorld.mMap->mTerrainMesh`).
@@ -517,11 +517,11 @@ pub(crate) fn mesh_visible_rows(mesh: *const EeGeTerrainMesh) -> usize {
 }
 
 /// `GetVisibleTileRow(row)`: its y, first and last x.
-pub(crate) fn mesh_visible_row(mesh: *const EeGeTerrainMesh, row: usize) -> [c_long; 3] {
-    let mut out: [c_long; 3] = [0; 3];
+pub(crate) fn mesh_visible_row(mesh: *const EeGeTerrainMesh, row: usize) -> [i32; 3] {
+    let mut out: [i32; 3] = [0; 3];
     let [y, first, last] = &mut out;
     // SAFETY: a live map's mesh; row is below the count
-    unsafe { ee_ge_tm_visible_row_parts(mesh, row as c_ulong, y, first, last) };
+    unsafe { ee_ge_tm_visible_row_parts(mesh, row as u32, y, first, last) };
     out
 }
 
@@ -536,20 +536,15 @@ pub(crate) fn ustring_bytes(s: *const c_void) -> Vec<u8> {
     if s.is_null() {
         return Vec::new();
     }
-    // SAFETY: a live UString: its record's NUL-terminated buffer (or NULL)
-    let t = unsafe { ee_base::ustring::ee_ustring_text(s as *const ee_base::ustring::EeUString) };
-    if t.is_null() {
-        return Vec::new();
-    }
-    // SAFETY: as above
-    unsafe { std::ffi::CStr::from_ptr(t) }.to_bytes().to_vec()
+    // SAFETY: a live UString record
+    unsafe { (*(s as *const ee_base::ustring::EeUString)).as_bytes().to_vec() }
 }
 
 /// `GEScreen`'s members (lle/GEScreen.h, no vtable): the texture manager, the rasterizer index, `mDX7`.
 #[repr(C)]
 struct GeScreenCxx {
     texture_manager: *mut c_void,
-    rasterizer_index: c_ulong,
+    rasterizer_index: u32,
     dx7: *mut ee_render::dx7::scrobj::EeDx7Screen,
 }
 

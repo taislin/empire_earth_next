@@ -151,10 +151,8 @@ fn the_goal_is_made_at_its_targets_position_and_holds_it() {
     assert_eq!((w.unit(0x200).refs, w.unit(0x200).released), (0, 1));
     destroy(&mut w, empty);
     assert_eq!(w.log.iter().filter(|o| o.0 == EE_COMBAT_G_RELEASE_HEAL_EFFECT).count(), 1);
-    with_goals(|g| {
-        g.heal.remove(&goal);
-        g.heal.remove(&empty);
-    });
+    crate::combat::goal_objects::goal_drop(goal);
+    crate::combat::goal_objects::goal_drop(empty);
 }
 
 #[test]
@@ -176,10 +174,8 @@ fn the_checksum_and_the_location() {
     create_empty(empty);
     assert_eq!(checksum(&mut w, empty), 0);
     assert_eq!(location(&mut w, empty, [1, 2, 3]), [1, 2, 3]);
-    with_goals(|g| {
-        g.heal.remove(&goal);
-        g.heal.remove(&empty);
-    });
+    crate::combat::goal_objects::goal_drop(goal);
+    crate::combat::goal_objects::goal_drop(empty);
 }
 
 #[test]
@@ -220,11 +216,9 @@ fn save_and_load_write_no_base_goal_and_load_the_saved_id() {
     create_empty(failed2);
     assert_eq!(load(&mut w, failed2), 7);
     assert_eq!(heal_of(failed2).target, 0);
-    with_goals(|g| {
-        for k in [goal, loaded, empty, failed, failed2] {
-            g.heal.remove(&k);
-        }
-    });
+    for k in [goal, loaded, empty, failed, failed2] {
+        crate::combat::goal_objects::goal_drop(k);
+    }
 }
 
 #[test]
@@ -249,7 +243,7 @@ fn repair_finds_the_complex_unit_or_answers_three() {
     let before = w.log.len();
     assert_eq!(repair(&mut w, goal), 0);
     assert_eq!(w.log.len(), before);
-    with_goals(|g| g.heal.remove(&goal));
+    crate::combat::goal_objects::goal_drop(goal);
 }
 
 #[test]
@@ -288,7 +282,7 @@ fn the_work_heals_each_full_second_over_the_stores_reads() {
     work(&mut w, goal, healer);
     assert_eq!(heal_of(goal).elapsed, 500);
     assert_eq!(w.log.last().unwrap().0, EE_COMBAT_G_CAPTURE_HEAL_WORK);
-    with_goals(|g| g.heal.remove(&goal));
+    crate::combat::goal_objects::goal_drop(goal);
 }
 
 fn run(op: i32, goal: u64, a: u64, b: u64, w: &mut World, point: &mut [f32; 3]) -> (i64, String) {
@@ -365,7 +359,7 @@ fn the_heal_goal_through_the_dispatch() {
     run(OP_DESTROY, goal, 0, 0, &mut w, &mut p);
     run(OP_DESTROY, copy, 0, 0, &mut w, &mut p);
     assert_eq!(w.unit(0x100).released, 1);
-    assert_eq!(with_goals(|g| (g.heal.contains_key(&goal), g.heal.contains_key(&copy))), (false, false));
+    assert_eq!((has_heal_state(goal), has_heal_state(copy)), (false, false));
 }
 
 #[test]
@@ -387,8 +381,7 @@ fn a_debug_text_without_a_target_and_the_load_kind() {
     ee_combat_heal_set_location(goal, 1.0f32.to_bits(), 0, 0);
     assert_eq!(run(OP_DEBUG_LINE, goal, 0, 0, &mut w, &mut p).1, "loc 1.00,0.00,0.00: auto(0)");
     let mut out = EeCombatHealGoal::default();
-    // SAFETY: a valid record
-    unsafe { ee_combat_heal_get(goal, &mut out) };
+    ee_combat_heal_get(goal, &mut out);
     assert_eq!(out.location[0], 1.0f32.to_bits());
-    with_goals(|g| g.heal.remove(&goal));
+    crate::combat::goal_objects::goal_drop(goal);
 }

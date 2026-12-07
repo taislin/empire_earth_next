@@ -11,14 +11,13 @@
 //! Determinism (RUST_PLAN 2.1): the amounts are the original's `f32` expressions, `UMCeil` and `UMFloatToLong` over
 //! `lrintf`; the visible-site test is `GE3DPoint::DistanceToSquared` (ee_ge's).
 
-use std::collections::BTreeMap;
-use std::sync::Mutex;
-
 use ee_base::math::types::Ge3DPoint;
 
+use crate::units::goal_obj::{with_goals, with_goals_mut};
 use crate::units::load::{um_ceil, um_floor};
 use crate::units::physics::lrintf;
 use crate::units::rust_goal::{base_condition, hex8, EeUnitsBuildUnit, EeUnitsGoalIo, GoalHost, Held};
+use crate::world::goal::GoalKind;
 
 /// `kGoalBuildRepair`
 pub const GOAL_BUILD_REPAIR: u8 = 4;
@@ -67,7 +66,7 @@ pub fn save_has_live_state(major: u32, minor: u32) -> bool {
 
 /// One build/repair goal's state.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Build {
+pub struct Build {
     location: [f32; 3],
     center: [f32; 3],
     player: u64,
@@ -112,11 +111,11 @@ impl Build {
     }
 }
 
-static BUILDS: Mutex<BTreeMap<u64, Build>> = Mutex::new(BTreeMap::new());
-
 fn get(goal: u64) -> Build {
-    let goals = BUILDS.lock().unwrap_or_else(|e| e.into_inner());
-    goals.get(&goal).copied().unwrap_or_else(Build::empty)
+    with_goals(|g| match g.kind_state(goal) {
+        Some(GoalKind::Build(b)) => *b,
+        _ => Build::empty(),
+    })
 }
 
 /// `GetBuildTargetType()` and `GetBuildTargetClass()` (its handle) of a build/repair goal (zeros for another goal)
@@ -127,13 +126,11 @@ pub(crate) fn target_type_and_class(goal: u64) -> (i32, u64) {
 }
 
 fn put(goal: u64, state: Build) {
-    let mut goals = BUILDS.lock().unwrap_or_else(|e| e.into_inner());
-    goals.insert(goal, state);
+    with_goals_mut(|g| g.set_kind_state(goal, GoalKind::Build(state)));
 }
 
 fn forget(goal: u64) {
-    let mut goals = BUILDS.lock().unwrap_or_else(|e| e.into_inner());
-    goals.remove(&goal);
+    with_goals_mut(|g| g.clear_kind_state(goal));
 }
 
 /// The world calls of the build/repair goal (the FFI adapter; the tests' mock).

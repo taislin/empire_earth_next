@@ -8,7 +8,7 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
 
 use std::collections::BTreeSet;
-use std::ffi::{c_long, c_ulong, c_void};
+use std::ffi::c_void;
 
 use ee_base::error::checksum::EeErrorChecksum;
 use ee_sim::tech::capture_rec::{capture_node, capture_tree};
@@ -22,8 +22,8 @@ use crate::tech_tree::objects as ob;
 use ee_sim::tech::nodes::{EeTechNodeOp, EeTechTreeOp};
 
 /// `kTechEpochPrehistoric`, `kTechNone` (static_assert'd in EETechTreeEpoch.cpp): SumCosts walks the ids between.
-const TC_FIRST_ID: c_long = 0;
-const TC_NONE: c_long = 100000;
+const TC_FIRST_ID: i32 = 0;
+const TC_NONE: i32 = 100000;
 
 /// The tree's bytes (EETechCaptureTree): its player index and epochs.
 fn tree_bytes(r: &mut TbRecord, tree: P) {
@@ -40,7 +40,7 @@ fn node_bytes(r: &mut TbRecord, node: P) {
             &*node_fields(node),
             node_data(node).as_ref(),
             tree_fields(tree).as_ref(),
-            ee_tech_epoch_count() as c_long,
+            ee_tech_epoch_count() as i32,
         )
     };
     r.bytes(&bytes);
@@ -49,20 +49,20 @@ fn node_bytes(r: &mut TbRecord, node: P) {
 /// Whether GetCost and SumCosts index gUnitClassTable and the upgrades in range for the node (the sweep calls them on
 /// every node; the game only on the ones it offers).
 fn node_indexes_safe(node: P) -> bool {
-    let count = ob::class_count() as c_ulong;
-    if ob::unit_class(node, 0) as i64 as c_ulong >= count {
+    let count = ob::class_count() as u32;
+    if ob::unit_class(node, 0) as i64 as u32 >= count {
         return false;
     }
     let d = data_of(node);
-    !d.mMakesUnit || (d.mUnitClass as c_ulong) < count
+    !d.mMakesUnit || (d.mUnitClass as u32) < count
 }
 
 /// Whether SumCosts can walk from the id without meeting a missing node (it dereferences every id in 0..99999).
-fn sum_costs_safe(tree: P, id: c_long, visiting: &mut BTreeSet<c_long>) -> bool {
+fn sum_costs_safe(tree: P, id: i32, visiting: &mut BTreeSet<i32>) -> bool {
     if !(TC_FIRST_ID..TC_NONE).contains(&id) {
         return true;
     }
-    let node = ob::get(tree, id as c_long);
+    let node = ob::get(tree, id as i32);
     if node == 0 {
         return false;
     }
@@ -80,7 +80,7 @@ fn sum_costs_safe(tree: P, id: c_long, visiting: &mut BTreeSet<c_long>) -> bool 
         && sum_costs_safe(tree, d.mPrerequisite4, visiting);
     let class_index = ob::unit_class(node, 0) as i64;
     if safe && ob::class_at(class_index) != 0 {
-        safe = sum_costs_safe(tree, ob::class_technology(class_index) as c_long, visiting);
+        safe = sum_costs_safe(tree, ob::class_technology(class_index) as i32, visiting);
     }
     visiting.remove(&id);
     safe
@@ -88,7 +88,7 @@ fn sum_costs_safe(tree: P, id: c_long, visiting: &mut BTreeSet<c_long>) -> bool 
 
 /// TSWP (EETechCaptureSweep): per player (1 on) its tree's head record, then one record per node and epoch.
 pub fn ee_gamecpp_tech_capture_sweep() {
-    let players = ob::world_players() as c_ulong;
+    let players = ob::world_players() as u32;
     for p in 1..players {
         let player = ob::world_player(p as i64);
         if player == 0 || ob::player_tree(player) == 0 {
@@ -111,7 +111,7 @@ pub fn ee_gamecpp_tech_capture_sweep() {
         head.u32(checksum.total());
         head.commit(b"TSWP");
         for &id in ids.iter() {
-            let node = ob::get(tree, id as c_long);
+            let node = ob::get(tree, id as i32);
             if node == 0 {
                 continue;
             }
@@ -128,21 +128,17 @@ pub fn ee_gamecpp_tech_capture_sweep() {
             if safe {
                 for resource in 0..7i64 {
                     for scale in [1.0f32, 0.75, 1.5] {
-                        r.i32(ob::ee_gamecpp_tech_obj_cost(
-                            node as *mut c_void,
-                            resource as c_long,
-                            class as c_long,
-                            scale,
-                        ) as i32);
+                        r.i32(ob::ee_gamecpp_tech_obj_cost(node as *mut c_void, resource as i32, class as i32, scale)
+                            as i32);
                     }
                 }
             }
             let mut visiting = BTreeSet::new();
             if sum_costs_safe(tree, id, &mut visiting) {
-                let mut costs: [c_long; 7] = [0; 7];
+                let mut costs: [i32; 7] = [0; 7];
                 // SAFETY: the tree and seven costs
                 unsafe {
-                    ee_gamecpp_tech_sum_costs_captured(tree as *mut c_void, id, class as c_long, costs.as_mut_ptr())
+                    ee_gamecpp_tech_sum_costs_captured(tree as *mut c_void, id, class as i32, costs.as_mut_ptr())
                 };
                 r.u32(1);
                 for c in costs {
@@ -179,7 +175,7 @@ pub(crate) fn tree_nodes_record(player: P) -> Vec<u8> {
     let ids = crate::tech_tree::host::node_ids(tree);
     r.u32(ids.len() as u32);
     for id in ids {
-        let node = ob::get(tree, id as c_long);
+        let node = ob::get(tree, id as i32);
         r.i32(id as i32);
         if node == 0 {
             r.u32(0);
@@ -206,17 +202,7 @@ pub(crate) fn upgrade_record(u: P) -> Vec<u8> {
     if u == 0 {
         return 0u32.to_le_bytes().to_vec();
     }
-    use std::mem::offset_of;
-    type F = ee_sim::world::stats_fields::EeUnitsUnitClassUpgradeFields;
-    let first = u + ee_sim::world::layout::layout().stats_fields as usize;
-    // SAFETY: the upgrade's record from mAreaEffectScale (its first member) up to mIsInitialized
-    let mut bytes = unsafe { std::slice::from_raw_parts(first as *const u8, offset_of!(F, mIsInitialized)) }.to_vec();
-    for at in [offset_of!(F, mMediaCount), offset_of!(F, mButtonLoadCount)] {
-        bytes[at..at + std::mem::size_of::<c_long>()].fill(0);
-    }
-    let mut out = (bytes.len() as u32).to_le_bytes().to_vec();
-    out.extend_from_slice(&bytes);
-    out
+    ee_sim::scenario::event::upgrade_bytes(crate::gamecpp::records::stats(u))
 }
 
 /// The player's record (EVAT, CVAP): the fields the effects change (population bonus, tribute fee, mBB44); -1 for no

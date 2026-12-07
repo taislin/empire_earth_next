@@ -163,21 +163,21 @@ fn long32(v: i64) -> i64 {
 fn show(f: &mut Form, o: &Options, lobby: &Options, server: bool, ready: bool, rules: (u64, i64), selectable: &[bool]) {
     let checks = [214u32, 216, 215, 217, 218, 219];
     let view = EeScreensLobbyOptionsView {
-        load_type: o.load as c_long,
-        lobby_load_type: lobby.load as c_long,
+        load_type: o.load as i32,
+        lobby_load_type: lobby.load as i32,
         server,
         host_ready: ready,
         lobby_multiplayer: lobby.mp,
         options_multiplayer: o.mp,
         type_selected: f.sel[&175] != -1,
-        type_selection: f.sel[&175] as c_ulong,
+        type_selection: f.sel[&175] as u32,
         map_found: o.map.starts_with('M'),
         map_line: if o.map.starts_with('M') { o.map[1..].parse().unwrap() } else { 77 },
         epoch_selected: f.sel[&183] != -1,
-        unit_limit: o.limit as c_long,
-        unit_minimum: rules.0 as c_ulong,
-        unit_step: rules.1 as c_long,
-        wonders: o.wonders as c_ulong,
+        unit_limit: o.limit as i32,
+        unit_minimum: rules.0 as u32,
+        unit_step: rules.1 as i32,
+        wonders: o.wonders as u32,
         flags: o.flags,
         checked: checks.map(|i| f.on[&i]),
     };
@@ -234,7 +234,7 @@ fn show(f: &mut Form, o: &Options, lobby: &Options, server: bool, ready: bool, r
     let w = if p.wonders_number { long32(o.wonders as i64).to_string() } else { "S30280".to_string() };
     f.text(201, &w);
     f.modes2(e, 189, 201);
-    f.select(205, variant_line(selectable, o.variant as c_ulong) as i64);
+    f.select(205, variant_line(selectable, o.variant as u32) as i64);
     f.text(221, &format!("S{}", 400 + o.variant));
     f.modes2(e, 205, 221);
     f.select(207, o.difficulty as i64);
@@ -280,7 +280,7 @@ fn display(f: &mut Form, id: u32) {
 const START_IDS: [u32; 7] = [10058, 10009, 10063, 10016, 30411, 10041, 10052];
 
 fn run_case(lines: &[&str]) -> Option<Vec<String>> {
-    let wide = core::mem::size_of::<c_long>() == 8;
+    let wide = core::mem::size_of::<i32>() == 8;
     let head: Vec<&str> = lines[0].split(' ').collect();
     let op: u32 = head[3].parse().unwrap();
     let server = head[5] == "1";
@@ -324,11 +324,11 @@ fn run_case(lines: &[&str]) -> Option<Vec<String>> {
         for (s, v) in t[9..25].iter().enumerate() {
             let n: Vec<u64> = v.split('.').map(|x| x.parse().unwrap()).collect();
             slots[s] = EeScreensLobbyStartSlot {
-                kind: n[0] as c_ulong,
-                color: n[1] as c_ulong,
-                team: n[2] as c_ulong,
+                kind: n[0] as u32,
+                color: n[1] as u32,
+                team: n[2] as u32,
                 ready: n[3] == 1,
-                transfer: n[4] as c_ulong,
+                transfer: n[4] as u32,
             };
         }
         let mut load_ok = true;
@@ -355,7 +355,7 @@ fn run_case(lines: &[&str]) -> Option<Vec<String>> {
                 }
             }
         }
-        let r = start_check(o.load as c_ulong, load_ok, o.mp, &slots);
+        let r = start_check(o.load as u32, load_ok, o.mp, &slots);
         for k in 0..r.count as usize {
             display(&mut f, START_IDS[r.messages[k] as usize]);
         }
@@ -378,32 +378,32 @@ fn run_case(lines: &[&str]) -> Option<Vec<String>> {
         }
         // the options by number (EeScreensLobbyOptionState::current)
         let mut state = EeScreensLobbyOptionState {
-            epoch_count: epochs as c_long,
-            unit_minimum: minimum as c_ulong,
-            unit_step: step as c_long,
+            epoch_count: epochs as i32,
+            unit_minimum: minimum as u32,
+            unit_step: step as i32,
             ..Default::default()
         };
         {
-            let mut c = [0 as c_long; EE_SCREENS_OPTION_COUNT];
-            c[1] = o.size as c_long;
-            c[3] = o.res as c_long;
-            c[4] = o.start as c_long;
-            c[5] = o.end as c_long;
-            c[6] = o.limit as c_long;
-            c[7] = o.wonders as c_long;
-            c[8] = o.variant as c_long;
-            c[9] = o.difficulty as c_long;
-            c[10] = o.speed as c_long;
-            c[11] = o.flags[0] as c_long;
-            c[12] = o.flags[1] as c_long;
-            c[13] = o.flags[2] as c_long;
-            c[14] = o.flags[3] as c_long;
-            c[15] = o.flags[4] as c_long;
-            c[16] = o.flags[5] as c_long;
+            let mut c = [0_i32; EE_SCREENS_OPTION_COUNT];
+            c[1] = o.size as i32;
+            c[3] = o.res as i32;
+            c[4] = o.start as i32;
+            c[5] = o.end as i32;
+            c[6] = o.limit as i32;
+            c[7] = o.wonders as i32;
+            c[8] = o.variant as i32;
+            c[9] = o.difficulty as i32;
+            c[10] = o.speed as i32;
+            c[11] = o.flags[0] as i32;
+            c[12] = o.flags[1] as i32;
+            c[13] = o.flags[2] as i32;
+            c[14] = o.flags[3] as i32;
+            c[15] = o.flags[4] as i32;
+            c[16] = o.flags[5] as i32;
             state.current = c;
         }
         // the event's option by the driver's event number
-        const OPTIONS: [c_long; 15] = [13, 12, 11, 14, 16, 15, 1, 10, 9, 8, 7, 6, 5, 4, 3];
+        const OPTIONS: [i32; 15] = [13, 12, 11, 14, 16, 15, 1, 10, 9, 8, 7, 6, 5, 4, 3];
         let checkbox = k < 6;
         let selection: i64 = if checkbox { f.on[&control] as i64 } else { f.sel[&control] };
         if !checkbox && selection == -1 {
@@ -421,7 +421,7 @@ fn run_case(lines: &[&str]) -> Option<Vec<String>> {
         } else {
             f.out.push("  writelock".to_string());
             let option = OPTIONS[k as usize];
-            let c = option_change(option, selection as c_ulong, &state, &selectable);
+            let c = option_change(option, selection as u32, &state, &selectable);
             for m in 0..c.count as usize {
                 let msg = c.messages[m];
                 if m == 0 && c.update_epoch_end {
@@ -492,6 +492,6 @@ fn replays_the_cpp_golden() {
             replayed += 1;
         }
     }
-    let wide = core::mem::size_of::<c_long>() == 8;
+    let wide = core::mem::size_of::<i32>() == 8;
     assert!(replayed > if wide { 2000 } else { 2999 }, "{replayed} cases replayed");
 }

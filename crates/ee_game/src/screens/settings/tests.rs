@@ -1,7 +1,7 @@
 use super::*;
 
-fn controls(checks: [bool; 9], model: c_long, effect: c_long) -> EeScreensGraphics {
-    let radio = |level: c_long| [level == 2, level == 1, level == 0];
+fn controls(checks: [bool; 9], model: i32, effect: i32) -> EeScreensGraphics {
+    let radio = |level: i32| [level == 2, level == 1, level == 0];
     EeScreensGraphics { checks, model: radio(model), effect: radio(effect) }
 }
 
@@ -42,7 +42,7 @@ fn custom_when_a_check_box_differs() {
 #[test]
 fn no_preset_past_four() {
     assert!(quality_preset(5).is_none());
-    assert!(quality_preset(c_ulong::MAX).is_none());
+    assert!(quality_preset(u32::MAX).is_none());
     assert_eq!(quality_radio(9), EE_SCREENS_QUALITY_CUSTOM);
     assert_eq!(quality_radio(3), 3);
 }
@@ -89,8 +89,8 @@ fn nearest_line_takes_the_first_of_equals() {
 fn nearest_line_wraps_as_the_cpp() {
     // labs(LONG_MIN) is LONG_MIN under -fwrapv: the most negative distance, so nearest
     let t = table(EE_SCREENS_TABLE_WINDOW_MODE).unwrap();
-    assert_eq!(nearest_line(t, c_long::MIN + 1), 1); // 1 - (MIN + 1) wraps to MIN
-    assert_eq!(nearest_line(t, c_long::MIN), 0); // 0 - MIN = MIN; 1 - MIN wraps to MIN + 1 (positive after abs)
+    assert_eq!(nearest_line(t, i32::MIN + 1), 1); // 1 - (MIN + 1) wraps to MIN
+    assert_eq!(nearest_line(t, i32::MIN), 0); // 0 - MIN = MIN; 1 - MIN wraps to MIN + 1 (positive after abs)
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn line_values_and_unknown_tables() {
     assert_eq!(line_value(t, 0), Some(70));
     assert_eq!(line_value(t, 6), Some(130));
     assert_eq!(line_value(t, 7), None);
-    assert_eq!(line_value(t, c_ulong::MAX), None);
+    assert_eq!(line_value(t, u32::MAX), None);
     assert!(table(7).is_none());
     for k in 0..7 {
         assert!(!table(k).unwrap().is_empty());

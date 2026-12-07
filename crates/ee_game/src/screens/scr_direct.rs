@@ -12,20 +12,20 @@
 // (`c_ulong` is `u32` on Windows and `u64` on LP64: the casts between it and the calls' `u32` stay)
 #![allow(clippy::unnecessary_cast)]
 
-use core::ffi::{c_ulong, c_void};
+use core::ffi::c_void;
 
 use ee_render::ge::smallobj::{ee_ge_text_color, ee_ge_text_font, ee_ge_text_string, EeGeText};
-use ee_ui::bgobj::{ee_ui_bg_call, EeUiBackgroundFields, EeUiBgCall};
+use ee_ui::bgobj::{EeUiBackgroundFields, EeUiBgCall};
 use ee_ui::buttonobj::EeUiButtonCall;
-use ee_ui::comboobj::{EeUiCombo, EeUiComboCall};
+use ee_ui::comboobj::EeUiComboCall;
 use ee_ui::controlobj::EeUiControlCall;
 use ee_ui::direct::{self, Cpp as UiCpp, Kind};
 use ee_ui::filelistobj::{ee_ui_file_list_call, EeUiFileList, EeUiFileListCall};
 use ee_ui::formobj::EeUiFormCall;
 use ee_ui::groupobj::EeUiEntityGroupCall;
-use ee_ui::hotkeyobj::{ee_ui_hotkey_call, EeUiHotKeyCall, EeUiHotKeyFields};
+use ee_ui::hotkeyobj::EeUiHotKeyCall;
 use ee_ui::labelobj::EeUiLabelCall;
-use ee_ui::listobj::{EeUiList, EeUiListCall};
+use ee_ui::listobj::EeUiListCall;
 use ee_ui::managerobj::EeUiManagerCall;
 use ee_ui::statusobj::EeUiStatusBarCall;
 
@@ -46,12 +46,12 @@ fn manager() -> UiCpp {
 
 /// `gUIManager->GetFormByID(id)`.
 fn form_by_id(id: u32) -> UiCpp {
-    direct::form_by_id(manager(), id as c_ulong)
+    direct::form_by_id(manager(), id as u32)
 }
 
 /// `form->GetControl(index)`.
 fn ctl(form: UiCpp, index: u32) -> UiCpp {
-    direct::control(form, index as c_ulong)
+    direct::control(form, index as u32)
 }
 
 /// A text handed in (the bytes of the call).
@@ -71,7 +71,7 @@ fn out(o: EeScreensShimOut, bytes: &[u8]) {
 
 /// `dynamic_cast<K*>(control) != NULL` for a toolkit class `kind` (one base chain: the cast moves no pointer).
 fn is(kind: Kind, control: UiCpp) -> bool {
-    !direct::find(kind, control as *const c_void).is_null()
+    direct::is(kind, control as *const c_void)
 }
 
 /// `gUIManager->GetMainGameForm()` (the game manager's Rust record; NULL before the manager is made).
@@ -106,50 +106,35 @@ fn text_set_fg(text: isize, red: f32, green: f32, blue: f32) {
 
 /// `list->GetCurrentSelection(*selection)` of a `UIListBox` (0 for another control).
 fn list_selection(list: UiCpp, selection: EeScreensShimULongOut) -> i32 {
-    let l = direct::find(Kind::List, list as *const c_void) as *const EeUiList;
-    if l.is_null() {
+    let Some(l) = direct::list(list) else {
         return 0;
-    }
+    };
     // SAFETY: a live list box; the out number of the call
-    unsafe { ee_ui::listobj::ee_ui_list_current_selection(l, selection.0) as i32 }
+    unsafe { ee_ui::listobj::ee_ui_list_current_selection(&l, selection.0) as i32 }
 }
 
 /// One of the file lists' methods on a `UIFileListBox` or `UIFileComboBox` (0 for another control).
 fn file_list(control: UiCpp, call: EeUiFileListCall, a: isize) -> isize {
-    let l = direct::find(Kind::FileList, control as *const c_void) as *const EeUiFileList;
-    if l.is_null() {
+    let Some(l) = direct::get_ref::<EeUiFileList>(Kind::FileList, control as *const c_void) else {
         return 0;
-    }
+    };
     // SAFETY: a live file list
-    unsafe { ee_ui_file_list_call(l, call, a) }
+    unsafe { ee_ui_file_list_call(&l, call, a) }
 }
 
 /// One of `UIHotKey`'s methods.
 fn hot_key(key: usize, call: EeUiHotKeyCall, a: isize, b: isize) {
-    let r = direct::find(Kind::HotKey, key as *const c_void) as *mut EeUiHotKeyFields;
-    if !r.is_null() {
-        // SAFETY: a live hot key record
-        unsafe { ee_ui_hotkey_call(r, call, a, b) };
-    }
+    direct::hotkey_call(key as *mut c_void, call, a, b);
 }
 
 /// One of `UIBackground`'s methods with the float buffer `f`.
 fn background_f(background: usize, call: EeUiBgCall, a: isize, f: &mut [f32; 4]) {
-    let r = direct::find(Kind::Background, background as *const c_void) as *mut EeUiBackgroundFields;
-    if !r.is_null() {
-        // SAFETY: a live background record
-        unsafe { ee_ui_bg_call(r, call, a, 0, f.as_mut_ptr()) };
-    }
+    direct::background_call_f(background as *mut c_void, call, a, 0, f);
 }
 
 /// The background's rectangle (`GetRectangle()`), zero for an unknown one.
 fn background_rect(background: usize) -> ee_ui::rect::UiRect {
-    let r = direct::find(Kind::Background, background as *const c_void) as *const EeUiBackgroundFields;
-    if r.is_null() {
-        return ee_ui::rect::UiRect::default();
-    }
-    // SAFETY: a live background record
-    unsafe { (*r).mRectangle }
+    direct::with_background(background as *mut c_void, |r| r.mRectangle).unwrap_or_default()
 }
 
 // ---- forms and the manager
@@ -191,7 +176,7 @@ pub(crate) fn tp_csel_form() {
 
 /// `form->GetBackgroundByID(id)`.
 pub(crate) fn form_background(form: usize, id: u32) -> usize {
-    direct::form_call(ui(form), EeUiFormCall::BackgroundById, id as c_ulong as isize, 0) as usize
+    direct::form_call(ui(form), EeUiFormCall::BackgroundById, id as u32 as isize, 0) as usize
 }
 
 /// `form->RemoveBackground(background)`.
@@ -229,12 +214,12 @@ pub(crate) fn form_add_hot_key(form: usize, key: usize) {
 
 /// `form->AddControl(control, group)`.
 pub(crate) fn form_add_control(form: usize, control: usize, group: u32) {
-    direct::form_call(ui(form), EeUiFormCall::AddControl, control as isize, group as c_ulong as isize);
+    direct::form_call(ui(form), EeUiFormCall::AddControl, control as isize, group as u32 as isize);
 }
 
 /// `form->RemoveControl(control, flag)`.
 pub(crate) fn form_remove_control(form: usize, control: usize, flag: u32) {
-    direct::form_call(ui(form), EeUiFormCall::RemoveControl, control as isize, flag as c_ulong as isize);
+    direct::form_call(ui(form), EeUiFormCall::RemoveControl, control as isize, flag as u32 as isize);
 }
 
 /// `form->GetManager()->GetUITextureBitDepth()`.
@@ -295,13 +280,13 @@ pub(crate) fn civf_in_scenario_editor() -> bool {
 
 /// `gUIManager->GetMainGameForm()->GetEntityGroup(group)->Disable()`.
 pub(crate) fn main_form_group_disable(group: u32) {
-    let g = direct::form_call(main_form(), EeUiFormCall::EntityGroup, group as c_ulong as isize, 0);
+    let g = direct::form_call(main_form(), EeUiFormCall::EntityGroup, group as u32 as isize, 0);
     direct::group_call(g as UiCpp, EeUiEntityGroupCall::Disable, 0);
 }
 
 /// `gUIManager->GetMainGameForm()->GetBackgroundByID(id)->SetVisibility(visible)`.
 pub(crate) fn main_form_background_visible(id: u32, visible: bool) {
-    let b = direct::form_call(main_form(), EeUiFormCall::BackgroundById, id as c_ulong as isize, 0);
+    let b = direct::form_call(main_form(), EeUiFormCall::BackgroundById, id as u32 as isize, 0);
     direct::background_call(b as UiCpp, EeUiBgCall::SetVisibility, visible as isize, 0);
 }
 
@@ -347,7 +332,7 @@ pub(crate) fn control_string_id(form: usize, control: u32) -> u32 {
 
 /// `form->GetControl(control)->SetStringTableID(id)`.
 pub(crate) fn control_set_string_id(form: usize, control: u32, id: u32) {
-    direct::with_fields(ctl(ui(form), control), |r| r.mStringTableID = id as c_ulong);
+    direct::with_fields(ctl(ui(form), control), |r| r.mStringTableID = id as u32);
 }
 
 /// `dynamic_cast<UIEditBox*>(form->GetControl(control)) != NULL`.
@@ -409,7 +394,7 @@ pub(crate) fn sc_ds_label_number(form: usize, control: u32) -> u32 {
 /// `dynamic_cast<UITextLabel*>(gUIManager->GetFormByID(kFormDebugSound)->GetControlById(id))`.
 pub(crate) fn debug_sound_label(id: u32) -> usize {
     let form = form_by_id(EEFormID::kFormDebugSound as u32);
-    let c = direct::form_call(form, EeUiFormCall::ControlById, id as c_ulong as isize, 0) as UiCpp;
+    let c = direct::form_call(form, EeUiFormCall::ControlById, id as u32 as isize, 0) as UiCpp;
     if is(Kind::Label, c) {
         c as usize
     } else {
@@ -475,12 +460,11 @@ pub(crate) fn sel_list(control: usize, selection: EeScreensShimULongOut) -> i32 
 
 /// `static_cast<UIComboBox*>(control)->GetCurrentSelection(*selection)`.
 pub(crate) fn sel_combo(control: usize, selection: EeScreensShimULongOut) -> i32 {
-    let c = direct::find(Kind::Combo, control as *const c_void) as *const EeUiCombo;
-    if c.is_null() {
+    if !direct::is(Kind::Combo, control as *const c_void) {
         return 0;
     }
     // SAFETY: a live combo box; the out number of the call
-    unsafe { ee_ui::comboobj::ee_ui_combo_current_selection(c, selection.0) as i32 }
+    unsafe { direct::combo_current_selection(control as *mut c_void, selection.0) as i32 }
 }
 
 /// `EEScreensPdcsControl(3)->GetCurrentSelection(*selection)`.
@@ -490,7 +474,7 @@ pub(crate) fn pdcs_selection(selection: EeScreensShimULongOut) -> i32 {
 
 /// `EEScreensPdcsControl(3)->GetData(selection)`.
 pub(crate) fn pdcs_line(selection: u32, o: EeScreensShimOut) {
-    out(o, &direct::list_line(pdcs_control(3), selection as c_ulong as isize).unwrap_or_default());
+    out(o, &direct::list_line(pdcs_control(3), selection as u32 as isize).unwrap_or_default());
 }
 
 /// `static_cast<EECBUIListBox*>(list)->SetAutoSelect(value)` (UIListBox's).
@@ -500,7 +484,7 @@ pub(crate) fn cb_list_set_auto_select(list: usize, value: bool) {
 
 /// `CBB(list)->UILBString::CopyData()` (the base's).
 pub(crate) fn cbb_base_copy_data(list: usize) -> i64 {
-    direct::list_call(ui(list), EeUiListCall::CopyData, 0, 0).unwrap_or(0) as core::ffi::c_long as i64
+    direct::list_call(ui(list), EeUiListCall::CopyData, 0, 0).unwrap_or(0) as i32 as i64
 }
 
 /// `static_cast<UIFileComboBox*>(form->GetControl(control))->InsertLine(text, index)` (UIComboBox's).
@@ -510,13 +494,13 @@ pub(crate) fn combo_insert_line(form: usize, control: u32, t: EeScreensShimText,
         ctl(ui(form), control),
         EeUiComboCall::InsertLine,
         line.as_ptr() as isize,
-        index as c_ulong as isize,
+        index as u32 as isize,
     );
 }
 
 /// `static_cast<UIFileComboBox*>(form->GetControl(control))->SetCurrentSelection(index)` (UIComboBox's).
 pub(crate) fn combo_select(form: usize, control: u32, index: u32) {
-    direct::combo_call(ctl(ui(form), control), EeUiComboCall::SetCurrentSelection, index as c_ulong as isize, 0);
+    direct::combo_call(ctl(ui(form), control), EeUiComboCall::SetCurrentSelection, index as u32 as isize, 0);
 }
 
 // ---- file lists (UIFileListBox, UIFileComboBox: their own Rust file list)
@@ -588,7 +572,7 @@ pub(crate) fn cbh_fl_selection(list: usize, index: EeScreensShimULongOut) -> i32
 
 /// `list->GetData(line)`.
 pub(crate) fn cbh_fl_line(list: usize, line: u32, o: EeScreensShimOut) {
-    out(o, &direct::list_line(ui(list), line as c_ulong as isize).unwrap_or_default());
+    out(o, &direct::list_line(ui(list), line as u32 as isize).unwrap_or_default());
 }
 
 /// `list->DeleteSelectedFile()`.
@@ -600,7 +584,7 @@ pub(crate) fn cbh_fl_delete(list: usize) -> i32 {
 
 /// `key->SetKey(code)`.
 pub(crate) fn hot_key_set_key(key: usize, code: u32) {
-    hot_key(key, EeUiHotKeyCall::SetKey, code as c_ulong as isize, 0);
+    hot_key(key, EeUiHotKeyCall::SetKey, code as u32 as isize, 0);
 }
 
 /// `key->SetJustPressedEvent(event)`.
@@ -652,11 +636,6 @@ pub(crate) fn sc_pdcs_hide_label() {
 // ---- the screens' control calls (LLE/UI round 11: once EEScreens.cpp's one-statement shims; each the same inward
 // call the C++ forwarder made, on the control's Rust object)
 
-/// The list box `control`'s Rust list (NULL for another control).
-fn list_of(control: UiCpp) -> *const EeUiList {
-    direct::find(Kind::List, control as *const c_void) as *const EeUiList
-}
-
 /// `GEColor` of player `player` (`gWorld.GetPlayer(player)->GetColor()`; white for a missing player).
 fn player_colour(player: u32) -> [f32; 3] {
     let p = crate::gamecpp::state::player(player as usize);
@@ -670,10 +649,11 @@ fn player_colour(player: u32) -> [f32; 3] {
 
 /// `static_cast<UITextureBackground*>(background)->GetTextureFileName()`.
 pub(crate) fn background_texture_file(background: usize, o: EeScreensShimOut) {
-    let r = direct::find(Kind::Background, background as *const c_void) as *const EeUiBackgroundFields;
-    if !r.is_null() {
+    if let Some(bytes) = direct::with_background(background as *mut c_void, |r| {
         // SAFETY: a live background record; its name NULL or NUL-terminated
-        out(o, &unsafe { direct::c_bytes((*r).mName as *const c_void) });
+        unsafe { direct::c_bytes(r.mName as *const c_void) }
+    }) {
+        out(o, &bytes);
     }
 }
 
@@ -696,7 +676,7 @@ pub(crate) fn file_list_find(list: usize, name: EeScreensShimText, index: EeScre
         // SAFETY: the line's NUL-terminated text
         if unsafe { direct::c_bytes(l.line_text(i) as *const c_void) } == name[..name.len() - 1] {
             // SAFETY: the out number of the call
-            unsafe { *index.0 = i as c_ulong };
+            unsafe { *index.0 = i as u32 };
             return true;
         }
     }
@@ -705,17 +685,16 @@ pub(crate) fn file_list_find(list: usize, name: EeScreensShimText, index: EeScre
 
 /// `static_cast<UIFileListBox*>(list)->ChangeSelectionIndex(index, true, false)`.
 pub(crate) fn list_select(list: usize, index: u32) {
-    let l = list_of(ui(list));
-    if !l.is_null() {
+    if let Some(l) = direct::list(ui(list)) {
         let slot = ee_ui::listobj::EeUiListSlot::ChangeSelectionIndex;
         // SAFETY: a live list box
-        unsafe { ee_ui::listobj::ee_ui_list_virtual(l, slot, index as c_ulong as isize, 1, 0, core::ptr::null_mut()) };
+        unsafe { ee_ui::listobj::ee_ui_list_virtual(&l, slot, index as u32 as isize, 1, 0, core::ptr::null_mut()) };
     }
 }
 
 /// `static_cast<UIFileListBox*>(list)->SetScrollBarCurrentRange(index)`.
 pub(crate) fn list_scroll_to(list: usize, index: u32) {
-    direct::list_call(ui(list), EeUiListCall::SetScrollValue, index as c_ulong as isize, 0);
+    direct::list_call(ui(list), EeUiListCall::SetScrollValue, index as u32 as isize, 0);
 }
 
 /// `static_cast<UIButton*>(form->GetControl(control))->GetGEText()->SetFgColor(the player's colour)`.
@@ -768,7 +747,7 @@ pub(crate) fn pgs_graph_add_series(form: usize, pairs: usize, count: u32, series
     let graph = ctl(ui(form), crate::screens::ui_ids::EEPostGameSummaryControl::kPostGameLineGraph as u32);
     let mut f = [ee_screenscpp_pr_red(record), ee_screenscpp_pr_green(record), ee_screenscpp_pr_blue(record), 0.0];
     let call = ee_ui::graphobj::EeUiGraphCall::AddGraphSeries;
-    let (a, b, c) = (series as c_ulong as isize, pairs as isize, count as c_ulong as isize);
+    let (a, b, c) = (series as u32 as isize, pairs as isize, count as u32 as isize);
     // SAFETY: a live graph; the pairs live for the call
     direct::with_graph(graph, |g| unsafe { g.call(call, a, b, c, f.as_mut_ptr()) });
 }
@@ -782,7 +761,7 @@ pub(crate) fn sc_hk_group_button(form: usize, control: u32) {
     // SAFETY: a live player's objects record and its selected group
     let unit = unsafe {
         let g = (*ee_sim::units::player_objects::objects_of(player as u64)).mSelectedGroup;
-        ee_sim::units::group_host::ee_units_group_unit(g as *mut _, 0)
+        ee_sim::units::group_host::ee_units_group_unit(g.cast(), 0)
     };
     let op = crate::screens::shells_saved::EE_SCREENS_SKOP_SG_SET_UNIT;
     crate::screens::shells_ffi::op_of(ctl(ui(form), control), op, unit as i64, 0);
@@ -816,7 +795,7 @@ pub(crate) fn sc_pdcs_fill(form: usize, control: u32) {
 pub(crate) fn tp_ce_bg_equals(form: usize, index: u32, t: EeScreensShimText) -> bool {
     let id = crate::screens::ui_ids::EECampaignEditorControl::kCampaignEditorBackgroundImageComboBox as u32;
     let list = direct::combo_list(ctl(ui(form), id));
-    let line = direct::list_line(list, index as c_ulong as isize).unwrap_or_default();
+    let line = direct::list_line(list, index as u32 as isize).unwrap_or_default();
     let (a, b) = (direct::c_text(&line), direct::c_text(text(t)));
     // SAFETY: two NUL-terminated strings
     unsafe { ee_base::plat_core::string::PlatMbsICmp(a.as_ptr(), b.as_ptr()) == 0 }
@@ -826,7 +805,7 @@ pub(crate) fn tp_ce_bg_equals(form: usize, index: u32, t: EeScreensShimText) -> 
 
 /// `((UIEvent*)event)->ProcessEvent(NULL, entity)`.
 pub(crate) fn event_process(event: usize, entity: usize) {
-    let rec = ee_ui::eventobj::fields_of(event as *mut c_void);
+    let rec = crate::gamecpp::records::ui_event(event);
     // SAFETY: a live event (the caller's)
     unsafe { ee_ui::eventobj::ee_ui_event_process(rec, core::ptr::null_mut(), entity as *mut c_void) };
 }
@@ -835,10 +814,11 @@ pub(crate) fn event_process(event: usize, entity: usize) {
 pub(crate) fn slider_event_add_string(event: usize, text: crate::screens::game_cpp::EeScreensShimText) {
     // SAFETY: a live slider change event (the caller's); the text's bytes
     unsafe {
-        let rec = ee_ui::eventobj::fields_of(event as *mut c_void);
-        let bytes = if text.ptr.is_null() { &[][..] } else { core::slice::from_raw_parts(text.ptr, text.len) };
-        let z: Vec<u8> = bytes.iter().copied().take_while(|&b| b != 0).chain([0]).collect();
-        ee_ui::slider_change::ee_ui_slider_change_add((*rec).mEventArgs[0] as *const _, 0.0, z.as_ptr() as *const _);
+        if let Some(sc) = ee_ui::slider_change::from_ui_event(event as *mut c_void) {
+            let bytes = if text.ptr.is_null() { &[][..] } else { core::slice::from_raw_parts(text.ptr, text.len) };
+            let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+            sc.add(0.0, &bytes[..end]);
+        }
     }
 }
 

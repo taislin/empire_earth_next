@@ -5,15 +5,15 @@
 //! leaves undefined drew before).
 
 use std::collections::BTreeMap;
-use std::ffi::{c_char, c_int, c_void, CStr};
+use std::ffi::{c_char, c_int, c_void};
 use std::sync::Mutex;
 
+use crate::plat_core::c_text;
 use crate::plat_core::utf8;
 
 use crate::plat_ui::ttf::{self, FontInfo};
 
-/// `PlatFontMetrics`: the C header's layout.
-#[repr(C)]
+/// `PlatFontMetrics`: font metrics.
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct PlatFontMetrics {
     pub height: i32,
@@ -40,7 +40,6 @@ pub struct PlatFontTarget {
 }
 
 /// `PlatFontRect`
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct PlatFontRect {
     pub left: i32,
@@ -51,18 +50,6 @@ pub struct PlatFontRect {
 
 /// `PLAT_FONT_TARGET_PREMULTIPLIED`
 pub const TARGET_PREMULTIPLIED: u32 = 0x1;
-
-/// The bytes of a C string, empty for NULL.
-///
-/// # Safety
-/// `text` is NULL or a valid NUL-terminated string.
-pub unsafe fn c_bytes<'a>(text: *const c_char) -> &'a [u8] {
-    if text.is_null() {
-        &[]
-    } else {
-        CStr::from_ptr(text).to_bytes()
-    }
-}
 
 /// `text` as a NUL-terminated buffer; a NUL inside ends the C string there.
 pub fn c_terminated(text: &[u8]) -> Vec<u8> {
@@ -292,21 +279,19 @@ impl PlatFont {
         self.metrics
     }
 
-    /// The glyph of a code point, rendered on first use past U+00FF. The pointer stays valid while the font lives:
-    /// the extra glyphs are boxed and never removed.
-    pub fn glyph(&self, cp: u32) -> *const Glyph {
+    /// Applies `f` to the glyph of a code point, rendering on first use past U+00FF.
+    pub fn with_glyph<R>(&self, cp: u32, f: impl FnOnce(&Glyph) -> R) -> R {
         let cp = drawn(cp);
         if cp < 0x100 {
-            return &self.glyphs[cp as usize];
+            return f(&self.glyphs[cp as usize]);
         }
         let mut extra = self.extra.lock().unwrap_or_else(|e| e.into_inner());
         let g = extra.entry(cp).or_insert_with(|| Box::new(render(&self.info, self.scale, self.synthetic_bold, cp)));
-        g.as_ref() as *const Glyph
+        f(g)
     }
 
     pub fn measure(&self, text: &[u8]) -> i32 {
-        // SAFETY: `glyph` gives a pointer that lives as long as `self`
-        utf8::chars(text).map(|(_, cp, _)| unsafe { (*self.glyph(cp)).advance }).sum()
+        utf8::chars(text).map(|(_, cp, _)| self.with_glyph(cp, |g| g.advance)).sum()
     }
 
     fn scaled(&self, registry: &Registry, scale: f32) -> *const PlatFont {
@@ -367,27 +352,37 @@ fn blend(p: &mut [u8; 4], color: u32, coverage: i32, premultiplied: bool) {
     }
 }
 
-/// # Safety
-/// The target's pixels are `height` rows of `pitch` bytes; only the clip rectangle (inside the target) is touched.
-unsafe fn pixel(t: &PlatFontTarget, x: i32, y: i32) -> *mut [u8; 4] {
-    (t.pixels as *mut u8).offset(y as isize * t.pitch as isize + x as isize * 4).cast()
-}
-
-unsafe fn fill(t: &PlatFontTarget, c: Clip, x0: i32, y0: i32, x1: i32, y1: i32, color: u32) {
-    let (x0, y0, x1, y1) = (x0.max(c.left), y0.max(c.top), x1.min(c.right), y1.min(c.bottom));
+fn fill(pixels: &mut [u8], pitch: usize, c: Clip, rect: Clip, color: u32) {
+    let (x0, y0, x1, y1) =
+        (rect.left.max(c.left), rect.top.max(c.top), rect.right.min(c.right), rect.bottom.min(c.bottom));
     for y in y0..y1 {
+        let row = y as usize * pitch;
         for x in x0..x1 {
-            blend(&mut *pixel(t, x, y), color, 255, false);
+            let off = row + x as usize * 4;
+            let px: &mut [u8; 4] = (&mut pixels[off..off + 4]).try_into().unwrap();
+            blend(px, color, 255, false);
         }
     }
 }
 
-unsafe fn draw_glyph(f: &PlatFont, g: &Glyph, t: &PlatFontTarget, c: Clip, at_x: i32, at_y: i32, color: u32) {
+#[allow(clippy::too_many_arguments)]
+fn draw_glyph(
+    f: &PlatFont,
+    g: &Glyph,
+    pixels: &mut [u8],
+    pitch: usize,
+    premultiplied: bool,
+    c: Clip,
+    at: (i32, i32),
+    color: u32,
+) {
+    let (at_x, at_y) = at;
     for gy in 0..g.height {
         let y = at_y + g.y0 + gy;
         if y < c.top || y >= c.bottom {
             continue;
         }
+        let row = y as usize * pitch;
         for gx in 0..g.width {
             let x = at_x + g.x0 + gx;
             if x < c.left || x >= c.right {
@@ -398,18 +393,17 @@ unsafe fn draw_glyph(f: &PlatFont, g: &Glyph, t: &PlatFontTarget, c: Clip, at_x:
                 coverage = if coverage >= 128 { 255 } else { 0 };
             }
             if coverage != 0 {
-                blend(&mut *pixel(t, x, y), color, coverage, t.flags & TARGET_PREMULTIPLIED != 0);
+                let off = row + x as usize * 4;
+                let px: &mut [u8; 4] = (&mut pixels[off..off + 4]).try_into().unwrap();
+                blend(px, color, coverage, premultiplied);
             }
         }
     }
 }
 
-/// `PlatFontDraw`.
-///
-/// # Safety
-/// `target` describes pixels that can be written for its whole rectangle.
+/// Draws `text` into a writable BGRA pixel slice (`height` rows of `pitch` bytes).
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn draw(
+pub fn draw_into(
     font: &PlatFont,
     text: &[u8],
     x: i32,
@@ -418,37 +412,55 @@ pub unsafe fn draw(
     opaque: bool,
     background: u32,
     clip: Option<PlatFontRect>,
-    target: &PlatFontTarget,
+    pixels: &mut [u8],
+    pitch: usize,
+    width: i32,
+    height: i32,
+    flags: u32,
 ) {
-    let mut c = Clip { left: 0, top: 0, right: target.width, bottom: target.height };
+    let mut c = Clip { left: 0, top: 0, right: width, bottom: height };
     if let Some(r) = clip {
         c.left = c.left.max(r.left);
         c.top = c.top.max(r.top);
         c.right = c.right.min(r.right);
         c.bottom = c.bottom.min(r.bottom);
     }
-    if c.left >= c.right || c.top >= c.bottom {
+    if c.left >= c.right || c.top >= c.bottom || pitch == 0 {
         return;
     }
-    let width = font.measure(text);
+    let premultiplied = flags & TARGET_PREMULTIPLIED != 0;
+    let text_width = font.measure(text);
     if opaque {
-        fill(target, c, x, y, x + width, y + font.metrics.height, background);
+        fill(
+            pixels,
+            pitch,
+            c,
+            Clip { left: x, top: y, right: x + text_width, bottom: y + font.metrics.height },
+            background,
+        );
     }
     let baseline = y + font.metrics.ascent;
     let mut pen = x;
     for (_, cp, _) in utf8::chars(text) {
-        let g = &*font.glyph(cp);
-        if g.width != 0 {
-            draw_glyph(font, g, target, c, pen, baseline, color);
-            if font.synthetic_bold {
-                draw_glyph(font, g, target, c, pen + 1, baseline, color);
+        font.with_glyph(cp, |g| {
+            if g.width != 0 {
+                draw_glyph(font, g, pixels, pitch, premultiplied, c, (pen, baseline), color);
+                if font.synthetic_bold {
+                    draw_glyph(font, g, pixels, pitch, premultiplied, c, (pen + 1, baseline), color);
+                }
             }
-        }
-        pen += g.advance;
+            pen += g.advance;
+        });
     }
     if font.underline {
         let uy = baseline + font.underline_offset;
-        fill(target, c, x, uy, x + width, uy + font.underline_thickness, color);
+        fill(
+            pixels,
+            pitch,
+            c,
+            Clip { left: x, top: uy, right: x + text_width, bottom: uy + font.underline_thickness },
+            color,
+        );
     }
 }
 
@@ -456,11 +468,16 @@ pub unsafe fn draw(
 
 include!(concat!(env!("OUT_DIR"), "/builtin_fonts.rs"));
 
+/// The built-in Liberation Sans faces (regular, bold): the game's Tahoma, for the iced UI
+/// (docs/progress/iced-migration-plan.md).
+pub fn builtin_sans() -> [&'static [u8]; 2] {
+    [K_SANS_REGULAR, K_SANS_BOLD]
+}
+
 /// Registers the twelve Liberation Sans/Serif/Mono faces built into the binary (Arial, Times New Roman, Courier New,
 /// each in its four styles, plus Tahoma and MS Sans Serif aliased to Arial). Replaces `src/Platform/Common/PlatFontData.c`.
-#[no_mangle]
 #[allow(non_snake_case)]
-pub extern "C" fn PlatFontRegisterBuiltIn() -> c_int {
+pub fn PlatFontRegisterBuiltIn() -> c_int {
     let faces: &[(&[u8], bool, bool, &'static [u8])] = &[
         (b"Arial", false, false, K_SANS_REGULAR),
         (b"Arial", true, false, K_SANS_BOLD),
@@ -489,9 +506,8 @@ pub extern "C" fn PlatFontRegisterBuiltIn() -> c_int {
 
 /// # Safety
 /// `face` and `data` as the C header documents; `data` stays valid while fonts of the face exist.
-#[no_mangle]
 #[allow(non_snake_case)]
-pub unsafe extern "C" fn PlatFontRegister(
+pub unsafe fn PlatFontRegister(
     face: *const c_char,
     bold: c_int,
     italic: c_int,
@@ -502,15 +518,15 @@ pub unsafe extern "C" fn PlatFontRegister(
         return 0;
     }
     let data: &'static [u8] = std::slice::from_raw_parts(data as *const u8, size as usize);
-    let ok = REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).register(c_bytes(face), bold != 0, italic != 0, data);
+    let ok =
+        REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).register(c_text::bytes(face), bold != 0, italic != 0, data);
     i32::from(ok)
 }
 
 /// # Safety
 /// `face` is NULL or a NUL-terminated string.
-#[no_mangle]
 #[allow(non_snake_case)]
-pub unsafe extern "C" fn PlatFontCreate(
+pub unsafe fn PlatFontCreate(
     face: *const c_char,
     height: i32,
     bold: c_int,
@@ -518,7 +534,7 @@ pub unsafe extern "C" fn PlatFontCreate(
     underline: c_int,
     antialiased: c_int,
 ) -> *mut PlatFont {
-    let name = c_bytes(face);
+    let name = c_text::bytes(face);
     let font = {
         let registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
         create(&registry, name, height, bold, italic, underline, antialiased)
@@ -528,9 +544,8 @@ pub unsafe extern "C" fn PlatFontCreate(
 
 /// # Safety
 /// `font` is NULL or came from `PlatFontCreate` and has not been destroyed.
-#[no_mangle]
 #[allow(non_snake_case)]
-pub unsafe extern "C" fn PlatFontDestroy(font: *mut PlatFont) {
+pub unsafe fn PlatFontDestroy(font: *mut PlatFont) {
     if !font.is_null() {
         drop(Box::from_raw(font));
     }
@@ -538,9 +553,8 @@ pub unsafe extern "C" fn PlatFontDestroy(font: *mut PlatFont) {
 
 /// # Safety
 /// `font` is NULL or a live font.
-#[no_mangle]
 #[allow(non_snake_case)]
-pub unsafe extern "C" fn PlatFontScaled(font: *const PlatFont, scale: f32) -> *const PlatFont {
+pub unsafe fn PlatFontScaled(font: *const PlatFont, scale: f32) -> *const PlatFont {
     if font.is_null() {
         return font;
     }
@@ -550,28 +564,25 @@ pub unsafe extern "C" fn PlatFontScaled(font: *const PlatFont, scale: f32) -> *c
 
 /// # Safety
 /// `font` is live, `out` writable.
-#[no_mangle]
 #[allow(non_snake_case)]
-pub unsafe extern "C" fn PlatFontGetMetrics(font: *const PlatFont, out: *mut PlatFontMetrics) {
+pub unsafe fn PlatFontGetMetrics(font: *const PlatFont, out: *mut PlatFontMetrics) {
     *out = (*font).metrics;
 }
 
 /// # Safety
 /// `text` holds `length` bytes.
-#[no_mangle]
 #[allow(non_snake_case)]
-pub unsafe extern "C" fn PlatFontMeasure(font: *const PlatFont, text: *const c_char, length: u32) -> i32 {
+pub unsafe fn PlatFontMeasure(font: *const PlatFont, text: *const c_char, length: u32) -> i32 {
     if length == 0 {
         return 0;
     }
-    (*font).measure(std::slice::from_raw_parts(text as *const u8, length as usize))
+    (*font).measure(std::slice::from_raw_parts(text.cast::<u8>(), length as usize))
 }
 
 /// # Safety
 /// As `draw`; `clip` may be NULL.
-#[no_mangle]
 #[allow(non_snake_case, clippy::too_many_arguments)]
-pub unsafe extern "C" fn PlatFontDraw(
+pub unsafe fn PlatFontDraw(
     font: *const PlatFont,
     text: *const c_char,
     length: u32,
@@ -583,9 +594,30 @@ pub unsafe extern "C" fn PlatFontDraw(
     clip: *const PlatFontRect,
     target: *const PlatFontTarget,
 ) {
-    let bytes: &[u8] = if length == 0 { &[] } else { std::slice::from_raw_parts(text as *const u8, length as usize) };
+    let bytes: &[u8] = if length == 0 { &[] } else { std::slice::from_raw_parts(text.cast::<u8>(), length as usize) };
     let clip = if clip.is_null() { None } else { Some(*clip) };
-    draw(&*font, bytes, x, y, color, opaque != 0, background, clip, &*target);
+    let target = &*target;
+    if target.pixels.is_null() || target.pitch <= 0 || target.height <= 0 {
+        return;
+    }
+    let pitch = target.pitch as usize;
+    let total_bytes = (target.height as usize).saturating_mul(pitch);
+    let pixels = std::slice::from_raw_parts_mut(target.pixels.cast::<u8>(), total_bytes);
+    draw_into(
+        &*font,
+        bytes,
+        x,
+        y,
+        color,
+        opaque != 0,
+        background,
+        clip,
+        pixels,
+        pitch,
+        target.width,
+        target.height,
+        target.flags,
+    );
 }
 
 #[cfg(test)]
@@ -615,10 +647,9 @@ mod tests {
         h
     }
 
-    /// The glyph the golden's cell `c` (a Windows-1252 byte of the GDI port's 256-cell table) holds.
-    fn cell(font: &PlatFont, c: usize) -> &Glyph {
-        // SAFETY: the pointer lives as long as `font`
-        unsafe { &*font.glyph(utf8::cp1252_to_codepoint(c as u8)) }
+    /// Runs `f` on the glyph the golden's cell `c` (a Windows-1252 byte of the GDI port's 256-cell table) holds.
+    fn with_cell<R>(font: &PlatFont, c: usize, f: impl FnOnce(&Glyph) -> R) -> R {
+        font.with_glyph(utf8::cp1252_to_codepoint(c as u8), f)
     }
 
     fn check_font_block(label: &str, lines: &mut std::str::Lines<'_>) -> usize {
@@ -638,18 +669,19 @@ mod tests {
             let p: Vec<&str> = line.split_whitespace().collect();
             assert_eq!(p[0], "g");
             let c: usize = p[1].parse().unwrap();
-            let g = cell(&font, c);
-            assert_eq!(g.advance, p[2].parse::<i32>().unwrap(), "{label} advance {c}");
-            assert_eq!(g.x0, p[3].parse::<i32>().unwrap(), "{label} x0 {c}");
-            assert_eq!(g.y0, p[4].parse::<i32>().unwrap(), "{label} y0 {c}");
-            assert_eq!(g.width, p[5].parse::<i32>().unwrap(), "{label} w {c}");
-            assert_eq!(g.height, p[6].parse::<i32>().unwrap(), "{label} h {c}");
-            if p.len() > 8 {
-                let expect: Vec<u8> =
-                    (0..p[8].len()).step_by(2).map(|i| u8::from_str_radix(&p[8][i..i + 2], 16).unwrap()).collect();
-                assert_eq!(g.coverage, expect, "{label} coverage {c}");
-            }
-            assert_eq!(format!("{:016x}", fnv(&g.coverage)), p[7], "{label} hash {c}");
+            with_cell(&font, c, |g| {
+                assert_eq!(g.advance, p[2].parse::<i32>().unwrap(), "{label} advance {c}");
+                assert_eq!(g.x0, p[3].parse::<i32>().unwrap(), "{label} x0 {c}");
+                assert_eq!(g.y0, p[4].parse::<i32>().unwrap(), "{label} y0 {c}");
+                assert_eq!(g.width, p[5].parse::<i32>().unwrap(), "{label} w {c}");
+                assert_eq!(g.height, p[6].parse::<i32>().unwrap(), "{label} h {c}");
+                if p.len() > 8 {
+                    let expect: Vec<u8> =
+                        (0..p[8].len()).step_by(2).map(|i| u8::from_str_radix(&p[8][i..i + 2], 16).unwrap()).collect();
+                    assert_eq!(g.coverage, expect, "{label} coverage {c}");
+                }
+                assert_eq!(format!("{:016x}", fnv(&g.coverage)), p[7], "{label} hash {c}");
+            });
             count += 1;
         }
         panic!("no measure line for {label}");
@@ -705,21 +737,21 @@ mod tests {
     fn text_is_measured_and_drawn_by_code_point() {
         let f = make(-12, 0, 0, 0, 1);
         // the same character, as a Windows-1252 byte once drew it and as UTF-8 now: the same glyph
-        let euro = cell(&f, 0x80);
-        assert_eq!(f.measure("€".as_bytes()), euro.advance);
+        let euro_adv = with_cell(&f, 0x80, |g| g.advance);
+        assert_eq!(f.measure("€".as_bytes()), euro_adv);
         assert_eq!(
             f.measure("aé€".as_bytes()),
-            cell(&f, b'a' as usize).advance + cell(&f, 0xE9).advance + euro.advance
+            with_cell(&f, b'a' as usize, |g| g.advance) + with_cell(&f, 0xE9, |g| g.advance) + euro_adv
         );
         // a stray byte, a surrogate and a character the font lacks draw a question mark
-        let question = cell(&f, b'?' as usize).advance;
+        let question = with_cell(&f, b'?' as usize, |g| g.advance);
         assert_eq!(f.measure(&[0xC3]), question);
         assert_eq!(f.measure(&[0xED, 0xA0, 0x80]), 3 * question, "a surrogate's bytes are three strays");
         assert_eq!(f.measure("\u{4E2D}".as_bytes()), question);
         assert_eq!(f.measure("\u{81}".as_bytes()), question, "a C1 control, as the undefined byte 0x81 drew");
         // a glyph past U+00FF is rendered once and kept
-        let a = f.glyph(0x20AC);
-        assert_eq!(f.glyph(0x20AC), a);
+        let a = f.with_glyph(0x20AC, std::ptr::from_ref);
+        assert_eq!(f.with_glyph(0x20AC, std::ptr::from_ref), a);
         assert!(f.extra.lock().unwrap().contains_key(&0x20AC));
     }
 
@@ -740,9 +772,7 @@ mod tests {
     ) -> Vec<u8> {
         let font = make(h, b, 0, u, a);
         let mut buf = vec![0x55u8; 40 * 16 * 4];
-        let t =
-            PlatFontTarget { pixels: buf.as_mut_ptr().cast(), pitch: 40 * 4, width: 40, height: 16, flags, scale: 0.0 };
-        unsafe { draw(&font, text, x, y, c, op, bg, clip, &t) };
+        draw_into(&font, text, x, y, c, op, bg, clip, &mut buf, 40 * 4, 40, 16, flags);
         buf
     }
 
@@ -770,15 +800,7 @@ mod tests {
         let font = make(-12, 0, 0, 0, 1);
         let paint = |text: &[u8]| {
             let mut buf = vec![0x55u8; 40 * 16 * 4];
-            let t = PlatFontTarget {
-                pixels: buf.as_mut_ptr().cast(),
-                pitch: 40 * 4,
-                width: 40,
-                height: 16,
-                flags: 0,
-                scale: 0.0,
-            };
-            unsafe { draw(&font, text, 1, 1, 0x102030, false, 0, None, &t) };
+            draw_into(&font, text, 1, 1, 0x102030, false, 0, None, &mut buf, 40 * 4, 40, 16, 0);
             buf
         };
         let old: Vec<u8> = b"caf\xe9 \x80".iter().flat_map(|&b| utf8::from_cp1252(&[b])).collect();
@@ -817,7 +839,7 @@ mod tests {
         let a = f.scaled(&reg, 1.5);
         assert_ne!(a, &*f as *const PlatFont);
         assert_eq!(f.scaled(&reg, 1.5), a);
-        let height = unsafe { (*a).metrics.height };
+        let height = f.scaled.lock().unwrap().get(&((1.5f32 * 64.0).round() as i32)).unwrap().metrics.height;
         let expect: i32 = golden_scaled[0].split_whitespace().nth(1).unwrap().parse().unwrap();
         assert_eq!(height, expect);
         // NaN is not > 1.01: the same font, as the C's !(scale > 1.01f)
@@ -855,10 +877,6 @@ mod tests {
     #[test]
     fn struct_layouts_match_the_header_shape() {
         use std::mem::{offset_of, size_of};
-        assert_eq!(size_of::<PlatFontMetrics>(), 32);
-        assert_eq!(offset_of!(PlatFontMetrics, first_char), 28);
-        assert_eq!(offset_of!(PlatFontMetrics, last_char), 29);
-        assert_eq!(size_of::<PlatFontRect>(), 16);
         assert_eq!(size_of::<PlatFontTarget>(), 32);
         assert_eq!(offset_of!(PlatFontTarget, pitch), 8);
         assert_eq!(offset_of!(PlatFontTarget, flags), 20);
@@ -878,8 +896,6 @@ mod tests {
 
     #[test]
     fn c_helpers() {
-        assert_eq!(unsafe { c_bytes(std::ptr::null()) }, b"");
-        assert_eq!(unsafe { c_bytes(c"hi".as_ptr()) }, b"hi");
         assert_eq!(c_terminated(b"ab\0cd"), b"ab\0".to_vec());
     }
 
@@ -935,13 +951,14 @@ mod tests {
                 }
                 let q: Vec<&str> = gl.split_whitespace().collect();
                 let c: usize = q[1].parse().unwrap();
-                let g = cell(&f, c);
-                assert_eq!(g.advance, q[2].parse::<i32>().unwrap(), "{} {c}", p[1]);
-                assert_eq!(g.x0, q[3].parse::<i32>().unwrap(), "{} {c}", p[1]);
-                assert_eq!(g.y0, q[4].parse::<i32>().unwrap(), "{} {c}", p[1]);
-                assert_eq!(g.width, q[5].parse::<i32>().unwrap(), "{} {c}", p[1]);
-                assert_eq!(g.height, q[6].parse::<i32>().unwrap(), "{} {c}", p[1]);
-                assert_eq!(format!("{:016x}", fnv(&g.coverage)), q[7], "{} coverage of {c}", p[1]);
+                with_cell(&f, c, |g| {
+                    assert_eq!(g.advance, q[2].parse::<i32>().unwrap(), "{} {c}", p[1]);
+                    assert_eq!(g.x0, q[3].parse::<i32>().unwrap(), "{} {c}", p[1]);
+                    assert_eq!(g.y0, q[4].parse::<i32>().unwrap(), "{} {c}", p[1]);
+                    assert_eq!(g.width, q[5].parse::<i32>().unwrap(), "{} {c}", p[1]);
+                    assert_eq!(g.height, q[6].parse::<i32>().unwrap(), "{} {c}", p[1]);
+                    assert_eq!(format!("{:016x}", fnv(&g.coverage)), q[7], "{} coverage of {c}", p[1]);
+                });
                 compared += 1;
                 lines.next();
             }

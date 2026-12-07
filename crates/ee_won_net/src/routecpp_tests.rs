@@ -40,8 +40,8 @@ static OP_HOOKS: EeWonAsyncOpHooks = EeWonAsyncOpHooks {
     core_queue: Some(r_queue),
     timer_add: None,
     timer_remove: None,
-    completion_add_ref: Some(r_add),
-    completion_release: Some(r_release),
+    completion_add_ref: Some(|o| log(format!("+{:x}", o as usize))),
+    completion_release: Some(|o| log(format!("-{:x}", o as usize))),
     completion_call: None,
     op_add_ref: None,
     op_release: None,
@@ -51,7 +51,7 @@ static OP_HOOKS: EeWonAsyncOpHooks = EeWonAsyncOpHooks {
     new_completion: None,
     callback_hook: None,
 };
-unsafe extern "C" fn r_queue(o: *mut c_void) {
+fn r_queue(o: *mut c_void) {
     log(format!("queue {:x}", o as usize));
 }
 /// a new op: C++ pointer 0x100 + its index, its Rust objects kept (leaked: the test's)
@@ -220,23 +220,20 @@ fn notification_ops() {
     let _l = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     bind(&ROUTE_STUB);
     take();
-    let conn = 0x50usize as *mut c_void;
-    // SAFETY: the stub table
-    unsafe {
-        // a derived server's message: the virtual's op
-        assert_eq!(n_route_unsolicited(conn, -1, 9), 0x900usize as *mut c_void);
-        assert_eq!(take(), ["virtual 1 50 0 9"]);
-        // a kind without a notification op: none
-        assert_eq!(n_route_unsolicited(conn, 999, 0), null_mut());
-        // a notification: its op with the caller's reference, its type
-        let kind = crate::routemsg::EE_WON_RT_N_SERVER_ALERT;
-        let o = n_route_unsolicited(conn, kind, 0);
-        assert_eq!(take(), ["new 48 on 50", format!("+{:x}", o as usize).as_str()]);
-        assert_eq!(n_route_type(o), 48);
-        assert!(!n_route_derived(o));
-        n_route_complete_hook(conn, o);
-        assert_eq!(take(), [format!("virtual 0 50 {:x} 0", o as usize)]);
-    }
+    let conn = WonObj::from_addr(0x50);
+    // a derived server's message: the virtual's op
+    assert_eq!(NATIVE_ROUTECONN.new_unsolicited(conn, -1, 9), WonObj::from_addr(0x900));
+    assert_eq!(take(), ["virtual 1 50 0 9"]);
+    // a kind without a notification op: none
+    assert_eq!(NATIVE_ROUTECONN.new_unsolicited(conn, 999, 0), WonObj::NULL);
+    // a notification: its op with the caller's reference, its type
+    let kind = crate::routemsg::EE_WON_RT_N_SERVER_ALERT;
+    let o = NATIVE_ROUTECONN.new_unsolicited(conn, kind, 0);
+    assert_eq!(take(), ["new 48 on 50", format!("+{:x}", o.addr()).as_str()]);
+    assert_eq!(NATIVE_ROUTECONN.op_type(o), 48);
+    assert!(!NATIVE_ROUTECONN.op_derived(o));
+    NATIVE_ROUTECONN.complete_hook(conn, o);
+    assert_eq!(take(), [format!("virtual 0 50 {:x} 0", o.addr())]);
 }
 
 #[test]

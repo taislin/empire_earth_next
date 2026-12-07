@@ -1,7 +1,7 @@
 use super::*;
 
 /// (op, source, location, kind)
-type Op = (i32, (c_long, c_long), (c_long, c_long), c_long);
+type Op = (i32, (i32, i32), (i32, i32), i32);
 
 /// A host recording each operation with the event's (source, location, kind).
 struct Log {
@@ -34,7 +34,7 @@ impl EventHost for Log {
     }
 }
 
-const NONE: (c_long, c_long) = (-10000, -10000);
+const NONE: (i32, i32) = (-10000, -10000);
 
 #[test]
 fn an_attack_shares_its_location_and_is_announced_with_a_ping() {
@@ -144,7 +144,7 @@ fn the_next_event_is_the_current_one_then_the_newest_in_turn() {
     l.add(&mut h, (2, 0), NONE, 3, -1, true);
     l.add(&mut h, (3, 0), NONE, 3, -1, true);
     // the current (the newest), then index 1, 2, then 0 again
-    let order: Vec<c_long> = (0..4).map(|_| l.next_event().unwrap().source_x).collect();
+    let order: Vec<i32> = (0..4).map(|_| l.next_event().unwrap().source_x).collect();
     assert_eq!(order, [3, 2, 1, 3]);
     assert_eq!(l.current, None);
 }

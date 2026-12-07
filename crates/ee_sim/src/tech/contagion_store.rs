@@ -16,8 +16,6 @@
 // the record keeps the C++ member names; c_long/c_ulong are 32 bits on Windows
 #![allow(non_snake_case, clippy::unnecessary_cast)]
 
-use std::os::raw::{c_long, c_ulong};
-
 use crate::tech::contagion::{
     self, ContagionHost, EeContagionCall, EeContagionOp, EeContagionParams, EeContagionReply, EeContagionState,
     EE_CONTAGION_NEAR_NOT_ENEMY, EE_CONTAGION_NEAR_SAME_PLAYER, EE_CONTAGION_NEAR_TYPE, EE_CONTAGION_NEAR_UNIT,
@@ -43,7 +41,7 @@ pub struct ContagionUnit {
     /// `mComplexUnit` (0 for none).
     pub complex: u64,
     /// `mUnitID`.
-    pub id: c_ulong,
+    pub id: u32,
     /// `mPlayer`.
     pub player: u64,
 }
@@ -78,11 +76,11 @@ pub trait ContagionWorld {
     /// The squared distance between the two units' transformations.
     fn distance_squared(&mut self, unit: u64, other: u64) -> f32;
     /// `gWorld.GetUnit(inID)` (0 for none).
-    fn unit_by_id(&mut self, id: c_ulong) -> u64;
+    fn unit_by_id(&mut self, id: u32) -> u64;
     /// The calamity's `GetOutOfSynchChecksum`.
-    fn calamity_checksum(&mut self, calamity: u64) -> c_long;
+    fn calamity_checksum(&mut self, calamity: u64) -> i32;
     /// The calamity's index among the active calamities (None if it is not active).
-    fn calamity_index(&mut self, calamity: u64) -> Option<c_ulong>;
+    fn calamity_index(&mut self, calamity: u64) -> Option<u32>;
     /// The calamity's class's contagion functor.
     fn calamity_functor(&mut self, calamity: u64) -> u64;
     /// The calamity's `DumpOutOfSynch` to the file.
@@ -90,7 +88,7 @@ pub trait ContagionWorld {
     /// The text written to the out-of-sync dump file.
     fn text(&mut self, file: u64, text: &str);
     /// A number read from or written to the file; the `FSFile` result.
-    fn number(&mut self, file: u64, number: ContagionNumber<'_>) -> c_long;
+    fn number(&mut self, file: u64, number: ContagionNumber<'_>) -> i32;
     /// A capture event (TEST ONLY; nothing outside a capture).
     fn capture(&mut self, kind: i32, a: i32, b: i32, x: f32, y: f32);
 }
@@ -102,7 +100,7 @@ pub struct EeContagionHelper {
     /// The held units (`mUnits`, each referenced).
     pub units: Vec<u64>,
     /// The loaded unit ids (`mUnitIDs`, until `RestorePointers`).
-    pub unit_ids: Vec<c_ulong>,
+    pub unit_ids: Vec<u32>,
     /// `mFunctor`.
     pub functor: u64,
     /// `mCalamity`.
@@ -117,9 +115,9 @@ pub struct EeContagionManager {
     #[allow(clippy::vec_box)]
     helpers: Vec<Box<EeContagionHelper>>,
     /// `mNextHelperID` (the last id handed out).
-    pub next_id: c_long,
+    pub next_id: i32,
     /// `mCalamityIndexes` (each loaded helper's calamity index, until `RestorePointers`).
-    pub calamity_indexes: Vec<c_ulong>,
+    pub calamity_indexes: Vec<u32>,
 }
 
 impl EeContagionHelper {
@@ -186,10 +184,10 @@ impl EeContagionHelper {
     }
 
     /// `GetOutOfSynchChecksum`.
-    pub fn checksum<W: ContagionWorld>(&self, w: &mut W) -> c_long {
-        let mut ids: c_long = 0;
+    pub fn checksum<W: ContagionWorld>(&self, w: &mut W) -> i32 {
+        let mut ids: i32 = 0;
         for &u in &self.units {
-            ids = ids.wrapping_add(w.unit(u).id as c_long);
+            ids = ids.wrapping_add(w.unit(u).id as i32);
         }
         let calamity = w.calamity_checksum(self.calamity);
         helper_checksum(&self.fields, ids, calamity)
@@ -242,7 +240,7 @@ impl EeContagionHelper {
     }
 
     /// `Load`: the unit ids, the id, the timers (the update timer from 0.231 on); the first read error.
-    pub fn load<W: ContagionWorld>(&mut self, w: &mut W, file: u64, major: c_ulong, minor: c_ulong) -> c_long {
+    pub fn load<W: ContagionWorld>(&mut self, w: &mut W, file: u64, major: u32, minor: u32) -> i32 {
         let mut fields = self.fields;
         let result = helper_load(&mut HelperStream { helper: self, world: w, file }, &mut fields, major, minor);
         self.fields = fields;
@@ -250,7 +248,7 @@ impl EeContagionHelper {
     }
 
     /// `Save`: the unit ids, the id, both timers; the first write error.
-    pub fn save<W: ContagionWorld>(&mut self, w: &mut W, file: u64) -> c_long {
+    pub fn save<W: ContagionWorld>(&mut self, w: &mut W, file: u64) -> i32 {
         let fields = self.fields;
         helper_save(&mut HelperStream { helper: self, world: w, file }, &fields)
     }
@@ -362,19 +360,19 @@ struct HelperStream<'a, W: ContagionWorld> {
 }
 
 impl<W: ContagionWorld> ContagionFile for HelperStream<'_, W> {
-    fn number(&mut self, number: ContagionNumber<'_>) -> c_long {
+    fn number(&mut self, number: ContagionNumber<'_>) -> i32 {
         self.world.number(self.file, number)
     }
 }
 
 impl<W: ContagionWorld> HelperIo for HelperStream<'_, W> {
-    fn push_unit_id(&mut self, id: c_ulong) {
+    fn push_unit_id(&mut self, id: u32) {
         self.helper.unit_ids.push(id);
     }
-    fn unit_count(&mut self) -> c_ulong {
-        self.helper.units.len() as c_ulong
+    fn unit_count(&mut self) -> u32 {
+        self.helper.units.len() as u32
     }
-    fn unit_id(&mut self, index: c_ulong) -> c_ulong {
+    fn unit_id(&mut self, index: u32) -> u32 {
         self.world.unit(self.helper.units[index as usize]).id
     }
 }
@@ -384,12 +382,12 @@ struct ManagerStream<'a, W: ContagionWorld> {
     manager: &'a mut EeContagionManager,
     world: &'a mut W,
     file: u64,
-    major: c_ulong,
-    minor: c_ulong,
+    major: u32,
+    minor: u32,
 }
 
 impl<W: ContagionWorld> ContagionFile for ManagerStream<'_, W> {
-    fn number(&mut self, number: ContagionNumber<'_>) -> c_long {
+    fn number(&mut self, number: ContagionNumber<'_>) -> i32 {
         self.world.number(self.file, number)
     }
 }
@@ -399,19 +397,19 @@ impl<W: ContagionWorld> ManagerIo for ManagerStream<'_, W> {
         self.manager.delete_helpers(self.world);
         self.manager.calamity_indexes.clear();
     }
-    fn load_helper(&mut self, calamity_index: c_ulong) {
+    fn load_helper(&mut self, calamity_index: u32) {
         let mut helper = Box::<EeContagionHelper>::default();
         helper.load(self.world, self.file, self.major, self.minor);
         self.manager.helpers.push(helper);
         self.manager.calamity_indexes.push(calamity_index);
     }
-    fn helper_count(&mut self) -> c_ulong {
-        self.manager.helpers.len() as c_ulong
+    fn helper_count(&mut self) -> u32 {
+        self.manager.helpers.len() as u32
     }
-    fn helper_calamity(&mut self, index: c_ulong) -> Option<c_ulong> {
+    fn helper_calamity(&mut self, index: u32) -> Option<u32> {
         self.world.calamity_index(self.manager.helpers[index as usize].calamity)
     }
-    fn save_helper(&mut self, index: c_ulong) -> c_long {
+    fn save_helper(&mut self, index: u32) -> i32 {
         self.manager.helpers[index as usize].save(self.world, self.file)
     }
 }
@@ -428,12 +426,12 @@ impl EeContagionManager {
     }
 
     /// `GetContagionHelper`: the helper of the id.
-    pub fn helper(&self, id: c_long) -> Option<&EeContagionHelper> {
+    pub fn helper(&self, id: i32) -> Option<&EeContagionHelper> {
         self.helpers().find(|h| h.fields.mHelperID == id)
     }
 
     /// `GetContagionHelper`: the helper of the id (mutable).
-    pub fn helper_mut(&mut self, id: c_long) -> Option<&mut EeContagionHelper> {
+    pub fn helper_mut(&mut self, id: i32) -> Option<&mut EeContagionHelper> {
         self.helpers_mut().find(|h| h.fields.mHelperID == id)
     }
 
@@ -445,7 +443,7 @@ impl EeContagionManager {
     }
 
     /// `CreateContagionHelper`: a helper with the next id, the target unit (if any) infected; the id.
-    pub fn create<W: ContagionWorld>(&mut self, w: &mut W, functor: u64, calamity: u64, target: u64) -> c_long {
+    pub fn create<W: ContagionWorld>(&mut self, w: &mut W, functor: u64, calamity: u64, target: u64) -> i32 {
         let mut helper = Box::new(EeContagionHelper::new(functor, calamity));
         self.next_id = self.next_id.wrapping_add(1);
         helper.fields.mHelperID = self.next_id;
@@ -457,7 +455,7 @@ impl EeContagionManager {
     }
 
     /// `DestroyContagionHelper`: the helper of the id deleted (nothing while a loaded game awaits its pointers).
-    pub fn destroy<W: ContagionWorld>(&mut self, w: &mut W, id: c_long) -> bool {
+    pub fn destroy<W: ContagionWorld>(&mut self, w: &mut W, id: i32) -> bool {
         if !self.calamity_indexes.is_empty() {
             return true;
         }
@@ -468,8 +466,8 @@ impl EeContagionManager {
     }
 
     /// `GetOutOfSynchChecksum`: the helpers' checksums plus the last id.
-    pub fn checksum<W: ContagionWorld>(&self, w: &mut W) -> c_long {
-        let sum = self.helpers().fold(0, |sum: c_long, h| sum.wrapping_add(h.checksum(w)));
+    pub fn checksum<W: ContagionWorld>(&self, w: &mut W) -> i32 {
+        let sum = self.helpers().fold(0, |sum: i32, h| sum.wrapping_add(h.checksum(w)));
         self.next_id.wrapping_add(sum)
     }
 
@@ -496,14 +494,7 @@ impl EeContagionManager {
     }
 
     /// `Load`: the helpers deleted and read with their calamity indexes, the last id (0.273 on); the first error.
-    pub fn load<W: ContagionWorld>(
-        &mut self,
-        w: &mut W,
-        file: u64,
-        major: c_ulong,
-        minor: c_ulong,
-        counter: bool,
-    ) -> c_long {
+    pub fn load<W: ContagionWorld>(&mut self, w: &mut W, file: u64, major: u32, minor: u32, counter: bool) -> i32 {
         let mut next_id = self.next_id;
         let result =
             manager_load(&mut ManagerStream { manager: self, world: w, file, major, minor }, &mut next_id, counter);
@@ -512,7 +503,7 @@ impl EeContagionManager {
     }
 
     /// `Save`: each helper with its calamity's index (9 if one is not active), the last id (0.273 on).
-    pub fn save<W: ContagionWorld>(&mut self, w: &mut W, file: u64, counter: bool) -> c_long {
+    pub fn save<W: ContagionWorld>(&mut self, w: &mut W, file: u64, counter: bool) -> i32 {
         let next_id = self.next_id;
         manager_save(&mut ManagerStream { manager: self, world: w, file, major: 0, minor: 0 }, next_id, counter)
     }
@@ -562,6 +553,15 @@ pub const EE_CONTAGION_WORLD_CALAMITY_DUMP: u32 = 16;
 pub const EE_CONTAGION_WORLD_TEXT: u32 = 17;
 pub const EE_CONTAGION_WORLD_FILE: u32 = 18;
 pub const EE_CONTAGION_WORLD_CAPTURE: u32 = 19;
+
+/// Typed I/O payload for `ee_contagion_world`.
+pub enum EeContagionWorldIo<'a> {
+    None,
+    Near(&'a mut Vec<u64>),
+    Text(&'a str),
+    Number(ContagionNumber<'a>),
+    Capture(f32),
+}
 
 /// A near-unit list the C++ fills (`EE_CONTAGION_WORLD_NEAR`).
 pub struct EeContagionUnitList(pub(crate) Vec<u64>);

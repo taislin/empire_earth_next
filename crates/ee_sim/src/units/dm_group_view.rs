@@ -8,11 +8,8 @@
 // `c_long` is 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use crate::units::uc_view::word;
-use crate::world::layout::layout;
-use crate::world::view::{ClassView, PlayerView, TileView, UnitView, WorldRead, WorldView};
-use crate::world_field;
-use std::os::raw::{c_long, c_ulong, c_void};
+use crate::world::view::{WorldRead, WorldView};
+use std::os::raw::c_void;
 
 fn p(h: u64) -> *mut c_void {
     h as usize as *mut c_void
@@ -22,20 +19,17 @@ fn p(h: u64) -> *mut c_void {
 const RESOURCE_ANY: u64 = 1;
 
 /// `EEComplexUnit::CanTake(cargo, kind)`: the unit takes any resource or this one.
-fn can_take(u: &UnitView<'_>, kind: i64) -> i64 {
-    let r = u.resource_type();
-    i64::from(r == RESOURCE_ANY || r == kind as c_ulong as u64)
+fn can_take(resource_type: u64, kind: i64) -> i64 {
+    i64::from(resource_type == RESOURCE_ANY || resource_type == kind as u32 as u64)
 }
 
 fn cu_body(what: i32, unit: u64, a: i64, b: i64, c: i64) -> i64 {
-    // SAFETY: the member's call on the live unit
-    unsafe { crate::units::cu_body::game::ee_units_cu_body(what, p(unit), a, b, c) }
+    crate::units::cu_body::game::run_body(what, unit, (a, b, c))
 }
 
 fn set_hit_points(unit: u64, value: i64) {
     let w = crate::units::eu_body::EE_UNITS_EU_DO_SET_HIT_POINTS;
-    // SAFETY: the member's call on the live unit
-    unsafe { crate::units::eu_body::game::ee_units_eu_body(w, p(unit), value, 0, 0) };
+    crate::units::eu_body::game::run_eu(w, unit, (value, 0, 0));
 }
 
 /// The doppelganger `a`'s record statements (units round 15: `EeUnitsDopFields`) and its unit's record reads.
@@ -44,7 +38,6 @@ fn dop_plain(op: i32, a: u64, b: i64) -> Option<i64> {
     use crate::units::dm_dop::*;
     use crate::units::obj_fields::EeUnitsDopFields;
     use crate::units::rec;
-    use std::ptr::addr_of;
     let d = EeUnitsDopFields::of(a);
     // SAFETY: the manager's live doppelganger `a` and its live (referenced) unit
     unsafe {
@@ -72,11 +65,15 @@ fn dop_plain(op: i32, a: u64, b: i64) -> Option<i64> {
             }
             EE_UNITS_DM_DOPPELGANGER_TILE_SIZE => (*rec::class(unit())).mTileSize as i64,
             EE_UNITS_DM_DOPPELGANGER_UNIT_TYPE => (*rec::class(unit())).mUnitType as i64,
-            EE_UNITS_DM_DOPPELGANGER_FACING => (*rec::complex(rec::complex_unit(unit()))).mFacing as i64,
-            EE_UNITS_DM_DG_UNIT_ID => (*rec::rts(unit())).mUnitID as i64,
-            EE_UNITS_DM_DG_IS_VALID => rec::flag(addr_of!((*rec::rts(unit())).mIsValid)),
-            // `GetPlayer()`: the unit's owner
-            EE_UNITS_DM_DOPPELGANGER_GET_PLAYER => (*rec::rts(unit())).mPlayer as usize as i64,
+            EE_UNITS_DM_DOPPELGANGER_FACING => {
+                crate::units::host_fwd::with_complex_unit(unit(), |c| c.complex.mFacing as i64).unwrap_or(0)
+            }
+            EE_UNITS_DM_DOPPELGANGER_GET_PLAYER => crate::units::rec::unit_player_handle(unit()) as i64,
+            EE_UNITS_DM_DG_UNIT_ID | EE_UNITS_DM_DG_IS_VALID => crate::units::rec::with_unit(unit(), |x| match op {
+                EE_UNITS_DM_DG_UNIT_ID => x.rts.mUnitID as i64,
+                _ => i64::from(x.rts.mIsValid),
+            })
+            .unwrap_or(0),
             _ => return None,
         })
     }
@@ -88,63 +85,74 @@ pub(crate) fn dm_plain(op: i32, a: u64, b: i64, c: i64) -> Option<i64> {
     if let Some(v) = dop_plain(op, a, b) {
         return Some(v);
     }
-    // SAFETY: the manager's bodies run inside the C++ caller's hold of the world; the handles are live
-    let t = unsafe { WorldRead::begin() };
-    // SAFETY: as above
-    let u = || unsafe { UnitView::of(&t, a) };
-    // SAFETY: as above
-    let pl = || unsafe { PlayerView::of(&t, a) };
-    let w = || WorldView::global(&t);
-    Some(match op {
-        EE_UNITS_DM_PLAYER_AT => w()?.player(b as usize).map_or(0, |q| q.handle() as i64),
-        EE_UNITS_DM_IS_CURRENT => {
-            let w = w()?;
-            i64::from(w.player(w.current_player_index() as usize).map_or(0, |q| q.handle()) == a)
-        }
-        EE_UNITS_DM_PLAYER_ID => i64::from(pl()?.id()),
-        EE_UNITS_DM_SAVES_VIS_MAP => i64::from(pl()?.save_vis_map()),
-        // SAFETY: a live tile's node list
-        EE_UNITS_DM_TILE_FIRST_NODE => unsafe { word(a, layout().tile_units) as i64 },
-        // SAFETY: a live tile
-        EE_UNITS_DM_TILE_VISIBILITY => i64::from(unsafe { TileView::of(&t, a) }?.visibility(b as c_ulong as usize)),
-        // SAFETY: a live tile node's members
-        EE_UNITS_DM_NODE_UNIT => unsafe { word(a, layout().unit_node_unit) as i64 },
-        // SAFETY: as above
-        EE_UNITS_DM_NODE_NEXT => unsafe { word(a, layout().unit_node_next) as i64 },
-        EE_UNITS_DM_UNIT_TYPE => u()?.class()?.unit_type() as i64,
-        EE_UNITS_DM_CLASS_FLAG => {
-            let k = u()?.class()?;
-            i64::from(if b == 0 { world_field!(k.fields(), mIsFlare) } else { world_field!(k.fields(), mIsBoobyTrap) })
-        }
-        EE_UNITS_DM_CATEGORY => u()?.class()?.category() as i64,
-        EE_UNITS_DM_FAMILY => u()?.class()?.family() as i64,
-        EE_UNITS_DM_HIT_POINTS => u()?.hit_points(),
-        EE_UNITS_DM_UNIT_PLAYER | EE_UNITS_DM_GET_PLAYER => u()?.player().map_or(0, |q| q.handle() as i64),
-        EE_UNITS_DM_UNIT_TILE => u()?.tile().map_or(0, |k| k.handle() as i64),
-        EE_UNITS_DM_UNIT_COMPLEX => u()?.complex_unit_handle() as i64,
-        EE_UNITS_DM_PREVIOUS_PART => u()?.previous_part_handle() as i64,
-        EE_UNITS_DM_NEXT_PART => u()?.next_part_handle() as i64,
-        EE_UNITS_DM_HAS_SCALE => i64::from(world_field!(u()?.class()?.fields(), mScale) != 0.0),
-        EE_UNITS_DM_UNIT_TILE_SIZE => u()?.class()?.tile_size(),
-        EE_UNITS_DM_UNIT_TILE_XY => {
-            let (x, y) = u()?.tile_xy();
-            if b == 0 {
-                x
-            } else {
-                y
+    if matches!(
+        op,
+        EE_UNITS_DM_PLAYER_ID | EE_UNITS_DM_SAVES_VIS_MAP | EE_UNITS_DM_TILE_FIRST_NODE | EE_UNITS_DM_TILE_VISIBILITY
+    ) {
+        return crate::world::game_hooks::with_world(|w| match op {
+            EE_UNITS_DM_PLAYER_ID => {
+                w.player_id_of_addr(a as usize).and_then(|id| w.player(id)).map(|p| i64::from(p.raw_id()))
             }
-        }
-        EE_UNITS_DM_IS_CLOAKED => {
-            let u = u()?;
-            i64::from(u.cloakable() && u.cloaked())
-        }
-        EE_UNITS_DM_IS_CLOAKABLE => i64::from(u()?.complex_unit()?.cloakable()),
-        EE_UNITS_DM_HAS_MAP => i64::from(w()?.map().is_some()),
-        EE_UNITS_DM_MAP_SIZE => w()?.map()?.size(),
-        EE_UNITS_DM_MAP_TILE => {
-            w()?.map()?.tile(b as c_long as i64, c as c_long as i64).map_or(0, |k| k.handle() as i64)
-        }
-        _ => return None,
+            EE_UNITS_DM_SAVES_VIS_MAP => {
+                w.player_id_of_addr(a as usize).and_then(|id| w.player(id)).map(|p| i64::from(p.rts.mSaveVisMap))
+            }
+            EE_UNITS_DM_TILE_FIRST_NODE => Some(
+                w.map()
+                    .and_then(|m| m.array_index_of_handle(a).and_then(|idx| m.tile_by_array_index(idx as usize)))
+                    .map_or(0, |tl| crate::world::map::tile_cursor::first(tl) as i64),
+            ),
+            _ => {
+                let m = w.map()?;
+                let idx = m.array_index_of_handle(a)?;
+                let tl = m.tile_by_array_index(idx as usize)?;
+                Some(i64::from(tl.visibility(b as u32 as usize)))
+            }
+        });
+    }
+    crate::units::goal_obj::with_world_read(|t| {
+        let u = || crate::units::rec::unit_view(t, a);
+        let w = || WorldView::global(t);
+        Some(match op {
+            EE_UNITS_DM_PLAYER_AT => w()?.player(b as usize).map_or(0, |q| q.handle() as i64),
+            EE_UNITS_DM_IS_CURRENT => {
+                let w = w()?;
+                i64::from(w.player(w.current_player_index() as usize).map_or(0, |q| q.handle()) == a)
+            }
+            EE_UNITS_DM_NODE_UNIT => crate::world::map::tile_cursor::unit(a) as i64,
+            EE_UNITS_DM_NODE_NEXT => crate::world::map::tile_cursor::next(a) as i64,
+            EE_UNITS_DM_UNIT_TYPE => u()?.class()?.unit_type() as i64,
+            EE_UNITS_DM_CLASS_FLAG => {
+                let k = &u()?.class()?.unit_class().fields;
+                i64::from(if b == 0 { k.mIsFlare } else { k.mIsBoobyTrap })
+            }
+            EE_UNITS_DM_CATEGORY => u()?.class()?.category() as i64,
+            EE_UNITS_DM_FAMILY => u()?.class()?.family() as i64,
+            EE_UNITS_DM_HIT_POINTS => u()?.hit_points(),
+            EE_UNITS_DM_UNIT_PLAYER | EE_UNITS_DM_GET_PLAYER => u()?.player().map_or(0, |q| q.handle() as i64),
+            EE_UNITS_DM_UNIT_TILE => u()?.tile().map_or(0, |k| k.handle() as i64),
+            EE_UNITS_DM_UNIT_COMPLEX => u()?.complex_unit_handle() as i64,
+            EE_UNITS_DM_PREVIOUS_PART => u()?.previous_part_handle() as i64,
+            EE_UNITS_DM_NEXT_PART => u()?.next_part_handle() as i64,
+            EE_UNITS_DM_HAS_SCALE => i64::from(u()?.class()?.unit_class().fields.mScale != 0.0),
+            EE_UNITS_DM_UNIT_TILE_SIZE => u()?.class()?.tile_size(),
+            EE_UNITS_DM_UNIT_TILE_XY => {
+                let (x, y) = u()?.tile_xy();
+                if b == 0 {
+                    x
+                } else {
+                    y
+                }
+            }
+            EE_UNITS_DM_IS_CLOAKED => {
+                let u = u()?;
+                i64::from(u.cloakable() && u.cloaked())
+            }
+            EE_UNITS_DM_IS_CLOAKABLE => i64::from(u()?.complex_unit()?.cloakable()),
+            EE_UNITS_DM_HAS_MAP => i64::from(w()?.map().is_some()),
+            EE_UNITS_DM_MAP_SIZE => w()?.map()?.size(),
+            EE_UNITS_DM_MAP_TILE => w()?.map()?.tile(b as i32 as i64, c as i32 as i64).map_or(0, |k| k.handle() as i64),
+            _ => return None,
+        })
     })
 }
 
@@ -154,10 +162,6 @@ pub(crate) fn ag_plain(op: i32, a: u64, b: u64, c: i64) -> Option<i64> {
     use crate::units::cu_body::*;
     use crate::units::cu_life::*;
     use crate::units::cu_misc::*;
-    // SAFETY: the active group's bodies run inside the C++ caller's hold of the world; the handles are live
-    let t = unsafe { WorldRead::begin() };
-    // SAFETY: as above
-    let u = || unsafe { UnitView::of(&t, a) };
     Some(match op {
         // units round 15 (fork D): the squadron goals' bodies (a the unit, b the goal)
         EE_UNITS_AG_QUEUE_SQUADRON | EE_UNITS_AG_SET_SQUADRON => {
@@ -167,28 +171,19 @@ pub(crate) fn ag_plain(op: i32, a: u64, b: u64, c: i64) -> Option<i64> {
             } else {
                 EE_UNITS_CU_DO_SET_SQUADRON_GOALS
             };
-            // SAFETY: as above
-            unsafe {
-                crate::units::cu_body::game::ee_units_cu_body(
-                    what,
-                    a as usize as *mut _,
-                    b as i64,
-                    i64::from(c != 0),
-                    0,
-                )
-            };
+            cu_body(what, a, b as i64, i64::from(c != 0), 0);
             0
         }
         EE_UNITS_AG_CLEAR_QUEUE => {
-            cu_body(EE_UNITS_CU_DO_CLEAR_GOAL_QUEUE, a, c as c_ulong as i64, 0, 0);
+            cu_body(EE_UNITS_CU_DO_CLEAR_GOAL_QUEUE, a, c as u32 as i64, 0, 0);
             0
         }
         EE_UNITS_AG_CLEAR_GOALS => {
-            cu_body(EE_UNITS_CU_DO_CLEAR_GOALS, a, c as c_long as i64, 0, 0);
+            cu_body(EE_UNITS_CU_DO_CLEAR_GOALS, a, c as i32 as i64, 0, 0);
             0
         }
         EE_UNITS_AG_SET_GOAL => {
-            crate::units::goals::ee_units_unit_set_goal(a, b, false, c as c_long as i32);
+            crate::units::goals::ee_units_unit_set_goal(a, b, false, c as i32 as i32);
             0
         }
         EE_UNITS_AG_CLEAR_GATHERED => {
@@ -196,7 +191,10 @@ pub(crate) fn ag_plain(op: i32, a: u64, b: u64, c: i64) -> Option<i64> {
             0
         }
         // `CanTake` asks the unit's own resource type (the cargo is not read)
-        EE_UNITS_AG_CAN_TAKE => can_take(&u()?, c),
+        EE_UNITS_AG_CAN_TAKE => {
+            let r = crate::units::rec::with_unit(a, |u| u.unit.mResourceType as u64)?;
+            can_take(r, c)
+        }
         EE_UNITS_AG_REFRESH_GOALS => {
             crate::units::goals::ee_units_unit_refresh_goals(a);
             0
@@ -206,17 +204,20 @@ pub(crate) fn ag_plain(op: i32, a: u64, b: u64, c: i64) -> Option<i64> {
             0
         }
         EE_UNITS_AG_START_ACTION => {
-            cu_body(EE_UNITS_CU_DO_START_ACTION, a, c as c_long as i64, 0, 0);
+            cu_body(EE_UNITS_CU_DO_START_ACTION, a, c as i32 as i64, 0, 0);
             0
         }
         EE_UNITS_AG_ACTION_CHANGED => {
-            let class = u()?.class()?.handle();
+            let class = crate::units::rec::unit_class_handle(a);
+            if class == 0 {
+                return None;
+            }
             let w = crate::units::uck_kinds::EE_UNITS_UCK_DO_ACTION_CHANGED;
             // SAFETY: the member's call on the live unit and its class
-            unsafe { crate::units::uck_kinds::game::ee_units_uck_call(w, p(class), p(a), 0, 0, 0, 0.0) };
+            crate::units::uck_kinds::game::ee_units_uck_call(w, p(class), p(a), 0, 0, 0, 0.0);
             0
         }
-        EE_UNITS_AG_POWER => u()?.power(),
+        EE_UNITS_AG_POWER => crate::units::rec::with_unit(a, |u| u.complex.mPower as i64)?,
         _ => return None,
     })
 }
@@ -224,33 +225,35 @@ pub(crate) fn ag_plain(op: i32, a: u64, b: u64, c: i64) -> Option<i64> {
 /// `ee_units_group_host`'s statement `op` (`a` a unit or a player, `c` a value).
 pub(crate) fn group_plain(op: i32, a: u64, c: i64) -> Option<i64> {
     use crate::units::group_host::*;
-    // SAFETY: the groups' bodies run inside the C++ caller's hold of the world; the handles are live
-    let t = unsafe { WorldRead::begin() };
-    // SAFETY: as above
-    let pl = || unsafe { PlayerView::of(&t, a) };
     Some(match op {
         EE_UNITS_GROUP_OP_SET_HIT_POINTS => {
-            set_hit_points(a, c as c_long as i64);
+            set_hit_points(a, c as i32 as i64);
             0
         }
-        EE_UNITS_GROUP_OP_SET_FLIGHT_TIME => {
-            // SAFETY: the live unit
-            let u = unsafe { UnitView::of(&t, a) }?;
-            let cx = crate::units::uc_view::complex_mut(&u);
-            // SAFETY: the unit's member
-            unsafe { (*cx).mFlightTime = c as c_long };
-            0
-        }
-        EE_UNITS_GROUP_OP_CLASS_COUNT => ClassView::count(&t) as c_ulong as i64,
-        EE_UNITS_GROUP_OP_PLAYER_GROUP => {
-            if !(0..20).contains(&c) {
-                return Some(0);
+        EE_UNITS_GROUP_OP_CLASS_COUNT => crate::world::unit_class::class_table_len() as u32 as i64,
+        EE_UNITS_GROUP_OP_SET_FLIGHT_TIME | EE_UNITS_GROUP_OP_PLAYER_GROUP | EE_UNITS_GROUP_OP_PLAYER_SELECTION => {
+            // SAFETY: live unit or player (may run during player construction before `World::set_player`)
+            unsafe {
+                match op {
+                    EE_UNITS_GROUP_OP_SET_FLIGHT_TIME => {
+                        let t = WorldRead::begin();
+                        let u = crate::units::rec::unit_view(&t, a)?;
+                        let cx = crate::units::uc_view::complex_mut(&u);
+                        (*cx).mFlightTime = c as i32;
+                        0
+                    }
+                    EE_UNITS_GROUP_OP_PLAYER_GROUP => {
+                        if !(0..20).contains(&c) {
+                            return Some(0);
+                        }
+                        (*crate::world::player_fields::objects_of(a)).mGroups[c as usize].raw() as i64
+                    }
+                    _ => {
+                        let o = &*crate::world::player_fields::objects_of(a);
+                        (if c == 0 { o.mActiveGroup } else { o.mSelectedGroup }).raw() as i64
+                    }
+                }
             }
-            pl()?.hot_key_group_handle(c as usize) as i64
-        }
-        EE_UNITS_GROUP_OP_PLAYER_SELECTION => {
-            let p = pl()?;
-            (if c == 0 { p.active_group_handle() } else { p.selected_group_handle() }) as i64
         }
         _ => return None,
     })

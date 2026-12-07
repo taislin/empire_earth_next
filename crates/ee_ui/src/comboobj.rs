@@ -9,10 +9,10 @@
 //! the actions ([`EeUiOp::ComboAct`]: `a` the action, `b`, `c`, `d` its arguments), both numbered as the record
 //! FFI's `ee_uicpp_combo_*` host calls were, so the C++ host's switch is their bodies.
 
-use core::ffi::{c_char, c_long, c_ulong, c_void, CStr};
+use core::ffi::{c_char, c_void, CStr};
 
 use crate::combo::{self, ComboFields, ComboHost, ComboKey, ComboPart, ComboState};
-use crate::handles::{HandleTable, SyncCell};
+use crate::obj::SyncCell;
 use crate::obj::{read_buf, write_buf, EeUiHostFn, EeUiOp as Op, Host};
 use crate::rect::{UiPoint, UiRect};
 use crate::text::Platform;
@@ -212,11 +212,8 @@ pub struct EeUiCombo {
     key: SyncCell<(isize, isize)>,
 }
 
-static COMBOS: HandleTable<EeUiCombo> = HandleTable::new();
-
-pub(crate) fn list_cpp_of(combo: *const EeUiCombo) -> isize {
-    COMBOS.get(combo).map_or(0, |c| c.list_cpp())
-}
+/// Typed shared reference to a [`EeUiCombo`].
+pub type ComboRef = std::sync::Arc<EeUiCombo>;
 
 impl EeUiCombo {
     /// The drop-down list's C++ object (its `UILBString*`; the direct path's list).
@@ -267,11 +264,7 @@ fn rect_f(r: UiRect) -> [f32; 4] {
 
 impl ComboHost for Bridge<'_> {
     fn load(&self) -> ComboState {
-        ComboState {
-            f: self.0.f.get(),
-            rect: self.0.host.rect(),
-            index: self.0.host.op(Op::Index, 0, 0, 0, 0) as c_ulong,
-        }
+        ComboState { f: self.0.f.get(), rect: self.0.host.rect(), index: self.0.host.op(Op::Index, 0, 0, 0, 0) as u32 }
     }
     fn store(&mut self, f: &ComboFields) {
         self.0.f.set(*f);
@@ -282,21 +275,21 @@ impl ComboHost for Bridge<'_> {
     fn rect_of(&self, part: ComboPart) -> UiRect {
         crate::obj::buf_rect(&self.qf(EeUiComboQuery::RectOf, part as isize).1)
     }
-    fn text_box_border(&self) -> c_ulong {
-        self.q(EeUiComboQuery::TextBoxBorder, 0) as c_ulong
+    fn text_box_border(&self) -> u32 {
+        self.q(EeUiComboQuery::TextBoxBorder, 0) as u32
     }
-    fn line_count(&self) -> c_ulong {
-        self.q(EeUiComboQuery::LineCount, 0) as c_ulong
+    fn line_count(&self) -> u32 {
+        self.q(EeUiComboQuery::LineCount, 0) as u32
     }
-    fn line(&self, i: c_ulong) -> Vec<u8> {
+    fn line(&self, i: u32) -> Vec<u8> {
         // SAFETY: the host answers the line's NUL-terminated bytes
         unsafe { bytes_at(self.q(EeUiComboQuery::Line, i as isize)) }
     }
-    fn line_height(&self) -> c_ulong {
-        self.q(EeUiComboQuery::LineHeight, 0) as c_ulong
+    fn line_height(&self) -> u32 {
+        self.q(EeUiComboQuery::LineHeight, 0) as u32
     }
-    fn list_border(&self) -> c_ulong {
-        self.q(EeUiComboQuery::ListBorder, 0) as c_ulong
+    fn list_border(&self) -> u32 {
+        self.q(EeUiComboQuery::ListBorder, 0) as u32
     }
     fn list_scroll_bar_rect(&self) -> Option<UiRect> {
         let (r, f) = self.qf(EeUiComboQuery::ListScrollBarRect, 0);
@@ -305,35 +298,35 @@ impl ComboHost for Bridge<'_> {
     fn list_scroll_bar_captured(&self) -> bool {
         self.q(EeUiComboQuery::ListScrollBarCaptured, 0) != 0
     }
-    fn list_selection(&self, out: &mut c_ulong) -> c_long {
+    fn list_selection(&self, out: &mut u32) -> i32 {
         let (r, f) = self.qf(EeUiComboQuery::ListSelection, 0);
-        *out = f[0].to_bits() as c_ulong;
-        r as c_long
+        *out = f[0].to_bits();
+        r as i32
     }
-    fn list_change_selection(&mut self, i: c_ulong, fire: bool, scroll: bool) {
+    fn list_change_selection(&mut self, i: u32, fire: bool, scroll: bool) {
         self.act(EeUiComboAct::ListChangeSelection, i as isize, (fire as isize) | ((scroll as isize) << 1));
     }
-    fn list_insert_line(&mut self, text: &[u8], i: c_ulong) {
+    fn list_insert_line(&mut self, text: &[u8], i: u32) {
         let t = cstr(text);
         self.act(EeUiComboAct::ListInsertLine, t.as_ptr() as isize, i as isize);
     }
-    fn list_delete_line(&mut self, i: c_ulong) {
+    fn list_delete_line(&mut self, i: u32) {
         self.act(EeUiComboAct::ListDeleteLine, i as isize, 0);
     }
     fn list_delete_all(&mut self) {
         self.act(EeUiComboAct::ListDeleteAll, 0, 0);
     }
-    fn list_change_width(&mut self, w: c_ulong) {
+    fn list_change_width(&mut self, w: u32) {
         self.act(EeUiComboAct::ListChangeWidth, w as isize, 0);
     }
-    fn window_height(&self) -> c_ulong {
-        self.q(EeUiComboQuery::WindowHeight, 0) as c_ulong
+    fn window_height(&self) -> u32 {
+        self.q(EeUiComboQuery::WindowHeight, 0) as u32
     }
     fn edit_text(&self) -> Vec<u8> {
         // SAFETY: the host answers the edit box's NUL-terminated bytes
         unsafe { bytes_at(self.q(EeUiComboQuery::EditText, 0)) }
     }
-    fn show_line(&mut self, i: c_ulong) {
+    fn show_line(&mut self, i: u32) {
         self.act(EeUiComboAct::ShowLine, i as isize, 0);
     }
     fn clear_text(&mut self) {
@@ -342,24 +335,24 @@ impl ComboHost for Bridge<'_> {
     fn delete_text(&mut self) {
         self.act(EeUiComboAct::DeleteText, 0, 0);
     }
-    fn part_mouse_down(&mut self, part: ComboPart) -> c_long {
-        self.act(EeUiComboAct::PartMouseDown, part as isize, 0) as c_long
+    fn part_mouse_down(&mut self, part: ComboPart) -> i32 {
+        self.act(EeUiComboAct::PartMouseDown, part as isize, 0) as i32
     }
-    fn part_mouse_up(&mut self, part: ComboPart) -> c_long {
-        self.act(EeUiComboAct::PartMouseUp, part as isize, 0) as c_long
+    fn part_mouse_up(&mut self, part: ComboPart) -> i32 {
+        self.act(EeUiComboAct::PartMouseUp, part as isize, 0) as i32
     }
-    fn part_mouse_move(&mut self, part: ComboPart, at: UiPoint) -> c_long {
-        self.act_f(EeUiComboAct::PartMouseMove, part as isize, [at.x, at.y, 0.0, 0.0]) as c_long
+    fn part_mouse_move(&mut self, part: ComboPart, at: UiPoint) -> i32 {
+        self.act_f(EeUiComboAct::PartMouseMove, part as isize, [at.x, at.y, 0.0, 0.0]) as i32
     }
-    fn list_wheel(&mut self, delta: c_long) -> c_long {
-        self.act(EeUiComboAct::ListWheel, delta as isize, 0) as c_long
+    fn list_wheel(&mut self, delta: i32) -> i32 {
+        self.act(EeUiComboAct::ListWheel, delta as isize, 0) as i32
     }
-    fn part_update_keyboard(&mut self, part: ComboPart) -> c_long {
-        self.act(EeUiComboAct::PartUpdateKeyboard, part as isize, 0) as c_long
+    fn part_update_keyboard(&mut self, part: ComboPart) -> i32 {
+        self.act(EeUiComboAct::PartUpdateKeyboard, part as isize, 0) as i32
     }
-    fn part_translated_key(&mut self, part: ComboPart) -> c_long {
+    fn part_translated_key(&mut self, part: ComboPart) -> i32 {
         let (key, repeat) = self.0.key.get();
-        self.0.host.op(Op::ComboAct, EeUiComboAct::PartTranslatedKey as isize, part as isize, key, repeat) as c_long
+        self.0.host.op(Op::ComboAct, EeUiComboAct::PartTranslatedKey as isize, part as isize, key, repeat) as i32
     }
     fn part_tabbed(&mut self, part: ComboPart, to: bool) {
         self.act(EeUiComboAct::PartTabbed, part as isize, to as isize);
@@ -370,8 +363,8 @@ impl ComboHost for Bridge<'_> {
     fn part_set_location(&mut self, part: ComboPart, at: UiPoint) {
         self.act_f(EeUiComboAct::PartSetLocation, part as isize, [at.x, at.y, 0.0, 0.0]);
     }
-    fn part_copy_data(&mut self, part: ComboPart) -> c_long {
-        self.act(EeUiComboAct::PartCopyData, part as isize, 0) as c_long
+    fn part_copy_data(&mut self, part: ComboPart) -> i32 {
+        self.act(EeUiComboAct::PartCopyData, part as isize, 0) as i32
     }
     fn copy_list_colours(&mut self) {
         self.act(EeUiComboAct::CopyListColours, 0, 0);
@@ -381,14 +374,14 @@ impl ComboHost for Bridge<'_> {
             self.0.host.op_rect(Op::RhombusSetRect, self.0.rhombus, 0, r)
         });
     }
-    fn base_copy_data(&mut self) -> c_long {
-        self.act(EeUiComboAct::BaseCopyData, 0, 0) as c_long
+    fn base_copy_data(&mut self) -> i32 {
+        self.act(EeUiComboAct::BaseCopyData, 0, 0) as i32
     }
     fn tabbing_on(&self) -> bool {
         self.q(EeUiComboQuery::TabbingOn, 0) != 0
     }
-    fn tab_stop(&self) -> c_ulong {
-        self.q(EeUiComboQuery::TabStop, 0) as c_ulong
+    fn tab_stop(&self) -> u32 {
+        self.q(EeUiComboQuery::TabStop, 0) as u32
     }
     fn set_popup(&mut self, this: bool) {
         self.act(EeUiComboAct::SetPopup, this as isize, 0);
@@ -408,7 +401,7 @@ impl ComboHost for Bridge<'_> {
     fn set_always_dirty(&mut self, on: bool) {
         self.act(EeUiComboAct::SetAlwaysDirty, on as isize, 0);
     }
-    fn fire(&mut self, event: c_ulong) {
+    fn fire(&mut self, event: u32) {
         self.act(EeUiComboAct::Fire, event as isize, 0);
     }
     fn capture_mouse(&mut self) {
@@ -439,8 +432,8 @@ impl ComboHost for Bridge<'_> {
     fn close_list(&mut self) {
         self.act(EeUiComboAct::CloseList, 0, 0);
     }
-    fn add_string(&mut self) -> c_long {
-        self.act(EeUiComboAct::AddString, 0, 0) as c_long
+    fn add_string(&mut self) -> i32 {
+        self.act(EeUiComboAct::AddString, 0, 0) as i32
     }
     fn change_selection(&mut self) {
         self.act(EeUiComboAct::ChangeSelection, 0, 0);
@@ -461,9 +454,9 @@ impl EeUiCombo {
         drop: isize,
         list: isize,
         edit: isize,
-        text_box_type: c_ulong,
-        max_list_box_height: c_ulong,
-        selection: c_ulong,
+        text_box_type: u32,
+        max_list_box_height: u32,
+        selection: u32,
         color: [f32; 3],
     ) -> Self {
         let rhombus = host.op(Op::RhombusCreate, 0, 0, 0, 0);
@@ -542,7 +535,7 @@ impl EeUiCombo {
                 0
             }
             C::ChangeWidth => {
-                combo::change_width(h, a as c_ulong);
+                combo::change_width(h, a as u32);
                 0
             }
             C::CloseListBox => {
@@ -555,7 +548,7 @@ impl EeUiCombo {
                 0
             }
             C::DeleteLine => {
-                combo::delete_line(h, a as c_ulong);
+                combo::delete_line(h, a as u32);
                 0
             }
             C::DrawPolygons => self.draw_polygons(),
@@ -567,13 +560,13 @@ impl EeUiCombo {
             C::InsertLine => {
                 // SAFETY: the contract
                 let text = unsafe { bytes_at(a) };
-                combo::insert_line(h, &text, b as c_ulong);
+                combo::insert_line(h, &text, b as u32);
                 0
             }
             C::MouseLButtonDown => combo::mouse_l_button_down(h) as isize,
             C::MouseLButtonUp => combo::mouse_l_button_up(h) as isize,
             C::MouseMove => combo::mouse_move(h, at) as isize,
-            C::MouseWheelTurned => combo::mouse_wheel_turned(h, a as c_long) as isize,
+            C::MouseWheelTurned => combo::mouse_wheel_turned(h, a as i32) as isize,
             C::OpenListBox => {
                 combo::open_list_box(h);
                 0
@@ -583,7 +576,7 @@ impl EeUiCombo {
                 0
             }
             C::SetCurrentSelection => {
-                combo::set_current_selection(h, a as c_ulong);
+                combo::set_current_selection(h, a as u32);
                 0
             }
             C::SetLocation => {
@@ -641,24 +634,24 @@ impl EeUiCombo {
 /// # Safety
 /// `host` answers the ops for `combo`; `color` is three floats.
 #[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn ee_ui_combo_new(
+pub unsafe fn ee_ui_combo_new(
     combo: *mut c_void,
     host: EeUiHostFn,
     label: *mut c_void,
     drop: *mut c_void,
     list: *mut c_void,
     edit: *mut c_void,
-    text_box_type: c_ulong,
-    max_list_box_height: c_ulong,
-    selection: c_ulong,
+    text_box_type: u32,
+    max_list_box_height: u32,
+    selection: u32,
     color: *const f32,
-) -> *mut EeUiCombo {
+) -> ComboRef {
     // SAFETY: the contract
     let c = unsafe { [*color, *color.add(1), *color.add(2)] };
-    crate::direct::made(
+    crate::direct::made_ref(
         crate::direct::Kind::Combo,
         combo,
-        COMBOS.insert(EeUiCombo::new(
+        std::sync::Arc::new(EeUiCombo::new(
             Host::new(combo, host),
             label as isize,
             drop as isize,
@@ -672,31 +665,25 @@ pub unsafe extern "C" fn ee_ui_combo_new(
     )
 }
 
-/// The destructor: deletes the parts and the focus highlight and frees the object.
-pub fn ee_ui_combo_free(combo: *mut EeUiCombo) {
-    if combo.is_null() {
-        return;
-    }
-    if let Some(c) = COMBOS.get(combo) {
-        c.release();
-    }
-    crate::direct::forget(crate::direct::Kind::Combo, combo as *const core::ffi::c_void);
-    COMBOS.remove(combo);
+/// The destructor: deletes the parts and the focus highlight and unregisters the object.
+pub(crate) fn ee_ui_combo_free(combo: &EeUiCombo) {
+    combo.release();
+    crate::direct::forget_cpp(crate::direct::Kind::Combo, combo.host.obj_ptr());
 }
 
 /// One of UIComboBox's methods ([`EeUiComboCall`]).
 ///
 /// # Safety
 /// See [`EeUiCombo::call`].
-pub unsafe extern "C" fn ee_ui_combo_call(
-    combo: *const EeUiCombo,
+pub(crate) unsafe fn ee_ui_combo_call(
+    combo: &EeUiCombo,
     call: EeUiComboCall,
     a: isize,
     b: isize,
     f: *mut f32,
 ) -> isize {
     // SAFETY: the contract
-    COMBOS.get(combo).map_or(0, |c| unsafe { c.call(call, a, b, f) })
+    unsafe { combo.call(call, a, b, f) }
 }
 
 /// `AppendLine(line)`: the combo box dirty, the line appended to its list (`list`, the list's Rust object), an open
@@ -704,32 +691,23 @@ pub unsafe extern "C" fn ee_ui_combo_call(
 ///
 /// # Safety
 /// `line` is a live `UWideString`.
-pub unsafe extern "C" fn ee_ui_combo_append_line(
-    combo: *const EeUiCombo,
-    list: *const crate::listobj::EeUiList,
-    line: *const c_void,
-) {
-    let Some(c) = COMBOS.get(combo) else {
-        return;
-    };
-    Bridge(&c).act(EeUiComboAct::SetDirty, 0, 0);
+pub unsafe fn ee_ui_combo_append_line(combo: &EeUiCombo, list: &crate::listobj::EeUiList, line: *const c_void) {
+    Bridge(combo).act(EeUiComboAct::SetDirty, 0, 0);
     // SAFETY: the contract
     unsafe { crate::listobj::ee_ui_list_append(list, line) };
     // SAFETY: live
-    unsafe { c.call(EeUiComboCall::Reopen, 0, 0, core::ptr::null_mut()) };
+    unsafe { combo.call(EeUiComboCall::Reopen, 0, 0, core::ptr::null_mut()) };
 }
 
 /// `GetCurrentSelection(out)`: the selection in `out`; OK unless it is -1 (kErrorFailed).
 ///
 /// # Safety
 /// `out` writable.
-pub unsafe extern "C" fn ee_ui_combo_current_selection(combo: *const EeUiCombo, out: *mut c_ulong) -> c_long {
-    let s = COMBOS
-        .get(combo)
-        .map_or(c_ulong::MAX, |c| unsafe { c.call(EeUiComboCall::Selection, 0, 0, core::ptr::null_mut()) } as c_ulong);
+pub(crate) unsafe fn ee_ui_combo_current_selection(combo: &EeUiCombo, out: *mut u32) -> i32 {
+    let s = unsafe { combo.call(EeUiComboCall::Selection, 0, 0, core::ptr::null_mut()) } as u32;
     // SAFETY: the contract
     unsafe { *out = s };
-    if s != c_ulong::MAX {
+    if s != u32::MAX {
         0
     } else {
         9
@@ -737,14 +715,8 @@ pub unsafe extern "C" fn ee_ui_combo_current_selection(combo: *const EeUiCombo, 
 }
 
 /// `GetGEText()`: the label's text (a label combo box) or the edit box's.
-///
-/// # Safety
-/// `combo` is a handle from `ee_ui_combo_new` (or NULL).
-pub unsafe extern "C" fn ee_ui_combo_ge_text(combo: *const EeUiCombo) -> *mut c_void {
-    let Some(c) = COMBOS.get(combo) else {
-        return core::ptr::null_mut();
-    };
-    let part = |p: isize| unsafe { c.call(EeUiComboCall::Part, p, 0, core::ptr::null_mut()) } as crate::direct::Cpp;
+pub(crate) fn ee_ui_combo_ge_text(combo: &EeUiCombo) -> *mut c_void {
+    let part = |p: isize| unsafe { combo.call(EeUiComboCall::Part, p, 0, core::ptr::null_mut()) } as crate::direct::Cpp;
     let label = part(4);
     if !label.is_null() {
         return crate::direct::label_call(label, crate::labelobj::EeUiLabelCall::Text, 0, 0).unwrap_or(0)
@@ -754,17 +726,17 @@ pub unsafe extern "C" fn ee_ui_combo_ge_text(combo: *const EeUiCombo) -> *mut c_
 }
 
 /// The constructor's drop button ([`combo::drop_rect`]).
-pub extern "C" fn ee_ui_combo_drop_rect(control: UiRect, given: UiRect) -> UiRect {
+pub(crate) fn ee_ui_combo_drop_rect(control: UiRect, given: UiRect) -> UiRect {
     combo::drop_rect(&control, &given)
 }
 
 /// The constructor's text box ([`combo::text_rect`]).
-pub extern "C" fn ee_ui_combo_text_rect(control: UiRect, given: UiRect, drop_width: c_ulong) -> UiRect {
+pub(crate) fn ee_ui_combo_text_rect(control: UiRect, given: UiRect, drop_width: u32) -> UiRect {
     combo::text_rect(&control, &given, drop_width)
 }
 
 /// The constructor's list ([`combo::list_rect`]).
-pub extern "C" fn ee_ui_combo_list_rect(control: UiRect, text_bottom: f32, max_height: c_ulong) -> UiRect {
+pub(crate) fn ee_ui_combo_list_rect(control: UiRect, text_bottom: f32, max_height: u32) -> UiRect {
     combo::list_rect(&control, text_bottom, max_height)
 }
 

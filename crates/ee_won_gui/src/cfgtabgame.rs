@@ -137,12 +137,10 @@ fn widen(bytes: &[u8]) -> Vec<u32> {
 }
 
 /// The frame at `p`.
-///
-/// # Safety
-/// `p` is a live frame of [`run`]; the reference is not kept across a call that may re-enter the host.
-unsafe fn fr<'a>(p: *mut c_void) -> &'a mut Frame {
-    // SAFETY: the contract
-    unsafe { &mut *(p as *mut Frame) }
+/// Accesses the live [`Frame`] at `p` without keeping the borrow across host re-entry.
+fn with_frame<R>(p: *mut c_void, f: impl FnOnce(&mut Frame) -> R) -> R {
+    // SAFETY: `p` is a live frame of `run`; the borrow ends before `f` returns
+    f(unsafe { &mut *(p as *mut Frame) })
 }
 
 impl Frame {
@@ -184,47 +182,50 @@ fn checked(c: isize, ok: bool, name: &[u8]) -> R<isize> {
 }
 
 /// A read into the frame (`CfgTabRead`: the reads not made by compcfg.rs `tab_read`).
-extern "C" fn read(p: *mut c_void, kind: Rd) -> bool {
+fn read(p: *mut c_void, kind: Rd) -> bool {
     use crate::compmade::EeWonMadeClass as M;
-    // SAFETY: the run's frame (each read below calls out before it touches the frame again)
-    let (cx, cc) = unsafe { (fr(p).cx, fr(p).cc) };
+    let (cx, cc) = with_frame(p, |a| (a.cx, a.cc));
     // SAFETY: the config's live Rust object
     let cfg = unsafe { &*cc };
     let comp = |k: M, ct: bool, name: &[u8]| {
         cfg.read_component(&cx).and_then(|c| checked(c as isize, is_class(c as isize, k, ct), name))
     };
-    // SAFETY: the frame, after the read's call out
-    let a = || unsafe { fr(p) };
     let r: R<()> = match kind {
         Rd::Font => cfg.read_font(&cx).map(|v| {
-            let a = a();
-            adopt(&mut a.f[a.nf as usize], v as isize);
-            a.nf += 1;
+            with_frame(p, |a| {
+                adopt(&mut a.f[a.nf as usize], v as isize);
+                a.nf += 1;
+            })
         }),
         Rd::Image => cfg.read_image(&cx, false).map(|v| {
-            let a = a();
-            adopt(&mut a.m[a.nm as usize], v as isize);
-            a.nm += 1;
+            with_frame(p, |a| {
+                adopt(&mut a.m[a.nm as usize], v as isize);
+                a.nm += 1;
+            })
         }),
-        Rd::Sound => cfg.read_sound(&cx).map(|v| adopt(&mut a().snd, v as isize)),
+        Rd::Sound => cfg.read_sound(&cx).map(|v| with_frame(p, |a| adopt(&mut a.snd, v as isize))),
         Rd::Background => cfg.read_background(&cx).map(|b| {
-            let bg = &mut a().bg;
-            bg.rec = EeWonBackgroundRec {
-                mColor: b.color,
-                mBorderColor: b.border_color,
-                mUseOffsets: b.use_offsets,
-                mStretchImage: b.stretch_image,
-                mWantGrabBG: b.want_grab_bg,
-            };
-            adopt(&mut bg.image, b.image as isize);
-            adopt(&mut bg.comp, 0);
+            with_frame(p, |a| {
+                let bg = &mut a.bg;
+                bg.rec = EeWonBackgroundRec {
+                    mColor: b.color,
+                    mBorderColor: b.border_color,
+                    mUseOffsets: b.use_offsets,
+                    mStretchImage: b.stretch_image,
+                    mWantGrabBG: b.want_grab_bg,
+                };
+                adopt(&mut bg.image, b.image as isize);
+                adopt(&mut bg.comp, 0);
+            })
         }),
-        Rd::Comp => cfg.read_component(&cx).map(|c| push_comp(a(), c as isize)),
-        Rd::Container => comp(M::Container, true, b"Container").map(|c| push_comp(a(), c)),
-        Rd::Button => comp(M::Button, false, b"Button").map(|c| push_comp(a(), c)),
-        Rd::Scroller => comp(M::Scroller, false, b"Scroller").map(|c| push_comp(a(), c)),
-        Rd::MultiListArea => comp(M::MultiListArea, false, b"MultiListArea").map(|c| push_comp(a(), c)),
-        Rd::LayoutPoint => comp(M::LayoutPoint, false, b"LayoutPoint").map(|c| push_comp(a(), c)),
+        Rd::Comp => cfg.read_component(&cx).map(|c| with_frame(p, |a| push_comp(a, c as isize))),
+        Rd::Container => comp(M::Container, true, b"Container").map(|c| with_frame(p, |a| push_comp(a, c))),
+        Rd::Button => comp(M::Button, false, b"Button").map(|c| with_frame(p, |a| push_comp(a, c))),
+        Rd::Scroller => comp(M::Scroller, false, b"Scroller").map(|c| with_frame(p, |a| push_comp(a, c))),
+        Rd::MultiListArea => {
+            comp(M::MultiListArea, false, b"MultiListArea").map(|c| with_frame(p, |a| push_comp(a, c)))
+        }
+        Rd::LayoutPoint => comp(M::LayoutPoint, false, b"LayoutPoint").map(|c| with_frame(p, |a| push_comp(a, c))),
         Rd::ScrollArea | Rd::Frame => {
             let w = if kind == Rd::ScrollArea {
                 crate::cfgcomp::EeWonCfgComp::ReadScrollArea
@@ -237,16 +238,17 @@ extern "C" fn read(p: *mut c_void, kind: Rd) -> bool {
             // `rs[nrs++] = ReadRawString(false)`: the GUIString's units as wchar_t, narrowed
             let u: Vec<u32> = cfg.read_raw_string(false).iter().map(|&u| u as crate::compcfg::WChar as u32).collect();
             let n = crate::guistring::narrow(&u, crate::guistrobj::EE_WON_GSTR_WCHAR as u32);
-            let a = a();
-            a.rs[a.nrs as usize] = n;
-            a.nrs += 1;
+            with_frame(p, |a| {
+                a.rs[a.nrs as usize] = n;
+                a.nrs += 1;
+            });
             Ok(())
         }
         _ => Ok(()),
     };
     match r {
         Ok(()) => true,
-        Err(e) => a().fail(e),
+        Err(e) => with_frame(p, |a| a.fail(e)),
     }
 }
 
@@ -256,10 +258,8 @@ fn push_comp(a: &mut Frame, c: isize) {
 }
 
 /// Where a read made in compcfg.rs goes (`CfgTabPut`).
-extern "C" fn put(p: *mut c_void, kind: Rd, v: isize) -> isize {
-    // SAFETY: the run's frame
-    let a = unsafe { fr(p) };
-    match kind {
+fn put(p: *mut c_void, kind: Rd, v: isize) -> isize {
+    with_frame(p, |a| match kind {
         Rd::Word => {
             a.ns = 1;
             std::ptr::addr_of_mut!(a.s[0]) as isize
@@ -279,59 +279,56 @@ extern "C" fn put(p: *mut c_void, kind: Rd, v: isize) -> isize {
             a.ns += 1;
             at
         }
-    }
+    })
 }
 
-extern "C" fn text(p: *mut c_void, slot: i32, len: *mut u16, unit: *mut u32) -> *const c_void {
-    // SAFETY: the run's frame; its text slot holds a live text
+fn text(p: *mut c_void, slot: i32, len: *mut u16, unit: *mut u32) -> *const c_void {
+    let t = with_frame(p, |a| a.s[slot as usize]);
+    // SAFETY: the text slot holds a live text and out pointers are writable
     unsafe {
-        let t = fr(p).s[slot as usize];
         *len = (*t).buf.length;
         *unit = crate::guistrobj::EE_WON_GSTR_WCHAR as u32;
         (*t).buf.text
     }
 }
-extern "C" fn push(p: *mut c_void, v: i32) {
-    // SAFETY: the run's frame
-    let a = unsafe { fr(p) };
-    a.i[a.ni as usize] = v;
-    a.ni += 1;
+fn push(p: *mut c_void, v: i32) {
+    with_frame(p, |a| {
+        a.i[a.ni as usize] = v;
+        a.ni += 1;
+    });
 }
-extern "C" fn peek(p: *mut c_void, slot: i32) -> i32 {
-    // SAFETY: the run's frame
-    unsafe { fr(p) }.i[slot as usize]
+fn peek(p: *mut c_void, slot: i32) -> i32 {
+    with_frame(p, |a| a.i[slot as usize])
 }
 /// `ConfigObjectException(msg + (std::string)s[slot])` kept.
-extern "C" fn fail(p: *mut c_void, msg: *const u8, len: usize, slot: i32) {
-    // SAFETY: the run's frame; the message's bytes
-    let a = unsafe { fr(p) };
+fn fail(p: *mut c_void, msg: *const u8, len: usize, slot: i32) {
     let mut m = if len == 0 {
         Vec::new()
     } else {
         // SAFETY: the message's `len` bytes
         unsafe { std::slice::from_raw_parts(msg, len) }.to_vec()
     };
-    if slot >= 0 {
-        m.extend(narrow(a.s[slot as usize]));
-    }
-    a.err = Some(CcErr::Msg(m));
+    with_frame(p, |a| {
+        if slot >= 0 {
+            m.extend(narrow(a.s[slot as usize]));
+        }
+        a.err = Some(CcErr::Msg(m));
+    });
 }
-extern "C" fn clear(p: *mut c_void) {
-    // SAFETY: the run's frame
-    let a = unsafe { fr(p) };
-    (a.ni, a.ns, a.nf, a.nm, a.nc, a.nrs) = (0, 0, 0, 0, 0, 0);
-    adopt(&mut a.f[0], 0);
-    adopt(&mut a.m[0], 0);
-    adopt(&mut a.lay, 0);
-    adopt(&mut a.raw, 0);
+fn clear(p: *mut c_void) {
+    with_frame(p, |a| {
+        (a.ni, a.ns, a.nf, a.nm, a.nc, a.nrs) = (0, 0, 0, 0, 0, 0);
+        adopt(&mut a.f[0], 0);
+        adopt(&mut a.m[0], 0);
+        adopt(&mut a.lay, 0);
+        adopt(&mut a.raw, 0);
+    });
 }
 
 /// The frame's values for the setters made in Rust (`CfgTabArg`).
-extern "C" fn arg(p: *mut c_void, w: A, slot: i32) -> isize {
-    // SAFETY: the run's frame
-    let a = unsafe { fr(p) };
+fn arg(p: *mut c_void, w: A, slot: i32) -> isize {
     let s = slot.max(0) as usize;
-    match w {
+    with_frame(p, |a| match w {
         A::Int => a.i[s] as isize,
         A::IntCount => a.ni as isize,
         A::StrPtr => std::ptr::addr_of_mut!(a.s[s]) as isize,
@@ -356,19 +353,18 @@ extern "C" fn arg(p: *mut c_void, w: A, slot: i32) -> isize {
         A::LayAt => std::ptr::addr_of_mut!(a.lay) as isize,
         A::RawAt => std::ptr::addr_of_mut!(a.raw) as isize,
         A::ChildAt => std::ptr::addr_of_mut!(a.child) as isize,
-    }
+    })
 }
 
 /// A setter: a composition of cfgcomp.rs, else one of the few left to the frame (`CfgTabApply`, `CfgTabSet`).
-extern "C" fn apply(p: *mut c_void, setter: i32) -> bool {
+fn apply(p: *mut c_void, setter: i32) -> bool {
     use crate::cfgbody::EeWonCfgBody as B;
     use crate::cfgtab::*;
     let r = crate::cfgcomp::ee_won_cfg_comp_setter(Some(op), p, setter);
     if r >= 0 {
         return r != 0;
     }
-    // SAFETY: the run's frame (each case calls out after reading it)
-    let (cx, config, cc) = unsafe { (fr(p).cx, fr(p).config, fr(p).cc) };
+    let (cx, config, cc) = with_frame(p, |a| (a.cx, a.config, a.cc));
     let key = |t: i32, n: i32| t << 8 | n;
     let body = |b: B, x: isize| cx.op(EeWonCcOp::Body, config as *mut c_void, b as isize, x, 0, 0).map(|_| ());
     let r: R<()> = match setter {
@@ -376,8 +372,7 @@ extern "C" fn apply(p: *mut c_void, setter: i32) -> bool {
         s if s == key(EE_WON_CFG_T_BUTTON, 4) => body(B::FitText, 0),
         // the screen container's `ShowScreen(c[0], true)`
         s if s == key(EE_WON_CFG_T_SCREEN, 1) => {
-            // SAFETY: the run's frame
-            let (comp, c0) = unsafe { (fr(p).component(), fr(p).c[0]) };
+            let (comp, c0) = with_frame(p, |a| (a.component(), a.c[0]));
             if let Some(at) = crate::compcfg::cfg_at() {
                 // SAFETY: the configured screen container and its current-screen member
                 unsafe {
@@ -401,21 +396,20 @@ extern "C" fn apply(p: *mut c_void, setter: i32) -> bool {
         s if s == key(EE_WON_CFG_T_SKIN, 20) => {
             // SAFETY: the config's live Rust object
             unsafe { &*cc }.read_sound(&cx).map(|snd| {
-                crate::skinobj::ee_won_skin_click_sound(crate::skinobj::ee_won_skin_global(), snd);
+                if let Some(sk) = crate::skinobj::global() {
+                    sk.set_click_sound(snd);
+                }
                 release(snd as isize);
             })
         }
         // the font config's `SetFont(f[0])`
         s if s == key(EE_WON_CFG_T_FONT, 0) => {
-            // SAFETY: the run's frame
-            let f = unsafe { fr(p) }.f[0];
+            let f = with_frame(p, |a| a.f[0]);
             body(B::FontSet, f)
         }
         // the manager's `SetNamedFont(s[0], f[0])`
         s if s == key(EE_WON_CFG_T_FONT, 4) => {
-            // SAFETY: the run's frame
-            let a = unsafe { fr(p) };
-            let (n, f) = (narrow(a.s[0]), a.f[0]);
+            let (n, f) = with_frame(p, |a| (narrow(a.s[0]), a.f[0]));
             crate::gamewin::wm3(crate::wmobj::EeWonWmCall::SetNamedFont, n.as_ptr() as isize, n.len() as isize, f);
             Ok(())
         }
@@ -423,20 +417,18 @@ extern "C" fn apply(p: *mut c_void, setter: i32) -> bool {
     };
     match r {
         Ok(()) => true,
-        // SAFETY: the run's frame
-        Err(e) => unsafe { fr(p) }.fail(e),
+        Err(e) => with_frame(p, |a| a.fail(e)),
     }
 }
 
 /// The compositions' one-statement ops (`CfgTabOp`'s cases; the rest are cfggame.rs `tab_op`'s).
 fn op(p: *mut c_void, o: T, x: isize, y: isize, z: isize, ok: &mut bool) -> isize {
     use crate::cfgkind::EeWonCfgKind as K;
-    // SAFETY: the run's frame (each case calls out before it touches the frame again)
-    let (cx, config, cc) = unsafe { (fr(p).cx, fr(p).config, fr(p).cc) };
+    let (cx, config, cc) = with_frame(p, |a| (a.cx, a.config, a.cc));
     // SAFETY: the config's live Rust object
     let cfg = unsafe { &*cc };
     // SAFETY: the frame, after a call out
-    let a = || unsafe { fr(p) };
+    let a = || unsafe { &mut *(p as *mut Frame) };
     let new_of = |k: K| cx.call(EeWonCcOp::NewOfKind, std::ptr::null_mut(), k as isize, 0, 0, 0);
     let bytes = |x: isize, y: isize| -> Vec<u8> {
         if y <= 0 {

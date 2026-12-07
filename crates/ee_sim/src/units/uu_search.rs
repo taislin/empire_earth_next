@@ -10,8 +10,6 @@
 // `c_long` is 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use std::os::raw::c_long;
-
 use crate::app::capture_record::Record;
 use crate::combat::search::*;
 use crate::combat::search_ffi::SearchCallbacks;
@@ -145,12 +143,11 @@ pub const EE_UNITS_SR_OWN_TECHNOLOGY: i32 = 53;
 pub const EE_UNITS_SR_TECHNOLOGY_KIND: i32 = 54;
 
 /// `EEIsLineToUnitBlocked`'s outputs for a search (the blocker and two tiles, from -10000).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeUnitsSrLine {
     pub blocker: u64,
-    pub x: c_long,
-    pub y: c_long,
+    pub x: i32,
+    pub y: i32,
 }
 
 /// `EE_COMBAT_TAG(a, b, c, d)`: the first letter in the low byte.
@@ -201,7 +198,7 @@ struct Search<'h, H: SrHost + ?Sized> {
     h: &'h mut H,
     kind: Kind,
     unit: u64,
-    tile: [c_long; 2],
+    tile: [i32; 2],
     capture: bool,
     trace: Vec<i32>,
 }
@@ -236,7 +233,7 @@ impl<H: SrHost + ?Sized> Search<'_, H> {
             EE_COMBAT_SEARCH_TEST_CANDIDATE => {
                 !self.is(EE_UNITS_SR_SAME_PLAYER, t)
                     && self.is(EE_UNITS_SR_ENEMY, t)
-                    && self.op(EE_UNITS_SR_HIT_POINTS, t) as c_long > 0
+                    && self.op(EE_UNITS_SR_HIT_POINTS, t) as i32 > 0
                     && (!self.is(EE_UNITS_SR_DISABLED, t) || self.is(EE_UNITS_SR_PROTECTED, t))
             }
             EE_COMBAT_SEARCH_TEST_ATTACKED_BY => self.is(EE_UNITS_SR_ATTACKED_BY, t),
@@ -274,7 +271,7 @@ impl<H: SrHost + ?Sized> Search<'_, H> {
             EE_COMBAT_SEARCH_TEST_ATTACKED_BY => self.is(EE_UNITS_SR_ATTACKED_BY, t),
             EE_COMBAT_SEARCH_TEST_TECH_KIND_6 => {
                 let node = self.op(EE_UNITS_SR_TECH_NODE, t) as u64;
-                let kind = if node != 0 { self.op(EE_UNITS_SR_NODE_KIND, node) as c_long } else { -1 };
+                let kind = if node != 0 { self.op(EE_UNITS_SR_NODE_KIND, node) as i32 } else { -1 };
                 kind == 6
             }
             EE_COMBAT_SEARCH_TEST_CAN_TARGET_CLASS => {
@@ -367,7 +364,7 @@ impl<H: SrHost + ?Sized> SearchCallbacks for Search<'_, H> {
     }
     fn reachable(&mut self, unit: u64) -> bool {
         if self.kind == Kind::Regions {
-            let mut tile: [c_long; 2] = [0, 0];
+            let mut tile: [i32; 2] = [0, 0];
             return op(self.h, EE_UNITS_SR_REACHABLE, self.unit, unit, tile.as_mut_ptr() as i64) != 0;
         }
         let x = self.op(EE_UNITS_SR_COMPLEX, unit) as u64;
@@ -379,7 +376,7 @@ impl<H: SrHost + ?Sized> SearchCallbacks for Search<'_, H> {
         self.op(EE_UNITS_SR_IGNORE, x);
     }
     fn footprint_tile(&mut self, unit: u64) -> (i32, i32) {
-        let mut tile: [c_long; 2] = [0, 0];
+        let mut tile: [i32; 2] = [0, 0];
         op(self.h, EE_UNITS_SR_FOOTPRINT_TILE, self.unit, unit, tile.as_mut_ptr() as i64);
         (tile[0] as i32, tile[1] as i32)
     }
@@ -400,7 +397,7 @@ impl<H: SrHost + ?Sized> SearchCallbacks for Search<'_, H> {
 }
 
 /// The search's inputs from the unit (`EEUUTargetSearch`'s constructor's reads; `EESearchTargetAlongList`'s locals).
-fn input<H: SrHost + ?Sized>(h: &mut H, unit: u64, x: c_long, y: c_long, scale: f32) -> EeCombatSearchIn {
+fn input<H: SrHost + ?Sized>(h: &mut H, unit: u64, x: i32, y: i32, scale: f32) -> EeCombatSearchIn {
     EeCombatSearchIn {
         attack: opf(h, EE_UNITS_SR_ATTACK, unit, 0),
         reach: opf(h, EE_UNITS_SR_LINE_OF_SIGHT, unit, 0),
@@ -443,9 +440,9 @@ pub type Walk<'w> = dyn FnMut(&EeCombatSearchIn, u64, &mut dyn SearchCallbacks) 
 pub fn search_target<H: SrHost + ?Sized>(
     h: &mut H,
     unit: u64,
-    area: [c_long; 4],
-    x: c_long,
-    y: c_long,
+    area: [i32; 4],
+    x: i32,
+    y: i32,
     scale: f32,
     walk: &mut Walk<'_>,
 ) -> u64 {
@@ -488,8 +485,8 @@ pub fn search_target<H: SrHost + ?Sized>(
 pub fn search_along_list<H: SrHost + ?Sized>(
     h: &mut H,
     unit: u64,
-    x: c_long,
-    y: c_long,
+    x: i32,
+    y: i32,
     scale: f32,
     walk: &mut Walk<'_>,
 ) -> u64 {
@@ -560,7 +557,7 @@ impl<H: SrHost + ?Sized> TargetCallbacks for NewTarget<'_, H> {
         match test {
             TARGET_TEST_TECH_KIND_6 => {
                 let technology = op(self.h, EE_UNITS_SR_OWN_TECHNOLOGY, self.unit, t, 0) as u64;
-                technology != 0 && op(self.h, EE_UNITS_SR_TECHNOLOGY_KIND, self.unit, technology, 0) as c_long == 6
+                technology != 0 && op(self.h, EE_UNITS_SR_TECHNOLOGY_KIND, self.unit, technology, 0) as i32 == 6
             }
             TARGET_TEST_NOT_ENEMY => self.is(EE_UNITS_SR_SAME_PLAYER, t) || !self.is(EE_UNITS_SR_ENEMY, t),
             TARGET_TEST_DISABLED => self.is(EE_UNITS_SR_DISABLED, t) && !self.is(EE_UNITS_SR_PROTECTED, t),
@@ -597,8 +594,8 @@ pub fn find_new_target<H: SrHost + ?Sized>(
     screen: u64,
     goal: u64,
     unit: u64,
-    tile: (c_long, c_long),
-    radius: c_long,
+    tile: (i32, i32),
+    radius: i32,
     skip_kind: bool,
     ignore_argument: i64,
     walk: &mut TargetWalk<'_>,
@@ -651,28 +648,31 @@ pub mod game {
             }
             use crate::units::rec;
             use std::ptr::addr_of;
-            // SAFETY (both): the search runs inside the C++ call that handed over its live objects (the record
+            // SAFETY: the search runs inside the C++ call that handed over its live objects (the record
             // members first: units round 15)
-            if op == EE_UNITS_SR_ENEMY {
-                // the searching unit's player at war with unit `a`'s
-                return i64::from(unsafe { crate::units::cu_view::units_enemy_state(unit, a) } != 0);
-            }
             unsafe {
+                if op == EE_UNITS_SR_ENEMY {
+                    // the searching unit's player at war with unit `a`'s
+                    return i64::from(crate::units::cu_view::units_enemy_state(unit, a) != 0);
+                }
                 match op {
                     EE_UNITS_SR_HIT_POINTS => (*rec::unit(a)).mHitPoints as i64,
                     // units round 16 (fork B): `EEIsLineToUnitBlocked(unit, a, &line->blocker, &line->x, &line->y)`
                     EE_UNITS_SR_LINE_BLOCKED => {
-                        let line = c as usize as *mut EeUnitsSrLine;
-                        let (blocker, x, y) = (
-                            std::ptr::addr_of_mut!((*line).blocker),
-                            std::ptr::addr_of_mut!((*line).x),
-                            std::ptr::addr_of_mut!((*line).y),
-                        );
-                        i64::from(crate::units::uu_line::game::ee_units_lf_line_blocked(unit, a, blocker, x, y) != 0)
+                        let line = &mut *(c as usize as *mut EeUnitsSrLine);
+                        i64::from(
+                            crate::units::uu_line::game::ee_units_lf_line_blocked(
+                                unit,
+                                a,
+                                &mut line.blocker,
+                                &mut line.x,
+                                &mut line.y,
+                            ) != 0,
+                        )
                     }
                     // `EEIsAttackReachable(unit, a, (U2DPoint<long>*)c)`
                     EE_UNITS_SR_REACHABLE => {
-                        let tile = c as usize as *mut std::os::raw::c_long;
+                        let tile = c as usize as *mut i32;
                         i64::from(crate::combat::cg_query::cgq_is_attack_reachable(
                             unit,
                             a,
@@ -680,11 +680,19 @@ pub mod game {
                             &mut *tile.add(1),
                         ))
                     }
-                    EE_UNITS_SR_DISABLED => rec::flag(addr_of!((*rec::complex(a)).mIsDisabled)),
-                    EE_UNITS_SR_LAUNCHER => i64::from(!(*rec::complex(a)).mLauncherClass.is_null()),
-                    EE_UNITS_SR_MELEE => rec::flag(addr_of!((*rec::class(unit)).mIsMelee)),
-                    EE_UNITS_SR_SHOOTS_HIGH => rec::flag(addr_of!((*rec::class(unit)).mShootsHigh)),
-                    EE_UNITS_SR_OVER_WALLS => rec::flag(addr_of!((*rec::stats(unit)).mCanFireOverWalls)),
+                    EE_UNITS_SR_DISABLED => {
+                        i64::from(crate::world::unit_fields::bool_byte(addr_of!((*rec::complex(a)).mIsDisabled)))
+                    }
+                    EE_UNITS_SR_LAUNCHER => i64::from((*rec::complex(a)).mLauncherClass.is_some()),
+                    EE_UNITS_SR_MELEE => {
+                        i64::from(crate::world::unit_fields::bool_byte(addr_of!((*rec::class(unit)).mIsMelee)))
+                    }
+                    EE_UNITS_SR_SHOOTS_HIGH => {
+                        i64::from(crate::world::unit_fields::bool_byte(addr_of!((*rec::class(unit)).mShootsHigh)))
+                    }
+                    EE_UNITS_SR_OVER_WALLS => {
+                        i64::from(crate::world::unit_fields::bool_byte(addr_of!((*rec::stats(unit)).mCanFireOverWalls)))
+                    }
                     EE_UNITS_SR_TILE_X => (*rec::rts(unit)).mTileX as i64,
                     EE_UNITS_SR_TILE_Y => (*rec::rts(unit)).mTileY as i64,
                     EE_UNITS_SR_TICK_RANDOM => rec::tick_random(),
@@ -700,11 +708,8 @@ pub mod game {
                             range,
                         ),
                     }),
-                    // units round 18: a Rust-owned array of the unit's record
-                    EE_UNITS_SR_IGNORED_COUNT => {
-                        use crate::world::unit_arrays::RawArray;
-                        (*rec::complex(unit)).mIgnoredTargets.len() as i64
-                    }
+                    // units round 18: owned Vec on the unit's record
+                    EE_UNITS_SR_IGNORED_COUNT => (*rec::complex(unit)).mIgnoredTargets.len() as i64,
                     _ => {
                         if let Some(v) = crate::units::uu_cases::sr(op, unit, a, f) {
                             return v;
@@ -731,9 +736,8 @@ pub mod game {
             ee_data::tables::ee_data_ai_targeting_table(&mut t);
             t
         }
-        fn regions_size(&mut self, regions: u64) -> i32 {
-            // SAFETY: the map's live unit regions
-            unsafe { &*(regions as usize as *const crate::combat::regions::EeCombatUnitRegions) }.size()
+        fn regions_size(&mut self, _regions: u64) -> i32 {
+            crate::units::uu_host::with_regions(|r| r.size()).unwrap_or(0)
         }
         fn capture(&mut self) -> bool {
             crate::app::capture_record::active()
@@ -759,15 +763,15 @@ pub mod game {
         y: i32,
         scale: f32,
     ) -> u64 {
-        let area = [left as c_long, top as c_long, right as c_long, bottom as c_long];
-        search_target(&mut Game, unit, area, x as c_long, y as c_long, scale, &mut |i, r, calls| {
+        let area = [left as i32, top as i32, right as i32, bottom as i32];
+        search_target(&mut Game, unit, area, x as i32, y as i32, scale, &mut |i, r, calls| {
             crate::combat::search::search_target(i, &mut SearchWorld { unit_regions: regions(r), calls })
         })
     }
 
     /// `EESearchTargetAlongList` (`unit` the searching unit, as an `EEUnit*` in the list).
     pub fn ee_units_sr_search_along_list(unit: u64, x: i32, y: i32, scale: f32) -> u64 {
-        search_along_list(&mut Game, unit, x as c_long, y as c_long, scale, &mut |i, _r, calls| {
+        search_along_list(&mut Game, unit, x as i32, y as i32, scale, &mut |i, _r, calls| {
             crate::combat::search::search_along_list(
                 i,
                 unit,
@@ -796,7 +800,7 @@ pub mod game {
         skip_kind: u8,
         ignore_argument: i32,
     ) -> u8 {
-        let tile = (x as c_long, y as c_long);
+        let tile = (x as i32, y as i32);
         let screen = screen as *const TargetScreen as u64;
         u8::from(find_new_target(
             &mut Game,
@@ -804,7 +808,7 @@ pub mod game {
             goal,
             unit,
             tile,
-            radius as c_long,
+            radius as i32,
             skip_kind != 0,
             i64::from(ignore_argument),
             &mut |i, r, calls| {

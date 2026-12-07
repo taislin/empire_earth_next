@@ -10,9 +10,8 @@ use crate::units::sight_host::{
     EE_UNITS_SIGHT_SHOW, EE_UNITS_SIGHT_SHOW_OFF, EE_UNITS_SIGHT_SHOW_TILE, EE_UNITS_SIGHT_SHOW_TILE_OFF,
 };
 use crate::units::tile_sight::{self, SightWorld};
-use crate::world::{MapView, PlayerView, TileView, WorldRead, WorldView};
+use crate::world::{MapView, WorldView};
 use std::ffi::c_void;
-use std::os::raw::c_long;
 
 /// `gDoppelgangerManager.TileShown(tile a, x c, y d, player b)`
 pub const EE_UNITS_TILE_SIGHT_SHOWN: i32 = 14040;
@@ -25,21 +24,12 @@ pub const EE_UNITS_TILE_SIGHT_FIRST: i32 = 14042;
 struct Game<'t> {
     world: Option<WorldView<'t>>,
     map: Option<MapView<'t>>,
-    token: &'t WorldRead,
 }
 
 impl<'t> Game<'t> {
-    fn player(&self, p: u64) -> Option<PlayerView<'t>> {
-        // SAFETY: the C++ passes live players (or 0)
-        unsafe { PlayerView::of(self.token, p) }
-    }
-    fn tile_view(&self, t: u64) -> Option<TileView<'t>> {
-        // SAFETY: a tile of the map (or 0)
-        unsafe { TileView::of(self.token, t) }
-    }
     fn host(&mut self, op: i32, a: u64, b: u64, c: i64, d: i64) {
         // SAFETY: all sight ops are answered in Rust
-        unsafe {
+        {
             let _ = crate::units::host_fwd::sight(op, a, b, c, d, &mut [0.0; 3]);
         }
     }
@@ -56,29 +46,25 @@ impl SightWorld for Game<'_> {
         self.map.map_or(0, |m| m.player_count())
     }
     fn word(&mut self, tile: u64, w: usize) -> u32 {
-        self.tile_view(tile).and_then(|t| t.visibility_word(w)).unwrap_or(0)
+        crate::units::rec::with_tile(tile, |t| t.visibility_word(w)).flatten().unwrap_or(0)
     }
     fn set_word(&mut self, tile: u64, w: usize, value: u32) {
-        let Some(words) = self.tile_view(tile).map(|t| t.visibility_words_ptr()) else { return };
-        if !words.is_null() {
-            // SAFETY: one of the tile's words in the map's visibility words (the caller's index is the player's)
-            unsafe { words.add(w).write(value) };
-        }
+        crate::units::rec::with_tile_mut(tile, |t| t.set_visibility_word(w, value));
     }
     fn player_id(&mut self, player: u64) -> u32 {
-        self.player(player).map_or(0, |p| p.id())
+        crate::units::rec::with_player(player, |p| p.id()).unwrap_or(0)
     }
     fn shared_los(&mut self, player: u64) -> bool {
-        self.player(player).is_some_and(|p| p.shared_los())
+        crate::units::rec::with_player(player, |p| p.shared_los()).unwrap_or(false)
     }
     fn enemy(&mut self, player: u64, id: u32) -> u64 {
-        self.player(player).map_or(0, |p| p.enemy(id as usize))
+        crate::units::rec::with_player(player, |p| p.enemy(id as usize)).unwrap_or(0)
     }
     fn allies(&mut self, player: u64) -> usize {
-        self.player(player).map_or(0, |p| p.allies_len())
+        crate::units::rec::with_player(player, |p| p.allies_len()).unwrap_or(0)
     }
     fn ally(&mut self, player: u64, i: usize) -> u64 {
-        self.player(player).map_or(0, |p| p.ally_handle(i))
+        crate::units::rec::with_player(player, |p| p.ally_handle(i)).unwrap_or(0)
     }
     fn current_player(&mut self) -> u64 {
         self.world.and_then(|w| w.current_player()).map_or(0, |p| p.handle())
@@ -107,15 +93,13 @@ impl SightWorld for Game<'_> {
 }
 
 /// `map` 0: the world's (`gWorld.mMap`)
-fn with_game(world: u64, map: u64, f: impl FnOnce(&mut Game<'_>)) {
-    // SAFETY: called from the simulation's sight calls, which hold the world as the C++ bodies did
-    let token = unsafe { WorldRead::begin() };
-    // SAFETY: `&gWorld`
-    let w = unsafe { WorldView::of(&token, world) };
-    // SAFETY: a live map (the C++'s `this`)
-    let m = if map != 0 { unsafe { MapView::of(&token, map) } } else { w.and_then(|w| w.map()) };
-    let mut game = Game { world: w, map: m, token: &token };
-    f(&mut game);
+fn with_game(_world: u64, _map: u64, f: impl FnOnce(&mut Game<'_>)) {
+    crate::units::rec::with_read(|token| {
+        let w = WorldView::global(token);
+        let m = w.and_then(|w| w.map());
+        let mut game = Game { world: w, map: m };
+        f(&mut game);
+    });
 }
 
 /// `RTSTile::AddSight(player)` (`on` 1) / `RemoveSight(player)` of tile `tile`, in the TSGT scope `scope`
@@ -136,24 +120,14 @@ pub fn ee_units_tile_sight_tile(world: u64, scope: u32, on: u8, tile: u64, playe
 /// EEPlayer's `AddSharedSight(tile, x, y)` (`on` 1, `shared` 1), `RemoveSharedSight(tile)` (0, 1), `AddOwnSight`
 /// (1, 0), `RemoveOwnSight` (0, 0), in the TSGT scope `scope` (a removal names no coordinates: -1 to the capture, 0
 /// to the body, as the original's calls)
-#[no_mangle]
 #[allow(clippy::too_many_arguments)] // the C++ signatures'
-pub extern "C" fn ee_units_tile_sight_player(
-    world: u64,
-    scope: u32,
-    on: u8,
-    shared: u8,
-    player: u64,
-    tile: u64,
-    x: i64,
-    y: i64,
-) {
+pub fn ee_units_tile_sight_player(world: u64, scope: u32, on: u8, shared: u8, player: u64, tile: u64, x: i64, y: i64) {
     (crate::host::game().ee_app_sight_open_tile)(
         scope,
         player as usize as *const c_void,
         tile as usize as *const c_void,
-        x as c_long,
-        y as c_long,
+        x as i32,
+        y as i32,
         0,
     );
     let (x, y) = if on != 0 { (x, y) } else { (0, 0) };
@@ -172,11 +146,11 @@ pub const EE_UNITS_SIGHT_PLAYER_REMOVE_OWN: u32 = 7;
 /// (`gWorld.mMap->GetTileAtLocation`: none off the map); the removals name no coordinates (were EEPlayer's
 /// `AddSharedSightAt`, `RemoveSharedSightAt`, `AddOwnSightAt`, `RemoveOwnSightAt`, EEComplexUnit.cpp).
 pub fn player_sight_at(scope: u32, player: u64, x: i64, y: i64) {
-    let (world, tile) = {
-        // SAFETY: the sight callers run on the simulation thread, which owns the world
-        let t = unsafe { WorldRead::begin() };
-        let Some(w) = WorldView::global(&t) else { return };
-        (w.handle(), w.map().and_then(|m| m.tile(x, y)).map_or(0, |v| v.handle()))
+    let Some((world, tile)) = crate::units::uu_host::read(|t| {
+        let w = WorldView::global(t)?;
+        Some((w.handle(), w.map().and_then(|m| m.tile(x, y)).map_or(0, |v| v.handle())))
+    }) else {
+        return;
     };
     let on = u8::from(scope == EE_UNITS_SIGHT_PLAYER_ADD_SHARED || scope == EE_UNITS_SIGHT_PLAYER_ADD_OWN);
     let shared = u8::from(scope == EE_UNITS_SIGHT_PLAYER_ADD_SHARED || scope == EE_UNITS_SIGHT_PLAYER_REMOVE_SHARED);
@@ -186,9 +160,8 @@ pub fn player_sight_at(scope: u32, player: u64, x: i64, y: i64) {
 
 /// `EEAddSightCircle` (kind 0) / `EERemoveSightCircle` (1) of (x0, y0); `EEAddSightRingStep` (2),
 /// `EERemoveSightRingStep` (3), `EEMoveSightCircle` (4) from (x0, y0) to (x1, y1); in the TSGT scope `scope`
-#[no_mangle]
 #[allow(clippy::too_many_arguments)] // the C++ signatures'
-pub extern "C" fn ee_units_tile_sight_circle(
+pub fn ee_units_tile_sight_circle(
     world: u64,
     scope: u32,
     kind: u32,
@@ -215,62 +188,4 @@ pub fn ee_units_tile_sight_map(world: u64, map: u64, kind: u32, player: u64) {
         0 | 1 => tile_sight::fog_or_explore(g, kind == 0, player),
         _ => tile_sight::prepare_save(g),
     });
-}
-
-/// `EEMap::ReserveTiles`' `new uint32_t[count]` and memset (map_words.rs)
-pub fn ee_units_map_words_new(count: u64) -> *mut u32 {
-    crate::units::map_words::alloc(count as usize)
-}
-
-/// `delete[] mVisibilityWords` (null: nothing)
-///
-/// # Safety
-/// `words` is null or a buffer of `ee_units_map_words_new`/`_resize`, not used after.
-pub unsafe fn ee_units_map_words_free(words: *mut u32) {
-    // SAFETY: the caller's contract
-    unsafe { crate::units::map_words::free(words) }
-}
-
-/// `EEMap::SetPlayerCount`'s new words for map `map`: `tiles * new_words` words, each tile found (y outer, x inner)
-/// given the next old slice's words and pointed at its new slice; the old buffer freed. Returns the new buffer.
-///
-/// # Safety
-/// `map` is a live map, `old` null or its live buffer of `old_words` words a tile.
-pub unsafe fn ee_units_map_words_resize(
-    map: u64,
-    old: *mut u32,
-    tiles: u64,
-    old_words: u64,
-    new_words: u64,
-) -> *mut u32 {
-    // SAFETY: the C++ holds the map (its own member function)
-    let token = unsafe { WorldRead::begin() };
-    let mut found = Vec::new();
-    if !old.is_null() {
-        // SAFETY: the caller's contract
-        if let Some(m) = unsafe { MapView::of(&token, map) } {
-            let size = m.size();
-            for y in 0..size {
-                for x in 0..size {
-                    if let Some(t) = m.tile(x, y) {
-                        found.push(t.handle());
-                    }
-                }
-            }
-        }
-    }
-    let at = crate::world::layout::layout().tile_visibility as usize;
-    // SAFETY: the caller's contract; each found tile is live and its `mVisibility` member at `at`
-    unsafe {
-        let words = crate::units::map_words::resize(
-            old,
-            &found,
-            tiles as usize,
-            old_words as usize,
-            new_words as usize,
-            |t, p| ((t as usize + at) as *mut *mut u32).write(p),
-        );
-        crate::units::map_words::free(old);
-        words
-    }
 }

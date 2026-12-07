@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 
 use super::names::Names;
-use crate::world::view::{ClassView, WorldRead};
+use crate::world::view::ClassView;
 
 /// The two tables: 0 dbobjects (the classes), 1 dbtechtree (the techs).
 const TABLES: [(&[u8], &[u8]); 2] = [(b"dbobjects", b"dbobjects_"), (b"dbtechtree", b"dbtechtree_")];
@@ -57,13 +57,13 @@ pub fn class_by_name(name: &[u8]) -> i64 {
     if class < 0 {
         return -1;
     }
-    // SAFETY: the unit classes are the database's, live while the computer players run
-    let t = unsafe { WorldRead::begin() };
-    if (class as u64) < ClassView::count(&t) as u64 && ClassView::by_index(&t, class as usize).is_some() {
-        class
-    } else {
-        -1
-    }
+    crate::ai::ai_world_read(|t| {
+        if (class as u64) < ClassView::count(t) as u64 && ClassView::by_index(t, class as usize).is_some() {
+            class
+        } else {
+            -1
+        }
+    })
 }
 
 /// `EECPNextTechByName`: the tech of a data id, -1 for none.
@@ -71,17 +71,12 @@ pub fn tech_by_name(name: &[u8]) -> i64 {
     names(1).key_of(name)
 }
 
-/// A name into `buf` (room for `cap`, truncated past it) -> its length: `op` 0 a class's, else a tech's (the game
+/// A name into `buf` (truncated past its length) -> its length: `op` 0 a class's, else a tech's (the game
 /// log's orders, EEPhysics.cpp `ee_units_order_log_host`).
-///
-/// # Safety
-/// `buf` holds `cap` writable bytes.
-pub unsafe fn ee_ai_name_copy(op: u8, key: i64, buf: *mut u8, cap: usize) -> usize {
+pub fn name_copy(op: u8, key: i64, buf: &mut [u8]) -> usize {
     let name = if op != 0 { tech_name(key) } else { class_name(key) };
-    let n = name.len().min(cap);
-    if n > 0 {
-        std::ptr::copy_nonoverlapping(name.as_ptr(), buf, n);
-    }
+    let n = name.len().min(buf.len());
+    buf[..n].copy_from_slice(&name[..n]);
     n
 }
 

@@ -45,7 +45,6 @@ pub struct GoalMarker {
 }
 
 /// The player `Rebuild` places markers for.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxGoalPlayer {
     /// its epoch is Atomic - WW2 or later
@@ -56,7 +55,6 @@ pub struct EeGfxGoalPlayer {
 }
 
 /// A selected unit.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxGoalUnit {
     pub category: u32,
@@ -70,7 +68,6 @@ pub struct EeGfxGoalUnit {
 }
 
 /// A queued goal.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeGfxGoalStep {
     pub kind: u32,
@@ -96,34 +93,32 @@ impl Default for EeGfxGoalStep {
 }
 
 /// The C++'s answers (`context`: none; the selection is the player's last asked).
-#[repr(C)]
 pub struct EeGfxGoalHost {
     pub context: *mut c_void,
     /// `gWorld.mCurrentPlayer`
-    pub current_player: extern "C" fn(context: *mut c_void) -> u32,
+    pub current_player: fn(context: *mut c_void) -> u32,
     /// `gWorld.mNumPlayers`
-    pub player_count: extern "C" fn(context: *mut c_void) -> u32,
-    pub player: extern "C" fn(context: *mut c_void, player: u32) -> EeGfxGoalPlayer,
+    pub player_count: fn(context: *mut c_void) -> u32,
+    pub player: fn(context: *mut c_void, player: u32) -> EeGfxGoalPlayer,
     /// the selected group's unit `unit`
-    pub unit: extern "C" fn(context: *mut c_void, unit: u32) -> EeGfxGoalUnit,
-    pub goal_count: extern "C" fn(context: *mut c_void, unit: u32, queue: u32) -> u32,
-    pub goal: extern "C" fn(context: *mut c_void, unit: u32, queue: u32, goal: u32) -> EeGfxGoalStep,
+    pub unit: fn(context: *mut c_void, unit: u32) -> EeGfxGoalUnit,
+    pub goal_count: fn(context: *mut c_void, unit: u32, queue: u32) -> u32,
+    pub goal: fn(context: *mut c_void, unit: u32, queue: u32, goal: u32) -> EeGfxGoalStep,
     /// goal `goal`'s location (false: no goal there)
-    pub goal_location:
-        extern "C" fn(context: *mut c_void, unit: u32, queue: u32, goal: u32, out: *mut Ge3DPoint) -> bool,
+    pub goal_location: fn(context: *mut c_void, unit: u32, queue: u32, goal: u32, out: *mut Ge3DPoint) -> bool,
     /// the unit's location on its tile, else its container's
-    pub unit_location: extern "C" fn(context: *mut c_void, unit: u32, on_tile: bool) -> Ge3DPoint,
+    pub unit_location: fn(context: *mut c_void, unit: u32, on_tile: bool) -> Ge3DPoint,
     /// a target's outer part when placed; a land building's centre written into `to`: the target as resolved
-    pub target: extern "C" fn(context: *mut c_void, target: *mut c_void, to: *mut Ge3DPoint) -> *mut c_void,
+    pub target: fn(context: *mut c_void, target: *mut c_void, to: *mut Ge3DPoint) -> *mut c_void,
     /// the ground point under `point` when its tile is on the map
-    pub ground: extern "C" fn(context: *mut c_void, point: *const Ge3DPoint, out: *mut Ge3DPoint) -> bool,
+    pub ground: fn(context: *mut c_void, point: *const Ge3DPoint, out: *mut Ge3DPoint) -> bool,
     /// a marker's effect (`EEGraphicalGoal`'s constructor): its handle, 0 for none
-    pub create: extern "C" fn(context: *mut c_void, kind: u32, player: u32) -> u32,
-    pub destroy: extern "C" fn(context: *mut c_void, effect: u32),
+    pub create: fn(context: *mut c_void, kind: u32, player: u32) -> u32,
+    pub destroy: fn(context: *mut c_void, effect: u32),
     /// a line's effect to its ends (`SetFrom`, `SetTo`, its transformation at `from`)
-    pub move_line: extern "C" fn(context: *mut c_void, effect: u32, from: *const Ge3DPoint, to: *const Ge3DPoint),
+    pub move_line: fn(context: *mut c_void, effect: u32, from: *const Ge3DPoint, to: *const Ge3DPoint),
     /// an icon's effect to `to` (`SetLocation`)
-    pub move_icon: extern "C" fn(context: *mut c_void, effect: u32, to: *const Ge3DPoint),
+    pub move_icon: fn(context: *mut c_void, effect: u32, to: *const Ge3DPoint),
 }
 
 /// The markers' questions (the tests' log).

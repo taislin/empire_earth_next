@@ -8,7 +8,7 @@
 //! its object the manager for `CreateBackgrounds`): an entry's `new`, its file name and `delete`, the manager's form
 //! by id and texture depth (pure), and the background's construction by type.
 
-use core::ffi::{c_long, c_ulong, c_void};
+use core::ffi::c_void;
 use std::sync::Mutex;
 
 use crate::background_table::{self, BackgroundTablesHost, DbBackground};
@@ -29,13 +29,13 @@ pub struct EeUiBgTableFields {
     pub mTileWidthPercent: f32,
     pub mTileHeightPercent: f32,
     pub mOpacity: f32,
-    pub mID: c_long,
-    pub mBackgroundID: c_ulong,
-    pub mFormID: c_ulong,
-    pub mBackgroundType: c_ulong,
-    pub mNumCols: c_long,
-    pub mNumRows: c_long,
-    pub mDrawPriority: c_ulong,
+    pub mID: i32,
+    pub mBackgroundID: u32,
+    pub mFormID: u32,
+    pub mBackgroundType: u32,
+    pub mNumCols: i32,
+    pub mNumRows: i32,
+    pub mDrawPriority: u32,
     pub mVisible: bool,
     pub mHasAlpha: bool,
     pub mAttribute1: bool,
@@ -44,7 +44,7 @@ pub struct EeUiBgTableFields {
 }
 
 /// `kBackgroundBitmap`: the type an empty entry has.
-const BITMAP: c_ulong = 0;
+const BITMAP: u32 = 0;
 
 /// The constructor's entry: ids -1, a hidden opaque bitmap background of priority 1 (layout, rectangles and colour
 /// are the C++ members' own constructors': the layout filling its parent, a zero rectangle, white).
@@ -57,8 +57,8 @@ pub fn empty() -> EeUiBgTableFields {
         mTileHeightPercent: 1.0,
         mOpacity: 1.0,
         mID: -1,
-        mBackgroundID: c_ulong::MAX,
-        mFormID: c_ulong::MAX,
+        mBackgroundID: u32::MAX,
+        mFormID: u32::MAX,
         mBackgroundType: BITMAP,
         mNumCols: 0,
         mNumRows: 0,
@@ -85,20 +85,20 @@ impl BackgroundTablesHost for Tables {
     fn open(&mut self) {
         self.0.op(Op::BgtFileOpen, 0, 0, 0, 0);
     }
-    fn read_count(&mut self, count: &mut c_ulong) -> c_long {
+    fn read_count(&mut self, count: &mut u32) -> i32 {
         let mut f = [0.0f32; 4];
         let r = self.0.op_f(Op::BgtFileCount, 0, 0, 0, 0, &mut f);
-        *count = f[0].to_bits() as c_ulong;
-        r as c_long
+        *count = f[0].to_bits();
+        r as i32
     }
-    fn resize(&mut self, count: c_ulong) {
+    fn resize(&mut self, count: u32) {
         table().resize(count as usize, 0);
     }
-    fn read_record(&mut self, record: &mut DbBackground) -> c_long {
+    fn read_record(&mut self, record: &mut DbBackground) -> i32 {
         let n = core::mem::size_of::<DbBackground>() as isize;
-        self.0.op(Op::BgtFileRead, 0, (record as *mut DbBackground) as isize, n, 0) as c_long
+        self.0.op(Op::BgtFileRead, 0, (record as *mut DbBackground) as isize, n, 0) as i32
     }
-    fn set(&mut self, index: c_ulong, record: Option<&DbBackground>) {
+    fn set(&mut self, index: u32, record: Option<&DbBackground>) {
         let e = record.map_or(0, |r| make(self.0, r));
         table()[index as usize] = e;
     }
@@ -139,7 +139,8 @@ pub fn make(host: Host, r: &DbBackground) -> usize {
 }
 
 /// The goldens' trace of an entry's record: FNV-1a over its fields, each widened to 64 bits.
-pub fn entry_digest(r: &EeUiBgTableFields) -> isize {
+#[cfg(test)]
+pub(crate) fn entry_digest(r: &EeUiBgTableFields) -> isize {
     let mut h: u32 = 2166136261;
     let mut mix = |v: u64| {
         for i in 0..8 {
@@ -175,7 +176,7 @@ pub fn entry_digest(r: &EeUiBgTableFields) -> isize {
 /// `UIManager::CreateBackgrounds`: each entry's background made on its form (by `BgtMake`, the type's class or the
 /// manager's user-defined one), entries without a form skipped; the textures 16 bits deep until the manager's depth,
 /// with alpha as the entry says.
-pub fn create_backgrounds(host: Host) {
+pub(crate) fn create_backgrounds(host: Host) {
     let mut description = EeUiTextureDescription {
         mSurfaceVolatility: 1,
         mFrameFormat: 0,
@@ -188,7 +189,7 @@ pub fn create_backgrounds(host: Host) {
         mUseTexturePack: true,
     };
     let count = table().len();
-    description.mPixelDepth = host.op(Op::BgtTextureDepth, 0, 0, 0, 0) as c_ulong;
+    description.mPixelDepth = host.op(Op::BgtTextureDepth, 0, 0, 0, 0) as u32;
     for i in 0..count {
         let entry = table()[i] as isize;
         if entry == 0 {
@@ -207,12 +208,12 @@ pub fn create_backgrounds(host: Host) {
 ///
 /// # Safety
 /// `file` is a live `FSFileSpec`.
-pub unsafe fn ee_ui_bgtable_create(file: *mut c_void, host: EeUiHostFn) -> c_long {
+pub(crate) unsafe fn ee_ui_bgtable_create(file: *mut c_void, host: EeUiHostFn) -> i32 {
     background_table::create(&mut Tables(Host::new(file, host)))
 }
 
 /// `UIBackgroundTable::DeleteAll()`: each entry deleted (`BgtDelete`) in order, the array emptied.
-pub fn ee_ui_bgtable_delete_all(host: EeUiHostFn) {
+pub(crate) fn ee_ui_bgtable_delete_all(host: EeUiHostFn) {
     let all = core::mem::take(&mut *table());
     let h = Host::new(core::ptr::null_mut(), host);
     for e in all {
@@ -223,17 +224,19 @@ pub fn ee_ui_bgtable_delete_all(host: EeUiHostFn) {
 }
 
 /// `UIBackgroundTable::GetArraySize()`.
-pub fn ee_ui_bgtable_count() -> c_ulong {
-    table().len() as c_ulong
+#[cfg(test)]
+pub(crate) fn ee_ui_bgtable_count() -> u32 {
+    table().len() as u32
 }
 
 /// `UIBackgroundTable::GetUIBackgroundTable(i)`: its record (NULL for an empty slot).
-pub fn ee_ui_bgtable_at(i: c_ulong) -> *mut EeUiBgTableFields {
+#[cfg(test)]
+pub(crate) fn ee_ui_bgtable_at(i: u32) -> *mut EeUiBgTableFields {
     table()[i as usize] as *mut EeUiBgTableFields
 }
 
 /// `UIManager::CreateBackgrounds()` (`manager` the host's object).
-pub fn ee_ui_bgtable_create_backgrounds(manager: *mut c_void, host: EeUiHostFn) {
+pub(crate) fn ee_ui_bgtable_create_backgrounds(manager: *mut c_void, host: EeUiHostFn) {
     create_backgrounds(Host::new(manager, host))
 }
 
@@ -249,6 +252,6 @@ extern "C" fn ui_shutdown(_forced: bool) {
 
 /// `UIInitialize` (User Interface.cpp, UI round 16): registers the user interface's shutdown hook; always kErrorOK.
 #[cfg(not(test))]
-pub fn ee_ui_initialize() -> core::ffi::c_long {
+pub fn ee_ui_initialize() -> i32 {
     ee_base::util::system::ee_util_register_shutdown(ui_shutdown)
 }

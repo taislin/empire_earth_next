@@ -6,7 +6,7 @@ use crate::screens::single_player;
 /// `EEIsValidName`: the UWideString's text and `GetLength()` (its characters); the rule reads each character's first
 /// byte (`operator[]`, ee_base ustring wide.rs `ee_uwstring_at`; the loop was EEARust.cpp's).
 #[cfg_attr(test, allow(dead_code))]
-pub unsafe fn ee_screens_valid_name(text: *const core::ffi::c_char, length: core::ffi::c_ulong) -> bool {
+pub unsafe fn ee_screens_valid_name(text: *const core::ffi::c_char, length: u32) -> bool {
     let name =
         ee_base::ustring::EeUWideString { string: text as *mut core::ffi::c_char, byte_length: 0, length, capacity: 0 };
     let chars: Vec<u8> = (0..length as i32).map(|i| ee_base::ustring::ee_uwstring_at(&name, i) as u8).collect();

@@ -9,13 +9,12 @@
 //! `GetCurrentSelection`, `GetData`, `DeleteLine`), a directory search (a C++ pair of `FSFileSpec`s by address), the
 //! path's lookup and the file's delete, the path's references.
 
-use core::ffi::{c_long, c_ulong, c_void};
-use std::sync::Mutex;
+use core::ffi::c_void;
+use std::sync::{Arc, Mutex};
 
-use crate::handles::HandleTable;
 use crate::obj::{EeUiHostFn, EeUiOp as Op, Host};
 
-const ERROR_OK: c_long = 0;
+const ERROR_OK: i32 = 0;
 
 /// The inward calls.
 #[repr(u32)]
@@ -47,7 +46,8 @@ pub struct EeUiFileList {
     state: Mutex<FileListState>,
 }
 
-static FILE_LISTS: HandleTable<EeUiFileList> = HandleTable::new();
+/// Typed shared reference to a [`EeUiFileList`].
+pub type FileListRef = Arc<EeUiFileList>;
 
 /// Bytes with their NUL, for an op that takes NUL-terminated bytes.
 fn cstr(b: &[u8]) -> Vec<u8> {
@@ -81,14 +81,14 @@ impl EeUiFileList {
 
     /// `CreateEntries`: every directory of the path searched, each file whose last four bytes are a valid extension
     /// listed once (the list box without the extension).
-    pub fn create_entries(&self, sort: c_ulong) {
+    pub fn create_entries(&self, sort: u32) {
         // the original's locals (the file and the directory) first
         let search = self.op(Op::FlSearchNew, 0, 0, 0);
         self.op(Op::FlDeleteAll, 0, 0, 0);
         let path = self.state.lock().unwrap_or_else(|e| e.into_inner()).path;
-        let mut i: c_ulong = 0;
-        while i < self.op(Op::FlDirCount, path, 0, 0) as c_ulong {
-            let mut result = self.op(Op::FlDirFirst, search, path, i as isize) as c_long;
+        let mut i: u32 = 0;
+        while i < self.op(Op::FlDirCount, path, 0, 0) as u32 {
+            let mut result = self.op(Op::FlDirFirst, search, path, i as isize) as i32;
             while result == ERROR_OK {
                 let name = self.bytes(Op::FlNameLength, Op::FlNameCopy, search);
                 // a name shorter than its extension matches none (the original compared from before the name)
@@ -108,7 +108,7 @@ impl EeUiFileList {
                         self.op(op, line.as_ptr() as isize, 0, 0);
                     }
                 }
-                result = self.op(Op::FlNext, search, 0, 0) as c_long;
+                result = self.op(Op::FlNext, search, 0, 0) as i32;
             }
             self.op(Op::FlRewind, search, 0, 0);
             i += 1;
@@ -118,9 +118,9 @@ impl EeUiFileList {
 
     /// `DeleteSelectedFile`: the selected line's file found on the path and deleted, its line removed. The list box
     /// tries the line plus each valid extension until a file is deleted; the combo box the line itself.
-    pub fn delete_selected(&self) -> c_long {
+    pub fn delete_selected(&self) -> i32 {
         let mut f = [0.0f32; 4];
-        let mut result = self.host.op_f(Op::FlSelection, 0, 0, 0, 0, &mut f) as c_long;
+        let mut result = self.host.op_f(Op::FlSelection, 0, 0, 0, 0, &mut f) as i32;
         if result != ERROR_OK {
             return result;
         }
@@ -138,7 +138,7 @@ impl EeUiFileList {
         for n in names {
             let n = cstr(&n);
             let mut f = [0.0f32; 4];
-            result = self.host.op_f(Op::FlDeleteFile, n.as_ptr() as isize, path, 0, 0, &mut f) as c_long;
+            result = self.host.op_f(Op::FlDeleteFile, n.as_ptr() as isize, path, 0, 0, &mut f) as i32;
             if f[0].to_bits() == 0 {
                 continue;
             }
@@ -177,7 +177,7 @@ impl EeUiFileList {
                 let e = unsafe { core::ffi::CStr::from_ptr(a as *const core::ffi::c_char) }.to_bytes().to_vec();
                 self.state.lock().unwrap_or_else(|e| e.into_inner()).extensions.push(e);
             }
-            C::CreateEntries => self.create_entries(a as c_ulong),
+            C::CreateEntries => self.create_entries(a as u32),
             C::DeleteSelected => return self.delete_selected() as isize,
             C::SetSearchPaths => self.set_path(a),
             C::FilePath => return self.state.lock().unwrap_or_else(|e| e.into_inner()).path,
@@ -192,33 +192,21 @@ impl EeUiFileList {
     }
 }
 
-/// Returns whether the file list handle is a combo box file list.
-pub(crate) fn is_combo(list: *const EeUiFileList) -> bool {
-    FILE_LISTS.get(list).is_some_and(|l| l.is_combo())
-}
-
-// ---- the C ABI
-
 /// A new Rust file list for the C++ list box or combo box `obj` (`full_names`: the combo box's).
-pub extern "C" fn ee_ui_file_list_new(obj: *mut c_void, host: EeUiHostFn, full_names: bool) -> *mut EeUiFileList {
-    crate::direct::made(
+pub(crate) fn ee_ui_file_list_new(obj: *mut c_void, host: EeUiHostFn, full_names: bool) -> FileListRef {
+    crate::direct::made_ref(
         crate::direct::Kind::FileList,
         obj,
-        FILE_LISTS.insert(EeUiFileList::new(Host::new(obj, host), full_names)),
+        Arc::new(EeUiFileList::new(Host::new(obj, host), full_names)),
     )
 }
 
-/// The destructor: the path released, the object freed.
-pub fn ee_ui_file_list_free(list: *mut EeUiFileList) {
-    if list.is_null() {
-        return;
-    }
-    crate::direct::forget(crate::direct::Kind::FileList, list as *const c_void);
-    if let Some(l) = FILE_LISTS.remove(list) {
-        let p = l.state.lock().unwrap_or_else(|e| e.into_inner()).path;
-        if p != 0 {
-            l.op(Op::FlPathRelease, p, 0, 0);
-        }
+/// The destructor: the path released, the object unregistered.
+pub(crate) fn ee_ui_file_list_free(list: &EeUiFileList) {
+    crate::direct::forget_cpp(crate::direct::Kind::FileList, list.host.obj_ptr());
+    let p = core::mem::take(&mut list.state.lock().unwrap_or_else(|e| e.into_inner()).path);
+    if p != 0 {
+        list.op(Op::FlPathRelease, p, 0, 0);
     }
 }
 
@@ -226,9 +214,9 @@ pub fn ee_ui_file_list_free(list: *mut EeUiFileList) {
 ///
 /// # Safety
 /// `a` as [`EeUiFileList::call`].
-pub unsafe fn ee_ui_file_list_call(list: *const EeUiFileList, call: EeUiFileListCall, a: isize) -> isize {
+pub unsafe fn ee_ui_file_list_call(list: &EeUiFileList, call: EeUiFileListCall, a: isize) -> isize {
     // SAFETY: the contract
-    FILE_LISTS.get(list).map_or(0, |l| unsafe { l.call(call, a) })
+    unsafe { list.call(call, a) }
 }
 
 #[cfg(test)]

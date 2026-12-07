@@ -9,11 +9,9 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
 
 use std::ffi::c_void;
-use std::os::raw::{c_long, c_ulong};
 
 use ee_base::math::types::Ge3DPoint;
 use ee_base::math::um;
-use ee_sim::tech::contagion_store::EeContagionUnitList;
 
 use super::persistent::Pf;
 use super::{ptr, P};
@@ -33,7 +31,7 @@ pub fn ee_gamecpp_contagion_reference(unit: u64, add: u64) -> i64 {
 
 /// EE_CONTAGION_WORLD_MARK: the calamity's class flags set on (`set`) or cleared from the unit's complex unit.
 pub fn ee_gamecpp_contagion_mark(unit: u64, calamity: u64, set: u64) -> i64 {
-    let cx = crate::gamecpp::records::un(unit as P).mComplexUnit as P;
+    let cx = crate::gamecpp::records::complex_of(unit as P);
     let class = crate::gamecpp::records::cal_links(calamity as P).mClass as P;
     // SAFETY: the calamity's live class's record (`mClass->mClassFlags`)
     let flags = unsafe { (*crate::gamecpp::records::kl_fields(class)).mClassFlags };
@@ -46,37 +44,34 @@ pub fn ee_gamecpp_contagion_mark(unit: u64, calamity: u64, set: u64) -> i64 {
 }
 
 /// The tile area a radius around a point covers (`U2DRectangle<long>`: bottom, left, right, top).
-fn near_area(at: Ge3DPoint, radius: f32) -> [c_long; 4] {
-    let left = um::floor(at.x - radius) as c_long;
-    let top = um::floor(at.y - radius) as c_long;
-    let right = um::floor(at.x + radius) as c_long;
-    let bottom = um::floor(at.y + radius) as c_long;
+fn near_area(at: Ge3DPoint, radius: f32) -> [i32; 4] {
+    let left = um::floor(at.x - radius) as i32;
+    let top = um::floor(at.y - radius) as i32;
+    let right = um::floor(at.x + radius) as i32;
+    let bottom = um::floor(at.y + radius) as i32;
     [bottom, left, right, top]
 }
 
 /// EE_CONTAGION_WORLD_NEAR (GetUnitsInArea): the units in the square of the radius around the unit, unless it is
 /// inside a carrier.
-pub fn ee_gamecpp_contagion_near(unit: u64, radius: f32, list: *mut c_void) -> i64 {
+pub fn ee_gamecpp_contagion_near(unit: u64, radius: f32, out: &mut Vec<u64>) -> i64 {
     let cx = unit as P;
     let mut at = Ge3DPoint::default();
     crate::gamecpp::gameops_direct::un_position(cx, &[ptr(&mut at)], &[]);
-    if !crate::gamecpp::records::cx(cx).mContainer.is_null() {
+    if crate::gamecpp::records::cx(cx).mContainer.is_some() {
         return 0;
     }
     // EEGetUnitsInRectangle(area, units, EEAnyUnit(), true)
     let [bottom, left, right, top] = near_area(at, radius);
     let mut units = Vec::new();
     ee_sim::units::uu_ffi::collect_units((left as i32, top as i32, right as i32, bottom as i32), |_| true, &mut units);
-    for near in units {
-        // SAFETY: the Rust's list
-        unsafe { (*(list as *mut EeContagionUnitList)).push(near) };
-    }
+    out.extend(units);
     0
 }
 
 /// EE_CONTAGION_WORLD_IMMUNE: the unit is immune (its effect 3 played on it, CONT's record first).
 pub fn ee_gamecpp_contagion_immune(unit: u64) -> i64 {
-    let cx = crate::gamecpp::records::un(unit as P).mComplexUnit as P;
+    let cx = crate::gamecpp::records::complex_of(unit as P);
     let mut effect: P = 0;
     if crate::gamecpp::gameops_direct::cx_get_effect(cx, &[3, ptr(&mut effect)], &[]) == 0 {
         return 0;
@@ -84,8 +79,8 @@ pub fn ee_gamecpp_contagion_immune(unit: u64) -> i64 {
     // SAFETY: the unit's record
     let id = unsafe { (*crate::gamecpp::records::un_rts(unit as P)).mUnitID };
     crate::gamecpp::calamity_capture::ee_gamecpp_capture_contagion_event(
-        CG_CONTAGION_NEW as c_long,
-        id as c_long,
+        CG_CONTAGION_NEW as i32,
+        id as i32,
         2,
         0.0,
         0.0,
@@ -98,7 +93,7 @@ pub fn ee_gamecpp_contagion_immune(unit: u64) -> i64 {
 
 /// EE_CONTAGION_WORLD_CALAMITY_INDEX: the calamity's index in the manager (-1: none).
 pub fn ee_gamecpp_contagion_calamity_index(calamity: u64) -> i64 {
-    let mut index: c_long = 0;
+    let mut index: i32 = 0;
     let manager = super::calamity_objects::calamity_manager() as *mut c_void;
     // SAFETY: the live manager and calamity; `index` writable
     if unsafe {
@@ -111,23 +106,23 @@ pub fn ee_gamecpp_contagion_calamity_index(calamity: u64) -> i64 {
 }
 
 /// EE_CALAMITY_IO_CLASS: the class saved by id, or read by id and looked up.
-pub fn ee_gamecpp_calamity_io_class(calamity: *mut c_void, file: *mut c_void, loading: bool) -> c_long {
+pub fn ee_gamecpp_calamity_io_class(calamity: *mut c_void, file: *mut c_void, loading: bool) -> i32 {
     let (c, f) = (calamity as P, file as P);
     let links = crate::gamecpp::records::cal_links(c);
     if !loading {
         // SAFETY: the calamity's live class record
         let id = unsafe { (*crate::gamecpp::records::kl_fields(links.mClass as P)).mID };
-        return Pf(f).write_ulong(id as c_ulong) as c_long;
+        return Pf(f).write_ulong(id as u32) as i32;
     }
-    let mut id: c_long = 0;
-    let result = Pf(f).read_long(&mut id) as c_long;
+    let mut id: i32 = 0;
+    let result = Pf(f).read_long(&mut id) as i32;
     let manager = super::calamity_objects::calamity_manager() as *mut c_void;
-    links.mClass = super::calamity_objects::ee_gamecpp_calamity_class_of(manager, id as c_ulong) as *mut _;
+    links.mClass = super::calamity_objects::ee_gamecpp_calamity_class_of(manager, id as u32) as *mut _;
     result
 }
 
 /// EE_CALAMITY_IO_TILE_X / _Y: the place holder's coordinate saved as a long, or read into it.
-pub fn ee_gamecpp_calamity_io_tile(calamity: *mut c_void, file: *mut c_void, loading: bool, y: bool) -> c_long {
+pub fn ee_gamecpp_calamity_io_tile(calamity: *mut c_void, file: *mut c_void, loading: bool, y: bool) -> i32 {
     let tile = |c: P| {
         let t = &mut crate::gamecpp::records::cal_tail(c).mTilePlaceHolder1;
         if y {
@@ -137,11 +132,11 @@ pub fn ee_gamecpp_calamity_io_tile(calamity: *mut c_void, file: *mut c_void, loa
         }
     };
     if !loading {
-        return Pf(file as P).write_long(*tile(calamity as P) as c_long) as c_long;
+        return Pf(file as P).write_long(*tile(calamity as P) as i32) as i32;
     }
-    let mut value: c_long = 0;
-    let result = Pf(file as P).read_long(&mut value) as c_long;
-    *tile(calamity as P) = value as c_ulong;
+    let mut value: i32 = 0;
+    let result = Pf(file as P).read_long(&mut value) as i32;
+    *tile(calamity as P) = value as u32;
     result
 }
 

@@ -29,7 +29,6 @@ const CATEGORY_SUBMERGED_NAVAL: i32 = 0xa;
 const CULL_NONE: u32 = 0;
 
 /// One placed object's shadow (`EERenderLists::mShadows2`: its texture key and `EERenderShadow`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeGfxShadow {
     pub texture: EeGfxModel,
@@ -43,7 +42,6 @@ pub struct EeGfxShadow {
 
 /// One unit's shadow (`EERenderLists::mUnits2`'s `EERenderUnit`, its source's shadow model and texture, its class's
 /// scale).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeGfxUnitShadow {
     /// `mTransformation`
@@ -66,23 +64,20 @@ pub struct EeGfxUnitShadow {
     pub opacity: f32,
 }
 
-/// The frame's lists and the C++'s answers for one `RenderScene`.
-#[repr(C)]
-pub struct EeGfxShadowScene {
+/// The frame's lists and the host's answers for one `RenderScene`.
+pub struct EeGfxShadowScene<'a> {
     pub context: *mut c_void,
-    pub shadows: *const EeGfxShadow,
-    pub shadow_count: usize,
-    pub units: *const EeGfxUnitShadow,
-    pub unit_count: usize,
+    pub shadows: &'a [EeGfxShadow],
+    pub units: &'a [EeGfxUnitShadow],
     /// `gDrawGroundShadows`
     pub draw_shadows: bool,
     /// `gRenderSnapshot.mIsSpaceMap`
     pub space_map: bool,
     /// the terrain mesh's water info of a tile, -1 off the mesh (`GetIsValidTile`, `GetWaterInfo`)
-    pub tile_water: extern "C" fn(context: *mut c_void, x: u32, y: u32) -> i32,
+    pub tile_water: fn(context: *mut c_void, x: u32, y: u32) -> i32,
     /// the effects of render queue 0, batched per texture (`BeginEffectBatches`, `DrawPass2`, `FlushEffectBatches`,
     /// `EndEffectBatches`)
-    pub draw_effects: extern "C" fn(context: *mut c_void),
+    pub draw_effects: fn(context: *mut c_void),
 }
 
 /// The shared quad (0x529098), referenced while it lives.
@@ -216,41 +211,18 @@ pub fn shadow_model() -> EeGfxModel {
 }
 
 /// `EEROGroundShadows::CreateShadowModel`.
-///
-/// # Safety
-/// `raster` is readable and its functions valid.
-pub unsafe fn ee_gfx_ground_shadows_create(raster: *const crate::gfx::raster::EeGfxRaster) {
-    // SAFETY: the function's contract
-    let mut x = unsafe { &*raster };
-    create_shadow_model(&mut x);
+pub fn ee_gfx_ground_shadows_create(mut raster: &crate::gfx::raster::EeGfxRaster) {
+    create_shadow_model(&mut raster);
 }
 
 /// `EEROGroundShadows::ReleaseShadowModel`.
-///
-/// # Safety
-/// `raster` is readable and its functions valid.
-pub unsafe fn ee_gfx_ground_shadows_release(raster: *const crate::gfx::raster::EeGfxRaster) {
-    // SAFETY: the function's contract
-    let mut x = unsafe { &*raster };
-    release_shadow_model(&mut x);
+pub fn ee_gfx_ground_shadows_release(mut raster: &crate::gfx::raster::EeGfxRaster) {
+    release_shadow_model(&mut raster);
 }
 
 /// `EEROGroundShadows::RenderScene` over the frame's lists.
-///
-/// # Safety
-/// `raster` and `scene` are readable and their functions valid; `scene`'s arrays hold their counts.
-pub unsafe fn ee_gfx_ground_shadows_render(
-    raster: *const crate::gfx::raster::EeGfxRaster,
-    scene: *const EeGfxShadowScene,
-) {
-    // SAFETY: the function's contract
-    unsafe {
-        let mut x = &*raster;
-        let s = &*scene;
-        let shadows = if s.shadow_count == 0 { &[][..] } else { std::slice::from_raw_parts(s.shadows, s.shadow_count) };
-        let units = if s.unit_count == 0 { &[][..] } else { std::slice::from_raw_parts(s.units, s.unit_count) };
-        render_scene(&mut x, shadow_model(), shadows, units, s);
-    }
+pub fn ee_gfx_ground_shadows_render(mut raster: &crate::gfx::raster::EeGfxRaster, scene: &EeGfxShadowScene<'_>) {
+    render_scene(&mut raster, shadow_model(), scene.shadows, scene.units, scene);
 }
 
 #[cfg(test)]

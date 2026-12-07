@@ -10,7 +10,6 @@
 #![allow(clippy::unnecessary_cast)]
 
 use crate::units::uc_body::*;
-use std::os::raw::c_long;
 
 // ---- the statements (from 100; `class` the producing class, `unit` the producer)
 /// `unit->GetPlayer()->GetExtraPopulation(b)`
@@ -205,8 +204,8 @@ fn identity() -> [[f32; 4]; 4] {
     m
 }
 
-fn long(value: i64) -> c_long {
-    value as c_long
+fn long(value: i64) -> i32 {
+    value as i32
 }
 
 /// `UMFloor` (cu_body.rs's)
@@ -508,24 +507,7 @@ pub(crate) mod game {
 
     impl UcRust for Game {
         fn find_placement(&mut self, p: &FindPlacement, m: &mut [[f32; 4]; 4]) -> bool {
-            // SAFETY: the buffers are live for the call; the units and class are the body's, live
-            unsafe {
-                crate::units::uu_ffi::ee_units_uu_find_placement(
-                    &p.point,
-                    p.unit,
-                    p.class,
-                    p.x,
-                    p.y,
-                    p.size,
-                    p.rings,
-                    u8::from(p.flags[0]),
-                    u8::from(p.flags[1]),
-                    u8::from(p.flags[2]),
-                    u8::from(p.flags[3]),
-                    m,
-                    p.target,
-                ) != 0
-            }
+            crate::units::uu_ffi::find_placement_of(p, m)
         }
         fn dock_ship_placement(
             &mut self,
@@ -547,7 +529,7 @@ pub(crate) mod game {
     ///
     /// # Safety
     /// `class` and `made` are live `EEUnitClass`es, `unit` a live `EEComplexUnit`, on the simulation thread.
-    pub unsafe fn ee_units_uc_produce(class: *mut c_void, unit: *mut c_void, made: *mut c_void, arg: bool) -> bool {
+    pub fn ee_units_uc_produce(class: *mut c_void, unit: *mut c_void, made: *mut c_void, arg: bool) -> bool {
         produce_unit(&mut Game, class as usize as u64, unit as usize as u64, made as usize as u64, arg)
     }
 }

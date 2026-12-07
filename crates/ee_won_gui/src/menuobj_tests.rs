@@ -21,7 +21,7 @@ struct Replay {
     at: usize,
     fields: [i32; 16],
     failure: Option<String>,
-    list: *const EeWonList,
+    list: Option<crate::listobj::ListRef>,
     menu: *const EeWonMenu,
 }
 
@@ -73,8 +73,8 @@ fn parse_fields(line: &str) -> [i32; 16] {
     f
 }
 
-fn list() -> std::sync::Arc<EeWonList> {
-    crate::handles::lookup::<EeWonList>(with(|r| r.list) as usize).expect("live list")
+fn list() -> crate::listobj::ListRef {
+    with(|r| r.list.clone()).expect("live list")
 }
 fn menu() -> &'static EeWonMenu {
     // SAFETY: live while the replay runs
@@ -82,6 +82,9 @@ fn menu() -> &'static EeWonMenu {
 }
 
 fn replay_host(_comp: *mut c_void, op: Op, a: isize, b: isize, c: isize, d: isize) -> isize {
+    if REPLAY.with(|r| r.borrow().is_none()) {
+        return 0;
+    }
     let n = op as u32;
     match op {
         Op::Get => with(|r| r.fields[a as usize] as isize),
@@ -216,18 +219,12 @@ fn run(m: &EeWonMenu, l: &EeWonList, words: &[&str]) -> Result<isize, String> {
 fn replay(lines: &[String]) -> Option<String> {
     let fields = parse_fields(&lines[0]);
     REPLAY.with(|r| {
-        *r.borrow_mut() = Some(Replay {
-            lines: lines.to_vec(),
-            at: 1,
-            fields,
-            failure: None,
-            list: std::ptr::null(),
-            menu: std::ptr::null(),
-        })
+        *r.borrow_mut() =
+            Some(Replay { lines: lines.to_vec(), at: 1, fields, failure: None, list: None, menu: std::ptr::null() })
     });
-    let lp = crate::listobj::ee_won_list_new(MENU as *mut c_void, Some(replay_host));
-    with(|r| r.list = lp);
-    crate::listobj::list_call(lp, L::SetListFlags, 0x806, 1, 0); // the constructor's list flags
+    let lp = crate::listobj::ListRef::new(MENU as *mut c_void, Some(replay_host));
+    with(|r| r.list = Some(lp.clone()));
+    lp.call(L::SetListFlags, 0x806, 1, 0); // the constructor's list flags
     let menu_box = Box::new(EeWonMenu::new(MENU as *mut c_void, Some(replay_host), lp));
     with(|r| r.menu = &*menu_box);
     let (l, m) = (list(), menu());
@@ -261,8 +258,9 @@ fn replay(lines: &[String]) -> Option<String> {
     }
     // the menu goes (its submenu's references), then the base (its items)
     drop(menu_box);
+    l.release_all();
     drop(l);
-    crate::listobj::list_free(lp);
+    drop(with(|r| r.list.take()));
     let f = with(|r| {
         if r.failure.is_none() && r.lines.get(r.at).map(String::as_str) != Some("refs back") {
             let l = r.lines.get(r.at).cloned().unwrap_or_default();
@@ -270,7 +268,7 @@ fn replay(lines: &[String]) -> Option<String> {
         }
         r.failure.clone()
     });
-    REPLAY.with(|r| *r.borrow_mut() = None);
+    let _old = REPLAY.with(|r| r.borrow_mut().take());
     f
 }
 

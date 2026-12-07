@@ -73,10 +73,14 @@ mod real {
         unsafe { editor_effects_ffi::ee_screens_seet_event(types as *const _, controls as *mut c_void, what, a, b) }
     }
     pub fn semp_call(tab: usize, what: u32, a: i32) {
-        editor_map_ffi::ee_screens_semp_call(tab as *const _, what, a)
+        if let Some(t) = editor_groups_ffi::map_tab(tab) {
+            editor_map_ffi::ee_screens_semp_call(&t, what, a);
+        }
     }
     pub fn see_viewport(event: usize, rectangle: &[f32; 4], hidden: bool) {
-        unsafe { editor_whole_ffi::ee_screens_see_viewport(event as *mut _, rectangle.as_ptr(), hidden as u8) }
+        if let Some(ev) = editor_whole_ffi::see_from_ui_event(event as *mut c_void) {
+            unsafe { editor_whole_ffi::ee_screens_see_viewport(&ev, rectangle.as_ptr(), hidden as u8) };
+        }
     }
 }
 

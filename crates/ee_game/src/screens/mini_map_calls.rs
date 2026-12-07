@@ -167,12 +167,11 @@ fn mm_point(c: &mut impl Cpp, map: usize, press: bool) -> Ge2DPoint {
     let rect = c.mm_map_rect(map);
     let (w, h) = (c.mm_rect_right(rect) - c.mm_rect_left(rect), c.mm_rect_bottom(rect) - c.mm_rect_top(rect));
     let scale = ee_render::gfx::minimap::map_scale(width, height, w, h);
-    let b = c.mm_bounds();
     let bounds = GeRectangle {
-        left: c.mm_rect_left(b),
-        top: c.mm_rect_top(b),
-        right: c.mm_rect_right(b),
-        bottom: c.mm_rect_bottom(b),
+        left: c.mm_bounds_edge(0),
+        top: c.mm_bounds_edge(1),
+        right: c.mm_bounds_edge(2),
+        bottom: c.mm_bounds_edge(3),
     };
     if press {
         ee_render::gfx::minimap::press_point_scaled(mouse, origin, scale, &bounds)
@@ -285,11 +284,11 @@ pub(crate) mod ffi {
         super::construct(&mut Ffi, map, rect, border)
     }
     /// `~EEUIMiniMap`'s body.
-    pub extern "C" fn ee_screens_mm_destroy(map: usize) {
+    pub fn ee_screens_mm_destroy(map: usize) {
         super::destroy(&mut Ffi, map)
     }
     /// `EEUIMiniMap::CopyData`.
-    pub extern "C" fn ee_screens_mm_copy_data(map: usize) -> i64 {
+    pub fn ee_screens_mm_copy_data(map: usize) -> i64 {
         super::copy_data(&mut Ffi, map)
     }
     /// `EEUIMiniMap::LoadMedia`.
@@ -301,15 +300,15 @@ pub(crate) mod ffi {
         super::unload_media(&mut Ffi)
     }
     /// `EEUIMiniMap::DrawPolygons`.
-    pub extern "C" fn ee_screens_mm_draw_polygons(map: usize) -> i64 {
+    pub fn ee_screens_mm_draw_polygons(map: usize) -> i64 {
         super::draw_polygons(&mut Ffi, map)
     }
     /// `EEUIMiniMap::MouseRButtonDown`.
-    pub extern "C" fn ee_screens_mm_mouse_r_down(map: usize) -> i64 {
+    pub fn ee_screens_mm_mouse_r_down(map: usize) -> i64 {
         super::mouse_r_down(&mut Ffi, map)
     }
     /// `EEUIMiniMap::SetLocation`.
-    pub extern "C" fn ee_screens_mm_set_location(map: usize, x: f32, y: f32) {
+    pub fn ee_screens_mm_set_location(map: usize, x: f32, y: f32) {
         super::set_location(&mut Ffi, map, x, y)
     }
     /// `EEUIMiniMap::Update` (`minimap` the `EEMiniMap*`).

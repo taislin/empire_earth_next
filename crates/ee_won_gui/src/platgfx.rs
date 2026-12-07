@@ -24,6 +24,7 @@ pub fn pixels(v: i32, k: f32) -> i32 {
 }
 
 /// A hook (`ee_won_plat_gfx`; its arguments in the hook's order).
+#[allow(dead_code)]
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeWonPlatGfx {
@@ -319,6 +320,7 @@ impl Gfx<'_> {
     }
 
     /// `DrawPolygonHook`: a closed outline (Polygon with the hollow brush).
+    #[cfg(test)]
     pub fn polygon(&mut self, pts: &[(i32, i32)]) {
         if !self.prepare() || pts.len() < 2 {
             return;
@@ -331,6 +333,7 @@ impl Gfx<'_> {
 
     /// `FillPolygonHook`: the pixels whose centres lie inside by the alternate (even-odd) rule, then the pen's
     /// outline (at a pixel scale the fill runs over the surface's pixels with the corners scaled).
+    #[cfg(test)]
     pub fn fill_polygon(&mut self, outline: &[(i32, i32)]) {
         if !self.prepare() || outline.len() < 2 {
             return;

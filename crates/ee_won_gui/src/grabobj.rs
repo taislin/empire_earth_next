@@ -12,9 +12,10 @@
 
 use std::cell::Cell;
 use std::ffi::c_void;
+use std::sync::Arc;
 
 use crate::guihost::{EeWonGuiHostFn, EeWonGuiOp as Op};
-use crate::handles::{self, HandleTable, Handled, StateCell};
+use crate::handles::StateCell;
 use crate::rootobj::EeWonRootGrab;
 
 /// `ComponentFlag_DebugBG` and `ComponentFlag_Translucent` (WONComponentFlags.h; the C++ asserts them).
@@ -135,10 +136,25 @@ pub struct EeWonGrabber {
     st: StateCell<State>,
 }
 
-static GRABBERS: HandleTable<EeWonGrabber> = HandleTable::new(31);
-impl Handled for EeWonGrabber {
-    fn handle_table() -> &'static HandleTable<Self> {
-        &GRABBERS
+/// Shared reference to a background grabber (`Arc<EeWonGrabber>`).
+#[derive(Clone)]
+pub struct GrabberRef(Arc<EeWonGrabber>);
+
+impl GrabberRef {
+    fn new(me: *mut c_void, host: EeWonGuiHostFn) -> Self {
+        Self(Arc::new(EeWonGrabber::new(me, host)))
+    }
+
+    fn call(&self, c: EeWonGrabCall, a: isize, b: isize) -> isize {
+        self.0.call(c, a, b)
+    }
+
+    fn read(&self, out: &mut EeWonRootGrab) {
+        self.0.read(out);
+    }
+
+    fn clear(&self) {
+        self.0.clear();
     }
 }
 
@@ -161,7 +177,7 @@ fn scale8(c: u32, n: i32) -> u32 {
 
 /// `GetColor8th(color, n)`: the same of an `int` colour (its shifts arithmetic, as the original's on an `int`); 0
 /// outside 1..7.
-pub fn color_8th(color: i32, n: i32) -> i32 {
+pub(crate) fn color_8th(color: i32, n: i32) -> i32 {
     let one = ((color >> 3) as u32) & 0xff1f1f1f;
     let two = ((color >> 2) as u32) & 0xff3f3f3f;
     let four = ((color >> 1) as u32) & 0xff7f7f7f;
@@ -493,15 +509,15 @@ impl EeWonGrabber {
 struct GameGrab {
     image: isize,
     debug: isize,
-    rust: *mut EeWonGrabber,
+    rust: Option<GrabberRef>,
 }
 
 /// `new BackgroundGrabber`: nothing captured, no debug window (a component's extra data owns it).
 pub(crate) fn game_new() -> isize {
-    let rec = Box::into_raw(Box::new(GameGrab { image: 0, debug: 0, rust: std::ptr::null_mut() }));
-    let rust = handles::insert(EeWonGrabber::new(rec as *mut c_void, None));
+    let rec = Box::into_raw(Box::new(GameGrab { image: 0, debug: 0, rust: None }));
+    let rust = GrabberRef::new(rec as *mut c_void, None);
     // SAFETY: the new record
-    unsafe { (*rec).rust = rust };
+    unsafe { (*rec).rust = Some(rust) };
     rec as isize
 }
 
@@ -512,8 +528,8 @@ pub(crate) fn game_new() -> isize {
 /// `g` is from `game_new`, not freed before.
 pub(crate) unsafe fn game_free(g: isize) {
     // SAFETY: the contract
-    let rec = unsafe { Box::from_raw(g as *mut GameGrab) };
-    handles::remove::<EeWonGrabber>(rec.rust as usize);
+    let mut rec = unsafe { Box::from_raw(g as *mut GameGrab) };
+    rec.rust = None;
     for p in [rec.debug, rec.image] {
         if p != 0 {
             crate::gamewin::rf(p, false);
@@ -521,9 +537,14 @@ pub(crate) unsafe fn game_free(g: isize) {
     }
 }
 
-/// One of the grabber's methods (`EeWonGrabCall`; gamehost.rs's component ops).
-pub(crate) fn ee_won_grab_call(g: *const EeWonGrabber, c: EeWonGrabCall, a: isize, b: isize) -> isize {
-    handles::lookup::<EeWonGrabber>(g as usize).map_or(0, |gr| gr.call(c, a, b))
+/// One of the grabber's methods (`EeWonGrabCall`; gamehost.rs's component ops) on a `game_new` grabber.
+pub(crate) fn game_grab_call(g: isize, c: EeWonGrabCall, a: isize, b: isize) -> isize {
+    if g == 0 {
+        return 0;
+    }
+    // SAFETY: `g` is a live `GameGrab` from `game_new`
+    let gr = unsafe { &*(g as *const GameGrab) }.rust.clone();
+    gr.map_or(0, |gr| gr.call(c, a, b))
 }
 
 /// The root container's calls on a game grabber `g` (R6 WON GUI round 39; RootContainer.cpp's cases went): its
@@ -531,24 +552,25 @@ pub(crate) fn ee_won_grab_call(g: *const EeWonGrabber, c: EeWonGrabCall, a: isiz
 /// The grabber is its image's pointer, its debug window's and its Rust grabber's (`GameGrab`).
 pub(crate) fn root_grabber_op(op: crate::guihost::EeWonGuiOp, g: isize, q: isize) -> isize {
     use crate::guihost::EeWonGuiOp as Op;
-    let p = g as *mut isize;
-    // SAFETY: the game's live grabber (the ops' contract): the image's pointer first, the Rust grabber third
-    let rust = unsafe { *p.add(2) } as usize;
-    let Some(gr) = handles::lookup::<EeWonGrabber>(rust) else { return 0 };
+    if g == 0 {
+        return 0;
+    }
+    // SAFETY: `g` is a live `GameGrab` from `game_new`
+    let rec = unsafe { &mut *(g as *mut GameGrab) };
+    let Some(gr) = rec.rust.clone() else { return 0 };
     match op {
         Op::RootGrabberRead => {
-            // SAFETY: `q` is a writable EeWonRootGrab; `*p` is the grabber's image field
+            // SAFETY: `q` is a writable EeWonRootGrab
             unsafe {
                 let dst = &mut *(q as *mut EeWonRootGrab);
                 gr.read(dst);
-                dst.image = *p;
+                dst.image = rec.image;
             }
         }
         Op::RootGrabberClear => gr.clear(),
         _ => {
             gr.clear();
-            // SAFETY: `*p` is the grabber's image field
-            let image = unsafe { std::mem::replace(&mut *p, 0) };
+            let image = std::mem::replace(&mut rec.image, 0);
             if image != 0 {
                 crate::gamewin::rf(image, false);
             }

@@ -45,7 +45,7 @@ mod sys {
         ee_base::error::verify(file, line, expression)
     }
     pub fn fp_set_precision(precision: u32) {
-        ee_base::util::ee_util_fp_set_precision(precision as std::ffi::c_ulong)
+        ee_base::util::ee_util_fp_set_precision(precision)
     }
     pub fn fp_check() {
         ee_base::util::ee_util_fp_check()

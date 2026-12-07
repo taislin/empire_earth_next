@@ -16,7 +16,7 @@
 //! The drivers' stand-ins (bound with `ee_won_hostop_bind`) still see every call; `won_hostsock_test` compares these
 //! answers with the original's over real sockets (golden `golden_hostsock.txt`).
 
-use std::ffi::{c_long, c_void};
+use std::ffi::c_void;
 
 use crate::hostop::*;
 use crate::ipaddr::Addr;
@@ -222,7 +222,7 @@ pub(crate) fn answer(code: i32, o: [Obj; 3], n: [i64; 2], data: &[u8], addr: [u8
             let q = core(send, EE_WON_HOST_CORE_QUEUE, o[0]) as *const EeWonQueueSocket;
             if !q.is_null() {
                 // SAFETY: the C++ queue socket's own object (the caller holds the socket); `o[1]` a live `SocketOp*`
-                unsafe { qsock::ee_won_queuesocket_queue_op(q, o[1].ptr(), n[0] as c_long) };
+                unsafe { qsock::ee_won_queuesocket_queue_op(q, o[1].ptr(), n[0] as i32) };
             }
             num(0)
         }

@@ -15,7 +15,7 @@
 
 /// `GetColumnAt`: the first column whose right edge is at or past `x`, the last one when none (-1 without
 /// columns).
-pub fn column_at(xs: &[i32], widths: &[i32], x: i32) -> i32 {
+pub(crate) fn column_at(xs: &[i32], widths: &[i32], x: i32) -> i32 {
     (0..xs.len()).find(|&i| xs[i].wrapping_add(widths[i]) >= x).map_or(xs.len() as i32 - 1, |i| i as i32)
 }
 
@@ -30,7 +30,7 @@ pub struct Columns<'a> {
 /// `SetColumnWidth`: column `col` to `width` (not negative); a paired column (unless the change comes from a
 /// resize) takes the width from its partner (at most all of it), any other grows the total, capped by a
 /// positive `max_total`; then every column's x. False (nothing changed) for a column out of range.
-pub fn set_column_width(
+pub(crate) fn set_column_width(
     c: Columns<'_>,
     total: &mut i32,
     max_total: i32,
@@ -72,7 +72,7 @@ pub fn set_column_width(
 
 /// `Virtual08`: the dynamic column's width change after the view went from `old_width` to `view_width` (kept
 /// from overflowing the view); `None` when there is no such column or no change.
-pub fn dynamic_delta(column: i32, count: usize, view_width: i32, old_width: i32, total: i32) -> Option<i32> {
+pub(crate) fn dynamic_delta(column: i32, count: usize, view_width: i32, old_width: i32, total: i32) -> Option<i32> {
     if column < 0 || column >= count as i32 {
         return None;
     }
@@ -84,18 +84,18 @@ pub fn dynamic_delta(column: i32, count: usize, view_width: i32, old_width: i32,
 }
 
 /// `UpdateItem`'s auto-grow: the column's new width for a cell `item_width` wide, `None` when it fits.
-pub fn grow_column(item_width: i32, border: i32, column_width: i32) -> Option<i32> {
+pub(crate) fn grow_column(item_width: i32, border: i32, column_width: i32) -> Option<i32> {
     let w = item_width.wrapping_add(border);
     (item_width > 0 && w > column_width).then_some(w)
 }
 
 /// `SetColumnSizeMode`: whether the partners are linked again (the old or the new mode pairs).
-pub fn relink(old_mode: u8, new_mode: u8) -> bool {
+pub(crate) fn relink(old_mode: u8, new_mode: u8) -> bool {
     new_mode == 2 || old_mode == 2
 }
 
 /// `SetColumnSizeMode`'s links: each paired column's partner becomes the next paired one (the last keeps its own).
-pub fn link_partners(modes: &[u8], partners: &mut [i32]) {
+pub(crate) fn link_partners(modes: &[u8], partners: &mut [i32]) {
     let mut prev: Option<usize> = None;
     for (i, &m) in modes.iter().enumerate() {
         if m != 2 {
@@ -109,7 +109,6 @@ pub fn link_partners(modes: &[u8], partners: &mut [i32]) {
 }
 
 /// A header button's place (`NotifyColumnChange`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct EeWonHeaderCol {
     pub x: i32,
@@ -120,7 +119,7 @@ pub struct EeWonHeaderCol {
 /// `NotifyColumnChange`: each header column's x and width over the list's columns (scrolled by `horz`), enabled
 /// when the list has the column; a header column past the list's columns is 0 wide when it has a button, and
 /// moves the next ones one pixel left when it has none (the original added its -1).
-pub fn header_layout(has_button: &[bool], widths: &[i32], horz: i32) -> Vec<EeWonHeaderCol> {
+pub(crate) fn header_layout(has_button: &[bool], widths: &[i32], horz: i32) -> Vec<EeWonHeaderCol> {
     let mut x = horz.wrapping_neg();
     let mut out = Vec::with_capacity(has_button.len());
     for (i, &has) in has_button.iter().enumerate() {
@@ -137,7 +136,7 @@ pub fn header_layout(has_button: &[bool], widths: &[i32], horz: i32) -> Vec<EeWo
 
 /// `HandleComponentEvent`: the sort a press on a column asks for: the other direction of the sorted column (or
 /// of a column with no direction yet), else the column's own.
-pub fn header_toggle(sort_type: i32, is_current: bool) -> i32 {
+pub(crate) fn header_toggle(sort_type: i32, is_current: bool) -> i32 {
     if is_current || sort_type == 2 {
         if sort_type == 0 {
             1
@@ -150,7 +149,7 @@ pub fn header_toggle(sort_type: i32, is_current: bool) -> i32 {
 }
 
 /// `GetSortType`: the column's direction when it is the sorted column, else none (2).
-pub fn header_sort_type(column: i32, count: usize, current: i32, sort_type: i32) -> i32 {
+pub(crate) fn header_sort_type(column: i32, count: usize, current: i32, sort_type: i32) -> i32 {
     if column < 0 || column >= count as i32 || column != current {
         2
     } else {
@@ -159,7 +158,6 @@ pub fn header_sort_type(column: i32, count: usize, current: i32, sort_type: i32)
 }
 
 /// A header button as `GetDragComponent` reads it.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct EeWonHeaderButton {
     pub present: bool,
@@ -171,7 +169,7 @@ pub struct EeWonHeaderButton {
 /// `GetDragComponent`: the column whose resize edge (a quarter of the button, at most 5 pixels) is under `x` and
 /// the drag's grab x (`x` less the column's width); `None` when the first button under `x` has no resizable
 /// edge there (fixed columns, unpaired paired ones).
-pub fn header_drag(
+pub(crate) fn header_drag(
     x: i32,
     buttons: &[EeWonHeaderButton],
     widths: &[i32],
@@ -204,19 +202,25 @@ pub fn header_drag(
 }
 
 /// `MouseDrag`: the dragged column's width (not negative).
-pub fn header_drag_width(x: i32, drag_x: i32) -> i32 {
+pub(crate) fn header_drag_width(x: i32, drag_x: i32) -> i32 {
     x.wrapping_sub(drag_x).max(0)
 }
 
 /// `TreeItem::MouseDown`: a left press in the 13 pixels left of the row's indent toggles it (as does an
 /// accepted double click on a tree that allows it).
-pub fn tree_box_hit(x: i32, indent: i32) -> bool {
+pub(crate) fn tree_box_hit(x: i32, indent: i32) -> bool {
     x < indent && x > indent.wrapping_sub(14)
 }
 
 /// `InsertChild`: the child's indent (top-level rows of a tree without root lines or buttons at 0, the others 15
 /// in from their parent's) and its place among `count` children (an out-of-range place appends).
-pub fn tree_child(parent_is_root: bool, tree_flags: i32, parent_indent: i32, pos: i32, count: usize) -> (i32, usize) {
+pub(crate) fn tree_child(
+    parent_is_root: bool,
+    tree_flags: i32,
+    parent_indent: i32,
+    pos: i32,
+    count: usize,
+) -> (i32, usize) {
     let indent = if parent_is_root && tree_flags & 3 == 0 { 0 } else { parent_indent.wrapping_add(15) };
     let p = if pos < 0 || pos as usize > count { count } else { pos as usize };
     (indent, p)

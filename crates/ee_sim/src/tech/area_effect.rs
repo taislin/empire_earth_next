@@ -19,29 +19,29 @@ use crate::world::unit_class_fields::EeCxxGraphicEffect;
 use crate::world::unit_fields::EeCxxComplexUnit;
 use ee_base::math::types::Ge2DPoint;
 use ee_base::math::um::lrintf;
-use std::os::raw::{c_char, c_long, c_ulong};
+use std::os::raw::c_char;
 
 /// `kAreaEffectHealing` (ee/EEAreaEffectKindIDs.h).
-pub const EE_AREA_EFFECT_HEALING: c_long = 1;
+pub const EE_AREA_EFFECT_HEALING: i32 = 1;
 /// `kAreaEffectMorale`.
-pub const EE_AREA_EFFECT_MORALE: c_long = 2;
+pub const EE_AREA_EFFECT_MORALE: i32 = 2;
 /// `kAreaEffectCalamityImmunity`.
-pub const EE_AREA_EFFECT_CALAMITY_IMMUNITY: c_long = 3;
+pub const EE_AREA_EFFECT_CALAMITY_IMMUNITY: i32 = 3;
 /// `kAreaEffectConversionImmunity`.
-pub const EE_AREA_EFFECT_CONVERSION_IMMUNITY: c_long = 4;
+pub const EE_AREA_EFFECT_CONVERSION_IMMUNITY: i32 = 4;
 /// `kAreaEffectMoraleFromBuildings`.
-pub const EE_AREA_EFFECT_MORALE_FROM_BUILDINGS: c_long = 5;
+pub const EE_AREA_EFFECT_MORALE_FROM_BUILDINGS: i32 = 5;
 /// `kAreaEffectMoraleFromMilitaryHeroes`.
-pub const EE_AREA_EFFECT_MORALE_FROM_MILITARY_HEROES: c_long = 6;
+pub const EE_AREA_EFFECT_MORALE_FROM_MILITARY_HEROES: i32 = 6;
 /// `kAreaEffectEconomyFromUnits`.
-pub const EE_AREA_EFFECT_ECONOMY_FROM_UNITS: c_long = 7;
+pub const EE_AREA_EFFECT_ECONOMY_FROM_UNITS: i32 = 7;
 /// `kAreaEffectCloaking`.
-pub const EE_AREA_EFFECT_CLOAKING: c_long = 8;
+pub const EE_AREA_EFFECT_CLOAKING: i32 = 8;
 
 /// `Modify`'s value kinds: damage taken (the morale kinds), a gather amount (the economy), the cloaking strength.
-pub const EE_AREA_EFFECT_MODIFY_DAMAGE: c_long = 1;
-pub const EE_AREA_EFFECT_MODIFY_GATHER: c_long = 2;
-pub const EE_AREA_EFFECT_MODIFY_CLOAK: c_long = 3;
+pub const EE_AREA_EFFECT_MODIFY_DAMAGE: i32 = 1;
+pub const EE_AREA_EFFECT_MODIFY_GATHER: i32 = 2;
+pub const EE_AREA_EFFECT_MODIFY_CLOAK: i32 = 3;
 
 /// `Relation`'s answer flags: the two ids name the same player object, the first is allied with the second, the
 /// first is at war with the second (`mEnemies[other] != 0`).
@@ -86,35 +86,60 @@ const _: () = assert!(std::mem::size_of::<EeAreaEffectData>() == 188);
 
 impl Default for EeAreaEffectData {
     fn default() -> Self {
-        // SAFETY: plain numbers, flags and bytes: all zero is the record `EEAEManager::Load` zeroes first
-        unsafe { std::mem::zeroed() }
+        Self {
+            mName: [0; 104],
+            mID: 0,
+            mKind: 0,
+            mShape: 0,
+            mGraphicEffect: 0,
+            mUnitSet: 0,
+            mMode: 0,
+            mGraphicEffect18: 0,
+            mMedia: 0,
+            mMaxLevel: 0,
+            mLevel: 0,
+            mUnusedValue1: 0,
+            mUnusedValue2: 0,
+            mUnusedValue3: 0,
+            mRadius: 0.0,
+            mRed: 0.0,
+            mGreen: 0.0,
+            mBlue: 0.0,
+            mAlpha: 0.0,
+            mUnusedFloat: 0.0,
+            mUnusedFlag1: false,
+            mUnusedFlag2: false,
+            mUnusedFlag3: false,
+            mUnusedFlag4: false,
+            mUnusedFlag5: false,
+            mPad: [0; 3],
+        }
     }
 }
 
 /// A template's numbers (`EEAreaEffectTemplate`'s members under their C++ names; its graphic effects and media are
 /// C++ members). The color (the original's `GEColor mColor`) is `mColorRed`, `mColorGreen`, `mColorBlue`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeAreaEffectTemplateFields {
     /// The kind (`EE_AREA_EFFECT_*`): which effect `CreateAreaEffect` makes.
-    pub mKind: c_long,
+    pub mKind: i32,
     /// The area's shape: 1 a square, 2 a circle.
-    pub mShape: c_long,
+    pub mShape: i32,
     /// The players it affects: 1 the owner, 2 its allies, 3 its enemies, 4 everyone.
-    pub mMode: c_long,
+    pub mMode: i32,
     /// The radius in tiles, scaled by the owner unit's area-effect scale (0 or less: everywhere).
     pub mRadius: f32,
     pub mColorAlpha: f32,
-    pub mID: c_long,
+    pub mID: i32,
     /// The unit set it covers (`EEUnitSetManager`; 4: no continent test).
-    pub mUnitSet: c_long,
+    pub mUnitSet: i32,
     /// The cloaking's strength; the morale from buildings' cap before the variant's bonus.
-    pub mMaxLevel: c_long,
+    pub mMaxLevel: i32,
     /// The healing's hit points per second, the morale's level.
-    pub mLevel: c_long,
-    pub mL44: c_long,
-    pub mL48: c_long,
-    pub mL4C: c_long,
+    pub mLevel: i32,
+    pub mL44: i32,
+    pub mL48: i32,
+    pub mL4C: i32,
     pub mRed: f32,
     pub mGreen: f32,
     pub mBlue: f32,
@@ -131,17 +156,16 @@ pub struct EeAreaEffectTemplateFields {
 }
 
 /// An area effect's members (`EEAreaEffect` and its kinds' members, by their C++ names).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeAreaEffectFields {
     /// The template's kind when the effect was made: the original's class.
-    pub mKind: c_long,
+    pub mKind: i32,
     /// The owner's player id.
-    pub mPlayer: c_long,
+    pub mPlayer: i32,
     /// The morale from buildings' cap (the template's maximum level plus the game variant's morale bonus).
-    pub mMax: c_long,
+    pub mMax: i32,
     /// The morale from buildings' count of buildings.
-    pub mCount: c_long,
+    pub mCount: i32,
     /// The morale from buildings' recount flag.
     pub mDirty: bool,
     /// The location (= 0, 0; `EEUnitAreaEffectList::MoveAndUpdate` assigns it).
@@ -185,16 +209,14 @@ pub struct EeCxxMedia {
 
 /// The reference count of an area effect or a template, their first base (player/tech round 8: both are
 /// Rust-owned objects, made and freed by ee_game's area_effect_store.rs; no vtable).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAreaEffectCount {
-    pub mReferenceCount: c_ulong,
+    pub mReferenceCount: u32,
 }
 
 /// A list of referenced area effects (a unit's own and affecting lists, the manager's active list; the original's
 /// `UReferenceContainer<EEAreaEffect*>`): a Rust `Vec`'s parts, owned by ee_game's area_effect_store.rs. C++ reads
 /// `mItems[i]` and `mCount`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EeAreaEffectList {
     pub mItems: *mut *mut EeCxxAreaEffect,
@@ -204,7 +226,6 @@ pub struct EeAreaEffectList {
 
 /// The manager's templates by index (referenced; an empty slot is null): a Rust `Vec`'s parts, as
 /// [`EeAreaEffectList`].
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EeAreaEffectTemplateList {
     pub mItems: *mut *mut EeCxxAreaEffectTemplate,
@@ -248,14 +269,11 @@ macro_rules! pointer_array {
                 };
                 *self = Self::default();
                 let r = f(&mut v);
-                let mut v = core::mem::ManuallyDrop::new(v);
                 if v.capacity() != 0 {
+                    let mut v = core::mem::ManuallyDrop::new(v);
                     self.mItems = v.as_mut_ptr();
                     self.mCount = v.len();
                     self.mCapacity = v.capacity();
-                } else {
-                    // SAFETY: an empty Vec owns nothing
-                    unsafe { core::mem::ManuallyDrop::drop(&mut v) };
                 }
                 r
             }
@@ -268,14 +286,12 @@ macro_rules! pointer_array {
 
         // SAFETY: the C++ objects' lists, used on the thread that owns them (as the C++ vectors were)
         unsafe impl Send for $t {}
-        unsafe impl Sync for $t {}
     };
 }
 pointer_array!(EeAreaEffectList, EeCxxAreaEffect);
 pointer_array!(EeAreaEffectTemplateList, EeCxxAreaEffectTemplate);
 
 /// A template's graphic effects (referenced) and sound media (`EEMedia::Get`; not referenced): were C++ members.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EeAreaEffectTemplateLinks {
     /// +0x14 (`EEComplexUnit::GetEffect` hands it out, `ShowOn` plays it on a unit)
@@ -297,7 +313,6 @@ impl Default for EeAreaEffectTemplateLinks {
 }
 
 /// `EEAEManager`'s members (the game's `gAEManager`): the templates by index and the active effects.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAreaEffectManagerFields {
     pub mTemplates: EeAreaEffectTemplateList,
@@ -306,7 +321,6 @@ pub struct EeAreaEffectManagerFields {
 
 /// The host calls. "Target" is the unit the slot was given (the covered, ticked, cloaked unit), "owner" the
 /// effect's own unit.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeAreaEffectOp {
     /// Whether the target's unit type is in unit set `a` (`gUnitSetManager.Contains`).
@@ -352,7 +366,6 @@ pub enum EeAreaEffectOp {
 }
 
 /// One host call.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeAreaEffectCall {
     pub op: EeAreaEffectOp,
@@ -376,7 +389,6 @@ impl EeAreaEffectCall {
 }
 
 /// The host's answer.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeAreaEffectReply {
     pub ok: bool,
@@ -395,12 +407,12 @@ fn ask<H: AreaEffectHost>(h: &mut H, op: EeAreaEffectOp) -> EeAreaEffectReply {
 }
 
 /// Whether `kind` is one `CreateAreaEffect` makes an effect for (else it returns NULL).
-pub fn known_kind(kind: c_long) -> bool {
+pub fn known_kind(kind: i32) -> bool {
     (EE_AREA_EFFECT_HEALING..=EE_AREA_EFFECT_CLOAKING).contains(&kind)
 }
 
 /// The constructor of the kind's effect: the morale from buildings' cap and its first recount pending.
-pub fn init(kind: c_long, template_max_level: c_long, morale_bonus: c_long) -> EeAreaEffectFields {
+pub fn init(kind: i32, template_max_level: i32, morale_bonus: i32) -> EeAreaEffectFields {
     let mut e = EeAreaEffectFields { mKind: kind, ..EeAreaEffectFields::default() };
     if kind == EE_AREA_EFFECT_MORALE_FROM_BUILDINGS {
         e.mMax = template_max_level.wrapping_add(morale_bonus);
@@ -411,8 +423,8 @@ pub fn init(kind: c_long, template_max_level: c_long, morale_bonus: c_long) -> E
 
 /// Whether two effects of these kinds count as one in a unit's list (`EEUnitAreaEffectList::AddAreaEffect`: the
 /// same kind, or both of the three morale kinds).
-pub fn same_group(kind: c_long, other: c_long) -> bool {
-    let morale = |k: c_long| {
+pub fn same_group(kind: i32, other: i32) -> bool {
+    let morale = |k: i32| {
         k == EE_AREA_EFFECT_MORALE
             || k == EE_AREA_EFFECT_MORALE_FROM_BUILDINGS
             || k == EE_AREA_EFFECT_MORALE_FROM_MILITARY_HEROES
@@ -453,17 +465,17 @@ pub fn template_reset() -> EeAreaEffectTemplateFields {
 
 /// `Init` 0x27c489's numbers from a record (the graphic effects and media are the C++'s).
 pub fn template_init(t: &mut EeAreaEffectTemplateFields, d: &EeAreaEffectData) {
-    t.mKind = d.mKind as c_long;
-    t.mID = d.mID as c_long;
+    t.mKind = d.mKind as i32;
+    t.mID = d.mID as i32;
     t.mRadius = d.mRadius;
-    t.mShape = d.mShape as c_long;
-    t.mMode = d.mMode as c_long;
-    t.mUnitSet = d.mUnitSet as c_long;
-    t.mMaxLevel = d.mMaxLevel as c_long;
-    t.mLevel = d.mLevel as c_long;
-    t.mL44 = d.mUnusedValue1 as c_long;
-    t.mL48 = d.mUnusedValue2 as c_long;
-    t.mL4C = d.mUnusedValue3 as c_long;
+    t.mShape = d.mShape as i32;
+    t.mMode = d.mMode as i32;
+    t.mUnitSet = d.mUnitSet as i32;
+    t.mMaxLevel = d.mMaxLevel as i32;
+    t.mLevel = d.mLevel as i32;
+    t.mL44 = d.mUnusedValue1 as i32;
+    t.mL48 = d.mUnusedValue2 as i32;
+    t.mL4C = d.mUnusedValue3 as i32;
     t.mRed = d.mRed;
     t.mGreen = d.mGreen;
     t.mBlue = d.mBlue;
@@ -584,7 +596,7 @@ fn economy_rate<H: AreaEffectHost>(h: &mut H) -> f32 {
 
 /// The morale kinds' level (slot +0x4c): the template's level, the counted buildings up to the cap, the hero's
 /// leadership while it lives.
-pub fn level<H: AreaEffectHost>(h: &mut H, e: &EeAreaEffectFields, t: &EeAreaEffectTemplateFields) -> c_long {
+pub fn level<H: AreaEffectHost>(h: &mut H, e: &EeAreaEffectFields, t: &EeAreaEffectTemplateFields) -> i32 {
     match e.mKind {
         EE_AREA_EFFECT_MORALE_FROM_BUILDINGS => {
             if e.mCount < e.mMax {
@@ -595,7 +607,7 @@ pub fn level<H: AreaEffectHost>(h: &mut H, e: &EeAreaEffectFields, t: &EeAreaEff
         }
         EE_AREA_EFFECT_MORALE_FROM_MILITARY_HEROES => {
             if ask(h, EeAreaEffectOp::OwnerHitPoints).value > 0 {
-                lrintf(ask(h, EeAreaEffectOp::OwnerLeadership).x) as c_long
+                lrintf(ask(h, EeAreaEffectOp::OwnerLeadership).x) as i32
             } else {
                 0
             }
@@ -605,13 +617,13 @@ pub fn level<H: AreaEffectHost>(h: &mut H, e: &EeAreaEffectFields, t: &EeAreaEff
 }
 
 /// `GetStrength` (slot +0x18): which of two effects of a kind a unit keeps.
-pub fn strength<H: AreaEffectHost>(h: &mut H, e: &EeAreaEffectFields, t: &EeAreaEffectTemplateFields) -> c_long {
+pub fn strength<H: AreaEffectHost>(h: &mut H, e: &EeAreaEffectFields, t: &EeAreaEffectTemplateFields) -> i32 {
     match e.mKind {
         EE_AREA_EFFECT_HEALING => t.mLevel,
         EE_AREA_EFFECT_MORALE | EE_AREA_EFFECT_MORALE_FROM_BUILDINGS | EE_AREA_EFFECT_MORALE_FROM_MILITARY_HEROES => {
             level(h, e, t)
         }
-        EE_AREA_EFFECT_ECONOMY_FROM_UNITS => ftol(economy_rate(h) * 10.0) as c_long,
+        EE_AREA_EFFECT_ECONOMY_FROM_UNITS => ftol(economy_rate(h) * 10.0) as i32,
         EE_AREA_EFFECT_CLOAKING => t.mMaxLevel,
         _ => 0,
     }
@@ -623,9 +635,9 @@ pub fn modify<H: AreaEffectHost>(
     h: &mut H,
     e: &EeAreaEffectFields,
     t: &EeAreaEffectTemplateFields,
-    kind: c_long,
-    value: c_long,
-) -> Option<c_long> {
+    kind: i32,
+    value: i32,
+) -> Option<i32> {
     match e.mKind {
         EE_AREA_EFFECT_MORALE | EE_AREA_EFFECT_MORALE_FROM_BUILDINGS | EE_AREA_EFFECT_MORALE_FROM_MILITARY_HEROES
             if kind == EE_AREA_EFFECT_MODIFY_DAMAGE =>
@@ -633,13 +645,13 @@ pub fn modify<H: AreaEffectHost>(
             let l = level(h, e, t);
             let capped = if l > 10 { 10 } else { l };
             let l = if 0 > capped { 0 } else { capped };
-            Some(value.wrapping_sub(lrintf(value as f32 * (l as f32 / 10.0)) as c_long))
+            Some(value.wrapping_sub(lrintf(value as f32 * (l as f32 / 10.0)) as i32))
         }
         EE_AREA_EFFECT_ECONOMY_FROM_UNITS if kind == EE_AREA_EFFECT_MODIFY_GATHER => {
             let rate = economy_rate(h);
             let capped = if rate > 10.0 { 10.0 } else { rate };
             let rate = if 0.0 > capped { 0.0 } else { capped };
-            Some(lrintf(rate * value as f32) as c_long)
+            Some(lrintf(rate * value as f32) as i32)
         }
         EE_AREA_EFFECT_CLOAKING if kind == EE_AREA_EFFECT_MODIFY_CLOAK => Some(strength(h, e, t)),
         _ => None,
@@ -788,7 +800,7 @@ pub fn recount<H: AreaEffectHost>(
         call.g = tile_y;
         call.x = range * range;
     }
-    let mut count = h.call(&call).value as c_long;
+    let mut count = h.call(&call).value as i32;
     let limited = if e.mMax < count { e.mMax } else { count };
     if limited < 0 {
         count = 0;
@@ -823,18 +835,14 @@ pub fn tick<H: AreaEffectHost>(h: &mut H, e: &EeAreaEffectFields, t: &EeAreaEffe
 
 /// `Checksum` 0x27c073 (slot +0x14): the location's coordinates as their bit patterns, the player and the owner
 /// unit's id (0 without one), summed as `long`.
-pub fn checksum(e: &EeAreaEffectFields, location: Ge2DPoint, unit_id: c_long) -> c_long {
-    let sum = (location.x.to_bits() as i32 as c_long).wrapping_add(location.y.to_bits() as i32 as c_long);
+pub fn checksum(e: &EeAreaEffectFields, location: Ge2DPoint, unit_id: i32) -> i32 {
+    let sum = (location.x.to_bits() as i32 as i32).wrapping_add(location.y.to_bits() as i32 as i32);
     e.mPlayer.wrapping_add(unit_id).wrapping_add(sum)
 }
 
 /// [`mark_dirty`].
-///
-/// # Safety
-/// `e` must be valid.
-pub unsafe fn ee_area_effect_mark_dirty(e: *mut EeAreaEffectFields) {
-    // SAFETY: the caller's contract
-    mark_dirty(unsafe { &mut *e });
+pub fn ee_area_effect_mark_dirty(e: &mut EeAreaEffectFields) {
+    mark_dirty(e);
 }
 
 #[cfg(test)]

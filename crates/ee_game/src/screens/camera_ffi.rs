@@ -1,7 +1,6 @@
 //! The camera events' host over the C++ calls (`camera.rs`; `UI Events/EEScreens.cpp`) and the forms' grab scroll
 //! records.
 
-use core::ffi::c_long;
 use std::sync::Mutex;
 
 use crate::screens::camera::{CameraGrab, CameraGrabs, CameraHost};
@@ -11,7 +10,7 @@ use crate::screens::menus_ffi::Form;
 static GRABS: Mutex<CameraGrabs> = Mutex::new([CameraGrab { grabbing: false }; 2]);
 
 /// One of the camera events and its result; `None` for another form's.
-pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<c_long> {
+pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<i32> {
     crate::screens::camera::dispatch(host, &GRABS, event)
 }
 

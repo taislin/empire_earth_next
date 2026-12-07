@@ -8,14 +8,13 @@ fn centres_are_listed_at_either_end_and_keep_their_address() {
     let mut l = EeCpLists::default();
     let a = new_center();
     let b = new_center();
-    // SAFETY: the test's new centres
-    unsafe {
-        l.list_center(a, false);
-        l.list_center(b, true);
-        center(a).units.push(7);
-    }
-    assert_eq!(l.handles().collect::<Vec<_>>(), vec![b, a]);
-    assert_eq!(l.handle_at(1), a);
+    let a_addr = center_addr(&a);
+    let b_addr = center_addr(&b);
+    l.list_center(a, false);
+    l.list_center(b, true);
+    with_center(a_addr, |c| c.units.push(7));
+    assert_eq!(l.handles().collect::<Vec<_>>(), vec![b_addr, a_addr]);
+    assert_eq!(l.handle_at(1), a_addr);
     assert_eq!(l.centers[1].units, vec![7]);
 }
 

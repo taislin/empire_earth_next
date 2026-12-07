@@ -17,7 +17,7 @@
 
 use ee_base::random::float_to_long;
 
-use crate::world::{PlayerView, UnitView, WorldRead, WorldView};
+use crate::world::{PlayerView, UnitView, WorldView};
 
 /// The table (the C++ shim's `mTable`).
 pub struct EeCpInfluence {
@@ -29,7 +29,6 @@ pub struct EeCpInfluence {
 }
 
 /// A rectangle of regions or tiles, edges included (`U2DRectangle<long>`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeCpRect {
     pub left: i32,
@@ -185,33 +184,31 @@ pub fn enemy_indices(
 }
 
 /// [`enemy_indices`] over the world's views: `player`'s slot of `world`.
-///
-/// # Safety
-/// `world` is the live world (`&gWorld`) while the caller holds it.
-pub unsafe fn world_enemies(world: u64, player: u32, players: u32, with_first: bool) -> Option<Vec<usize>> {
-    // SAFETY: the caller's contract
-    let t = unsafe { WorldRead::begin() };
-    let w = unsafe { WorldView::of(&t, world) }?;
-    let me: Option<PlayerView<'_>> = w.player(player as usize);
-    enemy_indices(
-        players,
-        with_first,
-        me.as_ref().map(|p| p.handle()),
-        |i| w.player(i).map(|p| (p.handle(), p.id())),
-        |id| me.as_ref().is_some_and(|p| p.enemy(id as usize) != 0),
-    )
+pub fn world_enemies(world: u64, player: u32, players: u32, with_first: bool) -> Option<Vec<usize>> {
+    if world == 0 {
+        return None;
+    }
+    crate::cp::cp_world_read(|t| {
+        let w = WorldView::global(t)?;
+        let me: Option<PlayerView<'_>> = w.player(player as usize);
+        enemy_indices(
+            players,
+            with_first,
+            me.as_ref().map(|p| p.handle()),
+            |i| w.player(i).map(|p| (p.handle(), p.id())),
+            |id| me.as_ref().is_some_and(|p| p.enemy(id as usize) != 0),
+        )
+    })
 }
 
 /// A unit's owner id and class influence (`mPlayer->mPlayerID`, `mUnitClass->mInfluence`) through the views.
-///
-/// # Safety
-/// `unit` is a live unit's handle while the caller holds the world.
-pub unsafe fn unit_influence(unit: u64) -> Option<(u32, i32)> {
-    // SAFETY: the caller's contract
-    let t = unsafe { WorldRead::begin() };
-    let u = unsafe { UnitView::of(&t, unit) }?;
-    let influence = crate::world_field!(u.class()?.fields(), mInfluence) as i32;
-    Some((u.player()?.id(), influence))
+pub fn unit_influence(unit: u64) -> Option<(u32, i32)> {
+    let id = crate::cp::unit_id_of(unit)?;
+    crate::cp::cp_world_read(|t| {
+        let u = UnitView::of_id(t, id)?;
+        let influence = u.class()?.unit_class().fields.mInfluence;
+        Some((u.player()?.id(), influence))
+    })
 }
 
 #[cfg(test)]

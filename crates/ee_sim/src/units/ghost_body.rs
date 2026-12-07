@@ -8,8 +8,6 @@
 // `c_long` is 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use std::os::raw::c_long;
-
 // ---- the statements (`op`; the answer)
 /// `mUnitClass->GetUnitType()`
 pub const EE_UNITS_GHOST_UNIT_TYPE: i32 = 1;
@@ -214,7 +212,7 @@ fn float(b: i64) -> f32 {
 
 /// `(long)value`: the C++ truncating conversion
 fn trunc(value: f32) -> i64 {
-    value as c_long as i64
+    value as i32 as i64
 }
 
 /// The height of tile (x, y) for the footprint: 0 for water (and space when `space`), else the terrain's.
@@ -243,17 +241,17 @@ fn footprint_offset_s<H: GhostHost + ?Sized>(s: &mut S<'_, H>) -> f32 {
     if size <= 1 {
         1.0
     } else if size & 1 != 0 {
-        float(s.qb(EE_UNITS_GHOST_UM_CEIL, bits(size as c_long as f32 * 0.5)))
+        float(s.qb(EE_UNITS_GHOST_UM_CEIL, bits(size as i32 as f32 * 0.5)))
     } else {
-        size as c_long as f32 * 0.5 + 0.5
+        size as i32 as f32 * 0.5 + 0.5
     }
 }
 
 /// The footprint square around the ghost's tile: (left, bottom, right, top).
 fn square<H: GhostHost + ?Sized>(s: &mut S<'_, H>) -> (i64, i64, i64, i64) {
     let offset = footprint_offset_s(s);
-    let x = s.q(EE_UNITS_GHOST_TILE_X) as c_long as f32;
-    let y = s.q(EE_UNITS_GHOST_TILE_Y) as c_long as f32;
+    let x = s.q(EE_UNITS_GHOST_TILE_X) as i32 as f32;
+    let y = s.q(EE_UNITS_GHOST_TILE_Y) as i32 as f32;
     (trunc(x - offset), trunc(y - offset), trunc(x + offset), trunc(y + offset))
 }
 
@@ -383,7 +381,7 @@ fn plain_square<H: GhostHost + ?Sized>(s: &mut S<'_, H>) -> (i64, i64, i64) {
     if size <= 1 {
         (s.q(EE_UNITS_GHOST_TILE_X), s.q(EE_UNITS_GHOST_TILE_Y), 1)
     } else {
-        let half = trunc(size as c_long as f32 * 0.5);
+        let half = trunc(size as i32 as f32 * 0.5);
         (s.q(EE_UNITS_GHOST_TILE_X) - half, s.q(EE_UNITS_GHOST_TILE_Y) - half, size)
     }
 }
@@ -492,7 +490,7 @@ pub fn preview_placement<H: GhostHost + ?Sized>(h: &mut H, location: u64) {
                     s.qb(EE_UNITS_GHOST_SET_YAW, bits(WALL_ROTATIONS[direction as usize]));
                 }
             } else if kind == UNIT_TYPE_AIRPORT_RUNWAY {
-                let offset = (s.q(EE_UNITS_GHOST_TILE_SIZE) as c_long as u32).wrapping_mul(i as u32) as f32;
+                let offset = (s.q(EE_UNITS_GHOST_TILE_SIZE) as i32 as u32).wrapping_mul(i as u32) as f32;
                 match direction {
                     0 => s.qb(EE_UNITS_GHOST_SET_TILE_Y, y + trunc(offset)),
                     1 => s.qb(EE_UNITS_GHOST_SET_TILE_Y, y - trunc(offset)),
@@ -509,8 +507,8 @@ pub fn preview_placement<H: GhostHost + ?Sized>(h: &mut H, location: u64) {
                 || (s.q(EE_UNITS_GHOST_UNIT_TYPE) != UNIT_TYPE_PATH_POINT && s.q(EE_UNITS_GHOST_IS_COMPLEX) != 1))
                 && on_map
             {
-                let tx = s.q(EE_UNITS_GHOST_TILE_X) as c_long as f32;
-                let ty = s.q(EE_UNITS_GHOST_TILE_Y) as c_long as f32;
+                let tx = s.q(EE_UNITS_GHOST_TILE_X) as i32 as f32;
+                let ty = s.q(EE_UNITS_GHOST_TILE_Y) as i32 as f32;
                 let (px, py) = if s.q(EE_UNITS_GHOST_TILE_SIZE) & 1 == 0 { (tx, ty) } else { (tx + 0.5, ty + 0.5) };
                 s.qbc(EE_UNITS_GHOST_SET_POSITION_PART, 0, bits(px));
                 s.qbc(EE_UNITS_GHOST_SET_POSITION_PART, 1, bits(py));
@@ -584,7 +582,7 @@ fn place_gate_part<H: GhostHost + ?Sized>(
     let ty = s.qbc(EE_UNITS_GHOST_SCRATCH_POINT, index, 1);
     s.qb(EE_UNITS_GHOST_SET_TILE_Y, ty);
     let (sx, sy) = (s.q(EE_UNITS_GHOST_TILE_X), s.q(EE_UNITS_GHOST_TILE_Y));
-    let (fx, fy) = (sx as c_long as f32 + 0.5, sy as c_long as f32 + 0.5);
+    let (fx, fy) = (sx as i32 as f32 + 0.5, sy as i32 as f32 + 0.5);
     let (wx, wy) = water_at.unwrap_or((sx, sy));
     let water = s.qbc(EE_UNITS_GHOST_TILE_EXISTS, wx, wy) == 0 || {
         let t = s.qbc(EE_UNITS_GHOST_TILE_TERRAIN, wx, wy);
@@ -697,27 +695,24 @@ pub mod game {
         }
     }
 
-    /// `EEGhostUnit`'s body `what` (`EE_UNITS_GHOST_DO_*`) on `ghost` (`a`: the location, a `const GE2DPoint*`;
-    /// `b`: the gate direction, a `long*`); the footprint offset's bits for `EE_UNITS_GHOST_DO_FOOTPRINT_OFFSET`.
-    ///
-    /// # Safety
-    /// `ghost` is a live `EEGhostUnit` (or null for the previews), `a` and `b` live as the body needs them.
-    pub unsafe fn ee_units_ghost_body(what: i32, ghost: *mut c_void, a: *const c_void, b: *mut c_long) -> i64 {
-        let g = ghost as usize as u64;
+    /// `EEGhostUnit`'s body `what` (`EE_UNITS_GHOST_DO_*`) on `objs.0` (`objs.1`: the location, a `const GE2DPoint*`
+    /// address; `b`: the gate direction); the footprint offset's bits for `EE_UNITS_GHOST_DO_FOOTPRINT_OFFSET`.
+    pub fn ee_units_ghost_body(what: i32, objs: (u64, u64), b: Option<&mut i32>) -> i64 {
+        let (ghost, a) = objs;
         match what {
-            EE_UNITS_GHOST_DO_FILL_SQUARE => fill_square(&mut Game, g),
-            EE_UNITS_GHOST_DO_FILL_DOCK_SQUARE => fill_dock_square(&mut Game, g),
-            EE_UNITS_GHOST_DO_FILL_RIM_SQUARE => fill_rim_square(&mut Game, g),
-            EE_UNITS_GHOST_DO_UPDATE_FOOTPRINT => update_footprint(&mut Game, g),
-            EE_UNITS_GHOST_DO_FILL_VOLCANO_SQUARE => fill_volcano_square(&mut Game, g),
-            EE_UNITS_GHOST_DO_FOOTPRINT_OFFSET => return bits(footprint_offset(&mut Game, g)),
-            EE_UNITS_GHOST_DO_PREVIEW_PLACEMENT => preview_placement(&mut Game, a as usize as u64),
+            EE_UNITS_GHOST_DO_FILL_SQUARE => fill_square(&mut Game, ghost),
+            EE_UNITS_GHOST_DO_FILL_DOCK_SQUARE => fill_dock_square(&mut Game, ghost),
+            EE_UNITS_GHOST_DO_FILL_RIM_SQUARE => fill_rim_square(&mut Game, ghost),
+            EE_UNITS_GHOST_DO_UPDATE_FOOTPRINT => update_footprint(&mut Game, ghost),
+            EE_UNITS_GHOST_DO_FILL_VOLCANO_SQUARE => fill_volcano_square(&mut Game, ghost),
+            EE_UNITS_GHOST_DO_FOOTPRINT_OFFSET => return bits(footprint_offset(&mut Game, ghost)),
+            EE_UNITS_GHOST_DO_PREVIEW_PLACEMENT => preview_placement(&mut Game, a),
             EE_UNITS_GHOST_DO_PREVIEW_GATE => {
-                // SAFETY: the caller's live direction
-                let mut d = i64::from(unsafe { *b });
-                preview_gate(&mut Game, a as usize as u64, &mut d);
-                // SAFETY: as above
-                unsafe { *b = d as c_long };
+                if let Some(out) = b {
+                    let mut d = i64::from(*out);
+                    preview_gate(&mut Game, a, &mut d);
+                    *out = d as i32;
+                }
             }
             _ => {}
         }

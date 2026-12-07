@@ -3,25 +3,27 @@
 use super::*;
 use crate::rmap::map::Ring;
 
-/// A grid the way the C++ holds one: rows of cells, and the row pointers the state carries.
+/// A grid of `n` x `n` cells stored flat in row-major order.
 struct Owned<T> {
-    rows: Vec<Vec<T>>,
-    ptrs: Vec<*mut T>,
+    data: Vec<T>,
+    n: u32,
 }
 
 impl<T: Copy> Owned<T> {
     fn new(n: u32, fill: T) -> Self {
-        let mut rows = vec![vec![fill; n as usize]; n as usize];
-        let ptrs = rows.iter_mut().map(|r| r.as_mut_ptr()).collect();
-        Owned { rows, ptrs }
+        Owned { data: vec![fill; (n * n) as usize], n }
     }
 
     fn get(&self, x: u32, y: u32) -> T {
-        self.rows[x as usize][y as usize]
+        self.data[x as usize * self.n as usize + y as usize]
     }
 
     fn set(&mut self, x: u32, y: u32, v: T) {
-        self.rows[x as usize][y as usize] = v;
+        self.data[x as usize * self.n as usize + y as usize] = v;
+    }
+
+    fn rows(&mut self) -> Rows<'_, T> {
+        Rows::from_flat(&mut self.data, self.n)
     }
 }
 
@@ -66,11 +68,6 @@ impl Fixture {
             forest_tree_types: Vec::new(),
             animals: Vec::new(),
             state: EeRmapGameState {
-                grid_n: n,
-                heights: std::ptr::null(),
-                tiles: std::ptr::null(),
-                claimed_tiles: std::ptr::null(),
-                valid_tiles: std::ptr::null(),
                 grid_size: size,
                 maximum_y: size - 1,
                 map_characteristics: 0,
@@ -92,68 +89,38 @@ impl Fixture {
                 random_seed: 11,
                 random_integers_seed: 13,
                 resource_terrain_texture: [10, 11, 12, 13, -1, -1, 16],
-                players: std::ptr::null(),
-                players_len: 0,
-                features: std::ptr::null(),
-                features_len: 0,
-                walls: std::ptr::null(),
-                walls_len: 0,
-                unit_names: std::ptr::null(),
-                unit_names_len: 0,
-                terrains: std::ptr::null(),
-                terrains_len: 0,
-                terrain_regions: std::ptr::null(),
-                terrain_regions_len: 0,
-                objects: std::ptr::null(),
-                objects_len: 0,
-                forests: std::ptr::null(),
-                forests_len: 0,
-                forest_tree_types: std::ptr::null(),
-                forest_tree_types_len: 0,
-                available_animals: std::ptr::null(),
-                available_animals_len: 0,
                 aoi: 0,
             },
         }
     }
 
-    /// Points the state at the fixture's buffers (after the lists are filled).
-    fn bind(&mut self) -> &mut EeRmapGameState {
-        let s = &mut self.state;
-        s.heights = self.heights.ptrs.as_ptr();
-        s.tiles = self.tiles.ptrs.as_ptr();
-        s.claimed_tiles = self.claimed.ptrs.as_ptr();
-        s.valid_tiles = self.valid.ptrs.as_ptr();
-        s.players = self.players.as_ptr();
-        s.players_len = self.players.len() as u32;
-        s.features = self.features.as_ptr();
-        s.features_len = self.features.len() as u32;
-        s.walls = self.walls.as_ptr();
-        s.walls_len = self.walls.len() as u32;
-        s.unit_names = self.unit_names.as_ptr();
-        s.unit_names_len = self.unit_names.len() as u32;
-        s.terrains = self.terrains.as_ptr();
-        s.terrains_len = self.terrains.len() as u32;
-        s.terrain_regions = self.regions.as_ptr();
-        s.terrain_regions_len = self.regions.len() as u32;
-        s.objects = self.objects.as_ptr();
-        s.objects_len = self.objects.len() as u32;
-        s.forests = self.forests.as_ptr();
-        s.forests_len = self.forests.len() as u32;
-        s.forest_tree_types = self.forest_tree_types.as_ptr();
-        s.forest_tree_types_len = self.forest_tree_types.len() as u32;
-        s.available_animals = self.animals.as_ptr();
-        s.available_animals_len = self.animals.len() as u32;
-        s
-    }
-
     fn run<R>(&mut self, host: &mut Fake, pass: impl FnOnce(&mut Game, &mut Fake) -> R) -> R {
-        let s: *const EeRmapGameState = self.bind();
-        // SAFETY: the fixture's buffers outlive the call and nothing else touches them meanwhile
-        let mut game = unsafe { Game::new(&*s) };
-        let r = pass(&mut game, host);
-        self.state.random_seed = game.random.seed;
-        self.state.random_integers_seed = game.random_integers.seed;
+        let lists = EeRmapGameLists {
+            players: &self.players,
+            features: &self.features,
+            walls: &self.walls,
+            unit_names: &self.unit_names,
+            terrains: &self.terrains,
+            terrain_regions: &self.regions,
+            objects: &self.objects,
+            forests: &self.forests,
+            forest_tree_types: &self.forest_tree_types,
+            available_animals: &self.animals,
+        };
+        let (r, seeds) = {
+            let mut game = Game::new(
+                &self.state,
+                self.heights.rows(),
+                self.tiles.rows(),
+                self.claimed.rows(),
+                self.valid.rows(),
+                lists,
+            );
+            let r = pass(&mut game, host);
+            (r, (game.random.seed, game.random_integers.seed))
+        };
+        self.state.random_seed = seeds.0;
+        self.state.random_integers_seed = seeds.1;
         r
     }
 }
@@ -292,25 +259,22 @@ fn class(tile_size: i32) -> Option<EeRmapGameClass> {
 fn rows_read_and_write_the_cpp_rows() {
     let mut g = Owned::new(3, 0u32);
     {
-        // SAFETY: the pointers are the rows of `g`, three cells each
-        let rows = unsafe { Rows::new(g.ptrs.as_ptr(), 3) };
+        let rows = g.rows();
         rows.set(2, 1, 9);
         assert_eq!(rows.get(2, 1), 9);
         assert_eq!(rows.len(), 3);
     }
     assert_eq!(g.get(2, 1), 9);
     g.set(0, 2, 4);
-    // SAFETY: as above
-    let rows = unsafe { Rows::new(g.ptrs.as_ptr(), 3) };
+    let rows = g.rows();
     assert_eq!(rows.get(0, 2), 4);
 }
 
 #[test]
 #[should_panic(expected = "past 3")]
 fn rows_refuse_a_cell_off_the_grid() {
-    let g = Owned::new(3, 0u8);
-    // SAFETY: the rows of `g`
-    let rows = unsafe { Rows::new(g.ptrs.as_ptr(), 3) };
+    let mut g = Owned::new(3, 0u8);
+    let rows = g.rows();
     rows.get(3, 0);
 }
 
@@ -603,7 +567,7 @@ fn age_of_ai_maps_skip_ambient_units_and_space_map_walls() {
     // the terrain is still painted, but no Gaia ambient unit (a building in some data sets) is created
     assert_eq!(h.painted.len(), 64);
     assert!(h.at_tile.is_empty());
-    assert!(f.claimed.rows.iter().all(|row| row.iter().all(|&cell| cell == 0)));
+    assert!(f.claimed.data.iter().all(|&cell| cell == 0));
     // a wall from the borrowed script is placed on a normal map, but not on a space map (it can be a space wall)
     f.players = vec![EeRmapGamePlayer { position: Point::new(4.0, 4.0), index: 2, is_neutral: 0 }];
     f.unit_names = vec![EeRmapGameUnitName { unit_class: 2, size: 1 }];

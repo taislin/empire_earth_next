@@ -9,15 +9,13 @@
 
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong differ per target
 
-use std::ffi::{c_long, c_ulong};
-
 /// `GESurfaceDescription::mType` of a plain texture and of one with a MIP chain.
-pub const SURFACE_TEXTURE: c_ulong = 5;
-pub const SURFACE_MIP_MAPPED_TEXTURE: c_ulong = 6;
+pub const SURFACE_TEXTURE: u32 = 5;
+pub const SURFACE_MIP_MAPPED_TEXTURE: u32 = 6;
 
 /// `kMipFilterNone` and `kMipFilterPoint`.
-pub const MIP_FILTER_NONE: c_ulong = 0;
-pub const MIP_FILTER_POINT: c_ulong = 1;
+pub const MIP_FILTER_NONE: u32 = 0;
+pub const MIP_FILTER_POINT: u32 = 1;
 
 /// The surface description `Load` builds for one-texture-per-frame textures (frame format 0): the MIP level count of
 /// the file's width, the drop clamped to it, the type and level count of the frames' surfaces, and (with a drop) the
@@ -25,23 +23,23 @@ pub const MIP_FILTER_POINT: c_ulong = 1;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FramePlan {
     /// `theMipLevels`: how often the width halves before it reaches 0.
-    pub mip_levels: c_long,
+    pub mip_levels: i32,
     /// The levels to drop, clamped to `mip_levels - 1`.
-    pub drop: c_long,
-    pub surface_type: c_ulong,
-    pub mip_level_count: c_long,
+    pub drop: i32,
+    pub surface_type: u32,
+    pub mip_level_count: i32,
     /// `drop > 0`: the reduced surface's description replaces the caller's, and its level count is the texture's.
     pub has_drop: bool,
-    pub drop_type: c_ulong,
-    pub drop_mip_level_count: c_long,
-    pub drop_width: c_ulong,
-    pub drop_height: c_ulong,
+    pub drop_type: u32,
+    pub drop_mip_level_count: i32,
+    pub drop_width: u32,
+    pub drop_height: u32,
 }
 
 /// `Load`'s description planning for frame format 0 over a `width` x `height` file.
-pub fn frame_plan(width: u32, height: u32, create_mipmaps: bool, drop: c_long) -> FramePlan {
+pub fn frame_plan(width: u32, height: u32, create_mipmaps: bool, drop: i32) -> FramePlan {
     let mut plan = FramePlan::default();
-    let mut size = width as c_long;
+    let mut size = width as i32;
     loop {
         size >>= 1;
         plan.mip_levels += 1;
@@ -69,14 +67,14 @@ pub fn frame_plan(width: u32, height: u32, create_mipmaps: bool, drop: c_long) -
             plan.drop_mip_level_count = 1;
         } else if create_mipmaps {
             plan.drop_type = SURFACE_MIP_MAPPED_TEXTURE;
-            plan.drop_width = (width >> plan.drop) as c_ulong;
-            plan.drop_height = (height >> plan.drop) as c_ulong;
+            plan.drop_width = (width >> plan.drop) as u32;
+            plan.drop_height = (height >> plan.drop) as u32;
             plan.drop_mip_level_count = plan.mip_levels - plan.drop;
         } else {
             plan.drop_type = SURFACE_TEXTURE;
             plan.drop_mip_level_count = 1;
-            plan.drop_width = (width >> plan.drop) as c_ulong;
-            plan.drop_height = (height >> plan.drop) as c_ulong;
+            plan.drop_width = (width >> plan.drop) as u32;
+            plan.drop_height = (height >> plan.drop) as u32;
         }
     }
     plan
@@ -86,24 +84,24 @@ pub fn frame_plan(width: u32, height: u32, create_mipmaps: bool, drop: c_long) -
 /// frames, its side (`mFramesPerRow`) and a cell's UV size (`mFrameUVSize`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GridPlan {
-    pub frames_per_row: c_ulong,
+    pub frames_per_row: u32,
     pub uv_size: f32,
 }
 
 pub fn grid_plan(frame_count: u32) -> GridPlan {
-    let mut grid_size: c_ulong = 1;
-    while frame_count as c_ulong > grid_size {
+    let mut grid_size: u32 = 1;
+    while frame_count as u32 > grid_size {
         grid_size = grid_size.wrapping_mul(4);
     }
-    let frames_per_row = (grid_size as f64).sqrt() as c_ulong;
+    let frames_per_row = (grid_size as f64).sqrt() as u32;
     GridPlan { frames_per_row, uv_size: 1.0f32 / frames_per_row as f32 }
 }
 
 /// A grid cell: left, top, right, bottom in the grid surface's pixels, as `Load` computes it for frame `frame` of a
 /// `mip_width` x `mip_height` level (`f32`, in the C++'s order).
-pub fn grid_cell(frame: c_ulong, frames_per_row: c_ulong, mip_width: c_ulong, mip_height: c_ulong) -> [f32; 4] {
+pub fn grid_cell(frame: u32, frames_per_row: u32, mip_width: u32, mip_height: u32) -> [f32; 4] {
     let x = frame as f32 / frames_per_row as f32;
-    let row = x as c_ulong;
+    let row = x as u32;
     let left = (x - row as f32) * mip_width as f32 * frames_per_row as f32;
     let top = mip_height.wrapping_mul(row) as f32;
     let right = mip_width as f32 + left;
@@ -112,16 +110,16 @@ pub fn grid_cell(frame: c_ulong, frames_per_row: c_ulong, mip_width: c_ulong, mi
 }
 
 /// `SetFrame`'s UV corner of frame `frame` in a grid of `frames_per_row`: (u, v).
-pub fn frame_corner(frame: c_ulong, frames_per_row: c_ulong) -> (f32, f32) {
+pub fn frame_corner(frame: u32, frames_per_row: u32) -> (f32, f32) {
     let per_row = frames_per_row as f32;
     let x = frame as f32 / per_row;
-    let row = (x as c_ulong) as f32;
+    let row = (x as u32) as f32;
     (x - row, row / per_row)
 }
 
 /// `GETexture::Dereference` at reference count `count`: whether to drop one reference, and whether a managed texture
 /// then removes itself from its manager (at the last outside reference).
-pub fn dereference_decision(count: c_ulong, managed: bool) -> (bool, bool) {
+pub fn dereference_decision(count: u32, managed: bool) -> (bool, bool) {
     if count > 2 {
         (true, false)
     } else {
@@ -130,7 +128,7 @@ pub fn dereference_decision(count: c_ulong, managed: bool) -> (bool, bool) {
 }
 
 /// `GetAllocatedSize`: the surface's size, times the frame count when each frame has its own texture.
-pub fn allocated_size(surface_size: c_ulong, frame_format: c_ulong, frame_count: c_ulong) -> c_ulong {
+pub fn allocated_size(surface_size: u32, frame_format: u32, frame_count: u32) -> u32 {
     if frame_format == 0 {
         surface_size.wrapping_mul(frame_count)
     } else {
@@ -140,7 +138,7 @@ pub fn allocated_size(surface_size: c_ulong, frame_format: c_ulong, frame_count:
 
 /// `SetStageMipFilterMode`'s mode: a texture drawn smaller than its pixels (a texture pack's, logical shift above 0)
 /// with MIP levels keeps point MIP filtering where none is asked for.
-pub fn mip_filter_mode(mode: c_ulong, has_surface: bool, logical_shift: c_ulong, create_mipmaps: bool) -> c_ulong {
+pub fn mip_filter_mode(mode: u32, has_surface: bool, logical_shift: u32, create_mipmaps: bool) -> u32 {
     if mode == MIP_FILTER_NONE && has_surface && logical_shift > 0 && create_mipmaps {
         MIP_FILTER_POINT
     } else {
@@ -149,18 +147,12 @@ pub fn mip_filter_mode(mode: c_ulong, has_surface: bool, logical_shift: c_ulong,
 }
 
 /// `GETextureSet::GetTexture`'s and `GetTextureIndices`' slot of tile (x, y): the texture column and row.
-pub fn texture_set_slot(
-    x: c_ulong,
-    y: c_ulong,
-    coverage: c_ulong,
-    width: c_ulong,
-    height: c_ulong,
-) -> (c_ulong, c_ulong) {
+pub fn texture_set_slot(x: u32, y: u32, coverage: u32, width: u32, height: u32) -> (u32, u32) {
     ((x / coverage) % width, (y / coverage) % height)
 }
 
 /// `GETextureSet::GetTextureCoordinate`: the tile's (u, v) within its texture.
-pub fn texture_set_coordinate(x: c_ulong, y: c_ulong, coverage: c_ulong) -> (f32, f32) {
+pub fn texture_set_coordinate(x: u32, y: u32, coverage: u32) -> (f32, f32) {
     ((x % coverage) as f32 / coverage as f32, (y % coverage) as f32 / coverage as f32)
 }
 
@@ -169,18 +161,18 @@ pub fn texture_set_coordinate(x: c_ulong, y: c_ulong, coverage: c_ulong) -> (f32
 pub fn material_size_of(
     object_size: usize,
     string_size: usize,
-    name_size: c_ulong,
-    screen_count: c_ulong,
+    name_size: u32,
+    screen_count: u32,
     pointer_size: usize,
-    lod_count: c_ulong,
+    lod_count: u32,
     ulong_size: usize,
-) -> c_ulong {
+) -> u32 {
     (object_size
         .wrapping_sub(string_size)
         .wrapping_sub(8)
         .wrapping_add(name_size as usize)
         .wrapping_add((screen_count as usize).wrapping_mul(pointer_size))
-        .wrapping_add((lod_count as usize).wrapping_mul(2).wrapping_mul(ulong_size))) as c_ulong
+        .wrapping_add((lod_count as usize).wrapping_mul(2).wrapping_mul(ulong_size))) as u32
 }
 
 #[cfg(test)]

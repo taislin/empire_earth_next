@@ -13,7 +13,7 @@
 // `c_ulong` is `u32` on Windows and `u64` on LP64: the casts between it and the ops' `u32` stay
 #![allow(clippy::unnecessary_cast)]
 
-use core::ffi::{c_long, c_ulong, c_void};
+use core::ffi::c_void;
 use std::sync::Mutex;
 
 use ee_base::util::graph::{EeUtilColor, EeUtilGraph, EeUtilPoint, EeUtilSeries};
@@ -73,8 +73,8 @@ impl K {
     const TK_ALIGN_LEFT: isize = 0;
     const TK_ALIGN_CENTER: isize = 1;
     /// `kFormChatLog`, `kChatLogChatLogTextBox` (ee/EEUIManager.h): the chat log's label.
-    const TK_FORM_CHAT_LOG: c_ulong = 29;
-    const TK_CHAT_LOG_TEXT_BOX: c_ulong = 1;
+    const TK_FORM_CHAT_LOG: u32 = 29;
+    const TK_CHAT_LOG_TEXT_BOX: u32 = 1;
     /// `UIControl::HostOp`'s `FormEventCall`: `b` 1 dereferences the event `a`, 2 references it.
     const TK_EVENT_DEREFERENCE: isize = 1;
     const TK_EVENT_REFERENCE: isize = 2;
@@ -309,7 +309,7 @@ fn control_ops(form: Cpp, op: u32, a: u32, b: u32, c: u32, d: u32) -> Option<u32
             let call = if a != 0 { EeUiFormCall::DesignedWidth } else { EeUiFormCall::DesignedHeight };
             direct::form_call(form, call, 0, 0) as u32
         }
-        EE_SCREENS_OP_PGS_IS_BAR => !direct::find(Kind::StatusBar, ctl(form, a)).is_null() as u32,
+        EE_SCREENS_OP_PGS_IS_BAR => direct::is(Kind::StatusBar, ctl(form, a)) as u32,
         EE_SCREENS_OP_PGS_EXISTS => !ctl(form, a).is_null() as u32,
         EE_SCREENS_OP_PGS_INDEX => direct::with_fields(ctl(form, a), |r| r.mIndex as u32).unwrap_or(0),
         EE_SCREENS_OP_PGS_BAR_OPACITY => {
@@ -496,7 +496,7 @@ fn pgs_op(form: Cpp, op: u32, a: u32, b: u32, c: u32, d: u32) -> Option<u32> {
             0
         }
         EE_SCREENS_OP_PGS_SERIES_POINT => {
-            pgs_series(|s| s.add_point(EeUtilPoint { x: a as i32 as c_long, y: b as i32 as c_long }));
+            pgs_series(|s| s.add_point(EeUtilPoint { x: a as i32 as i32, y: b as i32 as i32 }));
             0
         }
         EE_SCREENS_OP_PGS_SERIES_ADD => {
@@ -541,11 +541,11 @@ fn mgr(form: Cpp) -> Cpp {
 }
 
 fn form_by_id(form: Cpp, id: u32) -> Cpp {
-    direct::form_by_id(mgr(form), id as c_ulong)
+    direct::form_by_id(mgr(form), id as u32)
 }
 
 fn ctl(form: Cpp, index: u32) -> Cpp {
-    direct::control(form, index as c_ulong)
+    direct::control(form, index as u32)
 }
 
 fn virt(control: Cpp, op: EeUiOp, a: isize) -> isize {
@@ -590,7 +590,7 @@ pub(crate) fn op(form: *mut c_void, entity: *mut c_void, op: u32, a: u32, b: u32
         // ---- the manager's
         EE_SCREENS_OP_PUSH => {
             let m = mgr(form);
-            direct::manager_call(m, EeUiManagerCall::Push, direct::form_by_id(m, a as c_ulong) as isize, 0, 0);
+            direct::manager_call(m, EeUiManagerCall::Push, direct::form_by_id(m, a as u32) as isize, 0, 0);
             0
         }
         EE_SCREENS_OP_POP => {
@@ -599,17 +599,17 @@ pub(crate) fn op(form: *mut c_void, entity: *mut c_void, op: u32, a: u32, b: u32
         }
         EE_SCREENS_OP_SWAP_FORM => {
             let m = mgr(form);
-            direct::manager_call(m, EeUiManagerCall::SwapForm, direct::form_by_id(m, a as c_ulong) as isize, 0, 0);
+            direct::manager_call(m, EeUiManagerCall::SwapForm, direct::form_by_id(m, a as u32) as isize, 0, 0);
             0
         }
         EE_SCREENS_OP_CURRENT_FORM_IS => {
             let m = mgr(form);
             let current = direct::manager_call(m, EeUiManagerCall::CurrentForm, 0, 0, 0);
-            (current == direct::form_by_id(m, a as c_ulong) as isize) as u32
+            (current == direct::form_by_id(m, a as u32) as isize) as u32
         }
         EE_SCREENS_OP_LE_FORM_VISIBLE => {
             let m = mgr(form);
-            let target = direct::form_by_id(m, a as c_ulong) as isize;
+            let target = direct::form_by_id(m, a as u32) as isize;
             (direct::manager_call(m, EeUiManagerCall::IsFormVisible, target, 0, 0) != 0) as u32
         }
         // ---- the form's
@@ -628,7 +628,7 @@ pub(crate) fn op(form: *mut c_void, entity: *mut c_void, op: u32, a: u32, b: u32
         }
         EE_SCREENS_OP_REMOVE_BACKGROUND => {
             // (the id as a signed long, as the C++'s GetBackgroundByID((long)(int32_t)inA))
-            let bg = direct::form_call(form, EeUiFormCall::BackgroundById, a as i32 as c_ulong as isize, 0);
+            let bg = direct::form_call(form, EeUiFormCall::BackgroundById, a as i32 as u32 as isize, 0);
             if bg != 0 {
                 direct::form_call(form, EeUiFormCall::RemoveBackground, bg, 0);
             }
@@ -676,13 +676,13 @@ pub(crate) fn op(form: *mut c_void, entity: *mut c_void, op: u32, a: u32, b: u32
             0
         }
         EE_SCREENS_OP_GO_STRING_ID => {
-            direct::with_fields(ctl(form, a), |r| r.mStringTableID = b as c_ulong);
+            direct::with_fields(ctl(form, a), |r| r.mStringTableID = b as u32);
             0
         }
         EE_SCREENS_OP_LE_HAS_TRIGGER => {
             (direct::control_call(ctl(form, a), EeUiControlCall::TriggerEvent, b as isize, 0) != 0) as u32
         }
-        EE_SCREENS_OP_DSU_SLIDER => !direct::find(Kind::Slider, entity).is_null() as u32,
+        EE_SCREENS_OP_DSU_SLIDER => direct::is(Kind::Slider, entity) as u32,
         // ---- the check boxes', radio buttons' and blinking buttons'
         EE_SCREENS_OP_CHECKBOX => button(ctl(form, a), EeUiButtonCall::CheckIsChecked, 0).min(1),
         EE_SCREENS_OP_SET_CHECKBOX => {
@@ -767,7 +767,7 @@ pub(crate) fn op(form: *mut c_void, entity: *mut c_void, op: u32, a: u32, b: u32
         EE_SCREENS_OP_CL_END => {
             let l = chat_log_label(form);
             let lines = label(l, EeUiLabelCall::LineCount, 0, 0);
-            label(l, EeUiLabelCall::SetStartingDisplayLine, lines.wrapping_sub(1) as c_ulong as isize, 0);
+            label(l, EeUiLabelCall::SetStartingDisplayLine, lines.wrapping_sub(1) as u32 as isize, 0);
             0
         }
         // ---- the edit boxes'
@@ -828,7 +828,7 @@ pub(crate) fn put_text(form: *mut c_void, which: u32, arg: u32, text: &[u8]) -> 
         }
         EE_SCREENS_TEXT_FORM_EDIT => {
             let target = form_by_id(core::ptr::null_mut(), arg >> 16);
-            direct::edit_call(direct::control(target, (arg & 0xffff) as c_ulong), EeUiEditCall::SetText, p, 0);
+            direct::edit_call(direct::control(target, (arg & 0xffff) as u32), EeUiEditCall::SetText, p, 0);
         }
         EE_SCREENS_TEXT_LABEL => {
             direct::label_call(ctl(form, arg), EeUiLabelCall::SetText, p, 1);

@@ -3,7 +3,6 @@
 // `c_ulong` is `u32` on Windows and `u64` on LP64: the casts between it and the host's `u32` stay
 #![allow(clippy::unnecessary_cast)]
 
-use core::ffi::c_long;
 use std::sync::Mutex;
 
 use crate::screens::lobby_form::*;
@@ -67,22 +66,22 @@ impl LobbyHost for Form {
 }
 
 /// `LobbyUpdatePlayer`: the given parts (`LobbyShowPlayer`'s flags) of one slot's row.
-pub extern "C" fn ee_screens_lobby_update_player(slot: c_long, flags: c_long) {
+pub fn ee_screens_lobby_update_player(slot: i32, flags: i32) {
     update_player(&mut Form(core::ptr::null_mut(), core::ptr::null_mut()), &LOBBY, slot, flags);
 }
 
 /// `LobbyUpdateGameOptions`: the lobby's game options redrawn.
-pub extern "C" fn ee_screens_lobby_update_game_options() {
+pub fn ee_screens_lobby_update_game_options() {
     update_game_options(&mut Form(core::ptr::null_mut(), core::ptr::null_mut()));
 }
 
 /// `LobbyUpdateForm`: the lobby's end epoch, its events and its controls enabled.
-pub extern "C" fn ee_screens_lobby_update_form() {
+pub fn ee_screens_lobby_update_form() {
     update_form(&mut Form(core::ptr::null_mut(), core::ptr::null_mut()), &LOBBY);
 }
 
 /// `LobbyShowTransferProgress`: a client's file transfer on its row.
-pub extern "C" fn ee_screens_lobby_show_transfer_progress(slot: u8, progress: u8) {
+pub fn ee_screens_lobby_show_transfer_progress(slot: u8, progress: u8) {
     show_transfer_progress(&mut Form(core::ptr::null_mut(), core::ptr::null_mut()), slot, progress);
 }
 
@@ -90,21 +89,20 @@ pub extern "C" fn ee_screens_lobby_show_transfer_progress(slot: u8, progress: u8
 /// victory flag) set to `value` (the C++ `long`'s: truncated to `c_long`; a flag is set when non-zero).
 pub fn ee_screens_lobby_set_option(option: u32, value: i64) {
     use crate::screens::lobby_options::*;
-    use core::ffi::c_ulong;
     let o = crate::gamecpp::records::lobby_options();
-    let v = value as c_long;
+    let v = value as i32;
     let on = v != 0;
-    match option as c_long {
-        0 => o.mLoadType = v as c_ulong,
-        EE_SCREENS_OPTION_MAP_SIZE => o.mMapSize = v as c_ulong,
-        EE_SCREENS_OPTION_RESOURCES => o.mResources = v as c_ulong,
+    match option as i32 {
+        0 => o.mLoadType = v as u32,
+        EE_SCREENS_OPTION_MAP_SIZE => o.mMapSize = v as u32,
+        EE_SCREENS_OPTION_RESOURCES => o.mResources = v as u32,
         EE_SCREENS_OPTION_EPOCH_START => o.mEpochStart = v,
         EE_SCREENS_OPTION_EPOCH_END => o.mEpochEnd = v,
-        EE_SCREENS_OPTION_UNIT_LIMIT => o.mUnitLimit = v as c_ulong,
-        EE_SCREENS_OPTION_WONDERS => o.mWondersForVictory = v as c_ulong,
-        EE_SCREENS_OPTION_VARIANT => o.mVariant = v as c_ulong,
-        EE_SCREENS_OPTION_DIFFICULTY => o.mDifficulty = v as c_ulong,
-        EE_SCREENS_OPTION_SPEED => o.mGameSpeed = v as c_ulong,
+        EE_SCREENS_OPTION_UNIT_LIMIT => o.mUnitLimit = v as u32,
+        EE_SCREENS_OPTION_WONDERS => o.mWondersForVictory = v as u32,
+        EE_SCREENS_OPTION_VARIANT => o.mVariant = v as u32,
+        EE_SCREENS_OPTION_DIFFICULTY => o.mDifficulty = v as u32,
+        EE_SCREENS_OPTION_SPEED => o.mGameSpeed = v as u32,
         EE_SCREENS_OPTION_RECORD_GAMES => o.mRecordGames = on,
         EE_SCREENS_OPTION_CUSTOM_CIVS => o.mAllowCustomCivs = on,
         EE_SCREENS_OPTION_REVEAL_MAP => o.mRevealMap = on,

@@ -3,8 +3,8 @@ use super::*;
 #[test]
 fn the_control_table() {
     // EECreateGameSettingsEvent's cases, and nothing else
-    let mine: Vec<c_ulong> = (0..300).filter(|&i| event_for_control(i) != 0).collect();
-    let mut want: Vec<c_ulong> = vec![46, 47, 48, 49, 50, 72, 73, 74, 75, 76, 77, 78, 84, 214, 215, 216, 217, 218];
+    let mine: Vec<u32> = (0..300).filter(|&i| event_for_control(i) != 0).collect();
+    let mut want: Vec<u32> = vec![46, 47, 48, 49, 50, 72, 73, 74, 75, 76, 77, 78, 84, 214, 215, 216, 217, 218];
     want.extend(220..=239);
     want.extend([250, 251]);
     assert_eq!(mine, want);

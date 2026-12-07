@@ -151,10 +151,11 @@ impl<P: Plan> Host<P> {
                 obj(null_mut())
             }
             EE_WON_HOST_SESSION_ADD => {
-                let s = cppcore::object_of(o[0].ptr(), EeWonCoreObject::HttpSession);
-                if !s.is_null() {
-                    // SAFETY: the C++ session's live Rust object; the caller's op
-                    unsafe { crate::httpengine::ee_won_http_session_add_op(s.cast(), o[1].ptr()) };
+                let s = cppcore::object_of(o[0].ptr(), EeWonCoreObject::HttpSession)
+                    .cast::<crate::httpengine::EeWonHttpSession>();
+                // SAFETY: the session's live Rust object; the caller's op
+                if let Some(s) = unsafe { s.as_ref() } {
+                    s.add_op(crate::httpengine::HttpObj(o[1].ptr()));
                 }
                 obj(null_mut())
             }

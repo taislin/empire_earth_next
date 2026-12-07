@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::handles::{Handle, HandleTable, Handled, SyncCell as Cell};
 
-use crate::ctobj::{EeWonContainer, EeWonCtField};
+use crate::ctobj::EeWonCtField;
 use crate::guifocus::{self, EeWonButtonKey, EeWonButtonUp};
 use crate::guihost::{EeWonCtVirt as V, EeWonGuiEvent, EeWonGuiHostFn, EeWonGuiOp as Op};
 
@@ -530,7 +530,7 @@ impl EeWonButton {
             return;
         }
         let ct = self.op1(Op::CtContainerOf, parent) as usize;
-        if let Some(ct) = crate::handles::lookup::<EeWonContainer>(ct) {
+        if let Some(ct) = crate::ctobj::by_id(ct as isize) {
             ct.set_field(EeWonCtField::HasUsedDialogKeys as i32, 1);
         }
     }

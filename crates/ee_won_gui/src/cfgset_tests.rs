@@ -19,13 +19,13 @@ const COMP: isize = 0x5000;
 /// the trace hook is global: one test at a time installs it or applies a setter
 static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-extern "C" fn read(_: *mut c_void, _: EeWonCfgRead) -> bool {
+fn read(_: *mut c_void, _: EeWonCfgRead) -> bool {
     true
 }
-extern "C" fn yes(_: *mut c_void) -> bool {
+fn yes(_: *mut c_void) -> bool {
     true
 }
-extern "C" fn text(_: *mut c_void, _: i32, len: *mut u16, unit: *mut u32) -> *const c_void {
+fn text(_: *mut c_void, _: i32, len: *mut u16, unit: *mut u32) -> *const c_void {
     // SAFETY: the out-parameters
     unsafe {
         *len = 0;
@@ -33,16 +33,16 @@ extern "C" fn text(_: *mut c_void, _: i32, len: *mut u16, unit: *mut u32) -> *co
     }
     std::ptr::null()
 }
-extern "C" fn push(_: *mut c_void, _: i32) {}
-extern "C" fn apply(_: *mut c_void, _: i32) -> bool {
+fn push(_: *mut c_void, _: i32) {}
+fn apply(_: *mut c_void, _: i32) -> bool {
     false
 }
-extern "C" fn fail(_: *mut c_void, _: *const u8, _: usize, _: i32) {}
-extern "C" fn clear(_: *mut c_void) {}
-extern "C" fn peek(_: *mut c_void, s: i32) -> i32 {
+fn fail(_: *mut c_void, _: *const u8, _: usize, _: i32) {}
+fn clear(_: *mut c_void) {}
+fn peek(_: *mut c_void, s: i32) -> i32 {
     FRAME.with(|f| f.borrow().get(s as usize).copied().unwrap_or(0))
 }
-extern "C" fn arg(_: *mut c_void, what: EeWonCfgArg, s: i32) -> isize {
+fn arg(_: *mut c_void, what: EeWonCfgArg, s: i32) -> isize {
     match what {
         EeWonCfgArg::Int => peek(std::ptr::null_mut(), s) as isize,
         EeWonCfgArg::IntCount => FRAME.with(|f| f.borrow().len()) as isize,
@@ -80,7 +80,7 @@ fn host() -> EeWonCfgTabHost {
     }
 }
 
-extern "C" fn hook(_: *mut c_void, comp: *mut c_void, _: i32, t: *const EeWonCfgSetTrace) {
+fn hook(_: *mut c_void, comp: *mut c_void, _: i32, t: *const EeWonCfgSetTrace) {
     assert_eq!(comp as isize, COMP);
     // SAFETY: the trace lives for the call
     let t = unsafe { &*t };
@@ -118,11 +118,11 @@ fn the_flag_setters_convert_as_the_forwards_did() {
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].fun, EeWonCfgFun::Btn);
     assert_eq!(calls[0].op, EeWonBtnCall::SetButtonFlags as u32);
-    assert_eq!(calls[0].args[0], (-2i32) as std::ffi::c_ulong as isize);
+    assert_eq!(calls[0].args[0], (-2i32) as u32 as isize);
     assert_eq!(calls[0].args[1], 1);
     // ListArea::SetListFlags((unsigned long)i[1], ...): shown widened, passed back as an int
     let (_, args, calls) = traced(id(EE_WON_CFG_KEYS_LISTAREACONFIG_VIRTUAL24_ININSTRUCTION, 0), &[0, -3]).unwrap();
-    assert_eq!(args[0].1, (-3i32) as std::ffi::c_ulong as isize);
+    assert_eq!(args[0].1, (-3i32) as u32 as isize);
     assert_eq!(calls[0].args[0], -3);
     assert_eq!(calls[0].args[1], 0);
 }
@@ -194,9 +194,9 @@ fn a_setter_reaches_the_components_object_through_the_registry() {
     }
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let comp = Box::into_raw(Box::new(0u64)) as *mut c_void;
-    let label = crate::labelobj::ee_won_label_new(comp, Some(quiet));
+    let label = crate::labelobj::LabelRef::new(comp, Some(quiet));
     struct Ctx(isize);
-    extern "C" fn carg(ctx: *mut c_void, what: EeWonCfgArg, s: i32) -> isize {
+    fn carg(ctx: *mut c_void, what: EeWonCfgArg, s: i32) -> isize {
         // SAFETY: the test's context
         let c = unsafe { &*(ctx as *const Ctx) };
         match what {
@@ -210,12 +210,12 @@ fn a_setter_reaches_the_components_object_through_the_registry() {
     h.ctx = &ctx as *const Ctx as *mut c_void;
     h.arg = carg;
     assert!(super::apply(&h, id(EE_WON_CFG_KEYS_LABELCONFIG_VIRTUAL24_INSTRUCTION, 2)));
-    // SAFETY: the live label
-    let color = crate::labelobj::ee_won_label_call(label, EeWonLabelCall::TextColor, 0, 0, 0);
+    let color = label.call(EeWonLabelCall::TextColor, 0, 0, 0);
     assert_eq!(color, 0x123456);
+    label.unregister();
+    drop(label);
     // SAFETY: made above, not used again
     unsafe {
-        crate::labelobj::ee_won_label_free(label);
         drop(Box::from_raw(comp as *mut u64));
     }
     // a component with no object of the kind: nothing is called

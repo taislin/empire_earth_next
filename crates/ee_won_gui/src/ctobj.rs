@@ -16,10 +16,11 @@
 //! A ScrollAreaViewport is a container with its scroll area (`SetViewportArea`): its ChildInvalidated repaints the
 //! area when the child's bounds, moved up through nested viewports, are in view (ScrollAreaViewport.cpp).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicPtr, Ordering};
-use std::sync::Arc;
+use std::ops::Deref;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 use crate::compmem as mem;
 use crate::guictl::EeWonRect4;
@@ -27,7 +28,7 @@ use crate::guidraw::{EeWonDrawOp, EE_WON_DRAW_POP_CLIP, EE_WON_DRAW_PUSH_CLIP, E
 use crate::guievent;
 use crate::guifocus;
 use crate::guihost::{EeWonCtVirt as V, EeWonGuiHostFn, EeWonGuiOp as Op};
-use crate::handles::{self, HandleTable, Handled, StateCell};
+use crate::handles::StateCell;
 use crate::layoutobj::{EeWonLayoutMgr, EeWonLayoutMgrCall};
 
 const FLAG_INVISIBLE: isize = 0x1;
@@ -256,6 +257,7 @@ struct State {
 
 /// The Rust Container.
 pub struct EeWonContainer {
+    id: isize,
     comp: usize,
     host: EeWonGuiHostFn,
     st: StateCell<State>,
@@ -264,14 +266,72 @@ pub struct EeWonContainer {
     /// calls go to the host as `CtLayout` ops.
     layout: StateCell<Option<Arc<EeWonLayoutMgr>>>,
     /// The Rust root of a game's root container (R6 WON GUI round 38: RootContainer's overrides run through
-    /// Component's and the container's entries; rootobj.rs sets and clears it), else NULL.
-    pub(crate) root: AtomicPtr<crate::rootobj::EeWonRoot>,
+    /// Component's and the container's entries; rootobj.rs sets and clears it), else None.
+    pub(crate) root: StateCell<Option<Weak<crate::rootobj::EeWonRoot>>>,
 }
 
-static CONTAINERS: HandleTable<EeWonContainer> = HandleTable::new(23);
-impl Handled for EeWonContainer {
-    fn handle_table() -> &'static HandleTable<Self> {
-        &CONTAINERS
+/// Typed `Arc` handle to a live `EeWonContainer`.
+#[derive(Clone)]
+pub struct ContainerRef(Arc<EeWonContainer>);
+
+impl Deref for ContainerRef {
+    type Target = EeWonContainer;
+    fn deref(&self) -> &EeWonContainer {
+        &self.0
+    }
+}
+
+static NEXT_CT_ID: AtomicIsize = AtomicIsize::new(1);
+static BY_ID: Mutex<Option<HashMap<isize, Weak<EeWonContainer>>>> = Mutex::new(None);
+
+/// Looks up a live `EeWonContainer` by its id (`compmem::get(c).ct`).
+pub fn by_id(id: isize) -> Option<Arc<EeWonContainer>> {
+    if id == 0 {
+        return None;
+    }
+    BY_ID.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&id)?.upgrade()
+}
+
+impl ContainerRef {
+    /// A new Rust Container for `component`, registered by component and id.
+    pub fn new(component: *mut c_void, host: EeWonGuiHostFn, wheel_to_focus: bool) -> Self {
+        let arc = Arc::new(EeWonContainer::new(component, host, wheel_to_focus));
+        {
+            let mut g = BY_ID.lock().unwrap_or_else(|e| e.into_inner());
+            g.get_or_insert_with(HashMap::new).insert(arc.id, Arc::downgrade(&arc));
+        }
+        crate::registry::register_arc(component as usize, &arc);
+        Self(arc)
+    }
+
+    /// `Container::Container` whole (R6 WON GUI round 36): the Rust container, its child layout manager
+    /// (`layout_host` the layout objects' host) and the component's want-focus flag.
+    pub fn make(
+        component: *mut c_void,
+        host: EeWonGuiHostFn,
+        layout_host: EeWonGuiHostFn,
+        wheel_to_focus: bool,
+    ) -> Self {
+        let made = Self::new(component, host, wheel_to_focus);
+        made.make_layout(layout_host);
+        crate::compobj::comp().set_flags(component as isize, crate::compobj::EE_WON_COMP_FLAG_WANT_FOCUS, true);
+        made
+    }
+
+    pub(crate) fn into_arc(self) -> Arc<EeWonContainer> {
+        self.0
+    }
+}
+
+impl Drop for EeWonContainer {
+    fn drop(&mut self) {
+        {
+            let mut g = BY_ID.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(m) = g.as_mut() {
+                m.remove(&self.id);
+            }
+        }
+        crate::registry::cleanup_dead::<EeWonContainer>(self.comp);
     }
 }
 
@@ -280,6 +340,7 @@ impl EeWonContainer {
     /// child unless `wheel_to_focus` (the class default).
     pub fn new(comp: *mut c_void, host: EeWonGuiHostFn, wheel_to_focus: bool) -> Self {
         EeWonContainer {
+            id: NEXT_CT_ID.fetch_add(1, Ordering::Relaxed),
             comp: comp as usize,
             host,
             st: StateCell::new(State {
@@ -298,8 +359,12 @@ impl EeWonContainer {
                 viewport_area: 0,
             }),
             layout: StateCell::new(None),
-            root: AtomicPtr::new(std::ptr::null_mut()),
+            root: StateCell::new(None),
         }
+    }
+
+    pub fn id(&self) -> isize {
+        self.id
     }
 
     /// The owned manager, live while the container is (never borrowed across a call out: the manager's calls out
@@ -717,8 +782,8 @@ impl EeWonContainer {
             if mem::control_id(c) == id {
                 return c;
             }
-            let ct = self.op(Op::CtContainerOf, c, 0, 0, 0) as usize;
-            if let Some(ct) = handles::lookup::<EeWonContainer>(ct) {
+            let ct = self.op(Op::CtContainerOf, c, 0, 0, 0);
+            if let Some(ct) = by_id(ct) {
                 pending.extend(ct.children());
             }
         }
@@ -1254,8 +1319,8 @@ impl EeWonContainer {
         } else if parent != 0 {
             r.x = r.x.wrapping_add(self.left(me));
             r.y = r.y.wrapping_add(self.top(me));
-            let ct = self.op(Op::CtContainerOf, parent, 0, 0, 0) as usize;
-            if let Some(ct) = handles::lookup::<EeWonContainer>(ct) {
+            let ct = self.op(Op::CtContainerOf, parent, 0, 0, 0);
+            if let Some(ct) = by_id(ct) {
                 ct.vp_invalidate_if_rect_visible(r);
             }
         }
@@ -1412,44 +1477,21 @@ impl EeWonContainer {
     }
 }
 
-/// A new Rust Container for the C++ `component`, its calls out through `host`; the wheel goes to the focus child
-/// when `wheel_to_focus` (the class default).
-pub fn ee_won_ct_new(component: *mut c_void, host: EeWonGuiHostFn, wheel_to_focus: bool) -> *mut EeWonContainer {
-    let made = handles::insert(EeWonContainer::new(component, host, wheel_to_focus));
-    crate::registry::register(component, crate::registry::EeWonGuiKind::Container, made as *const std::ffi::c_void);
-    made
+pub(crate) fn ct_root(ct: isize) -> Option<Arc<crate::rootobj::EeWonRoot>> {
+    let c = by_id(ct)?;
+    let r = c.root.borrow().as_ref()?.upgrade();
+    r
 }
 
-/// `Container::Container` whole (R6 WON GUI round 36): the Rust container, its child layout manager (`layout_host`
-/// the layout objects' host) and the component's want-focus flag.
-pub fn ee_won_ct_make(
-    component: *mut c_void,
-    host: EeWonGuiHostFn,
-    layout_host: EeWonGuiHostFn,
-    wheel_to_focus: bool,
-) -> *mut EeWonContainer {
-    let made = ee_won_ct_new(component, host, wheel_to_focus);
-    if let Some(ct) = handles::lookup::<EeWonContainer>(made as usize) {
-        ct.make_layout(layout_host);
-    }
-    crate::compobj::comp().set_flags(component as isize, crate::compobj::EE_WON_COMP_FLAG_WANT_FOCUS, true);
-    made
-}
-
-pub(crate) fn ct_root(ct: *const EeWonContainer) -> *const crate::rootobj::EeWonRoot {
-    handles::lookup::<EeWonContainer>(ct as usize)
-        .map_or(std::ptr::null(), |c| c.root.load(Ordering::Relaxed) as *const _)
-}
-
-pub(crate) fn ct_set_root(ct: *const EeWonContainer, root: *const crate::rootobj::EeWonRoot) {
-    if let Some(c) = handles::lookup::<EeWonContainer>(ct as usize) {
-        c.root.store(root as *mut _, Ordering::Relaxed);
+pub(crate) fn ct_set_root(ct: isize, root: &Arc<crate::rootobj::EeWonRoot>) {
+    if let Some(c) = by_id(ct) {
+        *c.root.borrow_mut() = Some(Arc::downgrade(root));
     }
 }
 
-pub(crate) fn ct_clear_root(ct: *const EeWonContainer, root: *const crate::rootobj::EeWonRoot) {
-    if let Some(c) = handles::lookup::<EeWonContainer>(ct as usize) {
-        let _ = c.root.compare_exchange(root as *mut _, std::ptr::null_mut(), Ordering::Relaxed, Ordering::Relaxed);
+pub(crate) fn ct_clear_root(ct: isize) {
+    if let Some(c) = by_id(ct) {
+        *c.root.borrow_mut() = None;
     }
 }
 
@@ -1490,54 +1532,28 @@ unsafe fn show_screen(
 }
 
 /// One of the container's layout methods (`EeWonContainer::layout_call`).
-pub fn ee_won_ct_layout_call(
-    ct: *const EeWonContainer,
-    call: EeWonLayoutMgrCall,
-    a: isize,
-    b: isize,
-    c: isize,
-) -> isize {
-    handles::lookup::<EeWonContainer>(ct as usize).map_or(0, |ct| ct.layout_call(call, a, b, c))
+pub(crate) fn ct_layout_call(ct: isize, call: EeWonLayoutMgrCall, a: isize, b: isize, c: isize) -> isize {
+    by_id(ct).map_or(0, |ct| ct.layout_call(call, a, b, c))
 }
 
 /// `Container::Relayout`.
-pub fn ee_won_ct_relayout(ct: *const EeWonContainer) {
-    if let Some(ct) = handles::lookup::<EeWonContainer>(ct as usize) {
+pub(crate) fn ct_relayout(ct: isize) {
+    if let Some(ct) = by_id(ct) {
         ct.relayout();
     }
 }
 
-/// Safe internal container free.
-pub(crate) fn ct_free(ct: *mut EeWonContainer) {
-    if let Some(c) = handles::remove::<EeWonContainer>(ct as usize) {
-        crate::registry::unregister(ct as *const std::ffi::c_void);
-        c.destroy();
-    }
-}
-
-/// The destructor's statements (children told, cursor, layout, timer children and children released), then the
-/// object freed.
-pub fn ee_won_ct_free(ct: *mut EeWonContainer) {
-    ct_free(ct);
-}
-
-/// Safe internal container call.
-pub(crate) fn ct_call(ct: *const EeWonContainer, call: EeWonCtCall, a: isize, b: isize, c: isize) -> isize {
-    let Some(ct) = handles::lookup::<EeWonContainer>(ct as usize) else { return 0 };
+/// Safe container call by container id (`compmem::get(c).ct`).
+pub fn ct_call(ct: isize, call: EeWonCtCall, a: isize, b: isize, c: isize) -> isize {
+    let Some(ct) = by_id(ct) else { return 0 };
     // (the game's root container's RemoveChild is RootContainer's override)
-    let root = ct.root.load(Ordering::Relaxed) as *const crate::rootobj::EeWonRoot;
-    if call == EeWonCtCall::RemoveChild && !root.is_null() {
-        return crate::rootobj::ee_won_root_call(root, crate::rootobj::EeWonRootCall::RemoveChild, a, b, c);
+    if call == EeWonCtCall::RemoveChild {
+        let root = ct.root.borrow().as_ref().and_then(|w| w.upgrade());
+        if let Some(root) = root {
+            return root.call(crate::rootobj::EeWonRootCall::RemoveChild, a, b, c);
+        }
     }
     ct.call(call, a, b, c)
-}
-
-/// One of Container's methods (`EeWonCtCall`).
-///
-/// # Safety
-/// `ct` is live; the call's arguments as documented.
-pub unsafe fn ee_won_ct_call(ct: *const EeWonContainer, call: EeWonCtCall, a: isize, b: isize, c: isize) -> isize {
-    ct_call(ct, call, a, b, c)
 }
 
 #[cfg(test)]

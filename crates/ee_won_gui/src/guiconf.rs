@@ -346,7 +346,7 @@ pub fn key_index(t: i32, key: &[u8]) -> i32 {
 
 /// The first place of a name in a name table by `same` (the GUIString compare ignoring case of the NUL-terminated
 /// name), -1 when absent (or not a name table).
-pub fn name_index(t: i32, mut same: impl FnMut(&[u8]) -> bool) -> i32 {
+pub(crate) fn name_index(t: i32, mut same: impl FnMut(&[u8]) -> bool) -> i32 {
     match table(t) {
         Some((Kind::Name, names)) => names.iter().position(|n| same(n)).map_or(-1, |i| i as i32),
         _ => -1,

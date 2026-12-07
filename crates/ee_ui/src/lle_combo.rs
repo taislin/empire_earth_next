@@ -6,8 +6,6 @@
 // the logic is the game's hosts (absent from the crate's own tests)
 #![cfg_attr(test, allow(dead_code))]
 
-use core::ffi::c_ulong;
-
 use crate::comboobj::{
     ee_ui_combo_drop_rect, ee_ui_combo_list_rect, ee_ui_combo_text_rect, EeUiComboAct as Act, EeUiComboQuery as Query,
 };
@@ -56,9 +54,9 @@ fn query<C: Cpp + ?Sized>(c: &mut C, h: &HostArgs, combo: usize, q: u32, arg: is
         }
         q if q == Query::ListSelection as u32 => {
             let list = c.combo_part(combo, PART_LIST);
-            let mut selection: c_ulong = 0;
+            let mut selection: u32 = 0;
             let result = c.list_selection(list, ULongOut::of(&mut selection));
-            h.set_f_bits(0, selection as u32);
+            h.set_f_bits(0, selection);
             result as isize
         }
         q if q == Query::MouseLocation as u32 => {
@@ -142,7 +140,7 @@ fn act<C: Cpp + ?Sized>(c: &mut C, h: &HostArgs, combo: usize) -> Option<isize> 
 /// # Safety
 /// The C++ class's host contract: `obj` its live object, `f` the live floats its op reads and writes.
 #[cfg(not(test))]
-pub unsafe extern "C" fn ee_ui_combo_host(
+pub(crate) unsafe fn ee_ui_combo_host(
     obj: *mut core::ffi::c_void,
     op: crate::obj::EeUiOp,
     a: isize,
@@ -169,15 +167,15 @@ pub unsafe extern "C" fn ee_ui_combo_host(
 
 /// The constructor's arguments past the combo box (`UIComboBox::UIComboBox`).
 pub(crate) struct ComboArgs {
-    pub text_box_type: c_ulong,
+    pub text_box_type: u32,
     /// The lines (`std::vector<UWideString>*`).
     pub data: usize,
     pub font: usize,
     pub rect: UiRect,
-    pub max_list_height: c_ulong,
+    pub max_list_height: u32,
     pub form: usize,
-    pub max_chars: c_ulong,
-    pub border: c_ulong,
+    pub max_chars: u32,
+    pub border: u32,
 }
 
 /// `UIComboBox::UIComboBox`'s body after the control's: the drop button over the scroll bar's down bitmaps, the
@@ -188,7 +186,7 @@ pub(crate) fn construct<C: Cpp + ?Sized>(
     c: &mut C,
     combo: usize,
     args: &ComboArgs,
-    new: &mut dyn FnMut(usize, usize, usize, usize, [f32; 3], c_ulong) -> usize,
+    new: &mut dyn FnMut(usize, usize, usize, usize, [f32; 3], u32) -> usize,
 ) {
     let own = rect_of(c, combo);
     let drop_rect = ee_ui_combo_drop_rect(own, args.rect);
@@ -214,7 +212,7 @@ pub(crate) fn construct<C: Cpp + ?Sized>(
     c.bitmap_dereference(pressed);
     let own = rect_of(c, combo);
     let drop_width = c.control_width(drop);
-    let t = ee_ui_combo_text_rect(own, args.rect, drop_width as c_ulong);
+    let t = ee_ui_combo_text_rect(own, args.rect, drop_width);
     let (mut label, mut edit) = (0usize, 0usize);
     let text_box = if args.text_box_type == 1 {
         label = c.combo_new_label(combo, args.font, t.left, t.top, t.right, t.bottom, args.border);
@@ -229,7 +227,7 @@ pub(crate) fn construct<C: Cpp + ?Sized>(
     let list = c.combo_new_list(combo, args.data, args.font, l.left, l.top, l.right, l.bottom, args.border);
     let mut rgb = [0.0f32; 4];
     c.list_selected_color(list, F32Out(rgb.as_mut_ptr()));
-    let selection = if c.list_line_count(list) > 0 { 0 } else { c_ulong::MAX };
+    let selection = if c.list_line_count(list) > 0 { 0 } else { u32::MAX };
     let rust = new(label, drop, list, edit, [rgb[0], rgb[1], rgb[2]], selection);
     c.combo_set_rust(combo, rust);
     c.list_change_selection(list, 0, true, false);
@@ -256,15 +254,15 @@ pub(crate) fn construct<C: Cpp + ?Sized>(
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn ee_ui_combo_construct(
     combo: *mut core::ffi::c_void,
-    text_box_type: c_ulong,
+    text_box_type: u32,
     data: *const core::ffi::c_void,
     font: *mut core::ffi::c_void,
     rect: &UiRect,
-    max_list_height: c_ulong,
+    max_list_height: u32,
     form: *mut core::ffi::c_void,
-    max_chars: c_ulong,
-    border: c_ulong,
-) {
+    max_chars: u32,
+    border: u32,
+) -> Option<crate::comboobj::ComboRef> {
     let rect = *rect;
     let args = ComboArgs {
         text_box_type,
@@ -276,9 +274,10 @@ pub unsafe fn ee_ui_combo_construct(
         max_chars,
         border,
     };
-    let mut new = |label: usize, drop: usize, list: usize, edit: usize, rgb: [f32; 3], selection: c_ulong| {
+    let mut created: Option<crate::comboobj::ComboRef> = None;
+    let mut new = |label: usize, drop: usize, list: usize, edit: usize, rgb: [f32; 3], selection: u32| {
         // SAFETY: the parts just made, the colour's three floats
-        unsafe {
+        let c = unsafe {
             crate::comboobj::ee_ui_combo_new(
                 combo,
                 Some(ee_ui_combo_host),
@@ -290,10 +289,13 @@ pub unsafe fn ee_ui_combo_construct(
                 max_list_height,
                 selection,
                 rgb.as_ptr(),
-            ) as usize
-        }
+            )
+        };
+        created = Some(c);
+        0
     };
     construct(&mut crate::lle_cpp::Ffi, combo as usize, &args, &mut new);
+    created
 }
 
 #[cfg(test)]

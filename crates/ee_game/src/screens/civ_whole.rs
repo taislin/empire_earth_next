@@ -11,7 +11,6 @@
 //! every upgrade has a key, else the legacy binary form ([`legacy_file`]); `EELoadCivilization`, the AI's and the
 //! campaign's `EEApplyCivilizationFile` stays C++ (the simulation's; the server's upgrade request is gamecpp message.rs').
 
-use core::ffi::c_long;
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::Mutex;
 
@@ -246,9 +245,9 @@ const MAIN_BUTTON: i64 = 0;
 const MAIN_ALERT: i64 = 1;
 const DISPLAY_HIDDEN: i64 = 0;
 const DISPLAY_SHOWN: i64 = 1;
-pub(crate) const ERROR_FAILED: c_long = 3;
-const ERROR_NOT_ALLOWED: c_long = 0xd;
-const ERROR_INVALID_NAME: c_long = 9;
+pub(crate) const ERROR_FAILED: i32 = 3;
+const ERROR_NOT_ALLOWED: i32 = 0xd;
+const ERROR_INVALID_NAME: i32 = 9;
 
 // the language's strings (include/ee/EEStringIDs.h; the tests check them)
 pub(crate) const IDS_CIVILIZATION_NAME: i64 = 7064;
@@ -411,13 +410,13 @@ eedata: civ\nformat: 3\nname: "
 
 // ---------------------------------------------------------------------------------------------- the helpers
 
-fn edit_text<H: CbHost + ?Sized>(h: &mut H, form: i64, control: i64) -> (c_long, Vec<u8>) {
+fn edit_text<H: CbHost + ?Sized>(h: &mut H, form: i64, control: i64) -> (i32, Vec<u8>) {
     let (r, t) = h.t(EE_SCREENS_CBW_EDIT_TEXT, 0, form, control, 0);
-    (r as c_long, t)
+    (r as i32, t)
 }
 
 /// `CivBuilderAcceptName`: a non-empty typed name the builder's title, then the dialog closed.
-pub fn accept_name<H: CbHost + ?Sized>(h: &mut H) -> c_long {
+pub fn accept_name<H: CbHost + ?Sized>(h: &mut H) -> i32 {
     let (r, text) = edit_text(h, FORM_NAME, CTL_NEW_NAME);
     if r != 0 {
         return ERROR_FAILED;
@@ -433,13 +432,13 @@ pub fn accept_name<H: CbHost + ?Sized>(h: &mut H) -> c_long {
 }
 
 /// `CivBuilderGetName`: the builder's title -> 0 and the name, 3 without it.
-pub fn get_name<H: CbHost + ?Sized>(h: &mut H) -> (c_long, Vec<u8>) {
+pub fn get_name<H: CbHost + ?Sized>(h: &mut H) -> (i32, Vec<u8>) {
     let (r, t) = h.t(EE_SCREENS_CBW_LABEL_TEXT, 0, FORM_BUILDER, CTL_NAME_TITLE, 0);
     (if r == 0 { 0 } else { ERROR_FAILED }, if r == 0 { t } else { Vec::new() })
 }
 
 /// `CivBuilderGetTypedName` (the name dialog) and `CivBuilderGetTypedFileName` (the save dialog).
-pub fn typed_name<H: CbHost + ?Sized>(h: &mut H, file: bool) -> (c_long, Vec<u8>) {
+pub fn typed_name<H: CbHost + ?Sized>(h: &mut H, file: bool) -> (i32, Vec<u8>) {
     if file {
         edit_text(h, FORM_SAVE, CTL_SAVE_NAME)
     } else {
@@ -463,7 +462,7 @@ pub fn selected_upgrade<H: CbHost + ?Sized>(
 }
 
 /// `CivBuilderHidePoints`: the points left's label and number and the accept button hidden; 3.
-pub fn hide_points<H: CbHost + ?Sized>(h: &mut H) -> c_long {
+pub fn hide_points<H: CbHost + ?Sized>(h: &mut H) -> i32 {
     if h.v(EE_SCREENS_CBW_FORM_EXISTS, 0, FORM_BUILDER, 0, 0) != 0 {
         for c in [CTL_POINTS_LEFT_LABEL, CTL_POINTS_LEFT, CTL_ACCEPT] {
             h.v(EE_SCREENS_CBW_DISPLAY, 0, FORM_BUILDER, c, DISPLAY_HIDDEN);
@@ -473,13 +472,13 @@ pub fn hide_points<H: CbHost + ?Sized>(h: &mut H) -> c_long {
 }
 
 /// `CivBuilderCloseForm`.
-pub fn close_form<H: CbHost + ?Sized>(h: &mut H) -> c_long {
-    h.v(EE_SCREENS_CBW_CLOSE_FORM, 0, 0, 0, 0) as c_long
+pub fn close_form<H: CbHost + ?Sized>(h: &mut H) -> i32 {
+    h.v(EE_SCREENS_CBW_CLOSE_FORM, 0, 0, 0, 0) as i32
 }
 
 /// `CivBuilderFillUpgradeLists`: the bought list the civilization's upgrades, the available one every other; both
 /// selectable unless the lists are read-only (the bought list first, as the original).
-pub fn fill_upgrade_lists<H: CbHost + ?Sized>(h: &mut H, upgrades: &[u32]) -> c_long {
+pub fn fill_upgrade_lists<H: CbHost + ?Sized>(h: &mut H, upgrades: &[u32]) -> i32 {
     if h.v(EE_SCREENS_CBW_FORM_EXISTS, 0, FORM_BUILDER, 0, 0) == 0 {
         return ERROR_FAILED;
     }
@@ -494,17 +493,17 @@ pub fn fill_upgrade_lists<H: CbHost + ?Sized>(h: &mut H, upgrades: &[u32]) -> c_
 }
 
 /// `CivBuilderPushForm` (`CivBuilderPushBuilderForm` with the builder).
-pub fn push_form<H: CbHost + ?Sized>(h: &mut H, form: i64) -> c_long {
-    h.v(EE_SCREENS_CBW_PUSH, 0, form, 0, 0) as c_long
+pub fn push_form<H: CbHost + ?Sized>(h: &mut H, form: i64) -> i32 {
+    h.v(EE_SCREENS_CBW_PUSH, 0, form, 0, 0) as i32
 }
 
 /// `CivBuilderSetName`: the builder's title.
-pub fn set_name<H: CbHost + ?Sized>(h: &mut H, name: &[u8]) -> c_long {
-    h.vt(EE_SCREENS_CBW_SET_LABEL_TEXT, 0, FORM_BUILDER, CTL_NAME_TITLE, name) as c_long
+pub fn set_name<H: CbHost + ?Sized>(h: &mut H, name: &[u8]) -> i32 {
+    h.vt(EE_SCREENS_CBW_SET_LABEL_TEXT, 0, FORM_BUILDER, CTL_NAME_TITLE, name) as i32
 }
 
 /// `EEShowCivBuilderPoints`: the points spent (max - left) and left (0 when negative).
-pub fn show_points<H: CbHost + ?Sized>(h: &mut H, left: i64, max: i64) -> c_long {
+pub fn show_points<H: CbHost + ?Sized>(h: &mut H, left: i64, max: i64) -> i32 {
     if h.v(EE_SCREENS_CBW_FORM_EXISTS, 0, FORM_BUILDER, 0, 0) == 0 {
         return ERROR_FAILED;
     }
@@ -526,7 +525,7 @@ fn show_edit_points<H: CbHost + ?Sized>(h: &mut H, e: &Editable) {
 }
 
 /// `CivBuilderSaveAs`: the civilization saved under the save dialog's typed name, which is remembered.
-pub fn save_as<H: CbHost + ?Sized>(h: &mut H) -> c_long {
+pub fn save_as<H: CbHost + ?Sized>(h: &mut H) -> i32 {
     let (mut r, name) = typed_name(h, true);
     if r == 0 {
         r = save_civilization(h, &name, false);
@@ -536,7 +535,7 @@ pub fn save_as<H: CbHost + ?Sized>(h: &mut H) -> c_long {
 }
 
 /// `CivBuilderShowNameDialog`: the name dialog with the builder's name (or "Civilization Name") selected.
-pub fn show_name_dialog<H: CbHost + ?Sized>(h: &mut H) -> c_long {
+pub fn show_name_dialog<H: CbHost + ?Sized>(h: &mut H) -> i32 {
     let mut r = push_form(h, FORM_NAME);
     if r == 0 {
         let (got, mut text) = get_name(h);
@@ -551,7 +550,7 @@ pub fn show_name_dialog<H: CbHost + ?Sized>(h: &mut H) -> c_long {
 }
 
 /// `CivBuilderShowFileDialog`: a dialog opened, its file list filled.
-pub fn show_file_dialog<H: CbHost + ?Sized>(h: &mut H, form: i64, control: i64) -> c_long {
+pub fn show_file_dialog<H: CbHost + ?Sized>(h: &mut H, form: i64, control: i64) -> i32 {
     let r = push_form(h, form);
     if r != 0 {
         return r;
@@ -561,7 +560,7 @@ pub fn show_file_dialog<H: CbHost + ?Sized>(h: &mut H, form: i64, control: i64) 
 }
 
 /// `CivBuilderShowSaveDialog`: the save dialog with the last saved file's name (or the civilization's).
-pub fn show_save_dialog<H: CbHost + ?Sized>(h: &mut H) -> c_long {
+pub fn show_save_dialog<H: CbHost + ?Sized>(h: &mut H) -> i32 {
     let mut r = show_file_dialog(h, FORM_SAVE, CTL_SAVE_LIST);
     if r != 0 {
         return r;
@@ -613,7 +612,7 @@ pub fn move_upgrade<H: CbHost + ?Sized>(h: &mut H, form: i64, buy: bool, upgrade
 
 /// `EEProcessTimerExpired`: unless a builder form is on top, the predefined civilizations' choice once (the choice
 /// locked), or the builder when custom civilizations are allowed.
-pub fn process_timer_expired<H: CbHost + ?Sized>(h: &mut H) -> c_long {
+pub fn process_timer_expired<H: CbHost + ?Sized>(h: &mut H) -> i32 {
     if h.v(EE_SCREENS_CBW_CURRENT_IS, 0, FORM_BUILDER, 0, 0) != 0
         || h.v(EE_SCREENS_CBW_CURRENT_IS, 0, FORM_CHOICE, 0, 0) != 0
     {
@@ -634,7 +633,7 @@ pub fn process_timer_expired<H: CbHost + ?Sized>(h: &mut H) -> c_long {
 
 /// `CivBuilderResetUpgradeSelection` (`CivBuilderResetAvailableSelection`, `CivBuilderResetBoughtSelection`) on
 /// the form (by its id).
-pub fn reset_upgrade_selection<H: CbHost + ?Sized>(h: &mut H, form: i64, control: i64) -> c_long {
+pub fn reset_upgrade_selection<H: CbHost + ?Sized>(h: &mut H, form: i64, control: i64) -> i32 {
     let list = upgrade_list(h, form, control);
     if list == 0 {
         return ERROR_FAILED;
@@ -658,7 +657,7 @@ pub fn return_all_upgrades<H: CbHost + ?Sized>(h: &mut H) -> bool {
 }
 
 /// `CivBuilderSaveNameSelected`: the save dialog's selected file into its name box.
-pub fn save_name_selected<H: CbHost + ?Sized>(h: &mut H) -> c_long {
+pub fn save_name_selected<H: CbHost + ?Sized>(h: &mut H) -> i32 {
     let (r, values) = h.vs(EE_SCREENS_CBW_FILE_SELECTION, 0, FORM_SAVE, CTL_SAVE_LIST);
     if r < 0 {
         return ERROR_FAILED;
@@ -668,12 +667,12 @@ pub fn save_name_selected<H: CbHost + ?Sized>(h: &mut H) -> c_long {
         let (_, text) = h.t(EE_SCREENS_CBW_FILE_LINE, 0, FORM_SAVE, CTL_SAVE_LIST, index);
         h.vt(EE_SCREENS_CBW_SET_EDIT_TEXT, 0, FORM_SAVE, CTL_SAVE_NAME, &text);
     }
-    r as c_long
+    r as i32
 }
 
 /// `EESetCivBuilderButtonBlinking`: the main game form's builder button and its large alert blink (the alert
 /// shown) or not.
-pub fn set_blinking<H: CbHost + ?Sized>(h: &mut H, blinking: bool) -> c_long {
+pub fn set_blinking<H: CbHost + ?Sized>(h: &mut H, blinking: bool) -> i32 {
     h.v(EE_SCREENS_CBW_BLINK_FLAG, 0, blinking as i64, 0, 0);
     if h.v(EE_SCREENS_CBW_MAIN_BUTTON, 0, MAIN_BUTTON, 0, 0) == 0 {
         return 0;
@@ -689,7 +688,7 @@ pub fn set_blinking<H: CbHost + ?Sized>(h: &mut H, blinking: bool) -> c_long {
 
 /// `CivBuilderMoveToBought` / `CivBuilderMoveToAvailable`: the move, the button sound on success; 0xd when it
 /// cannot be moved.
-pub fn move_to<H: CbHost + ?Sized>(h: &mut H, buy: bool, upgrade: u32) -> c_long {
+pub fn move_to<H: CbHost + ?Sized>(h: &mut H, buy: bool, upgrade: u32) -> i32 {
     if !move_upgrade(h, FORM_BUILDER, buy, upgrade) {
         return ERROR_NOT_ALLOWED;
     }
@@ -707,7 +706,7 @@ pub fn can_change<H: CbHost + ?Sized>(h: &mut H) -> bool {
 
 /// `CivBuilderClose`: a game the builder paused resumed, the edits applied when asked, the form closed, the
 /// sounds unloaded.
-pub fn close<H: CbHost + ?Sized>(h: &mut H, apply: bool) -> c_long {
+pub fn close<H: CbHost + ?Sized>(h: &mut H, apply: bool) -> i32 {
     if state().paused {
         h.v(EE_SCREENS_CBW_UNPAUSE, 0, 0, 0, 0);
     }
@@ -721,7 +720,7 @@ pub fn close<H: CbHost + ?Sized>(h: &mut H, apply: bool) -> c_long {
 }
 
 /// `CivBuilderLoadSounds`: the buy/sell and refused sounds; 3 when either fails.
-pub fn load_sounds<H: CbHost + ?Sized>(h: &mut H) -> c_long {
+pub fn load_sounds<H: CbHost + ?Sized>(h: &mut H) -> i32 {
     let buy = h.v(EE_SCREENS_CBW_SOUND_LOAD, 0, 0, 0, 0);
     let refused = h.v(EE_SCREENS_CBW_SOUND_LOAD, 0, 1, 0, 0);
     with_state(|s| {
@@ -736,7 +735,7 @@ pub fn load_sounds<H: CbHost + ?Sized>(h: &mut H) -> c_long {
 }
 
 /// `CivBuilderUnloadSounds`.
-pub fn unload_sounds<H: CbHost + ?Sized>(h: &mut H) -> c_long {
+pub fn unload_sounds<H: CbHost + ?Sized>(h: &mut H) -> i32 {
     let s = state();
     h.v(EE_SCREENS_CBW_SOUND_UNLOAD, 0, s.buy_sound, 0, 0);
     h.v(EE_SCREENS_CBW_SOUND_UNLOAD, 0, s.refused_sound, 0, 0);
@@ -756,7 +755,7 @@ const OVERWRITE_CLOSE: bool = false;
 
 /// `CivBuilderSaveCivilization`: a premade civilization's file name refused; an existing file's overwrite asked
 /// first (unless `overwrite`); else written.
-pub fn save_civilization<H: CbHost + ?Sized>(h: &mut H, name: &[u8], overwrite: bool) -> c_long {
+pub fn save_civilization<H: CbHost + ?Sized>(h: &mut H, name: &[u8], overwrite: bool) -> i32 {
     if !overwrite {
         let mut out = EeScreensCbOut::default();
         if h.op(EE_SCREENS_CBW_RESERVED, 0, 0, 0, 0, name, &mut out) != 0 {
@@ -775,7 +774,7 @@ pub fn save_civilization<H: CbHost + ?Sized>(h: &mut H, name: &[u8], overwrite: 
             let mut out = EeScreensCbOut::default();
             h.op(EE_SCREENS_CBW_QUESTION, 0, EE_SCREENS_CBW_ANSWER_WRITE, 0, 0, &text, &mut out);
         }
-        r as c_long
+        r as i32
     } else {
         write_civilization(h, !overwrite);
         0
@@ -848,9 +847,9 @@ fn keyed_text<H: CbHost + ?Sized>(h: &mut H, name: &[u8], upgrades: &[u32]) -> O
 
 /// `CivBuilderLoadCivilization`: a civilization file (the game's, else the user's) into the builder: the edit reset
 /// and named, every bought upgrade returned, its upgrades bought.
-pub fn load_civilization<H: CbHost + ?Sized>(h: &mut H, name: &[u8]) -> c_long {
+pub fn load_civilization<H: CbHost + ?Sized>(h: &mut H, name: &[u8]) -> i32 {
     let mut out = EeScreensCbOut::default();
-    let mut r = h.op(EE_SCREENS_CBW_LOAD_CIVILIZATION, 0, 0, 0, 0, name, &mut out) as c_long;
+    let mut r = h.op(EE_SCREENS_CBW_LOAD_CIVILIZATION, 0, 0, 0, 0, name, &mut out) as i32;
     if r != 0 {
         return r;
     }
@@ -879,7 +878,7 @@ pub fn edit_current_civilization<H: CbHost + ?Sized>(h: &mut H) {
 
 /// `CivBuilderOpenForm`: the builder for the current player (its buttons by the kind of game: the open event's
 /// flags), its lists, name and points shown, its sounds loaded.
-pub fn open_form<H: CbHost + ?Sized>(h: &mut H) -> c_long {
+pub fn open_form<H: CbHost + ?Sized>(h: &mut H) -> i32 {
     let buttons = |accept: bool, exit: bool, load: bool, save: bool, hide: bool| {
         EVENT_BUTTONS
             + (accept as i64 | (exit as i64) << 1 | (load as i64) << 2 | (save as i64) << 3 | (hide as i64) << 4)
@@ -939,20 +938,20 @@ pub fn open_form<H: CbHost + ?Sized>(h: &mut H) -> c_long {
 }
 
 /// `CivBuilderShowLoad`: the load dialog, or the message that the civilization may no longer change.
-pub fn show_load<H: CbHost + ?Sized>(h: &mut H) -> c_long {
+pub fn show_load<H: CbHost + ?Sized>(h: &mut H) -> i32 {
     if can_change(h) {
         show_file_dialog(h, FORM_LOAD, CTL_LOAD_LIST)
     } else {
         let (r, text) = h.string(IDS_YOU_CANT_LOAD_CIVILIZATION_AFTER);
         h.vt(EE_SCREENS_CBW_MESSAGE, 0, 0, 0, &text);
-        r as c_long
+        r as i32
     }
 }
 
 /// `CivBuilderEditCivilization`: the game paused, the builder opened on the current player's civilization, which
 /// is then chosen.
-pub fn edit_civilization<H: CbHost + ?Sized>(h: &mut H) -> c_long {
-    let r = h.v(EE_SCREENS_CBW_PAUSE, 0, 0, 0, 0) as c_long;
+pub fn edit_civilization<H: CbHost + ?Sized>(h: &mut H) -> i32 {
+    let r = h.v(EE_SCREENS_CBW_PAUSE, 0, 0, 0, 0) as i32;
     with_state(|s| s.paused = r == 0);
     if r != 9 && r != 2 && r != 0 {
         return r;
@@ -968,8 +967,8 @@ pub fn edit_civilization<H: CbHost + ?Sized>(h: &mut H) -> c_long {
 
 /// `CivBuilderCreateCivilization`: the game paused, the builder opened on a new civilization made from `civ`
 /// (unlimited points with the free camera).
-pub fn create_civilization<H: CbHost + ?Sized>(h: &mut H, civ: usize, reload: bool) -> c_long {
-    let mut r = h.v(EE_SCREENS_CBW_PAUSE, 0, 0, 0, 0) as c_long;
+pub fn create_civilization<H: CbHost + ?Sized>(h: &mut H, civ: usize, reload: bool) -> i32 {
+    let mut r = h.v(EE_SCREENS_CBW_PAUSE, 0, 0, 0, 0) as i32;
     with_state(|s| s.paused = r == 0);
     if r == 9 || r == 2 || r == 0 {
         let unlimited = h.v(EE_SCREENS_CBW_FREE_CAMERA, 0, 0, 0, 0) != 0;
@@ -982,7 +981,7 @@ pub fn create_civilization<H: CbHost + ?Sized>(h: &mut H, civ: usize, reload: bo
 
 /// `CivBuilderBuyUpgrade`: an upgrade (the selected available one when 0) bought and the points shown; the
 /// refused sound when it is not affordable.
-pub fn buy_upgrade<H: CbHost + ?Sized>(h: &mut H, upgrade: u32) -> c_long {
+pub fn buy_upgrade<H: CbHost + ?Sized>(h: &mut H, upgrade: u32) -> i32 {
     if !can_change(h) {
         return ERROR_NOT_ALLOWED;
     }
@@ -1009,7 +1008,7 @@ pub fn buy_upgrade<H: CbHost + ?Sized>(h: &mut H, upgrade: u32) -> c_long {
 
 /// `CivBuilderReturnUpgrade`: the selected bought upgrade sold back, unless the civilization owned it before the
 /// edit.
-pub fn return_upgrade<H: CbHost + ?Sized>(h: &mut H) -> c_long {
+pub fn return_upgrade<H: CbHost + ?Sized>(h: &mut H) -> i32 {
     if !can_change(h) {
         return ERROR_FAILED;
     }
@@ -1027,12 +1026,12 @@ pub fn return_upgrade<H: CbHost + ?Sized>(h: &mut H) -> c_long {
 }
 
 /// `CivBuilderAskDelete`: whether to delete the dialog's selected file.
-pub fn ask_delete<H: CbHost + ?Sized>(h: &mut H, form: usize) -> c_long {
+pub fn ask_delete<H: CbHost + ?Sized>(h: &mut H, form: usize) -> i32 {
     let (r, text) = h.string(IDS_ARE_YOU_SURE_YOU_WANT_TO_DELETE);
     if r == 0 {
         h.op(EE_SCREENS_CBW_QUESTION, form, EE_SCREENS_CBW_ANSWER_DELETE, 0, 0, &text, &mut EeScreensCbOut::default());
     }
-    r as c_long
+    r as i32
 }
 
 /// `CivBuilderDeleteSelected`: the file selected in the load or save dialog `form` deleted; a failure shown.
@@ -1052,12 +1051,12 @@ pub fn delete_selected<H: CbHost + ?Sized>(h: &mut H, form: usize) {
 }
 
 /// `CivBuilderAskAccept`: the warning that not every point was spent, asking before the builder closes.
-pub fn ask_accept<H: CbHost + ?Sized>(h: &mut H, form: usize) -> c_long {
+pub fn ask_accept<H: CbHost + ?Sized>(h: &mut H, form: usize) -> i32 {
     let (r, text) = h.string(IDS_YOU_HAVE_NOT_SPENT_ALL);
     if r == 0 {
         h.op(EE_SCREENS_CBW_QUESTION, form, EE_SCREENS_CBW_ANSWER_ACCEPT, 0, 0, &text, &mut EeScreensCbOut::default());
     }
-    r as c_long
+    r as i32
 }
 
 /// `CivBuilderAcceptChanges`: the builder closed, a changed civilization applied (an unchanged one named from the

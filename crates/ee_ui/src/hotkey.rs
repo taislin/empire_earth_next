@@ -5,14 +5,14 @@
 //! edits too); the decisions are here, the keys' and events' virtuals are host calls. Key names are game text, read
 //! as C strings of UTF-8 bytes (decision D6).
 
-use core::ffi::{c_long, c_ulong, c_void};
+use core::ffi::c_void;
 
 /// A C++ `UIHotKey*`, opaque.
 pub type HotKey = *mut c_void;
 
 /// `CalculateKeyCount`: the key (when set) and each modifier that is set.
-pub fn key_count(has_key: bool, modifiers: [bool; 3]) -> c_ulong {
-    let mut n: c_ulong = has_key as c_ulong;
+pub fn key_count(has_key: bool, modifiers: [bool; 3]) -> u32 {
+    let mut n: u32 = has_key as u32;
     for m in modifiers {
         if m {
             n += 1;
@@ -22,7 +22,7 @@ pub fn key_count(has_key: bool, modifiers: [bool; 3]) -> c_ulong {
 }
 
 /// `UIHotKeySorter`: whether `left` goes before `right` (always-fire keys last, then fewer keys first).
-pub fn before(left_always: bool, left_keys: c_ulong, right_always: bool, right_keys: c_ulong) -> bool {
+pub fn before(left_always: bool, left_keys: u32, right_always: bool, right_keys: u32) -> bool {
     if left_always && !right_always {
         return false;
     }
@@ -33,7 +33,7 @@ pub fn before(left_always: bool, left_keys: c_ulong, right_always: bool, right_k
 }
 
 /// `UString::Find(" key", 0)` then `GetSubstring(0, ..)`: the name up to its first " key" (all of it without one).
-pub fn without_key_suffix(name: &[u8]) -> &[u8] {
+pub(crate) fn without_key_suffix(name: &[u8]) -> &[u8] {
     const SUFFIX: &[u8] = b" key";
     match name.windows(SUFFIX.len()).position(|w| w == SUFFIX) {
         Some(at) => &name[..at],
@@ -42,13 +42,21 @@ pub fn without_key_suffix(name: &[u8]) -> &[u8] {
 }
 
 /// `GetHotKeyName`: "Ctrl + Shift + A" from the modifiers' and the key's names (each without " key").
-pub fn hot_key_name(modifiers: [Option<&[u8]>; 3], key: &[u8]) -> Vec<u8> {
+/// Returns an empty name when the key itself has no name (avoids emitting a broken "D + " label).
+pub(crate) fn hot_key_name(modifiers: [Option<&[u8]>; 3], key: &[u8]) -> Vec<u8> {
+    let key = without_key_suffix(key);
+    if key.is_empty() {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     for name in modifiers.into_iter().flatten() {
-        out.extend_from_slice(without_key_suffix(name));
-        out.extend_from_slice(b" + ");
+        let part = without_key_suffix(name);
+        if !part.is_empty() {
+            out.extend_from_slice(part);
+            out.extend_from_slice(b" + ");
+        }
     }
-    out.extend_from_slice(without_key_suffix(key));
+    out.extend_from_slice(key);
     out
 }
 
@@ -73,13 +81,13 @@ pub trait FireHost {
     /// `mEnabled`.
     fn enabled(&self) -> bool;
     /// Modifier `i`'s `GetValue()`, `None` when the slot is empty.
-    fn modifier_value(&mut self, i: usize) -> Option<c_long>;
+    fn modifier_value(&mut self, i: usize) -> Option<i32>;
     /// `gISKeyboard->GetModifierState()`.
-    fn keyboard_state(&mut self) -> c_ulong;
+    fn keyboard_state(&mut self) -> u32;
     /// `mModifierState`.
-    fn own_state(&self) -> c_ulong;
+    fn own_state(&self) -> u32;
     /// `ISKeyboard::ComputeModifierState(static_cast<ISKey*>(mKey)->GetIndex())`.
-    fn key_state(&mut self) -> c_ulong;
+    fn key_state(&mut self) -> u32;
     /// Whether the event is set.
     fn has_event(&self, e: HotKeyEvent) -> bool;
     /// The key's test for the event (`JustDoublePressed`, `JustPressed`, `GetValue() > 0`, `JustUnpressed`).
@@ -90,7 +98,7 @@ pub trait FireHost {
 
 /// `FireEvents`: when enabled and every set modifier is down, and the keyboard's modifier state is the hot key's (or
 /// the key's own, for a modifier used as the key), the first event whose test passes fires -> whether one did.
-pub fn fire_events(h: &mut impl FireHost) -> bool {
+pub(crate) fn fire_events(h: &mut impl FireHost) -> bool {
     if !h.enabled() {
         return false;
     }
@@ -130,20 +138,20 @@ pub trait KeyboardHost {
     fn tabbing(&self) -> bool;
     /// `UIForm::sTabKey->JustPressed()`, `UIForm::sShiftKey->GetValue()`.
     fn tab_just_pressed(&mut self) -> bool;
-    fn shift_value(&mut self) -> c_long;
+    fn shift_value(&mut self) -> i32;
     /// `ShiftTab()`, `Tab()`.
     fn shift_tab(&mut self);
     fn tab(&mut self);
     /// `mKeyboardCaptured->UpdateKeyboard()`, `mControls[mTabStop]->UpdateKeyboard()`.
-    fn captured_update(&mut self) -> c_long;
-    fn tab_stop_update(&mut self) -> c_long;
+    fn captured_update(&mut self) -> i32;
+    fn tab_stop_update(&mut self) -> i32;
 }
 
 /// `UIForm::UpdateKeyboard`: unless an IME control holds the keyboard, the hot keys fire, the highest group first
 /// (a group is skipped once a group above it fired; after one key that is not always-fire fires, only always-fire
 /// keys are tried), then Tab and Shift+Tab move the tab stop; unhandled, the keyboard goes to the capturing control
 /// or, with tabbing, to the tab stop -> its result.
-pub fn update_keyboard(h: &mut impl KeyboardHost) -> c_long {
+pub fn update_keyboard(h: &mut impl KeyboardHost) -> i32 {
     let mut result = 0;
     let mut fired = false;
     let mut handled = false;
@@ -194,7 +202,6 @@ pub fn update_keyboard(h: &mut impl KeyboardHost) -> c_long {
 pub type Event = *mut c_void;
 
 /// The calls a hot key's event setters make on an event.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EventCall {
     /// `Uninitialize`.
@@ -234,7 +241,7 @@ pub fn set_event(h: &mut impl EventSlotHost, event: Event) {
 /// `kKeyNone`: a hot key record's empty modifier.
 pub const KEY_NONE: u32 = 0x7fff;
 /// `kErrorOK`.
-const ERROR_OK: c_long = 0;
+const ERROR_OK: i32 = 0;
 
 /// One hot key record of the UI database (`UIDbDataHotKeys`, 124 bytes on every target).
 #[repr(C)]
@@ -265,12 +272,12 @@ pub const KEY_SLOT: usize = 3;
 /// A hot key's keys (`SetModifier`, `CreateHotKeys`).
 pub trait KeysHost {
     /// `gISKeyboard->GetEntity(code, member)`, `member` a modifier slot or [`KEY_SLOT`]; its result.
-    fn get_entity(&mut self, key: HotKey, code: c_ulong, member: usize) -> c_long;
+    fn get_entity(&mut self, key: HotKey, code: u32, member: usize) -> i32;
     /// `ISKeyboard::ComputeModifierState(code)`.
-    fn modifier_state(&mut self, code: c_ulong) -> c_ulong;
+    fn modifier_state(&mut self, code: u32) -> u32;
     /// `mModifierState`.
-    fn state(&self, key: HotKey) -> c_ulong;
-    fn set_state(&mut self, key: HotKey, state: c_ulong);
+    fn state(&self, key: HotKey) -> u32;
+    fn set_state(&mut self, key: HotKey, state: u32);
     /// `mModifiers[slot] = NULL`.
     fn clear_modifier(&mut self, key: HotKey, slot: usize);
     /// `CalculateKeyCount`.
@@ -278,7 +285,7 @@ pub trait KeysHost {
 }
 
 /// `SetModifier(code, slot)`: the code's modifier state added, the slot's entity set, the keys counted again.
-pub fn set_modifier(h: &mut impl KeysHost, key: HotKey, code: c_ulong, slot: usize) {
+pub fn set_modifier(h: &mut impl KeysHost, key: HotKey, code: u32, slot: usize) {
     let s = h.state(key) | h.modifier_state(code);
     h.set_state(key, s);
     h.get_entity(key, code, slot);
@@ -288,8 +295,8 @@ pub fn set_modifier(h: &mut impl KeysHost, key: HotKey, code: c_ulong, slot: usi
 /// `CreateHotKeys`' file and table.
 pub trait CreateHost: KeysHost {
     fn open(&mut self);
-    fn read_count(&mut self, count: &mut c_ulong) -> c_long;
-    fn read_record(&mut self, record: &mut DbHotKey) -> c_long;
+    fn read_count(&mut self, count: &mut u32) -> i32;
+    fn read_record(&mut self, record: &mut DbHotKey) -> i32;
     /// `new UIHotKey`.
     fn create(&mut self) -> HotKey;
     /// `sHotKey.push_back(key)` (NULL for an unused record).
@@ -301,13 +308,13 @@ pub trait CreateHost: KeysHost {
 /// modifiers' entities and states, then its key's), NULL for the others. A record whose read fails keeps the
 /// previous record's bytes (zeros before the first). The result is the count's read when it fails, else the last
 /// record's read or key lookup, as the C++ left it.
-pub fn create(h: &mut impl CreateHost) -> c_long {
+pub fn create(h: &mut impl CreateHost) -> i32 {
     h.open();
-    let mut count: c_ulong = 0;
+    let mut count: u32 = 0;
     let mut result = h.read_count(&mut count);
     if result == ERROR_OK {
         let mut record = DbHotKey::zeroed();
-        let mut i: c_ulong = 0;
+        let mut i: u32 = 0;
         while i < count {
             result = h.read_record(&mut record);
             let key = if record.id >= 0 {
@@ -315,14 +322,14 @@ pub fn create(h: &mut impl CreateHost) -> c_long {
                 for m in 0..3 {
                     let code = record.modifiers[m];
                     if code != KEY_NONE {
-                        h.get_entity(k, code as c_ulong, m);
-                        let s = h.state(k) | h.modifier_state(code as c_ulong);
+                        h.get_entity(k, code, m);
+                        let s = h.state(k) | h.modifier_state(code);
                         h.set_state(k, s);
                     } else {
                         h.clear_modifier(k, m);
                     }
                 }
-                result = h.get_entity(k, record.key as c_ulong, KEY_SLOT);
+                result = h.get_entity(k, record.key, KEY_SLOT);
                 h.count_keys(k);
                 k
             } else {

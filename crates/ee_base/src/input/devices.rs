@@ -11,19 +11,18 @@
 
 use super::{Device, EeInputMouseState, EeInputRecord, INPUT_NOT_ACQUIRED, INPUT_OK, INPUT_OVERFLOW};
 use std::ffi::{CStr, CString};
-use std::os::raw::{c_long, c_ulong};
 
 include!("keytable.rs");
 
 /// The engine's error codes the devices return (`kErrorOK`, `kErrorBeyondEnd`).
-pub(crate) const ERROR_OK: c_long = 0;
-pub(crate) const ERROR_BEYOND_END: c_long = 0xa;
+pub(crate) const ERROR_OK: i32 = 0;
+pub(crate) const ERROR_BEYOND_END: i32 = 0xa;
 
 /// The either-side keys: (index, left key, right key) for Control, Shift and Alt.
 pub(crate) const EXTENDED: [(usize, usize, usize); 3] = [(0xe0, 0x1d, 0x9d), (0xe1, 0x2a, 0x36), (0xe2, 0x38, 0xb8)];
 
 /// The modifier bit of a scan code (1 Shift, 2 Control, 4 Alt; the either-side keys count too).
-pub fn modifier_state(key: c_ulong) -> c_ulong {
+pub fn modifier_state(key: u32) -> u32 {
     let mut state = 0;
     if key == 0x2a || key == 0x36 || key == 0xe1 {
         state = 1;
@@ -38,7 +37,7 @@ pub fn modifier_state(key: c_ulong) -> c_ulong {
 }
 
 /// Presses since the last refresh from a transition count and its previous value.
-fn pressed_amount(current: u8, last: u8) -> c_ulong {
+fn pressed_amount(current: u8, last: u8) -> u32 {
     let changes = current.wrapping_sub(last);
     let n = if changes & 1 == 0 {
         changes / 2
@@ -47,11 +46,11 @@ fn pressed_amount(current: u8, last: u8) -> c_ulong {
     } else {
         (changes - 1) / 2
     };
-    n as c_ulong
+    n as u32
 }
 
 /// Releases since the last refresh.
-fn unpressed_amount(current: u8, last: u8) -> c_ulong {
+fn unpressed_amount(current: u8, last: u8) -> u32 {
     let changes = current.wrapping_sub(last);
     let n = if changes & 1 == 0 {
         changes / 2
@@ -60,11 +59,11 @@ fn unpressed_amount(current: u8, last: u8) -> c_ulong {
     } else {
         (changes - 1) / 2
     };
-    n as c_ulong
+    n as u32
 }
 
 /// A press within `window` ms of the previous one is a double press (and starts no new pair).
-fn check_double(pressed: bool, time: c_ulong, window: c_ulong, last_press: &mut c_ulong, double: &mut bool) {
+fn check_double(pressed: bool, time: u32, window: u32, last_press: &mut u32, double: &mut bool) {
     if pressed {
         if time.wrapping_sub(*last_press) < window {
             *last_press = 0;
@@ -78,7 +77,7 @@ fn check_double(pressed: bool, time: c_ulong, window: c_ulong, last_press: &mut 
     }
 }
 
-fn get_data(dev: Option<&Device>, out: Option<&mut [EeInputRecord]>, count: c_ulong) -> (i32, c_ulong) {
+fn get_data(dev: Option<&Device>, out: Option<&mut [EeInputRecord]>, count: u32) -> (i32, u32) {
     match dev {
         Some(d) => d.get_data(out, count),
         None => (INPUT_NOT_ACQUIRED, 0),
@@ -99,20 +98,20 @@ pub struct Keyboard {
     names: Vec<Option<CString>>,
     pub(crate) status: [u8; 256],
     pub(crate) last: [u8; 256],
-    pub(crate) modifiers: c_ulong,
-    pub(crate) keys_down: c_long,
-    pub(crate) last_keys_down: c_long,
+    pub(crate) modifiers: u32,
+    pub(crate) keys_down: i32,
+    pub(crate) last_keys_down: i32,
     /// Events were read on the last refresh (the original's name: set on any read, not only an overflow).
     pub(crate) overflowed: bool,
     suspended: bool,
-    pub(crate) press_time: [c_ulong; 256],
+    pub(crate) press_time: [u32; 256],
     pub(crate) double: [bool; 256],
 }
 
 impl Keyboard {
     /// The constructor: the keys named by `names` (in `KEY_CODES`' order; `None`: the English table), resumed (the
     /// state read), then the either-side keys "<left> and <right>"; left suspended.
-    pub fn new(names: Option<&[CString]>, dev: Option<&Device>, time: c_ulong, window: c_ulong) -> Keyboard {
+    pub fn new(names: Option<&[CString]>, dev: Option<&Device>, time: u32, window: u32) -> Keyboard {
         let mut k = Keyboard {
             names: vec![None; 256],
             status: [0; 256],
@@ -159,7 +158,7 @@ impl Keyboard {
     }
 
     /// `GetEntity`: (result, whether an entity is there).
-    pub fn entity(&self, index: c_ulong) -> (c_long, bool) {
+    pub fn entity(&self, index: u32) -> (i32, bool) {
         if index <= 255 {
             (ERROR_OK, self.kind(index as usize) != KeyKind::None)
         } else {
@@ -167,7 +166,7 @@ impl Keyboard {
         }
     }
 
-    pub fn modifiers(&self) -> c_ulong {
+    pub fn modifiers(&self) -> u32 {
         self.modifiers
     }
 
@@ -179,7 +178,7 @@ impl Keyboard {
         self.suspended
     }
 
-    fn check_double_press(&mut self, index: usize, time: c_ulong, window: c_ulong) {
+    fn check_double_press(&mut self, index: usize, time: u32, window: u32) {
         if self.kind(index) == KeyKind::Key {
             let pressed = self.pressed_amount(index) > 0;
             check_double(pressed, time, window.wrapping_add(200), &mut self.press_time[index], &mut self.double[index]);
@@ -187,7 +186,7 @@ impl Keyboard {
     }
 
     /// `Refresh`: the buffered key events since the last call.
-    pub fn refresh(&mut self, dev: Option<&Device>, time: c_ulong, window: c_ulong) {
+    pub fn refresh(&mut self, dev: Option<&Device>, time: u32, window: u32) {
         self.last_keys_down = self.keys_down;
         self.last = self.status;
         if self.overflowed {
@@ -239,7 +238,7 @@ impl Keyboard {
     }
 
     /// Rereads the whole state (the buffered events discarded, the modifiers reset).
-    fn recompute(&mut self, dev: Option<&Device>, time: c_ulong, window: c_ulong) {
+    fn recompute(&mut self, dev: Option<&Device>, time: u32, window: u32) {
         let mut state = [0u8; 256];
         self.status = [0; 256];
         self.last = [0; 256];
@@ -248,14 +247,14 @@ impl Keyboard {
         if d.get_key_state(&mut state) != INPUT_OK {
             return;
         }
-        d.get_data(None, c_ulong::MAX);
+        d.get_data(None, u32::MAX);
         self.keys_down = 0;
         for (i, &s) in state.iter().enumerate() {
             if s & 0x80 == 0x80 {
                 self.status[i] = 1;
                 self.keys_down = self.keys_down.wrapping_add(1);
                 if i < 0xdd {
-                    self.modifiers |= modifier_state(i as c_ulong);
+                    self.modifiers |= modifier_state(i as u32);
                 }
             } else {
                 self.status[i] = 0;
@@ -265,7 +264,7 @@ impl Keyboard {
         }
     }
 
-    pub fn resume(&mut self, dev: Option<&Device>, time: c_ulong, window: c_ulong) {
+    pub fn resume(&mut self, dev: Option<&Device>, time: u32, window: u32) {
         if let Some(d) = dev {
             d.acquire();
         }
@@ -282,15 +281,15 @@ impl Keyboard {
 
     // ---- the entities, by index (an absent one reads as released)
 
-    pub fn value(&self, index: usize) -> c_long {
+    pub fn value(&self, index: usize) -> i32 {
         match self.kind(index) {
-            KeyKind::Key => (self.status[index] & 1) as c_long,
+            KeyKind::Key => (self.status[index] & 1) as i32,
             KeyKind::Extended(l, r) => self.value(l) | self.value(r),
             KeyKind::None => 0,
         }
     }
 
-    pub fn normalized_value(&self, index: usize) -> c_long {
+    pub fn normalized_value(&self, index: usize) -> i32 {
         match self.kind(index) {
             KeyKind::Extended(l, r) => self.normalized_value(l) | self.normalized_value(r),
             _ => {
@@ -303,18 +302,18 @@ impl Keyboard {
         }
     }
 
-    pub fn pressed_amount(&self, index: usize) -> c_ulong {
+    pub fn pressed_amount(&self, index: usize) -> u32 {
         match self.kind(index) {
             KeyKind::Key => pressed_amount(self.status[index], self.last[index]),
-            KeyKind::Extended(..) => self.just_pressed(index) as c_ulong,
+            KeyKind::Extended(..) => self.just_pressed(index) as u32,
             KeyKind::None => 0,
         }
     }
 
-    pub fn unpressed_amount(&self, index: usize) -> c_ulong {
+    pub fn unpressed_amount(&self, index: usize) -> u32 {
         match self.kind(index) {
             KeyKind::Key => unpressed_amount(self.status[index], self.last[index]),
-            KeyKind::Extended(..) => self.just_unpressed(index) as c_ulong,
+            KeyKind::Extended(..) => self.just_unpressed(index) as u32,
             KeyKind::None => 0,
         }
     }
@@ -345,7 +344,7 @@ pub(crate) const MOUSE_ENTITY_COUNT: usize = 7;
 const MOUSE_NAMES: [&CStr; MOUSE_ENTITY_COUNT] =
     [c"X Axis", c"Y Axis", c"Z Axis", c"Left button", c"Right button", c"Middle button", c"Other button"];
 /// The axes' granularity (DirectInput's: 1 for X and Y, `WHEEL_DELTA` for the wheel).
-const AXIS_GRANULARITY: [c_long; 3] = [1, 1, 120];
+const AXIS_GRANULARITY: [i32; 3] = [1, 1, 120];
 
 /// The system mouse (`ISMouse`).
 pub struct Mouse {
@@ -356,7 +355,7 @@ pub struct Mouse {
     pub(crate) overflowed: bool,
     use_buffered: bool,
     suspended: bool,
-    pub(crate) press_time: [c_ulong; 4],
+    pub(crate) press_time: [u32; 4],
     pub(crate) double: [bool; 4],
 }
 
@@ -387,8 +386,8 @@ impl Mouse {
     }
 
     /// `GetEntity`: (result, whether an entity is there).
-    pub fn entity(index: c_ulong) -> (c_long, bool) {
-        if index < MOUSE_ENTITY_COUNT as c_ulong {
+    pub fn entity(index: u32) -> (i32, bool) {
+        if index < MOUSE_ENTITY_COUNT as u32 {
             (ERROR_OK, true)
         } else {
             (ERROR_BEYOND_END, false)
@@ -421,7 +420,7 @@ impl Mouse {
         if d.get_mouse_state(&mut self.state) != INPUT_OK {
             return;
         }
-        d.get_data(None, c_ulong::MAX);
+        d.get_data(None, u32::MAX);
         for i in 0..4 {
             self.buttons[i] = (self.state.rgbButtons[i] & 0x80 == 0x80) as u8;
         }
@@ -435,7 +434,7 @@ impl Mouse {
     }
 
     /// `Refresh`: the motion since the last call, the wheel and the buttons' presses and releases from the buffer.
-    pub fn refresh(&mut self, dev: Option<&Device>, time: c_ulong, window: c_ulong) {
+    pub fn refresh(&mut self, dev: Option<&Device>, time: u32, window: u32) {
         self.last_state = self.state;
         self.last_buttons = self.buttons;
         let mut data = [EeInputRecord::default(); 256];
@@ -465,7 +464,7 @@ impl Mouse {
                                 self.buttons[b] = self.buttons[b].wrapping_add(1);
                             }
                         }
-                        8 => self.state.lZ = self.state.lZ.wrapping_add(value as c_long),
+                        8 => self.state.lZ = self.state.lZ.wrapping_add(value as i32),
                         _ => {}
                     }
                 }
@@ -512,17 +511,17 @@ impl Mouse {
 
     // ---- the entities, by index 0..6
 
-    pub fn value(&self, index: usize) -> c_long {
+    pub fn value(&self, index: usize) -> i32 {
         match index {
             0 => self.state.lX,
             1 => self.state.lY,
             2 => self.state.lZ,
-            3..=6 => (self.buttons[index - 3] & 1) as c_long,
+            3..=6 => (self.buttons[index - 3] & 1) as i32,
             _ => 0,
         }
     }
 
-    pub fn normalized_value(&self, index: usize) -> c_long {
+    pub fn normalized_value(&self, index: usize) -> i32 {
         match index {
             0..=2 => self.value(index) / AXIS_GRANULARITY[index],
             _ => {
@@ -535,14 +534,14 @@ impl Mouse {
         }
     }
 
-    pub fn pressed_amount(&self, index: usize) -> c_ulong {
+    pub fn pressed_amount(&self, index: usize) -> u32 {
         match index {
             3..=6 => pressed_amount(self.buttons[index - 3], self.last_buttons[index - 3]),
             _ => 0,
         }
     }
 
-    pub fn unpressed_amount(&self, index: usize) -> c_ulong {
+    pub fn unpressed_amount(&self, index: usize) -> u32 {
         match index {
             3..=6 => unpressed_amount(self.buttons[index - 3], self.last_buttons[index - 3]),
             _ => 0,

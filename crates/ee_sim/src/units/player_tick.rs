@@ -22,7 +22,6 @@
 #![allow(clippy::unnecessary_cast)]
 
 use std::ops::Bound::{Excluded, Unbounded};
-use std::os::raw::c_ulong;
 
 use crate::units::player::EeUnitsPlayerFields;
 
@@ -141,6 +140,14 @@ pub const EE_UNITS_PLAYER_HEAL_INTERVAL: f32 = 10000.0;
 /// The player's C++ side for its tick: one call per operation.
 pub trait PlayerTickHost {
     fn call(&mut self, op: i32, index: u32, io: &mut EeUnitsPlayerSaveIo) -> i32;
+    fn heal_timer(&self) -> f32;
+    fn set_heal_timer(&mut self, value: f32);
+    fn instant_build(&self) -> bool;
+    fn heals_units(&self) -> bool;
+    fn queued_next(&self, after: Option<u32>) -> Option<(u32, f32)>;
+    fn queued_set_timer(&mut self, key: u32, timer: f32) -> Option<u32>;
+    fn queued_finish(&mut self, key: u32, pop: bool);
+    fn queued_remove(&mut self, key: u32);
 
     fn op(&mut self, op: i32, index: u32) -> i32 {
         self.call(op, index, &mut EeUnitsPlayerSaveIo::default())
@@ -167,20 +174,6 @@ pub fn heal_amount(amount: i32, epoch: i32, step: i32, factor: f32) -> i32 {
     amount.wrapping_add(truncate(product))
 }
 
-/// The record's `mHealTimer` behind its raw pointer.
-struct HealTimer(*mut EeUnitsPlayerSaved);
-
-impl HealTimer {
-    fn get(&self) -> f32 {
-        // SAFETY: update_player's contract; a field read, no reference kept
-        unsafe { (*self.0).mHealTimer }
-    }
-    fn set(&self, value: f32) {
-        // SAFETY: as get
-        unsafe { (*self.0).mHealTimer = value }
-    }
-}
-
 /// The herds from the last: each one due and active updated at the game time, each one in state 0xb ended.
 fn tick_herds<H: PlayerTickHost + ?Sized>(h: &mut H) {
     let mut herd = h.op(EE_UNITS_PLAYER_TICK_HERD_COUNT, 0).wrapping_sub(1);
@@ -202,70 +195,43 @@ fn tick_herds<H: PlayerTickHost + ?Sized>(h: &mut H) {
 /// at 1 with instant build) and when it runs out the list's first improvement is applied (dropped, the timer 0);
 /// then an entry whose queue `AdvanceImprovement` finds empty is erased. The walk goes on to the next key after each
 /// host call, so the C++ (`ApplyImprovement`, the virtual `AdvanceImprovement`: player.rs) may use the queue.
-///
-/// # Safety
-/// `fields` is the player's record with its queue for the call.
-unsafe fn tick_queued<H: PlayerTickHost + ?Sized>(h: &mut H, fields: *mut EeUnitsPlayerFields) {
-    // SAFETY: the caller's contract; each access takes the queue again (no reference across a host call)
-    let queued = unsafe { (*fields).mQueued };
-    let mut cursor: Option<c_ulong> = None;
-    loop {
-        // SAFETY: as above
-        let next = unsafe {
-            let q = &*queued;
-            match cursor {
-                None => q.map.iter().next(),
-                Some(k) => q.map.range((Excluded(k), Unbounded)).next(),
-            }
-            .map(|(k, e)| (*k, e.0))
-        };
-        let Some((key, timer)) = next else { break };
+fn tick_queued<H: PlayerTickHost + ?Sized>(h: &mut H) {
+    let mut cursor: Option<u32> = None;
+    while let Some((key, timer)) = h.queued_next(cursor) {
         cursor = Some(key);
         if timer != 0.0 {
             let mut timer = timer - h.query(EE_UNITS_PLAYER_TICK_TICK_TIME, 0).f;
-            // SAFETY: as above
-            if unsafe { (*fields).mInstantBuild } && timer > 1.0 {
+            if h.instant_build() && timer > 1.0 {
                 timer = 1.0;
             }
-            // SAFETY: as above
-            let front = unsafe {
-                (*queued).entry(key).0 = timer;
-                (*queued).entry(key).1.first().copied()
-            };
+            let front = h.queued_set_timer(key, timer);
             if timer > 0.0 {
                 continue;
             }
             if let Some(front) = front {
                 let mut io = EeUnitsPlayerSaveIo { i: key as i64, ..Default::default() };
-                h.call(EE_UNITS_PLAYER_TICK_QUEUED_APPLY, front as u32, &mut io);
+                h.call(EE_UNITS_PLAYER_TICK_QUEUED_APPLY, front, &mut io);
             }
-            // SAFETY: as above
-            if let Some(e) = unsafe { (*queued).map.get_mut(&key) } {
-                if front.is_some() && !e.1.is_empty() {
-                    e.1.remove(0);
-                }
-                e.0 = 0.0;
-            }
+            h.queued_finish(key, front.is_some());
         }
         let mut io = EeUnitsPlayerSaveIo { i: key as i64, ..Default::default() };
         if h.call(EE_UNITS_PLAYER_TICK_QUEUED_ADVANCE, 0, &mut io) != 0 {
-            // SAFETY: as above
-            unsafe { (*queued).map.remove(&key) };
+            h.queued_remove(key);
         }
     }
 }
 
 /// The wonders' healing: when the heal timer runs out, every living unit of a healed type gains the heal amount up
 /// to its maximum, and the timer restarts.
-fn tick_heal<H: PlayerTickHost + ?Sized>(h: &mut H, timer: &HealTimer, heals: bool) {
+fn tick_heal<H: PlayerTickHost + ?Sized>(h: &mut H) {
     let mut ticks = h.query(EE_UNITS_PLAYER_TICK_TICK_MS, 0).i as i32;
     if ticks <= 0 {
         ticks = 0;
     }
-    if !heals {
+    if !h.heals_units() {
         return;
     }
-    let mut time = timer.get() - ticks as f32;
+    let mut time = h.heal_timer() - ticks as f32;
     if time <= 0.0 {
         let amount = h.query(EE_UNITS_PLAYER_TICK_HEAL_VALUE, 0).i as i32;
         let epoch = h.query(EE_UNITS_PLAYER_TICK_HEAL_VALUE, 1).i as i32;
@@ -296,27 +262,16 @@ fn tick_heal<H: PlayerTickHost + ?Sized>(h: &mut H, timer: &HealTimer, heals: bo
         }
         time = EE_UNITS_PLAYER_HEAL_INTERVAL;
     }
-    timer.set(time);
+    h.set_heal_timer(time);
 }
 
-/// `UpdatePlayer` over the host and the player's records.
-///
-/// # Safety
-/// `rec` and `fields` point to the player's records (with its queue) for the whole call, written meanwhile only by
-/// the C++ the host runs.
-pub unsafe fn update_player<H: PlayerTickHost + ?Sized>(
-    h: &mut H,
-    rec: *mut EeUnitsPlayerSaved,
-    fields: *mut EeUnitsPlayerFields,
-) {
+/// `UpdatePlayer` over the host.
+pub fn update_player<H: PlayerTickHost + ?Sized>(h: &mut H) {
     h.op(EE_UNITS_PLAYER_TICK_VALIDATE, 0);
     tick_herds(h);
     h.op(EE_UNITS_PLAYER_TICK_AIR_AND_EVENTS, 0);
-    // SAFETY: the caller's contract
-    unsafe { tick_queued(h, fields) };
-    // SAFETY: as above (a field read)
-    let heals = unsafe { (*fields).mHealsUnits };
-    tick_heal(h, &HealTimer(rec), heals);
+    tick_queued(h);
+    tick_heal(h);
 }
 
 /// `Reset`'s fields of the record: part 0 those set before the events' clear (`player_id` makes `mEnemies`: every
@@ -332,7 +287,7 @@ pub fn reset(r: &mut EeUnitsPlayerSaved, player_id: u32, part: u32) {
     // and 1 (never written) holding the memory the player was made in, which `EEPlayer::GetChecksum` sums
     r.mResourceCaps = [0; 7];
     for (player, enemy) in r.mEnemies.iter_mut().enumerate() {
-        *enemy = c_ulong::from(player_id != player as u32);
+        *enemy = u32::from(player_id != player as u32);
     }
     r.mHighGroundBonus = 0.0;
     r.mPopulationCount = 0;
@@ -361,31 +316,88 @@ struct FnHost {
     player: u64,
 }
 
+impl FnHost {
+    fn with_queued<R>(&self, f: impl FnOnce(&mut crate::units::player::EeUnitsQueued) -> R) -> Option<R> {
+        crate::units::rec::with_player_mut(self.player, |p| f(&mut p.fields.mQueued))
+    }
+}
+
 impl PlayerTickHost for FnHost {
+    fn heal_timer(&self) -> f32 {
+        crate::units::rec::with_player_ref(self.player, |p| p.saved.mHealTimer).unwrap_or(0.0)
+    }
+    fn set_heal_timer(&mut self, value: f32) {
+        crate::units::rec::with_player_mut(self.player, |p| p.saved.mHealTimer = value);
+    }
+    fn instant_build(&self) -> bool {
+        crate::units::rec::with_player_ref(self.player, |p| p.fields.mInstantBuild).unwrap_or(false)
+    }
+    fn heals_units(&self) -> bool {
+        crate::units::rec::with_player_ref(self.player, |p| p.fields.mHealsUnits).unwrap_or(false)
+    }
+    fn queued_next(&self, after: Option<u32>) -> Option<(u32, f32)> {
+        self.with_queued(|q| {
+            match after {
+                None => q.map.iter().next(),
+                Some(k) => q.map.range((Excluded(k), Unbounded)).next(),
+            }
+            .map(|(k, e)| (*k, e.0))
+        })
+        .flatten()
+    }
+    fn queued_set_timer(&mut self, key: u32, timer: f32) -> Option<u32> {
+        self.with_queued(|q| {
+            q.entry(key).0 = timer;
+            q.entry(key).1.first().copied()
+        })
+        .flatten()
+    }
+    fn queued_finish(&mut self, key: u32, pop: bool) {
+        self.with_queued(|q| {
+            if let Some(e) = q.map.get_mut(&key) {
+                if pop && !e.1.is_empty() {
+                    e.1.remove(0);
+                }
+                e.0 = 0.0;
+            }
+        });
+    }
+    fn queued_remove(&mut self, key: u32) {
+        self.with_queued(|q| {
+            q.map.remove(&key);
+        });
+    }
     fn call(&mut self, op: i32, index: u32, io: &mut EeUnitsPlayerSaveIo) -> i32 {
         if op == EE_UNITS_PLAYER_TICK_UNIT_HIT_POINTS {
-            // the unit's `mHitPoints` (index 0) or its stats' `mMaxHitPoints`, through the world views (lane P);
-            // SAFETY: the C++ hands the player's live unit, and holds the world while the tick runs
-            let t = unsafe { crate::world::WorldRead::begin() };
-            // SAFETY: as above
-            if let Some(u) = unsafe { crate::world::UnitView::of(&t, io.i as u64) } {
-                let v = if index == 0 { u.hit_points() } else { u.stats().map_or(0, |s| s.max_hit_points()) };
+            // the unit's `mHitPoints` (index 0) or its stats' `mMaxHitPoints`, through the world views (lane P)
+            let hit = crate::units::rec::with_read(|t| {
+                crate::units::rec::unit_view(t, io.i as u64).map(|u| {
+                    if index == 0 {
+                        u.hit_points()
+                    } else {
+                        u.stats().map_or(0, |s| s.max_hit_points())
+                    }
+                })
+            });
+            if let Some(v) = hit {
                 return v as i32;
             }
         }
         #[cfg(not(test))]
         {
             use crate::units::player_lists::{player_op, ListOp, EE_UNITS_LISTS_HERDS};
-            use crate::units::player_rest::{game::ee_units_player_rest, EE_UNITS_PLAYER_REST_KILL_HERD_UNITS};
+            use crate::units::player_rest::EE_UNITS_PLAYER_REST_KILL_HERD_UNITS;
             match op {
                 EE_UNITS_PLAYER_TICK_HERD_COUNT => {
                     return player_op(self.player, EE_UNITS_LISTS_HERDS, ListOp::Len) as i32
                 }
                 EE_UNITS_PLAYER_TICK_HERD_KILL => {
                     let herd = player_op(self.player, EE_UNITS_LISTS_HERDS, ListOp::At(index as usize));
-                    let player = self.player as usize as *mut std::ffi::c_void;
-                    // SAFETY: the live player and its herd
-                    unsafe { ee_units_player_rest(player, EE_UNITS_PLAYER_REST_KILL_HERD_UNITS, herd, 0, 0) };
+                    crate::units::player_rest::game::run_rest(
+                        self.player,
+                        EE_UNITS_PLAYER_REST_KILL_HERD_UNITS,
+                        (herd, 0, 0),
+                    );
                     return 0;
                 }
                 _ => {}
@@ -398,7 +410,7 @@ impl PlayerTickHost for FnHost {
         let mut call = |op: i32, index: u32, io: &mut EeUnitsPlayerSaveIo| {
             #[cfg(not(test))]
             // SAFETY: the C++ hands the live player, and holds the world while the tick runs
-            if let Some(r) = unsafe { crate::units::player_native::tick(op, player, index, io) } {
+            if let Some(r) = crate::units::player_native::tick(op, player, index, io) {
                 return r;
             }
             0
@@ -415,20 +427,10 @@ impl PlayerTickHost for FnHost {
 ///
 /// # Safety
 /// `rec` is the player's record (as [`update_player`]), `fields` the same player's.
-pub unsafe fn ee_units_player_update(rec: *mut EeUnitsPlayerSaved, fields: *mut EeUnitsPlayerFields) {
+pub fn ee_units_player_update(_rec: *mut EeUnitsPlayerSaved, fields: *mut EeUnitsPlayerFields) {
     let at = std::mem::offset_of!(crate::world::player_fields::EePlayerHead, fields);
     let player = (fields as usize).wrapping_sub(at) as u64;
-    // SAFETY: the caller's contract
-    unsafe { update_player(&mut FnHost { player }, rec, fields) };
-}
-
-/// `EEPlayer::Reset`'s fields of the record (see [`reset`]).
-///
-/// # Safety
-/// `rec` points to the record.
-pub unsafe fn ee_units_player_reset(rec: *mut EeUnitsPlayerSaved, player_id: u32, part: u32) {
-    // SAFETY: the caller's contract
-    unsafe { reset(&mut *rec, player_id, part) };
+    update_player(&mut FnHost { player });
 }
 
 #[cfg(test)]

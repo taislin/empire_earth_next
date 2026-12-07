@@ -43,7 +43,7 @@ pub trait LevelHost {
     /// `&gWorld.mMap->mTerrainMesh`
     fn map_mesh(&mut self) -> u64;
     /// a class object's record and its `IsLandBuilding()`; `gUnitClassTable[unit_type]`
-    fn class(&mut self, class: u64) -> *const EeUnitsUnitClassFields;
+    fn class(&mut self, class: u64) -> EeUnitsUnitClassFields;
     fn land_building(&mut self, class: u64) -> bool;
     fn class_of_type(&mut self, unit_type: u64) -> u64;
     /// a unit's tile, facing, class and player id
@@ -59,8 +59,7 @@ pub trait LevelHost {
 }
 
 fn class<H: LevelHost + ?Sized>(h: &mut H, class: u64) -> EeUnitsUnitClassFields {
-    // SAFETY: a live class's record (copied at once)
-    unsafe { *h.class(class) }
+    h.class(class)
 }
 
 /// `EEUnitClass::LevelGround(mesh, x, y, &z)`: a new building's height in `z` (left as it was for the classes
@@ -245,8 +244,8 @@ mod tests {
         fn map_mesh(&mut self) -> u64 {
             7
         }
-        fn class(&mut self, class: u64) -> *const EeUnitsUnitClassFields {
-            &self.classes[class as usize]
+        fn class(&mut self, class: u64) -> EeUnitsUnitClassFields {
+            self.classes[class as usize]
         }
         fn land_building(&mut self, _class: u64) -> bool {
             self.land

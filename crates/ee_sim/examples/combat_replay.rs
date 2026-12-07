@@ -4,16 +4,16 @@
 use ee_sim::combat::capture::{replay_all, Counts, TAGS};
 
 /// The unit store's bridges of the combat reads (ee_game's in the game): a replay has no store.
-extern "C" fn ee_combat_store_unit_of(_object: u64, _out: *mut ee_sim::combat::store::EeCombatStoredUnit) -> bool {
-    false
+fn ee_combat_store_unit_of(_object: u64) -> Option<ee_sim::combat::store::EeCombatStoredUnit> {
+    None
 }
 
-extern "C" fn ee_combat_store_player_of(_object: u64, _out: *mut ee_sim::combat::store::EeCombatStoredPlayer) -> bool {
-    false
+fn ee_combat_store_player_of(_object: u64) -> Option<ee_sim::combat::store::EeCombatStoredPlayer> {
+    None
 }
 
-extern "C" fn ee_combat_store_stats_of(_object: u64, _out: *mut ee_sim::combat::store::EeCombatStoredStats) -> bool {
-    false
+fn ee_combat_store_stats_of(_object: u64) -> Option<ee_sim::combat::store::EeCombatStoredStats> {
+    None
 }
 
 static STORE: ee_sim::combat::store::StoreHost = ee_sim::combat::store::StoreHost {

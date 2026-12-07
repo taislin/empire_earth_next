@@ -8,7 +8,6 @@
 //! the gate's own C++ memory surfaces did before (their digests are unchanged).
 #![allow(clippy::unnecessary_cast)] // c_ulong and c_long differ per target
 
-use core::ffi::{c_long, c_ulong};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use crate::dx7::api::*;
@@ -18,7 +17,7 @@ use crate::dx7::surfobj::{EeDx7ObjOp, EeDx7Surface};
 pub struct StoreMem {
     pub pixels: Vec<u8>,
     /// The locks made (the digest reads it).
-    pub lock_count: c_ulong,
+    pub lock_count: u32,
 }
 
 static ON: AtomicBool = AtomicBool::new(false);
@@ -35,7 +34,7 @@ pub fn on() -> bool {
     ON.load(Ordering::SeqCst)
 }
 
-const MIP_MAPPED_TEXTURE: c_ulong = 6; // kSurfaceMipMappedTexture
+const MIP_MAPPED_TEXTURE: u32 = 6; // kSurfaceMipMappedTexture
 
 /// Gives the new surface `p` its memory and, for a MIP-mapped texture, its next level (made through the host as the
 /// game makes a surface: `new GESurface(NULL, description, parent)`).
@@ -43,7 +42,7 @@ const MIP_MAPPED_TEXTURE: c_ulong = 6; // kSurfaceMipMappedTexture
 /// # Safety
 /// `p` was just made by [`EeDx7Surface::create`] for a live C++ surface.
 pub unsafe fn init(p: *mut EeDx7Surface) {
-    let level = NEXT_LEVEL.swap(0, Ordering::SeqCst) as c_long;
+    let level = NEXT_LEVEL.swap(0, Ordering::SeqCst) as i32;
     // SAFETY: the caller's contract (no reference is held across the host call)
     unsafe {
         let d = (*p).desc;
@@ -74,7 +73,7 @@ pub unsafe fn init(p: *mut EeDx7Surface) {
 ///
 /// # Safety
 /// `r` points at a `GERectangle`.
-unsafe fn pixel_rect(r: *const f32, shift: c_ulong) -> (i64, i64, i64, i64) {
+unsafe fn pixel_rect(r: *const f32, shift: u32) -> (i64, i64, i64, i64) {
     // SAFETY: the caller's contract
     let r = unsafe { crate::dx7::surfobj::ge_rect(r) };
     let s = shift as u32;

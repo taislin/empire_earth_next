@@ -10,8 +10,10 @@
 //! ScrollPaint) is called through the C++ object, so the subclasses' overrides run. `guiscroll` keeps the
 //! clamp, view and size arithmetic, as before.
 
-use crate::handles::{self, HandleTable, Handled, StateCell as RefCell};
+use crate::handles::StateCell as RefCell;
 use std::ffi::c_void;
+use std::ops::Deref;
+use std::sync::Arc;
 
 use crate::compmem as mem;
 use crate::compobj::comp;
@@ -91,11 +93,33 @@ pub struct EeWonScrollPane {
     st: RefCell<State>,
 }
 
-static PANE_TABLE: HandleTable<EeWonScrollPane> = HandleTable::new(7);
+/// Typed `Arc` handle to a live `EeWonScrollPane`.
+#[derive(Clone)]
+pub struct PaneRef(Arc<EeWonScrollPane>);
 
-impl Handled for EeWonScrollPane {
-    fn handle_table() -> &'static HandleTable<Self> {
-        &PANE_TABLE
+impl Deref for PaneRef {
+    type Target = EeWonScrollPane;
+    fn deref(&self) -> &EeWonScrollPane {
+        &self.0
+    }
+}
+
+impl PaneRef {
+    /// A new Rust ScrollArea for `component`, registered for `component`.
+    pub fn new(component: *mut c_void, host: EeWonGuiHostFn) -> Self {
+        let arc = Arc::new(EeWonScrollPane::new(component, host));
+        crate::registry::register_widget(component as usize, &arc, Some(crate::compkind::pane_layer));
+        Self(arc)
+    }
+
+    pub(crate) fn into_arc(self) -> Arc<EeWonScrollPane> {
+        self.0
+    }
+}
+
+impl Drop for EeWonScrollPane {
+    fn drop(&mut self) {
+        crate::registry::cleanup_dead::<EeWonScrollPane>(self.comp);
     }
 }
 
@@ -401,26 +425,6 @@ impl EeWonScrollPane {
         }
         0
     }
-}
-
-/// A new Rust ScrollArea for the C++ `component`, its calls out through `host`.
-pub fn ee_won_pane_new(component: *mut c_void, host: EeWonGuiHostFn) -> *mut EeWonScrollPane {
-    let made = handles::insert(EeWonScrollPane::new(component, host));
-    crate::registry::register(component, crate::registry::EeWonGuiKind::Pane, made as *const std::ffi::c_void);
-    made
-}
-
-/// Frees a Rust ScrollArea (`pane` came from `ee_won_pane_new`, or is NULL).
-pub fn ee_won_pane_free(pane: *mut EeWonScrollPane) {
-    if !pane.is_null() {
-        crate::registry::unregister(pane as *const std::ffi::c_void);
-        drop(handles::remove::<EeWonScrollPane>(pane as usize));
-    }
-}
-
-/// One of ScrollArea's methods (`EeWonPaneCall`).
-pub fn ee_won_pane_call(pane: *const EeWonScrollPane, call: EeWonPaneCall, a: isize, b: isize, c: isize) -> isize {
-    handles::lookup::<EeWonScrollPane>(pane as usize).map_or(0, |p| p.call(call, a, b, c))
 }
 
 #[cfg(test)]

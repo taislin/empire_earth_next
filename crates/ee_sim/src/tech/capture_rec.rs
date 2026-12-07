@@ -5,11 +5,10 @@
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong are 32 bits on Windows, 64 on LP64
 
 use std::cell::RefCell;
-use std::os::raw::{c_long, c_ulong};
 use std::sync::Mutex;
 
 use crate::app::capture;
-use crate::tech::civ::{self, EeTechCivEntry, EeTechCivPower, EeTechCivUpgrade};
+use crate::tech::civ::{self, CivRecord, EeTechCivEntry, EeTechCivPower, EeTechCivUpgrade};
 use crate::tech::nodes::{EeTechNodeDataFields, EeTechNodeFields, EeTechTreeFields};
 
 /// The bytes of a node's state ([`capture_node`])
@@ -50,7 +49,7 @@ pub(crate) fn node_bytes(
     node: &EeTechNodeFields,
     data: Option<&EeTechNodeDataFields>,
     tree: Option<&EeTechTreeFields>,
-    epoch_count: c_long,
+    epoch_count: i32,
 ) -> Bytes {
     let mut r = Bytes::default();
     r.i32(data.map_or(-1, |d| d.mID as i64)).i32(node.mEpoch as i64).i32(node.mObsoleteEpoch as i64);
@@ -91,7 +90,7 @@ pub(crate) fn node_bytes(
     r
 }
 
-pub(crate) fn tree_bytes(tree: &EeTechTreeFields, player_index: c_long) -> Bytes {
+pub(crate) fn tree_bytes(tree: &EeTechTreeFields, player_index: i32) -> Bytes {
     let mut r = Bytes::default();
     r.i32(player_index as i64)
         .i32(tree.mCurrentEpoch as i64)
@@ -106,14 +105,14 @@ pub fn capture_node(
     node: &EeTechNodeFields,
     data: Option<&EeTechNodeDataFields>,
     tree: Option<&EeTechTreeFields>,
-    epoch_count: c_long,
+    epoch_count: i32,
 ) -> Vec<u8> {
     node_bytes(node, data, tree, epoch_count).0
 }
 
 /// A tree's state ([`EE_TECH_CAPTURE_TREE_SIZE`] bytes): the player index, the current, start and end epoch, the
 /// epochs before wonders.
-pub fn capture_tree(tree: &EeTechTreeFields, player_index: c_long) -> Vec<u8> {
+pub fn capture_tree(tree: &EeTechTreeFields, player_index: i32) -> Vec<u8> {
     tree_bytes(tree, player_index).0
 }
 
@@ -121,14 +120,14 @@ pub fn capture_tree(tree: &EeTechTreeFields, player_index: c_long) -> Vec<u8> {
 /// (-1 without a tree), the resource, the unit class, the scale and the cost.
 #[allow(clippy::too_many_arguments)]
 pub fn ee_tech_capture_cost(
-    kind: c_long,
-    player_index: c_long,
-    id: c_long,
-    epoch: c_long,
-    resource: c_long,
-    unit_class: c_long,
+    kind: i32,
+    player_index: i32,
+    id: i32,
+    epoch: i32,
+    resource: i32,
+    unit_class: i32,
     scale: f32,
-    cost: c_long,
+    cost: i32,
 ) {
     let mut r = Bytes::default();
     r.i32(kind as i64).i32(player_index as i64).i32(id as i64).i32(epoch as i64);
@@ -137,14 +136,7 @@ pub fn ee_tech_capture_cost(
 }
 
 /// EVHP: one unit's hit points (0) or flight time (1) rescaled by an effect.
-pub fn ee_tech_capture_rescale(
-    what: c_long,
-    unit: c_ulong,
-    value: c_long,
-    old_maximum: c_ulong,
-    new_maximum: c_long,
-    amount: f32,
-) {
+pub fn ee_tech_capture_rescale(what: i32, unit: u32, value: i32, old_maximum: u32, new_maximum: i32, amount: f32) {
     let mut r = Bytes::default();
     r.i32(what as i64).u32(unit as u32).i32(value as i64).u32(old_maximum as u32).i32(new_maximum as i64).f32(amount);
     capture::commit(tag(b"EVHP"), &r.0);
@@ -153,13 +145,13 @@ pub fn ee_tech_capture_rescale(
 /// CALC: a calamity created (0 global, 1 location, 2 unit): class, caster, target, x, y, player, result.
 #[allow(clippy::too_many_arguments)]
 pub fn ee_tech_capture_calamity(
-    kind: c_long,
-    class: c_ulong,
-    caster: c_ulong,
-    target: c_ulong,
-    x: c_long,
-    y: c_long,
-    player: c_ulong,
+    kind: i32,
+    class: u32,
+    caster: u32,
+    target: u32,
+    x: i32,
+    y: i32,
+    player: u32,
     result: bool,
 ) {
     let mut r = Bytes::default();
@@ -179,7 +171,7 @@ thread_local! {
 
 /// TRTE: one step of ResearchToEpoch (0 unlock, 1 research all, 2 research self, 3 research kind 7, 4 show the
 /// name); a negative step clears the collection.
-pub fn ee_tech_capture_epoch_step(step: c_long, epoch: c_long) {
+pub fn ee_tech_capture_epoch_step(step: i32, epoch: i32) {
     if !capture::ee_app_capture_active() {
         return;
     }
@@ -194,7 +186,7 @@ pub fn ee_tech_capture_epoch_step(step: c_long, epoch: c_long) {
 
 /// TRTE's head (the epoch, the tree's epoch count, whether the player is the local one, the collected steps) into
 /// `TRTE` header bytes, clearing the collected epoch steps.
-pub fn research_to_epoch_bytes(epoch: c_long, epochs: c_long, local: bool) -> Vec<u8> {
+pub fn research_to_epoch_bytes(epoch: i32, epochs: i32, local: bool) -> Vec<u8> {
     let mut s = EPOCH_STEPS.lock().unwrap();
     let mut r = Bytes::default();
     r.i32(epoch as i64).i32(epochs as i64).u32(local as u32).u32((s.len() / 2) as u32);
@@ -209,13 +201,13 @@ pub fn research_to_epoch_bytes(epoch: c_long, epochs: c_long, local: bool) -> Ve
 /// its flight time, whether the effect applies and the value written.
 #[allow(clippy::too_many_arguments)]
 pub fn ee_tech_capture_unit_step(
-    id: c_ulong,
-    unit_type: c_long,
-    hit_points: c_long,
+    id: u32,
+    unit_type: i32,
+    hit_points: i32,
     flags: u32,
-    flight_time: c_long,
+    flight_time: i32,
     applies: bool,
-    value: c_long,
+    value: i32,
 ) {
     if !capture::ee_app_capture_active() {
         return;
@@ -231,7 +223,7 @@ pub fn ee_tech_capture_unit_step(
 
 /// EVUN's record of the walk whose units were collected (`inLoop`: 0 sight off, 1 sight on, 2 hit points, 3 pending
 /// hit points, 4 flight time, 5 pending flight time, 6 area effects, 7 conversion).
-pub fn ee_tech_capture_unit_walk(walk: c_long, effect: c_long, unit_type: c_long, a: c_long, b: c_long) {
+pub fn ee_tech_capture_unit_walk(walk: i32, effect: i32, unit_type: i32, a: i32, b: i32) {
     if !capture::ee_app_capture_active() {
         return;
     }
@@ -252,7 +244,7 @@ pub fn ee_tech_capture_walk_begin() {
 }
 
 /// TNWK: one step of the innermost walk (a node's id and what the walk did).
-pub fn ee_tech_capture_walk_step(id: c_long, action: c_long) {
+pub fn ee_tech_capture_walk_step(id: i32, action: i32) {
     if capture::ee_app_capture_active() {
         WALKS.with(|w| {
             if let Some(v) = w.borrow_mut().last_mut() {
@@ -266,7 +258,7 @@ pub fn ee_tech_capture_walk_step(id: c_long, action: c_long) {
 /// TNWK's (TNMT's, for the walks other threads ask: GetBuildTime, kind 6, and NeedsUnitMedia, 10) head: the kind,
 /// the player index, two arguments, the result and the innermost walk's steps (taken off). The caller appends the
 /// node's and tree's states and commits it under [`ee_tech_capture_walk_tag`].
-pub fn capture_walk(kind: c_long, player_index: c_long, a: c_long, b: c_long, result: c_long) -> Vec<u8> {
+pub fn capture_walk(kind: i32, player_index: i32, a: i32, b: i32, result: i32) -> Vec<u8> {
     let steps = WALKS.with(|w| w.borrow_mut().pop()).unwrap_or_default();
     let mut r = Bytes::default();
     r.i32(kind as i64)
@@ -282,7 +274,7 @@ pub fn capture_walk(kind: c_long, player_index: c_long, a: c_long, b: c_long, re
 }
 
 /// The tag of a walk's record: TNMT for the walks other threads ask too (kinds 6 and 10), else TNWK.
-pub fn ee_tech_capture_walk_tag(kind: c_long) -> u32 {
+pub fn ee_tech_capture_walk_tag(kind: i32) -> u32 {
     if kind == 6 || kind == 10 {
         tag(b"TNMT")
     } else {
@@ -293,9 +285,8 @@ pub fn ee_tech_capture_walk_tag(kind: c_long) -> u32 {
 // ---- CVMG: the civilization manager's and the powers' data and every query over it (was EECivCapture.cpp's
 // CaptureManager; the premade civilizations' files, loaded through the C++, are the record's tail)
 
-fn bytes_of<T>(v: &T) -> &[u8] {
-    // SAFETY: a plain record's bytes
-    unsafe { std::slice::from_raw_parts(v as *const T as *const u8, std::mem::size_of::<T>()) }
+fn push_record<T: CivRecord>(r: &mut Bytes, v: &T) {
+    v.write_le_bytes(&mut r.0);
 }
 
 /// A text as the C++'s Text: its strlen, then its bytes.
@@ -323,7 +314,7 @@ fn civ_manager_bytes() -> Bytes {
         let entry = t.category(i);
         r.u32(entry.is_some() as u32);
         if let Some(e) = entry {
-            r.0.extend_from_slice(bytes_of(e));
+            push_record(&mut r, e);
         }
         r.u32(entry.is_some() as u32).i32(entry.map_or(-7, |e| e.mNameID as i64));
         let levels = t.level_count(i);
@@ -341,7 +332,7 @@ fn civ_manager_bytes() -> Bytes {
     let civs: &[EeTechCivEntry] = &t.civilizations;
     r.u32(civs.len() as u32);
     for c in civs {
-        r.0.extend_from_slice(bytes_of(c));
+        push_record(&mut r, c);
     }
     r.u32(t.eras.len() as u32);
     for &era in &t.eras {
@@ -400,7 +391,7 @@ fn civ_manager_bytes() -> Bytes {
             None => (false, EeTechCivPower::default()),
         };
         r.u32(ok as u32);
-        r.0.extend_from_slice(bytes_of(&power));
+        push_record(&mut r, &power);
     }
     r
 }

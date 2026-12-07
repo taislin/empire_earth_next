@@ -2,7 +2,7 @@
 //! games, and the saved game's file through the C++ host (`UI Events/EEScreens.cpp`).
 #![allow(clippy::missing_safety_doc)]
 
-use core::ffi::{c_long, c_void};
+use core::ffi::c_void;
 use std::sync::Mutex;
 
 use crate::screens::chat_log::{ChatLog, ChatLogEntry, ChatLogFile};
@@ -22,12 +22,12 @@ pub struct EeScreensChatLogHead {
 static CHAT_LOG: Mutex<ChatLog> = Mutex::new(ChatLog::new());
 
 /// `EEUIECLEFormManager::Clear`.
-pub extern "C" fn ee_screens_chat_log_clear() {
+pub fn ee_screens_chat_log_clear() {
     CHAT_LOG.lock().unwrap().entries.clear();
 }
 
 /// `EEUIECLEFormManager::GetEntryCount`.
-pub extern "C" fn ee_screens_chat_log_count() -> u32 {
+pub fn ee_screens_chat_log_count() -> u32 {
     CHAT_LOG.lock().unwrap().entries.len() as u32
 }
 
@@ -46,48 +46,47 @@ struct HostFile(*mut c_void);
 
 // the saved game's file through the screens' shims (EEScreens.cpp: the string and colour are its statics)
 impl ChatLogFile for HostFile {
-    fn read_u32(&mut self) -> (c_long, u32) {
-        let mut value: core::ffi::c_ulong = 0;
+    fn read_u32(&mut self) -> (i32, u32) {
+        let mut value: u32 = 0;
         let result = Ffi.cl_read_ulong(self.0 as usize, ULongOut::of(&mut value));
-        (result as c_long, value as u32)
+        (result, value)
     }
-    fn read_string(&mut self) -> (c_long, Vec<u8>) {
+    fn read_string(&mut self) -> (i32, Vec<u8>) {
         let result = Ffi.cl_read_string(self.0 as usize);
         let mut text = Vec::new();
         Ffi.cl_string(Out::of(&mut text));
-        (result as c_long, text)
+        (result, text)
     }
-    fn read_colour(&mut self) -> (c_long, [f32; 3]) {
+    fn read_colour(&mut self) -> (i32, [f32; 3]) {
         let result = Ffi.cl_read_colour(self.0 as usize);
-        (result as c_long, [Ffi.cl_red(), Ffi.cl_green(), Ffi.cl_blue()])
+        (result, [Ffi.cl_red(), Ffi.cl_green(), Ffi.cl_blue()])
     }
-    fn write_u32(&mut self, value: u32) -> c_long {
-        Ffi.cl_write_ulong(self.0 as usize, value) as c_long
+    fn write_u32(&mut self, value: u32) -> i32 {
+        Ffi.cl_write_ulong(self.0 as usize, value)
     }
-    fn write_string(&mut self, text: &[u8]) -> c_long {
-        Ffi.cl_write_string(self.0 as usize, Text::of(text)) as c_long
+    fn write_string(&mut self, text: &[u8]) -> i32 {
+        Ffi.cl_write_string(self.0 as usize, Text::of(text))
     }
-    fn write_colour(&mut self, colour: [f32; 3]) -> c_long {
+    fn write_colour(&mut self, colour: [f32; 3]) -> i32 {
         Ffi.cl_set_red(colour[0]);
         Ffi.cl_set_green(colour[1]);
         Ffi.cl_set_blue(colour[2]);
-        Ffi.cl_write_colour(self.0 as usize) as c_long
+        Ffi.cl_write_colour(self.0 as usize)
     }
 }
 
 /// `EEUIECLEFormManager::Load` from the saved game `file` (an `FSFile*`).
-pub unsafe extern "C" fn ee_screens_chat_log_load(file: *mut c_void) -> c_long {
+pub unsafe fn ee_screens_chat_log_load(file: *mut c_void) -> i32 {
     crate::screens::chat_log::load(&CHAT_LOG, &mut HostFile(file))
 }
 
 /// `EEUIECLEFormManager::Save` to the saved game `file` (an `FSFile*`).
-pub unsafe extern "C" fn ee_screens_chat_log_save(file: *mut c_void) -> c_long {
+pub unsafe fn ee_screens_chat_log_save(file: *mut c_void) -> i32 {
     crate::screens::chat_log::save(&CHAT_LOG, &mut HostFile(file))
 }
 
 /// A chat line posted to the UI thread (message 0x418; the dialog log's line): the original's `EEChatLogEntry`
 /// (UI round 16), its name and text NUL-terminated (`UWideString`'s bytes).
-#[repr(C)]
 pub struct EeScreensChatEntry {
     pub head: EeScreensChatLogHead,
     pub name: *mut core::ffi::c_char,

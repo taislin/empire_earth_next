@@ -5,13 +5,13 @@
 // (the casts of the C `long`s are no-ops on Windows and conversions on LP64)
 #![allow(clippy::unnecessary_cast)]
 
-use core::ffi::{c_long, c_void};
+use core::ffi::c_void;
 
 use crate::screens::game_cpp::Ffi;
 use crate::screens::ui_calls;
 
 /// `EEUserInterface::ChangeRasterizer`.
-pub fn ee_screens_ui_change_rasterizer(rasterizer: c_long, screen: c_long) {
+pub fn ee_screens_ui_change_rasterizer(rasterizer: i32, screen: i32) {
     ui_calls::change_rasterizer(&mut Ffi, rasterizer as i32, screen as i32);
 }
 

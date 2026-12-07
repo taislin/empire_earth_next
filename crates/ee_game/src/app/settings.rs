@@ -11,7 +11,7 @@
 #![allow(non_snake_case)]
 
 use crate::app::game_options::EeAppOptionsFields;
-use std::os::raw::{c_char, c_long, c_ulong};
+use std::os::raw::c_char;
 
 /// `EEGameSettings`' plain members (the game options and the strings stay C++), in the class's order.
 #[repr(C)]
@@ -25,41 +25,41 @@ pub struct EeAppSettingsFields {
     pub mMaxNumberOfSounds: f32,
     pub mUnitScaleFactor: f32,
     pub mZoomLock: f32,
-    pub mZoomStyle: c_long,
-    pub mL53C: c_long,
-    pub mL540: c_long,
-    pub mScreenMode: c_long,
-    pub mButtonMIPLevelsToDrop: c_long,
-    pub mL54C: c_long,
-    pub mL550: c_long,
-    pub mL554: c_long,
-    pub mL558: c_long,
-    pub mL55C: c_long,
-    pub mL560: c_long,
+    pub mZoomStyle: i32,
+    pub mL53C: i32,
+    pub mL540: i32,
+    pub mScreenMode: i32,
+    pub mButtonMIPLevelsToDrop: i32,
+    pub mL54C: i32,
+    pub mL550: i32,
+    pub mL554: i32,
+    pub mL558: i32,
+    pub mL55C: i32,
+    pub mL560: i32,
     /// `gDifficultyLevel`
-    pub mComputerPlayerDifficultyLevel: c_long,
-    pub mGameBitDepth: c_long,
-    pub mGameWindowHeight: c_ulong,
-    pub mGameWindowWidth: c_ulong,
-    pub mCTSendIntervalStepUp: c_long,
-    pub mCTSendIntervalStepDown: c_long,
-    pub mMaxPTsPerSecond: c_long,
-    pub mMinPTsPerSecond: c_long,
-    pub mMaxCTSendInterval: c_long,
-    pub mMIPLevelsToDrop: c_long,
-    pub mModelDetail: c_long,
-    pub mEffectDetail: c_long,
-    pub mNetworkAdapter: c_long,
-    pub mPTRateTuningThreshold: c_ulong,
-    pub mScreenID: c_long,
-    pub mStartingKeyboardLayout: c_long,
-    pub mTerrainMIPLevelsToDrop: c_long,
-    pub mTextureBitDepth: c_long,
-    pub mNumberOfAutoSaves: c_ulong,
-    pub mAutoSaveInMilliseconds: c_ulong,
-    pub mLastOpenPostGameStatsPage: c_long,
-    pub mL5B8: c_long,
-    pub mL5BC: c_long,
+    pub mComputerPlayerDifficultyLevel: i32,
+    pub mGameBitDepth: i32,
+    pub mGameWindowHeight: u32,
+    pub mGameWindowWidth: u32,
+    pub mCTSendIntervalStepUp: i32,
+    pub mCTSendIntervalStepDown: i32,
+    pub mMaxPTsPerSecond: i32,
+    pub mMinPTsPerSecond: i32,
+    pub mMaxCTSendInterval: i32,
+    pub mMIPLevelsToDrop: i32,
+    pub mModelDetail: i32,
+    pub mEffectDetail: i32,
+    pub mNetworkAdapter: i32,
+    pub mPTRateTuningThreshold: u32,
+    pub mScreenID: i32,
+    pub mStartingKeyboardLayout: i32,
+    pub mTerrainMIPLevelsToDrop: i32,
+    pub mTextureBitDepth: i32,
+    pub mNumberOfAutoSaves: u32,
+    pub mAutoSaveInMilliseconds: u32,
+    pub mLastOpenPostGameStatsPage: i32,
+    pub mL5B8: i32,
+    pub mL5BC: i32,
     pub mB5C0: bool,
     /// `gZoomEnabled`
     pub mZoomEnabled: bool,
@@ -95,28 +95,60 @@ pub struct EeAppSettingsFields {
     pub mTakeEndGameScreenshots: bool,
     pub mShowAutoWaypoints: bool,
     /// port: 0 (the original textures), 2 or 4 (Data/Textures-4x)
-    pub mTextureResolution: c_long,
+    pub mTextureResolution: i32,
     /// port: percent, 0 Auto
-    pub mUIScale: c_long,
+    pub mUIScale: i32,
     /// port: percent of the display's pixels (50..100)
-    pub mRenderResolution: c_long,
+    pub mRenderResolution: i32,
     /// port: 0 full screen (borderless), 1 windowed
-    pub mWindowMode: c_long,
+    pub mWindowMode: i32,
     /// port: 0 v-sync, -1 unlimited, else frames a second
-    pub mFrameRateLimit: c_long,
+    pub mFrameRateLimit: i32,
     /// port: 0 bilinear, 1 trilinear, 2 anisotropic
-    pub mTextureFiltering: c_long,
+    pub mTextureFiltering: i32,
     /// port: percent (100 unchanged)
-    pub mBrightness: c_long,
+    pub mBrightness: i32,
     /// port: percent
-    pub mMasterVolume: c_long,
+    pub mMasterVolume: i32,
     pub mMuteInBackground: bool,
     /// port: percent of the original's farthest zoom (100..300)
-    pub mMaximumZoomOut: c_long,
+    pub mMaximumZoomOut: i32,
     /// port: 1 writes Logs/game-*.log
-    pub mGameLog: c_long,
+    pub mGameLog: i32,
     /// port: the audio device's name (empty: the system's default)
     pub mAudioDevice: [c_char; 128],
+    /// port: the main menu drawn by iced (config.yaml `ui_iced: main_menu`; docs/progress/iced-migration-plan.md)
+    pub mIcedMainMenu: bool,
+    /// port: the single player menu drawn by iced (config.yaml `ui_iced: single_player`)
+    pub mIcedSinglePlayer: bool,
+    /// port: the game settings screen drawn by iced (config.yaml `ui_iced: settings`)
+    pub mIcedSettings: bool,
+    /// port: the random map setup screen drawn by iced (config.yaml `ui_iced: random_map`)
+    pub mIcedRandomMap: bool,
+    /// port: the campaign picker screen drawn by iced (config.yaml `ui_iced: campaign`)
+    pub mIcedCampaign: bool,
+    /// port: the single-player load game screen drawn by iced (config.yaml `ui_iced: load_save`)
+    pub mIcedLoadSave: bool,
+    /// port: the scenario picker screen drawn by iced (config.yaml `ui_iced: scenario_picker`)
+    pub mIcedScenarioPicker: bool,
+    /// port: the in-game pause/options menu drawn by iced (config.yaml `ui_iced: pause_menu`)
+    pub mIcedPauseMenu: bool,
+    /// port: the in-game chat log dialog drawn by iced (config.yaml `ui_iced: chat_log`)
+    pub mIcedChatLog: bool,
+    /// port: the post-game summary screen drawn by iced (config.yaml `ui_iced: post_game`)
+    pub mIcedPostGame: bool,
+    /// port: the civilization builder screen drawn by iced (config.yaml `ui_iced: civ_builder`)
+    pub mIcedCivBuilder: bool,
+    /// port: the in-game HUD drawn by iced (config.yaml `ui_iced: hud`)
+    pub mIcedHud: bool,
+    /// port: the in-game save game dialog drawn by iced (config.yaml `ui_iced: save_game`)
+    pub mIcedSaveGame: bool,
+    /// port: the game tools menu drawn by iced (config.yaml `ui_iced: game_tools`)
+    pub mIcedGameTools: bool,
+    /// port: the scenario intro/briefing dialog drawn by iced (config.yaml `ui_iced: scenario_intro`)
+    pub mIcedScenarioIntro: bool,
+    /// port: the in-game diplomacy & tribute dialog drawn by iced (config.yaml `ui_iced: diplomacy`)
+    pub mIcedDiplomacy: bool,
 }
 
 impl Default for EeAppSettingsFields {
@@ -210,6 +242,22 @@ impl Default for EeAppSettingsFields {
             mMaximumZoomOut: 200,
             mGameLog: 1,
             mAudioDevice: [0; 128],
+            mIcedMainMenu: false,
+            mIcedSinglePlayer: false,
+            mIcedSettings: false,
+            mIcedRandomMap: false,
+            mIcedCampaign: false,
+            mIcedLoadSave: false,
+            mIcedScenarioPicker: false,
+            mIcedPauseMenu: false,
+            mIcedChatLog: false,
+            mIcedPostGame: false,
+            mIcedCivBuilder: false,
+            mIcedHud: false,
+            mIcedSaveGame: false,
+            mIcedGameTools: false,
+            mIcedScenarioIntro: false,
+            mIcedDiplomacy: false,
         }
     }
 }
@@ -276,13 +324,13 @@ struct Row {
     key: &'static str,
     kind: Kind,
     field: Field,
-    minimum: c_long,
-    maximum: c_long,
+    minimum: i32,
+    maximum: i32,
     clamp: bool,
 }
 
-const ANY_MINIMUM: c_long = c_long::MIN;
-const ANY_MAXIMUM: c_long = c_long::MAX;
+const ANY_MINIMUM: i32 = i32::MIN;
+const ANY_MAXIMUM: i32 = i32::MAX;
 
 macro_rules! s {
     ($f:ident) => {
@@ -300,8 +348,8 @@ const fn row(
     key: &'static str,
     kind: Kind,
     field: Field,
-    minimum: c_long,
-    maximum: c_long,
+    minimum: i32,
+    maximum: i32,
     clamp: bool,
 ) -> Row {
     Row { block, key, kind, field, minimum, maximum, clamp }
@@ -378,6 +426,22 @@ fn setting_rows() -> Vec<Row> {
         flag("audio", "ambient_sounds", s!(mAmbientSounds)),
         row("audio", "max_sounds", Percent, s!(mMaxNumberOfSounds), 0, ANY_MAXIMUM, true),
         flag("audio", "mute_in_background", s!(mMuteInBackground)),
+        flag("ui_iced", "main_menu", s!(mIcedMainMenu)),
+        flag("ui_iced", "single_player", s!(mIcedSinglePlayer)),
+        flag("ui_iced", "settings", s!(mIcedSettings)),
+        flag("ui_iced", "random_map", s!(mIcedRandomMap)),
+        flag("ui_iced", "campaign", s!(mIcedCampaign)),
+        flag("ui_iced", "load_save", s!(mIcedLoadSave)),
+        flag("ui_iced", "scenario_picker", s!(mIcedScenarioPicker)),
+        flag("ui_iced", "pause_menu", s!(mIcedPauseMenu)),
+        flag("ui_iced", "chat_log", s!(mIcedChatLog)),
+        flag("ui_iced", "post_game", s!(mIcedPostGame)),
+        flag("ui_iced", "civ_builder", s!(mIcedCivBuilder)),
+        flag("ui_iced", "hud", s!(mIcedHud)),
+        flag("ui_iced", "save_game", s!(mIcedSaveGame)),
+        flag("ui_iced", "game_tools", s!(mIcedGameTools)),
+        flag("ui_iced", "scenario_intro", s!(mIcedScenarioIntro)),
+        flag("ui_iced", "diplomacy", s!(mIcedDiplomacy)),
         row("input", "mouse_sensitivity", Percent, s!(mMouseSensitivity), 1, ANY_MAXIMUM, true),
         flag("input", "right_hand_mouse", s!(mRightHandMouseOrientation)),
         row("input.scroll", "side_speed", Percent, s!(mSideScrollSpeed), 1, ANY_MAXIMUM, true),
@@ -425,11 +489,11 @@ impl Records {
     }
     // SAFETY (the accessors): the records are live for the call (the callers' contract) and the offset is a member of
     // the row's type: c_long / c_ulong (the same size), f32, bool
-    fn long(self, f: Field) -> c_long {
-        unsafe { (self.at(f) as *const c_long).read_unaligned() }
+    fn long(self, f: Field) -> i32 {
+        unsafe { (self.at(f) as *const i32).read_unaligned() }
     }
-    fn set_long(self, f: Field, v: c_long) {
-        unsafe { (self.at(f) as *mut c_long).write_unaligned(v) }
+    fn set_long(self, f: Field, v: i32) {
+        unsafe { (self.at(f) as *mut i32).write_unaligned(v) }
     }
     fn float(self, f: Field) -> f32 {
         unsafe { (self.at(f) as *const f32).read_unaligned() }
@@ -443,28 +507,28 @@ impl Records {
     fn set_flag(self, f: Field, v: bool) {
         unsafe { *self.at(f) = u8::from(v) }
     }
-    fn chars(self) -> &'static mut [c_char; 128] {
-        unsafe { &mut (*self.settings).mAudioDevice }
+    fn with_chars<R>(self, f: impl FnOnce(&mut [c_char; 128]) -> R) -> R {
+        f(unsafe { &mut (*self.settings).mAudioDevice })
     }
 }
 
 /// The C cast `(long)f`: truncation; the x86 conversion's "integer indefinite" (the type's minimum) out of range.
-fn ftol(f: f32) -> c_long {
+fn ftol(f: f32) -> i32 {
     let t = f.trunc();
-    if t.is_nan() || t < c_long::MIN as f32 || t >= -(c_long::MIN as f32) {
-        c_long::MIN
+    if t.is_nan() || t < i32::MIN as f32 || t >= -(i32::MIN as f32) {
+        i32::MIN
     } else {
-        t as c_long
+        t as i32
     }
 }
 
 /// `(int32_t)value`: UConfig's write of a `long` (64 bits on LP64).
 #[allow(clippy::unnecessary_cast)]
-fn to_i32(v: c_long) -> i32 {
+fn to_i32(v: i32) -> i32 {
     v as i32
 }
 
-fn clamp(v: c_long, r: &Row) -> c_long {
+fn clamp(v: i32, r: &Row) -> i32 {
     if v < r.minimum {
         r.minimum
     } else if v > r.maximum {
@@ -506,7 +570,7 @@ fn write_row(cfg: &mut dyn Config, strings: &mut dyn Strings, rec: Records, r: &
             cfg.set_string(r.block, r.key, &v)
         }
         Kind::Chars => {
-            let v = chars_text(rec.chars());
+            let v = rec.with_chars(|c| chars_text(c));
             cfg.set_string(r.block, r.key, &v)
         }
     }
@@ -519,7 +583,7 @@ fn read_row(cfg: &mut dyn Config, strings: &mut dyn Strings, rec: Records, defau
         Kind::Long | Kind::Percent => {
             let mut read = false;
             if let Some(v) = cfg.get_int(r.block, r.key) {
-                let mut v = v as c_long;
+                let mut v = v;
                 if r.clamp {
                     v = clamp(v, r);
                 }
@@ -549,8 +613,8 @@ fn read_row(cfg: &mut dyn Config, strings: &mut dyn Strings, rec: Records, defau
                 rec.set_long(
                     r.field,
                     match v {
-                        Some(f) => c_long::from(f),
-                        None => c_long::from(defaults.long(r.field) != 0),
+                        Some(f) => i32::from(f),
+                        None => i32::from(defaults.long(r.field) != 0),
                     },
                 );
             }
@@ -570,9 +634,9 @@ fn read_row(cfg: &mut dyn Config, strings: &mut dyn Strings, rec: Records, defau
             let v = cfg.get_string(r.block, r.key);
             let text = match &v {
                 Some(t) => t.clone(),
-                None => chars_text(defaults.chars()),
+                None => defaults.with_chars(|c| chars_text(c)),
             };
-            set_chars(rec.chars(), &text);
+            rec.with_chars(|c| set_chars(c, &text));
             v.is_some()
         }
     };
@@ -613,7 +677,7 @@ pub const EE_APP_SETTINGS_ERROR_NOT_FOUND: i32 = 3;
 
 /// The last game options' defaults (`EEDefaultSettings`, the original's literals; the map type "Continental" is the
 /// C++'s).
-pub fn last_options_default(o: &mut EeAppOptionsFields, epochs: c_long) {
+pub fn last_options_default(o: &mut EeAppOptionsFields, epochs: i32) {
     o.mMapSize = 1;
     o.mResources = 0;
     o.mEpochStart = 0;

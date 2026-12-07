@@ -138,8 +138,8 @@ pub struct GeColor {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct U2DPointLong {
-    pub x: std::ffi::c_long,
-    pub y: std::ffi::c_long,
+    pub x: i32,
+    pub y: i32,
 }
 
 /// `U2DPoint<float>` (x, y), declared as such in a records header.

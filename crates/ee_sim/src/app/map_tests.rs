@@ -4,20 +4,19 @@ use crate::app::map::{self, EeAppMapDims, MapHost, Terrain, TERRAIN_CLIFF};
 use ee_base::math::types::GeVector;
 use ee_base::random::URandom;
 use std::collections::BTreeMap;
-use std::os::raw::{c_long, c_ulong};
 
-const N: c_long = 6;
+const N: i32 = 6;
 
 struct Mock {
     z: Vec<f32>,
     normals: Vec<GeVector>,
-    texture: Vec<c_ulong>,
-    terrain_type: Vec<c_long>,
+    texture: Vec<u32>,
+    terrain_type: Vec<i32>,
     water: Vec<bool>,
-    colors: BTreeMap<(c_ulong, c_ulong), c_ulong>,
-    references: BTreeMap<(c_ulong, c_ulong), i32>,
+    colors: BTreeMap<(u32, u32), u32>,
+    references: BTreeMap<(u32, u32), i32>,
     log: Vec<String>,
-    near: Vec<(c_long, c_long)>,
+    near: Vec<(i32, i32)>,
     sees: bool,
 }
 
@@ -38,10 +37,10 @@ impl Mock {
             sees: true,
         }
     }
-    fn p(x: c_ulong, y: c_ulong) -> usize {
+    fn p(x: u32, y: u32) -> usize {
         (y as usize) * (N as usize + 1) + x as usize
     }
-    fn t(x: c_long, y: c_long) -> usize {
+    fn t(x: i32, y: i32) -> usize {
         (y * N + x) as usize
     }
 }
@@ -51,60 +50,60 @@ fn dims() -> EeAppMapDims {
 }
 
 impl MapHost for Mock {
-    fn tile(&mut self, x: c_long, y: c_long) -> bool {
-        (x as c_ulong) < N as c_ulong && (y as c_ulong) < N as c_ulong
+    fn tile(&mut self, x: i32, y: i32) -> bool {
+        (x as u32) < N as u32 && (y as u32) < N as u32
     }
-    fn terrain_type(&mut self, x: c_long, y: c_long) -> c_long {
+    fn terrain_type(&mut self, x: i32, y: i32) -> i32 {
         self.terrain_type[Self::t(x, y)]
     }
-    fn set_terrain_type(&mut self, x: c_long, y: c_long, terrain_type: c_long) {
+    fn set_terrain_type(&mut self, x: i32, y: i32, terrain_type: i32) {
         self.terrain_type[Self::t(x, y)] = terrain_type;
     }
-    fn set_tile_terrain(&mut self, x: c_long, y: c_long, texture_set: c_long, unload: bool) {
-        self.texture[Self::t(x, y)] = texture_set as c_ulong;
+    fn set_tile_terrain(&mut self, x: i32, y: i32, texture_set: i32, unload: bool) {
+        self.texture[Self::t(x, y)] = texture_set as u32;
         self.log.push(format!("tex {x} {y} {texture_set} {unload}"));
     }
-    fn terrain(&mut self, id: c_long) -> Terrain {
+    fn terrain(&mut self, id: i32) -> Terrain {
         // terrain i: texture set 10 + i, type 20 + i, colour type 30 + i
         Terrain { texture_set: 10 + id, terrain_type: 20 + id, color_type: 30 + id }
     }
-    fn color_set(&mut self, color_type: c_long) -> c_ulong {
-        (color_type + 100) as c_ulong
+    fn color_set(&mut self, color_type: i32) -> u32 {
+        (color_type + 100) as u32
     }
-    fn cliff(&mut self, _id: c_long) -> (c_long, c_long) {
+    fn cliff(&mut self, _id: i32) -> (i32, i32) {
         (2, 5)
     }
-    fn tile_checksum(&mut self, x: c_long, y: c_long) -> c_long {
+    fn tile_checksum(&mut self, x: i32, y: i32) -> i32 {
         x * 100 + y
     }
-    fn z(&mut self, x: c_ulong, y: c_ulong) -> f32 {
+    fn z(&mut self, x: u32, y: u32) -> f32 {
         self.z[Self::p(x, y)]
     }
-    fn normal(&mut self, x: c_ulong, y: c_ulong) -> GeVector {
+    fn normal(&mut self, x: u32, y: u32) -> GeVector {
         self.normals[Self::p(x, y)]
     }
-    fn texture_set(&mut self, x: c_ulong, y: c_ulong) -> c_ulong {
-        self.texture[Self::t(x as c_long, y as c_long)]
+    fn texture_set(&mut self, x: u32, y: u32) -> u32 {
+        self.texture[Self::t(x as i32, y as i32)]
     }
-    fn valid_tile(&mut self, x: c_ulong, y: c_ulong) -> bool {
-        x < N as c_ulong && y < N as c_ulong
+    fn valid_tile(&mut self, x: u32, y: u32) -> bool {
+        x < N as u32 && y < N as u32
     }
-    fn valid_point(&mut self, x: c_ulong, y: c_ulong) -> bool {
-        x <= N as c_ulong && y <= N as c_ulong
+    fn valid_point(&mut self, x: u32, y: u32) -> bool {
+        x <= N as u32 && y <= N as u32
     }
-    fn water_tile(&mut self, x: c_ulong, y: c_ulong) -> bool {
-        self.water[Self::t(x as c_long, y as c_long)]
+    fn water_tile(&mut self, x: u32, y: u32) -> bool {
+        self.water[Self::t(x as i32, y as i32)]
     }
-    fn space_tile(&mut self, _x: c_ulong, _y: c_ulong) -> bool {
+    fn space_tile(&mut self, _x: u32, _y: u32) -> bool {
         false
     }
-    fn set_color_set(&mut self, x: c_ulong, y: c_ulong, set: c_ulong) {
+    fn set_color_set(&mut self, x: u32, y: u32, set: u32) {
         self.colors.insert((x, y), set);
     }
-    fn set_water_color_set(&mut self, x: c_ulong, y: c_ulong) {
+    fn set_water_color_set(&mut self, x: u32, y: u32) {
         self.colors.insert((x, y), 999);
     }
-    fn reference_tile(&mut self, x: c_ulong, y: c_ulong, on: bool) {
+    fn reference_tile(&mut self, x: u32, y: u32, on: bool) {
         *self.references.entry((x, y)).or_default() += if on { 1 } else { -1 };
     }
     fn sight_enabled(&mut self) -> bool {
@@ -113,13 +112,13 @@ impl MapHost for Mock {
     fn local_sees(&mut self, _shared: bool) -> bool {
         self.sees
     }
-    fn tiles_near(&mut self, _x: f32, _y: f32, _radius: f32, out: &mut Vec<(c_long, c_long)>) {
+    fn tiles_near(&mut self, _x: f32, _y: f32, _radius: f32, out: &mut Vec<(i32, i32)>) {
         out.extend(self.near.iter().copied());
     }
-    fn sight_at(&mut self, x: c_long, y: c_long, add: bool, shared: bool) {
+    fn sight_at(&mut self, x: i32, y: i32, add: bool, shared: bool) {
         self.log.push(format!("sight {x} {y} {add} {shared}"));
     }
-    fn count_cell(&mut self, x: c_long, y: c_long, on: bool) {
+    fn count_cell(&mut self, x: i32, y: i32, on: bool) {
         self.log.push(format!("cell {x} {y} {on}"));
     }
 }
@@ -128,9 +127,9 @@ impl MapHost for Mock {
 fn ftol_truncates_and_gives_the_indefinite_value_out_of_range() {
     assert_eq!(map::ftol(2.9), 2);
     assert_eq!(map::ftol(-2.9), -2);
-    assert_eq!(map::ftol(f32::NAN), c_long::MIN);
-    assert_eq!(map::ftol(1e30), c_long::MIN);
-    assert_eq!(map::ftol(-1e30), c_long::MIN);
+    assert_eq!(map::ftol(f32::NAN), i32::MIN);
+    assert_eq!(map::ftol(1e30), i32::MIN);
+    assert_eq!(map::ftol(-1e30), i32::MIN);
 }
 
 #[test]
@@ -199,11 +198,11 @@ fn update_cliffs_makes_steep_tiles_cliffs_with_the_random_table() {
     assert_eq!(m.terrain_type[Mock::t(2, 2)], TERRAIN_CLIFF);
     // flat normals face neither slope: the table's entries, drawn from seed 0
     let mut r = URandom { seed: 0 };
-    let table: Vec<c_long> = (0..32 * 32).map(|_| r.generate_int(0, 3) as c_long + 2).collect();
+    let table: Vec<i32> = (0..32 * 32).map(|_| r.generate_int(0, 3) + 2).collect();
     let expect = |tx: usize, ty: usize| 10 + table[tx * 32 + ty];
-    assert_eq!(m.texture[Mock::t(1, 1)] as c_long, expect(1, 1));
-    assert_eq!(m.texture[Mock::t(2, 1)] as c_long, expect(2, 1));
-    assert_eq!(m.texture[Mock::t(2, 2)] as c_long, expect(2, 2));
+    assert_eq!(m.texture[Mock::t(1, 1)] as i32, expect(1, 1));
+    assert_eq!(m.texture[Mock::t(2, 1)] as i32, expect(2, 1));
+    assert_eq!(m.texture[Mock::t(2, 2)] as i32, expect(2, 2));
     // a normal facing +x takes the last cliff terrain
     let mut m = Mock::new();
     m.z[Mock::p(3, 3)] = 3.0;
@@ -240,7 +239,7 @@ fn remove_flat_cliffs_repaints_the_base_terrain() {
     m.terrain_type[Mock::t(2, 2)] = TERRAIN_CLIFF;
     m.terrain_type[Mock::t(3, 3)] = TERRAIN_CLIFF;
     m.z[Mock::p(4, 4)] = 5.0; // (3, 3) stays steep
-    map::remove_flat_cliffs(&mut m, &dims(), 0, N as c_ulong, 0, N as c_ulong);
+    map::remove_flat_cliffs(&mut m, &dims(), 0, N as u32, 0, N as u32);
     assert_eq!(m.terrain_type[Mock::t(2, 2)], 21);
     assert_eq!(m.terrain_type[Mock::t(3, 3)], TERRAIN_CLIFF);
 }
@@ -252,7 +251,7 @@ fn checksum_sums_a_window_and_advances_the_cursor() {
     let mut cursor = 0;
     // one window covers the whole 6 x 6 map: each tile x * 100 + y, its heights 1000 + 3 * 1000 (the scale's minus)
     let sum = map::compute_checksum(&mut m, &d, &mut cursor);
-    let tiles: c_long = (0..N).flat_map(|x| (0..N).map(move |y| x * 100 + y)).sum();
+    let tiles: i32 = (0..N).flat_map(|x| (0..N).map(move |y| x * 100 + y)).sum();
     assert_eq!(sum, tiles + 36 * 4000);
     assert_eq!(cursor, 0); // the next band starts past the map: back to 0
     let d = EeAppMapDims { size: 100, ..dims() };

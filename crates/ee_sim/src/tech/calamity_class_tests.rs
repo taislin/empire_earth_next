@@ -184,16 +184,15 @@ fn the_sound_modes() {
 
 #[test]
 fn the_runs_pass_the_sounds_each_class_passed() {
-    let f =
-        EeCalamityClassFields { mClassEnum: kind::PLAGUE as c_long, mIsBlockedByImmunity: true, ..Default::default() };
+    let f = EeCalamityClassFields { mClassEnum: kind::PLAGUE as i32, mIsBlockedByImmunity: true, ..Default::default() };
     let m = media(EE_CALAMITY_MEDIA_SOUND | EE_CALAMITY_MEDIA_SECONDARY_SOUND | 1, [0; 4]);
     let r = run(&f, &m, EE_CALAMITY_RUN_START);
     assert_eq!((r.sounds, r.params.flags, r.runs), (0, EE_CALAMITY_BLOCKED_BY_IMMUNITY, true));
-    let f = EeCalamityClassFields { mClassEnum: kind::TIME_WARP as c_long, ..Default::default() };
+    let f = EeCalamityClassFields { mClassEnum: kind::TIME_WARP as i32, ..Default::default() };
     let r = run(&f, &media(EE_CALAMITY_MEDIA_SOUND | 1, [0; 4]), EE_CALAMITY_RUN_STOP);
     assert_eq!(r.sounds, EE_CALAMITY_RUN_SOUND);
     assert_eq!(r.params.flags, EE_CALAMITY_SOUND | EE_CALAMITY_EFFECT1);
-    let f = EeCalamityClassFields { mClassEnum: kind::METEOR_STORM as c_long, ..Default::default() };
+    let f = EeCalamityClassFields { mClassEnum: kind::METEOR_STORM as i32, ..Default::default() };
     assert!(!run(&f, &media(EE_CALAMITY_MEDIA_SOUND, [0; 4]), EE_CALAMITY_RUN_STOP).runs);
     assert!(run(&f, &media(EE_CALAMITY_MEDIA_SOUND, [0; 4]), EE_CALAMITY_RUN_UPDATE).runs);
 }
@@ -201,7 +200,7 @@ fn the_runs_pass_the_sounds_each_class_passed() {
 #[test]
 fn the_update_parameters() {
     let f = EeCalamityClassFields {
-        mClassEnum: kind::HURRICANE as c_long,
+        mClassEnum: kind::HURRICANE as i32,
         mLifeTime: 60000.0,
         mDamage: 5,
         mTickTime: 250,
@@ -217,7 +216,7 @@ fn the_update_parameters() {
     let r = run(&f, &m, EE_CALAMITY_RUN_START);
     assert_eq!(r.params.start_size, 2.5);
     let f = EeCalamityClassFields {
-        mClassEnum: kind::AE_EXTRA_DAMAGE as c_long,
+        mClassEnum: kind::AE_EXTRA_DAMAGE as i32,
         mEffect1Duration: 400,
         mEffect2Time: 700,
         ..Default::default()
@@ -225,7 +224,7 @@ fn the_update_parameters() {
     let r = run(&f, &media(2, [0; 4]), EE_CALAMITY_RUN_UPDATE);
     assert_eq!((r.params.flags, r.params.area_delay, r.params.area_time2), (EE_CALAMITY_EFFECT2, 400, 700));
     let f = EeCalamityClassFields {
-        mClassEnum: kind::MORALE as c_long,
+        mClassEnum: kind::MORALE as i32,
         mPositive: true,
         mEffectDuration: 9,
         ..Default::default()
@@ -236,7 +235,7 @@ fn the_update_parameters() {
     );
     assert_eq!(run(&f, &media(1, [0; 4]), EE_CALAMITY_RUN_UPDATE).params.morale_delay, 9);
     let f = EeCalamityClassFields {
-        mClassEnum: kind::EARTHQUAKE as c_long,
+        mClassEnum: kind::EARTHQUAKE as i32,
         mSourceSpeed: 2.5,
         mDamage: 3,
         ..Default::default()
@@ -296,7 +295,7 @@ fn the_cast_questions() {
         over_water: false,
     };
     let f = EeCalamityClassFields {
-        mClassEnum: kind::HURRICANE as c_long,
+        mClassEnum: kind::HURRICANE as i32,
         mOverWater: true,
         mArea: 3,
         mUnitClassIndex: 77,
@@ -304,10 +303,10 @@ fn the_cast_questions() {
     };
     assert_eq!(cast_fields(&f, &mut cast, 9), 77);
     assert!(cast.over_water && cast.area == 3 && cast.space_terrain == 0);
-    let f = EeCalamityClassFields { mClassEnum: kind::LEPROSY as c_long, mRadiusTiles: 5, ..Default::default() };
+    let f = EeCalamityClassFields { mClassEnum: kind::LEPROSY as i32, mRadiusTiles: 5, ..Default::default() };
     assert_eq!(cast_fields(&f, &mut cast, 9), 0);
     assert_eq!(cast.radius, 5);
-    let f = EeCalamityClassFields { mClassEnum: kind::METEOR_STORM as c_long, ..Default::default() };
+    let f = EeCalamityClassFields { mClassEnum: kind::METEOR_STORM as i32, ..Default::default() };
     cast_fields(&f, &mut cast, 9);
     assert_eq!(cast.space_terrain, 9);
 }

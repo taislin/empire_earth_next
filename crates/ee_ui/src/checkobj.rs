@@ -18,7 +18,7 @@
 //! part ops. The manager's check bitmaps are [`Op::ManagerBitmap`] reads; the box's bitmap scale is read and set
 //! through [`Op::BitmapScale`] and [`Op::BitmapSetScale`].
 
-use core::ffi::{c_long, c_ulong, c_void};
+use core::ffi::c_void;
 
 use crate::button::{self, CheckFields, CheckHost, LabelHost, RadioFields, RadioHost, SCROLL_BAR_WIDTH};
 use crate::button_variants::{self as variants, TriStateFields, TriStateHost};
@@ -159,7 +159,7 @@ impl EeUiButton {
             self.release_bitmap(normal);
             self.release_bitmap(pressed);
         }
-        let border = self.op(Op::BorderThickness, 0, 0) as c_ulong;
+        let border = self.op(Op::BorderThickness, 0, 0) as u32;
         if let Some(p) = button::label_bitmap_offset(height, border, scale_bitmap, false) {
             self.f.borrow_mut().bitmap_draw_offset = p;
         }
@@ -207,9 +207,9 @@ impl EeUiButton {
     }
 
     /// The Rust button of the form's control `i`, if it is a radio button.
-    fn radio_of(&self, i: c_long) -> Option<std::sync::Arc<EeUiButton>> {
-        let p = self.op(Op::RadioOf, i as isize, 0) as *const EeUiButton;
-        crate::buttonobj::get_button(p)
+    fn radio_of(&self, i: i32) -> Option<crate::buttonobj::ButtonRef> {
+        let cpp = self.op(Op::RadioOf, i as isize, 0) as crate::direct::Cpp;
+        crate::direct::radio(cpp)
     }
 
     /// A `Btn` carrying a `SetText`'s text and font.
@@ -224,7 +224,7 @@ impl EeUiButton {
     /// `height`, then `SetText`.
     pub fn check_init(&self, text: isize, font: isize, height: f32, scale_bitmap: bool) {
         *self.sub.borrow_mut() = Sub::Check(CheckFields { scale_bitmap, ..NO_CHECK });
-        let border = self.op(Op::BorderThickness, 0, 0) as c_ulong;
+        let border = self.op(Op::BorderThickness, 0, 0) as u32;
         if let Some(p) = button::label_bitmap_offset(height, border, scale_bitmap, true) {
             self.f.borrow_mut().bitmap_draw_offset = p;
         }
@@ -238,7 +238,7 @@ impl EeUiButton {
 
     /// `ChangeWidth` (the check box's and the tri-state box's, one body in the original): the label shrunk to fit
     /// beside the box, then the box's own width.
-    pub fn change_width(&self, width: c_ulong) {
+    pub fn change_width(&self, width: u32) {
         let label = self.label();
         if !label.is_null() {
             let mut r = self.host.get_rect(Op::PartRect, label as isize);
@@ -267,7 +267,7 @@ impl EeUiButton {
 
     /// `DrawPolygons` of the check box and radio button: the box bitmap scaled to the copied height (less twice the
     /// border: `border`) while drawn, then the label.
-    fn box_draw_polygons(&self, scale_bitmap: bool, border: Option<c_ulong>) -> isize {
+    fn box_draw_polygons(&self, scale_bitmap: bool, border: Option<u32>) -> isize {
         let bitmap = self.fields().copied_bitmap;
         let r = if scale_bitmap && !bitmap.is_null() {
             let full =
@@ -310,13 +310,13 @@ impl EeUiButton {
         let mut h = Btn::new(self);
         match call {
             C::CheckInit => self.check_init(a, b, buf[0], buf[1] != 0.0),
-            C::CheckChangeWidth => self.change_width(a as c_ulong),
+            C::CheckChangeWidth => self.change_width(a as u32),
             C::CheckCopyData => {
                 let r = button::copy_data(&mut h) as isize;
                 return self.label_copy_data(r, self.check().has_text);
             }
             C::CheckDrawPolygons => {
-                let border = self.op(Op::BorderThickness, 0, 0) as c_ulong;
+                let border = self.op(Op::BorderThickness, 0, 0) as u32;
                 return self.box_draw_polygons(self.check().scale_bitmap, Some(border));
             }
             C::CheckDrawText => {
@@ -385,13 +385,13 @@ impl EeUiButton {
                     check_state: 0,
                     has_text: false,
                 });
-                let border = self.op(Op::BorderThickness, 0, 0) as c_ulong;
+                let border = self.op(Op::BorderThickness, 0, 0) as u32;
                 if let Some(p) = variants::tri_state_bitmap_offset(buf[0], border) {
                     self.f.borrow_mut().bitmap_draw_offset = p;
                 }
                 variants::tri_state_set_text(&mut Tri(self.btn_text(a, b)), text_bytes(self, a));
             }
-            C::TriChangeWidth => variants::tri_state_change_width(&mut Tri(h), a as c_ulong),
+            C::TriChangeWidth => variants::tri_state_change_width(&mut Tri(h), a as u32),
             C::TriCopyData => return variants::tri_state_copy_data(&mut Tri(h)) as isize,
             C::TriDrawPolygons => {
                 let r = self.draw_polygons();
@@ -403,7 +403,7 @@ impl EeUiButton {
                 return self.label_draw_text(r);
             }
             C::TriCheckState => return Tri(h).load().check_state as isize,
-            C::TriSetCheckState => variants::tri_state_set_check_state(&mut Tri(h), a as c_ulong),
+            C::TriSetCheckState => variants::tri_state_set_check_state(&mut Tri(h), a as u32),
             C::TriSetLocation => variants::tri_state_set_location(&mut Tri(h), at),
             C::TriSetText => variants::tri_state_set_text(&mut Tri(self.btn_text(a, b)), text_bytes(self, a)),
             C::TriCycle => variants::tri_state_cycle(&mut Tri(h)),
@@ -465,16 +465,16 @@ impl RadioHost for Btn<'_> {
     fn swap_bitmaps(&mut self) {
         self.o.radio_swap();
     }
-    fn control_count(&self) -> c_long {
-        self.o.op(Op::ControlCount, 0, 0) as c_long
+    fn control_count(&self) -> i32 {
+        self.o.op(Op::ControlCount, 0, 0) as i32
     }
-    fn is_radio(&self, i: c_long) -> bool {
+    fn is_radio(&self, i: i32) -> bool {
         self.o.radio_of(i).is_some()
     }
-    fn radio_checked(&self, i: c_long) -> bool {
+    fn radio_checked(&self, i: i32) -> bool {
         self.o.radio_of(i).is_some_and(|b| b.radio().is_checked)
     }
-    fn uncheck_radio(&mut self, i: c_long) {
+    fn uncheck_radio(&mut self, i: i32) {
         self.o.op(Op::RadioUnCheckAt, i as isize, 0);
     }
 }
@@ -503,8 +503,8 @@ impl TriStateHost for Tri<'_> {
     fn rect(&self) -> UiRect {
         self.0.o.host.rect()
     }
-    fn border(&self) -> c_ulong {
-        self.0.o.op(Op::BorderThickness, 0, 0) as c_ulong
+    fn border(&self) -> u32 {
+        self.0.o.op(Op::BorderThickness, 0, 0) as u32
     }
     fn label_rect(&self) -> UiRect {
         self.0.o.host.get_rect(Op::PartRect, self.label())
@@ -533,7 +533,7 @@ impl TriStateHost for Tri<'_> {
     fn set_dirty(&mut self) {
         self.0.o.op(Op::SetDirty, 1, 0);
     }
-    fn set_check_bitmaps(&mut self, state: c_ulong) {
+    fn set_check_bitmaps(&mut self, state: u32) {
         let (normal, pressed) = match state {
             0 => (CHECK_BITMAP_OFF, CHECK_BITMAP_DOWN_OFF),
             1 => (CHECK_BITMAP_ON, CHECK_BITMAP_DOWN_ON),
@@ -544,14 +544,14 @@ impl TriStateHost for Tri<'_> {
         let pressed = self.0.o.op(Op::ManagerBitmap, pressed, 0) as *mut c_void;
         self.0.o.set_bitmap(Which::Pressed, pressed, true);
     }
-    fn fire(&mut self, event: c_ulong) {
+    fn fire(&mut self, event: u32) {
         self.0.o.op(Op::FireTrigger, event as isize, 0);
     }
-    fn base_copy_data(&mut self) -> c_long {
+    fn base_copy_data(&mut self) -> i32 {
         button::copy_data(&mut self.0)
     }
-    fn label_copy_data(&mut self) -> c_long {
-        self.0.o.op(Op::PartCopyData, self.label(), 0) as c_long
+    fn label_copy_data(&mut self) -> i32 {
+        self.0.o.op(Op::PartCopyData, self.label(), 0) as i32
     }
 }
 

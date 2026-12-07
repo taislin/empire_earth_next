@@ -9,11 +9,10 @@
 
 use std::collections::BTreeMap;
 use std::ffi::CString;
-use std::os::raw::{c_long, c_ulong};
 
 use crate::astar::cm::EeAStarCmRecord;
 use crate::astar::cm_io::{self, EeAStarCmIo};
-use crate::world::{PlayerView, WorldRead, WorldView};
+use crate::world::{PlayerView, WorldView};
 
 /// `gContinentManager.Clear(gWorld.mMap)`, `.BuildRegions(gWorld.mMap)`
 pub const EE_ASTAR_CM_CLEAR_MAP: i32 = 42;
@@ -35,7 +34,7 @@ fn debug(text: &str) {
 
 /// Every player's towns (`k` 0) or herds (1), in the players' order: (player index, its list).
 fn owned(k: usize) -> Vec<(usize, Vec<u64>)> {
-    let t = unsafe { WorldRead::begin() };
+    let t = crate::astar::world_view::token();
     let Some(w) = WorldView::global(&t) else { return Vec::new() };
     (0..w.num_players() as usize)
         .filter_map(|p| {
@@ -51,15 +50,12 @@ fn owned(k: usize) -> Vec<(usize, Vec<u64>)> {
 }
 
 /// A town's (`k` 0) or herd's id.
-fn id_of(k: usize, h: u64) -> c_long {
+fn id_of(k: usize, h: u64) -> i32 {
     if k == 0 {
-        let f =
-            (h as usize + crate::world::layout::layout().town_fields as usize) as *const crate::cp::town::EeTownFields;
-        // SAFETY: a listed live town's record
-        unsafe { (*f).mTownID }
+        crate::astar::objects::with_town_fields(h, |f| f.mTownID).unwrap_or(-1)
     } else {
         // SAFETY: a listed live herd
-        unsafe { crate::world::view::herd_id(h) as c_long }
+        unsafe { crate::world::view::herd_id(h) as i32 }
     }
 }
 
@@ -93,8 +89,7 @@ impl EeAStarCmRecord {
 /// `EERestoreContinentRegions` after its block was taken: false when the block could not be read (the regions are
 /// built again).
 fn restore_regions(r: &mut EeAStarCmRecord, block: &[u8]) -> bool {
-    // SAFETY: the manager's tables live; the layout and host registered (the load's caller)
-    let Some(info) = (unsafe { cm_io::read_regions(r, block) }) else {
+    let Some(info) = cm_io::read_regions(r, block) else {
         debug("EEAIContinentSave: the saved regions could not be read: the load builds its own\n");
         host(EE_ASTAR_CM_CLEAR_MAP, 0, [0; 4]);
         host(EE_ASTAR_CM_BUILD_MAP, 0, [0; 4]);
@@ -114,13 +109,13 @@ fn restore_regions(r: &mut EeAStarCmRecord, block: &[u8]) -> bool {
         debug(&format!("EEAIContinentSave: {} saved sub sectors are in no sector\n", info.unfiled_sub_sectors));
     }
     // the herds and towns the load made again: their saved serials (by player and id), else the load's
-    let mut saved: [BTreeMap<(i64, i64), c_ulong>; 2] = [BTreeMap::new(), BTreeMap::new()];
+    let mut saved: [BTreeMap<(i64, i64), u32>; 2] = [BTreeMap::new(), BTreeMap::new()];
     for (map, list) in saved.iter_mut().zip([&info.towns, &info.herds]) {
         for &[player, index, serial] in list {
-            map.insert((player, index), serial as c_ulong);
+            map.insert((player, index), serial as u32);
         }
     }
-    let mut unmatched: c_ulong = 0;
+    let mut unmatched: u32 = 0;
     let (towns, herds) = (owned(0), owned(1));
     for ((p, ts), (_, hs)) in towns.iter().zip(herds.iter()) {
         for (k, list) in [ts, hs].into_iter().enumerate() {
@@ -129,12 +124,12 @@ fn restore_regions(r: &mut EeAStarCmRecord, block: &[u8]) -> bool {
                     continue;
                 }
                 match saved[k].remove(&(*p as i64, id_of(k, area) as i64)) {
-                    // SAFETY: the listed live area's record
-                    Some(serial) => unsafe { cm_io::area(area).serial = serial },
+                    Some(serial) => {
+                        crate::astar::objects::with_area(area, |a, _| a.serial = serial);
+                    }
                     None => unmatched += 1,
                 }
-                // SAFETY: the manager's record, a live area
-                unsafe { r.add_object_area(area) };
+                r.add_object_area(area);
             }
         }
     }

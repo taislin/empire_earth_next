@@ -49,28 +49,18 @@ fn flare_and_sound() {
     });
     assert_eq!(o, vec![(EE_SCENARIO_WK_PLAYER, 2, 0), (EE_SCENARIO_WY_FLARE, 77, 10)]);
     // the instance is "none": no registration
-    let none_instance = |op: u32, v: &[i64; 6]| {
+    let none_instance = |op: u32, _: &[i64; 6]| {
         if op == EE_SCENARIO_WY_SOUND_LOAD {
-            // SAFETY: the composer's own two out values
-            unsafe {
-                *(v[0] as usize as *mut c_ulong) = 5;
-                *(v[1] as usize as *mut c_ulong) = 0xffff_ffff;
-            }
-            Some(0)
+            Some(((5u64) | ((0xffff_ffffu64) << 32)) as i64)
         } else {
             None
         }
     };
     let (_, o) = run(EE_SCENARIO_WORLD_PLAY_SOUND, [0; 6], &mut e, &none_instance);
     assert_eq!(ops(&o), vec![EE_SCENARIO_WY_SOUND_LOAD]);
-    let some_instance = |op: u32, v: &[i64; 6]| {
+    let some_instance = |op: u32, _: &[i64; 6]| {
         if op == EE_SCENARIO_WY_SOUND_LOAD {
-            // SAFETY: as above
-            unsafe {
-                *(v[0] as usize as *mut c_ulong) = 5;
-                *(v[1] as usize as *mut c_ulong) = 9;
-            }
-            Some(0)
+            Some(((5u64) | ((9u64) << 32)) as i64)
         } else {
             None
         }
@@ -159,7 +149,7 @@ fn chat_calamity_and_pending() {
     let typed = |op: u32, v: &[i64; 6]| {
         if op == EE_SCENARIO_WY_CAL_TYPE {
             // SAFETY: the composer's own out value
-            unsafe { *(v[1] as usize as *mut c_long) = 8 };
+            unsafe { *(v[1] as usize as *mut i32) = 8 };
             Some(1)
         } else {
             None

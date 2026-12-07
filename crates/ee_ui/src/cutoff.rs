@@ -7,8 +7,6 @@
 //! counts before the stop; a text whose first character already overflows (or an empty text) answers its whole
 //! length.
 
-use core::ffi::c_ulong;
-
 use crate::text::{at_end, is_space_at, starts_with, Mbcs};
 
 /// The characters of `text` (NUL-terminated) that fit `width`. `measure` is the width of one character's bytes (an
@@ -17,14 +15,14 @@ pub fn cut_off_index(
     m: &impl Mbcs,
     measure: &mut impl FnMut(&[u8]) -> f32,
     text: &[u8],
-    width: c_ulong,
+    width: u32,
     break_at_space: bool,
     stop_at_newline: bool,
-) -> c_ulong {
+) -> u32 {
     let mut total = 0.0f32;
-    let mut space_index: c_ulong = 0;
+    let mut space_index: u32 = 0;
     let mut tabs = 0u32;
-    let mut index: c_ulong = 0;
+    let mut index: u32 = 0;
     let mut newline = false;
     let mut found_space = false;
     let mut at = 0usize;
@@ -72,8 +70,8 @@ pub fn cut_off_index(
 }
 
 /// The characters before the terminator (`UWideString::GetLength`).
-fn characters(m: &impl Mbcs, text: &[u8]) -> c_ulong {
-    let mut n: c_ulong = 0;
+fn characters(m: &impl Mbcs, text: &[u8]) -> u32 {
+    let mut n: u32 = 0;
     let mut at = 0;
     while !at_end(text, at) {
         at = m.inc(text, at);
@@ -97,7 +95,7 @@ mod tests {
         }
     }
 
-    fn cut(text: &str, width: c_ulong, space: bool, newline: bool) -> c_ulong {
+    fn cut(text: &str, width: u32, space: bool, newline: bool) -> u32 {
         let mut t = text.as_bytes().to_vec();
         t.push(0);
         cut_off_index(&SingleByte, &mut width_of, &t, width, space, newline)

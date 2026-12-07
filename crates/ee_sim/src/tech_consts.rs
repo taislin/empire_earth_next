@@ -177,7 +177,7 @@ mod tests {
             (EEAreaEffectKind::kAreaEffectCloaking, EE_AREA_EFFECT_CLOAKING),
         ];
         for (kind, value) in kinds {
-            assert_eq!(kind as std::os::raw::c_long, value);
+            assert_eq!(kind as i32, value);
         }
     }
 }

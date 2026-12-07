@@ -7,7 +7,6 @@ const MINIMUM_WHEEL_DISTANCE: f32 = 0.1;
 const PI: f32 = std::f32::consts::PI;
 
 /// The unit's travel this tick that rolls the wheel.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EeUnitsWheelIn {
     /// the wheel's `mAngle`

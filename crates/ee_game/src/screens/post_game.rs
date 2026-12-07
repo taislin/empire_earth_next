@@ -8,7 +8,6 @@
 //! totals and scores), changed through the host. The bars and stars the summary adds at run time are made by the
 //! host and remembered here (by control index and entity group) until the close event deletes them.
 
-use core::ffi::{c_long, c_ulong};
 use std::sync::Mutex;
 
 use crate::screens::menus::{EE_SCREENS_OP_SHOW, EE_SCREENS_TEXT_LABEL, EE_SCREENS_TEXT_STRING};
@@ -38,8 +37,8 @@ pub fn is_post_game_event(event: u32) -> bool {
 
 /// The summary's event code for a control event id (144..150 the tabs, 151 Exit, 152..167 the check boxes checked,
 /// 168..183 unchecked, 184 Next Graph), 0 for another form's.
-pub fn event_for_control(id: c_ulong) -> u32 {
-    const TABS: [c_ulong; 7] = [144, 145, 146, 147, 148, 149, 150];
+pub fn event_for_control(id: u32) -> u32 {
+    const TABS: [u32; 7] = [144, 145, 146, 147, 148, 149, 150];
     if let Some(k) = TABS.iter().position(|&t| t == id) {
         return EE_SCREENS_PGS_TAB + k as u32;
     }
@@ -923,7 +922,7 @@ fn exit<H: PostGameHost + ?Sized>(h: &mut H) {
 }
 
 /// One of the summary's events; `None` for another form's, else its `ProcessEvent` result (always 0).
-pub fn dispatch<H: PostGameHost + ?Sized>(h: &mut H, state: &Mutex<PostGame>, event: u32) -> Option<c_long> {
+pub fn dispatch<H: PostGameHost + ?Sized>(h: &mut H, state: &Mutex<PostGame>, event: u32) -> Option<i32> {
     if !is_post_game_event(event) {
         return None;
     }

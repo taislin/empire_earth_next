@@ -8,8 +8,11 @@
 //! of the component op table (`guihost`). `guiscroll` keeps the thumb's and the steps' arithmetic, as before.
 
 use crate::compmem as mem;
-use crate::handles::{self, HandleTable, Handled, StateCell as RefCell};
+use crate::handles::StateCell as RefCell;
+use std::collections::BTreeMap;
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::compobj::comp;
 use crate::guictl::EeWonRect4;
@@ -84,24 +87,72 @@ const THUMB: usize = 3;
 
 /// The Rust Scrollbar.
 pub struct EeWonScrollbar {
+    id: usize,
     comp: usize,
     host: EeWonGuiHostFn,
     st: RefCell<State>,
 }
 
-static BAR_TABLE: HandleTable<EeWonScrollbar> = HandleTable::new(1);
+/// Shared reference to a Rust Scrollbar (`Arc<EeWonScrollbar>`).
+#[derive(Clone)]
+pub struct BarRef(Arc<EeWonScrollbar>);
 
-impl Handled for EeWonScrollbar {
-    fn handle_table() -> &'static HandleTable<Self> {
-        &BAR_TABLE
+impl std::ops::Deref for BarRef {
+    type Target = EeWonScrollbar;
+    fn deref(&self) -> &EeWonScrollbar {
+        &self.0
     }
 }
 
+impl BarRef {
+    /// Creates a new Rust Scrollbar, registers it in the widget registry, and pushes its game layer.
+    pub fn new(component: *mut c_void, host: EeWonGuiHostFn, vertical: bool) -> Self {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let mut inner = EeWonScrollbar::new(component, host, vertical);
+        inner.id = id;
+        let arc = Arc::new(inner);
+        if let Ok(mut g) = by_id().lock() {
+            g.insert(id, Arc::downgrade(&arc));
+        }
+        crate::registry::register_widget(component as usize, &arc, Some(crate::compkind::bar_layer));
+        Self(arc)
+    }
+
+    /// Consumes this handle and returns the underlying `Arc`.
+    pub(crate) fn into_arc(self) -> Arc<EeWonScrollbar> {
+        self.0
+    }
+
+    /// Explicitly unregisters this scrollbar from the widget registry and component layers.
+    #[cfg(test)]
+    pub fn unregister(&self) {
+        crate::registry::unregister_widget(self.0.comp, &self.0);
+    }
+}
+
+static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
+
+fn by_id() -> &'static Mutex<BTreeMap<usize, Weak<EeWonScrollbar>>> {
+    static MAP: OnceLock<Mutex<BTreeMap<usize, Weak<EeWonScrollbar>>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+/// Looks up a live scrollbar by its id (`EeWonScrollbar::id`).
+pub(crate) fn from_id(id: usize) -> Option<Arc<EeWonScrollbar>> {
+    by_id().lock().ok()?.get(&id)?.upgrade()
+}
+
 impl EeWonScrollbar {
+    /// Stable non-zero identifier for this scrollbar (0 for unregistered stack/test instances).
+    pub fn id(&self) -> usize {
+        self.id
+    }
+
     /// The constructor's state: no parts, position, page and total 0, line steps 10, page step 50, a resizing
     /// thumb of at least 10. The drag offsets the original left unset are 0.
     pub fn new(comp: *mut c_void, host: EeWonGuiHostFn, vertical: bool) -> Self {
         EeWonScrollbar {
+            id: 0,
             comp: comp as usize,
             host,
             st: RefCell::new(State {
@@ -454,7 +505,7 @@ impl EeWonScrollbar {
             C::HandleEvent => self.handle_event(a),
             C::SetEnabled => self.set_enabled(a != 0),
             C::CopyAttributes => {
-                if let Some(other) = handles::lookup::<EeWonScrollbar>(a as usize) {
+                if let Some(other) = from_id(a as usize) {
                     self.copy_attributes(&other);
                 }
             }
@@ -482,6 +533,12 @@ impl EeWonScrollbar {
 impl Drop for EeWonScrollbar {
     /// The original's members go in reverse order: the thumb, the track, the down arrow, the up arrow.
     fn drop(&mut self) {
+        if self.id != 0 {
+            if let Ok(mut g) = by_id().lock() {
+                g.remove(&self.id);
+            }
+            crate::registry::cleanup_dead::<EeWonScrollbar>(self.comp);
+        }
         let parts = std::mem::take(&mut self.st.borrow_mut().parts);
         for i in [THUMB, RECT, DOWN, UP] {
             if parts[i] != 0 {
@@ -489,26 +546,6 @@ impl Drop for EeWonScrollbar {
             }
         }
     }
-}
-
-/// A new Rust Scrollbar for the C++ `component`, its calls out through `host`.
-pub fn ee_won_bar_new(component: *mut c_void, host: EeWonGuiHostFn, vertical: bool) -> *mut EeWonScrollbar {
-    let made = handles::insert(EeWonScrollbar::new(component, host, vertical));
-    crate::registry::register(component, crate::registry::EeWonGuiKind::Bar, made as *const c_void);
-    made
-}
-
-/// Frees a Rust Scrollbar (`bar` came from `ee_won_bar_new`, or is NULL).
-pub fn ee_won_bar_free(bar: *mut EeWonScrollbar) {
-    if !bar.is_null() {
-        crate::registry::unregister(bar as *const c_void);
-        drop(handles::remove::<EeWonScrollbar>(bar as usize));
-    }
-}
-
-/// One of Scrollbar's methods (`EeWonBarCall`).
-pub fn ee_won_bar_call(bar: *const EeWonScrollbar, call: EeWonBarCall, a: isize, b: isize, c: isize) -> isize {
-    handles::lookup::<EeWonScrollbar>(bar as usize).map_or(0, |b_obj| b_obj.call(call, a, b, c))
 }
 
 #[cfg(test)]

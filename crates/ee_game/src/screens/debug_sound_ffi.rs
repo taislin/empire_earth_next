@@ -1,12 +1,10 @@
 //! The debug sound panel's host over the C++ calls (`debug_sound.rs`; `UI Events/EEScreens.cpp`).
 
-use core::ffi::c_long;
-
 use crate::screens::debug_sound::DebugSoundHost;
 use crate::screens::menus_ffi::Form;
 
 /// One of the panel's events and its result; `None` for another form's.
-pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<c_long> {
+pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<i32> {
     crate::screens::debug_sound::dispatch(host, event)
 }
 

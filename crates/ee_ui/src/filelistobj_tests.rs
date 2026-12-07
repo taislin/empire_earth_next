@@ -13,26 +13,28 @@ const EXTENSIONS: [&core::ffi::CStr; 6] = [c".bmp", c".sav", c".scn", c".SCN", c
 unsafe fn dispatch(target: *const c_void, call: u32, a: isize, _b: isize, _f: *mut f32) -> isize {
     // SAFETY: the test's live object; the call numbers are the enum's (the golden's)
     unsafe {
-        let l = *(target as *const *mut EeUiFileList);
+        let l = &*(target as *const Option<FileListRef>);
         let call = core::mem::transmute::<u32, EeUiFileListCall>(call);
         let a = if call == EeUiFileListCall::AddExtension { EXTENSIONS[a as usize].as_ptr() as isize } else { a };
-        ee_ui_file_list_call(l, call, a)
+        l.as_ref().map_or(0, |l| ee_ui_file_list_call(l, call, a))
     }
 }
 
 fn replay(golden: &str) -> usize {
     let r = Replay::new(golden, dispatch);
-    let slot: *mut *mut EeUiFileList = Box::into_raw(Box::new(core::ptr::null_mut()));
+    let slot: *mut Option<FileListRef> = Box::into_raw(Box::new(None));
     r.target.set(slot as *const c_void);
     r.run(|_, w| match w[0] {
         "new" => {
             // SAFETY: the test's slot
-            unsafe { *slot = ee_ui_file_list_new(core::ptr::null_mut(), Some(host_current), w[1] == "1") };
+            unsafe { *slot = Some(ee_ui_file_list_new(core::ptr::null_mut(), Some(host_current), w[1] == "1")) };
             true
         }
         "free" => {
             // SAFETY: made by the new line
-            unsafe { ee_ui_file_list_free(*slot) };
+            if let Some(l) = unsafe { (*slot).take() } {
+                ee_ui_file_list_free(&l);
+            }
             true
         }
         _ => false,

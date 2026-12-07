@@ -7,25 +7,21 @@ fn p(v: usize) -> *mut c_void {
 
 #[test]
 fn put_find_forget() {
-    put(Kind::Label, p(0x7100), p(0x7200));
-    put(Kind::Control, p(0x7100), p(0x7300));
-    assert_eq!(find(Kind::Label, p(0x7100)), p(0x7200));
-    assert_eq!(find(Kind::Control, p(0x7100)), p(0x7300));
-    assert!(find(Kind::Edit, p(0x7100)).is_null());
-    assert!(find(Kind::Label, core::ptr::null()).is_null());
-    // a later object at the same C++ address replaces the first; forgetting the first then leaves it alone
-    put(Kind::Label, p(0x7100), p(0x7400));
-    forget(Kind::Label, p(0x7200));
-    assert_eq!(find(Kind::Label, p(0x7100)), p(0x7400));
-    forget(Kind::Label, p(0x7400));
-    assert!(find(Kind::Label, p(0x7100)).is_null());
-    forget(Kind::Control, p(0x7300));
-    assert!(find(Kind::Control, p(0x7100)).is_null());
+    let rec1 = 0x7200usize as *mut EeUiControlFields;
+    let rec2 = 0x7300usize as *mut EeUiControlFields;
+    put_control(p(0x7100), rec1);
+    assert_eq!(fields(p(0x7100)), rec1);
+    assert!(fields(core::ptr::null_mut()).is_null());
+    // a later object at the same address replaces the first
+    put_control(p(0x7100), rec2);
+    assert_eq!(fields(p(0x7100)), rec2);
+    forget_control(p(0x7100));
+    assert!(fields(p(0x7100)).is_null());
     // unknown objects and NULLs are no-ops
-    forget(Kind::Slider, p(0x7500));
-    put(Kind::Slider, core::ptr::null(), p(0x7600));
-    put(Kind::Slider, p(0x7600), core::ptr::null());
-    assert!(find(Kind::Slider, p(0x7600)).is_null());
+    forget_control(p(0x7500));
+    put_control(core::ptr::null(), rec1);
+    put_control(p(0x7600), core::ptr::null_mut());
+    assert!(fields(p(0x7600)).is_null());
 }
 
 #[test]
@@ -47,7 +43,7 @@ fn unknown_objects_answer_nothing() {
     assert_eq!(background_call(x, EeUiBgCall::SetVisibility, 1, 0), 0);
 }
 
-unsafe extern "C" fn quiet(_: *mut c_void, _: EeUiOp, _: isize, _: isize, _: isize, _: isize, _: *mut f32) -> isize {
+unsafe fn quiet(_: *mut c_void, _: EeUiOp, _: isize, _: isize, _: isize, _: isize, _: *mut f32) -> isize {
     0
 }
 
@@ -55,13 +51,12 @@ unsafe extern "C" fn quiet(_: *mut c_void, _: EeUiOp, _: isize, _: isize, _: isi
 fn a_form_is_reached_by_its_cpp_pointer() {
     let cpp = p(0x7800);
     let form = ee_ui_form_new(cpp, Some(quiet), 4, 1, p(0x7900), 37, false);
-    assert_eq!(find(Kind::Form, cpp), form as *mut c_void);
+    assert!(super::form(cpp).is_some_and(|f| std::sync::Arc::ptr_eq(&f, &form)));
     assert_eq!(form_call(cpp, EeUiFormCall::FormId, 0, 0), 37);
     assert_eq!(manager_of(cpp), p(0x7900));
     assert!(control(cpp, 2).is_null());
-    // SAFETY: made above, not used again
-    unsafe { ee_ui_form_free(form) };
-    assert!(find(Kind::Form, cpp).is_null());
+    ee_ui_form_free(&form);
+    assert!(super::form(cpp).is_none());
     assert_eq!(form_call(cpp, EeUiFormCall::FormId, 0, 0), 0);
 }
 
@@ -81,12 +76,11 @@ fn texts() {
 
 #[test]
 fn a_background_is_found_by_its_cpp_pointer_not_its_record() {
-    // the record is a base of the C++ background at another address; the constructor names both
+    // the record is registered by its handle pointer
     let (rec, cpp) = (0x7a00usize as *mut EeUiBackgroundFields, p(0x79f8));
-    // SAFETY: only recorded, never dereferenced
-    unsafe { ee_ui_direct_background(rec, cpp) };
-    assert_eq!(find(Kind::Background, cpp), rec as *mut c_void);
-    assert!(find(Kind::Background, rec as *const c_void).is_null());
-    forget(Kind::Background, rec as *const c_void);
-    assert!(find(Kind::Background, cpp).is_null());
+    put_background(cpp, rec);
+    assert_eq!(background_fields(cpp), rec);
+    assert!(background_fields(rec as *mut c_void).is_null());
+    forget_background(cpp);
+    assert!(background_fields(cpp).is_null());
 }

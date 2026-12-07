@@ -52,7 +52,6 @@ pub fn adjacent_ids(flags: &[bool], width: usize, id: u16, with_self: bool) -> V
 }
 
 /// A continent as `GetLargestContinent` reads it.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeContinentSize {
     pub present: bool,

@@ -14,7 +14,6 @@
 
 use crate::units::unit_class_fields::EeUnitsUnitClassFields;
 pub use crate::world::stats_fields::EeUnitsUnitClassUpgradeFields;
-use std::os::raw::{c_long, c_ulong};
 
 /// The stats the Rust readers take from a stats object (floats as their bits), read in place ([`stats_of`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -39,59 +38,30 @@ pub struct EeUnitStatsRecord {
     pub can_fire_over_walls: u8,
 }
 
-/// The record of a stats object (an `EEUnitClassUpgrade*`'s address).
-pub fn fields_of(object: u64) -> *const EeUnitsUnitClassUpgradeFields {
-    // the record base's offset in `EEUnitClassUpgrade` (the registered layout's; 0 before, as in the unit tests,
-    // whose objects are records)
-    let offset = crate::world::layout::get().map_or(0, |l| l.stats_fields);
-    (object as usize + offset as usize) as *const EeUnitsUnitClassUpgradeFields
-}
-
-/// One member of the record at `$p`, read in place.
-macro_rules! read {
-    ($p:expr, $f:ident) => {
-        // SAFETY: the caller's pointer names a live record
-        unsafe { std::ptr::read_volatile(std::ptr::addr_of!((*$p).$f)) }
-    };
+/// Reads the compact [`EeUnitStatsRecord`] from a live stats record.
+pub fn stats_from_fields(f: &EeUnitsUnitClassUpgradeFields) -> EeUnitStatsRecord {
+    EeUnitStatsRecord {
+        scale: f.mScale.to_bits(),
+        range: f.mRange.to_bits(),
+        max_velocity: f.mMaxVelocity.to_bits(),
+        attack: f.mAttack.to_bits(),
+        armor: f.mArmor.map(f32::to_bits),
+        gather_times: f.mGatherTimes.map(i64::from),
+        flight_time: f.mFlightTime as i64,
+        reload_time: f.mReloadTime as i64,
+        max_hit_points: f.mMaxHitPoints as i64,
+        power: f.mPower as i64,
+        healing_points: f.mHealingPoints as i64,
+        regeneration: f.mRegeneration as i64,
+        can_fire_over_walls: u8::from(f.mCanFireOverWalls),
+    }
 }
 
 /// The stats of a stats object (a unit record's `stats`), read from its record in place; None for none.
 ///
 /// The object is live while a live unit points to it (its player's upgrades outlive the player's units).
 pub fn stats_of(object: u64) -> Option<EeUnitStatsRecord> {
-    if object == 0 {
-        return None;
-    }
-    let p = fields_of(object);
-    let armor: [f32; 6] = read!(p, mArmor);
-    let gather: [c_long; 7] = read!(p, mGatherTimes);
-    Some(EeUnitStatsRecord {
-        scale: read!(p, mScale).to_bits(),
-        range: read!(p, mRange).to_bits(),
-        max_velocity: read!(p, mMaxVelocity).to_bits(),
-        attack: read!(p, mAttack).to_bits(),
-        armor: armor.map(f32::to_bits),
-        gather_times: gather.map(i64::from),
-        flight_time: read!(p, mFlightTime) as i64,
-        reload_time: read!(p, mReloadTime) as i64,
-        max_hit_points: read!(p, mMaxHitPoints) as i64,
-        power: read!(p, mPower) as i64,
-        healing_points: read!(p, mHealingPoints) as i64,
-        regeneration: read!(p, mRegeneration) as i64,
-        // SAFETY: a live record
-        can_fire_over_walls: unsafe {
-            crate::units::unit_fields::bool_byte(std::ptr::addr_of!((*p).mCanFireOverWalls))
-        },
-    })
-}
-
-/// A `bool` member's byte copied as the C++ copies a `bool` (a byte other than 0/1 is never a Rust `bool`).
-///
-/// # Safety
-/// Both point to live `bool` members.
-unsafe fn copy_bool(to: *mut bool, from: *const bool) {
-    // SAFETY: the caller's contract
-    unsafe { std::ptr::write(to.cast::<u8>(), crate::units::unit_fields::bool_byte(from)) }
+    crate::units::rec::with_stats(object, |s| stats_from_fields(&s.upgrade().fields))
 }
 
 /// `EEUnitClassUpgrade::Init`'s copies from the class before `Reapply` (the original's statements in order; the
@@ -121,13 +91,10 @@ pub fn init(u: &mut EeUnitsUnitClassUpgradeFields, c: &EeUnitsUnitClassFields) {
     u.mMaxHitPoints = c.mHitPoints;
     u.mCarryAmount = c.mCarryAmount;
     u.mHealingPoints = c.mHealingPoints;
-    // SAFETY: members of live records
-    unsafe {
-        copy_bool(&mut u.mCanFireOverWalls, &c.mCanFireOverWalls);
-        copy_bool(&mut u.mBuildsOnElevation, &c.mBuildsOnElevation);
-        copy_bool(&mut u.mConvertsBuildings, &c.mConvertsBuildings);
-        copy_bool(&mut u.mConvertsPriests, &c.mConvertsPriests);
-    }
+    u.mCanFireOverWalls = c.mCanFireOverWalls;
+    u.mBuildsOnElevation = c.mBuildsOnElevation;
+    u.mConvertsBuildings = c.mConvertsBuildings;
+    u.mConvertsPriests = c.mConvertsPriests;
     u.mConversionResistance = c.mConversionResistance;
     u.mConversionRate = c.mConversionRate;
     u.mCostScale = c.mCostScale;
@@ -152,17 +119,15 @@ pub fn init_finish(u: &mut EeUnitsUnitClassUpgradeFields, c: &EeUnitsUnitClassFi
     u.mCameraFocus = 0.5f32;
     u.mTerrainMask = 0;
     for j in 0..0x11u32 {
-        // SAFETY: a member of a live record
-        if unsafe { crate::units::unit_fields::bool_byte(&c.mTerrainTypes[j as usize]) } == 0 {
+        if !c.mTerrainTypes[j as usize] {
             continue;
         }
-        let bit: c_ulong = 1 << j;
+        let bit = 1 << j;
         if bit & u.mTerrainMask == 0 {
             u.mTerrainMask |= bit;
         }
     }
-    // SAFETY: as above
-    if unsafe { crate::units::unit_fields::bool_byte(&c.mCanCrossForest) } != 0 && (u.mTerrainMask >> 0xe) & 1 == 0 {
+    if c.mCanCrossForest && (u.mTerrainMask >> 0xe) & 1 == 0 {
         u.mTerrainMask |= 0x4000;
     }
 }
@@ -183,38 +148,13 @@ pub fn set_max_velocity(u: &mut EeUnitsUnitClassUpgradeFields, c: &EeUnitsUnitCl
     u.mInverseTurretMaxAngularVelocity = 1.0f32 / u.mTurretMaxAngularVelocity;
 }
 
-/// `Init`'s copies before `Reapply` ([`init`]).
-///
-/// # Safety
-/// `upgrade` and `class` point to live records; no other reference to them is held during the call.
-pub unsafe fn ee_units_upgrade_init(upgrade: *mut EeUnitsUnitClassUpgradeFields, class: *const EeUnitsUnitClassFields) {
-    // SAFETY: the caller's contract
-    unsafe { init(&mut *upgrade, &*class) }
-}
-
-/// `Init`'s copies after `Reapply` ([`init_finish`]).
-///
-/// # Safety
-/// As [`ee_units_upgrade_init`].
-pub unsafe fn ee_units_upgrade_init_finish(
-    upgrade: *mut EeUnitsUnitClassUpgradeFields,
-    class: *const EeUnitsUnitClassFields,
-) {
-    // SAFETY: the caller's contract
-    unsafe { init_finish(&mut *upgrade, &*class) }
-}
-
 /// `SetMaxVelocity` ([`set_max_velocity`]).
-///
-/// # Safety
-/// As [`ee_units_upgrade_init`].
-pub unsafe fn ee_units_upgrade_set_max_velocity(
-    upgrade: *mut EeUnitsUnitClassUpgradeFields,
-    class: *const EeUnitsUnitClassFields,
+pub fn ee_units_upgrade_set_max_velocity(
+    upgrade: &mut EeUnitsUnitClassUpgradeFields,
+    class: &EeUnitsUnitClassFields,
     value: f32,
 ) {
-    // SAFETY: the caller's contract
-    unsafe { set_max_velocity(&mut *upgrade, &*class, value) }
+    set_max_velocity(upgrade, class, value);
 }
 
 #[cfg(test)]
@@ -304,10 +244,10 @@ mod tests {
     #[test]
     fn stats_are_read_in_place() {
         let c = class();
-        let mut u = Box::<EeUnitsUnitClassUpgradeFields>::default();
-        init(&mut u, &c);
-        u.mRange = 4.5;
-        let object = &*u as *const EeUnitsUnitClassUpgradeFields as u64;
+        let mut u = crate::world::UnitClassUpgrade::new(None);
+        init(&mut u.fields, &c);
+        u.fields.mRange = 4.5;
+        let object = &*u as *const crate::world::UnitClassUpgrade as u64;
         let s = stats_of(object).unwrap();
         assert_eq!(f32::from_bits(s.range), 4.5);
         assert_eq!(f32::from_bits(s.attack), 7.0);
@@ -315,7 +255,7 @@ mod tests {
         assert_eq!((s.reload_time, s.max_hit_points, s.power, s.regeneration), (2000, 120, 50, 2));
         assert_eq!((s.gather_times[6], s.can_fire_over_walls), (7, 1));
         // a write is seen at the next read (no report)
-        u.mMaxHitPoints = 150;
+        u.fields.mMaxHitPoints = 150;
         assert_eq!(stats_of(object).unwrap().max_hit_points, 150);
         assert_eq!(stats_of(0), None);
     }

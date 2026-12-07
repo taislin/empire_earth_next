@@ -50,10 +50,10 @@ fn run(golden: &str) -> usize {
             let c = Config {
                 rasterizer: n(1) as isize,
                 sound: n(2) as isize,
-                surfaces: n(3) as c_ulong,
-                depth: n(4) as c_ulong,
+                surfaces: n(3) as u32,
+                depth: n(4) as u32,
                 string_table: n(5) as isize,
-                screen: n(6) as c_ulong,
+                screen: n(6) as u32,
             };
             let b = Box::new(EeUiManager::new(Host::new(obj, f), c));
             r.target.set(&*b as *const EeUiManager as *const c_void);

@@ -8,29 +8,27 @@
 #![allow(non_snake_case)]
 
 use core::ffi::c_void;
-use std::os::raw::{c_long, c_ulong};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::screens::main_form::*;
 
 /// `EEUIFMainGame`'s plain members (ee/EEUIFMainGame.h), in the class's order.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensMainFormFields {
     /// the keyboard and mouse modes of each interface state (`EE_SCREENS_MF_MODE_*`; 2: the cinematic's keys)
-    pub mKeyboardModes: [c_long; 22],
-    pub mMouseModes: [c_long; 22],
+    pub mKeyboardModes: [i32; 22],
+    pub mMouseModes: [i32; 22],
     /// the interface state (5: gate, 6: wall, 0x11: no scrolling)
-    pub mUIState: c_long,
+    pub mUIState: i32,
     /// the background media (-1: none)
-    pub mMediaID: c_long,
+    pub mMediaID: i32,
     /// the enabled entity group and the index into the panel groups
-    pub mEntityGroup: c_long,
-    pub mCurrentGroup: c_ulong,
+    pub mEntityGroup: i32,
+    pub mCurrentGroup: u32,
     /// the poll's elapsed time
-    pub mElapsed: c_ulong,
-    pub mHotKeyMode: c_ulong,
-    pub mClockMode: c_long,
+    pub mElapsed: u32,
+    pub mHotKeyMode: u32,
+    pub mClockMode: i32,
     pub mEntityGroupSet: bool,
     /// the error log's strings changed
     pub mStringsChanged: bool,
@@ -46,7 +44,6 @@ pub struct EeScreensMainFormFields {
 /// its uses: the unit information background, the wheel zoom and grab scroll events, the error strings' lock, the
 /// unit hack, the 200 ms poll and the mouse actions (scroll, click, lasso, build, calamity); and its wall and gate
 /// placements (LLE/UI round 4); the main panel group (game core round 26; the C++ reads it typed).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeScreensMainFormObjects {
     /// the background 0x64 (Open)
@@ -84,22 +81,21 @@ pub struct EEUIFMGMainGroup {
 
 /// `EEUIFMGStatusButton`'s plain members (ee/EEUIFMGStatusButton.h), in the class's order (the UI cluster lane,
 /// round 1); its C++ objects (the button object, the icon, the dither, the queue text, `mU104`) stay members.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensStatusButtonFields {
     /// `TMGetTime()` of the last "cannot" chat line
-    pub mLastErrorTime: c_ulong,
+    pub mLastErrorTime: u32,
     /// the technology (the main group matches the queued items' key)
-    pub mTechnology: c_long,
-    pub mUnitType: c_ulong,
+    pub mTechnology: i32,
+    pub mUnitType: u32,
     /// (= 40)
     pub mF134: f32,
     pub mF138: f32,
-    pub mUnitID: c_ulong,
+    pub mUnitID: u32,
     /// the main group's queue counts
-    pub mCount: c_long,
+    pub mCount: i32,
     /// the `EEButtonObject` index
-    pub mButton: c_ulong,
+    pub mButton: u32,
     /// an `EEButtonObject` command (else a tech tree node)
     pub mIsCommand: bool,
     pub mShowCount: bool,
@@ -110,11 +106,10 @@ pub struct EeScreensStatusButtonFields {
 /// `EEUIFMGStatusBox`'s members (ee/EEUIFMGStatusBox.h) as the record the class is (its only base, at offset 0:
 /// the box's pointer is the record's): the attributes shown, the main game form's controls it fills (`UIControl*`s),
 /// its form, the counts (the UI cluster lane, round 1).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeScreensStatusBoxFields {
     /// (= -1) the icon index of each attribute shown
-    pub mAttributes: [c_long; 14],
+    pub mAttributes: [i32; 14],
     /// the main game form's controls 0x45..0x4d and 0x20..0x28
     pub mIcons: [*mut c_void; 9],
     pub mLabels: [*mut c_void; 9],
@@ -127,9 +122,9 @@ pub struct EeScreensStatusBoxFields {
     pub mC90: *mut c_void,
     pub mC94: *mut c_void,
     pub mC98: *mut c_void,
-    pub mAttributeCount: c_long,
+    pub mAttributeCount: i32,
     /// the next free icon
-    pub mArmorAttributeCount: c_long,
+    pub mArmorAttributeCount: i32,
     pub mIsResourceShown: bool,
     /// controls 0x33, 0x32 (the third and fourth bars)
     pub mCA8: *mut c_void,
@@ -227,7 +222,7 @@ pub(crate) fn button_record(button: *mut c_void) -> Option<*mut EeScreensStatusB
 static OFFSET: AtomicUsize = AtomicUsize::new(usize::MAX);
 
 /// `EEUIFMainGame`'s constructor: the form `form` and its record `fields` (the record's offset is the class's).
-pub extern "C" fn ee_screens_main_form_fields(form: *mut c_void, fields: *mut EeScreensMainFormFields) {
+pub fn ee_screens_main_form_fields(form: *mut c_void, fields: *mut EeScreensMainFormFields) {
     OFFSET.store(fields as usize - form as usize, Ordering::Relaxed);
 }
 
@@ -244,7 +239,7 @@ pub(crate) fn field(r: &mut EeScreensMainFormFields, id: i64, set: Option<i64>) 
     macro_rules! long {
         ($m:ident) => {{
             if let Some(v) = set {
-                r.$m = v as c_long;
+                r.$m = v as i32;
             }
             r.$m as i64
         }};
@@ -252,7 +247,7 @@ pub(crate) fn field(r: &mut EeScreensMainFormFields, id: i64, set: Option<i64>) 
     macro_rules! ulong {
         ($m:ident) => {{
             if let Some(v) = set {
-                r.$m = v as c_ulong;
+                r.$m = v as u32;
             }
             r.$m as i64
         }};
@@ -291,11 +286,11 @@ pub(crate) fn op(r: &mut EeScreensMainFormFields, op: u32, a: i64, b: i64) -> Op
         EE_SCREENS_MF_OP_FIELD => field(r, a, None),
         EE_SCREENS_MF_OP_SET_FIELD => field(r, a, Some(b)),
         EE_SCREENS_MF_OP_MOUSE_TEST => {
-            r.mMouseModes[a as usize] = b as c_long;
+            r.mMouseModes[a as usize] = b as i32;
             Some(0)
         }
         EE_SCREENS_MF_OP_KEYBOARD_TEST => {
-            r.mKeyboardModes[a as usize] = b as c_long;
+            r.mKeyboardModes[a as usize] = b as i32;
             Some(0)
         }
         _ => None,
@@ -304,18 +299,17 @@ pub(crate) fn op(r: &mut EeScreensMainFormFields, op: u32, a: i64, b: i64) -> Op
 
 /// `EEUIFMGMainGroup`'s plain members (ee/EEUIFMGMainGroup.h, the original's +0x0c `mMode` .. +0x25 `mReset`), a
 /// Rust record the C++ class derives from as `EeScreensMainFormFields` is the form's.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensMainGroupFields {
     /// the mode: 0, 3, 4 (the market's unit type 0x321); 1, 2 tested
-    pub mMode: c_long,
+    pub mMode: i32,
     /// the shown unit's hit points, id and the previous id
-    pub mHitPoints: c_long,
-    pub mUnitID: c_ulong,
-    pub mPreviousID: c_ulong,
-    pub mL1C: c_long,
+    pub mHitPoints: i32,
+    pub mUnitID: u32,
+    pub mPreviousID: u32,
+    pub mL1C: i32,
     /// the unit class's `mL294`
-    pub mL20: c_long,
+    pub mL20: i32,
     /// a unit is shown; the group was reset (`Reset`)
     pub mHasUnit: bool,
     pub mReset: bool,
@@ -353,12 +347,12 @@ pub(crate) fn group_op(r: &mut EeScreensMainGroupFields, op: u32, a: i64, b: i64
         }};
     }
     Some(match a {
-        EE_SCREENS_MGR_FIELD_MODE => put!(mMode, c_long),
-        EE_SCREENS_MGR_FIELD_HIT_POINTS => put!(mHitPoints, c_long),
-        EE_SCREENS_MGR_FIELD_UNIT_ID => put!(mUnitID, c_ulong),
-        EE_SCREENS_MGR_FIELD_PREVIOUS_ID => put!(mPreviousID, c_ulong),
-        EE_SCREENS_MGR_FIELD_L1C => put!(mL1C, c_long),
-        EE_SCREENS_MGR_FIELD_L20 => put!(mL20, c_long),
+        EE_SCREENS_MGR_FIELD_MODE => put!(mMode, i32),
+        EE_SCREENS_MGR_FIELD_HIT_POINTS => put!(mHitPoints, i32),
+        EE_SCREENS_MGR_FIELD_UNIT_ID => put!(mUnitID, u32),
+        EE_SCREENS_MGR_FIELD_PREVIOUS_ID => put!(mPreviousID, u32),
+        EE_SCREENS_MGR_FIELD_L1C => put!(mL1C, i32),
+        EE_SCREENS_MGR_FIELD_L20 => put!(mL20, i32),
         EE_SCREENS_MGR_FIELD_HAS_UNIT => {
             if let Some(v) = set {
                 r.mHasUnit = v != 0;
@@ -389,7 +383,7 @@ mod tests {
         assert_eq!(op(&mut r, EE_SCREENS_MF_OP_SET_FIELD, EE_SCREENS_MF_FIELD_CURSOR_LOCKED, 5), Some(1));
         assert!(r.mIsCursorLocked);
         // an unsigned long answers zero-extended, a long sign-extended
-        assert_eq!(op(&mut r, EE_SCREENS_MF_OP_SET_FIELD, EE_SCREENS_MF_FIELD_ELAPSED, -1), Some(c_ulong::MAX as i64));
+        assert_eq!(op(&mut r, EE_SCREENS_MF_OP_SET_FIELD, EE_SCREENS_MF_FIELD_ELAPSED, -1), Some(u32::MAX as i64));
         assert_eq!(op(&mut r, EE_SCREENS_MF_OP_SET_FIELD, EE_SCREENS_MF_FIELD_MEDIA_ID, -1), Some(-1));
         assert_eq!(op(&mut r, EE_SCREENS_MF_OP_FIELD, EE_SCREENS_MF_FIELD_MEDIA_ID, 0), Some(-1));
         assert_eq!(op(&mut r, EE_SCREENS_MF_OP_FIELD, EE_SCREENS_MF_FIELD_HOT_KEY_MODE, 0), Some(0));
@@ -418,7 +412,7 @@ mod tests {
         let mut r = EeScreensMainGroupFields::default();
         assert_eq!(
             group_op(&mut r, EE_SCREENS_MGR_OP_SET_FIELD, EE_SCREENS_MGR_FIELD_UNIT_ID, -1),
-            Some(c_ulong::MAX as i64)
+            Some(u32::MAX as i64)
         );
         assert_eq!(group_op(&mut r, EE_SCREENS_MGR_OP_SET_FIELD, EE_SCREENS_MGR_FIELD_HIT_POINTS, -3), Some(-3));
         assert_eq!(group_op(&mut r, EE_SCREENS_MGR_OP_SET_FIELD, EE_SCREENS_MGR_FIELD_RESET, 9), Some(1));

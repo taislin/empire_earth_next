@@ -301,9 +301,9 @@ impl TerrainPaint {
     fn create(&self, c: &Ctx) -> i64 {
         #[cfg(not(test))]
         {
-            let tab = c.call(EE_SCREENS_SH_TERRAIN_RUST, self.tab, 0);
-            // SAFETY: the tab's Rust outlives its paint area (NULL: none)
-            crate::screens::editor_terrain_ffi::ee_screens_setn_paint(tab as *const _, c.ctl) as i64
+            let tab = c.call(EE_SCREENS_SH_TERRAIN_RUST, self.tab, 0) as usize;
+            crate::screens::editor_groups_ffi::terrain_tab(tab)
+                .map_or(0, |t| crate::screens::editor_terrain_ffi::ee_screens_setn_paint(&t, c.ctl) as i64)
         }
         #[cfg(test)]
         {

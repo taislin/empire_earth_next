@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 
 use crate::eegame::{game_call, game_call4, EeWonEeGameCall as GC};
 use crate::eeresource::EE_RESOURCES;
-use crate::lobbydlg::{EeWonLobbyDlg, EeWonLobbyDlgCall as DC};
+use crate::lobbydlg::EeWonLobbyDlgCall as DC;
 
 /// A text's kind (the `value` it goes with).
 #[repr(u32)]
@@ -847,7 +847,7 @@ fn trunc_f32(v: f32) -> i32 {
 }
 
 /// One player colour as 0x00rrggbb from its channels (EELobbyGetPlayerColors' rule).
-pub fn pack_color(rgb: [f32; 3]) -> u32 {
+pub(crate) fn pack_color(rgb: [f32; 3]) -> u32 {
     let c = |v: f32| trunc_f32(v * 255.0f32).clamp(0, 255) as u32;
     (c(rgb[0]) << 8 | c(rgb[1])) << 8 | c(rgb[2])
 }
@@ -881,7 +881,7 @@ impl EeWonEeGlue {
                 // `((LobbyRustDialog*)a)->mLobbyDlg`, `((MultiListArea*)a)->mFont->GetHeight()` (R6 WON lobby/net 44)
                 Op::DialogRust => {
                     if let Some(r) = crate::lobbytext::dialog_rust(a) {
-                        return r;
+                        return r.id();
                     }
                 }
                 Op::ListFontHeight => return crate::widgets::list_font_height(a),
@@ -939,11 +939,8 @@ impl EeWonEeGlue {
 
     /// A call on a C++ lobby dialog's Rust object (`mLobbyDlg`).
     fn dialog(&self, dialog: isize, call: DC, a: isize, b: isize) -> isize {
-        let p = self.op1(Op::DialogRust, dialog) as *const EeWonLobbyDlg;
-        if p.is_null() {
-            return 0;
-        }
-        crate::lobbydlg::ee_won_lobbydlg_call(p, call, a, b, 0)
+        let id = self.op1(Op::DialogRust, dialog);
+        crate::lobbydlg::lookup(id).map_or(0, |d| d.call(call, a, b, 0))
     }
 
     /// A `GUIStringData`'s units (`StringUnits`), for the name comparisons (`GUIStringData::Compare`).
@@ -1749,39 +1746,18 @@ pub(crate) struct EeLobbyTimeouts {
 pub(crate) const TIMEOUTS: EeLobbyTimeouts =
     EeLobbyTimeouts { l00: 3, l04: 2000, l08: 45000, s1c: 1, l30: 0, b44: false, l58: 0 };
 
-/// Sets the glue's host (the C++ calls it once, before any other call).
-pub fn ee_won_eeglue_set_host(host: EeWonEeGlueHostFn) {
+/// Sets the glue's host (tests).
+#[cfg(test)]
+pub(crate) fn ee_won_eeglue_set_host(host: EeWonEeGlueHostFn) {
     GLUE.host.store(host.map_or(0, |f| f as usize), Ordering::Relaxed);
     GLUE.game.store(false, Ordering::Relaxed);
 }
 
-/// Sets the game's host (EELobbyGlueHost.cpp): as `ee_won_eeglue_set_host`, and its multi-statement ops are
-/// answered by gluesplit.rs over the host's one-statement ops (the drivers' scripted hosts see the ops whole).
+/// Sets the game's host (EELobbyGlueHost.cpp): its multi-statement ops are
+/// answered by gluesplit.rs over the host's one-statement ops.
 pub fn ee_won_eeglue_set_game_host(host: EeWonEeGlueHostFn) {
     GLUE.host.store(host.map_or(0, |f| f as usize), Ordering::Relaxed);
     GLUE.game.store(true, Ordering::Relaxed);
-}
-
-/// One op as the game's host answers it, for the drivers (won_split32_test): gluesplit.rs's composition over
-/// `host`'s one-statement cases, or `host`'s own case.
-///
-/// # Safety
-/// `host` answers the ops (EELobbyGlueHost.cpp's statements).
-#[allow(clippy::too_many_arguments)]
-pub unsafe fn ee_won_eeglue_split_op(
-    host: EeWonEeGlueHostFn,
-    op: EeWonEeGlueOp,
-    a: isize,
-    b: isize,
-    c: isize,
-    d: isize,
-    e: isize,
-    f: isize,
-) -> isize {
-    let Some(h) = host else { return 0 };
-    // SAFETY: the caller's host
-    let out = |op: Op, a: isize, b: isize, c: isize, d: isize, e: isize, f: isize| unsafe { h(op, a, b, c, d, e, f) };
-    crate::gluesplit::game_op(op, [a, b, c, d, e, f], &out).unwrap_or_else(|| out(op, a, b, c, d, e, f))
 }
 
 /// One inward call (`EeWonEeGlueCall`).

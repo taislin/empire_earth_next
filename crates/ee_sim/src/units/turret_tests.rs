@@ -85,12 +85,10 @@ fn the_unit_location_and_scale_move_the_part() {
 }
 
 #[test]
-fn the_ffi_turns_in_place_and_takes_no_parts() {
+fn turns_in_place_and_takes_no_parts() {
     let mut parts = [part(0.0)];
     let input = aim_at(10.0, 0.0);
-    // SAFETY: valid pointers and count
-    unsafe { ee_units_turn_turrets(&input, parts.as_mut_ptr(), 1) };
+    turn_turrets(&input, &mut parts);
     assert_eq!(parts[0].angle, -0.1);
-    // SAFETY: a count of 0 reads nothing
-    unsafe { ee_units_turn_turrets(&input, std::ptr::null_mut(), 0) };
+    turn_turrets(&input, &mut []);
 }

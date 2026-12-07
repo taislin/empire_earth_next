@@ -355,7 +355,7 @@ pub mod game {
     use super::*;
     use std::os::raw::c_void;
 
-    use crate::units::uc_body::game::ee_units_uc_host;
+    use crate::units::uc_body::game::uc_host;
 
     pub(crate) struct GameK;
 
@@ -371,8 +371,13 @@ pub mod game {
                 return v;
             }
             // SAFETY: the dispatcher runs inside the C++ member that handed over its live class and unit
-            unsafe { ee_units_uc_host(op, class as usize as *mut c_void, unit as usize as *mut c_void, a, b, c, f) }
+            uc_host(op, [class, unit, a], [b, c], f)
         }
+    }
+
+    /// Safe handle-based entry point for Rust callers.
+    pub(crate) fn call(stmt: i32, objs: [u64; 3], args: [i64; 2], f: f32) -> i64 {
+        run(&mut GameK, stmt, objs[0], objs[1], objs[2], args[0], args[1], f)
     }
 
     /// The kind dispatcher `what` (`EE_UNITS_UCK_DO_*`) of `class` on `unit`: `a` an object (a cargo, a transport,
@@ -380,16 +385,8 @@ pub mod game {
     ///
     /// # Safety
     /// `class` is a live `EEUnitClass`, `unit` a live `EEComplexUnit` (or NULL), on the simulation thread.
-    pub unsafe fn ee_units_uck_call(
-        what: i32,
-        class: *mut c_void,
-        unit: *mut c_void,
-        a: u64,
-        b: i64,
-        c: i64,
-        f: f32,
-    ) -> i64 {
-        run(&mut GameK, what, class as usize as u64, unit as usize as u64, a, b, c, f)
+    pub fn ee_units_uck_call(what: i32, class: *mut c_void, unit: *mut c_void, a: u64, b: i64, c: i64, f: f32) -> i64 {
+        call(what, [class as usize as u64, unit as usize as u64, a], [b, c], f)
     }
 }
 

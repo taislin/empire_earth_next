@@ -13,14 +13,11 @@
 //! Game text is UTF-8 (decision D6): the caret moves and deletes by the model's whole characters, and an IME result
 //! is typed a whole character at a time.
 
-use core::ffi::{c_long, c_ulong};
-
 use crate::edit::{Edit, EditHost, ERROR_OK, TRIGGER_ENTER_PRESSED};
 use crate::rect::UiPoint;
 use crate::text::{empty, Mbcs};
 
 /// What the dispatch asks of the keyboard, as `UIEditBox.cpp` asked it.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditKey {
     /// `UIControl::ShiftKeyPressed()` (Shift just pressed or held).
@@ -65,7 +62,6 @@ pub enum EditKey {
 
 /// The box's timers: `mRepeatPoll` (50 ms), `mRepeatDelayPoll` (500 ms), `mCursorPoll` (the caret's blink),
 /// `mScrollPoll` (a drag's auto-scroll, 25 ms).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditPoll {
     Repeat = 0,
@@ -76,7 +72,6 @@ pub enum EditPoll {
 
 /// What is done to a timer: `GetIsRunning`, `Poll` (the steps elapsed), `Start`, `Stop` (the answer is the first
 /// two's).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PollOp {
     Running = 0,
@@ -90,7 +85,7 @@ pub trait EditKeysHost {
     /// A key question.
     fn key(&mut self, k: EditKey) -> bool;
     /// A timer operation.
-    fn poll(&mut self, p: EditPoll, op: PollOp) -> c_ulong;
+    fn poll(&mut self, p: EditPoll, op: PollOp) -> u32;
     /// The virtual `ProcessEnterKey` (may come back into the box).
     fn process_enter_key(&mut self);
     /// `PlatClipboardSetText`.
@@ -111,7 +106,7 @@ impl<'a, M: Mbcs, H: EditHost + EditKeysHost> Edit<'a, M, H> {
         self.h.poll(p, PollOp::Running) != 0
     }
 
-    fn fired(&mut self, p: EditPoll) -> c_ulong {
+    fn fired(&mut self, p: EditPoll) -> u32 {
         self.h.poll(p, PollOp::Poll)
     }
 
@@ -133,7 +128,7 @@ impl<'a, M: Mbcs, H: EditHost + EditKeysHost> Edit<'a, M, H> {
     /// (PORT_LEARNINGS "R6: ... round 8"). An anchor still inside the text stays where it was, as in the original.
     pub(crate) fn keep_anchor_in_text(&mut self) {
         let (line, index) = (self.s.f.selection_start_line, self.s.f.selection_start_index);
-        if line as usize >= self.h.line_count() || index < 0 || index as c_ulong > self.len(line) {
+        if line as usize >= self.h.line_count() || index < 0 || index as u32 > self.len(line) {
             self.s.f.selection_start_index = self.s.f.caret_index;
             self.s.f.selection_start_line = self.s.f.caret_line;
         }
@@ -141,7 +136,7 @@ impl<'a, M: Mbcs, H: EditHost + EditKeysHost> Edit<'a, M, H> {
 
     /// `UpdateKeyboard`: Enter in a single-line box fires at once; otherwise a held key acts on its first frame,
     /// again after the 500 ms delay, then every 50 ms step, and shows the caret while it is held.
-    pub fn update_keyboard(&mut self) -> c_long {
+    pub fn update_keyboard(&mut self) -> i32 {
         let mut repeat = false;
         if !self.s.f.ime_active
             && self.s.f.is_single_line
@@ -334,7 +329,7 @@ impl<'a, M: Mbcs, H: EditHost + EditKeysHost> Edit<'a, M, H> {
         if self.key(EditKey::Right) {
             handled = true;
             if repeat {
-                self.increment_caret_pos(self.s.f.char_scroll as c_long);
+                self.increment_caret_pos(self.s.f.char_scroll as i32);
             }
             self.selection_changed();
         }
@@ -410,7 +405,7 @@ impl<'a, M: Mbcs, H: EditHost + EditKeysHost> Edit<'a, M, H> {
         if self.key(EditKey::End) {
             self.s.f.is_text_selected = false;
             handled = true;
-            self.s.f.caret_line = self.h.line_count().wrapping_sub(1) as c_ulong;
+            self.s.f.caret_line = self.h.line_count().wrapping_sub(1) as u32;
             self.end_key();
         }
         if self.key(EditKey::SelectAll) {
@@ -436,7 +431,7 @@ impl<'a, M: Mbcs, H: EditHost + EditKeysHost> Edit<'a, M, H> {
             handled = true;
             if repeat && self.h.scroll_value() < self.h.scroll_max() {
                 let v = self.h.scroll_value().wrapping_add(1);
-                self.set_scroll_value(v as c_ulong);
+                self.set_scroll_value(v as u32);
             }
         }
         if self.key(EditKey::Up) {
@@ -444,7 +439,7 @@ impl<'a, M: Mbcs, H: EditHost + EditKeysHost> Edit<'a, M, H> {
             handled = true;
             if repeat && self.h.scroll_value() > 0 {
                 let v = self.h.scroll_value().wrapping_sub(1);
-                self.set_scroll_value(v as c_ulong);
+                self.set_scroll_value(v as u32);
             }
         }
         if self.key(EditKey::Return) {
@@ -495,7 +490,7 @@ impl<'a, M: Mbcs, H: EditHost + EditKeysHost> Edit<'a, M, H> {
             self.call(|h| h.translated_key(&rest));
             at = self.m.inc(text, at);
         }
-        self.s.f.ime_start_index = self.s.f.caret_index as c_ulong;
+        self.s.f.ime_start_index = self.s.f.caret_index as u32;
         self.s.f.ime_start_line = self.s.f.caret_line;
         self.s.f.ime_active = active;
     }
@@ -524,7 +519,7 @@ impl<'a, M: Mbcs, H: EditHost + EditKeysHost> Edit<'a, M, H> {
                         self.decrement_caret_pos();
                     }
                 } else if at.x > self.s.text.right {
-                    self.increment_caret_pos(count as c_long);
+                    self.increment_caret_pos(count as i32);
                 } else {
                     self.stop(EditPoll::Scroll);
                 }
@@ -532,7 +527,7 @@ impl<'a, M: Mbcs, H: EditHost + EditKeysHost> Edit<'a, M, H> {
         } else if count > 0 {
             let lines = self.h.line_count();
             if at.y < self.s.text.top && self.s.f.caret_line > 0 {
-                if (self.s.f.caret_line.wrapping_sub(count) as c_long) < 0 {
+                if (self.s.f.caret_line.wrapping_sub(count) as i32) < 0 {
                     self.s.f.caret_line = 0;
                 } else {
                     self.s.f.caret_line -= count;
@@ -541,7 +536,7 @@ impl<'a, M: Mbcs, H: EditHost + EditKeysHost> Edit<'a, M, H> {
                 self.compute_caret_location(false);
             } else if at.y > self.s.text.bottom && (self.s.f.caret_line as usize) < lines.wrapping_sub(1) {
                 if self.s.f.caret_line.wrapping_add(count) as usize >= lines {
-                    self.s.f.caret_line = lines.wrapping_sub(1) as c_ulong;
+                    self.s.f.caret_line = lines.wrapping_sub(1) as u32;
                 } else {
                     self.s.f.caret_line += count;
                 }

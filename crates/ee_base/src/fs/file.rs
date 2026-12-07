@@ -1,7 +1,7 @@
-//! The `FSFile` seam: the logic reads and writes the C++ object through this trait; the C++ glue is a table of function
-//! pointers (`EeFsFileOps`), a test double elsewhere.
+//! The `FSFile` seam: `FSMemoryFile`, `FSChunk`, and `FSArchive` read and write files through these traits
+//! ([`crate::fs::CppFile`] at runtime, or a test double in unit tests).
 
-use std::ffi::c_void;
+#![deny(unsafe_op_in_unsafe_fn)]
 
 /// What `FSMemoryFile`/`FSChunk`/`FSArchive` do with a file. The values are little-endian dwords and raw bytes; a
 /// `read_*` that fails leaves the output as `FSFile` left it (a short read may have overwritten part of the value).
@@ -24,45 +24,6 @@ pub trait FsWrite {
     /// Writes the bytes as text (`Write(const char*, ...)`; the byte write unless the file tells them apart).
     fn write_text(&mut self, data: &[u8]) -> (i32, u32) {
         self.write_bytes(data)
-    }
-}
-
-/// The C++ glue's view of an `FSFile&` (built per call by `FSFileOps`). The callbacks take `FSFile` by `context` and
-/// return its `long`; `read_bytes`/`write_bytes` report the count through their last argument.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct EeFsFileOps {
-    pub context: *mut c_void,
-    pub read_u32: unsafe extern "C" fn(context: *mut c_void, value: *mut u32) -> i32,
-    pub read_bytes: unsafe extern "C" fn(context: *mut c_void, out: *mut u8, length: usize, read: *mut u32) -> i32,
-    pub write_u32: unsafe extern "C" fn(context: *mut c_void, value: u32) -> i32,
-    pub write_bytes:
-        unsafe extern "C" fn(context: *mut c_void, data: *const u8, length: usize, written: *mut u32) -> i32,
-}
-
-impl FsFile for EeFsFileOps {
-    fn read_u32(&mut self, value: &mut u32) -> i32 {
-        // SAFETY: the callback's contract: `context` is live for the FFI call that handed out `self`
-        unsafe { (self.read_u32)(self.context, value) }
-    }
-    fn read_bytes(&mut self, out: &mut [u8]) -> (i32, u32) {
-        let mut read = 0;
-        // SAFETY: as above; `out` is valid for its length
-        let status = unsafe { (self.read_bytes)(self.context, out.as_mut_ptr(), out.len(), &mut read) };
-        (status, read)
-    }
-}
-
-impl FsWrite for EeFsFileOps {
-    fn write_u32(&mut self, value: u32) -> i32 {
-        // SAFETY: as `read_u32`
-        unsafe { (self.write_u32)(self.context, value) }
-    }
-    fn write_bytes(&mut self, data: &[u8]) -> (i32, u32) {
-        let mut written = 0;
-        // SAFETY: as above; `data` is valid for its length
-        let status = unsafe { (self.write_bytes)(self.context, data.as_ptr(), data.len(), &mut written) };
-        (status, written)
     }
 }
 

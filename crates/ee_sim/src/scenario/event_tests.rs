@@ -16,9 +16,9 @@ struct Fake {
     capture: bool,
     log: Vec<(u32, [i64; 4])>,
     records: Vec<Record>,
-    steps: Vec<(c_ulong, bool, c_long)>,
-    walks: Vec<[c_long; 5]>,
-    rescales: Vec<(c_long, c_ulong, c_long)>,
+    steps: Vec<(u32, bool, i32)>,
+    walks: Vec<[i32; 5]>,
+    rescales: Vec<(i32, u32, i32)>,
     of_type: Vec<u64>,
 }
 
@@ -106,13 +106,13 @@ impl EvHost for Fake {
     fn commit(&mut self, record: &Record) {
         self.records.push(record.clone());
     }
-    fn unit_step(&mut self, id: c_ulong, _t: c_long, _hp: c_long, _f: u32, _fl: c_long, applies: bool, value: c_long) {
+    fn unit_step(&mut self, id: u32, _t: i32, _hp: i32, _f: u32, _fl: i32, applies: bool, value: i32) {
         self.steps.push((id, applies, value));
     }
-    fn unit_walk(&mut self, walk: c_long, effect: c_long, unit_type: c_long, a: c_long, b: c_long) {
+    fn unit_walk(&mut self, walk: i32, effect: i32, unit_type: i32, a: i32, b: i32) {
         self.walks.push([walk, effect, unit_type, a, b]);
     }
-    fn rescale(&mut self, what: c_long, unit: c_ulong, value: c_long, _old: c_ulong, _new: c_long, _amount: f32) {
+    fn rescale(&mut self, what: i32, unit: u32, value: i32, _old: u32, _new: i32, _amount: f32) {
         self.rescales.push((what, unit, value));
     }
     fn units_of_type(&mut self, _unit_type: i32, _index: i32) -> Vec<u64> {
@@ -134,13 +134,17 @@ fn the_effect_record_is_the_dbeffects_row() {
 fn the_upgrade_block_zeroes_the_media_counts() {
     let f = EeUnitsUnitClassUpgradeFields { mMediaCount: 5, mButtonLoadCount: 6, mAttack: 2.0, ..Default::default() };
     let b = upgrade_bytes(&f);
-    let size = std::mem::offset_of!(EeUnitsUnitClassUpgradeFields, mIsInitialized);
+    let size = 228usize; // C ABI offset of mIsInitialized (30*f32 + 26*i32/u32 + 4*bool)
     assert_eq!(b.len(), size + 4);
     assert_eq!(u32::from_le_bytes(b[0..4].try_into().unwrap()) as usize, size);
-    let media = std::mem::offset_of!(EeUnitsUnitClassUpgradeFields, mMediaCount) + 4;
-    assert!(b[media..media + 2 * std::mem::size_of::<c_long>()].iter().all(|&x| x == 0));
-    let attack = std::mem::offset_of!(EeUnitsUnitClassUpgradeFields, mAttack) + 4;
+    // mMediaCount and mButtonLoadCount sit at C ABI offsets 208 and 212 (after 30 f32 + 22 i32)
+    let media = 4 + (30 + 22) * 4;
+    assert!(b[media..media + 8].iter().all(|&x| x == 0));
+    // mAttack is the 22nd f32 (index 21)
+    let attack = 4 + 21 * 4;
     assert_eq!(&b[attack..attack + 4], &2.0f32.to_le_bytes());
+    // Changing media counts does not change the serialized bytes
+    assert_eq!(b, upgrade_bytes(&EeUnitsUnitClassUpgradeFields { mAttack: 2.0, ..Default::default() }));
 }
 
 #[test]
@@ -293,7 +297,7 @@ fn compose_splits_length_and_name() {
         if op == EE_SCENARIO_EV_FILE_LENGTH_INTO {
             // the C++ writes the length through the pointer
             // SAFETY: the adapter hands a live value
-            unsafe { *(a[1] as usize as *mut std::os::raw::c_ulong) = 216 };
+            unsafe { *(a[1] as usize as *mut u32) = 216 };
         }
         7
     };
@@ -318,8 +322,8 @@ fn compose_splits_length_and_name() {
 #[test]
 fn the_tables_hold_the_effects_and_the_events_with_their_lists() {
     let mut t = EvTable::default();
-    let mut reads = vec![7 as c_ulong, 2];
-    let mut read = |file: i64, value: &mut c_ulong| {
+    let mut reads = vec![7 as u32, 2];
+    let mut read = |file: i64, value: &mut u32| {
         assert_eq!(file, 0x99);
         *value = reads.remove(0);
         0

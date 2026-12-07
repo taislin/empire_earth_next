@@ -5,27 +5,24 @@
 //! `T` ([`ListHost`]). The virtual members the algorithms call (`GetNumLines`, `ChangeSelectionIndex`,
 //! `ClearSelection`) stay virtual: a subclass's override runs.
 
-use core::ffi::{c_long, c_ulong};
-
 use crate::rect::{um_floor, UiPoint, UiRect};
 
 /// `kControlTriggerSelectionChanged`, `kControlTriggerDoubleClicked`, `kControlTriggerButtonDown`.
-pub const TRIGGER_SELECTION_CHANGED: c_ulong = 0x3eb;
-pub const TRIGGER_DOUBLE_CLICKED: c_ulong = 0x3ec;
-pub const TRIGGER_BUTTON_DOWN: c_ulong = 0x3ef;
+pub const TRIGGER_SELECTION_CHANGED: u32 = 0x3eb;
+pub const TRIGGER_DOUBLE_CLICKED: u32 = 0x3ec;
+pub const TRIGGER_BUTTON_DOWN: u32 = 0x3ef;
 /// `kScrollBarWidth`.
 pub const SCROLL_BAR_WIDTH: f32 = 20.0;
 
 /// `UIListBox`'s members from `mScrollBarBgOpacity` to `mHasSelection`, in order (offsets `static_assert`ed in
 /// `lle/UIListBox.h`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ListFields {
     pub scroll_bar_bg_opacity: f32,
-    pub number_lines_displayed: c_ulong,
-    pub current_selection: c_ulong,
-    pub draw_line_count: c_ulong,
-    pub line_height: c_ulong,
+    pub number_lines_displayed: u32,
+    pub current_selection: u32,
+    pub draw_line_count: u32,
+    pub line_height: u32,
     pub auto_select: bool,
     pub button_down: bool,
     pub scroll_bar_captured: bool,
@@ -42,7 +39,7 @@ pub struct ListState {
     pub f: ListFields,
     pub text: UiRect,
     pub rect: UiRect,
-    pub border: c_ulong,
+    pub border: u32,
 }
 
 /// The C++ side of a list box.
@@ -52,29 +49,29 @@ pub trait ListHost {
     /// Writes the record and `mTextRectangle` back.
     fn store(&mut self, s: &ListState);
     /// The virtual `GetNumLines`.
-    fn num_lines(&self) -> c_ulong;
+    fn num_lines(&self) -> u32;
     /// The virtual `ChangeSelectionIndex`.
-    fn change_selection(&mut self, index: c_ulong, fire: bool, scroll_to: bool);
+    fn change_selection(&mut self, index: u32, fire: bool, scroll_to: bool);
     /// The virtual `ClearSelection`.
     fn clear_selection(&mut self);
     /// `mScrollBar != NULL`.
     fn has_scroll_bar(&self) -> bool;
     /// The scroll bar slider's `GetCurrentRangeValue`.
-    fn scroll_value(&self) -> c_long;
+    fn scroll_value(&self) -> i32;
     /// The scroll bar slider's `GetMaxRange`.
-    fn scroll_max(&self) -> c_long;
+    fn scroll_max(&self) -> i32;
     /// `mScrollBar->SetCurrentRangeValue`.
-    fn set_scroll_value(&mut self, value: c_ulong);
+    fn set_scroll_value(&mut self, value: u32);
     /// `mScrollBar->SetRange`.
-    fn set_scroll_range(&mut self, min: c_ulong, max: c_ulong);
+    fn set_scroll_range(&mut self, min: u32, max: u32);
     /// `mScrollBar->SetRectangle`.
     fn scroll_set_rectangle(&mut self, r: &UiRect);
     /// `mScrollBar = new UIScrollBar(.., at, length, ..)`, then its page size, value, colour and opacity.
-    fn create_scroll_bar(&mut self, at: UiPoint, length: f32, page: c_ulong, value: c_ulong);
+    fn create_scroll_bar(&mut self, at: UiPoint, length: f32, page: u32, value: u32);
     /// `SetDirty(true)`.
     fn set_dirty(&mut self);
     /// `FireTriggerEvent`.
-    fn fire(&mut self, event: c_ulong);
+    fn fire(&mut self, event: u32);
     /// `SetBgRectangle`.
     fn set_bg_rectangle(&mut self, r: &UiRect);
     /// `UIControl::SetLocation`.
@@ -112,7 +109,7 @@ impl<'a, H: ListHost> List<'a, H> {
         self.call(|h| h.set_dirty());
     }
 
-    fn first_line(&self) -> c_long {
+    fn first_line(&self) -> i32 {
         if self.h.has_scroll_bar() {
             self.h.scroll_value()
         } else {
@@ -125,16 +122,16 @@ impl<'a, H: ListHost> List<'a, H> {
     fn scroll_to_selection(&mut self, signed: bool) {
         let value = self.h.scroll_value();
         let (selection, shown) = (self.s.f.current_selection, self.s.f.number_lines_displayed);
-        let above = if signed { (selection as c_long) < value } else { selection < value as c_ulong };
+        let above = if signed { (selection as i32) < value } else { selection < value as u32 };
         if above {
             self.call(|h| h.set_scroll_value(selection));
-        } else if selection >= (value as c_ulong).wrapping_add(shown) {
+        } else if selection >= (value as u32).wrapping_add(shown) {
             self.call(|h| h.set_scroll_value(selection.wrapping_sub(shown).wrapping_add(1)));
         }
     }
 
     /// `ChangeSelectionIndex` (the base class's body).
-    pub fn change_selection_index(&mut self, index: c_ulong, fire: bool, scroll_to: bool) {
+    pub fn change_selection_index(&mut self, index: u32, fire: bool, scroll_to: bool) {
         let mut index = index;
         let count = self.h.num_lines();
         if count > 0 && index >= self.h.num_lines() {
@@ -195,7 +192,7 @@ impl<'a, H: ListHost> List<'a, H> {
     }
 
     /// `DeleteLine` after the line is erased.
-    pub fn deleted_line(&mut self, line: c_ulong) {
+    pub fn deleted_line(&mut self, line: u32) {
         self.set_dirty();
         let f = &self.s.f;
         if f.has_selection
@@ -207,7 +204,7 @@ impl<'a, H: ListHost> List<'a, H> {
     }
 
     /// `InsertLine` after the line went in at `index`.
-    pub fn inserted(&mut self, index: c_ulong) {
+    pub fn inserted(&mut self, index: u32) {
         self.set_dirty();
         if self.s.f.current_selection >= index && self.h.num_lines() > 1 {
             self.s.f.current_selection += 1;
@@ -216,10 +213,10 @@ impl<'a, H: ListHost> List<'a, H> {
     }
 
     /// The line under the mouse (`ButtonDown`, `MouseLButtonDoublePressed`).
-    fn line_at_mouse(&self) -> c_ulong {
+    fn line_at_mouse(&self) -> u32 {
         let first = self.first_line();
         let y = self.h.mouse_location().y;
-        um_floor((y - self.s.text.top) / self.s.f.line_height as f32 + first as f32) as c_ulong
+        um_floor((y - self.s.text.top) / self.s.f.line_height as f32 + first as f32) as u32
     }
 
     /// `ButtonDown`: a click selects the line under it (not in an auto-select box).
@@ -256,7 +253,7 @@ impl<'a, H: ListHost> List<'a, H> {
             return false;
         }
         let mut r = self.s.text;
-        let row = self.s.f.current_selection.wrapping_sub(self.first_line() as c_ulong);
+        let row = self.s.f.current_selection.wrapping_sub(self.first_line() as u32);
         r.top += row as f32 * self.s.f.line_height as f32; // an addition commutes: the C++ added r.top last
         r.bottom = r.top + self.s.f.line_height as f32;
         r.contains(mouse)
@@ -267,16 +264,15 @@ impl<'a, H: ListHost> List<'a, H> {
         if !self.s.f.auto_select || !self.s.text.contains(at) {
             return;
         }
-        let first = self.first_line() as c_ulong;
+        let first = self.first_line() as u32;
         let y = self.h.mouse_location().y;
-        let mut line =
-            ((um_floor(y - self.s.text.top) as c_ulong) / self.s.f.line_height).wrapping_add(first) as c_long;
-        let last = self.s.f.number_lines_displayed.wrapping_add(first) as c_long;
+        let mut line = ((um_floor(y - self.s.text.top) as u32) / self.s.f.line_height).wrapping_add(first) as i32;
+        let last = self.s.f.number_lines_displayed.wrapping_add(first) as i32;
         if line >= last {
             line = last.wrapping_sub(1);
         }
-        if line < self.h.num_lines() as c_long {
-            self.call(|h| h.change_selection(line as c_ulong, true, false));
+        if line < self.h.num_lines() as i32 {
+            self.call(|h| h.change_selection(line as u32, true, false));
         }
     }
 
@@ -319,7 +315,7 @@ impl<'a, H: ListHost> List<'a, H> {
     pub fn end(&mut self) {
         if self.s.f.current_selection < self.h.num_lines() {
             if self.h.has_scroll_bar() {
-                let max = self.h.scroll_max() as c_ulong;
+                let max = self.h.scroll_max() as u32;
                 self.call(|h| h.set_scroll_value(max));
             }
             let last = self.h.num_lines().wrapping_sub(1);
@@ -344,7 +340,7 @@ impl<'a, H: ListHost> List<'a, H> {
         }
         let rect = self.s.rect;
         self.s.f.number_lines_displayed =
-            (um_floor(rect.bottom - rect.top - (2 * self.s.border) as f32) as c_ulong) / self.s.f.line_height;
+            (um_floor(rect.bottom - rect.top - (2 * self.s.border) as f32) as u32) / self.s.f.line_height;
         let text = self.s.text;
         self.call(|h| h.set_bg_rectangle(&text));
         self.check_scroll_bar();

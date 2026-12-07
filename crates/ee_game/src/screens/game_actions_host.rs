@@ -304,7 +304,7 @@ pub fn ee_screens_gah_run<C: GaCpp>(
                 return 0;
             }
             // SAFETY: two longs fit in the seven slots after i0
-            let source = unsafe { o[1..].as_ptr().cast::<[std::ffi::c_long; 2]>().read_unaligned() };
+            let source = unsafe { o[1..].as_ptr().cast::<[i32; 2]>().read_unaligned() };
             i[0] = i64::from(source[0]);
             i[1] = i64::from(source[1]);
             1
@@ -319,8 +319,8 @@ pub fn ee_screens_gah_run<C: GaCpp>(
             // the tile, x and y are in and out (EEPointUnitOrTileXY's references; x and y longs in their slots)
             let (found, o, _) = h.call(EE_SCREENS_GAH_PT_CALL, 0, &[i[0], i[1], i[2], i[3]], &[f[0], f[1]]);
             i[1] = o[1];
-            i[2] = i64::from(o[2] as std::ffi::c_long);
-            i[3] = i64::from(o[3] as std::ffi::c_long);
+            i[2] = i64::from(o[2] as i32);
+            i[3] = i64::from(o[3] as i32);
             found
         }
         (EE_SCREENS_GA_OP_TILE, EE_SCREENS_GA_T_UNIT_AT) => {
@@ -356,8 +356,8 @@ pub fn ee_screens_gah_run<C: GaCpp>(
         (EE_SCREENS_GA_OP_MAP, EE_SCREENS_GA_M_CLOSEST) => {
             // the closest tile's x and y start at 0 (they are in and out: longs in the slots i1 and i2)
             let o = h.call(EE_SCREENS_GAH_M_CLOSEST, 0, &[], &[f[0], f[1], 0.0]).1;
-            i[0] = i64::from(o[1] as std::ffi::c_long);
-            i[1] = i64::from(o[2] as std::ffi::c_long);
+            i[0] = i64::from(o[1] as i32);
+            i[1] = i64::from(o[2] as i32);
             0
         }
         (EE_SCREENS_GA_OP_MAP, EE_SCREENS_GA_M_PLANE) => {

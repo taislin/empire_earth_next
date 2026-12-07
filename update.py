@@ -7,7 +7,7 @@ What it does, in order:
   1. pulls the current branch from its upstream (merge, never rebase; --remote/--branch override);
   2. refreshes the pinned SDL3 sources and Liberation fonts (tools/fetch_posix.py sdl3 fonts);
   3. if a converted data tree exists (build/open_data/tree), copies the checkout's data/db and data/ai into it;
-  4. rebuilds the game (build.py on Windows, tools/xbuild.py game elsewhere);
+  4. rebuilds the game (tools/build_game.py on Windows, tools/xbuild.py game elsewhere);
   5. fetches only the media release parts that are newer than the ones already in data/
      (tools/fetch_data.py; --4x also takes the optional 1.3 GB textures).
 
@@ -109,7 +109,7 @@ def sync_tree():
 
 def build(jobs, system):
     if system == "Windows":
-        run([sys.executable, "-I", ROOT / "build.py", "-j", str(jobs)])
+        run([sys.executable, "-I", ROOT / "tools" / "build_game.py", "-j", str(jobs)])
     else:
         run([sys.executable, "-I", ROOT / "tools" / "xbuild.py", "game", "-j", str(jobs)])
 
@@ -129,7 +129,7 @@ def report(system):
     print()
     print("up to date.", flush=True)
     if system == "Windows":
-        print(r"  run:   build\clang\exe\EE-AOC.exe")
+        print(r"  run:   build\game\EE-AOC.exe")
         print(r'  data:  set EE_DATA_ROOT=%CD%\build\data-root   (PowerShell: $env:EE_DATA_ROOT = "$PWD\build\data-root")')
     else:
         print("  run:   EE_DATA_ROOT=$PWD/build/data-root build/xbuild/<target>/game/ee-aoc")

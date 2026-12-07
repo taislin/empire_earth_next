@@ -13,21 +13,21 @@
 #![allow(clippy::unnecessary_cast)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{c_long, CString};
+use std::ffi::CString;
 
 use crate::ai::units_lua::EeAiUnitsSortEntry;
 use crate::ai::units_save::{self, EeAiUnitsEvent, EeAiUnitsLimits, EeAiUnitsMark, EeAiUnitsRemembered, UnitsSave};
 
-pub const EV_ATTACKED: c_long = 1;
-pub const EV_DIED: c_long = 2;
-pub const EV_CREATED: c_long = 3;
-pub const EV_BUILT: c_long = 4;
-pub const EV_IDLE: c_long = 5;
-pub const EV_SWAPPED: c_long = 6;
-pub const EV_CONVERTED: c_long = 7;
-pub const EV_ATTACK_PLAYER: c_long = 8;
-pub const EV_DEFEND_PLAYER: c_long = 9;
-pub const EV_FLARE: c_long = 10;
+pub const EV_ATTACKED: i32 = 1;
+pub const EV_DIED: i32 = 2;
+pub const EV_CREATED: i32 = 3;
+pub const EV_BUILT: i32 = 4;
+pub const EV_IDLE: i32 = 5;
+pub const EV_SWAPPED: i32 = 6;
+pub const EV_CONVERTED: i32 = 7;
+pub const EV_ATTACK_PLAYER: i32 = 8;
+pub const EV_DEFEND_PLAYER: i32 = 9;
+pub const EV_FLARE: i32 = 10;
 /// The events' names by kind (`kEventNames`).
 pub const EVENT_NAMES: [&std::ffi::CStr; 11] = [
     c"",
@@ -44,66 +44,66 @@ pub const EVENT_NAMES: [&std::ffi::CStr; 11] = [
 ];
 
 /// The danger layers' and the route's cell (tiles).
-pub const DANGER_CELL: c_long = 4;
+pub const DANGER_CELL: i32 = 4;
 /// The lost layer remembers a bad trade this long (Age of AI's 20 minutes).
-pub const LOST_MS: c_long = 1_200_000;
+pub const LOST_MS: i32 = 1_200_000;
 /// (minute, cell) records of the lost layer.
 pub const MAX_TRADES: usize = 1024;
 /// The influence layer's spread (cells).
-pub const INFLUENCE_SPREAD: c_long = 3;
+pub const INFLUENCE_SPREAD: i32 = 3;
 pub const MAX_EVENTS: usize = 512;
 pub const MAX_REMEMBERED: usize = 4000;
 /// The micro step's period (game ms).
-pub const MICRO_MS: c_long = 250;
+pub const MICRO_MS: i32 = 250;
 pub const MICRO_BUDGET: i64 = 300_000;
 /// A swap's forwarding entry lives 10 minutes.
-pub const FORWARD_MS: c_long = 600_000;
+pub const FORWARD_MS: i32 = 600_000;
 
 /// One queued event (`UnitsEvent`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UnitsEvent {
-    pub kind: c_long,
-    pub unit: c_long,
-    pub other: c_long,
-    pub unit_type: c_long,
-    pub amount: c_long,
-    pub time: c_long,
+    pub kind: i32,
+    pub unit: i32,
+    pub other: i32,
+    pub unit_type: i32,
+    pub amount: i32,
+    pub time: i32,
 }
 
 /// The enemy memory's entry (`Remembered`, AI_LUA_UNITS §2.5).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Remembered {
-    pub player: c_long,
-    pub unit_type: c_long,
-    pub x: c_long,
-    pub y: c_long,
-    pub hp: c_long,
-    pub seen: c_long,
-    pub building: c_long,
+    pub player: i32,
+    pub unit_type: i32,
+    pub x: i32,
+    pub y: i32,
+    pub hp: i32,
+    pub seen: i32,
+    pub building: i32,
 }
 
 /// `ai.mark`: the script's own danger.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DangerMark {
-    pub x: c_long,
-    pub y: c_long,
-    pub r: c_long,
-    pub value: c_long,
-    pub until: c_long,
+    pub x: i32,
+    pub y: i32,
+    pub r: i32,
+    pub value: i32,
+    pub until: i32,
 }
 
 /// The state (`EECPUnitsState`).
 pub struct UnitsState {
-    pub held: BTreeSet<c_long>,
+    pub held: BTreeSet<i32>,
     pub events: Vec<UnitsEvent>,
-    pub dropped: c_long,
+    pub dropped: i32,
     /// unit -> its index in `events` (one attacked event per delivery)
-    pub attacked_at: BTreeMap<c_long, c_long>,
+    pub attacked_at: BTreeMap<i32, i32>,
     /// old id -> (new id, game ms)
-    pub forward: BTreeMap<c_long, (c_long, c_long)>,
-    pub memory: BTreeMap<c_long, Remembered>,
-    pub memory_ms: c_long,
-    pub memory_next: c_long,
+    pub forward: BTreeMap<i32, (i32, i32)>,
+    pub memory: BTreeMap<i32, Remembered>,
+    pub memory_ms: i32,
+    pub memory_next: i32,
     pub reflex_naval_flee: bool,
     pub reflex_danger: bool,
     /// the engine's citizen militia (EECPRMMilitia); off when the script fights its own
@@ -113,39 +113,39 @@ pub struct UnitsState {
     /// a binding was called (the save's shadow step cannot replay commands)
     pub used: bool,
     /// -1: not started; 0x7fffffff: the script has no micro
-    pub micro_next: c_long,
-    pub orders_this_step: c_long,
-    pub unit_orders_this_step: c_long,
+    pub micro_next: i32,
+    pub orders_this_step: i32,
+    pub unit_orders_this_step: i32,
     /// the game ms of the counters above
-    pub step_stamp: c_long,
+    pub step_stamp: i32,
     /// the threat layer (AI_LUA_UNITS §4.4): DANGER_CELL cells, rebuilt every game second
-    pub threat: Vec<c_long>,
-    pub danger_w: c_long,
-    pub danger_h: c_long,
+    pub threat: Vec<i32>,
+    pub danger_w: i32,
+    pub danger_h: i32,
     /// own citizens hurt: (x + y * 65536, game ms), 2 minutes
-    pub hurt: Vec<(c_long, c_long)>,
+    pub hurt: Vec<(i32, i32)>,
     pub marks: Vec<DangerMark>,
     /// the lost layer (§4.4): (minute, cell) -> (lost, dealt), 20 minutes
-    pub trades: BTreeMap<(c_long, c_long), (c_long, c_long)>,
-    pub lost: Vec<c_long>,
+    pub trades: BTreeMap<(i32, i32), (i32, i32)>,
+    pub lost: Vec<i32>,
     /// own strength less the remembered enemies', spread over INFLUENCE_SPREAD cells
-    pub influence: Vec<c_long>,
+    pub influence: Vec<i32>,
     // the route's scratch
-    pub g: Vec<c_long>,
-    pub from: Vec<c_long>,
+    pub g: Vec<i32>,
+    pub from: Vec<i32>,
     pub open: Vec<u8>,
     // the bindings' scratch (members: a Lua error never skips a destructor)
-    pub ids: Vec<c_long>,
-    pub ids2: Vec<c_long>,
+    pub ids: Vec<i32>,
+    pub ids2: Vec<i32>,
     pub sorted: Vec<EeAiUnitsSortEntry>,
-    pub names: BTreeMap<c_long, CString>,
+    pub names: BTreeMap<i32, CString>,
     /// tiles as (x, y) (the continent and wall bindings: units_more.rs), the water sites (distance, y, x)
-    pub tiles: Vec<(c_long, c_long)>,
-    pub sites: Vec<(c_long, c_long, c_long)>,
+    pub tiles: Vec<(i32, i32)>,
+    pub sites: Vec<(i32, i32, i32)>,
     /// ai.wall_route's path requests by handle (ee_sim::astar request.rs; held until read, not saved: a loaded game
     /// forgets them), the last handle given
     pub routes: BTreeMap<i64, u64>,
-    pub next_route: c_long,
+    pub next_route: i32,
 }
 
 impl Default for UnitsState {
@@ -192,15 +192,15 @@ impl Default for UnitsState {
 }
 
 /// The squared distance (`EECPUnitsD2`).
-pub fn d2(x1: c_long, y1: c_long, x2: c_long, y2: c_long) -> c_long {
+pub fn d2(x1: i32, y1: i32, x2: i32, y2: i32) -> i32 {
     let dx = x1.wrapping_sub(x2);
     let dy = y1.wrapping_sub(y2);
     dx.wrapping_mul(dx).wrapping_add(dy.wrapping_mul(dy))
 }
 
 /// The integer square root as the C++ counted it up (`while ((d + 1) * (d + 1) <= q) d++`).
-pub fn isqrt_up(q: c_long) -> c_long {
-    let mut d: c_long = 0;
+pub fn isqrt_up(q: i32) -> i32 {
+    let mut d: i32 = 0;
     while (d + 1) * (d + 1) <= q {
         d += 1;
     }
@@ -217,7 +217,7 @@ pub enum Layer {
 
 impl UnitsState {
     /// `EECPUnitsForward`: a swapped unit's id followed (8 steps at most).
-    pub fn forward_id(&self, mut id: c_long) -> c_long {
+    pub fn forward_id(&self, mut id: i32) -> i32 {
         for _ in 0..8 {
             match self.forward.get(&id) {
                 Some(&(new, _)) => id = new,
@@ -228,15 +228,7 @@ impl UnitsState {
     }
 
     /// `EECPUnitsEventAdd`.
-    pub fn event_add(
-        &mut self,
-        kind: c_long,
-        unit: c_long,
-        other: c_long,
-        unit_type: c_long,
-        amount: c_long,
-        now: c_long,
-    ) {
+    pub fn event_add(&mut self, kind: i32, unit: i32, other: i32, unit_type: i32, amount: i32, now: i32) {
         if self.events.len() >= MAX_EVENTS {
             self.dropped += 1;
             return;
@@ -245,7 +237,7 @@ impl UnitsState {
     }
 
     /// `EECPUnitsTrade` with the unit's tile (`on_map`: `EECPUnitsOnMap`).
-    pub fn trade(&mut self, on_map: bool, x: c_long, y: c_long, lost: c_long, dealt: c_long, now: c_long) {
+    pub fn trade(&mut self, on_map: bool, x: i32, y: i32, lost: i32, dealt: i32, now: i32) {
         if self.danger_w <= 0 || !on_map || (lost <= 0 && dealt <= 0) {
             return;
         }
@@ -269,19 +261,19 @@ impl UnitsState {
     #[allow(clippy::too_many_arguments)]
     pub fn on_damage(
         &mut self,
-        id: c_long,
-        attacker_player: c_long,
-        amount: c_long,
-        lost: c_long,
-        attacker: c_long,
+        id: i32,
+        attacker_player: i32,
+        amount: i32,
+        lost: i32,
+        attacker: i32,
         citizen: bool,
         on_map: bool,
-        x: c_long,
-        y: c_long,
-        now: c_long,
+        x: i32,
+        y: i32,
+        now: i32,
     ) {
         if let Some(&at) = self.attacked_at.get(&id) {
-            if at < self.events.len() as c_long
+            if at < self.events.len() as i32
                 && self.events[at as usize].unit == id
                 && self.events[at as usize].kind == EV_ATTACKED
             {
@@ -296,7 +288,7 @@ impl UnitsState {
                 return;
             }
         }
-        self.attacked_at.insert(id, self.events.len() as c_long);
+        self.attacked_at.insert(id, self.events.len() as i32);
         self.event_add(EV_ATTACKED, id, attacker, attacker_player, amount, now);
         self.trade(on_map, x, y, lost, 0, now);
         if citizen && attacker_player > 0 && on_map && self.hurt.len() < 256 {
@@ -305,7 +297,7 @@ impl UnitsState {
     }
 
     /// `EECPUnitsOnSwapped` for one swap (`mine`: one of the two is the player's; `new_mine`: the new one is).
-    pub fn on_swap(&mut self, old: c_long, new: c_long, new_mine: bool, new_type: c_long, now: c_long) {
+    pub fn on_swap(&mut self, old: i32, new: i32, new_mine: bool, new_type: i32, now: i32) {
         self.forward.insert(old, (new, now));
         if self.held.remove(&old) && new_mine {
             self.held.insert(new);
@@ -314,12 +306,12 @@ impl UnitsState {
     }
 
     /// The forwarding entries older than FORWARD_MS go (after a batch of swaps).
-    pub fn forward_expire(&mut self, now: c_long) {
+    pub fn forward_expire(&mut self, now: i32) {
         self.forward.retain(|_, v| now.wrapping_sub(v.1) <= FORWARD_MS);
     }
 
     /// `EECPUnitsWithinLimits` (AI_LUA_UNITS §3.4).
-    pub fn within_limits(&mut self, units: c_long, now: c_long) -> bool {
+    pub fn within_limits(&mut self, units: i32, now: i32) -> bool {
         if self.step_stamp != now {
             self.step_stamp = now;
             self.orders_this_step = 0;
@@ -334,7 +326,7 @@ impl UnitsState {
     }
 
     /// The layer's vector.
-    pub fn layer(&self, layer: Layer) -> &Vec<c_long> {
+    pub fn layer(&self, layer: Layer) -> &Vec<i32> {
         match layer {
             Layer::Threat => &self.threat,
             Layer::Lost => &self.lost,
@@ -343,7 +335,7 @@ impl UnitsState {
     }
 
     /// `EECPUnitsLayerAt`.
-    pub fn layer_at(&self, layer: Layer, x: c_long, y: c_long) -> c_long {
+    pub fn layer_at(&self, layer: Layer, x: i32, y: i32) -> i32 {
         let v = self.layer(layer);
         if x < 0 || y < 0 || v.is_empty() {
             return 0;
@@ -357,7 +349,7 @@ impl UnitsState {
     }
 
     /// `EECPUnitsDangerAdd`: `value` added to every cell whose centre is within `range` tiles of (x, y).
-    pub fn danger_add(&mut self, x: c_long, y: c_long, range: c_long, value: c_long) {
+    pub fn danger_add(&mut self, x: i32, y: i32, range: i32, value: i32) {
         let c = DANGER_CELL;
         let (x0, x1, y0, y1) = ((x - range) / c, (x + range) / c, (y - range) / c, (y + range) / c);
         let mut cy = if y0 < 0 { 0 } else { y0 };
@@ -378,7 +370,7 @@ impl UnitsState {
     }
 
     /// `EECPUnitsInfluenceAdd`.
-    pub fn influence_add(&mut self, x: c_long, y: c_long, value: c_long) {
+    pub fn influence_add(&mut self, x: i32, y: i32, value: i32) {
         let cx0 = x / DANGER_CELL;
         let cy0 = y / DANGER_CELL;
         let r = INFLUENCE_SPREAD;
@@ -398,14 +390,14 @@ impl UnitsState {
                 } else if sum < -1_000_000_000 {
                     -1_000_000_000
                 } else {
-                    sum as c_long
+                    sum as i32
                 };
             }
         }
     }
 
     /// `EECPUnitsDangerBuild`'s start: the layers sized for the map and the threat cleared.
-    pub fn danger_begin(&mut self, map_w: c_long, map_h: c_long) {
+    pub fn danger_begin(&mut self, map_w: i32, map_h: i32) {
         self.danger_w = (map_w + DANGER_CELL - 1) / DANGER_CELL;
         self.danger_h = (map_h + DANGER_CELL - 1) / DANGER_CELL;
         self.threat.clear();
@@ -413,7 +405,7 @@ impl UnitsState {
     }
 
     /// A remembered enemy's threat (`attack`: its owner's class upgrade's attack, `range` its floored range).
-    pub fn danger_remembered(&mut self, r: &Remembered, attack: c_long, range: c_long, now: c_long) {
+    pub fn danger_remembered(&mut self, r: &Remembered, attack: i32, range: i32, now: i32) {
         if attack <= 0 {
             return;
         }
@@ -431,7 +423,7 @@ impl UnitsState {
     }
 
     /// The hurt spots and the marks into the threat layer (the old ones go), then the lost layer.
-    pub fn danger_spots_and_lost(&mut self, now: c_long) {
+    pub fn danger_spots_and_lost(&mut self, now: i32) {
         let mut k = 0;
         while k < self.hurt.len() {
             if now - self.hurt[k].1 > 120_000 {
@@ -491,7 +483,7 @@ impl UnitsState {
     }
 
     /// A remembered enemy's weight on the influence layer (`attack` as in `danger_remembered`).
-    pub fn influence_remembered(&mut self, r: &Remembered, attack: c_long, now: c_long) {
+    pub fn influence_remembered(&mut self, r: &Remembered, attack: i32, now: i32) {
         if attack <= 0 {
             return;
         }
@@ -499,8 +491,7 @@ impl UnitsState {
         let mut v = r.hp.wrapping_mul(attack);
         if r.building == 0 && age > 0 {
             let ms = self.memory_ms;
-            v = (v as i64 * (ms - if age < ms { age } else { ms }) as i64 / if ms > 0 { ms } else { 1 } as i64)
-                as c_long;
+            v = (v as i64 * (ms - if age < ms { age } else { ms }) as i64 / if ms > 0 { ms } else { 1 } as i64) as i32;
         }
         if v > 0 {
             self.influence_add(r.x, r.y, -v);
@@ -516,7 +507,7 @@ impl UnitsState {
     }
 
     /// `ai.danger_box`: the highest and the summed value of the cells over the box (in tiles) and the cells read.
-    pub fn danger_box(&self, layer: Layer, x1: c_long, y1: c_long, x2: c_long, y2: c_long) -> (c_long, c_long, c_long) {
+    pub fn danger_box(&self, layer: Layer, x1: i32, y1: i32, x2: i32, y2: i32) -> (i32, i32, i32) {
         let v = self.layer(layer);
         let (mut x1, mut y1, mut x2, mut y2) = (x1 / DANGER_CELL, y1 / DANGER_CELL, x2 / DANGER_CELL, y2 / DANGER_CELL);
         if x1 > x2 {
@@ -533,7 +524,7 @@ impl UnitsState {
         if y2 >= self.danger_h {
             y2 = self.danger_h - 1;
         }
-        let (mut max, mut sum, mut cells) = (0 as c_long, 0 as c_long, 0 as c_long);
+        let (mut max, mut sum, mut cells) = (0 as i32, 0 as i32, 0 as i32);
         for cy in y1..=y2 {
             for cx in x1..=x2 {
                 let c = v[(cy * self.danger_w + cx) as usize];
@@ -554,15 +545,15 @@ impl UnitsState {
     #[allow(clippy::too_many_arguments)]
     pub fn cell_route(
         &mut self,
-        x1: c_long,
-        y1: c_long,
-        x2: c_long,
-        y2: c_long,
-        avoid: c_long,
-        avoid_lost: c_long,
-        mut cell_open: impl FnMut(c_long, c_long) -> bool,
-    ) -> (bool, c_long) {
-        let mut expanded: c_long = 0;
+        x1: i32,
+        y1: i32,
+        x2: i32,
+        y2: i32,
+        avoid: i32,
+        avoid_lost: i32,
+        mut cell_open: impl FnMut(i32, i32) -> bool,
+    ) -> (bool, i32) {
+        let mut expanded: i32 = 0;
         let w = self.danger_w;
         let h = self.danger_h;
         let n = w * h;
@@ -571,7 +562,7 @@ impl UnitsState {
         if start < 0 || start >= n || goal < 0 || goal >= n {
             return (false, 0);
         }
-        if self.lost.len() as c_long != n {
+        if self.lost.len() as i32 != n {
             self.lost.clear();
             self.lost.resize(n as usize, 0);
         }
@@ -581,12 +572,12 @@ impl UnitsState {
         self.from.resize(n as usize, -1);
         self.open.clear();
         self.open.resize(n as usize, 0); // 2 closed, 3 blocked
-        let mut heap: crate::order::MinQueue<(c_long, c_long)> = crate::order::MinQueue::new();
+        let mut heap: crate::order::MinQueue<(i32, i32)> = crate::order::MinQueue::new();
         self.g[start as usize] = 0;
         let gx = goal % w;
         let gy = goal / w;
         heap.push((0, start));
-        const STEP: [[c_long; 3]; 8] =
+        const STEP: [[i32; 3]; 8] =
             [[1, 0, 10], [-1, 0, 10], [0, 1, 10], [0, -1, 10], [1, 1, 14], [1, -1, 14], [-1, 1, 14], [-1, -1, 14]];
         let mut found = false;
         while let Some((_, c)) = heap.pop() {
@@ -644,7 +635,7 @@ impl UnitsState {
     }
 
     // the C++ indexed mThreat[d] directly: the layer always has the cells when the route runs (DangerBuild before)
-    fn threat_or_zero(&self, d: c_long) -> c_long {
+    fn threat_or_zero(&self, d: i32) -> i32 {
         self.threat.get(d as usize).copied().unwrap_or(0)
     }
 
@@ -742,63 +733,62 @@ impl UnitsState {
         let Some(v) = units_save::decode(bytes, &limits) else {
             return false;
         };
-        self.held = v.held.iter().map(|&h| h as c_long).collect();
+        self.held = v.held.iter().map(|&h| h as i32).collect();
         self.events.clear();
         self.attacked_at.clear();
         for e in &v.events {
             let e = UnitsEvent {
-                kind: e.kind as c_long,
-                unit: e.unit as c_long,
-                other: e.other as c_long,
-                unit_type: e.unit_type as c_long,
-                amount: e.amount as c_long,
-                time: e.time as c_long,
+                kind: e.kind as i32,
+                unit: e.unit as i32,
+                other: e.other as i32,
+                unit_type: e.unit_type as i32,
+                amount: e.amount as i32,
+                time: e.time as i32,
             };
             if e.kind == EV_ATTACKED {
-                self.attacked_at.insert(e.unit, self.events.len() as c_long); // a later hit adds to it
+                self.attacked_at.insert(e.unit, self.events.len() as i32); // a later hit adds to it
             }
             self.events.push(e);
         }
-        self.forward = v.forward.iter().map(|f| (f[0] as c_long, (f[1] as c_long, f[2] as c_long))).collect();
+        self.forward = v.forward.iter().map(|f| (f[0] as i32, (f[1] as i32, f[2] as i32))).collect();
         self.memory = v
             .memory
             .iter()
             .map(|m| {
                 (
-                    m.id as c_long,
+                    m.id as i32,
                     Remembered {
-                        player: m.player as c_long,
-                        unit_type: m.unit_type as c_long,
-                        x: m.x as c_long,
-                        y: m.y as c_long,
-                        hp: m.hit_points as c_long,
-                        seen: m.seen as c_long,
-                        building: m.building as c_long,
+                        player: m.player as i32,
+                        unit_type: m.unit_type as i32,
+                        x: m.x as i32,
+                        y: m.y as i32,
+                        hp: m.hit_points as i32,
+                        seen: m.seen as i32,
+                        building: m.building as i32,
                     },
                 )
             })
             .collect();
-        self.memory_ms = v.memory_ms as c_long;
-        self.memory_next = v.memory_next as c_long;
+        self.memory_ms = v.memory_ms as i32;
+        self.memory_next = v.memory_next as i32;
         self.reflex_naval_flee = v.reflex_naval_flee;
         self.reflex_danger = v.reflex_danger;
         self.reflex_militia = v.reflex_militia; // (a version 1-3 block: the defaults, militia on and held off)
         self.reflex_held = v.reflex_held;
-        self.micro_next = v.micro_next as c_long;
-        self.hurt = v.hurt.iter().map(|h| (h[0] as c_long, h[1] as c_long)).collect();
+        self.micro_next = v.micro_next as i32;
+        self.hurt = v.hurt.iter().map(|h| (h[0] as i32, h[1] as i32)).collect();
         self.marks = v
             .marks
             .iter()
             .map(|m| DangerMark {
-                x: m.x as c_long,
-                y: m.y as c_long,
-                r: m.r as c_long,
-                value: m.value as c_long,
-                until: m.until as c_long,
+                x: m.x as i32,
+                y: m.y as i32,
+                r: m.r as i32,
+                value: m.value as i32,
+                until: m.until as i32,
             })
             .collect();
-        self.trades =
-            v.trades.iter().map(|t| ((t[0] as c_long, t[1] as c_long), (t[2] as c_long, t[3] as c_long))).collect();
+        self.trades = v.trades.iter().map(|t| ((t[0] as i32, t[1] as i32), (t[2] as i32, t[3] as i32))).collect();
         self.lost.clear();
         self.influence.clear();
         self.threat.clear();
@@ -826,7 +816,7 @@ mod tests {
     fn events_stop_at_the_cap_and_count_the_dropped() {
         let mut s = UnitsState::default();
         for k in 0..(MAX_EVENTS + 3) {
-            s.event_add(EV_CREATED, k as c_long, 0, 5, 0, 7);
+            s.event_add(EV_CREATED, k as i32, 0, 5, 0, 7);
         }
         assert_eq!(s.events.len(), MAX_EVENTS);
         assert_eq!(s.dropped, 3);
@@ -849,7 +839,7 @@ mod tests {
     fn trades_drop_the_oldest_minute_at_the_cap() {
         let mut s = UnitsState::default();
         s.danger_begin(40, 40);
-        for k in 0..(MAX_TRADES as c_long + 1) {
+        for k in 0..(MAX_TRADES as i32 + 1) {
             s.trade(true, 0, 0, 1, 0, k * 60000);
         }
         assert_eq!(s.trades.len(), MAX_TRADES);

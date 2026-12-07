@@ -15,11 +15,11 @@
 //! The selection and scrolling algorithms are round 4's `list.rs` with their goldens; this object is their host
 //! ([`ListHost`]).
 
-use core::ffi::{c_char, c_long, c_ulong, c_void, CStr};
+use core::ffi::{c_char, c_void, CStr};
 
 use crate::draw;
-use crate::handles::{HandleTable, SyncCell};
 use crate::list::{List, ListFields, ListHost, ListState};
+use crate::obj::SyncCell;
 use crate::obj::{read_buf, write_buf, EeUiHostFn, EeUiOp as Op, Host};
 use crate::rect::{um_floor, UiPoint, UiRect};
 use crate::text::{less_no_case, Platform};
@@ -131,7 +131,6 @@ pub enum EeUiListCall {
 }
 
 /// A line type's C++ members (`UILineOps<T>::kOps`, lle/UIListBox.h): the list's lines are `new`ed `T`s.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EeUiLineOps {
     /// `new T` (a slot of the drawn copy).
@@ -282,39 +281,8 @@ pub struct EeUiList {
     texts: SyncCell<Vec<usize>>,
 }
 
-static LISTS: HandleTable<EeUiList> = HandleTable::new();
-
-pub(crate) fn list_text_at(list: *const EeUiList, index: usize) -> usize {
-    LISTS.get(list).map_or(0, |o| o.text_at(index))
-}
-
-pub(crate) fn list_copy_line_at(list: *const EeUiList, index: usize) -> usize {
-    LISTS.get(list).map_or(0, |o| o.copy_line_at(index))
-}
-
-pub(crate) fn list_direct_op(
-    list: *const EeUiList,
-    op: Op,
-    a: isize,
-    b: isize,
-    c: isize,
-    f: &mut [f32; 4],
-) -> Option<isize> {
-    LISTS.get(list).map(|o| o.direct_op(op, a, b, c, f))
-}
-
-pub(crate) fn list_kind_of(list: *const EeUiList) -> Option<EeUiListKind> {
-    LISTS.get(list).map(|o| o.kind())
-}
-
-/// The list of the handle `list` (`None` for NULL or a dropped one).
-pub(crate) fn get_list(list: *const EeUiList) -> Option<std::sync::Arc<EeUiList>> {
-    LISTS.get(list)
-}
-
-pub(crate) fn list_is_wide(list: *const EeUiList) -> bool {
-    LISTS.get(list).is_some_and(|o| o.is_wide())
-}
+/// Typed shared reference to a [`EeUiList`].
+pub type ListRef = std::sync::Arc<EeUiList>;
 
 /// The object as the type-to-find's host: the virtual line count, a line's first byte.
 struct Find<'a>(&'a EeUiList);
@@ -339,16 +307,16 @@ impl ListHost for Bridge<'_> {
         let o = self.0;
         let mut s = o.st.get();
         s.rect = o.host.rect();
-        s.border = o.op(Op::BorderThickness, 0, 0) as c_ulong;
+        s.border = o.op(Op::BorderThickness, 0, 0) as u32;
         s
     }
     fn store(&mut self, s: &ListState) {
         self.0.st.set(*s);
     }
-    fn num_lines(&self) -> c_ulong {
+    fn num_lines(&self) -> u32 {
         self.0.num_lines()
     }
-    fn change_selection(&mut self, index: c_ulong, fire: bool, scroll_to: bool) {
+    fn change_selection(&mut self, index: u32, fire: bool, scroll_to: bool) {
         self.0.change_selection(index, fire, scroll_to);
     }
     fn clear_selection(&mut self) {
@@ -357,22 +325,22 @@ impl ListHost for Bridge<'_> {
     fn has_scroll_bar(&self) -> bool {
         self.0.bar.get() != 0
     }
-    fn scroll_value(&self) -> c_long {
-        self.0.op(Op::BarValue, self.0.bar.get(), 0) as c_long
+    fn scroll_value(&self) -> i32 {
+        self.0.op(Op::BarValue, self.0.bar.get(), 0) as i32
     }
-    fn scroll_max(&self) -> c_long {
-        self.0.op(Op::BarMax, self.0.bar.get(), 0) as c_long
+    fn scroll_max(&self) -> i32 {
+        self.0.op(Op::BarMax, self.0.bar.get(), 0) as i32
     }
-    fn set_scroll_value(&mut self, value: c_ulong) {
+    fn set_scroll_value(&mut self, value: u32) {
         self.0.op(Op::BarSetValue, self.0.bar.get(), value as isize);
     }
-    fn set_scroll_range(&mut self, _min: c_ulong, max: c_ulong) {
+    fn set_scroll_range(&mut self, _min: u32, max: u32) {
         self.0.op(Op::BarSetRange, self.0.bar.get(), max as isize);
     }
     fn scroll_set_rectangle(&mut self, r: &UiRect) {
         self.0.host.op_rect(Op::PartSetRectangle, self.0.bar.get(), 0, *r);
     }
-    fn create_scroll_bar(&mut self, at: UiPoint, length: f32, page: c_ulong, value: c_ulong) {
+    fn create_scroll_bar(&mut self, at: UiPoint, length: f32, page: u32, value: u32) {
         let o = self.0;
         let mut f = [at.x, at.y, length, 0.0];
         let bar = o.host.op_f(Op::CreateScrollBar, 0, 0, 0, 0, &mut f);
@@ -387,7 +355,7 @@ impl ListHost for Bridge<'_> {
     fn set_dirty(&mut self) {
         self.0.op(Op::SetDirty, 1, 0);
     }
-    fn fire(&mut self, event: c_ulong) {
+    fn fire(&mut self, event: u32) {
         self.0.op(Op::FireTrigger, event as isize, 0);
     }
     fn set_bg_rectangle(&mut self, r: &UiRect) {
@@ -408,7 +376,7 @@ fn color_buf(c: [f32; 3]) -> [f32; 4] {
 impl EeUiList {
     /// The constructor's part after `UIControl`'s, before the C++ sizes the copy and assigns the lines (then
     /// `CheckScrollBar`): `border` the thickness given.
-    pub fn new(host: Host, line_height: c_ulong, auto_select: bool, border: c_ulong) -> Self {
+    pub fn new(host: Host, line_height: u32, auto_select: bool, border: u32) -> Self {
         let op = |o: Op, a: isize| host.op(o, a, 0, 0, 0);
         op(Op::SetBorderType, 0);
         let repeat = op(Op::PollCreate, 100);
@@ -418,7 +386,7 @@ impl EeUiList {
         let r = host.rect();
         let b = border as f32;
         let text = UiRect { left: r.left + b, top: r.top + b, bottom: r.bottom - b, right: r.right - b };
-        let mut shown = (um_floor(r.height() - (2 * border) as f32) as c_ulong) / line_height;
+        let mut shown = (um_floor(r.height() - (2 * border) as f32) as u32) / line_height;
         if shown as f32 > r.height() {
             shown = 1;
         }
@@ -549,7 +517,7 @@ impl EeUiList {
         // SAFETY: the contract
         let l = unsafe { (self.ops().clone)(line) } as usize;
         self.lines.borrow_mut().insert(at, l);
-        self.list(|l| l.inserted(at as c_ulong));
+        self.list(|l| l.inserted(at as u32));
     }
 
     /// `DeleteLine(i)` (the base class's body): the line erased and freed, then `DeletedLine`.
@@ -562,7 +530,7 @@ impl EeUiList {
             // SAFETY: a line this object made
             unsafe { (self.ops().free)(l as *mut c_void) };
         }
-        self.list(|l| l.deleted_line(i as c_ulong));
+        self.list(|l| l.deleted_line(i as u32));
     }
 
     /// `DeleteAllEntries()` (the base class's body): the lines freed, then `Cleared`.
@@ -588,7 +556,7 @@ impl EeUiList {
     /// `line` is a live `T`; `eq` takes two live `T`s.
     pub unsafe fn find(&self, line: *const c_void, eq: EeUiLineEq) -> Option<usize> {
         let mut i = 0;
-        while (i as c_ulong) < self.num_lines() {
+        while (i as u32) < self.num_lines() {
             let l = self.line(LINES_DATA, i);
             // SAFETY: the contract; a live line
             if !l.is_null() && unsafe { eq(l, line) } {
@@ -600,7 +568,7 @@ impl EeUiList {
     }
 
     /// `GetCurrentSelection(out)`: the result (OK when there are lines and a selection, else 0xd) and the selection.
-    pub fn current_selection(&self) -> (isize, c_ulong) {
+    pub fn current_selection(&self) -> (isize, u32) {
         let f = self.fields();
         let ok = self.line_count(LINES_DATA) > 0 && f.has_selection;
         (if ok { 0 } else { 0xd }, f.current_selection)
@@ -674,12 +642,12 @@ impl EeUiList {
     }
 
     /// `ChangeSelectionIndex(index, fire, scroll_to)` (`flags` bit 0 fire, bit 1 scroll to).
-    pub fn change_selection_flags(&self, index: c_ulong, flags: isize) {
+    pub fn change_selection_flags(&self, index: u32, flags: isize) {
         self.virt(EeUiListSlot::ChangeSelectionIndex, index as isize, flags & 3, 0, &mut [0.0; 4]);
     }
 
     /// `DeleteLine(i)` (the kind's override, else the base's).
-    pub fn delete_line_virt(&self, i: c_ulong) {
+    pub fn delete_line_virt(&self, i: u32) {
         self.virt(EeUiListSlot::DeleteLine, i as isize, 0, 0, &mut [0.0; 4]);
     }
 
@@ -689,7 +657,7 @@ impl EeUiList {
         match op {
             Op::ListNumLines => self.num_lines() as isize,
             Op::ListChangeSelection => {
-                self.change_selection(a as c_ulong, b != 0, c != 0);
+                self.change_selection(a as u32, b != 0, c != 0);
                 0
             }
             Op::ListClearSelection => {
@@ -740,7 +708,7 @@ impl EeUiList {
         let ctr = self.copy_text.get();
         let line_height = self.fields().line_height;
         let mut result = 0;
-        let mut i: c_ulong = 0;
+        let mut i: u32 = 0;
         while i < self.fields().draw_line_count {
             let row = draw::string_list_row(&ctr, i, line_height);
             self.host.op_point(Op::StringListTextAt, 0, UiPoint { x: row.left, y: row.top });
@@ -761,7 +729,7 @@ impl EeUiList {
         if bar != 0 {
             self.op(Op::BarSetValue, bar, i as isize);
         }
-        self.change_selection(i as c_ulong, true, true);
+        self.change_selection(i as u32, true, true);
         self.op(Op::SetDirty, 1, 0);
         0
     }
@@ -772,7 +740,7 @@ impl EeUiList {
     }
 
     /// `ChangeSelectionIndex(index, fire, scroll_to)`: the kind's override, else the base's.
-    fn change_selection(&self, index: c_ulong, fire: bool, scroll_to: bool) {
+    fn change_selection(&self, index: u32, fire: bool, scroll_to: bool) {
         let flags = fire as isize | (scroll_to as isize) << 1;
         self.virt(EeUiListSlot::ChangeSelectionIndex, index as isize, flags, 0, &mut [0.0; 4]);
     }
@@ -816,7 +784,7 @@ impl EeUiList {
                 0
             }
             S::ChangeSelectionIndex => {
-                self.list(|l| l.change_selection_index(a as c_ulong, b & 1 != 0, b & 2 != 0));
+                self.list(|l| l.change_selection_index(a as u32, b & 1 != 0, b & 2 != 0));
                 0
             }
             S::DeleteLine => {
@@ -842,11 +810,11 @@ impl EeUiList {
     }
 
     /// `GetNumLines()` (the goldens' lines are their world's: its answer).
-    fn num_lines(&self) -> c_ulong {
+    fn num_lines(&self) -> u32 {
         if self.line_ops.is_some() {
-            self.line_count(LINES_DATA) as c_ulong
+            self.line_count(LINES_DATA) as u32
         } else {
-            self.op(Op::ListNumLines, 0, 0) as c_ulong
+            self.op(Op::ListNumLines, 0, 0) as u32
         }
     }
 
@@ -906,7 +874,7 @@ impl EeUiList {
             });
         }
         let bar = self.bar.get();
-        let value = if bar != 0 { Some(self.op(Op::BarValue, bar, 0) as c_long) } else { None };
+        let value = if bar != 0 { Some(self.op(Op::BarValue, bar, 0) as i32) } else { None };
         let (first, last, count) = draw::list_line_range(value, self.fields().number_lines_displayed, self.num_lines());
         self.update(|f| f.draw_line_count = count);
         if bar != 0 {
@@ -1077,7 +1045,7 @@ impl EeUiList {
         self.op(Op::SetDirty, 1, 0);
     }
 
-    fn change_width(&self, width: c_ulong) {
+    fn change_width(&self, width: u32) {
         let mut r = self.host.rect();
         r.right = r.left + width as f32 - 1.0;
         self.host.op_rect(Op::BaseSetRectangle, 0, 0, r);
@@ -1113,11 +1081,11 @@ impl EeUiList {
             }
             C::DrawScrollBarText => self.draw_scroll_bar_text(),
             C::ChangeSelectionIndex => {
-                self.list(|l| l.change_selection_index(a as c_ulong, b & 1 != 0, b & 2 != 0));
+                self.list(|l| l.change_selection_index(a as u32, b & 1 != 0, b & 2 != 0));
                 0
             }
             C::ChangeWidth => {
-                self.change_width(a as c_ulong);
+                self.change_width(a as u32);
                 0
             }
             C::ClearSelection => set(&|f| f.has_selection = false),
@@ -1126,11 +1094,11 @@ impl EeUiList {
                 0
             }
             C::DeletedLine => {
-                self.list(|l| l.deleted_line(a as c_ulong));
+                self.list(|l| l.deleted_line(a as u32));
                 0
             }
             C::Inserted => {
-                self.list(|l| l.inserted(a as c_ulong));
+                self.list(|l| l.inserted(a as u32));
                 0
             }
             C::CheckScrollBar => {
@@ -1248,153 +1216,118 @@ impl EeUiList {
 ///
 /// # Safety
 /// `host` answers the ops for `list`; `ops` is live; `data` holds `count` live lines.
-pub unsafe extern "C" fn ee_ui_list_new(
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn ee_ui_list_new(
     list: *mut c_void,
     host: EeUiHostFn,
     ops: *const EeUiLineOps,
     data: *const c_void,
     count: usize,
     stride: usize,
-    line_height: c_ulong,
+    line_height: u32,
     auto_select: bool,
-    border: c_ulong,
-) -> *mut EeUiList {
+    border: u32,
+) -> ListRef {
     let mut o = EeUiList::new(Host::new(list, host), line_height, auto_select, border);
     // SAFETY: the contract
     unsafe { o.set_lines(*ops, data, count, stride) };
-    crate::direct::made(crate::direct::Kind::List, list, LISTS.insert(o))
+    crate::direct::made_ref(crate::direct::Kind::List, list, std::sync::Arc::new(o))
 }
 
 /// The lines of `mData` (`which` 0) or `mCopyLineArray` (1).
-///
-/// # Safety
-/// `list` is a handle from `ee_ui_list_new` (or NULL).
-pub unsafe extern "C" fn ee_ui_list_lines(list: *const EeUiList, which: u32) -> usize {
-    LISTS.get(list).map_or(0, |o| o.line_count(which))
+pub fn ee_ui_list_lines(list: &EeUiList, which: u32) -> usize {
+    list.line_count(which)
 }
 
 /// Line `i` of `mData` (`which` 0) or `mCopyLineArray` (1): the `T` (NULL past the end).
-///
-/// # Safety
-/// `list` is a handle from `ee_ui_list_new` (or NULL).
-pub unsafe extern "C" fn ee_ui_list_line(list: *const EeUiList, which: u32, i: usize) -> *mut c_void {
-    LISTS.get(list).map_or(core::ptr::null_mut(), |o| o.line(which, i))
+pub fn ee_ui_list_line(list: &EeUiList, which: u32, i: usize) -> *mut c_void {
+    list.line(which, i)
 }
 
 /// `AppendLine(*line)` (the base class's).
 ///
 /// # Safety
 /// `line` is a live line.
-pub unsafe extern "C" fn ee_ui_list_append(list: *const EeUiList, line: *const c_void) {
-    if let Some(o) = LISTS.get(list) {
-        // SAFETY: the contract
-        unsafe { o.append(line) };
-    }
+pub unsafe fn ee_ui_list_append(list: &EeUiList, line: *const c_void) {
+    // SAFETY: the contract
+    unsafe { list.append(line) };
 }
 
 /// `AppendStringArray`: the `count` lines at `data`, `stride` bytes apart.
 ///
 /// # Safety
 /// `data` holds `count` live lines.
-pub unsafe extern "C" fn ee_ui_list_append_n(list: *const EeUiList, data: *const c_void, count: usize, stride: usize) {
-    if let Some(o) = LISTS.get(list) {
-        // SAFETY: the contract
-        unsafe { o.append_n(data, count, stride) };
-    }
+pub unsafe fn ee_ui_list_append_n(list: &EeUiList, data: *const c_void, count: usize, stride: usize) {
+    // SAFETY: the contract
+    unsafe { list.append_n(data, count, stride) };
 }
 
 /// `InsertLine(*line, index, sort)`: `less(sort, a, b)` the predicate (NULL: the line goes in at `index`).
 ///
 /// # Safety
 /// `line` is a live line; `less` is NULL or takes `sort` and two live lines.
-pub unsafe extern "C" fn ee_ui_list_insert(
-    list: *const EeUiList,
+pub unsafe fn ee_ui_list_insert(
+    list: &EeUiList,
     line: *const c_void,
-    index: c_ulong,
+    index: u32,
     sort: *mut c_void,
     less: EeUiLineLess,
 ) {
-    if let Some(o) = LISTS.get(list) {
-        // SAFETY: the contract
-        unsafe { o.insert(line, index as usize, sort, less) };
-    }
+    // SAFETY: the contract
+    unsafe { list.insert(line, index as usize, sort, less) };
 }
 
 /// `DeleteLine(i)` (the base class's).
-///
-/// # Safety
-/// `list` is a handle from `ee_ui_list_new` (or NULL).
-pub unsafe extern "C" fn ee_ui_list_delete_line(list: *const EeUiList, i: c_ulong) {
-    if let Some(o) = LISTS.get(list) {
-        o.delete_line(i as usize);
-    }
+pub fn ee_ui_list_delete_line(list: &EeUiList, i: u32) {
+    list.delete_line(i as usize);
 }
 
 /// `DeleteAllEntries()` (the base class's).
-///
-/// # Safety
-/// `list` is a handle from `ee_ui_list_new` (or NULL).
-pub unsafe extern "C" fn ee_ui_list_delete_all(list: *const EeUiList) {
-    if let Some(o) = LISTS.get(list) {
-        o.delete_all();
-    }
+pub fn ee_ui_list_delete_all(list: &EeUiList) {
+    list.delete_all();
 }
 
 /// `GetCurrentSelection(*out)`: the selection in `out`; OK when there are lines and a selection, else 0xd.
 ///
 /// # Safety
 /// `out` is writable.
-pub unsafe extern "C" fn ee_ui_list_current_selection(list: *const EeUiList, out: *mut c_ulong) -> c_long {
-    let (r, s) = LISTS.get(list).map_or((0xd, 0), |o| o.current_selection());
+pub unsafe fn ee_ui_list_current_selection(list: &EeUiList, out: *mut u32) -> i32 {
+    let (r, s) = list.current_selection();
     // SAFETY: the contract
     unsafe { *out = s };
-    r as c_long
+    r as i32
 }
 
 /// The class of the list box (its constructor's).
-pub fn ee_ui_list_set_kind(list: *const EeUiList, kind: EeUiListKind) {
-    if let Some(o) = LISTS.get(list) {
-        o.kind.set(kind);
-    }
+pub fn ee_ui_list_set_kind(list: &EeUiList, kind: EeUiListKind) {
+    list.kind.set(kind);
 }
 
 /// The once-virtual member `slot` ([`EeUiListSlot`]): the kind's override, else the base's.
 ///
 /// # Safety
 /// `a`, `b`, `c` as the slot says; `f` is NULL or four live floats.
-pub unsafe extern "C" fn ee_ui_list_virtual(
-    list: *const EeUiList,
+pub unsafe fn ee_ui_list_virtual(
+    list: &EeUiList,
     slot: EeUiListSlot,
     a: isize,
     b: isize,
     c: isize,
     f: *mut f32,
 ) -> isize {
-    let Some(o) = LISTS.get(list) else {
-        return 0;
-    };
     // SAFETY: the contract
     let mut buf = unsafe { read_buf(f) };
-    let r = o.virt(slot, a, b, c, &mut buf);
+    let r = list.virt(slot, a, b, c, &mut buf);
     // SAFETY: the contract
     unsafe { write_buf(f, buf) };
     r
 }
 
-/// The destructor (after `mData.clear()`): the rest of `DeleteAllEntries`, then the parts deleted; frees the object.
-///
-/// # Safety
-/// `list` came from `ee_ui_list_new` (or is NULL) and is not used again.
-pub unsafe extern "C" fn ee_ui_list_free(list: *mut EeUiList) {
-    if list.is_null() {
-        return;
-    }
-    if let Some(o) = LISTS.get(list) {
-        o.kind.set(EeUiListKind::Plain);
-        o.release();
-    }
-    crate::direct::forget(crate::direct::Kind::List, list as *const c_void);
-    LISTS.remove(list);
+/// The destructor (after `mData.clear()`): the rest of `DeleteAllEntries`, then the parts deleted; unregisters the object.
+pub fn ee_ui_list_free(list: &EeUiList) {
+    list.kind.set(EeUiListKind::Plain);
+    list.release();
+    crate::direct::forget_cpp(crate::direct::Kind::List, list.host.obj_ptr());
 }
 
 /// A `GEText` of `font` the list owns (a string list's `mText` and `mCopiedText`, freed with the list).
@@ -1402,12 +1335,10 @@ pub unsafe extern "C" fn ee_ui_list_free(list: *mut EeUiList) {
 /// # Safety
 /// `font` is a live font (or NULL).
 #[cfg(not(test))]
-pub unsafe fn ee_ui_list_new_text(list: *const EeUiList, font: *mut c_void) -> *mut c_void {
+pub(crate) unsafe fn ee_ui_list_new_text(list: &EeUiList, font: *mut c_void) -> *mut c_void {
     // SAFETY: the contract
     let t = unsafe { crate::lle_hosts::ge::text_new(font) };
-    if let Some(o) = LISTS.get(list) {
-        o.texts.borrow_mut().push(t);
-    }
+    list.texts.borrow_mut().push(t);
     t as *mut c_void
 }
 
@@ -1415,22 +1346,16 @@ pub unsafe fn ee_ui_list_new_text(list: *const EeUiList, font: *mut c_void) -> *
 ///
 /// # Safety
 /// `f` is NULL or four live floats.
-pub unsafe extern "C" fn ee_ui_list_call(
-    list: *const EeUiList,
-    call: EeUiListCall,
-    a: isize,
-    b: isize,
-    f: *mut f32,
-) -> isize {
+pub unsafe fn ee_ui_list_call(list: &EeUiList, call: EeUiListCall, a: isize, b: isize, f: *mut f32) -> isize {
     // SAFETY: the contract
-    LISTS.get(list).map_or(0, |o| unsafe { o.call(call, a, b, f) })
+    unsafe { list.call(call, a, b, f) }
 }
 
 /// `UWSNoCaseAlphaSort::operator()`: `left` sorts before `right` with the case folded.
 ///
 /// # Safety
 /// Both are NUL-terminated bytes.
-pub unsafe fn ee_ui_text_less_no_case(left: *const c_char, right: *const c_char) -> bool {
+pub(crate) unsafe fn ee_ui_text_less_no_case(left: *const c_char, right: *const c_char) -> bool {
     // SAFETY: the contract
     let (l, r) = unsafe { (CStr::from_ptr(left), CStr::from_ptr(right)) };
     less_no_case(&Platform, l.to_bytes_with_nul(), r.to_bytes_with_nul())

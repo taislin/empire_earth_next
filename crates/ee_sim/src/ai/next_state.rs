@@ -8,99 +8,97 @@
 #![allow(clippy::unnecessary_cast)] // c_long is i32 on Windows, i64 on LP64
 #![allow(clippy::needless_range_loop)] // the C++'s loops over parallel arrays
 
-use std::os::raw::{c_long, c_ulong};
-
-use crate::ai::lua_host::Host;
+use crate::ai::lua_host::LuaHost;
 use crate::ai::next_save::{EeAiNextEvent, EeAiNextSpot, NextSave, OrderResult, PLAYERS, RESOURCES, RING};
 
 /// `kNextThreatRange`: tiles: seen enemy soldiers this near a resource keep gatherers off it
-pub const THREAT_RANGE: c_long = 9;
+pub const THREAT_RANGE: i32 = 9;
 /// `kNextThreatMs`: ... remembered this long after they were last seen
-pub const THREAT_MS: c_long = 20000;
+pub const THREAT_MS: i32 = 20000;
 /// `kNextTowerMargin`: tiles past a tower's range (the gatherers stand round the mine)
-pub const TOWER_MARGIN: c_long = 3;
+pub const TOWER_MARGIN: i32 = 3;
 /// `kNextSpotRange`: gather spots this near are one spot
-const SPOT_RANGE: c_long = 8;
-const SPOTS_PER_PLAYER: c_long = 8;
-const TOWERS_PER_PLAYER: c_long = 32;
+const SPOT_RANGE: i32 = 8;
+const SPOTS_PER_PLAYER: i32 = 8;
+const TOWERS_PER_PLAYER: i32 = 32;
 /// `kNextTowerAvoid`: a gather spot this near a known tower is not a raid's (the view's citizen_x)
-const TOWER_AVOID: c_long = 9;
+const TOWER_AVOID: i32 = 9;
 
 /// `EECPNextBlocked*`
-pub const BLOCKED_NONE: c_long = 0;
-pub const BLOCKED_UNEXPLORED: c_long = 1;
-pub const BLOCKED_ENEMY_NEAR: c_long = 2;
-pub const BLOCKED_DANGER: c_long = 3;
-pub const BLOCKED_AREA: c_long = 4;
-pub const BLOCKED_TOWER: c_long = 5;
+pub const BLOCKED_NONE: i32 = 0;
+pub const BLOCKED_UNEXPLORED: i32 = 1;
+pub const BLOCKED_ENEMY_NEAR: i32 = 2;
+pub const BLOCKED_DANGER: i32 = 3;
+pub const BLOCKED_AREA: i32 = 4;
+pub const BLOCKED_TOWER: i32 = 5;
 
 /// `EECPNextSeenKind`
-pub const SEEN_SOLDIER: c_long = 0;
-pub const SEEN_CITIZEN: c_long = 1;
-pub const SEEN_BOAT: c_long = 2;
-pub const SEEN_TOWER: c_long = 3;
-pub const SEEN_BUILDING: c_long = 4;
-pub const SEEN_SHIP: c_long = 5;
+pub const SEEN_SOLDIER: i32 = 0;
+pub const SEEN_CITIZEN: i32 = 1;
+pub const SEEN_BOAT: i32 = 2;
+pub const SEEN_TOWER: i32 = 3;
+pub const SEEN_BUILDING: i32 = 4;
+pub const SEEN_SHIP: i32 = 5;
 
 /// What the army remembers of an enemy's place (`EECPNextSpot`): a gather spot (unit 0), a tower, a threat.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Spot {
-    pub player: c_long,
-    pub x: c_long,
-    pub y: c_long,
-    pub time: c_long,
-    pub unit: c_long,
+    pub player: i32,
+    pub x: i32,
+    pub y: i32,
+    pub time: i32,
+    pub unit: i32,
 }
 
 /// An enemy unit the player sees now (`EECPNextSeen`; rebuilt each step, not saved).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Seen {
-    pub unit: c_long,
-    pub player: c_long,
-    pub x: c_long,
-    pub y: c_long,
-    pub kind: c_long,
-    pub strength: c_long,
-    pub hit_points: c_long,
+    pub unit: i32,
+    pub player: i32,
+    pub x: i32,
+    pub y: i32,
+    pub kind: i32,
+    pub strength: i32,
+    pub hit_points: i32,
     pub continent: u16,
 }
 
 /// An event since the last step (`EECPNextEvent`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Event {
-    pub kind: c_long,
-    pub unit_type: c_long,
-    pub count: c_long,
+    pub kind: i32,
+    pub unit_type: i32,
+    pub count: i32,
 }
 
 /// The record (`EECPNextState`).
 pub struct NextState {
-    pub epoch: c_long,
-    pub epoch_start: c_ulong,
-    pub income_total: [c_long; RESOURCES],
-    pub income_ring: [[c_long; RESOURCES]; RING],
-    pub income_steps: c_long,
-    pub seen_army: [c_long; PLAYERS],
-    pub seen_strength: [c_long; PLAYERS],
-    pub last_seen: [c_ulong; PLAYERS],
-    pub seen_town_x: [c_long; PLAYERS],
-    pub seen_town_y: [c_long; PLAYERS],
+    pub epoch: i32,
+    pub epoch_start: u32,
+    pub income_total: [i32; RESOURCES],
+    pub income_ring: [[i32; RESOURCES]; RING],
+    pub income_steps: i32,
+    pub seen_army: [i32; PLAYERS],
+    pub seen_strength: [i32; PLAYERS],
+    pub last_seen: [u32; PLAYERS],
+    pub seen_town_x: [i32; PLAYERS],
+    pub seen_town_y: [i32; PLAYERS],
     pub events: Vec<Event>,
     pub spots: Vec<Spot>,
     pub towers: Vec<Spot>,
-    pub seen_citizens: [c_long; PLAYERS],
-    pub army_x: [c_long; PLAYERS],
-    pub army_y: [c_long; PLAYERS],
+    pub seen_citizens: [i32; PLAYERS],
+    pub army_x: [i32; PLAYERS],
+    pub army_y: [i32; PLAYERS],
     pub seen: Vec<Seen>,
     pub threats: Vec<Spot>,
-    pub threats_time: c_long,
-    pub home: Vec<c_long>,
+    pub threats_time: i32,
+    pub home: Vec<i32>,
     pub forests: Vec<u16>,
-    pub forests_x: c_long,
-    pub forests_y: c_long,
-    pub forests_time: c_ulong,
-    /// the script's Lua state (null until the first step)
-    pub lua: *mut Host,
+    pub forests_x: i32,
+    pub forests_y: i32,
+    pub forests_time: u32,
+    /// the script's Lua state (`None` until the first step)
+    pub lua: Option<LuaHost>,
     pub ai: Vec<u8>,
     pub script: Vec<u8>,
     pub started: bool,
@@ -108,9 +106,9 @@ pub struct NextState {
     pub restore: bool,
     pub restore_bytes: Vec<u8>,
     pub results: Vec<OrderResult>,
-    pub errors: c_long,
+    pub errors: i32,
     /// TEST ONLY (EE_AI_SAVE_CHECK): a Lua state restored from the last save's bytes
-    pub shadow: *mut Host,
+    pub shadow: Option<LuaHost>,
 }
 
 impl Default for NextState {
@@ -140,7 +138,7 @@ impl Default for NextState {
             forests_x: -1,
             forests_y: -1,
             forests_time: 0,
-            lua: std::ptr::null_mut(),
+            lua: None,
             ai: Vec::new(),
             script: Vec::new(),
             started: false,
@@ -149,36 +147,25 @@ impl Default for NextState {
             restore_bytes: Vec::new(),
             results: Vec::new(),
             errors: 0,
-            shadow: std::ptr::null_mut(),
-        }
-    }
-}
-
-impl Drop for NextState {
-    fn drop(&mut self) {
-        for h in [self.lua, self.shadow] {
-            if !h.is_null() {
-                // SAFETY: the record owns its Lua states
-                unsafe { crate::ai::lua_host::free(h) };
-            }
+            shadow: None,
         }
     }
 }
 
 /// The squared distance (`EECPNextDistance2`: the differences in `long`, the squares in `long long`).
-pub fn d2(x: c_long, y: c_long, x2: c_long, y2: c_long) -> i64 {
+pub fn d2(x: i32, y: i32, x2: i32, y2: i32) -> i64 {
     let dx = x.wrapping_sub(x2) as i64;
     let dy = y.wrapping_sub(y2) as i64;
     dx.wrapping_mul(dx).wrapping_add(dy.wrapping_mul(dy))
 }
 
 /// `EECPNextNear`
-pub fn near(x: c_long, y: c_long, x2: c_long, y2: c_long, range: c_long) -> bool {
+pub fn near(x: i32, y: i32, x2: i32, y2: i32, range: i32) -> bool {
     d2(x, y, x2, y2) <= (range as i64) * (range as i64)
 }
 
 /// The integer square root (`EECPNextSqrt`, `EECPNextRoot`: no float in the view).
-pub fn isqrt(v: i64) -> c_long {
+pub fn isqrt(v: i64) -> i32 {
     if v <= 0 {
         return 0;
     }
@@ -197,19 +184,19 @@ pub fn isqrt(v: i64) -> c_long {
         }
         bit >>= 2;
     }
-    root as c_long
+    root as i32
 }
 
 impl NextState {
     /// `EECPNextIncome`'s body: a resource index 0..4 got `amount`
-    pub fn income(&mut self, i: c_long, amount: c_long) {
-        if (0..RESOURCES as c_long).contains(&i) && amount > 0 {
+    pub fn income(&mut self, i: i32, amount: i32) {
+        if (0..RESOURCES as i32).contains(&i) && amount > 0 {
             self.income_total[i as usize] = self.income_total[i as usize].wrapping_add(amount);
         }
     }
 
     /// `EECPNextEventAdd`'s body: merged with an event of the same kind and type, at most 256
-    pub fn event_add(&mut self, kind: c_long, unit_type: c_long, count: c_long) {
+    pub fn event_add(&mut self, kind: i32, unit_type: i32, count: i32) {
         if let Some(e) = self.events.iter_mut().find(|e| e.kind == kind && e.unit_type == unit_type) {
             e.count = e.count.wrapping_add(count);
             return;
@@ -220,7 +207,7 @@ impl NextState {
     }
 
     /// The epoch at this step: a change after the first sets the epoch start (`EECPNextUpdate`)
-    pub fn note_epoch(&mut self, epoch: c_long, now: c_ulong) {
+    pub fn note_epoch(&mut self, epoch: i32, now: u32) {
         if self.epoch != epoch {
             if self.epoch >= 0 {
                 self.epoch_start = now;
@@ -231,20 +218,20 @@ impl NextState {
 
     /// The income ring after a step: the totals at this step's slot
     pub fn ring_step(&mut self) {
-        let slot = (self.income_steps % RING as c_long) as usize;
+        let slot = (self.income_steps % RING as i32) as usize;
         self.income_ring[slot] = self.income_total;
         self.income_steps = self.income_steps.wrapping_add(1);
     }
 
     /// What came in over the last 60 steps, by resource (the view's income)
-    pub fn income_last(&self, i: usize) -> c_long {
-        let slot = (self.income_steps % RING as c_long) as usize;
+    pub fn income_last(&self, i: usize) -> i32 {
+        let slot = (self.income_steps % RING as i32) as usize;
         self.income_total[i].wrapping_sub(self.income_ring[slot][i])
     }
 
     /// `EECPNextUpdateThreats`: the enemy soldiers in sight this step go into the memory (by unit id); the ones not
     /// seen for `THREAT_MS` are forgotten
-    pub fn update_threats(&mut self, now: c_long) {
+    pub fn update_threats(&mut self, now: i32) {
         for k in 0..self.seen.len() {
             let s = self.seen[k];
             if s.kind != SEEN_SOLDIER {
@@ -276,7 +263,7 @@ impl NextState {
 
     /// The first part of `EECPNextSiteThreat`: the remembered soldier nearest the tile within `THREAT_RANGE` (only
     /// the ones in sight at the last scan with `now_only`) -> its unit id (0: none)
-    pub fn threat_near(&self, x: c_long, y: c_long, now_only: bool) -> c_long {
+    pub fn threat_near(&self, x: i32, y: i32, now_only: bool) -> i32 {
         let mut unit = 0;
         let mut best = 0i64;
         for s in &self.threats {
@@ -295,13 +282,7 @@ impl NextState {
     /// `EECPNextTowerAt`: the enemy tower (remembered, or an armed building in sight) whose range + half its size +
     /// `margin` tiles covers the tile -> its unit id, 0 none. `look(unit)` answers a unit's shooting range
     /// (`EECPNextShootRange`, 0: none or gone) and half its tile size (None: no such unit).
-    pub fn tower_at(
-        &self,
-        x: c_long,
-        y: c_long,
-        margin: c_long,
-        look: &mut dyn FnMut(c_long) -> (c_long, Option<c_long>),
-    ) -> c_long {
+    pub fn tower_at(&self, x: i32, y: i32, margin: i32, look: &mut dyn FnMut(i32) -> (i32, Option<i32>)) -> i32 {
         for s in &self.towers {
             let (mut range, half) = look(s.unit);
             let half = half.unwrap_or(1);
@@ -331,13 +312,13 @@ impl NextState {
     }
 
     /// `EECPNextIsHome`: one of the start resources by the town
-    pub fn is_home(&self, unit: c_long) -> bool {
+    pub fn is_home(&self, unit: i32) -> bool {
         crate::order::search(&self.home, &unit).is_ok()
     }
 
     /// `EECPNextUpdateHome`'s pick: the nearest of each resource within reach (`found[r]`: (distance, unit id)), as
     /// many as `WANTED`, the ids sorted
-    pub fn set_home(&mut self, mut found: [Vec<(i64, c_long)>; RESOURCES]) {
+    pub fn set_home(&mut self, mut found: [Vec<(i64, i32)>; RESOURCES]) {
         const WANTED: [usize; RESOURCES] = [2, 0, 1, 2, 2];
         self.home.clear();
         for r in 0..RESOURCES {
@@ -357,7 +338,7 @@ impl NextState {
 
     /// A citizen or fishing boat seen: a gather spot (one within `SPOT_RANGE` is the same spot, its time renewed;
     /// at most `SPOTS_PER_PLAYER` a player, the oldest replaced)
-    pub fn note_gatherer(&mut self, p: c_long, x: c_long, y: c_long, now: c_long) {
+    pub fn note_gatherer(&mut self, p: i32, x: i32, y: i32, now: i32) {
         self.seen_citizens[p as usize] = self.seen_citizens[p as usize].wrapping_add(1);
         for s in self.spots.iter_mut() {
             if s.player == p && near(s.x, s.y, x, y, SPOT_RANGE) {
@@ -384,7 +365,7 @@ impl NextState {
     }
 
     /// A tower seen: remembered (its time renewed), at most `TOWERS_PER_PLAYER` a player
-    pub fn note_tower(&mut self, p: c_long, x: c_long, y: c_long, now: c_long, unit: c_long) {
+    pub fn note_tower(&mut self, p: i32, x: i32, y: i32, now: i32, unit: i32) {
         let mut known = false;
         let mut count = 0;
         for t in self.towers.iter_mut() {
@@ -406,15 +387,15 @@ impl NextState {
     /// it)
     pub fn scan_end(
         &mut self,
-        now: c_long,
-        army: &[(i64, i64, c_long); PLAYERS],
-        seen_tile: &mut dyn FnMut(c_long, c_long) -> bool,
+        now: i32,
+        army: &[(i64, i64, i32); PLAYERS],
+        seen_tile: &mut dyn FnMut(i32, i32) -> bool,
     ) {
         for p in 0..PLAYERS {
             let (sx, sy, n) = army[p];
             if n > 0 {
-                self.army_x[p] = (sx / n as i64) as c_long;
-                self.army_y[p] = (sy / n as i64) as c_long;
+                self.army_x[p] = (sx / n as i64) as i32;
+                self.army_y[p] = (sy / n as i64) as i32;
             }
         }
         let mut t = self.towers.len();
@@ -441,12 +422,12 @@ impl NextState {
         }
     }
 
-    fn near_tower(&self, x: c_long, y: c_long) -> bool {
+    fn near_tower(&self, x: i32, y: i32) -> bool {
         self.towers.iter().any(|t| near(x, y, t.x, t.y, TOWER_AVOID))
     }
 
     /// `EECPNextBestSpot`: the latest gather spot of a player with no known tower near (away from `not` when set)
-    pub fn best_spot(&self, player: c_long, not: Option<(c_long, c_long)>) -> Option<(c_long, c_long)> {
+    pub fn best_spot(&self, player: i32, not: Option<(i32, i32)>) -> Option<(i32, i32)> {
         let mut best: Option<usize> = None;
         for (k, s) in self.spots.iter().enumerate() {
             if s.player != player || self.near_tower(s.x, s.y) || not.is_some_and(|(nx, ny)| near(s.x, s.y, nx, ny, 10))
@@ -461,8 +442,8 @@ impl NextState {
     }
 
     /// The towers remembered of a player
-    pub fn towers_of(&self, player: c_long) -> c_long {
-        self.towers.iter().filter(|t| t.player == player).count() as c_long
+    pub fn towers_of(&self, player: i32) -> i32 {
+        self.towers.iter().filter(|t| t.player == player).count() as i32
     }
 
     /// The saved block's fields (`EECPNextEncodeState`; `memory` the Lua memory bytes)
@@ -525,39 +506,39 @@ impl NextState {
         let spots = |v: &[EeAiNextSpot]| {
             v.iter()
                 .map(|s| Spot {
-                    player: s.player as c_long,
-                    x: s.x as c_long,
-                    y: s.y as c_long,
-                    time: s.time as c_long,
-                    unit: s.unit as c_long,
+                    player: s.player as i32,
+                    x: s.x as i32,
+                    y: s.y as i32,
+                    time: s.time as i32,
+                    unit: s.unit as i32,
                 })
                 .collect::<Vec<_>>()
         };
-        self.epoch = v.epoch as c_long;
-        self.epoch_start = v.epoch_start as c_ulong;
+        self.epoch = v.epoch as i32;
+        self.epoch_start = v.epoch_start as u32;
         for i in 0..RESOURCES {
-            self.income_total[i] = v.income_total[i] as c_long;
+            self.income_total[i] = v.income_total[i] as i32;
         }
         for k in 0..RING {
             for i in 0..RESOURCES {
-                self.income_ring[k][i] = v.income_ring[k][i] as c_long;
+                self.income_ring[k][i] = v.income_ring[k][i] as i32;
             }
         }
-        self.income_steps = v.income_steps as c_long;
+        self.income_steps = v.income_steps as i32;
         for p in 0..PLAYERS {
-            self.seen_army[p] = v.seen_army[p] as c_long;
-            self.seen_strength[p] = v.seen_strength[p] as c_long;
-            self.last_seen[p] = v.last_seen[p] as c_ulong;
-            self.seen_town_x[p] = v.seen_town_x[p] as c_long;
-            self.seen_town_y[p] = v.seen_town_y[p] as c_long;
-            self.seen_citizens[p] = v.seen_citizens[p] as c_long;
-            self.army_x[p] = v.army_x[p] as c_long;
-            self.army_y[p] = v.army_y[p] as c_long;
+            self.seen_army[p] = v.seen_army[p] as i32;
+            self.seen_strength[p] = v.seen_strength[p] as i32;
+            self.last_seen[p] = v.last_seen[p] as u32;
+            self.seen_town_x[p] = v.seen_town_x[p] as i32;
+            self.seen_town_y[p] = v.seen_town_y[p] as i32;
+            self.seen_citizens[p] = v.seen_citizens[p] as i32;
+            self.army_x[p] = v.army_x[p] as i32;
+            self.army_y[p] = v.army_y[p] as i32;
         }
         self.events = v
             .events
             .iter()
-            .map(|e| Event { kind: e.kind as c_long, unit_type: e.unit_type as c_long, count: e.count as c_long })
+            .map(|e| Event { kind: e.kind as i32, unit_type: e.unit_type as i32, count: e.count as i32 })
             .collect();
         self.script = v.script;
         self.started = v.started;
@@ -566,7 +547,7 @@ impl NextState {
         self.spots = spots(&v.spots);
         self.towers = spots(&v.towers);
         self.threats = spots(&v.threats);
-        self.threats_time = v.threats_time as c_long;
+        self.threats_time = v.threats_time as i32;
         self.restore = !v.memory.is_empty();
         self.restore_bytes = v.memory;
     }
@@ -655,15 +636,15 @@ mod tests {
         let mut s = NextState::default();
         s.towers.push(Spot { player: 2, x: 20, y: 20, time: 0, unit: 9 });
         // range 5, half 1: reach 5 + 1 + 3 = 9 from (21, 21)
-        let mut look = |u: c_long| if u == 9 { (5, Some(1)) } else { (0, None) };
+        let mut look = |u: i32| if u == 9 { (5, Some(1)) } else { (0, None) };
         assert_eq!(s.tower_at(30, 21, 3, &mut look), 9);
         assert_eq!(s.tower_at(31, 21, 3, &mut look), 0);
         // gone: the guard tower's 6, half 1
-        let mut gone = |_: c_long| (0, None);
+        let mut gone = |_: i32| (0, None);
         assert_eq!(s.tower_at(31, 21, 3, &mut gone), 9);
         s.towers.clear();
         s.seen.push(Seen { unit: 4, x: 0, y: 0, kind: SEEN_BUILDING, ..Default::default() });
-        let mut armed = |u: c_long| if u == 4 { (2, Some(2)) } else { (0, None) };
+        let mut armed = |u: i32| if u == 4 { (2, Some(2)) } else { (0, None) };
         // range 2, half 2: reach 7 from (2, 2)
         assert_eq!(s.tower_at(9, 2, 3, &mut armed), 4);
         assert_eq!(s.tower_at(10, 2, 3, &mut armed), 0);
@@ -686,7 +667,7 @@ mod tests {
         s.note_tower(3, 5, 5, 100, 77);
         s.note_tower(3, 5, 5, 150, 77);
         assert_eq!(s.towers, vec![Spot { player: 3, x: 5, y: 5, time: 150, unit: 77 }]);
-        let mut army = [(0i64, 0i64, 0 as c_long); PLAYERS];
+        let mut army = [(0i64, 0i64, 0 as i32); PLAYERS];
         army[3] = (30, 41, 2);
         s.scan_end(70000, &army, &mut |_, _| true);
         assert_eq!((s.army_x[3], s.army_y[3]), (15, 20));
@@ -710,7 +691,7 @@ mod tests {
     #[test]
     fn home_pick() {
         let mut s = NextState::default();
-        let mut found: [Vec<(i64, c_long)>; RESOURCES] = Default::default();
+        let mut found: [Vec<(i64, i32)>; RESOURCES] = Default::default();
         found[0] = vec![(9, 30), (4, 31), (1, 32)];
         found[1] = vec![(1, 40)];
         found[2] = vec![(5, 50), (2, 51)];
@@ -722,8 +703,7 @@ mod tests {
 
     #[test]
     fn save_round_trip() {
-        let mut s = NextState::default();
-        s.epoch = 2;
+        let mut s = NextState { epoch: 2, ..NextState::default() };
         s.event_add(1, 3, 4);
         s.spots.push(Spot { player: 2, x: 1, y: 2, time: 3, unit: 0 });
         s.threats.push(Spot { player: 2, x: 5, y: 6, time: 7, unit: 8 });

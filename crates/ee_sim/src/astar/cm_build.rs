@@ -11,12 +11,11 @@
 // `c_long`/`c_ulong` are 32 bits on Windows, 64 on LP64: their casts are needed on one or the other
 #![allow(clippy::unnecessary_cast)]
 
-use std::ffi::{c_long, c_ulong};
-
 use crate::astar::cm::{EeAStarCmRecord, EeAStarCmShore, EeAStarCmTable};
 use crate::astar::cm_io::{self, EeAStarCmIo};
 use crate::astar::continent_grid::{ContinentGrid, EePoint};
 use crate::astar::hull::EeHullPoint;
+use crate::astar::objects;
 use crate::astar::tile_values;
 
 /// tile (`i0`, `i1`)'s `GetResourceWeight` (10 per wood unit)
@@ -32,7 +31,7 @@ fn host(op: i32, i: [i64; 4]) -> i64 {
 }
 
 fn hull_point(p: EePoint) -> EeHullPoint {
-    EeHullPoint { x: p.x as c_long, y: p.y as c_long }
+    EeHullPoint { x: p.x as i32, y: p.y as i32 }
 }
 
 impl EeAStarCmRecord {
@@ -57,8 +56,7 @@ impl EeAStarCmRecord {
         for pair in &grid.neighbors {
             let c = self.table_at(EeAStarCmTable::Continents, pair.id as usize);
             let other = self.table_at(EeAStarCmTable::Continents, pair.neighbor as usize);
-            // SAFETY: the grid names the table's live continents
-            unsafe { cm_io::continent(c) }.lists_mut().neighbors_mut().push(other);
+            objects::with_continent(c, |rec| rec.lists_mut().neighbors_mut().push(other));
         }
         let shore: Vec<EeHullPoint> = grid.shore.iter().map(|&p| hull_point(p)).collect();
         let ice: Vec<EeHullPoint> = grid.ice_shore.iter().map(|&p| hull_point(p)).collect();
@@ -66,8 +64,7 @@ impl EeAStarCmRecord {
         self.tables_mut().shore[EeAStarCmShore::IceShore as usize] = ice;
         for s in &grid.continent_shore {
             let c = self.table_at(EeAStarCmTable::Continents, s.id as usize);
-            // SAFETY: as above
-            unsafe { cm_io::continent(c) }.lists_mut().add_shore_tile(hull_point(s.tile));
+            objects::with_continent(c, |rec| rec.lists_mut().add_shore_tile(hull_point(s.tile)));
         }
     }
 }
@@ -112,10 +109,10 @@ impl EeAStarCmRecord {
                 if values[at] == 0 {
                     continue;
                 }
-                let cell = width.wrapping_mul(x as c_ulong).wrapping_add(y as c_ulong) as usize;
+                let cell = width.wrapping_mul(x as u32).wrapping_add(y as u32) as usize;
                 if let Some(g) = self.tile_values.as_mut() {
                     if let Some(v) = g.get_mut(cell) {
-                        *v = values[at] as c_long;
+                        *v = values[at] as i32;
                     }
                 }
                 host(cm_io::EE_ASTAR_CM_SET_AI_VALUE, [x, y, bytes[at] as i64, 0]);
@@ -126,16 +123,17 @@ impl EeAStarCmRecord {
 
     /// `EEAIRectangleArea::UpdateContinents`: its tiles on the map counted by their continent's category, the
     /// continent with most of them (the lowest id on a tie, 0 for none) stored and returned.
-    ///
-    /// # Safety
-    /// `area` a live rectangle area; the continents live.
-    pub unsafe fn rect_update_continents(&self, area: u64) -> u16 {
-        let rec = cm_io::rect(area);
-        rec.num_land_tiles = 0;
-        rec.num_water_tiles = 0;
-        rec.num_space_tiles = 0;
-        let mut counts: std::collections::BTreeMap<u16, c_long> = std::collections::BTreeMap::new();
-        let (left, right, top, bottom) = (rec.rect.left, rec.rect.right, rec.rect.top, rec.rect.bottom);
+    pub fn rect_update_continents(&self, area: u64) -> u16 {
+        let Some((left, right, top, bottom)) = objects::with_rect(area, |rec| {
+            rec.num_land_tiles = 0;
+            rec.num_water_tiles = 0;
+            rec.num_space_tiles = 0;
+            (rec.rect.left, rec.rect.right, rec.rect.top, rec.rect.bottom)
+        }) else {
+            return 0;
+        };
+        let mut counts: std::collections::BTreeMap<u16, i32> = std::collections::BTreeMap::new();
+        let (mut land, mut water, mut space) = (0i32, 0i32, 0i32);
         let mut x = left;
         while x <= right {
             let mut y = top;
@@ -143,15 +141,14 @@ impl EeAStarCmRecord {
                 if host(crate::astar::cm_repair::EE_ASTAR_CM_TERRAIN, [x as i64, y as i64, 0, 0]) >= 0 {
                     let id = self.continent_id_at(x, y);
                     let c = if id != 0 { self.table_at(EeAStarCmTable::Continents, id as usize) } else { 0 };
-                    if c != 0 {
-                        let rec = cm_io::rect(area);
-                        match cm_io::continent(c).category {
-                            CATEGORY_LAND => rec.num_land_tiles += 1,
-                            CATEGORY_WATER => rec.num_water_tiles += 1,
-                            CATEGORY_SPACE => rec.num_space_tiles += 1,
+                    if let Some((cat, cid)) = objects::with_continent(c, |cr| (cr.category, cr.id)) {
+                        match cat {
+                            CATEGORY_LAND => land += 1,
+                            CATEGORY_WATER => water += 1,
+                            CATEGORY_SPACE => space += 1,
                             _ => {}
                         }
-                        *counts.entry(cm_io::continent(c).id).or_insert(0) += 1;
+                        *counts.entry(cid).or_insert(0) += 1;
                     }
                 }
                 y += 1;
@@ -159,14 +156,19 @@ impl EeAStarCmRecord {
             x += 1;
         }
         let mut best = 0u16;
-        let mut most: c_long = 0;
+        let mut most: i32 = 0;
         for (&id, &n) in &counts {
             if n > most {
                 most = n;
                 best = id;
             }
         }
-        cm_io::rect(area).continent_id = best;
+        objects::with_rect(area, |rec| {
+            rec.num_land_tiles = land;
+            rec.num_water_tiles = water;
+            rec.num_space_tiles = space;
+            rec.continent_id = best;
+        });
         best
     }
 }

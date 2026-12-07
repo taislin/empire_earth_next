@@ -7,10 +7,9 @@
 use crate::units::cls_host::{ClsGame, EeUnitsClsIo};
 use crate::units::cls_status::{self as st, Clock, StatusHost};
 use crate::units::step::{store_step_camouflage, store_step_power, EeUnitsCamoEvent, EeUnitsPowerIn, EeUnitsPowerOut};
-use crate::units::uu::{EeUnitsUuUnit, UuHost};
+use crate::units::uu::UuHost;
 use crate::units::uu_host::Game;
 use crate::world::stats_fields::EeUnitsUnitClassUpgradeFields;
-use crate::world::{UnitView, WorldRead};
 
 /// `gWorld.mInCinematic`
 pub const EE_UNITS_CLS_ST_CINEMATIC_INTERVAL: i32 = 95;
@@ -45,20 +44,36 @@ impl ClsGame {
 }
 
 impl StatusHost for ClsGame {
-    fn unit(&mut self, obj: u64) -> EeUnitsUuUnit {
-        self.0.unit(obj)
+    fn cx(&mut self, obj: u64) -> crate::world::unit_fields::EeUnitsComplexUnitFields {
+        crate::units::rec::with_unit(obj, |u| u.complex.clone()).unwrap_or_default()
     }
-    fn stats(&mut self, unit: u64) -> *const EeUnitsUnitClassUpgradeFields {
-        // SAFETY: the bodies' caller holds the world; a live unit
-        let t = unsafe { WorldRead::begin() };
-        // SAFETY: as above
-        unsafe { UnitView::of(&t, unit) }.and_then(|u| u.stats()).map_or(std::ptr::null(), |s| s.fields().ptr())
+    fn edit_cx(&mut self, obj: u64, f: &mut dyn FnMut(&mut crate::world::unit_fields::EeUnitsComplexUnitFields)) {
+        crate::units::rec::with_unit_mut(obj, |u| f(&mut u.complex));
+    }
+    fn unit_meta(&mut self, obj: u64) -> st::UnitMeta {
+        crate::units::host_fwd::with_unit_and_class(obj, |w, u, cls| {
+            let pl = u.rts.mPlayer.and_then(|id| w.player(id));
+            let player = pl.map_or(0, crate::world::Player::as_handle);
+            let player_id = pl.map_or(0, |p| p.raw_id() as i32);
+            st::UnitMeta {
+                id: u.rts.mUnitID,
+                hit_points: u.unit.mHitPoints,
+                unit_type: cls.map_or(0, |c| c.fields.mUnitType as u64),
+                is_projectile: cls.is_some_and(|c| c.fields.mIsProjectile),
+                player,
+                player_id,
+            }
+        })
+        .unwrap_or_default()
+    }
+    fn stats(&mut self, unit: u64) -> EeUnitsUnitClassUpgradeFields {
+        crate::units::host_fwd::unit_stats_fields(unit)
     }
     fn land_building(&mut self, class: u64) -> bool {
         self.0.class(class).land_building != 0
     }
-    fn class_fields(&mut self, class: u64) -> *const crate::units::unit_class_fields::EeUnitsUnitClassFields {
-        self.0.class(class).fields
+    fn class_fields(&mut self, class: u64) -> crate::units::unit_class_fields::EeUnitsUnitClassFields {
+        crate::units::host_fwd::class_fields_opt(class).unwrap_or_default()
     }
     fn area_cloak_radius(&mut self, unit: u64) -> Option<i64> {
         // the area effects' cloaking radius (modifier 3) when one covers the unit
@@ -66,7 +81,7 @@ impl StatusHost for ClsGame {
             return None;
         }
         // the modifier's input and radius, both 0, in a local pair (io.list)
-        let mut modifiers: [std::os::raw::c_long; 2] = [0; 2];
+        let mut modifiers: [i32; 2] = [0; 2];
         let mut io = EeUnitsClsIo { list: modifiers.as_mut_ptr().cast(), ..Default::default() };
         self.call(EE_UNITS_CLS_ST_AREA_CLOAK, unit, 0, 0, 0, &mut io);
         Some(modifiers[1] as i64)
@@ -95,19 +110,17 @@ impl StatusHost for ClsGame {
     fn no_vital_buildings(&mut self, unit: u64) -> bool {
         // mNumVitalBuildings < 1
         crate::units::unit_geom::with_unit(unit, |u| {
-            let n: std::ffi::c_long =
-                crate::world_field!(u.player().expect("a unit's player").saved(), mNumVitalBuildings);
-            n < 1
+            u.player().expect("a unit's player").player().saved.mNumVitalBuildings < 1
         })
         .expect("a live unit")
     }
     fn clock(&mut self) -> Clock {
         // gPhysics' mTickTimeMs, GetTickTime(), mGameTime
-        // SAFETY: the bodies' caller holds the world
-        let t = unsafe { WorldRead::begin() };
-        let w = crate::world::WorldView::global(&t).expect("the world");
-        let tick_time: f32 = w.physics().map_or(0.0, |p| crate::world_field!(p, mTickTime));
-        Clock { tick_ms: w.tick_ms(), tick_time, game_time: w.game_time() }
+        crate::units::goal_obj::with_world_read(|t| {
+            let w = crate::world::WorldView::global(t).expect("the world");
+            let tick_time: f32 = w.physics().map_or(0.0, |p| p.get().mTickTime);
+            Clock { tick_ms: w.tick_ms(), tick_time, game_time: w.game_time() }
+        })
     }
     fn in_cinematic(&mut self) -> bool {
         self.st(EE_UNITS_CLS_ST_CINEMATIC_INTERVAL, 0, 0, 0, 0, 0.0).0 != 0

@@ -5,7 +5,7 @@
 // `c_ulong` is `u32` on Windows and `u64` on LP64: the casts between it and the host's `u32` stay
 #![allow(clippy::unnecessary_cast)]
 
-use core::ffi::{c_ulong, c_void};
+use core::ffi::c_void;
 
 use ee_audio::sound::conductorobj;
 use ee_audio::sound::managerobj;
@@ -13,7 +13,7 @@ use ee_ui::direct;
 use ee_ui::obj::EeUiOp;
 use ee_ui::statusobj::EeUiStatusBarCall;
 
-use ee_sim::world::{PlayerView, WorldRead, WorldView};
+use ee_sim::world::{PlayerView, WorldView};
 
 use crate::screens::game_view::{
     EeScreensGameView, Sound, ViewHost, EE_SCREENS_VIEW_CURRENT, EE_SCREENS_VIEW_PLAYER, EE_SCREENS_VIEW_WORLD,
@@ -30,7 +30,7 @@ impl ViewHost for Form {
         if group == EE_SCREENS_VIEW_WORLD || group == EE_SCREENS_VIEW_PLAYER {
             // SAFETY: the screens read the world on the UI thread with the world's lock held or no game running
             // (the token takes none: docs/progress/obj-lane-s.md "Threads")
-            let t = unsafe { WorldRead::begin() };
+            let t = crate::gamecpp::records::world_read();
             if let Some(w) = WorldView::global(&t) {
                 world_view(&w, group, arg, &mut v);
             }
@@ -73,18 +73,18 @@ impl ViewHost for Form {
         crate::screens::chat_log_ffi::text(index, which)
     }
     fn form_exists(&mut self, id: u32) -> bool {
-        !direct::form_by_id(direct::manager_of(core::ptr::null_mut()), id as c_ulong).is_null()
+        !direct::form_by_id(direct::manager_of(core::ptr::null_mut()), id as u32).is_null()
     }
     fn lobby_slot(&mut self, index: u32) -> (u32, bool, u32, Vec<u8>) {
         let p = self.player(EE_SCREENS_LE_SOURCE_LOBBY, index);
         (p.r.kind as u32, p.r.is_local, p.r.color as u32, p.name)
     }
     fn set_bg_colour(&mut self, control: u32, colour: [f32; 3]) {
-        let c = direct::control(self.0, control as c_ulong);
+        let c = direct::control(self.0, control as u32);
         direct::control_virtual(c, EeUiOp::PartSetBgColor, 0, 0, &mut [colour[0], colour[1], colour[2], 0.0]);
     }
     fn set_bar_colour(&mut self, control: u32, colour: [f32; 3]) {
-        let c: *mut c_void = direct::control(self.0, control as c_ulong);
+        let c: *mut c_void = direct::control(self.0, control as u32);
         direct::status_call(c, EeUiStatusBarCall::SetStatusBarColor, 0, 0, &mut [colour[0], colour[1], colour[2], 0.0]);
     }
 }
@@ -116,7 +116,7 @@ fn world_view(w: &WorldView<'_>, group: u32, arg: u32, v: &mut EeScreensGameView
     } else if let Some(p) = view_player(w, arg) {
         v.present = true;
         v.observer = p.observer();
-        v.chat_type = ee_sim::world_field!(p.saved(), mChatType) as u32;
+        v.chat_type = p.player().saved.mChatType;
         v.colour = p.color();
     }
 }

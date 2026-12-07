@@ -17,9 +17,9 @@ const RASTERIZER: usize = 0x5000;
 struct Texture {
     frame_width: f32,
     frame_height: f32,
-    width: c_ulong,
-    height: c_ulong,
-    drop: c_ulong,
+    width: u32,
+    height: u32,
+    drop: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -39,7 +39,7 @@ enum Kind {
 struct Obj {
     serial: i32,
     kind: Kind,
-    refs: c_ulong,
+    refs: u32,
     alive: bool,
 }
 
@@ -49,7 +49,7 @@ struct World {
     serial: i32,
     /// Handles by serial.
     serials: BTreeMap<i32, usize>,
-    screens: c_ulong,
+    screens: u32,
     out: Vec<String>,
 }
 
@@ -148,7 +148,7 @@ fn deref(h: usize) {
     }
 }
 
-unsafe extern "C" fn host(_owner: *mut c_void, op: EeGeBmpOp, obj: *mut c_void, a: isize, b: isize) -> isize {
+unsafe fn host(_owner: *mut c_void, op: EeGeBmpOp, obj: *mut c_void, a: isize, b: isize) -> isize {
     let o = obj as usize;
     let i = a as usize;
     // SAFETY: the pointers the object passes are as `EeGeBmpOp` describes
@@ -164,7 +164,7 @@ unsafe extern "C" fn host(_owner: *mut c_void, op: EeGeBmpOp, obj: *mut c_void, 
                     uvs: [[0.0; 2]; 4],
                 };
                 let h = new_object(Kind::Vertices(Box::new(v)));
-                emit(format!("{} new t{} n{}", name(h), a as c_ulong, b as c_ulong));
+                emit(format!("{} new t{} n{}", name(h), a as u32, b as u32));
                 h as isize
             }
             EeGeBmpOp::VertexDelete => {
@@ -393,7 +393,7 @@ unsafe fn run(line: &str) {
                 emit(format!("ref {} {n}", name(h)));
             }
             "Deref" => deref(handle(w[2])),
-            "SetTexture" => EeGeBitmap::set_texture(b(), handle(w[3]), w[4].parse().unwrap()),
+            "SetTexture" => (*b()).set_texture(handle(w[3]), w[4].parse().unwrap()),
             "Stretch" => {
                 let r: [f32; 12] = floats(&w[4..16]);
                 let rect = |k: usize| GeRectangle {
@@ -402,7 +402,7 @@ unsafe fn run(line: &str) {
                     right: r[k * 4 + 2],
                     top: r[k * 4 + 3],
                 };
-                EeGeBitmap::stretch(b(), &rect(0), &rect(1), &rect(2), w[3].parse().unwrap());
+                (*b()).stretch(&rect(0), &rect(1), &rect(2), w[3].parse().unwrap());
             }
             "FlipHorizontally" => ee_ge_bmp_flip(b(), false),
             "FlipVertically" => ee_ge_bmp_flip(b(), true),
@@ -418,16 +418,16 @@ unsafe fn run(line: &str) {
             "SetOpacity" => ee_ge_bmp_set_opacities(b(), &[hex(w[3]); 4]),
             "SetOpacityPerVertex" => ee_ge_bmp_set_opacities(b(), &floats(&w[3..7])),
             "SetRotation" => ee_ge_bmp_set_rotation(b(), hex(w[3])),
-            "SetScale" => EeGeBitmap::set_xy_scale(b(), hex(w[3]), hex(w[3])),
-            "SetXYScale" => EeGeBitmap::set_xy_scale(b(), hex(w[3]), hex(w[4])),
+            "SetScale" => (*b()).set_xy_scale(hex(w[3]), hex(w[3])),
+            "SetXYScale" => (*b()).set_xy_scale(hex(w[3]), hex(w[4])),
             "SetLocation" => ee_ge_bmp_set_location(b(), &Ge2DPoint { x: hex(w[3]), y: hex(w[4]) }),
             "SetTextureCoordinates" => {
                 let t: Vec<[f32; 2]> = (0..4).map(|k| floats(&w[3 + k * 2..5 + k * 2])).collect();
                 let q: EeGeBmpQuad = std::array::from_fn(|k| &t[k] as *const [f32; 2] as *mut c_void);
                 ee_ge_bmp_set_uvs(b(), &q);
             }
-            "SetZ" => EeGeBitmap::set_z_per_vertex(b(), [hex(w[3]); 4]),
-            "SetZPerVertex" => EeGeBitmap::set_z_per_vertex(b(), floats(&w[3..7])),
+            "SetZ" => (*b()).set_z_per_vertex([hex(w[3]); 4]),
+            "SetZPerVertex" => (*b()).set_z_per_vertex(floats(&w[3..7])),
             other => panic!("unknown op {other}"),
         }
     }
@@ -487,13 +487,13 @@ fn set_texture_swaps_references_and_takes_the_frame_size() {
     unsafe {
         let p = EeGeBitmap::create(host, h);
         with(|w| w.out.clear());
-        EeGeBitmap::set_texture(p, t1, 1);
+        (*p).set_texture(t1, 1);
         assert_eq!(ee_ge_bmp_getf(p, EeGeBmpFloat::Width), 8.0);
         assert_eq!(ee_ge_bmp_getf(p, EeGeBmpFloat::Height), 4.0);
         with(|w| w.out.clear());
-        EeGeBitmap::set_texture(p, t1, 1);
+        (*p).set_texture(t1, 1);
         assert!(with(|w| w.out.is_empty()));
-        EeGeBitmap::set_texture(p, t2, 1);
+        (*p).set_texture(t2, 1);
         let out = with(|w| std::mem::take(&mut w.out));
         assert_eq!(&out[..3], ["tex deref R1", "deref R1 1", "ref R2 2"]);
         assert_eq!(ee_ge_bmp_texture(p, 1) as usize, t2);
@@ -543,8 +543,8 @@ fn the_stretch_uses_the_textures_dropped_levels() {
     // SAFETY: the mock host
     unsafe {
         let p = EeGeBitmap::create(host, h);
-        EeGeBitmap::set_texture(p, t, 0);
-        EeGeBitmap::stretch(p, &texture, &source, &destination, 0);
+        (*p).set_texture(t, 0);
+        (*p).stretch(&texture, &source, &destination, 0);
         let mut uvs = [[0.0f32; 2]; 4];
         let q: EeGeBmpQuad = std::array::from_fn(|k| &mut uvs[k] as *mut [f32; 2] as *mut c_void);
         ee_ge_bmp_uvs(p, &q);
@@ -560,8 +560,8 @@ fn the_vertex_calls_go_to_the_rust_array() {
     // SAFETY: the arrays live until the end; the C++ objects are their layout (data, Rust array)
     unsafe {
         let (v, w) = (ee_ge_va_new(1, 4), ee_ge_va_new(1, 4));
-        let a = cppobj::CppArray { data: ee_ge_va_vertices(v), rust: v as *mut c_void };
-        let b = cppobj::CppArray { data: ee_ge_va_vertices(w), rust: w as *mut c_void };
+        let a = cppobj::CppArray { data: ee_ge_va_vertices(&mut *v), rust: v as *mut c_void };
+        let b = cppobj::CppArray { data: ee_ge_va_vertices(&mut *w), rust: w as *mut c_void };
         let (oa, ob) = (&a as *const cppobj::CppArray as usize, &b as *const cppobj::CppArray as usize);
         let color = [1.0f32, 0.0, 1.0];
         assert_eq!(vertex_op(EeGeBmpOp::VertexSetColor, oa, 2, color.as_ptr() as isize), Some(0));

@@ -10,8 +10,6 @@
 // `c_long` is 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use std::os::raw::c_long;
-
 use crate::combat::damage::{EE_COMBAT_W_DAMAGE_IN, EE_COMBAT_W_HIT_CLASS, EE_COMBAT_W_UNIT_EFFECT};
 use crate::combat::leaves::{
     EE_COMBAT_W_DROP_MODEL, EE_COMBAT_W_FIRING_RING, EE_COMBAT_W_FOOTPRINT_TILE, EE_COMBAT_W_GOAL_LOCATION,
@@ -291,11 +289,11 @@ pub fn split<H: CgWorldHost + ?Sized>(
         }
         EE_COMBAT_W_LINE_BLOCKED => {
             let mut blocker: u64 = 0;
-            let (mut x, mut y): (c_long, c_long) = (0, 0);
+            let (mut x, mut y): (i32, i32) = (0, 0);
             let mut b: EeCombatWorldArgs = [0; 12];
-            b[0] = &mut blocker as *mut u64 as i64;
-            b[1] = &mut x as *mut c_long as i64;
-            b[2] = &mut y as *mut c_long as i64;
+            b[0] = core::ptr::from_mut(&mut blocker) as usize as i64;
+            b[1] = core::ptr::from_mut(&mut x) as usize as i64;
+            b[2] = core::ptr::from_mut(&mut y) as usize as i64;
             let blocked = h.w(EE_COMBAT_W_LINE_BLOCKED_AT, object, other, &mut b);
             a[0] = blocker as i64;
             a[1] = x as i64;
@@ -304,7 +302,7 @@ pub fn split<H: CgWorldHost + ?Sized>(
         }
         EE_COMBAT_W_DAMAGE_IN => {
             // SAFETY: the caller's record (damage.rs `compute_damage`), live across the call
-            let i = unsafe { &mut *(a[0] as usize as *mut EeCombatDamageIn) };
+            let i = unsafe { &mut *core::ptr::with_exposed_provenance_mut::<EeCombatDamageIn>(a[0] as usize) };
             if i.form != DAMAGE_DIRECT || i.attack > 0.0 {
                 i.attack_factor = from_bits(op(h, EE_COMBAT_W_DI_ATTACK_FACTOR, object, other, a[1], 0) as i64);
                 i.weapon_factor = from_bits(op(h, EE_COMBAT_W_DI_WEAPON_FACTOR, object, other, a[2], 0) as i64);
@@ -364,7 +362,14 @@ pub fn split<H: CgWorldHost + ?Sized>(
         EE_COMBAT_W_PATH_START => {
             let mut p = [0.0f32; 3];
             let mut index = 0.0f32;
-            op(h, EE_COMBAT_W_PATH_START_AT, object, 0, p.as_mut_ptr() as i64, &mut index as *mut f32 as i64);
+            op(
+                h,
+                EE_COMBAT_W_PATH_START_AT,
+                object,
+                0,
+                p.as_mut_ptr() as usize as i64,
+                core::ptr::from_mut(&mut index) as usize as i64,
+            );
             point_args(a, p);
             0
         }
@@ -376,10 +381,10 @@ pub fn split<H: CgWorldHost + ?Sized>(
         }
         EE_COMBAT_W_FIRING_RING => {
             let at = h.position(object);
-            let x = op(h, EE_COMBAT_W_RING_TILE_X, 0, other, 0, 0) as c_long as i32;
-            let y = op(h, EE_COMBAT_W_RING_TILE_Y, 0, other, 0, 0) as c_long as i32;
-            let size = op(h, EE_COMBAT_W_RING_TILE_SIZE, 0, other, 0, 0) as c_long as i32;
-            let range = a[0] as c_long as i32;
+            let x = op(h, EE_COMBAT_W_RING_TILE_X, 0, other, 0, 0) as i32 as i32;
+            let y = op(h, EE_COMBAT_W_RING_TILE_Y, 0, other, 0, 0) as i32 as i32;
+            let size = op(h, EE_COMBAT_W_RING_TILE_SIZE, 0, other, 0, 0) as i32 as i32;
+            let range = a[0] as i32 as i32;
             let outer = h.sorted_ring_tiles(at, x, y, size, range, 0);
             let mut tiles = h.sorted_ring_tiles(at, x, y, size, range.wrapping_add(1), 0);
             tiles.extend_from_slice(&outer);
@@ -432,7 +437,7 @@ pub fn split<H: CgWorldHost + ?Sized>(
 
 /// The game's [`CgWorldHost`]: `EEWorldOp`'s statements through the host table, the unit utilities' Rust.
 #[cfg(not(test))]
-pub struct Game<'h>(pub &'h crate::combat::world::EeCombatWorldHost);
+pub struct Game<'h>(pub &'h crate::combat::world::EeCombatWorldHost<'h>);
 
 #[cfg(not(test))]
 impl CgWorldHost for Game<'_> {
@@ -443,12 +448,12 @@ impl CgWorldHost for Game<'_> {
         if let Some(r) = crate::combat::cg_view::world_class_plain(code, self.0.class) {
             return r;
         }
-        // SAFETY: the table's contract: `ctx` is the live query context
-        if let Some(r) = unsafe { crate::combat::cg_view::world_context(self.0.query.ctx, code, object, other, a) } {
-            return r;
+        if let Some(ctx) = self.0.query.ctx {
+            if let Some(r) = crate::combat::cg_view::world_context(ctx, code, object, other, a) {
+                return r;
+            }
         }
-        // SAFETY: the table's contract: `ctx` is live for the call that handed it over
-        unsafe { (self.0.op)(self.0.query.ctx, code, object, other, a) }
+        (self.0.op)(self.0.query.ctx, code, object, other, a)
     }
     fn position(&mut self, object: u64) -> [f32; 3] {
         use crate::combat::reads::QueryHost;
@@ -456,11 +461,13 @@ impl CgWorldHost for Game<'_> {
         let m = q.location(object);
         [m.x(), m.y(), m.z()]
     }
-    fn units_near(&mut self, center: [f32; 3], radius: f32, list: u64) -> i32 {
-        // SAFETY: `list` is the host context's live unit list (cg_context.rs)
-        let list = unsafe { &mut *(list as usize as *mut Vec<u64>) };
-        *list = crate::units::uu_ffi::units_near(center, radius);
-        list.len() as i32
+    fn units_near(&mut self, center: [f32; 3], radius: f32, _list: u64) -> i32 {
+        let near = crate::units::uu_ffi::units_near(center, radius);
+        let len = near.len() as i32;
+        if let Some(ctx) = self.0.query.ctx {
+            ctx.borrow_mut().near = near;
+        }
+        len
     }
     fn spot(&mut self, which: i32, unit: u64, target: u64, io: &mut [f32; 3]) -> bool {
         crate::units::uu_ffi::spot(which, unit, target, io)

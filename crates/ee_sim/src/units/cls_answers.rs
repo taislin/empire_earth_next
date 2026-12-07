@@ -136,39 +136,16 @@ pub fn passable_flags(c: &EeUnitsUnitClassFields, stats: Option<&EeUnitsUnitClas
 
 // ---- the entry points (records by address; `stats` 0: no unit)
 
-/// # Safety
-/// Both are live classes' records.
-pub unsafe fn ee_units_cls_can_enter(c: *const EeUnitsUnitClassFields, other: *const EeUnitsUnitClassFields) -> u8 {
-    // SAFETY: the caller's contract
-    u8::from(unsafe { can_enter(&*c, &*other) })
+pub fn ee_units_cls_can_enter(c: &EeUnitsUnitClassFields, other: &EeUnitsUnitClassFields) -> u8 {
+    u8::from(can_enter(c, other))
 }
 
-/// # Safety
-/// The pointer arguments are live (the caller's contract).
-pub unsafe fn ee_units_cls_num_goal_queues(c: *const EeUnitsUnitClassFields) -> i32 {
-    // SAFETY: live class record
-    num_goal_queues(unsafe { &*c })
-}
-
-/// # Safety
-/// The pointer arguments are live (the caller's contract).
-pub unsafe fn ee_units_cls_passable_flags(
-    c: *const EeUnitsUnitClassFields,
-    stats: *const EeUnitsUnitClassUpgradeFields,
-) -> i32 {
-    // SAFETY: live class record; stats live or null
-    unsafe { passable_flags(&*c, stats.as_ref()) }
-}
-
-/// # Safety
-/// The pointer arguments are live (the caller's contract).
-pub unsafe fn ee_units_cls_can_move_on_terrain(
-    c: *const EeUnitsUnitClassFields,
-    stats: *const EeUnitsUnitClassUpgradeFields,
+pub fn ee_units_cls_can_move_on_terrain(
+    c: &EeUnitsUnitClassFields,
+    stats: Option<&EeUnitsUnitClassUpgradeFields>,
     terrain: i32,
 ) -> u8 {
-    // SAFETY: live class record; stats live or null
-    u8::from(unsafe { can_move_on_terrain(&*c, stats.as_ref(), terrain) })
+    u8::from(can_move_on_terrain(c, stats, terrain))
 }
 
 #[cfg(test)]

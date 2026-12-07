@@ -9,7 +9,7 @@
 //! Reached only by the internet login (the servers are gone) and by direct-connect games with the CD-key check (peer
 //! auth reads the certificate, not these).
 
-use std::ffi::{c_ulong, CStr};
+use std::ffi::CStr;
 
 use crate::cfile::CFile;
 use crate::md5::Md5;
@@ -101,7 +101,7 @@ impl Secrets {
         if self.list.is_empty() {
             return false;
         }
-        let expires = (auth_time as c_ulong).wrapping_add(duration as c_ulong).wrapping_add(120) as i64;
+        let expires = (auth_time as u32).wrapping_add(duration as u32).wrapping_add(120) as i64;
         self.list.retain_mut(|s| {
             if s.expires == 0 {
                 s.expires = expires;
@@ -340,8 +340,8 @@ mod tests {
         // the sum wraps in an unsigned long
         let mut t = Secrets::default();
         t.add(k(9));
-        t.commit(c_ulong::MAX as i64, 1);
-        assert_eq!(t.list[0].expires, (c_ulong::MAX as i64 as c_ulong).wrapping_add(121) as i64);
+        t.commit(u32::MAX as i64, 1);
+        assert_eq!(t.list[0].expires, (u32::MAX as i64 as u32).wrapping_add(121) as i64);
     }
 
     #[test]

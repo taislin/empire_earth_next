@@ -12,19 +12,19 @@ use crate::gfx::effect_obj::tests::{addr, setup, take, unused};
 
 static CURRENT: AtomicPtr<EeGfxEffectManager> = AtomicPtr::new(std::ptr::null_mut());
 
-extern "C" fn detail(_: i64) -> u32 {
+fn detail(_: i64) -> u32 {
     0xff
 }
-extern "C" fn current_manager() -> *mut EeGfxEffectManager {
+fn current_manager() -> *mut EeGfxEffectManager {
     CURRENT.load(Ordering::Relaxed)
 }
-extern "C" fn no_capture(_: EeGfxCaptureOp, _: u32, _: *const u8, _: u32) -> u32 {
+fn no_capture(_: EeGfxCaptureOp, _: u32, _: *const u8, _: u32) -> u32 {
     0
 }
-extern "C" fn player_zero(_: *mut c_void) -> u32 {
+fn player_zero(_: *mut c_void) -> u32 {
     0
 }
-extern "C" fn no_units(_: *mut c_void, _: u32) -> crate::gfx::goal_markers::EeGfxGoalPlayer {
+fn no_units(_: *mut c_void, _: u32) -> crate::gfx::goal_markers::EeGfxGoalPlayer {
     crate::gfx::goal_markers::EeGfxGoalPlayer { late_epoch: false, shift_mode: false, unit_count: 0 }
 }
 

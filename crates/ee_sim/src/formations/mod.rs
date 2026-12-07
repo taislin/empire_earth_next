@@ -18,7 +18,6 @@ pub type Vec3 = [f32; 3];
 
 /// The formation's frame: `mOrientation`'s rotation (rows of `GETransformation::mMatrix`; `Apply(GEVector)` reads
 /// nothing else), `mCenter` and `mHeading`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeFormationFrame {
     pub orientation: [[f32; 3]; 3],
@@ -27,7 +26,6 @@ pub struct EeFormationFrame {
 }
 
 /// One slot: the position, the heading and the index of its unit in the input.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeFormationSlot {
     pub position: Vec3,
@@ -36,7 +34,6 @@ pub struct EeFormationSlot {
 }
 
 /// An `EEFLine`'s members besides its offsets.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeFormationLine {
     pub count: i32,
@@ -47,7 +44,6 @@ pub struct EeFormationLine {
 }
 
 /// An `EEFWedge`'s members.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeFormationWedge {
     pub left_arm: Vec3,
@@ -58,7 +54,6 @@ pub struct EeFormationWedge {
 }
 
 /// An `EEFCircle`'s members that `Place` reads.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeFormationCircle {
     /// 0: the formation heading, 1: facing the centre, 2: facing out

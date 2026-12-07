@@ -1,6 +1,6 @@
-//! The OS part of the platform layer: PlatFile, PlatThread and PlatSocket, exported with `#[no_mangle] extern "C"`
-//! exactly as `include/platform/Plat*.h` declares them. One implementation per function replaces
-//! `src/Platform/{Win32,Posix}`; the differences between systems are `cfg(windows)` / `cfg(unix)` modules.
+//! The OS part of the platform layer: PlatFile, PlatThread and PlatSocket, implementing the contracts formerly
+//! declared in `include/platform/Plat*.h`. One implementation per function replaces `src/Platform/{Win32,Posix}`; the
+//! differences between systems are `cfg(windows)` / `cfg(unix)` modules.
 //!
 //! Windows: the same Win32 imports as the C++ (`CreateFileA`, `WaitForSingleObject`, a `CRITICAL_SECTION` per
 //! `PlatMutex`, ...), because the test harness patches the exe's import slots and casts a `PlatMutex*` to a

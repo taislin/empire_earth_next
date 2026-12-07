@@ -68,41 +68,52 @@ pub struct Facts {
     pub terrain: Option<i64>,
 }
 
-/// The views' answer to `call`, the C++ host asked for the handles through `handle(op)` (its reply's key); None:
-/// the C++ answers.
-///
-/// # Safety
-/// Inside a call from C++ on the simulation thread; the handles the host gives are live objects.
+/// Reads [`UnitFacts`] for typed [`crate::ids::UnitId`] from `world`'s `Units` arena.
 #[cfg(not(test))]
-pub unsafe fn answer(handle: &mut dyn FnMut(EeCalamityOp) -> u64, call: &EeCalamityCall) -> Option<EeCalamityReply> {
-    use crate::world::{UnitView, WorldRead, WorldView};
+pub fn read_unit_id_in(world: &crate::World, id: crate::ids::UnitId) -> Option<UnitFacts> {
+    let units = world.units();
+    let u = units.get(id)?;
+    let complex = u.unit.mComplexUnit.and_then(|cid| units.get(cid)).map(|c| ComplexFacts {
+        hit_points: c.unit.mHitPoints as i64,
+        tinted: c.complex.mIsTinted,
+        power: c.complex.mPower as i64,
+    });
+    Some(UnitFacts { hit_points: u.unit.mHitPoints as i64, complex })
+}
+
+/// Reads [`UnitFacts`] for unit handle `h` from `world`'s `Units` arena.
+#[cfg(not(test))]
+pub fn read_unit_in(world: &crate::World, h: u64) -> Option<UnitFacts> {
+    let id = crate::scenario::world_views::unit_id_in(world, h)?;
+    read_unit_id_in(world, id)
+}
+
+/// The views' answer to `call`, the host asked for the handles through `handle(op)` (its reply's key); None:
+/// the host answers.
+#[cfg(not(test))]
+pub fn answer(handle: &mut dyn FnMut(EeCalamityOp) -> u64, call: &EeCalamityCall) -> Option<EeCalamityReply> {
+    use crate::world::WorldView;
     let (target, caster, tile) = needs(call.op)?;
-    // SAFETY: the caller's contract
-    let t = unsafe { WorldRead::begin() };
-    let unit = |u: Option<UnitView>| {
-        u.map(|u| UnitFacts {
-            hit_points: u.hit_points(),
-            complex: u.complex_unit().map(|c| ComplexFacts {
-                hit_points: c.hit_points(),
-                tinted: crate::world_field!(c.complex(), mIsTinted),
-                power: c.power(),
-            }),
-        })
-    };
     let mut f = Facts::default();
-    if target {
-        // SAFETY: as above
-        f.target = unit(unsafe { UnitView::of(&t, handle(EeCalamityOp::TargetHandle)) });
-    }
-    if caster {
-        // SAFETY: as above
-        f.caster = unit(unsafe { UnitView::of(&t, handle(EeCalamityOp::CasterHandle)) });
+    if target || caster {
+        let target_h = if target { handle(EeCalamityOp::TargetHandle) } else { 0 };
+        let caster_h = if caster { handle(EeCalamityOp::CasterHandle) } else { 0 };
+        crate::scenario::world_views::read_world(|w| {
+            if target {
+                f.target = read_unit_in(w, target_h);
+            }
+            if caster {
+                f.caster = read_unit_in(w, caster_h);
+            }
+        });
     }
     if tile {
-        // SAFETY: as above (`&gWorld`)
-        let w = unsafe { WorldView::of(&t, handle(EeCalamityOp::WorldHandle)) }?;
-        // the tile (index, index2) as `GetTile` takes them: longs, compared unsigned
-        f.terrain = w.map()?.tile(call.index as i64, call.index2 as i64).map(|t| t.terrain_type());
+        let map_terrain = crate::scenario::world_views::with_read(|t| {
+            let w = WorldView::global(t)?;
+            // the tile (index, index2) as `GetTile` takes them: longs, compared unsigned
+            Some(w.map()?.tile(call.index as i64, call.index2 as i64).map(|t| t.terrain_type()))
+        })?;
+        f.terrain = map_terrain;
     }
     reply(call.op, &f)
 }

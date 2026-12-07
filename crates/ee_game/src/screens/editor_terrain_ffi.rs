@@ -107,13 +107,6 @@ pub fn ee_screens_setnx_terrain_less(first: i32, second: i32) -> bool {
 
 use std::sync::Arc;
 
-use crate::screens::handle_table::HandleTable;
-
-/// The terrain tab (opaque handle type).
-pub struct EeScreensSeTerrain;
-
-static TABS: HandleTable<Arc<TerrainTab>> = HandleTable::new();
-
 /// `EEUIFSETerrain`'s constructor: every control made on `form` from the control index `*index` (advanced), the
 /// lists' events over the C++ `tab`, the paint area over the form's edge `scroll` and `brushes`. Freed by
 /// `ee_screens_setn_free`.
@@ -126,43 +119,35 @@ pub unsafe fn ee_screens_setn_new(
     scroll: *mut c_void,
     brushes: *mut c_void,
     index: *mut u32,
-) -> *mut EeScreensSeTerrain {
+) -> Arc<TerrainTab> {
     let mut next = unsafe { *index };
     let t = TerrainTab::new(&mut Host, tab as usize, form as usize, scroll as usize, brushes as usize, &mut next);
     unsafe { *index = next };
-    TABS.insert(Arc::new(t)) as *mut EeScreensSeTerrain
+    Arc::new(t)
 }
 
 /// The destructor: every control deleted (the original's order), the previews released, the object freed.
-pub fn ee_screens_setn_free(tab: *mut EeScreensSeTerrain) {
-    if let Some(b) = TABS.remove(tab as usize) {
-        b.destroy(&mut Host);
-    }
+pub fn ee_screens_setn_free(tab: &TerrainTab) {
+    tab.destroy(&mut Host);
 }
 
 /// A member (`EE_SCREENS_SETN_UPDATE`, `_MOUSE_MOVE` at (`x`, `y`), `_ENTER`, `_LEAVE`) or a list's event
 /// (`_TYPE_CHANGE`, `_COLOR_CHANGE` of the list `list`).
-pub fn ee_screens_setn_call(tab: *const EeScreensSeTerrain, what: u32, list: *mut c_void, x: f32, y: f32) {
-    let Some(t) = TABS.cloned(tab as usize) else {
-        return;
-    };
+pub fn ee_screens_setn_call(tab: &TerrainTab, what: u32, list: *mut c_void, x: f32, y: f32) {
     match what {
-        EE_SCREENS_SETN_UPDATE => t.update(&mut Host),
-        EE_SCREENS_SETN_MOUSE_MOVE => t.mouse_move(&mut Host, [x, y]),
-        EE_SCREENS_SETN_ENTER => t.enter(&mut Host),
-        EE_SCREENS_SETN_LEAVE => t.leave(&mut Host),
-        EE_SCREENS_SETN_TYPE_CHANGE => t.type_change(&mut Host, list as usize),
-        EE_SCREENS_SETN_COLOR_CHANGE => t.colour_change(&mut Host, list as usize),
+        EE_SCREENS_SETN_UPDATE => tab.update(&mut Host),
+        EE_SCREENS_SETN_MOUSE_MOVE => tab.mouse_move(&mut Host, [x, y]),
+        EE_SCREENS_SETN_ENTER => tab.enter(&mut Host),
+        EE_SCREENS_SETN_LEAVE => tab.leave(&mut Host),
+        EE_SCREENS_SETN_TYPE_CHANGE => tab.type_change(&mut Host, list as usize),
+        EE_SCREENS_SETN_COLOR_CHANGE => tab.colour_change(&mut Host, list as usize),
         _ => {}
     }
 }
 
 /// The paint area `paint`'s `CreatePaintAction` -> the new `EESEAPaint` (NULL: none).
-pub fn ee_screens_setn_paint(tab: *const EeScreensSeTerrain, paint: *mut c_void) -> *mut c_void {
-    let Some(t) = TABS.cloned(tab as usize) else {
-        return core::ptr::null_mut();
-    };
-    t.create_paint_action(&mut Host, paint as usize) as *mut c_void
+pub fn ee_screens_setn_paint(tab: &TerrainTab, paint: *mut c_void) -> *mut c_void {
+    tab.create_paint_action(&mut Host, paint as usize) as *mut c_void
 }
 
 /// A paint type radio's `Check` on `form` (after the base's): its id's controls shown or hidden.
@@ -171,8 +156,8 @@ pub fn ee_screens_setn_check(form: *mut c_void, id: u32) {
 }
 
 /// The gate's reads (`EE_SCREENS_SETN_GET_*`, `k` an index).
-pub fn ee_screens_setn_get(tab: *const EeScreensSeTerrain, what: u32, k: u32) -> i32 {
-    TABS.with_ref(tab as usize, |t| t.get(what, k)).unwrap_or(0)
+pub fn ee_screens_setn_get(tab: &TerrainTab, what: u32, k: u32) -> i32 {
+    tab.get(what, k)
 }
 
 /// `EEUIFSEBrushGroup`'s constructor's controls on `form` at (`x`, `y`) from the control index `*index` (advanced),
@@ -180,7 +165,7 @@ pub fn ee_screens_setn_get(tab: *const EeScreensSeTerrain, what: u32, k: u32) ->
 ///
 /// # Safety
 /// `index` points at the form's next control index, `out` at six handles.
-pub unsafe extern "C" fn ee_screens_sebr_build(
+pub unsafe fn ee_screens_sebr_build(
     group: *mut c_void,
     form: *mut c_void,
     x: f32,

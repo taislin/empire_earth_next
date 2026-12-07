@@ -7,8 +7,6 @@
 // (the casts of the C `unsigned long`s are no-ops on Windows and conversions on LP64)
 #![allow(clippy::unnecessary_cast)]
 
-use core::ffi::c_ulong;
-
 use crate::screens::editor_players::*;
 use crate::screens::editor_sepl::Sepx;
 use crate::screens::hud_direct::{differs, resource_string};
@@ -259,7 +257,7 @@ pub fn diplomacy_release(x: &mut Sepx) {
 
 /// `EESEDiplomacyShow`: a diplomacy button's bitmaps and help text for its state, then the form's help text when
 /// `help`.
-pub fn diplomacy_show(x: &mut Sepx, button: usize, state: c_ulong, help: bool) {
+pub fn diplomacy_show(x: &mut Sepx, button: usize, state: u32, help: bool) {
     let a = [state as i32, 0, 0, 0];
     st(x, EE_SCREENS_SEPX_DIPLO_PRESSED, button, a);
     st(x, EE_SCREENS_SEPX_DIPLO_FOCUSED, button, a);
@@ -354,7 +352,7 @@ pub fn prestep(x: &mut Sepx, op: u32, c: &EeScreensSeplCtl) {
             }
         }
         _ => {
-            st_text(x, EE_SCREENS_SEPX_SET_TEXT, 0, 0, &sepl_text(c.text, c.string, c.number as core::ffi::c_long));
+            st_text(x, EE_SCREENS_SEPX_SET_TEXT, 0, 0, &sepl_text(c.text, c.string, c.number as i32));
         }
     }
 }
@@ -384,7 +382,7 @@ pub fn compose(x: &mut Sepx, op: u32, p: [usize; 3], i: &mut [i32; 4], _f: &mut 
             0
         }
         crate::screens::editor_map::EE_SCREENS_SEPL_OP_LINE_PUSH => {
-            let line = crate::screens::editor_direct::sepl_text(i[0] as u32, i[1] as u32, i[2] as core::ffi::c_long);
+            let line = crate::screens::editor_direct::sepl_text(i[0] as u32, i[1] as u32, i[2] as i32);
             st_text(x, EE_SCREENS_SEPX_PENDING_PUSH, 0, 0, &line);
             0
         }
@@ -418,12 +416,12 @@ pub fn direct(op: u32, p: [usize; 3], i: &mut [i32; 4]) -> Option<i32> {
             0
         }
         EE_SCREENS_SEPX_R_COMBO_SELECT => {
-            d::combo_call(c, EeUiComboCall::SetCurrentSelection, i[0] as c_ulong as isize, 0);
+            d::combo_call(c, EeUiComboCall::SetCurrentSelection, i[0] as u32 as isize, 0);
             0
         }
         EE_SCREENS_SEPX_R_COMBO_SELECTION => d::combo_call(c, EeUiComboCall::Selection, 0, 0).unwrap_or(-1) as i32,
         EE_SCREENS_SEPX_R_COMBO_LINES => combo_lines(c) as i32,
-        EE_SCREENS_SEPX_R_COMBO_LINE => out(combo_line(c, i[0] as c_ulong as isize), i),
+        EE_SCREENS_SEPX_R_COMBO_LINE => out(combo_line(c, i[0] as u32 as isize), i),
         EE_SCREENS_SEPX_R_COMBO_LABEL => out(combo_text(c), i),
         EE_SCREENS_SEPX_R_COMBO_SET_LABEL => {
             let label = d::combo_call(c, EeUiComboCall::Part, 4, 0).unwrap_or(0) as Cpp;
@@ -431,7 +429,7 @@ pub fn direct(op: u32, p: [usize; 3], i: &mut [i32; 4]) -> Option<i32> {
             0
         }
         EE_SCREENS_SEPX_R_HELP_ID => {
-            d::with_fields(c, |r| r.mStringTableID = i[0] as c_ulong);
+            d::with_fields(c, |r| r.mStringTableID = i[0] as u32);
             0
         }
         _ => return None,
@@ -441,14 +439,13 @@ pub fn direct(op: u32, p: [usize; 3], i: &mut [i32; 4]) -> Option<i32> {
 /// `EESEDiplomacyShow` (the shell's `gEEUIShellDiplomacyShow`, ee/EEUIShell.h): `button`'s bitmaps and help for
 /// `state`.
 #[cfg(not(test))]
-pub fn ee_screens_sepl_diplomacy_show(button: *mut core::ffi::c_void, state: c_ulong, help: bool) {
+pub fn ee_screens_sepl_diplomacy_show(button: *mut core::ffi::c_void, state: u32, help: bool) {
     diplomacy_show(&mut sepx_statement, button as usize, state, help);
 }
 
 /// `EEUIFSEBrushGroup`'s members (ee/EEUIFSEBrushGroup.h, the layout asserted by EEUIEOpenCivBuilder.cpp): the
 /// highlight square (`mRectangle`'s bottom, left, right, top), the five radios, the title, the brush size, the
 /// highlight's and the centring's flags.
-#[repr(C)]
 pub struct EeScreensSeBrushGroup {
     pub bottom: f32,
     pub left: f32,
@@ -456,7 +453,7 @@ pub struct EeScreensSeBrushGroup {
     pub top: f32,
     pub buttons: [usize; 5],
     pub title: usize,
-    pub brush_size: c_ulong,
+    pub brush_size: u32,
     pub highlight_shown: bool,
     pub centered: bool,
 }
@@ -468,7 +465,7 @@ pub fn brush_group_new(
     g: &mut EeScreensSeBrushGroup,
     font: usize,
     build: impl FnOnce(&mut u32) -> [usize; 6],
-    index: &mut c_ulong,
+    index: &mut u32,
 ) {
     g.highlight_shown = false;
     let mut a = [0; 4];
@@ -478,10 +475,10 @@ pub fn brush_group_new(
     let mut next = *index as u32;
     let controls = build(&mut next);
     st(x, EE_SCREENS_SEPX_SET_SCREEN_FONT, saved, [0; 4]);
-    *index = next as c_ulong;
+    *index = next as u32;
     g.title = controls[0];
     g.buttons.copy_from_slice(&controls[1..6]);
-    g.brush_size = st(x, EE_SCREENS_SEPX_BRUSH_SIZE, g.buttons[0], [0; 4]) as u32 as c_ulong;
+    g.brush_size = st(x, EE_SCREENS_SEPX_BRUSH_SIZE, g.buttons[0], [0; 4]) as u32 as u32;
     g.centered = false;
 }
 
@@ -525,7 +522,7 @@ pub unsafe fn ee_screens_sebr_group_free(group: *const EeScreensSeBrushGroup) {
 #[cfg(not(test))]
 pub unsafe fn ee_screens_sebr_group_new(
     group: *mut EeScreensSeBrushGroup,
-    index: *mut c_ulong,
+    index: *mut u32,
     x: f32,
     y: f32,
     form: *mut core::ffi::c_void,
@@ -608,11 +605,11 @@ pub(crate) fn record(op: u32, i: &[i32; 4], f: &mut [f32; 4]) -> Option<i32> {
             OPT_CHEATS => o().mCheatCodes as i32,
             // the options set (the C++'s assignments' values)
             SET_LIMIT => {
-                o().mUnitLimit = i[0] as core::ffi::c_ulong;
+                o().mUnitLimit = i[0] as u32;
                 o().mUnitLimit as i32
             }
             SET_WONDERS => {
-                o().mWondersForVictory = i[0] as core::ffi::c_ulong;
+                o().mWondersForVictory = i[0] as u32;
                 o().mWondersForVictory as i32
             }
             SET_VICTORY => {
@@ -634,7 +631,7 @@ pub(crate) fn record(op: u32, i: &[i32; 4], f: &mut [f32; 4]) -> Option<i32> {
                 (*crate::gamecpp::records::uc_fields(crate::gamecpp::records::uc_at(i[0] as usize))).mAIKind as i32
             }
             EE_SCREENS_SEPX_SET_CAP => {
-                caps()[i[2] as usize] = i[3] as core::ffi::c_long;
+                caps()[i[2] as usize] = i[3] as i32;
                 caps()[i[2] as usize] as i32
             }
             EE_SCREENS_SEPX_LOS => {
@@ -667,7 +664,7 @@ fn world_value(w: i32, v: Option<i32>) -> i32 {
         EE_SCREENS_SEPL_WORLD_POPULATION => return g_rts().mPopulationLimit as i32,
         EE_SCREENS_SEPL_WORLD_WONDERS => {
             if let Some(v) = v {
-                f.mNumberOfWondersToWin = v as c_ulong;
+                f.mNumberOfWondersToWin = v as u32;
             }
             return f.mNumberOfWondersToWin as i32;
         }
@@ -720,7 +717,7 @@ thread_local! {
     /// The player tab's techs by kind (once EESEPSSetPlayers' four class statics `sSeplV531FB0`,
     /// `sSeplBuildingTechs`, `sSeplV531F88`, `sSeplTechnologyTechs`: units, buildings, heroes, technologies) and
     /// `sSepxIDs`, the database tree's node ids they are sorted from.
-    static SEPX_TECHS: core::cell::RefCell<([Vec<core::ffi::c_long>; 4], Vec<core::ffi::c_long>)> =
+    static SEPX_TECHS: core::cell::RefCell<([Vec<i32>; 4], Vec<i32>)> =
         const { core::cell::RefCell::new(([Vec::new(), Vec::new(), Vec::new(), Vec::new()], Vec::new())) };
 }
 
@@ -748,7 +745,7 @@ pub(crate) fn lists(op: u32, p: [usize; 3], i: &[i32; 4]) -> Option<i32> {
     // player i0's game options slot (`gWorld.mGameOptions.mPlayers[i0 - 1]`)
     let slot = || {
         // SAFETY: a read of the world's member address (the world lives while it is registered)
-        let t = unsafe { ee_sim::world::view::WorldRead::begin() };
+        let t = crate::gamecpp::records::world_read();
         let options = ee_sim::world::view::WorldView::global(&t).map_or(0, |w| w.game_options_handle()) as usize;
         let slot = crate::gamecpp::hp(crate::gamecpp::O::OptPlayer, options, &[i[0] as i64 - 1]);
         // SAFETY: the world's live slot
@@ -758,7 +755,7 @@ pub(crate) fn lists(op: u32, p: [usize; 3], i: &[i32; 4]) -> Option<i32> {
         EE_SCREENS_SEPX_OPTIONS_COLOR => return Some(slot().mColor as i32),
         EE_SCREENS_SEPX_SET_OPTIONS_COLOR => {
             let s = slot();
-            s.mColor = i[3] as c_ulong;
+            s.mColor = i[3] as u32;
             return Some(s.mColor as i32);
         }
         EE_SCREENS_SEPX_OPTIONS_CPU => return Some(slot().mB36 as i32),

@@ -266,36 +266,33 @@ fn fold(kind: u32, words: &[u32]) {
 
 #[cfg(not(test))]
 fn unit_id(unit: u64) -> i64 {
-    // SAFETY: a note's unit is a live unit (or 0) the caller holds
-    let t = unsafe { crate::world::WorldRead::begin() };
-    // SAFETY: as above
-    unsafe { crate::world::UnitView::of(&t, unit) }.map_or(-2, |u| i64::from(u.id()))
+    crate::units::rec::with_unit(unit, |u| i64::from(u.rts.mUnitID)).unwrap_or(-2)
 }
 
 #[cfg(not(test))]
 fn player_id(player: u64) -> i64 {
-    // SAFETY: a note's player is a live player (or 0)
-    let t = unsafe { crate::world::WorldRead::begin() };
-    // SAFETY: as above
-    unsafe { crate::world::PlayerView::of(&t, player) }.map_or(-2, |p| i64::from(p.id()))
+    if player == 0 {
+        return -2;
+    }
+    crate::units::uu_host::player_read(player, |p| i64::from(p.id()))
 }
 
 #[cfg(not(test))]
 fn class_type(class: u64) -> i64 {
-    // SAFETY: a note's class is a live class (or 0)
-    let t = unsafe { crate::world::WorldRead::begin() };
-    // SAFETY: as above
-    unsafe { crate::world::ClassView::of(&t, class) }.map_or(-2, |c| c.unit_type() as i64)
+    if class == 0 {
+        return -2;
+    }
+    crate::units::uu_host::class_read(class, |c| c.unit_type() as i64)
 }
 
 /// The units on tile (x, y) of the world's map, in its list's order (none off the map or without one).
 #[cfg(not(test))]
 fn tile_units(x: i64, y: i64) -> Vec<u64> {
-    // SAFETY: the noting thread holds the world
-    let t = unsafe { crate::world::WorldRead::begin() };
-    let Some(map) = crate::world::WorldView::global(&t).and_then(|w| w.map()) else { return Vec::new() };
-    let Some(tile) = map.tile(x, y) else { return Vec::new() };
-    tile.units().map(|u| u.map_or(0, |u| u.handle())).collect()
+    crate::units::uu_host::read(|t| {
+        let Some(map) = crate::world::WorldView::global(t).and_then(|w| w.map()) else { return Vec::new() };
+        let Some(tile) = map.tile(x, y) else { return Vec::new() };
+        tile.units().map(|u| u.map_or(0, |u| u.handle())).collect()
+    })
 }
 
 // the unit tests' world: handles are ids, every tile empty

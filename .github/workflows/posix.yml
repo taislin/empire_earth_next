@@ -1,8 +1,7 @@
 name: posix
 
-# Linux and macOS: the platform layer's tests, the text rasteriser, SDL3 + the window layer's test program, and the
-# compile census of the game's units (tools/xbuild.py; PORT.md "Plan: x64 only, then macOS and Linux", step 4).
-# The Windows build is ci.yml.
+# Linux and macOS: Rust gate, cargo build of ee-aoc/ee-sim (via tools/xbuild.py game), and headless smoke test.
+# The main PR CI is ci.yml.
 on:
   push:
     branches: [posix-ci]
@@ -19,68 +18,41 @@ jobs:
         with:
           python-version: "3.12"
 
-      # clang + lld; SDL3's X11/Wayland development files; Xvfb and Mesa's software Vulkan (lavapipe) for a window
-      # and a GPU adapter on a machine without either
+      # SDL3 (built from sdl3-src by ee_base/build.rs), ALSA (cpal/ee_audio), and Xvfb + Mesa lavapipe
       - name: Packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang libclang-dev lld cmake ninja-build pkg-config \
-            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxfixes-dev libxtst-dev \
+          sudo apt-get install -y --no-install-recommends cmake ninja-build pkg-config \
+            libasound2-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxfixes-dev libxtst-dev \
             libxkbcommon-dev libwayland-dev wayland-protocols libegl1-mesa-dev libgl1-mesa-dev libdbus-1-dev \
             libibus-1.0-dev libdecor-0-dev xvfb xauth mesa-vulkan-drivers libvulkan1
-          clang --version
+
+      - uses: Swatinem/rust-cache@v2
 
       - name: Cache downloads
         uses: actions/cache@v4
         with:
-          path: toolchain/dl
-          key: posix-dl-${{ hashFiles('tools/fetch_posix.py') }}
+          path: toolchain
+          key: ${{ runner.os }}-toolchain-${{ hashFiles('tools/fetch_posix.py') }}
 
-      - name: Fetch SDL3 and fonts
-        run: python -I tools/fetch_posix.py sdl3 fonts
+      - name: Fetch built-in fonts
+        run: python3 -I tools/fetch_posix.py fonts
 
       - name: Targets
-        run: python -I tools/xbuild.py targets
+        run: python3 -I tools/xbuild.py targets
 
-      - name: Rust gate (tests, clippy, rustfmt, the generated header)
-        run: python -I tools/rust_build.py gate
+      - name: Rust gate (tests, clippy, rustfmt)
+        run: python3 -I tools/rust_build.py gate
 
-      - name: Platform layer tests
-        run: python -I tools/xbuild.py test
-
-      - name: Text rasteriser test
-        run: python -I tools/xbuild.py fonttest
-
-      - name: SDL3 (static)
-        run: python -I tools/xbuild.py sdl3 -j 4
-
-      # exit 2: no display or no GPU adapter (reported, not a failure); 1: a check failed
-      - name: Window layer test (Xvfb, lavapipe)
-        run: |
-          rc=0
-          xvfb-run -a -s "-screen 0 1280x1024x24" python -I tools/xbuild.py sdltest --frames 60 || rc=$?
-          if [ "$rc" = "1" ]; then exit 1; fi
-          if [ "$rc" != "0" ]; then echo "::warning::sdl_test exit $rc (no display or adapter)"; fi
-
-      - name: Compile census (linux-x86_64)
-        run: |
-          python -I tools/xbuild.py census -j 4 > census-linux-ms.txt 2>&1 || true
-          head -60 census-linux-ms.txt
-
-      # the game itself: every unit, SDL3 and the Rust library, one link
       - name: Game (linux-x86_64)
-        run: |
-          rc=0
-          python -I tools/xbuild.py game -j 4 > game-linux.txt 2>&1 || rc=$?
-          tail -40 game-linux.txt
-          exit $rc
+        run: python3 -I tools/xbuild.py game -j 4
 
       # no game data on CI: --smoke-test opens the window, the wgpu device (lavapipe) and presents 30 frames, then
       # reports the data root (exit 2: no display or adapter, a warning); without --smoke-test the game must stop
       # with its "game data not found" message (exit 3)
       - name: Game smoke test (Xvfb, lavapipe, no game data)
         run: |
-          exe=build/xbuild/linux-x86_64/game/ee-aoc
+          exe=build/game/ee-aoc
           rc=0
           xvfb-run -a -s "-screen 0 1280x1024x24" $exe --smoke-test || rc=$?
           echo "smoke test: exit $rc"
@@ -89,17 +61,6 @@ jobs:
           $exe || rc=$?
           echo "without game data: exit $rc"
           test "$rc" = "3"
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: census-linux
-          path: |
-            census-linux-*.txt
-            game-linux.txt
-            build/xbuild/linux-x86_64/census-*/summary.txt
-            build/xbuild/linux-x86_64/census-*/census.tsv
-            build/xbuild/linux-x86_64/census-*/census_errors.tsv
 
   macos:
     runs-on: macos-latest
@@ -115,60 +76,30 @@ jobs:
         run: |
           brew install ninja || true
           cmake --version
-          clang --version
-          xcrun --show-sdk-path
+
+      - uses: Swatinem/rust-cache@v2
 
       - name: Cache downloads
         uses: actions/cache@v4
         with:
-          path: toolchain/dl
-          key: posix-dl-${{ hashFiles('tools/fetch_posix.py') }}
+          path: toolchain
+          key: ${{ runner.os }}-toolchain-${{ hashFiles('tools/fetch_posix.py') }}
 
-      - name: Fetch SDL3 and fonts
-        run: python -I tools/fetch_posix.py sdl3 fonts
+      - name: Fetch built-in fonts
+        run: python3 -I tools/fetch_posix.py fonts
 
       - name: Targets
-        run: python -I tools/xbuild.py targets
+        run: python3 -I tools/xbuild.py targets
 
-      - name: Rust gate (tests, clippy, rustfmt, the generated header)
-        run: python -I tools/rust_build.py gate
+      - name: Rust gate (tests, clippy, rustfmt)
+        run: python3 -I tools/rust_build.py gate
 
-      - name: Platform layer tests
-        run: python -I tools/xbuild.py test
-
-      - name: Platform layer tests, the other architecture (build only)
-        run: |
-          if [ "$(uname -m)" = "arm64" ]; then other=macos-x86_64; else other=macos-arm64; fi
-          python -I tools/xbuild.py test --target $other --no-run
-
-      - name: Text rasteriser test
-        run: python -I tools/xbuild.py fonttest
-
-      - name: SDL3 (static)
-        run: python -I tools/xbuild.py sdl3 -j 4
-
-      - name: Window layer test (Metal)
-        run: |
-          rc=0
-          python -I tools/xbuild.py sdltest --frames 60 || rc=$?
-          if [ "$rc" = "1" ]; then exit 1; fi
-          if [ "$rc" != "0" ]; then echo "::warning::sdl_test exit $rc (no display or adapter)"; fi
-
-      - name: Compile census (macOS)
-        run: |
-          python -I tools/xbuild.py census -j 4 > census-macos-ms.txt 2>&1 || true
-          head -60 census-macos-ms.txt
-
-      - name: Game (macOS)
-        run: |
-          rc=0
-          python -I tools/xbuild.py game -j 4 > game-macos.txt 2>&1 || rc=$?
-          tail -40 game-macos.txt
-          exit $rc
+      - name: Game (macos)
+        run: python3 -I tools/xbuild.py game -j 4
 
       - name: Game smoke test (Metal, no game data)
         run: |
-          exe=build/xbuild/macos-arm64/game/ee-aoc
+          exe=build/game/ee-aoc
           rc=0
           $exe --smoke-test || rc=$?
           echo "smoke test: exit $rc"
@@ -178,14 +109,3 @@ jobs:
           echo "without game data: exit $rc"
           test "$rc" = "3"
           ls -la "build/xbuild/macos-arm64/game/Empire Earth AoC.app/Contents/MacOS"
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: census-macos
-          path: |
-            census-macos-*.txt
-            game-macos.txt
-            build/xbuild/macos-*/census-*/summary.txt
-            build/xbuild/macos-*/census-*/census.tsv
-            build/xbuild/macos-*/census-*/census_errors.tsv

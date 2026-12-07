@@ -13,7 +13,7 @@ use super::*;
 use crate::rect::UiPoint;
 
 const GOLDEN: &str = include_str!("../golden_label_fit.txt");
-const FONT_HEIGHTS: [c_long; 3] = [8, 12, 23];
+const FONT_HEIGHTS: [i32; 3] = [8, 12, 23];
 
 fn h(v: f32) -> String {
     format!("{:08x}", v.to_bits())
@@ -39,7 +39,7 @@ fn unhex(s: &str) -> Vec<u8> {
 }
 
 /// The driver's text measure (`fakes.cpp`): a hash advance per code point times the font's height / 8 + 1.
-fn width_of(text: &[u8], height: c_long) -> f32 {
+fn width_of(text: &[u8], height: i32) -> f32 {
     let mut w = 0.0f32;
     let mut at = 0;
     while at < text.len() {
@@ -52,26 +52,26 @@ fn width_of(text: &[u8], height: c_long) -> f32 {
 
 #[derive(Clone, Copy)]
 struct Bar {
-    min: c_long,
-    max: c_long,
-    page: c_ulong,
-    value: c_long,
+    min: i32,
+    max: i32,
+    page: u32,
+    value: i32,
     rect: UiRect,
 }
 
 struct L {
-    label_type: c_ulong,
-    font: c_long,
-    border: c_ulong,
+    label_type: u32,
+    font: i32,
+    border: u32,
     fit: bool,
-    align: c_ulong,
+    align: u32,
     original: UiRect,
     rect: UiRect,
     text: UiRect,
     sbr: UiRect,
     bg: UiRect,
     lines: Vec<Vec<u8>>,
-    displayed: c_ulong,
+    displayed: u32,
     removed: bool,
     pending: bool,
     dirty: bool,
@@ -142,10 +142,10 @@ impl LabelHost for L {
     fn fit(&self) -> bool {
         self.fit
     }
-    fn label_type(&self) -> c_ulong {
+    fn label_type(&self) -> u32 {
         self.label_type
     }
-    fn alignment(&self) -> c_ulong {
+    fn alignment(&self) -> u32 {
         self.align
     }
     fn original(&self) -> UiRect {
@@ -157,7 +157,7 @@ impl LabelHost for L {
     fn lines(&self) -> usize {
         self.lines.len()
     }
-    fn displayed(&self) -> c_ulong {
+    fn displayed(&self) -> u32 {
         self.displayed
     }
     fn measure(&mut self, i: usize) -> (f32, f32) {
@@ -172,7 +172,7 @@ impl LabelHost for L {
     fn set_removed(&mut self, removed: bool) {
         self.removed = removed;
     }
-    fn scroll_value(&mut self) -> c_long {
+    fn scroll_value(&mut self) -> i32 {
         self.bar.unwrap().value
     }
     fn set_rectangle(&mut self, r: UiRect) {
@@ -184,11 +184,11 @@ impl LabelHost for L {
     fn set_bg_rectangle(&mut self, r: UiRect) {
         self.bg = bg_of(r);
     }
-    fn set_range(&mut self, max: c_ulong) {
+    fn set_range(&mut self, max: u32) {
         self.log.push(format!("  sb range 0 {max}"));
         let b = self.bar.as_mut().unwrap();
         b.min = 0;
-        b.max = max as c_long;
+        b.max = max as i32;
         if b.value > b.max {
             b.value = b.max;
         }
@@ -205,7 +205,7 @@ impl LabelHost for L {
         let rect = UiRect::new(s.left, s.top, s.left + 19.0, s.top + height - 1.0);
         self.bar = Some(Bar { min: 0, max: 0, page: 0, value: 0, rect });
     }
-    fn set_page_size(&mut self, page: c_ulong) {
+    fn set_page_size(&mut self, page: u32) {
         self.bar.as_mut().unwrap().page = page;
     }
     fn set_scroll_bar_colors(&mut self) {

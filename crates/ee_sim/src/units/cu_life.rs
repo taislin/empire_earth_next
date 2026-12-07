@@ -8,8 +8,6 @@
 // `c_long` is 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use std::os::raw::c_long;
-
 use crate::units::cu_body::*;
 use crate::units::cu_cargo::*;
 use crate::units::cu_misc::*;
@@ -549,14 +547,14 @@ pub fn copy_from<H: CuHost + ?Sized>(h: &mut H, unit: u64, other: u64, rts: u64)
     let other_stats = s.qa(EE_UNITS_CU_UNIT_UPGRADE, other) as u64;
     let camouflage = if s.yes(EE_UNITS_CU_HAS_CAMOUFLAGE_POWER) { s.obj(EE_UNITS_CU_CAMOUFLAGE_POWER_SET) } else { 0 };
     let input = EeUnitsComplexCopyIn {
-        other_max_hit_points: s.qa(EE_UNITS_CU_UPGRADE_MAX_HIT_POINTS, other_stats) as c_long,
-        max_hit_points: s.qa(EE_UNITS_CU_UPGRADE_MAX_HIT_POINTS, stats) as c_long,
-        other_power: s.qa(EE_UNITS_CU_UPGRADE_POWER, other_stats) as c_long,
-        power: s.qa(EE_UNITS_CU_UPGRADE_POWER, stats) as c_long,
-        other_flight_time: s.qa(EE_UNITS_CU_UPGRADE_FLIGHT_TIME, other_stats) as c_long,
-        flight_time: s.qa(EE_UNITS_CU_UPGRADE_FLIGHT_TIME, stats) as c_long,
-        other_reload_time: s.qa(EE_UNITS_CU_UPGRADE_RELOAD_TIME, other_stats) as c_long,
-        reload_time: s.qa(EE_UNITS_CU_UPGRADE_RELOAD_TIME, stats) as c_long,
+        other_max_hit_points: s.qa(EE_UNITS_CU_UPGRADE_MAX_HIT_POINTS, other_stats) as i32,
+        max_hit_points: s.qa(EE_UNITS_CU_UPGRADE_MAX_HIT_POINTS, stats) as i32,
+        other_power: s.qa(EE_UNITS_CU_UPGRADE_POWER, other_stats) as i32,
+        power: s.qa(EE_UNITS_CU_UPGRADE_POWER, stats) as i32,
+        other_flight_time: s.qa(EE_UNITS_CU_UPGRADE_FLIGHT_TIME, other_stats) as i32,
+        flight_time: s.qa(EE_UNITS_CU_UPGRADE_FLIGHT_TIME, stats) as i32,
+        other_reload_time: s.qa(EE_UNITS_CU_UPGRADE_RELOAD_TIME, other_stats) as i32,
+        reload_time: s.qa(EE_UNITS_CU_UPGRADE_RELOAD_TIME, stats) as i32,
         copy_cloakable: camouflage != 0
             && s.qab(EE_UNITS_CU_SET_CONTAINS_UNIT, camouflage, other as i64) != 0
             && s.qab(EE_UNITS_CU_SET_CONTAINS_UNIT, camouflage, unit as i64) != 0,
@@ -657,9 +655,9 @@ pub fn reset<H: CuHost + ?Sized>(h: &mut H, unit: u64, goal_queues: i64, random_
     let heading = if random_heading { s.float(EE_UNITS_CU_RANDOM) * TWO_PI } else { TWO_PI };
     let input = EeUnitsComplexResetIn {
         heading,
-        reload_time: if has_stats { s.q(EE_UNITS_CU_STATS_RELOAD_TIME) as c_long } else { 0 },
-        power_regeneration: if has_stats { s.q(EE_UNITS_CU_STATS_POWER_REGENERATION) as c_long } else { 0 },
-        garrison_count: if has_class { s.q(EE_UNITS_CU_CLASS_INITIAL_GARRISON) as c_long } else { 0 },
+        reload_time: if has_stats { s.q(EE_UNITS_CU_STATS_RELOAD_TIME) as i32 } else { 0 },
+        power_regeneration: if has_stats { s.q(EE_UNITS_CU_STATS_POWER_REGENERATION) as i32 } else { 0 },
+        garrison_count: if has_class { s.q(EE_UNITS_CU_CLASS_INITIAL_GARRISON) as i32 } else { 0 },
         cloakable: has_class && s.yes(EE_UNITS_CU_CLASS_CLOAKABLE),
         paid_for: has_class && !s.yes(EE_UNITS_CU_IS_LAND_BUILDING),
     };
@@ -850,7 +848,7 @@ pub fn clear_goals<H: CuHost + ?Sized>(h: &mut H, unit: u64, index: i64) {
     let s = &mut S { h, unit };
     s.q(EE_UNITS_CU_CLEAR_GATHERED_RESOURCE);
     // `mGoalQueues.size() <= (unsigned long)inIndex`
-    if (s.q(EE_UNITS_CU_GOAL_QUEUE_COUNT) as u64) <= index as c_long as std::os::raw::c_ulong as u64 {
+    if (s.q(EE_UNITS_CU_GOAL_QUEUE_COUNT) as u64) <= index as i32 as u32 as u64 {
         return;
     }
     loop {
@@ -859,7 +857,7 @@ pub fn clear_goals<H: CuHost + ?Sized>(h: &mut H, unit: u64, index: i64) {
         }
         s.qb(EE_UNITS_CU_QUEUE_ABANDON_FRONT, index);
         s.qb(EE_UNITS_CU_QUEUE_POP_FRONT_GOAL, index);
-        if (index as c_long as std::os::raw::c_ulong) < 1 {
+        if (index as i32 as u32) < 1 {
             s.q(EE_UNITS_CU_CLEAR_ACTIVE_GOAL);
         }
         s.q(EE_UNITS_CU_REFRESH_GOALS);
@@ -911,14 +909,14 @@ pub fn step_aside<H: CuHost + ?Sized>(
     let (min_x, max_x) = (x - size - 1, x + size + 1);
     let (min_y, max_y) = (y - size - 1, y + size + 1);
     // the original's local tile vector (units round 14: the body's, was a C++ scratch static)
-    let mut tiles: Vec<[c_long; 2]> = Vec::new();
+    let mut tiles: Vec<[i32; 2]> = Vec::new();
     for tx in min_x..=max_x {
         if tx != min_x && tx != max_x {
-            tiles.push([tx as c_long, min_y as c_long]);
-            tiles.push([tx as c_long, max_y as c_long]);
+            tiles.push([tx as i32, min_y as i32]);
+            tiles.push([tx as i32, max_y as i32]);
         } else {
             for ty in min_y..=max_y {
-                tiles.push([tx as c_long, ty as c_long]);
+                tiles.push([tx as i32, ty as i32]);
             }
         }
     }
@@ -935,7 +933,7 @@ pub fn step_aside<H: CuHost + ?Sized>(
     if !found {
         return false;
     }
-    let mut f = [fx as c_long as f32 + 0.5, fy as c_long as f32 + 0.5, 0.0, 0.0];
+    let mut f = [fx as i32 as f32 + 0.5, fy as i32 as f32 + 0.5, 0.0, 0.0];
     let goal = s.qf(EE_UNITS_CU_NEW_LOCATION_GOAL, 0, &mut f) as u64;
     s.qabc(EE_UNITS_CU_SET_GOAL, goal, i64::from(command == ACTION_GATHER_RESOURCE), 0);
     s.qb(EE_UNITS_CU_START_ACTION, ACTION_PREPARE_TO_MOVE);
@@ -1023,20 +1021,20 @@ pub fn update_fanaticism_color<H: CuHost + ?Sized>(h: &mut H, unit: u64, c: &mut
 /// they were.
 pub fn get_checksum<H: CuHost + ?Sized>(h: &mut H, unit: u64, flags: u32) -> i64 {
     let s = &mut S { h, unit };
-    let mut sum: c_long = 0;
-    let add = |sum: &mut c_long, v: i64| *sum = sum.wrapping_add(v as c_long);
+    let mut sum: i32 = 0;
+    let add = |sum: &mut i32, v: i64| *sum = sum.wrapping_add(v as i32);
     if flags & 1 != 0 {
-        let hp = s.q(EE_UNITS_CU_HIT_POINTS) as c_long;
-        let ty = s.q(EE_UNITS_CU_TILE_Y) as c_long;
-        let tx = s.q(EE_UNITS_CU_GET_TILE_X) as c_long;
+        let hp = s.q(EE_UNITS_CU_HIT_POINTS) as i32;
+        let ty = s.q(EE_UNITS_CU_TILE_Y) as i32;
+        let tx = s.q(EE_UNITS_CU_GET_TILE_X) as i32;
         sum = hp.wrapping_add(ty).wrapping_add(tx);
     }
     if flags & 2 != 0 {
         add(&mut sum, s.q(EE_UNITS_CU_TIMES_UPDATED));
         let x = s.qb(EE_UNITS_CU_CHECKSUM_LOCATION, 0) as u32 as i32;
-        let group = s.q(EE_UNITS_CU_HAS_ACTIVE_GROUP) as c_long;
-        let command = s.q(EE_UNITS_CU_COMMAND_OR_ZERO) as c_long;
-        sum = sum.wrapping_add(group.wrapping_add(command).wrapping_add(x as c_long));
+        let group = s.q(EE_UNITS_CU_HAS_ACTIVE_GROUP) as i32;
+        let command = s.q(EE_UNITS_CU_COMMAND_OR_ZERO) as i32;
+        sum = sum.wrapping_add(group.wrapping_add(command).wrapping_add(x as i32));
         add(&mut sum, i64::from(s.qb(EE_UNITS_CU_CHECKSUM_LOCATION, 1) as u32 as i32));
         add(&mut sum, i64::from(s.qb(EE_UNITS_CU_CHECKSUM_LOCATION, 2) as u32 as i32));
         add(&mut sum, i64::from(s.q(EE_UNITS_CU_HEIGHT) as u32 as i32));
@@ -1063,7 +1061,7 @@ pub fn get_checksum<H: CuHost + ?Sized>(h: &mut H, unit: u64, flags: u32) -> i64
             k += 1;
         }
     }
-    (s.qb(EE_UNITS_CU_UNIT_CHECKSUM, i64::from(flags)) as c_long).wrapping_add(sum) as i64
+    (s.qb(EE_UNITS_CU_UNIT_CHECKSUM, i64::from(flags)) as i32).wrapping_add(sum) as i64
 }
 
 /// The process's `UpdateFanaticismColor` statics (the simulation thread's alone).
@@ -1110,52 +1108,16 @@ pub fn run<H: CuHost + ?Sized>(h: &mut H, what: i32, unit: u64, a: i64, b: i64, 
 pub(crate) mod game {
     use super::*;
     use crate::units::cu_body::game::Game;
-    use std::os::raw::c_void;
 
     /// `EEComplexUnit::Init(class, placement, player, goal_queues)` on `unit` (more arguments than
     /// `ee_units_cu_body` carries).
-    ///
-    /// # Safety
-    /// `unit` is a live `EEComplexUnit`; `class`, `placement` (a `GETransformation*`) and `player` live, on the
-    /// simulation thread.
-    pub unsafe fn ee_units_cu_init(
-        unit: *mut c_void,
-        class: *mut c_void,
-        placement: *const c_void,
-        player: *mut c_void,
-        goal_queues: u32,
-    ) {
-        init(
-            &mut Game,
-            unit as usize as u64,
-            class as usize as u64,
-            placement as usize as u64,
-            player as usize as u64,
-            i64::from(goal_queues),
-        );
+    pub fn ee_units_cu_init(unit: u64, args: (u64, u64, u64, u32)) {
+        init(&mut Game, unit, args.0, args.1, args.2, i64::from(args.3));
     }
 
     /// `EEComplexUnit::StepAside(player, class, x, y, force)` on `unit`.
-    ///
-    /// # Safety
-    /// `unit` is a live `EEComplexUnit`, `class` a live class, `player` a live player or null.
-    pub unsafe fn ee_units_cu_step_aside(
-        unit: *mut c_void,
-        player: *mut c_void,
-        class: *mut c_void,
-        x: i64,
-        y: i64,
-        force: u8,
-    ) -> u8 {
-        u8::from(step_aside(
-            &mut Game,
-            unit as usize as u64,
-            player as usize as u64,
-            class as usize as u64,
-            x,
-            y,
-            force != 0,
-        ))
+    pub fn ee_units_cu_step_aside(unit: u64, actors: (u64, u64), tile: (i64, i64), force: bool) -> bool {
+        step_aside(&mut Game, unit, actors.0, actors.1, tile.0, tile.1, force)
     }
 }
 

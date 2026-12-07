@@ -4,8 +4,6 @@
 //! the civilization tables' queries read from `ee_sim::tech::civ` directly. `civ_whole_ffi.rs`' host calls
 //! [`op`] with the FFI shims; the tests run it on the recording fake.
 
-use core::ffi::c_ulong;
-
 use ee_sim::tech::civ;
 
 use crate::screens::civ_load::load_civilization;
@@ -147,7 +145,7 @@ pub(crate) fn op<C: Cpp + ?Sized>(
             if list == 0 {
                 return -1;
             }
-            let mut index: c_ulong = 0;
+            let mut index: u32 = 0;
             let result = c.cbh_fl_selection(list, EeScreensShimULongOut::of(&mut index));
             out.values.push(index as i64);
             result as i64
@@ -242,8 +240,7 @@ pub(crate) fn op<C: Cpp + ?Sized>(
         EE_SCREENS_CBW_C_COMPUTE => (a as i32).wrapping_add((b as i32).wrapping_mul(cc as i32)) as i64,
         EE_SCREENS_CBW_C_COUNT => {
             let list: Vec<u32> = (0..c.cbh_civ_purchased_count(p)).map(|i| c.cbh_civ_purchased(p, i)).collect();
-            // SAFETY: the copied list
-            unsafe { civ::ee_tech_civ_count_in_category(a as u32, list.as_ptr(), list.len()) as i64 }
+            civ::ee_tech_civ_count_in_category(a as u32, &list) as i64
         }
         EE_SCREENS_CBW_C_AVAILABLE => c.cbh_civ_available(p) as i64,
         EE_SCREENS_CBW_C_UNCHANGED => c.cbh_civ_unchanged(p) as i64,
@@ -409,7 +406,7 @@ pub(crate) fn op<C: Cpp + ?Sized>(
             }
             c.cbh_string_out(EeScreensShimOut::of(&mut out.text));
             out.values.extend(upgrades.iter().map(|&u| u as i64));
-            result as i32 as i64
+            result as i64
         }
         _ => 0,
     }
@@ -455,7 +452,7 @@ fn list_op<C: Cpp + ?Sized>(
             0
         }
         EE_SCREENS_CBW_L_CURRENT => {
-            let mut index: c_ulong = 0;
+            let mut index: u32 = 0;
             let result = c.cbl_current(p, EeScreensShimULongOut::of(&mut index));
             out.values.push(index as i64);
             result as i64

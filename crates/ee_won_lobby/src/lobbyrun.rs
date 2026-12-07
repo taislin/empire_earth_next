@@ -196,7 +196,7 @@ fn game_window_op(o: Op, a: isize) -> Option<isize> {
 }
 
 /// One of the lobby's run functions over the host `host`.
-pub fn ee_won_lobbyrun_call(host: EeWonRunHostFn, run: EeWonRunCall, a: isize) -> isize {
+pub(crate) fn ee_won_lobbyrun_call(host: EeWonRunHostFn, run: EeWonRunCall, a: isize) -> isize {
     let op = |o: Op, a: isize| match (game_run_op(o, a), host) {
         (Some(r), _) => r,
         (None, Some(f)) => f(o, a),

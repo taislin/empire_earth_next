@@ -3,7 +3,7 @@
 #![allow(clippy::missing_safety_doc)] // the C-ABI shims follow GX.h's contract
 
 use std::cell::RefCell;
-use std::ffi::{c_char, c_long, c_ulong, c_void};
+use std::ffi::{c_char, c_void};
 use std::sync::{Arc, OnceLock};
 
 use parking_lot::{ReentrantMutex, ReentrantMutexGuard};
@@ -54,6 +54,12 @@ fn with<R>(f: impl FnOnce(&mut GxCore) -> R) -> R {
     f(&mut gx)
 }
 
+/// The UI overlay (iced, docs/progress/iced-migration-plan.md): `draw` gets the back buffer of the frame being built
+/// ([`Gx::draw_overlay`](crate::gx::gx::Gx::draw_overlay)); false when there is none yet. `draw` must not call GX.
+pub fn draw_overlay(draw: &mut dyn FnMut(&crate::gx::gx::OverlayTarget<'_>)) -> bool {
+    with(|gx| gx.draw_overlay(draw))
+}
+
 fn alloc_slot<T>(slots: &mut Vec<Option<T>>, value: T) -> *mut c_void {
     if let Some((i, slot)) = slots.iter_mut().enumerate().find(|(_, s)| s.is_none()) {
         *slot = Some(value);
@@ -97,15 +103,15 @@ pub(crate) fn dd_create() -> (GxResult, *mut c_void) {
     (GX_OK, h)
 }
 
-pub(crate) fn dd_add_ref(dd: *mut c_void) -> c_ulong {
+pub(crate) fn dd_add_ref(dd: *mut c_void) -> u32 {
     let guard = lock();
     let mut dds = guard.dds.borrow_mut();
     let object = dds[slot_idx(dd)].as_mut().expect("live DirectDraw");
     object.references += 1;
-    object.references as c_ulong
+    object.references as u32
 }
 
-pub(crate) fn dd_release(dd: *mut c_void) -> c_ulong {
+pub(crate) fn dd_release(dd: *mut c_void) -> u32 {
     let guard = lock();
     let mut dds = guard.dds.borrow_mut();
     let idx = slot_idx(dd);
@@ -115,7 +121,7 @@ pub(crate) fn dd_release(dd: *mut c_void) -> c_ulong {
     if count == 0 {
         dds[idx] = None;
     }
-    count as c_ulong
+    count as u32
 }
 
 pub(crate) fn dd_query_interface(dd: *mut c_void, iid: u32) -> (GxResult, *mut c_void) {
@@ -128,13 +134,13 @@ pub(crate) fn dd_query_interface(dd: *mut c_void, iid: u32) -> (GxResult, *mut c
 
 pub(crate) fn dd_get_caps() -> GxCaps {
     GxCaps {
-        dwSize: std::mem::size_of::<GxCaps>() as c_ulong,
-        dwCaps: GXCAPS_3D as c_ulong,
+        dwSize: std::mem::size_of::<GxCaps>() as u32,
+        dwCaps: GXCAPS_3D as u32,
         dwFXCaps: (GXFXCAPS_BLTARITHSTRETCHY
             | GXFXCAPS_BLTSHRINKX
             | GXFXCAPS_BLTSHRINKY
             | GXFXCAPS_BLTSTRETCHX
-            | GXFXCAPS_BLTSTRETCHY) as c_ulong,
+            | GXFXCAPS_BLTSTRETCHY) as u32,
     }
 }
 
@@ -156,7 +162,7 @@ pub(crate) fn dd_get_display_mode(dd: *mut c_void) -> GxSurfaceDesc {
     dds[slot_idx(dd)].as_ref().expect("live DirectDraw").display_mode()
 }
 
-pub(crate) fn dd_set_display_mode(dd: *mut c_void, width: c_ulong, height: c_ulong, bits: c_ulong) -> GxResult {
+pub(crate) fn dd_set_display_mode(dd: *mut c_void, width: u32, height: u32, bits: u32) -> GxResult {
     let guard = lock();
     let mut dds = guard.dds.borrow_mut();
     let object = dds[slot_idx(dd)].as_mut().expect("live DirectDraw");
@@ -167,7 +173,7 @@ pub(crate) fn dd_set_display_mode(dd: *mut c_void, width: c_ulong, height: c_ulo
     GX_OK
 }
 
-pub(crate) fn dd_set_cooperative_level(dd: *mut c_void, window: *mut c_void, flags: c_ulong) -> GxResult {
+pub(crate) fn dd_set_cooperative_level(dd: *mut c_void, window: *mut c_void, flags: u32) -> GxResult {
     let guard = lock();
     let mut dds = guard.dds.borrow_mut();
     let object = dds[slot_idx(dd)].as_mut().expect("live DirectDraw");
@@ -187,7 +193,7 @@ pub(crate) fn dd_create_surface(dd: *mut c_void, desc: &GxSurfaceDesc) -> (GxRes
     }
 }
 
-pub(crate) fn dd_get_available_vid_mem() -> (c_ulong, c_ulong) {
+pub(crate) fn dd_get_available_vid_mem() -> (u32, u32) {
     (512 << 20, 448 << 20)
 }
 
@@ -197,14 +203,14 @@ pub(crate) fn dd_get_device_identifier() -> (String, u32, u32) {
 
 pub(crate) fn dd_enum_devices(mut f: impl FnMut(GxDeviceDesc) -> bool) -> GxResult {
     let caps = GxDeviceDesc {
-        dwDevCaps: (GXDEVCAPS_HWRASTERIZATION | GXDEVCAPS_HWTRANSFORMANDLIGHT | GXDEVCAPS_FLOATTLVERTEX) as c_ulong,
-        dwDeviceRenderBitDepth: (GXBD_16 | GXBD_32) as c_ulong,
+        dwDevCaps: (GXDEVCAPS_HWRASTERIZATION | GXDEVCAPS_HWTRANSFORMANDLIGHT | GXDEVCAPS_FLOATTLVERTEX) as u32,
+        dwDeviceRenderBitDepth: (GXBD_16 | GXBD_32) as u32,
     };
     let _ = f(caps);
     GX_OK
 }
 
-pub(crate) fn dd_create_vertex_buffer(fvf: c_ulong, count: c_ulong) -> (GxResult, *mut c_void) {
+pub(crate) fn dd_create_vertex_buffer(fvf: u32, count: u32) -> (GxResult, *mut c_void) {
     let guard = lock();
     let h = alloc_slot(&mut guard.vbs.borrow_mut(), VertexBuffer::new(fvf as u32, count as u32));
     (GX_OK, h)
@@ -221,8 +227,8 @@ pub(crate) fn dd_create_device(target: *mut c_void) -> (GxResult, *mut c_void) {
     (GX_OK, h)
 }
 
-pub(crate) fn surface_release(surface: *mut c_void) -> c_ulong {
-    with(|gx| gx.release(id(surface)) as c_ulong)
+pub(crate) fn surface_release(surface: *mut c_void) -> u32 {
+    with(|gx| gx.release(id(surface)) as u32)
 }
 
 pub(crate) fn surface_add_attached(surface: *mut c_void, other: *mut c_void) -> GxResult {
@@ -307,12 +313,12 @@ pub(crate) unsafe fn gx_surface_draw_text(
     let (left, top) = (pending.bounds.left, pending.bounds.top);
     let target = pending.font_target();
     // the state borrow is released: the callback may call other GX functions
-    let drawn = draw(&target, left as c_long, top as c_long, context);
+    let drawn = draw(&target, left as i32, top as i32, context);
     let result = guard.gx.borrow_mut().draw_text_finish(pending, drawn);
     result
 }
 
-pub(crate) fn vb_release(buffer: *mut c_void) -> c_ulong {
+pub(crate) fn vb_release(buffer: *mut c_void) -> u32 {
     let guard = lock();
     let mut vbs = guard.vbs.borrow_mut();
     let idx = slot_idx(buffer);
@@ -322,20 +328,20 @@ pub(crate) fn vb_release(buffer: *mut c_void) -> c_ulong {
     if count == 0 {
         vbs[idx] = None;
     }
-    count as c_ulong
+    count as u32
 }
 
-pub(crate) fn vb_lock(buffer: *mut c_void) -> (*mut c_void, c_ulong) {
+pub(crate) fn vb_lock(buffer: *mut c_void) -> (*mut c_void, u32) {
     let guard = lock();
     let mut vbs = guard.vbs.borrow_mut();
     let vb = vbs[slot_idx(buffer)].as_mut().expect("live VertexBuffer");
-    (vb.vertices.as_mut_ptr() as *mut c_void, (vb.stride * vb.count) as c_ulong)
+    (vb.vertices.as_mut_ptr() as *mut c_void, (vb.stride * vb.count) as u32)
 }
 
 pub(crate) fn device_get_caps() -> GxDeviceDesc {
     GxDeviceDesc {
-        dwDevCaps: (GXDEVCAPS_HWRASTERIZATION | GXDEVCAPS_HWTRANSFORMANDLIGHT | GXDEVCAPS_FLOATTLVERTEX) as c_ulong,
-        dwDeviceRenderBitDepth: (GXBD_16 | GXBD_32) as c_ulong,
+        dwDevCaps: (GXDEVCAPS_HWRASTERIZATION | GXDEVCAPS_HWTRANSFORMANDLIGHT | GXDEVCAPS_FLOATTLVERTEX) as u32,
+        dwDeviceRenderBitDepth: (GXBD_16 | GXBD_32) as u32,
     }
 }
 
@@ -348,7 +354,7 @@ pub(crate) fn device_enum_texture_formats(mut f: impl FnMut(&GxPixelFormat) -> b
     GX_OK
 }
 
-pub(crate) fn device_release(device: *mut c_void) -> c_ulong {
+pub(crate) fn device_release(device: *mut c_void) -> u32 {
     let guard = lock();
     let mut gx = guard.gx.borrow_mut();
     let mut devices = guard.devices.borrow_mut();
@@ -360,7 +366,7 @@ pub(crate) fn device_release(device: *mut c_void) -> c_ulong {
         device::destroy_device(&mut gx, object);
         devices[idx] = None;
     }
-    count as c_ulong
+    count as u32
 }
 
 pub(crate) fn device_begin_scene() -> GxResult {
@@ -506,11 +512,11 @@ pub unsafe fn gx_direct_draw_create(out: *mut *mut c_void) -> GxResult {
     res
 }
 
-pub unsafe fn gx_direct_draw_release(dd: *mut c_void) -> c_ulong {
+pub unsafe fn gx_direct_draw_release(dd: *mut c_void) -> u32 {
     dd_release(dd)
 }
 
-pub unsafe fn gx_direct_draw_set_cooperative_level(dd: *mut c_void, window: *mut c_void, flags: c_ulong) -> GxResult {
+pub unsafe fn gx_direct_draw_set_cooperative_level(dd: *mut c_void, window: *mut c_void, flags: u32) -> GxResult {
     dd_set_cooperative_level(dd, window, flags)
 }
 
@@ -524,7 +530,7 @@ pub unsafe fn gx_direct_draw_create_surface(
     res
 }
 
-pub unsafe fn gx_surface_release(surface: *mut c_void) -> c_ulong {
+pub unsafe fn gx_surface_release(surface: *mut c_void) -> u32 {
     surface_release(surface)
 }
 
@@ -533,7 +539,7 @@ pub unsafe fn gx_surface_blt(
     destination: *const RECT,
     source: *mut c_void,
     source_rect: *const RECT,
-    flags: c_ulong,
+    flags: u32,
     fx: *const GxBltFx,
 ) -> GxResult {
     let fill = fx.as_ref().map_or(0, |fx| fx.dwFillColor) as u32;
@@ -544,7 +550,7 @@ pub unsafe fn gx_surface_lock(
     surface: *mut c_void,
     rect_pointer: *const RECT,
     out: *mut GxSurfaceDesc,
-    flags: c_ulong,
+    flags: u32,
 ) -> GxResult {
     match surface_lock(surface, rect_pointer.as_ref().copied(), flags as u32) {
         Ok(description) => {
@@ -559,15 +565,15 @@ pub unsafe fn gx_surface_unlock(surface: *mut c_void) -> GxResult {
     surface_unlock(surface)
 }
 
-pub fn gx_set_render_percent(percent: c_ulong) {
+pub fn gx_set_render_percent(percent: u32) {
     settings().set_render_percent(percent as u32);
 }
 
-pub fn gx_set_frame_limit(frames_per_second: c_long) {
+pub fn gx_set_frame_limit(frames_per_second: i32) {
     settings().set_frame_limit(frames_per_second as i64);
 }
 
-pub fn gx_set_texture_filtering(mode: c_ulong) {
+pub fn gx_set_texture_filtering(mode: u32) {
     settings().set_texture_filtering(mode as u32);
 }
 
@@ -575,11 +581,11 @@ pub fn gx_set_brightness(gamma: f32) {
     settings().set_brightness(gamma);
 }
 
-pub unsafe fn gx_game_size(percent: c_ulong, windowed: bool, out_width: *mut c_ulong, out_height: *mut c_ulong) {
+pub unsafe fn gx_game_size(percent: u32, windowed: bool, out_width: *mut u32, out_height: *mut u32) {
     let info = RealPlatform.display_info(); // no lock: as the C++
     let (width, height) = modes::game_size(&info, percent as u32, windowed);
-    *out_width = width as c_ulong;
-    *out_height = height as c_ulong;
+    *out_width = width as u32;
+    *out_height = height as u32;
 }
 
 /// TEST ONLY: a callback before every presented frame.
@@ -591,21 +597,21 @@ pub fn test_set_present_hook(hook: Option<extern "C" fn(*mut c_void, *mut c_void
 pub unsafe fn test_read_frame(
     frame: *mut c_void,
     out_pixels: *mut c_void,
-    capacity: c_ulong,
-    out_width: *mut c_ulong,
-    out_height: *mut c_ulong,
-) -> c_long {
+    capacity: u32,
+    out_width: *mut u32,
+    out_height: *mut u32,
+) -> i32 {
     let guard = lock();
     let mut gx = guard.gx.borrow_mut();
     let identifier = id(frame);
     let (width, height) = (gx.s(identifier).width, gx.s(identifier).height);
-    *out_width = width as c_ulong;
-    *out_height = height as c_ulong;
+    *out_width = width as u32;
+    *out_height = height as u32;
     let out = if out_pixels.is_null() {
         None
     } else {
         Some(std::slice::from_raw_parts_mut(out_pixels as *mut u8, width as usize * height as usize * 4))
     };
     let (result, _, _) = gx.test_read_frame(identifier, out, capacity as u32);
-    result as c_long
+    result as i32
 }

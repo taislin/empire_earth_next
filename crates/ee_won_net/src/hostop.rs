@@ -339,7 +339,6 @@ pub const EE_WON_HOST_OP_RECV_BYTES_FROM: i64 = 7;
 
 /// One call of the op on the C++ side: the code, its inputs, its outputs. Bytes come back through `out_sink`
 /// (not called: NULL).
-#[repr(C)]
 pub struct EeWonHostCall {
     pub code: i32,
     /// the objects (a third only where a statement takes three)
@@ -833,6 +832,7 @@ trait HostDyn: Send + Sync {
     fn set_native(&self, own: crate::hostbase::Own);
     fn base_get(&self, which: i32) -> i64;
     fn base_set(&self, which: i32, num: i64, obj: Obj);
+    #[cfg(test)]
     fn call(&self, code: i32, obj: [Obj; 3], num: [i64; 2], data: &[u8], addr: [u8; 6]) -> Reply;
     fn run(&self);
     fn callback(&self, id: i32, op: Obj) -> bool;
@@ -859,6 +859,7 @@ impl<P: Plan> HostDyn for Host<P> {
     fn base_set(&self, which: i32, num: i64, obj: Obj) {
         Host::base_set(self, which, num, obj)
     }
+    #[cfg(test)]
     fn call(&self, code: i32, obj: [Obj; 3], num: [i64; 2], data: &[u8], addr: [u8; 6]) -> Reply {
         Host::call(self, code, obj, num, data, addr)
     }
@@ -964,29 +965,6 @@ pub unsafe fn ee_won_hostop_bind_native(
     unsafe {
         (*op).op.bind(f, host);
         (*op).op.set_native(own);
-    }
-}
-
-/// One call made as the op makes its own (`Host::call`): `call`'s inputs in, its `out_obj`, `out_num` and `out_addr`
-/// written, its bytes (if any) to `call`'s `out_sink`. For the drivers (won_serverop_test): the C++ side's answers
-/// and the op's own, code for code.
-///
-/// # Safety
-/// `op` is a live, bound op; `call` a valid call whose `data` holds `len` bytes and whose sink takes its context.
-pub unsafe fn ee_won_hostop_call(op: *const EeWonHostOp, call: *mut EeWonHostCall) {
-    // SAFETY: the caller's call
-    let c = unsafe { &mut *call };
-    // SAFETY: as above
-    let data = unsafe { ffi::bytes(c.data, c.len) }.to_vec();
-    let obj = [Obj::of(c.obj[0]), Obj::of(c.obj[1]), Obj::of(c.obj[2])];
-    // SAFETY: the caller's live op
-    let r = unsafe { (*op).op.call(c.code, obj, c.num, &data, c.addr) };
-    c.out_obj = r.obj.ptr();
-    c.out_num = r.num;
-    c.out_addr = r.addr;
-    if let Some(b) = r.bytes {
-        // SAFETY: the sink's contract
-        unsafe { ffi::give(c.out_sink, c.out_context, &b) };
     }
 }
 

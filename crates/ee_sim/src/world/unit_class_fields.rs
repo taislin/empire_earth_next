@@ -8,17 +8,16 @@
 
 #![allow(non_snake_case)]
 
+use crate::ids::{BehaviorId, ClassId};
 use crate::units::obj_fields::EeCxxGraphicObject;
-use crate::world::unit_fields::{EeCxxUnitBehavior, EeCxxUnitClass};
-use std::os::raw::{c_long, c_ulong, c_void};
+use std::os::raw::c_void;
 
 /// `EEUnitClass`'s plain members (ee/EEUnit.h), in the class's order.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsUnitClassFields {
-    pub mAirTrafficType: c_long,
+    pub mAirTrafficType: i32,
     /// the command buttons (30: formation)
-    pub mCommands: [c_ulong; 9],
+    pub mCommands: [u32; 9],
     pub mCruiseAltitude: f32,
     pub mMinRange: f32,
     pub mRange: f32,
@@ -44,7 +43,7 @@ pub struct EeUnitsUnitClassFields {
     pub mOuterCollisionSphere: f32,
     pub mInnerCollisionSphere: f32,
     pub mLaunchPitch: f32,
-    pub mL180: c_long,
+    pub mL180: i32,
     pub mConversionResistance: f32,
     pub mConversionRate: f32,
     pub mSlopeSpeedPenalty: f32,
@@ -57,65 +56,65 @@ pub struct EeUnitsUnitClassFields {
     pub mHealDelay: f32,
     pub mLoadRange: f32,
     pub mUnloadRange: f32,
-    pub mIsComplex: c_long,
-    pub mCategory: c_ulong,
-    pub mUnitType: c_ulong,
-    pub mCombatReaction: c_long,
-    pub mWeapon: c_long,
-    pub mFamily: c_ulong,
-    pub mAmmoType: c_long,
-    pub mAIKind: c_ulong,
-    pub mCounterKind1: c_ulong,
-    pub mCounterKind2: c_ulong,
-    pub mCounterKind3: c_ulong,
-    pub mKindFlags: c_long,
-    pub mTechnology: c_long,
-    pub mGarrisonTechnology: c_long,
-    pub mWaterKind: c_long,
+    pub mIsComplex: i32,
+    pub mCategory: u32,
+    pub mUnitType: u32,
+    pub mCombatReaction: i32,
+    pub mWeapon: i32,
+    pub mFamily: u32,
+    pub mAmmoType: i32,
+    pub mAIKind: u32,
+    pub mCounterKind1: u32,
+    pub mCounterKind2: u32,
+    pub mCounterKind3: u32,
+    pub mKindFlags: i32,
+    pub mTechnology: i32,
+    pub mGarrisonTechnology: i32,
+    pub mWaterKind: i32,
     /// the base armour per weapon kind
-    pub mArmor: [c_long; 6],
-    pub mL208: c_long,
-    pub mEpoch: c_long,
-    pub mReloadTime: c_long,
-    pub mAttack: c_long,
-    pub mWorkRate: c_long,
-    pub mGatherTimes: [c_long; 7],
-    pub mFlightTime: c_long,
-    pub mLeadership: c_long,
-    pub mMaxObjectCarry: c_long,
-    pub mInfluence: c_long,
-    pub mRottingTime: c_long,
-    pub mTransportCapacity: c_long,
-    pub mGarrisonCapacity: c_long,
-    pub mRepairRate: c_long,
-    pub mWeight: c_long,
-    pub mHitPoints: c_long,
-    pub mNameStringID: c_long,
-    pub mTargetSearchInterval: c_long,
-    pub mResourceType: c_long,
-    pub mResourceAmount: c_long,
-    pub mCarryAmount: c_long,
-    pub mHealingPoints: c_long,
-    pub mRegeneration: c_long,
-    pub mPowerRegeneration: c_long,
-    pub mPower: c_long,
-    pub mL284: c_long,
-    pub mMissileDelayTime: c_long,
-    pub mTileSize: c_long,
-    pub mCloakRadius: c_long,
-    pub mL294: c_long,
-    pub mOverlapUnitSet: c_long,
-    pub mAmmunition: c_long,
-    pub mNumUnits: c_long,
-    pub mLastUnitGoneTime: c_long,
-    pub mMiniMapColor: c_long,
-    pub mInitialGarrisonCount: c_long,
-    pub mWonderBonus: c_long,
-    pub mWonderUnitSet: c_long,
-    pub mMinConversionTime: c_long,
+    pub mArmor: [i32; 6],
+    pub mL208: i32,
+    pub mEpoch: i32,
+    pub mReloadTime: i32,
+    pub mAttack: i32,
+    pub mWorkRate: i32,
+    pub mGatherTimes: [i32; 7],
+    pub mFlightTime: i32,
+    pub mLeadership: i32,
+    pub mMaxObjectCarry: i32,
+    pub mInfluence: i32,
+    pub mRottingTime: i32,
+    pub mTransportCapacity: i32,
+    pub mGarrisonCapacity: i32,
+    pub mRepairRate: i32,
+    pub mWeight: i32,
+    pub mHitPoints: i32,
+    pub mNameStringID: i32,
+    pub mTargetSearchInterval: i32,
+    pub mResourceType: i32,
+    pub mResourceAmount: i32,
+    pub mCarryAmount: i32,
+    pub mHealingPoints: i32,
+    pub mRegeneration: i32,
+    pub mPowerRegeneration: i32,
+    pub mPower: i32,
+    pub mL284: i32,
+    pub mMissileDelayTime: i32,
+    pub mTileSize: i32,
+    pub mCloakRadius: i32,
+    pub mL294: i32,
+    pub mOverlapUnitSet: i32,
+    pub mAmmunition: i32,
+    pub mNumUnits: i32,
+    pub mLastUnitGoneTime: i32,
+    pub mMiniMapColor: i32,
+    pub mInitialGarrisonCount: i32,
+    pub mWonderBonus: i32,
+    pub mWonderUnitSet: i32,
+    pub mMinConversionTime: i32,
     /// the area-effect template ids
-    pub mAreaEffectTemplates: [c_long; 4],
-    pub mAnimalID: c_long,
+    pub mAreaEffectTemplates: [i32; 4],
+    pub mAnimalID: i32,
     /// the movement domains (land 2, air 1, sea 4, space 8)
     pub mDomains: u8,
     pub mB2D1: bool,
@@ -198,80 +197,6 @@ pub struct EeUnitsUnitClassFields {
     pub mIsLandBuildingClass: bool,
 }
 
-/// `EEUnitClass`'s pointer members (units round 11; were C++ members of ee/EEUnit.h), the third base of
-/// `class EEUnitClass : public UReferenceCounter, public EeUnitsUnitClassFields, public EeUnitsUnitClassLinks`, in
-/// the original's member order (+0x060 `mAIScript` .. +0x118 `mBehavior`). A record of its own: `fill` writes the
-/// plain record whole after the constructor has set these. The C++ reads them by name, typed `class X*` (the
-/// renames in rust/cbindgen.toml). The 29 effects are contiguous from `mAttachedEffect` (`GetEffects`' array).
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct EeUnitsUnitClassLinks {
-    /// the class's AI script (EEUnitAction::GetScript of its name: a Rust script's handle)
-    pub mAIScript: *mut c_void,
-    pub mAttachedEffect: *mut EeCxxGraphicEffect,
-    pub mDeathEffect: *mut EeCxxGraphicEffect,
-    pub mDamageEffect: *mut EeCxxGraphicEffect,
-    pub mHealEffect: *mut EeCxxGraphicEffect,
-    pub mFireTrailEffect: *mut EeCxxGraphicEffect,
-    pub mTrailEffect: *mut EeCxxGraphicEffect,
-    pub mMuzzleFlashEffect: *mut EeCxxGraphicEffect,
-    pub mRippleEffect: *mut EeCxxGraphicEffect,
-    pub mSplashEffect: *mut EeCxxGraphicEffect,
-    pub mImpactSparksEffect: *mut EeCxxGraphicEffect,
-    pub mImpactBloodEffect: *mut EeCxxGraphicEffect,
-    pub mEffect090: *mut EeCxxGraphicEffect,
-    pub mCreationEffect: *mut EeCxxGraphicEffect,
-    pub mEffect098: *mut EeCxxGraphicEffect,
-    pub mEffect09C: *mut EeCxxGraphicEffect,
-    pub mEffect0A0: *mut EeCxxGraphicEffect,
-    pub mEffect0A4: *mut EeCxxGraphicEffect,
-    pub mEffect0A8: *mut EeCxxGraphicEffect,
-    pub mSpecialAttackEffect: *mut EeCxxGraphicEffect,
-    pub mEffect0B0: *mut EeCxxGraphicEffect,
-    pub mShotEffect: *mut EeCxxGraphicEffect,
-    pub mLeprosyEffect: *mut EeCxxGraphicEffect,
-    pub mPlagueEffect: *mut EeCxxGraphicEffect,
-    pub mPulseCannonEffect: *mut EeCxxGraphicEffect,
-    pub mMoraleEffect: *mut EeCxxGraphicEffect,
-    pub mBattleCryEffect: *mut EeCxxGraphicEffect,
-    pub mShellHoleEffect: *mut EeCxxGraphicEffect,
-    pub mEffect0D0: *mut EeCxxGraphicEffect,
-    pub mBloodStainEffect: *mut EeCxxGraphicEffect,
-    /// the class media (LoadClassMedia, UnloadClassMedia)
-    pub mModel: *mut EeCxxGraphicObject,
-    pub mButton: *mut EeCxxButtonObject,
-    pub mCreationSound: *mut EeCxxSoundObject,
-    pub mAcknowledgeSounds: [*mut EeCxxSoundObject; 2],
-    pub mSelectionSounds: [*mut EeCxxSoundObject; 2],
-    pub mDeathSound: *mut EeCxxSoundObject,
-    /// the related classes (referenced; the destructor dereferences them)
-    pub mProjectileClass: *mut EeCxxUnitClass,
-    pub mScaffoldingClass: *mut EeCxxUnitClass,
-    /// `VirtualC4` creates a unit of it where the unit dies
-    pub mDeathClass: *mut EeCxxUnitClass,
-    pub mDeathSpawnClass: *mut EeCxxUnitClass,
-    pub mRemainsClass: *mut EeCxxUnitClass,
-    /// the class it packs/unpacks into (EEMPackUnpack)
-    pub mPackedClass: *mut EeCxxUnitClass,
-    /// the class's physics model
-    pub mPhysicsModel: *mut EeCxxPhysicsModel,
-    /// the record's upgrade table (`EEUCUpgradeTable::sTable`'s entry: its Rust record)
-    pub mImprovements: *mut ee_data::tables::EeDataUpgradeFields,
-    /// the units' default behaviour (EEUnitBehavior::sTable[record->mBehavior])
-    pub mBehavior: *mut EeCxxUnitBehavior,
-}
-
-impl Default for EeUnitsUnitClassLinks {
-    fn default() -> Self {
-        // SAFETY: every field is a raw pointer: all zero is each one's default
-        unsafe { std::mem::zeroed() }
-    }
-}
-
-// SAFETY: the pointers are the C++ class's members, read and written only on the simulation thread
-unsafe impl Send for EeUnitsUnitClassLinks {}
-unsafe impl Sync for EeUnitsUnitClassLinks {}
-
 /// The C++ classes the links point to (opaque; written `class X` / `struct X` in the generated header).
 pub struct EeCxxGraphicEffect {
     _opaque: [u8; 0],
@@ -286,6 +211,139 @@ pub struct EeCxxPhysicsModel {
     _opaque: [u8; 0],
 }
 
+macro_rules! define_opaque_handle {
+    ($($(#[$meta:meta])* $name:ident => $target:ty;)*) => {
+        $(
+            $(#[$meta])*
+            #[repr(transparent)]
+            #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+            pub struct $name(usize);
+
+            impl $name {
+                /// Null / absent handle.
+                pub const NONE: Self = Self(0);
+
+                /// Returns `true` when this handle is null (`0`).
+                #[inline]
+                pub const fn is_null(self) -> bool {
+                    self.0 == 0
+                }
+
+                /// Returns the raw `usize` address/handle value (`0` for null).
+                #[inline]
+                pub const fn raw(self) -> usize {
+                    self.0
+                }
+
+                /// Wraps a raw `usize` address/handle value (`0` for null).
+                #[inline]
+                pub const fn from_raw(raw: usize) -> Self {
+                    Self(raw)
+                }
+
+                /// Wraps a mutable raw pointer (`null` -> [`Self::NONE`]).
+                #[inline]
+                pub fn from_ptr(ptr: *mut $target) -> Self {
+                    Self(ptr as usize)
+                }
+
+                /// Returns the mutable raw pointer (null when [`Self::NONE`]).
+                #[inline]
+                pub fn as_ptr(self) -> *mut $target {
+                    std::ptr::with_exposed_provenance_mut(self.0)
+                }
+
+                /// Casts the underlying raw pointer to `*mut U`.
+                #[inline]
+                pub fn cast<U>(self) -> *mut U {
+                    self.as_ptr().cast()
+                }
+            }
+        )*
+    };
+}
+pub(crate) use define_opaque_handle;
+
+define_opaque_handle! {
+    /// Opaque handle to a class's AI script (`EEUnitAction::GetScript`).
+    AiScriptHandle => c_void;
+    /// Opaque handle to a `EEGraphicEffect`.
+    GraphicEffectHandle => EeCxxGraphicEffect;
+    /// Opaque handle to a `EEGraphicObject`.
+    GraphicObjectHandle => EeCxxGraphicObject;
+    /// Opaque handle to a `EEButtonObject`.
+    ButtonHandle => EeCxxButtonObject;
+    /// Opaque handle to a `EESoundObject`.
+    SoundObjectHandle => EeCxxSoundObject;
+    /// Opaque handle to a `EEPhysicsModel`.
+    PhysicsModelHandle => EeCxxPhysicsModel;
+    /// Opaque handle to an `EEUCUpgradeTable` entry (`EeDataUpgradeFields`).
+    UpgradeDataHandle => ee_data::tables::EeDataUpgradeFields;
+}
+
+/// `EEUnitClass`'s handle and ID members (units round 11; were C++ members of ee/EEUnit.h), the third base of
+/// `class EEUnitClass : public UReferenceCounter, public EeUnitsUnitClassFields, public EeUnitsUnitClassLinks`, in
+/// the original's member order (+0x060 `mAIScript` .. +0x118 `mBehavior`). A record of its own: `fill` writes the
+/// plain record whole after the constructor has set these. The 29 effects are contiguous from `mAttachedEffect`
+/// (`GetEffects`' array).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EeUnitsUnitClassLinks {
+    /// the class's AI script (EEUnitAction::GetScript of its name: a Rust script's handle)
+    pub mAIScript: AiScriptHandle,
+    pub mAttachedEffect: GraphicEffectHandle,
+    pub mDeathEffect: GraphicEffectHandle,
+    pub mDamageEffect: GraphicEffectHandle,
+    pub mHealEffect: GraphicEffectHandle,
+    pub mFireTrailEffect: GraphicEffectHandle,
+    pub mTrailEffect: GraphicEffectHandle,
+    pub mMuzzleFlashEffect: GraphicEffectHandle,
+    pub mRippleEffect: GraphicEffectHandle,
+    pub mSplashEffect: GraphicEffectHandle,
+    pub mImpactSparksEffect: GraphicEffectHandle,
+    pub mImpactBloodEffect: GraphicEffectHandle,
+    pub mEffect090: GraphicEffectHandle,
+    pub mCreationEffect: GraphicEffectHandle,
+    pub mEffect098: GraphicEffectHandle,
+    pub mEffect09C: GraphicEffectHandle,
+    pub mEffect0A0: GraphicEffectHandle,
+    pub mEffect0A4: GraphicEffectHandle,
+    pub mEffect0A8: GraphicEffectHandle,
+    pub mSpecialAttackEffect: GraphicEffectHandle,
+    pub mEffect0B0: GraphicEffectHandle,
+    pub mShotEffect: GraphicEffectHandle,
+    pub mLeprosyEffect: GraphicEffectHandle,
+    pub mPlagueEffect: GraphicEffectHandle,
+    pub mPulseCannonEffect: GraphicEffectHandle,
+    pub mMoraleEffect: GraphicEffectHandle,
+    pub mBattleCryEffect: GraphicEffectHandle,
+    pub mShellHoleEffect: GraphicEffectHandle,
+    pub mEffect0D0: GraphicEffectHandle,
+    pub mBloodStainEffect: GraphicEffectHandle,
+    /// the class media (LoadClassMedia, UnloadClassMedia)
+    pub mModel: GraphicObjectHandle,
+    pub mButton: ButtonHandle,
+    pub mCreationSound: SoundObjectHandle,
+    pub mAcknowledgeSounds: [SoundObjectHandle; 2],
+    pub mSelectionSounds: [SoundObjectHandle; 2],
+    pub mDeathSound: SoundObjectHandle,
+    /// the related classes (referenced; the destructor dereferences them)
+    pub mProjectileClass: Option<ClassId>,
+    pub mScaffoldingClass: Option<ClassId>,
+    /// `VirtualC4` creates a unit of it where the unit dies
+    pub mDeathClass: Option<ClassId>,
+    pub mDeathSpawnClass: Option<ClassId>,
+    pub mRemainsClass: Option<ClassId>,
+    /// the class it packs/unpacks into (EEMPackUnpack)
+    pub mPackedClass: Option<ClassId>,
+    /// the class's physics model
+    pub mPhysicsModel: PhysicsModelHandle,
+    /// the record's upgrade table (`EEUCUpgradeTable::sTable`'s entry: its Rust record)
+    pub mImprovements: UpgradeDataHandle,
+    /// the units' default behaviour (EEUnitBehavior::sTable[record->mBehavior])
+    pub mBehavior: Option<BehaviorId>,
+}
+
 /// The class's 29 effects and 6 related classes in the constructor's order (the record's: EEUnitClass.cpp's member
 /// pointer tables until units round 11).
 pub const EE_UNIT_CLASS_EFFECTS: usize = 29;
@@ -293,19 +351,97 @@ pub const EE_UNIT_CLASS_EFFECTS: usize = 29;
 impl EeUnitsUnitClassLinks {
     /// Effect `i` of the constructor's order: death, damage, heal, fire trail, trail, muzzle flash, ripple, splash,
     /// impact sparks, impact blood, attached, then the members from `mEffect090` on in their own order.
-    pub fn effect_slot(&mut self, i: usize) -> &mut *mut EeCxxGraphicEffect {
+    pub fn effect_slot(&mut self, i: usize) -> &mut GraphicEffectHandle {
         let member = match i {
             0..=9 => i + 1,
             10 => 0,
             _ => i,
         };
-        assert!(member < EE_UNIT_CLASS_EFFECTS, "a class has 29 effects");
-        // SAFETY: the 29 effect pointers are contiguous from mAttachedEffect (repr(C), the test below)
-        unsafe { &mut *(&raw mut self.mAttachedEffect).add(member) }
+        match member {
+            0 => &mut self.mAttachedEffect,
+            1 => &mut self.mDeathEffect,
+            2 => &mut self.mDamageEffect,
+            3 => &mut self.mHealEffect,
+            4 => &mut self.mFireTrailEffect,
+            5 => &mut self.mTrailEffect,
+            6 => &mut self.mMuzzleFlashEffect,
+            7 => &mut self.mRippleEffect,
+            8 => &mut self.mSplashEffect,
+            9 => &mut self.mImpactSparksEffect,
+            10 => &mut self.mImpactBloodEffect,
+            11 => &mut self.mEffect090,
+            12 => &mut self.mCreationEffect,
+            13 => &mut self.mEffect098,
+            14 => &mut self.mEffect09C,
+            15 => &mut self.mEffect0A0,
+            16 => &mut self.mEffect0A4,
+            17 => &mut self.mEffect0A8,
+            18 => &mut self.mSpecialAttackEffect,
+            19 => &mut self.mEffect0B0,
+            20 => &mut self.mShotEffect,
+            21 => &mut self.mLeprosyEffect,
+            22 => &mut self.mPlagueEffect,
+            23 => &mut self.mPulseCannonEffect,
+            24 => &mut self.mMoraleEffect,
+            25 => &mut self.mBattleCryEffect,
+            26 => &mut self.mShellHoleEffect,
+            27 => &mut self.mEffect0D0,
+            28 => &mut self.mBloodStainEffect,
+            _ => panic!("a class has 29 effects"),
+        }
+    }
+
+    /// Effect handle at raw member index `i` from `mAttachedEffect` (`GetEffects()[i]`, `i < 29`).
+    pub fn effect_member(&self, i: usize) -> GraphicEffectHandle {
+        match i {
+            0 => self.mAttachedEffect,
+            1 => self.mDeathEffect,
+            2 => self.mDamageEffect,
+            3 => self.mHealEffect,
+            4 => self.mFireTrailEffect,
+            5 => self.mTrailEffect,
+            6 => self.mMuzzleFlashEffect,
+            7 => self.mRippleEffect,
+            8 => self.mSplashEffect,
+            9 => self.mImpactSparksEffect,
+            10 => self.mImpactBloodEffect,
+            11 => self.mEffect090,
+            12 => self.mCreationEffect,
+            13 => self.mEffect098,
+            14 => self.mEffect09C,
+            15 => self.mEffect0A0,
+            16 => self.mEffect0A4,
+            17 => self.mEffect0A8,
+            18 => self.mSpecialAttackEffect,
+            19 => self.mEffect0B0,
+            20 => self.mShotEffect,
+            21 => self.mLeprosyEffect,
+            22 => self.mPlagueEffect,
+            23 => self.mPulseCannonEffect,
+            24 => self.mMoraleEffect,
+            25 => self.mBattleCryEffect,
+            26 => self.mShellHoleEffect,
+            27 => self.mEffect0D0,
+            28 => self.mBloodStainEffect,
+            _ => GraphicEffectHandle::NONE,
+        }
     }
 
     /// Related class `k`: projectile, scaffolding, death, death spawn, packed, remains.
-    pub fn related_slot(&mut self, k: usize) -> &mut *mut EeCxxUnitClass {
+    pub fn related_class(&self, k: usize) -> Option<ClassId> {
+        match k {
+            0 => self.mProjectileClass,
+            1 => self.mScaffoldingClass,
+            2 => self.mDeathClass,
+            3 => self.mDeathSpawnClass,
+            4 => self.mPackedClass,
+            5 => self.mRemainsClass,
+            _ => panic!("a class has 6 related classes"),
+        }
+    }
+
+    /// Related class `k`: projectile, scaffolding, death, death spawn, packed, remains.
+    pub fn related_slot(&mut self, k: usize) -> &mut Option<ClassId> {
         match k {
             0 => &mut self.mProjectileClass,
             1 => &mut self.mScaffoldingClass,
@@ -358,33 +494,6 @@ pub fn record_related(r: &ee_data::tables::DbUnitClass, k: usize) -> i32 {
     [r.mProjectileType, r.mScaffoldingType, r.mDeathType, r.mDeathSpawnType, r.mPackedType, r.mRemainsType][k]
 }
 
-/// `&class->` related class `k`.
-///
-/// # Safety
-/// `links` is a live class's record; `k` below 6.
-pub unsafe fn ee_units_uc_related_slot(links: *mut EeUnitsUnitClassLinks, k: i32) -> *mut *mut EeCxxUnitClass {
-    // SAFETY: the caller's contract
-    unsafe { (*links).related_slot(k as usize) }
-}
-
-/// The record's effect id `i`.
-///
-/// # Safety
-/// `record` is a live record; `i` below 29.
-pub unsafe fn ee_units_uc_record_effect(record: *const ee_data::tables::DbUnitClass, i: i32) -> i32 {
-    // SAFETY: the caller's contract
-    record_effect(unsafe { &*record }, i as usize)
-}
-
-/// The record's related unit type `k`.
-///
-/// # Safety
-/// `record` is a live record; `k` below 6.
-pub unsafe fn ee_units_uc_record_related(record: *const ee_data::tables::DbUnitClass, k: i32) -> i32 {
-    // SAFETY: the caller's contract
-    record_related(unsafe { &*record }, k as usize)
-}
-
 #[cfg(test)]
 mod links_tests {
     use super::*;
@@ -398,16 +507,15 @@ mod links_tests {
             28 * p
         );
         assert_eq!(offset_of!(EeUnitsUnitClassLinks, mModel), 30 * p);
-        assert_eq!(offset_of!(EeUnitsUnitClassLinks, mBehavior), 46 * p);
-        assert_eq!(size_of::<EeUnitsUnitClassLinks>(), 47 * p);
-        assert!(EeUnitsUnitClassLinks::default().mBehavior.is_null());
+        assert!(EeUnitsUnitClassLinks::default().mBehavior.is_none());
+        assert!(EeUnitsUnitClassLinks::default().mProjectileClass.is_none());
     }
 
     #[test]
     fn the_slots_follow_the_constructors_order() {
         let mut l = EeUnitsUnitClassLinks::default();
         let base = &raw const l as usize;
-        let at = |p: &mut *mut EeCxxGraphicEffect| p as *mut _ as usize - base;
+        let at = |p: &mut GraphicEffectHandle| p as *mut _ as usize - base;
         assert_eq!(at(l.effect_slot(0)), offset_of!(EeUnitsUnitClassLinks, mDeathEffect));
         assert_eq!(at(l.effect_slot(9)), offset_of!(EeUnitsUnitClassLinks, mImpactBloodEffect));
         assert_eq!(at(l.effect_slot(10)), offset_of!(EeUnitsUnitClassLinks, mAttachedEffect));
@@ -416,7 +524,7 @@ mod links_tests {
         assert_eq!(at(l.effect_slot(18)), offset_of!(EeUnitsUnitClassLinks, mSpecialAttackEffect));
         assert_eq!(at(l.effect_slot(24)), offset_of!(EeUnitsUnitClassLinks, mMoraleEffect));
         assert_eq!(at(l.effect_slot(28)), offset_of!(EeUnitsUnitClassLinks, mBloodStainEffect));
-        let rel = |p: &mut *mut EeCxxUnitClass| p as *mut _ as usize - base;
+        let rel = |p: &mut Option<ClassId>| p as *mut _ as usize - base;
         assert_eq!(rel(l.related_slot(4)), offset_of!(EeUnitsUnitClassLinks, mPackedClass));
         assert_eq!(rel(l.related_slot(5)), offset_of!(EeUnitsUnitClassLinks, mRemainsClass));
     }

@@ -262,7 +262,7 @@ pub enum EeWonLobbyPrvCall {
 }
 
 use ee_won_net::ipobj::EeWonIpAddr;
-use std::ffi::{c_long, c_void};
+use std::ffi::c_void;
 use std::sync::Mutex;
 use EeWonLobbyPrvOp as Op;
 
@@ -394,14 +394,15 @@ pub(crate) fn run_with_status(op: isize, title: isize, details: isize, mode: isi
 }
 
 /// `LobbyPersist()` for `persistobj.rs`: the game's `EeWonPersist*` (NULL without a lobby).
-pub(crate) fn game_persist() -> *mut crate::persistobj::EeWonPersist {
+pub(crate) fn game_persist() -> Option<crate::persistobj::PersistRef> {
     crate::gameprv::game_persist()
 }
 
 /// `gLobbyData->mPingLogic` or `mInitLogic`'s `Call(call, a, b, c)` (None: the host's).
 pub(crate) fn logic_call(l: Logic, call: crate::logics::EeWonLogicCall, a: isize, b: isize, c: isize) -> Option<isize> {
     let p = logic(l)?;
-    Some(crate::logics::ee_won_logic_call(p.cast(), call, a, b, c))
+    let obj = crate::logicshell::made_logic(p)?;
+    Some(obj.call(call, a, b, c))
 }
 
 /// `gLobbyData->mStagingLogic->Call(call, a, b, c)` (None: the host's).
@@ -413,7 +414,8 @@ pub(crate) fn staging_call(call: crate::stagingobj::EeWonStagingCall, a: isize, 
 /// `gLobbyData->mRoutingLogic->Call(call, a, b)` (None: the host's).
 pub(crate) fn route_call(call: crate::routelogic::EeWonRouteLogicCall, a: isize, b: isize) -> Option<isize> {
     let p = logic(Logic::Routing)?;
-    Some(crate::routelogic::ee_won_routelogic_call(p.cast(), call, a, b))
+    let obj = crate::logicshell::made_route(p)?;
+    Some(obj.call(call, a, b))
 }
 
 /// The staging logic's slot `slot` (`GetMyLobbyGame()`: 0, `GetMyLobbyClient()`: 1; borrowed; None: the host's).
@@ -446,8 +448,7 @@ pub(crate) fn my_client() -> Option<isize> {
 /// `LobbyGetServerList()`: the routing logic's server list (None: the host's).
 pub(crate) fn server_list() -> Option<isize> {
     let p = logic(Logic::Routing)?;
-    let shell = crate::routelogic::shell_of(p.cast());
-    Some(crate::logicshell::slot(shell, 0) as isize)
+    Some(crate::logicshell::slot(p, 0) as isize)
 }
 
 /// The staging logic's slot `slot` for the game's C++ (`GetMyLobbyGame()`: 0, `GetMyLobbyClient()`: 1; null
@@ -500,7 +501,7 @@ pub(crate) fn firewall_flag(behind: bool) -> isize {
 }
 
 /// A member's value (without a lobby: `WS_None` for the version status, else 0).
-pub fn ee_won_lobbyprv_get(f: EeWonLobbyPrvField) -> i64 {
+pub(crate) fn ee_won_lobbyprv_get(f: EeWonLobbyPrvField) -> i64 {
     use EeWonLobbyPrvField as F;
     let g = vals();
     let Some(v) = g.as_ref() else {
@@ -523,7 +524,7 @@ pub fn ee_won_lobbyprv_get(f: EeWonLobbyPrvField) -> i64 {
 }
 
 /// A member set (nothing without a lobby).
-pub fn ee_won_lobbyprv_set(f: EeWonLobbyPrvField, x: i64) {
+pub(crate) fn ee_won_lobbyprv_set(f: EeWonLobbyPrvField, x: i64) {
     use EeWonLobbyPrvField as F;
     let mut g = vals();
     let Some(v) = g.as_mut() else { return };
@@ -583,12 +584,12 @@ pub unsafe fn hash_login(login: *const ee_won_net::authlogin::EeWonAuthLogin, co
 
 /// LobbyIsTOUNewer: whether the recorded system or game terms of use are newer than the times given (false without
 /// a lobby).
-pub fn ee_won_lobbyprv_tou_newer(sys: c_long, game: c_long) -> bool {
+pub fn ee_won_lobbyprv_tou_newer(sys: i32, game: i32) -> bool {
     vals().as_ref().is_some_and(|v| v.sys_tou > sys as i64 || v.game_tou > game as i64)
 }
 
 /// LobbySetTOUTimes (nothing without a lobby).
-pub fn ee_won_lobbyprv_set_tou(sys: c_long, game: c_long) {
+pub fn ee_won_lobbyprv_set_tou(sys: i32, game: i32) {
     if let Some(v) = vals().as_mut() {
         v.sys_tou = sys as i64;
         v.game_tou = game as i64;
@@ -596,8 +597,8 @@ pub fn ee_won_lobbyprv_set_tou(sys: c_long, game: c_long) {
 }
 
 /// LobbyGetTOUTimes: `Some((sys, game))` when a lobby exists, `None` otherwise.
-pub fn tou_times() -> Option<(c_long, c_long)> {
-    vals().as_ref().map(|v| (v.sys_tou as c_long, v.game_tou as c_long))
+pub fn tou_times() -> Option<(i32, i32)> {
+    vals().as_ref().map(|v| (v.sys_tou as i32, v.game_tou as i32))
 }
 
 /// LobbyResetFirewallTest: the test not done, the public address forgotten (nothing without a lobby).

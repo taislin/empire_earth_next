@@ -27,13 +27,13 @@ mod game {
     use ee_sim::units::player_events::{EeUnitsPlayerEvent, EeUnitsPlayerEventList};
     use ee_sim::units::player_events::{EE_UNITS_EVENTS_PLAYING, EE_UNITS_EVENTS_STOP_PING, EE_UNITS_EVENTS_TEXT};
     use ee_sim::units::player_events_split::*;
-    use std::ffi::{c_long, c_void};
+    use std::ffi::c_void;
 
     use ee_audio::sound::managerobj::{ee_sound_manager_node_is_playing, ee_sound_manager_play_node};
     use ee_audio::sound::objects::{ee_sound_node_dereference, ee_sound_node_reference};
 
     /// The alert sounds (the event's kind - 1): kSoundUnderAttack, kSoundGarrison, kSoundFlare, 0x7d0, 0x7d0.
-    const EVENT_SOUNDS: [std::ffi::c_ulong; 5] = [397, 134, 8, 0x7d0, 0x7d0];
+    const EVENT_SOUNDS: [u32; 5] = [397, 134, 8, 0x7d0, 0x7d0];
 
     pub(super) fn sound_manager() -> usize {
         crate::gamecpp::globals::get!(gSoundManager) as usize
@@ -42,9 +42,7 @@ mod game {
     /// An `EESoundObject`'s `GetSampleID()`.
     pub(super) fn sample_id(sound: P) -> u32 {
         // SAFETY: a live sound object's member at the world layout's offset
-        unsafe {
-            *((sound + ee_sim::world::layout::layout().sound_sample_id as usize) as *const std::ffi::c_ulong) as u32
-        }
+        crate::preload_media::sound_sample_id(sound)
     }
 
     /// `gMiniMap`'s ping point (`mU1216C`) and its flag (`mB12185`).
@@ -56,55 +54,45 @@ mod game {
 
     /// The event list's world, one statement an operation (were EEPlayer.cpp's; the compound ones are
     /// player_events_split.rs').
-    ///
-    /// # Safety
-    /// `list` is a live player's event list; `event` a live event where the operation reads one.
-    pub unsafe extern "C" fn ee_plcpp_events_host(
-        list: *mut EeUnitsPlayerEventList,
-        _player: *mut c_void,
-        op: i32,
-        event: *const EeUnitsPlayerEvent,
-    ) -> i32 {
-        // SAFETY: the caller's live list and event
-        let l = unsafe { &mut *list };
-        let e = || unsafe { &*event };
-        let sound_at = |l: &EeUnitsPlayerEventList| l.mSounds[(e().kind - 1) as usize] as P;
+    pub fn ee_plcpp_events_host(l: &mut EeUnitsPlayerEventList, _player: u64, op: i32, ev: &EeUnitsPlayerEvent) -> i32 {
+        let sound_at = |l: &EeUnitsPlayerEventList| l.mSounds[(ev.kind - 1) as usize].raw();
         // SAFETY (every call below): the game's live sound manager, mini map, mesh and sound objects
         unsafe {
             match op {
                 EE_UNITS_EVENTS_PLAYING => {
-                    return (!l.mSound.is_null() && ee_sound_manager_node_is_playing(sound_manager(), l.mSound as usize))
+                    return (!l.mSound.is_null() && ee_sound_manager_node_is_playing(sound_manager(), l.mSound.raw()))
                         as i32
                 }
                 EE_UNITS_EVENTS_TEXT => {
-                    if e().text != -1 {
-                        let text = crate::screens::hud_direct::resource_string(e().text as i64).unwrap_or(b"");
+                    if ev.text != -1 {
+                        let text = crate::screens::hud_direct::resource_string(ev.text as i64).unwrap_or(b"");
                         crate::gamecpp::wstr::add_chat_text(text);
                     }
                 }
                 EE_UNITS_EVENTS_STOP_PING => ping().mB12185 = false,
-                EE_UNITS_EVENTS_X_CELL_ON => crate::gamecpp::minimap::count_cell(e().x, e().y, true),
-                EE_UNITS_EVENTS_X_CELL_OFF => crate::gamecpp::minimap::count_cell(e().x, e().y, false),
+                EE_UNITS_EVENTS_X_CELL_ON => crate::gamecpp::minimap::count_cell(ev.x, ev.y, true),
+                EE_UNITS_EVENTS_X_CELL_OFF => crate::gamecpp::minimap::count_cell(ev.x, ev.y, false),
                 EE_UNITS_EVENTS_X_TILE_ON | EE_UNITS_EVENTS_X_TILE_OFF => ee_render::ge::tmobj::ee_ge_tm_tile_edit(
                     crate::gamecpp::rast::world_mesh() as *mut _,
-                    e().x as _,
-                    e().y as _,
+                    ev.x as _,
+                    ev.y as _,
                     (op == EE_UNITS_EVENTS_X_TILE_OFF) as _,
                     0,
                 ),
                 EE_UNITS_EVENTS_X_PLAY => {
-                    l.mPlayed =
-                        ee_sound_manager_play_node(sound_manager(), sample_id(sound_at(l)), 1.0, 0.0, 1.0, false)
-                            as *mut _
+                    l.mPlayed = ee_sim::units::player_events::EventSoundInstHandle::from_raw(
+                        ee_sound_manager_play_node(sound_manager(), sample_id(sound_at(l)), 1.0, 0.0, 1.0, false),
+                    )
                 }
-                EE_UNITS_EVENTS_X_CURRENT_RELEASE => ee_sound_node_dereference(l.mSound as usize),
-                EE_UNITS_EVENTS_X_PLAYED_REFERENCE => ee_sound_node_reference(l.mPlayed as usize),
-                EE_UNITS_EVENTS_X_PING_X => ping().mU1216C.x = e().source_x as f32,
-                EE_UNITS_EVENTS_X_PING_Y => ping().mU1216C.y = e().source_y as f32,
+                EE_UNITS_EVENTS_X_CURRENT_RELEASE => ee_sound_node_dereference(l.mSound.raw()),
+                EE_UNITS_EVENTS_X_PLAYED_REFERENCE => ee_sound_node_reference(l.mPlayed.raw()),
+                EE_UNITS_EVENTS_X_PING_X => ping().mU1216C.x = ev.source_x as f32,
+                EE_UNITS_EVENTS_X_PING_Y => ping().mU1216C.y = ev.source_y as f32,
                 EE_UNITS_EVENTS_X_PING_ON => ping().mB12185 = true,
                 EE_UNITS_EVENTS_X_SOUND_GET => {
-                    l.mSounds[(e().kind - 1) as usize] =
-                        crate::preload_media::sound_get(EVENT_SOUNDS[(e().kind - 1) as usize]) as *mut _
+                    l.mSounds[(ev.kind - 1) as usize] = ee_sim::world::unit_class_fields::SoundObjectHandle::from_raw(
+                        crate::preload_media::sound_get(EVENT_SOUNDS[(ev.kind - 1) as usize] as _),
+                    )
                 }
                 EE_UNITS_EVENTS_X_SOUND_LOAD => {
                     crate::preload_media::sound_load_media(sound_at(l));
@@ -125,29 +113,28 @@ mod game {
     pub unsafe fn ee_gamecpp_player_add_event(
         list: *mut c_void,
         player: *mut c_void,
-        x: c_long,
-        y: c_long,
-        from_x: c_long,
-        from_y: c_long,
-        kind: c_long,
-        text: c_long,
+        x: i32,
+        y: i32,
+        from_x: i32,
+        from_y: i32,
+        kind: i32,
+        text: i32,
         force_new: bool,
     ) {
         // SAFETY: the caller's live list and player
-        unsafe {
-            ee_sim::units::player_events::ee_units_events_add(
-                list.cast(),
-                player,
-                ee_plcpp_events_host,
-                x,
-                y,
-                from_x,
-                from_y,
-                kind,
-                text,
-                force_new,
-            )
-        }
+        let list = unsafe { &mut *list.cast::<EeUnitsPlayerEventList>() };
+        ee_sim::units::player_events::ee_units_events_add(
+            list,
+            player as u64,
+            ee_plcpp_events_host,
+            x,
+            y,
+            from_x,
+            from_y,
+            kind,
+            text,
+            force_new,
+        );
     }
 }
 
@@ -165,15 +152,14 @@ pub(crate) mod hosts {
     };
     use ee_sim::units::player::{EeUnitsPlayerIo, EeUnitsPlayerRefs, EE_UNITS_PLAYER_UPDATE_JIT};
     use ee_sim::units::player_body::*;
-    use ee_sim::units::player_objects::{names_of, objects_of};
     use ee_sim::units::player_rest::*;
     use ee_sim::units::player_save::*;
     use ee_sim::units::player_save_split::*;
     use ee_sim::units::player_split::*;
     use ee_sim::units::player_split_more::*;
     use ee_sim::units::player_units::*;
-    use ee_sim::world::player_fields::{fields_of, rts_of, saved_of};
-    use std::ffi::{c_char, c_long, c_ulong, c_void};
+    use ee_sim::world::player::Player;
+    use std::ffi::{c_char, c_void};
 
     /// cbindgen:ignore
     mod sys {
@@ -201,7 +187,7 @@ pub(crate) mod hosts {
     /// `kSightExploreUnseen` (ee/EESightCapture.h).
     const SIGHT_EXPLORE_UNSEEN: u32 = 16;
     /// `kSoundSlavery`, `kCivPowerCamouflage`.
-    const SOUND_SLAVERY: c_ulong = 1058;
+    const SOUND_SLAVERY: u32 = 1058;
     const CIV_POWER_CAMOUFLAGE: i32 = 0x31;
     use ee_sim::units::u12a_small::EE_UNITS_CU_T_DO_CREATE;
     use ee_sim::units::unit_calls::{EE_UNITS_VC_CLEAR, EE_UNITS_VC_REPAIR_POINTERS};
@@ -210,27 +196,27 @@ pub(crate) mod hosts {
         p as *mut c_void
     }
 
-    /// The player's upgrade of class `k` (`mUnitClassUpgrades[k]`).
-    fn upgrade(p: P, k: usize) -> P {
-        // SAFETY: a live player's array of the classes' upgrades
-        unsafe { *upgrade_slot(p, k) }
+    fn player_mut<'a>(p: P) -> &'a mut Player {
+        // SAFETY: a live `Player`
+        unsafe { &mut *(p as *mut Player) }
     }
 
-    fn upgrade_slot(p: P, k: usize) -> *mut P {
-        // SAFETY: as above
-        unsafe { (*objects_of(p as u64)).mUnitClassUpgrades.add(k) as *mut P }
+    /// The player's upgrade of class `k` (`mUnitClassUpgrades[k]`).
+    fn upgrade(p: P, k: usize) -> P {
+        player_mut(p).objects.upgrades.get(k).copied().unwrap_or(0) as P
     }
 
     /// An upgrade's `mImprovement`: its sixteen levels, then `mTotalCost`.
     fn levels(up: P) -> *mut i32 {
-        (up + ee_sim::world::layout::layout().upgrade_levels as usize) as *mut i32
+        // SAFETY: a live `UnitClassUpgrade`
+        unsafe { (*(up as *mut ee_sim::world::UnitClassUpgrade)).levels_mut().as_mut_ptr() }
     }
 
     /// An upgrade's Load or Save over `file`.
-    fn file_call(op: i32, up: P, major: u32, minor: u32, file: P) -> c_long {
+    fn file_call(op: i32, up: P, major: u32, minor: u32, file: P) -> i32 {
         let mut v: [u64; 3] = [file as u64, major as u64, minor as u64];
         // SAFETY: a live upgrade and an open file
-        unsafe { ee_units_upgrade_call(op, ptr(up), 0, v.as_mut_ptr().cast()) as c_long }
+        unsafe { ee_units_upgrade_call(op, ptr(up), 0, v.as_mut_ptr().cast()) as i32 }
     }
 
     fn mesh() -> *mut ee_render::ge::tmobj::EeGeTerrainMesh {
@@ -243,9 +229,8 @@ pub(crate) mod hosts {
         unsafe { ee_render::ge::tmobj::ee_ge_tm_get(mesh(), ee_render::ge::tmobj::EeGeTmVal::SpaceTileCount) > 0 }
     }
 
-    fn player_id(p: P) -> c_ulong {
-        // SAFETY: a live player's record
-        unsafe { (*rts_of(p as u64)).mPlayerID }
+    fn player_id(p: P) -> u32 {
+        player_mut(p).rts.mPlayerID
     }
 
     // ---- the tick
@@ -253,19 +238,17 @@ pub(crate) mod hosts {
     /// `EEPlayer::UpdatePlayer` (the physics tick's; `game_time` the physics' game time): the PLST capture (TEST
     /// ONLY), then the Rust body (ee_units player_tick.rs).
     pub fn player_update(p: P, game_time: u32) {
-        let at = std::mem::offset_of!(ee_sim::world::heads::PlayerHead, events);
-        let st = ee_sim::units::player_objects::statistics_of(p as u64);
+        let pl = player_mut(p);
         // SAFETY: the tick's live player and its members
         unsafe {
-            let events = (*((p + at) as *const ee_sim::units::player_events::EeUnitsPlayerEventList)).mList;
             ee_sim::app::player_capture::ee_app_capture_player_state(
                 p as u64,
                 game_time,
-                (*st).mStats,
-                (*st).mEndTime,
-                events,
+                pl.statistics.mStats.as_ptr(),
+                pl.statistics.mEndTime,
+                pl.events.mList.as_ptr(),
             );
-            ee_sim::units::player_tick::ee_units_player_update(saved_of(p as u64), fields_of(p as u64));
+            ee_sim::units::player_tick::ee_units_player_update(&mut pl.saved, &mut pl.fields);
         }
     }
 
@@ -334,9 +317,7 @@ pub(crate) mod hosts {
             EE_UNITS_PLAYER_FOUNDATION => return h(O::UnIsFoundation, a[0] as P, &[]),
             EE_UNITS_PLAYER_UPGRADE_HIT_POINTS => {
                 let up = upgrade(p, a[0] as usize);
-                let class = records::stats_links(up).mUnitClass as P;
-                // SAFETY: the upgrade's live class
-                let kind = unsafe { (*records::uc_fields(class)).mUnitType } as i64;
+                let kind = records::stats_links(up).mUnitClass.map_or(0, |id| i64::from(id.raw()));
                 crate::gamecpp::app_direct::upgrade_hit_points(up, kind, io.f[0], p);
             }
             EE_UNITS_PLAYER_CHANGE_LEVEL => {
@@ -345,8 +326,8 @@ pub(crate) mod hosts {
                     ee_units_upgrade_call(
                         UPGRADE_CHANGE_LEVEL,
                         ptr(upgrade(p, a[0] as usize)),
-                        a[1] as c_long,
-                        a[2] as c_long as isize as *mut c_void,
+                        a[1] as i32,
+                        a[2] as i32 as isize as *mut c_void,
                     )
                 };
             }
@@ -368,7 +349,7 @@ pub(crate) mod hosts {
                 crate::gamecpp::globals::get!(gMiniMap) as *mut c_void,
             ),
             // SAFETY (both): a live upgrade's improvement
-            EE_UNITS_PLAYER_X_UP_TOTAL => return unsafe { *(levels(a[0] as P).add(16) as *const c_long) } as i64,
+            EE_UNITS_PLAYER_X_UP_TOTAL => return unsafe { *(levels(a[0] as P).add(16) as *const i32) } as i64,
             EE_UNITS_PLAYER_X_UP_LEVEL => return unsafe { *levels(a[0] as P).add(a[1] as usize) } as i64,
             EE_UNITS_PLAYER_X_VARIANT_FACTOR => io.f[0] = crate::gamecpp::app_direct::variant_factor(a[0]),
             _ => {}
@@ -384,7 +365,7 @@ pub(crate) mod hosts {
     ///
     /// # Safety
     /// `player` is a live player; the objects are the bodies' live ones.
-    pub unsafe extern "C" fn ee_units_player_body_host(
+    pub unsafe fn ee_units_player_body_host(
         op: i32,
         player: *mut c_void,
         a: u64,
@@ -401,13 +382,21 @@ pub(crate) mod hosts {
                 EE_UNITS_PLAYER_BODY_ATC_REPLACE => {
                     // the physics' swaps (physics.rs: the (old, new) pairs and their count, game core round 27)
                     let list = &*(swaps as *const crate::physics::EePhysicsSwapList);
-                    let atc = (*objects_of(p as u64)).mAirTraffic[b as usize];
-                    ee_sim::units::atc::ee_units_atc_replace(atc, list.data as *const *mut c_void, list.len);
+                    let atc = player_mut(p).objects.mAirTraffic[b as usize].as_ptr();
+                    let swaps = if list.len == 0 || list.data.is_null() {
+                        &[]
+                    } else {
+                        std::slice::from_raw_parts(
+                            list.data.cast::<(ee_sim::units::atc::Unit, ee_sim::units::atc::Unit)>(),
+                            list.len,
+                        )
+                    };
+                    ee_sim::units::atc::ee_units_atc_replace(atc, swaps);
                 }
                 EE_UNITS_PLAYER_BODY_UPGRADE_NEW => {
                     let class = records::uc_at(b as usize);
-                    *upgrade_slot(p, b as usize) = if class != 0 {
-                        ee_units_upgrade_call(UPGRADE_NEW, std::ptr::null_mut(), 0, ptr(class)) as P
+                    player_mut(p).objects.upgrades[b as usize] = if class != 0 {
+                        ee_units_upgrade_call(UPGRADE_NEW, std::ptr::null_mut(), 0, ptr(class))
                     } else {
                         0
                     };
@@ -436,21 +425,21 @@ pub(crate) mod hosts {
                 }
                 EE_UNITS_PLAYER_BODY_CAMOUFLAGE_SET => {
                     let power = ee_sim::tech::civ::ee_tech_civ_power_record(CIV_POWER_CAMOUFLAGE);
-                    return ee_sim::app::unit_sets::ee_unit_sets_get((*power).mUnitSet as c_ulong as usize) as i64;
+                    return ee_sim::app::unit_sets::ee_unit_sets_get((*power).mUnitSet as u32 as usize) as i64;
                 }
                 EE_UNITS_PLAYER_BODY_TILE_VISIBILITY => {
                     let t = crate::gamecpp::map::map_tile(crate::gamecpp::map::world_map(), b, c);
                     let v = crate::gamecpp::map::tile_visibility(t, player_id(p) as usize);
-                    ee_render::ge::tmobj::ee_ge_tm_tile_edit(mesh(), b as c_ulong, c as c_ulong, 2, v);
+                    ee_render::ge::tmobj::ee_ge_tm_tile_edit(mesh(), b as u32, c as u32, 2, v);
                 }
                 EE_UNITS_PLAYER_BODY_TECH_CHECKSUM => {
-                    let tree = (*objects_of(p as u64)).mTechnologies as P;
+                    let tree = player_mut(p).objects.mTechnologies.raw();
                     let sum =
                         crate::tech_tree::objects::tree_walk(tree, ee_sim::tech::nodes::EeTechTreeOp::Checksum, 0, 0);
                     let name = c"EETechTree".as_ptr();
-                    crate::rts::units::ffi::player_calls::checksum_add(ua, name, sum as u32 as c_ulong);
+                    crate::rts::units::ffi::player_calls::checksum_add(ua, name, sum as u32 as u32);
                 }
-                EE_UNITS_PLAYER_BODY_ANIMAL_OF_TYPE => return ee_data::ffi::ee_data_animal_find(b as c_long) as i64,
+                EE_UNITS_PLAYER_BODY_ANIMAL_OF_TYPE => return ee_data::ffi::ee_data_animal_find(b as i32) as i64,
                 EE_UNITS_PLAYER_BODY_ANIMAL_ID => {
                     return (*(ua as *const ee_data::tables::EeDataAnimalFields)).mAnimalID as i64
                 }
@@ -460,12 +449,16 @@ pub(crate) mod hosts {
                 EE_UNITS_PLAYER_BODY_GOAL_QUEUES => return ee_sim::units::goals::unit_queues(a).len() as i64,
                 EE_UNITS_PLAYER_BODY_GOALS0_SIZE => return ee_sim::units::goals::queue_len(a, 0).unwrap_or(0) as i64,
                 EE_UNITS_PLAYER_BODY_CHAT_RESULT => {
-                    let text = |x: u64| std::ffi::CStr::from_ptr(x as usize as *const c_char).to_bytes().to_vec();
+                    let text = |x: u64| {
+                        std::ffi::CStr::from_ptr(core::ptr::with_exposed_provenance::<c_char>(x as usize))
+                            .to_bytes()
+                            .to_vec()
+                    };
                     let time = crate::gamecpp::wstr::chat_time().wrapping_mul(2);
                     crate::gamecpp::wstr::add_chat_line([1.0, 1.0, 1.0], &text(a), &text(b as u64), time, 0);
                 }
                 EE_UNITS_PLAYER_BODY_MOVE_TO => {
-                    let point = b as usize as *const f32;
+                    let point = core::ptr::with_exposed_provenance::<f32>(b as usize);
                     let mut t = GeTransformation::default();
                     crate::gamecpp::gameops_direct::cx_location(ua, &[pa(&mut t as *mut GeTransformation as P)], &[]);
                     t.m[0][3] = *point;
@@ -475,12 +468,13 @@ pub(crate) mod hosts {
                     crate::gamecpp::gameops_direct::cx_set_transformation(ua, &[at, 1], &[]);
                 }
                 EE_UNITS_PLAYER_BODY_TILE_EMPTY => {
-                    let t = crate::gamecpp::map::map_tile(crate::gamecpp::map::world_map(), b, c);
-                    let units = ee_sim::world::layout::layout().tile_units as usize;
-                    return (t != 0 && *((t + units) as *const P) == 0) as i64;
+                    let m = crate::gamecpp::map::world_map();
+                    let empty = m != 0
+                        && crate::rts::map::map_ref(m).tile(b, c).is_some_and(ee_sim::world::Tile::is_units_empty);
+                    return empty as i64;
                 }
                 EE_UNITS_PLAYER_BODY_MESH_VALID => {
-                    return ee_render::ge::tmobj::ee_ge_tm_is_valid(mesh(), b as c_ulong, c as c_ulong, true) as i64
+                    return ee_render::ge::tmobj::ee_ge_tm_is_valid(mesh(), b as u32, c as u32, true) as i64
                 }
                 EE_UNITS_PLAYER_BODY_MESH_Z => {
                     let at = ua as *const f32;
@@ -499,15 +493,18 @@ pub(crate) mod hosts {
                 }
                 EE_UNITS_PLAYER_BODY_CLASS_NAME => return h(O::PlClassName, 0, &[b]),
                 EE_UNITS_PLAYER_BODY_DUMP_HEADER => {
-                    let name = crate::gamecpp::wstr::bytes(std::ptr::addr_of!((*names_of(p as u64)).mName) as P);
-                    let head = format!("Media Information For Player {}, The Players Name is ", player_id(p) as c_long);
+                    let name = crate::gamecpp::wstr::bytes(std::ptr::from_ref(&player_mut(p).names.mName) as P);
+                    let head = format!("Media Information For Player {}, The Players Name is ", player_id(p) as i32);
                     crate::preload_media::print(ua, &[head.as_bytes(), &name, b"\n\n"].concat());
                 }
                 EE_UNITS_PLAYER_BODY_DUMP_COUNT => {
                     h(O::PlDumpCount, b as P, &[a as i64]);
                 }
                 EE_UNITS_PLAYER_BODY_DUMP_TEXT => {
-                    crate::preload_media::print(ua, std::ffi::CStr::from_ptr(b as usize as *const c_char).to_bytes());
+                    crate::preload_media::print(
+                        ua,
+                        std::ffi::CStr::from_ptr(core::ptr::with_exposed_provenance::<c_char>(b as usize)).to_bytes(),
+                    );
                 }
                 _ => {}
             }
@@ -520,28 +517,16 @@ pub(crate) mod hosts {
     /// cbindgen:ignore
     /// The computer player's operations whose callee was C++ (ee_sim cp place_game.rs host_cpp): the civilization
     /// file, the base player's load and save, the space map, the deferred restore, the map's ExploreUnseen.
-    ///
-    /// # Safety
-    /// `ctx` is a live context; `io` a live record.
-    pub unsafe extern "C" fn ee_cp_player_host(
-        ctx: *const EeCpPlaceCtx,
-        op: i32,
-        a: u64,
-        _b: u64,
-        io: *mut EeCpPlaceIo,
-    ) -> i64 {
-        // SAFETY: the caller's context and record
-        let (p, v) = unsafe { ((*ctx).player as P, (*io).v) };
+    pub fn ee_cp_player_host(ctx: &EeCpPlaceCtx, op: i32, a: u64, _b: u64, io: &mut EeCpPlaceIo) -> i64 {
+        let (p, v) = (ctx.player as P, io.v);
         match op {
             EE_CP_PLAYER_CIV_APPLY => {
-                use ee_base::ustring::{ee_ustring_assign, ee_ustring_new_text, EeUStringObj};
                 // SAFETY: the file's NUL-terminated name; the player's live name record
                 unsafe {
-                    let mut name = EeUStringObj { rec: ee_ustring_new_text(a as usize as *const c_char) };
-                    let file = std::ffi::CStr::from_ptr(a as usize as *const c_char).to_bytes();
+                    let file =
+                        std::ffi::CStr::from_ptr(core::ptr::with_exposed_provenance::<c_char>(a as usize)).to_bytes();
                     let r = crate::screens::civ_whole_ffi::apply_civilization_file(file, p) as i64;
-                    ee_ustring_assign((*names_of(p as u64)).mCivilizationFile.rec, name.rec);
-                    name.free();
+                    player_mut(p).names.mCivilizationFile.as_obj().assign_bytes(file);
                     return r;
                 }
             }
@@ -562,11 +547,11 @@ pub(crate) mod hosts {
 
     /// cbindgen:ignore
     /// The animal table's reads the herds ask (ee_sim cp herd_world.rs EE_CP_ANIMAL_*).
-    pub extern "C" fn ee_cp_animal_host(op: i32, v: u64) -> u64 {
+    pub fn ee_cp_animal_host(op: i32, v: u64) -> u64 {
         use ee_sim::cp::herd_world::*;
         let a = v as P;
         match op {
-            EE_CP_ANIMAL_GET => ee_data::db_tables::animals().at(v as c_long as usize) as u64,
+            EE_CP_ANIMAL_GET => ee_data::db_tables::animals().at(v as i32 as usize) as u64,
             // (EEAnimal derives from its record alone, at offset 0)
             EE_CP_ANIMAL_FIELDS => v,
             // SAFETY: a live animal type (gamecpp db_media.rs's allocation, game core round 27)
@@ -578,7 +563,7 @@ pub(crate) mod hosts {
                 let kind = unsafe { (*(a as *const ee_data::tables::EeDataAnimalFields)).mUnitType };
                 records::uc_at(kind as usize) as u64
             }
-            EE_CP_ANIMAL_FIND => ee_data::ffi::ee_data_animal_find(v as c_long) as u64,
+            EE_CP_ANIMAL_FIND => ee_data::ffi::ee_data_animal_find(v as i32) as u64,
             _ => 0,
         }
     }
@@ -586,12 +571,11 @@ pub(crate) mod hosts {
     // ---- the player's load and save (ee_units player_save.rs) and its units'
 
     /// The context of the load's and save's operations and of a unit's (was `EEPlayerSaveContext`).
-    #[repr(C)]
     struct SaveCtx {
         player: P,
         file: P,
-        major: c_ulong,
-        minor: c_ulong,
+        major: u32,
+        minor: u32,
         unit: P,
         dummy: P,
     }
@@ -605,14 +589,15 @@ pub(crate) mod hosts {
 
     /// `EEPlayer::Load` (the mirror of [`player_save`]): the read status.
     pub fn player_load(p: P, major: u32, minor: u32, file: P) -> i32 {
-        let mut c = SaveCtx { player: p, file, major: major as c_ulong, minor: minor as c_ulong, unit: 0, dummy: 0 };
+        let mut c = SaveCtx { player: p, file, major: major as u32, minor: minor as u32, unit: 0, dummy: 0 };
+        let pl = player_mut(p);
         // SAFETY: a live player and an open file
-        unsafe {
+        {
             ee_sim::units::player_save::ee_units_player_load(
-                (&mut c as *mut SaveCtx).cast(),
+                std::ptr::from_mut(&mut c).cast(),
                 save_op,
-                saved_of(p as u64),
-                (*fields_of(p as u64)).mQueued,
+                &mut pl.saved,
+                &mut pl.fields.mQueued,
                 major,
                 minor,
                 ptr(file),
@@ -622,14 +607,15 @@ pub(crate) mod hosts {
 
     /// `EEPlayer::Save`: the write status.
     pub fn player_save(p: P, major: u32, minor: u32, file: P) -> i32 {
-        let mut c = SaveCtx { player: p, file, major: major as c_ulong, minor: minor as c_ulong, unit: 0, dummy: 0 };
+        let mut c = SaveCtx { player: p, file, major: major as u32, minor: minor as u32, unit: 0, dummy: 0 };
+        let pl = player_mut(p);
         // SAFETY: a live player and an open file
-        unsafe {
+        {
             ee_sim::units::player_save::ee_units_player_save(
-                (&mut c as *mut SaveCtx).cast(),
+                std::ptr::from_mut(&mut c).cast(),
                 save_op,
-                saved_of(p as u64),
-                (*fields_of(p as u64)).mQueued,
+                &mut pl.saved,
+                &mut pl.fields.mQueued,
                 major,
                 minor,
                 ptr(file),
@@ -638,7 +624,7 @@ pub(crate) mod hosts {
     }
 
     /// The load's and save's C++ parts: the file's primitives, the upgrades' load and save, the load's stand-in.
-    unsafe extern "C" fn save_op(ctx: *mut c_void, op: i32, index: u32, io: *mut EeUnitsPlayerSaveIo) -> i32 {
+    unsafe fn save_op(ctx: *mut c_void, op: i32, index: u32, io: *mut EeUnitsPlayerSaveIo) -> i32 {
         // SAFETY: the context made above; the caller's record
         let c = unsafe { &mut *(ctx as *mut SaveCtx) };
         if is_primitive(op) {
@@ -688,14 +674,7 @@ pub(crate) mod hosts {
 
     /// `ESVERIFY_AT(false, value)` (EEPlayer.cpp's).
     fn verify(value: i64) {
-        // SAFETY: NUL-terminated strings
-        unsafe {
-            ee_base::error::ee_error_verify(
-                c"C:\\EEX\\Empire Earth\\Player\\EEPlayer.cpp".as_ptr(),
-                value as c_ulong,
-                c"false".as_ptr(),
-            )
-        };
+        ee_base::error::verify("C:\\EEX\\Empire Earth\\Player\\EEPlayer.cpp", value as u32, "false");
     }
 
     /// LoadUnit's and SaveUnit's parts (ee_units player_save.rs load_unit, save_unit; the base player's load
@@ -704,12 +683,7 @@ pub(crate) mod hosts {
     /// # Safety
     /// `ctx` is a load's or save's context; `io` a live record.
     #[allow(non_snake_case)]
-    pub unsafe extern "C" fn EEPlayerUnitOperation(
-        ctx: *mut c_void,
-        op: i32,
-        _index: u32,
-        io: *mut EeUnitsPlayerSaveIo,
-    ) -> i32 {
+    pub unsafe fn EEPlayerUnitOperation(ctx: *mut c_void, op: i32, _index: u32, io: *mut EeUnitsPlayerSaveIo) -> i32 {
         // SAFETY: the caller's context and record
         let (c, io) = unsafe { (&*(ctx as *const SaveCtx), &mut *io) };
         if is_primitive(op) {
@@ -726,7 +700,7 @@ pub(crate) mod hosts {
                 }
                 EE_UNITS_PLAYER_SAVE_X_UNIT_CREATE => {
                     let class = records::uc_at(io.i as u64 as usize);
-                    let off = (-10000i32 as c_ulong) as f32 + 0.5;
+                    let off = (-10000i32 as u32) as f32 + 0.5;
                     let far = -10000i32 as u32;
                     let none = std::ptr::null_mut();
                     io.i = ee_units_uc_create_at(ptr(class), ptr(c.player), off, off, far, far, none, 3.1415927) as i64;
@@ -761,28 +735,28 @@ pub(crate) mod hosts {
                     0
                 }
                 EE_UNITS_PLAYER_SAVE_X_SAVED_TYPE => {
-                    let class = records::un(c.unit).mUnitClass as P;
+                    let class = records::unit_class(c.unit);
                     (*records::uc_fields(class)).mUnitType as i32
                 }
-                EE_UNITS_PLAYER_SAVE_X_SAVED_COMPLEX => (records::un(c.unit).mComplexUnit as P != 0) as i32,
+                EE_UNITS_PLAYER_SAVE_X_SAVED_COMPLEX => records::un(c.unit).mComplexUnit.is_some() as i32,
                 _ => 0,
             }
         }
     }
 
     /// `RTSPlayer::SaveUnit`'s save of one unit (rts units.rs save_units; was EEPlayer.cpp's ee_rtspcpp_save_unit).
-    pub fn save_unit(player: usize, unit: usize, major: c_ulong, minor: c_ulong, file: usize) -> c_long {
+    pub fn save_unit(player: usize, unit: usize, major: u32, minor: u32, file: usize) -> i32 {
         let mut c = SaveCtx { player, file, major, minor, unit, dummy: 0 };
         // SAFETY: the live player, its unit and the open file
-        unsafe {
+        {
             ee_sim::units::player_save::ee_units_player_unit(
-                (&mut c as *mut SaveCtx).cast(),
+                std::ptr::from_mut(&mut c).cast(),
                 EEPlayerUnitOperation,
                 ptr(player),
                 true,
                 major as u32,
                 minor as u32,
-            ) as c_long
+            ) as i32
         }
     }
 }

@@ -127,11 +127,6 @@ pub struct EeWonEeResource {
     pub new_section: bool,
 }
 
-/// The number of game lobby strings.
-pub fn ee_won_eeresource_count() -> usize {
-    EE_RESOURCES.len()
-}
-
 /// The row of a global's name (`EE_LOBBY_STRING`: the lobby's code names a string by its original global), `None` when
 /// the table has none.
 pub fn find(name: &CStr) -> Option<usize> {
@@ -157,7 +152,7 @@ pub enum EeWonEeResOp {
 static STRINGS: [crate::lobbytext::Slot; 73] = [const { crate::lobbytext::Slot::new() }; 73];
 
 /// String `index`'s `GUIString` (`EELobbyResource_GetString`), the empty text until it is read.
-pub fn ee_won_eeresource_string(index: usize) -> *mut c_void {
+pub(crate) fn ee_won_eeresource_string(index: usize) -> *mut c_void {
     let Some(slot) = STRINGS.get(index) else {
         eprintln!("EELobbyResource: no string {}", index as u32);
         std::process::abort();
@@ -199,6 +194,7 @@ fn check_count(strings: usize) {
     }
 }
 
+#[cfg(test)]
 fn call(host: EeWonEeResHostFn, op: EeWonEeResOp, table: *mut c_void, a: isize, b: isize, c: isize) -> isize {
     match host {
         Some(f) => f(op, table, a, b, c),
@@ -206,9 +202,8 @@ fn call(host: EeWonEeResHostFn, op: EeWonEeResOp, table: *mut c_void, a: isize, 
     }
 }
 
-/// EELobbyResource_Load: every row's string read from its section's config (a section looked up where it changes,
-/// as the original's statements did); `EE_WON_EERES_THROWN` when a read threw (the rest not read).
-pub fn ee_won_eeresource_load(table: *mut c_void, strings: usize, host: EeWonEeResHostFn) -> isize {
+#[cfg(test)]
+pub(crate) fn ee_won_eeresource_load(table: *mut c_void, strings: usize, host: EeWonEeResHostFn) -> isize {
     let mut config = 0;
     for (i, row) in EE_RESOURCES.iter().enumerate() {
         check_count(strings);
@@ -341,7 +336,7 @@ mod tests {
 
     #[test]
     fn rows() {
-        assert_eq!(ee_won_eeresource_count(), 73);
+        assert_eq!(EE_RESOURCES.len(), 73);
         let names: std::collections::BTreeSet<&CStr> = EE_RESOURCES.iter().map(|r| r.name).collect();
         assert_eq!(names.len(), EE_RESOURCES.len(), "each global once");
         // every global is its key's, after its section's prefix

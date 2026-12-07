@@ -110,7 +110,7 @@ struct MeasureCtx<'a> {
     text: &'a [u16],
 }
 
-unsafe extern "C" fn m_string(ctx: *mut c_void, off: i32, len: i32) -> i32 {
+unsafe fn m_string(ctx: *mut c_void, off: i32, len: i32) -> i32 {
     let m = &*(ctx as *const MeasureCtx);
     let (o, l) = (off as u16 as i32, len as u16 as i32);
     MEAS.with(|v| v.borrow_mut().push(format!("m measure {} {} {}", m.size, o, l)));
@@ -123,7 +123,7 @@ unsafe extern "C" fn m_string(ctx: *mut c_void, off: i32, len: i32) -> i32 {
     w
 }
 
-unsafe extern "C" fn m_char(ctx: *mut c_void, index: i32) -> i32 {
+unsafe fn m_char(ctx: *mut c_void, index: i32) -> i32 {
     let m = &*(ctx as *const MeasureCtx);
     let c = if index < 0 { 'M' as i32 } else { m.text[index as usize] as i32 };
     MEAS.with(|v| v.borrow_mut().push(format!("m cw {} {}", m.size, c)));

@@ -1,6 +1,5 @@
 //! The civilization choice form's host over the C++ calls (`civ_choice.rs`; `UI Events/EEScreens.cpp`).
 
-use core::ffi::c_long;
 use std::sync::Mutex;
 
 use crate::screens::civ_choice::{CivChoice, CivChoiceHost};
@@ -9,7 +8,7 @@ use crate::screens::menus_ffi::Form;
 static CIV_CHOICE: Mutex<CivChoice> = Mutex::new(CivChoice::new());
 
 /// One of the form's events and its result; `None` for another form's.
-pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<c_long> {
+pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<i32> {
     crate::screens::civ_choice::dispatch(host, &CIV_CHOICE, event)
 }
 

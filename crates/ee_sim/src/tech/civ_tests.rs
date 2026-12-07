@@ -4,7 +4,7 @@
 use crate::tech::civ::*;
 use crate::tech::civ_apply::*;
 use crate::tech::civ_file::*;
-use std::os::raw::{c_char, c_long};
+use std::os::raw::c_char;
 use std::sync::Mutex;
 
 /// The tables are the process's one instance: the tests that use them run one at a time.
@@ -31,13 +31,10 @@ fn category(index: i32, set: i32, cost: i32, levels: &[(f32, f32)]) -> EeTechCiv
     c
 }
 
-fn bytes_of<T>(records: &[T]) -> Vec<u8> {
+fn bytes_of<T: CivRecord>(records: &[T]) -> Vec<u8> {
     let mut out = (records.len() as u32).to_le_bytes().to_vec();
     for r in records {
-        // SAFETY: plain records
-        out.extend_from_slice(unsafe {
-            std::slice::from_raw_parts(r as *const T as *const u8, std::mem::size_of::<T>())
-        });
+        r.write_le_bytes(&mut out);
     }
     out
 }
@@ -200,12 +197,10 @@ fn premade_civilizations_sort_by_index_and_match_their_checksums() {
 #[test]
 fn character_bytes_read_each_characters_first_byte() {
     let text = "a\u{e9}b\0";
-    // SAFETY: a NUL-terminated string
-    let got = unsafe { character_bytes(text.as_ptr() as *const c_char, 3) };
+    let got = character_bytes(text.as_bytes(), 3);
     assert_eq!(got, vec![b'a' as c_char, 0xc3u8 as c_char, b'b' as c_char]);
     // past the end: the terminator
-    // SAFETY: as above
-    assert_eq!(unsafe { character_bytes(text.as_ptr() as *const c_char, 4) }[3], 0);
+    assert_eq!(character_bytes(text.as_bytes(), 4)[3], 0);
 }
 
 #[test]
@@ -248,8 +243,8 @@ struct World {
     log: Vec<(u32, i64, i64, f32)>,
     conversion: f32,
     high_ground: f32,
-    share_bonus: c_long,
-    population: c_long,
+    share_bonus: i32,
+    population: i32,
     researched: bool,
 }
 
@@ -322,7 +317,7 @@ impl CivHost for World {
             EE_TECH_CIV_OP_SET_FIELD => match c.a as i32 {
                 EE_TECH_CIV_FIELD_CONVERSION => self.conversion = c.real,
                 EE_TECH_CIV_FIELD_HIGH_GROUND => self.high_ground = c.real,
-                _ => self.share_bonus = c.b as c_long,
+                _ => self.share_bonus = c.b as i32,
             },
             EE_TECH_CIV_OP_POPULATION_LIMIT => r.value = self.population as i64,
             EE_TECH_CIV_OP_NODE_RESEARCHED => r.value = self.researched as i64,
@@ -443,7 +438,7 @@ fn modes_add_and_multiply() {
     assert_eq!(mode_long(10, K_MODE_ADD, 2.4), 12);
     assert_eq!(mode_long(10, K_MODE_ADD, -2.6), 7);
     assert_eq!(mode_long(10, K_MODE_MULTIPLY, 0.25), 13);
-    assert_eq!(to_long(f32::NAN), c_long::MIN);
+    assert_eq!(to_long(f32::NAN), i32::MIN);
     assert_eq!(to_long(-1.9), -1);
 }
 

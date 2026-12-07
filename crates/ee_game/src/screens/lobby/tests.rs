@@ -1,6 +1,6 @@
 use super::*;
 
-fn slot(kind: c_ulong, n: c_ulong, local: bool) -> EeScreensLobbySlot {
+fn slot(kind: u32, n: u32, local: bool) -> EeScreensLobbySlot {
     EeScreensLobbySlot { kind, slot: n, is_local: local, ..Default::default() }
 }
 
@@ -19,7 +19,7 @@ fn every_selected_line_exists_and_open_and_computer_map_back() {
         }
         // an open or a computer line is that type again
         for (i, &l) in lines.iter().enumerate() {
-            let back = player_type_from_menu(i as c_ulong, menu);
+            let back = player_type_from_menu(i as u32, menu);
             match l {
                 EE_SCREENS_LOBBY_LINE_OPEN => assert_eq!(back, 3),
                 EE_SCREENS_LOBBY_LINE_COMPUTER => assert_eq!(back, 0),
@@ -111,6 +111,6 @@ fn a_clients_rows() {
 
 #[test]
 fn pairs_and_engines() {
-    assert_eq!([row_pair(0), row_pair(1), row_pair(2), row_pair(c_ulong::MAX)], [[1, 0], [0, 1], [0, 0], [0, 0]]);
+    assert_eq!([row_pair(0), row_pair(1), row_pair(2), row_pair(u32::MAX)], [[1, 0], [0, 1], [0, 0], [0, 0]]);
     assert_eq!([engine_choice(1, 4), engine_choice(4, 4), engine_choice(9, 2)], [1, 0, 0]);
 }

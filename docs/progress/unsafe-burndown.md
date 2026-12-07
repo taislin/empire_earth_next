@@ -142,3 +142,64 @@ What is left:
 - `tools/won_host_coverage.py` reads `include/rust/won_lobby/lobbyctl.h`, which no longer exists: it fails at the
   round's base already (the review lane is repairing it).
 ||||||| 6a841526c
+
+## Phase 3 WP0: Foundation (p3-wp0, 2026-12-05)
+
+- Base: rust 776ea25d4; tip: 9cf58f360 (merged 4ff2f2069).
+- Added `ee_sim::ids` (`ClassId`, `PlayerId`, `TilePos`, `SavedUnitId`, generational `UnitId`/`GoalId`/`GroupId`/`AreaId`/`EffectId` with slot-order `Ord`), `ee_sim::arena::Arena<K, T>` (LIFO free list mirroring `ee_base::util::pool::EeUtilPool`, `get2_mut`, slot-order iterators, unit tests), `ee_sim::World` skeleton (`world/state.rs`), and `ee_game::sim_world` owning the `World` and plumbing `&mut World` into `units/tick.rs`, `units/upd_entry.rs`, and `netmsg/bodies.rs`.
+- Partitioned `world/view.rs` and `world/layout.rs` by Phase 3 family (WP-A..E).
+- Census: 0 delta across all `[unsafe]` and `[crust]` forms (`ee_sim` 5798, `ee_game` 6420); `--ratchet 776ea25d4` PASS.
+- Checks: rust gate PASS, `build.py --sim` & `--test-profile windowed-software` 0/0, release cargo build PASS, oracle seeds 2-7 identical, `gates.sh` GATES PASS.
+
+## Phase 3 Track U: ee_ui and ee_game/screens object references (p3-ui, 2026-12-05)
+
+- Base: rust 776ea25d4; tip: cdedd44b1 (merged 953df386e).
+- Removed all 8 `HandleTable`s in `crates/ee_game/src/screens/` and deleted `screens/handle_table.rs` (`icon_bar_ffi`, `editor_actions_ffi`, `editor_elevation_ffi`, `editor_map_ffi`, `editor_terrain_ffi`, `editor_groups_ffi`, `editor_whole_ffi`).
+- Removed all 15 `HandleTable`s in `crates/ee_ui/src/` and deleted `ee_ui/src/handles.rs` (all 15 whole-object families now live in `ee_ui::direct::refs` as typed `Arc<T>` refs and `Option<Arc<T>>` slots in `RustControlObj<T>` / `RustShellObj<T>`).
+- Census (`776ea25d4` -> `cdedd44b1`, `--ratchet 776ea25d4` PASS): `ee_ui` `unsafe_total` 731 -> 719 (`extern_c_fn` 93 -> 47, `raw_ptr_fns` 326 -> 284, `ptr_casts` 385 -> 324); `ee_game` `unsafe_total` 6420 -> 6381 (`raw_ptr_fns` 1854 -> 1826, `ptr_casts` 5155 -> 5046).
+- Checks: rust gate PASS, `build.py --sim` & `--test-profile windowed-software` 0/0, release cargo build PASS, `sim_editor.py` PASS (14448 lines), `sim_editor.py --civbuilder` PASS (4062 lines), `gates.sh` GATES PASS.
+
+## Phase 3 WP-A: Unit classes and stats (p3-wpa, 2026-12-05)
+
+- Base: rust d10177736; tip: be1be9d81 (merged 724ee46ee).
+- Moved `UnitClass` (`gUnitClassTable` deleted from `global_objects.rs`, `OBJECTS` 38 -> 37) and `UnitClassUpgrade` into `ee_sim::World` (`world/unit_class.rs`, `world/unit_class_upgrade.rs`, `world/state.rs`).
+- Dropped unit-class reference counting; retired `EeUnitClassObj`, `EeUnitClassUpgradeObj`, `EeUReferenceCounter`, `UnitClassHead::BASES`, and `EeWorldLayout::unit_class_table`; replaced `stats.rs` volatile reads with safe `stats_from_fields` and migrated `ee_render` `ClassView`/`StatsView` `world_field!` callers.
+- Census (`d10177736` -> `be1be9d81`, `--ratchet d10177736` PASS): `ee_sim` `unsafe_total` 5798 -> 5777 (`repr_c` 606 -> 602, `raw_ptr_fns` 1410 -> 1404); `ee_game` `unsafe_total` 6420 -> 6411 (`repr_c` 338 -> 334, `ptr_casts` 5155 -> 5148).
+- Checks: rust gate PASS, `build.py --sim` & `--test-profile windowed-software` 0/0, release cargo build PASS, oracle seeds 2-7 identical, `gates.sh` GATES PASS.
+
+## Phase 3 WP-B: Players and computer players (p3-wpb, 2026-12-05)
+
+- Base: rust 5b184a0b8; tip: a7c1fb569 (merged 37d27025a).
+- Added owned `Player` and `ComputerPlayer` structs in `ee_sim::World` (`world/player.rs`, `[Option<Box<Player>>; 17]`), removed `ComputerPlayerHead` and `cp::timers::STATE`, re-implemented `PlayerView` over `&Player` without `world_field!`, and dropped 20 `#[repr(C)]` attributes.
+- Census (`5b184a0b8` -> `a7c1fb569`, `--ratchet 5b184a0b8` PASS): `ee_sim` `unsafe_total` 5798 -> 5757 (`repr_c` 606 -> 587, `ptr_casts` 1983 -> 1979); `ee_game` `repr_c` 338 -> 337 (`ptr_casts` 5046 -> 5038).
+- Checks: rust gate PASS, `build.py --sim` & `--test-profile windowed-software` 0/0, release cargo build PASS, oracle seeds 2-7 identical, saveload matrix PASS, `scenario_check` 28/28 PASS, `gates.sh` GATES PASS.
+
+## Phase 3 Track W: ee_won_gui and ee_won_lobby object references (p3-won, 2026-12-05)
+
+- Base: rust 776ea25d4; tip: fd576a2cc (merged 2b0ec4423).
+- Converted all 12 `SharedTable`s in `ee_won_lobby` and all 34 raw-pointer `handles::insert` tables in `ee_won_gui` to typed `Arc<T>` newtypes with `Weak` back-references and deleted `handles::insert`.
+- Census (`776ea25d4` -> `fd576a2cc`, `--ratchet 776ea25d4` PASS): `ee_won_gui` `unsafe_total` 1223 -> 1179 (`raw_ptr_fns` 507 -> 383, `c_named_fns` 312 -> 175, `ptr_casts` 1265 -> 1099); `ee_won_lobby` `unsafe_total` 748 -> 734 (`raw_ptr_fns` 362 -> 319, `ptr_casts` 964 -> 899); `ee_game` `unsafe_total` 6420 -> 6404.
+- Checks: rust gate PASS, `build.py --sim` & `--test-profile windowed-software` 0/0, release cargo build PASS, `gates.sh` GATES PASS (including `lan-game`).
+
+## Phase 3 WP-C: Map, tiles and areas (p3-wpc, 2026-12-05)
+
+- Base: rust c479fa542; tip: bd69d21e6 (merged 36cae6bfa).
+- Moved `Map`, `Tile` (with `Vec<u64>` H5 unit lists, per-tile `Vec<u32>` visibility, `Vec<usize>` doppelgangers), and `AreaTable` (`Arena<AreaId, Area>`, H2 `BTreeSet<AreaId>`) into `ee_sim::World` (`world/map.rs`, `astar/objects.rs`).
+- Retired `MapHead`, `EeMapObjects`, `EeTileObj`, `TileUnitNode`/`NODE_POOL`, `#[repr(C)]` on `map_fields.rs`, and 11 map/tile `EeWorldLayout` offsets; re-implemented `MapView`/`TileView` directly over `&Map`/`&Tile`.
+- Census (`c479fa542` -> `bd69d21e6`, `--ratchet c479fa542` PASS): `ee_sim` `unsafe_total` 5777 -> 5757 (`repr_c` 602 -> 594); `ee_game` `unsafe_total` 6372 -> 6334 (`ptr_casts` 5039 -> 5024); `ee_render` `repr_c` 322 -> 319.
+- Checks: rust gate PASS, `build.py --sim` & `--test-profile windowed-software` 0/0, release cargo build PASS, oracle seeds 2-7 identical, `scenario_check` 28/28 PASS, `sim_editor.py` + `--civbuilder` PASS, `gates.sh` GATES PASS.
+
+## Phase 4 Track P: ee_base platform FFI containment (p3-plat, 2026-12-05)
+
+- Base: rust dd677eb7b; tip: 98c05a954 (merged e589310f7).
+- Eliminated the last `static mut` in `ee_base` (`random::gURandomTraceHook` -> `AtomicUsize` + safe `set_trace_hook`), removed 48 dead `#[no_mangle]` and 47 dead `extern "C"` exports, made `fs/archive.rs`, `fs/file.rs`, and `plat_ui/font.rs` rasterization safe Rust, documented OS FFI containment invariants in `plat_sys`/`plat_sdl`, and enabled `deny(unsafe_op_in_unsafe_fn)` on 20 audited modules.
+- Census (`dd677eb7b` -> `98c05a954`, `--ratchet dd677eb7b` PASS): `ee_base` `unsafe_total` 1570 -> 1550 (`static_mut` 1 -> 0, `no_mangle` 82 -> 34, `extern_c_fn` 132 -> 85, `repr_c` 86 -> 72, `ptr_casts` 198 -> 188); `ee_game` `unsafe_total` 6356 -> 6355.
+- Checks: rust gate PASS, `build.py --sim` & `--test-profile windowed-software` 0/0, release cargo build PASS, `gates.sh` GATES PASS.
+
+## Phase 3 Round-1 Follow-ups (p3-followups, 2026-12-05)
+
+- Base: rust 05591071b; tip: 4fc7758c6 (merged 33ff7bf0a).
+- Fixed `scenario_host.rs` `world_y` hoist, hotkey `"(D + )"` label for unnamed keys (`ee_ui/hotkey.rs`, `screens/status_button.rs`), and `test_fixture.rs` null/OOB guards (with unit tests).
+- Retired the last WP-C layout offset (`EeWorldLayout::tile_units` and `Tile::units_len`); ported `tools/gx_test` GPU checks into `ee_render/src/gx/gpu.rs` unit tests, moved `GX.h` to `tools/sdl_test/GX.h`, and deleted `tools/gx_test`.
+- Census (`--ratchet 05591071b` PASS): `ee_game` `ptr_casts` 5006 -> 5005, all other metrics unchanged.
+- Checks: rust gate PASS, `build.py --sim` & `--test-profile windowed-software` 0/0, release cargo build PASS, oracle seeds 2-7 identical, `gates.sh` GATES PASS.

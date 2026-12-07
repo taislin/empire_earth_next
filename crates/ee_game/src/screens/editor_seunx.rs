@@ -8,8 +8,6 @@
 // c_long is 32 bits on Windows, 64 elsewhere: its casts stay for the other targets
 #![allow(clippy::unnecessary_cast)]
 
-use std::os::raw::{c_long, c_ulong};
-
 use ee_base::math::types::Ge2DPoint;
 
 use crate::screens::editor_unit::*;
@@ -280,7 +278,7 @@ fn sized(x: f32, y: f32, width: f32, height: f32) -> [f32; 4] {
 /// The tech tree id of no technology (`kTechNone`).
 const TECH_NONE: i32 = 100000;
 /// The upgrade panel's id.
-const UPGRADE_PANEL_ID: c_ulong = 0x41a;
+const UPGRADE_PANEL_ID: u32 = 0x41a;
 /// A tech tree node's kind of a wall.
 const NODE_KIND_WALL: i32 = 6;
 
@@ -342,9 +340,9 @@ unsafe fn put(p0: usize, k: usize, v: usize) {
 }
 
 /// The mouse's tile (`EEPointUnitOrTileXY`).
-fn mouse_tile(x: &mut Seunx) -> (c_long, c_long) {
-    let (mut unit, mut tx, mut ty): (usize, c_long, c_long) = (0, 0, 0);
-    let p = [&mut unit as *mut usize as usize, &mut tx as *mut c_long as usize, &mut ty as *mut c_long as usize];
+fn mouse_tile(x: &mut Seunx) -> (i32, i32) {
+    let (mut unit, mut tx, mut ty): (usize, i32, i32) = (0, 0, 0);
+    let p = [&mut unit as *mut usize as usize, &mut tx as *mut i32 as usize, &mut ty as *mut i32 as usize];
     x(EE_SCREENS_SEUNX_MOUSE_TILE, p, &mut [0; 4], &mut [0.0; 4]);
     (tx, ty)
 }
@@ -403,7 +401,7 @@ fn preview_wall(x: &mut Seunx, tab: usize) {
         lx += 0.5;
         ly += 0.5;
         on(x, EE_SCREENS_SEUNX_TILES_CLEAR, 0);
-        st(x, EE_SCREENS_SEUNX_TILES_PUSH, 0, 0, [lx as c_long as i32, ly as c_long as i32, 0, 0], [0.0; 4]);
+        st(x, EE_SCREENS_SEUNX_TILES_PUSH, 0, 0, [lx as i32 as i32, ly as i32 as i32, 0, 0], [0.0; 4]);
         preview(x);
     }
     if on(x, EE_SCREENS_SEUNX_WALL_STATE, tab) as u32 == 1 {
@@ -414,7 +412,7 @@ fn preview_wall(x: &mut Seunx, tab: usize) {
         let mut points = Vec::new();
         Ge2DPoint { x: start[0], y: start[1] }.interpolate_to(Ge2DPoint { x: lx, y: ly }, 1.0, |q| points.push(q));
         for q in points {
-            st(x, EE_SCREENS_SEUNX_TILES_PUSH, 0, 0, [q.x as c_long as i32, q.y as c_long as i32, 0, 0], [0.0; 4]);
+            st(x, EE_SCREENS_SEUNX_TILES_PUSH, 0, 0, [q.x as i32 as i32, q.y as i32 as i32, 0, 0], [0.0; 4]);
         }
         preview(x);
     }
@@ -423,11 +421,11 @@ fn preview_wall(x: &mut Seunx, tab: usize) {
 /// The gate tool's ghost on the wall under the mouse, else no ghost.
 fn preview_gate(x: &mut Seunx, tab: usize) {
     let (tx, ty) = mouse_tile(x);
-    let mut direction = on(x, EE_SCREENS_SEUNX_GATE_DIRECTION, tab) as c_long;
-    let p = [0, 0, &mut direction as *mut c_long as usize];
+    let mut direction = on(x, EE_SCREENS_SEUNX_GATE_DIRECTION, tab) as i32;
+    let p = [0, 0, &mut direction as *mut i32 as usize];
     if x(EE_SCREENS_SEUNX_FIND_GATE_WALL, p, &mut [tx as i32, ty as i32, 0, 0], &mut [0.0; 4]) != 0 {
         on(x, EE_SCREENS_SEUNX_CREATE_GATE, tab);
-        let p = [0, 0, &mut direction as *mut c_long as usize];
+        let p = [0, 0, &mut direction as *mut i32 as usize];
         x(EE_SCREENS_SEUNX_PREVIEW_GATE, p, &mut [0; 4], &mut [0.0; 4]);
         on_i(x, EE_SCREENS_SEUNX_SET_DIRECTION, tab, direction as i32);
     } else {
@@ -543,7 +541,7 @@ pub unsafe fn compose(
         }
         EE_SCREENS_SEUN_OP_UPGRADE_PANEL => {
             // the id and the index (the constructor's references; the id it may change is dropped)
-            let mut ids: [c_ulong; 2] = [UPGRADE_PANEL_ID, i[0] as c_ulong];
+            let mut ids: [u32; 2] = [UPGRADE_PANEL_ID, i[0] as u32];
             let t = mk(x, EE_SCREENS_SEUNX_UPGRADE_PANEL, p[1], ids.as_mut_ptr() as usize, [0; 4], z);
             i[0] = ids[1] as i32;
             // SAFETY: p0 the op's out slot
@@ -668,7 +666,7 @@ pub unsafe fn compose(
         }
         EE_SCREENS_SEUN_OP_PLACE_INFO => {
             let (player, class, node) = pick(x, p[0], i[0], i[1]);
-            let id = on(x, EE_SCREENS_SEUNX_PLAYER_ID, player) as c_long;
+            let id = on(x, EE_SCREENS_SEUNX_PLAYER_ID, player) as i32;
             let refused = (id != 0 || on(x, EE_SCREENS_SEUNX_GAIA_PLACEABLE, class) == 0)
                 && (id <= 0 || on(x, EE_SCREENS_SEUNX_PLAYER_PLACEABLE, class) == 0);
             i[1] = (!refused) as i32;

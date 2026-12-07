@@ -28,7 +28,7 @@ struct Bx {
 struct Shell {
     id: i32,
     refs: i32,
-    lay: *mut EeWonLayout,
+    lay: Option<LayoutRef>,
 }
 
 struct World {
@@ -86,7 +86,6 @@ fn release(t: *mut Shell) {
         with(|w| w.live -= 1);
         // SAFETY: the shell owns its Rust object and was boxed by the replay
         unsafe {
-            ee_won_layout_free(s.lay);
             drop(Box::from_raw(t));
         }
     }
@@ -212,23 +211,22 @@ fn replay(lines: &[String]) -> Vec<String> {
             let init = EeWonLayoutInit { kind, refs, ints, horz: v[5] != 0, vert: v[6] != 0 };
             next_id += 1;
             with(|w| w.live += 1);
-            let shell = Box::into_raw(Box::new(Shell { id: next_id, refs: 0, lay: std::ptr::null_mut() }));
-            let lay = EeWonLayout::new_handle(shell as *mut c_void, Some(host), &init);
+            let shell = Box::into_raw(Box::new(Shell { id: next_id, refs: 0, lay: None }));
+            let lay = LayoutRef::new(shell as *mut c_void, Some(host), &init);
             // SAFETY: the shell is the replay's own, live until its last release
-            unsafe { (*shell).lay = lay };
+            unsafe { (*shell).lay = Some(lay.clone()) };
             for &c in &v[20..] {
-                ee_won_layout_call(lay, EeWonLayoutCall::Add, c as isize, 0);
+                lay.call(EeWonLayoutCall::Add, c as isize, 0);
             }
             hold(shell);
             match usage {
-                0 => mgr.add_child_layout(shell as isize, lay, group, CONTAINER),
+                0 => mgr.add_child_layout(shell as isize, &lay, group, CONTAINER),
                 1 => {
-                    ee_won_layout_call(lay, EeWonLayoutCall::Execute, parent, 0);
+                    lay.call(EeWonLayoutCall::Execute, parent, 0);
                 }
-                _ => {
-                    trace(format!("uses {}", ee_won_layout_call(lay, EeWonLayoutCall::UsesComponent, asked, 0) as i32))
-                }
+                _ => trace(format!("uses {}", lay.call(EeWonLayoutCall::UsesComponent, asked, 0) as i32)),
             }
+            drop(lay);
             release(shell);
         } else if line.starts_with("call center ") {
             let hv = n[2];
@@ -328,9 +326,8 @@ fn only_the_child_instruction_uses_a_component() {
 #[test]
 fn a_group_is_a_byte_compared_with_the_int() {
     let m = EeWonLayoutMgr::new(std::ptr::null_mut(), None);
-    let lh = EeWonLayout::new_handle(std::ptr::null_mut(), None, &init(EeWonLayoutKind::Base, [0; 5], [0; 8]));
-    let l = handles::lookup::<EeWonLayout>(lh as usize).unwrap();
-    m.add_child_layout(0x10, lh, 256, 0);
+    let l = LayoutRef::new(std::ptr::null_mut(), None, &init(EeWonLayoutKind::Base, [0; 5], [0; 8]));
+    m.add_child_layout(0x10, &l, 256, 0);
     // stored as 0, but the id was not 0: disabled, and group 256 never matches again
     assert_eq!(l.group(), 0);
     assert!(!l.enabled());
@@ -341,7 +338,6 @@ fn a_group_is_a_byte_compared_with_the_int() {
     assert_eq!(m.call(EeWonLayoutMgrCall::Count, 0, 0, 0, 0), 1);
     m.clear();
     assert_eq!(m.call(EeWonLayoutMgrCall::Count, 0, 0, 0, 0), 0);
-    ee_won_layout_free(lh);
 }
 
 #[test]

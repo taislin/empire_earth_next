@@ -5,14 +5,14 @@
 //! of a coarse LOD, the sub-models). The decisions they make per hit are `pick.rs`'s.
 //!
 //! The entries are the C++'s array of `EEUnitPickerEntry` (a `GEPhysicalModel` and the unit's id), read and written
-//! in place through their `#[repr(C)]` mirror [`EeGfxPickEntry`] (the pick scale is set and put back, as the C++
+//! in place through their C-layout mirror [`EeGfxPickEntry`] (the pick scale is set and put back, as the C++
 //! did). The models are read through ee_ge's physical model table (`GEModel.cpp`'s, the same callbacks its
 //! line walk uses); the units, the rasterizer's pixel size and the results through [`EeGfxPickHost`]. The C++ keeps
 //! the lock, the viewport's frustum planes and the entries' filling (`AddUnit`).
 //!
 //! This is the UI's (every click and box selection), not the simulation's.
 
-use std::ffi::{c_ulong, c_void};
+use std::ffi::c_void;
 
 use crate::ge::physical_walk::{ee_ge_physical_line_walk, EeGePhysicalModels, GameModels, GePhysicalMaterial, Models};
 use crate::ge::viewport::GeViewport;
@@ -22,19 +22,17 @@ use crate::gfx::pick::{self, EeGfxPickHit, EeGfxPickQuestion, EeGfxPickUnit};
 
 /// `EEUnitPickerEntry` (0x50 bytes in the original): its `GEPhysicalModel` (location, model, scale, frame) and the
 /// unit's id.
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeGfxPickEntry {
     pub location: GeTransformation,
     /// `GEModel*`
     pub model: *const c_void,
     pub scale: f32,
-    pub frame: c_ulong,
-    pub unit_id: c_ulong,
+    pub frame: u32,
+    pub unit_id: u32,
 }
 
 /// What `FindUnit` reads of an entry's unit.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EeGfxPickFindUnit {
     /// `GetUnitPickPriority`'s facts
@@ -44,7 +42,6 @@ pub struct EeGfxPickFindUnit {
 }
 
 /// What the box selection reads of an entry's unit (its own class; a part's carrier's id and class).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EeGfxPickBoxUnit {
     /// `GetComplexUnit() != NULL`
@@ -64,23 +61,22 @@ pub struct EeGfxPickBoxUnit {
 }
 
 /// The C++'s answers (`context`: the picker).
-#[repr(C)]
 pub struct EeGfxPickHost {
     pub context: *mut c_void,
     /// entry `index`'s unit (`gWorld.GetUnit` of its id), null once it has left the world
-    pub unit: extern "C" fn(context: *mut c_void, index: u32) -> *mut c_void,
-    pub find_unit: extern "C" fn(context: *mut c_void, unit: *mut c_void) -> EeGfxPickFindUnit,
+    pub unit: fn(context: *mut c_void, index: u32) -> *mut c_void,
+    pub find_unit: fn(context: *mut c_void, unit: *mut c_void) -> EeGfxPickFindUnit,
     /// `GetUnitPickPriority`'s questions
-    pub ask: extern "C" fn(context: *mut c_void, unit: *mut c_void, question: u32) -> bool,
+    pub ask: fn(context: *mut c_void, unit: *mut c_void, question: u32) -> bool,
     /// the current player's selection holds a unit
-    pub group_nonempty: extern "C" fn(context: *mut c_void) -> bool,
+    pub group_nonempty: fn(context: *mut c_void) -> bool,
     /// `gRasterizer->GetPixelSize(entry, viewport, orthographic)` of entry `index`
-    pub pixel_size: extern "C" fn(context: *mut c_void, index: u32) -> f32,
+    pub pixel_size: fn(context: *mut c_void, index: u32) -> f32,
     /// a unit's outermost carrier (a complex unit's `mPreviousPart` walked), or the unit
-    pub carrier: extern "C" fn(context: *mut c_void, unit: *mut c_void) -> *mut c_void,
-    pub box_unit: extern "C" fn(context: *mut c_void, unit: *mut c_void) -> EeGfxPickBoxUnit,
+    pub carrier: fn(context: *mut c_void, unit: *mut c_void) -> *mut c_void,
+    pub box_unit: fn(context: *mut c_void, unit: *mut c_void) -> EeGfxPickBoxUnit,
     /// an id onto the caller's result
-    pub push: extern "C" fn(context: *mut c_void, out: *mut c_void, id: u32),
+    pub push: fn(context: *mut c_void, out: *mut c_void, id: u32),
 }
 
 /// The picker's questions (the tests' log).
@@ -125,31 +121,24 @@ impl PickHost for &EeGfxPickHost {
 /// What the walks read of the models: the line test (`GEPhysicalModel::Intersects(line, lod, distance, false)`) and
 /// the frustum test's model accessors.
 pub trait PickModels {
-    fn intersects(&self, entry: &EeGfxPickEntry, line: &Ge3DLine, lod: c_ulong, distance: &mut f32) -> bool;
+    fn intersects(&self, entry: &EeGfxPickEntry, line: &Ge3DLine, lod: u32, distance: &mut f32) -> bool;
     fn has_parent(&self, m: *const c_void) -> bool;
-    fn internal_transform(&self, m: *const c_void, frame: c_ulong) -> GeTransformation;
+    fn internal_transform(&self, m: *const c_void, frame: u32) -> GeTransformation;
     fn center(&self, m: *const c_void) -> Ge3DPoint;
-    fn radius(&self, m: *const c_void, frame: c_ulong) -> f32;
-    fn lod_count(&self, m: *const c_void) -> c_ulong;
-    fn material_count(&self, m: *const c_void) -> c_ulong;
-    fn material(&self, m: *const c_void, index: c_ulong, lod: c_ulong) -> GePhysicalMaterial;
-    fn triangle(
-        &self,
-        m: *const c_void,
-        frame: c_ulong,
-        lod: c_ulong,
-        polygon: c_ulong,
-        start: c_ulong,
-    ) -> [Ge3DPoint; 3];
-    fn sub_model_count(&self, m: *const c_void) -> c_ulong;
-    fn sub_model(&self, m: *const c_void, index: c_ulong) -> *const c_void;
+    fn radius(&self, m: *const c_void, frame: u32) -> f32;
+    fn lod_count(&self, m: *const c_void) -> u32;
+    fn material_count(&self, m: *const c_void) -> u32;
+    fn material(&self, m: *const c_void, index: u32, lod: u32) -> GePhysicalMaterial;
+    fn triangle(&self, m: *const c_void, frame: u32, lod: u32, polygon: u32, start: u32) -> [Ge3DPoint; 3];
+    fn sub_model_count(&self, m: *const c_void) -> u32;
+    fn sub_model(&self, m: *const c_void, index: u32) -> *const c_void;
 }
 
 /// Direct access to live `GEModel*` handles via [`GameModels`].
 struct Table<'a>(&'a EeGePhysicalModels);
 
 impl PickModels for Table<'_> {
-    fn intersects(&self, entry: &EeGfxPickEntry, line: &Ge3DLine, lod: c_ulong, distance: &mut f32) -> bool {
+    fn intersects(&self, entry: &EeGfxPickEntry, line: &Ge3DLine, lod: u32, distance: &mut f32) -> bool {
         let (location, line) = (entry.location, *line);
         // SAFETY: live model handle and valid pointers
         unsafe {
@@ -169,38 +158,31 @@ impl PickModels for Table<'_> {
     fn has_parent(&self, m: *const c_void) -> bool {
         GameModels.has_parent(m)
     }
-    fn internal_transform(&self, m: *const c_void, frame: c_ulong) -> GeTransformation {
+    fn internal_transform(&self, m: *const c_void, frame: u32) -> GeTransformation {
         GameModels.internal_transform(m, frame)
     }
     fn center(&self, m: *const c_void) -> Ge3DPoint {
         GameModels.center(m)
     }
-    fn radius(&self, m: *const c_void, frame: c_ulong) -> f32 {
+    fn radius(&self, m: *const c_void, frame: u32) -> f32 {
         GameModels.radius(m, frame)
     }
-    fn lod_count(&self, m: *const c_void) -> c_ulong {
+    fn lod_count(&self, m: *const c_void) -> u32 {
         GameModels.lod_count(m)
     }
-    fn material_count(&self, m: *const c_void) -> c_ulong {
+    fn material_count(&self, m: *const c_void) -> u32 {
         GameModels.material_count(m)
     }
-    fn material(&self, m: *const c_void, index: c_ulong, lod: c_ulong) -> GePhysicalMaterial {
+    fn material(&self, m: *const c_void, index: u32, lod: u32) -> GePhysicalMaterial {
         GameModels.material(m, index, lod)
     }
-    fn triangle(
-        &self,
-        m: *const c_void,
-        frame: c_ulong,
-        lod: c_ulong,
-        polygon: c_ulong,
-        start: c_ulong,
-    ) -> [Ge3DPoint; 3] {
+    fn triangle(&self, m: *const c_void, frame: u32, lod: u32, polygon: u32, start: u32) -> [Ge3DPoint; 3] {
         GameModels.triangle(m, frame, lod, polygon, start)
     }
-    fn sub_model_count(&self, m: *const c_void) -> c_ulong {
+    fn sub_model_count(&self, m: *const c_void) -> u32 {
         GameModels.sub_model_count(m)
     }
-    fn sub_model(&self, m: *const c_void, index: c_ulong) -> *const c_void {
+    fn sub_model(&self, m: *const c_void, index: u32) -> *const c_void {
         GameModels.sub_model(m, index)
     }
 }
@@ -212,8 +194,8 @@ fn model_in_view<M: PickModels>(
     a: &M,
     model: *const c_void,
     transformation: &GeTransformation,
-    frame: c_ulong,
-    lod: c_ulong,
+    frame: u32,
+    lod: u32,
     planes: &[Ge3DPlane; 4],
 ) -> bool {
     let t = if !a.has_parent(model) {
@@ -223,7 +205,7 @@ fn model_in_view<M: PickModels>(
     };
     let count = a.material_count(model);
     let mut inside = false;
-    let mut i: c_ulong = 0;
+    let mut i: u32 = 0;
     while i < count && !inside {
         let m = a.material(model, i, lod);
         let end = m.polygon_length.wrapping_add(m.polygon_start);
@@ -242,7 +224,7 @@ fn model_in_view<M: PickModels>(
     }
     if !inside {
         let subs = a.sub_model_count(model);
-        let mut k: c_ulong = 0;
+        let mut k: u32 = 0;
         while k < subs && !inside {
             inside = model_in_view(a, a.sub_model(model, k), &t, frame, lod, planes);
             k += 1;
@@ -266,12 +248,11 @@ pub fn entry_in_view<M: PickModels>(a: &M, entry: &EeGfxPickEntry, planes: &[Ge3
         return false;
     }
     #[allow(clippy::unnecessary_cast)] // c_ulong is u64 on LP64
-    let lod = pick::view_lod(a.lod_count(model) as u32) as c_ulong;
+    let lod = pick::view_lod(a.lod_count(model) as u32) as u32;
     model_in_view(a, model, &t, entry.frame, lod, planes)
 }
 
 /// The view's facts `FindUnit` reads (`mViewport`, `mOrthographic`, `mShowHiddenUnits`, `gFreeCamera`, the window).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeGfxPickView {
     pub viewport: GeViewport,
@@ -555,43 +536,43 @@ mod tests {
     /// one-triangle models: model n's triangle at x = n, its centre at its triangle's first corner
     struct Models {
         radius: f32,
-        hit: Vec<(c_ulong, bool)>,
+        hit: Vec<(u32, bool)>,
     }
 
     impl PickModels for Models {
-        fn intersects(&self, entry: &EeGfxPickEntry, _line: &Ge3DLine, lod: c_ulong, distance: &mut f32) -> bool {
+        fn intersects(&self, entry: &EeGfxPickEntry, _line: &Ge3DLine, lod: u32, distance: &mut f32) -> bool {
             *distance = entry.location.m[0][3] + entry.scale;
             self.hit.iter().any(|(l, yes)| *l == lod && *yes) && entry.model as usize != 99
         }
         fn has_parent(&self, m: *const c_void) -> bool {
             m as usize >= 100
         }
-        fn internal_transform(&self, _m: *const c_void, _frame: c_ulong) -> GeTransformation {
+        fn internal_transform(&self, _m: *const c_void, _frame: u32) -> GeTransformation {
             GeTransformation::IDENTITY
         }
         fn center(&self, _m: *const c_void) -> Ge3DPoint {
             Ge3DPoint::default()
         }
-        fn radius(&self, _m: *const c_void, _frame: c_ulong) -> f32 {
+        fn radius(&self, _m: *const c_void, _frame: u32) -> f32 {
             self.radius
         }
-        fn lod_count(&self, _m: *const c_void) -> c_ulong {
+        fn lod_count(&self, _m: *const c_void) -> u32 {
             4
         }
-        fn material_count(&self, _m: *const c_void) -> c_ulong {
+        fn material_count(&self, _m: *const c_void) -> u32 {
             1
         }
-        fn material(&self, _m: *const c_void, _index: c_ulong, _lod: c_ulong) -> GePhysicalMaterial {
+        fn material(&self, _m: *const c_void, _index: u32, _lod: u32) -> GePhysicalMaterial {
             GePhysicalMaterial { vertex_start: 0, polygon_start: 0, polygon_length: 1 }
         }
-        fn triangle(&self, m: *const c_void, _f: c_ulong, _l: c_ulong, _p: c_ulong, _s: c_ulong) -> [Ge3DPoint; 3] {
+        fn triangle(&self, m: *const c_void, _f: u32, _l: u32, _p: u32, _s: u32) -> [Ge3DPoint; 3] {
             let x = (m as usize % 100) as f32;
             [Ge3DPoint { x, y: 0.0, z: 0.0 }; 3]
         }
-        fn sub_model_count(&self, m: *const c_void) -> c_ulong {
-            (m as usize == 5) as c_ulong
+        fn sub_model_count(&self, m: *const c_void) -> u32 {
+            (m as usize == 5) as u32
         }
-        fn sub_model(&self, _m: *const c_void, _index: c_ulong) -> *const c_void {
+        fn sub_model(&self, _m: *const c_void, _index: u32) -> *const c_void {
             100 as *const c_void
         }
     }
@@ -608,7 +589,7 @@ mod tests {
     fn entry(model: usize, x: f32) -> EeGfxPickEntry {
         let mut location = GeTransformation::IDENTITY;
         location.m[0][3] = x;
-        EeGfxPickEntry { location, model: model as *const c_void, scale: 1.0, frame: 0, unit_id: model as c_ulong }
+        EeGfxPickEntry { location, model: model as *const c_void, scale: 1.0, frame: 0, unit_id: model as u32 }
     }
 
     #[test]

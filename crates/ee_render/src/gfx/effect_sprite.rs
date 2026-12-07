@@ -35,7 +35,6 @@ pub const EE_GFX_EFFECT_KIND_PULSE_WAVE: i32 = 0x2f;
 const FIRE_TRAIL_RISE: f32 = 0.000_200_000_01;
 
 /// The 2D sprites' own state (the members of the deleted classes; which kinds use which field in brackets).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxEffectSprite {
     /// `mStart`: the point made at or the tag point (impacts; saved)
@@ -80,7 +79,6 @@ pub struct EeGfxEffectSprite {
 }
 
 /// A point the host may not have (`has` false: no complex unit).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfx2DPoint {
     pub has: bool,

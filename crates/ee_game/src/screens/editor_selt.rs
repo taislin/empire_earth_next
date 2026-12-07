@@ -10,7 +10,7 @@
 // (the casts of the C `unsigned long`s are no-ops on Windows and conversions on LP64)
 #![allow(clippy::unnecessary_cast)]
 
-use core::ffi::{c_ulong, c_void};
+use core::ffi::c_void;
 
 use crate::screens::hud_direct::{atoi, resource_string};
 
@@ -176,18 +176,18 @@ pub const EE_SCREENS_SELTX_R_EDIT_TEXT: u32 = 905;
 
 // ---- the numbers
 /// The messages (`kThreadMessageQuit`, `kLoadThread*`).
-const MSG_QUIT: c_ulong = 0x401;
-const MSG_GHOST: c_ulong = 0x402;
-const MSG_RELOAD_TECH: c_ulong = 0x403;
-const MSG_START_TEST: c_ulong = 0x404;
-const MSG_START_TEST2: c_ulong = 0x405;
-const MSG_LOAD_EPOCHS: c_ulong = 0x406;
-const MSG_UNLOAD_EPOCHS: c_ulong = 0x407;
-const MSG_LOAD_TERRAIN: c_ulong = 0x408;
-const MSG_UNLOAD_TERRAIN: c_ulong = 0x409;
-const MSG_QUEUE_DONE: c_ulong = 0x40a;
-const MSG_POST_EVENT: c_ulong = 0x40b;
-const MSG_SHOW_LOADED: c_ulong = 0x40c;
+const MSG_QUIT: u32 = 0x401;
+const MSG_GHOST: u32 = 0x402;
+const MSG_RELOAD_TECH: u32 = 0x403;
+const MSG_START_TEST: u32 = 0x404;
+const MSG_START_TEST2: u32 = 0x405;
+const MSG_LOAD_EPOCHS: u32 = 0x406;
+const MSG_UNLOAD_EPOCHS: u32 = 0x407;
+const MSG_LOAD_TERRAIN: u32 = 0x408;
+const MSG_UNLOAD_TERRAIN: u32 = 0x409;
+const MSG_QUEUE_DONE: u32 = 0x40a;
+const MSG_POST_EVENT: u32 = 0x40b;
+const MSG_SHOW_LOADED: u32 = 0x40c;
 /// The strings (ee/EEStringIDs.h; EESELoadThread.cpp asserts them).
 pub const EE_SCREENS_SELTX_IDS_LOADING_EPOCH_FOR_PLAYER: i64 = 30297;
 pub const EE_SCREENS_SELTX_IDS_LOADING_FOR_PLAYER: i64 = 30298;
@@ -317,14 +317,14 @@ pub fn destroy(x: &mut Seltx, t: usize) {
 
 /// `EESELoadThread::Main`: the messages handled with 53-bit precision until told to quit, then the thread object
 /// deleted.
-pub fn main(x: &mut Seltx, t: usize) -> c_ulong {
+pub fn main(x: &mut Seltx, t: usize) -> u32 {
     st(x, EE_SCREENS_SELTX_SIGNAL_CREATED, t, 0, 0);
     st(x, EE_SCREENS_SELTX_PRIORITY_ABOVE_NORMAL, t, 0, 0);
     st(x, EE_SCREENS_SELTX_R_FP_SET53, t, 0, 0);
     while st(x, EE_SCREENS_SELTX_IS_DONE, t, 0, 0) == 0 {
-        let mut message: c_ulong = 0;
+        let mut message: u32 = 0;
         let mut parameters = [core::ptr::null_mut::<c_void>(); 2];
-        let p = [t, &mut message as *mut c_ulong as usize, parameters.as_mut_ptr() as usize];
+        let p = [t, &mut message as *mut u32 as usize, parameters.as_mut_ptr() as usize];
         let result = x(EE_SCREENS_SELTX_RECEIVE, p, [0; 4]);
         if st(x, EE_SCREENS_SELTX_R_FP_IS53, t, 0, 0) == 0 {
             st(x, EE_SCREENS_SELTX_R_FP_SET53, t, 0, 0);
@@ -342,15 +342,15 @@ pub fn main(x: &mut Seltx, t: usize) -> c_ulong {
 }
 
 /// `EESELoadThread::HandleMessage`.
-pub fn handle_message(x: &mut Seltx, t: usize, message: c_ulong, p1: usize, p2: usize) {
+pub fn handle_message(x: &mut Seltx, t: usize, message: u32, p1: usize, p2: usize) {
     match message {
         MSG_QUIT => {
             st(x, EE_SCREENS_SELTX_LEAVE_EDITOR, t, 0, 0);
             st(x, EE_SCREENS_SELTX_SET_DONE, t, 0, 1);
         }
-        MSG_GHOST => handle_402(x, t, p1 as c_ulong, p2 as c_ulong),
-        MSG_LOAD_EPOCHS => handle_406(x, t, p1 as c_ulong, p2 as c_ulong),
-        MSG_RELOAD_TECH => handle_403(x, t, p1 as c_ulong, p2 != 0),
+        MSG_GHOST => handle_402(x, t, p1 as u32, p2 as u32),
+        MSG_LOAD_EPOCHS => handle_406(x, t, p1 as u32, p2 as u32),
+        MSG_RELOAD_TECH => handle_403(x, t, p1 as u32, p2 != 0),
         MSG_START_TEST => {
             st(x, EE_SCREENS_SELTX_START_TEST, t, 0, 0);
             st(x, EE_SCREENS_SELTX_SET_DONE, t, 0, 1);
@@ -359,7 +359,7 @@ pub fn handle_message(x: &mut Seltx, t: usize, message: c_ulong, p1: usize, p2: 
             st(x, EE_SCREENS_SELTX_POST_EVENT, t, p1, 0);
             st(x, EE_SCREENS_SELTX_DEREFERENCE, t, p1, 0);
         }
-        MSG_LOAD_TERRAIN => handle_408(x, t, p1 as c_ulong, false),
+        MSG_LOAD_TERRAIN => handle_408(x, t, p1 as u32, false),
         MSG_SHOW_LOADED => {
             st(x, EE_SCREENS_SELTX_SHOW_LOADED, t, p1, 0);
             st(x, EE_SCREENS_SELTX_DEREFERENCE, t, p1, 0);
@@ -368,8 +368,8 @@ pub fn handle_message(x: &mut Seltx, t: usize, message: c_ulong, p1: usize, p2: 
             st(x, EE_SCREENS_SELTX_START_TEST2, t, 0, 0);
             st(x, EE_SCREENS_SELTX_SET_DONE, t, 0, 1);
         }
-        MSG_UNLOAD_EPOCHS => handle_407(x, t, p1 as c_ulong, p2 as c_ulong),
-        MSG_UNLOAD_TERRAIN => handle_408(x, t, p1 as c_ulong, true),
+        MSG_UNLOAD_EPOCHS => handle_407(x, t, p1 as u32, p2 as u32),
+        MSG_UNLOAD_TERRAIN => handle_408(x, t, p1 as u32, true),
         MSG_QUEUE_DONE => {
             st(x, EE_SCREENS_SELTX_QUEUE_DONE, t, 0, 0);
         }
@@ -378,7 +378,7 @@ pub fn handle_message(x: &mut Seltx, t: usize, message: c_ulong, p1: usize, p2: 
 }
 
 /// The player `index` read under the world's read lock.
-fn locked_player(x: &mut Seltx, t: usize, index: c_ulong) -> usize {
+fn locked_player(x: &mut Seltx, t: usize, index: u32) -> usize {
     st(x, EE_SCREENS_SELTX_READ_LOCK, t, 0, 0);
     let player = st(x, EE_SCREENS_SELTX_PLAYER, t, 0, index as i64) as usize;
     st(x, EE_SCREENS_SELTX_READ_UNLOCK, t, 0, 0);
@@ -390,12 +390,12 @@ fn post_text(x: &mut Seltx, t: usize, text: &[u8]) {
 }
 
 /// The epoch `epoch`'s title string id (`EEEpochTitleID`).
-fn epoch_title(epoch: c_ulong) -> i64 {
+fn epoch_title(epoch: u32) -> i64 {
     ee_sim::tech::tech_ids::ee_tech_epoch_title_id(epoch as i32) as i64
 }
 
 /// `Handle406`: the player's unit media and the first `count` epochs' tech media loaded, "Loading <epoch>" shown.
-pub fn handle_406(x: &mut Seltx, t: usize, player_index: c_ulong, count: c_ulong) {
+pub fn handle_406(x: &mut Seltx, t: usize, player_index: u32, count: u32) {
     let (mut format, mut text, mut name) = (Vec::new(), Vec::new(), Vec::new());
     let player = locked_player(x, t, player_index);
     get_string(EE_SCREENS_SELTX_IDS_LOADING_EPOCH_FOR_PLAYER, &mut format);
@@ -420,13 +420,13 @@ pub fn handle_406(x: &mut Seltx, t: usize, player_index: c_ulong, count: c_ulong
 
 /// `Handle408`: a terrain type and its unit classes' media and buttons loaded ("Loading <terrain>" shown) or
 /// unloaded for player 0.
-pub fn handle_408(x: &mut Seltx, t: usize, terrain_index: c_ulong, unload: bool) {
+pub fn handle_408(x: &mut Seltx, t: usize, terrain_index: u32, unload: bool) {
     let player = st(x, EE_SCREENS_SELTX_PLAYER, t, 0, 0) as usize;
     let terrain = st(x, EE_SCREENS_SELTX_TERRAIN, t, 0, terrain_index as i64) as usize;
     if terrain == 0 || st(x, EE_SCREENS_SELTX_MAP_EXISTS, t, 0, 0) == 0 {
         return;
     }
-    let classes = |x: &mut Seltx| st(x, EE_SCREENS_SELTX_TERRAIN_CLASSES, t, terrain, 0) as c_ulong;
+    let classes = |x: &mut Seltx| st(x, EE_SCREENS_SELTX_TERRAIN_CLASSES, t, terrain, 0) as u32;
     if !unload {
         let (mut format, mut name) = (Vec::new(), Vec::new());
         get_string(EE_SCREENS_SELTX_IDS_LOADING_TERRAIN, &mut format);
@@ -468,7 +468,7 @@ pub fn handle_408(x: &mut Seltx, t: usize, terrain_index: c_ulong, unload: bool)
 
 /// `Handle402`: a unit class's media loaded for a player, its placement ghost made at the mouse (turned as the unit
 /// tab's unless it is a land building), the media unloaded again.
-pub fn handle_402(x: &mut Seltx, t: usize, class_index: c_ulong, player_index: c_ulong) {
+pub fn handle_402(x: &mut Seltx, t: usize, class_index: u32, player_index: u32) {
     let (mut format, mut name, mut text) = (Vec::new(), Vec::new(), Vec::new());
     st(x, EE_SCREENS_SELTX_READ_LOCK, t, 0, 0);
     let class = st(x, EE_SCREENS_SELTX_CLASS, t, 0, class_index as i64) as usize;
@@ -492,7 +492,7 @@ pub fn handle_402(x: &mut Seltx, t: usize, class_index: c_ulong, player_index: c
 }
 
 /// `Handle403`: the player's tech tree reloaded under the world's write lock, its pending and killed units settled.
-pub fn handle_403(x: &mut Seltx, t: usize, player_index: c_ulong, flag: bool) {
+pub fn handle_403(x: &mut Seltx, t: usize, player_index: u32, flag: bool) {
     st(x, EE_SCREENS_SELTX_WRITE_LOCK, t, 0, 0);
     let player = st(x, EE_SCREENS_SELTX_PLAYER, t, 0, player_index as i64) as usize;
     st(x, EE_SCREENS_SELTX_RELOAD_TECH, t, player, flag as i64);
@@ -504,7 +504,7 @@ pub fn handle_403(x: &mut Seltx, t: usize, player_index: c_ulong, flag: bool) {
 }
 
 /// `Handle407`: the player's unit media and the first `count` epochs' tech media unloaded.
-pub fn handle_407(x: &mut Seltx, t: usize, player_index: c_ulong, count: c_ulong) {
+pub fn handle_407(x: &mut Seltx, t: usize, player_index: u32, count: u32) {
     let player = locked_player(x, t, player_index);
     st(x, EE_SCREENS_SELTX_UNLOAD_ALL_MEDIA, t, player, 0);
     for i in 0..count {

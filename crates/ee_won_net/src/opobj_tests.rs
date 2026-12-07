@@ -17,41 +17,41 @@ fn take() -> Vec<String> {
     LOG.with(|l| std::mem::take(&mut *l.borrow_mut()))
 }
 
-unsafe extern "C" fn run_hook(op: *mut c_void) {
+unsafe fn run_hook(op: *mut c_void) {
     log(format!("run {}", op as usize));
     if let Some((o, s)) = FINISH_IN_RUN.with(|f| *f.borrow()) {
         // SAFETY: the test's live object
         unsafe { (*o).finish(s) };
     }
 }
-unsafe extern "C" fn cleanup_hook(op: *mut c_void) {
+fn cleanup_hook(op: *mut c_void) {
     log(format!("cleanup {}", op as usize));
 }
-unsafe extern "C" fn core_queue(op: *mut c_void) {
+fn core_queue(op: *mut c_void) {
     log(format!("queue {}", op as usize));
 }
-unsafe extern "C" fn timer_add(op: *mut c_void, timeout: u32) {
+fn timer_add(op: *mut c_void, timeout: u32) {
     log(format!("timer {} {}", op as usize, timeout));
 }
-unsafe extern "C" fn timer_remove(op: *mut c_void) {
+fn timer_remove(op: *mut c_void) {
     log(format!("untimer {}", op as usize));
 }
-unsafe extern "C" fn c_add(c: *mut c_void) {
+fn c_add(c: *mut c_void) {
     log(format!("cref+ {}", c as usize));
 }
-unsafe extern "C" fn c_release(c: *mut c_void) {
+fn c_release(c: *mut c_void) {
     log(format!("cref- {}", c as usize));
 }
-unsafe extern "C" fn c_call(c: *mut c_void, op: *mut c_void) {
+fn c_call(c: *mut c_void, op: *mut c_void) {
     log(format!("complete {} {}", c as usize, op as usize));
 }
-unsafe extern "C" fn op_add(op: *mut c_void) {
+fn op_add(op: *mut c_void) {
     log(format!("ref+ {}", op as usize));
 }
-unsafe extern "C" fn op_release(op: *mut c_void) {
+fn op_release(op: *mut c_void) {
     log(format!("ref- {}", op as usize));
 }
-unsafe extern "C" fn op_kill(op: *mut c_void) {
+fn op_kill(op: *mut c_void) {
     log(format!("kill {}", op as usize));
 }
 
@@ -73,10 +73,10 @@ static HOOKS: EeWonAsyncOpHooks = EeWonAsyncOpHooks {
     callback_hook: Some(callback_hook),
 };
 
-unsafe extern "C" fn r_add(o: *mut c_void) {
+fn r_add(o: *mut c_void) {
     log(format!("obj+ {}", o as usize));
 }
-unsafe extern "C" fn r_release(o: *mut c_void) {
+fn r_release(o: *mut c_void) {
     log(format!("obj- {}", o as usize));
 }
 /// the stand-in `RustCompletion`: the body itself stands for the completion (the tests run and free it)
@@ -87,7 +87,7 @@ unsafe extern "C" fn new_completion(body: *mut EeWonCompletion) -> *mut c_void {
 thread_local! {
     static CALLBACK_RESULT: RefCell<bool> = const { RefCell::new(true) };
 }
-unsafe extern "C" fn callback_hook(op: *mut c_void, child: *mut c_void, param: i32) -> bool {
+fn callback_hook(op: *mut c_void, child: *mut c_void, param: i32) -> bool {
     log(format!("callback {} {} {}", op as usize, child as usize, param));
     CALLBACK_RESULT.with(|r| *r.borrow())
 }

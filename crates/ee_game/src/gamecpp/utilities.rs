@@ -8,7 +8,7 @@
 //! UI and graphics threads (only a live game reaches them: the tour).
 #![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
 
-use std::ffi::{c_char, c_long, c_ulong, c_void, CStr, CString};
+use std::ffi::{c_char, c_void, CStr, CString};
 
 use ee_base::math::types::Ge3DPoint;
 
@@ -22,17 +22,17 @@ const SERVER_OPEN: i64 = 0;
 const SERVER_RUNNING: i64 = 3;
 const SERVER_PAUSED: i64 = 4;
 /// The video memory assumed at least (three buffers of 640 x 480 x 16 bits, about).
-const VIDEO_MEMORY_MINIMUM: c_ulong = 0x3e8000;
+const VIDEO_MEMORY_MINIMUM: u32 = 0x3e8000;
 
 /// `GEVideoMode`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeGamecppVideoMode {
-    pub width: c_ulong,
-    pub height: c_ulong,
-    pub refresh_rate: c_ulong,
-    pub bit_count: c_ulong,
-    pub pixel_format: c_ulong,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_rate: u32,
+    pub bit_count: u32,
+    pub pixel_format: u32,
 }
 
 fn c_text(t: P) -> Vec<u8> {
@@ -49,11 +49,11 @@ fn c_string(bytes: &[u8]) -> CString {
 }
 
 /// `EEPlayForLocalPlayer`: the sound played when the player is the local one; the instance, or -1.
-pub extern "C" fn ee_gamecpp_play_for_local(player: *mut c_void, sound: *mut c_void) -> c_ulong {
+pub fn ee_gamecpp_play_for_local(player: *mut c_void, sound: *mut c_void) -> u32 {
     if player as P == super::records::world_current_player(super::records::g_world()) && !sound.is_null() {
-        return h(O::DuPlaySound, sound as P, &[]) as c_ulong;
+        return h(O::DuPlaySound, sound as P, &[]) as u32;
     }
-    c_ulong::MAX
+    u32::MAX
 }
 
 /// The text a report appends after the checksum: `ok`, else whether the errors are listed (verbose) or not.
@@ -81,7 +81,7 @@ pub fn ee_gamecpp_report_load_failure(message: *const c_char, lock: bool, checks
         if lock {
             h(O::WorldReadUnlock, 0, &[]);
         }
-        let total = h(O::DuChecksumTotal, state, &[]) as c_ulong;
+        let total = h(O::DuChecksumTotal, state, &[]) as u32;
         text.extend_from_slice(format!(" Game state checksum: {total} ").as_bytes());
         let errors = Owned::new(O::DuErrorsNew, O::DuErrorsDelete);
         let ok = h(O::DuChecksumCompare, expected, &[pa(state), pa(errors.0)]) != 0;
@@ -123,7 +123,7 @@ pub fn mode_listed(mode: &EeGamecppVideoMode, last: &EeGamecppVideoMode, support
 }
 
 /// Whether three buffers of the mode fit the video memory (when it is known).
-pub fn mode_fits(mode: &EeGamecppVideoMode, memory: Option<c_ulong>) -> bool {
+pub fn mode_fits(mode: &EeGamecppVideoMode, memory: Option<u32>) -> bool {
     match memory {
         Some(m) => m >= (mode.bit_count / 8).wrapping_mul(mode.height).wrapping_mul(mode.width).wrapping_mul(3),
         None => true,
@@ -139,21 +139,21 @@ pub fn mode_name(mode: &EeGamecppVideoMode) -> String {
 pub struct DisplayMode {
     pub name: Vec<u8>,
     pub mode: EeGamecppVideoMode,
-    pub index: c_ulong,
+    pub index: u32,
 }
 
 /// A screen of a display rasterizer (`EEDisplayScreen`): its name, listed modes and `GERasterizer` screen index.
 pub struct DisplayScreen {
     pub name: Vec<u8>,
     pub modes: Vec<DisplayMode>,
-    pub index: c_ulong,
+    pub index: u32,
 }
 
 /// A rasterizer that activates (`EEDisplayRasterizer`): its name, screens and `GERasterizer` index.
 pub struct DisplayRasterizer {
     pub name: Vec<u8>,
     pub screens: Vec<DisplayScreen>,
-    pub index: c_ulong,
+    pub index: u32,
 }
 
 /// The display devices (the original's `gDisplayRasterizers`, LLE/UI round 11: Rust's whole).
@@ -173,7 +173,7 @@ pub fn display_clear() {
 /// 32-bit) modes of at least 640 x 480 whose three buffers fit the video memory; nothing while one is active.
 pub fn ee_gamecpp_enumerate_display_devices() {
     let mut last = EeGamecppVideoMode {
-        pixel_format: ee_render::gestate::GEPixelFormatID::kPixelFormatA8R8G8B8 as c_ulong,
+        pixel_format: ee_render::gestate::GEPixelFormatID::kPixelFormatA8R8G8B8 as u32,
         ..EeGamecppVideoMode::default()
     };
     use ee_render::dx7::scrobj::{ee_dx7sc_flag, ee_dx7sc_mode, ee_dx7sc_mode_count, ee_dx7sc_name};
@@ -190,11 +190,11 @@ pub fn ee_gamecpp_enumerate_display_devices() {
         let name = super::rast::rast_of(rasterizer, 0).name();
         let mut screens = Vec::new();
         for j in 0..super::rast::rast_of(rasterizer, 0).screen_count() as i64 {
-            let on_screen = super::rast::rast_of(rasterizer, j as c_ulong);
+            let on_screen = super::rast::rast_of(rasterizer, j as u32);
             let dx7 = super::rast::screen_dx7(on_screen.screen_object());
             // SAFETY: the rasterizer's live screen
             let name = super::rast::ustring_bytes(unsafe { ee_dx7sc_name(dx7) });
-            let mut screen = DisplayScreen { name, modes: Vec::new(), index: j as c_ulong };
+            let mut screen = DisplayScreen { name, modes: Vec::new(), index: j as u32 };
             let (r, mut memory) = on_screen.total_video_memory();
             let known = r == 0;
             if memory < VIDEO_MEMORY_MINIMUM {
@@ -215,7 +215,7 @@ pub fn ee_gamecpp_enumerate_display_devices() {
             }
             screens.push(screen);
         }
-        display_list(|d| d.push(DisplayRasterizer { name, screens, index: i as c_ulong }));
+        display_list(|d| d.push(DisplayRasterizer { name, screens, index: i as u32 }));
         super::rast::rast_of(rasterizer, 0).deactivate();
     }
 }
@@ -234,9 +234,9 @@ fn parameters(sound: P, location: P) -> [f32; 3] {
 pub fn ee_gamecpp_play_animation_sound(
     location: *const c_void,
     graphic: *mut c_void,
-    animation: c_long,
+    animation: i32,
     node: *mut c_void,
-    frame: c_ulong,
+    frame: u32,
     start: bool,
 ) -> *mut c_void {
     let (loc, go, node) = (location as P, graphic as P, node as P);
@@ -319,10 +319,10 @@ pub fn ee_gamecpp_order_at_cursor(screen: *const c_void, unit: *mut c_void) {
     ee_gamecpp_point_unit_or_tile(
         screen,
         &mut tile as *mut P as *mut *mut c_void,
-        &mut point as *mut _ as *mut c_void,
+        core::ptr::from_mut(&mut point).cast::<c_void>(),
         true,
     );
-    ee_gamecpp_make_click_effect(&point as *const _ as *const c_void, unit);
+    ee_gamecpp_make_click_effect(core::ptr::from_ref(&point).cast::<c_void>(), unit);
 }
 
 /// `EEMakeCalamityEffect`: the local-only click confirmation on a unit or on the ground.
@@ -337,11 +337,7 @@ pub fn ee_gamecpp_make_click_effect(location: *const c_void, unit: *mut c_void) 
     } else {
         let graphic = crate::gamecpp::gameops_direct::gfx_effect_get(0, &[EFFECT_CLICK_UNIT], &[]) as usize;
         if crate::gamecpp::gameops_direct::un_tile_node(u, &[], &[]) as usize != 0 {
-            crate::gamecpp::gameops_direct::un_position(
-                crate::gamecpp::records::un(u).mComplexUnit as P,
-                &[ptr(&mut at)],
-                &[],
-            );
+            crate::gamecpp::gameops_direct::un_position(crate::gamecpp::records::complex_of(u), &[ptr(&mut at)], &[]);
         } else {
             crate::gamecpp::gameops_direct::un_position(u, &[ptr(&mut at)], &[]);
         }
@@ -355,7 +351,7 @@ pub fn ee_gamecpp_make_click_effect(location: *const c_void, unit: *mut c_void) 
     let local = crate::gamecpp::records::world_current_player(crate::gamecpp::records::g_world());
     // SAFETY: the world's live current player
     let id = unsafe { (*crate::gamecpp::records::pl_rts(local)).mPlayerID };
-    super::fx_world::ee_gamecpp_fw_set_local(record, id as c_long);
+    super::fx_world::ee_gamecpp_fw_set_local(record, id as i32);
 }
 
 /// `gWorld.mMap`.
@@ -366,7 +362,8 @@ fn world_map() -> *mut c_void {
 /// `EEGetFirstSelectedUnit`: the local player's first selected unit; false when nothing is selected.
 pub fn ee_gamecpp_first_selected_unit(out: *mut *mut c_void) -> bool {
     let group = crate::gamecpp::pobj(crate::gamecpp::records::world_current_player(crate::gamecpp::records::g_world()))
-        .mSelectedGroup as P;
+        .mSelectedGroup
+        .raw();
     if crate::gamecpp::sim_calls::group_len(group) == 0 {
         return false;
     }
@@ -380,8 +377,8 @@ pub fn ee_gamecpp_first_selected_unit(out: *mut *mut c_void) -> bool {
 pub fn ee_gamecpp_point_tile_xy(
     screen: *const c_void,
     tile: *mut *mut c_void,
-    x: *mut c_long,
-    y: *mut c_long,
+    x: *mut i32,
+    y: *mut i32,
     flag: bool,
 ) -> bool {
     let picked = super::map_more::ee_gamecpp_mx_pick_tile(world_map(), screen.cast(), x, y, flag) as P;
@@ -409,7 +406,7 @@ pub fn ee_gamecpp_point_unit_or_tile(
     if at != 0 {
         return true;
     }
-    let (mut x, mut y): (c_long, c_long) = (0, 0);
+    let (mut x, mut y): (i32, i32) = (0, 0);
     let t = super::map::ee_gamecpp_map_tile_at(world_map(), screen.cast(), &mut x, &mut y) as P;
     // SAFETY: as above
     unsafe {
@@ -427,7 +424,7 @@ pub fn ee_gamecpp_point_unit_or_tile(
 pub fn ee_gamecpp_exit_game() {
     if h(O::DuIsClient, 0, &[]) != 0 {
         if h(O::DuClientConnected, 0, &[]) != 0 {
-            if super::session_objs::client_tail(super::globals::get!(gCommunications) as P).mIsServerLost {
+            if super::session_objs::with_client_tail(super::globals::get!(gCommunications) as P, |t| t.mIsServerLost) {
                 let me = crate::gamecpp::records::world(crate::gamecpp::records::g_world()).mCurrentPlayer;
                 super::session_objs::remove_player(me as u8, false, false, true);
             } else {
@@ -448,7 +445,7 @@ pub fn ee_gamecpp_exit_game() {
 mod tests {
     use super::*;
 
-    fn mode(width: c_ulong, height: c_ulong, bit_count: c_ulong) -> EeGamecppVideoMode {
+    fn mode(width: u32, height: u32, bit_count: u32) -> EeGamecppVideoMode {
         EeGamecppVideoMode { width, height, bit_count, ..EeGamecppVideoMode::default() }
     }
 
@@ -464,7 +461,7 @@ mod tests {
         assert!(!mode_fits(&mode(1600, 1200, 32), Some(VIDEO_MEMORY_MINIMUM)));
         assert!(mode_fits(&mode(1600, 1200, 32), None));
         assert_eq!(mode_name(&mode(1024, 768, 32)), "1024 x 768 x 32 Bit");
-        assert_eq!(std::mem::size_of::<EeGamecppVideoMode>(), 5 * std::mem::size_of::<c_ulong>());
+        assert_eq!(std::mem::size_of::<EeGamecppVideoMode>(), 5 * std::mem::size_of::<u32>());
     }
 
     #[test]

@@ -14,7 +14,6 @@
 #![allow(clippy::unnecessary_cast)]
 
 use core::cell::RefCell;
-use std::ffi::{c_long, c_ulong};
 
 use ee_sim::scenario::fields::EeScenarioConditionFields;
 
@@ -84,11 +83,11 @@ impl ConditionTypes {
     fn player_technology<H: SeplHost + ?Sized>(&self, c: &mut Cx<H>, slot: u32) {
         match slot {
             EE_SCREENS_SEET_STORE => {
-                c.e().mPlayer = c.player(0) as c_ulong;
+                c.e().mPlayer = c.player(0) as u32;
                 // the original indexes its list with an unset selection when there is none: kept then
                 if let Some(s) = c.selection(COMBO, 0) {
                     if let Some(&t) = self.techs.borrow().get(s as usize) {
-                        c.e().mTechnology = t as c_long;
+                        c.e().mTechnology = t as i32;
                     }
                 }
             }
@@ -136,17 +135,17 @@ impl ConditionTypes {
     fn player_attribute<H: SeplHost + ?Sized>(&self, c: &mut Cx<H>, slot: u32) {
         match slot {
             EE_SCREENS_SEET_STORE => {
-                c.e().mPlayer = c.player(0) as c_ulong;
+                c.e().mPlayer = c.player(0) as u32;
                 if let Some(s) = c.selection(COMBO, 0) {
-                    c.e().mAttribute = s as c_ulong;
+                    c.e().mAttribute = s as u32;
                 }
                 if let Some(s) = c.selection(COMBO, 1) {
-                    c.e().mOperator = s as c_ulong;
+                    c.e().mOperator = s as u32;
                 }
-                c.e().mAmount = c.text_int(EDIT, 0) as c_ulong;
-                c.e().mOtherPlayer = c.player(1) as c_ulong;
+                c.e().mAmount = c.text_int(EDIT, 0) as u32;
+                c.e().mOtherPlayer = c.player(1) as u32;
                 if let Some(s) = c.selection(COMBO, 2) {
-                    c.e().mOtherAttribute = s as c_ulong;
+                    c.e().mOtherAttribute = s as u32;
                 }
                 c.e().mUsesPlayerAttribute = c.checked(RADIO, 1);
             }
@@ -319,10 +318,10 @@ fn chat<H: SeplHost + ?Sized>(c: &mut Cx<H>, slot: u32) {
 fn diplomacy<H: SeplHost + ?Sized>(c: &mut Cx<H>, slot: u32) {
     match slot {
         EE_SCREENS_SEET_STORE => {
-            c.e().mPlayer = c.player(0) as c_ulong;
-            c.e().mOtherPlayer = c.player(1) as c_ulong;
+            c.e().mPlayer = c.player(0) as u32;
+            c.e().mOtherPlayer = c.player(1) as u32;
             if let Some(s) = c.selection(COMBO, 0) {
-                c.e().mDiplomacy = s as c_ulong;
+                c.e().mDiplomacy = s as u32;
             }
         }
         EE_SCREENS_SEET_HIDE => {
@@ -400,17 +399,17 @@ fn game<H: SeplHost + ?Sized>(c: &mut Cx<H>, slot: u32) {
         EE_SCREENS_SEET_STORE => {
             c.e().mUsesDifficulty = c.checked(CHECK, 0);
             if let Some(s) = c.selection(COMBO, 0) {
-                c.e().mDifficulty = s as c_ulong;
+                c.e().mDifficulty = s as u32;
             }
             c.e().mUsesElapsedTime = c.checked(CHECK, 1);
-            c.e().mMinTime = c.text_int(EDIT, 0) as c_ulong;
-            c.e().mMaxTime = c.text_int(EDIT, 1) as c_ulong;
+            c.e().mMinTime = c.text_int(EDIT, 0) as u32;
+            c.e().mMaxTime = c.text_int(EDIT, 1) as u32;
             // a typed minimum above the maximum raises the maximum
             if c.e().mMinTime > c.e().mMaxTime {
                 c.e().mMaxTime = c.e().mMinTime;
             }
             c.e().mUsesHour = c.checked(CHECK, 2);
-            c.e().mHour = c.slider(0) as c_ulong;
+            c.e().mHour = c.slider(0) as u32;
         }
         EE_SCREENS_SEET_HIDE => {
             for (a, k) in [(LABEL, 0), (CHECK, 0), (COMBO, 0), (CHECK, 1), (LABEL, 1), (EDIT, 0), (LABEL, 2), (EDIT, 1)]
@@ -505,7 +504,7 @@ fn trigger_attribute<H: SeplHost + ?Sized>(c: &mut Cx<H>, slot: u32) {
     match slot {
         EE_SCREENS_SEET_STORE => {
             if let Some(s) = c.selection(SCEN, 0) {
-                c.e().mTrigger = s as c_ulong;
+                c.e().mTrigger = s as u32;
             }
             c.e().mIsTriggerOn = c.checked(CHECK, 0);
             c.e().mHasTriggerFired = c.checked(CHECK, 1);

@@ -9,8 +9,11 @@
 //! The original's Paint read the component's `Height()` and `Width()` where each expression named them; the ops are
 //! made in the same places and left to right, so the scripted golden sees every read.
 
-use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
+use std::ops::Deref;
+use std::sync::{Arc, Weak};
+
+use ee_won_gui::handles::{StateCell, SyncCell};
 
 /// The ops (`a` the `Graphics*` of a paint or a `GUIString*`; `b` a `GUIString*`; `x`, `y`, `w`, `h` as named).
 #[repr(u32)]
@@ -55,6 +58,7 @@ pub enum EeWonScrollTextOp {
 /// The inward calls.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum EeWonScrollTextCall {
     /// `AddLine(*(const GUIString*)a, (unsigned long)b)`.
     AddLine = 1,
@@ -83,7 +87,7 @@ use EeWonScrollTextOp as Op;
 const WHITE: u32 = 0xff_ffff;
 
 /// `DimColor`: a colour faded towards white (0 percent white, 100 the colour itself).
-pub fn dim_color(color: u32, percent: i32) -> u32 {
+pub(crate) fn dim_color(color: u32, percent: i32) -> u32 {
     if percent <= 0 {
         return WHITE;
     }
@@ -99,29 +103,56 @@ pub fn dim_color(color: u32, percent: i32) -> u32 {
 
 /// One scrolling text's Rust half.
 pub struct EeWonScrollText {
-    comp: *mut c_void,
+    comp: usize,
     host: EeWonScrollTextHostFn,
     /// `mLines`: each line's `GUIString` copy and colour, in order.
-    lines: RefCell<Vec<(isize, u32)>>,
-    last_color: Cell<u32>,
-    time_since_last_scroll: Cell<i32>,
-    scroll_speed: Cell<i32>,
-    scroll_top: Cell<i32>,
-    total_text_height: Cell<i32>,
+    lines: StateCell<Vec<(isize, u32)>>,
+    last_color: SyncCell<u32>,
+    time_since_last_scroll: SyncCell<i32>,
+    scroll_speed: SyncCell<i32>,
+    scroll_top: SyncCell<i32>,
+    total_text_height: SyncCell<i32>,
+}
+
+/// Typed shared reference to a scrolling text object.
+#[derive(Clone)]
+pub struct ScrollTextRef(Arc<EeWonScrollText>);
+
+impl Deref for ScrollTextRef {
+    type Target = EeWonScrollText;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl ScrollTextRef {
+    /// Creates a new scrolling text for component `comp` and records a weak back-reference.
+    pub fn new(comp: *mut c_void, host: EeWonScrollTextHostFn) -> Self {
+        let arc = Arc::new(EeWonScrollText::new(comp, host));
+        by_comp().insert(comp as usize, Arc::downgrade(&arc));
+        Self(arc)
+    }
+
+    /// Releases every line (front to back) and removes the component back-reference.
+    pub fn free(&self) {
+        let target = Arc::downgrade(&self.0);
+        by_comp().retain(|_, w| !Weak::ptr_eq(w, &target) && w.strong_count() > 0);
+        self.0.free_lines();
+    }
 }
 
 impl EeWonScrollText {
     /// The constructor's members: no line, colour 0, one pixel every 60 ms, at the top.
     pub fn new(comp: *mut c_void, host: EeWonScrollTextHostFn) -> Self {
         Self {
-            comp,
+            comp: comp as usize,
             host,
-            lines: RefCell::new(Vec::new()),
-            last_color: Cell::new(0),
-            time_since_last_scroll: Cell::new(0),
-            scroll_speed: Cell::new(60),
-            scroll_top: Cell::new(0),
-            total_text_height: Cell::new(0),
+            lines: StateCell::new(Vec::new()),
+            last_color: SyncCell::new(0),
+            time_since_last_scroll: SyncCell::new(0),
+            scroll_speed: SyncCell::new(60),
+            scroll_top: SyncCell::new(0),
+            total_text_height: SyncCell::new(0),
         }
     }
 
@@ -142,7 +173,7 @@ impl EeWonScrollText {
             }
         }
         match self.host {
-            Some(f) => f(self.comp, op, a, b, x, y, w, h),
+            Some(f) => f(self.comp as *mut c_void, op, a, b, x, y, w, h),
             None => 0,
         }
     }
@@ -171,7 +202,7 @@ impl EeWonScrollText {
                 0
             }
             Op::BasePaint => {
-                ee_won_gui::compobj::ee_won_comp_base(self.comp, K::Paint, a, 0, 0);
+                ee_won_gui::compobj::ee_won_comp_base(self.comp as *mut c_void, K::Paint, a, 0, 0);
                 0
             }
             Op::SetColor => {
@@ -344,52 +375,36 @@ impl EeWonScrollText {
     }
 }
 
-/// The live scrolling texts by their C++ component (the credits dialog's ops on it answered in Rust, R6 WON
-/// lobby/net round 44).
-static BY_COMP: std::sync::Mutex<std::collections::BTreeMap<usize, usize>> =
+/// Weak back-references to live scrolling texts by their component (the credits dialog's ops on it answered in
+/// Rust, R6 WON lobby/net round 44).
+static BY_COMP: std::sync::Mutex<std::collections::BTreeMap<usize, Weak<EeWonScrollText>>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
-fn by_comp() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<usize, usize>> {
+fn by_comp() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<usize, Weak<EeWonScrollText>>> {
     BY_COMP.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-static SCROLLS: ee_won_net::shared::SharedTable<EeWonScrollText> = ee_won_net::shared::SharedTable::new();
-
-fn scroll_get(p: *const EeWonScrollText) -> Option<std::rc::Rc<EeWonScrollText>> {
-    let id = p as usize;
-    SCROLLS.with(|cell| {
-        let v = cell.borrow();
-        id.checked_sub(1).and_then(|i| v.get(i).and_then(|s| s.clone()))
-    })
-}
-
 /// The scrolling text of `comp`, or None.
-pub(crate) fn of_comp(comp: isize) -> Option<std::rc::Rc<EeWonScrollText>> {
-    let p = by_comp().get(&(comp as usize)).copied()? as *const EeWonScrollText;
-    scroll_get(p)
+pub(crate) fn of_comp(comp: isize) -> Option<ScrollTextRef> {
+    let weak = by_comp().get(&(comp as usize))?.clone();
+    weak.upgrade().map(ScrollTextRef)
 }
 
 /// `ComponentFlag_Clip`.
 const FLAG_CLIP: isize = 0x2000;
 
 /// The game's scrolling text's layer: `Paint` and `TimerEvent` (always true), the classes below for the rest.
-///
-/// # Safety
-/// `a` the paint's Graphics.
 fn scroll_layer(
-    _me: *mut c_void,
-    obj: *mut c_void,
+    _me: isize,
+    st: &EeWonScrollText,
     k: ee_won_gui::compobj::EeWonCompCall,
-    a: isize,
-    _b: isize,
-    _c: isize,
+    [a, _b, _c]: [isize; 3],
     done: &mut bool,
 ) -> isize {
     use ee_won_gui::compobj::EeWonCompCall as K;
-    let st = obj as *const EeWonScrollText;
     match k {
-        K::Paint => ee_won_scrolltext_call(st, EeWonScrollTextCall::Paint, a, 0),
-        K::TimerEvent => ee_won_scrolltext_call(st, EeWonScrollTextCall::Timer, a, 0),
+        K::Paint => st.call(EeWonScrollTextCall::Paint, a, 0),
+        K::TimerEvent => st.call(EeWonScrollTextCall::Timer, a, 0),
         _ => {
             *done = false;
             0
@@ -398,58 +413,19 @@ fn scroll_layer(
 }
 
 /// The scrolling text's end with its component: its lines and the object, then its layer popped.
-fn scroll_sub_free(c: isize, obj: isize) {
-    ee_won_scrolltext_free(obj as *mut EeWonScrollText);
-    ee_won_gui::compkind::pop(c, Some(scroll_layer));
+fn scroll_sub_free(c: isize, st: Arc<EeWonScrollText>) {
+    ScrollTextRef(st).free();
+    ee_won_gui::compkind::pop_arc::<EeWonScrollText>(c);
 }
 
 /// `new ScrollingTextComponent` in the game: a Rust-made Component with its scrolling text and layer, clipped.
 pub(crate) fn make() -> isize {
     let c = ee_won_gui::compmade::ee_won_comp_made_new(ee_won_gui::compmade::EeWonMadeClass::Component, 0);
-    let st = ee_won_scrolltext_new(c, None);
-    ee_won_gui::compmade::set_sub(c as isize, st as isize, scroll_sub_free);
-    ee_won_gui::compkind::push(c as isize, Some(scroll_layer), st as isize);
+    let st = ScrollTextRef::new(c, None);
+    ee_won_gui::compmade::set_sub_arc(c as isize, Arc::clone(&st.0), scroll_sub_free);
+    ee_won_gui::compkind::push_arc(c as isize, &st.0, scroll_layer);
     crate::widgets::kcall(c as isize, ee_won_gui::compobj::EeWonCompCall::SetFlags, FLAG_CLIP, 1);
     c as isize
-}
-
-/// A new scrolling text for the component `comp`.
-pub fn ee_won_scrolltext_new(comp: *mut c_void, host: EeWonScrollTextHostFn) -> *mut EeWonScrollText {
-    let x = std::rc::Rc::new(EeWonScrollText::new(comp, host));
-    let idx = SCROLLS.with(|cell| {
-        let mut v = cell.borrow_mut();
-        if let Some(pos) = v.iter().position(|slot| slot.is_none()) {
-            v[pos] = Some(x);
-            pos + 1
-        } else {
-            v.push(Some(x));
-            v.len()
-        }
-    });
-    let made = idx as *mut EeWonScrollText;
-    by_comp().insert(comp as usize, made as usize);
-    made
-}
-
-/// Frees the lines (front to back) and the object.
-pub fn ee_won_scrolltext_free(st: *mut EeWonScrollText) {
-    let id = st as usize;
-    let x = SCROLLS.with(|cell| {
-        let mut v = cell.borrow_mut();
-        id.checked_sub(1).and_then(|i| v.get_mut(i).and_then(Option::take))
-    });
-    if let Some(x) = x {
-        by_comp().retain(|_, o| *o != id);
-        x.free_lines();
-    }
-}
-
-/// One inward call (`EeWonScrollTextCall`).
-pub fn ee_won_scrolltext_call(st: *const EeWonScrollText, call: EeWonScrollTextCall, a: isize, b: isize) -> isize {
-    match scroll_get(st) {
-        Some(x) => x.call(call, a, b),
-        None => 0,
-    }
 }
 
 #[cfg(test)]

@@ -9,6 +9,8 @@
 //! Each C++ shim is an `extern "C"` function of ONE statement (a call on a C++ object, a field read or write): no
 //! choice and no loop, those are the moved body's.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+
 use std::collections::BTreeMap;
 use std::fmt;
 

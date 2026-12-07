@@ -22,12 +22,12 @@ impl ShellHost for CppHost {
             // the tech lists' epoch of an id and gTechTree.Get(a)->mData->mID (the trees are Rust's)
             #[allow(clippy::unnecessary_cast)]
             crate::screens::shells_tech::EE_SCREENS_SH_TECH_EPOCH => {
-                i64::from(ee_sim::tech::tech_ids::epoch_of(a as core::ffi::c_long as i32))
+                i64::from(ee_sim::tech::tech_ids::epoch_of(a as i32 as i32))
             }
             crate::screens::shells_tech::EE_SCREENS_SH_TECH_DATA_ID => {
                 use crate::tech_tree::objects::{get, global_tree, node_data};
                 // SAFETY: the database tree's live node and its data
-                unsafe { (*node_data(get(global_tree(), a as core::ffi::c_long))).mID as i64 }
+                unsafe { (*node_data(get(global_tree(), a as i32))).mID as i64 }
             }
             // SAFETY: the shell's form
             EE_SCREENS_SH_MAP_KIND => {
@@ -80,7 +80,7 @@ fn selected_background(ctl: Cpp, color: bool, f: &[f32; 4]) {
     // SAFETY: a live GERhombus (its one member, its Rust object)
     let p = unsafe { *(rhombus as *const *mut EeGePrim) };
     let rgb = [f[0], f[1], f[2]];
-    let c = rgb.as_ptr() as *const c_void;
+    let c = rgb.as_ptr().cast::<c_void>();
     // SAFETY: the live rhombus; the colour three floats (GEColor)
     unsafe {
         if color {
@@ -97,8 +97,7 @@ fn form_control(ctl: Cpp, id: i64) -> Cpp {
     if form.is_null() {
         return core::ptr::null_mut();
     }
-    ee_ui::direct::form_call(form, ee_ui::formobj::EeUiFormCall::ControlById, id as core::ffi::c_ulong as isize, 0)
-        as Cpp
+    ee_ui::direct::form_call(form, ee_ui::formobj::EeUiFormCall::ControlById, id as u32 as isize, 0) as Cpp
 }
 
 /// A string list shell's member `op` (`a` its argument) on its Rust list (0 for a control that is no list).
@@ -125,7 +124,7 @@ fn list_member(ctl: Cpp, op: u32, a: isize) -> i64 {
         t::EE_SCREENS_SH_LIST_LINE_COUNT => op_(O::ListLineCount, 0, 0, 0),
         t::EE_SCREENS_SH_LIST_START_LINE => call(L::SetScrollValue, a),
         // ChangeSelectionIndex(a, no event, scrolled to)
-        _ => op_(O::ListChangeSelection, a as core::ffi::c_ulong as isize, 0, 1),
+        _ => op_(O::ListChangeSelection, a as u32 as isize, 0, 1),
     }
 }
 
@@ -213,12 +212,7 @@ pub(crate) fn virt_of_f(ctl: Cpp, v: u32, a: i64, b: i64, f: &mut [f32; 4]) -> O
 ///
 /// # Safety
 /// `args` holds `n` words (or is NULL with `n` 0).
-pub unsafe extern "C" fn ee_screens_shell_new(
-    kind: u32,
-    ctl: *mut c_void,
-    args: *const i64,
-    n: u32,
-) -> *mut EeScreensShell {
+pub unsafe fn ee_screens_shell_new(kind: u32, ctl: *mut c_void, args: *const i64, n: u32) -> *mut EeScreensShell {
     let args = if args.is_null() || n == 0 {
         &[][..]
     } else {
@@ -273,7 +267,7 @@ pub unsafe fn ee_screens_shell_op_at(ctl: *const c_void, op: u32, a: i64, b: i64
 ///
 /// # Safety
 /// `s` is NULL or a live shell.
-pub unsafe extern "C" fn ee_screens_shell_overrides(s: *const EeScreensShell) -> u64 {
+pub unsafe fn ee_screens_shell_overrides(s: *const EeScreensShell) -> u64 {
     // SAFETY: the contract
     unsafe { s.as_ref() }.map_or(0, |s| s.kind.overrides())
 }
@@ -282,7 +276,7 @@ pub unsafe extern "C" fn ee_screens_shell_overrides(s: *const EeScreensShell) ->
 ///
 /// # Safety
 /// `s` is NULL or a live shell.
-pub unsafe extern "C" fn ee_screens_shell_init(s: *const EeScreensShell) {
+pub unsafe fn ee_screens_shell_init(s: *const EeScreensShell) {
     // SAFETY: the contract
     if let Some(s) = unsafe { s.as_ref() } {
         s.kind.init(&Ctx { ctl: s.ctl, host: &CppHost });
@@ -293,7 +287,7 @@ pub unsafe extern "C" fn ee_screens_shell_init(s: *const EeScreensShell) {
 ///
 /// # Safety
 /// `s` is NULL or a live shell; `f` is NULL or four floats.
-pub unsafe extern "C" fn ee_screens_shell_op(s: *const EeScreensShell, op: u32, a: i64, b: i64, f: *mut f32) -> i64 {
+pub unsafe fn ee_screens_shell_op(s: *const EeScreensShell, op: u32, a: i64, b: i64, f: *mut f32) -> i64 {
     // SAFETY: the contract
     let Some(s) = (unsafe { s.as_ref() }) else {
         return 0;

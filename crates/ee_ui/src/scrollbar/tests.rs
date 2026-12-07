@@ -22,8 +22,8 @@ struct Fake {
     f: ScrollBarFields,
     rect: UiRect,
     parts: [UiRect; 3],
-    style: c_ulong,
-    value: c_long,
+    style: u32,
+    value: i32,
     mouse: UiPoint,
     log: Vec<String>,
 }
@@ -51,7 +51,7 @@ impl ScrollBarHost for Fake {
     fn part_rect(&self, part: ScrollPart) -> UiRect {
         self.parts[part as usize]
     }
-    fn part_mouse_down(&mut self, part: ScrollPart) -> c_long {
+    fn part_mouse_down(&mut self, part: ScrollPart) -> i32 {
         self.log.push(format!("  ldown {}", NAMES[part as usize]));
         if part == ScrollPart::Slider {
             31
@@ -59,7 +59,7 @@ impl ScrollBarHost for Fake {
             21
         }
     }
-    fn part_mouse_up(&mut self, part: ScrollPart) -> c_long {
+    fn part_mouse_up(&mut self, part: ScrollPart) -> i32 {
         self.log.push(format!("  lup {}", NAMES[part as usize]));
         if part == ScrollPart::Slider {
             32
@@ -67,7 +67,7 @@ impl ScrollBarHost for Fake {
             22
         }
     }
-    fn slider_mouse_move(&mut self, at: UiPoint) -> c_long {
+    fn slider_mouse_move(&mut self, at: UiPoint) -> i32 {
         self.log.push(format!("  move slider {} {}", h(at.x), h(at.y)));
         33
     }
@@ -85,7 +85,7 @@ impl ScrollBarHost for Fake {
         self.log.push(format!("  base-setlocation bar {} {}", h(at.x), h(at.y)));
         self.log.push("  dirty bar".into());
     }
-    fn slider_style(&self) -> c_ulong {
+    fn slider_style(&self) -> u32 {
         self.style
     }
     fn part_set_location(&mut self, part: ScrollPart, at: UiPoint) {
@@ -96,10 +96,10 @@ impl ScrollBarHost for Fake {
         self.log.push(format!("  setrectangle slider{}", rs(&rect)));
         self.parts[2] = rect;
     }
-    fn slider_value(&self) -> c_long {
+    fn slider_value(&self) -> i32 {
         self.value
     }
-    fn set_slider_value(&mut self, value: c_long) {
+    fn set_slider_value(&mut self, value: i32) {
         self.log.push(format!("  slider-set {value}"));
         self.value = value;
     }
@@ -119,7 +119,7 @@ fn dump(i: usize, b: &Fake) -> String {
     )
 }
 
-fn bar(at: UiPoint, len: f32, style: c_ulong, border: c_ulong, log: &mut Vec<String>) -> Fake {
+fn bar(at: UiPoint, len: f32, style: u32, border: u32, log: &mut Vec<String>) -> Fake {
     let l = layout(at, len, style);
     log.push(format!("  slider-new style {style} border {border}{}", rs(&l.slider)));
     let (dn, dp, inn, ip) = if style == 1 { ("UN", "UP", "DN", "DP") } else { ("LN", "LP", "RN", "RP") };

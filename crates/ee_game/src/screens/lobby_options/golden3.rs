@@ -21,15 +21,15 @@ fn replays_the_cpp_golden() {
         let case = &lines[a..b];
         let t: Vec<&str> = case[0].split(' ').collect();
         let game_type = t[3] == "1";
-        let selection = t[7].parse::<i64>().unwrap() as c_ulong;
+        let selection = t[7].parse::<i64>().unwrap() as u32;
         let options = case[1];
         let o: Vec<&str> = options.split(' ').collect();
-        let load_type: c_ulong = o[4].parse().unwrap();
+        let load_type: u32 = o[4].parse().unwrap();
         let map = *o.last().unwrap();
         let mut out = vec![case[0].to_string(), options.to_string()];
         let mut after = options.replacen("  options ", "  after ", 1);
         let (mut cancel, mut forms) = (77, 1);
-        if selection != c_ulong::MAX {
+        if selection != u32::MAX {
             out.push("  writelock".into());
             if game_type {
                 let action = game_type_action(selection, load_type);

@@ -14,7 +14,6 @@
 
 use std::cell::Cell;
 use std::ffi::{c_char, CStr};
-use std::os::raw::{c_long, c_ulong};
 
 use crate::app::capture_record::{fnv, Record, FNV_BASIS};
 use crate::scenario::fields::{
@@ -193,7 +192,6 @@ pub trait CaptureWorld {
 }
 
 /// SMOB's units before (`EESMCaptureObjectState`): their count and FNV-1a, the seed.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScenarioCapObjectBefore {
     pub mCount: u32,
@@ -202,12 +200,11 @@ pub struct EeScenarioCapObjectBefore {
 }
 
 /// SMTE's trigger state before (`EESMCaptureTriggerState`): on, fired, the condition start time.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScenarioCapTriggerBefore {
     pub mIsOn: bool,
     pub mHasFired: bool,
-    pub mStart: c_ulong,
+    pub mStart: u32,
 }
 
 thread_local! {
@@ -222,16 +219,9 @@ const fn tag(name: &[u8; 4]) -> u32 {
     u32::from_le_bytes(*name)
 }
 
-/// The FNV-1a of a C string (0 bytes for null).
-///
-/// # Safety
-/// `text` is null or a C string.
-unsafe fn text_hash_of(text: *const c_char) -> u64 {
-    if text.is_null() {
-        return fnv(FNV_BASIS, &[]);
-    }
-    // SAFETY: the caller's contract
-    fnv(FNV_BASIS, unsafe { CStr::from_ptr(text) }.to_bytes())
+fn read_copy<T: Copy>(addr: u64) -> T {
+    // SAFETY: the capture world answered the address of a live record of type `T`.
+    unsafe { std::ptr::read(core::ptr::with_exposed_provenance::<T>(addr as usize)) }
 }
 
 fn b(v: bool) -> u32 {
@@ -255,9 +245,12 @@ impl<'w, W: CaptureWorld> R<'w, W> {
         self.w.read(op, p, a, 0) as u64
     }
     fn text(&mut self, op: u32, p: u64, a: i64) -> u64 {
-        let t = self.ptr(op, p, a) as usize as *const c_char;
+        let t = core::ptr::with_exposed_provenance::<c_char>(self.ptr(op, p, a) as usize);
+        if t.is_null() {
+            return fnv(FNV_BASIS, &[]);
+        }
         // SAFETY: a text read answers a C string's address (or null)
-        unsafe { text_hash_of(t) }
+        fnv(FNV_BASIS, unsafe { CStr::from_ptr(t) }.to_bytes())
     }
     fn seed(&mut self) -> u32 {
         self.rd(EE_SCENARIO_CAP_SEED, 0, 0) as u32
@@ -284,13 +277,12 @@ impl<'w, W: CaptureWorld> R<'w, W> {
         self.ptr(EE_SCENARIO_CAP_MANAGER, 0, 0)
     }
     fn manager_fields(&mut self, m: u64) -> EeScenarioManagerFields {
-        let p = self.ptr(EE_SCENARIO_CAP_MANAGER_FIELDS, m, 0) as usize as *const EeScenarioManagerFields;
-        // SAFETY: the read answers the live manager's record
-        unsafe { std::ptr::read(p) }
+        read_copy(self.ptr(EE_SCENARIO_CAP_MANAGER_FIELDS, m, 0))
     }
     /// `TimedEffects`: the count, then each entry's index, time and flags.
     fn timed(&mut self, m: u64) {
-        let q = self.ptr(EE_SCENARIO_CAP_TIMED, m, 0) as usize as *const EeScenarioTimedQueue;
+        let q =
+            core::ptr::with_exposed_provenance::<EeScenarioTimedQueue>(self.ptr(EE_SCENARIO_CAP_TIMED, m, 0) as usize);
         // SAFETY: the manager's live queue
         let entries = unsafe { (*q).entries.clone() };
         self.u32(entries.len() as u32);
@@ -317,12 +309,10 @@ impl<'w, W: CaptureWorld> R<'w, W> {
     /// The FNV-1a of a memory file's bytes after `save(file)` (its result returned too).
     fn saved(&mut self, save: impl FnOnce(&mut Self, u64) -> i64) -> (i64, u64) {
         // `FSMemoryFile()`'s defaults: 1000-byte blocks, growing by doubling, one block
-        let state = Box::into_raw(Box::new(EeFsMemFile::new(1000, true, 1)));
-        let file = self.ptr(EE_SCENARIO_CAP_FILE_NEW, state as usize as u64, 0);
+        let mut state = Box::new(EeFsMemFile::new(1000, true, 1));
+        let file = self.ptr(EE_SCENARIO_CAP_FILE_NEW, core::ptr::from_mut(&mut *state) as usize as u64, 0);
         let result = save(self, file);
         self.rd(EE_SCENARIO_CAP_FILE_FREE, file, 0);
-        // SAFETY: the box made above, which the C++ file only borrowed
-        let state = unsafe { Box::from_raw(state) };
         (result, fnv(FNV_BASIS, state.contents()))
     }
     /// `SavedList`: a list's count, the first error and the hash of its elements' Saves.
@@ -350,9 +340,7 @@ impl<'w, W: CaptureWorld> R<'w, W> {
 /// SMCE: a condition's Evaluate.
 pub fn condition<W: CaptureWorld>(w: &mut W, condition: u64, result: bool, seed: u32) {
     let mut r = R::new(w, b"SMCE");
-    let p = r.ptr(EE_SCENARIO_CAP_CONDITION_FIELDS, condition, 0) as usize as *const EeScenarioConditionFields;
-    // SAFETY: the live condition's record
-    let c = unsafe { std::ptr::read(p) };
+    let c: EeScenarioConditionFields = read_copy(r.ptr(EE_SCENARIO_CAP_CONDITION_FIELDS, condition, 0));
     for v in [c.mID, c.mType, c.mOperator, c.mDifficulty, c.mDiplomacy, c.mAttribute, c.mOtherAttribute] {
         r.u32(v as u32);
     }
@@ -389,9 +377,7 @@ pub fn trigger_before<W: CaptureWorld>(w: &mut W, trigger: u64) -> EeScenarioCap
 }
 
 fn trigger_fields<W: CaptureWorld>(w: &mut W, trigger: u64) -> EeScenarioTriggerFields {
-    let p = w.read(EE_SCENARIO_CAP_TRIGGER_FIELDS, trigger, 0, 0) as usize as *const EeScenarioTriggerFields;
-    // SAFETY: the live trigger's record
-    unsafe { std::ptr::read(p) }
+    read_copy(w.read(EE_SCENARIO_CAP_TRIGGER_FIELDS, trigger, 0, 0) as u64)
 }
 
 /// SMTE: a trigger's Evaluate.
@@ -452,9 +438,7 @@ pub fn object_end<W: CaptureWorld>(
     let mut r = R::new(w, b"SMOB");
     let index = r.index_of(EE_SCENARIO_CAP_OBJECTS, EE_SCENARIO_CAP_OBJECT_AT, object);
     r.i32(index);
-    let p = r.ptr(EE_SCENARIO_CAP_OBJECT_FIELDS, object, 0) as usize as *const EeScenarioObjectFields;
-    // SAFETY: the live object's record
-    let o = unsafe { std::ptr::read(p) };
+    let o: EeScenarioObjectFields = read_copy(r.ptr(EE_SCENARIO_CAP_OBJECT_FIELDS, object, 0));
     for v in [
         o.mL64,
         o.mOwner,
@@ -558,9 +542,7 @@ pub fn area<W: CaptureWorld>(w: &mut W, area: u64, kind: i32, a: i32, b_: i32, x
 }
 
 fn effect_fields<W: CaptureWorld>(w: &mut W, effect: u64) -> EeScenarioEffectFields {
-    let p = w.read(EE_SCENARIO_CAP_EFFECT_FIELDS, effect, 0, 0) as usize as *const EeScenarioEffectFields;
-    // SAFETY: the live effect's record
-    unsafe { std::ptr::read(p) }
+    read_copy(w.read(EE_SCENARIO_CAP_EFFECT_FIELDS, effect, 0, 0) as u64)
 }
 
 /// SMEX: an effect's run, then SMEW (its world after).
@@ -670,7 +652,7 @@ fn effect_unit<W: CaptureWorld>(r: &mut R<'_, W>, id: u32) {
     }
     let cargo = r.rd(EE_SCENARIO_CAP_CARGO, c, 0);
     r.u32(cargo as u32);
-    let m = r.ptr(EE_SCENARIO_CAP_LOCATION, c, 0) as usize as *const [f32; 16];
+    let m = core::ptr::with_exposed_provenance::<[f32; 16]>(r.ptr(EE_SCENARIO_CAP_LOCATION, c, 0) as usize);
     // SAFETY: the live unit's location matrix (16 floats)
     let matrix = unsafe { std::ptr::read_unaligned(m) };
     for v in matrix {
@@ -678,7 +660,7 @@ fn effect_unit<W: CaptureWorld>(r: &mut R<'_, W>, id: u32) {
     }
 }
 
-fn effect_object<W: CaptureWorld>(r: &mut R<'_, W>, m: u64, index: c_ulong) {
+fn effect_object<W: CaptureWorld>(r: &mut R<'_, W>, m: u64, index: u32) {
     let o = r.ptr(EE_SCENARIO_CAP_OBJECT_AT, m, index as u32 as i64);
     if o == 0 {
         r.u32(0xffff_ffff);
@@ -855,10 +837,10 @@ pub fn update<W: CaptureWorld>(w: &mut W, m: u64, human: bool, version: EeScenar
 /// SMPA: a Set Player Attribute (`player` an index into `mPlayers`).
 pub fn player_attribute<W: CaptureWorld>(
     w: &mut W,
-    player: c_long,
-    attribute: c_ulong,
-    mode: c_long,
-    amount: c_long,
+    player: i32,
+    attribute: u32,
+    mode: i32,
+    amount: i32,
     seed: u32,
     version: EeScenarioCapVersion,
 ) {
@@ -870,7 +852,7 @@ pub fn player_attribute<W: CaptureWorld>(
     r.u32(seed);
     let now = r.seed();
     r.u32(now);
-    let p = if (0..crate::world::view::EE_WORLD_PLAYER_SLOTS as c_long).contains(&player) {
+    let p = if (0..crate::world::view::EE_WORLD_PLAYER_SLOTS as i32).contains(&player) {
         r.ptr(EE_SCENARIO_CAP_PLAYER, 0, player as i64)
     } else {
         0
@@ -905,17 +887,11 @@ pub fn player_attribute<W: CaptureWorld>(
     r.commit();
 }
 
-/// SMTK: a message's tokens expanded (the texts as C strings).
-///
-/// # Safety
-/// `text` and `result` are null or C strings.
-pub unsafe fn tokens<W: CaptureWorld>(w: &mut W, text: *const c_char, result: *const c_char, seed: u32) {
+/// SMTK: a message's tokens expanded.
+pub fn tokens<W: CaptureWorld>(w: &mut W, text: &[u8], result: &[u8], seed: u32) {
     let mut r = R::new(w, b"SMTK");
-    // SAFETY: the caller's contract
-    unsafe {
-        r.u64(text_hash_of(text));
-        r.u64(text_hash_of(result));
-    }
+    r.u64(fnv(FNV_BASIS, text));
+    r.u64(fnv(FNV_BASIS, result));
     r.u32(seed);
     let now = r.seed();
     r.u32(now);
@@ -927,7 +903,7 @@ pub unsafe fn tokens<W: CaptureWorld>(w: &mut W, text: *const c_char, result: *c
 pub fn placement<W: CaptureWorld>(
     w: &mut W,
     object: u64,
-    unit_type: c_ulong,
+    unit_type: u32,
     random: bool,
     result: bool,
     x: f32,
@@ -951,8 +927,8 @@ pub fn placement<W: CaptureWorld>(
 #[allow(clippy::too_many_arguments)]
 pub fn unit_change<W: CaptureWorld>(
     w: &mut W,
-    kind: c_long,
-    args: &[c_long; 7],
+    kind: i32,
+    args: &[i32; 7],
     unit: u64,
     player: u64,
     upgrade: u64,
@@ -1019,9 +995,7 @@ pub fn unit_change<W: CaptureWorld>(
         r.i32(pid);
         r.u32((upgrade != 0) as u32);
         if upgrade != 0 {
-            let p = r.ptr(EE_SCENARIO_CAP_UPGRADE_FIELDS, upgrade, 0) as usize as *const EeUnitsUnitClassUpgradeFields;
-            // SAFETY: the live upgrade's record
-            let u = unsafe { std::ptr::read(p) };
+            let u: EeUnitsUnitClassUpgradeFields = read_copy(r.ptr(EE_SCENARIO_CAP_UPGRADE_FIELDS, upgrade, 0));
             for a in u.mArmor {
                 r.f32(a);
             }

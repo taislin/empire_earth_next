@@ -45,7 +45,6 @@ pub(crate) const ADDRESSING_CLAMP: u32 = 0;
 /// A texture's load (`GETextureDescription`: not 3D-renderable, no transparency) and the stage settings made on it
 /// after (`SetStageAlphaMode`, `SetStageColorMode`, `SetStageMinFilterMode`, `SetStageMagFilterMode`,
 /// `SetStageMipFilterMode`, `SetStageMipMapBias`, `SetStageTextureAddressingMode`, each on every stage: -1).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxTextureLoad {
     /// `mPixelDepth` (16 or 32)
@@ -94,34 +93,32 @@ impl EeGfxTextureLoad {
 }
 
 /// The C++'s rasterizer calls, each on the current screen.
-#[repr(C)]
 pub struct EeGfxRaster {
     /// one of the capture's lighting set-ups (`SetWhiteLighting` ...)
-    pub lighting: extern "C" fn(kind: EeGfxLighting),
+    pub lighting: fn(kind: EeGfxLighting),
     /// `GetFogFactor` (it reads the fog's attributes and turns the fog off when it is on)
-    pub fog_factor: extern "C" fn(location: *const Ge3DPoint, fog: u32) -> f32,
+    pub fog_factor: fn(location: *const Ge3DPoint, fog: u32) -> f32,
     /// `Draw(model, screen, opacity, gOrthographicView)`
-    pub model_draw: extern "C" fn(model: EeGfxModel, opacity: f32) -> i32,
+    pub model_draw: fn(model: EeGfxModel, opacity: f32) -> i32,
     /// the render snapshot's camera transformation (`gRenderSnapshot.mCamera`)
-    pub camera: extern "C" fn() -> GeTransformation,
+    pub camera: fn() -> GeTransformation,
     /// the main viewport's depth range, then the viewport set on the rasterizer (`gU4E8F08`)
-    pub depth_range: extern "C" fn(near: f32, far: f32),
+    pub depth_range: fn(near: f32, far: f32),
     /// the camera's yaw (`gRenderSnapshot.mCameraYaw`)
-    pub camera_yaw: extern "C" fn() -> f32,
+    pub camera_yaw: fn() -> f32,
     /// `GetScreenPoint`: the world point's place on the screen (the camera, then the main viewport)
-    pub screen_point: extern "C" fn(point: *const Ge3DPoint, x: *mut f32, y: *mut f32),
+    pub screen_point: fn(point: *const Ge3DPoint, x: *mut f32, y: *mut f32),
     /// a `GEText` in Tahoma 10, transparent and centred at (`x`, `y`) in `color`, its text the NUL-terminated UTF-8
     /// `text`, drawn by `DrawClippedText` clipped to the viewport's view rectangle on the main game form (the scenario
     /// editor's under a free camera)
-    pub draw_text: extern "C" fn(x: f32, y: f32, text: *const u8, color: EeGfxColor),
+    pub draw_text: fn(x: f32, y: f32, text: *const u8, color: EeGfxColor),
     /// `gModelManager->CreateModel(polygons, vertices, 1, 0, 1, sub_models, name, flags)`, its name NUL-terminated
     /// UTF-8 (not referenced)
-    pub create_model:
-        extern "C" fn(polygons: u32, vertices: u32, sub_models: u32, name: *const u8, flags: u32) -> EeGfxModel,
+    pub create_model: fn(polygons: u32, vertices: u32, sub_models: u32, name: *const u8, flags: u32) -> EeGfxModel,
     /// `gModelManager->CreateSubModel(polygons, vertices, 1, 0, 1, 0, 0, 0, parent)` (not referenced)
-    pub create_sub_model: extern "C" fn(polygons: u32, vertices: u32, parent: EeGfxModel) -> EeGfxModel,
+    pub create_sub_model: fn(polygons: u32, vertices: u32, parent: EeGfxModel) -> EeGfxModel,
     /// a built mesh's set values into vertex array 0 and polygon array 0 (`EEEffectMesh::Store`)
-    pub store_mesh: extern "C" fn(
+    pub store_mesh: fn(
         model: EeGfxModel,
         vertices: *const EeGfxMeshVertex,
         vertex_count: usize,
@@ -130,30 +127,30 @@ pub struct EeGfxRaster {
     ),
     /// `gTextureManager->LoadTexture(name, description)` (the name NUL-terminated UTF-8), then the stage settings and
     /// the reference `load` asks for; the texture (`GETexture*`)
-    pub load_texture: extern "C" fn(name: *const u8, load: *const EeGfxTextureLoad) -> EeGfxModel,
+    pub load_texture: fn(name: *const u8, load: *const EeGfxTextureLoad) -> EeGfxModel,
     /// a `GELine` from (`x0`, `y0`) to (`x1`, `y1`) on the screen, its opacity `opacity0` to `opacity1`
     /// (`SetOpacityPerVertex`), drawn (`Draw(&line, 1, screen)`); the draw's result
-    pub screen_line: extern "C" fn(x0: f32, y0: f32, x1: f32, y1: f32, opacity0: f32, opacity1: f32) -> i32,
+    pub screen_line: fn(x0: f32, y0: f32, x1: f32, y1: f32, opacity0: f32, opacity1: f32) -> i32,
 
     /// the main viewport's rear clipping distance set to `distance` (`gU4E8F08.SetRearClippingDistance`; not set on the
     /// rasterizer); the old one
-    pub rear_clipping: extern "C" fn(distance: f32) -> f32,
+    pub rear_clipping: fn(distance: f32) -> f32,
     /// `DrawSky(model, screen, 1.0f, sorted)`
-    pub draw_sky: extern "C" fn(model: EeGfxModel, sorted: bool) -> i32,
+    pub draw_sky: fn(model: EeGfxModel, sorted: bool) -> i32,
     /// the screen's `Get32BitTextureSupport`
-    pub texture_32bit: extern "C" fn() -> bool,
+    pub texture_32bit: fn() -> bool,
     /// the bar rhombus `which` (0 the fill, 1 its back): its rectangle (null: kept) and four vertex colours
     /// (`SetColorPerVertex`; null: kept)
-    pub bar_set: extern "C" fn(which: u32, rect: *const GeRectangle, colors: *const EeGfxColor),
+    pub bar_set: fn(which: u32, rect: *const GeRectangle, colors: *const EeGfxColor),
     /// the bar rhombus `which` drawn (`Draw(rhombus, screen)`)
-    pub bar_draw: extern "C" fn(which: u32) -> i32,
+    pub bar_draw: fn(which: u32) -> i32,
     /// `count` (at most 64) screen lines in the line texture from u `start_u` to `end_u`, drawn as one batch
-    pub screen_lines: extern "C" fn(lines: *const EeGfxScreenLine, count: u32, start_u: f32, end_u: f32) -> i32,
+    pub screen_lines: fn(lines: *const EeGfxScreenLine, count: u32, start_u: f32, end_u: f32) -> i32,
     /// a unit's label (`EEROUnits::DrawLabels`, 0x516692): a transparent centred `GEText` in the labels' font (`font`:
     /// 0 the default, 1 Tahoma 12, 2 Tahoma 16) and `color`, its text the NUL-terminated UTF-8 `text`, at (`x`, `y`),
     /// drawn clipped by the targets `label_targets` gives for its height (none under the free camera): the main game
     /// form's `view` and `strip`, or the scenario editor's `view`
-    pub label: extern "C" fn(
+    pub label: fn(
         text: *const u8,
         x: f32,
         y: f32,
@@ -164,31 +161,30 @@ pub struct EeGfxRaster {
         bottom: f32,
     ),
     /// the main viewport's camera inverse (`gU4E8F08.GetCameraInverse()`), the render snapshot's camera pitch
-    pub camera_inverse: extern "C" fn() -> GeTransformation,
-    pub camera_pitch: extern "C" fn() -> f32,
+    pub camera_inverse: fn() -> GeTransformation,
+    pub camera_pitch: fn() -> f32,
     /// an effect batch's (`effect_batch.rs`: 0 the camera batch, 1 the ground batch) four vertices from `index` on
     /// (`SetVertex(color, point, normal, coordinate, opacity, index)` each)
-    pub batch_quad: extern "C" fn(which: u32, quad: *const EeGfxEffectQuad, index: u32),
+    pub batch_quad: fn(which: u32, quad: *const EeGfxEffectQuad, index: u32),
     /// an effect batch drawn: `count` vertices, `count / 2` polygons of the batches' polygon array, in `texture`
     /// (`Draw(polygons, n, vertices, count, texture, screen, gOrthographicView)`)
-    pub batch_draw: extern "C" fn(which: u32, count: u32, texture: EeGfxModel) -> i32,
+    pub batch_draw: fn(which: u32, count: u32, texture: EeGfxModel) -> i32,
     /// `gScreenIndex` (the screen the models' and materials' textures are set for: raster_direct.rs)
-    pub screen: extern "C" fn() -> u32,
+    pub screen: fn() -> u32,
     /// `gRasterizer`'s Rust objects: the DX7 rasterizer's (returned) and its base's (`*base`) (raster_direct.rs makes
     /// the state calls on them)
-    pub rasterizer: extern "C" fn(base: *mut *mut c_void) -> *mut c_void,
+    pub rasterizer: fn(base: *mut *mut c_void) -> *mut c_void,
 }
 
 impl EeGfxRaster {
     fn rast(&self) -> raster_direct::Rast {
         let mut ge = std::ptr::null_mut();
         let dx7 = (self.rasterizer)(&mut ge);
-        raster_direct::Rast { dx7: dx7 as _, ge: ge as _, screen: (self.screen)() as std::ffi::c_ulong }
+        raster_direct::Rast { dx7: dx7 as _, ge: ge as _, screen: (self.screen)() }
     }
 }
 
 /// The rasterizer's fog (`GERFogAttributes`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxFogAttributes {
     pub kind: u32,
@@ -200,7 +196,6 @@ pub struct EeGfxFogAttributes {
 }
 
 /// One screen line of a batch (`screen_lines`): its colour and ends.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxScreenLine {
     pub color: EeGfxColor,

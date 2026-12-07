@@ -78,9 +78,9 @@ unsafe fn dispatch(target: *const c_void, call: u32, a: isize, _b: isize, f: *mu
         91 => r.mHasBgOpacity = a != 0,
         // SAFETY: the replay passes four floats
         92 => r.mBorderOpacity = unsafe { *f },
-        93 => r.mBorderType = a as c_ulong,
-        94 => r.mDisplayMode = a as c_ulong,
-        95 => r.mStringTableID = a as c_ulong,
+        93 => r.mBorderType = a as u32,
+        94 => r.mDisplayMode = a as u32,
+        95 => r.mStringTableID = a as u32,
         99 => return digest(r),
         // SAFETY: the call numbers are EeUiControlCall's (the golden's); no reference into the record is live
         _ => unsafe {
@@ -108,12 +108,12 @@ fn replay(golden: &str) -> usize {
                     rec,
                     THIS as *mut c_void,
                     Some(host_current),
-                    n(1) as c_ulong,
-                    n(2) as c_ulong,
+                    n(1) as u32,
+                    n(2) as u32,
                     f.as_ptr(),
                     n(3) as *mut c_void,
-                    n(4) as c_ulong,
-                    n(5) as c_ulong,
+                    n(4) as u32,
+                    n(5) as u32,
                 )
             };
             true

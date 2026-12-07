@@ -8,8 +8,6 @@
 // (the casts of the C `long`s are no-ops on Windows and conversions on LP64)
 #![allow(clippy::unnecessary_cast)]
 
-use core::ffi::c_ulong;
-
 use ee_render::ge::texobj::EeGeTextureDescription;
 
 use crate::screens::game_cpp::{
@@ -195,7 +193,7 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
             });
             let file = in_folder(file, b"Sounds\\");
             c.sound_set_latency(500);
-            let (mut sample, mut id): (c_ulong, c_ulong) = (0, a as c_ulong);
+            let (mut sample, mut id): (u32, u32) = (0, a as u32);
             c.load_sound(Text::of(&file), OutUL::of(&mut sample), OutUL::of(&mut id));
             c.sound_register_one_shot(sample as u32, id as u32);
             id as u32
@@ -344,7 +342,7 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
             0
         }
         EE_SCREENS_GAME_LE_FIND_GENERATOR => {
-            let mut line: c_ulong = 0;
+            let mut line: u32 = 0;
             let options = crate::screens::lobby_calls::options_of(c, a);
             let found = c.find_generator(options, OutUL::of(&mut line)) == 0;
             (line as u32 & 0x7fff_ffff) | if found { 0 } else { 0x8000_0000 }
@@ -378,7 +376,7 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
                 return Some(0);
             }
             c.server_abort_xfer(b);
-            let mut id: c_ulong = 0;
+            let mut id: u32 = 0;
             c.server_xfer_lobby_file(a as u8, OutUL::of(&mut id));
             id as u32
         }

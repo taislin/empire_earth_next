@@ -43,7 +43,6 @@ fn ceil_unsigned(value: f32) -> u32 {
 }
 
 /// `SetMap`'s results.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxMiniMapTransforms {
     pub map_to_pixel: GeTransformation,
@@ -131,7 +130,6 @@ pub fn project_to_ground(vp: &GeViewport, orthographic: bool, point: Ge2DPoint, 
 }
 
 /// `Refresh`'s corners: 0 bottom left, 1 bottom right, 2 top left, 3 top right (`mCorner0..3`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxMiniMapView {
     pub corners: [Ge2DPoint; 4],

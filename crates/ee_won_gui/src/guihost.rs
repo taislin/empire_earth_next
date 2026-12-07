@@ -83,7 +83,7 @@ pub enum EeWonGuiCursor {
 
 /// The `Cursor*` a host op's cursor names (GuiHost.cpp's CursorOf until R6 WON GUI round 36): the standard
 /// table's cursor of its kind (cursorobj.rs), NULL for `None`, an unknown value or a kind never set.
-pub fn ee_won_gui_cursor(cursor: isize) -> isize {
+pub(crate) fn ee_won_gui_cursor(cursor: isize) -> isize {
     standard_cursor_kind(cursor).map_or(0, crate::cursorobj::ee_won_cursor_standard)
 }
 
@@ -1299,29 +1299,6 @@ pub fn ee_won_gui_event_type(event: EeWonGuiEvent) -> i32 {
     }
 }
 
-/// Appends `count` text units of `unit_size` bytes (2 or 4: a `wchar_t`) to the Rust buffer of a take op.
-///
-/// # Safety
-/// `sink` is the `b` of a take op; `units` holds `count` units of `unit_size` bytes.
-pub unsafe fn ee_won_gui_sink_units(sink: *mut c_void, units: *const c_void, count: usize, unit_size: usize) {
-    if sink.is_null() || units.is_null() || count == 0 {
-        return;
-    }
-    // SAFETY: the contract
-    let out = unsafe { &mut *(sink as *mut Vec<u32>) };
-    for i in 0..count {
-        // SAFETY: the contract (unaligned reads: the units are a wchar_t array)
-        let u = unsafe {
-            match unit_size {
-                2 => u32::from((units as *const u16).add(i).read_unaligned()),
-                4 => (units as *const u32).add(i).read_unaligned(),
-                _ => u32::from((units as *const u8).add(i).read()),
-            }
-        };
-        out.push(u);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1351,19 +1328,5 @@ mod tests {
         assert_eq!(ee_won_gui_event_type(EeWonGuiEvent::InputTextChanged), 21);
         assert_eq!(ee_won_gui_event_type(EeWonGuiEvent::ListSelChanged), 22);
         assert_eq!(ee_won_gui_event_type(EeWonGuiEvent::ButtonPressed), 15);
-    }
-
-    #[test]
-    fn sink_reads_both_unit_sizes() {
-        let mut v: Vec<u32> = Vec::new();
-        let a: [u16; 3] = [0x41, 0x20, 0x263a];
-        let b: [u32; 2] = [0x1f600, 0x42];
-        // SAFETY: the buffers hold the counts given
-        unsafe {
-            ee_won_gui_sink_units(&mut v as *mut Vec<u32> as *mut c_void, a.as_ptr() as *const c_void, 3, 2);
-            ee_won_gui_sink_units(&mut v as *mut Vec<u32> as *mut c_void, b.as_ptr() as *const c_void, 2, 4);
-            ee_won_gui_sink_units(std::ptr::null_mut(), b.as_ptr() as *const c_void, 2, 4);
-        }
-        assert_eq!(v, vec![0x41, 0x20, 0x263a, 0x1f600, 0x42]);
     }
 }

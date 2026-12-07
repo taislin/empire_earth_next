@@ -80,7 +80,7 @@ pub enum EeWonSurfaceDraw {
 }
 
 /// `SurfaceColorFrom32`: a 0x00RRGGBB colour in the format's pixel value.
-pub fn color_from_32(c: u32, format: i32) -> u32 {
+pub(crate) fn color_from_32(c: u32, format: i32) -> u32 {
     match format {
         EE_WON_SURFACE_555 => ((c >> 3) & 0x1f) | (((c >> 11) & 0x1f) << 5) | (((c >> 19) & 0x1f) << 10),
         EE_WON_SURFACE_565 => ((c >> 3) & 0x1f) | (((c >> 10) & 0x3f) << 5) | (((c >> 19) & 0x1f) << 11),
@@ -89,7 +89,8 @@ pub fn color_from_32(c: u32, format: i32) -> u32 {
 }
 
 /// `SURFACE_555_TO_32` / `SURFACE_565_TO_32`: a pixel value back as a 0x00RRGGBB colour.
-pub fn color_to_32(p: u32, format: i32) -> u32 {
+#[cfg(test)]
+pub(crate) fn color_to_32(p: u32, format: i32) -> u32 {
     match format {
         EE_WON_SURFACE_555 => ((p & 0x1f) << 3) | (((p >> 5) & 0x1f) << 11) | (((p >> 10) & 0x1f) << 19),
         EE_WON_SURFACE_565 => ((p & 0x1f) << 3) | (((p >> 5) & 0x3f) << 10) | (((p >> 11) & 0x1f) << 19),
@@ -1026,7 +1027,7 @@ impl EeWonSurface {
 // ---- the C entry points (the C++ SurfaceBase's forwarders)
 
 /// `SurfaceBase::GetNewSurface(format)`: a new surface, or null for an unknown format.
-pub fn ee_won_surface_new(format: i32) -> *mut EeWonSurface {
+pub(crate) fn ee_won_surface_new(format: i32) -> *mut EeWonSurface {
     match EeWonSurface::new(format) {
         Some(s) => Box::into_raw(Box::new(s)),
         None => std::ptr::null_mut(),
@@ -1037,7 +1038,7 @@ pub fn ee_won_surface_new(format: i32) -> *mut EeWonSurface {
 ///
 /// # Safety
 /// `s` is null or from `ee_won_surface_new` / `ee_won_surface_duplicate`, not freed before.
-pub unsafe fn ee_won_surface_free(s: *mut EeWonSurface) {
+pub(crate) unsafe fn ee_won_surface_free(s: *mut EeWonSurface) {
     if !s.is_null() {
         // SAFETY: the contract
         drop(unsafe { Box::from_raw(s) });
@@ -1048,7 +1049,8 @@ pub unsafe fn ee_won_surface_free(s: *mut EeWonSurface) {
 ///
 /// # Safety
 /// `s` is a live surface.
-pub unsafe fn ee_won_surface_create(s: *mut EeWonSurface, width: i32, height: i32) {
+#[cfg(test)]
+pub(crate) unsafe fn ee_won_surface_create(s: *mut EeWonSurface, width: i32, height: i32) {
     // SAFETY: the contract
     unsafe { (*s).create(width, height) }
 }

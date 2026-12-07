@@ -5,6 +5,7 @@
 
 use super::*;
 use std::cell::RefCell;
+use std::ffi::c_void;
 
 const HOSTS: [&str; 5] = ["a.com", "A.COM", "b.org", "c.net", "B.org"];
 
@@ -18,7 +19,7 @@ struct Fake {
     only_recv: bool,
     running: bool,
     finished: bool,
-    status: c_long,
+    status: i32,
     completion: usize,
     socket: usize,
     // a user completion: add an op for host `add - 1`; a connection's: its connection
@@ -54,11 +55,11 @@ fn name(id: usize) -> String {
     }
     with(|w| format!("{}{}", w.objs[id].kind, id))
 }
-fn ptr(id: usize) -> *mut c_void {
-    id as *mut c_void
+fn ptr(id: usize) -> HttpObj {
+    HttpObj(id as *mut c_void)
 }
-fn id(p: *mut c_void) -> usize {
-    p as usize
+fn id(p: HttpObj) -> usize {
+    p.ptr() as usize
 }
 
 fn create(kind: char) -> usize {
@@ -172,7 +173,7 @@ fn comp_complete(c: usize, op: usize) {
     }
 }
 
-fn op_complete(n: usize, status: c_long) {
+fn op_complete(n: usize, status: i32) {
     let fresh = with(|w| {
         let o = &mut w.objs[n];
         if o.finished {
@@ -205,154 +206,139 @@ fn set_completion(op: usize, c: usize) {
     assign(move |w| &mut w.objs[op].completion, c);
 }
 
-// ---- the connection's hooks
+// ---- the connection's host
 
-unsafe extern "C" fn h_nop(_: *mut c_void) {}
-unsafe extern "C" fn h_add_ref(p: *mut c_void) {
-    add_ref(id(p))
-}
-unsafe extern "C" fn h_release(p: *mut c_void) {
-    release(id(p))
-}
-unsafe extern "C" fn h_status(p: *mut c_void) -> c_long {
-    with(|w| w.objs[id(p)].status)
-}
-unsafe extern "C" fn h_kill(p: *mut c_void) {
-    let n = id(p);
-    log(format!("kill:{}", name(n)));
-    if with(|w| w.objs[n].running) {
-        op_complete(n, WS_KILLED);
+struct FakeConnHost(usize);
+
+impl HttpConnHost for FakeConnHost {
+    fn lock(&self) {}
+    fn unlock(&self) {}
+    fn add_ref(&self, p: HttpObj) {
+        add_ref(id(p));
     }
-}
-unsafe extern "C" fn h_force(p: *mut c_void, s: c_long) {
-    let n = id(p);
-    log(format!("force:{}:{}", name(n), s));
-    op_complete(n, s);
-}
-unsafe extern "C" fn h_completion(p: *mut c_void) -> *mut c_void {
-    let c = with(|w| w.objs[id(p)].completion);
-    if c == 0 {
-        return std::ptr::null_mut();
+    fn release(&self, p: HttpObj) {
+        release(id(p));
     }
-    add_ref(c);
-    ptr(c)
-}
-unsafe extern "C" fn h_set_completion(p: *mut c_void, c: *mut c_void) {
-    set_completion(id(p), id(c))
-}
-unsafe extern "C" fn h_set_conn_completion(p: *mut c_void, conn: *mut c_void) {
-    let q = create('q');
-    assign(move |w| &mut w.objs[q].conn, id(conn));
-    set_completion(id(p), q);
-}
-unsafe extern "C" fn h_prepare(p: *mut c_void, s: *mut c_void) {
-    let n = id(p);
-    log(format!("close:{}:0", name(n)));
-    log(format!("range:{}:0", name(n)));
-    log(format!("setsock:{}:{}", name(n), name(id(s))));
-    assign(move |w| &mut w.objs[n].socket, id(s));
-}
-unsafe extern "C" fn h_run_async(p: *mut c_void) {
-    let n = id(p);
-    let (s, r) = with(|w| (w.objs[n].only_send as u8, w.objs[n].only_recv as u8));
-    log(format!("runasync:{}:{}:{s}{r}", name(n), 1000 + n));
-    with(|w| {
-        let o = &mut w.objs[n];
-        o.running = true;
-        o.finished = false;
-        o.status = WS_PENDING;
-    });
-    hold(n);
-}
-unsafe extern "C" fn h_socket(p: *mut c_void) -> *mut c_void {
-    let s = with(|w| w.objs[id(p)].socket);
-    if s == 0 {
-        return std::ptr::null_mut();
+    fn op_status(&self, p: HttpObj) -> i32 {
+        with(|w| w.objs[id(p)].status)
     }
-    add_ref(s);
-    ptr(s)
-}
-unsafe extern "C" fn h_set_mode(p: *mut c_void, m: c_int) {
-    with(|w| {
-        let o = &mut w.objs[id(p)];
-        o.only_send = m == 0;
-        o.only_recv = m == 2;
-    });
-}
-unsafe extern "C" fn h_complete(c: *mut c_void, p: *mut c_void) {
-    comp_complete(id(c), id(p))
-}
-unsafe extern "C" fn h_socket_kill(s: *mut c_void) {
-    log(format!("kill:{}", name(id(s))));
-}
-unsafe extern "C" fn h_now(_: *mut c_void) -> i64 {
-    with(|w| w.now)
+    fn op_kill(&self, p: HttpObj) {
+        let n = id(p);
+        log(format!("kill:{}", name(n)));
+        if with(|w| w.objs[n].running) {
+            op_complete(n, WS_KILLED);
+        }
+    }
+    fn op_force_finish(&self, p: HttpObj, s: i32) {
+        let n = id(p);
+        log(format!("force:{}:{}", name(n), s));
+        op_complete(n, s);
+    }
+    fn op_completion(&self, p: HttpObj) -> Option<HttpObj> {
+        let c = with(|w| w.objs[id(p)].completion);
+        if c == 0 {
+            return None;
+        }
+        add_ref(c);
+        Some(ptr(c))
+    }
+    fn op_set_completion(&self, p: HttpObj, c: Option<HttpObj>) {
+        set_completion(id(p), c.map_or(0, id));
+    }
+    fn op_set_conn_completion(&self, p: HttpObj) {
+        let q = create('q');
+        let conn = self.0;
+        assign(move |w| &mut w.objs[q].conn, conn);
+        set_completion(id(p), q);
+    }
+    fn op_prepare(&self, p: HttpObj, s: Option<HttpObj>) {
+        let n = id(p);
+        let sid = s.map_or(0, id);
+        log(format!("close:{}:0", name(n)));
+        log(format!("range:{}:0", name(n)));
+        log(format!("setsock:{}:{}", name(n), name(sid)));
+        assign(move |w| &mut w.objs[n].socket, sid);
+    }
+    fn op_run_async(&self, p: HttpObj) {
+        let n = id(p);
+        let (s, r) = with(|w| (w.objs[n].only_send as u8, w.objs[n].only_recv as u8));
+        log(format!("runasync:{}:{}:{s}{r}", name(n), 1000 + n));
+        with(|w| {
+            let o = &mut w.objs[n];
+            o.running = true;
+            o.finished = false;
+            o.status = WS_PENDING;
+        });
+        hold(n);
+    }
+    fn op_socket(&self, p: HttpObj) -> Option<HttpObj> {
+        let s = with(|w| w.objs[id(p)].socket);
+        if s == 0 {
+            return None;
+        }
+        add_ref(s);
+        Some(ptr(s))
+    }
+    fn op_set_mode(&self, p: HttpObj, m: i32) {
+        with(|w| {
+            let o = &mut w.objs[id(p)];
+            o.only_send = m == 0;
+            o.only_recv = m == 2;
+        });
+    }
+    fn complete(&self, c: HttpObj, p: HttpObj) {
+        comp_complete(id(c), id(p));
+    }
+    fn socket_kill(&self, s: HttpObj) {
+        log(format!("kill:{}", name(id(s))));
+    }
+    fn now(&self) -> i64 {
+        with(|w| w.now)
+    }
 }
 
 fn new_conn() -> usize {
     let n = create('n');
-    let hooks = EeWonHttpConnHooks {
-        context: ptr(n),
-        lock: h_nop,
-        unlock: h_nop,
-        add_ref: h_add_ref,
-        release: h_release,
-        op_status: h_status,
-        op_kill: h_kill,
-        op_force_finish: h_force,
-        op_completion: h_completion,
-        op_set_completion: h_set_completion,
-        op_set_conn_completion: h_set_conn_completion,
-        op_prepare: h_prepare,
-        op_run_async: h_run_async,
-        op_socket: h_socket,
-        op_set_mode: h_set_mode,
-        complete: h_complete,
-        socket_kill: h_socket_kill,
-        now: h_now,
-    };
-    let obj = Box::new(EeWonHttpConn::new(hooks));
+    let obj = Box::new(EeWonHttpConn::new(Box::new(FakeConnHost(n))));
     with(|w| w.objs[n].conn_obj = Some(obj));
     n
 }
 
-// ---- the session's hooks
+// ---- the session's host
 
-unsafe extern "C" fn s_host(p: *mut c_void, sink: EeWonByteSink, sc: *mut c_void) {
-    let h = with(|w| w.objs[id(p)].host.clone());
-    // SAFETY: the session's sink
-    unsafe { sink(sc, h.as_ptr(), h.len()) }
-}
-unsafe extern "C" fn s_new_conn(_: *mut c_void) -> *mut c_void {
-    let n = new_conn();
-    add_ref(n);
-    ptr(n)
-}
-unsafe extern "C" fn s_queue(c: *mut c_void, p: *mut c_void) {
-    conn_obj(id(c)).queue_op(p)
-}
-unsafe extern "C" fn s_kill(c: *mut c_void) {
-    conn_obj(id(c)).kill()
-}
-unsafe extern "C" fn s_num(c: *mut c_void) -> c_int {
-    conn_obj(id(c)).num_ops()
+struct FakeSessionHost;
+
+impl HttpSessionHost for FakeSessionHost {
+    fn lock(&self) {}
+    fn unlock(&self) {}
+    fn add_ref(&self, p: HttpObj) {
+        add_ref(id(p));
+    }
+    fn release(&self, p: HttpObj) {
+        release(id(p));
+    }
+    fn op_host(&self, p: HttpObj) -> Vec<u8> {
+        with(|w| w.objs[id(p)].host.clone())
+    }
+    fn new_conn(&self) -> HttpObj {
+        let n = new_conn();
+        add_ref(n);
+        ptr(n)
+    }
+    fn conn_queue_op(&self, c: HttpObj, p: HttpObj) {
+        conn_obj(id(c)).queue_op(p);
+    }
+    fn conn_kill(&self, c: HttpObj) {
+        conn_obj(id(c)).kill();
+    }
+    fn conn_num_ops(&self, c: HttpObj) -> i32 {
+        conn_obj(id(c)).num_ops()
+    }
 }
 
 fn new_session() -> usize {
     let n = create('e');
-    let hooks = EeWonHttpSessionHooks {
-        context: ptr(n),
-        lock: h_nop,
-        unlock: h_nop,
-        add_ref: h_add_ref,
-        release: h_release,
-        op_host: s_host,
-        new_conn: s_new_conn,
-        conn_queue_op: s_queue,
-        conn_kill: s_kill,
-        conn_num_ops: s_num,
-    };
-    let obj = Box::new(EeWonHttpSession::new(hooks));
+    let obj = Box::new(EeWonHttpSession::new(Box::new(FakeSessionHost)));
     with(|w| w.objs[n].sess_obj = Some(obj));
     n
 }
@@ -375,7 +361,7 @@ fn step(cmd: char, a: [i64; 3]) {
             let g = create('g');
             with(|w| {
                 w.objs[g].host = HOSTS[a[0] as usize].as_bytes().to_vec();
-                w.objs[g].status = a[1] as c_long;
+                w.objs[g].status = a[1] as i32;
             });
             add_ref(g);
             let u = create('u');
@@ -392,7 +378,7 @@ fn step(cmd: char, a: [i64; 3]) {
                     let sk = create('s');
                     assign(move |w| &mut w.objs[op].socket, sk);
                 }
-                op_complete(op, a[1] as c_long);
+                op_complete(op, a[1] as i32);
             }
         }
         'S' | 'Z' => {

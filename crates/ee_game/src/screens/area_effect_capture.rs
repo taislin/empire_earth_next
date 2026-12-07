@@ -10,7 +10,6 @@
 //!         list, its kind); the unit count; the active list the same way; the running state's save bytes.
 //! The game calls it through `EEAECaptureTick`, the hook the test-only unit sets to [`tick`]'s export.
 
-use core::ffi::c_long;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ee_sim::tech::area_effect::{EeAreaEffectTemplateFields, EE_AREA_EFFECT_MORALE_FROM_BUILDINGS};
@@ -113,7 +112,7 @@ fn own<C: Cpp + ?Sized>(c: &mut C, r: &mut Record, effect: usize) {
         r.i32(out.unwrap_or(-12345) as i64);
     }
     let morale = e.mKind == EE_AREA_EFFECT_MORALE_FROM_BUILDINGS;
-    let (dirty, max, count): (bool, c_long, c_long) = if morale { (e.mDirty, e.mMax, e.mCount) } else { (false, 0, 0) };
+    let (dirty, max, count): (bool, i32, i32) = if morale { (e.mDirty, e.mMax, e.mCount) } else { (false, 0, 0) };
     r.u32(morale as u32 | (dirty as u32) << 1);
     r.i32(max as i64);
     r.i32(count as i64);
@@ -220,7 +219,7 @@ pub(crate) fn tick<C: Cpp + ?Sized>(
     }
     let file = c.aec_mem_new();
     c.aec_mem_save(file);
-    let mut length: c_long = 0;
+    let mut length: i32 = 0;
     c.aec_mem_position(file, EeScreensShimLongOut::of(&mut length));
     r.u32(length as u32);
     if length > 0 {

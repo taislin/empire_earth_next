@@ -21,7 +21,7 @@ struct World {
 }
 
 impl World {
-    fn unit(&mut self, handle: u64, id: c_ulong, alive: bool, player: u64) {
+    fn unit(&mut self, handle: u64, id: u32, alive: bool, player: u64) {
         self.units.insert(handle, ContagionUnit { alive, complex: handle, id, player });
     }
 }
@@ -66,14 +66,14 @@ impl ContagionWorld for World {
     fn distance_squared(&mut self, _unit: u64, _other: u64) -> f32 {
         self.distance
     }
-    fn unit_by_id(&mut self, id: c_ulong) -> u64 {
+    fn unit_by_id(&mut self, id: u32) -> u64 {
         self.units.iter().find(|(_, u)| u.id == id).map_or(0, |(&h, _)| h)
     }
-    fn calamity_checksum(&mut self, calamity: u64) -> c_long {
-        calamity as c_long * 1000
+    fn calamity_checksum(&mut self, calamity: u64) -> i32 {
+        calamity as i32 * 1000
     }
-    fn calamity_index(&mut self, calamity: u64) -> Option<c_ulong> {
-        self.active.iter().position(|&c| c == calamity).map(|i| i as c_ulong)
+    fn calamity_index(&mut self, calamity: u64) -> Option<u32> {
+        self.active.iter().position(|&c| c == calamity).map(|i| i as u32)
     }
     fn calamity_functor(&mut self, calamity: u64) -> u64 {
         calamity + 100
@@ -84,7 +84,7 @@ impl ContagionWorld for World {
     fn text(&mut self, _file: u64, text: &str) {
         self.text += text;
     }
-    fn number(&mut self, _file: u64, number: ContagionNumber<'_>) -> c_long {
+    fn number(&mut self, _file: u64, number: ContagionNumber<'_>) -> i32 {
         let mut read = || {
             let bytes: [u8; 4] = self.file.get(self.at..self.at + 4)?.try_into().unwrap();
             self.at += 4;
@@ -92,11 +92,11 @@ impl ContagionWorld for World {
         };
         match number {
             ContagionNumber::ReadUlong(v) => match read() {
-                Some(word) => *v = word as c_ulong,
+                Some(word) => *v = word as u32,
                 None => return 1,
             },
             ContagionNumber::ReadLong(v) => match read() {
-                Some(word) => *v = word as i32 as c_long,
+                Some(word) => *v = word as i32 as i32,
                 None => return 1,
             },
             ContagionNumber::ReadFloat(v) => match read() {
@@ -180,7 +180,7 @@ fn the_checksums_add_the_unit_ids_the_calamity_the_id_and_the_timer() {
     m.create(&mut w, 50, 2, 1);
     m.helper_mut(1).unwrap().add_unit(&mut w, 2, false);
     m.helper_mut(1).unwrap().fields.mTimeSinceLastSpread = 1.5;
-    let expected = 1 + (1.5f32.to_bits() as i32 as c_long) + 0x11 + 0x22 + 2000;
+    let expected = 1 + (1.5f32.to_bits() as i32 as i32) + 0x11 + 0x22 + 2000;
     assert_eq!(m.helper_mut(1).unwrap().checksum(&mut w), expected);
     assert_eq!(m.checksum(&mut w), expected + 1);
 }

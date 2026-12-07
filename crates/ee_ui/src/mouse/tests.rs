@@ -14,7 +14,7 @@ const GOLDEN: &str = include_str!("../golden_mouse.txt");
 
 #[derive(Clone, Copy, Default)]
 struct Entity {
-    value: c_long,
+    value: i32,
     double: bool,
     pressed: bool,
     unpressed: bool,
@@ -25,7 +25,7 @@ struct Ctl {
     left: bool,
     right: bool,
     default_double: bool,
-    result: [c_long; 7],
+    result: [i32; 7],
     effect: [i64; 7],
 }
 
@@ -36,11 +36,11 @@ struct World {
     captured: Option<usize>,
     over: Option<usize>,
     wheel: bool,
-    amount: c_long,
+    amount: i32,
     buttons: [Entity; 2],
     mouse: [Entity; 6],
     mouse_null: [bool; 6],
-    events: [Option<c_long>; 11],
+    events: [Option<i32>; 11],
     controls: [Ctl; 2],
     at: (String, String),
     trace: String,
@@ -71,7 +71,7 @@ impl World {
             }
         }
     }
-    fn handler(&mut self, c: usize, h: usize) -> c_long {
+    fn handler(&mut self, c: usize, h: usize) -> i32 {
         let ctl = self.controls[c];
         self.tok(format!("{}.{}={}/{}", ["A", "B"][c], HANDLERS[h], ctl.result[h], ctl.effect[h]));
         match ctl.effect[h] {
@@ -114,7 +114,7 @@ impl ControlMouseHost for CtlHost<'_> {
             c.left = down;
         }
     }
-    fn call(&mut self, call: ControlMouseCall) -> c_long {
+    fn call(&mut self, call: ControlMouseCall) -> i32 {
         let c = self.1;
         match call {
             ControlMouseCall::LeftDouble => {
@@ -146,17 +146,17 @@ impl FormMouseHost for World {
     fn mouse_over(&self) -> Option<Control> {
         self.over
     }
-    fn control_update(&mut self, c: Control) -> c_long {
+    fn control_update(&mut self, c: Control) -> i32 {
         control_update_mouse(&mut CtlHost(self, c))
     }
     fn wheel(&self) -> bool {
         self.wheel
     }
-    fn wheel_amount(&mut self) -> c_long {
+    fn wheel_amount(&mut self) -> i32 {
         self.tok(format!("amount={}", self.amount));
         self.amount
     }
-    fn wheel_turned(&mut self, c: Control, amount: c_long) -> c_long {
+    fn wheel_turned(&mut self, c: Control, amount: i32) -> i32 {
         self.tok(format!("delta={amount}"));
         self.handler(c, 6)
     }
@@ -178,7 +178,7 @@ impl FormMouseHost for World {
     fn has_event(&self, ev: FormMouseEvent) -> bool {
         self.events[ev as usize].is_some()
     }
-    fn process(&mut self, ev: FormMouseEvent) -> c_long {
+    fn process(&mut self, ev: FormMouseEvent) -> i32 {
         let r = self.events[ev as usize].unwrap();
         self.tok(format!("ev{}={r}", ev as i32));
         r
@@ -201,10 +201,10 @@ fn replays_the_cpp_golden() {
         let captured = index(next());
         let over = index(next());
         let wheel = next() != 0;
-        let amount = next() as c_long;
+        let amount = next() as i32;
         let mut entity = |with_null: bool| {
             let null = with_null && next() != 0;
-            let value = next() as c_long;
+            let value = next() as i32;
             let double = next() != 0;
             let pressed = next() != 0;
             let unpressed = next() != 0;
@@ -219,7 +219,7 @@ fn replays_the_cpp_golden() {
         let mut events = [None; 11];
         for e in &mut events {
             let present = next() != 0;
-            let r = next() as c_long;
+            let r = next() as i32;
             *e = present.then_some(r);
         }
         let mut controls = [Ctl::default(); 2];
@@ -228,7 +228,7 @@ fn replays_the_cpp_golden() {
             c.right = next() != 0;
             c.default_double = next() != 0;
             for h in 0..7 {
-                c.result[h] = next() as c_long;
+                c.result[h] = next() as i32;
                 c.effect[h] = next();
             }
         }
@@ -301,7 +301,7 @@ impl ControlMouseHost for Plain {
             self.left = down;
         }
     }
-    fn call(&mut self, c: ControlMouseCall) -> c_long {
+    fn call(&mut self, c: ControlMouseCall) -> i32 {
         self.calls.push(c);
         if c == ControlMouseCall::Move {
             7

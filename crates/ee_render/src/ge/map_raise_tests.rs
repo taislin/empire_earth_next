@@ -5,7 +5,7 @@ use super::*;
 
 /// An n x n tile map (n + 1 points a side), every point and tile valid; the calls the edits make, logged.
 struct Grid {
-    n: c_ulong,
+    n: u32,
     z: Vec<f32>,
     water: Vec<bool>,
     heights: Vec<f32>,
@@ -13,7 +13,7 @@ struct Grid {
 }
 
 impl Grid {
-    fn new(n: c_ulong) -> Grid {
+    fn new(n: u32) -> Grid {
         let points = ((n + 1) * (n + 1)) as usize;
         Grid {
             n,
@@ -23,41 +23,41 @@ impl Grid {
             log: vec![],
         }
     }
-    fn p(&self, x: c_ulong, y: c_ulong) -> usize {
+    fn p(&self, x: u32, y: u32) -> usize {
         (y * (self.n + 1) + x) as usize
     }
 }
 
 impl Terrain for Grid {
-    fn valid_point(&self, x: c_ulong, y: c_ulong) -> bool {
+    fn valid_point(&self, x: u32, y: u32) -> bool {
         x <= self.n && y <= self.n
     }
-    fn valid_tile(&self, x: c_ulong, y: c_ulong) -> bool {
+    fn valid_tile(&self, x: u32, y: u32) -> bool {
         x < self.n && y < self.n
     }
-    fn z(&self, x: c_ulong, y: c_ulong) -> f32 {
+    fn z(&self, x: u32, y: u32) -> f32 {
         self.z[self.p(x, y)]
     }
-    fn set_z(&mut self, x: c_ulong, y: c_ulong, z: f32) {
+    fn set_z(&mut self, x: u32, y: u32, z: f32) {
         let i = self.p(x, y);
         self.z[i] = z;
     }
-    fn set_water(&mut self, x: c_ulong, y: c_ulong, water: bool) {
+    fn set_water(&mut self, x: u32, y: u32, water: bool) {
         self.water[(y * self.n + x) as usize] = water;
     }
-    fn vertex_normal(&mut self, x: c_ulong, y: c_ulong) {
+    fn vertex_normal(&mut self, x: u32, y: u32) {
         self.log.push(format!("n {x} {y}"));
     }
-    fn shorelines(&mut self, x: c_ulong, y: c_ulong) {
+    fn shorelines(&mut self, x: u32, y: u32) {
         self.log.push(format!("s {x} {y}"));
     }
-    fn has_tile(&self, x: c_ulong, y: c_ulong) -> bool {
+    fn has_tile(&self, x: u32, y: u32) -> bool {
         self.valid_tile(x, y)
     }
-    fn settle_tile(&mut self, x: c_ulong, y: c_ulong, height: f32) {
+    fn settle_tile(&mut self, x: u32, y: u32, height: f32) {
         self.heights[(y * self.n + x) as usize] = height;
     }
-    fn update_water(&mut self, x: c_long, y: c_long) {
+    fn update_water(&mut self, x: i32, y: i32) {
         self.log.push(format!("w {x} {y}"));
     }
 }
@@ -135,7 +135,7 @@ fn a_smoothed_height_near_zero_is_zero() {
 fn off_the_map_nothing_changes() {
     let mut g = Grid::new(4);
     assert_eq!(smooth_vertex(&mut g, 9, 9, 1, 1, 0.0), 0);
-    assert_eq!(smooth_vertex(&mut g, 1, 1, (-1i64) as c_ulong, 1, 0.0), 0);
+    assert_eq!(smooth_vertex(&mut g, 1, 1, (-1i64) as u32, 1, 0.0), 0);
     assert_eq!(raised_corners(&g, 9, 0), 0);
     assert!(!tile_flat(&g, 1.0, 0, 9));
 }
@@ -170,7 +170,7 @@ fn the_spreads_keep_the_corner_rings() {
     assert!(left <= 10 - f.mL195600);
 }
 
-fn rect(left: c_long, top: c_long, right: c_long, bottom: c_long) -> EeGeAreaRect {
+fn rect(left: i32, top: i32, right: i32, bottom: i32) -> EeGeAreaRect {
     EeGeAreaRect { bottom, left, right, top }
 }
 
@@ -209,7 +209,7 @@ struct Picks {
 }
 
 impl LinePicks for Picks {
-    fn tile(&self, x: c_long, y: c_long) -> usize {
+    fn tile(&self, x: i32, y: i32) -> usize {
         if (0..4).contains(&x) && (0..4).contains(&y) {
             0x1000 + (y * 4 + x) as usize
         } else {

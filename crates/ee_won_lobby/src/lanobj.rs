@@ -9,9 +9,12 @@
 //! Re-entry as StagingLogic's: the dialogs and the status waits run the lobby, and the socket completions call back
 //! in (`Cell`s behind a shared reference).
 
-use std::cell::Cell;
 use std::ffi::c_void;
+use std::ops::Deref;
 use std::ptr::null_mut;
+use std::sync::Arc;
+
+use ee_won_gui::handles::SyncCell;
 
 use crate::lan::{self, GameMsg};
 use crate::lanlogic::{self, EeWonLanJoinStep, EeWonLanRoute};
@@ -27,6 +30,7 @@ const EVENT_CHAT_COMMAND: isize = 0x186ac;
 /// message is `a` its `ByteBuffer*`, `c` its bytes, `d` their length.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum EeWonLanCall {
     /// The LAN name (1), LAN port (2), refresh (3) and LAN screen (4) buttons (`c`).
     Control = 1,
@@ -65,13 +69,47 @@ pub enum EeWonLanCall {
 /// LanLogic's scalar state (the original's 0x6c, 0x74, 0xa8, 0xb4, 0xb6).
 pub struct EeWonLan {
     host: Host,
-    next_client_id: Cell<u16>,
-    is_captain: Cell<bool>,
-    require_peer_auth: Cell<bool>,
-    last_server_ping: Cell<i64>,
-    last_broadcast_time: Cell<i64>,
-    /// the members the C++ shell held (the game's object: `ee_won_lan_new_model`; the golden's host answers them)
+    next_client_id: SyncCell<u16>,
+    is_captain: SyncCell<bool>,
+    require_peer_auth: SyncCell<bool>,
+    last_server_ping: SyncCell<i64>,
+    last_broadcast_time: SyncCell<i64>,
+    /// the members the C++ shell held (the game's object: `LanRef::new_model`; the golden's host answers them)
     owned: Option<LanOwned>,
+}
+
+/// Typed shared reference to a `LanLogic` object.
+#[derive(Clone)]
+pub struct LanRef(Arc<EeWonLan>);
+
+impl Deref for LanRef {
+    type Target = EeWonLan;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl LanRef {
+    /// Creates a new `LanLogic` object.
+    #[cfg(test)]
+    pub fn new(logic: *mut c_void, host: EeWonLobbyHostFn) -> Self {
+        Self(Arc::new(EeWonLan::new(logic, host)))
+    }
+
+    /// Creates the game's `LanLogic` for `logic`, with the model's ops answered by its Rust objects and the
+    /// shell's members held here (`lanown.rs`).
+    pub fn new_model(
+        logic: *mut c_void,
+        host: EeWonLobbyHostFn,
+        clients: *mut c_void,
+        lan_games: *mut c_void,
+        direct_games: *mut c_void,
+    ) -> Self {
+        let mut l = EeWonLan::new(logic, host);
+        l.host.model = true;
+        l.owned = Some(LanOwned::new(clients as isize, lan_games as isize, direct_games as isize));
+        Self(Arc::new(l))
+    }
 }
 
 /// A client reference the Rust side holds (the original's local `SmartPtr<LobbyClient>`), given back when dropped.
@@ -96,11 +134,11 @@ impl EeWonLan {
     pub fn new(logic: *mut c_void, call: EeWonLobbyHostFn) -> Self {
         EeWonLan {
             host: Host { logic: logic as usize, call, model: false },
-            next_client_id: Cell::new(0),
-            is_captain: Cell::new(false),
-            require_peer_auth: Cell::new(false),
-            last_server_ping: Cell::new(0),
-            last_broadcast_time: Cell::new(0),
+            next_client_id: SyncCell::new(0),
+            is_captain: SyncCell::new(false),
+            require_peer_auth: SyncCell::new(false),
+            last_server_ping: SyncCell::new(0),
+            last_broadcast_time: SyncCell::new(0),
             owned: None,
         }
     }
@@ -968,78 +1006,11 @@ unsafe fn message_bytes<'a>(m: &Msg) -> &'a [u8] {
     }
 }
 
-// ---- Safe 1-based handle table for EeWonLan
-
-static LANS: ee_won_net::shared::SharedTable<EeWonLan> = ee_won_net::shared::SharedTable::new();
-
-fn lan_insert(l: EeWonLan) -> *mut EeWonLan {
-    let x = std::rc::Rc::new(l);
-    let idx = LANS.with(|cell| {
-        let mut g = cell.borrow_mut();
-        if let Some(pos) = g.iter().position(|slot| slot.is_none()) {
-            g[pos] = Some(x);
-            pos + 1
-        } else {
-            g.push(Some(x));
-            g.len()
-        }
-    });
-    idx as *mut EeWonLan
-}
-
-/// The game's LanLogic for `logic`: as `ee_won_lan_new`, with the model's ops answered by its Rust
-/// objects and the shell's members held here (lanown.rs).
-pub fn ee_won_lan_new_model(
-    logic: *mut c_void,
-    host: EeWonLobbyHostFn,
-    clients: *mut c_void,
-    lan_games: *mut c_void,
-    direct_games: *mut c_void,
-) -> *mut EeWonLan {
-    let mut l = EeWonLan::new(logic, host);
-    l.host.model = true;
-    l.owned = Some(LanOwned::new(clients as isize, lan_games as isize, direct_games as isize));
-    lan_insert(l)
-}
-
 impl Drop for EeWonLan {
     fn drop(&mut self) {
         if let Some(o) = &self.owned {
             o.free(&self.host);
         }
-    }
-}
-
-pub fn ee_won_lan_new(logic: *mut c_void, host: EeWonLobbyHostFn) -> *mut EeWonLan {
-    lan_insert(EeWonLan::new(logic, host))
-}
-
-pub fn ee_won_lan_free(lan: *mut EeWonLan) {
-    let id = lan as usize;
-    let x = LANS.with(|cell| {
-        let mut g = cell.borrow_mut();
-        id.checked_sub(1).and_then(|i| g.get_mut(i).and_then(Option::take))
-    });
-    drop(x);
-}
-
-/// One of LanLogic's methods (`EeWonLanCall`).
-pub fn ee_won_lan_call(
-    lan: *const EeWonLan,
-    call: EeWonLanCall,
-    a: *mut c_void,
-    b: *mut c_void,
-    c: isize,
-    d: isize,
-) -> isize {
-    let id = lan as usize;
-    let x = LANS.with(|cell| {
-        let g = cell.borrow();
-        id.checked_sub(1).and_then(|i| g.get(i).and_then(|s| s.clone()))
-    });
-    match x {
-        Some(l) => l.call(call, a, b, c, d),
-        None => 0,
     }
 }
 
@@ -1200,8 +1171,8 @@ mod tests {
     #[test]
     fn units_are_utf16_le() {
         assert_eq!(units(&[0x61, 0, 0x3a, 0x26, 7]), vec![0x61, 0x263a]);
-        let p = ee_won_lan_new(null_mut(), None);
-        assert_eq!(ee_won_lan_call(p, EeWonLanCall::HostGame, null_mut(), null_mut(), 0, 0), 0);
-        ee_won_lan_free(p);
+        let p = LanRef::new(null_mut(), None);
+        assert_eq!(p.call(EeWonLanCall::HostGame, null_mut(), null_mut(), 0, 0), 0);
+        drop(p);
     }
 }

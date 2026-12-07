@@ -45,7 +45,7 @@ pub struct EeScreensSeArea(AreaScreen);
 ///
 /// # Safety
 /// `index` points at the form's next control index.
-pub unsafe extern "C" fn ee_screens_sear_new(form: *mut c_void, index: *mut u32) -> *mut EeScreensSeArea {
+pub unsafe fn ee_screens_sear_new(form: *mut c_void, index: *mut u32) -> *mut EeScreensSeArea {
     let mut next = unsafe { *index };
     let s = AreaScreen::new(&mut Host, form as usize, &mut next);
     unsafe { *index = next };
@@ -56,7 +56,7 @@ pub unsafe extern "C" fn ee_screens_sear_new(form: *mut c_void, index: *mut u32)
 ///
 /// # Safety
 /// `screen` comes from `ee_screens_sear_new` (or is NULL) and is not used again.
-pub unsafe extern "C" fn ee_screens_sear_free(screen: *mut EeScreensSeArea) {
+pub unsafe fn ee_screens_sear_free(screen: *mut EeScreensSeArea) {
     if screen.is_null() {
         return;
     }
@@ -68,7 +68,7 @@ pub unsafe extern "C" fn ee_screens_sear_free(screen: *mut EeScreensSeArea) {
 ///
 /// # Safety
 /// `screen` comes from `ee_screens_sear_new` (or is NULL).
-pub unsafe extern "C" fn ee_screens_sear_call(screen: *const EeScreensSeArea, what: u32, sel: i32, a: i32) {
+pub unsafe fn ee_screens_sear_call(screen: *const EeScreensSeArea, what: u32, sel: i32, a: i32) {
     if !screen.is_null() {
         unsafe { &(*screen).0 }.call(&mut Host, what, sel, a);
     }
@@ -78,7 +78,7 @@ pub unsafe extern "C" fn ee_screens_sear_call(screen: *const EeScreensSeArea, wh
 ///
 /// # Safety
 /// `screen` comes from `ee_screens_sear_new` (or is NULL).
-pub unsafe extern "C" fn ee_screens_sear_mouse_move(screen: *const EeScreensSeArea, x: f32, y: f32) {
+pub unsafe fn ee_screens_sear_mouse_move(screen: *const EeScreensSeArea, x: f32, y: f32) {
     if !screen.is_null() {
         unsafe { &(*screen).0 }.mouse_move(&mut Host, x, y);
     }

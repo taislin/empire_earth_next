@@ -12,8 +12,6 @@
 
 #![allow(clippy::unnecessary_cast, clippy::needless_range_loop)]
 
-use std::ffi::c_ulong;
-
 use crate::ge::physical_walk::{line_walk, scaled_walk, GePhysicalMaterial, Models, Placed};
 use ee_base::math::transform::RotationOrder;
 use ee_base::math::types::{Ge3DLine, Ge3DPoint, GeBoundingBox, GeTransformation, GeVector};
@@ -202,66 +200,55 @@ impl Models for World {
     fn has_parent(&self, m: usize) -> bool {
         self.0[m].parent
     }
-    fn internal_transform(&self, m: usize, frame: c_ulong) -> GeTransformation {
+    fn internal_transform(&self, m: usize, frame: u32) -> GeTransformation {
         self.0[m].internal[frame as usize]
     }
     fn center(&self, m: usize) -> Ge3DPoint {
         self.0[m].center
     }
-    fn radius(&self, m: usize, frame: c_ulong) -> f32 {
+    fn radius(&self, m: usize, frame: u32) -> f32 {
         self.0[m].radii[frame as usize]
     }
-    fn bbox(&self, m: usize, frame: c_ulong) -> GeBoundingBox {
+    fn bbox(&self, m: usize, frame: u32) -> GeBoundingBox {
         self.0[m].boxes[frame as usize]
     }
-    fn material_count(&self, m: usize) -> c_ulong {
-        self.0[m].materials.len() as c_ulong
+    fn material_count(&self, m: usize) -> u32 {
+        self.0[m].materials.len() as u32
     }
-    fn material(&self, m: usize, index: c_ulong, lod: c_ulong) -> GePhysicalMaterial {
+    fn material(&self, m: usize, index: u32, lod: u32) -> GePhysicalMaterial {
         let mat = &self.0[m].materials[index as usize];
         GePhysicalMaterial {
-            vertex_start: mat.vertex_start as c_ulong,
-            polygon_start: mat.starts[lod as usize] as c_ulong,
-            polygon_length: mat.lengths[lod as usize] as c_ulong,
+            vertex_start: mat.vertex_start as u32,
+            polygon_start: mat.starts[lod as usize] as u32,
+            polygon_length: mat.lengths[lod as usize] as u32,
         }
     }
-    fn triangle(
-        &self,
-        m: usize,
-        frame: c_ulong,
-        lod: c_ulong,
-        polygon: c_ulong,
-        vertex_start: c_ulong,
-    ) -> [Ge3DPoint; 3] {
+    fn triangle(&self, m: usize, frame: u32, lod: u32, polygon: u32, vertex_start: u32) -> [Ge3DPoint; 3] {
         let model = &self.0[m];
         let p = model.polygons[lod as usize][polygon as usize];
         let v = &model.vertices[frame as usize];
-        [0, 1, 2].map(|k| v[(p[k] as c_ulong + vertex_start) as usize])
+        [0, 1, 2].map(|k| v[(p[k] as u32 + vertex_start) as usize])
     }
-    fn sub_model_count(&self, m: usize) -> c_ulong {
-        self.0[m].subs.len() as c_ulong
+    fn sub_model_count(&self, m: usize) -> u32 {
+        self.0[m].subs.len() as u32
     }
-    fn sub_model(&self, m: usize, index: c_ulong) -> usize {
+    fn sub_model(&self, m: usize, index: u32) -> usize {
         self.0[m].subs[index as usize]
     }
-    fn lod_count(&self, m: usize) -> c_ulong {
-        self.0[m].lods as c_ulong
+    fn lod_count(&self, m: usize) -> u32 {
+        self.0[m].lods as u32
     }
-    fn polygon_count(&self, m: usize, lod: c_ulong) -> c_ulong {
-        self.0[m]
-            .materials
-            .iter()
-            .map(|k| k.lengths[lod as usize] as c_ulong)
-            .fold(0, |a: c_ulong, b| a.wrapping_add(b))
+    fn polygon_count(&self, m: usize, lod: u32) -> u32 {
+        self.0[m].materials.iter().map(|k| k.lengths[lod as usize] as u32).fold(0, |a: u32, b| a.wrapping_add(b))
     }
     fn retry_line(
         &self,
         location: &GeTransformation,
         model: usize,
-        frame: c_ulong,
+        frame: u32,
         scale: f32,
         line: &Ge3DLine,
-        lod: c_ulong,
+        lod: u32,
     ) -> bool {
         // the C++'s temporary GEPhysicalModel: Intersects(line, lod, distance, true)
         let mut distance = 0.0f32;
@@ -324,17 +311,7 @@ fn run() -> String {
             let lod = r.next() % 3;
             let exact = r.next() & 1 != 0;
             let mut distance = -12345.0f32;
-            let hit = line_walk(
-                &w,
-                scale,
-                &location,
-                tops[ia],
-                frame as c_ulong,
-                &line,
-                lod as c_ulong,
-                &mut distance,
-                exact,
-            );
+            let hit = line_walk(&w, scale, &location, tops[ia], frame as u32, &line, lod as u32, &mut distance, exact);
             line_section.inputs.extend([world, k, ia as u32, frame, lod, exact as u32, scale.to_bits()]);
             line_section.outputs.extend([hit as u32, distance.to_bits()]);
             tally[if hit { lod as usize } else { 3 }] += 1;
@@ -362,16 +339,16 @@ fn run() -> String {
             let other_frame = r.next() % frames[ib];
             let lod2 = r.next() % 3;
             let exact2 = r.next() & 1 != 0;
-            let this = Placed { location, model: tops[ia], scale, frame: frame as c_ulong };
+            let this = Placed { location, model: tops[ia], scale, frame: frame as u32 };
             let hit2 = scaled_walk(
                 &w,
                 &this,
                 &other_location,
                 tops[ib],
-                other_frame as c_ulong,
+                other_frame as u32,
                 &line,
                 exact2,
-                lod2 as c_ulong,
+                lod2 as u32,
                 x,
                 y,
                 z,

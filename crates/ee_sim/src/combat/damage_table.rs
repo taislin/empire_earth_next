@@ -88,23 +88,8 @@ fn capture(t: &DamageTables, rows: &[[i32; DAMAGE_COLUMNS]], scale: f32, twin1: 
     }
 }
 
-/// Loads the tables from `count` rows of percentages (replacing any loaded ones); returns the row count.
-///
-/// # Safety
-/// `percent` must point to `count` rows (or be NULL with `count` 0). Every row pointer handed out before is invalid
-/// afterwards.
-pub unsafe fn ee_combat_damage_table_load(
-    percent: *const [i32; DAMAGE_COLUMNS],
-    count: u32,
-    scale: f32,
-    twin1: f32,
-    twin2: f32,
-) -> u32 {
-    let rows: &[[i32; DAMAGE_COLUMNS]] = if percent.is_null() || count == 0 {
-        &[]
-    } else {
-        unsafe { std::slice::from_raw_parts(percent, count as usize) }
-    };
+/// Loads the tables from `rows` of percentages (replacing any loaded ones); returns the row count.
+pub fn load_damage_table(rows: &[[i32; DAMAGE_COLUMNS]], scale: f32, twin1: f32, twin2: f32) -> u32 {
     let tables = DamageTables::build(rows, scale, twin1, twin2);
     capture(&tables, rows, scale, twin1, twin2);
     let n = tables.rows() as u32;
@@ -169,8 +154,7 @@ mod tests {
     #[test]
     fn the_c_tables_load_hand_out_stable_rows_and_clear() {
         let rows = rows();
-        // SAFETY: three rows
-        let n = unsafe { ee_combat_damage_table_load(rows.as_ptr(), rows.len() as u32, 0.01, 0.5, 2.0) };
+        let n = load_damage_table(&rows, 0.01, 0.5, 2.0);
         assert_eq!(n, 3);
         assert_eq!(ee_combat_damage_table_rows(), 3);
         let p = ee_combat_damage_table_row(EE_COMBAT_DAMAGE_SCALED2, 1);

@@ -1,47 +1,46 @@
 //! EE-SIM's samples and its JSON report (TEST ONLY; the format tools/sim.py, sim_bench.py and the harness read).
 
 use std::fmt::Write as _;
-use std::os::raw::{c_long, c_ulong};
 
 use super::options::Options;
 
 /// One player at a sample.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlayerSample {
-    pub index: c_ulong,
+    pub index: u32,
     pub human: bool,
-    pub epoch: c_long,
+    pub epoch: i32,
     /// `EEPlayer::mPopulationCount`
-    pub population: c_long,
+    pub population: i32,
     /// `EEPlayer::mEndOfGameCount`
-    pub victory_units: c_long,
-    pub citizens: c_long,
+    pub victory_units: i32,
+    pub citizens: i32,
     /// live units that are neither citizens nor buildings (priests and heroes too)
-    pub army: c_long,
-    pub buildings: c_long,
+    pub army: i32,
+    pub buildings: i32,
     /// of the army: warships, submarines and naval transports
-    pub naval: c_long,
+    pub naval: i32,
     /// of the army: planes, helicopters and helicopter transports
-    pub air: c_long,
+    pub air: i32,
     /// of the buildings: the towers and space turrets
-    pub towers: c_long,
+    pub towers: i32,
     /// of the buildings: wall pieces and gates
-    pub walls: c_long,
-    pub wonders: c_long,
+    pub walls: i32,
+    pub wonders: i32,
     /// the army's hit points x attack, summed
-    pub strength: c_long,
+    pub strength: i32,
     /// the cost of every live unit and building, all resources summed
-    pub value: c_long,
-    pub resources: [c_long; 5],
+    pub value: i32,
+    pub resources: [i32; 5],
     /// `EEPlayer::mGameResult`: 1 victorious, 2 defeated
-    pub result: c_ulong,
+    pub result: u32,
 }
 
 /// The world at a sample.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sample {
-    pub game_ms: c_long,
-    pub pt: c_ulong,
+    pub game_ms: i32,
+    pub pt: u32,
     pub wall: f64,
     pub players: Vec<PlayerSample>,
 }
@@ -49,19 +48,19 @@ pub struct Sample {
 /// A player's defeat.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Defeat {
-    pub player: c_ulong,
-    pub game_ms: c_long,
-    pub pt: c_ulong,
+    pub player: u32,
+    pub game_ms: i32,
+    pub pt: u32,
 }
 
 /// A lobby combo set by the driver.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Chosen {
-    pub control: c_long,
+    pub control: i32,
     pub label: String,
     pub value: String,
     pub line: String,
-    pub index: c_long,
+    pub index: i32,
 }
 
 /// A JSON string: `"` and `\` escaped, every byte below 0x20 or from 0x7f as `\u00XX`.
@@ -91,15 +90,15 @@ pub struct ReportInput<'a> {
     /// None: the game never started
     pub wall_seconds_game: Option<f64>,
     pub phases: &'a [(String, f64)],
-    pub no_human_defeat_hits: c_long,
+    pub no_human_defeat_hits: i32,
     pub samples: &'a [Sample],
     pub defeats: &'a [Defeat],
     /// per world player, the game ms each epoch was first reached (-1: not)
-    pub epoch_ms: &'a [Vec<c_long>],
+    pub epoch_ms: &'a [Vec<i32>],
     pub exit_code: i32,
 }
 
-fn list(v: &[c_ulong]) -> String {
+fn list(v: &[u32]) -> String {
     let items: Vec<String> = v.iter().map(|x| x.to_string()).collect();
     format!("[{}]", items.join(", "))
 }
@@ -152,7 +151,7 @@ pub fn report(r: &ReportInput) -> String {
          \"human_out\": {}, \"cheats\": {}, \"personality\": {}, \"engine\": {}, \"sets\": [{}],\n    \"lobby\": [",
         o.seed,
         o.computers,
-        o.game_seconds as c_long,
+        o.game_seconds as i32,
         o.pt_rate,
         o.no_human_defeat,
         o.human_out,

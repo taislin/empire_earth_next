@@ -10,7 +10,6 @@ use crate::units::cu_body::*;
 use crate::units::cu_cargo::{
     CuCargoHost, EE_UNITS_CU_REFERENCE, EE_UNITS_CU_UNIT_ACTION_CHANGED, EE_UNITS_CU_UNIT_START_ACTION,
 };
-use std::os::raw::c_long;
 
 // ---- the statements (from 300)
 /// `GetPosition(mLastMapPosition)`
@@ -370,7 +369,7 @@ pub fn set_disabled<H: CuHost + ?Sized>(h: &mut H, unit: u64, away: bool, reason
             sb(h, EE_UNITS_CU_ATC_ADD_AIRPORT, unit, airport);
         }
     }
-    let reason = reason as c_long;
+    let reason = reason as i32;
     if away {
         if reason == 0x1a || reason == 0x1c {
             sb(h, EE_UNITS_CU_SET_TINTED, unit, 1);
@@ -384,7 +383,7 @@ pub fn set_disabled<H: CuHost + ?Sized>(h: &mut H, unit: u64, away: bool, reason
 /// `UpdateCamouflage(action)`: the camouflage power's units (without vital buildings, no camouflage: uncloaked,
 /// off an enemy's minimap) start or stop their camouflage clock as they go idle or move.
 pub fn update_camouflage<H: CuHost + ?Sized>(h: &mut H, unit: u64, action: i64) {
-    let action = action as c_long;
+    let action = action as i32;
     let camouflaged = s(h, EE_UNITS_CU_HAS_CAMOUFLAGE, unit) != 0 && s(h, EE_UNITS_CU_CAMOUFLAGE_SET, unit) != 0 && {
         let set = s(h, EE_UNITS_CU_CAMOUFLAGE_SET, unit) as u64;
         sa(h, EE_UNITS_CU_SET_HAS_TYPE, unit, set) != 0
@@ -394,7 +393,7 @@ pub fn update_camouflage<H: CuHost + ?Sized>(h: &mut H, unit: u64, action: i64) 
         sb(h, EE_UNITS_CU_SET_U32C, unit, 0);
         return;
     }
-    if (s(h, EE_UNITS_CU_VITAL_BUILDINGS, unit) as c_long) < 1 {
+    if (s(h, EE_UNITS_CU_VITAL_BUILDINGS, unit) as i32) < 1 {
         let cloaked = s(h, EE_UNITS_CU_CLOAKABLE, unit) != 0 && s(h, EE_UNITS_CU_CLOAKED_FIELD, unit) != 0;
         if cloaked && s(h, EE_UNITS_CU_CLOAKED_ENEMY, unit) != 0 {
             s(h, EE_UNITS_CU_MINIMAP_REMOVE, unit);
@@ -457,7 +456,7 @@ pub fn play_effect<H: CuHost + ?Sized>(h: &mut H, unit: u64, technology: i64) {
         }
     }
     sb(h, EE_UNITS_CU_SET_CURRENT_RESEARCH, unit, technology);
-    if technology as c_long != 100000 {
+    if technology as i32 != 100000 {
         sb(h, EE_UNITS_CU_POST_LOAD_TECHNOLOGY, unit, technology);
     }
 }

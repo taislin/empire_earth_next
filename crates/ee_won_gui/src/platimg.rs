@@ -50,7 +50,7 @@ pub struct Tap {
 /// `at`, at destination scale `dest` and source scale `source`. Equal scales with equal pixel extents copy pixel for
 /// pixel; otherwise bilinear, clamped to the source rectangle's pixels.
 #[allow(clippy::too_many_arguments)]
-pub fn taps(from: i32, to: i32, at: i32, start: i32, count: i32, dest: f32, source: f32) -> Vec<Tap> {
+pub(crate) fn taps(from: i32, to: i32, at: i32, start: i32, count: i32, dest: f32, source: f32) -> Vec<Tap> {
     let dest_start = pixels(at, dest);
     let dest_end = pixels(at.wrapping_add(count), dest);
     let first = pixels(start, source);
@@ -204,7 +204,7 @@ pub fn draw(d: &mut Dst<'_>, s: &Src<'_>, mut x: i32, mut y: i32, mut left: i32,
 /// and an opaque one is filtered from opaque source pixels only (no dark fringe of the transparent black around a
 /// masked shape).
 #[allow(clippy::too_many_arguments)]
-pub fn draw_scaled(d: &mut Dst<'_>, s: &Src<'_>, x: i32, y: i32, left: i32, top: i32, w: i32, h: i32) {
+pub(crate) fn draw_scaled(d: &mut Dst<'_>, s: &Src<'_>, x: i32, y: i32, left: i32, top: i32, w: i32, h: i32) {
     let (cx1, cy1, cx2, cy2) = d.clip;
     let x1 = pixels(x, d.scale).max(cx1);
     let y1 = pixels(y, d.scale).max(cy1);
@@ -345,7 +345,7 @@ pub fn from_raw(
 
 /// "...WONLobby Resources/<rest>" -> <rest> with '/' separators (either separator, any case, the folder a whole
 /// path part); None for another path or an empty rest.
-pub fn pack_relative(path: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn pack_relative(path: &[u8]) -> Option<Vec<u8>> {
     const FOLDER: &[u8] = b"wonlobby resources";
     for p in 0..path.len() {
         let mut i = 0;
@@ -363,7 +363,7 @@ pub fn pack_relative(path: &[u8]) -> Option<Vec<u8>> {
 
 /// The pack's file names to try for `path`: `Data/Textures-4x/WONLobby Resources/<rest>`, then the same with its
 /// extension replaced by .png when that is another name.
-pub fn pack_names(path: &[u8]) -> Vec<Vec<u8>> {
+pub(crate) fn pack_names(path: &[u8]) -> Vec<Vec<u8>> {
     let Some(rest) = pack_relative(path) else {
         return Vec::new();
     };
@@ -383,7 +383,7 @@ pub fn pack_names(path: &[u8]) -> Vec<Vec<u8>> {
 }
 
 /// The pack copy's factor: an integer multiple (2 or more) of the original's size in both directions, else 0.
-pub fn pack_factor(raw_w: i32, raw_h: i32, w: i32, h: i32) -> i32 {
+pub(crate) fn pack_factor(raw_w: i32, raw_h: i32, w: i32, h: i32) -> i32 {
     if w == 0 || h == 0 {
         return 0;
     }
@@ -397,7 +397,7 @@ pub fn pack_factor(raw_w: i32, raw_h: i32, w: i32, h: i32) -> i32 {
 
 /// The scale and box of a pack copy of `factor` at the setting's logical shift: the file reduced by 2x2 boxes as
 /// often as the setting's scale is below the file's.
-pub fn pack_scale(factor: i32, shift: i32) -> (i32, i32) {
+pub(crate) fn pack_scale(factor: i32, shift: i32) -> (i32, i32) {
     let (mut scale, mut b) = (factor, 1);
     while scale > (1 << shift) && scale % 2 == 0 {
         scale /= 2;
@@ -409,7 +409,7 @@ pub fn pack_scale(factor: i32, shift: i32) -> (i32, i32) {
 /// The pack copy reduced into the new image (`w` x `h` logical pixels at `scale`, boxes of `b` x `b`), then black
 /// under the original's mask (the mask draw ORs the image in there).
 #[allow(clippy::too_many_arguments)]
-pub fn pack_reduce(
+pub(crate) fn pack_reduce(
     from: &[u32],
     from_pitch: i32,
     d: &mut Dst<'_>,
@@ -482,7 +482,7 @@ const HAND_AND: [u8; 128] = [
 
 /// The hand cursor's 32 x 32 pixels (0xAARRGGBB): the AND and XOR planes as a cursor's colours (transparent,
 /// black, white, and the inverted screen shown black).
-pub fn hand_cursor() -> [u32; 1024] {
+pub(crate) fn hand_cursor() -> [u32; 1024] {
     let mut out = [0u32; 1024];
     for y in 0..32 {
         for x in 0..32 {

@@ -19,21 +19,21 @@ struct Host;
 unsafe fn record(op: u32, p: [usize; 3], i: &[i32; 4], f: &mut [f32; 4]) -> Option<i32> {
     use crate::gamecpp::records::{pl_rts, uc_fields, un_rts};
     use crate::screens::editor_seunx::*;
-    use ee_sim::world::view::{ClassView, UnitView, WorldRead};
+    use ee_sim::world::view::{ClassView, WorldRead};
     // SAFETY: (every read) the live object's record, as the C++ statements read it
     unsafe {
         let node = || {
             &*((*ee_sim::tech::tree_objects::node(p[1] as usize)).mData
                 as *const ee_sim::tech::nodes::EeTechNodeDataFields)
         };
-        const GATE: core::ffi::c_ulong = ee_sim::unit_ids::EEUnitCategory::kUnitCategoryGate as core::ffi::c_ulong;
+        const GATE: u32 = ee_sim::unit_ids::EEUnitCategory::kUnitCategoryGate as u32;
         // `gUnitClassTable[k]` (None for an empty slot)
         let table = |k: i32| {
             let t = WorldRead::begin();
             ClassView::by_index(&t, k as usize).map(|c| c.handle())
         };
         // the unit u's `mUnitClass`
-        let class_of = |u: usize| crate::gamecpp::records::un(u).mUnitClass as usize;
+        let class_of = |u: usize| crate::gamecpp::records::unit_class(u);
         // the tab p1's placement records (its Rust-owned `EeScreensSeUnitParts`)
         let gate = || crate::screens::editor_more_direct::unit_gate(p[1]);
         let wall = || crate::screens::editor_more_direct::unit_wall(p[1]);
@@ -63,13 +63,15 @@ unsafe fn record(op: u32, p: [usize; 3], i: &[i32; 4], f: &mut [f32; 4]) -> Opti
             }
             EE_SCREENS_SEUNX_GATE_INITIALIZE_OF_UNIT => {
                 let t = WorldRead::begin();
-                let id = UnitView::of(&t, p[2] as u64).and_then(|u| u.player()).map_or(0, |pl| pl.id() as i32);
+                let id = crate::gamecpp::records::arena_unit_view(&t, p[2] as u64)
+                    .and_then(|u| u.player())
+                    .map_or(0, |pl| pl.id() as i32);
                 crate::screens::placement_ffi::ee_screens_gate_initialize(gate(), id);
                 0
             }
-            // the placement action p1's Rust action (its record's `mAction`) into the out slot p0
+            // the placement action p1 (passed through to `sew` which reads its `mAction`) into the out slot p0
             EE_SCREENS_SEUNX_SEW_ACTION => {
-                *(p[0] as *mut usize) = (*crate::screens::editor_seax::ga_fields(p[1])).mAction as usize;
+                *(p[0] as *mut usize) = p[1];
                 0
             }
             EE_SCREENS_SEUNX_WALL_START | EE_SCREENS_SEUNX_WALL_END => {
@@ -134,21 +136,45 @@ unsafe fn record(op: u32, p: [usize; 3], i: &[i32; 4], f: &mut [f32; 4]) -> Opti
 /// The placement action's calls (`ee_screens_sew_*`, editor_whole_ffi.rs) for the composed ops.
 fn sew(call: crate::screens::editor_seunx::SewCall) -> i32 {
     use crate::screens::editor_seunx::SewCall;
-    use crate::screens::editor_whole::EeScreensSewAction as A;
     use crate::screens::editor_whole_ffi::*;
+    let get = |a: usize| -> Option<crate::screens::editor_whole::SewActionRef> {
+        if a == 0 {
+            return None;
+        }
+        // SAFETY: live EESEARust action
+        unsafe { (*crate::screens::editor_seax::ga_fields(a)).mAction.clone() }
+    };
     match call {
         SewCall::Wall(a, x0, y0, x1, y1, player, tech) => {
-            ee_screens_sew_wall(a as *mut A, x0, y0, x1, y1, player, tech)
+            if let Some(s) = get(a) {
+                ee_screens_sew_wall(&s, x0, y0, x1, y1, player, tech);
+            }
         }
         SewCall::Gate(a, x, y, player, tech, direction) => {
-            ee_screens_sew_gate(a as *mut A, x, y, player, tech, direction);
+            if let Some(s) = get(a) {
+                ee_screens_sew_gate(&s, x, y, player, tech, direction);
+            }
         }
-        SewCall::Moving(a) => return ee_screens_sew_moving(a as *const A) as i32,
-        SewCall::Cancel(a) => ee_screens_sew_cancel(a as *mut A),
-        SewCall::PickUp(a, id) => ee_screens_sew_pick_up(a as *mut A, id),
-        SewCall::PutDown(a) => ee_screens_sew_put_down(a as *mut A),
+        SewCall::Moving(a) => return get(a).map_or(0, |s| ee_screens_sew_moving(&s) as i32),
+        SewCall::Cancel(a) => {
+            if let Some(s) = get(a) {
+                ee_screens_sew_cancel(&s);
+            }
+        }
+        SewCall::PickUp(a, id) => {
+            if let Some(s) = get(a) {
+                ee_screens_sew_pick_up(&s, id);
+            }
+        }
+        SewCall::PutDown(a) => {
+            if let Some(s) = get(a) {
+                ee_screens_sew_put_down(&s);
+            }
+        }
         SewCall::PlaceUnit(a, player) => {
-            ee_screens_sew_place_unit(a as *mut A, player);
+            if let Some(s) = get(a) {
+                ee_screens_sew_place_unit(&s, player);
+            }
         }
     }
     0
@@ -179,7 +205,7 @@ impl SeplHost for Host {
                         // player p1's GetTechTree()->Get(i0) into the out slot (the tree is Rust's)
                         if op == crate::screens::editor_seunx::EE_SCREENS_SEUNX_TREE_NODE {
                             use crate::tech_tree::objects::{get, player_tree};
-                            *(p[0] as *mut usize) = get(player_tree(p[1]), i[0] as core::ffi::c_long);
+                            *(p[0] as *mut usize) = get(player_tree(p[1]), i[0] as i32);
                             return 0;
                         }
                         0
@@ -241,7 +267,7 @@ pub const EE_SCREENS_SEUN_GET_SELECT_UNITS: u32 = 27;
 ///
 /// # Safety
 /// `index` points at the form's next control index.
-pub unsafe extern "C" fn ee_screens_seun_new(
+pub unsafe fn ee_screens_seun_new(
     shell: *mut c_void,
     form: *mut c_void,
     players: *mut c_void,
@@ -258,7 +284,7 @@ pub unsafe extern "C" fn ee_screens_seun_new(
 ///
 /// # Safety
 /// `tab` comes from `ee_screens_seun_new` (or is NULL) and is not used again.
-pub unsafe extern "C" fn ee_screens_seun_free(tab: *mut EeScreensSeUnit) {
+pub unsafe fn ee_screens_seun_free(tab: *mut EeScreensSeUnit) {
     if tab.is_null() {
         return;
     }

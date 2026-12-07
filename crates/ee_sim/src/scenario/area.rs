@@ -11,7 +11,6 @@ use crate::scenario::placement::{
 const EE_SCENARIO_K_NO_AREA: i32 = -10000;
 
 /// An area's settings and its cached centre (`EESMArea`'s plain members).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScenarioAreaRecord {
     pub select_mode: u32,

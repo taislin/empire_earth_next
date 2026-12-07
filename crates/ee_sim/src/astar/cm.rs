@@ -12,15 +12,12 @@
 //! short, std::vector<EETileCoordinate>>`'s, the free ids are stacks (`push_back`, `back`/`pop_back`), the shore list
 //! is sorted with `U2DPoint<long>::operator<` (`binary_search`).
 
-use std::ffi::{c_long, c_ulong};
-
 use crate::astar::hull::EeHullPoint;
 
 /// The tables by id (`EeAStarCmTable`'s numbers).
 pub const EE_ASTAR_CM_TABLES: usize = 8;
 
 /// Which table of objects by id (the C++ manager's vectors).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeAStarCmTable {
     /// `mContinents` (`EEAIContinent*` by its id)
@@ -42,7 +39,6 @@ pub enum EeAStarCmTable {
 }
 
 /// Which free id list.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeAStarCmFree {
     /// `mFreeSubSectorIDs`
@@ -52,7 +48,6 @@ pub enum EeAStarCmFree {
 }
 
 /// Which shore list.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeAStarCmShore {
     /// `mShoreTiles` (sorted after the grid is built)
@@ -62,7 +57,6 @@ pub enum EeAStarCmShore {
 }
 
 /// Which tile grid.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeAStarCmGrid {
     /// `mTileValues` (`long` per tile)
@@ -76,11 +70,10 @@ pub enum EeAStarCmGrid {
 }
 
 /// One entry of the serial table.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAStarCmArea {
     /// the area's serial (`EEAIArea::GetSerial()` when added)
-    pub serial: c_ulong,
+    pub serial: u32,
     /// the `EEAIArea*`
     pub area: u64,
 }
@@ -110,7 +103,7 @@ pub struct EeAStarCmRecord {
     /// the tables
     tables: Box<EeAStarCmTables>,
     /// `mTileValues` (width x height; none: freed)
-    pub tile_values: Option<Box<[c_long]>>,
+    pub tile_values: Option<Box<[i32]>>,
     /// `mContinentIDs` (width x height)
     pub continent_ids: Option<Box<[u16]>>,
     /// `mPathSubSectorIDs` (width x height)
@@ -120,55 +113,55 @@ pub struct EeAStarCmRecord {
     /// `mNextIDs`: the continental chains' next numbers by kind
     pub next_ids: [u16; 7],
     /// `mState` (2 while `Rebuild` repairs the path areas)
-    pub state: c_long,
+    pub state: i32,
     /// `mLastSerial`: the last area serial handed out
-    pub last_serial: c_ulong,
+    pub last_serial: u32,
     /// `mL118` (only zeroed)
-    pub l118: c_long,
+    pub l118: i32,
     /// `mNextPathAreaID`
     pub next_path_area_id: u16,
     /// `mLastSubSectorID`
     pub last_sub_sector_id: u16,
     /// `mChecksum`
-    pub checksum: c_long,
+    pub checksum: i32,
     /// `mNextID124`..`mNextID130`: the next land mass, water body, space region and surface region ids
-    pub next_land_mass: c_long,
-    pub next_water_body: c_long,
-    pub next_space_region: c_long,
-    pub next_surface_region: c_long,
+    pub next_land_mass: i32,
+    pub next_water_body: i32,
+    pub next_space_region: i32,
+    pub next_surface_region: i32,
     /// `mNumWaterTiles`, `mNumLandTiles`, `mNumSpaceTiles`
-    pub num_water_tiles: c_long,
-    pub num_land_tiles: c_long,
-    pub num_space_tiles: c_long,
+    pub num_water_tiles: i32,
+    pub num_land_tiles: i32,
+    pub num_space_tiles: i32,
     /// `mFlagsWidth`: the adjacency matrix's side (the continent count)
-    pub flags_width: c_long,
+    pub flags_width: i32,
     /// `mWidth`, `mHeight`: the map's tiles
-    pub width: c_ulong,
-    pub height: c_ulong,
+    pub width: u32,
+    pub height: u32,
     /// `mClearing` (between `Clear` and the end of `BuildRegions`)
     pub clearing: bool,
     /// the sector grid (was `EEAIPathSectorRegionInformation`): tiles per sector side, its square, sectors per side
-    pub sector_size: c_long,
-    pub sector_area: c_long,
-    pub sectors_x: c_long,
-    pub sectors_y: c_long,
+    pub sector_size: i32,
+    pub sector_area: i32,
+    pub sectors_x: i32,
+    pub sectors_y: i32,
 }
 
 impl EeAStarCmTables {
     /// The serial table's index of `serial` (`Ok`) or where it goes (`Err`).
-    fn find_area(&self, serial: c_ulong) -> Result<usize, usize> {
+    fn find_area(&self, serial: u32) -> Result<usize, usize> {
         crate::order::search_by(&self.areas, |a| a.serial.cmp(&serial))
     }
 
     /// `mAreas.insert((serial, area))`: a present serial keeps its area.
-    pub fn add_area(&mut self, serial: c_ulong, area: u64) {
+    pub fn add_area(&mut self, serial: u32, area: u64) {
         if let Err(at) = self.find_area(serial) {
             self.areas.insert(at, EeAStarCmArea { serial, area });
         }
     }
 
     /// `RemoveArea`: erases `serial`; whether it was there.
-    pub fn remove_area(&mut self, serial: c_ulong) -> bool {
+    pub fn remove_area(&mut self, serial: u32) -> bool {
         match self.find_area(serial) {
             Ok(at) => {
                 self.areas.remove(at);
@@ -179,7 +172,7 @@ impl EeAStarCmTables {
     }
 
     /// `GetArea`: the area of `serial`, 0 if none.
-    pub fn area(&self, serial: c_ulong) -> u64 {
+    pub fn area(&self, serial: u32) -> u64 {
         self.find_area(serial).map(|at| self.areas[at].area).unwrap_or(0)
     }
 
@@ -287,10 +280,10 @@ impl EeAStarCmRecord {
     /// `EEAIPathSectorRegionInformation::Init`: the sector size, its square, and the sectors per side (the ceiling
     /// of the map's size over it).
     #[allow(clippy::unnecessary_cast)] // `c_long` is `i64` on LP64
-    pub fn init_sectors(&mut self, map_size: c_long, sector_size: c_long) {
+    pub fn init_sectors(&mut self, map_size: i32, sector_size: i32) {
         self.sector_size = sector_size;
         self.sector_area = sector_size.wrapping_mul(sector_size);
-        let per_side = crate::astar::sectors::sectors_per_side(map_size as i32, sector_size as i32) as c_long;
+        let per_side = crate::astar::sectors::sectors_per_side(map_size as i32, sector_size as i32) as i32;
         self.sectors_x = per_side;
         self.sectors_y = per_side;
     }
@@ -328,20 +321,20 @@ impl EeAStarCmRecord {
 
     /// The inline `GetContinentID(x, y)`'s grid part: `Some(id)` on the map with the grid, `Some(0)` off it,
     /// `None` on the map without the grid (the C++ then searches: `FindContinentID`).
-    pub fn grid_continent_id(&self, x: c_long, y: c_long) -> Option<u16> {
+    pub fn grid_continent_id(&self, x: i32, y: i32) -> Option<u16> {
         // `inX < mWidth`: a long against an unsigned long (unsigned on both builds)
-        if !((x as c_ulong) < self.width && (y as c_ulong) < self.height) {
+        if !((x as u32) < self.width && (y as u32) < self.height) {
             return Some(0);
         }
         let g = self.continent_ids.as_ref()?;
-        let at = (x as c_ulong).wrapping_mul(self.width).wrapping_add(y as c_ulong) as usize;
+        let at = (x as u32).wrapping_mul(self.width).wrapping_add(y as u32) as usize;
         Some(g.get(at).copied().unwrap_or(0))
     }
 
     /// The path sector table's index of tile (x, y) (`GetPathSector`: `x / size * sectorsX + y / size + 1`), none
     /// off the map.
-    pub fn sector_index(&self, x: c_long, y: c_long) -> Option<usize> {
-        if !((x as c_ulong) < self.width && (y as c_ulong) < self.height) || self.sector_size == 0 {
+    pub fn sector_index(&self, x: i32, y: i32) -> Option<usize> {
+        if !((x as u32) < self.width && (y as u32) < self.height) || self.sector_size == 0 {
             return None;
         }
         let sx = x / self.sector_size;
@@ -352,7 +345,7 @@ impl EeAStarCmRecord {
     /// The continents adjacent to `id` (`GetConnectedIDs` with `with_self`, `GetAdjacentIDs` without): empty for
     /// an id past the matrix.
     pub fn adjacent_ids(&self, id: u16, with_self: bool) -> Vec<u16> {
-        if !((id as c_long) < self.flags_width) {
+        if !((id as i32) < self.flags_width) {
             return Vec::new();
         }
         match self.tile_flags.as_ref() {

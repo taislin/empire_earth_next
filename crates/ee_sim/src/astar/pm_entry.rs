@@ -5,11 +5,8 @@
 
 use crate::astar::continent_grid::EePoint;
 use crate::astar::path_splice::EePathPoint;
-#[cfg(not(test))]
-use std::ffi::{c_long, c_void};
 
 /// A bounded tile search's window (`EEAIAStarBounds`: top, left, bottom, right).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EePathWindow {
     pub top: i32,
@@ -76,16 +73,10 @@ mod game {
     use super::*;
     use crate::astar::pm::with_manager;
     use crate::astar::pm_capture::{capture_close, capture_open, capture_word};
-    use crate::world::{UnitView, WorldRead};
 
     /// `EEPathCaptureUnitID`: the unit's id, 0xffffffff for none.
-    ///
-    /// # Safety
-    /// `unit` 0 or a live unit.
-    unsafe fn unit_id(unit: u64) -> u32 {
-        // SAFETY: the simulation thread holds the world; the caller's contract
-        let t = unsafe { WorldRead::begin() };
-        unsafe { UnitView::of(&t, unit) }.map_or(0xffff_ffff, |u| u.id())
+    fn unit_id(unit: u64) -> u32 {
+        crate::astar::world_view::read_unit(unit, |u| u.rts.mUnitID).unwrap_or(0xffff_ffff)
     }
 
     fn put(words: &[u32]) {
@@ -100,7 +91,7 @@ mod game {
     /// # Safety
     /// `unit` 0 or a live complex unit, `map` the live map, `modifier` 0 or a live modifier.
     #[allow(clippy::too_many_arguments)]
-    pub unsafe fn find_path_visited(
+    pub fn find_path_visited(
         unit: u64,
         map: u64,
         from: (i32, i32),
@@ -114,13 +105,13 @@ mod game {
         let capture = capture_open(3);
         if capture {
             // SAFETY: the caller's contract
-            put(&find_path_inputs(unsafe { unit_id(unit) }, from, to, b, kind, revs, modifier != 0, visited));
+            put(&find_path_inputs(unit_id(unit), from, to, b, kind, revs, modifier != 0, visited));
         }
         let mut path: Vec<EePoint> = Vec::new();
         let mut seen: Vec<EePoint> = Vec::new();
         // the bounded machine's path operation fills the lists (path_search.rs)
-        let path_handle = &mut path as *mut Vec<EePoint> as u64;
-        let seen_handle = if visited { &mut seen as *mut Vec<EePoint> as u64 } else { 0 };
+        let path_handle = core::ptr::from_mut(&mut path) as usize as u64;
+        let seen_handle = if visited { core::ptr::from_mut(&mut seen) as usize as u64 } else { 0 };
         let window = [b.bottom, b.left, b.right, b.top];
         with_manager(|_, host| {
             crate::astar::pm_bounded::find_path(
@@ -154,7 +145,7 @@ mod game {
     /// # Safety
     /// As [`find_path_visited`].
     #[allow(clippy::too_many_arguments)]
-    pub unsafe fn find_path(
+    pub fn find_path(
         unit: u64,
         map: u64,
         from: (i32, i32),
@@ -165,14 +156,14 @@ mod game {
         modifier: u64,
     ) -> Vec<EePoint> {
         // SAFETY: the caller's contract
-        unsafe { find_path_visited(unit, map, from, to, b, kind, revs, modifier, false) }.0
+        find_path_visited(unit, map, from, to, b, kind, revs, modifier, false).0
     }
 
     /// `FindBoundedPath(unit, map, kind, from, to, path, margin)`: whether it reached `to`, and the path (start first).
     ///
     /// # Safety
     /// `unit` 0 or a live complex unit, `map` the live map.
-    pub unsafe fn find_bounded_path(
+    pub fn find_bounded_path(
         unit: u64,
         map: u64,
         kind: i32,
@@ -183,7 +174,7 @@ mod game {
         let capture = capture_open(4);
         if capture {
             // SAFETY: the caller's contract
-            put(&bounded_inputs(unsafe { unit_id(unit) }, kind, from, to, margin));
+            put(&bounded_inputs(unit_id(unit), kind, from, to, margin));
         }
         let (reached, path) = with_manager(|_, host| {
             crate::astar::pm_bounded::find_bounded_path(host, unit, map, i64::from(kind), from, to, margin)
@@ -201,57 +192,6 @@ mod game {
 
 #[cfg(not(test))]
 pub use game::*;
-
-/// `EEPathManager::FindPath` for the storm's caller: `from`, `to` the ends, `bounds` the window (a
-/// `U2DRectangle<long>`); `clear(path)` then the path's tiles pushed into `path`, and when `visited` is not null the
-/// visited tiles appended to it.
-///
-/// # Safety
-/// The handles as [`find_path_visited`]'s; the points and the rectangle readable; the lists the callbacks' own.
-#[cfg(not(test))]
-#[allow(clippy::too_many_arguments, clippy::unnecessary_cast)] // c_long is i32 on Windows, i64 on LP64
-pub unsafe fn ee_path_find_path_into(
-    unit: u64,
-    map: u64,
-    from: *const crate::astar::hull::EeHullPoint,
-    to: *const crate::astar::hull::EeHullPoint,
-    bounds: *const crate::astar::area_geom::EeHullRect,
-    kind: c_long,
-    revs: c_long,
-    modifier: u64,
-    path: *mut c_void,
-    visited: *mut c_void,
-    push: extern "C" fn(*mut c_void, i32, i32),
-    clear: extern "C" fn(*mut c_void),
-) {
-    // SAFETY: the caller's contract
-    let (from, to, b) = unsafe { (*from, *to, *bounds) };
-    let window =
-        EePathWindow { top: b.top as i32, left: b.left as i32, bottom: b.bottom as i32, right: b.right as i32 };
-    // SAFETY: the caller's contract
-    let (tiles, seen) = unsafe {
-        find_path_visited(
-            unit,
-            map,
-            (from.x as i32, from.y as i32),
-            (to.x as i32, to.y as i32),
-            window,
-            kind as i32,
-            revs as i32,
-            modifier,
-            !visited.is_null(),
-        )
-    };
-    clear(path);
-    for t in &tiles {
-        push(path, t.x, t.y);
-    }
-    if !visited.is_null() {
-        for t in &seen {
-            push(visited, t.x, t.y);
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests {

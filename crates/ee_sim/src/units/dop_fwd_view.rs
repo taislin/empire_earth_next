@@ -19,7 +19,7 @@ pub(crate) fn dop_fwd(op: i32, unit: u64, a: u64, b: i64, c: i64) -> Option<i64>
         crate::units::dop_more::EE_UNITS_DOPX_BASE_FINISH_LOAD => {
             use crate::units::unit_calls::{EE_UNITS_VC_AS_UNIT, EE_UNITS_VC_FINISH_LOAD};
             // SAFETY: the host's live complex unit
-            unsafe {
+            {
                 crate::units::unit_calls::game::ee_units_unit_call(
                     EE_UNITS_VC_FINISH_LOAD | EE_UNITS_VC_AS_UNIT,
                     unit as usize as *mut std::os::raw::c_void,
@@ -40,16 +40,11 @@ pub(crate) fn dop_fwd(op: i32, unit: u64, a: u64, b: i64, c: i64) -> Option<i64>
 
 /// The answer of the save operation's statement `op` on the complex unit `unit` when its member's body is Rust
 /// (None: the callback's).
-///
-/// # Safety
-/// `unit` the live complex unit the save or load is for.
-pub(crate) unsafe fn save_fwd(unit: u64, op: i32, io: &mut EeUnitsUnitSaveIo) -> Option<i32> {
+pub(crate) fn save_fwd(unit: u64, op: i32, io: &mut EeUnitsUnitSaveIo) -> Option<i32> {
     Some(match op {
         // `theComplex->GetUnitClass()->FindAction((unsigned long)io->i) != NULL`
         EE_UNITS_DOPS_FINDS_ACTION => {
-            // SAFETY: the caller's contract: the unit's live class
-            let action =
-                unsafe { crate::units::goal_fwd_view::find_action(crate::units::uai_fwd_view::class_of(unit), io.i) };
+            let action = crate::units::goal_fwd_view::find_action(crate::units::uai_fwd_view::class_of(unit), io.i);
             i32::from(action != 0)
         }
         _ => return None,

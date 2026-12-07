@@ -88,8 +88,7 @@ pub fn ee_units_resolve(id: u32) -> *mut c_void {
 /// still reached while a reference kept it alive; resolving a dead unit's id to null made their Rust twins read
 /// through null (path_done's `mBoundedPathTiles.clear()`, the active lists' reference count). Null when no unit of
 /// the id is alive at all.
-#[no_mangle]
-pub extern "C" fn ee_units_resolve_referenced(id: u32) -> *mut c_void {
+pub fn ee_units_resolve_referenced(id: u32) -> *mut c_void {
     let live = REGISTRY.resolve(id);
     if !live.is_null() {
         return live;
@@ -298,16 +297,13 @@ pub fn ee_units_heal_unit(player: *mut c_void, selection: *mut c_void, target: u
 
 /// `EEMPathTo::Execute`'s body (`group::path_to`) for the sender, its selection, the message's point (read, and
 /// written back as the body adjusted it) and its options.
-///
-/// # Safety
-/// `x` and `y` point to the message's floats for the call.
 #[cfg(not(test))]
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn ee_units_path_to(
+pub fn ee_units_path_to(
     player: *mut c_void,
     selection: *mut c_void,
-    x: *mut f32,
-    y: *mut f32,
+    x: &mut f32,
+    y: &mut f32,
     facing: f32,
     forced: bool,
     rotating: bool,
@@ -317,13 +313,9 @@ pub unsafe fn ee_units_path_to(
     with_host!(host => {
         let (player, selection) = (crate::units::host::HostRef(player), crate::units::host::HostRef(selection));
         let o = crate::units::group::PathToOptions { facing, forced, rotating, queued, group_movement };
-        // SAFETY: the caller's two floats
-        let (px, py) = unsafe { (*x, *y) };
-        if let Some((nx, ny)) = crate::units::group::path_to(&mut host, player, selection, px, py, o) {
-            unsafe {
-                *x = nx;
-                *y = ny;
-            }
+        if let Some((nx, ny)) = crate::units::group::path_to(&mut host, player, selection, *x, *y, o) {
+            *x = nx;
+            *y = ny;
         }
     })
 }

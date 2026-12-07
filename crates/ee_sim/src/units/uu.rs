@@ -18,7 +18,7 @@
 #![allow(clippy::unnecessary_cast, clippy::neg_cmp_op_on_partial_ord)]
 
 use crate::units::unit_class_fields::EeUnitsUnitClassFields;
-use crate::units::unit_fields::{bool_byte, EeUnitsComplexUnitFields, EeUnitsRtsUnitFields, EeUnitsUnitFields};
+use crate::units::unit_fields::{EeUnitsComplexUnitFields, EeUnitsRtsUnitFields, EeUnitsUnitFields};
 use crate::units::uu_tiles::{
     jitter_heading, square_ring, sub_tile_steps, turn_direction, Tile, RING_ORDER_12, RING_ORDER_9,
 };
@@ -52,7 +52,6 @@ use k::*;
 /// A unit as the utilities read it: its object (`EEUnit*`, its records' addresses) and the pointer members and
 /// virtuals' answers the host reads once (`ee_units_uu_host_unit`). The records are null for a missing part (no
 /// complex unit, no class); `obj` 0 is no unit.
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeUnitsUuUnit {
     pub obj: u64,
@@ -113,7 +112,6 @@ impl Default for EeUnitsUuUnit {
 }
 
 /// A unit class as the utilities read it: its record and its two virtuals' answers (`ee_units_uu_host_class`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeUnitsUuClass {
     pub obj: u64,
@@ -136,21 +134,23 @@ pub struct UuClassView(pub *const EeUnitsUnitClassFields, pub u64);
 macro_rules! class_field {
     ($name:ident, $field:ident, $ty:ty) => {
         pub fn $name(&self) -> $ty {
-            // SAFETY: the host's record of a live class (the db's classes live for the game)
-            unsafe { (*self.0).$field as $ty }
+            self.fields().$field as $ty
         }
     };
 }
 macro_rules! class_flag {
     ($name:ident, $field:ident) => {
         pub fn $name(&self) -> bool {
-            // SAFETY: as `class_field`; the bool member read as a byte
-            unsafe { bool_byte(std::ptr::addr_of!((*self.0).$field)) != 0 }
+            self.fields().$field
         }
     };
 }
 
 impl UuClassView {
+    fn fields(&self) -> &EeUnitsUnitClassFields {
+        // SAFETY: the host's record of a live class (the db's classes live for the game)
+        unsafe { &*self.0 }
+    }
     class_field!(unit_type, mUnitType, u32);
     class_field!(category, mCategory, u32);
     class_field!(family, mFamily, u32);
@@ -180,8 +180,7 @@ impl UuClassView {
         if !(0..17).contains(&terrain) {
             return false;
         }
-        // SAFETY: as `class_field`, the index in the array
-        unsafe { bool_byte(std::ptr::addr_of!((*self.0).mTerrainTypes[terrain as usize])) != 0 }
+        self.fields().mTerrainTypes[terrain as usize]
     }
 }
 
@@ -197,21 +196,34 @@ impl UuView {
     pub fn class(&self) -> UuClassView {
         UuClassView(self.0.class_fields, self.0.class_obj)
     }
-    pub fn id(&self) -> u32 {
+    fn rts(&self) -> &EeUnitsRtsUnitFields {
         // SAFETY: the host's records of a live unit
-        unsafe { (*self.0.rts).mUnitID as u32 }
+        unsafe { &*self.0.rts }
+    }
+    pub fn id(&self) -> u32 {
+        self.rts().mUnitID as u32
     }
     pub fn tile_x(&self) -> i32 {
-        // SAFETY: as `id`
-        unsafe { (*self.0.rts).mTileX as i32 }
+        self.rts().mTileX as i32
     }
     pub fn tile_y(&self) -> i32 {
-        // SAFETY: as `id`
-        unsafe { (*self.0.rts).mTileY as i32 }
+        self.rts().mTileY as i32
+    }
+    pub fn is_valid(&self) -> bool {
+        self.rts().mIsValid
+    }
+    fn unit_fields(&self) -> &EeUnitsUnitFields {
+        // SAFETY: the host's records of a live unit
+        unsafe { &*self.0.unit }
     }
     pub fn hit_points(&self) -> i32 {
-        // SAFETY: as `id`
-        unsafe { (*self.0.unit).mHitPoints as i32 }
+        self.unit_fields().mHitPoints as i32
+    }
+    pub fn resource_type(&self) -> u32 {
+        self.unit_fields().mResourceType as u32
+    }
+    pub fn resource_amount(&self) -> i32 {
+        self.unit_fields().mResourceAmount as i32
     }
     pub fn has_complex(&self) -> bool {
         !self.0.cx.is_null()
@@ -220,6 +232,13 @@ impl UuView {
     fn cx(&self) -> &EeUnitsComplexUnitFields {
         // SAFETY: a non-null record of a live complex unit; the reference ends with the read that takes it
         unsafe { &*self.0.cx }
+    }
+    pub fn garrison_count(&self) -> i32 {
+        if self.has_complex() {
+            self.cx().mGarrisonCount as i32
+        } else {
+            0
+        }
     }
     pub fn animation(&self) -> u32 {
         self.cx().mAnimation as u32
@@ -230,12 +249,14 @@ impl UuView {
     pub fn physics_action(&self) -> u32 {
         self.cx().mCurrentPhysicsAction as u32
     }
+    pub fn launch_yaw(&self) -> f32 {
+        self.cx().mLaunchYaw
+    }
     pub fn num_builders(&self) -> i32 {
         self.cx().mNumBuilders as i32
     }
     pub fn is_built(&self) -> bool {
-        // SAFETY: as `cx`
-        unsafe { bool_byte(std::ptr::addr_of!((*self.0.cx).mIsBuilt)) != 0 }
+        self.cx().mIsBuilt
     }
     pub fn on_map(&self) -> bool {
         self.0.on_map != 0
@@ -360,6 +381,8 @@ pub trait UuHost {
     fn path_area_id(&mut self, x: i32, y: i32) -> u16;
     /// a gate's two ends: the positions of its outermost carrier's last linked carrier and last linked piece
     fn gate_ends(&mut self, gate: u64) -> [[f32; 3]; 2];
+    /// sets `mLaunchYaw` on a complex unit
+    fn set_launch_yaw(&mut self, _unit: u64, _yaw: f32) {}
 }
 
 /// `RTSMap::GetTile` of the world's map.

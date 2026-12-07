@@ -1,12 +1,6 @@
 use super::*;
 
-fn part(
-    frame_count: c_ulong,
-    shares: bool,
-    start: c_ulong,
-    last: c_ulong,
-    model: Option<&[u8]>,
-) -> GraphicFramePart<'_> {
+fn part(frame_count: u32, shares: bool, start: u32, last: u32, model: Option<&[u8]>) -> GraphicFramePart<'_> {
     GraphicFramePart { frame_count, shares, start, last, model }
 }
 

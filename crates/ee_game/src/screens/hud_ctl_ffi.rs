@@ -119,8 +119,8 @@ impl crate::screens::hud_ctl::HudHost for ChatCpp {
                         // the message's first b characters (UWideString::CopyString), set as the text
                         let mut cut = CppWide { rec: ee_base::ustring::ee_uwstring_new() };
                         let m = a as *const CppWide;
-                        ee_base::ustring::ee_uwstring_copy_text(cut.rec, (*(*m).rec).string, b as core::ffi::c_ulong);
-                        ee_ge_text_set_text(p.texts[1], &cut as *const CppWide as *const c_void);
+                        ee_base::ustring::ee_uwstring_copy_text(cut.rec, (*(*m).rec).string, b as u32);
+                        ee_ge_text_set_text(p.texts[1], core::ptr::from_ref(&cut).cast());
                         cut.free();
                     } else {
                         ee_ge_text_set_text(p.texts[1], a as *const c_void);
@@ -137,14 +137,13 @@ impl crate::screens::hud_ctl::HudHost for ChatCpp {
                     let mut measure = |ch: &[u8]| {
                         let mut z = ch.to_vec();
                         z.push(0);
-                        if let Some(e) = text_measure(t, z.as_ptr().cast(), (!ch.is_empty()) as core::ffi::c_ulong) {
+                        if let Some(e) = text_measure(t, z.as_ptr().cast(), (!ch.is_empty()) as u32) {
                             last = e.right - e.left;
                         }
                         last
                     };
                     let m = &ee_ui::text::Platform;
-                    return ee_ui::cutoff::cut_off_index(m, &mut measure, text, b as core::ffi::c_ulong, true, true)
-                        as i64;
+                    return ee_ui::cutoff::cut_off_index(m, &mut measure, text, b as u32, true, true) as i64;
                 }
                 _ => {
                     // EE_SCREENS_CHL_DRAW: the form's clipped draw of the text in f's rectangle (a GERectangle's
@@ -157,7 +156,7 @@ impl crate::screens::hud_ctl::HudHost for ChatCpp {
                         p.shells[which] as isize,
                         self.0 as isize,
                         &mut r,
-                    ) as core::ffi::c_long as i64;
+                    ) as i32 as i64;
                 }
             }
         }

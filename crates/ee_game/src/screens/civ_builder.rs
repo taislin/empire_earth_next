@@ -5,7 +5,6 @@
 //! (`UI Events/EEScreens.cpp`). The one state of the original unit, whether the next accepted name change is the first
 //! one, is a [`CivBuilder`] record here.
 
-use core::ffi::c_long;
 use std::sync::Mutex;
 
 use crate::screens::save_load::EE_SCREENS_GAME_MULTIPLAYER_SESSION;
@@ -81,7 +80,7 @@ pub const EE_SCREENS_TEXT_CB_LOAD: u32 = 0x81; // put -> CivBuilderLoadCivilizat
 
 /// `EE_SCREENS_GAME_CB_SELECTION`'s answer for no list.
 pub const EE_SCREENS_CB_NO_LIST: u32 = 0xffff_ffff;
-const ERROR_NOT_FOUND: c_long = 3;
+const ERROR_NOT_FOUND: i32 = 3;
 const FORM_LOAD_CIVILIZATION: u32 = 17;
 /// The builder form's accept, exit, load and save buttons (the open event's flags 0..3).
 const CB_BUTTONS: [u32; 4] = [17, 16, 2, 15];
@@ -115,16 +114,16 @@ pub trait CivBuilderHost {
     fn put_text(&mut self, which: u32, text: &[u8]) -> u32;
 }
 
-fn result(value: u32) -> c_long {
-    value as i32 as c_long
+fn result(value: u32) -> i32 {
+    value as i32
 }
-fn op<H: CivBuilderHost + ?Sized>(h: &mut H, op: u32) -> c_long {
+fn op<H: CivBuilderHost + ?Sized>(h: &mut H, op: u32) -> i32 {
     result(h.call(op, 0))
 }
 
 /// `EEUIECBAcceptChangeName`: the typed name the civilization's, the edits applied and the builder closed; after an
 /// unchanged civilization's save (the flag cleared) the file saved instead and the flag set again.
-fn accept_change_name<H: CivBuilderHost + ?Sized>(h: &mut H, state: &Mutex<CivBuilder>) -> c_long {
+fn accept_change_name<H: CivBuilderHost + ?Sized>(h: &mut H, state: &Mutex<CivBuilder>) -> i32 {
     let r = result(h.call(EE_SCREENS_GAME_CB_TYPED, 0));
     if r != 0 {
         return r;
@@ -146,7 +145,7 @@ fn accept_change_name<H: CivBuilderHost + ?Sized>(h: &mut H, state: &Mutex<CivBu
 }
 
 /// `EEUIECBAcceptLoadCivilization`: the load list's selected file loaded, its name shown, the dialog closed.
-fn accept_load<H: CivBuilderHost + ?Sized>(h: &mut H) -> c_long {
+fn accept_load<H: CivBuilderHost + ?Sized>(h: &mut H) -> i32 {
     let selection = h.call(EE_SCREENS_GAME_CB_SELECTION, 0);
     if selection == EE_SCREENS_CB_NO_LIST {
         return ERROR_NOT_FOUND;
@@ -167,7 +166,7 @@ fn accept_load<H: CivBuilderHost + ?Sized>(h: &mut H) -> c_long {
 
 /// `EEUIECBAcceptSaveCivilization`: the civilization saved; an unchanged one first takes the typed file name as its
 /// name (the first-change flag cleared).
-fn accept_save<H: CivBuilderHost + ?Sized>(h: &mut H, state: &Mutex<CivBuilder>) -> c_long {
+fn accept_save<H: CivBuilderHost + ?Sized>(h: &mut H, state: &Mutex<CivBuilder>) -> i32 {
     if h.call(EE_SCREENS_GAME_CB_UNCHANGED, 0) == 0 {
         return op(h, EE_SCREENS_GAME_CB_SAVE_AS);
     }
@@ -197,7 +196,7 @@ fn show_or_hide_buttons<H: CivBuilderHost + ?Sized>(h: &mut H, flags: u32) {
 }
 
 /// One of the builder's events; `None` for another form's, else its `ProcessEvent` result.
-pub fn dispatch<H: CivBuilderHost + ?Sized>(h: &mut H, state: &Mutex<CivBuilder>, event: u32) -> Option<c_long> {
+pub fn dispatch<H: CivBuilderHost + ?Sized>(h: &mut H, state: &Mutex<CivBuilder>, event: u32) -> Option<i32> {
     if !is_civ_builder_event(event) {
         return None;
     }

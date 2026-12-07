@@ -209,7 +209,7 @@ fn passthrough(line: &str) -> bool {
 }
 
 fn run_case(lines: &[&str], mouse: &mut f32) -> Option<Vec<String>> {
-    let wide = core::mem::size_of::<c_long>() == 8;
+    let wide = core::mem::size_of::<i32>() == 8;
     let head: Vec<&str> = lines[0].split(' ').collect();
     let op: u32 = head[3].parse().unwrap();
     let mixer = f(head[7]);
@@ -245,7 +245,7 @@ fn run_case(lines: &[&str], mouse: &mut f32) -> Option<Vec<String>> {
             // the adapter box's selection (C++: ApplySettings reads it before the decisions)
             p.adapter = c.tail.split(' ').find_map(|kv| kv.strip_prefix("s109=")).unwrap().parse::<i64>().unwrap();
             let sel111: i64 = c.tail.split(' ').find_map(|kv| kv.strip_prefix("s111=")).unwrap().parse().unwrap();
-            let v = |i: u32| c.value[&i] as c_long;
+            let v = |i: u32| c.value[&i] as i32;
             let o = |i: u32| c.on[&i];
             let controls = EeScreensApplyControls {
                 show_blood: o(13),
@@ -253,7 +253,7 @@ fn run_case(lines: &[&str], mouse: &mut f32) -> Option<Vec<String>> {
                 unit_lighting: o(83),
                 full_textures: o(84),
                 texture_selected: !missing && sel111 != -1,
-                texture_line: sel111 as c_ulong,
+                texture_line: sel111 as u32,
                 shadows: o(86),
                 clouds: o(87),
                 battlefield_ambients: o(110),
@@ -262,7 +262,7 @@ fn run_case(lines: &[&str], mouse: &mut f32) -> Option<Vec<String>> {
                 effect: [o(79), o(80), o(81)],
                 ambient_sounds: o(66),
                 voices: v(39),
-                max_channels: channels as c_ulong,
+                max_channels: channels as u32,
                 music_off: o(29),
                 reverb_on: o(27),
                 reverb_off: o(28),
@@ -274,9 +274,9 @@ fn run_case(lines: &[&str], mouse: &mut f32) -> Option<Vec<String>> {
                 autosave_count: v(94),
             };
             let mut a = EeScreensApplied {
-                texture_resolution: p.texres as c_long,
-                model_detail: p.model as c_long,
-                effect_detail: p.effect as c_long,
+                texture_resolution: p.texres as i32,
+                model_detail: p.model as i32,
+                effect_detail: p.effect as i32,
                 reverb: p.reverb,
                 ..Default::default()
             };
@@ -367,11 +367,11 @@ fn run_case(lines: &[&str], mouse: &mut f32) -> Option<Vec<String>> {
                 mouse_sensitivity: p.sensitivity,
                 side_scroll: p.side,
                 grab_scroll: p.grab,
-                network_adapter: p.adapter as c_long,
-                adapters: adapters as c_ulong,
+                network_adapter: p.adapter as i32,
+                adapters: adapters as u32,
                 right_handed: p.right,
-                autosave_ms: p.autosave_ms as c_ulong,
-                autosaves: p.autosaves as c_ulong,
+                autosave_ms: p.autosave_ms as u32,
+                autosaves: p.autosaves as u32,
             };
             let show = interface_show(&s);
             c.range(56, show.mouse_sensitivity as i64, &mut out);
@@ -421,7 +421,7 @@ fn replays_the_cpp_golden() {
             None => mouse = f(lines[b - 3].strip_prefix("  mouse ").unwrap()),
         }
     }
-    let wide = core::mem::size_of::<c_long>() == 8;
+    let wide = core::mem::size_of::<i32>() == 8;
     assert!(replayed > if wide { 20 } else { 1900 }, "{replayed} cases replayed");
 }
 
@@ -429,9 +429,9 @@ fn replays_the_cpp_golden() {
 fn conversions_follow_the_windows_build() {
     assert_eq!(slider_percent(0.59), 58); // 0.59f * 100 is 58.99998
     assert_eq!(slider_percent(-0.001), 0);
-    assert_eq!(slider_percent(f32::NAN), c_long::MIN);
-    assert_eq!(slider_percent(f32::INFINITY), c_long::MIN);
-    assert_eq!(float_to_ulong(-149_652_047.0), (-149_652_048i64) as c_ulong);
-    assert_eq!(float_to_ulong(f32::NAN), i64::MIN as c_ulong);
+    assert_eq!(slider_percent(f32::NAN), i32::MIN);
+    assert_eq!(slider_percent(f32::INFINITY), i32::MIN);
+    assert_eq!(float_to_ulong(-149_652_047.0), (-149_652_048i64) as u32);
+    assert_eq!(float_to_ulong(f32::NAN), i64::MIN as u32);
     assert_eq!(slider_factor(50), 0.5);
 }

@@ -10,11 +10,10 @@
 //!
 //! The arithmetic is round 7's (`status.rs`, pinned by its golden).
 
-use core::ffi::{c_long, c_ulong, c_void};
-use std::sync::Mutex;
+use core::ffi::c_void;
+use std::sync::{Arc, Mutex};
 
 use crate::draw2d;
-use crate::handles::HandleTable;
 use crate::obj::{read_buf, EeUiHostFn, EeUiOp as Op, Host};
 use crate::rect::UiRect;
 use crate::status;
@@ -64,9 +63,9 @@ struct State {
     text_color: [f32; 3],
     text: isize,
     copied_text: isize,
-    current: c_long,
-    min: c_long,
-    max: c_long,
+    current: i32,
+    min: i32,
+    max: i32,
     has_copied_text: bool,
 }
 
@@ -106,7 +105,8 @@ pub struct EeUiStatusBar {
     rh: Rhombi,
 }
 
-static STATUS_BARS: HandleTable<EeUiStatusBar> = HandleTable::new();
+/// Typed shared reference to a [`EeUiStatusBar`].
+pub type StatusBarRef = Arc<EeUiStatusBar>;
 
 const BAR: isize = 0;
 const COPY: isize = 1;
@@ -114,7 +114,7 @@ const COPY: isize = 1;
 impl EeUiStatusBar {
     /// The constructor's part after `UIControl`'s: an empty range, no text, white text, the bar's rhombus half a pixel
     /// outside the control, opaque and black, and the text area inset by the border.
-    pub fn new(host: Host, border: c_ulong) -> Self {
+    pub fn new(host: Host, border: u32) -> Self {
         let rect = host.rect();
         let bar = UiRect::new(rect.left - 0.5, rect.top - 0.5, rect.right + 0.5, rect.bottom + 0.5);
         let rh = Rhombi::new();
@@ -187,7 +187,7 @@ impl EeUiStatusBar {
 
     pub fn copy_data(&self) -> isize {
         let h = &self.host;
-        let border = h.op(Op::BorderThickness, 0, 0, 0, 0) as c_ulong;
+        let border = h.op(Op::BorderThickness, 0, 0, 0, 0) as u32;
         let r = h.op(Op::BaseCopyData, 0, 0, 0, 0);
         draw2d::rhombus_assign(self.rh.copy, self.rh.bar, || h.op(Op::RhombusCopy, 0, 0, 0, 0));
         if let Some(fill) = status::copy_fill(self.rect(COPY), border) {
@@ -225,9 +225,9 @@ impl EeUiStatusBar {
         r
     }
 
-    pub fn set_current_range_value(&self, value: c_long) {
+    pub fn set_current_range_value(&self, value: i32) {
         let s = self.st();
-        let width = self.host.op(Op::Width, 0, 0, 0, 0) as c_ulong;
+        let width = self.host.op(Op::Width, 0, 0, 0, 0) as u32;
         let (value, fill) = status::fill(value, s.min, s.max, width, self.rect(BAR));
         self.set_rect(BAR, fill);
         if self.st().current != value {
@@ -239,7 +239,7 @@ impl EeUiStatusBar {
     pub fn set_location(&self, x: f32, y: f32) {
         let h = &self.host;
         h.op_f(Op::BaseSetLocation, 0, 0, 0, 0, &mut [x, y, 0.0, 0.0]);
-        let border = h.op(Op::BorderThickness, 0, 0, 0, 0) as c_ulong;
+        let border = h.op(Op::BorderThickness, 0, 0, 0, 0) as u32;
         let (fill, text) = status::location(h.rect(), border);
         self.set_rect(BAR, fill);
         self.set_current_range_value(self.st().current);
@@ -267,17 +267,17 @@ impl EeUiStatusBar {
             C::MinRange => return self.st().min as isize,
             C::Range => {
                 let s = self.st();
-                return (s.max.wrapping_sub(s.min) as c_ulong).wrapping_add(1) as isize;
+                return (s.max.wrapping_sub(s.min) as u32).wrapping_add(1) as isize;
             }
-            C::SetCurrentRangeValue => self.set_current_range_value(a as c_long),
+            C::SetCurrentRangeValue => self.set_current_range_value(a as i32),
             C::SetFocusedTextColor => self.with_st(|s| s.text_color = [buf[0], buf[1], buf[2]]),
             C::SetLocation => self.set_location(buf[0], buf[1]),
             C::SetRange => {
                 self.with_st(|s| {
-                    s.min = a as c_ulong as c_long;
-                    s.max = b as c_ulong as c_long;
+                    s.min = a as u32 as i32;
+                    s.max = b as u32 as i32;
                 });
-                self.set_current_range_value(a as c_ulong as c_long);
+                self.set_current_range_value(a as u32 as i32);
             }
             C::SetStatusBarOpacity => self.set_opacity(buf[0]),
             C::SetStatusBarColor => self.set_color([buf[0], buf[1], buf[2]]),
@@ -309,31 +309,29 @@ impl EeUiStatusBar {
 // ---- the C ABI
 
 /// A new Rust status bar for the C++ `bar` (its `UIControl` part constructed with `border`).
-pub extern "C" fn ee_ui_status_bar_new(bar: *mut c_void, host: EeUiHostFn, border: c_ulong) -> *mut EeUiStatusBar {
-    let obj = STATUS_BARS.insert(EeUiStatusBar::new(Host::new(bar, host), border));
-    crate::direct::made(crate::direct::Kind::StatusBar, bar, obj)
+pub fn ee_ui_status_bar_new(bar: *mut c_void, host: EeUiHostFn, border: u32) -> StatusBarRef {
+    crate::direct::made_ref(
+        crate::direct::Kind::StatusBar,
+        bar,
+        Arc::new(EeUiStatusBar::new(Host::new(bar, host), border)),
+    )
 }
 
-/// The destructor: deletes the texts and frees the object.
-pub fn ee_ui_status_bar_free(bar: *mut EeUiStatusBar) {
-    if bar.is_null() {
-        return;
-    }
-    crate::direct::forget(crate::direct::Kind::StatusBar, bar as *const c_void);
-    if let Some(b) = STATUS_BARS.remove(bar) {
-        b.release();
-    }
+/// The destructor: deletes the texts and unregisters the object.
+pub fn ee_ui_status_bar_free(bar: &EeUiStatusBar) {
+    crate::direct::forget_cpp(crate::direct::Kind::StatusBar, bar.host.obj_ptr());
+    bar.release();
 }
 
 /// One of UIStatusBar's methods ([`EeUiStatusBarCall`]).
 pub fn ee_ui_status_bar_call_f(
-    bar: *const EeUiStatusBar,
+    bar: &EeUiStatusBar,
     call: EeUiStatusBarCall,
     a: isize,
     b: isize,
     f: &[f32; 4],
 ) -> isize {
-    STATUS_BARS.get(bar).map_or(0, |o| o.call_f(call, a, b, f))
+    bar.call_f(call, a, b, f)
 }
 
 /// One of UIStatusBar's methods ([`EeUiStatusBarCall`]).
@@ -341,14 +339,14 @@ pub fn ee_ui_status_bar_call_f(
 /// # Safety
 /// `f` is NULL or four live floats.
 pub unsafe fn ee_ui_status_bar_call(
-    bar: *const EeUiStatusBar,
+    bar: &EeUiStatusBar,
     call: EeUiStatusBarCall,
     a: isize,
     b: isize,
     f: *mut f32,
 ) -> isize {
     // SAFETY: the contract
-    STATUS_BARS.get(bar).map_or(0, |o| unsafe { o.call(call, a, b, f) })
+    unsafe { bar.call(call, a, b, f) }
 }
 
 #[cfg(test)]

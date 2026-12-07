@@ -17,26 +17,23 @@ unsafe fn c_bytes<'a>(s: *const c_char) -> Option<&'a [u8]> {
     }
 }
 
-/// `UIHotKey::GetHotKeyName`: the record's modifiers' and key's entity names (ee_base's
+/// `UIHotKey::GetHotKeyName`: the hot key's modifiers' and key's entity names (ee_base's
 /// `ee_input_entity_name`) as the display name, e.g. "Ctrl + Shift + A"; valid until the next call on this thread.
-///
-/// # Safety
-/// `rec` a live hot key record whose key is set.
 #[cfg(not(test))]
-pub unsafe fn ee_ui_hotkey_display_name(rec: *const crate::hotkeyobj::EeUiHotKeyFields) -> *const c_char {
+pub fn ee_ui_hotkey_display_name(hk: *const core::ffi::c_void) -> *const c_char {
     thread_local! {
         static NAME: core::cell::RefCell<Vec<u8>> = const { core::cell::RefCell::new(Vec::new()) };
     }
-    // SAFETY: the contract; each entity's name lives as long as the entity
     let name_of = |e: *mut core::ffi::c_void| {
         if e.is_null() {
             None
         } else {
+            // SAFETY: each entity's name lives as long as the entity
             unsafe { c_bytes(ee_base::input::ffi::ee_input_entity_name(e.cast())) }
         }
     };
-    // SAFETY: the contract
-    let (modifiers, key) = unsafe { ((*rec).mModifiers, (*rec).mKey) };
+    let (modifiers, key) = crate::direct::hotkey(hk as crate::direct::Cpp)
+        .map_or(([core::ptr::null_mut(); 3], core::ptr::null_mut()), |h| (h.modifiers(), h.key()));
     let mut name = hotkey::hot_key_name(
         [name_of(modifiers[0]), name_of(modifiers[1]), name_of(modifiers[2])],
         name_of(key).unwrap_or(b""),

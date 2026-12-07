@@ -103,7 +103,7 @@ pub struct Game;
 use crate::units::sweep_game::sweep as ee_units_sweep_host;
 
 #[cfg(test)]
-unsafe fn ee_units_sweep_host(_op: i32, _a: u64, _b: u64, _c: i64, _d: i64, _f: *mut f32) -> i64 {
+fn ee_units_sweep_host(_op: i32, _a: u64, _b: u64, _c: i64, _d: i64, _f: &mut [f32; 4]) -> i64 {
     0
 }
 
@@ -113,8 +113,7 @@ static POINT: Mutex<[f32; 4]> = Mutex::new([0.0; 4]);
 impl SweepHost for Game {
     fn op(&mut self, op: i32, a: u64, b: u64, c: i64, d: i64) -> i64 {
         let mut p = point();
-        // SAFETY: the host's contract: live objects of the world, the point four floats
-        let r = unsafe { ee_units_sweep_host(op, a, b, c, d, p.as_mut_ptr()) };
+        let r = ee_units_sweep_host(op, a, b, c, d, &mut p);
         set_point(p);
         r
     }
@@ -258,20 +257,17 @@ fn create(h: &mut dyn SweepHost, t: &WorldRead, class: u64, player: u64, x: i64,
     }
     h.op(EE_UNITS_SWEEP_OP_ADD_PENDING, player, 0, 0, 0);
     h.op(EE_UNITS_SWEEP_OP_FLUSH_PLACEMENTS, 0, 0, 0, 0);
-    // SAFETY: the new live unit
-    if unsafe { UnitView::of(t, unit) }.is_some_and(|u| u.has_tile_node()) {
+    if crate::units::rec::unit_view(t, unit).is_some_and(|u| u.has_tile_node()) {
         h.op(EE_UNITS_SWEEP_OP_SET_BUILT, unit, 0, 0, 0);
     }
     h.op(EE_UNITS_SWEEP_OP_PLACE_ON_GROUND, unit, 0, 0, 0);
-    // SAFETY: as above
-    unsafe { UnitView::of(t, unit) }.map_or(0, |u| i64::from(u.id()))
+    crate::units::rec::unit_view(t, unit).map_or(0, |u| i64::from(u.id()))
 }
 
 /// Producer `from` produces class `class`, its player's pending units added, the queued placements flushed -> done.
 fn produce(h: &mut dyn SweepHost, t: &WorldRead, from: u64, class: u64) -> bool {
     let done = h.op(EE_UNITS_SWEEP_OP_PRODUCE_UNIT, from, class, 0, 0) != 0;
-    // SAFETY: the live producer
-    let player = unsafe { UnitView::of(t, from) }.and_then(|u| u.player()).map_or(0, |p| p.handle());
+    let player = crate::units::rec::unit_view(t, from).and_then(|u| u.player()).map_or(0, |p| p.handle());
     h.op(EE_UNITS_SWEEP_OP_ADD_PENDING, player, 0, 0, 0);
     h.op(EE_UNITS_SWEEP_OP_FLUSH_PLACEMENTS, 0, 0, 0, 0);
     done
@@ -318,19 +314,15 @@ fn producer(t: &WorldRead, producers: &[[u32; 5]], p: usize, i: usize) -> u64 {
 /// `EECanPlaceOnTile(player, NULL, type, x, y, false, 1, NULL)` (uu_ffi.rs; never in a unit test).
 fn can_place(player: u64, ty: i64, x: i64, y: i64) -> bool {
     #[cfg(not(test))]
-    // SAFETY: a live player, no flag wanted
-    return unsafe {
-        crate::units::uu_ffi::ee_units_uu_can_place_unit_on_tile(
-            player,
-            0,
-            ty as i32,
-            x as i32,
-            y as i32,
-            0,
-            1,
-            std::ptr::null_mut(),
-        )
-    } != 0;
+    return crate::units::uu_ffi::can_place_unit_on_tile(crate::units::uu_ffi::PlaceTileCheck {
+        player,
+        unit: 0,
+        unit_type: ty as i32,
+        tile: [x as i32, y as i32],
+        skip_player_checks: false,
+        ignore_owner: true,
+    })
+    .0;
     #[cfg(test)]
     {
         let _ = (player, ty, x, y);
@@ -339,8 +331,7 @@ fn can_place(player: u64, ty: i64, x: i64, y: i64) -> bool {
 }
 
 fn find_spot(t: &WorldRead, player: u64, ty: i64, anchor: u64) -> Option<(i64, i64)> {
-    // SAFETY: a live anchor
-    let (cx, cy) = unsafe { UnitView::of(t, anchor) }?.tile_xy();
+    let (cx, cy) = crate::units::rec::unit_view(t, anchor)?.tile_xy();
     let map = WorldView::global(t)?.map()?;
     ring_tiles(cx, cy, 40)
         .into_iter()
@@ -370,8 +361,7 @@ fn make_producers(
 
 /// `EEPhysicsUnitSweep(call)`: one call of the sweep -> (made, failed).
 pub fn sweep(h: &mut dyn SweepHost, call: i64) -> (i64, i64) {
-    // SAFETY: the physics thread's sweep reads the world it steps
-    let t = unsafe { WorldRead::begin() };
+    let t = crate::units::rec::read_token();
     let Some(world) = WorldView::global(&t) else { return (0, 0) };
     let n = world.num_players() as usize;
     let mut producers = PRODUCERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -409,13 +399,13 @@ pub fn sweep(h: &mut dyn SweepHost, call: i64) -> (i64, i64) {
         let space = producer(&t, &producers, q, SPACE_CARRIER);
         for c in 0..classes {
             let Some(class) = ClassView::by_index(&t, c) else { continue };
-            let f = class.fields();
+            let f = &class.unit_class().fields;
             let info = class_info(h, class.handle());
             if !swept(info, class.category()) || (c + p + call as usize) & 1 != 0 {
                 continue;
             }
-            let traffic: std::os::raw::c_long = crate::world_field!(f, mAirTrafficType);
-            let domains: u8 = crate::world_field!(f, mDomains);
+            let traffic: i32 = f.mAirTrafficType;
+            let domains: u8 = f.mDomains;
             let from = match producer_for(info & 4 != 0, i64::from(traffic), domains) {
                 None => anchors[p],
                 Some(Some(i)) => producer(&t, &producers, p, i),
@@ -442,10 +432,9 @@ pub fn sweep(h: &mut dyn SweepHost, call: i64) -> (i64, i64) {
             }
             made += 1;
             let target = target_of(domains, c, space, carrier, dock, town);
-            // SAFETY: the new live unit
-            let attack = unsafe { UnitView::of(&t, new) }
+            let attack = crate::units::rec::unit_view(&t, new)
                 .and_then(|u| u.stats())
-                .is_some_and(|s| crate::world_field!(s.fields(), mAttack) > 0.0f32);
+                .is_some_and(|s| s.upgrade().fields.mAttack > 0.0f32);
             order(h, new, target, attack);
         }
     }

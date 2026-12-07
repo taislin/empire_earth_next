@@ -14,87 +14,85 @@
 #![allow(non_snake_case)]
 
 use ee_data::generated::specs_gen::records::EEUnitClassRecord;
-use std::os::raw::{c_long, c_ulong};
 
 pub use crate::world::unit_class_fields::EeUnitsUnitClassFields;
 
-/// What the constructor looks up outside the row: the C++ fills it before [`fill`].
-#[repr(C)]
+/// What the constructor looks up outside the row before [`fill`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsUnitClassFillIn {
     /// the constructor's first argument
-    pub is_complex: c_long,
+    pub is_complex: i32,
     /// the row's technology is in the tech tree: its node's epoch wins over the row's
     pub has_tech_node: bool,
-    pub tech_epoch: c_long,
+    pub tech_epoch: i32,
     /// one of the research technologies is a kind-5 (calamity) technology
     pub has_calamity_powers: bool,
     /// `EEAnimal::Find(unit type)` found a record: its animal id (else 1000)
     pub has_animal: bool,
-    pub animal_id: c_long,
+    pub animal_id: i32,
     /// the class's AI script (a script.rs handle; 0: none)
     pub ai_script: u64,
 }
 
-const CATEGORY_AMBIENT: c_ulong = 0;
-const CATEGORY_RESOURCE: c_ulong = 1;
-const CATEGORY_BUILDING: c_ulong = 2;
-const CATEGORY_AIRPLANE: c_ulong = 3;
-const CATEGORY_NAVAL: c_ulong = 4;
-const CATEGORY_LAND: c_ulong = 5;
-const CATEGORY_LAND_CITIZEN: c_ulong = 6;
-const CATEGORY_HELICOPTER: c_ulong = 7;
-const CATEGORY_LAND8: c_ulong = 8;
-const CATEGORY_PROJECTILE: c_ulong = 9;
-const CATEGORY_SUBMERGED_NAVAL: c_ulong = 0xa;
-const CATEGORY_BOMB: c_ulong = 0xb;
-const CATEGORY_MISSILE: c_ulong = 0xc;
-const CATEGORY_LAND_PRIEST: c_ulong = 0xd;
-const CATEGORY_NAVAL_PRIEST: c_ulong = 0xe;
-const CATEGORY_LAND15: c_ulong = 0xf;
-const CATEGORY_LAND_TRANSPORT: c_ulong = 0x10;
-const CATEGORY_HELICOPTER_TRANSPORT: c_ulong = 0x11;
-const CATEGORY_NAVAL_TRANSPORT: c_ulong = 0x12;
-const CATEGORY_BUILDING19: c_ulong = 0x13;
-const CATEGORY_TORPEDO: c_ulong = 0x14;
-const CATEGORY_NAVAL_BUILDING: c_ulong = 0x15;
-const CATEGORY_NAVAL_CITIZEN: c_ulong = 0x16;
-const CATEGORY_LAND_MILITARY_HERO: c_ulong = 0x17;
-const CATEGORY_MINING_BUILDING: c_ulong = 0x18;
-const CATEGORY_GATE: c_ulong = 0x19;
-const CATEGORY_HELICOPTER_PRIEST: c_ulong = 0x1a;
-const CATEGORY_SEA_ANIMAL: c_ulong = 0x1b;
-const CATEGORY_AIR_ANIMAL: c_ulong = 0x1c;
-const CATEGORY_FORTRESS: c_ulong = 0x1d;
-const CATEGORY_BUILDING_PRIEST: c_ulong = 0x1e;
-const CATEGORY_SPACESHIP: c_ulong = 0x1f;
-const CATEGORY_SPACE_BUILDING: c_ulong = 0x20;
-const CATEGORY_SPACE_TRANSPORT: c_ulong = 0x21;
-const CATEGORY_PLANET_SPACESHIP: c_ulong = 0x22;
+const CATEGORY_AMBIENT: u32 = 0;
+const CATEGORY_RESOURCE: u32 = 1;
+const CATEGORY_BUILDING: u32 = 2;
+const CATEGORY_AIRPLANE: u32 = 3;
+const CATEGORY_NAVAL: u32 = 4;
+const CATEGORY_LAND: u32 = 5;
+const CATEGORY_LAND_CITIZEN: u32 = 6;
+const CATEGORY_HELICOPTER: u32 = 7;
+const CATEGORY_LAND8: u32 = 8;
+const CATEGORY_PROJECTILE: u32 = 9;
+const CATEGORY_SUBMERGED_NAVAL: u32 = 0xa;
+const CATEGORY_BOMB: u32 = 0xb;
+const CATEGORY_MISSILE: u32 = 0xc;
+const CATEGORY_LAND_PRIEST: u32 = 0xd;
+const CATEGORY_NAVAL_PRIEST: u32 = 0xe;
+const CATEGORY_LAND15: u32 = 0xf;
+const CATEGORY_LAND_TRANSPORT: u32 = 0x10;
+const CATEGORY_HELICOPTER_TRANSPORT: u32 = 0x11;
+const CATEGORY_NAVAL_TRANSPORT: u32 = 0x12;
+const CATEGORY_BUILDING19: u32 = 0x13;
+const CATEGORY_TORPEDO: u32 = 0x14;
+const CATEGORY_NAVAL_BUILDING: u32 = 0x15;
+const CATEGORY_NAVAL_CITIZEN: u32 = 0x16;
+const CATEGORY_LAND_MILITARY_HERO: u32 = 0x17;
+const CATEGORY_MINING_BUILDING: u32 = 0x18;
+const CATEGORY_GATE: u32 = 0x19;
+const CATEGORY_HELICOPTER_PRIEST: u32 = 0x1a;
+const CATEGORY_SEA_ANIMAL: u32 = 0x1b;
+const CATEGORY_AIR_ANIMAL: u32 = 0x1c;
+const CATEGORY_FORTRESS: u32 = 0x1d;
+const CATEGORY_BUILDING_PRIEST: u32 = 0x1e;
+const CATEGORY_SPACESHIP: u32 = 0x1f;
+const CATEGORY_SPACE_BUILDING: u32 = 0x20;
+const CATEGORY_SPACE_TRANSPORT: u32 = 0x21;
+const CATEGORY_PLANET_SPACESHIP: u32 = 0x22;
 
-const UNIT_TYPE_GUARD_TOWER_PALEO: c_ulong = 0x2f;
-const UNIT_TYPE_AMB_STARFISH3: c_ulong = 0x1cc;
-const UNIT_TYPE_GUARD_TOWER_DIGITAL: c_ulong = 0x1d2;
-const UNIT_TYPE_GUARD_TOWER_SPACE: c_ulong = 0x2fd;
-const UNIT_TYPE_SPACE_TURRET: c_ulong = 0x302;
-const UNIT_TYPE_GUARD_TOWER_PALISADES: c_ulong = 0x312;
-const UNIT_TYPE_GUARD_TOWER_BAMBOO: c_ulong = 0x322;
-const UNIT_TYPE_MISSILE_BASE: c_ulong = 0x43;
-const UNIT_TYPE_CP_MISSILE_BASE: c_ulong = 0x2ed;
-const UNIT_TYPE_RES_SHARK: c_ulong = 0x13a;
-const UNIT_TYPE_RES_DOLPHIN: c_ulong = 0x295;
-const UNIT_TYPE_CATALINA: c_ulong = 0x2db;
-const UNIT_TYPE_PATH_POINT: c_ulong = 0xdf;
-const UNIT_TYPE_AIRPORT: c_ulong = 0x42;
-const UNIT_TYPE_PILLBOX: c_ulong = 0x25e;
-const UNIT_TYPE_PROPHET: c_ulong = 0xd8;
+const UNIT_TYPE_GUARD_TOWER_PALEO: u32 = 0x2f;
+const UNIT_TYPE_AMB_STARFISH3: u32 = 0x1cc;
+const UNIT_TYPE_GUARD_TOWER_DIGITAL: u32 = 0x1d2;
+const UNIT_TYPE_GUARD_TOWER_SPACE: u32 = 0x2fd;
+const UNIT_TYPE_SPACE_TURRET: u32 = 0x302;
+const UNIT_TYPE_GUARD_TOWER_PALISADES: u32 = 0x312;
+const UNIT_TYPE_GUARD_TOWER_BAMBOO: u32 = 0x322;
+const UNIT_TYPE_MISSILE_BASE: u32 = 0x43;
+const UNIT_TYPE_CP_MISSILE_BASE: u32 = 0x2ed;
+const UNIT_TYPE_RES_SHARK: u32 = 0x13a;
+const UNIT_TYPE_RES_DOLPHIN: u32 = 0x295;
+const UNIT_TYPE_CATALINA: u32 = 0x2db;
+const UNIT_TYPE_PATH_POINT: u32 = 0xdf;
+const UNIT_TYPE_AIRPORT: u32 = 0x42;
+const UNIT_TYPE_PILLBOX: u32 = 0x25e;
+const UNIT_TYPE_PROPHET: u32 = 0xd8;
 
 const MOVEMENT_AIR: u8 = 1;
 const MOVEMENT_LAND: u8 = 2;
 const MOVEMENT_SEA: u8 = 4;
 const MOVEMENT_SPACE: u8 = 8;
 
-const RESOURCE_WOOD: c_long = 3;
+const RESOURCE_WOOD: i32 = 3;
 
 const TERRAIN_DEEP_WATER: usize = 1;
 const TERRAIN_SNOW: usize = 5;
@@ -102,29 +100,29 @@ const TERRAIN_CLIFF: usize = 9;
 const TERRAIN_SHALLOW_WATER: usize = 10;
 const TERRAIN_SPACE: usize = 12;
 
-const UNIT_KIND_CITIZEN: c_long = 1;
-const UNIT_KIND_MILITARY: c_long = 2;
-const UNIT_KIND_PRIEST: c_long = 4;
-const UNIT_KIND_RESOURCE: c_long = 8;
-const UNIT_KIND_BUILDING: c_long = 0x10;
-const UNIT_KIND_BUILDING_PRIEST: c_long = 0x14;
-const UNIT_KIND_PATH_POINT: c_long = 0x20;
-const UNIT_KIND_NAVAL_CITIZEN: c_long = 0x40;
-const UNIT_KIND_HELICOPTER_TRANSPORT: c_long = 0x80;
-const UNIT_KIND_LAND_TRANSPORT: c_long = 0x100;
-const UNIT_KIND_NAVAL_TRANSPORT: c_long = 0x200;
-const UNIT_KIND_CAN_ENTER_AIR_TRANSPORTS: c_long = 0x400;
-const UNIT_KIND_CAN_ENTER_LAND_TRANSPORTS: c_long = 0x800;
-const UNIT_KIND_CAN_ENTER_SEA_TRANSPORTS: c_long = 0x1000;
-const UNIT_KIND_CAN_ENTER_FORTRESSES: c_long = 0x2000;
-const UNIT_KIND_FORTRESS: c_long = 0x4000;
-const UNIT_KIND_LONG_RANGE_MILITARY: c_long = 0x8002;
-const UNIT_KIND_SPACE_TRANSPORT: c_long = 0x10000;
-const UNIT_KIND_CAN_ENTER_SPACE_TRANSPORTS: c_long = 0x20000;
+const UNIT_KIND_CITIZEN: i32 = 1;
+const UNIT_KIND_MILITARY: i32 = 2;
+const UNIT_KIND_PRIEST: i32 = 4;
+const UNIT_KIND_RESOURCE: i32 = 8;
+const UNIT_KIND_BUILDING: i32 = 0x10;
+const UNIT_KIND_BUILDING_PRIEST: i32 = 0x14;
+const UNIT_KIND_PATH_POINT: i32 = 0x20;
+const UNIT_KIND_NAVAL_CITIZEN: i32 = 0x40;
+const UNIT_KIND_HELICOPTER_TRANSPORT: i32 = 0x80;
+const UNIT_KIND_LAND_TRANSPORT: i32 = 0x100;
+const UNIT_KIND_NAVAL_TRANSPORT: i32 = 0x200;
+const UNIT_KIND_CAN_ENTER_AIR_TRANSPORTS: i32 = 0x400;
+const UNIT_KIND_CAN_ENTER_LAND_TRANSPORTS: i32 = 0x800;
+const UNIT_KIND_CAN_ENTER_SEA_TRANSPORTS: i32 = 0x1000;
+const UNIT_KIND_CAN_ENTER_FORTRESSES: i32 = 0x2000;
+const UNIT_KIND_FORTRESS: i32 = 0x4000;
+const UNIT_KIND_LONG_RANGE_MILITARY: i32 = 0x8002;
+const UNIT_KIND_SPACE_TRANSPORT: i32 = 0x10000;
+const UNIT_KIND_CAN_ENTER_SPACE_TRANSPORTS: i32 = 0x20000;
 
 /// the command that makes a class change behaviour, and the patrol command
-const COMMAND_BEHAVIOR: c_ulong = 0x1d;
-const COMMAND_PATROL: c_ulong = 0x12;
+const COMMAND_BEHAVIOR: u32 = 0x1d;
+const COMMAND_PATROL: u32 = 0x12;
 /// `kActionGetNextPatrolPoint`
 const ACTION_GET_NEXT_PATROL_POINT: i32 = 8020;
 
@@ -146,8 +144,8 @@ fn raw_i32(b: [u8; 4]) -> i32 {
 
 /// The C++ `(long)` of a float: truncation toward zero (in range; the original's out-of-range conversion is UB).
 #[allow(clippy::cast_possible_truncation)]
-fn trunc(f: f32) -> c_long {
-    f as c_long
+fn trunc(f: f32) -> i32 {
+    f as i32
 }
 
 /// The constructor's plain stores from `row` (0x22f317), in the original's order where one store reads another.
@@ -157,13 +155,13 @@ fn trunc(f: f32) -> c_long {
 pub fn fill(row: &EEUnitClassRecord, input: &EeUnitsUnitClassFillIn) -> EeUnitsUnitClassFields {
     let mut f = EeUnitsUnitClassFields {
         mIsComplex: input.is_complex,
-        mCategory: row.category as c_ulong,
-        mUnitType: row.unit_type as c_ulong,
-        mResourceType: row.resource_type as c_long,
-        mFamily: row.family as c_ulong,
-        mL208: raw_i32(row.unused_unit_group) as c_long,
-        mL294: raw_i32(row.unused_selection_value) as c_long,
-        mTechnology: row.technology as c_long,
+        mCategory: row.category as u32,
+        mUnitType: row.unit_type as u32,
+        mResourceType: row.resource_type,
+        mFamily: row.family as u32,
+        mL208: raw_i32(row.unused_unit_group),
+        mL294: raw_i32(row.unused_selection_value),
+        mTechnology: row.technology,
         mMinRange: row.min_range,
         mRange: row.range,
         mLineOfSight: row.line_of_sight,
@@ -195,32 +193,25 @@ pub fn fill(row: &EEUnitClassRecord, input: &EeUnitsUnitClassFillIn) -> EeUnitsU
     f.mReloadTime = trunc(row.reload_time * 1000.0);
     f.mFacingOffset = row.facing_offset;
     f.mFiringArc = if row.firing_arc == 0.0 { DEFAULT_FIRING_ARC } else { row.firing_arc };
-    f.mWeapon = row.weapon as c_long;
-    f.mAttack = row.attack as c_long;
-    f.mArmor = [
-        row.shock_armor as c_long,
-        row.arrow_armor as c_long,
-        row.pierce_armor as c_long,
-        row.gun_armor as c_long,
-        row.laser_armor as c_long,
-        row.missile_armor as c_long,
-    ];
+    f.mWeapon = row.weapon;
+    f.mAttack = row.attack;
+    f.mArmor = [row.shock_armor, row.arrow_armor, row.pierce_armor, row.gun_armor, row.laser_armor, row.missile_armor];
     // an int32 product (the original's `int` multiply), then widened
-    f.mFlightTime = row.flight_time.wrapping_mul(1000) as c_long;
-    f.mLeadership = row.leadership as c_long;
-    f.mMaxObjectCarry = row.max_object_carry as c_long;
+    f.mFlightTime = row.flight_time.wrapping_mul(1000);
+    f.mLeadership = row.leadership;
+    f.mMaxObjectCarry = row.max_object_carry;
     f.mRottingTime = trunc(row.rotting_time * 1000.0);
     f.mBuildTimeScale = 1.0;
     f.mCostScale = 1.0;
     f.mAreaEffectScale = 1.0;
-    f.mAmmoType = row.ammo_type as c_long;
-    f.mRepairRate = row.repair_rate as c_long;
-    f.mHitPoints = row.hit_points as c_long;
+    f.mAmmoType = row.ammo_type;
+    f.mRepairRate = row.repair_rate;
+    f.mHitPoints = row.hit_points;
     f.mCombatReaction = 0;
     f.mIsPlayerPlaceable = flag(row.is_player_placeable);
     f.mIsVital = flag(row.is_vital);
-    f.mTileSize = row.tile_size as c_long;
-    f.mWaterKind = row.water_kind as c_long;
+    f.mTileSize = row.tile_size;
+    f.mWaterKind = row.water_kind;
     f.mLoadRange = row.load_range;
     f.mUnloadRange = row.unload_range;
     f.mCanCrossForest = flag(row.can_cross_forest);
@@ -252,8 +243,8 @@ pub fn fill(row: &EEUnitClassRecord, input: &EeUnitsUnitClassFillIn) -> EeUnitsU
     f.mCanFly = flag(row.can_fly);
     f.mB2FA = flag(row.unused_flag_6[0]);
     f.mBuildsOnElevation = flag(row.builds_on_elevation);
-    f.mTransportCapacity = row.transport_capacity as c_long;
-    f.mWeight = row.transport_size as c_long;
+    f.mTransportCapacity = row.transport_capacity;
+    f.mWeight = row.transport_size;
     f.mPitchesWithTerrain = flag(row.pitches_with_terrain);
     f.mRollsWithTerrain = flag(row.rolls_with_terrain);
     f.mUpgradesAreaEffect = flag(row.can_upgrade_area_effect);
@@ -271,10 +262,10 @@ pub fn fill(row: &EEUnitClassRecord, input: &EeUnitsUnitClassFillIn) -> EeUnitsU
     }
     f.mMaxRoll = row.max_roll;
     f.mCruiseAltitude = row.cruise_altitude;
-    f.mTargetSearchInterval = row.target_search_interval as c_long;
-    f.mNameStringID = row.name_string_id as c_long;
-    f.mHealingPoints = row.healing_points as c_long;
-    f.mRegeneration = row.regeneration as c_long;
+    f.mTargetSearchInterval = row.target_search_interval;
+    f.mNameStringID = row.name_string_id;
+    f.mHealingPoints = row.healing_points;
+    f.mRegeneration = row.regeneration;
     f.mCanEnterAirTransports = flag(row.can_enter_air_transports);
     f.mCanEnterLandTransports = flag(row.can_enter_land_transports);
     f.mCanEnterSeaTransports = flag(row.can_enter_sea_transports);
@@ -286,19 +277,19 @@ pub fn fill(row: &EEUnitClassRecord, input: &EeUnitsUnitClassFillIn) -> EeUnitsU
     f.mOuterCollisionSphere = row.outer_collision_sphere;
     f.mInnerCollisionSphere = row.inner_collision_sphere;
     f.mIsCollidable = flag(row.is_collidable);
-    f.mAmmunition = row.ammunition as c_long;
+    f.mAmmunition = row.ammunition;
     f.mUsesAmmunition = flag(row.uses_ammunition);
     f.mIsAffectedByGravity = flag(row.is_affected_by_gravity);
     f.mShootsHigh = flag(row.shoots_high);
-    f.mL284 = raw_i32(row.unused_reference) as c_long;
-    f.mL180 = raw_i32(row.unused_value) as c_long;
+    f.mL284 = raw_i32(row.unused_reference);
+    f.mL180 = raw_i32(row.unused_value);
     f.mMissileDelayTime = trunc(row.missile_delay_time * 1000.0);
     f.mLaunchPitch = row.launch_pitch * DEGREES_TO_RADIANS;
     f.mCanSetRallyPoint = flag(row.can_set_rally_point);
-    f.mAIKind = row.ai_kind as c_ulong;
-    f.mCounterKind1 = row.counter_kind_1 as c_ulong;
-    f.mCounterKind2 = row.counter_kind_2 as c_ulong;
-    f.mCounterKind3 = row.counter_kind_3 as c_ulong;
+    f.mAIKind = row.ai_kind as u32;
+    f.mCounterKind1 = row.counter_kind_1 as u32;
+    f.mCounterKind2 = row.counter_kind_2 as u32;
+    f.mCounterKind3 = row.counter_kind_3 as u32;
     f.mB305 = flag(row.unused_ground_flag[0]);
     f.mIsGaiaPlaceable = flag(row.is_gaia_placeable);
     f.mConvertsBuildings = false;
@@ -311,25 +302,25 @@ pub fn fill(row: &EEUnitClassRecord, input: &EeUnitsUnitClassFillIn) -> EeUnitsU
     f.mBobHeight = row.bob_height;
     f.mBobPitch = row.bob_pitch * DEGREES_TO_RADIANS;
     f.mIsCloakable = flag(row.is_cloakable);
-    f.mCloakRadius = row.cloak_radius as c_long;
+    f.mCloakRadius = row.cloak_radius;
     f.mIsExpansionUnit = flag(row.is_expansion_unit);
     f.mCanEnterCarriers = flag(row.can_enter_carriers);
     f.mCanEnterAirports = flag(row.can_enter_airports);
     f.mCanEnterNavyYards = f.mUnitType == UNIT_TYPE_CATALINA;
-    f.mMiniMapColor = row.mini_map_color as c_long;
-    f.mAirTrafficType = row.air_traffic_type as c_long;
+    f.mMiniMapColor = row.mini_map_color;
+    f.mAirTrafficType = row.air_traffic_type;
     f.mIsDeletable = flag(row.is_deletable);
-    f.mWonderBonus = row.wonder_bonus as c_long;
-    f.mWonderUnitSet = row.wonder_unit_set as c_long;
+    f.mWonderBonus = row.wonder_bonus;
+    f.mWonderUnitSet = row.wonder_unit_set;
     f.mIsInactive = flag(row.is_inactive);
     f.mIsDefenseUnit = flag(row.is_defense_unit);
     f.mIsAttackUnit = flag(row.is_attack_unit);
-    f.mPowerRegeneration = row.power_regeneration as c_long;
-    f.mPower = row.power as c_long;
+    f.mPowerRegeneration = row.power_regeneration;
+    f.mPower = row.power;
     f.mHealThreshold = row.heal_threshold;
     f.mHealRange = row.heal_range;
     f.mHealDelay = row.heal_delay;
-    f.mMinConversionTime = row.min_conversion_time as c_long;
+    f.mMinConversionTime = row.min_conversion_time;
     f.mSkipsLineOfFireCheck = false;
     f.mHasSpecialAttack = flag(row.has_special_attack);
     let ty = f.mUnitType;
@@ -345,41 +336,41 @@ pub fn fill(row: &EEUnitClassRecord, input: &EeUnitsUnitClassFillIn) -> EeUnitsU
         f.mIsCollidable = false;
     }
     f.mAnimalID = if input.has_animal { input.animal_id } else { 1000 };
-    f.mInfluence = row.influence as c_long;
+    f.mInfluence = row.influence;
     if f.mInfluence == 0 && row.attack > 0 {
         f.mInfluence = 1;
     }
     f.mCanGarrison = flag(row.can_garrison);
-    f.mGarrisonCapacity = row.garrison_capacity as c_long;
-    f.mInitialGarrisonCount = row.initial_garrison_count as c_long;
-    f.mGarrisonTechnology = row.garrison_technology as c_long;
+    f.mGarrisonCapacity = row.garrison_capacity;
+    f.mInitialGarrisonCount = row.initial_garrison_count;
+    f.mGarrisonTechnology = row.garrison_technology;
     f.mGarrisonBonus = row.garrison_bonus;
-    f.mEpoch = if input.has_tech_node { input.tech_epoch } else { row.epoch as c_long };
+    f.mEpoch = if input.has_tech_node { input.tech_epoch } else { row.epoch };
     f.mHasCalamityPowers = input.has_calamity_powers;
     let cat = f.mCategory;
     f.mIsProjectile =
         cat == CATEGORY_PROJECTILE || cat == CATEGORY_BOMB || cat == CATEGORY_MISSILE || cat == CATEGORY_TORPEDO;
     f.mAreaEffectTemplates = [
-        row.area_effect_template_0 as c_long,
-        row.area_effect_template_1 as c_long,
-        row.area_effect_template_2 as c_long,
-        row.area_effect_template_3 as c_long,
+        row.area_effect_template_0,
+        row.area_effect_template_1,
+        row.area_effect_template_2,
+        row.area_effect_template_3,
     ];
-    f.mOverlapUnitSet = row.overlap_unit_set as c_long;
+    f.mOverlapUnitSet = row.overlap_unit_set;
     f.mKindFlags = kind_flags(&f);
     f.mFriendlyDamageFactor = row.friendly_damage_factor;
     f.mB2D1 = true;
     f.mBlocksTile = flag(row.blocks_tile);
     f.mCommands = [
-        row.command_0 as c_ulong,
-        row.command_1 as c_ulong,
-        row.command_2 as c_ulong,
-        row.command_3 as c_ulong,
-        row.command_4 as c_ulong,
-        row.command_5 as c_ulong,
-        row.command_6 as c_ulong,
-        row.command_7 as c_ulong,
-        row.command_8 as c_ulong,
+        row.command_0 as u32,
+        row.command_1 as u32,
+        row.command_2 as u32,
+        row.command_3 as u32,
+        row.command_4 as u32,
+        row.command_5 as u32,
+        row.command_6 as u32,
+        row.command_7 as u32,
+        row.command_8 as u32,
     ];
     // the first eight commands only, as the original's loops
     f.mCanChangeBehavior = f.mCommands[..8].contains(&COMMAND_BEHAVIOR);
@@ -391,7 +382,7 @@ pub fn fill(row: &EEUnitClassRecord, input: &EeUnitsUnitClassFillIn) -> EeUnitsU
 }
 
 /// The movement domains by category (towers and the missile bases are land buildings).
-fn domains(cat: c_ulong, ty: c_ulong, is_tower: bool) -> u8 {
+fn domains(cat: u32, ty: u32, is_tower: bool) -> u8 {
     let mut d = 0;
     if matches!(
         cat,
@@ -437,7 +428,7 @@ fn domains(cat: c_ulong, ty: c_ulong, is_tower: bool) -> u8 {
 }
 
 /// The kind flags: the category's kind, then the transports the class may enter.
-fn kind_flags(f: &EeUnitsUnitClassFields) -> c_long {
+fn kind_flags(f: &EeUnitsUnitClassFields) -> i32 {
     let ty = f.mUnitType;
     let mut k = match f.mCategory {
         CATEGORY_AMBIENT => {
@@ -516,23 +507,6 @@ fn kind_flags(f: &EeUnitsUnitClassFields) -> c_long {
         k |= UNIT_KIND_CAN_ENTER_SPACE_TRANSPORTS;
     }
     k
-}
-
-/// `EEUnitClass::EEUnitClass`'s plain stores: `out` (the class's record base) set from the db row `row`
-/// (an `EEUnitClassRecord`, ee_data tables.rs `DbUnitClass`, the layout ee_data's generated record asserts).
-///
-/// # Safety
-/// `out` is a writable `EeUnitsUnitClassFields`; `row` a readable `EEUnitClassRecord`; `input` readable.
-pub unsafe fn ee_units_unit_class_fill(
-    out: *mut EeUnitsUnitClassFields,
-    row: *const std::ffi::c_void,
-    input: *const EeUnitsUnitClassFillIn,
-) {
-    // SAFETY: the caller's contract; the row's bytes are any values of its fields' types (ints, floats, bytes)
-    let (row, input) = unsafe { (&*row.cast::<EEUnitClassRecord>(), &*input) };
-    let value = fill(row, input);
-    // SAFETY: the caller's contract (a write, never a read of the old, possibly unset, bytes)
-    unsafe { out.write(value) };
 }
 
 #[cfg(test)]

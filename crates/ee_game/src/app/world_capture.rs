@@ -10,7 +10,7 @@
 //! - CHLS: a cheat line's bytes.
 #![allow(clippy::unnecessary_cast)] // c_long is 32 bits on Windows, 64 on LP64
 
-use std::os::raw::{c_char, c_long, c_ulong};
+use std::os::raw::c_char;
 
 use ee_base::math::types::GeTransformation;
 use ee_sim::app::capture;
@@ -19,7 +19,7 @@ use crate::app::map_capture::{tag, Payload};
 use crate::app::minimap::{EeAppMiniMap, EeAppMiniMapDot, EeAppMiniMapUnitDot};
 
 /// MAPK: `EEMap::GetChecksum`'s cursor before, its result and the cursor after.
-pub fn ee_app_capture_map_checksum(before: c_ulong, result: c_long, after: c_ulong) {
+pub fn ee_app_capture_map_checksum(before: u32, result: i32, after: u32) {
     if !capture::ee_app_capture_active() {
         return;
     }
@@ -50,12 +50,12 @@ pub unsafe fn ee_app_capture_slope(kind: u32, location: *const GeTransformation,
 /// # Safety
 /// `bits` holds the rows the rectangle reads.
 pub unsafe fn ee_app_capture_minimap_pixels(
-    left: c_long,
-    right: c_long,
-    bottom: c_long,
-    top: c_long,
+    left: i32,
+    right: i32,
+    bottom: i32,
+    top: i32,
     bits: *const u16,
-    pitch: c_ulong,
+    pitch: u32,
 ) {
     if !capture::ee_app_capture_active() {
         return;
@@ -103,7 +103,7 @@ fn snapshot_cell(
 ///
 /// # Safety
 /// `map` is a live mini map or null; `pixels` covers 64 rows of `pitch` or is null.
-pub unsafe fn ee_app_capture_minimap_snapshot(map: *const EeAppMiniMap, pixels: *const u16, pitch: c_long) {
+pub unsafe fn ee_app_capture_minimap_snapshot(map: *const EeAppMiniMap, pixels: *const u16, pitch: i32) {
     if !capture::ee_app_capture_active() || map.is_null() {
         return;
     }

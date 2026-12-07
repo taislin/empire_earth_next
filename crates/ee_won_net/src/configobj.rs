@@ -8,7 +8,6 @@
 
 /// What an upper-cased token is in a group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(C)]
 pub enum EeWonCfgToken {
     /// `}`: the group's end.
     Close,
@@ -31,7 +30,6 @@ pub fn token_kind(token: &[u8]) -> EeWonCfgToken {
 
 /// `ReadGroupStart`'s next step after a token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(C)]
 pub enum EeWonCfgStart {
     /// The token is the group's name (read through a StringParser); read the next token.
     Name,
@@ -64,7 +62,6 @@ pub fn group_start_step(state: &mut i32, token: &[u8]) -> EeWonCfgStart {
 
 /// `HandleInstruction`'s and `HandleValueInstruction`'s instructions (upper-cased tokens).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(C)]
 pub enum EeWonCfgInstruction {
     /// A registered child group, or unknown.
     Other,
@@ -121,7 +118,6 @@ pub fn is_else(token: &[u8]) -> bool {
 
 /// The `, optional` suffix of `INCLUDEGROUP` / `INCLUDEFILE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(C)]
 pub enum EeWonCfgOptional {
     /// No suffix, or a bad one (see the warnings): required.
     Required,

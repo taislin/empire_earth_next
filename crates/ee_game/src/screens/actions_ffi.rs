@@ -2,7 +2,7 @@
 //! `ProcessActions`, `Undo`, `Redo` and the queues' clears call these; the host is `ee_screenscpp_action`
 //! (`User Interface Thread/EEUserInterface.cpp`).
 
-use core::ffi::{c_long, c_void};
+use core::ffi::c_void;
 
 use crate::screens::actions::{Action, ActionHead, ActionHost, Actions, Queue, RustAction};
 
@@ -82,23 +82,23 @@ pub fn ee_screens_actions_post(action: *mut c_void) {
 }
 
 /// `EEUserInterface::ProcessActions`: runs the queued actions under the UI copy lock and the world's write lock.
-pub extern "C" fn ee_screens_actions_process() {
+pub fn ee_screens_actions_process() {
     ACTIONS.process(&mut Host);
 }
 
 /// `EEUserInterface::Undo`: 0, or 7 when there is nothing to undo.
-pub extern "C" fn ee_screens_actions_undo() -> c_long {
-    ACTIONS.undo(&mut Host) as c_long
+pub fn ee_screens_actions_undo() -> i32 {
+    ACTIONS.undo(&mut Host)
 }
 
 /// `EEUserInterface::Redo`: 0, or 7 when there is nothing to redo.
-pub extern "C" fn ee_screens_actions_redo() -> c_long {
-    ACTIONS.redo(&mut Host) as c_long
+pub fn ee_screens_actions_redo() -> i32 {
+    ACTIONS.redo(&mut Host)
 }
 
 /// `EEUserInterface::ClearQueue`: releases every action of a queue (0 the action queue, 1 the undo list, 2 the redo
 /// list).
-pub extern "C" fn ee_screens_actions_clear(queue: u32) {
+pub fn ee_screens_actions_clear(queue: u32) {
     let queue = match queue {
         0 => Queue::Actions,
         1 => Queue::Undo,

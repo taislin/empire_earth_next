@@ -90,7 +90,6 @@ pub fn release_box(start: Ge2DPoint, end: Ge2DPoint) -> GeRectangle {
 
 /// The box's lines (`DrawPolygons`): four shadow lines a pixel down and right, then four white ones, each a start
 /// and an end.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxSelectLines {
     pub points: [[Ge2DPoint; 2]; 8],

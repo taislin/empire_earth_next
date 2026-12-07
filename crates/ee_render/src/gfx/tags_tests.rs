@@ -11,7 +11,7 @@ struct FakeModel {
     internal: Vec<GeTransformation>,
     parent: usize,
     subs: Vec<usize>,
-    frames: c_ulong,
+    frames: u32,
     top_z: f32,
     materials: Vec<Vec<u8>>,
 }
@@ -42,7 +42,7 @@ impl TagModels for Fakes {
     fn sub_models(&self, m: usize) -> Vec<usize> {
         self.models[&m].subs.clone()
     }
-    fn frame_count(&self, m: usize) -> c_ulong {
+    fn frame_count(&self, m: usize) -> u32 {
         self.models[&m].frames
     }
     fn bounding_box(&self, m: usize) -> GeBoundingBox {
@@ -115,7 +115,7 @@ fn world() -> Fakes {
     f
 }
 
-fn kind_of(name: &[u8]) -> c_long {
+fn kind_of(name: &[u8]) -> i32 {
     ee_data::tables::tag_point_kinds(name)[0]
 }
 
@@ -127,15 +127,15 @@ fn the_scan_files_each_point_under_its_root_and_kind() {
     tags.collect(&f, 0, 0x100, &GeTransformation::IDENTITY, 0x100, 1, &mut out);
     // both models' weapon mounts in part 0's list, in scan order (the root's first)
     let w = tags.weapon(0).expect("the weapon list");
-    assert_eq!(w.len, 2);
+    assert_eq!(w.len(), 2);
     assert_eq!((w.point(0).mModel as usize, w.point(0).mIndex), (0x100, 0));
     assert_eq!((w.point(1).mModel as usize, w.point(1).mIndex), (0x200, 1));
     // every kind's list is under the root model, also the sub-model's points
     let fire = kind_of(b"2dfire");
-    assert_eq!(tags.find(0x100, fire).expect("fire").len, 1);
+    assert_eq!(tags.find(0x100, fire).expect("fire").len(), 1);
     assert!(tags.find(0x200, fire).is_none());
     // a weapon mount is also of the weapon_mount kinds, the sub-model's under the root
-    assert_eq!(tags.find(0x100, kind_of(b"weapon_mount")).expect("mounts").len, 2);
+    assert_eq!(tags.find(0x100, kind_of(b"weapon_mount")).expect("mounts").len(), 2);
     // the attack point and its top at frame 1; the status bar of the sub-model under its transformation
     assert_eq!(out.default_point, p(0.0, 0.0, 2.0));
     assert_eq!(out.top, p(0.0, 0.0, 4.0));
@@ -143,9 +143,9 @@ fn the_scan_files_each_point_under_its_root_and_kind() {
     assert_eq!(tags.pick(0), Some(&p(0.0, 0.0, 2.0)));
     assert_eq!(tags.pick(7), Some(&p(0.0, 0.0, 2.0)));
     // one reference per point
-    let mut points = tags.weapon(0).map_or(0, |l| l.len);
+    let mut points = tags.weapon(0).map_or(0, |l| l.len());
     for lists in tags.kinds.values() {
-        points += lists.values().map(|l| l.len).sum::<usize>();
+        points += lists.values().map(|l| l.len()).sum::<usize>();
     }
     assert_eq!(f.refs.borrow().values().sum::<i32>(), points as i32);
 }
@@ -175,7 +175,7 @@ fn later_parts_skip_the_kinds_of_part_0s_model_but_keep_their_mounts() {
     let mut out = ScanPoints::default();
     tags.collect(&f, 3, 0x100, &GeTransformation::IDENTITY, 0x100, 1, &mut out);
     assert!(tags.kinds.values().all(|l| l.is_empty()));
-    assert_eq!(tags.weapon(3).expect("part 3's mounts").len, 2);
+    assert_eq!(tags.weapon(3).expect("part 3's mounts").len(), 2);
     assert!(tags.weapon(0).is_none());
 }
 
@@ -238,19 +238,16 @@ fn the_release_dereferences_the_part_lists_then_the_kinds_in_key_order() {
 }
 
 #[test]
-fn the_list_is_the_c_vector_layout() {
+fn the_list_tracks_points_and_releases_on_clear() {
     let f = world();
-    let mut list = EeGfxTagList::new();
+    let mut list = EeGfxTagList::default();
     for i in 0..5 {
         list.add(&f, 0x100, i);
     }
-    assert_eq!(list.len, 5);
-    assert!(list.cap >= 5);
-    // SAFETY: the list's own points
-    let third = unsafe { &**list.points.add(2) };
-    assert_eq!(third.mIndex, 2);
+    assert_eq!(list.len(), 5);
+    assert_eq!(list.point(2).mIndex, 2);
     list.clear(&f);
-    assert_eq!(list.len, 0);
+    assert_eq!(list.len(), 0);
     assert_eq!(f.refs.borrow()[&0x100], 0);
 }
 
@@ -259,7 +256,6 @@ fn no_store_answers_none() {
     // SAFETY: NULL stores
     unsafe {
         assert!(ee_gfx_tags_find(std::ptr::null(), 0x100 as *const c_void, 0).is_null());
-        assert!(ee_gfx_tags_pick(std::ptr::null(), 0).is_null());
         ee_gfx_tags_free(std::ptr::null_mut());
     }
 }

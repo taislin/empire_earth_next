@@ -9,9 +9,10 @@
 //! `won_lanobj_test`) in place of the host; `won_lanmodel_test` checks these answers against the C++ cases they
 //! replace over the model's objects.
 
-use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::ptr::null_mut;
+
+use ee_won_gui::handles::{StateCell, SyncCell};
 
 use crate::lanlogic;
 use crate::lobbyhost::{EeWonLobbyOp as Op, EeWonLobbyResult, Host};
@@ -26,18 +27,27 @@ const DIALOG_OK: isize = 0x186a1;
 pub(crate) struct LanOwned {
     lan_games: isize,
     direct_games: isize,
-    pending: RefCell<Vec<isize>>,
-    listen: Cell<isize>,
-    server: Cell<isize>,
-    network_timer: Cell<isize>,
-    discovery: Cell<isize>,
-    discovery_timer: Cell<isize>,
-    discovery_address: RefCell<EeWonIpAddr>,
+    pending: StateCell<Vec<isize>>,
+    listen: SyncCell<isize>,
+    server: SyncCell<isize>,
+    network_timer: SyncCell<isize>,
+    discovery: SyncCell<isize>,
+    discovery_timer: SyncCell<isize>,
+    discovery_address: StateCell<EeWonIpAddr>,
     clients: isize,
-    my_client: Cell<isize>,
-    join_password: RefCell<Vec<u16>>,
+    my_client: SyncCell<isize>,
+    join_password: StateCell<Vec<u16>>,
     /// the last discovery packet's sender (`LanRecvFrom`'s; the original's reference into the op)
-    recv_from: RefCell<EeWonIpAddr>,
+    recv_from: StateCell<EeWonIpAddr>,
+}
+
+fn assign_model(slot: &SyncCell<isize>, p: isize) {
+    let old = slot.get();
+    if old != p {
+        modelobj::release(old);
+        modelobj::hold(p);
+        slot.set(p);
+    }
 }
 
 fn b(v: bool) -> isize {
@@ -61,28 +71,28 @@ impl LanOwned {
         LanOwned {
             lan_games,
             direct_games,
-            pending: RefCell::new(Vec::new()),
-            listen: Cell::new(0),
-            server: Cell::new(0),
-            network_timer: Cell::new(0),
-            discovery: Cell::new(0),
-            discovery_timer: Cell::new(0),
-            discovery_address: RefCell::new(EeWonIpAddr::default()),
+            pending: StateCell::new(Vec::new()),
+            listen: SyncCell::new(0),
+            server: SyncCell::new(0),
+            network_timer: SyncCell::new(0),
+            discovery: SyncCell::new(0),
+            discovery_timer: SyncCell::new(0),
+            discovery_address: StateCell::new(EeWonIpAddr::default()),
             clients,
-            my_client: Cell::new(0),
-            join_password: RefCell::new(Vec::new()),
-            recv_from: RefCell::new(EeWonIpAddr::default()),
+            my_client: SyncCell::new(0),
+            join_password: StateCell::new(Vec::new()),
+            recv_from: StateCell::new(EeWonIpAddr::default()),
         }
     }
 
     /// The members' references given back in reverse member order (the shell's destructor's).
     pub(crate) fn free(&self, h: &Host) {
-        modelobj::assign(&self.my_client, 0);
+        assign_model(&self.my_client, 0);
         modelobj::release(self.clients);
         for slot in [&self.discovery_timer, &self.discovery, &self.network_timer, &self.server, &self.listen] {
             set(h, slot, 0);
         }
-        for s in self.pending.take() {
+        for s in std::mem::take(&mut *self.pending.borrow_mut()) {
             release(h, s);
         }
         modelobj::release(self.direct_games);
@@ -106,13 +116,13 @@ impl LanOwned {
 
     /// `SmartPtr` slot assignment of a host op's held object: the slot's old one released, the new reference
     /// moved in.
-    fn put(&self, h: &Host, slot: &Cell<isize>, held: isize) {
+    fn put(&self, h: &Host, slot: &SyncCell<isize>, held: isize) {
         let old = slot.replace(held);
         release(h, old);
     }
 
     /// `StartNetworkTimer` / `StartDiscoveryTimer`: the timer made with its completion when there is none, run.
-    fn start_timer(&self, h: &Host, slot: &Cell<isize>, which: isize, ms: isize) {
+    fn start_timer(&self, h: &Host, slot: &SyncCell<isize>, which: isize, ms: isize) {
         if slot.get() == 0 {
             let t = h.int(Op::LanNewTimer, which);
             self.put(h, slot, t);
@@ -235,8 +245,8 @@ impl LanOwned {
         for s in pending {
             h.op(Op::LanSocketClose, s as *mut c_void, null_mut(), -1, 0);
         }
-        modelobj::assign(&self.my_client, 0);
-        for s in self.pending.take() {
+        assign_model(&self.my_client, 0);
+        for s in std::mem::take(&mut *self.pending.borrow_mut()) {
             release(h, s);
         }
         modelobj::call(self.clients, MC::ListClear, 0, 0, 0);
@@ -285,7 +295,7 @@ impl LanOwned {
         Some(match op {
             Op::LanMyClient => self.my_client.get(),
             Op::LanSetMyClient => {
-                modelobj::assign(&self.my_client, ai);
+                assign_model(&self.my_client, ai);
                 0
             }
             Op::LanListenSocket => self.listen.get(),
@@ -293,7 +303,7 @@ impl LanOwned {
             Op::LanNetworkTimer => self.network_timer.get(),
             Op::LanDiscoveryTimer => self.discovery_timer.get(),
             Op::LanDiscoverySocket => self.discovery.get(),
-            Op::LanDiscoveryAddress => self.discovery_address.as_ptr() as isize,
+            Op::LanDiscoveryAddress => std::ptr::from_ref(&*self.discovery_address.borrow()) as isize,
             Op::LanCloseSockets => {
                 self.close_sockets(h);
                 0
@@ -365,7 +375,7 @@ impl LanOwned {
                 let name = take(h, Op::LanNameTake, 0);
                 let units = name.len() / 2;
                 let client = h.op(Op::LanNewClient, null_mut(), null_mut(), name.as_ptr() as isize, units as isize);
-                modelobj::assign(&self.my_client, client);
+                assign_model(&self.my_client, client);
                 release_client(h, client);
                 let me = self.my_client.get();
                 modelobj::set(me, MF::ClientId, c as u16 as isize);
@@ -415,12 +425,19 @@ impl LanOwned {
             }
             Op::LanRecvFrom => {
                 *self.recv_from.borrow_mut() = self.recv_address(h, a);
-                self.recv_from.as_ptr() as isize
+                std::ptr::from_ref(&*self.recv_from.borrow()) as isize
             }
             Op::LanOpenDiscovery => {
                 let mut status: isize = 0;
-                let addr = self.discovery_address.as_ptr() as *mut c_void;
-                let s = h.op(Op::LanNewDiscovery, addr, &mut status as *mut isize as *mut c_void, 0, 0);
+                let mut addr = self.discovery_address.borrow().clone();
+                let s = h.op(
+                    Op::LanNewDiscovery,
+                    std::ptr::from_mut(&mut addr).cast(),
+                    std::ptr::from_mut(&mut status).cast(),
+                    0,
+                    0,
+                );
+                *self.discovery_address.borrow_mut() = addr;
                 self.put(h, &self.discovery, s);
                 status
             }
@@ -495,7 +512,7 @@ fn release(h: &Host, p: isize) {
     }
 }
 /// A `SmartPtr` slot of a host object set (`p` gets a reference; the old one released).
-fn set(h: &Host, slot: &Cell<isize>, p: isize) {
+fn set(h: &Host, slot: &SyncCell<isize>, p: isize) {
     let old = slot.get();
     if old != p {
         release(h, old);
@@ -513,17 +530,15 @@ fn release_client(h: &Host, client: isize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lanobj::{ee_won_lan_call, ee_won_lan_free, ee_won_lan_new_model, EeWonLanCall};
-    use crate::modelobj::{ee_won_model_free, ee_won_model_new, EeWonModel, EeWonModelKind, EeWonModelOp};
-    use std::cell::RefCell as TestCell;
+    use crate::lanobj::{EeWonLanCall, LanRef};
+    use crate::modelobj::{EeWonModelKind, EeWonModelOp, ModelRef};
+    use std::cell::{Cell, RefCell as TestCell};
 
     /// A stand-in C++ shell (the model at its third word), or a counted socket when `model` is NULL.
-    #[repr(C)]
     struct Shell {
         vt: usize,
         rc: i32,
-        pad: i32,
-        model: *mut EeWonModel,
+        model: Option<ModelRef>,
     }
 
     thread_local! {
@@ -532,10 +547,10 @@ mod tests {
     }
 
     fn shell(kind: Option<EeWonModelKind>) -> isize {
-        let s = Box::into_raw(Box::new(Shell { vt: 0, rc: 0, pad: 0, model: null_mut() }));
+        let s = Box::into_raw(Box::new(Shell { vt: 0, rc: 0, model: None }));
         if let Some(k) = kind {
             // SAFETY: a new shell
-            unsafe { (*s).model = ee_won_model_new(s as *mut c_void, k, model_host, empty() as *mut c_void) };
+            unsafe { (*s).model = Some(ModelRef::new(s as *mut c_void, k, model_host, empty() as *mut c_void)) };
         }
         s as isize
     }
@@ -543,7 +558,7 @@ mod tests {
         thread_local!(static E: Cell<isize> = const { Cell::new(0) });
         E.with(|e| {
             if e.get() == 0 {
-                let s = Box::into_raw(Box::new(Shell { vt: 0, rc: 1000, pad: 0, model: null_mut() }));
+                let s = Box::into_raw(Box::new(Shell { vt: 0, rc: 1000, model: None }));
                 e.set(s as isize);
             }
             e.get()
@@ -559,8 +574,8 @@ mod tests {
             let s = p as *mut Shell;
             (*s).rc += n;
             if (*s).rc <= 0 {
-                if !(*s).model.is_null() {
-                    ee_won_model_free((*s).model);
+                if let Some(m) = (*s).model.take() {
+                    m.free();
                 }
                 (*s).vt = 0xdead;
             }
@@ -611,35 +626,35 @@ mod tests {
         let (clients, lan, direct) = lists();
         let game = shell(Some(EeWonModelKind::Game));
         add(game, 1);
-        let l = ee_won_lan_new_model(null_mut(), Some(host), clients as _, lan as _, direct as _);
+        let l = LanRef::new_model(null_mut(), Some(host), clients as _, lan as _, direct as _);
         assert_eq!((rc(clients), rc(lan), rc(direct)), (1, 1, 1));
         ANSWER.with(|x| x.set(1));
-        assert_eq!(ee_won_lan_call(l, EeWonLanCall::HostGame, game as _, null_mut(), 0, 0), 1);
-        let me = ee_won_lan_call(l, EeWonLanCall::MyClient, null_mut(), null_mut(), 0, 0);
+        assert_eq!(l.call(EeWonLanCall::HostGame, game as _, null_mut(), 0, 0), 1);
+        let me = l.call(EeWonLanCall::MyClient, null_mut(), null_mut(), 0, 0);
         assert_ne!(me, 0);
         // the player's client: the slot's reference and the list's
         assert_eq!(rc(me), 2);
         assert_eq!(modelobj::call(clients, MC::ListCount, 0, 0, 0), 1);
         assert_eq!(modelobj::get(game, MF::GameClients), clients);
-        assert_eq!(ee_won_lan_call(l, EeWonLanCall::ClientList, null_mut(), null_mut(), 0, 0), clients);
+        assert_eq!(l.call(EeWonLanCall::ClientList, null_mut(), null_mut(), 0, 0), clients);
         let seen = ops();
         assert!(seen.contains(&Op::LanListen) && seen.contains(&Op::LanJoinedRoom) && seen.contains(&Op::LanRunTimer));
         // the pending sockets in address order, one reference each
         let (s1, s2) = (shell(None), shell(None));
         let (lo, hi) = if s1 < s2 { (s1, s2) } else { (s2, s1) };
-        ee_won_lan_call(l, EeWonLanCall::AddPending, hi as _, null_mut(), 0, 0);
-        ee_won_lan_call(l, EeWonLanCall::AddPending, lo as _, null_mut(), 0, 0);
-        ee_won_lan_call(l, EeWonLanCall::AddPending, lo as _, null_mut(), 0, 0);
+        l.call(EeWonLanCall::AddPending, hi as _, null_mut(), 0, 0);
+        l.call(EeWonLanCall::AddPending, lo as _, null_mut(), 0, 0);
+        l.call(EeWonLanCall::AddPending, lo as _, null_mut(), 0, 0);
         assert_eq!((rc(lo), rc(hi)), (1, 1));
         ops();
-        ee_won_lan_call(l, EeWonLanCall::LeaveGame, null_mut(), null_mut(), 0, 0);
+        l.call(EeWonLanCall::LeaveGame, null_mut(), null_mut(), 0, 0);
         let closes: Vec<_> = OPS.with(|o| o.borrow().clone());
         let order: Vec<isize> = closes.iter().filter(|e| e.0 == Op::LanSocketClose).map(|e| e.1).collect();
         assert_eq!(order, vec![lo, hi]);
         assert_eq!((rc(lo), rc(hi)), (0, 0));
         assert_eq!(rc(me), 0);
         assert_eq!(modelobj::call(clients, MC::ListCount, 0, 0, 0), 0);
-        ee_won_lan_free(l);
+        drop(l);
         // the game held the client list (its clients)
         assert_eq!((rc(clients), rc(lan), rc(direct)), (1, 0, 0));
         add(game, -1);
@@ -649,11 +664,11 @@ mod tests {
     #[test]
     fn stopping_discovery_without_games_syncs_nothing() {
         let (clients, lan, direct) = lists();
-        let l = ee_won_lan_new_model(null_mut(), Some(host), clients as _, lan as _, direct as _);
+        let l = LanRef::new_model(null_mut(), Some(host), clients as _, lan as _, direct as _);
         ops();
         ANSWER.with(|x| x.set(0));
-        ee_won_lan_call(l, EeWonLanCall::Logout, null_mut(), null_mut(), 0, 0);
+        l.call(EeWonLanCall::Logout, null_mut(), null_mut(), 0, 0);
         assert!(!ops().contains(&Op::LanSyncGameList));
-        ee_won_lan_free(l);
+        drop(l);
     }
 }

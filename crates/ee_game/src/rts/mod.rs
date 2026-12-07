@@ -20,7 +20,7 @@ pub mod units;
 pub mod world;
 
 // The C++ classes the RTS Engine's records point to (opaque; `class TSThread`, `class GESurface`, ... in the
-// generated header: rust/cbindgen.toml's renames; excluded there, so no `struct X;` is emitted). `#[repr(C)]` with no
+// generated header: rust/cbindgen.toml's renames; excluded there, so no `struct X;` is emitted). C-layout with no
 // field: FFI-safe behind a pointer (the records' `fields` shims return records that hold them).
 /// `TSThread` (a Rust thread object, ee_base ts).
 #[repr(C)]
@@ -72,13 +72,13 @@ pub struct EeCxxGeRasterizer {
 pub struct EeCxxUiManager {
     _opaque: [u8; 0],
 }
-/// ee_render gfx mouse_frame.rs' `EeGfxMouseFrame` (not `#[repr(C)]`: its own crate's object), as the mouse's record
+/// ee_render gfx mouse_frame.rs' `EeGfxMouseFrame` (not C-layout: its own crate's object), as the mouse's record
 /// holds it (renamed `struct EeGfxMouseFrame`).
 #[repr(C)]
 pub struct EeCxxGfxMouseFrame {
     _opaque: [u8; 0],
 }
-/// ee_base time's `EeTimeTimer` (not `#[repr(C)]`), as the physics' record holds it (renamed `struct EeTimeTimer`).
+/// ee_base time's `EeTimeTimer` (not C-layout), as the physics' record holds it (renamed `struct EeTimeTimer`).
 #[repr(C)]
 pub struct EeCxxTimeTimer {
     _opaque: [u8; 0],

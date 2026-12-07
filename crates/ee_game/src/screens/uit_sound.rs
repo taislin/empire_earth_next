@@ -2,8 +2,6 @@
 //! `gSoundManager` (the Rust sound manager itself: `SESoundManager` is a view of it) and the sound objects' sample
 //! ids (`EESoundObject::Get(id)->GetSampleID()`). The logic over [`Cpp`](crate::screens::game_cpp::Cpp) is unchanged.
 
-use core::ffi::c_ulong;
-
 use ee_audio::sound::managerobj::{
     ee_sound_manager_master_volume, ee_sound_manager_play, ee_sound_manager_set_master_volume,
     ee_sound_manager_stop_all_one_shots,
@@ -24,8 +22,8 @@ fn manager() -> usize {
 fn play_object(id: u32) {
     let object = sound_object_get(0, &[id as i64], &[]) as usize;
     // SAFETY: a live sound object's member (the world layout's offset)
-    let sample = unsafe { *((object + ee_sim::world::layout::layout().sound_sample_id as usize) as *const c_ulong) };
-    ee_sound_manager_play(manager(), sample as u32, 1.0, 0.0, 1.0, false);
+    let sample = crate::preload_media::sound_sample_id(object);
+    ee_sound_manager_play(manager(), sample, 1.0, 0.0, 1.0, false);
 }
 
 pub(crate) fn mf_play_sound(sound: i64) {

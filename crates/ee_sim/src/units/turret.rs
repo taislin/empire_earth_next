@@ -19,7 +19,6 @@ const PI: f32 = std::f32::consts::PI;
 const TWO_PI: f32 = std::f32::consts::TAU;
 
 /// One turret part.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsTurretPart {
     /// the part's `mPosition` (model space, before the stats' scale)
@@ -31,7 +30,6 @@ pub struct EeUnitsTurretPart {
 }
 
 /// The unit's numbers for the tick.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsTurretsIn {
     /// true: the goal is an attack, heal or calamity goal and `target_x`, `target_y` its point; false: turn back
@@ -129,19 +127,6 @@ pub fn turn_turrets(input: &EeUnitsTurretsIn, parts: &mut [EeUnitsTurretPart]) {
             part.angle = angle;
         }
     }
-}
-
-/// `TurnTurrets` / `TurnTurretsBack` for one unit (see [`turn_turrets`]).
-///
-/// # Safety
-/// `input` is valid; `parts` holds `count` parts (NULL when `count` is 0).
-pub unsafe fn ee_units_turn_turrets(input: *const EeUnitsTurretsIn, parts: *mut EeUnitsTurretPart, count: u32) {
-    if count == 0 {
-        return;
-    }
-    // SAFETY: the caller's contract
-    let (input, parts) = unsafe { (&*input, std::slice::from_raw_parts_mut(parts, count as usize)) };
-    turn_turrets(input, parts);
 }
 
 #[cfg(test)]

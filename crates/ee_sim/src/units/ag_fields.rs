@@ -6,14 +6,11 @@
 
 #![allow(non_snake_case)]
 
-use std::os::raw::c_long;
-
 /// `EEActiveGroup`'s plain members (ee/EEPlayer.h), in the class's order.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsActiveGroupFields {
     /// the command's action (`kActionIdle` 5000 when made; the messages store a goal id)
-    pub mAction: c_long,
+    pub mAction: i32,
     /// per stat (the units' max velocity, acceleration, max angular velocity, angular acceleration) the mean, the
     /// maximum and the minimum
     pub mSpeed: f32,
@@ -64,21 +61,33 @@ impl EeUnitsActiveGroupFields {
             self.mCapFactor,
         ] = *v;
     }
+    /// The 17 speeds in their order (`ComputeValues`' block, `mSpeed` .. `mCapFactor`).
+    pub fn values(&self) -> [f32; 17] {
+        [
+            self.mSpeed,
+            self.mMaxSpeed,
+            self.mMinSpeed,
+            self.mAcceleration,
+            self.mMaxAcceleration,
+            self.mMinAcceleration,
+            self.mTurnSpeed,
+            self.mMaxTurnSpeed,
+            self.mMinTurnSpeed,
+            self.mTurnAcceleration,
+            self.mMaxTurnAcceleration,
+            self.mMinTurnAcceleration,
+            self.mInverseSpeed,
+            self.mInverseAcceleration,
+            self.mInverseTurnSpeed,
+            self.mInverseTurnAcceleration,
+            self.mCapFactor,
+        ]
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::mem::offset_of;
-
-    #[test]
-    fn the_speeds_are_one_block_after_the_action() {
-        let long = std::mem::size_of::<c_long>();
-        assert_eq!(offset_of!(EeUnitsActiveGroupFields, mSpeed), long);
-        assert_eq!(offset_of!(EeUnitsActiveGroupFields, mCapFactor), long + 16 * 4);
-        assert_eq!(offset_of!(EeUnitsActiveGroupFields, mIsFinished), long + 17 * 4);
-        assert_eq!(offset_of!(EeUnitsActiveGroupFields, mIsSpecialAttack), long + 17 * 4 + 3);
-    }
 
     #[test]
     fn set_values_stores_in_order() {
@@ -89,5 +98,6 @@ mod tests {
         }
         f.set_values(&v);
         assert_eq!((f.mSpeed, f.mMinTurnSpeed, f.mCapFactor), (0.5, 8.5, 16.5));
+        assert_eq!(f.values(), v);
     }
 }

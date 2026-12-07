@@ -10,7 +10,6 @@
 #![allow(clippy::unnecessary_cast)]
 
 use crate::units::cu_body::CuHost;
-use std::os::raw::c_long;
 
 // ---- the statements (from 200; `a` an object, `b`, `c` values)
 /// `GetPlayer()->GetTechTree()->Get(mCurrentResearch)`
@@ -289,8 +288,8 @@ fn float(bits: i64) -> f32 {
 }
 
 /// A `long` member's value as the C++ holds it.
-fn long(value: i64) -> c_long {
-    value as c_long
+fn long(value: i64) -> i32 {
+    value as i32
 }
 
 /// The class of node `node`'s unit class index, when the index is positive and the class exists (0 else), and

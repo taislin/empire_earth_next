@@ -16,7 +16,7 @@ fn command_lines_scan_as_sscanf() {
     assert_eq!((c.fields, c.op.len()), (2, 31));
     // a minus wraps the unsigned value
     let c = command(b"16 lselect 11 -1 2");
-    assert_eq!(c.b, (-1i64) as std::os::raw::c_ulong as u64);
+    assert_eq!(c.b, (-1i64) as u32 as u64);
     assert_eq!(command(b"").fields, 0);
 }
 

@@ -2,7 +2,6 @@
 //! is the file HANDLE, a `PlatFind*` the search HANDLE, a `PlatFileMapping*` the mapping HANDLE.
 
 use crate::plat_sys::constants::*;
-use crate::plat_sys::cstr::{cstr_bytes, strncpy};
 use std::ffi::{c_char, c_void};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
@@ -42,19 +41,17 @@ fn result_of(success: i32) -> i32 {
     (success != 0) as i32
 }
 
-extern "C" {
-    fn fopen(path: *const c_char, mode: *const c_char) -> *mut c_void;
+fn copy_find_data(data: &WIN32_FIND_DATAA, out: &mut PlatFindData) {
+    let end = data.cFileName.iter().position(|&b| b == 0).unwrap_or(data.cFileName.len());
+    let len = end.min(PLAT_MAX_PATH - 1);
+    for (dst, &src) in out.mName[..len].iter_mut().zip(&data.cFileName[..len]) {
+        *dst = src as u8;
+    }
+    out.mName[len..].fill(0);
+    out.mAttributes = data.dwFileAttributes;
 }
 
-unsafe fn copy_find_data(data: &WIN32_FIND_DATAA, out: *mut PlatFindData) {
-    let name = cstr_bytes(data.cFileName.as_ptr().cast());
-    strncpy(&mut (&mut (*out).mName)[..PLAT_MAX_PATH - 1], name);
-    (*out).mName[PLAT_MAX_PATH - 1] = 0;
-    (*out).mAttributes = data.dwFileAttributes;
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn PlatPathGetAttributes(path: *const c_char) -> u32 {
+pub unsafe fn PlatPathGetAttributes(path: *const c_char) -> u32 {
     GetFileAttributesA(path.cast())
 }
 
@@ -62,8 +59,7 @@ pub unsafe fn PlatPathSetAttributes(path: *const c_char, attributes: u32) -> i32
     result_of(SetFileAttributesA(path.cast(), attributes))
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatDeleteFile(path: *const c_char) -> i32 {
+pub unsafe fn PlatDeleteFile(path: *const c_char) -> i32 {
     result_of(DeleteFileA(path.cast()))
 }
 
@@ -98,8 +94,7 @@ pub unsafe fn PlatCreateTempFile(directory: *const c_char, prefix: *const c_char
     (GetTempFileNameA(directory.cast(), prefix.cast(), 0, path.cast()) != 0) as i32
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatFileOpen(path: *const c_char, access: u32) -> *mut PlatFile {
+pub unsafe fn PlatFileOpen(path: *const c_char, access: u32) -> *mut PlatFile {
     let mut desired = 0u32;
     if access & PLAT_FILE_READ != 0 {
         desired |= GENERIC_READ;
@@ -124,9 +119,8 @@ pub unsafe extern "C" fn PlatFileOpen(path: *const c_char, access: u32) -> *mut 
 }
 
 /// fopen unchanged: a text mode's CR LF is the CRT's.
-#[no_mangle]
-pub unsafe extern "C" fn PlatFOpen(path: *const c_char, mode: *const c_char) -> *mut c_void {
-    fopen(path, mode)
+pub unsafe fn PlatFOpen(path: *const c_char, mode: *const c_char) -> *mut c_void {
+    libc::fopen(path, mode).cast()
 }
 
 pub unsafe fn PlatFileCreateNew(path: *const c_char) -> PlatFileResult {
@@ -142,8 +136,7 @@ pub unsafe fn PlatFileCreateNew(path: *const c_char) -> PlatFileResult {
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatFileClose(file: *mut PlatFile) -> i32 {
+pub unsafe fn PlatFileClose(file: *mut PlatFile) -> i32 {
     result_of(CloseHandle(handle(file)))
 }
 
@@ -161,8 +154,7 @@ pub unsafe fn PlatFileWrite(file: *mut PlatFile, data: *const c_void, length: u3
     result_of(succeeded)
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatFileGetSize(file: *mut PlatFile) -> u32 {
+pub unsafe fn PlatFileGetSize(file: *mut PlatFile) -> u32 {
     GetFileSize(handle(file), null_mut())
 }
 
@@ -179,8 +171,7 @@ pub unsafe fn PlatFileTruncate(file: *mut PlatFile) -> i32 {
     result_of(SetEndOfFile(handle(file)))
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatFileGetWriteTime(file: *mut PlatFile, time: *mut u64) -> i32 {
+pub unsafe fn PlatFileGetWriteTime(file: *mut PlatFile, time: *mut u64) -> i32 {
     let mut written: FILETIME = std::mem::zeroed();
     if GetFileTime(handle(file), null_mut(), null_mut(), &mut written) == 0 {
         return 0;
@@ -210,22 +201,20 @@ pub unsafe fn PlatFileUnmap(mapping: *mut PlatFileMapping, view: *const c_void) 
     CloseHandle(mapping.cast());
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatFindFirst(pattern: *const c_char, out: *mut PlatFindData) -> *mut PlatFind {
+pub unsafe fn PlatFindFirst(pattern: *const c_char, out: *mut PlatFindData) -> *mut PlatFind {
     let mut data: WIN32_FIND_DATAA = std::mem::zeroed();
     let find = FindFirstFileA(pattern.cast(), &mut data);
     if find == INVALID_HANDLE_VALUE {
         return null_mut();
     }
-    copy_find_data(&data, out);
+    copy_find_data(&data, &mut *out);
     find.cast()
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatFindNext(find: *mut PlatFind, out: *mut PlatFindData) -> PlatFileResult {
+pub unsafe fn PlatFindNext(find: *mut PlatFind, out: *mut PlatFindData) -> PlatFileResult {
     let mut data: WIN32_FIND_DATAA = std::mem::zeroed();
     if FindNextFileA(find.cast(), &mut data) != 0 {
-        copy_find_data(&data, out);
+        copy_find_data(&data, &mut *out);
         return PlatFileResult::Ok;
     }
     if GetLastError() == ERROR_NO_MORE_FILES {
@@ -235,8 +224,7 @@ pub unsafe extern "C" fn PlatFindNext(find: *mut PlatFind, out: *mut PlatFindDat
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn PlatFindClose(find: *mut PlatFind) {
+pub unsafe fn PlatFindClose(find: *mut PlatFind) {
     let error = GetLastError(); // a failed PlatFindNext's error survives the close
     FindClose(find.cast());
     SetLastError(error);

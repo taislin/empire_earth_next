@@ -759,37 +759,30 @@ fn the_ammunition_runs_down_and_the_last_round_ends_the_flight() {
 #[test]
 fn the_world_entry_point_dispatches_and_writes_the_tile_only_when_set() {
     // the C ABI's dispatch over a table of extern functions answering from a thread-local world
+    use crate::combat::cg_query::QueryContext;
     use std::cell::RefCell;
     thread_local!(static W: RefCell<World> = RefCell::new(World::default()));
-    unsafe extern "C" fn read(_: *mut c_void, code: i32, object: u64, arg: i32) -> u32 {
+    fn read(_: Option<&RefCell<QueryContext>>, code: i32, object: u64, arg: i32) -> u32 {
         W.with(|w| QueryHost::read(&mut *w.borrow_mut(), code, object, arg))
     }
-    unsafe extern "C" fn handle(_: *mut c_void, code: i32, object: u64, arg: i32) -> u64 {
+    fn handle(_: Option<&RefCell<QueryContext>>, code: i32, object: u64, arg: i32) -> u64 {
         W.with(|w| QueryHost::handle(&mut *w.borrow_mut(), code, object, arg))
     }
-    unsafe extern "C" fn act(_: *mut c_void, _: i32, _: u64, _: i32) {}
-    unsafe extern "C" fn location(_: *mut c_void, _: u64, out: *mut [f32; 16]) {
-        unsafe { *out = [0.0; 16] };
+    fn act(_: Option<&RefCell<QueryContext>>, _: i32, _: u64, _: i32) {}
+    fn location(_: Option<&RefCell<QueryContext>>, _: u64) -> [f32; 16] {
+        [0.0; 16]
     }
-    unsafe extern "C" fn intersects(_: *mut c_void, _: u64, _: *const [f32; 6], _: i32, _: u32, _: f32) -> i32 {
+    fn intersects(_: Option<&RefCell<QueryContext>>, _: u64, _: Option<&[f32; 6]>, _: u32, _: f32) -> i32 {
         0
     }
-    unsafe extern "C" fn footprint(_: *mut c_void, _: u64, out: *mut [i32; 2]) {
-        unsafe { *out = [0, 0] };
+    fn footprint(_: Option<&RefCell<QueryContext>>, _: u64) -> [i32; 2] {
+        [0, 0]
     }
-    unsafe extern "C" fn op(_: *mut c_void, code: i32, object: u64, other: u64, args: *mut EeCombatWorldArgs) -> u64 {
-        W.with(|w| WorldHost::op(&mut *w.borrow_mut(), code, object, other, unsafe { &mut *args }))
+    fn op(_: Option<&RefCell<QueryContext>>, code: i32, object: u64, other: u64, args: &mut EeCombatWorldArgs) -> u64 {
+        W.with(|w| WorldHost::op(&mut *w.borrow_mut(), code, object, other, args))
     }
     let host = EeCombatWorldHost {
-        query: EeCombatQueryHost {
-            ctx: std::ptr::null_mut(),
-            read,
-            handle,
-            act,
-            location,
-            intersects,
-            footprint_tile: footprint,
-        },
+        query: EeCombatQueryHost { ctx: None, read, handle, act, location, intersects, footprint_tile: footprint },
         op,
         class: 0,
     };

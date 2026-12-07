@@ -3,7 +3,7 @@
 //! locks, the terrains' records, the elevation file's spec.
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong are 32 bits on Windows, 64 on LP64
 
-use core::ffi::{c_ulong, c_void};
+use core::ffi::c_void;
 
 use ee_ui::direct::{self, Cpp};
 
@@ -18,7 +18,7 @@ use crate::screens::editor_whole as w;
 /// `EETerrainTable::Get(index)`: the loaded entry (the statements name a loaded terrain, as the C++ assumed).
 fn terrain<'a>(index: i32) -> &'a EeGameTerrain {
     // SAFETY: a loaded terrain
-    unsafe { &*(ee_data::db_tables::terrains().at(index as c_ulong as usize) as *const EeGameTerrain) }
+    unsafe { &*(ee_data::db_tables::terrains().at(index as u32 as usize) as *const EeGameTerrain) }
 }
 
 /// `gUIManager->GetScenarioEditorForm()`'s Rust object.
@@ -35,7 +35,7 @@ fn unit_tab() -> usize {
 /// The editor form's control `id` (`GetControlById`).
 fn control(id: i32) -> Cpp {
     let form = crate::screens::ui_objects::editor_form();
-    direct::form_call(form, ee_ui::formobj::EeUiFormCall::ControlById, id as c_ulong as isize, 0) as Cpp
+    direct::form_call(form, ee_ui::formobj::EeUiFormCall::ControlById, id as u32 as isize, 0) as Cpp
 }
 
 /// `gUIManager->LockUIForCopyData()` (`unlock` false) or `UnlockUIForCopyData()`.
@@ -92,9 +92,7 @@ pub(crate) unsafe fn more(op: u32, p: usize, q: usize, i: *mut i32) -> Option<is
         // ---- the terrains
         TERRAIN_CLASS => {
             // SAFETY: the terrain's ambient classes (i1 an index among them)
-            unsafe {
-                *terrain(n(0)).members.mUnitClasses.add(n(1) as core::ffi::c_long as c_ulong as usize) as i32 as isize
-            }
+            unsafe { *terrain(n(0)).members.mUnitClasses.add(n(1) as i32 as u32 as usize) as i32 as isize }
         }
         TERRAIN_AMBIENT => (terrain(n(0)).fields.mAmbientUnitChance > 0) as isize,
         EE_SCREENS_SEAX_TERRAIN_AMBIENTS_ONLY => terrain(n(0)).fields.mIsAmbientsOnly as isize,
@@ -119,13 +117,13 @@ pub(crate) unsafe fn more(op: u32, p: usize, q: usize, i: *mut i32) -> Option<is
                 crate::screens::editor_unit_ffi::ee_screens_seun_get(
                     unit_tab() as *const _,
                     EE_SCREENS_SEUN_GET_UNDER_MOUSE,
-                ) as core::ffi::c_long as i32 as isize
+                ) as i32 as i32 as isize
             }
         }
-        SELECTED_COUNT => calls::sefm_selected(editor(), -1) as c_ulong as isize,
-        SELECTED => selected(q as c_ulong as isize),
+        SELECTED_COUNT => calls::sefm_selected(editor(), -1) as u32 as isize,
+        SELECTED => selected(q as u32 as isize),
         FIRST_SELECTED => {
-            if calls::sefm_selected(editor(), -1) as c_ulong == 0 {
+            if calls::sefm_selected(editor(), -1) as u32 == 0 {
                 0
             } else {
                 selected(0)
@@ -183,7 +181,7 @@ pub(crate) unsafe fn more(op: u32, p: usize, q: usize, i: *mut i32) -> Option<is
             // `SetPaintArea(GERectangle(i0, i1, i2, i3))`: the brush group's highlight (left, top, right, bottom)
             let g = calls::sefm_get(editor(), EE_SCREENS_SEFM_BRUSH_GROUP)
                 as *mut crate::screens::editor_seplx::EeScreensSeBrushGroup;
-            let v = |k: usize| n(k) as core::ffi::c_long as f32;
+            let v = |k: usize| n(k) as i32 as f32;
             // SAFETY: the editor's live brush group
             unsafe { ((*g).left, (*g).top, (*g).right, (*g).bottom) = (v(0), v(1), v(2), v(3)) };
             0

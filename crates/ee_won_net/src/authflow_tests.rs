@@ -65,8 +65,8 @@ fn real_peer(valid: bool, delta: i64) -> Arc<PeerData> {
     Arc::new(p)
 }
 
-const PENDING: c_long = 100001;
-const KILLED: c_long = 100002;
+const PENDING: i32 = 100001;
+const KILLED: i32 = 100002;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Done {
@@ -85,9 +85,9 @@ struct Fake {
     running: bool,
     finished: bool,
     killed: bool,
-    status: c_long,
+    status: i32,
     cert_sync: bool,
-    cert_status: c_long,
+    cert_status: i32,
     done: Done,
     peer: usize,
 }
@@ -98,7 +98,7 @@ struct World {
     objs: Vec<Fake>,
     thread: Vec<usize>,
     cert_sync: bool,
-    cert_status: c_long,
+    cert_status: i32,
     flow: usize,
     /// every peer data made, by id
     peers: Vec<(usize, Arc<PeerData>)>,
@@ -119,11 +119,11 @@ fn log(s: String) {
 fn name(id: usize) -> String {
     with(|w| format!("{}{}", w.objs[id].kind, id))
 }
-fn ptr(id: usize) -> *mut c_void {
-    id as *mut c_void
+fn ptr(id: usize) -> WonObj {
+    WonObj::from_addr(id)
 }
-fn id(p: *mut c_void) -> usize {
-    p as usize
+fn id(p: WonObj) -> usize {
+    p.addr()
 }
 fn flow() -> &'static EeWonAuthFlow {
     // SAFETY: the flow of the running script, alive while its steps run
@@ -144,7 +144,7 @@ fn create(kind: char) -> usize {
 }
 
 impl Fake {
-    fn new(kind: char, cert_sync: bool, cert_status: c_long) -> Self {
+    fn new(kind: char, cert_sync: bool, cert_status: i32) -> Self {
         Fake {
             kind,
             refs: 0,
@@ -211,7 +211,7 @@ fn unhold(n: usize) {
         release(n);
     }
 }
-fn complete(n: usize, killed: bool, status: c_long) {
+fn complete(n: usize, killed: bool, status: i32) {
     let done = with(|w| {
         let o = &mut w.objs[n];
         if o.finished {
@@ -243,87 +243,90 @@ fn complete(n: usize, killed: bool, status: c_long) {
     unhold(n);
     release(n);
 }
-fn finish(n: usize, s: c_long) {
+fn finish(n: usize, s: i32) {
     log(format!("finish:{}:{}", name(n), s));
     if with(|w| w.objs[n].running) {
         complete(n, false, s);
     }
 }
 
-unsafe extern "C" fn h_add_ref(p: *mut c_void) {
-    add_ref(id(p))
-}
-unsafe extern "C" fn h_release(p: *mut c_void) {
-    release(id(p))
-}
-unsafe extern "C" fn h_last_use(p: *mut c_void) -> i64 {
-    log(format!("lastuse:{}", name(id(p))));
-    with(|w| w.objs[id(p)].last_use)
-}
-unsafe extern "C" fn h_kill(p: *mut c_void) {
-    let n = id(p);
-    log(format!("kill:{}", name(n)));
-    if with(|w| w.objs[n].running) {
-        complete(n, true, KILLED);
+struct FakeAuthHost;
+
+impl AuthFlowHost for FakeAuthHost {
+    fn add_ref(&self, p: WonObj) {
+        add_ref(id(p));
     }
-}
-unsafe extern "C" fn h_killed(p: *mut c_void) -> bool {
-    with(|w| w.objs[id(p)].killed)
-}
-unsafe extern "C" fn h_status(p: *mut c_void) -> c_long {
-    with(|w| w.objs[id(p)].status)
-}
-#[allow(clippy::unnecessary_cast)] // c_long is i64 on LP64
-unsafe extern "C" fn h_run_async(p: *mut c_void, t: c_long) {
-    let n = id(p);
-    // the golden is Windows' (a 32-bit long)
-    log(format!("runasync:{}:{}", name(n), t as i32));
-    with(|w| w.objs[n].running = true);
-    hold(n);
-}
-unsafe extern "C" fn h_run(p: *mut c_void, mode: c_long, t: c_ulong) -> c_long {
-    let n = id(p);
-    log(format!("run:{}:{}:{}", name(n), mode, t));
-    if mode == 2 {
-        return with(|w| {
-            let o = &mut w.objs[n];
-            o.finished = true;
-            o.status = o.cert_status;
-            o.status
-        });
+    fn release(&self, p: WonObj) {
+        release(id(p));
     }
-    with(|w| w.objs[n].running = true);
-    hold(n);
-    let (sync, st) = with(|w| (w.objs[n].cert_sync, w.objs[n].cert_status));
-    if sync {
-        complete(n, false, st);
-        return with(|w| w.objs[n].status);
+    fn op_kill(&self, p: WonObj) {
+        let n = id(p);
+        log(format!("kill:{}", name(n)));
+        if with(|w| w.objs[n].running) {
+            complete(n, true, KILLED);
+        }
     }
-    PENDING
-}
-unsafe extern "C" fn h_finish(p: *mut c_void, s: c_long) {
-    finish(id(p), s)
-}
-unsafe extern "C" fn h_new_timer(_: *mut c_void) -> *mut c_void {
-    let n = create('t');
-    add_ref(n);
-    with(|w| w.objs[n].done = Done::Timer);
-    ptr(n)
-}
-unsafe extern "C" fn h_new_cert(_: *mut c_void, completion: bool) -> *mut c_void {
-    let n = create('c');
-    add_ref(n);
-    if completion {
-        with(|w| w.objs[n].done = Done::Cert);
+    fn op_killed(&self, p: WonObj) -> bool {
+        with(|w| w.objs[id(p)].killed)
     }
-    ptr(n)
-}
-unsafe extern "C" fn h_cert_peer(p: *mut c_void) -> *mut EeWonAuthObj {
-    let peer = with(|w| w.objs[id(p)].peer);
-    if peer == 0 {
-        return std::ptr::null_mut();
+    fn op_status(&self, p: WonObj) -> i32 {
+        with(|w| w.objs[id(p)].status)
     }
-    peerobj::peer_ref(real_of(peer))
+    fn op_run_async(&self, p: WonObj, t: i32) {
+        let n = id(p);
+        log(format!("runasync:{}:{}", name(n), t));
+        with(|w| w.objs[n].running = true);
+        hold(n);
+    }
+    fn op_run(&self, p: WonObj, mode: i32, t: u32) -> i32 {
+        let n = id(p);
+        log(format!("run:{}:{}:{}", name(n), mode, t));
+        if mode == 2 {
+            return with(|w| {
+                let o = &mut w.objs[n];
+                o.finished = true;
+                o.status = o.cert_status;
+                o.status
+            });
+        }
+        with(|w| w.objs[n].running = true);
+        hold(n);
+        let (sync, st) = with(|w| (w.objs[n].cert_sync, w.objs[n].cert_status));
+        if sync {
+            complete(n, false, st);
+            return with(|w| w.objs[n].status);
+        }
+        PENDING
+    }
+    fn op_finish(&self, p: WonObj, s: i32) {
+        finish(id(p), s);
+    }
+    fn new_timer(&self) -> WonObj {
+        let n = create('t');
+        add_ref(n);
+        with(|w| w.objs[n].done = Done::Timer);
+        ptr(n)
+    }
+    fn new_cert_op(&self, completion: bool) -> WonObj {
+        let n = create('c');
+        add_ref(n);
+        if completion {
+            with(|w| w.objs[n].done = Done::Cert);
+        }
+        ptr(n)
+    }
+    fn cert_peer_data(&self, p: WonObj) -> Option<Arc<PeerData>> {
+        let peer = with(|w| w.objs[id(p)].peer);
+        (peer != 0).then(|| real_of(peer))
+    }
+    fn stand_in_session_last_use(&self, p: WonObj) -> Option<i64> {
+        let n = id(p);
+        log(format!("lastuse:{}", name(n)));
+        Some(with(|w| w.objs[n].last_use))
+    }
+    fn uses_stand_in_sessions(&self) -> bool {
+        true
+    }
 }
 
 /// The real peer data of a stand-in id.
@@ -347,21 +350,8 @@ fn light_peer_name(n: usize) -> String {
     }
 }
 
-fn hooks() -> EeWonAuthFlowHooks {
-    EeWonAuthFlowHooks {
-        context: std::ptr::null_mut(),
-        add_ref: h_add_ref,
-        release: h_release,
-        op_kill: h_kill,
-        op_killed: h_killed,
-        op_status: h_status,
-        op_run_async: h_run_async,
-        op_run: h_run,
-        op_finish: h_finish,
-        new_timer: h_new_timer,
-        new_cert_op: h_new_cert,
-        cert_peer_data: h_cert_peer,
-    }
+fn hooks() -> Arc<dyn AuthFlowHost> {
+    Arc::new(FakeAuthHost)
 }
 
 fn new_peer(valid: bool, delta: i64) -> usize {
@@ -413,7 +403,7 @@ fn step(cmd: char, a: [i64; 4], now: &mut i64) {
             f.put_session(key(a[0]), ptr(s), *now);
             release(s);
         }
-        'N' => f.put_session(key(a[0]), std::ptr::null_mut(), *now),
+        'N' => f.put_session(key(a[0]), WonObj::NULL, *now),
         'G' => {
             let p = id(f.get_session(key(a[0]), *now));
             log(format!("got:{}", if p == 0 { "-".to_string() } else { name(p) }));
@@ -432,7 +422,7 @@ fn step(cmd: char, a: [i64; 4], now: &mut i64) {
         'R' => {
             with(|w| {
                 w.cert_sync = a[2] != 0;
-                w.cert_status = a[3] as c_long;
+                w.cert_status = a[3] as i32;
             });
             let mut l = 0;
             if a[0] != 0 {
@@ -454,7 +444,7 @@ fn step(cmd: char, a: [i64; 4], now: &mut i64) {
             }
         }
         'B' => {
-            with(|w| w.cert_status = a[1] as c_long);
+            with(|w| w.cert_status = a[1] as i32);
             let st = f.refresh_block(a[0] as u32, CERT_NOW);
             log(format!("block:{st}"));
         }
@@ -469,12 +459,12 @@ fn step(cmd: char, a: [i64; 4], now: &mut i64) {
                     let p = new_peer(a[2] == 2, a[3]);
                     assign(move |w| &mut w.objs[c].peer, p);
                 }
-                complete(c, false, a[1] as c_long);
+                complete(c, false, a[1] as i32);
             }
         }
         'L' => {
             if let Some(l) = held('l', a[0]) {
-                finish(l, a[1] as c_long);
+                finish(l, a[1] as i32);
             }
         }
         _ => panic!("step {cmd}"),
@@ -503,7 +493,7 @@ fn take_trace() -> String {
 /// One script; the normalized trace of each step and of the end.
 fn run_script(steps: &[(char, [i64; 4])]) -> Vec<String> {
     with(|w| *w = World::default());
-    let fl = Box::into_raw(Box::new(EeWonAuthFlow::with_sessions(hooks(), Some(h_last_use))));
+    let fl = Box::into_raw(Box::new(EeWonAuthFlow::new(hooks())));
     with(|w| w.flow = fl as usize);
     let p = new_peer(false, 0);
     set_ctx_peer(p);
@@ -585,9 +575,9 @@ fn refresh_runs_one_request_for_every_waiting_op() {
     assert_eq!(flow_status_after(&steps), 0);
 }
 
-fn flow_status_after(steps: &[(char, [i64; 4])]) -> c_long {
+fn flow_status_after(steps: &[(char, [i64; 4])]) -> i32 {
     with(|w| *w = World::default());
-    let fl = Box::into_raw(Box::new(EeWonAuthFlow::with_sessions(hooks(), Some(h_last_use))));
+    let fl = Box::into_raw(Box::new(EeWonAuthFlow::new(hooks())));
     with(|w| w.flow = fl as usize);
     let p = new_peer(false, 0);
     set_ctx_peer(p);
@@ -607,7 +597,7 @@ fn flow_status_after(steps: &[(char, [i64; 4])]) -> c_long {
 #[test]
 fn the_peer_data_is_the_flows_own() {
     with(|w| *w = World::default());
-    let f = EeWonAuthFlow::with_sessions(hooks(), Some(h_last_use));
+    let f = EeWonAuthFlow::new(hooks());
     // the original's NULL before Init: none, expired
     assert!(f.peer_data().is_none());
     assert!(f.is_expired(0, CERT_NOW));

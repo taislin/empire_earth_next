@@ -1,6 +1,6 @@
 use super::*;
 
-fn p(value: c_ulong, time: c_ulong) -> EeUnitsStatPoint {
+fn p(value: u32, time: u32) -> EeUnitsStatPoint {
     EeUnitsStatPoint { value, time }
 }
 
@@ -55,8 +55,8 @@ fn raise_and_lower_move_the_last_value_and_lower_never_below_zero() {
     assert_eq!(s.series[0x18].points, vec![p(0, 30)]);
     assert_eq!(s.max(0x18), 5);
     // a negative amount is the C++ unsigned long's wrap
-    s.raise(1, (-1i64) as c_ulong, 1, 0);
-    assert_eq!(s.last(1), c_ulong::MAX);
+    s.raise(1, (-1i64) as u32, 1, 0);
+    assert_eq!(s.last(1), u32::MAX);
 }
 
 #[test]
@@ -167,14 +167,15 @@ fn the_ffi_copies_points_and_numbers() {
     let s = ee_units_stats_new();
     // SAFETY: a live object from ee_units_stats_new, freed at the end
     unsafe {
-        ee_units_stats_set(s, 0, 14, 3, 100, 0);
-        ee_units_stats_set(s, 1, 14, 2, 200, 0);
-        ee_units_stats_set(s, 2, 14, 1, 300, 0);
-        assert_eq!(ee_units_stats_value(s, 14, 0), 5);
-        assert_eq!(ee_units_stats_value(s, 14, 1), 4);
-        assert_eq!(ee_units_stats_value(s, 14, 2), 2);
-        assert_eq!(ee_units_stats_value(s, 14, 3), 4);
-        assert_eq!(ee_units_stats_value(s, 14, 4), 1);
+        let sr = &mut *s;
+        ee_units_stats_set(sr, 0, 14, 3, 100, 0);
+        ee_units_stats_set(sr, 1, 14, 2, 200, 0);
+        ee_units_stats_set(sr, 2, 14, 1, 300, 0);
+        assert_eq!(ee_units_stats_value(sr, 14, 0), 5);
+        assert_eq!(ee_units_stats_value(sr, 14, 1), 4);
+        assert_eq!(ee_units_stats_value(sr, 14, 2), 2);
+        assert_eq!(ee_units_stats_value(sr, 14, 3), 4);
+        assert_eq!(ee_units_stats_value(sr, 14, 4), 1);
         let sr = &*s;
         assert_eq!(&sr.series[14].points[..3], &[p(0, 0), p(3, 100), p(5, 200)]);
         let mut t = sr.clone();

@@ -16,13 +16,12 @@
 //! The screens' Rust reaches the summary's graphs through [`EeUiGraph::graph_at`] (`direct::graph`), where the C++
 //! host's cases used to.
 
-use core::ffi::{c_int, c_long, c_ulong, c_void};
+use core::ffi::{c_int, c_void};
 use std::sync::{Arc, Mutex};
 
 use ee_base::util::graph::{EeUtilColor, EeUtilGraph, EeUtilPoint, EeUtilSeries};
 
 use crate::graph::{self, GraphAxis, GraphHost, GraphRange, GraphText, GraphTexts, SeriesHost, SeriesListHost};
-use crate::handles::HandleTable;
 use crate::obj::{read_buf, EeUiHostFn, EeUiOp as Op, Host};
 use crate::rect::{UiPoint, UiRect};
 
@@ -109,7 +108,7 @@ struct State {
     texts: [isize; 7],
     zoom: f32,
     copied_zoom: f32,
-    divisions: (c_ulong, c_ulong),
+    divisions: (u32, u32),
     /// The displayed range (the graph's over the zoom scale).
     displayed: GraphRange,
     zoom_location: UiPoint,
@@ -147,11 +146,8 @@ pub struct EeUiGraph {
     stored: Mutex<Vec<UiGraph>>,
 }
 
-static GRAPHS: HandleTable<EeUiGraph> = HandleTable::new();
-
-pub(crate) fn get_graph(graph: *const EeUiGraph) -> Option<Arc<EeUiGraph>> {
-    GRAPHS.get(graph)
-}
+/// Typed shared reference to a [`EeUiGraph`].
+pub type GraphRef = Arc<EeUiGraph>;
 
 /// `kDefaultLineOpacity`, `kDefaultZoomIncrement`.
 const DEFAULT_LINE_OPACITY: f32 = 0.25;
@@ -170,7 +166,7 @@ fn nul(text: &[u8]) -> Vec<u8> {
 
 /// The C runtime's `"%.2f"` of a float (promoted to double): the exact value rounded half to even at two places,
 /// as the Universal CRT prints it (`inf`, `-inf`, `nan`, `-nan(ind)`).
-pub fn format_2f(value: f32) -> Vec<u8> {
+pub(crate) fn format_2f(value: f32) -> Vec<u8> {
     let v = value as f64;
     if v.is_nan() {
         return if v.is_sign_negative() { b"-nan(ind)".to_vec() } else { b"nan".to_vec() };
@@ -310,9 +306,9 @@ impl EeUiGraph {
         (f[0], f[1])
     }
 
-    fn draw_clipped(&self, text: isize, rect: UiRect, at: UiPoint) -> c_long {
+    fn draw_clipped(&self, text: isize, rect: UiRect, at: UiPoint) -> i32 {
         self.host.op_point(Op::TextSetLocation, text, at);
-        self.host.op_rect(Op::DrawClippedText, text, 0, rect) as c_long
+        self.host.op_rect(Op::DrawClippedText, text, 0, rect) as i32
     }
 
     /// `CopyData`: the layout of the title, the axis labels and the grid values' margins around the plot area, the
@@ -373,7 +369,7 @@ impl EeUiGraph {
     }
 
     /// `DrawXAxisText`, `DrawYAxisText`, `DrawTitleText`: the copied text at its rectangle's top left, clipped.
-    fn draw_label(&self, which: usize) -> c_long {
+    fn draw_label(&self, which: usize) -> i32 {
         let s = self.st();
         let (text, rect) = match which {
             TITLE => (s.texts[COPIED_TITLE], s.title_rect),
@@ -384,7 +380,7 @@ impl EeUiGraph {
     }
 
     /// `DrawGridText`.
-    fn draw_grid_text(&self) -> c_long {
+    fn draw_grid_text(&self) -> i32 {
         let s = self.st();
         graph::draw_grid_text(
             &mut Draw { g: self, line: 0 },
@@ -397,11 +393,11 @@ impl EeUiGraph {
 
     /// `DrawPolygons`: the control, an inner border around the plot area, the grid lines, then every enabled series
     /// of the copied graph with two points or more.
-    pub fn draw_polygons(&self) -> c_long {
+    pub fn draw_polygons(&self) -> i32 {
         let h = &self.host;
         let line = h.op(Op::LineCreate, 0, 0, 0, 0);
-        let thickness = h.op(Op::BorderThickness, 0, 0, 0, 0) as c_ulong;
-        let result = h.op(Op::BaseDrawPolygons, 0, 0, 0, 0) as c_long;
+        let thickness = h.op(Op::BorderThickness, 0, 0, 0, 0) as u32;
+        let result = h.op(Op::BaseDrawPolygons, 0, 0, 0, 0) as i32;
         let s = self.st();
         let c = s.grid_color;
         crate::draw2d::line_set_color(line, [c[0], c[1], c[2]], || {
@@ -419,12 +415,12 @@ impl EeUiGraph {
             s.copied_zoom,
         );
         h.op(Op::LineDelete, line, 0, 0, 0);
-        let count = self.copied.lock().unwrap_or_else(|e| e.into_inner()).data.len() as c_ulong;
+        let count = self.copied.lock().unwrap_or_else(|e| e.into_inner()).data.len() as u32;
         graph::draw_series_list(&mut Draw { g: self, line: 0 }, result, count)
     }
 
     /// `DrawSeries`: the copied graph's series `index` as segments scaled into the plot area, in its colour.
-    fn draw_series(&self, index: c_ulong) -> c_long {
+    fn draw_series(&self, index: u32) -> i32 {
         let (points, color, min_x, copied) = {
             let g = self.copied.lock().unwrap_or_else(|e| e.into_inner());
             let series = g.data.series(index as usize);
@@ -439,7 +435,7 @@ impl EeUiGraph {
         let s = self.st();
         let result = graph::draw_series(
             &mut Points { g: self, points: &points, line },
-            points.len() as c_ulong,
+            points.len() as u32,
             min_x,
             copied,
             s.displayed,
@@ -450,7 +446,7 @@ impl EeUiGraph {
     }
 
     /// `DrawTextA`: the base's, then the title, the axis labels and the grid values that are on.
-    pub fn draw_text(&self) -> c_long {
+    pub fn draw_text(&self) -> i32 {
         self.host.op(Op::BaseDrawText, 0, 0, 0, 0);
         let s = self.st();
         graph::draw_texts(
@@ -510,7 +506,7 @@ impl EeUiGraph {
     }
 
     /// The summary's `AddGraphSeries`: the points (time, value) as a series in `color`, added to stored graph `index`.
-    pub fn add_graph_series(&self, index: u32, points: &[(c_long, c_long)], color: [f32; 3]) {
+    pub fn add_graph_series(&self, index: u32, points: &[(i32, i32)], color: [f32; 3]) {
         let mut series = EeUtilSeries::default();
         for &(x, y) in points {
             series.add_point(EeUtilPoint { x, y });
@@ -550,11 +546,11 @@ impl EeUiGraph {
             C::SetLabelYAxis => self.set_label_y(a != 0),
             C::ShowGraph => self.show_graph(a as u32),
             C::AddGraphSeries => {
-                let points: Vec<(c_long, c_long)> = if b == 0 || c <= 0 {
+                let points: Vec<(i32, i32)> = if b == 0 || c <= 0 {
                     Vec::new()
                 } else {
                     // SAFETY: the contract: c pairs of longs at b
-                    let raw = unsafe { core::slice::from_raw_parts(b as *const c_long, c as usize * 2) };
+                    let raw = unsafe { core::slice::from_raw_parts(b as *const i32, c as usize * 2) };
                     raw.chunks(2).map(|p| (p[0], p[1])).collect()
                 };
                 self.add_graph_series(a as u32, &points, [v[0], v[1], v[2]]);
@@ -590,20 +586,20 @@ impl GraphHost for Draw<'_> {
         self.g.set_text(text, &bytes);
         self.g.extent(text)
     }
-    fn draw_grid_value(&mut self, rect: UiRect, at: UiPoint) -> c_long {
+    fn draw_grid_value(&mut self, rect: UiRect, at: UiPoint) -> i32 {
         let text = self.g.st().texts[GRID];
         self.g.draw_clipped(text, rect, at)
     }
-    fn line(&mut self, from: UiPoint, to: UiPoint) -> c_long {
+    fn line(&mut self, from: UiPoint, to: UiPoint) -> i32 {
         let h = &self.g.host;
         let mut p = [from.x, from.y, to.x, to.y];
         crate::draw2d::line_set_points(self.line, p, || h.op_f(Op::LineSetPoints, self.line, 0, 0, 0, &mut p));
-        crate::draw2d::line(self.line, || h.op(Op::LineDraw, self.line, 0, 0, 0)) as c_long
+        crate::draw2d::line(self.line, || h.op(Op::LineDraw, self.line, 0, 0, 0)) as i32
     }
-    fn border(&mut self, rect: UiRect, thickness: c_ulong) -> c_long {
-        self.g.host.op_rect(Op::DrawBorder, thickness as isize, 0, rect) as c_long
+    fn border(&mut self, rect: UiRect, thickness: u32) -> i32 {
+        self.g.host.op_rect(Op::DrawBorder, thickness as isize, 0, rect) as i32
     }
-    fn draw_text(&mut self, which: u32) -> c_long {
+    fn draw_text(&mut self, which: u32) -> i32 {
         match which {
             0 => self.g.draw_label(TITLE),
             1 => self.g.draw_label(X_AXIS),
@@ -614,13 +610,13 @@ impl GraphHost for Draw<'_> {
 }
 
 impl SeriesListHost for Draw<'_> {
-    fn enabled(&mut self, index: c_ulong) -> bool {
+    fn enabled(&mut self, index: u32) -> bool {
         self.g.copied.lock().unwrap_or_else(|e| e.into_inner()).data.series(index as usize).enabled()
     }
-    fn point_count(&mut self, index: c_ulong) -> c_ulong {
-        self.g.copied.lock().unwrap_or_else(|e| e.into_inner()).data.series(index as usize).points().len() as c_ulong
+    fn point_count(&mut self, index: u32) -> u32 {
+        self.g.copied.lock().unwrap_or_else(|e| e.into_inner()).data.series(index as usize).points().len() as u32
     }
-    fn draw(&mut self, index: c_ulong) -> c_long {
+    fn draw(&mut self, index: u32) -> i32 {
         self.g.draw_series(index)
     }
 }
@@ -633,11 +629,11 @@ struct Points<'a> {
 }
 
 impl SeriesHost for Points<'_> {
-    fn point(&mut self, index: c_ulong) -> (c_long, c_long) {
+    fn point(&mut self, index: u32) -> (i32, i32) {
         let p = self.points[index as usize];
         (p.x, p.y)
     }
-    fn line(&mut self, from: UiPoint, to: UiPoint) -> c_long {
+    fn line(&mut self, from: UiPoint, to: UiPoint) -> i32 {
         GraphHost::line(&mut Draw { g: self.g, line: self.line }, from, to)
     }
 }
@@ -645,33 +641,31 @@ impl SeriesHost for Points<'_> {
 // ---- the C interface (lle/UIGraph.h)
 
 /// The constructor's part after `UIControl`'s ([`EeUiGraph::new`]); the graph recorded for the direct path.
-pub extern "C" fn ee_ui_graph_new(
+pub(crate) fn ee_ui_graph_new(
     graph: *mut c_void,
     host: EeUiHostFn,
     kind: EeUiGraphKind,
     format: EeUiGraphFormatFn,
-) -> *mut EeUiGraph {
-    let obj = GRAPHS.insert(EeUiGraph::new(Host::new(graph, host), kind, format));
-    crate::direct::made(crate::direct::Kind::Graph, graph, obj)
+) -> GraphRef {
+    crate::direct::made_ref(
+        crate::direct::Kind::Graph,
+        graph,
+        Arc::new(EeUiGraph::new(Host::new(graph, host), kind, format)),
+    )
 }
 
-/// The destructor: deletes the texts and frees the object.
-pub fn ee_ui_graph_free(graph: *mut EeUiGraph) {
-    if graph.is_null() {
-        return;
-    }
-    crate::direct::forget(crate::direct::Kind::Graph, graph as *const c_void);
-    if let Some(g) = GRAPHS.remove(graph) {
-        g.release();
-    }
+/// The destructor: deletes the texts and unregisters the object.
+pub(crate) fn ee_ui_graph_free(graph: &EeUiGraph) {
+    crate::direct::forget_cpp(crate::direct::Kind::Graph, graph.host.obj_ptr());
+    graph.release();
 }
 
 /// One of the graph's methods ([`EeUiGraphCall`]).
 ///
 /// # Safety
 /// `f` is NULL or four live floats; see [`EeUiGraph::call`].
-pub unsafe extern "C" fn ee_ui_graph_call(
-    graph: *const EeUiGraph,
+pub unsafe fn ee_ui_graph_call(
+    graph: &EeUiGraph,
     call: EeUiGraphCall,
     a: isize,
     b: isize,
@@ -679,7 +673,7 @@ pub unsafe extern "C" fn ee_ui_graph_call(
     f: *mut f32,
 ) -> isize {
     // SAFETY: the contract
-    GRAPHS.get(graph).map_or(0, |g| unsafe { g.call(call, a, b, c, f) })
+    unsafe { graph.call(call, a, b, c, f) }
 }
 
 #[cfg(test)]

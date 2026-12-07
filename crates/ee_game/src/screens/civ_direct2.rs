@@ -4,7 +4,7 @@
 //! own exports on their records), the game variant's factor, a player's selection areas, a unit's sight, and the
 //! civilization manager's reads of its db file (any C++ file through ee_base's cppfile.rs).
 
-use core::ffi::{c_long, c_ulong, c_void};
+use core::ffi::c_void;
 use std::ffi::CString;
 use std::sync::{Mutex, OnceLock};
 
@@ -13,8 +13,7 @@ use ee_base::fs::spec::{self, EeFsSpec};
 use ee_base::ustring::{ee_ustring_assign, ee_ustring_assign_text, ee_ustring_startup_path};
 use ee_sim::app::unit_sets::ee_unit_sets_contains;
 use ee_sim::units::player_objects::objects_of;
-use ee_sim::world::layout::layout;
-use ee_sim::world::{StatsView, WorldRead, WorldView};
+use ee_sim::world::{WorldRead, WorldView};
 
 use crate::screens::game_cpp::{
     Cpp as _, EeScreensShimOut, EeScreensShimPtrOut, EeScreensShimText, EeScreensShimULongOut, Ffi,
@@ -22,7 +21,7 @@ use crate::screens::game_cpp::{
 
 fn token() -> WorldRead {
     // SAFETY: these calls come from hosts that hold the world (the module's threads)
-    unsafe { WorldRead::begin() }
+    crate::gamecpp::records::world_read()
 }
 
 /// `gWorld.mPlayers[index]` (0: none).
@@ -33,17 +32,21 @@ fn player_handle(index: i64) -> u64 {
 
 /// An upgrade's record, its class's, and the class's projectile class's (0: none).
 fn upgrade_records(up: usize) -> (usize, usize, usize) {
-    let t = token();
     // SAFETY: a live class upgrade
-    let class = unsafe { StatsView::of(&t, up as u64) }.map_or(0, |s| s.class_handle() as usize);
-    let fields = up + layout().stats_fields as usize;
-    if class == 0 {
+    let Some(upgrade) = (unsafe { crate::gamecpp::records::upgrade_ptr(up).as_ref() }) else {
+        return (0, 0, 0);
+    };
+    let fields = std::ptr::addr_of!(upgrade.fields) as usize;
+    // SAFETY: a live unit class owned by the world
+    let Some(class) = (unsafe { crate::gamecpp::records::class_ptr(upgrade.class_handle() as usize).as_ref() }) else {
         return (fields, 0, 0);
-    }
-    // SAFETY: a live class's pointer member (`mProjectileClass`)
-    let projectile = unsafe { *((class + layout().class_projectile_class as usize) as *const usize) };
-    let projectile_fields = if projectile == 0 { 0 } else { projectile + layout().unit_class_fields as usize };
-    (fields, class + layout().unit_class_fields as usize, projectile_fields)
+    };
+    let class_fields = std::ptr::addr_of!(class.fields) as usize;
+    // SAFETY: a live projectile unit class (or 0)
+    let projectile_fields =
+        unsafe { crate::gamecpp::records::class_ptr(class.projectile_class_handle() as usize).as_ref() }
+            .map_or(0, |p| std::ptr::addr_of!(p.fields) as usize);
+    (fields, class_fields, projectile_fields)
 }
 
 // ---- the simulation's host (civ_manager_calls.rs)
@@ -54,9 +57,9 @@ pub(crate) fn civh_put_range(up: usize, v: f32) {
     // SAFETY: the live upgrade's, its class's and its projectile class's records
     unsafe {
         ee_sim::units::improve::ee_units_upgrade_set_range(
-            fields as *mut _,
-            class as *const _,
-            projectile as *const _,
+            &mut *(fields as *mut _),
+            &*(class as *const _),
+            if projectile == 0 { None } else { Some(&*(projectile as *const _)) },
             v,
         )
     }
@@ -66,7 +69,9 @@ pub(crate) fn civh_put_range(up: usize, v: f32) {
 pub(crate) fn civh_put_max_velocity(up: usize, v: f32) {
     let (fields, class, _) = upgrade_records(up);
     // SAFETY: the live upgrade's and its class's records
-    unsafe { ee_sim::units::stats::ee_units_upgrade_set_max_velocity(fields as *mut _, class as *const _, v) }
+    unsafe {
+        ee_sim::units::stats::ee_units_upgrade_set_max_velocity(&mut *(fields as *mut _), &*(class as *const _), v)
+    }
 }
 
 /// `gWorld.GetGameVariant()->GetFactor(kind)`: the factor of the first (set, factor) pair whose unit set holds the
@@ -75,7 +80,7 @@ pub(crate) fn civh_variant_factor(kind: i64) -> f32 {
     // SAFETY: the world's game variant record
     let v = unsafe { &*crate::tech_tree::host::world_variant() };
     for i in 0..10 {
-        if v.mSets[i] > 0 && ee_unit_sets_contains(v.mSets[i] as usize, kind as c_long as u32) {
+        if v.mSets[i] > 0 && ee_unit_sets_contains(v.mSets[i] as usize, kind as i32 as u32) {
             return v.mFactors[i];
         }
     }
@@ -83,7 +88,7 @@ pub(crate) fn civh_variant_factor(kind: i64) -> f32 {
 }
 
 /// `civh_variant_factor` for ee_sim's scenario events (event_native.rs: was EECivilizationBuilder.cpp's shim).
-pub extern "C" fn ee_screenscpp_civh_variant_factor(kind: i64) -> f32 {
+pub fn ee_screenscpp_civh_variant_factor(kind: i64) -> f32 {
     civh_variant_factor(kind)
 }
 
@@ -107,7 +112,7 @@ pub(crate) fn civh_show_selection_areas(player: i32) {
     // SAFETY: the live player's objects record and its selected group
     unsafe {
         let group = (*objects_of(p)).mSelectedGroup;
-        ee_sim::units::group_host::ee_units_group_do(group as *mut _, 7, core::ptr::null_mut());
+        ee_sim::units::group_host::ee_units_group_do(group.cast(), 7, core::ptr::null_mut());
     }
 }
 
@@ -115,7 +120,7 @@ pub(crate) fn civh_show_selection_areas(player: i32) {
 
 struct Chunk {
     bytes: [u8; 0x1000],
-    read: c_ulong,
+    read: u32,
     byte: u8,
 }
 
@@ -249,9 +254,9 @@ pub(crate) fn cbh_f_create() -> i32 {
 
 /// `gU565518.Write(bytes, length, written)`.
 pub(crate) fn cbh_f_write(t: EeScreensShimText) -> i32 {
-    let mut written: c_ulong = 0;
+    let mut written: u32 = 0;
     // SAFETY: the live global spec; the shim's bytes live for the call
-    unsafe { spec::ee_fs_spec_write(global_spec(), t.ptr, t.len as c_ulong, &mut written) as i32 }
+    unsafe { spec::ee_fs_spec_write(global_spec(), t.ptr, t.len as u32, &mut written) as i32 }
 }
 
 /// `gU565518.GetFile()`.
@@ -321,9 +326,9 @@ pub(crate) fn civl_buffer_resize(size: u64) {
 /// `spec->Read(buffer, size, read)`.
 pub(crate) fn civl_read(s: usize, size: u64) -> i32 {
     let mut b = BYTES.lock().unwrap_or_else(|e| e.into_inner());
-    let mut got: c_ulong = 0;
+    let mut got: u32 = 0;
     // SAFETY: a live C++ file; the buffer holds `size` bytes (civl_buffer_resize)
-    unsafe { cppfile::file_read(s as *mut c_void, b.as_mut_ptr(), size as c_ulong, &mut got) }
+    unsafe { cppfile::file_read(s as *mut c_void, b.as_mut_ptr(), size as u32, &mut got) }
 }
 
 pub(crate) fn civl_buffer(o: EeScreensShimOut) {
@@ -349,12 +354,12 @@ pub(crate) fn civl_delete(s: usize) {
 }
 
 /// `civl_open` for ee_sim's scenario events (event_native.rs: was EECivilizationBuilder.cpp's shim).
-pub extern "C" fn ee_screenscpp_civl_open(s: usize) -> i32 {
+pub fn ee_screenscpp_civl_open(s: usize) -> i32 {
     civl_open(s)
 }
 
 /// `civl_length` for ee_sim's scenario events (event_native.rs: was EECivilizationBuilder.cpp's shim).
-pub extern "C" fn ee_screenscpp_civl_length(s: usize, out: *mut c_ulong) -> i32 {
+pub fn ee_screenscpp_civl_length(s: usize, out: *mut u32) -> i32 {
     // SAFETY: a live C++ file; the out number is writable
     unsafe { cppfile::file_length(s as *mut c_void, out) as i32 }
 }
@@ -457,7 +462,7 @@ fn civ_name(civ: usize) -> Vec<u8> {
         return Vec::new();
     }
     // SAFETY: a live civilization's record
-    unsafe { (*(civ as *const ee_sim::units::player_civ::EeGameCivFields)).mName.bytes().to_vec() }
+    unsafe { (*(civ as *const ee_sim::units::player_civ::EeGameCivFields)).mName.bytes_vec() }
 }
 
 /// `EEShimOut(out, civ->mName)`.
@@ -477,7 +482,7 @@ pub(crate) fn cbh_player_civ_file_is(player: u32, file: EeScreensShimText) -> bo
         return false;
     }
     // SAFETY: the live player's names record
-    let mut name = unsafe { (*ee_sim::units::player_objects::names_of(p)).mCivilizationFile.bytes().to_vec() };
+    let mut name = unsafe { (*ee_sim::units::player_objects::names_of(p)).mCivilizationFile.bytes_vec() };
     name.extend_from_slice(b".civ");
     name == text_bytes(file)
 }
@@ -519,7 +524,7 @@ pub(crate) fn civl_capture(
         &mut Ffi,
         raw_bytes(name),
         user,
-        result as c_long,
+        result as i32,
         civ_name,
         &upgrades_of(raw_bytes(upgrades)),
         &mut ee_sim::app::capture::commit,
@@ -538,10 +543,10 @@ fn raw_bytes<'a>(t: EeScreensShimText) -> &'a [u8] {
 
 /// `new EEMRecord(kind, {player, points, upgrades, name})` (`name` a `UWideString*`): a civilization's upgrades
 /// requested or purchased.
-pub(crate) fn civ_upgrades_message(kind: u8, player: u8, points: c_long, upgrades: &[u32], name: usize) -> usize {
+pub(crate) fn civ_upgrades_message(kind: u8, player: u8, points: i32, upgrades: &[u32], name: usize) -> usize {
     use crate::gamecpp::mrecord::{new_record, EeGamecppMrValue as V};
     let list = V {
-        list: upgrades.as_ptr() as *const u8,
+        list: upgrades.as_ptr().cast::<u8>(),
         list_count: upgrades.len(),
         list_element: core::mem::size_of::<u32>(),
         ..V::integer(0)
@@ -660,7 +665,7 @@ mod cb_sys {
     pub(crate) use ee_ui::lle_hosts::ee_ui_table_setup_text;
 }
 
-static CB_PLAYERS: Mutex<Vec<c_ulong>> = Mutex::new(Vec::new());
+static CB_PLAYERS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
 fn shim_bytes(t: EeScreensShimText) -> &'static [u8] {
     if t.len == 0 || t.ptr.is_null() {
@@ -760,10 +765,7 @@ pub(crate) fn cbh_main_builder_button(form: usize) -> usize {
     if ctl.is_null() {
         return 0;
     }
-    let fields = ee_ui::direct::find(ee_ui::direct::Kind::Control, ctl) as *const ee_ui::controlobj::EeUiControlFields;
-    if !fields.is_null()
-        && unsafe { ee_ui::controlobj::ee_ui_control_is(fields, ee_ui::controlobj::EeUiControlKind::BlinkingButton) }
-    {
+    if ee_ui::direct::control_is(ctl, ee_ui::controlobj::EeUiControlKind::BlinkingButton) {
         ctl as usize
     } else {
         0
@@ -775,7 +777,7 @@ pub(crate) fn cbh_players_clear() {
 }
 
 pub(crate) fn cbh_players_push(player: u32) {
-    CB_PLAYERS.lock().unwrap_or_else(|e| e.into_inner()).push(player as c_ulong);
+    CB_PLAYERS.lock().unwrap_or_else(|e| e.into_inner()).push(player);
 }
 
 pub(crate) fn cbh_reset_players_new() -> usize {
@@ -784,24 +786,19 @@ pub(crate) fn cbh_reset_players_new() -> usize {
     unsafe { crate::gamecpp::game_actions_cpp_host::reset_players_new(&players) }
 }
 
-fn ui_list(list: usize) -> *const ee_ui::listobj::EeUiList {
-    ee_ui::direct::find(ee_ui::direct::Kind::List, list as *const c_void) as *const ee_ui::listobj::EeUiList
-}
-
 fn ge_text(text: usize) -> *mut ee_render::ge::smallobj::EeGeText {
     // SAFETY: live `GEText` (sole member `*mut EeGeText`)
     unsafe { *(text as *const *mut ee_render::ge::smallobj::EeGeText) }
 }
 
 pub(crate) fn cbl_set_line(list: usize, line: u32, text: EeScreensShimText) {
-    let l = ui_list(list);
-    if l.is_null() {
+    let Some(l) = ee_ui::direct::list(list as *mut c_void) else {
         return;
-    }
+    };
     let c = shim_cstr(text);
     // SAFETY: live list and `UWideString` line at `line`
     unsafe {
-        let slot = ee_ui::listobj::ee_ui_list_line(l, 0, line as usize);
+        let slot = ee_ui::listobj::ee_ui_list_line(&l, 0, line as usize);
         if !slot.is_null() {
             ee_base::ustring::ee_uwstring_assign_text(crate::gamecpp::wstr::state(slot as usize), c.as_ptr());
         }
@@ -856,11 +853,11 @@ fn cbl_font_style(text: usize, bold: bool) {
         }
         let f = ee_render::ge::cppobj::counted::<EeGeFont>(font_cpp);
         let name = ee_ge_font_name(f);
-        let bit = ee_render::gestate::GEFontStyle::kFontStyleBold as c_ulong;
-        let cur = ee_ge_font_value(f, V::Style) as c_ulong;
+        let bit = ee_render::gestate::GEFontStyle::kFontStyleBold as u32;
+        let cur = ee_ge_font_value(f, V::Style) as u32;
         let style = if bold { cur | bit } else { cur & !bit };
-        let quality = ee_ge_font_value(f, V::Quality) as c_ulong;
-        let size = ee_ge_font_value(f, V::Size) as c_ulong;
+        let quality = ee_ge_font_value(f, V::Quality) as u32;
+        let size = ee_ge_font_value(f, V::Size) as u32;
         let next = ee_ui::fonttableobj::ee_ui_font_tables(
             ee_ui::fonttableobj::EeUiFontsCall::FindOrCreateFont,
             name as isize,
@@ -897,7 +894,7 @@ pub(crate) fn cbl_text_set(text: usize, value: EeScreensShimText) {
     let mut w = crate::screens::hud_direct::CppWide::from_bytes(&b[..end]);
     // SAFETY: live `GEText` and temporary `UWideString`
     unsafe {
-        ee_render::ge::smallobj::ee_ge_text_set_text(ge_text(text), &w as *const _ as *const c_void);
+        ee_render::ge::smallobj::ee_ge_text_set_text(ge_text(text), core::ptr::from_ref(&w).cast::<c_void>());
         w.free();
     }
 }
@@ -931,13 +928,9 @@ pub(crate) fn cbl_location_top_left(text: usize) {
 }
 
 pub(crate) fn cbl_draw_clipped(list: usize, text: usize) -> i32 {
-    let fields = ee_ui::direct::find(ee_ui::direct::Kind::Control, list as *const c_void)
-        as *const ee_ui::controlobj::EeUiControlFields;
-    if fields.is_null() {
+    let Some(form) = ee_ui::direct::with_fields(list as *mut c_void, |f| f.mForm) else {
         return 0;
-    }
-    // SAFETY: live control's fields record
-    let form = unsafe { (*fields).mForm };
+    };
     if form.is_null() {
         return 0;
     }
@@ -1031,21 +1024,18 @@ pub(crate) fn civh_population_limit(player: i32) -> i64 {
         return 0;
     }
     let refs = ee_sim::units::player::ee_units_player_refs(p as *const c_void);
-    // SAFETY: live player
-    unsafe {
-        cb_sys::ee_units_player_virtual(
-            (&refs as *const ee_sim::units::player::EeUnitsPlayerRefs).cast(),
-            ee_sim::units::player::EE_UNITS_PLAYER_POPULATION_LIMIT,
-            core::ptr::null_mut(),
-            0,
-            0,
-            false,
-        ) as c_long as i64
-    }
+    cb_sys::ee_units_player_virtual(
+        &refs,
+        ee_sim::units::player::EE_UNITS_PLAYER_POPULATION_LIMIT,
+        core::ptr::null_mut(),
+        0,
+        0,
+        false,
+    ) as i32 as i64
 }
 
 pub(crate) fn civh_sound(kind: i64) -> usize {
-    crate::preload_media::sound_get(kind as c_long as c_ulong)
+    crate::preload_media::sound_get(kind as i32 as u32)
 }
 
 pub(crate) fn civh_sound_load(sound: usize) {
@@ -1056,11 +1046,11 @@ pub(crate) fn civh_sound_load(sound: usize) {
 }
 
 pub(crate) fn civh_effect(kind: i64) -> usize {
-    ee_render::gfx::geffect_table::ee_gfx_geffect_get(kind as c_long as c_ulong) as usize
+    ee_render::gfx::geffect_table::ee_gfx_geffect_get(kind as i32 as u32) as usize
 }
 
 fn effect_to_media(effect: usize) -> usize {
-    effect + layout().graphic_effect_fields as usize - core::mem::size_of::<usize>()
+    effect + core::mem::offset_of!(crate::preload_media::EeGameGraphicEffect, media_kind)
 }
 
 pub(crate) fn civh_effect_load(effect: usize) {
@@ -1079,7 +1069,7 @@ pub(crate) fn civh_add_effect(player: i32, effect: usize) {
     unsafe {
         let lists = (*objects_of(p)).mLists;
         cb_sys::ee_units_lists_add(
-            lists.cast(),
+            &mut *lists.cast(),
             ee_sim::units::player_lists::EE_UNITS_LISTS_MEDIA,
             effect_to_media(effect) as u64,
         );
@@ -1087,5 +1077,5 @@ pub(crate) fn civh_add_effect(player: i32, effect: usize) {
 }
 
 pub(crate) fn civm_powers_cost() -> i64 {
-    crate::gamecpp::options::rule_long(&ee_data::ffi::game_rules().civ_builder.powers_cost) as c_long as i64
+    crate::gamecpp::options::rule_long(&ee_data::ffi::game_rules().civ_builder.powers_cost) as i32 as i64
 }

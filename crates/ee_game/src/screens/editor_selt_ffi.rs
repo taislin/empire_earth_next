@@ -1,7 +1,7 @@
 //! `extern "C"` for the load thread and the text actions (`editor_selt.rs`): the C++ members forward here; the
 //! statements go to `ee_screenscpp_seltx` (`Scenario Editor/EESELoadThread.cpp`), the `_R_` ones are answered here.
 
-use core::ffi::{c_long, c_ulong, c_void};
+use core::ffi::c_void;
 use core::ptr::null_mut;
 
 use ee_ui::direct::{self, Cpp};
@@ -10,7 +10,7 @@ use ee_ui::formobj::EeUiFormCall;
 use crate::screens::editor_selt::*;
 
 /// `kFPPrecision53` (`_PC_53`).
-const FP_PRECISION53: c_ulong = 0x10000;
+const FP_PRECISION53: u32 = 0x10000;
 
 /// One statement: the `_R_` ones here, the others the C++'s.
 fn statement(op: u32, p: [usize; 3], a: [i64; 4]) -> i64 {
@@ -44,7 +44,7 @@ fn statement(op: u32, p: [usize; 3], a: [i64; 4]) -> i64 {
             0
         }
         EE_SCREENS_SELTX_R_EDIT_TEXT => {
-            let edit = direct::form_call(p[0] as Cpp, EeUiFormCall::ControlById, a[0] as c_ulong as isize, 0);
+            let edit = direct::form_call(p[0] as Cpp, EeUiFormCall::ControlById, a[0] as u32 as isize, 0);
             let text = crate::screens::editor_direct::edit_line(edit as Cpp);
             let n = text.len().min(a[3].max(0) as usize);
             // SAFETY: p2 holds a3 bytes (the statement's contract)
@@ -68,7 +68,7 @@ fn statement(op: u32, p: [usize; 3], a: [i64; 4]) -> i64 {
         // player p1's mTechnologies->Get(a0)->LoadMedia(p1) / UnloadMedia(p1) (the tree is Rust's: tech_tree objects.rs)
         EE_SCREENS_SELTX_TECH_LOAD_MEDIA | EE_SCREENS_SELTX_TECH_UNLOAD_MEDIA => {
             use crate::tech_tree::objects::{ee_gamecpp_tech_obj_media, get, player_tree};
-            let node = get(player_tree(p[1]), a[0] as c_ulong as c_long);
+            let node = get(player_tree(p[1]), a[0] as u32 as i32);
             ee_gamecpp_tech_obj_media(node as *mut c_void, p[1] as *mut c_void, op == EE_SCREENS_SELTX_TECH_LOAD_MEDIA);
             0
         }
@@ -145,7 +145,7 @@ fn world(op: u32, p: [usize; 3], a: [i64; 4]) -> Option<i64> {
     };
     let mesh = || {
         // SAFETY: the world's live map's objects
-        unsafe { (*crate::rts::map::objects_of(records::g_rts().mMap as usize)).mTerrainMesh as *mut c_void }
+        unsafe { crate::rts::map::map_ref(records::g_rts().mMap as usize).terrain_mesh_handle() as *mut c_void }
     };
     let editor = || crate::screens::editor_form_ffi::editor_rust() as usize;
     // SAFETY: (every arm) the statement's live objects, as the C++ statement used them
@@ -179,13 +179,13 @@ fn world(op: u32, p: [usize; 3], a: [i64; 4]) -> Option<i64> {
                 crate::gamecpp::db_media::ee_gamecpp_db_terrain_mesh(player, mesh(), false)
             }
             EE_SCREENS_SELTX_LOAD_CLASS_BUTTONS => {
-                h(O::PlLoadButtons, p[1] as _, &[a[0] as c_long as i64]);
+                h(O::PlLoadButtons, p[1] as _, &[a[0] as i32 as i64]);
             }
             EE_SCREENS_SELTX_UNLOAD_CLASS_MEDIA => {
-                h(O::PlUnloadClassMedia, p[1] as _, &[a[0] as c_long as i64]);
+                h(O::PlUnloadClassMedia, p[1] as _, &[a[0] as i32 as i64]);
             }
             EE_SCREENS_SELTX_UNLOAD_CLASS_BUTTONS => {
-                h(O::PlUnloadClassButtons, p[1] as _, &[a[0] as c_long as i64]);
+                h(O::PlUnloadClassButtons, p[1] as _, &[a[0] as i32 as i64]);
             }
             EE_SCREENS_SELTX_ADD_PENDING => {
                 h(O::PlAddPendingUnits, p[1] as _, &[0, 0]);
@@ -193,7 +193,7 @@ fn world(op: u32, p: [usize; 3], a: [i64; 4]) -> Option<i64> {
             EE_SCREENS_SELTX_FLUSH_PLACEMENTS => sys::ee_rts_world_flush_queued_placements(records::g_world() as _),
             EE_SCREENS_SELTX_REMOVE_KILLED => sys::ee_rts_player_remove_killed_units(player),
             EE_SCREENS_SELTX_RELEASE_PENDING => {
-                let groups = crate::gamecpp::pobj(p[1] as _).mGroupLists as *mut c_void;
+                let groups = &mut *crate::gamecpp::pobj(p[1] as _).mGroupLists.as_ptr();
                 sys::ee_rts_eeplayer_release_pending_units(player, groups);
             }
             EE_SCREENS_SELTX_EXPORT_TEXT | EE_SCREENS_SELTX_IMPORT_TEXT => {
@@ -202,7 +202,7 @@ fn world(op: u32, p: [usize; 3], a: [i64; 4]) -> Option<i64> {
                 return Some(if op == EE_SCREENS_SELTX_EXPORT_TEXT {
                     sys::ee_scenario_en_text(manager, spec, true, 0, false)
                 } else {
-                    sys::ee_scenario_en_text(manager, spec, false, a[0] as c_ulong, a[1] != 0)
+                    sys::ee_scenario_en_text(manager, spec, false, a[0] as u32, a[1] != 0)
                 } as i64);
             }
             EE_SCREENS_SELTX_REFRESH_GROUP | EE_SCREENS_SELTX_RESUME_GROUP => {
@@ -266,7 +266,7 @@ fn host() -> impl FnMut(u32, [usize; 3], [i64; 4]) -> i64 {
 }
 
 /// `EESELoadThread::EESELoadThread(editor, priority)`.
-pub fn ee_screens_selt_construct(thread: *mut c_void, editor: *mut c_void, priority: c_long) {
+pub fn ee_screens_selt_construct(thread: *mut c_void, editor: *mut c_void, priority: i32) {
     construct(&mut host(), thread as usize, editor as usize, priority as i64);
 }
 
@@ -276,12 +276,12 @@ pub fn ee_screens_selt_destroy(thread: *mut c_void) {
 }
 
 /// `EESELoadThread::Main(thread)` (the thread procedure).
-pub fn ee_screens_selt_main(thread: *mut c_void) -> c_ulong {
+pub fn ee_screens_selt_main(thread: *mut c_void) -> u32 {
     main(&mut host(), thread as usize)
 }
 
 /// The text actions' `Virtual4` (`action` its [`EeScreensSeltInfo`]): the export (`import` false) or the import.
-pub extern "C" fn ee_screens_seia_run(action: *mut c_void, import_text: bool) {
+pub fn ee_screens_seia_run(action: *mut c_void, import_text: bool) {
     if import_text {
         import(&mut host(), action as usize);
     } else {
@@ -290,7 +290,7 @@ pub extern "C" fn ee_screens_seia_run(action: *mut c_void, import_text: bool) {
 }
 
 /// The questions' answers: `EESEExportTextAnswer(spec)` (`import` false) or `EESEImportTextAnswer(info)`.
-pub extern "C" fn ee_screens_seia_answer(p: *mut c_void, import_text: bool) {
+pub fn ee_screens_seia_answer(p: *mut c_void, import_text: bool) {
     if import_text {
         import_answer(&mut host(), p as usize);
     } else {
@@ -300,7 +300,7 @@ pub extern "C" fn ee_screens_seia_answer(p: *mut c_void, import_text: bool) {
 
 /// The buttons' events' `ProcessEvent(form)` (the `EESEERust` kinds `EE_SCREENS_SEE_TEXT_*`): the export (`import`
 /// false) or the import.
-pub extern "C" fn ee_screens_seia_event(form: *mut c_void, import_text: bool) -> c_long {
+pub fn ee_screens_seia_event(form: *mut c_void, import_text: bool) -> i32 {
     (if import_text { import_event(&mut host(), form as usize) } else { export_event(&mut host(), form as usize) })
-        as c_long
+        as i32
 }

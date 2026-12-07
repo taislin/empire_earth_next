@@ -2,8 +2,6 @@
 //! target (the render viewport's centre on the map, else its tile's centre), the hot keys' kept units and the
 //! forms' list and combo box selections.
 
-use core::ffi::{c_long, c_ulong};
-
 use crate::screens::game_cpp::{Cpp, EeScreensShimLongOut as LongOut, EeScreensShimULongOut as ULongOut};
 
 /// `kErrorFailed`.
@@ -13,7 +11,7 @@ const ERROR_FAILED: i32 = 9;
 pub(crate) fn hot_key_target<C: Cpp + ?Sized>(c: &mut C) -> [f32; 2] {
     c.hk_target_reset();
     if !c.hk_location_at() {
-        let (mut x, mut y): (c_long, c_long) = (0, 0);
+        let (mut x, mut y): (i32, i32) = (0, 0);
         c.hk_tile_at(LongOut::of(&mut x), LongOut::of(&mut y));
         return [x as f32 + 0.5, y as f32 + 0.5];
     }
@@ -32,14 +30,14 @@ pub(crate) fn hot_key_keep<C: Cpp + ?Sized>(c: &mut C, units: &[u64]) {
 /// control) and the selection (0 then).
 pub(crate) fn selection<C: Cpp + ?Sized>(c: &mut C, form: usize, control: u32, list: bool) -> (i32, u32) {
     let ctl = c.sel_control(form, control);
-    let mut selection: c_ulong = 0;
+    let mut selection: u32 = 0;
     let mut result = ERROR_FAILED;
     if ctl != 0 && list {
         result = c.sel_list(ctl, ULongOut::of(&mut selection));
     } else if ctl != 0 {
         result = c.sel_combo(ctl, ULongOut::of(&mut selection));
     }
-    (result, selection as u32)
+    (result, selection)
 }
 
 #[cfg(test)]

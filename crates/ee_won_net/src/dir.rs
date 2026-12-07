@@ -281,7 +281,6 @@ pub fn parse_single(data: &[u8]) -> (Reply, Option<Entity>) {
 // ---- the C ABI (WONDir/DirEntityReplyParser.cpp)
 
 /// A data object across the C ABI.
-#[repr(C)]
 pub struct EeWonDirDataObject {
     pub data_type: *const u8,
     pub data_type_len: usize,
@@ -291,7 +290,6 @@ pub struct EeWonDirDataObject {
 }
 
 /// An ACL permission across the C ABI (the raw values).
-#[repr(C)]
 pub struct EeWonDirAcl {
     pub kind: u8,
     pub user: i32,
@@ -300,7 +298,6 @@ pub struct EeWonDirAcl {
 }
 
 /// An entity across the C ABI; valid only during the sink's call. `fields` is the `read` bits.
-#[repr(C)]
 pub struct EeWonDirEntity {
     pub fields: u32,
     pub kind: u8,
@@ -332,7 +329,6 @@ pub type EeWonDirEntitySink = unsafe extern "C" fn(context: *mut c_void, entity:
 
 /// A parse's end across the C ABI: `kind` 0 parsed (`status` the reply's status), 1 invalid header, 2 the server's
 /// negative `status`, 3 cut short; `sequence` when `has_sequence`.
-#[repr(C)]
 pub struct EeWonDirReply {
     pub kind: i32,
     pub status: i32,
@@ -387,7 +383,7 @@ pub(crate) unsafe fn give(e: &Entity, sink: EeWonDirEntitySink, context: *mut c_
 
 /// A DirEntity's member that `ee_won_dir_entity_fill` sets (R6 WON round 33: DirEntityReplyParser.cpp's
 /// DirMakeEntity's decisions are Rust's, each assignment one case of the C++ setter).
-#[repr(C)]
+#[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeWonDirSet {
     /// `mType = (char)num`

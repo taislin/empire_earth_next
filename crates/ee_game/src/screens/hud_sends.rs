@@ -10,8 +10,6 @@
 // (the casts of `long`s are no-ops on Windows and conversions on LP64)
 #![allow(clippy::unnecessary_cast)]
 
-use std::os::raw::c_long;
-
 use crate::screens::chat::EE_SCREENS_GAME_CH_CHAT_TYPE;
 use crate::screens::diplomacy::{EE_SCREENS_GAME_DS_CHAT, EE_SCREENS_GAME_DS_RESOURCES, EE_SCREENS_GAME_DS_STANCE};
 use crate::screens::game_actions::{
@@ -82,7 +80,7 @@ pub(crate) fn int(v: i64) -> EeScreensGaValue {
 
 /// `(long)v`: the low bits as a C `long` (32 bits on Windows).
 pub(crate) fn long(v: i64) -> EeScreensGaValue {
-    int(v as c_long as i64)
+    int(v as i32 as i64)
 }
 
 /// `(unsigned char)v`.

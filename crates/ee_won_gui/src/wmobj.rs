@@ -16,13 +16,13 @@
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::guictl::EeWonRect4;
 use crate::guievent;
 use crate::guihost::{EeWonGuiHostFn, EeWonGuiOp as Op};
 use crate::guiwin;
-use crate::handles::{self, HandleTable, Handled, StateCell};
+use crate::handles::StateCell;
 use crate::wmcache::Caches;
 use crate::wmloop::Loop;
 
@@ -96,12 +96,12 @@ const COMPONENT_EVENT_END_POPUP: isize = 30;
 /// the container's, the references and (round 40) the two virtuals through the component host.
 fn game_comp(call: EeWonWmComp, comp: isize, c: isize, d: isize) -> Option<isize> {
     use crate::compobj::{ee_won_comp_call, host, EeWonCompCall as K};
-    use crate::ctobj::{ct_call, EeWonContainer, EeWonCtCall as T};
+    use crate::ctobj::{ct_call, EeWonCtCall as T};
     use EeWonWmComp as W;
     // SAFETY: the game's live component (the manager's call's contract); the calls re-enter through their entries
     let kc = |k: K, a: isize, b: isize| unsafe { ee_won_comp_call(comp as *mut c_void, host(), k, a, b, 0) };
     let m = crate::compmem::get(comp);
-    let ct = |k: T| ct_call(m.ct as *const EeWonContainer, k, 0, 0, 0);
+    let ct = |k: T| ct_call(m.ct, k, 0, 0, 0);
     Some(match call {
         W::SetFlags => kc(K::SetFlags, c, (d != 0) as isize),
         W::Parent => m.parent,
@@ -131,7 +131,7 @@ fn game_comp(call: EeWonWmComp, comp: isize, c: isize, d: isize) -> Option<isize
         // `FireEvent(ComponentEvent_EndPopup)` and the container's own FindChildAt (no class overrides
         // FindClickChildAt or FindChildAt): R6 WON GUI round 40
         W::FireEndPopup => kc(K::FireEvent, COMPONENT_EVENT_END_POPUP, 0),
-        W::ClickChildAt => ct_call(m.ct as *const EeWonContainer, T::FindChildAt, c, d, 0),
+        W::ClickChildAt => ct_call(m.ct, T::FindChildAt, c, d, 0),
         // the two virtuals through the component host (R6 WON GUI round 40)
         W::MouseWheel => {
             crate::compobj::comp().v_mouse_wheel(comp, c);
@@ -603,10 +603,43 @@ pub struct EeWonWm {
     pub(crate) cur_depth: AtomicI32,
 }
 
-static WMS: HandleTable<EeWonWm> = HandleTable::new(28);
-impl Handled for EeWonWm {
-    fn handle_table() -> &'static HandleTable<Self> {
-        &WMS
+/// Shared reference to a Rust WindowManager (`Arc<EeWonWm>`).
+#[derive(Clone)]
+pub struct WmRef(Arc<EeWonWm>);
+
+impl std::ops::Deref for WmRef {
+    type Target = EeWonWm;
+    fn deref(&self) -> &EeWonWm {
+        &self.0
+    }
+}
+
+impl WmRef {
+    /// A new Rust WindowManager for the shell `manager`, its calls out through `host`.
+    pub fn new(manager: *mut c_void, host: EeWonGuiHostFn) -> Self {
+        Self(Arc::new(EeWonWm::new(manager, host)))
+    }
+
+    /// Releases all held members in reverse order (`~WindowManager`).
+    pub fn release_all(&self) {
+        self.0.release_loop();
+        self.0.release_members();
+        self.0.release_caches();
+    }
+
+    /// One of WindowManager's methods (`EeWonWmCall`).
+    pub fn call(&self, call: EeWonWmCall, a: isize, b: isize, c: isize, d: isize) -> isize {
+        self.0.call(call, a, b, c, d)
+    }
+
+    /// The popup list's `i`-th entry (0 past the end).
+    pub fn popup_at(&self, i: usize) -> isize {
+        self.0.st.borrow().popups.get(i).copied().unwrap_or(0)
+    }
+
+    /// A set's `i`-th entry (`which` an `EeWonWmSet`; 0 past the end).
+    pub fn set_at(&self, which: u32, i: usize) -> isize {
+        self.0.set_at(which, i)
     }
 }
 
@@ -1453,41 +1486,6 @@ impl EeWonWm {
     }
 }
 
-/// A new Rust WindowManager for the C++ `manager`, its calls out through `host`.
-pub fn ee_won_wm_new(manager: *mut c_void, host: EeWonGuiHostFn) -> *mut EeWonWm {
-    handles::insert(EeWonWm::new(manager, host))
-}
-
-/// The manager's object freed, its held members given back first (the broadcast set, the deferred timer
-/// removals, the timer events, the event list and the window set; then the popup members; then the caches: the
-/// original's members in reverse order).
-pub fn ee_won_wm_free(wm: *mut EeWonWm) {
-    if let Some(w) = handles::remove::<EeWonWm>(wm as usize) {
-        w.release_loop();
-        w.release_members();
-        w.release_caches();
-        crate::gamewin::unbind_manager(wm as isize);
-    }
-}
-
-/// Safe internal WindowManager call.
-pub(crate) fn wm_call(wm: *const EeWonWm, call: EeWonWmCall, a: isize, b: isize, c: isize, d: isize) -> isize {
-    handles::lookup::<EeWonWm>(wm as usize).map_or(0, |w| w.call(call, a, b, c, d))
-}
-
-/// One of WindowManager's methods (`EeWonWmCall`).
-///
-/// # Safety
-/// `wm` is live; the call's arguments as documented.
-pub unsafe fn ee_won_wm_call(wm: *const EeWonWm, call: EeWonWmCall, a: isize, b: isize, c: isize, d: isize) -> isize {
-    wm_call(wm, call, a, b, c, d)
-}
-
-/// The popup list's `i`-th entry (0 past the end; the goldens' trace of the list).
-pub fn ee_won_wm_popup_at(wm: *const EeWonWm, i: usize) -> isize {
-    handles::lookup::<EeWonWm>(wm as usize).map_or(0, |w| w.st.borrow().popups.get(i).copied().unwrap_or(0))
-}
-
 /// `InitColorScheme`'s 17 standard colours, in `StandardColor` order (3D dark shadow, face, highlight, shadow,
 /// scroll bar, button text, grey text, highlight, highlight text, tool tip back and text, menu back and text, back,
 /// text, link, link down).
@@ -1500,7 +1498,7 @@ const STANDARD_COLORS: [u32; 17] = [
 ///
 /// # Safety
 /// `out` has room for 17 colours.
-pub unsafe fn ee_won_wm_standard_colors(out: *mut u32) {
+pub(crate) unsafe fn ee_won_wm_standard_colors(out: *mut u32) {
     // SAFETY: room for 17 (the contract)
     unsafe { std::ptr::copy_nonoverlapping(STANDARD_COLORS.as_ptr(), out, STANDARD_COLORS.len()) };
 }

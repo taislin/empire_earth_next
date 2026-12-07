@@ -12,8 +12,6 @@
 // the original's negated float tests are kept as written (a NaN takes the same branch)
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
-use std::os::raw::c_long;
-
 /// The day phases' limits (ee/EEAmbientSoundManager.h).
 const DAWN_TIME: f32 = 0.955;
 const DUSK_TIME: f32 = 0.452;
@@ -35,33 +33,31 @@ const HEIGHT_EPSILON: f32 = 0.01;
 const SILENCE: f32 = 0.005;
 
 /// The world analyzer's counts (`EEAmbientWorldAnalyzer`, after its vtable), in the class's order.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeAppAmbientCounts {
-    pub mNumAirRaiders: c_long,
-    pub mNumTrees: c_long,
-    pub mNumCitizens: c_long,
-    pub mNumAttackers: c_long,
-    pub mNumFarms: c_long,
-    pub mNumGoats: c_long,
-    pub mNumEagles: c_long,
-    pub mL20: c_long,
-    pub mL24: c_long,
-    pub mL28: c_long,
+    pub mNumAirRaiders: i32,
+    pub mNumTrees: i32,
+    pub mNumCitizens: i32,
+    pub mNumAttackers: i32,
+    pub mNumFarms: i32,
+    pub mNumGoats: i32,
+    pub mNumEagles: i32,
+    pub mL20: i32,
+    pub mL24: i32,
+    pub mL28: i32,
     /// the first visible forest's resource kind (0: none yet)
-    pub mForestType: c_long,
+    pub mForestType: i32,
 }
 
 /// `EEAmbientSoundManager`'s plain members (the analyzer, the generator and the sounds stay C++).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeAppAmbientFields {
     /// the day phase: 1 night .. 4 dawn (see [`phase`])
-    pub mState: c_long,
-    pub mFrameCount: c_long,
-    pub mNextUpdateFrame: c_long,
+    pub mState: i32,
+    pub mFrameCount: i32,
+    pub mNextUpdateFrame: i32,
     /// 10 frames
-    pub mUpdateInterval: c_long,
+    pub mUpdateInterval: i32,
     pub mIsEnabled: bool,
     pub mIsPaused: bool,
 }
@@ -84,8 +80,8 @@ impl Default for EeAppAmbientFields {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeAppAmbientSoundFields {
-    pub mSoundID: c_long,
-    pub mSoundIndex: c_long,
+    pub mSoundID: i32,
+    pub mSoundIndex: i32,
     pub mProbability: f32,
     pub mVolume: f32,
     pub mTargetVolume: f32,
@@ -99,8 +95,8 @@ pub struct EeAppAmbientSoundFields {
     pub mF38: f32,
     pub mF3C: f32,
     /// ms
-    pub mInterval: c_long,
-    pub mNextTime: c_long,
+    pub mInterval: i32,
+    pub mNextTime: i32,
     pub mIsLooping: bool,
 }
 
@@ -129,7 +125,6 @@ impl Default for EeAppAmbientSoundFields {
 }
 
 /// The database record's fields `Init` copies (EEAmbientSoundRecord).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeAppAmbientRecord {
     pub sound_id: i32,
@@ -185,10 +180,10 @@ fn put<H: AmbientHost + ?Sized>(h: &mut H, slot: usize, s: &EeAppAmbientSoundFie
 
 /// `EEAmbientSound::Init`: the slot from its database record, silent.
 pub fn init(s: &mut EeAppAmbientSoundFields, r: &EeAppAmbientRecord) {
-    s.mSoundIndex = r.sound_id as c_long;
+    s.mSoundIndex = r.sound_id;
     s.mFadeUp = r.fade_up;
     s.mFadeDown = r.fade_down;
-    s.mSoundID = r.sound_id as c_long;
+    s.mSoundID = r.sound_id;
     s.mStartVolume = r.start_volume;
     s.mMaximumVolume = r.maximum_volume;
     s.mProbability = r.probability;
@@ -196,7 +191,7 @@ pub fn init(s: &mut EeAppAmbientSoundFields, r: &EeAppAmbientRecord) {
     s.mVolume = 0.0;
     s.mIsLooping = false;
     s.mNextTime = 0;
-    s.mInterval = if r.interval_seconds != 0 { (r.interval_seconds as c_long).wrapping_mul(1000) } else { 0 };
+    s.mInterval = if r.interval_seconds != 0 { r.interval_seconds.wrapping_mul(1000) } else { 0 };
 }
 
 /// `SetTargetVolume`: kept within 0 .. the maximum.
@@ -300,10 +295,10 @@ fn random_range<H: AmbientHost + ?Sized>(h: &mut H, low: f32, high: f32) -> f32 
 }
 
 /// `RandomInteger`: between two bounds, inclusive (the C cast's truncation).
-fn random_integer<H: AmbientHost + ?Sized>(h: &mut H, low: c_long, high: c_long) -> c_long {
+fn random_integer<H: AmbientHost + ?Sized>(h: &mut H, low: i32, high: i32) -> i32 {
     let limit = high.wrapping_add(1);
     let r = h.random() * (limit.wrapping_sub(low) as f32) + low as f32;
-    let mut result = r as c_long;
+    let mut result = r as i32;
     if result == limit {
         result = high;
     }
@@ -311,7 +306,7 @@ fn random_integer<H: AmbientHost + ?Sized>(h: &mut H, low: c_long, high: c_long)
 }
 
 /// The day phase of a time of day: 3 day (before dusk), 2 dusk, 4 night (before dawn), 1 dawn.
-pub fn phase(time_of_day: f32) -> c_long {
+pub fn phase(time_of_day: f32) -> i32 {
     if time_of_day < 0.5 {
         if time_of_day < DUSK_TIME {
             3
@@ -332,7 +327,7 @@ pub fn update_state<H: AmbientHost + ?Sized>(
     c: &EeAppAmbientCounts,
     h: &mut H,
     tod: f32,
-    time: c_long,
+    time: i32,
 ) {
     m.mState = phase(tod);
     match m.mState {
@@ -350,7 +345,7 @@ fn check_state<H: AmbientHost + ?Sized>(
     c: &EeAppAmbientCounts,
     h: &mut H,
     tod: f32,
-    time: c_long,
+    time: i32,
 ) {
     if phase(tod) != m.mState {
         update_state(m, c, h, tod, time);
@@ -369,7 +364,7 @@ fn bird_mix<H: AmbientHost + ?Sized>(c: &EeAppAmbientCounts, h: &mut H) -> (f32,
 }
 
 /// `UpdateDay` (state 3): the wind silenced; early in the day, when due and the chance allows, a bird call.
-fn update_day<H: AmbientHost + ?Sized>(c: &EeAppAmbientCounts, h: &mut H, tod: f32, time: c_long) {
+fn update_day<H: AmbientHost + ?Sized>(c: &EeAppAmbientCounts, h: &mut H, tod: f32, time: i32) {
     set_target_volume(h, 7, 0.0);
     let bird = get(h, 9);
     if !(tod <= NIGHT_TIME) || !(bird.mNextTime <= time) {
@@ -400,7 +395,7 @@ fn update_night<H: AmbientHost + ?Sized>(
     c: &EeAppAmbientCounts,
     h: &mut H,
     tod: f32,
-    time: c_long,
+    time: i32,
 ) {
     let wind = get(h, 7);
     let mut volume = tod * wind.mMaximumVolume;
@@ -421,7 +416,7 @@ fn update_night<H: AmbientHost + ?Sized>(
     let pitch = random_range(h, 0.9, BIRD_PITCH_HIGH);
     h.play(9, bird.mMaximumVolume * scale, pan, pitch);
     let mut bird = get(h, 9);
-    bird.mNextTime = ((h.random() * bird.mInterval as f32) as c_long).wrapping_add(time);
+    bird.mNextTime = ((h.random() * bird.mInterval as f32) as i32).wrapping_add(time);
     put(h, 9, &bird);
 }
 
@@ -450,7 +445,7 @@ fn tree_ratio<H: AmbientHost + ?Sized>(c: &EeAppAmbientCounts, h: &mut H) -> f32
 
 /// A call when due and the chance allows: the next time set first, then the sound at a random part of its maximum
 /// (the farm's, goat's, eagle's and the space sounds').
-fn chance_call<H: AmbientHost + ?Sized>(h: &mut H, slot: usize, time: c_long, low: f32, high: f32) {
+fn chance_call<H: AmbientHost + ?Sized>(h: &mut H, slot: usize, time: i32, low: f32, high: f32) {
     let s = get(h, slot);
     if !(s.mNextTime <= time) {
         return;
@@ -469,7 +464,7 @@ fn chance_call<H: AmbientHost + ?Sized>(h: &mut H, slot: usize, time: c_long, lo
 }
 
 /// `UpdateAnimals`: the dawn and dusk animal calls and crickets, the citizens' chatter (more than 3 visible) when due.
-fn update_animals<H: AmbientHost + ?Sized>(m: &EeAppAmbientFields, c: &EeAppAmbientCounts, h: &mut H, time: c_long) {
+fn update_animals<H: AmbientHost + ?Sized>(m: &EeAppAmbientFields, c: &EeAppAmbientCounts, h: &mut H, time: i32) {
     let ratio = tree_ratio(c, h);
     if m.mState == 4 || m.mState == 2 {
         let s = get(h, 10);
@@ -545,7 +540,7 @@ fn update_forest<H: AmbientHost + ?Sized>(
     m: &EeAppAmbientFields,
     c: &EeAppAmbientCounts,
     h: &mut H,
-    time: c_long,
+    time: i32,
     ratio: f32,
 ) -> bool {
     if (m.mState == 3 || m.mState == 1) && (ratio >= 0.11 || c.mNumTrees >= 160) {
@@ -576,7 +571,7 @@ fn update_forest<H: AmbientHost + ?Sized>(
 
 /// `UpdateTerrain`: the crowd and battle noise, the farm, goat and eagle calls, the air raid sirens, the wind over
 /// water, the space sounds, the forest sounds and the quiet background, from the visible units and tiles.
-fn update_terrain<H: AmbientHost + ?Sized>(m: &EeAppAmbientFields, c: &EeAppAmbientCounts, h: &mut H, time: c_long) {
+fn update_terrain<H: AmbientHost + ?Sized>(m: &EeAppAmbientFields, c: &EeAppAmbientCounts, h: &mut H, time: i32) {
     let water = h.visible_water();
     let space = h.visible_space();
     let ratio = tree_ratio(c, h);
@@ -657,7 +652,7 @@ fn update_terrain<H: AmbientHost + ?Sized>(m: &EeAppAmbientFields, c: &EeAppAmbi
 /// `Update`: one ambient update (the phase, the terrain and animal sounds, the fades), then the world counts cleared.
 pub fn update<H: AmbientHost + ?Sized>(m: &mut EeAppAmbientFields, c: &mut EeAppAmbientCounts, h: &mut H) {
     let tod = h.time_of_day();
-    let time = h.time() as c_long;
+    let time = h.time() as i32;
     check_state(m, c, h, tod, time);
     update_terrain(m, c, h, time);
     update_animals(m, c, h, time);

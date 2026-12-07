@@ -8,7 +8,6 @@
 //! past the map panics. The game's dimensions are powers of two (the random map's grid sizes, the mesh's 64).
 
 use crate::random::URandom;
-use std::ffi::c_ulong;
 
 /// A `U2DFractal`: `dimension` x `dimension` values, column `x` first as the C++'s `mValues[x][y]`.
 #[derive(Clone, Debug, PartialEq)]
@@ -109,39 +108,6 @@ impl EeUtilFractal {
             }
         }
     }
-}
-
-// ---- the C interface (lle/U2DFractal.h)
-
-/// `U2DFractal(dimension)`: an uncomputed map (all 0).
-pub fn ee_util_fractal_new(dimension: c_ulong) -> *mut EeUtilFractal {
-    Box::into_raw(Box::new(EeUtilFractal::new(dimension as u32)))
-}
-
-/// The destructor.
-///
-/// # Safety
-/// `fractal` came from `ee_util_fractal_new` and is not used again.
-pub unsafe fn ee_util_fractal_free(fractal: *mut EeUtilFractal) {
-    if !fractal.is_null() {
-        drop(Box::from_raw(fractal));
-    }
-}
-
-/// `ComputeFractal`.
-///
-/// # Safety
-/// `fractal` is a live map.
-pub unsafe fn ee_util_fractal_compute(fractal: *mut EeUtilFractal, corner: f32, range: f32, seed: c_ulong) {
-    (*fractal).compute(corner, range, seed as u32);
-}
-
-/// `GetValue`.
-///
-/// # Safety
-/// `fractal` is a live map.
-pub unsafe fn ee_util_fractal_value(fractal: *const EeUtilFractal, x: c_ulong, y: c_ulong) -> f32 {
-    (*fractal).value(x as u32, y as u32)
 }
 
 #[cfg(test)]

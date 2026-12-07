@@ -8,14 +8,13 @@
 //! their host. The lists are a `Mutex` never held across a call out (fonts are asked for from the UI thread and, by
 //! the game's text, other threads, unguarded in the original).
 
-use core::ffi::{c_long, c_ulong};
 use std::sync::{Mutex, MutexGuard};
 
 use crate::font::{self, DbFont, FontHost};
 use crate::obj::{EeUiHostFn, EeUiOp as Op, Host};
 
 /// `kErrorOK`.
-const ERROR_OK: c_long = 0;
+const ERROR_OK: i32 = 0;
 
 /// The record's size on disk (`UIDbDataFonts`).
 const RECORD_SIZE: usize = core::mem::size_of::<DbFont>();
@@ -25,9 +24,9 @@ const RECORD_SIZE: usize = core::mem::size_of::<DbFont>();
 struct Entry {
     /// `mName`: a C++ `UString` (the string table's face), held by address.
     name: isize,
-    style: c_ulong,
-    quality: c_ulong,
-    size: c_ulong,
+    style: u32,
+    quality: u32,
+    size: u32,
 }
 
 struct Lists {
@@ -67,9 +66,9 @@ pub enum EeUiFontsCall {
 struct Search {
     h: Host,
     name: isize,
-    style: c_ulong,
-    quality: c_ulong,
-    size: c_ulong,
+    style: u32,
+    quality: u32,
+    size: u32,
 }
 
 impl FontHost for Search {
@@ -95,23 +94,23 @@ impl FontHost for Search {
     }
 }
 
-fn find_or_create(h: Host, name: isize, style: c_ulong, quality: c_ulong, size: c_ulong) -> isize {
+fn find_or_create(h: Host, name: isize, style: u32, quality: u32, size: u32) -> isize {
     let i = font::find_or_create(&mut Search { h, name, style, quality, size });
     lists().fonts[i]
 }
 
 /// `Create`: every record of the file; a record with a face name is an entry -> the last read's result.
-fn create(h: Host, file: isize, manager: isize) -> c_long {
+fn create(h: Host, file: isize, manager: isize) -> i32 {
     h.op(Op::TblFileOpen, file, 0, 0, 0);
     let packed = h.op(Op::TblFileReadCount, file, 0, 0, 0) as u64;
-    let mut result = packed as u32 as i32 as c_long;
+    let mut result = packed as u32 as i32;
     if result == ERROR_OK {
         let count = (packed >> 32) as usize;
         // a shorter table drops the slots past the count (their names were leaked by the original too)
         lists().tables.resize_with(count, || None);
         let mut record = [0u8; RECORD_SIZE];
         for i in 0..count {
-            result = h.op(Op::TblFileRead, file, record.as_mut_ptr() as isize, RECORD_SIZE as isize, 0) as c_long;
+            result = h.op(Op::TblFileRead, file, record.as_mut_ptr() as isize, RECORD_SIZE as isize, 0) as i32;
             // SAFETY: DbFont is plain data of RECORD_SIZE bytes
             let r: DbFont = unsafe { core::ptr::read_unaligned(record.as_ptr() as *const DbFont) };
             let e = font::entry(&r);
@@ -155,7 +154,7 @@ pub fn ee_ui_font_tables(call: EeUiFontsCall, a: isize, b: isize, c: isize, d: i
     match call {
         EeUiFontsCall::Create => create(h, a, b) as isize,
         EeUiFontsCall::CreateClosestFont => match entry(a) {
-            Some(e) => find_or_create(h, e.name, e.style, e.quality, font::closest_size(b as c_ulong) as c_ulong),
+            Some(e) => find_or_create(h, e.name, e.style, e.quality, font::closest_size(b as u32) as u32),
             None => 0,
         },
         EeUiFontsCall::DeleteAll => {
@@ -167,7 +166,7 @@ pub fn ee_ui_font_tables(call: EeUiFontsCall, a: isize, b: isize, c: isize, d: i
             Some(e) => find_or_create(h, e.name, e.style, e.quality, e.size),
             None => 0,
         },
-        EeUiFontsCall::FindOrCreateFont => find_or_create(h, a, b as c_ulong, c as c_ulong, d as c_ulong),
+        EeUiFontsCall::FindOrCreateFont => find_or_create(h, a, b as u32, c as u32, d as u32),
         EeUiFontsCall::Count => lists().tables.len() as isize,
         EeUiFontsCall::Present => entry(a).is_some() as isize,
     }

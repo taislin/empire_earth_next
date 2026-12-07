@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 
 use ee_base::math::types::{Ge3DLine, Ge3DPoint, GeTransformation, GeVector};
 use ee_base::math::um;
+use ee_sim::ids::UnitId;
 use ee_sim::world::{UnitView, WorldRead, WorldView};
 
 use crate::gfx::effect_2d::{self, EeGfxEffect2DHost};
@@ -65,14 +66,15 @@ const OWN_POSITION: u32 = 10000;
 /// The tracer beam's target from `Load` to `RepairPointers` (no target saved).
 const NO_TARGET_SAVED: u64 = u64::MAX;
 
-/// What the C++ reads of an effect in place (`EEEffect`'s members: ee/EEEffect.h mirrors this layout).
-#[repr(C)]
+/// What the effects and their host read of an effect (`EEEffect`'s members).
 #[derive(Debug)]
 pub struct EeGfxEffectHead {
     /// the plain state (`effect_state.rs`), owned
     pub record: *mut EeGfxEffectRecord,
     /// `mUnit` (an `EEUnit*`, referenced; its saved id while `unit_is_saved_id`)
     pub unit: u64,
+    /// Typed arena handle for `unit` when live and registered in `Units`.
+    pub unit_id: Option<UnitId>,
     /// `mGraphicEffect` (an `EEGraphicEffect*`, referenced and loaded)
     pub graphic_effect: u64,
     /// the 2D kinds' shared plane model (a `GEModel*`, referenced)
@@ -85,6 +87,8 @@ pub struct EeGfxEffectHead {
     pub rumble: u64,
     /// the tracer beam's target unit (referenced; `u64::MAX` from `Load` to `RepairPointers`)
     pub target: u64,
+    /// Typed arena handle for `target` when live and registered in `Units`.
+    pub target_id: Option<UnitId>,
     /// the volcano's model (referenced by its build)
     pub volcano_model: u64,
     /// the marching line's end units (saved as their ids; none in practice)
@@ -124,7 +128,6 @@ pub(crate) struct Effect {
 pub type EffectPtr = *mut EeGfxEffectHead;
 
 /// The tick facts the effects read besides their graphic effect's (`gPhysics`, `gWorld`, `gFreeCamera`).
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeGfxEffectTick {
     pub tick_seconds: f32,
@@ -146,7 +149,6 @@ pub struct EeGfxEffectTick {
 
 /// One operation's context for the C++ answers (`EEEffectHost.cpp`'s `Ask`: the effect, the operation, the
 /// constructor's argument: a unit, a point or a line).
-#[repr(C)]
 #[derive(Debug)]
 pub struct EeGfxEffectAsk {
     pub effect: EffectPtr,
@@ -155,61 +157,60 @@ pub struct EeGfxEffectAsk {
 }
 
 /// The C++ world the effects call into, registered once (`EEEffectHost.cpp`).
-#[repr(C)]
 pub struct EeGfxEffectWorld {
     /// `EEUnit::Reference` / `Dereference`
-    pub unit_reference: extern "C" fn(unit: u64),
-    pub unit_release: extern "C" fn(unit: u64),
+    pub unit_reference: fn(unit: u64),
+    pub unit_release: fn(unit: u64),
     /// `gWorld.GetUnit(id)` (an `EEUnit*`; 0: none)
-    pub unit_by_id: extern "C" fn(id: u32) -> u64,
+    pub unit_by_id: fn(id: u32) -> u64,
     /// a graphic effect's `Reference`, `Dereference`, `Load(on_demand)`, `Unload` and `GetMedia` (the graphic object,
     /// or a random one of its kind: the simulation's random stream)
-    pub graphic_effect_reference: extern "C" fn(effect: u64),
-    pub graphic_effect_release: extern "C" fn(effect: u64),
-    pub graphic_effect_load: extern "C" fn(effect: u64, on_demand: bool),
-    pub graphic_effect_unload: extern "C" fn(effect: u64),
-    pub graphic_effect_media: extern "C" fn(effect: u64) -> u64,
+    pub graphic_effect_reference: fn(effect: u64),
+    pub graphic_effect_release: fn(effect: u64),
+    pub graphic_effect_load: fn(effect: u64, on_demand: bool),
+    pub graphic_effect_unload: fn(effect: u64),
+    pub graphic_effect_media: fn(effect: u64) -> u64,
     /// `EEGraphicEffect::Get(index)` and `GetCount()`
-    pub graphic_effect_by_id: extern "C" fn(id: u32) -> u64,
-    pub graphic_effect_count: extern "C" fn() -> u32,
+    pub graphic_effect_by_id: fn(id: u32) -> u64,
+    pub graphic_effect_count: fn() -> u32,
     /// a `GEModel`'s `Reference` / `Dereference`
-    pub model_reference: extern "C" fn(model: u64),
-    pub model_release: extern "C" fn(model: u64),
+    pub model_reference: fn(model: u64),
+    pub model_release: fn(model: u64),
     /// an `EEGraphicObject`'s `LoadMedia` (its result) / `UnloadMedia`
-    pub media_load: extern "C" fn(object: u64) -> i32,
-    pub media_unload: extern "C" fn(object: u64),
+    pub media_load: fn(object: u64) -> i32,
+    pub media_unload: fn(object: u64),
     /// a sound node stopped (`gSoundManager->Stop(node, false)`) and dereferenced
-    pub sound_release: extern "C" fn(node: u64),
+    pub sound_release: fn(node: u64),
     /// `EESoundObject::Get(id)`'s `UnloadMedia` / `LoadMedia` (none: nothing)
-    pub sound_object_unload: extern "C" fn(id: u32),
-    pub sound_object_load: extern "C" fn(id: u32),
+    pub sound_object_unload: fn(id: u32),
+    pub sound_object_load: fn(id: u32),
     /// a hit on the unit: its class's `UnitDamaged(complex unit, NULL, 0)`
-    pub unit_damaged: extern "C" fn(unit: u64),
+    pub unit_damaged: fn(unit: u64),
     /// `gLoadingSavedGame`
-    pub loading_saved_game: extern "C" fn() -> bool,
+    pub loading_saved_game: fn() -> bool,
     /// the map's effect regions (`gWorld.mMap->mEffectRegions`; null without a map)
-    pub regions: extern "C" fn() -> *mut EeGfxEffectRegions,
+    pub regions: fn() -> *mut EeGfxEffectRegions,
     /// the map tile at (x, y): -1 none, else whether the current player sees it (`IsSeenBy`)
-    pub tile_seen: extern "C" fn(x: i64, y: i64) -> i32,
+    pub tile_seen: fn(x: i64, y: i64) -> i32,
     /// `gDoppelgangerManager.HasDoppelganger(the tile at (x, y), unit or its complex unit, the current player)`
-    pub doppelganger: extern "C" fn(x: i64, y: i64, unit: u64, complex: bool) -> bool,
+    pub doppelganger: fn(x: i64, y: i64, unit: u64, complex: bool) -> bool,
     /// the frustum test of a sphere (`ee_gfx_effect_in_view` over `gViewport`, `gOrthographicView`)
-    pub in_view: extern "C" fn(point: *const Ge3DPoint, radius: f32) -> bool,
+    pub in_view: fn(point: *const Ge3DPoint, radius: f32) -> bool,
     /// the tick's facts
-    pub tick: extern "C" fn() -> EeGfxEffectTick,
+    pub tick: fn() -> EeGfxEffectTick,
     /// `gScreenIndex` (false) or the preferences' screen (true)
-    pub screen: extern "C" fn(preferences: bool) -> u32,
+    pub screen: fn(preferences: bool) -> u32,
     /// a shooter's weapon point (`EECombatEffectWeaponPoint` at `site`, with its CBEW capture: with the tag points
     /// at its animation when `test_list` finds them, else assumed) and whether its model has such points
-    pub weapon_point: extern "C" fn(unit: u64, site: i32, test_list: bool, tagged: *mut bool) -> Ge3DPoint,
+    pub weapon_point: fn(unit: u64, site: i32, test_list: bool, tagged: *mut bool) -> Ge3DPoint,
     /// the map's height at a point (`gWorld.mMap->GetHeight`)
-    pub height: extern "C" fn(point: *const Ge3DPoint) -> f32,
+    pub height: fn(point: *const Ge3DPoint) -> f32,
     /// the map's terrain mesh (`gWorld.mMap->mTerrainMesh`'s Rust object)
-    pub mesh: extern "C" fn() -> *const crate::ge::tmobj::EeGeTerrainMesh,
+    pub mesh: fn() -> *const crate::ge::tmobj::EeGeTerrainMesh,
     /// the raster table (`gEERustRaster`)
     pub raster: *const EeGfxRaster,
     /// a unit's graphic (`EEUnit::GetModel`, a virtual: a foundation shows its player's class graphic)
-    pub unit_graphic: extern "C" fn(context: *mut c_void, unit: u64) -> u64,
+    pub unit_graphic: fn(context: *mut c_void, unit: u64) -> u64,
     /// the weather storms' map
     pub storm: crate::gfx::ffi_effect::EeGfxStormHost,
     /// the 3D and the 2D kinds' C++ answers (their context: the call's [`EeGfxEffectAsk`])
@@ -218,45 +219,41 @@ pub struct EeGfxEffectWorld {
 }
 
 /// The 3D kinds' answers the C++ gives (`EeGfxEffect3DHost`'s entries of the same names).
-#[repr(C)]
 pub struct EeGfxEffectAnswers3D {
-    pub animation_sound: extern "C" fn(context: *mut c_void, frame: u32, changed: bool),
-    pub wall_gate_posts: extern "C" fn(context: *mut c_void, first: *mut Ge3DPoint, second: *mut Ge3DPoint) -> bool,
-    pub wall_piece: extern "C" fn(context: *mut c_void, x: i32, y: i32, z: *mut f32) -> bool,
-    pub volcano_build:
-        extern "C" fn(context: *mut c_void, points: *mut Ge3DPoint, heights: *mut f32, count: u32) -> i32,
-    pub farm_terrain: extern "C" fn(context: *mut c_void) -> crate::gfx::ffi_mesh::EeGfxFarmTerrain,
-    pub farm_drop_site: extern "C" fn(context: *mut c_void, x: *mut i32, y: *mut i32) -> bool,
-    pub farm_set_variant: extern "C" fn(context: *mut c_void, variant: i32),
-    pub farm_doppelganger_any: extern "C" fn(context: *mut c_void) -> bool,
-    pub farm_doppelganger: extern "C" fn(context: *mut c_void) -> i32,
-    pub farm_opacity: extern "C" fn(context: *mut c_void, opacity: f32) -> f32,
-    pub set_scaled_model: extern "C" fn(context: *mut c_void, model: EeGfxModel),
-    pub ground_point: extern "C" fn(context: *mut c_void, point: *const Ge3DPoint) -> Ge3DPoint,
-    pub rain_sounds: extern "C" fn(context: *mut c_void, start: bool, rumble: i32),
-    pub emitter_sound: extern "C" fn(context: *mut c_void, location: *const Ge3DPoint, first: bool),
+    pub animation_sound: fn(context: *mut c_void, frame: u32, changed: bool),
+    pub wall_gate_posts: fn(context: *mut c_void, first: *mut Ge3DPoint, second: *mut Ge3DPoint) -> bool,
+    pub wall_piece: fn(context: *mut c_void, x: i32, y: i32, z: *mut f32) -> bool,
+    pub volcano_build: fn(context: *mut c_void, points: *mut Ge3DPoint, heights: *mut f32, count: u32) -> i32,
+    pub farm_terrain: fn(context: *mut c_void) -> crate::gfx::ffi_mesh::EeGfxFarmTerrain,
+    pub farm_drop_site: fn(context: *mut c_void, x: *mut i32, y: *mut i32) -> bool,
+    pub farm_set_variant: fn(context: *mut c_void, variant: i32),
+    pub farm_doppelganger_any: fn(context: *mut c_void) -> bool,
+    pub farm_doppelganger: fn(context: *mut c_void) -> i32,
+    pub farm_opacity: fn(context: *mut c_void, opacity: f32) -> f32,
+    pub set_scaled_model: fn(context: *mut c_void, model: EeGfxModel),
+    pub ground_point: fn(context: *mut c_void, point: *const Ge3DPoint) -> Ge3DPoint,
+    pub rain_sounds: fn(context: *mut c_void, start: bool, rumble: i32),
+    pub emitter_sound: fn(context: *mut c_void, location: *const Ge3DPoint, first: bool),
 }
 
 /// The 2D kinds' answers the C++ gives (`EeGfxEffect2DHost`'s entries of the same names).
-#[repr(C)]
 pub struct EeGfxEffectAnswers2D {
-    pub confirm_goal: extern "C" fn(
+    pub confirm_goal: fn(
         context: *mut c_void,
         goal_index: u32,
         tile_x: i32,
         tile_y: i32,
     ) -> crate::gfx::effect_confirm::EeGfxConfirmGoal,
-    pub animation_sound:
-        extern "C" fn(context: *mut c_void, location: Ge3DPoint, frame: u32, changed: bool, part0: bool),
-    pub draw_blood: extern "C" fn(context: *mut c_void) -> bool,
-    pub tile_blocked: extern "C" fn(context: *mut c_void, x: i32, y: i32) -> bool,
-    pub area_effect: extern "C" fn(context: *mut c_void, kind: i32, x: f32, y: f32, player: u32) -> bool,
-    pub area_effects: extern "C" fn(context: *mut c_void) -> i32,
-    pub set_area_effects: extern "C" fn(context: *mut c_void, count: i32),
-    pub icons_selected: extern "C" fn(context: *mut c_void) -> bool,
-    pub ground_point: extern "C" fn(context: *mut c_void, at: Ge3DPoint) -> EeGfx2DPoint,
-    pub glow_area: extern "C" fn(context: *mut c_void) -> crate::gfx::effect_glow::EeGfxGlowArea,
-    pub glow_rows: extern "C" fn(context: *mut c_void) -> u32,
+    pub animation_sound: fn(context: *mut c_void, location: Ge3DPoint, frame: u32, changed: bool, part0: bool),
+    pub draw_blood: fn(context: *mut c_void) -> bool,
+    pub tile_blocked: fn(context: *mut c_void, x: i32, y: i32) -> bool,
+    pub area_effect: fn(context: *mut c_void, kind: i32, x: f32, y: f32, player: u32) -> bool,
+    pub area_effects: fn(context: *mut c_void) -> i32,
+    pub set_area_effects: fn(context: *mut c_void, count: i32),
+    pub icons_selected: fn(context: *mut c_void) -> bool,
+    pub ground_point: fn(context: *mut c_void, at: Ge3DPoint) -> EeGfx2DPoint,
+    pub glow_area: fn(context: *mut c_void) -> crate::gfx::effect_glow::EeGfxGlowArea,
+    pub glow_rows: fn(context: *mut c_void) -> u32,
 }
 
 static WORLD: AtomicPtr<EeGfxEffectWorld> = AtomicPtr::new(std::ptr::null_mut());
@@ -294,6 +291,25 @@ fn head<'a>(e: EffectPtr) -> &'a mut EeGfxEffectHead {
     unsafe { &mut *e }
 }
 
+fn resolve_unit_id(unit: u64) -> Option<UnitId> {
+    crate::gfx::effect_reads::resolve_unit_id(unit)
+}
+
+/// Opens a read of `unit` (preferring `UnitView::of_id` via `Units` arena, falling back to `UnitView::of` for
+/// synthetic non-arena test handles).
+fn with_unit<R>(id: Option<UnitId>, unit: u64, f: impl FnOnce(UnitView<'_>) -> R) -> R {
+    let resolved = id.or_else(|| resolve_unit_id(unit));
+    // SAFETY: the effect's unit is live while referenced; the world is held by the effects' callers
+    unsafe {
+        let t = WorldRead::begin();
+        let u = match resolved {
+            Some(uid) => UnitView::of_id(&t, uid),
+            None => UnitView::of(&t, unit),
+        };
+        f(u.expect("the effect's unit"))
+    }
+}
+
 /// A new effect (zeroed: the port's `operator new`), its record a new one's (`Init`'s values, kind 0), one
 /// reference.
 pub fn ee_gfx_effect_new() -> EffectPtr {
@@ -301,6 +317,7 @@ pub fn ee_gfx_effect_new() -> EffectPtr {
         head: EeGfxEffectHead {
             record: Box::into_raw(Box::new(EeGfxEffectRecord::new(0))),
             unit: 0,
+            unit_id: None,
             graphic_effect: 0,
             model: 0,
             graphic_object: 0,
@@ -308,6 +325,7 @@ pub fn ee_gfx_effect_new() -> EffectPtr {
             sound: 0,
             rumble: 0,
             target: 0,
+            target_id: None,
             volcano_model: 0,
             from_unit: 0,
             to_unit: 0,
@@ -351,6 +369,7 @@ pub fn ee_gfx_effect_attach(e: EffectPtr, unit: u64, graphic_effect: u64, kind: 
     let w = world();
     rec(e).init();
     head(e).unit = unit;
+    head(e).unit_id = resolve_unit_id(unit);
     if unit != 0 {
         (w.unit_reference)(unit);
     }
@@ -481,6 +500,7 @@ fn release_base(e: EffectPtr) {
         (w.unit_release)(h.unit);
     }
     h.unit = 0;
+    h.unit_id = None;
     h.unit_is_saved_id = false;
 }
 
@@ -525,21 +545,18 @@ pub fn ee_gfx_effect_graphic_object(e: EffectPtr) -> u64 {
 
 /// `GetUnitLocation`: its complex unit's position, else its tile centre at its tile's height, else the origin.
 pub(crate) fn unit_location(e: EffectPtr) -> Ge3DPoint {
-    let unit = head(e).unit;
+    let (unit, unit_id) = (head(e).unit, head(e).unit_id);
     if unit == 0 || head(e).unit_is_saved_id {
         return Ge3DPoint::default();
     }
-    // SAFETY: the effect's unit is live while referenced; the world is held by the effects' callers
-    unsafe {
-        let t = WorldRead::begin();
-        let u = UnitView::of(&t, unit).expect("the effect's unit");
+    with_unit(unit_id, unit, |u| {
         if let Some(c) = u.complex_unit() {
             let l = c.transform();
             return Ge3DPoint { x: l[0][3], y: l[1][3], z: l[2][3] };
         }
         let (x, y) = u.tile_xy();
         Ge3DPoint { x: x as f32 + 0.5, y: y as f32 + 0.5, z: u.tile().map_or(0.0, |t| t.height()) }
-    }
+    })
 }
 
 fn current_player() -> (u64, i64) {
@@ -560,15 +577,11 @@ fn tile_visible(e: EffectPtr, x: i64, y: i64) -> bool {
     let k = rec(e).kind;
     if k == kind::FARM {
         let mut seen = false;
-        let unit = head(e).unit;
-        // SAFETY: the effect's unit is live while referenced
-        let (alive, size, (tx, ty)) = unsafe {
-            let t = WorldRead::begin();
-            let u = UnitView::of(&t, unit).expect("the farm's unit");
-            let size: std::os::raw::c_long =
-                ee_sim::world_field!(u.class().expect("a unit's class").fields(), mTileSize);
+        let (unit, unit_id) = (head(e).unit, head(e).unit_id);
+        let (alive, size, (tx, ty)) = with_unit(unit_id, unit, |u| {
+            let size = u.class().expect("a unit's class").unit_class().fields.mTileSize;
             (u.hit_points() > 0, size as u64, u.tile_xy())
-        };
+        });
         if alive {
             'tiles: for dy in 0..size {
                 for dx in 0..size {
@@ -813,6 +826,7 @@ pub fn ee_gfx_effect_replace_unit(e: EffectPtr, old: u64, new: u64) {
     if h.unit == old && !keeps {
         (w.unit_release)(h.unit);
         h.unit = new;
+        h.unit_id = resolve_unit_id(new);
         (w.unit_reference)(h.unit);
     }
     for i in 0..3 {
@@ -825,6 +839,9 @@ pub fn ee_gfx_effect_replace_unit(e: EffectPtr, old: u64, new: u64) {
         if moves && old == *end {
             (w.unit_release)(*end);
             *end = new;
+            if i == 2 {
+                h.target_id = resolve_unit_id(new);
+            }
             (w.unit_reference)(new);
         }
     }
@@ -931,7 +948,7 @@ pub unsafe fn ee_gfx_effect_load(e: EffectPtr, file: *const EeGfxEffectFile, maj
     let base = on_copy(e, |r| effect_state::load_2d(r, &mut File(f), &mut parts));
     if k == kind::DAMAGED {
         // SAFETY: the effect's live record
-        return unsafe { crate::gfx::ffi_effect::ee_gfx_effect_load_damaged((*e).record, file, major, minor) };
+        return unsafe { crate::gfx::ffi_effect::ee_gfx_effect_load_damaged((*e).record, f, major, minor) };
     }
     if k == kind::EXPLOSION {
         return base;
@@ -957,15 +974,7 @@ pub unsafe fn ee_gfx_effect_save(e: EffectPtr, file: *const EeGfxEffectFile, maj
     // SAFETY: the function's contract
     let f = unsafe { &*file };
     let g = GraphicEffect(head(e).graphic_effect as usize);
-    let unit_id = if head(e).unit != 0 {
-        // SAFETY: the effect's unit is live while referenced
-        unsafe {
-            let t = WorldRead::begin();
-            UnitView::of(&t, head(e).unit).expect("the effect's unit").id()
-        }
-    } else {
-        0xffff_ffff
-    };
+    let unit_id = if head(e).unit != 0 { with_unit(head(e).unit_id, head(e).unit, |u| u.id()) } else { 0xffff_ffff };
     effect_state::save_base(&copy(e), &mut File(f), g.fields().mID as i32, unit_id);
     if !head(e).is_2d {
         let base = effect_state::save_3d(&copy(e), &mut File(f));
@@ -975,7 +984,7 @@ pub unsafe fn ee_gfx_effect_save(e: EffectPtr, file: *const EeGfxEffectFile, maj
     let base = effect_state::save_2d(&copy(e), &mut File(f), &mut parts);
     if k == kind::DAMAGED {
         // SAFETY: the effect's live record
-        return unsafe { crate::gfx::ffi_effect::ee_gfx_effect_save_damaged((*e).record, file, g.linked(1) != 0) };
+        return unsafe { crate::gfx::ffi_effect::ee_gfx_effect_save_damaged((*e).record, f, g.linked(1) != 0) };
     }
     if k == kind::EXPLOSION || ((k == kind::MARCHING_ICONS_SQUARE || k == kind::MARCHING_ICONS_CIRCULAR) && base != 0) {
         return base;
@@ -997,9 +1006,11 @@ pub fn ee_gfx_effect_repair(e: EffectPtr) -> i32 {
     let id = head(e).unit as u32;
     if id == 0xffff_ffff {
         head(e).unit = 0;
+        head(e).unit_id = None;
     } else {
         let u = (w.unit_by_id)(id);
         head(e).unit = u;
+        head(e).unit_id = resolve_unit_id(u);
         if u == 0 {
             res = REMOVE;
         } else {
@@ -1018,6 +1029,7 @@ pub fn ee_gfx_effect_repair(e: EffectPtr) -> i32 {
         let h = head(e);
         if res == 0 && h.target != NO_TARGET_SAVED {
             h.target = (w.unit_by_id)(h.target as u32);
+            h.target_id = resolve_unit_id(h.target);
             if h.target == 0 {
                 res = REMOVE;
             } else {
@@ -1025,6 +1037,7 @@ pub fn ee_gfx_effect_repair(e: EffectPtr) -> i32 {
             }
         } else {
             h.target = 0;
+            h.target_id = None;
         }
         return res;
     }
@@ -1063,17 +1076,14 @@ fn create_parts(e: EffectPtr, lift: f32) -> EeGfx2DPlace {
         let g = GraphicEffect(head(e).graphic_effect as usize);
         let size = g.fields().mSize;
         let model = Gobj((w.unit_graphic)(std::ptr::null_mut(), unit) as usize);
-        // SAFETY: the effect's unit is live while referenced
-        let (complex, stats_scale, physical) = unsafe {
-            let t = WorldRead::begin();
-            let u = UnitView::of(&t, unit).expect("the effect's unit");
+        let (complex, stats_scale, physical) = with_unit(head(e).unit_id, unit, |u| {
             let c = u.complex_unit();
             (
                 c.map(|c| effect_reads::animation(&c)),
                 u.stats().expect("a unit's stats").scale(),
                 c.map(|c| effect_reads::physical(&c)),
             )
-        };
+        });
         let list = model.tag_points(complex.unwrap_or(0), g.fields().mKind);
         let mesh = (w.mesh)();
         let (y, x) = (um::floor_unsigned(position.y), um::floor_unsigned(position.x));
@@ -1085,7 +1095,7 @@ fn create_parts(e: EffectPtr, lift: f32) -> EeGfx2DPlace {
                 position.z = z + lift;
             }
         }
-        match list.filter(|l| l.len != 0) {
+        match list.filter(|l| !l.is_empty()) {
             Some(list) => {
                 let (mut t, scale, frame) = match physical {
                     Some(p) => (p.location, p.scale, p.frame),
@@ -1099,7 +1109,7 @@ fn create_parts(e: EffectPtr, lift: f32) -> EeGfx2DPlace {
                 };
                 crate::gfx::tags::scale(&mut t, scale);
                 let mut maximum = 0.0f32;
-                for i in 0..list.len {
+                for i in 0..list.len() {
                     let object = ee_gfx_effect_graphic_object(e);
                     (w.media_load)(object);
                     let point = effect_reads::tag_point(list, i, frame, &t, None);
@@ -1127,15 +1137,8 @@ fn create_parts(e: EffectPtr, lift: f32) -> EeGfx2DPlace {
 /// Part `index` on the unit's current frame: its model's tag point (the unit itself for tag 10000) under the unit's
 /// location (`EEE2DFire::UpdatePart`; nothing without a complex unit).
 fn part_follow(e: EffectPtr, index: u32) -> EeGfx2DPoint {
-    let unit = head(e).unit;
-    // SAFETY: the effect's unit is live while referenced
-    let physical = unsafe {
-        let t = WorldRead::begin();
-        UnitView::of(&t, unit)
-            .expect("the effect's unit")
-            .complex_unit()
-            .map(|c| (c.handle(), effect_reads::physical(&c)))
-    };
+    let (unit, unit_id) = (head(e).unit, head(e).unit_id);
+    let physical = with_unit(unit_id, unit, |u| u.complex_unit().map(|c| (c.handle(), effect_reads::physical(&c))));
     let Some((complex, p)) = physical else { return EeGfx2DPoint::default() };
     let tag = obj(e).parts[index as usize].tag;
     let mut offset = Ge3DPoint::default();
@@ -1191,11 +1194,7 @@ fn facts(e: EffectPtr) -> EeGfxGraphicFacts {
         ..EeGfxGraphicFacts::default()
     };
     if unit != 0 {
-        // SAFETY: the effect's unit is live while referenced
-        f.unit_hit_points = unsafe {
-            let t = WorldRead::begin();
-            UnitView::of(&t, unit).expect("the effect's unit").hit_points() as i32
-        };
+        f.unit_hit_points = with_unit(head(e).unit_id, unit, |u| u.hit_points() as i32);
     }
     if g != 0 {
         let ge = GraphicEffect(g as usize);
@@ -1236,51 +1235,51 @@ fn facts(e: EffectPtr) -> EeGfxGraphicFacts {
 }
 
 // the answers this module gives (the tables' entries it replaces)
-extern "C" fn a_move_to(context: *mut c_void, at: Ge3DPoint) {
+fn a_move_to(context: *mut c_void, at: Ge3DPoint) {
     move_to_region(e_of(context), at.x, at.y);
 }
-extern "C" fn a_move_to_point(context: *mut c_void, at: Ge3DPoint) {
+fn a_move_to_point(context: *mut c_void, at: Ge3DPoint) {
     move_to_region(e_of(context), at.x, at.y);
 }
-extern "C" fn a_base_queue_3d(context: *mut c_void) -> i32 {
+fn a_base_queue_3d(context: *mut c_void) -> i32 {
     ee_gfx_effect_base_queue(e_of(context), true)
 }
-extern "C" fn a_effect_queue(context: *mut c_void) -> i32 {
+fn a_effect_queue(context: *mut c_void) -> i32 {
     ee_gfx_effect_base_queue(e_of(context), false)
 }
 /// pushes the effect on render queue `index` under its graphic effect's object's texture for `gScreenIndex`
-extern "C" fn a_queue(context: *mut c_void, index: u32) {
+fn a_queue(context: *mut c_void, index: u32) {
     let e = e_of(context);
     let object = GraphicEffect(head(e).graphic_effect as usize).object();
     let texture = object.map_or(0, |o| o.texture((world().screen)(false) as usize)) as u64;
     queue_push(index, texture, e);
 }
 /// likewise under `GetGraphicObject()`'s texture for the preferences' screen
-extern "C" fn a_queue_screen(context: *mut c_void, index: u32) {
+fn a_queue_screen(context: *mut c_void, index: u32) {
     let e = e_of(context);
     let object = Gobj::of(ee_gfx_effect_graphic_object(e) as usize);
     let texture = object.map_or(0, |o| o.texture((world().screen)(true) as usize)) as u64;
     queue_push(index, texture, e);
 }
 /// the graphic object is `GetGraphicObject()`; its `LoadMedia`
-extern "C" fn a_media(context: *mut c_void) -> i32 {
+fn a_media(context: *mut c_void) -> i32 {
     let e = e_of(context);
     let object = ee_gfx_effect_graphic_object(e);
     head(e).graphic_object = object;
     (world().media_load)(object)
 }
 /// the graphic object is the graphic effect's own (not `GetGraphicObject`); its `LoadMedia`
-extern "C" fn a_own_media(context: *mut c_void) -> i32 {
+fn a_own_media(context: *mut c_void) -> i32 {
     let e = e_of(context);
     let object = GraphicEffect(head(e).graphic_effect as usize).object().map_or(0, |o| o.0 as u64);
     head(e).graphic_object = object;
     (world().media_load)(object)
 }
-extern "C" fn a_march_media(context: *mut c_void) {
+fn a_march_media(context: *mut c_void) {
     a_own_media(context);
 }
 /// the icon's set-up: the new object loaded, then the one it replaces unloaded (shared media stays loaded)
-extern "C" fn a_reload_media(context: *mut c_void) -> i32 {
+fn a_reload_media(context: *mut c_void) -> i32 {
     let e = e_of(context);
     let previous = head(e).graphic_object;
     let object = ee_gfx_effect_graphic_object(e);
@@ -1292,17 +1291,17 @@ extern "C" fn a_reload_media(context: *mut c_void) -> i32 {
     res
 }
 /// the additive pass's unit model (`mUnit->GetModel()`), loaded
-extern "C" fn a_unit_model_media(context: *mut c_void) -> i32 {
+fn a_unit_model_media(context: *mut c_void) -> i32 {
     let e = e_of(context);
     let model = (world().unit_graphic)(std::ptr::null_mut(), head(e).unit);
     head(e).unit_model = model;
     (world().media_load)(model)
 }
 /// the tracer beam's target as its saved id (`USavedPointer`: sign-extended, so a saved "none" is the -1 pointer)
-extern "C" fn a_tracer_saved_target(context: *mut c_void, id: u32) {
+fn a_tracer_saved_target(context: *mut c_void, id: u32) {
     head(e_of(context)).target = id as i32 as i64 as u64;
 }
-extern "C" fn a_march_set_unit(context: *mut c_void, which: u32, id: u32) {
+fn a_march_set_unit(context: *mut c_void, which: u32, id: u32) {
     let h = head(e_of(context));
     if which == 0 {
         h.from_unit = u64::from(id);
@@ -1310,13 +1309,13 @@ extern "C" fn a_march_set_unit(context: *mut c_void, which: u32, id: u32) {
         h.to_unit = u64::from(id);
     }
 }
-extern "C" fn a_create_parts(context: *mut c_void, lift: f32) -> EeGfx2DPlace {
+fn a_create_parts(context: *mut c_void, lift: f32) -> EeGfx2DPlace {
     create_parts(e_of(context), lift)
 }
-extern "C" fn a_part_count(context: *mut c_void) -> u32 {
+fn a_part_count(context: *mut c_void) -> u32 {
     obj(e_of(context)).parts.len() as u32
 }
-extern "C" fn a_part(context: *mut c_void, index: u32) -> EeGfx2DPart {
+fn a_part(context: *mut c_void, index: u32) -> EeGfx2DPart {
     let p = obj(e_of(context)).parts[index as usize];
     EeGfx2DPart {
         position: p.position,
@@ -1327,7 +1326,7 @@ extern "C" fn a_part(context: *mut c_void, index: u32) -> EeGfx2DPart {
         done: p.done,
     }
 }
-extern "C" fn a_set_part(context: *mut c_void, index: u32, part: *const EeGfx2DPart) {
+fn a_set_part(context: *mut c_void, index: u32, part: *const EeGfx2DPart) {
     // SAFETY: the caller's part
     let p = unsafe { *part };
     let q = &mut obj(e_of(context)).parts[index as usize];
@@ -1338,18 +1337,18 @@ extern "C" fn a_set_part(context: *mut c_void, index: u32, part: *const EeGfx2DP
     q.time = p.time;
     q.done = p.done;
 }
-extern "C" fn a_part_frames(context: *mut c_void, index: u32) -> EeGfxFrames {
+fn a_part_frames(context: *mut c_void, index: u32) -> EeGfxFrames {
     Gobj(obj(e_of(context)).parts[index as usize].object as usize).frames(0)
 }
-extern "C" fn a_part_texture(context: *mut c_void, index: u32) -> EeGfxModel {
+fn a_part_texture(context: *mut c_void, index: u32) -> EeGfxModel {
     Gobj(obj(e_of(context)).parts[index as usize].object as usize).texture(0) as EeGfxModel
 }
-extern "C" fn a_parts_snapshot(context: *mut c_void) {
+fn a_parts_snapshot(context: *mut c_void) {
     for p in &mut obj(e_of(context)).parts {
         p.draw_frame = p.frame;
     }
 }
-extern "C" fn a_part_follow(context: *mut c_void, index: u32) -> EeGfx2DPoint {
+fn a_part_follow(context: *mut c_void, index: u32) -> EeGfx2DPoint {
     part_follow(e_of(context), index)
 }
 
@@ -1381,14 +1380,14 @@ fn line_effect(graphic_effect: u64, start: Ge3DPoint, direction: GeVector) -> i3
 }
 
 /// `CreateLineEffect` from `start` along `direction` with linked effect 1 or 2
-extern "C" fn a_line(context: *mut c_void, start: *const Ge3DPoint, direction: *const GeVector, which: u32) {
+fn a_line(context: *mut c_void, start: *const Ge3DPoint, direction: *const GeVector, which: u32) {
     let e = e_of(context);
     // SAFETY: the caller's points
     let (start, direction) = unsafe { (*start, *direction) };
     line_effect(linked(e, if which == 1 { 0 } else { 1 }), start, direction);
 }
 /// the linked effect 1 placed at `point`, when there is one
-extern "C" fn a_place_linked(context: *mut c_void, point: *const Ge3DPoint) {
+fn a_place_linked(context: *mut c_void, point: *const Ge3DPoint) {
     let g = linked(e_of(context), 0);
     if g != 0 {
         // SAFETY: the caller's point
@@ -1396,19 +1395,19 @@ extern "C" fn a_place_linked(context: *mut c_void, point: *const Ge3DPoint) {
     }
 }
 /// the linked effect 1 placed at `point`: the placement's result
-extern "C" fn a_spawn(context: *mut c_void, point: *const Ge3DPoint) -> i32 {
+fn a_spawn(context: *mut c_void, point: *const Ge3DPoint) -> i32 {
     // SAFETY: the caller's point
     place(linked(e_of(context), 0), unsafe { *point })
 }
 /// a line effect of the linked effect 1 from `start` along `direction`: its result
-extern "C" fn a_emitter_line(context: *mut c_void, start: *const Ge3DPoint, direction: *const Ge3DPoint) -> i32 {
+fn a_emitter_line(context: *mut c_void, start: *const Ge3DPoint, direction: *const Ge3DPoint) -> i32 {
     // SAFETY: the caller's points
     let (start, d) = unsafe { (*start, *direction) };
     line_effect(linked(e_of(context), 0), start, GeVector { x: d.x, y: d.y, z: d.z })
 }
 /// the multi-effect's linked effect `index` (1..3) through its constructor's entry point (on its unit, at its
 /// point, along its line: the ask's argument)
-extern "C" fn a_create_linked(context: *mut c_void, index: u32) -> i32 {
+fn a_create_linked(context: *mut c_void, index: u32) -> i32 {
     use crate::gfx::effect_manager::EeGfxEffectEntry;
     use crate::gfx::ffi_manager::{create_current, EeGfxEffectArgs};
     let ask = ask_of(context);
@@ -1435,16 +1434,14 @@ extern "C" fn a_create_linked(context: *mut c_void, index: u32) -> i32 {
 }
 /// the tracer beam's impact: the linked effect 1 placed at the target point on the target unit (or at the fixed
 /// point)
-extern "C" fn a_tracer_impact(context: *mut c_void, point: Ge3DPoint) -> i32 {
+fn a_tracer_impact(context: *mut c_void, point: Ge3DPoint) -> i32 {
     let e = e_of(context);
-    let target = head(e).target;
+    let (target, target_id) = (head(e).target, head(e).target_id);
     let at = if target != 0 {
-        // SAFETY: the beam's target is live while referenced
-        unsafe {
-            let t = WorldRead::begin();
-            let c = UnitView::of(&t, target).expect("the beam's target").complex_unit().expect("a complex target");
+        with_unit(target_id, target, |u| {
+            let c = u.complex_unit().expect("a complex target");
             effect_reads::physical(&c).location.apply_point(point)
-        }
+        })
     } else {
         point
     };
@@ -1458,8 +1455,7 @@ extern "C" fn a_tracer_impact(context: *mut c_void, point: Ge3DPoint) -> i32 {
 /// `graphic_effect` is a live graphic effect; the game's manager is live.
 pub unsafe fn ee_gfx_effects_decal_impact(graphic_effect: u64, at: Ge3DPoint) {
     let host = decal_host();
-    // SAFETY: the function's contract
-    unsafe { crate::gfx::effect_placement::ee_gfx_decal_impact(&host, graphic_effect as *mut c_void, &at) }
+    crate::gfx::effect_placement::ee_gfx_decal_impact(&host, graphic_effect as *mut c_void, &at)
 }
 
 /// The unit's track decal at `at` (`EEPlaceTrackDecal`: `kind` the giraffe's or horse's offset, the heading's
@@ -1469,15 +1465,12 @@ pub unsafe fn ee_gfx_effects_decal_impact(graphic_effect: u64, at: Ge3DPoint) {
 /// As [`ee_gfx_effects_decal_impact`].
 pub unsafe fn ee_gfx_effects_decal_track(graphic_effect: u64, at: Ge3DPoint, kind: u32, m00: f32, m10: f32) {
     let host = decal_host();
-    // SAFETY: the function's contract
-    unsafe {
-        crate::gfx::effect_placement::ee_gfx_decal_track(&host, graphic_effect as *mut c_void, &at, kind, m00, m10)
-    }
+    crate::gfx::effect_placement::ee_gfx_decal_track(&host, graphic_effect as *mut c_void, &at, kind, m00, m10)
 }
 
 fn decal_host() -> crate::gfx::effect_placement::EeGfxDecalHost {
     use crate::gfx::effect_placement::{EeGfxDecalEffect, EeGfxDecalHost};
-    extern "C" fn effect(_: *mut c_void, g: *mut c_void) -> EeGfxDecalEffect {
+    fn effect(_: *mut c_void, g: *mut c_void) -> EeGfxDecalEffect {
         let ge = GraphicEffect(g as usize);
         let f = ge.fields();
         EeGfxDecalEffect {
@@ -1489,7 +1482,7 @@ fn decal_host() -> crate::gfx::effect_placement::EeGfxDecalHost {
             linked: [ge.linked(0) as *mut c_void, ge.linked(1) as *mut c_void, ge.linked(2) as *mut c_void],
         }
     }
-    extern "C" fn next(_: *mut c_void, e: *mut c_void) -> *mut c_void {
+    fn next(_: *mut c_void, e: *mut c_void) -> *mut c_void {
         let m = (crate::gfx::ffi_manager::mworld().current)();
         if e.is_null() {
             crate::gfx::ffi_manager::ee_gfx_manager_first(m) as *mut c_void
@@ -1497,13 +1490,13 @@ fn decal_host() -> crate::gfx::effect_placement::EeGfxDecalHost {
             crate::gfx::ffi_manager::ee_gfx_manager_next(m, e as EffectPtr) as *mut c_void
         }
     }
-    extern "C" fn record(_: *mut c_void, e: *mut c_void) -> *mut EeGfxEffectRecord {
+    fn record(_: *mut c_void, e: *mut c_void) -> *mut EeGfxEffectRecord {
         head(e as EffectPtr).record
     }
-    extern "C" fn height(_: *mut c_void, point: *const Ge3DPoint) -> f32 {
+    fn height(_: *mut c_void, point: *const Ge3DPoint) -> f32 {
         (world().height)(point)
     }
-    extern "C" fn put(_: *mut c_void, g: *mut c_void, at: *const Ge3DPoint) {
+    fn put(_: *mut c_void, g: *mut c_void, at: *const Ge3DPoint) {
         // SAFETY: the placement's point
         place(g as u64, unsafe { *at });
     }
@@ -1511,18 +1504,18 @@ fn decal_host() -> crate::gfx::effect_placement::EeGfxDecalHost {
 }
 
 /// the terrain mesh's height at a point (`GetMeshZ`)
-extern "C" fn a_terrain_z(_: *mut c_void, x: f32, y: f32) -> f32 {
+fn a_terrain_z(_: *mut c_void, x: f32, y: f32) -> f32 {
     // SAFETY: the map's live terrain mesh
     unsafe { crate::ge::tmobj::ee_ge_tm_mesh_z((world().mesh)(), x, y) }
 }
 /// the terrain mesh's tile is a space tile (`GetIsSpaceTile`)
-extern "C" fn a_space_tile(_: *mut c_void, x: u32, y: u32) -> bool {
+fn a_space_tile(_: *mut c_void, x: u32, y: u32) -> bool {
     // SAFETY: as above
     unsafe { crate::ge::tmobj::ee_ge_tm_is_space_tile((world().mesh)(), x as _, y as _) }
 }
 
 /// a tracer's end: its linked effect 1 placed at its position, then its unit's hit (`EEE3DTracers::Step`)
-extern "C" fn a_shot_hit(context: *mut c_void, at: Ge3DPoint) {
+fn a_shot_hit(context: *mut c_void, at: Ge3DPoint) {
     let e = e_of(context);
     let g = linked(e, 0);
     if g != 0 {
@@ -1533,11 +1526,11 @@ extern "C" fn a_shot_hit(context: *mut c_void, at: Ge3DPoint) {
     }
 }
 /// the tracer beam's hit on its target
-extern "C" fn a_tracer_hit(context: *mut c_void) {
+fn a_tracer_hit(context: *mut c_void) {
     (world().unit_damaged)(head(e_of(context)).target);
 }
 /// the rain's three sound objects' media (`EEE3DRain::Virtual64`)
-extern "C" fn a_rain_media(context: *mut c_void) {
+fn a_rain_media(context: *mut c_void) {
     let sounds = rec(e_of(context)).storm.sounds;
     for id in sounds {
         (world().sound_object_load)(id);
@@ -1561,31 +1554,31 @@ fn particle_tick(e: EffectPtr, position: Ge3DPoint) -> effect_state::EeGfxPartic
         flag2: f.mFlag2,
     }
 }
-extern "C" fn a_particle_tick_3d(context: *mut c_void, position: *const Ge3DPoint) -> effect_state::EeGfxParticleTick {
+fn a_particle_tick_3d(context: *mut c_void, position: *const Ge3DPoint) -> effect_state::EeGfxParticleTick {
     // SAFETY: the caller's point
     particle_tick(e_of(context), unsafe { *position })
 }
-extern "C" fn a_particle_tick_2d(context: *mut c_void, at: Ge3DPoint) -> effect_state::EeGfxParticleTick {
+fn a_particle_tick_2d(context: *mut c_void, at: Ge3DPoint) -> effect_state::EeGfxParticleTick {
     particle_tick(e_of(context), at)
 }
-extern "C" fn a_wind(_: *mut c_void) -> Ge3DPoint {
+fn a_wind(_: *mut c_void) -> Ge3DPoint {
     (world().tick)().wind
 }
 
 // the terrain the particles bounce off (the map's mesh)
-extern "C" fn g_valid_tile(_: *mut c_void, x: u32, y: u32) -> bool {
+fn g_valid_tile(_: *mut c_void, x: u32, y: u32) -> bool {
     // SAFETY: the map's live terrain mesh
     unsafe { crate::ge::tmobj::ee_ge_tm_is_valid((world().mesh)(), x as _, y as _, true) }
 }
-extern "C" fn g_space_tile(_: *mut c_void, x: u32, y: u32) -> bool {
+fn g_space_tile(_: *mut c_void, x: u32, y: u32) -> bool {
     // SAFETY: as above
     unsafe { crate::ge::tmobj::ee_ge_tm_is_space_tile((world().mesh)(), x as _, y as _) }
 }
-extern "C" fn g_mesh_z(_: *mut c_void, x: f32, y: f32) -> f32 {
+fn g_mesh_z(_: *mut c_void, x: f32, y: f32) -> f32 {
     // SAFETY: as above
     unsafe { crate::ge::tmobj::ee_ge_tm_mesh_z((world().mesh)(), x, y) }
 }
-extern "C" fn g_mesh_normal(_: *mut c_void, x: f32, y: f32, out: *mut Ge3DPoint) {
+fn g_mesh_normal(_: *mut c_void, x: f32, y: f32, out: *mut Ge3DPoint) {
     let mut n = GeVector::default();
     // SAFETY: as above; the caller's point
     unsafe {
@@ -1604,22 +1597,19 @@ pub fn ee_gfx_particle_ground() -> crate::gfx::ffi_effect::EeGfxParticleGround {
         mesh_normal: g_mesh_normal,
     }
 }
-extern "C" fn a_particle_ground(_: *mut c_void) -> crate::gfx::ffi_effect::EeGfxParticleGround {
+fn a_particle_ground(_: *mut c_void) -> crate::gfx::ffi_effect::EeGfxParticleGround {
     ee_gfx_particle_ground()
 }
 
 /// the emitter on a unit (`EEE3DParticleEmitter`'s unit constructor): at its complex unit's location unless it follows
 /// the tag point (the identity then); a unit without a complex unit at its tile's centre on the map (0 off it)
-extern "C" fn a_emitter_place(context: *mut c_void) {
+fn a_emitter_place(context: *mut c_void) {
     let e = e_of(context);
     let flag1 = GraphicEffect(head(e).graphic_effect as usize).fields().mFlag1;
-    // SAFETY: the effect's unit is live while referenced
-    let (location, size, (tx, ty)) = unsafe {
-        let t = WorldRead::begin();
-        let u = UnitView::of(&t, head(e).unit).expect("the emitter's unit");
-        let size: std::os::raw::c_long = ee_sim::world_field!(u.class().expect("a unit's class").fields(), mTileSize);
+    let (location, size, (tx, ty)) = with_unit(head(e).unit_id, head(e).unit, |u| {
+        let size = u.class().expect("a unit's class").unit_class().fields.mTileSize;
         (u.complex_unit().map(|c| effect_reads::physical(&c).location), size, u.tile_xy())
-    };
+    });
     let t = match location {
         Some(l) => {
             if flag1 {
@@ -1630,11 +1620,7 @@ extern "C" fn a_emitter_place(context: *mut c_void) {
         }
         None => {
             let half = size as f32 * 0.5;
-            let mut at = Ge3DPoint {
-                x: tx as std::os::raw::c_long as f32 + half,
-                y: ty as std::os::raw::c_long as f32 + half,
-                z: 0.0,
-            };
+            let mut at = Ge3DPoint { x: tx as i32 as f32 + half, y: ty as i32 as f32 + half, z: 0.0 };
             // SAFETY: the map's live terrain mesh
             if unsafe { crate::ge::tmobj::ee_ge_tm_is_valid((world().mesh)(), tx as _, ty as _, true) } {
                 at.z = (world().height)(&at);
@@ -1744,7 +1730,7 @@ fn host2d(e: EffectPtr, ask: &EeGfxEffectAsk, unit: u64, player: u64, is_confirm
 }
 
 /// the unit's weapon tag point (site 3: the list assumed; sites 1 and 2, the 2D projectile's, test it)
-extern "C" fn a_weapon_point(context: *mut c_void, site: i32) -> Ge3DPoint {
+fn a_weapon_point(context: *mut c_void, site: i32) -> Ge3DPoint {
     let mut tagged = false;
     (world().weapon_point)(head(e_of(context)).unit, site, site <= 2, &mut tagged)
 }
@@ -1880,21 +1866,18 @@ pub unsafe fn ee_gfx_effect_queues_draw(pass: u32) {
     };
     let entries: Vec<(u64, Vec<usize>)> =
         QUEUES.lock()[index].iter().map(|(&t, d)| (t, d.iter().copied().collect())).collect();
-    let raster = world().raster;
+    // SAFETY: the registered raster table
+    let raster = unsafe { &*world().raster };
     for (texture, effects) in entries {
         if pass != 3 {
-            // SAFETY: the registered raster table
-            unsafe { crate::gfx::ffi::ee_gfx_effect_batches_begin(raster, texture as *mut c_void) };
+            crate::gfx::ffi::ee_gfx_effect_batches_begin(raster, texture as *mut c_void);
         }
         for e in effects {
             crate::gfx::effect_obj::ee_gfx_effect_call_arg(e as EffectPtr, op, std::ptr::null_mut());
         }
         if pass != 3 {
-            // SAFETY: as above
-            unsafe {
-                crate::gfx::ffi::ee_gfx_effect_batches_flush(raster);
-                crate::gfx::ffi::ee_gfx_effect_batches_end(raster);
-            }
+            crate::gfx::ffi::ee_gfx_effect_batches_flush(raster);
+            crate::gfx::ffi::ee_gfx_effect_batches_end(raster);
         }
     }
 }
@@ -1909,8 +1892,10 @@ pub unsafe fn ee_gfx_effect_queues_draw(pass: u32) {
 pub unsafe fn ee_gfx_effect_storm_move(e: EffectPtr, x: i32, y: i32, bounds: *mut i32) -> bool {
     let mut p = Ge3DPoint::default();
     // SAFETY: the function's contract
-    let moved =
-        unsafe { crate::gfx::ffi_effect::ee_gfx_storm_move(head(e).record, x, y, bounds, &world().storm, &mut p) };
+    let moved = unsafe {
+        let b = &mut *(bounds as *mut [i32; 4]);
+        crate::gfx::ffi_effect::ee_gfx_storm_move(head(e).record, x, y, b, &world().storm, &mut p)
+    };
     if moved {
         let mut t = GeTransformation::IDENTITY;
         t.m[0][3] = p.x;

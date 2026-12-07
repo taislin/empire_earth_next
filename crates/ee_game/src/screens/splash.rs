@@ -3,8 +3,6 @@
 //! observer, the local player's bar index noted) over a host ([`SplashHost`]) whose calls are each one game or
 //! toolkit call (`UI Events/EEScreens.cpp`).
 
-use core::ffi::c_long;
-
 use crate::screens::menus::{EE_SCREENS_OP_SHOW, EE_SCREENS_TEXT_LABEL};
 use crate::screens::post_game::{EE_SCREENS_OP_PGS_BAR_COLOUR, EE_SCREENS_OP_PGS_BAR_OPACITY, EE_SCREENS_OP_PGS_RECT};
 use crate::screens::settings_form::EE_SCREENS_OP_BACKGROUND;
@@ -97,7 +95,7 @@ fn open<H: SplashHost + ?Sized>(h: &mut H) {
 }
 
 /// The loading screen's event; `None` for another form's.
-pub fn dispatch<H: SplashHost + ?Sized>(h: &mut H, event: u32) -> Option<c_long> {
+pub fn dispatch<H: SplashHost + ?Sized>(h: &mut H, event: u32) -> Option<i32> {
     if event != EE_SCREENS_SS_OPEN {
         return None;
     }

@@ -268,7 +268,7 @@ fn text_surface(seed: u32) -> EeWonSurface {
 /// theLine[1], theLine[2], theLine[1])`, the hook PlatGraphics' on its own surface and scale in its whole colour.
 #[allow(clippy::too_many_arguments)]
 unsafe fn old_draw(
-    f: *mut EeWonPlatFont,
+    f: &PlatFontRef,
     ctx: *mut EeWonSurface,
     ctx_scale: f32,
     graphics: Option<(u32, *mut EeWonSurface, f32)>,
@@ -276,12 +276,10 @@ unsafe fn old_draw(
     x: i32,
     y: i32,
 ) {
-    let mut line = [0i32; 3];
     let color = graphics.map_or(0, |g| g.0 & 0x00ff_ffff);
     // SAFETY: the caller's
     unsafe {
-        if ee_won_plat_font_draw(
-            f,
+        if let Some(line) = f.draw_raw(
             ctx,
             ctx_scale,
             graphics.is_some(),
@@ -290,7 +288,6 @@ unsafe fn old_draw(
             text.len() as u16,
             x,
             y,
-            line.as_mut_ptr(),
         ) {
             let (c, s, k) = graphics.unwrap();
             if !s.is_null() {
@@ -316,19 +313,19 @@ fn the_font_draws_its_text_and_underline_as_the_class_did() {
                     // a Graphics attached to another surface than the context's draws its line there
                     let (mut ga, mut gb) = (text_surface(9), text_surface(9));
                     let color = 0xff00_0000u32 | (0x0040_80c0u32.wrapping_mul(style as u32 + 1) & 0x00ff_ffff);
+                    let fa = PlatFontRef::new(b"Synth", 11 + i as i32, style);
+                    let fb = PlatFontRef::new(b"Synth", 11 + i as i32, style);
                     // SAFETY: live fonts and surfaces
                     unsafe {
-                        let fa = crate::platfont::ee_won_plat_font_new(c"Synth".as_ptr(), 11 + i as i32, style);
-                        let fb = crate::platfont::ee_won_plat_font_new(c"Synth".as_ptr(), 11 + i as i32, style);
                         let (sa, sb): (*mut EeWonSurface, *mut EeWonSurface) =
                             if own_surface { (&mut ga, &mut gb) } else { (&mut a, &mut b) };
                         let plat_scale = if scale > 0.0 { scale } else { 1.0 };
-                        old_draw(fa, &mut a, scale, with_graphics.then_some((color, sa, plat_scale)), &text, 3, 4);
+                        old_draw(&fa, &mut a, scale, with_graphics.then_some((color, sa, plat_scale)), &text, 3, 4);
                         let st = EeWonGfxState { color, ..Default::default() };
                         let plat = ee_won_gfx_plat_of(sb, scale);
                         assert_eq!(plat.scale, plat_scale);
                         ee_won_gfx_font_draw(
-                            fb,
+                            &fb,
                             &mut b,
                             scale,
                             if with_graphics { &st } else { std::ptr::null() },
@@ -338,8 +335,6 @@ fn the_font_draws_its_text_and_underline_as_the_class_did() {
                             3,
                             4,
                         );
-                        crate::platfont::ee_won_plat_font_free(fa);
-                        crate::platfont::ee_won_plat_font_free(fb);
                     }
                     assert_eq!(a.bytes(), b.bytes(), "style {style} scale {scale} graphics {with_graphics}");
                     assert_eq!(ga.bytes(), gb.bytes(), "style {style} scale {scale}: the Graphics' surface");
@@ -363,11 +358,11 @@ fn an_underlined_font_draws_a_line_only_with_a_graphics() {
         let (mut s, mut line) = (text_surface(1), text_surface(2));
         let st = EeWonGfxState { color: 0x00ff_ffff, ..Default::default() };
         let plat = ee_won_gfx_plat_of(&mut line, 1.0);
-        // SAFETY: live font and surfaces
+        let f = PlatFontRef::new(b"Synth", 12, 4); // FontStyle_Underline
+                                                   // SAFETY: live font and surfaces
         unsafe {
-            let f = crate::platfont::ee_won_plat_font_new(c"Synth".as_ptr(), 12, 4); // FontStyle_Underline
             ee_won_gfx_font_draw(
-                f,
+                &f,
                 &mut s,
                 1.0,
                 if with { &st } else { std::ptr::null() },
@@ -377,7 +372,6 @@ fn an_underlined_font_draws_a_line_only_with_a_graphics() {
                 2,
                 2,
             );
-            crate::platfont::ee_won_plat_font_free(f);
         }
         line.bytes() != text_surface(2).bytes()
     };

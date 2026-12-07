@@ -12,7 +12,7 @@
 //! No borrow of the core lives across a hook. The behaviour is `golden_sockobj.txt`, recorded over the C++ class.
 
 use std::cell::UnsafeCell;
-use std::ffi::{c_long, c_void};
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering::Relaxed};
 
 use ee_base::plat_sys::constants::PlatSocket;
@@ -25,13 +25,12 @@ use crate::platlock::PlatLock;
 use crate::socket::{self, Socket, KIND_STREAM};
 use crate::status::*;
 
-/// A C++ call on a socket (`AsyncSocket*`).
-pub type EeWonAsyncSocketFn = Option<unsafe extern "C" fn(socket: *mut c_void)>;
+/// A call on a socket (`AsyncSocket*`).
+pub type EeWonAsyncSocketFn = Option<unsafe fn(socket: *mut c_void)>;
 /// A transform's `Send` / `Recv` on a message (`MsgTransform*`, `ByteBufferPtr*`): its status.
-pub type EeWonTransformFn = Option<unsafe extern "C" fn(transform: *mut c_void, message: *mut c_void) -> c_long>;
+pub type EeWonTransformFn = Option<unsafe fn(transform: *mut c_void, message: *mut c_void) -> i32>;
 
-/// What the socket object calls back in the C++. One static table serves every socket.
-#[repr(C)]
+/// What the socket object calls back in the host. One static table serves every socket.
 #[derive(Clone, Copy)]
 pub struct EeWonAsyncSocketHooks {
     /// the virtual `OpenHook`, `CloseHook`, `KillHook`
@@ -42,7 +41,7 @@ pub struct EeWonAsyncSocketHooks {
     pub transform_send: EeWonTransformFn,
     pub transform_recv: EeWonTransformFn,
     /// `delete transform`
-    pub transform_free: Option<unsafe extern "C" fn(transform: *mut c_void)>,
+    pub transform_free: Option<unsafe fn(transform: *mut c_void)>,
 }
 
 /// `AsyncSocket`'s state and steps.
@@ -505,8 +504,8 @@ pub unsafe fn ee_won_asyncsocket_set_length_field_size(s: *const EeWonAsyncSocke
 ///
 /// # Safety
 /// As `ee_won_asyncsocket_kind`.
-pub unsafe fn ee_won_asyncsocket_bind(s: *const EeWonAsyncSocket, address: u32, port: u16, reuse: bool) -> c_long {
-    sock!(s).bind(Addr { address, port }, reuse) as c_long
+pub unsafe fn ee_won_asyncsocket_bind(s: *const EeWonAsyncSocket, address: u32, port: u16, reuse: bool) -> i32 {
+    sock!(s).bind(Addr { address, port }, reuse) as i32
 }
 /// The lock (a `PlatMutex*`, recursive), alive as long as the object.
 ///
