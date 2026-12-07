@@ -163,7 +163,7 @@ struct Model {
     name: Vec<u8>,
     center: [f32; 3],
     polygon_count: u32,
-    lods: Vec<Vec<u32>>,
+    lods: Vec<Vec<u16>>,
     materials: Vec<Material>,
     tag_names: Vec<Vec<u8>>,
     radii: Vec<f32>,
@@ -364,6 +364,9 @@ impl Importer<'_, '_> {
             if pidx[pi].iter().any(|&i| i >= n as u64) {
                 return fail("an index out of range");
             }
+            if pidx[pi].iter().any(|&i| i > u16::MAX as u64) {
+                return fail("an index above 65535");
+            }
         }
         // vertex layout: EE_model's vertex starts when valid and consistent, else one range after the other
         let mut starts: Vec<u32> = Vec::new();
@@ -497,10 +500,10 @@ impl Importer<'_, '_> {
         if total0 > 0x1000_0000 {
             return fail("EE_model lod0Ranges too large");
         }
-        let mut lod0 = vec![0u32; 3 * total0 as usize];
+        let mut lod0 = vec![0u16; 3 * total0 as usize];
         for i in 0..nmat {
             for (j, v) in pidx[i].iter().enumerate() {
-                lod0[3 * r0[i].0 as usize + j] = *v as u32;
+                lod0[3 * r0[i].0 as usize + j] = *v as u16;
             }
         }
         m.lods.push(lod0);
@@ -546,7 +549,7 @@ impl Importer<'_, '_> {
                         ok = 3 * (s + c) <= arr.len() as u64;
                         let mut j = 3 * s;
                         while j < 3 * (s + c) && ok {
-                            ok = arr[j as usize] < counts[i] as u64;
+                            ok = arr[j as usize] < counts[i] as u64 && arr[j as usize] <= u16::MAX as u64;
                             j += 1;
                         }
                         ranges.push((s as u32, c as u32));
@@ -562,7 +565,7 @@ impl Importer<'_, '_> {
             }
         }
         for (_, arr) in &extra {
-            m.lods.push(arr.iter().map(|&v| v as u32).collect());
+            m.lods.push(arr.iter().map(|&v| v as u16).collect());
         }
         for pi in 0..nmat {
             let p = &mesh.primitives[pi];

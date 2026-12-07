@@ -54,7 +54,7 @@ fn cem_draw(r: &mut CemLcg, top: bool, depth: u32) -> CemModel {
         if r.below(4) == 0 {
             n -= r.below(3).min(n);
         }
-        let indices = (0..n).map(|_| r.below(vertex)).collect();
+        let indices = (0..n).map(|_| r.below(vertex) as u16).collect();
         lod_list.push(CemPolygons { created, indices });
     }
     let mut material_list = Vec::new();
