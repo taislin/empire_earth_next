@@ -17,25 +17,24 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: Swatinem/rust-cache@v2
-      - name: LLVM (llvm-rc for EE-AOC.rc)
+      - name: LLVM
         run: choco upgrade llvm -y --no-progress
       - name: Cache downloads
         uses: actions/cache@v4
         with:
           path: toolchain
-          key: ${{ runner.os }}-toolchain-${{ hashFiles('tools/fetch_posix.py') }}
-      - name: Fetch built-in fonts
-        run: python -I tools/fetch_posix.py fonts
+          key: toolchain-${{ hashFiles('tools/fetch_posix.py') }}
+      - name: Fetch SDL3 and the fonts
+        run: python -I tools/fetch_posix.py sdl3 fonts
       - name: Build the x86_64 exe
-        run: python -I tools/build_game.py --bin ee-aoc -j 4
+        run: python -I build.py -j 4
       - name: Publish the exe to the rolling release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp build/game/EE-AOC.exe EE-AOC.exe
-          cp build/game/EE-AOC.pdb EE-AOC.pdb 2>/dev/null || true
+          cp build/clang/exe/EE-AOC.exe EE-AOC.exe
+          cp build/clang/exe/EE-AOC.pdb EE-AOC.pdb 2>/dev/null || true
           if ! gh release view windows-exe -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create windows-exe -R "$GITHUB_REPOSITORY" \
               --title "Windows exe (rolling)" --prerelease --target "$GITHUB_SHA" \

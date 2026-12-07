@@ -1,24 +1,14 @@
-name: ci
+name: build
 
 on:
   push:
-    branches: [main, rust]
   pull_request:
   workflow_dispatch:
 
-permissions:
-  contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
-  windows:
+  build:
     runs-on: windows-latest
     timeout-minutes: 60
-    env:
-      CARGO_TARGET_DIR: build/rust
     steps:
       - uses: actions/checkout@v4
 
@@ -26,89 +16,23 @@ jobs:
         with:
           python-version: "3.12"
 
-      - uses: Swatinem/rust-cache@v2
+      # the runner has Visual Studio 2022 (the MSVC STL, the UCRT and the Windows SDK); a current LLVM:
+      - name: LLVM
+        run: choco upgrade llvm -y --no-progress
 
       - name: Cache downloads
         uses: actions/cache@v4
         with:
           path: toolchain
-          key: ${{ runner.os }}-toolchain-${{ hashFiles('tools/fetch_posix.py') }}
+          key: toolchain-${{ hashFiles('tools/fetch_posix.py') }}
 
-      # built-in Liberation fonts embedded by ee_base/build.rs
-      - name: Fetch built-in fonts
-        run: python -I tools/fetch_posix.py fonts
-
-      # rustup is on the runner; rust-toolchain.toml pins the version
-      - name: Rust gate (tests, clippy, rustfmt)
+      # rustup is on the runner; rust/rust-toolchain.toml pins the version
+      - name: Rust gate (tests, clippy, rustfmt, the generated header)
         run: python -I tools/rust_build.py gate
 
-      - name: Build ee-aoc and ee-sim
-        run: cargo build --release -p ee_game --bin ee-aoc --bin ee-sim
+      # the window layer's SDL3 sources (built static by build.py) and the built-in fonts
+      - name: Fetch SDL3 and the fonts
+        run: python -I tools/fetch_posix.py sdl3 fonts
 
-  linux:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    env:
-      CARGO_TARGET_DIR: build/rust
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      # SDL3 (built from sdl3-src in ee_base/build.rs), ALSA (cpal/ee_audio), and Vulkan/lavapipe
-      - name: Install Linux build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build pkg-config \
-            libasound2-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev \
-            libxfixes-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols \
-            libegl1-mesa-dev libgl1-mesa-dev libdbus-1-dev mesa-vulkan-drivers libvulkan1
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Cache downloads
-        uses: actions/cache@v4
-        with:
-          path: toolchain
-          key: ${{ runner.os }}-toolchain-${{ hashFiles('tools/fetch_posix.py') }}
-
-      # built-in Liberation fonts embedded by ee_base/build.rs
-      - name: Fetch built-in fonts
-        run: python3 -I tools/fetch_posix.py fonts
-
-      # rustup is on the runner; rust-toolchain.toml pins the version
-      - name: Rust gate (tests, clippy, rustfmt)
-        run: python3 -I tools/rust_build.py gate
-
-      - name: Build ee-aoc and ee-sim
-        run: cargo build --release -p ee_game --bin ee-aoc --bin ee-sim
-
-  unsafe-census:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Unsafe & crust census ratchet
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          rc=0
-          python3 -I tools/port/unsafe_census.py --ratchet "$BASE_SHA" > census.txt 2>&1 || rc=$?
-          cat census.txt
-          {
-            echo "### Unsafe & Crust Census (vs \`${BASE_SHA:0:9}\`)"
-            echo '```'
-            cat census.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          exit $rc
+      - name: Build the x86_64 exe
+        run: python -I build.py -j 4
