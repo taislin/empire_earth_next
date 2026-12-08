@@ -224,10 +224,12 @@ pub fn ee_gamecpp_prefs_is_not_korean() -> bool {
 }
 
 /// The texture packs (`EESetTextureResolution`; docs/DATA_FORMATS.md "Texture packs"): resolution 2 draws
-/// Data/Textures-4x at half size (one more MIP level dropped), 4 at full size, anything else the original textures.
+/// Data/Textures-4x at half size (one more MIP level dropped), 4 at full size, 3 the rebuilt Goliath pack
+/// (Data/Textures-goliath and Data/Models-goliath), anything else the original textures.
 pub fn texture_pack(resolution: i32) -> (Option<&'static CStr>, i32, i32) {
     match resolution {
         2 => (Some(c"textures-4x"), 2, 1),
+        3 => (Some(c"textures-goliath"), 0, 0),
         4 => (Some(c"textures-4x"), 2, 0),
         _ => (None, 0, 0),
     }
@@ -238,6 +240,8 @@ pub fn ee_gamecpp_prefs_texture_resolution(resolution: i32) {
     let (directory, shift, drop) = texture_pack(resolution);
     let directory = directory.map_or(std::ptr::null(), |d| d.as_ptr());
     super::texpack_set(directory, shift, drop);
+    // the Goliath line's models come from Data/Models-goliath; a model it does not have stays original
+    ee_render::ge::manager_ffi::ee_ge_modelpack_set(resolution == 3);
 }
 
 /// `EEApplyPortSettings`: the port's settings to the camera, the renderer and the mixer.
@@ -444,7 +448,7 @@ mod tests {
     fn the_texture_resolutions_pick_the_pack() {
         assert_eq!(texture_pack(2), (Some(c"textures-4x"), 2, 1));
         assert_eq!(texture_pack(4), (Some(c"textures-4x"), 2, 0));
+        assert_eq!(texture_pack(3), (Some(c"textures-goliath"), 0, 0));
         assert_eq!(texture_pack(0), (None, 0, 0));
-        assert_eq!(texture_pack(3), (None, 0, 0));
     }
 }

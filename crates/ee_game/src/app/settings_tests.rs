@@ -228,7 +228,7 @@ fn writes_take_whole_percents_and_flags() {
 #[test]
 fn after_load_fixes_the_texture_resolution_and_the_switches() {
     let d = EeAppSettingsFields::default();
-    let mut s = EeAppSettingsFields { mTextureResolution: 3, mWindowMode: 1, mFrameRateLimit: 60, ..d };
+    let mut s = EeAppSettingsFields { mTextureResolution: 5, mWindowMode: 1, mFrameRateLimit: 60, ..d };
     s.mGameBitDepth = 16;
     s.mL540 = 7;
     assert!(after_load(&mut s, &d, true));

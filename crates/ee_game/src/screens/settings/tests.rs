@@ -51,7 +51,24 @@ fn no_preset_past_four() {
 fn detail_and_texture_lines() {
     assert_eq!([detail_level(0), detail_level(1), detail_level(2), detail_level(-1), detail_level(7)], [0, 1, 2, 2, 2]);
     assert_eq!([texture_resolution_line(0), texture_resolution_line(2), texture_resolution_line(4)], [0, 1, 2]);
-    assert_eq!(texture_resolution_line(3), 0);
+    assert_eq!(texture_resolution_line_of(false, 3), 0);
+    assert_eq!(texture_resolution_line_of(true, 3), 3);
+    assert_eq!(texture_resolution_of_line_of(false, 3), None);
+    assert_eq!(texture_resolution_of_line_of(true, 3), Some(3));
+}
+
+#[test]
+fn the_goliath_folders_add_their_line() {
+    let root = std::env::temp_dir().join(format!("ee-goliath-{}", std::process::id()));
+    let data = root.join("Data");
+    std::fs::create_dir_all(&data).unwrap();
+    assert!(!goliath_assets_in(&data));
+    std::fs::create_dir_all(data.join("Textures-goliath")).unwrap();
+    assert!(goliath_assets_in(&data));
+    std::fs::remove_dir_all(&root).unwrap();
+    std::fs::create_dir_all(data.join("Models-goliath")).unwrap();
+    assert!(goliath_assets_in(&data));
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]

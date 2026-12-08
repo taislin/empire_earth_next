@@ -20,6 +20,7 @@ pub struct EeOfTextureFrame {
 
 /// The texture's size and frame count.
 pub fn ee_of_texture_info(texture: &PngTexture) -> EeOfTextureInfo {
+    crate::gx::compressed::set_pending(texture as *const PngTexture as usize);
     EeOfTextureInfo { width: texture.width, height: texture.height, frame_count: texture.frames.len() as u32 }
 }
 
@@ -35,6 +36,8 @@ pub fn ee_of_texture_frame(texture: &PngTexture, index: u32) -> EeOfTextureFrame
 /// `texture` came from `ee_of_find_texture` (or is null) and is freed once.
 pub unsafe fn ee_of_texture_free(texture: *mut PngTexture) {
     if !texture.is_null() {
-        drop(Box::from_raw(texture));
+        crate::gx::compressed::forget(texture as usize);
+        // SAFETY: the function's contract
+        drop(unsafe { Box::from_raw(texture) });
     }
 }

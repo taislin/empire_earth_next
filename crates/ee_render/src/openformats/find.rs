@@ -7,11 +7,12 @@
 use std::ffi::c_void;
 
 use crate::ge::model_store::{CemModel, SharedFrames};
+use crate::gx::compressed::{self, CompressedImage, GpuPayload, MaterialImage, RawImage};
 use crate::openformats::gltf_to_model;
 use ee_base::fs::path_obj::{delete_found_file_handle, path_find_file_handle};
 use ee_base::fs::CppFile;
 use ee_base::math::types::{Ge3DPoint, GeBoundingBox, GeTransformation};
-use ee_base::png::{png_to_texture, PngTexture};
+use ee_base::png::{png_to_texture, PngFrame, PngTexture};
 use ee_sim::geom::collision::{CollisionFrame, CollisionMaterial, CollisionModel, CollisionModelId};
 
 const K_ERROR_OK: i32 = 0;
@@ -119,20 +120,73 @@ fn directory_of(name: &[u8]) -> &[u8] {
     }
 }
 
+/// A decoded PNG material map as RGBA8 (the shader reads R slope, G slope, B roughness, A shine).
+fn raw_image(frame: PngFrame) -> RawImage {
+    let pixels = match frame.channels {
+        4 => frame.pixels,
+        3 => frame.pixels.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        2 => frame.pixels.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        1 => frame.pixels.iter().flat_map(|&p| [p, p, p, 255]).collect(),
+        _ => frame.pixels,
+    };
+    RawImage { width: frame.width, height: frame.height, pixels }
+}
+
+/// A texture's `<name>_m.png` material map, when it has one; a bad one is logged and ignored (the game does not stop
+/// for an optional map).
+fn png_material<H: OpenFormatHost>(host: &H, file: &[u8]) -> Option<RawImage> {
+    let bytes = read_from_path(host, file)?;
+    match png_to_texture(&[bytes.as_slice()]) {
+        Ok(texture) => texture.frames.into_iter().next().map(raw_image),
+        Err(problem) => {
+            crate::gx::plat::gx_log(&format!(
+                "GX: {} not used: {}",
+                String::from_utf8_lossy(file),
+                String::from_utf8_lossy(&problem.0)
+            ));
+            None
+        }
+    }
+}
+
 /// A model on the path: `<name>.glb`, else `<name>.gltf` (its external buffers relative to it), decoded with the
 /// frames the model shares -> `(kErrorOK, Some(model))`, `(kErrorNotFound, None)` when neither file is there, or
-/// `(kErrorFailed, None)` (after `ESVerify`) when the file does not convert.
+/// `(kErrorFailed, None)` (after `ESVerify`) when the file does not convert. The Goliath pack's copy of the model is
+/// tried first; a model it does not have comes from the original directory.
 pub fn find_model<H: OpenFormatHost>(host: &H, name: &[u8], shared: &[(u32, i32)]) -> (i32, Option<CemModel>) {
+    if let Some(packed) = crate::ge::managers::model_pack_name(name) {
+        let found = find_model_in(host, &packed, shared, name);
+        if found.0 != K_ERROR_NOT_FOUND {
+            return found;
+        }
+    }
+    find_model_in(host, name, shared, name)
+}
+
+/// [`find_model`]'s lookup of `name`, its glTF's external buffers first relative to it and then to `fallback` (the
+/// original model's directory, when `name` is the pack's).
+fn find_model_in<H: OpenFormatHost>(
+    host: &H,
+    name: &[u8],
+    shared: &[(u32, i32)],
+    fallback: &[u8],
+) -> (i32, Option<CemModel>) {
     for extension in [&b".glb"[..], b".gltf"] {
         let mut file = name.to_vec();
         file.extend_from_slice(extension);
         let Some(source) = read_from_path(host, &file) else { continue };
         let directory = directory_of(name);
+        let else_directory = directory_of(fallback);
         // a glTF's external buffer: its uri relative to the .gltf, with Windows separators
         let mut fetch = |uri: &[u8]| -> Option<Vec<u8>> {
-            let mut buffer = directory.to_vec();
-            buffer.extend(uri.iter().map(|&b| if b == b'/' { b'\\' } else { b }));
-            read_from_path(host, &buffer)
+            let relative = |base: &[u8]| -> Vec<u8> {
+                let mut buffer = base.to_vec();
+                buffer.extend(uri.iter().map(|&b| if b == b'/' { b'\\' } else { b }));
+                buffer
+            };
+            read_from_path(host, &relative(directory)).or_else(|| {
+                (else_directory != directory).then(|| read_from_path(host, &relative(else_directory))).flatten()
+            })
         };
         return match gltf_to_model(&source, Some(&mut fetch), SharedFrames(shared)) {
             Ok(model) => (K_ERROR_OK, Some(model)),
@@ -143,12 +197,44 @@ pub fn find_model<H: OpenFormatHost>(host: &H, name: &[u8], shared: &[(u32, i32)
 }
 
 /// A texture on the path: `<name>.png` and its further frames `<name>@1.png`, ... (up to the first missing one),
-/// decoded -> `(kErrorOK, Some(texture))`, `(kErrorNotFound, None)` when `<name>.png` is not there, or
-/// `(kErrorFailed, None)` (after `ESVerify`) when a frame does not decode.
-pub fn find_texture<H: OpenFormatHost>(host: &H, name: &[u8]) -> (i32, Option<PngTexture>) {
-    let mut first = name.to_vec();
-    first.extend_from_slice(b".png");
-    let Some(frame) = read_from_path(host, &first) else { return (K_ERROR_NOT_FOUND, None) };
+/// decoded -> `(kErrorOK, Some(texture), payload)`, `(kErrorNotFound, None, None)` when `<name>.png` is not there, or
+/// `(kErrorFailed, None, None)` (after `ESVerify`) when a frame does not decode. A compressed colour (`<name>.dds`) or
+/// material map (`<name>_m.dds`/`<name>_m.png`) travels in the payload for GX.
+pub fn find_texture<H: OpenFormatHost>(host: &H, name: &[u8]) -> (i32, Option<PngTexture>, Option<GpuPayload>) {
+    let with = |suffix: &[u8]| -> Vec<u8> { [name, suffix].concat() };
+    let dds = |file: &[u8]| -> Option<CompressedImage> {
+        if !compressed::bc_supported() {
+            return None;
+        }
+        let bytes = read_from_path(host, file)?;
+        match compressed::parse_dds(&bytes) {
+            Ok(image) => Some(image),
+            Err(problem) => {
+                crate::gx::plat::gx_log(&format!("GX: {} not used: {problem}", String::from_utf8_lossy(file)));
+                None
+            }
+        }
+    };
+    let material = dds(&with(b"_m.dds"))
+        .map(MaterialImage::Compressed)
+        .or_else(|| png_material(host, &with(b"_m.png")).map(MaterialImage::Rgba));
+    let payload = GpuPayload { color: dds(&with(b".dds")), material };
+    if payload.color.is_some() {
+        // the colour goes to the GPU compressed: the CPU sees a small grey placeholder
+        let texture = PngTexture {
+            width: PLACEHOLDER,
+            height: PLACEHOLDER,
+            frames: vec![PngFrame {
+                width: PLACEHOLDER,
+                height: PLACEHOLDER,
+                channels: 4,
+                pixels: [128u8, 128, 128, 255].repeat((PLACEHOLDER * PLACEHOLDER) as usize),
+            }],
+        };
+        return (K_ERROR_OK, Some(texture), Some(payload));
+    }
+    let first = with(b".png");
+    let Some(frame) = read_from_path(host, &first) else { return (K_ERROR_NOT_FOUND, None, None) };
     let mut frames = vec![frame];
     for i in 1u32.. {
         let mut file = name.to_vec();
@@ -158,8 +244,11 @@ pub fn find_texture<H: OpenFormatHost>(host: &H, name: &[u8]) -> (i32, Option<Pn
     }
     let slices: Vec<&[u8]> = frames.iter().map(|f| f.as_slice()).collect();
     match png_to_texture(&slices) {
-        Ok(texture) => (K_ERROR_OK, Some(texture)),
-        Err(f) => (failed(host, &first, &f.0), None),
+        Ok(texture) => {
+            let payload = (frames.len() == 1 && payload.material.is_some()).then_some(payload);
+            (K_ERROR_OK, Some(texture), payload)
+        }
+        Err(f) => (failed(host, &first, &f.0), None, None),
     }
 }
 
@@ -311,9 +400,12 @@ pub fn cem_to_collision_model(
 }
 
 /// Looks up and decodes a texture on an `FSPath` handle.
-pub fn find_texture_in_path(path: usize, name: &[u8]) -> (i32, Option<PngTexture>) {
+pub fn find_texture_in_path(path: usize, name: &[u8]) -> (i32, Option<PngTexture>, Option<GpuPayload>) {
     find_texture(&FsPathHost(path), name)
 }
+
+/// The CPU's picture of a texture whose colour is a `.dds` (GX uploads the file's own blocks and levels).
+const PLACEHOLDER: u32 = 8;
 
 #[cfg(test)]
 #[path = "find_tests.rs"]

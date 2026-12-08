@@ -285,6 +285,8 @@ impl Replay {
             match t[1] {
                 b"new" => {
                     self.mgr = ee_ge_modman_new(host, me, id(t[2]) as *mut c_void);
+                    // the recorded sequences predate the memory-budget trim: keep them untrimmed
+                    (*self.mgr).budget = u64::MAX;
                     Vec::new()
                 }
                 b"free" => {
@@ -472,6 +474,19 @@ fn the_walk_goes_on_after_a_removed_or_added_entry() {
     assert_eq!(next_after(&m, Some(b"a")).unwrap(), (b"b".to_vec(), 2));
     assert_eq!(next_after(&m, Some(b"b")).unwrap(), (b"c".to_vec(), 3));
     assert_eq!(next_after(&m, Some(b"d")), None);
+}
+
+#[test]
+fn the_trim_order_is_oldest_file_model_first_and_skips_made_models() {
+    let mut models: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
+    models.insert(b"models\\a".to_vec(), 1);
+    models.insert(b"models\\b".to_vec(), 2);
+    models.insert(b"GEModelManager::CreateModel(selection)".to_vec(), 3);
+    let mut last = BTreeMap::new();
+    last.insert(1, 10);
+    last.insert(2, 20);
+    last.insert(3, 0);
+    assert_eq!(super::trim_order(&models, &last), vec![(b"models\\a".to_vec(), 1), (b"models\\b".to_vec(), 2)]);
 }
 
 #[test]

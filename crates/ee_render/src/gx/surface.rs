@@ -51,6 +51,10 @@ pub struct Surface {
     pub window_image_current: bool,
     pub origin_x: i32,
     pub origin_y: i32,
+    /// a compressed colour or a material map for the GPU (crate::gx::compressed), until the first upload
+    /// the GPU texture is a compressed file's: never uploaded from the CPU
+    pub compressed: bool,
+    pub gpu_payload: Option<std::sync::Arc<crate::gx::compressed::GpuPayload>>,
 }
 
 impl Default for Surface {
@@ -96,6 +100,8 @@ impl Default for Surface {
             window_image_current: false,
             origin_x: 0,
             origin_y: 0,
+            compressed: false,
+            gpu_payload: None,
         }
     }
 }

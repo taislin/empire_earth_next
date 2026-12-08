@@ -6,7 +6,7 @@ pub(crate) const LANGUAGE: u16 = 0x409;
 
 /// Every non-empty string by id, ascending.
 #[rustfmt::skip]
-pub static STRINGS: [(u16, &str); 3773] = [
+pub static STRINGS: [(u16, &str); 3774] = [
     (0, "FONTS\0"),
     (1, "Arial\0"),
     (2, "Times New Roman\0"),
@@ -3717,7 +3717,8 @@ pub static STRINGS: [(u16, &str); 3773] = [
     (33100, "Textures: Original\0"),
     (33101, "Textures: 2x Upscale\0"),
     (33102, "Textures: 4x Upscale\0"),
-    (33103, "Use the high-resolution texture pack (Data\\Textures-4x) for units, buildings, terrain and effects, at 2x or 4x the original size. Textures the pack does not have stay original. Uses more video memory. (Note: changes to this option take effect only if you exit and restart Empire Earth: Art of Conquest.)\0"),
+    (33103, "Textures: Goliath Models\0"),
+    (33104, "Use the high-resolution texture pack (Data\\Textures-4x) for units, buildings, terrain and effects, at 2x or 4x the original size, or the rebuilt Goliath pack (Data\\Textures-goliath and Data\\Models-goliath). Textures or models the pack does not have stay original. Uses more video memory. (Note: changes to this option take effect only if you exit and restart Empire Earth: Art of Conquest.)\0"),
     (33110, "Display: Full Screen\0"),
     (33111, "Display: Windowed\0"),
     (33112, "UI Scale: Auto\0"),

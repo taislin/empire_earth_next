@@ -10,7 +10,7 @@ device_set_render_state 9 142 0
 device_set_render_state 9 140 3
 device_set_render_state 9 146 0
 device_set_render_state 9 148 0
-dd_create_vertex_buffer 100 10000 152 2400
+dd_create_vertex_buffer 100 10000 152 65536
 device_set_stage_state 9 0 11 0
 = 0
 state d3d=100 dev=9 vb=11 mod=1 s1=1 zen=1 zw=1 ab=1 sb=4294967280 db=4294967280 tex=0 cm=4 am=4 arg=4294967295 addr=3 minf=3 bias=7f7fffff
@@ -36,7 +36,7 @@ device_set_render_state 9 142 0
 device_set_render_state 9 140 3
 device_set_render_state 9 146 0
 device_set_render_state 9 148 0
-dd_create_vertex_buffer 100 10000 152 2400
+dd_create_vertex_buffer 100 10000 152 65536
 native_error 74
 = 1
 # hal_activate_ok
@@ -51,7 +51,7 @@ device_set_render_state 9 142 0
 device_set_render_state 9 140 3
 device_set_render_state 9 146 0
 device_set_render_state 9 148 0
-dd_create_vertex_buffer 100 10800 152 2400
+dd_create_vertex_buffer 100 10800 152 65536
 dd_get_device_identifier 100
 dd_get_available_vid_mem 100 4000
 device_set_stage_state 9 0 11 0
@@ -69,7 +69,7 @@ device_set_render_state 9 142 0
 device_set_render_state 9 140 3
 device_set_render_state 9 146 0
 device_set_render_state 9 148 0
-dd_create_vertex_buffer 100 10800 152 2400
+dd_create_vertex_buffer 100 10800 152 65536
 dd_get_device_identifier 100
 dd_get_available_vid_mem 100 4000
 device_set_stage_state 9 0 11 0
@@ -87,7 +87,7 @@ device_set_render_state 9 142 0
 device_set_render_state 9 140 3
 device_set_render_state 9 146 0
 device_set_render_state 9 148 0
-dd_create_vertex_buffer 100 10800 152 2400
+dd_create_vertex_buffer 100 10800 152 65536
 dd_get_device_identifier 100
 dd_get_available_vid_mem 100 4000
 device_set_stage_state 9 0 11 0

@@ -89,14 +89,39 @@ pub fn detail_level(value: i32) -> i32 {
     }
 }
 
-/// The texture resolution combo box's line for the setting (`ShowGraphics`): 4 the third line, 2 the second, any
-/// other value the first (Original).
+/// The texture resolution combo box's line for the setting (`ShowGraphics`): 4 the third line, 2 the second, 3 the
+/// fourth (Goliath, only while that line is there), any other value the first (Original).
 pub fn texture_resolution_line(value: i32) -> u32 {
+    texture_resolution_line_of(goliath_assets_present(), value)
+}
+
+/// [`texture_resolution_line`] with whether the Goliath line exists.
+fn texture_resolution_line_of(goliath: bool, value: i32) -> u32 {
     match value {
         4 => 2,
         2 => 1,
+        3 if goliath => 3,
         _ => 0,
     }
+}
+
+/// The Goliath asset folders: `Data/Textures-goliath` and `Data/Models-goliath`, beside the original `Data/Textures`
+/// and `Data/Models`. Either one adds the texture dropdown's "Goliath Models" line; each pack is used only for the
+/// files it has, so one can be dropped in alone.
+pub fn goliath_assets_present() -> bool {
+    // the tests have no data tree, and must not depend on one
+    if cfg!(test) {
+        return false;
+    }
+    let root = std::env::var_os("EE_DATA_ROOT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+    goliath_assets_in(&root.join("Data"))
+}
+
+/// [`goliath_assets_present`] over a `Data` folder.
+fn goliath_assets_in(data: &std::path::Path) -> bool {
+    data.join("Textures-goliath").is_dir() || data.join("Models-goliath").is_dir()
 }
 
 /// The settings `ShowGraphics` puts on the video tab's graphics controls.
@@ -317,12 +342,19 @@ fn applied_detail(radios: &[bool; 3], current: i32) -> i32 {
     }
 }
 
-/// The texture resolution combo box's line as a setting (0 Original, 1 2x, 2 4x); none past the lines.
+/// The texture resolution combo box's line as a setting (0 Original, 1 2x, 2 4x, 3 Goliath while that line is
+/// there); none past the lines.
 pub fn texture_resolution_of_line(line: u32) -> Option<i32> {
+    texture_resolution_of_line_of(goliath_assets_present(), line)
+}
+
+/// [`texture_resolution_of_line`] with whether the Goliath line exists.
+fn texture_resolution_of_line_of(goliath: bool, line: u32) -> Option<i32> {
     match line {
         0 => Some(0),
         1 => Some(2),
         2 => Some(4),
+        3 if goliath => Some(3),
         _ => None,
     }
 }
